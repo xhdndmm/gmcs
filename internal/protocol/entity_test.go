@@ -464,6 +464,26 @@ func TestParsePlayerMovement(t *testing.T) {
 		t.Fatal("expected error for truncated position packet")
 	}
 
+	// NaN/Inf 朝向同样必须被拒绝：它们会污染玩家姿态并让后续 JSON 保存失败。
+	for _, value := range []float32{float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1))} {
+		badRotation := AppendVarInt(nil, PlayServerboundPacketIDPlayerRotation)
+		badRotation = AppendFloat32(badRotation, value)
+		badRotation = AppendFloat32(badRotation, 0)
+		if _, _, err := ParsePlayerRotation(badRotation); err == nil {
+			t.Fatalf("expected error for non-finite yaw %v", value)
+		}
+		badLook := AppendVarInt(nil, PlayServerboundPacketIDPlayerPositionRotation)
+		badLook = AppendFloat64(badLook, 0)
+		badLook = AppendFloat64(badLook, 64)
+		badLook = AppendFloat64(badLook, 0)
+		badLook = AppendFloat32(badLook, 0)
+		badLook = AppendFloat32(badLook, value)
+		badLook = append(badLook, 0)
+		if _, _, _, _, _, _, err := ParsePlayerPositionRotation(badLook); err == nil {
+			t.Fatalf("expected error for non-finite pitch %v", value)
+		}
+	}
+
 	// NaN 坐标必须被拒绝。
 	invalid := AppendVarInt(nil, PlayServerboundPacketIDPlayerPosition)
 	invalid = AppendFloat64(invalid, math.NaN())

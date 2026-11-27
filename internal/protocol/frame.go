@@ -189,10 +189,13 @@ func CompressPacketFrame(packet []byte, threshold int32) ([]byte, error) {
 	frame := make([]byte, 0, 10+buffer.Len())
 	frame = AppendVarInt(frame, int32(len(packet)))
 	compressed := buffer.Bytes()
-	compressBufferPool.Put(buffer)
 	frameLen := AppendVarInt(make([]byte, 0, 5), int32(len(frame)+len(compressed)))
 	frameLen = append(frameLen, frame...)
-	return append(frameLen, compressed...), nil
+	// compressed 仍指向池化 buffer 的底层数组；必须先把数据复制到返回帧，
+	// 之后才能归还 buffer，否则其他 goroutine 会复用并覆盖该内存。
+	result := append(frameLen, compressed...)
+	compressBufferPool.Put(buffer)
+	return result, nil
 }
 
 // writeAll 写出全部字节，处理短写。

@@ -166,6 +166,7 @@ func (s *Server) loadPlayerData() error {
 	s.playerDataMu.Lock()
 	defer s.playerDataMu.Unlock()
 	for _, record := range file.Players {
+		sanitizePlayerRecord(&record)
 		uuid, uuidErr := parseMobUUID(record.UUID)
 		if uuidErr != nil {
 			slog.Warn("跳过无效的玩家记录", "uuid", record.UUID, "error", uuidErr)
@@ -223,6 +224,7 @@ func (s *Server) saveAllPlayerData() error {
 	}
 	s.playerDataMu.Lock()
 	for uuid, record := range records {
+		sanitizePlayerRecord(&record)
 		s.playerData[uuid] = record
 	}
 	err := s.writePlayerFileLocked()
@@ -233,7 +235,15 @@ func (s *Server) saveAllPlayerData() error {
 // savePlayerData 把单个玩家的状态写入内存表并落盘（退出路径与测试使用）。
 // 可在任意 goroutine 调用：位置/生命等经 stateMu 读取，物品栏内部有锁。
 func (s *Server) savePlayerData(player *session) {
+	// 同 UUID 新会话已注册时，旧会话的延迟保存不能覆盖新会话的存档。
+	s.mu.Lock()
+	current, tracked := s.players[player.uuid]
+	s.mu.Unlock()
+	if tracked && current != player {
+		return
+	}
 	record := playerRecordFromSession(player)
+	sanitizePlayerRecord(&record)
 	s.playerDataMu.Lock()
 	s.playerData[player.uuid] = record
 	err := s.writePlayerFileLocked()
@@ -247,6 +257,7 @@ func (s *Server) savePlayerData(player *session) {
 func (s *Server) writePlayerFileLocked() error {
 	records := make([]playerRecord, 0, len(s.playerData))
 	for _, record := range s.playerData {
+		sanitizePlayerRecord(&record)
 		records = append(records, record)
 	}
 	sort.Slice(records, func(i, j int) bool { return records[i].UUID < records[j].UUID })
@@ -265,6 +276,47 @@ func (s *Server) writePlayerFileLocked() error {
 		return fmt.Errorf("重命名 %s：%w", path, err)
 	}
 	return nil
+}
+
+// sanitizePlayerRecord 隔离持久化记录中的非有限数值。协议解析已经拒绝
+// NaN/Inf 朝向，但旧存档、插件/测试直接构造的记录仍可能污染整个 players.json；
+// 序列化前做最后一道防线，避免单条记录让所有玩家保存失败。
+func sanitizePlayerRecord(record *playerRecord) {
+	if record == nil {
+		return
+	}
+	invalid := false
+	if !finiteFloat64(record.X) || !finiteFloat64(record.Y) || !finiteFloat64(record.Z) {
+		record.X, record.Y, record.Z = 0, 64, 0
+		invalid = true
+	}
+	if !finiteFloat64(float64(record.Yaw)) || !finiteFloat64(float64(record.Pitch)) {
+		record.Yaw, record.Pitch = 0, 0
+		invalid = true
+	}
+	if !finiteFloat64(float64(record.Health)) {
+		record.Health = maxPlayerHealth
+		invalid = true
+	}
+	if !finiteFloat64(float64(record.Saturation)) {
+		record.Saturation = playerSaturation
+		invalid = true
+	}
+	if !finiteFloat64(float64(record.Exhaustion)) {
+		record.Exhaustion = 0
+		invalid = true
+	}
+	if record.Absorption != nil && !finiteFloat64(float64(*record.Absorption)) {
+		record.Absorption = nil
+		invalid = true
+	}
+	if invalid {
+		slog.Warn("玩家记录包含非有限数值，已重置非法字段", "uuid", record.UUID, "name", record.Name)
+	}
+}
+
+func finiteFloat64(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0)
 }
 
 // playerRecordFromSession 由会话当前状态构造持久化记录。

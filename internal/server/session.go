@@ -33,7 +33,12 @@ const (
 	// 各阶段的读超时：超时未收到任何数据即断开连接。
 	loginTimeout         = 30 * time.Second
 	configurationTimeout = 30 * time.Second
-	playTimeout          = 30 * time.Second
+	// configurationStageTimeout 是配置阶段不可续期的绝对总时限：
+	// 只重置单次读超时会让客户端用低频包无限占用预认证连接槽。
+	configurationStageTimeout = 60 * time.Second
+	// configurationMaxPackets 限制配置阶段数据包数量，避免无限未知包刷取。
+	configurationMaxPackets = 4096
+	playTimeout             = 30 * time.Second
 	// 压缩阈值，与 Set Compression 发送的值一致。
 	compressionThreshold = 256
 	// 默认的 Keep Alive 发送间隔（测试中可调整）。
@@ -55,10 +60,9 @@ type session struct {
 	protocolVersion int32
 
 	// reader/writer 是会话的读写通道；正版登录后包装为 AES/CFB8 加密流。
-	// writer 指向 buffered（或加密流包装的 buffered）：所有写入先进入
-	// 会话写缓冲，由固定的 flush 时机（服务器 Tick 结尾、读循环每个包
-	// 处理完后、进入世界流程结束）聚合成更少的系统调用（高并发下广播
-	// 小包的合并效果显著）。
+	// Login/Configuration 阶段 writer 指向 buffered，由同步写路径聚合并
+	// Flush；进入 Play 后由 sessionOutput 的 writer goroutine 独占 writer，
+	// Tick 只把完整帧放入有界队列，不再执行网络 I/O。
 	reader io.Reader
 	writer io.Writer
 	// buffered 是网络写缓冲；测试中的轻量会话（writer 直接指向内存
@@ -69,6 +73,15 @@ type session struct {
 	writePending atomic.Bool
 
 	writeMu sync.Mutex
+	// output 是进入 Play 阶段后的异步写队列。设置后所有网络写都只入队，
+	// Tick 不再直接执行可能阻塞的 Write/Flush（见 session_output.go）。
+	output *sessionOutput
+	// done 在会话生命周期结束时关闭；重连替换用它等待旧会话完成保存/清理。
+	done     chan struct{}
+	doneOnce sync.Once
+	// preAuth 是每 IP 预认证连接配额；配置完成后释放，连接本身仍受
+	// MaxConnections 限制。
+	preAuth *preAuthLease
 
 	name       string
 	uuid       [16]byte
@@ -180,6 +193,10 @@ type session struct {
 
 	keepAliveMu      sync.Mutex
 	pendingKeepAlive int64
+
+	// configurationDeadline / configurationPackets 仅由会话 goroutine 访问。
+	configurationDeadline time.Time
+	configurationPackets  int
 	// 玩家战斗与位置状态：由读循环与实体 Tick 共同访问。位置/朝向/维度
 	// 与死亡/游戏模式是高频只读字段（实体 Tick 每 mob × 每玩家都要读）：
 	// pose 以不可变快照 + 原子指针发布、dead/gameMode 原子存储，热路径
@@ -258,6 +275,7 @@ type session struct {
 	chatBudget   packetBudget
 	moveBudget   packetBudget
 	actionBudget packetBudget
+	swingBudget  packetBudget
 	tabBudget    packetBudget
 
 	// lastMoveTime 是上一个被接受的移动包时间（逐 tick 速度上限用）。
@@ -305,6 +323,7 @@ func newSession(server *Server, conn net.Conn, protocolVersion int32) *session {
 		envAirSynced:    maxPlayerAir,
 		sentChunks:      make(map[world.ChunkPos]struct{}),
 		chunkStop:       make(chan struct{}),
+		done:            make(chan struct{}),
 		// 附魔种子与原版一致在会话创建时随机初始化（Player.enchantmentSeed）。
 		enchantmentSeed: int32(server.nextRandom()),
 		// 破坏进度缓存与原版一致初始为 -1（下一次发送不跳过 0）。
@@ -367,6 +386,9 @@ func (s *session) playerPosition() (x, y, z float64, yaw, pitch float32) {
 
 // setPlayerPosition 更新位置与朝向（由移动数据包与传送路径调用）。
 func (s *session) setPlayerPosition(x, y, z float64, yaw, pitch float32) {
+	if !finitePose(x, y, z, yaw, pitch) {
+		return
+	}
 	s.stateMu.Lock()
 	pose := *s.loadPose()
 	pose.x, pose.y, pose.z, pose.yaw, pose.pitch = x, y, z, yaw, pitch
@@ -380,11 +402,25 @@ func (s *session) setPlayerPosition(x, y, z float64, yaw, pitch float32) {
 
 // setPlayerRotation 更新朝向。
 func (s *session) setPlayerRotation(yaw, pitch float32) {
+	if !finitePose(0, 0, 0, yaw, pitch) {
+		return
+	}
 	s.stateMu.Lock()
 	pose := *s.loadPose()
 	pose.yaw, pose.pitch = yaw, pitch
 	s.pose.Store(&pose)
 	s.stateMu.Unlock()
+}
+
+// finitePose 是会话层的最后一道 NaN/Inf 防线：协议解析已拒绝非法移动包，
+// 但命令、传送或测试路径仍可能直接传入非有限值。
+func finitePose(x, y, z float64, yaw, pitch float32) bool {
+	for _, value := range []float64{x, y, z, float64(yaw), float64(pitch)} {
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return false
+		}
+	}
+	return true
 }
 
 // isDead 报告玩家是否处于死亡状态。
@@ -509,6 +545,8 @@ const (
 	moveBurst   = 80.0
 	actionRate  = 50.0
 	actionBurst = 100.0
+	swingRate   = 20.0
+	swingBurst  = 40.0
 	tabRate     = 20.0
 	tabBurst    = 40.0
 )
@@ -1045,12 +1083,38 @@ func (s *session) markRespawned() bool {
 	return true
 }
 
+func (s *session) signalDone() {
+	s.doneOnce.Do(func() {
+		if s.done != nil {
+			close(s.done)
+		}
+	})
+}
+
+// waitDone 等待会话 goroutine 完成；超时返回 false。旧会话替换用它
+// 保证旧会话保存/清理完成后，新会话才恢复玩家数据。
+func (s *session) waitDone(timeout time.Duration) bool {
+	if s.done == nil {
+		return true
+	}
+	select {
+	case <-s.done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
 func (s *session) run() {
+	defer s.signalDone()
 	if !s.runLogin() {
 		return
 	}
 	if !s.runConfiguration() {
 		return
+	}
+	if s.preAuth != nil {
+		s.preAuth.release()
 	}
 	s.runPlay()
 }
@@ -1064,6 +1128,7 @@ const sessionWriteBufferSize = 8 * 1024
 func (s *session) writeRawPacket(packet []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	_ = s.setWriteDeadline()
 	if err := protocol.WritePacket(s.writer, packet); err != nil {
 		return err
 	}
@@ -1072,10 +1137,14 @@ func (s *session) writeRawPacket(packet []byte) error {
 
 // writeFrame 写出已构造好的完整帧字节（CompressPacketFrame 的结果）；
 // 共享的广播包（区块数据/注册表）用它免去逐连接压缩。
-// 写入不立即 Flush：由 flushWrites 的统一时机批量写出。
+// Play 阶段进入有界异步队列；登录/配置阶段保持同步写。
 func (s *session) writeFrame(frame []byte) error {
+	if handled, err := s.writeOutputFrame(frame); handled {
+		return err
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	_ = s.setWriteDeadline()
 	if err := protocol.WriteFrameBytes(s.writer, frame); err != nil {
 		return err
 	}
@@ -1083,22 +1152,42 @@ func (s *session) writeFrame(frame []byte) error {
 	return nil
 }
 
-// writePacket 以启用的压缩发送单个数据包并立即 Flush（响应式写，
-// 与旧行为一致）；可被多个 goroutine 并发调用。
+// writePacket 以启用的压缩发送单个数据包并立即 Flush；可被多个 goroutine
+// 并发调用。Play 阶段只入队，由 writer goroutine 负责网络写。
 func (s *session) writePacket(packet []byte) error {
+	if s.output != nil {
+		frame, err := compressForOutput(packet)
+		if err != nil {
+			return err
+		}
+		return s.output.enqueue(frame)
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	_ = s.setWriteDeadline()
 	if err := protocol.WritePacketWithCompression(s.writer, packet, compressionThreshold); err != nil {
 		return err
 	}
 	return s.flushLocked()
 }
 
-// writePackets 批量发送多个数据包：一次取锁、一次 Flush
-// （进入世界/重生等成串发送场景，减少系统调用与锁操作）。
+// writePackets 批量发送多个数据包：一次取锁、一次 Flush。
 func (s *session) writePackets(packets ...[]byte) error {
+	if s.output != nil {
+		for _, packet := range packets {
+			frame, err := compressForOutput(packet)
+			if err != nil {
+				return err
+			}
+			if err := s.output.enqueue(frame); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	_ = s.setWriteDeadline()
 	for _, packet := range packets {
 		if err := protocol.WritePacketWithCompression(s.writer, packet, compressionThreshold); err != nil {
 			return err
@@ -1113,28 +1202,39 @@ func (s *session) flushLocked() error {
 	if s.buffered == nil {
 		return nil
 	}
+	_ = s.setWriteDeadline()
 	return s.buffered.Flush()
 }
 
-// flushWrites 在缓冲有待写数据时刷出（无锁检查 + 有数据才取锁）。
-// 调用点：服务器 Tick 结尾、会话读循环每个包处理完后、进入世界流程结束。
+// flushWrites 在缓冲有待写数据时刷出。异步 Play 写由 writer goroutine
+// 自行 Flush，这里只处理登录/配置或轻量测试会话。
 func (s *session) flushWrites() {
-	if !s.writePending.Load() {
+	if s.output != nil || !s.writePending.Load() {
 		return
 	}
 	s.writeMu.Lock()
 	err := s.flushLocked()
 	s.writeMu.Unlock()
 	if err != nil {
-		// 写失败与 tryWrite 一致：关闭连接让读循环退出。
 		_ = s.conn.Close()
 	}
 }
 
-// tryWrite 尽力发送一个数据包（进入写缓冲，由 Tick/读循环的 flush 时机
-// 批量写出）；失败时关闭连接（读循环会随之退出）。
+// tryWrite 尽力发送一个数据包；Play 阶段只入队，失败时关闭连接。
 func (s *session) tryWrite(packet []byte) {
+	if s.output != nil {
+		frame, err := compressForOutput(packet)
+		if err != nil {
+			_ = s.conn.Close()
+			return
+		}
+		if err := s.output.enqueue(frame); err != nil {
+			_ = s.conn.Close()
+		}
+		return
+	}
 	s.writeMu.Lock()
+	_ = s.setWriteDeadline()
 	err := protocol.WritePacketWithCompression(s.writer, packet, compressionThreshold)
 	if err == nil {
 		s.writePending.Store(true)
@@ -1151,6 +1251,27 @@ func (s *session) readRawPacket(timeout time.Duration) ([]byte, error) {
 		return nil, err
 	}
 	return protocol.ReadPacket(s.reader)
+}
+
+// readConfigurationPacket 读取配置阶段数据包：单次读超时同时受 30 秒空闲
+// 超时与整阶段绝对截止时间约束；达到绝对截止时间后立即断开。
+func (s *session) readConfigurationPacket() ([]byte, error) {
+	if s.configurationDeadline.IsZero() {
+		return nil, errors.New("configuration stage deadline not set")
+	}
+	remaining := time.Until(s.configurationDeadline)
+	if remaining <= 0 {
+		return nil, errors.New("configuration stage timed out")
+	}
+	s.configurationPackets++
+	if s.configurationPackets > configurationMaxPackets {
+		return nil, errors.New("too many configuration packets")
+	}
+	timeout := configurationTimeout
+	if remaining < timeout {
+		timeout = remaining
+	}
+	return s.readPacket(timeout)
 }
 
 // readPacket 重设读超时并读取一个压缩格式的数据包。
@@ -1282,6 +1403,8 @@ func (s *session) runOnlineAuthentication() bool {
 // runConfiguration 执行配置阶段：发送 Brand、功能开关与 Known Packs，
 // 协商成功后同步注册表条目并等待客户端确认。
 func (s *session) runConfiguration() bool {
+	s.configurationDeadline = time.Now().Add(configurationStageTimeout)
+	s.configurationPackets = 0
 	if err := s.writePackets(
 		protocol.EncodeBrand(s.server.config.VersionName),
 		protocol.EncodeFeatureFlags([]string{"minecraft:vanilla"}),
@@ -1291,7 +1414,7 @@ func (s *session) runConfiguration() bool {
 	}
 
 	for {
-		packet, err := s.readPacket(configurationTimeout)
+		packet, err := s.readConfigurationPacket()
 		if err != nil {
 			return false
 		}
@@ -1381,7 +1504,7 @@ func registryTags() []protocol.TagRegistry {
 // awaitConfigurationFinished 等待客户端的 Acknowledge Finish Configuration。
 func (s *session) awaitConfigurationFinished() bool {
 	for {
-		packet, err := s.readPacket(configurationTimeout)
+		packet, err := s.readConfigurationPacket()
 		if err != nil {
 			return false
 		}
@@ -1489,6 +1612,16 @@ func (s *session) runPlay() {
 		s.kickWithComponent("multiplayer.disconnect.server_full")
 		return
 	}
+	if !s.startOutput() {
+		return
+	}
+	defer s.stopOutput()
+	// 注册到玩家列表；离开时（任何返回路径）保存玩家数据并注销。
+	others := s.server.registerPlayer(s)
+	defer s.server.unregisterPlayer(s)
+	defer s.server.savePlayerData(s)
+	defer s.stopChunkStream()
+
 	// 恢复上次退出时的玩家数据（位置/生命/饥饿/游戏模式/物品栏）；
 	// 没有记录时按新玩家处理（出生点 + 初始物品）。
 	restored := false
@@ -1528,11 +1661,8 @@ func (s *session) runPlay() {
 		Spawn:               s.server.spawnInfo(dim, s.gameModeID()),
 	}
 
-	// 注册到玩家列表；离开时（任何返回路径）保存玩家数据并注销。
-	others := s.server.registerPlayer(s)
-	defer s.server.unregisterPlayer(s)
-	defer s.server.savePlayerData(s)
-	defer s.stopChunkStream()
+	// 注册时按默认维度加载过实体；恢复出的维度可能不同。
+	s.server.ensureEntitiesLoaded(dim)
 
 	// 进入世界的前置包。
 	packets := [][]byte{
@@ -1923,6 +2053,12 @@ func (s *session) playReadLoop() {
 			}
 			s.server.handleSetCreativeSlot(s, slot.Slot, slot.ItemID, slot.Count, slot.PotionID)
 		case protocol.PlayServerboundPacketIDSwingArm:
+			if s.dead.Load() {
+				continue // 死亡状态不接受挥臂动画
+			}
+			if !s.swingBudget.allow(time.Now(), swingRate, swingBurst) {
+				continue // 挥臂洪泛：丢弃，避免动画广播放大
+			}
 			if err := protocol.ParseSwingArm(packet); err == nil {
 				s.server.broadcastSwing(s)
 			}

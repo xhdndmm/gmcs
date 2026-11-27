@@ -57,7 +57,7 @@ func ParsePlayerPositionRotation(packet []byte) (x, y, z float64, yaw, pitch flo
 		return 0, 0, 0, 0, 0, false, fmt.Errorf("truncated player position rotation packet")
 	}
 	flags := packet[offset]
-	if err := validFinite(x, y, z); err != nil {
+	if err := validFinite(x, y, z, float64(yaw), float64(pitch)); err != nil {
 		return 0, 0, 0, 0, 0, false, err
 	}
 	return x, y, z, yaw, pitch, flags&0x01 != 0, nil
@@ -73,6 +73,9 @@ func ParsePlayerRotation(packet []byte) (yaw, pitch float32, err error) {
 		return 0, 0, err
 	}
 	if pitch, _, err = DecodeFloat32(packet, offset); err != nil {
+		return 0, 0, err
+	}
+	if err := validFinite(float64(yaw), float64(pitch)); err != nil {
 		return 0, 0, err
 	}
 	return yaw, pitch, nil

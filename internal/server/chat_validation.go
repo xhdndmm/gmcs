@@ -353,6 +353,18 @@ func (s *session) chatLastSeenCount() int {
 
 // kickWithComponent 发送带翻译键组件的断开包并关闭连接（读循环随后退出）。
 func (s *session) kickWithComponent(key string) {
-	_ = s.writePacket(protocol.EncodePlayDisconnectTranslatable(key))
+	packet := protocol.EncodePlayDisconnectTranslatable(key)
+	if s.output != nil {
+		// Play 阶段不要在这里同步等待慢客户端：把断连帧放到有界队列末尾，
+		// writer 写完立即关闭；队列满则直接关闭连接。
+		frame, err := compressForOutput(packet)
+		if err != nil {
+			_ = s.conn.Close()
+			return
+		}
+		s.kickOutput(frame)
+		return
+	}
+	_ = s.writePacket(packet)
 	_ = s.conn.Close()
 }

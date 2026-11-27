@@ -933,7 +933,8 @@ pprof（`BenchmarkServerTick`，alloc_objects）显示 tick 分配的 ≈95% 来
 建立存活索引（各维度 id → 水平位置）→ 供加入判定与“已销毁”清理；随后
 实体表 × 玩家表的两两距离检查（先做盒式粗筛，再做平方距离），
 只对“未跟踪且进入 64 格”/“已跟踪且离开 80 格”的组合编码数据包。
-数据包编码在 `entityMu` 内完成，发送在锁外（`tryWrite` 会同步写连接）。
+数据包编码在 `entityMu` 内完成，发送在锁外；Play 阶段 `tryWrite` 只把
+压缩帧放入会话有界队列，网络写由独立 writer goroutine 完成，Tick 不执行网络 I/O。
 
 `BenchmarkEntityTracking`（1 名玩家 + 128 个掉落物 + 16 只生物，全部在 64 格内，
 稳态无新增/移除）实测：
@@ -2001,6 +2002,17 @@ oracle 对 Change Difficulty/Update/Remove Mob Effect 通过。
   `pale_moss_carpet`、`creaking_heart` 与 `leaf_litter`，未发现 panic。
 
 未声称 pale moss 地面 patch 的逐方块形状已与官方完全一致。
+
+### 3.58 异步会话写队列与安全加固
+
+- Play 阶段为每个会话启动 writer goroutine，队列容量 1024 帧；Tick/广播只
+  非阻塞入队。队列满或单次写/Flush 超过 5 秒即关闭连接。
+- 写截止时间覆盖 `Write` 与 `Flush`；主动断连帧通过队列末尾的 close 标记
+  写出，避免“先写断连包、随后立即 Close”导致包丢失。
+- 配置阶段使用不可续期的 60 秒绝对截止时间，并限制每 IP 预认证连接数。
+- 压缩帧在归还池化 buffer 前完成最终复制。
+- 这些改动没有声称改变正常客户端吞吐；尚未对真实慢客户端做带宽/延迟矩阵
+  测试，只有单元测试验证入队不阻塞与队列边界。
 
 ## 4. 尚未覆盖
 

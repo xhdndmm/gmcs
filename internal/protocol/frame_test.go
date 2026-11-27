@@ -160,3 +160,41 @@ func TestWritePacketWithCompressionRoundtrip(t *testing.T) {
 		t.Fatalf("small packet: %v %x", err, decoded)
 	}
 }
+
+func TestCompressPacketFrameConcurrentIntegrity(t *testing.T) {
+	// 该测试在修复“压缩 buffer 归还后仍被 append 读取”的竞争前，
+	// 普通并发运行就会出现帧内容损坏；-race 下会直接报告数据竞争。
+	const workers = 16
+	const iterations = 200
+	done := make(chan error, workers)
+	for worker := 0; worker < workers; worker++ {
+		go func(worker int) {
+			packet := make([]byte, 512)
+			for i := range packet {
+				packet[i] = byte(worker*31 + i)
+			}
+			for i := 0; i < iterations; i++ {
+				frame, err := CompressPacketFrame(packet, 1)
+				if err != nil {
+					done <- err
+					return
+				}
+				decoded, err := ReadPacketWithCompression(bytes.NewReader(frame), 1)
+				if err != nil {
+					done <- err
+					return
+				}
+				if !bytes.Equal(decoded, packet) {
+					done <- errors.New("compressed frame content corrupted")
+					return
+				}
+			}
+			done <- nil
+		}(worker)
+	}
+	for i := 0; i < workers; i++ {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}

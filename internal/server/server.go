@@ -34,6 +34,32 @@ const clientTimeout = 5 * time.Second
 // defaultTickInterval 是实体 Tick 的默认间隔（20 TPS）。
 const defaultTickInterval = 50 * time.Millisecond
 
+// maxPreAuthPerIP 限制单个 IP 同时处于握手/登录/配置阶段的连接数，
+// 防止仅靠占用预认证连接槽耗尽全服连接配额。
+const maxPreAuthPerIP = 16
+
+// preAuthLease 是单个连接占用的预认证配额；release 幂等。
+type preAuthLease struct {
+	server *Server
+	ip     string
+	once   sync.Once
+}
+
+func (l *preAuthLease) release() {
+	if l == nil {
+		return
+	}
+	l.once.Do(func() {
+		l.server.preAuthMu.Lock()
+		if n := l.server.preAuth[l.ip]; n <= 1 {
+			delete(l.server.preAuth, l.ip)
+		} else {
+			l.server.preAuth[l.ip] = n - 1
+		}
+		l.server.preAuthMu.Unlock()
+	})
+}
+
 type Server struct {
 	config  config.Config
 	clients chan struct{}
@@ -54,9 +80,12 @@ type Server struct {
 	entitySaveMu sync.Mutex
 
 	// keepAliveInterval 等测试钩子之外的最小构造同样可用。
-	mu      sync.Mutex
-	conns   map[net.Conn]struct{}
-	players map[[16]byte]*session
+	mu    sync.Mutex
+	conns map[net.Conn]struct{}
+	// preAuth 是每 IP 的预认证连接计数（受 preAuthMu 保护）。
+	preAuthMu sync.Mutex
+	preAuth   map[string]int
+	players   map[[16]byte]*session
 	// playersSnap 是在线玩家列表的无锁快照（每次进出时重建）：
 	// 写缓冲 drain 在读循环每个包后遍历它（零分配零锁）。
 	playersSnap atomic.Pointer[[]*session]
@@ -561,6 +590,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		config:                 cfg,
 		clients:                make(chan struct{}, cfg.MaxConnections),
 		conns:                  make(map[net.Conn]struct{}),
+		preAuth:                make(map[string]int),
 		players:                make(map[[16]byte]*session),
 		keepAliveInterval:      defaultKeepAliveInterval,
 		mobs:                   make(map[int32]*mob),
@@ -797,13 +827,30 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 // registerPlayer 把玩家加入在线列表，返回当前在线的其他玩家。
 func (s *Server) registerPlayer(player *session) []*session {
 	s.mu.Lock()
+	old := s.players[player.uuid]
 	others := make([]*session, 0, len(s.players))
 	for _, other := range s.players {
-		others = append(others, other)
+		if other != old && other != player {
+			others = append(others, other)
+		}
 	}
 	s.players[player.uuid] = player
 	s.publishPlayersSnapshotLocked()
 	s.mu.Unlock()
+	if old != nil && old != player {
+		// 同 UUID 重连必须替换旧会话，不能允许两个会话同时读写同一份玩家数据。
+		// 先让旧会话写入断连包并退出，再让新会话恢复存档。
+		// 旧玩家实体必须从观察者处移除，但 Player Info 不能移除：新会话
+		// 使用同一个 UUID，仍需要该档案条目。unregisterPlayer 在检测到
+		// 在线表已指向新会话时会跳过全局 Remove/离开广播。
+		s.broadcastPlayerRemove(old)
+		old.kickWithComponent("multiplayer.disconnect.duplicate_login")
+		if !old.waitDone(5 * time.Second) {
+			slog.Warn("等待旧会话退出超时，强制关闭", "name", old.name, "uuid", uuidString(old.uuid))
+			_ = old.conn.Close()
+			_ = old.waitDone(time.Second)
+		}
+	}
 	// 玩家重新加入会取消空闲释放进度；若实体曾在空闲阶段被清空，
 	// 重新加载该维度持久化的实体。
 	s.idleReleaseMu.Lock()
@@ -823,10 +870,9 @@ func (s *Server) publishPlayersSnapshotLocked() {
 	s.playersSnap.Store(&snapshot)
 }
 
-// drainPlayerWrites 把全部在线会话写缓冲中待发的数据刷出。
-// 调用点：读循环每个包处理完后（跨会话广播 tryWrite 的目标会话由这里
-// 收尾，不依赖目标会话自己的读循环或 Tick）、Tick 结尾、玩家进出收尾。
-// 只对 writePending 的会话取锁（无写时不触碰锁）。
+// drainPlayerWrites 刷出仍使用同步写缓冲的会话（登录/配置或轻量测试）。
+// Play 阶段会话有独立 writer goroutine，flushWrites 在这里是无操作，
+// 因此 Tick 的广播收尾不会触碰任何慢客户端的网络写锁。
 func (s *Server) drainPlayerWrites() {
 	snapshot := s.playersSnap.Load()
 	if snapshot == nil {
@@ -873,6 +919,13 @@ func (s *Server) unregisterPlayer(player *session) {
 		s.publishPlayersSnapshotLocked()
 	}
 	s.mu.Unlock()
+	// 被同 UUID 新会话替换的旧会话：只清理自己的实体跟踪，不能发送
+	// Player Info Remove / “left the game”，否则会把仍在线的新会话从其他
+	// 客户端的玩家列表中移除。
+	if !removed {
+		s.dropEntityTracking(player)
+		return
+	}
 	if empty {
 		s.wakeChunkUnload()
 	}
@@ -986,8 +1039,40 @@ func (s *Server) secureProfileEnforced() bool {
 	return s.config.OnlineMode && s.config.EnforceSecureProfile
 }
 
+// remoteIP 提取连接的远端 IP（用于预认证连接配额）。
+func remoteIP(conn net.Conn) string {
+	if host, _, err := net.SplitHostPort(conn.RemoteAddr().String()); err == nil {
+		return host
+	}
+	return conn.RemoteAddr().String()
+}
+
+// acquirePreAuth 为连接申请每 IP 预认证配额；超过上限时返回 nil。
+func (s *Server) acquirePreAuth(ip string) *preAuthLease {
+	s.preAuthMu.Lock()
+	defer s.preAuthMu.Unlock()
+	if s.preAuth == nil {
+		s.preAuth = make(map[string]int)
+	}
+	if s.preAuth[ip] >= maxPreAuthPerIP {
+		return nil
+	}
+	s.preAuth[ip]++
+	return &preAuthLease{server: s, ip: ip}
+}
+
 func (s *Server) serveClient(conn net.Conn) {
 	defer s.wg.Done()
+	lease := s.acquirePreAuth(remoteIP(conn))
+	if lease == nil {
+		_ = conn.Close()
+		s.mu.Lock()
+		delete(s.conns, conn)
+		s.mu.Unlock()
+		<-s.clients
+		return
+	}
+	defer lease.release()
 	defer func() {
 		_ = conn.Close()
 		s.mu.Lock()
@@ -1010,7 +1095,9 @@ func (s *Server) serveClient(conn net.Conn) {
 	case 1:
 		s.handleStatus(conn)
 	case 2:
-		newSession(s, conn, handshake.ProtocolVersion).run()
+		sess := newSession(s, conn, handshake.ProtocolVersion)
+		sess.preAuth = lease
+		sess.run()
 	default:
 		return
 	}
@@ -1066,6 +1153,7 @@ func (s *Server) handleStatus(conn net.Conn) {
 	response := protocol.AppendVarInt(nil, 0)
 	response = protocol.AppendVarInt(response, int32(len(status)))
 	response = append(response, status...)
+	_ = conn.SetWriteDeadline(time.Now().Add(sessionWriteTimeout))
 	if err := protocol.WritePacket(conn, response); err != nil {
 		return
 	}
@@ -1080,6 +1168,7 @@ func (s *Server) handleStatus(conn net.Conn) {
 	}
 	pong := protocol.AppendVarInt(nil, 1)
 	pong = append(pong, ping[pingIDSize:]...)
+	_ = conn.SetWriteDeadline(time.Now().Add(sessionWriteTimeout))
 	_ = protocol.WritePacket(conn, pong)
 }
 

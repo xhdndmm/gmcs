@@ -267,9 +267,8 @@ func (s *Server) handleCommand(player *session, commandLine string) {
 			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + targetName))
 			return
 		}
-		// 发送断开提示后关闭连接（读循环随即退出并走正常的退出清理）。
-		_ = victim.writePacket(protocol.EncodePlayDisconnect("Kicked by an operator"))
-		_ = victim.conn.Close()
+		// 发送断开提示后由异步 writer 写完再关闭（读循环随即退出）。
+		victim.kickWithMessage("Kicked by an operator")
 		s.broadcastPacket(protocol.EncodeSystemChat(victim.name + " was kicked by " + player.name))
 		slog.Info("player kicked", "name", victim.name, "by", player.name)
 		s.auditLog("kick", "player", victim.name, "by", player.name)
