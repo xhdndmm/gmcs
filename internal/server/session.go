@@ -568,6 +568,11 @@ func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool
 		s.airRise = 0
 		return true
 	}
+	if s.effectLevel(registry.MobEffectLevitation) > 0 {
+		// 漂浮效果会让客户端持续上升；服务端不再按普通跳跃高度回拉。
+		s.airRise = 0
+		return true
+	}
 	if supportedAt(w, x, y, z) {
 		// 落到支撑面（落地/走上台阶）：本次腾空结束。
 		s.airRise = 0
@@ -577,7 +582,25 @@ func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool
 		return true // 悬空中的下降或水平移动
 	}
 	s.airRise += y - prevY
-	return s.airRise <= maxJumpRise
+	return s.airRise <= s.jumpRiseLimit()
+}
+
+// movementSpeedMultiplier 返回速度/缓慢效果对移动速度的乘数。
+// 原版属性修饰：速度每级 +20%，缓慢每级 -15%，合计后下限 1%。
+func (s *session) movementSpeedMultiplier() float64 {
+	speed := float64(s.effectLevel(registry.MobEffectSpeed))
+	slowness := float64(s.effectLevel(registry.MobEffectSlowness))
+	multiplier := 1 + 0.2*speed - 0.15*slowness
+	if multiplier < 0.01 {
+		return 0.01
+	}
+	return multiplier
+}
+
+// jumpRiseLimit 返回一次腾空允许的累计上升；跳跃提升每级增加约 0.35 格。
+func (s *session) jumpRiseLimit() float64 {
+	jumpBoost := float64(s.effectLevel(registry.MobEffectJumpBoost))
+	return maxJumpRise + 0.35*jumpBoost
 }
 
 // feetOnClimbable 报告脚部/胸口是否处在可攀爬方块中。原版
@@ -623,7 +646,7 @@ func (s *session) acceptMove(x, y, z float64, now time.Time) bool {
 			elapsedTicks = 1
 		}
 	}
-	allowed := moveSpeedPerTick * math.Sqrt(elapsedTicks)
+	allowed := moveSpeedPerTick * s.movementSpeedMultiplier() * math.Sqrt(elapsedTicks)
 	return math.Sqrt(distanceSq) <= allowed
 }
 
@@ -693,6 +716,12 @@ const fallDamageThreshold = 3.0
 // 减伤按提供支撑面的方块计算（干草堆/床/粘液块/蜂蜜块/细雪）。
 // 创造/旁观模式由 applyDamage 直接忽略。仅由会话读循环调用。
 func (s *session) updateFallState(w *world.World, x, y, z float64) {
+	// 缓降效果期间不累计摔落伤害；效果结束后从当前高度重新开始坠落判定。
+	if s.effectLevel(registry.MobEffectSlowFalling) > 0 {
+		s.airborne = false
+		s.fallStartY = y
+		return
+	}
 	top, surface, supported := w.SurfaceBelow(playerBox(x, y, z), 0.1)
 	if !supported {
 		if feetInWater(w, x, y, z) {

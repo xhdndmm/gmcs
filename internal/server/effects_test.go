@@ -6,6 +6,7 @@ package server
 
 import (
 	"bytes"
+	"math"
 	"testing"
 	"time"
 
@@ -268,5 +269,37 @@ func TestAbsorptionShieldsGoldenAppleDamage(t *testing.T) {
 	health, _, _, applied, _ = player.applyDamage(instance, 5, instance.magicDamageTypeID, time.Now())
 	if !applied || health != maxPlayerHealth-3 {
 		t.Fatalf("吸收耗尽后应扣 3 点生命：health=%v applied=%v", health, applied)
+	}
+}
+
+func TestMovementEffectModifiers(t *testing.T) {
+	player := &session{}
+	if got := player.movementSpeedMultiplier(); got != 1 {
+		t.Fatalf("无效果速度乘数 = %v, want 1", got)
+	}
+	player.applyEffect(registry.MobEffectSpeed, 200, 1, false) // 速度 II
+	if got := player.movementSpeedMultiplier(); math.Abs(got-1.4) > 1e-9 {
+		t.Fatalf("速度 II 乘数 = %v, want 1.4", got)
+	}
+	player.removeEffect(registry.MobEffectSpeed)
+	player.applyEffect(registry.MobEffectSlowness, 200, 2, false) // 缓慢 III
+	if got := player.movementSpeedMultiplier(); math.Abs(got-0.55) > 1e-9 {
+		t.Fatalf("缓慢 III 乘数 = %v, want 0.55", got)
+	}
+	player.removeEffect(registry.MobEffectSlowness)
+	player.applyEffect(registry.MobEffectJumpBoost, 200, 1, false) // 跳跃提升 II
+	if got, want := player.jumpRiseLimit(), maxJumpRise+0.7; math.Abs(got-want) > 1e-9 {
+		t.Fatalf("跳跃提升 II 上升限制 = %v, want %v", got, want)
+	}
+	if !player.hasEffect(registry.MobEffectJumpBoost) {
+		t.Fatal("跳跃提升效果未生效")
+	}
+	player.applyEffect(registry.MobEffectSlowFalling, 200, 0, false)
+	player.airborne = true
+	player.fallStartY = 200
+	// 缓降在读取世界前就应短路，不累计摔落伤害。
+	player.updateFallState(nil, 0, 64, 0)
+	if player.airborne {
+		t.Fatal("缓降效果期间仍保持下落伤害跟踪")
 	}
 }
