@@ -292,8 +292,11 @@ func TestWindowRangeMatchesVanillaBlockInteractionRange(t *testing.T) {
 
 	// 重新打开（回到箱边），再走到正上方 8.2 格（眼到碰撞盒 8.82 ≥ 8.5）：关闭。
 	// （旧实现（垂直 7.7 <= 8）会误判为有效。）
-	player.setPlayerPosition(float64(cx)+0.5, float64(cy), float64(cz)+0.5, 0, 0)
-	sendPlayerPosition(t, conn, float64(cx)+0.5, float64(cy), float64(cz)+0.5, true)
+	// 站在箱子相邻的空方块，而不是箱子自身的位置：后者会被位置校验拒绝，
+	// 在 -race 调度下可能让 Use Item On 在服务器更新位置前到达。
+	player.setPlayerPosition(float64(cx)+2.5, float64(cy), float64(cz)+0.5, 0, 0)
+	sendPlayerPosition(t, conn, float64(cx)+2.5, float64(cy), float64(cz)+0.5, true)
+	processBarrier(t, conn)
 	sendUseItemOn(t, conn, cx, cy, cz, 1)
 	windowID, _ = openScreen(t, conn)
 	expectPlayPacket(t, conn, protocol.PlayPacketIDContainerSetContent)
