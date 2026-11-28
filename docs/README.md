@@ -108,7 +108,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 
 - **原版算法主世界**（`world_seed`）：主世界使用 `internal/world/vanilla` 的
   Noise Router、密度函数、含水层、表面规则、cave/canyon 雕刻器、全部群系地物
-  与基础 jigsaw 结构；深层为深板岩、矿脉（铜/铁），海平面约 Y=62，群系按原版多噪声群系源
+  与基础 jigsaw 结构；深层为深板岩、矿脉（铜/铁），海平面直接从噪声设置读取为 Y=63（最高水方块 Y=62），群系按原版多噪声群系源
   采样并随区块下发。同种子同坐标结果恒定。树木/geode/dripstone 等仍有已记录
   的近似；要塞/矿洞尚未实现，末地城仅有基础模板拼装；旧版 gmcs 自研生成器
   已移除，旧存档不会自动转换。
@@ -178,8 +178,10 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   水体内三维游动。僵尸/骷髅 20 点生命，蜘蛛 16 点；
   敌对生物在**夜晚**（世界时间 13000–23000）或下界/末地生成，玩家周围 24–36 格按权重
   生成，直至 `max_mobs`；距所有玩家超过 64 格清理（服务器无玩家时不清理）；
-  **僵尸/骷髅在白天阳光下会持续着火**（原版 `isInDaylight` + `igniteForSeconds(8)`，
-  雨中/水中不点燃，头顶有遮挡方块时也不点燃）；创造/旁观不参与索敌。
+  **僵尸/骷髅在白天阳光下会持续着火**（原版 `Mob.isSunBurnTick` +
+  `igniteForSeconds(8)`；使用光照引擎 `canSeeSky`（天空光 15）判定，
+  雨中/水中不点燃，石头/树叶等降低天空光时不点燃，玻璃等天空光可穿透的
+  方块下仍会点燃）；创造/旁观不参与索敌。
 - 近战生物进入 1.9 格且视线无遮挡时先抬手 0.5 秒再造成伤害；无目标时游荡；
   **A* 寻路**（地表 4 邻接网格：绕开墙壁/地形障碍、上跳 1 格、下落最多 3 格，
   每 10 tick 重算；被完全堵住时随机侧移）；爆炸会摧毁半径内的方块
@@ -188,7 +190,9 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 - **昼夜循环**：24000 tick（20 分钟）一天，进入世界与每 20 tick 同步世界时间；
   `/time set|add|query` 可查询与修改。世界时间与天气随 `world/level.json` 持久化
   （重启后继续原来的时间与天气，不会重置为白天）。光照引擎计算天空光/方块光，
-  刷怪同时检查昼夜与局部亮度（火把/发光方块会阻止敌对生物生成）。
+  自然刷怪按各维度 `dimension_type` 的 `monster_spawn_light_level` /
+  `monster_spawn_block_light_limit` 与局部亮度组合判定（火把/发光方块会阻止
+  敌对生物生成；雷暴使用 skyDarken=10）。
 - **天气**：主世界按原版 `advanceWeatherCycle` 周期推进下雨与雷暴
   （下雨 3600–15600 tick、放晴 12000–180000 tick，雷暴同理），强度以 0.01
   步进平滑并广播 Game Event 1/2/7/8；`/weather clear|rain|thunder [秒]` 可手动
@@ -388,9 +392,11 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   有水时升到湿度 7、无水时逐级衰减、湿度 0 且上方无 `maintains_farmland`
   方块时退化为泥土；玩家落到耕地上会按 `FarmBlock.fallOn` 踩踏退化；骨粉按
   `BoneMealItem.applyBonemeal` 催熟 2–5 级（满龄不消耗）并广播世界事件 1505。
-  已知近似：农业仍使用“上方整列无方块”的天光近似（尚未接光照引擎），
-  因此只有露天农田可以种植与生长；雨天会通过 `isRainingAt(pos.above())`
-  把耕地湿度提升到 7。
+  作物存活/生长使用光照引擎的 `getRawBrightness(pos, 0)`（方块光与天空光取
+  最大值），因此火把照明的室内农田可种植、可生长，封闭无光或树荫遮挡下不
+  生长；区块未加载/光照未就绪时保守返回 0。`CropBlock` 没有覆写
+  `neighborChanged`，原版不会因上方被方块盖住而自动破坏，gmcs 保持一致。
+  雨天会通过 `isRainingAt(pos.above())` 把耕地湿度提升到 7。
 - **末影箱**：右键打开按玩家独立的 27 槽空间（所有末影箱共享同一份内容），
   随玩家数据（`players.json` 的 `ender_inventory`）持久化。
 - **玩家皮肤层**：其他玩家可见的皮肤层（披风/外衣/袖子/裤腿/帽子）按客户端
@@ -587,15 +593,30 @@ go run ./cmd/gmcsload -sprint -speed 5.6 -jump-interval 2s -rotate-interval 500m
 # 1. 用官方服务端 jar 生成数据报告（reports/registries.json、blocks.json、items.json 等）
 java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports
 
-# 2. 从官方客户端 jar 与报告生成本仓库的注册表/方块/物品/食物/堆叠上限数据
+# 2. 从官方服务端 jar 导出每个方块状态的 lightEmission / lightBlock，
+#    生成光照表快照（.txt.gz 由 tools/genregistries 读取）
+javac -cp "" -d /tmp/vgoracle tools/vgoracle/BlockLight.java
+java -cp "/tmp/vgoracle:<server.jar>:<official-libraries>/*" \
+  oracle.BlockLight /tmp/block_light.txt
+gzip -n -c /tmp/block_light.txt > internal/registry/testdata/block_light_1.21.11.txt.gz
+
+# 3. 从官方客户端 jar 与报告生成本仓库的注册表/方块/物品/食物/堆叠上限/
+#    方块光照数据
 go run ./tools/genregistries \
   -jar <client.jar> \
   -reports generated/reports/registries.json \
   -blocks generated/reports/blocks.json \
-  -items generated/reports/items.json
+  -items generated/reports/items.json \
+  -light internal/registry/testdata/block_light_1.21.11.txt.gz
 
-# 3. 从官方服务端（或客户端）jar 提取原版世界生成数据（噪声设置、密度函数、
-#    噪声参数、多噪声群系参数表），压缩为 internal/world/vanilla/data/worldgen.json.gz
+# 仅重新生成方块形状/属性/光照表时（不需要客户端 jar 与 registries.json）：
+go run ./tools/genregistries -states-only \
+  -blocks generated/reports/blocks.json \
+  -light internal/registry/testdata/block_light_1.21.11.txt.gz
+
+# 4. 从官方服务端（或客户端）jar 提取原版世界生成数据（噪声设置、密度函数、
+#    噪声参数、多噪声群系参数表、三个维度的 dimension_type），
+#    压缩为 internal/world/vanilla/data/worldgen.json.gz
 go run ./tools/genworldgen -jar <server.jar>
 ```
 
@@ -608,7 +629,7 @@ internal/config     配置结构与 JSON 持久化
 internal/protocol   协议包编解码（握手/登录/配置/Play、NBT、Slot 等）
 internal/registry   生成的注册表、方块状态与物品 ID 数据
 internal/world      区块模型、地形/维度生成、区域文件存储、世界管理器
-internal/world/vanilla  原版算法区块生成的移植（当前仅阶段 1：世界生成数据加载与校验）
+internal/world/vanilla  原版算法区块生成的移植（数据加载、密度/含水层/表面/雕刻器、地物与基础结构）
 internal/item       物品堆栈与玩家物品栏
 internal/logging    日志文件轮转与审计日志（JSONL）
 internal/server     服务器、会话生命周期、玩家列表与广播

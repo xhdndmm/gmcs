@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"gmcs/internal/registry"
+	"gmcs/internal/world/vanilla"
 )
 
 // Dimension 是 gmcs 支持的维度类型。
@@ -64,6 +65,51 @@ func (d Dimension) SectionCount() int {
 // 全部为 0；主世界有。
 func (d Dimension) HasSkyLight() bool {
 	return d == DimensionOverworld
+}
+
+// noiseSettingName 返回维度使用的原版噪声设置注册名。
+func (d Dimension) noiseSettingName() string {
+	switch d {
+	case DimensionNether:
+		return "minecraft:nether"
+	case DimensionEnd:
+		return "minecraft:end"
+	default:
+		return "minecraft:overworld"
+	}
+}
+
+// dimensionTypeName 返回维度使用的原版 dimension_type 注册名。
+func (d Dimension) dimensionTypeName() string {
+	return d.Name()
+}
+
+// SeaLevel 返回该维度噪声设置中的 sea_level（原版
+// NoiseGeneratorSettings.seaLevel / ServerLevel.getSeaLevel()）。
+// 主世界为 63（最高水方块位于 62），下界为 32，末地为 0。
+func (d Dimension) SeaLevel() int {
+	data, err := vanilla.Load()
+	if err != nil {
+		panic("world: 加载世界生成数据失败：" + err.Error())
+	}
+	setting, err := data.NoiseSetting(d.noiseSettingName())
+	if err != nil {
+		panic("world: 读取海平面失败：" + err.Error())
+	}
+	return setting.SeaLevel
+}
+
+// DimensionSettings 返回该维度的原版 dimension_type 设置（刷怪亮度等）。
+func (d Dimension) DimensionSettings() vanilla.DimensionSettings {
+	data, err := vanilla.Load()
+	if err != nil {
+		panic("world: 加载世界生成数据失败：" + err.Error())
+	}
+	setting, err := data.DimensionType(d.dimensionTypeName())
+	if err != nil {
+		panic("world: 读取维度设置失败：" + err.Error())
+	}
+	return setting
 }
 
 // SectionRange 返回该维度对应的全局 section 索引区间 [low, high)。

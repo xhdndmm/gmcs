@@ -10,8 +10,9 @@ const FlatGroundLevel = WorldMinY + 3
 // FlatSpawnY 是玩家在超平坦地形上的脚部 Y 坐标（草方块上方一格）。
 const FlatSpawnY = FlatGroundLevel + 1
 
-// SeaLevel 是主世界水面的 Y 坐标（原版海平面为 63，最高水方块位于 62）。
-const SeaLevel = 62
+// SeaLevel 是原版 overworld NoiseGeneratorSettings.sea_level。
+// 海平面为 63，最高水方块位于 62；需要最高水方块坐标时使用 SeaLevel-1。
+const SeaLevel = 63
 
 // Generator 生成新区块的地形。
 type Generator interface {

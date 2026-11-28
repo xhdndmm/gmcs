@@ -326,11 +326,17 @@ type weightedInt struct {
 }
 
 func (p intProvider) sample(random *legacyRandom) int {
+	return p.sampleWith(random.nextIntBounded, random)
+}
+
+// sampleWith 与 sample 相同，但把 nextInt(bound) 作为回调，便于服务器用
+// 自己的 RandomSource 采样 dimension_type 的 monster_spawn_light_level。
+func (p intProvider) sampleWith(nextInt func(int) int, random *legacyRandom) int {
 	switch p.kind {
 	case "constant":
 		return p.constant
 	case "minecraft:uniform":
-		return p.minimum + random.nextIntBounded(p.maximum-p.minimum+1)
+		return p.minimum + nextInt(p.maximum-p.minimum+1)
 	case "minecraft:weighted_list":
 		total := 0
 		for _, entry := range p.entries {
@@ -339,11 +345,11 @@ func (p intProvider) sample(random *legacyRandom) int {
 		if total <= 0 {
 			return 0
 		}
-		value := random.nextIntBounded(total)
+		value := nextInt(total)
 		for _, entry := range p.entries {
 			if value < entry.weight {
 				if entry.provider != nil {
-					return entry.provider.sample(random)
+					return entry.provider.sampleWith(nextInt, random)
 				}
 				return entry.value
 			}
@@ -353,7 +359,7 @@ func (p intProvider) sample(random *legacyRandom) int {
 	case "minecraft:clamped":
 		value := p.minimum
 		if p.source != nil {
-			value = p.source.sample(random)
+			value = p.source.sampleWith(nextInt, random)
 		}
 		if value < p.minimum {
 			return p.minimum
@@ -363,16 +369,19 @@ func (p intProvider) sample(random *legacyRandom) int {
 		}
 		return value
 	case "minecraft:biased_to_bottom":
-		value := p.minimum + random.nextIntBounded(random.nextIntBounded(p.maximum-p.minimum+1)+1)
+		value := p.minimum + nextInt(nextInt(p.maximum-p.minimum+1)+1)
 		return value
 	case "minecraft:very_biased_to_bottom":
 		if p.maximum-p.minimum-p.inner+1 <= 0 {
 			return p.minimum
 		}
-		upper := randomIntInclusive(random, p.minimum+p.inner, p.maximum)
-		lower := randomIntInclusive(random, p.minimum, upper-1)
-		return randomIntInclusive(random, p.minimum, lower-1+p.inner)
+		upper := p.minimum + p.inner + nextInt(p.maximum-(p.minimum+p.inner)+1)
+		lower := p.minimum + nextInt(upper-p.minimum)
+		return p.minimum + nextInt(lower-1+p.inner-p.minimum+1)
 	case "minecraft:clamped_normal":
+		if random == nil {
+			return p.maximum
+		}
 		value := int(math.Round(float64(p.mean + float32(random.nextGaussian())*p.deviation)))
 		if value < p.minimum {
 			return p.minimum

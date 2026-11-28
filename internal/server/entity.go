@@ -466,6 +466,17 @@ func (s *Server) isNight() bool {
 	return dayTime >= worldNightStart && dayTime < worldNightEnd
 }
 
+// skyDarken 是玩法光照查询使用的天光扣减近似：白天 1、夜晚 11。
+// 原版 Level.getSkyDarken 由 timeline 的 sky_light_level 推导，取值范围
+// 0..11；这里保留既有的昼夜二值近似，但刷怪阈值与阳光燃烧不再使用
+// “头顶是否有碰撞方块”。
+func (s *Server) skyDarken() int {
+	if s.isNight() {
+		return 11
+	}
+	return 1
+}
+
 // tickMobs 更新全部生物：追击/游荡、攻击玩家、清理死亡与远离的生物。
 func (s *Server) tickMobs(players []*session) {
 	if !s.mobsEnabled {

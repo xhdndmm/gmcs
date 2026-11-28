@@ -12,7 +12,9 @@
 //     映射 ID，静态注册表（block、item、entity_type 等）的标签使用客户端内置的
 //     全局注册表 ID（来自 reports/registries.json 的 protocol_id）；
 //   - 方块默认状态的全局 ID 表（reports/blocks.json，用于地形生成）；
-//   - 物品注册表 ID 表（reports/registries.json 的 minecraft:item）。
+//   - 物品注册表 ID 表（reports/registries.json 的 minecraft:item）；
+//   - 可选的方块状态光照表（-light，读取 tools/vgoracle/BlockLight.java 导出的
+//     官方 lightEmission/lightBlock 快照）。
 //
 // reports/ 的生成方式（需与服务器协议版本一致的服务端 jar）：
 //
@@ -20,7 +22,8 @@
 //
 // 用法：
 //
-//	go run ./tools/genregistries -jar <client.jar> -reports <registries.json> -blocks <blocks.json>
+//	go run ./tools/genregistries -jar <client.jar> -reports <registries.json> -blocks <blocks.json> \
+//	  -light <block_light.txt.gz>
 package main
 
 import (
@@ -122,6 +125,7 @@ func main() {
 	itemsPath := flag.String("items", "", "服务端数据生成器输出的 reports/items.json 路径（食物与堆叠上限；可选）")
 	outPath := flag.String("out", "internal/registry/data_generated.go", "输出 Go 文件路径")
 	version := flag.String("version", "1.21.11", "Minecraft 版本（写入文件注释）")
+	lightPath := flag.String("light", "", "官方 BlockLight 导出的光照快照路径（.txt 或 .txt.gz；可选）")
 	statesOnly := flag.Bool("states-only", false, "仅从 -blocks 生成方块状态相关表（碰撞形状与属性状态），不需要 -jar 与 -reports")
 	flag.Parse()
 	if *jarPath == "" && !*statesOnly {
@@ -157,6 +161,11 @@ func main() {
 		}
 		if err := writeBlockStateNames(filepath.Dir(*outPath), *version, stateData); err != nil {
 			fatal("写入状态名区间表：%v", err)
+		}
+		if *lightPath != "" {
+			if err := writeBlockLight(filepath.Dir(*outPath), *version, *lightPath, stateData); err != nil {
+				fatal("写入方块光照表：%v", err)
+			}
 		}
 		if err := writeBlockFlags(filepath.Dir(*outPath), *version); err != nil {
 			fatal("写入方块行为表：%v", err)
@@ -209,6 +218,11 @@ func main() {
 	}
 	if err := writeBlockStateNames(filepath.Dir(*outPath), *version, blockShapeData); err != nil {
 		fatal("写入状态名区间表：%v", err)
+	}
+	if *lightPath != "" {
+		if err := writeBlockLight(filepath.Dir(*outPath), *version, *lightPath, blockShapeData); err != nil {
+			fatal("写入方块光照表：%v", err)
+		}
 	}
 	if err := writeBlockFlags(filepath.Dir(*outPath), *version); err != nil {
 		fatal("写入方块行为表：%v", err)

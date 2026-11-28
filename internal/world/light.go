@@ -5,10 +5,6 @@
 package world
 
 import (
-	"strconv"
-	"strings"
-	"sync"
-
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
@@ -23,16 +19,14 @@ import (
 //   - 光照数组按 section（4096 个值，2048 字节）保存，并生成区块包与
 //     Light Update 包所需的边界 section。
 //
-// 注意：这里不是原版 LightEngine 的逐位复刻。复杂透明形状（台阶、树叶、
-// 水生植物等）使用碰撞形状/显式规则近似；原版专用的 light block 数据
-// 尚未从官方资源包导入。所有近似均有测试覆盖，且不影响未修改区块的
-// 既有行为。
+// 注意：这里不是原版 LightEngine 的逐位复刻；方块状态的 lightEmission /
+// lightBlock 已由官方 1.21.11 服务端逐状态导出（见 tools/vgoracle/BlockLight.java），
+// 但异步调度、区块重发等运行时策略仍为简化实现。
 
 const (
 	lightMaxLevel       = 15
 	lightSectionValues  = SectionVolume / 2 // 4096 个 nibble
 	lightSectionsStored = SectionCount
-	lightStateCount     = 1 << 16
 )
 
 // chunkLight 是一个区块的天空光/方块光 nibble 数组以及待发送的 section。
@@ -52,181 +46,11 @@ type lightProperty struct {
 	opacity  uint8
 }
 
-var (
-	lightPropsOnce sync.Once
-	lightProps     [lightStateCount]lightProperty
-)
-
-// lightPropertyOf 返回方块状态的光照属性。表在首次使用时初始化：
-// 区块生成/编码热路径不重复查询注册表或字符串。
+// lightPropertyOf 返回方块状态的光照属性。数据表由 tools/genregistries 从
+// 官方导出的快照生成，按状态 ID 直接下标访问，不做字符串/属性匹配。
 func lightPropertyOf(state uint16) lightProperty {
-	lightPropsOnce.Do(buildLightProperties)
-	return lightProps[state]
-}
-
-func buildLightProperties() {
-	for id := 0; id < lightStateCount; id++ {
-		state := uint16(id)
-		name, ok := registry.BlockNameByState(state)
-		if !ok {
-			continue
-		}
-		var props map[string]string
-		if propName, propValues, has := registry.StateProps(state); has {
-			name = propName
-			props = propValues
-		}
-		emission := lightEmissionFor(name, props)
-		opacity := uint8(0)
-		switch {
-		case name == "minecraft:lava":
-			opacity = lightMaxLevel
-		case name == "minecraft:water":
-			opacity = 1
-		case name == "minecraft:barrier":
-			opacity = lightMaxLevel
-		case strings.HasSuffix(name, "_leaves"):
-			// 原版树叶不是完整遮挡，但会削弱穿过它的光；用 1 近似，
-			// 避免树冠下完全过亮或整块变黑。
-			opacity = 1
-		case name == "minecraft:powder_snow":
-			opacity = 1
-		case name == "minecraft:glass", name == "minecraft:glass_pane",
-			strings.HasSuffix(name, "_stained_glass"),
-			strings.HasSuffix(name, "_stained_glass_pane"):
-			opacity = 0
-		case name == "minecraft:light", name == "minecraft:structure_void",
-			name == "minecraft:ice", name == "minecraft:blue_ice",
-			name == "minecraft:frosted_ice", name == "minecraft:slime_block",
-			name == "minecraft:honey_block":
-			// 这些方块有完整/接近完整的碰撞形状，但原版对光照基本透明。
-			opacity = 0
-		case isFullCube(state):
-			opacity = lightMaxLevel
-		}
-		lightProps[id] = lightProperty{emission: emission, opacity: opacity}
-	}
-}
-
-// isFullCube 报告方块碰撞形状是否为完整 16×16×16 立方体。原版
-// `canOcclude`（getLightBlock=15）只对完整方块成立，不能用“任意碰撞形状”
-// 代替，否则台阶/楼梯/栅栏会把光照错误地完全遮住。
-func isFullCube(state uint16) bool {
-	shape := registry.BlockStateShape(state)
-	if len(shape) != 1 {
-		return false
-	}
-	box := shape[0]
-	return box == (registry.ShapeBox{X1: 0, Y1: 0, Z1: 0, X2: 16, Y2: 16, Z2: 16})
-}
-
-// lightEmissionFor 返回方块状态的发光等级。属性方块（蜡烛、营火、红石灯、
-// 红石矿等）根据 lit/berries 等状态区分；其余按方块名查表。
-func lightEmissionFor(name string, props map[string]string) uint8 {
-	lit := props == nil || props["lit"] != "false"
-	switch name {
-	case "minecraft:lava", "minecraft:fire", "minecraft:glowstone",
-		"minecraft:jack_o_lantern", "minecraft:beacon", "minecraft:sea_lantern",
-		"minecraft:end_portal", "minecraft:end_gateway", "minecraft:conduit",
-		"minecraft:shroomlight", "minecraft:lantern", "minecraft:ochre_froglight",
-		"minecraft:verdant_froglight", "minecraft:pearlescent_froglight",
-		"minecraft:lava_cauldron", "minecraft:light":
-		return 15
-	case "minecraft:soul_fire", "minecraft:soul_lantern", "minecraft:crying_obsidian":
-		return 10
-	case "minecraft:campfire":
-		if lit {
-			return 15
-		}
-		return 0
-	case "minecraft:soul_campfire":
-		if lit {
-			return 10
-		}
-		return 0
-	case "minecraft:torch", "minecraft:wall_torch", "minecraft:copper_torch",
-		"minecraft:copper_wall_torch", "minecraft:end_rod":
-		return 14
-	case "minecraft:soul_torch", "minecraft:soul_wall_torch":
-		return 10
-	case "minecraft:redstone_torch", "minecraft:redstone_wall_torch",
-		"minecraft:enchanting_table", "minecraft:ender_chest", "minecraft:glow_lichen":
-		return 7
-	case "minecraft:redstone_lamp", "minecraft:copper_bulb", "minecraft:exposed_copper_bulb",
-		"minecraft:weathered_copper_bulb", "minecraft:oxidized_copper_bulb",
-		"minecraft:waxed_copper_bulb", "minecraft:waxed_exposed_copper_bulb",
-		"minecraft:waxed_weathered_copper_bulb", "minecraft:waxed_oxidized_copper_bulb":
-		if lit {
-			return 15
-		}
-		return 0
-	case "minecraft:furnace", "minecraft:blast_furnace", "minecraft:smoker":
-		// 点燃的熔炉族原版发光 13。
-		if props == nil || props["lit"] == "true" {
-			return 13
-		}
-		return 0
-	case "minecraft:redstone_ore", "minecraft:deepslate_redstone_ore":
-		if props == nil || props["lit"] == "true" {
-			return 9
-		}
-		return 0
-	case "minecraft:amethyst_cluster":
-		return 5
-	case "minecraft:large_amethyst_bud":
-		return 4
-	case "minecraft:medium_amethyst_bud":
-		return 2
-	case "minecraft:small_amethyst_bud", "minecraft:brown_mushroom",
-		"minecraft:brewing_stand", "minecraft:end_portal_frame", "minecraft:dragon_egg",
-		"minecraft:sculk_sensor":
-		return 1
-	case "minecraft:magma_block":
-		return 3
-	case "minecraft:nether_portal":
-		return 11
-	case "minecraft:sculk_catalyst":
-		return 6
-	case "minecraft:calibrated_sculk_sensor":
-		return 2
-	case "minecraft:sea_pickle":
-		count := 1
-		if props != nil {
-			if value, err := strconv.Atoi(props["pickles"]); err == nil {
-				count = value
-			}
-		}
-		level := 3 + 3*count
-		if level > 15 {
-			level = 15
-		}
-		return uint8(level)
-	case "minecraft:respawn_anchor":
-		charges := 0
-		if props != nil {
-			if value, err := strconv.Atoi(props["charges"]); err == nil {
-				charges = value
-			}
-		}
-		return uint8(charges * 15 / 4)
-	case "minecraft:glow_berries":
-		return 14
-	case "minecraft:firefly_bush":
-		return 2
-	case "minecraft:cave_vines", "minecraft:cave_vines_plant":
-		// 只有带浆果的状态发光；属性缺失时按原版默认（无浆果）处理。
-		if props != nil && props["berries"] == "true" {
-			return 14
-		}
-		return 0
-	}
-	if strings.HasSuffix(name, "_candle") || strings.HasSuffix(name, "_candle_cake") {
-		if lit {
-			return 3
-		}
-		return 0
-	}
-	return 0
+	emission, block := registry.BlockLightAttributes(state)
+	return lightProperty{emission: emission, opacity: block}
 }
 
 // lightIndex 返回方块在 nibble 数组中的字节下标与半字节位置。
@@ -916,6 +740,37 @@ func (w *World) EncodeLightUpdatesAround(x, z int) [][]byte {
 		}
 	}
 	return packets
+}
+
+// RawBrightnessAt 返回原版 Level.getRawBrightness(pos, skyDarken)：
+// max(blockLight, max(0, skyLight-skyDarken))。一次区块查找同时读取两个
+// 光照数组，避免农业随机刻等热路径对同一位置做两次 World.LightAt。
+// ok=false 表示区块未加载或坐标越界，此时 value=0（保守回退）。
+func (w *World) RawBrightnessAt(x, y, z, skyDarken int) (value int, ok bool) {
+	if _, valid := SectionIndex(y); !valid {
+		return 0, false
+	}
+	pos := ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}
+	w.mu.RLock()
+	chunk := w.chunks[pos]
+	w.mu.RUnlock()
+	if chunk == nil {
+		return 0, false
+	}
+	chunk.EnsureLight()
+	localX, localZ := floorMod(x, SectionSize), floorMod(z, SectionSize)
+	chunk.lightMu.RLock()
+	light := chunk.light
+	block := int(chunk.lightValueLocked(light, false, localX, y, localZ))
+	sky := int(chunk.lightValueLocked(light, true, localX, y, localZ))
+	chunk.lightMu.RUnlock()
+	if sky -= skyDarken; sky < 0 {
+		sky = 0
+	}
+	if block > sky {
+		return block, true
+	}
+	return sky, true
 }
 
 // LightAt 返回世界坐标处的光照值；区块未加载时返回 0，天空光在区块

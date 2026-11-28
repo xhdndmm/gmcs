@@ -223,3 +223,18 @@ func TestDimensionPersistsAcrossReconnect(t *testing.T) {
 			px, py, pz, netherX, netherY, netherZ)
 	}
 }
+
+// TestSpawnInfoSeaLevelPerDimension 验证 Login/Respawn 共用的 SpawnInfo
+// 使用各维度 noise_settings 的 sea_level：overworld 63、nether 32、end 0。
+func TestSpawnInfoSeaLevelPerDimension(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "SeaLevelInfo")
+	for _, dimension := range world.AllDimensions() {
+		info := instance.spawnInfo(dimension, 0)
+		if want := int32(dimension.SeaLevel()); info.SeaLevel != want {
+			t.Fatalf("%s SpawnInfo.SeaLevel = %d, want %d", dimension, info.SeaLevel, want)
+		}
+	}
+}

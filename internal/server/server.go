@@ -706,7 +706,7 @@ func (s *Server) spawnInfo(dim world.Dimension, gameMode uint8) protocol.SpawnIn
 		HashedSeed:       s.config.WorldSeed,
 		GameMode:         gameMode,
 		PreviousGameMode: 0xFF, // 未定义
-		SeaLevel:         world.SeaLevel,
+		SeaLevel:         int32(dim.SeaLevel()),
 	}
 }
 

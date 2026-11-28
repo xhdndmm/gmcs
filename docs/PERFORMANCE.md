@@ -2026,6 +2026,75 @@ oracle 对 Change Difficulty/Update/Remove Mob Effect 通过。
   与缓降短路。
 - 未实现生命提升属性 / 客户端属性同步、喷溅与滞留药水、药箭和效果粒子。
 
+### 3.60 官方逐状态光照数据（2026-11-29）
+
+- 新增 `tools/vgoracle/BlockLight.java`：对官方 1.21.11 服务端 jar 执行
+  bootstrap 后，反射读取 `Block.BLOCK_STATE_REGISTRY`，逐状态调用
+  `BlockStateBase.getLightEmission()` / `getLightBlock()`，导出
+  `id emission block` 快照。
+- `tools/genregistries` 新增 `-light <snapshot>`：读取快照并生成
+  `internal/registry/light_generated.go`，按状态 ID 交错保存两个
+  `[]uint8` 值；运行时 `BlockLightAttributes(state)` 只做一次边界检查和
+  两次下标访问，不再做字符串/属性匹配。
+- 规模：29671 个方块状态，运行时表 59342 字节（约 58 KiB），生成源码约
+  180 KiB；官方快照 gzip 后约 71 KiB，放在
+  `internal/registry/testdata/block_light_1.21.11.txt.gz`。
+- 正确性：`TestBlockLightMatchesOfficialSnapshot` 对全部 29671 个状态逐项
+  比对快照，并断言表长度 = 方块状态总数；`TestBlockLightSpecialStates`
+  覆盖树叶、水、单/双台阶、积雪层、冰、黏液块、屏障、火把、萤石、
+  海晶灯、末地传送门、光源方块，以及熔炉/红石矿/红石灯/铜灯/蜡烛/营火的
+  lit/unlit 状态。
+- 基准（`BenchmarkChunkEnsureLightVanilla`，同机、`-benchtime=5x`、
+  两个样本，包含区块生成 + 光照初始化）：
+
+  | 版本 | ns/op | B/op | allocs/op |
+  |---|---:|---:|---:|
+  | 手工表（HEAD 基线） | 727,472,358 / 727,940,692 | 108,604,708 / 108,529,972 | 151,076 / 150,877 |
+  | 官方逐状态表 | 720,683,249 / 723,790,949 | 108,509,161 / 108,500,433 | 151,064 / 150,874 |
+
+  差异在测量噪声范围内，没有观察到回退；该 benchmark 的主要成本仍是区块
+  生成，不用于宣称光照传播本身的加速。
+- 测试基础设施：`expectPlayPacket` 的等待上限从 5 秒调整为 20 秒。race
+  模式下首次生成主世界/下界区块可能超过 10 秒，原上限会把正常生成误判为
+  丢包；该调整只影响测试等待，不改变生产代码路径。
+- 已知限制：官方数据只替换了方块状态的 `lightEmission`/`lightBlock`；
+  光照数组持久化、异步限流调度和真实客户端视觉验证仍按 TODO 光照引擎
+  条目中的剩余项处理。
+
+### 3.61 光照玩法判定与海平面数据化（2026-11-29）
+
+- **农业光照**：`cropLightLevel` 从“上方整列无方块”改为原版
+  `Level.getRawBrightness(pos,0) = max(blockLight, skyLight)`；新增
+  `World.RawBrightnessAt`，一次区块查找同时读取两个 nibble 数组，避免
+  每株作物两次 `World.LightAt`。区块未加载/光照未就绪时返回 0，作物不生长。
+- **阳光燃烧**：僵尸/骷髅的 `Mob.isSunBurnTick` 天空判定从“头顶有碰撞方块”
+  改为光照引擎 `canSeeSky`（天空光 15）。石头/树叶降低天空光时不点燃；
+  玻璃 lightBlock=0，天空光仍为 15，因此玻璃屋顶下仍会点燃。
+- **自然刷怪**：敌对生成改为 `Monster.isDarkEnoughToSpawn` 语义：
+  `monster_spawn_block_light_limit`、`monster_spawn_light_level`
+  （`IntProvider` 采样）、天空光随机门槛、雷暴时 skyDarken=10；参数来自
+  官方 `data/minecraft/dimension_type/*.json`，已加入
+  `internal/world/vanilla/data/worldgen.json.gz` 的 `dimension_types`。
+- **海平面**：各维度 `sea_level` 直接读取 `noise_settings`：
+  overworld 63（最高水方块 62）、nether 32、end 0；`world.SeaLevel` 改为 63，
+  Login/Respawn 的 `SpawnInfo.SeaLevel` 按维度调用 `Dimension.SeaLevel()`。
+- 测试：`TestPlantAndGrowCropWithTorchLight`、`TestCropDoesNotGrowInDarkRoom`、
+  `TestCropLightUnloadedChunkConservative`、`TestSunBurnUsesSkyLight`、
+  `TestSpawnLightUsesDimensionLimits`、`TestSpawnLightUnloadedChunkConservative`、
+  `TestDimensionSeaLevelsFromData`、`TestSpawnInfoSeaLevelPerDimension` 等。
+- Benchmark（同机，`-count=3`；基线与当前工作树分两次运行）：
+
+  | 基准 | HEAD 基线 | 本批 |
+  |---|---:|---:|
+  | `BenchmarkCropTick256` | 26,583 / 26,727 / 26,550 ns/op | 26,473 / 26,437 / 26,498 ns/op |
+  | `BenchmarkServerTick` | 16,316 / 16,971 / 16,768 ns/op | 16,048 / 18,030 / 17,738 ns/op |
+
+  `CropTick256` 未回退；`ServerTick` 的样本波动较大，均值与基线同量级，
+  未观察到稳定回退。两者 `allocs/op` 均保持 0/1。
+- 已知限制：`skyDarken` 仍用昼/夜二值近似（白天 1、夜晚 11），未读取
+  原版 timeline 的连续 `sky_light_level`；自然刷怪候选点仍在地表附近，
+  未实现完整洞穴刷怪循环。
+
 ## 4. 尚未覆盖
 
 - 真实多玩家并发负载（登录风暴、区块流式加载压测、实体密度压力）；

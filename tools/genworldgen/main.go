@@ -13,6 +13,8 @@
 //     （多噪声群系源的参数范围表）
 //   - data/minecraft/worldgen/configured_carver/*.json 与群系 carvers 引用
 //   - configured_feature / placed_feature 定义与群系 features 阶段引用
+//   - data/minecraft/dimension_type/{overworld,the_nether,the_end}.json
+//     （刷怪亮度参数与维度光照属性）
 //
 // 只保留原版 overworld 相关条目，避免把整个数据包塞进仓库；条目以
 // “minecraft:<相对路径去扩展名>” 作为键（如 minecraft:overworld/continents）。
@@ -50,6 +52,7 @@ type bundle struct {
 	ConfiguredFeatures map[string]json.RawMessage `json:"configured_features"`
 	PlacedFeatures     map[string]json.RawMessage `json:"placed_features"`
 	BiomeFeatures      map[string]json.RawMessage `json:"biome_features"`
+	DimensionTypes     map[string]json.RawMessage `json:"dimension_types"`
 	CarverReplaceables []string                   `json:"carver_replaceables"`
 	// Biomes 只保留气候相关字段（temperature/downfall/has_precipitation/
 	// temperature_modifier），地表规则的 temperature 条件与降雪判定需要它们。
@@ -114,6 +117,7 @@ func main() {
 		ConfiguredFeatures: map[string]json.RawMessage{},
 		PlacedFeatures:     map[string]json.RawMessage{},
 		BiomeFeatures:      map[string]json.RawMessage{},
+		DimensionTypes:     map[string]json.RawMessage{},
 		Biomes:             map[string]json.RawMessage{},
 	}
 	if result.Version == "" {
@@ -187,6 +191,34 @@ func main() {
 	if err := collect("configured_carver", nil, result.ConfiguredCarvers); err != nil {
 		fmt.Fprintf(os.Stderr, "提取 configured_carver 失败: %v\n", err)
 		os.Exit(1)
+	}
+	// dimension_type 不在 worldgen/ 目录下；只保留三个维度，供刷怪亮度与
+	// 维度光照属性使用。
+	dimensionPrefix := dataPrefix + "dimension_type/"
+	for name, file := range files {
+		if !strings.HasPrefix(name, dimensionPrefix) || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		key := "minecraft:" + strings.TrimSuffix(strings.TrimPrefix(name, dimensionPrefix), ".json")
+		if key != "minecraft:overworld" && key != "minecraft:the_nether" && key != "minecraft:the_end" {
+			continue
+		}
+		raw, err := readFile(file)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "提取 dimension_type %s 失败: %v\n", key, err)
+			os.Exit(1)
+		}
+		var probe any
+		if err := json.Unmarshal(raw, &probe); err != nil {
+			fmt.Fprintf(os.Stderr, "dimension_type %s 非法 JSON: %v\n", key, err)
+			os.Exit(1)
+		}
+		compact, err := json.Marshal(probe)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "序列化 dimension_type %s 失败: %v\n", key, err)
+			os.Exit(1)
+		}
+		result.DimensionTypes[key] = compact
 	}
 	if err := collect("configured_feature", nil, result.ConfiguredFeatures); err != nil {
 		fmt.Fprintf(os.Stderr, "提取 configured_feature 失败: %v\n", err)

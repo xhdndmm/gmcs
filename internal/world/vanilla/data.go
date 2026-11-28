@@ -67,6 +67,9 @@ type Data struct {
 	PlacedFeatures     map[string]json.RawMessage
 	// BiomeFeatures 是群系按 generation step 分组的 placed_feature 引用。
 	BiomeFeatures map[string]json.RawMessage
+	// DimensionTypes 是原版 dimension_type JSON（仅 overworld/the_nether/the_end），
+	// 提供刷怪亮度参数与维度光照属性。
+	DimensionTypes map[string]json.RawMessage
 	// CarverReplaceables 是原版 overworld_carver_replaceables 标签递归展开结果。
 	CarverReplaceables []string
 	// Biomes 是群系气候数据（只保留 temperature/downfall/has_precipitation/
@@ -119,6 +122,7 @@ type rawBundle struct {
 	ConfiguredFeatures map[string]json.RawMessage `json:"configured_features"`
 	PlacedFeatures     map[string]json.RawMessage `json:"placed_features"`
 	BiomeFeatures      map[string]json.RawMessage `json:"biome_features"`
+	DimensionTypes     map[string]json.RawMessage `json:"dimension_types"`
 	CarverReplaceables []string                   `json:"carver_replaceables"`
 	Biomes             map[string]json.RawMessage `json:"biomes"`
 }
@@ -153,6 +157,7 @@ func loadFrom(fs embed.FS, name string) (*Data, error) {
 		ConfiguredFeatures: raw.ConfiguredFeatures,
 		PlacedFeatures:     raw.PlacedFeatures,
 		BiomeFeatures:      raw.BiomeFeatures,
+		DimensionTypes:     raw.DimensionTypes,
 		CarverReplaceables: raw.CarverReplaceables,
 		Biomes:             raw.Biomes,
 	}
@@ -363,6 +368,62 @@ func (d *Data) NoiseSetting(name string) (NoiseSetting, error) {
 		OreVeinsEnabled: parsed.OreVeinsEnabled,
 		Router:          parsed.Router,
 		Raw:             raw,
+	}, nil
+}
+
+// DimensionSettings 是 dimension_type 中与服务器刷怪/光照相关的字段。
+type DimensionSettings struct {
+	Name                        string
+	AmbientLight                float32
+	HasSkyLight                 bool
+	MonsterSpawnBlockLightLimit int
+	monsterSpawnLight           intProvider
+}
+
+// SampleMonsterSpawnLight 按原版 IntProvider 采样刷怪亮度上限。
+// nextInt 必须对应 RandomSource.nextInt(bound)。
+func (d DimensionSettings) SampleMonsterSpawnLight(nextInt func(int) int) int {
+	return d.monsterSpawnLight.sampleWith(nextInt, nil)
+}
+
+// MonsterSpawnLightMax 返回刷怪亮度 IntProvider 的最大值，便于日志与测试。
+func (d DimensionSettings) MonsterSpawnLightMax() int {
+	switch d.monsterSpawnLight.kind {
+	case "constant":
+		return d.monsterSpawnLight.constant
+	default:
+		return d.monsterSpawnLight.maximum
+	}
+}
+
+// DimensionType 返回指定维度的 dimension_type 设置。
+func (d *Data) DimensionType(name string) (DimensionSettings, error) {
+	raw, ok := d.DimensionTypes[name]
+	if !ok {
+		return DimensionSettings{}, fmt.Errorf("缺少 dimension_type %s", name)
+	}
+	var parsed struct {
+		AmbientLight                float32         `json:"ambient_light"`
+		HasSkyLight                 bool            `json:"has_skylight"`
+		MonsterSpawnBlockLightLimit int             `json:"monster_spawn_block_light_limit"`
+		MonsterSpawnLightLevel      json.RawMessage `json:"monster_spawn_light_level"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return DimensionSettings{}, fmt.Errorf("解析 dimension_type %s 失败：%w", name, err)
+	}
+	spawnLight, err := parseIntProvider(parsed.MonsterSpawnLightLevel)
+	if err != nil {
+		return DimensionSettings{}, fmt.Errorf("解析 %s 的 monster_spawn_light_level 失败：%w", name, err)
+	}
+	if limit := parsed.MonsterSpawnBlockLightLimit; limit < 0 || limit > 15 {
+		return DimensionSettings{}, fmt.Errorf("dimension_type %s 的 monster_spawn_block_light_limit=%d 越界", name, limit)
+	}
+	return DimensionSettings{
+		Name:                        name,
+		AmbientLight:                parsed.AmbientLight,
+		HasSkyLight:                 parsed.HasSkyLight,
+		MonsterSpawnBlockLightLimit: parsed.MonsterSpawnBlockLightLimit,
+		monsterSpawnLight:           spawnLight,
 	}, nil
 }
 

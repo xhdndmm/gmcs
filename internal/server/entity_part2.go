@@ -371,34 +371,43 @@ func (s *Server) trySpawnMob(players []*session) {
 	s.addMob(dim, kind, float64(blockX)+0.5, float64(spawnY), float64(blockZ)+0.5)
 }
 
-// spawnLightAllowed 应用原版刷怪的光照门槛：
-//   - 敌对生物需要局部光照 ≤ 7（夜晚天空光按 skyDarken=11 折算）；
-//   - 被动生物需要局部光照 ≥ 9。
+// spawnLightAllowed 应用原版刷怪的光照门槛。
 //
-// 天空光数组保存的是 15，不随时钟变化；这里按原版
-// getMaxLocalRawBrightness 的 skyDarken 规则把天空光折算成夜间 4。
+// 敌对生物对照 Monster.isDarkEnoughToSpawn：
+//   - 天空光 > random.nextInt(32) 时拒绝；
+//   - 方块光 > dimension_type.monster_spawn_block_light_limit 时拒绝；
+//   - max(blockLight, skyLight-skyDarken) 必须 ≤
+//     dimension_type.monster_spawn_light_level.sample(random)。
+//
+// 雷暴时原版把 skyDarken 固定为 10（Level.getMaxLocalRawBrightness(pos,10)）。
+// 被动生物使用 getRawBrightness(pos,0) ≥ 9，避免夜晚天光被错误扣减。
+// 区块未加载/光照未就绪时保守返回 false。
 func (s *Server) spawnLightAllowed(w *world.World, dim world.Dimension, x, y, z int, passive bool) bool {
-	blockLight := int(w.LightAt(x, y, z, false))
-	if dim != world.DimensionOverworld {
-		// 下界/末地没有天空光，只检查方块光。
-		if passive {
-			return blockLight >= 9
-		}
-		return blockLight <= 7
+	if w == nil || !w.ChunkLoaded(x, z) {
+		return false
 	}
-	skyLight := int(w.LightAt(x, y, z, true))
-	skyDarken := 1
-	if s.isNight() {
-		skyDarken = 11
-	}
-	if skyLight -= skyDarken; skyLight < 0 {
-		skyLight = 0
-	}
-	local := max(blockLight, skyLight)
 	if passive {
-		return local >= 9
+		raw, ok := rawBrightness(w, x, y, z, 0)
+		return ok && raw >= 9
 	}
-	return local <= 7
+	settings := dim.DimensionSettings()
+	skyLight := int(w.LightAt(x, y, z, true))
+	if skyLight > s.nextInt(32) {
+		return false
+	}
+	blockLight := int(w.LightAt(x, y, z, false))
+	if limit := settings.MonsterSpawnBlockLightLimit; limit < 15 && blockLight > limit {
+		return false
+	}
+	skyDarken := s.skyDarken()
+	if s.isThundering() {
+		skyDarken = 10
+	}
+	raw, ok := rawBrightness(w, x, y, z, skyDarken)
+	if !ok {
+		return false
+	}
+	return raw <= settings.SampleMonsterSpawnLight(s.nextInt)
 }
 
 // pickSpawnKind 按权重挑选一种可生成的生物：hostile 为 true 时挑选敌对

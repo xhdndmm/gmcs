@@ -75,6 +75,24 @@ func setFarmland(t *testing.T, instance *Server, x, y, z, moisture int) uint16 {
 	return state
 }
 
+// darkPocket 在 surface 下方 3 格处挖一个 1×2 的封闭空间并铺耕地，
+// 返回耕地 y。周围是实心石头，局部光照为 0，用于测试无光/火把照明。
+func darkPocket(t *testing.T, instance *Server, x, surface, z int) (groundY int) {
+	t.Helper()
+	groundY = surface - 3
+	w := instance.testWorld()
+	setFarmland(t, instance, x, groundY, z, 7)
+	w.SetBlock(x, groundY+1, z, world.AirBlock)
+	w.SetBlock(x, groundY+2, z, world.AirBlock)
+	return groundY
+}
+
+// darkFarmSpot 用测试平台的 y=64 地面创建地下暗室。
+func darkFarmSpot(t *testing.T, instance *Server, x, z int) int {
+	t.Helper()
+	return darkPocket(t, instance, x, hopperTestPad(t, instance, x, z, 4), z)
+}
+
 // TestHoeTillsSoil 验证锄头把泥土变为耕地并消耗 1 点耐久（e2e）。
 func TestHoeTillsSoil(t *testing.T) {
 	cfg := config.Default()
@@ -250,15 +268,9 @@ func TestPlantCropRequiresSkyLight(t *testing.T) {
 	instance, conn := joinServer(t, cfg, "PlanterDark")
 	defer conn.Close()
 
-	x, groundY, z := farmTestSpot(t, instance)
+	x, surface, z := farmTestSpot(t, instance)
+	groundY := darkPocket(t, instance, x, surface, z)
 	w := instance.testWorld()
-	setFarmland(t, instance, x, groundY, z, 0)
-	stone, ok := registry.BlockStateIDs["minecraft:stone"]
-	if !ok {
-		t.Fatal("缺少石头方块状态")
-	}
-	// 作物位置的整列上方被方块遮挡 → 天光近似为 0。
-	w.SetBlock(x, groundY+2, z, stone)
 
 	player := activeSession(t, instance, "PlanterDark")
 	player.inventory.Set(item.SlotHotbarStart, testStack(t, "minecraft:wheat_seeds", 5))
@@ -272,6 +284,77 @@ func TestPlantCropRequiresSkyLight(t *testing.T) {
 	}
 	if count := player.inventory.Get(item.SlotHotbarStart).Count; count != 5 {
 		t.Fatalf("失败的种植不应消耗种子：count=%d", count)
+	}
+}
+
+// TestPlantAndGrowCropWithTorchLight 验证封闭室内火把照明可种植并生长：
+// CropBlock 使用 getRawBrightness(pos,0)（block/sky 取最大），不要求露天。
+func TestPlantAndGrowCropWithTorchLight(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "TorchFarmer")
+	defer conn.Close()
+
+	x, surface, z := farmTestSpot(t, instance)
+	groundY := darkPocket(t, instance, x, surface, z)
+	w := instance.testWorld()
+	torch, ok := registry.BlockStateIDs["minecraft:torch"]
+	if !ok {
+		t.Fatal("缺少火把方块状态")
+	}
+	// 火把放在作物同一层、相邻的实心石头上；中心作物光照为 13。
+	w.SetBlock(x+1, groundY, z, world.StoneBlock)
+	w.SetBlock(x+1, groundY+1, z, torch)
+	if light := cropLightLevel(w, x, groundY+1, z); light < cropPlaceLight {
+		t.Fatalf("火把照明不足：light=%d, want ≥%d", light, cropPlaceLight)
+	}
+
+	player := activeSession(t, instance, "TorchFarmer")
+	player.inventory.Set(item.SlotHotbarStart, testStack(t, "minecraft:wheat_seeds", 1))
+	sendUseItemOn(t, conn, x, groundY, z, 1)
+	waitFor(t, func() bool {
+		_, ok := registry.BlockStateAge(w.BlockAt(x, groundY+1, z))
+		return ok
+	}, "火把照明下应能种下作物")
+
+	for i := 0; i < 500000; i++ {
+		instance.tickCrops()
+		if age, ok := registry.BlockStateAge(w.BlockAt(x, groundY+1, z)); ok && age > 0 {
+			return
+		}
+	}
+	t.Fatal("火把照明的室内小麦在 500000 tick 内未生长")
+}
+
+// TestCropDoesNotGrowInDarkRoom 验证没有光源的封闭室内作物不生长。
+func TestCropDoesNotGrowInDarkRoom(t *testing.T) {
+	instance := newHopperTestServer(t)
+	x, z := 40, 40
+	groundY := darkFarmSpot(t, instance, x, z)
+	w := instance.testWorld()
+	wheat, ok := registry.BlockStateIDs["minecraft:wheat"]
+	if !ok {
+		t.Fatal("缺少小麦方块状态")
+	}
+	w.SetBlock(x, groundY+1, z, wheat)
+	if light := cropLightLevel(w, x, groundY+1, z); light >= cropGrowthLight {
+		t.Fatalf("封闭室内仍有光照：light=%d", light)
+	}
+	instance.registerCrop(world.DimensionOverworld, x, groundY+1, z)
+	for i := 0; i < 50000; i++ {
+		instance.tickCrops()
+		if age, ok := registry.BlockStateAge(w.BlockAt(x, groundY+1, z)); ok && age > 0 {
+			t.Fatalf("无光室内作物不应生长（age=%d）", age)
+		}
+	}
+}
+
+// TestCropLightUnloadedChunkConservative 验证未加载区块的作物光照回退为 0。
+func TestCropLightUnloadedChunkConservative(t *testing.T) {
+	instance := newHopperTestServer(t)
+	if light := cropLightLevel(instance.testWorld(), 100000, 100, 100000); light != 0 {
+		t.Fatalf("未加载区块 cropLightLevel = %d, want 0", light)
 	}
 }
 

@@ -33,6 +33,57 @@ func TestLoadData(t *testing.T) {
 	}
 }
 
+// TestDimensionSettingsMatchOfficialData 验证各维度海平面与刷怪亮度参数来自
+// 官方 dimension_type / noise_settings 数据。
+func TestDimensionSettingsMatchOfficialData(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		noise      string
+		dimension  string
+		seaLevel   int
+		skyLight   bool
+		blockLimit int
+		spawnMax   int
+	}{
+		{"minecraft:overworld", "minecraft:overworld", 63, true, 0, 7},
+		{"minecraft:nether", "minecraft:the_nether", 32, false, 15, 7},
+		{"minecraft:end", "minecraft:the_end", 0, true, 0, 15},
+	}
+	for _, tc := range cases {
+		setting, err := data.NoiseSetting(tc.noise)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if setting.SeaLevel != tc.seaLevel {
+			t.Fatalf("%s sea_level = %d, want %d", tc.noise, setting.SeaLevel, tc.seaLevel)
+		}
+		dim, err := data.DimensionType(tc.dimension)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dim.HasSkyLight != tc.skyLight {
+			t.Fatalf("%s has_skylight = %v, want %v", tc.dimension, dim.HasSkyLight, tc.skyLight)
+		}
+		if dim.MonsterSpawnBlockLightLimit != tc.blockLimit {
+			t.Fatalf("%s monster_spawn_block_light_limit = %d, want %d",
+				tc.dimension, dim.MonsterSpawnBlockLightLimit, tc.blockLimit)
+		}
+		if dim.MonsterSpawnLightMax() != tc.spawnMax {
+			t.Fatalf("%s monster_spawn_light_level max = %d, want %d",
+				tc.dimension, dim.MonsterSpawnLightMax(), tc.spawnMax)
+		}
+		if got := dim.SampleMonsterSpawnLight(func(int) int { return 0 }); got < 0 || got > tc.spawnMax {
+			t.Fatalf("%s spawn light min sample = %d, want [0,%d]", tc.dimension, got, tc.spawnMax)
+		}
+		if got := dim.SampleMonsterSpawnLight(func(bound int) int { return bound - 1 }); got < 0 || got > tc.spawnMax {
+			t.Fatalf("%s spawn light max sample = %d, want [0,%d]", tc.dimension, got, tc.spawnMax)
+		}
+	}
+}
+
 // TestOverworldRouterResolves 验证 overworld 噪声路由表的关键项都能解析为
 // 密度函数，且落雷/地形相关的名字与预期一致。
 func TestOverworldRouterResolves(t *testing.T) {

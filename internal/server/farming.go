@@ -317,17 +317,11 @@ func farmlandNearWater(w *world.World, x, y, z int) bool {
 	return false
 }
 
-// cropLightLevel 返回作物位置的近似光照值：正上方整列没有方块时记为 15，
-// 否则记为 0（gmcs 无光照引擎，见文件头已知近似）。
+// cropLightLevel 对应原版 CropBlock.hasSufficientLight / randomTick 使用的
+// level.getRawBrightness(pos, 0)：max(blockLight, skyLight)，不做昼夜扣减。
+// 区块未加载或光照未就绪时返回 0（保守回退：不能种植/生长）。
 func cropLightLevel(w *world.World, x, y, z int) int {
-	column, ok := w.ColumnAt(x, z)
-	if !ok {
-		return 0
-	}
-	if column.HasTop && column.TopY > y {
-		return 0
-	}
-	return 15
+	return localRawBrightness(w, x, y, z, 0)
 }
 
 // cropRandomTick 是原版 CropBlock.randomTick 的随机数判定部分：
