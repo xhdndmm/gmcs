@@ -52,10 +52,16 @@ const (
 	legacyRandomIncrement  = uint64(0xB)
 )
 
-// legacyRandom 是原版 LegacyRandomSource。地物和雕刻器的 WorldgenRandom
-// 仍使用这条 48 位 LCG 随机流，而密度噪声使用 Xoroshiro。
+// legacyRandom 既承载原版 LegacyRandomSource 的 48 位 LCG，也可以通过
+// xoroshiro 字段切换成 BitRandomSource(XoroshiroRandomSource) 的语义。
+//
+// 1.21.11 中雕刻器使用 WorldgenRandom(new LegacyRandomSource(...))，而
+// 地物装饰使用 WorldgenRandom(new XoroshiroRandomSource(...))。两者共享
+// BitRandomSource 的 nextInt/nextLong/nextFloat/nextDouble 组合方式，区别
+// 只在底层 next(bits) 的来源，因此用一个类型加后端指针即可精确复刻。
 type legacyRandom struct {
 	seed           uint64
+	xoroshiro      *Xoroshiro
 	gaussianCached bool
 	gaussianValue  float64
 }
@@ -66,12 +72,25 @@ func newLegacyRandom(seed int64) *legacyRandom {
 	return random
 }
 
+// newFeatureRandom 对应地物装饰使用的 new WorldgenRandom(new XoroshiroRandomSource(seed))。
+func newFeatureRandom(seed int64) *legacyRandom {
+	random := &legacyRandom{xoroshiro: NewXoroshiro(seed), gaussianCached: false}
+	return random
+}
+
 func (r *legacyRandom) setSeed(seed int64) {
-	r.seed = (uint64(seed) ^ legacyRandomMultiplier) & legacyRandomMask
+	if r.xoroshiro != nil {
+		r.xoroshiro = NewXoroshiro(seed)
+	} else {
+		r.seed = (uint64(seed) ^ legacyRandomMultiplier) & legacyRandomMask
+	}
 	r.gaussianCached = false
 }
 
 func (r *legacyRandom) next(bits uint) uint32 {
+	if r.xoroshiro != nil {
+		return uint32(uint64(r.xoroshiro.NextLong()) >> (64 - bits))
+	}
 	r.seed = (r.seed*legacyRandomMultiplier + legacyRandomIncrement) & legacyRandomMask
 	return uint32(r.seed >> (48 - bits))
 }
@@ -149,6 +168,12 @@ type worldgenRandom struct {
 
 func newWorldgenRandom() *worldgenRandom {
 	return &worldgenRandom{legacyRandom: newLegacyRandom(0)}
+}
+
+// newFeatureWorldgenRandom 对应 applyBiomeDecoration 里的
+// new WorldgenRandom(new XoroshiroRandomSource(...))。
+func newFeatureWorldgenRandom() *worldgenRandom {
+	return &worldgenRandom{legacyRandom: newFeatureRandom(0)}
 }
 
 // setDecorationSeed 对应 WorldgenRandom.setDecorationSeed：

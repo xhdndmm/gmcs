@@ -1,0 +1,596 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package vanilla
+
+import (
+	"fmt"
+	"math"
+	"strings"
+
+	"gmcs/internal/registry"
+)
+
+func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z, height int, leaves []featurePosition) {
+	for _, decorator := range configuration.decorators {
+		switch decorator.kind {
+		case "minecraft:trunk_vine":
+			for trunkY := y; trunkY < y+height; trunkY++ {
+				for _, direction := range [][3]int{{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}} {
+					if random.nextIntBounded(3) == 0 {
+						continue
+					}
+					px, pz := x+direction[0], z+direction[2]
+					if chunk.InRange(px, trunkY, pz) && chunk.BlockAt(px, trunkY, pz).IsAir() {
+						properties := map[string]string{"north": "false", "south": "false", "east": "false", "west": "false", "up": "false", "down": "false"}
+						switch direction {
+						case [3]int{0, 0, -1}:
+							properties["north"] = "true"
+						case [3]int{0, 0, 1}:
+							properties["south"] = "true"
+						case [3]int{-1, 0, 0}:
+							properties["west"] = "true"
+						case [3]int{1, 0, 0}:
+							properties["east"] = "true"
+						}
+						chunk.SetBlock(px, trunkY, pz, SurfaceBlock{Name: "minecraft:vine", Properties: properties})
+					}
+				}
+			}
+		case "minecraft:leave_vine":
+			for _, leaf := range leaves {
+				for _, direction := range [][3]int{{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}} {
+					if random.nextFloat() >= decorator.probability {
+						continue
+					}
+					px, pz := leaf.x+direction[0], leaf.z+direction[2]
+					py := leaf.y
+					if !chunk.InRange(px, py, pz) || !chunk.BlockAt(px, py, pz).IsAir() {
+						continue
+					}
+					properties := map[string]string{"north": "false", "south": "false", "east": "false", "west": "false", "up": "false", "down": "false"}
+					switch direction {
+					case [3]int{0, 0, -1}:
+						properties["north"] = "true"
+					case [3]int{0, 0, 1}:
+						properties["south"] = "true"
+					case [3]int{-1, 0, 0}:
+						properties["west"] = "true"
+					case [3]int{1, 0, 0}:
+						properties["east"] = "true"
+					}
+					chunk.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:vine", Properties: properties})
+					for extension := 1; extension <= 4; extension++ {
+						if !chunk.InRange(px, py-extension, pz) || !chunk.BlockAt(px, py-extension, pz).IsAir() {
+							break
+						}
+						chunk.SetBlock(px, py-extension, pz, SurfaceBlock{Name: "minecraft:vine", Properties: properties})
+					}
+				}
+			}
+		case "minecraft:cocoa":
+			for trunkY := y; trunkY <= y+2 && trunkY < y+height; trunkY++ {
+				if random.nextFloat() >= decorator.probability {
+					continue
+				}
+				directions := [][3]int{{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}}
+				direction := directions[random.nextIntBounded(len(directions))]
+				px, pz := x+direction[0], z+direction[2]
+				if !chunk.InRange(px, trunkY, pz) || !chunk.BlockAt(px, trunkY, pz).IsAir() {
+					continue
+				}
+				facing := "north"
+				switch direction {
+				case [3]int{0, 0, 1}:
+					facing = "south"
+				case [3]int{-1, 0, 0}:
+					facing = "west"
+				case [3]int{1, 0, 0}:
+					facing = "east"
+				}
+				chunk.SetBlock(px, trunkY, pz, SurfaceBlock{Name: "minecraft:cocoa", Properties: map[string]string{"age": fmt.Sprintf("%d", random.nextIntBounded(3)), "facing": facing}})
+			}
+		case "minecraft:place_on_ground", "minecraft:alter_ground":
+			if decorator.provider == nil {
+				continue
+			}
+			radius := decorator.radius
+			if radius <= 0 {
+				radius = 2
+			}
+			tries := decorator.tries
+			if tries <= 0 {
+				tries = 64
+			}
+			for attempt := 0; attempt < tries; attempt++ {
+				tx := x + random.nextIntBounded(radius*2+1) - radius
+				tz := z + random.nextIntBounded(radius*2+1) - radius
+				ty := y
+				if decorator.height > 0 {
+					ty += random.nextIntBounded(decorator.height*2+1) - decorator.height
+				}
+				if !chunk.InRange(tx, ty+1, tz) || !treeCanReplace(chunk.BlockAt(tx, ty+1, tz)) {
+					continue
+				}
+				ground := chunk.BlockAt(tx, ty, tz)
+				if !isSolidBlock(ground) || isLeafBlock(ground.Name) ||
+					strings.HasSuffix(ground.Name, "_log") || strings.HasSuffix(ground.Name, "_wood") {
+					// 树叶/原木不是 ground 支撑面；在采样前排除，避免为了让
+					// leaf_litter 落在树冠/树干上而额外消耗随机数。
+					continue
+				}
+				// 原版 place_on_ground 的 attemptToPlaceBlockAbove 会检查目标
+				// 方块能否存活；不能只检查下方“非空气”。否则 leaf_litter 会
+				// 被放到树叶/原木等非地面方块顶上，表现为悬空落叶。
+				state := decorator.provider.sample(random)
+				if !simpleBlockCanSurvive(chunk, state, tx, ty+1, tz) {
+					continue
+				}
+				chunk.SetBlock(tx, ty+1, tz, state)
+			}
+		case "minecraft:attached_to_leaves":
+			if decorator.provider == nil || len(decorator.directions) == 0 {
+				continue
+			}
+			excluded := make(map[[3]int]struct{})
+			for _, leaf := range leaves {
+				direction := decorator.directions[random.nextIntBounded(len(decorator.directions))]
+				dx, dy, dz := 0, 0, 0
+				switch direction {
+				case "down":
+					dy = -1
+				case "up":
+					dy = 1
+				case "north":
+					dz = -1
+				case "south":
+					dz = 1
+				case "west":
+					dx = -1
+				case "east":
+					dx = 1
+				default:
+					continue
+				}
+				tx, ty, tz := leaf.x+dx, leaf.y+dy, leaf.z+dz
+				if _, blocked := excluded[[3]int{tx, ty, tz}]; blocked || random.nextFloat() >= decorator.probability {
+					continue
+				}
+				if !chunk.InRange(tx, ty, tz) || !treeCanReplace(chunk.BlockAt(tx, ty, tz)) {
+					continue
+				}
+				chunk.SetBlock(tx, ty, tz, decorator.provider.sample(random))
+				excluded[[3]int{tx, ty, tz}] = struct{}{}
+			}
+		case "minecraft:pale_moss":
+			logs := treeLogPositions(chunk, configuration, x, y, z, height)
+			shuffleFeaturePositions(random, logs)
+			// 原版先以 ground_probability 调用 pale_moss_patch；该地物也由
+			// 群系地物阶段执行，这里保留随机消费顺序，避免后续装饰器偏移。
+			if random.nextFloat() < decorator.groundProbability {
+				// 地面苔藓块由 biome 的 pale_moss_patch 负责；这里不重复铺。
+			}
+			for _, log := range logs {
+				if random.nextFloat() >= decorator.trunkProbability {
+					continue
+				}
+				if !chunk.InRange(log.x, log.y-1, log.z) ||
+					!treeCanReplace(chunk.BlockAt(log.x, log.y-1, log.z)) {
+					continue
+				}
+				addPaleMossHanger(chunk, random, log.x, log.y-1, log.z)
+			}
+			for _, leaf := range leaves {
+				if random.nextFloat() >= decorator.leavesProbability {
+					continue
+				}
+				if !chunk.InRange(leaf.x, leaf.y-1, leaf.z) ||
+					!treeCanReplace(chunk.BlockAt(leaf.x, leaf.y-1, leaf.z)) {
+					continue
+				}
+				addPaleMossHanger(chunk, random, leaf.x, leaf.y-1, leaf.z)
+			}
+		case "minecraft:creaking_heart":
+			if random.nextFloat() >= decorator.probability {
+				continue
+			}
+			logs := treeLogPositions(chunk, configuration, x, y, z, height)
+			shuffleFeaturePositions(random, logs)
+			for _, log := range logs {
+				if !allNeighborsAreLogs(chunk, log.x, log.y, log.z) {
+					continue
+				}
+				chunk.SetBlock(log.x, log.y, log.z, SurfaceBlock{
+					Name: "minecraft:creaking_heart",
+					Properties: map[string]string{
+						"axis":                 "y",
+						"creaking_heart_state": "dormant",
+					},
+				})
+				break
+			}
+		case "minecraft:beehive":
+			if len(leaves) == 0 || random.nextFloat() >= decorator.probability {
+				continue
+			}
+			for _, leaf := range leaves {
+				for _, dir := range [][3]int{{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}} {
+					tx, ty, tz := leaf.x+dir[0], leaf.y, leaf.z+dir[2]
+					if !chunk.InRange(tx, ty, tz) || !chunk.BlockAt(tx, ty, tz).IsAir() {
+						continue
+					}
+					facing := "north"
+					switch dir {
+					case [3]int{0, 0, 1}:
+						facing = "south"
+					case [3]int{-1, 0, 0}:
+						facing = "west"
+					case [3]int{1, 0, 0}:
+						facing = "east"
+					}
+					chunk.SetBlock(tx, ty, tz, SurfaceBlock{Name: "minecraft:bee_nest", Properties: map[string]string{"facing": facing, "honey_level": "0"}})
+					return
+				}
+			}
+		}
+	}
+}
+
+// treeLogPositions 收集树干/树枝的原木位置，供 pale_moss 与 creaking_heart
+// 装饰器使用。原版 TreeDecorator.Context 直接持有 trunk placer 写入的 logs 列表；
+// gmcs 的树干放置器返回后不再保留该列表，因此在地物写入完成后按树干材料
+// 扫描树冠下方的小范围。只用于这些需要 logs 列表的装饰器。
+func treeLogPositions(chunk *GeneratedChunk, configuration treeConfiguration, x, y, z, height int) []featurePosition {
+	logs := make([]featurePosition, 0, height+4)
+	seen := make(map[[3]int]struct{})
+	radius := 3
+	for py := y; py <= y+height+2; py++ {
+		for px := x - radius; px <= x+radius; px++ {
+			for pz := z - radius; pz <= z+radius; pz++ {
+				if !chunk.InRange(px, py, pz) {
+					continue
+				}
+				block := chunk.BlockAt(px, py, pz)
+				if block.Name != configuration.trunk.Name && !isLogSurfaceName(block.Name) {
+					continue
+				}
+				key := [3]int{px, py, pz}
+				if _, ok := seen[key]; ok {
+					continue
+				}
+				seen[key] = struct{}{}
+				logs = append(logs, featurePosition{x: px, y: py, z: pz})
+			}
+		}
+	}
+	return logs
+}
+
+func isLogSurfaceName(name string) bool {
+	return strings.HasSuffix(name, "_log") || strings.HasSuffix(name, "_wood") ||
+		strings.HasSuffix(name, "_stem") || strings.HasSuffix(name, "_hyphae")
+}
+
+func shuffleFeaturePositions(random *legacyRandom, positions []featurePosition) {
+	for i := len(positions) - 1; i > 0; i-- {
+		j := random.nextIntBounded(i + 1)
+		positions[i], positions[j] = positions[j], positions[i]
+	}
+}
+
+// addPaleMossHanger 从指定空中位置向下挂 pale_moss_carpet；与原版
+// PaleMossDecorator.addMossHanger 的 0.5 终止概率一致。
+func addPaleMossHanger(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
+	for chunk.InRange(x, y, z) && treeCanReplace(chunk.BlockAt(x, y, z)) && random.nextFloat() >= 0.5 {
+		chunk.SetBlock(x, y, z, SurfaceBlock{
+			Name:       "minecraft:pale_moss_carpet",
+			Properties: map[string]string{"bottom": "false"},
+		})
+		y--
+	}
+	if chunk.InRange(x, y, z) && treeCanReplace(chunk.BlockAt(x, y, z)) {
+		chunk.SetBlock(x, y, z, SurfaceBlock{
+			Name:       "minecraft:pale_moss_carpet",
+			Properties: map[string]string{"bottom": "true"},
+		})
+	}
+}
+
+func allNeighborsAreLogs(chunk *GeneratedChunk, x, y, z int) bool {
+	for _, dir := range [][3]int{{0, 1, 0}, {0, -1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}} {
+		if !chunk.InRange(x+dir[0], y+dir[1], z+dir[2]) ||
+			!isLogSurfaceName(chunk.BlockAt(x+dir[0], y+dir[1], z+dir[2]).Name) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *Router) placeBlobFoliage(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z, height int, leaves *[]featurePosition) {
+	radius := configuration.foliageRadius.sample(random)
+	offset := configuration.foliageOffset.sample(random)
+	foliageHeight := configuration.foliageHeight
+	if foliageHeight <= 0 {
+		foliageHeight = 3
+	}
+	attachment := treeAttachment{x: x, y: y + height, z: z}
+	baseY := attachment.y + offset
+	for layer := 0; layer <= foliageHeight; layer++ {
+		rowRadius := radius + attachment.radiusOffset - 1 - layer/2
+		if rowRadius < 0 {
+			rowRadius = 0
+		}
+		r.placeTreeLeavesRow(chunk, random, configuration, attachment, x, baseY-layer, z, rowRadius, leaves, func(dx, dz int) bool {
+			return absFeatureInt(dx) == rowRadius && absFeatureInt(dz) == rowRadius && (random.nextIntBounded(2) == 0 || layer == 0)
+		})
+	}
+}
+
+func (r *Router) placeSpruceFoliage(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z, height int, leaves *[]featurePosition) {
+	foliageHeight := height - configuration.foliageTrunkHeight.sample(random)
+	if foliageHeight < 4 {
+		foliageHeight = 4
+	}
+	radius := configuration.foliageRadius.sample(random)
+	offset := configuration.foliageOffset.sample(random)
+	attachment := treeAttachment{x: x, y: y + height, z: z}
+	baseY := attachment.y + offset
+	current := random.nextIntBounded(2)
+	limit := 1
+	step := 0
+	for dy := 0; dy >= -foliageHeight; dy-- {
+		r.placeTreeLeavesRow(chunk, random, configuration, attachment, x, baseY+dy, z, current, leaves, func(dx, dz int) bool {
+			return absFeatureInt(dx) == current && absFeatureInt(dz) == current && current > 0
+		})
+		if current >= limit {
+			current = step
+			step = 1
+			if limit < radius+attachment.radiusOffset {
+				limit++
+			}
+		} else {
+			current++
+		}
+	}
+}
+
+func (r *Router) placePineFoliage(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z, height int, leaves *[]featurePosition) {
+	foliageHeight := configuration.foliageHeightRandom.sample(random)
+	if foliageHeight <= 0 {
+		foliageHeight = configuration.foliageHeight
+	}
+	if foliageHeight <= 0 {
+		foliageHeight = 3
+	}
+	radius := configuration.foliageRadius.sample(random) + random.nextIntBounded(maxInt(height+1, 1))
+	offset := configuration.foliageOffset.sample(random)
+	attachment := treeAttachment{x: x, y: y + height, z: z}
+	baseY := attachment.y + offset
+	current := 0
+	for dy := 0; dy >= -foliageHeight; dy-- {
+		r.placeTreeLeavesRow(chunk, random, configuration, attachment, x, baseY+dy, z, current, leaves, func(dx, dz int) bool {
+			return absFeatureInt(dx) == current && absFeatureInt(dz) == current && current > 0
+		})
+		if current >= 1 && dy == -foliageHeight+1 {
+			current--
+		} else if current < radius+attachment.radiusOffset {
+			current++
+		}
+	}
+}
+
+func (r *Router) placeFoliageLayer(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, layerY, z, radius int, leaves *[]featurePosition) {
+	for dx := -radius; dx <= radius; dx++ {
+		for dz := -radius; dz <= radius; dz++ {
+			if radius > 0 && absFeatureInt(dx) == radius && absFeatureInt(dz) == radius && random.nextIntBounded(2) == 0 {
+				continue
+			}
+			target := chunk.BlockAt(x+dx, layerY, z+dz)
+			if !target.IsAir() && target.Name != configuration.leaves.Name {
+				continue
+			}
+			chunk.SetBlock(x+dx, layerY, z+dz, configuration.leaves)
+			*leaves = append(*leaves, featurePosition{x: x + dx, y: layerY, z: z + dz})
+		}
+	}
+}
+
+// placeOre 复刻 1.21.11 OreFeature.place / placeOre（见 CFR 反编译 eys）。
+func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configuration oreConfiguration, originX, originY, originZ int) {
+	angle := random.nextFloat() * float32(math.Pi)
+	spread := float32(configuration.size) / 8
+	radius := int(math.Ceil(float64((float32(configuration.size)/16*2 + 1) / 2)))
+	x1 := float64(originX) + math.Sin(float64(angle))*float64(spread)
+	x2 := float64(originX) - math.Sin(float64(angle))*float64(spread)
+	z1 := float64(originZ) + math.Cos(float64(angle))*float64(spread)
+	z2 := float64(originZ) - math.Cos(float64(angle))*float64(spread)
+	y1 := float64(originY + random.nextIntBounded(3) - 2)
+	y2 := float64(originY + random.nextIntBounded(3) - 2)
+	// 原版 bgj.d(float) 是 ceil，不能使用 floor；包围盒与 visited 索引都依赖它。
+	spreadBound := int(math.Ceil(float64(spread)))
+	minX := originX - spreadBound - radius
+	minY := originY - 2 - radius
+	minZ := originZ - spreadBound - radius
+	sizeX := 2 * (spreadBound + radius)
+	sizeY := 2 * (2 + radius)
+	// 原版遍历整个包围盒的 x/z，只有在全部列的地表高度都低于包围盒
+	// 底部时才放弃；不能只检查源点。
+	validColumn := false
+	for checkX := minX; checkX <= minX+sizeX && !validColumn; checkX++ {
+		for checkZ := minZ; checkZ <= minZ+sizeX; checkZ++ {
+			// 原版用 OCEAN_FLOOR_WG：水面/流体不算地表。用最高非流体
+			// 非空气方块判断，避免水下矿石被错误跳过或过早处理。
+			if minY <= world.OceanFloorHeight(checkX, checkZ) {
+				validColumn = true
+				break
+			}
+		}
+	}
+	if !validColumn {
+		return
+	}
+	targetCount := configuration.size
+	centers := make([]float64, targetCount*4)
+	for i := 0; i < targetCount; i++ {
+		t := float32(i) / float32(targetCount)
+		centerX := lerpFloat64(float64(t), x1, x2)
+		centerY := lerpFloat64(float64(t), y1, y2)
+		centerZ := lerpFloat64(float64(t), z1, z2)
+		ellipsoidRadius := random.nextDouble() * float64(targetCount) / 16
+		// 原版这里调用的是 Mth.sin（65536 项 float 查表），不是 Math.sin。
+		// 小半径椭球（size 4~12）对这点量化非常敏感，用双精度 sin 会让
+		// 矿脉边缘与官方错位。
+		// 注意 (Mth.sin(...) + 1.0f) 仍是 float 加法，不能先在 double 里加 1。
+		centerRadius := ((float64(mthSin(float64(float32(math.Pi)*t))+1))*ellipsoidRadius + 1) / 2
+		centers[i*4] = centerX
+		centers[i*4+1] = centerY
+		centers[i*4+2] = centerZ
+		centers[i*4+3] = centerRadius
+	}
+	// 官方先剔除被更大的椭球完全覆盖的椭球。
+	for i := 0; i < targetCount-1; i++ {
+		if centers[i*4+3] <= 0 {
+			continue
+		}
+		for j := i + 1; j < targetCount; j++ {
+			if centers[j*4+3] <= 0 {
+				continue
+			}
+			dx := centers[i*4] - centers[j*4]
+			dy := centers[i*4+1] - centers[j*4+1]
+			dz := centers[i*4+2] - centers[j*4+2]
+			dr := centers[i*4+3] - centers[j*4+3]
+			if dr*dr <= dx*dx+dy*dy+dz*dz {
+				continue
+			}
+			if dr > 0 {
+				centers[j*4+3] = -1
+			} else {
+				centers[i*4+3] = -1
+			}
+		}
+	}
+	visited := make([]bool, sizeX*sizeY*sizeX)
+	for i := 0; i < targetCount; i++ {
+		ellipsoidRadius := centers[i*4+3]
+		if ellipsoidRadius < 0 {
+			continue
+		}
+		centerX, centerY, centerZ := centers[i*4], centers[i*4+1], centers[i*4+2]
+		startX := maxInt(int(math.Floor(centerX-ellipsoidRadius)), minX)
+		startY := maxInt(int(math.Floor(centerY-ellipsoidRadius)), minY)
+		startZ := maxInt(int(math.Floor(centerZ-ellipsoidRadius)), minZ)
+		endX := maxInt(int(math.Floor(centerX+ellipsoidRadius)), startX)
+		endY := maxInt(int(math.Floor(centerY+ellipsoidRadius)), startY)
+		endZ := maxInt(int(math.Floor(centerZ+ellipsoidRadius)), startZ)
+		for x := startX; x <= endX; x++ {
+			nx := (float64(x) + 0.5 - centerX) / ellipsoidRadius
+			if nx*nx >= 1 {
+				continue
+			}
+			for y := startY; y <= endY; y++ {
+				ny := (float64(y) + 0.5 - centerY) / ellipsoidRadius
+				if nx*nx+ny*ny >= 1 {
+					continue
+				}
+				for z := startZ; z <= endZ; z++ {
+					nz := (float64(z) + 0.5 - centerZ) / ellipsoidRadius
+					if nx*nx+ny*ny+nz*nz >= 1 {
+						continue
+					}
+					if !world.InRange(x, y, z) {
+						continue
+					}
+					index := x - minX + (y-minY)*sizeX + (z-minZ)*sizeX*sizeY
+					if index < 0 || index >= len(visited) || visited[index] {
+						continue
+					}
+					visited[index] = true
+					current := world.BlockAt(x, y, z)
+					for _, target := range configuration.targets {
+						if !r.oreTargetMatches(target, current) {
+							continue
+						}
+						if !oreDiscard(random, configuration.discard) && world.HasAirExposure(x, y, z) {
+							break
+						}
+						world.SetBlock(x, y, z, target.state)
+						break
+					}
+				}
+			}
+		}
+	}
+}
+
+func (r *Router) oreTargetMatches(target oreTarget, block SurfaceBlock) bool {
+	if target.tag != "" {
+		if state, err := registry.BlockStateID(block.Name); err == nil {
+			return registry.BlockTagContains(strings.TrimPrefix(target.tag, "#"), state)
+		}
+		return false
+	}
+	return target.block == "" || qualify(target.block) == block.Name
+}
+
+// oreDiscard 对应 OreFeature.canPlaceOre 中的 discard_chance_on_air_exposure：
+// chance<=0 时跳过空气暴露检查，>=1 时必须检查；中间值按随机数决定。
+func oreDiscard(random *legacyRandom, chance float32) bool {
+	if chance <= 0 {
+		return true
+	}
+	if chance >= 1 {
+		return false
+	}
+	return random.nextFloat() >= chance
+}
+
+func (w *featureWorld) HasAirExposure(x, y, z int) bool {
+	neighbors := [...][3]int{{x + 1, y, z}, {x - 1, y, z}, {x, y + 1, z}, {x, y - 1, z}, {x, y, z + 1}, {x, y, z - 1}}
+	for _, neighbor := range neighbors {
+		if !w.InRange(neighbor[0], neighbor[1], neighbor[2]) {
+			continue
+		}
+		if w.BlockAt(neighbor[0], neighbor[1], neighbor[2]).IsAir() {
+			return true
+		}
+	}
+	return false
+}
+
+// oceanFloorHeight 复刻 Heightmap.Types.OCEAN_FLOOR_WG：最高非空气且
+// 非流体方块。高度由 GeneratedChunk.SetBlock 增量维护，矿石放置不再
+// 逐列扫描整个 384 格高度。
+func oceanFloorHeight(chunk *GeneratedChunk, x, z int) int {
+	if x < chunk.MinX || x >= chunk.MinX+16 || z < chunk.MinZ || z >= chunk.MinZ+16 {
+		return chunk.MinY - 1
+	}
+	return chunk.oceanHeights[(z-chunk.MinZ)*16+(x-chunk.MinX)]
+}
+
+func lerpFloat64(t, a, b float64) float64 {
+	return a + t*(b-a)
+}
+
+func absFeatureInt(value int) int {
+	if value < 0 {
+		return -value
+	}
+	return value
+}
+
+// mthSinTable 复刻 Mth.SIN：SIN[i] = (float)Math.sin(i / 10430.378350470453)。
+var mthSinTable = func() [65536]float32 {
+	var table [65536]float32
+	for i := range table {
+		table[i] = float32(math.Sin(float64(i) / 10430.378350470453))
+	}
+	return table
+}()
+
+// mthSin 复刻 Mth.sin(double) 的 16 位索引查表语义。
+func mthSin(value float64) float32 {
+	index := int(int64(value*10430.378350470453) & 0xFFFF)
+	return mthSinTable[index]
+}

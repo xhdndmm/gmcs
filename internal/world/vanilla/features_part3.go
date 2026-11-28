@@ -1,0 +1,859 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package vanilla
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"sync"
+
+	"gmcs/internal/registry"
+)
+
+func parseFeatureHeightProvider(raw json.RawMessage) (featureHeightProvider, error) {
+	var encoded struct {
+		Type    string          `json:"type"`
+		Minimum json.RawMessage `json:"min_inclusive"`
+		Maximum json.RawMessage `json:"max_inclusive"`
+		Plateau int             `json:"plateau"`
+		Inner   int             `json:"inner"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return featureHeightProvider{}, err
+	}
+	minimum, err := parseHeightAnchor(encoded.Minimum)
+	if err != nil {
+		return featureHeightProvider{}, err
+	}
+	maximum, err := parseHeightAnchor(encoded.Maximum)
+	if err != nil {
+		return featureHeightProvider{}, err
+	}
+	return featureHeightProvider{
+		kind:    qualify(encoded.Type),
+		minimum: minimum,
+		maximum: maximum,
+		plateau: encoded.Plateau,
+		inner:   encoded.Inner,
+	}, nil
+}
+
+// applyFeatures 执行区块的 generation steps。当前已实现矿石与部分树木；
+// 未实现的地物/placement 会被标记为 unsupported 并跳过。
+func (r *Router) applyFeatures(chunk *GeneratedChunk, biomes *BiomeSource) {
+	if r.features == nil {
+		return
+	}
+	if len(r.features.featureSteps) == 0 {
+		return
+	}
+	// 原版 applyBiomeDecoration 收集中心区块周围 3×3 区块内全部
+	// 4×4×4 section 群系，再用全局 FeatureSorter 顺序筛选本 step 的
+	// feature index，并按升序执行。
+	//
+	// 注意：原版传入 setDecorationSeed 的是 SectionPos.origin() 的方块坐标
+	// （区块最小方块 x/z，即 chunkX*16/chunkZ*16），不是区块坐标。只有
+	// 区块 (0,0) 两者相同，其它区块会直接得到不同的 decoration seed。
+	present := r.collectFeatureBiomes(chunk, biomes)
+	random := newFeatureWorldgenRandom()
+	decorationSeed := random.setDecorationSeed(r.seed, chunk.MinX, chunk.MinZ)
+	world := r.newFeatureWorld(chunk)
+	for step, order := range r.features.featureSteps {
+		indices := make([]int, 0, len(order.names))
+		for biome := range present {
+			steps := r.features.biomeFeatures[biome]
+			if step >= len(steps) {
+				continue
+			}
+			for _, name := range steps[step] {
+				if index, ok := order.index[qualify(name)]; ok {
+					indices = append(indices, index)
+				}
+			}
+		}
+		sort.Ints(indices)
+		last := -1
+		for _, index := range indices {
+			if index == last {
+				continue
+			}
+			last = index
+			name := order.names[index]
+			placed, ok := r.features.placed[name]
+			if !ok || !placed.supported || !placed.hasRuntime() {
+				continue
+			}
+			random.setFeatureSeed(decorationSeed, index+r.featureIndexOffset, step)
+			r.applyPlacedFeature(chunk, world, random.legacyRandom, placed)
+		}
+	}
+}
+
+// collectFeatureBiomes 收集中心区块周围 3×3 区块内所有 section 的群系。
+// 与原版 ChunkAccess.getSections → BiomeManager 的 4×4×4 采样一致。
+// clearBiomeSetCache 释放跨会话共享的群系集合；只在空闲释放时调用。
+func (f *featureRegistry) clearBiomeSetCache() {
+	f.biomeSetMu.Lock()
+	f.biomeSetCache = nil
+	f.biomeSetOrder = nil
+	f.biomeSetMu.Unlock()
+}
+
+func (r *Router) collectFeatureBiomes(chunk *GeneratedChunk, biomes *BiomeSource) map[string]struct{} {
+	present := make(map[string]struct{}, 32)
+	for chunkX := chunk.ChunkX - 1; chunkX <= chunk.ChunkX+1; chunkX++ {
+		for chunkZ := chunk.ChunkZ - 1; chunkZ <= chunk.ChunkZ+1; chunkZ++ {
+			for biome := range r.chunkBiomeSet(chunkX, chunkZ, chunk.MinY, chunk.Height, biomes) {
+				present[biome] = struct{}{}
+			}
+		}
+	}
+	return present
+}
+
+// chunkBiomeSet 缓存单个区块全部 section 的 4×4×4 群系集合，等价于原版
+// ChunkAccess.getSections() 后逐 section 读取 biome container。
+// 3×3 邻域复用后，每个区块只完整采样一次。
+func (r *Router) chunkBiomeSet(chunkX, chunkZ, minY, height int, biomes *BiomeSource) map[string]struct{} {
+	key := chunkCoord{x: chunkX, z: chunkZ}
+	if cached, ok := r.biomeSetCache[key]; ok {
+		return cached
+	}
+	if r.features != nil {
+		r.features.biomeSetMu.Lock()
+		cached := r.features.biomeSetCache[key]
+		r.features.biomeSetMu.Unlock()
+		if cached != nil {
+			return cached
+		}
+	}
+	if len(r.biomeSetCache) > 1024 {
+		r.biomeSetCache = make(map[chunkCoord]map[string]struct{}, 1024)
+	}
+	set := make(map[string]struct{}, 16)
+	firstQuartY := minY >> 2
+	lastQuartY := (minY + height - 1) >> 2
+	for quartY := firstQuartY; quartY <= lastQuartY; quartY++ {
+		for quartX := 0; quartX < 4; quartX++ {
+			for quartZ := 0; quartZ < 4; quartZ++ {
+				set[biomes.BiomeAt(chunkX*4+quartX, quartY, chunkZ*4+quartZ)] = struct{}{}
+			}
+		}
+	}
+	r.biomeSetCache[key] = set
+	if r.features != nil {
+		r.features.biomeSetMu.Lock()
+		if r.features.biomeSetCache == nil {
+			r.features.biomeSetCache = make(map[chunkCoord]map[string]struct{}, 2048)
+		}
+		r.features.biomeSetCache[key] = set
+		r.features.biomeSetOrder = append(r.features.biomeSetOrder, key)
+		const sharedBiomeSetLimit = 4096
+		if len(r.features.biomeSetOrder) > sharedBiomeSetLimit {
+			oldest := r.features.biomeSetOrder[0]
+			r.features.biomeSetOrder = r.features.biomeSetOrder[1:]
+			delete(r.features.biomeSetCache, oldest)
+		}
+		r.features.biomeSetMu.Unlock()
+	}
+	return set
+}
+
+type featurePosition struct {
+	x, y, z int
+}
+
+// featureWorld 是地物执行时的 WorldGenRegion 视图：中心区块是 source，
+// 周围 3×3 区块按需生成只含基础地形（密度/含水层/表面/雕刻器）的区块，
+// 用于读取越界位置的方块。越界写入只记录到 source.capture，不回写邻区块的
+// 基础地形，避免区块以后作为中心时重复叠加地物。
+//
+// 原版 OreFeature 会在 WorldGenRegion 的 3×3 范围内放置矿石，中心区块自己
+// 的矿脉可以延伸到相邻区块；只在中心区块内裁切会丢失这些方块。
+type featureWorld struct {
+	router *Router
+	source *GeneratedChunk
+	chunks map[chunkCoord]*GeneratedChunk
+}
+
+func (r *Router) newFeatureWorld(source *GeneratedChunk) *featureWorld {
+	world := &featureWorld{
+		router: r,
+		source: source,
+		chunks: make(map[chunkCoord]*GeneratedChunk, 9),
+	}
+	world.chunks[chunkCoord{x: source.ChunkX, z: source.ChunkZ}] = source
+	return world
+}
+
+func (w *featureWorld) coversChunk(x, z int) bool {
+	return absFeatureInt((x>>4)-w.source.ChunkX) <= 1 && absFeatureInt((z>>4)-w.source.ChunkZ) <= 1
+}
+
+func (w *featureWorld) chunkAt(x, z int) *GeneratedChunk {
+	if !w.coversChunk(x, z) {
+		return nil
+	}
+	key := chunkCoord{x: x >> 4, z: z >> 4}
+	if chunk, ok := w.chunks[key]; ok {
+		return chunk
+	}
+	chunk, _, err := w.router.generateBaseChunk(key.x, key.z)
+	if err != nil {
+		chunk = nil
+	}
+	w.chunks[key] = chunk
+	return chunk
+}
+
+func (w *featureWorld) InRange(x, y, z int) bool {
+	if y < w.source.MinY || y >= w.source.MinY+w.source.Height {
+		return false
+	}
+	return w.coversChunk(x, z)
+}
+
+func (w *featureWorld) BlockAt(x, y, z int) SurfaceBlock {
+	if !w.InRange(x, y, z) {
+		return SurfaceBlock{Name: "minecraft:air"}
+	}
+	chunk := w.chunkAt(x, z)
+	if chunk == nil {
+		return SurfaceBlock{Name: "minecraft:air"}
+	}
+	return chunk.BlockAt(x, y, z)
+}
+
+func (w *featureWorld) SetBlock(x, y, z int, block SurfaceBlock) {
+	if !w.InRange(x, y, z) {
+		return
+	}
+	// 越界位置由 source.SetBlock 写入 capture，不修改邻区块基础地形。
+	w.source.SetBlock(x, y, z, block)
+}
+
+func (w *featureWorld) OceanFloorHeight(x, z int) int {
+	if !w.coversChunk(x, z) {
+		return w.source.MinY - 1
+	}
+	chunk := w.chunkAt(x, z)
+	if chunk == nil {
+		return w.source.MinY - 1
+	}
+	return chunk.oceanHeights[(z-chunk.MinZ)*16+(x-chunk.MinX)]
+}
+
+// applyPlacedFeature 按原版 PlacedFeature.placeWithContext 的惰性 Stream 语义
+// 逐个最终位置执行 placement 修饰器，并在每个位置走完整条修饰器链后立刻放置
+// 地物。原版用 Stream.flatMap + forEach，count / in_square / height_range 的
+// 随机数消耗与地物自身的随机数消耗是交错进行的；先算完所有位置再放置会从
+// 第二个位置起把随机流错位。
+func (r *Router) applyPlacedFeature(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, placed placedFeature) {
+	var apply func(index int, position featurePosition)
+	apply = func(index int, position featurePosition) {
+		if index >= len(placed.placements) {
+			// 原版 forEach 无条件调用 Feature.place：即使高度在建造范围外，
+			// 地物内部仍会先消费随机数再决定是否写入。若在这里按 y 裁切，
+			// 后续位置的随机流会错位（典型：高度范围低于世界底部的矿石）。
+			if placed.ore != nil || (position.y >= chunk.MinY && position.y < chunk.MinY+chunk.Height) {
+				r.placePlacedFeatureAt(chunk, world, random, placed, position)
+			}
+			return
+		}
+		modifier := placed.placements[index]
+		if !modifier.supported {
+			return
+		}
+		switch modifier.kind {
+		case "minecraft:count":
+			count := modifier.count.sample(random)
+			for n := 0; n < count; n++ {
+				apply(index+1, position)
+			}
+		case "minecraft:noise_based_count":
+			count := noiseBasedCount(position.x, position.y, position.z, modifier)
+			for n := 0; n < count; n++ {
+				apply(index+1, position)
+			}
+		case "minecraft:noise_threshold_count":
+			count := noiseThresholdCount(position.x, position.z, modifier)
+			for n := 0; n < count; n++ {
+				apply(index+1, position)
+			}
+		case "minecraft:in_square":
+			position.x += random.nextIntBounded(16)
+			position.z += random.nextIntBounded(16)
+			apply(index+1, position)
+		case "minecraft:height_range":
+			position.y = modifier.height.sample(random, r.setting)
+			apply(index+1, position)
+		case "minecraft:heightmap":
+			position.y = chunkHeightmap(chunk, position.x, position.z, modifier.heightmap) + 1
+			apply(index+1, position)
+		case "minecraft:surface_water_depth_filter":
+			depth := 0
+			for y := position.y; y < chunk.MinY+chunk.Height; y++ {
+				if chunk.BlockAt(position.x, y, position.z).Name != "minecraft:water" {
+					break
+				}
+				depth++
+			}
+			if depth <= modifier.maxWaterDepth {
+				apply(index+1, position)
+			}
+		case "minecraft:rarity_filter":
+			if modifier.chance > 0 && random.nextIntBounded(modifier.chance) == 0 {
+				apply(index+1, position)
+			}
+		case "minecraft:environment_scan":
+			if modifier.allowed != nil && !r.blockPredicateMatches(chunk, modifier.allowed, position.x, position.y, position.z) {
+				return
+			}
+			dx, dy, dz := directionDelta(modifier.direction)
+			for step := 0; step < modifier.maxSteps; step++ {
+				position.x += dx
+				position.y += dy
+				position.z += dz
+				if !chunk.InRange(position.x, position.y, position.z) {
+					return
+				}
+				if modifier.predicate == nil || r.blockPredicateMatches(chunk, modifier.predicate, position.x, position.y, position.z) {
+					apply(index+1, position)
+					return
+				}
+			}
+		case "minecraft:surface_relative_threshold_filter":
+			height := chunkHeightmap(chunk, position.x, position.z, modifier.heightmap)
+			value := position.y - height
+			if modifier.thresholdMin != nil && value < *modifier.thresholdMin {
+				return
+			}
+			if modifier.thresholdMax != nil && value > *modifier.thresholdMax {
+				return
+			}
+			apply(index+1, position)
+		case "minecraft:count_on_every_layer":
+			// CountOnEveryLayerPlacement 在返回 Stream 前已经把所有层的随机数
+			// 消耗完，因此先完整生成输出，再逐个交给下游。
+			next := make([]featurePosition, 0)
+			layer := 0
+			for {
+				found := false
+				count := modifier.count.sample(random)
+				for n := 0; n < count; n++ {
+					px := position.x + random.nextIntBounded(16)
+					pz := position.z + random.nextIntBounded(16)
+					py := countOnEveryLayerY(chunk, px, pz, layer)
+					if py != math.MinInt {
+						next = append(next, featurePosition{x: px, y: py, z: pz})
+						found = true
+					}
+				}
+				if !found {
+					break
+				}
+				layer++
+			}
+			for _, out := range next {
+				apply(index+1, out)
+			}
+		case "minecraft:fixed_placement":
+			for _, fixed := range modifier.positions {
+				if fixed[0] >= chunk.MinX && fixed[0] < chunk.MinX+16 && fixed[2] >= chunk.MinZ && fixed[2] < chunk.MinZ+16 {
+					apply(index+1, featurePosition{x: fixed[0], y: fixed[1], z: fixed[2]})
+				}
+			}
+		case "minecraft:random_offset":
+			position.x += modifier.xzSpread.sample(random)
+			position.z += modifier.xzSpread.sample(random)
+			position.y += modifier.ySpread.sample(random)
+			apply(index+1, position)
+		case "minecraft:block_predicate_filter":
+			if r.blockPredicateMatches(chunk, modifier.predicate, position.x, position.y, position.z) {
+				apply(index+1, position)
+			}
+		case "minecraft:biome":
+			// 群系列表已经限定，保留位置。
+			apply(index+1, position)
+		default:
+			return
+		}
+	}
+	apply(0, featurePosition{x: chunk.MinX, y: 0, z: chunk.MinZ})
+}
+
+func (r *Router) placePlacedFeatureAt(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, placed placedFeature, position featurePosition) {
+	switch {
+	case placed.ore != nil:
+		r.placeOre(world, random, *placed.ore, position.x, position.y, position.z)
+	case placed.tree != nil:
+		r.placeTree(chunk, random, *placed.tree, position.x, position.y, position.z)
+	case placed.selector != nil:
+		r.placeSelector(chunk, random, *placed.selector, position.x, position.y, position.z)
+	case placed.patch != nil:
+		r.placePatch(chunk, random, *placed.patch, position.x, position.y, position.z)
+	case placed.simple != nil:
+		r.placeSimple(chunk, random, *placed.simple, position.x, position.y, position.z)
+	case placed.spring != nil:
+		r.placeSpring(chunk, *placed.spring, position.x, position.y, position.z)
+	case placed.seagrass != nil:
+		r.placeSeagrass(chunk, random, *placed.seagrass, position.x, position.y, position.z)
+	case placed.lake != nil:
+		r.placeLake(chunk, random, *placed.lake, position.x, position.y, position.z)
+	case placed.vegetation != nil:
+		r.placeVegetationPatch(chunk, random, *placed.vegetation, position.x, position.y, position.z)
+	case placed.pile != nil:
+		r.placeBlockPile(chunk, random, *placed.pile, position.x, position.y, position.z)
+	case placed.disk != nil:
+		r.placeDisk(chunk, random, *placed.disk, position.x, position.y, position.z)
+	case placed.bamboo != nil:
+		r.placeBamboo(chunk, random, *placed.bamboo, position.x, position.y, position.z)
+	case placed.kelp != nil:
+		r.placeKelp(chunk, random, position.x, position.y, position.z)
+	case placed.multiface != nil:
+		r.placeMultiface(chunk, random, *placed.multiface, position.x, position.y, position.z)
+	case placed.fossil != nil:
+		r.placeFossil(chunk, random, *placed.fossil, position.x, position.y, position.z)
+	case placed.fallenTree != nil:
+		r.placeFallenTree(chunk, random, *placed.fallenTree, position.x, position.y, position.z)
+	case placed.geode != nil:
+		r.placeGeodeExact(chunk, random, *placed.geode, position.x, position.y, position.z)
+	case placed.extra != nil:
+		r.placeExtra(chunk, random, *placed.extra, position.x, position.y, position.z)
+	}
+}
+func randomIntInclusive(random *legacyRandom, minimum, maximum int) int {
+	if minimum >= maximum {
+		return minimum
+	}
+	return minimum + random.nextIntBounded(maximum-minimum+1)
+}
+
+func countOnEveryLayerY(chunk *GeneratedChunk, x, z, layer int) int {
+	if x < chunk.MinX || x >= chunk.MinX+16 || z < chunk.MinZ || z >= chunk.MinZ+16 {
+		return math.MinInt
+	}
+	top := chunkHeightmap(chunk, x, z, "WORLD_SURFACE")
+	previous := chunk.BlockAt(x, top, z)
+	seen := 0
+	for y := top - 1; y >= chunk.MinY; y-- {
+		current := chunk.BlockAt(x, y, z)
+		if !current.IsAir() && !current.HasFluid() && (previous.IsAir() || previous.HasFluid()) && current.Name != "minecraft:water" {
+			if seen == layer {
+				return y + 1
+			}
+			seen++
+		}
+		previous = current
+	}
+	return math.MinInt
+}
+
+var featureNoiseOnce = sync.OnceValue(func() *NormalNoise {
+	return NewNormalNoise(NewXoroshiro(0), -4, []float64{1})
+})
+
+func noiseBasedCount(x, y, z int, modifier placementModifier) int {
+	if modifier.noiseFactor == 0 {
+		return 0
+	}
+	value := featureNoiseOnce().Value(float64(x)/modifier.noiseFactor, float64(y)/modifier.noiseFactor, float64(z)/modifier.noiseFactor)
+	count := int(math.Round((value + modifier.noiseOffset) * float64(modifier.noiseToCountRatio)))
+	if count < 0 {
+		return 0
+	}
+	return count
+}
+
+func noiseThresholdCount(x, z int, modifier placementModifier) int {
+	// NoiseThresholdCountPlacement 的噪声因子固定为 80。
+	value := featureNoiseOnce().Value(float64(x)/80, 0, float64(z)/80)
+	if value < modifier.noiseLevel {
+		return modifier.belowNoise
+	}
+	return modifier.aboveNoise
+}
+
+func directionDelta(direction string) (int, int, int) {
+	switch direction {
+	case "up":
+		return 0, 1, 0
+	case "north":
+		return 0, 0, -1
+	case "south":
+		return 0, 0, 1
+	case "west":
+		return -1, 0, 0
+	case "east":
+		return 1, 0, 0
+	default:
+		return 0, -1, 0
+	}
+}
+
+func chunkHeightmap(chunk *GeneratedChunk, x, z int, kind string) int {
+	if x < chunk.MinX || x >= chunk.MinX+16 || z < chunk.MinZ || z >= chunk.MinZ+16 {
+		return chunk.MinY - 1
+	}
+	for y := chunk.MinY + chunk.Height - 1; y >= chunk.MinY; y-- {
+		block := chunk.BlockAt(x, y, z)
+		// 原版 Heightmap.Types 的谓词：
+		// - WORLD_SURFACE：任何非空气方块（水/岩浆也算）；
+		// - OCEAN_FLOOR：非空气且非流体；
+		// - MOTION_BLOCKING：非空气（MOTION_BLOCKING_NO_LEAVES 再排除树叶）。
+		switch kind {
+		case "OCEAN_FLOOR", "OCEAN_FLOOR_WG":
+			if !block.IsAir() && !block.HasFluid() {
+				return y
+			}
+		case "MOTION_BLOCKING":
+			if !block.IsAir() {
+				return y
+			}
+		case "MOTION_BLOCKING_NO_LEAVES":
+			if !block.IsAir() && !isLeafBlock(block.Name) {
+				return y
+			}
+		default: // WORLD_SURFACE, WORLD_SURFACE_WG
+			if !block.IsAir() {
+				return y
+			}
+		}
+	}
+	return chunk.MinY - 1
+}
+
+func isLeafBlock(name string) bool {
+	return strings.HasSuffix(name, "_leaves") || name == "minecraft:azalea_leaves" || name == "minecraft:flowering_azalea_leaves"
+}
+
+func (r *Router) blockPredicateMatches(chunk *GeneratedChunk, predicate *blockPredicate, x, y, z int) bool {
+	if predicate == nil {
+		return true
+	}
+	block := chunk.BlockAt(x+predicate.offset[0], y+predicate.offset[1], z+predicate.offset[2])
+	switch predicate.kind {
+	case "minecraft:all_of":
+		for _, child := range predicate.children {
+			if !r.blockPredicateMatches(chunk, child, x, y, z) {
+				return false
+			}
+		}
+		return true
+	case "minecraft:any_of":
+		for _, child := range predicate.children {
+			if r.blockPredicateMatches(chunk, child, x, y, z) {
+				return true
+			}
+		}
+		return false
+	case "minecraft:not":
+		return predicate.child == nil || !r.blockPredicateMatches(chunk, predicate.child, x, y, z)
+	case "minecraft:inside_world_bounds":
+		return y >= chunk.MinY && y < chunk.MinY+chunk.Height && x >= chunk.MinX-15 && x < chunk.MinX+31 && z >= chunk.MinZ-15 && z < chunk.MinZ+31
+	case "minecraft:would_survive":
+		if !block.IsAir() {
+			return false
+		}
+		below := chunk.BlockAt(x, y-1, z)
+		return !below.IsAir() && !below.HasFluid()
+	case "minecraft:matching_blocks":
+		if predicate.block != "" && qualify(predicate.block) == block.Name {
+			return true
+		}
+		for _, name := range predicate.blocks {
+			if qualify(name) == block.Name {
+				return true
+			}
+		}
+		return false
+	case "minecraft:matching_block_tag":
+		if state, err := registry.BlockStateID(block.Name); err == nil {
+			return registry.BlockTagContains(predicate.tag, state)
+		}
+		return false
+	case "minecraft:matching_fluids":
+		return block.Name == qualify(predicate.block) || (predicate.block == "" && block.HasFluid())
+	case "minecraft:replaceable":
+		return block.IsAir()
+	case "minecraft:solid":
+		return !block.IsAir() && !block.HasFluid()
+	default:
+		return false
+	}
+}
+
+func (r *Router) placeFallenTree(chunk *GeneratedChunk, random *legacyRandom, configuration fallenTreeConfiguration, x, y, z int) {
+	length := configuration.length.sample(random)
+	if length <= 0 {
+		return
+	}
+	direction := random.nextIntBounded(2)
+	trunk := configuration.trunk
+	if direction == 0 {
+		trunk.Properties = map[string]string{"axis": "x"}
+	} else {
+		trunk.Properties = map[string]string{"axis": "z"}
+	}
+	// 树桩。
+	chunk.SetBlock(x, y, z, trunk)
+	for offset := 1; offset < length; offset++ {
+		posX, posZ := x, z
+		if direction == 0 {
+			posX += offset
+		} else {
+			posZ += offset
+		}
+		if !chunk.InRange(posX, y, posZ) {
+			break
+		}
+		if block := chunk.BlockAt(posX, y, posZ); !block.IsAir() && !strings.Contains(block.Name, "grass") {
+			break
+		}
+		chunk.SetBlock(posX, y, posZ, trunk)
+	}
+}
+
+func (r *Router) placeFossil(chunk *GeneratedChunk, random *legacyRandom, configuration fossilConfiguration, x, y, z int) {
+	data, err := LoadStructureData()
+	if err != nil {
+		return
+	}
+	index := random.nextIntBounded(len(configuration.fossilStructures))
+	name := configuration.fossilStructures[index]
+	template, err := data.ParsedTemplate(name)
+	if err != nil || template == nil {
+		return
+	}
+	rotation := templateRotation(random.nextIntBounded(4))
+	if empty := templateCornerAirCount(chunk, template, x, y, z, rotation, false); empty > configuration.maxEmptyCorners {
+		return
+	}
+	placeTemplate(chunk, template, x, y, z, rotation, false, random)
+	if len(configuration.overlayStructures) == 0 {
+		return
+	}
+	overlayName := configuration.overlayStructures[index%len(configuration.overlayStructures)]
+	overlay, err := data.ParsedTemplate(overlayName)
+	if err != nil || overlay == nil {
+		return
+	}
+	placeTemplate(chunk, overlay, x, y, z, rotation, false, random)
+}
+
+func (r *Router) placeMultiface(chunk *GeneratedChunk, random *legacyRandom, configuration multifaceConfiguration, x, y, z int) {
+	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {
+		return
+	}
+	type face struct {
+		name       string
+		dx, dy, dz int
+	}
+	faces := []face{{"north", 0, 0, -1}, {"south", 0, 0, 1}, {"east", 1, 0, 0}, {"west", -1, 0, 0}}
+	if configuration.ceiling {
+		faces = append(faces, face{"up", 0, 1, 0})
+	}
+	if configuration.floor {
+		faces = append(faces, face{"down", 0, -1, 0})
+	}
+	for i := len(faces) - 1; i > 0; i-- {
+		j := random.nextIntBounded(i + 1)
+		faces[i], faces[j] = faces[j], faces[i]
+	}
+	for _, candidate := range faces {
+		if candidate.dy == 0 && !configuration.wall {
+			continue
+		}
+		neighbor := chunk.BlockAt(x+candidate.dx, y+candidate.dy, z+candidate.dz)
+		if _, ok := configuration.canBePlacedOn[neighbor.Name]; !ok {
+			continue
+		}
+		properties := map[string]string{candidate.name: "true"}
+		chunk.SetBlock(x, y, z, SurfaceBlock{Name: configuration.block, Properties: properties})
+		return
+	}
+}
+
+func (r *Router) placeKelp(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
+	if !chunk.InRange(x, y, z) || chunk.BlockAt(x, y, z).Name != "minecraft:water" {
+		return
+	}
+	below := chunk.BlockAt(x, y-1, z)
+	if below.IsAir() || below.HasFluid() {
+		return
+	}
+	height := random.nextIntBounded(10) + 1
+	for offset := 0; offset < height; offset++ {
+		posY := y + offset
+		if !chunk.InRange(x, posY, z) || chunk.BlockAt(x, posY, z).Name != "minecraft:water" {
+			break
+		}
+		if offset == height-1 {
+			chunk.SetBlock(x, posY, z, SurfaceBlock{Name: "minecraft:kelp", Properties: map[string]string{"age": fmt.Sprintf("%d", random.nextIntBounded(26))}})
+		} else {
+			chunk.SetBlock(x, posY, z, SurfaceBlock{Name: "minecraft:kelp_plant"})
+		}
+	}
+}
+
+func (r *Router) placeBamboo(chunk *GeneratedChunk, random *legacyRandom, configuration bambooConfiguration, x, y, z int) {
+	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {
+		return
+	}
+	below := chunk.BlockAt(x, y-1, z)
+	if below.Name != "minecraft:grass_block" && below.Name != "minecraft:dirt" && below.Name != "minecraft:podzol" {
+		return
+	}
+	height := random.nextIntBounded(12) + 5
+	if random.nextFloat() < configuration.probability {
+		radius := random.nextIntBounded(4) + 1
+		for dx := -radius; dx <= radius; dx++ {
+			for dz := -radius; dz <= radius; dz++ {
+				if dx*dx+dz*dz > radius*radius {
+					continue
+				}
+				posX, posZ := x+dx, z+dz
+				if !chunk.InRange(posX, y-1, posZ) {
+					continue
+				}
+				if block := chunk.BlockAt(posX, y-1, posZ); block.Name == "minecraft:grass_block" || block.Name == "minecraft:dirt" {
+					chunk.SetBlock(posX, y-1, posZ, SurfaceBlock{Name: "minecraft:podzol"})
+				}
+			}
+		}
+	}
+	for offset := 0; offset < height && chunk.InRange(x, y+offset, z); offset++ {
+		if !chunk.BlockAt(x, y+offset, z).IsAir() {
+			break
+		}
+		chunk.SetBlock(x, y+offset, z, SurfaceBlock{Name: "minecraft:bamboo"})
+	}
+}
+
+func (r *Router) placeDisk(chunk *GeneratedChunk, random *legacyRandom, configuration diskConfiguration, x, y, z int) {
+	radius := configuration.radius.sample(random)
+	top := y + configuration.halfHeight
+	bottom := y - configuration.halfHeight - 1
+	for dx := -radius; dx <= radius; dx++ {
+		for dz := -radius; dz <= radius; dz++ {
+			if dx*dx+dz*dz > radius*radius {
+				continue
+			}
+			placed := false
+			for cursorY := top; cursorY > bottom; cursorY-- {
+				posX, posZ := x+dx, z+dz
+				if !chunk.InRange(posX, cursorY, posZ) {
+					continue
+				}
+				if !r.blockPredicateMatches(chunk, configuration.target, posX, cursorY, posZ) {
+					placed = false
+					continue
+				}
+				state := configuration.fallback.sample(random)
+				for _, rule := range configuration.rules {
+					if r.blockPredicateMatches(chunk, rule.predicate, posX+rule.offsetX, cursorY+rule.offsetY, posZ+rule.offsetZ) {
+						state = rule.state.sample(random)
+						break
+					}
+				}
+				chunk.SetBlock(posX, cursorY, posZ, state)
+				if !placed {
+					above := chunk.BlockAt(posX, cursorY+1, posZ)
+					if above.IsAir() {
+						chunk.SetBlock(posX, cursorY+1, posZ, state)
+					}
+				}
+				placed = true
+			}
+		}
+	}
+}
+
+func (r *Router) placeBlockPile(chunk *GeneratedChunk, random *legacyRandom, configuration pileConfiguration, x, y, z int) {
+	radiusX := random.nextIntBounded(2) + 2
+	radiusZ := random.nextIntBounded(2) + 2
+	for dx := -radiusX; dx <= radiusX; dx++ {
+		for dz := -radiusZ; dz <= radiusZ; dz++ {
+			for dy := 0; dy <= 1; dy++ {
+				if float32(dx*dx+dz*dz) > random.nextFloat()*10-random.nextFloat()*6 && random.nextFloat() >= 0.031 {
+					continue
+				}
+				posX, posY, posZ := x+dx, y+dy, z+dz
+				if !chunk.InRange(posX, posY, posZ) || !chunk.BlockAt(posX, posY, posZ).IsAir() {
+					continue
+				}
+				below := chunk.BlockAt(posX, posY-1, posZ)
+				if below.IsAir() || below.HasFluid() {
+					continue
+				}
+				chunk.SetBlock(posX, posY, posZ, configuration.provider.sample(random))
+			}
+		}
+	}
+}
+
+func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, random *legacyRandom, configuration vegetationPatchConfiguration, x, y, z int) {
+	radiusX := configuration.radius.sample(random) + 1
+	radiusZ := configuration.radius.sample(random) + 1
+	direction := 1
+	if configuration.surface == "ceiling" {
+		direction = -1
+	}
+	columns := make([]featurePosition, 0)
+	for dx := -radiusX; dx <= radiusX; dx++ {
+		edgeX := dx == -radiusX || dx == radiusX
+		for dz := -radiusZ; dz <= radiusZ; dz++ {
+			edgeZ := dz == -radiusZ || dz == radiusZ
+			if edgeX && edgeZ {
+				continue
+			}
+			if (edgeX || edgeZ) && random.nextFloat() > configuration.extraEdgeChance {
+				continue
+			}
+			pos := featurePosition{x: x + dx, y: y, z: z + dz}
+			for steps := 0; steps < configuration.verticalRange && chunk.InRange(pos.x, pos.y, pos.z) && chunk.BlockAt(pos.x, pos.y, pos.z).IsAir(); steps++ {
+				pos.y += direction
+			}
+			for steps := 0; steps < configuration.verticalRange && chunk.InRange(pos.x, pos.y, pos.z) && !chunk.BlockAt(pos.x, pos.y, pos.z).IsAir(); steps++ {
+				pos.y -= direction
+			}
+			if !chunk.InRange(pos.x, pos.y, pos.z) || !chunk.InRange(pos.x, pos.y+1, pos.z) {
+				continue
+			}
+			surface := chunk.BlockAt(pos.x, pos.y, pos.z)
+			if !r.vegetationReplaceable(configuration.replaceable, surface) {
+				continue
+			}
+			depth := configuration.depth.sample(random)
+			if configuration.extraBottomChance > 0 && random.nextFloat() < configuration.extraBottomChance {
+				depth++
+			}
+			for placed := 0; placed < depth; placed++ {
+				targetY := pos.y - direction*placed
+				if !chunk.InRange(pos.x, targetY, pos.z) || !r.vegetationReplaceable(configuration.replaceable, chunk.BlockAt(pos.x, targetY, pos.z)) {
+					break
+				}
+				chunk.SetBlock(pos.x, targetY, pos.z, configuration.ground.sample(random))
+			}
+			if configuration.vegetationChance > 0 && random.nextFloat() < configuration.vegetationChance {
+				columns = append(columns, featurePosition{x: pos.x, y: pos.y + 1, z: pos.z})
+			}
+		}
+	}
+	for _, column := range columns {
+		r.applyFeatureRef(chunk, random, configuration.vegetation, column.x, column.y, column.z)
+	}
+}
+
+func (r *Router) vegetationReplaceable(tag string, block SurfaceBlock) bool {
+	if tag == "" {
+		return !block.IsAir() && !block.HasFluid()
+	}
+	state, err := registry.BlockStateID(block.Name)
+	return err == nil && registry.BlockTagContains(strings.TrimPrefix(tag, "#"), state)
+}

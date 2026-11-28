@@ -28,7 +28,7 @@ import (
 	"gmcs/internal/world/vanilla"
 )
 
-func filterBiomeFeatures(input map[string]json.RawMessage, needle string) map[string]json.RawMessage {
+func filterBiomeFeatures(input map[string]json.RawMessage, needle string, exact bool) map[string]json.RawMessage {
 	output := make(map[string]json.RawMessage, len(input))
 	for biome, raw := range input {
 		var steps [][]string
@@ -39,6 +39,12 @@ func filterBiomeFeatures(input map[string]json.RawMessage, needle string) map[st
 		for i := range steps {
 			filtered := steps[i][:0]
 			for _, name := range steps[i] {
+				if exact {
+					if strings.TrimPrefix(name, "minecraft:") == strings.TrimPrefix(needle, "minecraft:") {
+						filtered = append(filtered, name)
+					}
+					continue
+				}
 				if strings.Contains(name, needle) {
 					filtered = append(filtered, name)
 				}
@@ -80,10 +86,20 @@ func main() {
 	features := flag.Bool("features", true, "对比时是否运行群系地物")
 	structures := flag.Bool("structures", true, "对比时是否运行结构")
 	featureFilter := flag.String("feature-filter", "", "只执行名称包含该子串的群系地物（空表示全部）")
+	featureExact := flag.Bool("feature-exact", false, "把 -feature-filter 当作精确地物名（可带 minecraft: 前缀）")
 	oreVeins := flag.Bool("ore-veins", true, "是否启用原版矿脉（ore_veins_enabled）")
 	regionFeatures := flag.Bool("region-features", true, "是否合并 3×3 邻域地物写入")
 	dumpBlock := flag.String("dumpblock", "", "打印指定方块在官方与生成结果中的前若干坐标")
 	onlyCarver := flag.String("only-carver", "", "只保留指定雕刻器（用于逐类对比）")
+	diffOut := flag.String("diff-out", "", "把逐方块差异写入该文件（x y z 官方 gmcs）")
+	baseMCA := flag.String("base-mca", "", "纯地形参考区域文件；只统计基础地形与 gmcs 一致的位置（用于隔离地物残差）")
+	onlyBlock := flag.String("only-block", "", "只比较指定方块名（逗号分隔，如 minecraft:tuff），用于隔离单个地物")
+	featureIndexOffset := flag.Int("feature-index-offset", 0, "诊断：给 setFeatureSeed 的 feature index 加偏移")
+	blockOut := flag.String("block-out", "", "把 -only-block 选中方块的全部坐标写入该文件（official/gmcs 前缀）")
+	cxMin := flag.Int("cx-min", -1<<30, "只对比区块 x >= 该值的区块")
+	cxMax := flag.Int("cx-max", 1<<30, "只对比区块 x <= 该值的区块")
+	czMin := flag.Int("cz-min", -1<<30, "只对比区块 z >= 该值的区块")
+	czMax := flag.Int("cz-max", 1<<30, "只对比区块 z <= 该值的区块")
 	flag.Parse()
 	if *mca == "" && *dumpNode == "" && !*listNodes && *gridNode == "" {
 		fmt.Fprintln(os.Stderr, "缺少 -mca 参数")
@@ -158,12 +174,23 @@ func main() {
 		fmt.Fprintf(os.Stderr, "读取区域文件失败: %v\n", err)
 		os.Exit(1)
 	}
+	var baseRegion map[chunkPos][]string
+	if *baseMCA != "" {
+		baseRegion, _, err = readRegion(*baseMCA)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "读取基础地形参考区域失败: %v\n", err)
+			os.Exit(1)
+		}
+	}
 	if len(region) == 0 {
 		fmt.Fprintln(os.Stderr, "区域文件里没有区块")
 		os.Exit(1)
 	}
 	positions := make([]chunkPos, 0, len(region))
 	for pos := range region {
+		if pos.x < *cxMin || pos.x > *cxMax || pos.z < *czMin || pos.z > *czMax {
+			continue
+		}
 		positions = append(positions, pos)
 	}
 	sort.Slice(positions, func(i, j int) bool {
@@ -245,7 +272,7 @@ func main() {
 		}
 	}
 	if *featureFilter != "" {
-		data.BiomeFeatures = filterBiomeFeatures(data.BiomeFeatures, *featureFilter)
+		data.BiomeFeatures = filterBiomeFeatures(data.BiomeFeatures, *featureFilter, *featureExact)
 	}
 	if !*oreVeins {
 		var raw map[string]any
@@ -262,8 +289,19 @@ func main() {
 		os.Exit(1)
 	}
 	router.SetFeaturesEnabled(*features)
+	router.SetFeatureIndexOffset(*featureIndexOffset)
 	router.SetStructuresEnabled(*structures)
 	router.SetRegionFeaturesEnabled(*regionFeatures)
+	var baseRouter *vanilla.Router
+	if baseRegion != nil {
+		baseRouter, err = vanilla.NewRouter(data, "minecraft:overworld", *seed)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "构造基础地形路由表失败: %v\n", err)
+			os.Exit(1)
+		}
+		baseRouter.SetFeaturesEnabled(false)
+		baseRouter.SetStructuresEnabled(false)
+	}
 	setting := router.Setting()
 	const cellsPerLayer = 16 * 16
 	// 诊断工具只需要处理正常维度高度；给体素数量设硬上限，既避免
@@ -443,7 +481,37 @@ func main() {
 		return
 	}
 
-	totalBlocks, totalMismatch := 0, 0
+	var diffFile *os.File
+	if *diffOut != "" {
+		var err error
+		diffFile, err = os.Create(*diffOut)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "创建差异文件失败: %v\n", err)
+			os.Exit(1)
+		}
+		defer diffFile.Close()
+	}
+	var blockFile *os.File
+	if *blockOut != "" {
+		var err error
+		blockFile, err = os.Create(*blockOut)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "创建方块坐标文件失败: %v\n", err)
+			os.Exit(1)
+		}
+		defer blockFile.Close()
+	}
+	var onlyBlocks map[string]struct{}
+	if *onlyBlock != "" {
+		onlyBlocks = make(map[string]struct{})
+		for _, part := range strings.Split(*onlyBlock, ",") {
+			name := strings.TrimSpace(part)
+			if name != "" {
+				onlyBlocks[qualifyBlock(name)] = struct{}{}
+			}
+		}
+	}
+	totalBlocks, totalMismatch, baseSkips := 0, 0, 0
 	compared := 0
 	for _, pos := range positions {
 		if !officialFull(statuses[pos]) {
@@ -458,6 +526,14 @@ func main() {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "生成区块 (%d,%d) 失败: %v\n", pos.x, pos.z, err)
 			os.Exit(1)
+		}
+		var baseChunk *vanilla.GeneratedChunk
+		if baseRouter != nil {
+			baseChunk, err = baseRouter.GenerateChunk(pos.x, pos.z)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "生成基础地形区块 (%d,%d) 失败: %v\n", pos.x, pos.z, err)
+				os.Exit(1)
+			}
 		}
 		if *dumpBlock != "" {
 			printed := 0
@@ -484,6 +560,23 @@ func main() {
 				}
 			}
 		}
+		if blockFile != nil && len(onlyBlocks) != 0 {
+			for y := setting.MinY; y < setting.MinY+setting.Height; y++ {
+				for z := 0; z < 16; z++ {
+					for x := 0; x < 16; x++ {
+						index := ((y - setting.MinY) * 256) + (z * 16) + x
+						if index < len(official) {
+							if _, ok := onlyBlocks[official[index]]; ok {
+								fmt.Fprintf(blockFile, "official %d %d %d %s\n", pos.x*16+x, y, pos.z*16+z, official[index])
+							}
+						}
+						if block := chunk.BlockAt(pos.x*16+x, y, pos.z*16+z).Name; func() bool { _, ok := onlyBlocks[block]; return ok }() {
+							fmt.Fprintf(blockFile, "gmcs %d %d %d %s\n", pos.x*16+x, y, pos.z*16+z, block)
+						}
+					}
+				}
+			}
+		}
 		mismatches := 0
 		examples := 0
 		perName := map[string]int{}
@@ -497,11 +590,41 @@ func main() {
 					}
 					want := official[index]
 					got := chunk.BlockAt(pos.x*16+x, y, pos.z*16+z).Name
+					if len(onlyBlocks) != 0 {
+						if baseChunk != nil {
+							officialBase := baseRegion[pos][index]
+							gmcsBase := baseChunk.BlockAt(pos.x*16+x, y, pos.z*16+z).Name
+							if officialBase != gmcsBase {
+								baseSkips++
+								totalBlocks++
+								continue
+							}
+						}
+						_, wantSelected := onlyBlocks[want]
+						_, gotSelected := onlyBlocks[got]
+						totalBlocks++
+						if wantSelected != gotSelected {
+							mismatches++
+							perY[y]++
+							if wantSelected {
+								perName["缺少 "+*onlyBlock]++
+							} else {
+								perName["多出 "+*onlyBlock]++
+							}
+							if diffFile != nil {
+								fmt.Fprintf(diffFile, "%d %d %d %s %s\n", pos.x*16+x, y, pos.z*16+z, want, got)
+							}
+						}
+						continue
+					}
 					totalBlocks++
 					if want != got {
 						mismatches++
 						perY[y]++
 						perName[want+" -> "+got]++
+						if diffFile != nil {
+							fmt.Fprintf(diffFile, "%d %d %d %s %s\n", pos.x*16+x, y, pos.z*16+z, want, got)
+						}
 						if examples < 5 {
 							fmt.Printf("   (%d,%d,%d) 官方=%s gmcs=%s\n",
 								pos.x*16+x, y, pos.z*16+z, want, got)
@@ -533,6 +656,9 @@ func main() {
 			}
 			fmt.Printf("   %-60s %d\n", key, perName[key])
 		}
+	}
+	if baseRegion != nil {
+		fmt.Printf("基础地形不一致而跳过的位置：%d\n", baseSkips)
 	}
 	fmt.Printf("合计：%d / %d 个方块不一致\n", totalMismatch, totalBlocks)
 	if totalMismatch != 0 {
@@ -585,6 +711,13 @@ func applyDensityProbe(data *vanilla.Data) error {
 	}
 	data.NoiseSettings[name] = patched
 	return nil
+}
+
+func qualifyBlock(name string) string {
+	if strings.Contains(name, ":") {
+		return name
+	}
+	return "minecraft:" + name
 }
 
 // floorDiv16 是把方块坐标对齐到区块坐标（Mth.sectionToChunk 的语义）。
@@ -782,272 +915,4 @@ func (r *nbtReader) i16() (int16, error) {
 	value := int16(binary.BigEndian.Uint16(r.data[r.pos:]))
 	r.pos += 2
 	return value, nil
-}
-
-func (r *nbtReader) i32() (int32, error) {
-	if err := r.need(4); err != nil {
-		return 0, err
-	}
-	value := int32(binary.BigEndian.Uint32(r.data[r.pos:]))
-	r.pos += 4
-	return value, nil
-}
-
-func (r *nbtReader) i64() (int64, error) {
-	if err := r.need(8); err != nil {
-		return 0, err
-	}
-	value := int64(binary.BigEndian.Uint64(r.data[r.pos:]))
-	r.pos += 8
-	return value, nil
-}
-
-func (r *nbtReader) str() (string, error) {
-	length, err := r.i16()
-	if err != nil {
-		return "", err
-	}
-	if err := r.need(int(length)); err != nil {
-		return "", err
-	}
-	value := string(r.data[r.pos : r.pos+int(length)])
-	r.pos += int(length)
-	return value, nil
-}
-
-func (r *nbtReader) payload(kind byte) (tag, error) {
-	switch kind {
-	case tagByte:
-		value, err := r.u8()
-		return tag{kind: kind, num: int64(int8(value))}, err
-	case tagShort:
-		value, err := r.i16()
-		return tag{kind: kind, num: int64(value)}, err
-	case tagInt:
-		value, err := r.i32()
-		return tag{kind: kind, num: int64(value)}, err
-	case tagLong:
-		value, err := r.i64()
-		return tag{kind: kind, num: value}, err
-	case tagFloat:
-		value, err := r.i32()
-		return tag{kind: kind, num: int64(value)}, err
-	case tagDouble:
-		value, err := r.i64()
-		return tag{kind: kind, num: value}, err
-	case tagString:
-		value, err := r.str()
-		return tag{kind: kind, str: value}, err
-	case tagByteArr:
-		length, err := r.i32()
-		if err != nil {
-			return tag{}, err
-		}
-		if err := r.need(int(length)); err != nil {
-			return tag{}, err
-		}
-		r.pos += int(length)
-		return tag{kind: kind}, nil
-	case tagIntArr:
-		length, err := r.i32()
-		if err != nil {
-			return tag{}, err
-		}
-		if err := r.need(int(length) * 4); err != nil {
-			return tag{}, err
-		}
-		values := make([]int64, length)
-		for i := range values {
-			values[i] = int64(int32(binary.BigEndian.Uint32(r.data[r.pos+i*4:])))
-		}
-		r.pos += int(length) * 4
-		return tag{kind: kind, lngs: values}, nil
-	case tagLongArr:
-		length, err := r.i32()
-		if err != nil {
-			return tag{}, err
-		}
-		if err := r.need(int(length) * 8); err != nil {
-			return tag{}, err
-		}
-		values := make([]int64, length)
-		for i := range values {
-			values[i] = int64(binary.BigEndian.Uint64(r.data[r.pos+i*8:]))
-		}
-		r.pos += int(length) * 8
-		return tag{kind: kind, lngs: values}, nil
-	case tagList:
-		elementKind, err := r.u8()
-		if err != nil {
-			return tag{}, err
-		}
-		length, err := r.i32()
-		if err != nil {
-			return tag{}, err
-		}
-		items := make([]tag, 0, length)
-		for i := int32(0); i < length; i++ {
-			item, err := r.payload(elementKind)
-			if err != nil {
-				return tag{}, err
-			}
-			items = append(items, item)
-		}
-		return tag{kind: kind, list: items}, nil
-	case tagCompound:
-		compound := map[string]tag{}
-		for {
-			childKind, err := r.u8()
-			if err != nil {
-				return tag{}, err
-			}
-			if childKind == tagEnd {
-				break
-			}
-			name, err := r.str()
-			if err != nil {
-				return tag{}, err
-			}
-			value, err := r.payload(childKind)
-			if err != nil {
-				return tag{}, err
-			}
-			compound[name] = value
-		}
-		return tag{kind: kind, comp: compound}, nil
-	default:
-		return tag{}, fmt.Errorf("未知 NBT 类型 %d", kind)
-	}
-}
-
-// decodeChunk 从区块 NBT 解出全部方块名（y 从 minY 到 minY+height，z、x 依次）。
-func decodeChunk(payload []byte) ([]string, string, error) {
-	reader := &nbtReader{data: payload}
-	kind, err := reader.u8()
-	if err != nil {
-		return nil, "", err
-	}
-	if kind != tagCompound {
-		return nil, "", fmt.Errorf("根标签不是 compound")
-	}
-	if _, err := reader.str(); err != nil { // 根名
-		return nil, "", err
-	}
-	root, err := reader.payload(tagCompound)
-	if err != nil {
-		return nil, "", err
-	}
-	sections := root.comp["sections"]
-	if sections.kind != tagList {
-		return nil, "", fmt.Errorf("缺少 sections")
-	}
-	if debugChunk {
-		keys := make([]string, 0, len(root.comp))
-		for key := range root.comp {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		fmt.Printf("[debug] root keys=%v sections=%d status=%q xPos=%d zPos=%d\n",
-			keys, len(sections.list), root.comp["Status"].str, root.comp["xPos"].num, root.comp["zPos"].num)
-		if hm, ok := root.comp["Heightmaps"]; ok {
-			if mb, ok := hm.comp["MOTION_BLOCKING"]; ok {
-				fmt.Printf("[debug] MOTION_BLOCKING longs=%d first=%d\n", len(mb.lngs), mb.lngs[0])
-			}
-		}
-		if biomes, ok := sections.list[0].comp["biomes"]; ok {
-			fmt.Printf("[debug] biomes kind=%d palette=%d\n", biomes.kind, len(biomes.comp["palette"].list))
-		}
-		if len(sections.list) > 0 {
-			for _, section := range sections.list {
-				y := int64(-999)
-				if value, ok := section.comp["Y"]; ok {
-					y = value.num
-				}
-				paletteSize := 0
-				hasData := false
-				if states, ok := section.comp["block_states"]; ok {
-					paletteSize = len(states.comp["palette"].list)
-					_, hasData = states.comp["data"]
-				}
-				fmt.Printf("[debug] section Y=%d palette=%d data=%v\n", y, paletteSize, hasData)
-				if states, ok := section.comp["block_states"]; ok && hasData {
-					for i, entry := range states.comp["palette"].list {
-						if i >= 4 {
-							break
-						}
-						fmt.Printf("[debug]    palette[%d] = %q kind=%d\n", i, entry.comp["Name"].str, entry.kind)
-					}
-				}
-			}
-		}
-	}
-	// 默认按 1.21 的 -64 起、384 高。
-	const minY = -64
-	const height = 384
-	names := make([]string, height*256)
-	for i := range names {
-		names[i] = "minecraft:air"
-	}
-	for _, section := range sections.list {
-		if section.kind != tagCompound {
-			continue
-		}
-		yTag, ok := section.comp["Y"]
-		if !ok {
-			continue
-		}
-		sectionY := int(yTag.num)
-		states, ok := section.comp["block_states"]
-		if !ok || states.kind != tagCompound {
-			continue
-		}
-		paletteTag, ok := states.comp["palette"]
-		if !ok || paletteTag.kind != tagList {
-			continue
-		}
-		palette := make([]string, 0, len(paletteTag.list))
-		for _, entry := range paletteTag.list {
-			name := "minecraft:air"
-			if value, ok := entry.comp["Name"]; ok {
-				name = value.str
-			}
-			palette = append(palette, name)
-		}
-		if len(palette) == 0 {
-			continue
-		}
-		base := (sectionY*16 - minY) * 256
-		if base < 0 || base+4096 > len(names) {
-			continue
-		}
-		if len(palette) == 1 {
-			for i := 0; i < 4096; i++ {
-				names[base+i] = palette[0]
-			}
-			continue
-		}
-		bits := 4
-		for (1 << bits) < len(palette) {
-			bits++
-		}
-		dataTag, ok := states.comp["data"]
-		if !ok || dataTag.kind != tagLongArr {
-			continue
-		}
-		perLong := 64 / bits
-		mask := uint64(1)<<bits - 1
-		for i := 0; i < 4096; i++ {
-			word := int(i / perLong)
-			if word >= len(dataTag.lngs) {
-				break
-			}
-			shift := uint(i%perLong) * uint(bits)
-			value := (uint64(dataTag.lngs[word]) >> shift) & mask
-			if int(value) < len(palette) {
-				names[base+i] = palette[value]
-			}
-		}
-	}
-	status := root.comp["Status"].str
-	return names, status, nil
 }

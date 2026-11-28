@@ -1,0 +1,273 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"log/slog"
+	"math"
+	"time"
+
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+// respawnPlayer 处理玩家的重生请求：重置状态、发送 Respawn 包并传送回出生点。
+func (s *Server) respawnPlayer(player *session) {
+	if !player.markRespawned() {
+		return // 未死亡或已在重生中。
+	}
+	// 原版重生会重建玩家对象与挖掘状态：清除进行中的挖掘/延迟破坏/使用状态。
+	player.resetMiningState()
+	player.cancelUseItem()
+	dim := player.dimensionID()
+	gameMode := player.gameModeID()
+	spawn := s.spawnInfo(dim, gameMode)
+	spawnX, _, spawnZ := s.spawnPositionFor(dim)
+	// 世界重建窗口：客户端在收到 Respawn 后会清空实体列表，
+	// 期间暂停实体跟踪，重生完成后 resume 并由下一帧统一补发。
+	s.suspendEntityTracking(player)
+	// 原版重生会重建玩家状态；持续效果不跨死亡保留。
+	for _, packet := range player.clearEffects() {
+		player.tryWrite(packet)
+	}
+	if err := player.writePacket(protocol.EncodeRespawn(spawn, 0)); err != nil {
+		return
+	}
+	if err := player.writePacket(s.difficultyPacket()); err != nil {
+		return
+	}
+	// 1.20.2+ 协议要求：每次 Respawn 后都必须重发“开始等待区块”（Game Event 13），
+	// 即使重生到同一维度；否则客户端会一直停在“正在加载地形”界面。
+	// 与原版一致：该事件必须在区块数据之前发送。
+	if err := player.writePacket(protocol.EncodeGameEvent(13, 0)); err != nil {
+		return
+	}
+	// 重生后客户端会清空世界：重置区块记录并重发出生点视距内的区块。
+	centerX := int(math.Floor(spawnX)) >> 4
+	centerZ := int(math.Floor(spawnZ)) >> 4
+	player.resetChunkTracking()
+	if err := player.writePacket(protocol.EncodeSetCenterChunk(int32(centerX), int32(centerZ))); err != nil {
+		return
+	}
+	if err := player.syncChunks(centerX, centerZ); err != nil {
+		slog.Error("failed to send chunks after respawn", "name", player.name, "error", err)
+		return
+	}
+	player.teleportToSpawn()
+	s.resumeEntityTracking(player, dim)
+	s.broadcastPlayerMove(player)
+	health, food, saturation := player.healthStatus()
+	player.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
+	// 客户端在重生后会重建玩家实体，重新同步选中的快捷栏槽位。
+	player.tryWrite(protocol.EncodeSetHeldSlot(int32(player.selectedHotbarSlot())))
+	slog.Info("player respawned", "name", player.name)
+}
+
+// nextRandom 返回确定性伪随机数（splitmix64），用于生物生成与游荡方向。
+// 不使用全局 rand 以避免锁竞争；测试可通过固定起始状态复现。
+func (s *Server) nextRandom() uint64 {
+	for {
+		state := s.randState.Load()
+		next := state + 0x9E3779B97F4A7C15
+		if s.randState.CompareAndSwap(state, next) {
+			z := next
+			z ^= z >> 30
+			z *= 0xBF58476D1CE4E5B9
+			z ^= z >> 27
+			z *= 0x94D049BB133111EB
+			return z ^ (z >> 31)
+		}
+	}
+}
+
+// nextInt 返回 [0, n) 内的确定性伪随机数（原版 RandomSource.nextInt(n)）；
+// n <= 0 时返回 0。
+func (s *Server) nextInt(n int) int {
+	if n <= 0 {
+		return 0
+	}
+	return int(s.nextRandom() % uint64(n))
+}
+
+// newEntityUUID 生成一个随机（v4）实体 UUID。
+func newEntityUUID() [16]byte {
+	var uuid [16]byte
+	if _, err := rand.Read(uuid[:]); err != nil {
+		return uuid
+	}
+	uuid[6] = (uuid[6] & 0x0F) | 0x40 // 版本 4
+	uuid[8] = (uuid[8] & 0x3F) | 0x80 // RFC 4122 变体
+	return uuid
+}
+
+// tickLoop 按 tickInterval 驱动实体 Tick；tickInterval <= 0 时后台 Tick 禁用（测试手动驱动）。
+func (s *Server) tickLoop(ctx context.Context) {
+	if s.tickInterval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(s.tickInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.tick()
+		}
+	}
+}
+
+// moveMobAway 让生物朝远离目标的方向移动一步（骷髅保持射程）。
+// 会同步更新朝向。调用方必须持有 entityMu。
+func (s *Server) moveMobAway(w *world.World, m *mob, fromX, fromZ, speed float64) bool {
+	dx, dz := m.X-fromX, m.Z-fromZ
+	distance := math.Hypot(dx, dz)
+	if distance < 1e-3 {
+		return false
+	}
+	stepX := dx / distance * speed
+	stepZ := dz / distance * speed
+	m.Yaw = float32(math.Atan2(-(fromX-m.X), fromZ-m.Z) * 180 / math.Pi)
+	if s.tryMoveMob(w, m, m.X+stepX, m.Z+stepZ) {
+		return true
+	}
+	return s.tryMoveMob(w, m, m.X+stepX, m.Z) || s.tryMoveMob(w, m, m.X, m.Z+stepZ)
+}
+
+// resolveMobRegistryIDs 查询生物/箭矢/伤害系统需要的注册表 ID。
+// 任何条目缺失都会禁用生物系统，而不是用错误的 ID 发送协议数据。
+func (s *Server) resolveMobRegistryIDs() {
+	staticLookup := func(registryName, entry string) (int32, bool) {
+		return registry.StaticEntryID(registryName, entry)
+	}
+	s.mobTypeIDs = make(map[mobKind]int32, mobKindCount)
+	s.mobHurtSounds = make(map[mobKind]int32, mobKindCount)
+	s.mobDeathSounds = make(map[mobKind]int32, mobKindCount)
+	s.arrows = make(map[int32]*arrowEntity)
+
+	s.mobsEnabled = true
+	for kind := mobKind(0); kind < mobKindCount; kind++ {
+		stats := mobKinds[kind]
+		typeID, ok := staticLookup("minecraft:entity_type", stats.name)
+		if !ok {
+			slog.Error("缺少实体类型注册表条目，生物系统将被禁用", "entry", stats.name)
+			s.mobsEnabled = false
+			return
+		}
+		hurt, ok := staticLookup("minecraft:sound_event", stats.hurtSound)
+		if !ok {
+			slog.Error("缺少音效注册表条目，生物系统将被禁用", "entry", stats.hurtSound)
+			s.mobsEnabled = false
+			return
+		}
+		death, ok := staticLookup("minecraft:sound_event", stats.deathSound)
+		if !ok {
+			slog.Error("缺少音效注册表条目，生物系统将被禁用", "entry", stats.deathSound)
+			s.mobsEnabled = false
+			return
+		}
+		s.mobTypeIDs[kind] = typeID
+		s.mobHurtSounds[kind] = hurt
+		s.mobDeathSounds[kind] = death
+	}
+
+	syncLookup := func(registryName, entry string) (int32, bool) {
+		return registry.SyncEntryID(registryName, entry)
+	}
+	for _, item := range []struct {
+		registry string
+		entry    string
+		target   *int32
+	}{
+		{"minecraft:damage_type", "minecraft:mob_attack", &s.mobAttackDamageTypeID},
+		{"minecraft:damage_type", "minecraft:player_attack", &s.playerAttackDamageTypeID},
+		{"minecraft:damage_type", "minecraft:fall", &s.fallDamageTypeID},
+		{"minecraft:damage_type", "minecraft:arrow", &s.arrowDamageTypeID},
+		{"minecraft:damage_type", "minecraft:explosion", &s.explosionDamageTypeID},
+		{"minecraft:damage_type", "minecraft:magic", &s.magicDamageTypeID},
+		{"minecraft:damage_type", "minecraft:wither", &s.witherDamageTypeID},
+		{"minecraft:damage_type", "minecraft:lava", &s.lavaDamageTypeID},
+		{"minecraft:damage_type", "minecraft:on_fire", &s.fireDamageTypeID},
+		{"minecraft:damage_type", "minecraft:drown", &s.drownDamageTypeID},
+		{"minecraft:damage_type", "minecraft:hot_floor", &s.hotFloorDamageTypeID},
+		{"minecraft:damage_type", "minecraft:cactus", &s.cactusDamageTypeID},
+	} {
+		id, ok := syncLookup(item.registry, item.entry)
+		if !ok {
+			slog.Error("缺少伤害类型注册表条目，生物系统将被禁用", "entry", item.entry)
+			s.mobsEnabled = false
+			return
+		}
+		*item.target = id
+	}
+
+	// 箭矢与相关音效。
+	arrowType, ok := staticLookup("minecraft:entity_type", "minecraft:arrow")
+	if !ok {
+		slog.Error("缺少箭矢实体类型，生物系统将被禁用")
+		s.mobsEnabled = false
+		return
+	}
+	s.arrowTypeID = arrowType
+	if dragonType, ok := staticLookup("minecraft:entity_type", "minecraft:ender_dragon"); ok {
+		s.dragonTypeID = dragonType
+	}
+	if frameType, ok := staticLookup("minecraft:entity_type", "minecraft:item_frame"); ok {
+		s.itemFrameTypeID = frameType
+	} else {
+		slog.Warn("缺少物品展示框实体类型，末地船展示框将跳过")
+	}
+	for _, item := range []struct {
+		entry  string
+		target *int32
+	}{
+		{"minecraft:entity.arrow.shoot", &s.soundArrowShoot},
+		{"minecraft:entity.arrow.hit", &s.soundArrowHit},
+		{"minecraft:entity.arrow.hit", &s.soundArrowHitBlock},
+		{"minecraft:entity.creeper.primed", &s.soundCreeperPrime},
+		{"minecraft:entity.player.hurt", &s.soundPlayerHurt},
+		{"minecraft:item.flintandsteel.use", &s.soundFlintUse},
+		{"minecraft:block.end_portal_frame.fill", &s.soundEndPortalFrameFill},
+		{"minecraft:block.end_portal.spawn", &s.soundEndPortalSpawn},
+		{"minecraft:block.portal.travel", &s.soundPortalTravel},
+	} {
+		id, ok := staticLookup("minecraft:sound_event", item.entry)
+		if !ok {
+			slog.Error("缺少音效注册表条目，生物系统将被禁用", "entry", item.entry)
+			s.mobsEnabled = false
+			return
+		}
+		*item.target = id
+	}
+	s.arrowsEnabled = s.mobsEnabled
+	// 兼容字段：soundMobHurt/soundMobDeath 是僵尸音效（回退用）。
+	s.soundMobHurt = s.mobHurtSounds[mobZombie]
+	s.soundMobDeath = s.mobDeathSounds[mobZombie]
+	s.zombieTypeID = s.mobTypeIDs[mobZombie]
+	// 末影人传送音效：可选（缺失时仅不播放音效）。
+	if teleport, ok := staticLookup("minecraft:sound_event", "minecraft:entity.enderman.teleport"); ok {
+		s.soundEndermanTeleport = teleport
+	}
+	// 盾牌格挡音效：可选。
+	if shieldBlock, ok := staticLookup("minecraft:sound_event", "minecraft:item.shield.block"); ok {
+		s.soundShieldBlock = shieldBlock
+	}
+	// 农业音效（锄地/种植/骨粉）：可选，缺失时静默。
+	for _, entry := range []struct {
+		name   string
+		target *int32
+	}{
+		{"minecraft:item.hoe.till", &s.soundHoeTill},
+		{"minecraft:item.crop.plant", &s.soundCropPlant},
+		{"minecraft:item.bone_meal.use", &s.soundBoneMealUse},
+	} {
+		if id, ok := staticLookup("minecraft:sound_event", entry.name); ok {
+			*entry.target = id
+		}
+	}
+}

@@ -38,6 +38,7 @@ type Router struct {
 	regionsEnabled        bool
 	structureCacheDir     string
 	featureCache          *featureResultCache
+	featureIndexOffset    int
 	// surfaceCache 缓存从 noise_setting.surface_rule 解析出的不可变规则；
 	// 每个区块都会用到同一规则，不能每次 generateBaseChunk 重新解析。
 	surfaceCache *surfaceRuleCache
@@ -228,6 +229,11 @@ func (r *Router) SetFeaturesEnabled(enabled bool) {
 		return
 	}
 	r.features = nil
+}
+
+// SetFeatureIndexOffset 仅用于诊断：在 setFeatureSeed 时给 feature index 加偏移。
+func (r *Router) SetFeatureIndexOffset(offset int) {
+	r.featureIndexOffset = offset
 }
 
 // Setting 返回该路由表对应的噪声设置。

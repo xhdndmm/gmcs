@@ -1,0 +1,858 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package vanilla
+
+import (
+	"encoding/json"
+	"math"
+	"strings"
+
+	"gmcs/internal/registry"
+)
+
+func (r *Router) placeLake(chunk *GeneratedChunk, random *legacyRandom, configuration lakeConfiguration, x, y, z int) {
+	if y <= chunk.MinY+4 || !chunk.InRange(x, y+4, z) {
+		return
+	}
+	y += 4
+	var shape [2048]bool
+	count := random.nextIntBounded(4) + 4
+	for i := 0; i < count; i++ {
+		d1 := random.nextDouble()*6 + 3
+		d2 := random.nextDouble()*4 + 2
+		d3 := random.nextDouble()*6 + 3
+		x0 := random.nextDouble()*(16-d1-2) + 1 + d1/2
+		y0 := random.nextDouble()*(8-d2-4) + 2 + d2/2
+		z0 := random.nextDouble()*(16-d3-2) + 1 + d3/2
+		for ix := 1; ix < 15; ix++ {
+			for iz := 1; iz < 15; iz++ {
+				for iy := 1; iy < 7; iy++ {
+					dx := (float64(ix) - x0) / (d1 / 2)
+					dy := (float64(iy) - y0) / (d2 / 2)
+					dz := (float64(iz) - z0) / (d3 / 2)
+					if dx*dx+dy*dy+dz*dz < 1 {
+						shape[(ix*16+iz)*8+iy] = true
+					}
+				}
+			}
+		}
+	}
+	fluid := configuration.fluid.sample(random)
+	barrier := configuration.barrier.sample(random)
+	for ix := 0; ix < 16; ix++ {
+		for iz := 0; iz < 16; iz++ {
+			for iy := 0; iy < 8; iy++ {
+				index := (ix*16 + iz) * 8
+				if shape[index+iy] {
+					continue
+				}
+				neighbor := (ix < 15 && shape[index+16*8+iy]) || (ix > 0 && shape[index-16*8+iy]) ||
+					(iz < 15 && shape[index+8+iy]) || (iz > 0 && shape[index-8+iy]) ||
+					(iy < 7 && shape[index+iy+1]) || (iy > 0 && shape[index+iy-1])
+				if !neighbor {
+					continue
+				}
+				block := chunk.BlockAt(x+ix, y+iy, z+iz)
+				if iy >= 4 && block.HasFluid() {
+					return
+				}
+				if iy < 4 || block.IsAir() || sameFeatureState(block, fluid) {
+					continue
+				}
+				return
+			}
+		}
+	}
+	for ix := 0; ix < 16; ix++ {
+		for iz := 0; iz < 16; iz++ {
+			for iy := 0; iy < 8; iy++ {
+				if !shape[(ix*16+iz)*8+iy] {
+					continue
+				}
+				if iy >= 4 {
+					chunk.SetBlock(x+ix, y+iy, z+iz, barrier)
+				} else {
+					chunk.SetBlock(x+ix, y+iy, z+iz, fluid)
+				}
+			}
+		}
+	}
+}
+
+func sameFeatureState(a, b SurfaceBlock) bool {
+	if a.Name != b.Name || len(a.Properties) != len(b.Properties) {
+		return false
+	}
+	for key, value := range a.Properties {
+		if b.Properties[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *Router) placeSeagrass(chunk *GeneratedChunk, random *legacyRandom, configuration seagrassConfiguration, x, y, z int) {
+	if !chunk.InRange(x, y, z) || chunk.BlockAt(x, y, z).Name != "minecraft:water" {
+		return
+	}
+	below := chunk.BlockAt(x, y-1, z)
+	if below.IsAir() || below.HasFluid() {
+		return
+	}
+	tall := random.nextFloat() < configuration.probability
+	if tall && chunk.InRange(x, y+1, z) && chunk.BlockAt(x, y+1, z).Name == "minecraft:water" {
+		chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:tall_seagrass", Properties: map[string]string{"half": "lower"}})
+		chunk.SetBlock(x, y+1, z, SurfaceBlock{Name: "minecraft:tall_seagrass", Properties: map[string]string{"half": "upper"}})
+		return
+	}
+	chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:seagrass"})
+}
+
+func (r *Router) placeSpring(chunk *GeneratedChunk, spring springConfiguration, x, y, z int) {
+	if !chunk.InRange(x, y, z) {
+		return
+	}
+	below := chunk.BlockAt(x, y-1, z)
+	if !spring.matches(below) || (spring.requiresBelow && !spring.matches(below)) {
+		return
+	}
+	current := chunk.BlockAt(x, y, z)
+	valid, holes := 0, 0
+	neighbors := [...][3]int{{x + 1, y, z}, {x - 1, y, z}, {x, y, z + 1}, {x, y, z - 1}, {x, y + 1, z}}
+	for _, neighbor := range neighbors {
+		block := chunk.BlockAt(neighbor[0], neighbor[1], neighbor[2])
+		if spring.matches(block) {
+			valid++
+		}
+		if block.IsAir() {
+			holes++
+		}
+	}
+	if valid != spring.rockCount || holes != spring.holeCount {
+		return
+	}
+	if !current.IsAir() && !spring.matches(current) {
+		return
+	}
+	chunk.SetBlock(x, y, z, spring.state)
+}
+
+func (s springConfiguration) matches(block SurfaceBlock) bool {
+	if _, ok := s.validBlocks[block.Name]; ok {
+		return true
+	}
+	for key := range s.validBlocks {
+		if strings.HasPrefix(key, "#") {
+			if state, err := registry.BlockStateID(block.Name); err == nil && registry.BlockTagContains(strings.TrimPrefix(key, "#"), state) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (r *Router) placePatch(chunk *GeneratedChunk, random *legacyRandom, patch patchConfiguration, x, y, z int) {
+	for attempt := 0; attempt < patch.tries; attempt++ {
+		offsetX := x + random.nextIntBounded(patch.xzSpread*2+1) - patch.xzSpread
+		offsetY := y + random.nextIntBounded(patch.yzSpread*2+1) - patch.yzSpread
+		offsetZ := z + random.nextIntBounded(patch.xzSpread*2+1) - patch.xzSpread
+		r.applyFeatureRef(chunk, random, patch.feature, offsetX, offsetY, offsetZ)
+	}
+}
+
+func (r *Router) placeSimple(chunk *GeneratedChunk, random *legacyRandom, simple simpleBlockConfiguration, x, y, z int) {
+	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {
+		return
+	}
+	state := simple.provider.sample(random)
+	if !simpleBlockCanSurvive(chunk, state, x, y, z) {
+		return
+	}
+	chunk.SetBlock(x, y, z, state)
+	// 原版 DoublePlantBlock 会同时放置上半部分；此前只放了下半部分，
+	// 留下“只有一格高”的悬空植物。这里补上 upper 状态。
+	if state.Name == "minecraft:tall_grass" || state.Name == "minecraft:large_fern" ||
+		state.Name == "minecraft:sunflower" || state.Name == "minecraft:lilac" ||
+		state.Name == "minecraft:rose_bush" || state.Name == "minecraft:peony" {
+		upper := SurfaceBlock{Name: state.Name, Properties: map[string]string{}}
+		for key, value := range state.Properties {
+			upper.Properties[key] = value
+		}
+		upper.Properties["half"] = "upper"
+		if chunk.InRange(x, y+1, z) && chunk.BlockAt(x, y+1, z).IsAir() {
+			chunk.SetBlock(x, y+1, z, upper)
+		}
+	}
+}
+
+// simpleBlockCanSurvive 近似原版 BlockState.canSurvive 对常见地表植物的
+// 约束。关键点是：不能只检查目标位置是空气；草/花/矮植物必须站在可支撑
+// 的地面方块上。缺少这项检查会让 random_patch 在不同高度的地形之间扩散时
+// 生成大量悬空草。
+func simpleBlockCanSurvive(chunk *GeneratedChunk, state SurfaceBlock, x, y, z int) bool {
+	switch state.Name {
+	case "minecraft:short_grass", "minecraft:fern", "minecraft:bush",
+		"minecraft:dandelion", "minecraft:poppy", "minecraft:blue_orchid",
+		"minecraft:allium", "minecraft:azure_bluet", "minecraft:red_tulip",
+		"minecraft:orange_tulip", "minecraft:white_tulip", "minecraft:pink_tulip",
+		"minecraft:oxeye_daisy", "minecraft:cornflower", "minecraft:lily_of_the_valley",
+		"minecraft:wither_rose", "minecraft:torchflower", "minecraft:pink_petals",
+		"minecraft:wildflowers", "minecraft:dead_bush",
+		"minecraft:brown_mushroom", "minecraft:red_mushroom":
+		below := chunk.BlockAt(x, y-1, z)
+		switch below.Name {
+		case "minecraft:grass_block", "minecraft:dirt", "minecraft:coarse_dirt",
+			"minecraft:podzol", "minecraft:moss_block", "minecraft:rooted_dirt",
+			"minecraft:mud", "minecraft:muddy_mangrove_roots", "minecraft:farmland",
+			"minecraft:mycelium", "minecraft:sand", "minecraft:red_sand":
+			return true
+		default:
+			return false
+		}
+	case "minecraft:leaf_litter":
+		return leafLitterCanSurviveName(chunk.BlockAt(x, y-1, z).Name)
+	case "minecraft:tall_grass", "minecraft:large_fern", "minecraft:sunflower",
+		"minecraft:lilac", "minecraft:rose_bush", "minecraft:peony":
+		return simpleBlockCanSurvive(chunk, SurfaceBlock{Name: "minecraft:short_grass"}, x, y, z) &&
+			chunk.BlockAt(x, y+1, z).IsAir()
+	case "minecraft:glow_lichen", "minecraft:sculk_vein":
+		return false
+	default:
+		// 其余 simple block（海带、甘蔗、普通方块等）由各自运行时处理。
+		return true
+	}
+}
+
+// leafLitterCanSurviveName 近似原版 LeafLitterBlock.canSurvive 的
+// isFaceSturdy(UP, FULL)：落叶需要完整坚固的地面方块，不能被放到树叶、
+// 原木、草、雪层等非完整支撑面上。
+func leafLitterCanSurviveName(name string) bool {
+	switch name {
+	case "minecraft:grass_block", "minecraft:dirt", "minecraft:coarse_dirt",
+		"minecraft:podzol", "minecraft:moss_block", "minecraft:pale_moss_block",
+		"minecraft:rooted_dirt", "minecraft:mud", "minecraft:muddy_mangrove_roots",
+		"minecraft:farmland", "minecraft:mycelium", "minecraft:sand",
+		"minecraft:red_sand", "minecraft:stone", "minecraft:deepslate",
+		"minecraft:granite", "minecraft:diorite", "minecraft:andesite",
+		"minecraft:tuff", "minecraft:calcite", "minecraft:dripstone_block",
+		"minecraft:sandstone", "minecraft:red_sandstone", "minecraft:gravel",
+		"minecraft:clay", "minecraft:snow_block", "minecraft:packed_ice",
+		"minecraft:ice":
+		return true
+	}
+	return false
+}
+
+func (r *Router) placeSelector(chunk *GeneratedChunk, random *legacyRandom, selector selectorConfiguration, x, y, z int) {
+	var chosen *featureRef
+	for _, entry := range selector.entries {
+		if random.nextFloat() < entry.chance {
+			chosen = entry.ref
+			break
+		}
+	}
+	if chosen == nil {
+		chosen = selector.defaultRef
+	}
+	if chosen == nil {
+		return
+	}
+	r.applyFeatureRef(chunk, random, chosen, x, y, z)
+}
+
+func (r *Router) placePlacedAt(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, placed placedFeature, position featurePosition) {
+	if position.y < chunk.MinY || position.y >= chunk.MinY+chunk.Height {
+		return
+	}
+	switch {
+	case placed.ore != nil:
+		r.placeOre(world, random, *placed.ore, position.x, position.y, position.z)
+	case placed.tree != nil:
+		r.placeTree(chunk, random, *placed.tree, position.x, position.y, position.z)
+	case placed.selector != nil:
+		r.placeSelector(chunk, random, *placed.selector, position.x, position.y, position.z)
+	case placed.patch != nil:
+		r.placePatch(chunk, random, *placed.patch, position.x, position.y, position.z)
+	case placed.simple != nil:
+		r.placeSimple(chunk, random, *placed.simple, position.x, position.y, position.z)
+	case placed.spring != nil:
+		r.placeSpring(chunk, *placed.spring, position.x, position.y, position.z)
+	case placed.seagrass != nil:
+		r.placeSeagrass(chunk, random, *placed.seagrass, position.x, position.y, position.z)
+	case placed.lake != nil:
+		r.placeLake(chunk, random, *placed.lake, position.x, position.y, position.z)
+	}
+}
+
+func (r *Router) parseConfiguredFeature(placed placedFeature, config json.RawMessage) placedFeature {
+	switch placed.kind {
+	case "minecraft:ore", "minecraft:scattered_ore":
+		ore, err := parseOreConfiguration(config)
+		if err != nil {
+			placed.supported = false
+			return placed
+		}
+		placed.ore = ore
+	case "minecraft:tree":
+		tree, err := parseTreeConfiguration(config)
+		if err != nil || tree == nil {
+			placed.supported = false
+			return placed
+		}
+		placed.tree = tree
+	case "minecraft:random_selector":
+		selector, err := parseSelectorConfiguration(config)
+		if err != nil || selector == nil {
+			placed.supported = false
+			return placed
+		}
+		placed.selector = selector
+	case "minecraft:random_patch", "minecraft:flower":
+		patch, err := parsePatchConfiguration(config)
+		if err != nil || patch == nil {
+			placed.supported = false
+			return placed
+		}
+		placed.patch = patch
+	case "minecraft:simple_block":
+		simple, err := parseSimpleBlockConfiguration(config)
+		if err != nil || simple == nil {
+			placed.supported = false
+			return placed
+		}
+		placed.simple = simple
+	case "minecraft:spring_feature":
+		spring, err := parseSpringConfiguration(config)
+		if err != nil || spring == nil {
+			placed.supported = false
+			return placed
+		}
+		placed.spring = spring
+	case "minecraft:seagrass":
+		seagrass, err := parseSeagrassConfiguration(config)
+		if err != nil || seagrass == nil {
+			placed.supported = false
+			return placed
+		}
+		placed.seagrass = seagrass
+	case "minecraft:lake":
+		lake, err := parseLakeConfiguration(config)
+		if err != nil || lake == nil {
+			placed.supported = false
+			return placed
+		}
+		placed.lake = lake
+	case "minecraft:vegetation_patch", "minecraft:waterlogged_vegetation_patch":
+		vegetation, err := parseVegetationPatchConfiguration(config)
+		if err != nil || vegetation == nil {
+			placed.supported = false
+			return placed
+		}
+		placed.vegetation = vegetation
+	case "minecraft:block_pile":
+		pile, err := parsePileConfiguration(config)
+		if err != nil || pile == nil {
+			placed.supported = false
+			return placed
+		}
+		placed.pile = pile
+	case "minecraft:disk":
+		disk, err := parseDiskConfiguration(config)
+		if err != nil || disk == nil {
+			placed.supported = false
+			return placed
+		}
+		placed.disk = disk
+	case "minecraft:bamboo":
+		bamboo, err := parseBambooConfiguration(config)
+		if err != nil || bamboo == nil {
+			placed.supported = false
+			return placed
+		}
+		placed.bamboo = bamboo
+	case "minecraft:geode":
+		geode, err := parseGeodeConfiguration(config)
+		if err != nil || geode == nil {
+			placed.supported = false
+			return placed
+		}
+		placed.geode = geode
+	default:
+		extra, ok := parseExtraFeature(placed.kind, config)
+		if !ok {
+			placed.supported = false
+			return placed
+		}
+		placed.extra = extra
+	}
+	return placed
+}
+
+// cachedFeatureRef 解析并缓存内嵌 feature 引用。
+func (r *Router) cachedFeatureRef(raw json.RawMessage) (*featureRef, error) {
+	key := string(raw)
+	if cached, ok := r.features.refCache.Load(key); ok {
+		return cached.(*featureRef), nil
+	}
+	ref, err := parseFeatureRef(raw)
+	if err != nil {
+		return nil, err
+	}
+	r.features.refCache.Store(key, ref)
+	return ref, nil
+}
+
+func (r *Router) applyFeatureRef(chunk *GeneratedChunk, random *legacyRandom, ref *featureRef, x, y, z int) {
+	world := r.newFeatureWorld(chunk)
+	if len(ref.inline) == 0 {
+		if nested, ok := r.features.placed[ref.name]; ok {
+			positions := []featurePosition{{x: x, y: y, z: z}}
+			modifiers := append(append([]placementModifier{}, nested.placements...), ref.placements...)
+			for _, modifier := range modifiers {
+				if !modifier.supported {
+					return
+				}
+				switch modifier.kind {
+				case "minecraft:block_predicate_filter":
+					filtered := positions[:0]
+					for _, position := range positions {
+						if r.blockPredicateMatches(chunk, modifier.predicate, position.x, position.y, position.z) {
+							filtered = append(filtered, position)
+						}
+					}
+					positions = filtered
+				case "minecraft:heightmap":
+					for i := range positions {
+						positions[i].y = chunkHeightmap(chunk, positions[i].x, positions[i].z, modifier.heightmap) + 1
+					}
+				case "minecraft:surface_water_depth_filter", "minecraft:biome":
+				default:
+					return
+				}
+			}
+			for _, position := range positions {
+				r.placePlacedAt(chunk, world, random, nested, position)
+			}
+			return
+		}
+	}
+	raw := ref.inline
+	var placed placedFeature
+	if len(raw) == 0 {
+		if cached, ok := r.configuredCache[ref.name]; ok {
+			placed = cached
+			placed.placements = ref.placements
+		} else {
+			var ok bool
+			raw, ok = r.features.configured[ref.name]
+			if !ok {
+				return
+			}
+		}
+	}
+	if len(raw) != 0 {
+		key := string(raw)
+		if cached, ok := r.features.inlineConfigured.Load(key); ok {
+			placed = cached.(placedFeature)
+			placed.placements = ref.placements
+		} else {
+			var configured struct {
+				Type   string          `json:"type"`
+				Config json.RawMessage `json:"config"`
+			}
+			if err := json.Unmarshal(raw, &configured); err != nil {
+				return
+			}
+			placed = placedFeature{feature: ref.name, kind: qualify(configured.Type), placements: ref.placements, supported: true}
+			parsed := r.parseConfiguredFeature(placed, configured.Config)
+			if !parsed.supported {
+				return
+			}
+			placed = parsed
+			cached := placed
+			cached.placements = nil
+			r.features.inlineConfigured.Store(key, cached)
+		}
+	}
+
+	if len(ref.placements) == 0 {
+		switch {
+		case placed.ore != nil:
+			r.placeOre(world, random, *placed.ore, x, y, z)
+		case placed.tree != nil:
+			r.placeTree(chunk, random, *placed.tree, x, y, z)
+		case placed.selector != nil:
+			r.placeSelector(chunk, random, *placed.selector, x, y, z)
+		case placed.patch != nil:
+			r.placePatch(chunk, random, *placed.patch, x, y, z)
+		case placed.simple != nil:
+			r.placeSimple(chunk, random, *placed.simple, x, y, z)
+		case placed.spring != nil:
+			r.placeSpring(chunk, *placed.spring, x, y, z)
+		case placed.seagrass != nil:
+			r.placeSeagrass(chunk, random, *placed.seagrass, x, y, z)
+		case placed.lake != nil:
+			r.placeLake(chunk, random, *placed.lake, x, y, z)
+		case placed.vegetation != nil:
+			r.placeVegetationPatch(chunk, random, *placed.vegetation, x, y, z)
+		case placed.pile != nil:
+			r.placeBlockPile(chunk, random, *placed.pile, x, y, z)
+		case placed.disk != nil:
+			r.placeDisk(chunk, random, *placed.disk, x, y, z)
+		case placed.bamboo != nil:
+			r.placeBamboo(chunk, random, *placed.bamboo, x, y, z)
+		case placed.kelp != nil:
+			r.placeKelp(chunk, random, x, y, z)
+		case placed.multiface != nil:
+			r.placeMultiface(chunk, random, *placed.multiface, x, y, z)
+		case placed.fossil != nil:
+			r.placeFossil(chunk, random, *placed.fossil, x, y, z)
+		case placed.fallenTree != nil:
+			r.placeFallenTree(chunk, random, *placed.fallenTree, x, y, z)
+		case placed.geode != nil:
+			r.placeGeodeExact(chunk, random, *placed.geode, x, y, z)
+		}
+		return
+	}
+	// 内层 placed feature 通常只有 block predicate；从头应用 placement 会把
+	// 随机原点再次当作区块原点，因此这里只应用确定性的 predicate/heightmap。
+	positions := []featurePosition{{x: x, y: y, z: z}}
+	for _, modifier := range ref.placements {
+		if !modifier.supported {
+			return
+		}
+		switch modifier.kind {
+		case "minecraft:environment_scan":
+			next := make([]featurePosition, 0, len(positions))
+			for _, position := range positions {
+				if modifier.allowed != nil && !r.blockPredicateMatches(chunk, modifier.allowed, position.x, position.y, position.z) {
+					continue
+				}
+				dx, dy, dz := directionDelta(modifier.direction)
+				found := false
+				for step := 0; step < modifier.maxSteps; step++ {
+					position.x += dx
+					position.y += dy
+					position.z += dz
+					if !chunk.InRange(position.x, position.y, position.z) {
+						break
+					}
+					if modifier.predicate == nil || r.blockPredicateMatches(chunk, modifier.predicate, position.x, position.y, position.z) {
+						found = true
+						break
+					}
+				}
+				if found {
+					next = append(next, position)
+				}
+			}
+			positions = next
+		case "minecraft:surface_relative_threshold_filter":
+			filtered := positions[:0]
+			for _, position := range positions {
+				height := chunkHeightmap(chunk, position.x, position.z, modifier.heightmap)
+				value := position.y - height
+				if modifier.thresholdMin != nil && value < *modifier.thresholdMin {
+					continue
+				}
+				if modifier.thresholdMax != nil && value > *modifier.thresholdMax {
+					continue
+				}
+				filtered = append(filtered, position)
+			}
+			positions = filtered
+		case "minecraft:count_on_every_layer":
+			next := make([]featurePosition, 0, len(positions))
+			for _, position := range positions {
+				layer := 0
+				for {
+					found := false
+					count := modifier.count.sample(random)
+					for n := 0; n < count; n++ {
+						px := position.x + random.nextIntBounded(16)
+						pz := position.z + random.nextIntBounded(16)
+						py := countOnEveryLayerY(chunk, px, pz, layer)
+						if py != math.MinInt {
+							next = append(next, featurePosition{x: px, y: py, z: pz})
+							found = true
+						}
+					}
+					if !found {
+						break
+					}
+					layer++
+				}
+			}
+			positions = next
+		case "minecraft:fixed_placement":
+			next := positions[:0]
+			for range positions {
+				for _, fixed := range modifier.positions {
+					if fixed[0] >= chunk.MinX && fixed[0] < chunk.MinX+16 && fixed[2] >= chunk.MinZ && fixed[2] < chunk.MinZ+16 {
+						next = append(next, featurePosition{x: fixed[0], y: fixed[1], z: fixed[2]})
+					}
+				}
+			}
+			positions = next
+		case "minecraft:random_offset":
+			for i := range positions {
+				xOffset := modifier.xzSpread.sample(random)
+				zOffset := modifier.xzSpread.sample(random)
+				positions[i].x += xOffset
+				positions[i].z += zOffset
+				positions[i].y += modifier.ySpread.sample(random)
+			}
+		case "minecraft:block_predicate_filter":
+			filtered := positions[:0]
+			for _, position := range positions {
+				if r.blockPredicateMatches(chunk, modifier.predicate, position.x, position.y, position.z) {
+					filtered = append(filtered, position)
+				}
+			}
+			positions = filtered
+		case "minecraft:heightmap":
+			for i := range positions {
+				positions[i].y = chunkHeightmap(chunk, positions[i].x, positions[i].z, modifier.heightmap) + 1
+			}
+		case "minecraft:surface_water_depth_filter":
+			// 在内层 rare 情况下直接保留。
+		case "minecraft:biome":
+		default:
+			return
+		}
+	}
+	for _, position := range positions {
+		switch {
+		case placed.ore != nil:
+			r.placeOre(world, random, *placed.ore, position.x, position.y, position.z)
+		case placed.tree != nil:
+			r.placeTree(chunk, random, *placed.tree, position.x, position.y, position.z)
+		case placed.selector != nil:
+			r.placeSelector(chunk, random, *placed.selector, position.x, position.y, position.z)
+		case placed.patch != nil:
+			r.placePatch(chunk, random, *placed.patch, position.x, position.y, position.z)
+		case placed.simple != nil:
+			r.placeSimple(chunk, random, *placed.simple, position.x, position.y, position.z)
+		case placed.spring != nil:
+			r.placeSpring(chunk, *placed.spring, position.x, position.y, position.z)
+		case placed.seagrass != nil:
+			r.placeSeagrass(chunk, random, *placed.seagrass, position.x, position.y, position.z)
+		case placed.lake != nil:
+			r.placeLake(chunk, random, *placed.lake, position.x, position.y, position.z)
+		case placed.vegetation != nil:
+			r.placeVegetationPatch(chunk, random, *placed.vegetation, position.x, position.y, position.z)
+		case placed.pile != nil:
+			r.placeBlockPile(chunk, random, *placed.pile, position.x, position.y, position.z)
+		case placed.disk != nil:
+			r.placeDisk(chunk, random, *placed.disk, position.x, position.y, position.z)
+		case placed.bamboo != nil:
+			r.placeBamboo(chunk, random, *placed.bamboo, position.x, position.y, position.z)
+		case placed.kelp != nil:
+			r.placeKelp(chunk, random, position.x, position.y, position.z)
+		case placed.multiface != nil:
+			r.placeMultiface(chunk, random, *placed.multiface, position.x, position.y, position.z)
+		case placed.fossil != nil:
+			r.placeFossil(chunk, random, *placed.fossil, position.x, position.y, position.z)
+		case placed.fallenTree != nil:
+			r.placeFallenTree(chunk, random, *placed.fallenTree, position.x, position.y, position.z)
+		case placed.geode != nil:
+			r.placeGeodeExact(chunk, random, *placed.geode, position.x, position.y, position.z)
+		case placed.extra != nil:
+			r.placeExtra(chunk, random, *placed.extra, position.x, position.y, position.z)
+		}
+	}
+}
+
+func treeMinimumWidth(configuration treeConfiguration, treeHeight, layer int) int {
+	if configuration.minimumThreeLayers {
+		if layer < configuration.minimumSizeLimit {
+			return configuration.minimumLower
+		}
+		if layer >= treeHeight-configuration.minimumUpperLimit {
+			return configuration.minimumUpper
+		}
+		return configuration.minimumMiddle
+	}
+	if configuration.twoLayers {
+		if layer < configuration.minimumSizeLimit {
+			return configuration.minimumLower
+		}
+		return configuration.minimumUpper
+	}
+	return 0
+}
+
+// placeTree 实现 straight/dark_oak/giant/mega_jungle 等树干放置器与
+// blob/spruce/pine 树叶放置器。2×2 树干已支持；复杂分叉树仍退化为
+// 2×2 主干，minimum_size 只做基础空间检查。
+func (r *Router) placeTree(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z int) {
+	switch configuration.trunkType {
+	case "minecraft:forking_trunk_placer":
+		r.placeForkingTree(chunk, random, configuration, x, y, z)
+		return
+	case "minecraft:fancy_trunk_placer":
+		r.placeFancyTree(chunk, random, configuration, x, y, z)
+		return
+	case "minecraft:dark_oak_trunk_placer":
+		r.placeDarkOakTree(chunk, random, configuration, x, y, z)
+		return
+	case "minecraft:giant_trunk_placer":
+		r.placeGiantTree(chunk, random, configuration, x, y, z)
+		return
+	case "minecraft:mega_jungle_trunk_placer":
+		r.placeMegaJungleTree(chunk, random, configuration, x, y, z)
+		return
+	case "minecraft:upwards_branching_trunk_placer":
+		r.placeUpwardsTree(chunk, random, configuration, x, y, z)
+		return
+	case "minecraft:bending_trunk_placer":
+		r.placeBendingTree(chunk, random, configuration, x, y, z)
+		return
+	case "minecraft:cherry_trunk_placer":
+		r.placeCherryTree(chunk, random, configuration, x, y, z)
+		return
+	}
+	height := configuration.baseHeight + random.nextIntBounded(configuration.heightRandA+1) + random.nextIntBounded(configuration.heightRandB+1)
+	if height <= 0 || y+height+configuration.foliageHeight >= chunk.MinY+chunk.Height {
+		return
+	}
+	freeHeight := height
+	for checkY := 0; checkY <= height+1; checkY++ {
+		radius := treeMinimumWidth(configuration, height, checkY)
+		blocked := false
+		for dx := -radius; dx <= radius && !blocked; dx++ {
+			for dz := -radius; dz <= radius; dz++ {
+				block := chunk.BlockAt(x+dx, y+checkY, z+dz)
+				if block.IsAir() || block.Name == configuration.leaves.Name || block.Name == configuration.trunk.Name {
+					continue
+				}
+				freeHeight = checkY - 2
+				blocked = true
+				break
+			}
+		}
+		if blocked {
+			break
+		}
+	}
+	if freeHeight < height && (configuration.minClippedHeight == 0 || freeHeight < configuration.minClippedHeight) {
+		return
+	}
+	if freeHeight < height && freeHeight > 0 {
+		height = freeHeight
+	}
+	width := 1
+	switch configuration.trunkType {
+	case "minecraft:dark_oak_trunk_placer", "minecraft:giant_trunk_placer", "minecraft:mega_jungle_trunk_placer":
+		width = 2
+	}
+	if configuration.twoLayers {
+		limit := configuration.minimumSizeLimit
+		if limit <= 0 {
+			limit = 1
+		}
+		// two_layers 的最低层宽度由 limit 控制；2×2 树干至少要求 limit >= 1。
+		if width == 2 && limit < 1 {
+			return
+		}
+	}
+	if configuration.threeLayers && width == 2 && configuration.minimumSizeLimit <= 0 {
+		return
+	}
+	for dx := 0; dx < width; dx++ {
+		for dz := 0; dz < width; dz++ {
+			for offset := 0; offset < height; offset++ {
+				block := chunk.BlockAt(x+dx, y+offset, z+dz)
+				if !block.IsAir() && block.Name != configuration.leaves.Name {
+					return
+				}
+			}
+		}
+	}
+	for dx := 0; dx < width; dx++ {
+		for dz := 0; dz < width; dz++ {
+			for offset := 0; offset < height; offset++ {
+				chunk.SetBlock(x+dx, y+offset, z+dz, configuration.trunk)
+			}
+		}
+	}
+	// upwards_branching / cherry / fancy 的枝干近似。
+	if configuration.trunkType == "minecraft:upwards_branching_trunk_placer" ||
+		configuration.trunkType == "minecraft:cherry_trunk_placer" ||
+		configuration.trunkType == "minecraft:fancy_trunk_placer" {
+		r.placeTreeBranches(chunk, random, configuration, x, y, z, height)
+	}
+	// 深色橡木/巨型树在主干顶部向外分叉；简单增加两层树干。
+	if width == 2 && configuration.trunkType != "minecraft:mega_jungle_trunk_placer" {
+		for offset := height - 2; offset < height; offset++ {
+			if random.nextBoolean() {
+				chunk.SetBlock(x-1, y+offset, z+random.nextIntBounded(2), configuration.trunk)
+			}
+			if random.nextBoolean() {
+				chunk.SetBlock(x+width, y+offset, z+random.nextIntBounded(2), configuration.trunk)
+			}
+			if random.nextBoolean() {
+				chunk.SetBlock(x+random.nextIntBounded(2), y+offset, z-1, configuration.trunk)
+			}
+			if random.nextBoolean() {
+				chunk.SetBlock(x+random.nextIntBounded(2), y+offset, z+width, configuration.trunk)
+			}
+		}
+	}
+	leaves := make([]featurePosition, 0, 64)
+	leafX, leafZ := x, z
+	if width == 2 {
+		leafX, leafZ = x, z
+		// 巨型树树冠覆盖 2×2 主干上方；blob 半径加一以接近原版体积。
+		configuration.foliageRadius = intProvider{kind: "minecraft:constant", constant: configuration.foliageRadius.sample(random) + 1}
+	}
+	switch configuration.foliageType {
+	case "minecraft:spruce_foliage_placer":
+		r.placeSpruceFoliage(chunk, random, configuration, leafX, y, leafZ, height, &leaves)
+	case "minecraft:pine_foliage_placer":
+		r.placePineFoliage(chunk, random, configuration, leafX, y, leafZ, height, &leaves)
+	default:
+		r.placeBlobFoliage(chunk, random, configuration, leafX, y, leafZ, height, &leaves)
+	}
+	r.applyTreeDecorators(chunk, random, configuration, x, y, z, height, leaves)
+}
+
+func (r *Router) placeTreeBranches(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z, height int) {
+	branchCount := 1
+	if configuration.branchCount.kind != "" {
+		branchCount = configuration.branchCount.sample(random)
+	}
+	if branchCount <= 0 {
+		branchCount = 1
+	}
+	if branchCount > 3 {
+		branchCount = 3
+	}
+	for branch := 0; branch < branchCount; branch++ {
+		startY := y + height - 2 - random.nextIntBounded(2)
+		length := 2
+		if configuration.branchHorizontal.kind != "" {
+			length = configuration.branchHorizontal.sample(random)
+		}
+		if length < 1 {
+			length = 1
+		}
+		directions := [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
+		direction := directions[random.nextIntBounded(4)]
+		bx, bz := x, z
+		by := startY
+		for step := 0; step < length; step++ {
+			bx += direction[0]
+			bz += direction[1]
+			by++
+			if chunk.InRange(bx, by, bz) {
+				chunk.SetBlock(bx, by, bz, configuration.trunk)
+			}
+		}
+		if chunk.InRange(bx, by+1, bz) {
+			r.placeFoliageLayer(chunk, random, configuration, bx, by+1, bz, 1, &[]featurePosition{})
+		}
+	}
+}

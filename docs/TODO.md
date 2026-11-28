@@ -1401,8 +1401,17 @@
         测试中的大量悬空方块，但复杂几何仍不完整；end spike、monster room
         仍需逐方块对拍；root system 已加入悬挂根/根柱但未逐方块对拍；折跃门已接入
         ExitPortal 方块实体与 v10 存储持久化，但实体生成/末影龙联动仍未完成；
-      - 地物逐方块对比仍有差异；例如 ore_tuff 单地物在区块 (0,0) 仍有
-        约 1854/98304 差异，说明 feature index/随机流或 ore 放置细节仍未收敛。
+      - **已对拍：ore_tuff 单地物**（数据包只保留该地物、carvers 为空、
+        ore_veins 关闭）。种子 4321 / 12345 / 987654321，区块 -4..3：
+        tuff 残差分别为 136 / 20 / 26，且全部是“官方 tuff / gmcs air”，
+        归因于阶段 4a 基础地形残差；区块 (0,0) 的 tuff 快照为 0/997。
+        已修复：Xoroshiro 地物随机源、方块坐标 decoration seed、placement
+        惰性顺序、越界 y 的随机数消费、3×3 跨区块矿石写入、Mth.sin 查表。
+        详细命令与残差见 `docs/worldgen-features-notes.md`。
+      - UNDERGROUND_ORES 其他单地物已逐个对拍；大部分为 0，剩余非零残差
+        集中在受 OCEAN_FLOOR_WG 高度门槛影响较大的矿石/团块（如
+        ore_coal_lower、ore_dirt、ore_gravel、ore_iron_middle），
+        基础地形残差会翻转 validColumn 并错位后续随机流；尚未宣称完全对齐。
       - 已新增区块地物结果缓存，执行中心区块及 3×3 邻域地物并合并越界写入；
         连续区块生成时复用结果。仍不是原版完整 region worker，且树冠写入的
         冲突顺序与官方不完全一致；首次邻域冷启动成本较高。

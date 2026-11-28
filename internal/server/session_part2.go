@@ -1,0 +1,776 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"bytes"
+	"crypto/aes"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"errors"
+	"log/slog"
+	"math"
+	"time"
+
+	"gmcs/internal/config"
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+// addExhaustion 累加疲劳度并按原版规则消耗饥饿值。
+// 由会话读循环调用（移动/攻击）或实体 Tick（通过 addExhaustionLocked）。
+func (s *session) addExhaustion(amount float32) {
+	s.stateMu.Lock()
+	s.exhaustion = min(s.exhaustion+amount, 40)
+	s.drainFoodLocked()
+	s.stateMu.Unlock()
+}
+
+// drainFoodLocked 把累计到阈值的疲劳度折算为饥饿值（每 4 点疲劳消耗 1 点）。
+// 调用方必须持有 stateMu。
+func (s *session) drainFoodLocked() {
+	// 和平难度不因疲劳消耗饥饿值（原版 FoodData.tick 的 difficulty != PEACEFUL 分支）。
+	if s.server.peaceful() {
+		if s.food <= 0 {
+			s.exhaustion = min(s.exhaustion, playerExhaustionPerFood)
+		}
+		return
+	}
+	for s.exhaustion >= playerExhaustionPerFood && s.food > 0 {
+		s.exhaustion -= playerExhaustionPerFood
+		s.food--
+	}
+	if s.food <= 0 {
+		s.food = 0
+		s.exhaustion = min(s.exhaustion, playerExhaustionPerFood)
+	}
+}
+
+// playerHungerStatus 是 tickPlayerHunger 的结果。
+type playerHungerStatus struct {
+	health, saturation float32
+	food               int32
+	changed            bool
+}
+
+// applyHungerTick 推进饥饿系统一帧（每帧调用；内部按 80 tick 计时）：
+//   - 饥饿值 ≥ 18 且未满血时自然恢复：优先消耗饱食度（更快），
+//     否则每 4 秒恢复 1 点并积累疲劳；
+//   - 饥饿值为 0 时每 4 秒受到 1 点饥饿伤害（普通难度）。
+//
+// 不再使用“脱战回血”的简化模型。
+func (s *session) applyHungerTick() playerHungerStatus {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	status := playerHungerStatus{health: s.health, food: s.food, saturation: s.saturation}
+	if s.dead.Load() || s.gameMode.Load() == uint32(config.GameModeCreative) || s.gameMode.Load() == uint32(config.GameModeSpectator) {
+		return status
+	}
+	s.foodTimer++
+	if s.foodTimer < playerFoodTickInterval {
+		return status
+	}
+	s.foodTimer = 0
+	difficulty := config.Difficulty(s.server.difficultyID())
+	if difficulty == config.DifficultyPeaceful {
+		// 和平难度：不饿死；naturalRegeneration 开启时每 4 秒恢复 1 点生命。
+		if s.server.rules.naturalRegeneration.Load() && s.health < maxPlayerHealth && s.health > 0 {
+			s.health++
+			status.changed = true
+		}
+		status.health, status.food, status.saturation = s.health, s.food, s.saturation
+		return status
+	}
+	switch {
+	case s.server.rules.naturalRegeneration.Load() && s.food >= playerRegenFoodThreshold && s.health < maxPlayerHealth && s.health > 0:
+		// 自然恢复：有饱食度时消耗饱食度（不消耗饥饿值），否则消耗饥饿值。
+		if s.saturation > 0 {
+			s.saturation = max(0, s.saturation-playerSaturationPerRegen)
+		} else {
+			s.exhaustion += playerExhaustionRegen
+			s.drainFoodLocked()
+		}
+		s.health++
+		status.changed = true
+	case s.food <= 0 && s.health > 1 && (difficulty == config.DifficultyHard || s.health > 10 || difficulty == config.DifficultyNormal):
+		// 饥饿伤害：Easy 不伤害；Normal 在生命 >1 时伤害；Hard 一直伤害。
+		// gmcs 为保持死亡流程一致性，最低降到 1 点（不在这里直接触发死亡）。
+		s.health--
+		status.changed = true
+		if s.health < 1 {
+			s.health = 1
+		}
+	}
+	status.health, status.food, status.saturation = s.health, s.food, s.saturation
+	return status
+}
+
+// eatFood 应用一次进食：恢复饥饿值与饱食度。返回是否实际进食。
+func (s *session) eatFood(itemID int32) bool {
+	return s.eatFoodAllowFull(itemID, false)
+}
+
+// eatFoodAllowFull 与 eatFood 相同，但 allowFull 为 true 时即使饥饿值已满也
+// 返回 true（金苹果等特殊食物即使满饥饿也应当可以食用并施加效果）。
+func (s *session) eatFoodAllowFull(itemID int32, allowFull bool) bool {
+	food, ok := registry.Food(itemID)
+	if !ok {
+		return false
+	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.dead.Load() || (!allowFull && s.food >= maxPlayerFood) {
+		return false
+	}
+	s.food = min(maxPlayerFood, s.food+food.Nutrition)
+	s.saturation = min(float32(s.food), s.saturation+food.Saturation)
+	return true
+}
+
+// addExperience 增加经验值并返回新的经验条状态（原版等级公式）。
+func (s *session) addExperience(points int32) (bar float32, level, total int32) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.experience += points
+	level, progress := experienceLevel(s.experience)
+	s.experienceBar = progress
+	return s.experienceBar, level, s.experience
+}
+
+// giveExperienceLevels 增减经验等级（对应原版 Player.giveExperienceLevels）：
+// 等级按 amount 调整、经验条进度保留；等级降为负数时清零（进度与总量一并归零）。
+// gmcs 用总经验单字段模型，这里按“保留进度”重建总量（原版保持总经验不变，
+// 仅显示字段略有差异；等级与进度条行为一致）。
+func (s *session) giveExperienceLevels(amount int32) (bar float32, level, total int32) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	currentLevel, progress := experienceLevel(s.experience)
+	newLevel := currentLevel + amount
+	if newLevel < 0 {
+		s.experience = 0
+		s.experienceBar = 0
+		return 0, 0, 0
+	}
+	cost := experienceCost(newLevel)
+	extra := int32(float64(progress)*float64(cost) + 0.5)
+	if cost > 0 && extra >= cost {
+		extra = cost - 1
+	}
+	s.experience = experienceForLevel(newLevel) + extra
+	finalLevel, finalProgress := experienceLevel(s.experience)
+	s.experienceBar = finalProgress
+	return finalProgress, finalLevel, s.experience
+}
+
+// experienceStatus 返回当前经验条状态。
+func (s *session) experienceStatus() (bar float32, level, total int32) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	level, progress := experienceLevel(s.experience)
+	return progress, level, s.experience
+}
+
+// setSprinting 记录疾跑状态。
+func (s *session) setSprinting(sprinting bool) {
+	s.stateMu.Lock()
+	s.sprinting = sprinting
+	s.stateMu.Unlock()
+}
+
+// sprintingStatus 返回疾跑状态。
+func (s *session) sprintingStatus() bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.sprinting
+}
+
+// experienceLevel 按原版公式把总经验换算为等级与经验条进度（0–1）。
+func experienceLevel(total int32) (level int32, progress float32) {
+	remaining := total
+	for remaining >= experienceCost(level) {
+		remaining -= experienceCost(level)
+		level++
+	}
+	cost := experienceCost(level)
+	if cost <= 0 {
+		return level, 0
+	}
+	return level, float32(remaining) / float32(cost)
+}
+
+// experienceCost 返回从该等级升到下一级需要的经验（原版公式）。
+func experienceCost(level int32) int32 {
+	switch {
+	case level >= 31:
+		return 9*level - 158
+	case level >= 16:
+		return 5*level - 38
+	default:
+		return 2*level + 7
+	}
+}
+
+// experienceForLevel 返回升到指定等级所需的总经验（experienceLevel 的逆函数）。
+func experienceForLevel(level int32) int32 {
+	switch {
+	case level <= 0:
+		return 0
+	case level <= 16:
+		// Σ_{i<16}(2i+7) = level² + 6·level。
+		return level*level + 6*level
+	case level <= 31:
+		// 前 16 级 352，加上 Σ_{i=16}^{level-1}(5i-38)。
+		n := int64(level)
+		sum := 352 + 5*(n+15)*(n-16)/2 - 38*(n-16)
+		return int32(sum)
+	default:
+		// 前 31 级 1507，加上 Σ_{i=31}^{level-1}(9i-158)。
+		n := int64(level)
+		sum := 1507 + 9*(n+30)*(n-31)/2 - 158*(n-31)
+		return int32(sum)
+	}
+}
+
+// markRespawned 把死亡状态重置为满生命与满饥饿。返回 false 表示玩家未死亡。
+func (s *session) markRespawned() bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if !s.dead.Load() {
+		return false
+	}
+	s.dead.Store(false)
+	s.health = maxPlayerHealth
+	s.food = maxPlayerFood
+	s.saturation = playerSaturation
+	s.exhaustion = 0
+	s.foodTimer = 0
+	s.lastHurt = time.Time{}
+	// 与原版一致：死亡会清空经验（不掉落经验球）。
+	s.experience = 0
+	s.experienceBar = 0
+	return true
+}
+
+func (s *session) signalDone() {
+	s.doneOnce.Do(func() {
+		if s.done != nil {
+			close(s.done)
+		}
+	})
+}
+
+// waitDone 等待会话 goroutine 完成；超时返回 false。旧会话替换用它
+// 保证旧会话保存/清理完成后，新会话才恢复玩家数据。
+func (s *session) waitDone(timeout time.Duration) bool {
+	if s.done == nil {
+		return true
+	}
+	select {
+	case <-s.done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+func (s *session) run() {
+	defer s.signalDone()
+	if !s.runLogin() {
+		return
+	}
+	if !s.runConfiguration() {
+		return
+	}
+	if s.preAuth != nil {
+		s.preAuth.release()
+	}
+	s.runPlay()
+}
+
+// sessionWriteBufferSize 是会话写缓冲大小：区块帧（压缩后约 0.5–2 KiB）
+// 与实体广播小包共用同一缓冲，8 KiB 能把一次 Tick 的广播与批量区块
+// 聚合成少量系统调用。
+const sessionWriteBufferSize = 8 * 1024
+
+// writeRawPacket 发送未压缩数据包，仅用于 Set Compression 之前的阶段。
+func (s *session) writeRawPacket(packet []byte) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_ = s.setWriteDeadline()
+	if err := protocol.WritePacket(s.writer, packet); err != nil {
+		return err
+	}
+	return s.flushLocked()
+}
+
+// writeFrame 写出已构造好的完整帧字节（CompressPacketFrame 的结果）；
+// 共享的广播包（区块数据/注册表）用它免去逐连接压缩。
+// Play 阶段进入有界异步队列；登录/配置阶段保持同步写。
+func (s *session) writeFrame(frame []byte) error {
+	if handled, err := s.writeOutputFrame(frame); handled {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_ = s.setWriteDeadline()
+	if err := protocol.WriteFrameBytes(s.writer, frame); err != nil {
+		return err
+	}
+	s.writePending.Store(true)
+	return nil
+}
+
+// writePacket 以启用的压缩发送单个数据包并立即 Flush；可被多个 goroutine
+// 并发调用。Play 阶段只入队，由 writer goroutine 负责网络写。
+func (s *session) writePacket(packet []byte) error {
+	if s.output != nil {
+		frame, err := compressForOutput(packet)
+		if err != nil {
+			return err
+		}
+		return s.output.enqueue(frame)
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_ = s.setWriteDeadline()
+	if err := protocol.WritePacketWithCompression(s.writer, packet, compressionThreshold); err != nil {
+		return err
+	}
+	return s.flushLocked()
+}
+
+// writePackets 批量发送多个数据包：一次取锁、一次 Flush。
+func (s *session) writePackets(packets ...[]byte) error {
+	if s.output != nil {
+		for _, packet := range packets {
+			frame, err := compressForOutput(packet)
+			if err != nil {
+				return err
+			}
+			if err := s.output.enqueue(frame); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_ = s.setWriteDeadline()
+	for _, packet := range packets {
+		if err := protocol.WritePacketWithCompression(s.writer, packet, compressionThreshold); err != nil {
+			return err
+		}
+	}
+	return s.flushLocked()
+}
+
+// flushLocked 立即把写缓冲刷到底层连接；调用方必须持有 writeMu。
+func (s *session) flushLocked() error {
+	s.writePending.Store(false)
+	if s.buffered == nil {
+		return nil
+	}
+	_ = s.setWriteDeadline()
+	return s.buffered.Flush()
+}
+
+// flushWrites 在缓冲有待写数据时刷出。异步 Play 写由 writer goroutine
+// 自行 Flush，这里只处理登录/配置或轻量测试会话。
+func (s *session) flushWrites() {
+	if s.output != nil || !s.writePending.Load() {
+		return
+	}
+	s.writeMu.Lock()
+	err := s.flushLocked()
+	s.writeMu.Unlock()
+	if err != nil {
+		_ = s.conn.Close()
+	}
+}
+
+// tryWrite 尽力发送一个数据包；Play 阶段只入队，失败时关闭连接。
+func (s *session) tryWrite(packet []byte) {
+	if s.output != nil {
+		frame, err := compressForOutput(packet)
+		if err != nil {
+			_ = s.conn.Close()
+			return
+		}
+		if err := s.output.enqueue(frame); err != nil {
+			_ = s.conn.Close()
+		}
+		return
+	}
+	s.writeMu.Lock()
+	_ = s.setWriteDeadline()
+	err := protocol.WritePacketWithCompression(s.writer, packet, compressionThreshold)
+	if err == nil {
+		s.writePending.Store(true)
+	}
+	s.writeMu.Unlock()
+	if err != nil {
+		_ = s.conn.Close()
+	}
+}
+
+// readRawPacket 读取未压缩数据包（仅登录起始包使用）。
+func (s *session) readRawPacket(timeout time.Duration) ([]byte, error) {
+	if err := s.conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+		return nil, err
+	}
+	return protocol.ReadPacket(s.reader)
+}
+
+// readConfigurationPacket 读取配置阶段数据包：单次读超时同时受 30 秒空闲
+// 超时与整阶段绝对截止时间约束；达到绝对截止时间后立即断开。
+func (s *session) readConfigurationPacket() ([]byte, error) {
+	if s.configurationDeadline.IsZero() {
+		return nil, errors.New("configuration stage deadline not set")
+	}
+	remaining := time.Until(s.configurationDeadline)
+	if remaining <= 0 {
+		return nil, errors.New("configuration stage timed out")
+	}
+	s.configurationPackets++
+	if s.configurationPackets > configurationMaxPackets {
+		return nil, errors.New("too many configuration packets")
+	}
+	timeout := configurationTimeout
+	if remaining < timeout {
+		timeout = remaining
+	}
+	return s.readPacket(timeout)
+}
+
+// readPacket 重设读超时并读取一个压缩格式的数据包。
+func (s *session) readPacket(timeout time.Duration) ([]byte, error) {
+	if err := s.conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+		return nil, err
+	}
+	return protocol.ReadPacketWithCompression(s.reader, compressionThreshold)
+}
+
+// runLogin 执行登录阶段：Login Start → Set Compression → Login Success → Login Acknowledged。
+func (s *session) runLogin() bool {
+	if s.protocolVersion != supportedProtocolVersion {
+		slog.Info("rejecting client with unsupported protocol version",
+			"remote", s.conn.RemoteAddr(), "protocol", s.protocolVersion, "supported", supportedProtocolVersion)
+		return false
+	}
+	packet, err := s.readRawPacket(loginTimeout)
+	if err != nil {
+		return false
+	}
+	loginStart, err := protocol.ParseLoginStart(packet)
+	if err != nil {
+		slog.Debug("rejecting malformed login start", "remote", s.conn.RemoteAddr(), "error", err)
+		return false
+	}
+	if !validUsername(loginStart.Name) {
+		slog.Debug("rejecting invalid username", "remote", s.conn.RemoteAddr(), "name", loginStart.Name)
+		return false
+	}
+	s.name = loginStart.Name
+	// 离线模式：忽略客户端上报的 UUID，按原版规则从用户名推导。
+	s.uuid = protocol.OfflineUUID(s.name)
+	if s.server.config.OnlineMode {
+		if !s.runOnlineAuthentication() {
+			return false
+		}
+	}
+	s.entityID = s.server.entityIDs.Add(1)
+
+	if err := s.writeRawPacket(protocol.EncodeSetCompression(compressionThreshold)); err != nil {
+		return false
+	}
+	if err := s.writePacket(protocol.EncodeLoginSuccessWithProperties(s.uuid, s.name, s.profileProperties)); err != nil {
+		return false
+	}
+
+	packet, err = s.readPacket(loginTimeout)
+	if err != nil {
+		return false
+	}
+	if err := protocol.ParseLoginAcknowledged(packet); err != nil {
+		slog.Debug("expected login acknowledged", "name", s.name, "error", err)
+		return false
+	}
+	slog.Info("player logged in", "name", s.name, "remote", s.conn.RemoteAddr())
+	return true
+}
+
+// runOnlineAuthentication 执行正版登录：发起加密请求、接收并解密响应，
+// 然后通过会话服务器验证玩家身份。成功后用会话服务器的权威数据
+// 覆盖 s.uuid、s.name 与 s.profileProperties。
+func (s *session) runOnlineAuthentication() bool {
+	verifyToken := make([]byte, 4)
+	if _, err := rand.Read(verifyToken); err != nil {
+		slog.Error("failed to generate verify token", "error", err)
+		return false
+	}
+	publicKey, err := x509.MarshalPKIXPublicKey(&s.server.rsaKey.PublicKey)
+	if err != nil {
+		slog.Error("failed to marshal public key", "error", err)
+		return false
+	}
+	if err := s.writeRawPacket(protocol.EncodeEncryptionRequest("", publicKey, verifyToken, true)); err != nil {
+		return false
+	}
+
+	packet, err := s.readRawPacket(loginTimeout)
+	if err != nil {
+		return false
+	}
+	encryptedSecret, encryptedToken, err := protocol.ParseEncryptionResponse(packet)
+	if err != nil {
+		slog.Debug("rejecting malformed encryption response", "remote", s.conn.RemoteAddr(), "error", err)
+		return false
+	}
+	// Minecraft 协议规定 Encryption Response 使用 RSA/PKCS#1 v1.5（不能用 OAEP）。
+	// 标准库出于 Bleichenbacher 攻击风险将该 API 标记为弃用，但协议兼容性
+	// 要求此处保留 PKCS#1 v1.5；不能替换为 rsa.DecryptOAEP。
+	sharedSecret, err := rsa.DecryptPKCS1v15(nil, s.server.rsaKey, encryptedSecret)
+	if err != nil || len(sharedSecret) != 16 {
+		slog.Debug("failed to decrypt shared secret", "remote", s.conn.RemoteAddr(), "error", err)
+		return false
+	}
+	token, err := rsa.DecryptPKCS1v15(nil, s.server.rsaKey, encryptedToken)
+	if err != nil || !bytes.Equal(token, verifyToken) {
+		slog.Debug("encryption verify token mismatch", "remote", s.conn.RemoteAddr())
+		return false
+	}
+
+	block, err := aes.NewCipher(sharedSecret)
+	if err != nil {
+		slog.Debug("failed to create cipher", "remote", s.conn.RemoteAddr(), "error", err)
+		return false
+	}
+	// 加密从此生效：后续读写都经 AES/CFB8（IV 即共享密钥）。
+	s.reader = protocol.NewStreamReader(s.conn, protocol.NewCFB8Decrypter(block, sharedSecret))
+	s.writer = protocol.NewStreamWriter(s.buffered, protocol.NewCFB8Encrypter(block, sharedSecret))
+
+	profile, err := s.server.verifySession(s.name, protocol.ServerHash("", sharedSecret, publicKey))
+	if err != nil {
+		if errors.Is(err, errSessionRejected) {
+			slog.Info("player failed session verification", "name", s.name, "remote", s.conn.RemoteAddr())
+			// 尽力在已加密的通道上告知客户端，失败不影响断开。
+			_ = s.writeRawPacket(protocol.EncodeLoginDisconnect("Failed to verify username!"))
+		} else {
+			slog.Error("session verification failed", "name", s.name, "remote", s.conn.RemoteAddr(), "error", err)
+			// 会话服务器不可用：给出与"账号验证失败"不同的提示，便于排查。
+			_ = s.writeRawPacket(protocol.EncodeLoginDisconnect("无法连接会话服务器，请稍后重试"))
+		}
+		return false
+	}
+	s.uuid = profile.UUID
+	s.name = profile.Name
+	s.profileProperties = profile.Properties
+	return true
+}
+
+// runConfiguration 执行配置阶段：发送 Brand、功能开关与 Known Packs，
+// 协商成功后同步注册表条目并等待客户端确认。
+func (s *session) runConfiguration() bool {
+	s.configurationDeadline = time.Now().Add(configurationStageTimeout)
+	s.configurationPackets = 0
+	if err := s.writePackets(
+		protocol.EncodeBrand(s.server.config.VersionName),
+		protocol.EncodeFeatureFlags([]string{"minecraft:vanilla"}),
+		protocol.EncodeKnownPacks([]protocol.KnownPack{corePack}),
+	); err != nil {
+		return false
+	}
+
+	for {
+		packet, err := s.readConfigurationPacket()
+		if err != nil {
+			return false
+		}
+		packetID, _, err := protocol.DecodeVarInt(packet)
+		if err != nil {
+			return false
+		}
+		switch packetID {
+		case protocol.ConfigServerboundPacketIDKnownPacks:
+			packs, err := protocol.ParseKnownPacksResponse(packet)
+			if err != nil {
+				slog.Debug("malformed known packs response", "name", s.name, "error", err)
+				return false
+			}
+			if !containsCorePack(packs) {
+				slog.Info("client is missing the vanilla 1.21.11 data pack; cannot complete configuration", "name", s.name)
+				return false
+			}
+			if err := s.sendRegistries(); err != nil {
+				return false
+			}
+			if err := s.writePacket(protocol.EncodeFinishConfiguration()); err != nil {
+				return false
+			}
+			return s.awaitConfigurationFinished()
+		case protocol.ConfigPacketIDClientInformation:
+			if info, err := protocol.ParseClientInformation(packet); err == nil {
+				s.setClientInfo(info)
+			}
+		default:
+			// 忽略其余配置阶段数据包（Keep Alive、Pong 等）。
+		}
+	}
+}
+
+// sendRegistries 发送全部同步注册表的完整条目列表与标签。
+// 客户端在配置阶段重建同步注册表：未发送的注册表会变为空（而不是回退内置数据），
+// 因此即使 Known Packs 已提供条目定义，也必须逐个完整发送。
+// 包内容对所有玩家一致，使用 New 时预编码的共享字节（只读），
+// 多玩家加入不再重复分配/编码。
+func (s *session) sendRegistries() error {
+	for _, frame := range s.server.registryPackets {
+		if err := s.writeFrame(frame); err != nil {
+			return err
+		}
+	}
+	return s.writeFrame(s.server.tagsPacket)
+}
+
+// buildRegistryPackets 预编码配置阶段的注册表与标签数据包（内容与会话无关）。
+// 返回压缩后的完整帧：所有玩家共享同一份只读字节，加入风暴免去重复编码/压缩。
+func buildRegistryPackets() (registryPackets [][]byte, tagsPacket []byte, err error) {
+	for _, reg := range registry.Synchronized() {
+		entries := make([]protocol.RegistryEntry, 0, len(reg.Entries))
+		for _, name := range reg.Entries {
+			entries = append(entries, protocol.RegistryEntry{Name: name})
+		}
+		frame, err := protocol.CompressPacketFrame(protocol.EncodeRegistryData(reg.Name, entries), compressionThreshold)
+		if err != nil {
+			return nil, nil, err
+		}
+		registryPackets = append(registryPackets, frame)
+	}
+	tagsPacket, err = protocol.CompressPacketFrame(protocol.EncodeUpdateTags(registryTags()), compressionThreshold)
+	if err != nil {
+		return nil, nil, err
+	}
+	return registryPackets, tagsPacket, nil
+}
+
+// registryTags 把全部需要发送的注册表标签转换为 Update Tags 包数据。
+// 同步注册表与静态注册表（block、item 等）的标签都必须由服务器完整发送：
+// 标签无法通过 Known Packs 获取，缺失会导致客户端解析本地数据失败。
+func registryTags() []protocol.TagRegistry {
+	synced := registry.AllTags()
+	tags := make([]protocol.TagRegistry, 0, len(synced))
+	for _, reg := range synced {
+		entries := make([]protocol.TagEntry, 0, len(reg.Tags))
+		for _, tag := range reg.Tags {
+			entries = append(entries, protocol.TagEntry{Name: tag.Name, Entries: tag.Entries})
+		}
+		tags = append(tags, protocol.TagRegistry{Registry: reg.Name, Tags: entries})
+	}
+	return tags
+}
+
+// awaitConfigurationFinished 等待客户端的 Acknowledge Finish Configuration。
+func (s *session) awaitConfigurationFinished() bool {
+	for {
+		packet, err := s.readConfigurationPacket()
+		if err != nil {
+			return false
+		}
+		packetID, _, err := protocol.DecodeVarInt(packet)
+		if err != nil {
+			return false
+		}
+		switch packetID {
+		case protocol.ConfigPacketIDFinishConfiguration:
+			if err := protocol.ParseFinishConfigurationAck(packet); err != nil {
+				return false
+			}
+			return true
+		case protocol.ConfigPacketIDClientInformation:
+			if info, err := protocol.ParseClientInformation(packet); err == nil {
+				s.setClientInfo(info)
+			}
+		default:
+			// 忽略其他数据包。
+		}
+	}
+}
+
+// dimensionNames 返回 Login Play 声明的维度名列表（全部可用维度）。
+func dimensionNames() []string {
+	return []string{
+		world.DimensionOverworld.Name(),
+		world.DimensionNether.Name(),
+		world.DimensionEnd.Name(),
+	}
+}
+
+// teleportTo 把玩家传送到目标维度的指定位置（/tp、/dimension、传送门共用）。
+// 同维度：仅发送同步位置；跨维度：发送 Respawn + 等待区块 + 区块数据 + 位置，
+// 并在新旧维度间同步玩家实体的可见性。传送后重置区块记录与下落状态。
+// 仅由会话读循环调用（与读循环共享 teleportID 与区块流状态）。
+func (s *session) teleportTo(dim world.Dimension, x, y, z float64, yaw, pitch float32) error {
+	previous := s.dimensionID()
+	s.teleportID++
+	s.setPlayerPosition(x, y, z, yaw, pitch)
+	s.resetFallState()
+
+	if previous != dim {
+		// 世界重建窗口：客户端在收到 Respawn 后会清空实体列表，
+		// 期间暂停实体跟踪，完成全部重置包后 resume 并统一补发。
+		s.server.suspendEntityTracking(s)
+		// 旧维度的玩家实体隐藏，并从全部跟踪集中移除（与 Remove 广播
+		// 同语义：观察者如重新接近会得到全新的 Add Entity）。
+		s.server.broadcastPlayerRemoveFrom(s, previous)
+		s.server.untrackEntityEverywhere(s.entityID)
+		s.setDimension(dim)
+	}
+
+	centerX := int(math.Floor(x)) >> 4
+	centerZ := int(math.Floor(z)) >> 4
+	s.resetChunkTracking()
+
+	packets := make([][]byte, 0, 3)
+	if previous != dim {
+		packets = append(packets,
+			protocol.EncodeRespawn(s.server.spawnInfo(dim, s.gameModeID()), 0),
+			s.server.difficultyPacket(),
+			// 1.20.2+ 协议：Respawn 后必须重发“开始等待区块”。
+			protocol.EncodeGameEvent(13, 0),
+			// 客户端在 Respawn 后重置选中槽位，重新同步（与原版登录/重生行为一致）。
+			protocol.EncodeSetHeldSlot(int32(s.selectedHotbarSlot())),
+		)
+	}
+	packets = append(packets, protocol.EncodeSetCenterChunk(int32(centerX), int32(centerZ)))
+	if err := s.writePackets(packets...); err != nil {
+		return err
+	}
+	if err := s.syncChunks(centerX, centerZ); err != nil {
+		return err
+	}
+	if err := s.writePacket(protocol.EncodeSynchronizePlayerPosition(s.teleportID, x, y, z, 0, 0, 0, yaw, pitch)); err != nil {
+		return err
+	}
+	if previous != dim {
+		// 下界/末地为固定时间；进入主世界时同步时间与当前天气。
+		if dim == world.DimensionOverworld {
+			s.tryWrite(protocol.EncodeUpdateTime(s.server.worldAge.Load(), s.server.worldAge.Load()%worldDayLength, true))
+			for _, packet := range s.server.weatherJoinPackets() {
+				s.tryWrite(packet)
+			}
+		}
+		// 跟踪集切换到新维度并恢复；随后一帧统一补发范围内的实体。
+		s.server.resumeEntityTracking(s, dim)
+		// 新维度的玩家实体注册给附近玩家（含装备）。
+		s.server.sendPlayerEntityAdd(s, dim, x, z)
+	}
+	s.server.broadcastPlayerMove(s)
+	health, food, saturation := s.healthStatus()
+	s.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
+	slog.Info("player teleported", "name", s.name, "dimension", dim, "x", x, "y", y, "z", z)
+	return nil
+}

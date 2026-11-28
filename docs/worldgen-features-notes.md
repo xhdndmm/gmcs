@@ -1,0 +1,121 @@
+# 地物逐方块对拍记录（阶段 4c）
+
+本文记录 `ore_tuff` 及 UNDERGROUND_ORES 单地物对拍使用的方法、命令与当前结果。
+
+## 1. 参考世界数据包
+
+参考世界必须让官方 `FeatureSorter` 看到的群系→地物表与 `tools/vancmp`
+在 gmcs 侧过滤后的表完全一致，否则 feature index 不同，feature seed 也会不同。
+
+数据包 `only_<feature>` 的构造规则：
+
+- 覆盖 jar 内全部 `data/minecraft/worldgen/biome/*.json`；
+- 每个群系的 11 个 `features` 阶段只保留目标 placed feature，其余阶段为空；
+- `carvers` 设为 `[]`；
+- 覆盖 `data/minecraft/worldgen/noise_settings/overworld.json`，设置
+  `"ore_veins_enabled": false`；
+- `pack.mcmeta` 使用 `pack_format: 94`。
+
+服务器启动参数/世界属性：
+
+```properties
+level-seed=4321
+level-name=world
+generate-structures=false
+spawn-protection=0
+spawn-chunk-radius=0
+online-mode=false
+sync-chunk-writes=true
+max-tick-time=-1
+enable-rcon=true
+rcon.port=25575
+rcon.password=refseed
+```
+
+启动后通过 RCON 生成区块并保存：
+
+```text
+forceload add -64 -64 63 63
+save-all flush
+stop
+```
+
+这覆盖区块 `(-4..3, -4..3)`。参考世界必须等区块 `Status=full` 后再比较；
+`vancmp` 已过滤非 full 区块。
+
+## 2. 对拍命令
+
+`ore_tuff` 单地物（种子 4321，全部 4 个区域文件）：
+
+```bash
+go build -o /tmp/vancmp ./tools/vancmp
+
+for region in r.-1.-1 r.-1.0 r.0.-1 r.0.0; do
+  /tmp/vancmp \
+    -mca /tmp/mcref/world-4321/world/region/$region.mca \
+    -seed 4321 -limit 100 \
+    -cx-min -4 -cx-max 3 -cz-min -4 -cz-max 3 \
+    -carvers=false -ore-veins=false -structures=false \
+    -feature-filter minecraft:ore_tuff -feature-exact \
+    -only-block tuff
+done
+```
+
+其他单个矿石把 `-feature-filter` / `-only-block` 换成对应值即可。注意必须使用
+`-feature-exact`，否则 `ore_gold` 会同时匹配 `ore_gold_extra` / `ore_gold_lower`。
+
+## 3. 已定位并修复的偏差来源
+
+1. **地物随机源类型**：官方 `applyBiomeDecoration` 使用
+   `new WorldgenRandom(new XoroshiroRandomSource(...))`，此前 gmcs 误用
+   `LegacyRandomSource`。现在 `newFeatureWorldgenRandom` 使用 Xoroshiro 后端，
+   雕刻器仍保留 LegacyRandomSource。
+2. **decoration seed 的坐标**：官方传入的是 `SectionPos.origin()` 的方块坐标
+   （`chunkX*16, chunkZ*16`），不是区块坐标。区块 `(0,0)` 两者相同，因此此前
+   只有非零区块出现系统性偏差。
+3. **placement 修饰器惰性顺序**：官方 `Stream.flatMap + forEach` 对每个最终位置
+   走完整条修饰器链并立即放置；gmcs 此前先算完所有位置再放置，从第二个位置起
+   随机流错位。现已改为逐位置递归执行。
+4. **超出建造高度时的随机数消费**：官方即使最终位置 y 在世界外也会调用
+   `Feature.place`；矿石会先消费 angle/y 随机数。gmcs 此前直接按 y 跳过，
+   导致后续位置随机流错位。矿石现在不做该提前跳过。
+5. **跨区块矿石写入**：官方 `OreFeature` 在 3×3 `WorldGenRegion` 内写入，
+   中心区块的矿脉可延伸到相邻区块。gmcs 增加了 `featureWorld`，按需读取邻区块
+   基础地形，并把越界写入记录到当前区块的地物结果缓存。
+6. **`Mth.sin` 查表**：`OreFeature` 计算椭球中心半径使用的是
+   `Mth.sin` 的 65536 项 float 查表，不是 `Math.sin`；已按字节码实现。
+
+## 4. 当前结果
+
+单地物、种子 4321、区块 `(-4..3, -4..3)`：
+
+- `ore_tuff`：以 tuff 计 0 残差以外，r.0.0 区域仍有 136 个位置是
+  “官方 tuff / gmcs air”；种子 12345 为 20，种子 987654321 为 26。
+  这些位置在 gmcs 的基础地形中已经是空气，矿石没有可替换目标；属于阶段 4a
+  的基础地形残差，不是 tuff 放置算法差异。区块 `(0,0)` 的 tuff 快照
+  回归测试为 0/997 差异。
+- UNDERGROUND_ORES 其他单地物：`ore_coal_upper`、`ore_copper_large`、
+  `ore_diamond`、`ore_diamond_buried`、`ore_diamond_medium`、`ore_emerald`、
+  `ore_gold_extra`、`ore_gold_lower`、`ore_iron_upper`、`ore_lapis`、
+  `ore_redstone`、`ore_redstone_lower`、`ore_andesite_upper`、
+  `ore_diorite_upper`、`ore_granite_upper`、`ore_clay` 为 0。
+- 仍有非零残差：`ore_andesite_lower` 27、`ore_coal_lower` 219、
+  `ore_copper` 129、`ore_diamond_large` 76、`ore_diorite_lower` 27、
+  `ore_dirt` 187、`ore_gold` 19、`ore_granite_lower` 27、`ore_gravel` 88、
+  `ore_iron_middle` 94、`ore_iron_small` 97、`ore_lapis_buried` 31。
+  这些残差集中在海洋/低地表或基础地形残差附近；`OreFeature.validColumn`
+  使用 `OCEAN_FLOOR_WG` 高度，基础地形高度差会把它从 true 翻成 false，使
+  该次放置只消费 3 个随机数而不是完整的椭球随机数，从而让同一地物后续位置
+  整体错位。已用 `-base-mca` 过滤“该方块位置基础地形一致”后残差仍存在，
+  说明它不是单个方块的目标匹配问题，而是 validColumn 高度门槛的放大效应。
+  需等阶段 4a 基础地形残差进一步收敛后再判定这些矿石是否完全对齐。
+
+## 5. 回归测试
+
+`internal/world/vanilla/official_ore_test.go` 使用
+`testdata/official_ore_tuff_4321_0_0.bin.gz`（官方参考世界区块 `(0,0)` 的
+tuff 位图，997 个 tuff）做逐方块回归：
+
+```bash
+go test ./internal/world/vanilla -run TestOreTuffMatchesOfficialSnapshot -count=1
+```

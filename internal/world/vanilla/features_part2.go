@@ -1,0 +1,842 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package vanilla
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+func parsePlacementModifier(raw json.RawMessage) (placementModifier, error) {
+	var encoded struct {
+		Type          string          `json:"type"`
+		Count         json.RawMessage `json:"count"`
+		Chance        int             `json:"chance"`
+		Height        json.RawMessage `json:"height"`
+		Heightmap     string          `json:"heightmap"`
+		Predicate     json.RawMessage `json:"predicate"`
+		MaxWaterDepth int             `json:"max_water_depth"`
+		Direction     string          `json:"direction_of_search"`
+		MaxSteps      int             `json:"max_steps"`
+		Target        json.RawMessage `json:"target_condition"`
+		Allowed       json.RawMessage `json:"allowed_search_condition"`
+		MinInclusive  *int            `json:"min_inclusive"`
+		MaxInclusive  *int            `json:"max_inclusive"`
+		XZSpread      json.RawMessage `json:"xz_spread"`
+		YSpread       json.RawMessage `json:"y_spread"`
+		NoiseToCount  int             `json:"noise_to_count_ratio"`
+		NoiseFactor   float64         `json:"noise_factor"`
+		NoiseOffset   float64         `json:"noise_offset"`
+		NoiseLevel    float64         `json:"noise_level"`
+		AboveNoise    int             `json:"above_noise"`
+		BelowNoise    int             `json:"below_noise"`
+		Positions     [][3]int        `json:"positions"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return placementModifier{}, err
+	}
+	modifier := placementModifier{kind: qualify(encoded.Type), supported: true}
+	switch modifier.kind {
+	case "minecraft:count":
+		count, err := parseIntProvider(encoded.Count)
+		if err != nil {
+			modifier.supported = false
+			return modifier, nil
+		}
+		modifier.count = count
+	case "minecraft:rarity_filter":
+		modifier.chance = encoded.Chance
+	case "minecraft:height_range":
+		height, err := parseFeatureHeightProvider(encoded.Height)
+		if err != nil {
+			modifier.supported = false
+			return modifier, nil
+		}
+		modifier.height = height
+	case "minecraft:heightmap":
+		modifier.heightmap = encoded.Heightmap
+	case "minecraft:surface_water_depth_filter":
+		modifier.maxWaterDepth = encoded.MaxWaterDepth
+	case "minecraft:block_predicate_filter":
+		predicate, err := parseBlockPredicate(encoded.Predicate)
+		if err != nil {
+			modifier.supported = false
+			return modifier, nil
+		}
+		modifier.predicate = predicate
+	case "minecraft:in_square", "minecraft:biome":
+		// 无参数。
+	case "minecraft:environment_scan":
+		modifier.direction = encoded.Direction
+		modifier.maxSteps = encoded.MaxSteps
+		if len(encoded.Target) != 0 {
+			target, err := parseBlockPredicate(encoded.Target)
+			if err != nil {
+				modifier.supported = false
+				return modifier, nil
+			}
+			modifier.predicate = target
+		}
+		if len(encoded.Allowed) != 0 {
+			allowed, err := parseBlockPredicate(encoded.Allowed)
+			if err != nil {
+				modifier.supported = false
+				return modifier, nil
+			}
+			modifier.allowed = allowed
+		}
+	case "minecraft:surface_relative_threshold_filter":
+		modifier.heightmap = encoded.Heightmap
+		modifier.thresholdMin = encoded.MinInclusive
+		modifier.thresholdMax = encoded.MaxInclusive
+	case "minecraft:noise_based_count":
+		modifier.noiseToCountRatio = encoded.NoiseToCount
+		modifier.noiseFactor = encoded.NoiseFactor
+		modifier.noiseOffset = encoded.NoiseOffset
+	case "minecraft:noise_threshold_count":
+		modifier.noiseLevel = encoded.NoiseLevel
+		modifier.aboveNoise = encoded.AboveNoise
+		modifier.belowNoise = encoded.BelowNoise
+	case "minecraft:count_on_every_layer":
+		count, err := parseIntProvider(encoded.Count)
+		if err != nil {
+			modifier.supported = false
+			return modifier, nil
+		}
+		modifier.count = count
+	case "minecraft:fixed_placement":
+		modifier.positions = encoded.Positions
+	case "minecraft:random_offset":
+		xz, err := parseIntProvider(encoded.XZSpread)
+		if err != nil {
+			modifier.supported = false
+			return modifier, nil
+		}
+		y, err := parseIntProvider(encoded.YSpread)
+		if err != nil {
+			modifier.supported = false
+			return modifier, nil
+		}
+		modifier.xzSpread = xz
+		modifier.ySpread = y
+	default:
+		// 未实现 placement 的地物不执行，但保留数据以保持 feature index。
+		modifier.supported = false
+	}
+	return modifier, nil
+}
+
+func parseBlockPredicate(raw json.RawMessage) (*blockPredicate, error) {
+	var encoded struct {
+		Type       string            `json:"type"`
+		State      json.RawMessage   `json:"state"`
+		Tag        string            `json:"tag"`
+		Blocks     json.RawMessage   `json:"blocks"`
+		Offset     []int             `json:"offset"`
+		Predicates []json.RawMessage `json:"predicates"`
+		Predicate  json.RawMessage   `json:"predicate"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, err
+	}
+	predicate := &blockPredicate{kind: qualify(encoded.Type), tag: encoded.Tag}
+	if len(encoded.Offset) == 3 {
+		predicate.offset = [3]int{encoded.Offset[0], encoded.Offset[1], encoded.Offset[2]}
+	}
+	for _, child := range encoded.Predicates {
+		parsed, err := parseBlockPredicate(child)
+		if err != nil {
+			return nil, err
+		}
+		predicate.children = append(predicate.children, parsed)
+	}
+	if len(encoded.Predicate) != 0 {
+		child, err := parseBlockPredicate(encoded.Predicate)
+		if err != nil {
+			return nil, err
+		}
+		predicate.child = child
+	}
+	var single string
+	if err := json.Unmarshal(encoded.Blocks, &single); err == nil {
+		predicate.block = single
+	} else {
+		var many []string
+		if err := json.Unmarshal(encoded.Blocks, &many); err == nil {
+			predicate.blocks = many
+		}
+	}
+	if len(encoded.State) != 0 {
+		state, err := parseFeatureSurfaceBlock(encoded.State)
+		if err != nil {
+			return nil, err
+		}
+		predicate.state = state.Name
+	}
+	return predicate, nil
+}
+
+func parseSelectorConfiguration(raw json.RawMessage) (*selectorConfiguration, error) {
+	var encoded struct {
+		Default  json.RawMessage `json:"default"`
+		Features []struct {
+			Chance  float32         `json:"chance"`
+			Feature json.RawMessage `json:"feature"`
+		} `json:"features"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, err
+	}
+	configuration := &selectorConfiguration{}
+	for _, entry := range encoded.Features {
+		ref, err := parseFeatureRef(entry.Feature)
+		if err != nil {
+			return nil, err
+		}
+		configuration.entries = append(configuration.entries, selectorEntry{chance: entry.Chance, ref: ref})
+	}
+	if len(encoded.Default) != 0 {
+		ref, err := parseFeatureRef(encoded.Default)
+		if err != nil {
+			return nil, err
+		}
+		configuration.defaultRef = ref
+	}
+	return configuration, nil
+}
+
+func parseFeatureRef(raw json.RawMessage) (*featureRef, error) {
+	var name string
+	if err := json.Unmarshal(raw, &name); err == nil {
+		return &featureRef{name: qualify(name)}, nil
+	}
+	var encoded struct {
+		Feature   json.RawMessage   `json:"feature"`
+		Placement []json.RawMessage `json:"placement"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, err
+	}
+	ref := &featureRef{}
+	var inlineName string
+	if err := json.Unmarshal(encoded.Feature, &inlineName); err == nil {
+		ref.name = qualify(inlineName)
+	} else {
+		ref.inline = encoded.Feature
+	}
+	for _, rawModifier := range encoded.Placement {
+		modifier, err := parsePlacementModifier(rawModifier)
+		if err != nil {
+			return nil, err
+		}
+		ref.placements = append(ref.placements, modifier)
+	}
+	return ref, nil
+}
+
+func parsePatchConfiguration(raw json.RawMessage) (*patchConfiguration, error) {
+	var encoded struct {
+		Tries    int             `json:"tries"`
+		XZSpread int             `json:"xz_spread"`
+		YZSpread int             `json:"yz_spread"`
+		Feature  json.RawMessage `json:"feature"`
+	}
+
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, err
+	}
+	ref, err := parseFeatureRef(encoded.Feature)
+	if err != nil {
+		return nil, err
+	}
+	return &patchConfiguration{tries: encoded.Tries, xzSpread: encoded.XZSpread, yzSpread: encoded.YZSpread, feature: ref}, nil
+}
+
+func parseSimpleBlockConfiguration(raw json.RawMessage) (*simpleBlockConfiguration, error) {
+	var encoded struct {
+		ToPlace json.RawMessage `json:"to_place"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, err
+	}
+	provider, err := parseStateProvider(encoded.ToPlace)
+	if err != nil {
+		return nil, err
+	}
+	return &simpleBlockConfiguration{provider: provider}, nil
+}
+
+func parseStateProvider(raw json.RawMessage) (stateProvider, error) {
+	var encoded struct {
+		Type    string          `json:"type"`
+		State   json.RawMessage `json:"state"`
+		Entries []struct {
+			Data   json.RawMessage `json:"data"`
+			Weight int             `json:"weight"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return stateProvider{}, err
+	}
+	var provider stateProvider
+	switch qualify(encoded.Type) {
+	case "minecraft:simple_state_provider", "minecraft:rotated_block_provider":
+		state, err := parseFeatureSurfaceBlock(encoded.State)
+		if err != nil {
+			return stateProvider{}, err
+		}
+		provider.entries = []weightedState{{state: state, weight: 1}}
+	case "minecraft:weighted_state_provider":
+		for _, entry := range encoded.Entries {
+			state, err := parseFeatureSurfaceBlock(entry.Data)
+			if err != nil {
+				return stateProvider{}, err
+			}
+			provider.entries = append(provider.entries, weightedState{state: state, weight: entry.Weight})
+		}
+	default:
+		return stateProvider{}, fmt.Errorf("不支持的 state provider %q", encoded.Type)
+	}
+	return provider, nil
+}
+
+func parseFallenTreeConfiguration(raw json.RawMessage) (*fallenTreeConfiguration, error) {
+	var encoded struct {
+		TrunkProvider struct {
+			State   json.RawMessage `json:"state"`
+			Entries []struct {
+				Data json.RawMessage `json:"data"`
+			} `json:"entries"`
+		} `json:"trunk_provider"`
+		LogLength json.RawMessage `json:"log_length"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, err
+	}
+	trunk, err := parseProviderFirstState(encoded.TrunkProvider.State, encoded.TrunkProvider.Entries)
+	if err != nil {
+		return nil, err
+	}
+	length, err := parseIntProvider(encoded.LogLength)
+	if err != nil {
+		return nil, err
+	}
+	return &fallenTreeConfiguration{trunk: trunk, length: length}, nil
+}
+
+func parseFossilConfiguration(raw json.RawMessage) (*fossilConfiguration, error) {
+	var encoded struct {
+		FossilStructures  []string `json:"fossil_structures"`
+		OverlayStructures []string `json:"overlay_structures"`
+		MaxEmptyCorners   int      `json:"max_empty_corners_allowed"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, err
+	}
+	if len(encoded.FossilStructures) == 0 {
+		return nil, fmt.Errorf("化石配置缺少 fossil_structures")
+	}
+	return &fossilConfiguration{
+		fossilStructures:  encoded.FossilStructures,
+		overlayStructures: encoded.OverlayStructures,
+		maxEmptyCorners:   encoded.MaxEmptyCorners,
+	}, nil
+}
+
+func parseMultifaceConfiguration(raw json.RawMessage) (*multifaceConfiguration, error) {
+	var encoded struct {
+		Block             string   `json:"block"`
+		CanBePlacedOn     []string `json:"can_be_placed_on"`
+		Ceiling           bool     `json:"can_place_on_ceiling"`
+		Floor             bool     `json:"can_place_on_floor"`
+		Wall              bool     `json:"can_place_on_wall"`
+		ChanceOfSpreading float32  `json:"chance_of_spreading"`
+		SearchRange       int      `json:"search_range"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, err
+	}
+	allowed := make(map[string]struct{}, len(encoded.CanBePlacedOn))
+	for _, name := range encoded.CanBePlacedOn {
+		allowed[qualify(name)] = struct{}{}
+	}
+	return &multifaceConfiguration{
+		block:             qualify(encoded.Block),
+		canBePlacedOn:     allowed,
+		ceiling:           encoded.Ceiling,
+		floor:             encoded.Floor,
+		wall:              encoded.Wall,
+		chanceOfSpreading: encoded.ChanceOfSpreading,
+		searchRange:       encoded.SearchRange,
+	}, nil
+}
+
+func parseBambooConfiguration(raw json.RawMessage) (*bambooConfiguration, error) {
+	var encoded struct {
+		Probability float32 `json:"probability"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, err
+	}
+	return &bambooConfiguration{probability: encoded.Probability}, nil
+}
+
+func parseDiskConfiguration(raw json.RawMessage) (*diskConfiguration, error) {
+	var encoded struct {
+		StateProvider json.RawMessage `json:"state_provider"`
+		Target        json.RawMessage `json:"target"`
+		Radius        json.RawMessage `json:"radius"`
+		HalfHeight    int             `json:"half_height"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, err
+	}
+	fallback, rules, err := parseRuleBasedStateProvider(encoded.StateProvider)
+	if err != nil {
+		return nil, err
+	}
+	target, err := parseBlockPredicate(encoded.Target)
+	if err != nil {
+		return nil, err
+	}
+	radius, err := parseIntProvider(encoded.Radius)
+	if err != nil {
+		return nil, err
+	}
+	return &diskConfiguration{fallback: fallback, rules: rules, target: target, radius: radius, halfHeight: encoded.HalfHeight}, nil
+}
+
+func parseRuleBasedStateProvider(raw json.RawMessage) (stateProvider, []diskRule, error) {
+	var encoded struct {
+		Fallback json.RawMessage `json:"fallback"`
+		Rules    []struct {
+			IfTrue json.RawMessage `json:"if_true"`
+			Then   json.RawMessage `json:"then"`
+		} `json:"rules"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return stateProvider{}, nil, err
+	}
+	fallback, err := parseStateProvider(encoded.Fallback)
+	if err != nil {
+		return stateProvider{}, nil, err
+	}
+	rules := make([]diskRule, 0, len(encoded.Rules))
+	for _, entry := range encoded.Rules {
+		predicate, err := parseBlockPredicate(entry.IfTrue)
+		if err != nil {
+			return stateProvider{}, nil, err
+		}
+		state, err := parseStateProvider(entry.Then)
+		if err != nil {
+			return stateProvider{}, nil, err
+		}
+		rules = append(rules, diskRule{predicate: predicate, state: state})
+	}
+	return fallback, rules, nil
+}
+
+func parsePileConfiguration(raw json.RawMessage) (*pileConfiguration, error) {
+	var encoded struct {
+		StateProvider json.RawMessage `json:"state_provider"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, err
+	}
+	provider, err := parseStateProvider(encoded.StateProvider)
+	if err != nil {
+		return nil, err
+	}
+	return &pileConfiguration{provider: provider}, nil
+}
+
+func parseVegetationPatchConfiguration(raw json.RawMessage) (*vegetationPatchConfiguration, error) {
+	var encoded struct {
+		Replaceable       string          `json:"replaceable"`
+		GroundState       json.RawMessage `json:"ground_state"`
+		VegetationFeature json.RawMessage `json:"vegetation_feature"`
+		Surface           string          `json:"surface"`
+		Depth             json.RawMessage `json:"depth"`
+		ExtraBottom       float32         `json:"extra_bottom_block_chance"`
+		VerticalRange     int             `json:"vertical_range"`
+		VegetationChance  float32         `json:"vegetation_chance"`
+		Radius            json.RawMessage `json:"xz_radius"`
+		ExtraEdge         float32         `json:"extra_edge_column_chance"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, err
+	}
+	ground, err := parseStateProvider(encoded.GroundState)
+	if err != nil {
+		return nil, err
+	}
+	vegetation, err := parseFeatureRef(encoded.VegetationFeature)
+	if err != nil {
+		return nil, err
+	}
+	depth, err := parseIntProvider(encoded.Depth)
+	if err != nil {
+		return nil, err
+	}
+	radius, err := parseIntProvider(encoded.Radius)
+	if err != nil {
+		return nil, err
+	}
+	return &vegetationPatchConfiguration{
+		replaceable:       qualify(encoded.Replaceable),
+		ground:            ground,
+		vegetation:        vegetation,
+		surface:           encoded.Surface,
+		depth:             depth,
+		extraBottomChance: encoded.ExtraBottom,
+		verticalRange:     encoded.VerticalRange,
+		vegetationChance:  encoded.VegetationChance,
+		radius:            radius,
+		extraEdgeChance:   encoded.ExtraEdge,
+	}, nil
+}
+
+func parseLakeConfiguration(raw json.RawMessage) (*lakeConfiguration, error) {
+	var encoded struct {
+		Fluid   json.RawMessage `json:"fluid"`
+		Barrier json.RawMessage `json:"barrier"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, err
+	}
+	fluid, err := parseStateProvider(encoded.Fluid)
+	if err != nil {
+		return nil, err
+	}
+	barrier, err := parseStateProvider(encoded.Barrier)
+	if err != nil {
+		return nil, err
+	}
+	return &lakeConfiguration{fluid: fluid, barrier: barrier}, nil
+}
+
+func parseSeagrassConfiguration(raw json.RawMessage) (*seagrassConfiguration, error) {
+	var encoded struct {
+		Probability float32 `json:"probability"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, err
+	}
+	return &seagrassConfiguration{probability: encoded.Probability}, nil
+}
+
+func parseSpringConfiguration(raw json.RawMessage) (*springConfiguration, error) {
+	var encoded struct {
+		State              json.RawMessage `json:"state"`
+		RequiresBlockBelow bool            `json:"requires_block_below"`
+		RockCount          int             `json:"rock_count"`
+		HoleCount          int             `json:"hole_count"`
+		ValidBlocks        json.RawMessage `json:"valid_blocks"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, err
+	}
+	state, err := parseFeatureSurfaceBlock(encoded.State)
+	if err != nil {
+		return nil, err
+	}
+	valid := map[string]struct{}{}
+	var names []string
+	if err := json.Unmarshal(encoded.ValidBlocks, &names); err == nil {
+		for _, name := range names {
+			valid[qualify(name)] = struct{}{}
+		}
+	} else {
+		var tag string
+		if err := json.Unmarshal(encoded.ValidBlocks, &tag); err != nil {
+			return nil, err
+		}
+		valid["#"+qualify(tag)] = struct{}{}
+	}
+	return &springConfiguration{state: state, requiresBelow: encoded.RequiresBlockBelow, rockCount: encoded.RockCount, holeCount: encoded.HoleCount, validBlocks: valid}, nil
+}
+
+func parseTreeConfiguration(raw json.RawMessage) (*treeConfiguration, error) {
+	var encoded struct {
+		TrunkProvider struct {
+			State   json.RawMessage `json:"state"`
+			Entries []struct {
+				Data json.RawMessage `json:"data"`
+			} `json:"entries"`
+		} `json:"trunk_provider"`
+		FoliageProvider struct {
+			State   json.RawMessage `json:"state"`
+			Entries []struct {
+				Data json.RawMessage `json:"data"`
+			} `json:"entries"`
+		} `json:"foliage_provider"`
+		TrunkPlacer struct {
+			Type               string          `json:"type"`
+			BaseHeight         int             `json:"base_height"`
+			HeightRandA        int             `json:"height_rand_a"`
+			HeightRandB        int             `json:"height_rand_b"`
+			ExtraBranchSteps   json.RawMessage `json:"extra_branch_steps"`
+			ExtraBranchLength  json.RawMessage `json:"extra_branch_length"`
+			BranchProbability  float32         `json:"place_branch_per_log_probability"`
+			BranchCount        json.RawMessage `json:"branch_count"`
+			BranchHorizontal   json.RawMessage `json:"branch_horizontal_length"`
+			BranchStartTop     json.RawMessage `json:"branch_start_offset_from_top"`
+			BranchSecondStart  json.RawMessage `json:"second_branch_start_offset_from_top"`
+			BranchEndTop       json.RawMessage `json:"branch_end_offset_from_top"`
+			MinHeightForLeaves int             `json:"min_height_for_leaves"`
+			BendLength         json.RawMessage `json:"bend_length"`
+		} `json:"trunk_placer"`
+		MinimumSize struct {
+			Type             string `json:"type"`
+			Limit            int    `json:"limit"`
+			UpperLimit       int    `json:"upper_limit"`
+			LowerSize        int    `json:"lower_size"`
+			MiddleSize       int    `json:"middle_size"`
+			UpperSize        int    `json:"upper_size"`
+			MinClippedHeight *int   `json:"min_clipped_height"`
+		} `json:"minimum_size"`
+		Decorators []struct {
+			Type               string          `json:"type"`
+			Probability        float32         `json:"probability"`
+			Tries              int             `json:"tries"`
+			Radius             int             `json:"radius"`
+			Height             int             `json:"height"`
+			GroundProbability  float32         `json:"ground_probability"`
+			LeavesProbability  float32         `json:"leaves_probability"`
+			TrunkProbability   float32         `json:"trunk_probability"`
+			BlockStateProvider json.RawMessage `json:"block_state_provider"`
+			Provider           json.RawMessage `json:"provider"`
+			Directions         []string        `json:"directions"`
+		} `json:"decorators"`
+		FoliagePlacer struct {
+			Type                   string          `json:"type"`
+			Radius                 json.RawMessage `json:"radius"`
+			Height                 json.RawMessage `json:"height"`
+			Offset                 json.RawMessage `json:"offset"`
+			TrunkHeight            json.RawMessage `json:"trunk_height"`
+			CrownHeight            json.RawMessage `json:"crown_height"`
+			FoliageHeight          json.RawMessage `json:"foliage_height"`
+			LeafPlacementAttempts  int             `json:"leaf_placement_attempts"`
+			WideBottomLayerHole    float32         `json:"wide_bottom_layer_hole_chance"`
+			CornerHole             float32         `json:"corner_hole_chance"`
+			HangingLeaves          float32         `json:"hanging_leaves_chance"`
+			HangingLeavesExtension float32         `json:"hanging_leaves_extension_chance"`
+		} `json:"foliage_placer"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, nil
+	}
+	foliageType := qualify(encoded.FoliagePlacer.Type)
+	trunkType := qualify(encoded.TrunkPlacer.Type)
+	knownTrunk := trunkType == "minecraft:straight_trunk_placer" ||
+		trunkType == "minecraft:dark_oak_trunk_placer" ||
+		trunkType == "minecraft:forking_trunk_placer" ||
+		trunkType == "minecraft:fancy_trunk_placer" ||
+		trunkType == "minecraft:giant_trunk_placer" ||
+		trunkType == "minecraft:mega_jungle_trunk_placer" ||
+		trunkType == "minecraft:bending_trunk_placer" ||
+		trunkType == "minecraft:upwards_branching_trunk_placer" ||
+		trunkType == "minecraft:cherry_trunk_placer"
+	if !knownTrunk || !strings.HasSuffix(foliageType, "_foliage_placer") {
+		return nil, nil
+	}
+	trunk, err := parseProviderFirstState(encoded.TrunkProvider.State, encoded.TrunkProvider.Entries)
+	if err != nil {
+		return nil, err
+	}
+	leaves, err := parseProviderFirstState(encoded.FoliageProvider.State, encoded.FoliageProvider.Entries)
+	if err != nil {
+		return nil, err
+	}
+	radius, err := parseIntProvider(encoded.FoliagePlacer.Radius)
+	if err != nil {
+		return nil, nil
+	}
+	var foliageHeight int
+	var foliageHeightRandom intProvider
+	if len(encoded.FoliagePlacer.Height) != 0 {
+		if err := json.Unmarshal(encoded.FoliagePlacer.Height, &foliageHeight); err != nil {
+			provider, providerErr := parseIntProvider(encoded.FoliagePlacer.Height)
+			if providerErr != nil {
+				return nil, nil
+			}
+			foliageHeightRandom = provider
+		}
+	}
+	offset, err := parseOptionalIntProvider(encoded.FoliagePlacer.Offset, 0)
+	if err != nil {
+		return nil, nil
+	}
+	trunkHeight, err := parseOptionalIntProvider(encoded.FoliagePlacer.TrunkHeight, 0)
+	if err != nil {
+		return nil, nil
+	}
+	crownHeight, _ := parseOptionalIntProvider(encoded.FoliagePlacer.CrownHeight, 0)
+	randomSpreadHeight, _ := parseOptionalIntProvider(encoded.FoliagePlacer.FoliageHeight, 0)
+	branchStart, _ := parseOptionalIntProvider(encoded.TrunkPlacer.BranchStartTop, 0)
+	branchSecond, _ := parseOptionalIntProvider(encoded.TrunkPlacer.BranchSecondStart, 0)
+	branchEnd, _ := parseOptionalIntProvider(encoded.TrunkPlacer.BranchEndTop, 0)
+	bendLength, _ := parseOptionalIntProvider(encoded.TrunkPlacer.BendLength, 0)
+	if trunkType == "minecraft:cherry_trunk_placer" && branchSecond.kind == "" {
+		// 原版 CherryTrunkPlacer 的第二分支起点 = UniformInt.of(min, max-1)。
+		branchSecond = branchStart
+		if branchSecond.kind == "minecraft:uniform" && branchSecond.maximum > branchSecond.minimum {
+			branchSecond.maximum--
+		}
+	}
+	decorators := make([]treeDecorator, 0, len(encoded.Decorators))
+	for _, rawDecorator := range encoded.Decorators {
+		decorator := treeDecorator{
+			kind:              qualify(rawDecorator.Type),
+			probability:       rawDecorator.Probability,
+			tries:             rawDecorator.Tries,
+			radius:            rawDecorator.Radius,
+			height:            rawDecorator.Height,
+			groundProbability: rawDecorator.GroundProbability,
+			leavesProbability: rawDecorator.LeavesProbability,
+			trunkProbability:  rawDecorator.TrunkProbability,
+			directions:        rawDecorator.Directions,
+		}
+		providerRaw := rawDecorator.BlockStateProvider
+		if len(providerRaw) == 0 {
+			providerRaw = rawDecorator.Provider
+		}
+		if len(providerRaw) != 0 {
+			if provider, providerErr := parseStateProvider(providerRaw); providerErr == nil {
+				decorator.provider = &provider
+			}
+		}
+		decorators = append(decorators, decorator)
+	}
+	return &treeConfiguration{
+		trunk:                     trunk,
+		leaves:                    leaves,
+		baseHeight:                encoded.TrunkPlacer.BaseHeight,
+		heightRandA:               encoded.TrunkPlacer.HeightRandA,
+		heightRandB:               encoded.TrunkPlacer.HeightRandB,
+		foliageType:               foliageType,
+		foliageRadius:             radius,
+		foliageOffset:             offset,
+		foliageHeight:             foliageHeight,
+		foliageTrunkHeight:        trunkHeight,
+		trunkType:                 trunkType,
+		twoLayers:                 encoded.MinimumSize.Type == "minecraft:two_layers_feature_size",
+		threeLayers:               encoded.MinimumSize.Type == "minecraft:three_layers_feature_size",
+		minimumSizeLimit:          encoded.MinimumSize.Limit,
+		minimumLower:              encoded.MinimumSize.LowerSize,
+		minimumMiddle:             encoded.MinimumSize.MiddleSize,
+		minimumUpper:              encoded.MinimumSize.UpperSize,
+		minimumUpperLimit:         encoded.MinimumSize.UpperLimit,
+		minimumThreeLayers:        encoded.MinimumSize.Type == "minecraft:three_layers_feature_size",
+		minClippedHeight:          intValueOrZero(encoded.MinimumSize.MinClippedHeight),
+		extraBranchSteps:          parseOptionalIntProviderOrZero(encoded.TrunkPlacer.ExtraBranchSteps),
+		extraBranchLength:         parseOptionalIntProviderOrZero(encoded.TrunkPlacer.ExtraBranchLength),
+		branchProbability:         encoded.TrunkPlacer.BranchProbability,
+		branchCount:               parseOptionalIntProviderOrZero(encoded.TrunkPlacer.BranchCount),
+		branchHorizontal:          parseOptionalIntProviderOrZero(encoded.TrunkPlacer.BranchHorizontal),
+		branchStartProvider:       branchStart,
+		branchSecondStartProvider: branchSecond,
+		branchEndProvider:         branchEnd,
+		branchStartTop:            branchStart.constant,
+		branchEndTop:              branchEnd.constant,
+		minHeightForLeaves:        encoded.TrunkPlacer.MinHeightForLeaves,
+		bendLength:                bendLength,
+		crownHeight:               crownHeight,
+		foliageHeightRandom:       foliageHeightRandom,
+		randomSpreadHeight:        randomSpreadHeight,
+		leafPlacementAttempts:     encoded.FoliagePlacer.LeafPlacementAttempts,
+		cherryWideBottom:          encoded.FoliagePlacer.WideBottomLayerHole,
+		cherryCorner:              encoded.FoliagePlacer.CornerHole,
+		cherryHanging:             encoded.FoliagePlacer.HangingLeaves,
+		cherryHangingExt:          encoded.FoliagePlacer.HangingLeavesExtension,
+		decorators:                decorators,
+	}, nil
+}
+
+func parseOptionalIntProviderOrZero(raw json.RawMessage) intProvider {
+	provider, err := parseOptionalIntProvider(raw, 0)
+	if err != nil {
+		return intProvider{kind: "constant"}
+	}
+	return provider
+}
+
+func intValueOrZero(value *int) int {
+	if value == nil {
+		return 0
+	}
+	return *value
+}
+
+func parseProviderFirstState(state json.RawMessage, entries []struct {
+	Data json.RawMessage `json:"data"`
+}) (SurfaceBlock, error) {
+	if len(state) != 0 {
+		return parseFeatureSurfaceBlock(state)
+	}
+	if len(entries) == 0 {
+		return SurfaceBlock{}, fmt.Errorf("state provider 没有 state/entries")
+	}
+	return parseFeatureSurfaceBlock(entries[0].Data)
+}
+
+func parseOptionalIntProvider(raw json.RawMessage, fallback int) (intProvider, error) {
+	if len(raw) == 0 {
+		return intProvider{kind: "constant", constant: fallback}, nil
+	}
+	return parseIntProvider(raw)
+}
+
+func parseIntProvider(raw json.RawMessage) (intProvider, error) {
+	var constant int
+	if err := json.Unmarshal(raw, &constant); err == nil {
+		return intProvider{kind: "constant", constant: constant}, nil
+	}
+	var encoded struct {
+		Type         string          `json:"type"`
+		Minimum      int             `json:"min_inclusive"`
+		Maximum      int             `json:"max_inclusive"`
+		Source       json.RawMessage `json:"source"`
+		Mean         float32         `json:"mean"`
+		Deviation    float32         `json:"deviation"`
+		Inner        int             `json:"inner"`
+		Distribution []struct {
+			Data   json.RawMessage `json:"data"`
+			Weight int             `json:"weight"`
+		} `json:"distribution"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return intProvider{}, err
+	}
+	switch qualify(encoded.Type) {
+	case "minecraft:uniform":
+		return intProvider{kind: "minecraft:uniform", minimum: encoded.Minimum, maximum: encoded.Maximum}, nil
+	case "minecraft:clamped":
+		source, err := parseIntProvider(encoded.Source)
+		if err != nil {
+			return intProvider{}, err
+		}
+		return intProvider{kind: "minecraft:clamped", minimum: encoded.Minimum, maximum: encoded.Maximum, source: &source}, nil
+	case "minecraft:biased_to_bottom":
+		return intProvider{kind: "minecraft:biased_to_bottom", minimum: encoded.Minimum, maximum: encoded.Maximum}, nil
+	case "minecraft:very_biased_to_bottom":
+		return intProvider{kind: "minecraft:very_biased_to_bottom", minimum: encoded.Minimum, maximum: encoded.Maximum, inner: encoded.Inner}, nil
+	case "minecraft:clamped_normal":
+		return intProvider{kind: "minecraft:clamped_normal", minimum: encoded.Minimum, maximum: encoded.Maximum, mean: encoded.Mean, deviation: encoded.Deviation}, nil
+	case "minecraft:weighted_list":
+		provider := intProvider{kind: "minecraft:weighted_list"}
+		for _, entry := range encoded.Distribution {
+			parsed, err := parseIntProvider(entry.Data)
+			if err != nil {
+				return intProvider{}, err
+			}
+			provider.entries = append(provider.entries, weightedInt{weight: entry.Weight, provider: &parsed})
+		}
+		return provider, nil
+	default:
+		return intProvider{}, fmt.Errorf("不支持的 int provider %q", encoded.Type)
+	}
+}
