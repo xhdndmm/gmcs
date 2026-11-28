@@ -67,6 +67,14 @@ func run() error {
 	slog.SetDefault(logger)
 	defer func() { _ = logCloser.Close() }()
 
+	if !cfg.OnlineMode && (len(cfg.Ops) > 0 || len(cfg.Permissions) > 0) {
+		slog.Warn("离线模式配置了 ops/permissions：玩家名可被冒充，公网部署应启用正版验证或可信代理",
+			"ops", len(cfg.Ops), "permission_players", len(cfg.Permissions))
+	}
+	if cfg.PprofAddress != "" && !isLoopbackAddress(cfg.PprofAddress) {
+		slog.Warn("pprof 未提供认证，且监听地址不是回环地址", "address", cfg.PprofAddress)
+	}
+
 	instance, err := server.New(cfg)
 	if err != nil {
 		return err
@@ -94,6 +102,23 @@ func run() error {
 	slog.Info("gmcs listening",
 		"address", listener.Addr().String(), "version", cfg.VersionName, "world", cfg.WorldDir)
 	return instance.Serve(ctx, listener)
+}
+
+// isLoopbackAddress 报告监听地址是否只绑定回环接口。解析失败时按非回环
+// 处理，避免把无法确认的地址误判为安全。
+func isLoopbackAddress(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "" {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return host == "localhost"
+	}
+	return ip.IsLoopback()
 }
 
 // startPprof 在 addr 上启动 /debug/pprof 监听，返回关闭函数。
