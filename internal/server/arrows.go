@@ -354,7 +354,7 @@ func (s *Server) tickArrows(players []*session) {
 			s.broadcastToNearby(hit.env.dim, packet, hit.env.x, hit.env.z, players)
 		}
 		if hit.env.drop {
-			s.dropMobLoot(hit.env.kind, hit.env.dim, hit.env.lootX, hit.env.lootY, hit.env.lootZ, 0)
+			s.dropMobLoot(hit.env.kind, hit.env.dim, hit.env.lootX, hit.env.lootY, hit.env.lootZ, 0, hit.env.baby)
 			if hit.ownerPlayer {
 				s.spawnXPOrbs(hit.env.dim, hit.env.lootX, hit.env.lootY+0.5, hit.env.lootZ,
 					mobKinds[hit.env.kind].experience)
@@ -588,6 +588,7 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 		kind    mobKind
 		packets [][]byte
 		drop    bool
+		baby    bool
 		lootX   float64
 		lootY   float64
 		lootZ   float64
@@ -613,7 +614,7 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 			protocol.EncodeDamageEvent(m.ID, s.explosionDamageTypeID, 0, 0, &position),
 			protocol.EncodeEntitySoundEffect(s.mobHurtSound(m.Kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0),
 		}
-		entry := result{dim: m.Dim, kind: m.Kind, packets: packets}
+		entry := result{dim: m.Dim, kind: m.Kind, packets: packets, baby: m.Baby}
 		if m.Health <= 0 {
 			m.Health = 0
 			m.Dead = true
@@ -633,7 +634,7 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 			s.broadcastToNearby(entry.dim, packet, x, z, s.playerSnapshot())
 		}
 		if entry.drop {
-			s.dropMobLoot(entry.kind, entry.dim, entry.lootX, entry.lootY, entry.lootZ, 0)
+			s.dropMobLoot(entry.kind, entry.dim, entry.lootX, entry.lootY, entry.lootZ, 0, entry.baby)
 		}
 	}
 }

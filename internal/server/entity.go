@@ -140,6 +140,8 @@ const (
 	// 被动家禽/兔；追加在末尾以保持旧存档按名称读取的兼容性。
 	mobChicken
 	mobRabbit
+	// 下界敌对生物（本批加入凋灵骷髅；追加在末尾保持旧存档兼容）。
+	mobWitherSkeleton
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -167,10 +169,15 @@ type mobStats struct {
 	aquatic bool
 	// stationary 为 true 表示不执行移动 AI（潜影贝/展示框等固定实体）。
 	stationary bool
+	// ageable 为 true 表示自然生成时有 5% 概率为幼年个体（原版
+	// AgeableMob.finalizeSpawn 的 nextFloat() < 0.05 判定）。
+	ageable bool
+	// fireImmune 为 true 表示不会被火/岩浆点燃（原版 Entity.fireImmune）。
+	fireImmune bool
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobRabbit + 1
+const mobKindCount mobKind = mobWitherSkeleton + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -178,7 +185,7 @@ var mobKinds = [mobKindCount]mobStats{
 	mobZombie: {
 		name: "minecraft:zombie", health: 20, walkSpeed: 0.055, followRange: 32, damage: 2,
 		experience: 5, hurtSound: "minecraft:entity.zombie.hurt", deathSound: "minecraft:entity.zombie.death",
-		spawnWeight: 40,
+		spawnWeight: 40, ageable: true,
 	},
 	mobSkeleton: {
 		name: "minecraft:skeleton", health: 20, walkSpeed: 0.05, followRange: 24, damage: skeletonArrowDamage,
@@ -203,17 +210,17 @@ var mobKinds = [mobKindCount]mobStats{
 	mobCow: {
 		name: "minecraft:cow", health: 10, walkSpeed: 0.05, followRange: 0, damage: 0,
 		experience: 2, hurtSound: "minecraft:entity.cow.hurt", deathSound: "minecraft:entity.cow.death",
-		spawnWeight: 8, passive: true,
+		spawnWeight: 8, passive: true, ageable: true,
 	},
 	mobPig: {
 		name: "minecraft:pig", health: 10, walkSpeed: 0.05, followRange: 0, damage: 0,
 		experience: 2, hurtSound: "minecraft:entity.pig.hurt", deathSound: "minecraft:entity.pig.death",
-		spawnWeight: 10, passive: true,
+		spawnWeight: 10, passive: true, ageable: true,
 	},
 	mobSheep: {
 		name: "minecraft:sheep", health: 8, walkSpeed: 0.05, followRange: 0, damage: 0,
 		experience: 2, hurtSound: "minecraft:entity.sheep.hurt", deathSound: "minecraft:entity.sheep.death",
-		spawnWeight: 12, passive: true,
+		spawnWeight: 12, passive: true, ageable: true,
 	},
 	// 水生生物（原版海洋生物群系的水下生成）。鳕鱼/鲑鱼成群出现在海洋与河流，
 	// 热带鱼只在温暖海洋（gmcs 用同一套权重近似），鱿鱼在水下缓慢游动。
@@ -245,12 +252,18 @@ var mobKinds = [mobKindCount]mobStats{
 	mobChicken: {
 		name: "minecraft:chicken", health: 4, walkSpeed: 0.05, followRange: 0, damage: 0,
 		experience: 1, hurtSound: "minecraft:entity.chicken.hurt", deathSound: "minecraft:entity.chicken.death",
-		spawnWeight: 10, passive: true,
+		spawnWeight: 10, passive: true, ageable: true,
 	},
 	mobRabbit: {
 		name: "minecraft:rabbit", health: 3, walkSpeed: 0.06, followRange: 0, damage: 0,
 		experience: 1, hurtSound: "minecraft:entity.rabbit.hurt", deathSound: "minecraft:entity.rabbit.death",
-		spawnWeight: 4, passive: true,
+		spawnWeight: 4, passive: true, ageable: true,
+	},
+	// 凋灵骷髅：下界敌对生物，近战伤害 4（普通难度），免疫火焰。
+	mobWitherSkeleton: {
+		name: "minecraft:wither_skeleton", health: 20, walkSpeed: 0.055, followRange: 24, damage: 4,
+		experience: 5, hurtSound: "minecraft:entity.wither_skeleton.hurt", deathSound: "minecraft:entity.wither_skeleton.death",
+		spawnWeight: 8, fireImmune: true,
 	},
 }
 
@@ -273,6 +286,10 @@ type mob struct {
 	// Dead 为 true 时播放死亡动画，DeadTicks 到达上限后移除。
 	Dead      bool
 	DeadTicks int
+	// Baby 表示幼年个体（AgeableMob 元数据索引 16）；AgeTicks 是剩余成长
+	// tick，到 0 时转为成年（原版 BABY_START_AGE = -24000）。
+	Baby     bool
+	AgeTicks int
 
 	AttackCooldown int
 	// WasInRange 记录上一帧是否处于可攻击状态（用于进入攻击距离时的抬手）。
@@ -493,6 +510,7 @@ func (s *Server) tickMobs(players []*session) {
 	removals := scratch.removals[:0]
 	insides := scratch.insides[:0]
 	envs := scratch.envs[:0]
+	ageUps := scratch.ageUps[:0]
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -503,6 +521,7 @@ func (s *Server) tickMobs(players []*session) {
 		scratch.removals = removals
 		scratch.insides = insides
 		scratch.envs = envs
+		scratch.ageUps = ageUps
 	}()
 
 	s.entityMu.Lock()
@@ -548,6 +567,19 @@ func (s *Server) tickMobs(players []*session) {
 		}
 
 		stats := mobKinds[m.Kind]
+		// 幼年生物成长：AgeTicks 归零时转为成年并广播元数据（原版
+		// AgeableMob.ageUp → setAge(0) 同步 Baby 字段）。
+		if m.Baby {
+			m.AgeTicks--
+			if m.AgeTicks <= 0 {
+				m.Baby = false
+				ageUps = append(ageUps, pendingPacket{
+					dim:    m.Dim,
+					packet: protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, false),
+					x:      m.X, z: m.Z,
+				})
+			}
+		}
 		// 和平难度：已存在的敌对生物立即移除（原版会清除敌对生物）。
 		if s.peaceful() && !stats.passive {
 			delete(s.mobs, id)
@@ -755,12 +787,15 @@ func (s *Server) tickMobs(players []*session) {
 	for _, explosion := range explosions {
 		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, creeperExplosionRadius, creeperExplosionPower, "Creeper")
 	}
+	for _, packet := range ageUps {
+		s.broadcastToNearby(packet.dim, packet.packet, packet.x, packet.z, players)
+	}
 	for _, env := range envs {
 		for _, packet := range env.packets {
 			s.broadcastToNearby(env.dim, packet, env.x, env.z, players)
 		}
 		if env.drop {
-			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0)
+			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby)
 		}
 	}
 }

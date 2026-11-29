@@ -366,3 +366,22 @@ func EncodeInitializeWorldBorder(x, z, oldDiameter, newDiameter float64, speed, 
 	packet = AppendVarInt(packet, warningBlocks)
 	return AppendVarInt(packet, warningTime)
 }
+
+// EntityMetadataAgeableBabyIndex 是 AgeableMob（以及僵尸等）Baby 布尔字段的
+// 元数据索引（0–7 基类、8–15 生物、16 类型特有）。
+const EntityMetadataAgeableBabyIndex = 16
+
+// EncodeEntityMetadataBool 编码 Set Entity Data 包，设置单个布尔元数据字段
+// （元数据类型 8 = boolean，负载 1 字节）。
+func EncodeEntityMetadataBool(id int32, index uint8, value bool) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, 8) // 元数据类型：boolean
+	if value {
+		packet = append(packet, 1)
+	} else {
+		packet = append(packet, 0)
+	}
+	return append(packet, 0xFF)
+}

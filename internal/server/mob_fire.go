@@ -24,7 +24,7 @@ import (
 // 判定范围：扫描生物碰撞盒覆盖的方块（收缩 1e-7，与原版
 // Entity.checkInsideBlocks 对 AABB 的处理一致），而不是只看脚部与上方一格。
 // 生物碰撞盒为统一的 0.6×1.95（僵尸尺寸，见 mobBox）；没有天气（原版雨水
-// 会熄灭着火）；gmcs 的生物种类均无火免（原版烈焰人等火免生物未实现）。
+// 会熄灭着火）；凋灵骷髅按原版 fireImmune 不被点燃（岩浆伤害仍生效）。
 const (
 	// mobFireBlockTicks 是站在火方块上点燃的时长（原版 igniteForSeconds(8)）。
 	mobFireBlockTicks = 8 * 20
@@ -41,6 +41,7 @@ type mobEnvironment struct {
 	x, z    float64
 	packets [][]byte
 	drop    bool
+	baby    bool
 	lootX   float64
 	lootY   float64
 	lootZ   float64
@@ -77,8 +78,13 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 	if blocks.cactus {
 		s.damageMob(m, envCactusDamage, s.cactusDamageTypeID, &env)
 	}
+	// 火免生物（凋灵骷髅等）不会被点燃，也不受火焰伤害；岩浆伤害仍生效。
+	fireImmune := mobKinds[m.Kind].fireImmune
+	if fireImmune {
+		m.FireTicks = 0
+	}
 	// 着火：每秒 1 点火焰伤害并递减；岩浆中由岩浆伤害取代（与玩家环境效果一致）。
-	if m.FireTicks > 0 {
+	if m.FireTicks > 0 && !fireImmune {
 		if m.FireTicks%mobFireDamageInterval == 0 && !inLava {
 			s.damageMob(m, envFireDamage, s.fireDamageTypeID, &env)
 		}
@@ -89,7 +95,7 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 	}
 	// 点燃（原版顺序：baseTick 先结算，方块内效果在移动后应用，因此入火当帧
 	// 结束时着火时长就是完整值）：火/灵魂火方块 8 秒，岩浆 15 秒（取较大值）。
-	if !m.Dead {
+	if !m.Dead && !fireImmune {
 		if inLava && m.FireTicks < lavaFireTicks {
 			m.FireTicks = lavaFireTicks
 		}
@@ -145,6 +151,7 @@ func (s *Server) damageMob(m *mob, damage float32, damageTypeID int32, env *mobE
 			protocol.EncodeEntitySoundEffect(s.mobDeathSound(m.Kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0),
 		)
 		env.drop = true
+		env.baby = m.Baby
 		env.lootX, env.lootY, env.lootZ = m.X, m.Y, m.Z
 		// 死亡时清除着火（原版死亡实体不再显示火焰）。
 		if m.FireSynced || m.FireTicks != 0 {

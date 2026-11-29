@@ -196,6 +196,7 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
 		kind    mobKind
 		packets [][]byte
 		drop    bool
+		baby    bool
 	}
 	var results []mobResult
 	s.entityMu.Lock()
@@ -215,7 +216,7 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
 		if !s.damageMob(m, lightningDamage, s.lightningDamageTypeID, &env) {
 			continue
 		}
-		results = append(results, mobResult{kind: m.Kind, packets: env.packets, drop: env.drop})
+		results = append(results, mobResult{kind: m.Kind, packets: env.packets, drop: env.drop, baby: env.baby})
 	}
 	s.entityMu.Unlock()
 	for _, entry := range results {
@@ -223,7 +224,7 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
 			s.broadcastToNearby(bolt.Dim, packet, bolt.X, bolt.Z, s.playerSnapshot())
 		}
 		if entry.drop {
-			s.dropMobLoot(entry.kind, bolt.Dim, bolt.X, bolt.Y, bolt.Z, 0)
+			s.dropMobLoot(entry.kind, bolt.Dim, bolt.X, bolt.Y, bolt.Z, 0, entry.baby)
 		}
 	}
 	// 玩家：5 点伤害 + 8 秒着火（原版 LightningBolt.hitEntities）。

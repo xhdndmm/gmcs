@@ -355,7 +355,7 @@ func (s *Server) trySpawnMob(players []*session) {
 		}
 	} else {
 		hostile := !s.peaceful() && (s.isNight() || dim == world.DimensionNether)
-		kind, ok = s.pickSpawnKind(hostile)
+		kind, ok = s.pickSpawnKind(dim, hostile)
 	}
 	if !ok {
 		return
@@ -413,10 +413,15 @@ func (s *Server) spawnLightAllowed(w *world.World, dim world.Dimension, x, y, z 
 // pickSpawnKind 按权重挑选一种可生成的生物：hostile 为 true 时挑选敌对
 // 生物（僵尸/骷髅/苦力怕/蜘蛛/末影人），否则挑选被动生物（牛/猪/羊）。
 // 无可用种类时返回 false。
-func (s *Server) pickSpawnKind(hostile bool) (mobKind, bool) {
+func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool) {
 	kinds := []mobKind{mobCow, mobPig, mobSheep, mobChicken, mobRabbit}
 	if hostile {
-		kinds = []mobKind{mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman}
+		if dim == world.DimensionNether {
+			// 下界：目前只实现凋灵骷髅（其余下界生物尚未移植）。
+			kinds = []mobKind{mobWitherSkeleton}
+		} else {
+			kinds = []mobKind{mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman}
+		}
 	}
 	total := 0
 	for _, kind := range kinds {
@@ -470,6 +475,22 @@ func (s *Server) pickAquaticKind() (mobKind, bool) {
 	return mobCod, false
 }
 
+// mobBabyGrowTicks 是幼年生物成长为成年所需 tick（原版 BABY_START_AGE
+// 的绝对值：24000 tick = 20 分钟）。
+const mobBabyGrowTicks = 24000
+
+// mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志与幼年标记）。
+func mobMetadataPackets(m *mob) [][]byte {
+	var packets [][]byte
+	if m.FireTicks > 0 {
+		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 0, 1))
+	}
+	if mobKinds[m.Kind].ageable {
+		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, m.Baby))
+	}
+	return packets
+}
+
 // addMob 生成一只指定种类的生物并把 Add Entity 广播给同维度的附近玩家。
 func (s *Server) addMob(dim world.Dimension, kind mobKind, x, y, z float64) *mob {
 	if kind >= mobKindCount {
@@ -491,16 +512,21 @@ func (s *Server) addMob(dim world.Dimension, kind mobKind, x, y, z float64) *mob
 		Z:      z,
 		Health: stats.health,
 	}
+	// 原版 AgeableMob.finalizeSpawn：nextFloat() < 0.05 生成幼年个体。
+	if stats.ageable && s.nextRandom()%20 == 0 {
+		m.Baby = true
+		m.AgeTicks = mobBabyGrowTicks
+	}
 	s.entityMu.Lock()
 	s.mobs[m.ID] = m
 	targets := s.markTrackedNearbyLocked(dim, x, z, nil, m.ID)
 	s.entityMu.Unlock()
 	packets := [][]byte{protocol.EncodeAddEntity(m.ID, m.UUID, m.TypeID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch)}
-	// 生成的生物可能已着火（读档恢复）：把着火标志一并下发。
+	// 生成的生物可能已着火（读档恢复）或为幼年：把对应元数据一并下发。
 	if m.FireTicks > 0 {
 		m.FireSynced = true
-		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 0, 1))
 	}
+	packets = append(packets, mobMetadataPackets(m)...)
 	for _, player := range targets {
 		for _, packet := range packets {
 			player.tryWrite(packet)
@@ -531,9 +557,7 @@ func (s *Server) sendExistingEntities(player *session) error {
 		tr.ids[m.ID] = struct{}{}
 		packets = append(packets, protocol.EncodeAddEntity(
 			m.ID, m.UUID, m.TypeID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch))
-		if m.FireTicks > 0 {
-			packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 0, 1))
-		}
+		packets = append(packets, mobMetadataPackets(m)...)
 	}
 	if s.dragon != nil && !s.dragon.Dead && s.dragon.Dim == dim && inRange(s.dragon.X, s.dragon.Z) {
 		tr.ids[s.dragon.ID] = struct{}{}
@@ -714,7 +738,8 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	player.addExhaustion(playerExhaustionAttack)
 	if died {
 		slog.Info("mob killed", "id", m.ID, "player", player.name)
-		s.dropMobLoot(kind, dim, x, y, z, lootingLevel(held))
+		baby := m.Baby
+		s.dropMobLoot(kind, dim, x, y, z, lootingLevel(held), baby)
 		// 与原版一致：击杀经验以经验球形式掉落（玩家靠近后拾取）。
 		s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
 	}
@@ -748,7 +773,7 @@ func (s *Server) lootingExtra(level int32) int32 {
 // 僵尸的稀有掉落铁锭/胡萝卜/土豆概率 2.5% + 1%×抢夺等级；
 // 蜘蛛 1/3 掉落蜘蛛眼）。抢夺等级附加在原版掉落表上：
 // 常规掉落 + uniform(0..等级)，蜘蛛眼同样附加。
-func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64, looting int32) {
+func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64, looting int32, baby bool) {
 	spawn := func(name string, count int32) {
 		if count <= 0 {
 			return
@@ -760,6 +785,10 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 		vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
 		vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
 		s.spawnItem(dim, stack, x, y+0.5, z, vx, 0.2, vz, mobDropPickupDelay)
+	}
+	// 原版动物战利品表带 is_baby 条件：幼年个体不掉落物品。
+	if baby && mobKinds[kind].passive {
+		return
 	}
 	switch kind {
 	case mobZombie:
@@ -794,6 +823,13 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 	case mobChicken:
 		spawn("minecraft:feather", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 		spawn("minecraft:chicken", 1)
+	case mobWitherSkeleton:
+		// 原版：0–2 骨头、0–1 煤炭，稀有掉落凋灵骷髅头（2.5% + 1%×抢夺）。
+		spawn("minecraft:bone", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		spawn("minecraft:coal", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+		if s.nextRandom()%1000 < uint64(25+10*looting) {
+			spawn("minecraft:wither_skeleton_skull", 1)
+		}
 	case mobRabbit:
 		if s.nextRandom()%2 == 0 {
 			spawn("minecraft:rabbit_hide", 1+s.lootingExtra(looting))

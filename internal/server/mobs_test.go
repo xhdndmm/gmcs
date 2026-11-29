@@ -196,7 +196,7 @@ func TestMobSpawnKindWeights(t *testing.T) {
 
 	counts := map[mobKind]int{}
 	for i := 0; i < 400; i++ {
-		kind, ok := instance.pickSpawnKind(true)
+		kind, ok := instance.pickSpawnKind(world.DimensionOverworld, true)
 		if !ok {
 			t.Fatalf("pickSpawnKind(true) returned false (registry data missing)")
 		}
@@ -217,7 +217,7 @@ func TestMobSpawnKindWeights(t *testing.T) {
 
 	passiveCounts := map[mobKind]int{}
 	for i := 0; i < 200; i++ {
-		kind, ok := instance.pickSpawnKind(false)
+		kind, ok := instance.pickSpawnKind(world.DimensionOverworld, false)
 		if !ok {
 			t.Fatalf("pickSpawnKind(false) returned false")
 		}
@@ -251,8 +251,8 @@ func TestMobKindsTableValid(t *testing.T) {
 			t.Errorf("hostile mob %v needs a follow range", stats.name)
 		}
 	}
-	if mobKindCount != 15 {
-		t.Fatalf("expected 15 mob kinds, got %d", mobKindCount)
+	if mobKindCount != 16 {
+		t.Fatalf("expected 16 mob kinds, got %d", mobKindCount)
 	}
 }
 

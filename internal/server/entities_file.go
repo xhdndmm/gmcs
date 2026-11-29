@@ -180,6 +180,10 @@ type mobRecord struct {
 	// FireTicks 是剩余着火 tick（原版实体存档的 Fire 字段；0 时省略字段，
 	// 旧存档不含该字段时按 0 恢复）。
 	FireTicks int `json:"fire_ticks,omitempty"`
+	// Baby/AgeTicks 是幼年标记与剩余成长 tick（原版 AgeableMob 的 Age 字段
+	// 取反；旧存档缺省为成年）。
+	Baby     bool `json:"baby,omitempty"`
+	AgeTicks int  `json:"age_ticks,omitempty"`
 }
 
 // saveEntities 把全部维度中的生物、掉落物与箭矢写入各自目录（原子写入）。
@@ -219,6 +223,8 @@ func (s *Server) saveEntities() error {
 			Pitch:     m.Pitch,
 			Health:    m.Health,
 			FireTicks: m.FireTicks,
+			Baby:      m.Baby,
+			AgeTicks:  m.AgeTicks,
 		})
 	}
 	for _, e := range s.items {
@@ -377,6 +383,11 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		// 着火时长限幅（异常存档不会让生物永久燃烧）。
 		m.FireTicks = clampStoredInt(record.FireTicks, 0, maxStoredFireTicks)
+		// 幼年标记只对可成长生物生效；成长计时缺省补满。
+		if record.Baby && mobKinds[kind].ageable {
+			m.Baby = true
+			m.AgeTicks = clampStoredInt(record.AgeTicks, 1, mobBabyGrowTicks)
+		}
 		m.HeadYaw = m.Yaw
 		s.mobs[m.ID] = m
 		restored++

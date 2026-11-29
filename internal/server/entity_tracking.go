@@ -321,7 +321,8 @@ func (s *Server) tickEntityTracking(players []*session) {
 		if m.Dead {
 			continue // 死亡动画期间不再为新玩家补发（与原加入逻辑一致）。
 		}
-		var p1, p2 []byte
+		var p1 []byte
+		var metadata [][]byte
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
@@ -333,17 +334,18 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 			if !built {
 				p1 = protocol.EncodeAddEntity(m.ID, m.UUID, m.TypeID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch)
-				if m.FireTicks > 0 {
-					p2 = protocol.EncodeEntityMetadataByte(m.ID, 0, 1)
-				}
+				metadata = mobMetadataPackets(m)
 				built = true
 			}
 			tp.tr.ids[m.ID] = struct{}{}
 			op := trackAddOp{player: tp.player, count: 1}
 			op.packets[0] = p1
-			if p2 != nil {
-				op.packets[1] = p2
-				op.count = 2
+			for i, packet := range metadata {
+				if i+1 >= len(op.packets) {
+					break
+				}
+				op.packets[1+i] = packet
+				op.count = 2 + i
 			}
 			adds = append(adds, op)
 		}

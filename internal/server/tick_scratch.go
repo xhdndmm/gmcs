@@ -23,6 +23,7 @@ type tickScratch struct {
 	removals   []int32
 	insides    []insideCheck
 	envs       []mobEnvironment
+	ageUps     []pendingPacket
 
 	// 掉落物 Tick。
 	itemMoves    []pendingPacket
