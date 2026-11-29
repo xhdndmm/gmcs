@@ -24,6 +24,7 @@ type tickScratch struct {
 	insides    []insideCheck
 	envs       []mobEnvironment
 	ageUps     []pendingPacket
+	births     []pendingBirth
 
 	// 掉落物 Tick。
 	itemMoves    []pendingPacket
@@ -79,6 +80,13 @@ type insideCheck struct {
 	dim world.Dimension
 	box world.Box
 	w   *world.World
+}
+
+// pendingBirth 是一次动物繁殖产生的幼年个体（解锁后生成，避免 addMob 重入）。
+type pendingBirth struct {
+	dim     world.Dimension
+	kind    mobKind
+	x, y, z float64
 }
 
 // xpGain 是一次按玩家合并后的经验发放。

@@ -416,10 +416,14 @@ func (s *Server) spawnLightAllowed(w *world.World, dim world.Dimension, x, y, z 
 func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool) {
 	kinds := []mobKind{mobCow, mobPig, mobSheep, mobChicken, mobRabbit}
 	if hostile {
-		if dim == world.DimensionNether {
-			// 下界：目前只实现凋灵骷髅（其余下界生物尚未移植）。
-			kinds = []mobKind{mobWitherSkeleton}
-		} else {
+		switch dim {
+		case world.DimensionNether:
+			// 下界：凋灵骷髅与岩浆怪（其余下界生物尚未移植）。
+			kinds = []mobKind{mobWitherSkeleton, mobMagmaCube}
+		case world.DimensionEnd:
+			// 末地：自然敌对生成只有末影人。
+			kinds = []mobKind{mobEnderman}
+		default:
 			kinds = []mobKind{mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman}
 		}
 	}
@@ -823,6 +827,9 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 	case mobChicken:
 		spawn("minecraft:feather", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 		spawn("minecraft:chicken", 1)
+	case mobMagmaCube:
+		// 原版小型岩浆怪掉落岩浆膏（0–1，抢夺每级 +1）。
+		spawn("minecraft:magma_cream", int32(s.nextRandom()%2)+s.lootingExtra(looting))
 	case mobWitherSkeleton:
 		// 原版：0–2 骨头、0–1 煤炭，稀有掉落凋灵骷髅头（2.5% + 1%×抢夺）。
 		spawn("minecraft:bone", int32(s.nextRandom()%3)+s.lootingExtra(looting))

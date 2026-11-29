@@ -184,6 +184,10 @@ type mobRecord struct {
 	// 取反；旧存档缺省为成年）。
 	Baby     bool `json:"baby,omitempty"`
 	AgeTicks int  `json:"age_ticks,omitempty"`
+	// LoveTicks/BreedCooldown 是求偶与繁殖冷却（原版 InLove 与出生后的
+	// 6000 tick 冷却）；旧存档缺省为 0。
+	LoveTicks     int `json:"love_ticks,omitempty"`
+	BreedCooldown int `json:"breed_cooldown,omitempty"`
 }
 
 // saveEntities 把全部维度中的生物、掉落物与箭矢写入各自目录（原子写入）。
@@ -214,17 +218,19 @@ func (s *Server) saveEntities() error {
 		}
 		file := get(m.Dim)
 		file.mobs = append(file.mobs, mobRecord{
-			Type:      mobKinds[m.Kind].name,
-			UUID:      hex.EncodeToString(m.UUID[:]),
-			X:         m.X,
-			Y:         m.Y,
-			Z:         m.Z,
-			Yaw:       m.Yaw,
-			Pitch:     m.Pitch,
-			Health:    m.Health,
-			FireTicks: m.FireTicks,
-			Baby:      m.Baby,
-			AgeTicks:  m.AgeTicks,
+			Type:          mobKinds[m.Kind].name,
+			UUID:          hex.EncodeToString(m.UUID[:]),
+			X:             m.X,
+			Y:             m.Y,
+			Z:             m.Z,
+			Yaw:           m.Yaw,
+			Pitch:         m.Pitch,
+			Health:        m.Health,
+			FireTicks:     m.FireTicks,
+			Baby:          m.Baby,
+			AgeTicks:      m.AgeTicks,
+			LoveTicks:     m.LoveTicks,
+			BreedCooldown: m.BreedCooldown,
 		})
 	}
 	for _, e := range s.items {
@@ -387,6 +393,10 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		if record.Baby && mobKinds[kind].ageable {
 			m.Baby = true
 			m.AgeTicks = clampStoredInt(record.AgeTicks, 1, mobBabyGrowTicks)
+		}
+		if mobKinds[kind].ageable && !m.Baby {
+			m.LoveTicks = clampStoredInt(record.LoveTicks, 0, mobLoveTicks)
+			m.BreedCooldown = clampStoredInt(record.BreedCooldown, 0, mobBreedCooldownTicks)
 		}
 		m.HeadYaw = m.Yaw
 		s.mobs[m.ID] = m

@@ -573,3 +573,31 @@ func TestEncodeEntityMetadataSkinParts(t *testing.T) {
 		t.Fatalf("unexpected trailing bytes: %d", len(packet)-pos)
 	}
 }
+
+func TestParseInteractDetails(t *testing.T) {
+	packet := AppendVarInt(nil, PlayServerboundPacketIDInteract)
+	packet = AppendVarInt(packet, 42)
+	packet = AppendVarInt(packet, InteractActionInteractAt)
+	packet = AppendFloat32(packet, 0.5)
+	packet = AppendFloat32(packet, 1.5)
+	packet = AppendFloat32(packet, -2.5)
+	packet = AppendVarInt(packet, 1)
+	packet = AppendBool(packet, true)
+	details, err := ParseInteractDetails(packet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if details.TargetID != 42 || details.Action != InteractActionInteractAt ||
+		details.TargetX != 0.5 || details.TargetY != 1.5 || details.TargetZ != -2.5 ||
+		details.Hand != 1 || !details.Sneaking {
+		t.Fatalf("details = %+v", details)
+	}
+
+	attack := AppendVarInt(nil, PlayServerboundPacketIDInteract)
+	attack = AppendVarInt(attack, 7)
+	attack = AppendVarInt(attack, InteractActionAttack)
+	details, err = ParseInteractDetails(attack)
+	if err != nil || details.TargetID != 7 || details.Action != InteractActionAttack {
+		t.Fatalf("attack = %+v err=%v", details, err)
+	}
+}

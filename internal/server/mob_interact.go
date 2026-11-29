@@ -1,0 +1,134 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"math"
+
+	"gmcs/internal/config"
+	"gmcs/internal/item"
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+)
+
+// 生物交互：喂食、求偶、繁殖与挤奶。
+//
+// 对照来源：1.21.11 服务端反编译的 Animal.mobInteract（食物标签命中后
+// 幼年加速成长/成年进入求偶）、Animal.spawnChildFromBreeding（双亲求偶
+// 状态下接触后生成幼年个体、双方进入冷却）与 Cow.mobInteract（桶挤奶）。
+//
+// gmcs 用 AgeTicks（正数，剩余成长 tick）表示幼年，原版用负 Age；
+// 喂食一次减少当前剩余成长的 10%（原版 getSpeedUpSecondsWhenFeeding）。
+// 求偶状态通过实体事件 18（爱心粒子）同步给附近玩家；不额外占用元数据索引。
+
+// mobFoodTag 返回该生物接受的食物物品标签；非可喂养生物返回空。
+func mobFoodTag(kind mobKind) string {
+	switch kind {
+	case mobCow:
+		return "minecraft:cow_food"
+	case mobPig:
+		return "minecraft:pig_food"
+	case mobSheep:
+		return "minecraft:sheep_food"
+	case mobChicken:
+		return "minecraft:chicken_food"
+	case mobRabbit:
+		return "minecraft:rabbit_food"
+	default:
+		return ""
+	}
+}
+
+// handleInteract 处理 Interact 包的交互动作（非攻击）。
+func (s *Server) handleInteract(player *session, details protocol.InteractDetails) {
+	if player.isDead() || details.Action == protocol.InteractActionAttack {
+		return
+	}
+	if player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	handSlot := player.selectedHotbarSlot()
+	if details.Hand == 1 {
+		handSlot = item.SlotOffhand
+	}
+	held := player.inventory.Get(handSlot)
+	if held.IsEmpty() {
+		return
+	}
+
+	s.entityMu.Lock()
+	m := s.mobs[details.TargetID]
+	if m == nil || m.Dead || m.Dim != player.dimensionID() ||
+		math.Hypot(px-m.X, pz-m.Z) > 6 || math.Abs(py-m.Y) > 4 {
+		s.entityMu.Unlock()
+		return
+	}
+	stats := mobKinds[m.Kind]
+	var packets [][]byte
+	consumed := false
+
+	// 牛挤奶：手持桶且目标为成年牛 → 桶变为奶桶（原版 Cow.mobInteract）。
+	if m.Kind == mobCow && !m.Baby && isItem(held, "minecraft:bucket") {
+		milk, err := item.FromName("minecraft:milk_bucket", 1)
+		if err == nil {
+			player.inventory.Set(handSlot, milk)
+			player.syncInventorySlot(handSlot)
+			if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.bucket.fill"); ok {
+				packets = append(packets, protocol.EncodeEntitySoundEffect(
+					sound, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
+			}
+		}
+	} else if stats.ageable {
+		// 幼年：喂食加速成长（不消耗饥饿值/不进入求偶）。
+		if m.Baby && mobAcceptsFood(m.Kind, held) {
+			m.AgeTicks -= max(1, m.AgeTicks/10)
+			consumed = true
+		} else if !m.Baby && m.LoveTicks == 0 && m.BreedCooldown == 0 && mobAcceptsFood(m.Kind, held) {
+			// 成年：进入求偶；原版只在成功 setInLove 时消耗一个食物。
+			m.LoveTicks = mobLoveTicks
+			packets = append(packets, protocol.EncodeEntityEvent(m.ID, protocol.EntityEventLove))
+			consumed = true
+		}
+	}
+
+	if consumed && player.gameModeID() != uint8(config.GameModeCreative) {
+		held.Count--
+		if held.Count <= 0 {
+			held = item.Empty()
+		}
+		player.inventory.Set(handSlot, held)
+		player.syncInventorySlot(handSlot)
+	}
+	x, z, dim := m.X, m.Z, m.Dim
+	s.entityMu.Unlock()
+
+	for _, packet := range packets {
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	}
+}
+
+// mobAcceptsFood 报告物品是否属于该生物的食用标签。
+func mobAcceptsFood(kind mobKind, stack item.Stack) bool {
+	tag := mobFoodTag(kind)
+	return tag != "" && registry.ItemInTag(tag, stack.ItemID)
+}
+
+// isItem 报告堆栈是否为指定物品。
+func isItem(stack item.Stack, name string) bool {
+	id, err := registry.ItemID(name)
+	return err == nil && stack.ItemID == id
+}
+
+// syncInventorySlot 在玩家物品栏窗口（窗口 0）打开时同步单个槽位。
+// 其他窗口打开时客户端本就看不到快捷栏；关闭窗口时会收到完整物品栏内容。
+func (s *session) syncInventorySlot(slot int) {
+	if s.windowID != protocol.PlayerInventoryWindowID {
+		return
+	}
+	s.tryWrite(protocol.EncodeSetContainerSlot(
+		protocol.PlayerInventoryWindowID, s.windowState, int16(slot),
+		s.inventory.Get(slot).AppendSlot(nil)))
+}

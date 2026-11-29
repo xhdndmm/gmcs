@@ -114,6 +114,11 @@ const (
 
 	// mobAutosaveInterval 是生物数据的自动保存间隔。
 	mobAutosaveInterval = 30 * time.Second
+
+	// mobLoveTicks 是喂食后求偶持续时间（原版 Animal.setInLove(600)）。
+	mobLoveTicks = 600
+	// mobBreedCooldownTicks 是繁殖后/幼年出生后的成长冷却（原版 6000 tick）。
+	mobBreedCooldownTicks = 6000
 )
 
 // mobKind 是服务器支持的生物种类。
@@ -142,6 +147,8 @@ const (
 	mobRabbit
 	// 下界敌对生物（本批加入凋灵骷髅；追加在末尾保持旧存档兼容）。
 	mobWitherSkeleton
+	// 下界岩浆怪：近战、火焰免疫（不实现分裂/体型变化）。
+	mobMagmaCube
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -177,7 +184,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobWitherSkeleton + 1
+const mobKindCount mobKind = mobMagmaCube + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -265,6 +272,11 @@ var mobKinds = [mobKindCount]mobStats{
 		experience: 5, hurtSound: "minecraft:entity.wither_skeleton.hurt", deathSound: "minecraft:entity.wither_skeleton.death",
 		spawnWeight: 8, fireImmune: true,
 	},
+	mobMagmaCube: {
+		name: "minecraft:magma_cube", health: 16, walkSpeed: 0.06, followRange: 24, damage: 4,
+		experience: 4, hurtSound: "minecraft:entity.magma_cube.hurt", deathSound: "minecraft:entity.magma_cube.death",
+		spawnWeight: 10, fireImmune: true,
+	},
 }
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
@@ -290,6 +302,10 @@ type mob struct {
 	// tick，到 0 时转为成年（原版 BABY_START_AGE = -24000）。
 	Baby     bool
 	AgeTicks int
+	// LoveTicks 是求偶剩余 tick（原版 Animal.inLove，600 tick）；BreedCooldown
+	// 是繁殖后的冷却（原版 ageUp(6000) 前不能再求偶）。
+	LoveTicks     int
+	BreedCooldown int
 
 	AttackCooldown int
 	// WasInRange 记录上一帧是否处于可攻击状态（用于进入攻击距离时的抬手）。
@@ -511,6 +527,7 @@ func (s *Server) tickMobs(players []*session) {
 	insides := scratch.insides[:0]
 	envs := scratch.envs[:0]
 	ageUps := scratch.ageUps[:0]
+	births := scratch.births[:0]
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -522,6 +539,7 @@ func (s *Server) tickMobs(players []*session) {
 		scratch.insides = insides
 		scratch.envs = envs
 		scratch.ageUps = ageUps
+		scratch.births = births
 	}()
 
 	s.entityMu.Lock()
@@ -593,6 +611,35 @@ func (s *Server) tickMobs(players []*session) {
 			envs = append(envs, env)
 			if m.Dead {
 				continue
+			}
+		}
+		// 求偶与繁殖：喂食后的成年动物会靠近同类求偶个体，接触后生成幼年
+		// 个体（原版 BreedGoal + Animal.spawnChildFromBreeding）。
+		if stats.ageable && !m.Baby {
+			if m.BreedCooldown > 0 {
+				m.BreedCooldown--
+			}
+			if m.LoveTicks > 0 {
+				m.LoveTicks--
+				if partner := s.findBreedPartnerLocked(m); partner != nil {
+					distance := math.Hypot(partner.X-m.X, partner.Z-m.Z)
+					if distance > 1.4 {
+						s.moveMobToward(mobWorld, m, partner.X, partner.Z, stats.walkSpeed)
+					} else {
+						m.LoveTicks = 0
+						partner.LoveTicks = 0
+						m.BreedCooldown = mobBreedCooldownTicks
+						partner.BreedCooldown = mobBreedCooldownTicks
+						births = append(births, pendingBirth{
+							dim: m.Dim, kind: m.Kind,
+							x: (m.X + partner.X) / 2, y: m.Y, z: (m.Z + partner.Z) / 2,
+						})
+						ageUps = append(ageUps,
+							pendingPacket{dim: m.Dim, packet: protocol.EncodeEntityEvent(m.ID, protocol.EntityEventLove), x: m.X, z: m.Z},
+							pendingPacket{dim: partner.Dim, packet: protocol.EncodeEntityEvent(partner.ID, protocol.EntityEventLove), x: partner.X, z: partner.Z},
+						)
+					}
+				}
 			}
 		}
 		if stats.stationary {
@@ -787,6 +834,26 @@ func (s *Server) tickMobs(players []*session) {
 	for _, explosion := range explosions {
 		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, creeperExplosionRadius, creeperExplosionPower, "Creeper")
 	}
+	for _, birth := range births {
+		child := s.addMob(birth.dim, birth.kind, birth.x, birth.y, birth.z)
+		if child == nil {
+			continue
+		}
+		// 繁殖产物必为幼年（覆盖 addMob 的 5% 随机判定）。
+		s.entityMu.Lock()
+		bornBaby := !child.Baby
+		if bornBaby {
+			child.Baby = true
+			child.AgeTicks = mobBabyGrowTicks
+		}
+		x, z, dim := child.X, child.Z, child.Dim
+		s.entityMu.Unlock()
+		if bornBaby {
+			packet := protocol.EncodeEntityMetadataBool(child.ID, protocol.EntityMetadataAgeableBabyIndex, true)
+			s.broadcastToNearby(dim, packet, x, z, players)
+		}
+		s.spawnXPOrbs(birth.dim, birth.x, birth.y+0.5, birth.z, 1+int32(s.nextInt(7)))
+	}
 	for _, packet := range ageUps {
 		s.broadcastToNearby(packet.dim, packet.packet, packet.x, packet.z, players)
 	}
@@ -849,6 +916,24 @@ func absAngleDelta(a, b float32) float32 {
 		difference = 360 - difference
 	}
 	return float32(difference)
+}
+
+// findBreedPartnerLocked 在已持有 entityMu 时寻找最近的同类求偶个体
+// （原版 Animal.canMate：同类、均处于求偶状态、非幼年，距离不超过 8 格）。
+func (s *Server) findBreedPartnerLocked(m *mob) *mob {
+	var best *mob
+	bestDistance := 8.0
+	for _, candidate := range s.mobs {
+		if candidate == m || candidate.Dead || candidate.Kind != m.Kind ||
+			candidate.Dim != m.Dim || candidate.Baby || candidate.LoveTicks <= 0 {
+			continue
+		}
+		distance := math.Hypot(candidate.X-m.X, candidate.Z-m.Z)
+		if distance < bestDistance {
+			best, bestDistance = candidate, distance
+		}
+	}
+	return best
 }
 
 // moveMobToward 让生物朝目标水平移动一步；路径被水或高低差挡住时返回 false。

@@ -52,6 +52,8 @@ const (
 const (
 	// EntityEventDeath 是生物死亡动画。
 	EntityEventDeath = 3
+	// EntityEventLove 是动物求偶的爱心粒子事件。
+	EntityEventLove = 18
 )
 
 // Interact 动作（Interact 包的第二个 varint）。
@@ -318,22 +320,76 @@ func EncodeSoundEffect(soundID, category int32, x, y, z float64, volume, pitch f
 	return AppendInt64(packet, seed)
 }
 
+// InteractDetails 是 Interact（serverbound）包的完整字段。
+type InteractDetails struct {
+	TargetID int32
+	Action   int32
+	// TargetX/Y/Z 只在 Action == InteractActionInteractAt 时有效。
+	TargetX, TargetY, TargetZ float32
+	// Hand 是交互手（0 主手、1 副手），攻击动作时无效。
+	Hand int32
+	// Sneaking 是客户端上报的潜行状态。
+	Sneaking bool
+}
+
 // ParseInteract 解析 Interact（serverbound）包的实体 ID 与动作。
 // action 为 InteractActionAttack 时表示攻击。
 func ParseInteract(packet []byte) (targetID int32, action int32, err error) {
+	details, err := ParseInteractDetails(packet)
+	if err != nil {
+		return 0, 0, err
+	}
+	return details.TargetID, details.Action, nil
+}
+
+// ParseInteractDetails 解析 Interact 包的完整字段（含交互位置、手与潜行状态）。
+// 攻击包不含手字段；交互/交互于位置的动作按客户端实际发送的布局解析。
+func ParseInteractDetails(packet []byte) (InteractDetails, error) {
+	var details InteractDetails
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDInteract {
-		return 0, 0, fmt.Errorf("invalid interact packet")
+		return details, fmt.Errorf("invalid interact packet")
 	}
-	targetID, offset, err = decodeVarIntAt(packet, offset)
+	details.TargetID, offset, err = decodeVarIntAt(packet, offset)
 	if err != nil {
-		return 0, 0, err
+		return details, err
 	}
-	action, _, err = decodeVarIntAt(packet, offset)
+	details.Action, offset, err = decodeVarIntAt(packet, offset)
 	if err != nil {
-		return 0, 0, err
+		return details, err
 	}
-	return targetID, action, nil
+	switch details.Action {
+	case InteractActionAttack:
+		return details, nil
+	case InteractActionInteractAt:
+		if len(packet)-offset < 12 {
+			return details, fmt.Errorf("interact packet truncated")
+		}
+		details.TargetX = math.Float32frombits(binary.BigEndian.Uint32(packet[offset:]))
+		details.TargetY = math.Float32frombits(binary.BigEndian.Uint32(packet[offset+4:]))
+		details.TargetZ = math.Float32frombits(binary.BigEndian.Uint32(packet[offset+8:]))
+		offset += 12
+		fallthrough
+	case InteractActionInteract:
+		if details.Hand, offset, err = decodeVarIntAt(packet, offset); err != nil {
+			return details, err
+		}
+		if details.Hand != 0 && details.Hand != 1 {
+			return details, fmt.Errorf("invalid interact hand %d", details.Hand)
+		}
+		if offset < len(packet) {
+			switch packet[offset] {
+			case 0:
+			case 1:
+				details.Sneaking = true
+			default:
+				return details, fmt.Errorf("invalid sneaking flag %d", packet[offset])
+			}
+		}
+		return details, nil
+	default:
+		return details, fmt.Errorf("unknown interact action %d", details.Action)
+	}
 }
 
 // EntityHeadRotationMaxSize 是 Rotate Head 包的编码上限（包 ID 2 + 实体 ID 5）。

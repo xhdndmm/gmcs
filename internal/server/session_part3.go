@@ -392,13 +392,15 @@ func (s *session) playReadLoop() {
 				slog.Debug("player confirmed teleport", "name", s.name, "teleportId", id)
 			}
 		case protocol.PlayServerboundPacketIDInteract:
-			targetID, action, err := protocol.ParseInteract(packet)
+			details, err := protocol.ParseInteractDetails(packet)
 			if err != nil {
 				slog.Debug("malformed interact packet", "name", s.name, "error", err)
 				continue
 			}
-			if action == protocol.InteractActionAttack {
-				s.server.handleAttack(s, targetID)
+			if details.Action == protocol.InteractActionAttack {
+				s.server.handleAttack(s, details.TargetID)
+			} else {
+				s.server.handleInteract(s, details)
 			}
 		case protocol.PlayServerboundPacketIDClientCommand:
 			if action, err := protocol.ParsePlayClientCommand(packet); err == nil && action == 0 {
