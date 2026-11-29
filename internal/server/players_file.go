@@ -132,8 +132,11 @@ func storedComponents(entries []item.RawComponent) []storedComponent {
 	if len(entries) == 0 {
 		return nil
 	}
-	out := make([]storedComponent, 0, len(entries))
+	out := make([]storedComponent, 0, min(len(entries), 64))
 	for _, entry := range entries {
+		if len(out) >= 64 {
+			break
+		}
 		if entry.ID <= 0 || len(entry.Data) > maxStoredComponentSize {
 			continue
 		}
@@ -144,6 +147,9 @@ func storedComponents(entries []item.RawComponent) []storedComponent {
 
 // applyStoredComponents 把持久化组件应用到堆栈（丢弃非法条目）。
 func applyStoredComponents(stack *item.Stack, entries []storedComponent) {
+	if len(entries) > 64 {
+		entries = entries[:64]
+	}
 	for _, entry := range entries {
 		if entry.ID <= 0 || len(entry.Data) > maxStoredComponentSize {
 			continue

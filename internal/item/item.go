@@ -65,8 +65,11 @@ func normalizeComponents(entries []RawComponent) []RawComponent {
 	if len(entries) == 0 {
 		return nil
 	}
-	out := make([]RawComponent, 0, len(entries))
+	out := make([]RawComponent, 0, min(len(entries), 64))
 	for _, entry := range entries {
+		if len(out) >= 64 {
+			break
+		}
 		if entry.ID <= 0 || len(entry.Data) > maxRawComponentSize {
 			continue
 		}
