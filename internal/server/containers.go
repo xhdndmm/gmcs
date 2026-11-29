@@ -307,6 +307,18 @@ func (s *Server) closeWindowOutOfReach(player *session) {
 		if state := player.getEnchanting(); !s.enchantingStillValid(player, state) {
 			s.closeEnchanting(player, true)
 		}
+	case player.getLoom() != nil:
+		if state := player.getLoom(); !s.loomStillValid(player, state) {
+			s.closeLoom(player, true)
+		}
+	case player.getCartography() != nil:
+		if state := player.getCartography(); !s.cartographyStillValid(player, state) {
+			s.closeCartography(player, true)
+		}
+	case player.getLectern() != nil:
+		if state := player.getLectern(); !s.lecternStillValid(player, state) {
+			s.closeLectern(player, true)
+		}
 	case player.getStonecutter() != nil:
 		state := player.getStonecutter()
 		state.mu.Lock()
@@ -538,6 +550,9 @@ func stackFromContainer(slot world.ContainerItem) item.Stack {
 		stack.TrimPattern = slot.TrimPattern
 		stack.TrimMaterial = slot.TrimMaterial
 	}
+	for _, component := range slot.Components {
+		stack = stack.WithComponent(component.ID, component.Data)
+	}
 	return stack
 }
 
@@ -552,6 +567,12 @@ func containerItemFromStack(stack item.Stack) world.ContainerItem {
 		slot.Enchantments = make([]world.EnchantedItem, len(stack.Enchantments))
 		for i, ench := range stack.Enchantments {
 			slot.Enchantments[i] = world.EnchantedItem{ID: ench.ID, Level: ench.Level}
+		}
+	}
+	if len(stack.Components) > 0 {
+		slot.Components = make([]world.StoredComponent, len(stack.Components))
+		for i, component := range stack.Components {
+			slot.Components[i] = world.StoredComponent{ID: component.ID, Data: component.Data}
 		}
 	}
 	return slot
@@ -736,6 +757,30 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		}
 		backing = enchantingSlotBacking{player: player, state: state}
 		windowID = player.windowID
+	case player.getLoom() != nil && click.WindowID == player.windowID:
+		state := player.getLoom()
+		if !s.loomStillValid(player, state) {
+			s.closeLoom(player, true)
+			return
+		}
+		backing = loomSlotBacking{player: player, state: state}
+		windowID = player.windowID
+	case player.getCartography() != nil && click.WindowID == player.windowID:
+		state := player.getCartography()
+		if !s.cartographyStillValid(player, state) {
+			s.closeCartography(player, true)
+			return
+		}
+		backing = cartographySlotBacking{player: player, state: state}
+		windowID = player.windowID
+	case player.getLectern() != nil && click.WindowID == player.windowID:
+		state := player.getLectern()
+		if !s.lecternStillValid(player, state) {
+			s.closeLectern(player, true)
+			return
+		}
+		backing = lecternSlotBacking{state: state}
+		windowID = player.windowID
 	case player.openContainer != nil && click.WindowID == player.windowID:
 		container := player.openContainer
 		// 容器方块已被破坏：清理窗口状态（内容已掉落）。
@@ -815,6 +860,18 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 			break
 		}
 		cursor = s.applyContainerClick(player, backing, working, cursor, click)
+	case click.Slot == loomResultSlot:
+		if loom, ok := backing.(loomSlotBacking); ok {
+			cursor = s.loomResultClick(player, loom, working, cursor, click)
+			break
+		}
+		cursor = s.applyContainerClick(player, backing, working, cursor, click)
+	case click.Slot == cartographyResultSlot:
+		if cartography, ok := backing.(cartographySlotBacking); ok {
+			cursor = s.cartographyResultClick(player, cartography, working, cursor, click)
+			break
+		}
+		cursor = s.applyContainerClick(player, backing, working, cursor, click)
 	default:
 		cursor = s.applyContainerClick(player, backing, working, cursor, click)
 	}
@@ -850,6 +907,20 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		enchanting.state.setInput(enchantingLapisSlot, working[enchantingLapisSlot])
 		s.refreshEnchantingOptions(enchanting.state)
 		s.sendEnchantingProperties(player, enchanting.state)
+	}
+	if loom, ok := backing.(loomSlotBacking); ok {
+		// 输入变化后按原版 slotsChanged 重算可选图案与结果。
+		for slot := 0; slot < loomResultSlot; slot++ {
+			loom.state.setInput(slot, working[slot])
+		}
+		s.syncLoomSelection(player, loom.state)
+		working[loomResultSlot] = loom.state.result()
+	}
+	if cartography, ok := backing.(cartographySlotBacking); ok {
+		for slot := 0; slot < cartographyResultSlot; slot++ {
+			cartography.state.setInput(slot, working[slot])
+		}
+		working[cartographyResultSlot] = cartography.state.result()
 	}
 
 	player.windowState++

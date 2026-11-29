@@ -465,7 +465,11 @@ func (s *session) playReadLoop() {
 			if err != nil {
 				continue
 			}
-			s.server.handleSetCreativeSlot(s, slot.Slot, slot.ItemID, slot.Count, slot.PotionID)
+			components := make([]item.RawComponent, 0, len(slot.Components))
+			for _, component := range slot.Components {
+				components = append(components, item.RawComponent{ID: component.ID, Data: component.Data})
+			}
+			s.server.handleSetCreativeSlot(s, slot.Slot, slot.ItemID, slot.Count, slot.PotionID, components)
 		case protocol.PlayServerboundPacketIDSwingArm:
 			if s.dead.Load() {
 				continue // 死亡状态不接受挥臂动画
@@ -503,6 +507,12 @@ func (s *session) playReadLoop() {
 			if s.getEnchanting() != nil && windowID == s.windowID {
 				s.server.handleEnchantingButton(s, buttonID)
 			}
+			if s.getLoom() != nil && windowID == s.windowID {
+				s.server.handleLoomButton(s, buttonID)
+			}
+			if s.getLectern() != nil && windowID == s.windowID {
+				s.server.handleLecternButton(s, buttonID)
+			}
 		case protocol.PlayServerboundPacketIDPlaceRecipe:
 			windowID, displayID, makeAll, err := protocol.ParsePlaceRecipe(packet)
 			if err != nil {
@@ -536,6 +546,15 @@ func (s *session) playReadLoop() {
 			}
 			if s.getAnvil() != nil && windowID == s.windowID {
 				s.server.closeAnvil(s, false)
+			}
+			if s.getLoom() != nil && windowID == s.windowID {
+				s.server.closeLoom(s, false)
+			}
+			if s.getCartography() != nil && windowID == s.windowID {
+				s.server.closeCartography(s, false)
+			}
+			if s.getLectern() != nil && windowID == s.windowID {
+				s.server.closeLectern(s, false)
 			}
 			if s.getGrindstone() != nil && windowID == s.windowID {
 				s.server.closeGrindstone(s, false)
@@ -666,6 +685,51 @@ func (s *session) getEnchanting() *enchantingState {
 	state := s.enchanting
 	s.stateMu.Unlock()
 	return state
+}
+
+// getLoom 返回打开的织布机状态（线程安全）。
+func (s *session) getLoom() *loomState {
+	s.stateMu.Lock()
+	state := s.loom
+	s.stateMu.Unlock()
+	return state
+}
+
+// setLoom 设置打开的织布机状态（线程安全）。
+func (s *session) setLoom(state *loomState) {
+	s.stateMu.Lock()
+	s.loom = state
+	s.stateMu.Unlock()
+}
+
+// getCartography 返回打开的制图台状态（线程安全）。
+func (s *session) getCartography() *cartographyState {
+	s.stateMu.Lock()
+	state := s.cartography
+	s.stateMu.Unlock()
+	return state
+}
+
+// setCartography 设置打开的制图台状态（线程安全）。
+func (s *session) setCartography(state *cartographyState) {
+	s.stateMu.Lock()
+	s.cartography = state
+	s.stateMu.Unlock()
+}
+
+// getLectern 返回打开的讲台状态（线程安全）。
+func (s *session) getLectern() *lecternState {
+	s.stateMu.Lock()
+	state := s.lectern
+	s.stateMu.Unlock()
+	return state
+}
+
+// setLectern 设置打开的讲台状态（线程安全）。
+func (s *session) setLectern(state *lecternState) {
+	s.stateMu.Lock()
+	s.lectern = state
+	s.stateMu.Unlock()
 }
 
 // setEnchanting 设置打开的附魔台状态（线程安全）。

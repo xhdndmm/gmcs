@@ -669,6 +669,9 @@ type CreativeSlot struct {
 	ItemID   int32
 	Count    int32
 	PotionID int32 // 1-based 药水 ID（0 表示没有 potion_contents 覆盖）
+	// Components 保存所有可解析组件的原始负载（含 potion_contents），
+	// 供 item.Stack 原样保存并转发给其他客户端。
+	Components []RawComponent
 }
 
 // potionContentsComponentID 是 minecraft:potion_contents 的 data component ID。
@@ -706,15 +709,22 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 			return result, err
 		}
 		offset = next
-		if componentID != potionContentsComponentID {
-			return result, errUnsupportedComponents
-		}
-		potionID, next, err := decodePotionContents(packet, offset)
+		start := offset
+		end, err := decodeComponentPayload(packet, offset, componentID)
 		if err != nil {
 			return result, err
 		}
-		offset = next
-		result.PotionID = potionID
+		offset = end
+		data := make([]byte, end-start)
+		copy(data, packet[start:end])
+		result.Components = append(result.Components, RawComponent{ID: componentID, Data: data})
+		if componentID == potionContentsComponentID {
+			potionID, _, err := decodePotionContents(packet, start)
+			if err != nil {
+				return result, err
+			}
+			result.PotionID = potionID
+		}
 	}
 	removed, _, err := decodeVarIntAt(packet, offset)
 	if err != nil {

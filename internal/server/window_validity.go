@@ -92,6 +92,48 @@ func (s *Server) smithingStillValid(player *session, state *smithingState) bool 
 	return player.withinContainerReach(pos[0], pos[1], pos[2])
 }
 
+// loomStillValid 报告织布机窗口是否仍有效。
+func (s *Server) loomStillValid(player *session, state *loomState) bool {
+	state.mu.Lock()
+	dim, pos := state.dim, state.pos
+	state.mu.Unlock()
+	if !s.blockStillIs(dim, pos, func(state uint16) bool {
+		name, ok := s.blockNameOf(state)
+		return ok && name == "minecraft:loom"
+	}) {
+		return false
+	}
+	return player.withinContainerReach(pos[0], pos[1], pos[2])
+}
+
+// cartographyStillValid 报告制图台窗口是否仍有效。
+func (s *Server) cartographyStillValid(player *session, state *cartographyState) bool {
+	state.mu.Lock()
+	dim, pos := state.dim, state.pos
+	state.mu.Unlock()
+	if !s.blockStillIs(dim, pos, func(state uint16) bool {
+		name, ok := s.blockNameOf(state)
+		return ok && name == "minecraft:cartography_table"
+	}) {
+		return false
+	}
+	return player.withinContainerReach(pos[0], pos[1], pos[2])
+}
+
+// lecternStillValid 报告讲台窗口是否仍有效。
+func (s *Server) lecternStillValid(player *session, state *lecternState) bool {
+	state.mu.Lock()
+	dim, pos := state.dim, state.pos
+	state.mu.Unlock()
+	if !s.blockStillIs(dim, pos, func(state uint16) bool {
+		name, ok := s.blockNameOf(state)
+		return ok && name == "minecraft:lectern"
+	}) {
+		return false
+	}
+	return player.withinContainerReach(pos[0], pos[1], pos[2])
+}
+
 // validateOpenWindow 校验玩家当前打开的窗口是否仍然有效，失效时主动关闭并
 // 通知客户端（原版 stillValid 每 tick 检查）。由会话读循环在每个数据包后调用。
 func (s *session) validateOpenWindow() {
@@ -127,6 +169,18 @@ func (s *session) validateOpenWindow() {
 	case s.getEnchanting() != nil:
 		if !server.enchantingStillValid(s, s.getEnchanting()) {
 			server.closeEnchanting(s, true)
+		}
+	case s.getLoom() != nil:
+		if !server.loomStillValid(s, s.getLoom()) {
+			server.closeLoom(s, true)
+		}
+	case s.getCartography() != nil:
+		if !server.cartographyStillValid(s, s.getCartography()) {
+			server.closeCartography(s, true)
+		}
+	case s.getLectern() != nil:
+		if !server.lecternStillValid(s, s.getLectern()) {
+			server.closeLectern(s, true)
 		}
 	}
 }

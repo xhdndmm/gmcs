@@ -158,6 +158,10 @@ type session struct {
 	grindstone *grindstoneState
 	// enchanting 是附魔台窗口的临时状态（随窗口生命周期）。
 	enchanting *enchantingState
+	// loom / cartography / lectern 是织布机、制图台与讲台窗口的临时状态。
+	loom        *loomState
+	cartography *cartographyState
+	lectern     *lecternState
 	// enchantmentSeed 是玩家的附魔种子（原版 Player.enchantmentSeed）：
 	// 决定附魔台选项的随机序列，每次附魔后重播。
 	enchantmentSeed int32

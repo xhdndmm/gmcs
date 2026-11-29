@@ -101,6 +101,7 @@ type itemRecord struct {
 	Enchantments []storedEnchantment `json:"enchantments,omitempty"`
 	TrimPattern  string              `json:"trim_pattern,omitempty"`
 	TrimMaterial string              `json:"trim_material,omitempty"`
+	Components   []storedComponent   `json:"components,omitempty"`
 }
 
 // finiteFloat 报告浮点数是否为有限值（NaN/Inf 会破坏物理与协议编码）。
@@ -240,6 +241,7 @@ func (s *Server) saveEntities() error {
 			RepairCost: e.Stack.RepairCost, CustomName: e.Stack.CustomName,
 			Enchantments: storedEnchantments(e.Stack.Enchantments),
 			TrimPattern:  e.Stack.TrimPattern, TrimMaterial: e.Stack.TrimMaterial,
+			Components: storedComponents(e.Stack.Components),
 		})
 	}
 	for _, a := range s.arrows {
@@ -398,6 +400,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			stack.TrimPattern = record.TrimPattern
 			stack.TrimMaterial = record.TrimMaterial
 		}
+		applyStoredComponents(&stack, record.Components)
 		stack = sanitizeStoredStack(stack)
 		uuid, uuidErr := parseMobUUID(record.UUID)
 		if uuidErr != nil {

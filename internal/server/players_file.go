@@ -115,6 +115,41 @@ type playerItem struct {
 	Enchantments []storedEnchantment `json:"enchantments,omitempty"`
 	TrimPattern  string              `json:"trim_pattern,omitempty"`
 	TrimMaterial string              `json:"trim_material,omitempty"`
+	Components   []storedComponent   `json:"components,omitempty"`
+}
+
+// storedComponent 是一个数据组件的原始网络负载（JSON 中为 base64）。
+type storedComponent struct {
+	ID   int32  `json:"id"`
+	Data []byte `json:"data"`
+}
+
+// maxStoredComponentSize 是单个数据组件持久化负载上限（与协议层一致）。
+const maxStoredComponentSize = 1 << 20
+
+// storedComponents 把物品组件转为持久化格式。
+func storedComponents(entries []item.RawComponent) []storedComponent {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]storedComponent, 0, len(entries))
+	for _, entry := range entries {
+		if entry.ID <= 0 || len(entry.Data) > maxStoredComponentSize {
+			continue
+		}
+		out = append(out, storedComponent{ID: entry.ID, Data: entry.Data})
+	}
+	return out
+}
+
+// applyStoredComponents 把持久化组件应用到堆栈（丢弃非法条目）。
+func applyStoredComponents(stack *item.Stack, entries []storedComponent) {
+	for _, entry := range entries {
+		if entry.ID <= 0 || len(entry.Data) > maxStoredComponentSize {
+			continue
+		}
+		*stack = stack.WithComponent(entry.ID, entry.Data)
+	}
 }
 
 // storedEnchantment 是持久化的一个附魔条目。
@@ -352,6 +387,7 @@ func playerRecordFromSession(player *session) playerRecord {
 			Damage: stack.Damage, RepairCost: stack.RepairCost, CustomName: stack.CustomName,
 			Enchantments: storedEnchantments(stack.Enchantments),
 			TrimPattern:  stack.TrimPattern, TrimMaterial: stack.TrimMaterial,
+			Components: storedComponents(stack.Components),
 		})
 	}
 	return playerRecord{
@@ -418,6 +454,7 @@ func enderItemsOf(player *session) []playerItem {
 			Damage: stack.Damage, RepairCost: stack.RepairCost, CustomName: stack.CustomName,
 			Enchantments: storedEnchantments(stack.Enchantments),
 			TrimPattern:  stack.TrimPattern, TrimMaterial: stack.TrimMaterial,
+			Components: storedComponents(stack.Components),
 		})
 	}
 	return items
@@ -561,6 +598,7 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 		stack.CustomName = stored.CustomName
 		stack.Enchantments = itemEnchantments(stored.Enchantments)
 		applyStoredTrim(&stack, stored)
+		applyStoredComponents(&stack, stored.Components)
 		s.enderChest.Set(stored.Slot, sanitizeStoredStack(stack))
 	}
 	for _, stored := range record.Inventory {
@@ -578,6 +616,7 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 		stack.CustomName = stored.CustomName
 		stack.Enchantments = itemEnchantments(stored.Enchantments)
 		applyStoredTrim(&stack, stored)
+		applyStoredComponents(&stack, stored.Components)
 		s.inventory.Set(stored.Slot, sanitizeStoredStack(stack))
 	}
 

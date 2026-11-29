@@ -397,3 +397,30 @@ func AnvilDamageNext(state uint16) (uint16, bool) {
 	}
 	return 0, false
 }
+
+// 讲台状态布局（1.21.11）：facing(4) × has_book(2) × powered(2)，
+// 状态区间内 has_book 为 bit1、powered 为 bit0。讲台的属性组合不在
+// BlockPropertyStates（放置用子集）中，因此用位运算读写 has_book，
+// 保留 facing 与 powered。
+const lecternHasBookBit = 2
+
+// LecternStateHasBook 返回讲台状态是否含书；非讲台状态返回 ok=false。
+func LecternStateHasBook(state uint16) (has bool, ok bool) {
+	r, found := BlockStateRangeOf(state)
+	if !found || r.Name != "minecraft:lectern" {
+		return false, false
+	}
+	return state&lecternHasBookBit != 0, true
+}
+
+// LecternStateWithBook 返回设置 has_book 后的讲台状态（保留其他属性）。
+func LecternStateWithBook(state uint16, hasBook bool) (uint16, bool) {
+	r, found := BlockStateRangeOf(state)
+	if !found || r.Name != "minecraft:lectern" {
+		return 0, false
+	}
+	if hasBook {
+		return state | lecternHasBookBit, true
+	}
+	return state &^ lecternHasBookBit, true
+}

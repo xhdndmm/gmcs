@@ -354,6 +354,9 @@ func (s *Server) hasAnalogOutputSignal(state uint16) bool {
 	if !ok {
 		return false
 	}
+	if name == "minecraft:lectern" {
+		return true
+	}
 	_, ok = s.containerDefs[name]
 	return ok
 }
@@ -364,6 +367,12 @@ func (s *Server) hasAnalogOutputSignal(state uint16) bool {
 func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
 	name, ok := s.blockNameOf(s.blockIfLoaded(w, pos))
 	if !ok {
+		return 0
+	}
+	if name == "minecraft:lectern" {
+		if signal, ok := s.lecternAnalogSignal(w, pos); ok {
+			return signal
+		}
 		return 0
 	}
 	def := s.containerDefs[name]

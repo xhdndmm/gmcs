@@ -4,7 +4,10 @@
 
 package protocol
 
-import "unicode/utf8"
+import (
+	"fmt"
+	"unicode/utf8"
+)
 
 // 网络 NBT 编码所需的最小支持。1.20.2 起网络 NBT 的字符串使用标准 UTF-8
 // 与 u16 长度前缀（而非 Java 修改版 UTF-8）。
@@ -15,6 +18,8 @@ const (
 	nbtTagString   = 0x08
 	nbtTagEnd      = 0x00
 )
+
+var errNBTTruncated = fmt.Errorf("truncated NBT payload")
 
 // AppendNBTString 追加一个只含文本的 NBT String Tag（可用作 Text Component）。
 func AppendNBTString(dst []byte, value string) []byte {
@@ -50,4 +55,207 @@ func truncateUTF8(value string, limit int) string {
 		end--
 	}
 	return value[:end]
+}
+
+// SkipNBT 跳过一个网络 NBT 标签，返回新的偏移。
+// 只做结构解析（不构造对象），用于安全跳过客户端发来的文本组件等负载。
+// 未知标签类型或长度越界返回错误，绝不静默按 0 长度推进。
+func SkipNBT(data []byte, offset int) (int, error) {
+	if offset >= len(data) {
+		return offset, errNBTTruncated
+	}
+	tag := data[offset]
+	offset++
+	switch tag {
+	case nbtTagEnd:
+		return offset, nil
+	case 1, 2, 3, 4, 5, 6: // byte/short/int/long/float/double
+		size := map[byte]int{1: 1, 2: 2, 3: 4, 4: 8, 5: 4, 6: 8}[tag]
+		if offset+size > len(data) {
+			return offset, errNBTTruncated
+		}
+		return offset + size, nil
+	case 7: // byte array
+		if offset+4 > len(data) {
+			return offset, errNBTTruncated
+		}
+		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))
+		offset += 4
+		if length < 0 || int64(length) > int64(len(data)-offset) {
+			return offset, errNBTTruncated
+		}
+		return offset + length, nil
+	case nbtTagString:
+		if offset+2 > len(data) {
+			return offset, errNBTTruncated
+		}
+		length := int(data[offset])<<8 | int(data[offset+1])
+		offset += 2
+		if int64(length) > int64(len(data)-offset) {
+			return offset, errNBTTruncated
+		}
+		return offset + length, nil
+	case 9: // list
+		if offset+5 > len(data) {
+			return offset, errNBTTruncated
+		}
+		element := data[offset]
+		length := int(int32(uint32(data[offset+1])<<24 | uint32(data[offset+2])<<16 | uint32(data[offset+3])<<8 | uint32(data[offset+4])))
+		offset += 5
+		if length < 0 {
+			return offset, errNBTTruncated
+		}
+		for i := 0; i < length; i++ {
+			var err error
+			offset, err = skipNBTValue(data, offset, element)
+			if err != nil {
+				return offset, err
+			}
+		}
+		return offset, nil
+	case 10: // compound
+		for {
+			if offset >= len(data) {
+				return offset, errNBTTruncated
+			}
+			if data[offset] == nbtTagEnd {
+				return offset + 1, nil
+			}
+			// 标签类型 + 名称 + 负载
+			if offset+3 > len(data) {
+				return offset, errNBTTruncated
+			}
+			child := data[offset]
+			nameLength := int(data[offset+1])<<8 | int(data[offset+2])
+			offset += 3
+			if int64(nameLength) > int64(len(data)-offset) {
+				return offset, errNBTTruncated
+			}
+			offset += nameLength
+			var err error
+			offset, err = skipNBTValue(data, offset, child)
+			if err != nil {
+				return offset, err
+			}
+		}
+	case 11: // int array
+		if offset+4 > len(data) {
+			return offset, errNBTTruncated
+		}
+		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))
+		offset += 4
+		if length < 0 || int64(length)*4 > int64(len(data)-offset) {
+			return offset, errNBTTruncated
+		}
+		return offset + length*4, nil
+	case 12: // long array
+		if offset+4 > len(data) {
+			return offset, errNBTTruncated
+		}
+		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))
+		offset += 4
+		if length < 0 || int64(length)*8 > int64(len(data)-offset) {
+			return offset, errNBTTruncated
+		}
+		return offset + length*8, nil
+	}
+	return offset, fmt.Errorf("unknown NBT tag type %d", tag)
+}
+
+// skipNBTValue 跳过一个已知类型标签的负载（不含类型字节）。
+func skipNBTValue(data []byte, offset int, tag byte) (int, error) {
+	// 复用 SkipNBT：先人工塞回类型字节不可行，这里按标签类型直接分派。
+	switch tag {
+	case nbtTagEnd:
+		return offset, nil
+	case 1, 2, 3, 4, 5, 6:
+		size := map[byte]int{1: 1, 2: 2, 3: 4, 4: 8, 5: 4, 6: 8}[tag]
+		if offset+size > len(data) {
+			return offset, errNBTTruncated
+		}
+		return offset + size, nil
+	case 7:
+		if offset+4 > len(data) {
+			return offset, errNBTTruncated
+		}
+		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))
+		offset += 4
+		if length < 0 || int64(length) > int64(len(data)-offset) {
+			return offset, errNBTTruncated
+		}
+		return offset + length, nil
+	case nbtTagString:
+		if offset+2 > len(data) {
+			return offset, errNBTTruncated
+		}
+		length := int(data[offset])<<8 | int(data[offset+1])
+		offset += 2
+		if int64(length) > int64(len(data)-offset) {
+			return offset, errNBTTruncated
+		}
+		return offset + length, nil
+	case 9:
+		if offset+5 > len(data) {
+			return offset, errNBTTruncated
+		}
+		element := data[offset]
+		length := int(int32(uint32(data[offset+1])<<24 | uint32(data[offset+2])<<16 | uint32(data[offset+3])<<8 | uint32(data[offset+4])))
+		offset += 5
+		if length < 0 {
+			return offset, errNBTTruncated
+		}
+		for i := 0; i < length; i++ {
+			var err error
+			offset, err = skipNBTValue(data, offset, element)
+			if err != nil {
+				return offset, err
+			}
+		}
+		return offset, nil
+	case 10:
+		for {
+			if offset >= len(data) {
+				return offset, errNBTTruncated
+			}
+			if data[offset] == nbtTagEnd {
+				return offset + 1, nil
+			}
+			if offset+3 > len(data) {
+				return offset, errNBTTruncated
+			}
+			child := data[offset]
+			nameLength := int(data[offset+1])<<8 | int(data[offset+2])
+			offset += 3
+			if int64(nameLength) > int64(len(data)-offset) {
+				return offset, errNBTTruncated
+			}
+			offset += nameLength
+			var err error
+			offset, err = skipNBTValue(data, offset, child)
+			if err != nil {
+				return offset, err
+			}
+		}
+	case 11:
+		if offset+4 > len(data) {
+			return offset, errNBTTruncated
+		}
+		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))
+		offset += 4
+		if length < 0 || int64(length)*4 > int64(len(data)-offset) {
+			return offset, errNBTTruncated
+		}
+		return offset + length*4, nil
+	case 12:
+		if offset+4 > len(data) {
+			return offset, errNBTTruncated
+		}
+		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))
+		offset += 4
+		if length < 0 || int64(length)*8 > int64(len(data)-offset) {
+			return offset, errNBTTruncated
+		}
+		return offset + length*8, nil
+	}
+	return offset, fmt.Errorf("unknown NBT tag type %d", tag)
 }

@@ -130,6 +130,35 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 			s.closeGrindstone(player, false)
 		}
 	}
+	// 讲台：掉出书并关闭破坏者的阅读窗口。
+	if name, ok := s.blockNameOf(current); ok && name == "minecraft:lectern" {
+		s.dropLecternBook(dim, player, x, y, z)
+		if state := player.getLectern(); state != nil {
+			state.mu.Lock()
+			lecternDim, lecternPos := state.dim, state.pos
+			state.mu.Unlock()
+			if lecternDim == dim && lecternPos == [3]int{x, y, z} {
+				s.closeLectern(player, false)
+			}
+		}
+	}
+	// 破坏织布机/制图台：关闭破坏者正在使用的窗口。
+	if state := player.getLoom(); state != nil {
+		state.mu.Lock()
+		loomDim, loomPos := state.dim, state.pos
+		state.mu.Unlock()
+		if loomDim == dim && loomPos == [3]int{x, y, z} {
+			s.closeLoom(player, false)
+		}
+	}
+	if state := player.getCartography(); state != nil {
+		state.mu.Lock()
+		cartographyDim, cartographyPos := state.dim, state.pos
+		state.mu.Unlock()
+		if cartographyDim == dim && cartographyPos == [3]int{x, y, z} {
+			s.closeCartography(player, false)
+		}
+	}
 	// 破坏附魔台：关闭破坏者正在使用的附魔台窗口（其他玩家的窗口在下次交互时
 	// 通过 stillValid 校验关闭）。
 	if isEnchantingTableState(current) {
@@ -234,6 +263,20 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		// 右键附魔台：打开附魔窗口。
 		if hasName && name == enchantingTableName {
 			s.openEnchanting(player, use.X, use.Y, use.Z)
+			return
+		}
+		if hasName && name == "minecraft:loom" {
+			s.openLoom(player, use.X, use.Y, use.Z)
+			return
+		}
+		if hasName && name == "minecraft:cartography_table" {
+			s.openCartography(player, use.X, use.Y, use.Z)
+			return
+		}
+		// 讲台：有书时打开阅读界面；空讲台且手持成书时先放书再打开
+		// （原版 LecternBlock.useItemOn → tryPlaceBook + openMenu）。
+		if hasName && name == "minecraft:lectern" {
+			s.tryUseLectern(player, w, dim, use.X, use.Y, use.Z, current)
 			return
 		}
 		// 右键末影箱：打开玩家自己的末影箱（内容随玩家）。
@@ -471,13 +514,13 @@ func (s *Server) handleSetCarriedItem(player *session, slot int32) {
 // 否则创造模式把物品放到快捷栏会被存进盔甲/副手槽，客户端物品错乱。
 // 0–4（合成结果与合成格）在本实现中没有持久槽位，忽略。
 // 负数槽位与原版一致：把物品掉落到世界中（创造界面丢弃手势）。
-func (s *Server) handleSetCreativeSlot(player *session, slot int, itemID int32, count int32, potionID int32) {
+func (s *Server) handleSetCreativeSlot(player *session, slot int, itemID int32, count int32, potionID int32, components []item.RawComponent) {
 	if player.gameModeID() != uint8(config.GameModeCreative) {
 		slog.Debug("非创造模式忽略了物品栏设置", "name", player.name)
 		return
 	}
 	if slot < 0 {
-		s.dropCreativeTrash(player, itemID, count, potionID)
+		s.dropCreativeTrash(player, itemID, count, potionID, components)
 		return
 	}
 	invSlot, ok := playerInvForMenuSlot(slot)
@@ -502,12 +545,15 @@ func (s *Server) handleSetCreativeSlot(player *session, slot int, itemID int32, 
 		return // 与原版一致：超过堆叠上限的设置被忽略
 	}
 	stack.PotionID = potionID
+	for _, component := range components {
+		stack = stack.WithComponent(component.ID, component.Data)
+	}
 	player.inventory.Set(invSlot, stack)
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(invSlot), stack.AppendSlot(nil)))
 }
 
 // dropCreativeTrash 处理创造模式物品栏的负数槽位设置：把物品沿视线抛出。
-func (s *Server) dropCreativeTrash(player *session, itemID int32, count int32, potionID int32) {
+func (s *Server) dropCreativeTrash(player *session, itemID int32, count int32, potionID int32, components []item.RawComponent) {
 	if count <= 0 || itemID <= 0 {
 		return
 	}
@@ -520,6 +566,9 @@ func (s *Server) dropCreativeTrash(player *session, itemID int32, count int32, p
 		return
 	}
 	stack.PotionID = potionID
+	for _, component := range components {
+		stack = stack.WithComponent(component.ID, component.Data)
+	}
 	x, y, z, yaw, pitch := player.playerPosition()
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180

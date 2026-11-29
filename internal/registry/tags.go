@@ -71,3 +71,14 @@ func ItemInTag(tagName string, itemID int32) bool {
 	_, ok := itemTagSets()[tagName][itemID]
 	return ok
 }
+
+// SyncTagEntries 返回同步注册表标签的条目 ID 列表（标签不存在时返回 nil）。
+// 用于旗帜图案这类以标签表达“可用图案集合”的数据。
+func SyncTagEntries(registryName, tagName string) []int32 {
+	for _, tag := range allTags[registryName] {
+		if tag.name == tagName {
+			return tag.entries
+		}
+	}
+	return nil
+}

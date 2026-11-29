@@ -1,0 +1,249 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package protocol
+
+import "fmt"
+
+// 数据组件网络编解码（仅覆盖服务器需要理解或原样转发的组件）。
+//
+// 未列出的组件一律返回错误：协议层宁可拒绝带未知组件的创造模式物品，
+// 也不静默丢弃（否则物品会降级成默认组件，例如附魔丢失）。
+// 组件负载格式均对照 1.21.11 反编译的 StreamCodec 定义。
+
+// data component ID（reports/registries.json 的 minecraft:data_component_type）。
+const (
+	componentDyedColor            = 42
+	componentMapID                = 44
+	componentMapPostProcessing    = 46
+	componentSuspiciousStewEffect = 51
+	componentWrittenBookContent   = 53
+	componentFireworkExplosion    = 66
+	componentFireworks            = 67
+	componentBannerPatterns       = 70
+	componentBaseColor            = 71
+)
+
+// RawComponent 是一个数据组件的原始网络负载（不含组件 ID）。
+type RawComponent struct {
+	ID   int32
+	Data []byte
+}
+
+// maxComponentListSize 限制组件内集合长度，避免恶意长度造成超大分配。
+const maxComponentListSize = 1 << 16
+
+// decodeComponentPayload 解析一个组件负载并返回结束偏移。当前只解析
+// 能够安全跳过的组件；其他组件返回 errorUnsupportedComponent。
+func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
+	switch id {
+	case potionContentsComponentID:
+		_, next, err := decodePotionContents(packet, offset)
+		return next, err
+	case componentDyedColor:
+		if offset+4 > len(packet) {
+			return offset, fmt.Errorf("truncated dyed_color")
+		}
+		return offset + 4, nil
+	case componentMapID, componentMapPostProcessing, componentBaseColor:
+		_, next, err := decodeVarIntAt(packet, offset)
+		return next, err
+	case componentBannerPatterns:
+		count, offset, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		if count < 0 || count > maxComponentListSize {
+			return offset, fmt.Errorf("invalid banner pattern count %d", count)
+		}
+		for i := int32(0); i < count; i++ {
+			holder, next, err := decodeVarIntAt(packet, offset)
+			if err != nil {
+				return offset, err
+			}
+			offset = next
+			// Holder<BannerPattern> 为 inline holder：0 表示内联值，服务器不支持
+			// 内联注册表（客户端不会在内联模式发送已知图案），拒绝而不是误解析。
+			if holder == 0 {
+				return offset, errUnsupportedComponents
+			}
+			if _, next, err := decodeVarIntAt(packet, offset); err != nil {
+				return offset, err
+			} else {
+				offset = next
+			}
+		}
+		return offset, nil
+	case componentSuspiciousStewEffect:
+		count, offset, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		if count < 0 || count > maxComponentListSize {
+			return offset, fmt.Errorf("invalid stew effect count %d", count)
+		}
+		for i := int32(0); i < count; i++ {
+			if _, next, err := decodeVarIntAt(packet, offset); err != nil {
+				return offset, err
+			} else {
+				offset = next
+			}
+			if _, next, err := decodeVarIntAt(packet, offset); err != nil {
+				return offset, err
+			} else {
+				offset = next
+			}
+		}
+		return offset, nil
+	case componentWrittenBookContent:
+		return decodeWrittenBookContent(packet, offset)
+	case componentFireworkExplosion:
+		return decodeFireworkExplosion(packet, offset)
+	case componentFireworks:
+		flight, offset, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		_ = flight
+		count, offset, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		if count < 0 || count > 256 {
+			return offset, fmt.Errorf("invalid firework explosion count %d", count)
+		}
+		for i := int32(0); i < count; i++ {
+			offset, err = decodeFireworkExplosion(packet, offset)
+			if err != nil {
+				return offset, err
+			}
+		}
+		return offset, nil
+	}
+	return offset, errUnsupportedComponents
+}
+
+// decodeFilterableString 解析 Filterable<String>：
+// 原始字符串 + bool +（为 true 时）过滤后字符串。
+func decodeFilterableString(packet []byte, offset int) (int, error) {
+	_, next, err := readStringAt(packet, offset)
+	if err != nil {
+		return offset, err
+	}
+	offset = next
+	if offset >= len(packet) {
+		return offset, fmt.Errorf("truncated filterable flag")
+	}
+	filtered := packet[offset]
+	offset++
+	if filtered > 1 {
+		return offset, fmt.Errorf("invalid filterable flag")
+	}
+	if filtered == 1 {
+		_, next, err := readStringAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		offset = next
+	}
+	return offset, nil
+}
+
+// decodeFilterableComponent 解析 Filterable<Component>（网络 NBT 文本组件）。
+func decodeFilterableComponent(packet []byte, offset int) (int, error) {
+	next, err := SkipNBT(packet, offset)
+	if err != nil {
+		return offset, err
+	}
+	offset = next
+	if offset >= len(packet) {
+		return offset, fmt.Errorf("truncated filterable component flag")
+	}
+	filtered := packet[offset]
+	offset++
+	if filtered > 1 {
+		return offset, fmt.Errorf("invalid filterable component flag")
+	}
+	if filtered == 1 {
+		next, err := SkipNBT(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		offset = next
+	}
+	return offset, nil
+}
+
+// decodeWrittenBookContent 解析 WrittenBookContent.STREAM_CODEC：
+// Filterable<String> title | String author | VarInt generation |
+// VarInt pages + pages × Filterable<Component> | bool resolved。
+func decodeWrittenBookContent(packet []byte, offset int) (int, error) {
+	var err error
+	offset, err = decodeFilterableString(packet, offset)
+	if err != nil {
+		return offset, err
+	}
+	_, offset, err = readStringAt(packet, offset)
+	if err != nil {
+		return offset, err
+	}
+	if _, next, err := decodeVarIntAt(packet, offset); err != nil {
+		return offset, err
+	} else {
+		offset = next
+	}
+	pages, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil {
+		return offset, err
+	}
+	if pages < 0 || pages > 100 {
+		return offset, fmt.Errorf("invalid book page count %d", pages)
+	}
+	for i := int32(0); i < pages; i++ {
+		offset, err = decodeFilterableComponent(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+	}
+	if offset >= len(packet) {
+		return offset, fmt.Errorf("truncated book resolved flag")
+	}
+	if packet[offset] > 1 {
+		return offset, fmt.Errorf("invalid book resolved flag")
+	}
+	return offset + 1, nil
+}
+
+// decodeFireworkExplosion 解析 FireworkExplosion.STREAM_CODEC：
+// VarInt shape | int list colors | int list fade_colors | bool trail | bool twinkle。
+func decodeFireworkExplosion(packet []byte, offset int) (int, error) {
+	if _, next, err := decodeVarIntAt(packet, offset); err != nil {
+		return offset, err
+	} else {
+		offset = next
+	}
+	for list := 0; list < 2; list++ {
+		count, next, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		if count < 0 || count > maxComponentListSize {
+			return offset, fmt.Errorf("invalid firework color count %d", count)
+		}
+		offset = next
+		for i := int32(0); i < count; i++ {
+			if offset+4 > len(packet) {
+				return offset, fmt.Errorf("truncated firework color")
+			}
+			offset += 4
+		}
+	}
+	if offset+2 > len(packet) {
+		return offset, fmt.Errorf("truncated firework flags")
+	}
+	if packet[offset] > 1 || packet[offset+1] > 1 {
+		return offset, fmt.Errorf("invalid firework flag")
+	}
+	return offset + 2, nil
+}

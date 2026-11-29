@@ -217,6 +217,17 @@ func (b craftSlotBacking) resultOf(working []item.Stack) item.Stack {
 	if result, ok := tippedArrowCraftingResult(grid, working, b.state.width); ok {
 		return result
 	}
+	specialGrid := make([]item.Stack, len(grid))
+	for i := range grid {
+		if working != nil {
+			specialGrid[i] = working[1+i]
+		} else {
+			specialGrid[i] = grid[i]
+		}
+	}
+	if recipe, ok := specialCrafting(specialGrid); ok {
+		return recipe.result
+	}
 	result, count, ok := registry.MatchCrafting(ids, int32(b.state.width), int32(b.state.width))
 	if !ok {
 		return item.Empty()
@@ -315,6 +326,21 @@ func tippedArrowCraftingResult(grid, working []item.Stack, width int) (item.Stac
 
 // consumeGrid 消耗一轮原料（每个占用格 −1）。
 func (b craftSlotBacking) consumeGrid(working []item.Stack) {
+	if recipe, ok := specialCrafting(craftGridStacks(working, b.state.width)); ok {
+		for i, amount := range recipe.consume {
+			stack := working[1+i]
+			if stack.IsEmpty() || amount == 0 {
+				continue
+			}
+			if amount < 0 || amount >= stack.Count {
+				stack = item.Empty()
+			} else {
+				stack.Count -= amount
+			}
+			working[1+i] = stack
+		}
+		return
+	}
 	b.state.mu.Lock()
 	defer b.state.mu.Unlock()
 	for i := 0; i < b.gridCount(); i++ {
@@ -328,6 +354,18 @@ func (b craftSlotBacking) consumeGrid(working []item.Stack) {
 		}
 		working[1+i] = stack
 	}
+}
+
+// craftGridStacks 返回合成格内容的副本（resultOf 的 working 可能为 nil，
+// 此时从会话状态读取）。
+func craftGridStacks(working []item.Stack, width int) []item.Stack {
+	grid := make([]item.Stack, width*width)
+	for i := range grid {
+		if working != nil {
+			grid[i] = working[1+i]
+		}
+	}
+	return grid
 }
 
 // invRange 返回玩家槽位区的起止（结果槽快速移动用；原版 move(9,45,true)
@@ -374,7 +412,7 @@ func (s *Server) craftResultClick(player *session, b craftSlotBacking, working [
 		case cursor.IsEmpty():
 			b.consumeGrid(working)
 			return result
-		case cursor.ItemID == result.ItemID && cursor.Count+result.Count <= cursor.MaxStack():
+		case cursor.ItemID == result.ItemID && cursor.SameKind(result) && cursor.Count+result.Count <= cursor.MaxStack():
 			b.consumeGrid(working)
 			cursor.Count += result.Count
 			return cursor

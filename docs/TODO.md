@@ -1457,15 +1457,58 @@
   已加入梯子/藤蔓/脚手架攀爬豁免；余下：服务端重力模拟、客户端预测回滚、
   载具/坐骑与流体推动）
 
-- [ ] 特殊界面容器（讲台/织布机/制图台等）：其余处理型容器已完成
-  （熔炉族/酿造台/切石机/锻造台/铁砧/附魔台/砂轮机/堆肥桶/发射器/投掷器）
+- [x] 特殊界面容器（讲台/织布机/制图台）：其余处理型容器此前已完成
+  （熔炉族/酿造台/切石机/锻造台/铁砧/附魔台/砂轮机/堆肥桶/发射器/投掷器）。
+  本批按 1.21.11 反编译的 `LecternMenu` / `LoomMenu` /
+  `CartographyTableMenu` / `LecternBlockEntity` 实现：
+  - 讲台：右键放书（`minecraft:lectern_books` 标签）后再打开，或已有书时直接
+    打开；1 个只取不放的书槽 + 页码数据槽；按钮 1/2 翻页、≥100 跳页、3 在创造
+    模式取书；页码 clamp 到 `max(0, pages-1)`；书与页码随区块负载 v16 持久化；
+    破坏时掉出书并清理方块实体；`has_book` 按状态位读写（讲台属性不在放置子集表
+    中）；比较器输出按原版 `floor(page/(pages-1)*14) + (hasBook?1:0)`；
+    窗口在方块被破坏/离开距离时关闭。
+  - 织布机：旗帜/染料/图案物品 3 个输入 + 结果槽；可选图案按原版取自图案物品
+    `provides_banner_patterns` 标签或 `no_item_required` 标签；自动选中唯一图案、
+    保留原选择、6 层上限；Container Button Click 选择图案并通过 DataSlot 0 同步；
+    取走消耗各 1 个；关闭归还输入；槽位放入校验按原版（旗帜标签/染料/图案物品）。
+  - 制图台：地图（`map_id` 组件）/添加物/结果 3 槽；纸 → 缩放标记、玻璃板 →
+    锁定标记、空地图 → 复制数量 2；取走消耗地图与添加物各 1；关闭归还输入。
+  - 物品组件扩展：`Stack.Components` 保存原始网络负载（banner_patterns、
+    base_color、written_book_content、map_id、map_post_processing、dyed_color、
+    suspicious_stew_effects、fireworks/firework_explosion），Slot 编码按组件 ID
+    升序写出；创造模式槽位解析支持上述组件（未知组件仍拒绝）；组件随容器
+    （区块负载 v15）、`players.json`、`entities.json` 持久化；
+    新增 `internal/item/components.go` 语义访问器。
+  - 测试：`TestLecternWindowFlow`、`TestLoomStateResult`、`TestCartographyState`、
+    `TestBannerLayersComponentRoundTrip`、`TestWrittenBookComponentRoundTrip`、
+    `TestMapAndDyedColorComponents`、`TestFireworkComponents`、
+    `TestParseSetCreativeSlotWithBannerPatterns`、`TestSkipNBT` 等。
+  - 已知限制：gmcs 尚无地图数据（`MapItemSavedData`），制图台的缩放/锁定只写
+    `map_post_processing` 组件，客户端没有服务端地图颜色/玩家标记；讲台不渲染
+    书页（依赖客户端携带的成书组件），也不实现原版“命令方块权限”区分，
+    取书仅按创造模式判定。
 
 - [~] 其他配方类型：已实现 crafting_transmute（32 个 bundle/潜影盒染色配方）、
   crafting_special_repairitem（同类可损坏物品合并耐久、附魔取高等级）与
   crafting_special_tippedarrow（3×3 中心滞留药水 + 8 支箭 → 8 支药箭，
-  复制药水内容；药箭命中玩家时施加对应效果）；仍未实现 crafting_special_*
-  的旗帜图案/盾牌装饰、烟火、地图复制/扩展、书复制、护甲染色、
-  可疑炖菜等（需要更多物品组件与配方显示协议）
+  复制药水内容；药箭命中玩家时施加对应效果）。本批按 1.21.11 反编译的
+  `ArmorDyeRecipe` / `BannerDuplicateRecipe` / `ShieldDecorationRecipe` /
+  `BookCloningRecipe` / `MapCloningRecipe` / `MapExtendingRecipe` /
+  `FireworkRocketRecipe` / `FireworkStarRecipe` / `FireworkStarFadeRecipe`
+  逐条移植到 `internal/server/special_recipes.go`：
+  - 护甲染色（Tint：已有颜色与染料分量平均 + 最亮分量归一化）；
+  - 旗帜复制（两面同底色旗帜、一有图案一空白，结果数量按原版为 1）；
+  - 盾牌装饰（复制旗帜图案与底色）；
+  - 书复制（成书 + N 本书与笔 → N 本代数 +1，代数 ≥2 不可复制）；
+  - 地图复制（地图 + N 空地图 → N+1 份，复制耗尽整栈空地图）与地图缩放
+    （3×3 纸包围地图，写 SCALE 后处理标记）；
+  - 烟花之星（火药 + 染料 + 形状材料/萤石粉/钻石）、淡出颜色与烟花火箭
+    （纸 + 1–3 火药 + 至多 7 个星 → 3 个火箭）。
+  特殊配方带“每格消耗数量”（书/地图复制整栈消耗），修复了此前通用“每格消耗 1”
+  会复制书与地图的漏洞；结果槽光标合并改用 `SameKind`，不同组件的物品不会合并。
+  仍未实现：数据驱动的可疑炖菜（配方结果内嵌 `suspicious_stew_effects` 组件，
+  需要生成器保留 result components）、配方书对新增特殊配方的显示条目、
+  地图数据本身（颜色/标记/锁定状态）。
 
 - [~] 更多生物：新增鸡、兔（自然生成、掉落、刷怪蛋、持久化、被动游荡）；
   仍未实现末地/下界扩展生物、幼年变体、矿车/船等实体载具
@@ -1487,11 +1530,15 @@
   封闭无光/树荫不生长）；僵尸/骷髅使用 `canSeeSky`（天空光 15）判定阳光燃烧；
   敌对刷怪使用 `Monster.isDarkEnoughToSpawn` 的维度亮度参数与方块光/天空光组合。
   区块未加载/光照未就绪时统一保守回退（农业不生长、刷怪拒绝、阳光不点燃）。
+  本批完成光照持久化（区块负载 v14）：天空光/方块光 nibble 数组随区块保存，
+  重载直接恢复而不再重新计算；`chunkLight.settledRevision` 与区块 revision
+  对齐，方块修改与光照更新之间取得的保存快照（可能过期）只写 0 标记、加载后重算。
+  测试：`TestChunkLightStorageRoundTrip`（逐格往返）、
+  `TestChunkLightStorageSkipsStale`（过期快照不落盘）。
   仍为近似/未完成：
-  （1）光照数组未写入 gmcs 区块存储，重载时重新计算（正确性不受影响，但加载有
-  CPU 成本）；
-  （2）原版 light block 的异步/限流调度、区块重发策略尚未完整复刻；
-  （3）真实客户端视觉验证、超大规模红石/爆炸光照更新压测仍待做。
+  （1）原版 light block 的异步/限流调度、区块重发策略尚未完整复刻（当前方块
+  修改同步更新光照，超大范围红石/爆炸仍可能在单 tick 内产生较多 BFS）；
+  （2）真实客户端视觉验证、超大规模红石/爆炸光照更新压测仍待做。
 
 - [ ] 真实网络环境的负载与长时间稳定性测试（工具与单机 loopback 基线已有，
   见 PERFORMANCE.md）

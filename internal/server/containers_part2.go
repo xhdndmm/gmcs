@@ -158,6 +158,10 @@ func swapHotbarIndex(backing slotBacking, hotbar int) int {
 		return 2 + 27 + hotbar
 	case smithingSlotBacking:
 		return 4 + 27 + hotbar
+	case loomSlotBacking:
+		return 31 + hotbar
+	case cartographySlotBacking:
+		return 30 + hotbar
 	case anvilSlotBacking:
 		return 3 + 27 + hotbar
 	case grindstoneSlotBacking:
@@ -658,6 +662,49 @@ func quickMoveSteps(backing slotBacking, working []item.Stack, slot int) []quick
 			return []quickMoveStep{{4, 31, false, false}}
 		}
 		return nil
+	case loomSlotBacking:
+		// 原版 LoomMenu#quickMoveStack：
+		//   结果槽由专用路径处理；输入槽 → 玩家（正向）；
+		//   玩家槽位先按物品类型尝试对应输入槽（失败即结束），否则主背包 ↔ 快捷栏。
+		if slot == loomResultSlot {
+			return nil
+		}
+		if slot >= loomBannerSlot && slot <= loomPatternSlot {
+			return []quickMoveStep{{loomResultSlot + 1, loomSlots, false, false}}
+		}
+		if isBannerItem(stack) {
+			return []quickMoveStep{{loomBannerSlot, loomBannerSlot + 1, false, false}}
+		}
+		if _, ok := dyeColorOf(stack); ok {
+			return []quickMoveStep{{loomDyeSlot, loomDyeSlot + 1, false, false}}
+		}
+		if _, ok := isPatternItem(stack); ok {
+			return []quickMoveStep{{loomPatternSlot, loomPatternSlot + 1, false, false}}
+		}
+		if slot >= 4 && slot < 31 {
+			return []quickMoveStep{{31, loomSlots, false, false}}
+		}
+		return []quickMoveStep{{4, 31, false, false}}
+	case cartographySlotBacking:
+		// 原版 CartographyTableMenu#quickMoveStack。
+		if slot == cartographyResultSlot {
+			return nil
+		}
+		if slot == cartographyMapSlot || slot == cartographyAdditionSlot {
+			return []quickMoveStep{{cartographyResultSlot + 1, cartographySlots, false, false}}
+		}
+		if _, ok := stack.MapID(); ok {
+			return []quickMoveStep{{cartographyMapSlot, cartographyMapSlot + 1, false, false}}
+		}
+		if name, ok := specialItemName(stack); ok && (name == "minecraft:paper" || name == "minecraft:map" || name == "minecraft:glass_pane") {
+			return []quickMoveStep{{cartographyAdditionSlot, cartographyAdditionSlot + 1, false, false}}
+		}
+		if slot >= 3 && slot < 30 {
+			return []quickMoveStep{{30, cartographySlots, false, false}}
+		}
+		return []quickMoveStep{{3, 30, false, false}}
+	case lecternSlotBacking:
+		return nil // 讲台只有书槽，且书槽不可放入
 	case anvilSlotBacking:
 		if slot == anvilResultSlot {
 			return nil // 结果槽由专用路径处理

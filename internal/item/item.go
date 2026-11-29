@@ -45,6 +45,104 @@ type Stack struct {
 	// TrimMaterial 是纹饰材质（minecraft:trim 的 material，如 "minecraft:gold"）：
 	// 与 TrimPattern 同时非空才写出组件。
 	TrimMaterial string
+	// Components 保存其余数据组件的原始网络负载（不含组件 ID），按 ID 升序、
+	// 无重复。用于旗帜图案、成书内容、地图、烟花、染料等当前尚无专用字段
+	// 的组件：服务器只负责按原版编解码边界透明保存与转发，语义由使用方
+	// （配方/容器）通过 item.Component* 辅助函数解析。
+	Components []RawComponent
+}
+
+// RawComponent 是一个数据组件的原始网络负载（组件 ID + 不含 ID 的负载）。
+// Data 视为只读：Stack 的方法总是复制后再修改。
+type RawComponent struct {
+	ID   int32
+	Data []byte
+}
+
+// componentIDSorted 把 Components 按 ID 排序并去重；非法条目（ID <= 0、
+// 负载过大）被丢弃，防止损坏存档/恶意客户端造成协议异常。
+func normalizeComponents(entries []RawComponent) []RawComponent {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]RawComponent, 0, len(entries))
+	for _, entry := range entries {
+		if entry.ID <= 0 || len(entry.Data) > maxRawComponentSize {
+			continue
+		}
+		data := make([]byte, len(entry.Data))
+		copy(data, entry.Data)
+		out = append(out, RawComponent{ID: entry.ID, Data: data})
+	}
+	slices.SortStableFunc(out, func(a, b RawComponent) int {
+		switch {
+		case a.ID < b.ID:
+			return -1
+		case a.ID > b.ID:
+			return 1
+		}
+		return 0
+	})
+	dedup := out[:0]
+	for _, entry := range out {
+		if n := len(dedup); n > 0 && dedup[n-1].ID == entry.ID {
+			continue
+		}
+		dedup = append(dedup, entry)
+	}
+	return dedup
+}
+
+// maxRawComponentSize 是单一数据组件负载的存储上限（远大于原版任何组件）。
+const maxRawComponentSize = 1 << 20
+
+// Component 返回指定 ID 的原始组件负载；不存在时 ok=false。
+func (s Stack) Component(id int32) ([]byte, bool) {
+	for _, entry := range s.Components {
+		if entry.ID == id {
+			return entry.Data, true
+		}
+		if entry.ID > id {
+			break
+		}
+	}
+	return nil, false
+}
+
+// WithComponent 返回把指定 ID 的原始组件设为 payload 的副本。
+func (s Stack) WithComponent(id int32, payload []byte) Stack {
+	clone := s
+	entries := make([]RawComponent, 0, len(s.Components)+1)
+	replaced := false
+	for _, entry := range s.Components {
+		if entry.ID == id {
+			entries = append(entries, RawComponent{ID: id, Data: payload})
+			replaced = true
+			continue
+		}
+		entries = append(entries, entry)
+	}
+	if !replaced {
+		entries = append(entries, RawComponent{ID: id, Data: payload})
+	}
+	clone.Components = normalizeComponents(entries)
+	return clone
+}
+
+// WithoutComponent 返回移除指定 ID 组件的副本。
+func (s Stack) WithoutComponent(id int32) Stack {
+	if len(s.Components) == 0 {
+		return s
+	}
+	clone := s
+	entries := make([]RawComponent, 0, len(s.Components))
+	for _, entry := range s.Components {
+		if entry.ID != id {
+			entries = append(entries, entry)
+		}
+	}
+	clone.Components = normalizeComponents(entries)
+	return clone
 }
 
 // EnchantmentEntry 是一个附魔条目（附魔注册表 ID 与等级）。
@@ -88,7 +186,21 @@ func (s Stack) SameKind(other Stack) bool {
 	return s.ItemID == other.ItemID && s.PotionID == other.PotionID &&
 		s.Damage == other.Damage && s.RepairCost == other.RepairCost &&
 		s.CustomName == other.CustomName && slices.Equal(s.Enchantments, other.Enchantments) &&
-		s.TrimPattern == other.TrimPattern && s.TrimMaterial == other.TrimMaterial
+		s.TrimPattern == other.TrimPattern && s.TrimMaterial == other.TrimMaterial &&
+		rawComponentsEqual(s.Components, other.Components)
+}
+
+// rawComponentsEqual 比较两组原始组件（按 ID 与负载逐字节）。
+func rawComponentsEqual(a, b []RawComponent) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || !slices.Equal(a[i].Data, b[i].Data) {
+			return false
+		}
+	}
+	return true
 }
 
 // Equal 报告两个堆栈是否完全相等（含全部组件与数量）。
@@ -98,7 +210,8 @@ func (s Stack) Equal(other Stack) bool {
 		s.PotionID == other.PotionID && s.Damage == other.Damage &&
 		s.RepairCost == other.RepairCost && s.CustomName == other.CustomName &&
 		slices.Equal(s.Enchantments, other.Enchantments) &&
-		s.TrimPattern == other.TrimPattern && s.TrimMaterial == other.TrimMaterial
+		s.TrimPattern == other.TrimPattern && s.TrimMaterial == other.TrimMaterial &&
+		rawComponentsEqual(s.Components, other.Components)
 }
 
 // EqualStacks 报告两个堆栈切片是否逐项相等（用于物品栏快照比较）。
@@ -181,7 +294,8 @@ const (
 // 添加的组件数、移除的组件数、组件的补丁数据。组件按类型 ID 升序写出：
 // damage（VarInt）、custom_name（NBT 文本组件）、enchantments（自定义结构）、
 // repair_cost（VarInt）、stored_enchantments（附魔书）、potion_contents
-// （自定义结构，见 appendPotionContents）与 trim（见 appendTrim）。
+// （自定义结构，见 appendPotionContents）、trim（Holder 对）以及
+// Stack.Components 中保存的原始网络负载（旗帜图案/成书/地图等）。
 // 附魔组件与原版一致按物品选择：
 // 附魔书使用 stored_enchantments（41），其余物品使用 enchantments（13）。
 func (s Stack) AppendSlot(dst []byte) []byte {
@@ -190,62 +304,91 @@ func (s Stack) AppendSlot(dst []byte) []byte {
 	}
 	dst = protocol.AppendVarInt(dst, s.Count)
 	dst = protocol.AppendVarInt(dst, s.ItemID)
-	trimMaterialID, trimPatternID, hasTrim := s.trimHolders()
-	if s.Damage == 0 && s.CustomName == "" && s.RepairCost == 0 && s.PotionID == 0 &&
-		len(s.Enchantments) == 0 && !hasTrim {
+	ids := s.componentIDs()
+	if len(ids) == 0 {
 		dst = protocol.AppendVarInt(dst, 0)  // 添加的组件数
 		return protocol.AppendVarInt(dst, 0) // 移除的组件数
 	}
-	components := int32(0)
-	if s.Damage > 0 {
-		components++
-	}
-	if s.CustomName != "" {
-		components++
-	}
-	if len(s.Enchantments) > 0 {
-		components++
-	}
-	if s.RepairCost > 0 {
-		components++
-	}
-	if s.PotionID > 0 {
-		components++
-	}
-	if hasTrim {
-		components++
-	}
-	dst = protocol.AppendVarInt(dst, components)
+	dst = protocol.AppendVarInt(dst, int32(len(ids)))
 	dst = protocol.AppendVarInt(dst, 0) // 移除的组件数
-	if s.Damage > 0 {
-		dst = protocol.AppendVarInt(dst, damageComponentID)
-		dst = protocol.AppendVarInt(dst, s.Damage)
-	}
-	if s.CustomName != "" {
-		dst = protocol.AppendVarInt(dst, customNameComponentID)
-		dst = protocol.AppendNBTString(dst, s.CustomName)
-	}
-	// 原版：附魔书用 stored_enchantments，其余物品用 enchantments（组件 ID 升序）。
-	book := registry.HasStoredEnchantments(s.ItemID)
-	if len(s.Enchantments) > 0 && !book {
-		dst = appendEnchantments(dst, enchantmentsComponentID, s.Enchantments)
-	}
-	if s.RepairCost > 0 {
-		dst = protocol.AppendVarInt(dst, repairCostComponentID)
-		dst = protocol.AppendVarInt(dst, s.RepairCost)
-	}
-	if len(s.Enchantments) > 0 && book {
-		dst = appendEnchantments(dst, storedEnchantmentsComponentID, s.Enchantments)
-	}
-	if s.PotionID > 0 {
-		dst = appendPotionContents(dst, s.PotionID-1)
-	}
-	if hasTrim {
-		dst = protocol.AppendVarInt(dst, trimComponentID)
-		dst = protocol.AppendVarInt(dst, trimMaterialID+1) // Holder：注册表 ID + 1
-		dst = protocol.AppendVarInt(dst, trimPatternID+1)  // Holder：注册表 ID + 1
+	for _, id := range ids {
+		dst = s.appendComponent(dst, id)
 	}
 	return dst
+}
+
+// componentIDs 返回当前堆栈要写出的全部组件 ID（升序、无重复）：
+// 专用字段 + Stack.Components。同一 ID 以专用字段为准。
+func (s Stack) componentIDs() []int32 {
+	ids := make([]int32, 0, 6+len(s.Components))
+	add := func(id int32) {
+		for _, existing := range ids {
+			if existing == id {
+				return
+			}
+		}
+		ids = append(ids, id)
+	}
+	if s.Damage > 0 {
+		add(damageComponentID)
+	}
+	if s.CustomName != "" {
+		add(customNameComponentID)
+	}
+	if len(s.Enchantments) > 0 {
+		if registry.HasStoredEnchantments(s.ItemID) {
+			add(storedEnchantmentsComponentID)
+		} else {
+			add(enchantmentsComponentID)
+		}
+	}
+	if s.RepairCost > 0 {
+		add(repairCostComponentID)
+	}
+	if s.PotionID > 0 {
+		add(potionContentsComponentID)
+	}
+	if _, _, hasTrim := s.trimHolders(); hasTrim {
+		add(trimComponentID)
+	}
+	for _, entry := range s.Components {
+		add(entry.ID)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// appendComponent 追加单个组件（组件 ID + 负载）。调用方保证 ID 来自
+// componentIDs，因此这里总是能写出内容。
+func (s Stack) appendComponent(dst []byte, id int32) []byte {
+	switch id {
+	case damageComponentID:
+		dst = protocol.AppendVarInt(dst, id)
+		return protocol.AppendVarInt(dst, s.Damage)
+	case customNameComponentID:
+		dst = protocol.AppendVarInt(dst, id)
+		return protocol.AppendNBTString(dst, s.CustomName)
+	case enchantmentsComponentID:
+		return appendEnchantments(dst, enchantmentsComponentID, s.Enchantments)
+	case storedEnchantmentsComponentID:
+		return appendEnchantments(dst, storedEnchantmentsComponentID, s.Enchantments)
+	case repairCostComponentID:
+		dst = protocol.AppendVarInt(dst, id)
+		return protocol.AppendVarInt(dst, s.RepairCost)
+	case potionContentsComponentID:
+		return appendPotionContents(dst, s.PotionID-1)
+	case trimComponentID:
+		trimMaterialID, trimPatternID, _ := s.trimHolders()
+		dst = protocol.AppendVarInt(dst, trimComponentID)
+		dst = protocol.AppendVarInt(dst, trimMaterialID+1) // Holder：注册表 ID + 1
+		return protocol.AppendVarInt(dst, trimPatternID+1) // Holder：注册表 ID + 1
+	}
+	payload, ok := s.Component(id)
+	if !ok {
+		return dst // 理论上不可达；保持负载自洽而不是写出空组件
+	}
+	dst = protocol.AppendVarInt(dst, id)
+	return append(dst, payload...)
 }
 
 // trimHolders 解析纹饰组件的两个 Holder 注册表 ID（未加 1 的原始 ID）。
