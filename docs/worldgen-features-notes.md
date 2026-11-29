@@ -89,16 +89,17 @@ done
 
 单地物、种子 4321、区块 `(-4..3, -4..3)`：
 
-- `ore_tuff`：以 tuff 计 0 残差以外，r.0.0 区域仍有 136 个位置是
-  “官方 tuff / gmcs air”；种子 12345 为 20，种子 987654321 为 26。
-  这些位置在 gmcs 的基础地形中已经是空气，矿石没有可替换目标；属于阶段 4a
-  的基础地形残差，不是 tuff 放置算法差异。区块 `(0,0)` 的 tuff 快照
-  回归测试为 0/997 差异。
+- `ore_tuff`：修复含水层 `bestSurface` 重复 +8 的缺陷后，种子 4321、
+  区块 (-4..3, -4..3) 的 4 个区域文件均为 **0 残差**。此前 r.0.0 的
+  136 个“官方 tuff / gmcs air”来自基础地形残差；基础地形现在逐方块一致。
+  区块 `(0,0)` 的 tuff 快照回归测试仍为 0/997 差异。
 - UNDERGROUND_ORES 其他单地物：`ore_coal_upper`、`ore_copper_large`、
   `ore_diamond`、`ore_diamond_buried`、`ore_diamond_medium`、`ore_emerald`、
   `ore_gold_extra`、`ore_gold_lower`、`ore_iron_upper`、`ore_lapis`、
   `ore_redstone`、`ore_redstone_lower`、`ore_andesite_upper`、
   `ore_diorite_upper`、`ore_granite_upper`、`ore_clay` 为 0。
+- 修复基础地形后，`ore_iron_middle` 全区域残差从约 94 降到 79（区块
+  (-2,2) 缺少 4 个、(-2,3) 多/少 26/23 个，集中在区块边界）。
 - 仍有非零残差：`ore_andesite_lower` 27、`ore_coal_lower` 219、
   `ore_copper` 129、`ore_diamond_large` 76、`ore_diorite_lower` 27、
   `ore_dirt` 187、`ore_gold` 19、`ore_granite_lower` 27、`ore_gravel` 88、

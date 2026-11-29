@@ -1,0 +1,38 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package vanilla
+
+import "testing"
+
+// TestCarveEllipsoidAllowsDistantTunnelCenter 回归 carveEllipsoid 的裁剪逻辑：
+// 长隧道的当前段中心可能已经在区块外十几格，但只要椭球仍与区块相交就必须
+// 参与雕刻。此前用“中心到区块中心距离 > 16 + 2*半径”整体剔除，导致大量
+// 来自相邻源区块的隧道被错误跳过。
+func TestCarveEllipsoidAllowsDistantTunnelCenter(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	chunk.SetBlock(0, 10, 0, SurfaceBlock{Name: "minecraft:stone"})
+	sampler := router.NewChunkSampler(0, 0)
+	context := &carvingContext{
+		router:  router,
+		chunk:   chunk,
+		aquifer: sampler.Aquifer(),
+		mask:    make([]bool, len(chunk.blocks)),
+		water:   SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}},
+	}
+	definition := router.carvers["minecraft:cave"]
+	// 中心在区块外，但半径覆盖 (0,10,0)；旧实现会在距离检查处直接返回。
+	context.carveEllipsoid(-20, 10, 0, 25, 25, 25, definition, func(float64, float64, float64, int) bool { return false })
+	if !context.mask[chunk.index(0, 10, 0)] {
+		t.Fatal("椭球与区块相交但目标位置未被标记为已雕刻")
+	}
+}

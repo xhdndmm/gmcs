@@ -462,14 +462,9 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 	if radiusX <= 0 || radiusY <= 0 || radiusZ <= 0 {
 		return
 	}
-	// WorldCarver.carveEllipsoid 的快速剔除：中心点到区块中心超过 16 + 2*半径时
-	// 整个椭球都不可能落在区块内。
-	centerBlockX := float64(c.chunk.MinX + 8)
-	centerBlockZ := float64(c.chunk.MinZ + 8)
-	maxDistance := 16 + radiusX*2
-	if math.Abs(centerX-centerBlockX) > maxDistance || math.Abs(centerZ-centerBlockZ) > maxDistance {
-		return
-	}
+	// 注意：不能按“椭球中心到区块中心的距离”整体剔除。原版 carveEllipsoid
+	// 只把椭球包围盒裁到当前区块；长隧道（getRange()=4，长度可达 112）的
+	// 当前段中心经常已经在区块外十几甚至上百格，但椭球仍可能进入区块。
 	minX := max(c.chunk.MinX, int(math.Floor(centerX-radiusX))-1)
 	maxX := min(c.chunk.MinX+15, int(math.Floor(centerX+radiusX)))
 	// 原版非调试模式在世界顶部保留 7 格，且最低一格的基岩层不参与雕刻。

@@ -424,3 +424,37 @@ func TestOceanFloorHeightmapTracksFluids(t *testing.T) {
 		t.Fatalf("after removing floor = %d, want %d", got, chunk.MinY-1)
 	}
 }
+
+// TestAquiferSurfaceDepthMatchesOfficial 回归 euc$c.b 的 bestSurface 语义：
+// preliminary_surface_level 的原始值用于 computeSurfaceLevel 的深度计算，
+// 不能把 +8 后的值重复作为 bestSurface。此前的偏差会让含水层液面整体偏移，
+// 在官方区块 (0,3) 的 (15,5,55)/(15,-10,55) 产生 air/water/deepslate 差异。
+func TestAquiferSurfaceDepthMatchesOfficial(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatalf("加载数据失败：%v", err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatalf("构造 Router 失败：%v", err)
+	}
+	// 官方参考世界关闭矿脉，避免矿脉改写断言位置。
+	router.setting.OreVeinsEnabled = false
+	chunk, err := router.GenerateChunk(0, 3)
+	if err != nil {
+		t.Fatalf("生成区块失败：%v", err)
+	}
+	cases := []struct {
+		x, y, z int
+		want    string
+	}{
+		{15, 5, 55, "minecraft:water"},
+		{15, -5, 55, "minecraft:water"},
+		{15, -10, 55, "minecraft:deepslate"},
+	}
+	for _, c := range cases {
+		if got := chunk.BlockAt(c.x, c.y, c.z).Name; got != c.want {
+			t.Errorf("(%d,%d,%d) = %s, want %s", c.x, c.y, c.z, got, c.want)
+		}
+	}
+}

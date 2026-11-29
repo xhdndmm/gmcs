@@ -412,7 +412,12 @@ func (a *Aquifer) computeFluid(x, y, z int) fluidStatus {
 	for _, offset := range aquiferSamplingOffsets {
 		sampleX := x + (offset[0] << 4)
 		sampleZ := z + (offset[1] << 4)
-		surface := a.preliminarySurfaceLevel(sampleX, sampleZ) + 8
+		// 原版 euc$c.b(int,int,int)：$11 是 preliminary_surface_level 的原始
+		// 返回值，$12=$11+8 才用于流体选择器与高度比较；bestSurface 记录的是
+		// **原始 $11**，computeSurfaceLevel 内部再加 8。此前把 +8 后的值同时
+		// 当作 bestSurface，导致深度多算 8 格、液面与洪水噪声整体偏移。
+		rawSurface := a.preliminarySurfaceLevel(sampleX, sampleZ)
+		surface := rawSurface + 8
 		center := offset[0] == 0 && offset[1] == 0
 		if center && bottom > surface {
 			return global
@@ -428,8 +433,8 @@ func (a *Aquifer) computeFluid(x, y, z int) fluidStatus {
 					return status
 				}
 			}
-			if surface < bestSurface {
-				bestSurface = surface
+			if rawSurface < bestSurface {
+				bestSurface = rawSurface
 			}
 		}
 	}
