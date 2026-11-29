@@ -229,7 +229,7 @@
 - [x] 移动广播零分配（实体包编码精确预分配、Append 变体 + sync.Pool 缓冲复用；
   EncodeEntityPositionSync 0 分配、ServerTick 分配 −92%，实测见 PERFORMANCE.md）
 
-- [x] 合成系统（玩家物品栏 2×2 与工作台 3×3：有序/无序/标签配方匹配（706 有序、304 无序、
+- [x] 合成系统（玩家物品栏 2×2 与工作台 3×3：有序/无序/标签配方匹配（706 有序、320 无序、
   116 烹饪，由 `tools/genregistries` 从官方 recipe 数据生成）、结果槽实时计算、
   取走消耗原料、Shift 快速合成、关闭窗口合成格归还）
 
@@ -410,7 +410,7 @@
   （打开/取放/Shift 快速移动/数字键/拖拽、结果实时计算、取走消耗输入、
   关闭归还输入；切石机配方选择走 Container Button Click，含 `TestStonecutter*`/`TestSmithing*`）
 
-- [x] 配方书 UI：Update Recipes（1138 条配方 + 254 条切石机）、
+- [x] 配方书 UI：Update Recipes（1154 条配方 + 254 条切石机）、
   Recipe Book Add（全部解锁，含合成/烹饪/锻造显示条目）、Recipe Book Settings，
   处理 Place Recipe（把原料放入当前合成格，`makeAll` 循环合成；
   含 `TestRecipeBook*`）
@@ -1506,9 +1506,14 @@
     （纸 + 1–3 火药 + 至多 7 个星 → 3 个火箭）。
   特殊配方带“每格消耗数量”（书/地图复制整栈消耗），修复了此前通用“每格消耗 1”
   会复制书与地图的漏洞；结果槽光标合并改用 `SameKind`，不同组件的物品不会合并。
-  仍未实现：数据驱动的可疑炖菜（配方结果内嵌 `suspicious_stew_effects` 组件，
-  需要生成器保留 result components）、配方书对新增特殊配方的显示条目、
-  地图数据本身（颜色/标记/锁定状态）。
+  本批补齐**数据驱动的可疑炖菜**：`tools/genregistries` 不再丢弃配方的
+  `result.components`（目前只接受 `minecraft:suspicious_stew_effects`，其他结果
+  组件仍跳过），把效果名解析为客户端内置 `mob_effect` ID 后写入
+  `ShapelessRecipe.StewEffects`；合成结果通过 `WithSuspiciousStewEffects`
+  生成组件。16 条可疑炖菜配方（虞美人/各色郁金香/凋灵玫瑰等）进入配方表，
+  无序配方 304 → 320。新增 `TestMatchCraftingSuspiciousStewEffects` 与
+  `TestSuspiciousStewEffectsComponent`（含越界效果 ID 拒绝）。
+  仍未实现：配方书对新增特殊配方的显示条目、地图数据本身（颜色/标记/锁定状态）。
 
 - [~] 更多生物：新增鸡、兔（自然生成、掉落、刷怪蛋、持久化、被动游荡）。
   本批新增：
@@ -1520,8 +1525,23 @@
     新增 `TestBabyMobMetadataAndPersistence`。
   - **凋灵骷髅**：下界敌对生物（近战 4 点、火焰免疫、骨头/煤炭/稀有头颅掉落），
     下界敌对生成列表改为凋灵骷髅；新增 `TestWitherSkeletonNetherMob`。
-  仍未实现：烈焰人/岩浆怪/恶魂/猪灵等下界生物、末地扩展生物（末影螨等）、
-  矿车/船等实体载具与骑乘；幼年变体只有成长计时，没有喂食加速/繁殖。
+  本批继续补齐生物交互与新的下界/末地生成：
+  - **喂食与繁殖**：按原版食物标签（`cow_food`/`pig_food`/`sheep_food`/
+    `chicken_food`/`rabbit_food`）实现 Interact 交互；幼年喂食一次减少当前
+    剩余成长的 10%，成年进入 600 tick 求偶（实体事件 18 爱心粒子）；
+    两只同类求偶个体靠近后生成幼年个体、双方进入 6000 tick 冷却并掉落
+    1–7 经验；求偶/冷却随 `entities.json` 持久化；新增
+    `TestFeedBabyCowSpeedsGrowth`、`TestBreedTwoCowsSpawnsBaby`。
+  - **挤奶**：成年牛 + 桶 → 奶桶并播放 `item.bucket.fill`；新增
+    `TestMilkCowWithBucket`。
+  - **岩浆怪**：下界敌对生成、近战 4 点、火焰免疫、岩浆膏掉落（不实现
+    分裂/体型变化）；下界自然生成列表加入岩浆怪。
+  - **末地生成**：末地敌对自然生成改为末影人（不再错误生成主世界怪物）。
+  - 协议：`ParseInteractDetails` 完整解析交互位置/手/潜行标志（此前只读
+    实体 ID 与动作，交互动作被直接忽略）。
+  仍未实现：烈焰人/恶魂/猪灵等下界生物、末地扩展生物（末影螨等）、
+  矿车/船等实体载具与骑乘；繁殖没有喂食粒子/音效、幼年个体没有
+  `FollowParentGoal`，岩浆怪不分裂。
 
 - [x] 光照引擎（天空光/方块光传播与增量更新、Light Update 下发）：
   逐 section nibble 数组、按列天空光初始化 + 队列 BFS、方块光 BFS 增删光、
@@ -1540,6 +1560,9 @@
   封闭无光/树荫不生长）；僵尸/骷髅使用 `canSeeSky`（天空光 15）判定阳光燃烧；
   敌对刷怪使用 `Monster.isDarkEnoughToSpawn` 的维度亮度参数与方块光/天空光组合。
   区块未加载/光照未就绪时统一保守回退（农业不生长、刷怪拒绝、阳光不点燃）。
+  本批修复光照持久化的并发越界：编码前按“光照未就绪”只预留 1 字节，
+  而光照可能在估算大小与写入之间完成计算，导致 `writeChunkLight` 越界
+  panic；现在始终按最大光照数组长度预留。
   本批完成光照持久化（区块负载 v14）：天空光/方块光 nibble 数组随区块保存，
   重载直接恢复而不再重新计算；`chunkLight.settledRevision` 与区块 revision
   对齐，方块修改与光照更新之间取得的保存快照（可能过期）只写 0 标记、加载后重算。
