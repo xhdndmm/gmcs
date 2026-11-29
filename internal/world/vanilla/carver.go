@@ -301,7 +301,7 @@ func (c *carvingContext) carveCaves(definition carverDefinition, sourceX, source
 			roomRadius := float32(1) + random.nextFloat()*6
 			// CaveWorldCarver.createRoom：水平半径 = 1.5 + sin(pi/2) * roomRadius，
 			// 垂直半径 = 水平半径 * yScale。
-			horizontalRadius := 1.5 + float64(float32(math.Sin(math.Pi/2))*roomRadius)
+			horizontalRadius := 1.5 + float64(mthSin(math.Pi/2)*roomRadius)
 			verticalRadius := horizontalRadius * float64(yScale)
 			c.carveEllipsoid(x+1, y, z, horizontalRadius, verticalRadius, horizontalRadius, definition, shouldSkip)
 			tunnelCount += random.nextIntBounded(4)
@@ -334,14 +334,14 @@ func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64
 	branch := random.nextIntBounded(6) == 0
 	yawChange, pitchChange := float32(0), float32(0)
 	for step := start; step < length; step++ {
-		radius := 1.5 + float64(float32(math.Sin(math.Pi*float64(float32(step)/float32(length))))*thickness)
+		radius := 1.5 + float64(mthSin(math.Pi*float64(float32(step)/float32(length)))*thickness)
 		radiusX := radius * horizontal
 		radiusY := radius * vertical
 		radiusZ := radius * horizontal
-		cosPitch := float32(math.Cos(float64(pitch)))
-		x += float64(float32(math.Cos(float64(yaw))) * cosPitch)
-		y += float64(float32(math.Sin(float64(pitch))))
-		z += float64(float32(math.Sin(float64(yaw))) * cosPitch)
+		cosPitch := mthCos(float64(pitch))
+		x += float64(mthCos(float64(yaw)) * cosPitch)
+		y += float64(mthSin(float64(pitch)))
+		z += float64(mthSin(float64(yaw)) * cosPitch)
 		if branch {
 			pitch *= 0.92
 		} else {
@@ -403,15 +403,15 @@ func (c *carvingContext) doCarveCanyon(definition carverDefinition, seed int64, 
 	}
 	yawChange, pitchChange := float32(0), float32(0)
 	for step := 0; step < length; step++ {
-		radius := 1.5 + float64(float32(math.Sin(math.Pi*float64(float32(step)/float32(length))))*thickness)
+		radius := 1.5 + float64(mthSin(math.Pi*float64(float32(step)/float32(length)))*thickness)
 		horizontalRadius := radius * float64(definition.shape.horizontalRadiusFactor.sample(random))
 		// CanyonWorldCarver.doCarve 的垂直半径基准是“已乘水平因子后的半径”
 		// 再乘 yScale；不能拿未乘水平因子的 radius 直接乘 yScale。
 		verticalRadius := canyonVerticalRadius(definition, random, horizontalRadius*float64(yScale), float32(length), float32(step))
-		cosPitch := float32(math.Cos(float64(verticalRotation)))
-		x += float64(float32(math.Cos(float64(yaw))) * cosPitch)
-		y += float64(float32(math.Sin(float64(verticalRotation))))
-		z += float64(float32(math.Sin(float64(yaw))) * cosPitch)
+		cosPitch := mthCos(float64(verticalRotation))
+		x += float64(mthCos(float64(yaw)) * cosPitch)
+		y += float64(mthSin(float64(verticalRotation)))
+		z += float64(mthSin(float64(yaw)) * cosPitch)
 		verticalRotation = verticalRotation*0.7 + pitchChange*0.05
 		yaw = yaw + yawChange*0.05
 		pitchChange *= 0.8
@@ -515,3 +515,9 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 }
 
 // carverRandom 是 carver 取样层的随机源接口（高度/浮点提供器共用）。
+
+// mthCos 复刻 Mth.cos(double)：cos 查表等价于 sin 表偏移 16384 项。
+func mthCos(value float64) float32 {
+	index := int(int64(value*10430.378350470453+16384.0) & 0xFFFF)
+	return mthSinTable[index]
+}

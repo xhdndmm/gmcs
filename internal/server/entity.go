@@ -9,6 +9,7 @@ import (
 	"math"
 	"time"
 
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/world"
 )
@@ -119,6 +120,9 @@ const (
 	mobLoveTicks = 600
 	// mobBreedCooldownTicks 是繁殖后/幼年出生后的成长冷却（原版 6000 tick）。
 	mobBreedCooldownTicks = 6000
+	// 鸡下蛋倒计时范围（原版 Chicken：nextInt(6000)+6000）。
+	mobChickenEggMinTicks = 6000
+	mobChickenEggMaxTicks = 12000
 )
 
 // mobKind 是服务器支持的生物种类。
@@ -306,6 +310,8 @@ type mob struct {
 	// 是繁殖后的冷却（原版 ageUp(6000) 前不能再求偶）。
 	LoveTicks     int
 	BreedCooldown int
+	// EggTicks 是鸡下一次下蛋的倒计时（原版 Chicken.eggTime，6000–12000 tick）。
+	EggTicks int
 
 	AttackCooldown int
 	// WasInRange 记录上一帧是否处于可攻击状态（用于进入攻击距离时的抬手）。
@@ -528,6 +534,7 @@ func (s *Server) tickMobs(players []*session) {
 	envs := scratch.envs[:0]
 	ageUps := scratch.ageUps[:0]
 	births := scratch.births[:0]
+	eggs := scratch.eggs[:0]
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -540,6 +547,7 @@ func (s *Server) tickMobs(players []*session) {
 		scratch.envs = envs
 		scratch.ageUps = ageUps
 		scratch.births = births
+		scratch.eggs = eggs
 	}()
 
 	s.entityMu.Lock()
@@ -640,6 +648,17 @@ func (s *Server) tickMobs(players []*session) {
 						)
 					}
 				}
+			}
+		}
+		// 成年鸡下蛋：原版 Chicken.aiStep 每 6000–12000 tick 在脚下生成鸡蛋。
+		if m.Kind == mobChicken && !m.Baby {
+			if m.EggTicks <= 0 {
+				m.EggTicks = mobChickenEggMinTicks
+			}
+			m.EggTicks--
+			if m.EggTicks <= 0 {
+				m.EggTicks = mobChickenEggMinTicks + s.nextInt(mobChickenEggMaxTicks-mobChickenEggMinTicks+1)
+				eggs = append(eggs, pendingEgg{dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
 			}
 		}
 		if stats.stationary {
@@ -853,6 +872,12 @@ func (s *Server) tickMobs(players []*session) {
 			s.broadcastToNearby(dim, packet, x, z, players)
 		}
 		s.spawnXPOrbs(birth.dim, birth.x, birth.y+0.5, birth.z, 1+int32(s.nextInt(7)))
+	}
+	for _, egg := range eggs {
+		stack, err := item.FromName("minecraft:egg", 1)
+		if err == nil {
+			s.spawnItem(egg.dim, stack, egg.x, egg.y+0.3, egg.z, 0, 0.05, 0, mobDropPickupDelay)
+		}
 	}
 	for _, packet := range ageUps {
 		s.broadcastToNearby(packet.dim, packet.packet, packet.x, packet.z, players)

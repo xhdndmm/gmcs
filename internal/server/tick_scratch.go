@@ -25,6 +25,7 @@ type tickScratch struct {
 	envs       []mobEnvironment
 	ageUps     []pendingPacket
 	births     []pendingBirth
+	eggs       []pendingEgg
 
 	// 掉落物 Tick。
 	itemMoves    []pendingPacket
@@ -86,6 +87,12 @@ type insideCheck struct {
 type pendingBirth struct {
 	dim     world.Dimension
 	kind    mobKind
+	x, y, z float64
+}
+
+// pendingEgg 是一次鸡下蛋（解锁后生成掉落物，避免 spawnItem 重入 entityMu）。
+type pendingEgg struct {
+	dim     world.Dimension
 	x, y, z float64
 }
 

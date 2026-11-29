@@ -1540,6 +1540,8 @@
     `TestFeedBabyCowSpeedsGrowth`、`TestBreedTwoCowsSpawnsBaby`。
   - **挤奶**：成年牛 + 桶 → 奶桶并播放 `item.bucket.fill`；新增
     `TestMilkCowWithBucket`。
+  - **鸡蛋**：成年鸡每 6000–12000 tick 在脚下生成鸡蛋掉落物，倒计时随
+    `entities.json` 的 `egg_ticks` 持久化；新增 `TestChickenLaysEgg`。
   - **岩浆怪**：下界敌对生成、近战 4 点、火焰免疫、岩浆膏掉落（不实现
     分裂/体型变化）；下界自然生成列表加入岩浆怪。
   - **末地生成**：末地敌对自然生成改为末影人（不再错误生成主世界怪物）。

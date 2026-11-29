@@ -188,6 +188,8 @@ type mobRecord struct {
 	// 6000 tick 冷却）；旧存档缺省为 0。
 	LoveTicks     int `json:"love_ticks,omitempty"`
 	BreedCooldown int `json:"breed_cooldown,omitempty"`
+	// EggTicks 是鸡的下蛋倒计时（原版 EggLayTime）。
+	EggTicks int `json:"egg_ticks,omitempty"`
 }
 
 // saveEntities 把全部维度中的生物、掉落物与箭矢写入各自目录（原子写入）。
@@ -397,6 +399,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		if mobKinds[kind].ageable && !m.Baby {
 			m.LoveTicks = clampStoredInt(record.LoveTicks, 0, mobLoveTicks)
 			m.BreedCooldown = clampStoredInt(record.BreedCooldown, 0, mobBreedCooldownTicks)
+		}
+		if kind == mobChicken {
+			m.EggTicks = clampStoredInt(record.EggTicks, 1, mobChickenEggMaxTicks)
 		}
 		m.HeadYaw = m.Yaw
 		s.mobs[m.ID] = m

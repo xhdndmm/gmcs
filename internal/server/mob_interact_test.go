@@ -110,3 +110,33 @@ func TestMilkCowWithBucket(t *testing.T) {
 		t.Fatalf("挤奶后手持物品 = %+v", got)
 	}
 }
+
+// TestChickenLaysEgg 验证成年鸡倒计时归零后在脚下生成鸡蛋并重置倒计时。
+func TestChickenLaysEgg(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	instance, _ := joinServer(t, cfg, "EggFarmer")
+	player := activeSession(t, instance, "EggFarmer")
+	x, y, z := instance.spawnPositionFor(world.DimensionOverworld)
+	chicken := instance.addMob(world.DimensionOverworld, mobChicken, x+2, y, z)
+	chicken.Baby = false
+	chicken.AgeTicks = 0
+	chicken.EggTicks = 1
+
+	instance.tickMobs([]*session{player})
+
+	if chicken.EggTicks < mobChickenEggMinTicks || chicken.EggTicks > mobChickenEggMaxTicks {
+		t.Fatalf("下蛋后倒计时 = %d", chicken.EggTicks)
+	}
+	eggs := 0
+	instance.entityMu.Lock()
+	for _, e := range instance.items {
+		if isItem(e.Stack, "minecraft:egg") {
+			eggs++
+		}
+	}
+	instance.entityMu.Unlock()
+	if eggs != 1 {
+		t.Fatalf("鸡蛋掉落物数量 = %d, want 1", eggs)
+	}
+}

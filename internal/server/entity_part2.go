@@ -516,6 +516,9 @@ func (s *Server) addMob(dim world.Dimension, kind mobKind, x, y, z float64) *mob
 		Z:      z,
 		Health: stats.health,
 	}
+	if kind == mobChicken {
+		m.EggTicks = mobChickenEggMinTicks + s.nextInt(mobChickenEggMaxTicks-mobChickenEggMinTicks+1)
+	}
 	// 原版 AgeableMob.finalizeSpawn：nextFloat() < 0.05 生成幼年个体。
 	if stats.ageable && s.nextRandom()%20 == 0 {
 		m.Baby = true
