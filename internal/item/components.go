@@ -312,7 +312,7 @@ func (s Stack) SuspiciousStewEffects() ([]StewEffect, bool) {
 	effects := make([]StewEffect, 0, count)
 	for i := int32(0); i < count; i++ {
 		id, next, err := readVarInt(payload, offset)
-		if err != nil || id < 0 || int(id) >= registry.SyncEntryCount("minecraft:mob_effect") {
+		if err != nil || id < 0 || int(id) >= registry.StaticEntryCount("minecraft:mob_effect") {
 			return nil, false
 		}
 		offset = next

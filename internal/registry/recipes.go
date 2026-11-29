@@ -25,22 +25,35 @@ type PropertySet struct {
 	Items []int32
 }
 
+// CraftedResult 是配方匹配结果（产物物品、数量与内嵌组件）。
+type CraftedResult struct {
+	ItemID      int32
+	Count       int32
+	StewEffects []StewEffect
+}
+
 // MatchCrafting 在合成格中查找配方并返回产物。
 // grid 为 width×height 行优先物品 ID（0 = 空格）；找不到配方时 ok 为 false。
 func MatchCrafting(grid []int32, width, height int32) (result int32, count int32, ok bool) {
+	crafted, ok := MatchCraftingResult(grid, width, height)
+	return crafted.ItemID, crafted.Count, ok
+}
+
+// MatchCraftingResult 在合成格中查找配方并返回含组件的完整产物。
+func MatchCraftingResult(grid []int32, width, height int32) (CraftedResult, bool) {
 	if int32(len(grid)) != width*height {
-		return 0, 0, false
+		return CraftedResult{}, false
 	}
 	if r, ok := matchShaped(grid, width, height); ok {
-		return r.Result, r.ResultCount, true
+		return CraftedResult{ItemID: r.Result, Count: r.ResultCount, StewEffects: r.StewEffects}, true
 	}
 	if r, ok := matchShapeless(grid, width, height); ok {
-		return r.Result, r.ResultCount, true
+		return CraftedResult{ItemID: r.Result, Count: r.ResultCount, StewEffects: r.StewEffects}, true
 	}
 	if r, ok := matchTransmute(grid); ok {
-		return r.Result, r.ResultCount, true
+		return CraftedResult{ItemID: r.Result, Count: r.ResultCount}, true
 	}
-	return 0, 0, false
+	return CraftedResult{}, false
 }
 
 // matchTransmute 匹配 crafting_transmute：合成格恰好包含一个 Input 物品与

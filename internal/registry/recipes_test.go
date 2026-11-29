@@ -310,3 +310,29 @@ func TestMatchCraftingTransmute(t *testing.T) {
 		t.Fatal("多余材料不应匹配 transmute")
 	}
 }
+
+// TestMatchCraftingSuspiciousStewEffects 验证可疑炖菜配方携带结果组件：
+// 碗 + 红/褐蘑菇 + 虞美人 → 炖菜 + 夜视 100 tick。
+func TestMatchCraftingSuspiciousStewEffects(t *testing.T) {
+	grid := []int32{
+		itemID(t, "minecraft:bowl"),
+		itemID(t, "minecraft:brown_mushroom"),
+		itemID(t, "minecraft:red_mushroom"),
+		itemID(t, "minecraft:poppy"),
+		0, 0, 0, 0, 0,
+	}
+	result, ok := MatchCraftingResult(grid, 3, 3)
+	if !ok || result.ItemID != itemID(t, "minecraft:suspicious_stew") || result.Count != 1 {
+		t.Fatalf("可疑炖菜配方匹配失败：%+v ok=%v", result, ok)
+	}
+	if len(result.StewEffects) != 1 {
+		t.Fatalf("效果数量 = %d", len(result.StewEffects))
+	}
+	nightVision, ok := StaticEntryID("minecraft:mob_effect", "minecraft:night_vision")
+	if !ok {
+		t.Fatal("缺少夜视效果 ID")
+	}
+	if effect := result.StewEffects[0]; effect.Effect != nightVision || effect.Duration != 100 {
+		t.Fatalf("效果 = %+v（夜视 ID %d）", effect, nightVision)
+	}
+}

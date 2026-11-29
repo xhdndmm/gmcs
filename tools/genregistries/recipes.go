@@ -75,6 +75,15 @@ type parsedRecipe struct {
 	template    recipeIngredientSpec
 	base        recipeIngredientSpec
 	addition    recipeIngredientSpec
+	// stewEffects 是产物内嵌的 minecraft:suspicious_stew_effects 组件
+	// （原版配方 JSON 直接给出效果注册名与持续时间）。
+	stewEffects []parsedStewEffect
+}
+
+// parsedStewEffect 是配方结果中的一条可疑炖菜效果。
+type parsedStewEffect struct {
+	ID       string `json:"id"`
+	Duration int32  `json:"duration"`
 }
 
 // collectRecipes 读取 jar 中 data/minecraft/recipe/*.json 并解析配方。
@@ -164,9 +173,26 @@ func parseRecipeFile(content []byte, baseName string) (parsedRecipe, bool, error
 		if raw.Result == nil || raw.Result.ID == "" {
 			return parsedRecipe{}, false, nil
 		}
-		// 结果带组件（如可疑的炖菜）需要物品组件支持，跳过。
+		// 结果组件：目前只支持可疑炖菜的 effects（配方 JSON 直接给出效果与
+		// 持续时间）。其他结果组件仍跳过，避免生成语义不完整的配方。
 		if len(raw.Result.Components) > 0 && string(raw.Result.Components) != "{}" {
-			return parsedRecipe{}, false, nil
+			var components map[string]json.RawMessage
+			if err := json.Unmarshal(raw.Result.Components, &components); err != nil {
+				return parsedRecipe{}, false, fmt.Errorf("解析结果组件：%w", err)
+			}
+			effectsRaw, ok := components["minecraft:suspicious_stew_effects"]
+			if !ok || len(components) != 1 {
+				return parsedRecipe{}, false, nil
+			}
+			if err := json.Unmarshal(effectsRaw, &recipe.stewEffects); err != nil {
+				return parsedRecipe{}, false, fmt.Errorf("解析可疑炖菜效果：%w", err)
+			}
+			for i := range recipe.stewEffects {
+				recipe.stewEffects[i].ID = normalizeEntryName(recipe.stewEffects[i].ID)
+				if recipe.stewEffects[i].Duration < 0 {
+					return parsedRecipe{}, false, fmt.Errorf("可疑炖菜效果持续时间非法")
+				}
+			}
 		}
 		recipe.result = normalizeEntryName(raw.Result.ID)
 		recipe.resultCount = raw.Result.Count
@@ -311,6 +337,12 @@ type recipeTables struct {
 
 type resolvedIngredient []int32
 
+// resolvedStewEffect 是已解析为注册表 ID 的可疑炖菜效果。
+type resolvedStewEffect struct {
+	effect   int32
+	duration int32
+}
+
 type resolvedShapedRecipe struct {
 	name        string
 	group       string
@@ -320,6 +352,7 @@ type resolvedShapedRecipe struct {
 	ingredients []resolvedIngredient
 	result      int32
 	resultCount int32
+	stewEffects []resolvedStewEffect
 }
 
 type resolvedShapelessRecipe struct {
@@ -328,6 +361,7 @@ type resolvedShapelessRecipe struct {
 	ingredients []resolvedIngredient
 	result      int32
 	resultCount int32
+	stewEffects []resolvedStewEffect
 }
 
 type resolvedCookingRecipe struct {
@@ -339,6 +373,7 @@ type resolvedCookingRecipe struct {
 	resultCount int32
 	experience  float64
 	cookTime    int32
+	stewEffects []resolvedStewEffect
 }
 
 // resolvedStonecuttingRecipe 是切石机配方（单个原料 → 产物）。
@@ -371,7 +406,7 @@ type resolvedSmithingTrimRecipe struct {
 }
 
 // resolveRecipes 把配方原料展开为物品 ID 集合。
-func resolveRecipes(recipes []parsedRecipe, itemIDs map[string]int32, itemTags map[string][]int32) (*recipeTables, error) {
+func resolveRecipes(recipes []parsedRecipe, itemIDs map[string]int32, itemTags map[string][]int32, mobEffectIDs map[string]int32) (*recipeTables, error) {
 	tables := &recipeTables{}
 	resolve := func(spec recipeIngredientSpec) (resolvedIngredient, error) {
 		seen := make(map[int32]bool)
@@ -404,6 +439,20 @@ func resolveRecipes(recipes []parsedRecipe, itemIDs map[string]int32, itemTags m
 		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 		return ids, nil
 	}
+	resolveStew := func(recipe parsedRecipe) ([]resolvedStewEffect, error) {
+		if len(recipe.stewEffects) == 0 {
+			return nil, nil
+		}
+		effects := make([]resolvedStewEffect, 0, len(recipe.stewEffects))
+		for _, effect := range recipe.stewEffects {
+			id, ok := mobEffectIDs[effect.ID]
+			if !ok {
+				return nil, fmt.Errorf("配方 %s 引用未知效果 %s", recipe.name, effect.ID)
+			}
+			effects = append(effects, resolvedStewEffect{effect: id, duration: effect.Duration})
+		}
+		return effects, nil
+	}
 	for _, recipe := range recipes {
 		if recipe.smithingTrim {
 			template, err := resolve(recipe.template)
@@ -428,6 +477,10 @@ func resolveRecipes(recipes []parsedRecipe, itemIDs map[string]int32, itemTags m
 		if !ok {
 			// 结果物品不在注册表中（版本差异），跳过而非报错。
 			continue
+		}
+		stewEffects, err := resolveStew(recipe)
+		if err != nil {
+			return nil, err
 		}
 		switch {
 		case recipe.stonecutting:
@@ -459,7 +512,7 @@ func resolveRecipes(recipes []parsedRecipe, itemIDs map[string]int32, itemTags m
 			resolved := resolvedShapedRecipe{
 				name: recipe.name, group: recipe.group,
 				width: int32(recipe.width), height: int32(recipe.height),
-				result: result, resultCount: recipe.resultCount,
+				result: result, resultCount: recipe.resultCount, stewEffects: stewEffects,
 			}
 			keyIndex := make(map[string]int32)
 			for y, row := range recipe.pattern {
@@ -495,7 +548,7 @@ func resolveRecipes(recipes []parsedRecipe, itemIDs map[string]int32, itemTags m
 		case len(recipe.ingredients) > 1 || recipe.cookTime == 0:
 			resolved := resolvedShapelessRecipe{
 				name: recipe.name, group: recipe.group,
-				result: result, resultCount: recipe.resultCount,
+				result: result, resultCount: recipe.resultCount, stewEffects: stewEffects,
 			}
 			for _, spec := range recipe.ingredients {
 				ids, err := resolve(spec)
@@ -514,10 +567,23 @@ func resolveRecipes(recipes []parsedRecipe, itemIDs map[string]int32, itemTags m
 				name: recipe.name, group: recipe.group, kind: recipe.kind,
 				ingredient: ids, result: result, resultCount: recipe.resultCount,
 				experience: recipe.experience, cookTime: recipe.cookTime,
+				stewEffects: stewEffects,
 			})
 		}
 	}
 	return tables, nil
+}
+
+// writeStewEffects 追加配方字面量的 StewEffects 字段（无效果时不写）。
+func writeStewEffects(out *bytes.Buffer, effects []resolvedStewEffect) {
+	if len(effects) == 0 {
+		return
+	}
+	out.WriteString("StewEffects: []StewEffect{")
+	for _, effect := range effects {
+		fmt.Fprintf(out, "{Effect: %d, Duration: %d}, ", effect.effect, effect.duration)
+	}
+	out.WriteString("}, ")
 }
 
 // writeRecipes 生成 recipes_generated.go。
@@ -542,11 +608,14 @@ func writeRecipes(outDir, version string, tables *recipeTables) error {
 	out.WriteString("	// CookingSmoking 是烟熏炉配方（100 tick，仅食物）。\n	CookingSmoking\n")
 	out.WriteString("	// CookingCampfire 是营火配方（600 tick）。\n	CookingCampfire\n)\n\n")
 
+	out.WriteString("// StewEffect 是配方产物内嵌的一条可疑炖菜效果（效果注册表 ID + 持续时间）。\n")
+	out.WriteString("type StewEffect struct {\n	Effect   int32\n	Duration int32\n}\n\n")
 	out.WriteString("// ShapedRecipe 是有序合成配方。Cells 为 Width×Height 行优先网格，\n")
 	out.WriteString("// -1 表示空格，其余值为 Ingredients 的下标（同一原料可复用）。\n")
 	out.WriteString("type ShapedRecipe struct {\n")
 	out.WriteString("	Name        string\n	Group       string\n	Width       int32\n	Height      int32\n")
-	out.WriteString("	Cells       []int32\n	Ingredients []Ingredient\n	Result      int32\n	ResultCount int32\n}\n\n")
+	out.WriteString("	Cells       []int32\n	Ingredients []Ingredient\n	Result      int32\n	ResultCount int32\n")
+	out.WriteString("	StewEffects []StewEffect\n}\n\n")
 
 	out.WriteString("// ShapedRecipes 保存全部有序合成配方。\n")
 	out.WriteString("var ShapedRecipes = []ShapedRecipe{\n")
@@ -575,7 +644,7 @@ func writeRecipes(outDir, version string, tables *recipeTables) error {
 	out.WriteString("// ShapelessRecipe 是无序合成配方。\n")
 	out.WriteString("type ShapelessRecipe struct {\n")
 	out.WriteString("	Name        string\n	Group       string\n	Ingredients []Ingredient\n")
-	out.WriteString("	Result      int32\n	ResultCount int32\n}\n\n")
+	out.WriteString("	Result      int32\n	ResultCount int32\n	StewEffects []StewEffect\n}\n\n")
 	out.WriteString("// ShapelessRecipes 保存全部无序合成配方。\n")
 	out.WriteString("var ShapelessRecipes = []ShapelessRecipe{\n")
 	for _, recipe := range tables.shapeless {
@@ -588,14 +657,16 @@ func writeRecipes(outDir, version string, tables *recipeTables) error {
 			}
 			out.WriteString("}, ")
 		}
-		out.WriteString("}},\n")
+		out.WriteString("}, ")
+		writeStewEffects(&out, recipe.stewEffects)
+		out.WriteString("},\n")
 	}
 	out.WriteString("}\n\n")
 
 	out.WriteString("// CookingRecipe 是烹饪类配方（熔炉/高炉/烟熏炉/营火）。\n")
 	out.WriteString("type CookingRecipe struct {\n")
 	out.WriteString("	Name        string\n	Group       string\n	Kind        CookingKind\n	Ingredient  Ingredient\n")
-	out.WriteString("	Result      int32\n	ResultCount int32\n	Experience  float64\n	CookTime    int32\n}\n\n")
+	out.WriteString("	Result      int32\n	ResultCount int32\n	Experience  float64\n	CookTime    int32\n	StewEffects []StewEffect\n}\n\n")
 	out.WriteString("// CookingRecipes 保存全部烹饪配方。\n")
 	out.WriteString("var CookingRecipes = []CookingRecipe{\n")
 	for _, recipe := range tables.cooking {
@@ -607,7 +678,9 @@ func writeRecipes(outDir, version string, tables *recipeTables) error {
 			}
 			fmt.Fprintf(&out, "%d", id)
 		}
-		out.WriteString("}},\n")
+		out.WriteString("}, ")
+		writeStewEffects(&out, recipe.stewEffects)
+		out.WriteString("},\n")
 	}
 	out.WriteString("}\n\n")
 

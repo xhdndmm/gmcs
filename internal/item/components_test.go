@@ -163,3 +163,16 @@ func containsVarInt(data []byte, value int32) bool {
 	}
 	return false
 }
+
+func TestSuspiciousStewEffectsComponent(t *testing.T) {
+	stack := Empty().WithSuspiciousStewEffects([]StewEffect{{Effect: 15, Duration: 100}})
+	effects, ok := stack.SuspiciousStewEffects()
+	if !ok || len(effects) != 1 || effects[0].Effect != 15 || effects[0].Duration != 100 {
+		t.Fatalf("effects = %+v ok=%v", effects, ok)
+	}
+	// 越界效果 ID 必须被拒绝（防止损坏组件被当作有效效果）。
+	bad := Empty().WithComponent(ComponentSuspiciousStewEffect, []byte{1, 0x7f, 100})
+	if _, ok := bad.SuspiciousStewEffects(); ok {
+		t.Fatal("越界效果 ID 未被拒绝")
+	}
+}

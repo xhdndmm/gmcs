@@ -93,6 +93,7 @@ var staticTagRegistries = map[string]string{
 // 分别用于打开容器窗口与方块实体数据。
 var staticIDRegistries = []string{
 	"minecraft:entity_type",
+	"minecraft:mob_effect",
 	"minecraft:sound_event",
 	"minecraft:block",
 	"minecraft:menu",
@@ -239,7 +240,8 @@ func main() {
 	for _, tag := range generated.tags["minecraft:item"] {
 		itemTags[tag.name] = tag.entries
 	}
-	recipeTables, err := resolveRecipes(recipeList, itemIDs, itemTags)
+	recipeTables, err := resolveRecipes(
+		recipeList, itemIDs, itemTags, generated.staticIDs["minecraft:mob_effect"])
 	if err != nil {
 		fatal("展开配方原料：%v", err)
 	}

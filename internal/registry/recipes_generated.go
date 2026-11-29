@@ -6,8 +6,8 @@
 //
 // 数据来源：官方客户端/服务端 jar 内置数据包的配方文件；原料标签在生成期展开为物品 ID。
 // 支持 crafting_shaped / crafting_shapeless / 四类烹饪 / stonecutting /
-// smithing_transform / smithing_trim；crafting_transmute 见
-// recipes_transmute_generated.go；其余 crafting_special_* 仍不生成。
+// smithing_transform / smithing_trim；crafting_transmute / crafting_special_* 不生成
+// （它们需要额外的匹配逻辑或组件支持，见 docs/TODO.md）。
 
 package registry
 
@@ -28,6 +28,12 @@ const (
 	CookingCampfire
 )
 
+// StewEffect 是配方产物内嵌的一条可疑炖菜效果（效果注册表 ID + 持续时间）。
+type StewEffect struct {
+	Effect   int32
+	Duration int32
+}
+
 // ShapedRecipe 是有序合成配方。Cells 为 Width×Height 行优先网格，
 // -1 表示空格，其余值为 Ingredients 的下标（同一原料可复用）。
 type ShapedRecipe struct {
@@ -39,6 +45,7 @@ type ShapedRecipe struct {
 	Ingredients []Ingredient
 	Result      int32
 	ResultCount int32
+	StewEffects []StewEffect
 }
 
 // ShapedRecipes 保存全部有序合成配方。
@@ -1464,6 +1471,7 @@ type ShapelessRecipe struct {
 	Ingredients []Ingredient
 	Result      int32
 	ResultCount int32
+	StewEffects []StewEffect
 }
 
 // ShapelessRecipes 保存全部无序合成配方。
@@ -1696,6 +1704,22 @@ var ShapelessRecipes = []ShapelessRecipe{
 	{Name: "minecraft:stone_button", Group: "", Result: 749, ResultCount: 1, Ingredients: []Ingredient{{1}}},
 	{Name: "minecraft:sugar_from_honey_bottle", Group: "sugar", Result: 1084, ResultCount: 3, Ingredients: []Ingredient{{1381}}},
 	{Name: "minecraft:sugar_from_sugar_cane", Group: "sugar", Result: 1084, ResultCount: 1, Ingredients: []Ingredient{{256}}},
+	{Name: "minecraft:suspicious_stew_from_allium", Group: "suspicious_stew", Result: 1340, ResultCount: 1, Ingredients: []Ingredient{{892}, {247}, {248}, {234}}, StewEffects: []StewEffect{{Effect: 11, Duration: 60}}},
+	{Name: "minecraft:suspicious_stew_from_azure_bluet", Group: "suspicious_stew", Result: 1340, ResultCount: 1, Ingredients: []Ingredient{{892}, {247}, {248}, {235}}, StewEffects: []StewEffect{{Effect: 14, Duration: 220}}},
+	{Name: "minecraft:suspicious_stew_from_blue_orchid", Group: "suspicious_stew", Result: 1340, ResultCount: 1, Ingredients: []Ingredient{{892}, {247}, {248}, {233}}, StewEffects: []StewEffect{{Effect: 22, Duration: 7}}},
+	{Name: "minecraft:suspicious_stew_from_closed_eyeblossom", Group: "suspicious_stew", Result: 1340, ResultCount: 1, Ingredients: []Ingredient{{892}, {247}, {248}, {231}}, StewEffects: []StewEffect{{Effect: 8, Duration: 140}}},
+	{Name: "minecraft:suspicious_stew_from_cornflower", Group: "suspicious_stew", Result: 1340, ResultCount: 1, Ingredients: []Ingredient{{892}, {247}, {248}, {241}}, StewEffects: []StewEffect{{Effect: 7, Duration: 100}}},
+	{Name: "minecraft:suspicious_stew_from_dandelion", Group: "suspicious_stew", Result: 1340, ResultCount: 1, Ingredients: []Ingredient{{892}, {247}, {248}, {229}}, StewEffects: []StewEffect{{Effect: 22, Duration: 7}}},
+	{Name: "minecraft:suspicious_stew_from_lily_of_the_valley", Group: "suspicious_stew", Result: 1340, ResultCount: 1, Ingredients: []Ingredient{{892}, {247}, {248}, {242}}, StewEffects: []StewEffect{{Effect: 18, Duration: 220}}},
+	{Name: "minecraft:suspicious_stew_from_open_eyeblossom", Group: "suspicious_stew", Result: 1340, ResultCount: 1, Ingredients: []Ingredient{{892}, {247}, {248}, {230}}, StewEffects: []StewEffect{{Effect: 14, Duration: 220}}},
+	{Name: "minecraft:suspicious_stew_from_orange_tulip", Group: "suspicious_stew", Result: 1340, ResultCount: 1, Ingredients: []Ingredient{{892}, {247}, {248}, {237}}, StewEffects: []StewEffect{{Effect: 17, Duration: 140}}},
+	{Name: "minecraft:suspicious_stew_from_oxeye_daisy", Group: "suspicious_stew", Result: 1340, ResultCount: 1, Ingredients: []Ingredient{{892}, {247}, {248}, {240}}, StewEffects: []StewEffect{{Effect: 9, Duration: 140}}},
+	{Name: "minecraft:suspicious_stew_from_pink_tulip", Group: "suspicious_stew", Result: 1340, ResultCount: 1, Ingredients: []Ingredient{{892}, {247}, {248}, {239}}, StewEffects: []StewEffect{{Effect: 17, Duration: 140}}},
+	{Name: "minecraft:suspicious_stew_from_poppy", Group: "suspicious_stew", Result: 1340, ResultCount: 1, Ingredients: []Ingredient{{892}, {247}, {248}, {232}}, StewEffects: []StewEffect{{Effect: 15, Duration: 100}}},
+	{Name: "minecraft:suspicious_stew_from_red_tulip", Group: "suspicious_stew", Result: 1340, ResultCount: 1, Ingredients: []Ingredient{{892}, {247}, {248}, {236}}, StewEffects: []StewEffect{{Effect: 17, Duration: 140}}},
+	{Name: "minecraft:suspicious_stew_from_torchflower", Group: "suspicious_stew", Result: 1340, ResultCount: 1, Ingredients: []Ingredient{{892}, {247}, {248}, {244}}, StewEffects: []StewEffect{{Effect: 15, Duration: 100}}},
+	{Name: "minecraft:suspicious_stew_from_white_tulip", Group: "suspicious_stew", Result: 1340, ResultCount: 1, Ingredients: []Ingredient{{892}, {247}, {248}, {238}}, StewEffects: []StewEffect{{Effect: 17, Duration: 140}}},
+	{Name: "minecraft:suspicious_stew_from_wither_rose", Group: "suspicious_stew", Result: 1340, ResultCount: 1, Ingredients: []Ingredient{{892}, {247}, {248}, {243}}, StewEffects: []StewEffect{{Effect: 19, Duration: 140}}},
 	{Name: "minecraft:tnt_minecart", Group: "", Result: 857, ResultCount: 1, Ingredients: []Ingredient{{746}, {854}}},
 	{Name: "minecraft:trapped_chest", Group: "", Result: 745, ResultCount: 1, Ingredients: []Ingredient{{331}, {744}}},
 	{Name: "minecraft:warped_button", Group: "wooden_button", Result: 762, ResultCount: 1, Ingredients: []Ingredient{{47}}},
@@ -1784,6 +1808,7 @@ type CookingRecipe struct {
 	ResultCount int32
 	Experience  float64
 	CookTime    int32
+	StewEffects []StewEffect
 }
 
 // CookingRecipes 保存全部烹饪配方。

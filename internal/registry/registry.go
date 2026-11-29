@@ -254,6 +254,11 @@ var staticNameIndex = sync.OnceValue(func() map[string]map[int32]string {
 	return index
 })
 
+// StaticEntryCount 返回静态注册表的条目数（用于校验客户端内置注册表 ID）。
+func StaticEntryCount(registryName string) int {
+	return len(StaticEntryIDs[registryName])
+}
+
 // StaticEntryName 查询静态注册表 ID 对应的条目名。
 func StaticEntryName(registryName string, id int32) (string, bool) {
 	name, ok := staticNameIndex()[registryName][id]

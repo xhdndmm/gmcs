@@ -228,11 +228,20 @@ func (b craftSlotBacking) resultOf(working []item.Stack) item.Stack {
 	if recipe, ok := specialCrafting(specialGrid); ok {
 		return recipe.result
 	}
-	result, count, ok := registry.MatchCrafting(ids, int32(b.state.width), int32(b.state.width))
+	result, ok := registry.MatchCraftingResult(ids, int32(b.state.width), int32(b.state.width))
 	if !ok {
 		return item.Empty()
 	}
-	return item.Stack{ItemID: result, Count: count}
+	stack := item.Stack{ItemID: result.ItemID, Count: result.Count}
+	// 可疑炖菜：原版配方结果内嵌 effects 组件（效果 ID + 持续时间）。
+	if len(result.StewEffects) > 0 {
+		effects := make([]item.StewEffect, 0, len(result.StewEffects))
+		for _, effect := range result.StewEffects {
+			effects = append(effects, item.StewEffect{Effect: effect.Effect, Duration: effect.Duration})
+		}
+		stack = stack.WithSuspiciousStewEffects(effects)
+	}
+	return stack
 }
 
 // repairCraftingResult 实现 crafting_special_repairitem：合成格恰好有两个
