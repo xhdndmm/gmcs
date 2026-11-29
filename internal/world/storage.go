@@ -532,12 +532,10 @@ func encodeChunkPayload(chunk *Chunk) []byte {
 	// 加上自定义名称与附魔列表的精确长度；
 	// 熔炉进度 4 个 varint 上限 20 字节。
 	size += 5
-	// v14 光照数组：flags + 两段长度前缀 + 两段 nibble 数据（仅已计算时）。
-	if chunk.lightReadyForStorage() {
-		size += 1 + 10 + 2*lightSectionsStored*lightSectionValues
-	} else {
-		size++
-	}
+	// v14 光照数组：flags + 两段长度前缀 + 两段 nibble 数据。
+	// 始终按最大长度预留：光照可能在“估算大小”与“写入”之间完成计算
+	// （两者不能同时持有 lightMu），只预留 1 字节会导致写越界。
+	size += 1 + 10 + 2*lightSectionsStored*lightSectionValues
 	for _, entity := range chunk.blockEntities {
 		size += 31 + len(entity.Items)*10
 		size += len(entity.SpawnerEntity) + 2 + 5*5
