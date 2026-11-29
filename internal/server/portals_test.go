@@ -116,7 +116,10 @@ func TestNetherPortalTravel(t *testing.T) {
 	sendPlayerPosition(t, conn, float64(baseX)+0.6, float64(y), float64(baseZ)+0.6, true)
 	expectPlayPacket(t, conn, protocol.PlayPacketIDRespawn)
 
-	deadline := time.Now().Add(5 * time.Second)
+	// Respawn 包在 syncChunks 之前就已写出；下界首次生成在 -race 下可能需要
+	// 数十秒。等 cooldown 被设置（teleportTo 返回后）才能确认传送完成，
+	// 不能用一个与区块生成无关的短超时。
+	deadline := time.Now().Add(playPacketTimeout)
 	for player.dimensionID() != world.DimensionNether || player.portalCooldown.Load() <= 0 {
 		if time.Now().After(deadline) {
 			t.Fatalf("player did not switch to the nether with a cooldown (dim=%v cooldown=%d)",
