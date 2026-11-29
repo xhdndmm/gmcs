@@ -50,7 +50,7 @@ func TestArrowHitsMobAtHighSpeed(t *testing.T) {
 	// 目标在 +2 格；一 tick 后箭矢终点约 +3 格（已越过生物），扫掠判定应命中。
 	zombie := instance.addMob(world.DimensionOverworld, mobZombie, spawnX, spawnY, spawnZ+2)
 	if arrow := instance.spawnArrow(world.DimensionOverworld, spawnX, spawnY+playerEyeHeight, spawnZ,
-		0, 0, 3, 6, player.entityID, 0, false); arrow == nil {
+		0, 0, 3, 6, player.entityID, 0, false, 0); arrow == nil {
 		t.Fatal("spawnArrow returned nil")
 	}
 	instance.tick()

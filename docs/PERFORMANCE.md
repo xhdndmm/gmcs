@@ -2114,6 +2114,20 @@ oracle 对 Change Difficulty/Update/Remove Mob Effect 通过。
 - 已知限制：配方书仍默认全部解锁，没有进度/解锁与通知/高亮事件；
   Place Recipe 仍只处理合成配方。
 
+### 3.63 药箭配方与命中效果
+
+- 新增 `crafting_special_tippedarrow`：合成格为 3×3、中心为滞留药水、其余
+  8 格为普通箭时，产出 8 支 `minecraft:tipped_arrow`，并复制中心药水的
+  `PotionID`（现有 `minecraft:potion_contents` 组件）。
+- 弓现在识别普通箭与药箭；发射时把箭矢物品的药水 ID 写入飞行实体，
+  命中玩家后通过既有 `applyPotionEffects` 施加对应效果。
+- 药箭 ID 随飞行箭矢持久化（`arrowRecord.potion`，旧 JSON 缺省为 0），
+  不改变区块存储版本。
+- 测试：`TestTippedArrowCraftingRecipe`、`TestBowFiresTippedArrow`、
+  `TestTippedArrowHitAppliesPotion`。
+- 已知限制：药箭命中生物暂不施加效果（生物状态效果模型未实现）；
+  尚未实现喷溅/滞留药水的直接投掷。
+
 ## 4. 尚未覆盖
 
 - 真实多玩家并发负载（登录风暴、区块流式加载压测、实体密度压力）；

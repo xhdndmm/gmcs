@@ -270,8 +270,8 @@ func TestItemPersistenceSanitizesInvalidState(t *testing.T) {
 	}
 }
 
-// TestArrowPersistence 验证箭矢（含速度与伤害）保存到 entities.json 并在
-// 重启后恢复。
+// TestArrowPersistence 验证箭矢（含速度、伤害与药水内容）保存到
+// entities.json 并在重启后恢复。
 func TestArrowPersistence(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
@@ -296,6 +296,7 @@ func TestArrowPersistence(t *testing.T) {
 		VelZ:     0.125,
 		Damage:   4,
 		AgeTicks: 37,
+		PotionID: 5,
 	}
 	first.arrows[saved.ID] = saved
 	first.entityMu.Unlock()
@@ -332,8 +333,8 @@ func TestArrowPersistence(t *testing.T) {
 	if got.VelX != 0.5 || got.VelY != -0.25 || got.VelZ != 0.125 {
 		t.Fatalf("restored velocity = (%v, %v, %v)", got.VelX, got.VelY, got.VelZ)
 	}
-	if got.Damage != 4 || got.AgeTicks != 37 {
-		t.Fatalf("restored damage/age = %v/%d", got.Damage, got.AgeTicks)
+	if got.Damage != 4 || got.AgeTicks != 37 || got.PotionID != 5 {
+		t.Fatalf("restored damage/age/potion = %v/%d/%d", got.Damage, got.AgeTicks, got.PotionID)
 	}
 	if got.ID <= 0 {
 		t.Fatalf("restored arrow has invalid entity ID %d", got.ID)

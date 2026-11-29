@@ -214,6 +214,9 @@ func (b craftSlotBacking) resultOf(working []item.Stack) item.Stack {
 	if result, ok := repairCraftingResult(grid, working, b.state.width); ok {
 		return result
 	}
+	if result, ok := tippedArrowCraftingResult(grid, working, b.state.width); ok {
+		return result
+	}
 	result, count, ok := registry.MatchCrafting(ids, int32(b.state.width), int32(b.state.width))
 	if !ok {
 		return item.Empty()
@@ -266,6 +269,48 @@ func repairCraftingResult(grid, working []item.Stack, width int) (item.Stack, bo
 		}
 	}
 	return result, true
+}
+
+// tippedArrowCraftingResult 实现 crafting_special_tippedarrow：
+// 3×3 合成格中心必须是一瓶滞留药水，其余 8 格必须是普通箭，
+// 产物为 8 支带相同药水内容的药箭（原版 TippedArrowRecipe）。
+func tippedArrowCraftingResult(grid, working []item.Stack, width int) (item.Stack, bool) {
+	if width != 3 {
+		return item.Stack{}, false
+	}
+	stacks := working
+	if stacks == nil {
+		stacks = grid
+	}
+	if len(stacks) < 10 {
+		return item.Stack{}, false
+	}
+	arrowID, err := registry.ItemID("minecraft:arrow")
+	if err != nil {
+		return item.Stack{}, false
+	}
+	tippedID, err := registry.ItemID("minecraft:tipped_arrow")
+	if err != nil {
+		return item.Stack{}, false
+	}
+	lingeringID, err := registry.ItemID("minecraft:lingering_potion")
+	if err != nil {
+		return item.Stack{}, false
+	}
+	center := stacks[1+4]
+	if center.IsEmpty() || center.ItemID != lingeringID {
+		return item.Stack{}, false
+	}
+	for i := 0; i < 9; i++ {
+		if i == 4 {
+			continue
+		}
+		stack := stacks[1+i]
+		if stack.IsEmpty() || stack.ItemID != arrowID {
+			return item.Stack{}, false
+		}
+	}
+	return item.Stack{ItemID: tippedID, Count: 8, PotionID: center.PotionID}, true
 }
 
 // consumeGrid 消耗一轮原料（每个占用格 −1）。

@@ -76,6 +76,8 @@ type arrowRecord struct {
 	VelZ     float64 `json:"velZ"`
 	Damage   float32 `json:"damage"`
 	AgeTicks int     `json:"ageTicks"`
+	// Potion 是药箭的药水内容（0 = 普通箭；N > 0 表示药水 ID N-1）。
+	Potion int32 `json:"potion,omitempty"`
 }
 
 // itemRecord 是一条持久化的掉落物（含速度/存活时间/拾取延迟；组件覆盖
@@ -252,6 +254,7 @@ func (s *Server) saveEntities() error {
 			VelZ:     a.VelZ,
 			Damage:   a.Damage,
 			AgeTicks: a.AgeTicks,
+			Potion:   a.PotionID,
 		})
 	}
 	for _, o := range s.xpOrbs {
@@ -443,6 +446,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			VelZ:     storedVelocity(record.VelZ),
 			Damage:   storedDamage(record.Damage),
 			AgeTicks: clampStoredInt(record.AgeTicks, 0, arrowLifetimeTicks),
+			PotionID: max(0, record.Potion),
 		}
 		s.arrows[a.ID] = a
 		restoredArrows++

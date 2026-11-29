@@ -57,13 +57,15 @@ func findArrowSlot(player *session) int {
 		if stack.IsEmpty() {
 			continue
 		}
-		if name, ok := registry.ItemName(stack.ItemID); ok && name == "minecraft:arrow" {
+		if name, ok := registry.ItemName(stack.ItemID); ok &&
+			(name == "minecraft:arrow" || name == "minecraft:tipped_arrow") {
 			return slot
 		}
 	}
 	stack := player.inventory.Get(item.SlotOffhand)
 	if !stack.IsEmpty() {
-		if name, ok := registry.ItemName(stack.ItemID); ok && name == "minecraft:arrow" {
+		if name, ok := registry.ItemName(stack.ItemID); ok &&
+			(name == "minecraft:arrow" || name == "minecraft:tipped_arrow") {
 			return item.SlotOffhand
 		}
 	}
@@ -112,6 +114,10 @@ func (s *Server) firePlayerBow(player *session) {
 	if !creative && arrowSlot < 0 {
 		return // 没有箭（无限附魔同样需要至少 1 支箭）
 	}
+	potionID := int32(0)
+	if arrowSlot >= 0 {
+		potionID = player.inventory.Get(arrowSlot).PotionID
+	}
 	if !creative && !infinity {
 		consumeArrow(player, arrowSlot)
 	}
@@ -127,7 +133,7 @@ func (s *Server) firePlayerBow(player *session) {
 	damage := float32(math.Ceil(speed * (bowBaseDamage + 0.5*float64(enchantLevel(bow, ids.power)))))
 	arrow := s.spawnArrow(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
 		dirX*speed, dirY*speed, dirZ*speed, damage, player.entityID,
-		enchantLevel(bow, ids.punch), enchantLevel(bow, ids.flame) > 0)
+		enchantLevel(bow, ids.punch), enchantLevel(bow, ids.flame) > 0, potionID)
 	if arrow == nil {
 		return
 	}

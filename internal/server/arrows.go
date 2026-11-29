@@ -10,6 +10,7 @@ import (
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -41,6 +42,8 @@ type arrowEntity struct {
 	Knockback int32
 	// Flame 表示火焰附魔（命中时点燃目标 5 秒）。
 	Flame bool
+	// PotionID 是药箭携带的药水内容（0 = 普通箭；N > 0 表示药水 ID N-1）。
+	PotionID int32
 }
 
 // explosionResistantBlocks 是爆炸不会摧毁的方块（与原版高爆炸抗性方块一致）。
@@ -62,7 +65,7 @@ var explosionResistantBlocks = map[string]bool{
 // spawnArrow 创建一个飞行中的箭并广播 Add Entity。
 // ownerID 为 0 表示生物/环境箭矢。
 func (s *Server) spawnArrow(dim world.Dimension, x, y, z, vx, vy, vz float64,
-	damage float32, ownerID int32, knockback int32, flame bool) *arrowEntity {
+	damage float32, ownerID int32, knockback int32, flame bool, potionID int32) *arrowEntity {
 	if !s.arrowsEnabled {
 		return nil
 	}
@@ -80,6 +83,7 @@ func (s *Server) spawnArrow(dim world.Dimension, x, y, z, vx, vy, vz float64,
 		OwnerID:   ownerID,
 		Knockback: knockback,
 		Flame:     flame,
+		PotionID:  potionID,
 	}
 	s.entityMu.Lock()
 	s.arrows[arrow.ID] = arrow
@@ -103,7 +107,7 @@ func (s *Server) fireArrow(p pendingArrow) {
 	}
 	speed := skeletonArrowSpeed
 	arrow := s.spawnArrow(p.dim, p.x, p.y, p.z,
-		dx/distance*speed, dy/distance*speed+0.08, dz/distance*speed, p.damage, 0, 0, false)
+		dx/distance*speed, dy/distance*speed+0.08, dz/distance*speed, p.damage, 0, 0, false, 0)
 	if arrow == nil {
 		return
 	}
@@ -159,6 +163,7 @@ type arrowHit struct {
 	x, y, z          float64
 	srcX, srcY, srcZ float64
 	flame            bool
+	potionID         int32
 }
 
 // arrowMobHit 是一次待结算的箭矢生物命中（env 持锁时收集，解锁后广播/掉落）。
@@ -290,7 +295,7 @@ func (s *Server) tickArrows(players []*session) {
 				hits = append(hits, arrowHit{
 					player: player, damage: a.Damage, x: a.X, y: a.Y, z: a.Z,
 					srcX: a.X - a.VelX, srcY: a.Y - a.VelY, srcZ: a.Z - a.VelZ,
-					flame: a.Flame,
+					flame: a.Flame, potionID: a.PotionID,
 				})
 				hitPlayer = true
 				break
@@ -333,9 +338,14 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	for _, hit := range hits {
 		position := [3]float64{hit.srcX, hit.srcY, hit.srcZ}
-		if s.damagePlayer(hit.player, hit.damage, "an arrow", 0, s.arrowDamageTypeID, &position) && hit.flame {
-			if hit.player.fireTicks.Load() < arrowFlameTicks {
+		if s.damagePlayer(hit.player, hit.damage, "an arrow", 0, s.arrowDamageTypeID, &position) {
+			if hit.flame && hit.player.fireTicks.Load() < arrowFlameTicks {
 				hit.player.fireTicks.Store(arrowFlameTicks)
+			}
+			if hit.potionID > 0 {
+				for _, packet := range s.applyPotionEffects(hit.player, registry.PotionEffectList(hit.potionID-1)) {
+					hit.player.tryWrite(packet)
+				}
 			}
 		}
 	}
