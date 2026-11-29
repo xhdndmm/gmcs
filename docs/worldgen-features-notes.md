@@ -119,3 +119,25 @@ tuff 位图，997 个 tuff）做逐方块回归：
 ```bash
 go test ./internal/world/vanilla -run TestOreTuffMatchesOfficialSnapshot -count=1
 ```
+
+## 6. 基础地形对拍补充（2026-11-29）
+
+用官方 1.21.11 服务端生成两类参考世界（数据包 `pack.mcmeta` 包含
+`pack_format/min_format/max_format=94`）：
+
+- 密度探针：`default_block=stone`、`default_fluid=air`、`sea_level=-65`、
+  关闭含水层/矿脉、表面规则恒为石头；
+- 空地物世界：群系 `features`/`carvers` 全空，关闭 ore veins。
+
+结果（种子 4321，区块 `-4..3`）：
+
+- `-density` 密度符号：**0 / 1,572,864**，密度函数图在整片区域内与官方一致；
+- 空地物基础地形：`r.0.0` 共 3220 个方块差异，几乎全部是
+  “官方 water/deepslate → gmcs air”，集中在负密度地下区域；
+- 因此残差不在密度，而在含水层/表面系统。对照 `euc$c` 字节码发现
+  `preliminarySurfaceLevelRange` 的末端应使用 `(J+M)*16+9`，且
+  `maxGridY = floorDiv(preliminary+12,12)+1`；已修正该两处 off-by-one。
+  在种子 4321 上该修正没有改变 3220 的计数，说明剩余差异主要来自含水层
+  格状态/压力的具体取值，而不是 maxGridY 门槛。
+- 下一步需要给官方 `NoiseBasedAquifer.computeSubstance` 做逐坐标 oracle
+  （或导出含水层状态快照），再定位格状态或压力差异。

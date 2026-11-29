@@ -336,11 +336,14 @@ func newAquifer(s *ChunkSampler) *Aquifer {
 
 	// 原版：preliminarySurfaceLevel 取格网格四角所在的最大地表高度，再加 8，
 	// 换算回格坐标得到 maxGridY。高于 maxGridY 的方块直接使用全局流体选择器。
+	// 原版 euc$c 构造函数：preliminarySurfaceLevel 的 x2/z2 使用
+	// (J+M)*16+9、(L+N)*16+9，即包含网格末端之后的一个格；
+	// gridY = floorDiv(preliminary+12, 12) + 1（字节码中的 "- -1"）。
 	preliminary := aquifer.preliminarySurfaceLevelRange(
 		aquiferGridToBlockXZ(grid.originX, 0), aquiferGridToBlockXZ(grid.originZ, 0),
-		aquiferGridToBlockXZ(grid.originX+grid.sizeX-1, 9), aquiferGridToBlockXZ(grid.originZ+grid.sizeZ-1, 9),
+		aquiferGridToBlockXZ(grid.originX+grid.sizeX, 9), aquiferGridToBlockXZ(grid.originZ+grid.sizeZ, 9),
 	) + 8
-	gridY := floorDiv(preliminary+12, 12) - 1
+	gridY := floorDiv(preliminary+12, 12) + 1
 	aquifer.maxGridY = aquiferGridToBlockY(gridY, 11) - 1
 	// aquifers_enabled=false 时原版用 Aquifer.createDisabled：不做插值，但仍
 	// 需要 preliminary_surface_level 供表面系统使用。
