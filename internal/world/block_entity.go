@@ -36,6 +36,14 @@ type ContainerItem struct {
 	// TrimPattern / TrimMaterial 是纹饰（minecraft:trim 的图案与材质名；空 = 无）。
 	TrimPattern  string
 	TrimMaterial string
+	// Components 是其余数据组件的原始网络负载（按组件 ID 升序）。
+	Components []StoredComponent
+}
+
+// StoredComponent 是一个数据组件的原始网络负载（不含组件 ID）。
+type StoredComponent struct {
+	ID   int32
+	Data []byte
 }
 
 // EnchantedItem 是一个附魔条目（附魔注册表 ID 与等级）。
@@ -82,11 +90,13 @@ type BlockEntity struct {
 	// 告示牌四行文本（front/back），由结构模板 NBT 转换。
 	FrontText [4]string
 	BackText  [4]string
+	// LecternPage 是讲台当前页码（0 起；无书时为 0）。
+	LecternPage int32
 }
 
 // Empty 报告方块实体是否没有任何内容（槽位全空且无处理进度）。
 func (b BlockEntity) Empty() bool {
-	if b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 {
+	if b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 || b.LecternPage > 0 {
 		return false
 	}
 	for _, slot := range b.Items {

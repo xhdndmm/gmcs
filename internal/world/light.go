@@ -5,6 +5,9 @@
 package world
 
 import (
+	"encoding/binary"
+	"fmt"
+
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
@@ -35,6 +38,10 @@ type chunkLight struct {
 	sky   []byte
 	block []byte
 	ready bool
+	// settledRevision 是光照完成传播时的区块 revision。存取区块负载时只有
+	// 与当前 revision 相同才写盘：方块修改与光照更新之间可能存在保存快照，
+	// 这种情况下宁可下次加载重算，也不持久化过期光照。
+	settledRevision uint64
 
 	dirtySky   map[int]struct{}
 	dirtyBlock map[int]struct{}
@@ -175,6 +182,7 @@ func (c *Chunk) computeLocalLight() {
 		localLightBFS(light.sky, queue, c.getBlockStateLocked)
 	}
 
+	light.settledRevision = c.revision
 	c.lightMu.Lock()
 	c.light = light
 	c.lightMu.Unlock()
@@ -511,6 +519,7 @@ func (w *World) updateLight(x, y, z int, oldState, newState uint16) {
 	updater.flush()
 	for touched := range updater.touched {
 		touched.touchLightRevision()
+		touched.markLightSettled()
 	}
 }
 
@@ -627,6 +636,103 @@ func (u *lightUpdater) flush() {
 	}
 }
 
+// markLightSettled 记录当前光照数组对应的区块 revision。
+func (c *Chunk) markLightSettled() {
+	c.mu.RLock()
+	revision := c.revision
+	c.mu.RUnlock()
+	c.lightMu.Lock()
+	if c.light != nil && c.light.ready {
+		c.light.settledRevision = revision
+	}
+	c.lightMu.Unlock()
+}
+
+// lightReadyForStorage 报告光照数组是否可以安全写盘（已计算且与当前
+// 方块内容对应）。调用方必须持有区块读锁。
+func (c *Chunk) lightReadyForStorage() bool {
+	c.lightMu.RLock()
+	defer c.lightMu.RUnlock()
+	return c.light != nil && c.light.ready && c.light.settledRevision == c.revision
+}
+
+// writeChunkLight 把光照数组写入区块负载（v14）。未计算或可能过期时
+// 只写一个 0 标记，加载时重新计算。
+func writeChunkLight(dst []byte, offset int, chunk *Chunk) int {
+	if !chunk.lightReadyForStorage() {
+		dst[offset] = 0
+		return offset + 1
+	}
+	dst[offset] = 1
+	offset++
+	chunk.lightMu.RLock()
+	sky, block := chunk.light.sky, chunk.light.block
+	offset += binary.PutUvarint(dst[offset:], uint64(len(sky)))
+	offset += copy(dst[offset:], sky)
+	offset += binary.PutUvarint(dst[offset:], uint64(len(block)))
+	offset += copy(dst[offset:], block)
+	chunk.lightMu.RUnlock()
+	return offset
+}
+
+// decodeChunkLight 读取 v14 光照数组。数据长度必须与当前 section 布局
+// 一致（方块光数组允许为空）。损坏数据返回错误而不是部分接受。
+func decodeChunkLight(payload []byte, offset int, chunk *Chunk) (int, error) {
+	if offset >= len(payload) {
+		return offset, fmt.Errorf("区块负载截断于光照标记")
+	}
+	flag := payload[offset]
+	offset++
+	if flag == 0 {
+		return offset, nil
+	}
+	if flag != 1 {
+		return offset, fmt.Errorf("区块负载光照标记无效：%d", flag)
+	}
+	want := lightSectionsStored * lightSectionValues
+	readArray := func(what string) ([]byte, int, error) {
+		length, n := binary.Uvarint(payload[offset:])
+		if n <= 0 {
+			return nil, offset, fmt.Errorf("区块负载光照%s长度无效", what)
+		}
+		offset += n
+		if length > uint64(maxChunkPayload) || uint64(len(payload)-offset) < length {
+			return nil, offset, fmt.Errorf("区块负载光照%s越界", what)
+		}
+		data := make([]byte, int(length))
+		copy(data, payload[offset:offset+int(length)])
+		offset += int(length)
+		return data, offset, nil
+	}
+	sky, offset, err := readArray("天空光")
+	if err != nil {
+		return offset, err
+	}
+	if len(sky) != want {
+		return offset, fmt.Errorf("区块负载天空光长度 %d，期望 %d", len(sky), want)
+	}
+	block, offset, err := readArray("方块光")
+	if err != nil {
+		return offset, err
+	}
+	if len(block) != 0 && len(block) != want {
+		return offset, fmt.Errorf("区块负载方块光长度 %d，期望 0 或 %d", len(block), want)
+	}
+	chunk.lightMu.Lock()
+	chunk.light = &chunkLight{
+		sky:             sky,
+		block:           block,
+		ready:           true,
+		settledRevision: chunk.revision,
+		dirtySky:        make(map[int]struct{}),
+		dirtyBlock:      make(map[int]struct{}),
+	}
+	chunk.lightMu.Unlock()
+	// 已从磁盘恢复：标记一次性初始化已完成，避免 EnsureLight 重新计算。
+	chunk.lightOnce.Do(func() {})
+	return offset, nil
+}
+
 // touchLightRevision 递增区块 revision，使共享区块包缓存失效。光照本身
 // 通过 Light Update 下发，但重新编码区块时仍需读取新的 nibble 数组。
 func (c *Chunk) touchLightRevision() {
@@ -698,8 +804,11 @@ func (w *World) seedChunkBoundaryLight(chunk *Chunk) {
 	updater.flush()
 	for touched := range updater.touched {
 		touched.touchLightRevision()
+		touched.markLightSettled()
 	}
 }
+
+// EnableLightStorage / decodeChunkLight 等定义见下方。
 
 // EncodeLightUpdatePacket 编码指定区块待发送的 Light Update 包；没有变化
 // 时返回 nil。区块坐标使用世界坐标右移 4（负数同样向下取整）。

@@ -139,11 +139,42 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 						return 0, err
 					}
 				}
+				var components []StoredComponent
+				if version >= 15 {
+					count, countSize := binary.Uvarint(payload[offset:])
+					if countSize <= 0 {
+						return 0, fmt.Errorf("容器槽位组件数量无效")
+					}
+					offset += countSize
+					if count > 64 {
+						return 0, fmt.Errorf("容器槽位组件数量 %d 越界", count)
+					}
+					for j := uint64(0); j < count; j++ {
+						componentID, idSize := binary.Uvarint(payload[offset:])
+						if idSize <= 0 {
+							return 0, fmt.Errorf("容器槽位组件 ID 无效")
+						}
+						offset += idSize
+						length, lengthSize := binary.Uvarint(payload[offset:])
+						if lengthSize <= 0 {
+							return 0, fmt.Errorf("容器槽位组件长度无效")
+						}
+						offset += lengthSize
+						if length > maxChunkPayload || uint64(len(payload)-offset) < length {
+							return 0, fmt.Errorf("容器槽位组件负载越界")
+						}
+						data := make([]byte, int(length))
+						copy(data, payload[offset:offset+int(length)])
+						offset += int(length)
+						components = append(components, StoredComponent{ID: int32(componentID), Data: data})
+					}
+				}
 				entity.Items[slot] = ContainerItem{
 					ItemID: int32(itemID), Count: int32(itemCount), PotionID: int32(potionID),
 					Damage: int32(damage), RepairCost: int32(repairCost), CustomName: customName,
 					Enchantments: enchantments,
 					TrimPattern:  trimPattern, TrimMaterial: trimMaterial,
+					Components: components,
 				}
 			}
 		}
@@ -222,6 +253,14 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 			if entity.LootTable, offset, err = readStoredName(payload, offset, "战利品表"); err != nil {
 				return 0, err
 			}
+		}
+		if version >= 16 {
+			value, size := binary.Uvarint(payload[offset:])
+			if size <= 0 {
+				return 0, fmt.Errorf("讲台页码字段无效")
+			}
+			offset += size
+			entity.LecternPage = int32(uint32(value))
 		}
 		if chunk.blockEntities == nil {
 			chunk.blockEntities = make(map[int]BlockEntity)
