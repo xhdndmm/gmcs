@@ -80,6 +80,7 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 
 	// 药水、牛奶与金苹果也复用 1.6 秒使用过程；药水即使饥饿/生命已满也可饮用。
 	consumable := name == "minecraft:potion" || name == "minecraft:milk_bucket" ||
+		name == "minecraft:honey_bottle" ||
 		name == "minecraft:golden_apple" || name == "minecraft:enchanted_golden_apple"
 	if _, isFood := registry.Food(stack.ItemID); !isFood && !consumable {
 		return
@@ -93,6 +94,17 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 	player.eatingSlot = slot
 	player.eatingItemID = stack.ItemID
 	player.eatDeadline = time.Now().Add(eatDuration)
+}
+
+// replaceConsumedWith 把使用后的容器物品（桶/玻璃瓶）写回原槽位。
+func (s *session) replaceConsumedWith(slot int, name string) {
+	if replacement, err := item.FromName(name, 1); err == nil {
+		s.inventory.Set(slot, replacement)
+		s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), replacement.AppendSlot(nil)))
+		return
+	}
+	s.inventory.Set(slot, item.Empty())
+	s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), item.Empty().AppendSlot(nil)))
 }
 
 // updateEating 由读循环在每个数据包后调用：到时完成进食。
@@ -127,15 +139,14 @@ func (s *session) completeEating() {
 		for _, packet := range s.clearEffects() {
 			s.tryWrite(packet)
 		}
-		if bucket, err := item.FromName("minecraft:bucket", 1); err == nil {
-			stack = bucket
-			s.inventory.Set(slot, stack)
-			s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
-		} else {
-			stack = item.Empty()
-			s.inventory.Set(slot, stack)
-			s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+		s.replaceConsumedWith(slot, "minecraft:bucket")
+		return
+	case "minecraft:honey_bottle":
+		if packet := s.removeEffect(registry.MobEffectPoison); packet != nil {
+			s.tryWrite(packet)
 		}
+		s.eatFoodAllowFull(stack.ItemID, true)
+		s.replaceConsumedWith(slot, "minecraft:glass_bottle")
 		return
 	default:
 		if name == "minecraft:golden_apple" || name == "minecraft:enchanted_golden_apple" {

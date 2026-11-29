@@ -91,6 +91,17 @@ func (r *recipeBookAddReader) slotDisplay(field string) {
 	}
 }
 
+func (r *recipeBookAddReader) ingredient(field string) {
+	r.t.Helper()
+	count := r.varint(field + " 原料集合长度")
+	if count <= 0 {
+		r.failf("%s：原料集合使用标签形式（0），本服务器只发送显式物品 ID", field)
+	}
+	for i := int32(1); i < count; i++ {
+		r.itemID(field + " 物品")
+	}
+}
+
 func (r *recipeBookAddReader) recipeDisplay(index int, field string) {
 	r.t.Helper()
 	switch kind := r.varint(field + " 配方显示类型"); kind {
@@ -168,7 +179,9 @@ func TestRecipeBookAddPacketClientDecodable(t *testing.T) {
 			r.failf("%s 分类 = %d 不在 1.21.11 配方书分类注册表内", field, category)
 		}
 		if required := r.byteField(field + " 配方要求前缀"); required != 0 {
-			r.failf("%s 配方要求前缀 = %d, want 0（缺省）", field, required)
+			for n := r.varint(field + " 配方要求数量"); n > 0; n-- {
+				r.ingredient(field + " 配方要求")
+			}
 		}
 		if flags := r.byteField(field + " 标志"); flags > 3 {
 			r.failf("%s 标志 = %d 非法", field, flags)

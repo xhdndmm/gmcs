@@ -2095,6 +2095,25 @@ oracle 对 Change Difficulty/Update/Remove Mob Effect 通过。
   原版 timeline 的连续 `sky_light_level`；自然刷怪候选点仍在地表附近，
   未实现完整洞穴刷怪循环。
 
+### 3.62 配方书 craftingRequirements 与蜂蜜瓶
+
+- Recipe Book Add 的每条条目现在携带 `craftingRequirements`
+  （`Optional<List<Ingredient>>`）：
+  - 有序配方按 `Cells` 展开每个原料格，重复原料也按次数列出；
+  - 无序配方使用完整原料列表；
+  - 烹饪配方使用单条原料集合；
+  - 锻造升级配方使用模板/基底/添加物。
+  客户端据此用 `StackedItemContents` 计算配方是否可合成，改善配方书高亮/过滤。
+- 协议新增 `EncodeRecipeBookAdd` 的 optional/HolderSet 编码与测试：
+  `TestEncodeRecipeBookAddCraftingRequirements`；
+  客户端逐字段解码测试也覆盖 requirements 列表。
+- 新物品功能：蜂蜜瓶可饮用，恢复饥饿/饱和度、清除中毒效果，并把物品替换为
+  玻璃瓶；新增 `TestHoneyBottleClearsPoisonAndReturnsBottle`。
+- 数据包体积增加发生在登录/配方书一次性下发，不在 Tick 热路径；未新增可观测
+  Tick 开销。未做真实客户端视觉验证。
+- 已知限制：配方书仍默认全部解锁，没有进度/解锁与通知/高亮事件；
+  Place Recipe 仍只处理合成配方。
+
 ## 4. 尚未覆盖
 
 - 真实多玩家并发负载（登录风暴、区块流式加载压测、实体密度压力）；

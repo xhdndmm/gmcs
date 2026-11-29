@@ -70,11 +70,13 @@ func (s *Server) buildRecipeBook() {
 		addList []protocol.RecipeBookAddItem
 		entries []bookRecipe
 	)
-	appendAdd := func(display protocol.RecipeDisplay, category int32, ref bookRecipe) {
+	appendAdd := func(display protocol.RecipeDisplay, category int32, ref bookRecipe, requirements [][]int32) {
 		addList = append(addList, protocol.RecipeBookAddItem{
-			DisplayID: int32(len(entries)),
-			Category:  category,
-			Display:   display,
+			DisplayID:       int32(len(entries)),
+			Category:        category,
+			HasRequirements: len(requirements) > 0,
+			Requirements:    requirements,
+			Display:         display,
 		})
 		entries = append(entries, ref)
 	}
@@ -99,6 +101,27 @@ func (s *Server) buildRecipeBook() {
 		return out
 	}
 
+	// shapedRequirements 展开有序配方的每个原料格（含重复原料），供客户端
+	// StackedItemContents 计算“是否可合成”。
+	shapedRequirements := func(recipe registry.ShapedRecipe) [][]int32 {
+		out := make([][]int32, 0, len(recipe.Cells))
+		for _, ref := range recipe.Cells {
+			if ref >= 0 {
+				out = append(out, append([]int32(nil), recipe.Ingredients[ref]...))
+			}
+		}
+		return out
+	}
+	smithingRequirements := func(recipe registry.SmithingTransformRecipe) [][]int32 {
+		out := make([][]int32, 0, 3)
+		for _, ingredient := range [][]int32{recipe.Template, recipe.Base, recipe.Addition} {
+			if len(ingredient) > 0 {
+				out = append(out, append([]int32(nil), ingredient...))
+			}
+		}
+		return out
+	}
+
 	for i, recipe := range registry.ShapedRecipes {
 		appendAdd(protocol.RecipeDisplay{
 			Type:            protocol.RecipeDisplayCraftingShaped,
@@ -108,7 +131,7 @@ func (s *Server) buildRecipeBook() {
 			ResultItem:      recipe.Result,
 			ResultCount:     recipe.ResultCount,
 			CraftingStation: craftingTable,
-		}, protocol.RecipeCategoryCraftingMisc, bookRecipe{kind: bookShaped, index: int32(i)})
+		}, protocol.RecipeCategoryCraftingMisc, bookRecipe{kind: bookShaped, index: int32(i)}, shapedRequirements(recipe))
 	}
 	for i, recipe := range registry.ShapelessRecipes {
 		appendAdd(protocol.RecipeDisplay{
@@ -117,7 +140,7 @@ func (s *Server) buildRecipeBook() {
 			ResultItem:      recipe.Result,
 			ResultCount:     recipe.ResultCount,
 			CraftingStation: craftingTable,
-		}, protocol.RecipeCategoryCraftingMisc, bookRecipe{kind: bookShapeless, index: int32(i)})
+		}, protocol.RecipeCategoryCraftingMisc, bookRecipe{kind: bookShapeless, index: int32(i)}, copyIngredients(recipe.Ingredients))
 	}
 	cookingKinds := map[registry.CookingKind]struct {
 		kind      bookRecipeKind
@@ -142,7 +165,7 @@ func (s *Server) buildRecipeBook() {
 			CraftingStation: meta.stationID,
 			Duration:        recipe.CookTime,
 			Experience:      float32(recipe.Experience),
-		}, meta.category, bookRecipe{kind: meta.kind, index: int32(i)})
+		}, meta.category, bookRecipe{kind: meta.kind, index: int32(i)}, [][]int32{append([]int32(nil), recipe.Ingredient...)})
 	}
 	for i, recipe := range registry.SmithingTransformRecipes {
 		appendAdd(protocol.RecipeDisplay{
@@ -153,7 +176,7 @@ func (s *Server) buildRecipeBook() {
 			ResultItem:      recipe.Result,
 			ResultCount:     recipe.ResultCount,
 			CraftingStation: smithingTable,
-		}, protocol.RecipeCategorySmithing, bookRecipe{kind: bookSmithing, index: int32(i)})
+		}, protocol.RecipeCategorySmithing, bookRecipe{kind: bookSmithing, index: int32(i)}, smithingRequirements(recipe))
 	}
 
 	stonecutter := make([]protocol.StonecutterRecipeEntry, 0, len(registry.StonecuttingRecipes))

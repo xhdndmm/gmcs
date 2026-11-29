@@ -169,6 +169,10 @@ type RecipeBookAddItem struct {
 	Category int32
 	// Flags：bit0 = notification，bit1 = highlight（本实现统一为 0）。
 	Flags uint8
+	// HasRequirements 表示是否发送 craftingRequirements。
+	HasRequirements bool
+	// Requirements 是配方每次合成所需的原料集合（按原料格/条目重复列出）。
+	Requirements [][]int32
 	// Display 是配方显示内容。
 	Display RecipeDisplay
 }
@@ -262,7 +266,17 @@ func EncodeRecipeBookAdd(entries []RecipeBookAddItem, replace bool) []byte {
 		packet = appendRecipeDisplay(packet, entry.Display)
 		packet = AppendVarInt(packet, 0) // group：无分组
 		packet = AppendVarInt(packet, entry.Category)
-		packet = AppendBool(packet, false) // craftingRequirements：不发送
+		packet = AppendBool(packet, entry.HasRequirements)
+		if entry.HasRequirements {
+			packet = AppendVarInt(packet, int32(len(entry.Requirements)))
+			for _, ingredient := range entry.Requirements {
+				// Ingredient.CONTENTS_STREAM_CODEC 使用 HolderSet：数量+1 后跟物品 ID。
+				packet = AppendVarInt(packet, int32(len(ingredient))+1)
+				for _, id := range ingredient {
+					packet = AppendVarInt(packet, id)
+				}
+			}
+		}
 		packet = append(packet, entry.Flags)
 	}
 	return AppendBool(packet, replace)

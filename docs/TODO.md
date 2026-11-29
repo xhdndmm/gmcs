@@ -193,7 +193,7 @@
   通过 Player Info 的 Initialize Chat 动作分发给其他玩家；重复上报忽略、公钥降级断开）
 
 - [x] 饥饿系统（疲劳度驱动：疾跑/跳跃/攻击/受伤；饥饿 ≥18 自然恢复、饥饿 0 饥饿伤害；
-  进食支持 44 种食物，数值来自官方物品数据）与经验（击杀获得、随玩家数据持久化、死亡清空）
+  进食支持 44 种食物，数值来自官方物品数据；蜂蜜瓶额外清除中毒并返还玻璃瓶）与经验（击杀获得、随玩家数据持久化、死亡清空）
 
 - [x] 难度与最小游戏规则（对照 1.21.11 `Difficulty` / `GameRules`）：
   `difficulty` 配置（peaceful/easy/normal/hard，默认 easy）与 `difficulty_locked`，
@@ -1582,10 +1582,10 @@
   内置在 Java 代码中，无法从 jar 数据生成）；配方书显示数据由服务端预编码共享
 
 - 配方书为“全部解锁”简化：进入世界即下发全部配方显示条目（无进度/解锁机制），
-  不发送 craftingRequirements（客户端“可否合成”高亮与过滤可能不准）、
-  不发送通知/高亮标志；Place Recipe 仅支持合成配方（烹饪/锻造条目不进入
-  合成格放置流程），语义已对齐原版 1.21.2+（Shift 填充原料、原料不足时清空
-  并发送 Place Ghost Recipe）
+  不发送通知/高亮标志。已发送 craftingRequirements（有序配方按每个原料格展开，
+  无序/烹饪/锻造按原版原料列表），客户端可据此计算“可否合成”高亮与过滤；
+  Place Recipe 仍只支持合成配方（烹饪/锻造条目不进入合成格放置流程），
+  语义已对齐原版 1.21.2+（Shift 填充原料、原料不足时清空并发送 Place Ghost Recipe）
 
 - 环境效果限制：难度已接入火焰蔓延概率（Peaceful/Easy/Normal/Hard），
   游戏规则子集已接入 `/gamerule`（`fire_spread_radius_around_player` 默认 128，
