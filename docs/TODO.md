@@ -1041,6 +1041,10 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **西瓜/南瓜茎结果（本批）**：茎进入 age=7 后，随机选择水平方向；
+  目标为空气且下方属于 `minecraft:dirt` 标签时生成西瓜/南瓜，茎状态
+  不变。新增 `TestStemGrowsFruit`。
+
 - [x] **可可豆种植与生长（本批）**：可可豆只能贴在水平朝向的丛林原木/
   木块侧面，按点击面设置 facing；随机刻 age<2 时 1/5 概率增长并保留
   facing；骨粉催熟同样保留 facing。新增 `TestPlantCocoaOnJungleLog`。
@@ -1774,8 +1778,8 @@
   雨天浇水已实现（见“天气系统批次”）；随机刻作用于内存中所有已加载区块
   （原版仅模拟距离内，表现为离开后视距+4 范围内的作物仍生长到 15 秒卸载
   宽限结束）；踩踏农田只对玩家判定（生物不跟踪下落距离）；pitcher_pod
-  （双格作物）、西瓜/南瓜茎结果未实现；可可豆已支持丛林原木侧面种植与
-  1/5 随机刻增长；种植
+  （双格作物）未实现；可可豆已支持丛林原木侧面种植与 1/5 随机刻增长，
+  西瓜/南瓜茎在 age=7 时会向相邻 dirt 标签方块上方结果；种植
   已支持替换短草/蕨/花/枯灌木/雪层等常见单格可替换方块（原版
   `minecraft:replaceable` 子集），双格植物上半格仍不处理
 

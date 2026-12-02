@@ -61,6 +61,8 @@ var plantableCrops = map[string]string{
 	"minecraft:potato":            "minecraft:potatoes",
 	"minecraft:torchflower_seeds": "minecraft:torchflower_crop",
 	"minecraft:nether_wart":       "minecraft:nether_wart",
+	"minecraft:melon_seeds":       "minecraft:melon_stem",
+	"minecraft:pumpkin_seeds":     "minecraft:pumpkin_stem",
 }
 
 // growableCropBlocks 是参与随机刻生长的作物方块（均受 registry.BlockStateAge
@@ -73,6 +75,8 @@ var growableCropBlocks = []string{
 	"minecraft:torchflower_crop",
 	"minecraft:nether_wart",
 	"minecraft:cocoa",
+	"minecraft:melon_stem",
+	"minecraft:pumpkin_stem",
 }
 
 // cocoaBlockName 是可可豆方块名。
@@ -254,6 +258,9 @@ func (s *Server) tickCropAt(key containerKey) {
 		next, grew = s.cocoaRandomTick(state)
 	default:
 		next, grew = s.cropRandomTick(w, key.x, key.y, key.z, state)
+		if !grew && hasName && isStemBlockName(name) {
+			next, grew = s.tryGrowStemFruit(w, key, state)
+		}
 	}
 	if !grew {
 		return
@@ -606,6 +613,49 @@ func (s *Server) tryPlantCocoa(player *session, w *world.World, use protocol.Use
 	s.playFarmSound(player.dimensionID(), x, y, z, s.soundCropPlant, 1, 0.8)
 	s.consumeHeldItem(player)
 	return true
+}
+
+// isStemBlockName 报告方块是否为西瓜/南瓜茎。
+func isStemBlockName(name string) bool {
+	return name == "minecraft:melon_stem" || name == "minecraft:pumpkin_stem"
+}
+
+// tryGrowStemFruit 实现原版 StemBlock.randomTick 在 age=7 时的结果分支：
+// 随机选一个水平方向，目标位置为空气且下方是耕地或 dirt 标签方块时，
+// 在该位置生成西瓜/南瓜。
+func (s *Server) tryGrowStemFruit(w *world.World, key containerKey, state uint16) (uint16, bool) {
+	age, ok := registry.BlockStateAge(state)
+	if !ok || age < 7 {
+		return 0, false
+	}
+	name, ok := s.blockNameOf(state)
+	if !ok {
+		return 0, false
+	}
+	fruitName := ""
+	switch name {
+	case "minecraft:melon_stem":
+		fruitName = "minecraft:melon"
+	case "minecraft:pumpkin_stem":
+		fruitName = "minecraft:pumpkin"
+	default:
+		return 0, false
+	}
+	direction := [4][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}[s.nextInt(4)]
+	x, z := key.x+direction[0], key.z+direction[1]
+	y := key.y
+	if !w.ChunkLoaded(x, z) || w.BlockAt(x, y, z) != world.AirBlock {
+		return 0, false
+	}
+	if !registry.BlockTagContains("minecraft:dirt", w.BlockAt(x, y-1, z)) {
+		return 0, false
+	}
+	fruit, ok := registry.BlockStateIDs[fruitName]
+	if !ok || !w.SetBlock(x, y, z, fruit) {
+		return 0, false
+	}
+	s.broadcastBlockUpdate(key.dim, x, y, z, int32(fruit))
+	return state, true
 }
 
 // cocoaRandomTick 是原版 CocoaBlock.randomTick：age<2 时 1/5 概率增长，

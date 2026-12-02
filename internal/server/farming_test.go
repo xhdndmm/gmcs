@@ -677,3 +677,50 @@ func TestPlantCocoaOnJungleLog(t *testing.T) {
 		t.Fatalf("可可豆增长后 facing 改变：state=%d", next)
 	}
 }
+
+// TestStemGrowsFruit 验证西瓜/南瓜茎 age=7 时会在相邻的耕地/泥土上方
+// 生成对应果实；茎本身状态保持不变。
+func TestStemGrowsFruit(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	w := instance.testWorld()
+
+	x, groundY, z := farmTestSpot(t, instance)
+	dirt := registry.BlockStateIDs["minecraft:dirt"]
+	for _, direction := range [][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}} {
+		nx, nz := x+direction[0], z+direction[1]
+		w.SetBlock(nx, groundY, nz, dirt)
+		w.SetBlock(nx, groundY+1, nz, world.AirBlock)
+	}
+	stemDefault := registry.BlockStateIDs["minecraft:melon_stem"]
+	stem, ok := registry.BlockStateWithAge(stemDefault, 7)
+	if !ok || !w.SetBlock(x, groundY+1, z, stem) {
+		t.Fatal("无法放置年龄 7 的西瓜茎")
+	}
+	key := containerKey{dim: world.DimensionOverworld, x: x, y: groundY + 1, z: z}
+	placed := false
+	for attempt := 0; attempt < 100 && !placed; attempt++ {
+		_, placed = instance.tryGrowStemFruit(w, key, stem)
+	}
+	if !placed {
+		t.Fatal("西瓜茎未在相邻位置生成西瓜")
+	}
+	found := false
+	for _, direction := range [][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}} {
+		if w.BlockAt(x+direction[0], groundY+1, z+direction[1]) == registry.BlockStateIDs["minecraft:melon"] {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("相邻位置没有西瓜方块")
+	}
+	if got := w.BlockAt(x, groundY+1, z); got != stem {
+		t.Fatalf("结果后茎状态改变：%d, want %d", got, stem)
+	}
+}
