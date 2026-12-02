@@ -204,3 +204,22 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 	s.broadcastBlockUpdate(world.DimensionOverworld, x, column.TopY+1, z, int32(snow))
 	return true
 }
+
+// cauldronLevel 返回炼药锅水位（空锅 0、water_cauldron 1–3）。
+func cauldronLevel(state uint16) (int, bool) {
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return 0, false
+	}
+	switch name {
+	case "minecraft:cauldron":
+		return 0, true
+	case "minecraft:water_cauldron":
+		r, ok := registry.BlockStateRangeOf(state)
+		if !ok {
+			return 0, false
+		}
+		return int(state-r.Start) + 1, true
+	}
+	return 0, false
+}

@@ -286,6 +286,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		}
 	}
 	offset := blockFaceOffsets[use.Direction]
+	// 炼药锅：玻璃瓶取水（原版 AbstractCauldronBlock 的瓶交互）。
+	if s.tryUseCauldronBottle(player, w, use) {
+		return
+	}
 	// 桶：放置/收集流体（在容器交互之后、方块放置之前，与原版交互顺序一致）。
 	if s.tryUseBucket(player, w, use) {
 		return
