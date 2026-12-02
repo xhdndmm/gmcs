@@ -152,3 +152,44 @@ func TestStairsShapeRefresh(t *testing.T) {
 			got, table[half][south][stairsStraight])
 	}
 }
+
+// TestHangingSignAttachedState 验证悬挂告示牌在完整方块下方 attached=false，
+// 在非完整支撑（按钮）下方 attached=true。
+func TestHangingSignAttachedState(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	w := instance.testWorld()
+	name := "minecraft:oak_hanging_sign"
+	table := registry.PlacementStandingSigns[name]
+	use := useAt(0, 0, 0, 1, 0.5)
+
+	stone, ok := registry.BlockStateIDs["minecraft:stone"]
+	if !ok || !w.SetBlock(0, 100, 0, stone) {
+		t.Fatal("无法放置上方石头")
+	}
+	got, ok := hangingSignPlacement(w, name, 0, use, 0, 100, 0, false)
+	if !ok {
+		t.Fatal("完整方块下方悬挂告示牌放置失败")
+	}
+	if want := table[8]; got != want {
+		t.Fatalf("完整方块下 attached 状态 = %d, want %d", got, want)
+	}
+
+	button, ok := registry.BlockStateIDs["minecraft:oak_button"]
+	if !ok || !w.SetBlock(0, 100, 0, button) {
+		t.Fatal("无法放置上方按钮")
+	}
+	got, ok = hangingSignPlacement(w, name, 0, use, 0, 100, 0, false)
+	if !ok {
+		t.Fatal("非完整支撑下方悬挂告示牌放置失败")
+	}
+	if want := table[8] - 32; got != want {
+		t.Fatalf("非完整支撑下 attached 状态 = %d, want %d", got, want)
+	}
+}

@@ -1041,6 +1041,11 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **悬挂告示牌 attached 状态（本批）**：立式悬挂告示牌按上方方块
+  是否提供完整中心向下支撑设置 attached：完整方块= false，按钮/台阶等
+  非完整方块= true，玩家潜行时也置 true；墙式悬挂告示牌不受影响。
+  新增 `TestHangingSignAttachedState`。
+
 - [x] **瓶子草双格作物（本批）**：种植时同时放置 lower/upper 两格，
   随机刻与骨粉催熟同步更新上下半格并保持 half 属性；上下任一格被破坏
   由既有 `removeDoublePlantPair` 清理另一半。新增
@@ -1727,7 +1732,8 @@
   放置；床占两格（脚格=放置位置、头格在 facing 方向），破坏任一半同步移除
   另一半、只掉落一张床；告示牌立式按 yaw 取 rotation（0–15）、贴墙时改用
   `*_wall_sign` / `*_wall_hanging_sign` 变体并按点击面取 facing；
-  悬挂告示牌的 attached 恒为 false（未实现“连在上方方块”的模型）；
+  悬挂告示牌的 attached 已按上方方块是否提供中心支撑设置（完整方块
+  false、按钮/台阶等非完整方块 true），玩家潜行时同样置 true；
   床的 occupied 恒为 false（未实现睡觉/设置重生点）；
   可开合方块已响应红石信号（门/活板门/栅栏门，铁门只能由红石开合）
 
