@@ -50,6 +50,7 @@ var commands = []commandSpec{
 	{Name: "say", ArgName: "message", Level: 2, Node: "gmcs.command.say"},
 	{Name: "gamemode", ArgName: "mode [player]", Level: 2, Node: "gmcs.command.gamemode"},
 	{Name: "setblock", ArgName: "block", Level: 2, Node: "gmcs.command.setblock"},
+	{Name: "fill", ArgName: "region", Level: 2, Node: "gmcs.command.fill"},
 	{Name: "tp", ArgName: "target", Level: 2, Node: "gmcs.command.tp"},
 	{Name: "give", ArgName: "item", Level: 2, Node: "gmcs.command.give"},
 	{Name: "time", ArgName: "value", Level: 2, Node: "gmcs.command.time"},
@@ -247,6 +248,8 @@ func (s *Server) handleCommand(player *session, commandLine string) {
 		slog.Info("game mode changed", "name", target.name, "by", player.name, "mode", args[0])
 	case "setblock":
 		s.handleSetBlockCommand(player, commandArgument(commandLine, fields))
+	case "fill":
+		s.handleFillCommand(player, commandArgument(commandLine, fields))
 	case "tp":
 		s.handleTeleportCommand(player, commandArgument(commandLine, fields))
 	case "give":
@@ -967,6 +970,7 @@ func (s *Server) helpText(player *session) string {
 		"say":       "/say <消息> — 向所有玩家广播消息",
 		"gamemode":  "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
 		"setblock":  "/setblock <x> <y> <z> <方块状态> [replace|keep|destroy] — 设置单个方块（支持 ~）",
+		"fill":      "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy] — 填充区域",
 		"tp":        "/tp [玩家] <x> <y> <z>（支持 ~）或 /tp <玩家> — 传送",
 		"give":      "/give <物品> [数量] [玩家] — 给予自己或指定玩家物品",
 		"time":      "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",

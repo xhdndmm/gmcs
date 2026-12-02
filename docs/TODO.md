@@ -1041,6 +1041,10 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **/fill 命令（本批）**：`/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态>
+  [keep|replace|destroy]`，支持 ~ 相对坐标、最大 32768 格与 destroy 掉落。
+  新增 `TestFillCommand`。
+
 - [x] **/setblock 模式（本批）**：支持 `replace`（默认）/`keep`/`destroy`；
   `destroy` 按战利品表掉落旧方块。新增模式回归断言。
 
