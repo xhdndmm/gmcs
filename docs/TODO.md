@@ -1041,6 +1041,9 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **/tp 相对坐标（本批）**：`/tp <x> <y> <z>` 的每个坐标支持
+  `~` 相对当前玩家位置（如 `~2 ~3 ~-1`）；新增网络回归断言。
+
 - [x] **/give 指定目标玩家（本批）**：`/give <物品> [数量] [玩家]`，
   省略数量时默认 1；目标不存在时不发放物品。新增 `TestGiveTarget`。
 

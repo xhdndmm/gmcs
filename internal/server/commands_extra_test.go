@@ -141,6 +141,14 @@ func TestNewCommandsNetwork(t *testing.T) {
 		t.Fatalf("dimension after /tp = %v, want overworld", got)
 	}
 
+	// /tp 相对坐标：以上一次位置为基准。
+	sendChatCommand(t, conn, "/tp ~2 ~3 ~-1")
+	expectPlayPacket(t, conn, protocol.PlayPacketIDSynchronizePlayerPos)
+	px, py, pz, _, _ = player.playerPosition()
+	if px != 12.5 || py != 73 || pz != 29.5 {
+		t.Fatalf("relative /tp position = (%v,%v,%v), want (12.5,73,29.5)", px, py, pz)
+	}
+
 	// /give minecraft:diamond 3。
 	runGive := func(item string) {
 		sendChatCommand(t, conn, "/give "+item)

@@ -376,11 +376,12 @@ func (s *Server) handleTeleportCommand(player *session, argument string) {
 	}
 	fields := strings.Fields(argument)
 	if len(fields) == 3 {
-		x, errX := strconv.ParseFloat(fields[0], 64)
-		y, errY := strconv.ParseFloat(fields[1], 64)
-		z, errZ := strconv.ParseFloat(fields[2], 64)
+		baseX, baseY, baseZ, _, _ := player.playerPosition()
+		x, errX := parseTeleportCoordinate(fields[0], baseX)
+		y, errY := parseTeleportCoordinate(fields[1], baseY)
+		z, errZ := parseTeleportCoordinate(fields[2], baseZ)
 		if errX != nil || errY != nil || errZ != nil || math.IsNaN(x) || math.IsNaN(y) || math.IsNaN(z) {
-			player.tryWrite(protocol.EncodeSystemChat("坐标无效：/tp <x> <y> <z>"))
+			player.tryWrite(protocol.EncodeSystemChat("坐标无效：/tp <x> <y> <z>（支持 ~ 相对坐标）"))
 			return
 		}
 		dim := player.dimensionID()
@@ -407,6 +408,32 @@ func (s *Server) handleTeleportCommand(player *session, argument string) {
 		return
 	}
 	player.tryWrite(protocol.EncodeSystemChat("用法：/tp <x> <y> <z> 或 /tp <玩家>"))
+}
+
+// parseTeleportCoordinate 解析传送坐标：绝对浮点数或 ~ 相对当前坐标。
+func parseTeleportCoordinate(text string, base float64) (float64, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 0, fmt.Errorf("空坐标")
+	}
+	if strings.HasPrefix(text, "^") {
+		return 0, fmt.Errorf("暂不支持 ^ 局部坐标")
+	}
+	relative := strings.HasPrefix(text, "~")
+	if relative {
+		text = strings.TrimPrefix(text, "~")
+		if text == "" {
+			text = "0"
+		}
+	}
+	value, err := strconv.ParseFloat(text, 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, fmt.Errorf("无法解析 %q", text)
+	}
+	if relative {
+		value += base
+	}
+	return value, nil
 }
 
 // resolveItemName 解析命令中的物品名：接受带前缀（minecraft:stone）或
@@ -835,7 +862,7 @@ func (s *Server) helpText(player *session) string {
 		"say":       "/say <消息> — 向所有玩家广播消息",
 		"gamemode":  "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
 		"setblock":  "/setblock <x> <y> <z> <方块状态> — 设置单个方块（支持 ~ 相对坐标）",
-		"tp":        "/tp <x> <y> <z> 或 /tp <玩家> — 传送",
+		"tp":        "/tp <x> <y> <z>（支持 ~）或 /tp <玩家> — 传送",
 		"give":      "/give <物品> [数量] [玩家] — 给予自己或指定玩家物品",
 		"time":      "/time set|add|query — 查看/修改世界时间（支持 t/s/d 后缀）",
 		"weather":   "/weather <clear|rain|thunder> [秒] — 设置天气",
