@@ -901,3 +901,82 @@ func TestBeehiveDecoratorWritesBees(t *testing.T) {
 		}
 	}
 }
+
+// TestPaleMossDecoratorPlacesGroundPatch 验证 ground_probability 会真正执行
+// configured minecraft:pale_moss_patch，而不只是消费随机数。
+func TestPaleMossDecoratorPlacesGroundPatch(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	trunk := SurfaceBlock{Name: "minecraft:pale_oak_log"}
+	for x := 0; x < 16; x++ {
+		for z := 0; z < 16; z++ {
+			for y := 60; y <= 63; y++ {
+				block := SurfaceBlock{Name: "minecraft:stone"}
+				if y == 63 {
+					block = SurfaceBlock{Name: "minecraft:grass_block"}
+				}
+				chunk.SetBlock(x, y, z, block)
+			}
+		}
+	}
+	chunk.SetBlock(8, 64, 8, trunk)
+	configuration := treeConfiguration{
+		trunk: trunk,
+		decorators: []treeDecorator{{
+			kind:              "minecraft:pale_moss",
+			trunkProbability:  0,
+			leavesProbability: 0,
+			groundProbability: 1,
+		}},
+	}
+	router.applyTreeDecorators(chunk, newLegacyRandom(7), configuration, 8, 64, 8, 1, nil)
+	found := false
+	chunk.ForEachBlock(func(_, _, _ int, block SurfaceBlock) {
+		if block.Name == "minecraft:pale_moss_block" {
+			found = true
+		}
+	})
+	if !found {
+		t.Fatal("pale_moss 装饰器没有执行 pale_moss_patch 地面 patch")
+	}
+}
+
+// TestVegetationPatchFloorAndCeilingOrientation 校验 VegetationPatchFeature 的
+// floor/ceiling 扫描方向：floor 在下方实体块放置 ground，ceiling 在上方。
+func TestVegetationPatchFloorAndCeilingOrientation(t *testing.T) {
+	ground := stateProvider{entries: []weightedState{{
+		state:  SurfaceBlock{Name: "minecraft:moss_block"},
+		weight: 1,
+	}}}
+	configuration := func(surface string) vegetationPatchConfiguration {
+		return vegetationPatchConfiguration{
+			ground:        ground,
+			surface:       surface,
+			depth:         intProvider{kind: "minecraft:constant", constant: 1},
+			verticalRange: 5,
+			radius:        intProvider{kind: "minecraft:constant", constant: 0},
+		}
+	}
+	router := &Router{}
+
+	floorChunk := NewGeneratedChunk(0, 0, -64, 384)
+	floorChunk.SetBlock(8, 63, 8, SurfaceBlock{Name: "minecraft:grass_block"})
+	router.placeVegetationPatch(floorChunk, newLegacyRandom(1), configuration("floor"), 8, 64, 8)
+	if got := floorChunk.BlockAt(8, 63, 8).Name; got != "minecraft:moss_block" {
+		t.Fatalf("floor patch 目标 = %q, want moss_block", got)
+	}
+
+	ceilingChunk := NewGeneratedChunk(0, 0, -64, 384)
+	ceilingChunk.SetBlock(8, 65, 8, SurfaceBlock{Name: "minecraft:stone"})
+	router.placeVegetationPatch(ceilingChunk, newLegacyRandom(1), configuration("ceiling"), 8, 64, 8)
+	if got := ceilingChunk.BlockAt(8, 65, 8).Name; got != "minecraft:moss_block" {
+		t.Fatalf("ceiling patch 目标 = %q, want moss_block", got)
+	}
+}

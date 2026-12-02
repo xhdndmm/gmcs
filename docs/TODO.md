@@ -1031,6 +1031,16 @@
   `TestBeehiveDecoratorWritesBees`、`TestBlockEntityBeesRoundTrip`、
   `TestChunkPacketContainsBeeNBT`。
 
+- [x] **pale moss 地面 patch 与植被 patch 方向对齐（本批）**：
+  - `pale_moss` 装饰器在 `ground_probability` 命中时直接执行 configured
+    `minecraft:pale_moss_patch`（不套用 placed_feature 的 placement），位置取
+    最低树干日志的 `above()`，随机流继续由真实 vegetation patch 消费；
+  - 修正 `placeVegetationPatch` 的 floor/ceiling 扫描方向：原版
+    `CaveSurface.direction` 为 floor=DOWN、ceiling=UP，旧实现弄反，导致
+    floor patch 在实心地面以下扫描后找不到可替换表面；
+  - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
+    `TestVegetationPatchFloorAndCeilingOrientation`。
+
 ## 待完成
 
 - [ ] **原版区块生成器移植（分阶段，进行中）**：目标是把 `internal/world` 的
@@ -1435,8 +1445,10 @@
         `creaking_heart` 的基础运行时。pale moss 的悬挂地毯和 creaking heart
         的树干中心替换已实现；`beehive` 装饰器现在会写入 2–3 只蜜蜂的
         `bees` NBT（`ticks_in_hive=nextInt(599)`、`min_ticks_in_hive=600`，
-        随区块负载 v17 持久化并通过 Chunk Data 下发）；仍缺 pale moss 地面
-        patch 的完整随机布局，以及跨区块树冠冲突顺序的逐方块对拍。
+        随区块负载 v17 持久化并通过 Chunk Data 下发）；pale moss 的
+        `ground_probability` 现在会直接执行 configured
+        `minecraft:pale_moss_patch`（不套 placed 修饰符），位置取最低树干
+        日志上方；仍缺跨区块树冠冲突顺序的逐方块对拍。
       - **树叶 `distance` 已按原版 `TreeFeature.updateLeavesDistance` 实现**：
         树冠放置完成后从树干日志（距离 0）做 6 邻域 BFS，树叶取
         `min(自身已有 distance, 邻居距离+1)`，上限 7；日志只作为通路。
@@ -1447,7 +1459,9 @@
         LegacyRandomSource NormalNoise；仍需逐方块对拍验证；
       - iceberg 已按 IcebergFeature 主流程重写（上下冰体、椭圆/密度边界、雪层），
         仍未逐方块对拍；dripstone/sculk patch 已加入支撑面检查，修复了实际
-        测试中的大量悬空方块，但复杂几何仍不完整；end spike、monster room
+        测试中的大量悬空方块；`placeVegetationPatch` 的 floor/ceiling 扫描方向
+        已对齐 `VegetationPatchFeature`（floor 向下、ceiling 向上），但复杂
+        几何仍不完整；end spike、monster room
         仍需逐方块对拍；root system 已加入悬挂根/根柱但未逐方块对拍；折跃门已接入
         ExitPortal 方块实体与 v10 存储持久化，但实体生成/末影龙联动仍未完成；
       - **已对拍：ore_tuff 单地物**（数据包只保留该地物、carvers 为空、

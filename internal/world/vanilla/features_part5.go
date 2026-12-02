@@ -166,10 +166,22 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 		case "minecraft:pale_moss":
 			logs := treeLogPositions(chunk, configuration, x, y, z, height)
 			shuffleFeaturePositions(random, logs)
-			// 原版先以 ground_probability 调用 pale_moss_patch；该地物也由
-			// 群系地物阶段执行，这里保留随机消费顺序，避免后续装饰器偏移。
-			if random.nextFloat() < decorator.groundProbability {
-				// 地面苔藓块由 biome 的 pale_moss_patch 负责；这里不重复铺。
+			// 原版先以 ground_probability 直接执行 configured feature
+			// minecraft:pale_moss_patch（不套用 placed_feature 的 placement
+			// 修饰符），位置在最低树干日志的上方（BlockPos.above()）。
+			if len(logs) > 0 && random.nextFloat() < decorator.groundProbability {
+				lowest := logs[0]
+				for _, log := range logs[1:] {
+					if log.y < lowest.y {
+						lowest = log
+					}
+				}
+				if raw := r.features.configured["minecraft:pale_moss_patch"]; len(raw) > 0 {
+					r.applyFeatureRef(chunk, random, &featureRef{
+						name:   "minecraft:pale_moss_patch",
+						inline: raw,
+					}, lowest.x, lowest.y+1, lowest.z)
+				}
 			}
 			for _, log := range logs {
 				if random.nextFloat() >= decorator.trunkProbability {
