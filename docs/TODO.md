@@ -1418,7 +1418,13 @@
         `attached_to_leaves`、`alter_ground`、`beehive`、`pale_moss` 与
         `creaking_heart` 的基础运行时。pale moss 的悬挂地毯和 creaking heart
         的树干中心替换已实现；仍缺 `beehive` 的蜜蜂 NBT、pale moss 地面 patch
-        的完整随机布局，以及跨区块树冠冲突顺序和树叶 `distance` 更新的逐方块对拍。
+        的完整随机布局，以及跨区块树冠冲突顺序的逐方块对拍。
+      - **树叶 `distance` 已按原版 `TreeFeature.updateLeavesDistance` 实现**：
+        树冠放置完成后从树干日志（距离 0）做 6 邻域 BFS，树叶取
+        `min(自身已有 distance, 邻居距离+1)`，上限 7；日志只作为通路。
+        相邻树冠已有的 distance 也会接入 BFS。`TestComplexTreePlacersProduceCanopy`
+        校验全部树叶都有 1–7 的 distance、贴日志的树叶为 1、d>1 的树叶存在
+        d-1 邻居；**尚未与官方世界逐方块对拍**。
       - geode 已移植分层阈值、裂缝、invalid_blocks、potential placements 与
         LegacyRandomSource NormalNoise；仍需逐方块对拍验证；
       - iceberg 已按 IcebergFeature 主流程重写（上下冰体、椭圆/密度边界、雪层），
@@ -1440,8 +1446,8 @@
       - 已新增区块地物结果缓存，执行中心区块及 3×3 邻域地物并合并越界写入；
         连续区块生成时复用结果。仍不是原版完整 region worker，且树冠写入的
         冲突顺序与官方不完全一致；首次邻域冷启动成本较高。
-      - 复杂树干/树叶放置器的几何已移植，但跨区块树冠冲突、树叶
-        `distance` 更新和部分装饰器仍未与原版逐方块一致。
+      - 复杂树干/树叶放置器的几何已移植；树叶 `distance` 已按原版 BFS
+        更新（见上），但跨区块树冠冲突顺序与部分装饰器仍未与原版逐方块一致。
     - [x] `environment_scan`、`surface_relative_threshold_filter`、`random_offset`
       与复合 block predicate（all_of/any_of/not/inside_world_bounds）已实现；
       地下岩浆湖与部分洞穴植被不再被标记为 unsupported。
@@ -1460,14 +1466,16 @@
       `tools/genworldgen` 提取原版数据；新增 `BenchmarkVanillaGeneratorChunk`。
     - [x] 文档：更新为“主世界固定原版生成器”；204 个 placed_feature 均已接入，
       矿石地物已逐方块对拍，其他地物/结构仍按各自已知近似继续收敛。
-    - [ ] **仍缺**：地物/结构的逐方块完全对齐（复杂树木几何、树叶 distance、
-      processor_list 全类型、jigsaw 包围盒、Beardifier、地下结构）；carver
-      多类交互残差尚未收敛；真实客户端渲染与数小时级运行验证未做。
+    - [ ] **仍缺**：地物/结构的逐方块完全对齐（复杂树木几何、树叶 distance
+      尚未与官方逐方块对拍、processor_list 全类型、jigsaw 包围盒、Beardifier、
+      地下结构）；carver 多类交互残差尚未收敛；真实客户端渲染与数小时级
+      运行验证未做。
 
 - [x] 实际测试中的悬空 sculk/滴水石/草花已修复：sculk 增加 `canSpreadFrom`
   与支撑检查、滴水石增加洞穴支撑搜索、`simple_block` 增加地表支撑检查、
   `SetBlock` 清空顶部方块时同步降低高度图；具体见 `docs/PERFORMANCE.md` §3.50。
-  仍保留树木跨区块顺序、树叶 `distance` 和部分装饰器的近似。
+  仍保留树木跨区块顺序和部分装饰器的近似；树叶 `distance` 已按原版 BFS
+  更新，但尚未与官方逐方块对拍。
 - [x] 空闲内存释放：清理生成器地物/高度缓存、结构高度缓存改为高度图、
   空闲阶段主动 `FreeOSMemory`；20 客户端压测退出后 RSS 从约 242 MB 回落到
   约 55 MB（单机 loopback，非公网长时间验证）。

@@ -6,6 +6,7 @@ package vanilla
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
 )
 
@@ -66,5 +67,37 @@ func TestComplexTreePlacersProduceCanopy(t *testing.T) {
 		if logs == 0 || leaves == 0 {
 			t.Fatalf("%s 未生成树干/树冠：logs=%d leaves=%d", name, logs, leaves)
 		}
+		// 树叶 distance 必须由 updateLeavesDistance 写入，并且与 BFS 语义
+		// 一致：贴着日志的树叶为 1，d>1 的树叶至少要有一个 d-1 的树叶邻居。
+		chunk.ForEachBlock(func(bx, by, bz int, block SurfaceBlock) {
+			if block.Name != tree.leaves.Name {
+				return
+			}
+			raw, ok := block.Properties["distance"]
+			if !ok {
+				t.Fatalf("%s 树叶 (%d,%d,%d) 缺少 distance 属性", name, bx, by, bz)
+			}
+			distance, err := strconv.Atoi(raw)
+			if err != nil || distance < 1 || distance > 7 {
+				t.Fatalf("%s 树叶 (%d,%d,%d) distance=%q 非法", name, bx, by, bz, raw)
+			}
+			adjacentLog := false
+			predecessor := false
+			for _, direction := range leafDistanceNeighbors {
+				neighbor := chunk.BlockAt(bx+direction[0], by+direction[1], bz+direction[2])
+				if isLogSurfaceName(neighbor.Name) {
+					adjacentLog = true
+				}
+				if isLeafBlock(neighbor.Name) && leafBlockDistance(neighbor) == distance-1 {
+					predecessor = true
+				}
+			}
+			if adjacentLog && distance != 1 {
+				t.Fatalf("%s 树叶 (%d,%d,%d) 贴着日志但 distance=%d", name, bx, by, bz, distance)
+			}
+			if distance > 1 && distance < 7 && !predecessor {
+				t.Fatalf("%s 树叶 (%d,%d,%d) distance=%d 没有 distance-1 的邻居", name, bx, by, bz, distance)
+			}
+		})
 	}
 }
