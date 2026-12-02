@@ -52,3 +52,23 @@ func TestHealthBoostRaisesMaxAndClampsOnExpiry(t *testing.T) {
 		t.Fatalf("health after removal = %v, want %v", health, maxPlayerHealth)
 	}
 }
+
+// TestHungerTickWithHealthBoostDoesNotDeadlock 回归 applyHungerTick 持有
+// stateMu 时调用公开 maxHealth() 导致的自我死锁。
+func TestHungerTickWithHealthBoostDoesNotDeadlock(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "HungryBoosted")
+	player := findSession(t, instance, "HungryBoosted")
+	player.applyEffect(registry.MobEffectHealthBoost, 100, 0, false)
+	player.stateMu.Lock()
+	player.health = maxPlayerHealth
+	player.food = maxPlayerFood
+	player.foodTimer = playerFoodTickInterval - 1
+	player.stateMu.Unlock()
+	status := player.applyHungerTick()
+	if !status.changed || status.health != maxPlayerHealth+1 {
+		t.Fatalf("hunger tick status = %+v, want health %v", status, maxPlayerHealth+1)
+	}
+}
