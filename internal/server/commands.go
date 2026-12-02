@@ -562,18 +562,16 @@ func (s *Server) handleWeatherCommand(player *session, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/weather <clear|rain|thunder> [秒]"))
 		return
 	}
-	// 方言与原版一致：省略秒数时按当前状态的不利区间随机取值。
+	// 方言与原版一致：省略时长时按当前状态的不利区间随机取值；
+	// 时长支持裸数字（秒）与 t/s/d 后缀（tick/秒/天）。
 	var ticks int32 = -1
 	if len(fields) == 2 {
-		seconds, err := strconv.ParseInt(fields[1], 10, 32)
-		if err != nil || seconds <= 0 {
-			player.tryWrite(protocol.EncodeSystemChat("时长无效（正整数秒）。"))
+		parsed, err := parseDurationTicks(fields[1])
+		if err != nil || parsed <= 0 {
+			player.tryWrite(protocol.EncodeSystemChat("时长无效（如 30s、1d、600t）。"))
 			return
 		}
-		if seconds > weatherMaxCommandSeconds {
-			seconds = weatherMaxCommandSeconds
-		}
-		ticks = int32(seconds) * 20
+		ticks = parsed
 	}
 	switch fields[0] {
 	case "clear":
@@ -597,6 +595,43 @@ func (s *Server) handleWeatherCommand(player *session, argument string) {
 	}
 	slog.Info("weather changed", "name", player.name, "type", fields[0], "ticks", ticks)
 	player.tryWrite(protocol.EncodeSystemChat("已将天气设置为 " + fields[0]))
+}
+
+// parseDurationTicks 解析命令时长：裸数字按秒；支持 t（tick）、s（秒）、
+// d（天）后缀，并按 weatherMaxCommandSeconds 截断（与原版参数上限一致）。
+func parseDurationTicks(text string) (int32, error) {
+	text = strings.TrimSpace(strings.ToLower(text))
+	if text == "" {
+		return 0, fmt.Errorf("空时长")
+	}
+	unitTicks := int64(20) // 默认秒
+	last := text[len(text)-1]
+	if last < '0' || last > '9' {
+		text = text[:len(text)-1]
+		switch last {
+		case 't':
+			unitTicks = 1
+		case 's':
+			unitTicks = 20
+		case 'd':
+			unitTicks = 20 * 24000
+		default:
+			return 0, fmt.Errorf("未知时长单位 %q", string(last))
+		}
+	}
+	value, err := strconv.ParseInt(text, 10, 64)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("时长必须为正整数")
+	}
+	maxTicks := int64(weatherMaxCommandSeconds) * 20
+	if value > maxTicks/unitTicks {
+		value = maxTicks / unitTicks
+	}
+	ticks := value * unitTicks
+	if ticks <= 0 || ticks > maxTicks {
+		return 0, fmt.Errorf("时长超出范围")
+	}
+	return int32(ticks), nil
 }
 
 // handleXPCommand 实现 /xp add <数量>：增加经验值。

@@ -338,3 +338,32 @@ func TestTabCompleteNetwork(t *testing.T) {
 		t.Fatalf("transactionId = %d (err=%v), want 42", transactionID, err)
 	}
 }
+
+// TestParseDurationTicks 验证 /weather 时长的 t/s/d 后缀与裸数字语义。
+func TestParseDurationTicks(t *testing.T) {
+	cases := []struct {
+		text string
+		want int32
+	}{
+		{"30", 600},    // 裸数字 = 秒
+		{"30s", 600},   // 秒
+		{"600t", 600},  // tick
+		{"1d", 480000}, // 天
+		{"2D", 960000}, // 大小写不敏感
+		{"100000000d", 19680000},
+	}
+	for _, tc := range cases {
+		got, err := parseDurationTicks(tc.text)
+		if err != nil {
+			t.Fatalf("%q 解析失败：%v", tc.text, err)
+		}
+		if got != tc.want {
+			t.Fatalf("%q = %d, want %d", tc.text, got, tc.want)
+		}
+	}
+	for _, text := range []string{"", "0", "-5s", "1x", "s", "abc"} {
+		if _, err := parseDurationTicks(text); err == nil {
+			t.Fatalf("%q 应当解析失败", text)
+		}
+	}
+}

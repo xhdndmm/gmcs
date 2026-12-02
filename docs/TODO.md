@@ -1041,6 +1041,10 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **/weather 时长后缀（本批）**：时长解析支持裸数字（秒）与
+  `t`（tick）/ `s`（秒）/ `d`（天）后缀，大小写不敏感，并按原版
+  1000000 秒上限截断；新增 `TestParseDurationTicks`。
+
 - [x] **悬挂告示牌 attached 状态（本批）**：立式悬挂告示牌按上方方块
   是否提供完整中心向下支撑设置 attached：完整方块= false，按钮/台阶等
   非完整方块= true，玩家潜行时也置 true；墙式悬挂告示牌不受影响。
@@ -1802,7 +1806,7 @@
   炼药锅不积水、雪层不随随机刻增厚（只会在空位放 1 层）；天空暴露用
   “有碰撞形状的方块”近似 `Heightmap.MOTION_BLOCKING`；`doWeatherCycle`
   已支持（关闭时停止推进）；`/weather` 的
-  duration 按整数秒解析（原版 TimeArgument 支持 `1d`/`30s` 等后缀）
+  duration 已支持裸数字（秒）与 `t`/`s`/`d` 后缀，并按原版参数上限截断
 
 - 附魔数值效果已实现（护甲减伤、锋利/亡灵杀手/节肢杀手、击退/火焰附加/
   抢夺、效率/水下速掘、保护类、摔落保护、呼吸、不灭、经验修补、精准采集/
