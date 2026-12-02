@@ -1041,6 +1041,9 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **/effect 命令（本批）**：`/effect give|clear <玩家> <效果> [秒] [等级]`，
+  支持给予/移除单个效果或清空全部效果。新增 `TestEffectCommand`。
+
 - [x] **/summon 命令（本批）**：`/summon <实体> [x y z]` 生成已支持的
   生物，坐标支持 ~；未知实体给出错误。新增 `TestSummonCommand`。
 
