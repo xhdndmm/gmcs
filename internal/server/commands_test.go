@@ -451,3 +451,30 @@ func TestGiveTarget(t *testing.T) {
 		t.Fatal("执行者不应获得物品")
 	}
 }
+
+// TestXPTargetAndSet 验证 /xp add|set|query 的目标玩家参数。
+func TestXPTargetAndSet(t *testing.T) {
+	cfg := config.Default()
+	cfg.Ops = []string{"Admin"}
+	instance := &Server{config: cfg, permissionIndex: buildPermissionIndex(cfg), players: make(map[[16]byte]*session)}
+	var adminBuffer, targetBuffer bytes.Buffer
+	admin := &session{server: instance, writer: &adminBuffer, name: "Admin"}
+	target := &session{server: instance, writer: &targetBuffer, name: "Tester"}
+	target.joined.Store(true)
+	instance.players[admin.uuid] = admin
+	instance.players[target.uuid] = target
+
+	instance.handleCommand(admin, "/xp add 10 Tester")
+	if _, _, total := target.experienceStatus(); total != 10 {
+		t.Fatalf("add 后目标总经验 = %d, want 10", total)
+	}
+	instance.handleCommand(admin, "/xp set 120 Tester")
+	if _, level, total := target.experienceStatus(); total != 120 || level != 8 {
+		t.Fatalf("set 后目标经验 = level %d total %d, want level 8 total 120", level, total)
+	}
+	adminBuffer.Reset()
+	instance.handleCommand(admin, "/xp query Tester")
+	if text := sessionOutputText(t, adminBuffer.Bytes()); !strings.Contains(text, "Tester") || !strings.Contains(text, "120") {
+		t.Fatalf("query 输出 = %q", text)
+	}
+}

@@ -166,6 +166,19 @@ func (s *session) giveExperienceLevels(amount int32) (bar float32, level, total 
 	return finalProgress, finalLevel, s.experience
 }
 
+// setExperience 直接设置总经验（/xp set），返回经验条、等级与总量。
+func (s *session) setExperience(points int32) (bar float32, level, total int32) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if points < 0 {
+		points = 0
+	}
+	s.experience = points
+	level, progress := experienceLevel(s.experience)
+	s.experienceBar = progress
+	return progress, level, s.experience
+}
+
 // experienceStatus 返回当前经验条状态。
 func (s *session) experienceStatus() (bar float32, level, total int32) {
 	s.stateMu.Lock()

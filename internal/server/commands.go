@@ -741,17 +741,59 @@ func parseDurationTicks(text string) (int32, error) {
 // handleXPCommand 实现 /xp add <数量>：增加经验值。
 func (s *Server) handleXPCommand(player *session, argument string) {
 	fields := strings.Fields(strings.ToLower(argument))
-	if len(fields) != 2 || fields[0] != "add" {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/xp add <数量>"))
+	if len(fields) == 0 || len(fields) > 3 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/xp add <数量> [玩家] | /xp set <数量> [玩家] | /xp query [玩家]"))
 		return
 	}
-	amount, err := strconv.ParseInt(fields[1], 10, 32)
-	if err != nil || amount <= 0 || amount > 1000000 {
-		player.tryWrite(protocol.EncodeSystemChat("数量无效（1–1000000）。"))
-		return
+	sub := fields[0]
+	target := player
+	parseTarget := func(index int) bool {
+		if len(fields) <= index {
+			return true
+		}
+		target = s.findJoinedPlayer(fields[index])
+		if target == nil {
+			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[index]))
+			return false
+		}
+		return true
 	}
-	bar, level, total := player.addExperience(int32(amount))
-	player.tryWrite(protocol.EncodeSetExperience(bar, level, total))
+	switch sub {
+	case "query":
+		if !parseTarget(1) {
+			return
+		}
+		_, level, total := target.experienceStatus()
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+			"%s 的经验：等级 %d，总经验 %d", target.name, level, total)))
+	case "add", "set":
+		if len(fields) < 2 || len(fields) > 3 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/xp " + sub + " <数量> [玩家]"))
+			return
+		}
+		amount, err := strconv.ParseInt(fields[1], 10, 32)
+		if err != nil || amount <= 0 || amount > 1000000 {
+			player.tryWrite(protocol.EncodeSystemChat("数量无效（1–1000000）。"))
+			return
+		}
+		if !parseTarget(2) {
+			return
+		}
+		var bar float32
+		var level, total int32
+		if sub == "add" {
+			bar, level, total = target.addExperience(int32(amount))
+		} else {
+			bar, level, total = target.setExperience(int32(amount))
+		}
+		target.tryWrite(protocol.EncodeSetExperience(bar, level, total))
+		if target != player {
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+				"已将 %s 的经验设为等级 %d（总量 %d）", target.name, level, total)))
+		}
+	default:
+		player.tryWrite(protocol.EncodeSystemChat("用法：/xp add|set|query"))
+	}
 }
 
 // handleClearCommand 实现 /clear：清空玩家物品栏（含光标）。
@@ -867,7 +909,7 @@ func (s *Server) helpText(player *session) string {
 		"time":      "/time set|add|query — 查看/修改世界时间（支持 t/s/d 后缀）",
 		"weather":   "/weather <clear|rain|thunder> [秒] — 设置天气",
 		"gamerule":  "/gamerule [规则] [值] — 查看/设置游戏规则",
-		"xp":        "/xp add <数量> — 增加经验值",
+		"xp":        "/xp add|set|query [数量] [玩家] — 修改或查询经验值",
 		"clear":     "/clear [玩家] — 清空物品栏",
 		"kick":      "/kick <玩家> — 踢出玩家",
 		"kill":      "/kill [玩家] — 杀死玩家",

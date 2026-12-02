@@ -1041,6 +1041,9 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **/xp 目标与 set/query（本批）**：支持 `/xp add|set|query [数量] [玩家]`，
+  可修改/查询指定在线玩家经验；新增 `TestXPTargetAndSet`。
+
 - [x] **/tp 相对坐标（本批）**：`/tp <x> <y> <z>` 的每个坐标支持
   `~` 相对当前玩家位置（如 `~2 ~3 ~-1`）；新增网络回归断言。
 
