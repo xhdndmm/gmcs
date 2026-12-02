@@ -77,7 +77,7 @@ type session struct {
 	name       string
 	uuid       [16]byte
 	entityID   int32
-	teleportID int32
+	teleportID atomic.Int32
 	clientInfo protocol.ClientInformation
 
 	// profileProperties 是会话服务器返回的玩家属性（在线模式）。
@@ -695,9 +695,9 @@ func feetInWater(w *world.World, x, y, z float64) bool {
 // 仅在会话读循环中调用。
 func (s *session) resyncPosition() {
 	x, y, z, yaw, pitch := s.playerPosition()
-	s.teleportID++
+	s.teleportID.Add(1)
 	s.resetFallState()
-	packet := protocol.EncodeSynchronizePlayerPosition(s.teleportID, x, y, z, 0, 0, 0, yaw, pitch)
+	packet := protocol.EncodeSynchronizePlayerPosition(s.teleportID.Load(), x, y, z, 0, 0, 0, yaw, pitch)
 	if err := s.writePacket(packet); err != nil {
 		_ = s.conn.Close()
 		return

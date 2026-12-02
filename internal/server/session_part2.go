@@ -728,7 +728,7 @@ func dimensionNames() []string {
 // 仅由会话读循环调用（与读循环共享 teleportID 与区块流状态）。
 func (s *session) teleportTo(dim world.Dimension, x, y, z float64, yaw, pitch float32) error {
 	previous := s.dimensionID()
-	s.teleportID++
+	s.teleportID.Add(1)
 	s.setPlayerPosition(x, y, z, yaw, pitch)
 	s.resetFallState()
 
@@ -765,7 +765,7 @@ func (s *session) teleportTo(dim world.Dimension, x, y, z float64, yaw, pitch fl
 	if err := s.syncChunks(centerX, centerZ); err != nil {
 		return err
 	}
-	if err := s.writePacket(protocol.EncodeSynchronizePlayerPosition(s.teleportID, x, y, z, 0, 0, 0, yaw, pitch)); err != nil {
+	if err := s.writePacket(protocol.EncodeSynchronizePlayerPosition(s.teleportID.Load(), x, y, z, 0, 0, 0, yaw, pitch)); err != nil {
 		return err
 	}
 	if previous != dim {

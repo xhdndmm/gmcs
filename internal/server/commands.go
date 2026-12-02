@@ -1137,10 +1137,10 @@ func (s *session) teleportToSpawn() {
 
 // teleportToPosition 把玩家传送到当前维度的指定坐标并同步客户端。
 func (s *session) teleportToPosition(x, y, z float64) {
-	s.teleportID++
+	s.teleportID.Add(1)
 	s.setPlayerPosition(x, y, z, 0, 0)
 	s.resetFallState()
-	packet := protocol.EncodeSynchronizePlayerPosition(s.teleportID, x, y, z, 0, 0, 0, 0, 0)
+	packet := protocol.EncodeSynchronizePlayerPosition(s.teleportID.Load(), x, y, z, 0, 0, 0, 0, 0)
 	if err := s.writePacket(packet); err != nil {
 		_ = s.conn.Close()
 	}

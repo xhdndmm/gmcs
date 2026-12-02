@@ -19,7 +19,7 @@ import (
 
 // runPlay 发送进入世界所需的初始数据包，注册到玩家列表，并进入游戏主循环。
 func (s *session) runPlay() {
-	s.teleportID = 1
+	s.teleportID.Store(1)
 	// 人数上限（原版 multiplayer.disconnect.server_full）：已满时拒绝新玩家，
 	// 同 UUID 的重连（旧会话仍在列表）允许替换加入。
 	if s.server.isFullFor(s) {
@@ -106,7 +106,7 @@ func (s *session) runPlay() {
 	}
 
 	packets = [][]byte{
-		protocol.EncodeSynchronizePlayerPosition(s.teleportID, x, y, z, 0, 0, 0, yaw, pitch),
+		protocol.EncodeSynchronizePlayerPosition(s.teleportID.Load(), x, y, z, 0, 0, 0, yaw, pitch),
 		protocol.EncodePlayerInfoAddPlayer(s.uuid, s.name, s.profileProperties),
 	}
 	for _, other := range others {
@@ -388,7 +388,7 @@ func (s *session) playReadLoop() {
 			}
 			s.server.handleTabComplete(s, transactionID, text)
 		case protocol.PlayServerboundPacketIDConfirmTeleportation:
-			if id, err := protocol.ParseConfirmTeleportation(packet); err == nil && id == s.teleportID {
+			if id, err := protocol.ParseConfirmTeleportation(packet); err == nil && id == s.teleportID.Load() {
 				slog.Debug("player confirmed teleport", "name", s.name, "teleportId", id)
 			}
 		case protocol.PlayServerboundPacketIDInteract:

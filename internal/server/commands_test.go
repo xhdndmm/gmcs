@@ -92,8 +92,8 @@ func TestHandleCommand(t *testing.T) {
 	if output := run("/spawn"); output == "" {
 		t.Fatal("spawn should send a teleport packet")
 	}
-	if player.teleportID != 1 {
-		t.Fatalf("teleportID = %d, want 1", player.teleportID)
+	if player.teleportID.Load() != 1 {
+		t.Fatalf("teleportID = %d, want 1", player.teleportID.Load())
 	}
 	if output := run("/"); output != "" {
 		t.Fatalf("bare slash should be ignored, got %q", output)
