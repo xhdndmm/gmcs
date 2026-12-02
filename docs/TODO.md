@@ -1041,6 +1041,9 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **/time 时间后缀（本批）**：`/time set|add` 支持裸数字（tick）
+  与 `t`/`s`/`d` 后缀及可选负号；新增 `TestParseTimeTicks`。
+
 - [x] **炼药锅接雨水（本批）**：降雨群系的最高方块为炼药锅时，
   逐级填充 `water_cauldron` level 1–3，满水位不再变化。新增
   `TestCauldronFillsFromRain`。

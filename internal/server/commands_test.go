@@ -367,3 +367,29 @@ func TestParseDurationTicks(t *testing.T) {
 		}
 	}
 }
+
+// TestParseTimeTicks 验证 /time 参数的单位后缀与负号。
+func TestParseTimeTicks(t *testing.T) {
+	cases := []struct {
+		text string
+		want int64
+	}{
+		{"1200", 1200},
+		{"600t", 600},
+		{"2s", 40},
+		{"1d", 480000},
+		{"-1d", -480000},
+		{"+20t", 20},
+	}
+	for _, tc := range cases {
+		got, err := parseTimeTicks(tc.text)
+		if err != nil || got != tc.want {
+			t.Fatalf("%q = %d err=%v, want %d", tc.text, got, err, tc.want)
+		}
+	}
+	for _, text := range []string{"", "-", "1x", "s"} {
+		if _, err := parseTimeTicks(text); err == nil {
+			t.Fatalf("%q 应当解析失败", text)
+		}
+	}
+}

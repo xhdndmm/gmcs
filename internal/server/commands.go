@@ -527,7 +527,7 @@ func (s *Server) handleTimeCommand(player *session, argument string) {
 		case "midnight":
 			target = 18000
 		default:
-			parsed, err := strconv.ParseInt(fields[1], 10, 64)
+			parsed, err := parseTimeTicks(fields[1])
 			if err != nil || parsed < 0 {
 				player.tryWrite(protocol.EncodeSystemChat("时间值无效。"))
 				return
@@ -541,7 +541,7 @@ func (s *Server) handleTimeCommand(player *session, argument string) {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/time add <tick>"))
 			return
 		}
-		parsed, err := strconv.ParseInt(fields[1], 10, 64)
+		parsed, err := parseTimeTicks(fields[1])
 		if err != nil || parsed == 0 {
 			player.tryWrite(protocol.EncodeSystemChat("时间值无效。"))
 			return
@@ -551,6 +551,45 @@ func (s *Server) handleTimeCommand(player *session, argument string) {
 	default:
 		player.tryWrite(protocol.EncodeSystemChat("用法：/time set … | /time add <tick> | /time query"))
 	}
+}
+
+// parseTimeTicks 解析 /time 参数：裸数字为 tick，支持 t（tick）、
+// s（秒）、d（天）后缀与可选负号（/time add -1d）。
+func parseTimeTicks(text string) (int64, error) {
+	text = strings.TrimSpace(strings.ToLower(text))
+	if text == "" {
+		return 0, fmt.Errorf("空时间")
+	}
+	sign := int64(1)
+	if text[0] == '+' || text[0] == '-' {
+		if text[0] == '-' {
+			sign = -1
+		}
+		text = text[1:]
+	}
+	if text == "" {
+		return 0, fmt.Errorf("缺少时间数值")
+	}
+	unitTicks := int64(1)
+	last := text[len(text)-1]
+	if last < '0' || last > '9' {
+		text = text[:len(text)-1]
+		switch last {
+		case 't':
+			unitTicks = 1
+		case 's':
+			unitTicks = 20
+		case 'd':
+			unitTicks = 20 * 24000
+		default:
+			return 0, fmt.Errorf("未知时间单位 %q", string(last))
+		}
+	}
+	value, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	return sign * value * unitTicks, nil
 }
 
 // handleWeatherCommand 实现 /weather <clear|rain|thunder> [秒]：
@@ -760,7 +799,7 @@ func (s *Server) helpText(player *session) string {
 		"setblock":  "/setblock <x> <y> <z> <方块状态> — 设置单个方块（支持 ~ 相对坐标）",
 		"tp":        "/tp <x> <y> <z> 或 /tp <玩家> — 传送",
 		"give":      "/give <物品> [数量] — 给予物品",
-		"time":      "/time set|add|query — 查看/修改世界时间",
+		"time":      "/time set|add|query — 查看/修改世界时间（支持 t/s/d 后缀）",
 		"weather":   "/weather <clear|rain|thunder> [秒] — 设置天气",
 		"gamerule":  "/gamerule [规则] [值] — 查看/设置游戏规则",
 		"xp":        "/xp add <数量> — 增加经验值",
