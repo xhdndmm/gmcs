@@ -864,3 +864,40 @@ func TestCreakingHeartDecoratorReplacesInteriorLog(t *testing.T) {
 		t.Fatal("creaking_heart 装饰器没有替换原木")
 	}
 }
+
+// TestBeehiveDecoratorWritesBees 验证 BeehiveDecorator 放置 bee_nest 并写入
+// 原版 bees NBT 数据（2–3 只，ticks_in_hive 0..598，min_ticks_in_hive=600）。
+func TestBeehiveDecoratorWritesBees(t *testing.T) {
+	router := &Router{}
+	chunk := NewGeneratedChunk(0, 0, -64, 384)
+	configuration := treeConfiguration{
+		trunk:  SurfaceBlock{Name: "minecraft:oak_log"},
+		leaves: SurfaceBlock{Name: "minecraft:oak_leaves"},
+		decorators: []treeDecorator{{
+			kind:        "minecraft:beehive",
+			probability: 1,
+		}},
+	}
+	router.applyTreeDecorators(chunk, newLegacyRandom(7), configuration, 8, 64, 8, 4,
+		[]featurePosition{{x: 8, y: 68, z: 8}})
+
+	block := chunk.BlockAt(8, 68, 7)
+	if block.Name != "minecraft:bee_nest" {
+		t.Fatalf("期望在 (8,68,7) 放置 bee_nest，实际为 %q", block.Name)
+	}
+	entity, ok := chunk.BlockEntityAt(8, 68, 7)
+	if !ok || entity.Type != "minecraft:bee_nest" {
+		t.Fatalf("bee_nest 方块实体缺失：%+v ok=%v", entity, ok)
+	}
+	if len(entity.Bees) < 2 || len(entity.Bees) > 3 {
+		t.Fatalf("蜜蜂数量 = %d, want 2..3", len(entity.Bees))
+	}
+	for index, bee := range entity.Bees {
+		if bee.MinTicksInHive != 600 {
+			t.Fatalf("蜜蜂 %d min_ticks_in_hive = %d, want 600", index, bee.MinTicksInHive)
+		}
+		if bee.TicksInHive < 0 || bee.TicksInHive > 598 {
+			t.Fatalf("蜜蜂 %d ticks_in_hive = %d, want 0..598", index, bee.TicksInHive)
+		}
+	}
+}

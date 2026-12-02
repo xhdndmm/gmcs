@@ -230,6 +230,14 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 						facing = "east"
 					}
 					chunk.SetBlock(tx, ty, tz, SurfaceBlock{Name: "minecraft:bee_nest", Properties: map[string]string{"facing": facing, "honey_level": "0"}})
+					// 原版 BeehiveDecorator：2 + nextInt(2) 只蜜蜂，ticks_in_hive
+					// 取 nextInt(599)，min_ticks_in_hive = 600。
+					count := 2 + random.nextIntBounded(2)
+					bees := make([]GeneratedBee, count)
+					for index := range bees {
+						bees[index] = GeneratedBee{TicksInHive: random.nextIntBounded(599), MinTicksInHive: 600}
+					}
+					chunk.SetBlockEntity(tx, ty, tz, GeneratedBlockEntity{Type: "minecraft:bee_nest", Bees: bees})
 					return
 				}
 			}

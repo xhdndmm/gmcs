@@ -1023,6 +1023,14 @@
   仅当替换为空气时触发树叶衰减。新增 `TestParseBlockStateSpec`、
   `TestSetBlockCommand`。
 
+- [x] **蜂箱/蜂巢蜜蜂 NBT（本批）**：`BeehiveDecorator` 放置 bee_nest 后写入
+  2–3 只蜜蜂（原版 `2 + nextInt(2)`），每只 `ticks_in_hive=nextInt(599)`、
+  `min_ticks_in_hive=600`；方块实体新增 `Bees`，区块负载 v17 持久化，
+  Chunk Data 的 NBT 写入 `bees[].entity_data.id=minecraft:bee`、
+  `ticks_in_hive`、`min_ticks_in_hive`。新增
+  `TestBeehiveDecoratorWritesBees`、`TestBlockEntityBeesRoundTrip`、
+  `TestChunkPacketContainsBeeNBT`。
+
 ## 待完成
 
 - [ ] **原版区块生成器移植（分阶段，进行中）**：目标是把 `internal/world` 的
@@ -1425,8 +1433,10 @@
         `TreeFeature.doPlace` 对齐；并加入 `place_on_ground`、
         `attached_to_leaves`、`alter_ground`、`beehive`、`pale_moss` 与
         `creaking_heart` 的基础运行时。pale moss 的悬挂地毯和 creaking heart
-        的树干中心替换已实现；仍缺 `beehive` 的蜜蜂 NBT、pale moss 地面 patch
-        的完整随机布局，以及跨区块树冠冲突顺序的逐方块对拍。
+        的树干中心替换已实现；`beehive` 装饰器现在会写入 2–3 只蜜蜂的
+        `bees` NBT（`ticks_in_hive=nextInt(599)`、`min_ticks_in_hive=600`，
+        随区块负载 v17 持久化并通过 Chunk Data 下发）；仍缺 pale moss 地面
+        patch 的完整随机布局，以及跨区块树冠冲突顺序的逐方块对拍。
       - **树叶 `distance` 已按原版 `TreeFeature.updateLeavesDistance` 实现**：
         树冠放置完成后从树干日志（距离 0）做 6 邻域 BFS，树叶取
         `min(自身已有 distance, 邻居距离+1)`，上限 7；日志只作为通路。

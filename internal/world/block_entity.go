@@ -92,11 +92,20 @@ type BlockEntity struct {
 	BackText  [4]string
 	// LecternPage 是讲台当前页码（0 起；无书时为 0）。
 	LecternPage int32
+	// Bees 是蜂箱/蜂巢中的蜜蜂（BeehiveBlockEntity 的 bees 列表）。
+	Bees []BeeEntry
+}
+
+// BeeEntry 是蜂箱/蜂巢中的一只蜜蜂（原版 BeehiveBlockEntity.BeeData）。
+// 只保存生成/持久化需要的两个 tick 字段；entity_data 固定为 minecraft:bee。
+type BeeEntry struct {
+	TicksInHive    int32
+	MinTicksInHive int32
 }
 
 // Empty 报告方块实体是否没有任何内容（槽位全空且无处理进度）。
 func (b BlockEntity) Empty() bool {
-	if b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 || b.LecternPage > 0 {
+	if b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 || b.LecternPage > 0 || len(b.Bees) > 0 {
 		return false
 	}
 	for _, slot := range b.Items {
@@ -257,10 +266,10 @@ func sortInts(values []int) {
 }
 
 // appendBlockEntityNBT 把客户端需要的初始方块实体 NBT 追加到 dst。
-// 普通容器仍发送空 compound；刷怪笼/告示牌发送原版字段名。
+// 普通容器仍发送空 compound；刷怪笼/告示牌/蜂箱发送原版字段名。
 func appendBlockEntityNBT(dst []byte, entity BlockEntity) []byte {
 	hasSign := entity.FrontText != [4]string{} || entity.BackText != [4]string{}
-	if entity.SpawnerEntity == "" && !hasSign {
+	if entity.SpawnerEntity == "" && !hasSign && len(entity.Bees) == 0 {
 		return append(dst, 0x0A, 0x00, 0x00)
 	}
 	dst = append(dst, 0x0A, 0x00, 0x00) // TAG_Compound + 空名
@@ -283,7 +292,32 @@ func appendBlockEntityNBT(dst []byte, entity BlockEntity) []byte {
 		dst = appendSignText(dst, "front_text", entity.FrontText)
 		dst = appendSignText(dst, "back_text", entity.BackText)
 	}
+	if len(entity.Bees) > 0 {
+		dst = appendBeeList(dst, entity.Bees)
+	}
 	dst = append(dst, 0x00) // root end
+	return dst
+}
+
+// appendBeeList 写 BeehiveBlockEntity 的 bees 列表：
+// TAG_List<Compound> { entity_data: { id: "minecraft:bee" },
+//
+//	ticks_in_hive, min_ticks_in_hive }。
+func appendBeeList(dst []byte, bees []BeeEntry) []byte {
+	dst = append(dst, 0x09) // TAG_List
+	dst = appendNBTName(dst, "bees")
+	dst = append(dst, 0x0A) // 元素类型 TAG_Compound
+	dst = binary.BigEndian.AppendUint32(dst, uint32(len(bees)))
+	for _, bee := range bees {
+		dst = append(dst, 0x0A) // entity_data 开始
+		dst = appendNBTName(dst, "entity_data")
+		dst = append(dst, 0x0A) // entity_data 复合体
+		dst = appendNBTString(dst, "id", "minecraft:bee")
+		dst = append(dst, 0x00) // entity_data 结束
+		dst = appendNBTInt(dst, "ticks_in_hive", bee.TicksInHive)
+		dst = appendNBTInt(dst, "min_ticks_in_hive", bee.MinTicksInHive)
+		dst = append(dst, 0x00) // 蜜蜂条目结束
+	}
 	return dst
 }
 
