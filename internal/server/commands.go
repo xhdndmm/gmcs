@@ -421,6 +421,25 @@ func (s *Server) handleTeleportCommand(player *session, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %s 传送到 (%.2f, %.2f, %.2f)", target.name, x, y, z)))
 		return
 	}
+	if len(fields) == 2 {
+		target := s.findJoinedPlayer(fields[0])
+		if target == nil {
+			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[0]))
+			return
+		}
+		destination := s.findJoinedPlayer(fields[1])
+		if destination == nil {
+			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[1]))
+			return
+		}
+		dx, dy, dz, yaw, pitch := destination.playerPosition()
+		if err := target.teleportTo(destination.dimensionID(), dx, dy, dz, yaw, pitch); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("传送失败。"))
+			return
+		}
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %s 传送到 %s", target.name, destination.name)))
+		return
+	}
 	if len(fields) == 1 {
 		target := s.findJoinedPlayer(fields[0])
 		if target == nil {

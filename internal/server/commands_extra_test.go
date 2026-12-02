@@ -226,4 +226,11 @@ func TestTeleportTargetCommand(t *testing.T) {
 		x, y, z, _, _ := target.playerPosition()
 		return x == 5 && y == 70 && z == 5
 	}, "目标玩家未被传送到坐标")
+
+	sendChatCommand(t, conn, "/tp Target Admin")
+	ax, ay, az, _, _ := findSession(t, instance, "Admin").playerPosition()
+	waitFor(t, func() bool {
+		x, y, z, _, _ := target.playerPosition()
+		return x == ax && y == ay && z == az
+	}, "目标玩家未被传送到另一玩家")
 }

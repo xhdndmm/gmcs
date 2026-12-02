@@ -1041,6 +1041,9 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **/tp 玩家到玩家（本批）**：`/tp <玩家> <目标玩家>` 将前者
+  传送到后者所在维度与位置。扩展 `TestTeleportTargetCommand`。
+
 - [x] **/tp 指定目标玩家坐标（本批）**：`/tp <玩家> <x> <y> <z>`
   可把其他在线玩家传送到坐标；新增 `TestTeleportTargetCommand`。
 
