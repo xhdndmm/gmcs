@@ -393,3 +393,27 @@ func TestParseTimeTicks(t *testing.T) {
 		}
 	}
 }
+
+// TestGamemodeTarget 验证 /gamemode <模式> <玩家> 修改目标玩家模式。
+func TestGamemodeTarget(t *testing.T) {
+	cfg := config.Default()
+	cfg.Ops = []string{"Admin"}
+	instance := &Server{config: cfg, permissionIndex: buildPermissionIndex(cfg), players: make(map[[16]byte]*session)}
+	var adminBuffer, targetBuffer bytes.Buffer
+	admin := &session{server: instance, writer: &adminBuffer, name: "Admin"}
+	target := &session{server: instance, writer: &targetBuffer, name: "Tester"}
+	target.joined.Store(true)
+	instance.players[admin.uuid] = admin
+	instance.players[target.uuid] = target
+	instance.handleCommand(admin, "/gamemode creative Tester")
+	if target.gameModeID() != uint8(config.GameModeCreative) {
+		t.Fatalf("目标玩家模式 = %d, want creative", target.gameModeID())
+	}
+	if admin.gameModeID() == uint8(config.GameModeCreative) {
+		t.Fatal("执行者自身的模式不应改变")
+	}
+	instance.handleCommand(admin, "/gamemode survival Nobody")
+	if target.gameModeID() != uint8(config.GameModeCreative) {
+		t.Fatal("目标不存在时不应改变任何玩家")
+	}
+}

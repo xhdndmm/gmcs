@@ -1041,6 +1041,10 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **/gamemode 指定目标玩家（本批）**：`/gamemode <模式> [玩家]` 可修改
+  在线玩家模式；目标不存在时不改变任何玩家；命令树改为 greedy 字符串以
+  接受第二个参数。新增 `TestGamemodeTarget`。
+
 - [x] **/time 时间后缀（本批）**：`/time set|add` 支持裸数字（tick）
   与 `t`/`s`/`d` 后缀及可选负号；新增 `TestParseTimeTicks`。
 

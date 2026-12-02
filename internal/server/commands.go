@@ -48,7 +48,7 @@ var commands = []commandSpec{
 	{Name: "spawn"},
 	{Name: "seed", Level: 2, Node: "gmcs.command.seed"},
 	{Name: "say", ArgName: "message", Level: 2, Node: "gmcs.command.say"},
-	{Name: "gamemode", ArgName: "mode", ArgParser: protocol.GameModeParser, Level: 2, Node: "gmcs.command.gamemode"},
+	{Name: "gamemode", ArgName: "mode [player]", Level: 2, Node: "gmcs.command.gamemode"},
 	{Name: "setblock", ArgName: "block", Level: 2, Node: "gmcs.command.setblock"},
 	{Name: "tp", ArgName: "target", Level: 2, Node: "gmcs.command.tp"},
 	{Name: "give", ArgName: "item", Level: 2, Node: "gmcs.command.give"},
@@ -217,21 +217,34 @@ func (s *Server) handleCommand(player *session, commandLine string) {
 	case "spawn":
 		player.teleportToSpawn()
 	case "gamemode":
-		argument := strings.ToLower(commandArgument(commandLine, fields))
-		if argument == "" {
-			player.tryWrite(protocol.EncodeSystemChat("用法：/gamemode <survival|creative|adventure|spectator>"))
+		args := strings.Fields(strings.ToLower(commandArgument(commandLine, fields)))
+		if len(args) < 1 || len(args) > 2 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/gamemode <survival|creative|adventure|spectator> [玩家]"))
 			return
 		}
-		mode, ok := config.GameModeID(argument)
+		mode, ok := config.GameModeID(args[0])
 		if !ok {
-			player.tryWrite(protocol.EncodeSystemChat("未知游戏模式：" + argument))
+			player.tryWrite(protocol.EncodeSystemChat("未知游戏模式：" + args[0]))
 			return
 		}
-		player.setGameMode(uint8(mode))
+		target := player
+		if len(args) == 2 {
+			target = s.findJoinedPlayer(args[1])
+			if target == nil {
+				player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + args[1]))
+				return
+			}
+		}
+		target.setGameMode(uint8(mode))
 		// Game Event（reason 3 = 切换游戏模式，值为模式 ID）。
-		player.tryWrite(protocol.EncodeGameEvent(3, float32(mode)))
-		player.tryWrite(protocol.EncodeSystemChat("已将你的游戏模式设为 " + argument))
-		slog.Info("game mode changed", "name", player.name, "mode", argument)
+		target.tryWrite(protocol.EncodeGameEvent(3, float32(mode)))
+		if target == player {
+			player.tryWrite(protocol.EncodeSystemChat("已将你的游戏模式设为 " + args[0]))
+		} else {
+			target.tryWrite(protocol.EncodeSystemChat("你的游戏模式已被 " + player.name + " 设为 " + args[0]))
+			player.tryWrite(protocol.EncodeSystemChat("已将 " + target.name + " 的游戏模式设为 " + args[0]))
+		}
+		slog.Info("game mode changed", "name", target.name, "by", player.name, "mode", args[0])
 	case "setblock":
 		s.handleSetBlockCommand(player, commandArgument(commandLine, fields))
 	case "tp":
@@ -795,7 +808,7 @@ func (s *Server) helpText(player *session) string {
 		"spawn":     "/spawn — 传送到出生点",
 		"seed":      "/seed — 显示世界种子",
 		"say":       "/say <消息> — 向所有玩家广播消息",
-		"gamemode":  "/gamemode <模式> — 切换游戏模式（survival/creative/adventure/spectator）",
+		"gamemode":  "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
 		"setblock":  "/setblock <x> <y> <z> <方块状态> — 设置单个方块（支持 ~ 相对坐标）",
 		"tp":        "/tp <x> <y> <z> 或 /tp <玩家> — 传送",
 		"give":      "/give <物品> [数量] — 给予物品",
