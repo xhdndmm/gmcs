@@ -508,16 +508,24 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 	}
 	s.setPlayerPosition(x, y, z, yaw, pitch)
 
+	// 生命提升会提高最大生命，读取健康值前先按记录中的效果计算上限。
+	maxHealth := float32(maxPlayerHealth)
+	for _, effect := range record.Effects {
+		if effect.ID == registry.MobEffectHealthBoost && effect.Duration > 0 {
+			maxHealth = maxPlayerHealth + 4*float32(max(effect.Amplifier, 0)+1)
+			break
+		}
+	}
 	s.stateMu.Lock()
 	switch {
 	case record.Dead:
 		// 上次退出时处于死亡状态：保持死亡（发送重生请求后才会复活）。
 		s.health = 0
 		s.dead.Store(true)
-	case record.Health > 0 && record.Health <= maxPlayerHealth:
+	case record.Health > 0 && record.Health <= maxHealth:
 		s.health = record.Health
 	default:
-		s.health = maxPlayerHealth
+		s.health = maxHealth
 	}
 	food := record.Food
 	if food < 0 {
@@ -604,6 +612,7 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 		// 旧记录没有吸收字段：按效果等级恢复到满吸收值。
 		s.absorption = min(float32(4*(max(s.effects[registry.MobEffectAbsorption].amplifier, 0)+1)), maxPlayerHealth)
 	}
+	s.clampHealthLocked()
 	s.stateMu.Unlock()
 
 	// 床重生点（旧记录缺省；非法坐标/维度直接忽略）。

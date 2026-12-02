@@ -29,6 +29,8 @@ func (s *Server) handleEffectCommand(player *session, argument string) {
 		for _, packet := range target.clearEffects() {
 			target.tryWrite(packet)
 		}
+		health, food, saturation := target.healthStatus()
+		target.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
 		player.tryWrite(protocol.EncodeSystemChat("已清除 " + target.name + " 的全部效果"))
 		return
 	}
@@ -65,6 +67,8 @@ func (s *Server) handleEffectCommand(player *session, argument string) {
 		if packet := target.applyEffect(effectID, int32(seconds*20), amplifier, false); packet != nil {
 			target.tryWrite(packet)
 		}
+		health, food, saturation := target.healthStatus()
+		target.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已给予 %s 效果 %s（%d 秒，等级 %d）", target.name, effectName, seconds, amplifier)))
 	case "clear":
 		if len(fields) >= 4 {

@@ -86,7 +86,7 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 		return
 	}
 	if !consumable {
-		if health, food, _ := player.healthStatus(); food >= maxPlayerFood && health >= maxPlayerHealth {
+		if health, food, _ := player.healthStatus(); food >= maxPlayerFood && health >= player.maxHealth() {
 			return // 饥饿值与生命均满时不开始进食（近似原版）
 		}
 	}
@@ -140,6 +140,8 @@ func (s *session) completeEating() {
 			s.tryWrite(packet)
 		}
 		s.replaceConsumedWith(slot, "minecraft:bucket")
+		health, food, saturation := s.healthStatus()
+		s.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
 		return
 	case "minecraft:honey_bottle":
 		if packet := s.removeEffect(registry.MobEffectPoison); packet != nil {
