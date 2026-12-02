@@ -531,7 +531,7 @@ func (s *Server) tryPlantCrop(player *session, w *world.World, use protocol.UseI
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
-	if w.BlockAt(x, y, z) != world.AirBlock {
+	if !cropPlantReplaceable(w.BlockAt(x, y, z)) {
 		return false
 	}
 	belowName, ok := s.blockNameOf(w.BlockAt(x, y-1, z))
@@ -565,6 +565,29 @@ func (s *Server) tryPlantCrop(player *session, w *world.World, use protocol.UseI
 	s.playFarmSound(player.dimensionID(), x, y, z, s.soundCropPlant, 1, 0.8)
 	s.consumeHeldItem(player)
 	return true
+}
+
+// cropPlantReplaceable 报告作物种植目标位置是否可被覆盖。原版 BlockItem
+// 会替换空气与 minecraft:replaceable 标签中的草/花/雪层；这里列出常见
+// 单格可替换方块，避免把双格植物的上半格残留。
+func cropPlantReplaceable(state uint16) bool {
+	if state == world.AirBlock {
+		return true
+	}
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return false
+	}
+	switch name {
+	case "minecraft:short_grass", "minecraft:fern", "minecraft:dead_bush",
+		"minecraft:dandelion", "minecraft:poppy", "minecraft:azure_bluet",
+		"minecraft:oxeye_daisy", "minecraft:cornflower", "minecraft:lily_of_the_valley",
+		"minecraft:blue_orchid", "minecraft:allium", "minecraft:white_tulip",
+		"minecraft:orange_tulip", "minecraft:pink_tulip", "minecraft:red_tulip",
+		"minecraft:snow":
+		return true
+	}
+	return false
 }
 
 // tryBoneMeal 处理骨粉催熟（原版 BoneMealItem.useOn：先试被点击方块，

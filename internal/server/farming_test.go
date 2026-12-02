@@ -602,3 +602,28 @@ func TestTrampleFarmland(t *testing.T) {
 		t.Fatal("踩踏后退化的耕地应注销随机刻登记")
 	}
 }
+
+// TestPlantCropReplacesShortGrass 验证作物可以替换目标位置的短草
+// （原版 minecraft:replaceable 语义），而不是只接受空气。
+func TestPlantCropReplacesShortGrass(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "PlanterGrass")
+	defer conn.Close()
+
+	x, groundY, z := farmTestSpot(t, instance)
+	w := instance.testWorld()
+	setFarmland(t, instance, x, groundY, z, 7)
+	grass, ok := registry.BlockStateIDs["minecraft:short_grass"]
+	if !ok {
+		t.Fatal("缺少短草方块状态")
+	}
+	w.SetBlock(x, groundY+1, z, grass)
+	player := activeSession(t, instance, "PlanterGrass")
+	player.inventory.Set(item.SlotHotbarStart, testStack(t, "minecraft:wheat_seeds", 5))
+	wheat := registry.BlockStateIDs["minecraft:wheat"]
+
+	sendUseItemOn(t, conn, x, groundY, z, 1)
+	waitFor(t, func() bool { return w.BlockAt(x, groundY+1, z) == wheat }, "短草应被小麦替换")
+}
