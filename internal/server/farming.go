@@ -63,6 +63,7 @@ var plantableCrops = map[string]string{
 	"minecraft:nether_wart":       "minecraft:nether_wart",
 	"minecraft:melon_seeds":       "minecraft:melon_stem",
 	"minecraft:pumpkin_seeds":     "minecraft:pumpkin_stem",
+	"minecraft:pitcher_pod":       "minecraft:pitcher_crop",
 }
 
 // growableCropBlocks 是参与随机刻生长的作物方块（均受 registry.BlockStateAge
@@ -77,6 +78,7 @@ var growableCropBlocks = []string{
 	"minecraft:cocoa",
 	"minecraft:melon_stem",
 	"minecraft:pumpkin_stem",
+	"minecraft:pitcher_crop",
 }
 
 // cocoaBlockName 是可可豆方块名。
@@ -251,6 +253,10 @@ func (s *Server) tickCropAt(key containerKey) {
 		grew bool
 	)
 	name, hasName := s.blockNameOf(state)
+	if hasName && name == pitcherCropName {
+		s.tickPitcherAt(w, key, state)
+		return
+	}
 	switch {
 	case hasName && name == netherWartBlockName:
 		next, grew = s.netherWartRandomTick(state)
@@ -436,6 +442,9 @@ func (s *Server) tryFarmUse(player *session, w *world.World, use protocol.UseIte
 		return s.tryPlantCocoa(player, w, use)
 	}
 	if blockName, ok := plantableCrops[name]; ok {
+		if blockName == pitcherCropName {
+			return s.tryPlantPitcher(player, w, use)
+		}
 		return s.tryPlantCrop(player, w, use, blockName)
 	}
 	if name == "minecraft:bone_meal" {
@@ -583,6 +592,108 @@ func (s *Server) tryPlantCrop(player *session, w *world.World, use protocol.UseI
 	s.playFarmSound(player.dimensionID(), x, y, z, s.soundCropPlant, 1, 0.8)
 	s.consumeHeldItem(player)
 	return true
+}
+
+// pitcherCropName 是瓶子草作物方块名。
+const pitcherCropName = "minecraft:pitcher_crop"
+
+// pitcherHalfState 返回瓶子草 age/half 布局中的状态：
+// 每个 age 两个状态，upper 在前、lower 在后。
+func pitcherHalfState(state uint16, age int, upper bool) (uint16, bool) {
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || r.Name != pitcherCropName || r.End-r.Start != 9 || age < 0 || age > 4 {
+		return 0, false
+	}
+	index := age * 2
+	if !upper {
+		index++
+	}
+	return r.Start + uint16(index), true
+}
+
+// tryPlantPitcher 种植双格瓶子草：下方 lower、上方 upper，同时登记两格。
+func (s *Server) tryPlantPitcher(player *session, w *world.World, use protocol.UseItemOn) bool {
+	offset := blockFaceOffsets[use.Direction]
+	x, y, z := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
+	if _, ok := world.SectionIndex(y + 1); !ok {
+		return false
+	}
+	if !cropPlantReplaceable(w.BlockAt(x, y, z)) || !cropPlantReplaceable(w.BlockAt(x, y+1, z)) {
+		return false
+	}
+	belowName, ok := s.blockNameOf(w.BlockAt(x, y-1, z))
+	if !ok || belowName != farmlandBlockName {
+		return false
+	}
+	defaultState, ok := registry.BlockStateIDs[pitcherCropName]
+	if !ok {
+		return false
+	}
+	lower, ok := pitcherHalfState(defaultState, 0, false)
+	if !ok {
+		return false
+	}
+	upper, ok := pitcherHalfState(defaultState, 0, true)
+	if !ok {
+		return false
+	}
+	if cropLightLevel(w, x, y, z) < cropPlaceLight {
+		return false
+	}
+	if !w.SetBlock(x, y, z, lower) || !w.SetBlock(x, y+1, z, upper) {
+		return false
+	}
+	s.broadcastBlockUpdate(player.dimensionID(), x, y, z, int32(lower))
+	s.broadcastBlockUpdate(player.dimensionID(), x, y+1, z, int32(upper))
+	s.registerCrop(player.dimensionID(), x, y, z)
+	s.registerCrop(player.dimensionID(), x, y+1, z)
+	s.playFarmSound(player.dimensionID(), x, y, z, s.soundCropPlant, 1, 0.8)
+	s.consumeHeldItem(player)
+	return true
+}
+
+// tickPitcherAt 处理瓶子草随机刻；上下半格都映射到 lower 后统一增长。
+func (s *Server) tickPitcherAt(w *world.World, key containerKey, state uint16) {
+	upper, ok := registry.BlockStateCropUpperHalf(state)
+	if !ok {
+		return
+	}
+	lowerY := key.y
+	if upper {
+		lowerY--
+	}
+	lower := w.BlockAt(key.x, lowerY, key.z)
+	nextLower, nextUpper, grew := s.pitcherRandomTick(w, key.x, lowerY, key.z, lower)
+	if !grew {
+		return
+	}
+	if w.SetBlock(key.x, lowerY, key.z, nextLower) {
+		s.broadcastBlockUpdate(key.dim, key.x, lowerY, key.z, int32(nextLower))
+	}
+	if w.SetBlock(key.x, lowerY+1, key.z, nextUpper) {
+		s.broadcastBlockUpdate(key.dim, key.x, lowerY+1, key.z, int32(nextUpper))
+	}
+}
+
+// pitcherRandomTick 使用 CropBlock 生长速度/光照判定，同时返回新的上下半格。
+func (s *Server) pitcherRandomTick(w *world.World, x, y, z int, lower uint16) (uint16, uint16, bool) {
+	age, ok := registry.BlockStateAge(lower)
+	if !ok || age >= 4 || cropLightLevel(w, x, y, z) < cropGrowthLight {
+		return 0, 0, false
+	}
+	speed := s.cropGrowthSpeed(w, x, y, z, lower)
+	if speed <= 0 || s.nextInt(int(float32(25.0)/speed)+1) != 0 {
+		return 0, 0, false
+	}
+	nextLower, ok := pitcherHalfState(lower, age+1, false)
+	if !ok {
+		return 0, 0, false
+	}
+	nextUpper, ok := pitcherHalfState(lower, age+1, true)
+	if !ok {
+		return 0, 0, false
+	}
+	return nextLower, nextUpper, true
 }
 
 // tryPlantCocoa 处理可可豆种植（原版 CocoaBlock.getStateForPlacement）：
@@ -749,6 +860,9 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	if !ok || name == netherWartBlockName || !isGrowableCropState(state) {
 		return false
 	}
+	if name == pitcherCropName {
+		return s.applyPitcherBoneMeal(w, dim, pos, state)
+	}
 	age, ok := registry.BlockStateAge(state)
 	if !ok {
 		return false
@@ -776,6 +890,43 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	if w.SetBlock(pos[0], pos[1], pos[2], next) {
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 	}
+	s.broadcastWorldEvent(dim, pos, boneMealGrowthEvent, 15)
+	s.playFarmSound(dim, pos[0], pos[1], pos[2], s.soundBoneMealUse, 1, 1)
+	return true
+}
+
+// applyPitcherBoneMeal 对双格瓶子草使用骨粉，同时更新上下两格。
+func (s *Server) applyPitcherBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
+	upper, ok := registry.BlockStateCropUpperHalf(state)
+	if !ok {
+		return false
+	}
+	lowerY := pos[1]
+	if upper {
+		lowerY--
+	}
+	lower := w.BlockAt(pos[0], lowerY, pos[2])
+	age, ok := registry.BlockStateAge(lower)
+	if !ok || age >= 4 {
+		return false
+	}
+	newAge := age + 2 + s.nextInt(4)
+	if newAge > 4 {
+		newAge = 4
+	}
+	nextLower, ok := pitcherHalfState(lower, newAge, false)
+	if !ok {
+		return false
+	}
+	nextUpper, ok := pitcherHalfState(lower, newAge, true)
+	if !ok {
+		return false
+	}
+	if !w.SetBlock(pos[0], lowerY, pos[2], nextLower) || !w.SetBlock(pos[0], lowerY+1, pos[2], nextUpper) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, pos[0], lowerY, pos[2], int32(nextLower))
+	s.broadcastBlockUpdate(dim, pos[0], lowerY+1, pos[2], int32(nextUpper))
 	s.broadcastWorldEvent(dim, pos, boneMealGrowthEvent, 15)
 	s.playFarmSound(dim, pos[0], pos[1], pos[2], s.soundBoneMealUse, 1, 1)
 	return true

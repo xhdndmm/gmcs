@@ -5,11 +5,13 @@
 package server
 
 import (
+	"bytes"
 	"math"
 	"testing"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -722,5 +724,63 @@ func TestStemGrowsFruit(t *testing.T) {
 	}
 	if got := w.BlockAt(x, groundY+1, z); got != stem {
 		t.Fatalf("结果后茎状态改变：%d, want %d", got, stem)
+	}
+}
+
+// TestPlantAndGrowPitcherCrop 验证双格瓶子草的种植、上下半格同步与随机刻增长。
+func TestPlantAndGrowPitcherCrop(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	w := instance.testWorld()
+	x, groundY, z := farmTestSpot(t, instance)
+	setFarmland(t, instance, x, groundY, z, 7)
+	farmland := w.BlockAt(x, groundY, z)
+
+	var buffer bytes.Buffer
+	player := &session{server: instance, writer: &buffer, name: "Pitcher"}
+	player.inventory.Set(item.SlotHotbarStart, testStack(t, "minecraft:pitcher_pod", 2))
+	use := protocol.UseItemOn{X: x, Y: groundY, Z: z, Direction: 1}
+	if !instance.tryFarmUse(player, w, use, farmland) {
+		t.Fatal("瓶子草种植失败")
+	}
+	lower := w.BlockAt(x, groundY+1, z)
+	upper := w.BlockAt(x, groundY+2, z)
+	if name, _ := registry.BlockNameByState(lower); name != pitcherCropName {
+		t.Fatalf("下半格 = %q, want pitcher_crop", name)
+	}
+	if isUpper, ok := registry.BlockStateCropUpperHalf(lower); !ok || isUpper {
+		t.Fatal("下半格状态不是 lower")
+	}
+	if isUpper, ok := registry.BlockStateCropUpperHalf(upper); !ok || !isUpper {
+		t.Fatal("上半格状态不是 upper")
+	}
+	if count := player.inventory.Get(item.SlotHotbarStart).Count; count != 1 {
+		t.Fatalf("种植后瓶子草种子 = %d, want 1", count)
+	}
+
+	nextLower, nextUpper, grew := uint16(0), uint16(0), false
+	for attempt := 0; attempt < 1000 && !grew; attempt++ {
+		nextLower, nextUpper, grew = instance.pitcherRandomTick(w, x, groundY+1, z, lower)
+	}
+	if !grew {
+		t.Fatal("瓶子草随机刻未增长")
+	}
+	if age, ok := registry.BlockStateAge(nextLower); !ok || age != 1 {
+		t.Fatalf("增长后下半格 age = %d ok=%v, want 1", age, ok)
+	}
+	if age, ok := registry.BlockStateAge(nextUpper); !ok || age != 1 {
+		t.Fatalf("增长后上半格 age = %d ok=%v, want 1", age, ok)
+	}
+	if isUpper, ok := registry.BlockStateCropUpperHalf(nextLower); !ok || isUpper {
+		t.Fatal("增长后下半格状态错误")
+	}
+	if isUpper, ok := registry.BlockStateCropUpperHalf(nextUpper); !ok || !isUpper {
+		t.Fatal("增长后上半格状态错误")
 	}
 }
