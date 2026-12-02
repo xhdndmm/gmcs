@@ -1511,8 +1511,29 @@ BenchmarkChunkSamplerFillChunk-20     约 20.3 ms/区块   788 KB   107 allocs
 包着的 `shift_a`/`shift_b`/`offset` 被**逐方块**重算。按 `euu$g`/`euu$d` 的字节码
 把它们改成按 (x, z) 缓存后降到 20.3 ms（约 3.3×）。
 
-剩余开销主要是每区块的 lattice 计算（5 个 `interpolated` 节点 × 1225 点），
-以及 `cache_once`/`cache_all_in_cell` 仍是直通（语义待确认）。
+剩余开销主要是每区块的 lattice 计算（5 个 `interpolated` 节点 × 1225 点）。
+
+**缓存语义对齐（本批）**：按 1.21.11 客户端字节码反编译 `euu$d/e/f/g` 逐条核对后，
+四种缓存现在都与原版一致：
+
+| JSON 类型 | 原版类 | 缓存范围 | 采样坐标 |
+| --- | --- | --- | --- |
+| `flat_cache` | `euu$g` | 每 4 格石英列（区块内 5×5 数组） | x/z 向下对齐到 4，y=0 |
+| `cache_2d` | `euu$d` | 最近一个精确 (x,z) | 当前坐标 |
+| `cache_once` | `euu$f` | 当前 NoiseChunk 求值格点（单值） | 当前坐标 |
+| `cache_all_in_cell` | `euu$e` | 当前单元格全部方块（4×8×4） | 格内逐方块 |
+
+求值器逐点工作，因此 `cache_once` 用完整坐标校验单值缓存，`cache_2d` 保留整块
+列地图以适配 `buildGrid` 的 y→x→z 遍历顺序（结果与原版“最近一列”一致）。
+`flat_cache` 修正了此前的两处偏差：没有按 4 格 QuartPos 量化，以及在首个
+调用高度而不是 y=0 求值；主世界 lattice 恰好都在 4 的倍数上，所以官方密度
+快照（`TestDensityMatchesOfficialSnapshot`）前后都是 0 差异。
+
+同一台开发机（i5-10210U，`-benchtime=100x -count=3`）改前/改后分别约
+32–38 ms 与 32–39 ms/区块，差异在噪声范围内；本批目标是语义正确性与缓存
+生命周期（每区块 `ResetInterpolationCache` 清空），不是吞吐提升。新增测试：
+`TestFlatCacheMatchesQuartGrid`、`TestCacheOnceRevalidatesOnCoordinateChange`、
+`TestCacheAllInCellMatchesPointwise`。
 
 ### 3.41 含水层逐方块判定（本批，实测）
 

@@ -47,15 +47,30 @@ type Evaluator struct {
 	grids        map[*Node]*denseGrid
 	finalDensity *Node
 	columns      map[columnKey]float64
+	flatColumns  map[columnKey]float64
+	once         map[*Node]onceValue
+	allCells     map[cellKey][]float64
 	cellWidth    int
 	cellHeight   int
 }
 
-// columnKey 是 flat_cache / cache_2d 的完整按列缓存键。
+// flatCacheCell 是原版 FlatCache（euu$g）的采样网格：QuartPos 固定的 4 格。
+// FlatCache 在构造函数里只按 (x, z) 的 4 格对齐点求值一次，与 cellWidth 无关。
+const flatCacheCell = 4
+
+// columnKey 是 cache_2d 的完整按列缓存键。
 type columnKey struct {
 	node *Node
 	x    int
 	z    int
+}
+
+// onceValue 是 cache_once 的单点缓存。原版 euu$f 在同一个 NoiseChunk 格点
+// （euu.F）内只保留一个值；本求值器逐点计算，因此用完整坐标校验缓存。
+type onceValue struct {
+	ctx   Context
+	value float64
+	valid bool
 }
 
 // cornerKey 是 interpolated 角点缓存的键：节点 + 格点坐标。
@@ -88,26 +103,33 @@ func NewEvaluatorWithCells(noises *NoiseRegistry, cellWidth, cellHeight int) *Ev
 		panic("vanilla: 内插值单元格尺寸必须为正")
 	}
 	return &Evaluator{
-		noises:     noises,
-		noiseCache: make(map[string]*NormalNoise),
-		blended:    make(map[*Node]*BlendedNoise),
-		corners:    make(map[cornerKey]float64),
-		cells:      make(map[cellKey][2][2][2]float64),
-		grids:      make(map[*Node]*denseGrid),
-		columns:    make(map[columnKey]float64),
-		cellWidth:  cellWidth,
-		cellHeight: cellHeight,
+		noises:      noises,
+		noiseCache:  make(map[string]*NormalNoise),
+		blended:     make(map[*Node]*BlendedNoise),
+		corners:     make(map[cornerKey]float64),
+		cells:       make(map[cellKey][2][2][2]float64),
+		grids:       make(map[*Node]*denseGrid),
+		columns:     make(map[columnKey]float64),
+		flatColumns: make(map[columnKey]float64),
+		once:        make(map[*Node]onceValue),
+		allCells:    make(map[cellKey][]float64),
+		cellWidth:   cellWidth,
+		cellHeight:  cellHeight,
 	}
 }
 
-// ResetInterpolationCache 清空 interpolated 的角点与单元格缓存。区块生成时应当
-// 每区块调用一次，否则缓存会随生成范围无限增长（值本身可重算，清空不影响结果）。
+// ResetInterpolationCache 清空 interpolated 的角点、单元格与密度函数缓存。
+// 区块生成时应当每区块调用一次，否则缓存会随生成范围无限增长
+// （值本身可重算，清空不影响结果）。
 func (e *Evaluator) ResetInterpolationCache() {
 	// 复用 map 容量：区块生成会反复填充同样规模的列缓存（约数万项），
 	// 每区块重新 make 会把整个容量丢弃并重新分配/扩容。
 	clear(e.corners)
 	clear(e.cells)
 	clear(e.columns)
+	clear(e.flatColumns)
+	clear(e.once)
+	clear(e.allCells)
 }
 
 // NoiseRegistry 返回求值器使用的噪声注册表。
@@ -211,15 +233,20 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 		return 1
 	case "blend_offset":
 		return 0
-	case "flat_cache", "cache_2d":
-		// 原版 euu$g(FlatCache) 用 (x, z) 索引的数组、euu$d(Cache2D) 缓存
-		// 最后一次 (x, z) 的结果，两者都是“每个 (x, z) 只算一次、与 y 无关”。
+	case "flat_cache":
+		// 原版 euu$g(FlatCache)：在区块内按 4 格对齐的 (x, z) 网格预计算，
+		// 子节点固定以 y=0 求值；同一石英列复用到整列方块（与 y 无关）。
+		return e.flatColumnValue(node, ctx)
+	case "cache_2d":
+		// 原版 euu$d(Cache2D)：以精确 (x, z) 为键缓存最近一次结果。
+		// 这里保留整块地图以适配区块采样时 z 为内层的遍历顺序（语义相同）。
 		return e.columnValue(node, ctx)
-	case "cache_once", "cache_all_in_cell":
-		// 原版这两种缓存的粒度绑在 NoiseChunk 的插值格上（euu.F 计数器 /
-		// 格内数组）。当前按逐点直通处理：语义上等价于“每个方块算一次”，
-		// 但比原版多算了同格内其余方块——已在 docs/TODO.md 记为待优化项。
-		return e.child(node, 0, ctx)
+	case "cache_once":
+		// 原版 euu$f：在同一个 NoiseChunk 求值格点内只算一次（单值缓存）。
+		return e.onceValue(node, ctx)
+	case "cache_all_in_cell":
+		// 原版 euu$e：一次算完整格 cellWidth×cellHeight×cellWidth 的方块值。
+		return e.allInCellValue(node, ctx)
 	case "spline":
 		if node.Spline == nil {
 			panic("vanilla: spline 节点缺少控制点表")
@@ -329,7 +356,7 @@ func (e *Evaluator) evaluateInterpolated(node *Node, ctx Context) float64 {
 	return lerp(deltaZ, plane(0), plane(1))
 }
 
-// columnValue 取 flat_cache / cache_2d 子节点在某个 (x, z) 的值并缓存
+// columnValue 取 cache_2d 子节点在某个 (x, z) 的值并缓存
 // （同一列的 384 个方块只算一次）。
 func (e *Evaluator) columnValue(node *Node, ctx Context) float64 {
 	key := columnKey{node: node, x: ctx.X, z: ctx.Z}
@@ -339,6 +366,66 @@ func (e *Evaluator) columnValue(node *Node, ctx Context) float64 {
 	value := e.child(node, 0, ctx)
 	e.columns[key] = value
 	return value
+}
+
+// flatColumnValue 按原版 FlatCache（euu$g）语义求值：
+//   - x/z 向下对齐到 4 的倍数（QuartPos.toBlock(QuartPos.fromBlock(v))）；
+//   - 子节点固定以 y=0 求值，因为原版在构造时用 euj.e(x, 0, z) 预计算；
+//   - 同一 4×4 石英列的所有方块共享该值。
+func (e *Evaluator) flatColumnValue(node *Node, ctx Context) float64 {
+	x := floorDiv(ctx.X, flatCacheCell) * flatCacheCell
+	z := floorDiv(ctx.Z, flatCacheCell) * flatCacheCell
+	key := columnKey{node: node, x: x, z: z}
+	if value, ok := e.flatColumns[key]; ok {
+		return value
+	}
+	value := e.child(node, 0, Context{X: x, Y: 0, Z: z})
+	e.flatColumns[key] = value
+	return value
+}
+
+// onceValue 按原版 CacheOnce（euu$f）语义求值：同一个格点内重复引用只算一次。
+// 原版只保留一个值（以 NoiseChunk 的 euu.F 为代次），这里用完整坐标作为
+// 缓存有效性的判据；坐标变化即重算，结果与逐点求值完全一致。
+func (e *Evaluator) onceValue(node *Node, ctx Context) float64 {
+	if entry, ok := e.once[node]; ok && entry.valid && entry.ctx == ctx {
+		return entry.value
+	}
+	value := e.child(node, 0, ctx)
+	e.once[node] = onceValue{ctx: ctx, value: value, valid: true}
+	return value
+}
+
+// allInCellValue 按原版 CacheAllInCell（euu$e）语义求值：首次访问某个单元格时
+// 一次算完整格全部方块，之后按格内局部坐标查表。索引公式与字节码一致：
+// ((cellHeight-1-localY)*cellWidth+localX)*cellWidth+localZ。
+func (e *Evaluator) allInCellValue(node *Node, ctx Context) float64 {
+	cellX := floorDiv(ctx.X, e.cellWidth) * e.cellWidth
+	cellY := floorDiv(ctx.Y, e.cellHeight) * e.cellHeight
+	cellZ := floorDiv(ctx.Z, e.cellWidth) * e.cellWidth
+	key := cellKey{node: node, x: cellX, y: cellY, z: cellZ}
+	values, ok := e.allCells[key]
+	if !ok {
+		values = make([]float64, e.cellWidth*e.cellHeight*e.cellWidth)
+		for localY := 0; localY < e.cellHeight; localY++ {
+			for localX := 0; localX < e.cellWidth; localX++ {
+				for localZ := 0; localZ < e.cellWidth; localZ++ {
+					index := ((e.cellHeight-1-localY)*e.cellWidth+localX)*e.cellWidth + localZ
+					values[index] = e.child(node, 0, Context{
+						X: cellX + localX,
+						Y: cellY + localY,
+						Z: cellZ + localZ,
+					})
+				}
+			}
+		}
+		e.allCells[key] = values
+	}
+	localX := ctx.X - cellX
+	localY := ctx.Y - cellY
+	localZ := ctx.Z - cellZ
+	index := ((e.cellHeight-1-localY)*e.cellWidth+localX)*e.cellWidth + localZ
+	return values[index]
 }
 
 // cellCorners 返回某个单元格 8 个角点的值（按单元格缓存）。

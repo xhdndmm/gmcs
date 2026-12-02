@@ -1132,9 +1132,8 @@
     字段 `o`（= `min_limit.valueFactor(k+2)`）就是 `maxValue()`，`minValue()` 是其相反数。
     测试：`TestOldBlendedNoiseParameters`、`TestNoiseSmearedWithZeroScale`、
     `TestBlendedNoiseDeterministic`（同种子逐点一致、不同种子不同、取值不超过上界）。
-  - [ ] **阶段 3d：插值网格 / 顶面搜索**：`interpolated`（`NoiseChunk` 的 4×8×4
-    网格与三线性插值）、`find_top_surface`。这两个是目前 overworld 路由树里
-    仅剩的未实现类型（`TestOverworldRouterUnsupportedTypes` 会列出）。
+  - [x] **阶段 3d：插值网格 / 顶面搜索**（已完成，详见下一条）：`interpolated`
+    （`NoiseChunk` 的 4×8×4 网格与三线性插值）、`find_top_surface`。
   - [x] **阶段 3d：interpolated 与 find_top_surface 已完成**：
     - `interpolated` 按 `NoiseChunk.NoiseInterpolator` 语义实现：把子节点在
       `cellWidth×cellHeight×cellWidth` 的单元格角点上采样，再用方块在单元格内的
@@ -1167,14 +1166,24 @@
       顺序一次性算出整块 lattice（x/z 各 5 点、y 49 点），之后逐方块只做索引取值 +
       三线性插值。`TestChunkSamplerMatchesPointwise` / `TestChunkSamplerAcrossCells`
       验证它与逐点求值**逐位相同**（含单元格边界）。
-    - [x] `flat_cache` / `cache_2d` 按原版语义实现为**按列缓存**（`euu$g` 用 (x,z) 索引数组、
-      `euu$d` 缓存最后一次 (x,z)），同一列 384 个方块只算一次；
-      `TestFlatCacheIsColumnConstant` 验证子节点确实与 y 无关。
-    - [ ] **已知性能问题**：`BenchmarkChunkSamplerFillChunk` 实测 ≈ 20 ms/区块
-      （≈788 KB）。按接列缓存后的 profile，剩余开销主要是每区块的 lattice 计算
-      （5 个 interpolated 节点 × 1225 点 × 子树求值，其中 `PerlinNoise.Value`
-      与 `evaluateSpline` 占大头），以及 `cache_once`/`cache_all_in_cell` 目前
-      仍是直通（其粒度绑在 `NoiseChunk` 的欧值格 `euu.F` 上，语义待字节码确认）。
+    - [x] **四种噪声缓存语义按 1.21.11 字节码/反编译对齐（`euu$d/e/f/g`）**：
+      - `flat_cache`（`euu$g`）：按 **QuartPos 的 4 格** 对齐 x/z，子节点固定以
+        `y=0` 预计算；同一 4×4 石英列所有方块共享结果。此前按精确 (x,z) 缓存，
+        主世界 lattice 恰好都落在 4 的倍数上所以结果一致，但逐点语义与原版不同。
+      - `cache_2d`（`euu$d`）：以精确 (x,z) 为键；求值器保留整块地图以适配
+        区块采样时 z 为内层的遍历顺序（与原版“最近一列”单值缓存等价）。
+      - `cache_once`（`euu$f`）：同一格点内只保留一个值；`TestCacheOnce...`
+        验证同坐标复用、坐标变化后失效。
+      - `cache_all_in_cell`（`euu$e`）：首次访问单元格时一次算完
+        `cellWidth×cellHeight×cellWidth`（主世界 128）个方块，索引公式与字节码一致。
+      - 这些缓存随 `ResetInterpolationCache` 每区块清空，避免随生成范围增长。
+      测试：`TestFlatCacheMatchesQuartGrid`、`TestCacheOnceRevalidatesOnCoordinateChange`、
+      `TestCacheAllInCellMatchesPointwise`；官方密度快照回归仍为 0 差异。
+    - [ ] **已知性能问题**：`BenchmarkChunkSamplerFillChunk` 在开发机实测约
+      32–38 ms/区块（文档中的 20 ms 来自另一台机器）。缓存语义对齐后耗时没有
+      明显变化（`cache_once` 只在 cave entrances 等少量节点内避免重复采样），
+      剩余开销仍是每区块的 lattice 计算（5 个 interpolated 节点 × 1225 点 ×
+      子树求值，其中 `PerlinNoise.Value` 与 `evaluateSpline` 占大头）。
     - [x] 含水层（aquifer barrier/floodedness/spread/lava）与逐方块
       stone/water/lava/air 判定。
     - [x] **矿脉（OreVeinifier）**：按 `vein_toggle`/`vein_ridged`/`vein_gap`
