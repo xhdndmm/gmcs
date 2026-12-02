@@ -87,6 +87,16 @@ type playerRecord struct {
 	EnderItems []playerItem `json:"ender_inventory"`
 	// Effects 是持续状态效果；旧记录缺省表示无效果。
 	Effects []effectRecord `json:"effects,omitempty"`
+	// Spawn 是床设置的重生点；旧记录缺省表示使用世界出生点。
+	Spawn *spawnRecord `json:"spawn,omitempty"`
+}
+
+// spawnRecord 是持久化的床重生点。
+type spawnRecord struct {
+	Dimension string  `json:"dimension"`
+	X         float64 `json:"x"`
+	Y         float64 `json:"y"`
+	Z         float64 `json:"z"`
 }
 
 // effectRecord 是持久化的一个状态效果。
@@ -371,6 +381,7 @@ func playerRecordFromSession(player *session) playerRecord {
 	experience := player.experience
 	exhaustion := player.exhaustion
 	foodTimer := player.foodTimer
+	bedSpawn := player.bedSpawn
 	player.stateMu.Unlock()
 	dead := player.dead.Load()
 	gameMode := player.gameModeID()
@@ -420,7 +431,16 @@ func playerRecordFromSession(player *session) playerRecord {
 		Exhaustion:   exhaustion,
 		FoodTimer:    int32(foodTimer),
 		Effects:      storedEffects(player.activeEffects()),
+		Spawn:        storedBedSpawn(bedSpawn),
 	}
+}
+
+// storedBedSpawn 把床重生点转为持久化格式。
+func storedBedSpawn(point *bedSpawnPoint) *spawnRecord {
+	if point == nil {
+		return nil
+	}
+	return &spawnRecord{Dimension: point.Dim.Name(), X: point.X, Y: point.Y, Z: point.Z}
 }
 
 func storedEffects(effects []effectSnapshot) []effectRecord {
@@ -585,6 +605,14 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 		s.absorption = min(float32(4*(max(s.effects[registry.MobEffectAbsorption].amplifier, 0)+1)), maxPlayerHealth)
 	}
 	s.stateMu.Unlock()
+
+	// 床重生点（旧记录缺省；非法坐标/维度直接忽略）。
+	if record.Spawn != nil {
+		if dim, ok := world.ParseDimension(record.Spawn.Dimension); ok && dim == world.DimensionOverworld &&
+			validStoredPosition(record.Spawn.X, record.Spawn.Y, record.Spawn.Z) {
+			s.setBedSpawn(bedSpawnPoint{Dim: dim, X: record.Spawn.X, Y: record.Spawn.Y, Z: record.Spawn.Z})
+		}
+	}
 
 	// 选中的快捷栏槽位（越界值由 setter 忽略，保持默认 0）。
 	s.setSelectedHotbarSlot(int(record.SelectedSlot))

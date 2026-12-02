@@ -222,6 +222,8 @@ type session struct {
 	lastHurt      time.Time
 	// effects 是 0..39 号静态效果槽；由 stateMu 保护。
 	effects [mobEffectCount]mobEffectInstance
+	// bedSpawn 是通过右键床设置的重生点；由 stateMu 保护。
+	bedSpawn *bedSpawnPoint
 
 	// 下落跟踪（摔落伤害）：以服务器端地面检测驱动，仅由会话读循环访问。
 	fallStartY float64

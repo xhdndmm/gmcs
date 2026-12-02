@@ -306,6 +306,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if !player.sneaking && s.toggleFenceGate(player, w, use, current) {
 		return
 	}
+	// 床：原版右键设置重生点（潜行时改为放置方块）。
+	if !player.sneaking && s.tryUseBed(player, w, dim, use, current) {
+		return
+	}
 	placeX := use.X + offset[0]
 	placeY := use.Y + offset[1]
 	placeZ := use.Z + offset[2]

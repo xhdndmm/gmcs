@@ -1132,6 +1132,11 @@ func (s *Server) onlineNames() []string {
 // 由会话读循环调用，与读循环共享 teleportID。
 func (s *session) teleportToSpawn() {
 	x, y, z := s.server.spawnPositionFor(s.dimensionID())
+	s.teleportToPosition(x, y, z)
+}
+
+// teleportToPosition 把玩家传送到当前维度的指定坐标并同步客户端。
+func (s *session) teleportToPosition(x, y, z float64) {
 	s.teleportID++
 	s.setPlayerPosition(x, y, z, 0, 0)
 	s.resetFallState()
