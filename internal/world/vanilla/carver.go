@@ -453,6 +453,12 @@ func canReachChunk(chunk *GeneratedChunk, x, z float64, step, length int, radius
 	centerZ := float64(chunk.MinZ + 8)
 	dx := x - centerX
 	dz := z - centerZ
+	// 原版 WorldCarver.canReach（eww.a）：
+	//   d = chunkPos.getMiddleBlockX() - x
+	//   e = chunkPos.getMiddleBlockZ() - z
+	//   f = (length - step) + radius
+	//   return d*d + e*e - (length-step)^2 <= (radius + 2 + 16)^2
+	// 注意官方是比较“剩余长度平方 + 缓冲”，不是简单的 (length-step+radius)^2。
 	remaining := float64(length - step)
 	limit := float64(radius + 2 + 16)
 	return dx*dx+dz*dz-remaining*remaining <= limit*limit

@@ -1473,6 +1473,17 @@
         避免把未生成完的区块误当成空气；
       - 修正区块生成顺序为原版 `NOISE → SURFACE → CARVERS`（此前先 carver 后
         surface，会在雕刻后的洞穴口重新铺地表方块）。
+      - 修正 cave 的 `floor_level` 跳过方向：官方 `CaveWorldCarver.shouldSkip`
+        是 `y <= floorLevel || x²+y²+z² >= 1`，此前写成 `y > floorLevel`；
+        用 1.21.11 反编译源码（CFR）核对。
+      - **参考数据包格式修正**：1.21.11 服务端只接受 `pack_format: 81`；
+        此前文档写的 94 会让服务端拒绝数据包，导致所谓的“隔离参考世界”实际
+        仍运行原版全部 carver/feature。重新生成参考世界后会得到新的残差数据，
+        旧隔离数字（尤其是 cave/canyon 单独对比）需作废重测。
+      - 重新生成 cave+extra 参考世界（pack_format 81，features=[]，
+        carvers=[cave,cave_extra_underground]，ore_veins=false）后，种子 4321
+        区块 (0,0) 残差为 1352/98304（旧记录 1465 来自未加载隔离数据包的世界）；
+        仍以 deepslate/stone → air 的“gmcs 多雕刻”为主，继续定位。
     - [~] **逐方块对比仍有残差**：种子 4321、仅 cave 的 cave 参考区块
       仍存在明显残差：以“仅雕刻器、无地物/结构/矿脉”的官方参考世界，
       种子 4321 区块 (0,0) 约 1,465 / 98,304；关闭 gmcs 雕刻器时约
