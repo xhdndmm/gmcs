@@ -1041,6 +1041,13 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **出生点搜索的海平面提示修正**：非原版生成器的 `spawnHint` 原要求
+  地表高度 `> SeaLevel+1`，导致地表 y=64（海平面 63 上方一格，测试用
+  `testGenerator`）被误判为海洋，每次测试/登录都打印
+  “未在搜索范围内找到出生点，回退到原点”。现改为 `> SeaLevel`，实际水域
+  仍由 `spawnGroundY` 的流体/安全地面检查拒绝；新增
+  `TestFindSpawnSurfaceJustAboveSeaLevel`。
+
 ## 待完成
 
 - [ ] **原版区块生成器移植（分阶段，进行中）**：目标是把 `internal/world` 的
