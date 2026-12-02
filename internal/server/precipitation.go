@@ -159,6 +159,10 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 	if !ok || !column.HasTop {
 		return false
 	}
+	// 降雪填充炼药锅为细雪锅。
+	if filled, ok := s.fillSnowCauldron(w, x, z, column); ok {
+		return filled
+	}
 	// 水面结冰（原版 Biome.shouldFreeze：表层是水且群系足够冷）。
 	if registry.IsWaterState(column.TopState) {
 		ice, ok := registry.BlockStateIDs["minecraft:ice"]
@@ -203,6 +207,52 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 	}
 	s.broadcastBlockUpdate(world.DimensionOverworld, x, column.TopY+1, z, int32(snow))
 	return true
+}
+
+// fillSnowCauldron 在降雪群系把空炼药锅/细雪锅填充一级细雪。
+func (s *Server) fillSnowCauldron(w *world.World, x, z int, column world.Column) (bool, bool) {
+	name, ok := registry.BlockNameByState(column.TopState)
+	if !ok {
+		return false, false
+	}
+	level := 0
+	switch name {
+	case "minecraft:cauldron":
+		level = 0
+	case "minecraft:powder_snow_cauldron":
+		r, exists := registry.BlockStateRangeOf(column.TopState)
+		if !exists {
+			return false, true
+		}
+		level = int(column.TopState-r.Start) + 1
+	default:
+		return false, false
+	}
+	if level >= 3 {
+		return false, true
+	}
+	next, ok := snowCauldronState(level + 1)
+	if !ok || !w.SetBlock(x, column.TopY, z, next) {
+		return false, true
+	}
+	s.broadcastBlockUpdate(world.DimensionOverworld, x, column.TopY, z, int32(next))
+	return true, true
+}
+
+// snowCauldronState 返回指定细雪水位的 powder_snow_cauldron 状态。
+func snowCauldronState(level int) (uint16, bool) {
+	if level < 1 || level > 3 {
+		return 0, false
+	}
+	state, ok := registry.BlockStateIDs["minecraft:powder_snow_cauldron"]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || r.Name != "minecraft:powder_snow_cauldron" {
+		return 0, false
+	}
+	return r.Start + uint16(level-1), true
 }
 
 // cauldronLevel 返回炼药锅水位（空锅 0、water_cauldron 1–3）。

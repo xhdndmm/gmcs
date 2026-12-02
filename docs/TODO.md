@@ -1041,6 +1041,10 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **细雪锅降雪填充（本批）**：降雪群系最高方块为空炼药锅或
+  细雪锅时逐级填充 `powder_snow_cauldron` level 1–3。新增
+  `TestSnowCauldronFillsFromSnowfall`。
+
 - [x] **炼药锅玻璃瓶取水（本批）**：手持玻璃瓶右键 water_cauldron 时，
   水位减 1 并把玻璃瓶替换为水瓶；取完最后一格后变为空锅。新增
   `TestCauldronBottleFill`。
@@ -1845,7 +1849,8 @@
   （落雷位置移到避雷针上方且不在针顶点火）；闪电会使范围内苦力怕充能
   （半径/伤害提升并同步 Powered 元数据）；闪电也会把范围内的猪转化为
   僵尸猪灵；
-  降雨时炼药锅会逐级接水（water_cauldron level 1–3），玻璃瓶可取水并递减水位；雪层在降水抽样时
+  降雨时炼药锅会逐级接水（water_cauldron level 1–3），玻璃瓶可取水并递减水位；
+  降雪时炼药锅会填充为 powder_snow_cauldron level 1–3；雪层在降水抽样时
   会增厚（每 tick 固定预算，不是原版逐区块随机刻）；天空暴露用
   “有碰撞形状的方块”近似 `Heightmap.MOTION_BLOCKING`；`doWeatherCycle`
   已支持（关闭时停止推进）；`/weather` 的
