@@ -205,9 +205,10 @@ type arrowMobHit struct {
 
 // potionShatter 是一次喷溅药水碎裂（位置/药水内容在解锁后结算）。
 type potionShatter struct {
-	dim      world.Dimension
-	x, y, z  float64
-	potionID int32
+	dim       world.Dimension
+	x, y, z   float64
+	potionID  int32
+	lingering bool
 }
 
 // arrowRemoval 是一支待移除的箭（原因用于选择音效）。
@@ -317,7 +318,9 @@ func (s *Server) tickArrows(players []*session) {
 			if shatter {
 				delete(s.arrows, id)
 				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potion: true})
-				shatters = append(shatters, potionShatter{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID})
+				if a.Splash || a.Lingering {
+					shatters = append(shatters, potionShatter{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID, lingering: a.Lingering})
+				}
 				continue
 			}
 			if a.X != startX || a.Y != startY || a.Z != startZ {
@@ -404,7 +407,12 @@ func (s *Server) tickArrows(players []*session) {
 	s.entityMu.Unlock()
 
 	for _, shatter := range shatters {
-		s.applySplashPotion(shatter.dim, shatter.x, shatter.y, shatter.z, shatter.potionID, players)
+		if shatter.lingering {
+			s.addPotionCloud(shatter)
+			s.applyPotionAoe(shatter.dim, shatter.x, shatter.y, shatter.z, shatter.potionID, 3, players)
+		} else {
+			s.applySplashPotion(shatter.dim, shatter.x, shatter.y, shatter.z, shatter.potionID, players)
+		}
 	}
 	for _, move := range moves {
 		s.broadcastToNearby(move.dim, move.packet, move.x, move.z, players)

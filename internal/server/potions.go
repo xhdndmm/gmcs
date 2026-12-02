@@ -17,9 +17,16 @@ import (
 // splashPotionRadius 是喷溅药水的效果半径（原版 4 格）。
 const splashPotionRadius = 4.0
 
-// throwPotion 从玩家手中投出喷溅药水。
-func (s *Server) throwPotion(player *session, slot int, stack item.Stack) {
-	if !s.arrowsEnabled || s.splashPotionTypeID == 0 {
+// lingeringPotionRadius 是滞留药水云的影响半径（原版 3 格）。
+const lingeringPotionRadius = 3.0
+
+// throwPotion 从玩家手中投出喷溅/滞留药水。
+func (s *Server) throwPotion(player *session, slot int, stack item.Stack, lingering bool) {
+	typeID := s.splashPotionTypeID
+	if lingering {
+		typeID = s.lingeringPotionTypeID
+	}
+	if !s.arrowsEnabled || typeID == 0 {
 		return
 	}
 	x, y, z, yaw, pitch := player.playerPosition()
@@ -30,33 +37,39 @@ func (s *Server) throwPotion(player *session, slot int, stack item.Stack) {
 	dirY := -math.Sin(pitchRad)
 	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
 	projectile := s.spawnPotionProjectile(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
-		dirX*speed, dirY*speed, dirZ*speed, stack.PotionID, stack.ItemID)
+		dirX*speed, dirY*speed, dirZ*speed, stack.PotionID, stack.ItemID, player.entityID, lingering)
 	if projectile == nil {
 		return
 	}
 	s.consumeItemAt(player, slot)
 }
 
-// spawnPotionProjectile 创建喷溅药水投射物并广播 Add Entity 与物品元数据。
+// spawnPotionProjectile 创建药水投射物并广播 Add Entity 与物品元数据。
 func (s *Server) spawnPotionProjectile(dim world.Dimension, x, y, z, vx, vy, vz float64,
-	potionID, itemID int32) *arrowEntity {
-	if !s.arrowsEnabled || s.splashPotionTypeID == 0 {
+	potionID, itemID, ownerID int32, lingering bool) *arrowEntity {
+	typeID := s.splashPotionTypeID
+	if lingering {
+		typeID = s.lingeringPotionTypeID
+	}
+	if !s.arrowsEnabled || typeID == 0 {
 		return nil
 	}
 	a := &arrowEntity{
-		ID:       s.entityIDs.Add(1),
-		UUID:     newEntityUUID(),
-		Dim:      dim,
-		X:        x,
-		Y:        y,
-		Z:        z,
-		VelX:     vx,
-		VelY:     vy,
-		VelZ:     vz,
-		PotionID: potionID,
-		TypeID:   s.splashPotionTypeID,
-		Splash:   true,
-		ItemID:   itemID,
+		ID:        s.entityIDs.Add(1),
+		UUID:      newEntityUUID(),
+		Dim:       dim,
+		X:         x,
+		Y:         y,
+		Z:         z,
+		VelX:      vx,
+		VelY:      vy,
+		VelZ:      vz,
+		PotionID:  potionID,
+		OwnerID:   ownerID,
+		TypeID:    typeID,
+		Splash:    true,
+		Lingering: lingering,
+		ItemID:    itemID,
 	}
 	s.entityMu.Lock()
 	s.arrows[a.ID] = a
@@ -88,10 +101,65 @@ func (s *Server) consumeItemAt(player *session, slot int) {
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
 }
 
-// applySplashPotion 对半径内的玩家施加喷溅药水效果；距离越远持续时间越短
-// （原版 duration × (1 - distance/radius) 近似）。
+// potionCloud 是一片滞留药水效果云（原版 AreaEffectCloud 的简化：
+// 不发送客户端粒子实体，服务端每 20 tick 对范围内玩家结算一次）。
+type potionCloud struct {
+	dim       world.Dimension
+	x, y, z   float64
+	potionID  int32
+	radius    float64
+	remaining int
+	nextTick  int
+}
+
+// addPotionCloud 在药水碎裂位置创建滞留效果云（30 秒）。
+func (s *Server) addPotionCloud(shatter potionShatter) {
+	s.entityMu.Lock()
+	s.potionClouds = append(s.potionClouds, &potionCloud{
+		dim: shatter.dim, x: shatter.x, y: shatter.y, z: shatter.z,
+		potionID: shatter.potionID, radius: lingeringPotionRadius, remaining: 600, nextTick: 1,
+	})
+	s.entityMu.Unlock()
+}
+
+// tickPotionClouds 推进滞留药水云：每 20 tick 对范围内玩家施加一次效果。
+func (s *Server) tickPotionClouds(players []*session) {
+	s.entityMu.Lock()
+	if len(s.potionClouds) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
+	active := s.potionClouds[:0]
+	steps := make([]potionCloud, 0, len(active))
+	for _, cloud := range s.potionClouds {
+		cloud.remaining--
+		cloud.nextTick--
+		if cloud.remaining <= 0 {
+			continue
+		}
+		if cloud.nextTick <= 0 {
+			cloud.nextTick = 20
+			steps = append(steps, *cloud)
+		}
+		active = append(active, cloud)
+	}
+	s.potionClouds = active
+	s.entityMu.Unlock()
+	for _, cloud := range steps {
+		s.applyPotionAoe(cloud.dim, cloud.x, cloud.y, cloud.z,
+			cloud.potionID, cloud.radius, players)
+	}
+}
+
+// applySplashPotion 对半径内的玩家施加喷溅药水效果。
 func (s *Server) applySplashPotion(dim world.Dimension, x, y, z float64, potionID int32, players []*session) {
-	if potionID <= 0 {
+	s.applyPotionAoe(dim, x, y, z, potionID, splashPotionRadius, players)
+}
+
+// applyPotionAoe 是喷溅/滞留药水共用的范围效果结算；距离越远持续时间越短
+// （原版 duration × (1 - distance/radius) 近似）。
+func (s *Server) applyPotionAoe(dim world.Dimension, x, y, z float64, potionID int32, radius float64, players []*session) {
+	if potionID <= 0 || radius <= 0 {
 		return
 	}
 	effects := registry.PotionEffectList(potionID - 1)
@@ -104,14 +172,14 @@ func (s *Server) applySplashPotion(dim world.Dimension, x, y, z float64, potionI
 		}
 		px, py, pz, _, _ := player.playerPosition()
 		distance := math.Sqrt((px-x)*(px-x) + (py-y)*(py-y) + (pz-z)*(pz-z))
-		if distance > splashPotionRadius {
+		if distance > radius {
 			continue
 		}
 		scaled := make([]registry.PotionEffect, 0, len(effects))
 		for _, effect := range effects {
 			duration := effect.Duration
 			if duration > 1 {
-				factor := 1 - distance/splashPotionRadius
+				factor := 1 - distance/radius
 				duration = int32(math.Max(1, math.Floor(float64(duration)*factor)))
 			}
 			scaled = append(scaled, registry.PotionEffect{ID: effect.ID, Duration: duration, Amplifier: effect.Amplifier})

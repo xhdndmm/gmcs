@@ -159,6 +159,7 @@ func (s *Server) resolveMobRegistryIDs() {
 	s.mobHurtSounds = make(map[mobKind]int32, mobKindCount)
 	s.mobDeathSounds = make(map[mobKind]int32, mobKindCount)
 	s.arrows = make(map[int32]*arrowEntity)
+	s.potionClouds = nil
 
 	s.mobsEnabled = true
 	for kind := mobKind(0); kind < mobKindCount; kind++ {
@@ -228,6 +229,11 @@ func (s *Server) resolveMobRegistryIDs() {
 		s.splashPotionTypeID = id
 	} else {
 		slog.Warn("缺少喷溅药水实体类型，喷溅药水将无法投掷")
+	}
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:lingering_potion"); ok {
+		s.lingeringPotionTypeID = id
+	} else {
+		slog.Warn("缺少滞留药水实体类型，滞留药水将无法投掷")
 	}
 	if dragonType, ok := staticLookup("minecraft:entity_type", "minecraft:ender_dragon"); ok {
 		s.dragonTypeID = dragonType

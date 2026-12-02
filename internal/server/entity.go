@@ -445,6 +445,7 @@ func (s *Server) tick() {
 		s.tickSpawners(players)
 	}
 	s.tickArrows(players)
+	s.tickPotionClouds(players)
 	s.tickItems(players)
 	s.tickXPOrbs(players)
 	s.tickHoppers()
