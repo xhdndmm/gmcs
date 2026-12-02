@@ -42,8 +42,16 @@ type arrowEntity struct {
 	Knockback int32
 	// Flame 表示火焰附魔（命中时点燃目标 5 秒）。
 	Flame bool
-	// PotionID 是药箭携带的药水内容（0 = 普通箭；N > 0 表示药水 ID N-1）。
+	// PotionID 是药箭/药水投射物携带的药水内容（0 = 普通箭/水瓶）；
+	// N > 0 表示药水 ID N-1。
 	PotionID int32
+	// TypeID 非 0 时覆盖箭矢实体类型（喷溅/滞留药水投射物）。
+	TypeID int32
+	// Splash/Lingering 标记药水投射物，接触后碎裂而不是结算箭矢伤害。
+	Splash    bool
+	Lingering bool
+	// ItemID 是投射物对应的物品（用于 Set Entity Data 的物品元数据）。
+	ItemID int32
 }
 
 // explosionResistantBlocks 是爆炸不会摧毁的方块（与原版高爆炸抗性方块一致）。
@@ -90,12 +98,35 @@ func (s *Server) spawnArrow(dim world.Dimension, x, y, z, vx, vy, vz float64,
 	targets := s.markTrackedNearbyLocked(dim, arrow.X, arrow.Z, nil, arrow.ID)
 	s.entityMu.Unlock()
 
-	add := protocol.EncodeAddEntity(arrow.ID, arrow.UUID, s.arrowTypeID,
-		arrow.X, arrow.Y, arrow.Z, arrow.VelX, arrow.VelY, arrow.VelZ, 0, 0)
+	add := s.arrowAddEntityPacket(arrow)
 	for _, player := range targets {
 		player.tryWrite(add)
 	}
 	return arrow
+}
+
+// arrowTypeIDFor 返回投射物使用的实体类型：药水投射物使用自身 TypeID，
+// 普通箭矢回退到服务器解析的 arrowTypeID。
+func (s *Server) arrowTypeIDFor(a *arrowEntity) int32 {
+	if a.TypeID != 0 {
+		return a.TypeID
+	}
+	return s.arrowTypeID
+}
+
+// arrowAddEntityPacket 编码投射物的 Add Entity 包。
+func (s *Server) arrowAddEntityPacket(a *arrowEntity) []byte {
+	return protocol.EncodeAddEntity(a.ID, a.UUID, s.arrowTypeIDFor(a),
+		a.X, a.Y, a.Z, a.VelX, a.VelY, a.VelZ, 0, 0)
+}
+
+// arrowMetadataPackets 返回投射物需要的初始元数据（喷溅/滞留药水的物品）。
+func arrowMetadataPackets(a *arrowEntity) [][]byte {
+	if a.ItemID == 0 {
+		return nil
+	}
+	stack := item.Stack{ItemID: a.ItemID, Count: 1, PotionID: a.PotionID}
+	return [][]byte{protocol.EncodeEntityMetadataItem(a.ID, stack.AppendSlot(nil))}
 }
 
 // fireArrow 生成一支由骷髅射出的箭，并广播生成包与射击音效。
@@ -172,12 +203,20 @@ type arrowMobHit struct {
 	ownerPlayer bool
 }
 
+// potionShatter 是一次喷溅药水碎裂（位置/药水内容在解锁后结算）。
+type potionShatter struct {
+	dim      world.Dimension
+	x, y, z  float64
+	potionID int32
+}
+
 // arrowRemoval 是一支待移除的箭（原因用于选择音效）。
 type arrowRemoval struct {
 	id      int32
 	dim     world.Dimension
 	x, y, z float64
 	block   bool
+	potion  bool
 }
 
 // tickArrows 推进全部箭矢：物理、方块碰撞、玩家命中与超时移除。
@@ -196,6 +235,7 @@ func (s *Server) tickArrows(players []*session) {
 		removals []arrowRemoval
 		hits     []arrowHit
 		mobHits  []arrowMobHit
+		shatters []potionShatter
 	)
 
 	s.entityMu.Lock()
@@ -244,6 +284,51 @@ func (s *Server) tickArrows(players []*session) {
 			hitBlock = true
 		} else {
 			a.Z += a.VelZ
+		}
+
+		// 喷溅/滞留药水：接触方块、生物或玩家后碎裂，不结算箭矢伤害。
+		if a.Splash || a.Lingering {
+			shatter := hitBlock || a.Y < float64(world.WorldMinY)-16
+			if !shatter {
+				for _, m := range s.mobs {
+					if m.Dim != a.Dim || m.Dead {
+						continue
+					}
+					if segmentIntersectsBox(startX, startY, startZ, a.X, a.Y, a.Z,
+						expandBox(mobBox(m.X, m.Y, m.Z), arrowHitRadius)) {
+						shatter = true
+						break
+					}
+				}
+			}
+			if !shatter {
+				for _, player := range players {
+					if player.dimensionID() != a.Dim || !player.canBeAttacked() || player.entityID == a.OwnerID {
+						continue
+					}
+					px, py, pz, _, _ := player.playerPosition()
+					if segmentIntersectsBox(startX, startY, startZ, a.X, a.Y, a.Z,
+						expandBox(playerBox(px, py, pz), arrowHitRadius)) {
+						shatter = true
+						break
+					}
+				}
+			}
+			if shatter {
+				delete(s.arrows, id)
+				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potion: true})
+				shatters = append(shatters, potionShatter{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID})
+				continue
+			}
+			if a.X != startX || a.Y != startY || a.Z != startZ {
+				moves = append(moves, arrowMove{
+					dim: a.Dim,
+					packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z,
+						a.VelX, a.VelY, a.VelZ, 0, 0, true),
+					x: a.X, z: a.Z,
+				})
+			}
+			continue
 		}
 
 		// 生物命中（在玩家之前检查；跳过死亡生物）。
@@ -318,6 +403,9 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	s.entityMu.Unlock()
 
+	for _, shatter := range shatters {
+		s.applySplashPotion(shatter.dim, shatter.x, shatter.y, shatter.z, shatter.potionID, players)
+	}
 	for _, move := range moves {
 		s.broadcastToNearby(move.dim, move.packet, move.x, move.z, players)
 	}
@@ -327,6 +415,9 @@ func (s *Server) tickArrows(players []*session) {
 			if player.dimensionID() == removal.dim {
 				player.tryWrite(destroy)
 			}
+		}
+		if removal.potion {
+			continue
 		}
 		sound := s.soundArrowHit
 		if removal.block {

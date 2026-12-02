@@ -65,6 +65,9 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 	player.cancelUseItem()
 
 	switch name {
+	case "minecraft:splash_potion":
+		s.throwPotion(player, slot, stack)
+		return
 	case "minecraft:bow":
 		player.bowCharging = true
 		player.bowSlot = slot

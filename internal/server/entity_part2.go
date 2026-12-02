@@ -636,8 +636,8 @@ func (s *Server) sendExistingEntities(player *session) error {
 				continue
 			}
 			tr.ids[a.ID] = struct{}{}
-			packets = append(packets, protocol.EncodeAddEntity(
-				a.ID, a.UUID, s.arrowTypeID, a.X, a.Y, a.Z, a.VelX, a.VelY, a.VelZ, 0, 0))
+			packets = append(packets, s.arrowAddEntityPacket(a))
+			packets = append(packets, arrowMetadataPackets(a)...)
 		}
 	}
 	if s.tntsEnabled {

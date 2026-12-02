@@ -224,6 +224,11 @@ func (s *Server) resolveMobRegistryIDs() {
 		return
 	}
 	s.arrowTypeID = arrowType
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:splash_potion"); ok {
+		s.splashPotionTypeID = id
+	} else {
+		slog.Warn("缺少喷溅药水实体类型，喷溅药水将无法投掷")
+	}
 	if dragonType, ok := staticLookup("minecraft:entity_type", "minecraft:ender_dragon"); ok {
 		s.dragonTypeID = dragonType
 	}

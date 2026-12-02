@@ -410,7 +410,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		}
 	}
 	for _, a := range arrows {
-		var p1 []byte
+		var p1, p2 []byte
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
@@ -421,11 +421,18 @@ func (s *Server) tickEntityTracking(players []*session) {
 				continue
 			}
 			if !built {
-				p1 = protocol.EncodeAddEntity(a.ID, a.UUID, s.arrowTypeID, a.X, a.Y, a.Z, a.VelX, a.VelY, a.VelZ, 0, 0)
+				p1 = s.arrowAddEntityPacket(a)
+				if metadata := arrowMetadataPackets(a); len(metadata) > 0 {
+					p2 = metadata[0]
+				}
 				built = true
 			}
 			tp.tr.ids[a.ID] = struct{}{}
-			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
+			if p2 != nil {
+				adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2}, count: 2})
+			} else {
+				adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
+			}
 		}
 	}
 	for _, t := range tnts {

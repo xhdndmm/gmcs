@@ -1,0 +1,123 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"math"
+
+	"gmcs/internal/config"
+	"gmcs/internal/item"
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+// splashPotionRadius 是喷溅药水的效果半径（原版 4 格）。
+const splashPotionRadius = 4.0
+
+// throwPotion 从玩家手中投出喷溅药水。
+func (s *Server) throwPotion(player *session, slot int, stack item.Stack) {
+	if !s.arrowsEnabled || s.splashPotionTypeID == 0 {
+		return
+	}
+	x, y, z, yaw, pitch := player.playerPosition()
+	yawRad := float64(yaw) * math.Pi / 180
+	pitchRad := float64(pitch) * math.Pi / 180
+	const speed = 0.5
+	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
+	dirY := -math.Sin(pitchRad)
+	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
+	projectile := s.spawnPotionProjectile(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+		dirX*speed, dirY*speed, dirZ*speed, stack.PotionID, stack.ItemID)
+	if projectile == nil {
+		return
+	}
+	s.consumeItemAt(player, slot)
+}
+
+// spawnPotionProjectile 创建喷溅药水投射物并广播 Add Entity 与物品元数据。
+func (s *Server) spawnPotionProjectile(dim world.Dimension, x, y, z, vx, vy, vz float64,
+	potionID, itemID int32) *arrowEntity {
+	if !s.arrowsEnabled || s.splashPotionTypeID == 0 {
+		return nil
+	}
+	a := &arrowEntity{
+		ID:       s.entityIDs.Add(1),
+		UUID:     newEntityUUID(),
+		Dim:      dim,
+		X:        x,
+		Y:        y,
+		Z:        z,
+		VelX:     vx,
+		VelY:     vy,
+		VelZ:     vz,
+		PotionID: potionID,
+		TypeID:   s.splashPotionTypeID,
+		Splash:   true,
+		ItemID:   itemID,
+	}
+	s.entityMu.Lock()
+	s.arrows[a.ID] = a
+	targets := s.markTrackedNearbyLocked(dim, a.X, a.Z, nil, a.ID)
+	s.entityMu.Unlock()
+	packets := append([][]byte{s.arrowAddEntityPacket(a)}, arrowMetadataPackets(a)...)
+	for _, player := range targets {
+		for _, packet := range packets {
+			player.tryWrite(packet)
+		}
+	}
+	return a
+}
+
+// consumeItemAt 消耗指定槽位的一个物品并同步客户端（创造模式不消耗）。
+func (s *Server) consumeItemAt(player *session, slot int) {
+	if player.gameModeID() == uint8(config.GameModeCreative) {
+		return
+	}
+	stack := player.inventory.Get(slot)
+	if stack.IsEmpty() {
+		return
+	}
+	stack.Count--
+	if stack.Count <= 0 {
+		stack = item.Empty()
+	}
+	player.inventory.Set(slot, stack)
+	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+}
+
+// applySplashPotion 对半径内的玩家施加喷溅药水效果；距离越远持续时间越短
+// （原版 duration × (1 - distance/radius) 近似）。
+func (s *Server) applySplashPotion(dim world.Dimension, x, y, z float64, potionID int32, players []*session) {
+	if potionID <= 0 {
+		return
+	}
+	effects := registry.PotionEffectList(potionID - 1)
+	if len(effects) == 0 {
+		return
+	}
+	for _, player := range players {
+		if !player.isJoined() || player.dimensionID() != dim || player.isDead() {
+			continue
+		}
+		px, py, pz, _, _ := player.playerPosition()
+		distance := math.Sqrt((px-x)*(px-x) + (py-y)*(py-y) + (pz-z)*(pz-z))
+		if distance > splashPotionRadius {
+			continue
+		}
+		scaled := make([]registry.PotionEffect, 0, len(effects))
+		for _, effect := range effects {
+			duration := effect.Duration
+			if duration > 1 {
+				factor := 1 - distance/splashPotionRadius
+				duration = int32(math.Max(1, math.Floor(float64(duration)*factor)))
+			}
+			scaled = append(scaled, registry.PotionEffect{ID: effect.ID, Duration: duration, Amplifier: effect.Amplifier})
+		}
+		for _, packet := range s.applyPotionEffects(player, scaled) {
+			player.tryWrite(packet)
+		}
+	}
+}

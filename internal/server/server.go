@@ -188,6 +188,7 @@ type Server struct {
 
 	// 箭矢系统（骷髅的远程攻击；与生物系统一同启用/禁用）。
 	arrowTypeID        int32
+	splashPotionTypeID int32
 	soundArrowShoot    int32
 	soundArrowHit      int32
 	soundArrowHitBlock int32
