@@ -1015,6 +1015,14 @@
     新增基准：`BenchmarkLightningTickClear`（≈ 20 ns/op、零分配）、
     `BenchmarkLightningTickThunder`（4 名玩家 ≈ 75 ns/op）。
 
+- [x] `/setblock` 命令（本批）：支持绝对/`~` 相对坐标与方块状态文本；
+  裸名取默认状态，柱状方块支持 `axis=x/y/z`，树叶支持
+  `distance=1..7`、`persistent`、`waterlogged`，其他属性方块从
+  `registry.BlockPropertyStates` 合并默认属性后匹配；坐标为整数方块坐标，
+  不支持 `^` 局部坐标。替换旧方块不产生掉落、不创建新方块实体，
+  仅当替换为空气时触发树叶衰减。新增 `TestParseBlockStateSpec`、
+  `TestSetBlockCommand`。
+
 ## 待完成
 
 - [ ] **原版区块生成器移植（分阶段，进行中）**：目标是把 `internal/world` 的

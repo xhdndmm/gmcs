@@ -49,6 +49,7 @@ var commands = []commandSpec{
 	{Name: "seed", Level: 2, Node: "gmcs.command.seed"},
 	{Name: "say", ArgName: "message", Level: 2, Node: "gmcs.command.say"},
 	{Name: "gamemode", ArgName: "mode", ArgParser: protocol.GameModeParser, Level: 2, Node: "gmcs.command.gamemode"},
+	{Name: "setblock", ArgName: "block", Level: 2, Node: "gmcs.command.setblock"},
 	{Name: "tp", ArgName: "target", Level: 2, Node: "gmcs.command.tp"},
 	{Name: "give", ArgName: "item", Level: 2, Node: "gmcs.command.give"},
 	{Name: "time", ArgName: "value", Level: 2, Node: "gmcs.command.time"},
@@ -231,6 +232,8 @@ func (s *Server) handleCommand(player *session, commandLine string) {
 		player.tryWrite(protocol.EncodeGameEvent(3, float32(mode)))
 		player.tryWrite(protocol.EncodeSystemChat("已将你的游戏模式设为 " + argument))
 		slog.Info("game mode changed", "name", player.name, "mode", argument)
+	case "setblock":
+		s.handleSetBlockCommand(player, commandArgument(commandLine, fields))
 	case "tp":
 		s.handleTeleportCommand(player, commandArgument(commandLine, fields))
 	case "give":
@@ -719,6 +722,7 @@ func (s *Server) helpText(player *session) string {
 		"seed":      "/seed — 显示世界种子",
 		"say":       "/say <消息> — 向所有玩家广播消息",
 		"gamemode":  "/gamemode <模式> — 切换游戏模式（survival/creative/adventure/spectator）",
+		"setblock":  "/setblock <x> <y> <z> <方块状态> — 设置单个方块（支持 ~ 相对坐标）",
 		"tp":        "/tp <x> <y> <z> 或 /tp <玩家> — 传送",
 		"give":      "/give <物品> [数量] — 给予物品",
 		"time":      "/time set|add|query — 查看/修改世界时间",

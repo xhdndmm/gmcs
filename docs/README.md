@@ -78,6 +78,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/seed` | 显示世界种子（需要权限等级 2） |
 | `/say <消息>` | 向所有玩家广播消息（需要权限等级 2） |
 | `/gamemode <模式>` | 切换游戏模式（survival/creative/adventure/spectator，等级 2） |
+| `/setblock <x> <y> <z> <方块状态>` | 设置单个方块；支持 `~` 相对坐标、柱状方块 `axis=x/y/z`、树叶 `distance`/`persistent`/`waterlogged` 与其他已登记属性，等级 2 |
 | `/tp <x> <y> <z>` 或 `/tp <玩家>` | 传送到坐标或在线玩家（含其所在维度，等级 2） |
 | `/give <物品> [数量]` | 给予物品（带/不带 `minecraft:` 前缀；放不下时掉落；支持 `potion[potion_contents={potion:"minecraft:regeneration"}]`，等级 2） |
 | `/time set <day\|noon\|night\|midnight\|tick>` / `/time add <tick>` / `/time query` | 查询/修改世界时间（等级 2） |
@@ -92,7 +93,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 
 >命令补全（Tab）覆盖命令名、`/gamemode`/`/time`/`/weather`/`/dimension` 参数与 `/kick`/`/tp`/`/clear`/`/kill` 在线玩家名，聊天输入时还会补全在线玩家名；
 `ops` 名单项支持 `name`（等价 4 级）或 `name:level`（1–4 级），命令树按玩家等级过滤并在执行时再次校验
-（`/say`、`/gamemode`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear` 需 2 级，
+（`/say`、`/gamemode`、`/setblock`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear` 需 2 级，
 `/kick`、`/kill`、`/dimension`、`/save-all` 需 3 级；`/help`、`/list`、`/spawn` 所有玩家可用）。
 也可以不改 `ops`，而在 `permissions` 中按玩家授予权限节点（如
 `"permissions": {"Alice": "gmcs.command.gamemode", "*": "gmcs.command.spawn"}`）：

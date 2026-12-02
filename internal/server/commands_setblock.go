@@ -1,0 +1,300 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+// handleSetBlockCommand 实现 /setblock <x> <y> <z> <blockstate>。
+//
+// 坐标支持绝对整数与 ~ 相对坐标（按玩家位置向下取整）。方块状态支持：
+//   - 裸方块名：取默认状态；
+//   - 柱状方块 [axis=x|y|z]（使用 registry.PlacementAxis）；
+//   - 树叶 [distance=1..7,persistent=true|false,waterlogged=true|false]；
+//   - registry.BlockPropertyStates 中登记的其他属性方块（缺省属性取默认值）。
+//
+// 与原版 /setblock 的 replace 模式一样不产生掉落；新方块不会创建方块实体，
+// 旧方块实体数据会被清除。该命令主要用于本地测试。
+func (s *Server) handleSetBlockCommand(player *session, argument string) {
+	fields := strings.Fields(argument)
+	if len(fields) != 4 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/setblock <x> <y> <z> <方块状态>（支持 ~ 相对坐标）"))
+		return
+	}
+	x, y, z, err := commandBlockPosition(player, fields[0], fields[1], fields[2])
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+		return
+	}
+	state, err := parseBlockStateSpec(fields[3])
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("方块状态无效：" + err.Error()))
+		return
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+			"Y 坐标超出世界范围（%d..%d）", world.WorldMinY, world.WorldMinY+world.WorldHeight-1)))
+		return
+	}
+	dim := player.dimensionID()
+	w := s.worldFor(dim)
+	if w == nil {
+		player.tryWrite(protocol.EncodeSystemChat("目标维度不可用。"))
+		return
+	}
+	old := w.BlockAt(x, y, z)
+	if old != state {
+		if old != world.AirBlock {
+			s.unregisterFarm(dim, x, y, z)
+			_ = w.RemoveBlockEntity(x, y, z)
+		}
+		if !w.SetBlock(x, y, z, state) {
+			player.tryWrite(protocol.EncodeSystemChat("设置方块失败：区块不可用。"))
+			return
+		}
+		s.broadcastBlockUpdate(dim, x, y, z, int32(state))
+		s.updateRedstoneAround(dim, x, y, z)
+		s.updateFluidsAround(dim, x, y, z)
+		s.updateStairsAround(dim, w, x, y, z)
+		// 仅当把旧原木/树叶替换为空气时触发树叶衰减。若在任意 setblock
+		// 后都调用，把原木直接替换成树叶会让新树叶当场衰减消失。
+		if state == world.AirBlock {
+			s.decayLeavesAround(dim, w, x, y, z, old)
+		}
+		if name, ok := s.blockNameOf(state); ok && name == hopperBlockName {
+			s.registerHopper(dim, x, y, z)
+		}
+		s.pushEntitiesUp(dim, w, x, y, z, state)
+	}
+	name, _ := s.blockNameOf(state)
+	if name == "" {
+		name = fmt.Sprintf("state#%d", state)
+	}
+	if old == state {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+			"(%d, %d, %d) 已经是 %s。", x, y, z, name)))
+		return
+	}
+	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+		"已将 (%d, %d, %d) 设为 %s。", x, y, z, name)))
+}
+
+// commandBlockPosition 解析三个方块坐标。支持绝对坐标与 ~ 相对坐标；
+// ^ 局部坐标暂不支持（避免在未完整复刻旋转坐标系时给出错误结果）。
+func commandBlockPosition(player *session, xText, yText, zText string) (int, int, int, error) {
+	px, py, pz, _, _ := player.playerPosition()
+	values := [3]int{}
+	for index, item := range []struct {
+		text string
+		base float64
+	}{
+		{xText, px},
+		{yText, py},
+		{zText, pz},
+	} {
+		value, err := commandCoordinate(item.text, item.base)
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		values[index] = value
+	}
+	return values[0], values[1], values[2], nil
+}
+
+// commandCoordinate 解析单个坐标：绝对坐标或 ~ 相对坐标。
+func commandCoordinate(text string, base float64) (int, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 0, fmt.Errorf("空坐标")
+	}
+	if strings.HasPrefix(text, "^") {
+		return 0, fmt.Errorf("暂不支持 ^ 局部坐标")
+	}
+	relative := strings.HasPrefix(text, "~")
+	if relative {
+		text = strings.TrimPrefix(text, "~")
+		if text == "" {
+			text = "0"
+		}
+	}
+	value, err := strconv.ParseFloat(text, 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, fmt.Errorf("无法解析 %q", text)
+	}
+	if relative {
+		value += base
+	}
+	if value < -2147483648 || value > 2147483647 {
+		return 0, fmt.Errorf("坐标超出范围")
+	}
+	return int(math.Floor(value)), nil
+}
+
+// parseBlockStateSpec 解析命令中的方块状态文本，返回注册表状态 ID。
+func parseBlockStateSpec(spec string) (uint16, error) {
+	spec = strings.ToLower(strings.TrimSpace(spec))
+	if spec == "" {
+		return 0, fmt.Errorf("方块状态为空")
+	}
+	namePart := spec
+	var props map[string]string
+	if open := strings.IndexByte(spec, '['); open >= 0 {
+		if !strings.HasSuffix(spec, "]") {
+			return 0, fmt.Errorf("属性列表缺少 ]")
+		}
+		namePart = strings.TrimSpace(spec[:open])
+		rawProps := spec[open+1 : len(spec)-1]
+		parsed, err := parseBlockStateProps(rawProps)
+		if err != nil {
+			return 0, err
+		}
+		props = parsed
+	} else if strings.ContainsAny(spec, "]=") {
+		return 0, fmt.Errorf("属性列表缺少 [")
+	}
+	name := qualifyBlockName(namePart)
+	if name == "" {
+		return 0, fmt.Errorf("方块名为空")
+	}
+	defaultID, err := registry.BlockStateID(name)
+	if err != nil {
+		return 0, err
+	}
+	if len(props) == 0 {
+		return defaultID, nil
+	}
+	if len(props) == 1 {
+		if axis, ok := props["axis"]; ok {
+			if states, ok := registry.PlacementAxis[name]; ok {
+				switch axis {
+				case "x":
+					return states[0], nil
+				case "y":
+					return states[1], nil
+				case "z":
+					return states[2], nil
+				default:
+					return 0, fmt.Errorf("%s 的 axis 只能是 x/y/z", name)
+				}
+			}
+		}
+	}
+	if isLeafName(name) {
+		if state, ok := leafStateWithProps(defaultID, props); ok {
+			return state, nil
+		}
+	}
+	merged := make(map[string]string, len(props))
+	if _, defaults, ok := registry.StateProps(defaultID); ok {
+		for key, value := range defaults {
+			merged[key] = value
+		}
+	}
+	for key, value := range props {
+		merged[key] = value
+	}
+	if state, ok := registry.BlockStateWithProps(name, merged); ok {
+		return state, nil
+	}
+	return 0, fmt.Errorf("方块 %s 不支持属性 %s", name, formatBlockProps(props))
+}
+
+// parseBlockStateProps 解析 [a=b,c=d] 中的属性表。
+func parseBlockStateProps(raw string) (map[string]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, fmt.Errorf("属性列表为空")
+	}
+	props := make(map[string]string)
+	for _, pair := range strings.Split(raw, ",") {
+		key, value, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		if !ok {
+			return nil, fmt.Errorf("属性 %q 缺少 =", pair)
+		}
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key == "" || value == "" {
+			return nil, fmt.Errorf("属性 %q 缺少名称或值", pair)
+		}
+		if _, exists := props[key]; exists {
+			return nil, fmt.Errorf("属性 %s 重复", key)
+		}
+		props[key] = value
+	}
+	return props, nil
+}
+
+// leafStateWithProps 按树叶状态布局计算状态 ID：
+// distance(1..7) 为主序，persistent(true,false) 次之，waterlogged(true,false) 最后，
+// 共 7×2×2=28 个状态（已用 LeafPersistentStates 与默认状态核对）。
+func leafStateWithProps(defaultID uint16, props map[string]string) (uint16, bool) {
+	r, ok := registry.BlockStateRangeOf(defaultID)
+	if !ok || r.End-r.Start != 27 {
+		return 0, false
+	}
+	distance := 7
+	persistent := false
+	waterlogged := false
+	for key, value := range props {
+		switch key {
+		case "distance":
+			parsed, err := strconv.Atoi(value)
+			if err != nil || parsed < 1 || parsed > 7 {
+				return 0, false
+			}
+			distance = parsed
+		case "persistent":
+			parsed, err := strconv.ParseBool(value)
+			if err != nil {
+				return 0, false
+			}
+			persistent = parsed
+		case "waterlogged":
+			parsed, err := strconv.ParseBool(value)
+			if err != nil {
+				return 0, false
+			}
+			waterlogged = parsed
+		default:
+			return 0, false
+		}
+	}
+	index := (distance - 1) * 4
+	if !persistent {
+		index += 2
+	}
+	if !waterlogged {
+		index++
+	}
+	return r.Start + uint16(index), true
+}
+
+// qualifyBlockName 补全默认命名空间并转小写。
+func qualifyBlockName(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" {
+		return ""
+	}
+	if !strings.Contains(name, ":") {
+		name = "minecraft:" + name
+	}
+	return name
+}
+
+// formatBlockProps 把属性表格式化为便于报错的 k=v 文本。
+func formatBlockProps(props map[string]string) string {
+	parts := make([]string, 0, len(props))
+	for key, value := range props {
+		parts = append(parts, key+"="+value)
+	}
+	return strings.Join(parts, ",")
+}
