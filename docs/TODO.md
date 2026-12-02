@@ -1041,6 +1041,9 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **/time query 子类型（本批）**：支持 `daytime`/`gametime`/`day`，
+  分别输出当日时间、总游戏 tick 与世界天数。新增 `TestTimeQueryVariants`。
+
 - [x] **/xp 目标与 set/query（本批）**：支持 `/xp add|set|query [数量] [玩家]`，
   可修改/查询指定在线玩家经验；新增 `TestXPTargetAndSet`。
 

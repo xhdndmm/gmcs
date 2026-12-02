@@ -573,9 +573,27 @@ func (s *Server) handleTimeCommand(player *session, argument string) {
 	}
 	switch fields[0] {
 	case "query":
-		dayTime := s.worldAge.Load() % worldDayLength
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"世界时间：%d tick（%d 天 %02d:%02d）", dayTime, s.worldAge.Load()/worldDayLength, dayTime/1000, (dayTime%1000)*60/1000)))
+		if len(fields) > 2 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/time query [daytime|gametime|day]"))
+			return
+		}
+		mode := ""
+		if len(fields) == 2 {
+			mode = fields[1]
+		}
+		gametime := s.worldAge.Load()
+		dayTime := gametime % worldDayLength
+		switch mode {
+		case "", "daytime":
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+				"当前时间：%d tick（%d 天 %02d:%02d）", dayTime, gametime/worldDayLength, dayTime/1000, (dayTime%1000)*60/1000)))
+		case "gametime":
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("游戏时间：%d tick", gametime)))
+		case "day":
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("世界天数：%d", gametime/worldDayLength)))
+		default:
+			player.tryWrite(protocol.EncodeSystemChat("用法：/time query [daytime|gametime|day]"))
+		}
 	case "set":
 		if len(fields) != 2 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/time set <day|night|noon|midnight|tick>"))
@@ -906,7 +924,7 @@ func (s *Server) helpText(player *session) string {
 		"setblock":  "/setblock <x> <y> <z> <方块状态> — 设置单个方块（支持 ~ 相对坐标）",
 		"tp":        "/tp <x> <y> <z>（支持 ~）或 /tp <玩家> — 传送",
 		"give":      "/give <物品> [数量] [玩家] — 给予自己或指定玩家物品",
-		"time":      "/time set|add|query — 查看/修改世界时间（支持 t/s/d 后缀）",
+		"time":      "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
 		"weather":   "/weather <clear|rain|thunder> [秒] — 设置天气",
 		"gamerule":  "/gamerule [规则] [值] — 查看/设置游戏规则",
 		"xp":        "/xp add|set|query [数量] [玩家] — 修改或查询经验值",

@@ -478,3 +478,27 @@ func TestXPTargetAndSet(t *testing.T) {
 		t.Fatalf("query 输出 = %q", text)
 	}
 }
+
+// TestTimeQueryVariants 验证 /time query daytime/gametime/day。
+func TestTimeQueryVariants(t *testing.T) {
+	cfg := config.Default()
+	cfg.Ops = []string{"Tester"}
+	instance := &Server{config: cfg}
+	var buffer bytes.Buffer
+	player := &session{server: instance, writer: &buffer, name: "Tester"}
+	instance.worldAge.Store(3*worldDayLength + 6000)
+	for _, tc := range []struct {
+		command string
+		want    string
+	}{
+		{"/time query daytime", "6000 tick"},
+		{"/time query gametime", "78000 tick"},
+		{"/time query day", "世界天数：3"},
+	} {
+		buffer.Reset()
+		instance.handleCommand(player, tc.command)
+		if text := sessionOutputText(t, buffer.Bytes()); !strings.Contains(text, tc.want) {
+			t.Fatalf("%s 输出 = %q, want contains %q", tc.command, text, tc.want)
+		}
+	}
+}
