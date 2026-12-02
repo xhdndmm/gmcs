@@ -112,6 +112,21 @@ func TestSetBlockCommand(t *testing.T) {
 		t.Fatalf("setblock stone = %d, want %d", got, stone)
 	}
 
+	// keep：已有方块时保持不变。
+	instance.handleCommand(admin, "/setblock 0 100 0 minecraft:dirt keep")
+	if got := w.BlockAt(x, y, z); got != stone {
+		t.Fatalf("keep 模式改变了方块：%d, want %d", got, stone)
+	}
+	// destroy：替换并掉落旧方块。
+	instance.handleCommand(admin, "/setblock 0 100 0 minecraft:spruce_log destroy")
+	if got := w.BlockAt(x, y, z); got != axisY {
+		t.Fatalf("destroy 模式未替换方块：%d, want %d", got, axisY)
+	}
+	if len(instance.items) == 0 {
+		t.Fatal("destroy 模式没有掉落旧方块")
+	}
+	instance.handleCommand(admin, "/setblock 0 100 0 minecraft:stone")
+
 	// 非法方块状态不应改变世界。
 	instance.handleCommand(admin, "/setblock 0 100 0 spruce_log[axis=q]")
 	if got := w.BlockAt(x, y, z); got != stone {

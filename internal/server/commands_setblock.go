@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -27,9 +28,17 @@ import (
 // 旧方块实体数据会被清除。该命令主要用于本地测试。
 func (s *Server) handleSetBlockCommand(player *session, argument string) {
 	fields := strings.Fields(argument)
-	if len(fields) != 4 {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/setblock <x> <y> <z> <方块状态>（支持 ~ 相对坐标）"))
+	if len(fields) < 4 || len(fields) > 5 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/setblock <x> <y> <z> <方块状态> [replace|keep|destroy]"))
 		return
+	}
+	mode := "replace"
+	if len(fields) == 5 {
+		mode = strings.ToLower(fields[4])
+		if mode != "replace" && mode != "keep" && mode != "destroy" {
+			player.tryWrite(protocol.EncodeSystemChat("未知模式：" + mode + "（replace/keep/destroy）"))
+			return
+		}
 	}
 	x, y, z, err := commandBlockPosition(player, fields[0], fields[1], fields[2])
 	if err != nil {
@@ -53,8 +62,20 @@ func (s *Server) handleSetBlockCommand(player *session, argument string) {
 		return
 	}
 	old := w.BlockAt(x, y, z)
+	if mode == "keep" && old != world.AirBlock && old != state {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("(%d, %d, %d) 已有方块，keep 模式未修改。", x, y, z)))
+		return
+	}
 	if old != state {
 		if old != world.AirBlock {
+			if mode == "destroy" {
+				held := player.inventory.Get(player.selectedHotbarSlot())
+				for _, drop := range s.blockDrops(old, held) {
+					if stack, err := item.FromName(drop.Item, drop.Count); err == nil {
+						s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, 0.2, 0, itemPickupDelayPlayer)
+					}
+				}
+			}
 			s.unregisterFarm(dim, x, y, z)
 			_ = w.RemoveBlockEntity(x, y, z)
 		}

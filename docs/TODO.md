@@ -1041,6 +1041,9 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **/setblock 模式（本批）**：支持 `replace`（默认）/`keep`/`destroy`；
+  `destroy` 按战利品表掉落旧方块。新增模式回归断言。
+
 - [x] **/tp 玩家到玩家（本批）**：`/tp <玩家> <目标玩家>` 将前者
   传送到后者所在维度与位置。扩展 `TestTeleportTargetCommand`。
 
