@@ -427,6 +427,9 @@ func EncodeInitializeWorldBorder(x, z, oldDiameter, newDiameter float64, speed, 
 // 元数据索引（0–7 基类、8–15 生物、16 类型特有）。
 const EntityMetadataAgeableBabyIndex = 16
 
+// EntityMetadataCreeperPoweredIndex 是苦力怕 Powered 布尔字段的元数据索引。
+const EntityMetadataCreeperPoweredIndex = 17
+
 // EncodeEntityMetadataBool 编码 Set Entity Data 包，设置单个布尔元数据字段
 // （元数据类型 8 = boolean，负载 1 字节）。
 func EncodeEntityMetadataBool(id int32, index uint8, value bool) []byte {

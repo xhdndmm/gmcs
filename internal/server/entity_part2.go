@@ -492,6 +492,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if mobKinds[m.Kind].ageable {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, m.Baby))
 	}
+	if m.Kind == mobCreeper && m.Charged {
+		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCreeperPoweredIndex, true))
+	}
 	return packets
 }
 

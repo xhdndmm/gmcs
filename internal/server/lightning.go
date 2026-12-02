@@ -310,9 +310,15 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
 			continue
 		}
 		m.FireTicks = lightningFireTicks
+		if m.Kind == mobCreeper {
+			m.Charged = true
+		}
 		env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
 		if !s.damageMob(m, lightningDamage, s.lightningDamageTypeID, &env) {
 			continue
+		}
+		if m.Kind == mobCreeper {
+			env.packets = append(env.packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCreeperPoweredIndex, true))
 		}
 		results = append(results, mobResult{kind: m.Kind, packets: env.packets, drop: env.drop, baby: env.baby})
 	}

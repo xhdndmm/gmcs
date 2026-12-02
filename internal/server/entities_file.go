@@ -180,6 +180,8 @@ type mobRecord struct {
 	// FireTicks 是剩余着火 tick（原版实体存档的 Fire 字段；0 时省略字段，
 	// 旧存档不含该字段时按 0 恢复）。
 	FireTicks int `json:"fire_ticks,omitempty"`
+	// Charged 是闪电充能苦力怕标记（只对 creeper 生效）。
+	Charged bool `json:"charged,omitempty"`
 	// Baby/AgeTicks 是幼年标记与剩余成长 tick（原版 AgeableMob 的 Age 字段
 	// 取反；旧存档缺省为成年）。
 	Baby     bool `json:"baby,omitempty"`
@@ -229,6 +231,7 @@ func (s *Server) saveEntities() error {
 			Pitch:         m.Pitch,
 			Health:        m.Health,
 			FireTicks:     m.FireTicks,
+			Charged:       m.Charged,
 			Baby:          m.Baby,
 			AgeTicks:      m.AgeTicks,
 			LoveTicks:     m.LoveTicks,
@@ -391,6 +394,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		// 着火时长限幅（异常存档不会让生物永久燃烧）。
 		m.FireTicks = clampStoredInt(record.FireTicks, 0, maxStoredFireTicks)
+		if kind == mobCreeper {
+			m.Charged = record.Charged
+		}
 		// 幼年标记只对可成长生物生效；成长计时缺省补满。
 		if record.Baby && mobKinds[kind].ageable {
 			m.Baby = true

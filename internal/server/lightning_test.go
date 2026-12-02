@@ -338,3 +338,47 @@ func TestLightningRedirectsToRod(t *testing.T) {
 		t.Fatal("避雷针顶部不应被点燃")
 	}
 }
+
+// TestLightningChargesCreeper 验证闪电会把范围内的苦力怕标记为充能，
+// 并套用更大的爆炸半径/伤害。
+func TestLightningChargesCreeper(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	w := instance.testWorld()
+	instance.setWeatherParameters(0, 6000, true, true)
+
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	x, z := int(math.Floor(spawnX)), int(math.Floor(spawnZ))
+	y := int(math.Floor(spawnY))
+	for dx := -3; dx <= 3; dx++ {
+		for dz := -3; dz <= 3; dz++ {
+			w.SetBlock(x+dx, y, z+dz, world.AirBlock)
+		}
+	}
+	creeper := instance.addMob(world.DimensionOverworld, mobCreeper, float64(x), float64(y), float64(z))
+	if creeper == nil {
+		t.Fatal("无法生成苦力怕")
+	}
+	instance.strikeLightning(x, z)
+
+	instance.entityMu.Lock()
+	charged := creeper.Charged
+	instance.entityMu.Unlock()
+	if !charged {
+		t.Fatal("苦力怕未被闪电充能")
+	}
+	radius, power := creeperExplosionStats(true)
+	if radius != chargedCreeperExplosionRadius || power != chargedCreeperExplosionPower {
+		t.Fatalf("充能爆炸 = (%v,%v), want (%v,%v)", radius, power, chargedCreeperExplosionRadius, chargedCreeperExplosionPower)
+	}
+	packets := mobMetadataPackets(creeper)
+	if len(packets) == 0 {
+		t.Fatal("充能苦力怕缺少元数据包")
+	}
+}

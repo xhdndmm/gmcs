@@ -1041,6 +1041,11 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **闪电充能苦力怕（本批）**：落雷范围内苦力怕设置 Charged，
+  爆炸半径 6/爆心伤害 48（普通为 3/24），并通过元数据索引 17 同步
+  Powered 标志；Charged 随 entities.json 持久化。新增
+  `TestLightningChargesCreeper`。
+
 - [x] **避雷针引导落雷（本批）**：维护已加载区块的避雷针索引（放置/
   破坏/区块加载/卸载同步），落雷时在 128 格内选择最近避雷针，将雷击
   位置移到避雷针上方并跳过点火。新增 `TestLightningRedirectsToRod`。
@@ -1806,8 +1811,8 @@
   不下雨、积雪群系降雪并缓慢积雪/结冰，抽样率约为原版 15%，无温度随高度
   变化的修正）；闪电已实现（雷暴按原版概率落雷、点火、
   对范围内实体造成 5 点伤害并点燃 8 秒）；已实现 128 格内避雷针引导
-  （落雷位置移到避雷针上方且不在针顶点火）；仍未实现闪电使苦力怕充能、
-  不把猪变僵尸猪灵；
+  （落雷位置移到避雷针上方且不在针顶点火）；闪电会使范围内苦力怕充能
+  （半径/伤害提升并同步 Powered 元数据），仍未实现猪变僵尸猪灵；
   炼药锅不积水、雪层不随随机刻增厚（只会在空位放 1 层）；天空暴露用
   “有碰撞形状的方块”近似 `Heightmap.MOTION_BLOCKING`；`doWeatherCycle`
   已支持（关闭时停止推进）；`/weather` 的

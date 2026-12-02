@@ -49,6 +49,9 @@ const (
 	creeperExplosionRadius = 3.0
 	// creeperExplosionPower 是爆心最大伤害（按距离线性衰减）。
 	creeperExplosionPower = 24
+	// 闪电充能苦力怕的爆炸范围与伤害（原版 power 6，半径翻倍）。
+	chargedCreeperExplosionRadius = 6.0
+	chargedCreeperExplosionPower  = 48
 	// creeperKnockback 是爆炸对玩家的水平击退速度。
 	creeperKnockback = 0.8
 
@@ -342,6 +345,8 @@ type mob struct {
 	SwimTicks int
 	// Fuse 是苦力怕引信剩余 tick（>0 表示已点燃）。
 	Fuse int
+	// Charged 表示苦力怕被闪电充能（原版 powered）。
+	Charged bool
 	// ShootCooldown 是骷髅的射击冷却（tick）。
 	ShootCooldown int
 	// Angry 标记末影人是否已被激怒（被注视或受击后敌视玩家）。
@@ -391,6 +396,15 @@ type pendingExplosion struct {
 	mobID   int32
 	dim     world.Dimension
 	x, y, z float64
+	charged bool
+}
+
+// creeperExplosionStats 返回苦力怕爆炸半径与爆心伤害。
+func creeperExplosionStats(charged bool) (float32, float32) {
+	if charged {
+		return chargedCreeperExplosionRadius, chargedCreeperExplosionPower
+	}
+	return creeperExplosionRadius, creeperExplosionPower
 }
 
 // playerSnapshot 返回在线玩家列表快照。
@@ -723,6 +737,7 @@ func (s *Server) tickMobs(players []*session) {
 						removals = append(removals, id)
 						explosions = append(explosions, pendingExplosion{
 							mobID: m.ID, dim: m.Dim, x: m.X, y: m.Y + 0.5, z: m.Z,
+							charged: m.Charged,
 						})
 					}
 				} else {
@@ -851,7 +866,8 @@ func (s *Server) tickMobs(players []*session) {
 		s.fireArrow(arrow)
 	}
 	for _, explosion := range explosions {
-		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, creeperExplosionRadius, creeperExplosionPower, "Creeper")
+		radius, power := creeperExplosionStats(explosion.charged)
+		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, radius, power, "Creeper")
 	}
 	for _, birth := range births {
 		child := s.addMob(birth.dim, birth.kind, birth.x, birth.y, birth.z)
