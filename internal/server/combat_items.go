@@ -147,12 +147,32 @@ func (s *Server) firePlayerBow(player *session) {
 	}
 }
 
+// isAxeItemName 报告物品名是否为斧头。
+func isAxeItemName(name string) bool {
+	switch name {
+	case "minecraft:wooden_axe", "minecraft:stone_axe", "minecraft:copper_axe",
+		"minecraft:iron_axe", "minecraft:golden_axe", "minecraft:diamond_axe",
+		"minecraft:netherite_axe":
+		return true
+	}
+	return false
+}
+
+// disableShield 由斧头命中盾牌时调用：5 秒内不能格挡。
+func (s *session) disableShield() {
+	s.blocking.Store(false)
+	s.shieldDisabledUntil.Store(time.Now().Add(5 * time.Second).UnixNano())
+}
+
 // tryBlockDamage 在玩家格挡且伤害来自正面时完全格挡本次伤害，
 // 损耗盾牌耐久并播放格挡音效。返回是否已格挡。
 // 可在 Tick 或读循环调用（只读写物品栏与会话使用状态）。
 func (s *session) tryBlockDamage(server *Server, amount float32, damageTypeID int32, sourcePosition *[3]float64) bool {
 	if amount <= 0 || !s.blocking.Load() || s.isDead() || sourcePosition == nil {
 		return false
+	}
+	if time.Now().UnixNano() < s.shieldDisabledUntil.Load() {
+		return false // 被斧头禁用期间无法格挡
 	}
 	switch s.gameModeID() {
 	case uint8(config.GameModeCreative), uint8(config.GameModeSpectator):

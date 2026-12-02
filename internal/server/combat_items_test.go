@@ -173,3 +173,41 @@ func TestShieldDoesNotBlockBypassingDamage(t *testing.T) {
 		t.Fatalf("穿透盾牌伤害不应损耗盾牌：%d", got)
 	}
 }
+
+// TestAxeDisablesShield 验证斧头破盾后 5 秒内盾牌不能格挡。
+func TestAxeDisablesShield(t *testing.T) {
+	for _, name := range []string{"minecraft:wooden_axe", "minecraft:netherite_axe"} {
+		if !isAxeItemName(name) {
+			t.Fatalf("%s 应识别为斧头", name)
+		}
+	}
+	if isAxeItemName("minecraft:sword") {
+		t.Fatal("剑不应识别为斧头")
+	}
+
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.StartingItems = config.StringList{"minecraft:shield*1"}
+	instance, conn := joinServer(t, cfg, "ShieldBroken")
+	defer conn.Close()
+	player := findSession(t, instance, "ShieldBroken")
+	px, py, pz, _, _ := player.playerPosition()
+	player.setPlayerPosition(px, py, pz, 0, 0)
+	sendUseItem(t, conn)
+	waitFor(t, player.blocking.Load, "盾牌未进入格挡状态")
+
+	player.disableShield()
+	if player.blocking.Load() {
+		t.Fatal("破盾后应立即取消格挡")
+	}
+	// 模拟客户端仍在格挡：禁用期内伤害必须穿透。
+	player.blocking.Store(true)
+	front := [3]float64{px, py, pz + 3}
+	if !instance.damagePlayer(player, 5, "Axe", 0, instance.mobAttackDamageTypeID, &front) {
+		t.Fatal("破盾期间伤害未生效")
+	}
+	if health, _, _ := player.healthStatus(); health != maxPlayerHealth-5 {
+		t.Fatalf("破盾期间生命 = %v, want %v", health, maxPlayerHealth-5)
+	}
+}

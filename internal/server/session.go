@@ -132,6 +132,8 @@ type session struct {
 	blocking    atomic.Bool
 	blockSlot   atomic.Int32
 	blockItemID atomic.Int32
+	// shieldDisabledUntil 是斧头破盾后的禁用截止时间（UnixNano）。
+	shieldDisabledUntil atomic.Int64
 
 	// portalCooldown 是传送门冷却剩余 tick（传送后 300 tick）：
 	// 读循环在传送后设置，服务器 Tick 线程递减。
