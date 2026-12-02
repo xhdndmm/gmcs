@@ -167,6 +167,17 @@ func (s *session) disableShield() {
 // tryBlockDamage 在玩家格挡且伤害来自正面时完全格挡本次伤害，
 // 损耗盾牌耐久并播放格挡音效。返回是否已格挡。
 // 可在 Tick 或读循环调用（只读写物品栏与会话使用状态）。
+// isSwordItemName 报告物品名是否为剑。
+func isSwordItemName(name string) bool {
+	switch name {
+	case "minecraft:wooden_sword", "minecraft:stone_sword", "minecraft:copper_sword",
+		"minecraft:iron_sword", "minecraft:golden_sword", "minecraft:diamond_sword",
+		"minecraft:netherite_sword":
+		return true
+	}
+	return false
+}
+
 // canBlockDamage 报告当前是否能用盾牌格挡这次伤害，但不消耗耐久；
 // tryBlockDamage 与爆炸击退减免共用。
 func (s *session) canBlockDamage(amount float32, damageTypeID int32, sourcePosition *[3]float64) bool {

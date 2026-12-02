@@ -243,3 +243,47 @@ func TestCanBlockDamage(t *testing.T) {
 		t.Fatal("破盾禁用期内不应可格挡")
 	}
 }
+
+// TestSweepingEdgeHitsNearbyMob 验证横扫之刃对主目标附近生物造成伤害，
+// 且不重复伤害主目标。
+func TestSweepingEdgeHitsNearbyMob(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	x, y, z := spawnX, spawnY, spawnZ
+	mainTarget := instance.addMob(world.DimensionOverworld, mobZombie, x, y, z)
+	other := instance.addMob(world.DimensionOverworld, mobZombie, x+0.6, y, z)
+	if mainTarget == nil || other == nil {
+		t.Fatal("无法生成测试生物")
+	}
+	sword, err := item.FromName("minecraft:iron_sword", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sweeping, ok := registry.EnchantmentID("minecraft:sweeping_edge")
+	if !ok {
+		t.Fatal("缺少横扫之刃附魔")
+	}
+	sword.Enchantments = []item.EnchantmentEntry{{ID: sweeping, Level: 2}}
+	player := &session{server: instance, name: "Sweeper"}
+	player.inventory.Set(item.SlotHotbarStart, sword)
+	instance.applySweepAttack(player, sword, world.DimensionOverworld, mainTarget.ID,
+		mainTarget.X, mainTarget.Y, mainTarget.Z, x-2, z)
+
+	instance.entityMu.Lock()
+	otherHealth := other.Health
+	mainHealth := mainTarget.Health
+	instance.entityMu.Unlock()
+	if otherHealth >= mobKinds[mobZombie].health {
+		t.Fatalf("横扫未伤害附近生物：health=%v", otherHealth)
+	}
+	if mainHealth != mobKinds[mobZombie].health {
+		t.Fatalf("横扫不应重复伤害主目标：health=%v", mainHealth)
+	}
+}

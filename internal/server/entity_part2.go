@@ -13,6 +13,7 @@ import (
 	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -744,6 +745,8 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	for _, packet := range packets {
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	}
+	// 横扫之刃：剑、非疾跑、附魔等级 > 0 时对目标附近生物造成横扫伤害。
+	s.applySweepAttack(player, held, dim, m.ID, x, y, z, px, pz)
 	// 攻击消耗疲劳度（与原版一致）。
 	player.addExhaustion(playerExhaustionAttack)
 	if died {
@@ -752,6 +755,54 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		s.dropMobLoot(kind, dim, x, y, z, lootingLevel(held), baby)
 		// 与原版一致：击杀经验以经验球形式掉落（玩家靠近后拾取）。
 		s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
+	}
+}
+
+// applySweepAttack 实现横扫之刃：对主目标周围 1×0.25×1 范围内的其他生物
+// 造成 1 + 攻击力×level/(level+1) 的伤害并施加较弱击退。
+func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Dimension, targetID int32, targetX, targetY, targetZ, px, pz float64) {
+	level := enchantLevel(held, enchants().sweepingEdge)
+	if level <= 0 || player.sprintingStatus() {
+		return
+	}
+	if name, ok := registry.ItemName(held.ItemID); !ok || !isSwordItemName(name) {
+		return
+	}
+	damage := float32(1) + float32(playerAttackDamage)*(float32(level)/float32(level+1))
+	type sweepResult struct {
+		kind    mobKind
+		packets [][]byte
+		drop    bool
+		baby    bool
+	}
+	var results []sweepResult
+	s.entityMu.Lock()
+	for _, other := range s.mobs {
+		if other.ID == targetID || other.Dead || other.Dim != dim {
+			continue
+		}
+		if math.Abs(other.X-targetX) > 1.0 || math.Abs(other.Z-targetZ) > 1.0 || math.Abs(other.Y-targetY) > 1.0 {
+			continue
+		}
+		env := mobEnvironment{dim: other.Dim, kind: other.Kind, x: other.X, z: other.Z}
+		if !s.damageMob(other, damage, s.playerAttackDamageTypeID, &env) {
+			continue
+		}
+		if !other.Dead {
+			if packet := s.knockbackMob(other, px, pz, mobKnockback*0.5); packet != nil {
+				env.packets = append(env.packets, packet)
+			}
+		}
+		results = append(results, sweepResult{kind: other.Kind, packets: env.packets, drop: env.drop, baby: other.Baby})
+	}
+	s.entityMu.Unlock()
+	for _, entry := range results {
+		for _, packet := range entry.packets {
+			s.broadcastToNearby(dim, packet, targetX, targetZ, s.playerSnapshot())
+		}
+		if entry.drop {
+			s.dropMobLoot(entry.kind, dim, targetX, targetY, targetZ, 0, entry.baby)
+		}
 	}
 }
 
