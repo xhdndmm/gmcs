@@ -1041,6 +1041,9 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **/give 指定目标玩家（本批）**：`/give <物品> [数量] [玩家]`，
+  省略数量时默认 1；目标不存在时不发放物品。新增 `TestGiveTarget`。
+
 - [x] **破盾客户端冷却同步（本批）**：新增 Set Cooldown 编码，斧头破盾时
   发送 `minecraft:shield` 100 tick 冷却包，客户端显示盾牌冷却。新增
   `TestEncodeSetCooldown`。

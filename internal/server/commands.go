@@ -461,18 +461,39 @@ func parsePotionContentsComponent(spec string) (int32, error) {
 // 放不下的部分掉落在脚下。
 func (s *Server) handleGiveCommand(player *session, argument string) {
 	fields := strings.Fields(argument)
-	if len(fields) == 0 || len(fields) > 2 {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/give <物品> [数量]"))
+	if len(fields) == 0 || len(fields) > 3 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/give <物品> [数量] [玩家]"))
 		return
 	}
 	count := int32(1)
-	if len(fields) == 2 {
+	target := player
+	switch len(fields) {
+	case 2:
+		if parsed, err := strconv.ParseInt(fields[1], 10, 32); err == nil {
+			if parsed < 1 || parsed > 6400 {
+				player.tryWrite(protocol.EncodeSystemChat("数量无效（1–6400）。"))
+				return
+			}
+			count = int32(parsed)
+		} else {
+			target = s.findJoinedPlayer(fields[1])
+			if target == nil {
+				player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[1]))
+				return
+			}
+		}
+	case 3:
 		parsed, err := strconv.ParseInt(fields[1], 10, 32)
 		if err != nil || parsed < 1 || parsed > 6400 {
 			player.tryWrite(protocol.EncodeSystemChat("数量无效（1–6400）。"))
 			return
 		}
 		count = int32(parsed)
+		target = s.findJoinedPlayer(fields[2])
+		if target == nil {
+			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[2]))
+			return
+		}
 	}
 	itemArg := fields[0]
 	potionID := int32(0)
@@ -500,14 +521,18 @@ func (s *Server) handleGiveCommand(player *session, argument string) {
 		return
 	}
 	stack.PotionID = potionID
-	remaining, changed := player.inventory.Add(stack)
+	remaining, changed := target.inventory.Add(stack)
 	for _, slot := range changed {
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), player.inventory.Get(slot).AppendSlot(nil)))
+		target.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), target.inventory.Get(slot).AppendSlot(nil)))
 	}
 	if remaining > 0 {
-		x, y, z, _, _ := player.playerPosition()
+		x, y, z, _, _ := target.playerPosition()
 		stack.Count = remaining
-		s.spawnItem(player.dimensionID(), stack, x, y+0.5, z, 0, 0, 0, itemPickupDelayPlayer)
+		s.spawnItem(target.dimensionID(), stack, x, y+0.5, z, 0, 0, 0, itemPickupDelayPlayer)
+	}
+	if target != player {
+		target.tryWrite(protocol.EncodeSystemChat("你获得了 " + name + " ×" + strconv.FormatInt(int64(count-remaining), 10)))
+		player.tryWrite(protocol.EncodeSystemChat("已将 " + name + " ×" + strconv.FormatInt(int64(count-remaining), 10) + " 给予 " + target.name))
 	}
 }
 
@@ -811,7 +836,7 @@ func (s *Server) helpText(player *session) string {
 		"gamemode":  "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
 		"setblock":  "/setblock <x> <y> <z> <方块状态> — 设置单个方块（支持 ~ 相对坐标）",
 		"tp":        "/tp <x> <y> <z> 或 /tp <玩家> — 传送",
-		"give":      "/give <物品> [数量] — 给予物品",
+		"give":      "/give <物品> [数量] [玩家] — 给予自己或指定玩家物品",
 		"time":      "/time set|add|query — 查看/修改世界时间（支持 t/s/d 后缀）",
 		"weather":   "/weather <clear|rain|thunder> [秒] — 设置天气",
 		"gamerule":  "/gamerule [规则] [值] — 查看/设置游戏规则",

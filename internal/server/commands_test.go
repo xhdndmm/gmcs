@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 )
 
 // sessionOutputText 解码会话写到 buffer 的全部数据包为文本。
@@ -415,5 +417,37 @@ func TestGamemodeTarget(t *testing.T) {
 	instance.handleCommand(admin, "/gamemode survival Nobody")
 	if target.gameModeID() != uint8(config.GameModeCreative) {
 		t.Fatal("目标不存在时不应改变任何玩家")
+	}
+}
+
+// TestGiveTarget 验证 /give <物品> <数量> <玩家> 把物品放入目标玩家背包。
+func TestGiveTarget(t *testing.T) {
+	cfg := config.Default()
+	cfg.Ops = []string{"Admin"}
+	instance := &Server{config: cfg, permissionIndex: buildPermissionIndex(cfg), players: make(map[[16]byte]*session)}
+	var adminBuffer, targetBuffer bytes.Buffer
+	admin := &session{server: instance, writer: &adminBuffer, name: "Admin"}
+	target := &session{server: instance, writer: &targetBuffer, name: "Tester"}
+	target.joined.Store(true)
+	instance.players[admin.uuid] = admin
+	instance.players[target.uuid] = target
+
+	instance.handleCommand(admin, "/give minecraft:stone 2 Tester")
+	stone, err := registry.ItemID("minecraft:stone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := int32(0)
+	for slot := 0; slot < item.InventorySlots; slot++ {
+		stack := target.inventory.Get(slot)
+		if stack.ItemID == stone {
+			total += stack.Count
+		}
+	}
+	if total != 2 {
+		t.Fatalf("目标玩家石头数量 = %d, want 2", total)
+	}
+	if admin.inventory.Get(item.SlotHotbarStart).ItemID == stone {
+		t.Fatal("执行者不应获得物品")
 	}
 }
