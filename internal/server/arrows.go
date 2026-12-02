@@ -455,6 +455,7 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 			continue
 		}
 		position := [3]float64{x, y, z}
+		blocked := player.canBlockDamage(damage, s.explosionDamageTypeID, &position)
 		if !s.damagePlayer(player, damage, sourceName, 0, s.explosionDamageTypeID, &position) {
 			continue
 		}
@@ -464,6 +465,9 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 			knockX, knockZ, norm = 0, 1, 1
 		}
 		scale := creeperKnockback * float32(1-distance/damageRadius)
+		if blocked {
+			scale *= 0.5 // 盾牌格挡将爆炸击退减半（服务端近似）
+		}
 		player.tryWrite(protocol.EncodeEntityVelocity(player.entityID,
 			float64(knockX/norm)*float64(scale), float64(scale)*0.5, float64(knockZ/norm)*float64(scale)))
 	}

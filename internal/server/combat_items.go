@@ -167,7 +167,9 @@ func (s *session) disableShield() {
 // tryBlockDamage 在玩家格挡且伤害来自正面时完全格挡本次伤害，
 // 损耗盾牌耐久并播放格挡音效。返回是否已格挡。
 // 可在 Tick 或读循环调用（只读写物品栏与会话使用状态）。
-func (s *session) tryBlockDamage(server *Server, amount float32, damageTypeID int32, sourcePosition *[3]float64) bool {
+// canBlockDamage 报告当前是否能用盾牌格挡这次伤害，但不消耗耐久；
+// tryBlockDamage 与爆炸击退减免共用。
+func (s *session) canBlockDamage(amount float32, damageTypeID int32, sourcePosition *[3]float64) bool {
 	if amount <= 0 || !s.blocking.Load() || s.isDead() || sourcePosition == nil {
 		return false
 	}
@@ -178,14 +180,11 @@ func (s *session) tryBlockDamage(server *Server, amount float32, damageTypeID in
 	case uint8(config.GameModeCreative), uint8(config.GameModeSpectator):
 		return false // 创造/旁观免伤，不消耗盾牌
 	}
-	slot := int(s.blockSlot.Load())
-	stack := s.inventory.Get(slot)
+	stack := s.inventory.Get(int(s.blockSlot.Load()))
 	if stack.IsEmpty() || stack.ItemID != s.blockItemID.Load() {
-		s.blocking.Store(false)
 		return false
 	}
 	if name, ok := registry.ItemName(stack.ItemID); !ok || name != "minecraft:shield" {
-		s.blocking.Store(false)
 		return false
 	}
 	if registry.DamageTypeInTag("minecraft:bypasses_shield", damageTypeID) {
@@ -198,9 +197,17 @@ func (s *session) tryBlockDamage(server *Server, amount float32, damageTypeID in
 	lookZ := math.Cos(yawRad)
 	dx := sourcePosition[0] - px
 	dz := sourcePosition[2] - pz
-	if dx*lookX+dz*lookZ <= 0 {
+	return dx*lookX+dz*lookZ > 0
+}
+
+// tryBlockDamage 在玩家格挡且伤害来自正面时完全格挡本次伤害，
+// 损耗盾牌耐久并播放格挡音效。返回是否已格挡。
+func (s *session) tryBlockDamage(server *Server, amount float32, damageTypeID int32, sourcePosition *[3]float64) bool {
+	if !s.canBlockDamage(amount, damageTypeID, sourcePosition) {
 		return false
 	}
+	slot := int(s.blockSlot.Load())
+	stack := s.inventory.Get(slot)
 
 	// 盾牌耐久：原版 1 + floor(伤害)。
 	damage := int32(1 + math.Floor(float64(amount)))

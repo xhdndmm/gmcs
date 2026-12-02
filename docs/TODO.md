@@ -1041,6 +1041,9 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **盾牌格挡击退减免（本批）**：抽出无副作用的 `canBlockDamage`，
+  爆炸击退在盾牌格挡时减半；新增 `TestCanBlockDamage`。
+
 - [x] **闪电转化猪为僵尸猪灵（本批）**：新增 `mobZombifiedPiglin` 生物
   类型（不参与自然生成）；闪电范围内的猪被移除并在原位置生成僵尸
   猪灵，广播 Remove Entities 与 Add Entity。新增
@@ -1837,7 +1840,7 @@
   移动减速）；箭矢不保留在世界上供拾取、不实现箭矢暴击；药箭已实现
   （保留药水内容并在命中玩家时施加效果，命中生物暂不施加效果）；
   弩/三叉戟未实现；斧头破盾已实现（5 秒内不能格挡，禁用期伤害穿透），
-  仍未实现盾牌格挡时的击退减免，
+  盾牌格挡时爆炸击退减半（服务端近似，未复刻原版完整击退公式）
   格挡方向仅按水平视线判定；
   堆肥桶的 level 7 → 8 定时转换本身不写入区块；区块加载时会立即扫描
   level 7 并重新登记 20 tick 转换，另有 600 tick 全量扫描兜底

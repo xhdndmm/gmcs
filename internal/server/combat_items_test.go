@@ -211,3 +211,35 @@ func TestAxeDisablesShield(t *testing.T) {
 		t.Fatalf("破盾期间生命 = %v, want %v", health, maxPlayerHealth-5)
 	}
 }
+
+// TestCanBlockDamage 验证盾牌方向判定与斧头禁用窗口，且不产生耐久损耗。
+func TestCanBlockDamage(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.StartingItems = config.StringList{"minecraft:shield*1"}
+	instance, conn := joinServer(t, cfg, "ShieldCheck")
+	defer conn.Close()
+	player := findSession(t, instance, "ShieldCheck")
+	px, py, pz, _, _ := player.playerPosition()
+	player.setPlayerPosition(px, py, pz, 0, 0)
+	sendUseItem(t, conn)
+	waitFor(t, player.blocking.Load, "盾牌未进入格挡状态")
+
+	front := [3]float64{px, py, pz + 3}
+	back := [3]float64{px, py, pz - 3}
+	if !player.canBlockDamage(5, instance.mobAttackDamageTypeID, &front) {
+		t.Fatal("正面应可格挡")
+	}
+	if player.canBlockDamage(5, instance.mobAttackDamageTypeID, &back) {
+		t.Fatal("背后不应可格挡")
+	}
+	if got := player.inventory.Get(0).Damage; got != 0 {
+		t.Fatalf("canBlockDamage 不应损耗盾牌：%d", got)
+	}
+	player.disableShield()
+	player.blocking.Store(true)
+	if player.canBlockDamage(5, instance.mobAttackDamageTypeID, &front) {
+		t.Fatal("破盾禁用期内不应可格挡")
+	}
+}
