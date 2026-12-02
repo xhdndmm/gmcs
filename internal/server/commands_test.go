@@ -196,7 +196,7 @@ func TestNodePermissions(t *testing.T) {
 	if got := names(&session{name: "Alice"}); got != "help,list,spawn,gamemode" {
 		t.Fatalf("Alice commands = %q", got)
 	}
-	if got := names(&session{name: "Bob"}); got != "help,list,spawn,seed,say,gamemode,setblock,fill,summon,effect,enchant,tp,give,time,weather,gamerule,xp,clear,kick,kill,dimension,save-all" {
+	if got := names(&session{name: "Bob"}); got != "help,list,spawn,seed,say,gamemode,setblock,fill,summon,effect,enchant,tp,give,time,weather,gamerule,xp,experience,clear,kick,kill,dimension,save-all" {
 		t.Fatalf("Bob commands = %q", got)
 	}
 	if got := names(&session{name: "Guest"}); got != "help,list,spawn" {
@@ -264,10 +264,10 @@ func TestOpLevels(t *testing.T) {
 	if got := join(commandNames("Frank"), ","); got != "help,list,spawn" {
 		t.Fatalf("level 1 commands = %q", got)
 	}
-	if got := join(commandNames("Bob"), ","); got != "help,list,spawn,seed,say,gamemode,setblock,fill,summon,effect,enchant,tp,give,time,weather,gamerule,xp,clear" {
+	if got := join(commandNames("Bob"), ","); got != "help,list,spawn,seed,say,gamemode,setblock,fill,summon,effect,enchant,tp,give,time,weather,gamerule,xp,experience,clear" {
 		t.Fatalf("level 2 commands = %q", got)
 	}
-	if got := join(commandNames("Carol"), ","); got != "help,list,spawn,seed,say,gamemode,setblock,fill,summon,effect,enchant,tp,give,time,weather,gamerule,xp,clear,kick,kill,dimension,save-all" {
+	if got := join(commandNames("Carol"), ","); got != "help,list,spawn,seed,say,gamemode,setblock,fill,summon,effect,enchant,tp,give,time,weather,gamerule,xp,experience,clear,kick,kill,dimension,save-all" {
 		t.Fatalf("level 3 commands = %q", got)
 	}
 }
@@ -500,5 +500,18 @@ func TestTimeQueryVariants(t *testing.T) {
 		if text := sessionOutputText(t, buffer.Bytes()); !strings.Contains(text, tc.want) {
 			t.Fatalf("%s 输出 = %q, want contains %q", tc.command, text, tc.want)
 		}
+	}
+}
+
+// TestExperienceAlias 验证 /experience 等同于 /xp。
+func TestExperienceAlias(t *testing.T) {
+	cfg := config.Default()
+	cfg.Ops = []string{"Admin"}
+	instance := &Server{config: cfg, permissionIndex: buildPermissionIndex(cfg), players: make(map[[16]byte]*session)}
+	var buffer bytes.Buffer
+	player := &session{server: instance, writer: &buffer, name: "Admin"}
+	instance.handleCommand(player, "/experience add 10")
+	if _, _, total := player.experienceStatus(); total != 10 {
+		t.Fatalf("/experience add 后经验 = %d, want 10", total)
 	}
 }

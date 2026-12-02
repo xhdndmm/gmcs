@@ -89,6 +89,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/weather <clear\|rain\|thunder> [秒]` | 设置天气（省略秒数时按原版区间随机，等级 2） |
 | `/gamerule [规则] [值]` | 查看/设置已实现的游戏规则（等级 2） |
 | `/xp add|set|query [数量] [玩家]` | 增加/设置/查询经验值，支持指定玩家（等级 2） |
+| `/experience add|set|query [数量] [玩家]` | `/xp` 的原版别名（等级 2） |
 | `/clear [玩家]` | 清空物品栏（等级 2） |
 | `/kick <玩家>` | 踢出在线玩家（等级 3） |
 | `/kill [玩家]` | 击杀玩家（走正常死亡流程，等级 3） |

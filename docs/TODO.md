@@ -1041,6 +1041,9 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **/experience 别名（本批）**：`/experience add|set|query` 与 `/xp`
+  共享实现与权限节点；新增 `TestExperienceAlias`。
+
 - [x] **/enchant 命令（本批）**：`/enchant <附魔> [等级]` 给主手物品
   附加附魔，校验 `supported_items`；新增 `TestEnchantCommand`。
 

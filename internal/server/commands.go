@@ -60,6 +60,7 @@ var commands = []commandSpec{
 	{Name: "weather", ArgName: "type", Level: 2, Node: "gmcs.command.weather"},
 	{Name: "gamerule", ArgName: "rule", Level: 2, Node: "gmcs.command.gamerule"},
 	{Name: "xp", ArgName: "amount", Level: 2, Node: "gmcs.command.xp"},
+	{Name: "experience", ArgName: "amount", Level: 2, Node: "gmcs.command.xp"},
 	{Name: "clear", ArgName: "target", Level: 2, Node: "gmcs.command.clear"},
 	{Name: "kick", ArgName: "player", Level: 3, Node: "gmcs.command.kick"},
 	{Name: "kill", ArgName: "target", Level: 3, Node: "gmcs.command.kill"},
@@ -269,7 +270,7 @@ func (s *Server) handleCommand(player *session, commandLine string) {
 		s.handleWeatherCommand(player, commandArgument(commandLine, fields))
 	case "gamerule":
 		s.handleGameRuleCommand(player, commandArgument(commandLine, fields))
-	case "xp":
+	case "xp", "experience":
 		s.handleXPCommand(player, commandArgument(commandLine, fields))
 	case "clear":
 		s.handleClearCommand(player, commandArgument(commandLine, fields))
@@ -972,28 +973,29 @@ func permissionDeniedMessage(command commandSpec) string {
 // helpText 生成 /help 的帮助文本（只列出玩家有权限使用的命令）。
 func (s *Server) helpText(player *session) string {
 	descriptions := map[string]string{
-		"help":      "/help — 显示此帮助",
-		"list":      "/list — 列出在线玩家",
-		"spawn":     "/spawn — 传送到出生点",
-		"seed":      "/seed — 显示世界种子",
-		"say":       "/say <消息> — 向所有玩家广播消息",
-		"gamemode":  "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
-		"setblock":  "/setblock <x> <y> <z> <方块状态> [replace|keep|destroy] — 设置单个方块（支持 ~）",
-		"fill":      "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy] — 填充区域",
-		"summon":    "/summon <实体> [x y z] — 生成已支持的生物",
-		"effect":    "/effect give|clear <玩家> <效果> [秒] [等级] — 状态效果",
-		"enchant":   "/enchant <附魔> [等级] — 给主手物品附加附魔",
-		"tp":        "/tp [玩家] <x> <y> <z>（支持 ~）或 /tp <玩家> — 传送",
-		"give":      "/give <物品> [数量] [玩家] — 给予自己或指定玩家物品",
-		"time":      "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
-		"weather":   "/weather <clear|rain|thunder> [秒] — 设置天气",
-		"gamerule":  "/gamerule [规则] [值] — 查看/设置游戏规则",
-		"xp":        "/xp add|set|query [数量] [玩家] — 修改或查询经验值",
-		"clear":     "/clear [玩家] — 清空物品栏",
-		"kick":      "/kick <玩家> — 踢出玩家",
-		"kill":      "/kill [玩家] — 杀死玩家",
-		"dimension": "/dimension <overworld|the_nether|the_end> — 切换维度",
-		"save-all":  "/save-all — 立即保存全部世界",
+		"help":       "/help — 显示此帮助",
+		"list":       "/list — 列出在线玩家",
+		"spawn":      "/spawn — 传送到出生点",
+		"seed":       "/seed — 显示世界种子",
+		"say":        "/say <消息> — 向所有玩家广播消息",
+		"gamemode":   "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
+		"setblock":   "/setblock <x> <y> <z> <方块状态> [replace|keep|destroy] — 设置单个方块（支持 ~）",
+		"fill":       "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy] — 填充区域",
+		"summon":     "/summon <实体> [x y z] — 生成已支持的生物",
+		"effect":     "/effect give|clear <玩家> <效果> [秒] [等级] — 状态效果",
+		"enchant":    "/enchant <附魔> [等级] — 给主手物品附加附魔",
+		"tp":         "/tp [玩家] <x> <y> <z>（支持 ~）或 /tp <玩家> — 传送",
+		"give":       "/give <物品> [数量] [玩家] — 给予自己或指定玩家物品",
+		"time":       "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
+		"weather":    "/weather <clear|rain|thunder> [秒] — 设置天气",
+		"gamerule":   "/gamerule [规则] [值] — 查看/设置游戏规则",
+		"xp":         "/xp add|set|query [数量] [玩家] — 修改或查询经验值",
+		"experience": "/experience add|set|query [数量] [玩家] — /xp 的别名",
+		"clear":      "/clear [玩家] — 清空物品栏",
+		"kick":       "/kick <玩家> — 踢出玩家",
+		"kill":       "/kill [玩家] — 杀死玩家",
+		"dimension":  "/dimension <overworld|the_nether|the_end> — 切换维度",
+		"save-all":   "/save-all — 立即保存全部世界",
 	}
 	lines := []string{"可用命令："}
 	for _, command := range commands {
