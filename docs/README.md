@@ -82,6 +82,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy]` | 填充区域（最大 32768 格），支持 `~` 与 `destroy` 掉落，等级 2 |
 | `/summon <实体> [x y z]` | 生成已支持的生物，坐标支持 `~`（等级 2） |
 | `/effect give|clear <玩家> <效果> [秒] [等级]` | 给予或清除玩家状态效果（等级 2） |
+| `/enchant <附魔> [等级]` | 给主手物品附加附魔（等级 2） |
 | `/tp [玩家] <x> <y> <z>` 或 `/tp <玩家>` | 传送自己/指定玩家到坐标，或传送到在线玩家（坐标支持 `~`，等级 2） |
 | `/give <物品> [数量] [玩家]` | 给予自己或指定玩家物品（带/不带 `minecraft:` 前缀；放不下时掉落；支持 `potion[potion_contents={potion:"minecraft:regeneration"}]`，等级 2） |
 | `/time set <day\|noon\|night\|midnight\|tick>` / `/time add <tick>` / `/time query` | 查询/修改世界时间（等级 2） |
@@ -96,7 +97,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 
 >命令补全（Tab）覆盖命令名、`/gamemode`/`/time`/`/weather`/`/dimension` 参数与 `/kick`/`/tp`/`/clear`/`/kill` 在线玩家名，聊天输入时还会补全在线玩家名；
 `ops` 名单项支持 `name`（等价 4 级）或 `name:level`（1–4 级），命令树按玩家等级过滤并在执行时再次校验
-（`/say`、`/gamemode`、`/setblock`、`/fill`、`/summon`、`/effect`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear` 需 2 级，
+（`/say`、`/gamemode`、`/setblock`、`/fill`、`/summon`、`/effect`、`/enchant`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear` 需 2 级，
 `/kick`、`/kill`、`/dimension`、`/save-all` 需 3 级；`/help`、`/list`、`/spawn` 所有玩家可用）。
 也可以不改 `ops`，而在 `permissions` 中按玩家授予权限节点（如
 `"permissions": {"Alice": "gmcs.command.gamemode", "*": "gmcs.command.spawn"}`）：

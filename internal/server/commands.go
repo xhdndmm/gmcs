@@ -53,6 +53,7 @@ var commands = []commandSpec{
 	{Name: "fill", ArgName: "region", Level: 2, Node: "gmcs.command.fill"},
 	{Name: "summon", ArgName: "entity", Level: 2, Node: "gmcs.command.summon"},
 	{Name: "effect", ArgName: "effect", Level: 2, Node: "gmcs.command.effect"},
+	{Name: "enchant", ArgName: "enchantment", Level: 2, Node: "gmcs.command.enchant"},
 	{Name: "tp", ArgName: "target", Level: 2, Node: "gmcs.command.tp"},
 	{Name: "give", ArgName: "item", Level: 2, Node: "gmcs.command.give"},
 	{Name: "time", ArgName: "value", Level: 2, Node: "gmcs.command.time"},
@@ -256,6 +257,8 @@ func (s *Server) handleCommand(player *session, commandLine string) {
 		s.handleSummonCommand(player, commandArgument(commandLine, fields))
 	case "effect":
 		s.handleEffectCommand(player, commandArgument(commandLine, fields))
+	case "enchant":
+		s.handleEnchantCommand(player, commandArgument(commandLine, fields))
 	case "tp":
 		s.handleTeleportCommand(player, commandArgument(commandLine, fields))
 	case "give":
@@ -979,6 +982,7 @@ func (s *Server) helpText(player *session) string {
 		"fill":      "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy] — 填充区域",
 		"summon":    "/summon <实体> [x y z] — 生成已支持的生物",
 		"effect":    "/effect give|clear <玩家> <效果> [秒] [等级] — 状态效果",
+		"enchant":   "/enchant <附魔> [等级] — 给主手物品附加附魔",
 		"tp":        "/tp [玩家] <x> <y> <z>（支持 ~）或 /tp <玩家> — 传送",
 		"give":      "/give <物品> [数量] [玩家] — 给予自己或指定玩家物品",
 		"time":      "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",

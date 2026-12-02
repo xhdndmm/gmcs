@@ -1041,6 +1041,9 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **/enchant 命令（本批）**：`/enchant <附魔> [等级]` 给主手物品
+  附加附魔，校验 `supported_items`；新增 `TestEnchantCommand`。
+
 - [x] **/effect 命令（本批）**：`/effect give|clear <玩家> <效果> [秒] [等级]`，
   支持给予/移除单个效果或清空全部效果。新增 `TestEffectCommand`。
 
