@@ -601,3 +601,20 @@ func TestParseInteractDetails(t *testing.T) {
 		t.Fatalf("attack = %+v err=%v", details, err)
 	}
 }
+
+// TestEncodeSetCooldown 验证 Set Cooldown 使用 cooldown group 标识符与 tick 时长。
+func TestEncodeSetCooldown(t *testing.T) {
+	packet := EncodeSetCooldown("minecraft:shield", 100)
+	id, offset, err := DecodeVarInt(packet)
+	if err != nil || id != PlayPacketIDCooldown {
+		t.Fatalf("packet id = %#x err=%v", id, err)
+	}
+	group, offset, err := readStringAt(packet, offset)
+	if err != nil || group != "minecraft:shield" {
+		t.Fatalf("cooldown group = %q err=%v", group, err)
+	}
+	ticks, _, err := DecodeVarInt(packet[offset:])
+	if err != nil || ticks != 100 {
+		t.Fatalf("cooldown ticks = %d err=%v", ticks, err)
+	}
+}

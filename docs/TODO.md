@@ -1041,6 +1041,10 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **破盾客户端冷却同步（本批）**：新增 Set Cooldown 编码，斧头破盾时
+  发送 `minecraft:shield` 100 tick 冷却包，客户端显示盾牌冷却。新增
+  `TestEncodeSetCooldown`。
+
 - [x] **细雪锅降雪填充（本批）**：降雪群系最高方块为空炼药锅或
   细雪锅时逐级填充 `powder_snow_cauldron` level 1–3。新增
   `TestSnowCauldronFillsFromSnowfall`。
@@ -1864,7 +1868,7 @@
   远程武器与盾牌：弓按“释放时经过时间”计算蓄力（未建模客户端拉弓动作与
   移动减速）；箭矢不保留在世界上供拾取、不实现箭矢暴击；药箭已实现
   （保留药水内容并在命中玩家时施加效果，命中生物暂不施加效果）；
-  弩/三叉戟未实现；斧头破盾已实现（5 秒内不能格挡，禁用期伤害穿透），
+  弩/三叉戟未实现；斧头破盾已实现（5 秒内不能格挡，禁用期伤害穿透，并下发 shield 冷却包），
   盾牌格挡时爆炸击退减半（服务端近似，未复刻原版完整击退公式）
   格挡方向仅按水平视线判定；
   堆肥桶的 level 7 → 8 定时转换本身不写入区块；区块加载时会立即扫描

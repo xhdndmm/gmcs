@@ -162,6 +162,7 @@ func isAxeItemName(name string) bool {
 func (s *session) disableShield() {
 	s.blocking.Store(false)
 	s.shieldDisabledUntil.Store(time.Now().Add(5 * time.Second).UnixNano())
+	s.tryWrite(protocol.EncodeSetCooldown("minecraft:shield", 100))
 }
 
 // tryBlockDamage 在玩家格挡且伤害来自正面时完全格挡本次伤害，
