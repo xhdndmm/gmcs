@@ -72,7 +72,11 @@ var growableCropBlocks = []string{
 	"minecraft:potatoes",
 	"minecraft:torchflower_crop",
 	"minecraft:nether_wart",
+	"minecraft:cocoa",
 }
+
+// cocoaBlockName 是可可豆方块名。
+const cocoaBlockName = "minecraft:cocoa"
 
 // farmlandBlockName 是耕地方块名（原版 1.20.5+ 类名为 FarmBlock）。
 const farmlandBlockName = "minecraft:farmland"
@@ -242,9 +246,13 @@ func (s *Server) tickCropAt(key containerKey) {
 		next uint16
 		grew bool
 	)
-	if name, ok := s.blockNameOf(state); ok && name == netherWartBlockName {
+	name, hasName := s.blockNameOf(state)
+	switch {
+	case hasName && name == netherWartBlockName:
 		next, grew = s.netherWartRandomTick(state)
-	} else {
+	case hasName && name == cocoaBlockName:
+		next, grew = s.cocoaRandomTick(state)
+	default:
 		next, grew = s.cropRandomTick(w, key.x, key.y, key.z, state)
 	}
 	if !grew {
@@ -417,6 +425,9 @@ func (s *Server) tryFarmUse(player *session, w *world.World, use protocol.UseIte
 	if !ok {
 		return false
 	}
+	if name == "minecraft:cocoa_beans" {
+		return s.tryPlantCocoa(player, w, use)
+	}
 	if blockName, ok := plantableCrops[name]; ok {
 		return s.tryPlantCrop(player, w, use, blockName)
 	}
@@ -567,6 +578,72 @@ func (s *Server) tryPlantCrop(player *session, w *world.World, use protocol.UseI
 	return true
 }
 
+// tryPlantCocoa 处理可可豆种植（原版 CocoaBlock.getStateForPlacement）：
+// 只能贴在水平朝向的丛林原木/木块侧面，facing 指向所依附的方块。
+func (s *Server) tryPlantCocoa(player *session, w *world.World, use protocol.UseItemOn) bool {
+	if use.Direction < 2 {
+		return false
+	}
+	offset := blockFaceOffsets[use.Direction]
+	x, y, z := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
+	if !cropPlantReplaceable(w.BlockAt(x, y, z)) {
+		return false
+	}
+	attached := w.BlockAt(use.X, use.Y, use.Z)
+	if !registry.BlockTagContains("minecraft:jungle_logs", attached) {
+		return false
+	}
+	facing := oppositeDir(faceNames[use.Direction])
+	state, ok := cocoaStateWithFacing(0, horizontalFacingIndex(facing))
+	if !ok || !w.SetBlock(x, y, z, state) {
+		return false
+	}
+	s.broadcastBlockUpdate(player.dimensionID(), x, y, z, int32(state))
+	s.registerCrop(player.dimensionID(), x, y, z)
+	s.playFarmSound(player.dimensionID(), x, y, z, s.soundCropPlant, 1, 0.8)
+	s.consumeHeldItem(player)
+	return true
+}
+
+// cocoaRandomTick 是原版 CocoaBlock.randomTick：age<2 时 1/5 概率增长，
+// 不要求光照或耕地。
+func (s *Server) cocoaRandomTick(state uint16) (uint16, bool) {
+	age, ok := registry.BlockStateAge(state)
+	if !ok || age >= 2 {
+		return 0, false
+	}
+	if s.nextInt(5) != 0 {
+		return 0, false
+	}
+	return cocoaStateWithAge(state, age+1)
+}
+
+// cocoaStateWithFacing 返回 age×facing 布局中的可可豆状态。
+func cocoaStateWithFacing(age, facing int) (uint16, bool) {
+	defaultState, ok := registry.BlockStateIDs[cocoaBlockName]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok || r.End-r.Start != 11 || age < 0 || age > 2 || facing < 0 || facing > 3 {
+		return 0, false
+	}
+	return r.Start + uint16(age*4+facing), true
+}
+
+// cocoaStateWithAge 保持当前 facing，只改变 age。
+func cocoaStateWithAge(state uint16, age int) (uint16, bool) {
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || r.Name != cocoaBlockName || r.End-r.Start != 11 || age < 0 || age > 2 {
+		return 0, false
+	}
+	facing := int(state-r.Start) % 4
+	return r.Start + uint16(age*4+facing), true
+}
+
 // cropPlantReplaceable 报告作物种植目标位置是否可被覆盖。原版 BlockItem
 // 会替换空气与 minecraft:replaceable 标签中的草/花/雪层；这里列出常见
 // 单格可替换方块，避免把双格植物的上半格残留。
@@ -637,6 +714,14 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	next, ok := registry.BlockStateWithAge(state, newAge)
 	if !ok {
 		return false
+	}
+	if name == cocoaBlockName {
+		// cocoa 的状态顺序为 age×facing，BlockStateWithAge 只返回 age 组
+		// 的第一个状态（north），必须保留原 facing。
+		next, ok = cocoaStateWithAge(state, newAge)
+		if !ok {
+			return false
+		}
 	}
 	if w.SetBlock(pos[0], pos[1], pos[2], next) {
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))

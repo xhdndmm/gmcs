@@ -627,3 +627,53 @@ func TestPlantCropReplacesShortGrass(t *testing.T) {
 	sendUseItemOn(t, conn, x, groundY, z, 1)
 	waitFor(t, func() bool { return w.BlockAt(x, groundY+1, z) == wheat }, "短草应被小麦替换")
 }
+
+// TestPlantCocoaOnJungleLog 验证可可豆只能贴在丛林原木水平侧面，
+// 并保留正确的 facing；随机刻增长时 facing 不变。
+func TestPlantCocoaOnJungleLog(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "Cocoa")
+	defer conn.Close()
+
+	x, groundY, z := farmTestSpot(t, instance)
+	w := instance.testWorld()
+	log, ok := registry.BlockStateIDs["minecraft:jungle_log"]
+	if !ok {
+		t.Fatal("缺少丛林原木方块状态")
+	}
+	if !w.SetBlock(x, groundY+1, z, log) || !w.SetBlock(x+1, groundY+1, z, world.AirBlock) {
+		t.Fatal("布置可可豆测试方块失败")
+	}
+	player := activeSession(t, instance, "Cocoa")
+	player.inventory.Set(item.SlotHotbarStart, testStack(t, "minecraft:cocoa_beans", 3))
+
+	// 点击原木东侧：可可豆放在原木东边，facing 指向原木（west）。
+	sendUseItemOn(t, conn, x, groundY+1, z, 5)
+	defaultState := registry.BlockStateIDs[cocoaBlockName]
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok {
+		t.Fatal("可可豆缺少状态区间")
+	}
+	want := r.Start + 2 // age=0、facing=west
+	waitFor(t, func() bool { return w.BlockAt(x+1, groundY+1, z) == want }, "可可豆应放在丛林原木侧面")
+
+	// 随机刻增长必须保留 facing。
+	next := want
+	for age := 0; age < 2; {
+		candidate, grew := instance.cocoaRandomTick(next)
+		if !grew {
+			continue
+		}
+		next = candidate
+		age++
+	}
+	gotAge, ok := registry.BlockStateAge(next)
+	if !ok || gotAge != 2 {
+		t.Fatalf("可可豆年龄 = %d ok=%v, want 2", gotAge, ok)
+	}
+	if int(next-r.Start)%4 != 2 {
+		t.Fatalf("可可豆增长后 facing 改变：state=%d", next)
+	}
+}
