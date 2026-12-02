@@ -593,6 +593,12 @@ func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state in
 // broadcastBlockUpdateNoLight 发送方块更新但不发送 Light Update；
 // 批量修改（如 /fill）可在全部改动完成后按区块统一刷新光照。
 func (s *Server) broadcastBlockUpdateNoLight(dim world.Dimension, x, y, z int, state int32) {
+	s.broadcastBlockUpdateNoLightTo(s.playerSnapshot(), dim, x, y, z, state)
+}
+
+// broadcastBlockUpdateNoLightTo 是 broadcastBlockUpdateNoLight 的快照版本，
+// 批量修改（如 /fill）可复用同一玩家快照，避免每方块重新分配/扫描玩家列表。
+func (s *Server) broadcastBlockUpdateNoLightTo(players []*session, dim world.Dimension, x, y, z int, state int32) {
 	if state >= 0 && state <= 0xFFFF {
 		s.trackLightningRod(dim, x, y, z, uint16(state))
 	}
@@ -601,7 +607,7 @@ func (s *Server) broadcastBlockUpdateNoLight(dim world.Dimension, x, y, z int, s
 	packet := protocol.EncodeBlockUpdate(x, y, z, state)
 	bx := float64(x) + 0.5
 	bz := float64(z) + 0.5
-	for _, player := range s.playerSnapshot() {
+	for _, player := range players {
 		if !player.isJoined() || player.dimensionID() != dim {
 			continue
 		}
@@ -615,6 +621,10 @@ func (s *Server) broadcastBlockUpdateNoLight(dim world.Dimension, x, y, z int, s
 
 // broadcastLightUpdatesAround 把目标区块及相邻区块的 Light Update 发给附近玩家。
 func (s *Server) broadcastLightUpdatesAround(dim world.Dimension, x, z int) {
+	s.broadcastLightUpdatesAroundTo(s.playerSnapshot(), dim, x, z)
+}
+
+func (s *Server) broadcastLightUpdatesAroundTo(players []*session, dim world.Dimension, x, z int) {
 	gameWorld := s.worldFor(dim)
 	if gameWorld == nil {
 		return
@@ -622,7 +632,7 @@ func (s *Server) broadcastLightUpdatesAround(dim world.Dimension, x, z int) {
 	bx := float64(x) + 0.5
 	bz := float64(z) + 0.5
 	for _, lightPacket := range gameWorld.EncodeLightUpdatesAround(x, z) {
-		for _, player := range s.playerSnapshot() {
+		for _, player := range players {
 			if !player.isJoined() || player.dimensionID() != dim {
 				continue
 			}

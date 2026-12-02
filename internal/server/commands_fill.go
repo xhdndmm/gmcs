@@ -68,6 +68,7 @@ func (s *Server) handleFillCommand(player *session, argument string) {
 	}
 	held := player.inventory.Get(player.selectedHotbarSlot())
 	changed := 0
+	players := s.playerSnapshot()
 	lightChunks := make(map[[2]int]struct{})
 	for y := y1; y <= y2; y++ {
 		if _, ok := world.SectionIndex(y); !ok {
@@ -92,14 +93,14 @@ func (s *Server) handleFillCommand(player *session, argument string) {
 				if !w.SetBlock(x, y, z, state) {
 					continue
 				}
-				s.broadcastBlockUpdateNoLight(dim, x, y, z, int32(state))
+				s.broadcastBlockUpdateNoLightTo(players, dim, x, y, z, int32(state))
 				lightChunks[[2]int{x >> 4, z >> 4}] = struct{}{}
 				changed++
 			}
 		}
 	}
 	for chunk := range lightChunks {
-		s.broadcastLightUpdatesAround(dim, chunk[0]<<4, chunk[1]<<4)
+		s.broadcastLightUpdatesAroundTo(players, dim, chunk[0]<<4, chunk[1]<<4)
 	}
 	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已填充 %d 个方块。", changed)))
 }
