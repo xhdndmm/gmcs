@@ -344,6 +344,17 @@ func (s *Server) trySpawnMob(players []*session) {
 	if isLavaState(column.TopState) || column.TopState == world.MagmaBlock {
 		return
 	}
+	// 原版洞穴刷怪：主世界敌对生物不依赖地表光照，白天也会在洞穴内生成。
+	// 这里以一半概率优先尝试同一列下方的洞穴空间，失败后再走地表路径。
+	if dim == world.DimensionOverworld && !s.peaceful() && s.nextRandom()%2 == 0 {
+		if caveKind, caveKindOK := s.pickSpawnKind(dim, true); caveKindOK {
+			if caveY, caveOK := s.caveSpawnFloor(w, blockX, blockZ); caveOK &&
+				s.spawnLightAllowed(w, dim, blockX, caveY, blockZ, false) {
+				s.addMob(dim, caveKind, float64(blockX)+0.5, float64(caveY), float64(blockZ)+0.5)
+				return
+			}
+		}
+	}
 	var kind mobKind
 	ok = false
 	if dim == world.DimensionEnd {
@@ -370,6 +381,31 @@ func (s *Server) trySpawnMob(players []*session) {
 		return
 	}
 	s.addMob(dim, kind, float64(blockX)+0.5, float64(spawnY), float64(blockZ)+0.5)
+}
+
+// caveSpawnFloor 在同一区块列中寻找可站立的洞穴地板：
+// 地板非空气/非流体，脚部与头部两格为空气。用蓄水池抽样均匀选择，
+// 避免为每个候选分配切片；只扫描已加载列。
+func (s *Server) caveSpawnFloor(w *world.World, x, z int) (int, bool) {
+	column, ok := w.ColumnAt(x, z)
+	if !ok || !column.HasSolid {
+		return 0, false
+	}
+	chosen, count := 0, 0
+	for y := column.SolidY - 1; y >= world.WorldMinY+1; y-- {
+		floor := w.BlockAt(x, y-1, z)
+		if floor == world.AirBlock || isWaterState(floor) || isLavaState(floor) {
+			continue
+		}
+		if w.BlockAt(x, y, z) != world.AirBlock || w.BlockAt(x, y+1, z) != world.AirBlock {
+			continue
+		}
+		count++
+		if s.nextRandom()%uint64(count) == 0 {
+			chosen = y
+		}
+	}
+	return chosen, count > 0
 }
 
 // spawnLightAllowed 应用原版刷怪的光照门槛。
