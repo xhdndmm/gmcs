@@ -584,8 +584,15 @@ func (s *Server) dropCreativeTrash(player *session, itemID int32, count int32, p
 		itemPickupDelayPlayer)
 }
 
-// broadcastBlockUpdate 把方块更新发送给指定维度内附近的玩家。
+// broadcastBlockUpdate 把方块更新发送给指定维度内附近的玩家，并刷新光照。
 func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state int32) {
+	s.broadcastBlockUpdateNoLight(dim, x, y, z, state)
+	s.broadcastLightUpdatesAround(dim, x, z)
+}
+
+// broadcastBlockUpdateNoLight 发送方块更新但不发送 Light Update；
+// 批量修改（如 /fill）可在全部改动完成后按区块统一刷新光照。
+func (s *Server) broadcastBlockUpdateNoLight(dim world.Dimension, x, y, z int, state int32) {
 	if state >= 0 && state <= 0xFFFF {
 		s.trackLightningRod(dim, x, y, z, uint16(state))
 	}
@@ -604,20 +611,26 @@ func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state in
 		}
 		player.tryWrite(packet)
 	}
-	// 方块写入可能改变天空光/方块光；Light Update 必须跟在 Block Update
-	// 之后发送。目标区块及受影响的相邻区块都要发送。
-	if gameWorld := s.worldFor(dim); gameWorld != nil {
-		for _, lightPacket := range gameWorld.EncodeLightUpdatesAround(x, z) {
-			for _, player := range s.playerSnapshot() {
-				if !player.isJoined() || player.dimensionID() != dim {
-					continue
-				}
-				px, _, pz, _, _ := player.playerPosition()
-				if math.Hypot(px-bx, pz-bz) > mobMoveBroadcastRange {
-					continue
-				}
-				player.tryWrite(lightPacket)
+}
+
+// broadcastLightUpdatesAround 把目标区块及相邻区块的 Light Update 发给附近玩家。
+func (s *Server) broadcastLightUpdatesAround(dim world.Dimension, x, z int) {
+	gameWorld := s.worldFor(dim)
+	if gameWorld == nil {
+		return
+	}
+	bx := float64(x) + 0.5
+	bz := float64(z) + 0.5
+	for _, lightPacket := range gameWorld.EncodeLightUpdatesAround(x, z) {
+		for _, player := range s.playerSnapshot() {
+			if !player.isJoined() || player.dimensionID() != dim {
+				continue
 			}
+			px, _, pz, _, _ := player.playerPosition()
+			if math.Hypot(px-bx, pz-bz) > mobMoveBroadcastRange {
+				continue
+			}
+			player.tryWrite(lightPacket)
 		}
 	}
 }

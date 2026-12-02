@@ -398,11 +398,7 @@ func (s *Server) handleTeleportCommand(player *session, argument string) {
 			return
 		}
 		dim := player.dimensionID()
-		if !s.insideBorder(x, z) {
-			x = math.Max(-s.borderHalfSize, math.Min(s.borderHalfSize, x))
-			z = math.Max(-s.borderHalfSize, math.Min(s.borderHalfSize, z))
-		}
-		y = math.Max(float64(world.WorldMinY), math.Min(float64(world.WorldMinY+world.WorldHeight-2), y))
+		x, y, z = s.clampTeleportPosition(x, y, z)
 		if err := player.teleportTo(dim, x, y, z, 0, 0); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("传送失败。"))
 		}
@@ -422,11 +418,7 @@ func (s *Server) handleTeleportCommand(player *session, argument string) {
 			player.tryWrite(protocol.EncodeSystemChat("坐标无效：/tp <玩家> <x> <y> <z>"))
 			return
 		}
-		if !s.insideBorder(x, z) {
-			x = math.Max(-s.borderHalfSize, math.Min(s.borderHalfSize, x))
-			z = math.Max(-s.borderHalfSize, math.Min(s.borderHalfSize, z))
-		}
-		y = math.Max(float64(world.WorldMinY), math.Min(float64(world.WorldMinY+world.WorldHeight-2), y))
+		x, y, z = s.clampTeleportPosition(x, y, z)
 		if err := target.teleportTo(target.dimensionID(), x, y, z, 0, 0); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("传送失败。"))
 			return
@@ -466,6 +458,16 @@ func (s *Server) handleTeleportCommand(player *session, argument string) {
 		return
 	}
 	player.tryWrite(protocol.EncodeSystemChat("用法：/tp <x> <y> <z> 或 /tp <玩家>"))
+}
+
+// clampTeleportPosition 应用世界边界与高度范围限制。
+func (s *Server) clampTeleportPosition(x, y, z float64) (float64, float64, float64) {
+	if !s.insideBorder(x, z) {
+		x = math.Max(-s.borderHalfSize, math.Min(s.borderHalfSize, x))
+		z = math.Max(-s.borderHalfSize, math.Min(s.borderHalfSize, z))
+	}
+	y = math.Max(float64(world.WorldMinY), math.Min(float64(world.WorldMinY+world.WorldHeight-2), y))
+	return x, y, z
 }
 
 // parseTeleportCoordinate 解析传送坐标：绝对浮点数或 ~ 相对当前坐标。
@@ -696,22 +698,27 @@ func (s *Server) handleTimeCommand(player *session, argument string) {
 
 // parseTimeTicks 解析 /time 参数：裸数字为 tick，支持 t（tick）、
 // s（秒）、d（天）后缀与可选负号（/time add -1d）。
-func parseTimeTicks(text string) (int64, error) {
+// parseTicksArgument 是 /time 与 /weather 共用的时长解析器：
+// 裸数字按 bareUnitTicks；支持 t/s/d 后缀；maxTicks > 0 时按单位向下截断。
+func parseTicksArgument(text string, bareUnitTicks int64, allowNegative bool, maxTicks int64) (int64, error) {
 	text = strings.TrimSpace(strings.ToLower(text))
 	if text == "" {
-		return 0, fmt.Errorf("空时间")
+		return 0, fmt.Errorf("空时长")
 	}
 	sign := int64(1)
 	if text[0] == '+' || text[0] == '-' {
+		if text[0] == '-' && !allowNegative {
+			return 0, fmt.Errorf("时长必须为正整数")
+		}
 		if text[0] == '-' {
 			sign = -1
 		}
 		text = text[1:]
 	}
 	if text == "" {
-		return 0, fmt.Errorf("缺少时间数值")
+		return 0, fmt.Errorf("缺少时长数值")
 	}
-	unitTicks := int64(1)
+	unitTicks := bareUnitTicks
 	last := text[len(text)-1]
 	if last < '0' || last > '9' {
 		text = text[:len(text)-1]
@@ -723,14 +730,22 @@ func parseTimeTicks(text string) (int64, error) {
 		case 'd':
 			unitTicks = 20 * 24000
 		default:
-			return 0, fmt.Errorf("未知时间单位 %q", string(last))
+			return 0, fmt.Errorf("未知时长单位 %q", string(last))
 		}
 	}
 	value, err := strconv.ParseInt(text, 10, 64)
 	if err != nil {
 		return 0, err
 	}
+	if maxTicks > 0 && value > maxTicks/unitTicks {
+		value = maxTicks / unitTicks
+	}
 	return sign * value * unitTicks, nil
+}
+
+// parseTimeTicks 解析 /time 参数：裸数字为 tick，支持 t/s/d 与负号。
+func parseTimeTicks(text string) (int64, error) {
+	return parseTicksArgument(text, 1, true, 0)
 }
 
 // handleWeatherCommand 实现 /weather <clear|rain|thunder> [秒]：
@@ -779,37 +794,12 @@ func (s *Server) handleWeatherCommand(player *session, argument string) {
 
 // parseDurationTicks 解析命令时长：裸数字按秒；支持 t（tick）、s（秒）、
 // d（天）后缀，并按 weatherMaxCommandSeconds 截断（与原版参数上限一致）。
+// parseDurationTicks 解析 /weather 参数：裸数字为秒，支持 t/s/d，
+// 并按 weatherMaxCommandSeconds 截断。
 func parseDurationTicks(text string) (int32, error) {
-	text = strings.TrimSpace(strings.ToLower(text))
-	if text == "" {
-		return 0, fmt.Errorf("空时长")
-	}
-	unitTicks := int64(20) // 默认秒
-	last := text[len(text)-1]
-	if last < '0' || last > '9' {
-		text = text[:len(text)-1]
-		switch last {
-		case 't':
-			unitTicks = 1
-		case 's':
-			unitTicks = 20
-		case 'd':
-			unitTicks = 20 * 24000
-		default:
-			return 0, fmt.Errorf("未知时长单位 %q", string(last))
-		}
-	}
-	value, err := strconv.ParseInt(text, 10, 64)
-	if err != nil || value <= 0 {
+	ticks, err := parseTicksArgument(text, 20, false, int64(weatherMaxCommandSeconds)*20)
+	if err != nil || ticks <= 0 {
 		return 0, fmt.Errorf("时长必须为正整数")
-	}
-	maxTicks := int64(weatherMaxCommandSeconds) * 20
-	if value > maxTicks/unitTicks {
-		value = maxTicks / unitTicks
-	}
-	ticks := value * unitTicks
-	if ticks <= 0 || ticks > maxTicks {
-		return 0, fmt.Errorf("时长超出范围")
 	}
 	return int32(ticks), nil
 }

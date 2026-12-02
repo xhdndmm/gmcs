@@ -7,6 +7,7 @@ package server
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -313,9 +314,14 @@ func qualifyBlockName(name string) string {
 
 // formatBlockProps 把属性表格式化为便于报错的 k=v 文本。
 func formatBlockProps(props map[string]string) string {
-	parts := make([]string, 0, len(props))
-	for key, value := range props {
-		parts = append(parts, key+"="+value)
+	keys := make([]string, 0, len(props))
+	for key := range props {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		parts = append(parts, key+"="+props[key])
 	}
 	return strings.Join(parts, ",")
 }
