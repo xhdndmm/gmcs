@@ -1041,6 +1041,10 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **炼药锅接雨水（本批）**：降雨群系的最高方块为炼药锅时，
+  逐级填充 `water_cauldron` level 1–3，满水位不再变化。新增
+  `TestCauldronFillsFromRain`。
+
 - [x] **横扫之刃（本批）**：剑、非疾跑且附魔等级 >0 时，对主目标周围
   1×1×1 范围内的其他生物造成 `1 + 攻击力×level/(level+1)` 伤害并施加
   较弱击退；新增 `TestSweepingEdgeHitsNearbyMob`。
@@ -1830,7 +1834,8 @@
   （落雷位置移到避雷针上方且不在针顶点火）；闪电会使范围内苦力怕充能
   （半径/伤害提升并同步 Powered 元数据）；闪电也会把范围内的猪转化为
   僵尸猪灵；
-  炼药锅不积水、雪层不随随机刻增厚（只会在空位放 1 层）；天空暴露用
+  降雨时炼药锅会逐级接水（water_cauldron level 1–3）；雪层在降水抽样时
+  会增厚（每 tick 固定预算，不是原版逐区块随机刻）；天空暴露用
   “有碰撞形状的方块”近似 `Heightmap.MOTION_BLOCKING`；`doWeatherCycle`
   已支持（关闭时停止推进）；`/weather` 的
   duration 已支持裸数字（秒）与 `t`/`s`/`d` 后缀，并按原版参数上限截断

@@ -82,16 +82,77 @@ func (s *Server) tickPrecipitation(players []*session) {
 	}
 }
 
+// fillCauldronFromRain 在降雨列的最高方块为炼药锅时填充一级水。
+func (s *Server) fillCauldronFromRain(w *world.World, x, z int) bool {
+	column, ok := w.ColumnAt(x, z)
+	if !ok || !column.HasTop {
+		return false
+	}
+	name, ok := registry.BlockNameByState(column.TopState)
+	if !ok {
+		return false
+	}
+	level := 0
+	switch name {
+	case "minecraft:cauldron":
+		level = 0
+	case "minecraft:water_cauldron":
+		r, exists := registry.BlockStateRangeOf(column.TopState)
+		if !exists {
+			return false
+		}
+		level = int(column.TopState-r.Start) + 1
+	default:
+		return false
+	}
+	if level >= 3 {
+		return false
+	}
+	next, ok := cauldronWaterState(level + 1)
+	if !ok || !w.SetBlock(x, column.TopY, z, next) {
+		return false
+	}
+	s.broadcastBlockUpdate(world.DimensionOverworld, x, column.TopY, z, int32(next))
+	return true
+}
+
+// cauldronWaterState 返回指定水位的炼药锅状态（0=空锅，1–3=water_cauldron）。
+func cauldronWaterState(level int) (uint16, bool) {
+	if level <= 0 {
+		state, ok := registry.BlockStateIDs["minecraft:cauldron"]
+		return state, ok
+	}
+	if level > 3 {
+		return 0, false
+	}
+	state, ok := registry.BlockStateIDs["minecraft:water_cauldron"]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || r.Name != "minecraft:water_cauldron" {
+		return 0, false
+	}
+	return r.Start + uint16(level-1), true
+}
+
 // tryPrecipitation 对一个方块列执行原版 tickPrecipitation：
 //
 //   - 群系降雪：该列最上方是水时冻成冰；已是雪层时加厚一层（原版
 //     SnowLayerBlock.randomTick 的增厚效果）；否则在最高方块上方放一层雪；
-//   - 群系降雨/不降水：什么都不做（原版只有炼药锅会接雨水，gmcs 未实现）。
+//   - 群系降雨：炼药锅接雨水（water_cauldron level 1–3）；其他方块不变。
 //
 // 返回 true 表示方块发生了变化（已广播）。
 func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 	biome, ok := w.BiomeAt(x, z)
-	if !ok || world.PrecipitationAt(biome) != world.PrecipitationSnow {
+	if !ok {
+		return false
+	}
+	precipitation := world.PrecipitationAt(biome)
+	if precipitation == world.PrecipitationRain {
+		return s.fillCauldronFromRain(w, x, z)
+	}
+	if precipitation != world.PrecipitationSnow {
 		return false
 	}
 	column, ok := w.ColumnAt(x, z)
