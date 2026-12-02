@@ -395,6 +395,32 @@ func (s *Server) handleTeleportCommand(player *session, argument string) {
 		}
 		return
 	}
+	if len(fields) == 4 {
+		target := s.findJoinedPlayer(fields[0])
+		if target == nil {
+			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[0]))
+			return
+		}
+		baseX, baseY, baseZ, _, _ := player.playerPosition()
+		x, errX := parseTeleportCoordinate(fields[1], baseX)
+		y, errY := parseTeleportCoordinate(fields[2], baseY)
+		z, errZ := parseTeleportCoordinate(fields[3], baseZ)
+		if errX != nil || errY != nil || errZ != nil || math.IsNaN(x) || math.IsNaN(y) || math.IsNaN(z) {
+			player.tryWrite(protocol.EncodeSystemChat("坐标无效：/tp <玩家> <x> <y> <z>"))
+			return
+		}
+		if !s.insideBorder(x, z) {
+			x = math.Max(-s.borderHalfSize, math.Min(s.borderHalfSize, x))
+			z = math.Max(-s.borderHalfSize, math.Min(s.borderHalfSize, z))
+		}
+		y = math.Max(float64(world.WorldMinY), math.Min(float64(world.WorldMinY+world.WorldHeight-2), y))
+		if err := target.teleportTo(target.dimensionID(), x, y, z, 0, 0); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("传送失败。"))
+			return
+		}
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %s 传送到 (%.2f, %.2f, %.2f)", target.name, x, y, z)))
+		return
+	}
 	if len(fields) == 1 {
 		target := s.findJoinedPlayer(fields[0])
 		if target == nil {
@@ -922,7 +948,7 @@ func (s *Server) helpText(player *session) string {
 		"say":       "/say <消息> — 向所有玩家广播消息",
 		"gamemode":  "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
 		"setblock":  "/setblock <x> <y> <z> <方块状态> — 设置单个方块（支持 ~ 相对坐标）",
-		"tp":        "/tp <x> <y> <z>（支持 ~）或 /tp <玩家> — 传送",
+		"tp":        "/tp [玩家] <x> <y> <z>（支持 ~）或 /tp <玩家> — 传送",
 		"give":      "/give <物品> [数量] [玩家] — 给予自己或指定玩家物品",
 		"time":      "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
 		"weather":   "/weather <clear|rain|thunder> [秒] — 设置天气",

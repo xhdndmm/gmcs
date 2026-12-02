@@ -79,7 +79,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/say <消息>` | 向所有玩家广播消息（需要权限等级 2） |
 | `/gamemode <模式> [玩家]` | 切换自己或指定玩家的游戏模式（survival/creative/adventure/spectator，等级 2） |
 | `/setblock <x> <y> <z> <方块状态>` | 设置单个方块；支持 `~` 相对坐标、柱状方块 `axis=x/y/z`、树叶 `distance`/`persistent`/`waterlogged` 与其他已登记属性，等级 2 |
-| `/tp <x> <y> <z>` 或 `/tp <玩家>` | 传送到坐标或在线玩家（坐标支持 `~` 相对值，含目标维度，等级 2） |
+| `/tp [玩家] <x> <y> <z>` 或 `/tp <玩家>` | 传送自己/指定玩家到坐标，或传送到在线玩家（坐标支持 `~`，等级 2） |
 | `/give <物品> [数量] [玩家]` | 给予自己或指定玩家物品（带/不带 `minecraft:` 前缀；放不下时掉落；支持 `potion[potion_contents={potion:"minecraft:regeneration"}]`，等级 2） |
 | `/time set <day\|noon\|night\|midnight\|tick>` / `/time add <tick>` / `/time query` | 查询/修改世界时间（等级 2） |
 | `/weather <clear\|rain\|thunder> [秒]` | 设置天气（省略秒数时按原版区间随机，等级 2） |

@@ -1041,6 +1041,9 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **/tp 指定目标玩家坐标（本批）**：`/tp <玩家> <x> <y> <z>`
+  可把其他在线玩家传送到坐标；新增 `TestTeleportTargetCommand`。
+
 - [x] **/time query 子类型（本批）**：支持 `daytime`/`gametime`/`day`，
   分别输出当日时间、总游戏 tick 与世界天数。新增 `TestTimeQueryVariants`。
 

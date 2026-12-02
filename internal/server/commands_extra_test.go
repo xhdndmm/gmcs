@@ -6,6 +6,7 @@ package server
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 
@@ -203,4 +204,26 @@ func TestNewCommandsNetwork(t *testing.T) {
 	if health, _, _ := player.healthStatus(); health != 0 {
 		t.Fatalf("health after /kill = %v, want 0", health)
 	}
+}
+
+// TestTeleportTargetCommand 验证 /tp <玩家> <x> <y> <z> 传送其他玩家。
+func TestTeleportTargetCommand(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Admin"}
+	cfg.ViewDistance = 2
+	instance, conn := joinServer(t, cfg, "Admin")
+	defer conn.Close()
+	addr := conn.RemoteAddr().String()
+	targetConn := joinAt(t, cfg, addr, "Target")
+	defer targetConn.Close()
+	go func() { _, _ = io.Copy(io.Discard, targetConn) }()
+	target := findSession(t, instance, "Target")
+
+	sendChatCommand(t, conn, "/tp Target 5 70 5")
+	waitFor(t, func() bool {
+		x, y, z, _, _ := target.playerPosition()
+		return x == 5 && y == 70 && z == 5
+	}, "目标玩家未被传送到坐标")
 }
