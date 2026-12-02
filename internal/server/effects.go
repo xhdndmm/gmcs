@@ -131,6 +131,33 @@ func (s *session) applyEffect(id, duration, amplifier int32, ambient bool) []byt
 	return packet
 }
 
+// maxHealthLocked 返回当前最大生命值：基础 20，生命提升每级 +4。
+// 调用方持有 stateMu。
+func (s *session) maxHealthLocked() float32 {
+	if s.effects[registry.MobEffectHealthBoost].active {
+		return maxPlayerHealth + 4*float32(max(s.effects[registry.MobEffectHealthBoost].amplifier, 0)+1)
+	}
+	return maxPlayerHealth
+}
+
+// maxHealth 返回当前最大生命值（会加 stateMu）。
+func (s *session) maxHealth() float32 {
+	s.stateMu.Lock()
+	value := s.maxHealthLocked()
+	s.stateMu.Unlock()
+	return value
+}
+
+// clampHealthLocked 在最大生命下降时把当前生命夹到上限，返回是否发生变化。
+func (s *session) clampHealthLocked() bool {
+	limit := s.maxHealthLocked()
+	if s.health > limit {
+		s.health = limit
+		return true
+	}
+	return false
+}
+
 // applyAbsorptionLocked 在吸收效果生效时补充吸收生命值；调用方持有 stateMu。
 // 原版 AbsorptionMobEffect 每级提供 4 点吸收，重复施加会叠加，封顶为
 // 20 点（max_absorption 属性的正常上限）。
@@ -165,6 +192,9 @@ func (s *session) removeEffect(id int32) []byte {
 	if id == registry.MobEffectAbsorption {
 		s.absorption = 0
 	}
+	if id == registry.MobEffectHealthBoost {
+		s.clampHealthLocked()
+	}
 	s.stateMu.Unlock()
 	return protocol.EncodeRemoveMobEffect(s.entityID, id)
 }
@@ -181,6 +211,7 @@ func (s *session) clearEffects() [][]byte {
 		packets = append(packets, protocol.EncodeRemoveMobEffect(s.entityID, int32(id)))
 	}
 	s.absorption = 0
+	s.clampHealthLocked()
 	s.stateMu.Unlock()
 	return packets
 }
@@ -231,7 +262,7 @@ func (s *Server) applyPotionEffects(player *session, effects []registry.PotionEf
 func (s *session) healImmediate(amount float32) {
 	s.stateMu.Lock()
 	if s.health > 0 {
-		s.health = min(maxPlayerHealth, s.health+amount)
+		s.health = min(s.maxHealthLocked(), s.health+amount)
 	}
 	s.stateMu.Unlock()
 }
@@ -271,6 +302,9 @@ func (s *session) tickEffects() effectTickResult {
 			if int32(id) == registry.MobEffectAbsorption {
 				s.absorption = 0
 			}
+			if int32(id) == registry.MobEffectHealthBoost && s.clampHealthLocked() {
+				result.changed = true
+			}
 			result.packets = append(result.packets, protocol.EncodeRemoveMobEffect(s.entityID, int32(id)))
 			continue
 		}
@@ -279,8 +313,8 @@ func (s *session) tickEffects() effectTickResult {
 			effect.nextTick--
 			if effect.nextTick <= 0 {
 				effect.nextTick = effectRegenerationInterval >> max(effect.amplifier, 0)
-				if s.health > 0 && s.health < maxPlayerHealth {
-					s.health = min(maxPlayerHealth, s.health+1)
+				if s.health > 0 && s.health < s.maxHealthLocked() {
+					s.health = min(s.maxHealthLocked(), s.health+1)
 					result.changed = true
 				}
 			}

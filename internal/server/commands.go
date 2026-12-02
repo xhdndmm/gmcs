@@ -48,13 +48,19 @@ var commands = []commandSpec{
 	{Name: "spawn"},
 	{Name: "seed", Level: 2, Node: "gmcs.command.seed"},
 	{Name: "say", ArgName: "message", Level: 2, Node: "gmcs.command.say"},
-	{Name: "gamemode", ArgName: "mode", ArgParser: protocol.GameModeParser, Level: 2, Node: "gmcs.command.gamemode"},
+	{Name: "gamemode", ArgName: "mode [player]", Level: 2, Node: "gmcs.command.gamemode"},
+	{Name: "setblock", ArgName: "block", Level: 2, Node: "gmcs.command.setblock"},
+	{Name: "fill", ArgName: "region", Level: 2, Node: "gmcs.command.fill"},
+	{Name: "summon", ArgName: "entity", Level: 2, Node: "gmcs.command.summon"},
+	{Name: "effect", ArgName: "effect", Level: 2, Node: "gmcs.command.effect"},
+	{Name: "enchant", ArgName: "enchantment", Level: 2, Node: "gmcs.command.enchant"},
 	{Name: "tp", ArgName: "target", Level: 2, Node: "gmcs.command.tp"},
 	{Name: "give", ArgName: "item", Level: 2, Node: "gmcs.command.give"},
 	{Name: "time", ArgName: "value", Level: 2, Node: "gmcs.command.time"},
 	{Name: "weather", ArgName: "type", Level: 2, Node: "gmcs.command.weather"},
 	{Name: "gamerule", ArgName: "rule", Level: 2, Node: "gmcs.command.gamerule"},
 	{Name: "xp", ArgName: "amount", Level: 2, Node: "gmcs.command.xp"},
+	{Name: "experience", ArgName: "amount", Level: 2, Node: "gmcs.command.xp"},
 	{Name: "clear", ArgName: "target", Level: 2, Node: "gmcs.command.clear"},
 	{Name: "kick", ArgName: "player", Level: 3, Node: "gmcs.command.kick"},
 	{Name: "kill", ArgName: "target", Level: 3, Node: "gmcs.command.kill"},
@@ -216,21 +222,44 @@ func (s *Server) handleCommand(player *session, commandLine string) {
 	case "spawn":
 		player.teleportToSpawn()
 	case "gamemode":
-		argument := strings.ToLower(commandArgument(commandLine, fields))
-		if argument == "" {
-			player.tryWrite(protocol.EncodeSystemChat("用法：/gamemode <survival|creative|adventure|spectator>"))
+		args := strings.Fields(strings.ToLower(commandArgument(commandLine, fields)))
+		if len(args) < 1 || len(args) > 2 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/gamemode <survival|creative|adventure|spectator> [玩家]"))
 			return
 		}
-		mode, ok := config.GameModeID(argument)
+		mode, ok := config.GameModeID(args[0])
 		if !ok {
-			player.tryWrite(protocol.EncodeSystemChat("未知游戏模式：" + argument))
+			player.tryWrite(protocol.EncodeSystemChat("未知游戏模式：" + args[0]))
 			return
 		}
-		player.setGameMode(uint8(mode))
+		target := player
+		if len(args) == 2 {
+			target = s.findJoinedPlayer(args[1])
+			if target == nil {
+				player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + args[1]))
+				return
+			}
+		}
+		target.setGameMode(uint8(mode))
 		// Game Event（reason 3 = 切换游戏模式，值为模式 ID）。
-		player.tryWrite(protocol.EncodeGameEvent(3, float32(mode)))
-		player.tryWrite(protocol.EncodeSystemChat("已将你的游戏模式设为 " + argument))
-		slog.Info("game mode changed", "name", player.name, "mode", argument)
+		target.tryWrite(protocol.EncodeGameEvent(3, float32(mode)))
+		if target == player {
+			player.tryWrite(protocol.EncodeSystemChat("已将你的游戏模式设为 " + args[0]))
+		} else {
+			target.tryWrite(protocol.EncodeSystemChat("你的游戏模式已被 " + player.name + " 设为 " + args[0]))
+			player.tryWrite(protocol.EncodeSystemChat("已将 " + target.name + " 的游戏模式设为 " + args[0]))
+		}
+		slog.Info("game mode changed", "name", target.name, "by", player.name, "mode", args[0])
+	case "setblock":
+		s.handleSetBlockCommand(player, commandArgument(commandLine, fields))
+	case "fill":
+		s.handleFillCommand(player, commandArgument(commandLine, fields))
+	case "summon":
+		s.handleSummonCommand(player, commandArgument(commandLine, fields))
+	case "effect":
+		s.handleEffectCommand(player, commandArgument(commandLine, fields))
+	case "enchant":
+		s.handleEnchantCommand(player, commandArgument(commandLine, fields))
 	case "tp":
 		s.handleTeleportCommand(player, commandArgument(commandLine, fields))
 	case "give":
@@ -241,7 +270,7 @@ func (s *Server) handleCommand(player *session, commandLine string) {
 		s.handleWeatherCommand(player, commandArgument(commandLine, fields))
 	case "gamerule":
 		s.handleGameRuleCommand(player, commandArgument(commandLine, fields))
-	case "xp":
+	case "xp", "experience":
 		s.handleXPCommand(player, commandArgument(commandLine, fields))
 	case "clear":
 		s.handleClearCommand(player, commandArgument(commandLine, fields))
@@ -360,22 +389,60 @@ func (s *Server) handleTeleportCommand(player *session, argument string) {
 	}
 	fields := strings.Fields(argument)
 	if len(fields) == 3 {
-		x, errX := strconv.ParseFloat(fields[0], 64)
-		y, errY := strconv.ParseFloat(fields[1], 64)
-		z, errZ := strconv.ParseFloat(fields[2], 64)
+		baseX, baseY, baseZ, _, _ := player.playerPosition()
+		x, errX := parseTeleportCoordinate(fields[0], baseX)
+		y, errY := parseTeleportCoordinate(fields[1], baseY)
+		z, errZ := parseTeleportCoordinate(fields[2], baseZ)
 		if errX != nil || errY != nil || errZ != nil || math.IsNaN(x) || math.IsNaN(y) || math.IsNaN(z) {
-			player.tryWrite(protocol.EncodeSystemChat("坐标无效：/tp <x> <y> <z>"))
+			player.tryWrite(protocol.EncodeSystemChat("坐标无效：/tp <x> <y> <z>（支持 ~ 相对坐标）"))
 			return
 		}
 		dim := player.dimensionID()
-		if !s.insideBorder(x, z) {
-			x = math.Max(-s.borderHalfSize, math.Min(s.borderHalfSize, x))
-			z = math.Max(-s.borderHalfSize, math.Min(s.borderHalfSize, z))
-		}
-		y = math.Max(float64(world.WorldMinY), math.Min(float64(world.WorldMinY+world.WorldHeight-2), y))
+		x, y, z = s.clampTeleportPosition(x, y, z)
 		if err := player.teleportTo(dim, x, y, z, 0, 0); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("传送失败。"))
 		}
+		return
+	}
+	if len(fields) == 4 {
+		target := s.findJoinedPlayer(fields[0])
+		if target == nil {
+			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[0]))
+			return
+		}
+		baseX, baseY, baseZ, _, _ := player.playerPosition()
+		x, errX := parseTeleportCoordinate(fields[1], baseX)
+		y, errY := parseTeleportCoordinate(fields[2], baseY)
+		z, errZ := parseTeleportCoordinate(fields[3], baseZ)
+		if errX != nil || errY != nil || errZ != nil || math.IsNaN(x) || math.IsNaN(y) || math.IsNaN(z) {
+			player.tryWrite(protocol.EncodeSystemChat("坐标无效：/tp <玩家> <x> <y> <z>"))
+			return
+		}
+		x, y, z = s.clampTeleportPosition(x, y, z)
+		if err := target.teleportTo(target.dimensionID(), x, y, z, 0, 0); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("传送失败。"))
+			return
+		}
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %s 传送到 (%.2f, %.2f, %.2f)", target.name, x, y, z)))
+		return
+	}
+	if len(fields) == 2 {
+		target := s.findJoinedPlayer(fields[0])
+		if target == nil {
+			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[0]))
+			return
+		}
+		destination := s.findJoinedPlayer(fields[1])
+		if destination == nil {
+			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[1]))
+			return
+		}
+		dx, dy, dz, yaw, pitch := destination.playerPosition()
+		if err := target.teleportTo(destination.dimensionID(), dx, dy, dz, yaw, pitch); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("传送失败。"))
+			return
+		}
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %s 传送到 %s", target.name, destination.name)))
 		return
 	}
 	if len(fields) == 1 {
@@ -391,6 +458,42 @@ func (s *Server) handleTeleportCommand(player *session, argument string) {
 		return
 	}
 	player.tryWrite(protocol.EncodeSystemChat("用法：/tp <x> <y> <z> 或 /tp <玩家>"))
+}
+
+// clampTeleportPosition 应用世界边界与高度范围限制。
+func (s *Server) clampTeleportPosition(x, y, z float64) (float64, float64, float64) {
+	if !s.insideBorder(x, z) {
+		x = math.Max(-s.borderHalfSize, math.Min(s.borderHalfSize, x))
+		z = math.Max(-s.borderHalfSize, math.Min(s.borderHalfSize, z))
+	}
+	y = math.Max(float64(world.WorldMinY), math.Min(float64(world.WorldMinY+world.WorldHeight-2), y))
+	return x, y, z
+}
+
+// parseTeleportCoordinate 解析传送坐标：绝对浮点数或 ~ 相对当前坐标。
+func parseTeleportCoordinate(text string, base float64) (float64, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 0, fmt.Errorf("空坐标")
+	}
+	if strings.HasPrefix(text, "^") {
+		return 0, fmt.Errorf("暂不支持 ^ 局部坐标")
+	}
+	relative := strings.HasPrefix(text, "~")
+	if relative {
+		text = strings.TrimPrefix(text, "~")
+		if text == "" {
+			text = "0"
+		}
+	}
+	value, err := strconv.ParseFloat(text, 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, fmt.Errorf("无法解析 %q", text)
+	}
+	if relative {
+		value += base
+	}
+	return value, nil
 }
 
 // resolveItemName 解析命令中的物品名：接受带前缀（minecraft:stone）或
@@ -445,18 +548,39 @@ func parsePotionContentsComponent(spec string) (int32, error) {
 // 放不下的部分掉落在脚下。
 func (s *Server) handleGiveCommand(player *session, argument string) {
 	fields := strings.Fields(argument)
-	if len(fields) == 0 || len(fields) > 2 {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/give <物品> [数量]"))
+	if len(fields) == 0 || len(fields) > 3 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/give <物品> [数量] [玩家]"))
 		return
 	}
 	count := int32(1)
-	if len(fields) == 2 {
+	target := player
+	switch len(fields) {
+	case 2:
+		if parsed, err := strconv.ParseInt(fields[1], 10, 32); err == nil {
+			if parsed < 1 || parsed > 6400 {
+				player.tryWrite(protocol.EncodeSystemChat("数量无效（1–6400）。"))
+				return
+			}
+			count = int32(parsed)
+		} else {
+			target = s.findJoinedPlayer(fields[1])
+			if target == nil {
+				player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[1]))
+				return
+			}
+		}
+	case 3:
 		parsed, err := strconv.ParseInt(fields[1], 10, 32)
 		if err != nil || parsed < 1 || parsed > 6400 {
 			player.tryWrite(protocol.EncodeSystemChat("数量无效（1–6400）。"))
 			return
 		}
 		count = int32(parsed)
+		target = s.findJoinedPlayer(fields[2])
+		if target == nil {
+			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[2]))
+			return
+		}
 	}
 	itemArg := fields[0]
 	potionID := int32(0)
@@ -484,14 +608,18 @@ func (s *Server) handleGiveCommand(player *session, argument string) {
 		return
 	}
 	stack.PotionID = potionID
-	remaining, changed := player.inventory.Add(stack)
+	remaining, changed := target.inventory.Add(stack)
 	for _, slot := range changed {
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), player.inventory.Get(slot).AppendSlot(nil)))
+		target.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), target.inventory.Get(slot).AppendSlot(nil)))
 	}
 	if remaining > 0 {
-		x, y, z, _, _ := player.playerPosition()
+		x, y, z, _, _ := target.playerPosition()
 		stack.Count = remaining
-		s.spawnItem(player.dimensionID(), stack, x, y+0.5, z, 0, 0, 0, itemPickupDelayPlayer)
+		s.spawnItem(target.dimensionID(), stack, x, y+0.5, z, 0, 0, 0, itemPickupDelayPlayer)
+	}
+	if target != player {
+		target.tryWrite(protocol.EncodeSystemChat("你获得了 " + name + " ×" + strconv.FormatInt(int64(count-remaining), 10)))
+		player.tryWrite(protocol.EncodeSystemChat("已将 " + name + " ×" + strconv.FormatInt(int64(count-remaining), 10) + " 给予 " + target.name))
 	}
 }
 
@@ -505,9 +633,27 @@ func (s *Server) handleTimeCommand(player *session, argument string) {
 	}
 	switch fields[0] {
 	case "query":
-		dayTime := s.worldAge.Load() % worldDayLength
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"世界时间：%d tick（%d 天 %02d:%02d）", dayTime, s.worldAge.Load()/worldDayLength, dayTime/1000, (dayTime%1000)*60/1000)))
+		if len(fields) > 2 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/time query [daytime|gametime|day]"))
+			return
+		}
+		mode := ""
+		if len(fields) == 2 {
+			mode = fields[1]
+		}
+		gametime := s.worldAge.Load()
+		dayTime := gametime % worldDayLength
+		switch mode {
+		case "", "daytime":
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+				"当前时间：%d tick（%d 天 %02d:%02d）", dayTime, gametime/worldDayLength, dayTime/1000, (dayTime%1000)*60/1000)))
+		case "gametime":
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("游戏时间：%d tick", gametime)))
+		case "day":
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("世界天数：%d", gametime/worldDayLength)))
+		default:
+			player.tryWrite(protocol.EncodeSystemChat("用法：/time query [daytime|gametime|day]"))
+		}
 	case "set":
 		if len(fields) != 2 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/time set <day|night|noon|midnight|tick>"))
@@ -524,7 +670,7 @@ func (s *Server) handleTimeCommand(player *session, argument string) {
 		case "midnight":
 			target = 18000
 		default:
-			parsed, err := strconv.ParseInt(fields[1], 10, 64)
+			parsed, err := parseTimeTicks(fields[1])
 			if err != nil || parsed < 0 {
 				player.tryWrite(protocol.EncodeSystemChat("时间值无效。"))
 				return
@@ -538,7 +684,7 @@ func (s *Server) handleTimeCommand(player *session, argument string) {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/time add <tick>"))
 			return
 		}
-		parsed, err := strconv.ParseInt(fields[1], 10, 64)
+		parsed, err := parseTimeTicks(fields[1])
 		if err != nil || parsed == 0 {
 			player.tryWrite(protocol.EncodeSystemChat("时间值无效。"))
 			return
@@ -550,6 +696,58 @@ func (s *Server) handleTimeCommand(player *session, argument string) {
 	}
 }
 
+// parseTimeTicks 解析 /time 参数：裸数字为 tick，支持 t（tick）、
+// s（秒）、d（天）后缀与可选负号（/time add -1d）。
+// parseTicksArgument 是 /time 与 /weather 共用的时长解析器：
+// 裸数字按 bareUnitTicks；支持 t/s/d 后缀；maxTicks > 0 时按单位向下截断。
+func parseTicksArgument(text string, bareUnitTicks int64, allowNegative bool, maxTicks int64) (int64, error) {
+	text = strings.TrimSpace(strings.ToLower(text))
+	if text == "" {
+		return 0, fmt.Errorf("空时长")
+	}
+	sign := int64(1)
+	if text[0] == '+' || text[0] == '-' {
+		if text[0] == '-' && !allowNegative {
+			return 0, fmt.Errorf("时长必须为正整数")
+		}
+		if text[0] == '-' {
+			sign = -1
+		}
+		text = text[1:]
+	}
+	if text == "" {
+		return 0, fmt.Errorf("缺少时长数值")
+	}
+	unitTicks := bareUnitTicks
+	last := text[len(text)-1]
+	if last < '0' || last > '9' {
+		text = text[:len(text)-1]
+		switch last {
+		case 't':
+			unitTicks = 1
+		case 's':
+			unitTicks = 20
+		case 'd':
+			unitTicks = 20 * 24000
+		default:
+			return 0, fmt.Errorf("未知时长单位 %q", string(last))
+		}
+	}
+	value, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	if maxTicks > 0 && value > maxTicks/unitTicks {
+		value = maxTicks / unitTicks
+	}
+	return sign * value * unitTicks, nil
+}
+
+// parseTimeTicks 解析 /time 参数：裸数字为 tick，支持 t/s/d 与负号。
+func parseTimeTicks(text string) (int64, error) {
+	return parseTicksArgument(text, 1, true, 0)
+}
+
 // handleWeatherCommand 实现 /weather <clear|rain|thunder> [秒]：
 // 与原版 /weather 一致，clear 写入强制放晴时长，rain/thunder 写入雨/雷计时
 // （原版参数是 TimeArgument 秒，这里同样按秒 × 20 换算成 tick）。
@@ -559,18 +757,16 @@ func (s *Server) handleWeatherCommand(player *session, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/weather <clear|rain|thunder> [秒]"))
 		return
 	}
-	// 方言与原版一致：省略秒数时按当前状态的不利区间随机取值。
+	// 方言与原版一致：省略时长时按当前状态的不利区间随机取值；
+	// 时长支持裸数字（秒）与 t/s/d 后缀（tick/秒/天）。
 	var ticks int32 = -1
 	if len(fields) == 2 {
-		seconds, err := strconv.ParseInt(fields[1], 10, 32)
-		if err != nil || seconds <= 0 {
-			player.tryWrite(protocol.EncodeSystemChat("时长无效（正整数秒）。"))
+		parsed, err := parseDurationTicks(fields[1])
+		if err != nil || parsed <= 0 {
+			player.tryWrite(protocol.EncodeSystemChat("时长无效（如 30s、1d、600t）。"))
 			return
 		}
-		if seconds > weatherMaxCommandSeconds {
-			seconds = weatherMaxCommandSeconds
-		}
-		ticks = int32(seconds) * 20
+		ticks = parsed
 	}
 	switch fields[0] {
 	case "clear":
@@ -596,20 +792,74 @@ func (s *Server) handleWeatherCommand(player *session, argument string) {
 	player.tryWrite(protocol.EncodeSystemChat("已将天气设置为 " + fields[0]))
 }
 
+// parseDurationTicks 解析命令时长：裸数字按秒；支持 t（tick）、s（秒）、
+// d（天）后缀，并按 weatherMaxCommandSeconds 截断（与原版参数上限一致）。
+// parseDurationTicks 解析 /weather 参数：裸数字为秒，支持 t/s/d，
+// 并按 weatherMaxCommandSeconds 截断。
+func parseDurationTicks(text string) (int32, error) {
+	ticks, err := parseTicksArgument(text, 20, false, int64(weatherMaxCommandSeconds)*20)
+	if err != nil || ticks <= 0 {
+		return 0, fmt.Errorf("时长必须为正整数")
+	}
+	return int32(ticks), nil
+}
+
 // handleXPCommand 实现 /xp add <数量>：增加经验值。
 func (s *Server) handleXPCommand(player *session, argument string) {
 	fields := strings.Fields(strings.ToLower(argument))
-	if len(fields) != 2 || fields[0] != "add" {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/xp add <数量>"))
+	if len(fields) == 0 || len(fields) > 3 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/xp add <数量> [玩家] | /xp set <数量> [玩家] | /xp query [玩家]"))
 		return
 	}
-	amount, err := strconv.ParseInt(fields[1], 10, 32)
-	if err != nil || amount <= 0 || amount > 1000000 {
-		player.tryWrite(protocol.EncodeSystemChat("数量无效（1–1000000）。"))
-		return
+	sub := fields[0]
+	target := player
+	parseTarget := func(index int) bool {
+		if len(fields) <= index {
+			return true
+		}
+		target = s.findJoinedPlayer(fields[index])
+		if target == nil {
+			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[index]))
+			return false
+		}
+		return true
 	}
-	bar, level, total := player.addExperience(int32(amount))
-	player.tryWrite(protocol.EncodeSetExperience(bar, level, total))
+	switch sub {
+	case "query":
+		if !parseTarget(1) {
+			return
+		}
+		_, level, total := target.experienceStatus()
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+			"%s 的经验：等级 %d，总经验 %d", target.name, level, total)))
+	case "add", "set":
+		if len(fields) < 2 || len(fields) > 3 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/xp " + sub + " <数量> [玩家]"))
+			return
+		}
+		amount, err := strconv.ParseInt(fields[1], 10, 32)
+		if err != nil || amount <= 0 || amount > 1000000 {
+			player.tryWrite(protocol.EncodeSystemChat("数量无效（1–1000000）。"))
+			return
+		}
+		if !parseTarget(2) {
+			return
+		}
+		var bar float32
+		var level, total int32
+		if sub == "add" {
+			bar, level, total = target.addExperience(int32(amount))
+		} else {
+			bar, level, total = target.setExperience(int32(amount))
+		}
+		target.tryWrite(protocol.EncodeSetExperience(bar, level, total))
+		if target != player {
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+				"已将 %s 的经验设为等级 %d（总量 %d）", target.name, level, total)))
+		}
+	default:
+		player.tryWrite(protocol.EncodeSystemChat("用法：/xp add|set|query"))
+	}
 }
 
 // handleClearCommand 实现 /clear：清空玩家物品栏（含光标）。
@@ -713,23 +963,29 @@ func permissionDeniedMessage(command commandSpec) string {
 // helpText 生成 /help 的帮助文本（只列出玩家有权限使用的命令）。
 func (s *Server) helpText(player *session) string {
 	descriptions := map[string]string{
-		"help":      "/help — 显示此帮助",
-		"list":      "/list — 列出在线玩家",
-		"spawn":     "/spawn — 传送到出生点",
-		"seed":      "/seed — 显示世界种子",
-		"say":       "/say <消息> — 向所有玩家广播消息",
-		"gamemode":  "/gamemode <模式> — 切换游戏模式（survival/creative/adventure/spectator）",
-		"tp":        "/tp <x> <y> <z> 或 /tp <玩家> — 传送",
-		"give":      "/give <物品> [数量] — 给予物品",
-		"time":      "/time set|add|query — 查看/修改世界时间",
-		"weather":   "/weather <clear|rain|thunder> [秒] — 设置天气",
-		"gamerule":  "/gamerule [规则] [值] — 查看/设置游戏规则",
-		"xp":        "/xp add <数量> — 增加经验值",
-		"clear":     "/clear [玩家] — 清空物品栏",
-		"kick":      "/kick <玩家> — 踢出玩家",
-		"kill":      "/kill [玩家] — 杀死玩家",
-		"dimension": "/dimension <overworld|the_nether|the_end> — 切换维度",
-		"save-all":  "/save-all — 立即保存全部世界",
+		"help":       "/help — 显示此帮助",
+		"list":       "/list — 列出在线玩家",
+		"spawn":      "/spawn — 传送到出生点",
+		"seed":       "/seed — 显示世界种子",
+		"say":        "/say <消息> — 向所有玩家广播消息",
+		"gamemode":   "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
+		"setblock":   "/setblock <x> <y> <z> <方块状态> [replace|keep|destroy] — 设置单个方块（支持 ~）",
+		"fill":       "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy] — 填充区域",
+		"summon":     "/summon <实体> [x y z] — 生成已支持的生物",
+		"effect":     "/effect give|clear <玩家> <效果> [秒] [等级] — 状态效果",
+		"enchant":    "/enchant <附魔> [等级] — 给主手物品附加附魔",
+		"tp":         "/tp [玩家] <x> <y> <z>（支持 ~）或 /tp <玩家> — 传送",
+		"give":       "/give <物品> [数量] [玩家] — 给予自己或指定玩家物品",
+		"time":       "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
+		"weather":    "/weather <clear|rain|thunder> [秒] — 设置天气",
+		"gamerule":   "/gamerule [规则] [值] — 查看/设置游戏规则",
+		"xp":         "/xp add|set|query [数量] [玩家] — 修改或查询经验值",
+		"experience": "/experience add|set|query [数量] [玩家] — /xp 的别名",
+		"clear":      "/clear [玩家] — 清空物品栏",
+		"kick":       "/kick <玩家> — 踢出玩家",
+		"kill":       "/kill [玩家] — 杀死玩家",
+		"dimension":  "/dimension <overworld|the_nether|the_end> — 切换维度",
+		"save-all":   "/save-all — 立即保存全部世界",
 	}
 	lines := []string{"可用命令："}
 	for _, command := range commands {
@@ -876,6 +1132,11 @@ func (s *Server) onlineNames() []string {
 // 由会话读循环调用，与读循环共享 teleportID。
 func (s *session) teleportToSpawn() {
 	x, y, z := s.server.spawnPositionFor(s.dimensionID())
+	s.teleportToPosition(x, y, z)
+}
+
+// teleportToPosition 把玩家传送到当前维度的指定坐标并同步客户端。
+func (s *session) teleportToPosition(x, y, z float64) {
 	s.teleportID++
 	s.setPlayerPosition(x, y, z, 0, 0)
 	s.resetFallState()

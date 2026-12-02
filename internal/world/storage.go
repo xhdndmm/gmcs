@@ -148,7 +148,8 @@ func ReleaseRegionHandles() {
 // version 14 追加光照数组（flags u8 | 有光照时 skyLen varint + sky | blockLen varint + block；
 // 数组为全部 section 的 nibble 数据，长度固定 24×2048 字节）；
 // version 15 起槽位追加原始数据组件列表（数量 + 数量 × (id varint, len uvarint, 负载)）；
-// version 16 起方块实体追加讲台页码（uvarint）。
+// version 16 起方块实体追加讲台页码（uvarint）；
+// version 17 起方块实体追加蜂箱蜜蜂列表（数量 + 每只 ticks/min_ticks）。
 // 头部、坐标、群系与旧版方块状态为大端；v13 位流按 little-endian u64 存储。
 // 负载使用 zlib 压缩（区域文件压缩类型 2）。
 const (
@@ -166,8 +167,8 @@ const (
 	// v5 追加槽位药水 ID 与酿造台进度，v6 追加槽位耐久/铁砧惩罚/自定义名称，
 	// v7 追加槽位附魔列表，v8 追加槽位纹饰图案/材质名，v9 追加漏斗传送冷却，
 	// v10 追加末地折跃门目标，v14 追加以 nibble 数组保存的天空光/方块光，
-	// v15 追加槽位原始数据组件。
-	chunkVersion = 16
+	// v15 追加槽位原始数据组件，v16 追加讲台页码，v17 追加蜂箱蜜蜂。
+	chunkVersion = 17
 	// maxChunkPayload 是解压后区块负载的大小上限（防压缩炸弹）。
 	maxChunkPayload = 1 << 20
 	// maxStoredNameLength 是容器槽位自定义名称的存储长度上限（协议字符串上限）。
@@ -540,7 +541,8 @@ func encodeChunkPayload(chunk *Chunk) []byte {
 		size += 31 + len(entity.Items)*10
 		size += len(entity.SpawnerEntity) + 2 + 5*5
 		size += len(entity.LootTable) + 2
-		size += 5 // 讲台页码（v16）
+		size += 5                       // 讲台页码（v16）
+		size += 5 + len(entity.Bees)*10 // 蜜蜂列表（v17）
 		for _, line := range entity.FrontText {
 			size += len(line) + 2
 		}
@@ -670,6 +672,12 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 		offset += copy(dst[offset:], entity.LootTable)
 		// 讲台页码（v16；非讲台为 0）。
 		offset += binary.PutUvarint(dst[offset:], uint64(uint32(entity.LecternPage)))
+		// 蜂箱/蜂巢蜜蜂（v17）。
+		offset += binary.PutUvarint(dst[offset:], uint64(len(entity.Bees)))
+		for _, bee := range entity.Bees {
+			offset += binary.PutUvarint(dst[offset:], uint64(uint32(bee.TicksInHive)))
+			offset += binary.PutUvarint(dst[offset:], uint64(uint32(bee.MinTicksInHive)))
+		}
 	}
 	return offset
 }

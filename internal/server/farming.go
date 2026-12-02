@@ -61,6 +61,9 @@ var plantableCrops = map[string]string{
 	"minecraft:potato":            "minecraft:potatoes",
 	"minecraft:torchflower_seeds": "minecraft:torchflower_crop",
 	"minecraft:nether_wart":       "minecraft:nether_wart",
+	"minecraft:melon_seeds":       "minecraft:melon_stem",
+	"minecraft:pumpkin_seeds":     "minecraft:pumpkin_stem",
+	"minecraft:pitcher_pod":       "minecraft:pitcher_crop",
 }
 
 // growableCropBlocks 是参与随机刻生长的作物方块（均受 registry.BlockStateAge
@@ -72,7 +75,14 @@ var growableCropBlocks = []string{
 	"minecraft:potatoes",
 	"minecraft:torchflower_crop",
 	"minecraft:nether_wart",
+	"minecraft:cocoa",
+	"minecraft:melon_stem",
+	"minecraft:pumpkin_stem",
+	"minecraft:pitcher_crop",
 }
+
+// cocoaBlockName 是可可豆方块名。
+const cocoaBlockName = "minecraft:cocoa"
 
 // farmlandBlockName 是耕地方块名（原版 1.20.5+ 类名为 FarmBlock）。
 const farmlandBlockName = "minecraft:farmland"
@@ -242,10 +252,21 @@ func (s *Server) tickCropAt(key containerKey) {
 		next uint16
 		grew bool
 	)
-	if name, ok := s.blockNameOf(state); ok && name == netherWartBlockName {
+	name, hasName := s.blockNameOf(state)
+	if hasName && name == pitcherCropName {
+		s.tickPitcherAt(w, key, state)
+		return
+	}
+	switch {
+	case hasName && name == netherWartBlockName:
 		next, grew = s.netherWartRandomTick(state)
-	} else {
+	case hasName && name == cocoaBlockName:
+		next, grew = s.cocoaRandomTick(state)
+	default:
 		next, grew = s.cropRandomTick(w, key.x, key.y, key.z, state)
+		if !grew && hasName && isStemBlockName(name) {
+			next, grew = s.tryGrowStemFruit(w, key, state)
+		}
 	}
 	if !grew {
 		return
@@ -417,7 +438,13 @@ func (s *Server) tryFarmUse(player *session, w *world.World, use protocol.UseIte
 	if !ok {
 		return false
 	}
+	if name == "minecraft:cocoa_beans" {
+		return s.tryPlantCocoa(player, w, use)
+	}
 	if blockName, ok := plantableCrops[name]; ok {
+		if blockName == pitcherCropName {
+			return s.tryPlantPitcher(player, w, use)
+		}
 		return s.tryPlantCrop(player, w, use, blockName)
 	}
 	if name == "minecraft:bone_meal" {
@@ -531,7 +558,7 @@ func (s *Server) tryPlantCrop(player *session, w *world.World, use protocol.UseI
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
-	if w.BlockAt(x, y, z) != world.AirBlock {
+	if !cropPlantReplaceable(w.BlockAt(x, y, z)) {
 		return false
 	}
 	belowName, ok := s.blockNameOf(w.BlockAt(x, y-1, z))
@@ -567,6 +594,240 @@ func (s *Server) tryPlantCrop(player *session, w *world.World, use protocol.UseI
 	return true
 }
 
+// pitcherCropName 是瓶子草作物方块名。
+const pitcherCropName = "minecraft:pitcher_crop"
+
+// pitcherHalfState 返回瓶子草 age/half 布局中的状态：
+// 每个 age 两个状态，upper 在前、lower 在后。
+func pitcherHalfState(state uint16, age int, upper bool) (uint16, bool) {
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || r.Name != pitcherCropName || r.End-r.Start != 9 || age < 0 || age > 4 {
+		return 0, false
+	}
+	index := age * 2
+	if !upper {
+		index++
+	}
+	return r.Start + uint16(index), true
+}
+
+// tryPlantPitcher 种植双格瓶子草：下方 lower、上方 upper，同时登记两格。
+func (s *Server) tryPlantPitcher(player *session, w *world.World, use protocol.UseItemOn) bool {
+	offset := blockFaceOffsets[use.Direction]
+	x, y, z := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
+	if _, ok := world.SectionIndex(y + 1); !ok {
+		return false
+	}
+	if !cropPlantReplaceable(w.BlockAt(x, y, z)) || !cropPlantReplaceable(w.BlockAt(x, y+1, z)) {
+		return false
+	}
+	belowName, ok := s.blockNameOf(w.BlockAt(x, y-1, z))
+	if !ok || belowName != farmlandBlockName {
+		return false
+	}
+	defaultState, ok := registry.BlockStateIDs[pitcherCropName]
+	if !ok {
+		return false
+	}
+	lower, ok := pitcherHalfState(defaultState, 0, false)
+	if !ok {
+		return false
+	}
+	upper, ok := pitcherHalfState(defaultState, 0, true)
+	if !ok {
+		return false
+	}
+	if cropLightLevel(w, x, y, z) < cropPlaceLight {
+		return false
+	}
+	if !w.SetBlock(x, y, z, lower) || !w.SetBlock(x, y+1, z, upper) {
+		return false
+	}
+	s.broadcastBlockUpdate(player.dimensionID(), x, y, z, int32(lower))
+	s.broadcastBlockUpdate(player.dimensionID(), x, y+1, z, int32(upper))
+	s.registerCrop(player.dimensionID(), x, y, z)
+	s.registerCrop(player.dimensionID(), x, y+1, z)
+	s.playFarmSound(player.dimensionID(), x, y, z, s.soundCropPlant, 1, 0.8)
+	s.consumeHeldItem(player)
+	return true
+}
+
+// tickPitcherAt 处理瓶子草随机刻；上下半格都映射到 lower 后统一增长。
+func (s *Server) tickPitcherAt(w *world.World, key containerKey, state uint16) {
+	upper, ok := registry.BlockStateCropUpperHalf(state)
+	if !ok {
+		return
+	}
+	lowerY := key.y
+	if upper {
+		lowerY--
+	}
+	lower := w.BlockAt(key.x, lowerY, key.z)
+	nextLower, nextUpper, grew := s.pitcherRandomTick(w, key.x, lowerY, key.z, lower)
+	if !grew {
+		return
+	}
+	if w.SetBlock(key.x, lowerY, key.z, nextLower) {
+		s.broadcastBlockUpdate(key.dim, key.x, lowerY, key.z, int32(nextLower))
+	}
+	if w.SetBlock(key.x, lowerY+1, key.z, nextUpper) {
+		s.broadcastBlockUpdate(key.dim, key.x, lowerY+1, key.z, int32(nextUpper))
+	}
+}
+
+// pitcherRandomTick 使用 CropBlock 生长速度/光照判定，同时返回新的上下半格。
+func (s *Server) pitcherRandomTick(w *world.World, x, y, z int, lower uint16) (uint16, uint16, bool) {
+	age, ok := registry.BlockStateAge(lower)
+	if !ok || age >= 4 || cropLightLevel(w, x, y, z) < cropGrowthLight {
+		return 0, 0, false
+	}
+	speed := s.cropGrowthSpeed(w, x, y, z, lower)
+	if speed <= 0 || s.nextInt(int(float32(25.0)/speed)+1) != 0 {
+		return 0, 0, false
+	}
+	nextLower, ok := pitcherHalfState(lower, age+1, false)
+	if !ok {
+		return 0, 0, false
+	}
+	nextUpper, ok := pitcherHalfState(lower, age+1, true)
+	if !ok {
+		return 0, 0, false
+	}
+	return nextLower, nextUpper, true
+}
+
+// tryPlantCocoa 处理可可豆种植（原版 CocoaBlock.getStateForPlacement）：
+// 只能贴在水平朝向的丛林原木/木块侧面，facing 指向所依附的方块。
+func (s *Server) tryPlantCocoa(player *session, w *world.World, use protocol.UseItemOn) bool {
+	if use.Direction < 2 {
+		return false
+	}
+	offset := blockFaceOffsets[use.Direction]
+	x, y, z := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
+	if !cropPlantReplaceable(w.BlockAt(x, y, z)) {
+		return false
+	}
+	attached := w.BlockAt(use.X, use.Y, use.Z)
+	if !registry.BlockTagContains("minecraft:jungle_logs", attached) {
+		return false
+	}
+	facing := oppositeDir(faceNames[use.Direction])
+	state, ok := cocoaStateWithFacing(0, horizontalFacingIndex(facing))
+	if !ok || !w.SetBlock(x, y, z, state) {
+		return false
+	}
+	s.broadcastBlockUpdate(player.dimensionID(), x, y, z, int32(state))
+	s.registerCrop(player.dimensionID(), x, y, z)
+	s.playFarmSound(player.dimensionID(), x, y, z, s.soundCropPlant, 1, 0.8)
+	s.consumeHeldItem(player)
+	return true
+}
+
+// isStemBlockName 报告方块是否为西瓜/南瓜茎。
+func isStemBlockName(name string) bool {
+	return name == "minecraft:melon_stem" || name == "minecraft:pumpkin_stem"
+}
+
+// tryGrowStemFruit 实现原版 StemBlock.randomTick 在 age=7 时的结果分支：
+// 随机选一个水平方向，目标位置为空气且下方是耕地或 dirt 标签方块时，
+// 在该位置生成西瓜/南瓜。
+func (s *Server) tryGrowStemFruit(w *world.World, key containerKey, state uint16) (uint16, bool) {
+	age, ok := registry.BlockStateAge(state)
+	if !ok || age < 7 {
+		return 0, false
+	}
+	name, ok := s.blockNameOf(state)
+	if !ok {
+		return 0, false
+	}
+	fruitName := ""
+	switch name {
+	case "minecraft:melon_stem":
+		fruitName = "minecraft:melon"
+	case "minecraft:pumpkin_stem":
+		fruitName = "minecraft:pumpkin"
+	default:
+		return 0, false
+	}
+	direction := [4][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}[s.nextInt(4)]
+	x, z := key.x+direction[0], key.z+direction[1]
+	y := key.y
+	if !w.ChunkLoaded(x, z) || w.BlockAt(x, y, z) != world.AirBlock {
+		return 0, false
+	}
+	if !registry.BlockTagContains("minecraft:dirt", w.BlockAt(x, y-1, z)) {
+		return 0, false
+	}
+	fruit, ok := registry.BlockStateIDs[fruitName]
+	if !ok || !w.SetBlock(x, y, z, fruit) {
+		return 0, false
+	}
+	s.broadcastBlockUpdate(key.dim, x, y, z, int32(fruit))
+	return state, true
+}
+
+// cocoaRandomTick 是原版 CocoaBlock.randomTick：age<2 时 1/5 概率增长，
+// 不要求光照或耕地。
+func (s *Server) cocoaRandomTick(state uint16) (uint16, bool) {
+	age, ok := registry.BlockStateAge(state)
+	if !ok || age >= 2 {
+		return 0, false
+	}
+	if s.nextInt(5) != 0 {
+		return 0, false
+	}
+	return cocoaStateWithAge(state, age+1)
+}
+
+// cocoaStateWithFacing 返回 age×facing 布局中的可可豆状态。
+func cocoaStateWithFacing(age, facing int) (uint16, bool) {
+	defaultState, ok := registry.BlockStateIDs[cocoaBlockName]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok || r.End-r.Start != 11 || age < 0 || age > 2 || facing < 0 || facing > 3 {
+		return 0, false
+	}
+	return r.Start + uint16(age*4+facing), true
+}
+
+// cocoaStateWithAge 保持当前 facing，只改变 age。
+func cocoaStateWithAge(state uint16, age int) (uint16, bool) {
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || r.Name != cocoaBlockName || r.End-r.Start != 11 || age < 0 || age > 2 {
+		return 0, false
+	}
+	facing := int(state-r.Start) % 4
+	return r.Start + uint16(age*4+facing), true
+}
+
+// cropPlantReplaceable 报告作物种植目标位置是否可被覆盖。原版 BlockItem
+// 会替换空气与 minecraft:replaceable 标签中的草/花/雪层；这里列出常见
+// 单格可替换方块，避免把双格植物的上半格残留。
+func cropPlantReplaceable(state uint16) bool {
+	if state == world.AirBlock {
+		return true
+	}
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return false
+	}
+	switch name {
+	case "minecraft:short_grass", "minecraft:fern", "minecraft:dead_bush",
+		"minecraft:dandelion", "minecraft:poppy", "minecraft:azure_bluet",
+		"minecraft:oxeye_daisy", "minecraft:cornflower", "minecraft:lily_of_the_valley",
+		"minecraft:blue_orchid", "minecraft:allium", "minecraft:white_tulip",
+		"minecraft:orange_tulip", "minecraft:pink_tulip", "minecraft:red_tulip",
+		"minecraft:snow":
+		return true
+	}
+	return false
+}
+
 // tryBoneMeal 处理骨粉催熟（原版 BoneMealItem.useOn：先试被点击方块，
 // 再试点击面外侧方块；成功时消耗 1 个骨粉并广播世界事件 1505）。
 func (s *Server) tryBoneMeal(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
@@ -599,6 +860,9 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	if !ok || name == netherWartBlockName || !isGrowableCropState(state) {
 		return false
 	}
+	if name == pitcherCropName {
+		return s.applyPitcherBoneMeal(w, dim, pos, state)
+	}
 	age, ok := registry.BlockStateAge(state)
 	if !ok {
 		return false
@@ -615,9 +879,54 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	if !ok {
 		return false
 	}
+	if name == cocoaBlockName {
+		// cocoa 的状态顺序为 age×facing，BlockStateWithAge 只返回 age 组
+		// 的第一个状态（north），必须保留原 facing。
+		next, ok = cocoaStateWithAge(state, newAge)
+		if !ok {
+			return false
+		}
+	}
 	if w.SetBlock(pos[0], pos[1], pos[2], next) {
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 	}
+	s.broadcastWorldEvent(dim, pos, boneMealGrowthEvent, 15)
+	s.playFarmSound(dim, pos[0], pos[1], pos[2], s.soundBoneMealUse, 1, 1)
+	return true
+}
+
+// applyPitcherBoneMeal 对双格瓶子草使用骨粉，同时更新上下两格。
+func (s *Server) applyPitcherBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
+	upper, ok := registry.BlockStateCropUpperHalf(state)
+	if !ok {
+		return false
+	}
+	lowerY := pos[1]
+	if upper {
+		lowerY--
+	}
+	lower := w.BlockAt(pos[0], lowerY, pos[2])
+	age, ok := registry.BlockStateAge(lower)
+	if !ok || age >= 4 {
+		return false
+	}
+	newAge := age + 2 + s.nextInt(4)
+	if newAge > 4 {
+		newAge = 4
+	}
+	nextLower, ok := pitcherHalfState(lower, newAge, false)
+	if !ok {
+		return false
+	}
+	nextUpper, ok := pitcherHalfState(lower, newAge, true)
+	if !ok {
+		return false
+	}
+	if !w.SetBlock(pos[0], lowerY, pos[2], nextLower) || !w.SetBlock(pos[0], lowerY+1, pos[2], nextUpper) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, pos[0], lowerY, pos[2], int32(nextLower))
+	s.broadcastBlockUpdate(dim, pos[0], lowerY+1, pos[2], int32(nextUpper))
 	s.broadcastWorldEvent(dim, pos, boneMealGrowthEvent, 15)
 	s.playFarmSound(dim, pos[0], pos[1], pos[2], s.soundBoneMealUse, 1, 1)
 	return true

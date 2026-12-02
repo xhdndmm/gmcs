@@ -78,7 +78,7 @@ func (s *session) applyHungerTick() playerHungerStatus {
 	difficulty := config.Difficulty(s.server.difficultyID())
 	if difficulty == config.DifficultyPeaceful {
 		// 和平难度：不饿死；naturalRegeneration 开启时每 4 秒恢复 1 点生命。
-		if s.server.rules.naturalRegeneration.Load() && s.health < maxPlayerHealth && s.health > 0 {
+		if s.server.rules.naturalRegeneration.Load() && s.health < s.maxHealthLocked() && s.health > 0 {
 			s.health++
 			status.changed = true
 		}
@@ -86,7 +86,7 @@ func (s *session) applyHungerTick() playerHungerStatus {
 		return status
 	}
 	switch {
-	case s.server.rules.naturalRegeneration.Load() && s.food >= playerRegenFoodThreshold && s.health < maxPlayerHealth && s.health > 0:
+	case s.server.rules.naturalRegeneration.Load() && s.food >= playerRegenFoodThreshold && s.health < s.maxHealthLocked() && s.health > 0:
 		// 自然恢复：有饱食度时消耗饱食度（不消耗饥饿值），否则消耗饥饿值。
 		if s.saturation > 0 {
 			s.saturation = max(0, s.saturation-playerSaturationPerRegen)
@@ -164,6 +164,19 @@ func (s *session) giveExperienceLevels(amount int32) (bar float32, level, total 
 	finalLevel, finalProgress := experienceLevel(s.experience)
 	s.experienceBar = finalProgress
 	return finalProgress, finalLevel, s.experience
+}
+
+// setExperience 直接设置总经验（/xp set），返回经验条、等级与总量。
+func (s *session) setExperience(points int32) (bar float32, level, total int32) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if points < 0 {
+		points = 0
+	}
+	s.experience = points
+	level, progress := experienceLevel(s.experience)
+	s.experienceBar = progress
+	return progress, level, s.experience
 }
 
 // experienceStatus 返回当前经验条状态。

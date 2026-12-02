@@ -166,10 +166,22 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 		case "minecraft:pale_moss":
 			logs := treeLogPositions(chunk, configuration, x, y, z, height)
 			shuffleFeaturePositions(random, logs)
-			// 原版先以 ground_probability 调用 pale_moss_patch；该地物也由
-			// 群系地物阶段执行，这里保留随机消费顺序，避免后续装饰器偏移。
-			if random.nextFloat() < decorator.groundProbability {
-				// 地面苔藓块由 biome 的 pale_moss_patch 负责；这里不重复铺。
+			// 原版先以 ground_probability 直接执行 configured feature
+			// minecraft:pale_moss_patch（不套用 placed_feature 的 placement
+			// 修饰符），位置在最低树干日志的上方（BlockPos.above()）。
+			if len(logs) > 0 && random.nextFloat() < decorator.groundProbability {
+				lowest := logs[0]
+				for _, log := range logs[1:] {
+					if log.y < lowest.y {
+						lowest = log
+					}
+				}
+				if raw := r.features.configured["minecraft:pale_moss_patch"]; len(raw) > 0 {
+					r.applyFeatureRef(chunk, random, &featureRef{
+						name:   "minecraft:pale_moss_patch",
+						inline: raw,
+					}, lowest.x, lowest.y+1, lowest.z)
+				}
 			}
 			for _, log := range logs {
 				if random.nextFloat() >= decorator.trunkProbability {
@@ -230,11 +242,22 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 						facing = "east"
 					}
 					chunk.SetBlock(tx, ty, tz, SurfaceBlock{Name: "minecraft:bee_nest", Properties: map[string]string{"facing": facing, "honey_level": "0"}})
+					// 原版 BeehiveDecorator：2 + nextInt(2) 只蜜蜂，ticks_in_hive
+					// 取 nextInt(599)，min_ticks_in_hive = 600。
+					count := 2 + random.nextIntBounded(2)
+					bees := make([]GeneratedBee, count)
+					for index := range bees {
+						bees[index] = GeneratedBee{TicksInHive: random.nextIntBounded(599), MinTicksInHive: 600}
+					}
+					chunk.SetBlockEntity(tx, ty, tz, GeneratedBlockEntity{Type: "minecraft:bee_nest", Bees: bees})
 					return
 				}
 			}
 		}
 	}
+	// 原版 TreeFeature 在全部装饰器之后执行 updateLeavesDistance；
+	// creaking_heart 等装饰器会替换树干日志，顺序必须保持一致。
+	r.updateLeavesDistance(chunk, configuration, x, y, z, height, leaves)
 }
 
 // treeLogPositions 收集树干/树枝的原木位置，供 pale_moss 与 creaking_heart

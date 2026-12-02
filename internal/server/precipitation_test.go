@@ -260,3 +260,81 @@ func BenchmarkTickPrecipitationClear(b *testing.B) {
 		instance.tickPrecipitation(players)
 	}
 }
+
+// TestCauldronFillsFromRain 验证降雨列最高方块为炼药锅时逐级接水，
+// 满 3 级后不再变化。
+func TestCauldronFillsFromRain(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	w := instance.testWorld()
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	x, z := int(math.Floor(spawnX)), int(math.Floor(spawnZ))
+	biome, ok := w.BiomeAt(x, z)
+	if !ok || world.PrecipitationAt(biome) != world.PrecipitationRain {
+		t.Skip("测试平台当前位置不是降雨群系")
+	}
+	y := int(math.Floor(spawnY))
+	cauldron, ok := registry.BlockStateIDs["minecraft:cauldron"]
+	if !ok || !w.SetBlock(x, y, z, cauldron) {
+		t.Fatal("无法放置炼药锅")
+	}
+	for level := 1; level <= 3; level++ {
+		if !instance.tryPrecipitation(w, x, z) {
+			t.Fatalf("第 %d 次接水未生效", level)
+		}
+		want, ok := cauldronWaterState(level)
+		if !ok || w.BlockAt(x, y, z) != want {
+			t.Fatalf("水位 %d 状态 = %d, want %d", level, w.BlockAt(x, y, z), want)
+		}
+	}
+	if instance.tryPrecipitation(w, x, z) {
+		t.Fatal("满水位的炼药锅不应继续变化")
+	}
+}
+
+// TestSnowCauldronFillsFromSnowfall 验证降雪群系把炼药锅填充为细雪锅。
+func TestSnowCauldronFillsFromSnowfall(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	w := instance.testWorld()
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	x, z := int(math.Floor(spawnX)), int(math.Floor(spawnZ))
+	chunk, err := w.Chunk(x>>4, z>>4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var grid [16]uint16
+	for i := range grid {
+		grid[i] = world.BiomeSnowyPlains
+	}
+	chunk.SetBiomeGrid(grid)
+	y := int(math.Floor(spawnY))
+	cauldron, ok := registry.BlockStateIDs["minecraft:cauldron"]
+	if !ok || !w.SetBlock(x, y, z, cauldron) {
+		t.Fatal("无法放置炼药锅")
+	}
+	for level := 1; level <= 3; level++ {
+		if !instance.tryPrecipitation(w, x, z) {
+			t.Fatalf("第 %d 次积雪未生效", level)
+		}
+		want, ok := snowCauldronState(level)
+		if !ok || w.BlockAt(x, y, z) != want {
+			t.Fatalf("细雪水位 %d 状态 = %d, want %d", level, w.BlockAt(x, y, z), want)
+		}
+	}
+	if instance.tryPrecipitation(w, x, z) {
+		t.Fatal("满细雪锅不应继续变化")
+	}
+}

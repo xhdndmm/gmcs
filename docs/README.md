@@ -77,13 +77,19 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/spawn` | 传送回出生点 |
 | `/seed` | 显示世界种子（需要权限等级 2） |
 | `/say <消息>` | 向所有玩家广播消息（需要权限等级 2） |
-| `/gamemode <模式>` | 切换游戏模式（survival/creative/adventure/spectator，等级 2） |
-| `/tp <x> <y> <z>` 或 `/tp <玩家>` | 传送到坐标或在线玩家（含其所在维度，等级 2） |
-| `/give <物品> [数量]` | 给予物品（带/不带 `minecraft:` 前缀；放不下时掉落；支持 `potion[potion_contents={potion:"minecraft:regeneration"}]`，等级 2） |
+| `/gamemode <模式> [玩家]` | 切换自己或指定玩家的游戏模式（survival/creative/adventure/spectator，等级 2） |
+| `/setblock <x> <y> <z> <方块状态> [replace|keep|destroy]` | 设置单个方块；支持 `~`、`axis`、树叶属性；`destroy` 掉落旧方块，等级 2 |
+| `/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy]` | 填充区域（最大 32768 格），支持 `~` 与 `destroy` 掉落，等级 2 |
+| `/summon <实体> [x y z]` | 生成已支持的生物，坐标支持 `~`（等级 2） |
+| `/effect give|clear <玩家> <效果> [秒] [等级]` | 给予或清除玩家状态效果（等级 2） |
+| `/enchant <附魔> [等级]` | 给主手物品附加附魔（等级 2） |
+| `/tp [玩家] <x> <y> <z>` 或 `/tp <玩家>` | 传送自己/指定玩家到坐标，或传送到在线玩家（坐标支持 `~`，等级 2） |
+| `/give <物品> [数量] [玩家]` | 给予自己或指定玩家物品（带/不带 `minecraft:` 前缀；放不下时掉落；支持 `potion[potion_contents={potion:"minecraft:regeneration"}]`，等级 2） |
 | `/time set <day\|noon\|night\|midnight\|tick>` / `/time add <tick>` / `/time query` | 查询/修改世界时间（等级 2） |
 | `/weather <clear\|rain\|thunder> [秒]` | 设置天气（省略秒数时按原版区间随机，等级 2） |
 | `/gamerule [规则] [值]` | 查看/设置已实现的游戏规则（等级 2） |
-| `/xp add <数量>` | 增加经验值（等级 2） |
+| `/xp add|set|query [数量] [玩家]` | 增加/设置/查询经验值，支持指定玩家（等级 2） |
+| `/experience add|set|query [数量] [玩家]` | `/xp` 的原版别名（等级 2） |
 | `/clear [玩家]` | 清空物品栏（等级 2） |
 | `/kick <玩家>` | 踢出在线玩家（等级 3） |
 | `/kill [玩家]` | 击杀玩家（走正常死亡流程，等级 3） |
@@ -92,7 +98,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 
 >命令补全（Tab）覆盖命令名、`/gamemode`/`/time`/`/weather`/`/dimension` 参数与 `/kick`/`/tp`/`/clear`/`/kill` 在线玩家名，聊天输入时还会补全在线玩家名；
 `ops` 名单项支持 `name`（等价 4 级）或 `name:level`（1–4 级），命令树按玩家等级过滤并在执行时再次校验
-（`/say`、`/gamemode`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear` 需 2 级，
+（`/say`、`/gamemode`、`/setblock`、`/fill`、`/summon`、`/effect`、`/enchant`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear` 需 2 级，
 `/kick`、`/kill`、`/dimension`、`/save-all` 需 3 级；`/help`、`/list`、`/spawn` 所有玩家可用）。
 也可以不改 `ops`，而在 `permissions` 中按玩家授予权限节点（如
 `"permissions": {"Alice": "gmcs.command.gamemode", "*": "gmcs.command.spawn"}`）：

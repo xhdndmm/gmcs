@@ -49,6 +49,9 @@ const (
 	creeperExplosionRadius = 3.0
 	// creeperExplosionPower 是爆心最大伤害（按距离线性衰减）。
 	creeperExplosionPower = 24
+	// 闪电充能苦力怕的爆炸范围与伤害（原版 power 6，半径翻倍）。
+	chargedCreeperExplosionRadius = 6.0
+	chargedCreeperExplosionPower  = 48
 	// creeperKnockback 是爆炸对玩家的水平击退速度。
 	creeperKnockback = 0.8
 
@@ -153,6 +156,8 @@ const (
 	mobWitherSkeleton
 	// 下界岩浆怪：近战、火焰免疫（不实现分裂/体型变化）。
 	mobMagmaCube
+	// 僵尸猪灵：闪电把猪转化后的敌对生物（不参与自然生成）。
+	mobZombifiedPiglin
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -188,7 +193,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobMagmaCube + 1
+const mobKindCount mobKind = mobZombifiedPiglin + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -281,7 +286,12 @@ var mobKinds = [mobKindCount]mobStats{
 		experience: 4, hurtSound: "minecraft:entity.magma_cube.hurt", deathSound: "minecraft:entity.magma_cube.death",
 		spawnWeight: 10, fireImmune: true,
 	},
-}
+
+	mobZombifiedPiglin: {
+		name: "minecraft:zombified_piglin", health: 20, walkSpeed: 0.055, followRange: 24, damage: 3,
+		experience: 5, hurtSound: "minecraft:entity.zombified_piglin.hurt", deathSound: "minecraft:entity.zombified_piglin.death",
+		spawnWeight: 0, fireImmune: true,
+	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
 // 只在 Tick 与攻击处理中修改。
@@ -342,6 +352,8 @@ type mob struct {
 	SwimTicks int
 	// Fuse 是苦力怕引信剩余 tick（>0 表示已点燃）。
 	Fuse int
+	// Charged 表示苦力怕被闪电充能（原版 powered）。
+	Charged bool
 	// ShootCooldown 是骷髅的射击冷却（tick）。
 	ShootCooldown int
 	// Angry 标记末影人是否已被激怒（被注视或受击后敌视玩家）。
@@ -391,6 +403,15 @@ type pendingExplosion struct {
 	mobID   int32
 	dim     world.Dimension
 	x, y, z float64
+	charged bool
+}
+
+// creeperExplosionStats 返回苦力怕爆炸半径与爆心伤害。
+func creeperExplosionStats(charged bool) (float32, float32) {
+	if charged {
+		return chargedCreeperExplosionRadius, chargedCreeperExplosionPower
+	}
+	return creeperExplosionRadius, creeperExplosionPower
 }
 
 // playerSnapshot 返回在线玩家列表快照。
@@ -424,6 +445,7 @@ func (s *Server) tick() {
 		s.tickSpawners(players)
 	}
 	s.tickArrows(players)
+	s.tickPotionClouds(players)
 	s.tickItems(players)
 	s.tickXPOrbs(players)
 	s.tickHoppers()
@@ -723,6 +745,7 @@ func (s *Server) tickMobs(players []*session) {
 						removals = append(removals, id)
 						explosions = append(explosions, pendingExplosion{
 							mobID: m.ID, dim: m.Dim, x: m.X, y: m.Y + 0.5, z: m.Z,
+							charged: m.Charged,
 						})
 					}
 				} else {
@@ -851,7 +874,8 @@ func (s *Server) tickMobs(players []*session) {
 		s.fireArrow(arrow)
 	}
 	for _, explosion := range explosions {
-		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, creeperExplosionRadius, creeperExplosionPower, "Creeper")
+		radius, power := creeperExplosionStats(explosion.charged)
+		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, radius, power, "Creeper")
 	}
 	for _, birth := range births {
 		child := s.addMob(birth.dim, birth.kind, birth.x, birth.y, birth.z)

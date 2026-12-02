@@ -25,9 +25,19 @@ func (s *Server) respawnPlayer(player *session) {
 	player.resetMiningState()
 	player.cancelUseItem()
 	dim := player.dimensionID()
+	spawnX, spawnY, spawnZ := s.spawnPositionFor(dim)
+	// 优先使用床设置的重生点；床被破坏时回退到世界出生点。
+	if bed, ok := player.bedSpawnSnapshot(); ok {
+		if s.validBedSpawn(bed) {
+			dim = bed.Dim
+			spawnX, spawnY, spawnZ = bed.X, bed.Y, bed.Z
+			player.setDimension(dim)
+		} else {
+			player.clearBedSpawn()
+		}
+	}
 	gameMode := player.gameModeID()
 	spawn := s.spawnInfo(dim, gameMode)
-	spawnX, _, spawnZ := s.spawnPositionFor(dim)
 	// 世界重建窗口：客户端在收到 Respawn 后会清空实体列表，
 	// 期间暂停实体跟踪，重生完成后 resume 并由下一帧统一补发。
 	s.suspendEntityTracking(player)
@@ -58,7 +68,7 @@ func (s *Server) respawnPlayer(player *session) {
 		slog.Error("failed to send chunks after respawn", "name", player.name, "error", err)
 		return
 	}
-	player.teleportToSpawn()
+	player.teleportToPosition(spawnX, spawnY, spawnZ)
 	s.resumeEntityTracking(player, dim)
 	s.broadcastPlayerMove(player)
 	health, food, saturation := player.healthStatus()
@@ -149,6 +159,7 @@ func (s *Server) resolveMobRegistryIDs() {
 	s.mobHurtSounds = make(map[mobKind]int32, mobKindCount)
 	s.mobDeathSounds = make(map[mobKind]int32, mobKindCount)
 	s.arrows = make(map[int32]*arrowEntity)
+	s.potionClouds = nil
 
 	s.mobsEnabled = true
 	for kind := mobKind(0); kind < mobKindCount; kind++ {
@@ -214,6 +225,16 @@ func (s *Server) resolveMobRegistryIDs() {
 		return
 	}
 	s.arrowTypeID = arrowType
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:splash_potion"); ok {
+		s.splashPotionTypeID = id
+	} else {
+		slog.Warn("缺少喷溅药水实体类型，喷溅药水将无法投掷")
+	}
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:lingering_potion"); ok {
+		s.lingeringPotionTypeID = id
+	} else {
+		slog.Warn("缺少滞留药水实体类型，滞留药水将无法投掷")
+	}
 	if dragonType, ok := staticLookup("minecraft:entity_type", "minecraft:ender_dragon"); ok {
 		s.dragonTypeID = dragonType
 	}

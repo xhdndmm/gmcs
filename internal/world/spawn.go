@@ -28,7 +28,7 @@ func spawnHint(generator Generator, dimension Dimension, x, z int) bool {
 	case DimensionEnd:
 		return height > 20
 	default:
-		return height > SeaLevel+1
+		return height > SeaLevel
 	}
 }
 

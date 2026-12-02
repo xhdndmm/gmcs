@@ -187,14 +187,18 @@ type Server struct {
 	soundShieldBlock     int32
 
 	// 箭矢系统（骷髅的远程攻击；与生物系统一同启用/禁用）。
-	arrowTypeID        int32
-	soundArrowShoot    int32
-	soundArrowHit      int32
-	soundArrowHitBlock int32
-	soundCreeperPrime  int32
-	arrowsEnabled      bool
+	arrowTypeID           int32
+	splashPotionTypeID    int32
+	lingeringPotionTypeID int32
+	soundArrowShoot       int32
+	soundArrowHit         int32
+	soundArrowHitBlock    int32
+	soundCreeperPrime     int32
+	arrowsEnabled         bool
 	// arrows 是飞行中的箭矢（受 entityMu 保护）。
 	arrows map[int32]*arrowEntity
+	// potionClouds 是滞留药水形成的地面效果云（受 entityMu 保护）。
+	potionClouds []*potionCloud
 
 	// TNT 实体（发射器/打火石点燃；注册表缺少时禁用）。
 	tntTypeID     int32
@@ -238,6 +242,10 @@ type Server struct {
 	lightningDamageTypeID int32
 	lightningEnabled      bool
 	lightningBolts        map[int32]*lightningBolt
+	// lightningRods 是已加载区块中的避雷针位置索引（受 lightningMu 保护），
+	// 避免落雷时扫描 128 格范围内的全部方块。
+	lightningMu   sync.Mutex
+	lightningRods map[containerKey]struct{}
 
 	// precipitationCursor 是群系降水抽样的玩家轮转游标（只由主 tick 线程访问，
 	// 见 precipitation.go）。

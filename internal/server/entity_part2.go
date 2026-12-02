@@ -13,6 +13,7 @@ import (
 	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -343,6 +344,17 @@ func (s *Server) trySpawnMob(players []*session) {
 	if isLavaState(column.TopState) || column.TopState == world.MagmaBlock {
 		return
 	}
+	// 原版洞穴刷怪：主世界敌对生物不依赖地表光照，白天也会在洞穴内生成。
+	// 这里以一半概率优先尝试同一列下方的洞穴空间，失败后再走地表路径。
+	if dim == world.DimensionOverworld && !s.peaceful() && s.nextRandom()%2 == 0 {
+		if caveKind, caveKindOK := s.pickSpawnKind(dim, true); caveKindOK {
+			if caveY, caveOK := s.caveSpawnFloor(w, blockX, blockZ); caveOK &&
+				s.spawnLightAllowed(w, dim, blockX, caveY, blockZ, false) {
+				s.addMob(dim, caveKind, float64(blockX)+0.5, float64(caveY), float64(blockZ)+0.5)
+				return
+			}
+		}
+	}
 	var kind mobKind
 	ok = false
 	if dim == world.DimensionEnd {
@@ -369,6 +381,31 @@ func (s *Server) trySpawnMob(players []*session) {
 		return
 	}
 	s.addMob(dim, kind, float64(blockX)+0.5, float64(spawnY), float64(blockZ)+0.5)
+}
+
+// caveSpawnFloor 在同一区块列中寻找可站立的洞穴地板：
+// 地板非空气/非流体，脚部与头部两格为空气。用蓄水池抽样均匀选择，
+// 避免为每个候选分配切片；只扫描已加载列。
+func (s *Server) caveSpawnFloor(w *world.World, x, z int) (int, bool) {
+	column, ok := w.ColumnAt(x, z)
+	if !ok || !column.HasSolid {
+		return 0, false
+	}
+	chosen, count := 0, 0
+	for y := column.SolidY - 1; y >= world.WorldMinY+1; y-- {
+		floor := w.BlockAt(x, y-1, z)
+		if floor == world.AirBlock || isWaterState(floor) || isLavaState(floor) {
+			continue
+		}
+		if w.BlockAt(x, y, z) != world.AirBlock || w.BlockAt(x, y+1, z) != world.AirBlock {
+			continue
+		}
+		count++
+		if s.nextRandom()%uint64(count) == 0 {
+			chosen = y
+		}
+	}
+	return chosen, count > 0
 }
 
 // spawnLightAllowed 应用原版刷怪的光照门槛。
@@ -492,6 +529,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if mobKinds[m.Kind].ageable {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, m.Baby))
 	}
+	if m.Kind == mobCreeper && m.Charged {
+		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCreeperPoweredIndex, true))
+	}
 	return packets
 }
 
@@ -596,8 +636,8 @@ func (s *Server) sendExistingEntities(player *session) error {
 				continue
 			}
 			tr.ids[a.ID] = struct{}{}
-			packets = append(packets, protocol.EncodeAddEntity(
-				a.ID, a.UUID, s.arrowTypeID, a.X, a.Y, a.Z, a.VelX, a.VelY, a.VelZ, 0, 0))
+			packets = append(packets, s.arrowAddEntityPacket(a))
+			packets = append(packets, arrowMetadataPackets(a)...)
 		}
 	}
 	if s.tntsEnabled {
@@ -741,6 +781,8 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	for _, packet := range packets {
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	}
+	// 横扫之刃：剑、非疾跑、附魔等级 > 0 时对目标附近生物造成横扫伤害。
+	s.applySweepAttack(player, held, dim, m.ID, x, y, z, px, pz)
 	// 攻击消耗疲劳度（与原版一致）。
 	player.addExhaustion(playerExhaustionAttack)
 	if died {
@@ -749,6 +791,54 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		s.dropMobLoot(kind, dim, x, y, z, lootingLevel(held), baby)
 		// 与原版一致：击杀经验以经验球形式掉落（玩家靠近后拾取）。
 		s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
+	}
+}
+
+// applySweepAttack 实现横扫之刃：对主目标周围 1×0.25×1 范围内的其他生物
+// 造成 1 + 攻击力×level/(level+1) 的伤害并施加较弱击退。
+func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Dimension, targetID int32, targetX, targetY, targetZ, px, pz float64) {
+	level := enchantLevel(held, enchants().sweepingEdge)
+	if level <= 0 || player.sprintingStatus() {
+		return
+	}
+	if name, ok := registry.ItemName(held.ItemID); !ok || !isSwordItemName(name) {
+		return
+	}
+	damage := float32(1) + float32(playerAttackDamage)*(float32(level)/float32(level+1))
+	type sweepResult struct {
+		kind    mobKind
+		packets [][]byte
+		drop    bool
+		baby    bool
+	}
+	var results []sweepResult
+	s.entityMu.Lock()
+	for _, other := range s.mobs {
+		if other.ID == targetID || other.Dead || other.Dim != dim {
+			continue
+		}
+		if math.Abs(other.X-targetX) > 1.0 || math.Abs(other.Z-targetZ) > 1.0 || math.Abs(other.Y-targetY) > 1.0 {
+			continue
+		}
+		env := mobEnvironment{dim: other.Dim, kind: other.Kind, x: other.X, z: other.Z}
+		if !s.damageMob(other, damage, s.playerAttackDamageTypeID, &env) {
+			continue
+		}
+		if !other.Dead {
+			if packet := s.knockbackMob(other, px, pz, mobKnockback*0.5); packet != nil {
+				env.packets = append(env.packets, packet)
+			}
+		}
+		results = append(results, sweepResult{kind: other.Kind, packets: env.packets, drop: env.drop, baby: other.Baby})
+	}
+	s.entityMu.Unlock()
+	for _, entry := range results {
+		for _, packet := range entry.packets {
+			s.broadcastToNearby(dim, packet, targetX, targetZ, s.playerSnapshot())
+		}
+		if entry.drop {
+			s.dropMobLoot(entry.kind, dim, targetX, targetY, targetZ, 0, entry.baby)
+		}
 	}
 }
 

@@ -147,6 +147,13 @@ func (s *Server) handlePlayerAttack(attacker *session, targetID int32, px, py, p
 	}
 	position := [3]float64{px, py + 1, pz}
 	held := attacker.inventory.Get(attacker.selectedHotbarSlot())
+	// 斧头命中格挡中的玩家：本次伤害被盾牌挡住，但盾牌被禁用 5 秒。
+	if target.blocking.Load() {
+		if name, ok := registry.ItemName(held.ItemID); ok && isAxeItemName(name) {
+			target.disableShield()
+			return
+		}
+	}
 	damage := float32(playerAttackDamage)
 	if attacker.isFalling() {
 		damage *= playerCritMultiplier

@@ -864,3 +864,119 @@ func TestCreakingHeartDecoratorReplacesInteriorLog(t *testing.T) {
 		t.Fatal("creaking_heart 装饰器没有替换原木")
 	}
 }
+
+// TestBeehiveDecoratorWritesBees 验证 BeehiveDecorator 放置 bee_nest 并写入
+// 原版 bees NBT 数据（2–3 只，ticks_in_hive 0..598，min_ticks_in_hive=600）。
+func TestBeehiveDecoratorWritesBees(t *testing.T) {
+	router := &Router{}
+	chunk := NewGeneratedChunk(0, 0, -64, 384)
+	configuration := treeConfiguration{
+		trunk:  SurfaceBlock{Name: "minecraft:oak_log"},
+		leaves: SurfaceBlock{Name: "minecraft:oak_leaves"},
+		decorators: []treeDecorator{{
+			kind:        "minecraft:beehive",
+			probability: 1,
+		}},
+	}
+	router.applyTreeDecorators(chunk, newLegacyRandom(7), configuration, 8, 64, 8, 4,
+		[]featurePosition{{x: 8, y: 68, z: 8}})
+
+	block := chunk.BlockAt(8, 68, 7)
+	if block.Name != "minecraft:bee_nest" {
+		t.Fatalf("期望在 (8,68,7) 放置 bee_nest，实际为 %q", block.Name)
+	}
+	entity, ok := chunk.BlockEntityAt(8, 68, 7)
+	if !ok || entity.Type != "minecraft:bee_nest" {
+		t.Fatalf("bee_nest 方块实体缺失：%+v ok=%v", entity, ok)
+	}
+	if len(entity.Bees) < 2 || len(entity.Bees) > 3 {
+		t.Fatalf("蜜蜂数量 = %d, want 2..3", len(entity.Bees))
+	}
+	for index, bee := range entity.Bees {
+		if bee.MinTicksInHive != 600 {
+			t.Fatalf("蜜蜂 %d min_ticks_in_hive = %d, want 600", index, bee.MinTicksInHive)
+		}
+		if bee.TicksInHive < 0 || bee.TicksInHive > 598 {
+			t.Fatalf("蜜蜂 %d ticks_in_hive = %d, want 0..598", index, bee.TicksInHive)
+		}
+	}
+}
+
+// TestPaleMossDecoratorPlacesGroundPatch 验证 ground_probability 会真正执行
+// configured minecraft:pale_moss_patch，而不只是消费随机数。
+func TestPaleMossDecoratorPlacesGroundPatch(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	trunk := SurfaceBlock{Name: "minecraft:pale_oak_log"}
+	for x := 0; x < 16; x++ {
+		for z := 0; z < 16; z++ {
+			for y := 60; y <= 63; y++ {
+				block := SurfaceBlock{Name: "minecraft:stone"}
+				if y == 63 {
+					block = SurfaceBlock{Name: "minecraft:grass_block"}
+				}
+				chunk.SetBlock(x, y, z, block)
+			}
+		}
+	}
+	chunk.SetBlock(8, 64, 8, trunk)
+	configuration := treeConfiguration{
+		trunk: trunk,
+		decorators: []treeDecorator{{
+			kind:              "minecraft:pale_moss",
+			trunkProbability:  0,
+			leavesProbability: 0,
+			groundProbability: 1,
+		}},
+	}
+	router.applyTreeDecorators(chunk, newLegacyRandom(7), configuration, 8, 64, 8, 1, nil)
+	found := false
+	chunk.ForEachBlock(func(_, _, _ int, block SurfaceBlock) {
+		if block.Name == "minecraft:pale_moss_block" {
+			found = true
+		}
+	})
+	if !found {
+		t.Fatal("pale_moss 装饰器没有执行 pale_moss_patch 地面 patch")
+	}
+}
+
+// TestVegetationPatchFloorAndCeilingOrientation 校验 VegetationPatchFeature 的
+// floor/ceiling 扫描方向：floor 在下方实体块放置 ground，ceiling 在上方。
+func TestVegetationPatchFloorAndCeilingOrientation(t *testing.T) {
+	ground := stateProvider{entries: []weightedState{{
+		state:  SurfaceBlock{Name: "minecraft:moss_block"},
+		weight: 1,
+	}}}
+	configuration := func(surface string) vegetationPatchConfiguration {
+		return vegetationPatchConfiguration{
+			ground:        ground,
+			surface:       surface,
+			depth:         intProvider{kind: "minecraft:constant", constant: 1},
+			verticalRange: 5,
+			radius:        intProvider{kind: "minecraft:constant", constant: 0},
+		}
+	}
+	router := &Router{}
+
+	floorChunk := NewGeneratedChunk(0, 0, -64, 384)
+	floorChunk.SetBlock(8, 63, 8, SurfaceBlock{Name: "minecraft:grass_block"})
+	router.placeVegetationPatch(floorChunk, newLegacyRandom(1), configuration("floor"), 8, 64, 8)
+	if got := floorChunk.BlockAt(8, 63, 8).Name; got != "minecraft:moss_block" {
+		t.Fatalf("floor patch 目标 = %q, want moss_block", got)
+	}
+
+	ceilingChunk := NewGeneratedChunk(0, 0, -64, 384)
+	ceilingChunk.SetBlock(8, 65, 8, SurfaceBlock{Name: "minecraft:stone"})
+	router.placeVegetationPatch(ceilingChunk, newLegacyRandom(1), configuration("ceiling"), 8, 64, 8)
+	if got := ceilingChunk.BlockAt(8, 65, 8).Name; got != "minecraft:moss_block" {
+		t.Fatalf("ceiling patch 目标 = %q, want moss_block", got)
+	}
+}

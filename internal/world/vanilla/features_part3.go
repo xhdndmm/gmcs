@@ -800,9 +800,10 @@ func (r *Router) placeBlockPile(chunk *GeneratedChunk, random *legacyRandom, con
 func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, random *legacyRandom, configuration vegetationPatchConfiguration, x, y, z int) {
 	radiusX := configuration.radius.sample(random) + 1
 	radiusZ := configuration.radius.sample(random) + 1
-	direction := 1
+	// CaveSurface 的 direction：floor=DOWN、ceiling=UP（原版 fei）。
+	direction := -1
 	if configuration.surface == "ceiling" {
-		direction = -1
+		direction = 1
 	}
 	columns := make([]featurePosition, 0)
 	for dx := -radiusX; dx <= radiusX; dx++ {
@@ -815,17 +816,21 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, random *legacyRando
 			if (edgeX || edgeZ) && random.nextFloat() > configuration.extraEdgeChance {
 				continue
 			}
-			pos := featurePosition{x: x + dx, y: y, z: z + dz}
-			for steps := 0; steps < configuration.verticalRange && chunk.InRange(pos.x, pos.y, pos.z) && chunk.BlockAt(pos.x, pos.y, pos.z).IsAir(); steps++ {
-				pos.y += direction
+			cursor := featurePosition{x: x + dx, y: y, z: z + dz}
+			// 沿 direction 穿过空气，再沿反方向退回第一个非空气方块之后；
+			// surface = cursor + direction（与 VegetationPatchFeature 一致）。
+			for steps := 0; steps < configuration.verticalRange && chunk.InRange(cursor.x, cursor.y, cursor.z) && chunk.BlockAt(cursor.x, cursor.y, cursor.z).IsAir(); steps++ {
+				cursor.y += direction
 			}
-			for steps := 0; steps < configuration.verticalRange && chunk.InRange(pos.x, pos.y, pos.z) && !chunk.BlockAt(pos.x, pos.y, pos.z).IsAir(); steps++ {
-				pos.y -= direction
+			for steps := 0; steps < configuration.verticalRange && chunk.InRange(cursor.x, cursor.y, cursor.z) && !chunk.BlockAt(cursor.x, cursor.y, cursor.z).IsAir(); steps++ {
+				cursor.y -= direction
 			}
-			if !chunk.InRange(pos.x, pos.y, pos.z) || !chunk.InRange(pos.x, pos.y+1, pos.z) {
+			surfaceY := cursor.y + direction
+			vegetationY := surfaceY - direction
+			if !chunk.InRange(cursor.x, surfaceY, cursor.z) || !chunk.InRange(cursor.x, vegetationY, cursor.z) {
 				continue
 			}
-			surface := chunk.BlockAt(pos.x, pos.y, pos.z)
+			surface := chunk.BlockAt(cursor.x, surfaceY, cursor.z)
 			if !r.vegetationReplaceable(configuration.replaceable, surface) {
 				continue
 			}
@@ -834,14 +839,14 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, random *legacyRando
 				depth++
 			}
 			for placed := 0; placed < depth; placed++ {
-				targetY := pos.y - direction*placed
-				if !chunk.InRange(pos.x, targetY, pos.z) || !r.vegetationReplaceable(configuration.replaceable, chunk.BlockAt(pos.x, targetY, pos.z)) {
+				targetY := surfaceY - direction*placed
+				if !chunk.InRange(cursor.x, targetY, cursor.z) || !r.vegetationReplaceable(configuration.replaceable, chunk.BlockAt(cursor.x, targetY, cursor.z)) {
 					break
 				}
-				chunk.SetBlock(pos.x, targetY, pos.z, configuration.ground.sample(random))
+				chunk.SetBlock(cursor.x, targetY, cursor.z, configuration.ground.sample(random))
 			}
 			if configuration.vegetationChance > 0 && random.nextFloat() < configuration.vegetationChance {
-				columns = append(columns, featurePosition{x: pos.x, y: pos.y + 1, z: pos.z})
+				columns = append(columns, featurePosition{x: cursor.x, y: vegetationY, z: cursor.z})
 			}
 		}
 	}

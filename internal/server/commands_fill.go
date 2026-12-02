@@ -1,0 +1,106 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"fmt"
+	"strings"
+
+	"gmcs/internal/item"
+	"gmcs/internal/protocol"
+	"gmcs/internal/world"
+)
+
+// fillMaxVolume 是 /fill 单次最多修改的方块数（与原版命令上限 32768 一致）。
+const fillMaxVolume = 32768
+
+// handleFillCommand 实现 /fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy]。
+func (s *Server) handleFillCommand(player *session, argument string) {
+	fields := strings.Fields(argument)
+	if len(fields) < 7 || len(fields) > 8 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy]"))
+		return
+	}
+	x1, y1, z1, err := commandBlockPosition(player, fields[0], fields[1], fields[2])
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+		return
+	}
+	x2, y2, z2, err := commandBlockPosition(player, fields[3], fields[4], fields[5])
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+		return
+	}
+	state, err := parseBlockStateSpec(fields[6])
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("方块状态无效：" + err.Error()))
+		return
+	}
+	mode := "replace"
+	if len(fields) == 8 {
+		mode = strings.ToLower(fields[7])
+		if mode != "replace" && mode != "keep" && mode != "destroy" {
+			player.tryWrite(protocol.EncodeSystemChat("未知模式：" + mode + "（keep/replace/destroy）"))
+			return
+		}
+	}
+	if x1 > x2 {
+		x1, x2 = x2, x1
+	}
+	if y1 > y2 {
+		y1, y2 = y2, y1
+	}
+	if z1 > z2 {
+		z1, z2 = z2, z1
+	}
+	volume := int64(x2-x1+1) * int64(y2-y1+1) * int64(z2-z1+1)
+	if volume <= 0 || volume > fillMaxVolume {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("区域方块数 %d 超出上限 %d", volume, fillMaxVolume)))
+		return
+	}
+	dim := player.dimensionID()
+	w := s.worldFor(dim)
+	if w == nil {
+		player.tryWrite(protocol.EncodeSystemChat("目标维度不可用。"))
+		return
+	}
+	held := player.inventory.Get(player.selectedHotbarSlot())
+	changed := 0
+	players := s.playerSnapshot()
+	lightChunks := make(map[[2]int]struct{})
+	for y := y1; y <= y2; y++ {
+		if _, ok := world.SectionIndex(y); !ok {
+			continue
+		}
+		for x := x1; x <= x2; x++ {
+			for z := z1; z <= z2; z++ {
+				old := w.BlockAt(x, y, z)
+				if old == state {
+					continue
+				}
+				if mode == "keep" && old != world.AirBlock {
+					continue
+				}
+				if mode == "destroy" && old != world.AirBlock {
+					for _, drop := range s.blockDrops(old, held) {
+						if stack, dropErr := item.FromName(drop.Item, drop.Count); dropErr == nil {
+							s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, 0.2, 0, itemPickupDelayPlayer)
+						}
+					}
+				}
+				if !w.SetBlock(x, y, z, state) {
+					continue
+				}
+				s.broadcastBlockUpdateNoLightTo(players, dim, x, y, z, int32(state))
+				lightChunks[[2]int{x >> 4, z >> 4}] = struct{}{}
+				changed++
+			}
+		}
+	}
+	for chunk := range lightChunks {
+		s.broadcastLightUpdatesAroundTo(players, dim, chunk[0]<<4, chunk[1]<<4)
+	}
+	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已填充 %d 个方块。", changed)))
+}

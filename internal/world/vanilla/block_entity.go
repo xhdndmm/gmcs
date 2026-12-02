@@ -16,6 +16,13 @@ type GeneratedItem struct {
 	Count int
 }
 
+// GeneratedBee 是蜂箱/蜂巢中的一只蜜蜂。与原版 BeehiveBlockEntity.BeeData
+// 一致：ticks_in_hive 是已停留 tick，min_ticks_in_hive 是允许离开前的下限。
+type GeneratedBee struct {
+	TicksInHive    int
+	MinTicksInHive int
+}
+
 // GeneratedBlockEntity 是结构模板中携带的方块实体初始数据。
 // Data 保留原始 NBT，便于以后接入刷怪笼、告示牌等类型。
 type GeneratedBlockEntity struct {
@@ -30,7 +37,9 @@ type GeneratedBlockEntity struct {
 	// 告示牌文本（front_text/back_text 的 messages，已去掉 JSON 引号）。
 	FrontText [4]string
 	BackText  [4]string
-	Data      nbtCompound
+	// Bees 是蜂箱/蜂巢内的蜜蜂（BeehiveDecorator 生成）。
+	Bees []GeneratedBee
+	Data nbtCompound
 }
 
 // blockEntityBlock 报告方块名是否为需要生成初始数据的方块实体。

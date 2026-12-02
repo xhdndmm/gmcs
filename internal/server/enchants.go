@@ -47,6 +47,7 @@ type enchantIDs struct {
 	smite                int32
 	baneOfArthropods     int32
 	knockback            int32
+	sweepingEdge         int32
 	fireAspect           int32
 	looting              int32
 	efficiency           int32
@@ -83,6 +84,7 @@ var enchants = sync.OnceValue(func() enchantIDs {
 		smite:                lookup("minecraft:smite"),
 		baneOfArthropods:     lookup("minecraft:bane_of_arthropods"),
 		knockback:            lookup("minecraft:knockback"),
+		sweepingEdge:         lookup("minecraft:sweeping_edge"),
 		fireAspect:           lookup("minecraft:fire_aspect"),
 		looting:              lookup("minecraft:looting"),
 		efficiency:           lookup("minecraft:efficiency"),

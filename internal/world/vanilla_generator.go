@@ -123,6 +123,12 @@ func (g *VanillaGenerator) GenerateChunk(x, z int) *Chunk {
 				blockEntity.GatewayExit = [3]int{exit[0], exit[1], exit[2]}
 			}
 		}
+		for _, bee := range entity.Bees {
+			blockEntity.Bees = append(blockEntity.Bees, BeeEntry{
+				TicksInHive:    int32(bee.TicksInHive),
+				MinTicksInHive: int32(bee.MinTicksInHive),
+			})
+		}
 		for _, generatedItem := range entity.Items {
 			itemID, err := registry.ItemID(generatedItem.Name)
 			if err != nil {

@@ -6,6 +6,7 @@ package server
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 
@@ -141,6 +142,14 @@ func TestNewCommandsNetwork(t *testing.T) {
 		t.Fatalf("dimension after /tp = %v, want overworld", got)
 	}
 
+	// /tp 相对坐标：以上一次位置为基准。
+	sendChatCommand(t, conn, "/tp ~2 ~3 ~-1")
+	expectPlayPacket(t, conn, protocol.PlayPacketIDSynchronizePlayerPos)
+	px, py, pz, _, _ = player.playerPosition()
+	if px != 12.5 || py != 73 || pz != 29.5 {
+		t.Fatalf("relative /tp position = (%v,%v,%v), want (12.5,73,29.5)", px, py, pz)
+	}
+
 	// /give minecraft:diamond 3。
 	runGive := func(item string) {
 		sendChatCommand(t, conn, "/give "+item)
@@ -195,4 +204,33 @@ func TestNewCommandsNetwork(t *testing.T) {
 	if health, _, _ := player.healthStatus(); health != 0 {
 		t.Fatalf("health after /kill = %v, want 0", health)
 	}
+}
+
+// TestTeleportTargetCommand 验证 /tp <玩家> <x> <y> <z> 传送其他玩家。
+func TestTeleportTargetCommand(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Admin"}
+	cfg.ViewDistance = 2
+	instance, conn := joinServer(t, cfg, "Admin")
+	defer conn.Close()
+	addr := conn.RemoteAddr().String()
+	targetConn := joinAt(t, cfg, addr, "Target")
+	defer targetConn.Close()
+	go func() { _, _ = io.Copy(io.Discard, targetConn) }()
+	target := findSession(t, instance, "Target")
+
+	sendChatCommand(t, conn, "/tp Target 5 70 5")
+	waitFor(t, func() bool {
+		x, y, z, _, _ := target.playerPosition()
+		return x == 5 && y == 70 && z == 5
+	}, "目标玩家未被传送到坐标")
+
+	sendChatCommand(t, conn, "/tp Target Admin")
+	ax, ay, az, _, _ := findSession(t, instance, "Admin").playerPosition()
+	waitFor(t, func() bool {
+		x, y, z, _, _ := target.playerPosition()
+		return x == ax && y == ay && z == az
+	}, "目标玩家未被传送到另一玩家")
 }

@@ -262,6 +262,33 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 			offset += size
 			entity.LecternPage = int32(uint32(value))
 		}
+		if version >= 17 {
+			count, size := binary.Uvarint(payload[offset:])
+			if size <= 0 {
+				return 0, fmt.Errorf("蜜蜂数量字段无效")
+			}
+			offset += size
+			if count > 64 {
+				return 0, fmt.Errorf("蜜蜂数量 %d 越界", count)
+			}
+			if count > 0 {
+				entity.Bees = make([]BeeEntry, count)
+			}
+			for index := range entity.Bees {
+				value, size := binary.Uvarint(payload[offset:])
+				if size <= 0 {
+					return 0, fmt.Errorf("蜜蜂 ticks_in_hive 字段无效")
+				}
+				offset += size
+				entity.Bees[index].TicksInHive = int32(uint32(value))
+				value, size = binary.Uvarint(payload[offset:])
+				if size <= 0 {
+					return 0, fmt.Errorf("蜜蜂 min_ticks_in_hive 字段无效")
+				}
+				offset += size
+				entity.Bees[index].MinTicksInHive = int32(uint32(value))
+			}
+		}
 		if chunk.blockEntities == nil {
 			chunk.blockEntities = make(map[int]BlockEntity)
 		}

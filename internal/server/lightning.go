@@ -7,6 +7,7 @@ package server
 import (
 	"log/slog"
 	"math"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -152,6 +153,14 @@ func (s *Server) strikeLightning(x, z int) {
 	if !s.isRainingAt(world.DimensionOverworld, x, y, z) {
 		return
 	}
+	redirected := false
+	if rodX, rodY, rodZ, ok := s.findLightningRod(world.DimensionOverworld, x, y, z); ok {
+		x, y, z = rodX, rodY+1, rodZ
+		redirected = true
+	}
+	if !s.isRainingAt(world.DimensionOverworld, x, y, z) {
+		return
+	}
 	bolt := &lightningBolt{
 		ID:    s.entityIDs.Add(1),
 		UUID:  newEntityUUID(),
@@ -173,7 +182,7 @@ func (s *Server) strikeLightning(x, z int) {
 		protocol.EncodeSoundEffect(s.soundLightningThunder, protocol.SoundCategoryWeather, bolt.X, bolt.Y, bolt.Z, lightningThunderVolume, 0.8+float32(s.nextInt(5))/10, 0),
 		bolt.Dim, bolt.X, bolt.Z, nil)
 	// 雷击点方块若为空气且下方是固体，则点火（原版 LightningBolt 的 fire 判定）。
-	if w.BlockAt(x, y, z) == world.AirBlock {
+	if !redirected && w.BlockAt(x, y, z) == world.AirBlock {
 		if below := w.BlockAt(x, y-1, z); below != world.AirBlock && registry.BlockStateCollides(below) {
 			if fireState, ok := registry.BlockStateIDs["minecraft:fire"]; ok {
 				if w.SetBlock(x, y, z, fireState) {
@@ -189,6 +198,95 @@ func (s *Server) strikeLightning(x, z int) {
 	slog.Debug("lightning struck", "x", x, "y", y, "z", z)
 }
 
+// lightningRodStateRanges 是全部避雷针方块的状态区间（含氧化/打蜡变体）。
+var lightningRodStateRanges = sync.OnceValue(func() []registry.BlockStateRange {
+	names := []string{
+		"minecraft:lightning_rod", "minecraft:exposed_lightning_rod",
+		"minecraft:weathered_lightning_rod", "minecraft:oxidized_lightning_rod",
+		"minecraft:waxed_lightning_rod", "minecraft:waxed_exposed_lightning_rod",
+		"minecraft:waxed_weathered_lightning_rod", "minecraft:waxed_oxidized_lightning_rod",
+	}
+	ranges := make([]registry.BlockStateRange, 0, len(names))
+	for _, name := range names {
+		state, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		if r, ok := registry.BlockStateRangeOf(state); ok {
+			ranges = append(ranges, r)
+		}
+	}
+	return ranges
+})
+
+func isLightningRodState(state uint16) bool {
+	for _, r := range lightningRodStateRanges() {
+		if state >= r.Start && state <= r.End {
+			return true
+		}
+	}
+	return false
+}
+
+// trackLightningRod 在方块更新时维护避雷针索引；非避雷针状态会移除同位置条目。
+func (s *Server) trackLightningRod(dim world.Dimension, x, y, z int, state uint16) {
+	s.lightningMu.Lock()
+	defer s.lightningMu.Unlock()
+	key := containerKey{dim: dim, x: x, y: y, z: z}
+	if isLightningRodState(state) {
+		if s.lightningRods == nil {
+			s.lightningRods = make(map[containerKey]struct{})
+		}
+		s.lightningRods[key] = struct{}{}
+		return
+	}
+	delete(s.lightningRods, key)
+}
+
+// findLightningRod 在 128 格范围内寻找最近的避雷针（原版 ServerLevel 的
+// lightning rod POI 搜索）；返回避雷针方块坐标。
+func (s *Server) findLightningRod(dim world.Dimension, x, y, z int) (int, int, int, bool) {
+	s.lightningMu.Lock()
+	defer s.lightningMu.Unlock()
+	bestDist := math.MaxInt
+	best := [3]int{}
+	found := false
+	for key := range s.lightningRods {
+		if key.dim != dim || absInt(key.x-x) > 128 || absInt(key.y-y) > 128 || absInt(key.z-z) > 128 {
+			continue
+		}
+		dx, dy, dz := key.x-x, key.y-y, key.z-z
+		dist := dx*dx + dy*dy + dz*dz
+		if dist < bestDist {
+			bestDist = dist
+			best = [3]int{key.x, key.y, key.z}
+			found = true
+		}
+	}
+	return best[0], best[1], best[2], found
+}
+
+// dropLightningRodsInChunks 丢弃已卸载区块中的避雷针索引。
+func (s *Server) dropLightningRodsInChunks(dim world.Dimension, unloaded []world.ChunkPos) {
+	if len(unloaded) == 0 {
+		return
+	}
+	type chunkKey [2]int
+	keys := make(map[chunkKey]struct{}, len(unloaded))
+	for _, pos := range unloaded {
+		keys[chunkKey{pos.X, pos.Z}] = struct{}{}
+	}
+	s.lightningMu.Lock()
+	for key := range s.lightningRods {
+		if key.dim == dim {
+			if _, ok := keys[chunkKey{key.x >> 4, key.z >> 4}]; ok {
+				delete(s.lightningRods, key)
+			}
+		}
+	}
+	s.lightningMu.Unlock()
+}
+
 // damageEntitiesInLightning 对闪电周围 AABB 内的生物与玩家结算伤害并点燃
 // （原版 LightningBolt：生物 5 点 + 8 秒着火，玩家 5 点 + 8 秒着火）。
 func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
@@ -199,6 +297,12 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
 		baby    bool
 	}
 	var results []mobResult
+	type pigTransform struct {
+		id      int32
+		dim     world.Dimension
+		x, y, z float64
+	}
+	var transforms []pigTransform
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
 		if m.Dead || m.Dim != bolt.Dim {
@@ -211,14 +315,29 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
 		if m.Y < bolt.Y-lightningVerticalRadius || m.Y > bolt.Y+lightningVerticalRadius {
 			continue
 		}
+		if m.Kind == mobPig {
+			delete(s.mobs, m.ID)
+			transforms = append(transforms, pigTransform{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
+			continue
+		}
 		m.FireTicks = lightningFireTicks
+		if m.Kind == mobCreeper {
+			m.Charged = true
+		}
 		env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
 		if !s.damageMob(m, lightningDamage, s.lightningDamageTypeID, &env) {
 			continue
 		}
+		if m.Kind == mobCreeper {
+			env.packets = append(env.packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCreeperPoweredIndex, true))
+		}
 		results = append(results, mobResult{kind: m.Kind, packets: env.packets, drop: env.drop, baby: env.baby})
 	}
 	s.entityMu.Unlock()
+	for _, transform := range transforms {
+		s.broadcastPacket(protocol.EncodeEntityDestroy([]int32{transform.id}))
+		s.addMob(transform.dim, mobZombifiedPiglin, transform.x, transform.y, transform.z)
+	}
 	for _, entry := range results {
 		for _, packet := range entry.packets {
 			s.broadcastToNearby(bolt.Dim, packet, bolt.X, bolt.Z, s.playerSnapshot())

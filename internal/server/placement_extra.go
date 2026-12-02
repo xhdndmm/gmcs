@@ -294,3 +294,37 @@ func supportedBelow(w *world.World, x, y, z int) bool {
 	}
 	return len(registry.BlockStateShape(below)) > 0
 }
+
+// hangingSignPlacement 计算立式悬挂告示牌的 attached 状态。
+// 原版 CeilingHangingSignBlock.getStateForPlacement：上方方块不能提供
+// 中心向下支撑（或玩家潜行进行二次使用时）attached=true。状态区间按
+// attached=true(32 个旋转×waterlogged) 在前、attached=false 在后排列。
+func hangingSignPlacement(w *world.World, name string, yaw float32, use protocol.UseItemOn, aboveX, aboveY, aboveZ int, sneaking bool) (uint16, bool) {
+	state, placedName, ok := signPlacement(name, yaw, use)
+	if !ok || placedName != name {
+		return 0, false
+	}
+	if !sneaking && fullBlockSupportAt(w, aboveX, aboveY, aboveZ) {
+		return state, true
+	}
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || r.Name != name || r.End-r.Start != 63 || state < r.Start+32 {
+		return state, true
+	}
+	return state - 32, true // attached=true 对应区间前半部分
+}
+
+// fullBlockSupportAt 报告该位置是否有完整 1×1×1 碰撞面，可提供中心向下支撑。
+func fullBlockSupportAt(w *world.World, x, y, z int) bool {
+	state := w.BlockAt(x, y, z)
+	if state == world.AirBlock {
+		return false
+	}
+	for _, box := range registry.BlockStateShape(state) {
+		if box.X1 == 0 && box.Y1 == 0 && box.Z1 == 0 &&
+			box.X2 == 16 && box.Y2 == 16 && box.Z2 == 16 {
+			return true
+		}
+	}
+	return false
+}

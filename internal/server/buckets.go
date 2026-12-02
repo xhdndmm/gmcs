@@ -255,3 +255,44 @@ func (s *Server) dispenserFillBucket(w *world.World, dim world.Dimension, pos [3
 	}
 	return remaining, filled, true
 }
+
+// tryUseCauldronBottle 处理玻璃瓶从水炼药锅取水：水位 -1，玻璃瓶变为水瓶；
+// 取完最后一格后炼药锅变为空锅。
+func (s *Server) tryUseCauldronBottle(player *session, w *world.World, use protocol.UseItemOn) bool {
+	held := player.inventory.Get(player.selectedHotbarSlot())
+	if held.IsEmpty() {
+		return false
+	}
+	if name, ok := registry.ItemName(held.ItemID); !ok || name != "minecraft:glass_bottle" {
+		return false
+	}
+	state := w.BlockAt(use.X, use.Y, use.Z)
+	name, ok := registry.BlockNameByState(state)
+	if !ok || name != "minecraft:water_cauldron" {
+		return false
+	}
+	level, ok := cauldronLevel(state)
+	if !ok || level <= 0 {
+		return false
+	}
+	next, ok := cauldronWaterState(level - 1)
+	if !ok || !w.SetBlock(use.X, use.Y, use.Z, next) {
+		return false
+	}
+	dim := player.dimensionID()
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	waterPotionID, ok := registry.PotionIDByName("minecraft:water")
+	if !ok {
+		waterPotionID = 0
+	}
+	bottle, err := item.FromName("minecraft:potion", 1)
+	if err != nil {
+		return true
+	}
+	bottle.PotionID = waterPotionID + 1
+	slot := player.selectedHotbarSlot()
+	player.inventory.Set(slot, bottle)
+	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), bottle.AppendSlot(nil)))
+	s.playBucketSound(dim, use.X, use.Y, use.Z, "minecraft:water_bucket")
+	return true
+}

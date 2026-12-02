@@ -210,7 +210,10 @@
   玩家效果随 players.json 保存。吸收已实现为吸收生命值（金苹果/附魔金苹果
   会先消耗黄心，剩余吸收值随玩家数据保存）；已接入速度/缓慢的移动速度
   乘数、跳跃提升的腾空上限、飘浮的飞行检测豁免与缓降的摔落伤害免疫；
-  仍未实现生命提升属性修饰、喷溅/滞留药水、效果粒子细节；药箭已实现
+  生命提升（每级 +4 最大生命，到期/移除/饮用牛奶时夹回上限）已实现；
+  喷溅药水已实现（4 格半径、距离衰减、命中方块/生物/玩家碎裂，
+  客户端物品元数据同步）；滞留药水已实现 3 格、30 秒服务端效果云，每 20 tick
+  结算一次（未发送客户端云粒子）；效果粒子细节仍未实现；药箭已实现
   （制作、发射、命中玩家施加药水效果）。
 - [x] 药水/金苹果使用修复：创造模式 `Set Creative Mode Slot` 现在解析
   `potion_contents`（组件 49）并保留药水 ID；`/give` 支持
@@ -1015,6 +1018,150 @@
     新增基准：`BenchmarkLightningTickClear`（≈ 20 ns/op、零分配）、
     `BenchmarkLightningTickThunder`（4 名玩家 ≈ 75 ns/op）。
 
+- [x] `/setblock` 命令（本批）：支持绝对/`~` 相对坐标与方块状态文本；
+  裸名取默认状态，柱状方块支持 `axis=x/y/z`，树叶支持
+  `distance=1..7`、`persistent`、`waterlogged`，其他属性方块从
+  `registry.BlockPropertyStates` 合并默认属性后匹配；坐标为整数方块坐标，
+  不支持 `^` 局部坐标。替换旧方块不产生掉落、不创建新方块实体，
+  仅当替换为空气时触发树叶衰减。新增 `TestParseBlockStateSpec`、
+  `TestSetBlockCommand`。
+
+- [x] **蜂箱/蜂巢蜜蜂 NBT（本批）**：`BeehiveDecorator` 放置 bee_nest 后写入
+  2–3 只蜜蜂（原版 `2 + nextInt(2)`），每只 `ticks_in_hive=nextInt(599)`、
+  `min_ticks_in_hive=600`；方块实体新增 `Bees`，区块负载 v17 持久化，
+  Chunk Data 的 NBT 写入 `bees[].entity_data.id=minecraft:bee`、
+  `ticks_in_hive`、`min_ticks_in_hive`。新增
+  `TestBeehiveDecoratorWritesBees`、`TestBlockEntityBeesRoundTrip`、
+  `TestChunkPacketContainsBeeNBT`。
+
+- [x] **pale moss 地面 patch 与植被 patch 方向对齐（本批）**：
+  - `pale_moss` 装饰器在 `ground_probability` 命中时直接执行 configured
+    `minecraft:pale_moss_patch`（不套用 placed_feature 的 placement），位置取
+    最低树干日志的 `above()`，随机流继续由真实 vegetation patch 消费；
+  - 修正 `placeVegetationPatch` 的 floor/ceiling 扫描方向：原版
+    `CaveSurface.direction` 为 floor=DOWN、ceiling=UP，旧实现弄反，导致
+    floor patch 在实心地面以下扫描后找不到可替换表面；
+  - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
+    `TestVegetationPatchFloorAndCeilingOrientation`。
+
+- [x] **/experience 别名（本批）**：`/experience add|set|query` 与 `/xp`
+  共享实现与权限节点；新增 `TestExperienceAlias`。
+
+- [x] **/enchant 命令（本批）**：`/enchant <附魔> [等级]` 给主手物品
+  附加附魔，校验 `supported_items`；新增 `TestEnchantCommand`。
+
+- [x] **/effect 命令（本批）**：`/effect give|clear <玩家> <效果> [秒] [等级]`，
+  支持给予/移除单个效果或清空全部效果。新增 `TestEffectCommand`。
+
+- [x] **/summon 命令（本批）**：`/summon <实体> [x y z]` 生成已支持的
+  生物，坐标支持 ~；未知实体给出错误。新增 `TestSummonCommand`。
+
+- [x] **/fill 命令（本批）**：`/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态>
+  [keep|replace|destroy]`，支持 ~ 相对坐标、最大 32768 格与 destroy 掉落。
+  新增 `TestFillCommand`。
+
+- [x] **/setblock 模式（本批）**：支持 `replace`（默认）/`keep`/`destroy`；
+  `destroy` 按战利品表掉落旧方块。新增模式回归断言。
+
+- [x] **/tp 玩家到玩家（本批）**：`/tp <玩家> <目标玩家>` 将前者
+  传送到后者所在维度与位置。扩展 `TestTeleportTargetCommand`。
+
+- [x] **/tp 指定目标玩家坐标（本批）**：`/tp <玩家> <x> <y> <z>`
+  可把其他在线玩家传送到坐标；新增 `TestTeleportTargetCommand`。
+
+- [x] **/time query 子类型（本批）**：支持 `daytime`/`gametime`/`day`，
+  分别输出当日时间、总游戏 tick 与世界天数。新增 `TestTimeQueryVariants`。
+
+- [x] **/xp 目标与 set/query（本批）**：支持 `/xp add|set|query [数量] [玩家]`，
+  可修改/查询指定在线玩家经验；新增 `TestXPTargetAndSet`。
+
+- [x] **/tp 相对坐标（本批）**：`/tp <x> <y> <z>` 的每个坐标支持
+  `~` 相对当前玩家位置（如 `~2 ~3 ~-1`）；新增网络回归断言。
+
+- [x] **/give 指定目标玩家（本批）**：`/give <物品> [数量] [玩家]`，
+  省略数量时默认 1；目标不存在时不发放物品。新增 `TestGiveTarget`。
+
+- [x] **破盾客户端冷却同步（本批）**：新增 Set Cooldown 编码，斧头破盾时
+  发送 `minecraft:shield` 100 tick 冷却包，客户端显示盾牌冷却。新增
+  `TestEncodeSetCooldown`。
+
+- [x] **细雪锅降雪填充（本批）**：降雪群系最高方块为空炼药锅或
+  细雪锅时逐级填充 `powder_snow_cauldron` level 1–3。新增
+  `TestSnowCauldronFillsFromSnowfall`。
+
+- [x] **炼药锅玻璃瓶取水（本批）**：手持玻璃瓶右键 water_cauldron 时，
+  水位减 1 并把玻璃瓶替换为水瓶；取完最后一格后变为空锅。新增
+  `TestCauldronBottleFill`。
+
+- [x] **/gamemode 指定目标玩家（本批）**：`/gamemode <模式> [玩家]` 可修改
+  在线玩家模式；目标不存在时不改变任何玩家；命令树改为 greedy 字符串以
+  接受第二个参数。新增 `TestGamemodeTarget`。
+
+- [x] **/time 时间后缀（本批）**：`/time set|add` 支持裸数字（tick）
+  与 `t`/`s`/`d` 后缀及可选负号；新增 `TestParseTimeTicks`。
+
+- [x] **炼药锅接雨水（本批）**：降雨群系的最高方块为炼药锅时，
+  逐级填充 `water_cauldron` level 1–3，满水位不再变化。新增
+  `TestCauldronFillsFromRain`。
+
+- [x] **横扫之刃（本批）**：剑、非疾跑且附魔等级 >0 时，对主目标周围
+  1×1×1 范围内的其他生物造成 `1 + 攻击力×level/(level+1)` 伤害并施加
+  较弱击退；新增 `TestSweepingEdgeHitsNearbyMob`。
+
+- [x] **盾牌格挡击退减免（本批）**：抽出无副作用的 `canBlockDamage`，
+  爆炸击退在盾牌格挡时减半；新增 `TestCanBlockDamage`。
+
+- [x] **闪电转化猪为僵尸猪灵（本批）**：新增 `mobZombifiedPiglin` 生物
+  类型（不参与自然生成）；闪电范围内的猪被移除并在原位置生成僵尸
+  猪灵，广播 Remove Entities 与 Add Entity。新增
+  `TestLightningTransformsPig`。
+
+- [x] **斧头破盾（本批）**：玩家用斧头命中格挡中的玩家时，本次伤害被
+  盾牌挡住，但盾牌禁用 5 秒；禁用期内 `tryBlockDamage` 返回 false，伤害
+  穿透。新增 `TestAxeDisablesShield`。
+
+- [x] **闪电充能苦力怕（本批）**：落雷范围内苦力怕设置 Charged，
+  爆炸半径 6/爆心伤害 48（普通为 3/24），并通过元数据索引 17 同步
+  Powered 标志；Charged 随 entities.json 持久化。新增
+  `TestLightningChargesCreeper`。
+
+- [x] **避雷针引导落雷（本批）**：维护已加载区块的避雷针索引（放置/
+  破坏/区块加载/卸载同步），落雷时在 128 格内选择最近避雷针，将雷击
+  位置移到避雷针上方并跳过点火。新增 `TestLightningRedirectsToRod`。
+
+- [x] **/weather 时长后缀（本批）**：时长解析支持裸数字（秒）与
+  `t`（tick）/ `s`（秒）/ `d`（天）后缀，大小写不敏感，并按原版
+  1000000 秒上限截断；新增 `TestParseDurationTicks`。
+
+- [x] **悬挂告示牌 attached 状态（本批）**：立式悬挂告示牌按上方方块
+  是否提供完整中心向下支撑设置 attached：完整方块= false，按钮/台阶等
+  非完整方块= true，玩家潜行时也置 true；墙式悬挂告示牌不受影响。
+  新增 `TestHangingSignAttachedState`。
+
+- [x] **瓶子草双格作物（本批）**：种植时同时放置 lower/upper 两格，
+  随机刻与骨粉催熟同步更新上下半格并保持 half 属性；上下任一格被破坏
+  由既有 `removeDoublePlantPair` 清理另一半。新增
+  `TestPlantAndGrowPitcherCrop`。
+
+- [x] **西瓜/南瓜茎结果（本批）**：茎进入 age=7 后，随机选择水平方向；
+  目标为空气且下方属于 `minecraft:dirt` 标签时生成西瓜/南瓜，茎状态
+  不变。新增 `TestStemGrowsFruit`。
+
+- [x] **可可豆种植与生长（本批）**：可可豆只能贴在水平朝向的丛林原木/
+  木块侧面，按点击面设置 facing；随机刻 age<2 时 1/5 概率增长并保留
+  facing；骨粉催熟同样保留 facing。新增 `TestPlantCocoaOnJungleLog`。
+
+- [x] **作物种植目标替换（本批）**：种子/作物不再只接受空气，允许替换
+  短草、蕨、枯灌木、常见花与雪层；新增
+  `TestPlantCropReplacesShortGrass`。
+
+- [x] **出生点搜索的海平面提示修正**：非原版生成器的 `spawnHint` 原要求
+  地表高度 `> SeaLevel+1`，导致地表 y=64（海平面 63 上方一格，测试用
+  `testGenerator`）被误判为海洋，每次测试/登录都打印
+  “未在搜索范围内找到出生点，回退到原点”。现改为 `> SeaLevel`，实际水域
+  仍由 `spawnGroundY` 的流体/安全地面检查拒绝；新增
+  `TestFindSpawnSurfaceJustAboveSeaLevel`。
+
 ## 待完成
 
 - [ ] **原版区块生成器移植（分阶段，进行中）**：目标是把 `internal/world` 的
@@ -1326,6 +1473,17 @@
         避免把未生成完的区块误当成空气；
       - 修正区块生成顺序为原版 `NOISE → SURFACE → CARVERS`（此前先 carver 后
         surface，会在雕刻后的洞穴口重新铺地表方块）。
+      - 修正 cave 的 `floor_level` 跳过方向：官方 `CaveWorldCarver.shouldSkip`
+        是 `y <= floorLevel || x²+y²+z² >= 1`，此前写成 `y > floorLevel`；
+        用 1.21.11 反编译源码（CFR）核对。
+      - **参考数据包格式修正**：1.21.11 服务端只接受 `pack_format: 81`；
+        此前文档写的 94 会让服务端拒绝数据包，导致所谓的“隔离参考世界”实际
+        仍运行原版全部 carver/feature。重新生成参考世界后会得到新的残差数据，
+        旧隔离数字（尤其是 cave/canyon 单独对比）需作废重测。
+      - 重新生成 cave+extra 参考世界（pack_format 81，features=[]，
+        carvers=[cave,cave_extra_underground]，ore_veins=false）后，种子 4321
+        区块 (0,0) 残差为 1352/98304（旧记录 1465 来自未加载隔离数据包的世界）；
+        仍以 deepslate/stone → air 的“gmcs 多雕刻”为主，继续定位。
     - [~] **逐方块对比仍有残差**：种子 4321、仅 cave 的 cave 参考区块
       仍存在明显残差：以“仅雕刻器、无地物/结构/矿脉”的官方参考世界，
       种子 4321 区块 (0,0) 约 1,465 / 98,304；关闭 gmcs 雕刻器时约
@@ -1417,13 +1575,25 @@
         `TreeFeature.doPlace` 对齐；并加入 `place_on_ground`、
         `attached_to_leaves`、`alter_ground`、`beehive`、`pale_moss` 与
         `creaking_heart` 的基础运行时。pale moss 的悬挂地毯和 creaking heart
-        的树干中心替换已实现；仍缺 `beehive` 的蜜蜂 NBT、pale moss 地面 patch
-        的完整随机布局，以及跨区块树冠冲突顺序和树叶 `distance` 更新的逐方块对拍。
+        的树干中心替换已实现；`beehive` 装饰器现在会写入 2–3 只蜜蜂的
+        `bees` NBT（`ticks_in_hive=nextInt(599)`、`min_ticks_in_hive=600`，
+        随区块负载 v17 持久化并通过 Chunk Data 下发）；pale moss 的
+        `ground_probability` 现在会直接执行 configured
+        `minecraft:pale_moss_patch`（不套 placed 修饰符），位置取最低树干
+        日志上方；仍缺跨区块树冠冲突顺序的逐方块对拍。
+      - **树叶 `distance` 已按原版 `TreeFeature.updateLeavesDistance` 实现**：
+        树冠放置完成后从树干日志（距离 0）做 6 邻域 BFS，树叶取
+        `min(自身已有 distance, 邻居距离+1)`，上限 7；日志只作为通路。
+        相邻树冠已有的 distance 也会接入 BFS。`TestComplexTreePlacersProduceCanopy`
+        校验全部树叶都有 1–7 的 distance、贴日志的树叶为 1、d>1 的树叶存在
+        d-1 邻居；**尚未与官方世界逐方块对拍**。
       - geode 已移植分层阈值、裂缝、invalid_blocks、potential placements 与
         LegacyRandomSource NormalNoise；仍需逐方块对拍验证；
       - iceberg 已按 IcebergFeature 主流程重写（上下冰体、椭圆/密度边界、雪层），
         仍未逐方块对拍；dripstone/sculk patch 已加入支撑面检查，修复了实际
-        测试中的大量悬空方块，但复杂几何仍不完整；end spike、monster room
+        测试中的大量悬空方块；`placeVegetationPatch` 的 floor/ceiling 扫描方向
+        已对齐 `VegetationPatchFeature`（floor 向下、ceiling 向上），但复杂
+        几何仍不完整；end spike、monster room
         仍需逐方块对拍；root system 已加入悬挂根/根柱但未逐方块对拍；折跃门已接入
         ExitPortal 方块实体与 v10 存储持久化，但实体生成/末影龙联动仍未完成；
       - **已对拍：ore_tuff 单地物**（数据包只保留该地物、carvers 为空、
@@ -1440,8 +1610,8 @@
       - 已新增区块地物结果缓存，执行中心区块及 3×3 邻域地物并合并越界写入；
         连续区块生成时复用结果。仍不是原版完整 region worker，且树冠写入的
         冲突顺序与官方不完全一致；首次邻域冷启动成本较高。
-      - 复杂树干/树叶放置器的几何已移植，但跨区块树冠冲突、树叶
-        `distance` 更新和部分装饰器仍未与原版逐方块一致。
+      - 复杂树干/树叶放置器的几何已移植；树叶 `distance` 已按原版 BFS
+        更新（见上），但跨区块树冠冲突顺序与部分装饰器仍未与原版逐方块一致。
     - [x] `environment_scan`、`surface_relative_threshold_filter`、`random_offset`
       与复合 block predicate（all_of/any_of/not/inside_world_bounds）已实现；
       地下岩浆湖与部分洞穴植被不再被标记为 unsupported。
@@ -1460,14 +1630,16 @@
       `tools/genworldgen` 提取原版数据；新增 `BenchmarkVanillaGeneratorChunk`。
     - [x] 文档：更新为“主世界固定原版生成器”；204 个 placed_feature 均已接入，
       矿石地物已逐方块对拍，其他地物/结构仍按各自已知近似继续收敛。
-    - [ ] **仍缺**：地物/结构的逐方块完全对齐（复杂树木几何、树叶 distance、
-      processor_list 全类型、jigsaw 包围盒、Beardifier、地下结构）；carver
-      多类交互残差尚未收敛；真实客户端渲染与数小时级运行验证未做。
+    - [ ] **仍缺**：地物/结构的逐方块完全对齐（复杂树木几何、树叶 distance
+      尚未与官方逐方块对拍、processor_list 全类型、jigsaw 包围盒、Beardifier、
+      地下结构）；carver 多类交互残差尚未收敛；真实客户端渲染与数小时级
+      运行验证未做。
 
 - [x] 实际测试中的悬空 sculk/滴水石/草花已修复：sculk 增加 `canSpreadFrom`
   与支撑检查、滴水石增加洞穴支撑搜索、`simple_block` 增加地表支撑检查、
   `SetBlock` 清空顶部方块时同步降低高度图；具体见 `docs/PERFORMANCE.md` §3.50。
-  仍保留树木跨区块顺序、树叶 `distance` 和部分装饰器的近似。
+  仍保留树木跨区块顺序和部分装饰器的近似；树叶 `distance` 已按原版 BFS
+  更新，但尚未与官方逐方块对拍。
 - [x] 空闲内存释放：清理生成器地物/高度缓存、结构高度缓存改为高度图、
   空闲阶段主动 `FreeOSMemory`；20 客户端压测退出后 RSS 从约 242 MB 回落到
   约 55 MB（单机 loopback，非公网长时间验证）。
@@ -1640,7 +1812,7 @@
   但**尚未与真实正版客户端进行在线对测**
 
 - 玩家数据为 gmcs 自定义 players.json（非原版 playerdata）：退出/关闭与每 30 秒周期保存、
-  死亡状态、经验与氧量/着火/饥饿疲劳度/饥饿计时持久化；强杀（SIGKILL）或崩溃
+  死亡状态、经验与氧量/着火/饥饿疲劳度/饥饿计时、床重生点持久化；强杀（SIGKILL）或崩溃
   最坏丢失约一个保存周期的进度。选中的快捷栏槽位已持久化（`selected_slot`），
   进入世界/跨维度传送/重生后发送 `set_held_slot` 同步客户端；末影珍珠冷却、
   属性修饰符尚未保存；状态效果已随 `effects` 字段保存
@@ -1663,8 +1835,10 @@
   放置；床占两格（脚格=放置位置、头格在 facing 方向），破坏任一半同步移除
   另一半、只掉落一张床；告示牌立式按 yaw 取 rotation（0–15）、贴墙时改用
   `*_wall_sign` / `*_wall_hanging_sign` 变体并按点击面取 facing；
-  悬挂告示牌的 attached 恒为 false（未实现“连在上方方块”的模型）；
-  床的 occupied 恒为 false（未实现睡觉/设置重生点）；
+  悬挂告示牌的 attached 已按上方方块是否提供中心支撑设置（完整方块
+  false、按钮/台阶等非完整方块 true），玩家潜行时同样置 true；
+  床的 occupied 恒为 false（右键床设置重生点已实现并随 players.json
+  持久化；睡觉/跳过夜晚与 occupied 状态未实现）；
   可开合方块已响应红石信号（门/活板门/栅栏门，铁门只能由红石开合）
 
 - 容器限制：窗口距离已按原版实现（眼睛位置到方块碰撞盒 < 方块交互距离属性
@@ -1719,28 +1893,35 @@
   雨天浇水已实现（见“天气系统批次”）；随机刻作用于内存中所有已加载区块
   （原版仅模拟距离内，表现为离开后视距+4 范围内的作物仍生长到 15 秒卸载
   宽限结束）；踩踏农田只对玩家判定（生物不跟踪下落距离）；pitcher_pod
-  （双格作物）、西瓜/南瓜茎结果、可可豆（需丛林原木面）未实现；种植只接受
-  “目标位置为空气”（原版可替换方块如草/雪层未覆盖）
+  已实现双格种植/随机刻增长/骨粉催熟；可可豆已支持丛林原木侧面种植与 1/5 随机刻增长，
+  西瓜/南瓜茎在 age=7 时会向相邻 dirt 标签方块上方结果；种植
+  已支持替换短草/蕨/花/枯灌木/雪层等常见单格可替换方块（原版
+  `minecraft:replaceable` 子集），双格植物上半格仍不处理
 
 - 天气限制（见上“天气系统批次”）：群系降水类型已实现（沙漠/热带草原/恶地
   不下雨、积雪群系降雪并缓慢积雪/结冰，抽样率约为原版 15%，无温度随高度
   变化的修正）；闪电已实现（雷暴按原版概率落雷、点火、
-  对范围内实体造成 5 点伤害并点燃 8 秒），但未实现避雷针引导、闪电使苦力怕
-  充能、雷击不破坏方块（原版也不破坏）、不把猪变僵尸猪灵；
-  炼药锅不积水、雪层不随随机刻增厚（只会在空位放 1 层）；天空暴露用
+  对范围内实体造成 5 点伤害并点燃 8 秒）；已实现 128 格内避雷针引导
+  （落雷位置移到避雷针上方且不在针顶点火）；闪电会使范围内苦力怕充能
+  （半径/伤害提升并同步 Powered 元数据）；闪电也会把范围内的猪转化为
+  僵尸猪灵；
+  降雨时炼药锅会逐级接水（water_cauldron level 1–3），玻璃瓶可取水并递减水位；
+  降雪时炼药锅会填充为 powder_snow_cauldron level 1–3；雪层在降水抽样时
+  会增厚（每 tick 固定预算，不是原版逐区块随机刻）；天空暴露用
   “有碰撞形状的方块”近似 `Heightmap.MOTION_BLOCKING`；`doWeatherCycle`
   已支持（关闭时停止推进）；`/weather` 的
-  duration 按整数秒解析（原版 TimeArgument 支持 `1d`/`30s` 等后缀）
+  duration 已支持裸数字（秒）与 `t`/`s`/`d` 后缀，并按原版参数上限截断
 
 - 附魔数值效果已实现（护甲减伤、锋利/亡灵杀手/节肢杀手、击退/火焰附加/
   抢夺、效率/水下速掘、保护类、摔落保护、呼吸、不灭、经验修补、精准采集/
   时运、绑定/消失诅咒）；弓附魔（力量/冲击/火矢/无限）与盾牌格挡已实现；
-  仍缺：横扫之刃、弩/三叉戟相关附魔（无对应武器系统）、附魔统计与钓鱼等
+  仍缺：弩/三叉戟相关附魔（无对应武器系统）、附魔统计与钓鱼等
   其他附魔途径；物品耐久由挖掘/护甲受伤/弓与盾牌使用消耗；
   远程武器与盾牌：弓按“释放时经过时间”计算蓄力（未建模客户端拉弓动作与
   移动减速）；箭矢不保留在世界上供拾取、不实现箭矢暴击；药箭已实现
   （保留药水内容并在命中玩家时施加效果，命中生物暂不施加效果）；
-  弩/三叉戟未实现；盾牌不实现斧头破盾、禁用 tick 与击退减免，
+  弩/三叉戟未实现；斧头破盾已实现（5 秒内不能格挡，禁用期伤害穿透，并下发 shield 冷却包），
+  盾牌格挡时爆炸击退减半（服务端近似，未复刻原版完整击退公式）
   格挡方向仅按水平视线判定；
   堆肥桶的 level 7 → 8 定时转换本身不写入区块；区块加载时会立即扫描
   level 7 并重新登记 20 tick 转换，另有 600 tick 全量扫描兜底
@@ -1810,8 +1991,9 @@
   敌对生物自然生成已按 `Monster.isDarkEnoughToSpawn` 读取
   `dimension_type.monster_spawn_light_level` / `monster_spawn_block_light_limit`，
   并用光照引擎组合方块光与天空光（雷暴时 skyDarken=10）；被动生物仅白天地表草地；
-  洞穴内白天仍不刷怪（自然刷怪候选点仍只在地表附近，尚未实现原版完整洞穴
-  刷怪循环）；僵尸/骷髅在白天阳光下持续着火，天空判定使用光照引擎的
+  主世界敌对生物有一半概率先在同一列下方寻找“实体地板 + 两格净空”的洞穴
+  候选点，因此白天也会在洞穴内刷怪（尚未实现原版按区块随机选点与洞穴
+  空气/液体分布的完整刷怪循环）；僵尸/骷髅在白天阳光下持续着火，天空判定使用光照引擎的
   `canSeeSky`（天空光 15），石头/树叶遮挡时不点燃，玻璃等天空光可穿透的方块
   下仍会点燃；
   海洋生物只在海洋/河流水域生成（独立配额），不含海豚/守卫者/溺尸等；
@@ -1841,8 +2023,8 @@
 - 伤害数值集中在 `mobKinds` 表（僵尸/蜘蛛近战 2 点、骷髅箭矢 2 点、苦力怕爆炸
   最多 24 点并线性衰减），玩家 4 点；玩家护甲按官方物品数据减伤；击杀经验按原版
   拆分表以经验球掉落，经验修补会消耗经验修复物品、经验球随 entities.json 持久化；
-  已实现难度与最小状态效果子集（见上），吸收伤害护盾已接入；仍未实现生命提升等属性效果、
-  喷溅/滞留药水与药箭
+  已实现难度与最小状态效果子集（见上），吸收伤害护盾与生命提升已接入；
+  喷溅/滞留药水已接入（喷溅 4 格、滞留 3 格效果云；距离衰减；药箭已实现）
 
 - 饥饿系统按原版规则实现（疲劳度、饱食度优先、饥饿伤害）；进食有 1.6 秒过程
   （切换槽位/松开使用键中断），金苹果/附魔金苹果、饮用药水与牛奶复用该过程，

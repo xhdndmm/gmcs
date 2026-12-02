@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 )
 
 // sessionOutputText 解码会话写到 buffer 的全部数据包为文本。
@@ -194,7 +196,7 @@ func TestNodePermissions(t *testing.T) {
 	if got := names(&session{name: "Alice"}); got != "help,list,spawn,gamemode" {
 		t.Fatalf("Alice commands = %q", got)
 	}
-	if got := names(&session{name: "Bob"}); got != "help,list,spawn,seed,say,gamemode,tp,give,time,weather,gamerule,xp,clear,kick,kill,dimension,save-all" {
+	if got := names(&session{name: "Bob"}); got != "help,list,spawn,seed,say,gamemode,setblock,fill,summon,effect,enchant,tp,give,time,weather,gamerule,xp,experience,clear,kick,kill,dimension,save-all" {
 		t.Fatalf("Bob commands = %q", got)
 	}
 	if got := names(&session{name: "Guest"}); got != "help,list,spawn" {
@@ -262,10 +264,10 @@ func TestOpLevels(t *testing.T) {
 	if got := join(commandNames("Frank"), ","); got != "help,list,spawn" {
 		t.Fatalf("level 1 commands = %q", got)
 	}
-	if got := join(commandNames("Bob"), ","); got != "help,list,spawn,seed,say,gamemode,tp,give,time,weather,gamerule,xp,clear" {
+	if got := join(commandNames("Bob"), ","); got != "help,list,spawn,seed,say,gamemode,setblock,fill,summon,effect,enchant,tp,give,time,weather,gamerule,xp,experience,clear" {
 		t.Fatalf("level 2 commands = %q", got)
 	}
-	if got := join(commandNames("Carol"), ","); got != "help,list,spawn,seed,say,gamemode,tp,give,time,weather,gamerule,xp,clear,kick,kill,dimension,save-all" {
+	if got := join(commandNames("Carol"), ","); got != "help,list,spawn,seed,say,gamemode,setblock,fill,summon,effect,enchant,tp,give,time,weather,gamerule,xp,experience,clear,kick,kill,dimension,save-all" {
 		t.Fatalf("level 3 commands = %q", got)
 	}
 }
@@ -336,5 +338,180 @@ func TestTabCompleteNetwork(t *testing.T) {
 	transactionID, _, err := protocol.DecodeVarInt(response[offset:])
 	if err != nil || transactionID != 42 {
 		t.Fatalf("transactionId = %d (err=%v), want 42", transactionID, err)
+	}
+}
+
+// TestParseDurationTicks 验证 /weather 时长的 t/s/d 后缀与裸数字语义。
+func TestParseDurationTicks(t *testing.T) {
+	cases := []struct {
+		text string
+		want int32
+	}{
+		{"30", 600},    // 裸数字 = 秒
+		{"30s", 600},   // 秒
+		{"600t", 600},  // tick
+		{"1d", 480000}, // 天
+		{"2D", 960000}, // 大小写不敏感
+		{"100000000d", 19680000},
+	}
+	for _, tc := range cases {
+		got, err := parseDurationTicks(tc.text)
+		if err != nil {
+			t.Fatalf("%q 解析失败：%v", tc.text, err)
+		}
+		if got != tc.want {
+			t.Fatalf("%q = %d, want %d", tc.text, got, tc.want)
+		}
+	}
+	for _, text := range []string{"", "0", "-5s", "1x", "s", "abc"} {
+		if _, err := parseDurationTicks(text); err == nil {
+			t.Fatalf("%q 应当解析失败", text)
+		}
+	}
+}
+
+// TestParseTimeTicks 验证 /time 参数的单位后缀与负号。
+func TestParseTimeTicks(t *testing.T) {
+	cases := []struct {
+		text string
+		want int64
+	}{
+		{"1200", 1200},
+		{"600t", 600},
+		{"2s", 40},
+		{"1d", 480000},
+		{"-1d", -480000},
+		{"+20t", 20},
+	}
+	for _, tc := range cases {
+		got, err := parseTimeTicks(tc.text)
+		if err != nil || got != tc.want {
+			t.Fatalf("%q = %d err=%v, want %d", tc.text, got, err, tc.want)
+		}
+	}
+	for _, text := range []string{"", "-", "1x", "s"} {
+		if _, err := parseTimeTicks(text); err == nil {
+			t.Fatalf("%q 应当解析失败", text)
+		}
+	}
+}
+
+// TestGamemodeTarget 验证 /gamemode <模式> <玩家> 修改目标玩家模式。
+func TestGamemodeTarget(t *testing.T) {
+	cfg := config.Default()
+	cfg.Ops = []string{"Admin"}
+	instance := &Server{config: cfg, permissionIndex: buildPermissionIndex(cfg), players: make(map[[16]byte]*session)}
+	var adminBuffer, targetBuffer bytes.Buffer
+	admin := &session{server: instance, writer: &adminBuffer, name: "Admin"}
+	target := &session{server: instance, writer: &targetBuffer, name: "Tester"}
+	target.joined.Store(true)
+	instance.players[admin.uuid] = admin
+	instance.players[target.uuid] = target
+	instance.handleCommand(admin, "/gamemode creative Tester")
+	if target.gameModeID() != uint8(config.GameModeCreative) {
+		t.Fatalf("目标玩家模式 = %d, want creative", target.gameModeID())
+	}
+	if admin.gameModeID() == uint8(config.GameModeCreative) {
+		t.Fatal("执行者自身的模式不应改变")
+	}
+	instance.handleCommand(admin, "/gamemode survival Nobody")
+	if target.gameModeID() != uint8(config.GameModeCreative) {
+		t.Fatal("目标不存在时不应改变任何玩家")
+	}
+}
+
+// TestGiveTarget 验证 /give <物品> <数量> <玩家> 把物品放入目标玩家背包。
+func TestGiveTarget(t *testing.T) {
+	cfg := config.Default()
+	cfg.Ops = []string{"Admin"}
+	instance := &Server{config: cfg, permissionIndex: buildPermissionIndex(cfg), players: make(map[[16]byte]*session)}
+	var adminBuffer, targetBuffer bytes.Buffer
+	admin := &session{server: instance, writer: &adminBuffer, name: "Admin"}
+	target := &session{server: instance, writer: &targetBuffer, name: "Tester"}
+	target.joined.Store(true)
+	instance.players[admin.uuid] = admin
+	instance.players[target.uuid] = target
+
+	instance.handleCommand(admin, "/give minecraft:stone 2 Tester")
+	stone, err := registry.ItemID("minecraft:stone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := int32(0)
+	for slot := 0; slot < item.InventorySlots; slot++ {
+		stack := target.inventory.Get(slot)
+		if stack.ItemID == stone {
+			total += stack.Count
+		}
+	}
+	if total != 2 {
+		t.Fatalf("目标玩家石头数量 = %d, want 2", total)
+	}
+	if admin.inventory.Get(item.SlotHotbarStart).ItemID == stone {
+		t.Fatal("执行者不应获得物品")
+	}
+}
+
+// TestXPTargetAndSet 验证 /xp add|set|query 的目标玩家参数。
+func TestXPTargetAndSet(t *testing.T) {
+	cfg := config.Default()
+	cfg.Ops = []string{"Admin"}
+	instance := &Server{config: cfg, permissionIndex: buildPermissionIndex(cfg), players: make(map[[16]byte]*session)}
+	var adminBuffer, targetBuffer bytes.Buffer
+	admin := &session{server: instance, writer: &adminBuffer, name: "Admin"}
+	target := &session{server: instance, writer: &targetBuffer, name: "Tester"}
+	target.joined.Store(true)
+	instance.players[admin.uuid] = admin
+	instance.players[target.uuid] = target
+
+	instance.handleCommand(admin, "/xp add 10 Tester")
+	if _, _, total := target.experienceStatus(); total != 10 {
+		t.Fatalf("add 后目标总经验 = %d, want 10", total)
+	}
+	instance.handleCommand(admin, "/xp set 120 Tester")
+	if _, level, total := target.experienceStatus(); total != 120 || level != 8 {
+		t.Fatalf("set 后目标经验 = level %d total %d, want level 8 total 120", level, total)
+	}
+	adminBuffer.Reset()
+	instance.handleCommand(admin, "/xp query Tester")
+	if text := sessionOutputText(t, adminBuffer.Bytes()); !strings.Contains(text, "Tester") || !strings.Contains(text, "120") {
+		t.Fatalf("query 输出 = %q", text)
+	}
+}
+
+// TestTimeQueryVariants 验证 /time query daytime/gametime/day。
+func TestTimeQueryVariants(t *testing.T) {
+	cfg := config.Default()
+	cfg.Ops = []string{"Tester"}
+	instance := &Server{config: cfg}
+	var buffer bytes.Buffer
+	player := &session{server: instance, writer: &buffer, name: "Tester"}
+	instance.worldAge.Store(3*worldDayLength + 6000)
+	for _, tc := range []struct {
+		command string
+		want    string
+	}{
+		{"/time query daytime", "6000 tick"},
+		{"/time query gametime", "78000 tick"},
+		{"/time query day", "世界天数：3"},
+	} {
+		buffer.Reset()
+		instance.handleCommand(player, tc.command)
+		if text := sessionOutputText(t, buffer.Bytes()); !strings.Contains(text, tc.want) {
+			t.Fatalf("%s 输出 = %q, want contains %q", tc.command, text, tc.want)
+		}
+	}
+}
+
+// TestExperienceAlias 验证 /experience 等同于 /xp。
+func TestExperienceAlias(t *testing.T) {
+	cfg := config.Default()
+	cfg.Ops = []string{"Admin"}
+	instance := &Server{config: cfg, permissionIndex: buildPermissionIndex(cfg), players: make(map[[16]byte]*session)}
+	var buffer bytes.Buffer
+	player := &session{server: instance, writer: &buffer, name: "Admin"}
+	instance.handleCommand(player, "/experience add 10")
+	if _, _, total := player.experienceStatus(); total != 10 {
+		t.Fatalf("/experience add 后经验 = %d, want 10", total)
 	}
 }

@@ -5,11 +5,13 @@
 package server
 
 import (
+	"bytes"
 	"math"
 	"testing"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -600,5 +602,185 @@ func TestTrampleFarmland(t *testing.T) {
 	instance.farmMu.Unlock()
 	if registered {
 		t.Fatal("踩踏后退化的耕地应注销随机刻登记")
+	}
+}
+
+// TestPlantCropReplacesShortGrass 验证作物可以替换目标位置的短草
+// （原版 minecraft:replaceable 语义），而不是只接受空气。
+func TestPlantCropReplacesShortGrass(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "PlanterGrass")
+	defer conn.Close()
+
+	x, groundY, z := farmTestSpot(t, instance)
+	w := instance.testWorld()
+	setFarmland(t, instance, x, groundY, z, 7)
+	grass, ok := registry.BlockStateIDs["minecraft:short_grass"]
+	if !ok {
+		t.Fatal("缺少短草方块状态")
+	}
+	w.SetBlock(x, groundY+1, z, grass)
+	player := activeSession(t, instance, "PlanterGrass")
+	player.inventory.Set(item.SlotHotbarStart, testStack(t, "minecraft:wheat_seeds", 5))
+	wheat := registry.BlockStateIDs["minecraft:wheat"]
+
+	sendUseItemOn(t, conn, x, groundY, z, 1)
+	waitFor(t, func() bool { return w.BlockAt(x, groundY+1, z) == wheat }, "短草应被小麦替换")
+}
+
+// TestPlantCocoaOnJungleLog 验证可可豆只能贴在丛林原木水平侧面，
+// 并保留正确的 facing；随机刻增长时 facing 不变。
+func TestPlantCocoaOnJungleLog(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "Cocoa")
+	defer conn.Close()
+
+	x, groundY, z := farmTestSpot(t, instance)
+	w := instance.testWorld()
+	log, ok := registry.BlockStateIDs["minecraft:jungle_log"]
+	if !ok {
+		t.Fatal("缺少丛林原木方块状态")
+	}
+	if !w.SetBlock(x, groundY+1, z, log) || !w.SetBlock(x+1, groundY+1, z, world.AirBlock) {
+		t.Fatal("布置可可豆测试方块失败")
+	}
+	player := activeSession(t, instance, "Cocoa")
+	player.inventory.Set(item.SlotHotbarStart, testStack(t, "minecraft:cocoa_beans", 3))
+
+	// 点击原木东侧：可可豆放在原木东边，facing 指向原木（west）。
+	sendUseItemOn(t, conn, x, groundY+1, z, 5)
+	defaultState := registry.BlockStateIDs[cocoaBlockName]
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok {
+		t.Fatal("可可豆缺少状态区间")
+	}
+	want := r.Start + 2 // age=0、facing=west
+	waitFor(t, func() bool { return w.BlockAt(x+1, groundY+1, z) == want }, "可可豆应放在丛林原木侧面")
+
+	// 随机刻增长必须保留 facing。
+	next := want
+	for age := 0; age < 2; {
+		candidate, grew := instance.cocoaRandomTick(next)
+		if !grew {
+			continue
+		}
+		next = candidate
+		age++
+	}
+	gotAge, ok := registry.BlockStateAge(next)
+	if !ok || gotAge != 2 {
+		t.Fatalf("可可豆年龄 = %d ok=%v, want 2", gotAge, ok)
+	}
+	if int(next-r.Start)%4 != 2 {
+		t.Fatalf("可可豆增长后 facing 改变：state=%d", next)
+	}
+}
+
+// TestStemGrowsFruit 验证西瓜/南瓜茎 age=7 时会在相邻的耕地/泥土上方
+// 生成对应果实；茎本身状态保持不变。
+func TestStemGrowsFruit(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	w := instance.testWorld()
+
+	x, groundY, z := farmTestSpot(t, instance)
+	dirt := registry.BlockStateIDs["minecraft:dirt"]
+	for _, direction := range [][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}} {
+		nx, nz := x+direction[0], z+direction[1]
+		w.SetBlock(nx, groundY, nz, dirt)
+		w.SetBlock(nx, groundY+1, nz, world.AirBlock)
+	}
+	stemDefault := registry.BlockStateIDs["minecraft:melon_stem"]
+	stem, ok := registry.BlockStateWithAge(stemDefault, 7)
+	if !ok || !w.SetBlock(x, groundY+1, z, stem) {
+		t.Fatal("无法放置年龄 7 的西瓜茎")
+	}
+	key := containerKey{dim: world.DimensionOverworld, x: x, y: groundY + 1, z: z}
+	placed := false
+	for attempt := 0; attempt < 100 && !placed; attempt++ {
+		_, placed = instance.tryGrowStemFruit(w, key, stem)
+	}
+	if !placed {
+		t.Fatal("西瓜茎未在相邻位置生成西瓜")
+	}
+	found := false
+	for _, direction := range [][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}} {
+		if w.BlockAt(x+direction[0], groundY+1, z+direction[1]) == registry.BlockStateIDs["minecraft:melon"] {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("相邻位置没有西瓜方块")
+	}
+	if got := w.BlockAt(x, groundY+1, z); got != stem {
+		t.Fatalf("结果后茎状态改变：%d, want %d", got, stem)
+	}
+}
+
+// TestPlantAndGrowPitcherCrop 验证双格瓶子草的种植、上下半格同步与随机刻增长。
+func TestPlantAndGrowPitcherCrop(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	w := instance.testWorld()
+	x, groundY, z := farmTestSpot(t, instance)
+	setFarmland(t, instance, x, groundY, z, 7)
+	farmland := w.BlockAt(x, groundY, z)
+
+	var buffer bytes.Buffer
+	player := &session{server: instance, writer: &buffer, name: "Pitcher"}
+	player.inventory.Set(item.SlotHotbarStart, testStack(t, "minecraft:pitcher_pod", 2))
+	use := protocol.UseItemOn{X: x, Y: groundY, Z: z, Direction: 1}
+	if !instance.tryFarmUse(player, w, use, farmland) {
+		t.Fatal("瓶子草种植失败")
+	}
+	lower := w.BlockAt(x, groundY+1, z)
+	upper := w.BlockAt(x, groundY+2, z)
+	if name, _ := registry.BlockNameByState(lower); name != pitcherCropName {
+		t.Fatalf("下半格 = %q, want pitcher_crop", name)
+	}
+	if isUpper, ok := registry.BlockStateCropUpperHalf(lower); !ok || isUpper {
+		t.Fatal("下半格状态不是 lower")
+	}
+	if isUpper, ok := registry.BlockStateCropUpperHalf(upper); !ok || !isUpper {
+		t.Fatal("上半格状态不是 upper")
+	}
+	if count := player.inventory.Get(item.SlotHotbarStart).Count; count != 1 {
+		t.Fatalf("种植后瓶子草种子 = %d, want 1", count)
+	}
+
+	nextLower, nextUpper, grew := uint16(0), uint16(0), false
+	for attempt := 0; attempt < 1000 && !grew; attempt++ {
+		nextLower, nextUpper, grew = instance.pitcherRandomTick(w, x, groundY+1, z, lower)
+	}
+	if !grew {
+		t.Fatal("瓶子草随机刻未增长")
+	}
+	if age, ok := registry.BlockStateAge(nextLower); !ok || age != 1 {
+		t.Fatalf("增长后下半格 age = %d ok=%v, want 1", age, ok)
+	}
+	if age, ok := registry.BlockStateAge(nextUpper); !ok || age != 1 {
+		t.Fatalf("增长后上半格 age = %d ok=%v, want 1", age, ok)
+	}
+	if isUpper, ok := registry.BlockStateCropUpperHalf(nextLower); !ok || isUpper {
+		t.Fatal("增长后下半格状态错误")
+	}
+	if isUpper, ok := registry.BlockStateCropUpperHalf(nextUpper); !ok || !isUpper {
+		t.Fatal("增长后上半格状态错误")
 	}
 }

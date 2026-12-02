@@ -14,6 +14,7 @@ import (
 // 1.21.11（协议 774）Play 阶段的包 ID（仅列出当前实现使用的部分）。
 const (
 	PlayPacketIDDisconnect           = 0x20 // clientbound
+	PlayPacketIDCooldown             = 0x16 // clientbound
 	PlayPacketIDGameEvent            = 0x26 // clientbound
 	PlayPacketIDKeepAlive            = 0x2B // clientbound
 	PlayPacketIDChunkData            = 0x2C // clientbound
@@ -469,6 +470,13 @@ func EncodeUpdateTime(age, time int64, tickDayTime bool) []byte {
 	packet = AppendInt64(packet, age)
 	packet = AppendInt64(packet, time)
 	return AppendBool(packet, tickDayTime)
+}
+
+// EncodeSetCooldown 编码 Set Cooldown（cooldown group Identifier + 持续 tick）。
+func EncodeSetCooldown(group string, ticks int32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDCooldown))
+	packet = appendString(packet, group)
+	return AppendVarInt(packet, ticks)
 }
 
 // EncodeSetExperience 编码 Set Experience 包（经验条、等级与总经验）。
