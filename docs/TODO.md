@@ -1041,6 +1041,9 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **/summon 命令（本批）**：`/summon <实体> [x y z]` 生成已支持的
+  生物，坐标支持 ~；未知实体给出错误。新增 `TestSummonCommand`。
+
 - [x] **/fill 命令（本批）**：`/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态>
   [keep|replace|destroy]`，支持 ~ 相对坐标、最大 32768 格与 destroy 掉落。
   新增 `TestFillCommand`。
