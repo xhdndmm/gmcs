@@ -13,6 +13,7 @@ import (
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -285,5 +286,55 @@ func TestLightningChancePerTick(t *testing.T) {
 	}
 	if strikes > 200 {
 		t.Fatalf("落雷过于频繁：1 万 tick 内 %d 次", strikes)
+	}
+}
+
+// TestLightningRedirectsToRod 验证 128 格内的避雷针会引导落雷，雷击位置
+// 移到避雷针上方，且不在避雷针顶部点火。
+func TestLightningRedirectsToRod(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	w := instance.testWorld()
+	if !instance.lightningEnabled {
+		t.Fatal("闪电系统未启用")
+	}
+	instance.setWeatherParameters(0, 6000, true, true)
+
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, strikeY, baseZ := int(math.Floor(spawnX)), int(math.Floor(spawnY)), int(math.Floor(spawnZ))
+	for x := baseX - 8; x <= baseX+8; x++ {
+		for z := baseZ - 8; z <= baseZ+8; z++ {
+			w.SetBlock(x, strikeY, z, world.AirBlock)
+		}
+	}
+	rodX, rodZ := baseX+5, baseZ
+	rod, ok := registry.BlockStateIDs["minecraft:lightning_rod"]
+	if !ok || !w.SetBlock(rodX, strikeY, rodZ, rod) {
+		t.Fatal("无法放置避雷针")
+	}
+	instance.broadcastBlockUpdate(world.DimensionOverworld, rodX, strikeY, rodZ, int32(rod))
+
+	instance.strikeLightning(baseX, baseZ)
+	instance.entityMu.Lock()
+	var bolt *lightningBolt
+	for _, candidate := range instance.lightningBolts {
+		bolt = candidate
+	}
+	instance.entityMu.Unlock()
+	if bolt == nil {
+		t.Fatal("落雷未生成")
+	}
+	if bolt.X != float64(rodX)+0.5 || bolt.Y != float64(strikeY+1) || bolt.Z != float64(rodZ)+0.5 {
+		t.Fatalf("雷击位置 = (%.1f,%.1f,%.1f), want (%.1f,%d,%.1f)",
+			bolt.X, bolt.Y, bolt.Z, float64(rodX)+0.5, strikeY+1, float64(rodZ)+0.5)
+	}
+	if w.BlockAt(rodX, strikeY+1, rodZ) != world.AirBlock {
+		t.Fatal("避雷针顶部不应被点燃")
 	}
 }

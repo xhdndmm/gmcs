@@ -238,6 +238,10 @@ type Server struct {
 	lightningDamageTypeID int32
 	lightningEnabled      bool
 	lightningBolts        map[int32]*lightningBolt
+	// lightningRods 是已加载区块中的避雷针位置索引（受 lightningMu 保护），
+	// 避免落雷时扫描 128 格范围内的全部方块。
+	lightningMu   sync.Mutex
+	lightningRods map[containerKey]struct{}
 
 	// precipitationCursor 是群系降水抽样的玩家轮转游标（只由主 tick 线程访问，
 	// 见 precipitation.go）。

@@ -277,6 +277,9 @@ func (s *Server) registerLoadedChunkBlocks() {
 					s.registerHopper(loaded.dim, block[0], block[1], block[2])
 				}
 			}
+			for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isLightningRodState) {
+				s.trackLightningRod(loaded.dim, block[0], block[1], block[2], loaded.world.BlockAt(block[0], block[1], block[2]))
+			}
 			for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isComposterState) {
 				if composterLevelOf(loaded.world.BlockAt(block[0], block[1], block[2])) == 7 {
 					s.scheduleComposterReady(loaded.dim, block[0], block[1], block[2])

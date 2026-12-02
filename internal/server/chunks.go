@@ -511,6 +511,7 @@ func (s *Server) releaseChunkCaches(dim world.Dimension, unloaded []world.ChunkP
 	}
 	s.dropHoppersInChunks(dim, unloaded)
 	s.dropFarmBlocksInChunks(dim, unloaded)
+	s.dropLightningRodsInChunks(dim, unloaded)
 	for _, pos := range unloaded {
 		s.evictChunkPacket(dim, pos)
 	}

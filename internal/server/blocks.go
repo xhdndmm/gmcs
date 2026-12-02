@@ -582,6 +582,9 @@ func (s *Server) dropCreativeTrash(player *session, itemID int32, count int32, p
 
 // broadcastBlockUpdate 把方块更新发送给指定维度内附近的玩家。
 func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state int32) {
+	if state >= 0 && state <= 0xFFFF {
+		s.trackLightningRod(dim, x, y, z, uint16(state))
+	}
 	// 方块变化通知观察该位置的侦测器（脉冲输出）。
 	s.notifyObservers(dim, x, y, z)
 	packet := protocol.EncodeBlockUpdate(x, y, z, state)
