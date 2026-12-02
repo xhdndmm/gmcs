@@ -382,3 +382,46 @@ func TestLightningChargesCreeper(t *testing.T) {
 		t.Fatal("充能苦力怕缺少元数据包")
 	}
 }
+
+// TestLightningTransformsPig 验证闪电把猪转化为僵尸猪灵。
+func TestLightningTransformsPig(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	w := instance.testWorld()
+	instance.setWeatherParameters(0, 6000, true, true)
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	x, z := int(math.Floor(spawnX)), int(math.Floor(spawnZ))
+	y := int(math.Floor(spawnY))
+	for dx := -3; dx <= 3; dx++ {
+		for dz := -3; dz <= 3; dz++ {
+			w.SetBlock(x+dx, y, z+dz, world.AirBlock)
+		}
+	}
+	pig := instance.addMob(world.DimensionOverworld, mobPig, float64(x), float64(y), float64(z))
+	if pig == nil {
+		t.Fatal("无法生成猪")
+	}
+	instance.strikeLightning(x, z)
+
+	instance.entityMu.Lock()
+	_, oldExists := instance.mobs[pig.ID]
+	found := false
+	for _, m := range instance.mobs {
+		if m.Kind == mobZombifiedPiglin {
+			found = true
+		}
+	}
+	instance.entityMu.Unlock()
+	if oldExists {
+		t.Fatal("转化后猪仍存在")
+	}
+	if !found {
+		t.Fatal("闪电没有把猪转化为僵尸猪灵")
+	}
+}

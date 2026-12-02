@@ -297,6 +297,12 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
 		baby    bool
 	}
 	var results []mobResult
+	type pigTransform struct {
+		id      int32
+		dim     world.Dimension
+		x, y, z float64
+	}
+	var transforms []pigTransform
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
 		if m.Dead || m.Dim != bolt.Dim {
@@ -307,6 +313,11 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
 			continue
 		}
 		if m.Y < bolt.Y-lightningVerticalRadius || m.Y > bolt.Y+lightningVerticalRadius {
+			continue
+		}
+		if m.Kind == mobPig {
+			delete(s.mobs, m.ID)
+			transforms = append(transforms, pigTransform{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
 			continue
 		}
 		m.FireTicks = lightningFireTicks
@@ -323,6 +334,10 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
 		results = append(results, mobResult{kind: m.Kind, packets: env.packets, drop: env.drop, baby: env.baby})
 	}
 	s.entityMu.Unlock()
+	for _, transform := range transforms {
+		s.broadcastPacket(protocol.EncodeEntityDestroy([]int32{transform.id}))
+		s.addMob(transform.dim, mobZombifiedPiglin, transform.x, transform.y, transform.z)
+	}
 	for _, entry := range results {
 		for _, packet := range entry.packets {
 			s.broadcastToNearby(bolt.Dim, packet, bolt.X, bolt.Z, s.playerSnapshot())

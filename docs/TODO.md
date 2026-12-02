@@ -1041,6 +1041,11 @@
   - 新增 `TestPaleMossDecoratorPlacesGroundPatch`、
     `TestVegetationPatchFloorAndCeilingOrientation`。
 
+- [x] **闪电转化猪为僵尸猪灵（本批）**：新增 `mobZombifiedPiglin` 生物
+  类型（不参与自然生成）；闪电范围内的猪被移除并在原位置生成僵尸
+  猪灵，广播 Remove Entities 与 Add Entity。新增
+  `TestLightningTransformsPig`。
+
 - [x] **斧头破盾（本批）**：玩家用斧头命中格挡中的玩家时，本次伤害被
   盾牌挡住，但盾牌禁用 5 秒；禁用期内 `tryBlockDamage` 返回 false，伤害
   穿透。新增 `TestAxeDisablesShield`。
@@ -1816,7 +1821,8 @@
   变化的修正）；闪电已实现（雷暴按原版概率落雷、点火、
   对范围内实体造成 5 点伤害并点燃 8 秒）；已实现 128 格内避雷针引导
   （落雷位置移到避雷针上方且不在针顶点火）；闪电会使范围内苦力怕充能
-  （半径/伤害提升并同步 Powered 元数据），仍未实现猪变僵尸猪灵；
+  （半径/伤害提升并同步 Powered 元数据）；闪电也会把范围内的猪转化为
+  僵尸猪灵；
   炼药锅不积水、雪层不随随机刻增厚（只会在空位放 1 层）；天空暴露用
   “有碰撞形状的方块”近似 `Heightmap.MOTION_BLOCKING`；`doWeatherCycle`
   已支持（关闭时停止推进）；`/weather` 的
