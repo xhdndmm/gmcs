@@ -169,3 +169,22 @@ Beardifier 纯计算核心已复刻并通过单元测试；`ChunkSampler` 已可
 阶段叠加偏移，结构生成路径也会在结构片段算出后重新生成一次基础地形。
 但 `ground_level_delta` 暂按 0、结构片段子盒尚未完整展开，且尚未取得
 官方结构参考世界做逐方块验证，因此不能宣称结构与原版完全一致。
+
+
+## 8. 结构参考验证（2026-12-04，未完成）
+
+使用官方 1.21.11 服务端无界面生成村庄参考：
+
+- 种子 4321；`/locate structure minecraft:village_plains` 得到
+  `[-2176, ~, 1168]`；数据包清空 `features`/`carvers`，只保留结构；
+- 官方区块 `(-136,73)` 可见 oak_planks、dirt_path、bell、oak_fence 等村庄方块；
+- gmcs 同一区块生成 oak_planks 等部分方块，但缺少 bell，整体结构残差
+  `12,908 / 1,572,864`（16 区块，基础地形 0 差异）；
+- 发现 `structurePiece.terrainAdaptation` 来自 JSON 的未限定值
+  `"beard_thin"`，而旧比较使用 `"minecraft:beard_thin"`，导致结构地形
+  适配实际未启用。尝试统一限定值并接入 Beardifier 后，村庄参考残差反而
+  升到 `21,317 / 1,572,864`；说明当前结构片段包围盒、ground_level_delta
+  或模板放置仍不完整，因此没有保留这次启用改动。
+
+结论：结构 Beardifier 尚未达到可开关的官方对齐状态；cave-only 与基础地形
+仍保持已验证的 0 差异。
