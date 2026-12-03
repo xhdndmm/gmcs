@@ -447,3 +447,21 @@ func TestGhastFireballExplodesOnBlock(t *testing.T) {
 		t.Fatalf("explosion did not destroy target block: state=%d", got)
 	}
 }
+
+// TestPiglinGroupAnger 验证猪灵受击后 8 格内同类一起激怒。
+func TestPiglinGroupAnger(t *testing.T) {
+	first := &mob{ID: 1, Kind: mobPiglin, X: 0, Z: 0}
+	second := &mob{ID: 2, Kind: mobPiglin, X: 4, Z: 0}
+	far := &mob{ID: 3, Kind: mobPiglin, X: 20, Z: 0}
+	other := &mob{ID: 4, Kind: mobZombie, X: 1, Z: 0}
+	instance := &Server{mobs: map[int32]*mob{
+		first.ID: first, second.ID: second, far.ID: far, other.ID: other,
+	}}
+	instance.alertPiglinGroupLocked(first, mobPiglin)
+	if !second.Angry {
+		t.Fatal("nearby piglin should become angry")
+	}
+	if far.Angry || other.Angry {
+		t.Fatal("out-of-range or different kind should not become angry")
+	}
+}

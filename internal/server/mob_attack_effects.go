@@ -93,11 +93,11 @@ func mobIgnoresPlayer(m *mob, player *session) bool {
 	return m.Kind == mobPiglin && !m.Angry && playerWearsGoldArmor(player)
 }
 
-// alertZombifiedPiglinsLocked 让 8 格内的僵尸猪灵一起激怒。
-// 调用方必须持有 entityMu。对照原版僵尸猪灵受击后的群体仇恨。
-func (s *Server) alertZombifiedPiglinsLocked(source *mob) {
+// alertPiglinGroupLocked 让 8 格内的同类猪灵/僵尸猪灵一起激怒。
+// 调用方必须持有 entityMu。对照原版受击后的群体仇恨。
+func (s *Server) alertPiglinGroupLocked(source *mob, kind mobKind) {
 	for _, other := range s.mobs {
-		if other == source || other.Dead || other.Kind != mobZombifiedPiglin ||
+		if other == source || other.Dead || other.Kind != kind ||
 			other.Dim != source.Dim {
 			continue
 		}
