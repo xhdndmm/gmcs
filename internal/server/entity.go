@@ -930,6 +930,10 @@ func (s *Server) tickMobs(players []*session) {
 			continue
 		}
 		mobWorld := s.worldFor(m.Dim)
+		fluidMoved := false
+		if !stats.stationary {
+			fluidMoved = s.mobFluidPush(mobWorld, m)
+		}
 		// 环境燃烧：接触火/岩浆的点燃、着火伤害与入水熄灭（原版 Entity.baseTick
 		// 与 BaseFireBlock 的方块内效果）。
 		if env, ok := s.tickMobEnvironment(mobWorld, m); ok {
@@ -1373,7 +1377,7 @@ func (s *Server) tickMobs(players []*session) {
 			}
 		}
 
-		if moved {
+		if moved || fluidMoved {
 			m.StuckTicks = 0
 		} else if attemptedMove && !stats.aquatic {
 			// 被挡住：积累一段时间后随机侧移一步（简单避障，无寻路）。
@@ -1394,10 +1398,10 @@ func (s *Server) tickMobs(players []*session) {
 		// 避免与行走朝向互相覆盖（原版由 LookControl 与 tickHeadTurn 细分，
 		// gmcs 用同一角度近似）。
 		rotated := false
-		if !moved {
+		if !moved && !fluidMoved {
 			rotated = s.tickMobLook(m, nearestPlayer, playerDistance)
 		}
-		if moved {
+		if moved || fluidMoved {
 			moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
 			insides = append(insides, insideCheck{dim: m.Dim, box: mobBox(m.X, m.Y, m.Z), w: mobWorld})
 			if absAngleDelta(m.Yaw, m.HeadYaw) >= mobHeadYawThreshold {
