@@ -330,3 +330,14 @@ func TestZoglinType(t *testing.T) {
 		t.Fatalf("zoglin stats = %+v", stats)
 	}
 }
+
+// TestPiglinBruteType 验证猪灵蛮兵为 50 生命的高伤害敌对生物。
+func TestPiglinBruteType(t *testing.T) {
+	stats := mobKinds[mobPiglinBrute]
+	if stats.name != "minecraft:piglin_brute" || stats.health != 50 || stats.damage != 7 {
+		t.Fatalf("piglin brute stats = %+v", stats)
+	}
+	if mobNeutralUntilProvoked(mobPiglinBrute) {
+		t.Fatal("piglin brute should always be hostile")
+	}
+}
