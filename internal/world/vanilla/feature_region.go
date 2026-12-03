@@ -217,8 +217,12 @@ func (r *Router) applyRegionFeatures(chunk *GeneratedChunk, biomes *BiomeSource,
 	// 8 个邻域区块的 base chunk + 地物互相独立，使用各自求值会话并行生成。
 	// 共享 featureCache/featureRegistry（内部有锁），降低冷启动延迟。
 	if _, err := r.Biomes(); err == nil {
+		type neighborResult struct {
+			dx, dz int
+			result *featureResult
+		}
 		jobs := make(chan [2]int, 8)
-		results := make(chan *featureResult, 8)
+		results := make(chan neighborResult, 8)
 		for dz := -1; dz <= 1; dz++ {
 			for dx := -1; dx <= 1; dx++ {
 				if dx == 0 && dz == 0 {
@@ -232,12 +236,23 @@ func (r *Router) applyRegionFeatures(chunk *GeneratedChunk, biomes *BiomeSource,
 			go func() {
 				session := r.NewSession()
 				for delta := range jobs {
-					results <- session.ensureFeatureResult(chunk.ChunkX+delta[0], chunk.ChunkZ+delta[1], nil, nil)
+					results <- neighborResult{dx: delta[0], dz: delta[1], result: session.ensureFeatureResult(chunk.ChunkX+delta[0], chunk.ChunkZ+delta[1], nil, nil)}
 				}
 			}()
 		}
+		var ordered [3][3]*featureResult
 		for i := 0; i < 8; i++ {
-			apply(<-results)
+			result := <-results
+			ordered[result.dx+1][result.dz+1] = result.result
+		}
+		// 按固定 dx/dz 顺序合并，保证重叠写入的覆盖顺序与串行实现一致。
+		for dz := -1; dz <= 1; dz++ {
+			for dx := -1; dx <= 1; dx++ {
+				if dx == 0 && dz == 0 {
+					continue
+				}
+				apply(ordered[dx+1][dz+1])
+			}
 		}
 		return
 	}
