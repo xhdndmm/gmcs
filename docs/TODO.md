@@ -1714,6 +1714,9 @@
       尚未与官方逐方块对拍、Beardifier 密度阶段精确偏移、地下结构覆盖面）；
       carver 多类交互残差尚未收敛；真实客户端渲染与数小时级
       运行验证未做。
+      2026-12-03：Beardifier 的纯计算核心（`beardifier.go`）已按 1.21.11
+      `eud` 复刻并加入单元测试；尚未接入 NOISE 阶段，`adaptStructureTerrain`
+      仍为生成后近似。
 
 - [x] 实际测试中的悬空 sculk/滴水石/草花已修复：sculk 增加 `canSpreadFrom`
   与支撑检查、滴水石增加洞穴支撑搜索、`simple_block` 增加地表支撑检查、
