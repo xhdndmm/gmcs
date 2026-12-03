@@ -21,6 +21,7 @@ var spawnerMobs = map[string]mobKind{
 	"minecraft:bogged":      mobBogged,
 	"minecraft:witch":       mobWitch,
 	"minecraft:pillager":    mobPillager,
+	"minecraft:vindicator":  mobVindicator,
 	"minecraft:shulker":     mobShulker,
 }
 

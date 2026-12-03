@@ -542,3 +542,19 @@ func TestPillagerType(t *testing.T) {
 		t.Fatal("pillager did not receive crossbow")
 	}
 }
+
+// TestVindicatorType 验证卫道士类型、铁斧装备与刷怪笼映射。
+func TestVindicatorType(t *testing.T) {
+	if mobKinds[mobVindicator].name != "minecraft:vindicator" || mobKinds[mobVindicator].damage != 5 {
+		t.Fatalf("vindicator stats = %+v", mobKinds[mobVindicator])
+	}
+	if spawnerMobs["minecraft:vindicator"] != mobVindicator {
+		t.Fatal("vindicator spawner mapping incorrect")
+	}
+	instance := &Server{}
+	vindicator := &mob{Kind: mobVindicator}
+	instance.rollMobEquipment(vindicator)
+	if !isItem(vindicator.Equipment[protocol.EquipmentMainHand], "minecraft:iron_axe") {
+		t.Fatal("vindicator did not receive iron axe")
+	}
+}

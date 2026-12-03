@@ -39,6 +39,10 @@ func (s *Server) rollMobEquipment(m *mob) {
 		if stack, err := item.FromName("minecraft:crossbow", 1); err == nil {
 			m.Equipment[protocol.EquipmentMainHand] = stack
 		}
+	case mobVindicator:
+		if stack, err := item.FromName("minecraft:iron_axe", 1); err == nil {
+			m.Equipment[protocol.EquipmentMainHand] = stack
+		}
 	case mobPiglinBrute:
 		// 猪灵蛮兵默认持金斧（仅显示，近战伤害使用 mobStats）。
 		if stack, err := item.FromName("minecraft:golden_axe", 1); err == nil {
