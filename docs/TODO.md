@@ -37,7 +37,7 @@
 
 - [~] **原版区块生成器逐方块收敛（长期总项目）**
   - [~] 阶段 3e 区块级地形填充与含水层残差
-  - [~] 阶段 4b cave/canyon 雕刻器逐方块残差
+  - [x] 阶段 4b cave/canyon 雕刻器逐方块残差
   - [~] 阶段 4c 树木/树叶 `distance`/geode/iceberg/dripstone/sculk 等残差
   - [~] 结构运行时：Beardifier 密度阶段精确偏移、地下结构覆盖面
   - [ ] 区块 (0,0) 之外的逐方块验证
