@@ -82,3 +82,21 @@ func TestStrayArrowUsesSlowness(t *testing.T) {
 		t.Fatalf("skeleton potion = %d, want 0", got)
 	}
 }
+
+// TestHuskAttackAppliesHunger 验证尸壳命中附加饥饿，时长按难度缩放。
+func TestHuskAttackAppliesHunger(t *testing.T) {
+	cases := []struct {
+		difficulty uint8
+		want       int32
+	}{
+		{1, 105}, // easy: 140 * 0.75
+		{2, 140}, // normal
+		{3, 210}, // hard: 140 * 1.5
+	}
+	for _, c := range cases {
+		effect, ok := mobAttackEffectFor(mobHusk, c.difficulty)
+		if !ok || effect.id != registry.MobEffectHunger || effect.duration != c.want {
+			t.Fatalf("husk difficulty %d = %+v, ok=%v; want hunger %d", c.difficulty, effect, ok, c.want)
+		}
+	}
+}

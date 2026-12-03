@@ -11,7 +11,6 @@ import (
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
-	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -1062,8 +1061,8 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 	s.broadcastToNearby(attack.dim, protocol.EncodeAnimate(attack.mobID, 0), attack.x, attack.z, s.playerSnapshot())
 	position := [3]float64{attack.x, attack.y + 1, attack.z}
 	s.damagePlayer(attack.player, attack.damage, attack.name, attack.mobID, s.mobAttackDamageTypeID, &position)
-	if attack.kind == mobCaveSpider {
-		if packet := attack.player.applyEffect(registry.MobEffectPoison, 7*20, 0, false); packet != nil {
+	if effect, ok := mobAttackEffectFor(attack.kind, s.difficultyID()); ok {
+		if packet := attack.player.applyEffect(effect.id, effect.duration, effect.amplifier, false); packet != nil {
 			attack.player.tryWrite(packet)
 		}
 	}
