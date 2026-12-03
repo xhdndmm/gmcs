@@ -915,3 +915,10 @@ func TestDolphinType(t *testing.T) {
 		t.Fatalf("dolphin stats = %+v", mobKinds[mobDolphin])
 	}
 }
+
+// TestPandaType 验证熊猫中立与高伤害。
+func TestPandaType(t *testing.T) {
+	if mobKinds[mobPanda].name != "minecraft:panda" || mobKinds[mobPanda].damage != 6 || !mobNeutralUntilProvoked(mobPanda) {
+		t.Fatalf("panda stats = %+v", mobKinds[mobPanda])
+	}
+}
