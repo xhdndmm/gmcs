@@ -912,6 +912,28 @@ func (s *Server) tickMobs(players []*session) {
 					attemptedMove = true
 					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
 				}
+			case mobGhast:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				switch {
+				case clear && nearestDistance >= 8 && nearestDistance <= 32:
+					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						arrows = append(arrows, pendingArrow{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
+							typeID: s.largeFireballTypeID, speed: 0.4, name: "a fireball",
+							flame: true, noDrop: true,
+						})
+					}
+				default:
+					attemptedMove = true
+					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
+				}
 			case mobCreeper:
 				clear := nearestDistance <= creeperResetRange && math.Abs(py-m.Y) < 3 &&
 					attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)

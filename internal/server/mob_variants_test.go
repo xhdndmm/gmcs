@@ -371,3 +371,33 @@ func TestBlazeFiresSmallFireball(t *testing.T) {
 		t.Fatalf("fireball type/flame/noDrop = %d/%v/%v", projectile.TypeID, projectile.Flame, projectile.NoDrop)
 	}
 }
+
+// TestGhastFiresLargeFireball 验证恶魂发射大火球投射物。
+func TestGhastFiresLargeFireball(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "GhastFire")
+	if instance.largeFireballTypeID == 0 {
+		t.Skip("large fireball entity type missing")
+	}
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 14)
+	ghast := instance.addMob(world.DimensionOverworld, mobGhast, px, py, pz+10)
+	ghast.ShootCooldown = 0
+	instance.tick()
+	instance.entityMu.Lock()
+	var projectile *arrowEntity
+	for _, a := range instance.arrows {
+		projectile = a
+		break
+	}
+	instance.entityMu.Unlock()
+	if projectile == nil {
+		t.Fatal("ghast did not fire")
+	}
+	if projectile.TypeID != instance.largeFireballTypeID || !projectile.Flame || !projectile.NoDrop {
+		t.Fatalf("fireball type/flame/noDrop = %d/%v/%v", projectile.TypeID, projectile.Flame, projectile.NoDrop)
+	}
+}

@@ -235,6 +235,11 @@ func (s *Server) resolveMobRegistryIDs() {
 	} else {
 		slog.Warn("缺少小火球实体类型，烈焰人将只进行近战")
 	}
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:fireball"); ok {
+		s.largeFireballTypeID = id
+	} else {
+		slog.Warn("缺少大火球实体类型，恶魂将只进行近战")
+	}
 	if id, ok := staticLookup("minecraft:entity_type", "minecraft:splash_potion"); ok {
 		s.splashPotionTypeID = id
 	} else {

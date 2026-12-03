@@ -190,6 +190,7 @@ type Server struct {
 	arrowTypeID           int32
 	tridentTypeID         int32
 	smallFireballTypeID   int32
+	largeFireballTypeID   int32
 	splashPotionTypeID    int32
 	lingeringPotionTypeID int32
 	soundArrowShoot       int32
