@@ -134,6 +134,12 @@ type session struct {
 	crossbowItemID   int32
 	crossbowStart    time.Time
 
+	// 三叉戟投掷蓄力状态。
+	tridentCharging bool
+	tridentSlot     int
+	tridentItemID   int32
+	tridentStart    time.Time
+
 	// 盾牌格挡状态：伤害结算在 Tick 线程读取，因此用原子字段发布。
 	blocking    atomic.Bool
 	blockSlot   atomic.Int32

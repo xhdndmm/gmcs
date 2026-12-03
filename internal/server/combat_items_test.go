@@ -316,3 +316,34 @@ func TestCrossbowFiresArrow(t *testing.T) {
 		t.Fatalf("arrow count after shot = %d", player.inventory.Get(arrowSlot).Count)
 	}
 }
+
+// TestPlayerThrowsTrident 验证玩家蓄力后投掷三叉戟并消耗物品。
+func TestPlayerThrowsTrident(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.StartingItems = config.StringList{"minecraft:trident*1"}
+	instance, _ := joinServer(t, cfg, "TridentThrower")
+	if instance.tridentTypeID == 0 {
+		t.Skip("trident entity type missing")
+	}
+	player := findSession(t, instance, "TridentThrower")
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	player.setPlayerPosition(spawnX, spawnY, spawnZ, 0, 0)
+	instance.handleUseItem(player, 0)
+	player.tridentStart = time.Now().Add(-2 * time.Second)
+	instance.releaseUseItem(player)
+	instance.entityMu.Lock()
+	var projectile *arrowEntity
+	for _, a := range instance.arrows {
+		projectile = a
+		break
+	}
+	instance.entityMu.Unlock()
+	if projectile == nil || projectile.TypeID != instance.tridentTypeID || projectile.ItemID != tridentItemID() {
+		t.Fatalf("trident projectile = %+v", projectile)
+	}
+	if stack := player.inventory.Get(player.selectedHotbarSlot()); !stack.IsEmpty() {
+		t.Fatalf("trident not consumed: %+v", stack)
+	}
+}

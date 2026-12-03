@@ -41,6 +41,9 @@ const (
 	crossbowChargeTime = 1250 * time.Millisecond
 	crossbowArrowSpeed = 3.15
 	crossbowDamage     = 6.0
+	tridentChargeTime  = time.Second
+	tridentThrowSpeed  = 2.5
+	tridentThrowDamage = 8.0
 	// shieldBlockFireTicks 是火矢命中后的着火时长（5 秒）。
 	arrowFlameTicks = 5 * 20
 )
@@ -52,6 +55,9 @@ func (s *Server) releaseUseItem(player *session) {
 	}
 	if player.crossbowCharging {
 		s.firePlayerCrossbow(player)
+	}
+	if player.tridentCharging {
+		s.firePlayerTrident(player)
 	}
 	player.cancelUseItem()
 }
@@ -156,6 +162,42 @@ func (s *Server) firePlayerBow(player *session) {
 	if !creative && !unbreakingSavesDurability(s, bow, false) {
 		player.damageInventoryItem(slot, 1)
 	}
+}
+
+// firePlayerTrident 在蓄力完成时投掷三叉戟。
+// 原版三叉戟还有忠诚/引雷/穿刺等附魔，当前实现基础投掷与拾取。
+func (s *Server) firePlayerTrident(player *session) {
+	if !s.arrowsEnabled || s.tridentTypeID == 0 {
+		return
+	}
+	slot := player.tridentSlot
+	trident := player.inventory.Get(slot)
+	if trident.IsEmpty() || trident.ItemID != player.tridentItemID {
+		return
+	}
+	if name, ok := registry.ItemName(trident.ItemID); !ok || name != "minecraft:trident" {
+		return
+	}
+	if time.Since(player.tridentStart) < tridentChargeTime {
+		return
+	}
+	x, y, z, yaw, pitch := player.playerPosition()
+	yawRad := float64(yaw) * math.Pi / 180
+	pitchRad := float64(pitch) * math.Pi / 180
+	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
+	dirY := -math.Sin(pitchRad)
+	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
+	projectile := s.spawnProjectile(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+		dirX*tridentThrowSpeed, dirY*tridentThrowSpeed, dirZ*tridentThrowSpeed,
+		tridentThrowDamage, player.entityID, 0, false, 0,
+		s.tridentTypeID, tridentItemID(), "a trident")
+	if projectile == nil {
+		return
+	}
+	s.consumeItemAt(player, slot)
+	s.broadcastToNearby(player.dimensionID(),
+		protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryPlayer, player.entityID, 1, 1, 0),
+		x, z, s.playerSnapshot())
 }
 
 // firePlayerCrossbow 在释放使用键时完成弩的发射。
