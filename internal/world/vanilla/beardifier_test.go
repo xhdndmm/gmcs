@@ -10,13 +10,28 @@ import (
 )
 
 func TestInvSqrtApproxMatchesMth(t *testing.T) {
-	// 参考值由 1.21.11 的 Mth.invsqrt(double) 公式独立计算。
-	for _, value := range []float64{0.125, 0.5, 1, 2, 16, 144, 1e6} {
-		got := invSqrtApprox(value)
-		// 只要求与真实倒平方根在一个很宽的量级内，防止位常量/迭代写错。
-		if math.Abs(got-1/math.Sqrt(value))/got > 0.01 {
-			t.Fatalf("invSqrtApprox(%g)=%g，与参考量级偏差过大", value, got)
+	// 参考值由 1.21.11 Mth.invsqrt(double) 的位常量 + 一次牛顿迭代算出，
+	// 用于锁死位常量、运算顺序和 magic number。
+	want := map[float64]float64{
+		0.125: 2.8277186031818555,
+		0.5:   1.4138593015909278,
+		1:     0.9983081427118145,
+		2:     0.7069296507954639,
+		16:    0.2495770356779536,
+		144:   0.08323819628108522,
+	}
+	for value, expected := range want {
+		if got := invSqrtApprox(value); math.Abs(got-expected) > 1e-15 {
+			t.Fatalf("invSqrtApprox(%g)=%.17g, want %.17g", value, got, expected)
 		}
+	}
+}
+
+func TestBeardKernelZeroOffset(t *testing.T) {
+	// beardKernelOffset(0,0,0,0) = -0.5*invsqrt(0.125)/2 * exp(-0.5/16)。
+	want := -0.5 * 2.8277186031818555 / 2 * math.Exp(-0.5/16)
+	if got := beardKernelOffset(0, 0, 0, 0); math.Abs(got-want) > 1e-15 {
+		t.Fatalf("beardKernelOffset(0,0,0,0)=%.17g, want %.17g", got, want)
 	}
 }
 
