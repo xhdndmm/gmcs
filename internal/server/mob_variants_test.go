@@ -289,3 +289,36 @@ func TestTridentBlockHitDropsTrident(t *testing.T) {
 		t.Fatal("trident was not dropped after hitting a block")
 	}
 }
+
+// TestSilverfishHideAndInfestedBreak 验证蠹虫可发现 infested 方块，
+// 且方块被破坏时生成蠹虫。
+func TestSilverfishHideAndInfestedBreak(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "Silverfish")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	x, y, z := int(math.Floor(px))+2, int(math.Floor(py))+2, int(math.Floor(pz))
+	state, err := registry.BlockStateID("minecraft:infested_stone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := instance.testWorld()
+	w.SetBlock(x, y, z, state)
+	hidden := instance.addMob(world.DimensionOverworld, mobSilverfish, float64(x)+1, float64(y), float64(z)+0.5)
+	if !instance.silverfishCanHide(w, hidden) {
+		t.Fatal("silverfish did not find nearby infested block")
+	}
+	instance.removeBlockAndBroadcast(world.DimensionOverworld, w, x, y, z, state)
+	instance.entityMu.Lock()
+	count := 0
+	for _, m := range instance.mobs {
+		if m.Kind == mobSilverfish {
+			count++
+		}
+	}
+	instance.entityMu.Unlock()
+	if count != 2 {
+		t.Fatalf("silverfish count = %d, want 2", count)
+	}
+}

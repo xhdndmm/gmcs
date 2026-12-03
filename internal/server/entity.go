@@ -904,6 +904,11 @@ func (s *Server) tickMobs(players []*session) {
 			}
 		} else {
 			switch {
+			case m.Kind == mobSilverfish && s.nextRandom()%100 == 0 && s.silverfishCanHide(mobWorld, m):
+				// 蠹虫空闲时钻进附近的 infested 方块（原版 MergeWithStoneGoal）。
+				delete(s.mobs, id)
+				removals = append(removals, id)
+				continue
 			case stats.aquatic:
 				// 水生生物：在水体内三维游动（受击后加速游动）。
 				swimSpeed := stats.walkSpeed
