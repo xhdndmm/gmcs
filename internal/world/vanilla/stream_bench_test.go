@@ -63,3 +63,43 @@ func BenchmarkGenerateChunkSequentialNoStructures(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkGenerateChunkRings 按玩家视距的环形顺序生成 21×21 区块，
+// 模拟真实区块流式预取；用于评估共享地物/基础地形缓存容量。
+func BenchmarkGenerateChunkRings(b *testing.B) {
+	data, err := Load()
+	if err != nil {
+		b.Fatalf("加载数据失败：%v", err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 1234)
+	if err != nil {
+		b.Fatalf("构造路由表失败：%v", err)
+	}
+	type pos struct{ x, z int }
+	positions := make([]pos, 0, 21*21)
+	for ring := 0; ring <= 10; ring++ {
+		for dx := -ring; dx <= ring; dx++ {
+			for dz := -ring; dz <= ring; dz++ {
+				if max(absBenchInt(dx), absBenchInt(dz)) != ring {
+					continue
+				}
+				positions = append(positions, pos{x: dx, z: dz})
+			}
+		}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		p := positions[i%len(positions)]
+		if _, err := router.GenerateChunk(p.x, p.z); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func absBenchInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}

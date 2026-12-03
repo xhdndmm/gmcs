@@ -50,7 +50,7 @@ func (c *featureResultCache) peek(key chunkCoord) *featureResultEntry {
 
 // clear 丢弃所有已完成/进行中的结果引用。进行中的 entry 仍可由其调用方
 // 安全完成，只是不再留在缓存里；本方法用锁保证与 get/peek 并发安全。
-const preparedCacheLimit = 64
+const preparedCacheLimit = 32
 
 // setPrepared 保存一个已应用自身地物的区块，并限制 prepared 区块数量。
 func (c *featureResultCache) setPrepared(key chunkCoord, result *featureResult, chunk *GeneratedChunk) {
