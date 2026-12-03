@@ -80,3 +80,30 @@ func TestBeardifierBuryHalvesVertical(t *testing.T) {
 		t.Fatal("bury/beard_thin 在 4 格上方应有偏移")
 	}
 }
+
+func TestChunkSamplerBeardOffset(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box := beardBox{MinX: 4, MinY: 50, MinZ: 4, MaxX: 8, MaxY: 70, MaxZ: 8}
+	beard := NewBeardifier([]beardRigid{{box: box, terrainAdjustment: "minecraft:beard_box"}}, nil)
+	if beard == nil {
+		t.Fatal("Beardifier 不应为空")
+	}
+	sampler := router.NewChunkSampler(0, 0)
+	base := sampler.Density(6, 60, 6)
+	sampler.SetBeard(beard)
+	got := sampler.Density(6, 60, 6)
+	want := base + beard.Offset(6, 60, 6)
+	if math.Abs(got-want) > 1e-12 {
+		t.Fatalf("Density 未叠加 Beardifier：got=%g want=%g", got, want)
+	}
+	if math.Abs(got-base) < 1e-12 {
+		t.Fatal("结构内部的 Beardifier 偏移不应为 0")
+	}
+}

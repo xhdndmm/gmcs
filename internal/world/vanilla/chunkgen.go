@@ -234,9 +234,16 @@ func (r *Router) GenerateChunk(chunkX, chunkZ int) (*GeneratedChunk, error) {
 }
 
 func (r *Router) generateBaseChunk(chunkX, chunkZ int) (*GeneratedChunk, *BiomeSource, error) {
+	return r.generateBaseChunkWithBeard(chunkX, chunkZ, nil)
+}
+
+// generateBaseChunkWithBeard 与 generateBaseChunk 相同，但在密度阶段叠加
+// Beardifier 偏移。结构运行时在算出结构片段后调用它重新生成一次基础地形。
+func (r *Router) generateBaseChunkWithBeard(chunkX, chunkZ int, beard *Beardifier) (*GeneratedChunk, *BiomeSource, error) {
 	setting := r.setting
 	chunk := NewGeneratedChunk(chunkX, chunkZ, setting.MinY, setting.Height)
 	sampler := r.NewChunkSampler(chunkX, chunkZ)
+	sampler.SetBeard(beard)
 	aquifer := sampler.Aquifer()
 
 	stone := SurfaceBlock{Name: qualify(setting.DefaultBlock)}

@@ -68,6 +68,7 @@ type ChunkSampler struct {
 	originZ   int
 	interp    []*Node
 	aquifer   *Aquifer
+	beard     *Beardifier
 }
 
 // NewChunkSampler 为指定区块预计算 lattice。返回后该 sampler 即为可用的
@@ -186,9 +187,19 @@ func (s *ChunkSampler) InterpolatedNodes() int {
 	return len(s.interp)
 }
 
+// SetBeard 为本次区块生成绑定结构 Beardifier；nil 表示不做结构地形偏移。
+// 与结构开始高度不同，Beardifier 只改变逐方块最终密度，不影响密度函数图本身。
+func (s *ChunkSampler) SetBeard(beard *Beardifier) {
+	s.beard = beard
+}
+
 // Density 返回 final_density 在给定坐标的取值（必须位于该区块的 x/z 范围内）。
 func (s *ChunkSampler) Density(x, y, z int) float64 {
-	return s.evaluator.Evaluate(s.evaluator.finalDensity, Context{X: x, Y: y, Z: z})
+	density := s.evaluator.Evaluate(s.evaluator.finalDensity, Context{X: x, Y: y, Z: z})
+	if s.beard != nil {
+		density += s.beard.Offset(x, y, z)
+	}
+	return density
 }
 
 // Solid 返回该坐标是否实心（final_density > 0）。
