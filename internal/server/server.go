@@ -228,9 +228,11 @@ type Server struct {
 	frames          map[int32]*frameEntity
 	// 结构刷怪笼扫描计数（每 20 tick 一次）。
 	spawnerTicks int
-	// 末影龙（受 entityMu 保护）；最小 Boss 实现。
-	dragonTypeID int32
-	dragon       *dragonEntity
+	// 末影龙与末地水晶（受 entityMu 保护）。
+	dragonTypeID     int32
+	endCrystalTypeID int32
+	dragon           *dragonEntity
+	dragonCrystals   []*endCrystal
 
 	// 掉落物系统（注册表缺少物品实体类型或拾取音效时禁用）。
 	itemTypeID      int32

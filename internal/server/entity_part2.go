@@ -704,6 +704,10 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	px, py, pz, _, _ := player.playerPosition()
 
+	if s.tryAttackDragonCrystal(player, targetID) {
+		return
+	}
+
 	s.entityMu.Lock()
 	if s.dragon != nil && s.dragon.ID == targetID {
 		dragon := s.dragon

@@ -278,6 +278,9 @@ func (s *Server) resolveMobRegistryIDs() {
 	if dragonType, ok := staticLookup("minecraft:entity_type", "minecraft:ender_dragon"); ok {
 		s.dragonTypeID = dragonType
 	}
+	if crystalType, ok := staticLookup("minecraft:entity_type", "minecraft:end_crystal"); ok {
+		s.endCrystalTypeID = crystalType
+	}
 	if frameType, ok := staticLookup("minecraft:entity_type", "minecraft:item_frame"); ok {
 		s.itemFrameTypeID = frameType
 	} else {

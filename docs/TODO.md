@@ -58,7 +58,10 @@
 
 - [~] **更多生物**：剩余自然生成接入、特殊 AI、载具等；当前 53 种已覆盖
   基础类型，继续增加种类边际收益较低。
-- [ ] 末影龙水晶/栖息/龙息/BossBar
+- [x] 末影龙水晶/栖息/龙息/BossBar（2026-12-03）：10 颗末地水晶生成、
+  每 10 tick 为 32 格内的龙治疗；600 tick 盘旋后进入 200 tick 栖息，
+  每 20 tick 对 12 格内玩家造成 2 点龙息伤害；Boss Event 血条随龙生命值同步。
+  路径点 AI/水晶光束仍为近似，未逐字节移植
 - [x] 凋灵 BOSS 血条/三阶段（2026-12-03）：Boss Event 血条按维度同步，
   半血/四分之一血进入护甲/狂暴阶段（受伤倍率 50%/25%，凋灵头颅冷却缩短）；
   血条数据包已用 1.21.11 客户端解码 oracle 验证
@@ -1580,7 +1583,8 @@
     carver / feature 与 nether 多噪声群系参数表；基岩顶按维度边界补齐。
   - [x] **末地原版地形**：复用 end noise settings / density / surface_rule；
     实现 `end_islands` 密度函数与 TheEndBiomeSource 五群系选择。
-    末地城/折跃门基础模板已接入；末影龙仅有环绕实体，无水晶/栖息/龙息/BossBar。
+    末地城/折跃门基础模板已接入；末影龙已有水晶/治疗/栖息/龙息/BossBar，
+  但路径点 AI 与水晶光束仍为近似。
   - [x] **结构数据与模板解析基础**：新增 `tools/genstructures`，从官方 jar 提取
     `worldgen/structure`、`worldgen/structure_set`、`worldgen/template_pool` 与
     `structure/*.nbt`；实现 NBT（全部标签类型）、结构模板 palette/blocks、
@@ -1592,7 +1596,7 @@
   - [~] **末地城基础拼装**：已加入 `end_city` 分支，用官方
     base_floor/second_floor_1/third_floor_1/third_roof 模板拼装；桥梁、
     塔楼递归、船、末影龙/折跃门 NBT 仍未完整移植；末影龙仅实现了
-    基础环绕实体与近战受伤，无水晶/栖息/龙息/BossBar。
+    基础环绕实体与近战受伤；2026-12-03 补齐水晶/治疗/栖息/龙息/BossBar。
   - [~] **结构运行时剩余**：已加入矿洞/要塞专用生成器、`concentric_rings`
     结构集、矿洞 `legacy_type_3` 频率过滤、结构模板方块实体与基础战利品表、
     末地折跃门方块传送；已加入 `beard_thin/beard_box/bury` 的生成后支撑近似

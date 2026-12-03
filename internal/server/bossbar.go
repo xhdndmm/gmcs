@@ -26,14 +26,23 @@ const (
 	witherBossOverlay  = protocol.BossBarOverlayProgress
 	witherBossFlags    = uint8(0)
 	witherBossTitleKey = "entity.minecraft.wither"
+
+	dragonBossColor    = protocol.BossBarColorPink
+	dragonBossOverlay  = protocol.BossBarOverlayProgress
+	dragonBossFlags    = uint8(protocol.BossBarFlagDarkenSky | protocol.BossBarFlagPlayBossMusic)
+	dragonBossTitleKey = "entity.minecraft.ender_dragon"
 )
 
 // bossBarView 是某一 tick 的 Boss 血条快照（在 entityMu 内读取）。
 type bossBarView struct {
-	id     int32
-	uuid   [16]byte
-	dim    world.Dimension
-	health float32
+	id       int32
+	uuid     [16]byte
+	dim      world.Dimension
+	health   float32
+	titleKey string
+	color    int32
+	overlay  int32
+	flags    uint8
 }
 
 // witherPhase 返回 Wither 的阶段：0（>50%）、1（25%–50%）、2（≤25%）。
@@ -65,32 +74,42 @@ func mobDamageMultiplier(m *mob) float32 {
 	}
 }
 
-// witherBossBarSnapshot 返回当前所有存活 Wither 的血条快照。
+// bossBarSnapshot 返回当前所有存活 Wither/末影龙的血条快照。
 // 由 tickMobs 在 entityMu 解锁后调用。
-func (s *Server) witherBossBarSnapshot() []bossBarView {
+func (s *Server) bossBarSnapshot() []bossBarView {
 	s.entityMu.Lock()
-	bars := make([]bossBarView, 0, 1)
+	bars := make([]bossBarView, 0, 2)
 	for _, m := range s.mobs {
 		if m.Kind != mobWither || m.Dead {
 			continue
 		}
-		maxHealth := mobKinds[m.Kind].health
-		health := float32(0)
-		if maxHealth > 0 {
-			health = m.Health / maxHealth
-		}
 		bars = append(bars, bossBarView{
 			id: m.ID, uuid: m.UUID, dim: m.Dim,
-			health: float32(math.Max(0, math.Min(1, float64(health)))),
+			health:   bossHealthFraction(m.Health, mobKinds[m.Kind].health),
+			titleKey: witherBossTitleKey, color: witherBossColor, overlay: witherBossOverlay, flags: witherBossFlags,
+		})
+	}
+	if s.dragon != nil && !s.dragon.Dead {
+		bars = append(bars, bossBarView{
+			id: s.dragon.ID, uuid: s.dragon.UUID, dim: s.dragon.Dim,
+			health:   bossHealthFraction(s.dragon.Health, dragonMaxHealth),
+			titleKey: dragonBossTitleKey, color: dragonBossColor, overlay: dragonBossOverlay, flags: dragonBossFlags,
 		})
 	}
 	s.entityMu.Unlock()
 	return bars
 }
 
+func bossHealthFraction(health, maxHealth float32) float32 {
+	if maxHealth <= 0 {
+		return 0
+	}
+	return float32(math.Max(0, math.Min(1, float64(health/maxHealth))))
+}
+
 // syncBossBars 把当前 Boss 血条同步给在线玩家。
 func (s *Server) syncBossBars(players []*session) {
-	bars := s.witherBossBarSnapshot()
+	bars := s.bossBarSnapshot()
 	for _, player := range players {
 		if player.isJoined() {
 			player.syncBossBars(bars)
@@ -124,7 +143,7 @@ func (s *session) syncBossBars(bars []bossBarView) {
 		seen, ok := s.bossBars[id]
 		if !ok || seen.uuid != bar.uuid {
 			packets = append(packets, protocol.EncodeBossBarAddTranslatable(
-				bar.uuid, witherBossTitleKey, bar.health, witherBossColor, witherBossOverlay, witherBossFlags))
+				bar.uuid, bar.titleKey, bar.health, bar.color, bar.overlay, bar.flags))
 			s.bossBars[id] = bossBarSeen{uuid: bar.uuid, health: bar.health}
 			continue
 		}
