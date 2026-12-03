@@ -22,7 +22,8 @@ import (
 // 跨区块移动时增量发送新区块，并卸载超出 视距+2 的旧区块。
 //
 // sentChunks / chunkQueue 由会话 goroutine 与后台区块流 worker 共享，
-// 统一由 session.chunkMu 保护；centerChunk 仅由会话 goroutine 访问。
+// 统一由 session.chunkMu 保护；centerChunk 在 /tp 指定目标玩家时也会由
+// 命令执行者的 goroutine 访问，因此读写都必须持锁。
 
 // viewDistance 返回该会话使用的区块视距（正方形半径）。
 func (s *session) viewDistance() int {
@@ -140,7 +141,7 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 			s.forgetChunkSent(pos)
 		}
 	}
-	s.centerChunk = world.ChunkPos{X: centerX, Z: centerZ}
+	s.setChunkCenter(world.ChunkPos{X: centerX, Z: centerZ})
 	return nil
 }
 
@@ -266,11 +267,27 @@ func (s *session) stopChunkStream() {
 	})
 }
 
+// chunkCenter 返回最近一次同步的区块中心。centerChunk 由 chunkMu 保护，
+// 因为 /tp 指定目标玩家时由命令执行者的 goroutine 调用 syncChunks。
+func (s *session) chunkCenter() world.ChunkPos {
+	s.chunkMu.Lock()
+	center := s.centerChunk
+	s.chunkMu.Unlock()
+	return center
+}
+
+func (s *session) setChunkCenter(center world.ChunkPos) {
+	s.chunkMu.Lock()
+	s.centerChunk = center
+	s.chunkMu.Unlock()
+}
+
 // updateChunks 在玩家跨越区块边界时增量同步区块；写失败时关闭连接。
 func (s *session) updateChunks(x, z float64) {
 	centerX := int(math.Floor(x)) >> 4
 	centerZ := int(math.Floor(z)) >> 4
-	if centerX == s.centerChunk.X && centerZ == s.centerChunk.Z {
+	center := s.chunkCenter()
+	if centerX == center.X && centerZ == center.Z {
 		return
 	}
 	if err := s.writePacket(protocol.EncodeSetCenterChunk(int32(centerX), int32(centerZ))); err != nil {

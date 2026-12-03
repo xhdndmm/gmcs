@@ -295,11 +295,11 @@ func TestMovementEffectModifiers(t *testing.T) {
 		t.Fatal("跳跃提升效果未生效")
 	}
 	player.applyEffect(registry.MobEffectSlowFalling, 200, 0, false)
-	player.airborne = true
+	player.airborne.Store(true)
 	player.fallStartY = 200
 	// 缓降在读取世界前就应短路，不累计摔落伤害。
 	player.updateFallState(nil, 0, 64, 0)
-	if player.airborne {
+	if player.airborne.Load() {
 		t.Fatal("缓降效果期间仍保持下落伤害跟踪")
 	}
 }
