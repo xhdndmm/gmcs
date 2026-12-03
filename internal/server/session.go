@@ -224,6 +224,10 @@ type session struct {
 	effects [mobEffectCount]mobEffectInstance
 	// bedSpawn 是通过右键床设置的重生点；由 stateMu 保护。
 	bedSpawn *bedSpawnPoint
+	// sleeping/sleepTicks 是床睡觉状态（状态锁保护）；达到原版 100 tick
+	// 后由服务器 Tick 尝试跳过夜晚。
+	sleeping   bool
+	sleepTicks int
 
 	// 下落跟踪（摔落伤害）：以服务器端地面检测驱动，仅由会话读循环访问。
 	fallStartY float64
@@ -392,6 +396,8 @@ func (s *session) setPlayerPosition(x, y, z float64, yaw, pitch float32) {
 	pose := *s.loadPose()
 	pose.x, pose.y, pose.z, pose.yaw, pose.pitch = x, y, z, yaw, pitch
 	s.pose.Store(&pose)
+	s.sleeping = false
+	s.sleepTicks = 0
 	s.stateMu.Unlock()
 	// 玩家进入方块（压力板）：与原版实体移动后调用 checkInsideBlocks 一致。
 	if s.server != nil {
