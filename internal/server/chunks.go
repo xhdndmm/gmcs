@@ -58,7 +58,12 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 		}
 	}
 
-	const immediateRadius = 3
+	// 小视距（测试/小服务器）一次性发送全部区块；生产视距只同步中心
+	// 区块，其余由后台流式发送，避免登录时串行生成数十个冷区块。
+	immediateRadius := 3
+	if radius > 3 {
+		immediateRadius = 0
+	}
 	const streamPrefetchAhead = 64
 	immediate := len(missing)
 	if radius > immediateRadius {

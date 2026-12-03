@@ -52,7 +52,7 @@ func (c *featureResultCache) peek(key chunkCoord) *featureResultEntry {
 
 // clear 丢弃所有已完成/进行中的结果引用。进行中的 entry 仍可由其调用方
 // 安全完成，只是不再留在缓存里；本方法用锁保证与 get/peek 并发安全。
-const preparedCacheLimit = 32
+const preparedCacheLimit = 16
 
 // setPrepared 保存一个已应用自身地物的区块，并限制 prepared 区块数量。
 func (c *featureResultCache) setPrepared(key chunkCoord, result *featureResult, chunk *GeneratedChunk) {
@@ -250,7 +250,11 @@ func (r *Router) applyRegionFeatures(chunk *GeneratedChunk, biomes *BiomeSource,
 			}
 		}
 		close(jobs)
-		for i := 0; i < 8; i++ {
+		workers := min(2, runtime.GOMAXPROCS(0))
+		if workers < 1 {
+			workers = 1
+		}
+		for i := 0; i < workers; i++ {
 			go func() {
 				session := r.NewSession()
 				for delta := range jobs {
@@ -322,7 +326,7 @@ func (r *Router) prefetchBaseNeighborhoodAt(chunkX, chunkZ int) {
 	}()
 	// 复用固定数量的求值会话；5×5 预取如果每块新建 Router，会重复分配
 	// 求值器/密度网格，反而增加 GC 峰值。
-	workers := min(8, runtime.GOMAXPROCS(0))
+	workers := min(2, runtime.GOMAXPROCS(0))
 	if workers < 1 {
 		workers = 1
 	}

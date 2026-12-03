@@ -25,7 +25,7 @@ type baseChunkCache struct {
 	limit   int
 }
 
-const baseChunkCacheLimit = 44
+const baseChunkCacheLimit = 28
 
 func newBaseChunkCache(limit int) *baseChunkCache {
 	return &baseChunkCache{

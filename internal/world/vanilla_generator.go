@@ -23,7 +23,10 @@ type VanillaGenerator struct {
 	base      *vanilla.Router
 	pool      sync.Pool
 	heights   sync.Map // ChunkPos -> *[256]int（SurfaceY 按区块缓存）
-	warned    sync.Map // 未收录方块名（只记录一次，避免刷日志）
+	// genSem 限制同时进行的完整区块生成。一个区块内部还会并行预取
+	// 3×3/5×5 基础地形，多个预生成 worker 叠加会瞬间放大内存和 CPU。
+	genSem chan struct{}
+	warned sync.Map // 未收录方块名（只记录一次，避免刷日志）
 }
 
 // NewVanillaGenerator 创建原版算法生成器。数据缺失或解析失败时返回错误；
@@ -43,7 +46,7 @@ func NewVanillaDimensionGenerator(dimension Dimension, settingName string, seed 
 	if err != nil {
 		return nil, err
 	}
-	generator := &VanillaGenerator{dimension: dimension, base: base}
+	generator := &VanillaGenerator{dimension: dimension, base: base, genSem: make(chan struct{}, 1)}
 	generator.pool.New = func() any { return base.NewSession() }
 	return generator, nil
 }
@@ -74,6 +77,8 @@ func (g *VanillaGenerator) SetStructureCacheDir(dir string) {
 
 // GenerateChunk 实现 Generator。
 func (g *VanillaGenerator) GenerateChunk(x, z int) *Chunk {
+	g.genSem <- struct{}{}
+	defer func() { <-g.genSem }()
 	session := g.pool.Get().(*vanilla.Router)
 	defer func() {
 		// 保留 structureTerrain/biomeSetCache 等有界缓存：同一 worker 连续生成

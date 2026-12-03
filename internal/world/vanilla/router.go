@@ -72,7 +72,7 @@ func NewRouter(data *Data, settingName string, seed int64) (*Router, error) {
 		configuredCache:  make(map[string]placedFeature),
 		structureTerrain: make(map[chunkCoord]map[string]*[256]int),
 		regionsEnabled:   true,
-		featureCache:     newFeatureResultCache(64),
+		featureCache:     newFeatureResultCache(32),
 		baseChunkCache:   newBaseChunkCache(baseChunkCacheLimit),
 		surfaceCache:     &surfaceRuleCache{},
 	}
