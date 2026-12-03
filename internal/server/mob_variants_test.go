@@ -631,3 +631,24 @@ func TestBreezeFiresWindCharge(t *testing.T) {
 		t.Fatal("wind charge did not damage player")
 	}
 }
+
+// TestEvokerFangs 验证唤魔者远程尖牙伤害与刷怪笼映射。
+func TestEvokerFangs(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "EvokerFangs")
+	player := findSession(t, instance, "EvokerFangs")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
+	evoker := instance.addMob(world.DimensionOverworld, mobEvoker, px, py, pz+6)
+	evoker.ShootCooldown = 0
+	instance.tick()
+	if health, _, _ := player.healthStatus(); health >= maxPlayerHealth {
+		t.Fatalf("evoker fangs did not damage: health=%v", health)
+	}
+	if spawnerMobs["minecraft:evoker"] != mobEvoker {
+		t.Fatal("evoker spawner mapping incorrect")
+	}
+}

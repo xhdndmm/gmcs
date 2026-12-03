@@ -180,6 +180,7 @@ const (
 	mobVindicator
 	mobWarden
 	mobBreeze
+	mobEvoker
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -215,7 +216,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobBreeze + 1
+const mobKindCount mobKind = mobEvoker + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -408,6 +409,11 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:breeze", health: 30, walkSpeed: 0.055, followRange: 24, damage: 1,
 		experience: 5, hurtSound: "minecraft:entity.breeze.hurt", deathSound: "minecraft:entity.breeze.death",
 		spawnWeight: 0,
+	},
+	mobEvoker: {
+		name: "minecraft:evoker", health: 24, walkSpeed: 0.05, followRange: 24, damage: 6,
+		experience: 10, hurtSound: "minecraft:entity.evoker.hurt", deathSound: "minecraft:entity.evoker.death",
+		spawnWeight: 0,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
@@ -544,10 +550,13 @@ type pendingArrow struct {
 // pendingPotion 是女巫待投掷的喷溅药水（在 entityMu 解锁后生成）。
 // pendingSonicBoom 是监守者待结算的声波攻击。
 type pendingSonicBoom struct {
-	mobID   int32
-	dim     world.Dimension
-	player  *session
-	x, y, z float64
+	mobID    int32
+	dim      world.Dimension
+	player   *session
+	x, y, z  float64
+	damage   float32
+	name     string
+	darkness bool
 }
 
 type pendingPotion struct {
@@ -984,6 +993,23 @@ func (s *Server) tickMobs(players []*session) {
 						sonicBooms = append(sonicBooms, pendingSonicBoom{
 							mobID: m.ID, dim: m.Dim, player: nearest,
 							x: px, y: py, z: pz,
+							damage: 10, name: "a sonic boom", darkness: true,
+						})
+					}
+					break
+				}
+				fallthrough
+			case mobEvoker:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				if clear && nearestDistance >= 2 && nearestDistance <= 12 {
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						sonicBooms = append(sonicBooms, pendingSonicBoom{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: px, y: py, z: pz, damage: 6, name: "Evoker Fangs",
 						})
 					}
 					break
@@ -1229,9 +1255,11 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, boom := range sonicBooms {
 		position := [3]float64{boom.x, boom.y + 1, boom.z}
-		s.damagePlayer(boom.player, 10, "a sonic boom", boom.mobID, s.magicDamageTypeID, &position)
-		if packet := boom.player.applyEffect(registry.MobEffectDarkness, 10*20, 0, false); packet != nil {
-			boom.player.tryWrite(packet)
+		s.damagePlayer(boom.player, boom.damage, boom.name, boom.mobID, s.magicDamageTypeID, &position)
+		if boom.darkness {
+			if packet := boom.player.applyEffect(registry.MobEffectDarkness, 10*20, 0, false); packet != nil {
+				boom.player.tryWrite(packet)
+			}
 		}
 	}
 	for _, potion := range potions {
