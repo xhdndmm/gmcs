@@ -854,3 +854,14 @@ func TestSnowGolemSnowball(t *testing.T) {
 		t.Fatalf("snowball = %+v", projectile)
 	}
 }
+
+// TestBeeSting 验证蜜蜂中立且命中施加中毒。
+func TestBeeSting(t *testing.T) {
+	if !mobNeutralUntilProvoked(mobBee) || !mobKinds[mobBee].flying {
+		t.Fatal("bee neutrality/flying incorrect")
+	}
+	effect, ok := mobAttackEffectFor(mobBee, 2)
+	if !ok || effect.id != registry.MobEffectPoison || effect.duration != 200 {
+		t.Fatalf("bee effect = %+v, ok=%v", effect, ok)
+	}
+}

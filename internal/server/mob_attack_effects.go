@@ -43,6 +43,8 @@ func mobAttackEffectFor(kind mobKind, difficulty uint8) (mobAttackEffect, bool) 
 			id:       registry.MobEffectHunger,
 			duration: int32(140 * difficultySpecialMultiplier(difficulty)),
 		}, true
+	case mobBee:
+		return mobAttackEffect{id: registry.MobEffectPoison, duration: 10 * 20}, true
 	case mobWitherSkeleton:
 		// WitherSkeleton.doHurtTarget：命中施加 200 tick（10 秒）凋零 I。
 		return mobAttackEffect{id: registry.MobEffectWither, duration: 200}, true
@@ -72,7 +74,7 @@ func hoglinKnockback(randomHorizontal, randomVertical float64) (horizontal, vert
 // mobNeutralUntilProvoked 报告生物是否在被激怒前保持中立。
 // 当前实现猪灵：未被玩家攻击时不主动索敌（未模拟金装/以物易物）。
 func mobNeutralUntilProvoked(kind mobKind) bool {
-	return kind == mobPiglin || kind == mobZombifiedPiglin || kind == mobIronGolem || kind == mobSnowGolem
+	return kind == mobPiglin || kind == mobZombifiedPiglin || kind == mobIronGolem || kind == mobSnowGolem || kind == mobBee
 }
 
 // playerWearsGoldArmor 报告玩家四个盔甲槽中是否有金质装备。
