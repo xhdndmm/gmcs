@@ -2203,6 +2203,8 @@ BenchmarkVanillaGeneratorChunk（3 次平均）：约 0.99 s
 - 代价与收益：缓存容量按实际 5×5 预取与环形访问收敛，内存下降近四成；
   连续生成吞吐保持并略有提升，冷启动约 1.2 s；分配量约减半，降低后台
   预生成与 Tick 线程争抢 CPU/触发 GC 的概率。
+- 缓存 map/淘汰序列按容量预分配，中立生物判定改为查表；顺序生成
+  218–221 ms/区块，保留堆仍约 195 MB。
 - 测试：`TestBaseChunkCacheSingleFlight`、`TestRegionFeatureCacheDeterministic`；
   连续生成基准见 `BenchmarkGenerateChunkSequential`。
 
