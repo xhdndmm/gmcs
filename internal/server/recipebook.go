@@ -55,6 +55,8 @@ type recipeBook struct {
 	entries []bookRecipe
 	// specialEntryCount 是追加在普通配方之后的特殊配方显示条目数。
 	specialEntryCount int
+	// specialTargets[bookSpecial index] 是 Place Recipe 的合成格目标。
+	specialTargets [][][]int32
 }
 
 // buildRecipeBook 构建配方书共享数据；注册表数据缺失时保持禁用。
@@ -207,6 +209,10 @@ func (s *Server) buildRecipeBook() {
 		addPacket:         protocol.EncodeRecipeBookAdd(addList, true),
 		entries:           entries,
 		specialEntryCount: len(specialDisplays),
+		specialTargets:    make([][][]int32, len(specialDisplays)),
+	}
+	for i, entry := range specialDisplays {
+		s.recipeBook.specialTargets[i] = entry.Targets
 	}
 	slog.Info("配方书已构建",
 		"propertySets", len(propertySets), "stonecutter", len(stonecutter), "bookEntries", len(addList), "specialEntries", len(specialDisplays))
@@ -267,6 +273,17 @@ func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, u
 			return
 		}
 		for i, ingredient := range recipe.Ingredients {
+			targets[i] = ingredient
+		}
+	case bookSpecial:
+		if int(ref.index) < 0 || int(ref.index) >= len(book.specialTargets) {
+			return
+		}
+		special := book.specialTargets[ref.index]
+		if len(special) > gridCount {
+			return
+		}
+		for i, ingredient := range special {
 			targets[i] = ingredient
 		}
 	default:

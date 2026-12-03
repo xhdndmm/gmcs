@@ -13,8 +13,8 @@ import "gmcs/internal/protocol"
 // 这里为每个已实现的特殊配方提供一条近似显示：
 //   - 原料使用常见代表物品（染料列出全部 16 色；护甲/旗帜等使用白色基础物品）；
 //   - 结果使用基础物品，带组件的实际结果仍由合成格结算；
-//   - 点击特殊配方目前不会自动摆放原料（Place Recipe 只支持普通配方），
-//     客户端仍可看到配方并手动合成。
+//   - 点击特殊配方会通过 Targets 自动摆放原料（护甲染色/旗帜类使用更宽的
+//     候选物品集合），客户端仍可手动调整。
 //
 // 显示数据不参与服务端匹配，纯 UI 元数据。
 
@@ -22,6 +22,9 @@ type specialBookDisplay struct {
 	Display      protocol.RecipeDisplay
 	Category     int32
 	Requirements [][]int32
+	// Targets 是 Place Recipe 的合成格目标；通常与 Requirements 相同，
+	// 护甲染色/旗帜复制等配方可使用更宽的候选物品集合。
+	Targets [][]int32
 }
 
 func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
@@ -50,6 +53,7 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 				CraftingStation: itemID("minecraft:crafting_table"),
 			},
 			Category: protocol.RecipeCategoryCraftingMisc, Requirements: ingredients,
+			Targets: ingredients,
 		}
 	}
 	shaped := func(result string, count int32, width, height int32, ingredients [][]int32) specialBookDisplay {
@@ -60,6 +64,7 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 				CraftingStation: itemID("minecraft:crafting_table"),
 			},
 			Category: protocol.RecipeCategoryCraftingMisc, Requirements: ingredients,
+			Targets: ingredients,
 		}
 	}
 	leatherHelmet := one("minecraft:leather_helmet")
@@ -72,6 +77,18 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 	paper := one("minecraft:paper")
 	gunpowder := one("minecraft:gunpowder")
 	fireworkStar := one("minecraft:firework_star")
+	allLeatherArmor := ids(
+		"minecraft:leather_helmet", "minecraft:leather_chestplate",
+		"minecraft:leather_leggings", "minecraft:leather_boots",
+	)
+	allBanners := ids(
+		"minecraft:white_banner", "minecraft:orange_banner", "minecraft:magenta_banner",
+		"minecraft:light_blue_banner", "minecraft:yellow_banner", "minecraft:lime_banner",
+		"minecraft:pink_banner", "minecraft:gray_banner", "minecraft:light_gray_banner",
+		"minecraft:cyan_banner", "minecraft:purple_banner", "minecraft:blue_banner",
+		"minecraft:brown_banner", "minecraft:green_banner", "minecraft:red_banner",
+		"minecraft:black_banner",
+	)
 
 	entries := []specialBookDisplay{
 		shapeless("minecraft:leather_helmet", 1, leatherHelmet, dyes()),
@@ -89,6 +106,15 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 		shapeless("minecraft:firework_star", 1, fireworkStar, dyes()),
 		shapeless("minecraft:firework_rocket", 3, paper, gunpowder, fireworkStar),
 	}
+	// 护甲染色接受任意皮革护甲，旗帜复制/盾牌装饰接受任意颜色旗帜。
+	if len(allLeatherArmor) > 0 {
+		entries[0].Targets[0] = allLeatherArmor
+	}
+	if len(allBanners) > 0 {
+		entries[1].Targets[0] = allBanners
+		entries[1].Targets[1] = allBanners
+		entries[2].Targets[1] = allBanners
+	}
 	// 结果或必要原料缺失时跳过，避免客户端解码到 itemId=0。
 	out := entries[:0]
 	for _, entry := range entries {
@@ -96,7 +122,7 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 			continue
 		}
 		valid := true
-		for _, ingredient := range entry.Display.Ingredients {
+		for _, ingredient := range entry.Targets {
 			if len(ingredient) == 0 {
 				valid = false
 				break

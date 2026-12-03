@@ -273,3 +273,57 @@ func TestUpdateRecipesPropertySets(t *testing.T) {
 		}
 	}
 }
+
+func findSpecialDisplayID(t *testing.T, book *recipeBook, specialIndex int32) int32 {
+	t.Helper()
+	for displayID, ref := range book.entries {
+		if ref.kind == bookSpecial && ref.index == specialIndex {
+			return int32(displayID)
+		}
+	}
+	t.Fatalf("未找到 specialIndex=%d 的配方书显示", specialIndex)
+	return -1
+}
+
+// TestRecipeBookPlaceSpecialFireworkStar 验证特殊配方（火药 + 染料 →
+// 烟火之星）现在也能通过配方书点击自动摆料，而不是只能手动摆放。
+func TestRecipeBookPlaceSpecialFireworkStar(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.GameMode = "creative"
+	instance, conn := joinServer(t, cfg, "SpecialBook")
+
+	gunpowderID, err := registry.ItemID("minecraft:gunpowder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	redDyeID, err := registry.ItemID("minecraft:red_dye")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultID, err := registry.ItemID("minecraft:firework_star")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// specialBookDisplays 中第 7 条（索引 6）是 firework_star。
+	displayID := findSpecialDisplayID(t, instance.recipeBook, 6)
+
+	sendSetCreativeSlot(t, conn, 0, gunpowderID, 1)
+	sendSetCreativeSlot(t, conn, 1, redDyeID, 1)
+	sendPlaceRecipe(t, conn, protocol.PlayerInventoryWindowID, displayID, false)
+	processBarrier(t, conn)
+
+	player := activeSession(t, instance, "SpecialBook")
+	grid := player.invCraftState().gridSnapshot()
+	if len(grid) < 2 || grid[0].ItemID != gunpowderID || grid[0].Count != 1 {
+		t.Fatalf("特殊配方第一个格子 = %+v，want 火药 x1", grid[0])
+	}
+	if grid[1].ItemID != redDyeID || grid[1].Count != 1 {
+		t.Fatalf("特殊配方第二个格子 = %+v，want 红色染料 x1", grid[1])
+	}
+	backing := craftSlotBacking{player: player, state: player.invCraftState(), windowZero: true}
+	if result := backing.resultOf(nil); result.ItemID != resultID || result.Count != 1 {
+		t.Fatalf("特殊配方结果 = %+v，want 烟火之星 x1", result)
+	}
+}
