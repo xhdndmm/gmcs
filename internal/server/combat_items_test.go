@@ -287,3 +287,32 @@ func TestSweepingEdgeHitsNearbyMob(t *testing.T) {
 		t.Fatalf("横扫不应重复伤害主目标：health=%v", mainHealth)
 	}
 }
+
+// TestCrossbowFiresArrow 验证弩蓄力完成后释放会消耗箭并生成投射物。
+func TestCrossbowFiresArrow(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.StartingItems = config.StringList{"minecraft:crossbow*1", "minecraft:arrow*16"}
+	instance, _ := joinServer(t, cfg, "Crossbow")
+	player := findSession(t, instance, "Crossbow")
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	player.setPlayerPosition(spawnX, spawnY, spawnZ, 0, 0)
+
+	instance.handleUseItem(player, 0)
+	if !player.crossbowCharging {
+		t.Fatal("crossbow did not start charging")
+	}
+	player.crossbowStart = time.Now().Add(-2 * time.Second)
+	instance.releaseUseItem(player)
+	instance.entityMu.Lock()
+	count := len(instance.arrows)
+	instance.entityMu.Unlock()
+	if count != 1 {
+		t.Fatalf("crossbow arrows = %d, want 1", count)
+	}
+	arrowSlot := findArrowSlot(player)
+	if arrowSlot < 0 || player.inventory.Get(arrowSlot).Count != 15 {
+		t.Fatalf("arrow count after shot = %d", player.inventory.Get(arrowSlot).Count)
+	}
+}

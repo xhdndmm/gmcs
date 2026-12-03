@@ -128,6 +128,12 @@ type session struct {
 	bowItemID   int32
 	bowStart    time.Time
 
+	// 弩蓄力状态；与原版一致需要完成蓄力后再次使用/释放才发射。
+	crossbowCharging bool
+	crossbowSlot     int
+	crossbowItemID   int32
+	crossbowStart    time.Time
+
 	// 盾牌格挡状态：伤害结算在 Tick 线程读取，因此用原子字段发布。
 	blocking    atomic.Bool
 	blockSlot   atomic.Int32
