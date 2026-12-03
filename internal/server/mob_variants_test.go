@@ -908,3 +908,10 @@ func TestLlamaSpit(t *testing.T) {
 		t.Fatalf("llama spit = %+v", projectile)
 	}
 }
+
+// TestDolphinType 验证海豚为高速水生被动生物。
+func TestDolphinType(t *testing.T) {
+	if mobKinds[mobDolphin].name != "minecraft:dolphin" || !mobKinds[mobDolphin].passive || !mobKinds[mobDolphin].aquatic {
+		t.Fatalf("dolphin stats = %+v", mobKinds[mobDolphin])
+	}
+}
