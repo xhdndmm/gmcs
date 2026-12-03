@@ -61,3 +61,10 @@ func TestPiglinType(t *testing.T) {
 		t.Fatal("piglin type incorrect")
 	}
 }
+
+// TestHoglinType 验证疣猪兽类型与生命值。
+func TestHoglinType(t *testing.T) {
+	if mobKinds[mobHoglin].name != "minecraft:hoglin" || mobKinds[mobHoglin].health != 40 {
+		t.Fatal("hoglin type incorrect")
+	}
+}
