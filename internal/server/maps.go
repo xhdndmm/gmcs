@@ -183,12 +183,20 @@ func (s *Server) saveMaps() error {
 	}
 	s.mapMu.Unlock()
 
+	// 没有地图时不创建目录/文件：/save-all 在无世界、无地图的测试
+	// 环境中仍应成功。
+	if len(file.Maps) == 0 && file.NextID == 0 {
+		return nil
+	}
 	content, err := json.MarshalIndent(file, "", "  ")
 	if err != nil {
 		return err
 	}
 	content = append(content, '\n')
 	path := filepath.Join(s.config.WorldDir, mapFileName)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("创建地图目录：%w", err)
+	}
 	levelSaveMu.Lock()
 	defer levelSaveMu.Unlock()
 	temp := path + ".tmp"
