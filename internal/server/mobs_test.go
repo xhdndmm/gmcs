@@ -236,7 +236,7 @@ func TestMobKindsTableValid(t *testing.T) {
 	for kind := mobKind(0); kind < mobKindCount; kind++ {
 		stats := mobKinds[kind]
 		if stats.name == "" || stats.health <= 0 ||
-			(!stats.stationary && (stats.walkSpeed <= 0 || (stats.spawnWeight <= 0 && kind != mobZombifiedPiglin && kind != mobPiglinBrute))) ||
+			(!stats.stationary && (stats.walkSpeed <= 0 || (stats.spawnWeight <= 0 && kind != mobZombifiedPiglin && kind != mobPiglinBrute && kind != mobBogged))) ||
 			stats.hurtSound == "" || stats.deathSound == "" {
 			t.Errorf("mobKinds[%d] invalid: %+v", kind, stats)
 		}
@@ -251,8 +251,8 @@ func TestMobKindsTableValid(t *testing.T) {
 			t.Errorf("hostile mob %v needs a follow range", stats.name)
 		}
 	}
-	if mobKindCount != 31 {
-		t.Fatalf("expected 31 mob kinds, got %d", mobKindCount)
+	if mobKindCount != 32 {
+		t.Fatalf("expected 32 mob kinds, got %d", mobKindCount)
 	}
 }
 

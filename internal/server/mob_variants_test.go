@@ -465,3 +465,17 @@ func TestPiglinGroupAnger(t *testing.T) {
 		t.Fatal("out-of-range or different kind should not become angry")
 	}
 }
+
+// TestBoggedType 验证沼骸类型、刷怪笼映射与中毒药箭。
+func TestBoggedType(t *testing.T) {
+	stats := mobKinds[mobBogged]
+	if stats.name != "minecraft:bogged" || stats.health != 16 {
+		t.Fatalf("bogged stats = %+v", stats)
+	}
+	if spawnerMobs["minecraft:bogged"] != mobBogged {
+		t.Fatal("bogged spawner mapping incorrect")
+	}
+	if got := strayArrowPotion(mobBogged); got != registry.PotionPoison+1 {
+		t.Fatalf("bogged potion = %d, want poison", got)
+	}
+}

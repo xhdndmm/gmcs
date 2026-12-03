@@ -984,6 +984,9 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 	case mobMagmaCube:
 		// 原版小型岩浆怪掉落岩浆膏（0–1，抢夺每级 +1）。
 		spawn("minecraft:magma_cream", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+	case mobBogged:
+		spawn("minecraft:bone", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		spawn("minecraft:arrow", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	case mobWitherSkeleton:
 		// 原版：0–2 骨头、0–1 煤炭，稀有掉落凋灵骷髅头（2.5% + 1%×抢夺）。
 		spawn("minecraft:bone", int32(s.nextRandom()%3)+s.lootingExtra(looting))

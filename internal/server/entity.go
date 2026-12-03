@@ -173,6 +173,7 @@ const (
 	mobPiglinBrute
 	mobBlaze
 	mobGhast
+	mobBogged
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -208,7 +209,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobGhast + 1
+const mobKindCount mobKind = mobBogged + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -371,6 +372,11 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:ghast", health: 10, walkSpeed: 0.02, followRange: 32, damage: 6,
 		experience: 5, hurtSound: "minecraft:entity.ghast.hurt", deathSound: "minecraft:entity.ghast.death",
 		spawnWeight: 8, fireImmune: true,
+	},
+	mobBogged: {
+		name: "minecraft:bogged", health: 16, walkSpeed: 0.05, followRange: 16, damage: 2,
+		experience: 5, hurtSound: "minecraft:entity.bogged.hurt", deathSound: "minecraft:entity.bogged.death",
+		spawnWeight: 0,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
@@ -853,7 +859,7 @@ func (s *Server) tickMobs(players []*session) {
 					break
 				}
 				fallthrough
-			case mobSkeleton, mobStray:
+			case mobSkeleton, mobStray, mobBogged:
 				minRange, maxRange := skeletonMinRange, skeletonMaxRange
 				damageName, typeID, itemID := "", int32(0), int32(0)
 				speed := 0.0

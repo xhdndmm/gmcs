@@ -108,6 +108,9 @@ func strayArrowPotion(kind mobKind) int32 {
 	if kind == mobStray {
 		return registry.PotionSlowness + 1
 	}
+	if kind == mobBogged {
+		return registry.PotionPoison + 1
+	}
 	return 0
 }
 
