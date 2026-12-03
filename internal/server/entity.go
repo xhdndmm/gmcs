@@ -189,6 +189,7 @@ const (
 	mobIronGolem
 	mobSnowGolem
 	mobBee
+	mobFox
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -226,7 +227,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobBee + 1
+const mobKindCount mobKind = mobFox + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -464,6 +465,11 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:bee", health: 10, walkSpeed: 0.09, followRange: 16, damage: 2,
 		experience: 1, hurtSound: "minecraft:entity.bee.hurt", deathSound: "minecraft:entity.bee.death",
 		spawnWeight: 0, flying: true,
+	},
+	mobFox: {
+		name: "minecraft:fox", health: 10, walkSpeed: 0.09, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.fox.hurt", deathSound: "minecraft:entity.fox.death",
+		spawnWeight: 0, passive: true,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，

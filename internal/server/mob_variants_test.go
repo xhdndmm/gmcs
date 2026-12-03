@@ -865,3 +865,10 @@ func TestBeeSting(t *testing.T) {
 		t.Fatalf("bee effect = %+v, ok=%v", effect, ok)
 	}
 }
+
+// TestFoxType 验证狐狸为高速被动生物。
+func TestFoxType(t *testing.T) {
+	if mobKinds[mobFox].name != "minecraft:fox" || !mobKinds[mobFox].passive || mobKinds[mobFox].walkSpeed < 0.08 {
+		t.Fatalf("fox stats = %+v", mobKinds[mobFox])
+	}
+}
