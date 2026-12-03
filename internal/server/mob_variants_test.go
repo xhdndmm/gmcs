@@ -790,3 +790,29 @@ func TestVexFlyingType(t *testing.T) {
 		t.Fatalf("vex movement = (%v,%v,%v)", m.X, m.Y, m.Z)
 	}
 }
+
+// TestEvokerSummonsVex 验证唤魔者施法时召唤恼鬼。
+func TestEvokerSummonsVex(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "EvokerVex")
+	findSession(t, instance, "EvokerVex")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
+	evoker := instance.addMob(world.DimensionOverworld, mobEvoker, px, py, pz+6)
+	evoker.ShootCooldown = 0
+	instance.tick()
+	instance.entityMu.Lock()
+	vexes := 0
+	for _, m := range instance.mobs {
+		if m.Kind == mobVex {
+			vexes++
+		}
+	}
+	instance.entityMu.Unlock()
+	if vexes != 2 {
+		t.Fatalf("evoker summoned %d vexes, want 2", vexes)
+	}
+}

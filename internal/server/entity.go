@@ -582,6 +582,13 @@ type pendingArrow struct {
 // pendingPriming 是苦力怕点燃引信时的事件（播放 priming 音效）。
 // pendingPotion 是女巫待投掷的喷溅药水（在 entityMu 解锁后生成）。
 // pendingSonicBoom 是监守者待结算的声波攻击。
+// pendingSummon 是唤魔者等生物在解锁后生成仆从的请求。
+type pendingSummon struct {
+	dim     world.Dimension
+	x, y, z float64
+	kind    mobKind
+}
+
 type pendingSonicBoom struct {
 	mobID         int32
 	dim           world.Dimension
@@ -758,6 +765,7 @@ func (s *Server) tickMobs(players []*session) {
 	arrows := scratch.arrows[:0]
 	potions := scratch.potions[:0]
 	sonicBooms := scratch.sonicBooms[:0]
+	summons := scratch.summons[:0]
 	priming := scratch.priming[:0]
 	explosions := scratch.explosions[:0]
 	moves := scratch.moves[:0]
@@ -775,6 +783,7 @@ func (s *Server) tickMobs(players []*session) {
 		scratch.arrows = arrows
 		scratch.potions = potions
 		scratch.sonicBooms = sonicBooms
+		scratch.summons = summons
 		scratch.priming = priming
 		scratch.explosions = explosions
 		scratch.moves = moves
@@ -1097,6 +1106,9 @@ func (s *Server) tickMobs(players []*session) {
 							x: px, y: py, z: pz, damage: 6, name: "Evoker Fangs",
 						})
 					}
+					for i := 0; i < 2; i++ {
+						summons = append(summons, pendingSummon{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, kind: mobVex})
+					}
 					break
 				}
 				fallthrough
@@ -1340,6 +1352,9 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, arrow := range arrows {
 		s.fireArrow(arrow)
+	}
+	for _, summon := range summons {
+		s.addMob(summon.dim, summon.kind, summon.x, summon.y, summon.z)
 	}
 	for _, boom := range sonicBooms {
 		position := [3]float64{boom.x, boom.y + 1, boom.z}
