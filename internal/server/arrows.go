@@ -203,6 +203,13 @@ type arrowMobHit struct {
 	ownerPlayer bool
 }
 
+// arrowDrop 是命中方块后留在世界中的箭（玩家可拾取）。
+type arrowDrop struct {
+	dim      world.Dimension
+	x, y, z  float64
+	potionID int32
+}
+
 // potionShatter 是一次喷溅药水碎裂（位置/药水内容在解锁后结算）。
 type potionShatter struct {
 	dim       world.Dimension
@@ -237,6 +244,7 @@ func (s *Server) tickArrows(players []*session) {
 		hits     []arrowHit
 		mobHits  []arrowMobHit
 		shatters []potionShatter
+		drops    []arrowDrop
 	)
 
 	s.entityMu.Lock()
@@ -391,6 +399,9 @@ func (s *Server) tickArrows(players []*session) {
 		}
 
 		if hitMob || hitPlayer || hitBlock || a.Y < float64(world.WorldMinY)-16 {
+			if hitBlock && !hitMob && !hitPlayer {
+				drops = append(drops, arrowDrop{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID})
+			}
 			delete(s.arrows, id)
 			removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, block: hitBlock && !hitMob && !hitPlayer})
 			continue
@@ -406,6 +417,18 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	s.entityMu.Unlock()
 
+	for _, drop := range drops {
+		name := "minecraft:arrow"
+		if drop.potionID > 0 {
+			name = "minecraft:tipped_arrow"
+		}
+		stack, err := item.FromName(name, 1)
+		if err != nil {
+			continue
+		}
+		stack.PotionID = drop.potionID
+		s.spawnItem(drop.dim, stack, drop.x, drop.y, drop.z, 0, 0.1, 0, itemPickupDelayPlayer)
+	}
 	for _, shatter := range shatters {
 		if shatter.lingering {
 			s.addPotionCloud(shatter)
