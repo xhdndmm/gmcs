@@ -16,6 +16,7 @@ type tickScratch struct {
 	// 生物 Tick。
 	attacks        []pendingAttack
 	arrows         []pendingArrow
+	potions        []pendingPotion
 	priming        []pendingPriming
 	explosions     []pendingExplosion
 	moves          []pendingMove

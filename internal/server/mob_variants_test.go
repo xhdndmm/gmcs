@@ -493,3 +493,36 @@ func TestPiglinHoglinBabyVariants(t *testing.T) {
 		t.Fatal("zoglin baby should not be passive")
 	}
 }
+
+// TestWitchThrowsSplashPotion 验证女巫投掷伤害喷溅药水。
+func TestWitchThrowsSplashPotion(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "WitchPotion")
+	if instance.splashPotionTypeID == 0 {
+		t.Skip("splash potion entity type missing")
+	}
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 8)
+	witch := instance.addMob(world.DimensionOverworld, mobWitch, px, py, pz+6)
+	witch.ShootCooldown = 0
+	instance.tick()
+	instance.entityMu.Lock()
+	var projectile *arrowEntity
+	for _, a := range instance.arrows {
+		projectile = a
+		break
+	}
+	instance.entityMu.Unlock()
+	if projectile == nil || projectile.TypeID != instance.splashPotionTypeID || !projectile.Splash {
+		t.Fatalf("witch projectile = %+v", projectile)
+	}
+	if projectile.PotionID != registryPotionHarming {
+		t.Fatalf("witch potion = %d, want %d", projectile.PotionID, registryPotionHarming)
+	}
+	if spawnerMobs["minecraft:witch"] != mobWitch {
+		t.Fatal("witch spawner mapping incorrect")
+	}
+}

@@ -174,6 +174,7 @@ const (
 	mobBlaze
 	mobGhast
 	mobBogged
+	mobWitch
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -209,7 +210,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobBogged + 1
+const mobKindCount mobKind = mobWitch + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -377,6 +378,11 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:bogged", health: 16, walkSpeed: 0.05, followRange: 16, damage: 2,
 		experience: 5, hurtSound: "minecraft:entity.bogged.hurt", deathSound: "minecraft:entity.bogged.death",
 		spawnWeight: 0,
+	},
+	mobWitch: {
+		name: "minecraft:witch", health: 26, walkSpeed: 0.05, followRange: 16, damage: 2,
+		experience: 5, hurtSound: "minecraft:entity.witch.hurt", deathSound: "minecraft:entity.witch.death",
+		spawnWeight: 0,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
@@ -509,6 +515,14 @@ type pendingArrow struct {
 }
 
 // pendingPriming 是苦力怕点燃引信时的事件（播放 priming 音效）。
+// pendingPotion 是女巫待投掷的喷溅药水（在 entityMu 解锁后生成）。
+type pendingPotion struct {
+	dim              world.Dimension
+	x, y, z          float64
+	vx, vy, vz       float64
+	potionID, itemID int32
+}
+
 type pendingPriming struct {
 	mobID   int32
 	dim     world.Dimension
@@ -665,6 +679,7 @@ func (s *Server) tickMobs(players []*session) {
 	scratch := &s.tickScratch
 	attacks := scratch.attacks[:0]
 	arrows := scratch.arrows[:0]
+	potions := scratch.potions[:0]
 	priming := scratch.priming[:0]
 	explosions := scratch.explosions[:0]
 	moves := scratch.moves[:0]
@@ -680,6 +695,7 @@ func (s *Server) tickMobs(players []*session) {
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
+		scratch.potions = potions
 		scratch.priming = priming
 		scratch.explosions = explosions
 		scratch.moves = moves
@@ -891,6 +907,33 @@ func (s *Server) tickMobs(players []*session) {
 					attemptedMove = true
 					moved = s.moveMobAway(mobWorld, m, px, pz, stats.walkSpeed)
 				default:
+					attemptedMove = true
+					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
+				}
+			case mobWitch:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				if clear && nearestDistance >= 3 && nearestDistance <= 10 {
+					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						dx, dy, dz := px-m.X, py+1.0-(m.Y+mobEyeHeight), pz-m.Z
+						distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+						if distance > 1e-3 {
+							const speed = 0.5
+							potions = append(potions, pendingPotion{
+								dim: m.Dim, x: m.X + dx/distance, y: m.Y + mobEyeHeight, z: m.Z + dz/distance,
+								vx: dx / distance * speed, vy: dy / distance * speed, vz: dz / distance * speed,
+								potionID: registryPotionHarming, itemID: splashPotionItemID(),
+							})
+						}
+					}
+				} else if clear && nearestDistance < 3 {
+					attemptedMove = true
+					moved = s.moveMobAway(mobWorld, m, px, pz, stats.walkSpeed)
+				} else {
 					attemptedMove = true
 					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
 				}
@@ -1112,6 +1155,10 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, arrow := range arrows {
 		s.fireArrow(arrow)
+	}
+	for _, potion := range potions {
+		s.spawnPotionProjectile(potion.dim, potion.x, potion.y, potion.z,
+			potion.vx, potion.vy, potion.vz, potion.potionID, potion.itemID, 0, false)
 	}
 	for _, explosion := range explosions {
 		radius, power := creeperExplosionStats(explosion.charged)

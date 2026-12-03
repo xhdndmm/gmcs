@@ -984,6 +984,14 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 	case mobMagmaCube:
 		// 原版小型岩浆怪掉落岩浆膏（0–1，抢夺每级 +1）。
 		spawn("minecraft:magma_cream", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+	case mobWitch:
+		spawn("minecraft:glowstone_dust", 1+int32(s.nextRandom()%3))
+		if s.nextRandom()%2 == 0 {
+			spawn("minecraft:redstone", 1+int32(s.nextRandom()%3))
+		}
+		if s.nextRandom()%2 == 0 {
+			spawn("minecraft:spider_eye", 1)
+		}
 	case mobBogged:
 		spawn("minecraft:bone", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 		spawn("minecraft:arrow", int32(s.nextRandom()%3)+s.lootingExtra(looting))
