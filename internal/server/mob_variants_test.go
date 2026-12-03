@@ -401,3 +401,17 @@ func TestGhastFiresLargeFireball(t *testing.T) {
 		t.Fatalf("fireball type/flame/noDrop = %d/%v/%v", projectile.TypeID, projectile.Flame, projectile.NoDrop)
 	}
 }
+
+// TestBabyFollowsParent 验证幼年个体会选择 8 格内的同类成年个体。
+func TestBabyFollowsParent(t *testing.T) {
+	adult := &mob{ID: 1, Kind: mobCow, X: 6, Y: 64, Z: 0}
+	baby := &mob{ID: 2, Kind: mobCow, X: 0, Y: 64, Z: 0, Baby: true}
+	instance := &Server{mobs: map[int32]*mob{adult.ID: adult, baby.ID: baby}}
+	if parent := instance.findParentLocked(baby); parent != adult {
+		t.Fatalf("parent = %v, want adult %v", parent, adult)
+	}
+	adult.Baby = true
+	if parent := instance.findParentLocked(baby); parent != nil {
+		t.Fatalf("baby adult should not be selected, got %v", parent)
+	}
+}

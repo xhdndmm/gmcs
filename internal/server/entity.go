@@ -998,6 +998,16 @@ func (s *Server) tickMobs(players []*session) {
 				attemptedMove = true
 				moved = s.fleeMob(mobWorld, m, stats.walkSpeed*mobPanicSpeed)
 			default:
+				// 幼年个体跟随 8 格内的同类成年个体（原版 FollowParentGoal）。
+				if m.Baby {
+					if parent := s.findParentLocked(m); parent != nil {
+						if distance := math.Hypot(parent.X-m.X, parent.Z-m.Z); distance > 3 {
+							attemptedMove = true
+							moved = s.navigateMob(mobWorld, m, parent.X, parent.Y, parent.Z, stats.walkSpeed)
+							break
+						}
+					}
+				}
 				m.WanderTicks--
 				if m.WanderTicks <= 0 {
 					m.WanderTicks = 40 + int(s.nextRandom()%80)
@@ -1203,6 +1213,24 @@ func absAngleDelta(a, b float32) float32 {
 		difference = 360 - difference
 	}
 	return float32(difference)
+}
+
+// findParentLocked 在已持有 entityMu 时寻找 8 格内最近的同类成年个体，
+// 供幼年个体 FollowParentGoal 使用。
+func (s *Server) findParentLocked(m *mob) *mob {
+	var best *mob
+	bestDistance := 8.0
+	for _, candidate := range s.mobs {
+		if candidate == m || candidate.Dead || candidate.Kind != m.Kind ||
+			candidate.Dim != m.Dim || candidate.Baby {
+			continue
+		}
+		distance := math.Hypot(candidate.X-m.X, candidate.Z-m.Z)
+		if distance < bestDistance {
+			best, bestDistance = candidate, distance
+		}
+	}
+	return best
 }
 
 // findBreedPartnerLocked 在已持有 entityMu 时寻找最近的同类求偶个体
