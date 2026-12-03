@@ -775,3 +775,18 @@ func TestPhantomFlyingAttack(t *testing.T) {
 		t.Fatal("phantom did not attack player")
 	}
 }
+
+// TestVexFlyingType 验证恼鬼的三维飞行类型与移动。
+func TestVexFlyingType(t *testing.T) {
+	if mobKinds[mobVex].name != "minecraft:vex" || !mobKinds[mobVex].flying {
+		t.Fatalf("vex stats = %+v", mobKinds[mobVex])
+	}
+	m := &mob{X: 0, Y: 64, Z: 0}
+	instance := &Server{}
+	if !instance.moveFlyingMobToward(m, 0, 67, 3, 0.1) {
+		t.Fatal("vex did not move")
+	}
+	if m.Y <= 64 || m.Z <= 0 {
+		t.Fatalf("vex movement = (%v,%v,%v)", m.X, m.Y, m.Z)
+	}
+}

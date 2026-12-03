@@ -185,6 +185,7 @@ const (
 	mobWither
 	mobElderGuardian
 	mobPhantom
+	mobVex
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -222,7 +223,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobPhantom + 1
+const mobKindCount mobKind = mobVex + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -439,6 +440,11 @@ var mobKinds = [mobKindCount]mobStats{
 	mobPhantom: {
 		name: "minecraft:phantom", health: 20, walkSpeed: 0.08, followRange: 32, damage: 2,
 		experience: 5, hurtSound: "minecraft:entity.phantom.hurt", deathSound: "minecraft:entity.phantom.death",
+		spawnWeight: 0, flying: true,
+	},
+	mobVex: {
+		name: "minecraft:vex", health: 14, walkSpeed: 0.12, followRange: 24, damage: 3,
+		experience: 3, hurtSound: "minecraft:entity.vex.hurt", deathSound: "minecraft:entity.vex.death",
 		spawnWeight: 0, flying: true,
 	}}
 
@@ -1027,7 +1033,7 @@ func (s *Server) tickMobs(players []*session) {
 					break
 				}
 				fallthrough
-			case mobPhantom:
+			case mobPhantom, mobVex:
 				inRange := nearestDistance <= 2.2 && math.Abs(py-m.Y) <= 2
 				if inRange && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
 					m.AttackCooldown = mobAttackWindupTicks
