@@ -341,3 +341,33 @@ func TestPiglinBruteType(t *testing.T) {
 		t.Fatal("piglin brute should always be hostile")
 	}
 }
+
+// TestBlazeFiresSmallFireball 验证烈焰人发射带火的小火球投射物。
+func TestBlazeFiresSmallFireball(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "BlazeFire")
+	if instance.smallFireballTypeID == 0 {
+		t.Skip("small fireball entity type missing")
+	}
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 12)
+	blaze := instance.addMob(world.DimensionOverworld, mobBlaze, px, py, pz+8)
+	blaze.ShootCooldown = 0
+	instance.tick()
+	instance.entityMu.Lock()
+	var projectile *arrowEntity
+	for _, a := range instance.arrows {
+		projectile = a
+		break
+	}
+	instance.entityMu.Unlock()
+	if projectile == nil {
+		t.Fatal("blaze did not fire")
+	}
+	if projectile.TypeID != instance.smallFireballTypeID || !projectile.Flame || !projectile.NoDrop {
+		t.Fatalf("fireball type/flame/noDrop = %d/%v/%v", projectile.TypeID, projectile.Flame, projectile.NoDrop)
+	}
+}

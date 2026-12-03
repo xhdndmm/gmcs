@@ -456,7 +456,7 @@ func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool
 		switch dim {
 		case world.DimensionNether:
 			// 下界：凋灵骷髅与岩浆怪（其余下界生物尚未移植）。
-			kinds = []mobKind{mobWitherSkeleton, mobMagmaCube, mobPiglin, mobHoglin, mobZoglin}
+			kinds = []mobKind{mobWitherSkeleton, mobMagmaCube, mobPiglin, mobHoglin, mobZoglin, mobBlaze}
 		case world.DimensionEnd:
 			// 末地：自然敌对生成只有末影人。
 			kinds = []mobKind{mobEnderman}

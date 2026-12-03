@@ -54,6 +54,8 @@ type arrowEntity struct {
 	ItemID int32
 	// DamageName 是命中玩家时的死亡消息来源名（如 "a trident"）。
 	DamageName string
+	// NoDrop 为 true 时命中方块后不留下可拾取投射物（火球）。
+	NoDrop bool
 }
 
 // explosionResistantBlocks 是爆炸不会摧毁的方块（与原版高爆炸抗性方块一致）。
@@ -160,12 +162,13 @@ func (s *Server) fireArrow(p pendingArrow) {
 	}
 	arrow := s.spawnProjectile(p.dim, p.x, p.y, p.z,
 		dx/distance*speed, dy/distance*speed+0.08, dz/distance*speed,
-		p.damage, 0, 0, false, p.potionID, p.typeID, p.itemID, p.name)
+		p.damage, 0, 0, p.flame, p.potionID, p.typeID, p.itemID, p.name)
 	if arrow == nil {
 		return
 	}
 	s.entityMu.Lock()
 	arrow.ShooterMobID = p.mobID
+	arrow.NoDrop = p.noDrop
 	s.entityMu.Unlock()
 	s.broadcastToNearby(p.dim,
 		protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryHostile, p.mobID, 1, 1.2, 0),
@@ -423,7 +426,7 @@ func (s *Server) tickArrows(players []*session) {
 		}
 
 		if hitMob || hitPlayer || hitBlock || a.Y < float64(world.WorldMinY)-16 {
-			if hitBlock && !hitMob && !hitPlayer {
+			if hitBlock && !hitMob && !hitPlayer && !a.NoDrop {
 				drops = append(drops, arrowDrop{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID, itemID: a.ItemID})
 			}
 			delete(s.arrows, id)

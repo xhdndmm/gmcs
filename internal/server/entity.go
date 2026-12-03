@@ -497,6 +497,8 @@ type pendingArrow struct {
 	itemID   int32
 	speed    float64
 	name     string
+	flame    bool
+	noDrop   bool
 }
 
 // pendingPriming 是苦力怕点燃引信时的事件（播放 priming 音效）。
@@ -879,6 +881,31 @@ func (s *Server) tickMobs(players []*session) {
 					}
 				case clear && nearestDistance < minRange:
 					// 玩家贴脸：后退保持距离。
+					attemptedMove = true
+					moved = s.moveMobAway(mobWorld, m, px, pz, stats.walkSpeed)
+				default:
+					attemptedMove = true
+					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
+				}
+			case mobBlaze:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				switch {
+				case clear && nearestDistance >= 4 && nearestDistance <= 24:
+					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						arrows = append(arrows, pendingArrow{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
+							typeID: s.smallFireballTypeID, speed: 0.7, name: "a fireball",
+							flame: true, noDrop: true,
+						})
+					}
+				case clear && nearestDistance < 4:
 					attemptedMove = true
 					moved = s.moveMobAway(mobWorld, m, px, pz, stats.walkSpeed)
 				default:
