@@ -155,6 +155,9 @@ go test ./internal/world/vanilla -run TestOreTuffMatchesOfficialSnapshot -count=
   为 42 / 98,304（官方 water → gmcs stone），但 64 个区块合计
   **12,735 / 6,291,456**；残差主要出现在相邻区块，说明当前 cave 运行时
   只对齐了出生区块附近，跨区块隧道仍未收敛。
+  2026-12-03 修复了 `CaveWorldCarver.shouldSkip` 的地板方向
+  （官方 `ny <= floorLevel` 跳过；此前写反），64 区块残差从 24,322 降至
+  12,735，区块 (0,1) 从 477 降至 62。
 - cave + cave_extra_underground：区块 (0,0) 为 1,352 / 98,304，64 个区块
   合计 **39,586 / 6,291,456**。注意 `configured_carver /
   minecraft:cave_extra_underground` 的 `type` 实际是 `minecraft:cave`，
@@ -165,3 +168,8 @@ go test ./internal/world/vanilla -run TestOreTuffMatchesOfficialSnapshot -count=
 
 结论：基础地形（密度+含水层+表面规则）在本次 64 区块范围已逐方块一致；
 阶段 5 的主要剩余工作集中在跨区块 cave 隧道和结构 Beardifier 接线。
+
+Beardifier 纯计算核心已复刻并通过单元测试；`ChunkSampler` 已可在密度
+阶段叠加偏移，结构生成路径也会在结构片段算出后重新生成一次基础地形。
+但 `ground_level_delta` 暂按 0、结构片段子盒尚未完整展开，且尚未取得
+官方结构参考世界做逐方块验证，因此不能宣称结构与原版完全一致。
