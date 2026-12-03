@@ -54,3 +54,10 @@ func TestZombieVillagerType(t *testing.T) {
 		t.Fatal("zombie villager type incorrect")
 	}
 }
+
+// TestPiglinType 验证猪灵类型。
+func TestPiglinType(t *testing.T) {
+	if mobKinds[mobPiglin].name != "minecraft:piglin" {
+		t.Fatal("piglin type incorrect")
+	}
+}

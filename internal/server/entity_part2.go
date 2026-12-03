@@ -456,7 +456,7 @@ func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool
 		switch dim {
 		case world.DimensionNether:
 			// 下界：凋灵骷髅与岩浆怪（其余下界生物尚未移植）。
-			kinds = []mobKind{mobWitherSkeleton, mobMagmaCube}
+			kinds = []mobKind{mobWitherSkeleton, mobMagmaCube, mobPiglin}
 		case world.DimensionEnd:
 			// 末地：自然敌对生成只有末影人。
 			kinds = []mobKind{mobEnderman}
@@ -957,6 +957,11 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 	case mobChicken:
 		spawn("minecraft:feather", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 		spawn("minecraft:chicken", 1)
+	case mobPiglin:
+		spawn("minecraft:gold_nugget", int32(s.nextRandom()%5)+s.lootingExtra(looting))
+		if s.nextRandom()%100 < uint64(2+1*looting) {
+			spawn("minecraft:gold_ingot", 1)
+		}
 	case mobMagmaCube:
 		// 原版小型岩浆怪掉落岩浆膏（0–1，抢夺每级 +1）。
 		spawn("minecraft:magma_cream", int32(s.nextRandom()%2)+s.lootingExtra(looting))
