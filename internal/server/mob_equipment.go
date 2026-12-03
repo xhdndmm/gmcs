@@ -35,6 +35,13 @@ func (s *Server) rollMobEquipment(m *mob) {
 				m.Equipment[slot] = stack
 			}
 		}
+	case mobDrowned:
+		// 溺尸有概率携带三叉戟并远程投掷（原版自然装备概率的简化）。
+		if s.nextRandom()%100 < 15 {
+			if stack, err := item.FromName("minecraft:trident", 1); err == nil {
+				m.Equipment[protocol.EquipmentMainHand] = stack
+			}
+		}
 	case mobSkeleton:
 		// 骷髅的弓只用于显示；射击逻辑仍由现有的箭矢 AI 处理。
 		if stack, err := item.FromName("minecraft:bow", 1); err == nil {
@@ -97,4 +104,15 @@ func strayArrowPotion(kind mobKind) int32 {
 		return registry.PotionSlowness + 1
 	}
 	return 0
+}
+
+// mobHoldsTrident 报告生物主手是否持有三叉戟。
+func mobHoldsTrident(m *mob) bool {
+	return isItem(m.Equipment[protocol.EquipmentMainHand], "minecraft:trident")
+}
+
+// tridentItemID 返回三叉戟物品 ID（注册表缺失时为 0）。
+func tridentItemID() int32 {
+	id, _ := registry.ItemID("minecraft:trident")
+	return id
 }

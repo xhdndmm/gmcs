@@ -10,6 +10,7 @@ import (
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -214,5 +215,77 @@ func TestZombifiedPiglinGroupAnger(t *testing.T) {
 	instance.entityMu.Unlock()
 	if !firstAngry || !secondAngry {
 		t.Fatalf("group anger = %v,%v; want both true", firstAngry, secondAngry)
+	}
+}
+
+// TestDrownedThrowsTrident 验证持三叉戟的溺尸生成三叉戟投射物。
+func TestDrownedThrowsTrident(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "DrownedTrident")
+	if instance.tridentTypeID == 0 {
+		t.Skip("trident entity type missing")
+	}
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
+	drowned := instance.addMob(world.DimensionOverworld, mobDrowned, px, py, pz+6)
+	trident, err := item.FromName("minecraft:trident", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drowned.Equipment[protocol.EquipmentMainHand] = trident
+	drowned.ShootCooldown = 0
+	instance.tick()
+	instance.entityMu.Lock()
+	var projectile *arrowEntity
+	for _, a := range instance.arrows {
+		projectile = a
+		break
+	}
+	instance.entityMu.Unlock()
+	if projectile == nil {
+		t.Fatal("drowned did not throw a trident")
+	}
+	if projectile.TypeID != instance.tridentTypeID || projectile.ItemID != tridentItemID() {
+		t.Fatalf("projectile type/item = %d/%d, want %d/%d",
+			projectile.TypeID, projectile.ItemID, instance.tridentTypeID, tridentItemID())
+	}
+}
+
+// TestTridentBlockHitDropsTrident 验证三叉戟命中方块后掉落三叉戟物品。
+func TestTridentBlockHitDropsTrident(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "TridentDrop")
+	if instance.tridentTypeID == 0 {
+		t.Skip("trident entity type missing")
+	}
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	x, y, z := int(px)+20, int(py), int(pz)
+	instance.testWorld().SetBlock(x, y-1, z, world.StoneBlock)
+	for dy := 0; dy < 3; dy++ {
+		instance.testWorld().SetBlock(x, y+dy, z, world.AirBlock)
+	}
+	instance.spawnProjectile(world.DimensionOverworld, float64(x)+0.5, float64(y)+2, float64(z)+0.5,
+		0, -1, 0, 1, 0, 0, false, 0, instance.tridentTypeID, tridentItemID(), "a trident")
+	var dropped int32
+	for i := 0; i < 40; i++ {
+		instance.tick()
+		instance.entityMu.Lock()
+		for _, e := range instance.items {
+			if e.Stack.ItemID == tridentItemID() {
+				dropped = e.Stack.ItemID
+			}
+		}
+		instance.entityMu.Unlock()
+		if dropped != 0 {
+			break
+		}
+	}
+	if dropped == 0 {
+		t.Fatal("trident was not dropped after hitting a block")
 	}
 }

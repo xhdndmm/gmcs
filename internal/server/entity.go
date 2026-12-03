@@ -468,6 +468,10 @@ type pendingArrow struct {
 	targetZ  float64
 	damage   float32
 	potionID int32
+	typeID   int32
+	itemID   int32
+	speed    float64
+	name     string
 }
 
 // pendingPriming 是苦力怕点燃引信时的事件（播放 priming 音效）。
@@ -799,10 +803,40 @@ func (s *Server) tickMobs(players []*session) {
 		if nearest != nil && nearestDistance <= stats.followRange {
 			px, py, pz, _, _ := nearest.playerPosition()
 			switch m.Kind {
+			case mobDrowned:
+				if !mobHoldsTrident(m) || s.tridentTypeID == 0 {
+					// 无三叉戟：按普通近战处理。
+					inAttack := nearestDistance <= mobAttackRange && math.Abs(py-m.Y) < mobAttackVerticalRange
+					clear := inAttack && attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+					if clear && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
+						m.AttackCooldown = mobAttackWindupTicks
+					}
+					m.WasInRange = clear
+					if clear && m.AttackCooldown <= 0 {
+						m.AttackCooldown = mobAttackCooldown
+						attacks = append(attacks, pendingAttack{
+							mobID: m.ID, dim: m.Dim, player: nearest, damage: stats.damage,
+							name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z,
+						})
+					} else if !clear {
+						attemptedMove = true
+						moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
+					}
+					break
+				}
+				fallthrough
 			case mobSkeleton, mobStray:
+				minRange, maxRange := skeletonMinRange, skeletonMaxRange
+				damageName, typeID, itemID := "", int32(0), int32(0)
+				speed := 0.0
+				if m.Kind == mobDrowned {
+					minRange, maxRange = 3.0, 10.0
+					speed = 1.5
+					damageName, typeID, itemID = "a trident", s.tridentTypeID, tridentItemID()
+				}
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				switch {
-				case clear && nearestDistance >= skeletonMinRange && nearestDistance <= skeletonMaxRange:
+				case clear && nearestDistance >= minRange && nearestDistance <= maxRange:
 					// 在射程内且视线通畅：站定射击（转向目标）。
 					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
 					if m.ShootCooldown > 0 {
@@ -814,10 +848,11 @@ func (s *Server) tickMobs(players []*session) {
 							mobID: m.ID, dim: m.Dim, player: nearest,
 							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
 							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
-							potionID: strayArrowPotion(m.Kind),
+							potionID: strayArrowPotion(m.Kind), typeID: typeID, itemID: itemID,
+							speed: speed, name: damageName,
 						})
 					}
-				case clear && nearestDistance < skeletonMinRange:
+				case clear && nearestDistance < minRange:
 					// 玩家贴脸：后退保持距离。
 					attemptedMove = true
 					moved = s.moveMobAway(mobWorld, m, px, pz, stats.walkSpeed)

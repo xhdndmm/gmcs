@@ -52,6 +52,8 @@ type arrowEntity struct {
 	Lingering bool
 	// ItemID 是投射物对应的物品（用于 Set Entity Data 的物品元数据）。
 	ItemID int32
+	// DamageName 是命中玩家时的死亡消息来源名（如 "a trident"）。
+	DamageName string
 }
 
 // explosionResistantBlocks 是爆炸不会摧毁的方块（与原版高爆炸抗性方块一致）。
@@ -74,24 +76,36 @@ var explosionResistantBlocks = map[string]bool{
 // ownerID 为 0 表示生物/环境箭矢。
 func (s *Server) spawnArrow(dim world.Dimension, x, y, z, vx, vy, vz float64,
 	damage float32, ownerID int32, knockback int32, flame bool, potionID int32) *arrowEntity {
+	return s.spawnProjectile(dim, x, y, z, vx, vy, vz, damage, ownerID, knockback, flame,
+		potionID, 0, 0, "")
+}
+
+// spawnProjectile 创建箭矢/三叉戟投射物；typeID、itemID 非 0 时覆盖
+// 实体类型并下发物品元数据，damageName 用于命中玩家的死亡消息。
+func (s *Server) spawnProjectile(dim world.Dimension, x, y, z, vx, vy, vz float64,
+	damage float32, ownerID int32, knockback int32, flame bool, potionID int32,
+	typeID, itemID int32, damageName string) *arrowEntity {
 	if !s.arrowsEnabled {
 		return nil
 	}
 	arrow := &arrowEntity{
-		ID:        s.entityIDs.Add(1),
-		UUID:      newEntityUUID(),
-		Dim:       dim,
-		X:         x,
-		Y:         y,
-		Z:         z,
-		VelX:      vx,
-		VelY:      vy,
-		VelZ:      vz,
-		Damage:    damage,
-		OwnerID:   ownerID,
-		Knockback: knockback,
-		Flame:     flame,
-		PotionID:  potionID,
+		ID:         s.entityIDs.Add(1),
+		UUID:       newEntityUUID(),
+		Dim:        dim,
+		X:          x,
+		Y:          y,
+		Z:          z,
+		VelX:       vx,
+		VelY:       vy,
+		VelZ:       vz,
+		Damage:     damage,
+		OwnerID:    ownerID,
+		Knockback:  knockback,
+		Flame:      flame,
+		PotionID:   potionID,
+		TypeID:     typeID,
+		ItemID:     itemID,
+		DamageName: damageName,
 	}
 	s.entityMu.Lock()
 	s.arrows[arrow.ID] = arrow
@@ -99,8 +113,12 @@ func (s *Server) spawnArrow(dim world.Dimension, x, y, z, vx, vy, vz float64,
 	s.entityMu.Unlock()
 
 	add := s.arrowAddEntityPacket(arrow)
+	metadata := arrowMetadataPackets(arrow)
 	for _, player := range targets {
 		player.tryWrite(add)
+		for _, packet := range metadata {
+			player.tryWrite(packet)
+		}
 	}
 	return arrow
 }
@@ -137,8 +155,12 @@ func (s *Server) fireArrow(p pendingArrow) {
 		distance = 1e-3
 	}
 	speed := skeletonArrowSpeed
-	arrow := s.spawnArrow(p.dim, p.x, p.y, p.z,
-		dx/distance*speed, dy/distance*speed+0.08, dz/distance*speed, p.damage, 0, 0, false, p.potionID)
+	if p.speed > 0 {
+		speed = p.speed
+	}
+	arrow := s.spawnProjectile(p.dim, p.x, p.y, p.z,
+		dx/distance*speed, dy/distance*speed+0.08, dz/distance*speed,
+		p.damage, 0, 0, false, p.potionID, p.typeID, p.itemID, p.name)
 	if arrow == nil {
 		return
 	}
@@ -195,6 +217,7 @@ type arrowHit struct {
 	srcX, srcY, srcZ float64
 	flame            bool
 	potionID         int32
+	name             string
 }
 
 // arrowMobHit 是一次待结算的箭矢生物命中（env 持锁时收集，解锁后广播/掉落）。
@@ -208,6 +231,7 @@ type arrowDrop struct {
 	dim      world.Dimension
 	x, y, z  float64
 	potionID int32
+	itemID   int32
 }
 
 // potionShatter 是一次喷溅药水碎裂（位置/药水内容在解锁后结算）。
@@ -391,7 +415,7 @@ func (s *Server) tickArrows(players []*session) {
 				hits = append(hits, arrowHit{
 					player: player, damage: a.Damage, x: a.X, y: a.Y, z: a.Z,
 					srcX: a.X - a.VelX, srcY: a.Y - a.VelY, srcZ: a.Z - a.VelZ,
-					flame: a.Flame, potionID: a.PotionID,
+					flame: a.Flame, potionID: a.PotionID, name: a.DamageName,
 				})
 				hitPlayer = true
 				break
@@ -400,7 +424,7 @@ func (s *Server) tickArrows(players []*session) {
 
 		if hitMob || hitPlayer || hitBlock || a.Y < float64(world.WorldMinY)-16 {
 			if hitBlock && !hitMob && !hitPlayer {
-				drops = append(drops, arrowDrop{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID})
+				drops = append(drops, arrowDrop{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID, itemID: a.ItemID})
 			}
 			delete(s.arrows, id)
 			removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, block: hitBlock && !hitMob && !hitPlayer})
@@ -418,15 +442,21 @@ func (s *Server) tickArrows(players []*session) {
 	s.entityMu.Unlock()
 
 	for _, drop := range drops {
-		name := "minecraft:arrow"
-		if drop.potionID > 0 {
-			name = "minecraft:tipped_arrow"
+		var stack item.Stack
+		if drop.itemID != 0 {
+			stack = item.Stack{ItemID: drop.itemID, Count: 1}
+		} else {
+			name := "minecraft:arrow"
+			if drop.potionID > 0 {
+				name = "minecraft:tipped_arrow"
+			}
+			var err error
+			stack, err = item.FromName(name, 1)
+			if err != nil {
+				continue
+			}
+			stack.PotionID = drop.potionID
 		}
-		stack, err := item.FromName(name, 1)
-		if err != nil {
-			continue
-		}
-		stack.PotionID = drop.potionID
 		s.spawnItem(drop.dim, stack, drop.x, drop.y, drop.z, 0, 0.1, 0, itemPickupDelayPlayer)
 	}
 	for _, shatter := range shatters {
@@ -460,7 +490,11 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	for _, hit := range hits {
 		position := [3]float64{hit.srcX, hit.srcY, hit.srcZ}
-		if s.damagePlayer(hit.player, hit.damage, "an arrow", 0, s.arrowDamageTypeID, &position) {
+		name := hit.name
+		if name == "" {
+			name = "an arrow"
+		}
+		if s.damagePlayer(hit.player, hit.damage, name, 0, s.arrowDamageTypeID, &position) {
 			if hit.flame && hit.player.fireTicks.Load() < arrowFlameTicks {
 				hit.player.fireTicks.Store(arrowFlameTicks)
 			}
