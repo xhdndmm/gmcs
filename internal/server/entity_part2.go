@@ -532,6 +532,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Kind == mobMagmaCube && m.Size > 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))
 	}
+	if equipment := mobEquipmentPacket(m); equipment != nil {
+		packets = append(packets, equipment)
+	}
 	if m.Kind == mobCreeper && m.Charged {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCreeperPoweredIndex, true))
 	}
@@ -572,6 +575,7 @@ func (s *Server) addMobSized(dim world.Dimension, kind mobKind, x, y, z float64,
 		m.Size = size
 		m.Health = float32(size * size * 4)
 	}
+	s.rollMobEquipment(m)
 	if kind == mobChicken {
 		m.EggTicks = mobChickenEggMinTicks + s.nextInt(mobChickenEggMaxTicks-mobChickenEggMinTicks+1)
 	}

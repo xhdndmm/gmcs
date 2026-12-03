@@ -326,6 +326,8 @@ type mob struct {
 	// Split 防止死亡动画期间重复分裂。
 	Size  int
 	Split bool
+	// Equipment 是生物的 6 个装备槽（协议顺序；自然生成时随机装备）。
+	Equipment [protocol.EquipmentSlotCount]item.Stack
 
 	AttackCooldown int
 	// WasInRange 记录上一帧是否处于可攻击状态（用于进入攻击距离时的抬手）。
