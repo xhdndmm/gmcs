@@ -112,7 +112,7 @@ func (s *Server) spawnPrimedTnt(dim world.Dimension, x, y, z float64, randomize 
 	}
 	add := protocol.EncodeAddEntity(t.ID, t.UUID, s.tntTypeID, x, y, z, vx, vy, vz, 0, 0)
 	metaFuse := protocol.EncodeEntityMetadataVarInt(t.ID, 8, int32(tntFuseTicks))
-	metaBlock := protocol.EncodeEntityMetadataVarInt(t.ID, 9, int32(tntBlockState()))
+	metaBlock := protocol.EncodeEntityMetadataBlockState(t.ID, 9, int32(tntBlockState()))
 	s.entityMu.Lock()
 	s.tnts[t.ID] = t
 	targets := s.markTrackedNearbyLocked(dim, x, z, nil, t.ID)

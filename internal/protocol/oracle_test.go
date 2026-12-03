@@ -44,7 +44,7 @@ func TestClientboundOracleExplosionPackets(t *testing.T) {
 		{"update_mob_effect", "play", EncodeUpdateMobEffect(42, 9, 0, 600, MobEffectFlagVisible|MobEffectFlagShowIcon)},
 		{"remove_mob_effect", "play", EncodeRemoveMobEffect(42, 9)},
 		{"set_entity_data_fuse", "play", EncodeEntityMetadataVarInt(42, 8, 80)},
-		{"set_entity_data_block_state", "play", EncodeEntityMetadataVarInt(42, 9, int32(tntState))},
+		{"set_entity_data_block_state", "play", EncodeEntityMetadataBlockState(42, 9, int32(tntState))},
 		{"explode", "play", EncodeExplosion(1.5, 64, 2.5, 4, 7, ParticleExplosion)},
 		{"block_update", "play", EncodeBlockUpdate(1, 64, 2, int32(tntState))},
 		{"sound", "play", EncodeSoundEffect(explosionSound, 0, 1.5, 64, 2.5, 1, 1, 123)},

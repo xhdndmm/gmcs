@@ -354,6 +354,9 @@ type Server struct {
 
 	// chunkPackets 是跨玩家共享的区块数据包缓存（见 chunkPacket）。
 	chunkPackets chunkPacketCache
+	// chunkSendMu 串行化“区块帧入队”和“方块更新入队”，保证迟到的
+	// 旧区块帧不会覆盖已经发送的 TNT/方块变化。
+	chunkSendMu sync.Mutex
 
 	// rsaKey 用于正版登录的加密握手（仅在线模式生成）。
 	rsaKey *rsa.PrivateKey

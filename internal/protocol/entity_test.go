@@ -618,3 +618,36 @@ func TestEncodeSetCooldown(t *testing.T) {
 		t.Fatalf("cooldown ticks = %d err=%v", ticks, err)
 	}
 }
+
+// TestEncodeEntityMetadataBlockState 验证 TNT 的 block_state 使用 type 14，
+// 而不是 VarInt 的 type 1（后者会被客户端当作 Integer 而断开）。
+func TestEncodeEntityMetadataBlockState(t *testing.T) {
+	packet := EncodeEntityMetadataBlockState(7, 9, 2141)
+	if len(packet) == 0 {
+		t.Fatal("empty packet")
+	}
+	offset := 0
+	id, n, err := DecodeVarInt(packet[offset:])
+	if err != nil || id != PlayPacketIDEntityMetadata {
+		t.Fatalf("packet id=%d err=%v", id, err)
+	}
+	offset += n
+	entityID, n, err := DecodeVarInt(packet[offset:])
+	if err != nil || entityID != 7 {
+		t.Fatalf("entity id=%d err=%v", entityID, err)
+	}
+	offset += n
+	if packet[offset] != 9 {
+		t.Fatalf("index = %d, want 9", packet[offset])
+	}
+	offset++
+	metaType, n, err := DecodeVarInt(packet[offset:])
+	if err != nil || metaType != 14 {
+		t.Fatalf("metadata type = %d, err=%v; want block_state 14", metaType, err)
+	}
+	offset += n
+	state, _, err := DecodeVarInt(packet[offset:])
+	if err != nil || state != 2141 {
+		t.Fatalf("state = %d, err=%v", state, err)
+	}
+}

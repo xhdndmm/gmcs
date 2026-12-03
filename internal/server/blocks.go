@@ -590,8 +590,12 @@ func (s *Server) dropCreativeTrash(player *session, itemID int32, count int32, p
 
 // broadcastBlockUpdate 把方块更新发送给指定维度内附近的玩家，并刷新光照。
 func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state int32) {
+	// 与区块帧入队互斥：若区块帧正在发送，先让旧帧进入队列，再让
+	// 方块更新排在它后面；若更新先到，发送方会重新编码区块帧。
+	s.chunkSendMu.Lock()
 	s.broadcastBlockUpdateNoLight(dim, x, y, z, state)
 	s.broadcastLightUpdatesAround(dim, x, z)
+	s.chunkSendMu.Unlock()
 }
 
 // broadcastBlockUpdateNoLight 发送方块更新但不发送 Light Update；
@@ -611,6 +615,7 @@ func (s *Server) broadcastBlockUpdateNoLightTo(players []*session, dim world.Dim
 	packet := protocol.EncodeBlockUpdate(x, y, z, state)
 	bx := float64(x) + 0.5
 	bz := float64(z) + 0.5
+	chunkPos := world.ChunkPos{X: x >> 4, Z: z >> 4}
 	for _, player := range players {
 		if !player.isJoined() || player.dimensionID() != dim {
 			continue
@@ -619,7 +624,7 @@ func (s *Server) broadcastBlockUpdateNoLightTo(players []*session, dim world.Dim
 		if math.Hypot(px-bx, pz-bz) > mobMoveBroadcastRange {
 			continue
 		}
-		player.tryWrite(packet)
+		player.queueBlockUpdate(chunkPos, packet)
 	}
 }
 

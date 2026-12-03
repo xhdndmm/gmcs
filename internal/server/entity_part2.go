@@ -669,7 +669,7 @@ func (s *Server) sendExistingEntities(player *session) error {
 			packets = append(packets,
 				protocol.EncodeAddEntity(t.ID, t.UUID, s.tntTypeID, t.X, t.Y, t.Z, t.VelX, t.VelY, t.VelZ, 0, 0),
 				protocol.EncodeEntityMetadataVarInt(t.ID, 8, int32(t.Fuse)),
-				protocol.EncodeEntityMetadataVarInt(t.ID, 9, int32(tntBlockState())),
+				protocol.EncodeEntityMetadataBlockState(t.ID, 9, int32(tntBlockState())),
 			)
 		}
 	}

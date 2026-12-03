@@ -235,6 +235,17 @@ func EncodeEntityMetadataVarInt(id int32, index uint8, value int32) []byte {
 	return append(packet, 0xFF) // 元数据数组结束标记
 }
 
+// EncodeEntityMetadataBlockState 编码 Set Entity Data 包，设置方块状态
+// 元数据字段（元数据类型 14 = block_state；负载为 VarInt 状态 ID）。
+func EncodeEntityMetadataBlockState(id int32, index uint8, state int32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, 14) // 元数据类型：block_state
+	packet = AppendVarInt(packet, state)
+	return append(packet, 0xFF)
+}
+
 // EncodeEntityMetadataSkinParts 编码 Set Entity Data 包，设置玩家的皮肤层
 // 显示掩码（与 Client Information 的 Displayed Skin Parts 一致）。
 func EncodeEntityMetadataSkinParts(id int32, parts uint8) []byte {

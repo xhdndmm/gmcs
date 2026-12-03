@@ -99,13 +99,16 @@ type session struct {
 	// 区块流式加载状态：sentChunks / chunkQueue 由会话 goroutine 与后台
 	// 区块流 worker 共同访问，统一由 chunkMu 保护；centerChunk 仅会话
 	// goroutine 访问。
-	chunkMu         sync.Mutex
-	sentChunks      map[world.ChunkPos]struct{}
-	chunkQueue      []world.ChunkPos
-	chunkStreamGen  uint64
-	chunkStop       chan struct{}
-	chunkStreamOnce sync.Once
-	centerChunk     world.ChunkPos
+	chunkMu    sync.Mutex
+	sentChunks map[world.ChunkPos]struct{}
+	// pendingBlockUpdates 暂存尚未发送区块的方块更新；区块帧入队后再补发，
+	// 避免客户端在未加载区块时丢弃 Block Update。
+	pendingBlockUpdates map[world.ChunkPos][][]byte
+	chunkQueue          []world.ChunkPos
+	chunkStreamGen      uint64
+	chunkStop           chan struct{}
+	chunkStreamOnce     sync.Once
+	centerChunk         world.ChunkPos
 	// desiredChunksPerTick 是客户端通过 Chunk Batch Received 回报的期望
 	// 每 tick 区块数（仅记录，当前不做节流）。
 	desiredChunksPerTick float32

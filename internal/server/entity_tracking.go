@@ -449,7 +449,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			if !built {
 				p1 = protocol.EncodeAddEntity(t.ID, t.UUID, s.tntTypeID, t.X, t.Y, t.Z, t.VelX, t.VelY, t.VelZ, 0, 0)
 				p2 = protocol.EncodeEntityMetadataVarInt(t.ID, 8, int32(t.Fuse))
-				p3 = protocol.EncodeEntityMetadataVarInt(t.ID, 9, int32(tntBlockState()))
+				p3 = protocol.EncodeEntityMetadataBlockState(t.ID, 9, int32(tntBlockState()))
 				built = true
 			}
 			tp.tr.ids[t.ID] = struct{}{}
