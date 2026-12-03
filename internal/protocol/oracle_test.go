@@ -53,6 +53,11 @@ func TestClientboundOracleExplosionPackets(t *testing.T) {
 		{"entity_event", "play", EncodeEntityEvent(42, 3)},
 		{"set_health", "play", EncodeUpdateHealth(19.5, 20, 5)},
 		{"player_combat_kill", "play", EncodePlayerCombatKill(42, "death.attack.generic")},
+		{"boss_add", "play", EncodeBossBarAddTranslatable(uuid, "entity.minecraft.wither", 0.75, BossBarColorPurple, BossBarOverlayProgress, BossBarFlagDarkenSky)},
+		{"boss_health", "play", EncodeBossBarHealth(uuid, 0.5)},
+		{"boss_style", "play", EncodeBossBarStyle(uuid, BossBarColorRed, BossBarOverlayNotched10)},
+		{"boss_properties", "play", EncodeBossBarProperties(uuid, BossBarFlagPlayBossMusic)},
+		{"boss_remove", "play", EncodeBossBarRemove(uuid)},
 		{"configuration_brand", "configuration", EncodeBrand("gmcs")},
 		{"configuration_finish", "configuration", EncodeFinishConfiguration()},
 	}

@@ -1,0 +1,148 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"math"
+
+	"gmcs/internal/protocol"
+	"gmcs/internal/world"
+)
+
+// Boss 血条：Wither 与末影龙共用。
+//
+// 原版 Wither 在生成时注册 ServerBossEvent（紫色、进度条、名字为
+// entity.minecraft.wither），死亡/移除时注销；末影龙在客户端由龙实体
+// 自行维护血条，但 1.21.11 的 ServerBossEvent 仍可用于服务端驱动的 Boss。
+// 这里统一按玩家维度同步：同一维度的玩家看到当前所有 Wither 血条，
+// 离开维度/死亡/被移除后发送 remove。
+//
+// 数据包布局已由 tools/packetoracle 的官方 1.21.11 客户端解码器验证。
+
+const (
+	witherBossColor    = protocol.BossBarColorPurple
+	witherBossOverlay  = protocol.BossBarOverlayProgress
+	witherBossFlags    = uint8(0)
+	witherBossTitleKey = "entity.minecraft.wither"
+)
+
+// bossBarView 是某一 tick 的 Boss 血条快照（在 entityMu 内读取）。
+type bossBarView struct {
+	id     int32
+	uuid   [16]byte
+	dim    world.Dimension
+	health float32
+}
+
+// witherPhase 返回 Wither 的阶段：0（>50%）、1（25%–50%）、2（≤25%）。
+// 原版在生命值降到一半时获得“Wither 护甲”，四分之一时进入狂暴；gmcs
+// 用阶段倍率近似：阶段 1 受到 50% 伤害，阶段 2 受到 25% 伤害，同时缩短
+// 发射凋灵头颅的冷却。
+func witherPhase(health float32) int {
+	if health > 150 {
+		return 0
+	}
+	if health > 75 {
+		return 1
+	}
+	return 2
+}
+
+// mobDamageMultiplier 返回生物当前阶段对伤害的倍率（仅 Wither 有阶段）。
+func mobDamageMultiplier(m *mob) float32 {
+	if m == nil || m.Kind != mobWither {
+		return 1
+	}
+	switch witherPhase(m.Health) {
+	case 1:
+		return 0.5
+	case 2:
+		return 0.25
+	default:
+		return 1
+	}
+}
+
+// witherBossBarSnapshot 返回当前所有存活 Wither 的血条快照。
+// 由 tickMobs 在 entityMu 解锁后调用。
+func (s *Server) witherBossBarSnapshot() []bossBarView {
+	s.entityMu.Lock()
+	bars := make([]bossBarView, 0, 1)
+	for _, m := range s.mobs {
+		if m.Kind != mobWither || m.Dead {
+			continue
+		}
+		maxHealth := mobKinds[m.Kind].health
+		health := float32(0)
+		if maxHealth > 0 {
+			health = m.Health / maxHealth
+		}
+		bars = append(bars, bossBarView{
+			id: m.ID, uuid: m.UUID, dim: m.Dim,
+			health: float32(math.Max(0, math.Min(1, float64(health)))),
+		})
+	}
+	s.entityMu.Unlock()
+	return bars
+}
+
+// syncBossBars 把当前 Boss 血条同步给在线玩家。
+func (s *Server) syncBossBars(players []*session) {
+	bars := s.witherBossBarSnapshot()
+	for _, player := range players {
+		if player.isJoined() {
+			player.syncBossBars(bars)
+		}
+	}
+}
+
+// syncBossBars 同步单个玩家的血条集合：新增/更新/移除。
+// bossMu 只保护 bossBars 映射；网络写入在锁外完成。
+func (s *session) syncBossBars(bars []bossBarView) {
+	dim := s.dimensionID()
+	want := make(map[int32]bossBarView, len(bars))
+	for _, bar := range bars {
+		if bar.dim == dim {
+			want[bar.id] = bar
+		}
+	}
+
+	s.bossMu.Lock()
+	if s.bossBars == nil {
+		s.bossBars = make(map[int32]bossBarSeen)
+	}
+	var packets [][]byte
+	for id, seen := range s.bossBars {
+		if _, ok := want[id]; !ok {
+			packets = append(packets, protocol.EncodeBossBarRemove(seen.uuid))
+			delete(s.bossBars, id)
+		}
+	}
+	for id, bar := range want {
+		seen, ok := s.bossBars[id]
+		if !ok || seen.uuid != bar.uuid {
+			packets = append(packets, protocol.EncodeBossBarAddTranslatable(
+				bar.uuid, witherBossTitleKey, bar.health, witherBossColor, witherBossOverlay, witherBossFlags))
+			s.bossBars[id] = bossBarSeen{uuid: bar.uuid, health: bar.health}
+			continue
+		}
+		if math.Abs(float64(seen.health-bar.health)) > 0.0001 {
+			packets = append(packets, protocol.EncodeBossBarHealth(bar.uuid, bar.health))
+			seen.health = bar.health
+			s.bossBars[id] = seen
+		}
+	}
+	s.bossMu.Unlock()
+
+	for _, packet := range packets {
+		s.tryWrite(packet)
+	}
+}
+
+// bossBarSeen 记录玩家已收到的 Boss 血条状态，避免每 tick 重复 add。
+type bossBarSeen struct {
+	uuid   [16]byte
+	health float32
+}

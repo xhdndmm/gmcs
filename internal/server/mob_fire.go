@@ -135,6 +135,7 @@ func (s *Server) damageMob(m *mob, damage float32, damageTypeID int32, env *mobE
 		return false
 	}
 	m.HurtCooldown = mobHurtCooldownTicks
+	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
 	position := [3]float64{m.X, m.Y + 1, m.Z}
 	env.packets = append(env.packets,

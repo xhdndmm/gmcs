@@ -1172,12 +1172,21 @@ func (s *Server) tickMobs(players []*session) {
 				fallthrough
 			case mobWither:
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				// 阶段 1/2 缩短凋灵头颅冷却（原版护甲阶段的狂暴化近似）。
+				phase := witherPhase(m.Health)
+				cooldown := skeletonShootCooldown
+				if phase >= 1 {
+					cooldown = 30
+				}
+				if phase >= 2 {
+					cooldown = 20
+				}
 				if clear && nearestDistance >= 4 && nearestDistance <= 30 {
 					if m.ShootCooldown > 0 {
 						m.ShootCooldown--
 					}
 					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
+						m.ShootCooldown = cooldown
 						arrows = append(arrows, pendingArrow{
 							mobID: m.ID, dim: m.Dim, player: nearest,
 							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
@@ -1403,6 +1412,9 @@ func (s *Server) tickMobs(players []*session) {
 		}
 	}
 	s.entityMu.Unlock()
+
+	// Wither 血条按维度同步（死亡/移除后自动 remove）。
+	s.syncBossBars(players)
 
 	// 池缓冲构造移动包：同一缓冲顺序复用，广播是同步写，完成即归还。
 	buf := packetBufferPool.Get().(*[]byte)

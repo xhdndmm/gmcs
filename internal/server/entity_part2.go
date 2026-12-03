@@ -746,6 +746,8 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	// 锋利/亡灵杀手/节肢杀手（数值展开自 1.21.11 附魔数据）。
 	damage += s.meleeEnchantDamage(held, m)
+	// Wither 半血后的护甲阶段按倍率减伤。
+	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
 	kind := m.Kind
 	// 被动生物受击后逃跑（原版 PanicGoal 由 getLastHurtByMob 触发）。

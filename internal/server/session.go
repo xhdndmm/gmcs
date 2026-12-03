@@ -237,6 +237,10 @@ type session struct {
 	lastHurt      time.Time
 	// effects 是 0..39 号静态效果槽；由 stateMu 保护。
 	effects [mobEffectCount]mobEffectInstance
+	// bossBars 是玩家当前显示的 Boss 血条（id -> 已发送状态）；
+	// 由 bossMu 保护，避免与实体 tick/网络写锁互相等待。
+	bossMu   sync.Mutex
+	bossBars map[int32]bossBarSeen
 	// bedSpawn 是通过右键床设置的重生点；由 stateMu 保护。
 	bedSpawn *bedSpawnPoint
 	// sleeping/sleepTicks 是床睡觉状态（状态锁保护）；达到原版 100 tick
