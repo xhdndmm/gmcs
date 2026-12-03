@@ -43,6 +43,16 @@ func (s *Server) rollMobEquipment(m *mob) {
 	}
 }
 
+// mobHasEquipment 报告生物是否有任意非空装备槽。
+func mobHasEquipment(m *mob) bool {
+	for _, stack := range m.Equipment {
+		if !stack.IsEmpty() {
+			return true
+		}
+	}
+	return false
+}
+
 // mobEquipmentPacket 编码生物全部 6 个装备槽；没有装备时返回 nil。
 func mobEquipmentPacket(m *mob) []byte {
 	hasEquipment := false

@@ -328,6 +328,8 @@ type mob struct {
 	Split bool
 	// Equipment 是生物的 6 个装备槽（协议顺序；自然生成时随机装备）。
 	Equipment [protocol.EquipmentSlotCount]item.Stack
+	// EquipmentDropped 防止死亡后重复掉落装备。
+	EquipmentDropped bool
 
 	AttackCooldown int
 	// WasInRange 记录上一帧是否处于可攻击状态（用于进入攻击距离时的抬手）。
@@ -380,6 +382,13 @@ type mobSplit struct {
 	dim     world.Dimension
 	x, y, z float64
 	size    int
+}
+
+// mobEquipmentDrop 是死亡生物装备的待掉落快照（entityMu 解锁后生成）。
+type mobEquipmentDrop struct {
+	dim       world.Dimension
+	x, y, z   float64
+	equipment [protocol.EquipmentSlotCount]item.Stack
 }
 
 // pendingAttack 是一次待结算的生物攻击（位置为判定时的快照）。
@@ -572,6 +581,7 @@ func (s *Server) tickMobs(players []*session) {
 	births := scratch.births[:0]
 	eggs := scratch.eggs[:0]
 	splits := scratch.splits[:0]
+	equipmentDrops := scratch.equipmentDrops[:0]
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -586,11 +596,16 @@ func (s *Server) tickMobs(players []*session) {
 		scratch.births = births
 		scratch.eggs = eggs
 		scratch.splits = splits
+		scratch.equipmentDrops = equipmentDrops
 	}()
 
 	s.entityMu.Lock()
 	for id, m := range s.mobs {
 		if m.Dead {
+			if !m.EquipmentDropped && mobHasEquipment(m) {
+				m.EquipmentDropped = true
+				equipmentDrops = append(equipmentDrops, mobEquipmentDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, equipment: m.Equipment})
+			}
 			if m.Kind == mobMagmaCube && !m.Split && m.Size > 1 {
 				m.Split = true
 				splits = append(splits, mobSplit{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, size: m.Size})
@@ -877,6 +892,16 @@ func (s *Server) tickMobs(players []*session) {
 		s.broadcastToNearby(head.dim, packet, head.x, head.z, players)
 	}
 	packetBufferPool.Put(buf)
+	for _, drop := range equipmentDrops {
+		for _, stack := range drop.equipment {
+			if stack.IsEmpty() {
+				continue
+			}
+			vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+			vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+			s.spawnItem(drop.dim, stack, drop.x, drop.y+0.5, drop.z, vx, 0.2, vz, itemPickupDelayPlayer)
+		}
+	}
 	for _, split := range splits {
 		for i := 0; i < 2+int(s.nextRandom()%3); i++ {
 			s.addMobSized(split.dim, mobMagmaCube, split.x, split.y, split.z, split.size/2)

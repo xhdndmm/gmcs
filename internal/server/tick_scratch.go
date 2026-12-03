@@ -14,19 +14,20 @@ import "gmcs/internal/world"
 // 下一帧继续复用同一批底层数组。
 type tickScratch struct {
 	// 生物 Tick。
-	attacks    []pendingAttack
-	arrows     []pendingArrow
-	priming    []pendingPriming
-	explosions []pendingExplosion
-	moves      []pendingMove
-	heads      []pendingMove
-	removals   []int32
-	insides    []insideCheck
-	envs       []mobEnvironment
-	ageUps     []pendingPacket
-	births     []pendingBirth
-	eggs       []pendingEgg
-	splits     []mobSplit
+	attacks        []pendingAttack
+	arrows         []pendingArrow
+	priming        []pendingPriming
+	explosions     []pendingExplosion
+	moves          []pendingMove
+	heads          []pendingMove
+	removals       []int32
+	insides        []insideCheck
+	envs           []mobEnvironment
+	ageUps         []pendingPacket
+	births         []pendingBirth
+	eggs           []pendingEgg
+	splits         []mobSplit
+	equipmentDrops []mobEquipmentDrop
 
 	// 掉落物 Tick。
 	itemMoves    []pendingPacket
