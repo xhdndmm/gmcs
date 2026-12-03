@@ -499,6 +499,12 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 					continue
 				}
 				destroyed++
+				// 原版 Explosion.finalizeExplosion：每个被炸毁方块以 1/power
+				// 的概率掉落自身战利品；容器内容物仍由 destroyBlockByExplosion
+				// 额外掉落。
+				if power > 0 && float64(s.nextRandom()%1_000_000)/1_000_000 < 1/float64(power) {
+					s.dropBlockItem(dim, state, bx, by, bz, item.Empty())
+				}
 				destroyedCells = append(destroyedCells, [3]int{bx, by, bz})
 				destroyedStates = append(destroyedStates, state)
 				updates = append(updates, protocol.EncodeBlockUpdate(bx, by, bz, int32(world.AirBlock)))
