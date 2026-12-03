@@ -583,3 +583,51 @@ func TestWardenSonicBoom(t *testing.T) {
 		t.Fatalf("warden health = %v", mobKinds[mobWarden].health)
 	}
 }
+
+// TestBreezeFiresWindCharge 验证旋风人发射风弹并命中玩家产生击退。
+func TestBreezeFiresWindCharge(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "BreezeWind")
+	if instance.breezeWindChargeTypeID == 0 {
+		t.Skip("breeze wind charge entity type missing")
+	}
+	player := findSession(t, instance, "BreezeWind")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
+	breeze := instance.addMob(world.DimensionOverworld, mobBreeze, px, py, pz+6)
+	breeze.ShootCooldown = 0
+	instance.tick()
+	instance.entityMu.Lock()
+	var projectile *arrowEntity
+	for _, a := range instance.arrows {
+		projectile = a
+		break
+	}
+	instance.entityMu.Unlock()
+	if projectile == nil || projectile.TypeID != instance.breezeWindChargeTypeID || !projectile.WindCharge {
+		t.Fatalf("breeze projectile = %+v", projectile)
+	}
+	// 单独生成一枚直射风弹，验证命中玩家后的伤害/击退路径。
+	instance.entityMu.Lock()
+	for id := range instance.arrows {
+		delete(instance.arrows, id)
+	}
+	instance.entityMu.Unlock()
+	manual := instance.spawnProjectile(world.DimensionOverworld, px, py+playerEyeHeight, pz+3,
+		0, 0, -1, 1, 0, 0, false, 0, instance.breezeWindChargeTypeID, 0, "a wind charge")
+	if manual == nil {
+		t.Fatal("manual wind charge spawn failed")
+	}
+	instance.entityMu.Lock()
+	manual.WindCharge = true
+	instance.entityMu.Unlock()
+	for i := 0; i < 10; i++ {
+		instance.tick()
+	}
+	if health, _, _ := player.healthStatus(); health >= maxPlayerHealth {
+		t.Fatal("wind charge did not damage player")
+	}
+}

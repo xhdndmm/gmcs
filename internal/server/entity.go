@@ -179,6 +179,7 @@ const (
 	mobPillager
 	mobVindicator
 	mobWarden
+	mobBreeze
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -214,7 +215,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobWarden + 1
+const mobKindCount mobKind = mobBreeze + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -402,6 +403,11 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:warden", health: 500, walkSpeed: 0.05, followRange: 24, damage: 30,
 		experience: 5, hurtSound: "minecraft:entity.warden.hurt", deathSound: "minecraft:entity.warden.death",
 		spawnWeight: 0,
+	},
+	mobBreeze: {
+		name: "minecraft:breeze", health: 30, walkSpeed: 0.055, followRange: 24, damage: 1,
+		experience: 5, hurtSound: "minecraft:entity.breeze.hurt", deathSound: "minecraft:entity.breeze.death",
+		spawnWeight: 0,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
@@ -515,22 +521,23 @@ type pendingAttack struct {
 
 // pendingArrow 是一次待发射的骷髅箭矢（位置/目标为判定时的快照）。
 type pendingArrow struct {
-	mobID    int32
-	dim      world.Dimension
-	player   *session
-	x, y, z  float64
-	targetX  float64
-	targetY  float64
-	targetZ  float64
-	damage   float32
-	potionID int32
-	typeID   int32
-	itemID   int32
-	speed    float64
-	name     string
-	flame    bool
-	noDrop   bool
-	explode  bool
+	mobID      int32
+	dim        world.Dimension
+	player     *session
+	x, y, z    float64
+	targetX    float64
+	targetY    float64
+	targetZ    float64
+	damage     float32
+	potionID   int32
+	typeID     int32
+	itemID     int32
+	speed      float64
+	name       string
+	flame      bool
+	noDrop     bool
+	explode    bool
+	windCharge bool
 }
 
 // pendingPriming 是苦力怕点燃引信时的事件（播放 priming 音效）。
@@ -977,6 +984,25 @@ func (s *Server) tickMobs(players []*session) {
 						sonicBooms = append(sonicBooms, pendingSonicBoom{
 							mobID: m.ID, dim: m.Dim, player: nearest,
 							x: px, y: py, z: pz,
+						})
+					}
+					break
+				}
+				fallthrough
+			case mobBreeze:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				if clear && nearestDistance >= 3 && nearestDistance <= 12 {
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						arrows = append(arrows, pendingArrow{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
+							typeID: s.breezeWindChargeTypeID, speed: 0.6, name: "a wind charge",
+							noDrop: true, windCharge: true,
 						})
 					}
 					break

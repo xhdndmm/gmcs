@@ -187,18 +187,19 @@ type Server struct {
 	soundShieldBlock     int32
 
 	// 箭矢系统（骷髅的远程攻击；与生物系统一同启用/禁用）。
-	arrowTypeID           int32
-	tridentTypeID         int32
-	enderPearlTypeID      int32
-	smallFireballTypeID   int32
-	largeFireballTypeID   int32
-	splashPotionTypeID    int32
-	lingeringPotionTypeID int32
-	soundArrowShoot       int32
-	soundArrowHit         int32
-	soundArrowHitBlock    int32
-	soundCreeperPrime     int32
-	arrowsEnabled         bool
+	arrowTypeID            int32
+	tridentTypeID          int32
+	enderPearlTypeID       int32
+	breezeWindChargeTypeID int32
+	smallFireballTypeID    int32
+	largeFireballTypeID    int32
+	splashPotionTypeID     int32
+	lingeringPotionTypeID  int32
+	soundArrowShoot        int32
+	soundArrowHit          int32
+	soundArrowHitBlock     int32
+	soundCreeperPrime      int32
+	arrowsEnabled          bool
 	// arrows 是飞行中的箭矢（受 entityMu 保护）。
 	arrows map[int32]*arrowEntity
 	// potionClouds 是滞留药水形成的地面效果云（受 entityMu 保护）。
