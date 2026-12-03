@@ -949,6 +949,9 @@ func (s *Server) saveAllWorlds() error {
 			firstErr = err
 		}
 	}
+	if err := s.saveMaps(); err != nil && firstErr == nil {
+		firstErr = err
+	}
 	return firstErr
 }
 

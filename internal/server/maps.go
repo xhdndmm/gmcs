@@ -1,0 +1,423 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"gmcs/internal/item"
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+// 服务端地图数据（对应原版 MapItemSavedData）。
+//
+// gmcs 的地图不是原版 MapItemSavedData 的 Java 对象：每个地图 ID 保存一个
+// 128×128 的当前缩放级别颜色数组、中心、维度与锁定状态，随 maps.json
+// 原子持久化。空地图首次使用时分配 ID；已填充地图每次使用（以及每 2 秒
+// 手持时）从世界最高方块采样并下发 Map Item Data。
+//
+// 客户端地图颜色格式：低 2 位是明暗，高 6 位是 MapColor ID。颜色数组按
+// x 外层、z 内层排列，与客户端 fmw$c.apply 的 colors[x + z*width] 一致。
+const (
+	mapFilePixels = 128
+	mapFileName   = "maps.json"
+	// mapMaxScale 对应原版地图缩放 0..4（1:1 到 1:16）。
+	mapMaxScale = 4
+	// mapUpdateInterval 是手持地图的周期刷新间隔（tick）。
+	mapUpdateInterval = 40
+)
+
+type mapState struct {
+	ID        int32 `json:"id"`
+	Scale     int32 `json:"scale"`
+	Locked    bool  `json:"locked"`
+	Dimension int   `json:"dimension"`
+	CenterX   int32 `json:"center_x"`
+	CenterZ   int32 `json:"center_z"`
+	// Colors 是 128×128 的当前缩放级别像素（长度固定）。
+	Colors []byte `json:"colors"`
+}
+
+type mapFile struct {
+	NextID int32       `json:"next_id"`
+	Maps   []*mapState `json:"maps"`
+}
+
+// mapBaseColor 返回方块名对应的 MapColor ID（见原版 MapColor）。
+// 未列出的方块回退到石头色；空气/洞穴空气为 0（透明）。
+var mapBaseColors = map[string]byte{
+	"minecraft:air": 0, "minecraft:cave_air": 0, "minecraft:void_air": 0,
+	"minecraft:water": 12, "minecraft:lava": 4, "minecraft:fire": 4,
+	"minecraft:grass_block": 1, "minecraft:short_grass": 7, "minecraft:tall_grass": 7,
+	"minecraft:fern": 7, "minecraft:large_fern": 7,
+	"minecraft:sand": 2, "minecraft:sandstone": 2, "minecraft:red_sand": 15,
+	"minecraft:snow": 8, "minecraft:snow_block": 8, "minecraft:powder_snow": 8,
+	"minecraft:ice": 5, "minecraft:packed_ice": 5, "minecraft:blue_ice": 5,
+	"minecraft:clay": 9, "minecraft:dirt": 10, "minecraft:coarse_dirt": 10,
+	"minecraft:rooted_dirt": 10, "minecraft:podzol": 34, "minecraft:mycelium": 34,
+	"minecraft:moss_block": 7, "minecraft:moss_carpet": 7,
+	"minecraft:stone": 11, "minecraft:cobblestone": 11, "minecraft:andesite": 11,
+	"minecraft:diorite": 14, "minecraft:granite": 10, "minecraft:deepslate": 11,
+	"minecraft:tuff": 11, "minecraft:calcite": 14, "minecraft:quartz_block": 14,
+	"minecraft:bedrock": 11, "minecraft:obsidian": 29, "minecraft:crying_obsidian": 29,
+	"minecraft:netherrack": 35, "minecraft:soul_sand": 26, "minecraft:soul_soil": 26,
+	"minecraft:end_stone": 14, "minecraft:purpur_block": 16,
+	"minecraft:glass": 5, "minecraft:tinted_glass": 29,
+	"minecraft:iron_block": 6, "minecraft:gold_block": 30, "minecraft:diamond_block": 31,
+	"minecraft:emerald_block": 33, "minecraft:lapis_block": 32, "minecraft:netherite_block": 29,
+	"minecraft:coal_ore": 11, "minecraft:iron_ore": 11, "minecraft:copper_ore": 11,
+	"minecraft:gold_ore": 11, "minecraft:redstone_ore": 11, "minecraft:lapis_ore": 11,
+	"minecraft:diamond_ore": 11, "minecraft:emerald_ore": 11,
+}
+
+func mapBaseColor(name string) byte {
+	if color, ok := mapBaseColors[name]; ok {
+		return color
+	}
+	switch {
+	case strings.HasSuffix(name, "_planks"), strings.HasSuffix(name, "_log"),
+		strings.HasSuffix(name, "_wood"), strings.HasSuffix(name, "_stem"),
+		strings.HasSuffix(name, "_hyphae"):
+		return 13
+	case strings.HasSuffix(name, "_leaves"):
+		return 7
+	case strings.HasSuffix(name, "_wool"), strings.HasSuffix(name, "_concrete"),
+		strings.HasSuffix(name, "_terracotta"), strings.HasSuffix(name, "_stained_glass"):
+		return 3
+	case strings.HasSuffix(name, "_ore"):
+		return 11
+	case strings.Contains(name, "copper"), strings.Contains(name, "iron"),
+		strings.Contains(name, "gold"), strings.Contains(name, "netherite"):
+		return 6
+	case strings.Contains(name, "flower"), strings.Contains(name, "tulip"),
+		strings.Contains(name, "daisy"), strings.Contains(name, "crop"),
+		strings.Contains(name, "wheat"), strings.Contains(name, "carrot"),
+		strings.Contains(name, "potato"), strings.Contains(name, "beetroot"):
+		return 7
+	}
+	return 11 // stone
+}
+
+// mapPixelColor 返回顶面方块的 MapColor 编码（低 2 位明暗）。
+func mapPixelColor(state uint16, y int) byte {
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return 0
+	}
+	base := mapBaseColor(name)
+	if base == 0 {
+		return 0
+	}
+	shade := byte(1)
+	if y >= 100 {
+		shade = 2
+	} else if y < 40 {
+		shade = 0
+	}
+	if base == 12 || base == 8 || base == 5 {
+		shade = 0 // 水面/雪/冰使用最亮色
+	}
+	return base<<2 | shade
+}
+
+// loadMaps 读取 maps.json；文件不存在时保持空表。
+func (s *Server) loadMaps() error {
+	path := filepath.Join(s.config.WorldDir, mapFileName)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("读取 %s：%w", path, err)
+	}
+	var file mapFile
+	if err := json.Unmarshal(content, &file); err != nil {
+		return fmt.Errorf("解析 %s：%w", path, err)
+	}
+	s.mapMu.Lock()
+	defer s.mapMu.Unlock()
+	if s.maps == nil {
+		s.maps = make(map[int32]*mapState)
+	}
+	next := file.NextID
+	for _, state := range file.Maps {
+		if state == nil || state.ID < 0 {
+			continue
+		}
+		state.Scale = clampMapScale(state.Scale)
+		if len(state.Colors) != mapFilePixels*mapFilePixels {
+			colors := make([]byte, mapFilePixels*mapFilePixels)
+			copy(colors, state.Colors)
+			state.Colors = colors
+		}
+		s.maps[state.ID] = state
+		if state.ID >= next {
+			next = state.ID + 1
+		}
+	}
+	s.nextMapID = next
+	slog.Info("loaded map data", "maps", len(s.maps), "nextId", next)
+	return nil
+}
+
+// saveMaps 原子写入 maps.json。
+func (s *Server) saveMaps() error {
+	s.mapMu.Lock()
+	file := mapFile{NextID: s.nextMapID, Maps: make([]*mapState, 0, len(s.maps))}
+	for _, state := range s.maps {
+		copyState := *state
+		copyState.Colors = append([]byte(nil), state.Colors...)
+		file.Maps = append(file.Maps, &copyState)
+	}
+	s.mapMu.Unlock()
+
+	content, err := json.MarshalIndent(file, "", "  ")
+	if err != nil {
+		return err
+	}
+	content = append(content, '\n')
+	path := filepath.Join(s.config.WorldDir, mapFileName)
+	levelSaveMu.Lock()
+	defer levelSaveMu.Unlock()
+	temp := path + ".tmp"
+	if err := os.WriteFile(temp, content, 0o644); err != nil {
+		return fmt.Errorf("写入 %s：%w", temp, err)
+	}
+	if err := os.Rename(temp, path); err != nil {
+		_ = os.Remove(temp)
+		return fmt.Errorf("重命名 %s：%w", path, err)
+	}
+	return nil
+}
+
+func clampMapScale(scale int32) int32 {
+	if scale < 0 {
+		return 0
+	}
+	if scale > mapMaxScale {
+		return mapMaxScale
+	}
+	return scale
+}
+
+// ensureMapLocked 返回地图；不存在时按给定中心创建。
+// 调用方必须持有 mapMu。
+func (s *Server) ensureMapLocked(id int32, dim world.Dimension, centerX, centerZ int) *mapState {
+	if state := s.maps[id]; state != nil {
+		return state
+	}
+	if id >= s.nextMapID {
+		s.nextMapID = id + 1
+	}
+	state := &mapState{
+		ID: id, Dimension: int(dim),
+		CenterX: int32(centerX), CenterZ: int32(centerZ),
+		Colors: make([]byte, mapFilePixels*mapFilePixels),
+	}
+	s.maps[id] = state
+	return state
+}
+
+// createMap 分配地图 ID 并创建以玩家所在位置为中心的地图。
+func (s *Server) createMap(dim world.Dimension, centerX, centerZ int) *mapState {
+	s.mapMu.Lock()
+	defer s.mapMu.Unlock()
+	if s.maps == nil {
+		s.maps = make(map[int32]*mapState)
+	}
+	id := s.nextMapID
+	if id < 0 {
+		id = 0
+	}
+	s.nextMapID = id + 1
+	state := s.ensureMapLocked(id, dim, centerX, centerZ)
+	return state
+}
+
+// renderMapLocked 从世界最高方块填充 128×128 颜色数组。
+// 调用方必须持有 mapMu。
+func (s *Server) renderMapLocked(state *mapState) {
+	dim := world.Dimension(state.Dimension)
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	step := 1 << clampMapScale(state.Scale)
+	if len(state.Colors) != mapFilePixels*mapFilePixels {
+		state.Colors = make([]byte, mapFilePixels*mapFilePixels)
+	}
+	baseX := int(state.CenterX) - mapFilePixels/2*step
+	baseZ := int(state.CenterZ) - mapFilePixels/2*step
+	for z := 0; z < mapFilePixels; z++ {
+		wz := baseZ + z*step + step/2
+		for x := 0; x < mapFilePixels; x++ {
+			wx := baseX + x*step + step/2
+			block, y, ok := w.TopBlock(wx, wz)
+			if !ok {
+				state.Colors[x+z*mapFilePixels] = 0
+				continue
+			}
+			state.Colors[x+z*mapFilePixels] = mapPixelColor(block, y)
+		}
+	}
+}
+
+// mapIconsLocked 构造玩家标记。调用方持有 mapMu；玩家快照与位置读取在
+// 锁内完成，避免地图状态与玩家位置出现撕裂。
+func (s *Server) mapIconsLocked(state *mapState) []protocol.MapIcon {
+	step := 1 << clampMapScale(state.Scale)
+	baseX := int(state.CenterX) - mapFilePixels/2*step
+	baseZ := int(state.CenterZ) - mapFilePixels/2*step
+	var icons []protocol.MapIcon
+	for _, player := range s.playerSnapshot() {
+		if !player.isJoined() || int(player.dimensionID()) != state.Dimension {
+			continue
+		}
+		px, _, pz, yaw, _ := player.playerPosition()
+		x := int((px - float64(baseX)) / float64(step))
+		z := int((pz - float64(baseZ)) / float64(step))
+		if x < 0 || x >= mapFilePixels || z < 0 || z >= mapFilePixels {
+			continue
+		}
+		// 0 = player 图标（MapDecorationTypes 的静态注册表顺序）。
+		icons = append(icons, protocol.MapIcon{
+			Type: 0, X: int8(x), Z: int8(z),
+			Direction: int8(int(math.Mod(float64(yaw)+180+360, 360) / 22.5)),
+		})
+	}
+	return icons
+}
+
+// sendMapUpdate 重新采样并发送一张持有中的地图。
+func (s *Server) sendMapUpdate(player *session, stack item.Stack) {
+	id, ok := stack.MapID()
+	if !ok {
+		return
+	}
+	px, _, pz, _, _ := player.playerPosition()
+	s.mapMu.Lock()
+	if s.maps == nil {
+		s.maps = make(map[int32]*mapState)
+	}
+	state := s.ensureMapLocked(id, player.dimensionID(), int(px), int(pz))
+	if !state.Locked {
+		s.renderMapLocked(state)
+	}
+	scale := clampMapScale(state.Scale)
+	locked := state.Locked
+	colors := append([]byte(nil), state.Colors...)
+	icons := s.mapIconsLocked(state)
+	s.mapMu.Unlock()
+
+	player.tryWrite(protocol.EncodeMapItemData(id, int8(scale), locked, icons, &protocol.MapPatch{
+		Columns: mapFilePixels, Rows: mapFilePixels, X: 0, Z: 0, Colors: colors,
+	}))
+}
+
+// useMapItem 处理空地图与已填充地图的使用。返回 true 表示已消费该物品栏操作。
+func (s *Server) useMapItem(player *session, slot int, stack item.Stack) bool {
+	name, ok := registry.ItemName(stack.ItemID)
+	if !ok {
+		return false
+	}
+	switch name {
+	case "minecraft:map":
+		px, _, pz, _, _ := player.playerPosition()
+		state := s.createMap(player.dimensionID(), int(px), int(pz))
+		filled, err := item.FromName("minecraft:filled_map", 1)
+		if err != nil {
+			return false
+		}
+		filled = filled.WithMapID(state.ID)
+		if stack.Count <= 1 {
+			player.inventory.Set(slot, filled)
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), filled.AppendSlot(nil)))
+		} else {
+			stack.Count--
+			player.inventory.Set(slot, stack)
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+			remaining, changed := player.inventory.Add(filled)
+			for _, index := range changed {
+				player.tryWrite(protocol.EncodeSetPlayerInventory(int32(index), player.inventory.Get(index).AppendSlot(nil)))
+			}
+			if remaining > 0 {
+				s.dropMapItem(player, filled)
+			}
+		}
+		s.sendMapUpdate(player, filled)
+		return true
+	case "minecraft:filled_map":
+		if time.Since(player.lastMapUse) < 500*time.Millisecond {
+			return true
+		}
+		player.lastMapUse = time.Now()
+		s.sendMapUpdate(player, stack)
+		return true
+	}
+	return false
+}
+
+// dropItemFromPlayer 在物品栏满时把地图丢到玩家脚下（保持物品不丢失）。
+func (s *Server) dropMapItem(player *session, stack item.Stack) {
+	px, py, pz, _, _ := player.playerPosition()
+	s.spawnItem(player.dimensionID(), stack, px, py+1, pz, 0, 0.15, 0, itemPickupDelayPlayer)
+}
+
+// tickMaps 每 2 秒刷新在线玩家手持的地图。
+func (s *Server) tickMaps(players []*session) {
+	if s.gameTicks.Load()%mapUpdateInterval != 0 {
+		return
+	}
+	for _, player := range players {
+		if !player.isJoined() {
+			continue
+		}
+		for _, slot := range []int{player.selectedHotbarSlot(), item.SlotOffhand} {
+			stack := player.inventory.Get(slot)
+			if stack.IsEmpty() {
+				continue
+			}
+			if _, ok := stack.MapID(); ok {
+				s.sendMapUpdate(player, stack)
+			}
+		}
+	}
+}
+
+// applyMapPostProcessing 在制图台取走结果时更新地图缩放/锁定状态。
+func (s *Server) applyMapPostProcessing(stack item.Stack) {
+	id, ok := stack.MapID()
+	if !ok {
+		return
+	}
+	flag, ok := stack.MapPostProcessing()
+	if !ok {
+		return
+	}
+	s.mapMu.Lock()
+	defer s.mapMu.Unlock()
+	state := s.maps[id]
+	if state == nil {
+		return
+	}
+	switch flag {
+	case 1: // SCALE
+		if state.Scale < mapMaxScale {
+			state.Scale++
+		}
+	case 0: // LOCK
+		state.Locked = true
+	}
+}

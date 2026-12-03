@@ -331,6 +331,11 @@ type Server struct {
 	containerMu   sync.Mutex
 	containers    map[containerKey]*containerState
 
+	// maps 是服务端地图数据（MapItemSavedData 的 gmcs 实现，受 mapMu 保护）。
+	mapMu     sync.Mutex
+	maps      map[int32]*mapState
+	nextMapID int32
+
 	// 熔炉系统：furnaces 是已注册的熔炉运行时状态（按维度 + 方块坐标索引），
 	// 受 furnaceMu 保护；cookKinds 是方块实体类型 → 烹饪类型映射。
 	furnaceMu          sync.Mutex
@@ -560,6 +565,9 @@ func (s *Server) autosaveLoop(ctx context.Context, interval time.Duration) {
 			if err := s.saveLevelState(); err != nil {
 				slog.Error("保存世界级别状态失败", "error", err)
 			}
+			if err := s.saveMaps(); err != nil {
+				slog.Error("保存地图数据失败", "error", err)
+			}
 		}
 	}
 }
@@ -687,6 +695,9 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	// 恢复世界时间与天气（level.json；不存在时从 0 开始，与原版新世界一致）。
 	if err := server.loadLevelState(); err != nil {
 		slog.Error("加载世界级别状态失败", "error", err)
+	}
+	if err := server.loadMaps(); err != nil {
+		slog.Error("加载地图数据失败", "error", err)
 	}
 	// 恢复上次保存的生物与掉落物（各维度的 entities.json；不存在时不做任何事）。
 	// 下界/末地在对应维度第一次被访问时加载（见 worldFor/ensureEntitiesLoaded）。
@@ -840,6 +851,9 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	// 保存世界时间与天气（最后一次，保证时间不因重启回退）。
 	if err := s.saveLevelState(); err != nil {
 		slog.Error("failed to save level state", "error", err)
+	}
+	if err := s.saveMaps(); err != nil {
+		slog.Error("failed to save map data", "error", err)
 	}
 	return serveErr
 }

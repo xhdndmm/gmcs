@@ -715,6 +715,7 @@ func (s *Server) tick() {
 	s.tickMobs(players)
 	s.tickGeneratedEntities()
 	s.tickDragon(players)
+	s.tickMaps(players)
 	s.spawnerTicks++
 	if s.spawnerTicks >= 20 {
 		s.spawnerTicks = 0

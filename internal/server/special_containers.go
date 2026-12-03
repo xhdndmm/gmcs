@@ -751,6 +751,7 @@ func (s *Server) loomResultClick(player *session, b loomSlotBacking, working []i
 	case protocol.ClickModeThrow:
 		result := b.state.result()
 		if !result.IsEmpty() {
+			s.applyMapPostProcessing(result)
 			b.state.consume()
 			syncLoomInputs(working, b.state)
 			s.dropFromContainer(player, result)
@@ -981,6 +982,7 @@ func (s *Server) cartographyResultClick(player *session, b cartographySlotBackin
 			return false
 		}
 		applyWorking(b, cartographyResultSlot+1, working)
+		s.applyMapPostProcessing(result)
 		b.state.consume()
 		syncCartographyInputs(working, b.state)
 		return true
@@ -999,6 +1001,7 @@ func (s *Server) cartographyResultClick(player *session, b cartographySlotBackin
 		default:
 			return cursor
 		}
+		s.applyMapPostProcessing(result)
 		b.state.consume()
 		syncCartographyInputs(working, b.state)
 		return cursor

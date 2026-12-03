@@ -70,6 +70,10 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 	// 切换到其它物品：取消所有使用状态。
 	player.cancelUseItem()
 
+	if s.useMapItem(player, slot, stack) {
+		return
+	}
+
 	switch name {
 	case "minecraft:ender_pearl":
 		s.throwEnderPearl(player, slot, stack)

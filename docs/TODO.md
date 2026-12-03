@@ -51,8 +51,8 @@
   `tools/packetoracle` + `internal/protocol/oracle`。
 - [~] **完整移动物理**：剩余游泳/载具/复杂碰撞等与原版差异。
 - [~] **状态效果细节**：效果粒子、药箭命中生物效果等剩余近似。
-- [~] **其他配方类型与地图数据**：特殊配方书显示条目、服务端
-  `MapItemSavedData`（颜色/标记/锁定状态）。
+- [x] **服务端地图数据**（2026-12-03）：空地图分配 map_id、128×128 颜色
+  采样、玩家图标、制图台缩放/锁定、maps.json 持久化；特殊配方书显示条目仍未完成。
 
 ### P3：内容扩展
 
@@ -1754,8 +1754,8 @@
     `TestBannerLayersComponentRoundTrip`、`TestWrittenBookComponentRoundTrip`、
     `TestMapAndDyedColorComponents`、`TestFireworkComponents`、
     `TestParseSetCreativeSlotWithBannerPatterns`、`TestSkipNBT` 等。
-  - 已知限制：gmcs 尚无地图数据（`MapItemSavedData`），制图台的缩放/锁定只写
-    `map_post_processing` 组件，客户端没有服务端地图颜色/玩家标记；讲台不渲染
+  - 地图数据（`MapItemSavedData`）已实现基础颜色/玩家标记/缩放/锁定与
+    `maps.json` 持久化；讲台不渲染
     书页（依赖客户端携带的成书组件），也不实现原版“命令方块权限”区分，
     取书仅按创造模式判定。
 
@@ -1784,7 +1784,8 @@
   生成组件。16 条可疑炖菜配方（虞美人/各色郁金香/凋灵玫瑰等）进入配方表，
   无序配方 304 → 320。新增 `TestMatchCraftingSuspiciousStewEffects` 与
   `TestSuspiciousStewEffectsComponent`（含越界效果 ID 拒绝）。
-  仍未实现：配方书对新增特殊配方的显示条目、地图数据本身（颜色/标记/锁定状态）。
+  仍未实现：配方书对新增特殊配方的显示条目。地图数据已在本批实现
+  （见上方 P2 条目）。
 
 - [x] **生物扩展审计（2026-12，已对照 GitHub 提交与代码）**：
   当前 mobKindCount=53，mobStats/测试/掉落/刷怪笼映射与文档一致；

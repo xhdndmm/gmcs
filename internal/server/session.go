@@ -123,6 +123,8 @@ type session struct {
 	eatingSlot   int
 	eatingItemID int32
 	eatDeadline  time.Time
+	// lastMapUse 限制手持地图重复使用时的全图重采样频率（仅读循环访问）。
+	lastMapUse time.Time
 
 	// 弓蓄力状态（仅由读循环访问）：bowCharging 为 true 时记录槽位/物品/
 	// 开始时刻；释放使用键时按蓄力时长发射。

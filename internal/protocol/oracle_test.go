@@ -58,6 +58,7 @@ func TestClientboundOracleExplosionPackets(t *testing.T) {
 		{"boss_style", "play", EncodeBossBarStyle(uuid, BossBarColorRed, BossBarOverlayNotched10)},
 		{"boss_properties", "play", EncodeBossBarProperties(uuid, BossBarFlagPlayBossMusic)},
 		{"boss_remove", "play", EncodeBossBarRemove(uuid)},
+		{"map_patch", "play", EncodeMapItemData(7, 0, false, nil, &MapPatch{Columns: 2, Rows: 2, X: 1, Z: 2, Colors: []byte{1, 2, 3, 4}})},
 		{"configuration_brand", "configuration", EncodeBrand("gmcs")},
 		{"configuration_finish", "configuration", EncodeFinishConfiguration()},
 	}
