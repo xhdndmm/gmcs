@@ -214,6 +214,33 @@ func (r *Router) applyRegionFeatures(chunk *GeneratedChunk, biomes *BiomeSource,
 		// base chunk，这里不再重复回放。
 		r.ensureFeatureResult(chunk.ChunkX, chunk.ChunkZ, chunk, biomes)
 	}
+	// 8 个邻域区块的 base chunk + 地物互相独立，使用各自求值会话并行生成。
+	// 共享 featureCache/featureRegistry（内部有锁），降低冷启动延迟。
+	if _, err := r.Biomes(); err == nil {
+		jobs := make(chan [2]int, 8)
+		results := make(chan *featureResult, 8)
+		for dz := -1; dz <= 1; dz++ {
+			for dx := -1; dx <= 1; dx++ {
+				if dx == 0 && dz == 0 {
+					continue
+				}
+				jobs <- [2]int{dx, dz}
+			}
+		}
+		close(jobs)
+		for i := 0; i < 8; i++ {
+			go func() {
+				session := r.NewSession()
+				for delta := range jobs {
+					results <- session.ensureFeatureResult(chunk.ChunkX+delta[0], chunk.ChunkZ+delta[1], nil, nil)
+				}
+			}()
+		}
+		for i := 0; i < 8; i++ {
+			apply(<-results)
+		}
+		return
+	}
 	for dz := -1; dz <= 1; dz++ {
 		for dx := -1; dx <= 1; dx++ {
 			if dx == 0 && dz == 0 {

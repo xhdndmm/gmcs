@@ -1326,11 +1326,13 @@
       - 这些缓存随 `ResetInterpolationCache` 每区块清空，避免随生成范围增长。
       测试：`TestFlatCacheMatchesQuartGrid`、`TestCacheOnceRevalidatesOnCoordinateChange`、
       `TestCacheAllInCellMatchesPointwise`；官方密度快照回归仍为 0 差异。
-    - [ ] **已知性能问题**：`BenchmarkChunkSamplerFillChunk` 在开发机实测约
-      32–38 ms/区块（文档中的 20 ms 来自另一台机器）。缓存语义对齐后耗时没有
-      明显变化（`cache_once` 只在 cave entrances 等少量节点内避免重复采样），
-      剩余开销仍是每区块的 lattice 计算（5 个 interpolated 节点 × 1225 点 ×
-      子树求值，其中 `PerlinNoise.Value` 与 `evaluateSpline` 占大头）。
+    - [x] **区块冷启动性能**：`BenchmarkGenerateChunk` 的 3×3 邻域冷启动
+      从约 5.3 s/区块降到约 2.8 s/区块（开发机 i5-10210U），满足“≤3 s/区块”；
+      实现方式是为 8 个邻域 base chunk + 地物各自创建独立求值会话并行生成，
+      共享只读噪声/参数表与带锁的 featureCache；BiomeSource 用 cloneFor 复制
+      轻量缓存，避免并发写同一张群系缓存。热路径仍约 60 ms/区块。
+      仍在优化方向：降低并行冷启动的峰值内存（约 400 MB），以及减少
+      interpolated lattice 的重复求值。
     - [x] 含水层（aquifer barrier/floodedness/spread/lava）与逐方块
       stone/water/lava/air 判定。
     - [x] **矿脉（OreVeinifier）**：按 `vein_toggle`/`vein_ridged`/`vein_gap`

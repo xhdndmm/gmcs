@@ -176,6 +176,9 @@ func (r *Router) NewSession() *Router {
 		featureCache:       r.featureCache,
 		surfaceCache:       r.surfaceCache,
 	}
+	if r.biomes != nil {
+		session.biomes = r.biomes.cloneFor(session)
+	}
 	session.evaluator = NewEvaluatorWithCells(r.registry, r.setting.CellWidth, r.setting.CellHeight)
 	session.evaluator.finalDensity = session.nodes["final_density"]
 	return session
