@@ -106,3 +106,9 @@ func (s *Server) alertPiglinGroupLocked(source *mob, kind mobKind) {
 		}
 	}
 }
+
+// mobBabyAvoidsCombat 报告该生物的幼年个体是否不主动攻击。
+// 原版幼年猪灵与幼年疣猪兽不会攻击玩家。
+func mobBabyAvoidsCombat(kind mobKind) bool {
+	return kind == mobPiglin || kind == mobHoglin
+}

@@ -479,3 +479,17 @@ func TestBoggedType(t *testing.T) {
 		t.Fatalf("bogged potion = %d, want poison", got)
 	}
 }
+
+// TestPiglinHoglinBabyVariants 验证猪灵/疣猪兽自然生成幼年变体，
+// 且幼年个体不主动攻击。
+func TestPiglinHoglinBabyVariants(t *testing.T) {
+	if !mobKinds[mobPiglin].ageable || !mobKinds[mobHoglin].ageable {
+		t.Fatal("piglin and hoglin should be ageable")
+	}
+	if !mobBabyAvoidsCombat(mobPiglin) || !mobBabyAvoidsCombat(mobHoglin) {
+		t.Fatal("baby piglin/hoglin should avoid combat")
+	}
+	if mobBabyAvoidsCombat(mobZoglin) {
+		t.Fatal("zoglin baby should not be passive")
+	}
+}

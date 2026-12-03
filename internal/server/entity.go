@@ -346,12 +346,12 @@ var mobKinds = [mobKindCount]mobStats{
 	mobPiglin: {
 		name: "minecraft:piglin", health: 16, walkSpeed: 0.055, followRange: 24, damage: 5,
 		experience: 5, hurtSound: "minecraft:entity.piglin.hurt", deathSound: "minecraft:entity.piglin.death",
-		spawnWeight: 10,
+		spawnWeight: 10, ageable: true,
 	},
 	mobHoglin: {
 		name: "minecraft:hoglin", health: 40, walkSpeed: 0.06, followRange: 24, damage: 6,
 		experience: 5, hurtSound: "minecraft:entity.hoglin.hurt", deathSound: "minecraft:entity.hoglin.death",
-		spawnWeight: 8,
+		spawnWeight: 8, ageable: true,
 	},
 	mobZoglin: {
 		name: "minecraft:zoglin", health: 40, walkSpeed: 0.06, followRange: 24, damage: 6,
