@@ -158,6 +158,8 @@ const (
 	mobMagmaCube
 	// 僵尸猪灵：闪电把猪转化后的敌对生物（不参与自然生成）。
 	mobZombifiedPiglin
+	// 更多亡灵变体；追加在末尾保持旧存档兼容。
+	mobHusk
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -193,7 +195,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobZombifiedPiglin + 1
+const mobKindCount mobKind = mobHusk + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -291,6 +293,11 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:zombified_piglin", health: 20, walkSpeed: 0.055, followRange: 24, damage: 3,
 		experience: 5, hurtSound: "minecraft:entity.zombified_piglin.hurt", deathSound: "minecraft:entity.zombified_piglin.death",
 		spawnWeight: 0, fireImmune: true,
+	},
+	mobHusk: {
+		name: "minecraft:husk", health: 20, walkSpeed: 0.055, followRange: 24, damage: 2,
+		experience: 5, hurtSound: "minecraft:entity.husk.hurt", deathSound: "minecraft:entity.husk.death",
+		spawnWeight: 5, ageable: true,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
