@@ -693,7 +693,7 @@ func (s *Server) tickMobs(players []*session) {
 				playerDistance = distance
 				nearestPlayer = player
 			}
-			if player.canBeAttacked() && distance < nearestDistance {
+			if player.canBeAttacked() && !mobIgnoresPlayer(m, player) && distance < nearestDistance {
 				nearestDistance = distance
 				nearest = player
 			}

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -168,5 +169,26 @@ func TestPiglinNeutralUntilAttacked(t *testing.T) {
 	instance.entityMu.Unlock()
 	if !angry {
 		t.Fatal("piglin did not become angry after being attacked")
+	}
+}
+
+// TestPiglinIgnoresGoldArmor 验证未激怒的猪灵忽略穿戴金甲的玩家。
+func TestPiglinIgnoresGoldArmor(t *testing.T) {
+	player := newTestSession([16]byte{0xE1}, false)
+	piglin := &mob{Kind: mobPiglin}
+	if mobIgnoresPlayer(piglin, player) {
+		t.Fatal("unarmored player should not be ignored")
+	}
+	helmet, err := item.FromName("minecraft:golden_helmet", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(item.SlotHead, helmet)
+	if !mobIgnoresPlayer(piglin, player) {
+		t.Fatal("gold-armored player should be ignored")
+	}
+	piglin.Angry = true
+	if mobIgnoresPlayer(piglin, player) {
+		t.Fatal("angry piglin must not ignore gold armor")
 	}
 }

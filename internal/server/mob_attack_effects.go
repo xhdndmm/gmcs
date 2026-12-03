@@ -5,7 +5,10 @@
 package server
 
 import (
+	"strings"
+
 	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/registry"
 )
 
@@ -69,4 +72,22 @@ func hoglinKnockback(randomHorizontal, randomVertical float64) (horizontal, vert
 // 当前实现猪灵：未被玩家攻击时不主动索敌（未模拟金装/以物易物）。
 func mobNeutralUntilProvoked(kind mobKind) bool {
 	return kind == mobPiglin
+}
+
+// playerWearsGoldArmor 报告玩家四个盔甲槽中是否有金质装备。
+func playerWearsGoldArmor(player *session) bool {
+	for _, slot := range [...]int{item.SlotFeet, item.SlotLegs, item.SlotChest, item.SlotHead} {
+		stack := player.inventory.Get(slot)
+		name, ok := registry.ItemName(stack.ItemID)
+		if ok && strings.HasPrefix(name, "minecraft:golden_") {
+			return true
+		}
+	}
+	return false
+}
+
+// mobIgnoresPlayer 报告生物是否因玩家装备而不主动索敌。
+// 原版猪灵不会攻击至少穿戴一件金质盔甲的玩家（未激怒时）。
+func mobIgnoresPlayer(m *mob, player *session) bool {
+	return m.Kind == mobPiglin && !m.Angry && playerWearsGoldArmor(player)
 }
