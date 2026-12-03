@@ -879,3 +879,32 @@ func TestGoatType(t *testing.T) {
 		t.Fatalf("goat stats = %+v", mobKinds[mobGoat])
 	}
 }
+
+// TestLlamaSpit 验证羊驼中立并发射唾液投射物。
+func TestLlamaSpit(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "LlamaSpit")
+	if instance.llamaSpitTypeID == 0 {
+		t.Skip("llama spit entity type missing")
+	}
+	findSession(t, instance, "LlamaSpit")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
+	llama := instance.addMob(world.DimensionOverworld, mobLlama, px, py, pz+6)
+	llama.Angry = true
+	llama.ShootCooldown = 0
+	instance.tick()
+	instance.entityMu.Lock()
+	var projectile *arrowEntity
+	for _, a := range instance.arrows {
+		projectile = a
+		break
+	}
+	instance.entityMu.Unlock()
+	if projectile == nil || projectile.TypeID != instance.llamaSpitTypeID {
+		t.Fatalf("llama spit = %+v", projectile)
+	}
+}

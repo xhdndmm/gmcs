@@ -230,6 +230,11 @@ func (s *Server) resolveMobRegistryIDs() {
 	} else {
 		slog.Warn("缺少三叉戟实体类型，溺尸将只进行近战")
 	}
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:llama_spit"); ok {
+		s.llamaSpitTypeID = id
+	} else {
+		slog.Warn("缺少羊驼唾液实体类型，羊驼将只进行近战")
+	}
 	if id, ok := staticLookup("minecraft:entity_type", "minecraft:snowball"); ok {
 		s.snowballTypeID = id
 	} else {

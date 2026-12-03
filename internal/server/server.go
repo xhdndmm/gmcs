@@ -193,6 +193,7 @@ type Server struct {
 	breezeWindChargeTypeID int32
 	witherSkullTypeID      int32
 	snowballTypeID         int32
+	llamaSpitTypeID        int32
 	smallFireballTypeID    int32
 	largeFireballTypeID    int32
 	splashPotionTypeID     int32
