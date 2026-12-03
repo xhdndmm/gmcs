@@ -36,3 +36,17 @@ func TestCarveEllipsoidAllowsDistantTunnelCenter(t *testing.T) {
 		t.Fatal("椭球与区块相交但目标位置未被标记为已雕刻")
 	}
 }
+
+func TestCaveFloorSkipDirection(t *testing.T) {
+	// CaveWorldCarver.shouldSkip：地板以下（ny <= floor）跳过，地板以上
+	// 且仍在椭球内的位置保留。方向写反会生成“只挖上半/下半”的洞穴。
+	if !caveShouldSkip(0, -0.8, 0, -0.5) {
+		t.Fatal("地板以下的坐标应跳过")
+	}
+	if caveShouldSkip(0, 0.2, 0, -0.5) {
+		t.Fatal("地板以上且椭球内的坐标不应跳过")
+	}
+	if !caveShouldSkip(1.1, 0.2, 0, -0.5) {
+		t.Fatal("椭球外的坐标应跳过")
+	}
+}

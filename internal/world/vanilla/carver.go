@@ -293,7 +293,7 @@ func (c *carvingContext) carveCaves(definition carverDefinition, sourceX, source
 		vertical := definition.verticalRadiusMultiplier.sample(random)
 		floor := definition.floorLevel.sample(random)
 		shouldSkip := func(nx, ny, nz float64, _ int) bool {
-			return ny > float64(floor) || nx*nx+ny*ny+nz*nz >= 1
+			return caveShouldSkip(nx, ny, nz, float64(floor))
 		}
 		tunnelCount := 1
 		if random.nextIntBounded(4) == 0 {
@@ -316,6 +316,13 @@ func (c *carvingContext) carveCaves(definition carverDefinition, sourceX, source
 			c.carveCaveTunnel(definition, seed, x, y, z, thickness, yaw, pitch, float64(horizontal), float64(vertical), length, 0, shouldSkip)
 		}
 	}
+}
+
+// caveShouldSkip 对应 CaveWorldCarver.shouldSkip：y <= floorLevel 或
+// 归一化坐标落在椭球外时跳过。方向写反会把洞穴限制在地板一侧，造成
+// 跨区块大片残差。
+func caveShouldSkip(nx, ny, nz, floor float64) bool {
+	return ny <= floor || nx*nx+ny*ny+nz*nz >= 1
 }
 
 func caveThickness(random *worldgenRandom) float32 {
