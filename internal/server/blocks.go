@@ -184,6 +184,10 @@ var itemBlockOverrides = map[string]string{
 
 // handleUseItemOn 处理 Use Item On（block_place）包：打开容器或放置方块。
 func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
+	// 原版在 Use Item On 后确认方块预测序号；不确认会让客户端一直保留
+	// 本地预测的方块（例如放置 TNT 后服务端已将其变为空气，客户端仍显示
+	// TNT，直到后续破坏动作确认了更大的序号）。
+	player.markBlockChangedAck(use.Sequence)
 	if !player.canInteractBlocks() || player.isDead() || use.Hand != 0 {
 		return
 	}

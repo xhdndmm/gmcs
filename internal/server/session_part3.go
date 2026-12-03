@@ -578,6 +578,7 @@ func (s *session) playReadLoop() {
 			if err != nil {
 				continue
 			}
+			s.markBlockChangedAck(use.Sequence)
 			s.server.handleUseItem(s, use.Hand)
 		case protocol.PlayServerboundPacketIDClientInformation:
 			if info, err := protocol.ParseClientInformation(packet); err == nil {

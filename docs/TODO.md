@@ -7,8 +7,8 @@
 - 已完成：协议/登录/区块流式加载、核心世界与容器、命令、天气、战斗、
   农业、状态效果、药水（含喷溅/滞留）、床重生/睡觉、生物装备与主要生物。
 - 进行中：原版区块生成器的逐方块残差与结构处理器；客户端解码 oracle。
-- 明确未完成：真实客户端长时负载验证、TNT 爆炸断线定位、完整移动物理、
-  服务端地图数据、矿车/船与骑乘、若干特殊生物 AI。
+- 明确未完成：真实客户端长时负载验证、完整移动物理、服务端地图数据、
+  矿车/船与骑乘、若干特殊生物 AI。
 - 最近验证：单玩家 loopback 峰值 RSS 约 341 MB；完整区块生成全局串行，
   顺序生成约 394 ms/区块；真实客户端区块流式加载与资源回归待验证。
 
@@ -23,8 +23,13 @@
   预取 worker 降为 2、登录只同步中心区块。必须验证
   `view_distance=10` 时视距铺满时间、移动追块、是否出现空洞，
   并在资源占用与吞吐之间重新调参（`genSem`、邻域/基础地形 worker）。
-- [ ] **TNT 爆炸后客户端断线**：现有协议字段已逐项核对但未定位；
-  需要真实客户端断线文本、服务端爆炸前后日志或抓包。
+- [x] **TNT 幽灵方块与爆炸断线（2026-12-03 真实客户端复核）**：
+  `UseItemOn` 包尾的预测 sequence 之前未解析，客户端放置 TNT 后一直保留
+  本地预测方块；服务端把 TNT 变成空气后客户端仍显示，直到后续破坏动作
+  回显了更大的 sequence。已解析 sequence，并在 `UseItemOn`/`UseItem` 后
+  回 `Block Changed Ack`；同时修正 TNT `block_state` 元数据类型（14）。
+  真实 1.21.11 客户端手放 TNT、点燃、爆炸均无断线；服务端日志确认
+  sequence 回显，客户端预测方块由 ack 撤销。
 - [ ] **真实网络与长时稳定性**：2 小时以上在线/跑图、反复重连、
   大量爆炸、内存是否持续增长、区块流是否退化；单机 loopback 基线不足以替代。
 
@@ -175,7 +180,9 @@
   可破坏基岩（与原版一致）；F 键主副手交换（状态 6）；
   破坏粒子/音效（LevelEvent 2001）；
   实测对照（官方服务端探针）：Block Changed Ack 回显 sequence（仅
-  START/ABORT/STOP，同一 tick 多个动作取最后序号、下一 tick 下发）、
+  START/ABORT/STOP，同一 tick 多个动作取最后序号、下一 tick 下发；
+  2026-12-03 补：UseItemOn/UseItem 的 sequence 也必须确认，否则客户端
+  方块预测不会撤销——TNT 幽灵方块的根因）、
   无 STOP 不破坏、新目标 START 时对旧跟踪位置回传 Block Update 纠正；
   掉落状态编号 3=DROP_ALL_ITEMS / 4=DROP_ITEM 由 1.21.11 包枚举顺序
   （readEnum 即序号）与 ServerPlayer.drop(boolean) 分支字节码确定；
@@ -1851,9 +1858,13 @@
 - [ ] 真实网络环境的负载与长时间稳定性测试（工具与单机 loopback 基线已有，
   见 PERFORMANCE.md）
 
-- [ ] **TNT 爆炸后客户端断线（未定位）**：用户报告“TNT 点燃爆炸后丢失连接，
-  提示网络协议错误”。已用 1.21.11 客户端 jar + 客户端映射（`client.txt`）逐字节
-  核对爆炸路径上的全部报文，**未发现编码缺陷**：
+- [x] **TNT 爆炸后客户端断线（已定位并修复）**：用户报告“TNT 点燃爆炸后丢失连接，
+  提示网络协议错误”。后续用真实客户端日志定位到两项根因：
+  （1）TNT 的 `block_state` 元数据误用了 integer 序列化器，客户端解析报
+  “Invalid entity data item type”；已改为 block_state（序列化器 14）。
+  （2）`UseItemOn` 的 sequence 未解析、服务端未回 `Block Changed Ack`，
+  客户端保留本地预测的 TNT 方块，表现为点燃后幽灵方块。已解析并确认。
+  爆炸路径报文仍按 1.21.11 客户端映射逐字节核对：
   - `Explode`（0x24）：客户端 `ClientboundExplodePacket` 的 7 个字段顺序与类型
     完全一致（Vec3、f32 power、**i32** blockCount、optional<Vec3>、
     `ParticleTypes.STREAM_CODEC`、`Holder<SoundEvent>`、`List<ExplosionParticleInfo>`），
