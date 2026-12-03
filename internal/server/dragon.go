@@ -85,7 +85,6 @@ func (s *Server) tickDragon(players []*session) {
 		s.dragon = dragon
 		s.spawnDragonCrystalsLocked()
 		s.entityMu.Unlock()
-		s.sendDragonSpawn(dragon)
 		return
 	}
 	dragon := s.dragon
@@ -174,42 +173,6 @@ func (s *Server) spawnDragonCrystalsLocked() []*endCrystal {
 		s.dragonCrystals = append(s.dragonCrystals, crystal)
 	}
 	return s.dragonCrystals
-}
-
-// sendDragonSpawn 把龙与水晶发给已在末地的玩家。
-// 实体字段在 entityMu 内复制为值快照，避免与攻击/销毁路径并发读写。
-func (s *Server) sendDragonSpawn(dragon *dragonEntity) {
-	s.entityMu.Lock()
-	type crystalSnapshot struct {
-		id      int32
-		uuid    [16]byte
-		x, y, z float64
-	}
-	crystals := make([]crystalSnapshot, 0, len(s.dragonCrystals))
-	for _, crystal := range s.dragonCrystals {
-		if !crystal.Dead {
-			crystals = append(crystals, crystalSnapshot{crystal.ID, crystal.UUID, crystal.X, crystal.Y, crystal.Z})
-		}
-	}
-	typeID := s.endCrystalTypeID
-	dragonID, dragonUUID := dragon.ID, dragon.UUID
-	dx, dy, dz, dyaw := dragon.X, dragon.Y, dragon.Z, dragon.Yaw
-	s.entityMu.Unlock()
-
-	for _, player := range s.playerSnapshot() {
-		if !player.isJoined() || player.dimensionID() != world.DimensionEnd {
-			continue
-		}
-		player.tryWrite(protocol.EncodeAddEntity(dragonID, dragonUUID, s.dragonTypeID,
-			dx, dy, dz, 0, 0, 0, dyaw, 0))
-		if typeID == 0 {
-			continue
-		}
-		for _, crystal := range crystals {
-			player.tryWrite(protocol.EncodeAddEntity(crystal.id, crystal.uuid, typeID,
-				crystal.x, crystal.y, crystal.z, 0, 0, 0, 0, 0))
-		}
-	}
 }
 
 // dragonBreath 对栖息龙周围 12 格内的玩家造成一次龙息伤害。
