@@ -192,3 +192,27 @@ func TestPiglinIgnoresGoldArmor(t *testing.T) {
 		t.Fatal("angry piglin must not ignore gold armor")
 	}
 }
+
+// TestZombifiedPiglinGroupAnger 验证僵尸猪灵受击后附近同类一起激怒。
+func TestZombifiedPiglinGroupAnger(t *testing.T) {
+	if !mobNeutralUntilProvoked(mobZombifiedPiglin) {
+		t.Fatal("zombified piglin should be neutral before provocation")
+	}
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "ZombifiedAnger")
+	player := findSession(t, instance, "ZombifiedAnger")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 2, 6)
+	first := instance.addMob(world.DimensionOverworld, mobZombifiedPiglin, px+2, py, pz)
+	second := instance.addMob(world.DimensionOverworld, mobZombifiedPiglin, px+3, py, pz)
+	instance.handleAttack(player, first.ID)
+	instance.entityMu.Lock()
+	firstAngry, secondAngry := first.Angry, second.Angry
+	instance.entityMu.Unlock()
+	if !firstAngry || !secondAngry {
+		t.Fatalf("group anger = %v,%v; want both true", firstAngry, secondAngry)
+	}
+}

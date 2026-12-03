@@ -5,6 +5,7 @@
 package server
 
 import (
+	"math"
 	"strings"
 
 	"gmcs/internal/config"
@@ -71,7 +72,7 @@ func hoglinKnockback(randomHorizontal, randomVertical float64) (horizontal, vert
 // mobNeutralUntilProvoked 报告生物是否在被激怒前保持中立。
 // 当前实现猪灵：未被玩家攻击时不主动索敌（未模拟金装/以物易物）。
 func mobNeutralUntilProvoked(kind mobKind) bool {
-	return kind == mobPiglin
+	return kind == mobPiglin || kind == mobZombifiedPiglin
 }
 
 // playerWearsGoldArmor 报告玩家四个盔甲槽中是否有金质装备。
@@ -90,4 +91,18 @@ func playerWearsGoldArmor(player *session) bool {
 // 原版猪灵不会攻击至少穿戴一件金质盔甲的玩家（未激怒时）。
 func mobIgnoresPlayer(m *mob, player *session) bool {
 	return m.Kind == mobPiglin && !m.Angry && playerWearsGoldArmor(player)
+}
+
+// alertZombifiedPiglinsLocked 让 8 格内的僵尸猪灵一起激怒。
+// 调用方必须持有 entityMu。对照原版僵尸猪灵受击后的群体仇恨。
+func (s *Server) alertZombifiedPiglinsLocked(source *mob) {
+	for _, other := range s.mobs {
+		if other == source || other.Dead || other.Kind != mobZombifiedPiglin ||
+			other.Dim != source.Dim {
+			continue
+		}
+		if math.Hypot(other.X-source.X, other.Z-source.Z) <= 8 {
+			other.Angry = true
+		}
+	}
 }
