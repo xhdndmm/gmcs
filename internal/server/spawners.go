@@ -16,7 +16,7 @@ var spawnerMobs = map[string]mobKind{
 	"minecraft:skeleton":    mobSkeleton,
 	"minecraft:spider":      mobSpider,
 	"minecraft:cave_spider": mobCaveSpider,
-	"minecraft:silverfish":  mobSpider,
+	"minecraft:silverfish":  mobSilverfish,
 	"minecraft:enderman":    mobEnderman,
 	"minecraft:shulker":     mobShulker,
 }

@@ -26,3 +26,10 @@ func TestCaveSpiderType(t *testing.T) {
 		t.Fatal("cave spider spawner mapping incorrect")
 	}
 }
+
+// TestSilverfishType 验证蠹虫有独立类型与刷怪笼映射。
+func TestSilverfishType(t *testing.T) {
+	if spawnerMobs["minecraft:silverfish"] != mobSilverfish {
+		t.Fatal("silverfish spawner mapping incorrect")
+	}
+}
