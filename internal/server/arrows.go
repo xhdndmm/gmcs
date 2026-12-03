@@ -62,6 +62,8 @@ type arrowEntity struct {
 	EnderPearl bool
 	// WindCharge 为 true 时命中玩家后施加风弹击退。
 	WindCharge bool
+	// WitherSkull 为 true 时命中玩家后施加凋零。
+	WitherSkull bool
 	// Piercing 是穿透附魔可命中的额外实体数；0 表示普通箭。
 	Piercing int32
 	Pierced  int32
@@ -182,6 +184,7 @@ func (s *Server) fireArrow(p pendingArrow) {
 	arrow.NoDrop = p.noDrop
 	arrow.Explode = p.explode
 	arrow.WindCharge = p.windCharge
+	arrow.WitherSkull = p.witherSkull
 	s.entityMu.Unlock()
 	s.broadcastToNearby(p.dim,
 		protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryHostile, p.mobID, 1, 1.2, 0),
@@ -235,6 +238,7 @@ type arrowHit struct {
 	potionID         int32
 	name             string
 	wind             bool
+	wither           bool
 }
 
 // arrowMobHit 是一次待结算的箭矢生物命中（env 持锁时收集，解锁后广播/掉落）。
@@ -482,7 +486,7 @@ func (s *Server) tickArrows(players []*session) {
 				hits = append(hits, arrowHit{
 					player: player, damage: a.Damage, x: a.X, y: a.Y, z: a.Z,
 					srcX: a.X - a.VelX, srcY: a.Y - a.VelY, srcZ: a.Z - a.VelZ,
-					flame: a.Flame, potionID: a.PotionID, name: a.DamageName, wind: a.WindCharge,
+					flame: a.Flame, potionID: a.PotionID, name: a.DamageName, wind: a.WindCharge, wither: a.WitherSkull,
 				})
 				hitPlayer = true
 				break
@@ -589,6 +593,11 @@ func (s *Server) tickArrows(players []*session) {
 			name = "an arrow"
 		}
 		if s.damagePlayer(hit.player, hit.damage, name, 0, s.arrowDamageTypeID, &position) {
+			if hit.wither {
+				if packet := hit.player.applyEffect(registry.MobEffectWither, 10*20, 0, false); packet != nil {
+					hit.player.tryWrite(packet)
+				}
+			}
 			if hit.wind {
 				dx, dz := hit.x-hit.srcX, hit.z-hit.srcZ
 				distance := math.Hypot(dx, dz)

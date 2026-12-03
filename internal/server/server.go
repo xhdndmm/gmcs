@@ -191,6 +191,7 @@ type Server struct {
 	tridentTypeID          int32
 	enderPearlTypeID       int32
 	breezeWindChargeTypeID int32
+	witherSkullTypeID      int32
 	smallFireballTypeID    int32
 	largeFireballTypeID    int32
 	splashPotionTypeID     int32

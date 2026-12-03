@@ -230,6 +230,11 @@ func (s *Server) resolveMobRegistryIDs() {
 	} else {
 		slog.Warn("缺少三叉戟实体类型，溺尸将只进行近战")
 	}
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:wither_skull"); ok {
+		s.witherSkullTypeID = id
+	} else {
+		slog.Warn("缺少凋灵骷髅实体类型，凋灵将只进行近战")
+	}
 	if id, ok := staticLookup("minecraft:entity_type", "minecraft:breeze_wind_charge"); ok {
 		s.breezeWindChargeTypeID = id
 	} else {

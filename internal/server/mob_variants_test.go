@@ -677,3 +677,51 @@ func TestRavagerType(t *testing.T) {
 		t.Fatalf("ravager attack did not damage: health=%v", health)
 	}
 }
+
+// TestWitherSkull 验证凋灵发射凋灵骷髅并施加减益。
+func TestWitherSkull(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "WitherBoss")
+	if instance.witherSkullTypeID == 0 {
+		t.Skip("wither skull entity type missing")
+	}
+	player := findSession(t, instance, "WitherBoss")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 12)
+	wither := instance.addMob(world.DimensionOverworld, mobWither, px, py, pz+10)
+	wither.ShootCooldown = 0
+	instance.tick()
+	instance.entityMu.Lock()
+	var projectile *arrowEntity
+	for _, a := range instance.arrows {
+		projectile = a
+		break
+	}
+	instance.entityMu.Unlock()
+	if projectile == nil || projectile.TypeID != instance.witherSkullTypeID || !projectile.WitherSkull {
+		t.Fatalf("wither skull = %+v", projectile)
+	}
+	// 独立验证命中后的凋零效果。
+	instance.entityMu.Lock()
+	for id := range instance.arrows {
+		delete(instance.arrows, id)
+	}
+	instance.entityMu.Unlock()
+	manual := instance.spawnProjectile(world.DimensionOverworld, px, py+playerEyeHeight, pz+3,
+		0, 0, -1, 8, 0, 0, false, 0, instance.witherSkullTypeID, 0, "a wither skull")
+	if manual == nil {
+		t.Fatal("manual wither skull spawn failed")
+	}
+	instance.entityMu.Lock()
+	manual.WitherSkull = true
+	instance.entityMu.Unlock()
+	for i := 0; i < 10; i++ {
+		instance.tick()
+	}
+	if !player.hasEffect(registry.MobEffectWither) {
+		t.Fatal("wither skull did not apply wither")
+	}
+}
