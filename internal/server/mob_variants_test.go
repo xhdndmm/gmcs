@@ -526,3 +526,19 @@ func TestWitchThrowsSplashPotion(t *testing.T) {
 		t.Fatal("witch spawner mapping incorrect")
 	}
 }
+
+// TestPillagerType 验证掠夺者类型、刷怪笼映射与弩装备。
+func TestPillagerType(t *testing.T) {
+	if mobKinds[mobPillager].name != "minecraft:pillager" || mobKinds[mobPillager].health != 24 {
+		t.Fatalf("pillager stats = %+v", mobKinds[mobPillager])
+	}
+	if spawnerMobs["minecraft:pillager"] != mobPillager {
+		t.Fatal("pillager spawner mapping incorrect")
+	}
+	instance := &Server{}
+	pillager := &mob{Kind: mobPillager}
+	instance.rollMobEquipment(pillager)
+	if !isItem(pillager.Equipment[protocol.EquipmentMainHand], "minecraft:crossbow") {
+		t.Fatal("pillager did not receive crossbow")
+	}
+}
