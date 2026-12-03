@@ -181,6 +181,7 @@ const (
 	mobWarden
 	mobBreeze
 	mobEvoker
+	mobRavager
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -216,7 +217,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobEvoker + 1
+const mobKindCount mobKind = mobRavager + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -413,6 +414,11 @@ var mobKinds = [mobKindCount]mobStats{
 	mobEvoker: {
 		name: "minecraft:evoker", health: 24, walkSpeed: 0.05, followRange: 24, damage: 6,
 		experience: 10, hurtSound: "minecraft:entity.evoker.hurt", deathSound: "minecraft:entity.evoker.death",
+		spawnWeight: 0,
+	},
+	mobRavager: {
+		name: "minecraft:ravager", health: 100, walkSpeed: 0.075, followRange: 24, damage: 12,
+		experience: 20, hurtSound: "minecraft:entity.ravager.hurt", deathSound: "minecraft:entity.ravager.death",
 		spawnWeight: 0,
 	}}
 
@@ -1351,7 +1357,7 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 			attack.player.tryWrite(packet)
 		}
 	}
-	if attack.kind == mobHoglin {
+	if attack.kind == mobHoglin || attack.kind == mobRavager {
 		px, _, pz, _, _ := attack.player.playerPosition()
 		dx, dz := px-attack.x, pz-attack.z
 		if distance := math.Hypot(dx, dz); distance > 1e-3 {

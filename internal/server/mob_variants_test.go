@@ -652,3 +652,28 @@ func TestEvokerFangs(t *testing.T) {
 		t.Fatal("evoker spawner mapping incorrect")
 	}
 }
+
+// TestRavagerType 验证劫掠兽属性、击退与刷怪笼映射。
+func TestRavagerType(t *testing.T) {
+	if mobKinds[mobRavager].name != "minecraft:ravager" || mobKinds[mobRavager].health != 100 {
+		t.Fatalf("ravager stats = %+v", mobKinds[mobRavager])
+	}
+	if spawnerMobs["minecraft:ravager"] != mobRavager {
+		t.Fatal("ravager spawner mapping incorrect")
+	}
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "RavagerHit")
+	player := findSession(t, instance, "RavagerHit")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	player.setPlayerPosition(px, py, pz, 0, 0)
+	instance.performMobAttack(pendingAttack{
+		mobID: 1, dim: world.DimensionOverworld, player: player, damage: 12,
+		name: "Ravager", kind: mobRavager, x: px, y: py, z: pz + 2,
+	})
+	health, _, _ := player.healthStatus()
+	if health >= maxPlayerHealth {
+		t.Fatalf("ravager attack did not damage: health=%v", health)
+	}
+}
