@@ -63,3 +63,39 @@ func TestCarverRadiusAngleFloat32(t *testing.T) {
 		t.Fatalf("carverRadiusAngle(3,3)=%v, want %v", got, want)
 	}
 }
+
+type fakeCaveBranchRandom struct {
+	sequence []float32
+	lngs     []int64
+	order    string
+}
+
+func (f *fakeCaveBranchRandom) nextFloat() float32 {
+	f.order += "F"
+	value := f.sequence[0]
+	f.sequence = f.sequence[1:]
+	return value
+}
+func (f *fakeCaveBranchRandom) nextLong() int64 {
+	f.order += "L"
+	value := f.lngs[0]
+	f.lngs = f.lngs[1:]
+	return value
+}
+
+func TestCaveBranchParamsOrderAndThickness(t *testing.T) {
+	fake := &fakeCaveBranchRandom{
+		sequence: []float32{0, 1},
+		lngs:     []int64{101, 202},
+	}
+	seedA, thicknessA, seedB, thicknessB := caveBranchParams(fake)
+	if fake.order != "LFLF" {
+		t.Fatalf("分支随机顺序 = %s，期望 LFLF", fake.order)
+	}
+	if seedA != 101 || seedB != 202 {
+		t.Fatalf("分支种子 = %d/%d，期望 101/202", seedA, seedB)
+	}
+	if thicknessA != 0.5 || thicknessB != 1.0 {
+		t.Fatalf("分支厚度 = %v/%v，期望 0.5/1.0", thicknessA, thicknessB)
+	}
+}

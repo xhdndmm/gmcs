@@ -371,12 +371,7 @@ func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64
 		yawA, yawB, yawScale := random.nextFloat(), random.nextFloat(), random.nextFloat()
 		yawChange += (yawA - yawB) * yawScale * 4
 		if step == branchStep && thickness > 1 {
-			// 原版两次调用都按 Java 参数求值顺序先取 nextLong、再取
-			// nextFloat；分支厚度只是 nextFloat()*0.5+0.5，不乘父厚度。
-			branchSeedA := random.nextLong()
-			branchThicknessA := random.nextFloat()*0.5 + 0.5
-			branchSeedB := random.nextLong()
-			branchThicknessB := random.nextFloat()*0.5 + 0.5
+			branchSeedA, branchThicknessA, branchSeedB, branchThicknessB := caveBranchParams(random)
 			c.carveCaveTunnel(definition, branchSeedA, x, y, z, branchThicknessA, yaw-float32(math.Pi/2), pitch/3, horizontal, vertical, length, step, shouldSkip)
 			c.carveCaveTunnel(definition, branchSeedB, x, y, z, branchThicknessB, yaw+float32(math.Pi/2), pitch/3, horizontal, vertical, length, step, shouldSkip)
 			return
@@ -389,6 +384,22 @@ func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64
 		}
 		c.carveEllipsoid(x, y, z, radiusX, radiusY, radiusZ, definition, shouldSkip)
 	}
+}
+
+// caveBranchParams 按 Java 参数求值顺序读取两个分支的参数：
+// 分支 A 的 nextLong、nextFloat，再分支 B 的 nextLong、nextFloat。
+// 分支厚度只是 nextFloat()*0.5+0.5，不乘父隧道厚度。
+type caveBranchRandom interface {
+	nextFloat() float32
+	nextLong() int64
+}
+
+func caveBranchParams(random caveBranchRandom) (int64, float32, int64, float32) {
+	seedA := random.nextLong()
+	thicknessA := random.nextFloat()*0.5 + 0.5
+	seedB := random.nextLong()
+	thicknessB := random.nextFloat()*0.5 + 0.5
+	return seedA, thicknessA, seedB, thicknessB
 }
 
 // carveCanyon 对应原版 CanyonWorldCarver.carve / doCarve。
