@@ -872,3 +872,10 @@ func TestFoxType(t *testing.T) {
 		t.Fatalf("fox stats = %+v", mobKinds[mobFox])
 	}
 }
+
+// TestGoatType 验证山羊中立并具有击退。
+func TestGoatType(t *testing.T) {
+	if mobKinds[mobGoat].name != "minecraft:goat" || !mobNeutralUntilProvoked(mobGoat) {
+		t.Fatalf("goat stats = %+v", mobKinds[mobGoat])
+	}
+}
