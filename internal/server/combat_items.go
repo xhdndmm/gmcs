@@ -131,6 +131,10 @@ func (s *Server) firePlayerBow(player *session) {
 	speed := float64(power) * bowArrowSpeed
 
 	damage := float32(math.Ceil(speed * (bowBaseDamage + 0.5*float64(enchantLevel(bow, ids.power)))))
+	// 原版箭矢暴击：射手处于下落状态时伤害 ×1.5（服务器端用 airborne 近似）。
+	if player.airborne.Load() {
+		damage *= 1.5
+	}
 	arrow := s.spawnArrow(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
 		dirX*speed, dirY*speed, dirZ*speed, damage, player.entityID,
 		enchantLevel(bow, ids.punch), enchantLevel(bow, ids.flame) > 0, potionID)
