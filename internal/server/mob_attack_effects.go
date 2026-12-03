@@ -64,3 +64,9 @@ func mobAttackEffectFor(kind mobKind, difficulty uint8) (mobAttackEffect, bool) 
 func hoglinKnockback(randomHorizontal, randomVertical float64) (horizontal, vertical float64) {
 	return randomHorizontal*0.5 + 0.2, randomVertical * 0.5
 }
+
+// mobNeutralUntilProvoked 报告生物是否在被激怒前保持中立。
+// 当前实现猪灵：未被玩家攻击时不主动索敌（未模拟金装/以物易物）。
+func mobNeutralUntilProvoked(kind mobKind) bool {
+	return kind == mobPiglin
+}

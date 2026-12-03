@@ -761,6 +761,10 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		protocol.EncodeEntitySoundEffect(s.mobHurtSound(kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0),
 	}
 	died := m.Health <= 0
+	// 猪灵受击后激怒（原版猪灵未被激怒时保持中立）。
+	if mobNeutralUntilProvoked(kind) {
+		m.Angry = true
+	}
 	// 末影人受击：激怒并随机传送（近似原版；未死亡时）。
 	if kind == mobEnderman {
 		m.Angry = true

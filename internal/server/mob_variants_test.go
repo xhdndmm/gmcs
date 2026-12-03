@@ -5,9 +5,12 @@
 package server
 
 import (
+	"math"
 	"testing"
 
+	"gmcs/internal/config"
 	"gmcs/internal/registry"
+	"gmcs/internal/world"
 )
 
 // TestHuskDoesNotBurnInDaylight 验证尸壳不会在白天阳光中着火。
@@ -139,5 +142,31 @@ func TestHoglinKnockbackRange(t *testing.T) {
 	}
 	if h, v := hoglinKnockback(1, 1); h != 0.7 || v != 0.5 {
 		t.Fatalf("max knockback = %v,%v; want 0.7,0.5", h, v)
+	}
+}
+
+// TestPiglinNeutralUntilAttacked 验证猪灵初始中立，受击后标记激怒。
+func TestPiglinNeutralUntilAttacked(t *testing.T) {
+	if !mobNeutralUntilProvoked(mobPiglin) {
+		t.Fatal("piglin should be neutral before provocation")
+	}
+	if mobNeutralUntilProvoked(mobZombie) {
+		t.Fatal("zombie must remain hostile without provocation")
+	}
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "PiglinNeutral")
+	player := findSession(t, instance, "PiglinNeutral")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 5)
+	piglin := instance.addMob(world.DimensionOverworld, mobPiglin, px+2, py, pz)
+	instance.handleAttack(player, piglin.ID)
+	instance.entityMu.Lock()
+	angry := piglin.Angry
+	instance.entityMu.Unlock()
+	if !angry {
+		t.Fatal("piglin did not become angry after being attacked")
 	}
 }

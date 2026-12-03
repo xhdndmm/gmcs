@@ -782,8 +782,9 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			continue
 		}
-		// 被动生物只游荡；末影人未被激怒（被注视/受击）时同样不索敌。
-		if stats.passive {
+		// 被动生物只游荡；猪灵未被激怒时保持中立；末影人未被激怒
+		// （被注视/受击）时同样不索敌。
+		if stats.passive || (mobNeutralUntilProvoked(m.Kind) && !m.Angry) {
 			nearest = nil
 		}
 		if m.Kind == mobEnderman && !m.Angry {
