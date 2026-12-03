@@ -251,8 +251,8 @@ func TestMobKindsTableValid(t *testing.T) {
 			t.Errorf("hostile mob %v needs a follow range", stats.name)
 		}
 	}
-	if mobKindCount != 24 {
-		t.Fatalf("expected 24 mob kinds, got %d", mobKindCount)
+	if mobKindCount != 25 {
+		t.Fatalf("expected 25 mob kinds, got %d", mobKindCount)
 	}
 }
 

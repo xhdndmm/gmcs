@@ -47,3 +47,10 @@ func TestDrownedType(t *testing.T) {
 		t.Fatal("drowned type/tag incorrect")
 	}
 }
+
+// TestZombieVillagerType 验证僵尸村民类型与年龄标记配置。
+func TestZombieVillagerType(t *testing.T) {
+	if mobKinds[mobZombieVillager].name != "minecraft:zombie_villager" || !mobKinds[mobZombieVillager].ageable {
+		t.Fatal("zombie villager type incorrect")
+	}
+}
