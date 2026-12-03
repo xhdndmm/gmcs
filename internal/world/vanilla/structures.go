@@ -520,10 +520,17 @@ func withinCenter(origin [3]int, size [3]int, center [3]int, def structureDefini
 	return dx*dx+dz*dz <= limit*limit
 }
 
+func structurePieceSize(piece structurePiece) [3]int {
+	if piece.template != nil {
+		return transformedSize(piece.template.Size, piece.rotation)
+	}
+	return piece.size
+}
+
 func overlapsAny(piece structurePiece, pieces []structurePiece) bool {
-	size := transformedSize(piece.template.Size, piece.rotation)
+	size := structurePieceSize(piece)
 	for _, other := range pieces {
-		otherSize := transformedSize(other.template.Size, other.rotation)
+		otherSize := structurePieceSize(other)
 		if piece.origin[0] < other.origin[0]+otherSize[0] && piece.origin[0]+size[0] > other.origin[0] &&
 			piece.origin[1] < other.origin[1]+otherSize[1] && piece.origin[1]+size[1] > other.origin[1] &&
 			piece.origin[2] < other.origin[2]+otherSize[2] && piece.origin[2]+size[2] > other.origin[2] {
@@ -678,7 +685,13 @@ func (r *structureRuntime) endCityFatTower(start *structureStart, add func(strin
 		return
 	}
 	piece := add("minecraft:end_city/fat_tower_base", parent, [3]int{-3, 4, -3}, rotation)
+	if piece == nil {
+		return
+	}
 	piece = add("minecraft:end_city/fat_tower_middle", piece, [3]int{0, 4, 0}, rotation)
+	if piece == nil {
+		return
+	}
 	for i := 0; i < 2 && random.nextIntBounded(3) != 0; i++ {
 		piece = add("minecraft:end_city/fat_tower_middle", piece, [3]int{0, 8, 0}, rotation)
 		if piece == nil {

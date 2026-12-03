@@ -2,6 +2,7 @@ package vanilla
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"gmcs/internal/registry"
@@ -468,5 +469,89 @@ func TestCappedRuleProcessorLimitsChanges(t *testing.T) {
 	}
 	if dirt != 2 || stone != 4 {
 		t.Fatalf("capped rule 改写 dirt=%d stone=%d, want 2/4", dirt, stone)
+	}
+}
+
+// TestJigsawPieceBoundingBox 验证 jigsaw 片段的 3D 包围盒碰撞，
+// 并覆盖持久化后没有 template、只有 size 的片段。
+func TestJigsawPieceBoundingBox(t *testing.T) {
+	template := &structureTemplate{Size: [3]int{4, 3, 4}}
+	a := structurePiece{origin: [3]int{0, 0, 0}, template: template}
+	b := structurePiece{origin: [3]int{3, 0, 0}, template: template}
+	c := structurePiece{origin: [3]int{4, 0, 0}, template: template}
+	if !overlapsAny(b, []structurePiece{a}) {
+		t.Fatal("overlapping pieces were not detected")
+	}
+	if overlapsAny(c, []structurePiece{a}) {
+		t.Fatal("touching pieces should not count as overlap")
+	}
+	materialized := structurePiece{origin: [3]int{1, 1, 1}, size: [3]int{4, 3, 4}}
+	if !overlapsAny(materialized, []structurePiece{a}) {
+		t.Fatal("materialized piece without template was not checked")
+	}
+}
+
+// TestProcessorListDataCoverage 验证内置数据包所有 processor_type 都有运行时实现。
+func TestProcessorListDataCoverage(t *testing.T) {
+	data, err := LoadStructureData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	supported := map[string]bool{
+		"minecraft:block_rot": true, "minecraft:protected_blocks": true,
+		"minecraft:block_ignore": true, "minecraft:rule": true, "minecraft:capped": true,
+	}
+	seen := 0
+	for name, raw := range data.ProcessorLists {
+		var list encodedProcessorList
+		if err := json.Unmarshal(raw, &list); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, processor := range list.Processors {
+			seen++
+			if !supported[qualify(processor.Type)] {
+				t.Fatalf("%s: unsupported processor %s", name, processor.Type)
+			}
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no processor entries found")
+	}
+}
+
+// TestEndCityRecursiveAssembly 验证末地城塔楼/桥梁递归能够展开出多种片段。
+func TestEndCityRecursiveAssembly(t *testing.T) {
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:end", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge, tower, ship := false, false, false
+	for seed := int64(0); seed < 80 && !(bridge && tower && ship); seed++ {
+		start := runtime.buildEndCity(seed, 40, 72, router)
+		if start == nil {
+			continue
+		}
+		for _, piece := range start.pieces {
+			if strings.Contains(piece.name, "bridge_") {
+				bridge = true
+			}
+			if strings.Contains(piece.name, "tower_") {
+				tower = true
+			}
+			if strings.HasSuffix(piece.name, "/ship") {
+				ship = true
+			}
+		}
+	}
+	if !bridge || !tower || !ship {
+		t.Fatalf("end city recursive pieces: bridge=%v tower=%v ship=%v", bridge, tower, ship)
 	}
 }

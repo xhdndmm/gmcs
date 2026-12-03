@@ -1543,9 +1543,14 @@
     结构集、矿洞 `legacy_type_3` 频率过滤、结构模板方块实体与基础战利品表、
     末地折跃门方块传送；已加入 `beard_thin/beard_box/bury` 的生成后支撑近似
     （不是原版 Beardifier 密度偏移）；结构 processor 新增 `capped(rule)` 限次
-    改写，覆盖 trail ruins 等数据包。仍未完成完整 processor_list、结构
-    spawner/告示牌等 NBT、结构 start 持久化以及更严格的 jigsaw
-    连接器/包围盒对齐。
+    改写，覆盖 trail ruins 等数据包。
+    - [x] 内置数据包的 processor_type 全部覆盖（`TestProcessorListDataCoverage`）
+    - [x] 结构 spawner/告示牌 NBT（`TestGeneratedBlockEntityParsesSpawnerAndSign`）
+    - [x] 结构 start 持久化（`TestStructureStartStoreRoundTrip`）
+    - [x] jigsaw 片段包围盒碰撞，包含无 template 的持久化片段
+    - [x] 末地城 tower/bridge/ship 递归拼装（`TestEndCityRecursiveAssembly`）
+    仍未完成：Beardifier 密度阶段精确偏移、地下结构覆盖面与 carver
+    多类交互残差。
   - [~] **阶段 4c：地物（矿物/树木/植被/lakes）与结构**；
     - [x] 数据管线：提取 configured_feature、placed_feature 与群系 11 阶段
       地物引用；校验群系→放置地物→配置地物引用完整。
@@ -1645,8 +1650,8 @@
     - [x] 文档：更新为“主世界固定原版生成器”；204 个 placed_feature 均已接入，
       矿石地物已逐方块对拍，其他地物/结构仍按各自已知近似继续收敛。
     - [ ] **仍缺**：地物/结构的逐方块完全对齐（复杂树木几何、树叶 distance
-      尚未与官方逐方块对拍、processor_list 全类型、jigsaw 包围盒、Beardifier、
-      地下结构）；carver 多类交互残差尚未收敛；真实客户端渲染与数小时级
+      尚未与官方逐方块对拍、Beardifier 密度阶段精确偏移、地下结构覆盖面）；
+      carver 多类交互残差尚未收敛；真实客户端渲染与数小时级
       运行验证未做。
 
 - [x] 实际测试中的悬空 sculk/滴水石/草花已修复：sculk 增加 `canSpreadFrom`

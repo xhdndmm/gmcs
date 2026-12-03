@@ -143,12 +143,22 @@ func (s *structureStartStore) save(key structureStartKey, start *structureStart)
 		return
 	}
 	path := s.path(key)
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, raw, 0o644); err != nil {
+	temp, err := os.CreateTemp(s.dir, filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return
 	}
-	if err := os.Rename(temp, path); err != nil {
-		_ = os.Remove(temp)
+	tempName := temp.Name()
+	if _, err := temp.Write(raw); err != nil {
+		_ = temp.Close()
+		_ = os.Remove(tempName)
+		return
+	}
+	if err := temp.Close(); err != nil {
+		_ = os.Remove(tempName)
+		return
+	}
+	if err := os.Rename(tempName, path); err != nil {
+		_ = os.Remove(tempName)
 	}
 }
 
