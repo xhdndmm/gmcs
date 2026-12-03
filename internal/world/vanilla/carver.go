@@ -371,9 +371,14 @@ func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64
 		yawA, yawB, yawScale := random.nextFloat(), random.nextFloat(), random.nextFloat()
 		yawChange += (yawA - yawB) * yawScale * 4
 		if step == branchStep && thickness > 1 {
-			branchThickness := thickness * (random.nextFloat()*0.5 + 0.5)
-			c.carveCaveTunnel(definition, random.nextLong(), x, y, z, branchThickness, yaw-float32(math.Pi/2), pitch/3, horizontal, vertical, length, step, shouldSkip)
-			c.carveCaveTunnel(definition, random.nextLong(), x, y, z, branchThickness, yaw+float32(math.Pi/2), pitch/3, horizontal, vertical, length, step, shouldSkip)
+			// 原版两次调用都按 Java 参数求值顺序先取 nextLong、再取
+			// nextFloat；分支厚度只是 nextFloat()*0.5+0.5，不乘父厚度。
+			branchSeedA := random.nextLong()
+			branchThicknessA := random.nextFloat()*0.5 + 0.5
+			branchSeedB := random.nextLong()
+			branchThicknessB := random.nextFloat()*0.5 + 0.5
+			c.carveCaveTunnel(definition, branchSeedA, x, y, z, branchThicknessA, yaw-float32(math.Pi/2), pitch/3, horizontal, vertical, length, step, shouldSkip)
+			c.carveCaveTunnel(definition, branchSeedB, x, y, z, branchThicknessB, yaw+float32(math.Pi/2), pitch/3, horizontal, vertical, length, step, shouldSkip)
 			return
 		}
 		if random.nextIntBounded(4) == 0 {

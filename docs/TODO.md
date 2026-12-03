@@ -1556,34 +1556,24 @@
         旧隔离数字（尤其是 cave/canyon 单独对比）需作废重测。
       - 重新生成 cave+extra 参考世界（pack_format 81，features=[]，
         carvers=[cave,cave_extra_underground]，ore_veins=false）后，种子 4321
-        区块 (0,0) 残差为 1352/98304（旧记录 1465 来自未加载隔离数据包的世界）；
+        区块 (0,0) 残差为 1,352 / 98,304（旧记录 1,465 来自未加载隔离数据包的世界）；
         仍以 deepslate/stone → air 的“gmcs 多雕刻”为主，继续定位。
-    - [~] **逐方块对比仍有残差**：种子 4321、仅 cave 的 cave 参考区块
-      仍存在明显残差：以“仅雕刻器、无地物/结构/矿脉”的官方参考世界，
-      种子 4321 区块 (0,0) 约 1,465 / 98,304；关闭 gmcs 雕刻器时约
-      1,445 / 98,304，说明 gmcs 在这些区块几乎没有产生官方已有的洞穴。
-      本批移除了 `carveEllipsoid` 中错误的“椭球中心到区块中心”整体剔除
-      （长隧道当前段中心经常在区块外，但椭球仍可进入区块），但残差仍未收敛。
-      此前记录的 47 个残差来自另一套参考世界/过滤条件，不能与新数据直接比较；
-      按雕刻器隔离（官方参考世界只保留对应雕刻器）：
-      - cave：区块 (0,0) 为 42 / 98,304（全部为官方 water → gmcs stone）；
-        但扩大到 (-4..3,-4..3) 的 64 个区块后合计 **12,735 / 6,291,456**。
-        2026-12-03 修正了 `CaveWorldCarver.shouldSkip` 的地板方向
-        （官方是 `ny <= floorLevel` 跳过，此前写反），64 区块残差从
-        24,322 降到 12,735；跨区块洞穴仍有剩余；
+    - [~] **逐方块对比（cave 已对齐，2026-12-03）**：种子 4321，官方参考世界
+      清空 features/structures、关闭 ore veins，仅保留雕刻器：
+      - cave：区块 (0,0) 0 / 98,304；64 区块合计
+        **0 / 6,291,456**。修复项：
+        `CaveWorldCarver.shouldSkip` 的地板方向（官方 `ny <= floorLevel`
+        跳过，此前写反），以及隧道分支按 Java 参数求值顺序先 `nextLong`
+        再 `nextFloat`、分支厚度为 `nextFloat()*0.5+0.5` 且不乘父厚度；
       - canyon：0 / 98,304；
       - cave_extra_underground（单独）：0 / 98,304；
-      - cave + cave_extra_underground：区块 (0,0) 为 1,352 / 98,304；
-        64 区块合计 **39,586 / 6,291,456**。
-      说明单独运行时算法已基本对齐，但同一源区块内多雕刻器连续运行后
-      `cave_extra_underground` 的结果明显少于官方，仍需继续定位共享 CarvingMask/
-      多雕刻器随机流交互。
-      已确认 carver 起始判定与官方 Java 序列逐项一致，因此剩余差异在隧道内部、
-      流体替换或多 carver 同源区块交互；**不声称已与原版完全一致**。
-      已排除“未生成完的官方区块”造成的假差异（vancmp 现在过滤非 full 区块）。
-      - cave/canyon 隧道扰动变量按反编译修正：pitchChange 乘 0.9/0.8、
-        yawChange 乘 0.75/0.5，随机扰动分别加 pitchChange(*2)/yawChange(*4)；
-        此前两者写反。
+      - cave + cave_extra_underground：区块 (0,0) 0 / 98,304；
+        64 区块合计 **102 / 6,291,456**，剩余全部为
+        官方 water → gmcs air 的浅层流体边界，待继续定位。
+      `configured_carver/minecraft:cave_extra_underground` 的 `type`
+      实际是 `minecraft:cave`，因此不应套用 `ewv` 的特殊填充逻辑。
+      **cave 已逐方块对齐；cave+extra 仍有 102 个流体边界残差，
+      不声称两者组合已完全一致。**
     - [x] 新增回归测试：canyon 垂直半径分段函数、雕刻椭球使用 `y-0.5` 中心。
       `BenchmarkGenerateChunk` 冷路径约 112 ms，`BenchmarkGenerateChunkWarm`
       热路径约 54 ms；区域缓存首次邻域构建仍有明显冷启动成本。
