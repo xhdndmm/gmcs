@@ -123,3 +123,11 @@ func TestCaveSpiderPoisonScalesWithDifficulty(t *testing.T) {
 		}
 	}
 }
+
+// TestWitherSkeletonAttackAppliesWither 验证凋灵骷髅命中施加 10 秒凋零。
+func TestWitherSkeletonAttackAppliesWither(t *testing.T) {
+	effect, ok := mobAttackEffectFor(mobWitherSkeleton, 2)
+	if !ok || effect.id != registry.MobEffectWither || effect.duration != 200 || effect.amplifier != 0 {
+		t.Fatalf("wither skeleton effect = %+v, ok=%v; want wither 200 tick", effect, ok)
+	}
+}

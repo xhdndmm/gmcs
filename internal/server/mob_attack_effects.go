@@ -39,6 +39,9 @@ func mobAttackEffectFor(kind mobKind, difficulty uint8) (mobAttackEffect, bool) 
 			id:       registry.MobEffectHunger,
 			duration: int32(140 * difficultySpecialMultiplier(difficulty)),
 		}, true
+	case mobWitherSkeleton:
+		// WitherSkeleton.doHurtTarget：命中施加 200 tick（10 秒）凋零 I。
+		return mobAttackEffect{id: registry.MobEffectWither, duration: 200}, true
 	case mobCaveSpider:
 		// CaveSpider.doHurtTarget：仅普通/困难难度施加中毒，
 		// 普通 7 秒、困难 15 秒；简单/和平不施加。
