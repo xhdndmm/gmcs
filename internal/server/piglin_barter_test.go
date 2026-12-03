@@ -61,6 +61,8 @@ func TestPiglinBarterInteraction(t *testing.T) {
 	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
 	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 5)
 	piglin := instance.addMob(world.DimensionOverworld, mobPiglin, px+2, py, pz)
+	piglin.Baby = false
+	piglin.AgeTicks = 0
 	instance.handleInteract(player, protocol.InteractDetails{
 		TargetID: piglin.ID, Action: protocol.InteractActionInteract, Hand: 0,
 	})
