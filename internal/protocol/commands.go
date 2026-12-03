@@ -78,78 +78,119 @@ type CommandDef struct {
 	// Name 是命令名（不含前导斜杠）。
 	Name string
 	// ArgName 非空时该命令带一个参数（如 /say <message>）。
+	// 需要多级参数/子命令时改用 Args。
 	ArgName string
 	// ArgParser 是参数的 parser ID；0 表示默认的 greedy 字符串
 	// （brigadier:string + GREEDY_PHRASE）。
 	ArgParser int32
+	// Args 是命令的可选参数/子命令树；非空时优先于 ArgName。
+	Args []CommandArg
+	// Executable 表示命令本身（无参数时）也可执行；用于 /help [command]。
+	Executable bool
 }
 
-// EncodeDeclareCommands 编码 Commands 包：命令树为 root + 每个命令的
-// literal 节点（可带一个 greedy 字符串 argument 子节点）。
+// CommandArg 是命令树中的一个参数或 literal 子命令。
+// Literal 为 true 时 Name 是子命令文本；否则 Name 是参数名。
+// Executable 表示在该节点结束也能执行命令（用于可选参数/中间节点）。
+type CommandArg struct {
+	Name       string
+	Parser     int32
+	Literal    bool
+	Executable bool
+	// Greedy 仅对 brigadier:string 生效；true = 读取整行剩余内容。
+	Greedy   bool
+	Children []CommandArg
+}
+
+// EncodeDeclareCommands 编码 Commands 包：root + 每个命令的 literal 节点，
+// 命令可带单参数（ArgName）或递归参数/子命令树（Args）。
 // 节点编号从 0 开始，0 号固定为 root。
 func EncodeDeclareCommands(commands []CommandDef) []byte {
+	nodes := []*commandTreeNode{{}} // 0 = root
+
+	var appendNode func(*commandTreeNode) int32
+	appendNode = func(node *commandTreeNode) int32 {
+		id := int32(len(nodes))
+		nodes = append(nodes, node)
+		for _, child := range node.children {
+			node.childIDs = append(node.childIDs, appendNode(child))
+		}
+		return id
+	}
+
+	for _, command := range commands {
+		literal := &commandTreeNode{flags: commandNodeTypeLiteral, name: command.Name}
+		if command.Executable {
+			literal.flags |= commandNodeHasCommand
+		}
+		switch {
+		case len(command.Args) > 0:
+			for _, arg := range command.Args {
+				literal.children = append(literal.children, commandArgNode(arg))
+			}
+		case command.ArgName != "":
+			literal.children = append(literal.children, commandArgNode(CommandArg{
+				Name: command.ArgName, Parser: command.ArgParser, Executable: true, Greedy: true,
+			}))
+		default:
+			literal.flags |= commandNodeHasCommand
+		}
+		nodes[0].childIDs = append(nodes[0].childIDs, appendNode(literal))
+	}
+
 	packet := AppendVarInt(nil, int32(PlayPacketIDDeclareCommands))
-
-	nodeCount := 1
-	for _, command := range commands {
-		nodeCount++
-		if command.ArgName != "" {
-			nodeCount++
+	packet = AppendVarInt(packet, int32(len(nodes)))
+	for _, node := range nodes {
+		packet = append(packet, node.flags)
+		packet = AppendVarInt(packet, int32(len(node.childIDs)))
+		for _, child := range node.childIDs {
+			packet = AppendVarInt(packet, child)
+		}
+		if node.flags&commandNodeTypeLiteral != 0 || node.flags&commandNodeTypeArgument != 0 {
+			packet = appendString(packet, node.name)
+		}
+		if node.flags&commandNodeTypeArgument != 0 {
+			parser := node.parser
+			if parser == 0 {
+				parser = BrigadierStringParser
+			}
+			packet = AppendVarInt(packet, parser)
+			if parser == BrigadierStringParser {
+				if node.greedy {
+					packet = AppendVarInt(packet, StringGreedyPhrase)
+				} else {
+					packet = AppendVarInt(packet, 0)
+				}
+			}
 		}
 	}
-	packet = AppendVarInt(packet, int32(nodeCount))
-
-	// root 节点：type=0，children 为各命令的 literal 节点。
-	children := make([]int32, 0, len(commands))
-	next := int32(1)
-	for _, command := range commands {
-		children = append(children, next)
-		next++
-		if command.ArgName != "" {
-			next++
-		}
-	}
-	packet = append(packet, 0x00) // root flags
-	packet = AppendVarInt(packet, int32(len(children)))
-	for _, child := range children {
-		packet = AppendVarInt(packet, child)
-	}
-
-	// 各命令节点，编号与上面的 children 一致。
-	index := int32(1)
-	for _, command := range commands {
-		if command.ArgName == "" {
-			// 可执行 literal。
-			packet = append(packet, commandNodeTypeLiteral|commandNodeHasCommand)
-			packet = AppendVarInt(packet, 0) // 无子节点
-			packet = appendString(packet, command.Name)
-			index++
-			continue
-		}
-		// literal（不可执行）→ argument 子节点。
-		packet = append(packet, commandNodeTypeLiteral)
-		packet = AppendVarInt(packet, 1)
-		packet = AppendVarInt(packet, index+1)
-		packet = appendString(packet, command.Name)
-		index++
-
-		// argument 节点：可执行。
-		parser := command.ArgParser
-		if parser == 0 {
-			parser = BrigadierStringParser
-		}
-		packet = append(packet, commandNodeTypeArgument|commandNodeHasCommand)
-		packet = AppendVarInt(packet, 0) // 无子节点
-		packet = appendString(packet, command.ArgName)
-		packet = AppendVarInt(packet, parser)
-		if parser == BrigadierStringParser {
-			packet = AppendVarInt(packet, StringGreedyPhrase)
-		}
-		index++
-	}
-
-	// rootIndex。
 	return AppendVarInt(packet, 0)
+}
+
+// commandTreeNode 是编码时使用的内部树节点。
+type commandTreeNode struct {
+	flags    byte
+	name     string
+	parser   int32
+	greedy   bool
+	children []*commandTreeNode
+	childIDs []int32
+}
+
+func commandArgNode(arg CommandArg) *commandTreeNode {
+	node := &commandTreeNode{name: arg.Name, parser: arg.Parser, greedy: arg.Greedy}
+	if arg.Literal {
+		node.flags = commandNodeTypeLiteral
+	} else {
+		node.flags = commandNodeTypeArgument
+	}
+	if arg.Executable {
+		node.flags |= commandNodeHasCommand
+	}
+	for _, child := range arg.Children {
+		node.children = append(node.children, commandArgNode(child))
+	}
+	return node
 }
 
 // ParseChatCommand 解析 Chat Command（0x06 无签名与 0x07 带签名）包的
@@ -170,4 +211,24 @@ func ParseChatCommand(packet []byte) (string, error) {
 		return "", fmt.Errorf("chat command length %d out of range", len(command))
 	}
 	return command, nil
+}
+
+// PlayServerboundPacketIDChangeGameMode 是 Change Game Mode（0x04）。
+// F3+F4 调试界面的游戏模式切换器发送该包，字段是 GameType 序号。
+const PlayServerboundPacketIDChangeGameMode = 0x04
+
+// ParseChangeGameMode 解析 Change Game Mode 包。
+func ParseChangeGameMode(packet []byte) (int32, error) {
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayServerboundPacketIDChangeGameMode {
+		return 0, fmt.Errorf("invalid change game mode packet")
+	}
+	mode, _, err := DecodeVarInt(packet[offset:])
+	if err != nil {
+		return 0, err
+	}
+	if mode < 0 || mode > 3 {
+		return 0, fmt.Errorf("invalid game mode %d", mode)
+	}
+	return mode, nil
 }

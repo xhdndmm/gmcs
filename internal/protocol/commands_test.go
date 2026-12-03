@@ -131,3 +131,21 @@ func TestParseChatCommand(t *testing.T) {
 		t.Fatal("expected overlong command to be rejected")
 	}
 }
+
+// TestParseChangeGameMode 验证 F3+F4 的 Change Game Mode 包（0x04）。
+func TestParseChangeGameMode(t *testing.T) {
+	packet := AppendVarInt(nil, PlayServerboundPacketIDChangeGameMode)
+	packet = AppendVarInt(packet, 1)
+	mode, err := ParseChangeGameMode(packet)
+	if err != nil || mode != 1 {
+		t.Fatalf("mode = %d (err=%v), want 1", mode, err)
+	}
+	bad := AppendVarInt(nil, PlayServerboundPacketIDChangeGameMode)
+	bad = AppendVarInt(bad, 4)
+	if _, err := ParseChangeGameMode(bad); err == nil {
+		t.Fatal("expected invalid game mode to be rejected")
+	}
+	if _, err := ParseChangeGameMode(AppendVarInt(nil, 0x03)); err == nil {
+		t.Fatal("expected wrong packet ID to be rejected")
+	}
+}

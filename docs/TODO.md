@@ -201,7 +201,8 @@
 
 - [x] 命令权限系统（配置 `ops` 名单；管理命令按玩家过滤命令树并在执行时再次校验）
 
-- [x] 命令补全建议（Command Suggestion Request/Response；命令名与 `/gamemode` 参数，按权限过滤）
+- [x] 命令补全建议（Command Suggestion Request/Response；命令名与多参数补全，
+  含 `/gamemode` 目标、`/give` 玩家、物品/方块/实体/效果/附魔名，按权限过滤）
 
 - [x] 构建产物优化（PGO：`cmd/gmcs/default.pgo` + `scripts/genpgo.sh`；链接参数 `-buildid=`；实测与体积数据见 docs/PERFORMANCE.md）
 
@@ -1888,6 +1889,12 @@
     （原先记录的 “未发送 Player Combat Kill（0x42）” 缺口已在本批补齐，
     见下方“玩家死亡界面与雷暴闪电”条目。）
 
+- [x] **命令系统完善与 F3+F4 游戏模式切换（本批）**：Declare Commands 支持
+  多级参数/字面量（/gamemode、/time、/give、/effect 等）、`/help <command>`
+  用法提示与未知命令近似建议；补全覆盖多参数与服务端注册表候选。
+  新增 Serverbound Change Game Mode（0x04）解析与权限校验，F3+F4 切换器
+  经 `/gamemode` 同一权限路径生效；新增 `TestChangeGameModePacketNetwork` 等。
+
 ## 已知限制
 
 - 注册表/方块/物品/食物/堆叠上限数据由 `tools/genregistries` 生成（官方客户端/服务端 jar 与
@@ -2035,8 +2042,8 @@
   玩家元数据未发送；死亡玩家的实体不会隐藏（跟随原版玩家死亡后实体保留的行为）
 
 - 命令参数不实现原版 Brigadier 语法（引号、目标选择器等），仅支持基础分词；
-  补全候选为命令名、`/gamemode`/`/time`/`/dimension` 参数、`/kick`/`/tp`/`/clear`/`/kill`
-  与聊天中的在线玩家名
+  补全候选覆盖命令名、多参数子命令、物品/方块/实体/效果/附魔名、
+  在线玩家名与游戏规则值；仍不支持引号、目标选择器等完整 Brigadier 语法
 
 - 权限为四级等级 + 节点两级：`ops` 项支持 `name`（等价 4 级）或 `name:level`（1–4），
   `permissions` 可按玩家授予 `gmcs.command.*` 节点；无权限插件 API 兼容

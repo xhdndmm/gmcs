@@ -402,6 +402,11 @@ func (s *session) playReadLoop() {
 			} else {
 				s.server.handleInteract(s, details)
 			}
+		case protocol.PlayServerboundPacketIDChangeGameMode:
+			mode, err := protocol.ParseChangeGameMode(packet)
+			if err == nil {
+				s.server.handleChangeGameModePacket(s, mode)
+			}
 		case protocol.PlayServerboundPacketIDClientCommand:
 			if action, err := protocol.ParsePlayClientCommand(packet); err == nil && action == 0 {
 				// 0 = 重生请求。

@@ -302,3 +302,14 @@ func SyncEntryNames(registryName string) []string {
 func AllTags() []RegistryTags {
 	return cachedTags()
 }
+
+// ItemNames returns all item registry names sorted lexicographically.
+// It is intended for command completion; callers must not modify the result.
+func ItemNames() []string {
+	names := make([]string, 0, len(ItemIDs))
+	for name := range ItemIDs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
