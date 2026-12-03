@@ -11,6 +11,7 @@ import (
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -161,6 +162,7 @@ const (
 	// 更多亡灵变体；追加在末尾保持旧存档兼容。
 	mobHusk
 	mobStray
+	mobCaveSpider
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -196,7 +198,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobStray + 1
+const mobKindCount mobKind = mobCaveSpider + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -304,6 +306,11 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:stray", health: 20, walkSpeed: 0.05, followRange: 24, damage: skeletonArrowDamage,
 		experience: 5, hurtSound: "minecraft:entity.stray.hurt", deathSound: "minecraft:entity.stray.death",
 		spawnWeight: 5,
+	},
+	mobCaveSpider: {
+		name: "minecraft:cave_spider", health: 12, walkSpeed: 0.08, followRange: 24, damage: 2,
+		experience: 5, hurtSound: "minecraft:entity.spider.hurt", deathSound: "minecraft:entity.spider.death",
+		spawnWeight: 1,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
@@ -411,6 +418,7 @@ type pendingAttack struct {
 	player  *session
 	damage  float32
 	name    string
+	kind    mobKind
 	x, y, z float64
 }
 
@@ -814,7 +822,7 @@ func (s *Server) tickMobs(players []*session) {
 					m.AttackCooldown = mobAttackCooldown
 					attacks = append(attacks, pendingAttack{
 						mobID: m.ID, dim: m.Dim, player: nearest, damage: stats.damage,
-						name: stats.name, x: m.X, y: m.Y, z: m.Z,
+						name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z,
 					})
 				} else if !clear {
 					attemptedMove = true
@@ -1016,6 +1024,11 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 	s.broadcastToNearby(attack.dim, protocol.EncodeAnimate(attack.mobID, 0), attack.x, attack.z, s.playerSnapshot())
 	position := [3]float64{attack.x, attack.y + 1, attack.z}
 	s.damagePlayer(attack.player, attack.damage, attack.name, attack.mobID, s.mobAttackDamageTypeID, &position)
+	if attack.kind == mobCaveSpider {
+		if packet := attack.player.applyEffect(registry.MobEffectPoison, 7*20, 0, false); packet != nil {
+			attack.player.tryWrite(packet)
+		}
+	}
 }
 
 // absAngleDelta 返回两个角度（度）之间的最小差值（0–180）。

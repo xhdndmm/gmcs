@@ -925,6 +925,11 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 		spawn("minecraft:arrow", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	case mobCreeper:
 		spawn("minecraft:gunpowder", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobCaveSpider:
+		spawn("minecraft:string", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		if s.nextRandom()%3 == 0 {
+			spawn("minecraft:spider_eye", 1+s.lootingExtra(looting))
+		}
 	case mobSpider:
 		spawn("minecraft:string", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 		if s.nextRandom()%3 == 0 {

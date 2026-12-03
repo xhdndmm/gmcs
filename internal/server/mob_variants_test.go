@@ -19,3 +19,10 @@ func TestStrayBurnsInDaylight(t *testing.T) {
 		t.Fatal("stray must burn in daylight")
 	}
 }
+
+// TestCaveSpiderType 验证洞穴蜘蛛有独立类型与刷怪笼映射。
+func TestCaveSpiderType(t *testing.T) {
+	if spawnerMobs["minecraft:cave_spider"] != mobCaveSpider {
+		t.Fatal("cave spider spawner mapping incorrect")
+	}
+}
