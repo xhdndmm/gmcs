@@ -2147,7 +2147,27 @@ oracle 对 Change Difficulty/Update/Remove Mob Effect 通过。
 - 测试：`TestTippedArrowCraftingRecipe`、`TestBowFiresTippedArrow`、
   `TestTippedArrowHitAppliesPotion`。
 - 已知限制：药箭命中生物暂不施加效果（生物状态效果模型未实现）；
-  尚未实现喷溅/滞留药水的直接投掷。
+  喷溅/滞留药水已实现直接投掷，滞留效果云暂未发送客户端粒子。
+
+### 3.64 区块生成 3×3 邻域并行（2026-12-03，实测）
+
+- 冷启动每区块需要生成中心 + 8 个邻域 base chunk 与地物；此前串行执行。
+- 现在为 8 个邻域各自创建 `Router.NewSession()` 并行生成，合并时按固定
+  `dz → dx` 顺序 replay，保证重叠写入覆盖顺序与串行结果一致。
+- `BiomeSource.cloneFor` 共享只读参数点/KD 树/气候表，复制会话缓存；
+  `featureCache` 继续使用内部锁共享，避免并发写群系缓存。
+- 开发机 i5-10210U：
+
+```text
+BenchmarkGenerateChunk（单次冷启动）：5.3 s → 2.8 s
+BenchmarkGenerateChunk（3 次平均）：约 1.0 s
+BenchmarkVanillaGeneratorChunk（单次）：1.67 s
+BenchmarkVanillaGeneratorChunk（3 次平均）：约 0.99 s
+热路径区块生成：约 60–70 ms
+```
+
+- 代价：并行冷启动峰值内存约 400 MB；后续可继续降低邻域并行度/复用 base
+  区块以减少峰值。
 
 ## 4. 尚未覆盖
 
