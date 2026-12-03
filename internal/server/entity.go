@@ -187,6 +187,7 @@ const (
 	mobPhantom
 	mobVex
 	mobIronGolem
+	mobSnowGolem
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -224,7 +225,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobIronGolem + 1
+const mobKindCount mobKind = mobSnowGolem + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -451,6 +452,11 @@ var mobKinds = [mobKindCount]mobStats{
 	mobIronGolem: {
 		name: "minecraft:iron_golem", health: 100, walkSpeed: 0.06, followRange: 24, damage: 15,
 		experience: 15, hurtSound: "minecraft:entity.iron_golem.hurt", deathSound: "minecraft:entity.iron_golem.death",
+		spawnWeight: 0,
+	},
+	mobSnowGolem: {
+		name: "minecraft:snow_golem", health: 4, walkSpeed: 0.05, followRange: 16, damage: 1,
+		experience: 0, hurtSound: "minecraft:entity.snow_golem.hurt", deathSound: "minecraft:entity.snow_golem.death",
 		spawnWeight: 0,
 	}}
 
@@ -1031,6 +1037,24 @@ func (s *Server) tickMobs(players []*session) {
 					attemptedMove = true
 					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
 				}
+			case mobSnowGolem:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				if clear && nearestDistance >= 2 && nearestDistance <= 12 {
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						arrows = append(arrows, pendingArrow{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+							targetX: px, targetY: py + 1.0, targetZ: pz, damage: 1,
+							typeID: s.snowballTypeID, speed: 0.8, name: "a snowball", noDrop: true,
+						})
+					}
+					break
+				}
+				fallthrough
 			case mobWarden:
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				if clear && nearestDistance > 3 && nearestDistance <= 20 {

@@ -826,3 +826,31 @@ func TestIronGolemType(t *testing.T) {
 		t.Fatal("iron golem should be neutral")
 	}
 }
+
+// TestSnowGolemSnowball 验证雪傀儡发射雪球。
+func TestSnowGolemSnowball(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "SnowGolem")
+	if instance.snowballTypeID == 0 {
+		t.Skip("snowball entity type missing")
+	}
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
+	golem := instance.addMob(world.DimensionOverworld, mobSnowGolem, px, py, pz+6)
+	golem.Angry = true
+	golem.ShootCooldown = 0
+	instance.tick()
+	instance.entityMu.Lock()
+	var projectile *arrowEntity
+	for _, a := range instance.arrows {
+		projectile = a
+		break
+	}
+	instance.entityMu.Unlock()
+	if projectile == nil || projectile.TypeID != instance.snowballTypeID {
+		t.Fatalf("snowball = %+v", projectile)
+	}
+}
