@@ -100,3 +100,26 @@ func TestHuskAttackAppliesHunger(t *testing.T) {
 		}
 	}
 }
+
+// TestCaveSpiderPoisonScalesWithDifficulty 验证洞穴蜘蛛只在普通/困难
+// 难度施加中毒，普通 7 秒、困难 15 秒。
+func TestCaveSpiderPoisonScalesWithDifficulty(t *testing.T) {
+	cases := []struct {
+		difficulty uint8
+		want       int32
+		hasEffect  bool
+	}{
+		{1, 0, false},
+		{2, 7 * 20, true},
+		{3, 15 * 20, true},
+	}
+	for _, c := range cases {
+		effect, ok := mobAttackEffectFor(mobCaveSpider, c.difficulty)
+		if ok != c.hasEffect {
+			t.Fatalf("cave spider difficulty %d: ok=%v, want %v", c.difficulty, ok, c.hasEffect)
+		}
+		if ok && (effect.id != registry.MobEffectPoison || effect.duration != c.want) {
+			t.Fatalf("cave spider difficulty %d = %+v, want poison %d", c.difficulty, effect, c.want)
+		}
+	}
+}

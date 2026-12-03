@@ -39,6 +39,17 @@ func mobAttackEffectFor(kind mobKind, difficulty uint8) (mobAttackEffect, bool) 
 			id:       registry.MobEffectHunger,
 			duration: int32(140 * difficultySpecialMultiplier(difficulty)),
 		}, true
+	case mobCaveSpider:
+		// CaveSpider.doHurtTarget：仅普通/困难难度施加中毒，
+		// 普通 7 秒、困难 15 秒；简单/和平不施加。
+		switch config.Difficulty(difficulty) {
+		case config.DifficultyNormal:
+			return mobAttackEffect{id: registry.MobEffectPoison, duration: 7 * 20}, true
+		case config.DifficultyHard:
+			return mobAttackEffect{id: registry.MobEffectPoison, duration: 15 * 20}, true
+		default:
+			return mobAttackEffect{}, false
+		}
 	default:
 		return mobAttackEffect{}, false
 	}
