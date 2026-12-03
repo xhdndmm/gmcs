@@ -1568,13 +1568,14 @@
         再 `nextFloat`、分支厚度为 `nextFloat()*0.5+0.5` 且不乘父厚度；
       - canyon：0 / 98,304；
       - cave_extra_underground（单独）：0 / 98,304；
-      - cave + cave_extra_underground：区块 (0,0) 0 / 98,304；
-        64 区块合计 **102 / 6,291,456**，剩余全部为
-        官方 water → gmcs air 的浅层流体边界，待继续定位。
+      - cave + cave_extra_underground：对“刚生成、未经过服务器 tick 的官方
+        区块”做对比，区块 (0,0) 0 / 98,304，64 区块合计 **0 / 6,291,456**；
+        此前 102 个 water→air 差异来自官方 forceload 后经过约 45 秒流体 tick，
+        不是生成器差异。
       `configured_carver/minecraft:cave_extra_underground` 的 `type`
       实际是 `minecraft:cave`，因此不应套用 `ewv` 的特殊填充逻辑。
-      **cave 已逐方块对齐；cave+extra 仍有 102 个流体边界残差，
-      不声称两者组合已完全一致。**
+      **cave 与 cave+extra 的生成阶段均已逐方块对齐；ticked 参考中的
+      102 个水边差异属于服务器流体更新，不应再计入生成器残差。**
     - [x] 新增回归测试：canyon 垂直半径分段函数、雕刻椭球使用 `y-0.5` 中心。
       `BenchmarkGenerateChunk` 冷路径约 112 ms，`BenchmarkGenerateChunkWarm`
       热路径约 54 ms；区域缓存首次邻域构建仍有明显冷启动成本。

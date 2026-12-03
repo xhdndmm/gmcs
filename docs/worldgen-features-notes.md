@@ -156,14 +156,16 @@ go test ./internal/world/vanilla -run TestOreTuffMatchesOfficialSnapshot -count=
   `CaveWorldCarver.shouldSkip` 的地板方向（官方 `ny <= floorLevel`
   跳过）以及隧道分支按 Java 参数求值顺序先 `nextLong` 再 `nextFloat`、
   分支厚度不乘父厚度。
-- cave + cave_extra_underground：区块 (0,0) 为 0 / 98,304，64 个区块
-  合计 **102 / 6,291,456**。注意 `configured_carver /
+- cave + cave_extra_underground：对刚生成、未经过服务器 tick 的官方区块，
+  区块 (0,0) 为 0 / 98,304，64 个区块合计 **0 / 6,291,456**。
+  此前记录的 102 个 water→air 差异来自官方 forceload 后约 45 秒内执行的
+  流体 tick，不是生成器差异。`configured_carver /
   minecraft:cave_extra_underground` 的 `type` 实际是 `minecraft:cave`，
-  不是独立的 `cave_extra_underground` 类；它的差异来自配置（y 上限、
-  probability）而不是 `ewv` 的特殊填充逻辑。
+  不是独立的 `cave_extra_underground` 类。
 结论：基础地形（密度+含水层+表面规则）和 cave-only 在本次 64 区块范围
-已逐方块一致；cave+extra 只剩 102 个浅层水/空气边界，结构 Beardifier
-已接入但尚缺官方结构参考逐方块验证。
+已逐方块一致；cave+extra 的生成阶段也为 0 差异，ticked 参考中的 102 个
+water/air 边界属于服务器流体更新。结构 Beardifier 已接入但尚缺官方结构
+参考逐方块验证。
 
 Beardifier 纯计算核心已复刻并通过单元测试；`ChunkSampler` 已可在密度
 阶段叠加偏移，结构生成路径也会在结构片段算出后重新生成一次基础地形。
