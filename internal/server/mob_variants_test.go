@@ -929,3 +929,17 @@ func TestPolarBearType(t *testing.T) {
 		t.Fatalf("polar bear stats = %+v", mobKinds[mobPolarBear])
 	}
 }
+
+// TestWolfPackAnger 验证狼中立且受击后群体激怒。
+func TestWolfPackAnger(t *testing.T) {
+	if !mobNeutralUntilProvoked(mobWolf) {
+		t.Fatal("wolf should be neutral")
+	}
+	first := &mob{ID: 1, Kind: mobWolf}
+	second := &mob{ID: 2, Kind: mobWolf, X: 4}
+	instance := &Server{mobs: map[int32]*mob{first.ID: first, second.ID: second}}
+	instance.alertPiglinGroupLocked(first, mobWolf)
+	if !second.Angry {
+		t.Fatal("nearby wolf did not become angry")
+	}
+}

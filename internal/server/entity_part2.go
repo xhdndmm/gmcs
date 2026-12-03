@@ -764,7 +764,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	// 猪灵受击后激怒（原版猪灵未被激怒时保持中立）。
 	if mobNeutralUntilProvoked(kind) {
 		m.Angry = true
-		if kind == mobZombifiedPiglin || kind == mobPiglin {
+		if kind == mobZombifiedPiglin || kind == mobPiglin || kind == mobWolf {
 			s.alertPiglinGroupLocked(m, kind)
 		}
 	}

@@ -74,7 +74,7 @@ func hoglinKnockback(randomHorizontal, randomVertical float64) (horizontal, vert
 // mobNeutralUntilProvoked 报告生物是否在被激怒前保持中立。
 // 当前实现猪灵：未被玩家攻击时不主动索敌（未模拟金装/以物易物）。
 func mobNeutralUntilProvoked(kind mobKind) bool {
-	return kind == mobPiglin || kind == mobZombifiedPiglin || kind == mobIronGolem || kind == mobSnowGolem || kind == mobBee || kind == mobGoat || kind == mobLlama || kind == mobPanda || kind == mobPolarBear
+	return kind == mobPiglin || kind == mobZombifiedPiglin || kind == mobIronGolem || kind == mobSnowGolem || kind == mobBee || kind == mobGoat || kind == mobLlama || kind == mobPanda || kind == mobPolarBear || kind == mobWolf
 }
 
 // playerWearsGoldArmor 报告玩家四个盔甲槽中是否有金质装备。
