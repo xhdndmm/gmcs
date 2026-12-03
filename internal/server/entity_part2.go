@@ -456,7 +456,7 @@ func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool
 		switch dim {
 		case world.DimensionNether:
 			// 下界：凋灵骷髅与岩浆怪（其余下界生物尚未移植）。
-			kinds = []mobKind{mobWitherSkeleton, mobMagmaCube, mobPiglin, mobHoglin}
+			kinds = []mobKind{mobWitherSkeleton, mobMagmaCube, mobPiglin, mobHoglin, mobZoglin}
 		case world.DimensionEnd:
 			// 末地：自然敌对生成只有末影人。
 			kinds = []mobKind{mobEnderman}
@@ -967,6 +967,15 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 	case mobHoglin:
 		spawn("minecraft:porkchop", 1+int32(s.nextRandom()%3)+s.lootingExtra(looting))
 		spawn("minecraft:leather", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobZoglin:
+		spawn("minecraft:rotten_flesh", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobPiglinBrute:
+		// 原版猪灵蛮兵不掉落常规战利品。
+	case mobBlaze:
+		spawn("minecraft:blaze_rod", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobGhast:
+		spawn("minecraft:ghast_tear", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+		spawn("minecraft:gunpowder", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	case mobPiglin:
 		spawn("minecraft:gold_nugget", int32(s.nextRandom()%5)+s.lootingExtra(looting))
 		if s.nextRandom()%100 < uint64(2+1*looting) {

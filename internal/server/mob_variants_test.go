@@ -322,3 +322,11 @@ func TestSilverfishHideAndInfestedBreak(t *testing.T) {
 		t.Fatalf("silverfish count = %d, want 2", count)
 	}
 }
+
+// TestZoglinType 验证僵尸疣猪兽类型与火焰免疫。
+func TestZoglinType(t *testing.T) {
+	stats := mobKinds[mobZoglin]
+	if stats.name != "minecraft:zoglin" || stats.health != 40 || !stats.fireImmune {
+		t.Fatalf("zoglin stats = %+v", stats)
+	}
+}

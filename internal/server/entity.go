@@ -168,6 +168,11 @@ const (
 	mobZombieVillager
 	mobPiglin
 	mobHoglin
+	// 下界扩展生物；追加在末尾保持旧存档兼容。
+	mobZoglin
+	mobPiglinBrute
+	mobBlaze
+	mobGhast
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -203,7 +208,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobHoglin + 1
+const mobKindCount mobKind = mobGhast + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -346,6 +351,26 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:hoglin", health: 40, walkSpeed: 0.06, followRange: 24, damage: 6,
 		experience: 5, hurtSound: "minecraft:entity.hoglin.hurt", deathSound: "minecraft:entity.hoglin.death",
 		spawnWeight: 8,
+	},
+	mobZoglin: {
+		name: "minecraft:zoglin", health: 40, walkSpeed: 0.06, followRange: 24, damage: 6,
+		experience: 5, hurtSound: "minecraft:entity.zoglin.hurt", deathSound: "minecraft:entity.zoglin.death",
+		spawnWeight: 8, fireImmune: true,
+	},
+	mobPiglinBrute: {
+		name: "minecraft:piglin_brute", health: 50, walkSpeed: 0.06, followRange: 24, damage: 7,
+		experience: 5, hurtSound: "minecraft:entity.piglin_brute.hurt", deathSound: "minecraft:entity.piglin_brute.death",
+		spawnWeight: 0,
+	},
+	mobBlaze: {
+		name: "minecraft:blaze", health: 20, walkSpeed: 0.05, followRange: 24, damage: 6,
+		experience: 10, hurtSound: "minecraft:entity.blaze.hurt", deathSound: "minecraft:entity.blaze.death",
+		spawnWeight: 10, fireImmune: true,
+	},
+	mobGhast: {
+		name: "minecraft:ghast", health: 10, walkSpeed: 0.02, followRange: 32, damage: 6,
+		experience: 5, hurtSound: "minecraft:entity.ghast.hurt", deathSound: "minecraft:entity.ghast.death",
+		spawnWeight: 8, fireImmune: true,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
