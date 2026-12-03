@@ -11,6 +11,7 @@ import (
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -177,6 +178,7 @@ const (
 	mobWitch
 	mobPillager
 	mobVindicator
+	mobWarden
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -212,7 +214,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobVindicator + 1
+const mobKindCount mobKind = mobWarden + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -395,6 +397,11 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:vindicator", health: 24, walkSpeed: 0.06, followRange: 24, damage: 5,
 		experience: 5, hurtSound: "minecraft:entity.vindicator.hurt", deathSound: "minecraft:entity.vindicator.death",
 		spawnWeight: 0,
+	},
+	mobWarden: {
+		name: "minecraft:warden", health: 500, walkSpeed: 0.05, followRange: 24, damage: 30,
+		experience: 5, hurtSound: "minecraft:entity.warden.hurt", deathSound: "minecraft:entity.warden.death",
+		spawnWeight: 0,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
@@ -528,6 +535,14 @@ type pendingArrow struct {
 
 // pendingPriming 是苦力怕点燃引信时的事件（播放 priming 音效）。
 // pendingPotion 是女巫待投掷的喷溅药水（在 entityMu 解锁后生成）。
+// pendingSonicBoom 是监守者待结算的声波攻击。
+type pendingSonicBoom struct {
+	mobID   int32
+	dim     world.Dimension
+	player  *session
+	x, y, z float64
+}
+
 type pendingPotion struct {
 	dim              world.Dimension
 	x, y, z          float64
@@ -692,6 +707,7 @@ func (s *Server) tickMobs(players []*session) {
 	attacks := scratch.attacks[:0]
 	arrows := scratch.arrows[:0]
 	potions := scratch.potions[:0]
+	sonicBooms := scratch.sonicBooms[:0]
 	priming := scratch.priming[:0]
 	explosions := scratch.explosions[:0]
 	moves := scratch.moves[:0]
@@ -708,6 +724,7 @@ func (s *Server) tickMobs(players []*session) {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
 		scratch.potions = potions
+		scratch.sonicBooms = sonicBooms
 		scratch.priming = priming
 		scratch.explosions = explosions
 		scratch.moves = moves
@@ -949,6 +966,22 @@ func (s *Server) tickMobs(players []*session) {
 					attemptedMove = true
 					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
 				}
+			case mobWarden:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				if clear && nearestDistance > 3 && nearestDistance <= 20 {
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						sonicBooms = append(sonicBooms, pendingSonicBoom{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: px, y: py, z: pz,
+						})
+					}
+					break
+				}
+				fallthrough
 			case mobBlaze:
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				switch {
@@ -1167,6 +1200,13 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, arrow := range arrows {
 		s.fireArrow(arrow)
+	}
+	for _, boom := range sonicBooms {
+		position := [3]float64{boom.x, boom.y + 1, boom.z}
+		s.damagePlayer(boom.player, 10, "a sonic boom", boom.mobID, s.magicDamageTypeID, &position)
+		if packet := boom.player.applyEffect(registry.MobEffectDarkness, 10*20, 0, false); packet != nil {
+			boom.player.tryWrite(packet)
+		}
 	}
 	for _, potion := range potions {
 		s.spawnPotionProjectile(potion.dim, potion.x, potion.y, potion.z,

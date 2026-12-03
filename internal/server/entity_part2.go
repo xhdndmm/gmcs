@@ -984,6 +984,8 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 	case mobMagmaCube:
 		// 原版小型岩浆怪掉落岩浆膏（0–1，抢夺每级 +1）。
 		spawn("minecraft:magma_cream", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+	case mobWarden:
+		spawn("minecraft:sculk_catalyst", 1)
 	case mobVindicator:
 		if s.nextRandom()%2 == 0 {
 			spawn("minecraft:emerald", 1)

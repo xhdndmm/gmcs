@@ -558,3 +558,28 @@ func TestVindicatorType(t *testing.T) {
 		t.Fatal("vindicator did not receive iron axe")
 	}
 }
+
+// TestWardenSonicBoom 验证监守者远距离声波伤害并施加黑暗。
+func TestWardenSonicBoom(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "WardenBoom")
+	player := findSession(t, instance, "WardenBoom")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 14)
+	warden := instance.addMob(world.DimensionOverworld, mobWarden, px, py, pz+10)
+	warden.ShootCooldown = 0
+	instance.tick()
+	health, _, _ := player.healthStatus()
+	if health >= maxPlayerHealth {
+		t.Fatalf("warden sonic boom did not damage: health=%v", health)
+	}
+	if !player.hasEffect(registry.MobEffectDarkness) {
+		t.Fatal("warden sonic boom did not apply darkness")
+	}
+	if mobKinds[mobWarden].health != 500 {
+		t.Fatalf("warden health = %v", mobKinds[mobWarden].health)
+	}
+}

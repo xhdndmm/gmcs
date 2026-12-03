@@ -17,6 +17,7 @@ type tickScratch struct {
 	attacks        []pendingAttack
 	arrows         []pendingArrow
 	potions        []pendingPotion
+	sonicBooms     []pendingSonicBoom
 	priming        []pendingPriming
 	explosions     []pendingExplosion
 	moves          []pendingMove
