@@ -322,6 +322,10 @@ type mob struct {
 	BreedCooldown int
 	// EggTicks 是鸡下一次下蛋的倒计时（原版 Chicken.eggTime，6000–12000 tick）。
 	EggTicks int
+	// Size 是岩浆怪/史莱姆体型（原版 Slime.getSize）；其他生物为 0。
+	// Split 防止死亡动画期间重复分裂。
+	Size  int
+	Split bool
 
 	AttackCooldown int
 	// WasInRange 记录上一帧是否处于可攻击状态（用于进入攻击距离时的抬手）。
@@ -367,6 +371,13 @@ type mob struct {
 	// （原版 LookAtPlayerGoal，不持久化）。
 	LookTarget *session
 	LookTicks  int
+}
+
+// mobSplit 是一次岩浆怪死亡分裂（在解锁后生成子个体，避免 addMob 重入 entityMu）。
+type mobSplit struct {
+	dim     world.Dimension
+	x, y, z float64
+	size    int
 }
 
 // pendingAttack 是一次待结算的生物攻击（位置为判定时的快照）。
@@ -557,6 +568,7 @@ func (s *Server) tickMobs(players []*session) {
 	ageUps := scratch.ageUps[:0]
 	births := scratch.births[:0]
 	eggs := scratch.eggs[:0]
+	splits := scratch.splits[:0]
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -570,11 +582,16 @@ func (s *Server) tickMobs(players []*session) {
 		scratch.ageUps = ageUps
 		scratch.births = births
 		scratch.eggs = eggs
+		scratch.splits = splits
 	}()
 
 	s.entityMu.Lock()
 	for id, m := range s.mobs {
 		if m.Dead {
+			if m.Kind == mobMagmaCube && !m.Split && m.Size > 1 {
+				m.Split = true
+				splits = append(splits, mobSplit{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, size: m.Size})
+			}
 			m.DeadTicks++
 			if m.DeadTicks >= mobDeathTicks {
 				delete(s.mobs, id)
@@ -857,6 +874,11 @@ func (s *Server) tickMobs(players []*session) {
 		s.broadcastToNearby(head.dim, packet, head.x, head.z, players)
 	}
 	packetBufferPool.Put(buf)
+	for _, split := range splits {
+		for i := 0; i < 2+int(s.nextRandom()%3); i++ {
+			s.addMobSized(split.dim, mobMagmaCube, split.x, split.y, split.z, split.size/2)
+		}
+	}
 	if len(removals) > 0 {
 		s.broadcastPacket(protocol.EncodeEntityDestroy(removals))
 	}

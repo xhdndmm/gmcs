@@ -529,6 +529,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if mobKinds[m.Kind].ageable {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, m.Baby))
 	}
+	if m.Kind == mobMagmaCube && m.Size > 0 {
+		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))
+	}
 	if m.Kind == mobCreeper && m.Charged {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCreeperPoweredIndex, true))
 	}
@@ -537,6 +540,11 @@ func mobMetadataPackets(m *mob) [][]byte {
 
 // addMob 生成一只指定种类的生物并把 Add Entity 广播给同维度的附近玩家。
 func (s *Server) addMob(dim world.Dimension, kind mobKind, x, y, z float64) *mob {
+	return s.addMobSized(dim, kind, x, y, z, 0)
+}
+
+// addMobSized 生成指定体型的生物；size<=0 时使用该种类默认体型。
+func (s *Server) addMobSized(dim world.Dimension, kind mobKind, x, y, z float64, size int) *mob {
 	if kind >= mobKindCount {
 		return nil
 	}
@@ -555,6 +563,14 @@ func (s *Server) addMob(dim world.Dimension, kind mobKind, x, y, z float64) *mob
 		Y:      y,
 		Z:      z,
 		Health: stats.health,
+	}
+	if kind == mobMagmaCube {
+		if size <= 0 {
+			size = 2
+		}
+		size = min(max(size, 1), 4)
+		m.Size = size
+		m.Health = float32(size * size * 4)
 	}
 	if kind == mobChicken {
 		m.EggTicks = mobChickenEggMinTicks + s.nextInt(mobChickenEggMaxTicks-mobChickenEggMinTicks+1)

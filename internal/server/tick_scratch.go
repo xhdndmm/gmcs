@@ -26,6 +26,7 @@ type tickScratch struct {
 	ageUps     []pendingPacket
 	births     []pendingBirth
 	eggs       []pendingEgg
+	splits     []mobSplit
 
 	// 掉落物 Tick。
 	itemMoves    []pendingPacket
