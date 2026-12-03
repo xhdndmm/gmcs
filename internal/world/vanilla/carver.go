@@ -318,6 +318,12 @@ func (c *carvingContext) carveCaves(definition carverDefinition, sourceX, source
 	}
 }
 
+// carverRadiusAngle 对应原版 ((float)Math.PI * (float)step / (float)length)：
+// 三步都保持 float32，避免用 double 乘 PI 造成 sin 查表索引偏移。
+func carverRadiusAngle(step, length int) float32 {
+	return float32(math.Pi) * float32(step) / float32(length)
+}
+
 // caveShouldSkip 对应 CaveWorldCarver.shouldSkip：y <= floorLevel 或
 // 归一化坐标落在椭球外时跳过。方向写反会把洞穴限制在地板一侧，造成
 // 跨区块大片残差。
@@ -341,7 +347,7 @@ func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64
 	branch := random.nextIntBounded(6) == 0
 	yawChange, pitchChange := float32(0), float32(0)
 	for step := start; step < length; step++ {
-		radius := 1.5 + float64(mthSin(math.Pi*float64(float32(step)/float32(length)))*thickness)
+		radius := 1.5 + float64(mthSin(float64(carverRadiusAngle(step, length)))*thickness)
 		radiusX := radius * horizontal
 		radiusY := radius * vertical
 		radiusZ := radius * horizontal
@@ -410,7 +416,7 @@ func (c *carvingContext) doCarveCanyon(definition carverDefinition, seed int64, 
 	}
 	yawChange, pitchChange := float32(0), float32(0)
 	for step := 0; step < length; step++ {
-		radius := 1.5 + float64(mthSin(math.Pi*float64(float32(step)/float32(length)))*thickness)
+		radius := 1.5 + float64(mthSin(float64(carverRadiusAngle(step, length)))*thickness)
 		horizontalRadius := radius * float64(definition.shape.horizontalRadiusFactor.sample(random))
 		// CanyonWorldCarver.doCarve 的垂直半径基准是“已乘水平因子后的半径”
 		// 再乘 yScale；不能拿未乘水平因子的 radius 直接乘 yScale。

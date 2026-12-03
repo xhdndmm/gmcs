@@ -4,7 +4,10 @@
 
 package vanilla
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 // TestCarveEllipsoidAllowsDistantTunnelCenter 回归 carveEllipsoid 的裁剪逻辑：
 // 长隧道的当前段中心可能已经在区块外十几格，但只要椭球仍与区块相交就必须
@@ -48,5 +51,15 @@ func TestCaveFloorSkipDirection(t *testing.T) {
 	}
 	if !caveShouldSkip(1.1, 0.2, 0, -0.5) {
 		t.Fatal("椭球外的坐标应跳过")
+	}
+}
+
+func TestCarverRadiusAngleFloat32(t *testing.T) {
+	// 原版先用 float32 乘 PI/step，再除 length；不能用 double 乘 PI。
+	if got, want := carverRadiusAngle(1, 2), float32(math.Pi)*1/2; got != want {
+		t.Fatalf("carverRadiusAngle(1,2)=%v, want %v", got, want)
+	}
+	if got, want := carverRadiusAngle(3, 3), float32(math.Pi); got != want {
+		t.Fatalf("carverRadiusAngle(3,3)=%v, want %v", got, want)
 	}
 }
