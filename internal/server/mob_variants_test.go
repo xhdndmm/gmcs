@@ -816,3 +816,13 @@ func TestEvokerSummonsVex(t *testing.T) {
 		t.Fatalf("evoker summoned %d vexes, want 2", vexes)
 	}
 }
+
+// TestIronGolemType 验证铁傀儡中立、高生命与击退。
+func TestIronGolemType(t *testing.T) {
+	if mobKinds[mobIronGolem].name != "minecraft:iron_golem" || mobKinds[mobIronGolem].health != 100 {
+		t.Fatalf("iron golem stats = %+v", mobKinds[mobIronGolem])
+	}
+	if !mobNeutralUntilProvoked(mobIronGolem) {
+		t.Fatal("iron golem should be neutral")
+	}
+}

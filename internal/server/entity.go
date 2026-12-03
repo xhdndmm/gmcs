@@ -186,6 +186,7 @@ const (
 	mobElderGuardian
 	mobPhantom
 	mobVex
+	mobIronGolem
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -223,7 +224,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobVex + 1
+const mobKindCount mobKind = mobIronGolem + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -446,6 +447,11 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:vex", health: 14, walkSpeed: 0.12, followRange: 24, damage: 3,
 		experience: 3, hurtSound: "minecraft:entity.vex.hurt", deathSound: "minecraft:entity.vex.death",
 		spawnWeight: 0, flying: true,
+	},
+	mobIronGolem: {
+		name: "minecraft:iron_golem", health: 100, walkSpeed: 0.06, followRange: 24, damage: 15,
+		experience: 15, hurtSound: "minecraft:entity.iron_golem.hurt", deathSound: "minecraft:entity.iron_golem.death",
+		spawnWeight: 0,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
@@ -1459,7 +1465,7 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 			attack.player.tryWrite(packet)
 		}
 	}
-	if attack.kind == mobHoglin || attack.kind == mobRavager {
+	if attack.kind == mobHoglin || attack.kind == mobRavager || attack.kind == mobIronGolem {
 		px, _, pz, _, _ := attack.player.playerPosition()
 		dx, dz := px-attack.x, pz-attack.z
 		if distance := math.Hypot(dx, dz); distance > 1e-3 {

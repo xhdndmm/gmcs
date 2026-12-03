@@ -990,6 +990,11 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 		}
 	case mobElderGuardian:
 		spawn("minecraft:prismarine_shard", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobIronGolem:
+		spawn("minecraft:iron_ingot", 3+int32(s.nextRandom()%3))
+		if s.nextRandom()%3 == 0 {
+			spawn("minecraft:poppy", 1)
+		}
 	case mobWither:
 		spawn("minecraft:nether_star", 1)
 	case mobRavager:
