@@ -12,19 +12,20 @@ import (
 
 // spawnerMobs 是结构刷怪笼实体名到 gmcs 支持生物种类的映射。
 var spawnerMobs = map[string]mobKind{
-	"minecraft:zombie":      mobZombie,
-	"minecraft:skeleton":    mobSkeleton,
-	"minecraft:spider":      mobSpider,
-	"minecraft:cave_spider": mobCaveSpider,
-	"minecraft:silverfish":  mobSilverfish,
-	"minecraft:enderman":    mobEnderman,
-	"minecraft:bogged":      mobBogged,
-	"minecraft:witch":       mobWitch,
-	"minecraft:pillager":    mobPillager,
-	"minecraft:vindicator":  mobVindicator,
-	"minecraft:evoker":      mobEvoker,
-	"minecraft:ravager":     mobRavager,
-	"minecraft:shulker":     mobShulker,
+	"minecraft:zombie":         mobZombie,
+	"minecraft:skeleton":       mobSkeleton,
+	"minecraft:spider":         mobSpider,
+	"minecraft:cave_spider":    mobCaveSpider,
+	"minecraft:silverfish":     mobSilverfish,
+	"minecraft:enderman":       mobEnderman,
+	"minecraft:bogged":         mobBogged,
+	"minecraft:witch":          mobWitch,
+	"minecraft:pillager":       mobPillager,
+	"minecraft:vindicator":     mobVindicator,
+	"minecraft:elder_guardian": mobElderGuardian,
+	"minecraft:evoker":         mobEvoker,
+	"minecraft:ravager":        mobRavager,
+	"minecraft:shulker":        mobShulker,
 }
 
 type spawnerEntry struct {

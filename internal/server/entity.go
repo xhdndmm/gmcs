@@ -183,6 +183,7 @@ const (
 	mobEvoker
 	mobRavager
 	mobWither
+	mobElderGuardian
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -218,7 +219,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobWither + 1
+const mobKindCount mobKind = mobElderGuardian + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -426,6 +427,11 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:wither", health: 300, walkSpeed: 0.05, followRange: 32, damage: 8,
 		experience: 50, hurtSound: "minecraft:entity.wither.hurt", deathSound: "minecraft:entity.wither.death",
 		spawnWeight: 0, fireImmune: true,
+	},
+	mobElderGuardian: {
+		name: "minecraft:elder_guardian", health: 80, walkSpeed: 0.03, followRange: 24, damage: 8,
+		experience: 10, hurtSound: "minecraft:entity.elder_guardian.hurt", deathSound: "minecraft:entity.elder_guardian.death",
+		spawnWeight: 0,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
@@ -563,13 +569,14 @@ type pendingArrow struct {
 // pendingPotion 是女巫待投掷的喷溅药水（在 entityMu 解锁后生成）。
 // pendingSonicBoom 是监守者待结算的声波攻击。
 type pendingSonicBoom struct {
-	mobID    int32
-	dim      world.Dimension
-	player   *session
-	x, y, z  float64
-	damage   float32
-	name     string
-	darkness bool
+	mobID         int32
+	dim           world.Dimension
+	player        *session
+	x, y, z       float64
+	damage        float32
+	name          string
+	darkness      bool
+	miningFatigue bool
 }
 
 type pendingPotion struct {
@@ -1012,6 +1019,22 @@ func (s *Server) tickMobs(players []*session) {
 					break
 				}
 				fallthrough
+			case mobElderGuardian:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				if clear && nearestDistance <= 20 {
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						sonicBooms = append(sonicBooms, pendingSonicBoom{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: px, y: py, z: pz, damage: 8, name: "a guardian beam", miningFatigue: true,
+						})
+					}
+					break
+				}
+				fallthrough
 			case mobWither:
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				if clear && nearestDistance >= 4 && nearestDistance <= 30 {
@@ -1290,6 +1313,11 @@ func (s *Server) tickMobs(players []*session) {
 		s.damagePlayer(boom.player, boom.damage, boom.name, boom.mobID, s.magicDamageTypeID, &position)
 		if boom.darkness {
 			if packet := boom.player.applyEffect(registry.MobEffectDarkness, 10*20, 0, false); packet != nil {
+				boom.player.tryWrite(packet)
+			}
+		}
+		if boom.miningFatigue {
+			if packet := boom.player.applyEffect(registry.MobEffectMiningFatigue, 300*20, 0, false); packet != nil {
 				boom.player.tryWrite(packet)
 			}
 		}

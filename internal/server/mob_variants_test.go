@@ -725,3 +725,27 @@ func TestWitherSkull(t *testing.T) {
 		t.Fatal("wither skull did not apply wither")
 	}
 }
+
+// TestElderGuardianBeam 验证远古守卫者光束伤害与挖掘疲劳。
+func TestElderGuardianBeam(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "ElderBeam")
+	player := findSession(t, instance, "ElderBeam")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
+	guardian := instance.addMob(world.DimensionOverworld, mobElderGuardian, px, py, pz+6)
+	guardian.ShootCooldown = 0
+	instance.tick()
+	if health, _, _ := player.healthStatus(); health >= maxPlayerHealth {
+		t.Fatalf("guardian beam did not damage: health=%v", health)
+	}
+	if !player.hasEffect(registry.MobEffectMiningFatigue) {
+		t.Fatal("guardian beam did not apply mining fatigue")
+	}
+	if spawnerMobs["minecraft:elder_guardian"] != mobElderGuardian {
+		t.Fatal("elder guardian spawner mapping incorrect")
+	}
+}
