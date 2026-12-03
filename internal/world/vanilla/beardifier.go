@@ -157,7 +157,10 @@ func beardKernelOffset(dx, dy, dz, height int) float64 {
 		return 0
 	}
 	d := float64(height) + 0.5
-	kernel := math.Exp(-math.Sqrt(float64(dx*dx)+d*d+float64(dz*dz)) / 16)
+	// 核函数查表的 +0.5 落在 dy 轴上（eud.h 的初始化把 0.5 加在查表
+	// 索引最内层的坐标上），不是 height 轴；beard_box 中两者不同。
+	kernelY := float64(dy) + 0.5
+	kernel := math.Exp(-math.Sqrt(float64(dx*dx)+kernelY*kernelY+float64(dz*dz)) / 16)
 	factor := -d * invSqrtApprox((float64(dx*dx)+d*d+float64(dz*dz))/2) / 2
 	return factor * kernel
 }
