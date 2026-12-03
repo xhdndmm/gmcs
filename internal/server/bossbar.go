@@ -78,6 +78,10 @@ func mobDamageMultiplier(m *mob) float32 {
 // 由 tickMobs 在 entityMu 解锁后调用。
 func (s *Server) bossBarSnapshot() []bossBarView {
 	s.entityMu.Lock()
+	if len(s.mobs) == 0 && s.dragon == nil {
+		s.entityMu.Unlock()
+		return nil
+	}
 	bars := make([]bossBarView, 0, 2)
 	for _, m := range s.mobs {
 		if m.Kind != mobWither || m.Dead {
@@ -109,6 +113,9 @@ func bossHealthFraction(health, maxHealth float32) float32 {
 
 // syncBossBars 把当前 Boss 血条同步给在线玩家。
 func (s *Server) syncBossBars(players []*session) {
+	if len(players) == 0 {
+		return
+	}
 	bars := s.bossBarSnapshot()
 	for _, player := range players {
 		if player.isJoined() {
@@ -121,15 +128,23 @@ func (s *Server) syncBossBars(players []*session) {
 // bossMu 只保护 bossBars 映射；网络写入在锁外完成。
 func (s *session) syncBossBars(bars []bossBarView) {
 	dim := s.dimensionID()
-	want := make(map[int32]bossBarView, len(bars))
+	var want map[int32]bossBarView
 	for _, bar := range bars {
-		if bar.dim == dim {
-			want[bar.id] = bar
+		if bar.dim != dim {
+			continue
 		}
+		if want == nil {
+			want = make(map[int32]bossBarView, len(bars))
+		}
+		want[bar.id] = bar
 	}
 
 	s.bossMu.Lock()
 	if s.bossBars == nil {
+		if len(want) == 0 {
+			s.bossMu.Unlock()
+			return
+		}
 		s.bossBars = make(map[int32]bossBarSeen)
 	}
 	var packets [][]byte

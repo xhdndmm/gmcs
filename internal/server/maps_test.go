@@ -170,3 +170,26 @@ func TestMapPersistenceAndPostProcessing(t *testing.T) {
 		t.Fatalf("地图往返 = %+v", loaded)
 	}
 }
+
+// BenchmarkMapRender 测量 128×128 地图采样的热路径（不含首次区块生成）。
+func BenchmarkMapRender(b *testing.B) {
+	cfg := config.Default()
+	cfg.WorldDir = b.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() { _ = instance.closeWorlds() }()
+	state := instance.createMap(world.DimensionOverworld, 0, 0)
+	instance.mapMu.Lock()
+	instance.renderMapLocked(state)
+	instance.mapMu.Unlock()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		instance.mapMu.Lock()
+		instance.renderMapLocked(state)
+		instance.mapMu.Unlock()
+	}
+}

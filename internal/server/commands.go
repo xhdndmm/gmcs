@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -1188,7 +1189,8 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 	return nil
 }
 
-func blockNames() []string {
+// blockNamesCache 是方块名补全的有序快照（只读共享）。
+var blockNamesCache = sync.OnceValue(func() []string {
 	names := make([]string, 0, len(registry.BlockStateIDs))
 	seen := make(map[string]struct{}, len(registry.BlockStateIDs))
 	for name := range registry.BlockStateIDs {
@@ -1201,7 +1203,9 @@ func blockNames() []string {
 	}
 	sort.Strings(names)
 	return names
-}
+})
+
+func blockNames() []string { return blockNamesCache() }
 
 // chatSuggestions 为聊天文本（不以 "/" 开头）生成玩家名候选。
 // 原版在聊天栏提及玩家时补全在线玩家名（取最后一个词作为前缀）。

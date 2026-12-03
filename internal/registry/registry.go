@@ -303,13 +303,18 @@ func AllTags() []RegistryTags {
 	return cachedTags()
 }
 
-// ItemNames returns all item registry names sorted lexicographically.
-// It is intended for command completion; callers must not modify the result.
-func ItemNames() []string {
+// itemNamesSorted 是命令补全使用的物品名有序快照（只读共享）。
+var itemNamesSorted = sync.OnceValue(func() []string {
 	names := make([]string, 0, len(ItemIDs))
 	for name := range ItemIDs {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	return names
+})
+
+// ItemNames 返回全部物品注册名（按字典序，只读共享）。
+// 调用方不得修改返回切片；需要排序变体时自行复制。
+func ItemNames() []string {
+	return itemNamesSorted()
 }

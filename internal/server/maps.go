@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"gmcs/internal/item"
@@ -35,8 +36,9 @@ const (
 	mapFileName   = "maps.json"
 	// mapMaxScale 对应原版地图缩放 0..4（1:1 到 1:16）。
 	mapMaxScale = 4
-	// mapUpdateInterval 是手持地图的周期刷新间隔（tick）。
-	mapUpdateInterval = 40
+	// mapUpdateInterval 是手持地图的周期刷新间隔（tick）。完整 128×128
+	// 采样约 1 ms；5 秒一次可显著降低大量玩家同时持图时的 Tick 峰值。
+	mapUpdateInterval = 100
 )
 
 type mapState struct {
@@ -110,13 +112,32 @@ func mapBaseColor(name string) byte {
 	return 11 // stone
 }
 
-// mapPixelColor 返回顶面方块的 MapColor 编码（低 2 位明暗）。
-func mapPixelColor(state uint16, y int) byte {
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
+// mapBaseColorByState 缓存每个方块状态的 MapColor 基色。地图每次刷新要采样
+// 128×128 个方块；原先逐像素调用 BlockNameByState（二分）与字符串前缀匹配，
+// 现在只在首次构建时计算约 3 万个状态。
+var mapBaseColorByState = sync.OnceValue(func() []byte {
+	colors := make([]byte, registry.BlockLightStateCount)
+	for state := uint16(0); state < registry.BlockLightStateCount; state++ {
+		name, ok := registry.BlockNameByState(state)
+		if !ok {
+			continue
+		}
+		colors[state] = mapBaseColor(name)
+	}
+	return colors
+})
+
+func mapStateBaseColor(state uint16) byte {
+	colors := mapBaseColorByState()
+	if int(state) >= len(colors) {
 		return 0
 	}
-	base := mapBaseColor(name)
+	return colors[state]
+}
+
+// mapPixelColor 返回顶面方块的 MapColor 编码（低 2 位明暗）。
+func mapPixelColor(state uint16, y int) byte {
+	base := mapStateBaseColor(state)
 	if base == 0 {
 		return 0
 	}

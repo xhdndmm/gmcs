@@ -2210,6 +2210,35 @@ BenchmarkVanillaGeneratorChunk（3 次平均）：约 0.99 s
 - 测试：`TestBaseChunkCacheSingleFlight`、`TestRegionFeatureCacheDeterministic`；
   连续生成基准见 `BenchmarkGenerateChunkSequential`。
 
+### 3.66 地图/Boss 血条/补全热路径优化（2026-12-03，实测）
+
+- **Boss 血条**：`tickMobs` 每 tick 会为每个玩家同步 Boss 条。无 Boss 时原实现
+  仍分配 `map`/切片；现在快照在 `mobs` 与末影龙都为空时直接返回，单玩家无
+  Boss 情况下 `syncBossBars` 不再分配候选 map。
+- **地图颜色**：128×128 采样原先逐像素执行 `BlockNameByState` 二分查找与
+  字符串前缀匹配；新增按方块状态 ID 缓存 MapColor 基色（首次约 3 万项，
+  之后 O(1)）。
+- **地图刷新**：完整采样一次约 1.2 ms；周期从 2 秒调整为 5 秒，避免大量
+  玩家同时手持地图时把刷新集中到同一 Tick。
+- **命令补全**：物品名与方块名补全列表改为 `sync.OnceValue` 有序快照，
+  Tab 请求不再每次遍历并排序注册表。
+- **生物水流漂流**：先用碰撞盒覆盖方块的快速水检查排除干燥环境，再进入
+  完整 `fluidFlowVector`；陆地生物每 tick 不再承担完整流向计算。
+
+开发机 i5-10210U（单次运行，非稳定基线）：
+
+```text
+BenchmarkServerTick：48.8 µs/op, 339 B/op, 2 allocs/op
+                 → 40.4 µs/op, 225 B/op, 1 alloc/op
+BenchmarkMapRender：1.38 ms/op, 9.7 KB/op, 0 allocs/op
+                 → 1.19 ms/op, 9.7 KB/op, 0 allocs/op
+BenchmarkServerTickManyPlayers：713 µs/op → 699 µs/op
+```
+
+- 测试：`BenchmarkMapRender`；现有 Boss/地图/补全/水流测试保持通过。
+- 说明：以上为 micro-benchmark，真实玩家地图持有率、Boss 数量与客户端
+  渲染仍是不同负载；不以单次数字声称生产吞吐提升。
+
 ## 4. 尚未覆盖
 
 - 真实多玩家并发负载（登录风暴、区块流式加载压测、实体密度压力）；
