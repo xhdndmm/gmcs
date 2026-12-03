@@ -922,3 +922,10 @@ func TestPandaType(t *testing.T) {
 		t.Fatalf("panda stats = %+v", mobKinds[mobPanda])
 	}
 }
+
+// TestPolarBearType 验证北极熊中立与生命值。
+func TestPolarBearType(t *testing.T) {
+	if mobKinds[mobPolarBear].name != "minecraft:polar_bear" || mobKinds[mobPolarBear].health != 30 || !mobNeutralUntilProvoked(mobPolarBear) {
+		t.Fatalf("polar bear stats = %+v", mobKinds[mobPolarBear])
+	}
+}
