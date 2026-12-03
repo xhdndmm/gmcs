@@ -58,6 +58,11 @@ type arrowEntity struct {
 	NoDrop bool
 	// Explode 为 true 时命中后按恶魂火球结算爆炸而不是直接伤害。
 	Explode bool
+	// Piercing 是穿透附魔可命中的额外实体数；0 表示普通箭。
+	Piercing int32
+	Pierced  int32
+	// HitMobs 记录穿透箭已经命中的生物 ID，避免同一实体重复结算。
+	HitMobs map[int32]struct{}
 }
 
 // explosionResistantBlocks 是爆炸不会摧毁的方块（与原版高爆炸抗性方块一致）。
@@ -388,6 +393,11 @@ func (s *Server) tickArrows(players []*session) {
 			if !segmentIntersectsBox(startX, startY, startZ, a.X, a.Y, a.Z, box) {
 				continue
 			}
+			if a.Piercing > 0 && a.HitMobs != nil {
+				if _, seen := a.HitMobs[m.ID]; seen {
+					continue
+				}
+			}
 			if a.Explode {
 				explosions = append(explosions, fireballExplosion{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
 				hitMob = true
@@ -412,6 +422,20 @@ func (s *Server) tickArrows(players []*session) {
 					}
 				}
 				mobHits = append(mobHits, arrowMobHit{env: env, ownerPlayer: a.OwnerID != 0})
+				if a.Piercing > 0 {
+					if a.HitMobs == nil {
+						a.HitMobs = make(map[int32]struct{}, a.Piercing)
+					}
+					a.HitMobs[m.ID] = struct{}{}
+					a.Pierced++
+					hitMob = true
+					if a.Pierced >= a.Piercing {
+						break
+					}
+					continue
+				}
+			} else if a.Piercing > 0 {
+				continue
 			}
 			hitMob = true
 			break
@@ -452,9 +476,14 @@ func (s *Server) tickArrows(players []*session) {
 					drops = append(drops, arrowDrop{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID, itemID: a.ItemID})
 				}
 			}
-			delete(s.arrows, id)
-			removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, block: hitBlock && !hitMob && !hitPlayer})
-			continue
+			// 穿透箭在命中数未达到上限时继续飞行。
+			if !hitBlock && hitMob && a.Piercing > 0 && a.Pierced < a.Piercing {
+				// fall through to movement sync below
+			} else {
+				delete(s.arrows, id)
+				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, block: hitBlock && !hitMob && !hitPlayer})
+				continue
+			}
 		}
 		if a.X != startX || a.Y != startY || a.Z != startZ {
 			moves = append(moves, arrowMove{

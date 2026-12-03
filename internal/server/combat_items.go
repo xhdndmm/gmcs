@@ -202,7 +202,7 @@ func (s *Server) firePlayerTrident(player *session) {
 
 // firePlayerCrossbow 在释放使用键时完成弩的发射。
 // 与原版近似：需蓄力满 1.25 秒（快速装填降低时长），消耗 1 支箭；
-// 多重射击发射 3 支扇形箭，穿透暂未实现。
+// 多重射击发射 3 支扇形箭；穿透按等级增加可命中实体数。
 func (s *Server) firePlayerCrossbow(player *session) {
 	if !s.arrowsEnabled {
 		return
@@ -251,9 +251,16 @@ func (s *Server) firePlayerCrossbow(player *session) {
 		}
 		dirX := -math.Cos(pitchRad) * math.Sin(angle)
 		dirZ := math.Cos(pitchRad) * math.Cos(angle)
-		s.spawnArrow(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+		arrow := s.spawnArrow(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
 			dirX*crossbowArrowSpeed, dirY*crossbowArrowSpeed, dirZ*crossbowArrowSpeed,
 			crossbowDamage, player.entityID, 0, false, potionID)
+		if arrow != nil {
+			if piercing := enchantLevel(crossbow, enchants().piercing); piercing > 0 {
+				s.entityMu.Lock()
+				arrow.Piercing = piercing + 1
+				s.entityMu.Unlock()
+			}
+		}
 	}
 	s.broadcastToNearby(player.dimensionID(),
 		protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryPlayer, player.entityID, 1, 1, 0),

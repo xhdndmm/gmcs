@@ -70,6 +70,7 @@ type enchantIDs struct {
 	vanishingCurse       int32
 	quickCharge          int32
 	multishot            int32
+	piercing             int32
 }
 
 // enchants 返回附魔 ID 表；缺失条目返回 -1（调用方按“无此附魔”处理）。
@@ -109,6 +110,7 @@ var enchants = sync.OnceValue(func() enchantIDs {
 		vanishingCurse:       lookup("minecraft:vanishing_curse"),
 		quickCharge:          lookup("minecraft:quick_charge"),
 		multishot:            lookup("minecraft:multishot"),
+		piercing:             lookup("minecraft:piercing"),
 	}
 })
 

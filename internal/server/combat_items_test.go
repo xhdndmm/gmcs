@@ -347,3 +347,42 @@ func TestPlayerThrowsTrident(t *testing.T) {
 		t.Fatalf("trident not consumed: %+v", stack)
 	}
 }
+
+// TestCrossbowPiercingHitsMultipleMobs 验证穿透箭可连续命中多个生物。
+func TestCrossbowPiercingHitsMultipleMobs(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "Piercer")
+	instance.worldAge.Store(worldNightStart)
+	player := findSession(t, instance, "Piercer")
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(spawnX)), int(math.Floor(spawnZ))
+	clearCorridor(instance, baseX, int(spawnY)-1, baseZ, 1, 10)
+	player.setPlayerPosition(spawnX, spawnY, spawnZ, 0, 0)
+	first := instance.addMob(world.DimensionOverworld, mobZombie, spawnX, spawnY, spawnZ+3)
+	second := instance.addMob(world.DimensionOverworld, mobZombie, spawnX, spawnY, spawnZ+5)
+	arrow := instance.spawnArrow(world.DimensionOverworld, spawnX, spawnY+playerEyeHeight-0.1, spawnZ,
+		0, 0, 3, 4, player.entityID, 0, false, 0)
+	if arrow == nil {
+		t.Fatal("spawnArrow failed")
+	}
+	instance.entityMu.Lock()
+	arrow.Piercing = 2
+	instance.entityMu.Unlock()
+	for i := 0; i < 4; i++ {
+		instance.tick()
+		instance.entityMu.Lock()
+		instance.entityMu.Unlock()
+	}
+	instance.entityMu.Lock()
+	firstHealth, secondHealth := first.Health, second.Health
+	remaining := len(instance.arrows)
+	instance.entityMu.Unlock()
+	if firstHealth >= mobKinds[mobZombie].health || secondHealth >= mobKinds[mobZombie].health {
+		t.Fatalf("piercing did not hit both: %v, %v", firstHealth, secondHealth)
+	}
+	if remaining != 0 {
+		t.Fatalf("piercing arrow remained after 2 hits: %d", remaining)
+	}
+}
