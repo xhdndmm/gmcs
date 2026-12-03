@@ -89,3 +89,12 @@ func mobArmorValues(m *mob) (armor, toughness float32) {
 	}
 	return armor, toughness
 }
+
+// strayArrowPotion 返回怪物箭矢携带的药水内容（0 = 普通箭）。
+// 流浪者的箭矢在原版中附加 30 秒缓慢效果。
+func strayArrowPotion(kind mobKind) int32 {
+	if kind == mobStray {
+		return registry.PotionSlowness + 1
+	}
+	return 0
+}

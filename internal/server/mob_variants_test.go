@@ -4,7 +4,11 @@
 
 package server
 
-import "testing"
+import (
+	"testing"
+
+	"gmcs/internal/registry"
+)
 
 // TestHuskDoesNotBurnInDaylight 验证尸壳不会在白天阳光中着火。
 func TestHuskDoesNotBurnInDaylight(t *testing.T) {
@@ -66,5 +70,15 @@ func TestPiglinType(t *testing.T) {
 func TestHoglinType(t *testing.T) {
 	if mobKinds[mobHoglin].name != "minecraft:hoglin" || mobKinds[mobHoglin].health != 40 {
 		t.Fatal("hoglin type incorrect")
+	}
+}
+
+// TestStrayArrowUsesSlowness 验证流浪者箭矢携带缓慢药水。
+func TestStrayArrowUsesSlowness(t *testing.T) {
+	if got := strayArrowPotion(mobStray); got != registry.PotionSlowness+1 {
+		t.Fatalf("stray potion = %d, want %d", got, registry.PotionSlowness+1)
+	}
+	if got := strayArrowPotion(mobSkeleton); got != 0 {
+		t.Fatalf("skeleton potion = %d, want 0", got)
 	}
 }

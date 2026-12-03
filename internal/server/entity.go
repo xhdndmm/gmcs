@@ -460,14 +460,15 @@ type pendingAttack struct {
 
 // pendingArrow 是一次待发射的骷髅箭矢（位置/目标为判定时的快照）。
 type pendingArrow struct {
-	mobID   int32
-	dim     world.Dimension
-	player  *session
-	x, y, z float64
-	targetX float64
-	targetY float64
-	targetZ float64
-	damage  float32
+	mobID    int32
+	dim      world.Dimension
+	player   *session
+	x, y, z  float64
+	targetX  float64
+	targetY  float64
+	targetZ  float64
+	damage   float32
+	potionID int32
 }
 
 // pendingPriming 是苦力怕点燃引信时的事件（播放 priming 音效）。
@@ -813,6 +814,7 @@ func (s *Server) tickMobs(players []*session) {
 							mobID: m.ID, dim: m.Dim, player: nearest,
 							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
 							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
+							potionID: strayArrowPotion(m.Kind),
 						})
 					}
 				case clear && nearestDistance < skeletonMinRange:

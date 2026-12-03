@@ -138,7 +138,7 @@ func (s *Server) fireArrow(p pendingArrow) {
 	}
 	speed := skeletonArrowSpeed
 	arrow := s.spawnArrow(p.dim, p.x, p.y, p.z,
-		dx/distance*speed, dy/distance*speed+0.08, dz/distance*speed, p.damage, 0, 0, false, 0)
+		dx/distance*speed, dy/distance*speed+0.08, dz/distance*speed, p.damage, 0, 0, false, p.potionID)
 	if arrow == nil {
 		return
 	}
