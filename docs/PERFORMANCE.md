@@ -2147,7 +2147,64 @@ oracle 对 Change Difficulty/Update/Remove Mob Effect 通过。
 - 测试：`TestTippedArrowCraftingRecipe`、`TestBowFiresTippedArrow`、
   `TestTippedArrowHitAppliesPotion`。
 - 已知限制：药箭命中生物暂不施加效果（生物状态效果模型未实现）；
-  尚未实现喷溅/滞留药水的直接投掷。
+  喷溅/滞留药水已实现直接投掷，滞留效果云暂未发送客户端粒子。
+
+### 3.64 区块生成 3×3 邻域并行（2026-12-03，实测）
+
+- 冷启动每区块需要生成中心 + 8 个邻域 base chunk 与地物；此前串行执行。
+- 现在为 8 个邻域各自创建 `Router.NewSession()` 并行生成，合并时按固定
+  `dz → dx` 顺序 replay，保证重叠写入覆盖顺序与串行结果一致。
+- `BiomeSource.cloneFor` 共享只读参数点/KD 树/气候表，复制会话缓存；
+  `featureCache` 继续使用内部锁共享，避免并发写群系缓存。
+- 开发机 i5-10210U：
+
+```text
+BenchmarkGenerateChunk（单次冷启动）：5.3 s → 2.8 s
+BenchmarkGenerateChunk（3 次平均）：约 1.0 s
+BenchmarkVanillaGeneratorChunk（单次）：1.67 s
+BenchmarkVanillaGeneratorChunk（3 次平均）：约 0.99 s
+热路径区块生成：约 60–70 ms
+```
+
+- 代价：并行冷启动峰值内存约 400 MB；后续可继续降低邻域并行度/复用 base
+  区块以减少峰值。
+
+### 3.65 基础地形缓存与邻域预取（2026-12-03，实测）
+
+- 问题：3×3 地物的 `featureWorld.chunkAt` 为越界查询按需生成基础地形，
+  同一邻域在中心地物执行与邻域地物执行两条路径被重复计算；结构起点
+  高度图也会再次生成同一区块。
+- 新增共享 `baseChunkCache`：保存只含密度/含水层/表面/雕刻器的
+  `GeneratedChunk` 快照，按 FIFO 限量 44 块；同一区块用 `sync.Once`
+  单飞，避免 8 个邻域会话同时为同一坐标运行密度函数。
+- 中心区块执行地物前并行预取 5×5 基础地形（每个邻域地物还会读取
+  自己的 3×3）；固定数量 worker 复用求值会话，`ensureFeatureResult`
+  复用快照的副本，结构 `startHeight` 复用快照计算高度图。
+- 地物结果缓存按实际 3×3/环形预取访问收敛到 64，prepared 区块缓存 32；
+  `VanillaGenerator` 的 worker 会话不再每区块清空 transient 缓存，
+  structureTerrain/biomeSetCache 在 `ReleaseCaches` 时统一释放。
+- 开发机 i5-10210U（4 核 8 线程）：
+
+```text
+连续生成相邻区块（BenchmarkGenerateChunkSequential，20 次）：
+  优化前 663.7 ms/区块  → 约 211–220 ms/区块（中位数约 218 ms，约 4.6 区块/s）
+  分配 93.0 MB/op       → 约 46.3 MB/op
+冷启动单区块（BenchmarkGenerateChunk，1 次，新 Router）：
+  约 1.78–1.89 s         → 约 1.16–1.22 s
+温路径单区块（BenchmarkGenerateChunkWarm）：
+  约 79 ms/op（约 12.7 区块/s）
+```
+
+- 21×21 环形流式预取（`BenchmarkGenerateChunkRings`）：约 186.7 ms/区块
+  （约 5.4 区块/s），与更大缓存配置处于同一测量波动范围。
+- 60 个连续区块后保留堆（Router 仍存活）：约 310.6 MB → 195.1 MB，
+  下降约 37%；基础地形快照 44 × 2.5 MB ≈ 110 MB，prepared 32 块，
+  地物结果 64 条。
+- 代价与收益：缓存容量按实际 5×5 预取与环形访问收敛，内存下降近四成；
+  连续生成吞吐保持并略有提升，冷启动约 1.2 s；分配量约减半，降低后台
+  预生成与 Tick 线程争抢 CPU/触发 GC 的概率。
+- 测试：`TestBaseChunkCacheSingleFlight`、`TestRegionFeatureCacheDeterministic`；
+  连续生成基准见 `BenchmarkGenerateChunkSequential`。
 
 ## 4. 尚未覆盖
 

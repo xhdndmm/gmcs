@@ -1,0 +1,114 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"math"
+	"strings"
+
+	"gmcs/internal/config"
+	"gmcs/internal/item"
+	"gmcs/internal/registry"
+)
+
+// mobAttackEffect 是一次近战命中附加的状态效果。
+type mobAttackEffect struct {
+	id        int32
+	duration  int32
+	amplifier int32
+}
+
+// difficultySpecialMultiplier 对应原版 Difficulty.getSpecialMultiplier：
+// 简单 0.75、普通 1.0、困难 1.5（和平难度不会生成这些生物）。
+func difficultySpecialMultiplier(difficulty uint8) float64 {
+	switch config.Difficulty(difficulty) {
+	case config.DifficultyEasy:
+		return 0.75
+	case config.DifficultyHard:
+		return 1.5
+	default:
+		return 1.0
+	}
+}
+
+// mobAttackEffectFor 返回生物命中玩家时附加的效果。
+// 对照 1.21.11 反编译：Husk.doHurtTarget 对 LivingEntity 施加
+// 140 × getSpecialMultiplier() tick 的饥饿效果。
+func mobAttackEffectFor(kind mobKind, difficulty uint8) (mobAttackEffect, bool) {
+	switch kind {
+	case mobHusk:
+		return mobAttackEffect{
+			id:       registry.MobEffectHunger,
+			duration: int32(140 * difficultySpecialMultiplier(difficulty)),
+		}, true
+	case mobWitherSkeleton:
+		// WitherSkeleton.doHurtTarget：命中施加 200 tick（10 秒）凋零 I。
+		return mobAttackEffect{id: registry.MobEffectWither, duration: 200}, true
+	case mobCaveSpider:
+		// CaveSpider.doHurtTarget：仅普通/困难难度施加中毒，
+		// 普通 7 秒、困难 15 秒；简单/和平不施加。
+		switch config.Difficulty(difficulty) {
+		case config.DifficultyNormal:
+			return mobAttackEffect{id: registry.MobEffectPoison, duration: 7 * 20}, true
+		case config.DifficultyHard:
+			return mobAttackEffect{id: registry.MobEffectPoison, duration: 15 * 20}, true
+		default:
+			return mobAttackEffect{}, false
+		}
+	default:
+		return mobAttackEffect{}, false
+	}
+}
+
+// hoglinKnockback 返回疣猪兽命中时的水平/垂直击退强度。
+// 对照 HoglinBase.hurt：水平为 (攻击击退 - 目标抗性) × (random×0.5+0.2)，
+// 垂直为 (攻击击退 - 目标抗性) × random×0.5；玩家基础抗性为 0。
+func hoglinKnockback(randomHorizontal, randomVertical float64) (horizontal, vertical float64) {
+	return randomHorizontal*0.5 + 0.2, randomVertical * 0.5
+}
+
+// mobNeutralUntilProvoked 报告生物是否在被激怒前保持中立。
+// 当前实现猪灵：未被玩家攻击时不主动索敌（未模拟金装/以物易物）。
+func mobNeutralUntilProvoked(kind mobKind) bool {
+	return kind == mobPiglin || kind == mobZombifiedPiglin
+}
+
+// playerWearsGoldArmor 报告玩家四个盔甲槽中是否有金质装备。
+func playerWearsGoldArmor(player *session) bool {
+	for _, slot := range [...]int{item.SlotFeet, item.SlotLegs, item.SlotChest, item.SlotHead} {
+		stack := player.inventory.Get(slot)
+		name, ok := registry.ItemName(stack.ItemID)
+		if ok && strings.HasPrefix(name, "minecraft:golden_") {
+			return true
+		}
+	}
+	return false
+}
+
+// mobIgnoresPlayer 报告生物是否因玩家装备而不主动索敌。
+// 原版猪灵不会攻击至少穿戴一件金质盔甲的玩家（未激怒时）。
+func mobIgnoresPlayer(m *mob, player *session) bool {
+	return m.Kind == mobPiglin && !m.Angry && playerWearsGoldArmor(player)
+}
+
+// alertPiglinGroupLocked 让 8 格内的同类猪灵/僵尸猪灵一起激怒。
+// 调用方必须持有 entityMu。对照原版受击后的群体仇恨。
+func (s *Server) alertPiglinGroupLocked(source *mob, kind mobKind) {
+	for _, other := range s.mobs {
+		if other == source || other.Dead || other.Kind != kind ||
+			other.Dim != source.Dim {
+			continue
+		}
+		if math.Hypot(other.X-source.X, other.Z-source.Z) <= 8 {
+			other.Angry = true
+		}
+	}
+}
+
+// mobBabyAvoidsCombat 报告该生物的幼年个体是否不主动攻击。
+// 原版幼年猪灵与幼年疣猪兽不会攻击玩家。
+func mobBabyAvoidsCombat(kind mobKind) bool {
+	return kind == mobPiglin || kind == mobHoglin
+}

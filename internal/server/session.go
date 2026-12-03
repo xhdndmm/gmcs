@@ -77,7 +77,7 @@ type session struct {
 	name       string
 	uuid       [16]byte
 	entityID   int32
-	teleportID int32
+	teleportID atomic.Int32
 	clientInfo protocol.ClientInformation
 
 	// profileProperties 是会话服务器返回的玩家属性（在线模式）。
@@ -127,6 +127,18 @@ type session struct {
 	bowSlot     int
 	bowItemID   int32
 	bowStart    time.Time
+
+	// 弩蓄力状态；与原版一致需要完成蓄力后再次使用/释放才发射。
+	crossbowCharging bool
+	crossbowSlot     int
+	crossbowItemID   int32
+	crossbowStart    time.Time
+
+	// 三叉戟投掷蓄力状态。
+	tridentCharging bool
+	tridentSlot     int
+	tridentItemID   int32
+	tridentStart    time.Time
 
 	// 盾牌格挡状态：伤害结算在 Tick 线程读取，因此用原子字段发布。
 	blocking    atomic.Bool
@@ -224,10 +236,14 @@ type session struct {
 	effects [mobEffectCount]mobEffectInstance
 	// bedSpawn 是通过右键床设置的重生点；由 stateMu 保护。
 	bedSpawn *bedSpawnPoint
+	// sleeping/sleepTicks 是床睡觉状态（状态锁保护）；达到原版 100 tick
+	// 后由服务器 Tick 尝试跳过夜晚。
+	sleeping   bool
+	sleepTicks int
 
 	// 下落跟踪（摔落伤害）：以服务器端地面检测驱动，仅由会话读循环访问。
 	fallStartY float64
-	airborne   bool
+	airborne   atomic.Bool
 	// airRise 是本次腾空累计上升（方块）：悬空上升限制（防飞行）用，
 	// 落地/入水时清零。
 	airRise float64
@@ -392,6 +408,8 @@ func (s *session) setPlayerPosition(x, y, z float64, yaw, pitch float32) {
 	pose := *s.loadPose()
 	pose.x, pose.y, pose.z, pose.yaw, pose.pitch = x, y, z, yaw, pitch
 	s.pose.Store(&pose)
+	s.sleeping = false
+	s.sleepTicks = 0
 	s.stateMu.Unlock()
 	// 玩家进入方块（压力板）：与原版实体移动后调用 checkInsideBlocks 一致。
 	if s.server != nil {
@@ -695,9 +713,9 @@ func feetInWater(w *world.World, x, y, z float64) bool {
 // 仅在会话读循环中调用。
 func (s *session) resyncPosition() {
 	x, y, z, yaw, pitch := s.playerPosition()
-	s.teleportID++
+	teleportID := s.teleportID.Add(1)
 	s.resetFallState()
-	packet := protocol.EncodeSynchronizePlayerPosition(s.teleportID, x, y, z, 0, 0, 0, yaw, pitch)
+	packet := protocol.EncodeSynchronizePlayerPosition(teleportID, x, y, z, 0, 0, 0, yaw, pitch)
 	if err := s.writePacket(packet); err != nil {
 		_ = s.conn.Close()
 		return
@@ -717,7 +735,7 @@ const fallDamageThreshold = 3.0
 func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	// 缓降效果期间不累计摔落伤害；效果结束后从当前高度重新开始坠落判定。
 	if s.effectLevel(registry.MobEffectSlowFalling) > 0 {
-		s.airborne = false
+		s.airborne.Store(false)
 		s.fallStartY = y
 		return
 	}
@@ -725,22 +743,22 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	if !supported {
 		if feetInWater(w, x, y, z) {
 			// 落水/游泳中断下落，避免把“高处落水再上岸”算成摔落。
-			s.airborne = false
+			s.airborne.Store(false)
 			s.fallStartY = y
 			return
 		}
-		if !s.airborne {
-			s.airborne = true
+		if !s.airborne.Load() {
+			s.airborne.Store(true)
 			s.fallStartY = y
 		} else if y > s.fallStartY {
 			s.fallStartY = y
 		}
 		return
 	}
-	if !s.airborne {
+	if !s.airborne.Load() {
 		return
 	}
-	s.airborne = false
+	s.airborne.Store(false)
 	fall := s.fallStartY - top
 	// 踩踏农田（原版 FarmBlock.fallOn）：下落距离不足 0.5 时不触发。
 	if fall > 0.5 {
@@ -757,16 +775,17 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 }
 
 // resetFallState 清除下落跟踪（传送/重生/拉回后调用，避免误判摔落伤害）。
+// airborne 使用原子字段：/tp 指定目标玩家时会由命令执行者的 goroutine 调用。
 // 腾空上升预算（airRise）不在此清零：它只在落地/入水时重置，
 // 否则被回拉后“分段上升”可绕过飞行检测。
 func (s *session) resetFallState() {
-	s.airborne = false
+	s.airborne.Store(false)
 }
 
 // isFalling 报告玩家当前是否处于下落状态（用于跳跃暴击判定）。
 // 仅由会话读循环调用（与 updateFallState 同 goroutine）。
 func (s *session) isFalling() bool {
-	return s.airborne
+	return s.airborne.Load()
 }
 
 // addMovementExhaustion 依据位移与输入计算疲劳度（疾跑 0.1/格、跳跃 0.05/次）。

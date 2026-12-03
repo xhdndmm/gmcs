@@ -68,6 +68,9 @@ type enchantIDs struct {
 	aquaAffinity         int32
 	bindingCurse         int32
 	vanishingCurse       int32
+	quickCharge          int32
+	multishot            int32
+	piercing             int32
 }
 
 // enchants 返回附魔 ID 表；缺失条目返回 -1（调用方按“无此附魔”处理）。
@@ -105,6 +108,9 @@ var enchants = sync.OnceValue(func() enchantIDs {
 		aquaAffinity:         lookup("minecraft:aqua_affinity"),
 		bindingCurse:         lookup("minecraft:binding_curse"),
 		vanishingCurse:       lookup("minecraft:vanishing_curse"),
+		quickCharge:          lookup("minecraft:quick_charge"),
+		multishot:            lookup("minecraft:multishot"),
+		piercing:             lookup("minecraft:piercing"),
 	}
 })
 

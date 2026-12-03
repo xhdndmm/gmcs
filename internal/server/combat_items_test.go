@@ -287,3 +287,102 @@ func TestSweepingEdgeHitsNearbyMob(t *testing.T) {
 		t.Fatalf("横扫不应重复伤害主目标：health=%v", mainHealth)
 	}
 }
+
+// TestCrossbowFiresArrow 验证弩蓄力完成后释放会消耗箭并生成投射物。
+func TestCrossbowFiresArrow(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.StartingItems = config.StringList{"minecraft:crossbow*1", "minecraft:arrow*16"}
+	instance, _ := joinServer(t, cfg, "Crossbow")
+	player := findSession(t, instance, "Crossbow")
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	player.setPlayerPosition(spawnX, spawnY, spawnZ, 0, 0)
+
+	instance.handleUseItem(player, 0)
+	if !player.crossbowCharging {
+		t.Fatal("crossbow did not start charging")
+	}
+	player.crossbowStart = time.Now().Add(-2 * time.Second)
+	instance.releaseUseItem(player)
+	instance.entityMu.Lock()
+	count := len(instance.arrows)
+	instance.entityMu.Unlock()
+	if count != 1 {
+		t.Fatalf("crossbow arrows = %d, want 1", count)
+	}
+	arrowSlot := findArrowSlot(player)
+	if arrowSlot < 0 || player.inventory.Get(arrowSlot).Count != 15 {
+		t.Fatalf("arrow count after shot = %d", player.inventory.Get(arrowSlot).Count)
+	}
+}
+
+// TestPlayerThrowsTrident 验证玩家蓄力后投掷三叉戟并消耗物品。
+func TestPlayerThrowsTrident(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.StartingItems = config.StringList{"minecraft:trident*1"}
+	instance, _ := joinServer(t, cfg, "TridentThrower")
+	if instance.tridentTypeID == 0 {
+		t.Skip("trident entity type missing")
+	}
+	player := findSession(t, instance, "TridentThrower")
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	player.setPlayerPosition(spawnX, spawnY, spawnZ, 0, 0)
+	instance.handleUseItem(player, 0)
+	player.tridentStart = time.Now().Add(-2 * time.Second)
+	instance.releaseUseItem(player)
+	instance.entityMu.Lock()
+	var projectile *arrowEntity
+	for _, a := range instance.arrows {
+		projectile = a
+		break
+	}
+	instance.entityMu.Unlock()
+	if projectile == nil || projectile.TypeID != instance.tridentTypeID || projectile.ItemID != tridentItemID() {
+		t.Fatalf("trident projectile = %+v", projectile)
+	}
+	if stack := player.inventory.Get(player.selectedHotbarSlot()); !stack.IsEmpty() {
+		t.Fatalf("trident not consumed: %+v", stack)
+	}
+}
+
+// TestCrossbowPiercingHitsMultipleMobs 验证穿透箭可连续命中多个生物。
+func TestCrossbowPiercingHitsMultipleMobs(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "Piercer")
+	instance.worldAge.Store(worldNightStart)
+	player := findSession(t, instance, "Piercer")
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(spawnX)), int(math.Floor(spawnZ))
+	clearCorridor(instance, baseX, int(spawnY)-1, baseZ, 1, 10)
+	player.setPlayerPosition(spawnX, spawnY, spawnZ, 0, 0)
+	first := instance.addMob(world.DimensionOverworld, mobZombie, spawnX, spawnY, spawnZ+3)
+	second := instance.addMob(world.DimensionOverworld, mobZombie, spawnX, spawnY, spawnZ+5)
+	arrow := instance.spawnArrow(world.DimensionOverworld, spawnX, spawnY+playerEyeHeight-0.1, spawnZ,
+		0, 0, 3, 4, player.entityID, 0, false, 0)
+	if arrow == nil {
+		t.Fatal("spawnArrow failed")
+	}
+	instance.entityMu.Lock()
+	arrow.Piercing = 2
+	instance.entityMu.Unlock()
+	for i := 0; i < 4; i++ {
+		instance.tick()
+		instance.entityMu.Lock()
+		instance.entityMu.Unlock()
+	}
+	instance.entityMu.Lock()
+	firstHealth, secondHealth := first.Health, second.Health
+	remaining := len(instance.arrows)
+	instance.entityMu.Unlock()
+	if firstHealth >= mobKinds[mobZombie].health || secondHealth >= mobKinds[mobZombie].health {
+		t.Fatalf("piercing did not hit both: %v, %v", firstHealth, secondHealth)
+	}
+	if remaining != 0 {
+		t.Fatalf("piercing arrow remained after 2 hits: %d", remaining)
+	}
+}

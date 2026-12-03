@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -192,6 +193,32 @@ type mobRecord struct {
 	BreedCooldown int `json:"breed_cooldown,omitempty"`
 	// EggTicks 是鸡的下蛋倒计时（原版 EggLayTime）。
 	EggTicks int `json:"egg_ticks,omitempty"`
+	// Size 是岩浆怪/史莱姆体型（原版 Size）。
+	Size int `json:"size,omitempty"`
+	// Equipment 是生物装备槽（协议顺序 0–5）。
+	Equipment []playerItem `json:"equipment,omitempty"`
+}
+
+// storedMobEquipment 把生物装备槽转为持久化记录（空槽省略）。
+func storedMobEquipment(m *mob) []playerItem {
+	var items []playerItem
+	for slot, stack := range m.Equipment {
+		if stack.IsEmpty() {
+			continue
+		}
+		name, ok := registry.ItemName(stack.ItemID)
+		if !ok {
+			continue
+		}
+		items = append(items, playerItem{
+			Slot: slot, Item: name, Count: 1, Potion: stack.PotionID,
+			Damage: stack.Damage, RepairCost: stack.RepairCost, CustomName: stack.CustomName,
+			Enchantments: storedEnchantments(stack.Enchantments),
+			TrimPattern:  stack.TrimPattern, TrimMaterial: stack.TrimMaterial,
+			Components: storedComponents(stack.Components),
+		})
+	}
+	return items
 }
 
 // saveEntities 把全部维度中的生物、掉落物与箭矢写入各自目录（原子写入）。
@@ -236,6 +263,9 @@ func (s *Server) saveEntities() error {
 			AgeTicks:      m.AgeTicks,
 			LoveTicks:     m.LoveTicks,
 			BreedCooldown: m.BreedCooldown,
+			EggTicks:      m.EggTicks,
+			Size:          m.Size,
+			Equipment:     storedMobEquipment(m),
 		})
 	}
 	for _, e := range s.items {
@@ -368,9 +398,18 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			uuid = newEntityUUID()
 		}
 		stats := mobKinds[kind]
+		size := 0
+		maxHealth := stats.health
+		if kind == mobMagmaCube {
+			size = clampStoredInt(record.Size, 1, 4)
+			if size == 0 {
+				size = 2
+			}
+			maxHealth = float32(size * size * 4)
+		}
 		health := record.Health
-		if !finiteFloat(float64(health)) || health <= 0 || health > stats.health {
-			health = stats.health
+		if !finiteFloat(float64(health)) || health <= 0 || health > maxHealth {
+			health = maxHealth
 		}
 		yaw, pitch := record.Yaw, record.Pitch
 		if !finiteFloat(float64(yaw)) {
@@ -391,6 +430,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			Yaw:    yaw,
 			Pitch:  pitch,
 			Health: health,
+			Size:   size,
 		}
 		// 着火时长限幅（异常存档不会让生物永久燃烧）。
 		m.FireTicks = clampStoredInt(record.FireTicks, 0, maxStoredFireTicks)
@@ -408,6 +448,19 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		if kind == mobChicken {
 			m.EggTicks = clampStoredInt(record.EggTicks, 1, mobChickenEggMaxTicks)
+		}
+		for _, stored := range record.Equipment {
+			if stored.Slot < 0 || stored.Slot >= protocol.EquipmentSlotCount || stored.Count <= 0 {
+				continue
+			}
+			stack, err := item.FromName(stored.Item, 1)
+			if err != nil {
+				continue
+			}
+			stack.Damage = stored.Damage
+			stack.RepairCost = stored.RepairCost
+			stack.Enchantments = itemEnchantments(stored.Enchantments)
+			m.Equipment[stored.Slot] = stack
 		}
 		m.HeadYaw = m.Yaw
 		s.mobs[m.ID] = m

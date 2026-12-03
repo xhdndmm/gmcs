@@ -225,6 +225,21 @@ func (s *Server) resolveMobRegistryIDs() {
 		return
 	}
 	s.arrowTypeID = arrowType
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:trident"); ok {
+		s.tridentTypeID = id
+	} else {
+		slog.Warn("缺少三叉戟实体类型，溺尸将只进行近战")
+	}
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:small_fireball"); ok {
+		s.smallFireballTypeID = id
+	} else {
+		slog.Warn("缺少小火球实体类型，烈焰人将只进行近战")
+	}
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:fireball"); ok {
+		s.largeFireballTypeID = id
+	} else {
+		slog.Warn("缺少大火球实体类型，恶魂将只进行近战")
+	}
 	if id, ok := staticLookup("minecraft:entity_type", "minecraft:splash_potion"); ok {
 		s.splashPotionTypeID = id
 	} else {

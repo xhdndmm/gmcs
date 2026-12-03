@@ -37,6 +37,13 @@ const (
 	bowArrowSpeed = 3.0
 	// bowBaseDamage 是箭矢基础伤害系数（伤害 = 箭速 × (2 + 0.5×力量等级)）。
 	bowBaseDamage = 2.0
+	// crossbowChargeTime 是弩完成蓄力的时长（原版 1.25 秒）。
+	crossbowChargeTime = 1250 * time.Millisecond
+	crossbowArrowSpeed = 3.15
+	crossbowDamage     = 6.0
+	tridentChargeTime  = time.Second
+	tridentThrowSpeed  = 2.5
+	tridentThrowDamage = 8.0
 	// shieldBlockFireTicks 是火矢命中后的着火时长（5 秒）。
 	arrowFlameTicks = 5 * 20
 )
@@ -45,6 +52,12 @@ const (
 func (s *Server) releaseUseItem(player *session) {
 	if player.bowCharging {
 		s.firePlayerBow(player)
+	}
+	if player.crossbowCharging {
+		s.firePlayerCrossbow(player)
+	}
+	if player.tridentCharging {
+		s.firePlayerTrident(player)
 	}
 	player.cancelUseItem()
 }
@@ -131,6 +144,10 @@ func (s *Server) firePlayerBow(player *session) {
 	speed := float64(power) * bowArrowSpeed
 
 	damage := float32(math.Ceil(speed * (bowBaseDamage + 0.5*float64(enchantLevel(bow, ids.power)))))
+	// 原版箭矢暴击：射手处于下落状态时伤害 ×1.5（服务器端用 airborne 近似）。
+	if player.airborne.Load() {
+		damage *= 1.5
+	}
 	arrow := s.spawnArrow(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
 		dirX*speed, dirY*speed, dirZ*speed, damage, player.entityID,
 		enchantLevel(bow, ids.punch), enchantLevel(bow, ids.flame) > 0, potionID)
@@ -143,6 +160,112 @@ func (s *Server) firePlayerBow(player *session) {
 
 	// 弓耐久：创造模式不损耗；不灭附魔按原版概率免除。
 	if !creative && !unbreakingSavesDurability(s, bow, false) {
+		player.damageInventoryItem(slot, 1)
+	}
+}
+
+// firePlayerTrident 在蓄力完成时投掷三叉戟。
+// 原版三叉戟还有忠诚/引雷/穿刺等附魔，当前实现基础投掷与拾取。
+func (s *Server) firePlayerTrident(player *session) {
+	if !s.arrowsEnabled || s.tridentTypeID == 0 {
+		return
+	}
+	slot := player.tridentSlot
+	trident := player.inventory.Get(slot)
+	if trident.IsEmpty() || trident.ItemID != player.tridentItemID {
+		return
+	}
+	if name, ok := registry.ItemName(trident.ItemID); !ok || name != "minecraft:trident" {
+		return
+	}
+	if time.Since(player.tridentStart) < tridentChargeTime {
+		return
+	}
+	x, y, z, yaw, pitch := player.playerPosition()
+	yawRad := float64(yaw) * math.Pi / 180
+	pitchRad := float64(pitch) * math.Pi / 180
+	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
+	dirY := -math.Sin(pitchRad)
+	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
+	projectile := s.spawnProjectile(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+		dirX*tridentThrowSpeed, dirY*tridentThrowSpeed, dirZ*tridentThrowSpeed,
+		tridentThrowDamage, player.entityID, 0, false, 0,
+		s.tridentTypeID, tridentItemID(), "a trident")
+	if projectile == nil {
+		return
+	}
+	s.consumeItemAt(player, slot)
+	s.broadcastToNearby(player.dimensionID(),
+		protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryPlayer, player.entityID, 1, 1, 0),
+		x, z, s.playerSnapshot())
+}
+
+// firePlayerCrossbow 在释放使用键时完成弩的发射。
+// 与原版近似：需蓄力满 1.25 秒（快速装填降低时长），消耗 1 支箭；
+// 多重射击发射 3 支扇形箭；穿透按等级增加可命中实体数。
+func (s *Server) firePlayerCrossbow(player *session) {
+	if !s.arrowsEnabled {
+		return
+	}
+	slot := player.crossbowSlot
+	crossbow := player.inventory.Get(slot)
+	if crossbow.IsEmpty() || crossbow.ItemID != player.crossbowItemID {
+		return
+	}
+	if name, ok := registry.ItemName(crossbow.ItemID); !ok || name != "minecraft:crossbow" {
+		return
+	}
+	chargeTime := crossbowChargeTime
+	if level := enchantLevel(crossbow, enchants().quickCharge); level > 0 {
+		chargeTime = time.Duration(float64(chargeTime) / (1 + 0.25*float64(level)))
+	}
+	if time.Since(player.crossbowStart) < chargeTime {
+		return
+	}
+
+	creative := player.gameModeID() == uint8(config.GameModeCreative)
+	arrowSlot := findArrowSlot(player)
+	if !creative && arrowSlot < 0 {
+		return
+	}
+	potionID := int32(0)
+	if arrowSlot >= 0 {
+		potionID = player.inventory.Get(arrowSlot).PotionID
+	}
+	if !creative {
+		consumeArrow(player, arrowSlot)
+	}
+
+	x, y, z, yaw, pitch := player.playerPosition()
+	yawRad := float64(yaw) * math.Pi / 180
+	pitchRad := float64(pitch) * math.Pi / 180
+	dirY := -math.Sin(pitchRad)
+	count := 1
+	if enchantLevel(crossbow, enchants().multishot) > 0 {
+		count = 3
+	}
+	for i := 0; i < count; i++ {
+		angle := yawRad
+		if count == 3 {
+			angle += (float64(i) - 1) * (10 * math.Pi / 180)
+		}
+		dirX := -math.Cos(pitchRad) * math.Sin(angle)
+		dirZ := math.Cos(pitchRad) * math.Cos(angle)
+		arrow := s.spawnArrow(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+			dirX*crossbowArrowSpeed, dirY*crossbowArrowSpeed, dirZ*crossbowArrowSpeed,
+			crossbowDamage, player.entityID, 0, false, potionID)
+		if arrow != nil {
+			if piercing := enchantLevel(crossbow, enchants().piercing); piercing > 0 {
+				s.entityMu.Lock()
+				arrow.Piercing = piercing + 1
+				s.entityMu.Unlock()
+			}
+		}
+	}
+	s.broadcastToNearby(player.dimensionID(),
+		protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryPlayer, player.entityID, 1, 1, 0),
+		x, z, s.playerSnapshot())
+	if !creative && !unbreakingSavesDurability(s, crossbow, false) {
 		player.damageInventoryItem(slot, 1)
 	}
 }

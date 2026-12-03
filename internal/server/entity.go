@@ -158,6 +158,25 @@ const (
 	mobMagmaCube
 	// 僵尸猪灵：闪电把猪转化后的敌对生物（不参与自然生成）。
 	mobZombifiedPiglin
+	// 更多亡灵变体；追加在末尾保持旧存档兼容。
+	mobHusk
+	mobStray
+	mobCaveSpider
+	mobSilverfish
+	mobEndermite
+	mobDrowned
+	mobZombieVillager
+	mobPiglin
+	mobHoglin
+	// 下界扩展生物；追加在末尾保持旧存档兼容。
+	mobZoglin
+	mobPiglinBrute
+	mobBlaze
+	mobGhast
+	mobBogged
+	mobWitch
+	mobPillager
+	mobVindicator
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -193,7 +212,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobZombifiedPiglin + 1
+const mobKindCount mobKind = mobVindicator + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -291,6 +310,91 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:zombified_piglin", health: 20, walkSpeed: 0.055, followRange: 24, damage: 3,
 		experience: 5, hurtSound: "minecraft:entity.zombified_piglin.hurt", deathSound: "minecraft:entity.zombified_piglin.death",
 		spawnWeight: 0, fireImmune: true,
+	},
+	mobHusk: {
+		name: "minecraft:husk", health: 20, walkSpeed: 0.055, followRange: 24, damage: 2,
+		experience: 5, hurtSound: "minecraft:entity.husk.hurt", deathSound: "minecraft:entity.husk.death",
+		spawnWeight: 5, ageable: true,
+	},
+	mobStray: {
+		name: "minecraft:stray", health: 20, walkSpeed: 0.05, followRange: 24, damage: skeletonArrowDamage,
+		experience: 5, hurtSound: "minecraft:entity.stray.hurt", deathSound: "minecraft:entity.stray.death",
+		spawnWeight: 5,
+	},
+	mobCaveSpider: {
+		name: "minecraft:cave_spider", health: 12, walkSpeed: 0.08, followRange: 24, damage: 2,
+		experience: 5, hurtSound: "minecraft:entity.spider.hurt", deathSound: "minecraft:entity.spider.death",
+		spawnWeight: 1,
+	},
+	mobSilverfish: {
+		name: "minecraft:silverfish", health: 8, walkSpeed: 0.1, followRange: 24, damage: 1,
+		experience: 5, hurtSound: "minecraft:entity.silverfish.hurt", deathSound: "minecraft:entity.silverfish.death",
+		spawnWeight: 1,
+	},
+	mobEndermite: {
+		name: "minecraft:endermite", health: 8, walkSpeed: 0.1, followRange: 16, damage: 2,
+		experience: 3, hurtSound: "minecraft:entity.endermite.hurt", deathSound: "minecraft:entity.endermite.death",
+		spawnWeight: 1,
+	},
+	mobDrowned: {
+		name: "minecraft:drowned", health: 20, walkSpeed: 0.055, followRange: 24, damage: 3,
+		experience: 5, hurtSound: "minecraft:entity.drowned.hurt", deathSound: "minecraft:entity.drowned.death",
+		spawnWeight: 5,
+	},
+	mobZombieVillager: {
+		name: "minecraft:zombie_villager", health: 20, walkSpeed: 0.055, followRange: 24, damage: 3,
+		experience: 5, hurtSound: "minecraft:entity.zombie_villager.hurt", deathSound: "minecraft:entity.zombie_villager.death",
+		spawnWeight: 5, ageable: true,
+	},
+	mobPiglin: {
+		name: "minecraft:piglin", health: 16, walkSpeed: 0.055, followRange: 24, damage: 5,
+		experience: 5, hurtSound: "minecraft:entity.piglin.hurt", deathSound: "minecraft:entity.piglin.death",
+		spawnWeight: 10, ageable: true,
+	},
+	mobHoglin: {
+		name: "minecraft:hoglin", health: 40, walkSpeed: 0.06, followRange: 24, damage: 6,
+		experience: 5, hurtSound: "minecraft:entity.hoglin.hurt", deathSound: "minecraft:entity.hoglin.death",
+		spawnWeight: 8, ageable: true,
+	},
+	mobZoglin: {
+		name: "minecraft:zoglin", health: 40, walkSpeed: 0.06, followRange: 24, damage: 6,
+		experience: 5, hurtSound: "minecraft:entity.zoglin.hurt", deathSound: "minecraft:entity.zoglin.death",
+		spawnWeight: 8, fireImmune: true,
+	},
+	mobPiglinBrute: {
+		name: "minecraft:piglin_brute", health: 50, walkSpeed: 0.06, followRange: 24, damage: 7,
+		experience: 5, hurtSound: "minecraft:entity.piglin_brute.hurt", deathSound: "minecraft:entity.piglin_brute.death",
+		spawnWeight: 0,
+	},
+	mobBlaze: {
+		name: "minecraft:blaze", health: 20, walkSpeed: 0.05, followRange: 24, damage: 6,
+		experience: 10, hurtSound: "minecraft:entity.blaze.hurt", deathSound: "minecraft:entity.blaze.death",
+		spawnWeight: 10, fireImmune: true,
+	},
+	mobGhast: {
+		name: "minecraft:ghast", health: 10, walkSpeed: 0.02, followRange: 32, damage: 6,
+		experience: 5, hurtSound: "minecraft:entity.ghast.hurt", deathSound: "minecraft:entity.ghast.death",
+		spawnWeight: 8, fireImmune: true,
+	},
+	mobBogged: {
+		name: "minecraft:bogged", health: 16, walkSpeed: 0.05, followRange: 16, damage: 2,
+		experience: 5, hurtSound: "minecraft:entity.bogged.hurt", deathSound: "minecraft:entity.bogged.death",
+		spawnWeight: 0,
+	},
+	mobWitch: {
+		name: "minecraft:witch", health: 26, walkSpeed: 0.05, followRange: 16, damage: 2,
+		experience: 5, hurtSound: "minecraft:entity.witch.hurt", deathSound: "minecraft:entity.witch.death",
+		spawnWeight: 0,
+	},
+	mobPillager: {
+		name: "minecraft:pillager", health: 24, walkSpeed: 0.05, followRange: 24, damage: 3,
+		experience: 5, hurtSound: "minecraft:entity.pillager.hurt", deathSound: "minecraft:entity.pillager.death",
+		spawnWeight: 0,
+	},
+	mobVindicator: {
+		name: "minecraft:vindicator", health: 24, walkSpeed: 0.06, followRange: 24, damage: 5,
+		experience: 5, hurtSound: "minecraft:entity.vindicator.hurt", deathSound: "minecraft:entity.vindicator.death",
+		spawnWeight: 0,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
@@ -322,6 +426,14 @@ type mob struct {
 	BreedCooldown int
 	// EggTicks 是鸡下一次下蛋的倒计时（原版 Chicken.eggTime，6000–12000 tick）。
 	EggTicks int
+	// Size 是岩浆怪/史莱姆体型（原版 Slime.getSize）；其他生物为 0。
+	// Split 防止死亡动画期间重复分裂。
+	Size  int
+	Split bool
+	// Equipment 是生物的 6 个装备槽（协议顺序；自然生成时随机装备）。
+	Equipment [protocol.EquipmentSlotCount]item.Stack
+	// EquipmentDropped 防止死亡后重复掉落装备。
+	EquipmentDropped bool
 
 	AttackCooldown int
 	// WasInRange 记录上一帧是否处于可攻击状态（用于进入攻击距离时的抬手）。
@@ -369,6 +481,20 @@ type mob struct {
 	LookTicks  int
 }
 
+// mobSplit 是一次岩浆怪死亡分裂（在解锁后生成子个体，避免 addMob 重入 entityMu）。
+type mobSplit struct {
+	dim     world.Dimension
+	x, y, z float64
+	size    int
+}
+
+// mobEquipmentDrop 是死亡生物装备的待掉落快照（entityMu 解锁后生成）。
+type mobEquipmentDrop struct {
+	dim       world.Dimension
+	x, y, z   float64
+	equipment [protocol.EquipmentSlotCount]item.Stack
+}
+
 // pendingAttack 是一次待结算的生物攻击（位置为判定时的快照）。
 type pendingAttack struct {
 	mobID   int32
@@ -376,22 +502,39 @@ type pendingAttack struct {
 	player  *session
 	damage  float32
 	name    string
+	kind    mobKind
 	x, y, z float64
 }
 
 // pendingArrow 是一次待发射的骷髅箭矢（位置/目标为判定时的快照）。
 type pendingArrow struct {
-	mobID   int32
-	dim     world.Dimension
-	player  *session
-	x, y, z float64
-	targetX float64
-	targetY float64
-	targetZ float64
-	damage  float32
+	mobID    int32
+	dim      world.Dimension
+	player   *session
+	x, y, z  float64
+	targetX  float64
+	targetY  float64
+	targetZ  float64
+	damage   float32
+	potionID int32
+	typeID   int32
+	itemID   int32
+	speed    float64
+	name     string
+	flame    bool
+	noDrop   bool
+	explode  bool
 }
 
 // pendingPriming 是苦力怕点燃引信时的事件（播放 priming 音效）。
+// pendingPotion 是女巫待投掷的喷溅药水（在 entityMu 解锁后生成）。
+type pendingPotion struct {
+	dim              world.Dimension
+	x, y, z          float64
+	vx, vy, vz       float64
+	potionID, itemID int32
+}
+
 type pendingPriming struct {
 	mobID   int32
 	dim     world.Dimension
@@ -434,6 +577,7 @@ func (s *Server) tick() {
 	s.tickHunger(players)
 	s.tickPlayerEnvironment(players)
 	s.tickPlayerEquipment(players)
+	s.tickSleep(players)
 	// 挖掘进度推进与 Block Changed Ack（原版 ServerPlayerGameMode.tick）。
 	s.tickMining(players)
 	s.tickMobs(players)
@@ -547,6 +691,7 @@ func (s *Server) tickMobs(players []*session) {
 	scratch := &s.tickScratch
 	attacks := scratch.attacks[:0]
 	arrows := scratch.arrows[:0]
+	potions := scratch.potions[:0]
 	priming := scratch.priming[:0]
 	explosions := scratch.explosions[:0]
 	moves := scratch.moves[:0]
@@ -557,9 +702,12 @@ func (s *Server) tickMobs(players []*session) {
 	ageUps := scratch.ageUps[:0]
 	births := scratch.births[:0]
 	eggs := scratch.eggs[:0]
+	splits := scratch.splits[:0]
+	equipmentDrops := scratch.equipmentDrops[:0]
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
+		scratch.potions = potions
 		scratch.priming = priming
 		scratch.explosions = explosions
 		scratch.moves = moves
@@ -570,11 +718,21 @@ func (s *Server) tickMobs(players []*session) {
 		scratch.ageUps = ageUps
 		scratch.births = births
 		scratch.eggs = eggs
+		scratch.splits = splits
+		scratch.equipmentDrops = equipmentDrops
 	}()
 
 	s.entityMu.Lock()
 	for id, m := range s.mobs {
 		if m.Dead {
+			if !m.EquipmentDropped && mobHasEquipment(m) {
+				m.EquipmentDropped = true
+				equipmentDrops = append(equipmentDrops, mobEquipmentDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, equipment: m.Equipment})
+			}
+			if m.Kind == mobMagmaCube && !m.Split && m.Size > 1 {
+				m.Split = true
+				splits = append(splits, mobSplit{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, size: m.Size})
+			}
 			m.DeadTicks++
 			if m.DeadTicks >= mobDeathTicks {
 				delete(s.mobs, id)
@@ -601,7 +759,7 @@ func (s *Server) tickMobs(players []*session) {
 				playerDistance = distance
 				nearestPlayer = player
 			}
-			if player.canBeAttacked() && distance < nearestDistance {
+			if player.canBeAttacked() && !mobIgnoresPlayer(m, player) && distance < nearestDistance {
 				nearestDistance = distance
 				nearest = player
 			}
@@ -690,8 +848,9 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			continue
 		}
-		// 被动生物只游荡；末影人未被激怒（被注视/受击）时同样不索敌。
-		if stats.passive {
+		// 被动生物只游荡；猪灵未被激怒时保持中立；末影人未被激怒
+		// （被注视/受击）时同样不索敌。
+		if stats.passive || (mobNeutralUntilProvoked(m.Kind) && !m.Angry) {
 			nearest = nil
 		}
 		if m.Kind == mobEnderman && !m.Angry {
@@ -706,10 +865,40 @@ func (s *Server) tickMobs(players []*session) {
 		if nearest != nil && nearestDistance <= stats.followRange {
 			px, py, pz, _, _ := nearest.playerPosition()
 			switch m.Kind {
-			case mobSkeleton:
+			case mobDrowned:
+				if !mobHoldsTrident(m) || s.tridentTypeID == 0 {
+					// 无三叉戟：按普通近战处理。
+					inAttack := nearestDistance <= mobAttackRange && math.Abs(py-m.Y) < mobAttackVerticalRange
+					clear := inAttack && attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+					if clear && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
+						m.AttackCooldown = mobAttackWindupTicks
+					}
+					m.WasInRange = clear
+					if clear && m.AttackCooldown <= 0 {
+						m.AttackCooldown = mobAttackCooldown
+						attacks = append(attacks, pendingAttack{
+							mobID: m.ID, dim: m.Dim, player: nearest, damage: stats.damage,
+							name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z,
+						})
+					} else if !clear {
+						attemptedMove = true
+						moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
+					}
+					break
+				}
+				fallthrough
+			case mobSkeleton, mobStray, mobBogged, mobPillager:
+				minRange, maxRange := skeletonMinRange, skeletonMaxRange
+				damageName, typeID, itemID := "", int32(0), int32(0)
+				speed := 0.0
+				if m.Kind == mobDrowned {
+					minRange, maxRange = 3.0, 10.0
+					speed = 1.5
+					damageName, typeID, itemID = "a trident", s.tridentTypeID, tridentItemID()
+				}
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				switch {
-				case clear && nearestDistance >= skeletonMinRange && nearestDistance <= skeletonMaxRange:
+				case clear && nearestDistance >= minRange && nearestDistance <= maxRange:
 					// 在射程内且视线通畅：站定射击（转向目标）。
 					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
 					if m.ShootCooldown > 0 {
@@ -721,12 +910,88 @@ func (s *Server) tickMobs(players []*session) {
 							mobID: m.ID, dim: m.Dim, player: nearest,
 							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
 							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
+							potionID: strayArrowPotion(m.Kind), typeID: typeID, itemID: itemID,
+							speed: speed, name: damageName,
 						})
 					}
-				case clear && nearestDistance < skeletonMinRange:
+				case clear && nearestDistance < minRange:
 					// 玩家贴脸：后退保持距离。
 					attemptedMove = true
 					moved = s.moveMobAway(mobWorld, m, px, pz, stats.walkSpeed)
+				default:
+					attemptedMove = true
+					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
+				}
+			case mobWitch:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				if clear && nearestDistance >= 3 && nearestDistance <= 10 {
+					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						dx, dy, dz := px-m.X, py+1.0-(m.Y+mobEyeHeight), pz-m.Z
+						distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+						if distance > 1e-3 {
+							const speed = 0.5
+							potions = append(potions, pendingPotion{
+								dim: m.Dim, x: m.X + dx/distance, y: m.Y + mobEyeHeight, z: m.Z + dz/distance,
+								vx: dx / distance * speed, vy: dy / distance * speed, vz: dz / distance * speed,
+								potionID: registryPotionHarming, itemID: splashPotionItemID(),
+							})
+						}
+					}
+				} else if clear && nearestDistance < 3 {
+					attemptedMove = true
+					moved = s.moveMobAway(mobWorld, m, px, pz, stats.walkSpeed)
+				} else {
+					attemptedMove = true
+					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
+				}
+			case mobBlaze:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				switch {
+				case clear && nearestDistance >= 4 && nearestDistance <= 24:
+					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						arrows = append(arrows, pendingArrow{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
+							typeID: s.smallFireballTypeID, speed: 0.7, name: "a fireball",
+							flame: true, noDrop: true,
+						})
+					}
+				case clear && nearestDistance < 4:
+					attemptedMove = true
+					moved = s.moveMobAway(mobWorld, m, px, pz, stats.walkSpeed)
+				default:
+					attemptedMove = true
+					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
+				}
+			case mobGhast:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				switch {
+				case clear && nearestDistance >= 8 && nearestDistance <= 32:
+					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						arrows = append(arrows, pendingArrow{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
+							typeID: s.largeFireballTypeID, speed: 0.4, name: "a fireball",
+							flame: true, noDrop: true, explode: true,
+						})
+					}
 				default:
 					attemptedMove = true
 					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
@@ -766,7 +1031,7 @@ func (s *Server) tickMobs(players []*session) {
 					m.AttackCooldown = mobAttackCooldown
 					attacks = append(attacks, pendingAttack{
 						mobID: m.ID, dim: m.Dim, player: nearest, damage: stats.damage,
-						name: stats.name, x: m.X, y: m.Y, z: m.Z,
+						name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z,
 					})
 				} else if !clear {
 					attemptedMove = true
@@ -775,6 +1040,11 @@ func (s *Server) tickMobs(players []*session) {
 			}
 		} else {
 			switch {
+			case m.Kind == mobSilverfish && s.nextRandom()%100 == 0 && s.silverfishCanHide(mobWorld, m):
+				// 蠹虫空闲时钻进附近的 infested 方块（原版 MergeWithStoneGoal）。
+				delete(s.mobs, id)
+				removals = append(removals, id)
+				continue
 			case stats.aquatic:
 				// 水生生物：在水体内三维游动（受击后加速游动）。
 				swimSpeed := stats.walkSpeed
@@ -790,6 +1060,16 @@ func (s *Server) tickMobs(players []*session) {
 				attemptedMove = true
 				moved = s.fleeMob(mobWorld, m, stats.walkSpeed*mobPanicSpeed)
 			default:
+				// 幼年个体跟随 8 格内的同类成年个体（原版 FollowParentGoal）。
+				if m.Baby {
+					if parent := s.findParentLocked(m); parent != nil {
+						if distance := math.Hypot(parent.X-m.X, parent.Z-m.Z); distance > 3 {
+							attemptedMove = true
+							moved = s.navigateMob(mobWorld, m, parent.X, parent.Y, parent.Z, stats.walkSpeed)
+							break
+						}
+					}
+				}
 				m.WanderTicks--
 				if m.WanderTicks <= 0 {
 					m.WanderTicks = 40 + int(s.nextRandom()%80)
@@ -857,6 +1137,21 @@ func (s *Server) tickMobs(players []*session) {
 		s.broadcastToNearby(head.dim, packet, head.x, head.z, players)
 	}
 	packetBufferPool.Put(buf)
+	for _, drop := range equipmentDrops {
+		for _, stack := range drop.equipment {
+			if stack.IsEmpty() {
+				continue
+			}
+			vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+			vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+			s.spawnItem(drop.dim, stack, drop.x, drop.y+0.5, drop.z, vx, 0.2, vz, itemPickupDelayPlayer)
+		}
+	}
+	for _, split := range splits {
+		for i := 0; i < 2+int(s.nextRandom()%3); i++ {
+			s.addMobSized(split.dim, mobMagmaCube, split.x, split.y, split.z, split.size/2)
+		}
+	}
 	if len(removals) > 0 {
 		s.broadcastPacket(protocol.EncodeEntityDestroy(removals))
 	}
@@ -872,6 +1167,10 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, arrow := range arrows {
 		s.fireArrow(arrow)
+	}
+	for _, potion := range potions {
+		s.spawnPotionProjectile(potion.dim, potion.x, potion.y, potion.z,
+			potion.vx, potion.vy, potion.vz, potion.potionID, potion.itemID, 0, false)
 	}
 	for _, explosion := range explosions {
 		radius, power := creeperExplosionStats(explosion.charged)
@@ -953,6 +1252,21 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 	s.broadcastToNearby(attack.dim, protocol.EncodeAnimate(attack.mobID, 0), attack.x, attack.z, s.playerSnapshot())
 	position := [3]float64{attack.x, attack.y + 1, attack.z}
 	s.damagePlayer(attack.player, attack.damage, attack.name, attack.mobID, s.mobAttackDamageTypeID, &position)
+	if effect, ok := mobAttackEffectFor(attack.kind, s.difficultyID()); ok {
+		if packet := attack.player.applyEffect(effect.id, effect.duration, effect.amplifier, false); packet != nil {
+			attack.player.tryWrite(packet)
+		}
+	}
+	if attack.kind == mobHoglin {
+		px, _, pz, _, _ := attack.player.playerPosition()
+		dx, dz := px-attack.x, pz-attack.z
+		if distance := math.Hypot(dx, dz); distance > 1e-3 {
+			horizontal, vertical := hoglinKnockback(
+				float64(s.nextInt(101))/100, float64(s.nextInt(101))/100)
+			attack.player.tryWrite(protocol.EncodeEntityVelocity(attack.player.entityID,
+				dx/distance*horizontal, vertical, dz/distance*horizontal))
+		}
+	}
 }
 
 // absAngleDelta 返回两个角度（度）之间的最小差值（0–180）。
@@ -965,6 +1279,24 @@ func absAngleDelta(a, b float32) float32 {
 		difference = 360 - difference
 	}
 	return float32(difference)
+}
+
+// findParentLocked 在已持有 entityMu 时寻找 8 格内最近的同类成年个体，
+// 供幼年个体 FollowParentGoal 使用。
+func (s *Server) findParentLocked(m *mob) *mob {
+	var best *mob
+	bestDistance := 8.0
+	for _, candidate := range s.mobs {
+		if candidate == m || candidate.Dead || candidate.Kind != m.Kind ||
+			candidate.Dim != m.Dim || candidate.Baby {
+			continue
+		}
+		distance := math.Hypot(candidate.X-m.X, candidate.Z-m.Z)
+		if distance < bestDistance {
+			best, bestDistance = candidate, distance
+		}
+	}
+	return best
 }
 
 // findBreedPartnerLocked 在已持有 entityMu 时寻找最近的同类求偶个体

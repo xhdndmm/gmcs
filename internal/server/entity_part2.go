@@ -456,12 +456,12 @@ func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool
 		switch dim {
 		case world.DimensionNether:
 			// 下界：凋灵骷髅与岩浆怪（其余下界生物尚未移植）。
-			kinds = []mobKind{mobWitherSkeleton, mobMagmaCube}
+			kinds = []mobKind{mobWitherSkeleton, mobMagmaCube, mobPiglin, mobHoglin, mobZoglin, mobBlaze, mobGhast}
 		case world.DimensionEnd:
 			// 末地：自然敌对生成只有末影人。
 			kinds = []mobKind{mobEnderman}
 		default:
-			kinds = []mobKind{mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman}
+			kinds = []mobKind{mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobHusk, mobStray, mobDrowned, mobZombieVillager}
 		}
 	}
 	total := 0
@@ -529,6 +529,12 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if mobKinds[m.Kind].ageable {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, m.Baby))
 	}
+	if m.Kind == mobMagmaCube && m.Size > 0 {
+		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))
+	}
+	if equipment := mobEquipmentPacket(m); equipment != nil {
+		packets = append(packets, equipment)
+	}
 	if m.Kind == mobCreeper && m.Charged {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCreeperPoweredIndex, true))
 	}
@@ -537,6 +543,11 @@ func mobMetadataPackets(m *mob) [][]byte {
 
 // addMob 生成一只指定种类的生物并把 Add Entity 广播给同维度的附近玩家。
 func (s *Server) addMob(dim world.Dimension, kind mobKind, x, y, z float64) *mob {
+	return s.addMobSized(dim, kind, x, y, z, 0)
+}
+
+// addMobSized 生成指定体型的生物；size<=0 时使用该种类默认体型。
+func (s *Server) addMobSized(dim world.Dimension, kind mobKind, x, y, z float64, size int) *mob {
 	if kind >= mobKindCount {
 		return nil
 	}
@@ -556,6 +567,15 @@ func (s *Server) addMob(dim world.Dimension, kind mobKind, x, y, z float64) *mob
 		Z:      z,
 		Health: stats.health,
 	}
+	if kind == mobMagmaCube {
+		if size <= 0 {
+			size = 2
+		}
+		size = min(max(size, 1), 4)
+		m.Size = size
+		m.Health = float32(size * size * 4)
+	}
+	s.rollMobEquipment(m)
 	if kind == mobChicken {
 		m.EggTicks = mobChickenEggMinTicks + s.nextInt(mobChickenEggMaxTicks-mobChickenEggMinTicks+1)
 	}
@@ -741,6 +761,13 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		protocol.EncodeEntitySoundEffect(s.mobHurtSound(kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0),
 	}
 	died := m.Health <= 0
+	// 猪灵受击后激怒（原版猪灵未被激怒时保持中立）。
+	if mobNeutralUntilProvoked(kind) {
+		m.Angry = true
+		if kind == mobZombifiedPiglin || kind == mobPiglin {
+			s.alertPiglinGroupLocked(m, kind)
+		}
+	}
 	// 末影人受击：激怒并随机传送（近似原版；未死亡时）。
 	if kind == mobEnderman {
 		m.Angry = true
@@ -888,6 +915,15 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 		return
 	}
 	switch kind {
+	case mobDrowned:
+		spawn("minecraft:rotten_flesh", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		if s.nextRandom()%100 < uint64(11+2*looting) {
+			spawn("minecraft:copper_ingot", 1)
+		}
+	case mobHusk:
+		spawn("minecraft:rotten_flesh", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobZombieVillager:
+		spawn("minecraft:rotten_flesh", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	case mobZombie:
 		spawn("minecraft:rotten_flesh", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 		// 原版 random_chance_with_enchanted_bonus：0.025 + 0.01×等级。
@@ -895,11 +931,19 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 			rare := []string{"minecraft:iron_ingot", "minecraft:carrot", "minecraft:potato"}
 			spawn(rare[s.nextRandom()%uint64(len(rare))], 1)
 		}
+	case mobStray:
+		spawn("minecraft:bone", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		spawn("minecraft:arrow", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	case mobSkeleton:
 		spawn("minecraft:bone", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 		spawn("minecraft:arrow", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	case mobCreeper:
 		spawn("minecraft:gunpowder", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobCaveSpider:
+		spawn("minecraft:string", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		if s.nextRandom()%3 == 0 {
+			spawn("minecraft:spider_eye", 1+s.lootingExtra(looting))
+		}
 	case mobSpider:
 		spawn("minecraft:string", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 		if s.nextRandom()%3 == 0 {
@@ -920,9 +964,46 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 	case mobChicken:
 		spawn("minecraft:feather", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 		spawn("minecraft:chicken", 1)
+	case mobHoglin:
+		spawn("minecraft:porkchop", 1+int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		spawn("minecraft:leather", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobZoglin:
+		spawn("minecraft:rotten_flesh", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobPiglinBrute:
+		// 原版猪灵蛮兵不掉落常规战利品。
+	case mobBlaze:
+		spawn("minecraft:blaze_rod", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobGhast:
+		spawn("minecraft:ghast_tear", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+		spawn("minecraft:gunpowder", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobPiglin:
+		spawn("minecraft:gold_nugget", int32(s.nextRandom()%5)+s.lootingExtra(looting))
+		if s.nextRandom()%100 < uint64(2+1*looting) {
+			spawn("minecraft:gold_ingot", 1)
+		}
 	case mobMagmaCube:
 		// 原版小型岩浆怪掉落岩浆膏（0–1，抢夺每级 +1）。
 		spawn("minecraft:magma_cream", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+	case mobVindicator:
+		if s.nextRandom()%2 == 0 {
+			spawn("minecraft:emerald", 1)
+		}
+	case mobPillager:
+		spawn("minecraft:arrow", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		if s.nextRandom()%2 == 0 {
+			spawn("minecraft:emerald", 1)
+		}
+	case mobWitch:
+		spawn("minecraft:glowstone_dust", 1+int32(s.nextRandom()%3))
+		if s.nextRandom()%2 == 0 {
+			spawn("minecraft:redstone", 1+int32(s.nextRandom()%3))
+		}
+		if s.nextRandom()%2 == 0 {
+			spawn("minecraft:spider_eye", 1)
+		}
+	case mobBogged:
+		spawn("minecraft:bone", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		spawn("minecraft:arrow", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	case mobWitherSkeleton:
 		// 原版：0–2 骨头、0–1 煤炭，稀有掉落凋灵骷髅头（2.5% + 1%×抢夺）。
 		spawn("minecraft:bone", int32(s.nextRandom()%3)+s.lootingExtra(looting))

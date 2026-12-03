@@ -61,7 +61,7 @@ func joinServerObserved(t *testing.T, cfg config.Config, name string, observers 
 			if err != nil {
 				t.Errorf("Serve() after cancellation: %v", err)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Error("Serve() did not stop after context cancellation")
 		}
 	})

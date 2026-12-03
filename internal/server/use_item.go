@@ -58,6 +58,12 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 	if player.bowCharging && slot == player.bowSlot && stack.ItemID == player.bowItemID {
 		return
 	}
+	if player.crossbowCharging && slot == player.crossbowSlot && stack.ItemID == player.crossbowItemID {
+		return
+	}
+	if player.tridentCharging && slot == player.tridentSlot && stack.ItemID == player.tridentItemID {
+		return
+	}
 	if player.blocking.Load() && slot == int(player.blockSlot.Load()) && stack.ItemID == player.blockItemID.Load() {
 		return
 	}
@@ -76,6 +82,18 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 		player.bowSlot = slot
 		player.bowItemID = stack.ItemID
 		player.bowStart = time.Now()
+		return
+	case "minecraft:crossbow":
+		player.crossbowCharging = true
+		player.crossbowSlot = slot
+		player.crossbowItemID = stack.ItemID
+		player.crossbowStart = time.Now()
+		return
+	case "minecraft:trident":
+		player.tridentCharging = true
+		player.tridentSlot = slot
+		player.tridentItemID = stack.ItemID
+		player.tridentStart = time.Now()
 		return
 	case "minecraft:shield":
 		player.blocking.Store(true)
@@ -204,5 +222,7 @@ func (s *session) cancelEating() {
 func (s *session) cancelUseItem() {
 	s.eating = false
 	s.bowCharging = false
+	s.crossbowCharging = false
+	s.tridentCharging = false
 	s.blocking.Store(false)
 }

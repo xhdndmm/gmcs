@@ -69,6 +69,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	stats := mobKinds[m.Kind]
 	var packets [][]byte
 	consumed := false
+	var barter *item.Stack
 
 	// 牛挤奶：手持桶且目标为成年牛 → 桶变为奶桶（原版 Cow.mobInteract）。
 	if m.Kind == mobCow && !m.Baby && isItem(held, "minecraft:bucket") {
@@ -80,6 +81,12 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 				packets = append(packets, protocol.EncodeEntitySoundEffect(
 					sound, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
 			}
+		}
+	} else if m.Kind == mobPiglin && !m.Baby && isItem(held, "minecraft:gold_ingot") {
+		// 猪灵以物易物：消耗 1 个金锭，按 piglin_bartering 表生成掉落物。
+		if stack, ok := s.rollPiglinBarter(); ok {
+			barter = &stack
+			consumed = true
 		}
 	} else if stats.ageable {
 		// 幼年：喂食加速成长（不消耗饥饿值/不进入求偶）。
@@ -102,9 +109,12 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		player.inventory.Set(handSlot, held)
 		player.syncInventorySlot(handSlot)
 	}
-	x, z, dim := m.X, m.Z, m.Dim
+	x, y, z, dim := m.X, m.Y, m.Z, m.Dim
 	s.entityMu.Unlock()
 
+	if barter != nil {
+		s.spawnItem(dim, *barter, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+	}
 	for _, packet := range packets {
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	}

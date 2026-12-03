@@ -50,7 +50,7 @@ type mobEnvironment struct {
 // burnsInDaylight 报告该生物是否会在阳光下燃烧（原版 #burn_in_daylight
 // 实体标签：僵尸/骷髅/尸壳/溺尸等亡灵；苦力怕/蜘蛛/末影人不会）。
 func burnsInDaylight(kind mobKind) bool {
-	return kind == mobZombie || kind == mobSkeleton
+	return kind == mobZombie || kind == mobSkeleton || kind == mobStray || kind == mobDrowned
 }
 
 // tickMobEnvironment 结算单个生物一帧的环境燃烧。调用方必须持有 entityMu；

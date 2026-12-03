@@ -280,6 +280,7 @@ func (s *Server) removeBlockAndBroadcast(dim world.Dimension, w *world.World, x,
 		return false
 	}
 	s.unregisterFarm(dim, x, y, z)
+	s.spawnSilverfishFromInfested(dim, current, x, y, z)
 	s.broadcastBlockUpdate(dim, x, y, z, int32(world.AirBlock))
 	s.updateRedstoneAround(dim, x, y, z)
 	s.updateFluidsAround(dim, x, y, z)

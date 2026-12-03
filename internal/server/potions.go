@@ -189,3 +189,12 @@ func (s *Server) applyPotionAoe(dim world.Dimension, x, y, z float64, potionID i
 		}
 	}
 }
+
+// registryPotionHarming 是喷溅伤害药水的 potion_contents 编码（1-based）。
+const registryPotionHarming = registry.PotionHarming + 1
+
+// splashPotionItemID 返回喷溅药水物品 ID（注册表缺失时为 0）。
+func splashPotionItemID() int32 {
+	id, _ := registry.ItemID("minecraft:splash_potion")
+	return id
+}

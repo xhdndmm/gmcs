@@ -85,6 +85,12 @@ func (s *Server) tryUseBed(player *session, w *world.World, dim world.Dimension,
 		Z:   float64(footZ) + 0.5,
 	})
 	player.tryWrite(protocol.EncodeSystemChat("已设置重生点。"))
+	if s.isNight() {
+		player.setSleeping(true)
+		player.tryWrite(protocol.EncodeSystemChat("你已入睡。"))
+	} else {
+		player.tryWrite(protocol.EncodeSystemChat("只能在夜晚睡觉。"))
+	}
 	return true
 }
 

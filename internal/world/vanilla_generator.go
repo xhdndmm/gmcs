@@ -76,7 +76,9 @@ func (g *VanillaGenerator) SetStructureCacheDir(dir string) {
 func (g *VanillaGenerator) GenerateChunk(x, z int) *Chunk {
 	session := g.pool.Get().(*vanilla.Router)
 	defer func() {
-		session.ClearTransientCaches()
+		// 保留 structureTerrain/biomeSetCache 等有界缓存：同一 worker 连续生成
+		// 相邻区块时可复用结构高度图与群系集合。缓存都在 ReleaseCaches /
+		// ClearCaches 中清理，内存增长有明确上限。
 		g.pool.Put(session)
 	}()
 	generated, err := session.GenerateChunk(x, z)

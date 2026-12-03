@@ -203,10 +203,13 @@ func (w *featureWorld) chunkAt(x, z int) *GeneratedChunk {
 	if chunk, ok := w.chunks[key]; ok {
 		return chunk
 	}
-	chunk, _, err := w.router.generateBaseChunk(key.x, key.z)
-	if err != nil {
-		chunk = nil
-	}
+	chunk := w.router.baseChunkCache.getOrGenerate(key, func() *GeneratedChunk {
+		generated, _, err := w.router.generateBaseChunk(key.x, key.z)
+		if err != nil {
+			return nil
+		}
+		return generated
+	})
 	w.chunks[key] = chunk
 	return chunk
 }

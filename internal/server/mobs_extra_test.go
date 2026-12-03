@@ -86,8 +86,13 @@ func TestWitherSkeletonNetherMob(t *testing.T) {
 		t.Fatalf("凋灵骷髅属性 = %+v", stats)
 	}
 	kind, ok := instance.pickSpawnKind(world.DimensionNether, true)
-	if !ok || (kind != mobWitherSkeleton && kind != mobMagmaCube) {
-		t.Fatalf("下界敌对生成种类 = %v (ok=%v)", kind, ok)
+	if !ok {
+		t.Fatal("下界没有可生成的敌对生物")
+	}
+	switch kind {
+	case mobWitherSkeleton, mobMagmaCube, mobPiglin, mobHoglin, mobZoglin, mobBlaze, mobGhast:
+	default:
+		t.Fatalf("下界敌对生成种类 = %v", mobKinds[kind].name)
 	}
 	kind, ok = instance.pickSpawnKind(world.DimensionEnd, true)
 	if !ok || kind != mobEnderman {

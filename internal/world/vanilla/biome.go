@@ -206,6 +206,19 @@ func loadBiomeParameters(fileName string) ([]biomeParameterPoint, error) {
 	return points, nil
 }
 
+// cloneFor 为并行会话复制群系源：参数点/KD 树/气候表只读共享，
+// cache 与其中的 router/evaluator 指向新会话，避免并发写同一张缓存。
+func (b *BiomeSource) cloneFor(router *Router) *BiomeSource {
+	return &BiomeSource{
+		router:   router,
+		points:   b.points,
+		climates: b.climates,
+		cache:    make(map[biomeKey]string),
+		end:      b.end,
+		tree:     b.tree,
+	}
+}
+
 // ResetCache 清空群系采样缓存。不同区块并行生成时为每个会话调用一次，
 // 避免缓存无限增长；已缓存的值本身是确定性的，清空不影响结果。
 func (b *BiomeSource) ResetCache() {
