@@ -397,7 +397,7 @@ func TestGhastFiresLargeFireball(t *testing.T) {
 	if projectile == nil {
 		t.Fatal("ghast did not fire")
 	}
-	if projectile.TypeID != instance.largeFireballTypeID || !projectile.Flame || !projectile.NoDrop {
+	if projectile.TypeID != instance.largeFireballTypeID || !projectile.Flame || !projectile.NoDrop || !projectile.Explode {
 		t.Fatalf("fireball type/flame/noDrop = %d/%v/%v", projectile.TypeID, projectile.Flame, projectile.NoDrop)
 	}
 }
@@ -413,5 +413,37 @@ func TestBabyFollowsParent(t *testing.T) {
 	adult.Baby = true
 	if parent := instance.findParentLocked(baby); parent != nil {
 		t.Fatalf("baby adult should not be selected, got %v", parent)
+	}
+}
+
+// TestGhastFireballExplodesOnBlock 验证恶魂火球命中方块后产生爆炸。
+func TestGhastFireballExplodesOnBlock(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "GhastBoom")
+	if instance.largeFireballTypeID == 0 {
+		t.Skip("large fireball entity type missing")
+	}
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	x, y, z := int(px)+20, int(py), int(pz)
+	instance.testWorld().SetBlock(x, y-1, z, world.StoneBlock)
+	for dy := 0; dy < 4; dy++ {
+		instance.testWorld().SetBlock(x, y+dy, z, world.AirBlock)
+	}
+	projectile := instance.spawnProjectile(world.DimensionOverworld,
+		float64(x)+0.5, float64(y)+2, float64(z)+0.5, 0, -1, 0, 6, 0, 0,
+		true, 0, instance.largeFireballTypeID, 0, "a fireball")
+	if projectile == nil {
+		t.Fatal("spawnProjectile failed")
+	}
+	instance.entityMu.Lock()
+	projectile.Explode = true
+	instance.entityMu.Unlock()
+	for i := 0; i < 40; i++ {
+		instance.tick()
+	}
+	if got := instance.testWorld().BlockAt(x, y-1, z); got != world.AirBlock {
+		t.Fatalf("explosion did not destroy target block: state=%d", got)
 	}
 }

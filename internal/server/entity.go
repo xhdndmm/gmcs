@@ -499,6 +499,7 @@ type pendingArrow struct {
 	name     string
 	flame    bool
 	noDrop   bool
+	explode  bool
 }
 
 // pendingPriming 是苦力怕点燃引信时的事件（播放 priming 音效）。
@@ -927,7 +928,7 @@ func (s *Server) tickMobs(players []*session) {
 							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
 							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
 							typeID: s.largeFireballTypeID, speed: 0.4, name: "a fireball",
-							flame: true, noDrop: true,
+							flame: true, noDrop: true, explode: true,
 						})
 					}
 				default:

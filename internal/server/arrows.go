@@ -56,6 +56,8 @@ type arrowEntity struct {
 	DamageName string
 	// NoDrop 为 true 时命中方块后不留下可拾取投射物（火球）。
 	NoDrop bool
+	// Explode 为 true 时命中后按恶魂火球结算爆炸而不是直接伤害。
+	Explode bool
 }
 
 // explosionResistantBlocks 是爆炸不会摧毁的方块（与原版高爆炸抗性方块一致）。
@@ -169,6 +171,7 @@ func (s *Server) fireArrow(p pendingArrow) {
 	s.entityMu.Lock()
 	arrow.ShooterMobID = p.mobID
 	arrow.NoDrop = p.noDrop
+	arrow.Explode = p.explode
 	s.entityMu.Unlock()
 	s.broadcastToNearby(p.dim,
 		protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryHostile, p.mobID, 1, 1.2, 0),
@@ -246,6 +249,11 @@ type potionShatter struct {
 }
 
 // arrowRemoval 是一支待移除的箭（原因用于选择音效）。
+type fireballExplosion struct {
+	dim     world.Dimension
+	x, y, z float64
+}
+
 type arrowRemoval struct {
 	id      int32
 	dim     world.Dimension
@@ -266,12 +274,13 @@ func (s *Server) tickArrows(players []*session) {
 		x, z   float64
 	}
 	var (
-		moves    []arrowMove
-		removals []arrowRemoval
-		hits     []arrowHit
-		mobHits  []arrowMobHit
-		shatters []potionShatter
-		drops    []arrowDrop
+		moves      []arrowMove
+		removals   []arrowRemoval
+		hits       []arrowHit
+		mobHits    []arrowMobHit
+		shatters   []potionShatter
+		drops      []arrowDrop
+		explosions []fireballExplosion
 	)
 
 	s.entityMu.Lock()
@@ -379,6 +388,11 @@ func (s *Server) tickArrows(players []*session) {
 			if !segmentIntersectsBox(startX, startY, startZ, a.X, a.Y, a.Z, box) {
 				continue
 			}
+			if a.Explode {
+				explosions = append(explosions, fireballExplosion{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
+				hitMob = true
+				break
+			}
 			env := mobEnvironment{dim: a.Dim, kind: m.Kind, x: m.X, z: m.Z}
 			if s.damageMob(m, a.Damage, s.arrowDamageTypeID, &env) {
 				// 被动生物中箭后逃跑（原版 PanicGoal 由 hurt 设置 hurtBy）。
@@ -415,6 +429,11 @@ func (s *Server) tickArrows(players []*session) {
 				if !segmentIntersectsBox(startX, startY, startZ, a.X, a.Y, a.Z, box) {
 					continue
 				}
+				if a.Explode {
+					explosions = append(explosions, fireballExplosion{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
+					hitPlayer = true
+					break
+				}
 				hits = append(hits, arrowHit{
 					player: player, damage: a.Damage, x: a.X, y: a.Y, z: a.Z,
 					srcX: a.X - a.VelX, srcY: a.Y - a.VelY, srcZ: a.Z - a.VelZ,
@@ -426,8 +445,12 @@ func (s *Server) tickArrows(players []*session) {
 		}
 
 		if hitMob || hitPlayer || hitBlock || a.Y < float64(world.WorldMinY)-16 {
-			if hitBlock && !hitMob && !hitPlayer && !a.NoDrop {
-				drops = append(drops, arrowDrop{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID, itemID: a.ItemID})
+			if hitBlock && !hitMob && !hitPlayer {
+				if a.Explode {
+					explosions = append(explosions, fireballExplosion{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
+				} else if !a.NoDrop {
+					drops = append(drops, arrowDrop{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID, itemID: a.ItemID})
+				}
 			}
 			delete(s.arrows, id)
 			removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, block: hitBlock && !hitMob && !hitPlayer})
@@ -444,6 +467,9 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	s.entityMu.Unlock()
 
+	for _, explosion := range explosions {
+		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, 2, 1, "Ghast")
+	}
 	for _, drop := range drops {
 		var stack item.Stack
 		if drop.itemID != 0 {
@@ -527,7 +553,7 @@ func (s *Server) tickArrows(players []*session) {
 func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, power float32, sourceName string) {
 	w := s.worldFor(dim)
 	// mobGriefing=false 时苦力怕仍造成伤害/击退，但不破坏方块（原版 Creeper）。
-	destroyBlocks := sourceName != "Creeper" || s.rules.mobGriefing.Load()
+	destroyBlocks := (sourceName != "Creeper" && sourceName != "Ghast") || s.rules.mobGriefing.Load()
 	baseX, baseY, baseZ := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
 	rangeInt := int(math.Ceil(float64(radius)))
 	radiusSquared := float64(radius) * float64(radius)
