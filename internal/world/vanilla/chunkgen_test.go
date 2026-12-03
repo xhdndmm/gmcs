@@ -7,6 +7,8 @@ package vanilla
 import (
 	"encoding/json"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -455,6 +457,41 @@ func TestAquiferSurfaceDepthMatchesOfficial(t *testing.T) {
 	for _, c := range cases {
 		if got := chunk.BlockAt(c.x, c.y, c.z).Name; got != c.want {
 			t.Errorf("(%d,%d,%d) = %s, want %s", c.x, c.y, c.z, got, c.want)
+		}
+	}
+}
+
+// TestBaseChunkCacheSingleFlight 验证并发请求同一基础地形只生成一次。
+func TestBaseChunkCacheSingleFlight(t *testing.T) {
+	cache := newBaseChunkCache(8)
+	key := chunkCoord{x: 3, z: 4}
+	var generates atomic.Int32
+	var wg sync.WaitGroup
+	results := make(chan *GeneratedChunk, 16)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results <- cache.getOrGenerate(key, func() *GeneratedChunk {
+				generates.Add(1)
+				return NewGeneratedChunk(3, 4, -64, 384)
+			})
+		}()
+	}
+	wg.Wait()
+	close(results)
+	if got := generates.Load(); got != 1 {
+		t.Fatalf("generate calls = %d, want 1", got)
+	}
+	var first *GeneratedChunk
+	for chunk := range results {
+		if chunk == nil {
+			t.Fatal("nil base chunk")
+		}
+		if first == nil {
+			first = chunk
+		} else if chunk != first {
+			t.Fatal("concurrent callers received different chunks")
 		}
 	}
 }

@@ -33,6 +33,9 @@ type GeneratedChunk struct {
 	// captureOutside 只记录越界写入，用于跨区块地物缓存；区块自身写入不需要
 	// 在邻域重放。
 	captureOutside bool
+	// featuresApplied 标记该区块是否已经执行过地物；基础地形缓存不能
+	// 保存执行过地物的区块。
+	featuresApplied bool
 }
 
 // GeneratedEntity 是结构模板/标记方块在生成阶段产生的实体。
@@ -42,6 +45,25 @@ type GeneratedEntity struct {
 	Pos    [3]float64
 	Item   string
 	Facing string
+}
+
+// cloneTerrain 复制基础地形方块与高度图，不复制地物/方块实体。
+// 用于把即将被地物修改的区块的快照放入 baseChunkCache。
+func (c *GeneratedChunk) cloneTerrain() *GeneratedChunk {
+	if c == nil {
+		return nil
+	}
+	return &GeneratedChunk{
+		ChunkX:       c.ChunkX,
+		ChunkZ:       c.ChunkZ,
+		MinX:         c.MinX,
+		MinZ:         c.MinZ,
+		MinY:         c.MinY,
+		Height:       c.Height,
+		blocks:       append([]SurfaceBlock(nil), c.blocks...),
+		heights:      c.heights,
+		oceanHeights: c.oceanHeights,
+	}
 }
 
 // ForEachEntity 遍历生成阶段产生的实体。
@@ -307,6 +329,9 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 		}
 	}
 	if r.features != nil {
+		if !prepared {
+			r.prefetchBaseNeighborhood(chunk)
+		}
 		r.applyRegionFeatures(chunk, biomes, prepared)
 	}
 	if withStructures {

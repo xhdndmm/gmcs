@@ -4,7 +4,10 @@
 
 package vanilla
 
-import "sync"
+import (
+	"runtime"
+	"sync"
+)
 
 // featureResult 是一个区块执行地物后产生的全部方块写入，包含跨出该区块
 // 的部分。结果不保留基础地形，避免为每个缓存区块常驻一份完整区块。
@@ -47,7 +50,7 @@ func (c *featureResultCache) peek(key chunkCoord) *featureResultEntry {
 
 // clear 丢弃所有已完成/进行中的结果引用。进行中的 entry 仍可由其调用方
 // 安全完成，只是不再留在缓存里；本方法用锁保证与 get/peek 并发安全。
-const preparedCacheLimit = 16
+const preparedCacheLimit = 64
 
 // setPrepared 保存一个已应用自身地物的区块，并限制 prepared 区块数量。
 func (c *featureResultCache) setPrepared(key chunkCoord, result *featureResult, chunk *GeneratedChunk) {
@@ -139,15 +142,28 @@ func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, b
 	entry.once.Do(func() {
 		chunk := base
 		if chunk == nil {
-			var err error
-			chunk, _, err = r.generateBaseChunk(chunkX, chunkZ)
-			if err != nil {
+			// 地物 WorldGenRegion/邻域预取可能已经生成并缓存了该区块的
+			// 基础地形；取共享快照的副本，避免同一区块重复运行密度函数。
+			cached := r.baseChunkCache.getOrGenerate(key, func() *GeneratedChunk {
+				generated, _, err := r.generateBaseChunk(chunkX, chunkZ)
+				if err != nil {
+					return nil
+				}
+				return generated
+			})
+			if cached == nil {
 				return
 			}
+			chunk = cached.cloneTerrain()
 			biomes, _ = r.Biomes()
 		}
 		if chunk == nil || biomes == nil || r.features == nil {
 			return
+		}
+		// 在应用地物前保存基础地形快照，供其他区块的地物 WorldGenRegion
+		// 读取；否则每次越界查询都会重新运行密度/雕刻器。
+		if !chunk.featuresApplied {
+			r.baseChunkCache.put(key, chunk.cloneTerrain())
 		}
 		result := &featureResult{
 			writes:   make(map[[3]int]SurfaceBlock, 512),
@@ -215,7 +231,7 @@ func (r *Router) applyRegionFeatures(chunk *GeneratedChunk, biomes *BiomeSource,
 		r.ensureFeatureResult(chunk.ChunkX, chunk.ChunkZ, chunk, biomes)
 	}
 	// 8 个邻域区块的 base chunk + 地物互相独立，使用各自求值会话并行生成。
-	// 共享 featureCache/featureRegistry（内部有锁），降低冷启动延迟。
+	// 共享 featureCache/baseChunkCache（内部有锁），降低冷启动延迟。
 	if _, err := r.Biomes(); err == nil {
 		type neighborResult struct {
 			dx, dz int
@@ -264,4 +280,66 @@ func (r *Router) applyRegionFeatures(chunk *GeneratedChunk, biomes *BiomeSource,
 			apply(r.ensureFeatureResult(chunk.ChunkX+dx, chunk.ChunkZ+dz, nil, biomes))
 		}
 	}
+}
+
+// prefetchBaseNeighborhood 在中心区块执行地物前，并行准备 3×3 邻域的
+// 基础地形快照。地物的 WorldGenRegion 会按需读取这些区块；提前生成并
+// 通过 baseChunkCache 单飞去重，可避免 8 个邻域地物会话同时为同一区块
+// 重复运行密度函数。
+func (r *Router) prefetchBaseNeighborhood(chunk *GeneratedChunk) {
+	if chunk == nil {
+		return
+	}
+	r.prefetchBaseNeighborhoodAt(chunk.ChunkX, chunk.ChunkZ)
+}
+
+func (r *Router) prefetchBaseNeighborhoodAt(chunkX, chunkZ int) {
+	if r.baseChunkCache == nil {
+		return
+	}
+	type job struct{ key chunkCoord }
+	jobs := make(chan job)
+	var wg sync.WaitGroup
+	// 每个邻域区块执行自身地物时还会读取它的 3×3，因此中心 3×3 实际
+	// 会扩散到 5×5；预先并行准备这 25 块的基础地形，避免 8 个邻域
+	// 会话在各自临界路径上重复生成边缘区块。
+	go func() {
+		defer close(jobs)
+		for dz := -2; dz <= 2; dz++ {
+			for dx := -2; dx <= 2; dx++ {
+				if dx == 0 && dz == 0 {
+					continue
+				}
+				key := chunkCoord{x: chunkX + dx, z: chunkZ + dz}
+				if r.baseChunkCache.get(key) != nil {
+					continue
+				}
+				jobs <- job{key: key}
+			}
+		}
+	}()
+	// 复用固定数量的求值会话；5×5 预取如果每块新建 Router，会重复分配
+	// 求值器/密度网格，反而增加 GC 峰值。
+	workers := min(8, runtime.GOMAXPROCS(0))
+	if workers < 1 {
+		workers = 1
+	}
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			session := r.NewSession()
+			for item := range jobs {
+				key := item.key
+				session.baseChunkCache.getOrGenerate(key, func() *GeneratedChunk {
+					generated, _, err := session.generateBaseChunk(key.x, key.z)
+					if err != nil {
+						return nil
+					}
+					return generated
+				})
+			}
+		}()
+	}
+	wg.Wait()
 }

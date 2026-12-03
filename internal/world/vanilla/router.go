@@ -38,6 +38,7 @@ type Router struct {
 	regionsEnabled        bool
 	structureCacheDir     string
 	featureCache          *featureResultCache
+	baseChunkCache        *baseChunkCache
 	featureIndexOffset    int
 	// surfaceCache 缓存从 noise_setting.surface_rule 解析出的不可变规则；
 	// 每个区块都会用到同一规则，不能每次 generateBaseChunk 重新解析。
@@ -71,7 +72,8 @@ func NewRouter(data *Data, settingName string, seed int64) (*Router, error) {
 		configuredCache:  make(map[string]placedFeature),
 		structureTerrain: make(map[chunkCoord]map[string]*[256]int),
 		regionsEnabled:   true,
-		featureCache:     newFeatureResultCache(32),
+		featureCache:     newFeatureResultCache(1024),
+		baseChunkCache:   newBaseChunkCache(baseChunkCacheLimit),
 		surfaceCache:     &surfaceRuleCache{},
 	}
 	carvers, err := parseCarverDefinitions(data)
@@ -174,6 +176,7 @@ func (r *Router) NewSession() *Router {
 		regionsEnabled:     r.regionsEnabled,
 		structureCacheDir:  r.structureCacheDir,
 		featureCache:       r.featureCache,
+		baseChunkCache:     r.baseChunkCache,
 		surfaceCache:       r.surfaceCache,
 	}
 	if r.biomes != nil {
@@ -197,6 +200,9 @@ func (r *Router) ClearTransientCaches() {
 func (r *Router) ClearCaches() {
 	if r.featureCache != nil {
 		r.featureCache.clear()
+	}
+	if r.baseChunkCache != nil {
+		r.baseChunkCache.clear()
 	}
 	if r.features != nil {
 		r.features.clearBiomeSetCache()
