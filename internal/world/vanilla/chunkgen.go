@@ -335,6 +335,17 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 			return nil, err
 		}
 	}
+	beardApplied := false
+	if withStructures && !prepared {
+		if beard := r.BeardifierForChunk(chunk, biomes); beard != nil {
+			var err error
+			chunk, biomes, err = r.generateBaseChunkWithBeard(chunkX, chunkZ, beard)
+			if err != nil {
+				return nil, err
+			}
+			beardApplied = true
+		}
+	}
 	if r.features != nil {
 		if !prepared {
 			r.prefetchBaseNeighborhood(chunk)
@@ -342,7 +353,7 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 		r.applyRegionFeatures(chunk, biomes, prepared)
 	}
 	if withStructures {
-		r.applyStructures(chunk, biomes)
+		r.applyStructures(chunk, biomes, beardApplied)
 	}
 	return chunk, nil
 }

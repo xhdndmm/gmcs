@@ -555,3 +555,31 @@ func TestEndCityRecursiveAssembly(t *testing.T) {
 		t.Fatalf("end city recursive pieces: bridge=%v tower=%v ship=%v", bridge, tower, ship)
 	}
 }
+
+func TestBeardBoxForPiece(t *testing.T) {
+	piece := structurePiece{origin: [3]int{10, 60, -4}, size: [3]int{3, 4, 5}}
+	box, ok := beardBoxForPiece(piece)
+	if !ok {
+		t.Fatal("带 size 的片段应生成包围盒")
+	}
+	want := beardBox{MinX: 10, MinY: 60, MinZ: -4, MaxX: 12, MaxY: 63, MaxZ: 0}
+	if box != want {
+		t.Fatalf("beardBoxForPiece = %+v, want %+v", box, want)
+	}
+}
+
+func TestBeardifierForChunkRequiresStructures(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.SetStructuresEnabled(false)
+	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	if beard := router.BeardifierForChunk(chunk, nil); beard != nil {
+		t.Fatal("关闭结构时不应生成 Beardifier")
+	}
+}

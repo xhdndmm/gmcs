@@ -237,7 +237,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 
 // applyStructures 在区块生成末尾放置结构。当前支持 jigsaw 结构；
 // 要塞/矿洞/末地城的专用生成器尚未接入。
-func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource) {
+func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource, skipTerrainAdaptation bool) {
 	if !r.structuresEnabled {
 		return
 	}
@@ -283,7 +283,9 @@ func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource) {
 						placeStructureBlocks(chunk, piece)
 						continue
 					}
-					adaptStructureTerrain(chunk, piece)
+					if !skipTerrainAdaptation {
+						adaptStructureTerrain(chunk, piece)
+					}
 					random := newLegacyRandom(r.seed + int64(piece.origin[0])*31 + int64(piece.origin[1])*17 + int64(piece.origin[2])*13)
 					placeTemplate(chunk, piece.template, piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
 				}
