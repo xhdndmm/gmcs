@@ -2175,31 +2175,33 @@ BenchmarkVanillaGeneratorChunk（3 次平均）：约 0.99 s
   同一邻域在中心地物执行与邻域地物执行两条路径被重复计算；结构起点
   高度图也会再次生成同一区块。
 - 新增共享 `baseChunkCache`：保存只含密度/含水层/表面/雕刻器的
-  `GeneratedChunk` 快照，按 FIFO 限量 44 块；同一区块用 `sync.Once`
+  `GeneratedChunk` 快照，按 FIFO 限量 28 块；同一区块用 `sync.Once`
   单飞，避免 8 个邻域会话同时为同一坐标运行密度函数。
 - 中心区块执行地物前并行预取 5×5 基础地形（每个邻域地物还会读取
   自己的 3×3）；固定数量 worker 复用求值会话，`ensureFeatureResult`
   复用快照的副本，结构 `startHeight` 复用快照计算高度图。
-- 地物结果缓存按实际 3×3/环形预取访问收敛到 64，prepared 区块缓存 32；
+- 地物结果缓存按实际 3×3/环形预取访问收敛到 32，prepared 区块缓存 16；
   `VanillaGenerator` 的 worker 会话不再每区块清空 transient 缓存，
   structureTerrain/biomeSetCache 在 `ReleaseCaches` 时统一释放。
 - 开发机 i5-10210U（4 核 8 线程）：
 
 ```text
 连续生成相邻区块（BenchmarkGenerateChunkSequential，20 次）：
-  优化前 663.7 ms/区块  → 约 211–220 ms/区块（中位数约 218 ms，约 4.6 区块/s）
-  分配 93.0 MB/op       → 约 46.3 MB/op
+  优化前 663.7 ms/区块  → 约 394 ms/区块（约 2.5 区块/s）
+  分配 93.0 MB/op       → 约 43.1 MB/op
 冷启动单区块（BenchmarkGenerateChunk，1 次，新 Router）：
   约 1.78–1.89 s         → 约 1.16–1.22 s
 温路径单区块（BenchmarkGenerateChunkWarm）：
   约 79 ms/op（约 12.7 区块/s）
 ```
 
-- 21×21 环形流式预取（`BenchmarkGenerateChunkRings`）：约 186.7 ms/区块
-  （约 5.4 区块/s），与更大缓存配置处于同一测量波动范围。
-- 60 个连续区块后保留堆（Router 仍存活）：约 310.6 MB → 195.1 MB，
-  下降约 37%；基础地形快照 44 × 2.5 MB ≈ 110 MB，prepared 32 块，
-  地物结果 64 条。
+- 运行时全局串行完整区块生成，单区块内邻域/基础地形预取各限 2 个
+  worker；异步预取 worker 8→2。生产视距登录只同步中心区块，其余流式
+  发送，避免登录时串行生成数十个冷区块。
+- 单玩家 loopback 压测（view_distance=10）：峰值 RSS 约 341 MB（此前
+  用户实测约 1 GB），最终约 197 MB；CPU 约 3.2 核（i5 8 线程）。
+- 60 个连续区块后保留堆随缓存收敛进一步下降；基础地形快照 28 块，
+  prepared 16 块，地物结果 32 条；运行时峰值 RSS 约 341 MB。
 - 代价与收益：缓存容量按实际 5×5 预取与环形访问收敛，内存下降近四成；
   连续生成吞吐保持并略有提升，冷启动约 1.2 s；分配量约减半，降低后台
   预生成与 Tick 线程争抢 CPU/触发 GC 的概率。
