@@ -37,6 +37,7 @@ const (
 	bookSmoking
 	bookCampfire
 	bookSmithing
+	bookSpecial
 )
 
 // bookRecipe 是配方书条目对生成表的下标引用。
@@ -52,6 +53,8 @@ type recipeBook struct {
 	addPacket     []byte
 	// entries[displayId] = 配方引用（仅合成配方参与放置流程）。
 	entries []bookRecipe
+	// specialEntryCount 是追加在普通配方之后的特殊配方显示条目数。
+	specialEntryCount int
 }
 
 // buildRecipeBook 构建配方书共享数据；注册表数据缺失时保持禁用。
@@ -179,6 +182,12 @@ func (s *Server) buildRecipeBook() {
 		}, protocol.RecipeCategorySmithing, bookRecipe{kind: bookSmithing, index: int32(i)}, smithingRequirements(recipe))
 	}
 
+	// 特殊配方（护甲染色/地图复制等）没有 recipe JSON 条目，单独追加显示。
+	specialDisplays := specialBookDisplays(itemID)
+	for i, entry := range specialDisplays {
+		appendAdd(entry.Display, entry.Category, bookRecipe{kind: bookSpecial, index: int32(i)}, entry.Requirements)
+	}
+
 	stonecutter := make([]protocol.StonecutterRecipeEntry, 0, len(registry.StonecuttingRecipes))
 	for _, recipe := range registry.StonecuttingRecipes {
 		stonecutter = append(stonecutter, protocol.StonecutterRecipeEntry{
@@ -194,12 +203,13 @@ func (s *Server) buildRecipeBook() {
 	}
 
 	s.recipeBook = &recipeBook{
-		updateRecipes: protocol.EncodeUpdateRecipes(propertySets, stonecutter),
-		addPacket:     protocol.EncodeRecipeBookAdd(addList, true),
-		entries:       entries,
+		updateRecipes:     protocol.EncodeUpdateRecipes(propertySets, stonecutter),
+		addPacket:         protocol.EncodeRecipeBookAdd(addList, true),
+		entries:           entries,
+		specialEntryCount: len(specialDisplays),
 	}
 	slog.Info("配方书已构建",
-		"propertySets", len(propertySets), "stonecutter", len(stonecutter), "bookEntries", len(addList))
+		"propertySets", len(propertySets), "stonecutter", len(stonecutter), "bookEntries", len(addList), "specialEntries", len(specialDisplays))
 }
 
 // handlePlaceRecipe 处理 Place Recipe（配方书点击）。

@@ -47,9 +47,12 @@ func TestRecipeBookDataBuilt(t *testing.T) {
 		t.Fatal("配方书未构建")
 	}
 	wantEntries := len(registry.ShapedRecipes) + len(registry.ShapelessRecipes) +
-		len(registry.CookingRecipes) + len(registry.SmithingTransformRecipes)
+		len(registry.CookingRecipes) + len(registry.SmithingTransformRecipes) + book.specialEntryCount
 	if len(book.entries) != wantEntries {
 		t.Fatalf("配方书条目 = %d, want %d", len(book.entries), wantEntries)
+	}
+	if book.specialEntryCount != 9 {
+		t.Fatalf("特殊配方显示条目 = %d, want 9", book.specialEntryCount)
 	}
 	// 合成条目必须指向有效的配方表下标。
 	for i, entry := range book.entries {

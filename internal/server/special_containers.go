@@ -20,8 +20,6 @@ import (
 // CartographyTableMenu（菜单类型、按钮编号、数据槽、快速移动分支顺序）。
 //
 // 已知限制（记录于 docs/TODO.md）：
-//   - gmcs 尚未实现地图数据（MapItemSavedData），制图台的缩放/锁定只能在物品
-//     组件层面标记 map_post_processing，客户端没有服务端地图颜色数据；
 //   - 讲台的成书内容依赖客户端已有的 written_book_content 组件，服务器不解析
 //     页面文本（只统计页数）。
 
