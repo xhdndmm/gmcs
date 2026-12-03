@@ -71,6 +71,9 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 	player.cancelUseItem()
 
 	switch name {
+	case "minecraft:ender_pearl":
+		s.throwEnderPearl(player, slot, stack)
+		return
 	case "minecraft:splash_potion":
 		s.throwPotion(player, slot, stack, false)
 		return

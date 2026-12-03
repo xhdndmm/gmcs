@@ -198,3 +198,29 @@ func splashPotionItemID() int32 {
 	id, _ := registry.ItemID("minecraft:splash_potion")
 	return id
 }
+
+// throwEnderPearl 投掷末影珍珠；命中后由 tickArrows 结算传送。
+func (s *Server) throwEnderPearl(player *session, slot int, stack item.Stack) {
+	if !s.arrowsEnabled || s.enderPearlTypeID == 0 {
+		return
+	}
+	x, y, z, yaw, pitch := player.playerPosition()
+	yawRad := float64(yaw) * math.Pi / 180
+	pitchRad := float64(pitch) * math.Pi / 180
+	const speed = 0.5
+	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
+	dirY := -math.Sin(pitchRad)
+	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
+	itemID, _ := registry.ItemID("minecraft:ender_pearl")
+	projectile := s.spawnProjectile(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+		dirX*speed, dirY*speed, dirZ*speed, 0, player.entityID, 0, false, 0,
+		s.enderPearlTypeID, itemID, "")
+	if projectile == nil {
+		return
+	}
+	s.entityMu.Lock()
+	projectile.EnderPearl = true
+	projectile.NoDrop = true
+	s.entityMu.Unlock()
+	s.consumeItemAt(player, slot)
+}

@@ -230,6 +230,11 @@ func (s *Server) resolveMobRegistryIDs() {
 	} else {
 		slog.Warn("缺少三叉戟实体类型，溺尸将只进行近战")
 	}
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:ender_pearl"); ok {
+		s.enderPearlTypeID = id
+	} else {
+		slog.Warn("缺少末影珍珠实体类型，末影珍珠将无法投掷")
+	}
 	if id, ok := staticLookup("minecraft:entity_type", "minecraft:small_fireball"); ok {
 		s.smallFireballTypeID = id
 	} else {

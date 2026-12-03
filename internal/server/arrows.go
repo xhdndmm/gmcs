@@ -58,6 +58,8 @@ type arrowEntity struct {
 	NoDrop bool
 	// Explode 为 true 时命中后按恶魂火球结算爆炸而不是直接伤害。
 	Explode bool
+	// EnderPearl 为 true 时命中后把射手传送到落点并造成摔落伤害。
+	EnderPearl bool
 	// Piercing 是穿透附魔可命中的额外实体数；0 表示普通箭。
 	Piercing int32
 	Pierced  int32
@@ -254,6 +256,12 @@ type potionShatter struct {
 }
 
 // arrowRemoval 是一支待移除的箭（原因用于选择音效）。
+type pearlTeleport struct {
+	dim     world.Dimension
+	x, y, z float64
+	ownerID int32
+}
+
 type fireballExplosion struct {
 	dim     world.Dimension
 	x, y, z float64
@@ -286,6 +294,7 @@ func (s *Server) tickArrows(players []*session) {
 		shatters   []potionShatter
 		drops      []arrowDrop
 		explosions []fireballExplosion
+		pearls     []pearlTeleport
 	)
 
 	s.entityMu.Lock()
@@ -403,6 +412,10 @@ func (s *Server) tickArrows(players []*session) {
 				hitMob = true
 				break
 			}
+			if a.EnderPearl {
+				hitMob = true
+				break
+			}
 			env := mobEnvironment{dim: a.Dim, kind: m.Kind, x: m.X, z: m.Z}
 			if s.damageMob(m, a.Damage, s.arrowDamageTypeID, &env) {
 				// 被动生物中箭后逃跑（原版 PanicGoal 由 hurt 设置 hurtBy）。
@@ -458,6 +471,10 @@ func (s *Server) tickArrows(players []*session) {
 					hitPlayer = true
 					break
 				}
+				if a.EnderPearl {
+					hitPlayer = true
+					break
+				}
 				hits = append(hits, arrowHit{
 					player: player, damage: a.Damage, x: a.X, y: a.Y, z: a.Z,
 					srcX: a.X - a.VelX, srcY: a.Y - a.VelY, srcZ: a.Z - a.VelZ,
@@ -469,7 +486,9 @@ func (s *Server) tickArrows(players []*session) {
 		}
 
 		if hitMob || hitPlayer || hitBlock || a.Y < float64(world.WorldMinY)-16 {
-			if hitBlock && !hitMob && !hitPlayer {
+			if a.EnderPearl {
+				pearls = append(pearls, pearlTeleport{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, ownerID: a.OwnerID})
+			} else if hitBlock && !hitMob && !hitPlayer {
 				if a.Explode {
 					explosions = append(explosions, fireballExplosion{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
 				} else if !a.NoDrop {
@@ -496,6 +515,19 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	s.entityMu.Unlock()
 
+	for _, pearl := range pearls {
+		for _, player := range players {
+			if player.entityID != pearl.ownerID || player.dimensionID() != pearl.dim {
+				continue
+			}
+			player.teleportToPosition(pearl.x, pearl.y, pearl.z)
+			position := [3]float64{pearl.x, pearl.y, pearl.z}
+			s.damagePlayer(player, 5, "an ender pearl", 0, s.fallDamageTypeID, &position)
+			if s.nextRandom()%100 < 5 {
+				s.addMob(pearl.dim, mobEndermite, pearl.x, pearl.y, pearl.z)
+			}
+		}
+	}
 	for _, explosion := range explosions {
 		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, 2, 1, "Ghast")
 	}
