@@ -749,3 +749,29 @@ func TestElderGuardianBeam(t *testing.T) {
 		t.Fatal("elder guardian spawner mapping incorrect")
 	}
 }
+
+// TestPhantomFlyingAttack 验证幻翼三维飞行接近并攻击玩家。
+func TestPhantomFlyingAttack(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "PhantomDive")
+	player := findSession(t, instance, "PhantomDive")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
+	phantom := instance.addMob(world.DimensionOverworld, mobPhantom, px, py+6, pz+6)
+	startZ := phantom.Z
+	for i := 0; i < 130; i++ {
+		instance.tick()
+	}
+	instance.entityMu.Lock()
+	moved := phantom.Z < startZ
+	instance.entityMu.Unlock()
+	if !moved {
+		t.Fatal("phantom did not fly toward player")
+	}
+	if h, _, _ := player.healthStatus(); h >= maxPlayerHealth {
+		t.Fatal("phantom did not attack player")
+	}
+}

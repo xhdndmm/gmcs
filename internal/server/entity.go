@@ -184,6 +184,7 @@ const (
 	mobRavager
 	mobWither
 	mobElderGuardian
+	mobPhantom
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -216,10 +217,12 @@ type mobStats struct {
 	ageable bool
 	// fireImmune 为 true 表示不会被火/岩浆点燃（原版 Entity.fireImmune）。
 	fireImmune bool
+	// flying 为 true 时使用三维飞行移动（幻翼/恼鬼）。
+	flying bool
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobElderGuardian + 1
+const mobKindCount mobKind = mobPhantom + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -432,6 +435,11 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:elder_guardian", health: 80, walkSpeed: 0.03, followRange: 24, damage: 8,
 		experience: 10, hurtSound: "minecraft:entity.elder_guardian.hurt", deathSound: "minecraft:entity.elder_guardian.death",
 		spawnWeight: 0,
+	},
+	mobPhantom: {
+		name: "minecraft:phantom", health: 20, walkSpeed: 0.08, followRange: 32, damage: 2,
+		experience: 5, hurtSound: "minecraft:entity.phantom.hurt", deathSound: "minecraft:entity.phantom.death",
+		spawnWeight: 0, flying: true,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
@@ -1019,6 +1027,22 @@ func (s *Server) tickMobs(players []*session) {
 					break
 				}
 				fallthrough
+			case mobPhantom:
+				inRange := nearestDistance <= 2.2 && math.Abs(py-m.Y) <= 2
+				if inRange && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
+					m.AttackCooldown = mobAttackWindupTicks
+				}
+				m.WasInRange = inRange
+				if inRange && m.AttackCooldown <= 0 {
+					m.AttackCooldown = mobAttackCooldown
+					attacks = append(attacks, pendingAttack{
+						mobID: m.ID, dim: m.Dim, player: nearest, damage: stats.damage,
+						name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z,
+					})
+				} else if !inRange {
+					attemptedMove = true
+					moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
+				}
 			case mobElderGuardian:
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				if clear && nearestDistance <= 20 {
@@ -1185,6 +1209,9 @@ func (s *Server) tickMobs(players []*session) {
 				delete(s.mobs, id)
 				removals = append(removals, id)
 				continue
+			case stats.flying:
+				// 飞行生物无目标时缓慢盘旋；具体追击由目标分支处理。
+				m.Yaw += 2
 			case stats.aquatic:
 				// 水生生物：在水体内三维游动（受击后加速游动）。
 				swimSpeed := stats.walkSpeed

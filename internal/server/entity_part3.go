@@ -322,3 +322,18 @@ func (s *Server) resolveMobRegistryIDs() {
 		}
 	}
 }
+
+// moveFlyingMobToward 让飞行生物以三维直线靠近目标；不进行方块碰撞，
+// 供幻翼/恼鬼等可穿行于空中的生物使用。
+func (s *Server) moveFlyingMobToward(m *mob, x, y, z, speed float64) bool {
+	dx, dy, dz := x-m.X, y-m.Y, z-m.Z
+	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	if distance < 0.05 {
+		return false
+	}
+	m.X += dx / distance * speed
+	m.Y += dy / distance * speed
+	m.Z += dz / distance * speed
+	m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+	return true
+}
