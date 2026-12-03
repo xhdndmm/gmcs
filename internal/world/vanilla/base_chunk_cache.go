@@ -29,7 +29,8 @@ const baseChunkCacheLimit = 44
 
 func newBaseChunkCache(limit int) *baseChunkCache {
 	return &baseChunkCache{
-		entries: make(map[chunkCoord]*baseChunkEntry),
+		entries: make(map[chunkCoord]*baseChunkEntry, limit),
+		order:   make([]chunkCoord, 0, limit),
 		limit:   limit,
 	}
 }

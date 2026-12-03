@@ -37,8 +37,10 @@ type featureResultCache struct {
 
 func newFeatureResultCache(limit int) *featureResultCache {
 	return &featureResultCache{
-		entries: make(map[chunkCoord]*featureResultEntry),
-		limit:   limit,
+		entries:       make(map[chunkCoord]*featureResultEntry, limit),
+		order:         make([]chunkCoord, 0, limit),
+		preparedOrder: make([]chunkCoord, 0, preparedCacheLimit),
+		limit:         limit,
 	}
 }
 
