@@ -18,7 +18,7 @@ func TestEnderPearlTeleportsAndDamages(t *testing.T) {
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
 	cfg.StartingItems = config.StringList{"minecraft:ender_pearl*2"}
-	instance, _ := joinServer(t, cfg, "Pearler")
+	instance, conn := joinServer(t, cfg, "Pearler")
 	if instance.enderPearlTypeID == 0 {
 		t.Skip("ender pearl entity type missing")
 	}
@@ -31,7 +31,12 @@ func TestEnderPearlTeleportsAndDamages(t *testing.T) {
 		instance.testWorld().SetBlock(baseX, int(spawnY)+dy, baseZ+4, world.StoneBlock)
 	}
 	player.setPlayerPosition(spawnX, spawnY, spawnZ, 0, 0)
-	instance.handleUseItem(player, 0)
+	sendUseItem(t, conn)
+	waitFor(t, func() bool {
+		instance.entityMu.Lock()
+		defer instance.entityMu.Unlock()
+		return len(instance.arrows) > 0
+	}, "ender pearl did not spawn")
 	instance.entityMu.Lock()
 	var projectile *arrowEntity
 	for _, a := range instance.arrows {
