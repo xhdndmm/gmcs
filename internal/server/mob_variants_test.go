@@ -40,3 +40,10 @@ func TestEndermiteType(t *testing.T) {
 		t.Fatal("endermite name incorrect")
 	}
 }
+
+// TestDrownedType 验证溺尸类型与白天燃烧标签。
+func TestDrownedType(t *testing.T) {
+	if mobKinds[mobDrowned].name != "minecraft:drowned" || !burnsInDaylight(mobDrowned) {
+		t.Fatal("drowned type/tag incorrect")
+	}
+}

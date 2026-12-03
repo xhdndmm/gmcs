@@ -461,7 +461,7 @@ func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool
 			// 末地：自然敌对生成只有末影人。
 			kinds = []mobKind{mobEnderman}
 		default:
-			kinds = []mobKind{mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobHusk, mobStray}
+			kinds = []mobKind{mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobHusk, mobStray, mobDrowned}
 		}
 	}
 	total := 0
@@ -908,6 +908,11 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 		return
 	}
 	switch kind {
+	case mobDrowned:
+		spawn("minecraft:rotten_flesh", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		if s.nextRandom()%100 < uint64(11+2*looting) {
+			spawn("minecraft:copper_ingot", 1)
+		}
 	case mobHusk:
 		spawn("minecraft:rotten_flesh", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	case mobZombie:
