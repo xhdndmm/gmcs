@@ -33,3 +33,10 @@ func TestSilverfishType(t *testing.T) {
 		t.Fatal("silverfish spawner mapping incorrect")
 	}
 }
+
+// TestEndermiteType 验证末影螨类型已注册。
+func TestEndermiteType(t *testing.T) {
+	if mobKinds[mobEndermite].name != "minecraft:endermite" {
+		t.Fatal("endermite name incorrect")
+	}
+}

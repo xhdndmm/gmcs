@@ -164,6 +164,7 @@ const (
 	mobStray
 	mobCaveSpider
 	mobSilverfish
+	mobEndermite
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -199,7 +200,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobSilverfish + 1
+const mobKindCount mobKind = mobEndermite + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -316,6 +317,11 @@ var mobKinds = [mobKindCount]mobStats{
 	mobSilverfish: {
 		name: "minecraft:silverfish", health: 8, walkSpeed: 0.1, followRange: 24, damage: 1,
 		experience: 5, hurtSound: "minecraft:entity.silverfish.hurt", deathSound: "minecraft:entity.silverfish.death",
+		spawnWeight: 1,
+	},
+	mobEndermite: {
+		name: "minecraft:endermite", health: 8, walkSpeed: 0.1, followRange: 16, damage: 2,
+		experience: 3, hurtSound: "minecraft:entity.endermite.hurt", deathSound: "minecraft:entity.endermite.death",
 		spawnWeight: 1,
 	}}
 
