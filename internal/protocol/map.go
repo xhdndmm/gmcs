@@ -12,11 +12,12 @@ package protocol
 //	scale      i8
 //	locked     bool
 //	icons      可选：bool present + VarInt count + 每项 MapIcon
-//	colorPatch 可选：bool present + i8 columns + i8 rows + i8 x + i8 z + 颜色字节
+//	colorPatch 可选：首字节 width；0 表示不存在；否则 width、height、
+//	           startX、startY（各 i8）+ VarInt 长度 + 颜色字节。
 //
 // MapIcon：VarInt type + i8 x + i8 z + i8 direction + 可选文本组件。
-// 颜色字节按列优先（x 外层、z 内层）写入 columns×rows 个值；gmcs 的
-// 地图维护 128×128 的当前缩放级别像素。
+// 颜色按行优先（x 变化最快）写入 width×height 个值；gmcs 的地图维护
+// 128×128 的当前缩放级别像素。
 const (
 	// PlayPacketIDMapItemData 是 Map Item Data（官方名 minecraft:map_item_data）。
 	PlayPacketIDMapItemData = 0x31
