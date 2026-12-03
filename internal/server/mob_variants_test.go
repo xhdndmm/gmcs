@@ -12,3 +12,10 @@ func TestHuskDoesNotBurnInDaylight(t *testing.T) {
 		t.Fatal("husk must not burn in daylight")
 	}
 }
+
+// TestStrayBurnsInDaylight 验证流浪者仍属于白天燃烧的亡灵。
+func TestStrayBurnsInDaylight(t *testing.T) {
+	if !burnsInDaylight(mobStray) {
+		t.Fatal("stray must burn in daylight")
+	}
+}
