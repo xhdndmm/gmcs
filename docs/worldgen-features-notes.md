@@ -142,3 +142,26 @@ go test ./internal/world/vanilla -run TestOreTuffMatchesOfficialSnapshot -count=
   格状态/压力的具体取值，而不是 maxGridY 门槛。
 - 下一步需要给官方 `NoiseBasedAquifer.computeSubstance` 做逐坐标 oracle
   （或导出含水层状态快照），再定位格状态或压力差异。
+
+
+## 7. 阶段 5 验证（2026-12-03）
+
+使用官方 1.21.11 服务端无界面生成参考区块（未启动游戏客户端）：
+
+- 纯地形：数据包清空全部群系 `features`/`carvers`，关闭 ore veins，
+  `generate-structures=false`。种子 4321，区块 `(-4..3,-4..3)` 四个区域
+  文件逐方块对比 **0 / 6,291,456**，与 `refbase` 一致。
+- 仅 cave：同一数据包只保留 `carvers: ["minecraft:cave"]`。区块 (0,0)
+  为 42 / 98,304（官方 water → gmcs stone），但 64 个区块合计
+  **24,322 / 6,291,456**；残差主要出现在相邻区块，说明当前 cave 运行时
+  只对齐了出生区块附近，跨区块隧道仍未收敛。
+- cave + cave_extra_underground：区块 (0,0) 为 1,465 / 98,304，64 个区块
+  合计 **64,363 / 6,291,456**。注意 `configured_carver /
+  minecraft:cave_extra_underground` 的 `type` 实际是 `minecraft:cave`，
+  不是独立的 `cave_extra_underground` 类；它的差异来自配置（y 上限、
+  probability）而不是 `ewv` 的特殊填充逻辑。
+- `vancmp` 新增内部诊断路径（当前未提交为独立工具）可直接比较两份官方
+  MCA；本次用它确认 cave_extra 的贡献方向。
+
+结论：基础地形（密度+含水层+表面规则）在本次 64 区块范围已逐方块一致；
+阶段 5 的主要剩余工作集中在跨区块 cave 隧道和结构 Beardifier 接线。
