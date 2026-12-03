@@ -131,3 +131,13 @@ func TestWitherSkeletonAttackAppliesWither(t *testing.T) {
 		t.Fatalf("wither skeleton effect = %+v, ok=%v; want wither 200 tick", effect, ok)
 	}
 }
+
+// TestHoglinKnockbackRange 验证疣猪兽击退强度落在原版范围内。
+func TestHoglinKnockbackRange(t *testing.T) {
+	if h, v := hoglinKnockback(0, 0); h != 0.2 || v != 0 {
+		t.Fatalf("min knockback = %v,%v; want 0.2,0", h, v)
+	}
+	if h, v := hoglinKnockback(1, 1); h != 0.7 || v != 0.5 {
+		t.Fatalf("max knockback = %v,%v; want 0.7,0.5", h, v)
+	}
+}

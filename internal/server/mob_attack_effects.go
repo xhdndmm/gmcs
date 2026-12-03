@@ -57,3 +57,10 @@ func mobAttackEffectFor(kind mobKind, difficulty uint8) (mobAttackEffect, bool) 
 		return mobAttackEffect{}, false
 	}
 }
+
+// hoglinKnockback 返回疣猪兽命中时的水平/垂直击退强度。
+// 对照 HoglinBase.hurt：水平为 (攻击击退 - 目标抗性) × (random×0.5+0.2)，
+// 垂直为 (攻击击退 - 目标抗性) × random×0.5；玩家基础抗性为 0。
+func hoglinKnockback(randomHorizontal, randomVertical float64) (horizontal, vertical float64) {
+	return randomHorizontal*0.5 + 0.2, randomVertical * 0.5
+}

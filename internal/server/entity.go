@@ -1066,6 +1066,16 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 			attack.player.tryWrite(packet)
 		}
 	}
+	if attack.kind == mobHoglin {
+		px, _, pz, _, _ := attack.player.playerPosition()
+		dx, dz := px-attack.x, pz-attack.z
+		if distance := math.Hypot(dx, dz); distance > 1e-3 {
+			horizontal, vertical := hoglinKnockback(
+				float64(s.nextInt(101))/100, float64(s.nextInt(101))/100)
+			attack.player.tryWrite(protocol.EncodeEntityVelocity(attack.player.entityID,
+				dx/distance*horizontal, vertical, dz/distance*horizontal))
+		}
+	}
 }
 
 // absAngleDelta 返回两个角度（度）之间的最小差值（0–180）。
