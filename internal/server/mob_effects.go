@@ -4,12 +4,15 @@
 
 package server
 
-import "gmcs/internal/registry"
+import (
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+)
 
 // applyPotionToMobLocked 把药水的效果施加到生物；调用方持有 entityMu。
 // 瞬间治疗/伤害立即结算，其余效果存入 mob.Effects，由 tickMobEffects 推进。
-// 生物效果目前不向客户端发送 Update Mob Effect（客户端粒子仍是后续工作），
-// 但服务端的中毒/凋零/再生结算与玩家保持一致。
+// 持续效果会生成 Update Mob Effect 包，随箭矢命中/生物 Tick 广播给附近玩家；
+// 客户端粒子仍由客户端根据效果状态播放。
 func (s *Server) applyPotionToMobLocked(m *mob, potionID int32, env *mobEnvironment) {
 	if m == nil || m.Dead || potionID <= 0 {
 		return
@@ -24,6 +27,10 @@ func (s *Server) applyPotionToMobLocked(m *mob, potionID int32, env *mobEnvironm
 			// 生物没有饥饿值；饱和对生物无实际效果。
 		default:
 			applyMobEffectInstance(&m.Effects, effect.ID, effect.Duration, effect.Amplifier)
+			if env != nil {
+				instance := m.Effects[effect.ID]
+				env.packets = append(env.packets, mobEffectPacket(m.ID, effect.ID, instance))
+			}
 		}
 	}
 }
@@ -70,6 +77,7 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 		}
 		if effect.duration <= 0 {
 			effect.active = false
+			env.packets = append(env.packets, protocol.EncodeRemoveMobEffect(m.ID, int32(id)))
 			continue
 		}
 		if effect.nextTick > 0 {
@@ -103,4 +111,14 @@ func mobEffectInterval(id int32) int32 {
 	default:
 		return effectRegenerationInterval
 	}
+}
+
+// mobEffectPacket 构造生物的 Update Mob Effect 包。生物效果不区分环境/图标，
+// 默认可见并显示图标，使客户端能播放原版的药水粒子与 HUD 效果。
+func mobEffectPacket(entityID, effectID int32, effect mobEffectInstance) []byte {
+	flags := uint8(protocol.MobEffectFlagVisible | protocol.MobEffectFlagShowIcon)
+	if effect.ambient {
+		flags |= protocol.MobEffectFlagAmbient
+	}
+	return protocol.EncodeUpdateMobEffect(entityID, effectID, effect.amplifier, effect.duration, flags)
 }

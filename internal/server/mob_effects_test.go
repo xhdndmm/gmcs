@@ -44,3 +44,22 @@ func TestPotionEffectsApplyToMob(t *testing.T) {
 		t.Fatalf("中毒未扣血：start=%v now=%v", startHealth, gotHealth)
 	}
 }
+
+func TestPotionEffectsSendMobEffectPackets(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "MobEffectPacket")
+	x, y, z := instance.spawnPositionFor(world.DimensionOverworld)
+	m := instance.addMob(world.DimensionOverworld, mobZombie, x+2, y, z)
+	if m == nil {
+		t.Fatal("生物生成失败")
+	}
+	env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+	instance.entityMu.Lock()
+	instance.applyPotionToMobLocked(m, registry.PotionPoison+1, &env)
+	instance.entityMu.Unlock()
+	if len(env.packets) == 0 {
+		t.Fatal("施加生物效果后没有生成 Update Mob Effect 包")
+	}
+}
