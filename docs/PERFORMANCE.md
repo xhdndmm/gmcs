@@ -185,7 +185,7 @@ go test ./internal/world -run '^$' -bench BenchmarkWorldPrefetch49 -benchtime=1x
 | 场景 | 时间 | ChunkData | 吞吐 | 进程 Working Set 峰值 |
 | --- | ---: | ---: | ---: | ---: |
 | 1 客户端随机漫游 | 45 s | 152 | ≈3.4 区块/s | ≈387 MiB |
-| 4 客户端随机漫游 | 30 s | 1,211 | ≈40.4 区块/s | ≈479 MiB |
+| 4 客户端随机漫游 | 30 s | 319 | ≈10.6 区块/s | ≈423 MiB |
 
 测试命令：
 
