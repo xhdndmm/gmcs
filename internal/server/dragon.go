@@ -46,6 +46,7 @@ type dragonEntity struct {
 	PerchTicks  int
 	BreathTicks int
 	HealTicks   int
+	BeamTicks   int
 }
 
 const (
@@ -131,9 +132,25 @@ func (s *Server) tickDragon(players []*session) {
 	}
 	x, y, z, yaw := dragon.X, dragon.Y, dragon.Z, dragon.Yaw
 	id := dragon.ID
+	// 每 5 tick 更新水晶光束目标；原版客户端根据 BeamTarget 绘制治疗光束。
+	dragon.BeamTicks++
+	var beamPackets [][]byte
+	if dragon.BeamTicks%5 == 0 {
+		target := [3]int{int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))}
+		for _, crystal := range s.dragonCrystals {
+			if crystal.Dead || crystal.Dim != world.DimensionEnd {
+				continue
+			}
+			beamPackets = append(beamPackets, protocol.EncodeEntityMetadataOptionalBlockPos(
+				crystal.ID, protocol.EntityMetadataEndCrystalBeamTargetIndex, &target))
+		}
+	}
 	s.entityMu.Unlock()
 	packet := protocol.EncodeEntityPositionSync(id, x, y, z, 0, 0, 0, yaw, 0, true)
 	s.broadcastToNearby(world.DimensionEnd, packet, x, z, players)
+	for _, beam := range beamPackets {
+		s.broadcastToNearby(world.DimensionEnd, beam, x, z, players)
+	}
 	if breath {
 		s.dragonBreath(id, x, y, z, players)
 	}
