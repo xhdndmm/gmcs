@@ -57,7 +57,9 @@ type dragonEntity struct {
 }
 
 const (
-	dragonMaxHealth = 200
+	// gameEventWinGame 是 ClientboundGameEvent 的 WIN_GAME 类型（1.21.11 = 4）。
+	gameEventWinGame = 4
+	dragonMaxHealth  = 200
 	// dragonCrystalCount/Radius/Height 对应原版末地黑曜石柱环（近似坐标）。
 	dragonCrystalCount  = 10
 	dragonCrystalRadius = 42.0
@@ -372,6 +374,8 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 	if died {
 		s.broadcastPacket(protocol.EncodeEntityEvent(id, protocol.EntityEventDeath))
 		s.broadcastPacket(protocol.EncodeEntityDestroy([]int32{id}))
+		// 龙死亡后发送 WIN_GAME，客户端显示“结束/制作人员名单”。
+		s.broadcastToNearby(world.DimensionEnd, protocol.EncodeGameEvent(gameEventWinGame, 0), x, z, s.playerSnapshot())
 		s.spawnEndExitPortalAndGateways()
 	}
 }

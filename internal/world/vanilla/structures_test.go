@@ -739,3 +739,13 @@ func TestBuriedTreasureAndShipwreckBuild(t *testing.T) {
 		t.Fatal("shipwreck did not build")
 	}
 }
+
+func TestLocateStrongholdConcentric(t *testing.T) {
+	x, z, ok := LocateStructure(4321, "minecraft:overworld", "minecraft:stronghold", 0, 0, 12)
+	if !ok {
+		t.Fatal("stronghold not located")
+	}
+	if x == 0 && z == 0 {
+		t.Fatal("stronghold returned origin")
+	}
+}

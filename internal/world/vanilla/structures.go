@@ -1010,7 +1010,19 @@ func LocateStructure(seed int64, settingName, structureName string, centerX, cen
 	bestX, bestZ, bestDistance := 0, 0, int(^uint(0)>>1)
 	found := false
 	for setIndex, set := range runtime.sets {
-		if set.Spacing <= 0 || set.PlacementType == "minecraft:concentric_rings" {
+		if set.PlacementType == "minecraft:concentric_rings" {
+			if target == "minecraft:stronghold" {
+				for _, origin := range runtime.ringOriginsWithBiomes(seed, setIndex, set, biomes) {
+					dx, dz := origin[0]-centerX, origin[1]-centerZ
+					distance := dx*dx + dz*dz
+					if distance < bestDistance {
+						bestX, bestZ, bestDistance, found = origin[0], origin[1], distance, true
+					}
+				}
+			}
+			continue
+		}
+		if set.Spacing <= 0 {
 			continue
 		}
 		hasTarget := false

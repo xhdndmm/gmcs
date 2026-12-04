@@ -5,8 +5,11 @@
 package server
 
 import (
+	"bytes"
 	"fmt"
+	"gmcs/internal/item"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -226,5 +229,28 @@ func TestEndPortalActivationAndTravel(t *testing.T) {
 	end := instance.worldFor(world.DimensionEnd)
 	if end.BlockAt(100, endPlatformY-1, 0) != world.ObsidianBlock {
 		t.Fatal("end arrival platform was not built")
+	}
+}
+
+func TestEnderEyePointsToStronghold(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.WorldSeed = 4321
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = instance.testWorld().Close() })
+	player := &session{server: instance, writer: &bytes.Buffer{}}
+	player.setPlayerPosition(0.5, 64, 0.5, 0, 0)
+	eye, err := item.FromName("minecraft:ender_eye", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(0, eye)
+	instance.useEnderEye(player)
+	if out := sessionOutputText(t, player.writer.(*bytes.Buffer).Bytes()); !strings.Contains(out, "要塞") {
+		t.Fatalf("ender eye output = %q", out)
 	}
 }

@@ -62,7 +62,7 @@
 - [~] **WG-10 `Beardifier.ground_level_delta` 与结构地形偏移**
 - [~] **WG-11 `/locate structure` 与结构家族参考矩阵**
   - 已支持 random_spread 结构集查询（含末地城/下界要塞/堡垒遗迹/
-    废弃传送门）；concentric_rings 结构（要塞）仍未纳入
+    废弃传送门）与 concentric_rings 要塞查询；结构家族逐项对拍仍未完成
 
 ### 2.4 基础地形与边界
 
