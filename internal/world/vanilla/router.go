@@ -94,6 +94,12 @@ func NewRouter(data *Data, settingName string, seed int64) (*Router, error) {
 		return nil, err
 	}
 	router.features = features
+	// FeatureSorter 的 sources 必须与当前维度 BiomeSource.possibleBiomes()
+	// 一致，否则下界/末地群系会插到 featureIndex 前面，改变主世界树木的
+	// setFeatureSeed 序号。
+	if source, sourceErr := NewBiomeSource(router); sourceErr == nil {
+		features.buildFeatureOrderFor(source.possibleBiomes())
+	}
 	router.carverReplaceables = make(map[string]struct{}, len(data.CarverReplaceables))
 	for _, name := range data.CarverReplaceables {
 		router.carverReplaceables[name] = struct{}{}

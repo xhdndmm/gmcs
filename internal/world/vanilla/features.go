@@ -21,6 +21,9 @@ type featureRegistry struct {
 	placed        map[string]placedFeature
 	configured    map[string]json.RawMessage
 	biomeFeatures map[string][][]string
+	// featureBiomes 是反向索引：placed feature → 允许出现它的群系集合，
+	// 对应原版 BiomeFilter placement modifier。
+	featureBiomes map[string]map[string]struct{}
 	// featureSteps 是原版 FeatureSorter 对全部群系求出的全局 step 顺序。
 	// 每个 step 内的下标就是 setFeatureSeed 使用的 feature index。
 	featureSteps []featureOrderStep
@@ -453,6 +456,7 @@ func parseFeatureRegistry(data *Data) (*featureRegistry, error) {
 		placed:        make(map[string]placedFeature, len(data.PlacedFeatures)),
 		configured:    data.ConfiguredFeatures,
 		biomeFeatures: make(map[string][][]string, len(data.BiomeFeatures)),
+		featureBiomes: make(map[string]map[string]struct{}, len(data.PlacedFeatures)),
 	}
 	for name, raw := range data.PlacedFeatures {
 		var encoded struct {
@@ -603,6 +607,15 @@ func parseFeatureRegistry(data *Data) (*featureRegistry, error) {
 			return nil, fmt.Errorf("解析群系 %s 的地物列表失败：%w", biome, err)
 		}
 		registry.biomeFeatures[qualify(biome)] = steps
+		for _, names := range steps {
+			for _, name := range names {
+				name = qualify(name)
+				if registry.featureBiomes[name] == nil {
+					registry.featureBiomes[name] = make(map[string]struct{})
+				}
+				registry.featureBiomes[name][qualify(biome)] = struct{}{}
+			}
+		}
 	}
 	registry.buildFeatureOrder()
 	return registry, nil
@@ -614,22 +627,34 @@ func parseFeatureRegistry(data *Data) (*featureRegistry, error) {
 // 3. 对 DAG 做 DFS 后序，反转得到拓扑序；
 // 4. 按 step 分组，组内顺序即 setFeatureSeed 的 index。
 func (r *featureRegistry) buildFeatureOrder() {
-	// 原版 FeatureSorter 的 sources 顺序是群系注册表顺序，不是字母序。
-	// 该顺序决定每个 feature 的全局 index，而 index 直接参与 setFeatureSeed，
-	// 所以必须与官方注册表 ID 顺序一致。
-	biomes := append([]string(nil), registry.SyncEntryNames("minecraft:worldgen/biome")...)
+	// 默认回退到全部注册群系；Router 初始化后会改用当前维度的
+	// BiomeSource.possibleBiomes() 重新构建。
+	r.buildFeatureOrderFor(nil)
+}
+
+// buildFeatureOrderFor 复刻 FeatureSorter.buildFeaturesPerStep 的 sources 集合。
+// 原版 sources 只包含当前 ChunkGenerator 的 BiomeSource.possibleBiomes()，
+// 不是全部世界群系；把下界/末地群系混入会改变 featureIndex 和拓扑序，
+// 进而改变每个地物的 setFeatureSeed index，导致树木等位置整体偏移。
+func (r *featureRegistry) buildFeatureOrderFor(sourceBiomes []string) {
+	biomes := append([]string(nil), sourceBiomes...)
+	if len(biomes) == 0 {
+		biomes = append(biomes, registry.SyncEntryNames("minecraft:worldgen/biome")...)
+	}
 	seen := make(map[string]struct{}, len(biomes))
 	for _, name := range biomes {
 		seen[name] = struct{}{}
 	}
-	extras := make([]string, 0)
-	for name := range r.biomeFeatures {
-		if _, ok := seen[name]; !ok {
-			extras = append(extras, name)
+	if len(sourceBiomes) == 0 {
+		extras := make([]string, 0)
+		for name := range r.biomeFeatures {
+			if _, ok := seen[name]; !ok {
+				extras = append(extras, name)
+			}
 		}
+		sort.Strings(extras)
+		biomes = append(biomes, extras...)
 	}
-	sort.Strings(extras)
-	biomes = append(biomes, extras...)
 
 	type node struct {
 		step    int

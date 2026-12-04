@@ -980,3 +980,13 @@ func TestVegetationPatchFloorAndCeilingOrientation(t *testing.T) {
 		t.Fatalf("ceiling patch 目标 = %q, want moss_block", got)
 	}
 }
+
+func TestOceanFloorHeightmapIgnoresLeaves(t *testing.T) {
+	chunk := NewGeneratedChunk(0, 0, -64, 384)
+	chunk.SetBlock(3, 64, 3, SurfaceBlock{Name: "minecraft:stone"})
+	chunk.SetBlock(3, 65, 3, SurfaceBlock{Name: "minecraft:oak_leaves"})
+	chunk.SetBlock(3, 66, 3, SurfaceBlock{Name: "minecraft:short_grass"})
+	if got := chunkHeightmap(chunk, 3, 3, "OCEAN_FLOOR"); got != 64 {
+		t.Fatalf("OCEAN_FLOOR 高度 = %d, want 64", got)
+	}
+}

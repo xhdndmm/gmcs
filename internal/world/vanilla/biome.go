@@ -206,6 +206,27 @@ func loadBiomeParameters(fileName string) ([]biomeParameterPoint, error) {
 	return points, nil
 }
 
+// possibleBiomes 返回当前维度 BiomeSource 可产生的群系集合（按参数表顺序），
+// 对应原版 BiomeSource.possibleBiomes()，供 FeatureSorter 建立 sources。
+func (b *BiomeSource) possibleBiomes() []string {
+	if b.end {
+		return []string{
+			"minecraft:the_end", "minecraft:end_barrens", "minecraft:end_highlands",
+			"minecraft:end_midlands", "minecraft:small_end_islands",
+		}
+	}
+	result := make([]string, 0, len(b.points))
+	seen := make(map[string]struct{}, len(b.points))
+	for _, point := range b.points {
+		if _, ok := seen[point.biome]; ok {
+			continue
+		}
+		seen[point.biome] = struct{}{}
+		result = append(result, point.biome)
+	}
+	return result
+}
+
 // cloneFor 为并行会话复制群系源：参数点/KD 树/气候表只读共享，
 // cache 与其中的 router/evaluator 指向新会话，避免并发写同一张缓存。
 func (b *BiomeSource) cloneFor(router *Router) *BiomeSource {
