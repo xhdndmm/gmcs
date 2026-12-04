@@ -5,7 +5,9 @@
 package server
 
 import (
+	"io"
 	"math"
+	"net"
 	"testing"
 
 	"gmcs/internal/config"
@@ -88,10 +90,21 @@ func TestChestBoatContainer(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
-	instance, conn := joinServer(t, cfg, "ChestRider")
-	player := findSession(t, instance, "ChestRider")
-	processBarrier(t, conn)
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	w := instance.testWorld()
+	defer w.Close()
+
+	// 不启动服务器读循环：本测试直接验证容器/载具函数，所有会话字段只由
+	// 测试 goroutine 访问。net.Pipe 只用于吞掉同步写包，避免 nil conn。
+	serverConn, clientConn := net.Pipe()
+	defer serverConn.Close()
+	defer clientConn.Close()
+	go func() { _, _ = io.Copy(io.Discard, clientConn) }()
+	player := &session{server: instance, conn: serverConn, writer: serverConn, name: "ChestRider"}
+
 	bx, _, bz := instance.spawnPositionFor(world.DimensionOverworld)
 	x, z := int(math.Floor(bx))+4, int(math.Floor(bz))
 	y := w.SurfaceY(x, z) + 1
@@ -100,6 +113,7 @@ func TestChestBoatContainer(t *testing.T) {
 		t.Fatal("缺少水源")
 	}
 	w.SetBlock(x, y, z, water)
+	player.setPlayerPosition(float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, 0)
 	boat, err := item.FromName("minecraft:oak_chest_boat", 1)
 	if err != nil {
 		t.Fatal(err)
@@ -124,8 +138,6 @@ func TestChestBoatContainer(t *testing.T) {
 	if player.openContainer == nil || player.openContainer.vehicle != v {
 		t.Fatal("箱子船窗口状态错误")
 	}
-	// 不要在测试 goroutine 直接调用 closeContainer：它由会话读循环串行访问，
-	// 测试结束时连接关闭会由读循环清理窗口。这里直接验证下一项放置冲突。
 	// 同一位置已有载具时不能再次叠加。
 	player.inventory.Set(player.selectedHotbarSlot(), boat)
 	if instance.tryPlaceVehicleItem(player, w, player.dimensionID(), "minecraft:oak_chest_boat",
