@@ -83,3 +83,46 @@ func TestVehiclePlacementMountMoveAndDismount(t *testing.T) {
 	}
 	instance.entityMu.Unlock()
 }
+
+func TestChestBoatContainer(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "ChestRider")
+	player := findSession(t, instance, "ChestRider")
+	processBarrier(t, conn)
+	w := instance.testWorld()
+	bx, _, bz := instance.spawnPositionFor(world.DimensionOverworld)
+	x, z := int(math.Floor(bx))+4, int(math.Floor(bz))
+	y := w.SurfaceY(x, z) + 1
+	water, ok := fluidSourceState(waterBlockName)
+	if !ok {
+		t.Fatal("缺少水源")
+	}
+	w.SetBlock(x, y, z, water)
+	boat, err := item.FromName("minecraft:oak_chest_boat", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(player.selectedHotbarSlot(), boat)
+	if !instance.tryPlaceVehicleItem(player, w, player.dimensionID(), "minecraft:oak_chest_boat",
+		protocol.UseItemOn{X: x, Y: y, Z: z, Direction: 1}) {
+		t.Fatal("箱子船放置失败")
+	}
+	instance.entityMu.Lock()
+	var v *vehicle
+	for _, candidate := range instance.vehicles {
+		v = candidate
+	}
+	instance.entityMu.Unlock()
+	if v == nil || len(v.Storage) != 27 {
+		t.Fatalf("箱子船库存 = %d, want 27", len(v.Storage))
+	}
+	if !instance.tryOpenVehicleContainer(player, v.ID) {
+		t.Fatal("箱子船库存未打开")
+	}
+	if player.openContainer == nil || player.openContainer.vehicle != v {
+		t.Fatal("箱子船窗口状态错误")
+	}
+	instance.closeContainer(player, false)
+}

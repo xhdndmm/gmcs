@@ -51,6 +51,8 @@ type vehicle struct {
 	VelX, VelY, VelZ float64
 	OnGround         bool
 	Passenger        *session
+	// Storage 是箱子船的 27 格库存（普通船为 nil）。
+	Storage []item.Stack
 }
 
 func vehicleSpec(itemName string) (vehicleKind, bool) {
@@ -139,6 +141,9 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), TypeID: typeID,
 		Kind: kind, ItemName: name, Dim: dim, X: x, Y: y, Z: z,
 	}
+	if kind == vehicleBoat && strings.Contains(name, "chest_boat") {
+		v.Storage = make([]item.Stack, 27)
+	}
 	s.entityMu.Lock()
 	if s.vehicles == nil {
 		s.vehicles = make(map[int32]*vehicle)
@@ -164,6 +169,42 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
 		}
 	}
+	return true
+}
+
+// tryOpenVehicleContainer 打开箱子船库存。普通船返回 false，由骑乘逻辑处理。
+func (s *Server) tryOpenVehicleContainer(player *session, vehicleID int32) bool {
+	if player.openContainer != nil || player.getOpenCraft() != nil {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	s.entityMu.Lock()
+	v := s.vehicles[vehicleID]
+	if v == nil || v.Kind != vehicleBoat || len(v.Storage) == 0 || v.Dim != player.dimensionID() ||
+		math.Hypot(px-v.X, pz-v.Z) > 4 || math.Abs(py-v.Y) > 3 {
+		s.entityMu.Unlock()
+		return false
+	}
+	container := &containerState{
+		dim: v.Dim, pos: [3]int{int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z))},
+		slots: append([]item.Stack(nil), v.Storage...), viewers: make(map[*session]struct{}), vehicle: v,
+	}
+	if menu, ok := registry.StaticEntryID("minecraft:menu", "minecraft:generic_9x3"); ok {
+		container.def = &containerDef{MenuType: menu, Slots: len(container.slots), Title: "Chest Boat"}
+	}
+	container.viewers[player] = struct{}{}
+	player.openContainer = container
+	player.windowID = player.nextWindowID()
+	player.windowState = 0
+	s.entityMu.Unlock()
+	if container.def == nil {
+		player.openContainer = nil
+		return false
+	}
+	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, container.def.MenuType, container.def.Title)); err != nil {
+		return true
+	}
+	s.sendContainerContent(player, container)
 	return true
 }
 
