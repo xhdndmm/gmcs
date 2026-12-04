@@ -154,7 +154,7 @@ func (s *Server) handlePlayerAttack(attacker *session, targetID int32, px, py, p
 			return
 		}
 	}
-	damage := float32(playerAttackDamage)
+	damage := playerMeleeDamage(attacker)
 	if attacker.isFalling() {
 		damage *= playerCritMultiplier
 	}

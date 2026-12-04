@@ -51,6 +51,8 @@ type vehicle struct {
 	VelX, VelY, VelZ float64
 	OnGround         bool
 	Passenger        *session
+	PaddleLeft       bool
+	PaddleRight      bool
 	// Storage 是箱子船的 27 格库存（普通船为 nil）。
 	Storage []item.Stack
 }
@@ -104,6 +106,21 @@ func (s *Server) broadcastVehicleAdd(v *vehicle) {
 	s.entityMu.Unlock()
 	for _, player := range targets {
 		player.tryWrite(packet)
+	}
+}
+
+// paddlePackets 返回船左右桨状态变化的元数据包。
+func paddlePackets(id int32, left, right bool) [][]byte {
+	return [][]byte{
+		protocol.EncodeEntityMetadataBool(id, protocol.EntityMetadataBoatPaddleLeftIndex, left),
+		protocol.EncodeEntityMetadataBool(id, protocol.EntityMetadataBoatPaddleRightIndex, right),
+	}
+}
+
+// broadcastPaddles 向附近玩家同步船桨动画状态（位置快照在 entityMu 内取得）。
+func (s *Server) broadcastPaddles(dim world.Dimension, id int32, x, z float64, left, right bool) {
+	for _, packet := range paddlePackets(id, left, right) {
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	}
 }
 
@@ -230,11 +247,13 @@ func (s *Server) tryMountVehicle(player *session, vehicleID int32) bool {
 	}
 	v.Passenger = player
 	player.mountedVehicle.Store(v.ID)
+	player.vehicleInput.Store(0)
+	id, dim, x, y, z, yaw := v.ID, v.Dim, v.X, v.Y, v.Z, v.Yaw
 	s.entityMu.Unlock()
-	player.setPlayerPosition(v.X, v.Y+vehicleSeatHeight, v.Z, v.Yaw, player.pitchOrZero())
-	packet := protocol.EncodeSetPassengers(v.ID, []int32{player.entityID})
+	player.setPlayerPosition(x, y+vehicleSeatHeight, z, yaw, player.pitchOrZero())
+	packet := protocol.EncodeSetPassengers(id, []int32{player.entityID})
 	player.tryWrite(packet)
-	s.broadcastToNearby(v.Dim, packet, v.X, v.Z, s.playerSnapshot())
+	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	return true
 }
 
@@ -252,15 +271,23 @@ func (s *Server) clearVehiclePassenger(player *session) {
 	}
 	s.entityMu.Lock()
 	v := s.vehicles[id]
-	if v != nil && v.Passenger == player {
-		v.Passenger = nil
+	var dim world.Dimension
+	var x, z float64
+	if v != nil {
+		dim, x, z = v.Dim, v.X, v.Z
+		if v.Passenger == player {
+			v.Passenger = nil
+			v.PaddleLeft, v.PaddleRight = false, false
+		}
 	}
 	s.entityMu.Unlock()
 	if v == nil {
 		return
 	}
-	packet := protocol.EncodeSetPassengers(v.ID, nil)
-	s.broadcastToNearby(v.Dim, packet, v.X, v.Z, s.playerSnapshot())
+	player.vehicleInput.Store(0)
+	s.broadcastPaddles(dim, id, x, z, false, false)
+	packet := protocol.EncodeSetPassengers(id, nil)
+	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 }
 
 // dismountVehicle 让玩家离开载具并同步 Set Passengers。
@@ -271,17 +298,26 @@ func (s *Server) dismountVehicle(player *session) {
 	}
 	s.entityMu.Lock()
 	v := s.vehicles[id]
-	if v != nil && v.Passenger == player {
-		v.Passenger = nil
+	var dim world.Dimension
+	var x, y, z float64
+	var yaw float32
+	if v != nil {
+		dim, x, y, z, yaw = v.Dim, v.X, v.Y, v.Z, v.Yaw
+		if v.Passenger == player {
+			v.Passenger = nil
+			v.PaddleLeft, v.PaddleRight = false, false
+		}
 	}
 	s.entityMu.Unlock()
 	if v == nil {
 		return
 	}
-	player.setPlayerPosition(v.X, v.Y+0.7, v.Z, v.Yaw, 0)
+	player.vehicleInput.Store(0)
+	s.broadcastPaddles(dim, id, x, z, false, false)
+	player.setPlayerPosition(x, y+0.7, z, yaw, 0)
 	player.resyncPosition()
-	packet := protocol.EncodeSetPassengers(v.ID, nil)
-	s.broadcastToNearby(v.Dim, packet, v.X, v.Z, s.playerSnapshot())
+	packet := protocol.EncodeSetPassengers(id, nil)
+	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 }
 
 // tryAttackVehicle 处理攻击载具：移除实体，掉落载具本身与箱子船内容物。
@@ -363,12 +399,19 @@ func (s *Server) handlePaddleBoat(player *session, entityID int32, left, right b
 		s.entityMu.Unlock()
 		return
 	}
+	changed := v.PaddleLeft != left || v.PaddleRight != right
+	v.PaddleLeft, v.PaddleRight = left, right
 	if left && !right {
 		v.Yaw -= 4
 	} else if right && !left {
 		v.Yaw += 4
 	}
+	dim, x, z := v.Dim, v.X, v.Z
 	s.entityMu.Unlock()
+	if changed {
+		// 船桨动画是实体元数据，客户端据此摆动手臂/桨。
+		s.broadcastPaddles(dim, entityID, x, z, left, right)
+	}
 }
 
 // railInfo 是矿车下方铁轨的方向/动力信息。
@@ -405,6 +448,7 @@ const (
 	minecartMaxRiderSpeed = 0.4
 	minecartMinRollSpeed  = 0.02
 	minecartRailHeight    = 0.0625
+	maxBoatSpeed          = 0.4
 )
 
 // railShapeAxes 解析直轨/坡道的运动轴与坡道朝向。
@@ -542,6 +586,11 @@ func (s *Server) tickVehicles(players []*session) {
 			v.VelZ += math.Cos(angle) * forward * 0.04
 			if v.VelX == 0 && v.VelZ == 0 {
 				v.VelX = float64(s.nextRandom()%3-1) * 0.001
+			}
+			if speed := math.Hypot(v.VelX, v.VelZ); speed > maxBoatSpeed {
+				scale := maxBoatSpeed / speed
+				v.VelX *= scale
+				v.VelZ *= scale
 			}
 			v.X += v.VelX
 			v.Z += v.VelZ

@@ -718,7 +718,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		if dragon.Dim != player.dimensionID() || math.Hypot(px-dragon.X, pz-dragon.Z) > 8 || math.Abs(py-dragon.Y) > 8 {
 			return
 		}
-		s.damageDragon(player, dragon, playerAttackDamage)
+		s.damageDragon(player, dragon, playerMeleeDamage(player))
 		return
 	}
 	m := s.mobs[targetID]
@@ -746,7 +746,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	m.HurtCooldown = mobHurtCooldownTicks
 	held := player.inventory.Get(player.selectedHotbarSlot())
-	damage := float32(playerAttackDamage)
+	damage := playerMeleeDamage(player)
 	// 跳跃暴击：下落中攻击造成 1.5 倍伤害（与原版一致）。
 	if player.isFalling() {
 		damage *= playerCritMultiplier
@@ -832,6 +832,22 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 
 // applySweepAttack 实现横扫之刃：对主目标周围 1×0.25×1 范围内的其他生物
 // 造成 1 + 攻击力×level/(level+1) 的伤害并施加较弱击退。
+// playerMeleeDamage 返回玩家近战基础伤害，包含力量/虚弱效果
+// （原版 MobEffects.STRENGTH +3/级、WEAKNESS -4/级，最低 0）。
+func playerMeleeDamage(player *session) float32 {
+	damage := float32(playerAttackDamage)
+	if level := player.effectLevel(registry.MobEffectStrength); level > 0 {
+		damage += 3 * float32(level)
+	}
+	if level := player.effectLevel(registry.MobEffectWeakness); level > 0 {
+		damage -= 4 * float32(level)
+	}
+	if damage < 0 {
+		return 0
+	}
+	return damage
+}
+
 func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Dimension, targetID int32, targetX, targetY, targetZ, px, pz float64) {
 	level := enchantLevel(held, enchants().sweepingEdge)
 	if level <= 0 || player.sprintingStatus() {
@@ -840,7 +856,7 @@ func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Di
 	if name, ok := registry.ItemName(held.ItemID); !ok || !isSwordItemName(name) {
 		return
 	}
-	damage := float32(1) + float32(playerAttackDamage)*(float32(level)/float32(level+1))
+	damage := float32(1) + playerMeleeDamage(player)*(float32(level)/float32(level+1))
 	type sweepResult struct {
 		kind    mobKind
 		packets [][]byte

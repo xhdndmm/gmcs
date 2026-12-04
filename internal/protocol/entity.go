@@ -221,6 +221,13 @@ func EncodeEntityMetadataByte(id int32, index uint8, value byte) []byte {
 	return append(packet, 0xFF) // 元数据数组结束标记
 }
 
+// EntityMetadataBoatPaddleLeftIndex / Right 是船的两个划桨布尔字段
+// （1.21.11 AbstractBoat.defineSynchedData：基类 0–7 后依次注册左右桨）。
+const (
+	EntityMetadataBoatPaddleLeftIndex  = 8
+	EntityMetadataBoatPaddleRightIndex = 9
+)
+
 // EntityMetadataSlimeSizeIndex 是史莱姆/岩浆怪 Size 字段（索引 16，VarInt）。
 const EntityMetadataSlimeSizeIndex = 16
 

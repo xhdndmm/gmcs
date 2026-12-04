@@ -236,3 +236,38 @@ func TestAttackVehicleDropsStorage(t *testing.T) {
 		t.Fatalf("攻击载具掉落 = %d，want 载具 + 内容物", drops)
 	}
 }
+
+func TestBoatPaddleStateAndReset(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "Paddler")
+	defer conn.Close()
+	player := findSession(t, instance, "Paddler")
+	px, py, pz, _, _ := player.playerPosition()
+	v := &vehicle{
+		ID: 34567, UUID: newEntityUUID(), Kind: vehicleBoat, ItemName: "minecraft:oak_boat",
+		Dim: player.dimensionID(), X: px, Y: py, Z: pz, Passenger: player,
+	}
+	instance.entityMu.Lock()
+	if instance.vehicles == nil {
+		instance.vehicles = make(map[int32]*vehicle)
+	}
+	instance.vehicles[v.ID] = v
+	instance.entityMu.Unlock()
+	player.mountedVehicle.Store(v.ID)
+	instance.handlePaddleBoat(player, v.ID, true, false)
+	instance.entityMu.Lock()
+	if !v.PaddleLeft || v.PaddleRight {
+		instance.entityMu.Unlock()
+		t.Fatalf("左桨状态错误：left=%v right=%v", v.PaddleLeft, v.PaddleRight)
+	}
+	instance.entityMu.Unlock()
+	instance.dismountVehicle(player)
+	instance.entityMu.Lock()
+	if v.PaddleLeft || v.PaddleRight {
+		instance.entityMu.Unlock()
+		t.Fatal("下船后船桨状态未清除")
+	}
+	instance.entityMu.Unlock()
+}

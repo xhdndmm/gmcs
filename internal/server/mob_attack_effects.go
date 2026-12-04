@@ -110,6 +110,12 @@ func mobIgnoresPlayer(m *mob, player *session) bool {
 	return m.Kind == mobPiglin && !m.Angry && playerWearsGoldArmor(player)
 }
 
+// mobMissesInvisiblePlayer 近似原版 Invisibility 的索敌规则：隐身玩家
+// 在 2 格内仍会被发现，距离更远时不会成为新的 AI 目标。
+func mobMissesInvisiblePlayer(player *session, distance float64) bool {
+	return distance > 2 && player.hasEffect(registry.MobEffectInvisibility)
+}
+
 // alertPiglinGroupLocked 让 8 格内的同类猪灵/僵尸猪灵一起激怒。
 // 调用方必须持有 entityMu。对照原版受击后的群体仇恨。
 func (s *Server) alertPiglinGroupLocked(source *mob, kind mobKind) {

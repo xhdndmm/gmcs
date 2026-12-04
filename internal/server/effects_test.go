@@ -303,3 +303,42 @@ func TestMovementEffectModifiers(t *testing.T) {
 		t.Fatal("缓降效果期间仍保持下落伤害跟踪")
 	}
 }
+
+func TestPlayerMeleeEffectDamage(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "StrengthUser")
+	defer conn.Close()
+	player := findSession(t, instance, "StrengthUser")
+	if got := playerMeleeDamage(player); got != playerAttackDamage {
+		t.Fatalf("无效果伤害 = %v，want %d", got, playerAttackDamage)
+	}
+	player.applyEffect(registry.MobEffectStrength, 200, 1, false)
+	if got := playerMeleeDamage(player); got != playerAttackDamage+6 {
+		t.Fatalf("力量 II 伤害 = %v", got)
+	}
+	player.applyEffect(registry.MobEffectWeakness, 200, 1, false)
+	if got := playerMeleeDamage(player); got != playerAttackDamage+6-8 {
+		t.Fatalf("力量 II + 虚弱 II 伤害 = %v", got)
+	}
+}
+
+func TestInvisibilityTargeting(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "InvisibleUser")
+	defer conn.Close()
+	player := findSession(t, instance, "InvisibleUser")
+	if mobMissesInvisiblePlayer(player, 10) {
+		t.Fatal("未隐身时不应跳过索敌")
+	}
+	player.applyEffect(registry.MobEffectInvisibility, 200, 0, false)
+	if !mobMissesInvisiblePlayer(player, 10) {
+		t.Fatal("隐身玩家在远处应跳过索敌")
+	}
+	if mobMissesInvisiblePlayer(player, 1.5) {
+		t.Fatal("隐身玩家在 2 格内仍应可被发现")
+	}
+}
