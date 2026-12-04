@@ -1,13 +1,13 @@
 # Linux 全量测试报告（mi）
 
 > 测试时间：2026-12-05
-> 代码基线：`1fc5541`（测试修复见第 3 节）
+> 代码基线：`5a0d4d8`
 > 主机：`mi`（`.ssh/config`，Ubuntu 22.04，Linux 6.8，8 vCPU，7.7 GiB）
 > 工具链：Go 1.27.4 linux/amd64
 
 ## 1. 普通全量测试
 
-最新复跑（`1fc5541`）：全部包通过；`internal/server` 约 137 秒，
+最新复跑（`5a0d4d8`）：全部包通过；`internal/server` 约 137 秒，
 `internal/world/vanilla` 约 67 秒。
 
 命令：
@@ -49,9 +49,9 @@ go test -race -count=1 -timeout=20m ./...
 结果：全部通过。
 
 ```text
-internal/server                  ok（约 1012 s）
+internal/server                  ok（约 1024 s）
 internal/world                   ok（约 76 s）
-internal/world/vanilla           ok（约 617 s）
+internal/world/vanilla           ok（约 627 s）
 ```
 
 没有 `WARNING: DATA RACE`。

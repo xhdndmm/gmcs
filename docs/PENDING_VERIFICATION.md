@@ -12,7 +12,7 @@
 
 - [x] **Linux race 全量门禁**
   - 已实现：`.github/workflows/ci.yml` 包含 `go test -race -count=1 -timeout=20m ./...`
-  - 已在 `mi` Linux 主机对 `1fc5541` 执行普通全量测试与 `-race` 全量测试，均通过
+  - 已在 `mi` Linux 主机对 `5a0d4d8` 执行普通全量测试与 `-race` 全量测试，均通过
   - 证据：[`TEST_REPORT_MI.md`](TEST_REPORT_MI.md)；GitHub CI 仍可独立复跑
 
 - [ ] **真实 1.21.11 客户端区块流式加载**
