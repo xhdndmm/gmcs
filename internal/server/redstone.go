@@ -239,6 +239,8 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 		s.tickTorch(w, key.dim, pos, state)
 	case name == observerName:
 		s.tickObserver(w, key.dim, pos, state)
+	case name == daylightDetectorName:
+		s.tickDaylightDetector(w, key.dim, pos, state)
 	case name == pistonName || name == stickyPistonName:
 		s.tickPiston(w, key.dim, pos, state)
 	case isDispenserBlockName(name):
@@ -286,6 +288,9 @@ func (s *Server) updateRedstoneAround(dim world.Dimension, x, y, z int) {
 		return
 	}
 	pos := [3]int{x, y, z}
+	if name, _, ok := registry.StateProps(s.blockIfLoaded(w, pos)); ok && name == daylightDetectorName {
+		s.scheduleRedstoneTick(dim, pos, daylightSensorInterval)
+	}
 	origins := append([][3]int{pos}, s.redstonePropagationOrigins(w, pos)...)
 
 	// 种子：每个源自身与六个相邻位置中的红石线。
