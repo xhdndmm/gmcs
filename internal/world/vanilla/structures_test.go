@@ -749,3 +749,36 @@ func TestLocateStrongholdConcentric(t *testing.T) {
 		t.Fatal("stronghold returned origin")
 	}
 }
+
+func TestRemainingCustomStructureBuilders(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name  string
+		build func() *structureStart
+	}{
+		{"igloo", func() *structureStart { return runtime.buildIgloo(4321, 0, 0, router) }},
+		{"mansion", func() *structureStart { return runtime.buildWoodlandMansion(4321, 0, 0, router) }},
+		{"desert_pyramid", func() *structureStart { return runtime.buildDesertPyramid(4321, 0, 0, router) }},
+		{"jungle_temple", func() *structureStart { return runtime.buildJungleTemple(4321, 0, 0, router) }},
+		{"ocean_monument", func() *structureStart { return runtime.buildOceanMonument(4321, 0, 0, router) }},
+		{"ocean_ruin", func() *structureStart { return runtime.buildOceanRuin(4321, 0, 0, router) }},
+		{"swamp_hut", func() *structureStart { return runtime.buildSwampHut(4321, 0, 0, router) }},
+	}
+	for _, c := range cases {
+		start := c.build()
+		if start == nil || len(start.pieces) == 0 {
+			t.Fatalf("%s did not build", c.name)
+		}
+	}
+}

@@ -413,6 +413,27 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	if def.Type == "minecraft:shipwreck" {
 		return r.buildShipwreck(seed, originX, originZ, router)
 	}
+	if def.Type == "minecraft:igloo" {
+		return r.buildIgloo(seed, originX, originZ, router)
+	}
+	if def.Type == "minecraft:woodland_mansion" {
+		return r.buildWoodlandMansion(seed, originX, originZ, router)
+	}
+	if def.Type == "minecraft:desert_pyramid" {
+		return r.buildDesertPyramid(seed, originX, originZ, router)
+	}
+	if def.Type == "minecraft:jungle_temple" {
+		return r.buildJungleTemple(seed, originX, originZ, router)
+	}
+	if def.Type == "minecraft:ocean_monument" {
+		return r.buildOceanMonument(seed, originX, originZ, router)
+	}
+	if def.Type == "minecraft:ocean_ruin" {
+		return r.buildOceanRuin(seed, originX, originZ, router)
+	}
+	if def.Type == "minecraft:swamp_hut" {
+		return r.buildSwampHut(seed, originX, originZ, router)
+	}
 	if def.Type != "minecraft:jigsaw" || def.StartPool == "" {
 		return nil
 	}

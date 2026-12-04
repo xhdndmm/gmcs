@@ -109,18 +109,18 @@
 - [~] `minecraft:ancient_city`（`minecraft:jigsaw`，已接入生成路径，精确度未验证）
 - [~] `minecraft:bastion_remnant`（`minecraft:jigsaw`，已接入生成路径，精确度未验证）
 - [~] `minecraft:buried_treasure`（`minecraft:buried_treasure`，单箱/战利品已接入）
-- [ ] `minecraft:desert_pyramid`（`minecraft:desert_pyramid`，无专用生成器/模板拼装）
+- [~] `minecraft:desert_pyramid`（`minecraft:desert_pyramid`，程序化生成已接入）
 - [~] `minecraft:end_city`（`minecraft:end_city`，已接入生成路径，精确度未验证）
 - [~] `minecraft:fortress`（`minecraft:fortress`，程序化主桥/房间/刷怪笼已接入，未逐方块对拍）
-- [ ] `minecraft:igloo`（`minecraft:igloo`，无专用生成器/模板拼装）
-- [ ] `minecraft:jungle_pyramid`（`minecraft:jungle_temple`，无专用生成器/模板拼装）
-- [ ] `minecraft:mansion`（`minecraft:woodland_mansion`，无专用生成器/模板拼装）
+- [~] `minecraft:igloo`（`minecraft:igloo`，官方模板已接入）
+- [~] `minecraft:jungle_pyramid`（`minecraft:jungle_temple`，程序化生成已接入）
+- [~] `minecraft:mansion`（`minecraft:woodland_mansion`，官方模板已接入）
 - [~] `minecraft:mineshaft`（`minecraft:mineshaft`，已接入生成路径，精确度未验证）
 - [~] `minecraft:mineshaft_mesa`（`minecraft:mineshaft`，已接入生成路径，精确度未验证）
-- [ ] `minecraft:monument`（`minecraft:ocean_monument`，无专用生成器/模板拼装）
+- [~] `minecraft:monument`（`minecraft:ocean_monument`，程序化生成已接入）
 - [~] `minecraft:nether_fossil`（`minecraft:nether_fossil`，官方化石模板已接入，高度/群系未逐项对拍）
-- [ ] `minecraft:ocean_ruin_cold`（`minecraft:ocean_ruin`，无专用生成器/模板拼装）
-- [ ] `minecraft:ocean_ruin_warm`（`minecraft:ocean_ruin`，无专用生成器/模板拼装）
+- [~] `minecraft:ocean_ruin_cold`（`minecraft:ocean_ruin`，程序化生成已接入）
+- [~] `minecraft:ocean_ruin_warm`（`minecraft:ocean_ruin`，程序化生成已接入）
 - [~] `minecraft:pillager_outpost`（`minecraft:jigsaw`，已接入生成路径，精确度未验证）
 - [~] `minecraft:ruined_portal`（`minecraft:ruined_portal`，官方模板已接入，setup 变体未逐项对拍）
 - [~] `minecraft:ruined_portal_desert`（`minecraft:ruined_portal`，官方模板已接入，setup 变体未逐项对拍）
@@ -132,7 +132,7 @@
 - [~] `minecraft:shipwreck`（`minecraft:shipwreck`，官方模板已接入）
 - [~] `minecraft:shipwreck_beached`（`minecraft:shipwreck`，官方模板已接入）
 - [~] `minecraft:stronghold`（`minecraft:stronghold`，已接入生成路径，精确度未验证）
-- [ ] `minecraft:swamp_hut`（`minecraft:swamp_hut`，无专用生成器/模板拼装）
+- [~] `minecraft:swamp_hut`（`minecraft:swamp_hut`，程序化生成已接入）
 - [~] `minecraft:trail_ruins`（`minecraft:jigsaw`，已接入生成路径，精确度未验证）
 - [~] `minecraft:trial_chambers`（`minecraft:jigsaw`，已接入生成路径，精确度未验证）
 - [~] `minecraft:village_desert`（`minecraft:jigsaw`，已接入生成路径，精确度未验证）
