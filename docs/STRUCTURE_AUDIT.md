@@ -1,6 +1,6 @@
 # 结构完成性审计
 
-> 基线：`dbeb278`。覆盖 34 个 1.21.11 官方结构。
+> 基线：`81d4ef6`。覆盖 34 个 1.21.11 官方结构。
 
 状态：`[x]` 完整；`[~]` 已接入但未逐结构/逐方块对拍；`[ ]` 无生成路径。
 
@@ -49,3 +49,11 @@
 - `[ ]` 无生成路径：0
 
 > 结构“已接入”不等于逐方块完成；需要官方结构参考世界逐项对拍。
+
+## 验证
+
+- `TestAllOfficialStructuresBuild`：34 个结构定义均有生成路径；自定义结构直接构建非空。
+- `TestRemainingCustomStructureBuilders`：雪屋、林地府邸、沙漠神殿、丛林神庙、海底神殿、海底废墟、沼泽小屋。
+- `TestBuriedTreasureAndShipwreckBuild`：埋藏宝藏、沉船。
+- `TestBastionRemnantUsesJigsawRuntime`：堡垒遗迹实际选中 jigsaw 模板。
+- 当前没有任何结构通过完整逐方块参考验收。
