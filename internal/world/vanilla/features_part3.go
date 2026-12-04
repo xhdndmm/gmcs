@@ -194,12 +194,18 @@ type featurePosition struct {
 //
 // 原版 OreFeature 会在 WorldGenRegion 的 3×3 范围内放置矿石，中心区块自己
 // 的矿脉可以延伸到相邻区块；只在中心区块内裁切会丢失这些方块。
+type featureChunkView interface {
+	BlockAt(x, y, z int) SurfaceBlock
+	OceanFloorHeight(x, z int) int
+}
+
 type featureWorld struct {
 	router *Router
 	source *GeneratedChunk
 	// chunks 是中心区块 3×3 邻域的固定槽位（dx/dz 各 -1..1）。
 	// 地物高度/海洋底面查询非常频繁，用数组避免每次 hash map 查找。
-	chunks [3][3]*GeneratedChunk
+	// 邻域快照使用紧凑 baseChunk；中心区块仍使用可修改的 GeneratedChunk。
+	chunks [3][3]featureChunkView
 }
 
 func (r *Router) newFeatureWorld(source *GeneratedChunk) *featureWorld {
@@ -221,7 +227,7 @@ func (w *featureWorld) coversChunk(x, z int) bool {
 	return absFeatureInt((x>>4)-w.source.ChunkX) <= 1 && absFeatureInt((z>>4)-w.source.ChunkZ) <= 1
 }
 
-func (w *featureWorld) chunkAt(x, z int) *GeneratedChunk {
+func (w *featureWorld) chunkAt(x, z int) featureChunkView {
 	sx, sz, ok := w.chunkSlot(x, z)
 	if !ok {
 		return nil
@@ -230,7 +236,7 @@ func (w *featureWorld) chunkAt(x, z int) *GeneratedChunk {
 		return chunk
 	}
 	key := chunkCoord{x: x >> 4, z: z >> 4}
-	chunk := w.router.baseChunkCache.getOrGenerate(key, func() *GeneratedChunk {
+	chunk := w.router.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
 		generated, _, err := w.router.generateBaseChunk(key.x, key.z)
 		if err != nil {
 			return nil
@@ -275,7 +281,7 @@ func (w *featureWorld) OceanFloorHeight(x, z int) int {
 	if chunk == nil {
 		return w.source.MinY - 1
 	}
-	return chunk.oceanHeights[(z-chunk.MinZ)*16+(x-chunk.MinX)]
+	return chunk.OceanFloorHeight(x, z)
 }
 
 // applyPlacedFeature 按原版 PlacedFeature.placeWithContext 的惰性 Stream 语义

@@ -13,18 +13,18 @@ func TestBaseChunkCacheLRU(t *testing.T) {
 	c := &GeneratedChunk{ChunkX: 2, ChunkZ: 0}
 	cache.put(chunkCoord{x: 0, z: 0}, a)
 	cache.put(chunkCoord{x: 1, z: 0}, b)
-	if got := cache.get(chunkCoord{x: 0, z: 0}); got != a {
+	if got := cache.getCompact(chunkCoord{x: 0, z: 0}); got == nil || got.chunkX != a.ChunkX {
 		t.Fatal("cache miss for a")
 	}
 	// a 刚被访问；插入 c 应淘汰最久未使用的 b。
 	cache.put(chunkCoord{x: 2, z: 0}, c)
-	if got := cache.get(chunkCoord{x: 0, z: 0}); got != a {
+	if got := cache.getCompact(chunkCoord{x: 0, z: 0}); got == nil || got.chunkX != a.ChunkX {
 		t.Fatal("recently used a was evicted")
 	}
-	if got := cache.get(chunkCoord{x: 1, z: 0}); got != nil {
+	if got := cache.getCompact(chunkCoord{x: 1, z: 0}); got != nil {
 		t.Fatal("least recently used b was retained")
 	}
-	if got := cache.get(chunkCoord{x: 2, z: 0}); got != c {
+	if got := cache.getCompact(chunkCoord{x: 2, z: 0}); got == nil || got.chunkX != c.ChunkX {
 		t.Fatal("cache miss for c")
 	}
 }
