@@ -404,6 +404,9 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	if def.Type == "minecraft:nether_fossil" {
 		return r.buildNetherFossil(seed, originX, originZ)
 	}
+	if def.Type == "minecraft:ruined_portal" {
+		return r.buildRuinedPortal(seed, originX, originZ, router)
+	}
 	if def.Type != "minecraft:jigsaw" || def.StartPool == "" {
 		return nil
 	}

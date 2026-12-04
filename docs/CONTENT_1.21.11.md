@@ -29,7 +29,7 @@
 ## 1. 维度与世界
 
 - [x] **主世界**：噪声/密度/表面/雕刻器/群系/结构运行时；树木与结构残差未清零
-- [~] **下界**：地形/群系/地物/传送门；下界要塞与堡垒遗迹未全部完成
+- [~] **下界**：地形/群系/地物/传送门/下界要塞/下界化石/废弃传送门；堡垒遗迹仍依赖通用 jigsaw
 - [~] **末地**：地形/末地城/末影龙/折跃门；龙 AI、外岛与逐方块未对齐
 
 ## 2. 群系（65）
@@ -122,13 +122,13 @@
 - [ ] `minecraft:ocean_ruin_cold`（`minecraft:ocean_ruin`，无专用生成器/模板拼装）
 - [ ] `minecraft:ocean_ruin_warm`（`minecraft:ocean_ruin`，无专用生成器/模板拼装）
 - [~] `minecraft:pillager_outpost`（`minecraft:jigsaw`，已接入生成路径，精确度未验证）
-- [ ] `minecraft:ruined_portal`（`minecraft:ruined_portal`，无专用生成器/模板拼装）
-- [ ] `minecraft:ruined_portal_desert`（`minecraft:ruined_portal`，无专用生成器/模板拼装）
-- [ ] `minecraft:ruined_portal_jungle`（`minecraft:ruined_portal`，无专用生成器/模板拼装）
-- [ ] `minecraft:ruined_portal_mountain`（`minecraft:ruined_portal`，无专用生成器/模板拼装）
-- [ ] `minecraft:ruined_portal_nether`（`minecraft:ruined_portal`，无专用生成器/模板拼装）
-- [ ] `minecraft:ruined_portal_ocean`（`minecraft:ruined_portal`，无专用生成器/模板拼装）
-- [ ] `minecraft:ruined_portal_swamp`（`minecraft:ruined_portal`，无专用生成器/模板拼装）
+- [~] `minecraft:ruined_portal`（`minecraft:ruined_portal`，官方模板已接入，setup 变体未逐项对拍）
+- [~] `minecraft:ruined_portal_desert`（`minecraft:ruined_portal`，官方模板已接入，setup 变体未逐项对拍）
+- [~] `minecraft:ruined_portal_jungle`（`minecraft:ruined_portal`，官方模板已接入，setup 变体未逐项对拍）
+- [~] `minecraft:ruined_portal_mountain`（`minecraft:ruined_portal`，官方模板已接入，setup 变体未逐项对拍）
+- [~] `minecraft:ruined_portal_nether`（`minecraft:ruined_portal`，官方模板已接入，setup 变体未逐项对拍）
+- [~] `minecraft:ruined_portal_ocean`（`minecraft:ruined_portal`，官方模板已接入，setup 变体未逐项对拍）
+- [~] `minecraft:ruined_portal_swamp`（`minecraft:ruined_portal`，官方模板已接入，setup 变体未逐项对拍）
 - [ ] `minecraft:shipwreck`（`minecraft:shipwreck`，无专用生成器/模板拼装）
 - [ ] `minecraft:shipwreck_beached`（`minecraft:shipwreck`，无专用生成器/模板拼装）
 - [~] `minecraft:stronghold`（`minecraft:stronghold`，已接入生成路径，精确度未验证）

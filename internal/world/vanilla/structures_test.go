@@ -647,3 +647,25 @@ func TestNetherFossilUsesOfficialTemplate(t *testing.T) {
 		t.Fatalf("unexpected fossil template %q", got)
 	}
 }
+
+func TestRuinedPortalUsesOfficialTemplate(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:nether", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := runtime.buildRuinedPortal(4321, 0, 0, router)
+	if start == nil || len(start.pieces) != 1 || start.pieces[0].template == nil {
+		t.Fatal("ruined portal did not build")
+	}
+	if !strings.HasPrefix(start.pieces[0].templateName, "minecraft:ruined_portal/") {
+		t.Fatalf("unexpected ruined portal template %q", start.pieces[0].templateName)
+	}
+}

@@ -139,3 +139,30 @@ func (r *structureRuntime) buildNetherFossil(seed int64, originX, originZ int) *
 	piece := makePiece(r, name, template, x, y, z, rotation, mirror, "", random)
 	return &structureStart{pieces: []structurePiece{piece}}
 }
+
+// buildRuinedPortal 使用官方 ruined_portal/*.nbt 模板生成废弃传送门。
+// 原版会根据 setup 选择地下/地表、巨型/普通、黑石替换和藤蔓等变体；
+// 这里使用模板本身，并固定在地表高度附近，确保结构、框架和战利品箱可见。
+func (r *structureRuntime) buildRuinedPortal(seed int64, originX, originZ int, router *Router) *structureStart {
+	random := newLegacyRandom(seed + int64(originX)*341873128712 + int64(originZ)*132897987541)
+	name := "minecraft:ruined_portal/portal_1"
+	if random.nextIntBounded(5) == 0 {
+		name = fmt.Sprintf("minecraft:ruined_portal/giant_portal_%d", 1+random.nextIntBounded(3))
+	} else {
+		name = fmt.Sprintf("minecraft:ruined_portal/portal_%d", 1+random.nextIntBounded(10))
+	}
+	template, err := r.data.ParsedTemplate(name)
+	if err != nil || template == nil {
+		return nil
+	}
+	x := originX*16 + 8
+	z := originZ*16 + 8
+	y := r.startHeight(router, structureDefinition{Type: "minecraft:ruined_portal"}, x, z)
+	if y < 32 || y > 110 {
+		y = 64
+	}
+	rotation := templateRotation(random.nextIntBounded(4))
+	mirror := random.nextBoolean()
+	piece := makePiece(r, name, template, x, y, z, rotation, mirror, "", random)
+	return &structureStart{pieces: []structurePiece{piece}}
+}
