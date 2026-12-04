@@ -930,22 +930,45 @@ func (s *Server) lootingExtra(level int32) int32 {
 	return int32(s.nextRandom() % uint64(level+1))
 }
 
+// spawnMobLootItem 在生物死亡位置生成一件掉落物（带随机水平速度）。
+func (s *Server) spawnMobLootItem(dim world.Dimension, x, y, z float64, name string, count int32) {
+	if count <= 0 {
+		return
+	}
+	stack, err := item.FromName(name, count)
+	if err != nil {
+		return
+	}
+	vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+	vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+	s.spawnItem(dim, stack, x, y+0.5, z, vx, 0.2, vz, mobDropPickupDelay)
+}
+
+// chargedCreeperHead 返回被充能苦力怕炸死的生物对应的头颅；
+// 原版由 Creeper.killedEntity 查询 charged_creeper/root 掉落表。
+func chargedCreeperHead(kind mobKind) string {
+	switch kind {
+	case mobZombie:
+		return "minecraft:zombie_head"
+	case mobSkeleton:
+		return "minecraft:skeleton_skull"
+	case mobCreeper:
+		return "minecraft:creeper_head"
+	case mobWitherSkeleton:
+		return "minecraft:wither_skeleton_skull"
+	case mobPiglin:
+		return "minecraft:piglin_head"
+	}
+	return ""
+}
+
 // dropMobLoot 生成生物的掉落物（与原版大致一致：0–2 个常规掉落；
 // 僵尸的稀有掉落铁锭/胡萝卜/土豆概率 2.5% + 1%×抢夺等级；
 // 蜘蛛 1/3 掉落蜘蛛眼）。抢夺等级附加在原版掉落表上：
 // 常规掉落 + uniform(0..等级)，蜘蛛眼同样附加。
 func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64, looting int32, baby bool) {
 	spawn := func(name string, count int32) {
-		if count <= 0 {
-			return
-		}
-		stack, err := item.FromName(name, count)
-		if err != nil {
-			return
-		}
-		vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
-		vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
-		s.spawnItem(dim, stack, x, y+0.5, z, vx, 0.2, vz, mobDropPickupDelay)
+		s.spawnMobLootItem(dim, x, y, z, name, count)
 	}
 	// 原版动物战利品表带 is_baby 条件：幼年个体不掉落物品。
 	if baby && mobKinds[kind].passive {

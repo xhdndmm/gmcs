@@ -114,7 +114,7 @@ func TestMobGriefingPreventsCreeperBlockDamage(t *testing.T) {
 	}
 	instance.testWorld().SetBlock(bx, by, bz, stone)
 	instance.rules.mobGriefing.Store(false)
-	instance.explode(player.dimensionID(), float64(bx)+0.5, float64(by)+0.5, float64(bz)+0.5, 1, 1, "Creeper")
+	instance.explode(player.dimensionID(), float64(bx)+0.5, float64(by)+0.5, float64(bz)+0.5, 1, 1, "Creeper", false)
 	if got := instance.testWorld().BlockAt(bx, by, bz); got != stone {
 		t.Fatalf("mobGriefing=false destroyed block: %d", got)
 	}

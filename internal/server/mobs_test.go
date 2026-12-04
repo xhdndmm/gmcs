@@ -443,7 +443,7 @@ func TestExplosionDamagesMobsAndItems(t *testing.T) {
 	initialVel := dropEntity.VelX + dropEntity.VelY + dropEntity.VelZ
 	instance.entityMu.Unlock()
 
-	instance.explode(world.DimensionOverworld, spawnX, float64(spawnY)+0.5, spawnZ, 3, 24, "Creeper")
+	instance.explode(world.DimensionOverworld, spawnX, float64(spawnY)+0.5, spawnZ, 3, 24, "Creeper", false)
 
 	instance.entityMu.Lock()
 	nearHealth := float32(-1)

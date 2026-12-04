@@ -225,6 +225,6 @@ func (s *Server) tickTnts(players []*session) {
 	}
 	for _, blast := range blasts {
 		s.broadcastToNearby(blast.dim, protocol.EncodeEntityDestroy([]int32{blast.id}), blast.x, blast.z, players)
-		s.explode(blast.dim, blast.x, blast.y+0.06125, blast.z, tntExplosionRadius, tntExplosionPower, "TNT")
+		s.explode(blast.dim, blast.x, blast.y+0.06125, blast.z, tntExplosionRadius, tntExplosionPower, "TNT", false)
 	}
 }

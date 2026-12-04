@@ -1510,7 +1510,7 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, explosion := range explosions {
 		radius, power := creeperExplosionStats(explosion.charged)
-		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, radius, power, "Creeper")
+		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, radius, power, "Creeper", explosion.charged)
 	}
 	for _, birth := range births {
 		child := s.addMob(birth.dim, birth.kind, birth.x, birth.y, birth.z)

@@ -541,7 +541,7 @@ func (s *Server) tickArrows(players []*session) {
 		}
 	}
 	for _, explosion := range explosions {
-		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, 2, 1, "Ghast")
+		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, 2, 1, "Ghast", false)
 	}
 	for _, drop := range drops {
 		var stack item.Stack
@@ -637,7 +637,7 @@ func (s *Server) tickArrows(players []*session) {
 
 // explode 结算一次爆炸：销毁方块、广播爆炸包与更新，并对玩家造成伤害与击退。
 // 方块销毁为简化模型：无掉落、跳过爆炸抗性方块（见 explosionResistantBlocks）。
-func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, power float32, sourceName string) {
+func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, power float32, sourceName string, chargedCreeper bool) {
 	w := s.worldFor(dim)
 	// mobGriefing=false 时苦力怕仍造成伤害/击退，但不破坏方块（原版 Creeper）。
 	destroyBlocks := (sourceName != "Creeper" && sourceName != "Ghast") || s.rules.mobGriefing.Load()
@@ -751,7 +751,7 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 			float64(knockX/norm)*float64(scale), float64(scale)*0.5, float64(knockZ/norm)*float64(scale)))
 	}
 	// 范围内的生物同样受到爆炸伤害；掉落物被炸飞（不销毁）。
-	s.damageMobsInExplosion(dim, x, y, z, float32(damageRadius), power)
+	s.damageMobsInExplosion(dim, x, y, z, float32(damageRadius), power, chargedCreeper)
 	s.knockbackItemsInExplosion(dim, x, y, z, float32(damageRadius))
 }
 
@@ -864,19 +864,23 @@ func (s *Server) destroyBlockByExplosion(dim world.Dimension, w *world.World, x,
 }
 
 // damageMobsInExplosion 对爆炸范围内的生物结算伤害（按距离线性衰减），
-// 死亡时走正常的死亡动画与掉落流程。
-func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, damageRadius, power float32) {
+// 死亡时走正常的死亡动画与掉落流程。chargedCreeper 为 true 时，每只
+// 充能苦力怕最多额外掉落一个对应头颅（原版 Creeper.killedEntity 的
+// charged_creeper/root 掉落表）。
+func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, damageRadius, power float32, chargedCreeper bool) {
 	type result struct {
 		dim     world.Dimension
 		kind    mobKind
 		packets [][]byte
 		drop    bool
+		head    string
 		baby    bool
 		lootX   float64
 		lootY   float64
 		lootZ   float64
 	}
 	var results []result
+	headDropped := false
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
 		if m.Dim != dim || m.Dead {
@@ -908,6 +912,12 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 			)
 			entry.drop = true
 			entry.lootX, entry.lootY, entry.lootZ = m.X, m.Y, m.Z
+			if chargedCreeper && !headDropped {
+				if head := chargedCreeperHead(m.Kind); head != "" {
+					entry.head = head
+					headDropped = true
+				}
+			}
 		}
 		results = append(results, entry)
 	}
@@ -918,6 +928,9 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 		}
 		if entry.drop {
 			s.dropMobLoot(entry.kind, entry.dim, entry.lootX, entry.lootY, entry.lootZ, 0, entry.baby)
+			if entry.head != "" {
+				s.spawnMobLootItem(entry.dim, entry.lootX, entry.lootY, entry.lootZ, entry.head, 1)
+			}
 		}
 	}
 }
