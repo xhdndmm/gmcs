@@ -398,7 +398,7 @@ func (s *Server) handleTeleportCommand(player *session, source commandSource, ar
 	fields := strings.Fields(argument)
 	switch len(fields) {
 	case 1:
-		destination, err := s.findCommandTarget(player, fields[0])
+		destination, err := s.findCommandTargetFrom(player, source, fields[0])
 		if err != nil {
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return
@@ -413,7 +413,7 @@ func (s *Server) handleTeleportCommand(player *session, source commandSource, ar
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return
 		}
-		destination, err := s.findCommandTarget(player, fields[1])
+		destination, err := s.findCommandTargetFrom(player, source, fields[1])
 		if err != nil {
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return
@@ -1281,9 +1281,16 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		if current == 1 {
 			return targetNames()
 		}
-	case "kick", "clear", "kill":
+	case "kick", "kill":
 		if current == 0 {
 			return targetNames()
+		}
+	case "clear":
+		if current == 0 {
+			return targetNames()
+		}
+		if current == 1 {
+			return append([]string{"*"}, strip(registry.ItemNames())...)
 		}
 	case "tp":
 		if current == 0 || current == 1 {

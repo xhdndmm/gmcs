@@ -248,7 +248,11 @@ func parseSelectorDistance(text string) (float64, float64, error) {
 
 // findCommandTarget 解析必须恰好一个玩家的目标参数。
 func (s *Server) findCommandTarget(source *session, text string) (*session, error) {
-	targets, err := s.resolveCommandTargets(source, text)
+	return s.findCommandTargetFrom(source, commandSourceForSession(source), text)
+}
+
+func (s *Server) findCommandTargetFrom(source *session, sourceContext commandSource, text string) (*session, error) {
+	targets, err := s.resolveCommandTargetsFrom(source, sourceContext, text)
 	if err != nil {
 		return nil, err
 	}
