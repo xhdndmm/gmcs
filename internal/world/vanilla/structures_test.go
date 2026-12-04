@@ -669,3 +669,47 @@ func TestRuinedPortalUsesOfficialTemplate(t *testing.T) {
 		t.Fatalf("unexpected ruined portal template %q", start.pieces[0].templateName)
 	}
 }
+
+func TestBastionRemnantUsesJigsawRuntime(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:nether", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	biomes, err := router.Biomes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	setIndex := -1
+	for i, set := range runtime.sets {
+		for _, structure := range set.Structures {
+			if structure.Name == "minecraft:bastion_remnant" {
+				setIndex = i
+				break
+			}
+		}
+		if setIndex >= 0 {
+			break
+		}
+	}
+	if setIndex < 0 {
+		t.Fatal("bastion_remnant structure set missing")
+	}
+	for seed := int64(1); seed < 200; seed++ {
+		start := runtime.buildStart(seed, setIndex, 0, 0, biomes, router)
+		if start == nil || len(start.pieces) == 0 {
+			continue
+		}
+		if strings.HasPrefix(start.pieces[0].templateName, "minecraft:bastion/") {
+			return
+		}
+	}
+	t.Fatal("bastion remnant did not produce a bastion template")
+}
