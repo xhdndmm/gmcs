@@ -81,6 +81,7 @@ var mobNeutralKinds = [mobKindCount]bool{
 	mobBee:             true,
 	mobGoat:            true,
 	mobLlama:           true,
+	mobTraderLlama:     true,
 	mobPanda:           true,
 	mobPolarBear:       true,
 	mobWolf:            true,

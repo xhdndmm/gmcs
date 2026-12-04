@@ -720,6 +720,7 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 - [docs/CONTENT_EVIDENCE.md](CONTENT_EVIDENCE.md)：1.21.11 内容实现位置索引
 - [docs/DIMENSION_AUDIT.md](DIMENSION_AUDIT.md)：主世界/下界/末地逐维度完成性
 - [docs/FRIENDLY_MOBS_AUDIT.md](FRIENDLY_MOBS_AUDIT.md)：友好生物完成性
+- [docs/NEUTRAL_MOBS_AUDIT.md](NEUTRAL_MOBS_AUDIT.md)：中立生物完成性
 - [docs/UNFINISHED_TEST_REPORT.md](UNFINISHED_TEST_REPORT.md)：未完成内容测试报告
 - [docs/TEST_REPORT_MI.md](TEST_REPORT_MI.md)：Linux mi 全量/race 测试报告
 - [docs/FEATURE_AUDIT.md](FEATURE_AUDIT.md)：204 个群系 placed_feature 逐项审计
