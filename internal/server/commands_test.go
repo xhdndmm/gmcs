@@ -83,6 +83,9 @@ func TestHandleCommand(t *testing.T) {
 	if output := run("/say hello world"); !strings.Contains(output, "[Server] hello world") {
 		t.Fatalf("say output unexpected: %q", output)
 	}
+	if output := run(`/say "hello world"`); !strings.Contains(output, "[Server] hello world") || strings.Contains(output, `\"hello`) {
+		t.Fatalf("quoted say output unexpected: %q", output)
+	}
 	if output := run("/say"); !strings.Contains(output, "用法") {
 		t.Fatalf("say without argument should show usage: %q", output)
 	}

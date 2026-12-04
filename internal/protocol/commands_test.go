@@ -149,3 +149,48 @@ func TestParseChangeGameMode(t *testing.T) {
 		t.Fatal("expected wrong packet ID to be rejected")
 	}
 }
+
+func TestEncodeDeclareCommandsEntityProperties(t *testing.T) {
+	packet := EncodeDeclareCommands([]CommandDef{{
+		Name: "tp",
+		Args: []CommandArg{{
+			Name: "targets", Parser: EntityParser, Executable: true,
+			Properties: []byte{2},
+		}},
+	}})
+	offset := 0
+	_, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeCount, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || nodeCount != 3 {
+		t.Fatalf("node count = %d (err=%v)", nodeCount, err)
+	}
+	// root
+	offset++ // flags
+	childCount, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || childCount != 1 {
+		t.Fatalf("root children = %d (err=%v)", childCount, err)
+	}
+	_, offset, _ = decodeVarIntAt(packet, offset)
+	// tp literal
+	offset++
+	childCount, offset, err = decodeVarIntAt(packet, offset)
+	if err != nil || childCount != 1 {
+		t.Fatalf("tp children = %d (err=%v)", childCount, err)
+	}
+	_, offset, _ = decodeVarIntAt(packet, offset)
+	_, offset, _ = readStringAt(packet, offset)
+	// targets argument
+	offset++
+	_, offset, _ = decodeVarIntAt(packet, offset)
+	_, offset, _ = readStringAt(packet, offset)
+	parser, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || parser != EntityParser {
+		t.Fatalf("parser = %d (err=%v), want %d", parser, err, EntityParser)
+	}
+	if offset >= len(packet) || packet[offset] != 2 {
+		t.Fatalf("entity flags = %v", packet[offset:])
+	}
+}

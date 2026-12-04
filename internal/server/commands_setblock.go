@@ -111,55 +111,16 @@ func (s *Server) handleSetBlockCommand(player *session, argument string) {
 		"已将 (%d, %d, %d) 设为 %s。", x, y, z, name)))
 }
 
-// commandBlockPosition 解析三个方块坐标。支持绝对坐标与 ~ 相对坐标；
-// ^ 局部坐标暂不支持（避免在未完整复刻旋转坐标系时给出错误结果）。
+// commandBlockPosition 解析三个方块坐标，支持绝对、~ 相对与 ^ 局部坐标。
 func commandBlockPosition(player *session, xText, yText, zText string) (int, int, int, error) {
-	px, py, pz, _, _ := player.playerPosition()
-	values := [3]int{}
-	for index, item := range []struct {
-		text string
-		base float64
-	}{
-		{xText, px},
-		{yText, py},
-		{zText, pz},
-	} {
-		value, err := commandCoordinate(item.text, item.base)
-		if err != nil {
-			return 0, 0, 0, err
-		}
-		values[index] = value
+	x, y, z, err := parseCommandPosition(player, xText, yText, zText)
+	if err != nil {
+		return 0, 0, 0, err
 	}
-	return values[0], values[1], values[2], nil
-}
-
-// commandCoordinate 解析单个坐标：绝对坐标或 ~ 相对坐标。
-func commandCoordinate(text string, base float64) (int, error) {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return 0, fmt.Errorf("空坐标")
+	if x < -2147483648 || x > 2147483647 || y < -2147483648 || y > 2147483647 || z < -2147483648 || z > 2147483647 {
+		return 0, 0, 0, fmt.Errorf("坐标超出范围")
 	}
-	if strings.HasPrefix(text, "^") {
-		return 0, fmt.Errorf("暂不支持 ^ 局部坐标")
-	}
-	relative := strings.HasPrefix(text, "~")
-	if relative {
-		text = strings.TrimPrefix(text, "~")
-		if text == "" {
-			text = "0"
-		}
-	}
-	value, err := strconv.ParseFloat(text, 64)
-	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
-		return 0, fmt.Errorf("无法解析 %q", text)
-	}
-	if relative {
-		value += base
-	}
-	if value < -2147483648 || value > 2147483647 {
-		return 0, fmt.Errorf("坐标超出范围")
-	}
-	return int(math.Floor(value)), nil
+	return int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)), nil
 }
 
 // parseBlockStateSpec 解析命令中的方块状态文本，返回注册表状态 ID。

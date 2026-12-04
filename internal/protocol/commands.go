@@ -35,8 +35,19 @@ const (
 // BrigadierStringParser 是 brigadier:string 的 parser ID（1.21.11）。
 const BrigadierStringParser = 5
 
-// GameModeParser 是 minecraft:gamemode 的 parser ID（1.21.11）。
-const GameModeParser = 42
+// 1.21.11 的 ArgumentTypeInfos 注册顺序（即网络 parser ID）。
+// EntityParser 需要额外的 flags 字节（2=多玩家，3=单玩家），通过
+// CommandArg.Properties 写入；其余类型是无需额外属性的单例参数。
+const (
+	EntityParser     = 6
+	BlockPosParser   = 8
+	Vec3Parser       = 10
+	BlockStateParser = 12
+	ItemStackParser  = 14
+	RotationParser   = 29
+	DimensionParser  = 41
+	GameModeParser   = 42
+)
 
 // StringGreedyPhrase 是 brigadier:string 的 greedy 属性（读入整行剩余内容）。
 const StringGreedyPhrase = 2
@@ -98,8 +109,11 @@ type CommandArg struct {
 	Literal    bool
 	Executable bool
 	// Greedy 仅对 brigadier:string 生效；true = 读取整行剩余内容。
-	Greedy   bool
-	Children []CommandArg
+	Greedy bool
+	// Properties 是 parser 的额外序列化属性（例如 entity 的
+	// single/players 标志）。string parser 仍使用 Greedy。
+	Properties []byte
+	Children   []CommandArg
 }
 
 // EncodeDeclareCommands 编码 Commands 包：root + 每个命令的 literal 节点，
@@ -161,6 +175,8 @@ func EncodeDeclareCommands(commands []CommandDef) []byte {
 				} else {
 					packet = AppendVarInt(packet, 0)
 				}
+			} else {
+				packet = append(packet, node.properties...)
 			}
 		}
 	}
@@ -169,16 +185,17 @@ func EncodeDeclareCommands(commands []CommandDef) []byte {
 
 // commandTreeNode 是编码时使用的内部树节点。
 type commandTreeNode struct {
-	flags    byte
-	name     string
-	parser   int32
-	greedy   bool
-	children []*commandTreeNode
-	childIDs []int32
+	flags      byte
+	name       string
+	parser     int32
+	greedy     bool
+	properties []byte
+	children   []*commandTreeNode
+	childIDs   []int32
 }
 
 func commandArgNode(arg CommandArg) *commandTreeNode {
-	node := &commandTreeNode{name: arg.Name, parser: arg.Parser, greedy: arg.Greedy}
+	node := &commandTreeNode{name: arg.Name, parser: arg.Parser, greedy: arg.Greedy, properties: arg.Properties}
 	if arg.Literal {
 		node.flags = commandNodeTypeLiteral
 	} else {
