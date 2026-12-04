@@ -4,6 +4,7 @@
 >
 > 专门的未完成游戏内容清单见 [`UNFINISHED.md`](UNFINISHED.md)。
 > 1.21.11 全内容逐项状态见 [`CONTENT_1.21.11.md`](CONTENT_1.21.11.md)。
+> 已实现待外部验证项见 [`PENDING_VERIFICATION.md`](PENDING_VERIFICATION.md)。
 
 > 最后整理：2026-12-04
 >

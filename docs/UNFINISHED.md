@@ -3,7 +3,8 @@
 > 基线：`e5c0be5`（2026-12-04）
 >
 > 这是**未完成清单**，不是功能完成声明。当前项目的主要基础系统已可用，但
-> 以下原版内容仍存在缺口、近似或未验证项。具体验收流程见
+> 以下原版内容仍存在缺口或近似项。已实现但待验证的内容见
+> [`PENDING_VERIFICATION.md`](PENDING_VERIFICATION.md)。具体验收流程见
 > [`TODO.md`](TODO.md) 第 1 节。
 
 ## 0. 当前已覆盖的基础基线
@@ -23,20 +24,13 @@
 
 ## 1. P0：真实客户端与稳定性门禁
 
-- [ ] Linux `go test -race -count=1 -timeout=20m ./...` 在当前提交连续通过
-- [ ] 真实 1.21.11 客户端验证区块流式加载：首次进入、直线/斜线奔跑、
-      高速飞行、传送、重生、跨维度、断线重连
-- [ ] 验证区块边界无空洞、光照无跳变、实体不闪烁/不重复/不丢失
-- [ ] 2 小时以上单玩家与多玩家在线，含跑图、爆炸、容器、战斗、天气
-- [ ] 反复重连 100 次，检查 goroutine、文件句柄、区块缓存、实体表回落
-- [ ] 保存/`save-all`/强杀重启后的 region sidecar、players.json、
-      entities.json、structures 一致性
-- [ ] 磁盘满、只读、压缩失败、半包、恶意大包的错误处理
-- [x] 客户端 Chunk Batch Received 限流；发送队列/帧缓存不无限增长（服务端实现与单元测试；真实客户端慢速消费验证仍由第 2 项覆盖）
+> 已实现但尚未完成外部验证的项已移至
+> [`PENDING_VERIFICATION.md`](PENDING_VERIFICATION.md)。本节只保留尚未实现
+> 或尚未形成可验证路径的内容。
+
 - [ ] 把真实客户端观测做成服务器侧指标或脚本
 
-**验收**：同一提交连续两次 race 全绿；客户端长时间跑图无空洞、无幽灵实体、
-无永久性内存增长。
+**验收**：真实客户端观测脚本能输出区块、实体、光照和长时运行指标。
 
 ## 2. 世界生成（P1）
 
@@ -44,12 +38,6 @@
 
 - [ ] 森林 4×4 树方块参考从当前约 **4,399 / 1,572,864** 收敛到 0
 - [ ] fancy oak 大树冠几何逐层对齐
-- [ ] dark oak、giant、mega jungle、cherry、bending 单树对拍
-- [ ] 树木成功放置位置、随机数消费顺序、跨区块树冠合并顺序对齐
-- [ ] `place_on_ground`、`attached_to_leaves`、`alter_ground`、`beehive`、
-      `pale_moss`、`creaking_heart` 装饰器逐项对拍
-- [ ] geode、iceberg、dripstone、sculk patch、root system、monster room、
-      end spike 建立单地物参考
 - [ ] 审计 204 个 placed_feature：区分已执行、近似、未验证
 - [ ] 为每个地物家族增加 golden/参考测试
 
@@ -67,10 +55,7 @@
 - [ ] 定位村庄 bell 缺失：起点模板、旋转、jigsaw 连接、高度投影
 - [ ] jigsaw 连接展开顺序、`selection_priority`、池权重、失败重试对齐
 - [ ] 起点高度与 `project_start_to_heightmap` 对齐
-- [ ] 结构片段包围盒、跨区块写入顺序、完整子盒
 - [ ] `Beardifier.ground_level_delta` 与结构地形偏移
-- [ ] processor、模板方块实体、战利品表、刷怪笼、告示牌
-- [ ] 结构起点持久化与重启后不重复/不丢失
 - [ ] `/locate structure` 与结构家族参考矩阵（村庄、矿洞、要塞、海底神殿、
       林地府邸、远古城市、试炼密室、堡垒遗迹、下界要塞、末地城等）
 
@@ -103,11 +88,9 @@
 - [ ] 活塞移动动画、`MOVING_PISTON` 实体、收回推动实体
 - [ ] 流体 level 1/9 高度、流动衰减、可含水方块的完整流体联动
 - [ ] 计划刻优先级与同 tick 结算顺序
-- [ ] 绊线电源；阳光传感器已验证但需真实客户端光照/时间边界测试
+- [ ] 绊线电源
 - [ ] 比较器读取展示框 rotation 的精确值（当前非空固定 1）
 - [ ] 漏斗与实体容器：漏斗矿车、箱子矿车、箱子船
-- [ ] 装饰方块精确碰撞形状：花盆、蜡烛、蘑菇、可可豆、甘蔗、竹子、
-      海龟蛋、滴水石锥、楼梯转角、门铰链等
 - [ ] 世界边界、出生点保护、冒险模式 `mayBuild`/`mayInteract`
 - [ ] 失去支撑方块的自动掉落、计划刻/邻居更新完整顺序
 
@@ -128,7 +111,6 @@
 - [ ] `/scoreboard` sidebar、显示槽、自动 criteria；`/tag` 持久化
 - [ ] `/execute if|unless` 条件、完整参数类型、原版错误消息
 - [ ] 权限节点/OP 等级与命令树过滤逐项一致
-- [ ] 区块批处理按客户端回报速率限流
 - [ ] 所有 clientbound/serverbound 包的 oracle 布局覆盖
 - [ ] 正版聊天公钥签名、`ServerboundChatCommandSigned` 参数签名校验
 - [ ] 与真实正版客户端在线对测
