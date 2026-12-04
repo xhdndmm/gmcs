@@ -239,10 +239,12 @@
       `@e` 的 `distance/limit/sort/type/name` 过滤；`~`/`^` 坐标；`/execute`
       的 `as/at/positioned/rotated/run` 链；`/clear` 物品过滤与数量；
       Declare Commands 实体/方块/物品/维度参数类型与属性；`@e` 已覆盖
-      玩家/生物/掉落物/箭矢/经验球/载具/TNT；未覆盖完整参数范围、部分特殊
-      实体与原版逐条错误消息）
-- [~] `/execute` 核心已实现；`/locate`、`/data`、`/scoreboard` 等常用管理
-      命令待补齐
+      玩家/生物/掉落物/箭矢/经验球/载具/TNT/展示框/末影龙/末地水晶；
+      `/data get` 只读、`/locate biome`、`/tag`、内存 `/scoreboard` 已接入；
+      未覆盖完整参数范围、结构定位与记分板自动计分）
+- [~] `/execute`、`/data get`、`/locate biome`、`/tag`、`/scoreboard` 基础
+      已实现；`/data merge|modify`、`/locate structure`、记分板显示与自动
+      criteria 待补齐
 - [ ] 权限节点/OP 等级与命令树过滤保持一致
 - [ ] 正版聊天会话公钥签名与在线客户端对测
 - [ ] 版本升级清单：协议号、注册表、数据生成器、资源包格式

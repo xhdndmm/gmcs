@@ -69,6 +69,10 @@ var commands = []commandSpec{
 	{Name: "kill", ArgName: "target", Level: 3, Node: "gmcs.command.kill"},
 	{Name: "dimension", ArgName: "name", Level: 3, Node: "gmcs.command.dimension"},
 	{Name: "execute", ArgName: "command", Level: 2, Node: "gmcs.command.execute"},
+	{Name: "data", ArgName: "action", Level: 2, Node: "gmcs.command.data"},
+	{Name: "locate", ArgName: "type", Level: 2, Node: "gmcs.command.locate"},
+	{Name: "tag", ArgName: "targets", Level: 2, Node: "gmcs.command.tag"},
+	{Name: "scoreboard", ArgName: "action", Level: 2, Node: "gmcs.command.scoreboard"},
 	{Name: "save-all", Level: 3, Node: "gmcs.command.save-all"},
 }
 
@@ -315,6 +319,14 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleDimensionCommand(player, argument)
 	case "execute":
 		s.handleExecuteCommand(executor, player, source, argument)
+	case "data":
+		s.handleDataCommand(player, source, argument)
+	case "locate":
+		s.handleLocateCommand(player, source, argument)
+	case "tag":
+		s.handleTagCommand(player, source, argument)
+	case "scoreboard":
+		s.handleScoreboardCommand(player, source, argument)
 	case "save-all":
 		if err := s.saveAllWorlds(); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("保存失败：" + err.Error()))
@@ -1155,6 +1167,10 @@ var commandDescriptions = map[string]string{
 	"kill":       "/kill [目标] — 击杀玩家/实体（支持 @e 选择器）",
 	"dimension":  "/dimension <overworld|the_nether|the_end> — 切换维度",
 	"execute":    "/execute as|at|positioned|rotated ... run <命令> — 改变命令来源后执行",
+	"data":       "/data get entity|block <目标/坐标> [路径] — 读取实体/方块数据",
+	"locate":     "/locate biome <群系> — 查找附近群系",
+	"tag":        "/tag <目标> add|remove|list [标签] — 管理实体标签",
+	"scoreboard": "/scoreboard objectives|players ... — 管理记分项与分数",
 	"clear":      "/clear [目标] [物品|*] [最大数量] — 清空物品栏或指定物品（支持选择器）",
 	"save-all":   "/save-all — 立即保存全部世界",
 }
@@ -1266,6 +1282,42 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 				names = append(names, c.Name)
 			}
 			return names
+		}
+	case "scoreboard":
+		if current == 0 {
+			return word("objectives", "players")
+		}
+		if current == 1 {
+			switch strings.ToLower(args[0]) {
+			case "objectives":
+				return word("add", "remove", "list")
+			case "players":
+				return word("set", "add", "remove", "get", "reset", "list")
+			}
+		}
+	case "tag":
+		if current == 0 {
+			return targetNames()
+		}
+		if current == 1 {
+			return word("add", "remove", "list")
+		}
+	case "locate":
+		if current == 0 {
+			return word("biome")
+		}
+		if current == 1 {
+			return strip(registry.SyncEntryNames("minecraft:worldgen/biome"))
+		}
+	case "data":
+		if current == 0 {
+			return word("get")
+		}
+		if current == 1 {
+			return word("entity", "block")
+		}
+		if current == 2 && strings.EqualFold(args[0], "get") && strings.EqualFold(args[1], "entity") {
+			return targetNames()
 		}
 	case "execute":
 		if current == 0 {

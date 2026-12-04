@@ -194,3 +194,45 @@ func TestEncodeDeclareCommandsEntityProperties(t *testing.T) {
 		t.Fatalf("entity flags = %v", packet[offset:])
 	}
 }
+
+func TestEncodeDeclareCommandsIntegerProperties(t *testing.T) {
+	packet := EncodeDeclareCommands([]CommandDef{{
+		Name: "give",
+		Args: []CommandArg{{
+			Name: "count", Parser: BrigadierIntegerParser, Executable: true,
+			Properties: []byte{3, 0, 0, 0, 1, 0, 0, 0, 10},
+		}},
+	}})
+	offset := 0
+	_, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeCount, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || nodeCount != 3 {
+		t.Fatalf("node count = %d (err=%v)", nodeCount, err)
+	}
+	offset++ // root flags
+	childCount, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || childCount != 1 {
+		t.Fatalf("root children = %d (err=%v)", childCount, err)
+	}
+	_, offset, _ = decodeVarIntAt(packet, offset)
+	offset++ // literal flags
+	childCount, offset, err = decodeVarIntAt(packet, offset)
+	if err != nil || childCount != 1 {
+		t.Fatalf("give children = %d (err=%v)", childCount, err)
+	}
+	_, offset, _ = decodeVarIntAt(packet, offset)
+	_, offset, _ = readStringAt(packet, offset)
+	offset++ // argument flags
+	_, offset, _ = decodeVarIntAt(packet, offset)
+	_, offset, _ = readStringAt(packet, offset)
+	parser, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || parser != BrigadierIntegerParser {
+		t.Fatalf("parser = %d (err=%v)", parser, err)
+	}
+	if len(packet)-offset < 9 || packet[offset] != 3 {
+		t.Fatalf("integer properties = %v", packet[offset:])
+	}
+}

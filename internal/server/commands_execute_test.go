@@ -201,3 +201,31 @@ func TestResolveCommandEntitiesExtendedKinds(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveCommandEntitiesSpecialKinds(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	instance.entityMu.Lock()
+	if instance.frames == nil {
+		instance.frames = make(map[int32]*frameEntity)
+	}
+	instance.frames[201] = &frameEntity{ID: 201, Dim: world.DimensionOverworld, X: 1, Y: 64, Z: 1}
+	instance.dragon = &dragonEntity{ID: 202, Dim: world.DimensionEnd, X: 0, Y: 78, Z: 0, Health: 200}
+	instance.dragonCrystals = []*endCrystal{{ID: 203, Dim: world.DimensionEnd, X: 42, Y: 76, Z: 0}}
+	instance.entityMu.Unlock()
+
+	cases := []struct {
+		selector string
+		dim      world.Dimension
+		typeName string
+	}{
+		{"@e[type=item_frame]", world.DimensionOverworld, "minecraft:item_frame"},
+		{"@e[type=ender_dragon]", world.DimensionEnd, "minecraft:ender_dragon"},
+		{"@e[type=end_crystal]", world.DimensionEnd, "minecraft:end_crystal"},
+	}
+	for _, tc := range cases {
+		entities, err := instance.resolveCommandEntitiesFrom(player, commandSource{dim: tc.dim}, tc.selector)
+		if err != nil || len(entities) != 1 || entities[0].typeName != tc.typeName {
+			t.Fatalf("%s = %v, %v; want %s", tc.selector, entities, err, tc.typeName)
+		}
+	}
+}

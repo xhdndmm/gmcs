@@ -29,6 +29,9 @@ const (
 	commandEntityXPOrb
 	commandEntityVehicle
 	commandEntityTNT
+	commandEntityFrame
+	commandEntityDragon
+	commandEntityCrystal
 )
 
 // commandEntity 是实体目标选择器解析后的只读快照。
@@ -43,6 +46,7 @@ type commandEntity struct {
 	x, y, z  float64
 	yaw      float32
 	pitch    float32
+	tags     []string
 
 	player  *session
 	mob     *mob
@@ -51,6 +55,9 @@ type commandEntity struct {
 	xpOrb   *xpOrb
 	vehicle *vehicle
 	tnt     *primedTnt
+	frame   *frameEntity
+	dragon  *dragonEntity
+	crystal *endCrystal
 }
 
 func (e commandEntity) position() (float64, float64, float64, float32, float32) {
@@ -74,7 +81,9 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		if target == nil {
 			return nil, fmt.Errorf("玩家不在线：%s", text)
 		}
-		return []commandEntity{snapshotPlayerEntity(target)}, nil
+		entity := snapshotPlayerEntity(target)
+		s.attachCommandEntityTags([]commandEntity{entity})
+		return []commandEntity{entity}, nil
 	}
 	if len(text) < 2 {
 		return nil, fmt.Errorf("目标选择器无效")
@@ -88,6 +97,7 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		for _, player := range players {
 			out = append(out, snapshotPlayerEntity(player))
 		}
+		s.attachCommandEntityTags(out)
 		return out, nil
 	}
 	rest := text[2:]
@@ -108,6 +118,7 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		maxDist  = math.Inf(1)
 		typeName string
 		nameOnly string
+		tagOnly  string
 	)
 	if strings.TrimSpace(options) != "" {
 		for _, option := range strings.Split(options, ",") {
@@ -142,6 +153,8 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 				typeName = strings.ToLower(strings.TrimSpace(value))
 			case "name":
 				nameOnly = strings.Trim(value, `"'`)
+			case "tag":
+				tagOnly = strings.Trim(value, `"'`)
 			default:
 				return nil, fmt.Errorf("暂不支持目标选择器选项：%s", key)
 			}
@@ -157,6 +170,9 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 			continue
 		}
 		if nameOnly != "" && !strings.EqualFold(entity.name, nameOnly) && !strings.EqualFold(entity.typeName, nameOnly) {
+			continue
+		}
+		if tagOnly != "" && !containsCommandTag(entity.tags, tagOnly) {
 			continue
 		}
 		sx, sy, sz := source.x, source.y, source.z
@@ -305,8 +321,43 @@ func (s *Server) snapshotCommandEntities() []commandEntity {
 			})
 		}
 	}
+	for _, frame := range s.frames {
+		if frame == nil {
+			continue
+		}
+		out = append(out, commandEntity{
+			kind: commandEntityFrame, id: frame.ID, uuid: frame.UUID,
+			name: "minecraft:item_frame", typeName: "minecraft:item_frame",
+			dim: frame.Dim, x: frame.X, y: frame.Y, z: frame.Z, frame: frame,
+		})
+	}
+	if s.dragon != nil && !s.dragon.Dead {
+		d := s.dragon
+		out = append(out, commandEntity{
+			kind: commandEntityDragon, id: d.ID, uuid: d.UUID,
+			name: "minecraft:ender_dragon", typeName: "minecraft:ender_dragon",
+			dim: d.Dim, x: d.X, y: d.Y, z: d.Z, yaw: d.Yaw, dragon: d,
+		})
+	}
+	for _, crystal := range s.dragonCrystals {
+		if crystal == nil || crystal.Dead {
+			continue
+		}
+		out = append(out, commandEntity{
+			kind: commandEntityCrystal, id: crystal.ID, uuid: crystal.UUID,
+			name: "minecraft:end_crystal", typeName: "minecraft:end_crystal",
+			dim: crystal.Dim, x: crystal.X, y: crystal.Y, z: crystal.Z, crystal: crystal,
+		})
+	}
 	s.entityMu.Unlock()
+	s.attachCommandEntityTags(out)
 	return out
+}
+
+func (s *Server) attachCommandEntityTags(entities []commandEntity) {
+	for i := range entities {
+		entities[i].tags = s.entityTagsOf(entities[i].uuid)
+	}
 }
 
 func snapshotPlayerEntity(player *session) commandEntity {
@@ -426,6 +477,55 @@ func (s *Server) killCommandEntity(entity commandEntity) bool {
 		s.entityMu.Unlock()
 		s.broadcastToNearby(entity.dim, protocol.EncodeRemoveEntities([]int32{entity.id}), entity.x, entity.z, s.playerSnapshot())
 		return true
+	case commandEntityFrame:
+		s.entityMu.Lock()
+		f := s.frames[entity.id]
+		if f == nil || f != entity.frame {
+			s.entityMu.Unlock()
+			return false
+		}
+		itemID, dim, x, y, z := f.ItemID, f.Dim, f.X, f.Y, f.Z
+		delete(s.frames, entity.id)
+		s.entityMu.Unlock()
+		s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{entity.id}), x, z, s.playerSnapshot())
+		if itemID != 0 {
+			if name, ok := registry.ItemName(itemID); ok {
+				if stack, err := item.FromName(name, 1); err == nil {
+					s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
+				}
+			}
+		}
+		return true
+	case commandEntityDragon:
+		s.entityMu.Lock()
+		d := s.dragon
+		if d == nil || d != entity.dragon || d.Dead {
+			s.entityMu.Unlock()
+			return false
+		}
+		d.Health = 0
+		d.Dead = true
+		id, dim, x, z := d.ID, d.Dim, d.X, d.Z
+		s.entityMu.Unlock()
+		s.broadcastToNearby(dim, protocol.EncodeEntityEvent(id, protocol.EntityEventDeath), x, z, s.playerSnapshot())
+		s.broadcastToNearby(dim, protocol.EncodeEntityDestroy([]int32{id}), x, z, s.playerSnapshot())
+		return true
+	case commandEntityCrystal:
+		s.entityMu.Lock()
+		c := s.dragonCrystals
+		var target *endCrystal
+		for _, crystal := range c {
+			if crystal != nil && crystal.ID == entity.id && crystal == entity.crystal {
+				target = crystal
+				break
+			}
+		}
+		s.entityMu.Unlock()
+		if target == nil {
+			return false
+		}
+		s.destroyDragonCrystal(target)
+		return true
 	}
 	return false
 }
@@ -525,6 +625,49 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 		}
 		t.X, t.Y, t.Z = x, y, z
 		t.VelX, t.VelY, t.VelZ = 0, 0, 0
+		s.entityMu.Unlock()
+		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return nil
+	case commandEntityFrame:
+		s.entityMu.Lock()
+		f := s.frames[entity.id]
+		if f == nil || f != entity.frame {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		f.X, f.Y, f.Z = x, y, z
+		s.entityMu.Unlock()
+		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return nil
+	case commandEntityDragon:
+		s.entityMu.Lock()
+		d := s.dragon
+		if d == nil || d != entity.dragon || d.Dead {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		d.X, d.Y, d.Z = x, y, z
+		d.Yaw = yaw
+		s.entityMu.Unlock()
+		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, yaw, pitch, true)
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return nil
+	case commandEntityCrystal:
+		s.entityMu.Lock()
+		var target *endCrystal
+		for _, crystal := range s.dragonCrystals {
+			if crystal != nil && crystal.ID == entity.id && crystal == entity.crystal {
+				target = crystal
+				break
+			}
+		}
+		if target == nil {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		target.X, target.Y, target.Z = x, y, z
 		s.entityMu.Unlock()
 		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())

@@ -36,17 +36,19 @@ const (
 const BrigadierStringParser = 5
 
 // 1.21.11 的 ArgumentTypeInfos 注册顺序（即网络 parser ID）。
-// EntityParser 需要额外的 flags 字节（2=多玩家，3=单玩家），通过
-// CommandArg.Properties 写入；其余类型是无需额外属性的单例参数。
+// EntityParser 需要额外的 flags 字节（2=多玩家，3=单玩家），
+// BrigadierIntegerParser 需要 flags + min/max；均通过 CommandArg.Properties
+// 写入。其余类型是无需额外属性的单例参数。
 const (
-	EntityParser     = 6
-	BlockPosParser   = 8
-	Vec3Parser       = 10
-	BlockStateParser = 12
-	ItemStackParser  = 14
-	RotationParser   = 29
-	DimensionParser  = 41
-	GameModeParser   = 42
+	BrigadierIntegerParser = 3
+	EntityParser           = 6
+	BlockPosParser         = 8
+	Vec3Parser             = 10
+	BlockStateParser       = 12
+	ItemStackParser        = 14
+	RotationParser         = 29
+	DimensionParser        = 41
+	GameModeParser         = 42
 )
 
 // StringGreedyPhrase 是 brigadier:string 的 greedy 属性（读入整行剩余内容）。
