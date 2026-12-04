@@ -246,6 +246,32 @@ type arrowMobHit struct {
 	env         mobEnvironment
 	ownerPlayer bool
 	potionID    int32
+	// musicDisc 表示被骷髅类生物射死的苦力怕应额外掉落唱片。
+	musicDisc bool
+}
+
+// creeperMusicDiscs 是 1.21.11 creeper_drop_music_discs 物品标签。
+var creeperMusicDiscs = [...]string{
+	"minecraft:music_disc_13", "minecraft:music_disc_cat", "minecraft:music_disc_blocks",
+	"minecraft:music_disc_chirp", "minecraft:music_disc_far", "minecraft:music_disc_mall",
+	"minecraft:music_disc_mellohi", "minecraft:music_disc_stal", "minecraft:music_disc_strad",
+	"minecraft:music_disc_ward", "minecraft:music_disc_11", "minecraft:music_disc_wait",
+}
+
+// skeletonKind 报告生物是否属于 entity_type 标签 minecraft:skeletons
+// （骷髅/流浪者/沼泽骸骨/凋灵骷髅；当前 gmcs 只实现这四种）。
+func skeletonKind(kind mobKind) bool {
+	switch kind {
+	case mobSkeleton, mobStray, mobBogged, mobWitherSkeleton:
+		return true
+	}
+	return false
+}
+
+// spawnCreeperMusicDisc 在苦力怕死亡位置随机掉落一张唱片。
+func (s *Server) spawnCreeperMusicDisc(dim world.Dimension, x, y, z float64) {
+	name := creeperMusicDiscs[s.nextRandom()%uint64(len(creeperMusicDiscs))]
+	s.spawnMobLootItem(dim, x, y, z, name, 1)
 }
 
 // arrowDrop 是命中方块后留在世界中的箭（玩家可拾取）。
@@ -446,7 +472,15 @@ func (s *Server) tickArrows(players []*session) {
 						env.packets = append(env.packets, packet)
 					}
 				}
-				mobHits = append(mobHits, arrowMobHit{env: env, ownerPlayer: a.OwnerID != 0, potionID: a.PotionID})
+				musicDisc := false
+				if m.Kind == mobCreeper && a.ShooterMobID != 0 {
+					if shooter := s.mobs[a.ShooterMobID]; shooter != nil && skeletonKind(shooter.Kind) {
+						musicDisc = true
+					}
+				}
+				mobHits = append(mobHits, arrowMobHit{
+					env: env, ownerPlayer: a.OwnerID != 0, potionID: a.PotionID, musicDisc: musicDisc,
+				})
 				if a.Piercing > 0 {
 					if a.HitMobs == nil {
 						a.HitMobs = make(map[int32]struct{}, a.Piercing)
@@ -627,6 +661,9 @@ func (s *Server) tickArrows(players []*session) {
 		}
 		if hit.env.drop {
 			s.dropMobLoot(hit.env.kind, hit.env.dim, hit.env.lootX, hit.env.lootY, hit.env.lootZ, 0, hit.env.baby)
+			if hit.musicDisc {
+				s.spawnCreeperMusicDisc(hit.env.dim, hit.env.lootX, hit.env.lootY, hit.env.lootZ)
+			}
 			if hit.ownerPlayer {
 				s.spawnXPOrbs(hit.env.dim, hit.env.lootX, hit.env.lootY+0.5, hit.env.lootZ,
 					mobKinds[hit.env.kind].experience)

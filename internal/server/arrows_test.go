@@ -5,9 +5,11 @@
 package server
 
 import (
+	"strings"
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -31,6 +33,49 @@ func TestSegmentIntersectsBox(t *testing.T) {
 		if got := segmentIntersectsBox(tc.x0, tc.y0, tc.z0, tc.x1, tc.y1, tc.z1, box); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestSkeletonArrowDropsCreeperMusicDisc 验证骷髅类生物射死苦力怕时按
+// creeper_drop_music_discs 标签随机掉落一张唱片。
+func TestSkeletonArrowDropsCreeperMusicDisc(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "Disc")
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(spawnX), int(spawnZ)
+	clearCorridor(instance, baseX, int(spawnY)-1, baseZ, 1, 6)
+
+	skeleton := instance.addMob(world.DimensionOverworld, mobSkeleton, spawnX, spawnY, spawnZ-3)
+	creeper := instance.addMob(world.DimensionOverworld, mobCreeper, spawnX, spawnY, spawnZ+2)
+	if skeleton == nil || creeper == nil {
+		t.Fatal("生成测试生物失败")
+	}
+	instance.entityMu.Lock()
+	creeper.Health = 1
+	instance.entityMu.Unlock()
+	arrow := instance.spawnArrow(world.DimensionOverworld, spawnX, spawnY+playerEyeHeight, spawnZ,
+		0, 0, 3, 100, 0, 0, false, 0)
+	if arrow == nil {
+		t.Fatal("生成测试箭失败")
+	}
+	instance.entityMu.Lock()
+	arrow.ShooterMobID = skeleton.ID
+	instance.entityMu.Unlock()
+	instance.tick()
+
+	instance.entityMu.Lock()
+	disc := ""
+	for _, drop := range instance.items {
+		if name, ok := registry.ItemName(drop.Stack.ItemID); ok && strings.HasPrefix(name, "minecraft:music_disc_") {
+			disc = name
+			break
+		}
+	}
+	instance.entityMu.Unlock()
+	if disc == "" {
+		t.Fatal("骷髅射死苦力怕后没有掉落唱片")
 	}
 }
 
