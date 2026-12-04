@@ -127,7 +127,13 @@ func (s *Server) rescheduleRedstoneTick(dim world.Dimension, pos [3]int, ticks i
 	if s.redstoneTicks == nil {
 		s.redstoneTicks = make(map[containerKey]int)
 	}
-	s.redstoneTicks[containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}] = ticks
+	if s.redstoneOrder == nil {
+		s.redstoneOrder = make(map[containerKey]int64)
+	}
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.redstoneTicks[key] = ticks
+	s.redstoneSeq++
+	s.redstoneOrder[key] = s.redstoneSeq
 	s.redstoneMu.Unlock()
 }
 
@@ -369,16 +375,18 @@ func consumeOne(stack item.Stack) item.Stack {
 
 // spawnEggMobs 是生成蛋物品名 → 生物种类（服务器支持的八种）。
 var spawnEggMobs = map[string]mobKind{
-	"minecraft:zombie_spawn_egg":   mobZombie,
-	"minecraft:skeleton_spawn_egg": mobSkeleton,
-	"minecraft:creeper_spawn_egg":  mobCreeper,
-	"minecraft:spider_spawn_egg":   mobSpider,
-	"minecraft:enderman_spawn_egg": mobEnderman,
-	"minecraft:cow_spawn_egg":      mobCow,
-	"minecraft:pig_spawn_egg":      mobPig,
-	"minecraft:sheep_spawn_egg":    mobSheep,
-	"minecraft:chicken_spawn_egg":  mobChicken,
-	"minecraft:rabbit_spawn_egg":   mobRabbit,
+	"minecraft:zombie_spawn_egg":      mobZombie,
+	"minecraft:skeleton_spawn_egg":    mobSkeleton,
+	"minecraft:creeper_spawn_egg":     mobCreeper,
+	"minecraft:spider_spawn_egg":      mobSpider,
+	"minecraft:enderman_spawn_egg":    mobEnderman,
+	"minecraft:cow_spawn_egg":         mobCow,
+	"minecraft:pig_spawn_egg":         mobPig,
+	"minecraft:sheep_spawn_egg":       mobSheep,
+	"minecraft:chicken_spawn_egg":     mobChicken,
+	"minecraft:rabbit_spawn_egg":      mobRabbit,
+	"minecraft:glow_squid_spawn_egg":  mobGlowSquid,
+	"minecraft:happy_ghast_spawn_egg": mobHappyGhast,
 }
 
 // dispenserSpawnEgg 在发射位置生成生成蛋对应的生物（原版 SpawnEggItem 的
@@ -493,7 +501,7 @@ func (s *Server) dispenserPlaceBlock(w *world.World, dim world.Dimension, pos [3
 // dispenserBoneMeal 处理发射器的骨粉行为：对发射位置的草方块催熟
 // （近似原版 BoneMealItem：目标必须是草方块；在周围 3×3 的草方块上按
 // 概率生成草与花）。成功（至少放置一个方块）时消耗骨粉。
-// 不支持作物/树苗催熟（gmcs 无作物系统），见 docs/TODO.md。
+// 作物/树苗催熟仍按普通骨粉路径处理，未逐项区分。
 func (s *Server) dispenserBoneMeal(w *world.World, dim world.Dimension, pos [3]int, facing string) bool {
 	offset := dispenserFacingOffset(facing)
 	tx, ty, tz := pos[0]+offset[0], pos[1]+offset[1], pos[2]+offset[2]

@@ -679,3 +679,29 @@ func TestEncodeEntityMetadataHumanoidArm(t *testing.T) {
 		t.Fatalf("terminator missing")
 	}
 }
+
+func TestEncodeEntityMetadataOptionalBlockPos(t *testing.T) {
+	pos := [3]int{-12, 70, 34}
+	packet := EncodeEntityMetadataOptionalBlockPos(7, EntityMetadataEndCrystalBeamTargetIndex, &pos)
+	_, offset, err := DecodeVarInt(packet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entityID, n, err := DecodeVarInt(packet[offset:])
+	if err != nil || entityID != 7 {
+		t.Fatalf("entity id = %d, err=%v", entityID, err)
+	}
+	offset += n
+	if packet[offset] != EntityMetadataEndCrystalBeamTargetIndex {
+		t.Fatalf("index = %d", packet[offset])
+	}
+	offset++
+	typeID, n, err := DecodeVarInt(packet[offset:])
+	if err != nil || typeID != 11 {
+		t.Fatalf("type = %d, err=%v", typeID, err)
+	}
+	offset += n
+	if packet[offset] != 1 {
+		t.Fatal("optional block pos missing present flag")
+	}
+}

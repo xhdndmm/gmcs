@@ -196,6 +196,43 @@ const (
 	mobPanda
 	mobPolarBear
 	mobWolf
+	// 村庄/被动/骑乘/海洋扩展实体；追加在末尾，entities.json 按名称持久化。
+	mobVillager
+	mobWanderingTrader
+	mobCat
+	mobOcelot
+	mobParrot
+	mobBat
+	mobHorse
+	mobDonkey
+	mobMule
+	mobSkeletonHorse
+	mobZombieHorse
+	mobCamel
+	mobAllay
+	mobAxolotl
+	mobFrog
+	mobTadpole
+	mobTurtle
+	mobPufferfish
+	mobGuardian
+	mobSlime
+	mobMooshroom
+	mobSniffer
+	mobArmadillo
+	mobTraderLlama
+	mobArmorStand
+	mobStrider
+	// 1.21.11 友好生物补充。
+	mobGlowSquid
+	mobHappyGhast
+	// 1.21.11 新增敌对/危险生物。
+	mobCamelHusk
+	mobCreaking
+	mobParched
+	mobZombieNautilus
+	mobIllusioner
+	mobGiant
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -233,7 +270,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobWolf + 1
+const mobKindCount mobKind = mobGiant + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -330,7 +367,7 @@ var mobKinds = [mobKindCount]mobStats{
 	mobZombifiedPiglin: {
 		name: "minecraft:zombified_piglin", health: 20, walkSpeed: 0.055, followRange: 24, damage: 3,
 		experience: 5, hurtSound: "minecraft:entity.zombified_piglin.hurt", deathSound: "minecraft:entity.zombified_piglin.death",
-		spawnWeight: 0, fireImmune: true,
+		spawnWeight: 10, fireImmune: true,
 	},
 	mobHusk: {
 		name: "minecraft:husk", health: 20, walkSpeed: 0.055, followRange: 24, damage: 2,
@@ -508,6 +545,176 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:wolf", health: 8, walkSpeed: 0.08, followRange: 24, damage: 3,
 		experience: 1, hurtSound: "minecraft:entity.wolf.hurt", deathSound: "minecraft:entity.wolf.death",
 		spawnWeight: 0,
+	},
+	mobVillager: {
+		name: "minecraft:villager", health: 20, walkSpeed: 0.05, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.villager.hurt", deathSound: "minecraft:entity.villager.death",
+		spawnWeight: 1, passive: true,
+	},
+	mobWanderingTrader: {
+		name: "minecraft:wandering_trader", health: 20, walkSpeed: 0.05, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.wandering_trader.hurt", deathSound: "minecraft:entity.wandering_trader.death",
+		spawnWeight: 1, passive: true,
+	},
+	mobCat: {
+		name: "minecraft:cat", health: 10, walkSpeed: 0.06, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.cat.hurt", deathSound: "minecraft:entity.cat.death",
+		spawnWeight: 8, passive: true, ageable: true,
+	},
+	mobOcelot: {
+		name: "minecraft:ocelot", health: 10, walkSpeed: 0.07, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.ocelot.hurt", deathSound: "minecraft:entity.ocelot.death",
+		spawnWeight: 8, passive: true, ageable: true,
+	},
+	mobParrot: {
+		name: "minecraft:parrot", health: 6, walkSpeed: 0.10, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.parrot.hurt", deathSound: "minecraft:entity.parrot.death",
+		spawnWeight: 5, passive: true, flying: true,
+	},
+	mobBat: {
+		name: "minecraft:bat", health: 6, walkSpeed: 0.10, followRange: 0, damage: 0,
+		experience: 0, hurtSound: "minecraft:entity.bat.hurt", deathSound: "minecraft:entity.bat.death",
+		spawnWeight: 10, passive: true, flying: true,
+	},
+	mobHorse: {
+		name: "minecraft:horse", health: 20, walkSpeed: 0.08, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.horse.hurt", deathSound: "minecraft:entity.horse.death",
+		spawnWeight: 5, passive: true, ageable: true,
+	},
+	mobDonkey: {
+		name: "minecraft:donkey", health: 20, walkSpeed: 0.07, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.donkey.hurt", deathSound: "minecraft:entity.donkey.death",
+		spawnWeight: 2, passive: true, ageable: true,
+	},
+	mobMule: {
+		name: "minecraft:mule", health: 20, walkSpeed: 0.07, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.mule.hurt", deathSound: "minecraft:entity.mule.death",
+		spawnWeight: 1, passive: true, ageable: true,
+	},
+	mobSkeletonHorse: {
+		name: "minecraft:skeleton_horse", health: 15, walkSpeed: 0.08, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.skeleton_horse.hurt", deathSound: "minecraft:entity.skeleton_horse.death",
+		spawnWeight: 1, passive: true,
+	},
+	mobZombieHorse: {
+		name: "minecraft:zombie_horse", health: 15, walkSpeed: 0.08, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.zombie_horse.hurt", deathSound: "minecraft:entity.zombie_horse.death",
+		spawnWeight: 1, passive: true,
+	},
+	mobCamel: {
+		name: "minecraft:camel", health: 32, walkSpeed: 0.06, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.camel.hurt", deathSound: "minecraft:entity.camel.death",
+		spawnWeight: 1, passive: true, ageable: true,
+	},
+	mobAllay: {
+		name: "minecraft:allay", health: 20, walkSpeed: 0.10, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.allay.hurt", deathSound: "minecraft:entity.allay.death",
+		spawnWeight: 1, passive: true, flying: true,
+	},
+	mobAxolotl: {
+		name: "minecraft:axolotl", health: 14, walkSpeed: 0.08, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.axolotl.hurt", deathSound: "minecraft:entity.axolotl.death",
+		spawnWeight: 5, passive: true, aquatic: true, ageable: true,
+	},
+	mobFrog: {
+		name: "minecraft:frog", health: 10, walkSpeed: 0.07, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.frog.hurt", deathSound: "minecraft:entity.frog.death",
+		spawnWeight: 5, passive: true, ageable: true,
+	},
+	mobTadpole: {
+		name: "minecraft:tadpole", health: 6, walkSpeed: 0.06, followRange: 0, damage: 0,
+		experience: 0, hurtSound: "minecraft:entity.tadpole.hurt", deathSound: "minecraft:entity.tadpole.death",
+		spawnWeight: 5, passive: true, aquatic: true,
+	},
+	mobTurtle: {
+		name: "minecraft:turtle", health: 30, walkSpeed: 0.05, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.turtle.hurt", deathSound: "minecraft:entity.turtle.death",
+		spawnWeight: 5, passive: true, aquatic: true, ageable: true,
+	},
+	mobPufferfish: {
+		name: "minecraft:pufferfish", health: 3, walkSpeed: 0.04, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.puffer_fish.hurt", deathSound: "minecraft:entity.puffer_fish.death",
+		spawnWeight: 5, passive: true, aquatic: true,
+	},
+	mobGuardian: {
+		name: "minecraft:guardian", health: 30, walkSpeed: 0.05, followRange: 24, damage: 4,
+		experience: 10, hurtSound: "minecraft:entity.guardian.hurt", deathSound: "minecraft:entity.guardian.death",
+		spawnWeight: 1, aquatic: true,
+	},
+	mobSlime: {
+		name: "minecraft:slime", health: 16, walkSpeed: 0.05, followRange: 24, damage: 2,
+		experience: 4, hurtSound: "minecraft:entity.slime.hurt", deathSound: "minecraft:entity.slime.death",
+		spawnWeight: 10,
+	},
+	mobMooshroom: {
+		name: "minecraft:mooshroom", health: 10, walkSpeed: 0.05, followRange: 0, damage: 0,
+		experience: 2, hurtSound: "minecraft:entity.cow.hurt", deathSound: "minecraft:entity.cow.death",
+		spawnWeight: 1, passive: true, ageable: true,
+	},
+	mobSniffer: {
+		name: "minecraft:sniffer", health: 14, walkSpeed: 0.05, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.sniffer.hurt", deathSound: "minecraft:entity.sniffer.death",
+		spawnWeight: 1, passive: true, ageable: true,
+	},
+	mobArmadillo: {
+		name: "minecraft:armadillo", health: 12, walkSpeed: 0.06, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.armadillo.hurt", deathSound: "minecraft:entity.armadillo.death",
+		spawnWeight: 1, passive: true, ageable: true,
+	},
+	mobTraderLlama: {
+		name: "minecraft:trader_llama", health: 30, walkSpeed: 0.055, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.llama.hurt", deathSound: "minecraft:entity.llama.death",
+		spawnWeight: 1, passive: true,
+	},
+	mobArmorStand: {
+		name: "minecraft:armor_stand", health: 20, walkSpeed: 0, followRange: 0, damage: 0,
+		experience: 0, hurtSound: "minecraft:entity.armor_stand.hit", deathSound: "minecraft:entity.armor_stand.hit",
+		spawnWeight: 1, passive: true, stationary: true,
+	},
+	mobStrider: {
+		name: "minecraft:strider", health: 20, walkSpeed: 0.05, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.strider.hurt", deathSound: "minecraft:entity.strider.death",
+		spawnWeight: 5, passive: true, fireImmune: true,
+	},
+	mobGlowSquid: {
+		name: "minecraft:glow_squid", health: 10, walkSpeed: 0.03, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.glow_squid.hurt", deathSound: "minecraft:entity.glow_squid.death",
+		spawnWeight: 10, passive: true, aquatic: true,
+	},
+	mobHappyGhast: {
+		name: "minecraft:happy_ghast", health: 20, walkSpeed: 0.06, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.happy_ghast.hurt", deathSound: "minecraft:entity.happy_ghast.death",
+		spawnWeight: 0, passive: true, flying: true,
+	},
+	mobCamelHusk: {
+		name: "minecraft:camel_husk", health: 32, walkSpeed: 0.06, followRange: 24, damage: 6,
+		experience: 5, hurtSound: "minecraft:entity.camel_husk.hurt", deathSound: "minecraft:entity.camel_husk.death",
+		spawnWeight: 1,
+	},
+	mobCreaking: {
+		name: "minecraft:creaking", health: 1, walkSpeed: 0.05, followRange: 32, damage: 4,
+		experience: 0, hurtSound: "minecraft:entity.creaking.attack", deathSound: "minecraft:entity.creaking.death",
+		spawnWeight: 1,
+	},
+	mobParched: {
+		name: "minecraft:parched", health: 20, walkSpeed: 0.055, followRange: 24, damage: 2,
+		experience: 5, hurtSound: "minecraft:entity.parched.hurt", deathSound: "minecraft:entity.parched.death",
+		spawnWeight: 1,
+	},
+	mobZombieNautilus: {
+		name: "minecraft:zombie_nautilus", health: 20, walkSpeed: 0.05, followRange: 24, damage: 4,
+		experience: 5, hurtSound: "minecraft:entity.zombie_nautilus.hurt", deathSound: "minecraft:entity.zombie_nautilus.death",
+		spawnWeight: 1, aquatic: true,
+	},
+	mobIllusioner: {
+		name: "minecraft:illusioner", health: 32, walkSpeed: 0.05, followRange: 24, damage: 5,
+		experience: 5, hurtSound: "minecraft:entity.illusioner.hurt", deathSound: "minecraft:entity.illusioner.death",
+		spawnWeight: 1,
+	},
+	mobGiant: {
+		name: "minecraft:giant", health: 100, walkSpeed: 0.05, followRange: 24, damage: 7,
+		experience: 5, hurtSound: "minecraft:entity.zombie.hurt", deathSound: "minecraft:entity.zombie.death",
+		spawnWeight: 1,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
@@ -545,6 +752,13 @@ type mob struct {
 	Split bool
 	// Saddle 表示猪已装备鞍（仅 mobPig 使用）。
 	Saddle bool
+	// Sheared 表示羊已被剪毛（原版 Sheep.getSheared）。
+	Sheared bool
+	// Tamed/Sitting 是可驯服生物（猫/狼/鹦鹉/豹猫）的 TamableAnimal 状态；
+	// Owner 是最近一次驯服它的玩家名（用于简单归属持久化）。
+	Tamed   bool
+	Sitting bool
+	Owner   string
 	// Passenger 是坐在该生物上的玩家（当前用于可骑乘的猪）。
 	Passenger *session
 	// Equipment 是生物的 6 个装备槽（协议顺序；自然生成时随机装备）。
@@ -605,6 +819,7 @@ type mob struct {
 // mobSplit 是一次岩浆怪死亡分裂（在解锁后生成子个体，避免 addMob 重入 entityMu）。
 type mobSplit struct {
 	dim     world.Dimension
+	kind    mobKind
 	x, y, z float64
 	size    int
 }
@@ -668,6 +883,7 @@ type pendingSonicBoom struct {
 	name          string
 	darkness      bool
 	miningFatigue bool
+	levitation    bool
 }
 
 type pendingPotion struct {
@@ -878,9 +1094,9 @@ func (s *Server) tickMobs(players []*session) {
 				m.EquipmentDropped = true
 				equipmentDrops = append(equipmentDrops, mobEquipmentDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, equipment: m.Equipment})
 			}
-			if m.Kind == mobMagmaCube && !m.Split && m.Size > 1 {
+			if (m.Kind == mobMagmaCube || m.Kind == mobSlime) && !m.Split && m.Size > 1 {
 				m.Split = true
-				splits = append(splits, mobSplit{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, size: m.Size})
+				splits = append(splits, mobSplit{dim: m.Dim, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, size: m.Size})
 			}
 			m.DeadTicks++
 			if m.DeadTicks >= mobDeathTicks {
@@ -1006,7 +1222,24 @@ func (s *Server) tickMobs(players []*session) {
 			}
 		}
 		if stats.stationary {
-			// 固定结构实体（潜影贝等）不执行寻路/游荡；仍需处理受击冷却。
+			// 固定结构实体（潜影贝等）不执行寻路/游荡；潜影贝仍会开壳射击。
+			if m.Kind == mobShulker && nearest != nil && nearestDistance <= 16 {
+				px, py, pz, _, _ := nearest.playerPosition()
+				if attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
+					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						sonicBooms = append(sonicBooms, pendingSonicBoom{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: px, y: py, z: pz, damage: 4, name: "a shulker bullet",
+							levitation: true,
+						})
+					}
+				}
+			}
 			if m.HurtCooldown > 0 {
 				m.HurtCooldown--
 			}
@@ -1182,7 +1415,7 @@ func (s *Server) tickMobs(players []*session) {
 					attemptedMove = true
 					moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
 				}
-			case mobElderGuardian:
+			case mobGuardian, mobElderGuardian:
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				if clear && nearestDistance <= 20 {
 					if m.ShootCooldown > 0 {
@@ -1190,9 +1423,15 @@ func (s *Server) tickMobs(players []*session) {
 					}
 					if m.ShootCooldown <= 0 {
 						m.ShootCooldown = skeletonShootCooldown
+						beamDamage := float32(8)
+						miningFatigue := true
+						if m.Kind == mobGuardian {
+							beamDamage = 4
+							miningFatigue = false
+						}
 						sonicBooms = append(sonicBooms, pendingSonicBoom{
 							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: px, y: py, z: pz, damage: 8, name: "a guardian beam", miningFatigue: true,
+							x: px, y: py, z: pz, damage: beamDamage, name: "a guardian beam", miningFatigue: miningFatigue,
 						})
 					}
 					break
@@ -1470,7 +1709,7 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, split := range splits {
 		for i := 0; i < 2+int(s.nextRandom()%3); i++ {
-			s.addMobSized(split.dim, mobMagmaCube, split.x, split.y, split.z, split.size/2)
+			s.addMobSized(split.dim, split.kind, split.x, split.y, split.z, split.size/2)
 		}
 	}
 	if len(removals) > 0 {
@@ -1502,6 +1741,11 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		if boom.miningFatigue {
 			if packet := boom.player.applyEffect(registry.MobEffectMiningFatigue, 300*20, 0, false); packet != nil {
+				boom.player.tryWrite(packet)
+			}
+		}
+		if boom.levitation {
+			if packet := boom.player.applyEffect(registry.MobEffectLevitation, 10*20, 0, false); packet != nil {
 				boom.player.tryWrite(packet)
 			}
 		}

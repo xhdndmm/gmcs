@@ -226,6 +226,9 @@ func (s *Server) resolveMobRegistryIDs() {
 		return
 	}
 	s.arrowTypeID = arrowType
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:spectral_arrow"); ok {
+		s.spectralArrowTypeID = id
+	}
 	if id, ok := staticLookup("minecraft:entity_type", "minecraft:trident"); ok {
 		s.tridentTypeID = id
 	} else {

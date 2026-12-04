@@ -8,8 +8,8 @@
 // Xoroshiro 随机源、ImprovedNoise/PerlinNoise/NormalNoise、密度函数图求值、
 // 区块级密度 lattice 采样、含水层逐方块判定（密度 + 水/岩浆/空气）、
 // 多噪声群系源，以及**表面规则**都已经实现并有测试；
-// Router.GenerateChunk 已接入 cave/canyon 雕刻器与矿石地物（算法按反编译
-// 源码校正，官方逐方块差异尚未完全收敛）；其他地物与结构尚未实现。
+// Router.GenerateChunk 已接入 cave/canyon 雕刻器、204 个群系地物与主要结构；
+// 官方逐方块差异尚未完全收敛，部分结构仍为近似。
 // 主世界固定使用该生成器（见 internal/world/vanilla_generator.go）。
 //
 // 数据由 tools/genworldgen 从官方 jar 提取并压缩为 data/worldgen.json.gz

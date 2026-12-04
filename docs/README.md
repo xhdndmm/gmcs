@@ -711,6 +711,24 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 ## 相关文档
 
 - [docs/TODO.md](TODO.md)：进度、待办与已知限制（路线图）
+- [docs/CONTENT_1.21.11.md](CONTENT_1.21.11.md)：1.21.11 内容概览与逐项完成状态
+- [docs/CONTENT_1.21.11_FULL.md](CONTENT_1.21.11_FULL.md)：1.21.11 全注册表逐项清单
+- [docs/PENDING_VERIFICATION.md](PENDING_VERIFICATION.md)：已实现但待外部验证的内容
+- [docs/PROGRESSION.md](PROGRESSION.md)：玩家通关路径与剩余缺口
+- [docs/FILE_AUDIT.md](FILE_AUDIT.md)：Go 文件完成性标记检查
+- [docs/STRUCTURE_AUDIT.md](STRUCTURE_AUDIT.md)：34 个官方结构逐项完成性
+- [docs/CONTENT_EVIDENCE.md](CONTENT_EVIDENCE.md)：1.21.11 内容实现位置索引
+- [docs/DIMENSION_AUDIT.md](DIMENSION_AUDIT.md)：主世界/下界/末地逐维度完成性
+- [docs/BIOME_AUDIT.md](BIOME_AUDIT.md)：65 个群系逐项完成性
+- [docs/WORLDGEN_AUDIT.md](WORLDGEN_AUDIT.md)：世界生成器完成性
+- [docs/FRIENDLY_MOBS_AUDIT.md](FRIENDLY_MOBS_AUDIT.md)：友好生物完成性
+- [docs/NEUTRAL_MOBS_AUDIT.md](NEUTRAL_MOBS_AUDIT.md)：中立生物完成性
+- [docs/HOSTILE_MOBS_AUDIT.md](HOSTILE_MOBS_AUDIT.md)：敌对生物完成性
+- [docs/NON_MOB_ENTITIES_AUDIT.md](NON_MOB_ENTITIES_AUDIT.md)：非生物实体完成性
+- [docs/BLOCK_AUDIT.md](BLOCK_AUDIT.md)：方块完成性
+- [docs/UNFINISHED_TEST_REPORT.md](UNFINISHED_TEST_REPORT.md)：未完成内容测试报告
+- [docs/TEST_REPORT_MI.md](TEST_REPORT_MI.md)：Linux mi 全量/race 测试报告
+- [docs/FEATURE_AUDIT.md](FEATURE_AUDIT.md)：204 个群系 placed_feature 逐项审计
 - [docs/PERFORMANCE.md](PERFORMANCE.md)：性能基准与复现方式
 - [docs/SECURITY.md](SECURITY.md)：安全审计修复、验证与剩余风险
 - [docs/CONTRIBUTING.md](CONTRIBUTING.md)：贡献指南（开发环境、测试与提交流程）

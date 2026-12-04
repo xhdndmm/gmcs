@@ -27,9 +27,11 @@ const (
 	EquipmentLegs     = 3
 	EquipmentChest    = 4
 	EquipmentHead     = 5
+	// EquipmentBody 是 1.21.5+ 的 body 槽（马铠/狼铠/羊驼地毯）。
+	EquipmentBody = 6
 
-	// EquipmentSlotCount 是协议中使用的装备槽数量（不含原版 1.21.5 新增的 body）。
-	EquipmentSlotCount = 6
+	// EquipmentSlotCount 是协议中使用的装备槽数量。
+	EquipmentSlotCount = 7
 )
 
 // EquipmentSlotEntry 是一个装备槽的编码条目：Slot 是槽位编号，

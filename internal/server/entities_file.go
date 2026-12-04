@@ -14,7 +14,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"gmcs/internal/item"
@@ -53,7 +52,7 @@ type entityFile struct {
 	Vehicles []vehicleRecord `json:"vehicles,omitempty"`
 }
 
-// vehicleRecord 是一条持久化的船/矿车。Storage 只对箱子船有值。
+// vehicleRecord 是一条持久化的船/矿车。Storage 只对箱子船/箱子矿车有值。
 type vehicleRecord struct {
 	Item    string       `json:"item"`
 	UUID    string       `json:"uuid"`
@@ -211,6 +210,12 @@ type mobRecord struct {
 	Size int `json:"size,omitempty"`
 	// Saddle 是猪是否已装备鞍。
 	Saddle bool `json:"saddle,omitempty"`
+	// Sheared 是羊是否已被剪毛。
+	Sheared bool `json:"sheared,omitempty"`
+	// Tamed/Sitting/Owner 是可驯服生物的持久化状态。
+	Tamed   bool   `json:"tamed,omitempty"`
+	Sitting bool   `json:"sitting,omitempty"`
+	Owner   string `json:"owner,omitempty"`
 	// Equipment 是生物装备槽（协议顺序 0–5）。
 	Equipment []playerItem `json:"equipment,omitempty"`
 }
@@ -283,6 +288,10 @@ func (s *Server) saveEntities() error {
 			EggTicks:      m.EggTicks,
 			Size:          m.Size,
 			Saddle:        m.Saddle,
+			Sheared:       m.Sheared,
+			Tamed:         m.Tamed,
+			Sitting:       m.Sitting,
+			Owner:         m.Owner,
 			Equipment:     storedMobEquipment(m),
 		})
 	}
@@ -501,6 +510,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		if kind == mobPig {
 			m.Saddle = record.Saddle
 		}
+		if kind == mobSheep {
+			m.Sheared = record.Sheared
+		}
 		for _, stored := range record.Equipment {
 			if stored.Slot < 0 || stored.Slot >= protocol.EquipmentSlotCount || stored.Count <= 0 {
 				continue
@@ -623,7 +635,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			ItemName: record.Item, Dim: dim, X: record.X, Y: record.Y, Z: record.Z,
 			Yaw: yaw, Pitch: pitch,
 		}
-		if kind == vehicleBoat && strings.Contains(record.Item, "chest_boat") {
+		if vehicleHasStorage(record.Item) {
 			v.Storage = make([]item.Stack, 27)
 			for _, stored := range record.Storage {
 				if stored.Slot < 0 || stored.Slot >= len(v.Storage) || stored.Count <= 0 {

@@ -5,6 +5,7 @@
 package server
 
 import (
+	"math"
 	"strconv"
 
 	"gmcs/internal/item"
@@ -25,8 +26,8 @@ import (
 //     （60 tick 内 8 次→熄灭 160 tick）；
 //   - 侦测器观察 facing 方向的方块变化，输出 2 tick 脉冲到反方向。
 //
-// 已知近似（见 docs/TODO.md）：计划刻无优先级；比较器不读取物品展示框
-// （gmcs 无展示框实体）。
+// 已知近似（见 docs/TODO.md）：计划刻按调度序号稳定结算但未逐项对拍；
+// 比较器读取展示框时按 rotation+1 近似。
 
 const (
 	// repeaterTicksPerDelay 是每级延迟对应的 tick 数（1 红石刻 = 2 tick）。
@@ -228,7 +229,62 @@ func (s *Server) tickRepeater(w *world.World, dim world.Dimension, pos [3]int, s
 // 比较器
 // ---------------------------------------------------------------------------
 
-// comparatorInputSignal 返回比较器的背面输入（原版 ComparatorBlock.getInputSignal）：
+// itemFrameAnalogSignal 返回指定展示框的比较器输出。当前没有保存展示框
+// rotation，按原版“有物品输出 rotation+1”的下界返回 1；空展示框为 0。
+func (s *Server) itemFrameAnalogSignal(dim world.Dimension, pos [3]int) int {
+	s.entityMu.Lock()
+	defer s.entityMu.Unlock()
+	for _, frame := range s.frames {
+		if frame != nil && frame.Dim == dim &&
+			int(frame.X) == pos[0] && int(frame.Y) == pos[1] && int(frame.Z) == pos[2] &&
+			frame.ItemID != 0 {
+			return 1
+		}
+	}
+	return 0
+}
+
+const (
+	daylightDetectorName   = "minecraft:daylight_detector"
+	daylightSensorInterval = 20
+)
+
+// daylightDetectorPower 返回当前时刻输出强度（非反相）。用 6000 tick 正午、
+// 18000 tick 午夜的正弦近似原版 celestialAngle；反相状态由调用方取 15-power。
+func (s *Server) daylightDetectorPower() int {
+	dayTime := s.worldAge.Load() % worldDayLength
+	angle := (float64(dayTime-6000) / float64(worldDayLength)) * 2 * math.Pi
+	value := (math.Cos(angle) + 1) * 7.5
+	if value < 0 {
+		value = 0
+	}
+	if value > 15 {
+		value = 15
+	}
+	return int(math.Round(value))
+}
+
+// tickDaylightDetector 更新光照传感器的 power 状态，并安排下一次采样。
+func (s *Server) tickDaylightDetector(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	name, props, ok := registry.StateProps(state)
+	if !ok || name != daylightDetectorName {
+		return
+	}
+	power := s.daylightDetectorPower()
+	if props["inverted"] == "true" {
+		power = 15 - power
+	}
+	current, _ := strconv.Atoi(props["power"])
+	if current != power {
+		next := cloneProps(props)
+		next["power"] = strconv.Itoa(power)
+		s.setRedstoneBlock(w, pos[0], pos[1], pos[2], daylightDetectorName, next)
+		return
+	}
+	s.scheduleRedstoneTick(dim, pos, daylightSensorInterval)
+}
+
+// comparatorInputSignal 返回比较器的背面输入// comparatorInputSignal 返回比较器的背面输入// comparatorInputSignal 返回比较器的背面输入（原版 ComparatorBlock.getInputSignal）：
 // 基础值来自 DiodeBlock.getInputSignal（facing 侧方块的发射值 + 线 power）；
 // 若 facing 侧是容器则改为读取其填充度；若 facing 侧是导体方块，则再读取
 // 其后方一格的容器/展示框信号。
@@ -241,6 +297,11 @@ func (s *Server) comparatorInputSignal(w *world.World, pos [3]int, state uint16)
 	signal := s.diodeInputPower(w, pos, facing)
 	back := offsetDir(pos, facing)
 	backState := s.blockIfLoaded(w, back)
+	if signal < 15 {
+		if frame := s.itemFrameAnalogSignal(w.Dimension(), back); frame > signal {
+			signal = frame
+		}
+	}
 	if s.hasAnalogOutputSignal(backState) {
 		signal = s.containerAnalogSignal(w, back)
 		return signal

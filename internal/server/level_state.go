@@ -25,6 +25,8 @@ const levelFileName = "level.json"
 
 // levelState 是 level.json 的内容。
 type levelState struct {
+	// WorldSeed 是创建该世界时使用的种子；用于阻止在旧区块上静默更换种子。
+	WorldSeed int64 `json:"world_seed,omitempty"`
 	// WorldAge 是游戏刻计数（原版 gameTime，同时用于 dayTime 取模）。
 	WorldAge int64 `json:"world_age"`
 	// 天气字段与原版 LevelData 一一对应。
@@ -39,6 +41,28 @@ type levelState struct {
 
 // levelSaveMu 串行化 level.json 的写入（自动保存 goroutine 与关闭路径并发）。
 var levelSaveMu sync.Mutex
+
+// checkWorldSeed 在打开世界前检查 level.json 的种子。世界已经用另一个
+// 种子生成时拒绝启动，避免把新地形写入旧区块、产生不可逆的交界接缝。
+func checkWorldSeed(worldDir string, seed int64) error {
+	path := filepath.Join(worldDir, levelFileName)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("读取 %s：%w", path, err)
+	}
+	var state levelState
+	if err := json.Unmarshal(content, &state); err != nil {
+		return fmt.Errorf("解析 %s：%w", path, err)
+	}
+	if state.WorldSeed != 0 && state.WorldSeed != seed {
+		return fmt.Errorf("世界种子冲突：%s 使用 %d，当前配置为 %d；请更换 world_dir 或删除旧世界",
+			path, state.WorldSeed, seed)
+	}
+	return nil
+}
 
 // loadLevelState 读取主世界级别状态；文件不存在时保持默认值（时间从 0 开始）。
 // 文件损坏时返回错误，由调用方记录日志后继续运行。
@@ -91,7 +115,7 @@ func boolLevel(value bool) float32 {
 
 // saveLevelState 原子写入主世界级别状态（世界时间与天气）。
 func (s *Server) saveLevelState() error {
-	state := levelState{WorldAge: s.worldAge.Load(), GameRules: s.rules.raw()}
+	state := levelState{WorldSeed: s.config.WorldSeed, WorldAge: s.worldAge.Load(), GameRules: s.rules.raw()}
 	s.weatherMu.Lock()
 	state.Raining = s.weather.raining
 	state.Thundering = s.weather.thundering

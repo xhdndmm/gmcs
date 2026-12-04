@@ -1011,3 +1011,186 @@ func TestFeatureAllowFilterKeepsOrderIndex(t *testing.T) {
 		t.Fatalf("过滤地物后 index 从 %d 变为 %d", before, after)
 	}
 }
+
+func TestHugeMushroomAndCoralNestedFeatures(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	for x := 0; x < 16; x++ {
+		for z := 0; z < 16; z++ {
+			chunk.SetBlock(x, 63, z, SurfaceBlock{Name: "minecraft:mycelium"})
+			for y := 64; y < 80; y++ {
+				chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:air"})
+			}
+		}
+	}
+	random := newLegacyRandom(12345)
+	brown := router.features.configured["minecraft:huge_brown_mushroom"]
+	var brownEncoded struct {
+		Config json.RawMessage `json:"config"`
+	}
+	if err := json.Unmarshal(brown, &brownEncoded); err != nil {
+		t.Fatal(err)
+	}
+	router.placeExtra(chunk, random, extraFeature{kind: "minecraft:huge_brown_mushroom", config: brownEncoded.Config}, 8, 64, 8)
+	capCount, stemCount := 0, 0
+	chunk.ForEachBlock(func(_, _, _ int, block SurfaceBlock) {
+		if block.Name == "minecraft:brown_mushroom_block" {
+			capCount++
+		}
+		if block.Name == "minecraft:mushroom_stem" {
+			stemCount++
+		}
+	})
+	if capCount == 0 || stemCount == 0 {
+		t.Fatalf("huge mushroom blocks cap=%d stem=%d", capCount, stemCount)
+	}
+
+	coralChunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	for x := 0; x < 16; x++ {
+		for z := 0; z < 16; z++ {
+			coralChunk.SetBlock(x, 60, z, SurfaceBlock{Name: "minecraft:sand"})
+			for y := 61; y < 75; y++ {
+				coralChunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:water"})
+			}
+		}
+	}
+	for _, kind := range []string{"minecraft:coral_tree", "minecraft:coral_claw", "minecraft:coral_mushroom"} {
+		router.placeExtra(coralChunk, random, extraFeature{kind: kind}, 8, 61, 8)
+	}
+	coralBlocks, fans := 0, 0
+	coralChunk.ForEachBlock(func(_, _, _ int, block SurfaceBlock) {
+		if strings.HasSuffix(block.Name, "_coral_block") {
+			coralBlocks++
+		}
+		if strings.HasSuffix(block.Name, "_coral_fan") {
+			fans++
+		}
+	})
+	if coralBlocks == 0 || fans == 0 {
+		t.Fatalf("coral blocks=%d fans=%d", coralBlocks, fans)
+	}
+}
+
+// TestNestedBiomeFeatureReferencesHaveRuntime 检查 selector / vegetation patch
+// 内嵌的 anonymous configured feature 是否也有运行时。仅检查 placed_feature
+// 会漏掉珊瑚、巨型蘑菇、no_bonemeal_flower 等内嵌类型。
+func TestNestedBiomeFeatureReferencesHaveRuntime(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seenPlaced := make(map[string]bool)
+	seenConfigured := make(map[string]bool)
+
+	var checkNamed func(string)
+	var checkRaw func(json.RawMessage)
+	var walk func(any)
+	checkNamed = func(name string) {
+		name = qualify(name)
+		if seenPlaced[name] {
+			return
+		}
+		seenPlaced[name] = true
+		placed, ok := router.features.placed[name]
+		if !ok {
+			t.Fatalf("内嵌引用了不存在的 placed_feature %s", name)
+		}
+		if !placed.supported || !placed.hasRuntime() {
+			t.Fatalf("placed_feature %s 没有运行时", name)
+		}
+		raw, ok := data.ConfiguredFeatures[placed.feature]
+		if !ok {
+			t.Fatalf("placed_feature %s 引用了不存在的 configured_feature %s", name, placed.feature)
+		}
+		if seenConfigured[placed.feature] {
+			return
+		}
+		seenConfigured[placed.feature] = true
+		var configured struct {
+			Type   string          `json:"type"`
+			Config json.RawMessage `json:"config"`
+		}
+		if err := json.Unmarshal(raw, &configured); err != nil {
+			t.Fatal(err)
+		}
+		walk(configured.Config)
+	}
+	checkRaw = func(raw json.RawMessage) {
+		var name string
+		if err := json.Unmarshal(raw, &name); err == nil {
+			checkNamed(name)
+			return
+		}
+		var ref struct {
+			Feature json.RawMessage `json:"feature"`
+		}
+		if err := json.Unmarshal(raw, &ref); err != nil || len(ref.Feature) == 0 {
+			return
+		}
+		var inlineName string
+		if err := json.Unmarshal(ref.Feature, &inlineName); err == nil {
+			checkNamed(inlineName)
+			return
+		}
+		var configured struct {
+			Type   string          `json:"type"`
+			Config json.RawMessage `json:"config"`
+		}
+		if err := json.Unmarshal(ref.Feature, &configured); err != nil {
+			t.Fatal(err)
+		}
+		parsed := router.parseConfiguredFeature(placedFeature{kind: qualify(configured.Type), supported: true}, configured.Config)
+		if !parsed.supported {
+			t.Fatalf("内嵌 configured_feature %s 没有运行时", configured.Type)
+		}
+		walk(configured.Config)
+	}
+	walk = func(value any) {
+		switch node := value.(type) {
+		case []any:
+			for _, child := range node {
+				walk(child)
+			}
+		case map[string]any:
+			for key, child := range node {
+				switch key {
+				case "feature", "feature_true", "feature_false", "vegetation_feature":
+					raw, _ := json.Marshal(child)
+					checkRaw(raw)
+				case "features":
+					raw, _ := json.Marshal(child)
+					var entries []json.RawMessage
+					if json.Unmarshal(raw, &entries) == nil {
+						for _, entry := range entries {
+							checkRaw(entry)
+						}
+					}
+				default:
+					walk(child)
+				}
+			}
+		}
+	}
+	for _, steps := range data.BiomeFeatures {
+		var names [][]string
+		if err := json.Unmarshal(steps, &names); err != nil {
+			t.Fatal(err)
+		}
+		for _, step := range names {
+			for _, name := range step {
+				checkNamed(name)
+			}
+		}
+	}
+}

@@ -5,6 +5,7 @@
 package server
 
 import (
+	"math"
 	"testing"
 
 	"gmcs/internal/config"
@@ -37,5 +38,20 @@ func TestChunkBatchOnMove(t *testing.T) {
 	size, _, err := protocol.DecodeVarInt(finished[offset:])
 	if err != nil || size != 5 {
 		t.Fatalf("batch size = %d (err=%v), want 5", size, err)
+	}
+}
+
+func TestChunkSendRateRoundTripAndClamp(t *testing.T) {
+	s := &session{}
+	if got := s.chunkSendRate(); got != 0 {
+		t.Fatalf("default rate = %v, want 0", got)
+	}
+	s.desiredChunksPerTick.Store(math.Float32bits(10))
+	if got := s.chunkSendRate(); got != 10 {
+		t.Fatalf("rate = %v, want 10", got)
+	}
+	s.desiredChunksPerTick.Store(math.Float32bits(0))
+	if got := s.chunkSendRate(); got != 0 {
+		t.Fatalf("reset rate = %v, want 0", got)
 	}
 }

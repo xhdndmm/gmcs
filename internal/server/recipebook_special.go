@@ -4,7 +4,10 @@
 
 package server
 
-import "gmcs/internal/protocol"
+import (
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+)
 
 // 特殊合成配方（crafting_special_*）在配方书中的显示条目。
 //
@@ -90,6 +93,28 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 		"minecraft:black_banner",
 	)
 
+	var damageable []int32
+	var lingeringPotions []int32
+	for _, name := range registry.ItemNames() {
+		id := itemID(name)
+		if id <= 0 {
+			continue
+		}
+		if maxDamage, ok := registry.MaxDamage(id); ok && maxDamage > 0 {
+			damageable = append(damageable, id)
+		}
+		if name == "minecraft:lingering_potion" {
+			lingeringPotions = append(lingeringPotions, id)
+		}
+	}
+	arrow := one("minecraft:arrow")
+	var potIngredients []int32
+	for _, name := range registry.ItemNames() {
+		id := itemID(name)
+		if id > 0 && registry.ItemInTag("minecraft:decorated_pot_ingredients", id) {
+			potIngredients = append(potIngredients, id)
+		}
+	}
 	entries := []specialBookDisplay{
 		shapeless("minecraft:leather_helmet", 1, leatherHelmet, dyes()),
 		shapeless("minecraft:white_banner", 1, banner, banner),
@@ -105,6 +130,31 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 		shapeless("minecraft:firework_star", 1, gunpowder, dyes()),
 		shapeless("minecraft:firework_star", 1, fireworkStar, dyes()),
 		shapeless("minecraft:firework_rocket", 3, paper, gunpowder, fireworkStar),
+	}
+	if len(damageable) > 0 {
+		entries = append(entries, shapeless("minecraft:iron_pickaxe", 1, damageable, damageable))
+	}
+	if len(arrow) > 0 && len(lingeringPotions) > 0 {
+		entries = append(entries, shaped("minecraft:tipped_arrow", 8, 3, 3, [][]int32{
+			arrow, arrow, arrow,
+			arrow, lingeringPotions, arrow,
+			arrow, arrow, arrow,
+		}))
+	}
+	for _, recipe := range registry.TransmuteRecipes {
+		if recipe.Result <= 0 {
+			continue
+		}
+		inputs := append([]int32(nil), recipe.Input...)
+		materials := append([]int32(nil), recipe.Material...)
+		entries = append(entries, shapeless(mustSpecialItemName(itemID, recipe.Result), recipe.ResultCount, inputs, materials))
+	}
+	if len(potIngredients) > 0 {
+		entries = append(entries, shaped("minecraft:decorated_pot", 1, 3, 3, [][]int32{
+			{}, potIngredients, {},
+			potIngredients, {}, potIngredients,
+			{}, potIngredients, {},
+		}))
 	}
 	// 护甲染色接受任意皮革护甲，旗帜复制/盾牌装饰接受任意颜色旗帜。
 	if len(allLeatherArmor) > 0 {
@@ -124,8 +174,7 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 		valid := true
 		for _, ingredient := range entry.Targets {
 			if len(ingredient) == 0 {
-				valid = false
-				break
+				continue // 有序配方的空格
 			}
 		}
 		if valid {
@@ -133,4 +182,13 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 		}
 	}
 	return out
+}
+
+// specialDisplayName 把物品 ID 转成 itemID 函数可接受的名称；仅用于本文件的
+// 配方书显示构建。
+func mustSpecialItemName(itemID func(string) int32, id int32) string {
+	if name, ok := registry.ItemName(id); ok {
+		return name
+	}
+	return "minecraft:air"
 }

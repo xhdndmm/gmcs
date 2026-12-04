@@ -425,24 +425,36 @@ func (s *Server) travelThroughEndGateway(player *session, x, y, z float64, yaw, 
 	targetZ := z
 	end := s.worldFor(world.DimensionEnd)
 	// 生成阶段的 end_gateway 方块实体携带 ExitPortal；有目标时优先使用。
+	var targetY int
 	for _, dy := range []float64{0, 1} {
 		bx := int(math.Floor(x))
 		by := int(math.Floor(y + dy))
 		bz := int(math.Floor(z))
 		if entity, err := end.BlockEntityAt(bx, by, bz); err == nil && entity.GatewayExit != [3]int{} {
 			targetX = float64(entity.GatewayExit[0]) + 0.5
+			targetY = entity.GatewayExit[1]
 			targetZ = float64(entity.GatewayExit[2]) + 0.5
 			break
 		}
 	}
-	s.ensureEndPlatform(end, int(math.Floor(targetX)), int(math.Floor(targetZ)))
+	// 折跃门的目标通常是外岛地面；若目标列是虚空，才构建保底平台。
+	if targetY == 0 {
+		if surface := end.SurfaceY(int(math.Floor(targetX)), int(math.Floor(targetZ))); surface > world.WorldMinY+1 {
+			targetY = surface + 1
+		}
+	}
+	if targetY <= world.WorldMinY {
+		s.ensureEndPlatform(end, int(math.Floor(targetX)), int(math.Floor(targetZ)))
+		targetY = endPlatformY
+	}
+	destY := float64(targetY)
 	s.playPortalSound(player, x, y, z)
-	if err := player.teleportTo(world.DimensionEnd, targetX, endPlatformY, targetZ, yaw, pitch); err != nil {
+	if err := player.teleportTo(world.DimensionEnd, targetX, destY, targetZ, yaw, pitch); err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("传送失败。"))
 		return
 	}
 	player.portalCooldown.Store(portalCooldownTicks)
-	s.playPortalSound(player, targetX, endPlatformY, targetZ)
+	s.playPortalSound(player, targetX, destY, targetZ)
 }
 
 // travelThroughEndPortal 执行末地传送门传送：进入末地使用 (100, 50, 0) 平台，

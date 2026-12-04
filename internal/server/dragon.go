@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -45,10 +46,20 @@ type dragonEntity struct {
 	PerchTicks  int
 	BreathTicks int
 	HealTicks   int
+	BeamTicks   int
+	// DiveTicks/DiveCooldown/DivePlayer 是简化的俯冲攻击阶段。
+	DiveTicks    int
+	DiveCooldown int
+	DivePlayer   *session
+	DiveX        float64
+	DiveY        float64
+	DiveZ        float64
 }
 
 const (
-	dragonMaxHealth = 200
+	// gameEventWinGame 是 ClientboundGameEvent 的 WIN_GAME 类型（1.21.11 = 4）。
+	gameEventWinGame = 4
+	dragonMaxHealth  = 200
 	// dragonCrystalCount/Radius/Height 对应原版末地黑曜石柱环（近似坐标）。
 	dragonCrystalCount  = 10
 	dragonCrystalRadius = 42.0
@@ -78,6 +89,10 @@ func (s *Server) tickDragon(players []*session) {
 	}
 	s.entityMu.Lock()
 	if s.dragon == nil {
+		if s.endExitPortalPresent() {
+			s.entityMu.Unlock()
+			return
+		}
 		dragon := &dragonEntity{
 			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: world.DimensionEnd,
 			X: 0, Y: 78, Z: 0, Health: dragonMaxHealth,
@@ -96,6 +111,8 @@ func (s *Server) tickDragon(players []*session) {
 	s.tickDragonHealLocked(dragon)
 
 	breath := false
+	diveHit := false
+	var divePlayer *session
 	if dragon.PerchTicks > 0 {
 		dragon.PerchTicks--
 		dragon.X, dragon.Y, dragon.Z = 0, 70, 0
@@ -106,6 +123,28 @@ func (s *Server) tickDragon(players []*session) {
 			breath = true
 		}
 		if dragon.PerchTicks == 0 {
+			dragon.OrbitTicks = 0
+		}
+	} else if dragon.DiveTicks > 0 {
+		// 俯冲：直线逼近目标玩家，接近后造成一次撞击伤害，再回到环绕。
+		dragon.DiveTicks--
+		dx, dy, dz := dragon.DiveX-dragon.X, dragon.DiveY-dragon.Y, dragon.DiveZ-dragon.Z
+		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if distance > 1e-3 {
+			step := math.Min(0.9, distance)
+			dragon.X += dx / distance * step
+			dragon.Y += dy / distance * step
+			dragon.Z += dz / distance * step
+			dragon.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+		}
+		if distance <= 2.5 && dragon.DivePlayer != nil && !dragon.DivePlayer.isDead() {
+			divePlayer = dragon.DivePlayer
+			diveHit = true
+			dragon.DiveTicks = 0
+			dragon.DiveCooldown = 200
+			dragon.OrbitTicks = 0
+		} else if dragon.DiveTicks == 0 {
+			dragon.DiveCooldown = 200
 			dragon.OrbitTicks = 0
 		}
 	} else {
@@ -122,16 +161,71 @@ func (s *Server) tickDragon(players []*session) {
 			dragon.Z = math.Sin(dragon.Angle) * 40
 			dragon.Y = 78 + math.Sin(dragon.Angle*2)*4
 			dragon.Yaw = float32(math.Atan2(-math.Sin(dragon.Angle), math.Cos(dragon.Angle))*180/math.Pi) + 90
+			if dragon.DiveCooldown > 0 {
+				dragon.DiveCooldown--
+			}
+			if dragon.DiveCooldown == 0 && dragon.OrbitTicks%120 == 0 {
+				for _, player := range players {
+					if !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
+						continue
+					}
+					px, py, pz, _, _ := player.playerPosition()
+					if math.Hypot(px-dragon.X, pz-dragon.Z) > 80 {
+						continue
+					}
+					dragon.DivePlayer = player
+					dragon.DiveX, dragon.DiveY, dragon.DiveZ = px, py, pz
+					dragon.DiveTicks = 45
+					break
+				}
+			}
 		}
 	}
 	x, y, z, yaw := dragon.X, dragon.Y, dragon.Z, dragon.Yaw
 	id := dragon.ID
+	// 每 5 tick 更新水晶光束目标；原版客户端根据 BeamTarget 绘制治疗光束。
+	dragon.BeamTicks++
+	var beamPackets [][]byte
+	if dragon.BeamTicks%5 == 0 {
+		target := [3]int{int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))}
+		for _, crystal := range s.dragonCrystals {
+			if crystal.Dead || crystal.Dim != world.DimensionEnd {
+				continue
+			}
+			beamPackets = append(beamPackets, protocol.EncodeEntityMetadataOptionalBlockPos(
+				crystal.ID, protocol.EntityMetadataEndCrystalBeamTargetIndex, &target))
+		}
+	}
 	s.entityMu.Unlock()
 	packet := protocol.EncodeEntityPositionSync(id, x, y, z, 0, 0, 0, yaw, 0, true)
 	s.broadcastToNearby(world.DimensionEnd, packet, x, z, players)
+	for _, beam := range beamPackets {
+		s.broadcastToNearby(world.DimensionEnd, beam, x, z, players)
+	}
 	if breath {
 		s.dragonBreath(id, x, y, z, players)
 	}
+	if diveHit && divePlayer != nil {
+		position := [3]float64{x, y, z}
+		s.damagePlayer(divePlayer, 10, "dragon", id, s.mobAttackDamageTypeID, &position)
+	}
+}
+
+// endExitPortalPresent 报告已加载的末地世界中心是否存在出口传送门。
+// 用于服务器重启后避免在末影龙已被击败的世界重新生成 Boss。
+func (s *Server) endExitPortalPresent() bool {
+	s.worldMu.RLock()
+	w := s.worlds[world.DimensionEnd]
+	s.worldMu.RUnlock()
+	if w == nil {
+		return false
+	}
+	for y := 0; y < 128; y++ {
+		if isEndPortalState(w.BlockAt(0, y, 0)) {
+			return true
+		}
+	}
+	return false
 }
 
 // tickDragonHealLocked 推进一次水晶治疗周期；调用方必须持有 entityMu。
@@ -280,5 +374,83 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 	if died {
 		s.broadcastPacket(protocol.EncodeEntityEvent(id, protocol.EntityEventDeath))
 		s.broadcastPacket(protocol.EncodeEntityDestroy([]int32{id}))
+		// 龙死亡后发送 WIN_GAME，客户端显示“结束/制作人员名单”。
+		s.broadcastToNearby(world.DimensionEnd, protocol.EncodeGameEvent(gameEventWinGame, 0), x, z, s.playerSnapshot())
+		s.spawnEndExitPortalAndGateways()
+	}
+}
+
+// endExitPortalY 是末地出口传送门方块所在的近似黑曜石平台高度。
+// 原版由 EndDragonFight 在 (0, 64, 0) 附近构建 3×3 传送门并放置龙蛋；
+// 这里保留同一中心区域，但把平台抬到中心岛表面之上，避免埋进末地石。
+const endExitPortalRadius = 3
+
+// spawnEndExitPortalAndGateways 在末影龙被击败后构建出口传送门、龙蛋
+// 与环绕主岛的折跃门。该函数幂等；由 damageDragon 在广播死亡后调用。
+func (s *Server) spawnEndExitPortalAndGateways() {
+	w := s.worldFor(world.DimensionEnd)
+	if w == nil {
+		return
+	}
+	portalState, ok := registry.BlockStateIDs["minecraft:end_portal"]
+	if !ok {
+		return
+	}
+	bedrock := world.BedrockBlock
+	air := world.AirBlock
+	centerY := w.SurfaceY(0, 0) + 1
+	if centerY < 64 {
+		centerY = 64
+	}
+	// 3×3 末地传送门，外圈 5×5 黑曜石平台；先把中心柱清空到平台上方。
+	for dx := -2; dx <= 2; dx++ {
+		for dz := -2; dz <= 2; dz++ {
+			x, z := dx, dz
+			if w.SetBlock(x, centerY-1, z, bedrock) {
+				s.broadcastBlockUpdate(world.DimensionEnd, x, centerY-1, z, int32(bedrock))
+			}
+			state := air
+			if dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1 {
+				state = portalState
+			}
+			if w.SetBlock(x, centerY, z, state) {
+				s.broadcastBlockUpdate(world.DimensionEnd, x, centerY, z, int32(state))
+			}
+			for dy := 1; dy <= 3; dy++ {
+				if w.SetBlock(x, centerY+dy, z, air) {
+					s.broadcastBlockUpdate(world.DimensionEnd, x, centerY+dy, z, int32(air))
+				}
+			}
+		}
+	}
+	eggState, hasEgg := registry.BlockStateIDs["minecraft:dragon_egg"]
+	if hasEgg && w.SetBlock(0, centerY+1, 0, eggState) {
+		s.broadcastBlockUpdate(world.DimensionEnd, 0, centerY+1, 0, int32(eggState))
+	}
+
+	// 20 个折跃门：目标指向主岛外的固定外岛落点，避免再次回到中心。
+	gatewayState, hasGateway := registry.BlockStateIDs["minecraft:end_gateway"]
+	if !hasGateway {
+		return
+	}
+	gatewayTypeID, hasGatewayType := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:end_gateway")
+	for i := 0; i < 20; i++ {
+		angle := 2 * math.Pi * float64(i) / 20
+		gx := int(math.Round(math.Cos(angle) * 96))
+		gz := int(math.Round(math.Sin(angle) * 96))
+		gy := w.SurfaceY(gx, gz) + 2
+		if gy < 64 {
+			gy = 64
+		}
+		if w.SetBlock(gx, gy, gz, gatewayState) {
+			s.broadcastBlockUpdate(world.DimensionEnd, gx, gy, gz, int32(gatewayState))
+		}
+		if hasGatewayType {
+			_ = w.SetBlockEntity(gx, gy, gz, world.BlockEntity{
+				TypeID:       gatewayTypeID,
+				GatewayExit:  [3]int{gx * 4, gy, gz * 4},
+				GatewayExact: false,
+			})
+		}
 	}
 }

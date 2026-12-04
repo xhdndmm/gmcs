@@ -46,7 +46,7 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 	}
 	kind := text[1]
 	if kind == 'e' {
-		return nil, fmt.Errorf("暂不支持实体选择器 @e（当前只支持玩家目标）")
+		return nil, fmt.Errorf("此命令路径只支持玩家目标；实体目标由实体命令解析器处理")
 	}
 	rest := text[2:]
 	if rest != "" && !strings.HasPrefix(rest, "[") {

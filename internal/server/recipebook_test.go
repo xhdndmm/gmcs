@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"testing"
 
 	"gmcs/internal/config"
@@ -48,12 +49,17 @@ func TestRecipeBookDataBuilt(t *testing.T) {
 		t.Fatal("配方书未构建")
 	}
 	wantEntries := len(registry.ShapedRecipes) + len(registry.ShapelessRecipes) +
-		len(registry.CookingRecipes) + len(registry.SmithingTransformRecipes) + book.specialEntryCount
+		len(registry.CookingRecipes) + len(registry.SmithingTransformRecipes) +
+		len(registry.StonecuttingRecipes) + len(registry.SmithingTrimRecipes) + book.specialEntryCount
 	if len(book.entries) != wantEntries {
 		t.Fatalf("配方书条目 = %d, want %d", len(book.entries), wantEntries)
 	}
-	if book.specialEntryCount != 9 {
-		t.Fatalf("特殊配方显示条目 = %d, want 9", book.specialEntryCount)
+	wantSpecial := 10 // 基础特殊配方
+	if len(registry.TransmuteRecipes) > 0 {
+		wantSpecial += len(registry.TransmuteRecipes) + 2 // repair + tipped arrow
+	}
+	if book.specialEntryCount != wantSpecial {
+		t.Fatalf("特殊配方显示条目 = %d, want %d", book.specialEntryCount, wantSpecial)
 	}
 	// 合成条目必须指向有效的配方表下标。
 	for i, entry := range book.entries {
@@ -377,6 +383,50 @@ func TestRecipeBookPlaceSmithing(t *testing.T) {
 	for i := range got {
 		if got[i].ItemID != want[i] || got[i].Count != 1 {
 			t.Fatalf("锻造输入槽 %d = %+v，want item=%d x1", i, got[i], want[i])
+		}
+	}
+}
+
+// TestPlaceStonecutterAndSmithingTrimBook 验证切石机与锻造纹饰的配方书点击
+// 会放置输入/选中切石配方，并把纹饰三槽原料放入锻造台。
+func TestPlaceStonecutterAndSmithingTrimBook(t *testing.T) {
+	cfg := config.Default()
+	cfg.SpawnMonsters = false
+	instance := &Server{config: cfg}
+	instance.buildRecipeBook()
+	if instance.recipeBook == nil {
+		t.Fatal("配方书未构建")
+	}
+	var buffer bytes.Buffer
+
+	stoneRef := bookRecipe{kind: bookStonecutter, index: 0}
+	stoneRecipe := registry.StonecuttingRecipes[0]
+	player := &session{server: instance, writer: &buffer, name: "Cutter"}
+	player.inventory.Set(item.SlotMainStart, itemStackFor(stoneRecipe.Ingredient[0], 2))
+	state := &stonecutterState{selected: -1}
+	player.setStonecutter(state)
+	instance.placeStonecutterRecipe(player, stoneRef)
+	if got := state.inputStack(); got.ItemID != stoneRecipe.Ingredient[0] || got.Count != 1 {
+		t.Fatalf("stonecutter input = %+v", got)
+	}
+	if state.selectedIndex() < 0 {
+		t.Fatal("stonecutter recipe not selected")
+	}
+
+	trimRef := bookRecipe{kind: bookSmithingTrim, index: 0}
+	trim := registry.SmithingTrimRecipes[0]
+	player2 := &session{server: instance, writer: &buffer, name: "Trimmer"}
+	player2.inventory.Set(item.SlotMainStart, itemStackFor(trim.Template[0], 1))
+	player2.inventory.Set(item.SlotMainStart+1, itemStackFor(trim.Base[0], 1))
+	player2.inventory.Set(item.SlotMainStart+2, itemStackFor(trim.Addition[0], 1))
+	smithing := &smithingState{}
+	player2.setSmithing(smithing)
+	instance.placeSmithingRecipe(player2, trimRef)
+	got := [3]item.Stack{smithing.inputStack(0), smithing.inputStack(1), smithing.inputStack(2)}
+	want := [3]int32{trim.Template[0], trim.Base[0], trim.Addition[0]}
+	for i := range got {
+		if got[i].ItemID != want[i] || got[i].Count != 1 {
+			t.Fatalf("trim slot %d = %+v, want item=%d", i, got[i], want[i])
 		}
 	}
 }

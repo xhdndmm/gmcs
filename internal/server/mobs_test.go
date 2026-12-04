@@ -12,6 +12,7 @@ import (
 	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -236,7 +237,7 @@ func TestMobKindsTableValid(t *testing.T) {
 	for kind := mobKind(0); kind < mobKindCount; kind++ {
 		stats := mobKinds[kind]
 		if stats.name == "" || stats.health <= 0 ||
-			(!stats.stationary && (stats.walkSpeed <= 0 || (stats.spawnWeight <= 0 && kind != mobZombifiedPiglin && kind != mobPiglinBrute && kind != mobBogged && kind != mobWitch && kind != mobPillager && kind != mobVindicator && kind != mobWarden && kind != mobBreeze && kind != mobEvoker && kind != mobRavager && kind != mobWither && kind != mobElderGuardian && kind != mobPhantom && kind != mobVex && kind != mobIronGolem && kind != mobSnowGolem && kind != mobBee && kind != mobFox && kind != mobGoat && kind != mobLlama && kind != mobDolphin && kind != mobPanda && kind != mobPolarBear && kind != mobWolf))) ||
+			(!stats.stationary && (stats.walkSpeed <= 0 || (stats.spawnWeight <= 0 && kind != mobZombifiedPiglin && kind != mobPiglinBrute && kind != mobBogged && kind != mobWitch && kind != mobPillager && kind != mobVindicator && kind != mobWarden && kind != mobBreeze && kind != mobEvoker && kind != mobRavager && kind != mobWither && kind != mobElderGuardian && kind != mobPhantom && kind != mobVex && kind != mobIronGolem && kind != mobSnowGolem && kind != mobBee && kind != mobFox && kind != mobGoat && kind != mobLlama && kind != mobDolphin && kind != mobPanda && kind != mobPolarBear && kind != mobWolf && kind != mobHappyGhast))) ||
 			stats.hurtSound == "" || stats.deathSound == "" {
 			t.Errorf("mobKinds[%d] invalid: %+v", kind, stats)
 		}
@@ -251,8 +252,8 @@ func TestMobKindsTableValid(t *testing.T) {
 			t.Errorf("hostile mob %v needs a follow range", stats.name)
 		}
 	}
-	if mobKindCount != 53 {
-		t.Fatalf("expected 53 mob kinds, got %d", mobKindCount)
+	if mobKindCount != 87 {
+		t.Fatalf("expected 87 mob kinds, got %d", mobKindCount)
 	}
 }
 
@@ -467,5 +468,110 @@ func TestExplosionDamagesMobsAndItems(t *testing.T) {
 	}
 	if vel == initialVel {
 		t.Fatal("drop near the explosion was not knocked back")
+	}
+}
+
+// TestAllMobKindsHaveRegistryIDs 验证新增实体都能从 1.21.11 静态注册表
+// 解析到 entity_type ID；缺项会导致该生物无法生成/同步。
+func TestAllMobKindsHaveRegistryIDs(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	for kind := mobKind(0); kind < mobKindCount; kind++ {
+		if _, ok := instance.mobTypeIDs[kind]; !ok {
+			t.Errorf("mobKinds[%d] %s missing entity_type ID", kind, mobKinds[kind].name)
+		}
+	}
+}
+
+func TestNetherMobSpawnPoolIncludesStriderAndZombifiedPiglin(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	if _, ok := instance.mobTypeIDs[mobStrider]; !ok {
+		t.Fatal("strider type ID missing")
+	}
+	seen := map[mobKind]bool{}
+	for i := 0; i < 500; i++ {
+		kind, ok := instance.pickSpawnKind(world.DimensionNether, true)
+		if !ok {
+			t.Fatal("nether spawn pool empty")
+		}
+		seen[kind] = true
+	}
+	if !seen[mobStrider] {
+		t.Fatal("strider was not selected in nether spawn pool")
+	}
+	if !seen[mobZombifiedPiglin] {
+		t.Fatal("zombified piglin was not selected in nether spawn pool")
+	}
+}
+
+func TestFriendlyMobTypes(t *testing.T) {
+	if mobKinds[mobGlowSquid].name != "minecraft:glow_squid" || !mobKinds[mobGlowSquid].aquatic || !mobKinds[mobGlowSquid].passive {
+		t.Fatal("glow squid stats incorrect")
+	}
+	if mobKinds[mobHappyGhast].name != "minecraft:happy_ghast" || !mobKinds[mobHappyGhast].flying || !mobKinds[mobHappyGhast].passive {
+		t.Fatal("happy ghast stats incorrect")
+	}
+}
+
+func TestNewHostileMobTypes(t *testing.T) {
+	want := map[mobKind]string{
+		mobCamelHusk:      "minecraft:camel_husk",
+		mobCreaking:       "minecraft:creaking",
+		mobParched:        "minecraft:parched",
+		mobZombieNautilus: "minecraft:zombie_nautilus",
+		mobIllusioner:     "minecraft:illusioner",
+		mobGiant:          "minecraft:giant",
+	}
+	for kind, name := range want {
+		if mobKinds[kind].name != name {
+			t.Fatalf("mob %d = %q, want %q", kind, mobKinds[kind].name, name)
+		}
+		if _, ok := registry.StaticEntryID("minecraft:entity_type", name); !ok {
+			t.Fatalf("missing entity type %s", name)
+		}
+	}
+}
+
+func TestBiomeSpecificPassiveSpawns(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = instance.testWorld().Close() })
+	cases := []struct {
+		biome string
+		want  mobKind
+	}{
+		{"minecraft:mushroom_fields", mobMooshroom},
+		{"minecraft:bamboo_jungle", mobPanda},
+		{"minecraft:snowy_plains", mobPolarBear},
+	}
+	for _, tc := range cases {
+		found := false
+		for i := 0; i < 200; i++ {
+			if kind, ok := instance.pickBiomePassiveKind(tc.biome); ok && kind == tc.want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("biome %s did not select %s", tc.biome, mobKinds[tc.want].name)
+		}
 	}
 }

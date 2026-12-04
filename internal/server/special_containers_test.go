@@ -283,14 +283,17 @@ func TestLecternWindowFlow(t *testing.T) {
 
 	sendContainerButtonClick(t, conn, windowID, lecternButtonNext)
 	expectPlayPacket(t, conn, protocol.PlayPacketIDSetContainerProperty)
+	// 页码先写入 lecternState，再由 flushLectern 同步到方块实体；等待两者
+	// 都更新，避免测试在“窗口页码已变、方块实体尚未写回”的窗口内读取。
 	waitFor(t, func() bool {
 		st := player.getLectern()
 		if st == nil {
 			return false
 		}
 		page, _ := st.pageInfo()
-		return page == 1
-	}, "下一页后页码应为 1")
+		entity, err := instance.testWorld().BlockEntityAt(x, y, z)
+		return err == nil && page == 1 && entity.LecternPage == 1
+	}, "下一页后窗口与方块实体页码应为 1")
 	entity, _ = instance.testWorld().BlockEntityAt(x, y, z)
 	if entity.LecternPage != 1 {
 		t.Fatalf("方块实体页码 = %d, want 1", entity.LecternPage)
@@ -328,3 +331,30 @@ func mustLecternState(t *testing.T, hasBook bool) uint16 {
 }
 
 var _ = world.AirBlock
+
+func TestDecoratedPotRecipe(t *testing.T) {
+	brick, err := item.FromName("minecraft:brick", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grid := make([]item.Stack, 9)
+	for _, slot := range []int{1, 3, 5, 7} {
+		grid[slot] = brick
+	}
+	recipe, ok := specialCrafting(grid)
+	if !ok {
+		t.Fatal("decorated pot recipe did not match")
+	}
+	if name, _ := registry.ItemName(recipe.result.ItemID); name != "minecraft:decorated_pot" {
+		t.Fatalf("decorated pot result = %s", name)
+	}
+	for _, slot := range []int{1, 3, 5, 7} {
+		if recipe.consume[slot] != 1 {
+			t.Fatalf("pot slot %d consume = %d", slot, recipe.consume[slot])
+		}
+	}
+	grid[0] = brick
+	if _, ok := specialCrafting(grid); ok {
+		t.Fatal("non-cross decorated pot recipe matched")
+	}
+}

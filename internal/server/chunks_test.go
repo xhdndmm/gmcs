@@ -83,7 +83,14 @@ func TestChunkUnloadFarFromPlayers(t *testing.T) {
 	}
 
 	// 模拟跑图：加载一组远离出生点的区块（如玩家绕了一圈后离开）。
+	// -race 下 500 个区块生成可能超过 playTimeout；周期性发送 Client Tick
+	// End，保持会话读循环活跃，避免测试被误判为客户端空闲断开。
 	for i := 0; i < 500; i++ {
+		if i%32 == 0 {
+			_ = protocol.WritePacketWithCompression(conn,
+				protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDClientTickEnd),
+				compressionThreshold)
+		}
 		if _, err := instance.testWorld().Chunk(100+i%50, 100+i/50); err != nil {
 			t.Fatal(err)
 		}

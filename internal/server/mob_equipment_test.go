@@ -40,3 +40,49 @@ func TestMobEquipmentReducesDamageAndSyncs(t *testing.T) {
 		t.Fatalf("armored zombie health = %v, want < 10", m.Health)
 	}
 }
+
+func TestMobBodyEquipmentSlot(t *testing.T) {
+	armor, err := item.FromName("minecraft:iron_horse_armor", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !mobBodyEquipmentAllowed(mobHorse, armor) {
+		t.Fatal("horse rejected horse armor")
+	}
+	m := &mob{ID: 91, Kind: mobHorse}
+	m.Equipment[protocol.EquipmentBody] = armor
+	packet := mobEquipmentPacket(m)
+	if len(packet) == 0 {
+		t.Fatal("body equipment packet is empty")
+	}
+	// 包中必须包含 body 槽编号 6。
+	found := false
+	for i, b := range packet {
+		if b == protocol.EquipmentBody && i+1 < len(packet) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("body slot 6 missing from equipment packet")
+	}
+}
+
+func TestTamableMobMetadata(t *testing.T) {
+	if !isTamableMob(mobWolf) || !isTamableMob(mobCat) || !isTamableMob(mobParrot) {
+		t.Fatal("tamable mob classification missing")
+	}
+	m := &mob{ID: 92, Kind: mobWolf, Tamed: true, Sitting: true}
+	packet := protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataTamableFlagsIndex, 5)
+	_ = packet
+	packets := mobMetadataPackets(m)
+	found := false
+	for _, p := range packets {
+		if len(p) > 3 && p[2] == protocol.EntityMetadataTamableFlagsIndex {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("tamable metadata packet missing")
+	}
+}

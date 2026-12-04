@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"strings"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -36,12 +37,47 @@ func mobFoodTag(kind mobKind) string {
 		return "minecraft:chicken_food"
 	case mobRabbit:
 		return "minecraft:rabbit_food"
+	case mobMooshroom:
+		return "minecraft:cow_food"
+	case mobCat, mobOcelot:
+		return "minecraft:cat_food"
+	case mobHorse, mobDonkey, mobMule, mobSkeletonHorse, mobZombieHorse:
+		return "minecraft:horse_food"
+	case mobCamel:
+		return "minecraft:camel_food"
+	case mobArmadillo:
+		return "minecraft:armadillo_food"
+	case mobAxolotl:
+		return "minecraft:axolotl_food"
+	case mobSniffer:
+		return "minecraft:sniffer_food"
+	case mobTurtle:
+		return "minecraft:turtle_food"
 	default:
 		return ""
 	}
 }
 
-// tryPigInteraction 处理给猪上鞍或骑乘已上鞍的猪。
+// mobBodyEquipmentAllowed 报告物品是否能装备到该生物的 body 槽
+// （马铠、狼铠、羊驼/商队羊驼地毯）。
+func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
+	name, ok := registry.ItemName(stack.ItemID)
+	if !ok {
+		return false
+	}
+	switch kind {
+	case mobHorse, mobDonkey, mobMule, mobCamel:
+		return strings.HasSuffix(name, "_horse_armor")
+	case mobWolf:
+		return name == "minecraft:wolf_armor"
+	case mobLlama, mobTraderLlama:
+		return strings.HasSuffix(name, "_carpet")
+	}
+	return false
+}
+
+// tryPigInteraction 处理给可骑乘生物上鞍或骑乘。// tryPigInteraction 处理给可骑乘生物上鞍或骑乘。猪有专门的 Saddle 元数据；
+// 马/驴/骡/骆驼/骷髅马/僵尸马共用同一套简化骑乘路径。
 // 返回 true 表示本次交互已被消费，不再走食物/繁殖逻辑。
 func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 	if player.sneaking || player.mountedVehicle.Load() != 0 {
@@ -51,7 +87,7 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 	slot := player.selectedHotbarSlot()
 	s.entityMu.Lock()
 	m := s.mobs[targetID]
-	if m == nil || m.Dead || m.Kind != mobPig || m.Dim != player.dimensionID() ||
+	if m == nil || m.Dead || !isRideableMob(m.Kind) || m.Dim != player.dimensionID() ||
 		math.Hypot(px-m.X, pz-m.Z) > 4 || math.Abs(py-m.Y) > 3 {
 		s.entityMu.Unlock()
 		return false
@@ -73,8 +109,10 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 			player.inventory.Set(slot, held)
 			player.syncInventorySlot(slot)
 		}
-		// 鞍是 Pig 的同步元数据（VarInt 0/1），否则客户端只显示可骑乘状态。
-		s.broadcastToNearby(dim, pigSaddleMetadata(id, true), x, z, s.playerSnapshot())
+		// 猪鞍是 Pig 的同步元数据；其他可骑乘生物暂不发送专用装备元数据。
+		if m.Kind == mobPig {
+			s.broadcastToNearby(dim, pigSaddleMetadata(id, true), x, z, s.playerSnapshot())
+		}
 		return true
 	}
 	if m.Passenger != nil {
@@ -130,9 +168,41 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	var packets [][]byte
 	consumed := false
 	var barter *item.Stack
+	woolDrop := int32(0)
+	sheared := false
 
-	// 牛挤奶：手持桶且目标为成年牛 → 桶变为奶桶（原版 Cow.mobInteract）。
-	if m.Kind == mobCow && !m.Baby && isItem(held, "minecraft:bucket") {
+	// 可驯服生物：喂食对应标签物品，1/3 概率驯服并同步 flags。
+	if !m.Tamed && isTamableMob(m.Kind) {
+		tag := mobTameFoodTag(m.Kind)
+		if tag != "" && registry.ItemInTag(tag, held.ItemID) {
+			if s.nextRandom()%3 == 0 {
+				m.Tamed = true
+				m.Sitting = false
+				m.Owner = player.name
+				packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataTamableFlagsIndex, 4))
+			}
+			consumed = true
+		}
+	}
+	// 剪刀剪羊毛：第一次剪下 1–3 个羊毛；羊进入 sheared 状态。
+	if !m.Baby && m.Kind == mobSheep && !m.Sheared && isItem(held, "minecraft:shears") {
+		m.Sheared = true
+		woolDrop = 1 + int32(s.nextRandom()%3)
+		sheared = true
+	} else if !m.Baby && m.Kind == mobMooshroom && isItem(held, "minecraft:bowl") {
+		// 对哞菇使用碗获得蘑菇煲；碗被替换而不是消耗。
+		if stewStack, err := item.FromName("minecraft:mushroom_stew", 1); err == nil {
+			player.inventory.Set(handSlot, stewStack)
+			player.syncInventorySlot(handSlot)
+		}
+	} else if consumed || sheared {
+
+		// 驯服食物/剪毛已处理，跳过后续食物/繁殖分支。
+	} else if !m.Baby && mobBodyEquipmentAllowed(m.Kind, held) {
+		m.Equipment[protocol.EquipmentBody] = held
+		packets = append(packets, mobEquipmentPacket(m))
+		consumed = true
+	} else if (m.Kind == mobCow || m.Kind == mobMooshroom) && !m.Baby && isItem(held, "minecraft:bucket") {
 		milk, err := item.FromName("minecraft:milk_bucket", 1)
 		if err == nil {
 			player.inventory.Set(handSlot, milk)
@@ -172,6 +242,9 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	x, y, z, dim := m.X, m.Y, m.Z, m.Dim
 	s.entityMu.Unlock()
 
+	if woolDrop > 0 {
+		s.spawnMobLootItem(dim, x, y, z, "minecraft:white_wool", woolDrop)
+	}
 	if barter != nil {
 		s.spawnItem(dim, *barter, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
 	}

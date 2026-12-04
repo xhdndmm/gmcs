@@ -23,6 +23,9 @@ type specialCraftRecipe struct {
 
 // specialCrafting 尝试全部特殊配方。返回零值表示不匹配。
 func specialCrafting(grid []item.Stack) (specialCraftRecipe, bool) {
+	if recipe, ok := decoratedPotRecipe(grid); ok {
+		return recipe, true
+	}
 	if recipe, ok := armorDyeRecipe(grid); ok {
 		return recipe, true
 	}
@@ -51,6 +54,37 @@ func specialCrafting(grid []item.Stack) (specialCraftRecipe, bool) {
 		return recipe, true
 	}
 	return specialCraftRecipe{}, false
+}
+
+// decoratedPotRecipe 实现 crafting_special_decoratedpot（原版 DecoratedPotRecipe）：
+// 3×3 十字形的四个砖/陶片 → 装饰罐。当前物品组件模型未保存 pottery_patterns，
+// 因此返回不带图案的装饰罐；材料消耗与原版一致。
+func decoratedPotRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
+	if len(grid) != 9 {
+		return specialCraftRecipe{}, false
+	}
+	slots := []int{1, 3, 5, 7}
+	for slot, stack := range grid {
+		occupied := !stack.IsEmpty()
+		wanted := false
+		for _, candidate := range slots {
+			if slot == candidate {
+				wanted = true
+				break
+			}
+		}
+		if occupied != wanted {
+			return specialCraftRecipe{}, false
+		}
+		if wanted && !registry.ItemInTag("minecraft:decorated_pot_ingredients", stack.ItemID) {
+			return specialCraftRecipe{}, false
+		}
+	}
+	potID, err := registry.ItemID("minecraft:decorated_pot")
+	if err != nil {
+		return specialCraftRecipe{}, false
+	}
+	return specialCraftRecipe{result: item.Stack{ItemID: potID, Count: 1}, consume: consumedPerSlot(grid)}, true
 }
 
 // consumedPerSlot 生成“每个非空格消耗 1 个”的消耗表。

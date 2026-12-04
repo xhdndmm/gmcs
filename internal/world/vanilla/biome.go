@@ -103,9 +103,13 @@ type biomeClimate struct {
 	frozen bool
 }
 
-// biomeKey 是群系采样缓存的键。
-type biomeKey struct {
-	x, y, z int
+// biomeKey 是群系采样缓存的紧凑键（26/12/26 位，等同 BlockPos 打包）。
+type biomeKey uint64
+
+func makeBiomeKey(x, y, z int) biomeKey {
+	return biomeKey(uint64(uint32(x)&0x3FFFFFF)<<38 |
+		uint64(uint32(z)&0x3FFFFFF)<<12 |
+		uint64(uint32(y)&0xFFF))
 }
 
 // BiomeSource 是 overworld 的多噪声群系源（原版 MultiNoiseBiomeSource）。
@@ -114,12 +118,15 @@ type biomeKey struct {
 // 量化后与参数表逐维比较距离，取距离最小的点（同距离时先出现者优先）。
 // 这与原版 ParameterList.findValue 的 k-d 树等价（原版用暴力实现做同结果校验）。
 type BiomeSource struct {
-	router   *Router
-	points   []biomeParameterPoint
-	climates map[string]biomeClimate
-	cache    map[biomeKey]string
-	end      bool
-	tree     *biomeTree
+	router       *Router
+	points       []biomeParameterPoint
+	climates     map[string]biomeClimate
+	cache        map[biomeKey]uint16
+	endCache     map[biomeKey]string
+	end          bool
+	tree         *biomeTree
+	climate      [6]*Node
+	climateReady bool
 }
 
 type biomeTreeNode struct {
@@ -146,7 +153,8 @@ func NewBiomeSource(router *Router) (*BiomeSource, error) {
 		return &BiomeSource{
 			router:   router,
 			climates: data.BiomeClimates(),
-			cache:    make(map[biomeKey]string),
+			cache:    make(map[biomeKey]uint16),
+			endCache: make(map[biomeKey]string),
 			end:      true,
 		}, nil
 	}
@@ -159,7 +167,8 @@ func NewBiomeSource(router *Router) (*BiomeSource, error) {
 		router:   router,
 		points:   points,
 		climates: data.BiomeClimates(),
-		cache:    make(map[biomeKey]string),
+		cache:    make(map[biomeKey]uint16),
+		endCache: make(map[biomeKey]string),
 		end:      router.setting.Name == "minecraft:end",
 	}
 	source.tree = newBiomeTree(points)
@@ -234,7 +243,8 @@ func (b *BiomeSource) cloneFor(router *Router) *BiomeSource {
 		router:   router,
 		points:   b.points,
 		climates: b.climates,
-		cache:    make(map[biomeKey]string),
+		cache:    make(map[biomeKey]uint16),
+		endCache: make(map[biomeKey]string),
 		end:      b.end,
 		tree:     b.tree,
 	}
@@ -243,7 +253,13 @@ func (b *BiomeSource) cloneFor(router *Router) *BiomeSource {
 // ResetCache 清空群系采样缓存。不同区块并行生成时为每个会话调用一次，
 // 避免缓存无限增长；已缓存的值本身是确定性的，清空不影响结果。
 func (b *BiomeSource) ResetCache() {
-	b.cache = make(map[biomeKey]string)
+	if b.cache == nil {
+		b.cache = make(map[biomeKey]uint16)
+		b.endCache = make(map[biomeKey]string)
+		return
+	}
+	clear(b.cache)
+	clear(b.endCache)
 }
 
 // Climate 返回指定群系的气候数据。未登记的群系返回零值（温度 0、无降水）。
@@ -251,18 +267,22 @@ func (b *BiomeSource) Climate(name string) biomeClimate {
 	return b.climates[qualify(name)]
 }
 
-// climateNodes 缓存六个气候密度函数节点，避免每次采样都查 map。
-func (b *BiomeSource) climateNodes() [6]*Node {
+// climateNodes 返回六个气候密度函数节点；节点在整个会话内不变，首次
+// 查询后缓存指针，避免 BiomeAt 每次采样都做 map 查找。
+func (b *BiomeSource) climateNodes() *[6]*Node {
+	if b.climateReady {
+		return &b.climate
+	}
 	names := [6]string{"temperature", "vegetation", "continents", "erosion", "depth", "ridges"}
-	var nodes [6]*Node
 	for i, name := range names {
 		node, ok := b.router.nodes[name]
 		if !ok {
 			panic("vanilla: 噪声路由表缺少气候项 " + name)
 		}
-		nodes[i] = node
+		b.climate[i] = node
 	}
-	return nodes
+	b.climateReady = true
+	return &b.climate
 }
 
 // sample 在 quart 坐标上求值六个气候函数并量化。
@@ -279,17 +299,20 @@ func (b *BiomeSource) sample(nodes *[6]*Node, quartX, quartY, quartZ int) climat
 
 // BiomeAt 返回给定 quart 坐标处的群系注册名（原版 MultiNoiseBiomeSource.getNoiseBiome）。
 func (b *BiomeSource) BiomeAt(quartX, quartY, quartZ int) string {
-	key := biomeKey{x: quartX, y: quartY, z: quartZ}
-	if name, ok := b.cache[key]; ok {
-		return name
+	key := makeBiomeKey(quartX, quartY, quartZ)
+	if index, ok := b.cache[key]; ok {
+		return b.points[index].biome
 	}
 	if b.end {
+		if name, ok := b.endCache[key]; ok {
+			return name
+		}
 		name := endBiomeAt(quartX, quartZ)
-		b.cache[key] = name
+		b.endCache[key] = name
 		return name
 	}
 	nodes := b.climateNodes()
-	target := b.sample(&nodes, quartX, quartY, quartZ)
+	target := b.sample(nodes, quartX, quartY, quartZ)
 	best := 0
 	bestDistance := int64(math.MaxInt64)
 	if b.tree != nil {
@@ -302,7 +325,7 @@ func (b *BiomeSource) BiomeAt(quartX, quartY, quartZ int) string {
 			}
 		}
 	}
-	b.cache[key] = b.points[best].biome
+	b.cache[key] = uint16(best)
 	return b.points[best].biome
 }
 

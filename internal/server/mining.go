@@ -439,6 +439,10 @@ func (s *Server) startDestroyBlock(player *session, action protocol.PlayerAction
 	w := s.worldFor(dim)
 	state := w.BlockAt(action.X, action.Y, action.Z)
 	held := player.inventory.Get(player.selectedHotbarSlot()) // 读循环：可直接访问物品栏
+	if name, ok := s.blockNameOf(state); ok && name == "minecraft:dragon_egg" {
+		s.teleportDragonEgg(w, dim, action.X, action.Y, action.Z)
+		return
+	}
 	if player.gameModeID() == uint8(config.GameModeCreative) {
 		// 原版：创造模式在 START 时立即破坏（含 canDestroyBlock /
 		// GameMasterBlock 校验；被拒绝时回发方块状态）。

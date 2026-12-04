@@ -471,18 +471,10 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 	sizeY := 2 * (2 + radius)
 	// 原版遍历整个包围盒的 x/z，只有在全部列的地表高度都低于包围盒
 	// 底部时才放弃；不能只检查源点。
-	validColumn := false
-	for checkX := minX; checkX <= minX+sizeX && !validColumn; checkX++ {
-		for checkZ := minZ; checkZ <= minZ+sizeX; checkZ++ {
-			// 原版用 OCEAN_FLOOR_WG：水面/流体不算地表。用最高非流体
-			// 非空气方块判断，避免水下矿石被错误跳过或过早处理。
-			if minY <= world.OceanFloorHeight(checkX, checkZ) {
-				validColumn = true
-				break
-			}
-		}
-	}
-	if !validColumn {
+	// 原版用 OCEAN_FLOOR_WG：水面/流体不算地表。用最高非流体
+	// 非空气方块判断，避免水下矿石被错误跳过或过早处理。
+	// 只需判断范围内是否存在高度 >= minY 的列；按区块批量读取高度数组。
+	if !world.AnyOceanFloorAtLeast(minX, minZ, minX+sizeX, minZ+sizeX, minY) {
 		return
 	}
 	targetCount := configuration.size

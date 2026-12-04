@@ -424,10 +424,13 @@ func (s *session) playReadLoop() {
 				s.server.respawnPlayer(s)
 			}
 		case protocol.PlayServerboundPacketIDChunkBatchReceived:
-			// 客户端回报期望的每 tick 区块数。当前仅记录：区块仍按批立即发送
-			// （与原版的按回报节流不同，见 docs/TODO.md 已知限制）。
+			// 客户端回报期望的每 tick 区块数；流 worker 按该速率限制 50ms
+			// 窗口内的区块发送量。
 			if rate, err := protocol.ParseChunkBatchReceived(packet); err == nil {
-				s.desiredChunksPerTick = rate
+				if rate < 0 || rate > 256 {
+					rate = 0
+				}
+				s.desiredChunksPerTick.Store(math.Float32bits(rate))
 			}
 		case protocol.PlayServerboundPacketIDPlayerPosition:
 			x, y, z, onGround, err := protocol.ParsePlayerPosition(packet)

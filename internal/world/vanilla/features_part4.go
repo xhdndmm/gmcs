@@ -297,7 +297,7 @@ func (r *Router) parseConfiguredFeature(placed placedFeature, config json.RawMes
 			return placed
 		}
 		placed.selector = selector
-	case "minecraft:random_patch", "minecraft:flower":
+	case "minecraft:random_patch", "minecraft:flower", "minecraft:no_bonemeal_flower":
 		patch, err := parsePatchConfiguration(config)
 		if err != nil || patch == nil {
 			placed.supported = false
@@ -501,6 +501,8 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, random *legacyRandom, re
 			r.placeFallenTree(chunk, random, *placed.fallenTree, x, y, z)
 		case placed.geode != nil:
 			r.placeGeodeExact(chunk, random, *placed.geode, x, y, z)
+		case placed.extra != nil:
+			r.placeExtra(chunk, random, *placed.extra, x, y, z)
 		}
 		return
 	}

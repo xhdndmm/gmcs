@@ -38,7 +38,7 @@ import (
 // 已知差异（无客户端对测，记录于 docs/TODO.md）：
 //   - 天气状态只在内存中，重载服务器后从“晴朗”重新开始（原版写入 level.dat）；
 //   - 群系降水类型（雪/无降水）与温度未建模：主世界所有群系按降雨处理；
-//   - 雷暴的闪电（LightningBolt）、炼药锅积水、雪层堆积未实现。
+//   - 闪电已接入，炼药锅积水和雪层堆积仍未完整。
 const (
 	// gameEventStartRaining/gameEventStopRaining 对应 ClientboundGameEventPacket.Type 1/2。
 	gameEventStartRaining = 1

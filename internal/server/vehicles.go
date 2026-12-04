@@ -53,8 +53,14 @@ type vehicle struct {
 	Passenger        *session
 	PaddleLeft       bool
 	PaddleRight      bool
-	// Storage 是箱子船的 27 格库存（普通船为 nil）。
+	// Storage 是箱子船/箱子矿车的 27 格库存（其他载具为 nil）。
 	Storage []item.Stack
+}
+
+// vehicleHasStorage 判断载具是否带 27 格容器。
+func vehicleHasStorage(itemName string) bool {
+	name := strings.TrimPrefix(itemName, "minecraft:")
+	return name == "chest_minecart" || strings.HasSuffix(name, "_chest_boat")
 }
 
 func vehicleSpec(itemName string) (vehicleKind, bool) {
@@ -158,7 +164,7 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), TypeID: typeID,
 		Kind: kind, ItemName: name, Dim: dim, X: x, Y: y, Z: z,
 	}
-	if kind == vehicleBoat && strings.Contains(name, "chest_boat") {
+	if vehicleHasStorage(name) {
 		v.Storage = make([]item.Stack, 27)
 	}
 	s.entityMu.Lock()
@@ -196,7 +202,8 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 	return true
 }
 
-// tryOpenVehicleContainer 打开箱子船库存。普通船返回 false，由骑乘逻辑处理。
+// tryOpenVehicleContainer 打开箱子船/箱子矿车库存。其他载具返回 false，
+// 由骑乘逻辑处理。
 func (s *Server) tryOpenVehicleContainer(player *session, vehicleID int32) bool {
 	if player.openContainer != nil || player.getOpenCraft() != nil {
 		return false
@@ -204,7 +211,7 @@ func (s *Server) tryOpenVehicleContainer(player *session, vehicleID int32) bool 
 	px, py, pz, _, _ := player.playerPosition()
 	s.entityMu.Lock()
 	v := s.vehicles[vehicleID]
-	if v == nil || v.Kind != vehicleBoat || len(v.Storage) == 0 || v.Dim != player.dimensionID() ||
+	if v == nil || len(v.Storage) == 0 || v.Dim != player.dimensionID() ||
 		math.Hypot(px-v.X, pz-v.Z) > 4 || math.Abs(py-v.Y) > 3 {
 		s.entityMu.Unlock()
 		return false
@@ -213,8 +220,12 @@ func (s *Server) tryOpenVehicleContainer(player *session, vehicleID int32) bool 
 		dim: v.Dim, pos: [3]int{int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z))},
 		slots: append([]item.Stack(nil), v.Storage...), viewers: make(map[*session]struct{}), vehicle: v,
 	}
+	title := "Chest Boat"
+	if strings.Contains(v.ItemName, "chest_minecart") {
+		title = "Chest Minecart"
+	}
 	if menu, ok := registry.StaticEntryID("minecraft:menu", "minecraft:generic_9x3"); ok {
-		container.def = &containerDef{MenuType: menu, Slots: len(container.slots), Title: "Chest Boat"}
+		container.def = &containerDef{MenuType: menu, Slots: len(container.slots), Title: title}
 	}
 	container.viewers[player] = struct{}{}
 	player.openContainer = container
@@ -416,7 +427,7 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 	if v == nil {
 		// 猪等可骑乘生物：客户端同样用 Move Vehicle 包控制。
 		m := s.mobs[id]
-		if m == nil || m.Passenger != player || m.Kind != mobPig || !m.Saddle ||
+		if m == nil || m.Passenger != player || !isRideableMob(m.Kind) || !m.Saddle ||
 			m.Dim != player.dimensionID() {
 			s.entityMu.Unlock()
 			return

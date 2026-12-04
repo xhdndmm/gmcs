@@ -330,3 +330,48 @@ func TestRedstoneFuzzNoHang(t *testing.T) {
 		}
 	}
 }
+
+func TestComparatorReadsItemFrame(t *testing.T) {
+	instance := &Server{frames: map[int32]*frameEntity{}}
+	frame := &frameEntity{ID: 1, Dim: world.DimensionOverworld, X: 3, Y: 64, Z: 5, ItemID: 1}
+	instance.frames[frame.ID] = frame
+	if got := instance.itemFrameAnalogSignal(world.DimensionOverworld, [3]int{3, 64, 5}); got != 1 {
+		t.Fatalf("item frame analog signal = %d, want 1", got)
+	}
+	frame.ItemID = 0
+	if got := instance.itemFrameAnalogSignal(world.DimensionOverworld, [3]int{3, 64, 5}); got != 0 {
+		t.Fatalf("empty item frame analog signal = %d, want 0", got)
+	}
+}
+
+func TestDaylightDetectorUpdatesPower(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	state, ok := registry.BlockStateWithProps("minecraft:daylight_detector", map[string]string{
+		"inverted": "false", "power": "0",
+	})
+	if !ok {
+		t.Skip("daylight detector states unavailable")
+	}
+	pos := [3]int{2, 100, 2}
+	instance.testWorld().SetBlock(pos[0], pos[1], pos[2], state)
+	instance.worldAge.Store(6000)
+	instance.updateRedstoneAround(world.DimensionOverworld, pos[0], pos[1], pos[2])
+	if !instance.hasRedstoneTick(world.DimensionOverworld, pos) {
+		t.Fatal("daylight detector was not scheduled")
+	}
+	for i := 0; i < 25; i++ {
+		instance.tickRedstone()
+	}
+	got := instance.testWorld().BlockAt(pos[0], pos[1], pos[2])
+	name, props, ok := registry.StateProps(got)
+	if !ok || name != "minecraft:daylight_detector" || props["power"] != "15" {
+		t.Fatalf("daylight detector state = %s %v", name, props)
+	}
+}

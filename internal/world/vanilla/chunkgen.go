@@ -366,9 +366,9 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 		}
 	}
 	if r.features != nil {
-		if !prepared {
-			r.prefetchBaseNeighborhood(chunk)
-		}
+		// 即使中心区块是 prepared 结果，邻域地物仍可能读取基础地形快照；
+		// 预先填充 5×5 邻域，避免在地物执行时串行生成缺失的 base chunk。
+		r.prefetchBaseNeighborhood(chunk)
 		r.applyRegionFeatures(chunk, biomes, prepared)
 	}
 	if withStructures {

@@ -11,26 +11,27 @@ import (
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
+	"gmcs/internal/world"
+	"gmcs/internal/world/vanilla"
 )
 
 // locateBiomeRadiusChunks 是 /locate biome 的最大搜索半径（区块）。
 // 搜索会按需加载/生成区块；限制半径避免管理命令意外生成大片地形。
 const locateBiomeRadiusChunks = 32
 
-// handleLocateCommand 实现 /locate biome <群系>。结构定位需要专门的
-// StructureSet 查询接口，当前返回明确错误。
+// handleLocateCommand 实现 /locate biome <群系> 与 /locate structure <结构>。
 func (s *Server) handleLocateCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) != 2 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/locate biome <群系>"))
 		return
 	}
+	if strings.EqualFold(fields[0], "structure") {
+		s.locateStructure(player, source, qualifyEntityName(fields[1]))
+		return
+	}
 	if !strings.EqualFold(fields[0], "biome") {
-		if strings.EqualFold(fields[0], "structure") {
-			player.tryWrite(protocol.EncodeSystemChat("暂不支持 /locate structure。"))
-			return
-		}
-		player.tryWrite(protocol.EncodeSystemChat("用法：/locate biome <群系>"))
+		player.tryWrite(protocol.EncodeSystemChat("用法：/locate biome <群系> 或 /locate structure <结构>"))
 		return
 	}
 	name := qualifyEntityName(fields[1])
@@ -91,4 +92,31 @@ func (s *Server) handleLocateCommand(player *session, source commandSource, argu
 	y := w.SurfaceY(bestX, bestZ)
 	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 		"最近的 %s 位于 (%d, %d, %d)，距离玩家 %.1f 格。", name, bestX, y, bestZ, bestDistance)))
+}
+
+// locateStructure 搜索 random_spread 结构集的最近起点；要塞等
+// concentric_rings 结构暂不在此命令中扫描。
+func (s *Server) locateStructure(player *session, source commandSource, name string) {
+	setting := "minecraft:overworld"
+	switch source.dim {
+	case world.DimensionNether:
+		setting = "minecraft:nether"
+	case world.DimensionEnd:
+		setting = "minecraft:end"
+	}
+	px, pz := int(math.Floor(source.x)), int(math.Floor(source.z))
+	cx, cz := px>>4, pz>>4 // 算术右移等价于向负无穷取整除以 16
+	x, z, ok := vanilla.LocateStructure(s.config.WorldSeed, setting, name, cx, cz, 12)
+	if !ok {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("在 %d 格范围内没有找到结构 %s。", 12*16, name)))
+		return
+	}
+	w := s.worldFor(source.dim)
+	y := 64
+	if w != nil {
+		y = w.SurfaceY(x*16+8, z*16+8)
+	}
+	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+		"最近的 %s 位于 (%d, %d, %d)，距离玩家 %.1f 格。",
+		name, x*16+8, y, z*16+8, math.Hypot(float64(x*16+8)-source.x, float64(z*16+8)-source.z))))
 }

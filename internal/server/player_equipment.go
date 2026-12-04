@@ -18,7 +18,7 @@ import (
 // “槽位变空”也能同步给所有观察者）。
 //
 // 槽位来源：主手 = 当前选中的快捷栏槽位，副手 = 40，靴子/护腿/胸甲/头盔 = 36–39。
-// 生物装备（僵尸穿盔甲等）gmcs 未实现，因此本文件只处理玩家。
+// 生物装备由 mob_equipment.go 处理；本文件只负责玩家装备同步。
 
 // playerEquipmentStacks 把玩家的 6 个装备槽写入 out（索引即 Set Equipment 槽位编号）。
 func playerEquipmentStacks(player *session, out *[protocol.EquipmentSlotCount]item.Stack) {

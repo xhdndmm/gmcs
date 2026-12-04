@@ -63,6 +63,8 @@ const (
 	StateKindCactus
 	// StateKindPowderSnow 表示细雪（原版 PowderSnowBlock.extinguishFire）。
 	StateKindPowderSnow
+	// StateKindWaterlogged 表示该状态带有 waterlogged=true（固体方块含水）。
+	StateKindWaterlogged
 )
 
 // stateKindFlags 是按方块状态 ID 索引的类别位表。实体环境判定与流体逻辑
@@ -92,6 +94,14 @@ func buildStateKindFlags() []uint8 {
 	mark("minecraft:fire", StateKindFire)
 	mark("minecraft:soul_fire", StateKindFire)
 	mark("minecraft:powder_snow", StateKindPowderSnow)
+	// 所有 waterlogged=true 的属性状态；环境扫描与桶交互使用位表避免 map 查找。
+	for _, states := range BlockPropertyStates {
+		for _, state := range states {
+			if state.Props["waterlogged"] == "true" {
+				table[state.ID] |= uint8(StateKindWaterlogged)
+			}
+		}
+	}
 	// 仙人掌/细雪不在属性方块表（BlockPropertyStates）中，按全量状态区间表标记。
 	for _, r := range blockStateNameRanges {
 		flag := uint8(0)
@@ -150,7 +160,36 @@ type PropertyStateRef struct {
 	Props map[string]string
 }
 
-// StateProps 返回属性状态的方块名与属性（非属性方块状态返回 false）。
+// IsWaterloggedState 报告方块状态是否带有 waterlogged=true 属性。
+// 含水方块本身是固体（如楼梯/台阶），不参与流体方块扩散，但应按“含水”
+// 参与实体环境判定和桶交互。
+func IsWaterloggedState(id uint16) bool {
+	return StateKindOf(id)&StateKindWaterlogged != 0
+}
+
+// WaterloggedState 返回指定方块状态切换 waterlogged 后的状态；该方块不
+// 支持 waterlogged 时返回 false。
+func WaterloggedState(id uint16, value bool) (uint16, bool) {
+	name, props, ok := StateProps(id)
+	if !ok {
+		return 0, false
+	}
+	if _, exists := props["waterlogged"]; !exists {
+		return 0, false
+	}
+	next := make(map[string]string, len(props))
+	for key, existing := range props {
+		next[key] = existing
+	}
+	if value {
+		next["waterlogged"] = "true"
+	} else {
+		next["waterlogged"] = "false"
+	}
+	return BlockStateWithProps(name, next)
+}
+
+// StateProps 返回属性状态的方块名与属性（非属性方块状态返回 false）。// StateProps 返回属性状态的方块名与属性（非属性方块状态返回 false）。
 func StateProps(id uint16) (string, map[string]string, bool) {
 	ref, ok := statePropertyIndex()[id]
 	if !ok {

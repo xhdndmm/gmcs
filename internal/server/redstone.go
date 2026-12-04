@@ -5,6 +5,7 @@
 package server
 
 import (
+	"sort"
 	"strconv"
 
 	"gmcs/internal/registry"
@@ -28,8 +29,8 @@ import (
 //   - 变更传播按原版：拉杆/按钮额外通知附着方块的邻居，中继器/比较器/
 //     侦测器额外通知输出侧方块及其邻居。
 //
-// 已知近似（见 docs/TODO.md）：计划刻无优先级（原版优先级影响同 tick 内的
-// 结算顺序）。
+// 同 tick 计划刻按调度序号稳定结算；完整原版优先级/跨类型排序仍需逐项对拍
+// （见 docs/TODO.md）。
 
 const (
 	buttonStoneTicks = 20
@@ -172,9 +173,14 @@ func (s *Server) scheduleRedstoneTick(dim world.Dimension, pos [3]int, ticks int
 	if s.redstoneTicks == nil {
 		s.redstoneTicks = make(map[containerKey]int)
 	}
+	if s.redstoneOrder == nil {
+		s.redstoneOrder = make(map[containerKey]int64)
+	}
 	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	if _, exists := s.redstoneTicks[key]; !exists {
 		s.redstoneTicks[key] = ticks
+		s.redstoneSeq++
+		s.redstoneOrder[key] = s.redstoneSeq
 	}
 	s.redstoneMu.Unlock()
 }
@@ -198,20 +204,42 @@ func (s *Server) redstoneTickCountNow() int64 {
 func (s *Server) tickRedstone() {
 	s.redstoneMu.Lock()
 	s.redstoneTickCount++
-	var fires []containerKey
+	type scheduledFire struct {
+		key   containerKey
+		order int64
+	}
+	var fires []scheduledFire
 	for key, remaining := range s.redstoneTicks {
 		remaining--
 		if remaining <= 0 {
-			fires = append(fires, key)
+			fires = append(fires, scheduledFire{key: key, order: s.redstoneOrder[key]})
 			delete(s.redstoneTicks, key)
+			delete(s.redstoneOrder, key)
 			continue
 		}
 		s.redstoneTicks[key] = remaining
 	}
 	s.redstoneMu.Unlock()
 
-	for _, key := range fires {
-		s.fireRedstoneTick(key)
+	// 原版同一 tick 的计划刻按调度顺序执行；map 遍历是随机的，必须显式排序。
+	sort.SliceStable(fires, func(i, j int) bool {
+		if fires[i].order != fires[j].order {
+			return fires[i].order < fires[j].order
+		}
+		a, b := fires[i].key, fires[j].key
+		if a.dim != b.dim {
+			return a.dim < b.dim
+		}
+		if a.x != b.x {
+			return a.x < b.x
+		}
+		if a.y != b.y {
+			return a.y < b.y
+		}
+		return a.z < b.z
+	})
+	for _, fire := range fires {
+		s.fireRedstoneTick(fire.key)
 	}
 }
 
@@ -239,6 +267,8 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 		s.tickTorch(w, key.dim, pos, state)
 	case name == observerName:
 		s.tickObserver(w, key.dim, pos, state)
+	case name == daylightDetectorName:
+		s.tickDaylightDetector(w, key.dim, pos, state)
 	case name == pistonName || name == stickyPistonName:
 		s.tickPiston(w, key.dim, pos, state)
 	case isDispenserBlockName(name):
@@ -286,6 +316,9 @@ func (s *Server) updateRedstoneAround(dim world.Dimension, x, y, z int) {
 		return
 	}
 	pos := [3]int{x, y, z}
+	if name, _, ok := registry.StateProps(s.blockIfLoaded(w, pos)); ok && name == daylightDetectorName {
+		s.scheduleRedstoneTick(dim, pos, daylightSensorInterval)
+	}
 	origins := append([][3]int{pos}, s.redstonePropagationOrigins(w, pos)...)
 
 	// 种子：每个源自身与六个相邻位置中的红石线。

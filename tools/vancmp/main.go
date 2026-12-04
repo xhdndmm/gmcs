@@ -59,9 +59,21 @@ func filterBiomeFeatures(input map[string]json.RawMessage, needle string, exact 
 	return output
 }
 
+func dimensionSetting(name string) string {
+	switch strings.ToLower(strings.TrimPrefix(name, "minecraft:")) {
+	case "nether", "the_nether":
+		return "minecraft:nether"
+	case "end", "the_end":
+		return "minecraft:end"
+	default:
+		return "minecraft:overworld"
+	}
+}
+
 func main() {
 	mca := flag.String("mca", "", "区域文件路径")
 	seed := flag.Int64("seed", 4321, "世界种子")
+	dimension := flag.String("dimension", "overworld", "维度：overworld/nether/end")
 	limit := flag.Int("limit", 3, "最多对比多少个区块")
 	names := flag.Bool("names", false, "只打印区块的方块名统计（不做对比）")
 	nameLimit := flag.Int("top", 12, "-names 模式打印多少种方块")
@@ -148,7 +160,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "加载世界生成数据失败: %v\n", err)
 			os.Exit(1)
 		}
-		router, err := vanilla.NewRouter(data, "minecraft:overworld", *seed)
+		router, err := vanilla.NewRouter(data, dimensionSetting(*dimension), *seed)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "构造路由表失败: %v\n", err)
 			os.Exit(1)
@@ -274,14 +286,14 @@ func main() {
 
 	if !*oreVeins {
 		var raw map[string]any
-		if json.Unmarshal(data.NoiseSettings["minecraft:overworld"], &raw) == nil {
+		if json.Unmarshal(data.NoiseSettings[dimensionSetting(*dimension)], &raw) == nil {
 			raw["ore_veins_enabled"] = false
 			if encoded, err := json.Marshal(raw); err == nil {
-				data.NoiseSettings["minecraft:overworld"] = encoded
+				data.NoiseSettings[dimensionSetting(*dimension)] = encoded
 			}
 		}
 	}
-	router, err := vanilla.NewRouter(data, "minecraft:overworld", *seed)
+	router, err := vanilla.NewRouter(data, dimensionSetting(*dimension), *seed)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "构造路由表失败: %v\n", err)
 		os.Exit(1)
@@ -302,7 +314,7 @@ func main() {
 	router.SetRegionFeaturesEnabled(*regionFeatures)
 	var baseRouter *vanilla.Router
 	if baseRegion != nil {
-		baseRouter, err = vanilla.NewRouter(data, "minecraft:overworld", *seed)
+		baseRouter, err = vanilla.NewRouter(data, dimensionSetting(*dimension), *seed)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "构造基础地形路由表失败: %v\n", err)
 			os.Exit(1)

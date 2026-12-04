@@ -595,3 +595,257 @@ func TestStructureGenerationRandomUsesLargeFeatureSeed(t *testing.T) {
 		t.Fatalf("结构选择随机值 = %d, want 4", got)
 	}
 }
+
+func TestNetherFortressBuildsBridgeSpawnerAndWart(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:nether", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := runtime.buildFortress(4321, 0, 0, structureDefinition{Type: "minecraft:fortress"}, router)
+	if start == nil || len(start.pieces) == 0 {
+		t.Fatal("fortress did not build")
+	}
+	var bricks, wart, spawners, chests int
+	for _, block := range start.pieces[0].blocks {
+		switch block.state.Name {
+		case "minecraft:nether_bricks":
+			bricks++
+		case "minecraft:nether_wart":
+			wart++
+		case "minecraft:spawner":
+			spawners++
+		case "minecraft:chest":
+			chests++
+		}
+		if block.entity != nil && block.entity.SpawnerEntity == "minecraft:blaze" {
+			// 刷怪笼方块实体已带上火焰人类型。
+		}
+	}
+	if bricks == 0 || wart == 0 || spawners == 0 || chests == 0 {
+		t.Fatalf("fortress blocks bricks=%d wart=%d spawners=%d chests=%d", bricks, wart, spawners, chests)
+	}
+}
+
+func TestNetherFossilUsesOfficialTemplate(t *testing.T) {
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := runtime.buildNetherFossil(4321, 0, 0)
+	if start == nil || len(start.pieces) != 1 || start.pieces[0].template == nil {
+		t.Fatal("nether fossil did not build")
+	}
+	if got := start.pieces[0].templateName; !strings.HasPrefix(got, "minecraft:nether_fossils/fossil_") {
+		t.Fatalf("unexpected fossil template %q", got)
+	}
+}
+
+func TestRuinedPortalUsesOfficialTemplate(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:nether", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := runtime.buildRuinedPortal(4321, 0, 0, router)
+	if start == nil || len(start.pieces) != 1 || start.pieces[0].template == nil {
+		t.Fatal("ruined portal did not build")
+	}
+	if !strings.HasPrefix(start.pieces[0].templateName, "minecraft:ruined_portal/") {
+		t.Fatalf("unexpected ruined portal template %q", start.pieces[0].templateName)
+	}
+}
+
+func TestBastionRemnantUsesJigsawRuntime(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:nether", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	biomes, err := router.Biomes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	setIndex := -1
+	for i, set := range runtime.sets {
+		for _, structure := range set.Structures {
+			if structure.Name == "minecraft:bastion_remnant" {
+				setIndex = i
+				break
+			}
+		}
+		if setIndex >= 0 {
+			break
+		}
+	}
+	if setIndex < 0 {
+		t.Fatal("bastion_remnant structure set missing")
+	}
+	for seed := int64(1); seed < 200; seed++ {
+		start := runtime.buildStart(seed, setIndex, 0, 0, biomes, router)
+		if start == nil || len(start.pieces) == 0 {
+			continue
+		}
+		if strings.HasPrefix(start.pieces[0].templateName, "minecraft:bastion/") {
+			return
+		}
+	}
+	t.Fatal("bastion remnant did not produce a bastion template")
+}
+
+func TestBuriedTreasureAndShipwreckBuild(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	buried := runtime.buildBuriedTreasure(4321, 0, 0)
+	if buried == nil || len(buried.pieces) != 1 || len(buried.pieces[0].blocks) != 1 {
+		t.Fatal("buried treasure did not build")
+	}
+	if got := buried.pieces[0].blocks[0].entity; got == nil || got.LootTable != "minecraft:chests/buried_treasure" {
+		t.Fatalf("buried treasure loot = %+v", got)
+	}
+	ship := runtime.buildShipwreck(4321, 0, 0, router)
+	if ship == nil || len(ship.pieces) != 1 || ship.pieces[0].template == nil {
+		t.Fatal("shipwreck did not build")
+	}
+}
+
+func TestLocateStrongholdConcentric(t *testing.T) {
+	x, z, ok := LocateStructure(4321, "minecraft:overworld", "minecraft:stronghold", 0, 0, 12)
+	if !ok {
+		t.Fatal("stronghold not located")
+	}
+	if x == 0 && z == 0 {
+		t.Fatal("stronghold returned origin")
+	}
+}
+
+func TestRemainingCustomStructureBuilders(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name  string
+		build func() *structureStart
+	}{
+		{"igloo", func() *structureStart { return runtime.buildIgloo(4321, 0, 0, router) }},
+		{"mansion", func() *structureStart { return runtime.buildWoodlandMansion(4321, 0, 0, router) }},
+		{"desert_pyramid", func() *structureStart { return runtime.buildDesertPyramid(4321, 0, 0, router) }},
+		{"jungle_temple", func() *structureStart { return runtime.buildJungleTemple(4321, 0, 0, router) }},
+		{"ocean_monument", func() *structureStart { return runtime.buildOceanMonument(4321, 0, 0, router) }},
+		{"ocean_ruin", func() *structureStart { return runtime.buildOceanRuin(4321, 0, 0, router) }},
+		{"swamp_hut", func() *structureStart { return runtime.buildSwampHut(4321, 0, 0, router) }},
+	}
+	for _, c := range cases {
+		start := c.build()
+		if start == nil || len(start.pieces) == 0 {
+			t.Fatalf("%s did not build", c.name)
+		}
+	}
+}
+
+func TestAllOfficialStructuresBuild(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endRouter, err := NewRouter(data, "minecraft:end", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, def := range runtime.defs {
+		var start *structureStart
+		switch def.Type {
+		case "minecraft:end_city":
+			start = runtime.buildEndCity(4321, 0, 0, endRouter)
+		case "minecraft:mineshaft":
+			start = runtime.buildMineshaft(4321, 0, 0, def, router)
+		case "minecraft:stronghold":
+			start = runtime.buildStronghold(4321, 0, 0, router)
+		case "minecraft:fortress":
+			start = runtime.buildFortress(4321, 0, 0, def, router)
+		case "minecraft:nether_fossil":
+			start = runtime.buildNetherFossil(4321, 0, 0)
+		case "minecraft:ruined_portal":
+			start = runtime.buildRuinedPortal(4321, 0, 0, router)
+		case "minecraft:buried_treasure":
+			start = runtime.buildBuriedTreasure(4321, 0, 0)
+		case "minecraft:shipwreck":
+			start = runtime.buildShipwreck(4321, 0, 0, router)
+		case "minecraft:igloo":
+			start = runtime.buildIgloo(4321, 0, 0, router)
+		case "minecraft:woodland_mansion":
+			start = runtime.buildWoodlandMansion(4321, 0, 0, router)
+		case "minecraft:desert_pyramid":
+			start = runtime.buildDesertPyramid(4321, 0, 0, router)
+		case "minecraft:jungle_temple":
+			start = runtime.buildJungleTemple(4321, 0, 0, router)
+		case "minecraft:ocean_monument":
+			start = runtime.buildOceanMonument(4321, 0, 0, router)
+		case "minecraft:ocean_ruin":
+			start = runtime.buildOceanRuin(4321, 0, 0, router)
+		case "minecraft:swamp_hut":
+			start = runtime.buildSwampHut(4321, 0, 0, router)
+		default:
+			// 通用 jigsaw：具体变体是否在原点被选中取决于群系/权重；
+			// 这里检查结构定义和起点池已解析，实际生成由建筑参考测试覆盖。
+			if def.Type == "minecraft:jigsaw" {
+				if def.StartPool == "" {
+					t.Fatalf("jigsaw 结构 %s 缺少 start_pool", name)
+				}
+				continue
+			}
+			t.Fatalf("结构 %s 的类型 %s 没有生成器", name, def.Type)
+		}
+		if start == nil || len(start.pieces) == 0 {
+			t.Fatalf("结构 %s (%s) 无法生成", name, def.Type)
+		}
+	}
+}

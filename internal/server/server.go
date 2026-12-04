@@ -194,6 +194,7 @@ type Server struct {
 
 	// 箭矢系统（骷髅的远程攻击；与生物系统一同启用/禁用）。
 	arrowTypeID            int32
+	spectralArrowTypeID    int32
 	tridentTypeID          int32
 	enderPearlTypeID       int32
 	breezeWindChargeTypeID int32
@@ -330,6 +331,8 @@ type Server struct {
 	// 红石：计划刻表、火把熔断统计与 tick 计数（均受 redstoneMu 保护）。
 	redstoneMu        sync.Mutex
 	redstoneTicks     map[containerKey]int
+	redstoneOrder     map[containerKey]int64
+	redstoneSeq       int64
 	torchToggles      map[containerKey][]int64
 	redstoneTickCount int64
 
@@ -596,6 +599,9 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	gameMode, ok := config.GameModeID(cfg.GameMode)
 	if !ok {
 		return nil, fmt.Errorf("未知游戏模式 %q", cfg.GameMode)
+	}
+	if err := checkWorldSeed(cfg.WorldDir, cfg.WorldSeed); err != nil {
+		return nil, err
 	}
 	var err error
 	generator := overworldGenerator

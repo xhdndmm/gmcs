@@ -84,7 +84,12 @@ type session struct {
 	teleportSentAt  atomic.Int64
 	// elytraGliding 表示玩家已通过空中跳跃输入进入鞘翅滑翔。
 	elytraGliding atomic.Bool
-	clientInfo    protocol.ClientInformation
+	// lastMoveYaw / lastMoveYawSet 记录上一次广播的偏航角（Float32bits），
+	// 用于跳过未变化的 Entity Head Rotation 包；广播可能来自读循环和
+	// 物理路径，使用原子值避免竞争。
+	lastMoveYaw    atomic.Uint32
+	lastMoveYawSet atomic.Bool
+	clientInfo     protocol.ClientInformation
 
 	// profileProperties 是会话服务器返回的玩家属性（在线模式）。
 	profileProperties []protocol.GameProfileProperty
@@ -116,8 +121,8 @@ type session struct {
 	chunkStreamOnce     sync.Once
 	centerChunk         world.ChunkPos
 	// desiredChunksPerTick 是客户端通过 Chunk Batch Received 回报的期望
-	// 每 tick 区块数（仅记录，当前不做节流）。
-	desiredChunksPerTick float32
+	// 每 tick 区块数（Float32bits 原子存储；0 表示尚未回报/不限制）。
+	desiredChunksPerTick atomic.Uint32
 
 	// airCapacity 是氧气上限（原版 300 + 呼吸附魔等级×20）；由读循环在
 	// 装备快照刷新时更新，Tick 线程只读，避免每 tick 读取物品栏。

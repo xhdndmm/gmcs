@@ -9,7 +9,10 @@ import (
 	"math"
 	"testing"
 
+	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -116,5 +119,144 @@ func TestDragonPerchAndBreath(t *testing.T) {
 	instance.entityMu.Unlock()
 	if breath != 0 {
 		t.Fatalf("龙息计时 = %d, want 0（已喷发）", breath)
+	}
+}
+
+func TestDragonDefeatBuildsExitPortalEggAndGateways(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := instance.worldFor(world.DimensionEnd)
+	t.Cleanup(func() { _ = end.Close(); _ = instance.testWorld().Close() })
+
+	instance.spawnEndExitPortalAndGateways()
+	portal, ok := registry.BlockStateIDs["minecraft:end_portal"]
+	if !ok {
+		t.Fatal("missing end portal state")
+	}
+	for dx := -1; dx <= 1; dx++ {
+		for dz := -1; dz <= 1; dz++ {
+			if got := end.BlockAt(dx, 64, dz); got != portal {
+				t.Fatalf("exit portal (%d,64,%d) = %d, want %d", dx, dz, got, portal)
+			}
+		}
+	}
+	egg, ok := registry.BlockStateIDs["minecraft:dragon_egg"]
+	if !ok {
+		t.Fatal("missing dragon egg state")
+	}
+	if got := end.BlockAt(0, 65, 0); got != egg {
+		t.Fatalf("dragon egg = %d, want %d", got, egg)
+	}
+	gateway, ok := registry.BlockStateIDs["minecraft:end_gateway"]
+	if !ok {
+		t.Fatal("missing end gateway state")
+	}
+	count := 0
+	for i := 0; i < 20; i++ {
+		angle := 2 * math.Pi * float64(i) / 20
+		x := int(math.Round(math.Cos(angle) * 96))
+		z := int(math.Round(math.Sin(angle) * 96))
+		found := false
+		for y := 60; y <= 70; y++ {
+			if end.BlockAt(x, y, z) == gateway {
+				found = true
+				break
+			}
+		}
+		if found {
+			count++
+		}
+	}
+	if count != 20 {
+		t.Fatalf("gateway count = %d, want 20", count)
+	}
+
+	// 龙已被击败且出口传送门存在时，重启后的 tick 不应重新生成龙。
+	player := &session{writer: &bytes.Buffer{}, server: instance}
+	player.joined.Store(true)
+	player.pose.Store(&playerPose{dim: world.DimensionEnd})
+	instance.dragon = nil
+	instance.tickDragon([]*session{player})
+	instance.entityMu.Lock()
+	respawned := instance.dragon
+	instance.entityMu.Unlock()
+	if respawned != nil {
+		t.Fatal("出口传送门已存在时不应重新生成末影龙")
+	}
+}
+
+func TestDragonEggTeleportsWhenHit(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := instance.testWorld()
+	t.Cleanup(func() { _ = w.Close() })
+	egg, ok := registry.BlockStateIDs["minecraft:dragon_egg"]
+	if !ok {
+		t.Fatal("missing dragon egg state")
+	}
+	w.SetBlock(8, 65, 8, egg)
+	if !instance.teleportDragonEgg(w, world.DimensionOverworld, 8, 65, 8) {
+		t.Fatal("dragon egg did not teleport")
+	}
+	if got := w.BlockAt(8, 65, 8); got != world.AirBlock {
+		t.Fatalf("old dragon egg position = %d, want air", got)
+	}
+	found := false
+	for x := -8; x <= 24 && !found; x++ {
+		for z := -8; z <= 24 && !found; z++ {
+			for y := 58; y <= 72; y++ {
+				if w.BlockAt(x, y, z) == egg {
+					found = true
+					break
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("dragon egg not found after teleport")
+	}
+}
+
+func TestPlaceEndCrystalOnObsidian(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := instance.testWorld()
+	t.Cleanup(func() { _ = w.Close() })
+	if !w.SetBlock(5, 64, 5, world.ObsidianBlock) {
+		t.Fatal("set obsidian")
+	}
+	player := &session{server: instance, writer: &bytes.Buffer{}}
+	stack, err := item.FromName("minecraft:end_crystal", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(0, stack)
+	use := protocol.UseItemOn{X: 5, Y: 64, Z: 5, Direction: 1}
+	if !instance.placeEndCrystal(player, w, world.DimensionOverworld, use, world.ObsidianBlock) {
+		t.Fatal("placeEndCrystal returned false")
+	}
+	instance.entityMu.Lock()
+	count := len(instance.dragonCrystals)
+	instance.entityMu.Unlock()
+	if count != 1 {
+		t.Fatalf("crystal count = %d, want 1", count)
+	}
+	if got := player.inventory.Get(0); !got.IsEmpty() {
+		t.Fatalf("end crystal item not consumed: %+v", got)
 	}
 }

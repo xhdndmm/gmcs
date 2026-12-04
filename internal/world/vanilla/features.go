@@ -15,8 +15,8 @@ import (
 )
 
 // featureRegistry 是 placed_feature / configured_feature 的只读解析结果。
-// 当前运行时只执行 minecraft:ore / minecraft:scattered_ore；其余地物在解析时
-// 保留类型但不会被 GenerateChunk 执行（见 docs/TODO.md 的阶段 4c）。
+// 被群系引用的 204 个 placed_feature 均已接入运行时；未知类型仍会保留数据
+// 并标记 unsupported，避免改变 feature index（见 docs/TODO.md）。
 type featureRegistry struct {
 	placed        map[string]placedFeature
 	configured    map[string]json.RawMessage

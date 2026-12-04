@@ -232,6 +232,10 @@ const (
 // 2=sleeping 等，对应 1.21.11 Pose 枚举的协议序号）。
 const EntityMetadataPoseIndex = 6
 
+// EntityMetadataTamableFlagsIndex 是 TamableAnimal 的 flags 元数据索引
+// （1=sitting，4=tamed）；猫/狼/鹦鹉等驯服状态使用。
+const EntityMetadataTamableFlagsIndex = 17
+
 // EntityMetadataPlayerMainHandIndex 是玩家主手字段（索引 15）。
 // 1.21.11 的 HumanoidArm 是枚举序列化器（类型 38），不是 byte。
 const EntityMetadataPlayerMainHandIndex = 15
@@ -292,6 +296,29 @@ func EncodeEntityMetadataBlockState(id int32, index uint8, state int32) []byte {
 	packet = append(packet, index)
 	packet = AppendVarInt(packet, 14) // 元数据类型：block_state
 	packet = AppendVarInt(packet, state)
+	return append(packet, 0xFF)
+}
+
+// EntityMetadataEndCrystalBeamTargetIndex 是末地水晶 BeamTarget 字段
+// （EndCrystal 基类 Entity 的 0–7 之后第一个字段，索引 8）。
+const EntityMetadataEndCrystalBeamTargetIndex = 8
+
+// EncodeEntityMetadataOptionalBlockPos 编码 Optional<BlockPos> 元数据
+// （类型 11：boolean present + optional packed BlockPos long）。
+func EncodeEntityMetadataOptionalBlockPos(id int32, index uint8, pos *[3]int) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, 11) // 元数据类型：optional_block_pos
+	if pos == nil {
+		packet = append(packet, 0)
+		return append(packet, 0xFF)
+	}
+	packet = append(packet, 1)
+	packed := int64(uint64(uint64(pos[0])&0x3FFFFFF)<<38 |
+		uint64(uint64(pos[2])&0x3FFFFFF)<<12 |
+		uint64(uint64(pos[1])&0xFFF))
+	packet = AppendInt64(packet, packed)
 	return append(packet, 0xFF)
 }
 

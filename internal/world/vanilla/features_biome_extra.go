@@ -1,0 +1,178 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package vanilla
+
+import (
+	"encoding/json"
+	"strings"
+)
+
+// 巨型蘑菇与暖水海洋珊瑚。它们不是 placed_feature 的直接配置，而是
+// 通过 mushroom_island_vegetation / warm_ocean_vegetation 的 selector
+// 内嵌 anonymous configured feature 引用；此前这些内嵌类型未注册运行时而
+// 被静默跳过，导致蘑菇岛和暖水海洋缺少标志性方块。
+
+type hugeMushroomConfiguration struct {
+	capState      SurfaceBlock
+	stemState     SurfaceBlock
+	foliageRadius int
+}
+
+type coralConfiguration struct {
+	kind string
+}
+
+func parseHugeMushroomConfiguration(raw json.RawMessage) (*hugeMushroomConfiguration, error) {
+	var encoded struct {
+		CapProvider struct {
+			State json.RawMessage `json:"state"`
+		} `json:"cap_provider"`
+		StemProvider struct {
+			State json.RawMessage `json:"state"`
+		} `json:"stem_provider"`
+		FoliageRadius int `json:"foliage_radius"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, err
+	}
+	capState, err := parseFeatureSurfaceBlock(encoded.CapProvider.State)
+	if err != nil {
+		return nil, err
+	}
+	stemState, err := parseFeatureSurfaceBlock(encoded.StemProvider.State)
+	if err != nil {
+		return nil, err
+	}
+	return &hugeMushroomConfiguration{capState: capState, stemState: stemState, foliageRadius: encoded.FoliageRadius}, nil
+}
+
+func (r *Router) placeHugeMushroom(chunk *GeneratedChunk, random *legacyRandom, kind string, raw json.RawMessage, x, y, z int) {
+	config, err := parseHugeMushroomConfiguration(raw)
+	if err != nil || config.foliageRadius <= 0 {
+		return
+	}
+	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {
+		return
+	}
+	switch chunk.BlockAt(x, y-1, z).Name {
+	case "minecraft:grass_block", "minecraft:dirt", "minecraft:coarse_dirt",
+		"minecraft:mycelium", "minecraft:podzol", "minecraft:moss_block",
+		"minecraft:rooted_dirt", "minecraft:mud", "minecraft:stone":
+	default:
+		return
+	}
+	height := 4 + random.nextIntBounded(3)
+	if strings.Contains(kind, "red") {
+		height = 3 + random.nextIntBounded(3)
+	}
+	for dy := 0; dy < height; dy++ {
+		chunk.SetBlock(x, y+dy, z, config.stemState)
+	}
+	capY := y + height - 1
+	radius := config.foliageRadius
+	if strings.Contains(kind, "red") {
+		radius = 2
+	}
+	// 原版蘑菇帽是下宽上窄的圆顶；brown 的最下一层更大，red 更接近半球。
+	for layer := 0; layer <= 2; layer++ {
+		layerRadius := radius - layer
+		if layerRadius < 0 {
+			continue
+		}
+		cy := capY + layer
+		for dx := -layerRadius; dx <= layerRadius; dx++ {
+			for dz := -layerRadius; dz <= layerRadius; dz++ {
+				if layerRadius > 0 && absInt(dx) == layerRadius && absInt(dz) == layerRadius {
+					// 去掉最外圈四角，形成蘑菇帽而不是方盒。
+					continue
+				}
+				px, pz := x+dx, z+dz
+				if !chunk.InRange(px, cy, pz) {
+					continue
+				}
+				current := chunk.BlockAt(px, cy, pz)
+				if current.IsAir() || current.HasFluid() || current.Name == "minecraft:short_grass" ||
+					current.Name == "minecraft:fern" {
+					chunk.SetBlock(px, cy, pz, config.capState)
+				}
+			}
+		}
+	}
+	if config.foliageRadius > 0 {
+		chunk.SetBlock(x, capY+3, z, config.capState)
+	}
+}
+
+func (r *Router) placeCoral(chunk *GeneratedChunk, random *legacyRandom, kind string, x, y, z int) {
+	if !chunk.InRange(x, y, z) || chunk.BlockAt(x, y, z).Name != "minecraft:water" {
+		return
+	}
+	below := chunk.BlockAt(x, y-1, z)
+	if below.IsAir() || below.HasFluid() {
+		return
+	}
+	colors := []string{"tube", "brain", "bubble", "fire", "horn"}
+	color := colors[random.nextIntBounded(len(colors))]
+	block := "minecraft:" + color + "_coral_block"
+	fan := "minecraft:" + color + "_coral_fan"
+	wallFan := "minecraft:" + color + "_coral_wall_fan"
+
+	placeFan := func(px, py, pz int) {
+		if chunk.InRange(px, py, pz) && chunk.BlockAt(px, py, pz).Name == "minecraft:water" {
+			chunk.SetBlock(px, py, pz, SurfaceBlock{Name: fan, Properties: map[string]string{"waterlogged": "true"}})
+		}
+	}
+	placeBlock := func(px, py, pz int) {
+		if chunk.InRange(px, py, pz) && (chunk.BlockAt(px, py, pz).Name == "minecraft:water" || chunk.BlockAt(px, py, pz).IsAir()) {
+			chunk.SetBlock(px, py, pz, SurfaceBlock{Name: block})
+		}
+	}
+
+	switch kind {
+	case "minecraft:coral_tree":
+		height := 3 + random.nextIntBounded(3)
+		for dy := 0; dy < height; dy++ {
+			placeBlock(x, y+dy, z)
+		}
+		// 顶部向随机水平方向伸出一段，附一个珊瑚扇。
+		dx, dz := 0, 0
+		if random.nextBoolean() {
+			dx = 1 - random.nextIntBounded(2)*2
+		} else {
+			dz = 1 - random.nextIntBounded(2)*2
+		}
+		for step := 1; step <= 2; step++ {
+			placeBlock(x+dx*step, y+height-1+step/2, z+dz*step)
+		}
+		placeFan(x+dx*3, y+height, z+dz*3)
+		placeFan(x-dx, y+height-1, z-dz)
+	case "minecraft:coral_claw":
+		arms := 2 + random.nextIntBounded(3)
+		for i := 0; i < arms; i++ {
+			dx := random.nextIntBounded(3) - 1
+			dz := random.nextIntBounded(3) - 1
+			h := 1 + random.nextIntBounded(3)
+			for dy := 0; dy < h; dy++ {
+				placeBlock(x+dx, y+dy, z+dz)
+			}
+			placeFan(x+dx, y+h, z+dz)
+		}
+	case "minecraft:coral_mushroom":
+		radius := 1 + random.nextIntBounded(2)
+		placeBlock(x, y, z)
+		for dy := 1; dy <= 2; dy++ {
+			for dx := -radius; dx <= radius; dx++ {
+				for dz := -radius; dz <= radius; dz++ {
+					if absInt(dx)+absInt(dz) <= radius+1 {
+						placeBlock(x+dx, y+dy, z+dz)
+					}
+				}
+			}
+		}
+		placeFan(x+radius, y+2, z)
+		placeFan(x-radius, y+2, z)
+		_ = wallFan
+	}
+}

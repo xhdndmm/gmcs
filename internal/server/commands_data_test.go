@@ -53,8 +53,8 @@ func TestLocateBiome(t *testing.T) {
 	}
 	buffer.Reset()
 	instance.handleCommand(player, "/locate structure village")
-	if out := sessionOutputText(t, buffer.Bytes()); !strings.Contains(out, "暂不支持") {
-		t.Fatalf("locate structure output = %q", out)
+	if out := sessionOutputText(t, buffer.Bytes()); strings.Contains(out, "暂不支持") {
+		t.Fatalf("locate structure still unsupported: %q", out)
 	}
 }
 

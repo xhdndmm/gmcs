@@ -84,9 +84,16 @@ func (s *Server) broadcastPlayerMove(player *session) {
 	buf := packetBufferPool.Get().(*[]byte)
 	movePacket := protocol.AppendEntityPositionSync((*buf)[:0], player.entityID, x, y, z, 0, 0, 0, yaw, pitch, true)
 	s.writeToNearbyPlayers(movePacket, dim, x, z, player)
-	headPacket := protocol.AppendEntityHeadRotation((*buf)[:0], player.entityID, yaw)
-	*buf = headPacket
-	s.writeToNearbyPlayers(headPacket, dim, x, z, player)
+	// 身体旋转已经包含在位置同步包里；头部旋转只在偏航角变化时补发。
+	// 直走时偏航角通常不变，跳过重复的 Head Rotation 包可明显减少
+	// 高频实体广播（尤其多人同屏）的包量和编码 CPU。
+	yawBits := math.Float32bits(yaw)
+	if !player.lastMoveYawSet.Swap(true) || player.lastMoveYaw.Load() != yawBits {
+		player.lastMoveYaw.Store(yawBits)
+		headPacket := protocol.AppendEntityHeadRotation((*buf)[:0], player.entityID, yaw)
+		*buf = headPacket
+		s.writeToNearbyPlayers(headPacket, dim, x, z, player)
+	}
 	packetBufferPool.Put(buf)
 }
 
