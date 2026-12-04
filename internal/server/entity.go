@@ -710,6 +710,7 @@ func (s *Server) tick() {
 	s.gameTicks.Add(1)
 	players := s.playerSnapshot()
 	s.tickPlayerEffects(players)
+	s.tickPlayerGravity(players)
 	s.tickHunger(players)
 	s.tickPlayerEnvironment(players)
 	s.tickPlayerEquipment(players)
@@ -718,6 +719,7 @@ func (s *Server) tick() {
 	s.tickMining(players)
 	s.tickMobs(players)
 	s.tickGeneratedEntities()
+	s.tickVehicles(players)
 	s.tickDragon(players)
 	s.tickMaps(players)
 	s.spawnerTicks++

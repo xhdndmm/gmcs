@@ -234,6 +234,11 @@ type Server struct {
 	dragon           *dragonEntity
 	dragonCrystals   []*endCrystal
 
+	// 简单载具（船/矿车）：受 entityMu 保护。
+	vehicles          map[int32]*vehicle
+	vehicleTypeIDs    map[string]int32
+	vehicleTypeMu     sync.Mutex
+
 	// 掉落物系统（注册表缺少物品实体类型或拾取音效时禁用）。
 	itemTypeID      int32
 	soundItemPickup int32

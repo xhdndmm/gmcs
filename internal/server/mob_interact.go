@@ -49,6 +49,10 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	if player.gameModeID() == uint8(config.GameModeSpectator) {
 		return
 	}
+	// 载具骑乘允许空手右键（原版玩家可直接右键船/矿车）。
+	if s.tryMountVehicle(player, details.TargetID) {
+		return
+	}
 	px, py, pz, _, _ := player.playerPosition()
 	handSlot := player.selectedHotbarSlot()
 	if details.Hand == 1 {

@@ -328,6 +328,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if !ok {
 		return
 	}
+	// 船/矿车：放置载具实体（原版 BoatItem/MinecartItem 的 useOn）。
+	if s.tryPlaceVehicleItem(player, w, dim, name, use) {
+		return
+	}
 	// 半砖：点击同种单半砖时叠成双半砖（放置位置就是被点击的半砖）。
 	if s.tryMergeSlab(player, w, dim, use, current, name) {
 		return

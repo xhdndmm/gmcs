@@ -204,6 +204,10 @@ type session struct {
 	windowCounter int32
 	// sneaking 记录客户端上报的潜行状态（潜行时交互不打开容器）。
 	sneaking bool
+	// mountedVehicle 是玩家当前乘坐的载具实体 ID（0 表示未乘坐）。
+	mountedVehicle atomic.Int32
+	// vehicleInput 记录玩家输入位标志（Player Input），供船桨/载具物理使用。
+	vehicleInput atomic.Uint32
 
 	keepAliveMu      sync.Mutex
 	pendingKeepAlive int64
@@ -249,6 +253,13 @@ type session struct {
 	// 后由服务器 Tick 尝试跳过夜晚。
 	sleeping   bool
 	sleepTicks int
+
+	// 服务端重力状态：读循环从被接受的位置包估算垂直速度，服务器 Tick
+	// 在没有新位置包时继续推进下落（客户端与服务器双重模拟，超过阈值
+	// 才回拉，避免正常客户端每 tick 包造成抖动）。
+	physicsMu        sync.Mutex
+	verticalVelocity float64
+	lastPhysicsMove  time.Time
 
 	// 下落跟踪（摔落伤害）：以服务器端地面检测驱动，仅由会话读循环访问。
 	fallStartY float64
@@ -490,6 +501,11 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	if !rotate {
 		yaw, pitch = prevYaw, prevPitch
 	}
+	// 骑乘时位置由 Move Vehicle 驱动，忽略普通 Player Position；否则
+	// 客户端/插件发送的位置包会把玩家从座位上拉走。
+	if s.mountedVehicle.Load() != 0 {
+		return
+	}
 	w := s.playerWorld()
 	if !s.server.insideBorder(x, z) || !s.acceptMove(x, y, z, now) {
 		s.resyncPosition()
@@ -522,6 +538,7 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	}
 	s.lastMoveTime = now
 	s.setPlayerPosition(x, y, z, yaw, pitch)
+	s.recordPhysicsMove(prevY, y, now)
 	s.updateFallState(w, x, y, z)
 	s.addMovementExhaustion(math.Hypot(x-prevX, z-prevZ), y > prevY+0.5)
 	s.server.broadcastPlayerMove(s)

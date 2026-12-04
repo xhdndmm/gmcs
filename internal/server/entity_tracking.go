@@ -235,6 +235,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 	frames := scratch.trackFrames[:0]
 	dragons := scratch.trackDragons[:0]
 	crystals := scratch.trackCrystals[:0]
+	vehicles := scratch.trackVehicles[:0]
 	defer func() {
 		scratch.trackAdds = adds
 		scratch.trackRemoves = removes
@@ -247,6 +248,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		scratch.trackFrames = frames
 		scratch.trackDragons = dragons
 		scratch.trackCrystals = crystals
+		scratch.trackVehicles = vehicles
 	}()
 
 	s.entityMu.Lock()
@@ -300,6 +302,10 @@ func (s *Server) tickEntityTracking(players []*session) {
 		}
 		crystals = append(crystals, crystal)
 		alive[crystal.Dim][crystal.ID] = trackPos{x: crystal.X, z: crystal.Z}
+	}
+	for _, v := range s.vehicles {
+		vehicles = append(vehicles, v)
+		alive[v.Dim][v.ID] = trackPos{x: v.X, z: v.Z}
 	}
 
 	// 玩家快照（既是跟踪集的归属者，也是彼此可见性的“实体”来源）：
@@ -461,6 +467,25 @@ func (s *Server) tickEntityTracking(players []*session) {
 			} else {
 				adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
 			}
+		}
+	}
+	for _, v := range vehicles {
+		var p1 []byte
+		built := false
+		for i := range tracked {
+			tp := &tracked[i]
+			if tp.dim != v.Dim || !inTrackingRange(tp.x, tp.z, v.X, v.Z, entityTrackingRange) {
+				continue
+			}
+			if _, ok := tp.tr.ids[v.ID]; ok {
+				continue
+			}
+			if !built {
+				p1 = s.vehicleAddPacket(v)
+				built = true
+			}
+			tp.tr.ids[v.ID] = struct{}{}
+			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
 		}
 	}
 	for _, t := range tnts {

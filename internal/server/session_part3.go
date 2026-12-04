@@ -575,7 +575,19 @@ func (s *session) playReadLoop() {
 		case protocol.PlayServerboundPacketIDPlayerInput:
 			if flags, err := protocol.ParsePlayerInput(packet); err == nil {
 				s.sneaking = flags&protocol.PlayerInputShift != 0
+				s.vehicleInput.Store(uint32(flags))
 				s.setSprinting(flags&protocol.PlayerInputSprint != 0)
+				if s.sneaking && s.mountedVehicle.Load() != 0 {
+					s.server.dismountVehicle(s)
+				}
+			}
+		case protocol.PlayServerboundPacketIDMoveVehicle:
+			if move, err := protocol.ParseMoveVehicle(packet); err == nil {
+				s.server.handleMoveVehicle(s, move)
+			}
+		case protocol.PlayServerboundPacketIDPaddleBoat:
+			if entityID, left, right, err := protocol.ParsePaddleBoat(packet); err == nil {
+				s.server.handlePaddleBoat(s, entityID, left, right)
 			}
 		case protocol.PlayServerboundPacketIDUseItem:
 			// 使用物品（进食/弓/盾牌）：按 hand 选择主手或副手槽位。
