@@ -108,7 +108,7 @@
 
 - [~] `minecraft:ancient_city`（`minecraft:jigsaw`，已接入生成路径，精确度未验证）
 - [~] `minecraft:bastion_remnant`（`minecraft:jigsaw`，已接入生成路径，精确度未验证）
-- [ ] `minecraft:buried_treasure`（`minecraft:buried_treasure`，无专用生成器/模板拼装）
+- [~] `minecraft:buried_treasure`（`minecraft:buried_treasure`，单箱/战利品已接入）
 - [ ] `minecraft:desert_pyramid`（`minecraft:desert_pyramid`，无专用生成器/模板拼装）
 - [~] `minecraft:end_city`（`minecraft:end_city`，已接入生成路径，精确度未验证）
 - [~] `minecraft:fortress`（`minecraft:fortress`，程序化主桥/房间/刷怪笼已接入，未逐方块对拍）
@@ -129,8 +129,8 @@
 - [~] `minecraft:ruined_portal_nether`（`minecraft:ruined_portal`，官方模板已接入，setup 变体未逐项对拍）
 - [~] `minecraft:ruined_portal_ocean`（`minecraft:ruined_portal`，官方模板已接入，setup 变体未逐项对拍）
 - [~] `minecraft:ruined_portal_swamp`（`minecraft:ruined_portal`，官方模板已接入，setup 变体未逐项对拍）
-- [ ] `minecraft:shipwreck`（`minecraft:shipwreck`，无专用生成器/模板拼装）
-- [ ] `minecraft:shipwreck_beached`（`minecraft:shipwreck`，无专用生成器/模板拼装）
+- [~] `minecraft:shipwreck`（`minecraft:shipwreck`，官方模板已接入）
+- [~] `minecraft:shipwreck_beached`（`minecraft:shipwreck`，官方模板已接入）
 - [~] `minecraft:stronghold`（`minecraft:stronghold`，已接入生成路径，精确度未验证）
 - [ ] `minecraft:swamp_hut`（`minecraft:swamp_hut`，无专用生成器/模板拼装）
 - [~] `minecraft:trail_ruins`（`minecraft:jigsaw`，已接入生成路径，精确度未验证）
