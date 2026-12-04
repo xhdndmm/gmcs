@@ -727,6 +727,54 @@ func TestStemGrowsFruit(t *testing.T) {
 	}
 }
 
+// TestPlantPitcherReplacesTallGrass 验证瓶子草可以覆盖高草/大型蕨的上下两格，
+// 不再残留上半格。原版 replaceable 标签包含这两种双格植物。
+func TestPlantPitcherReplacesTallGrass(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	w := instance.testWorld()
+	x, groundY, z := farmTestSpot(t, instance)
+	setFarmland(t, instance, x, groundY, z, 7)
+	farmland := w.BlockAt(x, groundY, z)
+
+	base, err := registry.BlockStateID("minecraft:tall_grass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// tall_grass 状态区间：start=upper，start+1=lower。
+	if !w.SetBlock(x, groundY+1, z, base+1) || !w.SetBlock(x, groundY+2, z, base) {
+		t.Fatal("放置高草失败")
+	}
+
+	var buffer bytes.Buffer
+	player := &session{server: instance, writer: &buffer, name: "PitcherGrass"}
+	player.inventory.Set(item.SlotHotbarStart, testStack(t, "minecraft:pitcher_pod", 1))
+	use := protocol.UseItemOn{X: x, Y: groundY, Z: z, Direction: 1}
+	if !instance.tryFarmUse(player, w, use, farmland) {
+		t.Fatal("高草上的瓶子草种植失败")
+	}
+	lower := w.BlockAt(x, groundY+1, z)
+	upper := w.BlockAt(x, groundY+2, z)
+	if name, _ := registry.BlockNameByState(lower); name != pitcherCropName {
+		t.Fatalf("下半格 = %q, want pitcher_crop", name)
+	}
+	if name, _ := registry.BlockNameByState(upper); name != pitcherCropName {
+		t.Fatalf("上半格 = %q, want pitcher_crop", name)
+	}
+	if isUpper, ok := registry.BlockStateCropUpperHalf(upper); !ok || !isUpper {
+		t.Fatal("上半格状态错误")
+	}
+	if count := player.inventory.Get(item.SlotHotbarStart).Count; count != 0 {
+		t.Fatalf("种植后瓶子草种子 = %d, want 0", count)
+	}
+}
+
 // TestPlantAndGrowPitcherCrop 验证双格瓶子草的种植、上下半格同步与随机刻增长。
 func TestPlantAndGrowPitcherCrop(t *testing.T) {
 	cfg := config.Default()

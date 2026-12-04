@@ -231,6 +231,10 @@ const (
 // EntityMetadataSlimeSizeIndex 是史莱姆/岩浆怪 Size 字段（索引 16，VarInt）。
 const EntityMetadataSlimeSizeIndex = 16
 
+// EntityMetadataPigSaddleIndex 是猪 Saddle 字段的元数据索引（索引 17，VarInt
+// 0/1）；对应 1.21.11 Pig.defineSynchedData 的 DATA_SADDLE_ID。
+const EntityMetadataPigSaddleIndex = 17
+
 // EncodeEntityMetadataVarInt 编码 Set Entity Data 包，设置单个 VarInt 元数据
 // 字段（元数据类型 1 = varint）；用于玩家的氧气值（索引 1）。
 func EncodeEntityMetadataVarInt(id int32, index uint8, value int32) []byte {

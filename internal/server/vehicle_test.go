@@ -322,6 +322,37 @@ func TestPigSaddleMountMoveDismount(t *testing.T) {
 	instance.entityMu.Unlock()
 }
 
+// TestPigSaddleMetadata 验证猪鞍使用 Pig 的同步元数据索引 17（VarInt 0/1），
+// 否则客户端不会渲染鞍。
+func TestPigSaddleMetadata(t *testing.T) {
+	packets := mobMetadataPackets(&mob{ID: 77, Kind: mobPig, Saddle: true})
+	if len(packets) == 0 {
+		t.Fatal("已上鞍猪没有生成元数据包")
+	}
+	var saddle []byte
+	for _, packet := range packets {
+		if packetField(t, packet, 3) == protocol.EntityMetadataPigSaddleIndex {
+			saddle = packet
+			break
+		}
+	}
+	if saddle == nil {
+		t.Fatalf("未找到 Saddle 元数据（索引 %d）", protocol.EntityMetadataPigSaddleIndex)
+	}
+	if kind := packetField(t, saddle, 4); kind != 1 {
+		t.Fatalf("Saddle 元数据类型 = %d，want 1（VarInt）", kind)
+	}
+	if value := packetField(t, saddle, 5); value != 1 {
+		t.Fatalf("Saddle 值 = %d，want 1", value)
+	}
+	// 未上鞍时不应发送值为 1 的 Saddle 字段（默认 0 由客户端初始化）。
+	for _, packet := range mobMetadataPackets(&mob{ID: 78, Kind: mobPig}) {
+		if packetField(t, packet, 3) == protocol.EntityMetadataPigSaddleIndex {
+			t.Fatal("未上鞍猪不应发送 Saddle 元数据")
+		}
+	}
+}
+
 func TestPigSaddlePersists(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()

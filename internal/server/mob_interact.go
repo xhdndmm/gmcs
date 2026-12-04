@@ -63,6 +63,7 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 			return false
 		}
 		m.Saddle = true
+		id, dim, x, z := m.ID, m.Dim, m.X, m.Z
 		s.entityMu.Unlock()
 		if player.gameModeID() != uint8(config.GameModeCreative) {
 			held.Count--
@@ -72,6 +73,8 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 			player.inventory.Set(slot, held)
 			player.syncInventorySlot(slot)
 		}
+		// 鞍是 Pig 的同步元数据（VarInt 0/1），否则客户端只显示可骑乘状态。
+		s.broadcastToNearby(dim, pigSaddleMetadata(id, true), x, z, s.playerSnapshot())
 		return true
 	}
 	if m.Passenger != nil {

@@ -520,7 +520,16 @@ func (s *Server) pickAquaticKind() (mobKind, bool) {
 // 的绝对值：24000 tick = 20 分钟）。
 const mobBabyGrowTicks = 24000
 
-// mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志与幼年标记）。
+// pigSaddleMetadata 返回猪鞍的 Set Entity Data 包（Saddle 为 VarInt 0/1）。
+func pigSaddleMetadata(id int32, saddled bool) []byte {
+	value := int32(0)
+	if saddled {
+		value = 1
+	}
+	return protocol.EncodeEntityMetadataVarInt(id, protocol.EntityMetadataPigSaddleIndex, value)
+}
+
+// mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志、幼年标记与猪鞍）。
 func mobMetadataPackets(m *mob) [][]byte {
 	var packets [][]byte
 	if m.FireTicks > 0 {
@@ -531,6 +540,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if m.Kind == mobMagmaCube && m.Size > 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))
+	}
+	if m.Kind == mobPig && m.Saddle {
+		packets = append(packets, pigSaddleMetadata(m.ID, true))
 	}
 	if equipment := mobEquipmentPacket(m); equipment != nil {
 		packets = append(packets, equipment)
