@@ -7,7 +7,7 @@
 <p>
   <a href="https://github.com/xhdndmm/gmcs/stargazers"><img src="https://img.shields.io/github/stars/xhdndmm/gmcs" alt="GitHub Stars"></a>
   <a href="https://github.com/xhdndmm/gmcs/issues"><img src="https://img.shields.io/github/issues/xhdndmm/gmcs" alt="GitHub Issues"></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License"></a>
+  <a href="../LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License"></a>
   <a href="https://go.dev/dl/"><img src="https://img.shields.io/badge/Go-1.27%2B-blue" alt="Go 1.27+"></a>
   <a href="https://github.com/xhdndmm/gmcs/releases"><img src="https://img.shields.io/github/v/tag/xhdndmm/gmcs?label=release" alt="Latest Release"></a>
   <a href="https://github.com/xhdndmm/gmcs/releases"><img src="https://img.shields.io/github/downloads/xhdndmm/gmcs/total" alt="Downloads"></a>
@@ -110,10 +110,10 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 拥有节点即可使用对应命令，节点形式为 `gmcs.command.<命令名>`。
 
 
-## 功能一览
+## 功能概览
 
 <details>
-<summary>点击展开查看详情</summary>
+<summary>点击展开查看已实现能力</summary>
 
 ### 世界与地形
 
@@ -172,6 +172,8 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 
 ### 生物与战斗
 
+#### 战斗与状态效果
+
 - **难度与状态效果**：`difficulty` 配置（peaceful/easy/normal/hard）通过
   Change Difficulty 包同步；饥饿伤害、和平难度清除敌对生物与回血、
   火焰蔓延公式按难度分支。已实现药水/金苹果/牛奶来源的状态效果，
@@ -185,44 +187,50 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   30 秒服务端效果云）已实现；滞留药水暂未发送客户端云粒子。
   主手/副手持有不死图腾时，致命伤害会消耗图腾、保留 1 点生命并施加 5 点吸收、
   再生 II 与抗火；图腾使用事件/音效已同步。
-- 敌对生物：**僵尸**（追踪 32 格、近战 2 点）、**骷髅**（保持 3–16 格距离射箭，
+
+#### 生物生成与 AI
+
+- **基础敌对生物**：**僵尸**（追踪 32 格、近战 2 点）、**骷髅**（保持 3–16 格距离射箭，
   箭矢 2 点伤害）、**苦力怕**（靠近 3 格点燃 1.5 秒引信后爆炸：半径 3 格摧毁方块，
   6 格内线性衰减最多 24 点伤害与击退）、**蜘蛛**（速度更快、近战 2 点）、
-  **末影人**（40 点生命，被注视或受击后仇恨并随机瞬移，末地生成，掉落末影珍珠）；
-  另有尸壳、流浪者、洞穴蜘蛛、蠹虫、末影螨、溺尸、僵尸村民、凋灵骷髅、
-  岩浆怪、猪灵与疣猪兽等基础类型/生成/掉落：尸壳命中施加饥饿（时长按
-  难度缩放）、洞穴蜘蛛普通/困难难度中毒 7/15 秒、凋灵骷髅命中施加 10 秒
-  凋零、疣猪兽命中击退玩家、猪灵受击前保持中立且不会攻击穿戴金甲的玩家、
-  僵尸猪灵受击后 8 格内同类一起激怒、猪灵可用金锭以物易物、溺尸可投掷
-  三叉戟、蠹虫可钻入 infested 方块并在方块被破坏时生成；新增僵尸疣猪兽、
-  猪灵蛮兵、烈焰人（小火球）、恶魂（大火球，命中爆炸）与沼骸（中毒药箭）
-  与女巫/掠夺者/卫道士/监守者/旋风人/唤魔者/劫掠兽基础类型；监守者声波
-  造成 10 点伤害并施加黑暗，旋风人发射带击退的风弹，唤魔者施放尖牙并
-  召唤 2 只恼鬼，劫掠兽高生命并击退；新增凋灵（凋灵骷髅+凋零）、远古
-  守卫者（光束+挖掘疲劳）、幻翼与恼鬼（三维飞行近战）；猪灵/疣猪兽自然
-  生成幼年变体，幼年个体会跟随 8 格内的同类成年个体；新增铁傀儡、
-  雪傀儡、蜜蜂、狐狸、山羊、羊驼、海豚、熊猫、北极熊与狼（中立/击退/
-  雪球/唾液/水生/群体激怒等）；特殊 AI 见 TODO 限制。
-  可成长生物自然生成时有 5% 概率为**幼年个体**（元数据索引 16，20 分钟后成年；
-  幼年动物不掉落战利品）；可用对应食物喂食幼年个体加速成长、喂食成年个体
-  进入求偶并繁殖（600 tick 求偶、6000 tick 冷却、幼年后代 + 1–7 经验）；
+  **末影人**（40 点生命，被注视或受击后仇恨并随机瞬移，末地生成，掉落末影珍珠）。
+- **扩展生物与行为**：尸壳、流浪者、洞穴蜘蛛、蠹虫、末影螨、溺尸、僵尸村民、
+  凋灵骷髅、岩浆怪、僵尸疣猪兽、猪灵、猪灵蛮兵、疣猪兽、烈焰人、恶魂、沼骸、
+  女巫、掠夺者、卫道士、监守者、旋风人、唤魔者、劫掠兽、凋灵、远古守卫者、
+  幻翼、恼鬼；尸壳命中施加饥饿（时长按难度缩放），洞穴蜘蛛普通/困难难度中毒
+  7/15 秒，凋灵骷髅命中施加 10 秒凋零，疣猪兽命中击退玩家，猪灵受击前保持中立
+  且不攻击穿戴金甲的玩家，僵尸猪灵受击后 8 格内同类一起激怒，猪灵可用金锭以物易物，
+  溺尸可投掷三叉戟，蠹虫可钻入 infested 方块并在方块被破坏时生成。
+- **特殊 AI**：监守者声波造成 10 点伤害并施加黑暗，旋风人发射带击退的风弹，
+  唤魔者施放尖牙并召唤 2 只恼鬼，劫掠兽高生命并击退，远古守卫者光束施加挖掘疲劳；
+  幻翼与恼鬼进行三维飞行近战；特殊 AI 的完整差距见 TODO。
+- **中立与友好生物**：猪灵/疣猪兽自然生成幼年变体，幼年个体会跟随 8 格内的
+  同类成年个体；铁傀儡、雪傀儡、蜜蜂、狐狸、山羊、羊驼、海豚、熊猫、北极熊与狼
+  （中立/击退/雪球/唾液/水生/群体激怒等）已接入基础行为。
+- **生成与成长**：可成长生物自然生成时有 5% 概率为**幼年个体**（元数据索引 16，
+  20 分钟后成年；幼年动物不掉落战利品）；可用对应食物喂食幼年个体加速成长、
+  喂食成年个体进入求偶并繁殖（600 tick 求偶、6000 tick 冷却、幼年后代 + 1–7 经验）；
   成年牛可用桶挤奶、成年鸡会定期下蛋；下界生成**凋灵骷髅**与**岩浆怪**（均火焰免疫），
-  末地自然敌对生成只有**末影人**；
-  被动生物五种：**牛/猪/羊/鸡/兔**（白天地表草地方生成），受击后 5 秒内逃跑（原版
-  PanicGoal，速度 ×1.25）；鸡掉落羽毛/鸡肉，兔掉落兔皮/兔肉/兔脚；**海洋生物五种**：鳕鱼/鲑鱼/热带鱼/鱿鱼/海豚，只在海洋/
-  河流的水下生成（白天夜晚都可，使用独立配额，不会占满陆地刷怪上限），并在
-  水体内三维游动。僵尸/骷髅 20 点生命，蜘蛛 16 点；
-  敌对生物在**夜晚**（世界时间 13000–23000）或下界/末地生成，玩家周围 24–36 格按权重
-  生成，直至 `max_mobs`；距所有玩家超过 64 格清理（服务器无玩家时不清理）；
-  **僵尸/骷髅在白天阳光下会持续着火**（原版 `Mob.isSunBurnTick` +
-  `igniteForSeconds(8)`；使用光照引擎 `canSeeSky`（天空光 15）判定，
-  雨中/水中不点燃，石头/树叶等降低天空光时不点燃，玻璃等天空光可穿透的
-  方块下仍会点燃）；创造/旁观不参与索敌。
-- 近战生物进入 1.9 格且视线无遮挡时先抬手 0.5 秒再造成伤害；无目标时游荡；
-  **A* 寻路**（地表 4 邻接网格：绕开墙壁/地形障碍、上跳 1 格、下落最多 3 格，
-  每 10 tick 重算；被完全堵住时随机侧移）；爆炸会摧毁半径内的方块
+  末地自然敌对生成只有**末影人**。
+- **被动与海洋生物**：被动生物五种：**牛/猪/羊/鸡/兔**（白天地表草地方生成），
+  受击后 5 秒内逃跑（原版 PanicGoal，速度 ×1.25）；鸡掉落羽毛/鸡肉，
+  兔掉落兔皮/兔肉/兔脚；**海洋生物五种**：鳕鱼/鲑鱼/热带鱼/鱿鱼/海豚，
+  只在海洋/河流的水下生成（白天夜晚都可，使用独立配额，不会占满陆地刷怪上限），
+  并在水体内三维游动。僵尸/骷髅 20 点生命，蜘蛛 16 点。
+- **刷怪与燃烧**：敌对生物在**夜晚**（世界时间 13000–23000）或下界/末地生成，
+  玩家周围 24–36 格按权重生成，直至 `max_mobs`；距所有玩家超过 64 格清理
+  （服务器无玩家时不清理）；**僵尸/骷髅在白天阳光下会持续着火**
+  （原版 `Mob.isSunBurnTick` + `igniteForSeconds(8)`；使用光照引擎 `canSeeSky`
+  （天空光 15）判定，雨中/水中不点燃，石头/树叶等降低天空光时不点燃，
+  玻璃等天空光可穿透的方块下仍会点燃）；创造/旁观不参与索敌。
+- **近战与寻路**：近战生物进入 1.9 格且视线无遮挡时先抬手 0.5 秒再造成伤害；
+  无目标时游荡；**A* 寻路**（地表 4 邻接网格：绕开墙壁/地形障碍、上跳 1 格、
+  下落最多 3 格，每 10 tick 重算；被完全堵住时随机侧移）；爆炸会摧毁半径内的方块
   （基岩/黑曜石等高抗性方块除外，方块按 1/power 概率掉落），并对范围内生物按距离结算伤害
   （可致死并走正常掉落）、击飞范围内的掉落物。
+
+#### 时间、天气与光照
+
 - **昼夜循环**：24000 tick（20 分钟）一天，进入世界与每 20 tick 同步世界时间；
   `/time set|add|query` 可查询与修改。世界时间与天气随 `world/level.json` 持久化
   （重启后继续原来的时间与天气，不会重置为白天）。光照引擎计算天空光/方块光
@@ -240,8 +248,10 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   Bolt 实体（客户端渲染闪电与雷声），雷击点会点火、3×6×3 范围内的生物与玩家
   受到 5 点闪电伤害并被点燃 8 秒（死亡消息 “was struck by lightning”）；
   只有下雨且雷击点可见天空时才落雷。雷电实体存活 2 tick 后移除。
-  群系降水类型、降雨时炼药锅逐级接水、降雪填充细雪锅均已实现；
-  天气随 `level.json` 持久化。
+  群系降水类型、降雨时炼药锅逐级接水、降雪填充细雪锅均已实现。
+
+#### 数值、掉落与经验
+
 - 数值：玩家 20 点生命；玩家攻击 4 点，下落中攻击为跳跃暴击（×1.5）；受击无敌帧
   0.5 秒与击退；掉落物：僵尸 0–2 腐肉与稀有铁锭/胡萝卜/土豆、骷髅骨头与箭、
   苦力怕火药、蜘蛛线/蜘蛛眼、末影人末影珍珠、牛皮革/牛肉、猪猪排、羊白色羊毛/羊肉；
@@ -253,13 +263,17 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 - **经验与经验球**：击杀生物掉落经验球（原版拆分表 2477/1237/…/3/1；同值经验球
   合并计数）；经验球有重力、水中上浮、岩浆弹跳与 8 格内追踪玩家（加速度方向
   归一化 × (1−√距离/8)² × 0.1），玩家靠近后自动拾取（拾取动画 + 经验条同步）；
-  玩家死亡掉落 min(等级×7, 100) 点经验球；经验随玩家数据持久化、死亡清空（同原版）。
+  玩家死亡掉落 min(等级×7, 100) 点经验球；经验与未拾取的经验球
+  （Value/Count/Age/速度）随玩家数据或维度目录的 `entities.json` 持久化，死亡清空（同原版）。
 - 反馈完整：挥手/受伤闪红/死亡动画、Damage Event、音效、生命/饥饿/经验同步、头部朝向广播；
   玩家死亡时下发 **Player Combat Kill**（0x42）以显示客户端死亡界面（同时把死亡消息
   广播到聊天栏，与原版一致）。
 - 生物持久化到各维度世界目录的 `entities.json`（主世界 `<世界目录>/entities.json`，
   下界/末地为 `the_nether/`、`the_end/` 子目录；位置/生命/朝向、掉落物与飞行中的
   箭矢（含速度/伤害）），重启后恢复。
+
+#### 远程武器、护甲与附魔
+
 - **远程武器与盾牌**：弓（主手/副手）蓄力 1 秒满蓄力，释放时按蓄力发射箭矢
   （箭速 3 格/tick、伤害 ceil(箭速×(2+0.5×力量))），消耗箭与 1 点耐久；
   力量/冲击/火矢/无限/不灭附魔生效，创造模式与无限附魔不消耗箭；
@@ -274,12 +288,15 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   损耗 max(1, 伤害/4) 耐久；保护/火焰保护/爆炸保护/弹射保护/摔落保护、锋利/
   亡灵杀手/节肢杀手、击退、火焰附加、抢夺、效率、水下速掘、精准采集、时运、
   不灭、经验修补、绑定/消失诅咒均已生效（数值展开自 1.21.11 附魔数据）。
-- 经验球随维度目录的 `entities.json` 保存 Value/Count/Age/速度，重启后恢复
-  （未拾取的经验球不再丢失）。
-- 限制：生物寻路为地表模型（不考虑头顶净空与水中游泳；末影人瞬移为随机尝试）、
+
+#### 生物与战斗限制
+
+- 生物寻路为地表模型（不考虑头顶净空与水中游泳；末影人瞬移为随机尝试）、
   爆炸按 1/power 概率掉落被炸毁方块、光照属性表仍为近似；完整列表见 [TODO.md](TODO.md)。
 
 ### 方块交互与玩家物理
+
+#### 方块交互与容器
 
 - 生存/创造可破坏与放置方块：修改广播附近玩家并随区块保存；生存挖掘完成后生效、
   放置消耗物品；创造即时且不消耗；支持创造物品栏取放；冒险/旁观不可交互；无挖掘时间。
@@ -326,6 +343,9 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   5 分钟消失、掉入虚空/岩浆/火/仙人掌移除；死亡掉落整个物品栏；随 `world/entities.json` 持久化。
 - 堆叠上限按物品数据（官方 `minecraft:max_stack_size`，如雪球 16、工具 1），
   背包合并/容器点击/创造物品栏/掉落物都按实际上限处理。
+
+#### 物品栏、合成与配方
+
 - **玩家装备槽**（对照 1.21.11 的 `InventoryMenu`/`ArmorSlot` 与官方
   `minecraft:equippable` 组件数据）：盔甲 4 槽只接受对应部位的装备
   （头颅/南瓜等可装备物品也行，槽位上限 1），副手槽不限物品；
@@ -438,6 +458,9 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   level 7 无槽位）。
   定时转换本身不写入区块（原版存入区块的 scheduled tick）；区块加载时会
   立即扫描 level 7 并重新登记，另有周期全量扫描兜底。
+
+#### 农业与功能方块
+
 - **农业**（对照 1.21.11 反编译的 `HoeItem`/`CropBlock`/`FarmBlock`/
   `BoneMealItem` 逐字节码移植）：锄头把草方块/土径/泥土耕成耕地（砂土 → 泥土、
   缠根泥土 → 泥土并掉落垂滴根须；要求点击面不是底面且目标上方是空气），
@@ -460,6 +483,9 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   完整客户端躺床位置/朝向仍由本地床交互表现。
 - **末影箱**：右键打开按玩家独立的 27 槽空间（所有末影箱共享同一份内容），
   随玩家数据（`players.json` 的 `ender_inventory`）持久化。
+
+#### 玩家表现与物理
+
 - **玩家皮肤层**：其他玩家可见的皮肤层（披风/外衣/袖子/裤腿/帽子）按客户端
   Client Information 设置显示（实体元数据索引 16）。
 - **玩家装备同步**：其他玩家可见的手持物品与盔甲（Set Equipment，0x64）：
@@ -509,7 +535,10 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   头部浸水 15 秒后每秒 2 点溺水伤害；站在岩浆块上每 0.5 秒 1 点伤害；
   接触**仙人掌**每 0.5 秒 1 点伤害（原版 `CactusBlock.entityInside`）
   （着火/氧气状态随 Set Entity Data 同步）。
-- 性能与安全：多玩家共享区块/注册表压缩帧（同区域近 100% 缓存命中；
+
+#### 性能与安全
+
+- 多玩家共享区块/注册表压缩帧（同区域近 100% 缓存命中；
   同一区块的并发请求合并为一次编码）、区块卸载/预取/宽限策略
   （见上“区块流式加载”）、保存与卸载编码不阻塞世界锁、区域文件
   copy-on-write 增量写入 + sidecar 日志崩溃恢复与句柄缓存；
@@ -594,11 +623,9 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   加入时只发送 64 格内的既有实体。
 - 可攻击其他玩家：伤害/受伤动画/生命同步与生物战斗一致；挥空也播放挥手动画。
 
-### 移动校验与诊断
+### 诊断与压测
 
-- 位置校验：拒绝 NaN/越界 Y、单包超过 100 格的位移与逐 tick 速度超限（见上文），
-  并把客户端拉回服务器记录的位置；梯子/藤蔓/脚手架按 `minecraft:climbable`
-  豁免悬空上升限制。
+- 位置校验的细节见「玩家表现与物理」；本节只保留诊断与压测工具。
 - `pprof_address`：启用后在 `/debug/pprof/*` 提供 CPU/内存/goroutine 分析
   （`go tool pprof http://127.0.0.1:6060/debug/pprof/profile?seconds=20`）。
 - `cmd/gmcsload`：离线模式负载压测客户端（登录 → 配置 → 进入世界 → 持续移动），
@@ -656,7 +683,7 @@ go run ./cmd/gmcsload -sprint -speed 5.6 -jump-interval 2s -rotate-interval 500m
 
 关键路径的 benchmark 方法与实测数据见 [docs/PERFORMANCE.md](PERFORMANCE.md)。
 
-## 数据生成（更换 Minecraft 版本时）
+## 数据生成（升级 Minecraft 版本）
 
 ```bash
 # 1. 用官方服务端 jar 生成数据报告（reports/registries.json、blocks.json、items.json 等）
@@ -708,32 +735,20 @@ scripts             跨平台构建与测试脚本
 docs                文档（贡献指南、迁移指南、TODO、性能基准）
 ```
 
-## 相关文档
+## 文档索引
 
-- [docs/TODO.md](TODO.md)：进度、待办与已知限制（路线图）
-- [docs/CONTENT_1.21.11.md](CONTENT_1.21.11.md)：1.21.11 内容概览与逐项完成状态
-- [docs/CONTENT_1.21.11_FULL.md](CONTENT_1.21.11_FULL.md)：1.21.11 全注册表逐项清单
-- [docs/PENDING_VERIFICATION.md](PENDING_VERIFICATION.md)：已实现但待外部验证的内容
-- [docs/PROGRESSION.md](PROGRESSION.md)：玩家通关路径与剩余缺口
-- [docs/FILE_AUDIT.md](FILE_AUDIT.md)：Go 文件完成性标记检查
-- [docs/STRUCTURE_AUDIT.md](STRUCTURE_AUDIT.md)：34 个官方结构逐项完成性
-- [docs/CONTENT_EVIDENCE.md](CONTENT_EVIDENCE.md)：1.21.11 内容实现位置索引
-- [docs/DIMENSION_AUDIT.md](DIMENSION_AUDIT.md)：主世界/下界/末地逐维度完成性
-- [docs/BIOME_AUDIT.md](BIOME_AUDIT.md)：65 个群系逐项完成性
-- [docs/WORLDGEN_AUDIT.md](WORLDGEN_AUDIT.md)：世界生成器完成性
-- [docs/FRIENDLY_MOBS_AUDIT.md](FRIENDLY_MOBS_AUDIT.md)：友好生物完成性
-- [docs/NEUTRAL_MOBS_AUDIT.md](NEUTRAL_MOBS_AUDIT.md)：中立生物完成性
-- [docs/HOSTILE_MOBS_AUDIT.md](HOSTILE_MOBS_AUDIT.md)：敌对生物完成性
-- [docs/NON_MOB_ENTITIES_AUDIT.md](NON_MOB_ENTITIES_AUDIT.md)：非生物实体完成性
-- [docs/BLOCK_AUDIT.md](BLOCK_AUDIT.md)：方块完成性
-- [docs/UNFINISHED_TEST_REPORT.md](UNFINISHED_TEST_REPORT.md)：未完成内容测试报告
-- [docs/TEST_REPORT_MI.md](TEST_REPORT_MI.md)：Linux mi 全量/race 测试报告
-- [docs/FEATURE_AUDIT.md](FEATURE_AUDIT.md)：204 个群系 placed_feature 逐项审计
-- [docs/PERFORMANCE.md](PERFORMANCE.md)：性能基准与复现方式
-- [docs/SECURITY.md](SECURITY.md)：安全审计修复、验证与剩余风险
-- [docs/CONTRIBUTING.md](CONTRIBUTING.md)：贡献指南（开发环境、测试与提交流程）
-- [docs/MIGRATION.md](MIGRATION.md)：gmcs 与原版服务器地图互迁教程
-- [docs/MAP_CONVERT.md](MAP_CONVERT.md)：gmcs 与原版 Anvil 区域地图转换工具
+### 开发与运维
+
+| 文档 | 内容 |
+| --- | --- |
+| [TODO.md](TODO.md) | 唯一执行路线图、当前基线与历史附录 |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献指南（开发环境、测试与提交流程） |
+| [PERFORMANCE.md](PERFORMANCE.md) | 性能基准与复现方式 |
+| [SECURITY.md](SECURITY.md) | 安全审计修复、验证与剩余风险 |
+| [MIGRATION.md](MIGRATION.md) | gmcs 与原版服务器地图互迁教程 |
+| [MAP_CONVERT.md](MAP_CONVERT.md) | gmcs 与原版 Anvil 区域地图转换工具 |
+| [worldgen-features-notes.md](worldgen-features-notes.md) | 地物逐方块对拍记录 |
+| [PACKET_ORACLE.md](PACKET_ORACLE.md) | Clientbound 包覆盖清单与 oracle 运行方式 |
 
 ## 许可证
 [MIT License](../LICENSE)
