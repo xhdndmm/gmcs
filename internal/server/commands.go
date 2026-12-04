@@ -1021,10 +1021,10 @@ var commandDescriptions = map[string]string{
 	"say":        "/say <消息> — 向所有玩家广播消息",
 	"gamemode":   "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
 	"setblock":   "/setblock <x> <y> <z> <方块状态> [replace|keep|destroy] — 设置单个方块（支持 ~/^）",
-	"fill":       "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy] — 填充区域（支持 ~/^）",
+	"fill":       "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy|hollow|outline] — 填充区域（支持 ~/^）",
 	"summon":     "/summon <实体> [x y z] — 生成已支持的生物（坐标支持 ~/^）",
 	"effect":     "/effect give|clear <目标> <效果> [秒] [等级] — 状态效果（目标支持选择器）",
-	"enchant":    "/enchant <附魔> [等级] — 给主手物品附加附魔",
+	"enchant":    "/enchant [<目标>] <附魔> [等级] — 给主手物品附加附魔（目标支持选择器）",
 	"tp":         "/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]] — 传送（支持 ~/^ 与选择器）",
 	"give":       "/give <物品> [数量] [目标] — 给予自己或目标物品（支持选择器）",
 	"time":       "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
@@ -1195,6 +1195,10 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		}
 	case "enchant":
 		if current == 0 {
+			names := append([]string{}, targetNames()...)
+			return append(names, strip(registry.EnchantmentNames)...)
+		}
+		if current == 1 && (strings.HasPrefix(args[0], "@") || s.findJoinedPlayer(args[0]) != nil) {
 			return strip(registry.EnchantmentNames)
 		}
 	case "effect":

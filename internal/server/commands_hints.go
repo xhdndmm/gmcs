@@ -40,7 +40,8 @@ func commandArguments(name string) []protocol.CommandArg {
 		return []protocol.CommandArg{arg("from", protocol.BlockPosParser, false,
 			arg("to", protocol.BlockPosParser, false,
 				arg("block", protocol.BlockStateParser, true,
-					lit("replace", true), lit("keep", true), lit("destroy", true))))}
+					lit("replace", true), lit("keep", true), lit("destroy", true),
+					lit("hollow", true), lit("outline", true))))}
 	case "summon":
 		return []protocol.CommandArg{str("entity", true,
 			arg("pos", protocol.Vec3Parser, true))}
@@ -64,7 +65,10 @@ func commandArguments(name string) []protocol.CommandArg {
 			lit("query", true, entity(false, true)),
 		}
 	case "enchant":
-		return []protocol.CommandArg{str("enchantment", false, str("level", true))}
+		return []protocol.CommandArg{
+			entity(false, false, str("enchantment", false, str("level", true))),
+			str("enchantment", false, str("level", true)),
+		}
 	case "effect":
 		return []protocol.CommandArg{
 			lit("give", false, entity(false, false), str("effect", false, str("seconds", true, str("amplifier", true)))),

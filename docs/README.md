@@ -79,10 +79,10 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/say <消息>` | 向所有玩家广播消息；支持 `"带 空格 的消息"` 引号与 `\` 转义（需要权限等级 2） |
 | `/gamemode <模式> [玩家]` | 切换自己或指定玩家的游戏模式（survival/creative/adventure/spectator，等级 2） |
 | `/setblock <x> <y> <z> <方块状态> [replace|keep|destroy]` | 设置单个方块；坐标支持 `~` 与 `^`，方块状态支持 `axis`、树叶属性；`destroy` 掉落旧方块，等级 2 |
-| `/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy]` | 填充区域（最大 32768 格）；坐标支持 `~` 与 `^`，支持 `destroy` 掉落，等级 2 |
+| `/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy|hollow|outline]` | 填充区域（最大 32768 格）；坐标支持 `~` 与 `^`，支持 `destroy` 掉落、`hollow` 外壳+内部空气与 `outline` 仅外壳，等级 2 |
 | `/summon <实体> [x y z]` | 生成已支持的生物，坐标支持 `~` 与 `^`（等级 2） |
 | `/effect give|clear <目标> <效果> [秒] [等级]` | 给予或清除玩家状态效果；目标支持玩家名与 `@p/@a/@r/@s`（等级 2） |
-| `/enchant <附魔> [等级]` | 给主手物品附加附魔（等级 2） |
+| `/enchant [<目标>] <附魔> [等级]` | 给主手物品附加附魔；目标支持玩家名与选择器（等级 2） |
 | `/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]]` | 传送自己/指定玩家到坐标或玩家；目标支持选择器，坐标支持 `~`/`^`，等级 2 |
 | `/give <物品> [数量] [目标]` | 给予自己或目标物品（带/不带 `minecraft:` 前缀；放不下时掉落；支持 `potion[potion_contents={potion:"minecraft:regeneration"}]`，目标支持选择器，等级 2） |
 | `/time set <day\|noon\|night\|midnight\|tick>` / `/time add <tick>` / `/time query` | 查询/修改世界时间（等级 2） |
