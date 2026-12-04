@@ -111,14 +111,14 @@
 - [ ] `minecraft:buried_treasure`（`minecraft:buried_treasure`，无专用生成器/模板拼装）
 - [ ] `minecraft:desert_pyramid`（`minecraft:desert_pyramid`，无专用生成器/模板拼装）
 - [~] `minecraft:end_city`（`minecraft:end_city`，已接入生成路径，精确度未验证）
-- [ ] `minecraft:fortress`（`minecraft:fortress`，无专用生成器/模板拼装）
+- [~] `minecraft:fortress`（`minecraft:fortress`，程序化主桥/房间/刷怪笼已接入，未逐方块对拍）
 - [ ] `minecraft:igloo`（`minecraft:igloo`，无专用生成器/模板拼装）
 - [ ] `minecraft:jungle_pyramid`（`minecraft:jungle_temple`，无专用生成器/模板拼装）
 - [ ] `minecraft:mansion`（`minecraft:woodland_mansion`，无专用生成器/模板拼装）
 - [~] `minecraft:mineshaft`（`minecraft:mineshaft`，已接入生成路径，精确度未验证）
 - [~] `minecraft:mineshaft_mesa`（`minecraft:mineshaft`，已接入生成路径，精确度未验证）
 - [ ] `minecraft:monument`（`minecraft:ocean_monument`，无专用生成器/模板拼装）
-- [ ] `minecraft:nether_fossil`（`minecraft:nether_fossil`，无专用生成器/模板拼装）
+- [~] `minecraft:nether_fossil`（`minecraft:nether_fossil`，官方化石模板已接入，高度/群系未逐项对拍）
 - [ ] `minecraft:ocean_ruin_cold`（`minecraft:ocean_ruin`，无专用生成器/模板拼装）
 - [ ] `minecraft:ocean_ruin_warm`（`minecraft:ocean_ruin`，无专用生成器/模板拼装）
 - [~] `minecraft:pillager_outpost`（`minecraft:jigsaw`，已接入生成路径，精确度未验证）
@@ -547,7 +547,7 @@
 
 ## 8. 明确的未完成项
 
-- [ ] 下界要塞、堡垒遗迹、海底神殿、林地府邸、沙漠神殿、丛林神庙、雪屋、沼泽小屋、沉船、海底废墟、废弃传送门、下界化石的专用/模板生成
+- [ ] 堡垒遗迹、海底神殿、林地府邸、沙漠神殿、丛林神庙、雪屋、沼泽小屋、沉船、海底废墟、废弃传送门的专用/模板生成
 - [ ] 森林树木残差 4399/1572864、村庄残差 12671/1572864
 - [ ] geode/iceberg/dripstone/sculk/root system/monster room/end spike 逐方块参考
 - [ ] 1.21.11 新实体：camel_husk、copper_golem、creaking、happy_ghast、mannequin、parched、zombie_nautilus 等

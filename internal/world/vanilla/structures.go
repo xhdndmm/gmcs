@@ -398,6 +398,12 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	if def.Type == "minecraft:stronghold" {
 		return r.buildStronghold(seed, originX, originZ, router)
 	}
+	if def.Type == "minecraft:fortress" {
+		return r.buildFortress(seed, originX, originZ, def, router)
+	}
+	if def.Type == "minecraft:nether_fossil" {
+		return r.buildNetherFossil(seed, originX, originZ)
+	}
 	if def.Type != "minecraft:jigsaw" || def.StartPool == "" {
 		return nil
 	}

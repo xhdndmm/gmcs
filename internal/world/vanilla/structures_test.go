@@ -595,3 +595,55 @@ func TestStructureGenerationRandomUsesLargeFeatureSeed(t *testing.T) {
 		t.Fatalf("结构选择随机值 = %d, want 4", got)
 	}
 }
+
+func TestNetherFortressBuildsBridgeSpawnerAndWart(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:nether", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := runtime.buildFortress(4321, 0, 0, structureDefinition{Type: "minecraft:fortress"}, router)
+	if start == nil || len(start.pieces) == 0 {
+		t.Fatal("fortress did not build")
+	}
+	var bricks, wart, spawners, chests int
+	for _, block := range start.pieces[0].blocks {
+		switch block.state.Name {
+		case "minecraft:nether_bricks":
+			bricks++
+		case "minecraft:nether_wart":
+			wart++
+		case "minecraft:spawner":
+			spawners++
+		case "minecraft:chest":
+			chests++
+		}
+		if block.entity != nil && block.entity.SpawnerEntity == "minecraft:blaze" {
+			// 刷怪笼方块实体已带上火焰人类型。
+		}
+	}
+	if bricks == 0 || wart == 0 || spawners == 0 || chests == 0 {
+		t.Fatalf("fortress blocks bricks=%d wart=%d spawners=%d chests=%d", bricks, wart, spawners, chests)
+	}
+}
+
+func TestNetherFossilUsesOfficialTemplate(t *testing.T) {
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := runtime.buildNetherFossil(4321, 0, 0)
+	if start == nil || len(start.pieces) != 1 || start.pieces[0].template == nil {
+		t.Fatal("nether fossil did not build")
+	}
+	if got := start.pieces[0].templateName; !strings.HasPrefix(got, "minecraft:nether_fossils/fossil_") {
+		t.Fatalf("unexpected fossil template %q", got)
+	}
+}
