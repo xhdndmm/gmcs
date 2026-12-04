@@ -372,12 +372,21 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	// chunkZ)；set.Salt 只参与结构起点网格的哈希，不能再次混入这里。
 	random := newLegacyRandom(0)
 	random.setLargeFeatureSeed(seed, originX, originZ)
-	choice := chooseWeightedStructure(set.Structures, random)
-	if choice == "" {
-		return nil
+	choice := ""
+	var def structureDefinition
+	ok := false
+	remaining := append([]weightedStructure(nil), set.Structures...)
+	for len(remaining) > 0 {
+		index := chooseWeightedStructureIndex(remaining, random)
+		choice = remaining[index].Name
+		remaining = append(remaining[:index], remaining[index+1:]...)
+		def, ok = r.defs[choice]
+		if ok && r.biomeAllowed(def, biomes, originX*16+8, originZ*16+8) {
+			break
+		}
+		choice = ""
 	}
-	def, ok := r.defs[choice]
-	if !ok || !r.biomeAllowed(def, biomes, originX*16+8, originZ*16+8) {
+	if choice == "" {
 		return nil
 	}
 	if def.Type == "minecraft:end_city" {
@@ -820,6 +829,24 @@ func (r *structureRuntime) biomeAllowed(def structureDefinition, biomes *BiomeSo
 		}
 	}
 	return false
+}
+
+func chooseWeightedStructureIndex(entries []weightedStructure, random *legacyRandom) int {
+	total := 0
+	for _, entry := range entries {
+		total += entry.Weight
+	}
+	if total <= 0 {
+		return 0
+	}
+	value := random.nextIntBounded(total)
+	for i, entry := range entries {
+		if value < entry.Weight {
+			return i
+		}
+		value -= entry.Weight
+	}
+	return len(entries) - 1
 }
 
 func chooseWeightedStructure(entries []weightedStructure, random *legacyRandom) string {
