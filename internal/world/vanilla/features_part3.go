@@ -194,17 +194,28 @@ type featurePosition struct {
 //
 // 原版 OreFeature 会在 WorldGenRegion 的 3×3 范围内放置矿石，中心区块自己
 // 的矿脉可以延伸到相邻区块；只在中心区块内裁切会丢失这些方块。
+type featureChunkView interface {
+	BlockAt(x, y, z int) SurfaceBlock
+	OceanFloorHeight(x, z int) int
+	OceanFloorHeights() *[256]int
+}
+
 type featureWorld struct {
 	router *Router
 	source *GeneratedChunk
 	// chunks 是中心区块 3×3 邻域的固定槽位（dx/dz 各 -1..1）。
 	// 地物高度/海洋底面查询非常频繁，用数组避免每次 hash map 查找。
-	chunks [3][3]*GeneratedChunk
+	// 邻域快照使用紧凑 baseChunk；中心区块仍使用可修改的 GeneratedChunk。
+	chunks [3][3]featureChunkView
+	// oceans 缓存每个邻域区块的 OCEAN_FLOOR_WG 高度数组，避免矿石的
+	// validColumn 循环反复经过接口和缓存查找。
+	oceans [3][3]*[256]int
 }
 
 func (r *Router) newFeatureWorld(source *GeneratedChunk) *featureWorld {
 	world := &featureWorld{router: r, source: source}
 	world.chunks[1][1] = source
+	world.oceans[1][1] = source.OceanFloorHeights()
 	return world
 }
 
@@ -218,10 +229,10 @@ func (w *featureWorld) chunkSlot(x, z int) (int, int, bool) {
 }
 
 func (w *featureWorld) coversChunk(x, z int) bool {
-	return absFeatureInt((x>>4)-w.source.ChunkX) <= 1 && absFeatureInt((z>>4)-w.source.ChunkZ) <= 1
+	return absInt((x>>4)-w.source.ChunkX) <= 1 && absInt((z>>4)-w.source.ChunkZ) <= 1
 }
 
-func (w *featureWorld) chunkAt(x, z int) *GeneratedChunk {
+func (w *featureWorld) chunkAt(x, z int) featureChunkView {
 	sx, sz, ok := w.chunkSlot(x, z)
 	if !ok {
 		return nil
@@ -230,7 +241,7 @@ func (w *featureWorld) chunkAt(x, z int) *GeneratedChunk {
 		return chunk
 	}
 	key := chunkCoord{x: x >> 4, z: z >> 4}
-	chunk := w.router.baseChunkCache.getOrGenerate(key, func() *GeneratedChunk {
+	chunk := w.router.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
 		generated, _, err := w.router.generateBaseChunk(key.x, key.z)
 		if err != nil {
 			return nil
@@ -238,6 +249,9 @@ func (w *featureWorld) chunkAt(x, z int) *GeneratedChunk {
 		return generated
 	})
 	w.chunks[sx][sz] = chunk
+	if chunk != nil {
+		w.oceans[sx][sz] = chunk.OceanFloorHeights()
+	}
 	return chunk
 }
 
@@ -268,14 +282,24 @@ func (w *featureWorld) SetBlock(x, y, z int, block SurfaceBlock) {
 }
 
 func (w *featureWorld) OceanFloorHeight(x, z int) int {
-	if !w.coversChunk(x, z) {
+	sx, sz, ok := w.chunkSlot(x, z)
+	if !ok {
 		return w.source.MinY - 1
 	}
-	chunk := w.chunkAt(x, z)
-	if chunk == nil {
-		return w.source.MinY - 1
+	heights := w.oceans[sx][sz]
+	if heights == nil {
+		chunk := w.chunkAt(x, z)
+		if chunk == nil {
+			return w.source.MinY - 1
+		}
+		heights = w.oceans[sx][sz]
+		if heights == nil {
+			return w.source.MinY - 1
+		}
 	}
-	return chunk.oceanHeights[(z-chunk.MinZ)*16+(x-chunk.MinX)]
+	chunkX := x >> 4
+	chunkZ := z >> 4
+	return heights[(z-chunkZ*16)*16+(x-chunkX*16)]
 }
 
 // applyPlacedFeature 按原版 PlacedFeature.placeWithContext 的惰性 Stream 语义

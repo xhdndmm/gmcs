@@ -377,7 +377,7 @@ func (r *Router) placeBlobFoliage(chunk *GeneratedChunk, random *legacyRandom, c
 			rowRadius = 0
 		}
 		r.placeTreeLeavesRow(chunk, random, configuration, attachment, x, baseY-layer, z, rowRadius, leaves, func(dx, dz int) bool {
-			return absFeatureInt(dx) == rowRadius && absFeatureInt(dz) == rowRadius && (random.nextIntBounded(2) == 0 || dy == 0)
+			return absInt(dx) == rowRadius && absInt(dz) == rowRadius && (random.nextIntBounded(2) == 0 || dy == 0)
 		})
 	}
 }
@@ -396,7 +396,7 @@ func (r *Router) placeSpruceFoliage(chunk *GeneratedChunk, random *legacyRandom,
 	step := 0
 	for dy := 0; dy >= -foliageHeight; dy-- {
 		r.placeTreeLeavesRow(chunk, random, configuration, attachment, x, baseY+dy, z, current, leaves, func(dx, dz int) bool {
-			return absFeatureInt(dx) == current && absFeatureInt(dz) == current && current > 0
+			return absInt(dx) == current && absInt(dz) == current && current > 0
 		})
 		if current >= limit {
 			current = step
@@ -425,7 +425,7 @@ func (r *Router) placePineFoliage(chunk *GeneratedChunk, random *legacyRandom, c
 	current := 0
 	for dy := 0; dy >= -foliageHeight; dy-- {
 		r.placeTreeLeavesRow(chunk, random, configuration, attachment, x, baseY+dy, z, current, leaves, func(dx, dz int) bool {
-			return absFeatureInt(dx) == current && absFeatureInt(dz) == current && current > 0
+			return absInt(dx) == current && absInt(dz) == current && current > 0
 		})
 		if current >= 1 && dy == -foliageHeight+1 {
 			current--
@@ -438,7 +438,7 @@ func (r *Router) placePineFoliage(chunk *GeneratedChunk, random *legacyRandom, c
 func (r *Router) placeFoliageLayer(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, layerY, z, radius int, leaves *[]featurePosition) {
 	for dx := -radius; dx <= radius; dx++ {
 		for dz := -radius; dz <= radius; dz++ {
-			if radius > 0 && absFeatureInt(dx) == radius && absFeatureInt(dz) == radius && random.nextIntBounded(2) == 0 {
+			if radius > 0 && absInt(dx) == radius && absInt(dz) == radius && random.nextIntBounded(2) == 0 {
 				continue
 			}
 			target := chunk.BlockAt(x+dx, layerY, z+dz)
@@ -489,9 +489,9 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 	centers := make([]float64, targetCount*4)
 	for i := 0; i < targetCount; i++ {
 		t := float32(i) / float32(targetCount)
-		centerX := lerpFloat64(float64(t), x1, x2)
-		centerY := lerpFloat64(float64(t), y1, y2)
-		centerZ := lerpFloat64(float64(t), z1, z2)
+		centerX := lerp(float64(t), x1, x2)
+		centerY := lerp(float64(t), y1, y2)
+		centerZ := lerp(float64(t), z1, z2)
 		ellipsoidRadius := random.nextDouble() * float64(targetCount) / 16
 		// 原版这里调用的是 Mth.sin（65536 项 float 查表），不是 Math.sin。
 		// 小半径椭球（size 4~12）对这点量化非常敏感，用双精度 sin 会让
@@ -612,27 +612,6 @@ func (w *featureWorld) HasAirExposure(x, y, z int) bool {
 		}
 	}
 	return false
-}
-
-// oceanFloorHeight 复刻 Heightmap.Types.OCEAN_FLOOR_WG：最高非空气且
-// 非流体方块。高度由 GeneratedChunk.SetBlock 增量维护，矿石放置不再
-// 逐列扫描整个 384 格高度。
-func oceanFloorHeight(chunk *GeneratedChunk, x, z int) int {
-	if x < chunk.MinX || x >= chunk.MinX+16 || z < chunk.MinZ || z >= chunk.MinZ+16 {
-		return chunk.MinY - 1
-	}
-	return chunk.oceanHeights[(z-chunk.MinZ)*16+(x-chunk.MinX)]
-}
-
-func lerpFloat64(t, a, b float64) float64 {
-	return a + t*(b-a)
-}
-
-func absFeatureInt(value int) int {
-	if value < 0 {
-		return -value
-	}
-	return value
 }
 
 // mthSinTable 复刻 Mth.SIN：SIN[i] = (float)Math.sin(i / 10430.378350470453)。

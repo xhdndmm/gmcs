@@ -290,7 +290,7 @@ func (r *Router) fancyLimb(chunk *GeneratedChunk, configuration treeConfiguratio
 		return true
 	}
 	dx, dy, dz := to[0]-from[0], to[1]-from[1], to[2]-from[2]
-	steps := maxInt(absFeatureInt(dx), maxInt(absFeatureInt(dy), absFeatureInt(dz)))
+	steps := maxInt(absInt(dx), maxInt(absInt(dy), absInt(dz)))
 	if steps == 0 {
 		return true
 	}
@@ -314,9 +314,9 @@ func (r *Router) placeAcaciaFoliage(chunk *GeneratedChunk, random *legacyRandom,
 	row := func(rowRadius, dy int) {
 		r.placeTreeLeavesRow(chunk, random, configuration, attachment, attachment.x, baseY+dy, attachment.z, rowRadius, leaves, func(dx, dz int) bool {
 			if dy == 0 {
-				return (absFeatureInt(dx) > 1 || absFeatureInt(dz) > 1) && dx != 0 && dz != 0
+				return (absInt(dx) > 1 || absInt(dz) > 1) && dx != 0 && dz != 0
 			}
-			return absFeatureInt(dx) == rowRadius && absFeatureInt(dz) == rowRadius && rowRadius > 0
+			return absInt(dx) == rowRadius && absInt(dz) == rowRadius && rowRadius > 0
 		})
 	}
 	row(radius+attachment.radiusOffset, -1-foliageHeight)
@@ -345,10 +345,10 @@ func (r *Router) placeDarkOakFoliage(chunk *GeneratedChunk, random *legacyRandom
 	row := func(rowRadius, dy int) {
 		r.placeTreeLeavesRow(chunk, random, configuration, attachment, attachment.x, baseY+dy, attachment.z, rowRadius, leaves, func(dx, dz int) bool {
 			if dy == -1 && !double {
-				return absFeatureInt(dx) == rowRadius && absFeatureInt(dz) == rowRadius
+				return absInt(dx) == rowRadius && absInt(dz) == rowRadius
 			}
 			if dy == 1 {
-				return absFeatureInt(dx)+absFeatureInt(dz) > rowRadius*2-2
+				return absInt(dx)+absInt(dz) > rowRadius*2-2
 			}
 			return false
 		})
@@ -375,8 +375,8 @@ func (r *Router) placeTreeLeavesRow(chunk *GeneratedChunk, random *legacyRandom,
 		for dz := -radius; dz <= radius+extra; dz++ {
 			signedX, signedZ := dx, dz
 			if attachment.doubleTrunk {
-				signedX = minInt(absFeatureInt(dx), absFeatureInt(dx-1))
-				signedZ = minInt(absFeatureInt(dz), absFeatureInt(dz-1))
+				signedX = minInt(absInt(dx), absInt(dx-1))
+				signedZ = minInt(absInt(dz), absInt(dz-1))
 			}
 			if skip != nil && skip(signedX, signedZ) {
 				continue
@@ -619,11 +619,11 @@ func (r *Router) cherryBranch(chunk *GeneratedChunk, random *legacyRandom, confi
 	}
 	up := endY > by
 	for {
-		distance := absFeatureInt(endX-bx) + absFeatureInt(endY-by) + absFeatureInt(endZ-bz)
+		distance := absInt(endX-bx) + absInt(endY-by) + absInt(endZ-bz)
 		if distance == 0 {
 			break
 		}
-		chance := float32(absFeatureInt(endY-by)) / float32(distance)
+		chance := float32(absInt(endY-by)) / float32(distance)
 		if random.nextFloat() < chance {
 			if up {
 				by++
@@ -652,7 +652,7 @@ func (r *Router) placeMegaPineFoliage(chunk *GeneratedChunk, random *legacyRando
 			current++
 		}
 		r.placeTreeLeavesRow(chunk, random, configuration, attachment, attachment.x, y, attachment.z, current, leaves, func(dx, dz int) bool {
-			return absFeatureInt(dx)+absFeatureInt(dz) >= 7 || dx*dx+dz*dz > current*current
+			return absInt(dx)+absInt(dz) >= 7 || dx*dx+dz*dz > current*current
 		})
 		previous = current
 	}
@@ -706,9 +706,9 @@ func (r *Router) placeCherryFoliage(chunk *GeneratedChunk, random *legacyRandom,
 				return true
 			}
 		}
-		corner := absFeatureInt(dx) == rowRadius && absFeatureInt(dz) == rowRadius
+		corner := absInt(dx) == rowRadius && absInt(dz) == rowRadius
 		if rowRadius > 2 {
-			return corner || absFeatureInt(dx)+absFeatureInt(dz) > rowRadius*2-2 && random.nextFloat() < configuration.cherryCorner
+			return corner || absInt(dx)+absInt(dz) > rowRadius*2-2 && random.nextFloat() < configuration.cherryCorner
 		}
 		return corner && random.nextFloat() < configuration.cherryCorner
 	}

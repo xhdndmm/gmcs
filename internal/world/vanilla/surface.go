@@ -28,7 +28,20 @@ type SurfaceBlock struct {
 	Properties map[string]string
 }
 
-// IsAir 等价 BlockState.isAir()。
+// Equal 比较两个方块状态（名称与全部属性）。
+func (b SurfaceBlock) Equal(other SurfaceBlock) bool {
+	if b.Name != other.Name || len(b.Properties) != len(other.Properties) {
+		return false
+	}
+	for key, value := range b.Properties {
+		if other.Properties[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
+// IsAir 等价 BlockState.isAir()。// IsAir 等价 BlockState.isAir()。
 func (b SurfaceBlock) IsAir() bool {
 	switch b.Name {
 	case "minecraft:air", "minecraft:cave_air", "minecraft:void_air":

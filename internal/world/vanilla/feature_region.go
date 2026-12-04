@@ -146,7 +146,7 @@ func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, b
 		if chunk == nil {
 			// 地物 WorldGenRegion/邻域预取可能已经生成并缓存了该区块的
 			// 基础地形；取共享快照的副本，避免同一区块重复运行密度函数。
-			cached := r.baseChunkCache.getOrGenerate(key, func() *GeneratedChunk {
+			cached := r.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
 				generated, _, err := r.generateBaseChunk(chunkX, chunkZ)
 				if err != nil {
 					return nil
@@ -156,7 +156,7 @@ func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, b
 			if cached == nil {
 				return
 			}
-			chunk = cached.cloneTerrain()
+			chunk = cached.materialize()
 			biomes, _ = r.Biomes()
 		}
 		if chunk == nil || biomes == nil || r.features == nil {
@@ -165,7 +165,7 @@ func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, b
 		// 在应用地物前保存基础地形快照，供其他区块的地物 WorldGenRegion
 		// 读取；否则每次越界查询都会重新运行密度/雕刻器。
 		if !chunk.featuresApplied {
-			r.baseChunkCache.put(key, chunk.cloneTerrain())
+			r.baseChunkCache.put(key, chunk)
 		}
 		result := &featureResult{
 			writes:   make(map[[3]int]SurfaceBlock, 512),
@@ -317,7 +317,7 @@ func (r *Router) prefetchBaseNeighborhoodAt(chunkX, chunkZ int) {
 					continue
 				}
 				key := chunkCoord{x: chunkX + dx, z: chunkZ + dz}
-				if r.baseChunkCache.get(key) != nil {
+				if r.baseChunkCache.getCompact(key) != nil {
 					continue
 				}
 				jobs <- job{key: key}
@@ -337,7 +337,7 @@ func (r *Router) prefetchBaseNeighborhoodAt(chunkX, chunkZ int) {
 			session := r.NewSession()
 			for item := range jobs {
 				key := item.key
-				session.baseChunkCache.getOrGenerate(key, func() *GeneratedChunk {
+				session.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
 					generated, _, err := session.generateBaseChunk(key.x, key.z)
 					if err != nil {
 						return nil

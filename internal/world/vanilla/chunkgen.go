@@ -169,6 +169,25 @@ func (c *GeneratedChunk) SetBlock(x, y, z int, block SurfaceBlock) {
 }
 
 // HeightAt 返回该列最高非空气方块的 y（全空气时为 MinY-1）。
+// OceanFloorHeights 返回 OCEAN_FLOOR_WG 高度数组（只读）。
+func (c *GeneratedChunk) OceanFloorHeights() *[256]int {
+	if c == nil {
+		return nil
+	}
+	return &c.oceanHeights
+}
+
+// OceanFloorHeight 返回该列 OCEAN_FLOOR_WG 高度（非空气且非流体）。
+func (c *GeneratedChunk) OceanFloorHeight(x, z int) int {
+	if c == nil || x < c.MinX || x >= c.MinX+16 || z < c.MinZ || z >= c.MinZ+16 {
+		if c == nil {
+			return 0
+		}
+		return c.MinY - 1
+	}
+	return c.oceanHeights[(z-c.MinZ)*16+(x-c.MinX)]
+}
+
 func (c *GeneratedChunk) HeightAt(x, z int) int {
 	if x < c.MinX || x >= c.MinX+16 || z < c.MinZ || z >= c.MinZ+16 {
 		return c.MinY - 1
@@ -401,9 +420,4 @@ func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bo
 // 非空气且不含流体。
 func isSolidBlock(block SurfaceBlock) bool {
 	return !block.IsAir() && !block.HasFluid()
-}
-
-// floorDouble 是 Mth.floor(double)。
-func floorDouble(value float64) int {
-	return int(math.Floor(value))
 }

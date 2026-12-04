@@ -418,11 +418,11 @@ func TestOceanFloorHeightmapTracksFluids(t *testing.T) {
 	chunk.SetBlock(1, 60, 2, SurfaceBlock{Name: "minecraft:stone"})
 	chunk.SetBlock(1, 61, 2, SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}})
 	chunk.SetBlock(1, 62, 2, SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}})
-	if got := oceanFloorHeight(chunk, 1, 2); got != 60 {
+	if got := chunk.OceanFloorHeight(1, 2); got != 60 {
 		t.Fatalf("ocean floor = %d, want 60", got)
 	}
 	chunk.SetBlock(1, 60, 2, SurfaceBlock{Name: "minecraft:air"})
-	if got := oceanFloorHeight(chunk, 1, 2); got != chunk.MinY-1 {
+	if got := chunk.OceanFloorHeight(1, 2); got != chunk.MinY-1 {
 		t.Fatalf("after removing floor = %d, want %d", got, chunk.MinY-1)
 	}
 }

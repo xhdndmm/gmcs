@@ -197,9 +197,18 @@ func (r *Router) NewSession() *Router {
 // ClearTransientCaches 丢弃只服务于单个区块生成过程的缓存。Router 会话在
 // 生成结束后调用它，避免 sync.Pool 长期持有结构高度图/群系集合等临时对象。
 func (r *Router) ClearTransientCaches() {
-	r.structureTerrain = make(map[chunkCoord]map[string]*[256]int)
+	// 复用 map 容量：池化会话会在多个区块之间重复使用。
+	if r.structureTerrain == nil {
+		r.structureTerrain = make(map[chunkCoord]map[string]*[256]int)
+	} else {
+		clear(r.structureTerrain)
+	}
 	r.structureTerrainOrder = nil
-	r.biomeSetCache = make(map[chunkCoord]map[string]struct{})
+	if r.biomeSetCache == nil {
+		r.biomeSetCache = make(map[chunkCoord]map[string]struct{})
+	} else {
+		clear(r.biomeSetCache)
+	}
 }
 
 // ClearCaches 释放跨区块共享的大对象。空闲服务器在卸载区块后调用，

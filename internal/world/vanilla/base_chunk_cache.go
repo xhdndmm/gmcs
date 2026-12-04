@@ -11,9 +11,10 @@ import (
 
 // baseChunkEntry 是一次基础地形生成；并发请求同一区块时只生成一次。
 type baseChunkEntry struct {
-	once  sync.Once
-	chunk *GeneratedChunk
-	elem  *list.Element
+	once     sync.Once
+	chunk    *baseChunk
+	expanded *GeneratedChunk // 仅供 get/getOrGenerate 兼容测试调用，生产不填充
+	elem     *list.Element
 }
 
 // baseChunkCache 缓存“只含基础地形（密度/含水层/表面/雕刻器）”的区块，
@@ -29,11 +30,12 @@ type baseChunkCache struct {
 	order   *list.List // 前端最新
 	limit   int
 	// baseChunkCacheLimit 是基础地形缓存上限。5×5 邻域在 3 个预生成
-	// worker 下会同时活跃约 75 块；128 留出足够的复用余量。
+	// worker 下会同时活跃约 75 块；160 留出足够复用余量，同时保持缓存
+	// 体积远低于完整 GeneratedChunk 方案。
 	// 该缓存用内存换冷区块生成吞吐，可通过 ClearCaches 在空闲时释放。
 }
 
-const baseChunkCacheLimit = 128
+const baseChunkCacheLimit = 160
 
 func newBaseChunkCache(limit int) *baseChunkCache {
 	return &baseChunkCache{
@@ -43,8 +45,8 @@ func newBaseChunkCache(limit int) *baseChunkCache {
 	}
 }
 
-// get 返回已经生成完成的快照；生成中的条目返回 nil，避免调用方读到半成品。
-func (c *baseChunkCache) get(key chunkCoord) *GeneratedChunk {
+// getCompact 返回已经生成完成的紧凑快照；生成中的条目返回 nil。
+func (c *baseChunkCache) getCompact(key chunkCoord) *baseChunk {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if entry, ok := c.entries[key]; ok {
@@ -56,9 +58,15 @@ func (c *baseChunkCache) get(key chunkCoord) *GeneratedChunk {
 	return nil
 }
 
-// getOrGenerate 返回基础地形快照；同一区块的并发调用共享一次生成。
+// get 返回展开后的快照，供测试/旧调用方使用。
+// 生产热路径应使用 getCompact，避免为只读查询展开整块地形。
+func (c *baseChunkCache) get(key chunkCoord) *GeneratedChunk {
+	return c.expanded(c.getCompact(key))
+}
+
+// getOrGenerateCompact 返回基础地形紧凑快照；同一区块的并发调用共享一次生成。
 // generate 只在未命中时执行，且必须返回独立的、之后不会被地物修改的区块。
-func (c *baseChunkCache) getOrGenerate(key chunkCoord, generate func() *GeneratedChunk) *GeneratedChunk {
+func (c *baseChunkCache) getOrGenerateCompact(key chunkCoord, generate func() *GeneratedChunk) *baseChunk {
 	c.mu.Lock()
 	entry, ok := c.entries[key]
 	if !ok {
@@ -74,7 +82,8 @@ func (c *baseChunkCache) getOrGenerate(key chunkCoord, generate func() *Generate
 	entry.once.Do(func() {
 		generated := generate()
 		c.mu.Lock()
-		entry.chunk = generated
+		entry.chunk = newBaseChunk(generated)
+		entry.expanded = nil
 		if current, exists := c.entries[key]; exists && current == entry && entry.elem != nil {
 			c.order.MoveToFront(entry.elem)
 		}
@@ -89,6 +98,28 @@ func (c *baseChunkCache) getOrGenerate(key chunkCoord, generate func() *Generate
 	return chunk
 }
 
+// getOrGenerate 是 getOrGenerateCompact 的展开版本，保留给测试使用。
+func (c *baseChunkCache) getOrGenerate(key chunkCoord, generate func() *GeneratedChunk) *GeneratedChunk {
+	return c.expanded(c.getOrGenerateCompact(key, generate))
+}
+
+func (c *baseChunkCache) expanded(compact *baseChunk) *GeneratedChunk {
+	if compact == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, entry := range c.entries {
+		if entry.chunk == compact {
+			if entry.expanded == nil {
+				entry.expanded = compact.materialize()
+			}
+			return entry.expanded
+		}
+	}
+	return compact.materialize()
+}
+
 // put 保存一个已经生成完成的基础地形快照；已有条目（可能仍在生成）优先。
 func (c *baseChunkCache) put(key chunkCoord, chunk *GeneratedChunk) {
 	if c == nil || chunk == nil {
@@ -97,13 +128,14 @@ func (c *baseChunkCache) put(key chunkCoord, chunk *GeneratedChunk) {
 	c.mu.Lock()
 	if entry, ok := c.entries[key]; ok {
 		if entry.chunk == nil {
-			entry.chunk = chunk
+			entry.chunk = newBaseChunk(chunk)
+			entry.expanded = nil
 		}
 		c.touchLocked(entry)
 		c.mu.Unlock()
 		return
 	}
-	entry := &baseChunkEntry{chunk: chunk}
+	entry := &baseChunkEntry{chunk: newBaseChunk(chunk)}
 	c.entries[key] = entry
 	entry.elem = c.order.PushFront(key)
 	c.evictLocked()
