@@ -283,6 +283,15 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 // gmcs 的树干放置器返回后不再保留该列表，因此在地物写入完成后按树干材料
 // 扫描树冠下方的小范围。只用于这些需要 logs 列表的装饰器。
 func treeLogPositions(chunk *GeneratedChunk, configuration treeConfiguration, x, y, z, height int) []featurePosition {
+	// 直树干只有一个 x/z；直接返回当前树干的 log，避免把邻近树的 log
+	// 误当作本树 PlaceOnGroundDecorator 的最低层包围盒。
+	if configuration.trunkType == "minecraft:straight_trunk_placer" {
+		logs := make([]featurePosition, 0, maxInt(height, 0))
+		for offset := 0; offset < height; offset++ {
+			logs = append(logs, featurePosition{x: x, y: y + offset, z: z})
+		}
+		return logs
+	}
 	logs := make([]featurePosition, 0, height+4)
 	seen := make(map[[3]int]struct{})
 	radius := 3

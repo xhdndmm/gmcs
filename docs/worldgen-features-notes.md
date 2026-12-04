@@ -206,7 +206,7 @@ gmcs 的树木随机流。
 
 改用官方**完整地物**的无界面世界（种子 4321，only-block 只统计 log/leaves）：
 
-- 4×4 森林区块树方块残差 **4,427 / 1,572,864**（过滤工具保留完整 feature index，region features=true）；
+- 4×4 森林区块树方块残差 **4,399 / 1,572,864**（过滤工具保留完整 feature index，region features=true）；
 - 单区块 `(7,36)`：486 个差异；`(7,37)`：779 个差异；
 - 关键修复：
   1. `FeatureSorter.sources` 只使用当前维度 `BiomeSource.possibleBiomes()`，
