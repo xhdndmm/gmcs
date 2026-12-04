@@ -1645,6 +1645,7 @@ func (s *Server) findBreedPartnerLocked(m *mob) *mob {
 // moveMobToward 让生物朝目标水平移动一步；路径被水或高低差挡住时返回 false。
 // 会同步更新朝向。调用方必须持有 entityMu。
 func (s *Server) moveMobToward(w *world.World, m *mob, targetX, targetZ, speed float64) bool {
+	speed *= mobMovementMultiplier(m)
 	dx, dz := targetX-m.X, targetZ-m.Z
 	distance := math.Hypot(dx, dz)
 	if distance < 0.05 {

@@ -122,3 +122,22 @@ func mobEffectPacket(entityID, effectID int32, effect mobEffectInstance) []byte 
 	}
 	return protocol.EncodeUpdateMobEffect(entityID, effectID, effect.amplifier, effect.duration, flags)
 }
+
+// mobMovementMultiplier 返回速度/缓慢效果对生物移动速度的乘数。
+// 速度每级 +20%，缓慢每级 -15%，与玩家效果倍率一致。
+func mobMovementMultiplier(m *mob) float64 {
+	if m == nil {
+		return 1
+	}
+	multiplier := 1.0
+	if effect := m.Effects[registry.MobEffectSpeed]; effect.active {
+		multiplier += 0.2 * float64(max(effect.amplifier, 0)+1)
+	}
+	if effect := m.Effects[registry.MobEffectSlowness]; effect.active {
+		multiplier -= 0.15 * float64(max(effect.amplifier, 0)+1)
+	}
+	if multiplier < 0.1 {
+		multiplier = 0.1
+	}
+	return multiplier
+}

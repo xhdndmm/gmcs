@@ -135,6 +135,7 @@ func (s *Server) tickLoop(ctx context.Context) {
 // moveMobAway 让生物朝远离目标的方向移动一步（骷髅保持射程）。
 // 会同步更新朝向。调用方必须持有 entityMu。
 func (s *Server) moveMobAway(w *world.World, m *mob, fromX, fromZ, speed float64) bool {
+	speed *= mobMovementMultiplier(m)
 	dx, dz := m.X-fromX, m.Z-fromZ
 	distance := math.Hypot(dx, dz)
 	if distance < 1e-3 {
@@ -339,6 +340,7 @@ func (s *Server) resolveMobRegistryIDs() {
 // moveFlyingMobToward 让飞行生物以三维直线靠近目标；不进行方块碰撞，
 // 供幻翼/恼鬼等可穿行于空中的生物使用。
 func (s *Server) moveFlyingMobToward(m *mob, x, y, z, speed float64) bool {
+	speed *= mobMovementMultiplier(m)
 	dx, dy, dz := x-m.X, y-m.Y, z-m.Z
 	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
 	if distance < 0.05 {

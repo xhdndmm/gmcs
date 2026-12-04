@@ -63,3 +63,18 @@ func TestPotionEffectsSendMobEffectPackets(t *testing.T) {
 		t.Fatal("施加生物效果后没有生成 Update Mob Effect 包")
 	}
 }
+
+func TestMobMovementMultiplier(t *testing.T) {
+	m := &mob{}
+	if got := mobMovementMultiplier(m); got != 1 {
+		t.Fatalf("无效果速度倍率 = %v, want 1", got)
+	}
+	m.Effects[registry.MobEffectSpeed] = mobEffectInstance{active: true, amplifier: 1}
+	if got := mobMovementMultiplier(m); got != 1.4 {
+		t.Fatalf("速度 II 倍率 = %v, want 1.4", got)
+	}
+	m.Effects[registry.MobEffectSlowness] = mobEffectInstance{active: true, amplifier: 0}
+	if got := mobMovementMultiplier(m); got < 1.24 || got > 1.26 {
+		t.Fatalf("速度 II + 缓慢 I 倍率 = %v, want ~1.25", got)
+	}
+}
