@@ -2,14 +2,22 @@
 
 > 当前适配版本：1.21.11（协议 774）
 
-## 当前状态摘要（2026-12-03）
+## 当前状态摘要（2026-12-04）
 
 - 已完成：协议/登录/区块流式加载、核心世界与容器、命令、天气、战斗、
-  农业、状态效果、药水（含喷溅/滞留）、床重生/睡觉、生物装备与主要生物。
-- 进行中：原版区块生成器的逐方块残差与结构处理器；客户端解码 oracle。
-- 明确未完成：真实客户端长时负载验证、完整移动物理、服务端地图数据、
-  矿车/船与骑乘、若干特殊生物 AI。
-- 最近验证：单玩家 loopback 峰值 RSS 约 341 MB；完整区块生成全局串行，
+  农业、状态效果与药箭、床重生/睡觉、生物装备与主要生物、服务端地图与
+  特殊配方书。
+- 进行中：原版区块生成器的逐方块残差（树木几何/装饰器、结构连接与
+  Beardifier）；客户端解码 oracle 与真实客户端长时验证。
+- 明确未完成：真实客户端长时负载验证、完整移动物理、矿车/船与骑乘、
+  若干特殊生物 AI。
+- 最近验证（官方 1.21.11 无界面服务端，种子 4321）：
+  - 纯地形 64 区块：0 / 6,291,456；cave-only 64 区块：0 / 6,291,456；
+  - 远区基础地形内部区块：0（forceload 边界区块仍有少量差异）；
+  - 完整地物森林 4×4 区块树方块：4,399 / 1,572,864；
+  - 村庄结构参考 16 区块：12,671 / 1,572,864（bell 仍缺失）；
+  - `go test ./internal/world/vanilla ./internal/protocol -count=1` 通过。
+- 性能：单玩家 loopback 峰值 RSS 约 341 MB；完整区块生成全局串行，
   顺序生成约 394 ms/区块；真实客户端区块流式加载与资源回归待验证。
 
 ## 待完成优先级（2026-12-04 重排）
@@ -36,12 +44,15 @@
 ### P1：世界生成正确性
 
 - [~] **原版区块生成器逐方块收敛（长期总项目）**
-  - [~] 阶段 3e 区块级地形填充与含水层残差
-  - [x] 阶段 4b cave/canyon 雕刻器逐方块残差
+  - [x] 阶段 3e 区块级地形填充与含水层（种子 4321、-4..3 共 64 区块 0 差异；
+    远区内部区块也为 0，边界区块另列）
+  - [x] 阶段 4b cave/canyon 雕刻器逐方块残差（生成阶段 0 差异）
   - [~] 阶段 4c 树木/树叶 `distance`/geode/iceberg/dripstone/sculk 等残差
   - [~] 结构运行时：Beardifier 密度阶段精确偏移、地下结构覆盖面
-  - [ ] 区块 (0,0) 之外的逐方块验证
-  - [ ] 阶段 5 地物/结构完全对齐
+  - [~] 区块 (0,0) 之外的逐方块验证：远区 (100..103) 内部区块 0，
+    forceload 边界仍有少量残差，尚未逐项定位
+  - [~] 阶段 5 地物/结构完全对齐：树木完整参考 4,399/1,572,864，
+    村庄结构参考 12,671/1,572,864，尚未完成
 - 执行方式：每次只选一个变量（cave-only、canyon-only、tree-only），
   用 `tools/vancmp` 和固定种子/坐标记录残差数量，避免混合改动。
 
@@ -1375,7 +1386,7 @@
     都能在多个坐标上求值且结果有限——密度函数这一层（阶段 3 求值部分）全部完成。
     已知限制：`interpolated` 目前是逐点重算 8 个角点（语义正确但比原版的网格复用慢），
     区块级填充时会另做一个"一次算一整格"的采样器。
-  - [~] **阶段 3e：区块级地形填充（进行中）**：
+  - [x] **阶段 3e：区块级地形填充**（种子 4321、区块 -4..3 共 64 区块逐方块 0 差异；远区内部区块也已验证）：
     - [x] 新增 `Router`（`router.go`）：把 `noise_router` 的每一项解析成密度函数图，
       并按世界种子绑定求值器；提供 `Field(name, ctx)`、`FinalDensity(ctx)`、
       `Solid(x,y,z)`（= `final_density > 0`）。
@@ -1457,8 +1468,9 @@
         `TestAquiferDeterministic`、`BenchmarkAquiferFillChunk`。
       - **性能**：`BenchmarkAquiferFillChunk` ≈ 22.7 ms/区块
         （纯密度填充 ≈ 20.2 ms），即含水层额外开销约 2.5 ms（12%）。
-      - **未验证**：尚未与官方服务端同种子逐方块对比（阶段 5），因此
-        “与原版完全一致”目前只在**算法/常量层面**成立，缺少端到端证据。
+      - **已验证**：官方纯地形参考世界（种子 4321、区块 -4..3 共 64 区块）
+        逐方块 0 差异；远区内部区块也为 0。含水层算法与常量已有端到端证据，
+        仅 forceload 边界区块仍待定位。
   - [x] **阶段 4a：表面规则（`surface_rule`）与多噪声群系源**：
     - [x] `surface.go`：解析并实现 overworld 规则树里的**全部 15 种节点**
       （4 种规则 `block`/`sequence`/`condition`/`bandlands`，11 种条件
@@ -1517,9 +1529,9 @@
       实现 `Biome.getHeightAdjustedTemperature` 的 FROZEN 修正与海平面 +17
       高度修正。新增 `TestBiomeSimplexNoiseDeterministic` 与
       `TestBiomeTemperatureModifierFrozen`。
-    - [ ] **未验证**：区块 (0,0) 之外仍有约 0~450 个方块的残差（洞穴/含水层
-      边界、表面规则边缘），尚未逐个定位；只对拍了种子 4321、坐标
-      (-4..3, -4..3) 范围内的区块。
+    - [~] **区块 (0,0) 之外验证**：官方参考世界远区区块 (100..103,100..103)
+      的内部区块基础地形为 0 差异；forceload 边界少数区块仍有约 1,239 个
+      方块差异（stone/water→air 等），尚未逐项定位，因此暂不宣称全图 0 残差。
   - [x] **阶段 4b：雕刻器（cave / canyon）**（生成阶段已逐方块对齐；ticked 参考的水边差异属于服务器流体更新）；
     - [x] 数据提取：保存 configured_carver 定义与 overworld 群系 carver 引用；
       加载时校验引用完整，确认 cave/canyon 配置均存在。
@@ -1559,9 +1571,9 @@
         仍运行原版全部 carver/feature。重新生成参考世界后会得到新的残差数据，
         旧隔离数字（尤其是 cave/canyon 单独对比）需作废重测。
       - 重新生成 cave+extra 参考世界（pack_format 81，features=[]，
-        carvers=[cave,cave_extra_underground]，ore_veins=false）后，种子 4321
-        区块 (0,0) 残差为 1,352 / 98,304（旧记录 1,465 来自未加载隔离数据包的世界）；
-        仍以 deepslate/stone → air 的“gmcs 多雕刻”为主，继续定位。
+        carvers=[cave,cave_extra_underground]，ore_veins=false）并完成分支
+        随机流修正后，最终结果为下方 0 差异；此前 1,352/1,465 的记录来自
+        未正确加载隔离数据包或旧随机流，已作废。
     - [~] **逐方块对比（cave 已对齐，2026-12-03）**：种子 4321，官方参考世界
       清空 features/structures、关闭 ore veins，仅保留雕刻器：
       - cave：区块 (0,0) 0 / 98,304；64 区块合计
@@ -1595,7 +1607,9 @@
   - [~] **结构运行时**：已实现 `random_spread` 结构集、jigsaw 起点/连接展开、
     模板旋转/镜像、跨区块写入、基础 processor、jigsaw `final_state` 替换、
     按结构 `project_start_to_heightmap` 生成地形高度（通过无结构地形区块
-    缓存）；已能生成 jigsaw 类结构（如村庄）。
+    缓存）；已能生成 jigsaw 类结构（如村庄）。2026-12-04 已用官方村庄参考
+    对拍 16 区块，残差 `12,671 / 1,572,864`；GenerationContext 随机流、
+    结构集候选重试、起点高度和 jigsaw 顺序已修正，bell 仍缺失。
   - [~] **末地城基础拼装**：已加入 `end_city` 分支，用官方
     base_floor/second_floor_1/third_floor_1/third_roof 模板拼装；桥梁、
     塔楼递归、船、末影龙/折跃门 NBT 仍未完整移植；末影龙仅实现了
@@ -1623,8 +1637,8 @@
       云杉/松树），以及按 1.21.11 反编译逐条移植的 `forking` + acacia、
       `fancy` + fancy、`dark_oak` + dark oak、`giant` + mega pine、
       `mega_jungle` + mega jungle、`upwards_branching` + random spread、
-      `bending` + random spread、`cherry` 树干/树叶放置器；随机数消费顺序
-      改为原版 `height → foliageHeight → foliageRadius → trunk → foliage`；
+      `bending` + random spread、`cherry` 树干/树叶放置器；随机流已按原版
+      `TreeFeature` 的 height/foliage/trunk 顺序重构（仍有个别装饰器近似）；
       `random_selector`、`random_patch`、`flower`、
       `simple_block`、`spring_feature`、`seagrass`、`lake`、
       `vegetation_patch`/`waterlogged_vegetation_patch`、`block_pile`、`disk`、
@@ -1634,11 +1648,12 @@
     - [x] 按原版 FeatureSorter 为全部群系建立全局 step/feature index，并按
       3×3 区块 section 的群系集合执行；避免使用区块局部地表群系并集导致
       feature seed 偏移。
-    - [x] **FeatureSorter/群系采样对齐**：改为按官方群系注册表顺序建立
-      feature index；3×3 邻域改为逐个 section 采样全部 4×4×4 群系，
-      不再只采样 y=64 地表；用 6 维 KD 树做精确最近参数点查询，避免
-      7593 个参数点线性扫描导致的性能崩塌。新增
-      `TestBiomeTreeMatchesBruteForce`、`TestAllBiomeFeaturesHaveRuntime`。
+    - [x] **FeatureSorter/群系采样对齐**：`sources` 按当前维度
+      `BiomeSource.possibleBiomes()` 构建（不再混入下界/末地群系）；
+      3×3 邻域逐个 section 采样全部 4×4×4 群系，不再只采样 y=64 地表；
+      用 6 维 KD 树做精确最近参数点查询，避免 7593 个参数点线性扫描导致的
+      性能崩塌。新增 `TestBiomeTreeMatchesBruteForce`、
+      `TestAllBiomeFeaturesHaveRuntime`、`TestFeatureAllowFilterKeepsOrderIndex`。
     - [x] **地物类型覆盖**：204 个被群系引用的 placed_feature 均已有运行时；
       新增 simple/random boolean selector、vines、glowstone、netherrack
       replace blobs、basalt columns/pillar、block column、huge fungus、
@@ -1666,7 +1681,8 @@
         `min(自身已有 distance, 邻居距离+1)`，上限 7；日志只作为通路。
         相邻树冠已有的 distance 也会接入 BFS。`TestComplexTreePlacersProduceCanopy`
         校验全部树叶都有 1–7 的 distance、贴日志的树叶为 1、d>1 的树叶存在
-        d-1 邻居；**尚未与官方世界逐方块对拍**。
+        d-1 邻居；已用官方完整地物森林参考对拍，4×4 区块残差
+        **4,399 / 1,572,864**，剩余在树冠几何/位置与跨区块合并顺序。
       - geode 已移植分层阈值、裂缝、invalid_blocks、potential placements 与
         LegacyRandomSource NormalNoise；仍需逐方块对拍验证；
       - iceberg 已按 IcebergFeature 主流程重写（上下冰体、椭圆/密度边界、雪层），
@@ -1676,6 +1692,13 @@
         几何仍不完整；end spike、monster room
         仍需逐方块对拍；root system 已加入悬挂根/根柱但未逐方块对拍；折跃门已接入
         ExitPortal 方块实体与 v10 存储持久化，但实体生成/末影龙联动仍未完成；
+      - **树木近期对拍与修复（2026-12-04）**：改为官方完整地物参考，实现在
+        当前维度 `possibleBiomes()` 上构建 FeatureSorter、`BiomeFilter`、
+        `OCEAN_FLOOR` 排除树叶/花草、Blob 树冠半径方向、`PlaceOnGroundDecorator`
+        的最低树干包围盒/随机采样、当前树 log 上下文与树冠覆盖其他树叶。
+        森林 4×4 树方块残差 **4,399 / 1,572,864**；此前的 17,674 来自改变
+        feature index 的过滤数据包，已作废。剩余主要差异是 fancy oak 大树冠、
+        部分树木成功位置和 region features 合并顺序。
       - **已对拍：ore_tuff 单地物**（数据包只保留该地物、carvers 为空、
         ore_veins 关闭）。种子 4321 / 12345 / 987654321，区块 -4..3：
         tuff 残差分别为 136 / 20 / 26，且全部是“官方 tuff / gmcs air”，
@@ -1710,21 +1733,23 @@
       `tools/genworldgen` 提取原版数据；新增 `BenchmarkVanillaGeneratorChunk`。
     - [x] 文档：更新为“主世界固定原版生成器”；204 个 placed_feature 均已接入，
       矿石地物已逐方块对拍，其他地物/结构仍按各自已知近似继续收敛。
-    - [ ] **仍缺**：地物/结构的逐方块完全对齐（复杂树木几何、树叶 distance
-      尚未与官方逐方块对拍、Beardifier 密度阶段精确偏移、地下结构覆盖面）；
-      carver 多类交互残差尚未收敛；真实客户端渲染与数小时级
-      运行验证未做。
+    - [~] **仍缺**：地物/结构的逐方块完全对齐。当前森林完整地物参考
+      4,399/1,572,864、村庄结构 12,671/1,572,864；剩余为 fancy oak
+      树冠/树木成功位置/region 合并顺序、结构起点模板与 bell、
+      Beardifier 密度阶段精确偏移、地下结构覆盖面。carver 多类交互残差
+      尚未收敛；真实客户端渲染与数小时级运行验证未做。
       2026-12-03：Beardifier 的纯计算核心（`beardifier.go`）已按 1.21.11
       `eud` 复刻并加入单元测试；已接入 `ChunkSampler`，并在结构片段算出后
       重新生成基础地形（`structure_beard.go`）。目前 `ground_level_delta`
-      仍按 0、结构片段子盒尚未完整展开，且尚缺官方结构参考逐方块验证；
+      仍按 0、结构片段子盒尚未完整展开；已取得官方村庄参考并逐方块对拍，
+      残差 `12,671 / 1,572,864`，bell 与起点模板/连接布局仍未对齐；
       `adaptStructureTerrain` 仍在无 Beardifier 的路径保留。
 
 - [x] 实际测试中的悬空 sculk/滴水石/草花已修复：sculk 增加 `canSpreadFrom`
   与支撑检查、滴水石增加洞穴支撑搜索、`simple_block` 增加地表支撑检查、
   `SetBlock` 清空顶部方块时同步降低高度图；具体见 `docs/PERFORMANCE.md` §3.50。
-  仍保留树木跨区块顺序和部分装饰器的近似；树叶 `distance` 已按原版 BFS
-  更新，但尚未与官方逐方块对拍。
+  树叶 `distance` 已按原版 BFS 更新，并已用官方完整地物参考对拍；树木仍有
+  跨区块顺序、fancy oak 树冠和少量成功位置残差。
 - [x] 空闲内存释放：清理生成器地物/高度缓存、结构高度缓存改为高度图、
   空闲阶段主动 `FreeOSMemory`；20 客户端压测退出后 RSS 从约 242 MB 回落到
   约 55 MB（单机 loopback，非公网长时间验证）。

@@ -115,8 +115,9 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 - **原版算法主世界**（`world_seed`）：主世界使用 `internal/world/vanilla` 的
   Noise Router、密度函数、含水层、表面规则、cave/canyon 雕刻器、全部群系地物
   与基础 jigsaw 结构；深层为深板岩、矿脉（铜/铁），海平面直接从噪声设置读取为 Y=63（最高水方块 Y=62），群系按原版多噪声群系源
-  采样并随区块下发。同种子同坐标结果恒定。树木/geode/dripstone 等仍有已记录
-  的近似；要塞/矿洞尚未实现，末地城仅有基础模板拼装；旧版 gmcs 自研生成器
+  采样并随区块下发。同种子同坐标结果恒定。现代树干/树冠放置器已按原版
+  移植，树木/geode/dripstone 等仍有已记录的逐方块残差；矿洞/要塞已有专用
+  运行时但尚未逐方块验证，末地城仅有基础模板拼装；旧版 gmcs 自研生成器
   已移除，旧存档不会自动转换。
 - **出生点与恢复**：出生点在世界边界内搜索陆地（候选列要求玩家碰撞盒
   不与任何碰撞形状相交且脚下确有支撑面，栅栏/墙/箱子顶面之类的列会被跳过；
@@ -127,11 +128,12 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   逐格扩散，最多约 14 tick，gmcs 表现为砍完即刻消失）。
 - **矿石与部分植被**：已接入原版 generation step 6 的 ore/scattered_ore 地物
   （含煤矿、铜矿、铁矿、金矿、红石、钻石、青金石、绿宝石及深板岩变体），
-  以及树木（当前部分为单干+团状树冠近似；pale garden 已接入 pale moss
-  悬挂地毯与 creaking heart 装饰器）、花草/random patch、海草、岩浆湖、
+  以及树木（straight/fancy/forking/dark oak/giant/mega jungle/cherry 等
+  树干与树冠放置器已移植；pale garden 已接入 pale moss 悬挂地毯与
+  creaking heart 装饰器）、花草/random patch、海草、岩浆湖、
   植被 patch、方块堆、圆盘（沙/黏土/沙砾）、竹子、海带、多面生长、geode、
   下界/末地地物、化石模板与倒木。
-  使用原版 FeatureSorter 全局顺序和 3×3 区块 section 群系集合；placed_feature 的
+  使用当前维度的原版 FeatureSorter 顺序和 3×3 区块 section 群系集合；placed_feature 的
   count/in_square/height_range/heightmap/block_predicate_filter/biome/
   rarity_filter 顺序；跨区块边界的矿脉、树干和树冠部分会按当前区块裁切。
   204 个群系引用的 placed_feature 均已接入运行时；树木/geode/iceberg/
