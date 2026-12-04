@@ -282,9 +282,25 @@ func (s *Server) handlePaddleBoat(player *session, entityID int32, left, right b
 	s.entityMu.Unlock()
 }
 
-func (s *Server) minecartRailAt(w *world.World, v *vehicle) bool {
-	name, ok := s.blockNameOf(w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z))))
-	return ok && strings.Contains(name, "rail")
+// railInfo 是矿车下方铁轨的方向/动力信息。
+type railInfo struct {
+	baseY   int
+	shape   string
+	powered bool
+}
+
+func (s *Server) minecartRailAt(w *world.World, v *vehicle) (railInfo, bool) {
+	y := int(math.Floor(v.Y))
+	state := w.BlockAt(int(math.Floor(v.X)), y, int(math.Floor(v.Z)))
+	name, props, ok := registry.StateProps(state)
+	if !ok || !strings.Contains(name, "rail") {
+		return railInfo{}, false
+	}
+	return railInfo{
+		baseY:   y,
+		shape:   props["shape"],
+		powered: props["powered"] == "true",
+	}, true
 }
 
 // tickVehicles 推进载具基础物理并同步骑手/附近玩家。
@@ -329,23 +345,45 @@ func (s *Server) tickVehicles(players []*session) {
 			v.VelX *= 0.9
 			v.VelZ *= 0.9
 			v.OnGround = true
-		} else if v.Kind == vehicleMinecart && s.minecartRailAt(w, v) {
-			// 简化铁轨：贴在轨道顶面，动力铁轨按当前水平方向加速，
-			// 普通铁轨仅保留阻尼；完整原版轨道转弯/坡道仍待扩展。
-			railY := float64(int(math.Floor(v.Y)))
-			v.Y = railY + 0.0625
-			v.VelY = 0
-			v.OnGround = true
-			if name, ok := s.blockNameOf(w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z)))); ok &&
-				strings.Contains(name, "powered_rail") {
-				v.VelX *= 1.04
-				v.VelZ *= 1.04
+		} else if v.Kind == vehicleMinecart {
+			if rail, ok := s.minecartRailAt(w, v); ok {
+				v.Y = float64(rail.baseY) + 0.0625
+				v.VelY = 0
+				v.OnGround = true
+				if rail.powered {
+					v.VelX *= 1.04
+					v.VelZ *= 1.04
+				} else {
+					v.VelX *= vehicleDrag
+					v.VelZ *= vehicleDrag
+				}
+				// 直轨约束主导轴；弯轨按两个轴的分量继续滑行（近似）。
+				switch rail.shape {
+				case "north_south":
+					v.VelX *= 0.5
+				case "east_west":
+					v.VelZ *= 0.5
+				}
+				if math.Hypot(v.VelX, v.VelZ) < 1e-4 {
+					switch rail.shape {
+					case "north_south":
+						v.VelZ = 0.02
+					case "east_west":
+						v.VelX = 0.02
+					}
+				}
+				v.X += v.VelX
+				v.Z += v.VelZ
 			} else {
+				// 脱轨后按实体重力落地。
+				v.VelY -= vehicleGravity
+				v.X += v.VelX
+				v.Z += v.VelZ
+				v.Y += w.ClipMove(vehicleBox(v), 1, v.VelY)
 				v.VelX *= vehicleDrag
 				v.VelZ *= vehicleDrag
+				v.OnGround = v.VelY == 0
 			}
-			v.X += v.VelX
-			v.Z += v.VelZ
 		} else {
 			v.VelY -= vehicleGravity
 			v.VelX *= vehicleDrag
