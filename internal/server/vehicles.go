@@ -280,6 +280,11 @@ func (s *Server) handlePaddleBoat(player *session, entityID int32, left, right b
 	s.entityMu.Unlock()
 }
 
+func (s *Server) minecartRailAt(w *world.World, v *vehicle) bool {
+	name, ok := s.blockNameOf(w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y-0.1)), int(math.Floor(v.Z))))
+	return ok && strings.Contains(name, "rail")
+}
+
 // tickVehicles 推进载具基础物理并同步骑手/附近玩家。
 // 原版矿车铁轨、船桨动画和箱子库存需要独立的实体/轨道系统；这里的物理
 // 只保证浮力、重力、碰撞和座位同步。
@@ -303,6 +308,21 @@ func (s *Server) tickVehicles(players []*session) {
 		inWater := isWaterState(w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z))))
 		if v.Kind == vehicleBoat && inWater {
 			v.VelY = 0
+			// Player Input：bit0 前进、bit1 后退；划桨方向同时用于转向。
+			input := uint32(0)
+			if v.Passenger != nil {
+				input = v.Passenger.vehicleInput.Load()
+			}
+			forward := float64(0)
+			if input&1 != 0 {
+				forward += 1
+			}
+			if input&2 != 0 {
+				forward -= 1
+			}
+			angle := float64(v.Yaw) * math.Pi / 180
+			v.VelX += math.Sin(angle) * forward * 0.04
+			v.VelZ += math.Cos(angle) * forward * 0.04
 			if v.VelX == 0 && v.VelZ == 0 {
 				v.VelX = float64(s.nextRandom()%3-1) * 0.001
 			}
@@ -311,6 +331,23 @@ func (s *Server) tickVehicles(players []*session) {
 			v.VelX *= 0.9
 			v.VelZ *= 0.9
 			v.OnGround = true
+		} else if v.Kind == vehicleMinecart && s.minecartRailAt(w, v) {
+			// 简化铁轨：贴在轨道顶面，动力铁轨按当前水平方向加速，
+			// 普通铁轨仅保留阻尼；完整原版轨道转弯/坡道仍待扩展。
+			railY := float64(int(math.Floor(v.Y)))
+			v.Y = railY + 0.0625
+			v.VelY = 0
+			v.OnGround = true
+			if name, ok := s.blockNameOf(w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y-0.1)), int(math.Floor(v.Z)))); ok &&
+				strings.Contains(name, "powered_rail") {
+				v.VelX *= 1.04
+				v.VelZ *= 1.04
+			} else {
+				v.VelX *= vehicleDrag
+				v.VelZ *= vehicleDrag
+			}
+			v.X += v.VelX
+			v.Z += v.VelZ
 		} else {
 			v.VelY -= vehicleGravity
 			v.VelX *= vehicleDrag
