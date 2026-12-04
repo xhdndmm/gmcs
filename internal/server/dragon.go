@@ -47,6 +47,13 @@ type dragonEntity struct {
 	BreathTicks int
 	HealTicks   int
 	BeamTicks   int
+	// DiveTicks/DiveCooldown/DivePlayer 是简化的俯冲攻击阶段。
+	DiveTicks    int
+	DiveCooldown int
+	DivePlayer   *session
+	DiveX        float64
+	DiveY        float64
+	DiveZ        float64
 }
 
 const (
@@ -102,6 +109,8 @@ func (s *Server) tickDragon(players []*session) {
 	s.tickDragonHealLocked(dragon)
 
 	breath := false
+	diveHit := false
+	var divePlayer *session
 	if dragon.PerchTicks > 0 {
 		dragon.PerchTicks--
 		dragon.X, dragon.Y, dragon.Z = 0, 70, 0
@@ -112,6 +121,28 @@ func (s *Server) tickDragon(players []*session) {
 			breath = true
 		}
 		if dragon.PerchTicks == 0 {
+			dragon.OrbitTicks = 0
+		}
+	} else if dragon.DiveTicks > 0 {
+		// 俯冲：直线逼近目标玩家，接近后造成一次撞击伤害，再回到环绕。
+		dragon.DiveTicks--
+		dx, dy, dz := dragon.DiveX-dragon.X, dragon.DiveY-dragon.Y, dragon.DiveZ-dragon.Z
+		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if distance > 1e-3 {
+			step := math.Min(0.9, distance)
+			dragon.X += dx / distance * step
+			dragon.Y += dy / distance * step
+			dragon.Z += dz / distance * step
+			dragon.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+		}
+		if distance <= 2.5 && dragon.DivePlayer != nil && !dragon.DivePlayer.isDead() {
+			divePlayer = dragon.DivePlayer
+			diveHit = true
+			dragon.DiveTicks = 0
+			dragon.DiveCooldown = 200
+			dragon.OrbitTicks = 0
+		} else if dragon.DiveTicks == 0 {
+			dragon.DiveCooldown = 200
 			dragon.OrbitTicks = 0
 		}
 	} else {
@@ -128,6 +159,24 @@ func (s *Server) tickDragon(players []*session) {
 			dragon.Z = math.Sin(dragon.Angle) * 40
 			dragon.Y = 78 + math.Sin(dragon.Angle*2)*4
 			dragon.Yaw = float32(math.Atan2(-math.Sin(dragon.Angle), math.Cos(dragon.Angle))*180/math.Pi) + 90
+			if dragon.DiveCooldown > 0 {
+				dragon.DiveCooldown--
+			}
+			if dragon.DiveCooldown == 0 && dragon.OrbitTicks%120 == 0 {
+				for _, player := range players {
+					if !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
+						continue
+					}
+					px, py, pz, _, _ := player.playerPosition()
+					if math.Hypot(px-dragon.X, pz-dragon.Z) > 80 {
+						continue
+					}
+					dragon.DivePlayer = player
+					dragon.DiveX, dragon.DiveY, dragon.DiveZ = px, py, pz
+					dragon.DiveTicks = 45
+					break
+				}
+			}
 		}
 	}
 	x, y, z, yaw := dragon.X, dragon.Y, dragon.Z, dragon.Yaw
@@ -153,6 +202,10 @@ func (s *Server) tickDragon(players []*session) {
 	}
 	if breath {
 		s.dragonBreath(id, x, y, z, players)
+	}
+	if diveHit && divePlayer != nil {
+		position := [3]float64{x, y, z}
+		s.damagePlayer(divePlayer, 10, "dragon", id, s.mobAttackDamageTypeID, &position)
 	}
 }
 

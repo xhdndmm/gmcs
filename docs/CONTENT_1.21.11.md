@@ -553,7 +553,7 @@
 - [ ] 1.21.11 新实体：camel_husk、copper_golem、creaking、happy_ghast、mannequin、parched、zombie_nautilus 等
 - [ ] 特殊实体：画、发光物品展示框、区域效果云、唤魔者尖牙、龙息弹、末影之眼、经验瓶、拴绳结、显示实体等
 - [x] 末地补充：龙蛋受击瞬移、末地水晶物品放置、潜影贝开壳射击与漂浮、
-      末地水晶 BeamTarget 同步
+      末地水晶 BeamTarget 同步、末影龙简化俯冲、折跃门外岛落点
 - [ ] 方块特殊行为/物品组件/配方书解锁/绊线/移动活塞/流体等级
 - [ ] 真实客户端、Linux race、2 小时稳定性、100 次重连、磁盘故障注入
 
