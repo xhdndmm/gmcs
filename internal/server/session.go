@@ -84,7 +84,12 @@ type session struct {
 	teleportSentAt  atomic.Int64
 	// elytraGliding 表示玩家已通过空中跳跃输入进入鞘翅滑翔。
 	elytraGliding atomic.Bool
-	clientInfo    protocol.ClientInformation
+	// lastMoveYaw / lastMoveYawSet 记录上一次广播的偏航角（Float32bits），
+	// 用于跳过未变化的 Entity Head Rotation 包；广播可能来自读循环和
+	// 物理路径，使用原子值避免竞争。
+	lastMoveYaw    atomic.Uint32
+	lastMoveYawSet atomic.Bool
+	clientInfo     protocol.ClientInformation
 
 	// profileProperties 是会话服务器返回的玩家属性（在线模式）。
 	profileProperties []protocol.GameProfileProperty
