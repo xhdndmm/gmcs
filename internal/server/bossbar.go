@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -61,17 +62,30 @@ func witherPhase(health float32) int {
 
 // mobDamageMultiplier 返回生物当前阶段对伤害的倍率（仅 Wither 有阶段）。
 func mobDamageMultiplier(m *mob) float32 {
-	if m == nil || m.Kind != mobWither {
+	if m == nil {
 		return 1
 	}
-	switch witherPhase(m.Health) {
-	case 1:
-		return 0.5
-	case 2:
-		return 0.25
-	default:
-		return 1
+	multiplier := float32(1)
+	if m.Kind == mobWither {
+		switch witherPhase(m.Health) {
+		case 1:
+			multiplier = 0.5
+		case 2:
+			multiplier = 0.25
+		}
 	}
+	if resistance := m.Effects[registry.MobEffectResistance]; resistance.active {
+		// 抗性每级 -20% 伤害，与原版 MobEffect 的通用减伤一致。
+		multiplier *= max32(0, 1-0.2*float32(max(resistance.amplifier, 0)+1))
+	}
+	return multiplier
+}
+
+func max32(a, b float32) float32 {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 // bossBarSnapshot 返回当前所有存活 Wither/末影龙的血条快照。

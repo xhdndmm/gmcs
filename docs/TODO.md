@@ -286,8 +286,9 @@
   客户端物品元数据同步）；滞留药水已实现 3 格、30 秒服务端效果云，每 20 tick
   结算一次（未发送客户端云粒子）；效果粒子细节仍未实现；药箭已实现
   （制作、发射、命中玩家施加药水效果）；命中生物现在也会施加药水效果，
-  广播 Update Mob Effect，并推进中毒/凋零/再生周期；生物效果粒子仍由客户端
-  按效果状态播放。
+  广播 Update Mob Effect，推进中毒/凋零/再生周期；速度/缓慢影响移动，
+  抗性降低伤害，火焰抗性阻止火焰/岩浆伤害；生物效果粒子仍由客户端按效果
+  状态播放。
 - [x] 药水/金苹果使用修复：创造模式 `Set Creative Mode Slot` 现在解析
   `potion_contents`（组件 49）并保留药水 ID；`/give` 支持
   `minecraft:potion[potion_contents={potion:"minecraft:regeneration"}]`；

@@ -78,3 +78,18 @@ func TestMobMovementMultiplier(t *testing.T) {
 		t.Fatalf("速度 II + 缓慢 I 倍率 = %v, want ~1.25", got)
 	}
 }
+
+func TestMobResistanceDamageMultiplier(t *testing.T) {
+	m := &mob{}
+	if got := mobDamageMultiplier(m); got != 1 {
+		t.Fatalf("无抗性倍率 = %v, want 1", got)
+	}
+	m.Effects[registry.MobEffectResistance] = mobEffectInstance{active: true, amplifier: 0}
+	if got := mobDamageMultiplier(m); got != 0.8 {
+		t.Fatalf("抗性 I 倍率 = %v, want 0.8", got)
+	}
+	m.Effects[registry.MobEffectResistance].amplifier = 1
+	if got := mobDamageMultiplier(m); got != 0.6 {
+		t.Fatalf("抗性 II 倍率 = %v, want 0.6", got)
+	}
+}
