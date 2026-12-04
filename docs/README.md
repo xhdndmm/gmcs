@@ -719,6 +719,7 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 - [docs/STRUCTURE_AUDIT.md](STRUCTURE_AUDIT.md)：34 个官方结构逐项完成性
 - [docs/CONTENT_EVIDENCE.md](CONTENT_EVIDENCE.md)：1.21.11 内容实现位置索引
 - [docs/DIMENSION_AUDIT.md](DIMENSION_AUDIT.md)：主世界/下界/末地逐维度完成性
+- [docs/BIOME_AUDIT.md](BIOME_AUDIT.md)：65 个群系逐项完成性
 - [docs/FRIENDLY_MOBS_AUDIT.md](FRIENDLY_MOBS_AUDIT.md)：友好生物完成性
 - [docs/NEUTRAL_MOBS_AUDIT.md](NEUTRAL_MOBS_AUDIT.md)：中立生物完成性
 - [docs/HOSTILE_MOBS_AUDIT.md](HOSTILE_MOBS_AUDIT.md)：敌对生物完成性

@@ -367,14 +367,36 @@ func (s *Server) trySpawnMob(players []*session) {
 		}
 	} else {
 		hostile := !s.peaceful() && (s.isNight() || dim == world.DimensionNether)
-		kind, ok = s.pickSpawnKind(dim, hostile)
+		if !hostile && dim == world.DimensionOverworld {
+			if biomeID, biomeOK := w.BiomeAt(blockX, blockZ); biomeOK {
+				if biome, nameOK := registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID)); nameOK {
+					kind, ok = s.pickBiomePassiveKind(biome)
+				}
+			}
+		}
+		if !ok {
+			kind, ok = s.pickSpawnKind(dim, hostile)
+		}
 	}
 	if !ok {
 		return
 	}
 	// 被动生物只在主世界的草方块上生成（近似原版）。
-	if mobKinds[kind].passive && dim != world.DimensionNether && column.TopState != world.GrassBlock {
-		return
+	if mobKinds[kind].passive && dim != world.DimensionNether {
+		allowed := false
+		switch column.TopState {
+		case world.GrassBlock, world.RedSandBlock, world.SandBlock, world.SnowBlock:
+			allowed = true
+		}
+		if name, nameOK := s.blockNameOf(column.TopState); nameOK {
+			switch name {
+			case "minecraft:mycelium", "minecraft:podzol", "minecraft:coarse_dirt":
+				allowed = true
+			}
+		}
+		if !allowed {
+			return
+		}
 	}
 	spawnY := column.SolidY + 1
 	if !s.spawnLightAllowed(w, dim, blockX, spawnY, blockZ, mobKinds[kind].passive) {
@@ -445,6 +467,77 @@ func (s *Server) spawnLightAllowed(w *world.World, dim world.Dimension, x, y, z 
 		return false
 	}
 	return raw <= settings.SampleMonsterSpawnLight(s.nextInt)
+}
+
+// biomePassiveMobs 是按群系细分的被动生物候选；未列出的群系使用
+// 通用候选。权重优先使用 mobKinds.spawnWeight，权重 0 的生物在该群系
+// 视为 1，避免“群系特有但从未生成”。
+var biomePassiveMobs = map[string][]mobKind{
+	"minecraft:mushroom_fields":         {mobMooshroom},
+	"minecraft:badlands":                {mobArmadillo, mobRabbit},
+	"minecraft:eroded_badlands":         {mobArmadillo, mobRabbit},
+	"minecraft:wooded_badlands":         {mobArmadillo, mobRabbit, mobWolf},
+	"minecraft:jungle":                  {mobParrot, mobOcelot, mobChicken},
+	"minecraft:bamboo_jungle":           {mobPanda, mobParrot, mobOcelot, mobChicken},
+	"minecraft:sparse_jungle":           {mobParrot, mobOcelot, mobChicken},
+	"minecraft:taiga":                   {mobWolf, mobFox, mobRabbit, mobSheep},
+	"minecraft:old_growth_pine_taiga":   {mobWolf, mobFox, mobRabbit, mobSheep},
+	"minecraft:old_growth_spruce_taiga": {mobWolf, mobFox, mobRabbit, mobSheep},
+	"minecraft:snowy_taiga":             {mobWolf, mobFox, mobRabbit},
+	"minecraft:snowy_plains":            {mobPolarBear, mobRabbit},
+	"minecraft:ice_spikes":              {mobPolarBear, mobRabbit},
+	"minecraft:snowy_slopes":            {mobPolarBear, mobRabbit},
+	"minecraft:savanna":                 {mobHorse, mobDonkey, mobLlama, mobCow, mobSheep},
+	"minecraft:savanna_plateau":         {mobHorse, mobDonkey, mobLlama, mobCow, mobSheep},
+	"minecraft:windswept_savanna":       {mobHorse, mobDonkey, mobLlama},
+	"minecraft:plains":                  {mobCow, mobPig, mobSheep, mobChicken, mobHorse, mobDonkey},
+	"minecraft:sunflower_plains":        {mobCow, mobPig, mobSheep, mobChicken, mobHorse, mobDonkey},
+	"minecraft:meadow":                  {mobSheep, mobRabbit, mobDonkey},
+	"minecraft:cherry_grove":            {mobSheep, mobRabbit, mobPig},
+	"minecraft:forest":                  {mobCow, mobPig, mobSheep, mobChicken, mobRabbit},
+	"minecraft:birch_forest":            {mobCow, mobPig, mobSheep, mobChicken, mobRabbit},
+	"minecraft:old_growth_birch_forest": {mobCow, mobPig, mobSheep, mobChicken, mobRabbit},
+	"minecraft:dark_forest":             {mobCow, mobPig, mobSheep, mobChicken, mobRabbit},
+	"minecraft:flower_forest":           {mobCow, mobPig, mobSheep, mobChicken, mobRabbit},
+	"minecraft:pale_garden":             {mobCow, mobPig, mobSheep, mobChicken, mobRabbit},
+	"minecraft:swamp":                   {mobChicken, mobCow, mobFrog},
+	"minecraft:mangrove_swamp":          {mobChicken, mobCow, mobFrog},
+}
+
+func (s *Server) pickBiomePassiveKind(biome string) (mobKind, bool) {
+	kinds, ok := biomePassiveMobs[biome]
+	if !ok || len(kinds) == 0 {
+		return s.pickSpawnKind(world.DimensionOverworld, false)
+	}
+	total := 0
+	for _, kind := range kinds {
+		if _, exists := s.mobTypeIDs[kind]; !exists {
+			continue
+		}
+		weight := mobKinds[kind].spawnWeight
+		if weight <= 0 {
+			weight = 1
+		}
+		total += weight
+	}
+	if total <= 0 {
+		return s.pickSpawnKind(world.DimensionOverworld, false)
+	}
+	roll := int(s.nextRandom() % uint64(total))
+	for _, kind := range kinds {
+		if _, exists := s.mobTypeIDs[kind]; !exists {
+			continue
+		}
+		weight := mobKinds[kind].spawnWeight
+		if weight <= 0 {
+			weight = 1
+		}
+		if roll < weight {
+			return kind, true
+		}
+		roll -= weight
+	}
+	return s.pickSpawnKind(world.DimensionOverworld, false)
 }
 
 // pickSpawnKind 按权重挑选一种可生成的生物：hostile 为 true 时挑选敌对

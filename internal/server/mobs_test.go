@@ -544,3 +544,34 @@ func TestNewHostileMobTypes(t *testing.T) {
 		}
 	}
 }
+
+func TestBiomeSpecificPassiveSpawns(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = instance.testWorld().Close() })
+	cases := []struct {
+		biome string
+		want  mobKind
+	}{
+		{"minecraft:mushroom_fields", mobMooshroom},
+		{"minecraft:bamboo_jungle", mobPanda},
+		{"minecraft:snowy_plains", mobPolarBear},
+	}
+	for _, tc := range cases {
+		found := false
+		for i := 0; i < 200; i++ {
+			if kind, ok := instance.pickBiomePassiveKind(tc.biome); ok && kind == tc.want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("biome %s did not select %s", tc.biome, mobKinds[tc.want].name)
+		}
+	}
+}
