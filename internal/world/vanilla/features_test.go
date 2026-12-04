@@ -990,3 +990,24 @@ func TestOceanFloorHeightmapIgnoresLeaves(t *testing.T) {
 		t.Fatalf("OCEAN_FLOOR 高度 = %d, want 64", got)
 	}
 }
+
+func TestFeatureAllowFilterKeepsOrderIndex(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "minecraft:trees_birch_and_oak_leaf_litter"
+	before, ok := router.features.featureSteps[9].index[name]
+	if !ok {
+		t.Fatalf("缺少 %s 的 feature index", name)
+	}
+	router.SetFeatureAllowFilter(func(candidate string) bool { return false })
+	after, ok := router.features.featureSteps[9].index[name]
+	if !ok || after != before {
+		t.Fatalf("过滤地物后 index 从 %d 变为 %d", before, after)
+	}
+}
