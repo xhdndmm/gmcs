@@ -40,3 +40,30 @@ func TestMobEquipmentReducesDamageAndSyncs(t *testing.T) {
 		t.Fatalf("armored zombie health = %v, want < 10", m.Health)
 	}
 }
+
+func TestMobBodyEquipmentSlot(t *testing.T) {
+	armor, err := item.FromName("minecraft:iron_horse_armor", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !mobBodyEquipmentAllowed(mobHorse, armor) {
+		t.Fatal("horse rejected horse armor")
+	}
+	m := &mob{ID: 91, Kind: mobHorse}
+	m.Equipment[protocol.EquipmentBody] = armor
+	packet := mobEquipmentPacket(m)
+	if len(packet) == 0 {
+		t.Fatal("body equipment packet is empty")
+	}
+	// 包中必须包含 body 槽编号 6。
+	found := false
+	for i, b := range packet {
+		if b == protocol.EquipmentBody && i+1 < len(packet) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("body slot 6 missing from equipment packet")
+	}
+}

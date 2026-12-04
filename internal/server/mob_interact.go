@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"strings"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -57,7 +58,25 @@ func mobFoodTag(kind mobKind) string {
 	}
 }
 
-// tryPigInteraction 处理给可骑乘生物上鞍或骑乘。猪有专门的 Saddle 元数据；
+// mobBodyEquipmentAllowed 报告物品是否能装备到该生物的 body 槽
+// （马铠、狼铠、羊驼/商队羊驼地毯）。
+func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
+	name, ok := registry.ItemName(stack.ItemID)
+	if !ok {
+		return false
+	}
+	switch kind {
+	case mobHorse, mobDonkey, mobMule, mobCamel:
+		return strings.HasSuffix(name, "_horse_armor")
+	case mobWolf:
+		return name == "minecraft:wolf_armor"
+	case mobLlama, mobTraderLlama:
+		return strings.HasSuffix(name, "_carpet")
+	}
+	return false
+}
+
+// tryPigInteraction 处理给可骑乘生物上鞍或骑乘。// tryPigInteraction 处理给可骑乘生物上鞍或骑乘。猪有专门的 Saddle 元数据；
 // 马/驴/骡/骆驼/骷髅马/僵尸马共用同一套简化骑乘路径。
 // 返回 true 表示本次交互已被消费，不再走食物/繁殖逻辑。
 func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
@@ -150,8 +169,12 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	consumed := false
 	var barter *item.Stack
 
-	// 牛挤奶：手持桶且目标为成年牛 → 桶变为奶桶（原版 Cow.mobInteract）。
-	if (m.Kind == mobCow || m.Kind == mobMooshroom) && !m.Baby && isItem(held, "minecraft:bucket") {
+	// 马铠/狼铠/羊驼地毯：放入 body 装备槽并同步 Set Equipment。
+	if !m.Baby && mobBodyEquipmentAllowed(m.Kind, held) {
+		m.Equipment[protocol.EquipmentBody] = held
+		packets = append(packets, mobEquipmentPacket(m))
+		consumed = true
+	} else if (m.Kind == mobCow || m.Kind == mobMooshroom) && !m.Baby && isItem(held, "minecraft:bucket") {
 		milk, err := item.FromName("minecraft:milk_bucket", 1)
 		if err == nil {
 			player.inventory.Set(handSlot, milk)
