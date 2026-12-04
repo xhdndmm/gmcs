@@ -28,7 +28,9 @@ func TestDensityMatchesOfficialSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取官方快照失败：%v", err)
 	}
-	data, err := Load()
+	// 不能使用共享的 Load() 结果：applyDensityProbeForTest 会修改
+	// NoiseSettings，污染后续测试，导致测试顺序/随机顺序下出现偶发失败。
+	data, err := loadFrom(dataFiles, DataFileName)
 	if err != nil {
 		t.Fatalf("加载数据失败：%v", err)
 	}
