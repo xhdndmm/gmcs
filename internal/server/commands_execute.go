@@ -65,15 +65,19 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				if sourceSession == nil {
 					sourceSession = executor
 				}
-				targets, err := s.resolveCommandTargetsFrom(sourceSession, ctx.source, tokens[i+1])
+				entities, err := s.resolveCommandEntitiesFrom(sourceSession, ctx.source, tokens[i+1])
 				if err != nil {
 					actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
 					return
 				}
-				for _, target := range targets {
+				for _, entity := range entities {
+					if entity.kind != commandEntityPlayer || entity.player == nil {
+						actor.tryWrite(protocol.EncodeSystemChat("execute as 暂只支持玩家目标"))
+						return
+					}
 					child := ctx
-					child.actor = target
-					child.source.dim = target.dimensionID()
+					child.actor = entity.player
+					child.source.dim = entity.dim
 					next = append(next, child)
 				}
 			}

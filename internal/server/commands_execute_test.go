@@ -91,6 +91,19 @@ func TestExecuteAtAndEntitySelectorKillTeleport(t *testing.T) {
 	}
 }
 
+func TestExecuteAsPlayerEntitySelector(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	player.uuid = [16]byte{9}
+	player.markJoined()
+	instance.players[player.uuid] = player
+	player.setPlayerPosition(2.5, 100, 2.5, 0, 0)
+	instance.handleCommand(player, "/execute as @e[type=player] run setblock 1 100 1 minecraft:stone")
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	if got := instance.testWorld().BlockAt(1, 100, 1); got != stone {
+		t.Fatalf("execute as block = %d, want stone", got)
+	}
+}
+
 func TestResolveCommandEntitiesTypeAndDistance(t *testing.T) {
 	instance, player, _ := newExecuteTestServer(t)
 	player.setPlayerPosition(0, 64, 0, 0, 0)
