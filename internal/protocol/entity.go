@@ -228,6 +228,10 @@ const (
 	EntityMetadataBoatPaddleRightIndex = 9
 )
 
+// EntityMetadataPoseIndex 是 Entity Pose 字段（索引 6，byte；0=standing、
+// 2=sleeping 等，对应 1.21.11 Pose 枚举的协议序号）。
+const EntityMetadataPoseIndex = 6
+
 // EntityMetadataSlimeSizeIndex 是史莱姆/岩浆怪 Size 字段（索引 16，VarInt）。
 const EntityMetadataSlimeSizeIndex = 16
 

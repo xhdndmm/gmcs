@@ -63,6 +63,20 @@ func TestBedOccupiedSyncOnSleepAndWake(t *testing.T) {
 	}
 }
 
+// TestPlayerPoseMetadataPacket 验证睡觉/起床姿态使用 Entity Pose 索引 6。
+func TestPlayerPoseMetadataPacket(t *testing.T) {
+	packet := playerPoseMetadata(42, playerPoseSleeping)
+	if index := packetField(t, packet, 3); index != protocol.EntityMetadataPoseIndex {
+		t.Fatalf("Pose 元数据索引 = %d，want %d", index, protocol.EntityMetadataPoseIndex)
+	}
+	if kind := packetField(t, packet, 4); kind != 0 {
+		t.Fatalf("Pose 元数据类型 = %d，want 0（byte）", kind)
+	}
+	if value := packetField(t, packet, 5); value != playerPoseSleeping {
+		t.Fatalf("Pose 值 = %d，want %d", value, playerPoseSleeping)
+	}
+}
+
 // TestBedSleepSkipsNight 验证夜间入睡后在所有玩家入睡满 100 tick 时跳到清晨。
 func TestBedSleepSkipsNight(t *testing.T) {
 	cfg := config.Default()

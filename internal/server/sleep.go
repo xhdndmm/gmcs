@@ -4,15 +4,37 @@
 
 package server
 
-import "gmcs/internal/world"
+import (
+	"gmcs/internal/protocol"
+	"gmcs/internal/world"
+)
 
-// 床睡觉：服务端维护睡觉状态、床 occupied 状态并跳过夜晚；客户端躺床
-// 姿态仍由本地床交互表现。原版要求所有玩家入睡；这里同样只在同维度
-// 所有已加入玩家都睡着后推进时间。
+// 床睡觉：服务端维护睡觉状态、床 occupied 状态，并同步实体 Pose 元数据
+// （sleeping/standing）；完整躺床位置/朝向仍由客户端本地床交互表现。
+// 原版要求所有玩家入睡；这里同样只在同维度所有已加入玩家都睡着后推进时间。
 const sleepNightTicks = 100
+
+// 玩家 Pose 元数据值（1.21.11 Pose 枚举协议序号）。
+const (
+	playerPoseStanding = 0
+	playerPoseSleeping = 2
+)
+
+func playerPoseMetadata(entityID int32, pose byte) []byte {
+	return protocol.EncodeEntityMetadataByte(entityID, protocol.EntityMetadataPoseIndex, pose)
+}
+
+// broadcastPlayerPose 同步玩家实体姿态；自己与附近客户端都需要更新。
+func (s *Server) broadcastPlayerPose(player *session, pose byte) {
+	packet := playerPoseMetadata(player.entityID, pose)
+	player.tryWrite(packet)
+	x, _, z, _, _ := player.playerPosition()
+	s.broadcastToNearby(player.dimensionID(), packet, x, z, s.playerSnapshot())
+}
 
 func (s *session) setSleeping(asleep bool) {
 	s.stateMu.Lock()
+	wasSleeping := s.sleeping
 	var wakeBed *bedSpawnPoint
 	if !asleep {
 		wakeBed = s.sleepBed
@@ -23,6 +45,13 @@ func (s *session) setSleeping(asleep bool) {
 	s.stateMu.Unlock()
 	if wakeBed != nil && s.server != nil {
 		s.server.setBedOccupied(*wakeBed, false)
+	}
+	if s.server != nil && wasSleeping != asleep {
+		pose := byte(playerPoseStanding)
+		if asleep {
+			pose = playerPoseSleeping
+		}
+		s.server.broadcastPlayerPose(s, pose)
 	}
 }
 

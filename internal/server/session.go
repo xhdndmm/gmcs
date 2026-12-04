@@ -436,6 +436,7 @@ func (s *session) setPlayerPosition(x, y, z float64, yaw, pitch float32) {
 	pose.x, pose.y, pose.z, pose.yaw, pose.pitch = x, y, z, yaw, pitch
 	s.pose.Store(&pose)
 	var wakeBed *bedSpawnPoint
+	wasSleeping := s.sleeping
 	if s.sleeping {
 		wakeBed = s.sleepBed
 		s.sleepBed = nil
@@ -445,6 +446,9 @@ func (s *session) setPlayerPosition(x, y, z float64, yaw, pitch float32) {
 	s.stateMu.Unlock()
 	if wakeBed != nil && s.server != nil {
 		s.server.setBedOccupied(*wakeBed, false)
+	}
+	if wasSleeping && s.server != nil {
+		s.server.broadcastPlayerPose(s, playerPoseStanding)
 	}
 	// 玩家进入方块（压力板）：与原版实体移动后调用 checkInsideBlocks 一致。
 	if s.server != nil {

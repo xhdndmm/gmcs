@@ -174,6 +174,9 @@ func (s *session) startSleeping(point bedSpawnPoint) {
 	s.sleeping = true
 	s.sleepTicks = 0
 	s.stateMu.Unlock()
+	if s.server != nil {
+		s.server.broadcastPlayerPose(s, playerPoseSleeping)
+	}
 }
 
 // validBedSpawn 报告记录的重生点是否仍对应一张完整的床。
