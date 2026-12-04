@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/registry"
 )
 
@@ -21,6 +22,12 @@ const (
 	playerPhysicsIdle  = 100 * time.Millisecond
 	playerPhysicsSnap  = 0.5
 )
+
+func (s *session) wearingElytra() bool {
+	stack := s.inventory.Get(item.SlotChest)
+	name, ok := registry.ItemName(stack.ItemID)
+	return ok && name == "minecraft:elytra"
+}
 
 // recordPhysicsMove 从相邻两个位置包估算垂直速度。仅由会话读循环调用。
 func (s *session) recordPhysicsMove(prevY, y float64, now time.Time) {
@@ -87,6 +94,10 @@ func (s *Server) tickPlayerGravity(players []*session) {
 			continue
 		}
 		vy = (vy - playerGravity) * playerVerticalDrag
+		// 鞘翅：不受普通重力加速，近似为缓慢滑翔；客户端仍负责实际滑翔轨迹。
+		if player.wearingElytra() && vy < -0.08 {
+			vy = -0.08
+		}
 		box := playerBox(x, y, z)
 		dy := w.ClipMove(box, 1, vy)
 		if math.Abs(dy) < 1e-9 {

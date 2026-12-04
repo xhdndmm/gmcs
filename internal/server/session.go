@@ -759,6 +759,11 @@ const fallDamageThreshold = 3.0
 // 减伤按提供支撑面的方块计算（干草堆/床/粘液块/蜂蜜块/细雪）。
 // 创造/旁观模式由 applyDamage 直接忽略。仅由会话读循环调用。
 func (s *session) updateFallState(w *world.World, x, y, z float64) {
+	if s.wearingElytra() {
+		s.airborne.Store(false)
+		s.fallStartY = y
+		return
+	}
 	// 缓降效果期间不累计摔落伤害；效果结束后从当前高度重新开始坠落判定。
 	if s.effectLevel(registry.MobEffectSlowFalling) > 0 {
 		s.airborne.Store(false)
