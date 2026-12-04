@@ -19,8 +19,7 @@ import (
 // 搜索会按需加载/生成区块；限制半径避免管理命令意外生成大片地形。
 const locateBiomeRadiusChunks = 32
 
-// handleLocateCommand 实现 /locate biome <群系>。结构定位需要专门的
-// StructureSet 查询接口，当前返回明确错误。
+// handleLocateCommand 实现 /locate biome <群系> 与 /locate structure <结构>。
 func (s *Server) handleLocateCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) != 2 {
@@ -105,7 +104,8 @@ func (s *Server) locateStructure(player *session, source commandSource, name str
 	case world.DimensionEnd:
 		setting = "minecraft:end"
 	}
-	cx, cz := int(math.Floor(source.x))/16, int(math.Floor(source.z))/16
+	px, pz := int(math.Floor(source.x)), int(math.Floor(source.z))
+	cx, cz := px>>4, pz>>4 // 算术右移等价于向负无穷取整除以 16
 	x, z, ok := vanilla.LocateStructure(s.config.WorldSeed, setting, name, cx, cz, 12)
 	if !ok {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("在 %d 格范围内没有找到结构 %s。", 12*16, name)))

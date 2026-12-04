@@ -1009,7 +1009,8 @@ func LocateStructure(seed int64, settingName, structureName string, centerX, cen
 		}
 		hasTarget := false
 		for _, structure := range set.Structures {
-			if structure.Name == target {
+			if structure.Name == target ||
+				(target == "minecraft:village" && strings.HasPrefix(structure.Name, "minecraft:village_")) {
 				hasTarget = true
 				break
 			}
@@ -1024,6 +1025,9 @@ func LocateStructure(seed int64, settingName, structureName string, centerX, cen
 		for cellX := startCellX; cellX <= endCellX; cellX++ {
 			for cellZ := startCellZ; cellZ <= endCellZ; cellZ++ {
 				originX, originZ := randomSpreadOrigin(seed, set, cellX, cellZ)
+				if !structureFrequencyAllows(seed, set, originX, originZ) {
+					continue
+				}
 				if int(absInt(originX-centerX)) > radiusChunks || int(absInt(originZ-centerZ)) > radiusChunks {
 					continue
 				}
@@ -1062,6 +1066,14 @@ func structureStartMatchesTarget(start *structureStart, target string) bool {
 			}
 		case "minecraft:nether_fossil":
 			if strings.HasPrefix(piece.templateName, "minecraft:nether_fossils/") {
+				return true
+			}
+		case "minecraft:ruined_portal":
+			if strings.HasPrefix(piece.templateName, "minecraft:ruined_portal/") {
+				return true
+			}
+		case "minecraft:village":
+			if strings.HasPrefix(piece.templateName, "minecraft:village/") {
 				return true
 			}
 		}
