@@ -37,6 +37,8 @@ const (
 	bookSmoking
 	bookCampfire
 	bookSmithing
+	bookStonecutter
+	bookSmithingTrim
 	bookSpecial
 )
 
@@ -70,6 +72,7 @@ func (s *Server) buildRecipeBook() {
 	blastFurnaceItem := itemID("minecraft:blast_furnace")
 	smokerItem := itemID("minecraft:smoker")
 	smithingTable := itemID("minecraft:smithing_table")
+	stonecutterItem := itemID("minecraft:stonecutter")
 
 	var (
 		addList []protocol.RecipeBookAddItem
@@ -184,6 +187,38 @@ func (s *Server) buildRecipeBook() {
 		}, protocol.RecipeCategorySmithing, bookRecipe{kind: bookSmithing, index: int32(i)}, smithingRequirements(recipe))
 	}
 
+	// 切石机配方也进入配方书；Place Recipe 会放入输入并选中对应配方。
+	for i, recipe := range registry.StonecuttingRecipes {
+		appendAdd(protocol.RecipeDisplay{
+			Type:            protocol.RecipeDisplayStonecutter,
+			Ingredients:     [][]int32{append([]int32(nil), recipe.Ingredient...)},
+			ResultItem:      recipe.Result,
+			ResultCount:     recipe.ResultCount,
+			CraftingStation: stonecutterItem,
+		}, protocol.RecipeCategoryStonecutter, bookRecipe{kind: bookStonecutter, index: int32(i)},
+			[][]int32{append([]int32(nil), recipe.Ingredient...)})
+	}
+	// 锻造纹饰：模板/基底/添加物→基底副本；显示产物使用基底集合的第一个物品。
+	for i, recipe := range registry.SmithingTrimRecipes {
+		resultItem := int32(0)
+		if len(recipe.Base) > 0 {
+			resultItem = recipe.Base[0]
+		}
+		if resultItem == 0 {
+			continue
+		}
+		appendAdd(protocol.RecipeDisplay{
+			Type:            protocol.RecipeDisplaySmithing,
+			Template:        append([]int32(nil), recipe.Template...),
+			Base:            append([]int32(nil), recipe.Base...),
+			Addition:        append([]int32(nil), recipe.Addition...),
+			ResultItem:      resultItem,
+			ResultCount:     1,
+			CraftingStation: smithingTable,
+		}, protocol.RecipeCategorySmithing, bookRecipe{kind: bookSmithingTrim, index: int32(i)},
+			[][]int32{append([]int32(nil), recipe.Template...), append([]int32(nil), recipe.Base...), append([]int32(nil), recipe.Addition...)})
+	}
+
 	// 特殊配方（护甲染色/地图复制等）没有 recipe JSON 条目，单独追加显示。
 	specialDisplays := specialBookDisplays(itemID)
 	for i, entry := range specialDisplays {
@@ -231,8 +266,8 @@ func (s *Server) buildRecipeBook() {
 //
 // 与原版一致，本函数不自动合成：原料留在合成格，玩家自行取走产物
 // （旧实现“Shift 立即全部合成并把产物塞进背包”是 1.21.2 之前的旧行为）。
-// 支持合成配方（有序/无序）、crafting_special_*、熔炉类烹饪配方与
-// 锻造台 smithing_transform；切石/纹饰条目不属于放置流程。
+// 支持合成配方（有序/无序）、crafting_special_*、熔炉类烹饪、切石机配方、
+// 锻造台 smithing_transform 与 smithing_trim。
 // 由会话读循环调用。
 func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, useMaxItems bool) {
 	book := s.recipeBook
@@ -247,6 +282,10 @@ func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, u
 		}
 		if player.getSmithing() != nil {
 			s.placeSmithingRecipe(player, ref)
+			return
+		}
+		if player.getStonecutter() != nil {
+			s.placeStonecutterRecipe(player, ref)
 			return
 		}
 	}
@@ -423,22 +462,34 @@ func (s *Server) placeFurnaceRecipe(player *session, container *containerState, 
 }
 
 // placeSmithingRecipe 处理锻造台窗口的配方书点击：template/base/addition
-// 三个输入槽各放 1 个匹配物品；不自动取走结果，也不把原料放进结果槽。
+// 三个输入槽各放 1 个匹配物品；transform/trim 都适用，不自动取走结果。
 func (s *Server) placeSmithingRecipe(player *session, ref bookRecipe) {
-	if ref.kind != bookSmithing || int(ref.index) < 0 || int(ref.index) >= len(registry.SmithingTransformRecipes) {
-		return
-	}
 	state := player.getSmithing()
 	if state == nil {
 		return
 	}
-	recipe := registry.SmithingTransformRecipes[ref.index]
+	var targets [3][]int32
+	switch ref.kind {
+	case bookSmithing:
+		if int(ref.index) < 0 || int(ref.index) >= len(registry.SmithingTransformRecipes) {
+			return
+		}
+		recipe := registry.SmithingTransformRecipes[ref.index]
+		targets = [3][]int32{recipe.Template, recipe.Base, recipe.Addition}
+	case bookSmithingTrim:
+		if int(ref.index) < 0 || int(ref.index) >= len(registry.SmithingTrimRecipes) {
+			return
+		}
+		recipe := registry.SmithingTrimRecipes[ref.index]
+		targets = [3][]int32{recipe.Template, recipe.Base, recipe.Addition}
+	default:
+		return
+	}
 	backing := smithingSlotBacking{player: player, state: state}
 	working := make([]item.Stack, backing.SlotCount())
 	for i := range working {
 		working[i] = backing.Get(i)
 	}
-	targets := [3][]int32{recipe.Template, recipe.Base, recipe.Addition}
 	for i := 0; i < 3; i++ {
 		if !working[i].IsEmpty() && !itemIDIn(working[i].ItemID, targets[i]) {
 			return
@@ -458,6 +509,44 @@ func (s *Server) placeSmithingRecipe(player *session, ref bookRecipe) {
 		backing.Set(i, working[i])
 	}
 	s.sendSmithingContent(player)
+}
+
+// placeStonecutterRecipe 处理切石机配方书点击：把输入放入槽位并选中配方。
+func (s *Server) placeStonecutterRecipe(player *session, ref bookRecipe) {
+	if ref.kind != bookStonecutter || int(ref.index) < 0 || int(ref.index) >= len(registry.StonecuttingRecipes) {
+		return
+	}
+	state := player.getStonecutter()
+	if state == nil {
+		return
+	}
+	recipe := registry.StonecuttingRecipes[ref.index]
+	backing := stonecutterSlotBacking{player: player, state: state}
+	working := make([]item.Stack, backing.SlotCount())
+	for i := range working {
+		working[i] = backing.Get(i)
+	}
+	if !working[stonecutterInputSlot].IsEmpty() &&
+		!itemIDIn(working[stonecutterInputSlot].ItemID, recipe.Ingredient) {
+		return
+	}
+	placeUpTo(working, 2, len(working), recipe.Ingredient, stonecutterInputSlot, 1)
+	if working[stonecutterInputSlot].IsEmpty() {
+		return
+	}
+	for i := 2; i < len(working); i++ {
+		backing.Set(i, working[i])
+	}
+	backing.Set(stonecutterInputSlot, working[stonecutterInputSlot])
+	matches := registry.StonecuttingRecipesFor(working[stonecutterInputSlot].ItemID)
+	for filtered, global := range matches {
+		if global == ref.index {
+			state.selectRecipe(int32(filtered))
+			break
+		}
+	}
+	s.syncStonecutterSelection(player, state)
+	s.sendStonecutterContent(player)
 }
 
 // itemIDIn 报告物品 ID 是否在候选集合中。

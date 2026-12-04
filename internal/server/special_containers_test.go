@@ -328,3 +328,30 @@ func mustLecternState(t *testing.T, hasBook bool) uint16 {
 }
 
 var _ = world.AirBlock
+
+func TestDecoratedPotRecipe(t *testing.T) {
+	brick, err := item.FromName("minecraft:brick", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grid := make([]item.Stack, 9)
+	for _, slot := range []int{1, 3, 5, 7} {
+		grid[slot] = brick
+	}
+	recipe, ok := specialCrafting(grid)
+	if !ok {
+		t.Fatal("decorated pot recipe did not match")
+	}
+	if name, _ := registry.ItemName(recipe.result.ItemID); name != "minecraft:decorated_pot" {
+		t.Fatalf("decorated pot result = %s", name)
+	}
+	for _, slot := range []int{1, 3, 5, 7} {
+		if recipe.consume[slot] != 1 {
+			t.Fatalf("pot slot %d consume = %d", slot, recipe.consume[slot])
+		}
+	}
+	grid[0] = brick
+	if _, ok := specialCrafting(grid); ok {
+		t.Fatal("non-cross decorated pot recipe matched")
+	}
+}
