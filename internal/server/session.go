@@ -929,22 +929,29 @@ func (s *session) healthStatus() (health float32, food int32, saturation float32
 // applyDamage 扣减生命。处于死亡、无敌帧或创造/旁观模式时不生效。
 // 护甲减伤、保护附魔与护甲耐久在无敌帧判定之后结算（与原版
 // LivingEntity.hurtServer 的顺序一致）。
-// 返回扣减后的状态与是否生效、是否因此死亡。
-func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32, now time.Time) (health float32, food int32, saturation float32, applied, died bool) {
+// 返回扣减后的状态与是否生效、是否因此死亡，以及本次使用的图腾槽（-1 表示未使用）。
+func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32, now time.Time) (health float32, food int32, saturation float32, applied, died bool, totemSlot int) {
+	totemSlot = -1
+	for _, slot := range []int{item.SlotOffhand, s.selectedHotbarSlot()} {
+		if isItem(s.inventory.Get(slot), "minecraft:totem_of_undying") {
+			totemSlot = slot
+			break
+		}
+	}
 	// 火焰抗性完全免疫火焰/岩浆/岩浆块伤害（原版 LivingEntity.hurt 的
 	// isDamageSourceFire 分支）。
 	if s.hasEffect(registry.MobEffectFireResistance) &&
 		(damageTypeID == server.fireDamageTypeID || damageTypeID == server.lavaDamageTypeID || damageTypeID == server.hotFloorDamageTypeID) {
-		return s.health, s.food, s.saturation, false, false
+		return s.health, s.food, s.saturation, false, false, -1
 	}
 	s.stateMu.Lock()
 	if s.dead.Load() || s.gameMode.Load() == uint32(config.GameModeCreative) || s.gameMode.Load() == uint32(config.GameModeSpectator) {
 		s.stateMu.Unlock()
-		return s.health, s.food, s.saturation, false, false
+		return s.health, s.food, s.saturation, false, false, -1
 	}
 	if !s.lastHurt.IsZero() && now.Sub(s.lastHurt) < playerHurtCooldown {
 		s.stateMu.Unlock()
-		return s.health, s.food, s.saturation, false, false
+		return s.health, s.food, s.saturation, false, false, -1
 	}
 	s.lastHurt = now
 	final, armorDamage := server.computePlayerDamage(s, amount, damageTypeID)
@@ -958,11 +965,17 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 	}
 	// 受伤会积累疲劳度（与原版一致：0.1）。
 	s.exhaustion += playerExhaustionDamage
+	wouldDie := s.health-final <= 0
 	if final > 0 {
 		s.health -= final
 	}
-	dead := s.health <= 0
-	if dead {
+	totemUsed := wouldDie && totemSlot >= 0
+	dead := s.health <= 0 && !totemUsed
+	if totemUsed {
+		// 不死图腾：保留 1 点生命并给予 5 点吸收；持续效果由调用方在解锁后施加。
+		s.health = 1
+		s.absorption = 5
+	} else if dead {
 		s.health = 0
 		s.dead.Store(true)
 	}
@@ -971,5 +984,8 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 	if armorDamage > 0 {
 		server.damagePlayerArmor(s, armorDamage)
 	}
-	return health, food, saturation, true, dead
+	if !totemUsed {
+		totemSlot = -1
+	}
+	return health, food, saturation, true, dead, totemSlot
 }

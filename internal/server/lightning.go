@@ -343,7 +343,7 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
 			s.broadcastToNearby(bolt.Dim, packet, bolt.X, bolt.Z, s.playerSnapshot())
 		}
 		if entry.drop {
-			s.dropMobLoot(entry.kind, bolt.Dim, bolt.X, bolt.Y, bolt.Z, 0, entry.baby)
+			s.dropMobLoot(entry.kind, bolt.Dim, bolt.X, bolt.Y, bolt.Z, 0, entry.baby, false)
 		}
 	}
 	// 玩家：5 点伤害 + 8 秒着火（原版 LightningBolt.hitEntities）。

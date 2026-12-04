@@ -1548,7 +1548,7 @@ func (s *Server) tickMobs(players []*session) {
 			s.broadcastToNearby(env.dim, packet, env.x, env.z, players)
 		}
 		if env.drop {
-			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby)
+			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
 		}
 	}
 }

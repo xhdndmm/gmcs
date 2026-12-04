@@ -150,6 +150,12 @@ func (s *session) runPlay() {
 	packets = append(packets, protocol.EncodeSetHeldSlot(int32(s.selectedHotbarSlot())))
 	health, food, saturation := s.healthStatus()
 	packets = append(packets, protocol.EncodeUpdateHealth(health, food, saturation))
+	// 玩家实体基础元数据：主手（当前只有右手）、吸收生命值与分数。
+	packets = append(packets,
+		protocol.EncodeEntityMetadataByte(s.entityID, protocol.EntityMetadataPlayerMainHandIndex, 1),
+		protocol.EncodeEntityMetadataFloat(s.entityID, protocol.EntityMetadataPlayerAbsorptionIndex, s.absorptionStatus()),
+		protocol.EncodeEntityMetadataVarInt(s.entityID, protocol.EntityMetadataPlayerScoreIndex, 0),
+	)
 	packets = append(packets, s.effectPackets()...)
 	// 世界时间（下界/末地为固定时间，不发送时间更新包）与经验条。
 	if dim == world.DimensionOverworld {

@@ -232,6 +232,15 @@ const (
 // 2=sleeping 等，对应 1.21.11 Pose 枚举的协议序号）。
 const EntityMetadataPoseIndex = 6
 
+// EntityMetadataPlayerMainHandIndex 是玩家主手字段（索引 15，byte；0=左、1=右）。
+const EntityMetadataPlayerMainHandIndex = 15
+
+// EntityMetadataPlayerAbsorptionIndex 是玩家吸收生命值字段（索引 17，float）。
+const EntityMetadataPlayerAbsorptionIndex = 17
+
+// EntityMetadataPlayerScoreIndex 是玩家分数字段（索引 18，VarInt）。
+const EntityMetadataPlayerScoreIndex = 18
+
 // EntityMetadataSlimeSizeIndex 是史莱姆/岩浆怪 Size 字段（索引 16，VarInt）。
 const EntityMetadataSlimeSizeIndex = 16
 
@@ -248,6 +257,17 @@ func EncodeEntityMetadataVarInt(id int32, index uint8, value int32) []byte {
 	packet = AppendVarInt(packet, 1) // 元数据类型：varint
 	packet = AppendVarInt(packet, value)
 	return append(packet, 0xFF) // 元数据数组结束标记
+}
+
+// EncodeEntityMetadataFloat 编码 Set Entity Data 包，设置单个 float 元数据
+// 字段（元数据类型 3 = float）。
+func EncodeEntityMetadataFloat(id int32, index uint8, value float32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, 3) // 元数据类型：float
+	packet = AppendFloat32(packet, value)
+	return append(packet, 0xFF)
 }
 
 // EncodeEntityMetadataBlockState 编码 Set Entity Data 包，设置方块状态

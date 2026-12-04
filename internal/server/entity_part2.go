@@ -836,7 +836,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if died {
 		slog.Info("mob killed", "id", m.ID, "player", player.name)
 		baby := m.Baby
-		s.dropMobLoot(kind, dim, x, y, z, lootingLevel(held), baby)
+		s.dropMobLoot(kind, dim, x, y, z, lootingLevel(held), baby, true)
 		// 与原版一致：击杀经验以经验球形式掉落（玩家靠近后拾取）。
 		s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
 	}
@@ -901,7 +901,7 @@ func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Di
 			s.broadcastToNearby(dim, packet, targetX, targetZ, s.playerSnapshot())
 		}
 		if entry.drop {
-			s.dropMobLoot(entry.kind, dim, targetX, targetY, targetZ, 0, entry.baby)
+			s.dropMobLoot(entry.kind, dim, targetX, targetY, targetZ, 0, entry.baby, true)
 		}
 	}
 }
@@ -965,8 +965,9 @@ func chargedCreeperHead(kind mobKind) string {
 // dropMobLoot 生成生物的掉落物（与原版大致一致：0–2 个常规掉落；
 // 僵尸的稀有掉落铁锭/胡萝卜/土豆概率 2.5% + 1%×抢夺等级；
 // 蜘蛛 1/3 掉落蜘蛛眼）。抢夺等级附加在原版掉落表上：
-// 常规掉落 + uniform(0..等级)，蜘蛛眼同样附加。
-func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64, looting int32, baby bool) {
+// 常规掉落 + uniform(0..等级)，蜘蛛眼同样附加。playerKill 用于原版
+// “killed_by_player”条件的掉落（湿海绵、金锭、潮汐纹饰模板）。
+func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64, looting int32, baby bool, playerKill bool) {
 	spawn := func(name string, count int32) {
 		s.spawnMobLootItem(dim, x, y, z, name, count)
 	}
@@ -1050,6 +1051,20 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 		}
 	case mobElderGuardian:
 		spawn("minecraft:prismarine_shard", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		// 原版第二池：鳕鱼 3、海晶砂粒 2、空 1（各 0–1 + 抢夺）。
+		switch roll := s.nextRandom() % 6; {
+		case roll < 3:
+			spawn("minecraft:cod", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+		case roll < 5:
+			spawn("minecraft:prismarine_crystals", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+		}
+		if playerKill {
+			// 原版湿海绵（killed_by_player，固定 1 个）。
+			spawn("minecraft:wet_sponge", 1)
+			if s.nextRandom()%1000 < uint64(25+10*looting) {
+				spawn("minecraft:tide_armor_trim_smithing_template", 1)
+			}
+		}
 	case mobLlama:
 		spawn("minecraft:leather", int32(s.nextRandom()%3))
 	case mobSnowGolem:
@@ -1071,6 +1086,28 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 		spawn("minecraft:breeze_rod", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	case mobWarden:
 		spawn("minecraft:sculk_catalyst", 1)
+	case mobShulker:
+		// 原版 shulker_shell：50% + 每级抢夺 6.25%。
+		if s.nextRandom()%10000 < uint64(5000+625*looting) {
+			spawn("minecraft:shulker_shell", 1)
+		}
+	case mobZombifiedPiglin:
+		spawn("minecraft:rotten_flesh", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+		spawn("minecraft:gold_nugget", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+		if playerKill && s.nextRandom()%1000 < uint64(25+10*looting) {
+			spawn("minecraft:gold_ingot", 1)
+		}
+	case mobPanda:
+		spawn("minecraft:bamboo", 1)
+	case mobPolarBear:
+		// 原版：鳕鱼 3/4、鲑鱼 1/4（两种鱼各 0–2 + 抢夺）。
+		fish := "minecraft:cod"
+		if s.nextRandom()%4 == 0 {
+			fish = "minecraft:salmon"
+		}
+		spawn(fish, int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobDolphin:
+		spawn("minecraft:cod", int32(s.nextRandom()%2)+s.lootingExtra(looting))
 	case mobVindicator:
 		if s.nextRandom()%2 == 0 {
 			spawn("minecraft:emerald", 1)
@@ -1135,9 +1172,25 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 	if player.tryBlockDamage(s, amount, damageTypeID, sourcePosition) {
 		return true
 	}
-	health, food, saturation, applied, died := player.applyDamage(s, amount, damageTypeID, time.Now())
+	health, food, saturation, applied, died, totemSlot := player.applyDamage(s, amount, damageTypeID, time.Now())
 	if !applied {
 		return false
+	}
+	if totemSlot >= 0 {
+		// 不死图腾：消耗物品、施加再生/抗火、同步吸收值与图腾使用音效。
+		player.inventory.Take(totemSlot)
+		player.syncInventorySlot(totemSlot)
+		if packet := player.applyEffect(registry.MobEffectRegeneration, 900, 1, false); packet != nil {
+			player.tryWrite(packet)
+		}
+		if packet := player.applyEffect(registry.MobEffectFireResistance, 800, 0, false); packet != nil {
+			player.tryWrite(packet)
+		}
+		player.tryWrite(protocol.EncodeEntityMetadataFloat(player.entityID, protocol.EntityMetadataPlayerAbsorptionIndex, 5))
+		player.tryWrite(protocol.EncodeEntityEvent(player.entityID, 35))
+		if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.totem.use"); ok {
+			player.tryWrite(protocol.EncodeSoundEffect(id, protocol.SoundCategoryPlayer, 0, 0, 0, 1, 1, 0))
+		}
 	}
 	px, py, pz, _, _ := player.playerPosition()
 	if sourcePosition != nil {

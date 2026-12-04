@@ -256,7 +256,7 @@ func TestAbsorptionShieldsGoldenAppleDamage(t *testing.T) {
 	if got := player.absorptionStatus(); got != 4 {
 		t.Fatalf("absorption = %v, want 4", got)
 	}
-	health, _, _, applied, _ := player.applyDamage(instance, 2, instance.magicDamageTypeID, time.Now())
+	health, _, _, applied, _, _ := player.applyDamage(instance, 2, instance.magicDamageTypeID, time.Now())
 	if !applied || health != maxPlayerHealth {
 		t.Fatalf("2 点伤害应完全由吸收承受：health=%v applied=%v", health, applied)
 	}
@@ -266,7 +266,7 @@ func TestAbsorptionShieldsGoldenAppleDamage(t *testing.T) {
 	player.stateMu.Lock()
 	player.lastHurt = time.Time{}
 	player.stateMu.Unlock()
-	health, _, _, applied, _ = player.applyDamage(instance, 5, instance.magicDamageTypeID, time.Now())
+	health, _, _, applied, _, _ = player.applyDamage(instance, 5, instance.magicDamageTypeID, time.Now())
 	if !applied || health != maxPlayerHealth-3 {
 		t.Fatalf("吸收耗尽后应扣 3 点生命：health=%v applied=%v", health, applied)
 	}
@@ -340,5 +340,37 @@ func TestInvisibilityTargeting(t *testing.T) {
 	}
 	if mobMissesInvisiblePlayer(player, 1.5) {
 		t.Fatal("隐身玩家在 2 格内仍应可被发现")
+	}
+}
+
+// TestTotemOfUndying 验证致命伤害消耗不死图腾、保留 1 点生命并施加再生/抗火。
+func TestTotemOfUndying(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "TotemUser")
+	player := findSession(t, instance, "TotemUser")
+	totem, err := item.FromName("minecraft:totem_of_undying", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(item.SlotHotbarStart, totem)
+	if !instance.damagePlayer(player, 100, "test", 0, instance.magicDamageTypeID, nil) {
+		t.Fatal("致命伤害没有生效")
+	}
+	if player.isDead() {
+		t.Fatal("不死图腾生效后玩家不应死亡")
+	}
+	if health, _, _ := player.healthStatus(); health != 1 {
+		t.Fatalf("图腾后生命值 = %v，want 1", health)
+	}
+	if !player.inventory.Get(item.SlotHotbarStart).IsEmpty() {
+		t.Fatal("不死图腾未被消耗")
+	}
+	if got := player.absorptionStatus(); got != 5 {
+		t.Fatalf("图腾后吸收值 = %v，want 5", got)
+	}
+	if player.effectLevel(registry.MobEffectRegeneration) <= 0 || player.effectLevel(registry.MobEffectFireResistance) <= 0 {
+		t.Fatal("图腾未施加再生/抗火效果")
 	}
 }

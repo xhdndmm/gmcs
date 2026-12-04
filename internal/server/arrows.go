@@ -660,7 +660,7 @@ func (s *Server) tickArrows(players []*session) {
 			s.broadcastToNearby(hit.env.dim, packet, hit.env.x, hit.env.z, players)
 		}
 		if hit.env.drop {
-			s.dropMobLoot(hit.env.kind, hit.env.dim, hit.env.lootX, hit.env.lootY, hit.env.lootZ, 0, hit.env.baby)
+			s.dropMobLoot(hit.env.kind, hit.env.dim, hit.env.lootX, hit.env.lootY, hit.env.lootZ, 0, hit.env.baby, hit.ownerPlayer)
 			if hit.musicDisc {
 				s.spawnCreeperMusicDisc(hit.env.dim, hit.env.lootX, hit.env.lootY, hit.env.lootZ)
 			}
@@ -964,7 +964,7 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 			s.broadcastToNearby(entry.dim, packet, x, z, s.playerSnapshot())
 		}
 		if entry.drop {
-			s.dropMobLoot(entry.kind, entry.dim, entry.lootX, entry.lootY, entry.lootZ, 0, entry.baby)
+			s.dropMobLoot(entry.kind, entry.dim, entry.lootX, entry.lootY, entry.lootZ, 0, entry.baby, false)
 			if entry.head != "" {
 				s.spawnMobLootItem(entry.dim, entry.lootX, entry.lootY, entry.lootZ, entry.head, 1)
 			}
