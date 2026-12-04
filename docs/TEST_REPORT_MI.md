@@ -1,13 +1,13 @@
 # Linux 全量测试报告（mi）
 
 > 测试时间：2026-12-05
-> 代码基线：`f43b8b7`
+> 代码基线：`1fc5541`（测试修复见第 3 节）
 > 主机：`mi`（`.ssh/config`，Ubuntu 22.04，Linux 6.8，8 vCPU，7.7 GiB）
 > 工具链：Go 1.27.4 linux/amd64
 
 ## 1. 普通全量测试
 
-最新复跑（`f43b8b7`）：全部包通过；`internal/server` 约 137 秒，
+最新复跑（`1fc5541`）：全部包通过；`internal/server` 约 137 秒，
 `internal/world/vanilla` 约 67 秒。
 
 命令：
@@ -37,7 +37,7 @@ tools/mapconvert                  ok
 
 ## 2. Race 全量测试
 
-最新复跑（`f43b8b7`）：全部包通过；`internal/server` 约 1012 秒，
+最新复跑（`1fc5541`）：全部包通过；`internal/server` 约 1012 秒，
 `internal/world/vanilla` 约 617 秒。
 
 命令：
