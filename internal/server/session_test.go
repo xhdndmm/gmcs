@@ -54,8 +54,9 @@ func replyKeepAlive(t *testing.T, conn net.Conn, payload []byte) {
 
 // playPacketTimeout 是等待 Play 阶段数据包的上限。race 模式会显著放慢
 // 真实区块生成（主世界/下界首次生成可达十余秒），5 秒会产生与逻辑无关的
-// 超时；正常模式下只有真正缺失的数据包才会等满该上限。
-const playPacketTimeout = 20 * time.Second
+// 超时；CI 全量并行/race 下维度首次生成可能超过 20 秒，留出 60 秒；正常
+// 模式下只有真正缺失的数据包才会等满该上限。
+const playPacketTimeout = 60 * time.Second
 
 // expectPlayPacket 读取数据包直到收到指定 ID 的包（期间自动回复 Keep Alive）。
 func expectPlayPacket(t *testing.T, conn net.Conn, want int32) []byte {
