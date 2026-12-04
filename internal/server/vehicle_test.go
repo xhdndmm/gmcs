@@ -125,4 +125,114 @@ func TestChestBoatContainer(t *testing.T) {
 		t.Fatal("箱子船窗口状态错误")
 	}
 	instance.closeContainer(player, false)
+	// 同一位置已有载具时不能再次叠加。
+	player.inventory.Set(player.selectedHotbarSlot(), boat)
+	if instance.tryPlaceVehicleItem(player, w, player.dimensionID(), "minecraft:oak_chest_boat",
+		protocol.UseItemOn{X: x, Y: y, Z: z, Direction: 1}) {
+		t.Fatal("同一位置的第二个载具不应放置成功")
+	}
+}
+
+func TestMinecartRailShapeVelocity(t *testing.T) {
+	v := &vehicle{Kind: vehicleMinecart, X: 10.75, Y: 64, Z: 10.25, VelX: 0.2, VelZ: 0.15}
+	applyRailVelocity(v, railInfo{baseY: 64, shape: "north_south"})
+	if v.VelX != 0 || v.X != 10.5 || v.Y != 64+minecartRailHeight || v.VelZ == 0 {
+		t.Fatalf("直轨约束错误：x=%v z=%v y=%v vx=%v vz=%v", v.X, v.Z, v.Y, v.VelX, v.VelZ)
+	}
+
+	v = &vehicle{Kind: vehicleMinecart, X: 10.75, Y: 64, Z: 10.25, VelX: 0.2, VelZ: 0.01}
+	applyRailVelocity(v, railInfo{baseY: 64, shape: "south_east"})
+	if v.VelX != 0 || v.VelZ <= 0 {
+		t.Fatalf("弯轨未转向南：vx=%v vz=%v", v.VelX, v.VelZ)
+	}
+
+	v = &vehicle{Kind: vehicleMinecart, X: 10.75, Y: 64, Z: 10.25, VelX: 0.2}
+	applyRailVelocity(v, railInfo{baseY: 64, shape: "ascending_east"})
+	if v.Y <= 64+minecartRailHeight || v.Y > 65 {
+		t.Fatalf("上坡高度 = %v", v.Y)
+	}
+	v = &vehicle{Kind: vehicleMinecart, X: 10.75, Y: 64, Z: 10.25, VelX: -0.2}
+	applyRailVelocity(v, railInfo{baseY: 64, shape: "ascending_west"})
+	if v.Y <= 64+minecartRailHeight || v.Y > 65 {
+		t.Fatalf("西向上坡高度 = %v", v.Y)
+	}
+}
+
+func TestChestBoatPersists(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "BoatSaver")
+	defer conn.Close()
+	processBarrier(t, conn)
+	stone := testStack(t, "minecraft:stone", 7)
+	v := &vehicle{
+		ID: 12345, UUID: newEntityUUID(), Kind: vehicleBoat, ItemName: "minecraft:oak_chest_boat",
+		Dim: world.DimensionOverworld, X: 10.5, Y: 64, Z: 10.5, Storage: make([]item.Stack, 27),
+	}
+	v.Storage[3] = stone
+	instance.entityMu.Lock()
+	if instance.vehicles == nil {
+		instance.vehicles = make(map[int32]*vehicle)
+	}
+	instance.vehicles[v.ID] = v
+	instance.entityMu.Unlock()
+	if err := instance.saveEntities(); err != nil {
+		t.Fatal(err)
+	}
+	instance.entityMu.Lock()
+	delete(instance.vehicles, v.ID)
+	instance.entityMu.Unlock()
+	if err := instance.loadEntitiesFor(world.DimensionOverworld); err != nil {
+		t.Fatal(err)
+	}
+	instance.entityMu.Lock()
+	var got *vehicle
+	for _, candidate := range instance.vehicles {
+		if candidate.ItemName == "minecraft:oak_chest_boat" {
+			got = candidate
+		}
+	}
+	instance.entityMu.Unlock()
+	if got == nil || len(got.Storage) != 27 || got.Storage[3].Count != 7 || got.Storage[3].ItemID != stone.ItemID {
+		t.Fatalf("箱子船库存未持久化：%+v", got)
+	}
+}
+
+func TestAttackVehicleDropsStorage(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "BoatBreaker")
+	defer conn.Close()
+	processBarrier(t, conn)
+	player := findSession(t, instance, "BoatBreaker")
+	px, py, pz, _, _ := player.playerPosition()
+	stone := testStack(t, "minecraft:stone", 2)
+	v := &vehicle{
+		ID: 23456, UUID: newEntityUUID(), Kind: vehicleBoat, ItemName: "minecraft:oak_boat",
+		Dim: player.dimensionID(), X: px, Y: py, Z: pz, Storage: []item.Stack{stone},
+	}
+	instance.entityMu.Lock()
+	if instance.vehicles == nil {
+		instance.vehicles = make(map[int32]*vehicle)
+	}
+	instance.vehicles[v.ID] = v
+	instance.entityMu.Unlock()
+	instance.handleAttack(player, v.ID)
+	instance.entityMu.Lock()
+	if _, ok := instance.vehicles[v.ID]; ok {
+		instance.entityMu.Unlock()
+		t.Fatal("攻击后载具仍存在")
+	}
+	drops := 0
+	for _, e := range instance.items {
+		if e.Dim == v.Dim && math.Hypot(e.X-v.X, e.Z-v.Z) < 2 {
+			drops++
+		}
+	}
+	instance.entityMu.Unlock()
+	if drops < 2 {
+		t.Fatalf("攻击载具掉落 = %d，want 载具 + 内容物", drops)
+	}
 }

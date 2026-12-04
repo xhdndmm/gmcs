@@ -14,6 +14,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gmcs/internal/item"
@@ -45,10 +46,23 @@ func (s *Server) entityFilePath(dim world.Dimension) string {
 }
 
 type entityFile struct {
-	Mobs   []mobRecord   `json:"mobs"`
-	Items  []itemRecord  `json:"items,omitempty"`
-	Arrows []arrowRecord `json:"arrows,omitempty"`
-	XPOrbs []xpOrbRecord `json:"xp_orbs,omitempty"`
+	Mobs     []mobRecord     `json:"mobs"`
+	Items    []itemRecord    `json:"items,omitempty"`
+	Arrows   []arrowRecord   `json:"arrows,omitempty"`
+	XPOrbs   []xpOrbRecord   `json:"xp_orbs,omitempty"`
+	Vehicles []vehicleRecord `json:"vehicles,omitempty"`
+}
+
+// vehicleRecord 是一条持久化的船/矿车。Storage 只对箱子船有值。
+type vehicleRecord struct {
+	Item    string       `json:"item"`
+	UUID    string       `json:"uuid"`
+	X       float64      `json:"x"`
+	Y       float64      `json:"y"`
+	Z       float64      `json:"z"`
+	Yaw     float32      `json:"yaw"`
+	Pitch   float32      `json:"pitch"`
+	Storage []playerItem `json:"storage,omitempty"`
 }
 
 // xpOrbRecord 是一条持久化的经验球。Count 是合并后的可拾取次数
@@ -226,11 +240,12 @@ func (s *Server) saveEntities() error {
 	s.entitySaveMu.Lock()
 	defer s.entitySaveMu.Unlock()
 	type dimFile struct {
-		dim    world.Dimension
-		mobs   []mobRecord
-		items  []itemRecord
-		arrows []arrowRecord
-		xpOrbs []xpOrbRecord
+		dim      world.Dimension
+		mobs     []mobRecord
+		items    []itemRecord
+		arrows   []arrowRecord
+		xpOrbs   []xpOrbRecord
+		vehicles []vehicleRecord
 	}
 	files := make(map[world.Dimension]*dimFile, 3)
 	get := func(dim world.Dimension) *dimFile {
@@ -321,11 +336,41 @@ func (s *Server) saveEntities() error {
 			AgeTicks: o.AgeTicks,
 		})
 	}
+	for _, v := range s.vehicles {
+		if v == nil {
+			continue
+		}
+		file := get(v.Dim)
+		record := vehicleRecord{
+			Item: v.ItemName, UUID: hex.EncodeToString(v.UUID[:]),
+			X: v.X, Y: v.Y, Z: v.Z, Yaw: v.Yaw, Pitch: v.Pitch,
+		}
+		if len(v.Storage) > 0 {
+			record.Storage = make([]playerItem, 0, len(v.Storage))
+			for slot, stack := range v.Storage {
+				if stack.IsEmpty() {
+					continue
+				}
+				name, ok := registry.ItemName(stack.ItemID)
+				if !ok {
+					continue
+				}
+				record.Storage = append(record.Storage, playerItem{
+					Slot: slot, Item: name, Count: stack.Count, Potion: stack.PotionID,
+					Damage: stack.Damage, RepairCost: stack.RepairCost, CustomName: stack.CustomName,
+					Enchantments: storedEnchantments(stack.Enchantments),
+					TrimPattern:  stack.TrimPattern, TrimMaterial: stack.TrimMaterial,
+					Components: storedComponents(stack.Components),
+				})
+			}
+		}
+		file.vehicles = append(file.vehicles, record)
+	}
 	s.entityMu.Unlock()
 
 	var firstErr error
 	for _, file := range files {
-		content, err := json.MarshalIndent(entityFile{Mobs: file.mobs, Items: file.items, Arrows: file.arrows, XPOrbs: file.xpOrbs}, "", "  ")
+		content, err := json.MarshalIndent(entityFile{Mobs: file.mobs, Items: file.items, Arrows: file.arrows, XPOrbs: file.xpOrbs, Vehicles: file.vehicles}, "", "  ")
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -376,6 +421,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	restoredItems := 0
 	restoredArrows := 0
 	restoredOrbs := 0
+	restoredVehicles := 0
 	s.entityMu.Lock()
 	for _, record := range file.Mobs {
 		kind, ok := kindByName[record.Type]
@@ -539,6 +585,64 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		s.arrows[a.ID] = a
 		restoredArrows++
 	}
+	for _, record := range file.Vehicles {
+		kind, ok := vehicleSpec(record.Item)
+		if !ok {
+			slog.Warn("跳过不支持的载具记录", "item", record.Item)
+			continue
+		}
+		if !validStoredPosition(record.X, record.Y, record.Z) {
+			slog.Warn("跳过坐标无效的载具记录", "item", record.Item)
+			continue
+		}
+		entityName := vehicleEntityName(record.Item)
+		typeID, ok := s.vehicleTypeID(entityName)
+		if !ok {
+			slog.Warn("载具实体类型缺失，跳过", "type", entityName)
+			continue
+		}
+		uuid, uuidErr := parseMobUUID(record.UUID)
+		if uuidErr != nil {
+			uuid = newEntityUUID()
+		}
+		yaw, pitch := record.Yaw, record.Pitch
+		if !finiteFloat(float64(yaw)) {
+			yaw = 0
+		}
+		if !finiteFloat(float64(pitch)) || pitch < -90 || pitch > 90 {
+			pitch = 0
+		}
+		v := &vehicle{
+			ID: s.entityIDs.Add(1), UUID: uuid, TypeID: typeID, Kind: kind,
+			ItemName: record.Item, Dim: dim, X: record.X, Y: record.Y, Z: record.Z,
+			Yaw: yaw, Pitch: pitch,
+		}
+		if kind == vehicleBoat && strings.Contains(record.Item, "chest_boat") {
+			v.Storage = make([]item.Stack, 27)
+			for _, stored := range record.Storage {
+				if stored.Slot < 0 || stored.Slot >= len(v.Storage) || stored.Count <= 0 {
+					continue
+				}
+				stack, err := item.FromName(stored.Item, stored.Count)
+				if err != nil {
+					continue
+				}
+				stack.PotionID = stored.Potion
+				stack.Damage = stored.Damage
+				stack.RepairCost = stored.RepairCost
+				stack.CustomName = stored.CustomName
+				stack.Enchantments = itemEnchantments(stored.Enchantments)
+				applyStoredTrim(&stack, stored)
+				applyStoredComponents(&stack, stored.Components)
+				v.Storage[stored.Slot] = sanitizeStoredStack(stack)
+			}
+		}
+		if s.vehicles == nil {
+			s.vehicles = make(map[int32]*vehicle)
+		}
+		s.vehicles[v.ID] = v
+		restoredVehicles++
+	}
 	if s.xpOrbsEnabled {
 		for _, record := range file.XPOrbs {
 			if !validStoredPosition(record.X, record.Y, record.Z) {
@@ -588,6 +692,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	}
 	if restoredOrbs > 0 {
 		slog.Info("restored experience orbs from disk", "dimension", dim, "count", restoredOrbs)
+	}
+	if restoredVehicles > 0 {
+		slog.Info("restored vehicles from disk", "dimension", dim, "count", restoredVehicles)
 	}
 	return nil
 }

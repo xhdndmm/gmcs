@@ -145,6 +145,13 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 		v.Storage = make([]item.Stack, 27)
 	}
 	s.entityMu.Lock()
+	// 同一位置已有载具时不再叠加（原版实体放置会先检查碰撞体积）。
+	for _, other := range s.vehicles {
+		if other.Dim == dim && math.Hypot(other.X-x, other.Z-z) < 0.75 && math.Abs(other.Y-y) < 0.75 {
+			s.entityMu.Unlock()
+			return false
+		}
+	}
 	if s.vehicles == nil {
 		s.vehicles = make(map[int32]*vehicle)
 	}
@@ -277,6 +284,47 @@ func (s *Server) dismountVehicle(player *session) {
 	s.broadcastToNearby(v.Dim, packet, v.X, v.Z, s.playerSnapshot())
 }
 
+// tryAttackVehicle 处理攻击载具：移除实体，掉落载具本身与箱子船内容物。
+// 返回 true 表示目标确实是载具（后续不再按生物/玩家处理）。
+func (s *Server) tryAttackVehicle(player *session, targetID int32) bool {
+	px, py, pz, _, _ := player.playerPosition()
+	s.entityMu.Lock()
+	v := s.vehicles[targetID]
+	if v == nil || v.Dim != player.dimensionID() ||
+		math.Hypot(px-v.X, pz-v.Z) > playerAttackRange || math.Abs(py-v.Y) > 3 {
+		s.entityMu.Unlock()
+		return false
+	}
+	passenger := v.Passenger
+	if passenger != nil {
+		passenger.mountedVehicle.Store(0)
+		v.Passenger = nil
+	}
+	dim, x, y, z := v.Dim, v.X, v.Y, v.Z
+	itemName := v.ItemName
+	storage := append([]item.Stack(nil), v.Storage...)
+	delete(s.vehicles, targetID)
+	s.entityMu.Unlock()
+
+	if passenger != nil {
+		passenger.setPlayerPosition(x, y+0.7, z, passenger.pitchOrZero(), 0)
+		passenger.resyncPosition()
+	}
+	remove := protocol.EncodeRemoveEntities([]int32{targetID})
+	s.broadcastToNearby(dim, remove, x, z, s.playerSnapshot())
+	base, err := item.FromName(itemName, 1)
+	if err == nil {
+		s.spawnItem(dim, base, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+	}
+	for _, stack := range storage {
+		if stack.IsEmpty() {
+			continue
+		}
+		s.spawnItem(dim, stack, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+	}
+	return true
+}
+
 // handleMoveVehicle 处理客户端载具位置包：服务端接受座位载具的位置并由
 // 骑手同步给附近玩家；玩家实体位置跟随载具。
 func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
@@ -344,9 +392,123 @@ func (s *Server) minecartRailAt(w *world.World, v *vehicle) (railInfo, bool) {
 	}, true
 }
 
+// railAxis 表示矿车轨道的运动轴。
+type railAxis uint8
+
+const (
+	railAxisX railAxis = iota
+	railAxisZ
+)
+
+const (
+	minecartMaxSpeed      = 0.8
+	minecartMaxRiderSpeed = 0.4
+	minecartMinRollSpeed  = 0.02
+	minecartRailHeight    = 0.0625
+)
+
+// railShapeAxes 解析直轨/坡道的运动轴与坡道朝向。
+// resolved 为 true 时，dir 是该坡道“向上”的方向（+1/-1 沿 axis）。
+func railShapeAxes(shape string) (axis railAxis, dir float64, ascending, ok bool) {
+	switch shape {
+	case "north_south":
+		return railAxisZ, 0, false, true
+	case "east_west":
+		return railAxisX, 0, false, true
+	case "ascending_north":
+		return railAxisZ, -1, true, true
+	case "ascending_south":
+		return railAxisZ, 1, true, true
+	case "ascending_east":
+		return railAxisX, 1, true, true
+	case "ascending_west":
+		return railAxisX, -1, true, true
+	default:
+		return 0, 0, false, false
+	}
+}
+
+// railCurveAxes 解析弯轨两个出口的方向。返回的 z/x 分别是该弯轨连接
+// 的南/北、东/西方向（+1/-1）；不是弯轨时 ok=false。
+func railCurveAxes(shape string) (zSign, xSign float64, ok bool) {
+	switch shape {
+	case "south_east":
+		return 1, 1, true
+	case "south_west":
+		return 1, -1, true
+	case "north_east":
+		return -1, 1, true
+	case "north_west":
+		return -1, -1, true
+	default:
+		return 0, 0, false
+	}
+}
+
+// applyRailVelocity 把矿车速度约束到当前轨道形状，并在弯轨处完成 90 度转向。
+// 原版用轨道连接/坡道曲线插值；这里用轴约束与弯轨出口方向近似，保证矿车
+// 不会沿对角线漂出轨道，且坡道有正确的相对高度。
+func applyRailVelocity(v *vehicle, rail railInfo) {
+	v.Y = float64(rail.baseY) + minecartRailHeight
+	speed := math.Hypot(v.VelX, v.VelZ)
+	if speed < minecartMinRollSpeed {
+		speed = minecartMinRollSpeed
+	}
+	if zSign, xSign, ok := railCurveAxes(rail.shape); ok {
+		// 以进入方向较大的分量作为入口轴，出口转到另一轴。
+		if math.Abs(v.VelX) > math.Abs(v.VelZ) {
+			v.X = math.Floor(v.X) + 0.5
+			v.VelZ = zSign * speed
+			v.VelX = 0
+		} else {
+			v.Z = math.Floor(v.Z) + 0.5
+			v.VelX = xSign * speed
+			v.VelZ = 0
+		}
+		return
+	}
+	axis, dir, ascending, ok := railShapeAxes(rail.shape)
+	if !ok {
+		return
+	}
+	if axis == railAxisX {
+		v.Z = math.Floor(v.Z) + 0.5
+		if math.Abs(v.VelX) < minecartMinRollSpeed {
+			v.VelX = minecartMinRollSpeed
+			if dir < 0 {
+				v.VelX = -v.VelX
+			}
+		}
+		v.VelZ = 0
+		if ascending {
+			fraction := v.X - math.Floor(v.X)
+			if dir < 0 {
+				fraction = 1 - fraction
+			}
+			v.Y = float64(rail.baseY) + minecartRailHeight + fraction
+		}
+	} else {
+		v.X = math.Floor(v.X) + 0.5
+		if math.Abs(v.VelZ) < minecartMinRollSpeed {
+			v.VelZ = minecartMinRollSpeed
+			if dir < 0 {
+				v.VelZ = -v.VelZ
+			}
+		}
+		v.VelX = 0
+		if ascending {
+			fraction := v.Z - math.Floor(v.Z)
+			if dir < 0 {
+				fraction = 1 - fraction
+			}
+			v.Y = float64(rail.baseY) + minecartRailHeight + fraction
+		}
+	}
+}
+
 // tickVehicles 推进载具基础物理并同步骑手/附近玩家。
 // 原版矿车铁轨、船桨动画和箱子库存需要独立的实体/轨道系统；这里的物理
-// 只保证浮力、重力、碰撞和座位同步。
+// 只保证浮力、重力、碰撞、轨道轴约束和座位同步。
 func (s *Server) tickVehicles(players []*session) {
 	s.entityMu.Lock()
 	if len(s.vehicles) == 0 {
@@ -388,7 +550,7 @@ func (s *Server) tickVehicles(players []*session) {
 			v.OnGround = true
 		} else if v.Kind == vehicleMinecart {
 			if rail, ok := s.minecartRailAt(w, v); ok {
-				v.Y = float64(rail.baseY) + 0.0625
+				v.Y = float64(rail.baseY) + minecartRailHeight
 				v.VelY = 0
 				v.OnGround = true
 				if rail.powered {
@@ -398,20 +560,19 @@ func (s *Server) tickVehicles(players []*session) {
 					v.VelX *= vehicleDrag
 					v.VelZ *= vehicleDrag
 				}
-				// 直轨约束主导轴；弯轨按两个轴的分量继续滑行（近似）。
-				switch rail.shape {
-				case "north_south":
-					v.VelX *= 0.5
-				case "east_west":
-					v.VelZ *= 0.5
-				}
-				if math.Hypot(v.VelX, v.VelZ) < 1e-4 {
-					switch rail.shape {
-					case "north_south":
-						v.VelZ = 0.02
-					case "east_west":
-						v.VelX = 0.02
+				// 轨道形状约束：直轨吸到中心轴，坡道按进入位置抬升，
+				// 弯轨把速度转到另一轴，避免沿对角线漂出轨道。
+				applyRailVelocity(v, rail)
+				if v.Passenger != nil {
+					if speed := math.Hypot(v.VelX, v.VelZ); speed > minecartMaxRiderSpeed {
+						scale := minecartMaxRiderSpeed / speed
+						v.VelX *= scale
+						v.VelZ *= scale
 					}
+				} else if speed := math.Hypot(v.VelX, v.VelZ); speed > minecartMaxSpeed {
+					scale := minecartMaxSpeed / speed
+					v.VelX *= scale
+					v.VelZ *= scale
 				}
 				v.X += v.VelX
 				v.Z += v.VelZ
