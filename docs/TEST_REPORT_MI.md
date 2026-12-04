@@ -77,3 +77,37 @@ go vet / go build：通过
 
 该结果证明当前基线在 Linux 下没有测试断言失败或数据竞争报告。
 真实 1.21.11 客户端视觉验证、2 小时稳定性和磁盘故障注入仍需单独执行。
+
+## 3. PR 偶发失败排查（2026-12-05）
+
+PR #7 当前 head `2fd0889`，在 `mi` 上使用 LF 代码副本（与 GitHub Actions
+checkout 一致）复现 CI 流程：
+
+```text
+gofmt -l .   → 0 个文件
+go vet ./... → 通过
+go build ./... → 通过
+go test 普通全量 3 次 → 全部通过
+go test -race 全量 2 次 → 全部通过
+```
+
+随后用随机测试顺序压力测试，发现了两个**测试隔离/时序**问题：
+
+1. `TestDensityMatchesOfficialSnapshot` 使用共享的 `Load()` 结果并修改
+   `NoiseSettings["minecraft:overworld"]`（sea_level=-65、surface_rule=stone）。
+   后续测试如果排在其后，会读到被污染的全局设置，表现为：
+   `sea_level = -65, want 63`、海洋区块无水、地形层错误。
+   已改为使用独立的 `loadFrom(...)` 数据副本。
+2. `TestLecternWindowFlow` 在窗口页码已经变为 1、但 `flushLectern` 尚未把
+   页码写回方块实体时读取方块实体，偶发得到 `LecternPage=0`。
+   已改为等待窗口页码和方块实体页码都为 1。
+
+修复后：
+
+```text
+go test -shuffle=on 全量连续 5 次 → 全部通过
+go test -race 全量 → 全部通过
+```
+
+复现时的失败种子包括 `1796413765167567946` 和 `1796414746299369082`。
+
