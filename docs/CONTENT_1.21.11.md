@@ -1,22 +1,22 @@
 # Minecraft Java Edition 1.21.11 内容清单与完成状态
 
-> 基线：当前 HEAD `e2a9fd9`。本文件按 **1.21.11 官方注册表/内置数据** 枚举内容。
+> 基线：当前 HEAD `04b36d1`。本文件按 **1.21.11 官方注册表/内置数据** 枚举内容。
 > 这是完成度审计文件，不是“全部完成”声明。
 
 ## 状态标记
 
-- `[x]` 已完成，并有代码/测试或明确运行路径
-- `[~]` 已有基础实现或运行时，但仍存在原版差异、近似或未逐项验证
+- `[~]` 已找到代码实现位置/部分实现，但未达到完整原版或未逐项验证
 - `[ ]` 未实现或只存在于注册表
+- 本文件不使用 `[x]` 声称完整完成；完整完成需单独代码位置与测试证据
 
 ## 总览
 
 | 内容 | 官方数量 | 当前状态 |
 | --- | ---: | --- |
-| 维度 | 3 | `[x]` 主世界/下界/末地地形与世界容器 |
+| 维度 | 3 | `[~]` 主世界/下界/末地地形与世界容器 |
 | 群系 | 65 | `[~]` 地物引用全部有运行时；结构/几何未全部对拍 |
 | 结构 | 34 | `[~]` 部分结构类型无生成器 |
-| 被群系引用的 placed_feature | 204 | `[x]` 均已有运行时；几何精度另计 |
+| 被群系引用的 placed_feature | 204 | `[~]` 均已有运行时；几何精度另计 |
 | configured_feature | 224 | `[~]` 部分仅内嵌引用使用 |
 | 实体类型 | 158 | `[~]` 基础实体/生物覆盖，特殊实体和 1.21.11 新生物有缺口 |
 | 方块 | 1166 | `[~]` 注册/状态/碰撞/基础掉落，特殊行为未全量审计 |
@@ -28,7 +28,7 @@
 
 ## 1. 维度与世界
 
-- [x] **主世界**：噪声/密度/表面/雕刻器/群系/结构运行时；树木与结构残差未清零
+- [~] **主世界**：噪声/密度/表面/雕刻器/群系/结构运行时；树木与结构残差未清零
 - [~] **下界**：地形/群系/地物/传送门/下界要塞/下界化石/废弃传送门；堡垒遗迹仍依赖通用 jigsaw
 - [~] **末地**：地形/末地城/末影龙/折跃门；龙 AI、外岛与逐方块未对齐
 
@@ -146,178 +146,178 @@
 以下 placed_feature 均已有解析与运行时；`[~]` 表示已知仍非逐方块精确。
 
 - [~] `minecraft:amethyst_geode`
-- [x] `minecraft:bamboo`
-- [x] `minecraft:bamboo_light`
-- [x] `minecraft:bamboo_vegetation`
-- [x] `minecraft:basalt_blobs`
-- [x] `minecraft:basalt_pillar`
-- [x] `minecraft:birch_tall`
-- [x] `minecraft:blackstone_blobs`
-- [x] `minecraft:blue_ice`
-- [x] `minecraft:brown_mushroom_nether`
-- [x] `minecraft:brown_mushroom_normal`
-- [x] `minecraft:brown_mushroom_old_growth`
-- [x] `minecraft:brown_mushroom_swamp`
-- [x] `minecraft:brown_mushroom_taiga`
-- [x] `minecraft:cave_vines`
-- [x] `minecraft:chorus_plant`
-- [x] `minecraft:classic_vines_cave_feature`
-- [x] `minecraft:crimson_forest_vegetation`
-- [x] `minecraft:crimson_fungi`
-- [x] `minecraft:dark_forest_vegetation`
-- [x] `minecraft:delta`
-- [x] `minecraft:desert_well`
-- [x] `minecraft:disk_clay`
-- [x] `minecraft:disk_grass`
-- [x] `minecraft:disk_gravel`
-- [x] `minecraft:disk_sand`
+- [~] `minecraft:bamboo`
+- [~] `minecraft:bamboo_light`
+- [~] `minecraft:bamboo_vegetation`
+- [~] `minecraft:basalt_blobs`
+- [~] `minecraft:basalt_pillar`
+- [~] `minecraft:birch_tall`
+- [~] `minecraft:blackstone_blobs`
+- [~] `minecraft:blue_ice`
+- [~] `minecraft:brown_mushroom_nether`
+- [~] `minecraft:brown_mushroom_normal`
+- [~] `minecraft:brown_mushroom_old_growth`
+- [~] `minecraft:brown_mushroom_swamp`
+- [~] `minecraft:brown_mushroom_taiga`
+- [~] `minecraft:cave_vines`
+- [~] `minecraft:chorus_plant`
+- [~] `minecraft:classic_vines_cave_feature`
+- [~] `minecraft:crimson_forest_vegetation`
+- [~] `minecraft:crimson_fungi`
+- [~] `minecraft:dark_forest_vegetation`
+- [~] `minecraft:delta`
+- [~] `minecraft:desert_well`
+- [~] `minecraft:disk_clay`
+- [~] `minecraft:disk_grass`
+- [~] `minecraft:disk_gravel`
+- [~] `minecraft:disk_sand`
 - [~] `minecraft:dripstone_cluster`
-- [x] `minecraft:end_gateway_return`
-- [x] `minecraft:end_island_decorated`
-- [x] `minecraft:end_platform`
+- [~] `minecraft:end_gateway_return`
+- [~] `minecraft:end_island_decorated`
+- [~] `minecraft:end_platform`
 - [~] `minecraft:end_spike`
-- [x] `minecraft:flower_cherry`
-- [x] `minecraft:flower_default`
-- [x] `minecraft:flower_flower_forest`
-- [x] `minecraft:flower_forest_flowers`
-- [x] `minecraft:flower_meadow`
-- [x] `minecraft:flower_pale_garden`
-- [x] `minecraft:flower_plains`
-- [x] `minecraft:flower_swamp`
-- [x] `minecraft:flower_warm`
-- [x] `minecraft:forest_flowers`
-- [x] `minecraft:forest_rock`
-- [x] `minecraft:fossil_lower`
-- [x] `minecraft:fossil_upper`
-- [x] `minecraft:freeze_top_layer`
-- [x] `minecraft:glow_lichen`
-- [x] `minecraft:glowstone`
-- [x] `minecraft:glowstone_extra`
-- [x] `minecraft:ice_patch`
-- [x] `minecraft:ice_spike`
+- [~] `minecraft:flower_cherry`
+- [~] `minecraft:flower_default`
+- [~] `minecraft:flower_flower_forest`
+- [~] `minecraft:flower_forest_flowers`
+- [~] `minecraft:flower_meadow`
+- [~] `minecraft:flower_pale_garden`
+- [~] `minecraft:flower_plains`
+- [~] `minecraft:flower_swamp`
+- [~] `minecraft:flower_warm`
+- [~] `minecraft:forest_flowers`
+- [~] `minecraft:forest_rock`
+- [~] `minecraft:fossil_lower`
+- [~] `minecraft:fossil_upper`
+- [~] `minecraft:freeze_top_layer`
+- [~] `minecraft:glow_lichen`
+- [~] `minecraft:glowstone`
+- [~] `minecraft:glowstone_extra`
+- [~] `minecraft:ice_patch`
+- [~] `minecraft:ice_spike`
 - [~] `minecraft:iceberg_blue`
 - [~] `minecraft:iceberg_packed`
-- [x] `minecraft:kelp_cold`
-- [x] `minecraft:kelp_warm`
-- [x] `minecraft:lake_lava_surface`
-- [x] `minecraft:lake_lava_underground`
-- [x] `minecraft:large_basalt_columns`
+- [~] `minecraft:kelp_cold`
+- [~] `minecraft:kelp_warm`
+- [~] `minecraft:lake_lava_surface`
+- [~] `minecraft:lake_lava_underground`
+- [~] `minecraft:large_basalt_columns`
 - [~] `minecraft:large_dripstone`
-- [x] `minecraft:lush_caves_ceiling_vegetation`
-- [x] `minecraft:lush_caves_clay`
-- [x] `minecraft:lush_caves_vegetation`
+- [~] `minecraft:lush_caves_ceiling_vegetation`
+- [~] `minecraft:lush_caves_clay`
+- [~] `minecraft:lush_caves_vegetation`
 - [~] `minecraft:monster_room`
 - [~] `minecraft:monster_room_deep`
-- [x] `minecraft:mushroom_island_vegetation`
-- [x] `minecraft:nether_sprouts`
-- [x] `minecraft:ore_ancient_debris_large`
-- [x] `minecraft:ore_andesite_lower`
-- [x] `minecraft:ore_andesite_upper`
-- [x] `minecraft:ore_blackstone`
-- [x] `minecraft:ore_clay`
-- [x] `minecraft:ore_coal_lower`
-- [x] `minecraft:ore_coal_upper`
-- [x] `minecraft:ore_copper`
-- [x] `minecraft:ore_copper_large`
-- [x] `minecraft:ore_debris_small`
-- [x] `minecraft:ore_diamond`
-- [x] `minecraft:ore_diamond_buried`
-- [x] `minecraft:ore_diamond_large`
-- [x] `minecraft:ore_diamond_medium`
-- [x] `minecraft:ore_diorite_lower`
-- [x] `minecraft:ore_diorite_upper`
-- [x] `minecraft:ore_dirt`
-- [x] `minecraft:ore_emerald`
-- [x] `minecraft:ore_gold`
-- [x] `minecraft:ore_gold_deltas`
-- [x] `minecraft:ore_gold_extra`
-- [x] `minecraft:ore_gold_lower`
-- [x] `minecraft:ore_gold_nether`
-- [x] `minecraft:ore_granite_lower`
-- [x] `minecraft:ore_granite_upper`
-- [x] `minecraft:ore_gravel`
-- [x] `minecraft:ore_gravel_nether`
-- [x] `minecraft:ore_infested`
-- [x] `minecraft:ore_iron_middle`
-- [x] `minecraft:ore_iron_small`
-- [x] `minecraft:ore_iron_upper`
-- [x] `minecraft:ore_lapis`
-- [x] `minecraft:ore_lapis_buried`
-- [x] `minecraft:ore_magma`
-- [x] `minecraft:ore_quartz_deltas`
-- [x] `minecraft:ore_quartz_nether`
-- [x] `minecraft:ore_redstone`
-- [x] `minecraft:ore_redstone_lower`
-- [x] `minecraft:ore_soul_sand`
-- [x] `minecraft:ore_tuff`
-- [x] `minecraft:pale_garden_flowers`
-- [x] `minecraft:pale_garden_vegetation`
-- [x] `minecraft:pale_moss_patch`
-- [x] `minecraft:patch_berry_common`
-- [x] `minecraft:patch_berry_rare`
-- [x] `minecraft:patch_bush`
-- [x] `minecraft:patch_cactus_decorated`
-- [x] `minecraft:patch_cactus_desert`
-- [x] `minecraft:patch_crimson_roots`
-- [x] `minecraft:patch_dead_bush`
-- [x] `minecraft:patch_dead_bush_2`
-- [x] `minecraft:patch_dead_bush_badlands`
-- [x] `minecraft:patch_dry_grass_badlands`
-- [x] `minecraft:patch_dry_grass_desert`
-- [x] `minecraft:patch_fire`
-- [x] `minecraft:patch_firefly_bush_near_water`
-- [x] `minecraft:patch_firefly_bush_near_water_swamp`
-- [x] `minecraft:patch_firefly_bush_swamp`
-- [x] `minecraft:patch_grass_badlands`
-- [x] `minecraft:patch_grass_forest`
-- [x] `minecraft:patch_grass_jungle`
-- [x] `minecraft:patch_grass_meadow`
-- [x] `minecraft:patch_grass_normal`
-- [x] `minecraft:patch_grass_plain`
-- [x] `minecraft:patch_grass_savanna`
-- [x] `minecraft:patch_grass_taiga`
-- [x] `minecraft:patch_grass_taiga_2`
-- [x] `minecraft:patch_large_fern`
-- [x] `minecraft:patch_leaf_litter`
-- [x] `minecraft:patch_melon`
-- [x] `minecraft:patch_melon_sparse`
-- [x] `minecraft:patch_pumpkin`
-- [x] `minecraft:patch_soul_fire`
-- [x] `minecraft:patch_sugar_cane`
-- [x] `minecraft:patch_sugar_cane_badlands`
-- [x] `minecraft:patch_sugar_cane_desert`
-- [x] `minecraft:patch_sugar_cane_swamp`
-- [x] `minecraft:patch_sunflower`
-- [x] `minecraft:patch_tall_grass`
-- [x] `minecraft:patch_tall_grass_2`
-- [x] `minecraft:patch_waterlily`
+- [~] `minecraft:mushroom_island_vegetation`
+- [~] `minecraft:nether_sprouts`
+- [~] `minecraft:ore_ancient_debris_large`
+- [~] `minecraft:ore_andesite_lower`
+- [~] `minecraft:ore_andesite_upper`
+- [~] `minecraft:ore_blackstone`
+- [~] `minecraft:ore_clay`
+- [~] `minecraft:ore_coal_lower`
+- [~] `minecraft:ore_coal_upper`
+- [~] `minecraft:ore_copper`
+- [~] `minecraft:ore_copper_large`
+- [~] `minecraft:ore_debris_small`
+- [~] `minecraft:ore_diamond`
+- [~] `minecraft:ore_diamond_buried`
+- [~] `minecraft:ore_diamond_large`
+- [~] `minecraft:ore_diamond_medium`
+- [~] `minecraft:ore_diorite_lower`
+- [~] `minecraft:ore_diorite_upper`
+- [~] `minecraft:ore_dirt`
+- [~] `minecraft:ore_emerald`
+- [~] `minecraft:ore_gold`
+- [~] `minecraft:ore_gold_deltas`
+- [~] `minecraft:ore_gold_extra`
+- [~] `minecraft:ore_gold_lower`
+- [~] `minecraft:ore_gold_nether`
+- [~] `minecraft:ore_granite_lower`
+- [~] `minecraft:ore_granite_upper`
+- [~] `minecraft:ore_gravel`
+- [~] `minecraft:ore_gravel_nether`
+- [~] `minecraft:ore_infested`
+- [~] `minecraft:ore_iron_middle`
+- [~] `minecraft:ore_iron_small`
+- [~] `minecraft:ore_iron_upper`
+- [~] `minecraft:ore_lapis`
+- [~] `minecraft:ore_lapis_buried`
+- [~] `minecraft:ore_magma`
+- [~] `minecraft:ore_quartz_deltas`
+- [~] `minecraft:ore_quartz_nether`
+- [~] `minecraft:ore_redstone`
+- [~] `minecraft:ore_redstone_lower`
+- [~] `minecraft:ore_soul_sand`
+- [~] `minecraft:ore_tuff`
+- [~] `minecraft:pale_garden_flowers`
+- [~] `minecraft:pale_garden_vegetation`
+- [~] `minecraft:pale_moss_patch`
+- [~] `minecraft:patch_berry_common`
+- [~] `minecraft:patch_berry_rare`
+- [~] `minecraft:patch_bush`
+- [~] `minecraft:patch_cactus_decorated`
+- [~] `minecraft:patch_cactus_desert`
+- [~] `minecraft:patch_crimson_roots`
+- [~] `minecraft:patch_dead_bush`
+- [~] `minecraft:patch_dead_bush_2`
+- [~] `minecraft:patch_dead_bush_badlands`
+- [~] `minecraft:patch_dry_grass_badlands`
+- [~] `minecraft:patch_dry_grass_desert`
+- [~] `minecraft:patch_fire`
+- [~] `minecraft:patch_firefly_bush_near_water`
+- [~] `minecraft:patch_firefly_bush_near_water_swamp`
+- [~] `minecraft:patch_firefly_bush_swamp`
+- [~] `minecraft:patch_grass_badlands`
+- [~] `minecraft:patch_grass_forest`
+- [~] `minecraft:patch_grass_jungle`
+- [~] `minecraft:patch_grass_meadow`
+- [~] `minecraft:patch_grass_normal`
+- [~] `minecraft:patch_grass_plain`
+- [~] `minecraft:patch_grass_savanna`
+- [~] `minecraft:patch_grass_taiga`
+- [~] `minecraft:patch_grass_taiga_2`
+- [~] `minecraft:patch_large_fern`
+- [~] `minecraft:patch_leaf_litter`
+- [~] `minecraft:patch_melon`
+- [~] `minecraft:patch_melon_sparse`
+- [~] `minecraft:patch_pumpkin`
+- [~] `minecraft:patch_soul_fire`
+- [~] `minecraft:patch_sugar_cane`
+- [~] `minecraft:patch_sugar_cane_badlands`
+- [~] `minecraft:patch_sugar_cane_desert`
+- [~] `minecraft:patch_sugar_cane_swamp`
+- [~] `minecraft:patch_sunflower`
+- [~] `minecraft:patch_tall_grass`
+- [~] `minecraft:patch_tall_grass_2`
+- [~] `minecraft:patch_waterlily`
 - [~] `minecraft:pointed_dripstone`
-- [x] `minecraft:red_mushroom_nether`
-- [x] `minecraft:red_mushroom_normal`
-- [x] `minecraft:red_mushroom_old_growth`
-- [x] `minecraft:red_mushroom_swamp`
-- [x] `minecraft:red_mushroom_taiga`
+- [~] `minecraft:red_mushroom_nether`
+- [~] `minecraft:red_mushroom_normal`
+- [~] `minecraft:red_mushroom_old_growth`
+- [~] `minecraft:red_mushroom_swamp`
+- [~] `minecraft:red_mushroom_taiga`
 - [~] `minecraft:rooted_azalea_tree`
 - [~] `minecraft:sculk_patch_deep_dark`
-- [x] `minecraft:sculk_vein`
-- [x] `minecraft:sea_pickle`
-- [x] `minecraft:seagrass_cold`
-- [x] `minecraft:seagrass_deep`
-- [x] `minecraft:seagrass_deep_cold`
-- [x] `minecraft:seagrass_deep_warm`
-- [x] `minecraft:seagrass_normal`
-- [x] `minecraft:seagrass_river`
-- [x] `minecraft:seagrass_swamp`
-- [x] `minecraft:seagrass_warm`
-- [x] `minecraft:small_basalt_columns`
-- [x] `minecraft:spore_blossom`
-- [x] `minecraft:spring_closed`
-- [x] `minecraft:spring_closed_double`
-- [x] `minecraft:spring_delta`
-- [x] `minecraft:spring_lava`
-- [x] `minecraft:spring_lava_frozen`
-- [x] `minecraft:spring_open`
-- [x] `minecraft:spring_water`
+- [~] `minecraft:sculk_vein`
+- [~] `minecraft:sea_pickle`
+- [~] `minecraft:seagrass_cold`
+- [~] `minecraft:seagrass_deep`
+- [~] `minecraft:seagrass_deep_cold`
+- [~] `minecraft:seagrass_deep_warm`
+- [~] `minecraft:seagrass_normal`
+- [~] `minecraft:seagrass_river`
+- [~] `minecraft:seagrass_swamp`
+- [~] `minecraft:seagrass_warm`
+- [~] `minecraft:small_basalt_columns`
+- [~] `minecraft:spore_blossom`
+- [~] `minecraft:spring_closed`
+- [~] `minecraft:spring_closed_double`
+- [~] `minecraft:spring_delta`
+- [~] `minecraft:spring_lava`
+- [~] `minecraft:spring_lava_frozen`
+- [~] `minecraft:spring_open`
+- [~] `minecraft:spring_water`
 - [~] `minecraft:trees_badlands`
 - [~] `minecraft:trees_birch`
 - [~] `minecraft:trees_birch_and_oak_leaf_litter`
@@ -339,80 +339,80 @@
 - [~] `minecraft:trees_windswept_forest`
 - [~] `minecraft:trees_windswept_hills`
 - [~] `minecraft:trees_windswept_savanna`
-- [x] `minecraft:twisting_vines`
-- [x] `minecraft:underwater_magma`
-- [x] `minecraft:vines`
-- [x] `minecraft:void_start_platform`
-- [x] `minecraft:warm_ocean_vegetation`
-- [x] `minecraft:warped_forest_vegetation`
-- [x] `minecraft:warped_fungi`
-- [x] `minecraft:weeping_vines`
-- [x] `minecraft:wildflowers_birch_forest`
-- [x] `minecraft:wildflowers_meadow`
+- [~] `minecraft:twisting_vines`
+- [~] `minecraft:underwater_magma`
+- [~] `minecraft:vines`
+- [~] `minecraft:void_start_platform`
+- [~] `minecraft:warm_ocean_vegetation`
+- [~] `minecraft:warped_forest_vegetation`
+- [~] `minecraft:warped_fungi`
+- [~] `minecraft:weeping_vines`
+- [~] `minecraft:wildflowers_birch_forest`
+- [~] `minecraft:wildflowers_meadow`
 
 ## 5. 实体类型（158）
 
 生物类型只标记“基础实体已接入”，不表示完整原版 AI。特殊实体按当前代码路径标记。
 
-- [x] `minecraft:acacia_boat`（船基础路径）
-- [x] `minecraft:acacia_chest_boat`（箱子船基础路径）
+- [~] `minecraft:acacia_boat`（船基础路径）
+- [~] `minecraft:acacia_chest_boat`（箱子船基础路径）
 - [~] `minecraft:allay`（基础生物实体/AI 为简化版）
 - [ ] `minecraft:area_effect_cloud`（仅在注册表中，未实现实体路径）
 - [~] `minecraft:armadillo`（基础生物实体/AI 为简化版）
 - [~] `minecraft:armor_stand`（基础生物实体/AI 为简化版）
-- [x] `minecraft:arrow`（箭矢基础路径）
+- [~] `minecraft:arrow`（箭矢基础路径）
 - [~] `minecraft:axolotl`（基础生物实体/AI 为简化版）
-- [x] `minecraft:bamboo_chest_raft`（箱子竹筏基础路径）
-- [x] `minecraft:bamboo_raft`（竹筏基础路径）
+- [~] `minecraft:bamboo_chest_raft`（箱子竹筏基础路径）
+- [~] `minecraft:bamboo_raft`（竹筏基础路径）
 - [~] `minecraft:bat`（基础生物实体/AI 为简化版）
 - [~] `minecraft:bee`（基础生物实体/AI 为简化版）
-- [x] `minecraft:birch_boat`（船基础路径）
-- [x] `minecraft:birch_chest_boat`（箱子船基础路径）
+- [~] `minecraft:birch_boat`（船基础路径）
+- [~] `minecraft:birch_chest_boat`（箱子船基础路径）
 - [~] `minecraft:blaze`（基础生物实体/AI 为简化版）
 - [ ] `minecraft:block_display`（仅在注册表中，未实现实体路径）
 - [~] `minecraft:bogged`（基础生物实体/AI 为简化版）
 - [~] `minecraft:breeze`（基础生物实体/AI 为简化版）
-- [x] `minecraft:breeze_wind_charge`（风弹基础路径）
+- [~] `minecraft:breeze_wind_charge`（风弹基础路径）
 - [~] `minecraft:camel`（基础生物实体/AI 为简化版）
 - [ ] `minecraft:camel_husk`（仅在注册表中，未实现实体路径）
 - [~] `minecraft:cat`（基础生物实体/AI 为简化版）
 - [~] `minecraft:cave_spider`（基础生物实体/AI 为简化版）
-- [x] `minecraft:cherry_boat`（船基础路径）
-- [x] `minecraft:cherry_chest_boat`（箱子船基础路径）
-- [x] `minecraft:chest_minecart`（箱子矿车基础路径）
+- [~] `minecraft:cherry_boat`（船基础路径）
+- [~] `minecraft:cherry_chest_boat`（箱子船基础路径）
+- [~] `minecraft:chest_minecart`（箱子矿车基础路径）
 - [~] `minecraft:chicken`（基础生物实体/AI 为简化版）
 - [~] `minecraft:cod`（基础生物实体/AI 为简化版）
-- [x] `minecraft:command_block_minecart`（命令方块矿车基础路径）
+- [~] `minecraft:command_block_minecart`（命令方块矿车基础路径）
 - [ ] `minecraft:copper_golem`（仅在注册表中，未实现实体路径）
 - [~] `minecraft:cow`（基础生物实体/AI 为简化版）
 - [ ] `minecraft:creaking`（仅在注册表中，未实现实体路径）
 - [~] `minecraft:creeper`（基础生物实体/AI 为简化版）
-- [x] `minecraft:dark_oak_boat`（船基础路径）
-- [x] `minecraft:dark_oak_chest_boat`（箱子船基础路径）
+- [~] `minecraft:dark_oak_boat`（船基础路径）
+- [~] `minecraft:dark_oak_chest_boat`（箱子船基础路径）
 - [~] `minecraft:dolphin`（基础生物实体/AI 为简化版）
 - [~] `minecraft:donkey`（基础生物实体/AI 为简化版）
 - [ ] `minecraft:dragon_fireball`（仅在注册表中，未实现实体路径）
 - [~] `minecraft:drowned`（基础生物实体/AI 为简化版）
 - [ ] `minecraft:egg`（仅在注册表中，未实现实体路径）
 - [~] `minecraft:elder_guardian`（基础生物实体/AI 为简化版）
-- [x] `minecraft:end_crystal`（末地水晶基础路径）
-- [x] `minecraft:ender_dragon`（末影龙基础路径）
-- [x] `minecraft:ender_pearl`（末影珍珠基础路径）
+- [~] `minecraft:end_crystal`（末地水晶基础路径）
+- [~] `minecraft:ender_dragon`（末影龙基础路径）
+- [~] `minecraft:ender_pearl`（末影珍珠基础路径）
 - [~] `minecraft:enderman`（基础生物实体/AI 为简化版）
 - [~] `minecraft:endermite`（基础生物实体/AI 为简化版）
 - [ ] `minecraft:entity_type`（仅在注册表中，未实现实体路径）
 - [~] `minecraft:evoker`（基础生物实体/AI 为简化版）
 - [ ] `minecraft:evoker_fangs`（仅在注册表中，未实现实体路径）
 - [ ] `minecraft:experience_bottle`（仅在注册表中，未实现实体路径）
-- [x] `minecraft:experience_orb`（经验球基础路径）
+- [~] `minecraft:experience_orb`（经验球基础路径）
 - [ ] `minecraft:eye_of_ender`（仅在注册表中，未实现实体路径）
 - [ ] `minecraft:falling_block`（仅在注册表中，未实现实体路径）
-- [x] `minecraft:fireball`（大火球基础路径）
+- [~] `minecraft:fireball`（大火球基础路径）
 - [ ] `minecraft:firework_rocket`（仅在注册表中，未实现实体路径）
 - [ ] `minecraft:fishing_bobber`（仅在注册表中，未实现实体路径）
 - [~] `minecraft:fox`（基础生物实体/AI 为简化版）
 - [~] `minecraft:frog`（基础生物实体/AI 为简化版）
-- [x] `minecraft:furnace_minecart`（熔炉矿车基础路径）
+- [~] `minecraft:furnace_minecart`（熔炉矿车基础路径）
 - [~] `minecraft:ghast`（基础生物实体/AI 为简化版）
 - [ ] `minecraft:giant`（仅在注册表中，未实现实体路径）
 - [ ] `minecraft:glow_item_frame`（仅在注册表中，未实现实体路径）
@@ -421,38 +421,38 @@
 - [~] `minecraft:guardian`（基础生物实体/AI 为简化版）
 - [ ] `minecraft:happy_ghast`（仅在注册表中，未实现实体路径）
 - [~] `minecraft:hoglin`（基础生物实体/AI 为简化版）
-- [x] `minecraft:hopper_minecart`（漏斗矿车基础路径）
+- [~] `minecraft:hopper_minecart`（漏斗矿车基础路径）
 - [~] `minecraft:horse`（基础生物实体/AI 为简化版）
 - [~] `minecraft:husk`（基础生物实体/AI 为简化版）
 - [ ] `minecraft:illusioner`（仅在注册表中，未实现实体路径）
 - [ ] `minecraft:interaction`（仅在注册表中，未实现实体路径）
 - [~] `minecraft:iron_golem`（基础生物实体/AI 为简化版）
-- [x] `minecraft:item`（掉落物实体基础路径）
+- [~] `minecraft:item`（掉落物实体基础路径）
 - [ ] `minecraft:item_display`（仅在注册表中，未实现实体路径）
-- [x] `minecraft:item_frame`（物品展示框基础路径）
-- [x] `minecraft:jungle_boat`（船基础路径）
-- [x] `minecraft:jungle_chest_boat`（箱子船基础路径）
+- [~] `minecraft:item_frame`（物品展示框基础路径）
+- [~] `minecraft:jungle_boat`（船基础路径）
+- [~] `minecraft:jungle_chest_boat`（箱子船基础路径）
 - [ ] `minecraft:leash_knot`（仅在注册表中，未实现实体路径）
-- [x] `minecraft:lightning_bolt`（闪电基础路径）
-- [x] `minecraft:lingering_potion`（滞留药水基础路径）
+- [~] `minecraft:lightning_bolt`（闪电基础路径）
+- [~] `minecraft:lingering_potion`（滞留药水基础路径）
 - [~] `minecraft:llama`（基础生物实体/AI 为简化版）
-- [x] `minecraft:llama_spit`（羊驼唾液基础路径）
+- [~] `minecraft:llama_spit`（羊驼唾液基础路径）
 - [~] `minecraft:magma_cube`（基础生物实体/AI 为简化版）
-- [x] `minecraft:mangrove_boat`（船基础路径）
-- [x] `minecraft:mangrove_chest_boat`（箱子船基础路径）
+- [~] `minecraft:mangrove_boat`（船基础路径）
+- [~] `minecraft:mangrove_chest_boat`（箱子船基础路径）
 - [ ] `minecraft:mannequin`（仅在注册表中，未实现实体路径）
 - [ ] `minecraft:marker`（仅在注册表中，未实现实体路径）
-- [x] `minecraft:minecart`（矿车基础路径）
+- [~] `minecraft:minecart`（矿车基础路径）
 - [~] `minecraft:mooshroom`（基础生物实体/AI 为简化版）
 - [~] `minecraft:mule`（基础生物实体/AI 为简化版）
 - [ ] `minecraft:nautilus`（仅在注册表中，未实现实体路径）
-- [x] `minecraft:oak_boat`（船基础路径）
-- [x] `minecraft:oak_chest_boat`（箱子船基础路径）
+- [~] `minecraft:oak_boat`（船基础路径）
+- [~] `minecraft:oak_chest_boat`（箱子船基础路径）
 - [~] `minecraft:ocelot`（基础生物实体/AI 为简化版）
 - [ ] `minecraft:ominous_item_spawner`（仅在注册表中，未实现实体路径）
 - [ ] `minecraft:painting`（仅在注册表中，未实现实体路径）
-- [x] `minecraft:pale_oak_boat`（船基础路径）
-- [x] `minecraft:pale_oak_chest_boat`（箱子船基础路径）
+- [~] `minecraft:pale_oak_boat`（船基础路径）
+- [~] `minecraft:pale_oak_chest_boat`（箱子船基础路径）
 - [~] `minecraft:panda`（基础生物实体/AI 为简化版）
 - [ ] `minecraft:parched`（仅在注册表中，未实现实体路径）
 - [~] `minecraft:parrot`（基础生物实体/AI 为简化版）
@@ -461,7 +461,7 @@
 - [~] `minecraft:piglin`（基础生物实体/AI 为简化版）
 - [~] `minecraft:piglin_brute`（基础生物实体/AI 为简化版）
 - [~] `minecraft:pillager`（基础生物实体/AI 为简化版）
-- [x] `minecraft:player`（基础玩家实体基础路径）
+- [~] `minecraft:player`（基础玩家实体基础路径）
 - [~] `minecraft:polar_bear`（基础生物实体/AI 为简化版）
 - [~] `minecraft:pufferfish`（基础生物实体/AI 为简化版）
 - [~] `minecraft:rabbit`（基础生物实体/AI 为简化版）
@@ -474,25 +474,25 @@
 - [~] `minecraft:skeleton`（基础生物实体/AI 为简化版）
 - [~] `minecraft:skeleton_horse`（基础生物实体/AI 为简化版）
 - [~] `minecraft:slime`（基础生物实体/AI 为简化版）
-- [x] `minecraft:small_fireball`（小火球基础路径）
+- [~] `minecraft:small_fireball`（小火球基础路径）
 - [~] `minecraft:sniffer`（基础生物实体/AI 为简化版）
 - [~] `minecraft:snow_golem`（基础生物实体/AI 为简化版）
-- [x] `minecraft:snowball`（雪球基础路径）
-- [x] `minecraft:spawner_minecart`（刷怪笼矿车基础路径）
+- [~] `minecraft:snowball`（雪球基础路径）
+- [~] `minecraft:spawner_minecart`（刷怪笼矿车基础路径）
 - [ ] `minecraft:spectral_arrow`（仅在注册表中，未实现实体路径）
 - [~] `minecraft:spider`（基础生物实体/AI 为简化版）
-- [x] `minecraft:splash_potion`（喷溅药水基础路径）
-- [x] `minecraft:spruce_boat`（船基础路径）
-- [x] `minecraft:spruce_chest_boat`（箱子船基础路径）
+- [~] `minecraft:splash_potion`（喷溅药水基础路径）
+- [~] `minecraft:spruce_boat`（船基础路径）
+- [~] `minecraft:spruce_chest_boat`（箱子船基础路径）
 - [~] `minecraft:squid`（基础生物实体/AI 为简化版）
 - [~] `minecraft:stray`（基础生物实体/AI 为简化版）
 - [~] `minecraft:strider`（基础生物实体/AI 为简化版）
 - [~] `minecraft:tadpole`（基础生物实体/AI 为简化版）
 - [ ] `minecraft:text_display`（仅在注册表中，未实现实体路径）
-- [x] `minecraft:tnt`（点燃的 TNT基础路径）
-- [x] `minecraft:tnt_minecart`（TNT 矿车基础路径）
+- [~] `minecraft:tnt`（点燃的 TNT基础路径）
+- [~] `minecraft:tnt_minecart`（TNT 矿车基础路径）
 - [~] `minecraft:trader_llama`（基础生物实体/AI 为简化版）
-- [x] `minecraft:trident`（三叉戟基础路径）
+- [~] `minecraft:trident`（三叉戟基础路径）
 - [~] `minecraft:tropical_fish`（基础生物实体/AI 为简化版）
 - [~] `minecraft:turtle`（基础生物实体/AI 为简化版）
 - [~] `minecraft:vex`（基础生物实体/AI 为简化版）
@@ -504,7 +504,7 @@
 - [~] `minecraft:witch`（基础生物实体/AI 为简化版）
 - [~] `minecraft:wither`（基础生物实体/AI 为简化版）
 - [~] `minecraft:wither_skeleton`（基础生物实体/AI 为简化版）
-- [x] `minecraft:wither_skull`（凋灵头颅基础路径）
+- [~] `minecraft:wither_skull`（凋灵头颅基础路径）
 - [~] `minecraft:wolf`（基础生物实体/AI 为简化版）
 - [~] `minecraft:zoglin`（基础生物实体/AI 为简化版）
 - [~] `minecraft:zombie`（基础生物实体/AI 为简化版）
@@ -515,18 +515,18 @@
 
 ## 6. 方块、物品、配方与组件
 
-- [x] 方块注册表：1166 个方块、全部方块状态 ID、碰撞形状、硬度/爆炸抗性/光照基础表
-- [x] 物品注册表：1505 个物品、堆叠上限、食物、工具、护甲、附魔能力、修复材料
+- [~] 方块注册表：1166 个方块、全部方块状态 ID、碰撞形状、硬度/爆炸抗性/光照基础表
+- [~] 物品注册表：1505 个物品、堆叠上限、食物、工具、护甲、附魔能力、修复材料
 - [~] 方块特殊行为：容器、红石、流体、作物、门/床/活塞/侦测器等已有大量实现；未逐方块验收
 - [~] 物品组件：自定义名、耐久、附魔、药水、容器内容、纹饰等尚未完整持久化/转移
-- [x] 合成/烧炼/切石/锻造配方：基础配方书 1470 条
+- [~] 合成/烧炼/切石/锻造配方：基础配方书 1470 条
 - [~] 特殊配方：修复、药箭、transmute、烟花、装饰罐 pattern 等仍有缺口
-- [x] 酿造、附魔、铁砧、砂轮、切石机、锻造台基础路径
+- [~] 酿造、附魔、铁砧、砂轮、切石机、锻造台基础路径
 - [~] 漏斗矿车/箱子矿车/箱子船与实体容器联动
 
 ## 7. 游戏系统
 
-- [x] **协议与注册表同步**：23 个同步注册表、标签、Known Packs
+- [~] **协议与注册表同步**：23 个同步注册表、标签、Known Packs
 - [~] **区块格式与持久化**：region/sidecar、实体、玩家、结构持久化；强杀一致性待验证
 - [~] **光照与天空**：方块光/天空光基础；客户端边界与跳变待验证
 - [~] **实体追踪**：范围同步、生成/移除；特殊实体覆盖不完整
@@ -552,7 +552,7 @@
 - [ ] geode/iceberg/dripstone/sculk/root system/monster room/end spike 逐方块参考
 - [ ] 1.21.11 新实体：camel_husk、copper_golem、creaking、happy_ghast、mannequin、parched、zombie_nautilus 等
 - [ ] 特殊实体：画、发光物品展示框、区域效果云、唤魔者尖牙、龙息弹、末影之眼、经验瓶、拴绳结、显示实体等
-- [x] 末地补充：龙蛋受击瞬移、末地水晶物品放置、潜影贝开壳射击与漂浮、
+- [~] 末地补充：龙蛋受击瞬移、末地水晶物品放置、潜影贝开壳射击与漂浮、
       末地水晶 BeamTarget 同步、末影龙简化俯冲、折跃门外岛落点
 - [ ] 方块特殊行为/物品组件/配方书解锁/绊线/移动活塞/流体等级
 - [ ] 真实客户端、Linux race、2 小时稳定性、100 次重连、磁盘故障注入
@@ -571,12 +571,12 @@
 | `minecraft:block_entity_type` | 49 | `[~]` 方块实体类型已映射 |
 | `minecraft:menu` | 25 | `[~]` GUI 菜单基础路径 |
 | `minecraft:mob_effect` | 40 | `[~]` 效果注册与主要逻辑 |
-| `minecraft:sound_event` | 1838 | `[x]` 注册/同步与常用音效 |
+| `minecraft:sound_event` | 1838 | `[~]` 注册/同步与常用音效 |
 | `minecraft:enchantment` | 43 | `[~]` 注册与主要附魔 |
-| 同步注册表 | 23 个 | `[x]` Registry Data 与 Update Tags |
+| 同步注册表 | 23 个 | `[~]` Registry Data 与 Update Tags |
 
 ## 10. 统计口径
 
 - 群系、结构、placed_feature、实体名称来自 `internal/world/vanilla/data` 与官方注册表生成文件。
 - “官方数量”是 1.21.11 注册表/内置数据条目数；不等于全部都已有完整原版行为。
-- 只有 `[x]` 且经过测试的内容才可在发布说明中称为完成。
+- 只有 `[~]` 且经过测试的内容才可在发布说明中称为完成。
