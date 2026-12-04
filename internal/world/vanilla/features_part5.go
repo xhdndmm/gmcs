@@ -95,39 +95,57 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 			if decorator.provider == nil {
 				continue
 			}
-			radius := decorator.radius
-			if radius <= 0 {
-				radius = 2
+			// 原版 PlaceOnGroundDecorator 以最低树干层的 log 包围盒为基础，
+			// 横向扩展 radius、纵向扩展 height，然后每个 try 采样目标点。
+			logs := treeLogPositions(chunk, configuration, x, y, z, height)
+			if len(logs) == 0 {
+				continue
 			}
+			lowestY := logs[0].y
+			for _, log := range logs[1:] {
+				if log.y < lowestY {
+					lowestY = log.y
+				}
+			}
+			minX, maxX, minZ, maxZ := logs[0].x, logs[0].x, logs[0].z, logs[0].z
+			for _, log := range logs {
+				if log.y != lowestY {
+					continue
+				}
+				minX = minInt(minX, log.x)
+				maxX = maxInt(maxX, log.x)
+				minZ = minInt(minZ, log.z)
+				maxZ = maxInt(maxZ, log.z)
+			}
+			radius := maxInt(decorator.radius, 0)
+			vertical := maxInt(decorator.height, 0)
 			tries := decorator.tries
 			if tries <= 0 {
-				tries = 64
+				tries = 128
 			}
+			width := maxX - minX + 2*radius + 1
+			depth := maxZ - minZ + 2*radius + 1
 			for attempt := 0; attempt < tries; attempt++ {
-				tx := x + random.nextIntBounded(radius*2+1) - radius
-				tz := z + random.nextIntBounded(radius*2+1) - radius
-				ty := y
-				if decorator.height > 0 {
-					ty += random.nextIntBounded(decorator.height*2+1) - decorator.height
-				}
-				if !chunk.InRange(tx, ty+1, tz) || !treeCanReplace(chunk.BlockAt(tx, ty+1, tz)) {
+				tx := minX - radius + random.nextIntBounded(width)
+				tz := minZ - radius + random.nextIntBounded(depth)
+				ty := lowestY - vertical + random.nextIntBounded(2*vertical+1)
+				targetY := ty + 1
+				if !chunk.InRange(tx, targetY, tz) {
 					continue
 				}
-				ground := chunk.BlockAt(tx, ty, tz)
-				if !isSolidBlock(ground) || isLeafBlock(ground.Name) ||
-					strings.HasSuffix(ground.Name, "_log") || strings.HasSuffix(ground.Name, "_wood") {
-					// 树叶/原木不是 ground 支撑面；在采样前排除，避免为了让
-					// leaf_litter 落在树冠/树干上而额外消耗随机数。
+				above := chunk.BlockAt(tx, targetY, tz)
+				// fcx 的 predicate 只接受空气或已有 leaf_litter；不能复用
+				// treeCanReplace（它会接受花草，导致额外采样随机数）。
+				if !above.IsAir() && above.Name != "minecraft:leaf_litter" {
 					continue
 				}
-				// 原版 place_on_ground 的 attemptToPlaceBlockAbove 会检查目标
-				// 方块能否存活；不能只检查下方“非空气”。否则 leaf_litter 会
-				// 被放到树叶/原木等非地面方块顶上，表现为悬空落叶。
-				state := decorator.provider.sample(random)
-				if !simpleBlockCanSurvive(chunk, state, tx, ty+1, tz) {
+				if !simpleBlockCanSurvive(chunk, SurfaceBlock{Name: "minecraft:leaf_litter"}, tx, targetY, tz) {
 					continue
 				}
-				chunk.SetBlock(tx, ty+1, tz, state)
+				if chunkHeightmap(chunk, tx, tz, "OCEAN_FLOOR") > targetY {
+					continue
+				}
+				chunk.SetBlock(tx, targetY, tz, decorator.provider.sample(random))
 			}
 		case "minecraft:attached_to_leaves":
 			if decorator.provider == nil || len(decorator.directions) == 0 {
