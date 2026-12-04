@@ -583,3 +583,15 @@ func TestBeardifierForChunkRequiresStructures(t *testing.T) {
 		t.Fatal("关闭结构时不应生成 Beardifier")
 	}
 }
+
+// TestStructureGenerationRandomUsesLargeFeatureSeed 锁定结构起点选择随机流：
+// 原版 Structure.GenerationContext.makeRandom 只使用 worldSeed + 结构起点
+// 区块坐标，不混入结构集 salt/坐标哈希。村庄参考区块 (-136,73) 的权重选择
+// 必须落在最后一个 village_taiga 候选；旧实现会先选中 village_plains。
+func TestStructureGenerationRandomUsesLargeFeatureSeed(t *testing.T) {
+	random := newLegacyRandom(0)
+	random.setLargeFeatureSeed(4321, -136, 73)
+	if got := random.nextIntBounded(5); got != 4 {
+		t.Fatalf("结构选择随机值 = %d, want 4", got)
+	}
+}
