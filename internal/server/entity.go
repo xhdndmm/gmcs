@@ -696,6 +696,11 @@ type mob struct {
 	Split bool
 	// Saddle 表示猪已装备鞍（仅 mobPig 使用）。
 	Saddle bool
+	// Tamed/Sitting 是可驯服生物（猫/狼/鹦鹉/豹猫）的 TamableAnimal 状态；
+	// Owner 是最近一次驯服它的玩家名（用于简单归属持久化）。
+	Tamed   bool
+	Sitting bool
+	Owner   string
 	// Passenger 是坐在该生物上的玩家（当前用于可骑乘的猪）。
 	Passenger *session
 	// Equipment 是生物的 6 个装备槽（协议顺序；自然生成时随机装备）。

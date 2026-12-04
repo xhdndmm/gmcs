@@ -232,6 +232,10 @@ const (
 // 2=sleeping 等，对应 1.21.11 Pose 枚举的协议序号）。
 const EntityMetadataPoseIndex = 6
 
+// EntityMetadataTamableFlagsIndex 是 TamableAnimal 的 flags 元数据索引
+// （1=sitting，4=tamed）；猫/狼/鹦鹉等驯服状态使用。
+const EntityMetadataTamableFlagsIndex = 17
+
 // EntityMetadataPlayerMainHandIndex 是玩家主手字段（索引 15）。
 // 1.21.11 的 HumanoidArm 是枚举序列化器（类型 38），不是 byte。
 const EntityMetadataPlayerMainHandIndex = 15

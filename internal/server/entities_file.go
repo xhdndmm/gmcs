@@ -211,6 +211,10 @@ type mobRecord struct {
 	Size int `json:"size,omitempty"`
 	// Saddle 是猪是否已装备鞍。
 	Saddle bool `json:"saddle,omitempty"`
+	// Tamed/Sitting/Owner 是可驯服生物的持久化状态。
+	Tamed   bool   `json:"tamed,omitempty"`
+	Sitting bool   `json:"sitting,omitempty"`
+	Owner   string `json:"owner,omitempty"`
 	// Equipment 是生物装备槽（协议顺序 0–5）。
 	Equipment []playerItem `json:"equipment,omitempty"`
 }
@@ -283,6 +287,9 @@ func (s *Server) saveEntities() error {
 			EggTicks:      m.EggTicks,
 			Size:          m.Size,
 			Saddle:        m.Saddle,
+			Tamed:         m.Tamed,
+			Sitting:       m.Sitting,
+			Owner:         m.Owner,
 			Equipment:     storedMobEquipment(m),
 		})
 	}

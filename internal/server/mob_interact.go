@@ -169,8 +169,23 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	consumed := false
 	var barter *item.Stack
 
+	// 可驯服生物：喂食对应标签物品，1/3 概率驯服并同步 flags。
+	if !m.Tamed && isTamableMob(m.Kind) {
+		tag := mobTameFoodTag(m.Kind)
+		if tag != "" && registry.ItemInTag(tag, held.ItemID) {
+			if s.nextRandom()%3 == 0 {
+				m.Tamed = true
+				m.Sitting = false
+				m.Owner = player.name
+				packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataTamableFlagsIndex, 4))
+			}
+			consumed = true
+		}
+	}
 	// 马铠/狼铠/羊驼地毯：放入 body 装备槽并同步 Set Equipment。
-	if !m.Baby && mobBodyEquipmentAllowed(m.Kind, held) {
+	if consumed {
+		// 驯服食物已消费，跳过后续食物/繁殖分支。
+	} else if !m.Baby && mobBodyEquipmentAllowed(m.Kind, held) {
 		m.Equipment[protocol.EquipmentBody] = held
 		packets = append(packets, mobEquipmentPacket(m))
 		consumed = true

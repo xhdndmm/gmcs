@@ -531,6 +531,32 @@ func isRideableMob(kind mobKind) bool {
 // 的绝对值：24000 tick = 20 分钟）。
 const mobBabyGrowTicks = 24000
 
+// isTamableMob 报告生物是否使用 TamableAnimal flags（猫/狼/鹦鹉/豹猫）。
+func isTamableMob(kind mobKind) bool {
+	switch kind {
+	case mobWolf, mobCat, mobOcelot, mobParrot:
+		return true
+	default:
+		return false
+	}
+}
+
+// mobTameFoodTag 返回驯服食物标签。
+func mobTameFoodTag(kind mobKind) string {
+	switch kind {
+	case mobWolf:
+		return "minecraft:wolf_food"
+	case mobCat:
+		return "minecraft:cat_food"
+	case mobOcelot:
+		return "minecraft:ocelot_food"
+	case mobParrot:
+		return "minecraft:parrot_food"
+	default:
+		return ""
+	}
+}
+
 // pigSaddleMetadata 返回猪鞍的 Set Entity Data 包（Saddle 为 VarInt 0/1）。
 func pigSaddleMetadata(id int32, saddled bool) []byte {
 	value := int32(0)
@@ -554,6 +580,16 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if m.Kind == mobPig && m.Saddle {
 		packets = append(packets, pigSaddleMetadata(m.ID, true))
+	}
+	if isTamableMob(m.Kind) {
+		var flags byte
+		if m.Sitting {
+			flags |= 1
+		}
+		if m.Tamed {
+			flags |= 4
+		}
+		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataTamableFlagsIndex, flags))
 	}
 	if equipment := mobEquipmentPacket(m); equipment != nil {
 		packets = append(packets, equipment)

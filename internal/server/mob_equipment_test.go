@@ -67,3 +67,22 @@ func TestMobBodyEquipmentSlot(t *testing.T) {
 		t.Fatal("body slot 6 missing from equipment packet")
 	}
 }
+
+func TestTamableMobMetadata(t *testing.T) {
+	if !isTamableMob(mobWolf) || !isTamableMob(mobCat) || !isTamableMob(mobParrot) {
+		t.Fatal("tamable mob classification missing")
+	}
+	m := &mob{ID: 92, Kind: mobWolf, Tamed: true, Sitting: true}
+	packet := protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataTamableFlagsIndex, 5)
+	_ = packet
+	packets := mobMetadataPackets(m)
+	found := false
+	for _, p := range packets {
+		if len(p) > 3 && p[2] == protocol.EntityMetadataTamableFlagsIndex {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("tamable metadata packet missing")
+	}
+}
