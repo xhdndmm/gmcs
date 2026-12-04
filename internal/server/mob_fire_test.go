@@ -288,3 +288,25 @@ func TestPlayerIgnitesInFire(t *testing.T) {
 		t.Fatalf("入水后玩家着火 tick = %d, want 0", ticks)
 	}
 }
+
+// TestPowderSnowExtinguishesFire 验证细雪与入水一样会熄灭玩家着火状态。
+func TestPowderSnowExtinguishesFire(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "SnowFire")
+	player := findSession(t, instance, "SnowFire")
+	x, y, z, _, _ := player.playerPosition()
+	powder, err := registry.BlockStateID("minecraft:powder_snow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !instance.testWorld().SetBlock(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)), powder) {
+		t.Fatal("放置细雪失败")
+	}
+	player.fireTicks.Store(100)
+	instance.tickPlayerEnvironment([]*session{player})
+	if ticks := player.fireTicks.Load(); ticks != 0 {
+		t.Fatalf("细雪中玩家着火 tick = %d, want 0", ticks)
+	}
+}

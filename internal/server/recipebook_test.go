@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
@@ -47,9 +48,12 @@ func TestRecipeBookDataBuilt(t *testing.T) {
 		t.Fatal("配方书未构建")
 	}
 	wantEntries := len(registry.ShapedRecipes) + len(registry.ShapelessRecipes) +
-		len(registry.CookingRecipes) + len(registry.SmithingTransformRecipes)
+		len(registry.CookingRecipes) + len(registry.SmithingTransformRecipes) + book.specialEntryCount
 	if len(book.entries) != wantEntries {
 		t.Fatalf("配方书条目 = %d, want %d", len(book.entries), wantEntries)
+	}
+	if book.specialEntryCount != 9 {
+		t.Fatalf("特殊配方显示条目 = %d, want 9", book.specialEntryCount)
 	}
 	// 合成条目必须指向有效的配方表下标。
 	for i, entry := range book.entries {
@@ -267,6 +271,112 @@ func TestUpdateRecipesPropertySets(t *testing.T) {
 	for name, count := range want {
 		if sets[name] != count {
 			t.Fatalf("属性集 %s 物品数 = %d, want %d", name, sets[name], count)
+		}
+	}
+}
+
+func findSpecialDisplayID(t *testing.T, book *recipeBook, specialIndex int32) int32 {
+	t.Helper()
+	for displayID, ref := range book.entries {
+		if ref.kind == bookSpecial && ref.index == specialIndex {
+			return int32(displayID)
+		}
+	}
+	t.Fatalf("未找到 specialIndex=%d 的配方书显示", specialIndex)
+	return -1
+}
+
+// TestRecipeBookPlaceSpecialFireworkStar 验证特殊配方（火药 + 染料 →
+// 烟火之星）现在也能通过配方书点击自动摆料，而不是只能手动摆放。
+func TestRecipeBookPlaceSpecialFireworkStar(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.GameMode = "creative"
+	instance, conn := joinServer(t, cfg, "SpecialBook")
+
+	gunpowderID, err := registry.ItemID("minecraft:gunpowder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	redDyeID, err := registry.ItemID("minecraft:red_dye")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultID, err := registry.ItemID("minecraft:firework_star")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// specialBookDisplays 中第 7 条（索引 6）是 firework_star。
+	displayID := findSpecialDisplayID(t, instance.recipeBook, 6)
+
+	sendSetCreativeSlot(t, conn, 0, gunpowderID, 1)
+	sendSetCreativeSlot(t, conn, 1, redDyeID, 1)
+	sendPlaceRecipe(t, conn, protocol.PlayerInventoryWindowID, displayID, false)
+	processBarrier(t, conn)
+
+	player := activeSession(t, instance, "SpecialBook")
+	grid := player.invCraftState().gridSnapshot()
+	if len(grid) < 2 || grid[0].ItemID != gunpowderID || grid[0].Count != 1 {
+		t.Fatalf("特殊配方第一个格子 = %+v，want 火药 x1", grid[0])
+	}
+	if grid[1].ItemID != redDyeID || grid[1].Count != 1 {
+		t.Fatalf("特殊配方第二个格子 = %+v，want 红色染料 x1", grid[1])
+	}
+	backing := craftSlotBacking{player: player, state: player.invCraftState(), windowZero: true}
+	if result := backing.resultOf(nil); result.ItemID != resultID || result.Count != 1 {
+		t.Fatalf("特殊配方结果 = %+v，want 烟火之星 x1", result)
+	}
+}
+
+// TestRecipeBookPlaceSmithing 验证锻造台窗口点击配方书会把模板/基底/添加物
+// 放入三个输入槽，而不是静默失败。
+func TestRecipeBookPlaceSmithing(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.GameMode = "creative"
+	instance, conn := joinServer(t, cfg, "SmithingBook")
+
+	var displayID int32 = -1
+	var recipe registry.SmithingTransformRecipe
+	for id, ref := range instance.recipeBook.entries {
+		if ref.kind != bookSmithing || int(ref.index) < 0 || int(ref.index) >= len(registry.SmithingTransformRecipes) {
+			continue
+		}
+		recipe = registry.SmithingTransformRecipes[ref.index]
+		if len(recipe.Template) > 0 && len(recipe.Base) > 0 && len(recipe.Addition) > 0 {
+			displayID = int32(id)
+			break
+		}
+	}
+	if displayID < 0 {
+		t.Fatal("未找到可用的锻造配方书条目")
+	}
+
+	x, y, z := placeMenuBlock(t, instance, "minecraft:smithing_table")
+	sendUseItemOn(t, conn, x, y, z, 1)
+	windowID, _ := openScreen(t, conn)
+	_ = expectPlayPacket(t, conn, protocol.PlayPacketIDContainerSetContent)
+
+	player := activeSession(t, instance, "SmithingBook")
+	player.inventory.Set(9, itemStackFor(recipe.Template[0], 1))
+	player.inventory.Set(10, itemStackFor(recipe.Base[0], 1))
+	player.inventory.Set(11, itemStackFor(recipe.Addition[0], 1))
+	sendPlaceRecipe(t, conn, windowID, displayID, false)
+	processBarrier(t, conn)
+
+	state := player.getSmithing()
+	if state == nil {
+		t.Fatal("锻造台窗口未打开")
+	}
+	state.mu.Lock()
+	got := [3]item.Stack{state.inputs[0], state.inputs[1], state.inputs[2]}
+	state.mu.Unlock()
+	want := [3]int32{recipe.Template[0], recipe.Base[0], recipe.Addition[0]}
+	for i := range got {
+		if got[i].ItemID != want[i] || got[i].Count != 1 {
+			t.Fatalf("锻造输入槽 %d = %+v，want item=%d x1", i, got[i], want[i])
 		}
 	}
 }

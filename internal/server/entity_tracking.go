@@ -234,6 +234,8 @@ func (s *Server) tickEntityTracking(players []*session) {
 	orbs := scratch.trackOrbs[:0]
 	frames := scratch.trackFrames[:0]
 	dragons := scratch.trackDragons[:0]
+	crystals := scratch.trackCrystals[:0]
+	vehicles := scratch.trackVehicles[:0]
 	defer func() {
 		scratch.trackAdds = adds
 		scratch.trackRemoves = removes
@@ -245,6 +247,8 @@ func (s *Server) tickEntityTracking(players []*session) {
 		scratch.trackOrbs = orbs
 		scratch.trackFrames = frames
 		scratch.trackDragons = dragons
+		scratch.trackCrystals = crystals
+		scratch.trackVehicles = vehicles
 	}()
 
 	s.entityMu.Lock()
@@ -291,6 +295,17 @@ func (s *Server) tickEntityTracking(players []*session) {
 	if s.dragon != nil && !s.dragon.Dead {
 		dragons = append(dragons, s.dragon)
 		alive[s.dragon.Dim][s.dragon.ID] = trackPos{x: s.dragon.X, z: s.dragon.Z}
+	}
+	for _, crystal := range s.dragonCrystals {
+		if crystal.Dead {
+			continue
+		}
+		crystals = append(crystals, crystal)
+		alive[crystal.Dim][crystal.ID] = trackPos{x: crystal.X, z: crystal.Z}
+	}
+	for _, v := range s.vehicles {
+		vehicles = append(vehicles, v)
+		alive[v.Dim][v.ID] = trackPos{x: v.X, z: v.Z}
 	}
 
 	// 玩家快照（既是跟踪集的归属者，也是彼此可见性的“实体”来源）：
@@ -389,6 +404,25 @@ func (s *Server) tickEntityTracking(players []*session) {
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
 		}
 	}
+	for _, crystal := range crystals {
+		var p1 []byte
+		built := false
+		for i := range tracked {
+			tp := &tracked[i]
+			if tp.dim != crystal.Dim || !inTrackingRange(tp.x, tp.z, crystal.X, crystal.Z, entityTrackingRange) {
+				continue
+			}
+			if _, ok := tp.tr.ids[crystal.ID]; ok {
+				continue
+			}
+			if !built {
+				p1 = protocol.EncodeAddEntity(crystal.ID, crystal.UUID, s.endCrystalTypeID, crystal.X, crystal.Y, crystal.Z, 0, 0, 0, 0, 0)
+				built = true
+			}
+			tp.tr.ids[crystal.ID] = struct{}{}
+			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
+		}
+	}
 	for _, frame := range frames {
 		var p1, p2 []byte
 		built := false
@@ -435,6 +469,25 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 		}
 	}
+	for _, v := range vehicles {
+		var p1 []byte
+		built := false
+		for i := range tracked {
+			tp := &tracked[i]
+			if tp.dim != v.Dim || !inTrackingRange(tp.x, tp.z, v.X, v.Z, entityTrackingRange) {
+				continue
+			}
+			if _, ok := tp.tr.ids[v.ID]; ok {
+				continue
+			}
+			if !built {
+				p1 = s.vehicleAddPacket(v)
+				built = true
+			}
+			tp.tr.ids[v.ID] = struct{}{}
+			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
+		}
+	}
 	for _, t := range tnts {
 		var p1, p2, p3 []byte
 		built := false
@@ -449,7 +502,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			if !built {
 				p1 = protocol.EncodeAddEntity(t.ID, t.UUID, s.tntTypeID, t.X, t.Y, t.Z, t.VelX, t.VelY, t.VelZ, 0, 0)
 				p2 = protocol.EncodeEntityMetadataVarInt(t.ID, 8, int32(t.Fuse))
-				p3 = protocol.EncodeEntityMetadataVarInt(t.ID, 9, int32(tntBlockState()))
+				p3 = protocol.EncodeEntityMetadataBlockState(t.ID, 9, int32(tntBlockState()))
 				built = true
 			}
 			tp.tr.ids[t.ID] = struct{}{}

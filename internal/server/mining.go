@@ -36,8 +36,8 @@ import (
 // 与概率掉落见 block_drops.go。
 //
 // 已知限制（见 docs/TODO.md）：
-//   - 挖掘疲劳/导管之力/急迫等状态效果加成未实现（无药水效果系统）；
-//   - 无出生点保护（mayInteract）与 mayBuild（冒险模式整类不支持）；
+//   - 急迫/挖掘疲劳已接入，导管之力（Conduit Power）未实现；
+//   - 无出生点保护（mayInteract）与冒险模式 mayBuild 检查；
 //   - 延迟破坏的耐久损耗由读循环在下一个数据包处补发（Tick 线程不访问物品栏）。
 
 const (
@@ -286,6 +286,7 @@ func (s *Server) removeBlockAndBroadcast(dim world.Dimension, w *world.World, x,
 	s.updateFluidsAround(dim, x, y, z)
 	// 台阶：邻居变化后重算形状（原版 StairsBlock.updateShape）。
 	s.updateStairsAround(dim, w, x, y, z)
+	s.updateRailsAround(dim, w, x, y, z)
 	s.updateLeafLitterAbove(dim, w, x, y, z)
 	// 树叶衰减：失去原木支撑的自然树叶掉落消失（原版 LeavesBlock 的 distance）。
 	s.decayLeavesAround(dim, w, x, y, z, current)

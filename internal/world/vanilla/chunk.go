@@ -16,6 +16,8 @@ type denseGrid struct {
 	originX, originY, originZ int
 	countX, countY, countZ    int
 	cellWidth, cellHeight     int
+	invCellWidth              float64
+	invCellHeight             float64
 	data                      []float64
 }
 
@@ -38,18 +40,21 @@ func (g *denseGrid) sample(ctx Context) (float64, bool) {
 	if ix >= g.countX-1 || iy >= g.countY-1 || iz >= g.countZ-1 {
 		return 0, false
 	}
-	deltaX := float64(localX-ix*g.cellWidth) / float64(g.cellWidth)
-	deltaY := float64(localY-iy*g.cellHeight) / float64(g.cellHeight)
-	deltaZ := float64(localZ-iz*g.cellWidth) / float64(g.cellWidth)
+	deltaX := float64(localX-ix*g.cellWidth) * g.invCellWidth
+	deltaY := float64(localY-iy*g.cellHeight) * g.invCellHeight
+	deltaZ := float64(localZ-iz*g.cellWidth) * g.invCellWidth
 
-	c000 := g.data[g.index(ix, iy, iz)]
-	c100 := g.data[g.index(ix+1, iy, iz)]
-	c010 := g.data[g.index(ix, iy+1, iz)]
-	c110 := g.data[g.index(ix+1, iy+1, iz)]
-	c001 := g.data[g.index(ix, iy, iz+1)]
-	c101 := g.data[g.index(ix+1, iy, iz+1)]
-	c011 := g.data[g.index(ix, iy+1, iz+1)]
-	c111 := g.data[g.index(ix+1, iy+1, iz+1)]
+	row := g.countZ
+	plane := g.countX * row
+	base := iy*plane + ix*row + iz
+	c000 := g.data[base]
+	c100 := g.data[base+row]
+	c010 := g.data[base+plane]
+	c110 := g.data[base+plane+row]
+	c001 := g.data[base+1]
+	c101 := g.data[base+row+1]
+	c011 := g.data[base+plane+1]
+	c111 := g.data[base+plane+row+1]
 
 	plane0 := lerp(deltaY, lerp(deltaX, c000, c100), lerp(deltaX, c010, c110))
 	plane1 := lerp(deltaY, lerp(deltaX, c001, c101), lerp(deltaX, c011, c111))
@@ -68,6 +73,7 @@ type ChunkSampler struct {
 	originZ   int
 	interp    []*Node
 	aquifer   *Aquifer
+	beard     *Beardifier
 }
 
 // NewChunkSampler 为指定区块预计算 lattice。返回后该 sampler 即为可用的
@@ -164,6 +170,8 @@ func (s *ChunkSampler) buildGrid(node *Node) *denseGrid {
 	grid.countZ = countZ
 	grid.cellWidth = cellWidth
 	grid.cellHeight = cellHeight
+	grid.invCellWidth = 1 / float64(cellWidth)
+	grid.invCellHeight = 1 / float64(cellHeight)
 	for iy := 0; iy < countY; iy++ {
 		y := s.setting.MinY + iy*cellHeight
 		for ix := 0; ix < countX; ix++ {
@@ -186,9 +194,19 @@ func (s *ChunkSampler) InterpolatedNodes() int {
 	return len(s.interp)
 }
 
+// SetBeard 为本次区块生成绑定结构 Beardifier；nil 表示不做结构地形偏移。
+// 与结构开始高度不同，Beardifier 只改变逐方块最终密度，不影响密度函数图本身。
+func (s *ChunkSampler) SetBeard(beard *Beardifier) {
+	s.beard = beard
+}
+
 // Density 返回 final_density 在给定坐标的取值（必须位于该区块的 x/z 范围内）。
 func (s *ChunkSampler) Density(x, y, z int) float64 {
-	return s.evaluator.Evaluate(s.evaluator.finalDensity, Context{X: x, Y: y, Z: z})
+	density := s.evaluator.Evaluate(s.evaluator.finalDensity, Context{X: x, Y: y, Z: z})
+	if s.beard != nil {
+		density += s.beard.Offset(x, y, z)
+	}
+	return density
 }
 
 // Solid 返回该坐标是否实心（final_density > 0）。

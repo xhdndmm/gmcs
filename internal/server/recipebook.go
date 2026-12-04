@@ -37,6 +37,7 @@ const (
 	bookSmoking
 	bookCampfire
 	bookSmithing
+	bookSpecial
 )
 
 // bookRecipe 是配方书条目对生成表的下标引用。
@@ -52,6 +53,10 @@ type recipeBook struct {
 	addPacket     []byte
 	// entries[displayId] = 配方引用（仅合成配方参与放置流程）。
 	entries []bookRecipe
+	// specialEntryCount 是追加在普通配方之后的特殊配方显示条目数。
+	specialEntryCount int
+	// specialTargets[bookSpecial index] 是 Place Recipe 的合成格目标。
+	specialTargets [][][]int32
 }
 
 // buildRecipeBook 构建配方书共享数据；注册表数据缺失时保持禁用。
@@ -179,6 +184,12 @@ func (s *Server) buildRecipeBook() {
 		}, protocol.RecipeCategorySmithing, bookRecipe{kind: bookSmithing, index: int32(i)}, smithingRequirements(recipe))
 	}
 
+	// 特殊配方（护甲染色/地图复制等）没有 recipe JSON 条目，单独追加显示。
+	specialDisplays := specialBookDisplays(itemID)
+	for i, entry := range specialDisplays {
+		appendAdd(entry.Display, entry.Category, bookRecipe{kind: bookSpecial, index: int32(i)}, entry.Requirements)
+	}
+
 	stonecutter := make([]protocol.StonecutterRecipeEntry, 0, len(registry.StonecuttingRecipes))
 	for _, recipe := range registry.StonecuttingRecipes {
 		stonecutter = append(stonecutter, protocol.StonecutterRecipeEntry{
@@ -194,17 +205,23 @@ func (s *Server) buildRecipeBook() {
 	}
 
 	s.recipeBook = &recipeBook{
-		updateRecipes: protocol.EncodeUpdateRecipes(propertySets, stonecutter),
-		addPacket:     protocol.EncodeRecipeBookAdd(addList, true),
-		entries:       entries,
+		updateRecipes:     protocol.EncodeUpdateRecipes(propertySets, stonecutter),
+		addPacket:         protocol.EncodeRecipeBookAdd(addList, true),
+		entries:           entries,
+		specialEntryCount: len(specialDisplays),
+		specialTargets:    make([][][]int32, len(specialDisplays)),
+	}
+	for i, entry := range specialDisplays {
+		s.recipeBook.specialTargets[i] = entry.Targets
 	}
 	slog.Info("配方书已构建",
-		"propertySets", len(propertySets), "stonecutter", len(stonecutter), "bookEntries", len(addList))
+		"propertySets", len(propertySets), "stonecutter", len(stonecutter), "bookEntries", len(addList), "specialEntries", len(specialDisplays))
 }
 
 // handlePlaceRecipe 处理 Place Recipe（配方书点击）。
 //
-// 对齐原版 1.21.2+ 语义（1.21.11 ServerPlaceRecipe / AbstractCraftingMenu 字节码）：
+// 对齐原版 1.21.2+ 语义（1.21.11 ServerPlaceRecipe / AbstractCraftingMenu 字节码）；
+// 打开熔炉类窗口时走 placeFurnaceRecipe 分支。
 //   - 现有合成格物品必须先能全部退回背包（原版 testClearGrid），否则不执行任何操作；
 //   - 原料不足（无法合成一次）时清空合成格并发送 Place Ghost Recipe，
 //     客户端会把配方以“幽灵”形式显示在合成格中；
@@ -214,12 +231,24 @@ func (s *Server) buildRecipeBook() {
 //
 // 与原版一致，本函数不自动合成：原料留在合成格，玩家自行取走产物
 // （旧实现“Shift 立即全部合成并把产物塞进背包”是 1.21.2 之前的旧行为）。
-// 仅支持合成配方（有序/无序）；烹饪/锻造/切石条目不属于合成格放置流程。
+// 支持合成配方（有序/无序）、crafting_special_*、熔炉类烹饪配方与
+// 锻造台 smithing_transform；切石/纹饰条目不属于放置流程。
 // 由会话读循环调用。
 func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, useMaxItems bool) {
 	book := s.recipeBook
 	if book == nil || displayID < 0 || int(displayID) >= len(book.entries) {
 		return
+	}
+	ref := book.entries[displayID]
+	if windowID == player.windowID {
+		if container := player.connContainer(); container != nil && container.furnace != nil {
+			s.placeFurnaceRecipe(player, container, ref, useMaxItems)
+			return
+		}
+		if player.getSmithing() != nil {
+			s.placeSmithingRecipe(player, ref)
+			return
+		}
 	}
 	var backing craftSlotBacking
 	switch {
@@ -230,7 +259,6 @@ func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, u
 	default:
 		return
 	}
-	ref := book.entries[displayID]
 	gridWidth := int(backing.state.width)
 	gridCount := backing.gridCount()
 
@@ -257,6 +285,17 @@ func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, u
 			return
 		}
 		for i, ingredient := range recipe.Ingredients {
+			targets[i] = ingredient
+		}
+	case bookSpecial:
+		if int(ref.index) < 0 || int(ref.index) >= len(book.specialTargets) {
+			return
+		}
+		special := book.specialTargets[ref.index]
+		if len(special) > gridCount {
+			return
+		}
+		for i, ingredient := range special {
 			targets[i] = ingredient
 		}
 	default:
@@ -329,6 +368,96 @@ func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, u
 	}
 
 	s.writeBackCraft(player, backing, working, gridCount)
+}
+
+// placeFurnaceRecipe 处理熔炉类窗口的配方书点击：只把匹配原料放入输入槽，
+// 不自动添加燃料，也不改动产物槽。原版 1.21.2+ 的 ServerPlaceRecipe 对
+// 处理型容器使用同一条 moveItemToGrid 路径；这里保持“普通点击放 1 个、
+// Shift 放尽可能多”的语义，避免把整栈原料误移到燃料/产物槽。
+func (s *Server) placeFurnaceRecipe(player *session, container *containerState, ref bookRecipe, useMaxItems bool) {
+	if container == nil || container.furnace == nil {
+		return
+	}
+	var recipe registry.CookingRecipe
+	switch ref.kind {
+	case bookSmelting, bookBlasting, bookSmoking, bookCampfire:
+		if int(ref.index) < 0 || int(ref.index) >= len(registry.CookingRecipes) {
+			return
+		}
+		recipe = registry.CookingRecipes[ref.index]
+	default:
+		return
+	}
+	if container.def == nil || container.def.CookKind != recipe.Kind {
+		return
+	}
+	backing := furnaceSlotBacking{player: player, state: container.furnace}
+	working := make([]item.Stack, backing.SlotCount())
+	for i := range working {
+		working[i] = backing.Get(i)
+	}
+	if !working[furnaceInputSlot].IsEmpty() && !itemIDIn(working[furnaceInputSlot].ItemID, recipe.Ingredient) {
+		return
+	}
+	amount := 1
+	if useMaxItems {
+		amount = 64
+	}
+	before := working[furnaceInputSlot]
+	placeUpTo(working, 3, len(working), recipe.Ingredient, furnaceInputSlot, amount)
+	if working[furnaceInputSlot].IsEmpty() {
+		return
+	}
+	// 没有实际移动时不刷新窗口。
+	if before.ItemID == working[furnaceInputSlot].ItemID && before.Count == working[furnaceInputSlot].Count {
+		return
+	}
+	container.furnace.mu.Lock()
+	container.furnace.slots[furnaceInputSlot] = working[furnaceInputSlot]
+	container.furnace.dirty = true
+	container.furnace.mu.Unlock()
+	for i := 3; i < len(working); i++ {
+		backing.Set(i, working[i])
+	}
+	s.sendContainerContent(player, container)
+}
+
+// placeSmithingRecipe 处理锻造台窗口的配方书点击：template/base/addition
+// 三个输入槽各放 1 个匹配物品；不自动取走结果，也不把原料放进结果槽。
+func (s *Server) placeSmithingRecipe(player *session, ref bookRecipe) {
+	if ref.kind != bookSmithing || int(ref.index) < 0 || int(ref.index) >= len(registry.SmithingTransformRecipes) {
+		return
+	}
+	state := player.getSmithing()
+	if state == nil {
+		return
+	}
+	recipe := registry.SmithingTransformRecipes[ref.index]
+	backing := smithingSlotBacking{player: player, state: state}
+	working := make([]item.Stack, backing.SlotCount())
+	for i := range working {
+		working[i] = backing.Get(i)
+	}
+	targets := [3][]int32{recipe.Template, recipe.Base, recipe.Addition}
+	for i := 0; i < 3; i++ {
+		if !working[i].IsEmpty() && !itemIDIn(working[i].ItemID, targets[i]) {
+			return
+		}
+	}
+	for i := 0; i < 3; i++ {
+		before := working[i]
+		placeUpTo(working, 4, len(working), targets[i], i, 1)
+		if before.ItemID == working[i].ItemID && before.Count == working[i].Count {
+			continue
+		}
+	}
+	for i := 0; i < 3; i++ {
+		backing.Set(i, working[i])
+	}
+	for i := 4; i < len(working); i++ {
+		backing.Set(i, working[i])
+	}
+	s.sendSmithingContent(player)
 }
 
 // itemIDIn 报告物品 ID 是否在候选集合中。

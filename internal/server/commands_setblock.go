@@ -27,7 +27,7 @@ import (
 //
 // 与原版 /setblock 的 replace 模式一样不产生掉落；新方块不会创建方块实体，
 // 旧方块实体数据会被清除。该命令主要用于本地测试。
-func (s *Server) handleSetBlockCommand(player *session, argument string) {
+func (s *Server) handleSetBlockCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) < 4 || len(fields) > 5 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/setblock <x> <y> <z> <方块状态> [replace|keep|destroy]"))
@@ -41,7 +41,7 @@ func (s *Server) handleSetBlockCommand(player *session, argument string) {
 			return
 		}
 	}
-	x, y, z, err := commandBlockPosition(player, fields[0], fields[1], fields[2])
+	x, y, z, err := commandBlockPositionFrom(source, fields[0], fields[1], fields[2])
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
 		return
@@ -56,7 +56,7 @@ func (s *Server) handleSetBlockCommand(player *session, argument string) {
 			"Y 坐标超出世界范围（%d..%d）", world.WorldMinY, world.WorldMinY+world.WorldHeight-1)))
 		return
 	}
-	dim := player.dimensionID()
+	dim := source.dim
 	w := s.worldFor(dim)
 	if w == nil {
 		player.tryWrite(protocol.EncodeSystemChat("目标维度不可用。"))
@@ -111,55 +111,21 @@ func (s *Server) handleSetBlockCommand(player *session, argument string) {
 		"已将 (%d, %d, %d) 设为 %s。", x, y, z, name)))
 }
 
-// commandBlockPosition 解析三个方块坐标。支持绝对坐标与 ~ 相对坐标；
-// ^ 局部坐标暂不支持（避免在未完整复刻旋转坐标系时给出错误结果）。
+// commandBlockPosition 解析三个方块坐标，支持绝对、~ 相对与 ^ 局部坐标。
 func commandBlockPosition(player *session, xText, yText, zText string) (int, int, int, error) {
-	px, py, pz, _, _ := player.playerPosition()
-	values := [3]int{}
-	for index, item := range []struct {
-		text string
-		base float64
-	}{
-		{xText, px},
-		{yText, py},
-		{zText, pz},
-	} {
-		value, err := commandCoordinate(item.text, item.base)
-		if err != nil {
-			return 0, 0, 0, err
-		}
-		values[index] = value
-	}
-	return values[0], values[1], values[2], nil
+	return commandBlockPositionFrom(commandSourceForSession(player), xText, yText, zText)
 }
 
-// commandCoordinate 解析单个坐标：绝对坐标或 ~ 相对坐标。
-func commandCoordinate(text string, base float64) (int, error) {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return 0, fmt.Errorf("空坐标")
+// commandBlockPositionFrom 使用指定命令来源解析方块坐标。
+func commandBlockPositionFrom(source commandSource, xText, yText, zText string) (int, int, int, error) {
+	x, y, z, err := parseCommandPositionFrom(source, xText, yText, zText)
+	if err != nil {
+		return 0, 0, 0, err
 	}
-	if strings.HasPrefix(text, "^") {
-		return 0, fmt.Errorf("暂不支持 ^ 局部坐标")
+	if x < -2147483648 || x > 2147483647 || y < -2147483648 || y > 2147483647 || z < -2147483648 || z > 2147483647 {
+		return 0, 0, 0, fmt.Errorf("坐标超出范围")
 	}
-	relative := strings.HasPrefix(text, "~")
-	if relative {
-		text = strings.TrimPrefix(text, "~")
-		if text == "" {
-			text = "0"
-		}
-	}
-	value, err := strconv.ParseFloat(text, 64)
-	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
-		return 0, fmt.Errorf("无法解析 %q", text)
-	}
-	if relative {
-		value += base
-	}
-	if value < -2147483648 || value > 2147483647 {
-		return 0, fmt.Errorf("坐标超出范围")
-	}
-	return int(math.Floor(value)), nil
+	return int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)), nil
 }
 
 // parseBlockStateSpec 解析命令中的方块状态文本，返回注册表状态 ID。

@@ -65,6 +65,8 @@ type containerState struct {
 	// brewing 非空时表示酿造台：槽位与进度由 brewingState 权威持有（与酿造 Tick 共享）。
 	brewing *brewingState
 	slots   []item.Stack
+	// vehicle 非空时表示箱子船库存（内容不写入区块方块实体）。
+	vehicle *vehicle
 	// viewers 是当前打开该容器的玩家会话。
 	viewers map[*session]struct{}
 	// closed 表示容器方块已被破坏（窗口数据不再有效）。
@@ -390,7 +392,7 @@ func (s *Server) closeContainer(player *session, sendClose bool) {
 	if sendClose {
 		player.tryWrite(protocol.EncodeContainerClose(windowID))
 	}
-	if !closed {
+	if !closed && container.vehicle == nil {
 		s.broadcastContainerAction(container, false, nil)
 	}
 }
@@ -581,6 +583,16 @@ func containerItemFromStack(stack item.Stack) world.ContainerItem {
 // flushContainer 把容器内容写回区块的方块实体并标记待保存。
 func (s *Server) flushContainer(container *containerState) {
 	container.mu.Lock()
+	if container.vehicle != nil {
+		vehicle := container.vehicle
+		storage := append([]item.Stack(nil), container.slots...)
+		container.mu.Unlock()
+		// 载具库存由 entityMu 保护（载具攻击/持久化路径也读取它）。
+		s.entityMu.Lock()
+		vehicle.Storage = storage
+		s.entityMu.Unlock()
+		return
+	}
 	items := make([]world.ContainerItem, len(container.slots))
 	for i, stack := range container.slots {
 		items[i] = containerItemFromStack(stack)
@@ -791,9 +803,9 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 			s.closeContainer(player, true)
 			return
 		}
-		// 距离校验：离开容器过远时关闭窗口（原版 ChestMenu.stillValid →
-		// Container.stillValidBlockEntity → isWithinBlockInteractionRange(pos, 4.0)）。
-		if !player.withinContainerReach(container.pos[0], container.pos[1], container.pos[2]) {
+		// 箱子船没有方块；窗口只要求载具仍存在。方块容器继续做距离校验。
+		if container.vehicle == nil &&
+			!player.withinContainerReach(container.pos[0], container.pos[1], container.pos[2]) {
 			s.closeContainer(player, true)
 			return
 		}

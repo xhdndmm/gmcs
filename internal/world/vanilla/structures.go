@@ -237,7 +237,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 
 // applyStructures 在区块生成末尾放置结构。当前支持 jigsaw 结构；
 // 要塞/矿洞/末地城的专用生成器尚未接入。
-func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource) {
+func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource, skipTerrainAdaptation bool) {
 	if !r.structuresEnabled {
 		return
 	}
@@ -283,7 +283,9 @@ func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource) {
 						placeStructureBlocks(chunk, piece)
 						continue
 					}
-					adaptStructureTerrain(chunk, piece)
+					if !skipTerrainAdaptation {
+						adaptStructureTerrain(chunk, piece)
+					}
 					random := newLegacyRandom(r.seed + int64(piece.origin[0])*31 + int64(piece.origin[1])*17 + int64(piece.origin[2])*13)
 					placeTemplate(chunk, piece.template, piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
 				}
@@ -365,13 +367,26 @@ func (r *structureRuntime) SetStructureCacheDir(dir string) {
 
 func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int, biomes *BiomeSource, router *Router) *structureStart {
 	set := r.sets[setIndex]
-	random := newLegacyRandom(seed + int64(set.Salt) + int64(originX)*17 + int64(originZ)*31)
-	choice := chooseWeightedStructure(set.Structures, random)
-	if choice == "" {
-		return nil
+	// 原版 Structure.GenerationContext.makeRandom 用 new WorldgenRandom(
+	// new LegacyRandomSource(0L))，再 setLargeFeatureSeed(worldSeed, chunkX,
+	// chunkZ)；set.Salt 只参与结构起点网格的哈希，不能再次混入这里。
+	random := newLegacyRandom(0)
+	random.setLargeFeatureSeed(seed, originX, originZ)
+	choice := ""
+	var def structureDefinition
+	ok := false
+	remaining := append([]weightedStructure(nil), set.Structures...)
+	for len(remaining) > 0 {
+		index := chooseWeightedStructureIndex(remaining, random)
+		choice = remaining[index].Name
+		remaining = append(remaining[:index], remaining[index+1:]...)
+		def, ok = r.defs[choice]
+		if ok && r.biomeAllowed(def, biomes, originX*16+8, originZ*16+8) {
+			break
+		}
+		choice = ""
 	}
-	def, ok := r.defs[choice]
-	if !ok || !r.biomeAllowed(def, biomes, originX*16+8, originZ*16+8) {
+	if choice == "" {
 		return nil
 	}
 	if def.Type == "minecraft:end_city" {
@@ -386,6 +401,10 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	if def.Type != "minecraft:jigsaw" || def.StartPool == "" {
 		return nil
 	}
+	// 原版每个候选结构都使用独立的 GenerationContext 随机流；结构集
+	// 候选选择消耗的随机数不能污染起点模板和旋转。
+	random = newLegacyRandom(0)
+	random.setLargeFeatureSeed(seed, originX, originZ)
 	pool := def.StartPool
 	element, ok := r.choosePoolElement(pool, random)
 	if !ok {
@@ -399,7 +418,9 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	mirror := random.nextIntBounded(2) == 0
 	startX := originX*16 + 8
 	startZ := originZ*16 + 8
-	startY := r.startHeight(router, def, startX, startZ)
+	// 原版 JigsawStructure 用 getFirstFreeHeight 投影到 WORLD_SURFACE_WG，
+	// 高度图值之上还有一格自由空间；少了这一格整个村庄会下沉。
+	startY := r.startHeight(router, def, startX, startZ) + 1
 	if startY < -64 {
 		startY = -64
 	}
@@ -443,6 +464,12 @@ func makePiece(runtime *structureRuntime, name string, template *structureTempla
 	template = runtime.applyProcessorList(template, processors, random)
 	piece := structurePiece{name: name, template: template, templateName: name, processors: processors, origin: [3]int{originX, originY, originZ}, rotation: rotation, mirror: mirror, size: transformedSize(template.Size, rotation)}
 	jigsaws := template.jigsawBlocks()
+	// 原版 StructurePoolElement.getShuffledJigsawBlocks 先按随机顺序打乱，
+	// 再按 selection_priority 稳定排序；随机消耗顺序会影响后续连接展开。
+	for i := len(jigsaws) - 1; i > 0; i-- {
+		j := random.nextIntBounded(i + 1)
+		jigsaws[i], jigsaws[j] = jigsaws[j], jigsaws[i]
+	}
 	sort.SliceStable(jigsaws, func(i, j int) bool {
 		return jigsaws[i].SelectionPriority > jigsaws[j].SelectionPriority
 	})
@@ -520,10 +547,17 @@ func withinCenter(origin [3]int, size [3]int, center [3]int, def structureDefini
 	return dx*dx+dz*dz <= limit*limit
 }
 
+func structurePieceSize(piece structurePiece) [3]int {
+	if piece.template != nil {
+		return transformedSize(piece.template.Size, piece.rotation)
+	}
+	return piece.size
+}
+
 func overlapsAny(piece structurePiece, pieces []structurePiece) bool {
-	size := transformedSize(piece.template.Size, piece.rotation)
+	size := structurePieceSize(piece)
 	for _, other := range pieces {
-		otherSize := transformedSize(other.template.Size, other.rotation)
+		otherSize := structurePieceSize(other)
 		if piece.origin[0] < other.origin[0]+otherSize[0] && piece.origin[0]+size[0] > other.origin[0] &&
 			piece.origin[1] < other.origin[1]+otherSize[1] && piece.origin[1]+size[1] > other.origin[1] &&
 			piece.origin[2] < other.origin[2]+otherSize[2] && piece.origin[2]+size[2] > other.origin[2] {
@@ -678,7 +712,13 @@ func (r *structureRuntime) endCityFatTower(start *structureStart, add func(strin
 		return
 	}
 	piece := add("minecraft:end_city/fat_tower_base", parent, [3]int{-3, 4, -3}, rotation)
+	if piece == nil {
+		return
+	}
 	piece = add("minecraft:end_city/fat_tower_middle", piece, [3]int{0, 4, 0}, rotation)
+	if piece == nil {
+		return
+	}
 	for i := 0; i < 2 && random.nextIntBounded(3) != 0; i++ {
 		piece = add("minecraft:end_city/fat_tower_middle", piece, [3]int{0, 8, 0}, rotation)
 		if piece == nil {
@@ -801,6 +841,24 @@ func (r *structureRuntime) biomeAllowed(def structureDefinition, biomes *BiomeSo
 		}
 	}
 	return false
+}
+
+func chooseWeightedStructureIndex(entries []weightedStructure, random *legacyRandom) int {
+	total := 0
+	for _, entry := range entries {
+		total += entry.Weight
+	}
+	if total <= 0 {
+		return 0
+	}
+	value := random.nextIntBounded(total)
+	for i, entry := range entries {
+		if value < entry.Weight {
+			return i
+		}
+		value -= entry.Weight
+	}
+	return len(entries) - 1
 }
 
 func chooseWeightedStructure(entries []weightedStructure, random *legacyRandom) string {

@@ -294,23 +294,19 @@ func TestCrossbowFiresArrow(t *testing.T) {
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
 	cfg.StartingItems = config.StringList{"minecraft:crossbow*1", "minecraft:arrow*16"}
-	instance, _ := joinServer(t, cfg, "Crossbow")
+	instance, conn := joinServer(t, cfg, "Crossbow")
 	player := findSession(t, instance, "Crossbow")
 	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
 	player.setPlayerPosition(spawnX, spawnY, spawnZ, 0, 0)
 
-	instance.handleUseItem(player, 0)
-	if !player.crossbowCharging {
-		t.Fatal("crossbow did not start charging")
-	}
-	player.crossbowStart = time.Now().Add(-2 * time.Second)
-	instance.releaseUseItem(player)
-	instance.entityMu.Lock()
-	count := len(instance.arrows)
-	instance.entityMu.Unlock()
-	if count != 1 {
-		t.Fatalf("crossbow arrows = %d, want 1", count)
-	}
+	sendUseItem(t, conn)
+	time.Sleep(1300 * time.Millisecond)
+	sendPlayerActionSeq(t, conn, 5, 0, 0, 0, 0, 0)
+	waitFor(t, func() bool {
+		instance.entityMu.Lock()
+		defer instance.entityMu.Unlock()
+		return len(instance.arrows) == 1
+	}, "crossbow did not fire")
 	arrowSlot := findArrowSlot(player)
 	if arrowSlot < 0 || player.inventory.Get(arrowSlot).Count != 15 {
 		t.Fatalf("arrow count after shot = %d", player.inventory.Get(arrowSlot).Count)
@@ -323,16 +319,21 @@ func TestPlayerThrowsTrident(t *testing.T) {
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
 	cfg.StartingItems = config.StringList{"minecraft:trident*1"}
-	instance, _ := joinServer(t, cfg, "TridentThrower")
+	instance, conn := joinServer(t, cfg, "TridentThrower")
 	if instance.tridentTypeID == 0 {
 		t.Skip("trident entity type missing")
 	}
 	player := findSession(t, instance, "TridentThrower")
 	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
 	player.setPlayerPosition(spawnX, spawnY, spawnZ, 0, 0)
-	instance.handleUseItem(player, 0)
-	player.tridentStart = time.Now().Add(-2 * time.Second)
-	instance.releaseUseItem(player)
+	sendUseItem(t, conn)
+	time.Sleep(1100 * time.Millisecond)
+	sendPlayerActionSeq(t, conn, 5, 0, 0, 0, 0, 0)
+	waitFor(t, func() bool {
+		instance.entityMu.Lock()
+		defer instance.entityMu.Unlock()
+		return len(instance.arrows) == 1
+	}, "trident was not thrown")
 	instance.entityMu.Lock()
 	var projectile *arrowEntity
 	for _, a := range instance.arrows {

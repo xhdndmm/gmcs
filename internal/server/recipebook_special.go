@@ -1,0 +1,136 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import "gmcs/internal/protocol"
+
+// 特殊合成配方（crafting_special_*）在配方书中的显示条目。
+//
+// 1.21.11 的配方书由服务端下发“配方显示”而不是让客户端从注册表推导；
+// 这些特殊配方没有数据驱动的 recipe JSON 条目，原先不会出现在配方书。
+// 这里为每个已实现的特殊配方提供一条近似显示：
+//   - 原料使用常见代表物品（染料列出全部 16 色；护甲/旗帜等使用白色基础物品）；
+//   - 结果使用基础物品，带组件的实际结果仍由合成格结算；
+//   - 点击特殊配方会通过 Targets 自动摆放原料（护甲染色/旗帜类使用更宽的
+//     候选物品集合），客户端仍可手动调整。
+//
+// 显示数据不参与服务端匹配，纯 UI 元数据。
+
+type specialBookDisplay struct {
+	Display      protocol.RecipeDisplay
+	Category     int32
+	Requirements [][]int32
+	// Targets 是 Place Recipe 的合成格目标；通常与 Requirements 相同，
+	// 护甲染色/旗帜复制等配方可使用更宽的候选物品集合。
+	Targets [][]int32
+}
+
+func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
+	ids := func(names ...string) []int32 {
+		out := make([]int32, 0, len(names))
+		for _, name := range names {
+			if id := itemID(name); id > 0 {
+				out = append(out, id)
+			}
+		}
+		return out
+	}
+	one := func(name string) []int32 { return ids(name) }
+	dyes := func() []int32 {
+		names := make([]string, 0, len(dyeColorNames))
+		for _, name := range dyeColorNames {
+			names = append(names, name)
+		}
+		return ids(names...)
+	}
+	shapeless := func(result string, count int32, ingredients ...[]int32) specialBookDisplay {
+		return specialBookDisplay{
+			Display: protocol.RecipeDisplay{
+				Type: protocol.RecipeDisplayCraftingShapeless, Ingredients: ingredients,
+				ResultItem: itemID(result), ResultCount: count,
+				CraftingStation: itemID("minecraft:crafting_table"),
+			},
+			Category: protocol.RecipeCategoryCraftingMisc, Requirements: ingredients,
+			Targets: ingredients,
+		}
+	}
+	shaped := func(result string, count int32, width, height int32, ingredients [][]int32) specialBookDisplay {
+		return specialBookDisplay{
+			Display: protocol.RecipeDisplay{
+				Type: protocol.RecipeDisplayCraftingShaped, Width: width, Height: height,
+				Ingredients: ingredients, ResultItem: itemID(result), ResultCount: count,
+				CraftingStation: itemID("minecraft:crafting_table"),
+			},
+			Category: protocol.RecipeCategoryCraftingMisc, Requirements: ingredients,
+			Targets: ingredients,
+		}
+	}
+	leatherHelmet := one("minecraft:leather_helmet")
+	banner := one("minecraft:white_banner")
+	shield := one("minecraft:shield")
+	writtenBook := one("minecraft:written_book")
+	bookAndQuill := one("minecraft:writable_book")
+	filledMap := one("minecraft:filled_map")
+	emptyMap := one("minecraft:map")
+	paper := one("minecraft:paper")
+	gunpowder := one("minecraft:gunpowder")
+	fireworkStar := one("minecraft:firework_star")
+	allLeatherArmor := ids(
+		"minecraft:leather_helmet", "minecraft:leather_chestplate",
+		"minecraft:leather_leggings", "minecraft:leather_boots",
+	)
+	allBanners := ids(
+		"minecraft:white_banner", "minecraft:orange_banner", "minecraft:magenta_banner",
+		"minecraft:light_blue_banner", "minecraft:yellow_banner", "minecraft:lime_banner",
+		"minecraft:pink_banner", "minecraft:gray_banner", "minecraft:light_gray_banner",
+		"minecraft:cyan_banner", "minecraft:purple_banner", "minecraft:blue_banner",
+		"minecraft:brown_banner", "minecraft:green_banner", "minecraft:red_banner",
+		"minecraft:black_banner",
+	)
+
+	entries := []specialBookDisplay{
+		shapeless("minecraft:leather_helmet", 1, leatherHelmet, dyes()),
+		shapeless("minecraft:white_banner", 1, banner, banner),
+		shapeless("minecraft:shield", 1, shield, banner),
+		shapeless("minecraft:written_book", 1, writtenBook, bookAndQuill),
+		shapeless("minecraft:filled_map", 2, filledMap, emptyMap),
+		// 地图缩放：3×3 纸包围地图。
+		shaped("minecraft:filled_map", 1, 3, 3, [][]int32{
+			paper, paper, paper,
+			paper, filledMap, paper,
+			paper, paper, paper,
+		}),
+		shapeless("minecraft:firework_star", 1, gunpowder, dyes()),
+		shapeless("minecraft:firework_star", 1, fireworkStar, dyes()),
+		shapeless("minecraft:firework_rocket", 3, paper, gunpowder, fireworkStar),
+	}
+	// 护甲染色接受任意皮革护甲，旗帜复制/盾牌装饰接受任意颜色旗帜。
+	if len(allLeatherArmor) > 0 {
+		entries[0].Targets[0] = allLeatherArmor
+	}
+	if len(allBanners) > 0 {
+		entries[1].Targets[0] = allBanners
+		entries[1].Targets[1] = allBanners
+		entries[2].Targets[1] = allBanners
+	}
+	// 结果或必要原料缺失时跳过，避免客户端解码到 itemId=0。
+	out := entries[:0]
+	for _, entry := range entries {
+		if entry.Display.ResultItem <= 0 {
+			continue
+		}
+		valid := true
+		for _, ingredient := range entry.Targets {
+			if len(ingredient) == 0 {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			out = append(out, entry)
+		}
+	}
+	return out
+}

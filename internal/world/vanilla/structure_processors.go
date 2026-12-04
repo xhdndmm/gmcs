@@ -75,7 +75,7 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 	if err := json.Unmarshal(raw, &encoded); err != nil {
 		return template
 	}
-	clone := &structureTemplate{Size: template.Size, Palette: template.Palette, Blocks: append([]templateBlock(nil), template.Blocks...)}
+	clone := &structureTemplate{Size: template.Size, Palette: append([]SurfaceBlock(nil), template.Palette...), Blocks: append([]templateBlock(nil), template.Blocks...)}
 	for _, processor := range encoded.Processors {
 		switch qualify(processor.Type) {
 		case "minecraft:block_rot":

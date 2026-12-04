@@ -185,6 +185,10 @@ func joinAt(t *testing.T, cfg config.Config, addr, name string, observers ...fun
 			replyKeepAlive(t, conn, payload)
 			continue
 		}
+		// 玩家基础元数据（主手/吸收/分数）可在生命值包之后到达。
+		if id == protocol.PlayPacketIDEntityMetadata {
+			continue
+		}
 		if id == protocol.PlayPacketIDUpdateTime {
 			expectPlayPacketObserved(t, conn, protocol.PlayPacketIDSetExperience, observe)
 			break

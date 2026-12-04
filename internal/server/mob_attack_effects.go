@@ -43,6 +43,8 @@ func mobAttackEffectFor(kind mobKind, difficulty uint8) (mobAttackEffect, bool) 
 			id:       registry.MobEffectHunger,
 			duration: int32(140 * difficultySpecialMultiplier(difficulty)),
 		}, true
+	case mobBee:
+		return mobAttackEffect{id: registry.MobEffectPoison, duration: 10 * 20}, true
 	case mobWitherSkeleton:
 		// WitherSkeleton.doHurtTarget：命中施加 200 tick（10 秒）凋零 I。
 		return mobAttackEffect{id: registry.MobEffectWither, duration: 200}, true
@@ -71,8 +73,23 @@ func hoglinKnockback(randomHorizontal, randomVertical float64) (horizontal, vert
 
 // mobNeutralUntilProvoked 报告生物是否在被激怒前保持中立。
 // 当前实现猪灵：未被玩家攻击时不主动索敌（未模拟金装/以物易物）。
+var mobNeutralKinds = [mobKindCount]bool{
+	mobPiglin:          true,
+	mobZombifiedPiglin: true,
+	mobIronGolem:       true,
+	mobSnowGolem:       true,
+	mobBee:             true,
+	mobGoat:            true,
+	mobLlama:           true,
+	mobPanda:           true,
+	mobPolarBear:       true,
+	mobWolf:            true,
+}
+
+// mobNeutralUntilProvoked 通过查表判断生物是否在被攻击前保持中立，
+// 避免每只生物每 tick 走长布尔比较链。
 func mobNeutralUntilProvoked(kind mobKind) bool {
-	return kind == mobPiglin || kind == mobZombifiedPiglin
+	return kind < mobKindCount && mobNeutralKinds[kind]
 }
 
 // playerWearsGoldArmor 报告玩家四个盔甲槽中是否有金质装备。
@@ -91,6 +108,12 @@ func playerWearsGoldArmor(player *session) bool {
 // 原版猪灵不会攻击至少穿戴一件金质盔甲的玩家（未激怒时）。
 func mobIgnoresPlayer(m *mob, player *session) bool {
 	return m.Kind == mobPiglin && !m.Angry && playerWearsGoldArmor(player)
+}
+
+// mobMissesInvisiblePlayer 近似原版 Invisibility 的索敌规则：隐身玩家
+// 在 2 格内仍会被发现，距离更远时不会成为新的 AI 目标。
+func mobMissesInvisiblePlayer(player *session, distance float64) bool {
+	return distance > 2 && player.hasEffect(registry.MobEffectInvisibility)
 }
 
 // alertPiglinGroupLocked 让 8 格内的同类猪灵/僵尸猪灵一起激怒。

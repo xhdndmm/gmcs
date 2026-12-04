@@ -236,7 +236,7 @@ func TestMobKindsTableValid(t *testing.T) {
 	for kind := mobKind(0); kind < mobKindCount; kind++ {
 		stats := mobKinds[kind]
 		if stats.name == "" || stats.health <= 0 ||
-			(!stats.stationary && (stats.walkSpeed <= 0 || (stats.spawnWeight <= 0 && kind != mobZombifiedPiglin && kind != mobPiglinBrute && kind != mobBogged && kind != mobWitch && kind != mobPillager && kind != mobVindicator))) ||
+			(!stats.stationary && (stats.walkSpeed <= 0 || (stats.spawnWeight <= 0 && kind != mobZombifiedPiglin && kind != mobPiglinBrute && kind != mobBogged && kind != mobWitch && kind != mobPillager && kind != mobVindicator && kind != mobWarden && kind != mobBreeze && kind != mobEvoker && kind != mobRavager && kind != mobWither && kind != mobElderGuardian && kind != mobPhantom && kind != mobVex && kind != mobIronGolem && kind != mobSnowGolem && kind != mobBee && kind != mobFox && kind != mobGoat && kind != mobLlama && kind != mobDolphin && kind != mobPanda && kind != mobPolarBear && kind != mobWolf))) ||
 			stats.hurtSound == "" || stats.deathSound == "" {
 			t.Errorf("mobKinds[%d] invalid: %+v", kind, stats)
 		}
@@ -251,8 +251,8 @@ func TestMobKindsTableValid(t *testing.T) {
 			t.Errorf("hostile mob %v needs a follow range", stats.name)
 		}
 	}
-	if mobKindCount != 35 {
-		t.Fatalf("expected 35 mob kinds, got %d", mobKindCount)
+	if mobKindCount != 53 {
+		t.Fatalf("expected 53 mob kinds, got %d", mobKindCount)
 	}
 }
 
@@ -443,7 +443,7 @@ func TestExplosionDamagesMobsAndItems(t *testing.T) {
 	initialVel := dropEntity.VelX + dropEntity.VelY + dropEntity.VelZ
 	instance.entityMu.Unlock()
 
-	instance.explode(world.DimensionOverworld, spawnX, float64(spawnY)+0.5, spawnZ, 3, 24, "Creeper")
+	instance.explode(world.DimensionOverworld, spawnX, float64(spawnY)+0.5, spawnZ, 3, 24, "Creeper", false)
 
 	instance.entityMu.Lock()
 	nearHealth := float32(-1)

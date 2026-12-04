@@ -10,6 +10,7 @@ import (
 	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
+	"gmcs/internal/world"
 )
 
 // TestSplashPotionAppliesAreaEffect 验证投掷喷溅药水：物品被消耗、
@@ -44,6 +45,34 @@ func TestSplashPotionAppliesAreaEffect(t *testing.T) {
 	}
 	if health, _, _ := player.healthStatus(); health >= maxPlayerHealth {
 		t.Fatalf("harming splash should reduce health, got %v", health)
+	}
+}
+
+// TestSplashWaterExtinguishesFire 验证喷溅水瓶熄灭范围内玩家与生物的火。
+func TestSplashWaterExtinguishesFire(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "WaterSplash")
+	player := findSession(t, instance, "WaterSplash")
+	x, y, z, _, _ := player.playerPosition()
+	player.fireTicks.Store(100)
+	mob := instance.addMob(world.DimensionOverworld, mobZombie, x+1, y, z)
+	if mob == nil {
+		t.Fatal("生成测试僵尸失败")
+	}
+	instance.entityMu.Lock()
+	mob.FireTicks = 100
+	instance.entityMu.Unlock()
+	instance.applySplashPotion(world.DimensionOverworld, x, y+1, z, registry.PotionWater+1, instance.playerSnapshot())
+	if ticks := player.fireTicks.Load(); ticks != 0 {
+		t.Fatalf("玩家着火 tick = %d，want 0", ticks)
+	}
+	instance.entityMu.Lock()
+	mobFire := mob.FireTicks
+	instance.entityMu.Unlock()
+	if mobFire != 0 {
+		t.Fatalf("生物着火 tick = %d，want 0", mobFire)
 	}
 }
 

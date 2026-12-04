@@ -340,8 +340,15 @@ func TestSurvivalBlockPlaceConsumesItem(t *testing.T) {
 	if x2 == 0 && y2 == 0 && z2 == 0 {
 		t.Fatal("找不到第二个测试目标")
 	}
-	breakBlockSurvival(t, conn, instance, activeSession(t, instance, "Miner"), x2, y2, z2)
+	player := activeSession(t, instance, "Miner")
+	breakBlockSurvival(t, conn, instance, player, x2, y2, z2)
 	expectBlockUpdate(t, conn, x2, y2, z2, int32(world.AirBlock))
+	// 破坏方块会掉落物品，生存测试的 200 次 tick 可能让玩家自动拾取，
+	// 从而又获得可放置的方块。这里在放置前显式清空物品栏，确保测试的是
+	// “物品耗尽后不能放置”，而不是“掉落物没有被捡起”。
+	for slot := 0; slot < item.InventorySlots; slot++ {
+		player.inventory.Set(slot, item.Empty())
+	}
 	sendUseItemOn(t, conn, x2, y2-1, z2, 1)
 	if got := instance.testWorld().BlockAt(x2, y2, z2); got != world.AirBlock {
 		t.Fatalf("物品耗尽后不应能放置方块（方块 = %d）", got)
@@ -466,5 +473,43 @@ func TestCreativeRedstoneTakeOutAndPlace(t *testing.T) {
 	}
 	if stack := activeSession(t, instance, "Redstoner").inventory.Get(4); stack.ItemID != dust || stack.Count != 64 {
 		t.Fatalf("创造模式放置后物品 = %+v, want 红石粉 x64", stack)
+	}
+}
+
+// TestUseItemOnAcksSequence 验证 Use Item On 后服务器会回 Block Changed Ack。
+// 不回 ack 会让客户端一直保留本地预测的方块：放置 TNT 后服务端已把它变成
+// 空气，客户端仍显示 TNT，直到后续破坏动作确认了更大的序号。
+func TestUseItemOnAcksSequence(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "UseItemOnAck")
+	_ = instance
+
+	packet := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDUseItemOn)
+	packet = protocol.AppendVarInt(packet, 0) // hand
+	packet = protocol.AppendInt64(packet, protocol.PackPosition(0, 70, 0))
+	packet = protocol.AppendVarInt(packet, 1) // direction
+	packet = protocol.AppendFloat32(packet, 0.5)
+	packet = protocol.AppendFloat32(packet, 0.5)
+	packet = protocol.AppendFloat32(packet, 0.5)
+	packet = protocol.AppendBool(packet, false) // insideBlock
+	packet = protocol.AppendBool(packet, false) // worldBorderHit
+	packet = protocol.AppendVarInt(packet, 42)
+	if err := protocol.WritePacketWithCompression(conn, packet, compressionThreshold); err != nil {
+		t.Fatal(err)
+	}
+	// /list 作为读循环处理屏障，确保 Use Item On 已进入 ack 队列。
+	sendChatCommand(t, conn, "/list")
+	expectSystemChat(t, conn, "当前有")
+	runTicks(instance, 1)
+	payload := expectPlayPacket(t, conn, protocol.PlayPacketIDBlockChangedAck)
+	_, offset, err := protocol.DecodeVarInt(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sequence, _, err := protocol.DecodeVarInt(payload[offset:])
+	if err != nil || sequence != 42 {
+		t.Fatalf("ack 序号 = %d (err=%v)，want 42", sequence, err)
 	}
 }

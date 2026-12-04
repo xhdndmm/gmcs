@@ -1,0 +1,143 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+)
+
+// applyPotionToMobLocked 把药水的效果施加到生物；调用方持有 entityMu。
+// 瞬间治疗/伤害立即结算，其余效果存入 mob.Effects，由 tickMobEffects 推进。
+// 持续效果会生成 Update Mob Effect 包，随箭矢命中/生物 Tick 广播给附近玩家；
+// 客户端粒子仍由客户端根据效果状态播放。
+func (s *Server) applyPotionToMobLocked(m *mob, potionID int32, env *mobEnvironment) {
+	if m == nil || m.Dead || potionID <= 0 {
+		return
+	}
+	for _, effect := range registry.PotionEffectList(potionID - 1) {
+		switch effect.ID {
+		case registry.MobEffectInstantHealth:
+			m.Health = min(mobKinds[m.Kind].health, m.Health+float32(int32(4)<<uint(max(effect.Amplifier, 0))))
+		case registry.MobEffectInstantDamage:
+			s.damageMob(m, float32(int32(6)<<uint(max(effect.Amplifier, 0))), s.magicDamageTypeID, env)
+		case registry.MobEffectSaturation:
+			// 生物没有饥饿值；饱和对生物无实际效果。
+		default:
+			applyMobEffectInstance(&m.Effects, effect.ID, effect.Duration, effect.Amplifier)
+			if env != nil {
+				instance := m.Effects[effect.ID]
+				env.packets = append(env.packets, mobEffectPacket(m.ID, effect.ID, instance))
+			}
+		}
+	}
+}
+
+func applyMobEffectInstance(effects *[mobEffectCount]mobEffectInstance, id, duration, amplifier int32) {
+	if id < 0 || id >= mobEffectCount || duration <= 0 {
+		return
+	}
+	effect := &effects[id]
+	if effect.active {
+		if amplifier > effect.amplifier {
+			effect.amplifier = amplifier
+			effect.duration = duration
+		} else if amplifier == effect.amplifier && duration > effect.duration {
+			effect.duration = duration
+		}
+	} else {
+		*effect = mobEffectInstance{active: true, duration: duration, amplifier: amplifier, visible: true, showIcon: true}
+	}
+	switch id {
+	case registry.MobEffectPoison:
+		effect.nextTick = effectPoisonInterval >> uint(max(effect.amplifier, 0))
+	case registry.MobEffectWither:
+		effect.nextTick = effectWitherInterval >> uint(max(effect.amplifier, 0))
+	case registry.MobEffectRegeneration:
+		effect.nextTick = effectRegenerationInterval >> uint(max(effect.amplifier, 0))
+	}
+}
+
+// tickMobEffects 推进一只生物的持续效果；返回需要广播的受伤/死亡环境包。
+// 调用方持有 entityMu。
+func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
+	if m == nil || m.Dead {
+		return mobEnvironment{}, false
+	}
+	env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+	for id := range m.Effects {
+		effect := &m.Effects[id]
+		if !effect.active {
+			continue
+		}
+		if effect.duration > 0 {
+			effect.duration--
+		}
+		if effect.duration <= 0 {
+			effect.active = false
+			env.packets = append(env.packets, protocol.EncodeRemoveMobEffect(m.ID, int32(id)))
+			continue
+		}
+		if effect.nextTick > 0 {
+			effect.nextTick--
+			continue
+		}
+		switch id {
+		case registry.MobEffectPoison, registry.MobEffectWither:
+			s.damageMob(m, 1, s.magicDamageTypeID, &env)
+			if m.Dead {
+				return env, len(env.packets) > 0
+			}
+			effect.nextTick = mobEffectInterval(int32(id)) >> uint(max(effect.amplifier, 0))
+		case registry.MobEffectRegeneration:
+			maxHealth := mobKinds[m.Kind].health
+			if m.Health < maxHealth {
+				m.Health = min(maxHealth, m.Health+1)
+			}
+			effect.nextTick = effectRegenerationInterval >> uint(max(effect.amplifier, 0))
+		}
+	}
+	return env, len(env.packets) > 0
+}
+
+func mobEffectInterval(id int32) int32 {
+	switch id {
+	case registry.MobEffectPoison:
+		return effectPoisonInterval
+	case registry.MobEffectWither:
+		return effectWitherInterval
+	default:
+		return effectRegenerationInterval
+	}
+}
+
+// mobEffectPacket 构造生物的 Update Mob Effect 包。生物效果不区分环境/图标，
+// 默认可见并显示图标，使客户端能播放原版的药水粒子与 HUD 效果。
+func mobEffectPacket(entityID, effectID int32, effect mobEffectInstance) []byte {
+	flags := uint8(protocol.MobEffectFlagVisible | protocol.MobEffectFlagShowIcon)
+	if effect.ambient {
+		flags |= protocol.MobEffectFlagAmbient
+	}
+	return protocol.EncodeUpdateMobEffect(entityID, effectID, effect.amplifier, effect.duration, flags)
+}
+
+// mobMovementMultiplier 返回速度/缓慢效果对生物移动速度的乘数。
+// 速度每级 +20%，缓慢每级 -15%，与玩家效果倍率一致。
+func mobMovementMultiplier(m *mob) float64 {
+	if m == nil {
+		return 1
+	}
+	multiplier := 1.0
+	if effect := m.Effects[registry.MobEffectSpeed]; effect.active {
+		multiplier += 0.2 * float64(max(effect.amplifier, 0)+1)
+	}
+	if effect := m.Effects[registry.MobEffectSlowness]; effect.active {
+		multiplier -= 0.15 * float64(max(effect.amplifier, 0)+1)
+	}
+	if multiplier < 0.1 {
+		multiplier = 0.1
+	}
+	return multiplier
+}

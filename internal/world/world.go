@@ -76,7 +76,7 @@ type chunkFuture struct {
 
 // AsyncPrefetchWorkers 是异步预生成的 worker 数量上限。
 // 生成是 CPU 密集型纯函数（只读种子），可以安全并行。
-const AsyncPrefetchWorkers = 8
+const AsyncPrefetchWorkers = 3
 
 // chunkLoadTrackLimit 是待消费“新加载区块”列表的长度上限。
 // 超过后丢弃多余记录（调用方应配合低频全量扫描兜底）。

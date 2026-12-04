@@ -150,12 +150,20 @@ func TestNewCommandsNetwork(t *testing.T) {
 		t.Fatalf("relative /tp position = (%v,%v,%v), want (12.5,73,29.5)", px, py, pz)
 	}
 
+	// /tp @s ~1 ~ ~：验证目标选择器与相对坐标组合。
+	sendChatCommand(t, conn, "/tp @s ~1 ~ ~")
+	expectPlayPacket(t, conn, protocol.PlayPacketIDSynchronizePlayerPos)
+	px, py, pz, _, _ = player.playerPosition()
+	if px != 13.5 || py != 73 || pz != 29.5 {
+		t.Fatalf("selector /tp position = (%v,%v,%v), want (13.5,73,29.5)", px, py, pz)
+	}
+
 	// /give minecraft:diamond 3。
 	runGive := func(item string) {
 		sendChatCommand(t, conn, "/give "+item)
 		expectPlayPacket(t, conn, protocol.PlayPacketIDSetPlayerInventory)
 	}
-	runGive("minecraft:diamond 3")
+	runGive("minecraft:diamond 3 @s")
 	diamondID := testItemID(t, "minecraft:diamond")
 	found := false
 	for slot := 0; slot < 36; slot++ {
@@ -176,14 +184,14 @@ func TestNewCommandsNetwork(t *testing.T) {
 	}
 
 	// /xp add 30：下发经验条包并累计经验。
-	sendChatCommand(t, conn, "/xp add 30")
+	sendChatCommand(t, conn, "/xp add 30 @s")
 	expectPlayPacket(t, conn, protocol.PlayPacketIDSetExperience)
 	if _, _, total := player.experienceStatus(); total < 30 {
 		t.Fatalf("experience total = %d, want >= 30", total)
 	}
 
 	// /clear：清空物品栏（包括初始的石头）。
-	sendChatCommand(t, conn, "/clear")
+	sendChatCommand(t, conn, "/clear @s")
 	expectSystemChat(t, conn, "物品栏已清空")
 	for slot := 0; slot < 36; slot++ {
 		if !player.inventory.Get(slot).IsEmpty() {

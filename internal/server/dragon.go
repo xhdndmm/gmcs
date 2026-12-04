@@ -11,9 +11,25 @@ import (
 	"gmcs/internal/world"
 )
 
-// dragonEntity 是末地 Boss 的最小实现：固定环绕 (0, 80, 0) 飞行，
-// 支持玩家近战伤害与死亡/移除。末地水晶、龙息、栖息阶段与真正原版
-// EnderDragon 的路径点 AI 仍未移植；这里不把它伪装成完整 Boss 战。
+// 末影龙与末地水晶。
+//
+// 原版 EnderDragon 的完整路径点 AI（盘旋/俯冲/栖息/龙息）非常复杂；本实现
+// 在原有“固定环绕 + 近战受伤”的基础上补齐了可玩的 Boss 循环：
+//   - 10 颗末地水晶生成在末地黑曜石柱环上；水晶存活时每 10 tick 为 32 格内
+//     的龙恢复 1 点生命；
+//   - 龙每 600 tick 进入一次 200 tick 的栖息阶段，落在 (0, 70, 0)，每 20 tick
+//     对 12 格内玩家造成 2 点龙息伤害；
+//   - 攻击水晶会销毁它并产生爆炸；龙死亡后移除 Boss 血条。
+//
+// 这不是逐字节移植的 EnderDragon 路径点 AI；栖息/龙息是明确记录的近似实现。
+type endCrystal struct {
+	ID      int32
+	UUID    [16]byte
+	Dim     world.Dimension
+	X, Y, Z float64
+	Dead    bool
+}
+
 type dragonEntity struct {
 	ID      int32
 	UUID    [16]byte
@@ -23,9 +39,31 @@ type dragonEntity struct {
 	Health  float32
 	Angle   float64
 	Dead    bool
+	// OrbitTicks 是距离下一次栖息阶段的盘旋 tick；PerchTicks 是剩余栖息 tick；
+	// BreathTicks 是龙息喷发间隔；HealTicks 是水晶治疗周期。
+	OrbitTicks  int
+	PerchTicks  int
+	BreathTicks int
+	HealTicks   int
 }
 
-const dragonMaxHealth = 200
+const (
+	dragonMaxHealth = 200
+	// dragonCrystalCount/Radius/Height 对应原版末地黑曜石柱环（近似坐标）。
+	dragonCrystalCount  = 10
+	dragonCrystalRadius = 42.0
+	dragonCrystalHeight = 76.0
+	// dragonPerchInterval/PerchTicks 是盘旋与栖息时长。
+	dragonPerchInterval = 600
+	dragonPerchTicks    = 200
+	// dragonBreathInterval/Damage 是栖息阶段的龙息周期与单次伤害。
+	dragonBreathInterval = 20
+	dragonBreathDamage   = 2.0
+	// dragonCrystalHealInterval 是每颗水晶的治疗周期（原版 10 tick）。
+	dragonCrystalHealInterval = 10
+	// dragonCrystalHealRange 是水晶治疗半径（原版 32 格）。
+	dragonCrystalHealRange = 32.0
+)
 
 func (s *Server) tickDragon(players []*session) {
 	var inEnd bool
@@ -42,11 +80,11 @@ func (s *Server) tickDragon(players []*session) {
 	if s.dragon == nil {
 		dragon := &dragonEntity{
 			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: world.DimensionEnd,
-			X: 0, Y: 128, Z: 0, Health: dragonMaxHealth,
+			X: 0, Y: 78, Z: 0, Health: dragonMaxHealth,
 		}
 		s.dragon = dragon
+		s.spawnDragonCrystalsLocked()
 		s.entityMu.Unlock()
-		s.sendDragonSpawn(dragon)
 		return
 	}
 	dragon := s.dragon
@@ -54,25 +92,170 @@ func (s *Server) tickDragon(players []*session) {
 		s.entityMu.Unlock()
 		return
 	}
-	// 半径 40 的水平环绕；速度约为原版巡航速度的近似值。
-	dragon.Angle += 0.012
-	dragon.X = math.Cos(dragon.Angle) * 40
-	dragon.Z = math.Sin(dragon.Angle) * 40
-	dragon.Y = 128 + math.Sin(dragon.Angle*2)*4
-	dragon.Yaw = float32(math.Atan2(-math.Sin(dragon.Angle), math.Cos(dragon.Angle))*180/math.Pi) + 90
-	x, y, z, yaw := dragon.X, dragon.Y, dragon.Z, dragon.Yaw
-	s.entityMu.Unlock()
-	packet := protocol.EncodeEntityPositionSync(dragon.ID, x, y, z, 0, 0, 0, yaw, 0, true)
-	s.broadcastToNearby(world.DimensionEnd, packet, x, z, players)
-}
+	// 水晶治疗：每 10 tick 由每颗存活且在 32 格内的水晶恢复 1 点生命。
+	s.tickDragonHealLocked(dragon)
 
-func (s *Server) sendDragonSpawn(dragon *dragonEntity) {
-	packet := protocol.EncodeAddEntity(dragon.ID, dragon.UUID, s.dragonTypeID, dragon.X, dragon.Y, dragon.Z, 0, 0, 0, dragon.Yaw, 0)
-	for _, player := range s.playerSnapshot() {
-		if player.isJoined() && player.dimensionID() == world.DimensionEnd {
-			player.tryWrite(packet)
+	breath := false
+	if dragon.PerchTicks > 0 {
+		dragon.PerchTicks--
+		dragon.X, dragon.Y, dragon.Z = 0, 70, 0
+		dragon.Yaw = 0
+		dragon.BreathTicks++
+		if dragon.BreathTicks >= dragonBreathInterval {
+			dragon.BreathTicks = 0
+			breath = true
+		}
+		if dragon.PerchTicks == 0 {
+			dragon.OrbitTicks = 0
+		}
+	} else {
+		dragon.OrbitTicks++
+		if dragon.OrbitTicks >= dragonPerchInterval {
+			dragon.PerchTicks = dragonPerchTicks
+			dragon.BreathTicks = 0
+			dragon.X, dragon.Y, dragon.Z = 0, 70, 0
+			dragon.Yaw = 0
+		} else {
+			// 半径 40 的水平环绕；速度约为原版巡航速度的近似值。
+			dragon.Angle += 0.012
+			dragon.X = math.Cos(dragon.Angle) * 40
+			dragon.Z = math.Sin(dragon.Angle) * 40
+			dragon.Y = 78 + math.Sin(dragon.Angle*2)*4
+			dragon.Yaw = float32(math.Atan2(-math.Sin(dragon.Angle), math.Cos(dragon.Angle))*180/math.Pi) + 90
 		}
 	}
+	x, y, z, yaw := dragon.X, dragon.Y, dragon.Z, dragon.Yaw
+	id := dragon.ID
+	s.entityMu.Unlock()
+	packet := protocol.EncodeEntityPositionSync(id, x, y, z, 0, 0, 0, yaw, 0, true)
+	s.broadcastToNearby(world.DimensionEnd, packet, x, z, players)
+	if breath {
+		s.dragonBreath(id, x, y, z, players)
+	}
+}
+
+// tickDragonHealLocked 推进一次水晶治疗周期；调用方必须持有 entityMu。
+func (s *Server) tickDragonHealLocked(dragon *dragonEntity) {
+	dragon.HealTicks++
+	if dragon.HealTicks < dragonCrystalHealInterval {
+		return
+	}
+	dragon.HealTicks = 0
+	if dragon.Health >= dragonMaxHealth {
+		return
+	}
+	for _, crystal := range s.dragonCrystals {
+		if crystal.Dead {
+			continue
+		}
+		if math.Hypot(crystal.X-dragon.X, crystal.Z-dragon.Z) > dragonCrystalHealRange ||
+			math.Abs(crystal.Y-dragon.Y) > dragonCrystalHealRange {
+			continue
+		}
+		dragon.Health = min(dragonMaxHealth, dragon.Health+1)
+	}
+}
+
+// spawnDragonCrystalsLocked 生成 10 颗末地水晶；调用方必须持有 entityMu。
+func (s *Server) spawnDragonCrystalsLocked() []*endCrystal {
+	if s.endCrystalTypeID == 0 {
+		return nil
+	}
+	clear(s.dragonCrystals)
+	for i := 0; i < dragonCrystalCount; i++ {
+		angle := 2 * math.Pi * float64(i) / dragonCrystalCount
+		crystal := &endCrystal{
+			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: world.DimensionEnd,
+			X: math.Cos(angle) * dragonCrystalRadius,
+			Y: dragonCrystalHeight,
+			Z: math.Sin(angle) * dragonCrystalRadius,
+		}
+		s.dragonCrystals = append(s.dragonCrystals, crystal)
+	}
+	return s.dragonCrystals
+}
+
+// dragonBreath 对栖息龙周围 12 格内的玩家造成一次龙息伤害。
+func (s *Server) dragonBreath(id int32, x, y, z float64, players []*session) {
+	for _, player := range players {
+		if !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
+			continue
+		}
+		px, py, pz, _, _ := player.playerPosition()
+		if math.Hypot(px-x, pz-z) > 12 || math.Abs(py-y) > 12 {
+			continue
+		}
+		position := [3]float64{x, y, z}
+		s.damagePlayer(player, dragonBreathDamage, "dragon breath", id, s.magicDamageTypeID, &position)
+	}
+}
+
+// destroyDragonCrystal 销毁一颗水晶并结算无方块破坏的爆炸伤害。
+func (s *Server) destroyDragonCrystal(crystal *endCrystal) {
+	if crystal == nil {
+		return
+	}
+	s.entityMu.Lock()
+	found := false
+	for i, c := range s.dragonCrystals {
+		if c == crystal && !c.Dead {
+			c.Dead = true
+			s.dragonCrystals = append(s.dragonCrystals[:i], s.dragonCrystals[i+1:]...)
+			found = true
+			break
+		}
+	}
+	if !found {
+		s.entityMu.Unlock()
+		return
+	}
+	x, y, z, id := crystal.X, crystal.Y, crystal.Z, crystal.ID
+	s.entityMu.Unlock()
+
+	players := s.playerSnapshot()
+	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeEntityDestroy([]int32{id}), x, z, players)
+	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeExplosion(x, y, z, 6, 0, protocol.ParticleExplosionEmitter), x, z, players)
+	for _, player := range players {
+		if !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
+			continue
+		}
+		px, py, pz, _, _ := player.playerPosition()
+		distance := math.Hypot(px-x, pz-z)
+		if distance > 6 || math.Abs(py-y) > 6 {
+			continue
+		}
+		damage := float32(6 * (1 - distance/8))
+		if damage < 1 {
+			damage = 1
+		}
+		position := [3]float64{x, y, z}
+		s.damagePlayer(player, damage, "End Crystal", 0, s.explosionDamageTypeID, &position)
+	}
+}
+
+// tryAttackDragonCrystal 处理玩家攻击末地水晶；命中并销毁返回 true。
+func (s *Server) tryAttackDragonCrystal(player *session, targetID int32) bool {
+	s.entityMu.Lock()
+	var crystal *endCrystal
+	for _, c := range s.dragonCrystals {
+		if c.ID == targetID && !c.Dead {
+			crystal = c
+			break
+		}
+	}
+	if crystal == nil {
+		s.entityMu.Unlock()
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	if crystal.Dim != player.dimensionID() ||
+		math.Hypot(px-crystal.X, pz-crystal.Z) > playerAttackRange || math.Abs(py-crystal.Y) > 4 {
+		s.entityMu.Unlock()
+		return true
+	}
+	s.entityMu.Unlock()
+	s.destroyDragonCrystal(crystal)
+	return true
 }
 
 // damageDragon 结算玩家对末影龙的近战伤害。

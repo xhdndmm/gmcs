@@ -11,6 +11,7 @@ import (
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -177,6 +178,24 @@ const (
 	mobWitch
 	mobPillager
 	mobVindicator
+	mobWarden
+	mobBreeze
+	mobEvoker
+	mobRavager
+	mobWither
+	mobElderGuardian
+	mobPhantom
+	mobVex
+	mobIronGolem
+	mobSnowGolem
+	mobBee
+	mobFox
+	mobGoat
+	mobLlama
+	mobDolphin
+	mobPanda
+	mobPolarBear
+	mobWolf
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -209,10 +228,12 @@ type mobStats struct {
 	ageable bool
 	// fireImmune 为 true 表示不会被火/岩浆点燃（原版 Entity.fireImmune）。
 	fireImmune bool
+	// flying 为 true 时使用三维飞行移动（幻翼/恼鬼）。
+	flying bool
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobVindicator + 1
+const mobKindCount mobKind = mobWolf + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -395,6 +416,98 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:vindicator", health: 24, walkSpeed: 0.06, followRange: 24, damage: 5,
 		experience: 5, hurtSound: "minecraft:entity.vindicator.hurt", deathSound: "minecraft:entity.vindicator.death",
 		spawnWeight: 0,
+	},
+	mobWarden: {
+		name: "minecraft:warden", health: 500, walkSpeed: 0.05, followRange: 24, damage: 30,
+		experience: 5, hurtSound: "minecraft:entity.warden.hurt", deathSound: "minecraft:entity.warden.death",
+		spawnWeight: 0,
+	},
+	mobBreeze: {
+		name: "minecraft:breeze", health: 30, walkSpeed: 0.055, followRange: 24, damage: 1,
+		experience: 5, hurtSound: "minecraft:entity.breeze.hurt", deathSound: "minecraft:entity.breeze.death",
+		spawnWeight: 0,
+	},
+	mobEvoker: {
+		name: "minecraft:evoker", health: 24, walkSpeed: 0.05, followRange: 24, damage: 6,
+		experience: 10, hurtSound: "minecraft:entity.evoker.hurt", deathSound: "minecraft:entity.evoker.death",
+		spawnWeight: 0,
+	},
+	mobRavager: {
+		name: "minecraft:ravager", health: 100, walkSpeed: 0.075, followRange: 24, damage: 12,
+		experience: 20, hurtSound: "minecraft:entity.ravager.hurt", deathSound: "minecraft:entity.ravager.death",
+		spawnWeight: 0,
+	},
+	mobWither: {
+		name: "minecraft:wither", health: 300, walkSpeed: 0.05, followRange: 32, damage: 8,
+		experience: 50, hurtSound: "minecraft:entity.wither.hurt", deathSound: "minecraft:entity.wither.death",
+		spawnWeight: 0, fireImmune: true,
+	},
+	mobElderGuardian: {
+		name: "minecraft:elder_guardian", health: 80, walkSpeed: 0.03, followRange: 24, damage: 8,
+		experience: 10, hurtSound: "minecraft:entity.elder_guardian.hurt", deathSound: "minecraft:entity.elder_guardian.death",
+		spawnWeight: 0,
+	},
+	mobPhantom: {
+		name: "minecraft:phantom", health: 20, walkSpeed: 0.08, followRange: 32, damage: 2,
+		experience: 5, hurtSound: "minecraft:entity.phantom.hurt", deathSound: "minecraft:entity.phantom.death",
+		spawnWeight: 0, flying: true,
+	},
+	mobVex: {
+		name: "minecraft:vex", health: 14, walkSpeed: 0.12, followRange: 24, damage: 3,
+		experience: 3, hurtSound: "minecraft:entity.vex.hurt", deathSound: "minecraft:entity.vex.death",
+		spawnWeight: 0, flying: true,
+	},
+	mobIronGolem: {
+		name: "minecraft:iron_golem", health: 100, walkSpeed: 0.06, followRange: 24, damage: 15,
+		experience: 15, hurtSound: "minecraft:entity.iron_golem.hurt", deathSound: "minecraft:entity.iron_golem.death",
+		spawnWeight: 0,
+	},
+	mobSnowGolem: {
+		name: "minecraft:snow_golem", health: 4, walkSpeed: 0.05, followRange: 16, damage: 1,
+		experience: 0, hurtSound: "minecraft:entity.snow_golem.hurt", deathSound: "minecraft:entity.snow_golem.death",
+		spawnWeight: 0,
+	},
+	mobBee: {
+		name: "minecraft:bee", health: 10, walkSpeed: 0.09, followRange: 16, damage: 2,
+		experience: 1, hurtSound: "minecraft:entity.bee.hurt", deathSound: "minecraft:entity.bee.death",
+		spawnWeight: 0, flying: true,
+	},
+	mobFox: {
+		name: "minecraft:fox", health: 10, walkSpeed: 0.09, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.fox.hurt", deathSound: "minecraft:entity.fox.death",
+		spawnWeight: 0, passive: true,
+	},
+	mobGoat: {
+		name: "minecraft:goat", health: 10, walkSpeed: 0.07, followRange: 16, damage: 2,
+		experience: 1, hurtSound: "minecraft:entity.goat.hurt", deathSound: "minecraft:entity.goat.death",
+		spawnWeight: 0,
+	},
+	mobLlama: {
+		name: "minecraft:llama", health: 15, walkSpeed: 0.055, followRange: 16, damage: 1,
+		experience: 1, hurtSound: "minecraft:entity.llama.hurt", deathSound: "minecraft:entity.llama.death",
+		spawnWeight: 0,
+	},
+	mobDolphin: {
+		name: "minecraft:dolphin", health: 10, walkSpeed: 0.10, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.dolphin.hurt", deathSound: "minecraft:entity.dolphin.death",
+		// 原版海豚在海洋群系的权重为 1–5；当前刷怪没有按海洋群系细分，
+		// 取较低的 1，避免海豚挤占鱼类配额。
+		spawnWeight: 1, passive: true, aquatic: true,
+	},
+	mobPanda: {
+		name: "minecraft:panda", health: 20, walkSpeed: 0.05, followRange: 16, damage: 6,
+		experience: 1, hurtSound: "minecraft:entity.panda.hurt", deathSound: "minecraft:entity.panda.death",
+		spawnWeight: 0,
+	},
+	mobPolarBear: {
+		name: "minecraft:polar_bear", health: 30, walkSpeed: 0.06, followRange: 16, damage: 6,
+		experience: 1, hurtSound: "minecraft:entity.polar_bear.hurt", deathSound: "minecraft:entity.polar_bear.death",
+		spawnWeight: 0,
+	},
+	mobWolf: {
+		name: "minecraft:wolf", health: 8, walkSpeed: 0.08, followRange: 24, damage: 3,
+		experience: 1, hurtSound: "minecraft:entity.wolf.hurt", deathSound: "minecraft:entity.wolf.death",
+		spawnWeight: 0,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
@@ -430,6 +543,10 @@ type mob struct {
 	// Split 防止死亡动画期间重复分裂。
 	Size  int
 	Split bool
+	// Saddle 表示猪已装备鞍（仅 mobPig 使用）。
+	Saddle bool
+	// Passenger 是坐在该生物上的玩家（当前用于可骑乘的猪）。
+	Passenger *session
 	// Equipment 是生物的 6 个装备槽（协议顺序；自然生成时随机装备）。
 	Equipment [protocol.EquipmentSlotCount]item.Stack
 	// EquipmentDropped 防止死亡后重复掉落装备。
@@ -479,6 +596,10 @@ type mob struct {
 	// （原版 LookAtPlayerGoal，不持久化）。
 	LookTarget *session
 	LookTicks  int
+	// Effects 是药箭/药水施加在生物上的状态效果（固定数组避免每只生物
+	// 持有一个 map；由 entityMu 保护）。目前实现了持续时间的递减，
+	// 以及中毒/凋零/再生的周期结算。
+	Effects [mobEffectCount]mobEffectInstance
 }
 
 // mobSplit 是一次岩浆怪死亡分裂（在解锁后生成子个体，避免 addMob 重入 entityMu）。
@@ -508,26 +629,47 @@ type pendingAttack struct {
 
 // pendingArrow 是一次待发射的骷髅箭矢（位置/目标为判定时的快照）。
 type pendingArrow struct {
-	mobID    int32
-	dim      world.Dimension
-	player   *session
-	x, y, z  float64
-	targetX  float64
-	targetY  float64
-	targetZ  float64
-	damage   float32
-	potionID int32
-	typeID   int32
-	itemID   int32
-	speed    float64
-	name     string
-	flame    bool
-	noDrop   bool
-	explode  bool
+	mobID       int32
+	dim         world.Dimension
+	player      *session
+	x, y, z     float64
+	targetX     float64
+	targetY     float64
+	targetZ     float64
+	damage      float32
+	potionID    int32
+	typeID      int32
+	itemID      int32
+	speed       float64
+	name        string
+	flame       bool
+	noDrop      bool
+	explode     bool
+	windCharge  bool
+	witherSkull bool
 }
 
 // pendingPriming 是苦力怕点燃引信时的事件（播放 priming 音效）。
 // pendingPotion 是女巫待投掷的喷溅药水（在 entityMu 解锁后生成）。
+// pendingSonicBoom 是监守者待结算的声波攻击。
+// pendingSummon 是唤魔者等生物在解锁后生成仆从的请求。
+type pendingSummon struct {
+	dim     world.Dimension
+	x, y, z float64
+	kind    mobKind
+}
+
+type pendingSonicBoom struct {
+	mobID         int32
+	dim           world.Dimension
+	player        *session
+	x, y, z       float64
+	damage        float32
+	name          string
+	darkness      bool
+	miningFatigue bool
+}
+
 type pendingPotion struct {
 	dim              world.Dimension
 	x, y, z          float64
@@ -574,6 +716,7 @@ func (s *Server) tick() {
 	s.gameTicks.Add(1)
 	players := s.playerSnapshot()
 	s.tickPlayerEffects(players)
+	s.tickPlayerGravity(players)
 	s.tickHunger(players)
 	s.tickPlayerEnvironment(players)
 	s.tickPlayerEquipment(players)
@@ -582,7 +725,9 @@ func (s *Server) tick() {
 	s.tickMining(players)
 	s.tickMobs(players)
 	s.tickGeneratedEntities()
+	s.tickVehicles(players)
 	s.tickDragon(players)
+	s.tickMaps(players)
 	s.spawnerTicks++
 	if s.spawnerTicks >= 20 {
 		s.spawnerTicks = 0
@@ -692,6 +837,8 @@ func (s *Server) tickMobs(players []*session) {
 	attacks := scratch.attacks[:0]
 	arrows := scratch.arrows[:0]
 	potions := scratch.potions[:0]
+	sonicBooms := scratch.sonicBooms[:0]
+	summons := scratch.summons[:0]
 	priming := scratch.priming[:0]
 	explosions := scratch.explosions[:0]
 	moves := scratch.moves[:0]
@@ -708,6 +855,8 @@ func (s *Server) tickMobs(players []*session) {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
 		scratch.potions = potions
+		scratch.sonicBooms = sonicBooms
+		scratch.summons = summons
 		scratch.priming = priming
 		scratch.explosions = explosions
 		scratch.moves = moves
@@ -741,6 +890,16 @@ func (s *Server) tickMobs(players []*session) {
 			continue
 		}
 
+		if env, ok := s.tickMobEffects(m); ok {
+			envs = append(envs, env)
+			if m.Dead {
+				continue
+			}
+		}
+		// 被玩家骑乘的生物冻结 AI；位置由 Move Vehicle 包驱动。
+		if m.Passenger != nil {
+			continue
+		}
 		// 寻找最近的玩家（含旁观者，用于反弃用检查）与最近的可攻击玩家（AI 目标）。
 		// 只有同维度的玩家可见/可攻击该生物。
 		var (
@@ -759,7 +918,8 @@ func (s *Server) tickMobs(players []*session) {
 				playerDistance = distance
 				nearestPlayer = player
 			}
-			if player.canBeAttacked() && !mobIgnoresPlayer(m, player) && distance < nearestDistance {
+			if player.canBeAttacked() && !mobIgnoresPlayer(m, player) &&
+				!mobMissesInvisiblePlayer(player, distance) && distance < nearestDistance {
 				nearestDistance = distance
 				nearest = player
 			}
@@ -793,6 +953,10 @@ func (s *Server) tickMobs(players []*session) {
 			continue
 		}
 		mobWorld := s.worldFor(m.Dim)
+		fluidMoved := false
+		if !stats.stationary {
+			fluidMoved = s.mobFluidPush(mobWorld, m)
+		}
 		// 环境燃烧：接触火/岩浆的点燃、着火伤害与入水熄灭（原版 Entity.baseTick
 		// 与 BaseFireBlock 的方块内效果）。
 		if env, ok := s.tickMobEnvironment(mobWorld, m); ok {
@@ -949,6 +1113,157 @@ func (s *Server) tickMobs(players []*session) {
 					attemptedMove = true
 					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
 				}
+			case mobLlama:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				if clear && nearestDistance >= 2 && nearestDistance <= 12 {
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						arrows = append(arrows, pendingArrow{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
+							typeID: s.llamaSpitTypeID, speed: 0.7, name: "a llama spit", noDrop: true,
+						})
+					}
+					break
+				}
+				fallthrough
+			case mobSnowGolem:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				if clear && nearestDistance >= 2 && nearestDistance <= 12 {
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						arrows = append(arrows, pendingArrow{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+							targetX: px, targetY: py + 1.0, targetZ: pz, damage: 1,
+							typeID: s.snowballTypeID, speed: 0.8, name: "a snowball", noDrop: true,
+						})
+					}
+					break
+				}
+				fallthrough
+			case mobWarden:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				if clear && nearestDistance > 3 && nearestDistance <= 20 {
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						sonicBooms = append(sonicBooms, pendingSonicBoom{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: px, y: py, z: pz,
+							damage: 10, name: "a sonic boom", darkness: true,
+						})
+					}
+					break
+				}
+				fallthrough
+			case mobPhantom, mobVex, mobBee:
+				inRange := nearestDistance <= 2.2 && math.Abs(py-m.Y) <= 2
+				if inRange && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
+					m.AttackCooldown = mobAttackWindupTicks
+				}
+				m.WasInRange = inRange
+				if inRange && m.AttackCooldown <= 0 {
+					m.AttackCooldown = mobAttackCooldown
+					attacks = append(attacks, pendingAttack{
+						mobID: m.ID, dim: m.Dim, player: nearest, damage: stats.damage,
+						name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z,
+					})
+				} else if !inRange {
+					attemptedMove = true
+					moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
+				}
+			case mobElderGuardian:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				if clear && nearestDistance <= 20 {
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						sonicBooms = append(sonicBooms, pendingSonicBoom{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: px, y: py, z: pz, damage: 8, name: "a guardian beam", miningFatigue: true,
+						})
+					}
+					break
+				}
+				fallthrough
+			case mobWither:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				// 阶段 1/2 缩短凋灵头颅冷却（原版护甲阶段的狂暴化近似）。
+				phase := witherPhase(m.Health)
+				cooldown := skeletonShootCooldown
+				if phase >= 1 {
+					cooldown = 30
+				}
+				if phase >= 2 {
+					cooldown = 20
+				}
+				if clear && nearestDistance >= 4 && nearestDistance <= 30 {
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = cooldown
+						arrows = append(arrows, pendingArrow{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+							targetX: px, targetY: py + 1.0, targetZ: pz, damage: 8,
+							typeID: s.witherSkullTypeID, speed: 0.6, name: "a wither skull",
+							noDrop: true, witherSkull: true,
+						})
+					}
+					break
+				}
+				fallthrough
+			case mobEvoker:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				if clear && nearestDistance >= 2 && nearestDistance <= 12 {
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						sonicBooms = append(sonicBooms, pendingSonicBoom{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: px, y: py, z: pz, damage: 6, name: "Evoker Fangs",
+						})
+					}
+					for i := 0; i < 2; i++ {
+						summons = append(summons, pendingSummon{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, kind: mobVex})
+					}
+					break
+				}
+				fallthrough
+			case mobBreeze:
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				if clear && nearestDistance >= 3 && nearestDistance <= 12 {
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						arrows = append(arrows, pendingArrow{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
+							typeID: s.breezeWindChargeTypeID, speed: 0.6, name: "a wind charge",
+							noDrop: true, windCharge: true,
+						})
+					}
+					break
+				}
+				fallthrough
 			case mobBlaze:
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				switch {
@@ -1045,6 +1360,9 @@ func (s *Server) tickMobs(players []*session) {
 				delete(s.mobs, id)
 				removals = append(removals, id)
 				continue
+			case stats.flying:
+				// 飞行生物无目标时缓慢盘旋；具体追击由目标分支处理。
+				m.Yaw += 2
 			case stats.aquatic:
 				// 水生生物：在水体内三维游动（受击后加速游动）。
 				swimSpeed := stats.walkSpeed
@@ -1082,7 +1400,7 @@ func (s *Server) tickMobs(players []*session) {
 			}
 		}
 
-		if moved {
+		if moved || fluidMoved {
 			m.StuckTicks = 0
 		} else if attemptedMove && !stats.aquatic {
 			// 被挡住：积累一段时间后随机侧移一步（简单避障，无寻路）。
@@ -1103,10 +1421,10 @@ func (s *Server) tickMobs(players []*session) {
 		// 避免与行走朝向互相覆盖（原版由 LookControl 与 tickHeadTurn 细分，
 		// gmcs 用同一角度近似）。
 		rotated := false
-		if !moved {
+		if !moved && !fluidMoved {
 			rotated = s.tickMobLook(m, nearestPlayer, playerDistance)
 		}
-		if moved {
+		if moved || fluidMoved {
 			moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
 			insides = append(insides, insideCheck{dim: m.Dim, box: mobBox(m.X, m.Y, m.Z), w: mobWorld})
 			if absAngleDelta(m.Yaw, m.HeadYaw) >= mobHeadYawThreshold {
@@ -1122,6 +1440,9 @@ func (s *Server) tickMobs(players []*session) {
 		}
 	}
 	s.entityMu.Unlock()
+
+	// Wither 血条按维度同步（死亡/移除后自动 remove）。
+	s.syncBossBars(players)
 
 	// 池缓冲构造移动包：同一缓冲顺序复用，广播是同步写，完成即归还。
 	buf := packetBufferPool.Get().(*[]byte)
@@ -1168,13 +1489,30 @@ func (s *Server) tickMobs(players []*session) {
 	for _, arrow := range arrows {
 		s.fireArrow(arrow)
 	}
+	for _, summon := range summons {
+		s.addMob(summon.dim, summon.kind, summon.x, summon.y, summon.z)
+	}
+	for _, boom := range sonicBooms {
+		position := [3]float64{boom.x, boom.y + 1, boom.z}
+		s.damagePlayer(boom.player, boom.damage, boom.name, boom.mobID, s.magicDamageTypeID, &position)
+		if boom.darkness {
+			if packet := boom.player.applyEffect(registry.MobEffectDarkness, 10*20, 0, false); packet != nil {
+				boom.player.tryWrite(packet)
+			}
+		}
+		if boom.miningFatigue {
+			if packet := boom.player.applyEffect(registry.MobEffectMiningFatigue, 300*20, 0, false); packet != nil {
+				boom.player.tryWrite(packet)
+			}
+		}
+	}
 	for _, potion := range potions {
 		s.spawnPotionProjectile(potion.dim, potion.x, potion.y, potion.z,
 			potion.vx, potion.vy, potion.vz, potion.potionID, potion.itemID, 0, false)
 	}
 	for _, explosion := range explosions {
 		radius, power := creeperExplosionStats(explosion.charged)
-		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, radius, power, "Creeper")
+		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, radius, power, "Creeper", explosion.charged)
 	}
 	for _, birth := range births {
 		child := s.addMob(birth.dim, birth.kind, birth.x, birth.y, birth.z)
@@ -1210,7 +1548,7 @@ func (s *Server) tickMobs(players []*session) {
 			s.broadcastToNearby(env.dim, packet, env.x, env.z, players)
 		}
 		if env.drop {
-			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby)
+			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
 		}
 	}
 }
@@ -1257,7 +1595,7 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 			attack.player.tryWrite(packet)
 		}
 	}
-	if attack.kind == mobHoglin {
+	if attack.kind == mobHoglin || attack.kind == mobRavager || attack.kind == mobIronGolem || attack.kind == mobGoat {
 		px, _, pz, _, _ := attack.player.playerPosition()
 		dx, dz := px-attack.x, pz-attack.z
 		if distance := math.Hypot(dx, dz); distance > 1e-3 {
@@ -1320,6 +1658,7 @@ func (s *Server) findBreedPartnerLocked(m *mob) *mob {
 // moveMobToward 让生物朝目标水平移动一步；路径被水或高低差挡住时返回 false。
 // 会同步更新朝向。调用方必须持有 entityMu。
 func (s *Server) moveMobToward(w *world.World, m *mob, targetX, targetZ, speed float64) bool {
+	speed *= mobMovementMultiplier(m)
 	dx, dz := targetX-m.X, targetZ-m.Z
 	distance := math.Hypot(dx, dz)
 	if distance < 0.05 {

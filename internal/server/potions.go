@@ -162,6 +162,11 @@ func (s *Server) applyPotionAoe(dim world.Dimension, x, y, z float64, potionID i
 	if potionID <= 0 || radius <= 0 {
 		return
 	}
+	// 水瓶没有状态效果，但喷溅水瓶会熄灭范围内实体的火。
+	if potionID == registry.PotionWater+1 {
+		s.extinguishPotionAoe(dim, x, y, z, radius, players)
+		return
+	}
 	effects := registry.PotionEffectList(potionID - 1)
 	if len(effects) == 0 {
 		return
@@ -190,6 +195,38 @@ func (s *Server) applyPotionAoe(dim world.Dimension, x, y, z float64, potionID i
 	}
 }
 
+// extinguishPotionAoe 处理喷溅水瓶：熄灭范围内玩家与生物的着火状态。
+func (s *Server) extinguishPotionAoe(dim world.Dimension, x, y, z, radius float64, players []*session) {
+	for _, player := range players {
+		if !player.isJoined() || player.dimensionID() != dim || player.isDead() {
+			continue
+		}
+		px, py, pz, _, _ := player.playerPosition()
+		if math.Sqrt((px-x)*(px-x)+(py-y)*(py-y)+(pz-z)*(pz-z)) <= radius {
+			player.fireTicks.Store(0)
+		}
+	}
+	var packets [][]byte
+	s.entityMu.Lock()
+	for _, m := range s.mobs {
+		if m.Dim != dim || m.Dead || m.FireTicks <= 0 {
+			continue
+		}
+		if math.Sqrt((m.X-x)*(m.X-x)+(m.Y-y)*(m.Y-y)+(m.Z-z)*(m.Z-z)) > radius {
+			continue
+		}
+		m.FireTicks = 0
+		if m.FireSynced {
+			m.FireSynced = false
+			packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 0, 0))
+		}
+	}
+	s.entityMu.Unlock()
+	for _, packet := range packets {
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	}
+}
+
 // registryPotionHarming 是喷溅伤害药水的 potion_contents 编码（1-based）。
 const registryPotionHarming = registry.PotionHarming + 1
 
@@ -197,4 +234,30 @@ const registryPotionHarming = registry.PotionHarming + 1
 func splashPotionItemID() int32 {
 	id, _ := registry.ItemID("minecraft:splash_potion")
 	return id
+}
+
+// throwEnderPearl 投掷末影珍珠；命中后由 tickArrows 结算传送。
+func (s *Server) throwEnderPearl(player *session, slot int, stack item.Stack) {
+	if !s.arrowsEnabled || s.enderPearlTypeID == 0 {
+		return
+	}
+	x, y, z, yaw, pitch := player.playerPosition()
+	yawRad := float64(yaw) * math.Pi / 180
+	pitchRad := float64(pitch) * math.Pi / 180
+	const speed = 0.5
+	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
+	dirY := -math.Sin(pitchRad)
+	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
+	itemID, _ := registry.ItemID("minecraft:ender_pearl")
+	projectile := s.spawnProjectile(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+		dirX*speed, dirY*speed, dirZ*speed, 0, player.entityID, 0, false, 0,
+		s.enderPearlTypeID, itemID, "")
+	if projectile == nil {
+		return
+	}
+	s.entityMu.Lock()
+	projectile.EnderPearl = true
+	projectile.NoDrop = true
+	s.entityMu.Unlock()
+	s.consumeItemAt(player, slot)
 }

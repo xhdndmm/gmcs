@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -35,6 +36,8 @@ type commandSpec struct {
 	// ArgName/ArgParser 是命令的唯一参数（空表示无参数）。
 	ArgName   string
 	ArgParser int32
+	// Executable 表示带 Args 的命令本身也可执行（如 /help [command]）。
+	Executable bool
 	// Level 是使用命令所需的最低权限等级（0 = 所有玩家）。
 	Level int
 	// Node 是使用命令所需的权限节点（空表示无节点）。
@@ -43,7 +46,7 @@ type commandSpec struct {
 
 // commands 是全部内建命令（顺序即 /help 与命令树顺序）。
 var commands = []commandSpec{
-	{Name: "help"},
+	{Name: "help", Executable: true},
 	{Name: "list"},
 	{Name: "spawn"},
 	{Name: "seed", Level: 2, Node: "gmcs.command.seed"},
@@ -65,6 +68,11 @@ var commands = []commandSpec{
 	{Name: "kick", ArgName: "player", Level: 3, Node: "gmcs.command.kick"},
 	{Name: "kill", ArgName: "target", Level: 3, Node: "gmcs.command.kill"},
 	{Name: "dimension", ArgName: "name", Level: 3, Node: "gmcs.command.dimension"},
+	{Name: "execute", ArgName: "command", Level: 2, Node: "gmcs.command.execute"},
+	{Name: "data", ArgName: "action", Level: 2, Node: "gmcs.command.data"},
+	{Name: "locate", ArgName: "type", Level: 2, Node: "gmcs.command.locate"},
+	{Name: "tag", ArgName: "targets", Level: 2, Node: "gmcs.command.tag"},
+	{Name: "scoreboard", ArgName: "action", Level: 2, Node: "gmcs.command.scoreboard"},
 	{Name: "save-all", Level: 3, Node: "gmcs.command.save-all"},
 }
 
@@ -86,10 +94,16 @@ func (s *Server) serverCommands(player *session) []protocol.CommandDef {
 		if !s.canUseCommand(player, command) {
 			continue
 		}
+		args := commandArguments(command.Name)
+		if len(args) > 0 {
+			defs = append(defs, protocol.CommandDef{Name: command.Name, Args: args, Executable: command.Executable})
+			continue
+		}
 		defs = append(defs, protocol.CommandDef{
-			Name:      command.Name,
-			ArgName:   command.ArgName,
-			ArgParser: command.ArgParser,
+			Name:       command.Name,
+			ArgName:    command.ArgName,
+			ArgParser:  command.ArgParser,
+			Executable: command.Executable,
 		})
 	}
 	return defs
@@ -184,7 +198,18 @@ func splitOpEntry(entry string) (string, int) {
 // handleCommand 执行玩家发送的命令。客户端提交的命令字符串带前导 "/"
 // （与聊天输入一致），如 "/say hello"。
 func (s *Server) handleCommand(player *session, commandLine string) {
-	fields := strings.Fields(commandLine)
+	s.handleCommandWithSource(player, player, commandSourceForSession(player), commandLine)
+}
+
+// handleCommandWithSource 执行一条命令，允许 /execute 指定不同于执行者的
+// 命令来源（位置/朝向/维度）与 actor（默认操作对象）。
+// executor 用于权限、审计和命令树过滤；actor 是命令默认作用对象。
+func (s *Server) handleCommandWithSource(executor, player *session, source commandSource, commandLine string) {
+	fields, err := splitCommandTokens(commandLine)
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("命令语法错误：" + err.Error()))
+		return
+	}
 	if len(fields) == 0 {
 		return
 	}
@@ -192,19 +217,39 @@ func (s *Server) handleCommand(player *session, commandLine string) {
 	if name == "" {
 		return
 	}
+	argument := strings.Join(fields[1:], " ")
 	command, ok := commandByName(name)
 	if !ok {
-		player.tryWrite(protocol.EncodeSystemChat("未知命令：" + name + "（输入 /help 查看可用命令）"))
+		if hint := s.suggestCommand(executor, name); hint != "" {
+			player.tryWrite(protocol.EncodeSystemChat("未知命令：" + name + "（你是不是想输入 /" + hint + "？）"))
+		} else {
+			player.tryWrite(protocol.EncodeSystemChat("未知命令：" + name + "（输入 /help 查看可用命令）"))
+		}
 		return
 	}
-	if !s.canUseCommand(player, command) {
+	if !s.canUseCommand(executor, command) {
 		player.tryWrite(protocol.EncodeSystemChat(permissionDeniedMessage(command)))
 		return
 	}
-	s.auditLog("command", "player", player.name, "command", commandLine)
+	s.auditLog("command", "player", executor.name, "command", commandLine)
 	switch name {
 	case "help":
-		player.tryWrite(protocol.EncodeSystemChat(s.helpText(player)))
+		argument := strings.TrimSpace(argument)
+		if argument == "" {
+			player.tryWrite(protocol.EncodeSystemChat(s.helpText(executor)))
+			return
+		}
+		targetName := strings.ToLower(strings.TrimPrefix(argument, "/"))
+		target, ok := commandByName(targetName)
+		if !ok || !s.canUseCommand(executor, target) {
+			if hint := s.suggestCommand(executor, targetName); hint != "" {
+				player.tryWrite(protocol.EncodeSystemChat("未知命令：" + argument + "（你是不是想输入 /" + hint + "？）"))
+			} else {
+				player.tryWrite(protocol.EncodeSystemChat("未知命令：" + argument + "（输入 /help 查看可用命令）"))
+			}
+			return
+		}
+		player.tryWrite(protocol.EncodeSystemChat(commandDescriptions[target.Name]))
 	case "list":
 		names := s.onlineNames()
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
@@ -212,7 +257,7 @@ func (s *Server) handleCommand(player *session, commandLine string) {
 	case "seed":
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("世界种子：%d", s.config.WorldSeed)))
 	case "say":
-		message := commandArgument(commandLine, fields)
+		message := argument
 		if message == "" {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/say <消息>"))
 			return
@@ -222,7 +267,7 @@ func (s *Server) handleCommand(player *session, commandLine string) {
 	case "spawn":
 		player.teleportToSpawn()
 	case "gamemode":
-		args := strings.Fields(strings.ToLower(commandArgument(commandLine, fields)))
+		args := strings.Fields(strings.ToLower(argument))
 		if len(args) < 1 || len(args) > 2 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/gamemode <survival|creative|adventure|spectator> [玩家]"))
 			return
@@ -232,52 +277,56 @@ func (s *Server) handleCommand(player *session, commandLine string) {
 			player.tryWrite(protocol.EncodeSystemChat("未知游戏模式：" + args[0]))
 			return
 		}
-		target := player
+		targets := []*session{player}
 		if len(args) == 2 {
-			target = s.findJoinedPlayer(args[1])
-			if target == nil {
-				player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + args[1]))
+			resolved, err := s.resolveCommandTargetsFrom(player, source, args[1])
+			if err != nil {
+				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 				return
 			}
+			targets = resolved
 		}
-		target.setGameMode(uint8(mode))
-		// Game Event（reason 3 = 切换游戏模式，值为模式 ID）。
-		target.tryWrite(protocol.EncodeGameEvent(3, float32(mode)))
-		if target == player {
-			player.tryWrite(protocol.EncodeSystemChat("已将你的游戏模式设为 " + args[0]))
-		} else {
-			target.tryWrite(protocol.EncodeSystemChat("你的游戏模式已被 " + player.name + " 设为 " + args[0]))
-			player.tryWrite(protocol.EncodeSystemChat("已将 " + target.name + " 的游戏模式设为 " + args[0]))
+		for _, target := range targets {
+			s.changeGameMode(player, target, mode, true)
 		}
-		slog.Info("game mode changed", "name", target.name, "by", player.name, "mode", args[0])
 	case "setblock":
-		s.handleSetBlockCommand(player, commandArgument(commandLine, fields))
+		s.handleSetBlockCommand(player, source, argument)
 	case "fill":
-		s.handleFillCommand(player, commandArgument(commandLine, fields))
+		s.handleFillCommand(player, source, argument)
 	case "summon":
-		s.handleSummonCommand(player, commandArgument(commandLine, fields))
+		s.handleSummonCommand(player, source, argument)
 	case "effect":
-		s.handleEffectCommand(player, commandArgument(commandLine, fields))
+		s.handleEffectCommand(player, source, argument)
 	case "enchant":
-		s.handleEnchantCommand(player, commandArgument(commandLine, fields))
+		s.handleEnchantCommand(player, source, argument)
 	case "tp":
-		s.handleTeleportCommand(player, commandArgument(commandLine, fields))
+		s.handleTeleportCommand(player, source, argument)
 	case "give":
-		s.handleGiveCommand(player, commandArgument(commandLine, fields))
+		s.handleGiveCommand(player, source, argument)
 	case "time":
-		s.handleTimeCommand(player, commandArgument(commandLine, fields))
+		s.handleTimeCommand(player, argument)
 	case "weather":
-		s.handleWeatherCommand(player, commandArgument(commandLine, fields))
+		s.handleWeatherCommand(player, argument)
 	case "gamerule":
-		s.handleGameRuleCommand(player, commandArgument(commandLine, fields))
+		s.handleGameRuleCommand(player, argument)
 	case "xp", "experience":
-		s.handleXPCommand(player, commandArgument(commandLine, fields))
+		s.handleXPCommand(player, source, argument)
 	case "clear":
-		s.handleClearCommand(player, commandArgument(commandLine, fields))
+		s.handleClearCommand(player, source, argument)
 	case "kill":
-		s.handleKillCommand(player, commandArgument(commandLine, fields))
+		s.handleKillCommand(player, source, argument)
 	case "dimension":
-		s.handleDimensionCommand(player, commandArgument(commandLine, fields))
+		s.handleDimensionCommand(player, argument)
+	case "execute":
+		s.handleExecuteCommand(executor, player, source, argument)
+	case "data":
+		s.handleDataCommand(player, source, argument)
+	case "locate":
+		s.handleLocateCommand(player, source, argument)
+	case "tag":
+		s.handleTagCommand(player, source, argument)
+	case "scoreboard":
+		s.handleScoreboardCommand(player, source, argument)
 	case "save-all":
 		if err := s.saveAllWorlds(); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("保存失败：" + err.Error()))
@@ -286,53 +335,23 @@ func (s *Server) handleCommand(player *session, commandLine string) {
 		player.tryWrite(protocol.EncodeSystemChat("已保存全部世界。"))
 		slog.Info("worlds saved", "by", player.name)
 	case "kick":
-		targetName := commandArgument(commandLine, fields)
-		if targetName == "" {
-			player.tryWrite(protocol.EncodeSystemChat("用法：/kick <玩家名>"))
+		if strings.TrimSpace(argument) == "" {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/kick <玩家名|选择器>"))
 			return
 		}
-		victim := s.findJoinedPlayer(targetName)
-		if victim == nil {
-			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + targetName))
+		victims, err := s.resolveCommandTargetsFrom(player, source, argument)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return
 		}
-		// 发送断开提示后由异步 writer 写完再关闭（读循环随即退出）。
-		victim.kickWithMessage("Kicked by an operator")
-		s.broadcastPacket(protocol.EncodeSystemChat(victim.name + " was kicked by " + player.name))
-		slog.Info("player kicked", "name", victim.name, "by", player.name)
-		s.auditLog("kick", "player", victim.name, "by", player.name)
-	}
-}
-
-// commandArgument 返回命令文本中第一个空格之后的全部内容（去掉首尾空白）。
-func commandArgument(commandLine string, fields []string) string {
-	if len(fields) == 0 {
-		return ""
-	}
-	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(commandLine), fields[0]))
-}
-
-// gameRuleSuggestions 为 /gamerule <name> <value> 的第二个参数生成候选：
-// 布尔规则给 true/false，整数规则不猜测具体值。
-func (s *Server) gameRuleSuggestions(argument string, commandSpace int) ([]string, int, int) {
-	space := strings.IndexByte(argument, ' ')
-	if space <= 0 || strings.Contains(argument[space+1:], " ") {
-		return nil, 0, 0
-	}
-	name := argument[:space]
-	spec, ok := gameRuleSpecByName(name)
-	if !ok || spec.kind != gameRuleBool {
-		return nil, 0, 0
-	}
-	prefix := strings.ToLower(argument[space+1:])
-	matches := make([]string, 0, 2)
-	for _, value := range []string{"true", "false"} {
-		if strings.HasPrefix(value, prefix) {
-			matches = append(matches, value)
+		for _, victim := range victims {
+			// 发送断开提示后由异步 writer 写完再关闭（读循环随即退出）。
+			victim.kickWithMessage("Kicked by an operator")
+			s.broadcastPacket(protocol.EncodeSystemChat(victim.name + " was kicked by " + player.name))
+			slog.Info("player kicked", "name", victim.name, "by", player.name)
+			s.auditLog("kick", "player", victim.name, "by", player.name)
 		}
 	}
-	start := commandSpace + 2 + space + 1
-	return matches, start, len(argument) - space - 1
 }
 
 // handleGameRuleCommand 实现 /gamerule：
@@ -378,86 +397,146 @@ func (s *Server) handleGameRuleCommand(player *session, argument string) {
 	slog.Info("gamerule changed", "name", player.name, "rule", name, "value", value)
 }
 
-// handleTeleportCommand 实现 /tp：
+// handleTeleportCommand 实现原版 /tp 的主要语法：
 //
-//	/tp <x> <y> <z>       传送到坐标（当前维度）
-//	/tp <玩家>            传送到该玩家所在位置与维度
-func (s *Server) handleTeleportCommand(player *session, argument string) {
-	if argument == "" {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/tp <x> <y> <z> 或 /tp <玩家>"))
-		return
-	}
+//	/tp <目标玩家>                         传送到目标玩家
+//	/tp <目标> <目的地玩家>                 传送到另一名玩家
+//	/tp <x> <y> <z>                       传送到坐标
+//	/tp <目标> <x> <y> <z>                把目标传送到坐标
+//	/tp <目标> <x> <y> <z> <yaw> <pitch>  同时设置朝向
+//
+// 目标支持玩家名与 @p/@a/@r/@s；坐标支持绝对、~ 相对与 ^ 局部坐标。
+func (s *Server) handleTeleportCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
-	if len(fields) == 3 {
-		baseX, baseY, baseZ, _, _ := player.playerPosition()
-		x, errX := parseTeleportCoordinate(fields[0], baseX)
-		y, errY := parseTeleportCoordinate(fields[1], baseY)
-		z, errZ := parseTeleportCoordinate(fields[2], baseZ)
-		if errX != nil || errY != nil || errZ != nil || math.IsNaN(x) || math.IsNaN(y) || math.IsNaN(z) {
-			player.tryWrite(protocol.EncodeSystemChat("坐标无效：/tp <x> <y> <z>（支持 ~ 相对坐标）"))
-			return
-		}
-		dim := player.dimensionID()
-		x, y, z = s.clampTeleportPosition(x, y, z)
-		if err := player.teleportTo(dim, x, y, z, 0, 0); err != nil {
-			player.tryWrite(protocol.EncodeSystemChat("传送失败。"))
-		}
-		return
-	}
-	if len(fields) == 4 {
-		target := s.findJoinedPlayer(fields[0])
-		if target == nil {
-			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[0]))
-			return
-		}
-		baseX, baseY, baseZ, _, _ := player.playerPosition()
-		x, errX := parseTeleportCoordinate(fields[1], baseX)
-		y, errY := parseTeleportCoordinate(fields[2], baseY)
-		z, errZ := parseTeleportCoordinate(fields[3], baseZ)
-		if errX != nil || errY != nil || errZ != nil || math.IsNaN(x) || math.IsNaN(y) || math.IsNaN(z) {
-			player.tryWrite(protocol.EncodeSystemChat("坐标无效：/tp <玩家> <x> <y> <z>"))
-			return
-		}
-		x, y, z = s.clampTeleportPosition(x, y, z)
-		if err := target.teleportTo(target.dimensionID(), x, y, z, 0, 0); err != nil {
-			player.tryWrite(protocol.EncodeSystemChat("传送失败。"))
-			return
-		}
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %s 传送到 (%.2f, %.2f, %.2f)", target.name, x, y, z)))
-		return
-	}
-	if len(fields) == 2 {
-		target := s.findJoinedPlayer(fields[0])
-		if target == nil {
-			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[0]))
-			return
-		}
-		destination := s.findJoinedPlayer(fields[1])
-		if destination == nil {
-			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[1]))
+	switch len(fields) {
+	case 1:
+		destination, err := s.findCommandTargetFrom(player, source, fields[0])
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return
 		}
 		dx, dy, dz, yaw, pitch := destination.playerPosition()
-		if err := target.teleportTo(destination.dimensionID(), dx, dy, dz, yaw, pitch); err != nil {
-			player.tryWrite(protocol.EncodeSystemChat("传送失败。"))
-			return
-		}
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %s 传送到 %s", target.name, destination.name)))
-		return
-	}
-	if len(fields) == 1 {
-		target := s.findJoinedPlayer(fields[0])
-		if target == nil {
-			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[0]))
-			return
-		}
-		tx, ty, tz, yaw, pitch := target.playerPosition()
-		if err := player.teleportTo(target.dimensionID(), tx, ty, tz, yaw, pitch); err != nil {
+		if err := player.teleportTo(destination.dimensionID(), dx, dy, dz, yaw, pitch); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("传送失败。"))
 		}
-		return
+	case 2:
+		targets, err := s.resolveCommandEntitiesFrom(player, source, fields[0])
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return
+		}
+		destination, err := s.findCommandTargetFrom(player, source, fields[1])
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return
+		}
+		dx, dy, dz, yaw, pitch := destination.playerPosition()
+		for _, target := range targets {
+			if err := s.teleportCommandEntity(target, destination.dimensionID(), dx, dy, dz, yaw, pitch); err != nil {
+				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+				return
+			}
+		}
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %d 个实体传送到 %s", len(targets), destination.name)))
+	case 3:
+		x, y, z, err := parseCommandPositionFrom(source, fields[0], fields[1], fields[2])
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+			return
+		}
+		x, y, z = s.clampTeleportPosition(x, y, z)
+		if err := player.teleportTo(source.dim, x, y, z, 0, 0); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("传送失败。"))
+		}
+	case 4:
+		targets, err := s.resolveCommandEntitiesFrom(player, source, fields[0])
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return
+		}
+		x, y, z, err := parseCommandPositionFrom(source, fields[1], fields[2], fields[3])
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+			return
+		}
+		x, y, z = s.clampTeleportPosition(x, y, z)
+		for _, target := range targets {
+			if err := s.teleportCommandEntity(target, target.dim, x, y, z, 0, 0); err != nil {
+				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+				return
+			}
+		}
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %d 个实体传送到 (%.2f, %.2f, %.2f)", len(targets), x, y, z)))
+	case 6:
+		targets, err := s.resolveCommandEntitiesFrom(player, source, fields[0])
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return
+		}
+		x, y, z, err := parseCommandPositionFrom(source, fields[1], fields[2], fields[3])
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+			return
+		}
+		yaw, err := parseCommandRotationFrom(source, fields[4], 0)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("朝向无效：" + err.Error()))
+			return
+		}
+		pitch, err := parseCommandRotationFrom(source, fields[5], 1)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("朝向无效：" + err.Error()))
+			return
+		}
+		x, y, z = s.clampTeleportPosition(x, y, z)
+		for _, target := range targets {
+			if err := s.teleportCommandEntity(target, target.dim, x, y, z, yaw, pitch); err != nil {
+				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+				return
+			}
+		}
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %d 个实体传送到 (%.2f, %.2f, %.2f)", len(targets), x, y, z)))
+	default:
+		player.tryWrite(protocol.EncodeSystemChat("用法：/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]]"))
 	}
-	player.tryWrite(protocol.EncodeSystemChat("用法：/tp <x> <y> <z> 或 /tp <玩家>"))
+}
+
+// parseCommandRotation 解析 yaw（axis=0）或 pitch（axis=1），支持 ~ 相对值。
+func parseCommandRotation(player *session, text string, axis int) (float32, error) {
+	return parseCommandRotationFrom(commandSourceForSession(player), text, axis)
+}
+
+// parseCommandRotationFrom 使用指定命令来源解析朝向。
+func parseCommandRotationFrom(source commandSource, text string, axis int) (float32, error) {
+	base := source.yaw
+	if axis == 1 {
+		base = source.pitch
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 0, fmt.Errorf("空朝向")
+	}
+	if strings.HasPrefix(text, "^") {
+		return 0, fmt.Errorf("朝向不支持 ^ 局部坐标")
+	}
+	value := float64(base)
+	if strings.HasPrefix(text, "~") {
+		delta, err := parseCoordinateNumber(strings.TrimPrefix(text, "~"))
+		if err != nil {
+			return 0, err
+		}
+		value += delta
+	} else {
+		parsed, err := parseCoordinateNumber(text)
+		if err != nil {
+			return 0, err
+		}
+		value = parsed
+	}
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, fmt.Errorf("朝向必须是有限数")
+	}
+	return float32(value), nil
 }
 
 // clampTeleportPosition 应用世界边界与高度范围限制。
@@ -468,32 +547,6 @@ func (s *Server) clampTeleportPosition(x, y, z float64) (float64, float64, float
 	}
 	y = math.Max(float64(world.WorldMinY), math.Min(float64(world.WorldMinY+world.WorldHeight-2), y))
 	return x, y, z
-}
-
-// parseTeleportCoordinate 解析传送坐标：绝对浮点数或 ~ 相对当前坐标。
-func parseTeleportCoordinate(text string, base float64) (float64, error) {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return 0, fmt.Errorf("空坐标")
-	}
-	if strings.HasPrefix(text, "^") {
-		return 0, fmt.Errorf("暂不支持 ^ 局部坐标")
-	}
-	relative := strings.HasPrefix(text, "~")
-	if relative {
-		text = strings.TrimPrefix(text, "~")
-		if text == "" {
-			text = "0"
-		}
-	}
-	value, err := strconv.ParseFloat(text, 64)
-	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
-		return 0, fmt.Errorf("无法解析 %q", text)
-	}
-	if relative {
-		value += base
-	}
-	return value, nil
 }
 
 // resolveItemName 解析命令中的物品名：接受带前缀（minecraft:stone）或
@@ -544,16 +597,16 @@ func parsePotionContentsComponent(spec string) (int32, error) {
 	return id + 1, nil
 }
 
-// handleGiveCommand 实现 /give <物品> [数量]：把物品放入物品栏，
-// 放不下的部分掉落在脚下。
-func (s *Server) handleGiveCommand(player *session, argument string) {
+// handleGiveCommand 实现 /give <物品> [数量] [目标]：把物品放入物品栏，
+// 放不下的部分掉落在目标脚下；目标支持玩家名与 @p/@a/@r/@s。
+func (s *Server) handleGiveCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) == 0 || len(fields) > 3 {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/give <物品> [数量] [玩家]"))
+		player.tryWrite(protocol.EncodeSystemChat("用法：/give <物品> [数量] [目标]"))
 		return
 	}
 	count := int32(1)
-	target := player
+	targetText := ""
 	switch len(fields) {
 	case 2:
 		if parsed, err := strconv.ParseInt(fields[1], 10, 32); err == nil {
@@ -563,11 +616,7 @@ func (s *Server) handleGiveCommand(player *session, argument string) {
 			}
 			count = int32(parsed)
 		} else {
-			target = s.findJoinedPlayer(fields[1])
-			if target == nil {
-				player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[1]))
-				return
-			}
+			targetText = fields[1]
 		}
 	case 3:
 		parsed, err := strconv.ParseInt(fields[1], 10, 32)
@@ -576,11 +625,16 @@ func (s *Server) handleGiveCommand(player *session, argument string) {
 			return
 		}
 		count = int32(parsed)
-		target = s.findJoinedPlayer(fields[2])
-		if target == nil {
-			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[2]))
+		targetText = fields[2]
+	}
+	targets := []*session{player}
+	if targetText != "" {
+		resolved, err := s.resolveCommandTargetsFrom(player, source, targetText)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return
 		}
+		targets = resolved
 	}
 	itemArg := fields[0]
 	potionID := int32(0)
@@ -602,24 +656,26 @@ func (s *Server) handleGiveCommand(player *session, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat("未知物品：" + itemArg))
 		return
 	}
-	stack, err := item.FromName(name, count)
-	if err != nil {
-		player.tryWrite(protocol.EncodeSystemChat("无法创建物品：" + err.Error()))
-		return
-	}
-	stack.PotionID = potionID
-	remaining, changed := target.inventory.Add(stack)
-	for _, slot := range changed {
-		target.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), target.inventory.Get(slot).AppendSlot(nil)))
-	}
-	if remaining > 0 {
-		x, y, z, _, _ := target.playerPosition()
-		stack.Count = remaining
-		s.spawnItem(target.dimensionID(), stack, x, y+0.5, z, 0, 0, 0, itemPickupDelayPlayer)
-	}
-	if target != player {
-		target.tryWrite(protocol.EncodeSystemChat("你获得了 " + name + " ×" + strconv.FormatInt(int64(count-remaining), 10)))
-		player.tryWrite(protocol.EncodeSystemChat("已将 " + name + " ×" + strconv.FormatInt(int64(count-remaining), 10) + " 给予 " + target.name))
+	for _, target := range targets {
+		stack, err := item.FromName(name, count)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("无法创建物品：" + err.Error()))
+			return
+		}
+		stack.PotionID = potionID
+		remaining, changed := target.inventory.Add(stack)
+		for _, slot := range changed {
+			target.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), target.inventory.Get(slot).AppendSlot(nil)))
+		}
+		if remaining > 0 {
+			x, y, z, _, _ := target.playerPosition()
+			stack.Count = remaining
+			s.spawnItem(target.dimensionID(), stack, x, y+0.5, z, 0, 0, 0, itemPickupDelayPlayer)
+		}
+		if target != player {
+			target.tryWrite(protocol.EncodeSystemChat("你获得了 " + name + " ×" + strconv.FormatInt(int64(count-remaining), 10)))
+			player.tryWrite(protocol.EncodeSystemChat("已将 " + name + " ×" + strconv.FormatInt(int64(count-remaining), 10) + " 给予 " + target.name))
+		}
 	}
 }
 
@@ -804,104 +860,228 @@ func parseDurationTicks(text string) (int32, error) {
 	return int32(ticks), nil
 }
 
-// handleXPCommand 实现 /xp add <数量>：增加经验值。
-func (s *Server) handleXPCommand(player *session, argument string) {
+// handleXPCommand 实现 /xp add|set|query，目标支持玩家名与 @p/@a/@r/@s。
+func (s *Server) handleXPCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(strings.ToLower(argument))
 	if len(fields) == 0 || len(fields) > 3 {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/xp add <数量> [玩家] | /xp set <数量> [玩家] | /xp query [玩家]"))
+		player.tryWrite(protocol.EncodeSystemChat("用法：/xp add <数量> [目标] | /xp set <数量> [目标] | /xp query [目标]"))
 		return
 	}
 	sub := fields[0]
-	target := player
-	parseTarget := func(index int) bool {
-		if len(fields) <= index {
-			return true
+	targetText := ""
+	switch sub {
+	case "query":
+		if len(fields) == 2 {
+			targetText = fields[1]
 		}
-		target = s.findJoinedPlayer(fields[index])
-		if target == nil {
-			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[index]))
-			return false
+	case "add", "set":
+		if len(fields) < 2 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/xp " + sub + " <数量> [目标]"))
+			return
 		}
-		return true
+		if len(fields) == 3 {
+			targetText = fields[2]
+		}
+	default:
+		player.tryWrite(protocol.EncodeSystemChat("用法：/xp add|set|query"))
+		return
+	}
+	targets := []*session{player}
+	if targetText != "" {
+		resolved, err := s.resolveCommandTargetsFrom(player, source, targetText)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return
+		}
+		targets = resolved
 	}
 	switch sub {
 	case "query":
-		if !parseTarget(1) {
-			return
+		for _, target := range targets {
+			_, level, total := target.experienceStatus()
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+				"%s 的经验：等级 %d，总经验 %d", target.name, level, total)))
 		}
-		_, level, total := target.experienceStatus()
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"%s 的经验：等级 %d，总经验 %d", target.name, level, total)))
 	case "add", "set":
-		if len(fields) < 2 || len(fields) > 3 {
-			player.tryWrite(protocol.EncodeSystemChat("用法：/xp " + sub + " <数量> [玩家]"))
-			return
-		}
 		amount, err := strconv.ParseInt(fields[1], 10, 32)
 		if err != nil || amount <= 0 || amount > 1000000 {
 			player.tryWrite(protocol.EncodeSystemChat("数量无效（1–1000000）。"))
 			return
 		}
-		if !parseTarget(2) {
-			return
+		for _, target := range targets {
+			var bar float32
+			var level, total int32
+			if sub == "add" {
+				bar, level, total = target.addExperience(int32(amount))
+			} else {
+				bar, level, total = target.setExperience(int32(amount))
+			}
+			target.tryWrite(protocol.EncodeSetExperience(bar, level, total))
+			if target != player {
+				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+					"已将 %s 的经验设为等级 %d（总量 %d）", target.name, level, total)))
+			}
 		}
-		var bar float32
-		var level, total int32
-		if sub == "add" {
-			bar, level, total = target.addExperience(int32(amount))
-		} else {
-			bar, level, total = target.setExperience(int32(amount))
-		}
-		target.tryWrite(protocol.EncodeSetExperience(bar, level, total))
-		if target != player {
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-				"已将 %s 的经验设为等级 %d（总量 %d）", target.name, level, total)))
-		}
-	default:
-		player.tryWrite(protocol.EncodeSystemChat("用法：/xp add|set|query"))
 	}
 }
 
-// handleClearCommand 实现 /clear：清空玩家物品栏（含光标）。
-func (s *Server) handleClearCommand(player *session, argument string) {
-	target := player
-	if argument != "" {
-		target = s.findJoinedPlayer(argument)
-		if target == nil {
-			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + argument))
+// handleClearCommand 实现 /clear [目标] [物品] [最大数量]：
+// 不带物品参数时清空整个物品栏；物品参数支持注册名或 *。
+func (s *Server) handleClearCommand(player *session, source commandSource, argument string) {
+	fields := strings.Fields(argument)
+	targets := []*session{player}
+	index := 0
+	if len(fields) > 0 && (strings.HasPrefix(fields[0], "@") || !isClearItemToken(fields[0])) {
+		resolved, err := s.resolveCommandTargetsFrom(player, source, fields[0])
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return
 		}
+		targets = resolved
+		index = 1
 	}
-	for slot := 0; slot < item.InventorySlots; slot++ {
-		if target.inventory.Get(slot).IsEmpty() {
-			continue
-		}
-		target.inventory.Set(slot, item.Empty())
-		target.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), item.Empty().AppendSlot(nil)))
-	}
-	target.clearCursor()
-	target.tryWrite(protocol.EncodeSystemChat("物品栏已清空。"))
-}
-
-// handleKillCommand 实现 /kill [玩家]：对目标造成致命伤害（应用正常死亡流程）。
-func (s *Server) handleKillCommand(player *session, argument string) {
-	target := player
-	if argument != "" {
-		target = s.findJoinedPlayer(argument)
-		if target == nil {
-			player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + argument))
-			return
-		}
-	}
-	if target.isDead() {
-		player.tryWrite(protocol.EncodeSystemChat(target.name + " 已经死亡。"))
+	if len(fields)-index > 2 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/clear [目标] [物品|*] [最大数量]"))
 		return
 	}
-	position := [3]float64{}
-	x, y, z, _, _ := target.playerPosition()
-	position = [3]float64{x, y, z}
-	if s.damagePlayer(target, 1e6, "an operator", 0, s.mobAttackDamageTypeID, &position) {
-		slog.Info("player killed by command", "name", target.name, "by", player.name)
+	anyItem := true
+	itemID := int32(0)
+	itemName := ""
+	if index < len(fields) {
+		anyItem = false
+		predicate := fields[index]
+		if predicate == "*" {
+			anyItem = true
+		} else if strings.HasPrefix(predicate, "#") {
+			player.tryWrite(protocol.EncodeSystemChat("暂不支持物品标签过滤：" + predicate))
+			return
+		} else {
+			id, name, ok := resolveItemName(predicate)
+			if !ok {
+				player.tryWrite(protocol.EncodeSystemChat("未知物品：" + predicate))
+				return
+			}
+			itemID, itemName = id, name
+		}
+		index++
+	}
+	limit := int32(-1)
+	if index < len(fields) {
+		parsed, err := strconv.ParseInt(fields[index], 10, 32)
+		if err != nil || parsed < 0 || parsed > 1000000 {
+			player.tryWrite(protocol.EncodeSystemChat("数量无效（0–1000000，0 表示不限）。"))
+			return
+		}
+		if parsed > 0 {
+			limit = int32(parsed)
+		}
+	}
+	matches := func(stack item.Stack) bool {
+		return !stack.IsEmpty() && (anyItem || stack.ItemID == itemID)
+	}
+	for _, target := range targets {
+		remaining := limit
+		removed := int32(0)
+		for slot := 0; slot < item.InventorySlots && remaining != 0; slot++ {
+			stack := target.inventory.Get(slot)
+			if !matches(stack) {
+				continue
+			}
+			take := stack.Count
+			if remaining > 0 && take > remaining {
+				take = remaining
+			}
+			if take >= stack.Count {
+				target.inventory.Set(slot, item.Empty())
+			} else {
+				stack.Count -= take
+				target.inventory.Set(slot, stack)
+			}
+			target.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), target.inventory.Get(slot).AppendSlot(nil)))
+			removed += take
+			if remaining > 0 {
+				remaining -= take
+			}
+		}
+		cursor := target.getCursor()
+		if remaining != 0 && matches(cursor) {
+			take := cursor.Count
+			if remaining > 0 && take > remaining {
+				take = remaining
+			}
+			if take >= cursor.Count {
+				target.clearCursor()
+			} else {
+				cursor.Count -= take
+				target.setCursor(cursor)
+				target.tryWrite(protocol.EncodeSetCursorItem(cursor.AppendSlot(nil)))
+			}
+			removed += take
+		}
+		if target == player && anyItem && limit < 0 {
+			target.tryWrite(protocol.EncodeSystemChat("物品栏已清空。"))
+			continue
+		}
+		if removed == 0 {
+			player.tryWrite(protocol.EncodeSystemChat("没有可清除的物品。"))
+		} else if target == player {
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已清除 %d 个 %s。", removed, clearItemName(anyItem, itemName))))
+		} else {
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已从 %s 清除 %d 个 %s。", target.name, removed, clearItemName(anyItem, itemName))))
+		}
+	}
+}
+
+func isClearItemToken(text string) bool {
+	if text == "*" || strings.HasPrefix(text, "#") {
+		return true
+	}
+	_, _, ok := resolveItemName(text)
+	return ok
+}
+
+func clearItemName(anyItem bool, name string) string {
+	if anyItem || name == "" {
+		return "物品"
+	}
+	return name
+}
+
+// handleKillCommand 实现 /kill [目标]：玩家走正常死亡流程，生物/掉落物
+// 通过实体选择器清理。目标支持玩家名与 @e 等实体选择器。
+func (s *Server) handleKillCommand(player *session, source commandSource, argument string) {
+	targets := []commandEntity{snapshotPlayerEntity(player)}
+	if strings.TrimSpace(argument) != "" {
+		resolved, err := s.resolveCommandEntitiesFrom(player, source, argument)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return
+		}
+		targets = resolved
+	}
+	killed := 0
+	for _, target := range targets {
+		if target.kind == commandEntityPlayer {
+			if target.player == nil || target.player.isDead() {
+				if target.player != nil {
+					player.tryWrite(protocol.EncodeSystemChat(target.player.name + " 已经死亡。"))
+				}
+				continue
+			}
+			x, y, z, _, _ := target.player.playerPosition()
+			position := [3]float64{x, y, z}
+			if s.damagePlayer(target.player, 1e6, "an operator", 0, s.mobAttackDamageTypeID, &position) {
+				killed++
+				slog.Info("player killed by command", "name", target.player.name, "by", player.name)
+			}
+			continue
+		}
+		if s.killCommandEntity(target) {
+			killed++
+		}
+	}
+	if len(targets) > 1 && killed > 0 {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已击杀 %d 个目标。", killed)))
 	}
 }
 
@@ -949,6 +1129,9 @@ func (s *Server) saveAllWorlds() error {
 			firstErr = err
 		}
 	}
+	if err := s.saveMaps(); err != nil && firstErr == nil {
+		firstErr = err
+	}
 	return firstErr
 }
 
@@ -960,39 +1143,46 @@ func permissionDeniedMessage(command commandSpec) string {
 	return fmt.Sprintf("你没有权限使用该命令（需要权限等级 %d）", command.Level)
 }
 
+// commandDescriptions 是 /help 的命令用法/说明（不带权限过滤）。
+var commandDescriptions = map[string]string{
+	"help":       "/help [命令] — 显示帮助或命令用法",
+	"list":       "/list — 列出在线玩家",
+	"spawn":      "/spawn — 传送到出生点",
+	"seed":       "/seed — 显示世界种子",
+	"say":        "/say <消息> — 向所有玩家广播消息",
+	"gamemode":   "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
+	"setblock":   "/setblock <x> <y> <z> <方块状态> [replace|keep|destroy] — 设置单个方块（支持 ~/^）",
+	"fill":       "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy|hollow|outline] — 填充区域（支持 ~/^）",
+	"summon":     "/summon <实体> [x y z] — 生成已支持的生物（坐标支持 ~/^）",
+	"effect":     "/effect give|clear <目标> <效果> [秒] [等级] — 状态效果（目标支持选择器）",
+	"enchant":    "/enchant [<目标>] <附魔> [等级] — 给主手物品附加附魔（目标支持选择器）",
+	"tp":         "/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]] — 传送（支持 ~/^ 与选择器）",
+	"give":       "/give <物品> [数量] [目标] — 给予自己或目标物品（支持选择器）",
+	"time":       "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
+	"weather":    "/weather <clear|rain|thunder> [秒] — 设置天气",
+	"gamerule":   "/gamerule [规则] [值] — 查看/设置游戏规则",
+	"xp":         "/xp add|set|query [数量] [目标] — 修改或查询经验值（支持选择器）",
+	"experience": "/experience add|set|query [数量] [目标] — /xp 的别名（支持选择器）",
+	"kick":       "/kick <目标> — 踢出玩家（支持选择器）",
+	"kill":       "/kill [目标] — 击杀玩家/实体（支持 @e 选择器）",
+	"dimension":  "/dimension <overworld|the_nether|the_end> — 切换维度",
+	"execute":    "/execute as|at|positioned|rotated ... run <命令> — 改变命令来源后执行",
+	"data":       "/data get entity|block <目标/坐标> [路径] — 读取实体/方块数据",
+	"locate":     "/locate biome <群系> — 查找附近群系",
+	"tag":        "/tag <目标> add|remove|list [标签] — 管理实体标签",
+	"scoreboard": "/scoreboard objectives|players ... — 管理记分项与分数",
+	"clear":      "/clear [目标] [物品|*] [最大数量] — 清空物品栏或指定物品（支持选择器）",
+	"save-all":   "/save-all — 立即保存全部世界",
+}
+
 // helpText 生成 /help 的帮助文本（只列出玩家有权限使用的命令）。
 func (s *Server) helpText(player *session) string {
-	descriptions := map[string]string{
-		"help":       "/help — 显示此帮助",
-		"list":       "/list — 列出在线玩家",
-		"spawn":      "/spawn — 传送到出生点",
-		"seed":       "/seed — 显示世界种子",
-		"say":        "/say <消息> — 向所有玩家广播消息",
-		"gamemode":   "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
-		"setblock":   "/setblock <x> <y> <z> <方块状态> [replace|keep|destroy] — 设置单个方块（支持 ~）",
-		"fill":       "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy] — 填充区域",
-		"summon":     "/summon <实体> [x y z] — 生成已支持的生物",
-		"effect":     "/effect give|clear <玩家> <效果> [秒] [等级] — 状态效果",
-		"enchant":    "/enchant <附魔> [等级] — 给主手物品附加附魔",
-		"tp":         "/tp [玩家] <x> <y> <z>（支持 ~）或 /tp <玩家> — 传送",
-		"give":       "/give <物品> [数量] [玩家] — 给予自己或指定玩家物品",
-		"time":       "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
-		"weather":    "/weather <clear|rain|thunder> [秒] — 设置天气",
-		"gamerule":   "/gamerule [规则] [值] — 查看/设置游戏规则",
-		"xp":         "/xp add|set|query [数量] [玩家] — 修改或查询经验值",
-		"experience": "/experience add|set|query [数量] [玩家] — /xp 的别名",
-		"clear":      "/clear [玩家] — 清空物品栏",
-		"kick":       "/kick <玩家> — 踢出玩家",
-		"kill":       "/kill [玩家] — 杀死玩家",
-		"dimension":  "/dimension <overworld|the_nether|the_end> — 切换维度",
-		"save-all":   "/save-all — 立即保存全部世界",
-	}
 	lines := []string{"可用命令："}
 	for _, command := range commands {
 		if !s.canUseCommand(player, command) {
 			continue
 		}
-		if description, ok := descriptions[command.Name]; ok {
+		if description, ok := commandDescriptions[command.Name]; ok {
 			lines = append(lines, description)
 		}
 	}
@@ -1022,16 +1212,20 @@ func (s *Server) handleTabComplete(player *session, transactionID int32, text st
 var gameModeNames = []string{"survival", "creative", "adventure", "spectator"}
 
 // commandSuggestions 为补全请求生成候选，并返回替换区间 [start, start+length)。
-// 以 "/" 开头的文本按命令补全（命令名、/gamemode 参数、/kick 玩家名）；
-// 其他文本按聊天补全（玩家名）。
+// 以 "/" 开头的文本按命令补全（命令名与当前参数）；其他文本按聊天补全。
 func (s *Server) commandSuggestions(player *session, text string) (matches []string, start, length int) {
 	if !strings.HasPrefix(text, "/") {
 		return s.chatSuggestions(text)
 	}
 	body := text[1:]
+	if body == "" {
+		for _, command := range s.serverCommands(player) {
+			matches = append(matches, "/"+command.Name)
+		}
+		return matches, 0, 1
+	}
 	space := strings.IndexByte(body, ' ')
 	if space < 0 {
-		// 补全命令名：替换整段文本（含斜杠），候选也带斜杠。
 		prefix := strings.ToLower(body)
 		for _, command := range s.serverCommands(player) {
 			if strings.HasPrefix(command.Name, prefix) {
@@ -1045,60 +1239,220 @@ func (s *Server) commandSuggestions(player *session, text string) (matches []str
 	if !ok || !s.canUseCommand(player, command) {
 		return nil, 0, 0
 	}
-	argument := body[space+1:]
-	if strings.Contains(argument, " ") {
-		if commandName == "gamerule" {
-			return s.gameRuleSuggestions(argument, space)
-		}
-		return nil, 0, 0
+	argText := body[space+1:]
+	args := strings.Split(argText, " ")
+	if strings.HasSuffix(argText, " ") {
+		args = append(args, "")
 	}
-	prefix := strings.ToLower(argument)
-	switch commandName {
-	case "gamemode":
-		for _, mode := range gameModeNames {
-			if strings.HasPrefix(mode, prefix) {
-				matches = append(matches, mode)
-			}
+	current := len(args) - 1
+	prefix := strings.ToLower(args[current])
+	candidates := s.argumentSuggestions(player, commandName, args, current)
+	for _, candidate := range candidates {
+		if strings.HasPrefix(strings.ToLower(candidate), prefix) {
+			matches = append(matches, candidate)
 		}
-		return matches, space + 2, len(argument)
-	case "kick", "tp", "clear", "kill":
-		for _, name := range s.onlineNames() {
-			if strings.HasPrefix(strings.ToLower(name), prefix) {
-				matches = append(matches, name)
-			}
-		}
-		return matches, space + 2, len(argument)
-	case "dimension":
-		for _, name := range dimensionNames() {
-			if strings.HasPrefix(name, prefix) || strings.HasPrefix(strings.TrimPrefix(name, "minecraft:"), prefix) {
-				matches = append(matches, strings.TrimPrefix(name, "minecraft:"))
-			}
-		}
-		return matches, space + 2, len(argument)
-	case "time":
-		for _, word := range []string{"set", "add", "query"} {
-			if strings.HasPrefix(word, prefix) {
-				matches = append(matches, word)
-			}
-		}
-		return matches, space + 2, len(argument)
-	case "weather":
-		for _, word := range []string{"clear", "rain", "thunder"} {
-			if strings.HasPrefix(word, prefix) {
-				matches = append(matches, word)
-			}
-		}
-		return matches, space + 2, len(argument)
-	case "gamerule":
-		for _, spec := range gameRuleSpecs {
-			if strings.HasPrefix(strings.ToLower(spec.name), prefix) {
-				matches = append(matches, spec.name)
-			}
-		}
-		return matches, space + 2, len(argument)
 	}
-	return nil, 0, 0
+	sort.Strings(matches)
+	start = len(text) - len(args[current])
+	return matches, start, len(args[current])
 }
+
+// argumentSuggestions 返回指定命令当前参数位置的候选。
+// 只做静态/在线数据推导，不执行命令；权限已在 commandSuggestions 校验。
+func (s *Server) argumentSuggestions(player *session, command string, args []string, current int) []string {
+	playerNames := func() []string { return s.onlineNames() }
+	targetNames := func() []string {
+		names := append([]string{}, playerNames()...)
+		return append(names, "@a", "@e", "@p", "@r", "@s")
+	}
+	strip := func(names []string) []string {
+		out := make([]string, 0, len(names))
+		for _, name := range names {
+			out = append(out, strings.TrimPrefix(name, "minecraft:"))
+		}
+		sort.Strings(out)
+		return out
+	}
+	word := func(words ...string) []string { return words }
+	switch command {
+	case "help":
+		if current == 0 {
+			names := make([]string, 0)
+			for _, c := range s.serverCommands(player) {
+				names = append(names, c.Name)
+			}
+			return names
+		}
+	case "scoreboard":
+		if current == 0 {
+			return word("objectives", "players")
+		}
+		if current == 1 {
+			switch strings.ToLower(args[0]) {
+			case "objectives":
+				return word("add", "remove", "list")
+			case "players":
+				return word("set", "add", "remove", "get", "reset", "list")
+			}
+		}
+	case "tag":
+		if current == 0 {
+			return targetNames()
+		}
+		if current == 1 {
+			return word("add", "remove", "list")
+		}
+	case "locate":
+		if current == 0 {
+			return word("biome")
+		}
+		if current == 1 {
+			return strip(registry.SyncEntryNames("minecraft:worldgen/biome"))
+		}
+	case "data":
+		if current == 0 {
+			return word("get")
+		}
+		if current == 1 {
+			return word("entity", "block")
+		}
+		if current == 2 && strings.EqualFold(args[0], "get") && strings.EqualFold(args[1], "entity") {
+			return targetNames()
+		}
+	case "execute":
+		if current == 0 {
+			return word("as", "at", "positioned", "rotated", "run")
+		}
+		if current == 1 && (strings.EqualFold(args[0], "as") || strings.EqualFold(args[0], "at")) {
+			return targetNames()
+		}
+	case "gamemode":
+		if current == 0 {
+			return gameModeNames
+		}
+		if current == 1 {
+			return targetNames()
+		}
+	case "kick", "kill":
+		if current == 0 {
+			return targetNames()
+		}
+	case "clear":
+		if current == 0 {
+			return targetNames()
+		}
+		if current == 1 {
+			return append([]string{"*"}, strip(registry.ItemNames())...)
+		}
+	case "tp":
+		if current == 0 || current == 1 {
+			return targetNames()
+		}
+	case "dimension":
+		if current == 0 {
+			names := make([]string, 0, len(dimensionNames()))
+			for _, name := range dimensionNames() {
+				names = append(names, strings.TrimPrefix(name, "minecraft:"))
+			}
+			return names
+		}
+	case "give":
+		if current == 0 {
+			return strip(registry.ItemNames())
+		}
+		if current == 2 {
+			return targetNames()
+		}
+	case "summon":
+		if current == 0 {
+			names := make([]string, 0, mobKindCount)
+			for i := mobKind(0); i < mobKindCount; i++ {
+				names = append(names, strings.TrimPrefix(mobKinds[i].name, "minecraft:"))
+			}
+			return names
+		}
+	case "setblock":
+		if current == 3 {
+			return blockNames()
+		}
+	case "fill":
+		if current == 6 {
+			return blockNames()
+		}
+	case "enchant":
+		if current == 0 {
+			names := append([]string{}, targetNames()...)
+			return append(names, strip(registry.EnchantmentNames)...)
+		}
+		if current == 1 && (strings.HasPrefix(args[0], "@") || s.findJoinedPlayer(args[0]) != nil) {
+			return strip(registry.EnchantmentNames)
+		}
+	case "effect":
+		switch current {
+		case 0:
+			return word("give", "clear")
+		case 1:
+			return targetNames()
+		case 2:
+			return strip(registry.SyncEntryNames("minecraft:mob_effect"))
+		}
+	case "time":
+		if current == 0 {
+			return word("set", "add", "query")
+		}
+		if current == 1 {
+			switch strings.ToLower(args[0]) {
+			case "set":
+				return word("day", "night", "noon", "midnight")
+			case "query":
+				return word("daytime", "gametime", "day")
+			}
+		}
+	case "weather":
+		if current == 0 {
+			return word("clear", "rain", "thunder")
+		}
+	case "xp", "experience":
+		if current == 0 {
+			return word("add", "set", "query")
+		}
+		if current == 2 {
+			return targetNames()
+		}
+	case "gamerule":
+		if current == 0 {
+			names := make([]string, 0, len(gameRuleSpecs))
+			for _, spec := range gameRuleSpecs {
+				names = append(names, spec.name)
+			}
+			return names
+		}
+		if current == 1 {
+			if spec, ok := gameRuleSpecByName(args[0]); ok && spec.kind == gameRuleBool {
+				return word("true", "false")
+			}
+		}
+	}
+	return nil
+}
+
+// blockNamesCache 是方块名补全的有序快照（只读共享）。
+var blockNamesCache = sync.OnceValue(func() []string {
+	names := make([]string, 0, len(registry.BlockStateIDs))
+	seen := make(map[string]struct{}, len(registry.BlockStateIDs))
+	for name := range registry.BlockStateIDs {
+		name = strings.TrimPrefix(name, "minecraft:")
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+})
+
+func blockNames() []string { return blockNamesCache() }
 
 // chatSuggestions 为聊天文本（不以 "/" 开头）生成玩家名候选。
 // 原版在聊天栏提及玩家时补全在线玩家名（取最后一个词作为前缀）。
@@ -1140,8 +1494,50 @@ func (s *session) teleportToPosition(x, y, z float64) {
 	teleportID := s.teleportID.Add(1)
 	s.setPlayerPosition(x, y, z, 0, 0)
 	s.resetFallState()
+	s.noteTeleport(teleportID)
 	packet := protocol.EncodeSynchronizePlayerPosition(teleportID, x, y, z, 0, 0, 0, 0, 0)
 	if err := s.writePacket(packet); err != nil {
 		_ = s.conn.Close()
 	}
+}
+
+// suggestCommand 返回与输入最接近且有权限使用的命令名（用于未知命令提示）。
+func (s *Server) suggestCommand(player *session, name string) string {
+	best := ""
+	bestDistance := 3 // 只提示距离 1–2 的拼写错误
+	for _, command := range commands {
+		if !s.canUseCommand(player, command) {
+			continue
+		}
+		distance := commandEditDistance(name, command.Name)
+		if distance < bestDistance || (distance == bestDistance && command.Name < best) {
+			best = command.Name
+			bestDistance = distance
+		}
+	}
+	return best
+}
+
+// commandEditDistance 是仅用于短命令名的 Levenshtein 距离。
+func commandEditDistance(a, b string) int {
+	if a == b {
+		return 0
+	}
+	prev := make([]int, len(b)+1)
+	curr := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		curr[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			curr[j] = min(prev[j]+1, curr[j-1]+1, prev[j-1]+cost)
+		}
+		prev, curr = curr, prev
+	}
+	return prev[len(b)]
 }

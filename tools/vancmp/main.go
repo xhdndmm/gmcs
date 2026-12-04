@@ -271,9 +271,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	if *featureFilter != "" {
-		data.BiomeFeatures = filterBiomeFeatures(data.BiomeFeatures, *featureFilter, *featureExact)
-	}
+
 	if !*oreVeins {
 		var raw map[string]any
 		if json.Unmarshal(data.NoiseSettings["minecraft:overworld"], &raw) == nil {
@@ -289,6 +287,16 @@ func main() {
 		os.Exit(1)
 	}
 	router.SetFeaturesEnabled(*features)
+	if *featureFilter != "" {
+		needle := *featureFilter
+		exact := *featureExact
+		router.SetFeatureAllowFilter(func(name string) bool {
+			if exact {
+				return name == needle || name == "minecraft:"+needle
+			}
+			return strings.Contains(name, needle)
+		})
+	}
 	router.SetFeatureIndexOffset(*featureIndexOffset)
 	router.SetStructuresEnabled(*structures)
 	router.SetRegionFeaturesEnabled(*regionFeatures)

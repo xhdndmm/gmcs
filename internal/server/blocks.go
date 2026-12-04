@@ -184,6 +184,10 @@ var itemBlockOverrides = map[string]string{
 
 // handleUseItemOn 处理 Use Item On（block_place）包：打开容器或放置方块。
 func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
+	// 原版在 Use Item On 后确认方块预测序号；不确认会让客户端一直保留
+	// 本地预测的方块（例如放置 TNT 后服务端已将其变为空气，客户端仍显示
+	// TNT，直到后续破坏动作确认了更大的序号）。
+	player.markBlockChangedAck(use.Sequence)
 	if !player.canInteractBlocks() || player.isDead() || use.Hand != 0 {
 		return
 	}
@@ -324,6 +328,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if !ok {
 		return
 	}
+	// 船/矿车：放置载具实体（原版 BoatItem/MinecartItem 的 useOn）。
+	if s.tryPlaceVehicleItem(player, w, dim, name, use) {
+		return
+	}
 	// 半砖：点击同种单半砖时叠成双半砖（放置位置就是被点击的半砖）。
 	if s.tryMergeSlab(player, w, dim, use, current, name) {
 		return
@@ -388,6 +396,14 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			return
 		}
 	}
+	// 铁轨：必须有下方支撑，并按相邻铁轨自动选择直轨/弯轨/坡道。
+	railPlaced := isRailBlockName(name)
+	if railPlaced {
+		if !s.railCanSurvive(w, placeX, placeY, placeZ) {
+			return
+		}
+		state = s.railPlacementState(w, placeX, placeY, placeZ, name, state)
+	}
 	if !w.SetBlock(placeX, placeY, placeZ, state) {
 		return
 	}
@@ -396,6 +412,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	s.updateFluidsAround(dim, placeX, placeY, placeZ)
 	// 台阶：新方块可能改变相邻台阶的 shape（原版 StairsBlock.updateShape）。
 	s.updateStairsAround(dim, w, placeX, placeY, placeZ)
+	if railPlaced {
+		s.updateRailNeighbors(dim, w, placeX, placeY, placeZ)
+	}
 	if blockName, hasName := s.blockNameOf(state); hasName && blockName == hopperBlockName {
 		// 新放置的漏斗立即注册（无需等待周期扫描）。
 		s.registerHopper(dim, placeX, placeY, placeZ)
@@ -590,8 +609,12 @@ func (s *Server) dropCreativeTrash(player *session, itemID int32, count int32, p
 
 // broadcastBlockUpdate 把方块更新发送给指定维度内附近的玩家，并刷新光照。
 func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state int32) {
+	// 与区块帧入队互斥：若区块帧正在发送，先让旧帧进入队列，再让
+	// 方块更新排在它后面；若更新先到，发送方会重新编码区块帧。
+	s.chunkSendMu.Lock()
 	s.broadcastBlockUpdateNoLight(dim, x, y, z, state)
 	s.broadcastLightUpdatesAround(dim, x, z)
+	s.chunkSendMu.Unlock()
 }
 
 // broadcastBlockUpdateNoLight 发送方块更新但不发送 Light Update；
@@ -611,6 +634,7 @@ func (s *Server) broadcastBlockUpdateNoLightTo(players []*session, dim world.Dim
 	packet := protocol.EncodeBlockUpdate(x, y, z, state)
 	bx := float64(x) + 0.5
 	bz := float64(z) + 0.5
+	chunkPos := world.ChunkPos{X: x >> 4, Z: z >> 4}
 	for _, player := range players {
 		if !player.isJoined() || player.dimensionID() != dim {
 			continue
@@ -619,7 +643,7 @@ func (s *Server) broadcastBlockUpdateNoLightTo(players []*session, dim world.Dim
 		if math.Hypot(px-bx, pz-bz) > mobMoveBroadcastRange {
 			continue
 		}
-		player.tryWrite(packet)
+		player.queueBlockUpdate(chunkPos, packet)
 	}
 }
 

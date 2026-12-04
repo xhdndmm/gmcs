@@ -17,6 +17,8 @@ type tickScratch struct {
 	attacks        []pendingAttack
 	arrows         []pendingArrow
 	potions        []pendingPotion
+	sonicBooms     []pendingSonicBoom
+	summons        []pendingSummon
 	priming        []pendingPriming
 	explosions     []pendingExplosion
 	moves          []pendingMove
@@ -50,16 +52,19 @@ type tickScratch struct {
 	orbBuckets map[uint64][]*xpOrb
 
 	// 实体跟踪 Tick（entity_tracking.go）。
-	trackAdds    []trackAddOp
-	trackRemoves []trackRemoveOp
-	trackPlayers []trackedPlayer
-	trackMobs    []*mob
-	trackItems   []*itemEntity
-	trackArrows  []*arrowEntity
-	trackTnts    []*primedTnt
-	trackOrbs    []*xpOrb
-	trackFrames  []*frameEntity
-	trackDragons []*dragonEntity
+	trackAdds      []trackAddOp
+	trackRemoves   []trackRemoveOp
+	trackPlayers   []trackedPlayer
+	trackMobs      []*mob
+	trackItems     []*itemEntity
+	trackArrows    []*arrowEntity
+	trackTnts      []*primedTnt
+	trackOrbs      []*xpOrb
+	trackFrames    []*frameEntity
+	trackDragons   []*dragonEntity
+	trackCrystals  []*endCrystal
+	trackVehicles  []*vehicle
+	vehicleUpdates []vehicleUpdate
 	// trackAlive 是各维度的存活实体索引（id → 水平位置），跨帧复用。
 	trackAlive [3]map[int32]trackPos
 }

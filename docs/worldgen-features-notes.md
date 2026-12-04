@@ -142,3 +142,100 @@ go test ./internal/world/vanilla -run TestOreTuffMatchesOfficialSnapshot -count=
   格状态/压力的具体取值，而不是 maxGridY 门槛。
 - 下一步需要给官方 `NoiseBasedAquifer.computeSubstance` 做逐坐标 oracle
   （或导出含水层状态快照），再定位格状态或压力差异。
+
+
+## 7. 阶段 5 验证（2026-12-03）
+
+使用官方 1.21.11 服务端无界面生成参考区块（未启动游戏客户端）：
+
+- 纯地形：数据包清空全部群系 `features`/`carvers`，关闭 ore veins，
+  `generate-structures=false`。种子 4321，区块 `(-4..3,-4..3)` 四个区域
+  文件逐方块对比 **0 / 6,291,456**，与 `refbase` 一致。
+- 仅 cave：同一数据包只保留 `carvers: ["minecraft:cave"]`。区块 (0,0)
+  为 0 / 98,304，64 个区块合计 **0 / 6,291,456**。关键修复是
+  `CaveWorldCarver.shouldSkip` 的地板方向（官方 `ny <= floorLevel`
+  跳过）以及隧道分支按 Java 参数求值顺序先 `nextLong` 再 `nextFloat`、
+  分支厚度不乘父厚度。
+- cave + cave_extra_underground：对刚生成、未经过服务器 tick 的官方区块，
+  区块 (0,0) 为 0 / 98,304，64 个区块合计 **0 / 6,291,456**。
+  此前记录的 102 个 water→air 差异来自官方 forceload 后约 45 秒内执行的
+  流体 tick，不是生成器差异。`configured_carver /
+  minecraft:cave_extra_underground` 的 `type` 实际是 `minecraft:cave`，
+  不是独立的 `cave_extra_underground` 类。
+结论：基础地形（密度+含水层+表面规则）和 cave-only 在本次 64 区块范围
+已逐方块一致；cave+extra 的生成阶段也为 0 差异，ticked 参考中的 102 个
+water/air 边界属于服务器流体更新。结构 Beardifier 已接入但尚缺官方结构
+参考逐方块验证。
+
+Beardifier 纯计算核心已复刻并通过单元测试；`ChunkSampler` 已可在密度
+阶段叠加偏移，结构生成路径也会在结构片段算出后重新生成一次基础地形。
+但 `ground_level_delta` 暂按 0、结构片段子盒尚未完整展开，且尚未取得
+官方结构参考世界做逐方块验证，因此不能宣称结构与原版完全一致。
+
+
+## 8. 结构参考验证（2026-12-04，未完成）
+
+使用官方 1.21.11 服务端无界面生成村庄参考：
+
+- 种子 4321；`/locate structure minecraft:village_plains` 得到
+  `[-2176, ~, 1168]`；数据包清空 `features`/`carvers`，只保留结构；
+- 官方区块 `(-136,73)` 可见 oak_planks、dirt_path、bell、oak_fence 等村庄方块；
+- gmcs 同一区块生成 oak_planks 等部分方块，但缺少 bell，整体结构残差
+  `12,908 / 1,572,864`（16 区块，基础地形 0 差异）；
+- 修正结构 GenerationContext 随机流（`WorldgenRandom.setLargeFeatureSeed(
+  worldSeed, chunkX, chunkZ)`，不再把结构集 salt/坐标哈希重复混入），并按
+  原版 ChunkGenerator 在群系不匹配时从结构集候选中移除后重试；村庄已能
+  生成，bell 仍因起点模板/连接布局未对齐而缺失；当前同一参考残差约
+  `12,671 / 1,572,864`（结构地形适配与连接展开仍为近似）；
+- 发现 `structurePiece.terrainAdaptation` 来自 JSON 的未限定值
+  `"beard_thin"`，而旧比较使用 `"minecraft:beard_thin"`，导致结构地形
+  适配实际未启用。尝试统一限定值并接入 Beardifier 后，村庄参考残差反而
+  升到 `21,317 / 1,572,864`；说明当前结构片段包围盒、ground_level_delta
+  或模板放置仍不完整，因此没有保留这次启用改动。
+
+结论：结构 Beardifier 尚未达到可开关的官方对齐状态；cave-only 与基础地形
+仍保持已验证的 0 差异。
+
+
+## 9. 树木参考验证（2026-12-04，未完成）
+
+早期用“只保留 `*tree*` 群系地物”的数据包做参考，会把其他群系地物从
+群系特征数组中删除，从而改变 `FeatureSorter` 的 `sources`/feature index，
+使树木位置整体偏移；该结果 `17,674 / 1,572,864` 已作废，不能用于判断
+gmcs 的树木随机流。
+
+改用官方**完整地物**的无界面世界（种子 4321，only-block 只统计 log/leaves）：
+
+- 4×4 森林区块树方块残差 **4,399 / 1,572,864**（过滤工具保留完整 feature index，region features=true）；
+- 单区块 `(7,36)`：389 个差异；`(7,37)`：697 个差异（region features=true）；
+- 关键修复：
+  1. `FeatureSorter.sources` 只使用当前维度 `BiomeSource.possibleBiomes()`，
+     不能混入下界/末地群系（`buildFeatureOrderFor`）；
+  2. 实现原版 `BiomeFilter` placement modifier，邻区丛林/河流的树木不会被
+     错误放到森林中心；
+  3. `OCEAN_FLOOR` 高度图排除树叶/花草，避免树木高度落到已有树冠上；
+  4. `BlobFoliagePlacer` 的树冠半径从顶部向下递增（旧实现方向相反，树冠
+     只有一两层）；修正后单区块树叶数量已接近官方；
+  5. `PlaceOnGroundDecorator` 按原版最低树干层包围盒/height 采样，并只把
+     当前树的 log 作为装饰器上下文；
+- 剩余差异主要是树冠几何（尤其 fancy oak 的大树冠）和树木随机流/位置
+  的少量偏移，复杂树木仍未完全对齐。
+
+该结果说明复杂树木仍未与官方逐方块对齐；不能把 `trees_*` 标记为完成。
+
+
+## 10. 远区基础地形验证（2026-12-04）
+
+使用官方 1.21.11 服务端、数据包清空 `features`/`carvers`、关闭
+`ore_veins`，种子 4321，在区块 `(100..103,100..103)` 生成参考世界。
+
+`tools/vancmp -features=false -carvers=false -structures=false` 结果：
+
+- 内部区块 `(101..102,101..103)` 等：**0 差异**；
+- forceload 边界区块 `(100,100)`、`(100,101)`、`(100,103)` 等：合计
+  `1,239 / 1,572,864`，主要表现为 stone/water → air；这些区块位于
+  forceload 边缘，暂按“边界未完全生成/参考边界状态”记录，未归因于
+  密度函数或含水层。
+
+结论：基础地形不只在区块 (0,0) 附近一致；远区内部已验证为 0，但全图
+仍不能宣称 0 残差，需单独处理 forceload 边界。

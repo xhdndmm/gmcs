@@ -379,3 +379,58 @@ func TestFurnaceWetSpongeConversion(t *testing.T) {
 		t.Fatalf("岩浆桶燃烧后的空桶应被替换为水桶，得到 %+v", fuel)
 	}
 }
+
+func findCookingDisplayID(t *testing.T, book *recipeBook, kind bookRecipeKind, result string) int32 {
+	t.Helper()
+	resultID, err := registry.ItemID(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for displayID, ref := range book.entries {
+		if ref.kind != kind || int(ref.index) < 0 || int(ref.index) >= len(registry.CookingRecipes) {
+			continue
+		}
+		if registry.CookingRecipes[ref.index].Result == resultID {
+			return int32(displayID)
+		}
+	}
+	t.Fatalf("未找到 kind=%d result=%s 的烹饪配方显示", kind, result)
+	return -1
+}
+
+// TestRecipeBookPlaceFurnace 验证熔炉窗口的配方书点击会把原料放入输入槽，
+// 而不是像不支持时那样静默失败。
+func TestRecipeBookPlaceFurnace(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.GameMode = "creative"
+	instance, conn := joinServer(t, cfg, "FurnaceBook")
+
+	rawIron, err := registry.ItemID("minecraft:deepslate_iron_ore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, y, z := placeFurnace(t, instance, "minecraft:furnace")
+	sendUseItemOn(t, conn, x, y, z, 1)
+	windowID, _ := openScreen(t, conn)
+	_ = expectPlayPacket(t, conn, protocol.PlayPacketIDContainerSetContent)
+
+	player := activeSession(t, instance, "FurnaceBook")
+	player.inventory.Set(9, itemStackFor(rawIron, 2))
+	displayID := findCookingDisplayID(t, instance.recipeBook, bookSmelting, "minecraft:iron_ingot")
+
+	sendPlaceRecipe(t, conn, windowID, displayID, false)
+	processBarrier(t, conn)
+
+	state := instance.registerFurnace(world.DimensionOverworld, x, y, z)
+	if state == nil {
+		t.Fatal("熔炉状态缺失")
+	}
+	state.mu.Lock()
+	input := state.slots[furnaceInputSlot]
+	state.mu.Unlock()
+	if input.ItemID != rawIron || input.Count != 1 {
+		t.Fatalf("熔炉输入槽 = %+v，want 深层铁矿石 x1", input)
+	}
+}

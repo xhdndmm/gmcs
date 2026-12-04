@@ -1,0 +1,678 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"sort"
+	"strconv"
+	"strings"
+
+	"gmcs/internal/item"
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+// commandEntityKind 是命令目标实体的类型。
+type commandEntityKind uint8
+
+const (
+	commandEntityPlayer commandEntityKind = iota
+	commandEntityMob
+	commandEntityItem
+	commandEntityArrow
+	commandEntityXPOrb
+	commandEntityVehicle
+	commandEntityTNT
+	commandEntityFrame
+	commandEntityDragon
+	commandEntityCrystal
+)
+
+// commandEntity 是实体目标选择器解析后的只读快照。
+// 真正修改实体前仍需按 ID 重新检查/加锁（实体可能已被移除）。
+type commandEntity struct {
+	kind     commandEntityKind
+	id       int32
+	uuid     [16]byte
+	name     string
+	typeName string
+	dim      world.Dimension
+	x, y, z  float64
+	yaw      float32
+	pitch    float32
+	tags     []string
+
+	player  *session
+	mob     *mob
+	item    *itemEntity
+	arrow   *arrowEntity
+	xpOrb   *xpOrb
+	vehicle *vehicle
+	tnt     *primedTnt
+	frame   *frameEntity
+	dragon  *dragonEntity
+	crystal *endCrystal
+}
+
+func (e commandEntity) position() (float64, float64, float64, float32, float32) {
+	return e.x, e.y, e.z, e.yaw, e.pitch
+}
+
+// resolveCommandEntities 解析 @e（以及 @a/@p/@r/@s）实体目标。
+// 当前支持玩家、生物与掉落物；其他实体类型暂不进入 @e 集合。
+func (s *Server) resolveCommandEntities(source *session, text string) ([]commandEntity, error) {
+	return s.resolveCommandEntitiesFrom(source, commandSourceForSession(source), text)
+}
+
+// resolveCommandEntitiesFrom 使用显式命令来源解析实体目标。
+func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source commandSource, text string) ([]commandEntity, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, fmt.Errorf("缺少目标")
+	}
+	if !strings.HasPrefix(text, "@") {
+		target := s.findJoinedPlayer(text)
+		if target == nil {
+			return nil, fmt.Errorf("玩家不在线：%s", text)
+		}
+		entity := snapshotPlayerEntity(target)
+		s.attachCommandEntityTags([]commandEntity{entity})
+		return []commandEntity{entity}, nil
+	}
+	if len(text) < 2 {
+		return nil, fmt.Errorf("目标选择器无效")
+	}
+	if text[1] != 'e' {
+		players, err := s.resolveCommandTargetsFrom(sourceSession, source, text)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]commandEntity, 0, len(players))
+		for _, player := range players {
+			out = append(out, snapshotPlayerEntity(player))
+		}
+		s.attachCommandEntityTags(out)
+		return out, nil
+	}
+	rest := text[2:]
+	if rest != "" && !strings.HasPrefix(rest, "[") {
+		return nil, fmt.Errorf("目标选择器无效：%s", text)
+	}
+	options := ""
+	if strings.HasPrefix(rest, "[") {
+		if !strings.HasSuffix(rest, "]") {
+			return nil, fmt.Errorf("目标选择器缺少 ]")
+		}
+		options = rest[1 : len(rest)-1]
+	}
+	var (
+		limit    = -1
+		sortMode = "nearest"
+		minDist  = 0.0
+		maxDist  = math.Inf(1)
+		typeName string
+		nameOnly string
+		tagOnly  string
+	)
+	if strings.TrimSpace(options) != "" {
+		for _, option := range strings.Split(options, ",") {
+			option = strings.TrimSpace(option)
+			key, value, ok := strings.Cut(option, "=")
+			if !ok {
+				return nil, fmt.Errorf("目标选择器选项无效：%s", option)
+			}
+			key = strings.ToLower(strings.TrimSpace(key))
+			value = strings.TrimSpace(value)
+			switch key {
+			case "limit":
+				parsed, err := strconv.Atoi(value)
+				if err != nil || parsed <= 0 {
+					return nil, fmt.Errorf("limit 必须是正整数")
+				}
+				limit = parsed
+			case "sort":
+				switch strings.ToLower(value) {
+				case "nearest", "furthest", "random":
+					sortMode = strings.ToLower(value)
+				default:
+					return nil, fmt.Errorf("sort 只能是 nearest/furthest/random")
+				}
+			case "distance":
+				lower, upper, err := parseSelectorDistance(value)
+				if err != nil {
+					return nil, err
+				}
+				minDist, maxDist = lower, upper
+			case "type":
+				typeName = strings.ToLower(strings.TrimSpace(value))
+			case "name":
+				nameOnly = strings.Trim(value, `"'`)
+			case "tag":
+				tagOnly = strings.Trim(value, `"'`)
+			default:
+				return nil, fmt.Errorf("暂不支持目标选择器选项：%s", key)
+			}
+		}
+	}
+	entities := s.snapshotCommandEntities()
+	filtered := make([]commandEntity, 0, len(entities))
+	for _, entity := range entities {
+		if entity.dim != source.dim {
+			continue
+		}
+		if typeName != "" && !commandEntityTypeMatches(entity, typeName) {
+			continue
+		}
+		if nameOnly != "" && !strings.EqualFold(entity.name, nameOnly) && !strings.EqualFold(entity.typeName, nameOnly) {
+			continue
+		}
+		if tagOnly != "" && !containsCommandTag(entity.tags, tagOnly) {
+			continue
+		}
+		sx, sy, sz := source.x, source.y, source.z
+		distance := math.Hypot(math.Hypot(entity.x-sx, entity.y-sy), entity.z-sz)
+		if distance < minDist || distance > maxDist {
+			continue
+		}
+		filtered = append(filtered, entity)
+	}
+	entities = filtered
+	sx, sy, sz := source.x, source.y, source.z
+	distance := func(entity commandEntity) float64 {
+		return math.Hypot(math.Hypot(entity.x-sx, entity.y-sy), entity.z-sz)
+	}
+	switch sortMode {
+	case "nearest":
+		sort.SliceStable(entities, func(i, j int) bool { return distance(entities[i]) < distance(entities[j]) })
+	case "furthest":
+		sort.SliceStable(entities, func(i, j int) bool { return distance(entities[i]) > distance(entities[j]) })
+	case "random":
+		s.shuffleCommandEntities(entities)
+	}
+	if limit >= 0 && len(entities) > limit {
+		entities = entities[:limit]
+	}
+	if len(entities) == 0 {
+		return nil, fmt.Errorf("没有匹配的目标")
+	}
+	return entities, nil
+}
+
+func (s *Server) shuffleCommandEntities(entities []commandEntity) {
+	rand.Shuffle(len(entities), func(i, j int) { entities[i], entities[j] = entities[j], entities[i] })
+}
+
+func commandEntityTypeMatches(entity commandEntity, wanted string) bool {
+	wanted = strings.ToLower(strings.TrimSpace(wanted))
+	negate := strings.HasPrefix(wanted, "!")
+	wanted = strings.TrimPrefix(wanted, "!")
+	if wanted == "" {
+		return false
+	}
+	if !strings.Contains(wanted, ":") {
+		switch wanted {
+		case "player":
+			wanted = "minecraft:player"
+		case "item":
+			wanted = "minecraft:item"
+		default:
+			wanted = "minecraft:" + wanted
+		}
+	}
+	match := strings.EqualFold(entity.typeName, wanted)
+	if negate {
+		return !match
+	}
+	return match
+}
+
+// snapshotCommandEntities 在 entityMu 下复制生物/掉落物字段；玩家通过已有快照读取。
+func (s *Server) snapshotCommandEntities() []commandEntity {
+	out := make([]commandEntity, 0, 32)
+	for _, player := range s.playerSnapshot() {
+		if player == nil || !player.isJoined() || player.isDead() {
+			continue
+		}
+		out = append(out, snapshotPlayerEntity(player))
+	}
+	s.entityMu.Lock()
+	for _, m := range s.mobs {
+		if m == nil || m.Dead {
+			continue
+		}
+		out = append(out, commandEntity{
+			kind: commandEntityMob, id: m.ID, uuid: m.UUID,
+			name: mobKinds[m.Kind].name, typeName: mobKinds[m.Kind].name,
+			dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch, mob: m,
+		})
+	}
+	if s.itemsEnabled {
+		for _, e := range s.items {
+			if e == nil {
+				continue
+			}
+			name := "minecraft:item"
+			if itemName, ok := registry.ItemName(e.Stack.ItemID); ok {
+				name = itemName
+			}
+			out = append(out, commandEntity{
+				kind: commandEntityItem, id: e.ID, uuid: e.UUID,
+				name: name, typeName: "minecraft:item",
+				dim: e.Dim, x: e.X, y: e.Y, z: e.Z, item: e,
+			})
+		}
+	}
+	if s.arrowsEnabled {
+		for _, a := range s.arrows {
+			if a == nil {
+				continue
+			}
+			typeName := "minecraft:arrow"
+			if a.TypeID != 0 {
+				if name, ok := registry.StaticEntryName("minecraft:entity_type", a.TypeID); ok {
+					typeName = name
+				}
+			}
+			out = append(out, commandEntity{
+				kind: commandEntityArrow, id: a.ID, uuid: a.UUID,
+				name: typeName, typeName: typeName,
+				dim: a.Dim, x: a.X, y: a.Y, z: a.Z, arrow: a,
+			})
+		}
+	}
+	if s.xpOrbsEnabled {
+		for _, orb := range s.xpOrbs {
+			if orb == nil {
+				continue
+			}
+			out = append(out, commandEntity{
+				kind: commandEntityXPOrb, id: orb.ID, uuid: orb.UUID,
+				name: "minecraft:experience_orb", typeName: "minecraft:experience_orb",
+				dim: orb.Dim, x: orb.X, y: orb.Y, z: orb.Z, xpOrb: orb,
+			})
+		}
+	}
+	for _, v := range s.vehicles {
+		if v == nil {
+			continue
+		}
+		name := vehicleEntityName(v.ItemName)
+		out = append(out, commandEntity{
+			kind: commandEntityVehicle, id: v.ID, uuid: v.UUID,
+			name: name, typeName: "minecraft:" + strings.TrimPrefix(name, "minecraft:"),
+			dim: v.Dim, x: v.X, y: v.Y, z: v.Z, yaw: v.Yaw, pitch: v.Pitch, vehicle: v,
+		})
+	}
+	if s.tntsEnabled {
+		for _, t := range s.tnts {
+			if t == nil {
+				continue
+			}
+			out = append(out, commandEntity{
+				kind: commandEntityTNT, id: t.ID, uuid: t.UUID,
+				name: "minecraft:tnt", typeName: "minecraft:tnt",
+				dim: t.Dim, x: t.X, y: t.Y, z: t.Z, tnt: t,
+			})
+		}
+	}
+	for _, frame := range s.frames {
+		if frame == nil {
+			continue
+		}
+		out = append(out, commandEntity{
+			kind: commandEntityFrame, id: frame.ID, uuid: frame.UUID,
+			name: "minecraft:item_frame", typeName: "minecraft:item_frame",
+			dim: frame.Dim, x: frame.X, y: frame.Y, z: frame.Z, frame: frame,
+		})
+	}
+	if s.dragon != nil && !s.dragon.Dead {
+		d := s.dragon
+		out = append(out, commandEntity{
+			kind: commandEntityDragon, id: d.ID, uuid: d.UUID,
+			name: "minecraft:ender_dragon", typeName: "minecraft:ender_dragon",
+			dim: d.Dim, x: d.X, y: d.Y, z: d.Z, yaw: d.Yaw, dragon: d,
+		})
+	}
+	for _, crystal := range s.dragonCrystals {
+		if crystal == nil || crystal.Dead {
+			continue
+		}
+		out = append(out, commandEntity{
+			kind: commandEntityCrystal, id: crystal.ID, uuid: crystal.UUID,
+			name: "minecraft:end_crystal", typeName: "minecraft:end_crystal",
+			dim: crystal.Dim, x: crystal.X, y: crystal.Y, z: crystal.Z, crystal: crystal,
+		})
+	}
+	s.entityMu.Unlock()
+	s.attachCommandEntityTags(out)
+	return out
+}
+
+func (s *Server) attachCommandEntityTags(entities []commandEntity) {
+	for i := range entities {
+		entities[i].tags = s.entityTagsOf(entities[i].uuid)
+	}
+}
+
+func snapshotPlayerEntity(player *session) commandEntity {
+	x, y, z, yaw, pitch := player.playerPosition()
+	return commandEntity{
+		kind: commandEntityPlayer, id: player.entityID, uuid: player.uuid,
+		name: player.name, typeName: "minecraft:player",
+		dim: player.dimensionID(), x: x, y: y, z: z, yaw: yaw, pitch: pitch, player: player,
+	}
+}
+
+// killCommandEntity 对实体目标执行 /kill：玩家走正常死亡流程，
+// 生物结算伤害与战利品，掉落物直接移除。
+func (s *Server) killCommandEntity(entity commandEntity) bool {
+	switch entity.kind {
+	case commandEntityPlayer:
+		if entity.player == nil || entity.player.isDead() {
+			return false
+		}
+		x, y, z, _, _ := entity.player.playerPosition()
+		position := [3]float64{x, y, z}
+		return s.damagePlayer(entity.player, 1e6, "an operator", 0, s.mobAttackDamageTypeID, &position)
+	case commandEntityMob:
+		s.entityMu.Lock()
+		m := s.mobs[entity.id]
+		if m == nil || m != entity.mob || m.Dead {
+			s.entityMu.Unlock()
+			return false
+		}
+		m.HurtCooldown = 0
+		env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+		ok := s.damageMob(m, 1e9, s.mobAttackDamageTypeID, &env)
+		s.entityMu.Unlock()
+		if !ok {
+			return false
+		}
+		players := s.playerSnapshot()
+		for _, packet := range env.packets {
+			s.broadcastToNearby(env.dim, packet, env.x, env.z, players)
+		}
+		if env.drop {
+			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
+		}
+		return true
+	case commandEntityItem:
+		s.entityMu.Lock()
+		e := s.items[entity.id]
+		if e == nil || e != entity.item {
+			s.entityMu.Unlock()
+			return false
+		}
+		delete(s.items, entity.id)
+		s.entityMu.Unlock()
+		s.broadcastToNearby(entity.dim, protocol.EncodeRemoveEntities([]int32{entity.id}), entity.x, entity.z, s.playerSnapshot())
+		return true
+	case commandEntityArrow:
+		s.entityMu.Lock()
+		a := s.arrows[entity.id]
+		if a == nil || a != entity.arrow {
+			s.entityMu.Unlock()
+			return false
+		}
+		delete(s.arrows, entity.id)
+		s.entityMu.Unlock()
+		s.broadcastToNearby(entity.dim, protocol.EncodeRemoveEntities([]int32{entity.id}), entity.x, entity.z, s.playerSnapshot())
+		return true
+	case commandEntityXPOrb:
+		s.entityMu.Lock()
+		orb := s.xpOrbs[entity.id]
+		if orb == nil || orb != entity.xpOrb {
+			s.entityMu.Unlock()
+			return false
+		}
+		delete(s.xpOrbs, entity.id)
+		s.entityMu.Unlock()
+		s.broadcastToNearby(entity.dim, protocol.EncodeRemoveEntities([]int32{entity.id}), entity.x, entity.z, s.playerSnapshot())
+		return true
+	case commandEntityVehicle:
+		s.entityMu.Lock()
+		v := s.vehicles[entity.id]
+		if v == nil || v != entity.vehicle {
+			s.entityMu.Unlock()
+			return false
+		}
+		passenger := v.Passenger
+		if passenger != nil {
+			passenger.mountedVehicle.Store(0)
+			v.Passenger = nil
+		}
+		itemName := v.ItemName
+		storage := append([]item.Stack(nil), v.Storage...)
+		dim, x, y, z := v.Dim, v.X, v.Y, v.Z
+		delete(s.vehicles, entity.id)
+		s.entityMu.Unlock()
+		if passenger != nil {
+			passenger.setPlayerPosition(x, y+0.7, z, passenger.pitchOrZero(), 0)
+			passenger.resyncPosition()
+		}
+		s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{entity.id}), x, z, s.playerSnapshot())
+		if base, err := item.FromName(itemName, 1); err == nil {
+			s.spawnItem(dim, base, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+		}
+		for _, stack := range storage {
+			if !stack.IsEmpty() {
+				s.spawnItem(dim, stack, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+			}
+		}
+		return true
+	case commandEntityTNT:
+		s.entityMu.Lock()
+		t := s.tnts[entity.id]
+		if t == nil || t != entity.tnt {
+			s.entityMu.Unlock()
+			return false
+		}
+		delete(s.tnts, entity.id)
+		s.entityMu.Unlock()
+		s.broadcastToNearby(entity.dim, protocol.EncodeRemoveEntities([]int32{entity.id}), entity.x, entity.z, s.playerSnapshot())
+		return true
+	case commandEntityFrame:
+		s.entityMu.Lock()
+		f := s.frames[entity.id]
+		if f == nil || f != entity.frame {
+			s.entityMu.Unlock()
+			return false
+		}
+		itemID, dim, x, y, z := f.ItemID, f.Dim, f.X, f.Y, f.Z
+		delete(s.frames, entity.id)
+		s.entityMu.Unlock()
+		s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{entity.id}), x, z, s.playerSnapshot())
+		if itemID != 0 {
+			if name, ok := registry.ItemName(itemID); ok {
+				if stack, err := item.FromName(name, 1); err == nil {
+					s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
+				}
+			}
+		}
+		return true
+	case commandEntityDragon:
+		s.entityMu.Lock()
+		d := s.dragon
+		if d == nil || d != entity.dragon || d.Dead {
+			s.entityMu.Unlock()
+			return false
+		}
+		d.Health = 0
+		d.Dead = true
+		id, dim, x, z := d.ID, d.Dim, d.X, d.Z
+		s.entityMu.Unlock()
+		s.broadcastToNearby(dim, protocol.EncodeEntityEvent(id, protocol.EntityEventDeath), x, z, s.playerSnapshot())
+		s.broadcastToNearby(dim, protocol.EncodeEntityDestroy([]int32{id}), x, z, s.playerSnapshot())
+		return true
+	case commandEntityCrystal:
+		s.entityMu.Lock()
+		c := s.dragonCrystals
+		var target *endCrystal
+		for _, crystal := range c {
+			if crystal != nil && crystal.ID == entity.id && crystal == entity.crystal {
+				target = crystal
+				break
+			}
+		}
+		s.entityMu.Unlock()
+		if target == nil {
+			return false
+		}
+		s.destroyDragonCrystal(target)
+		return true
+	}
+	return false
+}
+
+// teleportCommandEntity 把实体目标传送到指定维度/坐标。
+// 非玩家实体只支持同维度传送，避免缺失跨维度实体跟踪。
+func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension, x, y, z float64, yaw, pitch float32) error {
+	if entity.kind == commandEntityPlayer {
+		if entity.player == nil {
+			return fmt.Errorf("玩家已离线")
+		}
+		return entity.player.teleportTo(dim, x, y, z, yaw, pitch)
+	}
+	if entity.dim != dim {
+		return fmt.Errorf("非玩家实体暂不支持跨维度传送")
+	}
+	switch entity.kind {
+	case commandEntityMob:
+		s.entityMu.Lock()
+		m := s.mobs[entity.id]
+		if m == nil || m != entity.mob {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		m.X, m.Y, m.Z = x, y, z
+		m.Yaw, m.Pitch = yaw, pitch
+		m.Path = nil
+		m.PathStep = 0
+		s.entityMu.Unlock()
+		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, yaw, pitch, true)
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return nil
+	case commandEntityItem:
+		s.entityMu.Lock()
+		e := s.items[entity.id]
+		if e == nil || e != entity.item {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		e.X, e.Y, e.Z = x, y, z
+		e.VelX, e.VelY, e.VelZ = 0, 0, 0
+		s.entityMu.Unlock()
+		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return nil
+	case commandEntityArrow:
+		s.entityMu.Lock()
+		a := s.arrows[entity.id]
+		if a == nil || a != entity.arrow {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		a.X, a.Y, a.Z = x, y, z
+		a.VelX, a.VelY, a.VelZ = 0, 0, 0
+		s.entityMu.Unlock()
+		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return nil
+	case commandEntityXPOrb:
+		s.entityMu.Lock()
+		orb := s.xpOrbs[entity.id]
+		if orb == nil || orb != entity.xpOrb {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		orb.X, orb.Y, orb.Z = x, y, z
+		orb.VelX, orb.VelY, orb.VelZ = 0, 0, 0
+		s.entityMu.Unlock()
+		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return nil
+	case commandEntityVehicle:
+		s.entityMu.Lock()
+		v := s.vehicles[entity.id]
+		if v == nil || v != entity.vehicle {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		v.X, v.Y, v.Z = x, y, z
+		v.Yaw, v.Pitch = yaw, pitch
+		v.VelX, v.VelY, v.VelZ = 0, 0, 0
+		passenger := v.Passenger
+		s.entityMu.Unlock()
+		if passenger != nil {
+			passenger.setPlayerPosition(x, y+0.7, z, yaw, pitch)
+			passenger.resyncPosition()
+		}
+		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, yaw, pitch, true)
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return nil
+	case commandEntityTNT:
+		s.entityMu.Lock()
+		t := s.tnts[entity.id]
+		if t == nil || t != entity.tnt {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		t.X, t.Y, t.Z = x, y, z
+		t.VelX, t.VelY, t.VelZ = 0, 0, 0
+		s.entityMu.Unlock()
+		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return nil
+	case commandEntityFrame:
+		s.entityMu.Lock()
+		f := s.frames[entity.id]
+		if f == nil || f != entity.frame {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		f.X, f.Y, f.Z = x, y, z
+		s.entityMu.Unlock()
+		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return nil
+	case commandEntityDragon:
+		s.entityMu.Lock()
+		d := s.dragon
+		if d == nil || d != entity.dragon || d.Dead {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		d.X, d.Y, d.Z = x, y, z
+		d.Yaw = yaw
+		s.entityMu.Unlock()
+		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, yaw, pitch, true)
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return nil
+	case commandEntityCrystal:
+		s.entityMu.Lock()
+		var target *endCrystal
+		for _, crystal := range s.dragonCrystals {
+			if crystal != nil && crystal.ID == entity.id && crystal == entity.crystal {
+				target = crystal
+				break
+			}
+		}
+		if target == nil {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		target.X, target.Y, target.Z = x, y, z
+		s.entityMu.Unlock()
+		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return nil
+	default:
+		return fmt.Errorf("不支持的实体类型")
+	}
+}

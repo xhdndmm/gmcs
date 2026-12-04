@@ -1,0 +1,401 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"io"
+	"math"
+	"net"
+	"testing"
+
+	"gmcs/internal/config"
+	"gmcs/internal/item"
+	"gmcs/internal/protocol"
+	"gmcs/internal/world"
+)
+
+func TestVehiclePlacementMountMoveAndDismount(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.GameMode = "creative"
+	instance, conn := joinServer(t, cfg, "Rider")
+	player := findSession(t, instance, "Rider")
+	processBarrier(t, conn)
+
+	w := instance.testWorld()
+	baseX, _, baseZ := instance.spawnPositionFor(world.DimensionOverworld)
+	rx, _, rz := int(math.Floor(baseX))+3, 0, int(math.Floor(baseZ))
+	ry := w.SurfaceY(rx, rz) + 1
+	water, ok := fluidSourceState(waterBlockName)
+	if !ok {
+		t.Fatal("缺少水源方块")
+	}
+	w.SetBlock(rx, ry, rz, water)
+	boat, err := item.FromName("minecraft:oak_boat", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot := player.selectedHotbarSlot()
+	player.inventory.Set(slot, boat)
+	if !instance.tryPlaceVehicleItem(player, w, player.dimensionID(), "minecraft:oak_boat",
+		protocol.UseItemOn{X: rx, Y: ry, Z: rz, Direction: 1}) {
+		t.Fatal("船放置失败")
+	}
+	instance.entityMu.Lock()
+	var v *vehicle
+	for _, candidate := range instance.vehicles {
+		v = candidate
+	}
+	instance.entityMu.Unlock()
+	if v == nil || v.Kind != vehicleBoat {
+		t.Fatal("未生成船实体")
+	}
+	// 右键船：空手也应能上船。
+	if !instance.tryMountVehicle(player, v.ID) {
+		t.Fatal("上船失败")
+	}
+	if player.mountedVehicle.Load() != v.ID {
+		t.Fatalf("mountedVehicle = %d, want %d", player.mountedVehicle.Load(), v.ID)
+	}
+	oldX, oldZ := v.X, v.Z
+	instance.handleMoveVehicle(player, protocol.MoveVehicle{
+		X: oldX + 1, Y: v.Y, Z: oldZ + 1, Yaw: 90, Pitch: 0, OnGround: true,
+	})
+	instance.entityMu.Lock()
+	movedX, movedZ := v.X, v.Z
+	instance.entityMu.Unlock()
+	if math.Abs(movedX-(oldX+1)) > 1e-9 || math.Abs(movedZ-(oldZ+1)) > 1e-9 {
+		t.Fatalf("载具位置未更新：%v,%v", movedX, movedZ)
+	}
+	playerX, playerY, playerZ, _, _ := player.playerPosition()
+	if math.Abs(playerX-v.X) > 1e-9 || math.Abs(playerY-(v.Y+vehicleSeatHeight)) > 1e-9 || math.Abs(playerZ-v.Z) > 1e-9 {
+		t.Fatalf("骑手未跟随载具：%v,%v,%v", playerX, playerY, playerZ)
+	}
+
+	instance.dismountVehicle(player)
+	if player.mountedVehicle.Load() != 0 {
+		t.Fatalf("下船后 mountedVehicle = %d", player.mountedVehicle.Load())
+	}
+	instance.entityMu.Lock()
+	if v.Passenger != nil {
+		t.Fatal("下船后载具仍保留乘客")
+	}
+	instance.entityMu.Unlock()
+}
+
+func TestChestBoatContainer(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := instance.testWorld()
+	defer w.Close()
+
+	// 不启动服务器读循环：本测试直接验证容器/载具函数，所有会话字段只由
+	// 测试 goroutine 访问。net.Pipe 只用于吞掉同步写包，避免 nil conn。
+	serverConn, clientConn := net.Pipe()
+	defer serverConn.Close()
+	defer clientConn.Close()
+	go func() { _, _ = io.Copy(io.Discard, clientConn) }()
+	player := &session{server: instance, conn: serverConn, writer: serverConn, name: "ChestRider"}
+
+	bx, _, bz := instance.spawnPositionFor(world.DimensionOverworld)
+	x, z := int(math.Floor(bx))+4, int(math.Floor(bz))
+	y := w.SurfaceY(x, z) + 1
+	water, ok := fluidSourceState(waterBlockName)
+	if !ok {
+		t.Fatal("缺少水源")
+	}
+	w.SetBlock(x, y, z, water)
+	player.setPlayerPosition(float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, 0)
+	boat, err := item.FromName("minecraft:oak_chest_boat", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(player.selectedHotbarSlot(), boat)
+	if !instance.tryPlaceVehicleItem(player, w, player.dimensionID(), "minecraft:oak_chest_boat",
+		protocol.UseItemOn{X: x, Y: y, Z: z, Direction: 1}) {
+		t.Fatal("箱子船放置失败")
+	}
+	instance.entityMu.Lock()
+	var v *vehicle
+	for _, candidate := range instance.vehicles {
+		v = candidate
+	}
+	instance.entityMu.Unlock()
+	if v == nil || len(v.Storage) != 27 {
+		t.Fatalf("箱子船库存 = %d, want 27", len(v.Storage))
+	}
+	if !instance.tryOpenVehicleContainer(player, v.ID) {
+		t.Fatal("箱子船库存未打开")
+	}
+	if player.openContainer == nil || player.openContainer.vehicle != v {
+		t.Fatal("箱子船窗口状态错误")
+	}
+	// 同一位置已有载具时不能再次叠加。
+	player.inventory.Set(player.selectedHotbarSlot(), boat)
+	if instance.tryPlaceVehicleItem(player, w, player.dimensionID(), "minecraft:oak_chest_boat",
+		protocol.UseItemOn{X: x, Y: y, Z: z, Direction: 1}) {
+		t.Fatal("同一位置的第二个载具不应放置成功")
+	}
+}
+
+func TestMinecartRailShapeVelocity(t *testing.T) {
+	v := &vehicle{Kind: vehicleMinecart, X: 10.75, Y: 64, Z: 10.25, VelX: 0.2, VelZ: 0.15}
+	applyRailVelocity(v, railInfo{baseY: 64, shape: "north_south"})
+	if v.VelX != 0 || v.X != 10.5 || v.Y != 64+minecartRailHeight || v.VelZ == 0 {
+		t.Fatalf("直轨约束错误：x=%v z=%v y=%v vx=%v vz=%v", v.X, v.Z, v.Y, v.VelX, v.VelZ)
+	}
+
+	v = &vehicle{Kind: vehicleMinecart, X: 10.75, Y: 64, Z: 10.25, VelX: 0.2, VelZ: 0.01}
+	applyRailVelocity(v, railInfo{baseY: 64, shape: "south_east"})
+	if v.VelX != 0 || v.VelZ <= 0 {
+		t.Fatalf("弯轨未转向南：vx=%v vz=%v", v.VelX, v.VelZ)
+	}
+
+	v = &vehicle{Kind: vehicleMinecart, X: 10.75, Y: 64, Z: 10.25, VelX: 0.2}
+	applyRailVelocity(v, railInfo{baseY: 64, shape: "ascending_east"})
+	if v.Y <= 64+minecartRailHeight || v.Y > 65 {
+		t.Fatalf("上坡高度 = %v", v.Y)
+	}
+	v = &vehicle{Kind: vehicleMinecart, X: 10.75, Y: 64, Z: 10.25, VelX: -0.2}
+	applyRailVelocity(v, railInfo{baseY: 64, shape: "ascending_west"})
+	if v.Y <= 64+minecartRailHeight || v.Y > 65 {
+		t.Fatalf("西向上坡高度 = %v", v.Y)
+	}
+}
+
+func TestChestBoatPersists(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "BoatSaver")
+	defer conn.Close()
+	processBarrier(t, conn)
+	stone := testStack(t, "minecraft:stone", 7)
+	v := &vehicle{
+		ID: 12345, UUID: newEntityUUID(), Kind: vehicleBoat, ItemName: "minecraft:oak_chest_boat",
+		Dim: world.DimensionOverworld, X: 10.5, Y: 64, Z: 10.5, Storage: make([]item.Stack, 27),
+	}
+	v.Storage[3] = stone
+	instance.entityMu.Lock()
+	if instance.vehicles == nil {
+		instance.vehicles = make(map[int32]*vehicle)
+	}
+	instance.vehicles[v.ID] = v
+	instance.entityMu.Unlock()
+	if err := instance.saveEntities(); err != nil {
+		t.Fatal(err)
+	}
+	instance.entityMu.Lock()
+	delete(instance.vehicles, v.ID)
+	instance.entityMu.Unlock()
+	if err := instance.loadEntitiesFor(world.DimensionOverworld); err != nil {
+		t.Fatal(err)
+	}
+	instance.entityMu.Lock()
+	var got *vehicle
+	for _, candidate := range instance.vehicles {
+		if candidate.ItemName == "minecraft:oak_chest_boat" {
+			got = candidate
+		}
+	}
+	instance.entityMu.Unlock()
+	if got == nil || len(got.Storage) != 27 || got.Storage[3].Count != 7 || got.Storage[3].ItemID != stone.ItemID {
+		t.Fatalf("箱子船库存未持久化：%+v", got)
+	}
+}
+
+func TestAttackVehicleDropsStorage(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "BoatBreaker")
+	defer conn.Close()
+	processBarrier(t, conn)
+	player := findSession(t, instance, "BoatBreaker")
+	px, py, pz, _, _ := player.playerPosition()
+	stone := testStack(t, "minecraft:stone", 2)
+	v := &vehicle{
+		ID: 23456, UUID: newEntityUUID(), Kind: vehicleBoat, ItemName: "minecraft:oak_boat",
+		Dim: player.dimensionID(), X: px, Y: py, Z: pz, Storage: []item.Stack{stone},
+	}
+	instance.entityMu.Lock()
+	if instance.vehicles == nil {
+		instance.vehicles = make(map[int32]*vehicle)
+	}
+	instance.vehicles[v.ID] = v
+	instance.entityMu.Unlock()
+	instance.handleAttack(player, v.ID)
+	instance.entityMu.Lock()
+	if _, ok := instance.vehicles[v.ID]; ok {
+		instance.entityMu.Unlock()
+		t.Fatal("攻击后载具仍存在")
+	}
+	drops := 0
+	for _, e := range instance.items {
+		if e.Dim == v.Dim && math.Hypot(e.X-v.X, e.Z-v.Z) < 2 {
+			drops++
+		}
+	}
+	instance.entityMu.Unlock()
+	if drops < 2 {
+		t.Fatalf("攻击载具掉落 = %d，want 载具 + 内容物", drops)
+	}
+}
+
+func TestBoatPaddleStateAndReset(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "Paddler")
+	defer conn.Close()
+	player := findSession(t, instance, "Paddler")
+	px, py, pz, _, _ := player.playerPosition()
+	v := &vehicle{
+		ID: 34567, UUID: newEntityUUID(), Kind: vehicleBoat, ItemName: "minecraft:oak_boat",
+		Dim: player.dimensionID(), X: px, Y: py, Z: pz, Passenger: player,
+	}
+	instance.entityMu.Lock()
+	if instance.vehicles == nil {
+		instance.vehicles = make(map[int32]*vehicle)
+	}
+	instance.vehicles[v.ID] = v
+	instance.entityMu.Unlock()
+	player.mountedVehicle.Store(v.ID)
+	instance.handlePaddleBoat(player, v.ID, true, false)
+	instance.entityMu.Lock()
+	if !v.PaddleLeft || v.PaddleRight {
+		instance.entityMu.Unlock()
+		t.Fatalf("左桨状态错误：left=%v right=%v", v.PaddleLeft, v.PaddleRight)
+	}
+	instance.entityMu.Unlock()
+	instance.dismountVehicle(player)
+	instance.entityMu.Lock()
+	if v.PaddleLeft || v.PaddleRight {
+		instance.entityMu.Unlock()
+		t.Fatal("下船后船桨状态未清除")
+	}
+	instance.entityMu.Unlock()
+}
+
+func TestPigSaddleMountMoveDismount(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "PigRider")
+	defer conn.Close()
+	player := findSession(t, instance, "PigRider")
+	px, py, pz, _, _ := player.playerPosition()
+	pig := instance.addMob(world.DimensionOverworld, mobPig, px, py, pz)
+	if pig == nil {
+		t.Fatal("无法生成猪")
+	}
+	player.inventory.Set(item.SlotHotbarStart, testStack(t, "minecraft:saddle", 1))
+	if !instance.tryPigInteraction(player, pig.ID) {
+		t.Fatal("给猪上鞍失败")
+	}
+	instance.entityMu.Lock()
+	saddled := pig.Saddle
+	instance.entityMu.Unlock()
+	if !saddled {
+		t.Fatal("猪未记录鞍")
+	}
+	if !instance.tryPigInteraction(player, pig.ID) {
+		t.Fatal("骑乘猪失败")
+	}
+	instance.entityMu.Lock()
+	mounted := pig.Passenger == player
+	instance.entityMu.Unlock()
+	if !mounted || player.mountedVehicle.Load() != pig.ID {
+		t.Fatal("猪坐骑状态错误")
+	}
+	instance.handleMoveVehicle(player, protocol.MoveVehicle{
+		X: pig.X + 1, Y: pig.Y, Z: pig.Z, Yaw: 0, Pitch: 0, OnGround: true,
+	})
+	instance.entityMu.Lock()
+	moved := pig.X
+	instance.entityMu.Unlock()
+	if math.Abs(moved-(px+1)) > 1e-9 {
+		t.Fatalf("猪未随 Move Vehicle 移动：%v", moved)
+	}
+	instance.dismountVehicle(player)
+	instance.entityMu.Lock()
+	if pig.Passenger != nil {
+		instance.entityMu.Unlock()
+		t.Fatal("下猪后仍保留乘客")
+	}
+	instance.entityMu.Unlock()
+}
+
+// TestPigSaddleMetadata 验证猪鞍使用 Pig 的同步元数据索引 17（VarInt 0/1），
+// 否则客户端不会渲染鞍。
+func TestPigSaddleMetadata(t *testing.T) {
+	packets := mobMetadataPackets(&mob{ID: 77, Kind: mobPig, Saddle: true})
+	if len(packets) == 0 {
+		t.Fatal("已上鞍猪没有生成元数据包")
+	}
+	var saddle []byte
+	for _, packet := range packets {
+		if packetField(t, packet, 3) == protocol.EntityMetadataPigSaddleIndex {
+			saddle = packet
+			break
+		}
+	}
+	if saddle == nil {
+		t.Fatalf("未找到 Saddle 元数据（索引 %d）", protocol.EntityMetadataPigSaddleIndex)
+	}
+	if kind := packetField(t, saddle, 4); kind != 1 {
+		t.Fatalf("Saddle 元数据类型 = %d，want 1（VarInt）", kind)
+	}
+	if value := packetField(t, saddle, 5); value != 1 {
+		t.Fatalf("Saddle 值 = %d，want 1", value)
+	}
+	// 未上鞍时不应发送值为 1 的 Saddle 字段（默认 0 由客户端初始化）。
+	for _, packet := range mobMetadataPackets(&mob{ID: 78, Kind: mobPig}) {
+		if packetField(t, packet, 3) == protocol.EntityMetadataPigSaddleIndex {
+			t.Fatal("未上鞍猪不应发送 Saddle 元数据")
+		}
+	}
+}
+
+func TestPigSaddlePersists(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "SaddleSaver")
+	defer conn.Close()
+	pig := instance.addMob(world.DimensionOverworld, mobPig, 8.5, 64, 8.5)
+	if pig == nil {
+		t.Fatal("无法生成猪")
+	}
+	instance.entityMu.Lock()
+	pig.Saddle = true
+	instance.entityMu.Unlock()
+	if err := instance.saveEntities(); err != nil {
+		t.Fatal(err)
+	}
+	instance.entityMu.Lock()
+	clear(instance.mobs)
+	instance.entityMu.Unlock()
+	if err := instance.loadEntitiesFor(world.DimensionOverworld); err != nil {
+		t.Fatal(err)
+	}
+	instance.entityMu.Lock()
+	found := false
+	for _, m := range instance.mobs {
+		if m.Kind == mobPig && m.Saddle {
+			found = true
+		}
+	}
+	instance.entityMu.Unlock()
+	if !found {
+		t.Fatal("猪鞍未持久化")
+	}
+}

@@ -221,8 +221,46 @@ func EncodeEntityMetadataByte(id int32, index uint8, value byte) []byte {
 	return append(packet, 0xFF) // 元数据数组结束标记
 }
 
+// EntityMetadataBoatPaddleLeftIndex / Right 是船的两个划桨布尔字段
+// （1.21.11 AbstractBoat.defineSynchedData：基类 0–7 后依次注册左右桨）。
+const (
+	EntityMetadataBoatPaddleLeftIndex  = 8
+	EntityMetadataBoatPaddleRightIndex = 9
+)
+
+// EntityMetadataPoseIndex 是 Entity Pose 字段（索引 6，byte；0=standing、
+// 2=sleeping 等，对应 1.21.11 Pose 枚举的协议序号）。
+const EntityMetadataPoseIndex = 6
+
+// EntityMetadataPlayerMainHandIndex 是玩家主手字段（索引 15）。
+// 1.21.11 的 HumanoidArm 是枚举序列化器（类型 38），不是 byte。
+const EntityMetadataPlayerMainHandIndex = 15
+
+// EntityMetadataHumanoidArmType 是 EntityDataSerializers.HUMANOID_ARM 的协议 ID。
+const EntityMetadataHumanoidArmType = 38
+
+// EncodeEntityMetadataHumanoidArm 编码玩家主手枚举元数据（0=左，1=右）。
+func EncodeEntityMetadataHumanoidArm(id int32, index uint8, arm int32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, EntityMetadataHumanoidArmType)
+	packet = AppendVarInt(packet, arm)
+	return append(packet, 0xFF)
+}
+
+// EntityMetadataPlayerAbsorptionIndex 是玩家吸收生命值字段（索引 17，float）。
+const EntityMetadataPlayerAbsorptionIndex = 17
+
+// EntityMetadataPlayerScoreIndex 是玩家分数字段（索引 18，VarInt）。
+const EntityMetadataPlayerScoreIndex = 18
+
 // EntityMetadataSlimeSizeIndex 是史莱姆/岩浆怪 Size 字段（索引 16，VarInt）。
 const EntityMetadataSlimeSizeIndex = 16
+
+// EntityMetadataPigSaddleIndex 是猪 Saddle 字段的元数据索引（索引 17，VarInt
+// 0/1）；对应 1.21.11 Pig.defineSynchedData 的 DATA_SADDLE_ID。
+const EntityMetadataPigSaddleIndex = 17
 
 // EncodeEntityMetadataVarInt 编码 Set Entity Data 包，设置单个 VarInt 元数据
 // 字段（元数据类型 1 = varint）；用于玩家的氧气值（索引 1）。
@@ -233,6 +271,28 @@ func EncodeEntityMetadataVarInt(id int32, index uint8, value int32) []byte {
 	packet = AppendVarInt(packet, 1) // 元数据类型：varint
 	packet = AppendVarInt(packet, value)
 	return append(packet, 0xFF) // 元数据数组结束标记
+}
+
+// EncodeEntityMetadataFloat 编码 Set Entity Data 包，设置单个 float 元数据
+// 字段（元数据类型 3 = float）。
+func EncodeEntityMetadataFloat(id int32, index uint8, value float32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, 3) // 元数据类型：float
+	packet = AppendFloat32(packet, value)
+	return append(packet, 0xFF)
+}
+
+// EncodeEntityMetadataBlockState 编码 Set Entity Data 包，设置方块状态
+// 元数据字段（元数据类型 14 = block_state；负载为 VarInt 状态 ID）。
+func EncodeEntityMetadataBlockState(id int32, index uint8, state int32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, 14) // 元数据类型：block_state
+	packet = AppendVarInt(packet, state)
+	return append(packet, 0xFF)
 }
 
 // EncodeEntityMetadataSkinParts 编码 Set Entity Data 包，设置玩家的皮肤层

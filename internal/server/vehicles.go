@@ -1,0 +1,726 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"math"
+	"strings"
+
+	"gmcs/internal/config"
+	"gmcs/internal/item"
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+// 简单载具（船/矿车）与骑乘。
+//
+// 这里实现的是服务端可验证的载具生命周期：物品放置、Add Entity、
+// Set Passengers、Move Vehicle/Paddle Boat、下马和基础浮力/重力。
+// 原版的完整矿车铁轨加速、船桨动画和箱子载具库存仍属于后续扩展；
+// 载具不会替代玩家的客户端移动，而是把玩家座位固定在服务端载具位置。
+type vehicleKind uint8
+
+const (
+	vehicleBoat vehicleKind = iota
+	vehicleMinecart
+)
+
+const (
+	vehicleSeatHeight = 0.1
+	vehicleGravity    = 0.04
+	vehicleDrag       = 0.98
+)
+
+type vehicleUpdate struct {
+	v      *vehicle
+	player *session
+}
+
+type vehicle struct {
+	ID               int32
+	UUID             [16]byte
+	TypeID           int32
+	Kind             vehicleKind
+	ItemName         string
+	Dim              world.Dimension
+	X, Y, Z          float64
+	Yaw, Pitch       float32
+	VelX, VelY, VelZ float64
+	OnGround         bool
+	Passenger        *session
+	PaddleLeft       bool
+	PaddleRight      bool
+	// Storage 是箱子船的 27 格库存（普通船为 nil）。
+	Storage []item.Stack
+}
+
+func vehicleSpec(itemName string) (vehicleKind, bool) {
+	name := strings.TrimPrefix(itemName, "minecraft:")
+	switch {
+	case strings.HasSuffix(name, "_boat"), strings.HasSuffix(name, "_chest_boat"):
+		return vehicleBoat, true
+	case name == "minecart" || strings.HasSuffix(name, "_minecart"):
+		return vehicleMinecart, true
+	default:
+		return 0, false
+	}
+}
+
+func vehicleEntityName(itemName string) string {
+	return strings.TrimPrefix(itemName, "minecraft:")
+}
+
+func (s *Server) vehicleTypeID(name string) (int32, bool) {
+	s.vehicleTypeMu.Lock()
+	defer s.vehicleTypeMu.Unlock()
+	if s.vehicleTypeIDs == nil {
+		s.vehicleTypeIDs = make(map[string]int32)
+	}
+	if id, ok := s.vehicleTypeIDs[name]; ok {
+		return id, id != 0
+	}
+	id, ok := registry.StaticEntryID("minecraft:entity_type", "minecraft:"+name)
+	if !ok {
+		s.vehicleTypeIDs[name] = 0
+		return 0, false
+	}
+	s.vehicleTypeIDs[name] = id
+	return id, true
+}
+
+func vehicleBox(v *vehicle) world.Box {
+	return world.Box{MinX: v.X - 0.5, MinY: v.Y, MinZ: v.Z - 0.5, MaxX: v.X + 0.5, MaxY: v.Y + 0.6, MaxZ: v.Z + 0.5}
+}
+
+func (s *Server) vehicleAddPacket(v *vehicle) []byte {
+	return protocol.EncodeAddEntity(v.ID, v.UUID, v.TypeID, v.X, v.Y, v.Z, v.VelX, v.VelY, v.VelZ, v.Yaw, v.Pitch)
+}
+
+func (s *Server) broadcastVehicleAdd(v *vehicle) {
+	packet := s.vehicleAddPacket(v)
+	s.entityMu.Lock()
+	targets := s.markTrackedNearbyLocked(v.Dim, v.X, v.Z, nil, v.ID)
+	s.entityMu.Unlock()
+	for _, player := range targets {
+		player.tryWrite(packet)
+	}
+}
+
+// paddlePackets 返回船左右桨状态变化的元数据包。
+func paddlePackets(id int32, left, right bool) [][]byte {
+	return [][]byte{
+		protocol.EncodeEntityMetadataBool(id, protocol.EntityMetadataBoatPaddleLeftIndex, left),
+		protocol.EncodeEntityMetadataBool(id, protocol.EntityMetadataBoatPaddleRightIndex, right),
+	}
+}
+
+// broadcastPaddles 向附近玩家同步船桨动画状态（位置快照在 entityMu 内取得）。
+func (s *Server) broadcastPaddles(dim world.Dimension, id int32, x, z float64, left, right bool) {
+	for _, packet := range paddlePackets(id, left, right) {
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	}
+}
+
+// tryPlaceVehicleItem 处理船/矿车物品右键。成功时消耗物品并返回 true。
+func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.Dimension, name string, use protocol.UseItemOn) bool {
+	kind, ok := vehicleSpec(name)
+	if !ok {
+		return false
+	}
+	entityName := vehicleEntityName(name)
+	typeID, ok := s.vehicleTypeID(entityName)
+	if !ok {
+		return false
+	}
+	clicked := w.BlockAt(use.X, use.Y, use.Z)
+	clickedName, _ := s.blockNameOf(clicked)
+	x, y, z := float64(use.X)+0.5, float64(use.Y)+0.1, float64(use.Z)+0.5
+	switch kind {
+	case vehicleBoat:
+		if !isWaterState(clicked) {
+			// 允许对着水面旁边的方块放置，但目标格必须是水。
+			offset := blockFaceOffsets[use.Direction]
+			if !isWaterState(w.BlockAt(use.X+offset[0], use.Y+offset[1], use.Z+offset[2])) {
+				return false
+			}
+			x, y, z = float64(use.X+offset[0])+0.5, float64(use.Y+offset[1])+0.1, float64(use.Z+offset[2])+0.5
+		}
+	case vehicleMinecart:
+		if !strings.Contains(clickedName, "rail") {
+			return false
+		}
+		y = float64(use.Y) + 0.0625
+	}
+	v := &vehicle{
+		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), TypeID: typeID,
+		Kind: kind, ItemName: name, Dim: dim, X: x, Y: y, Z: z,
+	}
+	if kind == vehicleBoat && strings.Contains(name, "chest_boat") {
+		v.Storage = make([]item.Stack, 27)
+	}
+	s.entityMu.Lock()
+	// 同一位置已有载具时不再叠加（原版实体放置会先检查碰撞体积）。
+	for _, other := range s.vehicles {
+		if other.Dim == dim && math.Hypot(other.X-x, other.Z-z) < 0.75 && math.Abs(other.Y-y) < 0.75 {
+			s.entityMu.Unlock()
+			return false
+		}
+	}
+	if s.vehicles == nil {
+		s.vehicles = make(map[int32]*vehicle)
+	}
+	s.vehicles[v.ID] = v
+	targets := s.markTrackedNearbyLocked(dim, x, z, player, v.ID)
+	s.entityMu.Unlock()
+	add := s.vehicleAddPacket(v)
+	for _, target := range targets {
+		target.tryWrite(add)
+	}
+	player.tryWrite(add)
+	// 生存模式消耗一个物品。
+	if player.gameModeID() != uint8(config.GameModeCreative) {
+		slot := player.selectedHotbarSlot()
+		stack := player.inventory.Get(slot)
+		if !stack.IsEmpty() {
+			stack.Count--
+			if stack.Count <= 0 {
+				stack = item.Empty()
+			}
+			player.inventory.Set(slot, stack)
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+		}
+	}
+	return true
+}
+
+// tryOpenVehicleContainer 打开箱子船库存。普通船返回 false，由骑乘逻辑处理。
+func (s *Server) tryOpenVehicleContainer(player *session, vehicleID int32) bool {
+	if player.openContainer != nil || player.getOpenCraft() != nil {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	s.entityMu.Lock()
+	v := s.vehicles[vehicleID]
+	if v == nil || v.Kind != vehicleBoat || len(v.Storage) == 0 || v.Dim != player.dimensionID() ||
+		math.Hypot(px-v.X, pz-v.Z) > 4 || math.Abs(py-v.Y) > 3 {
+		s.entityMu.Unlock()
+		return false
+	}
+	container := &containerState{
+		dim: v.Dim, pos: [3]int{int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z))},
+		slots: append([]item.Stack(nil), v.Storage...), viewers: make(map[*session]struct{}), vehicle: v,
+	}
+	if menu, ok := registry.StaticEntryID("minecraft:menu", "minecraft:generic_9x3"); ok {
+		container.def = &containerDef{MenuType: menu, Slots: len(container.slots), Title: "Chest Boat"}
+	}
+	container.viewers[player] = struct{}{}
+	player.openContainer = container
+	player.windowID = player.nextWindowID()
+	player.windowState = 0
+	s.entityMu.Unlock()
+	if container.def == nil {
+		player.openContainer = nil
+		return false
+	}
+	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, container.def.MenuType, container.def.Title)); err != nil {
+		return true
+	}
+	s.sendContainerContent(player, container)
+	return true
+}
+
+// tryMountVehicle 处理右键载具；成功返回 true。
+func (s *Server) tryMountVehicle(player *session, vehicleID int32) bool {
+	if player.mountedVehicle.Load() != 0 {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	s.entityMu.Lock()
+	v := s.vehicles[vehicleID]
+	if v == nil || v.Passenger != nil || v.Dim != player.dimensionID() ||
+		math.Hypot(px-v.X, pz-v.Z) > 4 || math.Abs(py-v.Y) > 3 {
+		s.entityMu.Unlock()
+		return false
+	}
+	v.Passenger = player
+	player.mountedVehicle.Store(v.ID)
+	player.vehicleInput.Store(0)
+	id, dim, x, y, z, yaw := v.ID, v.Dim, v.X, v.Y, v.Z, v.Yaw
+	s.entityMu.Unlock()
+	player.setPlayerPosition(x, y+vehicleSeatHeight, z, yaw, player.pitchOrZero())
+	packet := protocol.EncodeSetPassengers(id, []int32{player.entityID})
+	player.tryWrite(packet)
+	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	return true
+}
+
+func (s *session) pitchOrZero() float32 {
+	_, _, _, _, pitch := s.playerPosition()
+	return pitch
+}
+
+// dismountMob 让玩家离开可骑乘生物（当前为猪）；不是该生物的乘客时返回 false。
+func (s *Server) dismountMob(player *session, id int32) bool {
+	s.entityMu.Lock()
+	m := s.mobs[id]
+	var dim world.Dimension
+	var x, y, z float64
+	var yaw float32
+	if m == nil || m.Passenger != player {
+		s.entityMu.Unlock()
+		return false
+	}
+	m.Passenger = nil
+	dim, x, y, z, yaw = m.Dim, m.X, m.Y, m.Z, m.Yaw
+	s.entityMu.Unlock()
+	player.setPlayerPosition(x, y+0.7, z, yaw, 0)
+	player.resyncPosition()
+	packet := protocol.EncodeSetPassengers(id, nil)
+	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	return true
+}
+
+// clearMobPassenger 在玩家死亡/断线时清理猪的座位。
+func (s *Server) clearMobPassenger(player *session, id int32) bool {
+	s.entityMu.Lock()
+	m := s.mobs[id]
+	if m == nil || m.Passenger != player {
+		s.entityMu.Unlock()
+		return false
+	}
+	m.Passenger = nil
+	dim, x, z := m.Dim, m.X, m.Z
+	s.entityMu.Unlock()
+	packet := protocol.EncodeSetPassengers(id, nil)
+	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	return true
+}
+
+// clearVehiclePassenger 在玩家死亡/断开时清理座位，但不向已断开的客户端
+// 发送回拉包；载具本身保留，其他玩家会收到空的 Set Passengers。
+func (s *Server) clearVehiclePassenger(player *session) {
+	id := player.mountedVehicle.Swap(0)
+	if id == 0 {
+		return
+	}
+	player.vehicleInput.Store(0)
+	if s.clearMobPassenger(player, id) {
+		return
+	}
+	s.entityMu.Lock()
+	v := s.vehicles[id]
+	var dim world.Dimension
+	var x, z float64
+	if v != nil {
+		dim, x, z = v.Dim, v.X, v.Z
+		if v.Passenger == player {
+			v.Passenger = nil
+			v.PaddleLeft, v.PaddleRight = false, false
+		}
+	}
+	s.entityMu.Unlock()
+	if v == nil {
+		return
+	}
+	s.broadcastPaddles(dim, id, x, z, false, false)
+	packet := protocol.EncodeSetPassengers(id, nil)
+	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+}
+
+// dismountVehicle 让玩家离开载具并同步 Set Passengers。
+func (s *Server) dismountVehicle(player *session) {
+	id := player.mountedVehicle.Swap(0)
+	if id == 0 {
+		return
+	}
+	player.vehicleInput.Store(0)
+	if s.dismountMob(player, id) {
+		return
+	}
+	s.entityMu.Lock()
+	v := s.vehicles[id]
+	var dim world.Dimension
+	var x, y, z float64
+	var yaw float32
+	if v != nil {
+		dim, x, y, z, yaw = v.Dim, v.X, v.Y, v.Z, v.Yaw
+		if v.Passenger == player {
+			v.Passenger = nil
+			v.PaddleLeft, v.PaddleRight = false, false
+		}
+	}
+	s.entityMu.Unlock()
+	if v == nil {
+		return
+	}
+	s.broadcastPaddles(dim, id, x, z, false, false)
+	player.setPlayerPosition(x, y+0.7, z, yaw, 0)
+	player.resyncPosition()
+	packet := protocol.EncodeSetPassengers(id, nil)
+	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+}
+
+// tryAttackVehicle 处理攻击载具：移除实体，掉落载具本身与箱子船内容物。
+// 返回 true 表示目标确实是载具（后续不再按生物/玩家处理）。
+func (s *Server) tryAttackVehicle(player *session, targetID int32) bool {
+	px, py, pz, _, _ := player.playerPosition()
+	s.entityMu.Lock()
+	v := s.vehicles[targetID]
+	if v == nil || v.Dim != player.dimensionID() ||
+		math.Hypot(px-v.X, pz-v.Z) > playerAttackRange || math.Abs(py-v.Y) > 3 {
+		s.entityMu.Unlock()
+		return false
+	}
+	passenger := v.Passenger
+	if passenger != nil {
+		passenger.mountedVehicle.Store(0)
+		v.Passenger = nil
+	}
+	dim, x, y, z := v.Dim, v.X, v.Y, v.Z
+	itemName := v.ItemName
+	storage := append([]item.Stack(nil), v.Storage...)
+	delete(s.vehicles, targetID)
+	s.entityMu.Unlock()
+
+	if passenger != nil {
+		passenger.setPlayerPosition(x, y+0.7, z, passenger.pitchOrZero(), 0)
+		passenger.resyncPosition()
+	}
+	remove := protocol.EncodeRemoveEntities([]int32{targetID})
+	s.broadcastToNearby(dim, remove, x, z, s.playerSnapshot())
+	base, err := item.FromName(itemName, 1)
+	if err == nil {
+		s.spawnItem(dim, base, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+	}
+	for _, stack := range storage {
+		if stack.IsEmpty() {
+			continue
+		}
+		s.spawnItem(dim, stack, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+	}
+	return true
+}
+
+// handleMoveVehicle 处理客户端载具位置包：服务端接受座位载具的位置并由
+// 骑手同步给附近玩家；玩家实体位置跟随载具。
+func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
+	id := player.mountedVehicle.Load()
+	if id == 0 || !finitePose(move.X, move.Y, move.Z, move.Yaw, move.Pitch) {
+		return
+	}
+	s.entityMu.Lock()
+	v := s.vehicles[id]
+	if v == nil {
+		// 猪等可骑乘生物：客户端同样用 Move Vehicle 包控制。
+		m := s.mobs[id]
+		if m == nil || m.Passenger != player || m.Kind != mobPig || !m.Saddle ||
+			m.Dim != player.dimensionID() {
+			s.entityMu.Unlock()
+			return
+		}
+		if math.Hypot(move.X-m.X, move.Z-m.Z) > maxMoveDistance {
+			s.entityMu.Unlock()
+			player.resyncPosition()
+			return
+		}
+		m.X, m.Y, m.Z, m.Yaw, m.Pitch = move.X, move.Y, move.Z, move.Yaw, move.Pitch
+		dim, x, z := m.Dim, m.X, m.Z
+		s.entityMu.Unlock()
+		player.setPlayerPosition(move.X, move.Y+mountedMobSeatHeight, move.Z, move.Yaw, move.Pitch)
+		s.broadcastToNearby(dim, protocol.EncodeMoveVehicle(move.X, move.Y, move.Z, move.Yaw, move.Pitch, move.OnGround), x, z, s.playerSnapshot())
+		return
+	}
+	if v.Passenger != player || v.Dim != player.dimensionID() {
+		s.entityMu.Unlock()
+		return
+	}
+	// 基本防作弊：单包位移不超过载具硬上限。
+	if math.Hypot(move.X-v.X, move.Z-v.Z) > maxMoveDistance {
+		s.entityMu.Unlock()
+		player.resyncPosition()
+		return
+	}
+	v.X, v.Y, v.Z, v.Yaw, v.Pitch = move.X, move.Y, move.Z, move.Yaw, move.Pitch
+	v.OnGround = move.OnGround
+	dim, x, z := v.Dim, v.X, v.Z
+	s.entityMu.Unlock()
+	player.setPlayerPosition(move.X, move.Y+vehicleSeatHeight, move.Z, move.Yaw, move.Pitch)
+	s.broadcastToNearby(dim, protocol.EncodeMoveVehicle(move.X, move.Y, move.Z, move.Yaw, move.Pitch, move.OnGround), x, z, s.playerSnapshot())
+}
+
+// handlePaddleBoat 记录划桨输入；实际推进由 tickVehicles 的简化物理执行。
+func (s *Server) handlePaddleBoat(player *session, entityID int32, left, right bool) {
+	if player.mountedVehicle.Load() != entityID {
+		return
+	}
+	s.entityMu.Lock()
+	v := s.vehicles[entityID]
+	if v == nil || v.Passenger != player || v.Kind != vehicleBoat {
+		s.entityMu.Unlock()
+		return
+	}
+	changed := v.PaddleLeft != left || v.PaddleRight != right
+	v.PaddleLeft, v.PaddleRight = left, right
+	if left && !right {
+		v.Yaw -= 4
+	} else if right && !left {
+		v.Yaw += 4
+	}
+	dim, x, z := v.Dim, v.X, v.Z
+	s.entityMu.Unlock()
+	if changed {
+		// 船桨动画是实体元数据，客户端据此摆动手臂/桨。
+		s.broadcastPaddles(dim, entityID, x, z, left, right)
+	}
+}
+
+// railInfo 是矿车下方铁轨的方向/动力信息。
+type railInfo struct {
+	baseY   int
+	shape   string
+	powered bool
+}
+
+func (s *Server) minecartRailAt(w *world.World, v *vehicle) (railInfo, bool) {
+	y := int(math.Floor(v.Y))
+	state := w.BlockAt(int(math.Floor(v.X)), y, int(math.Floor(v.Z)))
+	name, props, ok := registry.StateProps(state)
+	if !ok || !strings.Contains(name, "rail") {
+		return railInfo{}, false
+	}
+	return railInfo{
+		baseY:   y,
+		shape:   props["shape"],
+		powered: props["powered"] == "true",
+	}, true
+}
+
+// railAxis 表示矿车轨道的运动轴。
+type railAxis uint8
+
+const (
+	railAxisX railAxis = iota
+	railAxisZ
+)
+
+const (
+	minecartMaxSpeed      = 0.8
+	minecartMaxRiderSpeed = 0.4
+	minecartMinRollSpeed  = 0.02
+	minecartRailHeight    = 0.0625
+	maxBoatSpeed          = 0.4
+	mountedMobSeatHeight  = 0.6
+)
+
+// railShapeAxes 解析直轨/坡道的运动轴与坡道朝向。
+// resolved 为 true 时，dir 是该坡道“向上”的方向（+1/-1 沿 axis）。
+func railShapeAxes(shape string) (axis railAxis, dir float64, ascending, ok bool) {
+	switch shape {
+	case "north_south":
+		return railAxisZ, 0, false, true
+	case "east_west":
+		return railAxisX, 0, false, true
+	case "ascending_north":
+		return railAxisZ, -1, true, true
+	case "ascending_south":
+		return railAxisZ, 1, true, true
+	case "ascending_east":
+		return railAxisX, 1, true, true
+	case "ascending_west":
+		return railAxisX, -1, true, true
+	default:
+		return 0, 0, false, false
+	}
+}
+
+// railCurveAxes 解析弯轨两个出口的方向。返回的 z/x 分别是该弯轨连接
+// 的南/北、东/西方向（+1/-1）；不是弯轨时 ok=false。
+func railCurveAxes(shape string) (zSign, xSign float64, ok bool) {
+	switch shape {
+	case "south_east":
+		return 1, 1, true
+	case "south_west":
+		return 1, -1, true
+	case "north_east":
+		return -1, 1, true
+	case "north_west":
+		return -1, -1, true
+	default:
+		return 0, 0, false
+	}
+}
+
+// applyRailVelocity 把矿车速度约束到当前轨道形状，并在弯轨处完成 90 度转向。
+// 原版用轨道连接/坡道曲线插值；这里用轴约束与弯轨出口方向近似，保证矿车
+// 不会沿对角线漂出轨道，且坡道有正确的相对高度。
+func applyRailVelocity(v *vehicle, rail railInfo) {
+	v.Y = float64(rail.baseY) + minecartRailHeight
+	speed := math.Hypot(v.VelX, v.VelZ)
+	if speed < minecartMinRollSpeed {
+		speed = minecartMinRollSpeed
+	}
+	if zSign, xSign, ok := railCurveAxes(rail.shape); ok {
+		// 以进入方向较大的分量作为入口轴，出口转到另一轴。
+		if math.Abs(v.VelX) > math.Abs(v.VelZ) {
+			v.X = math.Floor(v.X) + 0.5
+			v.VelZ = zSign * speed
+			v.VelX = 0
+		} else {
+			v.Z = math.Floor(v.Z) + 0.5
+			v.VelX = xSign * speed
+			v.VelZ = 0
+		}
+		return
+	}
+	axis, dir, ascending, ok := railShapeAxes(rail.shape)
+	if !ok {
+		return
+	}
+	if axis == railAxisX {
+		v.Z = math.Floor(v.Z) + 0.5
+		if math.Abs(v.VelX) < minecartMinRollSpeed {
+			v.VelX = minecartMinRollSpeed
+			if dir < 0 {
+				v.VelX = -v.VelX
+			}
+		}
+		v.VelZ = 0
+		if ascending {
+			fraction := v.X - math.Floor(v.X)
+			if dir < 0 {
+				fraction = 1 - fraction
+			}
+			v.Y = float64(rail.baseY) + minecartRailHeight + fraction
+		}
+	} else {
+		v.X = math.Floor(v.X) + 0.5
+		if math.Abs(v.VelZ) < minecartMinRollSpeed {
+			v.VelZ = minecartMinRollSpeed
+			if dir < 0 {
+				v.VelZ = -v.VelZ
+			}
+		}
+		v.VelX = 0
+		if ascending {
+			fraction := v.Z - math.Floor(v.Z)
+			if dir < 0 {
+				fraction = 1 - fraction
+			}
+			v.Y = float64(rail.baseY) + minecartRailHeight + fraction
+		}
+	}
+}
+
+// tickVehicles 推进载具基础物理并同步骑手/附近玩家。
+// 原版矿车铁轨、船桨动画和箱子库存需要独立的实体/轨道系统；这里的物理
+// 只保证浮力、重力、碰撞、轨道轴约束和座位同步。
+func (s *Server) tickVehicles(players []*session) {
+	s.entityMu.Lock()
+	if len(s.vehicles) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
+	updates := s.tickScratch.vehicleUpdates[:0]
+	defer func() { s.tickScratch.vehicleUpdates = updates }()
+	for _, v := range s.vehicles {
+		w := s.worldFor(v.Dim)
+		if w == nil {
+			continue
+		}
+		inWater := isWaterState(w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z))))
+		if v.Kind == vehicleBoat && inWater {
+			v.VelY = 0
+			// Player Input：bit0 前进、bit1 后退；划桨方向同时用于转向。
+			input := uint32(0)
+			if v.Passenger != nil {
+				input = v.Passenger.vehicleInput.Load()
+			}
+			forward := float64(0)
+			if input&1 != 0 {
+				forward += 1
+			}
+			if input&2 != 0 {
+				forward -= 1
+			}
+			angle := float64(v.Yaw) * math.Pi / 180
+			v.VelX += math.Sin(angle) * forward * 0.04
+			v.VelZ += math.Cos(angle) * forward * 0.04
+			if v.VelX == 0 && v.VelZ == 0 {
+				v.VelX = float64(s.nextRandom()%3-1) * 0.001
+			}
+			if speed := math.Hypot(v.VelX, v.VelZ); speed > maxBoatSpeed {
+				scale := maxBoatSpeed / speed
+				v.VelX *= scale
+				v.VelZ *= scale
+			}
+			v.X += v.VelX
+			v.Z += v.VelZ
+			v.VelX *= 0.9
+			v.VelZ *= 0.9
+			v.OnGround = true
+		} else if v.Kind == vehicleMinecart {
+			if rail, ok := s.minecartRailAt(w, v); ok {
+				v.Y = float64(rail.baseY) + minecartRailHeight
+				v.VelY = 0
+				v.OnGround = true
+				if rail.powered {
+					v.VelX *= 1.04
+					v.VelZ *= 1.04
+				} else {
+					v.VelX *= vehicleDrag
+					v.VelZ *= vehicleDrag
+				}
+				// 轨道形状约束：直轨吸到中心轴，坡道按进入位置抬升，
+				// 弯轨把速度转到另一轴，避免沿对角线漂出轨道。
+				applyRailVelocity(v, rail)
+				if v.Passenger != nil {
+					if speed := math.Hypot(v.VelX, v.VelZ); speed > minecartMaxRiderSpeed {
+						scale := minecartMaxRiderSpeed / speed
+						v.VelX *= scale
+						v.VelZ *= scale
+					}
+				} else if speed := math.Hypot(v.VelX, v.VelZ); speed > minecartMaxSpeed {
+					scale := minecartMaxSpeed / speed
+					v.VelX *= scale
+					v.VelZ *= scale
+				}
+				v.X += v.VelX
+				v.Z += v.VelZ
+			} else {
+				// 脱轨后按实体重力落地。
+				v.VelY -= vehicleGravity
+				v.X += v.VelX
+				v.Z += v.VelZ
+				v.Y += w.ClipMove(vehicleBox(v), 1, v.VelY)
+				v.VelX *= vehicleDrag
+				v.VelZ *= vehicleDrag
+				v.OnGround = v.VelY == 0
+			}
+		} else {
+			v.VelY -= vehicleGravity
+			v.VelX *= vehicleDrag
+			v.VelZ *= vehicleDrag
+			v.X += v.VelX
+			v.Z += v.VelZ
+			dy := w.ClipMove(vehicleBox(v), 1, v.VelY)
+			v.Y += dy
+			if dy != v.VelY {
+				v.VelY = 0
+				v.OnGround = true
+			} else {
+				v.OnGround = false
+			}
+		}
+		if v.Passenger != nil {
+			updates = append(updates, vehicleUpdate{v: v, player: v.Passenger})
+		}
+	}
+	s.entityMu.Unlock()
+	for _, u := range updates {
+		u.player.setPlayerPosition(u.v.X, u.v.Y+vehicleSeatHeight, u.v.Z, u.v.Yaw, u.v.Pitch)
+		s.broadcastToNearby(u.v.Dim, protocol.EncodeEntityPositionSync(u.v.ID, u.v.X, u.v.Y, u.v.Z, u.v.VelX, u.v.VelY, u.v.VelZ, u.v.Yaw, u.v.Pitch, u.v.OnGround), u.v.X, u.v.Z, players)
+	}
+}

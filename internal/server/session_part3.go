@@ -99,6 +99,7 @@ func (s *session) runPlay() {
 	if err := s.writePackets(packets...); err != nil {
 		return
 	}
+	s.noteTeleport(s.teleportID.Load())
 	// 玩家周围视距内的全部区块（由近到远；跨区块移动时由 updateChunks 增量维护）。
 	if err := s.syncChunks(centerX, centerZ); err != nil {
 		slog.Error("failed to send spawn chunks", "name", s.name, "error", err)
@@ -149,6 +150,12 @@ func (s *session) runPlay() {
 	packets = append(packets, protocol.EncodeSetHeldSlot(int32(s.selectedHotbarSlot())))
 	health, food, saturation := s.healthStatus()
 	packets = append(packets, protocol.EncodeUpdateHealth(health, food, saturation))
+	// 玩家实体基础元数据：主手（当前只有右手）、吸收生命值与分数。
+	packets = append(packets,
+		protocol.EncodeEntityMetadataHumanoidArm(s.entityID, protocol.EntityMetadataPlayerMainHandIndex, 1),
+		protocol.EncodeEntityMetadataFloat(s.entityID, protocol.EntityMetadataPlayerAbsorptionIndex, s.absorptionStatus()),
+		protocol.EncodeEntityMetadataVarInt(s.entityID, protocol.EntityMetadataPlayerScoreIndex, 0),
+	)
 	packets = append(packets, s.effectPackets()...)
 	// 世界时间（下界/末地为固定时间，不发送时间更新包）与经验条。
 	if dim == world.DimensionOverworld {
@@ -388,8 +395,12 @@ func (s *session) playReadLoop() {
 			}
 			s.server.handleTabComplete(s, transactionID, text)
 		case protocol.PlayServerboundPacketIDConfirmTeleportation:
-			if id, err := protocol.ParseConfirmTeleportation(packet); err == nil && id == s.teleportID.Load() {
-				slog.Debug("player confirmed teleport", "name", s.name, "teleportId", id)
+			if id, err := protocol.ParseConfirmTeleportation(packet); err == nil {
+				if s.confirmTeleport(id) {
+					slog.Debug("player confirmed teleport", "name", s.name, "teleportId", id)
+				} else if id != 0 {
+					slog.Debug("player sent stale teleport confirmation", "name", s.name, "teleportId", id)
+				}
 			}
 		case protocol.PlayServerboundPacketIDInteract:
 			details, err := protocol.ParseInteractDetails(packet)
@@ -401,6 +412,11 @@ func (s *session) playReadLoop() {
 				s.server.handleAttack(s, details.TargetID)
 			} else {
 				s.server.handleInteract(s, details)
+			}
+		case protocol.PlayServerboundPacketIDChangeGameMode:
+			mode, err := protocol.ParseChangeGameMode(packet)
+			if err == nil {
+				s.server.handleChangeGameModePacket(s, mode)
 			}
 		case protocol.PlayServerboundPacketIDClientCommand:
 			if action, err := protocol.ParsePlayClientCommand(packet); err == nil && action == 0 {
@@ -570,7 +586,22 @@ func (s *session) playReadLoop() {
 		case protocol.PlayServerboundPacketIDPlayerInput:
 			if flags, err := protocol.ParsePlayerInput(packet); err == nil {
 				s.sneaking = flags&protocol.PlayerInputShift != 0
+				s.vehicleInput.Store(uint32(flags))
+				if flags&protocol.PlayerInputJump != 0 && s.airborne.Load() && s.wearingElytra() {
+					s.elytraGliding.Store(true)
+				}
 				s.setSprinting(flags&protocol.PlayerInputSprint != 0)
+				if s.sneaking && s.mountedVehicle.Load() != 0 {
+					s.server.dismountVehicle(s)
+				}
+			}
+		case protocol.PlayServerboundPacketIDMoveVehicle:
+			if move, err := protocol.ParseMoveVehicle(packet); err == nil {
+				s.server.handleMoveVehicle(s, move)
+			}
+		case protocol.PlayServerboundPacketIDPaddleBoat:
+			if entityID, left, right, err := protocol.ParsePaddleBoat(packet); err == nil {
+				s.server.handlePaddleBoat(s, entityID, left, right)
 			}
 		case protocol.PlayServerboundPacketIDUseItem:
 			// 使用物品（进食/弓/盾牌）：按 hand 选择主手或副手槽位。
@@ -578,6 +609,7 @@ func (s *session) playReadLoop() {
 			if err != nil {
 				continue
 			}
+			s.markBlockChangedAck(use.Sequence)
 			s.server.handleUseItem(s, use.Hand)
 		case protocol.PlayServerboundPacketIDClientInformation:
 			if info, err := protocol.ParseClientInformation(packet); err == nil {

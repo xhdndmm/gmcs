@@ -16,19 +16,20 @@ import (
 // fillMaxVolume 是 /fill 单次最多修改的方块数（与原版命令上限 32768 一致）。
 const fillMaxVolume = 32768
 
-// handleFillCommand 实现 /fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy]。
-func (s *Server) handleFillCommand(player *session, argument string) {
+// handleFillCommand 实现 /fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态>
+// [keep|replace|destroy|hollow|outline]。
+func (s *Server) handleFillCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) < 7 || len(fields) > 8 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy]"))
 		return
 	}
-	x1, y1, z1, err := commandBlockPosition(player, fields[0], fields[1], fields[2])
+	x1, y1, z1, err := commandBlockPositionFrom(source, fields[0], fields[1], fields[2])
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
 		return
 	}
-	x2, y2, z2, err := commandBlockPosition(player, fields[3], fields[4], fields[5])
+	x2, y2, z2, err := commandBlockPositionFrom(source, fields[3], fields[4], fields[5])
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
 		return
@@ -41,8 +42,10 @@ func (s *Server) handleFillCommand(player *session, argument string) {
 	mode := "replace"
 	if len(fields) == 8 {
 		mode = strings.ToLower(fields[7])
-		if mode != "replace" && mode != "keep" && mode != "destroy" {
-			player.tryWrite(protocol.EncodeSystemChat("未知模式：" + mode + "（keep/replace/destroy）"))
+		switch mode {
+		case "replace", "keep", "destroy", "hollow", "outline":
+		default:
+			player.tryWrite(protocol.EncodeSystemChat("未知模式：" + mode + "（keep/replace/destroy/hollow/outline）"))
 			return
 		}
 	}
@@ -60,7 +63,7 @@ func (s *Server) handleFillCommand(player *session, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("区域方块数 %d 超出上限 %d", volume, fillMaxVolume)))
 		return
 	}
-	dim := player.dimensionID()
+	dim := source.dim
 	w := s.worldFor(dim)
 	if w == nil {
 		player.tryWrite(protocol.EncodeSystemChat("目标维度不可用。"))
@@ -77,7 +80,17 @@ func (s *Server) handleFillCommand(player *session, argument string) {
 		for x := x1; x <= x2; x++ {
 			for z := z1; z <= z2; z++ {
 				old := w.BlockAt(x, y, z)
-				if old == state {
+				target := state
+				if mode == "hollow" || mode == "outline" {
+					shell := x == x1 || x == x2 || y == y1 || y == y2 || z == z1 || z == z2
+					if !shell {
+						if mode == "outline" {
+							continue
+						}
+						target = world.AirBlock
+					}
+				}
+				if old == target {
 					continue
 				}
 				if mode == "keep" && old != world.AirBlock {
@@ -90,10 +103,10 @@ func (s *Server) handleFillCommand(player *session, argument string) {
 						}
 					}
 				}
-				if !w.SetBlock(x, y, z, state) {
+				if !w.SetBlock(x, y, z, target) {
 					continue
 				}
-				s.broadcastBlockUpdateNoLightTo(players, dim, x, y, z, int32(state))
+				s.broadcastBlockUpdateNoLightTo(players, dim, x, y, z, int32(target))
 				lightChunks[[2]int{x >> 4, z >> 4}] = struct{}{}
 				changed++
 			}

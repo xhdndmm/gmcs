@@ -29,13 +29,10 @@ import (
 //     方块、再作用于点击面外侧方块；成功时消耗 1 个骨粉并广播世界事件 1505。
 //
 // 已知近似（见 docs/TODO.md 已知限制）：
-//   - gmcs 无光照引擎，天光近似为“作物上方整列没有方块时记为 15，否则 0”，
-//     因此只有露天农田可以种植与生长（火把照明、玻璃温室、树荫下均不生长）；
-//   - 无天气，FarmBlock 的 isRainingAt 分支恒为 false；
+//   - 光照使用光照引擎的 getRawBrightness，室内火把/玻璃温室与树荫按光照值判定；
 //   - 随机刻作用于内存中所有已加载区块（原版仅模拟距离内），表现为玩家离开
 //     后视距+4 范围内的作物仍会生长到区块卸载宽限结束；
-//   - 踩踏农田只对玩家判定（生物不跟踪下落距离）；
-//   - 未实现 pitcher_pod（双格作物）、西瓜/南瓜茎结果、可可豆（需丛林原木）。
+//   - 踩踏农田只对玩家判定（生物不跟踪下落距离）。
 
 const (
 	// cropRandomTickNumerator/cropRandomTickDenominator 是每个方块每 tick
@@ -611,6 +608,19 @@ func pitcherHalfState(state uint16, age int, upper bool) (uint16, bool) {
 	return r.Start + uint16(index), true
 }
 
+// doublePlantReplaceable 报告双格种植是否可覆盖该状态。除常见单格可替换
+// 方块外，瓶子草还可以覆盖高草/大型蕨的上下两格（原版 replaceable 标签）。
+func doublePlantReplaceable(state uint16) bool {
+	if cropPlantReplaceable(state) {
+		return true
+	}
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return false
+	}
+	return name == "minecraft:tall_grass" || name == "minecraft:large_fern"
+}
+
 // tryPlantPitcher 种植双格瓶子草：下方 lower、上方 upper，同时登记两格。
 func (s *Server) tryPlantPitcher(player *session, w *world.World, use protocol.UseItemOn) bool {
 	offset := blockFaceOffsets[use.Direction]
@@ -618,7 +628,7 @@ func (s *Server) tryPlantPitcher(player *session, w *world.World, use protocol.U
 	if _, ok := world.SectionIndex(y + 1); !ok {
 		return false
 	}
-	if !cropPlantReplaceable(w.BlockAt(x, y, z)) || !cropPlantReplaceable(w.BlockAt(x, y+1, z)) {
+	if !doublePlantReplaceable(w.BlockAt(x, y, z)) || !doublePlantReplaceable(w.BlockAt(x, y+1, z)) {
 		return false
 	}
 	belowName, ok := s.blockNameOf(w.BlockAt(x, y-1, z))

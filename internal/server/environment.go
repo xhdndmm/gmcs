@@ -82,9 +82,17 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 		server.damagePlayerWithMessage(s, envCactusDamage, "cactus", 0, server.cactusDamageTypeID, nil,
 			"%s was pricked to death")
 	}
-	// 入水/降雨熄灭（原版 Entity.baseTick：入水、雨中或气泡柱时 clearFire；
-	// 雨中判定为脚部方块与包围盒顶部方块各一次，见 entityInRain）。
-	if inWater || server.entityInRain(s.dimensionID(), x, y, z, playerBox(x, y, z).MaxY) {
+	// 流体推动：原版玩家在水中同样受水流/岩浆流推动。客户端负责位移，
+	// 服务端发送实体速度包；骑乘载具时由载具物理处理，避免双重推动。
+	if (inWater || inLava) && s.mountedVehicle.Load() == 0 {
+		pushX, _, pushZ := server.itemWaterFlowPush(w, playerBox(x, y, z), 0, 0)
+		if math.Hypot(pushX, pushZ) > 1e-8 {
+			s.tryWrite(protocol.EncodeEntityVelocity(s.entityID, pushX, 0, pushZ))
+		}
+	}
+	// 入水/细雪/降雨熄灭（原版 Entity.baseTick：入水、细雪、雨中或气泡柱
+	// 时 clearFire；雨中判定为脚部方块与包围盒顶部方块各一次，见 entityInRain）。
+	if inWater || blocks.powderSnow || server.entityInRain(s.dimensionID(), x, y, z, playerBox(x, y, z).MaxY) {
 		s.fireTicks.Store(0)
 	}
 	// 着火：每秒 1 点火焰伤害并递减；岩浆中由岩浆伤害取代。
@@ -190,7 +198,7 @@ func entityBlockSpan(box world.Box) (x0, y0, z0, x1, y1, z1 int) {
 
 // environmentBlocks 是实体盒覆盖方块中包含的环境危害类别。
 type environmentBlocks struct {
-	fire, water, lava, cactus bool
+	fire, water, lava, cactus, powderSnow bool
 }
 
 // environmentInBox 扫描实体盒覆盖的方块，报告是否包含火/灵魂火、
@@ -223,6 +231,8 @@ func environmentInBox(w *world.World, box world.Box) environmentBlocks {
 						blocks.lava = true
 					case kind&registry.StateKindCactus != 0:
 						blocks.cactus = true
+					case kind&registry.StateKindPowderSnow != 0:
+						blocks.powderSnow = true
 					}
 				}
 			}

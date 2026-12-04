@@ -488,10 +488,10 @@ func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool
 	return mobZombie, false
 }
 
-// pickAquaticKind 按权重挑选一种水生生物（鳕鱼/鲑鱼/热带鱼/鱿鱼）。
+// pickAquaticKind 按权重挑选一种水生生物（鳕鱼/鲑鱼/热带鱼/鱿鱼/海豚）。
 // 无可用种类（注册表缺失）时返回 false。
 func (s *Server) pickAquaticKind() (mobKind, bool) {
-	kinds := [4]mobKind{mobCod, mobSalmon, mobTropicalFish, mobSquid}
+	kinds := [5]mobKind{mobCod, mobSalmon, mobTropicalFish, mobSquid, mobDolphin}
 	total := 0
 	for _, kind := range kinds {
 		if _, ok := s.mobTypeIDs[kind]; !ok {
@@ -520,7 +520,16 @@ func (s *Server) pickAquaticKind() (mobKind, bool) {
 // 的绝对值：24000 tick = 20 分钟）。
 const mobBabyGrowTicks = 24000
 
-// mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志与幼年标记）。
+// pigSaddleMetadata 返回猪鞍的 Set Entity Data 包（Saddle 为 VarInt 0/1）。
+func pigSaddleMetadata(id int32, saddled bool) []byte {
+	value := int32(0)
+	if saddled {
+		value = 1
+	}
+	return protocol.EncodeEntityMetadataVarInt(id, protocol.EntityMetadataPigSaddleIndex, value)
+}
+
+// mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志、幼年标记与猪鞍）。
 func mobMetadataPackets(m *mob) [][]byte {
 	var packets [][]byte
 	if m.FireTicks > 0 {
@@ -531,6 +540,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if m.Kind == mobMagmaCube && m.Size > 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))
+	}
+	if m.Kind == mobPig && m.Saddle {
+		packets = append(packets, pigSaddleMetadata(m.ID, true))
 	}
 	if equipment := mobEquipmentPacket(m); equipment != nil {
 		packets = append(packets, equipment)
@@ -669,7 +681,7 @@ func (s *Server) sendExistingEntities(player *session) error {
 			packets = append(packets,
 				protocol.EncodeAddEntity(t.ID, t.UUID, s.tntTypeID, t.X, t.Y, t.Z, t.VelX, t.VelY, t.VelZ, 0, 0),
 				protocol.EncodeEntityMetadataVarInt(t.ID, 8, int32(t.Fuse)),
-				protocol.EncodeEntityMetadataVarInt(t.ID, 9, int32(tntBlockState())),
+				protocol.EncodeEntityMetadataBlockState(t.ID, 9, int32(tntBlockState())),
 			)
 		}
 	}
@@ -704,6 +716,13 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	px, py, pz, _, _ := player.playerPosition()
 
+	if s.tryAttackVehicle(player, targetID) {
+		return
+	}
+	if s.tryAttackDragonCrystal(player, targetID) {
+		return
+	}
+
 	s.entityMu.Lock()
 	if s.dragon != nil && s.dragon.ID == targetID {
 		dragon := s.dragon
@@ -711,7 +730,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		if dragon.Dim != player.dimensionID() || math.Hypot(px-dragon.X, pz-dragon.Z) > 8 || math.Abs(py-dragon.Y) > 8 {
 			return
 		}
-		s.damageDragon(player, dragon, playerAttackDamage)
+		s.damageDragon(player, dragon, playerMeleeDamage(player))
 		return
 	}
 	m := s.mobs[targetID]
@@ -739,13 +758,15 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	m.HurtCooldown = mobHurtCooldownTicks
 	held := player.inventory.Get(player.selectedHotbarSlot())
-	damage := float32(playerAttackDamage)
+	damage := playerMeleeDamage(player)
 	// 跳跃暴击：下落中攻击造成 1.5 倍伤害（与原版一致）。
 	if player.isFalling() {
 		damage *= playerCritMultiplier
 	}
 	// 锋利/亡灵杀手/节肢杀手（数值展开自 1.21.11 附魔数据）。
 	damage += s.meleeEnchantDamage(held, m)
+	// Wither 半血后的护甲阶段按倍率减伤。
+	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
 	kind := m.Kind
 	// 被动生物受击后逃跑（原版 PanicGoal 由 getLastHurtByMob 触发）。
@@ -764,7 +785,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	// 猪灵受击后激怒（原版猪灵未被激怒时保持中立）。
 	if mobNeutralUntilProvoked(kind) {
 		m.Angry = true
-		if kind == mobZombifiedPiglin || kind == mobPiglin {
+		if kind == mobZombifiedPiglin || kind == mobPiglin || kind == mobWolf {
 			s.alertPiglinGroupLocked(m, kind)
 		}
 	}
@@ -815,7 +836,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if died {
 		slog.Info("mob killed", "id", m.ID, "player", player.name)
 		baby := m.Baby
-		s.dropMobLoot(kind, dim, x, y, z, lootingLevel(held), baby)
+		s.dropMobLoot(kind, dim, x, y, z, lootingLevel(held), baby, true)
 		// 与原版一致：击杀经验以经验球形式掉落（玩家靠近后拾取）。
 		s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
 	}
@@ -823,6 +844,22 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 
 // applySweepAttack 实现横扫之刃：对主目标周围 1×0.25×1 范围内的其他生物
 // 造成 1 + 攻击力×level/(level+1) 的伤害并施加较弱击退。
+// playerMeleeDamage 返回玩家近战基础伤害，包含力量/虚弱效果
+// （原版 MobEffects.STRENGTH +3/级、WEAKNESS -4/级，最低 0）。
+func playerMeleeDamage(player *session) float32 {
+	damage := float32(playerAttackDamage)
+	if level := player.effectLevel(registry.MobEffectStrength); level > 0 {
+		damage += 3 * float32(level)
+	}
+	if level := player.effectLevel(registry.MobEffectWeakness); level > 0 {
+		damage -= 4 * float32(level)
+	}
+	if damage < 0 {
+		return 0
+	}
+	return damage
+}
+
 func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Dimension, targetID int32, targetX, targetY, targetZ, px, pz float64) {
 	level := enchantLevel(held, enchants().sweepingEdge)
 	if level <= 0 || player.sprintingStatus() {
@@ -831,7 +868,7 @@ func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Di
 	if name, ok := registry.ItemName(held.ItemID); !ok || !isSwordItemName(name) {
 		return
 	}
-	damage := float32(1) + float32(playerAttackDamage)*(float32(level)/float32(level+1))
+	damage := float32(1) + playerMeleeDamage(player)*(float32(level)/float32(level+1))
 	type sweepResult struct {
 		kind    mobKind
 		packets [][]byte
@@ -864,7 +901,7 @@ func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Di
 			s.broadcastToNearby(dim, packet, targetX, targetZ, s.playerSnapshot())
 		}
 		if entry.drop {
-			s.dropMobLoot(entry.kind, dim, targetX, targetY, targetZ, 0, entry.baby)
+			s.dropMobLoot(entry.kind, dim, targetX, targetY, targetZ, 0, entry.baby, true)
 		}
 	}
 }
@@ -893,22 +930,46 @@ func (s *Server) lootingExtra(level int32) int32 {
 	return int32(s.nextRandom() % uint64(level+1))
 }
 
+// spawnMobLootItem 在生物死亡位置生成一件掉落物（带随机水平速度）。
+func (s *Server) spawnMobLootItem(dim world.Dimension, x, y, z float64, name string, count int32) {
+	if count <= 0 {
+		return
+	}
+	stack, err := item.FromName(name, count)
+	if err != nil {
+		return
+	}
+	vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+	vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+	s.spawnItem(dim, stack, x, y+0.5, z, vx, 0.2, vz, mobDropPickupDelay)
+}
+
+// chargedCreeperHead 返回被充能苦力怕炸死的生物对应的头颅；
+// 原版由 Creeper.killedEntity 查询 charged_creeper/root 掉落表。
+func chargedCreeperHead(kind mobKind) string {
+	switch kind {
+	case mobZombie:
+		return "minecraft:zombie_head"
+	case mobSkeleton:
+		return "minecraft:skeleton_skull"
+	case mobCreeper:
+		return "minecraft:creeper_head"
+	case mobWitherSkeleton:
+		return "minecraft:wither_skeleton_skull"
+	case mobPiglin:
+		return "minecraft:piglin_head"
+	}
+	return ""
+}
+
 // dropMobLoot 生成生物的掉落物（与原版大致一致：0–2 个常规掉落；
 // 僵尸的稀有掉落铁锭/胡萝卜/土豆概率 2.5% + 1%×抢夺等级；
 // 蜘蛛 1/3 掉落蜘蛛眼）。抢夺等级附加在原版掉落表上：
-// 常规掉落 + uniform(0..等级)，蜘蛛眼同样附加。
-func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64, looting int32, baby bool) {
+// 常规掉落 + uniform(0..等级)，蜘蛛眼同样附加。playerKill 用于原版
+// “killed_by_player”条件的掉落（湿海绵、金锭、潮汐纹饰模板）。
+func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64, looting int32, baby bool, playerKill bool) {
 	spawn := func(name string, count int32) {
-		if count <= 0 {
-			return
-		}
-		stack, err := item.FromName(name, count)
-		if err != nil {
-			return
-		}
-		vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
-		vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
-		s.spawnItem(dim, stack, x, y+0.5, z, vx, 0.2, vz, mobDropPickupDelay)
+		s.spawnMobLootItem(dim, x, y, z, name, count)
 	}
 	// 原版动物战利品表带 is_baby 条件：幼年个体不掉落物品。
 	if baby && mobKinds[kind].passive {
@@ -984,6 +1045,69 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 	case mobMagmaCube:
 		// 原版小型岩浆怪掉落岩浆膏（0–1，抢夺每级 +1）。
 		spawn("minecraft:magma_cream", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+	case mobPhantom:
+		if s.nextRandom()%2 == 0 {
+			spawn("minecraft:phantom_membrane", 1)
+		}
+	case mobElderGuardian:
+		spawn("minecraft:prismarine_shard", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		// 原版第二池：鳕鱼 3、海晶砂粒 2、空 1（各 0–1 + 抢夺）。
+		switch roll := s.nextRandom() % 6; {
+		case roll < 3:
+			spawn("minecraft:cod", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+		case roll < 5:
+			spawn("minecraft:prismarine_crystals", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+		}
+		if playerKill {
+			// 原版湿海绵（killed_by_player，固定 1 个）。
+			spawn("minecraft:wet_sponge", 1)
+			if s.nextRandom()%1000 < uint64(25+10*looting) {
+				spawn("minecraft:tide_armor_trim_smithing_template", 1)
+			}
+		}
+	case mobLlama:
+		spawn("minecraft:leather", int32(s.nextRandom()%3))
+	case mobSnowGolem:
+		spawn("minecraft:snowball", int32(s.nextRandom()%16))
+	case mobIronGolem:
+		spawn("minecraft:iron_ingot", 3+int32(s.nextRandom()%3))
+		if s.nextRandom()%3 == 0 {
+			spawn("minecraft:poppy", 1)
+		}
+	case mobWither:
+		spawn("minecraft:nether_star", 1)
+	case mobRavager:
+		spawn("minecraft:saddle", 1)
+	case mobEvoker:
+		if s.nextRandom()%2 == 0 {
+			spawn("minecraft:emerald", 1)
+		}
+	case mobBreeze:
+		spawn("minecraft:breeze_rod", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobWarden:
+		spawn("minecraft:sculk_catalyst", 1)
+	case mobShulker:
+		// 原版 shulker_shell：50% + 每级抢夺 6.25%。
+		if s.nextRandom()%10000 < uint64(5000+625*looting) {
+			spawn("minecraft:shulker_shell", 1)
+		}
+	case mobZombifiedPiglin:
+		spawn("minecraft:rotten_flesh", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+		spawn("minecraft:gold_nugget", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+		if playerKill && s.nextRandom()%1000 < uint64(25+10*looting) {
+			spawn("minecraft:gold_ingot", 1)
+		}
+	case mobPanda:
+		spawn("minecraft:bamboo", 1)
+	case mobPolarBear:
+		// 原版：鳕鱼 3/4、鲑鱼 1/4（两种鱼各 0–2 + 抢夺）。
+		fish := "minecraft:cod"
+		if s.nextRandom()%4 == 0 {
+			fish = "minecraft:salmon"
+		}
+		spawn(fish, int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobDolphin:
+		spawn("minecraft:cod", int32(s.nextRandom()%2)+s.lootingExtra(looting))
 	case mobVindicator:
 		if s.nextRandom()%2 == 0 {
 			spawn("minecraft:emerald", 1)
@@ -1048,9 +1172,25 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 	if player.tryBlockDamage(s, amount, damageTypeID, sourcePosition) {
 		return true
 	}
-	health, food, saturation, applied, died := player.applyDamage(s, amount, damageTypeID, time.Now())
+	health, food, saturation, applied, died, totemSlot := player.applyDamage(s, amount, damageTypeID, time.Now())
 	if !applied {
 		return false
+	}
+	if totemSlot >= 0 {
+		// 不死图腾：消耗物品、施加再生/抗火、同步吸收值与图腾使用音效。
+		player.inventory.Take(totemSlot)
+		player.syncInventorySlot(totemSlot)
+		if packet := player.applyEffect(registry.MobEffectRegeneration, 900, 1, false); packet != nil {
+			player.tryWrite(packet)
+		}
+		if packet := player.applyEffect(registry.MobEffectFireResistance, 800, 0, false); packet != nil {
+			player.tryWrite(packet)
+		}
+		player.tryWrite(protocol.EncodeEntityMetadataFloat(player.entityID, protocol.EntityMetadataPlayerAbsorptionIndex, 5))
+		player.tryWrite(protocol.EncodeEntityEvent(player.entityID, 35))
+		if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.totem.use"); ok {
+			player.tryWrite(protocol.EncodeSoundEffect(id, protocol.SoundCategoryPlayer, 0, 0, 0, 1, 1, 0))
+		}
 	}
 	px, py, pz, _, _ := player.playerPosition()
 	if sourcePosition != nil {
@@ -1062,6 +1202,7 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 	player.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
 	player.tryWrite(protocol.EncodeSoundEffect(s.soundPlayerHurt, protocol.SoundCategoryPlayer, px, py, pz, 1, 1, 0))
 	if died {
+		s.clearVehiclePassenger(player)
 		message := player.name + " was slain by " + sourceName
 		if deathTemplate != "" {
 			message = fmt.Sprintf(deathTemplate, player.name)

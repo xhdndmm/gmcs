@@ -85,6 +85,12 @@ type Server struct {
 	preAuthMu sync.Mutex
 	preAuth   map[string]int
 	players   map[[16]byte]*session
+	// 命令标签（/tag）与记分板数据目前是进程内状态，按实体 UUID / 名称保存。
+	tagMu        sync.Mutex
+	entityTags   map[[16]byte][]string
+	scoreboardMu sync.Mutex
+	objectives   map[string]*scoreboardObjective
+	scores       map[string]map[string]int32
 	// playersSnap 是在线玩家列表的无锁快照（每次进出时重建）：
 	// 写缓冲 drain 在读循环每个包后遍历它（零分配零锁）。
 	playersSnap atomic.Pointer[[]*session]
@@ -187,17 +193,22 @@ type Server struct {
 	soundShieldBlock     int32
 
 	// 箭矢系统（骷髅的远程攻击；与生物系统一同启用/禁用）。
-	arrowTypeID           int32
-	tridentTypeID         int32
-	smallFireballTypeID   int32
-	largeFireballTypeID   int32
-	splashPotionTypeID    int32
-	lingeringPotionTypeID int32
-	soundArrowShoot       int32
-	soundArrowHit         int32
-	soundArrowHitBlock    int32
-	soundCreeperPrime     int32
-	arrowsEnabled         bool
+	arrowTypeID            int32
+	tridentTypeID          int32
+	enderPearlTypeID       int32
+	breezeWindChargeTypeID int32
+	witherSkullTypeID      int32
+	snowballTypeID         int32
+	llamaSpitTypeID        int32
+	smallFireballTypeID    int32
+	largeFireballTypeID    int32
+	splashPotionTypeID     int32
+	lingeringPotionTypeID  int32
+	soundArrowShoot        int32
+	soundArrowHit          int32
+	soundArrowHitBlock     int32
+	soundCreeperPrime      int32
+	arrowsEnabled          bool
 	// arrows 是飞行中的箭矢（受 entityMu 保护）。
 	arrows map[int32]*arrowEntity
 	// potionClouds 是滞留药水形成的地面效果云（受 entityMu 保护）。
@@ -223,9 +234,16 @@ type Server struct {
 	frames          map[int32]*frameEntity
 	// 结构刷怪笼扫描计数（每 20 tick 一次）。
 	spawnerTicks int
-	// 末影龙（受 entityMu 保护）；最小 Boss 实现。
-	dragonTypeID int32
-	dragon       *dragonEntity
+	// 末影龙与末地水晶（受 entityMu 保护）。
+	dragonTypeID     int32
+	endCrystalTypeID int32
+	dragon           *dragonEntity
+	dragonCrystals   []*endCrystal
+
+	// 简单载具（船/矿车）：受 entityMu 保护。
+	vehicles       map[int32]*vehicle
+	vehicleTypeIDs map[string]int32
+	vehicleTypeMu  sync.Mutex
 
 	// 掉落物系统（注册表缺少物品实体类型或拾取音效时禁用）。
 	itemTypeID      int32
@@ -324,6 +342,11 @@ type Server struct {
 	containerMu   sync.Mutex
 	containers    map[containerKey]*containerState
 
+	// maps 是服务端地图数据（MapItemSavedData 的 gmcs 实现，受 mapMu 保护）。
+	mapMu     sync.Mutex
+	maps      map[int32]*mapState
+	nextMapID int32
+
 	// 熔炉系统：furnaces 是已注册的熔炉运行时状态（按维度 + 方块坐标索引），
 	// 受 furnaceMu 保护；cookKinds 是方块实体类型 → 烹饪类型映射。
 	furnaceMu          sync.Mutex
@@ -349,6 +372,9 @@ type Server struct {
 
 	// chunkPackets 是跨玩家共享的区块数据包缓存（见 chunkPacket）。
 	chunkPackets chunkPacketCache
+	// chunkSendMu 串行化“区块帧入队”和“方块更新入队”，保证迟到的
+	// 旧区块帧不会覆盖已经发送的 TNT/方块变化。
+	chunkSendMu sync.Mutex
 
 	// rsaKey 用于正版登录的加密握手（仅在线模式生成）。
 	rsaKey *rsa.PrivateKey
@@ -550,6 +576,9 @@ func (s *Server) autosaveLoop(ctx context.Context, interval time.Duration) {
 			if err := s.saveLevelState(); err != nil {
 				slog.Error("保存世界级别状态失败", "error", err)
 			}
+			if err := s.saveMaps(); err != nil {
+				slog.Error("保存地图数据失败", "error", err)
+			}
 		}
 	}
 }
@@ -677,6 +706,9 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	// 恢复世界时间与天气（level.json；不存在时从 0 开始，与原版新世界一致）。
 	if err := server.loadLevelState(); err != nil {
 		slog.Error("加载世界级别状态失败", "error", err)
+	}
+	if err := server.loadMaps(); err != nil {
+		slog.Error("加载地图数据失败", "error", err)
 	}
 	// 恢复上次保存的生物与掉落物（各维度的 entities.json；不存在时不做任何事）。
 	// 下界/末地在对应维度第一次被访问时加载（见 worldFor/ensureEntitiesLoaded）。
@@ -830,6 +862,9 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	// 保存世界时间与天气（最后一次，保证时间不因重启回退）。
 	if err := s.saveLevelState(); err != nil {
 		slog.Error("failed to save level state", "error", err)
+	}
+	if err := s.saveMaps(); err != nil {
+		slog.Error("failed to save map data", "error", err)
 	}
 	return serveErr
 }

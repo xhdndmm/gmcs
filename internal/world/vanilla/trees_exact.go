@@ -233,6 +233,10 @@ func (r *Router) setTreeDirt(chunk *GeneratedChunk, x, y, z int) {
 }
 
 func treeCanReplace(block SurfaceBlock) bool {
+	if isLeafBlock(block.Name) {
+		// 原版 TreeFeature.validTreePos 允许树叶（含其他树种）被树冠覆盖。
+		return true
+	}
 	switch block.Name {
 	case "", "minecraft:air", "minecraft:short_grass", "minecraft:tall_grass", "minecraft:fern", "minecraft:large_fern",
 		"minecraft:dead_bush", "minecraft:dandelion", "minecraft:poppy", "minecraft:azure_bluet", "minecraft:oxeye_daisy", "minecraft:cornflower", "minecraft:lily_of_the_valley",

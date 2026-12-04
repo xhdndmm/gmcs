@@ -61,6 +61,8 @@ const (
 	// StateKindCactus 表示仙人掌（任意 age；原版 CactusBlock 的方块内效果
 	// 对所有 age 生效）。
 	StateKindCactus
+	// StateKindPowderSnow 表示细雪（原版 PowderSnowBlock.extinguishFire）。
+	StateKindPowderSnow
 )
 
 // stateKindFlags 是按方块状态 ID 索引的类别位表。实体环境判定与流体逻辑
@@ -89,13 +91,20 @@ func buildStateKindFlags() []uint8 {
 	mark("minecraft:lava", StateKindLava)
 	mark("minecraft:fire", StateKindFire)
 	mark("minecraft:soul_fire", StateKindFire)
-	// 仙人掌不在属性方块表（BlockPropertyStates）中，按全量状态区间表标记。
+	mark("minecraft:powder_snow", StateKindPowderSnow)
+	// 仙人掌/细雪不在属性方块表（BlockPropertyStates）中，按全量状态区间表标记。
 	for _, r := range blockStateNameRanges {
-		if r.Name != "minecraft:cactus" {
+		flag := uint8(0)
+		switch r.Name {
+		case "minecraft:cactus":
+			flag = uint8(StateKindCactus)
+		case "minecraft:powder_snow":
+			flag = uint8(StateKindPowderSnow)
+		default:
 			continue
 		}
 		for id := int(r.Start); id <= int(r.End) && id < len(table); id++ {
-			table[id] |= uint8(StateKindCactus)
+			table[id] |= flag
 		}
 	}
 	return table
@@ -120,6 +129,9 @@ func IsLavaState(id uint16) bool { return StateKindOf(id)&StateKindLava != 0 }
 
 // IsFireState 报告方块状态是否为火或灵魂火。
 func IsFireState(id uint16) bool { return StateKindOf(id)&StateKindFire != 0 }
+
+// IsPowderSnowState 报告方块状态是否为细雪。
+func IsPowderSnowState(id uint16) bool { return StateKindOf(id)&StateKindPowderSnow != 0 }
 
 // statePropertyIndex 是状态 ID → 方块名与属性集合的反查表。
 var statePropertyIndex = sync.OnceValue(func() map[uint16]PropertyStateRef {

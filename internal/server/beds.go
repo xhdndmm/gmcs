@@ -46,8 +46,7 @@ func (s *session) clearBedSpawn() {
 	s.stateMu.Unlock()
 }
 
-// tryUseBed 处理右键床：主世界设置重生点。睡觉/跳过夜晚与 occupied
-// 状态尚未实现，这里只实现原版“设置重生点”的交互结果。
+// tryUseBed 处理右键床：主世界设置重生点、夜间入睡，并同步 occupied 状态。
 func (s *Server) tryUseBed(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, state uint16) bool {
 	name, ok := s.blockNameOf(state)
 	if !ok {
@@ -65,6 +64,10 @@ func (s *Server) tryUseBed(player *session, w *world.World, dim world.Dimension,
 		player.tryWrite(protocol.EncodeSystemChat("床只能在主世界设置重生点。"))
 		return true
 	}
+	if bedIsOccupied(table, state) {
+		player.tryWrite(protocol.EncodeSystemChat("这张床已被占用。"))
+		return true
+	}
 	offset := stairsFacingOffsets[facing]
 	footX, footZ := use.X, use.Z
 	if part == bedPartHead {
@@ -78,20 +81,102 @@ func (s *Server) tryUseBed(player *session, w *world.World, dim world.Dimension,
 	if !headOK || headName != name {
 		return false
 	}
-	player.setBedSpawn(bedSpawnPoint{
+	point := bedSpawnPoint{
 		Dim: dim,
 		X:   float64(footX) + 0.5,
 		Y:   float64(use.Y) + 1,
 		Z:   float64(footZ) + 0.5,
-	})
+	}
+	player.setBedSpawn(point)
 	player.tryWrite(protocol.EncodeSystemChat("已设置重生点。"))
 	if s.isNight() {
-		player.setSleeping(true)
+		if !s.setBedOccupied(point, true) {
+			return false
+		}
+		player.startSleeping(point)
 		player.tryWrite(protocol.EncodeSystemChat("你已入睡。"))
 	} else {
 		player.tryWrite(protocol.EncodeSystemChat("只能在夜晚睡觉。"))
 	}
 	return true
+}
+
+// bedStateWithOccupied 返回床在指定 facing/part 下的状态；occupied=true
+// 的状态在原版状态表中总是对应 false 状态的前两个 ID。
+func bedStateWithOccupied(table [4][2]uint16, facing, part int, occupied bool) uint16 {
+	state := table[facing][part]
+	if occupied {
+		return state - 2
+	}
+	return state
+}
+
+// bedIsOccupied 报告床状态是否带 occupied=true。
+func bedIsOccupied(table [4][2]uint16, state uint16) bool {
+	facing, part, ok := bedPartsOf(table, state)
+	if !ok {
+		return false
+	}
+	return state == table[facing][part]-2
+}
+
+// setBedOccupied 把床的上下两格同步为 occupied 状态。返回 false 表示床
+// 已不是完整的同种床（被破坏/替换），调用方不应进入睡眠。
+func (s *Server) setBedOccupied(point bedSpawnPoint, occupied bool) bool {
+	w := s.worldFor(point.Dim)
+	if w == nil {
+		return false
+	}
+	footX, footZ := int(math.Floor(point.X)), int(math.Floor(point.Z))
+	y := int(math.Floor(point.Y)) - 1
+	foot := w.BlockAt(footX, y, footZ)
+	name, ok := s.blockNameOf(foot)
+	if !ok {
+		return false
+	}
+	table, ok := registry.PlacementBeds[name]
+	if !ok {
+		return false
+	}
+	facing, part, ok := bedPartsOf(table, foot)
+	if !ok || part != bedPartFoot {
+		return false
+	}
+	offset := stairsFacingOffsets[facing]
+	headX, headZ := footX+offset[0], footZ+offset[2]
+	head := w.BlockAt(headX, y, headZ)
+	headName, ok := s.blockNameOf(head)
+	if !ok || headName != name {
+		return false
+	}
+	desiredFoot := bedStateWithOccupied(table, facing, bedPartFoot, occupied)
+	desiredHead := bedStateWithOccupied(table, facing, bedPartHead, occupied)
+	if foot != desiredFoot {
+		if !w.SetBlock(footX, y, footZ, desiredFoot) {
+			return false
+		}
+		s.broadcastBlockUpdate(point.Dim, footX, y, footZ, int32(desiredFoot))
+	}
+	if head != desiredHead {
+		if !w.SetBlock(headX, y, headZ, desiredHead) {
+			return false
+		}
+		s.broadcastBlockUpdate(point.Dim, headX, y, headZ, int32(desiredHead))
+	}
+	return true
+}
+
+// startSleeping 记录当前使用的床并进入睡眠（由 tryUseBed 调用）。
+func (s *session) startSleeping(point bedSpawnPoint) {
+	copy := point
+	s.stateMu.Lock()
+	s.sleepBed = &copy
+	s.sleeping = true
+	s.sleepTicks = 0
+	s.stateMu.Unlock()
+	if s.server != nil {
+		s.server.broadcastPlayerPose(s, playerPoseSleeping)
+	}
 }
 
 // validBedSpawn 报告记录的重生点是否仍对应一张完整的床。

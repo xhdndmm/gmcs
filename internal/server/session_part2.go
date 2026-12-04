@@ -765,6 +765,7 @@ func (s *session) teleportTo(dim world.Dimension, x, y, z float64, yaw, pitch fl
 	if err := s.syncChunks(centerX, centerZ); err != nil {
 		return err
 	}
+	s.noteTeleport(teleportID)
 	if err := s.writePacket(protocol.EncodeSynchronizePlayerPosition(teleportID, x, y, z, 0, 0, 0, yaw, pitch)); err != nil {
 		return err
 	}

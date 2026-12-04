@@ -1,0 +1,111 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"strings"
+	"testing"
+
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+func TestDataGetEntityAndBlock(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	player.uuid = [16]byte{7}
+	player.markJoined()
+	instance.players[player.uuid] = player
+	player.setPlayerPosition(2.5, 100, 2.5, 0, 0)
+	player.health = 20
+
+	instance.handleCommand(player, "/data get entity @s Health")
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "Health = 20") {
+		t.Fatalf("entity data output = %q", output)
+	}
+
+	buffer.Reset()
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	_ = stone
+	itemID, err := registry.ItemID("minecraft:stone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := instance.testWorld()
+	if err := w.SetBlockEntity(0, 100, 0, world.BlockEntity{
+		TypeID: 1, Items: []world.ContainerItem{{ItemID: itemID, Count: 2}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	instance.handleCommand(player, "/data get block 0 100 0 Items[0]")
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "count:2") {
+		t.Fatalf("block data output = %q", output)
+	}
+}
+
+func TestLocateBiome(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	instance.handleCommand(player, "/locate biome minecraft:plains")
+	output := sessionOutputText(t, buffer.Bytes())
+	if !strings.Contains(output, "最近的 minecraft:plains") {
+		t.Fatalf("locate output = %q", output)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/locate structure village")
+	if out := sessionOutputText(t, buffer.Bytes()); !strings.Contains(out, "暂不支持") {
+		t.Fatalf("locate structure output = %q", out)
+	}
+}
+
+func TestTagCommandAndSelector(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	player.uuid = [16]byte{8}
+	player.markJoined()
+	instance.players[player.uuid] = player
+	instance.handleCommand(player, "/tag @s add friendly")
+	buffer.Reset()
+	instance.handleCommand(player, "/tag @s list")
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "friendly") {
+		t.Fatalf("tag list = %q", output)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/data get entity @s Tags")
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "friendly") {
+		t.Fatalf("data tags = %q", output)
+	}
+	entities, err := instance.resolveCommandEntities(player, "@e[tag=friendly]")
+	if err != nil || len(entities) != 1 || entities[0].player != player {
+		t.Fatalf("tag selector = %v, %v", entities, err)
+	}
+	instance.handleCommand(player, "/tag @s remove friendly")
+}
+
+func TestScoreboardCommands(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	player.uuid = [16]byte{10}
+	player.markJoined()
+	instance.players[player.uuid] = player
+
+	instance.handleCommand(player, "/scoreboard objectives add points dummy")
+	buffer.Reset()
+	instance.handleCommand(player, "/scoreboard players set @s points 7")
+	buffer.Reset()
+	instance.handleCommand(player, "/scoreboard players add @s points 5")
+	buffer.Reset()
+	instance.handleCommand(player, "/scoreboard players get @s points")
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "分数为 12") {
+		t.Fatalf("scoreboard get = %q", output)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/scoreboard objectives list")
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "points") {
+		t.Fatalf("scoreboard list = %q", output)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/scoreboard players reset @s points")
+	instance.handleCommand(player, "/scoreboard players get @s points")
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "分数为 0") {
+		t.Fatalf("scoreboard reset = %q", output)
+	}
+}

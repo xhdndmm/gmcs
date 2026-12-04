@@ -294,6 +294,32 @@ func oceanAround(w *world.World, x, z int) bool {
 	return true
 }
 
+// TestDolphinIsSelectableForNaturalSpawn 验证海豚进入水生刷怪候选池；
+// 旧实现把 spawnWeight 设为 0，海豚永远不会自然生成。
+func TestDolphinIsSelectableForNaturalSpawn(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "DolphinKind")
+	if mobKinds[mobDolphin].spawnWeight <= 0 {
+		t.Fatal("海豚的刷怪权重必须大于 0")
+	}
+	seen := false
+	for i := 0; i < 5000; i++ {
+		kind, ok := instance.pickAquaticKind()
+		if !ok {
+			t.Fatal("水生生物候选池为空")
+		}
+		if kind == mobDolphin {
+			seen = true
+			break
+		}
+	}
+	if !seen {
+		t.Fatal("5000 次水生生物选择中没有海豚")
+	}
+}
+
 // TestSpawnMobInOceanSpawnsAquatic 验证海洋里的自然刷怪生成水生生物
 // （旧实现没有任何海洋生物，水面列被直接拒绝）。
 func TestSpawnMobInOceanSpawnsAquatic(t *testing.T) {

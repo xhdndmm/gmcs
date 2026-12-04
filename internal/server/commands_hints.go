@@ -1,0 +1,153 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"encoding/binary"
+
+	"gmcs/internal/protocol"
+)
+
+// commandArguments 返回命令的参数/子命令树（用于 Declare Commands 提示）。
+// 结构尽量贴近原版 Brigadier 树；literal 子命令保持 literal 类型。
+// 已知范围的整数使用 BrigadierIntegerParser；资源/标签等仍用 string parser，
+// 由服务端执行时给出具体错误。
+func commandArguments(name string) []protocol.CommandArg {
+	str := func(name string, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
+		return protocol.CommandArg{Name: name, Parser: protocol.BrigadierStringParser, Executable: executable, Children: children}
+	}
+	arg := func(name string, parser int32, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
+		return protocol.CommandArg{Name: name, Parser: parser, Executable: executable, Children: children}
+	}
+	lit := func(name string, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
+		return protocol.CommandArg{Name: name, Literal: true, Executable: executable, Children: children}
+	}
+	greedy := func(name string) protocol.CommandArg {
+		return protocol.CommandArg{Name: name, Parser: protocol.BrigadierStringParser, Greedy: true, Executable: true}
+	}
+	intArg := func(name string, minValue, maxValue int32, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
+		properties := []byte{3} // 同时带 min 与 max
+		properties = binary.BigEndian.AppendUint32(properties, uint32(minValue))
+		properties = binary.BigEndian.AppendUint32(properties, uint32(maxValue))
+		return protocol.CommandArg{
+			Name: name, Parser: protocol.BrigadierIntegerParser, Executable: executable,
+			Properties: properties, Children: children,
+		}
+	}
+	entity := func(single, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
+		flags := byte(2) // players, multiple
+		if single {
+			flags = 3 // players, single
+		}
+		return protocol.CommandArg{Name: "targets", Parser: protocol.EntityParser, Executable: executable, Properties: []byte{flags}, Children: children}
+	}
+	entityAny := func(single, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
+		flags := byte(0) // all entities, multiple
+		if single {
+			flags = 1 // all entities, single
+		}
+		return protocol.CommandArg{Name: "entities", Parser: protocol.EntityParser, Executable: executable, Properties: []byte{flags}, Children: children}
+	}
+	switch name {
+	case "help":
+		return []protocol.CommandArg{str("command", true)}
+	case "gamemode":
+		return []protocol.CommandArg{arg("mode", protocol.GameModeParser, true, entity(true, true))}
+	case "setblock":
+		return []protocol.CommandArg{arg("pos", protocol.BlockPosParser, false,
+			arg("block", protocol.BlockStateParser, true,
+				lit("replace", true), lit("keep", true), lit("destroy", true)))}
+	case "fill":
+		return []protocol.CommandArg{arg("from", protocol.BlockPosParser, false,
+			arg("to", protocol.BlockPosParser, false,
+				arg("block", protocol.BlockStateParser, true,
+					lit("replace", true), lit("keep", true), lit("destroy", true),
+					lit("hollow", true), lit("outline", true))))}
+	case "summon":
+		return []protocol.CommandArg{str("entity", true,
+			arg("pos", protocol.Vec3Parser, true))}
+	case "time":
+		return []protocol.CommandArg{
+			lit("set", false, str("value", true)),
+			lit("add", false, str("value", true)),
+			lit("query", true, str("mode", true)),
+		}
+	case "weather":
+		return []protocol.CommandArg{str("type", true, str("seconds", true))}
+	case "gamerule":
+		return []protocol.CommandArg{str("rule", true, str("value", true))}
+	case "give":
+		return []protocol.CommandArg{arg("item", protocol.ItemStackParser, true,
+			intArg("count", 1, 6400, true, entity(false, true)))}
+	case "xp", "experience":
+		return []protocol.CommandArg{
+			lit("add", false, intArg("amount", 1, 1000000, true, entity(false, true))),
+			lit("set", false, intArg("amount", 1, 1000000, true, entity(false, true))),
+			lit("query", true, entity(false, true)),
+		}
+	case "enchant":
+		return []protocol.CommandArg{
+			entity(false, false, str("enchantment", false, intArg("level", 1, 255, true))),
+			str("enchantment", false, intArg("level", 1, 255, true)),
+		}
+	case "effect":
+		return []protocol.CommandArg{
+			lit("give", false, entity(false, false), str("effect", false,
+				intArg("seconds", 1, 1000000, true, intArg("amplifier", 0, 255, true)))),
+			lit("clear", false, entity(false, true), str("effect", true)),
+		}
+	case "tp":
+		return []protocol.CommandArg{entityAny(false, true),
+			entity(true, true),
+			arg("location", protocol.Vec3Parser, true,
+				arg("rotation", protocol.RotationParser, true)),
+		}
+	case "clear":
+		return []protocol.CommandArg{entity(false, true, str("item", true, intArg("count", 0, 1000000, true)))}
+	case "kill":
+		return []protocol.CommandArg{entityAny(false, true)}
+	case "kick":
+		return []protocol.CommandArg{entity(false, true)}
+	case "dimension":
+		return []protocol.CommandArg{arg("dimension", protocol.DimensionParser, true)}
+	case "data":
+		return []protocol.CommandArg{
+			lit("get", false,
+				lit("entity", false, entity(true, true, str("path", true))),
+				lit("block", false, arg("pos", protocol.BlockPosParser, true, str("path", true)))),
+		}
+	case "locate":
+		return []protocol.CommandArg{lit("biome", false, str("biome", true))}
+	case "tag":
+		return []protocol.CommandArg{entityAny(false, false,
+			lit("add", false, str("tag", true)),
+			lit("remove", false, str("tag", true)),
+			lit("list", true))}
+	case "scoreboard":
+		return []protocol.CommandArg{
+			lit("objectives", false,
+				lit("add", false, str("objective", false, str("criteria", true, str("display", true)))),
+				lit("remove", false, str("objective", true)),
+				lit("list", true)),
+			lit("players", false,
+				lit("set", false, entityAny(false, false, str("objective", false, intArg("score", -2147483648, 2147483647, true)))),
+				lit("add", false, entityAny(false, false, str("objective", false, intArg("score", -2147483648, 2147483647, true)))),
+				lit("remove", false, entityAny(false, false, str("objective", false, intArg("score", -2147483648, 2147483647, true)))),
+				lit("get", false, entityAny(false, false, str("objective", true))),
+				lit("reset", false, entityAny(false, false, str("objective", true))),
+				lit("list", true)),
+		}
+	case "execute":
+		run := lit("run", false, greedy("command"))
+		return []protocol.CommandArg{
+			lit("run", false, greedy("command")),
+			lit("as", false, entity(false, false, run)),
+			lit("at", false, entityAny(false, false, run)),
+			lit("positioned", false, str("x", false, str("y", false, str("z", false, run)))),
+			lit("rotated", false, str("yaw", false, str("pitch", false, run))),
+		}
+	}
+	return nil
+}

@@ -521,6 +521,9 @@ func ParsePlayerInput(packet []byte) (uint8, error) {
 	return packet[offset], nil
 }
 
+// PlayerInputJump 是 Player Input 位标志中的跳跃/起跳位。
+const PlayerInputJump = 1 << 4
+
 // PlayerInputShift 是 Player Input 位标志中的潜行位。
 const PlayerInputShift = 1 << 5
 
@@ -576,6 +579,7 @@ type UseItemOn struct {
 	Direction                 int32
 	CursorX, CursorY, CursorZ float32
 	InsideBlock               bool
+	Sequence                  int32
 }
 
 // ParseUseItemOn 解析 Use Item On（block_place）包。
@@ -608,7 +612,10 @@ func ParseUseItemOn(packet []byte) (UseItemOn, error) {
 	if use.InsideBlock, offset, err = DecodeBool(packet, offset); err != nil {
 		return use, err
 	}
-	if _, _, err = DecodeBool(packet, offset); err != nil { // worldBorderHit
+	if _, offset, err = DecodeBool(packet, offset); err != nil { // worldBorderHit
+		return use, err
+	}
+	if use.Sequence, _, err = decodeVarIntAt(packet, offset); err != nil {
 		return use, err
 	}
 	return use, nil

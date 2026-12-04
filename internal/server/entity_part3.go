@@ -135,6 +135,7 @@ func (s *Server) tickLoop(ctx context.Context) {
 // moveMobAway 让生物朝远离目标的方向移动一步（骷髅保持射程）。
 // 会同步更新朝向。调用方必须持有 entityMu。
 func (s *Server) moveMobAway(w *world.World, m *mob, fromX, fromZ, speed float64) bool {
+	speed *= mobMovementMultiplier(m)
 	dx, dz := m.X-fromX, m.Z-fromZ
 	distance := math.Hypot(dx, dz)
 	if distance < 1e-3 {
@@ -230,6 +231,31 @@ func (s *Server) resolveMobRegistryIDs() {
 	} else {
 		slog.Warn("缺少三叉戟实体类型，溺尸将只进行近战")
 	}
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:llama_spit"); ok {
+		s.llamaSpitTypeID = id
+	} else {
+		slog.Warn("缺少羊驼唾液实体类型，羊驼将只进行近战")
+	}
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:snowball"); ok {
+		s.snowballTypeID = id
+	} else {
+		slog.Warn("缺少雪球实体类型，雪傀儡将只进行近战")
+	}
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:wither_skull"); ok {
+		s.witherSkullTypeID = id
+	} else {
+		slog.Warn("缺少凋灵骷髅实体类型，凋灵将只进行近战")
+	}
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:breeze_wind_charge"); ok {
+		s.breezeWindChargeTypeID = id
+	} else {
+		slog.Warn("缺少风弹实体类型，旋风人将只进行近战")
+	}
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:ender_pearl"); ok {
+		s.enderPearlTypeID = id
+	} else {
+		slog.Warn("缺少末影珍珠实体类型，末影珍珠将无法投掷")
+	}
 	if id, ok := staticLookup("minecraft:entity_type", "minecraft:small_fireball"); ok {
 		s.smallFireballTypeID = id
 	} else {
@@ -252,6 +278,9 @@ func (s *Server) resolveMobRegistryIDs() {
 	}
 	if dragonType, ok := staticLookup("minecraft:entity_type", "minecraft:ender_dragon"); ok {
 		s.dragonTypeID = dragonType
+	}
+	if crystalType, ok := staticLookup("minecraft:entity_type", "minecraft:end_crystal"); ok {
+		s.endCrystalTypeID = crystalType
 	}
 	if frameType, ok := staticLookup("minecraft:entity_type", "minecraft:item_frame"); ok {
 		s.itemFrameTypeID = frameType
@@ -306,4 +335,20 @@ func (s *Server) resolveMobRegistryIDs() {
 			*entry.target = id
 		}
 	}
+}
+
+// moveFlyingMobToward 让飞行生物以三维直线靠近目标；不进行方块碰撞，
+// 供幻翼/恼鬼等可穿行于空中的生物使用。
+func (s *Server) moveFlyingMobToward(m *mob, x, y, z, speed float64) bool {
+	speed *= mobMovementMultiplier(m)
+	dx, dy, dz := x-m.X, y-m.Y, z-m.Z
+	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	if distance < 0.05 {
+		return false
+	}
+	m.X += dx / distance * speed
+	m.Y += dy / distance * speed
+	m.Z += dz / distance * speed
+	m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+	return true
 }

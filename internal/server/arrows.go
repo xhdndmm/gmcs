@@ -58,6 +58,12 @@ type arrowEntity struct {
 	NoDrop bool
 	// Explode 为 true 时命中后按恶魂火球结算爆炸而不是直接伤害。
 	Explode bool
+	// EnderPearl 为 true 时命中后把射手传送到落点并造成摔落伤害。
+	EnderPearl bool
+	// WindCharge 为 true 时命中玩家后施加风弹击退。
+	WindCharge bool
+	// WitherSkull 为 true 时命中玩家后施加凋零。
+	WitherSkull bool
 	// Piercing 是穿透附魔可命中的额外实体数；0 表示普通箭。
 	Piercing int32
 	Pierced  int32
@@ -177,6 +183,8 @@ func (s *Server) fireArrow(p pendingArrow) {
 	arrow.ShooterMobID = p.mobID
 	arrow.NoDrop = p.noDrop
 	arrow.Explode = p.explode
+	arrow.WindCharge = p.windCharge
+	arrow.WitherSkull = p.witherSkull
 	s.entityMu.Unlock()
 	s.broadcastToNearby(p.dim,
 		protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryHostile, p.mobID, 1, 1.2, 0),
@@ -229,12 +237,41 @@ type arrowHit struct {
 	flame            bool
 	potionID         int32
 	name             string
+	wind             bool
+	wither           bool
 }
 
 // arrowMobHit 是一次待结算的箭矢生物命中（env 持锁时收集，解锁后广播/掉落）。
 type arrowMobHit struct {
 	env         mobEnvironment
 	ownerPlayer bool
+	potionID    int32
+	// musicDisc 表示被骷髅类生物射死的苦力怕应额外掉落唱片。
+	musicDisc bool
+}
+
+// creeperMusicDiscs 是 1.21.11 creeper_drop_music_discs 物品标签。
+var creeperMusicDiscs = [...]string{
+	"minecraft:music_disc_13", "minecraft:music_disc_cat", "minecraft:music_disc_blocks",
+	"minecraft:music_disc_chirp", "minecraft:music_disc_far", "minecraft:music_disc_mall",
+	"minecraft:music_disc_mellohi", "minecraft:music_disc_stal", "minecraft:music_disc_strad",
+	"minecraft:music_disc_ward", "minecraft:music_disc_11", "minecraft:music_disc_wait",
+}
+
+// skeletonKind 报告生物是否属于 entity_type 标签 minecraft:skeletons
+// （骷髅/流浪者/沼泽骸骨/凋灵骷髅；当前 gmcs 只实现这四种）。
+func skeletonKind(kind mobKind) bool {
+	switch kind {
+	case mobSkeleton, mobStray, mobBogged, mobWitherSkeleton:
+		return true
+	}
+	return false
+}
+
+// spawnCreeperMusicDisc 在苦力怕死亡位置随机掉落一张唱片。
+func (s *Server) spawnCreeperMusicDisc(dim world.Dimension, x, y, z float64) {
+	name := creeperMusicDiscs[s.nextRandom()%uint64(len(creeperMusicDiscs))]
+	s.spawnMobLootItem(dim, x, y, z, name, 1)
 }
 
 // arrowDrop 是命中方块后留在世界中的箭（玩家可拾取）。
@@ -254,6 +291,12 @@ type potionShatter struct {
 }
 
 // arrowRemoval 是一支待移除的箭（原因用于选择音效）。
+type pearlTeleport struct {
+	dim     world.Dimension
+	x, y, z float64
+	ownerID int32
+}
+
 type fireballExplosion struct {
 	dim     world.Dimension
 	x, y, z float64
@@ -286,6 +329,7 @@ func (s *Server) tickArrows(players []*session) {
 		shatters   []potionShatter
 		drops      []arrowDrop
 		explosions []fireballExplosion
+		pearls     []pearlTeleport
 	)
 
 	s.entityMu.Lock()
@@ -403,8 +447,15 @@ func (s *Server) tickArrows(players []*session) {
 				hitMob = true
 				break
 			}
+			if a.EnderPearl {
+				hitMob = true
+				break
+			}
 			env := mobEnvironment{dim: a.Dim, kind: m.Kind, x: m.X, z: m.Z}
 			if s.damageMob(m, a.Damage, s.arrowDamageTypeID, &env) {
+				if a.PotionID > 0 {
+					s.applyPotionToMobLocked(m, a.PotionID, &env)
+				}
 				// 被动生物中箭后逃跑（原版 PanicGoal 由 hurt 设置 hurtBy）。
 				if mobKinds[m.Kind].passive && !m.Dead {
 					m.PanicTicks = mobPanicTicks
@@ -421,7 +472,15 @@ func (s *Server) tickArrows(players []*session) {
 						env.packets = append(env.packets, packet)
 					}
 				}
-				mobHits = append(mobHits, arrowMobHit{env: env, ownerPlayer: a.OwnerID != 0})
+				musicDisc := false
+				if m.Kind == mobCreeper && a.ShooterMobID != 0 {
+					if shooter := s.mobs[a.ShooterMobID]; shooter != nil && skeletonKind(shooter.Kind) {
+						musicDisc = true
+					}
+				}
+				mobHits = append(mobHits, arrowMobHit{
+					env: env, ownerPlayer: a.OwnerID != 0, potionID: a.PotionID, musicDisc: musicDisc,
+				})
 				if a.Piercing > 0 {
 					if a.HitMobs == nil {
 						a.HitMobs = make(map[int32]struct{}, a.Piercing)
@@ -458,10 +517,14 @@ func (s *Server) tickArrows(players []*session) {
 					hitPlayer = true
 					break
 				}
+				if a.EnderPearl {
+					hitPlayer = true
+					break
+				}
 				hits = append(hits, arrowHit{
 					player: player, damage: a.Damage, x: a.X, y: a.Y, z: a.Z,
 					srcX: a.X - a.VelX, srcY: a.Y - a.VelY, srcZ: a.Z - a.VelZ,
-					flame: a.Flame, potionID: a.PotionID, name: a.DamageName,
+					flame: a.Flame, potionID: a.PotionID, name: a.DamageName, wind: a.WindCharge, wither: a.WitherSkull,
 				})
 				hitPlayer = true
 				break
@@ -469,7 +532,9 @@ func (s *Server) tickArrows(players []*session) {
 		}
 
 		if hitMob || hitPlayer || hitBlock || a.Y < float64(world.WorldMinY)-16 {
-			if hitBlock && !hitMob && !hitPlayer {
+			if a.EnderPearl {
+				pearls = append(pearls, pearlTeleport{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, ownerID: a.OwnerID})
+			} else if hitBlock && !hitMob && !hitPlayer {
 				if a.Explode {
 					explosions = append(explosions, fireballExplosion{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
 				} else if !a.NoDrop {
@@ -496,8 +561,21 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	s.entityMu.Unlock()
 
+	for _, pearl := range pearls {
+		for _, player := range players {
+			if player.entityID != pearl.ownerID || player.dimensionID() != pearl.dim {
+				continue
+			}
+			player.teleportToPosition(pearl.x, pearl.y, pearl.z)
+			position := [3]float64{pearl.x, pearl.y, pearl.z}
+			s.damagePlayer(player, 5, "an ender pearl", 0, s.fallDamageTypeID, &position)
+			if s.nextRandom()%100 < 5 {
+				s.addMob(pearl.dim, mobEndermite, pearl.x, pearl.y, pearl.z)
+			}
+		}
+	}
 	for _, explosion := range explosions {
-		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, 2, 1, "Ghast")
+		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, 2, 1, "Ghast", false)
 	}
 	for _, drop := range drops {
 		var stack item.Stack
@@ -553,6 +631,20 @@ func (s *Server) tickArrows(players []*session) {
 			name = "an arrow"
 		}
 		if s.damagePlayer(hit.player, hit.damage, name, 0, s.arrowDamageTypeID, &position) {
+			if hit.wither {
+				if packet := hit.player.applyEffect(registry.MobEffectWither, 10*20, 0, false); packet != nil {
+					hit.player.tryWrite(packet)
+				}
+			}
+			if hit.wind {
+				dx, dz := hit.x-hit.srcX, hit.z-hit.srcZ
+				distance := math.Hypot(dx, dz)
+				if distance < 1e-3 {
+					dx, dz, distance = 0, 1, 1
+				}
+				hit.player.tryWrite(protocol.EncodeEntityVelocity(hit.player.entityID,
+					dx/distance*1.2, 0.5, dz/distance*1.2))
+			}
 			if hit.flame && hit.player.fireTicks.Load() < arrowFlameTicks {
 				hit.player.fireTicks.Store(arrowFlameTicks)
 			}
@@ -568,7 +660,10 @@ func (s *Server) tickArrows(players []*session) {
 			s.broadcastToNearby(hit.env.dim, packet, hit.env.x, hit.env.z, players)
 		}
 		if hit.env.drop {
-			s.dropMobLoot(hit.env.kind, hit.env.dim, hit.env.lootX, hit.env.lootY, hit.env.lootZ, 0, hit.env.baby)
+			s.dropMobLoot(hit.env.kind, hit.env.dim, hit.env.lootX, hit.env.lootY, hit.env.lootZ, 0, hit.env.baby, hit.ownerPlayer)
+			if hit.musicDisc {
+				s.spawnCreeperMusicDisc(hit.env.dim, hit.env.lootX, hit.env.lootY, hit.env.lootZ)
+			}
 			if hit.ownerPlayer {
 				s.spawnXPOrbs(hit.env.dim, hit.env.lootX, hit.env.lootY+0.5, hit.env.lootZ,
 					mobKinds[hit.env.kind].experience)
@@ -579,7 +674,7 @@ func (s *Server) tickArrows(players []*session) {
 
 // explode 结算一次爆炸：销毁方块、广播爆炸包与更新，并对玩家造成伤害与击退。
 // 方块销毁为简化模型：无掉落、跳过爆炸抗性方块（见 explosionResistantBlocks）。
-func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, power float32, sourceName string) {
+func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, power float32, sourceName string, chargedCreeper bool) {
 	w := s.worldFor(dim)
 	// mobGriefing=false 时苦力怕仍造成伤害/击退，但不破坏方块（原版 Creeper）。
 	destroyBlocks := (sourceName != "Creeper" && sourceName != "Ghast") || s.rules.mobGriefing.Load()
@@ -693,7 +788,7 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 			float64(knockX/norm)*float64(scale), float64(scale)*0.5, float64(knockZ/norm)*float64(scale)))
 	}
 	// 范围内的生物同样受到爆炸伤害；掉落物被炸飞（不销毁）。
-	s.damageMobsInExplosion(dim, x, y, z, float32(damageRadius), power)
+	s.damageMobsInExplosion(dim, x, y, z, float32(damageRadius), power, chargedCreeper)
 	s.knockbackItemsInExplosion(dim, x, y, z, float32(damageRadius))
 }
 
@@ -806,19 +901,23 @@ func (s *Server) destroyBlockByExplosion(dim world.Dimension, w *world.World, x,
 }
 
 // damageMobsInExplosion 对爆炸范围内的生物结算伤害（按距离线性衰减），
-// 死亡时走正常的死亡动画与掉落流程。
-func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, damageRadius, power float32) {
+// 死亡时走正常的死亡动画与掉落流程。chargedCreeper 为 true 时，每只
+// 充能苦力怕最多额外掉落一个对应头颅（原版 Creeper.killedEntity 的
+// charged_creeper/root 掉落表）。
+func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, damageRadius, power float32, chargedCreeper bool) {
 	type result struct {
 		dim     world.Dimension
 		kind    mobKind
 		packets [][]byte
 		drop    bool
+		head    string
 		baby    bool
 		lootX   float64
 		lootY   float64
 		lootZ   float64
 	}
 	var results []result
+	headDropped := false
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
 		if m.Dim != dim || m.Dead {
@@ -850,6 +949,12 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 			)
 			entry.drop = true
 			entry.lootX, entry.lootY, entry.lootZ = m.X, m.Y, m.Z
+			if chargedCreeper && !headDropped {
+				if head := chargedCreeperHead(m.Kind); head != "" {
+					entry.head = head
+					headDropped = true
+				}
+			}
 		}
 		results = append(results, entry)
 	}
@@ -859,7 +964,10 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 			s.broadcastToNearby(entry.dim, packet, x, z, s.playerSnapshot())
 		}
 		if entry.drop {
-			s.dropMobLoot(entry.kind, entry.dim, entry.lootX, entry.lootY, entry.lootZ, 0, entry.baby)
+			s.dropMobLoot(entry.kind, entry.dim, entry.lootX, entry.lootY, entry.lootZ, 0, entry.baby, false)
+			if entry.head != "" {
+				s.spawnMobLootItem(entry.dim, entry.lootX, entry.lootY, entry.lootZ, entry.head, 1)
+			}
 		}
 	}
 }

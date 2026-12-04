@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -65,12 +66,14 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 
 	env = mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
 
-	// 入水/降雨熄灭（原版 Entity.baseTick：入水、雨中或气泡柱时 clearFire）。
-	if inWater || s.entityInRain(m.Dim, m.X, m.Y, m.Z, mobBox(m.X, m.Y, m.Z).MaxY) {
+	// 入水/细雪/降雨熄灭（原版 Entity.baseTick：入水、细雪、雨中或气泡柱时
+	// clearFire）。
+	if inWater || blocks.powderSnow || s.entityInRain(m.Dim, m.X, m.Y, m.Z, mobBox(m.X, m.Y, m.Z).MaxY) {
 		m.FireTicks = 0
 	}
 	// 岩浆：结算岩浆伤害（原版 lavaHurt；点燃在下方，只有伤害生效才点燃）。
-	if inLava {
+	fireResistant := m.Effects[registry.MobEffectFireResistance].active
+	if inLava && !fireResistant {
 		s.damageMob(m, envLavaDamage, s.lavaDamageTypeID, &env)
 	}
 	// 仙人掌：接触时受到 1 点伤害（原版 CactusBlock.entityInside；
@@ -79,7 +82,7 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 		s.damageMob(m, envCactusDamage, s.cactusDamageTypeID, &env)
 	}
 	// 火免生物（凋灵骷髅等）不会被点燃，也不受火焰伤害；岩浆伤害仍生效。
-	fireImmune := mobKinds[m.Kind].fireImmune
+	fireImmune := mobKinds[m.Kind].fireImmune || fireResistant
 	if fireImmune {
 		m.FireTicks = 0
 	}
@@ -135,6 +138,7 @@ func (s *Server) damageMob(m *mob, damage float32, damageTypeID int32, env *mobE
 		return false
 	}
 	m.HurtCooldown = mobHurtCooldownTicks
+	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
 	position := [3]float64{m.X, m.Y + 1, m.Z}
 	env.packets = append(env.packets,

@@ -238,7 +238,8 @@ func (s *Server) removeBedPair(w *world.World, dim world.Dimension, x, y, z int,
 func bedPartsOf(table [4][2]uint16, state uint16) (facing, part int, ok bool) {
 	for f := 0; f < 4; f++ {
 		for p := 0; p < 2; p++ {
-			if table[f][p] == state {
+			falseState := table[f][p]
+			if state == falseState || state == falseState-2 {
 				return f, p, true
 			}
 		}

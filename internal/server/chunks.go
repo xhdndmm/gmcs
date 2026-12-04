@@ -58,7 +58,12 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 		}
 	}
 
-	const immediateRadius = 3
+	// 小视距（测试/小服务器）一次性发送全部区块；生产视距只同步中心
+	// 区块，其余由后台流式发送，避免登录时串行生成数十个冷区块。
+	immediateRadius := 3
+	if radius > 3 {
+		immediateRadius = 0
+	}
 	const streamPrefetchAhead = 64
 	immediate := len(missing)
 	if radius > immediateRadius {
@@ -107,8 +112,7 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 		}
 		// 共享压缩帧：同一批/跟随的多名玩家复用同一份只读字节，
 		// 免去逐连接重复编码与压缩。
-		frame := s.server.chunkPacket(dim, pos, chunk)
-		if err := s.writeFrame(frame); err != nil {
+		if err := s.writeChunkFrame(dim, pos, chunk); err != nil {
 			return err
 		}
 		s.markChunkSent(pos)
@@ -143,6 +147,36 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 	}
 	s.setChunkCenter(world.ChunkPos{X: centerX, Z: centerZ})
 	return nil
+}
+
+// queueBlockUpdate 把方块更新发给已经收到该区块的玩家；若区块尚未发送，
+// 先按区块暂存，待 markChunkSent 时补发，避免客户端的未加载区块丢弃更新。
+func (s *session) queueBlockUpdate(pos world.ChunkPos, packet []byte) {
+	s.chunkMu.Lock()
+	if _, sent := s.sentChunks[pos]; sent {
+		s.chunkMu.Unlock()
+		s.tryWrite(packet)
+		return
+	}
+	if s.pendingBlockUpdates == nil {
+		s.pendingBlockUpdates = make(map[world.ChunkPos][][]byte)
+	}
+	s.pendingBlockUpdates[pos] = append(s.pendingBlockUpdates[pos], packet)
+	s.chunkMu.Unlock()
+}
+
+// writeChunkFrame 在区块发送锁内确认帧仍对应当前 revision；若方块在
+// 编码期间被修改，重新取帧，避免旧 ChunkData 覆盖 Block Update。
+func (s *session) writeChunkFrame(dim world.Dimension, pos world.ChunkPos, chunk *world.Chunk) error {
+	rev := chunk.Revision()
+	frame := s.server.chunkPacket(dim, pos, chunk)
+	s.server.chunkSendMu.Lock()
+	if chunk.Revision() != rev {
+		frame = s.server.chunkPacket(dim, pos, chunk)
+	}
+	err := s.writeFrame(frame)
+	s.server.chunkSendMu.Unlock()
+	return err
 }
 
 // streamChunks 后台分块发送剩余区块；generation 改变或会话结束时退出。
@@ -195,7 +229,7 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 			_ = s.conn.Close()
 			return
 		}
-		if err := s.writeFrame(s.server.chunkPacket(dim, pos, chunk)); err != nil {
+		if err := s.writeChunkFrame(dim, pos, chunk); err != nil {
 			_ = s.conn.Close()
 			return
 		}
@@ -217,6 +251,10 @@ func (s *session) chunkSent(pos world.ChunkPos) bool {
 func (s *session) markChunkSent(pos world.ChunkPos) {
 	s.chunkMu.Lock()
 	s.sentChunks[pos] = struct{}{}
+	for _, packet := range s.pendingBlockUpdates[pos] {
+		s.tryWrite(packet)
+	}
+	delete(s.pendingBlockUpdates, pos)
 	s.chunkMu.Unlock()
 }
 
@@ -229,12 +267,17 @@ func (s *session) markChunkSentIf(gen uint64, pos world.ChunkPos) bool {
 		return false
 	}
 	s.sentChunks[pos] = struct{}{}
+	for _, packet := range s.pendingBlockUpdates[pos] {
+		s.tryWrite(packet)
+	}
+	delete(s.pendingBlockUpdates, pos)
 	return true
 }
 
 func (s *session) forgetChunkSent(pos world.ChunkPos) {
 	s.chunkMu.Lock()
 	delete(s.sentChunks, pos)
+	delete(s.pendingBlockUpdates, pos)
 	s.chunkMu.Unlock()
 }
 
@@ -253,6 +296,7 @@ func (s *session) resetChunkTracking() {
 	s.chunkMu.Lock()
 	s.chunkStreamGen++
 	s.sentChunks = make(map[world.ChunkPos]struct{})
+	s.pendingBlockUpdates = make(map[world.ChunkPos][][]byte)
 	s.chunkQueue = nil
 	s.chunkMu.Unlock()
 }
@@ -408,6 +452,15 @@ func (s *Server) chunkPacket(dim world.Dimension, pos world.ChunkPos, chunk *wor
 		if s.chunkPackets.order == nil {
 			s.chunkPackets.entries = make(map[chunkPacketKey]*list.Element)
 			s.chunkPackets.order = list.New()
+		}
+		// 编码期间方块可能已被修改（例如点燃 TNT 后立即广播 Air）。
+		// 不能把旧 revision 的帧当作本次发送结果，否则迟到的区块包会覆盖
+		// 已发送的 Block Update，客户端会继续显示旧方块，直到下一次更新。
+		if chunk.Revision() != rev {
+			delete(s.chunkPackets.inflight, key)
+			close(done)
+			s.chunkPackets.mu.Unlock()
+			continue
 		}
 		entry := &chunkPacketEntry{key: key, chunk: chunk, rev: rev, frame: frame}
 		s.chunkPackets.entries[key] = s.chunkPackets.order.PushFront(entry)

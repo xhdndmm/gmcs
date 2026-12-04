@@ -27,8 +27,9 @@ import (
 //   - 少数与原版一致的“不同名”特例见 blockDropOverrides；
 //   - 无工具要求：挖掘系统已按“正确工具”门控掉落（miningHasCorrectToolForDrops）。
 //
-// 尚未覆盖（docs/TODO.md）：甘蔗/竹笋等需剪刀或者非 age 属性的特殊表、
-// 爆炸破坏（gmcs 的爆炸不产生掉落）、生物头颅等极少见掉落。
+// 已覆盖常见特殊表（作物/树叶/矿石/海泡菜等）；甘蔗与竹子按官方默认表
+// 掉落自身。生物头颅已覆盖凋灵骷髅常规头与充能苦力怕头颅；末影龙/玩家
+// 等非普通生物战利品仍未覆盖。
 
 // blockDropSpec 是一条掉落规则（Item 为空表示无掉落）。
 type blockDropSpec struct {

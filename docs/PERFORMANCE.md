@@ -149,6 +149,35 @@ v13 把 section 从旧的 4096 × u16 改为调色板 + 连续位流。真实主
 推算（基于上表，仅供规划参考）：视距 10 进入世界需发送 21×21＝441 个区块，
 按编码 49 µs/区块计算约 22 ms 纯编码时间（不含地形生成与网络 IO）。
 
+### 2.2.1 区块冷加载（2026-12-04）
+
+生产主世界 7×7 / 21×21 全新区块优先级预取，Windows i5-10210U、Go 1.27，
+16 GiB 内存；数字是单次手工测量，受 CPU 温度和系统负载影响。
+
+| 场景 | 优化前 | 优化后 | 变化 |
+| --- | ---: | ---: | ---: |
+| 7×7 全新区块 | ≈13.5 s | ≈5.0 s | 约 -63% |
+| 21×21 全新区块 | ≈107.7 s | ≈41.7 s | 约 -61% |
+
+本次改动：
+
+- 异步预生成 worker 从 2 提到 3；`genSem` 从 1 提到 3，允许三个完整区块
+  生成会话并行。
+- 基础地形缓存从 FIFO 28 块改为 **LRU 128 块**，避免 5×5 地物邻域在扫动
+  时反复重算；正在生成的条目不会被淘汰。
+- 地物邻域基础地形预取 worker 从 2 提到 4；3×3 地物结果并行 worker 从 2
+  提到 3。
+- 密集插值网格索引使用行/平面步长；地物 `featureWorld` 的 3×3 邻域从
+  map 改成固定数组。
+
+21×21 测试进程 heap 从约 320 MiB（28 块缓存）增至约 513 MiB（128 块缓存），
+属于用内存换冷加载吞吐；空闲释放阶段会调用 `ClearCaches` 清空基础地形与
+地物缓存。复现基准：
+
+```bash
+go test ./internal/world -run '^$' -bench BenchmarkWorldPrefetch49 -benchtime=1x
+```
+
 ### 2.3 地图存储算法（v13）
 
 #### 运行时 section 存储
@@ -2175,36 +2204,69 @@ BenchmarkVanillaGeneratorChunk（3 次平均）：约 0.99 s
   同一邻域在中心地物执行与邻域地物执行两条路径被重复计算；结构起点
   高度图也会再次生成同一区块。
 - 新增共享 `baseChunkCache`：保存只含密度/含水层/表面/雕刻器的
-  `GeneratedChunk` 快照，按 FIFO 限量 44 块；同一区块用 `sync.Once`
+  `GeneratedChunk` 快照，按 FIFO 限量 28 块；同一区块用 `sync.Once`
   单飞，避免 8 个邻域会话同时为同一坐标运行密度函数。
 - 中心区块执行地物前并行预取 5×5 基础地形（每个邻域地物还会读取
   自己的 3×3）；固定数量 worker 复用求值会话，`ensureFeatureResult`
   复用快照的副本，结构 `startHeight` 复用快照计算高度图。
-- 地物结果缓存按实际 3×3/环形预取访问收敛到 64，prepared 区块缓存 32；
+- 地物结果缓存按实际 3×3/环形预取访问收敛到 32，prepared 区块缓存 16；
   `VanillaGenerator` 的 worker 会话不再每区块清空 transient 缓存，
   structureTerrain/biomeSetCache 在 `ReleaseCaches` 时统一释放。
 - 开发机 i5-10210U（4 核 8 线程）：
 
 ```text
 连续生成相邻区块（BenchmarkGenerateChunkSequential，20 次）：
-  优化前 663.7 ms/区块  → 约 211–220 ms/区块（中位数约 218 ms，约 4.6 区块/s）
-  分配 93.0 MB/op       → 约 46.3 MB/op
+  优化前 663.7 ms/区块  → 约 394 ms/区块（约 2.5 区块/s）
+  分配 93.0 MB/op       → 约 43.1 MB/op
 冷启动单区块（BenchmarkGenerateChunk，1 次，新 Router）：
   约 1.78–1.89 s         → 约 1.16–1.22 s
 温路径单区块（BenchmarkGenerateChunkWarm）：
   约 79 ms/op（约 12.7 区块/s）
 ```
 
-- 21×21 环形流式预取（`BenchmarkGenerateChunkRings`）：约 186.7 ms/区块
-  （约 5.4 区块/s），与更大缓存配置处于同一测量波动范围。
-- 60 个连续区块后保留堆（Router 仍存活）：约 310.6 MB → 195.1 MB，
-  下降约 37%；基础地形快照 44 × 2.5 MB ≈ 110 MB，prepared 32 块，
-  地物结果 64 条。
+- 运行时全局串行完整区块生成，单区块内邻域/基础地形预取各限 2 个
+  worker；异步预取 worker 8→2。生产视距登录只同步中心区块，其余流式
+  发送，避免登录时串行生成数十个冷区块。
+- 单玩家 loopback 压测（view_distance=10）：峰值 RSS 约 341 MB（此前
+  用户实测约 1 GB），最终约 197 MB；CPU 约 3.2 核（i5 8 线程）。
+- 60 个连续区块后保留堆随缓存收敛进一步下降；基础地形快照 28 块，
+  prepared 16 块，地物结果 32 条；运行时峰值 RSS 约 341 MB。
 - 代价与收益：缓存容量按实际 5×5 预取与环形访问收敛，内存下降近四成；
   连续生成吞吐保持并略有提升，冷启动约 1.2 s；分配量约减半，降低后台
   预生成与 Tick 线程争抢 CPU/触发 GC 的概率。
+- 缓存 map/淘汰序列按容量预分配，中立生物判定改为查表；顺序生成
+  218–221 ms/区块，保留堆仍约 195 MB。
 - 测试：`TestBaseChunkCacheSingleFlight`、`TestRegionFeatureCacheDeterministic`；
   连续生成基准见 `BenchmarkGenerateChunkSequential`。
+
+### 3.66 地图/Boss 血条/补全热路径优化（2026-12-03，实测）
+
+- **Boss 血条**：`tickMobs` 每 tick 会为每个玩家同步 Boss 条。无 Boss 时原实现
+  仍分配 `map`/切片；现在快照在 `mobs` 与末影龙都为空时直接返回，单玩家无
+  Boss 情况下 `syncBossBars` 不再分配候选 map。
+- **地图颜色**：128×128 采样原先逐像素执行 `BlockNameByState` 二分查找与
+  字符串前缀匹配；新增按方块状态 ID 缓存 MapColor 基色（首次约 3 万项，
+  之后 O(1)）。
+- **地图刷新**：完整采样一次约 1.2 ms；周期从 2 秒调整为 5 秒，避免大量
+  玩家同时手持地图时把刷新集中到同一 Tick。
+- **命令补全**：物品名与方块名补全列表改为 `sync.OnceValue` 有序快照，
+  Tab 请求不再每次遍历并排序注册表。
+- **生物水流漂流**：先用碰撞盒覆盖方块的快速水检查排除干燥环境，再进入
+  完整 `fluidFlowVector`；陆地生物每 tick 不再承担完整流向计算。
+
+开发机 i5-10210U（单次运行，非稳定基线）：
+
+```text
+BenchmarkServerTick：48.8 µs/op, 339 B/op, 2 allocs/op
+                 → 40.4 µs/op, 225 B/op, 1 alloc/op
+BenchmarkMapRender：1.38 ms/op, 9.7 KB/op, 0 allocs/op
+                 → 1.19 ms/op, 9.7 KB/op, 0 allocs/op
+BenchmarkServerTickManyPlayers：713 µs/op → 699 µs/op
+```
+
+- 测试：`BenchmarkMapRender`；现有 Boss/地图/补全/水流测试保持通过。
+- 说明：以上为 micro-benchmark，真实玩家地图持有率、Boss 数量与客户端
+  渲染仍是不同负载；不以单次数字声称生产吞吐提升。
 
 ## 4. 尚未覆盖
 

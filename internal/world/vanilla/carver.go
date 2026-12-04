@@ -293,7 +293,7 @@ func (c *carvingContext) carveCaves(definition carverDefinition, sourceX, source
 		vertical := definition.verticalRadiusMultiplier.sample(random)
 		floor := definition.floorLevel.sample(random)
 		shouldSkip := func(nx, ny, nz float64, _ int) bool {
-			return ny > float64(floor) || nx*nx+ny*ny+nz*nz >= 1
+			return caveShouldSkip(nx, ny, nz, float64(floor))
 		}
 		tunnelCount := 1
 		if random.nextIntBounded(4) == 0 {
@@ -318,6 +318,19 @@ func (c *carvingContext) carveCaves(definition carverDefinition, sourceX, source
 	}
 }
 
+// carverRadiusAngle 对应原版 ((float)Math.PI * (float)step / (float)length)：
+// 三步都保持 float32，避免用 double 乘 PI 造成 sin 查表索引偏移。
+func carverRadiusAngle(step, length int) float32 {
+	return float32(math.Pi) * float32(step) / float32(length)
+}
+
+// caveShouldSkip 对应 CaveWorldCarver.shouldSkip：y <= floorLevel 或
+// 归一化坐标落在椭球外时跳过。方向写反会把洞穴限制在地板一侧，造成
+// 跨区块大片残差。
+func caveShouldSkip(nx, ny, nz, floor float64) bool {
+	return ny <= floor || nx*nx+ny*ny+nz*nz >= 1
+}
+
 func caveThickness(random *worldgenRandom) float32 {
 	thickness := random.nextFloat()*2 + random.nextFloat()
 	if random.nextIntBounded(10) == 0 {
@@ -334,7 +347,7 @@ func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64
 	branch := random.nextIntBounded(6) == 0
 	yawChange, pitchChange := float32(0), float32(0)
 	for step := start; step < length; step++ {
-		radius := 1.5 + float64(mthSin(math.Pi*float64(float32(step)/float32(length)))*thickness)
+		radius := 1.5 + float64(mthSin(float64(carverRadiusAngle(step, length)))*thickness)
 		radiusX := radius * horizontal
 		radiusY := radius * vertical
 		radiusZ := radius * horizontal
@@ -358,9 +371,9 @@ func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64
 		yawA, yawB, yawScale := random.nextFloat(), random.nextFloat(), random.nextFloat()
 		yawChange += (yawA - yawB) * yawScale * 4
 		if step == branchStep && thickness > 1 {
-			branchThickness := thickness * (random.nextFloat()*0.5 + 0.5)
-			c.carveCaveTunnel(definition, random.nextLong(), x, y, z, branchThickness, yaw-float32(math.Pi/2), pitch/3, horizontal, vertical, length, step, shouldSkip)
-			c.carveCaveTunnel(definition, random.nextLong(), x, y, z, branchThickness, yaw+float32(math.Pi/2), pitch/3, horizontal, vertical, length, step, shouldSkip)
+			branchSeedA, branchThicknessA, branchSeedB, branchThicknessB := caveBranchParams(random)
+			c.carveCaveTunnel(definition, branchSeedA, x, y, z, branchThicknessA, yaw-float32(math.Pi/2), pitch/3, horizontal, vertical, length, step, shouldSkip)
+			c.carveCaveTunnel(definition, branchSeedB, x, y, z, branchThicknessB, yaw+float32(math.Pi/2), pitch/3, horizontal, vertical, length, step, shouldSkip)
 			return
 		}
 		if random.nextIntBounded(4) == 0 {
@@ -371,6 +384,22 @@ func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64
 		}
 		c.carveEllipsoid(x, y, z, radiusX, radiusY, radiusZ, definition, shouldSkip)
 	}
+}
+
+// caveBranchParams 按 Java 参数求值顺序读取两个分支的参数：
+// 分支 A 的 nextLong、nextFloat，再分支 B 的 nextLong、nextFloat。
+// 分支厚度只是 nextFloat()*0.5+0.5，不乘父隧道厚度。
+type caveBranchRandom interface {
+	nextFloat() float32
+	nextLong() int64
+}
+
+func caveBranchParams(random caveBranchRandom) (int64, float32, int64, float32) {
+	seedA := random.nextLong()
+	thicknessA := random.nextFloat()*0.5 + 0.5
+	seedB := random.nextLong()
+	thicknessB := random.nextFloat()*0.5 + 0.5
+	return seedA, thicknessA, seedB, thicknessB
 }
 
 // carveCanyon 对应原版 CanyonWorldCarver.carve / doCarve。
@@ -403,7 +432,7 @@ func (c *carvingContext) doCarveCanyon(definition carverDefinition, seed int64, 
 	}
 	yawChange, pitchChange := float32(0), float32(0)
 	for step := 0; step < length; step++ {
-		radius := 1.5 + float64(mthSin(math.Pi*float64(float32(step)/float32(length)))*thickness)
+		radius := 1.5 + float64(mthSin(float64(carverRadiusAngle(step, length)))*thickness)
 		horizontalRadius := radius * float64(definition.shape.horizontalRadiusFactor.sample(random))
 		// CanyonWorldCarver.doCarve 的垂直半径基准是“已乘水平因子后的半径”
 		// 再乘 yScale；不能拿未乘水平因子的 radius 直接乘 yScale。

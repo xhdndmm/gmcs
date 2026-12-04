@@ -42,6 +42,32 @@ func TestFillCommand(t *testing.T) {
 	if got := w.BlockAt(0, 100, 0); got != stone {
 		t.Fatalf("keep 模式替换了已有方块：%d", got)
 	}
+	// hollow：外壳填充，内部清空。
+	instance.handleCommand(player, "/fill 0 100 0 2 102 2 minecraft:stone hollow")
+	for x := 0; x <= 2; x++ {
+		for y := 100; y <= 102; y++ {
+			for z := 0; z <= 2; z++ {
+				shell := x == 0 || x == 2 || y == 100 || y == 102 || z == 0 || z == 2
+				want := stone
+				if !shell {
+					want = registry.BlockStateIDs["minecraft:air"]
+				}
+				if got := w.BlockAt(x, y, z); got != want {
+					t.Fatalf("hollow (%d,%d,%d) = %d, want %d", x, y, z, got, want)
+				}
+			}
+		}
+	}
+	// outline：只替换外壳，内部保持不变。
+	dirt := registry.BlockStateIDs["minecraft:dirt"]
+	instance.handleCommand(player, "/fill 0 100 0 2 102 2 minecraft:dirt outline")
+	if got := w.BlockAt(1, 101, 1); got != registry.BlockStateIDs["minecraft:air"] {
+		t.Fatalf("outline 内部被修改：%d", got)
+	}
+	if got := w.BlockAt(0, 100, 0); got != dirt {
+		t.Fatalf("outline 外壳 = %d, want dirt", got)
+	}
+
 	// 超大区域应拒绝。
 	buffer.Reset()
 	instance.handleCommand(player, "/fill 0 0 0 100 100 100 minecraft:stone")

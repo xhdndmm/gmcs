@@ -13,25 +13,32 @@ import (
 	"gmcs/internal/registry"
 )
 
-// handleEffectCommand 实现 /effect give|clear。
-func (s *Server) handleEffectCommand(player *session, argument string) {
+// handleEffectCommand 实现 /effect give|clear，target 支持玩家名与
+// @p/@a/@r/@s 目标选择器（多个目标会逐个应用）。
+func (s *Server) handleEffectCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(strings.ToLower(argument))
 	if len(fields) < 2 || len(fields) > 5 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give <玩家> <效果> [秒] [等级] | /effect clear <玩家> [效果]"))
 		return
 	}
-	target := s.findJoinedPlayer(fields[1])
-	if target == nil {
-		player.tryWrite(protocol.EncodeSystemChat("玩家不在线：" + fields[1]))
+	targets, err := s.resolveCommandTargetsFrom(player, source, fields[1])
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return
 	}
 	if fields[0] == "clear" && len(fields) == 2 {
-		for _, packet := range target.clearEffects() {
-			target.tryWrite(packet)
+		for _, target := range targets {
+			for _, packet := range target.clearEffects() {
+				target.tryWrite(packet)
+			}
+			health, food, saturation := target.healthStatus()
+			target.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
+			player.tryWrite(protocol.EncodeSystemChat("已清除 " + target.name + " 的全部效果"))
 		}
-		health, food, saturation := target.healthStatus()
-		target.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
-		player.tryWrite(protocol.EncodeSystemChat("已清除 " + target.name + " 的全部效果"))
+		return
+	}
+	if len(fields) < 3 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give <玩家> <效果> [秒] [等级] | /effect clear <玩家> [效果]"))
 		return
 	}
 	effectName := qualifyEntityName(fields[2])
@@ -42,14 +49,10 @@ func (s *Server) handleEffectCommand(player *session, argument string) {
 	}
 	switch fields[0] {
 	case "give":
-		if len(fields) < 3 {
-			player.tryWrite(protocol.EncodeSystemChat("用法：/effect give <玩家> <效果> [秒] [等级]"))
-			return
-		}
 		seconds := int64(30)
 		if len(fields) >= 4 {
-			parsed, err := strconv.ParseInt(fields[3], 10, 32)
-			if err != nil || parsed <= 0 || parsed > 1000000 {
+			parsed, parseErr := strconv.ParseInt(fields[3], 10, 32)
+			if parseErr != nil || parsed <= 0 || parsed > 1000000 {
 				player.tryWrite(protocol.EncodeSystemChat("时长无效（1–1000000 秒）。"))
 				return
 			}
@@ -57,32 +60,36 @@ func (s *Server) handleEffectCommand(player *session, argument string) {
 		}
 		amplifier := int32(0)
 		if len(fields) == 5 {
-			parsed, err := strconv.ParseInt(fields[4], 10, 32)
-			if err != nil || parsed < 0 || parsed > 255 {
+			parsed, parseErr := strconv.ParseInt(fields[4], 10, 32)
+			if parseErr != nil || parsed < 0 || parsed > 255 {
 				player.tryWrite(protocol.EncodeSystemChat("等级无效（0–255）。"))
 				return
 			}
 			amplifier = int32(parsed)
 		}
-		if packet := target.applyEffect(effectID, int32(seconds*20), amplifier, false); packet != nil {
-			target.tryWrite(packet)
-		}
-		health, food, saturation := target.healthStatus()
-		target.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已给予 %s 效果 %s（%d 秒，等级 %d）", target.name, effectName, seconds, amplifier)))
-	case "clear":
-		if len(fields) >= 4 {
-			// clear <玩家> <效果>：只移除一个效果。
-			if packet := target.removeEffect(effectID); packet != nil {
+		for _, target := range targets {
+			if packet := target.applyEffect(effectID, int32(seconds*20), amplifier, false); packet != nil {
 				target.tryWrite(packet)
 			}
-			player.tryWrite(protocol.EncodeSystemChat("已移除 " + target.name + " 的效果 " + effectName))
-			return
+			health, food, saturation := target.healthStatus()
+			target.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已给予 %s 效果 %s（%d 秒，等级 %d）", target.name, effectName, seconds, amplifier)))
 		}
-		for _, packet := range target.clearEffects() {
-			target.tryWrite(packet)
+	case "clear":
+		for _, target := range targets {
+			if len(fields) >= 3 {
+				// clear <目标> <效果>：只移除一个效果。
+				if packet := target.removeEffect(effectID); packet != nil {
+					target.tryWrite(packet)
+				}
+				player.tryWrite(protocol.EncodeSystemChat("已移除 " + target.name + " 的效果 " + effectName))
+				continue
+			}
+			for _, packet := range target.clearEffects() {
+				target.tryWrite(packet)
+			}
+			player.tryWrite(protocol.EncodeSystemChat("已清除 " + target.name + " 的全部效果"))
 		}
-		player.tryWrite(protocol.EncodeSystemChat("已清除 " + target.name + " 的全部效果"))
 	default:
 		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give|clear ..."))
 	}

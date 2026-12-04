@@ -83,7 +83,7 @@
 | 46 | `minecraft:level_particles` | — |
 | 47 | `minecraft:light_update` | `world.EncodeLightUpdatePacket` |
 | 48 | `minecraft:login` | `EncodeLoginPlay` |
-| 49 | `minecraft:map_item_data` | — |
+| 49 | `minecraft:map_item_data` | `EncodeMapItemData` |
 | 50 | `minecraft:merchant_offers` | — |
 | 51 | `minecraft:move_entity_pos` | — |
 | 52 | `minecraft:move_entity_pos_rot` | — |

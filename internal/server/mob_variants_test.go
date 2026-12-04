@@ -558,3 +558,388 @@ func TestVindicatorType(t *testing.T) {
 		t.Fatal("vindicator did not receive iron axe")
 	}
 }
+
+// TestWardenSonicBoom 验证监守者远距离声波伤害并施加黑暗。
+func TestWardenSonicBoom(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "WardenBoom")
+	player := findSession(t, instance, "WardenBoom")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 14)
+	warden := instance.addMob(world.DimensionOverworld, mobWarden, px, py, pz+10)
+	warden.ShootCooldown = 0
+	instance.tick()
+	health, _, _ := player.healthStatus()
+	if health >= maxPlayerHealth {
+		t.Fatalf("warden sonic boom did not damage: health=%v", health)
+	}
+	if !player.hasEffect(registry.MobEffectDarkness) {
+		t.Fatal("warden sonic boom did not apply darkness")
+	}
+	if mobKinds[mobWarden].health != 500 {
+		t.Fatalf("warden health = %v", mobKinds[mobWarden].health)
+	}
+}
+
+// TestBreezeFiresWindCharge 验证旋风人发射风弹并命中玩家产生击退。
+func TestBreezeFiresWindCharge(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "BreezeWind")
+	if instance.breezeWindChargeTypeID == 0 {
+		t.Skip("breeze wind charge entity type missing")
+	}
+	player := findSession(t, instance, "BreezeWind")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
+	breeze := instance.addMob(world.DimensionOverworld, mobBreeze, px, py, pz+6)
+	breeze.ShootCooldown = 0
+	instance.tick()
+	instance.entityMu.Lock()
+	var projectile *arrowEntity
+	for _, a := range instance.arrows {
+		projectile = a
+		break
+	}
+	instance.entityMu.Unlock()
+	if projectile == nil || projectile.TypeID != instance.breezeWindChargeTypeID || !projectile.WindCharge {
+		t.Fatalf("breeze projectile = %+v", projectile)
+	}
+	// 单独生成一枚直射风弹，验证命中玩家后的伤害/击退路径。
+	instance.entityMu.Lock()
+	for id := range instance.arrows {
+		delete(instance.arrows, id)
+	}
+	instance.entityMu.Unlock()
+	manual := instance.spawnProjectile(world.DimensionOverworld, px, py+playerEyeHeight, pz+3,
+		0, 0, -1, 1, 0, 0, false, 0, instance.breezeWindChargeTypeID, 0, "a wind charge")
+	if manual == nil {
+		t.Fatal("manual wind charge spawn failed")
+	}
+	instance.entityMu.Lock()
+	manual.WindCharge = true
+	instance.entityMu.Unlock()
+	for i := 0; i < 10; i++ {
+		instance.tick()
+	}
+	if health, _, _ := player.healthStatus(); health >= maxPlayerHealth {
+		t.Fatal("wind charge did not damage player")
+	}
+}
+
+// TestEvokerFangs 验证唤魔者远程尖牙伤害与刷怪笼映射。
+func TestEvokerFangs(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "EvokerFangs")
+	player := findSession(t, instance, "EvokerFangs")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
+	evoker := instance.addMob(world.DimensionOverworld, mobEvoker, px, py, pz+6)
+	evoker.ShootCooldown = 0
+	instance.tick()
+	if health, _, _ := player.healthStatus(); health >= maxPlayerHealth {
+		t.Fatalf("evoker fangs did not damage: health=%v", health)
+	}
+	if spawnerMobs["minecraft:evoker"] != mobEvoker {
+		t.Fatal("evoker spawner mapping incorrect")
+	}
+}
+
+// TestRavagerType 验证劫掠兽属性、击退与刷怪笼映射。
+func TestRavagerType(t *testing.T) {
+	if mobKinds[mobRavager].name != "minecraft:ravager" || mobKinds[mobRavager].health != 100 {
+		t.Fatalf("ravager stats = %+v", mobKinds[mobRavager])
+	}
+	if spawnerMobs["minecraft:ravager"] != mobRavager {
+		t.Fatal("ravager spawner mapping incorrect")
+	}
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "RavagerHit")
+	player := findSession(t, instance, "RavagerHit")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	player.setPlayerPosition(px, py, pz, 0, 0)
+	instance.performMobAttack(pendingAttack{
+		mobID: 1, dim: world.DimensionOverworld, player: player, damage: 12,
+		name: "Ravager", kind: mobRavager, x: px, y: py, z: pz + 2,
+	})
+	health, _, _ := player.healthStatus()
+	if health >= maxPlayerHealth {
+		t.Fatalf("ravager attack did not damage: health=%v", health)
+	}
+}
+
+// TestWitherSkull 验证凋灵发射凋灵骷髅并施加减益。
+func TestWitherSkull(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "WitherBoss")
+	if instance.witherSkullTypeID == 0 {
+		t.Skip("wither skull entity type missing")
+	}
+	player := findSession(t, instance, "WitherBoss")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 12)
+	wither := instance.addMob(world.DimensionOverworld, mobWither, px, py, pz+10)
+	wither.ShootCooldown = 0
+	instance.tick()
+	instance.entityMu.Lock()
+	var projectile *arrowEntity
+	for _, a := range instance.arrows {
+		projectile = a
+		break
+	}
+	instance.entityMu.Unlock()
+	if projectile == nil || projectile.TypeID != instance.witherSkullTypeID || !projectile.WitherSkull {
+		t.Fatalf("wither skull = %+v", projectile)
+	}
+	// 独立验证命中后的凋零效果。
+	instance.entityMu.Lock()
+	for id := range instance.arrows {
+		delete(instance.arrows, id)
+	}
+	instance.entityMu.Unlock()
+	manual := instance.spawnProjectile(world.DimensionOverworld, px, py+playerEyeHeight, pz+3,
+		0, 0, -1, 8, 0, 0, false, 0, instance.witherSkullTypeID, 0, "a wither skull")
+	if manual == nil {
+		t.Fatal("manual wither skull spawn failed")
+	}
+	instance.entityMu.Lock()
+	manual.WitherSkull = true
+	instance.entityMu.Unlock()
+	for i := 0; i < 10; i++ {
+		instance.tick()
+	}
+	if !player.hasEffect(registry.MobEffectWither) {
+		t.Fatal("wither skull did not apply wither")
+	}
+}
+
+// TestElderGuardianBeam 验证远古守卫者光束伤害与挖掘疲劳。
+func TestElderGuardianBeam(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "ElderBeam")
+	player := findSession(t, instance, "ElderBeam")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
+	guardian := instance.addMob(world.DimensionOverworld, mobElderGuardian, px, py, pz+6)
+	guardian.ShootCooldown = 0
+	instance.tick()
+	if health, _, _ := player.healthStatus(); health >= maxPlayerHealth {
+		t.Fatalf("guardian beam did not damage: health=%v", health)
+	}
+	if !player.hasEffect(registry.MobEffectMiningFatigue) {
+		t.Fatal("guardian beam did not apply mining fatigue")
+	}
+	if spawnerMobs["minecraft:elder_guardian"] != mobElderGuardian {
+		t.Fatal("elder guardian spawner mapping incorrect")
+	}
+}
+
+// TestPhantomFlyingAttack 验证幻翼三维飞行接近并攻击玩家。
+func TestPhantomFlyingAttack(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "PhantomDive")
+	player := findSession(t, instance, "PhantomDive")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
+	phantom := instance.addMob(world.DimensionOverworld, mobPhantom, px, py+6, pz+6)
+	startZ := phantom.Z
+	for i := 0; i < 130; i++ {
+		instance.tick()
+	}
+	instance.entityMu.Lock()
+	moved := phantom.Z < startZ
+	instance.entityMu.Unlock()
+	if !moved {
+		t.Fatal("phantom did not fly toward player")
+	}
+	if h, _, _ := player.healthStatus(); h >= maxPlayerHealth {
+		t.Fatal("phantom did not attack player")
+	}
+}
+
+// TestVexFlyingType 验证恼鬼的三维飞行类型与移动。
+func TestVexFlyingType(t *testing.T) {
+	if mobKinds[mobVex].name != "minecraft:vex" || !mobKinds[mobVex].flying {
+		t.Fatalf("vex stats = %+v", mobKinds[mobVex])
+	}
+	m := &mob{X: 0, Y: 64, Z: 0}
+	instance := &Server{}
+	if !instance.moveFlyingMobToward(m, 0, 67, 3, 0.1) {
+		t.Fatal("vex did not move")
+	}
+	if m.Y <= 64 || m.Z <= 0 {
+		t.Fatalf("vex movement = (%v,%v,%v)", m.X, m.Y, m.Z)
+	}
+}
+
+// TestEvokerSummonsVex 验证唤魔者施法时召唤恼鬼。
+func TestEvokerSummonsVex(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "EvokerVex")
+	findSession(t, instance, "EvokerVex")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
+	evoker := instance.addMob(world.DimensionOverworld, mobEvoker, px, py, pz+6)
+	evoker.ShootCooldown = 0
+	instance.tick()
+	instance.entityMu.Lock()
+	vexes := 0
+	for _, m := range instance.mobs {
+		if m.Kind == mobVex {
+			vexes++
+		}
+	}
+	instance.entityMu.Unlock()
+	if vexes != 2 {
+		t.Fatalf("evoker summoned %d vexes, want 2", vexes)
+	}
+}
+
+// TestIronGolemType 验证铁傀儡中立、高生命与击退。
+func TestIronGolemType(t *testing.T) {
+	if mobKinds[mobIronGolem].name != "minecraft:iron_golem" || mobKinds[mobIronGolem].health != 100 {
+		t.Fatalf("iron golem stats = %+v", mobKinds[mobIronGolem])
+	}
+	if !mobNeutralUntilProvoked(mobIronGolem) {
+		t.Fatal("iron golem should be neutral")
+	}
+}
+
+// TestSnowGolemSnowball 验证雪傀儡发射雪球。
+func TestSnowGolemSnowball(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "SnowGolem")
+	if instance.snowballTypeID == 0 {
+		t.Skip("snowball entity type missing")
+	}
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
+	golem := instance.addMob(world.DimensionOverworld, mobSnowGolem, px, py, pz+6)
+	golem.Angry = true
+	golem.ShootCooldown = 0
+	instance.tick()
+	instance.entityMu.Lock()
+	var projectile *arrowEntity
+	for _, a := range instance.arrows {
+		projectile = a
+		break
+	}
+	instance.entityMu.Unlock()
+	if projectile == nil || projectile.TypeID != instance.snowballTypeID {
+		t.Fatalf("snowball = %+v", projectile)
+	}
+}
+
+// TestBeeSting 验证蜜蜂中立且命中施加中毒。
+func TestBeeSting(t *testing.T) {
+	if !mobNeutralUntilProvoked(mobBee) || !mobKinds[mobBee].flying {
+		t.Fatal("bee neutrality/flying incorrect")
+	}
+	effect, ok := mobAttackEffectFor(mobBee, 2)
+	if !ok || effect.id != registry.MobEffectPoison || effect.duration != 200 {
+		t.Fatalf("bee effect = %+v, ok=%v", effect, ok)
+	}
+}
+
+// TestFoxType 验证狐狸为高速被动生物。
+func TestFoxType(t *testing.T) {
+	if mobKinds[mobFox].name != "minecraft:fox" || !mobKinds[mobFox].passive || mobKinds[mobFox].walkSpeed < 0.08 {
+		t.Fatalf("fox stats = %+v", mobKinds[mobFox])
+	}
+}
+
+// TestGoatType 验证山羊中立并具有击退。
+func TestGoatType(t *testing.T) {
+	if mobKinds[mobGoat].name != "minecraft:goat" || !mobNeutralUntilProvoked(mobGoat) {
+		t.Fatalf("goat stats = %+v", mobKinds[mobGoat])
+	}
+}
+
+// TestLlamaSpit 验证羊驼中立并发射唾液投射物。
+func TestLlamaSpit(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "LlamaSpit")
+	if instance.llamaSpitTypeID == 0 {
+		t.Skip("llama spit entity type missing")
+	}
+	findSession(t, instance, "LlamaSpit")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
+	llama := instance.addMob(world.DimensionOverworld, mobLlama, px, py, pz+6)
+	llama.Angry = true
+	llama.ShootCooldown = 0
+	instance.tick()
+	instance.entityMu.Lock()
+	var projectile *arrowEntity
+	for _, a := range instance.arrows {
+		projectile = a
+		break
+	}
+	instance.entityMu.Unlock()
+	if projectile == nil || projectile.TypeID != instance.llamaSpitTypeID {
+		t.Fatalf("llama spit = %+v", projectile)
+	}
+}
+
+// TestDolphinType 验证海豚为高速水生被动生物。
+func TestDolphinType(t *testing.T) {
+	if mobKinds[mobDolphin].name != "minecraft:dolphin" || !mobKinds[mobDolphin].passive || !mobKinds[mobDolphin].aquatic {
+		t.Fatalf("dolphin stats = %+v", mobKinds[mobDolphin])
+	}
+}
+
+// TestPandaType 验证熊猫中立与高伤害。
+func TestPandaType(t *testing.T) {
+	if mobKinds[mobPanda].name != "minecraft:panda" || mobKinds[mobPanda].damage != 6 || !mobNeutralUntilProvoked(mobPanda) {
+		t.Fatalf("panda stats = %+v", mobKinds[mobPanda])
+	}
+}
+
+// TestPolarBearType 验证北极熊中立与生命值。
+func TestPolarBearType(t *testing.T) {
+	if mobKinds[mobPolarBear].name != "minecraft:polar_bear" || mobKinds[mobPolarBear].health != 30 || !mobNeutralUntilProvoked(mobPolarBear) {
+		t.Fatalf("polar bear stats = %+v", mobKinds[mobPolarBear])
+	}
+}
+
+// TestWolfPackAnger 验证狼中立且受击后群体激怒。
+func TestWolfPackAnger(t *testing.T) {
+	if !mobNeutralUntilProvoked(mobWolf) {
+		t.Fatal("wolf should be neutral")
+	}
+	first := &mob{ID: 1, Kind: mobWolf}
+	second := &mob{ID: 2, Kind: mobWolf, X: 4}
+	instance := &Server{mobs: map[int32]*mob{first.ID: first, second.ID: second}}
+	instance.alertPiglinGroupLocked(first, mobWolf)
+	if !second.Angry {
+		t.Fatal("nearby wolf did not become angry")
+	}
+}

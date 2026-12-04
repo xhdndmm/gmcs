@@ -45,6 +45,22 @@ func parseFeatureHeightProvider(raw json.RawMessage) (featureHeightProvider, err
 
 // applyFeatures 执行区块的 generation steps。当前已实现矿石与部分树木；
 // 未实现的地物/placement 会被标记为 unsupported 并跳过。
+
+// featureAllowedAt 实现原版 BiomeFilter：只在当前方块群系确实包含该
+// placed feature 时继续。中心区块的 3×3 群系集合会包含邻区丛林/河流等，
+// 如果不做此过滤，邻区群系的高大树木会被错误生成到森林/平原中心。
+func (r *Router) featureAllowedAt(feature string, biomes *BiomeSource, position featurePosition) bool {
+	if r.features == nil || biomes == nil {
+		return true
+	}
+	allowed := r.features.featureBiomes[feature]
+	if len(allowed) == 0 {
+		return true
+	}
+	_, ok := allowed[biomes.BiomeAtBlock(position.x, position.y, position.z)]
+	return ok
+}
+
 func (r *Router) applyFeatures(chunk *GeneratedChunk, biomes *BiomeSource) {
 	if r.features == nil {
 		return
@@ -84,12 +100,15 @@ func (r *Router) applyFeatures(chunk *GeneratedChunk, biomes *BiomeSource) {
 			}
 			last = index
 			name := order.names[index]
+			if r.featureAllow != nil && !r.featureAllow(name) {
+				continue
+			}
 			placed, ok := r.features.placed[name]
 			if !ok || !placed.supported || !placed.hasRuntime() {
 				continue
 			}
 			random.setFeatureSeed(decorationSeed, index+r.featureIndexOffset, step)
-			r.applyPlacedFeature(chunk, world, random.legacyRandom, placed)
+			r.applyPlacedFeature(chunk, world, random.legacyRandom, placed, biomes)
 		}
 	}
 }
@@ -178,17 +197,24 @@ type featurePosition struct {
 type featureWorld struct {
 	router *Router
 	source *GeneratedChunk
-	chunks map[chunkCoord]*GeneratedChunk
+	// chunks 是中心区块 3×3 邻域的固定槽位（dx/dz 各 -1..1）。
+	// 地物高度/海洋底面查询非常频繁，用数组避免每次 hash map 查找。
+	chunks [3][3]*GeneratedChunk
 }
 
 func (r *Router) newFeatureWorld(source *GeneratedChunk) *featureWorld {
-	world := &featureWorld{
-		router: r,
-		source: source,
-		chunks: make(map[chunkCoord]*GeneratedChunk, 9),
-	}
-	world.chunks[chunkCoord{x: source.ChunkX, z: source.ChunkZ}] = source
+	world := &featureWorld{router: r, source: source}
+	world.chunks[1][1] = source
 	return world
+}
+
+func (w *featureWorld) chunkSlot(x, z int) (int, int, bool) {
+	dx := (x >> 4) - w.source.ChunkX
+	dz := (z >> 4) - w.source.ChunkZ
+	if dx < -1 || dx > 1 || dz < -1 || dz > 1 {
+		return 0, 0, false
+	}
+	return dx + 1, dz + 1, true
 }
 
 func (w *featureWorld) coversChunk(x, z int) bool {
@@ -196,13 +222,14 @@ func (w *featureWorld) coversChunk(x, z int) bool {
 }
 
 func (w *featureWorld) chunkAt(x, z int) *GeneratedChunk {
-	if !w.coversChunk(x, z) {
+	sx, sz, ok := w.chunkSlot(x, z)
+	if !ok {
 		return nil
 	}
-	key := chunkCoord{x: x >> 4, z: z >> 4}
-	if chunk, ok := w.chunks[key]; ok {
+	if chunk := w.chunks[sx][sz]; chunk != nil {
 		return chunk
 	}
+	key := chunkCoord{x: x >> 4, z: z >> 4}
 	chunk := w.router.baseChunkCache.getOrGenerate(key, func() *GeneratedChunk {
 		generated, _, err := w.router.generateBaseChunk(key.x, key.z)
 		if err != nil {
@@ -210,7 +237,7 @@ func (w *featureWorld) chunkAt(x, z int) *GeneratedChunk {
 		}
 		return generated
 	})
-	w.chunks[key] = chunk
+	w.chunks[sx][sz] = chunk
 	return chunk
 }
 
@@ -256,7 +283,7 @@ func (w *featureWorld) OceanFloorHeight(x, z int) int {
 // 地物。原版用 Stream.flatMap + forEach，count / in_square / height_range 的
 // 随机数消耗与地物自身的随机数消耗是交错进行的；先算完所有位置再放置会从
 // 第二个位置起把随机流错位。
-func (r *Router) applyPlacedFeature(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, placed placedFeature) {
+func (r *Router) applyPlacedFeature(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, placed placedFeature, biomes *BiomeSource) {
 	var apply func(index int, position featurePosition)
 	apply = func(index int, position featurePosition) {
 		if index >= len(placed.placements) {
@@ -381,7 +408,9 @@ func (r *Router) applyPlacedFeature(chunk *GeneratedChunk, world *featureWorld, 
 				apply(index+1, position)
 			}
 		case "minecraft:biome":
-			// 群系列表已经限定，保留位置。
+			if !r.featureAllowedAt(placed.feature, biomes, position) {
+				return
+			}
 			apply(index+1, position)
 		default:
 			return
@@ -511,7 +540,7 @@ func chunkHeightmap(chunk *GeneratedChunk, x, z int, kind string) int {
 		// - MOTION_BLOCKING：非空气（MOTION_BLOCKING_NO_LEAVES 再排除树叶）。
 		switch kind {
 		case "OCEAN_FLOOR", "OCEAN_FLOOR_WG":
-			if !block.IsAir() && !block.HasFluid() {
+			if heightmapOceanFloorSolid(block) {
 				return y
 			}
 		case "MOTION_BLOCKING":
@@ -529,6 +558,37 @@ func chunkHeightmap(chunk *GeneratedChunk, x, z int, kind string) int {
 		}
 	}
 	return chunk.MinY - 1
+}
+
+// heightmapOceanFloorSolid 对应原版 Heightmap.Types.OCEAN_FLOOR 的
+// BlockState::isSolid 谓词。树叶、花草、雪层等非固体方块不能作为
+// 海洋地板高度；否则树木的 OCEAN_FLOOR 高度会落到已有树冠/花草上，
+// 生成“树上的树”，并让后续树木整体上移。
+func heightmapOceanFloorSolid(block SurfaceBlock) bool {
+	if block.IsAir() || block.HasFluid() || isLeafBlock(block.Name) {
+		return false
+	}
+	switch block.Name {
+	case "minecraft:short_grass", "minecraft:tall_grass", "minecraft:fern",
+		"minecraft:large_fern", "minecraft:dead_bush", "minecraft:bush",
+		"minecraft:dandelion", "minecraft:poppy", "minecraft:blue_orchid",
+		"minecraft:allium", "minecraft:azure_bluet", "minecraft:red_tulip",
+		"minecraft:orange_tulip", "minecraft:white_tulip", "minecraft:pink_tulip",
+		"minecraft:oxeye_daisy", "minecraft:cornflower", "minecraft:lily_of_the_valley",
+		"minecraft:wither_rose", "minecraft:torchflower", "minecraft:pink_petals",
+		"minecraft:wildflowers", "minecraft:sunflower", "minecraft:lilac",
+		"minecraft:rose_bush", "minecraft:peony", "minecraft:leaf_litter",
+		"minecraft:vine", "minecraft:glow_lichen", "minecraft:snow",
+		"minecraft:sugar_cane", "minecraft:wheat", "minecraft:carrots",
+		"minecraft:potatoes", "minecraft:beetroots", "minecraft:melon_stem",
+		"minecraft:pumpkin_stem", "minecraft:torch", "minecraft:wall_torch":
+		return false
+	}
+	if strings.HasSuffix(block.Name, "_sapling") || strings.HasSuffix(block.Name, "_mushroom") ||
+		strings.HasSuffix(block.Name, "_bush") || strings.HasSuffix(block.Name, "_carpet") {
+		return false
+	}
+	return true
 }
 
 func isLeafBlock(name string) bool {

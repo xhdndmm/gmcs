@@ -72,7 +72,10 @@ func TestChunkUnloadFarFromPlayers(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
-	instance, _ := joinServer(t, cfg, "Explorer")
+	instance, conn := joinServer(t, cfg, "Explorer")
+	// -race 下 500 次同步加载可能超过 joinAt 的 30 秒读超时；
+	// 连接超时会导致玩家断开并触发 unloadNow。
+	_ = conn.SetDeadline(time.Time{})
 
 	nearCount := stableChunkCount(instance.testWorld())
 	if nearCount == 0 {

@@ -139,7 +139,7 @@ PERFORMANCE.md）。加 `-random-move` 可让模拟玩家在指定半径内随�
 | `internal/protocol` | 协议编解码（握手/登录/配置/Play、NBT、Slot、加密等） | 数据包 ID 与格式严格对应 1.21.11（协议 774） |
 | `internal/registry` | 注册表、方块状态、物品与静态 ID 数据 | `*_generated.go` 由工具生成，禁止手改 |
 | `cmd/gmcsload` | 负载压测客户端（离线模式模拟并发玩家） | 仅用于测试/基准，不参与服务器运行 |
-| `internal/world` | 区块模型、地形生成、区域文件存储 | 存储负载为 gmcs 自定义格式（magic `GMCS`，当前 v13；v1–v12 只读兼容） |
+| `internal/world` | 区块模型、地形生成、区域文件存储 | 存储负载为 gmcs 自定义格式（magic `GMCS`，当前 v17；v1–v16 只读兼容） |
 | `internal/item` | 物品堆栈与玩家物品栏 | 与注册表物品 ID 表配合 |
 | `internal/server` | 会话生命周期、世界循环、实体/战斗、命令 | 并发与生命周期集中在这里 |
 | `tools/genregistries` | 数据生成器 | 调整数据管线时改它并重新生成 |

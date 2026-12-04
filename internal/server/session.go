@@ -78,7 +78,13 @@ type session struct {
 	uuid       [16]byte
 	entityID   int32
 	teleportID atomic.Int32
-	clientInfo protocol.ClientInformation
+	// teleportPending 是已发送但尚未收到 Confirm Teleportation 的 ID；
+	// 用于客户端预测回滚的确认与陈旧确认包过滤。
+	teleportPending atomic.Int32
+	teleportSentAt  atomic.Int64
+	// elytraGliding 表示玩家已通过空中跳跃输入进入鞘翅滑翔。
+	elytraGliding atomic.Bool
+	clientInfo    protocol.ClientInformation
 
 	// profileProperties 是会话服务器返回的玩家属性（在线模式）。
 	profileProperties []protocol.GameProfileProperty
@@ -99,13 +105,16 @@ type session struct {
 	// 区块流式加载状态：sentChunks / chunkQueue 由会话 goroutine 与后台
 	// 区块流 worker 共同访问，统一由 chunkMu 保护；centerChunk 仅会话
 	// goroutine 访问。
-	chunkMu         sync.Mutex
-	sentChunks      map[world.ChunkPos]struct{}
-	chunkQueue      []world.ChunkPos
-	chunkStreamGen  uint64
-	chunkStop       chan struct{}
-	chunkStreamOnce sync.Once
-	centerChunk     world.ChunkPos
+	chunkMu    sync.Mutex
+	sentChunks map[world.ChunkPos]struct{}
+	// pendingBlockUpdates 暂存尚未发送区块的方块更新；区块帧入队后再补发，
+	// 避免客户端在未加载区块时丢弃 Block Update。
+	pendingBlockUpdates map[world.ChunkPos][][]byte
+	chunkQueue          []world.ChunkPos
+	chunkStreamGen      uint64
+	chunkStop           chan struct{}
+	chunkStreamOnce     sync.Once
+	centerChunk         world.ChunkPos
 	// desiredChunksPerTick 是客户端通过 Chunk Batch Received 回报的期望
 	// 每 tick 区块数（仅记录，当前不做节流）。
 	desiredChunksPerTick float32
@@ -120,6 +129,8 @@ type session struct {
 	eatingSlot   int
 	eatingItemID int32
 	eatDeadline  time.Time
+	// lastMapUse 限制手持地图重复使用时的全图重采样频率（仅读循环访问）。
+	lastMapUse time.Time
 
 	// 弓蓄力状态（仅由读循环访问）：bowCharging 为 true 时记录槽位/物品/
 	// 开始时刻；释放使用键时按蓄力时长发射。
@@ -199,6 +210,10 @@ type session struct {
 	windowCounter int32
 	// sneaking 记录客户端上报的潜行状态（潜行时交互不打开容器）。
 	sneaking bool
+	// mountedVehicle 是玩家当前乘坐的载具实体 ID（0 表示未乘坐）。
+	mountedVehicle atomic.Int32
+	// vehicleInput 记录玩家输入位标志（Player Input），供船桨/载具物理使用。
+	vehicleInput atomic.Uint32
 
 	keepAliveMu      sync.Mutex
 	pendingKeepAlive int64
@@ -234,12 +249,24 @@ type session struct {
 	lastHurt      time.Time
 	// effects 是 0..39 号静态效果槽；由 stateMu 保护。
 	effects [mobEffectCount]mobEffectInstance
+	// bossBars 是玩家当前显示的 Boss 血条（id -> 已发送状态）；
+	// 由 bossMu 保护，避免与实体 tick/网络写锁互相等待。
+	bossMu   sync.Mutex
+	bossBars map[int32]bossBarSeen
 	// bedSpawn 是通过右键床设置的重生点；由 stateMu 保护。
 	bedSpawn *bedSpawnPoint
-	// sleeping/sleepTicks 是床睡觉状态（状态锁保护）；达到原版 100 tick
-	// 后由服务器 Tick 尝试跳过夜晚。
+	// sleeping/sleepTicks 是床睡觉状态（状态锁保护）；sleepBed 是当前
+	// 正在使用的床（脚格坐标），用于同步 occupied=true/false。
 	sleeping   bool
 	sleepTicks int
+	sleepBed   *bedSpawnPoint
+
+	// 服务端重力状态：读循环从被接受的位置包估算垂直速度，服务器 Tick
+	// 在没有新位置包时继续推进下落（客户端与服务器双重模拟，超过阈值
+	// 才回拉，避免正常客户端每 tick 包造成抖动）。
+	physicsMu        sync.Mutex
+	verticalVelocity float64
+	lastPhysicsMove  time.Time
 
 	// 下落跟踪（摔落伤害）：以服务器端地面检测驱动，仅由会话读循环访问。
 	fallStartY float64
@@ -408,9 +435,21 @@ func (s *session) setPlayerPosition(x, y, z float64, yaw, pitch float32) {
 	pose := *s.loadPose()
 	pose.x, pose.y, pose.z, pose.yaw, pose.pitch = x, y, z, yaw, pitch
 	s.pose.Store(&pose)
+	var wakeBed *bedSpawnPoint
+	wasSleeping := s.sleeping
+	if s.sleeping {
+		wakeBed = s.sleepBed
+		s.sleepBed = nil
+	}
 	s.sleeping = false
 	s.sleepTicks = 0
 	s.stateMu.Unlock()
+	if wakeBed != nil && s.server != nil {
+		s.server.setBedOccupied(*wakeBed, false)
+	}
+	if wasSleeping && s.server != nil {
+		s.server.broadcastPlayerPose(s, playerPoseStanding)
+	}
 	// 玩家进入方块（压力板）：与原版实体移动后调用 checkInsideBlocks 一致。
 	if s.server != nil {
 		s.server.entityInsideBlocks(s.playerWorld(), s.dimensionID(), playerBox(x, y, z))
@@ -481,6 +520,11 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	if !rotate {
 		yaw, pitch = prevYaw, prevPitch
 	}
+	// 骑乘时位置由 Move Vehicle 驱动，忽略普通 Player Position；否则
+	// 客户端/插件发送的位置包会把玩家从座位上拉走。
+	if s.mountedVehicle.Load() != 0 {
+		return
+	}
 	w := s.playerWorld()
 	if !s.server.insideBorder(x, z) || !s.acceptMove(x, y, z, now) {
 		s.resyncPosition()
@@ -513,6 +557,7 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	}
 	s.lastMoveTime = now
 	s.setPlayerPosition(x, y, z, yaw, pitch)
+	s.recordPhysicsMove(prevY, y, now)
 	s.updateFallState(w, x, y, z)
 	s.addMovementExhaustion(math.Hypot(x-prevX, z-prevZ), y > prevY+0.5)
 	s.server.broadcastPlayerMove(s)
@@ -709,11 +754,28 @@ func feetInWater(w *world.World, x, y, z float64) bool {
 	return isWaterState(w.BlockAt(int(math.Floor(x)), int(math.Floor(y+0.1)), int(math.Floor(z))))
 }
 
+// noteTeleport 记录一个已发送、等待客户端确认的传送 ID。
+func (s *session) noteTeleport(id int32) {
+	s.teleportPending.Store(id)
+	s.teleportSentAt.Store(time.Now().UnixNano())
+}
+
+// confirmTeleport 处理客户端确认；只有当前待确认 ID 会被接受。
+func (s *session) confirmTeleport(id int32) bool {
+	return s.teleportPending.CompareAndSwap(id, 0)
+}
+
+// teleportAwaitingConfirmation 报告是否还有未确认的服务器传送。
+func (s *session) teleportAwaitingConfirmation() bool {
+	return s.teleportPending.Load() != 0
+}
+
 // resyncPosition 把客户端拉回服务器记录的位置（拒绝越界或无效移动）。
 // 仅在会话读循环中调用。
 func (s *session) resyncPosition() {
 	x, y, z, yaw, pitch := s.playerPosition()
 	teleportID := s.teleportID.Add(1)
+	s.noteTeleport(teleportID)
 	s.resetFallState()
 	packet := protocol.EncodeSynchronizePlayerPosition(teleportID, x, y, z, 0, 0, 0, yaw, pitch)
 	if err := s.writePacket(packet); err != nil {
@@ -733,6 +795,20 @@ const fallDamageThreshold = 3.0
 // 减伤按提供支撑面的方块计算（干草堆/床/粘液块/蜂蜜块/细雪）。
 // 创造/旁观模式由 applyDamage 直接忽略。仅由会话读循环调用。
 func (s *session) updateFallState(w *world.World, x, y, z float64) {
+	if s.elytraGliding.Load() {
+		_, _, supported := w.SurfaceBelow(playerBox(x, y, z), 0.1)
+		if !s.wearingElytra() || supported {
+			// 落地或卸下鞘翅即结束滑翔；滑翔落地本身不结算摔落伤害。
+			s.elytraGliding.Store(false)
+			s.airborne.Store(false)
+			s.fallStartY = y
+		} else {
+			// 滑翔期间不累计普通摔落距离。
+			s.airborne.Store(false)
+			s.fallStartY = y
+			return
+		}
+	}
 	// 缓降效果期间不累计摔落伤害；效果结束后从当前高度重新开始坠落判定。
 	if s.effectLevel(registry.MobEffectSlowFalling) > 0 {
 		s.airborne.Store(false)
@@ -744,6 +820,7 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 		if feetInWater(w, x, y, z) {
 			// 落水/游泳中断下落，避免把“高处落水再上岸”算成摔落。
 			s.airborne.Store(false)
+			s.elytraGliding.Store(false)
 			s.fallStartY = y
 			return
 		}
@@ -756,6 +833,7 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 		return
 	}
 	if !s.airborne.Load() {
+		s.elytraGliding.Store(false)
 		return
 	}
 	s.airborne.Store(false)
@@ -851,22 +929,29 @@ func (s *session) healthStatus() (health float32, food int32, saturation float32
 // applyDamage 扣减生命。处于死亡、无敌帧或创造/旁观模式时不生效。
 // 护甲减伤、保护附魔与护甲耐久在无敌帧判定之后结算（与原版
 // LivingEntity.hurtServer 的顺序一致）。
-// 返回扣减后的状态与是否生效、是否因此死亡。
-func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32, now time.Time) (health float32, food int32, saturation float32, applied, died bool) {
+// 返回扣减后的状态与是否生效、是否因此死亡，以及本次使用的图腾槽（-1 表示未使用）。
+func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32, now time.Time) (health float32, food int32, saturation float32, applied, died bool, totemSlot int) {
+	totemSlot = -1
+	for _, slot := range []int{item.SlotOffhand, s.selectedHotbarSlot()} {
+		if isItem(s.inventory.Get(slot), "minecraft:totem_of_undying") {
+			totemSlot = slot
+			break
+		}
+	}
 	// 火焰抗性完全免疫火焰/岩浆/岩浆块伤害（原版 LivingEntity.hurt 的
 	// isDamageSourceFire 分支）。
 	if s.hasEffect(registry.MobEffectFireResistance) &&
 		(damageTypeID == server.fireDamageTypeID || damageTypeID == server.lavaDamageTypeID || damageTypeID == server.hotFloorDamageTypeID) {
-		return s.health, s.food, s.saturation, false, false
+		return s.health, s.food, s.saturation, false, false, -1
 	}
 	s.stateMu.Lock()
 	if s.dead.Load() || s.gameMode.Load() == uint32(config.GameModeCreative) || s.gameMode.Load() == uint32(config.GameModeSpectator) {
 		s.stateMu.Unlock()
-		return s.health, s.food, s.saturation, false, false
+		return s.health, s.food, s.saturation, false, false, -1
 	}
 	if !s.lastHurt.IsZero() && now.Sub(s.lastHurt) < playerHurtCooldown {
 		s.stateMu.Unlock()
-		return s.health, s.food, s.saturation, false, false
+		return s.health, s.food, s.saturation, false, false, -1
 	}
 	s.lastHurt = now
 	final, armorDamage := server.computePlayerDamage(s, amount, damageTypeID)
@@ -880,11 +965,17 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 	}
 	// 受伤会积累疲劳度（与原版一致：0.1）。
 	s.exhaustion += playerExhaustionDamage
+	wouldDie := s.health-final <= 0
 	if final > 0 {
 		s.health -= final
 	}
-	dead := s.health <= 0
-	if dead {
+	totemUsed := wouldDie && totemSlot >= 0
+	dead := s.health <= 0 && !totemUsed
+	if totemUsed {
+		// 不死图腾：保留 1 点生命并给予 5 点吸收；持续效果由调用方在解锁后施加。
+		s.health = 1
+		s.absorption = 5
+	} else if dead {
 		s.health = 0
 		s.dead.Store(true)
 	}
@@ -893,5 +984,8 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 	if armorDamage > 0 {
 		server.damagePlayerArmor(s, armorDamage)
 	}
-	return health, food, saturation, true, dead
+	if !totemUsed {
+		totemSlot = -1
+	}
+	return health, food, saturation, true, dead, totemSlot
 }
