@@ -32,7 +32,7 @@
 - [ ] 保存/`save-all`/强杀重启后的 region sidecar、players.json、
       entities.json、structures 一致性
 - [ ] 磁盘满、只读、压缩失败、半包、恶意大包的错误处理
-- [ ] 客户端 Chunk Batch Received 限流；发送队列/帧缓存不无限增长
+- [x] 客户端 Chunk Batch Received 限流；发送队列/帧缓存不无限增长（服务端实现与单元测试；真实客户端慢速消费验证仍由第 2 项覆盖）
 - [ ] 把真实客户端观测做成服务器侧指标或脚本
 
 **验收**：同一提交连续两次 race 全绿；客户端长时间跑图无空洞、无幽灵实体、

@@ -179,10 +179,23 @@ func (s *session) writeChunkFrame(dim world.Dimension, pos world.ChunkPos, chunk
 	return err
 }
 
+// chunkSendRate 返回客户端回报的每 tick 区块数；尚未回报时返回 0（不节流）。
+func (s *session) chunkSendRate() float32 {
+	bits := s.desiredChunksPerTick.Load()
+	if bits == 0 {
+		return 0
+	}
+	return math.Float32frombits(bits)
+}
+
 // streamChunks 后台分块发送剩余区块；generation 改变或会话结束时退出。
-// 每次发送一个区块并用 Chunk Batch Start/Finished 包裹。
+// 每个区块仍单独包裹 Chunk Batch Start/Finished；根据客户端 Chunk Batch
+// Received 的 rate 限制每 50ms 窗口发送的区块数，避免客户端尚未消费时
+// 服务器把整个队列倾泻到连接上。
 func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 	gameWorld := s.server.worldFor(dim)
+	windowStart := time.Now()
+	sentInWindow := 0
 	for {
 		select {
 		case <-s.chunkStop:
@@ -238,6 +251,29 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 			return
 		}
 		s.markChunkSentIf(gen, pos)
+		sentInWindow++
+		rate := s.chunkSendRate()
+		perWindow := 0
+		if rate > 0 {
+			perWindow = int(math.Ceil(float64(rate) * 0.05))
+			if perWindow < 1 {
+				perWindow = 1
+			}
+			if perWindow > 64 {
+				perWindow = 64
+			}
+		}
+		if perWindow > 0 && sentInWindow >= perWindow {
+			if wait := 50*time.Millisecond - time.Since(windowStart); wait > 0 {
+				select {
+				case <-time.After(wait):
+				case <-s.chunkStop:
+					return
+				}
+			}
+			windowStart = time.Now()
+			sentInWindow = 0
+		}
 	}
 }
 

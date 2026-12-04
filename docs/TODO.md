@@ -86,7 +86,7 @@
 - [ ] 验证区块边界处方块、光照、实体不闪烁、不重复、不丢失
 - [ ] 验证传送/重生/维度切换后旧区块卸载与新中心区块重发
 - [ ] 验证预取队列积压时的降级策略（降低发送速率而不是阻塞 tick）
-- [ ] 验证客户端 Chunk Batch Received 慢时不会无限堆积帧缓存
+- [x] 验证客户端 Chunk Batch Received 慢时不会无限堆积帧缓存（服务端按回报速率节流 + 有界帧缓存测试）
 - [ ] 把上述观测做成脚本或服务器侧指标，减少对人工截图依赖
 
 **验收**：`view_distance=10` 下沿直线移动 512 格无可见空洞；断线重连不出现
@@ -238,7 +238,7 @@
       `internal/protocol/oracle`
 - [ ] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试
 - [ ] 列出所有“已接收但未完整解析”的 serverbound 包
-- [ ] 区块批处理按客户端回报速率限流
+- [x] 区块批处理按客户端回报速率限流（`Chunk Batch Received` → 50ms 窗口预算）
 - [~] 命令 Brigadier 语法（本批已补：引号/反斜杠转义；`@p/@a/@r/@s` 与
       `@e` 的 `distance/limit/sort/type/name` 过滤；`~`/`^` 坐标；`/execute`
       的 `as/at/positioned/rotated/run` 链；`/clear` 物品过滤与数量；
@@ -536,7 +536,7 @@ vancmp 参数：
 
 - [x] 掉落物与拾取（Q/Ctrl+Q 丢弃与视线抛掷、重力/摩擦物理、拾取合并与动画音效、死亡掉落、到期/虚空消失、entities.json 持久化）
 
-- [x] 区块批量协议（进入世界与跨区块发送以 Chunk Batch Start/Finished 包裹；接收并记录客户端 Chunk Batch Received 速率）
+- [x] 区块批量协议（进入世界与跨区块发送以 Chunk Batch Start/Finished 包裹；按客户端 Chunk Batch Received 速率限制流 worker 每 50ms 窗口的区块数）
 
 - [x] 命令权限等级与 `/kick`（`ops` 支持 `name` 或 `name:level`（1–4）；`/say`、`/gamemode` 需 2 级，`/kick` 需 3 级；`/kick` 支持玩家名补全）
 
