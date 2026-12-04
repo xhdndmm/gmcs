@@ -590,6 +590,10 @@ type mob struct {
 	// （原版 LookAtPlayerGoal，不持久化）。
 	LookTarget *session
 	LookTicks  int
+	// Effects 是药箭/药水施加在生物上的状态效果（固定数组避免每只生物
+	// 持有一个 map；由 entityMu 保护）。目前实现了持续时间的递减，
+	// 以及中毒/凋零/再生的周期结算。
+	Effects [mobEffectCount]mobEffectInstance
 }
 
 // mobSplit 是一次岩浆怪死亡分裂（在解锁后生成子个体，避免 addMob 重入 entityMu）。
@@ -878,6 +882,12 @@ func (s *Server) tickMobs(players []*session) {
 			continue
 		}
 
+		if env, ok := s.tickMobEffects(m); ok {
+			envs = append(envs, env)
+			if m.Dead {
+				continue
+			}
+		}
 		// 寻找最近的玩家（含旁观者，用于反弃用检查）与最近的可攻击玩家（AI 目标）。
 		// 只有同维度的玩家可见/可攻击该生物。
 		var (

@@ -245,6 +245,7 @@ type arrowHit struct {
 type arrowMobHit struct {
 	env         mobEnvironment
 	ownerPlayer bool
+	potionID    int32
 }
 
 // arrowDrop 是命中方块后留在世界中的箭（玩家可拾取）。
@@ -426,6 +427,9 @@ func (s *Server) tickArrows(players []*session) {
 			}
 			env := mobEnvironment{dim: a.Dim, kind: m.Kind, x: m.X, z: m.Z}
 			if s.damageMob(m, a.Damage, s.arrowDamageTypeID, &env) {
+				if a.PotionID > 0 {
+					s.applyPotionToMobLocked(m, a.PotionID, &env)
+				}
 				// 被动生物中箭后逃跑（原版 PanicGoal 由 hurt 设置 hurtBy）。
 				if mobKinds[m.Kind].passive && !m.Dead {
 					m.PanicTicks = mobPanicTicks
@@ -442,7 +446,7 @@ func (s *Server) tickArrows(players []*session) {
 						env.packets = append(env.packets, packet)
 					}
 				}
-				mobHits = append(mobHits, arrowMobHit{env: env, ownerPlayer: a.OwnerID != 0})
+				mobHits = append(mobHits, arrowMobHit{env: env, ownerPlayer: a.OwnerID != 0, potionID: a.PotionID})
 				if a.Piercing > 0 {
 					if a.HitMobs == nil {
 						a.HitMobs = make(map[int32]struct{}, a.Piercing)
