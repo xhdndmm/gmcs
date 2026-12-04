@@ -1923,8 +1923,9 @@ vancmp 参数：
     结构集候选重试、起点高度和 jigsaw 顺序已修正，bell 仍缺失。
   - [~] **末地城基础拼装**：已加入 `end_city` 分支，用官方
     base_floor/second_floor_1/third_floor_1/third_roof 模板拼装；桥梁、
-    塔楼递归、船、末影龙/折跃门 NBT 仍未完整移植；末影龙仅实现了
+    塔楼递归、船已接入，末影龙/折跃门 NBT 仍未完整移植；末影龙已有
     基础环绕实体与近战受伤；2026-12-03 补齐水晶/治疗/栖息/龙息/BossBar。
+    2026-12-04 补齐龙死后中心出口传送门、龙蛋与 20 个折跃门方块实体。
   - [~] **结构运行时剩余**：已加入矿洞/要塞专用生成器、`concentric_rings`
     结构集、矿洞 `legacy_type_3` 频率过滤、结构模板方块实体与基础战利品表、
     末地折跃门方块传送；已加入 `beard_thin/beard_box/bury` 的生成后支撑近似
@@ -2002,7 +2003,8 @@ vancmp 参数：
         已对齐 `VegetationPatchFeature`（floor 向下、ceiling 向上），但复杂
         几何仍不完整；end spike、monster room
         仍需逐方块对拍；root system 已加入悬挂根/根柱但未逐方块对拍；折跃门已接入
-        ExitPortal 方块实体与 v10 存储持久化，但实体生成/末影龙联动仍未完成；
+        ExitPortal 方块实体与 v10 存储持久化；龙死后中心出口传送门/龙蛋/
+        折跃门方块已生成，但折跃门外岛结构联动与逐方块对拍仍未完成；
       - **树木近期对拍与修复（2026-12-04）**：改为官方完整地物参考，实现在
         当前维度 `possibleBiomes()` 上构建 FeatureSorter、`BiomeFilter`、
         `OCEAN_FLOOR` 排除树叶/花草、Blob 树冠半径方向、`PlaceOnGroundDecorator`
@@ -2280,8 +2282,9 @@ vancmp 参数：
 - 结构剩余主要来自起点模板/旋转、jigsaw 连接展开、bell 缺失、
   `Beardifier.ground_level_delta` 与结构片段子盒；启用 Beardifier 曾使残差
   变大，不能直接宣称已对齐。
-- 末地城/折跃门已接入基础拼装，但递归细节、实体联动不完整；末影龙已有
-  水晶/治疗/栖息/龙息/BossBar，路径点 AI 与水晶光束仍为近似。
+- 末地城/折跃门已接入基础拼装；龙死后中心出口传送门、龙蛋与 20 个
+  折跃门已生成，但折跃门外岛联动、递归细节与逐方块对拍未完成；末影龙
+  已有水晶/治疗/栖息/龙息/BossBar，路径点 AI 与水晶光束仍为近似。
 - 更换 `world_seed` 不会重建已有区块，新旧地形交界会出现接缝。
 
 ### C3 方块、物品、容器与红石

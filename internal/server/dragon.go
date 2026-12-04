@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -280,5 +281,81 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 	if died {
 		s.broadcastPacket(protocol.EncodeEntityEvent(id, protocol.EntityEventDeath))
 		s.broadcastPacket(protocol.EncodeEntityDestroy([]int32{id}))
+		s.spawnEndExitPortalAndGateways()
+	}
+}
+
+// endExitPortalY 是末地出口传送门方块所在的近似黑曜石平台高度。
+// 原版由 EndDragonFight 在 (0, 64, 0) 附近构建 3×3 传送门并放置龙蛋；
+// 这里保留同一中心区域，但把平台抬到中心岛表面之上，避免埋进末地石。
+const endExitPortalRadius = 3
+
+// spawnEndExitPortalAndGateways 在末影龙被击败后构建出口传送门、龙蛋
+// 与环绕主岛的折跃门。该函数幂等；由 damageDragon 在广播死亡后调用。
+func (s *Server) spawnEndExitPortalAndGateways() {
+	w := s.worldFor(world.DimensionEnd)
+	if w == nil {
+		return
+	}
+	portalState, ok := registry.BlockStateIDs["minecraft:end_portal"]
+	if !ok {
+		return
+	}
+	bedrock := world.BedrockBlock
+	air := world.AirBlock
+	centerY := w.SurfaceY(0, 0) + 1
+	if centerY < 64 {
+		centerY = 64
+	}
+	// 3×3 末地传送门，外圈 5×5 黑曜石平台；先把中心柱清空到平台上方。
+	for dx := -2; dx <= 2; dx++ {
+		for dz := -2; dz <= 2; dz++ {
+			x, z := dx, dz
+			if w.SetBlock(x, centerY-1, z, bedrock) {
+				s.broadcastBlockUpdate(world.DimensionEnd, x, centerY-1, z, int32(bedrock))
+			}
+			state := air
+			if dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1 {
+				state = portalState
+			}
+			if w.SetBlock(x, centerY, z, state) {
+				s.broadcastBlockUpdate(world.DimensionEnd, x, centerY, z, int32(state))
+			}
+			for dy := 1; dy <= 3; dy++ {
+				if w.SetBlock(x, centerY+dy, z, air) {
+					s.broadcastBlockUpdate(world.DimensionEnd, x, centerY+dy, z, int32(air))
+				}
+			}
+		}
+	}
+	eggState, hasEgg := registry.BlockStateIDs["minecraft:dragon_egg"]
+	if hasEgg && w.SetBlock(0, centerY+1, 0, eggState) {
+		s.broadcastBlockUpdate(world.DimensionEnd, 0, centerY+1, 0, int32(eggState))
+	}
+
+	// 20 个折跃门：目标指向主岛外的固定外岛落点，避免再次回到中心。
+	gatewayState, hasGateway := registry.BlockStateIDs["minecraft:end_gateway"]
+	if !hasGateway {
+		return
+	}
+	gatewayTypeID, hasGatewayType := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:end_gateway")
+	for i := 0; i < 20; i++ {
+		angle := 2 * math.Pi * float64(i) / 20
+		gx := int(math.Round(math.Cos(angle) * 96))
+		gz := int(math.Round(math.Sin(angle) * 96))
+		gy := w.SurfaceY(gx, gz) + 2
+		if gy < 64 {
+			gy = 64
+		}
+		if w.SetBlock(gx, gy, gz, gatewayState) {
+			s.broadcastBlockUpdate(world.DimensionEnd, gx, gy, gz, int32(gatewayState))
+		}
+		if hasGatewayType {
+			_ = w.SetBlockEntity(gx, gy, gz, world.BlockEntity{
+				TypeID:       gatewayTypeID,
+				GatewayExit:  [3]int{gx * 4, gy, gz * 4},
+				GatewayExact: false,
+			})
+		}
 	}
 }

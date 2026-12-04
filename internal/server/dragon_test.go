@@ -9,7 +9,9 @@ import (
 	"math"
 	"testing"
 
+	"gmcs/internal/config"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -116,5 +118,60 @@ func TestDragonPerchAndBreath(t *testing.T) {
 	instance.entityMu.Unlock()
 	if breath != 0 {
 		t.Fatalf("龙息计时 = %d, want 0（已喷发）", breath)
+	}
+}
+
+func TestDragonDefeatBuildsExitPortalEggAndGateways(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := instance.worldFor(world.DimensionEnd)
+	t.Cleanup(func() { _ = end.Close(); _ = instance.testWorld().Close() })
+
+	instance.spawnEndExitPortalAndGateways()
+	portal, ok := registry.BlockStateIDs["minecraft:end_portal"]
+	if !ok {
+		t.Fatal("missing end portal state")
+	}
+	for dx := -1; dx <= 1; dx++ {
+		for dz := -1; dz <= 1; dz++ {
+			if got := end.BlockAt(dx, 64, dz); got != portal {
+				t.Fatalf("exit portal (%d,64,%d) = %d, want %d", dx, dz, got, portal)
+			}
+		}
+	}
+	egg, ok := registry.BlockStateIDs["minecraft:dragon_egg"]
+	if !ok {
+		t.Fatal("missing dragon egg state")
+	}
+	if got := end.BlockAt(0, 65, 0); got != egg {
+		t.Fatalf("dragon egg = %d, want %d", got, egg)
+	}
+	gateway, ok := registry.BlockStateIDs["minecraft:end_gateway"]
+	if !ok {
+		t.Fatal("missing end gateway state")
+	}
+	count := 0
+	for i := 0; i < 20; i++ {
+		angle := 2 * math.Pi * float64(i) / 20
+		x := int(math.Round(math.Cos(angle) * 96))
+		z := int(math.Round(math.Sin(angle) * 96))
+		found := false
+		for y := 60; y <= 70; y++ {
+			if end.BlockAt(x, y, z) == gateway {
+				found = true
+				break
+			}
+		}
+		if found {
+			count++
+		}
+	}
+	if count != 20 {
+		t.Fatalf("gateway count = %d, want 20; gateway state=%d sample0=(%d,%d,%d) surface=%d", count, gateway, int(math.Round(96)), 0, 64, end.SurfaceY(96, 0))
 	}
 }
