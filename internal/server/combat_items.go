@@ -71,14 +71,14 @@ func findArrowSlot(player *session) int {
 			continue
 		}
 		if name, ok := registry.ItemName(stack.ItemID); ok &&
-			(name == "minecraft:arrow" || name == "minecraft:tipped_arrow") {
+			(name == "minecraft:arrow" || name == "minecraft:tipped_arrow" || name == "minecraft:spectral_arrow") {
 			return slot
 		}
 	}
 	stack := player.inventory.Get(item.SlotOffhand)
 	if !stack.IsEmpty() {
 		if name, ok := registry.ItemName(stack.ItemID); ok &&
-			(name == "minecraft:arrow" || name == "minecraft:tipped_arrow") {
+			(name == "minecraft:arrow" || name == "minecraft:tipped_arrow" || name == "minecraft:spectral_arrow") {
 			return item.SlotOffhand
 		}
 	}
@@ -128,8 +128,15 @@ func (s *Server) firePlayerBow(player *session) {
 		return // 没有箭（无限附魔同样需要至少 1 支箭）
 	}
 	potionID := int32(0)
+	spectral := false
+	arrowItemID := int32(0)
 	if arrowSlot >= 0 {
-		potionID = player.inventory.Get(arrowSlot).PotionID
+		arrowStack := player.inventory.Get(arrowSlot)
+		potionID = arrowStack.PotionID
+		arrowItemID = arrowStack.ItemID
+		if name, _ := registry.ItemName(arrowItemID); name == "minecraft:spectral_arrow" {
+			spectral = true
+		}
 	}
 	if !creative && !infinity {
 		consumeArrow(player, arrowSlot)
@@ -148,9 +155,17 @@ func (s *Server) firePlayerBow(player *session) {
 	if player.airborne.Load() {
 		damage *= 1.5
 	}
-	arrow := s.spawnArrow(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
-		dirX*speed, dirY*speed, dirZ*speed, damage, player.entityID,
-		enchantLevel(bow, ids.punch), enchantLevel(bow, ids.flame) > 0, potionID)
+	var arrow *arrowEntity
+	if spectral && s.spectralArrowTypeID != 0 {
+		arrow = s.spawnProjectile(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+			dirX*speed, dirY*speed, dirZ*speed, damage, player.entityID,
+			enchantLevel(bow, ids.punch), enchantLevel(bow, ids.flame) > 0, potionID,
+			s.spectralArrowTypeID, arrowItemID, "an arrow")
+	} else {
+		arrow = s.spawnArrow(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+			dirX*speed, dirY*speed, dirZ*speed, damage, player.entityID,
+			enchantLevel(bow, ids.punch), enchantLevel(bow, ids.flame) > 0, potionID)
+	}
 	if arrow == nil {
 		return
 	}

@@ -194,6 +194,7 @@ type Server struct {
 
 	// 箭矢系统（骷髅的远程攻击；与生物系统一同启用/禁用）。
 	arrowTypeID            int32
+	spectralArrowTypeID    int32
 	tridentTypeID          int32
 	enderPearlTypeID       int32
 	breezeWindChargeTypeID int32
