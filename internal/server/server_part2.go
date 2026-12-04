@@ -159,6 +159,11 @@ func (s *Server) broadcastChatMessage(sender *session, message playerChatMessage
 	}
 	s.mu.Unlock()
 	for _, player := range targets {
+		// 先登记确认窗口再入队发送：客户端可能在收到包后立刻回传
+		// LastSeenMessages.Update，若先发送再登记会产生窗口竞争。
+		if len(message.signature) == protocol.MaxChatSignatureLength {
+			player.recordPendingChatSignature(message.signature)
+		}
 		data := protocol.PlayerChatData{
 			GlobalIndex: player.nextChatGlobalIndex(),
 			SenderUUID:  sender.uuid,
@@ -171,9 +176,6 @@ func (s *Server) broadcastChatMessage(sender *session, message playerChatMessage
 			DisplayName: sender.name,
 		}
 		player.tryWrite(protocol.EncodePlayerChatMessage(data))
-		if len(message.signature) == protocol.MaxChatSignatureLength {
-			player.recordPendingChatSignature(message.signature)
-		}
 	}
 	slog.Info("chat", "name", sender.name, "message", message.content)
 	s.auditLog("chat", "player", sender.name, "message", message.content)
