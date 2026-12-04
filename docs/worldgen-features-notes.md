@@ -186,7 +186,7 @@ Beardifier 纯计算核心已复刻并通过单元测试；`ChunkSampler` 已可
   worldSeed, chunkX, chunkZ)`，不再把结构集 salt/坐标哈希重复混入），并按
   原版 ChunkGenerator 在群系不匹配时从结构集候选中移除后重试；村庄已能
   生成，bell 仍因起点模板/连接布局未对齐而缺失；当前同一参考残差约
-  `13,000 / 1,572,864`（结构地形适配与连接展开仍为近似）；
+  `12,673 / 1,572,864`（结构地形适配与连接展开仍为近似）；
 - 发现 `structurePiece.terrainAdaptation` 来自 JSON 的未限定值
   `"beard_thin"`，而旧比较使用 `"minecraft:beard_thin"`，导致结构地形
   适配实际未启用。尝试统一限定值并接入 Beardifier 后，村庄参考残差反而

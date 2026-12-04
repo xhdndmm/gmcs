@@ -401,6 +401,10 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	if def.Type != "minecraft:jigsaw" || def.StartPool == "" {
 		return nil
 	}
+	// 原版每个候选结构都使用独立的 GenerationContext 随机流；结构集
+	// 候选选择消耗的随机数不能污染起点模板和旋转。
+	random = newLegacyRandom(0)
+	random.setLargeFeatureSeed(seed, originX, originZ)
 	pool := def.StartPool
 	element, ok := r.choosePoolElement(pool, random)
 	if !ok {
@@ -414,7 +418,9 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	mirror := random.nextIntBounded(2) == 0
 	startX := originX*16 + 8
 	startZ := originZ*16 + 8
-	startY := r.startHeight(router, def, startX, startZ)
+	// 原版 JigsawStructure 用 getFirstFreeHeight 投影到 WORLD_SURFACE_WG，
+	// 高度图值之上还有一格自由空间；少了这一格整个村庄会下沉。
+	startY := r.startHeight(router, def, startX, startZ) + 1
 	if startY < -64 {
 		startY = -64
 	}
