@@ -21,8 +21,8 @@ import (
 //	@s  命令执行者自己
 //
 // 支持 [distance=..N]、[limit=N]、[sort=nearest|furthest|random]、
-// [type=player] 与 [name=玩家名] 过滤。@e 需要完整实体目标支持，
-// 当前返回明确错误而不是静默匹配玩家。
+// [type=player] 与 [name=玩家名] 过滤。@e 由 resolveCommandEntities 处理；
+// 本函数只负责玩家目标，因此遇到 @e 会返回明确错误。
 func (s *Server) resolveCommandTargets(source *session, text string) ([]*session, error) {
 	return s.resolveCommandTargetsFrom(source, commandSourceForSession(source), text)
 }

@@ -63,7 +63,7 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("区域方块数 %d 超出上限 %d", volume, fillMaxVolume)))
 		return
 	}
-	dim := player.dimensionID()
+	dim := source.dim
 	w := s.worldFor(dim)
 	if w == nil {
 		player.tryWrite(protocol.EncodeSystemChat("目标维度不可用。"))

@@ -56,7 +56,7 @@ func (s *Server) handleSetBlockCommand(player *session, source commandSource, ar
 			"Y 坐标超出世界范围（%d..%d）", world.WorldMinY, world.WorldMinY+world.WorldHeight-1)))
 		return
 	}
-	dim := player.dimensionID()
+	dim := source.dim
 	w := s.worldFor(dim)
 	if w == nil {
 		player.tryWrite(protocol.EncodeSystemChat("目标维度不可用。"))
