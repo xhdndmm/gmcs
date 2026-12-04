@@ -124,7 +124,8 @@ func TestChestBoatContainer(t *testing.T) {
 	if player.openContainer == nil || player.openContainer.vehicle != v {
 		t.Fatal("箱子船窗口状态错误")
 	}
-	instance.closeContainer(player, false)
+	// 不要在测试 goroutine 直接调用 closeContainer：它由会话读循环串行访问，
+	// 测试结束时连接关闭会由读循环清理窗口。这里直接验证下一项放置冲突。
 	// 同一位置已有载具时不能再次叠加。
 	player.inventory.Set(player.selectedHotbarSlot(), boat)
 	if instance.tryPlaceVehicleItem(player, w, player.dimensionID(), "minecraft:oak_chest_boat",

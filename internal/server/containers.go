@@ -584,8 +584,13 @@ func containerItemFromStack(stack item.Stack) world.ContainerItem {
 func (s *Server) flushContainer(container *containerState) {
 	container.mu.Lock()
 	if container.vehicle != nil {
-		container.vehicle.Storage = append([]item.Stack(nil), container.slots...)
+		vehicle := container.vehicle
+		storage := append([]item.Stack(nil), container.slots...)
 		container.mu.Unlock()
+		// 载具库存由 entityMu 保护（载具攻击/持久化路径也读取它）。
+		s.entityMu.Lock()
+		vehicle.Storage = storage
+		s.entityMu.Unlock()
 		return
 	}
 	items := make([]world.ContainerItem, len(container.slots))
