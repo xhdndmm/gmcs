@@ -546,7 +546,7 @@ func (r *Router) placeVoidStartPlatform(chunk *GeneratedChunk, x, y, z int) {
 	centerY := y + 3
 	for px := chunk.MinX; px < chunk.MinX+16; px++ {
 		for pz := chunk.MinZ; pz < chunk.MinZ+16; pz++ {
-			if maxInt(absFeatureInt(centerX-px), absFeatureInt(centerZ-pz)) > 16 {
+			if maxInt(absInt(centerX-px), absInt(centerZ-pz)) > 16 {
 				continue
 			}
 			state := SurfaceBlock{Name: "minecraft:cobblestone"}

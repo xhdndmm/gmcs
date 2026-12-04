@@ -421,8 +421,3 @@ func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bo
 func isSolidBlock(block SurfaceBlock) bool {
 	return !block.IsAir() && !block.HasFluid()
 }
-
-// floorDouble 是 Mth.floor(double)。
-func floorDouble(value float64) int {
-	return int(math.Floor(value))
-}

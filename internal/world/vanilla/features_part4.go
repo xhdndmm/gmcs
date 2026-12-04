@@ -58,7 +58,7 @@ func (r *Router) placeLake(chunk *GeneratedChunk, random *legacyRandom, configur
 				if iy >= 4 && block.HasFluid() {
 					return
 				}
-				if iy < 4 || block.IsAir() || sameFeatureState(block, fluid) {
+				if iy < 4 || block.IsAir() || block.Equal(fluid) {
 					continue
 				}
 				return
@@ -79,18 +79,6 @@ func (r *Router) placeLake(chunk *GeneratedChunk, random *legacyRandom, configur
 			}
 		}
 	}
-}
-
-func sameFeatureState(a, b SurfaceBlock) bool {
-	if a.Name != b.Name || len(a.Properties) != len(b.Properties) {
-		return false
-	}
-	for key, value := range a.Properties {
-		if b.Properties[key] != value {
-			return false
-		}
-	}
-	return true
 }
 
 func (r *Router) placeSeagrass(chunk *GeneratedChunk, random *legacyRandom, configuration seagrassConfiguration, x, y, z int) {

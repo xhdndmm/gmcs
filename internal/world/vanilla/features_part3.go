@@ -229,7 +229,7 @@ func (w *featureWorld) chunkSlot(x, z int) (int, int, bool) {
 }
 
 func (w *featureWorld) coversChunk(x, z int) bool {
-	return absFeatureInt((x>>4)-w.source.ChunkX) <= 1 && absFeatureInt((z>>4)-w.source.ChunkZ) <= 1
+	return absInt((x>>4)-w.source.ChunkX) <= 1 && absInt((z>>4)-w.source.ChunkZ) <= 1
 }
 
 func (w *featureWorld) chunkAt(x, z int) featureChunkView {

@@ -50,9 +50,6 @@ func endIslandHeight(noise *simplexNoise, x, z int) float64 {
 	return height
 }
 
-// floorFloat 等价 Mth.floor(float)：向下取整，再转 int。
-func floorFloat(value float64) int { return int(math.Floor(value)) }
-
 func clampFloat(value, min, max float64) float64 {
 	if value < min {
 		return min
@@ -102,8 +99,8 @@ func (n *simplexNoise) Value2(x, y float64) float64 {
 	skew := 0.5 * (math.Sqrt(3) - 1)
 	unskew := (3 - math.Sqrt(3)) / 6
 	s := (x + y) * skew
-	i := floorFloat(x + s)
-	j := floorFloat(y + s)
+	i := floorDouble(x + s)
+	j := floorDouble(y + s)
 	t := float64(i+j) * unskew
 	x0 := x - (float64(i) - t)
 	y0 := y - (float64(j) - t)

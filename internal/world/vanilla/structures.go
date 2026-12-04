@@ -699,7 +699,7 @@ func (r *structureRuntime) endCityBridge(start *structureStart, add func(string,
 	if piece == nil {
 		return
 	}
-	if random.nextIntBounded(maximum(1, 10-depth)) != 0 {
+	if random.nextIntBounded(maxInt(1, 10-depth)) != 0 {
 		r.endCityTower(start, add, piece, rotation, depth+1, random)
 	} else {
 		add("minecraft:end_city/ship", piece, [3]int{-8 + random.nextIntBounded(8), verticalOffset, -70 + random.nextIntBounded(10)}, rotation)
@@ -743,13 +743,6 @@ func (r *structureRuntime) endCityFatTower(start *structureStart, add func(strin
 		}
 	}
 	add("minecraft:end_city/fat_tower_top", piece, [3]int{-2, 8, -2}, rotation)
-}
-
-func maximum(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 func rotateHorizontalOffset(x, z int, rotation templateRotation) (int, int) {

@@ -343,18 +343,3 @@ func (c *surfaceContext) heightAdjustedTemperature() float32 {
 func lerp2(deltaX, deltaZ, v00, v10, v01, v11 float64) float64 {
 	return lerpUnclamped(deltaZ, lerpUnclamped(deltaX, v00, v10), lerpUnclamped(deltaX, v01, v11))
 }
-
-// maxInt / minInt 是简单的整数最值。
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
