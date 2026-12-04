@@ -13,6 +13,7 @@ import (
 	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -143,6 +144,61 @@ func TestChestBoatContainer(t *testing.T) {
 	if instance.tryPlaceVehicleItem(player, w, player.dimensionID(), "minecraft:oak_chest_boat",
 		protocol.UseItemOn{X: x, Y: y, Z: z, Direction: 1}) {
 		t.Fatal("同一位置的第二个载具不应放置成功")
+	}
+}
+
+// TestChestMinecartContainer 验证箱子矿车可放置、打开 27 格库存并被持久化。
+func TestChestMinecartContainer(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := instance.testWorld()
+	defer w.Close()
+
+	serverConn, clientConn := net.Pipe()
+	defer serverConn.Close()
+	defer clientConn.Close()
+	go func() { _, _ = io.Copy(io.Discard, clientConn) }()
+	player := &session{server: instance, conn: serverConn, writer: serverConn, name: "MinecartRider"}
+
+	bx, _, bz := instance.spawnPositionFor(world.DimensionOverworld)
+	x, z := int(math.Floor(bx))+5, int(math.Floor(bz))
+	y := w.SurfaceY(x, z) + 1
+	railState, ok := registry.BlockStateIDs["minecraft:rail"]
+	if !ok {
+		t.Fatal("缺少铁轨方块状态")
+	}
+	if !w.SetBlock(x, y, z, railState) {
+		t.Fatal("无法放置铁轨")
+	}
+	player.setPlayerPosition(float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, 0)
+	minecart, err := item.FromName("minecraft:chest_minecart", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(player.selectedHotbarSlot(), minecart)
+	if !instance.tryPlaceVehicleItem(player, w, player.dimensionID(), "minecraft:chest_minecart",
+		protocol.UseItemOn{X: x, Y: y, Z: z, Direction: 1}) {
+		t.Fatal("箱子矿车放置失败")
+	}
+	instance.entityMu.Lock()
+	var v *vehicle
+	for _, candidate := range instance.vehicles {
+		v = candidate
+	}
+	instance.entityMu.Unlock()
+	if v == nil || v.Kind != vehicleMinecart || len(v.Storage) != 27 {
+		t.Fatalf("箱子矿车 = %+v, want minecart with 27 slots", v)
+	}
+	if !instance.tryOpenVehicleContainer(player, v.ID) {
+		t.Fatal("箱子矿车库存未打开")
+	}
+	if player.openContainer == nil || player.openContainer.def == nil || player.openContainer.def.Title != "Chest Minecart" {
+		t.Fatalf("箱子矿车窗口状态错误：%+v", player.openContainer)
 	}
 }
 

@@ -14,7 +14,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"gmcs/internal/item"
@@ -53,7 +52,7 @@ type entityFile struct {
 	Vehicles []vehicleRecord `json:"vehicles,omitempty"`
 }
 
-// vehicleRecord 是一条持久化的船/矿车。Storage 只对箱子船有值。
+// vehicleRecord 是一条持久化的船/矿车。Storage 只对箱子船/箱子矿车有值。
 type vehicleRecord struct {
 	Item    string       `json:"item"`
 	UUID    string       `json:"uuid"`
@@ -636,7 +635,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			ItemName: record.Item, Dim: dim, X: record.X, Y: record.Y, Z: record.Z,
 			Yaw: yaw, Pitch: pitch,
 		}
-		if kind == vehicleBoat && strings.Contains(record.Item, "chest_boat") {
+		if vehicleHasStorage(record.Item) {
 			v.Storage = make([]item.Stack, 27)
 			for _, stored := range record.Storage {
 				if stored.Slot < 0 || stored.Slot >= len(v.Storage) || stored.Count <= 0 {
