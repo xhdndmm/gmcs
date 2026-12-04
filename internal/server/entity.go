@@ -831,6 +831,7 @@ type pendingSonicBoom struct {
 	name          string
 	darkness      bool
 	miningFatigue bool
+	levitation    bool
 }
 
 type pendingPotion struct {
@@ -1169,7 +1170,24 @@ func (s *Server) tickMobs(players []*session) {
 			}
 		}
 		if stats.stationary {
-			// 固定结构实体（潜影贝等）不执行寻路/游荡；仍需处理受击冷却。
+			// 固定结构实体（潜影贝等）不执行寻路/游荡；潜影贝仍会开壳射击。
+			if m.Kind == mobShulker && nearest != nil && nearestDistance <= 16 {
+				px, py, pz, _, _ := nearest.playerPosition()
+				if attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
+					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						sonicBooms = append(sonicBooms, pendingSonicBoom{
+							mobID: m.ID, dim: m.Dim, player: nearest,
+							x: px, y: py, z: pz, damage: 4, name: "a shulker bullet",
+							levitation: true,
+						})
+					}
+				}
+			}
 			if m.HurtCooldown > 0 {
 				m.HurtCooldown--
 			}
@@ -1671,6 +1689,11 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		if boom.miningFatigue {
 			if packet := boom.player.applyEffect(registry.MobEffectMiningFatigue, 300*20, 0, false); packet != nil {
+				boom.player.tryWrite(packet)
+			}
+		}
+		if boom.levitation {
+			if packet := boom.player.applyEffect(registry.MobEffectLevitation, 10*20, 0, false); packet != nil {
 				boom.player.tryWrite(packet)
 			}
 		}

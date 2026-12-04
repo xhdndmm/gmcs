@@ -847,6 +847,12 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 			}
 		}
 	}
+	// 潜影贝受击后会尝试短距离传送（原版 Shulker 的 teleport 行为）。
+	if kind == mobShulker && !died {
+		if movePacket := s.teleportShulker(m); movePacket != nil {
+			packets = append(packets, movePacket)
+		}
+	}
 	if died {
 		m.Health = 0
 		m.Dead = true

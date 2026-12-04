@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -186,5 +187,76 @@ func TestDragonDefeatBuildsExitPortalEggAndGateways(t *testing.T) {
 	instance.entityMu.Unlock()
 	if respawned != nil {
 		t.Fatal("出口传送门已存在时不应重新生成末影龙")
+	}
+}
+
+func TestDragonEggTeleportsWhenHit(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := instance.testWorld()
+	t.Cleanup(func() { _ = w.Close() })
+	egg, ok := registry.BlockStateIDs["minecraft:dragon_egg"]
+	if !ok {
+		t.Fatal("missing dragon egg state")
+	}
+	w.SetBlock(8, 65, 8, egg)
+	if !instance.teleportDragonEgg(w, world.DimensionOverworld, 8, 65, 8) {
+		t.Fatal("dragon egg did not teleport")
+	}
+	if got := w.BlockAt(8, 65, 8); got != world.AirBlock {
+		t.Fatalf("old dragon egg position = %d, want air", got)
+	}
+	found := false
+	for x := -8; x <= 24 && !found; x++ {
+		for z := -8; z <= 24 && !found; z++ {
+			for y := 58; y <= 72; y++ {
+				if w.BlockAt(x, y, z) == egg {
+					found = true
+					break
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("dragon egg not found after teleport")
+	}
+}
+
+func TestPlaceEndCrystalOnObsidian(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := instance.testWorld()
+	t.Cleanup(func() { _ = w.Close() })
+	if !w.SetBlock(5, 64, 5, world.ObsidianBlock) {
+		t.Fatal("set obsidian")
+	}
+	player := &session{server: instance, writer: &bytes.Buffer{}}
+	stack, err := item.FromName("minecraft:end_crystal", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(0, stack)
+	use := protocol.UseItemOn{X: 5, Y: 64, Z: 5, Direction: 1}
+	if !instance.placeEndCrystal(player, w, world.DimensionOverworld, use, world.ObsidianBlock) {
+		t.Fatal("placeEndCrystal returned false")
+	}
+	instance.entityMu.Lock()
+	count := len(instance.dragonCrystals)
+	instance.entityMu.Unlock()
+	if count != 1 {
+		t.Fatalf("crystal count = %d, want 1", count)
+	}
+	if got := player.inventory.Get(0); !got.IsEmpty() {
+		t.Fatalf("end crystal item not consumed: %+v", got)
 	}
 }

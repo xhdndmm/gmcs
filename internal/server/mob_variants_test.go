@@ -943,3 +943,24 @@ func TestWolfPackAnger(t *testing.T) {
 		t.Fatal("nearby wolf did not become angry")
 	}
 }
+
+// TestShulkerBulletLevitation 验证潜影贝固定实体射击与漂浮效果。
+func TestShulkerBulletLevitation(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "ShulkerBullet")
+	player := findSession(t, instance, "ShulkerBullet")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
+	shulker := instance.addMob(world.DimensionOverworld, mobShulker, px, py, pz+6)
+	shulker.ShootCooldown = 0
+	instance.tick()
+	if health, _, _ := player.healthStatus(); health >= maxPlayerHealth {
+		t.Fatalf("shulker bullet did not damage: health=%v", health)
+	}
+	if !player.hasEffect(registry.MobEffectLevitation) {
+		t.Fatal("shulker bullet did not apply levitation")
+	}
+}
