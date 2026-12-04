@@ -340,8 +340,15 @@ func TestSurvivalBlockPlaceConsumesItem(t *testing.T) {
 	if x2 == 0 && y2 == 0 && z2 == 0 {
 		t.Fatal("找不到第二个测试目标")
 	}
-	breakBlockSurvival(t, conn, instance, activeSession(t, instance, "Miner"), x2, y2, z2)
+	player := activeSession(t, instance, "Miner")
+	breakBlockSurvival(t, conn, instance, player, x2, y2, z2)
 	expectBlockUpdate(t, conn, x2, y2, z2, int32(world.AirBlock))
+	// 破坏方块会掉落物品，生存测试的 200 次 tick 可能让玩家自动拾取，
+	// 从而又获得可放置的方块。这里在放置前显式清空物品栏，确保测试的是
+	// “物品耗尽后不能放置”，而不是“掉落物没有被捡起”。
+	for slot := 0; slot < item.InventorySlots; slot++ {
+		player.inventory.Set(slot, item.Empty())
+	}
 	sendUseItemOn(t, conn, x2, y2-1, z2, 1)
 	if got := instance.testWorld().BlockAt(x2, y2, z2); got != world.AirBlock {
 		t.Fatalf("物品耗尽后不应能放置方块（方块 = %d）", got)
