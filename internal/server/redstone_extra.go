@@ -26,8 +26,8 @@ import (
 //     （60 tick 内 8 次→熄灭 160 tick）；
 //   - 侦测器观察 facing 方向的方块变化，输出 2 tick 脉冲到反方向。
 //
-// 已知近似（见 docs/TODO.md）：计划刻无优先级；比较器不读取物品展示框
-// （gmcs 无展示框实体）。
+// 已知近似（见 docs/TODO.md）：计划刻按调度序号稳定结算但未逐项对拍；
+// 比较器读取展示框时按 rotation+1 近似。
 
 const (
 	// repeaterTicksPerDelay 是每级延迟对应的 tick 数（1 红石刻 = 2 tick）。

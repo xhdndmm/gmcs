@@ -499,7 +499,7 @@ func (s *Server) dispenserPlaceBlock(w *world.World, dim world.Dimension, pos [3
 // dispenserBoneMeal 处理发射器的骨粉行为：对发射位置的草方块催熟
 // （近似原版 BoneMealItem：目标必须是草方块；在周围 3×3 的草方块上按
 // 概率生成草与花）。成功（至少放置一个方块）时消耗骨粉。
-// 不支持作物/树苗催熟（gmcs 无作物系统），见 docs/TODO.md。
+// 作物/树苗催熟仍按普通骨粉路径处理，未逐项区分。
 func (s *Server) dispenserBoneMeal(w *world.World, dim world.Dimension, pos [3]int, facing string) bool {
 	offset := dispenserFacingOffset(facing)
 	tx, ty, tz := pos[0]+offset[0], pos[1]+offset[1], pos[2]+offset[2]

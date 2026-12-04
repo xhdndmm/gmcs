@@ -715,6 +715,7 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 - [docs/CONTENT_1.21.11_FULL.md](CONTENT_1.21.11_FULL.md)：1.21.11 全注册表逐项清单
 - [docs/PENDING_VERIFICATION.md](PENDING_VERIFICATION.md)：已实现但待外部验证的内容
 - [docs/PROGRESSION.md](PROGRESSION.md)：玩家通关路径与剩余缺口
+- [docs/FILE_AUDIT.md](FILE_AUDIT.md)：Go 文件完成性标记检查
 - [docs/FEATURE_AUDIT.md](FEATURE_AUDIT.md)：204 个群系 placed_feature 逐项审计
 - [docs/PERFORMANCE.md](PERFORMANCE.md)：性能基准与复现方式
 - [docs/SECURITY.md](SECURITY.md)：安全审计修复、验证与剩余风险
