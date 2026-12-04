@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -527,7 +528,8 @@ const (
 	// 时间小于宽限）时不会触发反复的卸载→重加载→写盘。
 	defaultChunkUnloadGrace = 15 * time.Second
 	// defaultDimensionIdleGrace 是无玩家维度释放区块前的默认空闲宽限。
-	defaultDimensionIdleGrace = 30 * time.Second
+	// 全维度切换时立即释放旧维度会显著增加峰值内存；保留短暂宽限即可。
+	defaultDimensionIdleGrace = 5 * time.Second
 )
 
 // chunkUnloadLoop 周期性卸载远离玩家的区块，直到 ctx 取消。
@@ -675,10 +677,16 @@ func (s *Server) releaseIdleDimensions(active map[world.Dimension][]world.ChunkP
 			slog.Error("空闲维度区块释放失败", "dimension", target.dim, "error", err)
 			continue
 		}
+		target.gameWorld.ReleaseCaches()
 		s.releaseChunkCaches(target.dim, unloaded)
 		if len(unloaded) > 0 {
 			slog.Debug("空闲维度区块已释放", "dimension", target.dim, "count", len(unloaded))
 		}
+	}
+	if len(releases) > 0 {
+		// 维度切换后把已释放的区块/生成器缓存页归还 OS，避免 RSS 长期
+		// 停留在上一个维度的探索峰值。
+		debug.FreeOSMemory()
 	}
 }
 

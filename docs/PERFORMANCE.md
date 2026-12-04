@@ -149,7 +149,47 @@ v13 把 section 从旧的 4096 × u16 改为调色板 + 连续位流。真实主
 推算（基于上表，仅供规划参考）：视距 10 进入世界需发送 21×21＝441 个区块，
 按编码 49 µs/区块计算约 22 ms 纯编码时间（不含地形生成与网络 IO）。
 
-### 2.2.1 区块冷加载（2026-12-04）
+### 2.2.1 全维度并发区块吞吐与内存（2026-12-04）
+
+验证目标：
+
+```text
+全维度区块生成 > 8 区块/s
+服务器 Working Set < 500 MiB
+```
+
+场景：Windows amd64，固定种子 4321，全新世界，视距 10，每维度 4 个
+`gmcsload` 客户端，共 12 客户端；下界/末地客户端进入世界后发送
+`/dimension the_nether` / `/dimension the_end`，随机漫游 20 秒。
+
+| 维度 | ChunkData | 运行时间 | 吞吐 | 备注 |
+| --- | ---: | ---: | ---: | --- |
+| 主世界 | 279 | 20 s | ≈14.0 区块/s | 4 客户端 |
+| 下界 | 276 | 20 s | ≈13.8 区块/s | 4 客户端，切换维度 |
+| 末地 | 282 | 20 s | ≈14.1 区块/s | 4 客户端，切换维度 |
+| **合计** | **837** | **20 s** | **≈41.9 区块/s** | 12 客户端并发 |
+
+进程 Working Set 峰值：**321,384,448 B ≈ 306.5 MiB**；结束时约 307 MiB。
+
+本次优化：
+
+- 无玩家维度宽限从 30 s 缩短到 5 s，避免跨维度切换时旧维度区块长期占用内存。
+- 空闲维度释放区块后调用 `World.ReleaseCaches()`，清空生成器基础地形/地物缓存。
+- 维度释放后调用 `debug.FreeOSMemory()`，把已释放堆页归还 OS。
+
+复现命令（服务器 `view_distance=10`、`max_mobs=0`、离线模式）：
+
+```bash
+./gmcs -config gmcs.json -listen 127.0.0.1:25567
+./gmcsload -addr 127.0.0.1:25567 -players 4 -prefix Ow     -duration 20s ... 
+./gmcsload -addr 127.0.0.1:25567 -players 4 -prefix Nether -duration 20s ... -command '/dimension the_nether'
+./gmcsload -addr 127.0.0.1:25567 -players 4 -prefix End    -duration 20s ... -command '/dimension the_end'
+```
+
+结论：本次实测满足 `>8 区块/s` 与 `<500 MiB` 目标。该数据是本地 loopback
+压测；真实网络和长时间运行仍需单独复测。
+
+### 2.2.2 区块冷加载（2026-12-04）
 
 生产主世界 7×7 / 21×21 全新区块优先级预取，Windows i5-10210U、Go 1.27，
 16 GiB 内存；数字是单次手工测量，受 CPU 温度和系统负载影响。
