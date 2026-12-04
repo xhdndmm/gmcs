@@ -61,6 +61,18 @@ func (s *Server) placeFluidSource(w *world.World, dim world.Dimension, x, y, z i
 	if info, ok := fluidInfoOf(state); ok && info.name == name && info.source {
 		return false, false // 原版：不把流体倒入同种源方块
 	}
+	if name == waterBlockName {
+		if next, ok := registry.WaterloggedState(state, true); ok {
+			if registry.IsWaterloggedState(state) {
+				return false, false
+			}
+			if !w.SetBlock(x, y, z, next) {
+				return false, false
+			}
+			s.broadcastBlockUpdate(dim, x, y, z, int32(next))
+			return true, false
+		}
+	}
 	if !s.fluidReplaceable(state) && state != world.AirBlock {
 		return false, false
 	}
@@ -97,6 +109,20 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 	if name == bucketItemName {
 		targetState := w.BlockAt(use.X, use.Y, use.Z)
 		info, isFluid := fluidInfoOf(targetState)
+		if !isFluid && registry.IsWaterloggedState(targetState) {
+			next, ok := registry.WaterloggedState(targetState, false)
+			if !ok || !w.SetBlock(use.X, use.Y, use.Z, next) {
+				return false
+			}
+			s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+			filled, err := registry.ItemID(waterBucketItemName)
+			if err != nil {
+				return false
+			}
+			s.playBucketSound(dim, use.X, use.Y, use.Z, "minecraft:item.bucket.fill")
+			s.replaceHeldItemWithRemainder(player, filled)
+			return true
+		}
 		if !isFluid || !info.source {
 			return false
 		}

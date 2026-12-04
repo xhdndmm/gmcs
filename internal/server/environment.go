@@ -227,6 +227,8 @@ func environmentInBox(w *world.World, box world.Box) environmentBlocks {
 						blocks.fire = true
 					case kind&registry.StateKindWater != 0:
 						blocks.water = true
+					case kind&registry.StateKindWaterlogged != 0:
+						blocks.water = true
 					case kind&registry.StateKindLava != 0:
 						blocks.lava = true
 					case kind&registry.StateKindCactus != 0:
