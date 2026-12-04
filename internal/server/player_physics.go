@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"gmcs/internal/config"
-	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
 
@@ -24,7 +24,9 @@ const (
 )
 
 func (s *session) wearingElytra() bool {
-	stack := s.inventory.Get(item.SlotChest)
+	// 物品栏只由会话读循环串行访问；Tick 线程必须读取装备快照，
+	// 否则会与读循环里的背包修改形成数据竞争。
+	stack := s.equipmentSnapshot()[protocol.EquipmentChest]
 	name, ok := registry.ItemName(stack.ItemID)
 	return ok && name == "minecraft:elytra"
 }

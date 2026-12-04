@@ -206,6 +206,11 @@ func TestPlaceChestFacing(t *testing.T) {
 	waitFor(t, func() bool {
 		return instance.testWorld().BlockAt(x, groundY+1, z) == want
 	}, "箱子应按玩家朝向的反方向放置")
+	// 方块写入与物品消耗在同一条读循环里顺序执行；测试客户端可能在看到
+	// 方块、物品更新包到达之前读取背包（-race 慢速下更容易命中）。
+	waitFor(t, func() bool {
+		return player.inventory.Get(item.SlotHotbarStart).Count == 0
+	}, "放置箱子未消耗物品")
 	if count := player.inventory.Get(item.SlotHotbarStart).Count; count != 0 {
 		t.Fatalf("放置应消耗 1 个箱子：count=%d", count)
 	}
