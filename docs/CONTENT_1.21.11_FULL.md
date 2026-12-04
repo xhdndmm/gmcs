@@ -97,7 +97,7 @@
 ## 3. 结构
 - [~] `minecraft:ancient_city`（`minecraft:jigsaw`）
 - [~] `minecraft:bastion_remnant`（`minecraft:jigsaw`）
-- [ ] `minecraft:buried_treasure`（`minecraft:buried_treasure`）
+- [~] `minecraft:buried_treasure`（`minecraft:buried_treasure`，单箱/战利品已接入）
 - [ ] `minecraft:desert_pyramid`（`minecraft:desert_pyramid`）
 - [~] `minecraft:end_city`（`minecraft:end_city`）
 - [~] `minecraft:fortress`（`minecraft:fortress`）
@@ -118,8 +118,8 @@
 - [~] `minecraft:ruined_portal_nether`（`minecraft:ruined_portal`）
 - [~] `minecraft:ruined_portal_ocean`（`minecraft:ruined_portal`）
 - [~] `minecraft:ruined_portal_swamp`（`minecraft:ruined_portal`）
-- [ ] `minecraft:shipwreck`（`minecraft:shipwreck`）
-- [ ] `minecraft:shipwreck_beached`（`minecraft:shipwreck`）
+- [~] `minecraft:shipwreck`（`minecraft:shipwreck`，官方模板已接入）
+- [~] `minecraft:shipwreck_beached`（`minecraft:shipwreck`，官方模板已接入）
 - [~] `minecraft:stronghold`（`minecraft:stronghold`）
 - [ ] `minecraft:swamp_hut`（`minecraft:swamp_hut`）
 - [~] `minecraft:trail_ruins`（`minecraft:jigsaw`）

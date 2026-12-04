@@ -166,3 +166,49 @@ func (r *structureRuntime) buildRuinedPortal(seed int64, originX, originZ int, r
 	piece := makePiece(r, name, template, x, y, z, rotation, mirror, "", random)
 	return &structureStart{pieces: []structurePiece{piece}}
 }
+
+// buildBuriedTreasure 在沙滩地下放置一个带官方 buried_treasure 战利品的箱子。
+// 原版 BuriedTreasureStructure 只是一个单方块结构，没有模板拼装。
+func (r *structureRuntime) buildBuriedTreasure(seed int64, originX, originZ int) *structureStart {
+	x := originX*16 + 8
+	z := originZ*16 + 8
+	y := 48
+	entity := GeneratedBlockEntity{
+		Type: "minecraft:chest", LootTable: "minecraft:chests/buried_treasure",
+		Data: nbtCompound{"id": "minecraft:chest"},
+	}
+	piece := structurePiece{
+		name:   "minecraft:buried_treasure",
+		origin: [3]int{x, y, z},
+		size:   [3]int{1, 1, 1},
+		blocks: []structureBlockPlacement{{pos: [3]int{x, y, z}, state: SurfaceBlock{Name: "minecraft:chest"}, entity: &entity}},
+	}
+	return &structureStart{pieces: []structurePiece{piece}}
+}
+
+// buildShipwreck 使用官方 shipwreck/* 模板生成沉船。原版根据群系/是否搁浅
+// 选择完整/半截、正立/侧翻/倒置模板；这里优先使用完整模板并随机旋转。
+func (r *structureRuntime) buildShipwreck(seed int64, originX, originZ int, router *Router) *structureStart {
+	random := newLegacyRandom(seed + int64(originX)*341873128712 + int64(originZ)*132897987541)
+	candidates := []string{
+		"minecraft:shipwreck/rightsideup_full",
+		"minecraft:shipwreck/upsidedown_full",
+		"minecraft:shipwreck/sideways_full",
+		"minecraft:shipwreck/with_mast",
+	}
+	name := candidates[random.nextIntBounded(len(candidates))]
+	template, err := r.data.ParsedTemplate(name)
+	if err != nil || template == nil {
+		return nil
+	}
+	x := originX*16 + 8
+	z := originZ*16 + 8
+	y := r.startHeight(router, structureDefinition{Type: "minecraft:shipwreck"}, x, z)
+	if y < 32 || y > 110 {
+		y = 64
+	}
+	rotation := templateRotation(random.nextIntBounded(4))
+	mirror := random.nextBoolean()
+	piece := makePiece(r, name, template, x, y, z, rotation, mirror, "", random)
+	return &structureStart{pieces: []structurePiece{piece}}
+}

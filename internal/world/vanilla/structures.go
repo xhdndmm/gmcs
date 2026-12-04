@@ -407,6 +407,12 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	if def.Type == "minecraft:ruined_portal" {
 		return r.buildRuinedPortal(seed, originX, originZ, router)
 	}
+	if def.Type == "minecraft:buried_treasure" {
+		return r.buildBuriedTreasure(seed, originX, originZ)
+	}
+	if def.Type == "minecraft:shipwreck" {
+		return r.buildShipwreck(seed, originX, originZ, router)
+	}
 	if def.Type != "minecraft:jigsaw" || def.StartPool == "" {
 		return nil
 	}

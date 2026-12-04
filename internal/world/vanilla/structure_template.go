@@ -68,7 +68,15 @@ func parseStructureTemplate(raw []byte) (*structureTemplate, error) {
 	} else {
 		return nil, fmt.Errorf("结构模板缺少 size")
 	}
-	if palette, ok := root["palette"].([]any); ok {
+	palette, paletteOK := root["palette"].([]any)
+	if !paletteOK {
+		// 沉船等多调色板模板使用 `palettes` 数组；当前运行时没有
+		// processor 选择逻辑，取第一个完整调色板即可正确放置结构。
+		if palettes, ok := root["palettes"].([]any); ok && len(palettes) > 0 {
+			palette, paletteOK = palettes[0].([]any)
+		}
+	}
+	if paletteOK {
 		for index, entry := range palette {
 			compound, ok := nbtCompoundValue(entry)
 			if !ok {

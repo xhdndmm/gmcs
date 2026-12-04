@@ -713,3 +713,29 @@ func TestBastionRemnantUsesJigsawRuntime(t *testing.T) {
 	}
 	t.Fatal("bastion remnant did not produce a bastion template")
 }
+
+func TestBuriedTreasureAndShipwreckBuild(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	buried := runtime.buildBuriedTreasure(4321, 0, 0)
+	if buried == nil || len(buried.pieces) != 1 || len(buried.pieces[0].blocks) != 1 {
+		t.Fatal("buried treasure did not build")
+	}
+	if got := buried.pieces[0].blocks[0].entity; got == nil || got.LootTable != "minecraft:chests/buried_treasure" {
+		t.Fatalf("buried treasure loot = %+v", got)
+	}
+	ship := runtime.buildShipwreck(4321, 0, 0, router)
+	if ship == nil || len(ship.pieces) != 1 || ship.pieces[0].template == nil {
+		t.Fatal("shipwreck did not build")
+	}
+}
