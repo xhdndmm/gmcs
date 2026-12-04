@@ -231,8 +231,8 @@ func (s *Server) buildRecipeBook() {
 //
 // 与原版一致，本函数不自动合成：原料留在合成格，玩家自行取走产物
 // （旧实现“Shift 立即全部合成并把产物塞进背包”是 1.21.2 之前的旧行为）。
-// 支持合成配方（有序/无序）、crafting_special_* 与熔炉类烹饪配方；
-// 锻造/切石条目不属于合成格放置流程。
+// 支持合成配方（有序/无序）、crafting_special_*、熔炉类烹饪配方与
+// 锻造台 smithing_transform；切石/纹饰条目不属于放置流程。
 // 由会话读循环调用。
 func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, useMaxItems bool) {
 	book := s.recipeBook
@@ -243,6 +243,10 @@ func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, u
 	if windowID == player.windowID {
 		if container := player.connContainer(); container != nil && container.furnace != nil {
 			s.placeFurnaceRecipe(player, container, ref, useMaxItems)
+			return
+		}
+		if player.getSmithing() != nil {
+			s.placeSmithingRecipe(player, ref)
 			return
 		}
 	}
@@ -416,6 +420,44 @@ func (s *Server) placeFurnaceRecipe(player *session, container *containerState, 
 		backing.Set(i, working[i])
 	}
 	s.sendContainerContent(player, container)
+}
+
+// placeSmithingRecipe 处理锻造台窗口的配方书点击：template/base/addition
+// 三个输入槽各放 1 个匹配物品；不自动取走结果，也不把原料放进结果槽。
+func (s *Server) placeSmithingRecipe(player *session, ref bookRecipe) {
+	if ref.kind != bookSmithing || int(ref.index) < 0 || int(ref.index) >= len(registry.SmithingTransformRecipes) {
+		return
+	}
+	state := player.getSmithing()
+	if state == nil {
+		return
+	}
+	recipe := registry.SmithingTransformRecipes[ref.index]
+	backing := smithingSlotBacking{player: player, state: state}
+	working := make([]item.Stack, backing.SlotCount())
+	for i := range working {
+		working[i] = backing.Get(i)
+	}
+	targets := [3][]int32{recipe.Template, recipe.Base, recipe.Addition}
+	for i := 0; i < 3; i++ {
+		if !working[i].IsEmpty() && !itemIDIn(working[i].ItemID, targets[i]) {
+			return
+		}
+	}
+	for i := 0; i < 3; i++ {
+		before := working[i]
+		placeUpTo(working, 4, len(working), targets[i], i, 1)
+		if before.ItemID == working[i].ItemID && before.Count == working[i].Count {
+			continue
+		}
+	}
+	for i := 0; i < 3; i++ {
+		backing.Set(i, working[i])
+	}
+	for i := 4; i < len(working); i++ {
+		backing.Set(i, working[i])
+	}
+	s.sendSmithingContent(player)
 }
 
 // itemIDIn 报告物品 ID 是否在候选集合中。

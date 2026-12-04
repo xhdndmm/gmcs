@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
@@ -325,5 +326,57 @@ func TestRecipeBookPlaceSpecialFireworkStar(t *testing.T) {
 	backing := craftSlotBacking{player: player, state: player.invCraftState(), windowZero: true}
 	if result := backing.resultOf(nil); result.ItemID != resultID || result.Count != 1 {
 		t.Fatalf("特殊配方结果 = %+v，want 烟火之星 x1", result)
+	}
+}
+
+// TestRecipeBookPlaceSmithing 验证锻造台窗口点击配方书会把模板/基底/添加物
+// 放入三个输入槽，而不是静默失败。
+func TestRecipeBookPlaceSmithing(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.GameMode = "creative"
+	instance, conn := joinServer(t, cfg, "SmithingBook")
+
+	var displayID int32 = -1
+	var recipe registry.SmithingTransformRecipe
+	for id, ref := range instance.recipeBook.entries {
+		if ref.kind != bookSmithing || int(ref.index) < 0 || int(ref.index) >= len(registry.SmithingTransformRecipes) {
+			continue
+		}
+		recipe = registry.SmithingTransformRecipes[ref.index]
+		if len(recipe.Template) > 0 && len(recipe.Base) > 0 && len(recipe.Addition) > 0 {
+			displayID = int32(id)
+			break
+		}
+	}
+	if displayID < 0 {
+		t.Fatal("未找到可用的锻造配方书条目")
+	}
+
+	x, y, z := placeMenuBlock(t, instance, "minecraft:smithing_table")
+	sendUseItemOn(t, conn, x, y, z, 1)
+	windowID, _ := openScreen(t, conn)
+	_ = expectPlayPacket(t, conn, protocol.PlayPacketIDContainerSetContent)
+
+	player := activeSession(t, instance, "SmithingBook")
+	player.inventory.Set(9, itemStackFor(recipe.Template[0], 1))
+	player.inventory.Set(10, itemStackFor(recipe.Base[0], 1))
+	player.inventory.Set(11, itemStackFor(recipe.Addition[0], 1))
+	sendPlaceRecipe(t, conn, windowID, displayID, false)
+	processBarrier(t, conn)
+
+	state := player.getSmithing()
+	if state == nil {
+		t.Fatal("锻造台窗口未打开")
+	}
+	state.mu.Lock()
+	got := [3]item.Stack{state.inputs[0], state.inputs[1], state.inputs[2]}
+	state.mu.Unlock()
+	want := [3]int32{recipe.Template[0], recipe.Base[0], recipe.Addition[0]}
+	for i := range got {
+		if got[i].ItemID != want[i] || got[i].Count != 1 {
+			t.Fatalf("锻造输入槽 %d = %+v，want item=%d x1", i, got[i], want[i])
+		}
 	}
 }
