@@ -72,7 +72,7 @@ func run() error {
 			"ops", len(cfg.Ops), "permission_players", len(cfg.Permissions))
 	}
 	if cfg.PprofAddress != "" && !isLoopbackAddress(cfg.PprofAddress) {
-		slog.Warn("pprof 未提供认证，且监听地址不是回环地址", "address", cfg.PprofAddress)
+		return fmt.Errorf("pprof 只允许绑定回环地址，当前为 %q", cfg.PprofAddress)
 	}
 
 	instance, err := server.New(cfg)

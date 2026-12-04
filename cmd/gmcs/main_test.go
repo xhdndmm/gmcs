@@ -18,3 +18,13 @@ func TestIsLoopbackAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestPprofRequiresLoopback(t *testing.T) {
+	// 这里只验证地址判定；实际监听前由 run 拒绝非回环地址。
+	if !isLoopbackAddress("127.0.0.1:6060") || !isLoopbackAddress("localhost:6060") {
+		t.Fatal("loopback addresses should be accepted")
+	}
+	if isLoopbackAddress("0.0.0.0:6060") || isLoopbackAddress(":6060") {
+		t.Fatal("wildcard addresses must be rejected")
+	}
+}
