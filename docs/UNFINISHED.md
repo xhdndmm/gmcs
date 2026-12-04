@@ -72,7 +72,9 @@
 - [~] **WG-14 下界/末地地形与地表规则参考对拍**
   - `tools/vancmp` 已支持 `-dimension overworld|nether|end`；
     末地参考世界仍需生成并跑完整残差
-- [ ] **WG-15 更换 world_seed 后旧区块与新地形交界**
+- [x] **WG-15 更换 world_seed 后旧区块与新地形交界**
+  - `level.json` 记录创建种子；启动时发现配置种子与旧世界不一致会拒绝启动，
+    要求更换 `world_dir`，避免新地形写入旧区块形成接缝
 
 ## 3. 实体与生物
 

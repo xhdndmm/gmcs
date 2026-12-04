@@ -599,6 +599,9 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	if !ok {
 		return nil, fmt.Errorf("未知游戏模式 %q", cfg.GameMode)
 	}
+	if err := checkWorldSeed(cfg.WorldDir, cfg.WorldSeed); err != nil {
+		return nil, err
+	}
 	var err error
 	generator := overworldGenerator
 	if generator == nil {
