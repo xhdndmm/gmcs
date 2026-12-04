@@ -55,6 +55,11 @@ func parseExtraFeature(kind string, config json.RawMessage) (*extraFeature, bool
 		"minecraft:pointed_dripstone",
 		"minecraft:sculk_patch",
 		"minecraft:root_system",
+		"minecraft:huge_brown_mushroom",
+		"minecraft:huge_red_mushroom",
+		"minecraft:coral_tree",
+		"minecraft:coral_claw",
+		"minecraft:coral_mushroom",
 		"minecraft:void_start_platform":
 		return &extraFeature{kind: kind, config: config}, true
 	default:
@@ -128,6 +133,10 @@ func (r *Router) placeExtra(chunk *GeneratedChunk, random *legacyRandom, feature
 		r.placeSculkPatch(chunk, random, feature.config, x, y, z)
 	case "minecraft:root_system":
 		r.placeRootSystem(chunk, random, feature.config, x, y, z)
+	case "minecraft:huge_brown_mushroom", "minecraft:huge_red_mushroom":
+		r.placeHugeMushroom(chunk, random, feature.kind, feature.config, x, y, z)
+	case "minecraft:coral_tree", "minecraft:coral_claw", "minecraft:coral_mushroom":
+		r.placeCoral(chunk, random, feature.kind, x, y, z)
 	case "minecraft:void_start_platform":
 		r.placeVoidStartPlatform(chunk, x, y, z)
 	}

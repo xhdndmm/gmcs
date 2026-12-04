@@ -1977,6 +1977,12 @@ vancmp 参数：
       void start platform；支持 clamped/biased/very_biased/clamped_normal
       int provider、biased/very_biased height provider、count_on_every_layer、
       fixed_placement。
+    - [x] **内嵌 selector/anonymous 地物**：补齐蘑菇岛 `huge_brown_mushroom` /
+      `huge_red_mushroom`、暖水海洋 `coral_tree` / `coral_claw` /
+      `coral_mushroom`，以及 `no_bonemeal_flower`；新增
+      `TestHugeMushroomAndCoralNestedFeatures` 与
+      `TestNestedBiomeFeatureReferencesHaveRuntime`，覆盖 65 个群系中
+      selector / vegetation patch 的递归内嵌引用。
     - [~] **已知近似/残差**：
       - 树木已移植 fancy/forking/dark oak/giant/mega jungle/cherry/
         upwards branching/bending 的树干与树冠放置器，随机数消费顺序按
