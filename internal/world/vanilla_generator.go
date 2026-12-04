@@ -6,6 +6,7 @@ package world
 
 import (
 	"log/slog"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -46,7 +47,8 @@ func NewVanillaDimensionGenerator(dimension Dimension, settingName string, seed 
 	if err != nil {
 		return nil, err
 	}
-	generator := &VanillaGenerator{dimension: dimension, base: base, genSem: make(chan struct{}, 1)}
+	generationConcurrency := min(3, max(1, runtime.GOMAXPROCS(0)))
+	generator := &VanillaGenerator{dimension: dimension, base: base, genSem: make(chan struct{}, generationConcurrency)}
 	generator.pool.New = func() any { return base.NewSession() }
 	return generator, nil
 }

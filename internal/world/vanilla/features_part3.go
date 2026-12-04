@@ -197,17 +197,24 @@ type featurePosition struct {
 type featureWorld struct {
 	router *Router
 	source *GeneratedChunk
-	chunks map[chunkCoord]*GeneratedChunk
+	// chunks 是中心区块 3×3 邻域的固定槽位（dx/dz 各 -1..1）。
+	// 地物高度/海洋底面查询非常频繁，用数组避免每次 hash map 查找。
+	chunks [3][3]*GeneratedChunk
 }
 
 func (r *Router) newFeatureWorld(source *GeneratedChunk) *featureWorld {
-	world := &featureWorld{
-		router: r,
-		source: source,
-		chunks: make(map[chunkCoord]*GeneratedChunk, 9),
-	}
-	world.chunks[chunkCoord{x: source.ChunkX, z: source.ChunkZ}] = source
+	world := &featureWorld{router: r, source: source}
+	world.chunks[1][1] = source
 	return world
+}
+
+func (w *featureWorld) chunkSlot(x, z int) (int, int, bool) {
+	dx := (x >> 4) - w.source.ChunkX
+	dz := (z >> 4) - w.source.ChunkZ
+	if dx < -1 || dx > 1 || dz < -1 || dz > 1 {
+		return 0, 0, false
+	}
+	return dx + 1, dz + 1, true
 }
 
 func (w *featureWorld) coversChunk(x, z int) bool {
@@ -215,13 +222,14 @@ func (w *featureWorld) coversChunk(x, z int) bool {
 }
 
 func (w *featureWorld) chunkAt(x, z int) *GeneratedChunk {
-	if !w.coversChunk(x, z) {
+	sx, sz, ok := w.chunkSlot(x, z)
+	if !ok {
 		return nil
 	}
-	key := chunkCoord{x: x >> 4, z: z >> 4}
-	if chunk, ok := w.chunks[key]; ok {
+	if chunk := w.chunks[sx][sz]; chunk != nil {
 		return chunk
 	}
+	key := chunkCoord{x: x >> 4, z: z >> 4}
 	chunk := w.router.baseChunkCache.getOrGenerate(key, func() *GeneratedChunk {
 		generated, _, err := w.router.generateBaseChunk(key.x, key.z)
 		if err != nil {
@@ -229,7 +237,7 @@ func (w *featureWorld) chunkAt(x, z int) *GeneratedChunk {
 		}
 		return generated
 	})
-	w.chunks[key] = chunk
+	w.chunks[sx][sz] = chunk
 	return chunk
 }
 

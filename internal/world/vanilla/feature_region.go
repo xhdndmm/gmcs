@@ -250,7 +250,7 @@ func (r *Router) applyRegionFeatures(chunk *GeneratedChunk, biomes *BiomeSource,
 			}
 		}
 		close(jobs)
-		workers := min(2, runtime.GOMAXPROCS(0))
+		workers := min(3, runtime.GOMAXPROCS(0))
 		if workers < 1 {
 			workers = 1
 		}
@@ -326,7 +326,7 @@ func (r *Router) prefetchBaseNeighborhoodAt(chunkX, chunkZ int) {
 	}()
 	// 复用固定数量的求值会话；5×5 预取如果每块新建 Router，会重复分配
 	// 求值器/密度网格，反而增加 GC 峰值。
-	workers := min(2, runtime.GOMAXPROCS(0))
+	workers := min(4, runtime.GOMAXPROCS(0))
 	if workers < 1 {
 		workers = 1
 	}
