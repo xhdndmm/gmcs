@@ -718,6 +718,7 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 - [docs/FILE_AUDIT.md](FILE_AUDIT.md)：Go 文件完成性标记检查
 - [docs/STRUCTURE_AUDIT.md](STRUCTURE_AUDIT.md)：34 个官方结构逐项完成性
 - [docs/UNFINISHED_TEST_REPORT.md](UNFINISHED_TEST_REPORT.md)：未完成内容测试报告
+- [docs/TEST_REPORT_MI.md](TEST_REPORT_MI.md)：Linux mi 全量/race 测试报告
 - [docs/FEATURE_AUDIT.md](FEATURE_AUDIT.md)：204 个群系 placed_feature 逐项审计
 - [docs/PERFORMANCE.md](PERFORMANCE.md)：性能基准与复现方式
 - [docs/SECURITY.md](SECURITY.md)：安全审计修复、验证与剩余风险
