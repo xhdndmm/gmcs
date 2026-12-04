@@ -756,6 +756,7 @@ type mob struct {
 // mobSplit 是一次岩浆怪死亡分裂（在解锁后生成子个体，避免 addMob 重入 entityMu）。
 type mobSplit struct {
 	dim     world.Dimension
+	kind    mobKind
 	x, y, z float64
 	size    int
 }
@@ -1029,9 +1030,9 @@ func (s *Server) tickMobs(players []*session) {
 				m.EquipmentDropped = true
 				equipmentDrops = append(equipmentDrops, mobEquipmentDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, equipment: m.Equipment})
 			}
-			if m.Kind == mobMagmaCube && !m.Split && m.Size > 1 {
+			if (m.Kind == mobMagmaCube || m.Kind == mobSlime) && !m.Split && m.Size > 1 {
 				m.Split = true
-				splits = append(splits, mobSplit{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, size: m.Size})
+				splits = append(splits, mobSplit{dim: m.Dim, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, size: m.Size})
 			}
 			m.DeadTicks++
 			if m.DeadTicks >= mobDeathTicks {
@@ -1333,7 +1334,7 @@ func (s *Server) tickMobs(players []*session) {
 					attemptedMove = true
 					moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
 				}
-			case mobElderGuardian:
+			case mobGuardian, mobElderGuardian:
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				if clear && nearestDistance <= 20 {
 					if m.ShootCooldown > 0 {
@@ -1341,9 +1342,15 @@ func (s *Server) tickMobs(players []*session) {
 					}
 					if m.ShootCooldown <= 0 {
 						m.ShootCooldown = skeletonShootCooldown
+						beamDamage := float32(8)
+						miningFatigue := true
+						if m.Kind == mobGuardian {
+							beamDamage = 4
+							miningFatigue = false
+						}
 						sonicBooms = append(sonicBooms, pendingSonicBoom{
 							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: px, y: py, z: pz, damage: 8, name: "a guardian beam", miningFatigue: true,
+							x: px, y: py, z: pz, damage: beamDamage, name: "a guardian beam", miningFatigue: miningFatigue,
 						})
 					}
 					break
@@ -1621,7 +1628,7 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, split := range splits {
 		for i := 0; i < 2+int(s.nextRandom()%3); i++ {
-			s.addMobSized(split.dim, mobMagmaCube, split.x, split.y, split.z, split.size/2)
+			s.addMobSized(split.dim, split.kind, split.x, split.y, split.z, split.size/2)
 		}
 	}
 	if len(removals) > 0 {

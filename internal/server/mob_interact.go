@@ -132,7 +132,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	var barter *item.Stack
 
 	// 牛挤奶：手持桶且目标为成年牛 → 桶变为奶桶（原版 Cow.mobInteract）。
-	if m.Kind == mobCow && !m.Baby && isItem(held, "minecraft:bucket") {
+	if (m.Kind == mobCow || m.Kind == mobMooshroom) && !m.Baby && isItem(held, "minecraft:bucket") {
 		milk, err := item.FromName("minecraft:milk_bucket", 1)
 		if err == nil {
 			player.inventory.Set(handSlot, milk)
