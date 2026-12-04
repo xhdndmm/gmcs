@@ -396,6 +396,14 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			return
 		}
 	}
+	// 铁轨：必须有下方支撑，并按相邻铁轨自动选择直轨/弯轨/坡道。
+	railPlaced := isRailBlockName(name)
+	if railPlaced {
+		if !s.railCanSurvive(w, placeX, placeY, placeZ) {
+			return
+		}
+		state = s.railPlacementState(w, placeX, placeY, placeZ, name, state)
+	}
 	if !w.SetBlock(placeX, placeY, placeZ, state) {
 		return
 	}
@@ -404,6 +412,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	s.updateFluidsAround(dim, placeX, placeY, placeZ)
 	// 台阶：新方块可能改变相邻台阶的 shape（原版 StairsBlock.updateShape）。
 	s.updateStairsAround(dim, w, placeX, placeY, placeZ)
+	if railPlaced {
+		s.updateRailNeighbors(dim, w, placeX, placeY, placeZ)
+	}
 	if blockName, hasName := s.blockNameOf(state); hasName && blockName == hopperBlockName {
 		// 新放置的漏斗立即注册（无需等待周期扫描）。
 		s.registerHopper(dim, placeX, placeY, placeZ)
