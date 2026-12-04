@@ -100,6 +100,9 @@ func (r *Router) applyFeatures(chunk *GeneratedChunk, biomes *BiomeSource) {
 			}
 			last = index
 			name := order.names[index]
+			if r.featureAllow != nil && !r.featureAllow(name) {
+				continue
+			}
 			placed, ok := r.features.placed[name]
 			if !ok || !placed.supported || !placed.hasRuntime() {
 				continue

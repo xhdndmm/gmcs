@@ -40,6 +40,7 @@ type Router struct {
 	featureCache          *featureResultCache
 	baseChunkCache        *baseChunkCache
 	featureIndexOffset    int
+	featureAllow          func(string) bool
 	// surfaceCache 缓存从 noise_setting.surface_rule 解析出的不可变规则；
 	// 每个区块都会用到同一规则，不能每次 generateBaseChunk 重新解析。
 	surfaceCache *surfaceRuleCache
@@ -247,6 +248,13 @@ func (r *Router) SetFeaturesEnabled(enabled bool) {
 }
 
 // SetFeatureIndexOffset 仅用于诊断：在 setFeatureSeed 时给 feature index 加偏移。
+// SetFeatureAllowFilter 只影响执行阶段，不改变 FeatureSorter 的 feature
+// 顺序/index。诊断工具过滤地物时必须保留原始 index，否则地物随机种子
+// 会整体偏移。
+func (r *Router) SetFeatureAllowFilter(allow func(string) bool) {
+	r.featureAllow = allow
+}
+
 func (r *Router) SetFeatureIndexOffset(offset int) {
 	r.featureIndexOffset = offset
 }
