@@ -362,7 +362,8 @@ vancmp 参数：
   过滤、`~`/`^` 坐标、实体/方块/物品/维度参数类型声明；`/say` 支持引号消息；
   `/enchant` 支持目标选择器，`/fill` 支持 hollow/outline；新增 `/execute`
   核心链（`as/at/positioned/rotated/run`）、`@e` 玩家/生物/掉落物选择器、
-  `/clear` 物品过滤与数量。
+  `/clear` 物品过滤与数量；新增 `/data get` 只读、`/locate biome`、`/tag`
+  与内存 `/scoreboard`，并声明整数参数范围。
 - 小型兼容：猪鞍同步元数据（Pig 索引 17）、瓶子草覆盖高草/大型蕨双格、
   床 occupied 与 Pose 元数据同步、充能苦力怕头颅与骷髅射杀苦力怕的唱片掉落、
   海豚自然生成候选、原版额外生物战利品、细雪/喷溅水瓶灭火、不死图腾、
