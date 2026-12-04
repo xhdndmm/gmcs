@@ -140,6 +140,8 @@ func (s *Server) releaseIdleRuntimeCaches() {
 
 	s.redstoneMu.Lock()
 	clear(s.redstoneTicks)
+	clear(s.redstoneOrder)
+	s.redstoneSeq = 0
 	clear(s.torchToggles)
 	s.redstoneMu.Unlock()
 

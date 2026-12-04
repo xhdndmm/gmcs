@@ -330,6 +330,8 @@ type Server struct {
 	// 红石：计划刻表、火把熔断统计与 tick 计数（均受 redstoneMu 保护）。
 	redstoneMu        sync.Mutex
 	redstoneTicks     map[containerKey]int
+	redstoneOrder     map[containerKey]int64
+	redstoneSeq       int64
 	torchToggles      map[containerKey][]int64
 	redstoneTickCount int64
 

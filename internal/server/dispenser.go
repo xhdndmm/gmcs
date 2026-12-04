@@ -127,7 +127,13 @@ func (s *Server) rescheduleRedstoneTick(dim world.Dimension, pos [3]int, ticks i
 	if s.redstoneTicks == nil {
 		s.redstoneTicks = make(map[containerKey]int)
 	}
-	s.redstoneTicks[containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}] = ticks
+	if s.redstoneOrder == nil {
+		s.redstoneOrder = make(map[containerKey]int64)
+	}
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.redstoneTicks[key] = ticks
+	s.redstoneSeq++
+	s.redstoneOrder[key] = s.redstoneSeq
 	s.redstoneMu.Unlock()
 }
 
