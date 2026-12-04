@@ -75,6 +75,7 @@ func (s *Server) unregisterPlayer(player *session) {
 		s.wakeChunkUnload()
 	}
 
+	s.clearVehiclePassenger(player)
 	s.dropEntityTracking(player)
 	s.broadcastPlayerRemove(player)
 	s.broadcastPacketExcluding(protocol.EncodePlayerInfoRemove([][16]byte{player.uuid}), player)

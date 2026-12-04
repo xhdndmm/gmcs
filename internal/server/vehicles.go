@@ -193,6 +193,26 @@ func (s *session) pitchOrZero() float32 {
 	return pitch
 }
 
+// clearVehiclePassenger 在玩家死亡/断开时清理座位，但不向已断开的客户端
+// 发送回拉包；载具本身保留，其他玩家会收到空的 Set Passengers。
+func (s *Server) clearVehiclePassenger(player *session) {
+	id := player.mountedVehicle.Swap(0)
+	if id == 0 {
+		return
+	}
+	s.entityMu.Lock()
+	v := s.vehicles[id]
+	if v != nil && v.Passenger == player {
+		v.Passenger = nil
+	}
+	s.entityMu.Unlock()
+	if v == nil {
+		return
+	}
+	packet := protocol.EncodeSetPassengers(v.ID, nil)
+	s.broadcastToNearby(v.Dim, packet, v.X, v.Z, s.playerSnapshot())
+}
+
 // dismountVehicle 让玩家离开载具并同步 Set Passengers。
 func (s *Server) dismountVehicle(player *session) {
 	id := player.mountedVehicle.Swap(0)

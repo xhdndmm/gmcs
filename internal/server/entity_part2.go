@@ -1095,6 +1095,7 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 	player.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
 	player.tryWrite(protocol.EncodeSoundEffect(s.soundPlayerHurt, protocol.SoundCategoryPlayer, px, py, pz, 1, 1, 0))
 	if died {
+		s.clearVehiclePassenger(player)
 		message := player.name + " was slain by " + sourceName
 		if deathTemplate != "" {
 			message = fmt.Sprintf(deathTemplate, player.name)
