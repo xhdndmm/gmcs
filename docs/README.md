@@ -711,6 +711,7 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 ## 相关文档
 
 - [docs/TODO.md](TODO.md)：进度、待办与已知限制（路线图）
+- [docs/CONTENT_1.21.11.md](CONTENT_1.21.11.md)：1.21.11 全内容清单与逐项完成状态
 - [docs/PERFORMANCE.md](PERFORMANCE.md)：性能基准与复现方式
 - [docs/SECURITY.md](SECURITY.md)：安全审计修复、验证与剩余风险
 - [docs/CONTRIBUTING.md](CONTRIBUTING.md)：贡献指南（开发环境、测试与提交流程）
