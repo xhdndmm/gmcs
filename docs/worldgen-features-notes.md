@@ -182,6 +182,10 @@ Beardifier 纯计算核心已复刻并通过单元测试；`ChunkSampler` 已可
 - 官方区块 `(-136,73)` 可见 oak_planks、dirt_path、bell、oak_fence 等村庄方块；
 - gmcs 同一区块生成 oak_planks 等部分方块，但缺少 bell，整体结构残差
   `12,908 / 1,572,864`（16 区块，基础地形 0 差异）；
+- 修正结构 GenerationContext 随机流（`WorldgenRandom.setLargeFeatureSeed(
+  worldSeed, chunkX, chunkZ)`，不再把结构集 salt/坐标哈希重复混入）后，
+  同一参考残差降到 `12,209 / 1,572,864`，bell 仍因起点模板/连接布局未对齐
+  而缺失；
 - 发现 `structurePiece.terrainAdaptation` 来自 JSON 的未限定值
   `"beard_thin"`，而旧比较使用 `"minecraft:beard_thin"`，导致结构地形
   适配实际未启用。尝试统一限定值并接入 Beardifier 后，村庄参考残差反而

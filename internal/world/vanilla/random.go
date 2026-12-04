@@ -119,6 +119,15 @@ func (r *legacyRandom) nextLong() int64 {
 	return int64(r.nextInt())<<32 + int64(r.nextInt())
 }
 
+// setLargeFeatureSeed 对应 WorldgenRandom.setLargeFeatureSeed 的 Legacy
+// 随机数实现，供结构 GenerationContext 派生起点随机流。
+func (r *legacyRandom) setLargeFeatureSeed(seed int64, chunkX, chunkZ int) {
+	r.setSeed(seed)
+	xMultiplier := r.nextLong()
+	zMultiplier := r.nextLong()
+	r.setSeed(int64(chunkX)*xMultiplier ^ int64(chunkZ)*zMultiplier ^ seed)
+}
+
 // consumeCount 对应 RandomSource.consumeCount：跳过 count 个无界 nextInt。
 func (r *legacyRandom) consumeCount(count int) {
 	for i := 0; i < count; i++ {

@@ -367,7 +367,11 @@ func (r *structureRuntime) SetStructureCacheDir(dir string) {
 
 func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int, biomes *BiomeSource, router *Router) *structureStart {
 	set := r.sets[setIndex]
-	random := newLegacyRandom(seed + int64(set.Salt) + int64(originX)*17 + int64(originZ)*31)
+	// 原版 Structure.GenerationContext.makeRandom 用 new WorldgenRandom(
+	// new LegacyRandomSource(0L))，再 setLargeFeatureSeed(worldSeed, chunkX,
+	// chunkZ)；set.Salt 只参与结构起点网格的哈希，不能再次混入这里。
+	random := newLegacyRandom(0)
+	random.setLargeFeatureSeed(seed, originX, originZ)
 	choice := chooseWeightedStructure(set.Structures, random)
 	if choice == "" {
 		return nil
