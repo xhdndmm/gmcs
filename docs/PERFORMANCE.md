@@ -180,6 +180,19 @@ v13 把 section 从旧的 4096 × u16 改为调色板 + 连续位流。真实主
 go test ./internal/world -run '^$' -bench BenchmarkWorldPrefetch49 -benchtime=1x
 ```
 
+实际服务端验证（`cmd/gmcsload`，无 UI 客户端，view distance 10）：
+
+| 场景 | 时间 | ChunkData | 吞吐 | 进程 Working Set 峰值 |
+| --- | ---: | ---: | ---: | ---: |
+| 1 客户端随机漫游 | 45 s | 152 | ≈3.4 区块/s | ≈387 MiB |
+| 4 客户端随机漫游 | 30 s | 1,211 | ≈40.4 区块/s | ≈479 MiB |
+
+测试命令：
+
+```bash
+go run ./cmd/gmcsload -addr 127.0.0.1:25565 -players 4   -duration 30s -move-interval 50ms -random-move -move-radius 512   -sprint -speed 5.6
+```
+
 ### 2.3 地图存储算法（v13）
 
 #### 运行时 section 存储
