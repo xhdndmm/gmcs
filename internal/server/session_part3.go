@@ -99,6 +99,7 @@ func (s *session) runPlay() {
 	if err := s.writePackets(packets...); err != nil {
 		return
 	}
+	s.noteTeleport(s.teleportID.Load())
 	// 玩家周围视距内的全部区块（由近到远；跨区块移动时由 updateChunks 增量维护）。
 	if err := s.syncChunks(centerX, centerZ); err != nil {
 		slog.Error("failed to send spawn chunks", "name", s.name, "error", err)
@@ -388,8 +389,12 @@ func (s *session) playReadLoop() {
 			}
 			s.server.handleTabComplete(s, transactionID, text)
 		case protocol.PlayServerboundPacketIDConfirmTeleportation:
-			if id, err := protocol.ParseConfirmTeleportation(packet); err == nil && id == s.teleportID.Load() {
-				slog.Debug("player confirmed teleport", "name", s.name, "teleportId", id)
+			if id, err := protocol.ParseConfirmTeleportation(packet); err == nil {
+				if s.confirmTeleport(id) {
+					slog.Debug("player confirmed teleport", "name", s.name, "teleportId", id)
+				} else if id != 0 {
+					slog.Debug("player sent stale teleport confirmation", "name", s.name, "teleportId", id)
+				}
 			}
 		case protocol.PlayServerboundPacketIDInteract:
 			details, err := protocol.ParseInteractDetails(packet)
@@ -576,6 +581,9 @@ func (s *session) playReadLoop() {
 			if flags, err := protocol.ParsePlayerInput(packet); err == nil {
 				s.sneaking = flags&protocol.PlayerInputShift != 0
 				s.vehicleInput.Store(uint32(flags))
+				if flags&protocol.PlayerInputJump != 0 && s.airborne.Load() && s.wearingElytra() {
+					s.elytraGliding.Store(true)
+				}
 				s.setSprinting(flags&protocol.PlayerInputSprint != 0)
 				if s.sneaking && s.mountedVehicle.Load() != 0 {
 					s.server.dismountVehicle(s)

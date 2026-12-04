@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/world"
 )
 
@@ -38,4 +40,46 @@ func TestServerGravityFallsIdlePlayer(t *testing.T) {
 	if _, gotY, _, _, _ := player.playerPosition(); gotY >= float64(baseY+5) {
 		t.Fatalf("服务端重力未推进：y = %v, start = %v", gotY, baseY+5)
 	}
+}
+
+func TestPendingTeleportIgnoresStaleMove(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "RollbackUser")
+	defer conn.Close()
+	player := findSession(t, instance, "RollbackUser")
+	px, py, pz, yaw, pitch := player.playerPosition()
+	player.noteTeleport(player.teleportID.Load() + 1)
+	player.handleMove(px+1, py, pz, yaw, pitch, false, time.Now())
+	x, _, _, _, _ := player.playerPosition()
+	if math.Abs(x-px) > 1e-9 {
+		t.Fatalf("待确认传送前的旧位置包不应被接受：x=%v want %v", x, px)
+	}
+	if !player.confirmTeleport(player.teleportPending.Load()) {
+		t.Fatal("传送确认失败")
+	}
+	if player.teleportAwaitingConfirmation() {
+		t.Fatal("确认后仍处于待确认状态")
+	}
+}
+
+func TestElytraGlidingActivation(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "Glider")
+	defer conn.Close()
+	player := findSession(t, instance, "Glider")
+	elytra, err := item.FromName("minecraft:elytra", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(item.SlotChest, elytra)
+	// 先发一个包让读循环刷新装备快照，再在腾空状态按跳跃。
+	sendPlayerInput(t, conn, 0)
+	waitFor(t, func() bool { return player.wearingElytra() }, "装备快照未刷新")
+	player.airborne.Store(true)
+	sendPlayerInput(t, conn, protocol.PlayerInputJump)
+	waitFor(t, func() bool { return player.elytraGliding.Load() }, "跳跃输入未启动鞘翅滑翔")
 }

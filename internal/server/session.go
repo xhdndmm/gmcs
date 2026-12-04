@@ -78,7 +78,13 @@ type session struct {
 	uuid       [16]byte
 	entityID   int32
 	teleportID atomic.Int32
-	clientInfo protocol.ClientInformation
+	// teleportPending 是已发送但尚未收到 Confirm Teleportation 的 ID；
+	// 用于客户端预测回滚的确认与陈旧确认包过滤。
+	teleportPending atomic.Int32
+	teleportSentAt  atomic.Int64
+	// elytraGliding 表示玩家已通过空中跳跃输入进入鞘翅滑翔。
+	elytraGliding atomic.Bool
+	clientInfo    protocol.ClientInformation
 
 	// profileProperties 是会话服务器返回的玩家属性（在线模式）。
 	profileProperties []protocol.GameProfileProperty
@@ -497,6 +503,15 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	if !s.moveBudget.allow(now, moveRate, moveBurst) {
 		return // 移动包洪泛：静默丢弃（服务器位置保持不变）
 	}
+	// 预测回滚：服务器刚发送位置纠正时，在客户端确认前丢弃在途的旧位置包，
+	// 避免客户端用纠正前的位置覆盖服务器权威位置。超时后放行以免永久卡住。
+	if s.teleportPending.Load() != 0 {
+		sent := time.Unix(0, s.teleportSentAt.Load())
+		if now.Sub(sent) < teleportConfirmTimeout {
+			return
+		}
+		s.teleportPending.Store(0)
+	}
 	prevX, prevY, prevZ, prevYaw, prevPitch := s.playerPosition()
 	if !rotate {
 		yaw, pitch = prevYaw, prevPitch
@@ -735,11 +750,28 @@ func feetInWater(w *world.World, x, y, z float64) bool {
 	return isWaterState(w.BlockAt(int(math.Floor(x)), int(math.Floor(y+0.1)), int(math.Floor(z))))
 }
 
+// noteTeleport 记录一个已发送、等待客户端确认的传送 ID。
+func (s *session) noteTeleport(id int32) {
+	s.teleportPending.Store(id)
+	s.teleportSentAt.Store(time.Now().UnixNano())
+}
+
+// confirmTeleport 处理客户端确认；只有当前待确认 ID 会被接受。
+func (s *session) confirmTeleport(id int32) bool {
+	return s.teleportPending.CompareAndSwap(id, 0)
+}
+
+// teleportAwaitingConfirmation 报告是否还有未确认的服务器传送。
+func (s *session) teleportAwaitingConfirmation() bool {
+	return s.teleportPending.Load() != 0
+}
+
 // resyncPosition 把客户端拉回服务器记录的位置（拒绝越界或无效移动）。
 // 仅在会话读循环中调用。
 func (s *session) resyncPosition() {
 	x, y, z, yaw, pitch := s.playerPosition()
 	teleportID := s.teleportID.Add(1)
+	s.noteTeleport(teleportID)
 	s.resetFallState()
 	packet := protocol.EncodeSynchronizePlayerPosition(teleportID, x, y, z, 0, 0, 0, yaw, pitch)
 	if err := s.writePacket(packet); err != nil {
@@ -750,6 +782,10 @@ func (s *session) resyncPosition() {
 	s.server.broadcastPlayerMove(s)
 }
 
+// teleportConfirmTimeout 是等待 Confirm Teleportation 的最长时间；超时后
+// 接受客户端位置，避免客户端丢包导致玩家永久无法移动。
+const teleportConfirmTimeout = 2 * time.Second
+
 // fallDamageThreshold 是摔落伤害的下落阈值（原版：下落超过 3 格后
 // 每多 1 格造成 1 点伤害）。
 const fallDamageThreshold = 3.0
@@ -759,10 +795,19 @@ const fallDamageThreshold = 3.0
 // 减伤按提供支撑面的方块计算（干草堆/床/粘液块/蜂蜜块/细雪）。
 // 创造/旁观模式由 applyDamage 直接忽略。仅由会话读循环调用。
 func (s *session) updateFallState(w *world.World, x, y, z float64) {
-	if s.wearingElytra() {
-		s.airborne.Store(false)
-		s.fallStartY = y
-		return
+	if s.elytraGliding.Load() {
+		_, _, supported := w.SurfaceBelow(playerBox(x, y, z), 0.1)
+		if !s.wearingElytra() || supported {
+			// 落地或卸下鞘翅即结束滑翔；滑翔落地本身不结算摔落伤害。
+			s.elytraGliding.Store(false)
+			s.airborne.Store(false)
+			s.fallStartY = y
+		} else {
+			// 滑翔期间不累计普通摔落距离。
+			s.airborne.Store(false)
+			s.fallStartY = y
+			return
+		}
 	}
 	// 缓降效果期间不累计摔落伤害；效果结束后从当前高度重新开始坠落判定。
 	if s.effectLevel(registry.MobEffectSlowFalling) > 0 {
@@ -775,6 +820,7 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 		if feetInWater(w, x, y, z) {
 			// 落水/游泳中断下落，避免把“高处落水再上岸”算成摔落。
 			s.airborne.Store(false)
+			s.elytraGliding.Store(false)
 			s.fallStartY = y
 			return
 		}
@@ -787,6 +833,7 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 		return
 	}
 	if !s.airborne.Load() {
+		s.elytraGliding.Store(false)
 		return
 	}
 	s.airborne.Store(false)

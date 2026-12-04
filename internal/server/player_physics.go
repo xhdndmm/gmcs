@@ -96,8 +96,8 @@ func (s *Server) tickPlayerGravity(players []*session) {
 			continue
 		}
 		vy = (vy - playerGravity) * playerVerticalDrag
-		// 鞘翅：不受普通重力加速，近似为缓慢滑翔；客户端仍负责实际滑翔轨迹。
-		if player.wearingElytra() && vy < -0.08 {
+		// 鞘翅滑翔：不受普通重力加速，近似为缓慢滑翔；客户端仍负责实际轨迹。
+		if player.wearingElytra() && player.elytraGliding.Load() && vy < -0.08 {
 			vy = -0.08
 		}
 		box := playerBox(x, y, z)

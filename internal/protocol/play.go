@@ -521,6 +521,9 @@ func ParsePlayerInput(packet []byte) (uint8, error) {
 	return packet[offset], nil
 }
 
+// PlayerInputJump 是 Player Input 位标志中的跳跃/起跳位。
+const PlayerInputJump = 1 << 4
+
 // PlayerInputShift 是 Player Input 位标志中的潜行位。
 const PlayerInputShift = 1 << 5
 

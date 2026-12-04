@@ -1247,6 +1247,7 @@ func (s *session) teleportToPosition(x, y, z float64) {
 	teleportID := s.teleportID.Add(1)
 	s.setPlayerPosition(x, y, z, 0, 0)
 	s.resetFallState()
+	s.noteTeleport(teleportID)
 	packet := protocol.EncodeSynchronizePlayerPosition(teleportID, x, y, z, 0, 0, 0, 0, 0)
 	if err := s.writePacket(packet); err != nil {
 		_ = s.conn.Close()
