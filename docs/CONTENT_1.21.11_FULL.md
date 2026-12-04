@@ -357,7 +357,7 @@
 - [~] `minecraft:breeze`
 - [~] `minecraft:breeze_wind_charge`
 - [~] `minecraft:camel`
-- [ ] `minecraft:camel_husk`
+- [~] `minecraft:camel_husk`
 - [~] `minecraft:cat`
 - [~] `minecraft:cave_spider`
 - [~] `minecraft:cherry_boat`
@@ -368,7 +368,7 @@
 - [~] `minecraft:command_block_minecart`
 - [ ] `minecraft:copper_golem`
 - [~] `minecraft:cow`
-- [ ] `minecraft:creaking`
+- [~] `minecraft:creaking`
 - [~] `minecraft:creeper`
 - [~] `minecraft:dark_oak_boat`
 - [~] `minecraft:dark_oak_chest_boat`
@@ -397,7 +397,7 @@
 - [~] `minecraft:frog`
 - [~] `minecraft:furnace_minecart`
 - [~] `minecraft:ghast`
-- [ ] `minecraft:giant`
+- [~] `minecraft:giant`
 - [ ] `minecraft:glow_item_frame`
 - [~] `minecraft:glow_squid`
 - [~] `minecraft:goat`
@@ -407,7 +407,7 @@
 - [~] `minecraft:hopper_minecart`
 - [~] `minecraft:horse`
 - [~] `minecraft:husk`
-- [ ] `minecraft:illusioner`
+- [~] `minecraft:illusioner`
 - [ ] `minecraft:interaction`
 - [~] `minecraft:iron_golem`
 - [~] `minecraft:item`
@@ -437,7 +437,7 @@
 - [~] `minecraft:pale_oak_boat`
 - [~] `minecraft:pale_oak_chest_boat`
 - [~] `minecraft:panda`
-- [ ] `minecraft:parched`
+- [~] `minecraft:parched`
 - [~] `minecraft:parrot`
 - [~] `minecraft:phantom`
 - [~] `minecraft:pig`
@@ -492,7 +492,7 @@
 - [~] `minecraft:zoglin`
 - [~] `minecraft:zombie`
 - [~] `minecraft:zombie_horse`
-- [ ] `minecraft:zombie_nautilus`
+- [~] `minecraft:zombie_nautilus`
 - [~] `minecraft:zombie_villager`
 - [~] `minecraft:zombified_piglin`
 

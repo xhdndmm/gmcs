@@ -226,6 +226,13 @@ const (
 	// 1.21.11 友好生物补充。
 	mobGlowSquid
 	mobHappyGhast
+	// 1.21.11 新增敌对/危险生物。
+	mobCamelHusk
+	mobCreaking
+	mobParched
+	mobZombieNautilus
+	mobIllusioner
+	mobGiant
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -263,7 +270,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobHappyGhast + 1
+const mobKindCount mobKind = mobGiant + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -678,6 +685,36 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:happy_ghast", health: 20, walkSpeed: 0.06, followRange: 0, damage: 0,
 		experience: 1, hurtSound: "minecraft:entity.happy_ghast.hurt", deathSound: "minecraft:entity.happy_ghast.death",
 		spawnWeight: 0, passive: true, flying: true,
+	},
+	mobCamelHusk: {
+		name: "minecraft:camel_husk", health: 32, walkSpeed: 0.06, followRange: 24, damage: 6,
+		experience: 5, hurtSound: "minecraft:entity.camel_husk.hurt", deathSound: "minecraft:entity.camel_husk.death",
+		spawnWeight: 1,
+	},
+	mobCreaking: {
+		name: "minecraft:creaking", health: 1, walkSpeed: 0.05, followRange: 32, damage: 4,
+		experience: 0, hurtSound: "minecraft:entity.creaking.hurt", deathSound: "minecraft:entity.creaking.death",
+		spawnWeight: 1,
+	},
+	mobParched: {
+		name: "minecraft:parched", health: 20, walkSpeed: 0.055, followRange: 24, damage: 2,
+		experience: 5, hurtSound: "minecraft:entity.parched.hurt", deathSound: "minecraft:entity.parched.death",
+		spawnWeight: 1,
+	},
+	mobZombieNautilus: {
+		name: "minecraft:zombie_nautilus", health: 20, walkSpeed: 0.05, followRange: 24, damage: 4,
+		experience: 5, hurtSound: "minecraft:entity.zombie_nautilus.hurt", deathSound: "minecraft:entity.zombie_nautilus.death",
+		spawnWeight: 1, aquatic: true,
+	},
+	mobIllusioner: {
+		name: "minecraft:illusioner", health: 32, walkSpeed: 0.05, followRange: 24, damage: 5,
+		experience: 5, hurtSound: "minecraft:entity.illusioner.hurt", deathSound: "minecraft:entity.illusioner.death",
+		spawnWeight: 1,
+	},
+	mobGiant: {
+		name: "minecraft:giant", health: 100, walkSpeed: 0.05, followRange: 24, damage: 7,
+		experience: 5, hurtSound: "minecraft:entity.zombie.hurt", deathSound: "minecraft:entity.zombie.death",
+		spawnWeight: 1,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，

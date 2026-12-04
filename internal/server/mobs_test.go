@@ -12,6 +12,7 @@ import (
 	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -251,8 +252,8 @@ func TestMobKindsTableValid(t *testing.T) {
 			t.Errorf("hostile mob %v needs a follow range", stats.name)
 		}
 	}
-	if mobKindCount != 81 {
-		t.Fatalf("expected 81 mob kinds, got %d", mobKindCount)
+	if mobKindCount != 87 {
+		t.Fatalf("expected 87 mob kinds, got %d", mobKindCount)
 	}
 }
 
@@ -522,5 +523,24 @@ func TestFriendlyMobTypes(t *testing.T) {
 	}
 	if mobKinds[mobHappyGhast].name != "minecraft:happy_ghast" || !mobKinds[mobHappyGhast].flying || !mobKinds[mobHappyGhast].passive {
 		t.Fatal("happy ghast stats incorrect")
+	}
+}
+
+func TestNewHostileMobTypes(t *testing.T) {
+	want := map[mobKind]string{
+		mobCamelHusk:      "minecraft:camel_husk",
+		mobCreaking:       "minecraft:creaking",
+		mobParched:        "minecraft:parched",
+		mobZombieNautilus: "minecraft:zombie_nautilus",
+		mobIllusioner:     "minecraft:illusioner",
+		mobGiant:          "minecraft:giant",
+	}
+	for kind, name := range want {
+		if mobKinds[kind].name != name {
+			t.Fatalf("mob %d = %q, want %q", kind, mobKinds[kind].name, name)
+		}
+		if _, ok := registry.StaticEntryID("minecraft:entity_type", name); !ok {
+			t.Fatalf("missing entity type %s", name)
+		}
 	}
 }

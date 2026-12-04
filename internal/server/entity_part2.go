@@ -1036,6 +1036,19 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 		}
 	case mobHusk:
 		spawn("minecraft:rotten_flesh", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobCamelHusk:
+		spawn("minecraft:rotten_flesh", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobCreaking:
+		// 原版 Creaking 不产生普通战利品。
+	case mobParched:
+		spawn("minecraft:bone", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		spawn("minecraft:arrow", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobZombieNautilus:
+		spawn("minecraft:nautilus_shell", 1)
+	case mobIllusioner:
+		if s.nextRandom()%2 == 0 {
+			spawn("minecraft:emerald", 1)
+		}
 	case mobZombieVillager:
 		spawn("minecraft:rotten_flesh", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	case mobZombie:
