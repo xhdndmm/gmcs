@@ -1,11 +1,14 @@
 # Linux 全量测试报告（mi）
 
 > 测试时间：2026-12-05
-> 代码基线：`dc6d0e8`
+> 代码基线：`2978488`
 > 主机：`mi`（`.ssh/config`，Ubuntu 22.04，Linux 6.8，8 vCPU，7.7 GiB）
 > 工具链：Go 1.27.4 linux/amd64
 
 ## 1. 普通全量测试
+
+最新复跑（`2978488`）：全部包通过；`internal/server` 约 137 秒，
+`internal/world/vanilla` 约 66 秒。
 
 命令：
 
@@ -33,6 +36,9 @@ tools/mapconvert                  ok
 ```
 
 ## 2. Race 全量测试
+
+最新复跑（`2978488`）：全部包通过；`internal/server` 约 1034 秒，
+`internal/world/vanilla` 约 631 秒。
 
 命令：
 
