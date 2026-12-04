@@ -114,12 +114,14 @@ type biomeKey struct {
 // 量化后与参数表逐维比较距离，取距离最小的点（同距离时先出现者优先）。
 // 这与原版 ParameterList.findValue 的 k-d 树等价（原版用暴力实现做同结果校验）。
 type BiomeSource struct {
-	router   *Router
-	points   []biomeParameterPoint
-	climates map[string]biomeClimate
-	cache    map[biomeKey]string
-	end      bool
-	tree     *biomeTree
+	router       *Router
+	points       []biomeParameterPoint
+	climates     map[string]biomeClimate
+	cache        map[biomeKey]string
+	end          bool
+	tree         *biomeTree
+	climate      [6]*Node
+	climateReady bool
 }
 
 type biomeTreeNode struct {
@@ -243,7 +245,11 @@ func (b *BiomeSource) cloneFor(router *Router) *BiomeSource {
 // ResetCache 清空群系采样缓存。不同区块并行生成时为每个会话调用一次，
 // 避免缓存无限增长；已缓存的值本身是确定性的，清空不影响结果。
 func (b *BiomeSource) ResetCache() {
-	b.cache = make(map[biomeKey]string)
+	if b.cache == nil {
+		b.cache = make(map[biomeKey]string)
+		return
+	}
+	clear(b.cache)
 }
 
 // Climate 返回指定群系的气候数据。未登记的群系返回零值（温度 0、无降水）。
@@ -251,18 +257,22 @@ func (b *BiomeSource) Climate(name string) biomeClimate {
 	return b.climates[qualify(name)]
 }
 
-// climateNodes 缓存六个气候密度函数节点，避免每次采样都查 map。
-func (b *BiomeSource) climateNodes() [6]*Node {
+// climateNodes 返回六个气候密度函数节点；节点在整个会话内不变，首次
+// 查询后缓存指针，避免 BiomeAt 每次采样都做 map 查找。
+func (b *BiomeSource) climateNodes() *[6]*Node {
+	if b.climateReady {
+		return &b.climate
+	}
 	names := [6]string{"temperature", "vegetation", "continents", "erosion", "depth", "ridges"}
-	var nodes [6]*Node
 	for i, name := range names {
 		node, ok := b.router.nodes[name]
 		if !ok {
 			panic("vanilla: 噪声路由表缺少气候项 " + name)
 		}
-		nodes[i] = node
+		b.climate[i] = node
 	}
-	return nodes
+	b.climateReady = true
+	return &b.climate
 }
 
 // sample 在 quart 坐标上求值六个气候函数并量化。
@@ -289,7 +299,7 @@ func (b *BiomeSource) BiomeAt(quartX, quartY, quartZ int) string {
 		return name
 	}
 	nodes := b.climateNodes()
-	target := b.sample(&nodes, quartX, quartY, quartZ)
+	target := b.sample(nodes, quartX, quartY, quartZ)
 	best := 0
 	bestDistance := int64(math.MaxInt64)
 	if b.tree != nil {

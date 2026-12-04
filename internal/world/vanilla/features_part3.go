@@ -281,6 +281,47 @@ func (w *featureWorld) SetBlock(x, y, z int, block SurfaceBlock) {
 	w.source.SetBlock(x, y, z, block)
 }
 
+// AnyOceanFloorAtLeast 在矩形范围内查找是否存在高度 >= threshold 的列。
+// 矿石放置的 validColumn 只需要这个布尔判断；按区块批量读取高度数组，
+// 避免对矩形内每一列都走一次 chunkAt/接口调用。
+func (w *featureWorld) AnyOceanFloorAtLeast(x1, z1, x2, z2, threshold int) bool {
+	if x1 > x2 {
+		x1, x2 = x2, x1
+	}
+	if z1 > z2 {
+		z1, z2 = z2, z1
+	}
+	chunkX1, chunkX2 := x1>>4, x2>>4
+	chunkZ1, chunkZ2 := z1>>4, z2>>4
+	for cz := chunkZ1; cz <= chunkZ2; cz++ {
+		for cx := chunkX1; cx <= chunkX2; cx++ {
+			chunk := w.chunkAt(cx<<4, cz<<4)
+			if chunk == nil {
+				continue
+			}
+			sx, sz, ok := w.chunkSlot(cx<<4, cz<<4)
+			if !ok {
+				continue
+			}
+			heights := w.oceans[sx][sz]
+			if heights == nil {
+				continue
+			}
+			startX, endX := maxInt(x1, cx<<4), minInt(x2, (cx<<4)+15)
+			startZ, endZ := maxInt(z1, cz<<4), minInt(z2, (cz<<4)+15)
+			for z := startZ; z <= endZ; z++ {
+				row := (z & 15) * 16
+				for x := startX; x <= endX; x++ {
+					if heights[row+(x&15)] >= threshold {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (w *featureWorld) OceanFloorHeight(x, z int) int {
 	sx, sz, ok := w.chunkSlot(x, z)
 	if !ok {
