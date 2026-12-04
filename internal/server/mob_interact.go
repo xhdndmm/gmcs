@@ -36,12 +36,29 @@ func mobFoodTag(kind mobKind) string {
 		return "minecraft:chicken_food"
 	case mobRabbit:
 		return "minecraft:rabbit_food"
+	case mobMooshroom:
+		return "minecraft:cow_food"
+	case mobCat, mobOcelot:
+		return "minecraft:cat_food"
+	case mobHorse, mobDonkey, mobMule, mobSkeletonHorse, mobZombieHorse:
+		return "minecraft:horse_food"
+	case mobCamel:
+		return "minecraft:camel_food"
+	case mobArmadillo:
+		return "minecraft:armadillo_food"
+	case mobAxolotl:
+		return "minecraft:axolotl_food"
+	case mobSniffer:
+		return "minecraft:sniffer_food"
+	case mobTurtle:
+		return "minecraft:turtle_food"
 	default:
 		return ""
 	}
 }
 
-// tryPigInteraction 处理给猪上鞍或骑乘已上鞍的猪。
+// tryPigInteraction 处理给可骑乘生物上鞍或骑乘。猪有专门的 Saddle 元数据；
+// 马/驴/骡/骆驼/骷髅马/僵尸马共用同一套简化骑乘路径。
 // 返回 true 表示本次交互已被消费，不再走食物/繁殖逻辑。
 func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 	if player.sneaking || player.mountedVehicle.Load() != 0 {
@@ -51,7 +68,7 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 	slot := player.selectedHotbarSlot()
 	s.entityMu.Lock()
 	m := s.mobs[targetID]
-	if m == nil || m.Dead || m.Kind != mobPig || m.Dim != player.dimensionID() ||
+	if m == nil || m.Dead || !isRideableMob(m.Kind) || m.Dim != player.dimensionID() ||
 		math.Hypot(px-m.X, pz-m.Z) > 4 || math.Abs(py-m.Y) > 3 {
 		s.entityMu.Unlock()
 		return false
@@ -73,8 +90,10 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 			player.inventory.Set(slot, held)
 			player.syncInventorySlot(slot)
 		}
-		// 鞍是 Pig 的同步元数据（VarInt 0/1），否则客户端只显示可骑乘状态。
-		s.broadcastToNearby(dim, pigSaddleMetadata(id, true), x, z, s.playerSnapshot())
+		// 猪鞍是 Pig 的同步元数据；其他可骑乘生物暂不发送专用装备元数据。
+		if m.Kind == mobPig {
+			s.broadcastToNearby(dim, pigSaddleMetadata(id, true), x, z, s.playerSnapshot())
+		}
 		return true
 	}
 	if m.Passenger != nil {

@@ -334,6 +334,44 @@ func TestPigSaddleMountMoveDismount(t *testing.T) {
 	instance.entityMu.Unlock()
 }
 
+// TestHorseRiding 验证马/骆驼等可骑乘生物复用猪的简化鞍/座位路径。
+func TestHorseRiding(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "HorseRider")
+	defer conn.Close()
+	player := findSession(t, instance, "HorseRider")
+	px, py, pz, _, _ := player.playerPosition()
+	horse := instance.addMob(world.DimensionOverworld, mobHorse, px, py, pz)
+	if horse == nil {
+		t.Fatal("无法生成马")
+	}
+	player.inventory.Set(item.SlotHotbarStart, testStack(t, "minecraft:saddle", 1))
+	if !instance.tryPigInteraction(player, horse.ID) {
+		t.Fatal("给马上鞍失败")
+	}
+	if !instance.tryPigInteraction(player, horse.ID) {
+		t.Fatal("骑乘马失败")
+	}
+	instance.entityMu.Lock()
+	mounted := horse.Passenger == player
+	instance.entityMu.Unlock()
+	if !mounted || player.mountedVehicle.Load() != horse.ID {
+		t.Fatal("马坐骑状态错误")
+	}
+	instance.handleMoveVehicle(player, protocol.MoveVehicle{
+		X: horse.X + 1, Y: horse.Y, Z: horse.Z, Yaw: 0, Pitch: 0, OnGround: true,
+	})
+	instance.entityMu.Lock()
+	moved := horse.X
+	instance.entityMu.Unlock()
+	if math.Abs(moved-(px+1)) > 1e-9 {
+		t.Fatalf("马未随 Move Vehicle 移动：%v", moved)
+	}
+	instance.dismountVehicle(player)
+}
+
 // TestPigSaddleMetadata 验证猪鞍使用 Pig 的同步元数据索引 17（VarInt 0/1），
 // 否则客户端不会渲染鞍。
 func TestPigSaddleMetadata(t *testing.T) {

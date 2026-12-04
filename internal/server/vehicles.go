@@ -416,7 +416,7 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 	if v == nil {
 		// 猪等可骑乘生物：客户端同样用 Move Vehicle 包控制。
 		m := s.mobs[id]
-		if m == nil || m.Passenger != player || m.Kind != mobPig || !m.Saddle ||
+		if m == nil || m.Passenger != player || !isRideableMob(m.Kind) || !m.Saddle ||
 			m.Dim != player.dimensionID() {
 			s.entityMu.Unlock()
 			return

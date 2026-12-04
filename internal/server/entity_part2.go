@@ -516,7 +516,18 @@ func (s *Server) pickAquaticKind() (mobKind, bool) {
 	return mobCod, false
 }
 
-// mobBabyGrowTicks 是幼年生物成长为成年所需 tick（原版 BABY_START_AGE
+// isRideableMob 报告该生物是否支持鞍/骑乘。当前用统一的简化骑乘路径：
+// 猪、马、驴、骡、骆驼、骷髅马与僵尸马。
+func isRideableMob(kind mobKind) bool {
+	switch kind {
+	case mobPig, mobHorse, mobDonkey, mobMule, mobCamel, mobSkeletonHorse, mobZombieHorse:
+		return true
+	default:
+		return false
+	}
+}
+
+// mobBabyGrowTicks 是幼年生物成长为成年所需 tick（原版 BABY_START_AGE// mobBabyGrowTicks 是幼年生物成长为成年所需 tick（原版 BABY_START_AGE
 // 的绝对值：24000 tick = 20 分钟）。
 const mobBabyGrowTicks = 24000
 
