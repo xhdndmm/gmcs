@@ -6,18 +6,24 @@ package server
 
 import "gmcs/internal/world"
 
-// 床睡觉的最小实现：服务端只维护睡觉状态并跳过夜晚，不发送客户端躺床
-// 姿态（客户端由本地床交互表现）。原版要求所有玩家入睡；这里同样只在
-// 同维度所有已加入玩家都睡着后推进时间。
+// 床睡觉：服务端维护睡觉状态、床 occupied 状态并跳过夜晚；客户端躺床
+// 姿态仍由本地床交互表现。原版要求所有玩家入睡；这里同样只在同维度
+// 所有已加入玩家都睡着后推进时间。
 const sleepNightTicks = 100
 
 func (s *session) setSleeping(asleep bool) {
 	s.stateMu.Lock()
-	s.sleeping = asleep
+	var wakeBed *bedSpawnPoint
 	if !asleep {
+		wakeBed = s.sleepBed
+		s.sleepBed = nil
 		s.sleepTicks = 0
 	}
+	s.sleeping = asleep
 	s.stateMu.Unlock()
+	if wakeBed != nil && s.server != nil {
+		s.server.setBedOccupied(*wakeBed, false)
+	}
 }
 
 func (s *session) isSleeping() bool {
