@@ -792,6 +792,10 @@ func TestAllOfficialStructuresBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	endRouter, err := NewRouter(data, "minecraft:end", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
 	runtime, err := loadStructureRuntime()
 	if err != nil {
 		t.Fatal(err)
@@ -800,7 +804,7 @@ func TestAllOfficialStructuresBuild(t *testing.T) {
 		var start *structureStart
 		switch def.Type {
 		case "minecraft:end_city":
-			start = runtime.buildEndCity(4321, 0, 0, router)
+			start = runtime.buildEndCity(4321, 0, 0, endRouter)
 		case "minecraft:mineshaft":
 			start = runtime.buildMineshaft(4321, 0, 0, def, router)
 		case "minecraft:stronghold":
