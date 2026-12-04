@@ -464,6 +464,12 @@ func makePiece(runtime *structureRuntime, name string, template *structureTempla
 	template = runtime.applyProcessorList(template, processors, random)
 	piece := structurePiece{name: name, template: template, templateName: name, processors: processors, origin: [3]int{originX, originY, originZ}, rotation: rotation, mirror: mirror, size: transformedSize(template.Size, rotation)}
 	jigsaws := template.jigsawBlocks()
+	// 原版 StructurePoolElement.getShuffledJigsawBlocks 先按随机顺序打乱，
+	// 再按 selection_priority 稳定排序；随机消耗顺序会影响后续连接展开。
+	for i := len(jigsaws) - 1; i > 0; i-- {
+		j := random.nextIntBounded(i + 1)
+		jigsaws[i], jigsaws[j] = jigsaws[j], jigsaws[i]
+	}
 	sort.SliceStable(jigsaws, func(i, j int) bool {
 		return jigsaws[i].SelectionPriority > jigsaws[j].SelectionPriority
 	})
