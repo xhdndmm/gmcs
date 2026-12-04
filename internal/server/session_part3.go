@@ -152,7 +152,7 @@ func (s *session) runPlay() {
 	packets = append(packets, protocol.EncodeUpdateHealth(health, food, saturation))
 	// 玩家实体基础元数据：主手（当前只有右手）、吸收生命值与分数。
 	packets = append(packets,
-		protocol.EncodeEntityMetadataByte(s.entityID, protocol.EntityMetadataPlayerMainHandIndex, 1),
+		protocol.EncodeEntityMetadataHumanoidArm(s.entityID, protocol.EntityMetadataPlayerMainHandIndex, 1),
 		protocol.EncodeEntityMetadataFloat(s.entityID, protocol.EntityMetadataPlayerAbsorptionIndex, s.absorptionStatus()),
 		protocol.EncodeEntityMetadataVarInt(s.entityID, protocol.EntityMetadataPlayerScoreIndex, 0),
 	)

@@ -651,3 +651,31 @@ func TestEncodeEntityMetadataBlockState(t *testing.T) {
 		t.Fatalf("state = %d, err=%v", state, err)
 	}
 }
+
+func TestEncodeEntityMetadataHumanoidArm(t *testing.T) {
+	packet := EncodeEntityMetadataHumanoidArm(7, EntityMetadataPlayerMainHandIndex, 1)
+	offset := 0
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayPacketIDEntityMetadata {
+		t.Fatalf("metadata id = %#x (err=%v)", packetID, err)
+	}
+	_, offset, err = decodeVarIntAt(packet, offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if packet[offset] != EntityMetadataPlayerMainHandIndex {
+		t.Fatalf("metadata index = %d", packet[offset])
+	}
+	offset++
+	metaType, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || metaType != EntityMetadataHumanoidArmType {
+		t.Fatalf("metadata type = %d (err=%v), want %d", metaType, err, EntityMetadataHumanoidArmType)
+	}
+	arm, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || arm != 1 {
+		t.Fatalf("arm = %d (err=%v)", arm, err)
+	}
+	if offset >= len(packet) || packet[offset] != 0xFF {
+		t.Fatalf("terminator missing")
+	}
+}

@@ -232,8 +232,22 @@ const (
 // 2=sleeping 等，对应 1.21.11 Pose 枚举的协议序号）。
 const EntityMetadataPoseIndex = 6
 
-// EntityMetadataPlayerMainHandIndex 是玩家主手字段（索引 15，byte；0=左、1=右）。
+// EntityMetadataPlayerMainHandIndex 是玩家主手字段（索引 15）。
+// 1.21.11 的 HumanoidArm 是枚举序列化器（类型 38），不是 byte。
 const EntityMetadataPlayerMainHandIndex = 15
+
+// EntityMetadataHumanoidArmType 是 EntityDataSerializers.HUMANOID_ARM 的协议 ID。
+const EntityMetadataHumanoidArmType = 38
+
+// EncodeEntityMetadataHumanoidArm 编码玩家主手枚举元数据（0=左，1=右）。
+func EncodeEntityMetadataHumanoidArm(id int32, index uint8, arm int32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, EntityMetadataHumanoidArmType)
+	packet = AppendVarInt(packet, arm)
+	return append(packet, 0xFF)
+}
 
 // EntityMetadataPlayerAbsorptionIndex 是玩家吸收生命值字段（索引 17，float）。
 const EntityMetadataPlayerAbsorptionIndex = 17
