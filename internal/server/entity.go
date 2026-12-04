@@ -541,6 +541,10 @@ type mob struct {
 	// Split 防止死亡动画期间重复分裂。
 	Size  int
 	Split bool
+	// Saddle 表示猪已装备鞍（仅 mobPig 使用）。
+	Saddle bool
+	// Passenger 是坐在该生物上的玩家（当前用于可骑乘的猪）。
+	Passenger *session
 	// Equipment 是生物的 6 个装备槽（协议顺序；自然生成时随机装备）。
 	Equipment [protocol.EquipmentSlotCount]item.Stack
 	// EquipmentDropped 防止死亡后重复掉落装备。
@@ -889,6 +893,10 @@ func (s *Server) tickMobs(players []*session) {
 			if m.Dead {
 				continue
 			}
+		}
+		// 被玩家骑乘的生物冻结 AI；位置由 Move Vehicle 包驱动。
+		if m.Passenger != nil {
+			continue
 		}
 		// 寻找最近的玩家（含旁观者，用于反弃用检查）与最近的可攻击玩家（AI 目标）。
 		// 只有同维度的玩家可见/可攻击该生物。

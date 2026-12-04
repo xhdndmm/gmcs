@@ -271,3 +271,87 @@ func TestBoatPaddleStateAndReset(t *testing.T) {
 	}
 	instance.entityMu.Unlock()
 }
+
+func TestPigSaddleMountMoveDismount(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "PigRider")
+	defer conn.Close()
+	player := findSession(t, instance, "PigRider")
+	px, py, pz, _, _ := player.playerPosition()
+	pig := instance.addMob(world.DimensionOverworld, mobPig, px, py, pz)
+	if pig == nil {
+		t.Fatal("无法生成猪")
+	}
+	player.inventory.Set(item.SlotHotbarStart, testStack(t, "minecraft:saddle", 1))
+	if !instance.tryPigInteraction(player, pig.ID) {
+		t.Fatal("给猪上鞍失败")
+	}
+	instance.entityMu.Lock()
+	saddled := pig.Saddle
+	instance.entityMu.Unlock()
+	if !saddled {
+		t.Fatal("猪未记录鞍")
+	}
+	if !instance.tryPigInteraction(player, pig.ID) {
+		t.Fatal("骑乘猪失败")
+	}
+	instance.entityMu.Lock()
+	mounted := pig.Passenger == player
+	instance.entityMu.Unlock()
+	if !mounted || player.mountedVehicle.Load() != pig.ID {
+		t.Fatal("猪坐骑状态错误")
+	}
+	instance.handleMoveVehicle(player, protocol.MoveVehicle{
+		X: pig.X + 1, Y: pig.Y, Z: pig.Z, Yaw: 0, Pitch: 0, OnGround: true,
+	})
+	instance.entityMu.Lock()
+	moved := pig.X
+	instance.entityMu.Unlock()
+	if math.Abs(moved-(px+1)) > 1e-9 {
+		t.Fatalf("猪未随 Move Vehicle 移动：%v", moved)
+	}
+	instance.dismountVehicle(player)
+	instance.entityMu.Lock()
+	if pig.Passenger != nil {
+		instance.entityMu.Unlock()
+		t.Fatal("下猪后仍保留乘客")
+	}
+	instance.entityMu.Unlock()
+}
+
+func TestPigSaddlePersists(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "SaddleSaver")
+	defer conn.Close()
+	pig := instance.addMob(world.DimensionOverworld, mobPig, 8.5, 64, 8.5)
+	if pig == nil {
+		t.Fatal("无法生成猪")
+	}
+	instance.entityMu.Lock()
+	pig.Saddle = true
+	instance.entityMu.Unlock()
+	if err := instance.saveEntities(); err != nil {
+		t.Fatal(err)
+	}
+	instance.entityMu.Lock()
+	clear(instance.mobs)
+	instance.entityMu.Unlock()
+	if err := instance.loadEntitiesFor(world.DimensionOverworld); err != nil {
+		t.Fatal(err)
+	}
+	instance.entityMu.Lock()
+	found := false
+	for _, m := range instance.mobs {
+		if m.Kind == mobPig && m.Saddle {
+			found = true
+		}
+	}
+	instance.entityMu.Unlock()
+	if !found {
+		t.Fatal("猪鞍未持久化")
+	}
+}

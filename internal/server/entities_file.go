@@ -209,6 +209,8 @@ type mobRecord struct {
 	EggTicks int `json:"egg_ticks,omitempty"`
 	// Size 是岩浆怪/史莱姆体型（原版 Size）。
 	Size int `json:"size,omitempty"`
+	// Saddle 是猪是否已装备鞍。
+	Saddle bool `json:"saddle,omitempty"`
 	// Equipment 是生物装备槽（协议顺序 0–5）。
 	Equipment []playerItem `json:"equipment,omitempty"`
 }
@@ -280,6 +282,7 @@ func (s *Server) saveEntities() error {
 			BreedCooldown: m.BreedCooldown,
 			EggTicks:      m.EggTicks,
 			Size:          m.Size,
+			Saddle:        m.Saddle,
 			Equipment:     storedMobEquipment(m),
 		})
 	}
@@ -494,6 +497,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		if kind == mobChicken {
 			m.EggTicks = clampStoredInt(record.EggTicks, 1, mobChickenEggMaxTicks)
+		}
+		if kind == mobPig {
+			m.Saddle = record.Saddle
 		}
 		for _, stored := range record.Equipment {
 			if stored.Slot < 0 || stored.Slot >= protocol.EquipmentSlotCount || stored.Count <= 0 {

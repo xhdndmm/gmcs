@@ -41,12 +41,65 @@ func mobFoodTag(kind mobKind) string {
 	}
 }
 
+// tryPigInteraction 处理给猪上鞍或骑乘已上鞍的猪。
+// 返回 true 表示本次交互已被消费，不再走食物/繁殖逻辑。
+func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
+	if player.sneaking || player.mountedVehicle.Load() != 0 {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	slot := player.selectedHotbarSlot()
+	s.entityMu.Lock()
+	m := s.mobs[targetID]
+	if m == nil || m.Dead || m.Kind != mobPig || m.Dim != player.dimensionID() ||
+		math.Hypot(px-m.X, pz-m.Z) > 4 || math.Abs(py-m.Y) > 3 {
+		s.entityMu.Unlock()
+		return false
+	}
+	if !m.Saddle {
+		held := player.inventory.Get(slot)
+		if !isItem(held, "minecraft:saddle") {
+			s.entityMu.Unlock()
+			return false
+		}
+		m.Saddle = true
+		s.entityMu.Unlock()
+		if player.gameModeID() != uint8(config.GameModeCreative) {
+			held.Count--
+			if held.Count <= 0 {
+				held = item.Empty()
+			}
+			player.inventory.Set(slot, held)
+			player.syncInventorySlot(slot)
+		}
+		return true
+	}
+	if m.Passenger != nil {
+		s.entityMu.Unlock()
+		return false
+	}
+	m.Passenger = player
+	player.mountedVehicle.Store(m.ID)
+	player.vehicleInput.Store(0)
+	id, dim, x, y, z, yaw := m.ID, m.Dim, m.X, m.Y, m.Z, m.Yaw
+	s.entityMu.Unlock()
+	player.setPlayerPosition(x, y+0.6, z, yaw, player.pitchOrZero())
+	packet := protocol.EncodeSetPassengers(id, []int32{player.entityID})
+	player.tryWrite(packet)
+	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	return true
+}
+
 // handleInteract 处理 Interact 包的交互动作（非攻击）。
 func (s *Server) handleInteract(player *session, details protocol.InteractDetails) {
 	if player.isDead() || details.Action == protocol.InteractActionAttack {
 		return
 	}
 	if player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
+	// 猪：空手骑乘已上鞍的猪；手持鞍时先上鞍。
+	if s.tryPigInteraction(player, details.TargetID) {
 		return
 	}
 	// 箱子船右键优先打开库存；普通船/矿车右键骑乘（允许空手）。

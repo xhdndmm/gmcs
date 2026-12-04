@@ -262,11 +262,52 @@ func (s *session) pitchOrZero() float32 {
 	return pitch
 }
 
+// dismountMob 让玩家离开可骑乘生物（当前为猪）；不是该生物的乘客时返回 false。
+func (s *Server) dismountMob(player *session, id int32) bool {
+	s.entityMu.Lock()
+	m := s.mobs[id]
+	var dim world.Dimension
+	var x, y, z float64
+	var yaw float32
+	if m == nil || m.Passenger != player {
+		s.entityMu.Unlock()
+		return false
+	}
+	m.Passenger = nil
+	dim, x, y, z, yaw = m.Dim, m.X, m.Y, m.Z, m.Yaw
+	s.entityMu.Unlock()
+	player.setPlayerPosition(x, y+0.7, z, yaw, 0)
+	player.resyncPosition()
+	packet := protocol.EncodeSetPassengers(id, nil)
+	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	return true
+}
+
+// clearMobPassenger 在玩家死亡/断线时清理猪的座位。
+func (s *Server) clearMobPassenger(player *session, id int32) bool {
+	s.entityMu.Lock()
+	m := s.mobs[id]
+	if m == nil || m.Passenger != player {
+		s.entityMu.Unlock()
+		return false
+	}
+	m.Passenger = nil
+	dim, x, z := m.Dim, m.X, m.Z
+	s.entityMu.Unlock()
+	packet := protocol.EncodeSetPassengers(id, nil)
+	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	return true
+}
+
 // clearVehiclePassenger 在玩家死亡/断开时清理座位，但不向已断开的客户端
 // 发送回拉包；载具本身保留，其他玩家会收到空的 Set Passengers。
 func (s *Server) clearVehiclePassenger(player *session) {
 	id := player.mountedVehicle.Swap(0)
 	if id == 0 {
+		return
+	}
+	player.vehicleInput.Store(0)
+	if s.clearMobPassenger(player, id) {
 		return
 	}
 	s.entityMu.Lock()
@@ -284,7 +325,6 @@ func (s *Server) clearVehiclePassenger(player *session) {
 	if v == nil {
 		return
 	}
-	player.vehicleInput.Store(0)
 	s.broadcastPaddles(dim, id, x, z, false, false)
 	packet := protocol.EncodeSetPassengers(id, nil)
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
@@ -294,6 +334,10 @@ func (s *Server) clearVehiclePassenger(player *session) {
 func (s *Server) dismountVehicle(player *session) {
 	id := player.mountedVehicle.Swap(0)
 	if id == 0 {
+		return
+	}
+	player.vehicleInput.Store(0)
+	if s.dismountMob(player, id) {
 		return
 	}
 	s.entityMu.Lock()
@@ -312,7 +356,6 @@ func (s *Server) dismountVehicle(player *session) {
 	if v == nil {
 		return
 	}
-	player.vehicleInput.Store(0)
 	s.broadcastPaddles(dim, id, x, z, false, false)
 	player.setPlayerPosition(x, y+0.7, z, yaw, 0)
 	player.resyncPosition()
@@ -370,7 +413,27 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 	}
 	s.entityMu.Lock()
 	v := s.vehicles[id]
-	if v == nil || v.Passenger != player || v.Dim != player.dimensionID() {
+	if v == nil {
+		// 猪等可骑乘生物：客户端同样用 Move Vehicle 包控制。
+		m := s.mobs[id]
+		if m == nil || m.Passenger != player || m.Kind != mobPig || !m.Saddle ||
+			m.Dim != player.dimensionID() {
+			s.entityMu.Unlock()
+			return
+		}
+		if math.Hypot(move.X-m.X, move.Z-m.Z) > maxMoveDistance {
+			s.entityMu.Unlock()
+			player.resyncPosition()
+			return
+		}
+		m.X, m.Y, m.Z, m.Yaw, m.Pitch = move.X, move.Y, move.Z, move.Yaw, move.Pitch
+		dim, x, z := m.Dim, m.X, m.Z
+		s.entityMu.Unlock()
+		player.setPlayerPosition(move.X, move.Y+mountedMobSeatHeight, move.Z, move.Yaw, move.Pitch)
+		s.broadcastToNearby(dim, protocol.EncodeMoveVehicle(move.X, move.Y, move.Z, move.Yaw, move.Pitch, move.OnGround), x, z, s.playerSnapshot())
+		return
+	}
+	if v.Passenger != player || v.Dim != player.dimensionID() {
 		s.entityMu.Unlock()
 		return
 	}
@@ -449,6 +512,7 @@ const (
 	minecartMinRollSpeed  = 0.02
 	minecartRailHeight    = 0.0625
 	maxBoatSpeed          = 0.4
+	mountedMobSeatHeight  = 0.6
 )
 
 // railShapeAxes 解析直轨/坡道的运动轴与坡道朝向。
