@@ -228,7 +228,22 @@ func (s *Server) tickRepeater(w *world.World, dim world.Dimension, pos [3]int, s
 // 比较器
 // ---------------------------------------------------------------------------
 
-// comparatorInputSignal 返回比较器的背面输入（原版 ComparatorBlock.getInputSignal）：
+// itemFrameAnalogSignal 返回指定展示框的比较器输出。当前没有保存展示框
+// rotation，按原版“有物品输出 rotation+1”的下界返回 1；空展示框为 0。
+func (s *Server) itemFrameAnalogSignal(dim world.Dimension, pos [3]int) int {
+	s.entityMu.Lock()
+	defer s.entityMu.Unlock()
+	for _, frame := range s.frames {
+		if frame != nil && frame.Dim == dim &&
+			int(frame.X) == pos[0] && int(frame.Y) == pos[1] && int(frame.Z) == pos[2] &&
+			frame.ItemID != 0 {
+			return 1
+		}
+	}
+	return 0
+}
+
+// comparatorInputSignal 返回比较器的背面输入// comparatorInputSignal 返回比较器的背面输入（原版 ComparatorBlock.getInputSignal）：
 // 基础值来自 DiodeBlock.getInputSignal（facing 侧方块的发射值 + 线 power）；
 // 若 facing 侧是容器则改为读取其填充度；若 facing 侧是导体方块，则再读取
 // 其后方一格的容器/展示框信号。
@@ -241,6 +256,11 @@ func (s *Server) comparatorInputSignal(w *world.World, pos [3]int, state uint16)
 	signal := s.diodeInputPower(w, pos, facing)
 	back := offsetDir(pos, facing)
 	backState := s.blockIfLoaded(w, back)
+	if signal < 15 {
+		if frame := s.itemFrameAnalogSignal(w.Dimension(), back); frame > signal {
+			signal = frame
+		}
+	}
 	if s.hasAnalogOutputSignal(backState) {
 		signal = s.containerAnalogSignal(w, back)
 		return signal
