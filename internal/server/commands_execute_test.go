@@ -91,6 +91,26 @@ func TestExecuteAtAndEntitySelectorKillTeleport(t *testing.T) {
 	}
 }
 
+func TestKillEntitySelectorItem(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	stack, err := item.FromName("minecraft:stone", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.setPlayerPosition(4.5, 100, 4.5, 0, 0)
+	itemEntity := instance.spawnItem(world.DimensionOverworld, stack, 4, 100, 4, 0, 0, 0, 0)
+	if itemEntity == nil {
+		t.Fatal("spawnItem returned nil")
+	}
+	instance.handleCommand(player, "/kill @e[type=item,distance=..8]")
+	instance.entityMu.Lock()
+	_, exists := instance.items[itemEntity.ID]
+	instance.entityMu.Unlock()
+	if exists {
+		t.Fatal("item entity still exists after /kill @e[type=item]")
+	}
+}
+
 func TestExecuteAsPlayerEntitySelector(t *testing.T) {
 	instance, player, _ := newExecuteTestServer(t)
 	player.uuid = [16]byte{9}
