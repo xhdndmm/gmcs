@@ -782,3 +782,66 @@ func TestRemainingCustomStructureBuilders(t *testing.T) {
 		}
 	}
 }
+
+func TestAllOfficialStructuresBuild(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, def := range runtime.defs {
+		var start *structureStart
+		switch def.Type {
+		case "minecraft:end_city":
+			start = runtime.buildEndCity(4321, 0, 0, router)
+		case "minecraft:mineshaft":
+			start = runtime.buildMineshaft(4321, 0, 0, def, router)
+		case "minecraft:stronghold":
+			start = runtime.buildStronghold(4321, 0, 0, router)
+		case "minecraft:fortress":
+			start = runtime.buildFortress(4321, 0, 0, def, router)
+		case "minecraft:nether_fossil":
+			start = runtime.buildNetherFossil(4321, 0, 0)
+		case "minecraft:ruined_portal":
+			start = runtime.buildRuinedPortal(4321, 0, 0, router)
+		case "minecraft:buried_treasure":
+			start = runtime.buildBuriedTreasure(4321, 0, 0)
+		case "minecraft:shipwreck":
+			start = runtime.buildShipwreck(4321, 0, 0, router)
+		case "minecraft:igloo":
+			start = runtime.buildIgloo(4321, 0, 0, router)
+		case "minecraft:woodland_mansion":
+			start = runtime.buildWoodlandMansion(4321, 0, 0, router)
+		case "minecraft:desert_pyramid":
+			start = runtime.buildDesertPyramid(4321, 0, 0, router)
+		case "minecraft:jungle_temple":
+			start = runtime.buildJungleTemple(4321, 0, 0, router)
+		case "minecraft:ocean_monument":
+			start = runtime.buildOceanMonument(4321, 0, 0, router)
+		case "minecraft:ocean_ruin":
+			start = runtime.buildOceanRuin(4321, 0, 0, router)
+		case "minecraft:swamp_hut":
+			start = runtime.buildSwampHut(4321, 0, 0, router)
+		default:
+			// 通用 jigsaw：具体变体是否在原点被选中取决于群系/权重；
+			// 这里检查结构定义和起点池已解析，实际生成由建筑参考测试覆盖。
+			if def.Type == "minecraft:jigsaw" {
+				if def.StartPool == "" {
+					t.Fatalf("jigsaw 结构 %s 缺少 start_pool", name)
+				}
+				continue
+			}
+			t.Fatalf("结构 %s 的类型 %s 没有生成器", name, def.Type)
+		}
+		if start == nil || len(start.pieces) == 0 {
+			t.Fatalf("结构 %s (%s) 无法生成", name, def.Type)
+		}
+	}
+}
