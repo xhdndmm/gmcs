@@ -40,7 +40,9 @@
   - 详见 `STRUCTURE_AUDIT.md`
 - [~] **WG-06 村庄 16 区块参考残差归零**
   - 当前：`12,671 / 1,572,864`
-- [ ] **WG-07 定位村庄 bell 缺失**
+- [~] **WG-07 定位村庄 bell 位置偏移**
+  - 参考抽查：官方 bell (-2172,73,1170)；gmcs (-2161,74,1182)
+  - 详见 `WORLDGEN_AUDIT.md`
 - [~] **WG-08 jigsaw 展开顺序对齐**
   - `selection_priority`、池权重、失败重试
 - [~] **WG-09 起点高度与 `project_start_to_heightmap` 对齐**
