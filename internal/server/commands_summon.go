@@ -12,7 +12,7 @@ import (
 )
 
 // handleSummonCommand 实现 /summon <entity> [x y z]。
-func (s *Server) handleSummonCommand(player *session, argument string) {
+func (s *Server) handleSummonCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) != 1 && len(fields) != 4 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/summon <实体> [x y z]"))
@@ -32,9 +32,9 @@ func (s *Server) handleSummonCommand(player *session, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat("不支持的实体：" + fields[0]))
 		return
 	}
-	x, y, z, _, _ := player.playerPosition()
+	x, y, z := source.x, source.y, source.z
 	if len(fields) == 4 {
-		bx, by, bz, err := commandBlockPosition(player, fields[1], fields[2], fields[3])
+		bx, by, bz, err := commandBlockPositionFrom(source, fields[1], fields[2], fields[3])
 		if err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
 			return
@@ -45,7 +45,7 @@ func (s *Server) handleSummonCommand(player *session, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat("Y 坐标超出世界范围。"))
 		return
 	}
-	m := s.addMob(player.dimensionID(), kind, x, y, z)
+	m := s.addMob(source.dim, kind, x, y, z)
 	if m == nil {
 		player.tryWrite(protocol.EncodeSystemChat("生成实体失败。"))
 		return

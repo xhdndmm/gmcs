@@ -15,13 +15,13 @@ import (
 
 // handleEffectCommand 实现 /effect give|clear，target 支持玩家名与
 // @p/@a/@r/@s 目标选择器（多个目标会逐个应用）。
-func (s *Server) handleEffectCommand(player *session, argument string) {
+func (s *Server) handleEffectCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(strings.ToLower(argument))
 	if len(fields) < 2 || len(fields) > 5 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give <玩家> <效果> [秒] [等级] | /effect clear <玩家> [效果]"))
 		return
 	}
-	targets, err := s.resolveCommandTargets(player, fields[1])
+	targets, err := s.resolveCommandTargetsFrom(player, source, fields[1])
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return

@@ -9,12 +9,33 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"gmcs/internal/world"
 )
 
+// commandSource 是一次命令执行的坐标/朝向/维度上下文。
+// 普通命令由执行者构造；/execute 可以替换位置、朝向、维度或执行者。
+type commandSource struct {
+	x, y, z    float64
+	yaw, pitch float32
+	dim        world.Dimension
+}
+
+func commandSourceForSession(player *session) commandSource {
+	x, y, z, yaw, pitch := player.playerPosition()
+	return commandSource{x: x, y: y, z: z, yaw: yaw, pitch: pitch, dim: player.dimensionID()}
+}
+
 // parseCommandPosition 解析原版命令坐标：绝对坐标、~ 相对坐标与 ^ 局部坐标。
-// 三个分量可以混用；局部坐标以玩家脚部位置与 yaw/pitch 为基准。
+// 三个分量可以混用；局部坐标以来源脚部位置与 yaw/pitch 为基准。
 func parseCommandPosition(player *session, xText, yText, zText string) (float64, float64, float64, error) {
-	px, py, pz, yaw, pitch := player.playerPosition()
+	return parseCommandPositionFrom(commandSourceForSession(player), xText, yText, zText)
+}
+
+// parseCommandPositionFrom 使用指定命令来源解析坐标。
+func parseCommandPositionFrom(source commandSource, xText, yText, zText string) (float64, float64, float64, error) {
+	px, py, pz := source.x, source.y, source.z
+	yaw, pitch := source.yaw, source.pitch
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180
 	forward := [3]float64{

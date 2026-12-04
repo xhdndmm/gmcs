@@ -18,18 +18,18 @@ const fillMaxVolume = 32768
 
 // handleFillCommand 实现 /fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态>
 // [keep|replace|destroy|hollow|outline]。
-func (s *Server) handleFillCommand(player *session, argument string) {
+func (s *Server) handleFillCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) < 7 || len(fields) > 8 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy]"))
 		return
 	}
-	x1, y1, z1, err := commandBlockPosition(player, fields[0], fields[1], fields[2])
+	x1, y1, z1, err := commandBlockPositionFrom(source, fields[0], fields[1], fields[2])
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
 		return
 	}
-	x2, y2, z2, err := commandBlockPosition(player, fields[3], fields[4], fields[5])
+	x2, y2, z2, err := commandBlockPositionFrom(source, fields[3], fields[4], fields[5])
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
 		return

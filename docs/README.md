@@ -90,15 +90,16 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/gamerule [规则] [值]` | 查看/设置已实现的游戏规则（等级 2） |
 | `/xp add|set|query [数量] [目标]` | 增加/设置/查询经验值，目标支持玩家名与选择器（等级 2） |
 | `/experience add|set|query [数量] [玩家]` | `/xp` 的原版别名（等级 2） |
-| `/clear [目标]` | 清空物品栏，目标支持玩家名与选择器（等级 2） |
+| `/clear [目标] [物品\|*] [最大数量]` | 清空物品栏或指定物品；目标支持玩家名与选择器（等级 2） |
 | `/kick <目标>` | 踢出在线玩家，目标支持玩家名与选择器（等级 3） |
-| `/kill [目标]` | 击杀玩家（走正常死亡流程），目标支持玩家名与选择器（等级 3） |
+| `/kill [目标]` | 击杀玩家或 `@e` 匹配的生物/掉落物；玩家走正常死亡流程（等级 3） |
+| `/execute as\|at\|positioned\|rotated ... run <命令>` | 改变命令执行者/位置/朝向/维度后执行；`as` 支持玩家，`at` 支持玩家/生物/掉落物（等级 2） |
 | `/dimension <overworld\|the_nether\|the_end>` | 传送到目标维度出生点（等级 3） |
 | `/save-all` | 立即保存全部已加载世界（等级 3） |
 
 >命令补全（Tab）覆盖命令名、`/gamemode`/`/time`/`/weather`/`/dimension` 参数与玩家目标（在线玩家名及 `@p`/`@a`/`@r`/`@s`），聊天输入时还会补全在线玩家名；
 `ops` 名单项支持 `name`（等价 4 级）或 `name:level`（1–4 级），命令树按玩家等级过滤并在执行时再次校验
-（`/say`、`/gamemode`、`/setblock`、`/fill`、`/summon`、`/effect`、`/enchant`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear` 需 2 级，
+（`/say`、`/gamemode`、`/setblock`、`/fill`、`/summon`、`/effect`、`/enchant`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear`、`/execute` 需 2 级，
 `/kick`、`/kill`、`/dimension`、`/save-all` 需 3 级；`/help`、`/list`、`/spawn` 所有玩家可用）。
 也可以不改 `ops`，而在 `permissions` 中按玩家授予权限节点（如
 `"permissions": {"Alice": "gmcs.command.gamemode", "*": "gmcs.command.spawn"}`）：

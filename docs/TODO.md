@@ -236,10 +236,12 @@
 - [ ] 列出所有“已接收但未完整解析”的 serverbound 包
 - [ ] 区块批处理按客户端回报速率限流
 - [~] 命令 Brigadier 语法（本批已补：引号/反斜杠转义；`@p/@a/@r/@s` 与
-      `distance/limit/sort/type/name` 过滤；`~`/`^` 坐标；Declare Commands
-      实体/方块/物品/维度参数类型与属性；根因未覆盖 `@e`、完整参数范围与
-      原版逐条错误消息）
-- [ ] `/locate`、`/data`、`/execute` 等常用管理命令按需补齐
+      `@e` 的 `distance/limit/sort/type/name` 过滤；`~`/`^` 坐标；`/execute`
+      的 `as/at/positioned/rotated/run` 链；`/clear` 物品过滤与数量；
+      Declare Commands 实体/方块/物品/维度参数类型与属性；未覆盖其他实体
+      （箭矢/载具/经验球）、完整参数范围与原版逐条错误消息）
+- [~] `/execute` 核心已实现；`/locate`、`/data`、`/scoreboard` 等常用管理
+      命令待补齐
 - [ ] 权限节点/OP 等级与命令树过滤保持一致
 - [ ] 正版聊天会话公钥签名与在线客户端对测
 - [ ] 版本升级清单：协议号、注册表、数据生成器、资源包格式
@@ -355,7 +357,9 @@ vancmp 参数：
   对齐，村庄与树木参考残差已记录。
 - 命令：Brigadier 风格引号/转义词法、`@p/@a/@r/@s` 目标选择器与距离/数量/排序
   过滤、`~`/`^` 坐标、实体/方块/物品/维度参数类型声明；`/say` 支持引号消息；
-  `/enchant` 支持目标选择器，`/fill` 支持 hollow/outline。
+  `/enchant` 支持目标选择器，`/fill` 支持 hollow/outline；新增 `/execute`
+  核心链（`as/at/positioned/rotated/run`）、`@e` 玩家/生物/掉落物选择器、
+  `/clear` 物品过滤与数量。
 - 小型兼容：猪鞍同步元数据（Pig 索引 17）、瓶子草覆盖高草/大型蕨双格、
   床 occupied 与 Pose 元数据同步、充能苦力怕头颅与骷髅射杀苦力怕的唱片掉落、
   海豚自然生成候选、原版额外生物战利品、细雪/喷溅水瓶灭火、不死图腾、

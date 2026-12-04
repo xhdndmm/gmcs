@@ -27,7 +27,7 @@ import (
 //
 // 与原版 /setblock 的 replace 模式一样不产生掉落；新方块不会创建方块实体，
 // 旧方块实体数据会被清除。该命令主要用于本地测试。
-func (s *Server) handleSetBlockCommand(player *session, argument string) {
+func (s *Server) handleSetBlockCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) < 4 || len(fields) > 5 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/setblock <x> <y> <z> <方块状态> [replace|keep|destroy]"))
@@ -41,7 +41,7 @@ func (s *Server) handleSetBlockCommand(player *session, argument string) {
 			return
 		}
 	}
-	x, y, z, err := commandBlockPosition(player, fields[0], fields[1], fields[2])
+	x, y, z, err := commandBlockPositionFrom(source, fields[0], fields[1], fields[2])
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
 		return
@@ -113,7 +113,12 @@ func (s *Server) handleSetBlockCommand(player *session, argument string) {
 
 // commandBlockPosition 解析三个方块坐标，支持绝对、~ 相对与 ^ 局部坐标。
 func commandBlockPosition(player *session, xText, yText, zText string) (int, int, int, error) {
-	x, y, z, err := parseCommandPosition(player, xText, yText, zText)
+	return commandBlockPositionFrom(commandSourceForSession(player), xText, yText, zText)
+}
+
+// commandBlockPositionFrom 使用指定命令来源解析方块坐标。
+func commandBlockPositionFrom(source commandSource, xText, yText, zText string) (int, int, int, error) {
+	x, y, z, err := parseCommandPositionFrom(source, xText, yText, zText)
 	if err != nil {
 		return 0, 0, 0, err
 	}

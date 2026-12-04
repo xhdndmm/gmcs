@@ -152,7 +152,7 @@ func TestGivePotionComponentCarriesPotionID(t *testing.T) {
 	player.server = instance
 	player.writer = &bytes.Buffer{}
 
-	instance.handleGiveCommand(player, `minecraft:potion[potion_contents={potion:"minecraft:regeneration"}]`)
+	instance.handleGiveCommand(player, commandSourceForSession(player), `minecraft:potion[potion_contents={potion:"minecraft:regeneration"}]`)
 	found := false
 	for slot := 0; slot < 36; slot++ {
 		stack := player.inventory.Get(slot)

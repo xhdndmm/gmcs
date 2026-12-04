@@ -24,6 +24,12 @@ import (
 // [type=player] 与 [name=玩家名] 过滤。@e 需要完整实体目标支持，
 // 当前返回明确错误而不是静默匹配玩家。
 func (s *Server) resolveCommandTargets(source *session, text string) ([]*session, error) {
+	return s.resolveCommandTargetsFrom(source, commandSourceForSession(source), text)
+}
+
+// resolveCommandTargetsFrom 使用显式命令来源解析玩家目标；
+// 供 /execute positioned/at 后的 distance/nearest 过滤使用。
+func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source commandSource, text string) ([]*session, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, fmt.Errorf("缺少目标")
@@ -112,11 +118,11 @@ func (s *Server) resolveCommandTargets(source *session, text string) ([]*session
 		if nameOnly != "" && !strings.EqualFold(candidate.name, nameOnly) {
 			continue
 		}
-		sx, sy, sz, _, _ := source.playerPosition()
+		sx, sy, sz := source.x, source.y, source.z
 		cx, cy, cz, _, _ := candidate.playerPosition()
 		distance := math.Hypot(math.Hypot(cx-sx, cy-sy), cz-sz)
 		if kind == 'p' || kind == 'r' || !math.IsInf(maxDist, 1) || minDist > 0 {
-			if candidate.dimensionID() != source.dimensionID() {
+			if candidate.dimensionID() != source.dim {
 				continue
 			}
 		}
@@ -130,8 +136,7 @@ func (s *Server) resolveCommandTargets(source *session, text string) ([]*session
 	nearest := func(a, b *session) bool {
 		ax, ay, az, _, _ := a.playerPosition()
 		bx, by, bz, _, _ := b.playerPosition()
-		sx, sy, sz, _, _ := source.playerPosition()
-		return math.Hypot(math.Hypot(ax-sx, ay-sy), az-sz) < math.Hypot(math.Hypot(bx-sx, by-sy), bz-sz)
+		return math.Hypot(math.Hypot(ax-source.x, ay-source.y), az-source.z) < math.Hypot(math.Hypot(bx-source.x, by-source.y), bz-source.z)
 	}
 	if sortMode == "" {
 		switch kind {
@@ -158,7 +163,7 @@ func (s *Server) resolveCommandTargets(source *session, text string) ([]*session
 	case 's':
 		found := false
 		for _, candidate := range joined {
-			if candidate == source {
+			if candidate == sourceSession {
 				joined = []*session{candidate}
 				found = true
 				break

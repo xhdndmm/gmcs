@@ -20,12 +20,22 @@ func commandArguments(name string) []protocol.CommandArg {
 	lit := func(name string, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
 		return protocol.CommandArg{Name: name, Literal: true, Executable: executable, Children: children}
 	}
+	greedy := func(name string) protocol.CommandArg {
+		return protocol.CommandArg{Name: name, Parser: protocol.BrigadierStringParser, Greedy: true, Executable: true}
+	}
 	entity := func(single, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
 		flags := byte(2) // players, multiple
 		if single {
 			flags = 3 // players, single
 		}
 		return protocol.CommandArg{Name: "targets", Parser: protocol.EntityParser, Executable: executable, Properties: []byte{flags}, Children: children}
+	}
+	entityAny := func(single, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
+		flags := byte(0) // all entities, multiple
+		if single {
+			flags = 1 // all entities, single
+		}
+		return protocol.CommandArg{Name: "entities", Parser: protocol.EntityParser, Executable: executable, Properties: []byte{flags}, Children: children}
 	}
 	switch name {
 	case "help":
@@ -75,19 +85,28 @@ func commandArguments(name string) []protocol.CommandArg {
 			lit("clear", false, entity(false, true), str("effect", true)),
 		}
 	case "tp":
-		return []protocol.CommandArg{entity(false, true),
+		return []protocol.CommandArg{entityAny(false, true),
 			entity(true, true),
 			arg("location", protocol.Vec3Parser, true,
 				arg("rotation", protocol.RotationParser, true)),
 		}
 	case "clear":
-		return []protocol.CommandArg{entity(false, true)}
+		return []protocol.CommandArg{entity(false, true, str("item", true, str("count", true)))}
 	case "kill":
-		return []protocol.CommandArg{entity(false, true)}
+		return []protocol.CommandArg{entityAny(false, true)}
 	case "kick":
 		return []protocol.CommandArg{entity(false, true)}
 	case "dimension":
 		return []protocol.CommandArg{arg("dimension", protocol.DimensionParser, true)}
+	case "execute":
+		run := lit("run", false, greedy("command"))
+		return []protocol.CommandArg{
+			lit("run", false, greedy("command")),
+			lit("as", false, entity(false, false, run)),
+			lit("at", false, entityAny(false, false, run)),
+			lit("positioned", false, str("x", false, str("y", false, str("z", false, run)))),
+			lit("rotated", false, str("yaw", false, str("pitch", false, run))),
+		}
 	}
 	return nil
 }
