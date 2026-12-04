@@ -251,8 +251,8 @@ func TestMobKindsTableValid(t *testing.T) {
 			t.Errorf("hostile mob %v needs a follow range", stats.name)
 		}
 	}
-	if mobKindCount != 53 {
-		t.Fatalf("expected 53 mob kinds, got %d", mobKindCount)
+	if mobKindCount != 78 {
+		t.Fatalf("expected 78 mob kinds, got %d", mobKindCount)
 	}
 }
 
@@ -467,5 +467,23 @@ func TestExplosionDamagesMobsAndItems(t *testing.T) {
 	}
 	if vel == initialVel {
 		t.Fatal("drop near the explosion was not knocked back")
+	}
+}
+
+// TestAllMobKindsHaveRegistryIDs 验证新增实体都能从 1.21.11 静态注册表
+// 解析到 entity_type ID；缺项会导致该生物无法生成/同步。
+func TestAllMobKindsHaveRegistryIDs(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	for kind := mobKind(0); kind < mobKindCount; kind++ {
+		if _, ok := instance.mobTypeIDs[kind]; !ok {
+			t.Errorf("mobKinds[%d] %s missing entity_type ID", kind, mobKinds[kind].name)
+		}
 	}
 }

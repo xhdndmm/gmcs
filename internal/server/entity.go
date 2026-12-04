@@ -196,6 +196,32 @@ const (
 	mobPanda
 	mobPolarBear
 	mobWolf
+	// 村庄/被动/骑乘/海洋扩展实体；追加在末尾，entities.json 按名称持久化。
+	mobVillager
+	mobWanderingTrader
+	mobCat
+	mobOcelot
+	mobParrot
+	mobBat
+	mobHorse
+	mobDonkey
+	mobMule
+	mobSkeletonHorse
+	mobZombieHorse
+	mobCamel
+	mobAllay
+	mobAxolotl
+	mobFrog
+	mobTadpole
+	mobTurtle
+	mobPufferfish
+	mobGuardian
+	mobSlime
+	mobMooshroom
+	mobSniffer
+	mobArmadillo
+	mobTraderLlama
+	mobArmorStand
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -233,7 +259,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobWolf + 1
+const mobKindCount mobKind = mobArmorStand + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -508,6 +534,131 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:wolf", health: 8, walkSpeed: 0.08, followRange: 24, damage: 3,
 		experience: 1, hurtSound: "minecraft:entity.wolf.hurt", deathSound: "minecraft:entity.wolf.death",
 		spawnWeight: 0,
+	},
+	mobVillager: {
+		name: "minecraft:villager", health: 20, walkSpeed: 0.05, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.villager.hurt", deathSound: "minecraft:entity.villager.death",
+		spawnWeight: 1, passive: true,
+	},
+	mobWanderingTrader: {
+		name: "minecraft:wandering_trader", health: 20, walkSpeed: 0.05, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.wandering_trader.hurt", deathSound: "minecraft:entity.wandering_trader.death",
+		spawnWeight: 1, passive: true,
+	},
+	mobCat: {
+		name: "minecraft:cat", health: 10, walkSpeed: 0.06, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.cat.hurt", deathSound: "minecraft:entity.cat.death",
+		spawnWeight: 8, passive: true, ageable: true,
+	},
+	mobOcelot: {
+		name: "minecraft:ocelot", health: 10, walkSpeed: 0.07, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.ocelot.hurt", deathSound: "minecraft:entity.ocelot.death",
+		spawnWeight: 8, passive: true, ageable: true,
+	},
+	mobParrot: {
+		name: "minecraft:parrot", health: 6, walkSpeed: 0.10, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.parrot.hurt", deathSound: "minecraft:entity.parrot.death",
+		spawnWeight: 5, passive: true, flying: true,
+	},
+	mobBat: {
+		name: "minecraft:bat", health: 6, walkSpeed: 0.10, followRange: 0, damage: 0,
+		experience: 0, hurtSound: "minecraft:entity.bat.hurt", deathSound: "minecraft:entity.bat.death",
+		spawnWeight: 10, passive: true, flying: true,
+	},
+	mobHorse: {
+		name: "minecraft:horse", health: 20, walkSpeed: 0.08, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.horse.hurt", deathSound: "minecraft:entity.horse.death",
+		spawnWeight: 5, passive: true, ageable: true,
+	},
+	mobDonkey: {
+		name: "minecraft:donkey", health: 20, walkSpeed: 0.07, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.donkey.hurt", deathSound: "minecraft:entity.donkey.death",
+		spawnWeight: 2, passive: true, ageable: true,
+	},
+	mobMule: {
+		name: "minecraft:mule", health: 20, walkSpeed: 0.07, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.mule.hurt", deathSound: "minecraft:entity.mule.death",
+		spawnWeight: 1, passive: true, ageable: true,
+	},
+	mobSkeletonHorse: {
+		name: "minecraft:skeleton_horse", health: 15, walkSpeed: 0.08, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.skeleton_horse.hurt", deathSound: "minecraft:entity.skeleton_horse.death",
+		spawnWeight: 1, passive: true,
+	},
+	mobZombieHorse: {
+		name: "minecraft:zombie_horse", health: 15, walkSpeed: 0.08, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.zombie_horse.hurt", deathSound: "minecraft:entity.zombie_horse.death",
+		spawnWeight: 1, passive: true,
+	},
+	mobCamel: {
+		name: "minecraft:camel", health: 32, walkSpeed: 0.06, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.camel.hurt", deathSound: "minecraft:entity.camel.death",
+		spawnWeight: 1, passive: true, ageable: true,
+	},
+	mobAllay: {
+		name: "minecraft:allay", health: 20, walkSpeed: 0.10, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.allay.hurt", deathSound: "minecraft:entity.allay.death",
+		spawnWeight: 1, passive: true, flying: true,
+	},
+	mobAxolotl: {
+		name: "minecraft:axolotl", health: 14, walkSpeed: 0.08, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.axolotl.hurt", deathSound: "minecraft:entity.axolotl.death",
+		spawnWeight: 5, passive: true, aquatic: true, ageable: true,
+	},
+	mobFrog: {
+		name: "minecraft:frog", health: 10, walkSpeed: 0.07, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.frog.hurt", deathSound: "minecraft:entity.frog.death",
+		spawnWeight: 5, passive: true, ageable: true,
+	},
+	mobTadpole: {
+		name: "minecraft:tadpole", health: 6, walkSpeed: 0.06, followRange: 0, damage: 0,
+		experience: 0, hurtSound: "minecraft:entity.tadpole.hurt", deathSound: "minecraft:entity.tadpole.death",
+		spawnWeight: 5, passive: true, aquatic: true,
+	},
+	mobTurtle: {
+		name: "minecraft:turtle", health: 30, walkSpeed: 0.05, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.turtle.hurt", deathSound: "minecraft:entity.turtle.death",
+		spawnWeight: 5, passive: true, aquatic: true, ageable: true,
+	},
+	mobPufferfish: {
+		name: "minecraft:pufferfish", health: 3, walkSpeed: 0.04, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.puffer_fish.hurt", deathSound: "minecraft:entity.puffer_fish.death",
+		spawnWeight: 5, passive: true, aquatic: true,
+	},
+	mobGuardian: {
+		name: "minecraft:guardian", health: 30, walkSpeed: 0.05, followRange: 24, damage: 4,
+		experience: 10, hurtSound: "minecraft:entity.guardian.hurt", deathSound: "minecraft:entity.guardian.death",
+		spawnWeight: 1, aquatic: true,
+	},
+	mobSlime: {
+		name: "minecraft:slime", health: 16, walkSpeed: 0.05, followRange: 24, damage: 2,
+		experience: 4, hurtSound: "minecraft:entity.slime.hurt", deathSound: "minecraft:entity.slime.death",
+		spawnWeight: 10,
+	},
+	mobMooshroom: {
+		name: "minecraft:mooshroom", health: 10, walkSpeed: 0.05, followRange: 0, damage: 0,
+		experience: 2, hurtSound: "minecraft:entity.cow.hurt", deathSound: "minecraft:entity.cow.death",
+		spawnWeight: 1, passive: true, ageable: true,
+	},
+	mobSniffer: {
+		name: "minecraft:sniffer", health: 14, walkSpeed: 0.05, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.sniffer.hurt", deathSound: "minecraft:entity.sniffer.death",
+		spawnWeight: 1, passive: true, ageable: true,
+	},
+	mobArmadillo: {
+		name: "minecraft:armadillo", health: 12, walkSpeed: 0.06, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.armadillo.hurt", deathSound: "minecraft:entity.armadillo.death",
+		spawnWeight: 1, passive: true, ageable: true,
+	},
+	mobTraderLlama: {
+		name: "minecraft:trader_llama", health: 30, walkSpeed: 0.055, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.llama.hurt", deathSound: "minecraft:entity.llama.death",
+		spawnWeight: 1, passive: true,
+	},
+	mobArmorStand: {
+		name: "minecraft:armor_stand", health: 20, walkSpeed: 0, followRange: 0, damage: 0,
+		experience: 0, hurtSound: "minecraft:entity.armor_stand.hit", deathSound: "minecraft:entity.armor_stand.hit",
+		spawnWeight: 1, passive: true, stationary: true,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，

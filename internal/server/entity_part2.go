@@ -451,7 +451,7 @@ func (s *Server) spawnLightAllowed(w *world.World, dim world.Dimension, x, y, z 
 // 生物（僵尸/骷髅/苦力怕/蜘蛛/末影人），否则挑选被动生物（牛/猪/羊）。
 // 无可用种类时返回 false。
 func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool) {
-	kinds := []mobKind{mobCow, mobPig, mobSheep, mobChicken, mobRabbit}
+	kinds := []mobKind{mobCow, mobPig, mobSheep, mobChicken, mobRabbit, mobCat, mobOcelot, mobHorse, mobDonkey, mobCamel, mobMooshroom, mobSniffer, mobArmadillo}
 	if hostile {
 		switch dim {
 		case world.DimensionNether:
@@ -461,7 +461,7 @@ func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool
 			// 末地：自然敌对生成只有末影人。
 			kinds = []mobKind{mobEnderman}
 		default:
-			kinds = []mobKind{mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobHusk, mobStray, mobDrowned, mobZombieVillager}
+			kinds = []mobKind{mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobHusk, mobStray, mobDrowned, mobZombieVillager, mobSlime}
 		}
 	}
 	total := 0
@@ -491,7 +491,7 @@ func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool
 // pickAquaticKind 按权重挑选一种水生生物（鳕鱼/鲑鱼/热带鱼/鱿鱼/海豚）。
 // 无可用种类（注册表缺失）时返回 false。
 func (s *Server) pickAquaticKind() (mobKind, bool) {
-	kinds := [5]mobKind{mobCod, mobSalmon, mobTropicalFish, mobSquid, mobDolphin}
+	kinds := []mobKind{mobCod, mobSalmon, mobTropicalFish, mobSquid, mobDolphin, mobAxolotl, mobTadpole, mobTurtle, mobPufferfish}
 	total := 0
 	for _, kind := range kinds {
 		if _, ok := s.mobTypeIDs[kind]; !ok {
@@ -1108,6 +1108,27 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 		spawn(fish, int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	case mobDolphin:
 		spawn("minecraft:cod", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+	case mobCat:
+		spawn("minecraft:string", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobParrot:
+		spawn("minecraft:feather", 1+int32(s.nextRandom()%2)+s.lootingExtra(looting))
+	case mobHorse, mobDonkey, mobMule, mobCamel, mobTraderLlama:
+		spawn("minecraft:leather", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobMooshroom:
+		spawn("minecraft:leather", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		spawn("minecraft:beef", 1+int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobPufferfish:
+		spawn("minecraft:pufferfish", 1)
+	case mobGuardian:
+		spawn("minecraft:prismarine_shard", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		spawn("minecraft:prismarine_crystals", int32(s.nextRandom()%2)+s.lootingExtra(looting))
+		if s.nextRandom()%2 == 0 {
+			spawn("minecraft:cod", 1)
+		}
+	case mobSlime:
+		spawn("minecraft:slime_ball", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobArmadillo:
+		spawn("minecraft:armadillo_scute", 1)
 	case mobVindicator:
 		if s.nextRandom()%2 == 0 {
 			spawn("minecraft:emerald", 1)
