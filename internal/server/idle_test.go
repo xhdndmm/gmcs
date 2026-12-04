@@ -41,6 +41,10 @@ func TestIdleReleaseStages(t *testing.T) {
 	}
 	waitPlayerOffline(t, instance, player.uuid)
 
+	// Windows/部分 CI 的 time.Now 分辨率可能高于 1ns；先等待一个可观测的时间
+	// 间隔，确保使用纳秒级测试延迟时 idleSince 已真正经过。
+	time.Sleep(20 * time.Millisecond)
+
 	// 阶段 1：清运行时缓存，保留实体。
 	instance.idleMu.Lock()
 	instance.idleStage1Delay = time.Nanosecond

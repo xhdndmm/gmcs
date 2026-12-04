@@ -45,6 +45,11 @@ func (s *Server) advanceIdleRelease(now time.Time) {
 		s.idleSince = now
 	}
 	elapsed := now.Sub(s.idleSince)
+	// 测试/低分辨率时钟下同一 tick 内连续的 unload 可能得到 elapsed==0；
+	// 将最小可观测间隔视为 1ns，避免纳秒级阶段延迟永远无法推进。
+	if elapsed < time.Nanosecond {
+		elapsed = time.Nanosecond
+	}
 	desired := s.idleStage
 	if s.idleStage1Delay > 0 && elapsed >= s.idleStage1Delay && desired < 1 {
 		desired = 1
