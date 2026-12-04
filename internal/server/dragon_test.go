@@ -172,6 +172,19 @@ func TestDragonDefeatBuildsExitPortalEggAndGateways(t *testing.T) {
 		}
 	}
 	if count != 20 {
-		t.Fatalf("gateway count = %d, want 20; gateway state=%d sample0=(%d,%d,%d) surface=%d", count, gateway, int(math.Round(96)), 0, 64, end.SurfaceY(96, 0))
+		t.Fatalf("gateway count = %d, want 20", count)
+	}
+
+	// 龙已被击败且出口传送门存在时，重启后的 tick 不应重新生成龙。
+	player := &session{writer: &bytes.Buffer{}, server: instance}
+	player.joined.Store(true)
+	player.pose.Store(&playerPose{dim: world.DimensionEnd})
+	instance.dragon = nil
+	instance.tickDragon([]*session{player})
+	instance.entityMu.Lock()
+	respawned := instance.dragon
+	instance.entityMu.Unlock()
+	if respawned != nil {
+		t.Fatal("出口传送门已存在时不应重新生成末影龙")
 	}
 }

@@ -79,6 +79,10 @@ func (s *Server) tickDragon(players []*session) {
 	}
 	s.entityMu.Lock()
 	if s.dragon == nil {
+		if s.endExitPortalPresent() {
+			s.entityMu.Unlock()
+			return
+		}
 		dragon := &dragonEntity{
 			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: world.DimensionEnd,
 			X: 0, Y: 78, Z: 0, Health: dragonMaxHealth,
@@ -133,6 +137,23 @@ func (s *Server) tickDragon(players []*session) {
 	if breath {
 		s.dragonBreath(id, x, y, z, players)
 	}
+}
+
+// endExitPortalPresent 报告已加载的末地世界中心是否存在出口传送门。
+// 用于服务器重启后避免在末影龙已被击败的世界重新生成 Boss。
+func (s *Server) endExitPortalPresent() bool {
+	s.worldMu.RLock()
+	w := s.worlds[world.DimensionEnd]
+	s.worldMu.RUnlock()
+	if w == nil {
+		return false
+	}
+	for y := 0; y < 128; y++ {
+		if isEndPortalState(w.BlockAt(0, y, 0)) {
+			return true
+		}
+	}
+	return false
 }
 
 // tickDragonHealLocked 推进一次水晶治疗周期；调用方必须持有 entityMu。
