@@ -488,10 +488,10 @@ func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool
 	return mobZombie, false
 }
 
-// pickAquaticKind 按权重挑选一种水生生物（鳕鱼/鲑鱼/热带鱼/鱿鱼）。
+// pickAquaticKind 按权重挑选一种水生生物（鳕鱼/鲑鱼/热带鱼/鱿鱼/海豚）。
 // 无可用种类（注册表缺失）时返回 false。
 func (s *Server) pickAquaticKind() (mobKind, bool) {
-	kinds := [4]mobKind{mobCod, mobSalmon, mobTropicalFish, mobSquid}
+	kinds := [5]mobKind{mobCod, mobSalmon, mobTropicalFish, mobSquid, mobDolphin}
 	total := 0
 	for _, kind := range kinds {
 		if _, ok := s.mobTypeIDs[kind]; !ok {
