@@ -693,7 +693,7 @@ var mobKinds = [mobKindCount]mobStats{
 	},
 	mobCreaking: {
 		name: "minecraft:creaking", health: 1, walkSpeed: 0.05, followRange: 32, damage: 4,
-		experience: 0, hurtSound: "minecraft:entity.creaking.hurt", deathSound: "minecraft:entity.creaking.death",
+		experience: 0, hurtSound: "minecraft:entity.creaking.attack", deathSound: "minecraft:entity.creaking.death",
 		spawnWeight: 1,
 	},
 	mobParched: {
