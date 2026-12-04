@@ -339,13 +339,18 @@ func (r *Router) placeBlobFoliage(chunk *GeneratedChunk, random *legacyRandom, c
 	}
 	attachment := treeAttachment{x: x, y: y + height, z: z}
 	baseY := attachment.y + offset
+	// 原版 BlobFoliagePlacer 从 offset 层向下遍历，半径使用
+	// radius + attachmentOffset - 1 - dy/2（dy 为负时半径反而增大），
+	// 因此树冠顶部窄、底部宽。旧实现用 +layer/2，方向相反，树冠缩成
+	// 一两层的小十字。
 	for layer := 0; layer <= foliageHeight; layer++ {
-		rowRadius := radius + attachment.radiusOffset - 1 - layer/2
+		dy := offset - layer
+		rowRadius := radius + attachment.radiusOffset - 1 - dy/2
 		if rowRadius < 0 {
 			rowRadius = 0
 		}
 		r.placeTreeLeavesRow(chunk, random, configuration, attachment, x, baseY-layer, z, rowRadius, leaves, func(dx, dz int) bool {
-			return absFeatureInt(dx) == rowRadius && absFeatureInt(dz) == rowRadius && (random.nextIntBounded(2) == 0 || layer == 0)
+			return absFeatureInt(dx) == rowRadius && absFeatureInt(dz) == rowRadius && (random.nextIntBounded(2) == 0 || dy == 0)
 		})
 	}
 }
