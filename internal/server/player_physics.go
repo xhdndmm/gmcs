@@ -61,6 +61,9 @@ func (s *Server) tickPlayerGravity(players []*session) {
 		if sleeping {
 			continue
 		}
+		if !player.airborne.Load() {
+			continue
+		}
 		w := player.playerWorld()
 		if w == nil {
 			continue

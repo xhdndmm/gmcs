@@ -34,6 +34,11 @@ const (
 	vehicleDrag       = 0.98
 )
 
+type vehicleUpdate struct {
+	v      *vehicle
+	player *session
+}
+
 type vehicle struct {
 	ID               int32
 	UUID             [16]byte
@@ -133,9 +138,6 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 	v := &vehicle{
 		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), TypeID: typeID,
 		Kind: kind, ItemName: name, Dim: dim, X: x, Y: y, Z: z,
-	}
-	if !w.Collides(vehicleBox(v)) {
-		// 初始位置允许与地面重叠；物理 tick 会把它抬到碰撞面上。
 	}
 	s.entityMu.Lock()
 	if s.vehicles == nil {
@@ -281,7 +283,7 @@ func (s *Server) handlePaddleBoat(player *session, entityID int32, left, right b
 }
 
 func (s *Server) minecartRailAt(w *world.World, v *vehicle) bool {
-	name, ok := s.blockNameOf(w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y-0.1)), int(math.Floor(v.Z))))
+	name, ok := s.blockNameOf(w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z))))
 	return ok && strings.Contains(name, "rail")
 }
 
@@ -294,12 +296,8 @@ func (s *Server) tickVehicles(players []*session) {
 		s.entityMu.Unlock()
 		return
 	}
-	type update struct {
-		v      *vehicle
-		player *session
-		move   bool
-	}
-	updates := make([]update, 0, len(s.vehicles))
+	updates := s.tickScratch.vehicleUpdates[:0]
+	defer func() { s.tickScratch.vehicleUpdates = updates }()
 	for _, v := range s.vehicles {
 		w := s.worldFor(v.Dim)
 		if w == nil {
@@ -338,7 +336,7 @@ func (s *Server) tickVehicles(players []*session) {
 			v.Y = railY + 0.0625
 			v.VelY = 0
 			v.OnGround = true
-			if name, ok := s.blockNameOf(w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y-0.1)), int(math.Floor(v.Z)))); ok &&
+			if name, ok := s.blockNameOf(w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z)))); ok &&
 				strings.Contains(name, "powered_rail") {
 				v.VelX *= 1.04
 				v.VelZ *= 1.04
@@ -364,7 +362,7 @@ func (s *Server) tickVehicles(players []*session) {
 			}
 		}
 		if v.Passenger != nil {
-			updates = append(updates, update{v: v, player: v.Passenger, move: true})
+			updates = append(updates, vehicleUpdate{v: v, player: v.Passenger})
 		}
 	}
 	s.entityMu.Unlock()

@@ -29,6 +29,7 @@ func TestServerGravityFallsIdlePlayer(t *testing.T) {
 		w.SetBlock(int(math.Floor(x)), baseY+dy, int(math.Floor(z)), world.AirBlock)
 	}
 	player.setPlayerPosition(x, float64(baseY+5), z, 0, 0)
+	player.airborne.Store(true)
 	player.physicsMu.Lock()
 	player.lastPhysicsMove = time.Time{}
 	player.verticalVelocity = 0
