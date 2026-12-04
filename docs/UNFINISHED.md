@@ -57,8 +57,9 @@
   - `selection_priority`、池权重、失败重试
 - [~] **WG-09 起点高度与 `project_start_to_heightmap` 对齐**
 - [~] **WG-10 `Beardifier.ground_level_delta` 与结构地形偏移**
-- [ ] **WG-11 `/locate structure` 与结构家族参考矩阵**
-  - 当前只有 `/locate biome`
+- [~] **WG-11 `/locate structure` 与结构家族参考矩阵**
+  - 已支持 random_spread 结构集查询（含末地城/下界要塞/堡垒遗迹/
+    废弃传送门）；concentric_rings 结构（要塞）仍未纳入
 
 ### 2.4 基础地形与边界
 

@@ -979,3 +979,92 @@ func directionVector(direction string) [3]int {
 var _ = registry.WorldgenBiomeInTag
 var _ = sort.Ints
 var _ = strings.TrimPrefix
+
+// LocateStructure 在指定维度中搜索最近的指定结构起点。它只检查结构集的
+// random_spread 候选网格，不扫描方块；返回区块坐标。concentric_rings
+// 结构（要塞）不走此简单网格，暂不返回。
+func LocateStructure(seed int64, settingName, structureName string, centerX, centerZ, radiusChunks int) (int, int, bool) {
+	data, err := Load()
+	if err != nil {
+		return 0, 0, false
+	}
+	router, err := NewRouter(data, settingName, seed)
+	if err != nil {
+		return 0, 0, false
+	}
+	biomes, err := router.Biomes()
+	if err != nil {
+		return 0, 0, false
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		return 0, 0, false
+	}
+	target := qualify(structureName)
+	bestX, bestZ, bestDistance := 0, 0, int(^uint(0)>>1)
+	found := false
+	for setIndex, set := range runtime.sets {
+		if set.Spacing <= 0 || set.PlacementType == "minecraft:concentric_rings" {
+			continue
+		}
+		hasTarget := false
+		for _, structure := range set.Structures {
+			if structure.Name == target {
+				hasTarget = true
+				break
+			}
+		}
+		if !hasTarget {
+			continue
+		}
+		startCellX := floorDiv(centerX-radiusChunks, set.Spacing)
+		endCellX := floorDiv(centerX+radiusChunks, set.Spacing)
+		startCellZ := floorDiv(centerZ-radiusChunks, set.Spacing)
+		endCellZ := floorDiv(centerZ+radiusChunks, set.Spacing)
+		for cellX := startCellX; cellX <= endCellX; cellX++ {
+			for cellZ := startCellZ; cellZ <= endCellZ; cellZ++ {
+				originX, originZ := randomSpreadOrigin(seed, set, cellX, cellZ)
+				if int(absInt(originX-centerX)) > radiusChunks || int(absInt(originZ-centerZ)) > radiusChunks {
+					continue
+				}
+				start := runtime.cachedStart(seed, setIndex, originX, originZ, biomes, router)
+				if start == nil || !structureStartMatchesTarget(start, target) {
+					continue
+				}
+				dx, dz := originX-centerX, originZ-centerZ
+				distance := dx*dx + dz*dz
+				if distance < bestDistance {
+					bestX, bestZ, bestDistance, found = originX, originZ, distance, true
+				}
+			}
+		}
+	}
+	return bestX, bestZ, found
+}
+
+func structureStartMatchesTarget(start *structureStart, target string) bool {
+	if start == nil {
+		return false
+	}
+	for _, piece := range start.pieces {
+		if piece.name == target || piece.templateName == target {
+			return true
+		}
+		switch target {
+		case "minecraft:end_city":
+			if strings.HasPrefix(piece.name, "minecraft:end_city/") ||
+				strings.HasPrefix(piece.templateName, "minecraft:end_city/") {
+				return true
+			}
+		case "minecraft:bastion_remnant":
+			if strings.HasPrefix(piece.templateName, "minecraft:bastion/") {
+				return true
+			}
+		case "minecraft:nether_fossil":
+			if strings.HasPrefix(piece.templateName, "minecraft:nether_fossils/") {
+				return true
+			}
+		}
+	}
+	return false
+}
