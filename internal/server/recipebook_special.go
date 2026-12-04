@@ -93,6 +93,21 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 		"minecraft:black_banner",
 	)
 
+	var damageable []int32
+	var lingeringPotions []int32
+	for _, name := range registry.ItemNames() {
+		id := itemID(name)
+		if id <= 0 {
+			continue
+		}
+		if maxDamage, ok := registry.MaxDamage(id); ok && maxDamage > 0 {
+			damageable = append(damageable, id)
+		}
+		if name == "minecraft:lingering_potion" {
+			lingeringPotions = append(lingeringPotions, id)
+		}
+	}
+	arrow := one("minecraft:arrow")
 	var potIngredients []int32
 	for _, name := range registry.ItemNames() {
 		id := itemID(name)
@@ -115,6 +130,24 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 		shapeless("minecraft:firework_star", 1, gunpowder, dyes()),
 		shapeless("minecraft:firework_star", 1, fireworkStar, dyes()),
 		shapeless("minecraft:firework_rocket", 3, paper, gunpowder, fireworkStar),
+	}
+	if len(damageable) > 0 {
+		entries = append(entries, shapeless("minecraft:iron_pickaxe", 1, damageable, damageable))
+	}
+	if len(arrow) > 0 && len(lingeringPotions) > 0 {
+		entries = append(entries, shaped("minecraft:tipped_arrow", 8, 3, 3, [][]int32{
+			arrow, arrow, arrow,
+			arrow, lingeringPotions, arrow,
+			arrow, arrow, arrow,
+		}))
+	}
+	for _, recipe := range registry.TransmuteRecipes {
+		if recipe.Result <= 0 {
+			continue
+		}
+		inputs := append([]int32(nil), recipe.Input...)
+		materials := append([]int32(nil), recipe.Material...)
+		entries = append(entries, shapeless(mustSpecialItemName(itemID, recipe.Result), recipe.ResultCount, inputs, materials))
 	}
 	if len(potIngredients) > 0 {
 		entries = append(entries, shaped("minecraft:decorated_pot", 1, 3, 3, [][]int32{
@@ -149,4 +182,13 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 		}
 	}
 	return out
+}
+
+// specialDisplayName 把物品 ID 转成 itemID 函数可接受的名称；仅用于本文件的
+// 配方书显示构建。
+func mustSpecialItemName(itemID func(string) int32, id int32) string {
+	if name, ok := registry.ItemName(id); ok {
+		return name
+	}
+	return "minecraft:air"
 }

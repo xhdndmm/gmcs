@@ -54,8 +54,12 @@ func TestRecipeBookDataBuilt(t *testing.T) {
 	if len(book.entries) != wantEntries {
 		t.Fatalf("配方书条目 = %d, want %d", len(book.entries), wantEntries)
 	}
-	if book.specialEntryCount != 10 {
-		t.Fatalf("特殊配方显示条目 = %d, want 10", book.specialEntryCount)
+	wantSpecial := 10 // 基础特殊配方
+	if len(registry.TransmuteRecipes) > 0 {
+		wantSpecial += len(registry.TransmuteRecipes) + 2 // repair + tipped arrow
+	}
+	if book.specialEntryCount != wantSpecial {
+		t.Fatalf("特殊配方显示条目 = %d, want %d", book.specialEntryCount, wantSpecial)
 	}
 	// 合成条目必须指向有效的配方表下标。
 	for i, entry := range book.entries {

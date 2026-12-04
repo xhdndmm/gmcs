@@ -2131,7 +2131,8 @@ vancmp 参数：
   （砖/陶片 → 装饰罐；pottery_patterns 暂不保存）、切石机配方书显示与
   `Place Recipe` 自动放入/选中、锻造纹饰配方书显示与三槽自动放置；配方书
   特殊条目 9→10，新增 `TestDecoratedPotRecipe` 和
-  `TestPlaceStonecutterAndSmithingTrimBook`。
+  `TestPlaceStonecutterAndSmithingTrimBook`。后续补上修复/药箭/32 条 transmute
+  的配方书显示，特殊条目 10→44，配方书总条目 1470。
 
 - [x] **生物扩展审计（2026-12，已对照 GitHub 提交与代码）**：
   当前 mobKindCount=78，mobStats/测试/掉落/刷怪笼映射与文档一致；
@@ -2296,7 +2297,7 @@ vancmp 参数：
   附魔之外的组件不随槽位完整同步。
 - 漏斗不连接实体容器（漏斗矿车/箱子矿车/箱子船）；处理型容器只覆盖已实现
   的发射器/投掷器等方块实体。
-- 特殊配方已覆盖装饰罐（无 pattern 组件）并支持切石/纹饰的配方书放置；
+- 特殊配方已覆盖装饰罐（无 pattern 组件）、修复/药箭/transmute 配方书显示，并支持切石/纹饰的配方书放置；
   燃料表仍是手写数值表，配方书“全部解锁”。
 - 红石差异：活塞无移动动画、收回不推动实体、失去支撑的方块不自动掉落；
   计划刻无优先级；比较器已读取物品展示框（按 rotation+1 下界近似）；绊线/阳光传感器等电源未实现；
