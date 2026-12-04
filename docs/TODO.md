@@ -1975,9 +1975,9 @@
 - 配方书为“全部解锁”简化：进入世界即下发全部配方显示条目（无进度/解锁机制），
   不发送通知/高亮标志。已发送 craftingRequirements（有序配方按每个原料格展开，
   无序/烹饪/锻造按原版原料列表），客户端可据此计算“可否合成”高亮与过滤；
-  Place Recipe 支持普通有序/无序配方与 crafting_special_*（烹饪/锻造条目
-  不进入合成格放置流程），语义已对齐原版 1.21.2+（Shift 填充原料、
-  原料不足时清空并发送 Place Ghost Recipe）
+  Place Recipe 支持普通有序/无序配方、crafting_special_* 以及熔炉/高炉/
+  烟熏炉的烹饪配方（锻造/切石条目仍不进入合成格放置流程），语义已对齐
+  原版 1.21.2+（Shift 填充原料、原料不足时清空并发送 Place Ghost Recipe）
 
 - 环境效果限制：难度已接入火焰蔓延概率（Peaceful/Easy/Normal/Hard），
   游戏规则子集已接入 `/gamerule`（`fire_spread_radius_around_player` 默认 128，
