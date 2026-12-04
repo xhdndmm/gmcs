@@ -42,24 +42,19 @@ func TestServerGravityFallsIdlePlayer(t *testing.T) {
 	}
 }
 
-func TestPendingTeleportIgnoresStaleMove(t *testing.T) {
-	cfg := config.Default()
-	cfg.WorldDir = t.TempDir()
-	cfg.SpawnMonsters = false
-	instance, conn := joinServer(t, cfg, "RollbackUser")
-	defer conn.Close()
-	player := findSession(t, instance, "RollbackUser")
-	px, py, pz, yaw, pitch := player.playerPosition()
-	player.noteTeleport(player.teleportID.Load() + 1)
-	player.handleMove(px+1, py, pz, yaw, pitch, false, time.Now())
-	x, _, _, _, _ := player.playerPosition()
-	if math.Abs(x-px) > 1e-9 {
-		t.Fatalf("待确认传送前的旧位置包不应被接受：x=%v want %v", x, px)
+func TestTeleportConfirmationTracking(t *testing.T) {
+	session := &session{}
+	session.noteTeleport(7)
+	if !session.teleportAwaitingConfirmation() {
+		t.Fatal("发送传送后应处于待确认状态")
 	}
-	if !player.confirmTeleport(player.teleportPending.Load()) {
-		t.Fatal("传送确认失败")
+	if session.confirmTeleport(8) {
+		t.Fatal("错误传送 ID 不应清除待确认状态")
 	}
-	if player.teleportAwaitingConfirmation() {
+	if !session.confirmTeleport(7) {
+		t.Fatal("当前传送 ID 应确认成功")
+	}
+	if session.teleportAwaitingConfirmation() {
 		t.Fatal("确认后仍处于待确认状态")
 	}
 }

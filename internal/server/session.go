@@ -503,15 +503,6 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	if !s.moveBudget.allow(now, moveRate, moveBurst) {
 		return // 移动包洪泛：静默丢弃（服务器位置保持不变）
 	}
-	// 预测回滚：服务器刚发送位置纠正时，在客户端确认前丢弃在途的旧位置包，
-	// 避免客户端用纠正前的位置覆盖服务器权威位置。超时后放行以免永久卡住。
-	if s.teleportPending.Load() != 0 {
-		sent := time.Unix(0, s.teleportSentAt.Load())
-		if now.Sub(sent) < teleportConfirmTimeout {
-			return
-		}
-		s.teleportPending.Store(0)
-	}
 	prevX, prevY, prevZ, prevYaw, prevPitch := s.playerPosition()
 	if !rotate {
 		yaw, pitch = prevYaw, prevPitch
@@ -781,10 +772,6 @@ func (s *session) resyncPosition() {
 	// 其他玩家看到的实体也要拉回同一位置。
 	s.server.broadcastPlayerMove(s)
 }
-
-// teleportConfirmTimeout 是等待 Confirm Teleportation 的最长时间；超时后
-// 接受客户端位置，避免客户端丢包导致玩家永久无法移动。
-const teleportConfirmTimeout = 2 * time.Second
 
 // fallDamageThreshold 是摔落伤害的下落阈值（原版：下落超过 3 格后
 // 每多 1 格造成 1 点伤害）。
