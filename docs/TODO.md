@@ -238,8 +238,9 @@
 - [~] 命令 Brigadier 语法（本批已补：引号/反斜杠转义；`@p/@a/@r/@s` 与
       `@e` 的 `distance/limit/sort/type/name` 过滤；`~`/`^` 坐标；`/execute`
       的 `as/at/positioned/rotated/run` 链；`/clear` 物品过滤与数量；
-      Declare Commands 实体/方块/物品/维度参数类型与属性；未覆盖其他实体
-      （箭矢/载具/经验球）、完整参数范围与原版逐条错误消息）
+      Declare Commands 实体/方块/物品/维度参数类型与属性；`@e` 已覆盖
+      玩家/生物/掉落物/箭矢/经验球/载具/TNT；未覆盖完整参数范围、部分特殊
+      实体与原版逐条错误消息）
 - [~] `/execute` 核心已实现；`/locate`、`/data`、`/scoreboard` 等常用管理
       命令待补齐
 - [ ] 权限节点/OP 等级与命令树过滤保持一致

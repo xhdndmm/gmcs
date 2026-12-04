@@ -160,3 +160,44 @@ func TestClearCommandItemFilterAndLimit(t *testing.T) {
 		t.Fatalf("slot 2 count = %d, want 1", got)
 	}
 }
+
+func TestResolveCommandEntitiesExtendedKinds(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	instance.entityMu.Lock()
+	instance.arrowsEnabled = true
+	instance.xpOrbsEnabled = true
+	instance.tntsEnabled = true
+	if instance.arrows == nil {
+		instance.arrows = make(map[int32]*arrowEntity)
+	}
+	if instance.xpOrbs == nil {
+		instance.xpOrbs = make(map[int32]*xpOrb)
+	}
+	if instance.vehicles == nil {
+		instance.vehicles = make(map[int32]*vehicle)
+	}
+	if instance.tnts == nil {
+		instance.tnts = make(map[int32]*primedTnt)
+	}
+	instance.arrows[101] = &arrowEntity{ID: 101, Dim: world.DimensionOverworld, X: 1, Y: 64, Z: 1}
+	instance.xpOrbs[102] = &xpOrb{ID: 102, Dim: world.DimensionOverworld, X: 2, Y: 64, Z: 2}
+	instance.vehicles[103] = &vehicle{ID: 103, ItemName: "minecraft:oak_boat", Dim: world.DimensionOverworld, X: 3, Y: 64, Z: 3}
+	instance.tnts[104] = &primedTnt{ID: 104, Dim: world.DimensionOverworld, X: 4, Y: 64, Z: 4}
+	instance.entityMu.Unlock()
+
+	cases := []struct {
+		selector string
+		typeName string
+	}{
+		{"@e[type=arrow]", "minecraft:arrow"},
+		{"@e[type=experience_orb]", "minecraft:experience_orb"},
+		{"@e[type=oak_boat]", "minecraft:oak_boat"},
+		{"@e[type=tnt]", "minecraft:tnt"},
+	}
+	for _, tc := range cases {
+		entities, err := instance.resolveCommandEntities(player, tc.selector)
+		if err != nil || len(entities) != 1 || entities[0].typeName != tc.typeName {
+			t.Fatalf("%s = %v, %v; want type %s", tc.selector, entities, err, tc.typeName)
+		}
+	}
+}
