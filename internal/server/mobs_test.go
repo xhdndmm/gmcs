@@ -251,8 +251,8 @@ func TestMobKindsTableValid(t *testing.T) {
 			t.Errorf("hostile mob %v needs a follow range", stats.name)
 		}
 	}
-	if mobKindCount != 78 {
-		t.Fatalf("expected 78 mob kinds, got %d", mobKindCount)
+	if mobKindCount != 79 {
+		t.Fatalf("expected 79 mob kinds, got %d", mobKindCount)
 	}
 }
 
@@ -485,5 +485,33 @@ func TestAllMobKindsHaveRegistryIDs(t *testing.T) {
 		if _, ok := instance.mobTypeIDs[kind]; !ok {
 			t.Errorf("mobKinds[%d] %s missing entity_type ID", kind, mobKinds[kind].name)
 		}
+	}
+}
+
+func TestNetherMobSpawnPoolIncludesStriderAndZombifiedPiglin(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	if _, ok := instance.mobTypeIDs[mobStrider]; !ok {
+		t.Fatal("strider type ID missing")
+	}
+	seen := map[mobKind]bool{}
+	for i := 0; i < 500; i++ {
+		kind, ok := instance.pickSpawnKind(world.DimensionNether, true)
+		if !ok {
+			t.Fatal("nether spawn pool empty")
+		}
+		seen[kind] = true
+	}
+	if !seen[mobStrider] {
+		t.Fatal("strider was not selected in nether spawn pool")
+	}
+	if !seen[mobZombifiedPiglin] {
+		t.Fatal("zombified piglin was not selected in nether spawn pool")
 	}
 }

@@ -373,7 +373,7 @@ func (s *Server) trySpawnMob(players []*session) {
 		return
 	}
 	// 被动生物只在主世界的草方块上生成（近似原版）。
-	if mobKinds[kind].passive && column.TopState != world.GrassBlock {
+	if mobKinds[kind].passive && dim != world.DimensionNether && column.TopState != world.GrassBlock {
 		return
 	}
 	spawnY := column.SolidY + 1
@@ -456,12 +456,12 @@ func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool
 		switch dim {
 		case world.DimensionNether:
 			// 下界：凋灵骷髅与岩浆怪（其余下界生物尚未移植）。
-			kinds = []mobKind{mobWitherSkeleton, mobMagmaCube, mobPiglin, mobHoglin, mobZoglin, mobBlaze, mobGhast}
+			kinds = []mobKind{mobWitherSkeleton, mobMagmaCube, mobPiglin, mobHoglin, mobZoglin, mobBlaze, mobGhast, mobZombifiedPiglin, mobStrider}
 		case world.DimensionEnd:
 			// 末地：自然敌对生成只有末影人。
 			kinds = []mobKind{mobEnderman}
 		default:
-			kinds = []mobKind{mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobHusk, mobStray, mobDrowned, mobZombieVillager, mobSlime}
+			kinds = []mobKind{mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobHusk, mobStray, mobDrowned, mobZombieVillager, mobSlime, mobZombifiedPiglin}
 		}
 	}
 	total := 0
@@ -520,7 +520,7 @@ func (s *Server) pickAquaticKind() (mobKind, bool) {
 // 猪、马、驴、骡、骆驼、骷髅马与僵尸马。
 func isRideableMob(kind mobKind) bool {
 	switch kind {
-	case mobPig, mobHorse, mobDonkey, mobMule, mobCamel, mobSkeletonHorse, mobZombieHorse:
+	case mobPig, mobHorse, mobDonkey, mobMule, mobCamel, mobSkeletonHorse, mobZombieHorse, mobStrider:
 		return true
 	default:
 		return false
@@ -1166,6 +1166,8 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 		spawn("minecraft:beef", 1+int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	case mobPufferfish:
 		spawn("minecraft:pufferfish", 1)
+	case mobStrider:
+		spawn("minecraft:string", 2+int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	case mobGuardian:
 		spawn("minecraft:prismarine_shard", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 		spawn("minecraft:prismarine_crystals", int32(s.nextRandom()%2)+s.lootingExtra(looting))
