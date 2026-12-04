@@ -223,6 +223,9 @@ const (
 	mobTraderLlama
 	mobArmorStand
 	mobStrider
+	// 1.21.11 友好生物补充。
+	mobGlowSquid
+	mobHappyGhast
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -260,7 +263,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobStrider + 1
+const mobKindCount mobKind = mobHappyGhast + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -665,6 +668,16 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:strider", health: 20, walkSpeed: 0.05, followRange: 0, damage: 0,
 		experience: 1, hurtSound: "minecraft:entity.strider.hurt", deathSound: "minecraft:entity.strider.death",
 		spawnWeight: 5, passive: true, fireImmune: true,
+	},
+	mobGlowSquid: {
+		name: "minecraft:glow_squid", health: 10, walkSpeed: 0.03, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.glow_squid.hurt", deathSound: "minecraft:entity.glow_squid.death",
+		spawnWeight: 10, passive: true, aquatic: true,
+	},
+	mobHappyGhast: {
+		name: "minecraft:happy_ghast", health: 20, walkSpeed: 0.06, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.happy_ghast.hurt", deathSound: "minecraft:entity.happy_ghast.death",
+		spawnWeight: 0, passive: true, flying: true,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
@@ -702,6 +715,8 @@ type mob struct {
 	Split bool
 	// Saddle 表示猪已装备鞍（仅 mobPig 使用）。
 	Saddle bool
+	// Sheared 表示羊已被剪毛（原版 Sheep.getSheared）。
+	Sheared bool
 	// Tamed/Sitting 是可驯服生物（猫/狼/鹦鹉/豹猫）的 TamableAnimal 状态；
 	// Owner 是最近一次驯服它的玩家名（用于简单归属持久化）。
 	Tamed   bool

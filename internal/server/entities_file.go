@@ -211,6 +211,8 @@ type mobRecord struct {
 	Size int `json:"size,omitempty"`
 	// Saddle 是猪是否已装备鞍。
 	Saddle bool `json:"saddle,omitempty"`
+	// Sheared 是羊是否已被剪毛。
+	Sheared bool `json:"sheared,omitempty"`
 	// Tamed/Sitting/Owner 是可驯服生物的持久化状态。
 	Tamed   bool   `json:"tamed,omitempty"`
 	Sitting bool   `json:"sitting,omitempty"`
@@ -287,6 +289,7 @@ func (s *Server) saveEntities() error {
 			EggTicks:      m.EggTicks,
 			Size:          m.Size,
 			Saddle:        m.Saddle,
+			Sheared:       m.Sheared,
 			Tamed:         m.Tamed,
 			Sitting:       m.Sitting,
 			Owner:         m.Owner,
@@ -507,6 +510,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		if kind == mobPig {
 			m.Saddle = record.Saddle
+		}
+		if kind == mobSheep {
+			m.Sheared = record.Sheared
 		}
 		for _, stored := range record.Equipment {
 			if stored.Slot < 0 || stored.Slot >= protocol.EquipmentSlotCount || stored.Count <= 0 {

@@ -399,10 +399,10 @@
 - [~] `minecraft:ghast`
 - [ ] `minecraft:giant`
 - [ ] `minecraft:glow_item_frame`
-- [ ] `minecraft:glow_squid`
+- [~] `minecraft:glow_squid`
 - [~] `minecraft:goat`
 - [~] `minecraft:guardian`
-- [ ] `minecraft:happy_ghast`
+- [~] `minecraft:happy_ghast`
 - [~] `minecraft:hoglin`
 - [~] `minecraft:hopper_minecart`
 - [~] `minecraft:horse`

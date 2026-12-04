@@ -236,7 +236,7 @@ func TestMobKindsTableValid(t *testing.T) {
 	for kind := mobKind(0); kind < mobKindCount; kind++ {
 		stats := mobKinds[kind]
 		if stats.name == "" || stats.health <= 0 ||
-			(!stats.stationary && (stats.walkSpeed <= 0 || (stats.spawnWeight <= 0 && kind != mobZombifiedPiglin && kind != mobPiglinBrute && kind != mobBogged && kind != mobWitch && kind != mobPillager && kind != mobVindicator && kind != mobWarden && kind != mobBreeze && kind != mobEvoker && kind != mobRavager && kind != mobWither && kind != mobElderGuardian && kind != mobPhantom && kind != mobVex && kind != mobIronGolem && kind != mobSnowGolem && kind != mobBee && kind != mobFox && kind != mobGoat && kind != mobLlama && kind != mobDolphin && kind != mobPanda && kind != mobPolarBear && kind != mobWolf))) ||
+			(!stats.stationary && (stats.walkSpeed <= 0 || (stats.spawnWeight <= 0 && kind != mobZombifiedPiglin && kind != mobPiglinBrute && kind != mobBogged && kind != mobWitch && kind != mobPillager && kind != mobVindicator && kind != mobWarden && kind != mobBreeze && kind != mobEvoker && kind != mobRavager && kind != mobWither && kind != mobElderGuardian && kind != mobPhantom && kind != mobVex && kind != mobIronGolem && kind != mobSnowGolem && kind != mobBee && kind != mobFox && kind != mobGoat && kind != mobLlama && kind != mobDolphin && kind != mobPanda && kind != mobPolarBear && kind != mobWolf && kind != mobHappyGhast))) ||
 			stats.hurtSound == "" || stats.deathSound == "" {
 			t.Errorf("mobKinds[%d] invalid: %+v", kind, stats)
 		}
@@ -251,8 +251,8 @@ func TestMobKindsTableValid(t *testing.T) {
 			t.Errorf("hostile mob %v needs a follow range", stats.name)
 		}
 	}
-	if mobKindCount != 79 {
-		t.Fatalf("expected 79 mob kinds, got %d", mobKindCount)
+	if mobKindCount != 81 {
+		t.Fatalf("expected 81 mob kinds, got %d", mobKindCount)
 	}
 }
 
@@ -513,5 +513,14 @@ func TestNetherMobSpawnPoolIncludesStriderAndZombifiedPiglin(t *testing.T) {
 	}
 	if !seen[mobZombifiedPiglin] {
 		t.Fatal("zombified piglin was not selected in nether spawn pool")
+	}
+}
+
+func TestFriendlyMobTypes(t *testing.T) {
+	if mobKinds[mobGlowSquid].name != "minecraft:glow_squid" || !mobKinds[mobGlowSquid].aquatic || !mobKinds[mobGlowSquid].passive {
+		t.Fatal("glow squid stats incorrect")
+	}
+	if mobKinds[mobHappyGhast].name != "minecraft:happy_ghast" || !mobKinds[mobHappyGhast].flying || !mobKinds[mobHappyGhast].passive {
+		t.Fatal("happy ghast stats incorrect")
 	}
 }

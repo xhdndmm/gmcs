@@ -168,6 +168,8 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	var packets [][]byte
 	consumed := false
 	var barter *item.Stack
+	woolDrop := int32(0)
+	sheared := false
 
 	// 可驯服生物：喂食对应标签物品，1/3 概率驯服并同步 flags。
 	if !m.Tamed && isTamableMob(m.Kind) {
@@ -182,9 +184,20 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 			consumed = true
 		}
 	}
-	// 马铠/狼铠/羊驼地毯：放入 body 装备槽并同步 Set Equipment。
-	if consumed {
-		// 驯服食物已消费，跳过后续食物/繁殖分支。
+	// 剪刀剪羊毛：第一次剪下 1–3 个羊毛；羊进入 sheared 状态。
+	if !m.Baby && m.Kind == mobSheep && !m.Sheared && isItem(held, "minecraft:shears") {
+		m.Sheared = true
+		woolDrop = 1 + int32(s.nextRandom()%3)
+		sheared = true
+	} else if !m.Baby && m.Kind == mobMooshroom && isItem(held, "minecraft:bowl") {
+		// 对哞菇使用碗获得蘑菇煲；碗被替换而不是消耗。
+		if stewStack, err := item.FromName("minecraft:mushroom_stew", 1); err == nil {
+			player.inventory.Set(handSlot, stewStack)
+			player.syncInventorySlot(handSlot)
+		}
+	} else if consumed || sheared {
+
+		// 驯服食物/剪毛已处理，跳过后续食物/繁殖分支。
 	} else if !m.Baby && mobBodyEquipmentAllowed(m.Kind, held) {
 		m.Equipment[protocol.EquipmentBody] = held
 		packets = append(packets, mobEquipmentPacket(m))
@@ -229,6 +242,9 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	x, y, z, dim := m.X, m.Y, m.Z, m.Dim
 	s.entityMu.Unlock()
 
+	if woolDrop > 0 {
+		s.spawnMobLootItem(dim, x, y, z, "minecraft:white_wool", woolDrop)
+	}
 	if barter != nil {
 		s.spawnItem(dim, *barter, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
 	}

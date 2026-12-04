@@ -10,6 +10,7 @@ import (
 	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -138,5 +139,41 @@ func TestChickenLaysEgg(t *testing.T) {
 	instance.entityMu.Unlock()
 	if eggs != 1 {
 		t.Fatalf("鸡蛋掉落物数量 = %d, want 1", eggs)
+	}
+}
+
+func TestSheepShearingAndMooshroomStew(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	instance, _ := joinServer(t, cfg, "FriendlyUse")
+	player := activeSession(t, instance, "FriendlyUse")
+	x, y, z := instance.spawnPositionFor(world.DimensionOverworld)
+
+	sheep := instance.addMob(world.DimensionOverworld, mobSheep, x+2, y, z)
+	sheep.Baby = false
+	shears, err := item.FromName("minecraft:shears", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(player.selectedHotbarSlot(), shears)
+	instance.handleInteract(player, protocol.InteractDetails{TargetID: sheep.ID, Action: protocol.InteractActionInteract, Hand: 0})
+	if !sheep.Sheared {
+		t.Fatal("sheep was not marked sheared")
+	}
+	if got := player.inventory.Get(player.selectedHotbarSlot()); got.Count != 1 {
+		t.Fatalf("shears consumed unexpectedly: %+v", got)
+	}
+
+	mooshroom := instance.addMob(world.DimensionOverworld, mobMooshroom, x+3, y, z)
+	mooshroom.Baby = false
+	bowl, err := item.FromName("minecraft:bowl", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(player.selectedHotbarSlot(), bowl)
+	instance.handleInteract(player, protocol.InteractDetails{TargetID: mooshroom.ID, Action: protocol.InteractActionInteract, Hand: 0})
+	name, ok := registry.ItemName(player.inventory.Get(player.selectedHotbarSlot()).ItemID)
+	if !ok || name != "minecraft:mushroom_stew" {
+		t.Fatalf("mooshroom result = %q, ok=%v", name, ok)
 	}
 }

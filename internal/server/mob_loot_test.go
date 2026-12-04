@@ -35,6 +35,7 @@ func TestAdditionalMobLootDrops(t *testing.T) {
 		{"panda", mobPanda, false, []string{"minecraft:bamboo"}},
 		{"polar_bear", mobPolarBear, false, []string{"minecraft:cod", "minecraft:salmon"}},
 		{"dolphin", mobDolphin, false, []string{"minecraft:cod"}},
+		{"glow_squid", mobGlowSquid, false, []string{"minecraft:glow_ink_sac"}},
 		{"elder_guardian", mobElderGuardian, true, []string{"minecraft:wet_sponge", "minecraft:prismarine_shard", "minecraft:cod", "minecraft:prismarine_crystals"}},
 	}
 	for _, tc := range cases {

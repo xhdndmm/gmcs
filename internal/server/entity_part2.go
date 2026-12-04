@@ -491,7 +491,7 @@ func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool
 // pickAquaticKind 按权重挑选一种水生生物（鳕鱼/鲑鱼/热带鱼/鱿鱼/海豚）。
 // 无可用种类（注册表缺失）时返回 false。
 func (s *Server) pickAquaticKind() (mobKind, bool) {
-	kinds := []mobKind{mobCod, mobSalmon, mobTropicalFish, mobSquid, mobDolphin, mobAxolotl, mobTadpole, mobTurtle, mobPufferfish}
+	kinds := []mobKind{mobCod, mobSalmon, mobTropicalFish, mobSquid, mobDolphin, mobAxolotl, mobTadpole, mobTurtle, mobPufferfish, mobGlowSquid}
 	total := 0
 	for _, kind := range kinds {
 		if _, ok := s.mobTypeIDs[kind]; !ok {
@@ -1230,6 +1230,8 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 		spawn("minecraft:tropical_fish", 1+s.lootingExtra(looting))
 	case mobSquid:
 		spawn("minecraft:ink_sac", 1+int32(s.nextRandom()%3)+s.lootingExtra(looting))
+	case mobGlowSquid:
+		spawn("minecraft:glow_ink_sac", 1+int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	}
 }
 
