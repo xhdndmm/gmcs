@@ -30,11 +30,12 @@ type baseChunkCache struct {
 	order   *list.List // 前端最新
 	limit   int
 	// baseChunkCacheLimit 是基础地形缓存上限。5×5 邻域在 3 个预生成
-	// worker 下会同时活跃约 75 块；128 留出足够的复用余量。
+	// worker 下会同时活跃约 75 块；160 留出足够复用余量，同时保持缓存
+	// 体积远低于完整 GeneratedChunk 方案。
 	// 该缓存用内存换冷区块生成吞吐，可通过 ClearCaches 在空闲时释放。
 }
 
-const baseChunkCacheLimit = 128
+const baseChunkCacheLimit = 160
 
 func newBaseChunkCache(limit int) *baseChunkCache {
 	return &baseChunkCache{

@@ -197,6 +197,7 @@ type featurePosition struct {
 type featureChunkView interface {
 	BlockAt(x, y, z int) SurfaceBlock
 	OceanFloorHeight(x, z int) int
+	OceanFloorHeights() *[256]int
 }
 
 type featureWorld struct {
@@ -206,11 +207,15 @@ type featureWorld struct {
 	// 地物高度/海洋底面查询非常频繁，用数组避免每次 hash map 查找。
 	// 邻域快照使用紧凑 baseChunk；中心区块仍使用可修改的 GeneratedChunk。
 	chunks [3][3]featureChunkView
+	// oceans 缓存每个邻域区块的 OCEAN_FLOOR_WG 高度数组，避免矿石的
+	// validColumn 循环反复经过接口和缓存查找。
+	oceans [3][3]*[256]int
 }
 
 func (r *Router) newFeatureWorld(source *GeneratedChunk) *featureWorld {
 	world := &featureWorld{router: r, source: source}
 	world.chunks[1][1] = source
+	world.oceans[1][1] = source.OceanFloorHeights()
 	return world
 }
 
@@ -244,6 +249,9 @@ func (w *featureWorld) chunkAt(x, z int) featureChunkView {
 		return generated
 	})
 	w.chunks[sx][sz] = chunk
+	if chunk != nil {
+		w.oceans[sx][sz] = chunk.OceanFloorHeights()
+	}
 	return chunk
 }
 
@@ -274,14 +282,24 @@ func (w *featureWorld) SetBlock(x, y, z int, block SurfaceBlock) {
 }
 
 func (w *featureWorld) OceanFloorHeight(x, z int) int {
-	if !w.coversChunk(x, z) {
+	sx, sz, ok := w.chunkSlot(x, z)
+	if !ok {
 		return w.source.MinY - 1
 	}
-	chunk := w.chunkAt(x, z)
-	if chunk == nil {
-		return w.source.MinY - 1
+	heights := w.oceans[sx][sz]
+	if heights == nil {
+		chunk := w.chunkAt(x, z)
+		if chunk == nil {
+			return w.source.MinY - 1
+		}
+		heights = w.oceans[sx][sz]
+		if heights == nil {
+			return w.source.MinY - 1
+		}
 	}
-	return chunk.OceanFloorHeight(x, z)
+	chunkX := x >> 4
+	chunkZ := z >> 4
+	return heights[(z-chunkZ*16)*16+(x-chunkX*16)]
 }
 
 // applyPlacedFeature 按原版 PlacedFeature.placeWithContext 的惰性 Stream 语义

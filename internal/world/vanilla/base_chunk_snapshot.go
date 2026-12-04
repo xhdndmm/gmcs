@@ -80,6 +80,13 @@ func (b *baseChunk) BlockAt(x, y, z int) SurfaceBlock {
 	return b.palette[b.blocks[index]]
 }
 
+func (b *baseChunk) OceanFloorHeights() *[256]int {
+	if b == nil {
+		return nil
+	}
+	return &b.ocean
+}
+
 func (b *baseChunk) OceanFloorHeight(x, z int) int {
 	if b == nil {
 		return 0

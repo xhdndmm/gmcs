@@ -16,8 +16,12 @@ type denseGrid struct {
 	originX, originY, originZ int
 	countX, countY, countZ    int
 	cellWidth, cellHeight     int
-	invCellWidth              float64
-	invCellHeight             float64
+	cellWidthShift            int // 2 的幂时 >=0；否则 -1
+	cellHeightShift           int
+	cellWidthMask             int
+	cellHeightMask            int
+	deltaX                    []float64
+	deltaY                    []float64
 	data                      []float64
 }
 
@@ -34,15 +38,29 @@ func (g *denseGrid) sample(ctx Context) (float64, bool) {
 	if localX < 0 || localY < 0 || localZ < 0 {
 		return 0, false
 	}
-	ix := localX / g.cellWidth
-	iy := localY / g.cellHeight
-	iz := localZ / g.cellWidth
+	var ix, iy, iz int
+	var deltaX, deltaY, deltaZ float64
+	if g.cellWidthShift >= 0 {
+		ix = localX >> g.cellWidthShift
+		iz = localZ >> g.cellWidthShift
+		deltaX = g.deltaX[localX&g.cellWidthMask]
+		deltaZ = g.deltaX[localZ&g.cellWidthMask]
+	} else {
+		ix = localX / g.cellWidth
+		iz = localZ / g.cellWidth
+		deltaX = g.deltaX[localX-ix*g.cellWidth]
+		deltaZ = g.deltaX[localZ-iz*g.cellWidth]
+	}
+	if g.cellHeightShift >= 0 {
+		iy = localY >> g.cellHeightShift
+		deltaY = g.deltaY[localY&g.cellHeightMask]
+	} else {
+		iy = localY / g.cellHeight
+		deltaY = g.deltaY[localY-iy*g.cellHeight]
+	}
 	if ix >= g.countX-1 || iy >= g.countY-1 || iz >= g.countZ-1 {
 		return 0, false
 	}
-	deltaX := float64(localX-ix*g.cellWidth) * g.invCellWidth
-	deltaY := float64(localY-iy*g.cellHeight) * g.invCellHeight
-	deltaZ := float64(localZ-iz*g.cellWidth) * g.invCellWidth
 
 	row := g.countZ
 	plane := g.countX * row
@@ -128,6 +146,14 @@ func (r *Router) NewChunkSampler(chunkX, chunkZ int) *ChunkSampler {
 	return sampler
 }
 
+// powerOfTwoShift 返回 2 的幂的移位量；非 2 的幂返回 -1。
+func powerOfTwoShift(value int) int {
+	if value <= 0 || value&(value-1) != 0 {
+		return -1
+	}
+	return bits.TrailingZeros(uint(value))
+}
+
 // gridVolume 计算 lattice 的格点总数，并在乘法前用 bits.Mul64 检查溢出。
 // 直接用 countX*countY*countZ 作为 make 的长度时，静态分析无法确认三个
 // 运行时维度不会溢出；这里显式检查，既保留 panic 语义，也避免不安全的
@@ -170,8 +196,34 @@ func (s *ChunkSampler) buildGrid(node *Node) *denseGrid {
 	grid.countZ = countZ
 	grid.cellWidth = cellWidth
 	grid.cellHeight = cellHeight
-	grid.invCellWidth = 1 / float64(cellWidth)
-	grid.invCellHeight = 1 / float64(cellHeight)
+	grid.cellWidthShift = powerOfTwoShift(cellWidth)
+	grid.cellHeightShift = powerOfTwoShift(cellHeight)
+	if grid.cellWidthShift >= 0 {
+		grid.cellWidthMask = cellWidth - 1
+	} else {
+		grid.cellWidthMask = 0
+	}
+	if grid.cellHeightShift >= 0 {
+		grid.cellHeightMask = cellHeight - 1
+	} else {
+		grid.cellHeightMask = 0
+	}
+	if cap(grid.deltaX) < cellWidth {
+		grid.deltaX = make([]float64, cellWidth)
+	} else {
+		grid.deltaX = grid.deltaX[:cellWidth]
+	}
+	if cap(grid.deltaY) < cellHeight {
+		grid.deltaY = make([]float64, cellHeight)
+	} else {
+		grid.deltaY = grid.deltaY[:cellHeight]
+	}
+	for i := range grid.deltaX {
+		grid.deltaX[i] = float64(i) / float64(cellWidth)
+	}
+	for i := range grid.deltaY {
+		grid.deltaY[i] = float64(i) / float64(cellHeight)
+	}
 	for iy := 0; iy < countY; iy++ {
 		y := s.setting.MinY + iy*cellHeight
 		for ix := 0; ix < countX; ix++ {
