@@ -74,7 +74,7 @@ ore-veins 后：
 
 ```text
 区块 0..1 × 0..1
-基础地形：10,346 / 131,072 方块不一致
+基础地形：3,006 / 131,072 方块不一致（接入 legacy_random_source 后）
 ```
 
 主要差异为 `end_stone -> air` 与 `air -> end_stone`，即主岛/外岛形态仍有
