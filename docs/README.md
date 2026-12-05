@@ -738,8 +738,6 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 
 ## 文档索引
 
-### 开发与运维
-
 | 文档 | 内容 |
 | --- | --- |
 | [TODO.md](TODO.md) | 唯一执行路线图、当前基线与历史附录 |
@@ -753,20 +751,3 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 
 ## 许可证
 [MIT License](../LICENSE)
-## 历史进度
-
-- [进度归档](../audit/PROGRESS_ARCHIVE.md)
-
-## 维度审计
-
-- [下界维度内容审计](../audit/NETHER_AUDIT.md)
-
-- [末地维度内容审计](../audit/END_AUDIT.md)
-
-- [主世界生物内容审计](../audit/OVERWORLD_MOB_AUDIT.md)
-
-- [主世界方块内容审计](../audit/OVERWORLD_BLOCK_AUDIT.md)
-
-- [主世界敌对怪物审计](../audit/OVERWORLD_MONSTER_AUDIT.md)
-
-- [1.21.11 未完成内容总表](../audit/UNFINISHED_CONTENT.md)
