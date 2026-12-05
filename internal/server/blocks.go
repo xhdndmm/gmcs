@@ -244,6 +244,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			return
 		}
 	}
+	// 蜡烛：叠加、点燃（原版 CandleBlock.use/useItemOn）。
+	if s.tryUseCandle(player, w, use, current) {
+		return
+	}
 	// 花盆：放入/取出植物（原版 FlowerPotBlock.useItemOn/useWithoutItem）。
 	if s.tryUseFlowerPot(player, w, use, current) {
 		return
