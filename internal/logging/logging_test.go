@@ -196,3 +196,38 @@ func TestRotatingWriterEmptyPath(t *testing.T) {
 		t.Fatal("empty path should fail")
 	}
 }
+
+// TestRotatingWriterSurvivesRotationFailure 验证轮转失败后不会把日志写向
+// 已关闭的句柄：关闭文件后的任一步失败都必须重新打开原路径。
+func TestRotatingWriterSurvivesRotationFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gmcs.log")
+	writer, err := NewRotatingWriter(path, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if _, err := writer.Write([]byte("first\n")); err != nil {
+		t.Fatal(err)
+	}
+	// 让备份路径变成非空目录，使 os.Remove(backup) 失败。
+	backup := path + ".1"
+	if err := os.MkdirAll(backup, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backup, "keep"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write([]byte("second-line\n")); err != nil {
+		t.Fatalf("轮转失败后仍应可写：%v", err)
+	}
+	if _, err := writer.Write([]byte("third-line\n")); err != nil {
+		t.Fatalf("再次轮转失败后仍应可写：%v", err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "first\nsecond-line\nthird-line\n" {
+		t.Fatalf("轮转失败后日志丢失：%q", content)
+	}
+}

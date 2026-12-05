@@ -79,9 +79,14 @@ func (w *RotatingWriter) Write(p []byte) (int, error) {
 	}
 	if w.size+int64(len(p)) > w.maxBytes && w.size > 0 {
 		if err := w.rotate(); err != nil {
-			// 轮转失败时继续写入当前文件（日志不能拖垮服务器）。
+			// 轮转失败时继续写入当前文件（日志不能拖垮服务器）；
+			// rotate 失败后会尽力重新打开原文件，保证 w.file 仍然有效。
 			_ = err
 		}
+	}
+	if w.file == nil {
+		// 极端情况下轮转与重新打开都失败：返回错误而不是 nil 指针解引用。
+		return 0, os.ErrClosed
 	}
 	n, err := w.file.Write(p)
 	w.size += int64(n)
@@ -89,18 +94,37 @@ func (w *RotatingWriter) Write(p []byte) (int, error) {
 }
 
 // rotate 把当前文件重命名为 .1（覆盖旧备份）并重新创建。
+//
+// 打开的文件无法在 Windows 上直接重命名，所以必须先关闭；关闭之后的任何
+// 失败（删除备份/重命名/重新创建）都必须尽力重新打开原路径，否则之后所有
+// 日志都会写向已关闭的句柄而永久丢失。
 func (w *RotatingWriter) rotate() error {
+	if w.file == nil {
+		// 上一次轮转已经关闭了旧文件但没打开新文件（极端磁盘错误）：
+		// 直接尝试重新打开，不重复重命名。
+		return w.open()
+	}
 	if err := w.file.Close(); err != nil {
 		return err
 	}
+	w.file = nil
+	recoverFile := func(cause error) error {
+		if reopenErr := w.open(); reopenErr != nil {
+			return errors.Join(cause, reopenErr)
+		}
+		return cause
+	}
 	backup := w.path + ".1"
 	if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return recoverFile(err)
 	}
 	if err := os.Rename(w.path, backup); err != nil {
+		return recoverFile(err)
+	}
+	if err := w.open(); err != nil {
 		return err
 	}
-	return w.open()
+	return nil
 }
 
 // Close 关闭文件。
