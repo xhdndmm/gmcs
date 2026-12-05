@@ -12,5 +12,6 @@
 | [OVERWORLD_BLOCK_AUDIT.md](OVERWORLD_BLOCK_AUDIT.md) | 主世界方块内容审计 |
 | [OVERWORLD_MONSTER_AUDIT.md](OVERWORLD_MONSTER_AUDIT.md) | 主世界敌对怪物审计 |
 | [PROGRESS_ARCHIVE.md](PROGRESS_ARCHIVE.md) | 历史进度归档 |
+| [REDSTONE_AUDIT.md](REDSTONE_AUDIT.md) | 红石组件注册与行为审计 |
 
 > 这里的 `[x]`/`[~]`/`[ ]` 只描述当前可验证证据，不代表原版逐项完成。
