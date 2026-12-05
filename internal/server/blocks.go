@@ -244,6 +244,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			return
 		}
 	}
+	// 花盆：放入/取出植物（原版 FlowerPotBlock.useItemOn/useWithoutItem）。
+	if s.tryUseFlowerPot(player, w, use, current) {
+		return
+	}
 	// 农业物品（锄头/种子/骨粉）按原版顺序在方块交互之前处理。
 	if s.tryFarmUse(player, w, use, current) {
 		return
