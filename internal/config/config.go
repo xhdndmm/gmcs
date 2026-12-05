@@ -65,6 +65,9 @@ type Config struct {
 	ViewDistance int `json:"view_distance"`
 	// WorldDir 是地图数据目录。
 	WorldDir string `json:"world_dir"`
+	// MemoryLimitMiB 是 Go 运行时软内存上限（MiB）；0 表示不限制。
+	// 默认 400 MiB，配合 12 客户端/三维度压测保持 RSS < 500 MiB。
+	MemoryLimitMiB int `json:"memory_limit_mib"`
 	// WorldSeed 是地形生成种子：相同种子生成相同地形。
 	// 首次运行（生成配置文件）时会写入一个随机值。
 	WorldSeed int64 `json:"world_seed"`
@@ -143,6 +146,7 @@ func Default() Config {
 		MaxConnections:        256,
 		ViewDistance:          10,
 		WorldDir:              "world",
+		MemoryLimitMiB:        400,
 		WorldSeed:             0,
 		WorldBorderSize:       0,
 		SpawnProtectionRadius: 0,
