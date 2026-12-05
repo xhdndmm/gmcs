@@ -969,3 +969,36 @@ func TestShulkerBulletLevitation(t *testing.T) {
 		t.Fatal("shulker bullet did not apply levitation")
 	}
 }
+
+// TestIronGolemAttacksHostileMob 验证铁傀儡会主动攻击附近的敌对生物，
+// 而不只是被玩家激怒后反击。
+func TestIronGolemAttacksHostileMob(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "IronGolemTarget")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 2, 8)
+	golem := instance.addMob(world.DimensionOverworld, mobIronGolem, px, py, pz+3)
+	golem.AttackCooldown = 0
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, px, py, pz+4)
+	zombie.Health = 20
+	instance.entityMu.Lock()
+	zombieID := zombie.ID
+	instance.entityMu.Unlock()
+	for i := 0; i < 60; i++ {
+		instance.tick()
+		instance.entityMu.Lock()
+		current := instance.mobs[zombieID]
+		health := float32(0)
+		if current != nil {
+			health = current.Health
+		}
+		instance.entityMu.Unlock()
+		if health < 20 {
+			return
+		}
+	}
+	t.Fatal("iron golem did not damage the nearby zombie")
+}

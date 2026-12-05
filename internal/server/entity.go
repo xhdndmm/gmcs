@@ -1084,6 +1084,37 @@ func (t *mobTargetPlayer) wearsGoldArmor() bool {
 	return t.goldState == 2
 }
 
+// nearestHostileMobLocked 查找铁傀儡附近最近的敌对生物。调用方持有
+// entityMu；排除苦力怕和傀儡，避免铁傀儡互相攻击或追击不自爆的苦力怕。
+func (s *Server) nearestHostileMobLocked(source *mob) *mob {
+	var best *mob
+	bestDistance := math.MaxFloat64
+	for _, candidate := range s.mobs {
+		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != source.Dim {
+			continue
+		}
+		if mobKinds[candidate.Kind].passive {
+			continue
+		}
+		switch candidate.Kind {
+		case mobCreeper, mobIronGolem, mobSnowGolem:
+			continue
+		}
+		distance := math.Hypot(candidate.X-source.X, candidate.Z-source.Z)
+		if distance <= sourceFollowRange(source) && distance < bestDistance {
+			best, bestDistance = candidate, distance
+		}
+	}
+	return best
+}
+
+func sourceFollowRange(m *mob) float64 {
+	if m == nil {
+		return 0
+	}
+	return mobKinds[m.Kind].followRange
+}
+
 // tickMobs 更新全部生物：追击/游荡、攻击玩家、清理死亡与远离的生物。
 func (s *Server) tickMobs(players []*session) {
 	if !s.mobsEnabled {
@@ -1315,6 +1346,32 @@ func (s *Server) tickMobs(players []*session) {
 				m.HurtCooldown--
 			}
 			continue
+		}
+		// 铁傀儡主动寻找敌对生物（原版 IronGolem 的 ActiveTargetGoal：
+		// 排除苦力怕/其他傀儡）。该目标优先于玩家，且不需要先被激怒。
+		if m.Kind == mobIronGolem {
+			if target := s.nearestHostileMobLocked(m); target != nil {
+				tx, ty, tz := target.X, target.Y, target.Z
+				distance := math.Hypot(tx-m.X, tz-m.Z)
+				if distance <= 2.2 && math.Abs(ty-m.Y) <= 2 {
+					if m.AttackCooldown > 0 {
+						m.AttackCooldown--
+					}
+					if m.AttackCooldown <= 0 && attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
+						m.AttackCooldown = mobAttackCooldown
+						m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
+						var env mobEnvironment
+						s.damageMob(target, stats.damage, s.mobAttackDamageTypeID, &env)
+						envs = append(envs, env)
+					}
+				} else {
+					s.navigateMob(mobWorld, m, tx, ty, tz, stats.walkSpeed)
+				}
+				if m.HurtCooldown > 0 {
+					m.HurtCooldown--
+				}
+				continue
+			}
 		}
 		// 被动生物只游荡；猪灵未被激怒时保持中立；末影人未被激怒
 		// （被注视/受击）时同样不索敌。
