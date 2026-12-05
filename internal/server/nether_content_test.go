@@ -116,3 +116,72 @@ func TestNetherPortalSearchRadiusByDimension(t *testing.T) {
 		t.Fatalf("overworld 128-block search x=%v ok=%v, want 20.5", x, ok)
 	}
 }
+
+// TestNetherBiomeSpawnPools 验证五个下界群系使用不同的生成池，而不是共用池。
+func TestNetherBiomeSpawnPools(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.closeWorlds()
+	for _, biome := range []string{
+		"minecraft:nether_wastes", "minecraft:soul_sand_valley",
+		"minecraft:crimson_forest", "minecraft:warped_forest", "minecraft:basalt_deltas",
+	} {
+		seen := map[mobKind]bool{}
+		for i := 0; i < 300; i++ {
+			kind, ok := instance.pickNetherBiomeSpawnKind(biome)
+			if !ok {
+				t.Fatalf("%s returned no spawn kind", biome)
+			}
+			seen[kind] = true
+		}
+		if len(seen) < 2 {
+			t.Fatalf("%s spawn pool too small: %v", biome, seen)
+		}
+	}
+	// 具体差异：灵魂沙峡谷不能出现猪灵/疣猪兽；诡异森林只能以末影人为主。
+	seen := map[mobKind]bool{}
+	for i := 0; i < 300; i++ {
+		kind, _ := instance.pickNetherBiomeSpawnKind("minecraft:soul_sand_valley")
+		seen[kind] = true
+	}
+	if seen[mobPiglin] || seen[mobHoglin] {
+		t.Fatalf("soul sand valley has piglin/hoglin: %v", seen)
+	}
+}
+
+// TestStriderWalksOnLava 验证炽足兽可在岩浆表面移动，其他生物仍被拒绝。
+func TestStriderWalksOnLava(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.closeWorlds()
+	nether := instance.worldFor(world.DimensionNether)
+	x, y, z := 0, 80, 0
+	lav := registry.BlockStateIDs["minecraft:lava"]
+	nether.SetBlock(x, y-1, z, world.StoneBlock)
+	nether.SetBlock(x, y, z, lav)
+	nether.SetBlock(x+1, y-1, z, world.StoneBlock)
+	nether.SetBlock(x+1, y, z, lav)
+	strider := &mob{Kind: mobStrider, Dim: world.DimensionNether, X: 0.5, Y: float64(y + 1), Z: 0.5}
+	instance.entityMu.Lock()
+	ok := instance.tryMoveMob(nether, strider, 1.5, 0.5)
+	instance.entityMu.Unlock()
+	if !ok || strider.X != 1.5 {
+		t.Fatalf("strider lava move = %v at (%v,%v), want x=1.5", ok, strider.X, strider.Y)
+	}
+	cow := &mob{Kind: mobCow, Dim: world.DimensionNether, X: 0.5, Y: float64(y + 1), Z: 0.5}
+	instance.entityMu.Lock()
+	if instance.tryMoveMob(nether, cow, 1.5, 0.5) {
+		t.Fatal("cow should not walk on lava")
+	}
+	instance.entityMu.Unlock()
+}

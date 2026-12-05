@@ -75,6 +75,28 @@ func (s *Server) followMobPath(w *world.World, m *mob, speed float64) bool {
 	return false
 }
 
+// mobGroundY 从 fromY 附近向下寻找可站立地面，避免把下界基岩顶/洞穴
+// 上方的方块误当成目标列地面。炽足兽把岩浆表面视为可站立地面。
+func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (float64, bool) {
+	start := int(math.Floor(fromY)) + 1
+	if maxY := world.WorldMinY + world.WorldHeight - 2; start > maxY {
+		start = maxY
+	}
+	for y := start; y >= world.WorldMinY; y-- {
+		state := w.BlockAt(x, y, z)
+		if m.Kind == mobStrider && isLavaState(state) {
+			return float64(y) + 1, true
+		}
+		if state == world.AirBlock || isWaterState(state) || isLavaState(state) {
+			continue
+		}
+		if y+1 <= world.WorldMinY+world.WorldHeight-1 && s.isAirState(w.BlockAt(x, y+1, z)) {
+			return float64(y + 1), true
+		}
+	}
+	return 0, false
+}
+
 // tryMoveMob 尝试把生物移动到指定位置：校验边界、水面与地面高度差
 // （允许上跳 1 格、下落最多 3 格），成功时更新位置。
 // 调用方必须持有 entityMu。
@@ -83,11 +105,10 @@ func (s *Server) tryMoveMob(w *world.World, m *mob, newX, newZ float64) bool {
 		return false
 	}
 	blockX, blockZ := int(math.Floor(newX)), int(math.Floor(newZ))
-	column, ok := w.ColumnAt(blockX, blockZ)
-	if !ok || !column.HasTop || isWaterState(column.TopState) || isLavaState(column.TopState) || !column.HasSolid {
+	groundY, ok := s.mobGroundY(w, m, blockX, blockZ, m.Y)
+	if !ok {
 		return false
 	}
-	groundY := float64(column.SolidY + 1)
 	delta := groundY - m.Y
 	if delta > 1.1 || delta < -mobMaxFall {
 		return false
@@ -221,12 +242,8 @@ func (s *Server) knockbackMob(m *mob, fromX, fromZ, distance float64) []byte {
 	}
 	w := s.worldFor(m.Dim)
 	blockX, blockZ := int(math.Floor(newX)), int(math.Floor(newZ))
-	column, ok := w.ColumnAt(blockX, blockZ)
-	if !ok || !column.HasTop || isWaterState(column.TopState) || isLavaState(column.TopState) || !column.HasSolid {
-		return nil
-	}
-	groundY := float64(column.SolidY + 1)
-	if math.Abs(groundY-m.Y) > 1.1 {
+	groundY, ok := s.mobGroundY(w, m, blockX, blockZ, m.Y)
+	if !ok || math.Abs(groundY-m.Y) > 1.1 {
 		return nil
 	}
 	m.X, m.Y, m.Z = newX, groundY, newZ
@@ -268,12 +285,8 @@ func (s *Server) teleportEnderman(m *mob) []byte {
 		if !s.insideBorder(newX, newZ) {
 			continue
 		}
-		column, ok := w.ColumnAt(int(math.Floor(newX)), int(math.Floor(newZ)))
-		if !ok || !column.HasTop || !column.HasSolid || isWaterState(column.TopState) || isLavaState(column.TopState) {
-			continue
-		}
-		groundY := float64(column.SolidY + 1)
-		if math.Abs(groundY-m.Y) > 12 {
+		groundY, ok := s.mobGroundY(w, m, int(math.Floor(newX)), int(math.Floor(newZ)), m.Y+12)
+		if !ok || math.Abs(groundY-m.Y) > 12 {
 			continue
 		}
 		m.X, m.Y, m.Z = newX, groundY, newZ
@@ -304,7 +317,7 @@ func (s *Server) trySpawnMob(players []*session) {
 
 	player := players[s.nextRandom()%uint64(len(players))]
 	dim := player.dimensionID()
-	px, _, pz, _, _ := player.playerPosition()
+	px, py, pz, _, _ := player.playerPosition()
 	angle := float64(s.nextRandom()%6283185) / 1000000
 	// 与原版一致：距玩家 24 格外生成。
 	distance := 24 + float64(s.nextRandom()%1200)/100
@@ -338,11 +351,13 @@ func (s *Server) trySpawnMob(players []*session) {
 		s.addMob(dim, aquatic, float64(blockX)+0.5, y, float64(blockZ)+0.5)
 		return
 	}
-	if !column.HasSolid {
-		return
-	}
-	if isLavaState(column.TopState) || column.TopState == world.MagmaBlock {
-		return
+	if dim != world.DimensionNether {
+		if !column.HasSolid {
+			return
+		}
+		if isLavaState(column.TopState) || column.TopState == world.MagmaBlock {
+			return
+		}
 	}
 	// 原版洞穴刷怪：主世界敌对生物不依赖地表光照，白天也会在洞穴内生成。
 	// 这里以一半概率优先尝试同一列下方的洞穴空间，失败后再走地表路径。
@@ -367,6 +382,13 @@ func (s *Server) trySpawnMob(players []*session) {
 		}
 	} else {
 		hostile := !s.peaceful() && (s.isNight() || dim == world.DimensionNether)
+		if hostile && dim == world.DimensionNether {
+			if biomeID, biomeOK := w.BiomeAt(blockX, blockZ); biomeOK {
+				if biome, nameOK := registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID)); nameOK {
+					kind, ok = s.pickNetherBiomeSpawnKind(biome)
+				}
+			}
+		}
 		if !hostile && dim == world.DimensionOverworld {
 			if biomeID, biomeOK := w.BiomeAt(blockX, blockZ); biomeOK {
 				if biome, nameOK := registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID)); nameOK {
@@ -399,6 +421,14 @@ func (s *Server) trySpawnMob(players []*session) {
 		}
 	}
 	spawnY := column.SolidY + 1
+	if dim == world.DimensionNether {
+		probe := &mob{Kind: kind, Dim: dim, X: float64(blockX) + 0.5, Y: py + 16, Z: float64(blockZ) + 0.5}
+		ground, groundOK := s.mobGroundY(w, probe, blockX, blockZ, py+16)
+		if !groundOK {
+			return
+		}
+		spawnY = int(ground)
+	}
 	if !s.spawnLightAllowed(w, dim, blockX, spawnY, blockZ, mobKinds[kind].passive) {
 		return
 	}
@@ -538,6 +568,53 @@ func (s *Server) pickBiomePassiveKind(biome string) (mobKind, bool) {
 		roll -= weight
 	}
 	return s.pickSpawnKind(world.DimensionOverworld, false)
+}
+
+// netherBiomeSpawnWeights 是 1.21.11 五个下界群系的近似生成权重。
+// 原版还受类别上限、结构生成与模拟距离影响；这里只修正“所有下界群系共用
+// 同一个池”的明显偏差。
+var netherBiomeSpawnWeights = map[string]map[mobKind]int{
+	"minecraft:nether_wastes": {
+		mobZombifiedPiglin: 100, mobPiglin: 15, mobGhast: 50, mobMagmaCube: 2,
+	},
+	"minecraft:soul_sand_valley": {
+		mobSkeleton: 20, mobGhast: 50, mobEnderman: 1,
+	},
+	"minecraft:crimson_forest": {
+		mobPiglin: 15, mobHoglin: 9, mobZombifiedPiglin: 100,
+	},
+	"minecraft:warped_forest": {
+		mobEnderman: 100, mobZombifiedPiglin: 1,
+	},
+	"minecraft:basalt_deltas": {
+		mobGhast: 40, mobMagmaCube: 100, mobStrider: 60,
+	},
+}
+
+// pickNetherBiomeSpawnKind 按下界群系权重挑选敌对/中立生物；群系未知时回退
+// 到通用下界池。
+func (s *Server) pickNetherBiomeSpawnKind(biome string) (mobKind, bool) {
+	weights := netherBiomeSpawnWeights[biome]
+	total := 0
+	for kind, weight := range weights {
+		if _, ok := s.mobTypeIDs[kind]; ok && weight > 0 {
+			total += weight
+		}
+	}
+	if total <= 0 {
+		return s.pickSpawnKind(world.DimensionNether, true)
+	}
+	roll := int(s.nextRandom() % uint64(total))
+	for kind, weight := range weights {
+		if _, ok := s.mobTypeIDs[kind]; !ok || weight <= 0 {
+			continue
+		}
+		if roll < weight {
+			return kind, true
+		}
+		roll -= weight
+	}
+	return s.pickSpawnKind(world.DimensionNether, true)
 }
 
 // pickSpawnKind 按权重挑选一种可生成的生物：hostile 为 true 时挑选敌对
