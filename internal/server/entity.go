@@ -950,6 +950,7 @@ func (s *Server) tick() {
 	s.tickSleep(players)
 	// 挖掘进度推进与 Block Changed Ack（原版 ServerPlayerGameMode.tick）。
 	s.tickMining(players)
+	s.tickPhantomSpawns(players)
 	s.tickMobs(players)
 	s.tickGeneratedEntities()
 	s.tickVehicles(players)

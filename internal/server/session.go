@@ -265,6 +265,8 @@ type session struct {
 	sleeping   bool
 	sleepTicks int
 	sleepBed   *bedSpawnPoint
+	// restTicks 是连续未睡觉的 tick 数（原版 Phantom 失眠）；由 stateMu 保护。
+	restTicks int
 
 	// 服务端重力状态：读循环从被接受的位置包估算垂直速度，服务器 Tick
 	// 在没有新位置包时继续推进下落（客户端与服务器双重模拟，超过阈值

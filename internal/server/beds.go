@@ -178,6 +178,7 @@ func (s *session) startSleeping(point bedSpawnPoint) {
 	s.sleepBed = &copy
 	s.sleeping = true
 	s.sleepTicks = 0
+	s.restTicks = 0 // 睡觉重置幻翼失眠计时
 	s.stateMu.Unlock()
 	if s.server != nil {
 		s.server.broadcastPlayerPose(s, playerPoseSleeping)
