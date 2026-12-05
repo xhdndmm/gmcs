@@ -179,8 +179,14 @@ func prepareFeatureFamilyChunk(t *testing.T, r *Router, family string) (*Generat
 		for x := chunk.MinX; x < chunk.MinX+16; x++ {
 			for z := chunk.MinZ; z < chunk.MinZ+16; z++ {
 				fill(x, z, 64, 64, SurfaceBlock{Name: "minecraft:sand"})
-				fill(x, z, 65, 70, SurfaceBlock{Name: "minecraft:water"})
-				fill(x, z, 71, 75, air)
+				if family == "minecraft:freeze_top_layer" {
+					// 水面必须是空气上方的水源方块，MOTION_BLOCKING 才能看到水面。
+					fill(x, z, 65, 69, SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}})
+					fill(x, z, 70, 75, air)
+				} else {
+					fill(x, z, 65, 70, SurfaceBlock{Name: "minecraft:water"})
+					fill(x, z, 71, 75, air)
+				}
 			}
 		}
 		origin.y = 65

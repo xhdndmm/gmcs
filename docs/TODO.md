@@ -1735,6 +1735,8 @@ vancmp 参数：
 - [ ] 结构专项：起点模板/旋转、jigsaw 连接顺序与权重、`selection_priority`、
       起点高度投影、片段子盒、processor、模板方块实体、战利品表、刷怪笼、
       告示牌、`Beardifier.ground_level_delta`。
+- [x] 地物家族 golden 空写入清零：`block_column`/`freeze_top_layer`/
+      `spring_feature`/`underwater_magma` 均已产生非零写入。
 - [ ] 群系审计：65 个群系全部 `[~]`；逐项对拍地表方块、温度/降水边界、
       群系专属被动生成表、权重、类别上限与模拟距离。
 - [~] 维度审计（下界）：地形/地表完整参考、要塞逐段模板、堡垒遗迹 processor、

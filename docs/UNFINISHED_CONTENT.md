@@ -40,7 +40,7 @@
 | WG-06 | `[ ]` | `Beardifier.ground_level_delta` 与完整片段子盒 | 计算核心有测试；结构元数据仍未接入 |
 | WG-07 | `[ ]` | 远区 forceload 边界 `1,239 / 1,572,864` | 未排除参考未生成/流体 tick |
 | WG-08 | `[~]` | carver 组合、下界/末地地形参考 | 纯地形/cave 已有 0 基线；其余未完成 |
-| WG-09 | `[~]` | 4 个地物家族 golden 无写入项 | `block_column`/`freeze_top_layer`/`spring_feature`/`underwater_magma` |
+| WG-09 | `[x]` | 4 个地物家族 golden 无写入项 | 已修复 randomized_int_state_provider、spring 单方块 valid_blocks、freeze 高度图、underwater magma；53 家族全部非零写入 |
 | WG-10 | `[~]` | 32 个近似 placed_feature 官方参考 | 地物运行时存在，逐方块未对拍 |
 | WG-11 | `[~]` | region feature 合并顺序/跨区块树冠冲突 | 3×3 缓存已有；顺序未完全对齐 |
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"sync"
 
 	"gmcs/internal/registry"
@@ -187,6 +188,9 @@ type springConfiguration struct {
 
 type stateProvider struct {
 	entries []weightedState
+	// randomized_int_state_provider：先采样 source，再覆盖一个整数属性。
+	randomizedProperty string
+	randomizedValues   *intProvider
 }
 
 type weightedState struct {
@@ -203,13 +207,21 @@ func (p stateProvider) sample(random *legacyRandom) SurfaceBlock {
 		total += entry.weight
 	}
 	value := random.nextIntBounded(total)
+	state := p.entries[len(p.entries)-1].state
 	for _, entry := range p.entries {
 		if value < entry.weight {
-			return entry.state
+			state = entry.state
+			break
 		}
 		value -= entry.weight
 	}
-	return p.entries[len(p.entries)-1].state
+	if p.randomizedProperty != "" && p.randomizedValues != nil {
+		if state.Properties == nil {
+			state.Properties = make(map[string]string)
+		}
+		state.Properties[p.randomizedProperty] = strconv.Itoa(p.randomizedValues.sample(random))
+	}
+	return state
 }
 
 type placementModifier struct {
