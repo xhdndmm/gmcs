@@ -22,7 +22,7 @@ func trackedEntityIDs(t *testing.T, instance *Server, player *session) map[int32
 	defer instance.entityMu.Unlock()
 	out := make(map[int32]struct{})
 	if tr := instance.entityTrack[player]; tr != nil {
-		for id := range tr.ids {
+		for _, id := range tr.ids.list {
 			out[id] = struct{}{}
 		}
 	}
@@ -338,5 +338,51 @@ func TestDimensionChangeResyncsEntities(t *testing.T) {
 	}
 	if id := player.dimensionID(); id != world.DimensionNether {
 		t.Fatalf("player dimension = %v, want nether", id)
+	}
+}
+
+// TestTrackedIDSetMaintainsIndex 验证跟踪集切片与下标的同步：
+// 新增去重、删除交换、清空复用。遍历结果必须与成员判定一致。
+func TestTrackedIDSetMaintainsIndex(t *testing.T) {
+	set := newTrackedIDSet()
+	for _, id := range []int32{7, 3, 9, 3, 11} {
+		set.add(id)
+	}
+	if set.size() != 4 {
+		t.Fatalf("去重后大小 = %d，want 4", set.size())
+	}
+	seen := make(map[int32]bool, len(set.list))
+	for _, id := range set.list {
+		if seen[id] {
+			t.Fatalf("遍历出现重复 ID %d", id)
+		}
+		seen[id] = true
+		if !set.has(id) || int(set.index[id]) < 0 || int(set.index[id]) >= len(set.list) || set.list[set.index[id]] != id {
+			t.Fatalf("ID %d 的下标不一致", id)
+		}
+	}
+	// 删除中间元素触发末尾交换。
+	set.remove(3)
+	if set.has(3) || set.size() != 3 {
+		t.Fatalf("删除 3 后状态错误：size=%d has=%v", set.size(), set.has(3))
+	}
+	for i, id := range set.list {
+		if int(set.index[id]) != i {
+			t.Fatalf("删除后 ID %d 下标 = %d，want %d", id, set.index[id], i)
+		}
+	}
+	// 删除不存在的 ID 不应改变状态。
+	before := set.size()
+	set.remove(42)
+	if set.size() != before {
+		t.Fatalf("删除不存在的 ID 改变了大小：%d → %d", before, set.size())
+	}
+	set.clear()
+	if set.size() != 0 || len(set.index) != 0 {
+		t.Fatalf("清空后仍有残留：size=%d index=%d", set.size(), len(set.index))
+	}
+	set.add(1)
+	if !set.has(1) || set.size() != 1 {
+		t.Fatal("清空后无法继续复用")
 	}
 }

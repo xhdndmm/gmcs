@@ -51,6 +51,9 @@ type tickScratch struct {
 	// orbBuckets 是经验球合并的空间索引（同 itemBuckets）。
 	orbBuckets map[uint64][]*xpOrb
 
+	// 生物 Tick 的玩家快照。
+	mobTargets []mobTargetPlayer
+
 	// 实体跟踪 Tick（entity_tracking.go）。
 	trackAdds      []trackAddOp
 	trackRemoves   []trackRemoveOp

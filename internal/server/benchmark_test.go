@@ -243,7 +243,7 @@ func BenchmarkEntityTracking(b *testing.B) {
 
 	instance.tickEntityTracking(players) // 首帧：把 64 格内的实体登记进跟踪集。
 	instance.entityMu.Lock()
-	initial := len(instance.entityTrack[sess].ids)
+	initial := instance.entityTrack[sess].ids.size()
 	instance.entityMu.Unlock()
 	if initial == 0 {
 		b.Fatal("首帧未登记任何实体，基准未覆盖真实路径")
@@ -257,7 +257,7 @@ func BenchmarkEntityTracking(b *testing.B) {
 	b.StopTimer()
 
 	instance.entityMu.Lock()
-	remaining := len(instance.entityTrack[sess].ids)
+	remaining := instance.entityTrack[sess].ids.size()
 	instance.entityMu.Unlock()
 	if remaining != initial {
 		b.Fatalf("跟踪集大小从 %d 变为 %d（不再处于稳态）", initial, remaining)

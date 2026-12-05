@@ -1043,6 +1043,32 @@ func (s *Server) skyDarken() int {
 	return 1
 }
 
+// mobTargetPlayer 是 tickMobs 内层循环使用的玩家快照：位置、维度、
+// 可攻击性与隐身状态每帧只读一次，避免在“生物 × 玩家”循环里反复
+// 获取 stateMu（隐身效果）或物品栏锁（金盔甲）。
+//
+// goldState：0 = 尚未计算，1 = 未穿戴，2 = 穿戴金盔甲（懒计算，
+// 没有猪灵时不付任何代价）。
+type mobTargetPlayer struct {
+	player     *session
+	dim        world.Dimension
+	x, z       float64
+	attackable bool
+	invisible  bool
+	goldState  int8
+}
+
+// wearsGoldArmor 懒计算并缓存玩家是否穿戴任意金质盔甲（原版猪灵索敌规则）。
+func (t *mobTargetPlayer) wearsGoldArmor() bool {
+	if t.goldState == 0 {
+		t.goldState = 1
+		if playerWearsGoldArmor(t.player) {
+			t.goldState = 2
+		}
+	}
+	return t.goldState == 2
+}
+
 // tickMobs 更新全部生物：追击/游荡、攻击玩家、清理死亡与远离的生物。
 func (s *Server) tickMobs(players []*session) {
 	if !s.mobsEnabled {
@@ -1060,6 +1086,7 @@ func (s *Server) tickMobs(players []*session) {
 	moves := scratch.moves[:0]
 	heads := scratch.heads[:0]
 	removals := scratch.removals[:0]
+	targets := scratch.mobTargets[:0]
 	insides := scratch.insides[:0]
 	envs := scratch.envs[:0]
 	ageUps := scratch.ageUps[:0]
@@ -1078,6 +1105,7 @@ func (s *Server) tickMobs(players []*session) {
 		scratch.moves = moves
 		scratch.heads = heads
 		scratch.removals = removals
+		scratch.mobTargets = targets
 		scratch.insides = insides
 		scratch.envs = envs
 		scratch.ageUps = ageUps
@@ -1088,6 +1116,27 @@ func (s *Server) tickMobs(players []*session) {
 	}()
 
 	s.entityMu.Lock()
+	// 没有生物也没有末影龙时，本帧没有任何实体逻辑可做。常见空服务器
+	// （未刷怪/生物已清空）不应为每名玩家加锁构建索敌快照；Boss 血条
+	// 仍需同步（清掉可能残留的旧血条）。
+	if len(s.mobs) == 0 && s.dragon == nil {
+		s.entityMu.Unlock()
+		s.syncBossBars(players)
+		return
+	}
+	// 玩家快照只构建一次：后续每只生物的内层循环复用。隐身状态在 tick
+	// 期间不会变化（玩家效果在本函数之前推进），因此无需逐生物加锁读取。
+	for _, player := range players {
+		x, _, z, _, _ := player.playerPosition()
+		targets = append(targets, mobTargetPlayer{
+			player:     player,
+			dim:        player.dimensionID(),
+			x:          x,
+			z:          z,
+			attackable: player.canBeAttacked(),
+			invisible:  player.hasEffect(registry.MobEffectInvisibility),
+		})
+	}
 	for id, m := range s.mobs {
 		if m.Dead {
 			if !m.EquipmentDropped && mobHasEquipment(m) {
@@ -1124,20 +1173,22 @@ func (s *Server) tickMobs(players []*session) {
 			nearestPlayer   *session
 			playerDistance  = math.MaxFloat64
 		)
-		for _, player := range players {
-			if player.dimensionID() != m.Dim {
+		for i := range targets {
+			target := &targets[i]
+			if target.dim != m.Dim {
 				continue
 			}
-			px, _, pz, _, _ := player.playerPosition()
-			distance := math.Hypot(px-m.X, pz-m.Z)
+			distance := math.Hypot(target.x-m.X, target.z-m.Z)
 			if distance < playerDistance {
 				playerDistance = distance
-				nearestPlayer = player
+				nearestPlayer = target.player
 			}
-			if player.canBeAttacked() && !mobIgnoresPlayer(m, player) &&
-				!mobMissesInvisiblePlayer(player, distance) && distance < nearestDistance {
+			// 距离先判：大多数玩家都比当前最近目标远，能跳过效果/装备查询。
+			if distance < nearestDistance && target.attackable &&
+				!(m.Kind == mobPiglin && !m.Angry && target.wearsGoldArmor()) &&
+				!(distance > 2 && target.invisible) {
 				nearestDistance = distance
-				nearest = player
+				nearest = target.player
 			}
 		}
 		// 反弃用（despawn）：与原版一致，只有在服务器存在玩家时才按距离删除生物；

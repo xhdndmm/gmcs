@@ -773,13 +773,13 @@ func (s *Server) sendExistingEntities(player *session) error {
 		if m.Dead || m.Dim != dim || !inRange(m.X, m.Z) {
 			continue
 		}
-		tr.ids[m.ID] = struct{}{}
+		tr.ids.add(m.ID)
 		packets = append(packets, protocol.EncodeAddEntity(
 			m.ID, m.UUID, m.TypeID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch))
 		packets = append(packets, mobMetadataPackets(m)...)
 	}
 	if s.dragon != nil && !s.dragon.Dead && s.dragon.Dim == dim && inRange(s.dragon.X, s.dragon.Z) {
-		tr.ids[s.dragon.ID] = struct{}{}
+		tr.ids.add(s.dragon.ID)
 		packets = append(packets, protocol.EncodeAddEntity(s.dragon.ID, s.dragon.UUID, s.dragonTypeID,
 			s.dragon.X, s.dragon.Y, s.dragon.Z, 0, 0, 0, s.dragon.Yaw, 0))
 	}
@@ -787,7 +787,7 @@ func (s *Server) sendExistingEntities(player *session) error {
 		if frame.Dim != dim || !inRange(frame.X, frame.Z) {
 			continue
 		}
-		tr.ids[frame.ID] = struct{}{}
+		tr.ids.add(frame.ID)
 		packets = append(packets,
 			protocol.EncodeAddEntity(frame.ID, frame.UUID, s.itemFrameTypeID, frame.X, frame.Y, frame.Z, 0, 0, 0, 0, 0),
 			protocol.EncodeEntityMetadataItem(frame.ID, item.Stack{ItemID: frame.ItemID, Count: 1}.AppendSlot(nil)))
@@ -796,7 +796,7 @@ func (s *Server) sendExistingEntities(player *session) error {
 		if e.Dim != dim || !inRange(e.X, e.Z) {
 			continue
 		}
-		tr.ids[e.ID] = struct{}{}
+		tr.ids.add(e.ID)
 		packets = append(packets,
 			protocol.EncodeAddEntity(e.ID, e.UUID, s.itemTypeID, e.X, e.Y, e.Z, e.VelX, e.VelY, e.VelZ, 0, 0),
 			protocol.EncodeEntityMetadataItem(e.ID, e.Stack.AppendSlot(nil)),
@@ -807,7 +807,7 @@ func (s *Server) sendExistingEntities(player *session) error {
 			if a.Dim != dim || !inRange(a.X, a.Z) {
 				continue
 			}
-			tr.ids[a.ID] = struct{}{}
+			tr.ids.add(a.ID)
 			packets = append(packets, s.arrowAddEntityPacket(a))
 			packets = append(packets, arrowMetadataPackets(a)...)
 		}
@@ -817,7 +817,7 @@ func (s *Server) sendExistingEntities(player *session) error {
 			if t.Dim != dim || !inRange(t.X, t.Z) {
 				continue
 			}
-			tr.ids[t.ID] = struct{}{}
+			tr.ids.add(t.ID)
 			packets = append(packets,
 				protocol.EncodeAddEntity(t.ID, t.UUID, s.tntTypeID, t.X, t.Y, t.Z, t.VelX, t.VelY, t.VelZ, 0, 0),
 				protocol.EncodeEntityMetadataVarInt(t.ID, 8, int32(t.Fuse)),
@@ -830,7 +830,7 @@ func (s *Server) sendExistingEntities(player *session) error {
 			if o.Dim != dim || !inRange(o.X, o.Z) {
 				continue
 			}
-			tr.ids[o.ID] = struct{}{}
+			tr.ids.add(o.ID)
 			packets = append(packets,
 				protocol.EncodeAddEntity(o.ID, o.UUID, s.xpOrbTypeID, o.X, o.Y, o.Z, o.VelX, o.VelY, o.VelZ, 0, 0),
 				protocol.EncodeEntityMetadataVarInt(o.ID, protocol.EntityMetadataXPValueIndex, o.Value),

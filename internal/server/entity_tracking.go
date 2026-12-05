@@ -40,6 +40,73 @@ const (
 	entityTrackingRemoveRange = entityTrackingRange + 16
 )
 
+// trackedIDSet 是“客户端已下发的实体 ID”集合。
+//
+// 成员判定需要 O(1)，而每 tick 还要顺序遍历整个集合做范围检查：直接遍历
+// map 在大集合（100 名玩家互相可见时每名玩家约 130 项）上会产生可观的
+// 哈希迭代开销。因此用 map 做下标查询、用切片做顺序遍历，删除时交换到
+// 末尾并在 O(1) 内维护下标。
+type trackedIDSet struct {
+	// index 用 int32 下标（单玩家跟踪集远小于 2³¹），比 int 少一半值内存。
+	index map[int32]int32
+	list  []int32
+}
+
+func newTrackedIDSet() *trackedIDSet {
+	return &trackedIDSet{index: make(map[int32]int32)}
+}
+
+func (t *trackedIDSet) has(id int32) bool {
+	_, ok := t.index[id]
+	return ok
+}
+
+func (t *trackedIDSet) add(id int32) {
+	if _, ok := t.index[id]; ok {
+		return
+	}
+	t.index[id] = int32(len(t.list))
+	t.list = append(t.list, id)
+}
+
+func (t *trackedIDSet) remove(id int32) {
+	raw, ok := t.index[id]
+	if !ok {
+		return
+	}
+	i := int(raw)
+	last := len(t.list) - 1
+	moved := t.list[last]
+	t.list[i] = moved
+	t.list = t.list[:last]
+	delete(t.index, id)
+	if i != last {
+		t.index[moved] = int32(i)
+	}
+}
+
+func (t *trackedIDSet) clear() {
+	clear(t.index)
+	t.list = t.list[:0]
+}
+
+// shrinkTrackedIDs 删除顺序遍历中的 list[j]：把末尾元素交换过来（O(1)），
+// 返回缩短后的切片。末尾元素被移动到 j，因此调用方不要递增 j。
+func shrinkTrackedIDs(set *trackedIDSet, ids []int32, j int, id int32) []int32 {
+	last := len(ids) - 1
+	moved := ids[last]
+	ids[j] = moved
+	delete(set.index, id)
+	if j != last {
+		set.index[moved] = int32(j)
+	}
+	return ids[:last]
+}
+
+func (t *trackedIDSet) size() int {
+	return len(t.list)
+}
+
 // sessionTracker 是单名玩家已下发的实体集合，受 Server.entityMu 保护。
 type sessionTracker struct {
 	// dim 是跟踪集所属维度；维度变化（未走 suspend 路径时）整体清空重建。
@@ -48,7 +115,7 @@ type sessionTracker struct {
 	// 窗口内不向该玩家下发实体，等 resumeEntityTracking 后统一补发。
 	suspended bool
 	// ids 是客户端当前持有的实体 ID 集合。
-	ids map[int32]struct{}
+	ids *trackedIDSet
 }
 
 // trackAddOp 是一条待发送的实体加入通知（包只读共享，可在锁外发送）。
@@ -73,7 +140,7 @@ type trackPos struct {
 func (s *Server) ensureTrackerLocked(player *session) *sessionTracker {
 	tr := s.entityTrack[player]
 	if tr == nil {
-		tr = &sessionTracker{ids: make(map[int32]struct{})}
+		tr = &sessionTracker{ids: newTrackedIDSet()}
 		s.entityTrack[player] = tr
 	}
 	return tr
@@ -85,7 +152,7 @@ func (s *Server) suspendEntityTracking(player *session) {
 	s.entityMu.Lock()
 	tr := s.ensureTrackerLocked(player)
 	tr.suspended = true
-	clear(tr.ids)
+	tr.ids.clear()
 	s.entityMu.Unlock()
 }
 
@@ -96,7 +163,7 @@ func (s *Server) resumeEntityTracking(player *session, dim world.Dimension) {
 	tr := s.ensureTrackerLocked(player)
 	tr.suspended = false
 	tr.dim = dim
-	clear(tr.ids)
+	tr.ids.clear()
 	s.entityMu.Unlock()
 }
 
@@ -130,10 +197,10 @@ func (s *Server) markTrackedNearbyLocked(dim world.Dimension, x, z float64, exce
 		if tr.suspended {
 			continue
 		}
-		if _, ok := tr.ids[id]; ok {
+		if tr.ids.has(id) {
 			continue
 		}
-		tr.ids[id] = struct{}{}
+		tr.ids.add(id)
 		targets = append(targets, player)
 	}
 	return targets
@@ -145,7 +212,7 @@ func (s *Server) markTrackedNearbyLocked(dim world.Dimension, x, z float64, exce
 func (s *Server) untrackEntityEverywhere(id int32) {
 	s.entityMu.Lock()
 	for _, tr := range s.entityTrack {
-		delete(tr.ids, id)
+		tr.ids.remove(id)
 	}
 	s.entityMu.Unlock()
 }
@@ -191,10 +258,10 @@ func (s *Server) markVisiblePlayersForJoin(player *session, others []*session, d
 		if dx*dx+dz*dz > rangeSq {
 			continue
 		}
-		if _, ok := tr.ids[other.entityID]; ok {
+		if tr.ids.has(other.entityID) {
 			continue
 		}
-		tr.ids[other.entityID] = struct{}{}
+		tr.ids.add(other.entityID)
 		visible = append(visible, other)
 	}
 	s.entityMu.Unlock()
@@ -223,6 +290,11 @@ func inTrackingRange(px, pz, x, z float64, limit float64) bool {
 // 由 tick() 每帧调用。实体编码在 entityMu 内完成（此时实体字段不会被
 // 并发修改），发送在锁外进行（tryWrite 会同步写连接，不能持锁阻塞）。
 func (s *Server) tickEntityTracking(players []*session) {
+	// 没有任何在线会话时无人接收 Add/Remove，整帧跟踪工作可跳过：
+	// 空服务器（或所有玩家已断开、tick 仍未停止的瞬间）不必重建存活索引。
+	if len(players) == 0 {
+		return
+	}
 	scratch := &s.tickScratch
 	adds := scratch.trackAdds[:0]
 	removes := scratch.trackRemoves[:0]
@@ -320,7 +392,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		if tr.dim != dim {
 			// 未走 suspend 路径的维度变化：整体重建（正常情况下
 			// teleportTo 会先 suspend/resume）。
-			clear(tr.ids)
+			tr.ids.clear()
 			tr.dim = dim
 		}
 		alive[dim][player.entityID] = trackPos{x: x, z: z}
@@ -344,7 +416,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			if tp.dim != m.Dim || !inTrackingRange(tp.x, tp.z, m.X, m.Z, entityTrackingRange) {
 				continue
 			}
-			if _, ok := tp.tr.ids[m.ID]; ok {
+			if tp.tr.ids.has(m.ID) {
 				continue
 			}
 			if !built {
@@ -352,7 +424,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 				metadata = mobMetadataPackets(m)
 				built = true
 			}
-			tp.tr.ids[m.ID] = struct{}{}
+			tp.tr.ids.add(m.ID)
 			op := trackAddOp{player: tp.player, count: 1}
 			op.packets[0] = p1
 			for i, packet := range metadata {
@@ -373,7 +445,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			if tp.dim != e.Dim || !inTrackingRange(tp.x, tp.z, e.X, e.Z, entityTrackingRange) {
 				continue
 			}
-			if _, ok := tp.tr.ids[e.ID]; ok {
+			if tp.tr.ids.has(e.ID) {
 				continue
 			}
 			if !built {
@@ -381,7 +453,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 				p2 = protocol.EncodeEntityMetadataItem(e.ID, e.Stack.AppendSlot(nil))
 				built = true
 			}
-			tp.tr.ids[e.ID] = struct{}{}
+			tp.tr.ids.add(e.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2}, count: 2})
 		}
 	}
@@ -393,14 +465,14 @@ func (s *Server) tickEntityTracking(players []*session) {
 			if tp.dim != dragon.Dim || !inTrackingRange(tp.x, tp.z, dragon.X, dragon.Z, entityTrackingRange) {
 				continue
 			}
-			if _, ok := tp.tr.ids[dragon.ID]; ok {
+			if tp.tr.ids.has(dragon.ID) {
 				continue
 			}
 			if !built {
 				p1 = protocol.EncodeAddEntity(dragon.ID, dragon.UUID, s.dragonTypeID, dragon.X, dragon.Y, dragon.Z, 0, 0, 0, dragon.Yaw, 0)
 				built = true
 			}
-			tp.tr.ids[dragon.ID] = struct{}{}
+			tp.tr.ids.add(dragon.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
 		}
 	}
@@ -412,14 +484,14 @@ func (s *Server) tickEntityTracking(players []*session) {
 			if tp.dim != crystal.Dim || !inTrackingRange(tp.x, tp.z, crystal.X, crystal.Z, entityTrackingRange) {
 				continue
 			}
-			if _, ok := tp.tr.ids[crystal.ID]; ok {
+			if tp.tr.ids.has(crystal.ID) {
 				continue
 			}
 			if !built {
 				p1 = protocol.EncodeAddEntity(crystal.ID, crystal.UUID, s.endCrystalTypeID, crystal.X, crystal.Y, crystal.Z, 0, 0, 0, 0, 0)
 				built = true
 			}
-			tp.tr.ids[crystal.ID] = struct{}{}
+			tp.tr.ids.add(crystal.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
 		}
 	}
@@ -431,7 +503,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			if tp.dim != frame.Dim || !inTrackingRange(tp.x, tp.z, frame.X, frame.Z, entityTrackingRange) {
 				continue
 			}
-			if _, ok := tp.tr.ids[frame.ID]; ok {
+			if tp.tr.ids.has(frame.ID) {
 				continue
 			}
 			if !built {
@@ -439,7 +511,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 				p2 = protocol.EncodeEntityMetadataItem(frame.ID, item.Stack{ItemID: frame.ItemID, Count: 1}.AppendSlot(nil))
 				built = true
 			}
-			tp.tr.ids[frame.ID] = struct{}{}
+			tp.tr.ids.add(frame.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2}, count: 2})
 		}
 	}
@@ -451,7 +523,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			if tp.dim != a.Dim || !inTrackingRange(tp.x, tp.z, a.X, a.Z, entityTrackingRange) {
 				continue
 			}
-			if _, ok := tp.tr.ids[a.ID]; ok {
+			if tp.tr.ids.has(a.ID) {
 				continue
 			}
 			if !built {
@@ -461,7 +533,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 				}
 				built = true
 			}
-			tp.tr.ids[a.ID] = struct{}{}
+			tp.tr.ids.add(a.ID)
 			if p2 != nil {
 				adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2}, count: 2})
 			} else {
@@ -477,14 +549,14 @@ func (s *Server) tickEntityTracking(players []*session) {
 			if tp.dim != v.Dim || !inTrackingRange(tp.x, tp.z, v.X, v.Z, entityTrackingRange) {
 				continue
 			}
-			if _, ok := tp.tr.ids[v.ID]; ok {
+			if tp.tr.ids.has(v.ID) {
 				continue
 			}
 			if !built {
 				p1 = s.vehicleAddPacket(v)
 				built = true
 			}
-			tp.tr.ids[v.ID] = struct{}{}
+			tp.tr.ids.add(v.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
 		}
 	}
@@ -496,7 +568,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			if tp.dim != t.Dim || !inTrackingRange(tp.x, tp.z, t.X, t.Z, entityTrackingRange) {
 				continue
 			}
-			if _, ok := tp.tr.ids[t.ID]; ok {
+			if tp.tr.ids.has(t.ID) {
 				continue
 			}
 			if !built {
@@ -505,7 +577,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 				p3 = protocol.EncodeEntityMetadataBlockState(t.ID, 9, int32(tntBlockState()))
 				built = true
 			}
-			tp.tr.ids[t.ID] = struct{}{}
+			tp.tr.ids.add(t.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2, p3}, count: 3})
 		}
 	}
@@ -517,7 +589,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			if tp.dim != o.Dim || !inTrackingRange(tp.x, tp.z, o.X, o.Z, entityTrackingRange) {
 				continue
 			}
-			if _, ok := tp.tr.ids[o.ID]; ok {
+			if tp.tr.ids.has(o.ID) {
 				continue
 			}
 			if !built {
@@ -525,7 +597,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 				p2 = protocol.EncodeEntityMetadataVarInt(o.ID, protocol.EntityMetadataXPValueIndex, o.Value)
 				built = true
 			}
-			tp.tr.ids[o.ID] = struct{}{}
+			tp.tr.ids.add(o.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2}, count: 2})
 		}
 	}
@@ -539,7 +611,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			if tp.player == q.player || tp.dim != q.dim || !inTrackingRange(tp.x, tp.z, q.x, q.z, entityTrackingRange) {
 				continue
 			}
-			if _, ok := tp.tr.ids[q.player.entityID]; ok {
+			if tp.tr.ids.has(q.player.entityID) {
 				continue
 			}
 			if !built {
@@ -548,30 +620,36 @@ func (s *Server) tickEntityTracking(players []*session) {
 				p3 = s.playerEquipmentPacket(q.player)
 				built = true
 			}
-			tp.tr.ids[q.player.entityID] = struct{}{}
+			tp.tr.ids.add(q.player.entityID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2, p3}, count: 3})
 		}
 	}
 
-	// 移除与清理：按玩家迭代跟踪集。
+	// 移除与清理：按玩家顺序遍历跟踪集（切片顺序遍历比 map 迭代快）。
+	// 删除采用交换到末尾的方式，因此遍历下标不前进（当前位可能被换了新值）。
 	for i := range tracked {
 		tp := &tracked[i]
 		var removeIDs []int32
-		for id := range tp.tr.ids {
+		ids := tp.tr.ids.list
+		for j := 0; j < len(ids); {
+			id := ids[j]
 			pos, ok := alive[tp.dim][id]
 			if !ok {
 				// 实体已销毁/已离开该维度：其销毁路径已向所有玩家广播
 				// Remove Entities，这里补发一次幂等移除并清理跟踪集
 				// （可治愈“销毁包先于本帧补发的加入包到达”的极端乱序）。
 				removeIDs = append(removeIDs, id)
-				delete(tp.tr.ids, id)
+				ids = shrinkTrackedIDs(tp.tr.ids, ids, j, id)
 				continue
 			}
 			if !inTrackingRange(tp.x, tp.z, pos.x, pos.z, entityTrackingRemoveRange) {
 				removeIDs = append(removeIDs, id)
-				delete(tp.tr.ids, id)
+				ids = shrinkTrackedIDs(tp.tr.ids, ids, j, id)
+				continue
 			}
+			j++
 		}
+		tp.tr.ids.list = ids
 		if len(removeIDs) > 0 {
 			removes = append(removes, trackRemoveOp{player: tp.player, packet: protocol.EncodeRemoveEntities(removeIDs)})
 		}
