@@ -1563,6 +1563,9 @@ vancmp 参数：
 
 - [ ] 定位 forceload 边界 **1,239 / 1,572,864** 的来源：参考边界未生成、
       流体 tick、还是 gmcs 边界生成差异
+- [~] 下界基础地形：修正 vancmp 维度 min_y/height 解码与
+      VerticalAnchor.below_top 硬编码 384；纯地形参考仍有
+      20,799 / 32,768 差异（N-01 未完成）
 - [ ] 用“非边界+新生成+未 tick”三层对照排除参考伪差
 - [ ] 多种 carver 组合（cave/canyon/cave_extra）交互残差
 - [ ] 下界/末地基础地形与地表规则参考对拍

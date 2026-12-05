@@ -154,7 +154,7 @@ func (r *nbtReader) payload(kind byte) (tag, error) {
 }
 
 // decodeChunk 从区块 NBT 解出全部方块名（y 从 minY 到 minY+height，z、x 依次）。
-func decodeChunk(payload []byte) ([]string, string, error) {
+func decodeChunk(payload []byte, minY, height int) ([]string, string, error) {
 	reader := &nbtReader{data: payload}
 	kind, err := reader.u8()
 	if err != nil {
@@ -214,9 +214,7 @@ func decodeChunk(payload []byte) ([]string, string, error) {
 			}
 		}
 	}
-	// 默认按 1.21 的 -64 起、384 高。
-	const minY = -64
-	const height = 384
+	// minY/height 由维度决定：主世界 -64/384，下界 0/256，末地 0/256。
 	names := make([]string, height*256)
 	for i := range names {
 		names[i] = "minecraft:air"

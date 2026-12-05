@@ -261,7 +261,7 @@ func (cond yAboveCondition) test(c *surfaceContext) bool {
 	if cond.addStoneDepth {
 		y += c.stoneDepthAbove
 	}
-	return y >= cond.anchor.resolveY(c.system.setting.MinY)+c.minSurfaceLevel*cond.surfaceDepthMultiplier
+	return y >= cond.anchor.resolveY(c.system.setting.MinY, c.system.setting.Height)+c.minSurfaceLevel*cond.surfaceDepthMultiplier
 }
 
 // verticalGradientCondition 等价 evh$y：
@@ -273,8 +273,8 @@ type verticalGradientCondition struct {
 }
 
 func (cond verticalGradientCondition) test(c *surfaceContext) bool {
-	trueY := cond.trueAt.resolveY(c.system.setting.MinY)
-	falseY := cond.falseAt.resolveY(c.system.setting.MinY)
+	trueY := cond.trueAt.resolveY(c.system.setting.MinY, c.system.setting.Height)
+	falseY := cond.falseAt.resolveY(c.system.setting.MinY, c.system.setting.Height)
 	y := c.blockY
 	if y <= trueY {
 		return true
@@ -298,14 +298,14 @@ type verticalAnchor struct {
 }
 
 // resolveY 等价原版 VerticalAnchor.resolveY(WorldGenerationContext)。
-func (a verticalAnchor) resolveY(minY int) int {
+func (a verticalAnchor) resolveY(minY, height int) int {
 	switch {
 	case a.absolute != nil:
 		return *a.absolute
 	case a.aboveBottom != nil:
 		return minY + *a.aboveBottom
 	case a.belowTop != nil:
-		return minY + 384 - *a.belowTop
+		return minY + height - *a.belowTop
 	default:
 		panic("vanilla: 空的 VerticalAnchor")
 	}

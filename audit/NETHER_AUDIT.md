@@ -114,21 +114,32 @@
 
 ## 4.1 最新官方参考复跑（2026-12-05）
 
-使用全新官方 1.21.11 服务端参考世界（seed 4321，Nether 区块 0..3）：
+发现参考读取工具 `vancmp` 对下界/末地使用主世界 `min_y=-64, height=384`
+解码，导致参考世界的 y=0 被映射到 y=-64，出现“参考 y=127 全是空气”的
+假差异。已改为按维度解码：
 
 ```text
-参考：C:\Users\ziyua\tmp-mcref\server\refcurrent\world\DIM-1
-区块：0..3 × 0..3
-基础地形（features/carvers/structures/ore-veins 关闭）：
-433,981 / 524,288 方块不一致
+主世界  min_y=-64, height=384
+下界    min_y=0,   height=256
+末地    min_y=0,   height=256
 ```
 
-差异以 `air -> netherrack`、`basalt -> netherrack`、`blackstone ->
-netherrack` 为主，且参考世界 y=127 为空气而 gmcs 为基岩/下界岩。该结果说明
-当前下界基础地形仍不能宣称对齐；需要先修正/确认 Nether noise setting、
-屋顶基岩和参考数据包，再进行结构/地物对拍。
+同时修正 `VerticalAnchor.resolveY` 的 `below_top` 使用硬编码 `384` 的问题，
+改为当前噪声设置高度；这影响下界基岩顶/地板表面规则。
 
-此项归入 N-01，不能把“下界地形已接入”当成“逐方块对齐”。
+使用只保留基础地形、清空下界雕刻器与群系地物的官方参考
+`refcave/DIM-1` 重新对拍：
+
+```text
+区块 (0,0)
+基础地形（features/carvers/structures/ore-veins 关闭）：
+20,799 / 32,768 方块不一致
+```
+
+差异仍以 `air -> netherrack`、`lava -> netherrack`、`basalt -> netherrack`
+为主；说明当前下界密度/表面仍不能宣称逐方块对齐。此项继续归入 N-01。
+
+> 旧数字 433,981 / 524,288 来自错误的 y 映射，不能继续作为基线。
 
 ## 5. 验收命令
 

@@ -181,14 +181,15 @@ func main() {
 		return
 	}
 
-	region, statuses, err := readRegion(*mca)
+	officialMinY, officialHeight := dimensionBounds(*dimension)
+	region, statuses, err := readRegion(*mca, officialMinY, officialHeight)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "读取区域文件失败: %v\n", err)
 		os.Exit(1)
 	}
 	var baseRegion map[chunkPos][]string
 	if *baseMCA != "" {
-		baseRegion, _, err = readRegion(*baseMCA)
+		baseRegion, _, err = readRegion(*baseMCA, officialMinY, officialHeight)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "读取基础地形参考区域失败: %v\n", err)
 			os.Exit(1)
@@ -797,7 +798,16 @@ func officialFull(status string) bool {
 
 // readRegion 读取区域文件并解码每个区块的方块名（按 y→z→x 顺序，共 384×16×16）。
 // 同时返回每个区块的生成状态，便于调用方跳过尚未到 full 的区块。
-func readRegion(path string) (map[chunkPos][]string, map[chunkPos]string, error) {
+func dimensionBounds(name string) (int, int) {
+	switch strings.ToLower(strings.TrimPrefix(name, "minecraft:")) {
+	case "nether", "the_nether", "end", "the_end":
+		return 0, 256
+	default:
+		return -64, 384
+	}
+}
+
+func readRegion(path string, minY, height int) (map[chunkPos][]string, map[chunkPos]string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, err
@@ -834,7 +844,7 @@ func readRegion(path string) (map[chunkPos][]string, map[chunkPos]string, error)
 		if err != nil {
 			continue
 		}
-		names, status, err := decodeChunk(decoded)
+		names, status, err := decodeChunk(decoded, minY, height)
 		if err != nil {
 			continue
 		}
