@@ -234,6 +234,8 @@ type Server struct {
 	// 生成阶段产生的展示框（例如末地船鞘翅）；受 entityMu 保护。
 	itemFrameTypeID int32
 	frames          map[int32]*frameEntity
+	fallingBlocks   map[int32]*fallingBlock
+	fallingTypeID   int32
 	// 结构刷怪笼扫描计数（每 20 tick 一次）。
 	spawnerTicks int
 	// 末影龙与末地水晶（受 entityMu 保护）。
@@ -644,6 +646,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		keepAliveInterval:      defaultKeepAliveInterval,
 		mobs:                   make(map[int32]*mob),
 		frames:                 make(map[int32]*frameEntity),
+		fallingBlocks:          make(map[int32]*fallingBlock),
 		items:                  make(map[int32]*itemEntity),
 		xpOrbs:                 make(map[int32]*xpOrb),
 		entityTrack:            make(map[*session]*sessionTracker),
@@ -682,6 +685,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	server.resolveXPOrbRegistryIDs()
 	server.resolveHopperRegistryIDs()
 	server.resolveTntRegistryIDs()
+	server.resolveFallingRegistryID()
 	server.resolveLightningIDs()
 	server.resolvePlateSounds()
 	server.resolveOpenableSounds()

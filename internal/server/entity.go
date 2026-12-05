@@ -978,6 +978,7 @@ func (s *Server) tick() {
 	s.tickMovingPistons()
 	s.tickFluids()
 	s.tickTnts(players)
+	s.tickFallingBlocks()
 	s.tickPortals(players)
 	// 实体跟踪：为靠近的玩家补发实体、移除离开范围的实体（见 entity_tracking.go）。
 	s.tickEntityTracking(players)

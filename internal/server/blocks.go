@@ -451,6 +451,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		// 装饰罐：把物品的 pot_decorations 组件写进方块实体。
 		s.saveDecoratedPot(w, dim, placeX, placeY, placeZ, stack)
 	}
+	if fallingBlockNames[name] {
+		s.tryStartFallingAt(w, dim, placeX, placeY, placeZ)
+	}
 	if blockName, hasName := s.blockNameOf(state); hasName && blockName == hopperBlockName {
 		// 新放置的漏斗立即注册（无需等待周期扫描）。
 		s.registerHopper(dim, placeX, placeY, placeZ)
