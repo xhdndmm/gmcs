@@ -53,6 +53,24 @@ func NewBlendedNoise(random *Xoroshiro, xzScale, yScale, xzFactor, yFactor, smea
 	return noise
 }
 
+// NewBlendedNoiseLegacy 是 BlendedNoise 的 LegacyRandomSource 版本。
+// 下界 noise_settings.legacy_random_source=true 时必须走这里。
+func NewBlendedNoiseLegacy(random *legacyRandom, xzScale, yScale, xzFactor, yFactor, smearScaleMultiplier float64) *BlendedNoise {
+	minLimit := NewPerlinNoiseLegacySource(random, -15, octaveOnes(16))
+	maxLimit := NewPerlinNoiseLegacySource(random, -15, octaveOnes(16))
+	main := NewPerlinNoiseLegacySource(random, -7, octaveOnes(8))
+	noise := &BlendedNoise{
+		minLimit: minLimit, maxLimit: maxLimit, main: main,
+		xzScale: xzScale, yScale: yScale,
+		xzScaleFactor: xzFactor, yScaleFactor: yFactor,
+		smearScaleMultiplier: smearScaleMultiplier,
+	}
+	noise.xzMultiplier = 684.412 * noise.xzScale
+	noise.yMultiplier = 684.412 * noise.yScale
+	noise.minLimitHeightValue = minLimit.valueFactor(noise.yMultiplier + 2)
+	return noise
+}
+
 // octaveOnes 生成 n 个 1.0 振幅（原版 IntStream.rangeClosed(...).mapToDouble(i -> 1.0)）。
 func octaveOnes(n int) []float64 {
 	amplitudes := make([]float64, n)

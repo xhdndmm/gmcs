@@ -60,7 +60,7 @@ func NewRouter(data *Data, settingName string, seed int64) (*Router, error) {
 	if err != nil {
 		return nil, err
 	}
-	registry := NewNoiseRegistry(data, seed)
+	registry := NewNoiseRegistryWithSetting(data, seed, setting.LegacyRandomSource)
 	router := &Router{
 		data:             data,
 		registry:         registry,

@@ -74,3 +74,35 @@ func BenchmarkNoiseRegistryLookup(b *testing.B) {
 		_ = registry.Noise("minecraft:continentalness")
 	}
 }
+
+// TestNetherNoiseUsesLegacyRandomSource 验证下界 noise_settings 的
+// legacy_random_source 被解析并用于噪声注册表。
+func TestNetherNoiseUsesLegacyRandomSource(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	setting, err := data.NoiseSetting("minecraft:nether")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !setting.LegacyRandomSource {
+		t.Fatal("nether setting should use LegacyRandomSource")
+	}
+	legacy := NewNoiseRegistryWithSetting(data, 4321, true)
+	if !legacy.Legacy() {
+		t.Fatal("legacy registry flag not set")
+	}
+	params, ok := data.Noises["minecraft:cave_cheese"]
+	if !ok {
+		t.Fatal("missing cave_cheese noise")
+	}
+	noise := legacy.Noise("minecraft:cave_cheese")
+	second := NewNoiseRegistryWithSetting(data, 4321, true).Noise("minecraft:cave_cheese")
+	for _, point := range [][3]float64{{0, 0, 0}, {12.5, 64, -3.25}, {100, 32, 200}} {
+		if a, b := noise.Value(point[0], point[1], point[2]), second.Value(point[0], point[1], point[2]); a != b {
+			t.Fatalf("legacy noise not deterministic at %v: %v vs %v", point, a, b)
+		}
+	}
+	_ = params
+}

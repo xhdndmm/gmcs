@@ -133,7 +133,7 @@
 ```text
 区块 (0,0)
 基础地形（features/carvers/structures/ore-veins 关闭）：
-20,799 / 32,768 方块不一致
+9,311 / 32,768 方块不一致（接入 legacy_random_source 后）
 ```
 
 差异仍以 `air -> netherrack`、`lava -> netherrack`、`basalt -> netherrack`
