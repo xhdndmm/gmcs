@@ -26,6 +26,7 @@ type diskCommandState struct {
 	Objectives []diskCommandObjective      `json:"objectives,omitempty"`
 	Scores     map[string]map[string]int32 `json:"scores,omitempty"`
 	Tags       map[string][]string         `json:"tags,omitempty"`
+	Display    map[string]string           `json:"display,omitempty"`
 }
 
 func (s *Server) commandStatePath() string {
@@ -35,8 +36,9 @@ func (s *Server) commandStatePath() string {
 // saveCommandState 原子写入标签与记分板。命令状态为空时不创建文件。
 func (s *Server) saveCommandState() error {
 	disk := diskCommandState{
-		Scores: make(map[string]map[string]int32),
-		Tags:   make(map[string][]string),
+		Scores:  make(map[string]map[string]int32),
+		Tags:    make(map[string][]string),
+		Display: make(map[string]string),
 	}
 	s.scoreboardMu.Lock()
 	for _, objective := range s.objectives {
@@ -56,6 +58,11 @@ func (s *Server) saveCommandState() error {
 			copyScores[owner] = score
 		}
 		disk.Scores[objective] = copyScores
+	}
+	for slot, objective := range s.scoreboardDisplay {
+		if objective != "" {
+			disk.Display[slot] = objective
+		}
 	}
 	s.scoreboardMu.Unlock()
 	s.tagMu.Lock()
@@ -128,6 +135,12 @@ func (s *Server) loadCommandState() error {
 		}
 		for owner, score := range scores {
 			s.scores[objective][owner] = score
+		}
+	}
+	s.scoreboardDisplay = make(map[string]string, len(disk.Display))
+	for slot, objective := range disk.Display {
+		if objective != "" {
+			s.scoreboardDisplay[slot] = objective
 		}
 	}
 	s.scoreboardMu.Unlock()

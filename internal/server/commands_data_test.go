@@ -139,3 +139,24 @@ func TestDataMutationTagsAndHealth(t *testing.T) {
 	}
 	buffer.Reset()
 }
+
+// TestScoreboardSetDisplay 验证 sidebar 显示槽命令与持久化字段。
+func TestScoreboardSetDisplay(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	instance.handleCommand(player, "/scoreboard objectives add points dummy Points")
+	instance.handleCommand(player, "/scoreboard objectives setdisplay sidebar points")
+	instance.scoreboardMu.Lock()
+	got := instance.scoreboardDisplay["sidebar"]
+	instance.scoreboardMu.Unlock()
+	if got != "points" {
+		t.Fatalf("sidebar objective = %q, want points", got)
+	}
+	instance.handleCommand(player, "/scoreboard objectives setdisplay sidebar")
+	instance.scoreboardMu.Lock()
+	_, exists := instance.scoreboardDisplay["sidebar"]
+	instance.scoreboardMu.Unlock()
+	if exists {
+		t.Fatal("sidebar display was not cleared")
+	}
+	buffer.Reset()
+}

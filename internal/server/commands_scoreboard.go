@@ -69,6 +69,7 @@ func (s *Server) handleScoreboardObjectives(player *session, fields []string) {
 		}
 		s.objectives[name] = &scoreboardObjective{name: name, criteria: criteria, display: display}
 		s.scoreboardMu.Unlock()
+		s.broadcastScoreboard(protocol.EncodeSetObjective(name, display, protocol.ObjectiveMethodAdd))
 		player.tryWrite(protocol.EncodeSystemChat("已添加记分项 " + name + "（" + criteria + "）"))
 	case "remove":
 		if len(fields) != 2 {
@@ -80,12 +81,54 @@ func (s *Server) handleScoreboardObjectives(player *session, fields []string) {
 		_, exists := s.objectives[name]
 		delete(s.objectives, name)
 		delete(s.scores, name)
+		for slot, objective := range s.scoreboardDisplay {
+			if objective == name {
+				delete(s.scoreboardDisplay, slot)
+			}
+		}
 		s.scoreboardMu.Unlock()
 		if !exists {
 			player.tryWrite(protocol.EncodeSystemChat("未知记分项：" + name))
 			return
 		}
+		s.broadcastScoreboard(protocol.EncodeSetObjective(name, "", protocol.ObjectiveMethodRemove))
 		player.tryWrite(protocol.EncodeSystemChat("已移除记分项 " + name))
+	case "setdisplay":
+		if len(fields) < 2 || len(fields) > 3 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard objectives setdisplay <list|sidebar|below_name> [记分项]"))
+			return
+		}
+		slot, ok := scoreboardSlotID(fields[1])
+		if !ok {
+			player.tryWrite(protocol.EncodeSystemChat("未知显示槽：" + fields[1]))
+			return
+		}
+		key := scoreboardDisplaySlotKey(slot)
+		objective := ""
+		if len(fields) == 3 {
+			objective = fields[2]
+		}
+		s.scoreboardMu.Lock()
+		if objective != "" {
+			if _, exists := s.objectives[objective]; !exists {
+				s.scoreboardMu.Unlock()
+				player.tryWrite(protocol.EncodeSystemChat("未知记分项：" + objective))
+				return
+			}
+			if s.scoreboardDisplay == nil {
+				s.scoreboardDisplay = make(map[string]string)
+			}
+			s.scoreboardDisplay[key] = objective
+		} else {
+			delete(s.scoreboardDisplay, key)
+		}
+		s.scoreboardMu.Unlock()
+		s.broadcastScoreboard(protocol.EncodeSetDisplayObjective(slot, objective))
+		if objective == "" {
+			player.tryWrite(protocol.EncodeSystemChat("已清除显示槽 " + fields[1]))
+		} else {
+			player.tryWrite(protocol.EncodeSystemChat("已设置 " + fields[1] + " = " + objective))
+		}
 	case "list":
 		if len(fields) != 1 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard objectives list"))
@@ -159,16 +202,26 @@ func (s *Server) handleScoreboardPlayers(player *session, source commandSource, 
 			objective = fields[2]
 		}
 		s.scoreboardMu.Lock()
+		reset := make([]struct{ owner, objective string }, 0)
 		for _, entity := range entities {
 			if objective != "" {
+				if _, ok := s.scores[objective][entity.name]; ok {
+					reset = append(reset, struct{ owner, objective string }{entity.name, objective})
+				}
 				delete(s.scores[objective], entity.name)
 			} else {
 				for name := range s.scores {
+					if _, ok := s.scores[name][entity.name]; ok {
+						reset = append(reset, struct{ owner, objective string }{entity.name, name})
+					}
 					delete(s.scores[name], entity.name)
 				}
 			}
 		}
 		s.scoreboardMu.Unlock()
+		for _, entry := range reset {
+			s.broadcastScoreboard(protocol.EncodeResetScore(entry.owner, entry.objective, true))
+		}
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已重置 %d 个目标的分数。", len(entities))))
 	case "list":
 		if len(fields) != 1 {
@@ -219,6 +272,10 @@ func (s *Server) applyScoreboardScore(player *session, source commandSource, tar
 	if s.scores[objective] == nil {
 		s.scores[objective] = make(map[string]int32)
 	}
+	updates := make([]struct {
+		name  string
+		score int32
+	}, 0, len(entities))
 	for _, entity := range entities {
 		current := s.scores[objective][entity.name]
 		switch action {
@@ -230,7 +287,14 @@ func (s *Server) applyScoreboardScore(player *session, source commandSource, tar
 			current -= score
 		}
 		s.scores[objective][entity.name] = current
+		updates = append(updates, struct {
+			name  string
+			score int32
+		}{name: entity.name, score: current})
 	}
 	s.scoreboardMu.Unlock()
+	for _, update := range updates {
+		s.broadcastScoreboard(protocol.EncodeSetScore(update.name, objective, update.score))
+	}
 	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已更新 %d 个目标的 %s 分数。", len(entities), objective)))
 }

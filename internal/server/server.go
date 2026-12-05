@@ -87,11 +87,12 @@ type Server struct {
 	preAuth   map[string]int
 	players   map[[16]byte]*session
 	// 命令标签（/tag）与记分板数据目前是进程内状态，按实体 UUID / 名称保存。
-	tagMu        sync.Mutex
-	entityTags   map[[16]byte][]string
-	scoreboardMu sync.Mutex
-	objectives   map[string]*scoreboardObjective
-	scores       map[string]map[string]int32
+	tagMu             sync.Mutex
+	entityTags        map[[16]byte][]string
+	scoreboardMu      sync.Mutex
+	objectives        map[string]*scoreboardObjective
+	scores            map[string]map[string]int32
+	scoreboardDisplay map[string]string
 	// playersSnap 是在线玩家列表的无锁快照（每次进出时重建）：
 	// 写缓冲 drain 在读循环每个包后遍历它（零分配零锁）。
 	playersSnap atomic.Pointer[[]*session]
