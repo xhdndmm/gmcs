@@ -1,0 +1,43 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package protocol
+
+import "fmt"
+
+// PlayPacketIDMerchantOffers 是 Clientbound Merchant Offers（1.21.11，0x32）。
+const PlayPacketIDMerchantOffers = 0x32
+
+// PlayServerboundPacketIDSelectTrade 是 Serverbound Select Trade（0x32）。
+const PlayServerboundPacketIDSelectTrade = 0x32
+
+// EncodeMerchantOffers 编码 Merchant Offers 包。
+// offers 中每个元素已经按原版 MerchantOffer 流格式编码（购买/出售/可选
+// 第二购买项/使用次数等），本函数只负责窗口号、列表长度与村庄等级字段。
+func EncodeMerchantOffers(windowID int32, offers [][]byte, villagerLevel, villagerXP int32, showProgress, canRestock bool) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDMerchantOffers))
+	packet = AppendVarInt(packet, windowID)
+	packet = AppendVarInt(packet, int32(len(offers)))
+	for _, offer := range offers {
+		packet = append(packet, offer...)
+	}
+	packet = AppendInt32(packet, villagerLevel)
+	packet = AppendInt32(packet, villagerXP)
+	packet = AppendBool(packet, showProgress)
+	packet = AppendBool(packet, canRestock)
+	return packet
+}
+
+// ParseSelectTrade 解析 Select Trade 包：客户端选中的报价下标。
+func ParseSelectTrade(packet []byte) (int32, error) {
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayServerboundPacketIDSelectTrade {
+		return 0, fmt.Errorf("invalid select trade packet")
+	}
+	value, _, err := DecodeVarInt(packet[offset:])
+	if err != nil {
+		return 0, fmt.Errorf("select trade index: %w", err)
+	}
+	return value, nil
+}

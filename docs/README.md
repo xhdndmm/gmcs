@@ -46,6 +46,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `max_connections` | 最大并发连接数 | `256` |
 | `view_distance` | 发送给客户端的视距（区块，2–32） | `10` |
 | `world_dir` | 地图数据目录 | `world` |
+| `memory_limit_mib` | Go 运行时软内存上限（MiB；0 表示不限制） | `400` |
 | `world_seed` | 地形生成种子（首次启动随机生成并固定） | 随机 |
 | `world_border_size` | 世界边界边长（方块，正方形，以 0,0 为中心；0 不限制） | `0` |
 | `game_mode` | 新玩家的游戏模式（survival/creative/adventure/spectator） | `survival` |
@@ -752,3 +753,20 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 
 ## 许可证
 [MIT License](../LICENSE)
+## 历史进度
+
+- [进度归档](../audit/PROGRESS_ARCHIVE.md)
+
+## 维度审计
+
+- [下界维度内容审计](../audit/NETHER_AUDIT.md)
+
+- [末地维度内容审计](../audit/END_AUDIT.md)
+
+- [主世界生物内容审计](../audit/OVERWORLD_MOB_AUDIT.md)
+
+- [主世界方块内容审计](../audit/OVERWORLD_BLOCK_AUDIT.md)
+
+- [主世界敌对怪物审计](../audit/OVERWORLD_MONSTER_AUDIT.md)
+
+- [1.21.11 未完成内容总表](../audit/UNFINISHED_CONTENT.md)

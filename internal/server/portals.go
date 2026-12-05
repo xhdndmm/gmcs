@@ -28,8 +28,9 @@ import (
 const (
 	// portalCooldownTicks 是传送后的冷却（近似原版 15 秒）。
 	portalCooldownTicks = 300
-	// portalSearchRadius 是查找已有下界传送门的水平半径（方块）。
-	portalSearchRadius = 16
+	// 查找已有下界传送门的水平半径：下界 16 格、主世界 128 格（原版）。
+	portalSearchRadiusNether    = 16
+	portalSearchRadiusOverworld = 128
 	// portalSearchHeight 是查找已有下界传送门的垂直范围（方块）。
 	portalSearchHeight = 8
 	// netherScale 是主世界与下界之间的坐标缩放（原版 1:8）。
@@ -426,6 +427,7 @@ func (s *Server) travelThroughEndGateway(player *session, x, y, z float64, yaw, 
 	end := s.worldFor(world.DimensionEnd)
 	// 生成阶段的 end_gateway 方块实体携带 ExitPortal；有目标时优先使用。
 	var targetY int
+	exact := false
 	for _, dy := range []float64{0, 1} {
 		bx := int(math.Floor(x))
 		by := int(math.Floor(y + dy))
@@ -434,12 +436,17 @@ func (s *Server) travelThroughEndGateway(player *session, x, y, z float64, yaw, 
 			targetX = float64(entity.GatewayExit[0]) + 0.5
 			targetY = entity.GatewayExit[1]
 			targetZ = float64(entity.GatewayExit[2]) + 0.5
+			exact = entity.GatewayExact
 			break
 		}
 	}
 	// 折跃门的目标通常是外岛地面；若目标列是虚空，才构建保底平台。
+	// exact=true 时 ExitPortal 已经是精确落点；exact=false / 无 NBT 时
+	// 从目标列地形选择一个安全站立高度（虚空则建平台）。
 	if targetY == 0 {
-		if surface := end.SurfaceY(int(math.Floor(targetX)), int(math.Floor(targetZ))); surface > world.WorldMinY+1 {
+		if exact {
+			targetY = endPlatformY
+		} else if surface := end.SurfaceY(int(math.Floor(targetX)), int(math.Floor(targetZ))); surface > world.WorldMinY+1 {
 			targetY = surface + 1
 		}
 	}
@@ -513,6 +520,10 @@ func (s *Server) ensureEndPlatform(w *world.World, centerX, centerZ int) {
 // findExistingNetherPortal 在目标坐标附近查找已存在的下界传送门方块，
 // 返回其底部中心处的脚部坐标。
 func (s *Server) findExistingNetherPortal(w *world.World, x, y, z int) (float64, float64, float64, bool) {
+	searchRadius := portalSearchRadiusOverworld
+	if w.Dimension() == world.DimensionNether {
+		searchRadius = portalSearchRadiusNether
+	}
 	bestX, bestY, bestZ := 0, 0, 0
 	bestDistance := math.MaxFloat64
 	for dy := -portalSearchHeight; dy <= portalSearchHeight; dy++ {
@@ -520,8 +531,8 @@ func (s *Server) findExistingNetherPortal(w *world.World, x, y, z int) (float64,
 		if _, ok := world.SectionIndex(scanY); !ok {
 			continue
 		}
-		for dx := -portalSearchRadius; dx <= portalSearchRadius; dx++ {
-			for dz := -portalSearchRadius; dz <= portalSearchRadius; dz++ {
+		for dx := -searchRadius; dx <= searchRadius; dx++ {
+			for dz := -searchRadius; dz <= searchRadius; dz++ {
 				if !isNetherPortalState(w.BlockAt(x+dx, scanY, z+dz)) {
 					continue
 				}

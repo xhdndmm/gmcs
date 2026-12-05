@@ -271,9 +271,12 @@ func parseSimpleBlockConfiguration(raw json.RawMessage) (*simpleBlockConfigurati
 
 func parseStateProvider(raw json.RawMessage) (stateProvider, error) {
 	var encoded struct {
-		Type    string          `json:"type"`
-		State   json.RawMessage `json:"state"`
-		Entries []struct {
+		Type     string          `json:"type"`
+		State    json.RawMessage `json:"state"`
+		Source   json.RawMessage `json:"source"`
+		Property string          `json:"property"`
+		Values   json.RawMessage `json:"values"`
+		Entries  []struct {
 			Data   json.RawMessage `json:"data"`
 			Weight int             `json:"weight"`
 		} `json:"entries"`
@@ -297,6 +300,18 @@ func parseStateProvider(raw json.RawMessage) (stateProvider, error) {
 			}
 			provider.entries = append(provider.entries, weightedState{state: state, weight: entry.Weight})
 		}
+	case "minecraft:randomized_int_state_provider":
+		source, err := parseStateProvider(encoded.Source)
+		if err != nil {
+			return stateProvider{}, err
+		}
+		values, err := parseIntProvider(encoded.Values)
+		if err != nil {
+			return stateProvider{}, err
+		}
+		provider = source
+		provider.randomizedProperty = encoded.Property
+		provider.randomizedValues = &values
 	default:
 		return stateProvider{}, fmt.Errorf("不支持的 state provider %q", encoded.Type)
 	}
@@ -550,11 +565,18 @@ func parseSpringConfiguration(raw json.RawMessage) (*springConfiguration, error)
 			valid[qualify(name)] = struct{}{}
 		}
 	} else {
-		var tag string
-		if err := json.Unmarshal(encoded.ValidBlocks, &tag); err != nil {
+		var single string
+		if err := json.Unmarshal(encoded.ValidBlocks, &single); err != nil {
 			return nil, err
 		}
-		valid["#"+qualify(tag)] = struct{}{}
+		single = qualify(single)
+		if strings.HasPrefix(single, "#") {
+			valid[single] = struct{}{}
+		} else {
+			// spring_nether_closed/open 的 valid_blocks 是单个方块名，
+			// 不是标签；此前统一加 # 导致所有邻居都不匹配。
+			valid[single] = struct{}{}
+		}
 	}
 	return &springConfiguration{state: state, requiresBelow: encoded.RequiresBlockBelow, rockCount: encoded.RockCount, holeCount: encoded.HoleCount, validBlocks: valid}, nil
 }

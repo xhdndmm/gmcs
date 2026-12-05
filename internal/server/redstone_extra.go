@@ -110,6 +110,9 @@ func orientPlacementState(state uint16, yaw, pitch float32) uint16 {
 		next["facing"] = oppositeDir(yawToFacing(yaw))
 	case observerName:
 		next["facing"] = yawToFacing(yaw)
+	case tripwireHookName:
+		// 绊线钩朝向玩家视线反方向（原版 TripWireHookBlock.getStateForPlacement）。
+		next["facing"] = oppositeDir(yawToFacing(yaw))
 	case pistonName, stickyPistonName:
 		look := yawToFacing(yaw)
 		switch {
@@ -229,8 +232,8 @@ func (s *Server) tickRepeater(w *world.World, dim world.Dimension, pos [3]int, s
 // 比较器
 // ---------------------------------------------------------------------------
 
-// itemFrameAnalogSignal 返回指定展示框的比较器输出。当前没有保存展示框
-// rotation，按原版“有物品输出 rotation+1”的下界返回 1；空展示框为 0。
+// itemFrameAnalogSignal 返回指定展示框的比较器输出。原版
+// ItemFrameComparatorSignal：有物品时为 rotation + 1（1–8），空展示框为 0。
 func (s *Server) itemFrameAnalogSignal(dim world.Dimension, pos [3]int) int {
 	s.entityMu.Lock()
 	defer s.entityMu.Unlock()
@@ -238,7 +241,8 @@ func (s *Server) itemFrameAnalogSignal(dim world.Dimension, pos [3]int) int {
 		if frame != nil && frame.Dim == dim &&
 			int(frame.X) == pos[0] && int(frame.Y) == pos[1] && int(frame.Z) == pos[2] &&
 			frame.ItemID != 0 {
-			return 1
+			rotation := frame.Rotation & 7
+			return rotation + 1
 		}
 	}
 	return 0

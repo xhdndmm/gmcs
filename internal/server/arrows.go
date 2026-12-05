@@ -64,6 +64,10 @@ type arrowEntity struct {
 	WindCharge bool
 	// WitherSkull 为 true 时命中玩家后施加凋零。
 	WitherSkull bool
+	// Firework 标记烟花火箭；寿命结束时播放爆炸粒子。
+	Firework           bool
+	FireworkLife       int
+	FireworkExplosions []item.FireworkExplosion
 	// Piercing 是穿透附魔可命中的额外实体数；0 表示普通箭。
 	Piercing int32
 	Pierced  int32
@@ -335,6 +339,29 @@ func (s *Server) tickArrows(players []*session) {
 	s.entityMu.Lock()
 	for id, a := range s.arrows {
 		a.AgeTicks++
+		if a.Firework {
+			if a.AgeTicks >= a.FireworkLife {
+				delete(s.arrows, id)
+				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
+				packet := protocol.EncodeExplosion(a.X, a.Y, a.Z, 0, 0, protocol.ParticleExplosion)
+				s.broadcastToNearby(a.Dim, packet, a.X, a.Z, players)
+				continue
+			}
+			a.VelY -= 0.04
+			a.VelX *= 0.98
+			a.VelY *= 0.98
+			a.VelZ *= 0.98
+			a.X += a.VelX
+			a.Y += a.VelY
+			a.Z += a.VelZ
+			moves = append(moves, arrowMove{
+				dim: a.Dim,
+				packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z,
+					a.VelX, a.VelY, a.VelZ, 0, 0, true),
+				x: a.X, z: a.Z,
+			})
+			continue
+		}
 		if a.AgeTicks > arrowLifetimeTicks {
 			delete(s.arrows, id)
 			removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z})

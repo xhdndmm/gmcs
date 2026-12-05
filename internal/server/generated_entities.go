@@ -20,6 +20,8 @@ type frameEntity struct {
 	X, Y, Z float64
 	ItemID  int32
 	Facing  string
+	// Rotation 是展示框内物品旋转（0–7，原版 ItemFrame rotation）。
+	Rotation int
 }
 
 // tickGeneratedEntities 把各维度生成器产生的实体交给服务器实体系统。

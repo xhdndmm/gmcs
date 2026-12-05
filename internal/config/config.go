@@ -65,12 +65,18 @@ type Config struct {
 	ViewDistance int `json:"view_distance"`
 	// WorldDir 是地图数据目录。
 	WorldDir string `json:"world_dir"`
+	// MemoryLimitMiB 是 Go 运行时软内存上限（MiB）；0 表示不限制。
+	// 默认 400 MiB，配合 12 客户端/三维度压测保持 RSS < 500 MiB。
+	MemoryLimitMiB int `json:"memory_limit_mib"`
 	// WorldSeed 是地形生成种子：相同种子生成相同地形。
 	// 首次运行（生成配置文件）时会写入一个随机值。
 	WorldSeed int64 `json:"world_seed"`
 	// WorldBorderSize 是世界边界的边长（方块，正方形，以 0,0 为中心）；
 	// 0 表示不限制。启用后客户端显示边界，且生物不会生成/移动出边界。
 	WorldBorderSize int `json:"world_border_size"`
+	// SpawnProtectionRadius 是出生点保护半径（方块）；0 表示关闭。
+	// 非 OP 玩家不能在此范围内破坏/放置方块。
+	SpawnProtectionRadius int `json:"spawn_protection_radius"`
 	// GameMode 是新玩家的游戏模式（survival、creative、adventure、spectator）。
 	GameMode string `json:"game_mode"`
 	// Difficulty 是世界难度（peaceful、easy、normal、hard）；默认 easy，
@@ -132,21 +138,23 @@ type Config struct {
 // Default 返回默认配置。
 func Default() Config {
 	return Config{
-		ListenAddress:   ":25565",
-		MOTD:            "A gmcs 1.21.11 development server",
-		VersionName:     "gmcs-1.21.11",
-		ProtocolVersion: 774, // Minecraft Java Edition 1.21.11
-		MaxPlayers:      100,
-		MaxConnections:  256,
-		ViewDistance:    10,
-		WorldDir:        "world",
-		WorldSeed:       0,
-		WorldBorderSize: 0,
-		GameMode:        "survival",
-		Difficulty:      "easy",
-		SpawnMonsters:   true,
-		MaxMobs:         8,
-		AutosaveSeconds: 300, OnlineMode: false,
+		ListenAddress:         ":25565",
+		MOTD:                  "A gmcs 1.21.11 development server",
+		VersionName:           "gmcs-1.21.11",
+		ProtocolVersion:       774, // Minecraft Java Edition 1.21.11
+		MaxPlayers:            100,
+		MaxConnections:        256,
+		ViewDistance:          10,
+		WorldDir:              "world",
+		MemoryLimitMiB:        400,
+		WorldSeed:             0,
+		WorldBorderSize:       0,
+		SpawnProtectionRadius: 0,
+		GameMode:              "survival",
+		Difficulty:            "easy",
+		SpawnMonsters:         true,
+		MaxMobs:               8,
+		AutosaveSeconds:       300, OnlineMode: false,
 		EnforceSecureProfile: true,
 		SessionServerURL:     "https://sessionserver.mojang.com", StartingItems: StringList{"minecraft:stone"},
 		LogFile: "logs/gmcs.log", LogLevel: "info", LogMaxSizeMB: 16,
@@ -234,6 +242,9 @@ func (c Config) Validate() error {
 	}
 	if c.WorldBorderSize > 0 && c.WorldBorderSize < 16 {
 		return fmt.Errorf("world border size must be at least 16 blocks")
+	}
+	if c.SpawnProtectionRadius < 0 {
+		return fmt.Errorf("spawn protection radius must not be negative")
 	}
 	if _, ok := GameModeID(c.GameMode); !ok {
 		return fmt.Errorf("unknown game mode %q", c.GameMode)

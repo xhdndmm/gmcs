@@ -37,6 +37,20 @@ func (s *session) canInteractBlocks() bool {
 	return false
 }
 
+// spawnProtected 报告玩家是否处于出生点保护范围。OP（等级 >= 2）不受限制；
+// 保护只作用于主世界出生点，半径由配置决定。
+func (s *Server) spawnProtected(player *session, x, z int) bool {
+	radius := s.config.SpawnProtectionRadius
+	if radius <= 0 || player == nil || player.dimensionID() != world.DimensionOverworld {
+		return false
+	}
+	if s.opLevel(player.name) >= 2 {
+		return false
+	}
+	sx, _, sz := s.spawnPositionFor(world.DimensionOverworld)
+	return math.Abs(float64(x)-sx) <= float64(radius) && math.Abs(float64(z)-sz) <= float64(radius)
+}
+
 // handlePlayerAction 处理 Player Action（block_dig）包：破坏方块、丢弃物品、
 // 与副手交换与释放使用键。状态编号与原版一致（1.21.11 枚举序号，包按序号编解码）：
 // 0 START_DESTROY_BLOCK、1 ABORT_DESTROY_BLOCK、2 STOP_DESTROY_BLOCK、
@@ -230,9 +244,25 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			return
 		}
 	}
+	// 蜡烛：叠加、点燃（原版 CandleBlock.use/useItemOn）。
+	if s.tryUseCandle(player, w, use, current) {
+		return
+	}
+	// 花盆：放入/取出植物（原版 FlowerPotBlock.useItemOn/useWithoutItem）。
+	if s.tryUseFlowerPot(player, w, use, current) {
+		return
+	}
 	// 农业物品（锄头/种子/骨粉）按原版顺序在方块交互之前处理。
 	if s.tryFarmUse(player, w, use, current) {
 		return
+	}
+	if s.tryUseCopper(player, w, dim, use, current) {
+		return
+	}
+	if name, ok := s.blockNameOf(current); ok && name == respawnAnchorName {
+		if s.tryUseRespawnAnchor(player, w, dim, use, current) {
+			return
+		}
 	}
 	if !player.sneaking {
 		// 拉杆/按钮：切换红石状态。
@@ -408,16 +438,29 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		}
 		state = s.railPlacementState(w, placeX, placeY, placeZ, name, state)
 	}
+	if s.spawnProtected(player, placeX, placeZ) {
+		return
+	}
 	if !w.SetBlock(placeX, placeY, placeZ, state) {
 		return
 	}
 	s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(state))
+	if name == tripwireName || name == tripwireHookName {
+		s.updateTripwireConnections(w, dim, [3]int{placeX, placeY, placeZ})
+	}
 	s.updateRedstoneAround(dim, placeX, placeY, placeZ)
 	s.updateFluidsAround(dim, placeX, placeY, placeZ)
 	// 台阶：新方块可能改变相邻台阶的 shape（原版 StairsBlock.updateShape）。
 	s.updateStairsAround(dim, w, placeX, placeY, placeZ)
 	if railPlaced {
 		s.updateRailNeighbors(dim, w, placeX, placeY, placeZ)
+	}
+	if name == decoratedPotName {
+		// 装饰罐：把物品的 pot_decorations 组件写进方块实体。
+		s.saveDecoratedPot(w, dim, placeX, placeY, placeZ, stack)
+	}
+	if fallingBlockNames[name] {
+		s.tryStartFallingAt(w, dim, placeX, placeY, placeZ)
 	}
 	if blockName, hasName := s.blockNameOf(state); hasName && blockName == hopperBlockName {
 		// 新放置的漏斗立即注册（无需等待周期扫描）。

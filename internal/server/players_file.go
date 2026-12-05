@@ -97,6 +97,8 @@ type spawnRecord struct {
 	X         float64 `json:"x"`
 	Y         float64 `json:"y"`
 	Z         float64 `json:"z"`
+	// Kind 为空表示旧版床记录；"anchor" 表示下界重生锚。
+	Kind string `json:"kind,omitempty"`
 }
 
 // effectRecord 是持久化的一个状态效果。
@@ -440,7 +442,11 @@ func storedBedSpawn(point *bedSpawnPoint) *spawnRecord {
 	if point == nil {
 		return nil
 	}
-	return &spawnRecord{Dimension: point.Dim.Name(), X: point.X, Y: point.Y, Z: point.Z}
+	kind := ""
+	if point.Anchor {
+		kind = "anchor"
+	}
+	return &spawnRecord{Dimension: point.Dim.Name(), X: point.X, Y: point.Y, Z: point.Z, Kind: kind}
 }
 
 func storedEffects(effects []effectSnapshot) []effectRecord {
@@ -617,9 +623,13 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 
 	// 床重生点（旧记录缺省；非法坐标/维度直接忽略）。
 	if record.Spawn != nil {
-		if dim, ok := world.ParseDimension(record.Spawn.Dimension); ok && dim == world.DimensionOverworld &&
+		if dim, ok := world.ParseDimension(record.Spawn.Dimension); ok &&
 			validStoredPosition(record.Spawn.X, record.Spawn.Y, record.Spawn.Z) {
-			s.setBedSpawn(bedSpawnPoint{Dim: dim, X: record.Spawn.X, Y: record.Spawn.Y, Z: record.Spawn.Z})
+			if record.Spawn.Kind == "anchor" && dim == world.DimensionNether {
+				s.setAnchorSpawn(bedSpawnPoint{Dim: dim, X: record.Spawn.X, Y: record.Spawn.Y, Z: record.Spawn.Z, Anchor: true})
+			} else if dim == world.DimensionOverworld {
+				s.setBedSpawn(bedSpawnPoint{Dim: dim, X: record.Spawn.X, Y: record.Spawn.Y, Z: record.Spawn.Z})
+			}
 		}
 	}
 

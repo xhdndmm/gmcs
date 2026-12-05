@@ -109,3 +109,54 @@ func TestScoreboardCommands(t *testing.T) {
 		t.Fatalf("scoreboard reset = %q", output)
 	}
 }
+
+// TestDataMutationTagsAndHealth 验证 /data merge、modify、remove 的实体
+// Tags/Health 基础路径。
+func TestDataMutationTagsAndHealth(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	player.uuid = [16]byte{77}
+	player.markJoined()
+	instance.players[player.uuid] = player
+	player.health = 20
+
+	instance.handleCommand(player, `/data merge entity @s {Tags:["alpha","beta"]}`)
+	entities, err := instance.resolveCommandEntities(player, "@e[tag=alpha]")
+	if err != nil || len(entities) != 1 {
+		t.Fatalf("merged tags = %v, %v", entities, err)
+	}
+	instance.handleCommand(player, `/data modify entity @s Tags append "gamma"`)
+	entities, err = instance.resolveCommandEntities(player, "@e[tag=gamma]")
+	if err != nil || len(entities) != 1 {
+		t.Fatalf("appended tag = %v, %v", entities, err)
+	}
+	instance.handleCommand(player, `/data remove entity @s Tags`)
+	if entities, err := instance.resolveCommandEntities(player, "@e[tag=alpha]"); err == nil && len(entities) > 0 {
+		t.Fatal("tags were not removed")
+	}
+	instance.handleCommand(player, `/data merge entity @s {Health:10}`)
+	if health, _, _ := player.healthStatus(); health != 10 {
+		t.Fatalf("health after merge = %v, want 10", health)
+	}
+	buffer.Reset()
+}
+
+// TestScoreboardSetDisplay 验证 sidebar 显示槽命令与持久化字段。
+func TestScoreboardSetDisplay(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	instance.handleCommand(player, "/scoreboard objectives add points dummy Points")
+	instance.handleCommand(player, "/scoreboard objectives setdisplay sidebar points")
+	instance.scoreboardMu.Lock()
+	got := instance.scoreboardDisplay["sidebar"]
+	instance.scoreboardMu.Unlock()
+	if got != "points" {
+		t.Fatalf("sidebar objective = %q, want points", got)
+	}
+	instance.handleCommand(player, "/scoreboard objectives setdisplay sidebar")
+	instance.scoreboardMu.Lock()
+	_, exists := instance.scoreboardDisplay["sidebar"]
+	instance.scoreboardMu.Unlock()
+	if exists {
+		t.Fatal("sidebar display was not cleared")
+	}
+	buffer.Reset()
+}

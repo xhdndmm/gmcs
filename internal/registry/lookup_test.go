@@ -48,3 +48,25 @@ func TestEntryIDLookups(t *testing.T) {
 		t.Fatal("sync lookup should fail for unknown registry")
 	}
 }
+
+// TestAllEntityTypesRegistered 验证官方 1.21.11 实体类型全部存在于静态
+// 注册表，且 protocol_id 非零、名称唯一。
+func TestAllEntityTypesRegistered(t *testing.T) {
+	entries := StaticEntryIDs["minecraft:entity_type"]
+	if len(entries) != 157 {
+		t.Fatalf("entity_type entries = %d, want 157", len(entries))
+	}
+	seen := make(map[int32]string, len(entries))
+	for name, id := range entries {
+		if name == "" || id < 0 {
+			t.Fatalf("invalid entity type entry %q -> %d", name, id)
+		}
+		if previous, exists := seen[id]; exists {
+			t.Fatalf("entity type ID %d shared by %s and %s", id, previous, name)
+		}
+		seen[id] = name
+		if got, ok := StaticEntryID("minecraft:entity_type", name); !ok || got != id {
+			t.Fatalf("reverse lookup %s = %d, %v; want %d", name, got, ok, id)
+		}
+	}
+}

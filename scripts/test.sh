@@ -84,6 +84,9 @@ if [ -n "$unformatted" ]; then
 	exit 1
 fi
 
+echo "==> documentation links"
+python3 scripts/check_docs_links.py
+
 echo "==> go build ./..."
 go build ./...
 

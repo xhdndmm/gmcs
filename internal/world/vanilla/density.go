@@ -498,14 +498,20 @@ func (e *Evaluator) blendedNoise(node *Node) *BlendedNoise {
 		return noise
 	}
 	// 解析时 xz_scale / y_scale 落在 XZScale / YScale，其余三项落在 Legacy[2..4]。
-	noise := NewBlendedNoise(
-		e.noises.FromHashOf("minecraft:terrain"),
-		node.XZScale,
-		node.YScale,
-		node.Legacy[2],
-		node.Legacy[3],
-		node.Legacy[4],
-	)
+	// 官方 NoiseRouterData 的 base_3d_noise 由 RandomState 的随机源派生；
+	// 主世界用 Xoroshiro，下界 legacy_random_source=true 时用 Legacy 源。
+	var noise *BlendedNoise
+	if e.noises.Legacy() {
+		noise = NewBlendedNoiseLegacy(
+			e.noises.FromHashOfLegacy("minecraft:terrain"),
+			node.XZScale, node.YScale, node.Legacy[2], node.Legacy[3], node.Legacy[4],
+		)
+	} else {
+		noise = NewBlendedNoise(
+			e.noises.FromHashOf("minecraft:terrain"),
+			node.XZScale, node.YScale, node.Legacy[2], node.Legacy[3], node.Legacy[4],
+		)
+	}
 	e.blended[node] = noise
 	return noise
 }

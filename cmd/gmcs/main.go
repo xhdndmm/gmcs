@@ -15,6 +15,7 @@ import (
 	"net/http/pprof"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -56,6 +57,11 @@ func run() error {
 	}
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("配置无效（%s）：%w", *configPath, err)
+	}
+	if cfg.MemoryLimitMiB > 0 && os.Getenv("GOMEMLIMIT") == "" {
+		limit := int64(cfg.MemoryLimitMiB) << 20
+		debug.SetMemoryLimit(limit)
+		slog.Info("Go memory limit enabled", "mib", cfg.MemoryLimitMiB)
 	}
 
 	// 日志：控制台 + 可选文件（按大小轮转）。

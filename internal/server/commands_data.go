@@ -24,6 +24,9 @@ import (
 // merge/modify/remove 暂未实现。
 func (s *Server) handleDataCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
+	if len(fields) >= 1 && s.handleDataMutation(player, source, fields) {
+		return
+	}
 	if len(fields) < 2 || !strings.EqualFold(fields[0], "get") {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/data get entity <目标> [路径] | /data get block <x> <y> <z> [路径]"))
 		return

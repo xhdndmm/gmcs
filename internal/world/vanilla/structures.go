@@ -90,6 +90,7 @@ type structurePiece struct {
 	mirror            bool
 	connectors        []pieceConnector
 	terrainAdaptation string
+	groundLevelDelta  int
 	// 专用生成器（矿洞/要塞）直接提供绝对坐标方块，template 为 nil。
 	size   [3]int
 	blocks []structureBlockPlacement
@@ -451,7 +452,9 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 		return nil
 	}
 	rotation := templateRotation(random.nextIntBounded(4))
-	mirror := random.nextIntBounded(2) == 0
+	// 原版 JigsawPlacement 的片段只有 Rotation，没有 mirror；此前多消耗
+	// 一次 nextBoolean 并把模板镜像，导致村庄/要塞等起点和 bell 位置偏移。
+	mirror := false
 	startX := originX*16 + 8
 	startZ := originZ*16 + 8
 	// 原版 JigsawStructure 用 getFirstFreeHeight 投影到 WORLD_SURFACE_WG，
@@ -532,7 +535,8 @@ func alignPiece(runtime *structureRuntime, source structurePiece, connector piec
 	sourceDir := directionVector(connector.direction)
 	for attempt := 0; attempt < 8; attempt++ {
 		rotation := templateRotation(random.nextIntBounded(4))
-		mirror := random.nextIntBounded(2) == 0
+		// 原版 jigsaw 连接只随机旋转，不做镜像。
+		mirror := false
 		type candidate struct {
 			jigsaw   jigsawBlock
 			priority int

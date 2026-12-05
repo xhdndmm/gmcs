@@ -37,6 +37,7 @@ type diskStructurePiece struct {
 	Mirror            bool                 `json:"mirror,omitempty"`
 	Materialized      bool                 `json:"materialized,omitempty"`
 	TerrainAdaptation string               `json:"terrain_adaptation,omitempty"`
+	GroundLevelDelta  int                  `json:"ground_level_delta,omitempty"`
 	Size              [3]int               `json:"size,omitempty"`
 	Blocks            []diskStructureBlock `json:"blocks,omitempty"`
 }
@@ -78,6 +79,7 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 			rotation:          templateRotation(item.Rotation),
 			mirror:            item.Mirror,
 			terrainAdaptation: item.TerrainAdaptation,
+			groundLevelDelta:  item.GroundLevelDelta,
 			size:              item.Size,
 		}
 		if item.Template != "" && !item.Materialized {
@@ -113,6 +115,7 @@ func (s *structureStartStore) save(key structureStartKey, start *structureStart)
 			Rotation:          int(piece.rotation),
 			Mirror:            piece.mirror,
 			TerrainAdaptation: piece.terrainAdaptation,
+			GroundLevelDelta:  piece.groundLevelDelta,
 			Size:              piece.size,
 			Template:          piece.templateName,
 		}

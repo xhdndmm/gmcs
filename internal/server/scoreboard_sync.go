@@ -1,0 +1,92 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"strconv"
+	"strings"
+
+	"gmcs/internal/protocol"
+)
+
+// scoreboardSlotID 把显示槽名称映射为协议枚举。
+func scoreboardSlotID(slot string) (int32, bool) {
+	switch strings.ToLower(strings.TrimSpace(slot)) {
+	case "list":
+		return protocol.ScoreboardSlotList, true
+	case "sidebar":
+		return protocol.ScoreboardSlotSidebar, true
+	case "below_name", "belowname":
+		return protocol.ScoreboardSlotBelowName, true
+	default:
+		if strings.HasPrefix(strings.ToLower(slot), "sidebar.team.") {
+			return protocol.ScoreboardSlotSidebar, true
+		}
+		return 0, false
+	}
+}
+
+func (s *Server) broadcastScoreboard(packet []byte) {
+	for _, player := range s.playerSnapshot() {
+		if player != nil {
+			player.tryWrite(packet)
+		}
+	}
+}
+
+// syncScoreboard 在玩家加入时发送现有记分项、分数与显示槽。
+func (s *Server) syncScoreboard(player *session) {
+	if player == nil {
+		return
+	}
+	type scoreEntry struct {
+		owner, objective string
+		score            int32
+	}
+	s.scoreboardMu.Lock()
+	objectives := make([]*scoreboardObjective, 0, len(s.objectives))
+	for _, objective := range s.objectives {
+		if objective != nil {
+			copyObjective := *objective
+			objectives = append(objectives, &copyObjective)
+		}
+	}
+	scores := make([]scoreEntry, 0)
+	for objective, entries := range s.scores {
+		for owner, score := range entries {
+			scores = append(scores, scoreEntry{owner: owner, objective: objective, score: score})
+		}
+	}
+	display := make(map[string]string, len(s.scoreboardDisplay))
+	for slot, objective := range s.scoreboardDisplay {
+		display[slot] = objective
+	}
+	s.scoreboardMu.Unlock()
+	for _, objective := range objectives {
+		player.tryWrite(protocol.EncodeSetObjective(objective.name, objective.display, protocol.ObjectiveMethodAdd))
+	}
+	for _, entry := range scores {
+		player.tryWrite(protocol.EncodeSetScore(entry.owner, entry.objective, entry.score))
+	}
+	for slot, objective := range display {
+		id, ok := scoreboardSlotID(slot)
+		if ok {
+			player.tryWrite(protocol.EncodeSetDisplayObjective(id, objective))
+		}
+	}
+}
+
+func scoreboardDisplaySlotKey(id int32) string {
+	switch id {
+	case protocol.ScoreboardSlotList:
+		return "list"
+	case protocol.ScoreboardSlotSidebar:
+		return "sidebar"
+	case protocol.ScoreboardSlotBelowName:
+		return "below_name"
+	default:
+		return strconv.Itoa(int(id))
+	}
+}

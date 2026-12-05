@@ -129,6 +129,8 @@ func (s *session) runPlay() {
 		packets = append(packets, s.server.playerEquipmentPacket(other))
 	}
 	packets = append(packets, protocol.EncodeSystemChat("Welcome to "+s.server.config.VersionName+"!"))
+	// 记分板显示槽/分数在进入世界时同步。
+	s.server.syncScoreboard(s)
 	// 向客户端声明命令树，使聊天栏支持 /help、/list、/say、/spawn、/gamemode。
 	packets = append(packets, protocol.EncodeDeclareCommands(s.server.serverCommands(s)))
 	// 配方书：声明全部配方并下发显示条目（内容与玩家无关，预编码共享）。
@@ -500,6 +502,10 @@ func (s *session) playReadLoop() {
 			}
 			if err := protocol.ParseSwingArm(packet); err == nil {
 				s.server.broadcastSwing(s)
+			}
+		case protocol.PlayServerboundPacketIDSelectTrade:
+			if index, err := protocol.ParseSelectTrade(packet); err == nil {
+				s.server.handleSelectTrade(s, index)
 			}
 		case protocol.PlayServerboundPacketIDContainerClick:
 			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {

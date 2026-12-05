@@ -61,6 +61,7 @@ func (l *preAuthLease) release() {
 
 type Server struct {
 	config  config.Config
+	metrics serverMetrics
 	clients chan struct{}
 
 	// worlds 是各维度的世界（惰性创建）；worldMu 保护 worlds 与 spawns。
@@ -86,11 +87,12 @@ type Server struct {
 	preAuth   map[string]int
 	players   map[[16]byte]*session
 	// 命令标签（/tag）与记分板数据目前是进程内状态，按实体 UUID / 名称保存。
-	tagMu        sync.Mutex
-	entityTags   map[[16]byte][]string
-	scoreboardMu sync.Mutex
-	objectives   map[string]*scoreboardObjective
-	scores       map[string]map[string]int32
+	tagMu             sync.Mutex
+	entityTags        map[[16]byte][]string
+	scoreboardMu      sync.Mutex
+	objectives        map[string]*scoreboardObjective
+	scores            map[string]map[string]int32
+	scoreboardDisplay map[string]string
 	// playersSnap 是在线玩家列表的无锁快照（每次进出时重建）：
 	// 写缓冲 drain 在读循环每个包后遍历它（零分配零锁）。
 	playersSnap atomic.Pointer[[]*session]
@@ -231,8 +233,14 @@ type Server struct {
 	soundEndermanTeleport int32
 
 	// 生成阶段产生的展示框（例如末地船鞘翅）；受 entityMu 保护。
-	itemFrameTypeID int32
-	frames          map[int32]*frameEntity
+	itemFrameTypeID      int32
+	frames               map[int32]*frameEntity
+	fallingBlocks        map[int32]*fallingBlock
+	fallingTypeID        int32
+	fireworkRocketTypeID int32
+	fireworkRocketItemID int32
+	shulkerBullets       map[int32]*shulkerBullet
+	shulkerBulletTypeID  int32
 	// 结构刷怪笼扫描计数（每 20 tick 一次）。
 	spawnerTicks int
 	// 末影龙与末地水晶（受 entityMu 保护）。
@@ -335,6 +343,8 @@ type Server struct {
 	redstoneSeq       int64
 	torchToggles      map[containerKey][]int64
 	redstoneTickCount int64
+	// movingPistons 是进行中的活塞移动动画（目标格 → 最终方块）；受 redstoneMu 保护。
+	movingPistons map[containerKey]*movingPistonBlock
 
 	// 流体（水/岩浆）计划刻表（受 fluidMu 保护，见 fluids.go）。
 	fluidMu    sync.Mutex
@@ -538,6 +548,10 @@ func (s *Server) spawnPositionFor(dim world.Dimension) (x, y, z float64) {
 
 // closeWorlds 关闭全部已加载的维度世界（保存区块）。
 func (s *Server) closeWorlds() error {
+	if err := s.saveCommandState(); err != nil {
+		slog.Error("保存命令状态失败", "error", err)
+	}
+	s.finishMovingPistons(true)
 	s.chunkUnloadMu.Lock()
 	defer s.chunkUnloadMu.Unlock()
 	s.worldMu.Lock()
@@ -640,6 +654,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		keepAliveInterval:      defaultKeepAliveInterval,
 		mobs:                   make(map[int32]*mob),
 		frames:                 make(map[int32]*frameEntity),
+		fallingBlocks:          make(map[int32]*fallingBlock),
 		items:                  make(map[int32]*itemEntity),
 		xpOrbs:                 make(map[int32]*xpOrb),
 		entityTrack:            make(map[*session]*sessionTracker),
@@ -678,6 +693,9 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	server.resolveXPOrbRegistryIDs()
 	server.resolveHopperRegistryIDs()
 	server.resolveTntRegistryIDs()
+	server.resolveFallingRegistryID()
+	server.resolveFireworkIDs()
+	server.resolveShulkerBulletID()
 	server.resolveLightningIDs()
 	server.resolvePlateSounds()
 	server.resolveOpenableSounds()
@@ -712,6 +730,10 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	// 恢复世界时间与天气（level.json；不存在时从 0 开始，与原版新世界一致）。
 	if err := server.loadLevelState(); err != nil {
 		slog.Error("加载世界级别状态失败", "error", err)
+	}
+	// 恢复 /tag 与 /scoreboard 状态（command_state.json）。
+	if err := server.loadCommandState(); err != nil {
+		slog.Error("加载命令状态失败", "error", err)
 	}
 	if err := server.loadMaps(); err != nil {
 		slog.Error("加载地图数据失败", "error", err)

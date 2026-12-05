@@ -28,7 +28,7 @@ func endIslandsValue(x, z int) float64 {
 func endIslandHeight(noise *simplexNoise, x, z int) float64 {
 	x2, z2 := x/2, z/2
 	oddX, oddZ := x%2, z%2
-	height := 100 - float64(x*x+z*z)*8
+	height := 100 - math.Sqrt(float64(x*x+z*z))*8
 	height = clampFloat(height, -100, 80)
 	for dx := -12; dx <= 12; dx++ {
 		for dz := -12; dz <= 12; dz++ {

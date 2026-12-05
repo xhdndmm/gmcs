@@ -19,23 +19,27 @@ func (r *Router) BeardifierForChunk(chunk *GeneratedChunk, biomes *BiomeSource) 
 		runtime.SetStructureCacheDir(r.structureCacheDir)
 	}
 	rigids := make([]beardRigid, 0, 8)
+	pieces := make([]beardBox, 0, 8)
 	addStart := func(start *structureStart) {
 		if start == nil {
 			return
 		}
 		for _, piece := range start.pieces {
+			box, ok := beardBoxForPiece(piece)
+			if !ok {
+				continue
+			}
+			// 原版把全部片段子盒传给 Beardifier；非地形调整片段也参与
+			// bury 的 *0.4 项，而不是只参与 rigid 偏移。
+			pieces = append(pieces, box)
 			if !beardTerrainAdaptation(piece.terrainAdaptation) {
 				continue
 			}
-			if box, ok := beardBoxForPiece(piece); ok {
-				rigids = append(rigids, beardRigid{
-					box:               box,
-					terrainAdjustment: piece.terrainAdaptation,
-					// 目前结构片段没有保存 ground_level_delta；原版 jigsaw
-					// 默认值就是 0，先按 0 接入，后续从 NBT 元数据补齐。
-					groundLevelDelta: 0,
-				})
-			}
+			rigids = append(rigids, beardRigid{
+				box:               box,
+				terrainAdjustment: piece.terrainAdaptation,
+				groundLevelDelta:  piece.groundLevelDelta,
+			})
 		}
 	}
 
@@ -76,7 +80,7 @@ func (r *Router) BeardifierForChunk(chunk *GeneratedChunk, biomes *BiomeSource) 
 			}
 		}
 	}
-	return NewBeardifier(rigids, nil)
+	return NewBeardifier(rigids, pieces)
 }
 
 func beardTerrainAdaptation(adaptation string) bool {

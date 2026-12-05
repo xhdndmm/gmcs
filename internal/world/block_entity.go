@@ -94,6 +94,9 @@ type BlockEntity struct {
 	LecternPage int32
 	// Bees 是蜂箱/蜂巢中的蜜蜂（BeehiveBlockEntity 的 bees 列表）。
 	Bees []BeeEntry
+	// PotDecorations 是装饰罐四个面的图案物品 ID（back/left/right/front）；
+	// 0 表示使用默认砖面。
+	PotDecorations [4]int32
 }
 
 // BeeEntry 是蜂箱/蜂巢中的一只蜜蜂（原版 BeehiveBlockEntity.BeeData）。
@@ -105,7 +108,7 @@ type BeeEntry struct {
 
 // Empty 报告方块实体是否没有任何内容（槽位全空且无处理进度）。
 func (b BlockEntity) Empty() bool {
-	if b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 || b.LecternPage > 0 || len(b.Bees) > 0 {
+	if b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 || b.LecternPage > 0 || len(b.Bees) > 0 || b.PotDecorations != [4]int32{} {
 		return false
 	}
 	for _, slot := range b.Items {

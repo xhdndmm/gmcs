@@ -6,6 +6,7 @@ package server
 
 import (
 	"log/slog"
+	"strconv"
 	"strings"
 
 	"gmcs/internal/item"
@@ -383,6 +384,31 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 	fortune := fortuneLevel(held)
 	shears := isShearsItem(held.ItemID)
 
+	// 蜡烛：掉落数量等于 candles 属性（1–4）。
+	if _, isCandle := candleBlockNames[name]; isCandle {
+		if _, props, ok := registry.StateProps(state); ok {
+			count, _ := strconv.Atoi(props["candles"])
+			if count <= 0 {
+				count = 1
+			}
+			return []blockDropSpec{{Item: name, Count: int32(count)}}
+		}
+	}
+	// 花盆：掉落花盆本身与盆内植物；potted_azalea_bush 的物品名与状态后缀
+	// 不同，需要单独映射。
+	if strings.HasPrefix(name, "minecraft:potted_") {
+		plant := "minecraft:" + strings.TrimPrefix(name, "minecraft:potted_")
+		switch plant {
+		case "minecraft:azalea_bush":
+			plant = "minecraft:azalea"
+		case "minecraft:flowering_azalea_bush":
+			plant = "minecraft:flowering_azalea"
+		}
+		return []blockDropSpec{
+			{Item: "minecraft:flower_pot", Count: 1},
+			{Item: plant, Count: 1},
+		}
+	}
 	// 作物：按方块状态 age 判定成熟度（必须在精准采集分支之前：
 	// 原版作物战利品表没有精准采集条件）。
 	if drops, handled := s.cropDrops(name, state, fortune); handled {

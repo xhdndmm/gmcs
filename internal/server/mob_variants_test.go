@@ -956,11 +956,108 @@ func TestShulkerBulletLevitation(t *testing.T) {
 	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
 	shulker := instance.addMob(world.DimensionOverworld, mobShulker, px, py, pz+6)
 	shulker.ShootCooldown = 0
-	instance.tick()
+	for i := 0; i < 40; i++ {
+		instance.tick()
+		if player.hasEffect(registry.MobEffectLevitation) {
+			break
+		}
+	}
 	if health, _, _ := player.healthStatus(); health >= maxPlayerHealth {
 		t.Fatalf("shulker bullet did not damage: health=%v", health)
 	}
 	if !player.hasEffect(registry.MobEffectLevitation) {
 		t.Fatal("shulker bullet did not apply levitation")
+	}
+}
+
+// TestIronGolemAttacksHostileMob 验证铁傀儡会主动攻击附近的敌对生物，
+// 而不只是被玩家激怒后反击。
+func TestIronGolemAttacksHostileMob(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "IronGolemTarget")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 2, 8)
+	golem := instance.addMob(world.DimensionOverworld, mobIronGolem, px, py, pz+3)
+	golem.AttackCooldown = 0
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, px, py, pz+4)
+	zombie.Health = 20
+	instance.entityMu.Lock()
+	zombieID := zombie.ID
+	instance.entityMu.Unlock()
+	for i := 0; i < 60; i++ {
+		instance.tick()
+		instance.entityMu.Lock()
+		current := instance.mobs[zombieID]
+		health := float32(0)
+		if current != nil {
+			health = current.Health
+		}
+		instance.entityMu.Unlock()
+		if health < 20 {
+			return
+		}
+	}
+	t.Fatal("iron golem did not damage the nearby zombie")
+}
+
+// TestSnowGolemAttacksHostileMob 验证雪傀儡会对敌对生物投掷雪球。
+func TestSnowGolemAttacksHostileMob(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "SnowGolemTarget")
+	if instance.snowballTypeID == 0 {
+		t.Skip("snowball entity type missing")
+	}
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 2, 8)
+	golem := instance.addMob(world.DimensionOverworld, mobSnowGolem, px, py, pz+3)
+	golem.ShootCooldown = 0
+	instance.addMob(world.DimensionOverworld, mobZombie, px, py, pz+6)
+	instance.tick()
+	instance.entityMu.Lock()
+	found := false
+	for _, a := range instance.arrows {
+		if a.TypeID == instance.snowballTypeID {
+			found = true
+			break
+		}
+	}
+	instance.entityMu.Unlock()
+	if !found {
+		t.Fatal("snow golem did not throw a snowball at the zombie")
+	}
+}
+
+// TestSpiderNeutralDuringDay 验证普通蜘蛛白天不主动攻击，夜间攻击；
+// 受击后不再中立。
+func TestSpiderNeutralDuringDay(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "SpiderDay")
+	instance.worldAge.Store(6000) // 白天
+	player := findSession(t, instance, "SpiderDay")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 5)
+	spider := instance.addMob(world.DimensionOverworld, mobSpider, px, py, pz+2)
+	spider.AttackCooldown = 0
+	for i := 0; i < 5; i++ {
+		instance.tick()
+	}
+	if health, _, _ := player.healthStatus(); health < maxPlayerHealth {
+		t.Fatalf("spider attacked during day: health=%v", health)
+	}
+	instance.worldAge.Store(worldNightStart)
+	for i := 0; i < mobAttackWindupTicks+4; i++ {
+		instance.tick()
+	}
+	if health, _, _ := player.healthStatus(); health >= maxPlayerHealth {
+		t.Fatalf("spider did not attack at night: health=%v", health)
 	}
 }

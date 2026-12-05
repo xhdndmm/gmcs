@@ -402,7 +402,9 @@ func (r *Router) applyPlacedFeature(chunk *GeneratedChunk, world *featureWorld, 
 				apply(index+1, position)
 			}
 		case "minecraft:rarity_filter":
-			if modifier.chance > 0 && random.nextIntBounded(modifier.chance) == 0 {
+			// 原版 RarityFilterPlacementModifier 使用 nextFloat() < 1/chance，
+			// 不是 nextInt(chance)==0；后者既改变概率，也会让随机流错位。
+			if modifier.chance > 0 && random.nextFloat() < 1/float32(modifier.chance) {
 				apply(index+1, position)
 			}
 		case "minecraft:environment_scan":
@@ -789,22 +791,25 @@ func (r *Router) placeMultiface(chunk *GeneratedChunk, random *legacyRandom, con
 	if configuration.floor {
 		faces = append(faces, face{"down", 0, -1, 0})
 	}
-	for i := len(faces) - 1; i > 0; i-- {
-		j := random.nextIntBounded(i + 1)
-		faces[i], faces[j] = faces[j], faces[i]
-	}
+	// 原版 MultifaceGrowthFeature 先收集所有可放置面，再只消耗一次
+	// nextInt(valid.size()) 选择；逐个面打乱会为每个候选消耗随机数，
+	// 使后续森林树木的随机流整体错位。
+	valid := make([]face, 0, len(faces))
 	for _, candidate := range faces {
 		if candidate.dy == 0 && !configuration.wall {
 			continue
 		}
 		neighbor := chunk.BlockAt(x+candidate.dx, y+candidate.dy, z+candidate.dz)
-		if _, ok := configuration.canBePlacedOn[neighbor.Name]; !ok {
-			continue
+		if _, ok := configuration.canBePlacedOn[neighbor.Name]; ok {
+			valid = append(valid, candidate)
 		}
-		properties := map[string]string{candidate.name: "true"}
-		chunk.SetBlock(x, y, z, SurfaceBlock{Name: configuration.block, Properties: properties})
+	}
+	if len(valid) == 0 {
 		return
 	}
+	chosen := valid[random.nextIntBounded(len(valid))]
+	properties := map[string]string{chosen.name: "true"}
+	chunk.SetBlock(x, y, z, SurfaceBlock{Name: configuration.block, Properties: properties})
 }
 
 func (r *Router) placeKelp(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {

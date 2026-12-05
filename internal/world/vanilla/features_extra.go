@@ -629,13 +629,11 @@ func (r *Router) placeUnderwaterMagma(chunk *GeneratedChunk, random *legacyRando
 			}
 			px, pz := x+dx, z+dz
 			py := centerY
-			for py >= chunk.MinY && !chunk.BlockAt(px, py, pz).IsAir() {
+			// 从水面/起点向下穿过水体，岩浆块替换最底层水方块。
+			for py >= chunk.MinY && chunk.BlockAt(px, py, pz).IsWater() {
 				py--
 			}
-			for py >= chunk.MinY && chunk.BlockAt(px, py, pz).IsAir() {
-				py--
-			}
-			if py < chunk.MinY || !chunk.BlockAt(px, py, pz).IsWater() {
+			if py+1 > centerY || py+1 < chunk.MinY || !chunk.BlockAt(px, py+1, pz).IsWater() {
 				continue
 			}
 			chunk.SetBlock(px, py+1, pz, SurfaceBlock{Name: "minecraft:magma_block"})
@@ -657,22 +655,24 @@ func (r *Router) placeFreezeTopLayer(chunk *GeneratedChunk, random *legacyRandom
 			if top < chunk.MinY || top >= chunk.MinY+chunk.Height {
 				continue
 			}
+			// chunkHeightmap 返回 MOTION_BLOCKING 的最高方块本身；
+			// 冻结/积雪判定要检查该方块及其上方一格。
+			below := chunk.BlockAt(px, top, pz)
+			above := chunk.BlockAt(px, top+1, pz)
 			biomeName := biomes.BiomeAtBlock(px, top, pz)
 			climate := biomes.Climate(biomeName)
 			context := &surfaceContext{
 				system: system, biomeName: biomeName, climate: climate,
-				blockX: px, blockY: top - 1, blockZ: pz,
+				blockX: px, blockY: top, blockZ: pz,
 			}
 			coldEnough := context.heightAdjustedTemperature() < 0.15
-			below := chunk.BlockAt(px, top-1, pz)
-			above := chunk.BlockAt(px, top, pz)
 			if coldEnough && below.Name == "minecraft:water" &&
 				below.Properties["level"] == "0" && above.IsAir() {
-				chunk.SetBlock(px, top-1, pz, SurfaceBlock{Name: "minecraft:ice"})
+				chunk.SetBlock(px, top, pz, SurfaceBlock{Name: "minecraft:ice"})
 			}
 			if coldEnough && climate.hasPrecipitation && above.IsAir() &&
 				below.Name != "minecraft:water" && isSolidBlock(below) {
-				chunk.SetBlock(px, top, pz, SurfaceBlock{Name: "minecraft:snow"})
+				chunk.SetBlock(px, top+1, pz, SurfaceBlock{Name: "minecraft:snow"})
 				if below.Name == "minecraft:grass_block" || below.Name == "minecraft:podzol" ||
 					below.Name == "minecraft:mycelium" {
 					properties := map[string]string{}
@@ -680,7 +680,7 @@ func (r *Router) placeFreezeTopLayer(chunk *GeneratedChunk, random *legacyRandom
 						properties[key] = value
 					}
 					properties["snowy"] = "true"
-					chunk.SetBlock(px, top-1, pz, SurfaceBlock{Name: below.Name, Properties: properties})
+					chunk.SetBlock(px, top, pz, SurfaceBlock{Name: below.Name, Properties: properties})
 				}
 			}
 		}

@@ -335,9 +335,13 @@ func TestComparatorReadsItemFrame(t *testing.T) {
 	instance := &Server{frames: map[int32]*frameEntity{}}
 	frame := &frameEntity{ID: 1, Dim: world.DimensionOverworld, X: 3, Y: 64, Z: 5, ItemID: 1}
 	instance.frames[frame.ID] = frame
-	if got := instance.itemFrameAnalogSignal(world.DimensionOverworld, [3]int{3, 64, 5}); got != 1 {
-		t.Fatalf("item frame analog signal = %d, want 1", got)
+	for rotation := 0; rotation < 8; rotation++ {
+		frame.Rotation = rotation
+		if got := instance.itemFrameAnalogSignal(world.DimensionOverworld, [3]int{3, 64, 5}); got != rotation+1 {
+			t.Fatalf("item frame rotation %d signal = %d, want %d", rotation, got, rotation+1)
+		}
 	}
+	frame.Rotation = 0
 	frame.ItemID = 0
 	if got := instance.itemFrameAnalogSignal(world.DimensionOverworld, [3]int{3, 64, 5}); got != 0 {
 		t.Fatalf("empty item frame analog signal = %d, want 0", got)

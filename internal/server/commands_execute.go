@@ -54,6 +54,30 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				s.handleCommandWithSource(executor, ctx.actor, ctx.source, command)
 			}
 			return
+		case "if", "unless":
+			negate := clause == "unless"
+			probe := contexts[0]
+			_, consumed, err := s.parseExecuteCondition(probe.actor, probe.source, tokens[i:], negate)
+			if err != nil {
+				actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
+				return
+			}
+			next := make([]executeContext, 0, len(contexts))
+			for _, ctx := range contexts {
+				matched, _, err := s.parseExecuteCondition(ctx.actor, ctx.source, tokens[i:i+consumed], negate)
+				if err != nil {
+					actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
+					return
+				}
+				if matched {
+					next = append(next, ctx)
+				}
+			}
+			if len(next) == 0 {
+				return
+			}
+			contexts = next
+			i += consumed
 		case "as":
 			if i+1 >= len(tokens) {
 				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute as <目标> ..."))

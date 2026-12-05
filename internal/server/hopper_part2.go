@@ -36,6 +36,10 @@ func (s *Server) acquireTransferTargetInternal(dim world.Dimension, pos [3]int, 
 	if !ok {
 		return nil
 	}
+	// 漏斗矿车/箱子矿车是实体容器：优先于同格方块容器解析。
+	if target := s.acquireVehicleTransfer(dim, pos); target != nil {
+		return target
+	}
 	switch {
 	case name == hopperBlockName:
 		hopper := s.registerHopper(dim, pos[0], pos[1], pos[2])
@@ -354,3 +358,69 @@ func orientHopperPlacement(clickedFace int) (uint16, bool) {
 	})
 	return state, ok
 }
+
+// acquireVehicleTransfer 以快照事务方式获取矿车库存。箱子矿车 27 格、
+// 漏斗矿车 5 格；普通载具不参与漏斗搬运。
+func (s *Server) acquireVehicleTransfer(dim world.Dimension, pos [3]int) *transferTarget {
+	s.entityMu.Lock()
+	defer s.entityMu.Unlock()
+	for _, v := range s.vehicles {
+		if v == nil || v.Dim != dim || int(v.X) != pos[0] || int(v.Y) != pos[1] || int(v.Z) != pos[2] {
+			continue
+		}
+		slots := vehicleTransferSlots(v.ItemName)
+		if slots == 0 {
+			continue
+		}
+		if len(v.Storage) != slots {
+			storage := make([]item.Stack, slots)
+			copy(storage, v.Storage)
+			v.Storage = storage
+		}
+		items := make([]item.Stack, slots)
+		copy(items, v.Storage)
+		return &transferTarget{
+			kind:  transferChest,
+			items: items,
+			inner: &vehicleTransferCommit{server: s, id: v.ID, dim: dim, pos: pos},
+		}
+	}
+	return nil
+}
+
+// vehicleTransferCommit 把漏斗事务写回矿车库存。载具可能已被移动/移除，
+// 提交时按 ID 重新查找并校验位置。
+type vehicleTransferCommit struct {
+	server *Server
+	id     int32
+	dim    world.Dimension
+	pos    [3]int
+}
+
+func (c *vehicleTransferCommit) apply(target *transferTarget) {
+	c.server.entityMu.Lock()
+	v := c.server.vehicles[c.id]
+	if v == nil || v.Dim != c.dim {
+		c.server.entityMu.Unlock()
+		return
+	}
+	slots := vehicleTransferSlots(v.ItemName)
+	if slots == 0 {
+		c.server.entityMu.Unlock()
+		return
+	}
+	if len(v.Storage) != slots {
+		storage := make([]item.Stack, slots)
+		copy(storage, v.Storage)
+		v.Storage = storage
+	}
+	for _, index := range target.touched {
+		if index >= 0 && index < len(v.Storage) {
+			v.Storage[index] = target.items[index]
+		}
+	}
+	c.server.entityMu.Unlock()
+}
+
+func (c *vehicleTransferCommit) setHopperCooldown(int64) {}
+func (c *vehicleTransferCommit) close()                  {}

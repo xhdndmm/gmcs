@@ -233,6 +233,10 @@ const (
 	mobZombieNautilus
 	mobIllusioner
 	mobGiant
+	// 1.21.11 实体注册补充；目前只建立基础类型，特殊 AI 待后续。
+	mobCopperGolem
+	mobNautilus
+	mobMannequin
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -270,7 +274,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobGiant + 1
+const mobKindCount mobKind = mobMannequin + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -715,6 +719,21 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:giant", health: 100, walkSpeed: 0.05, followRange: 24, damage: 7,
 		experience: 5, hurtSound: "minecraft:entity.zombie.hurt", deathSound: "minecraft:entity.zombie.death",
 		spawnWeight: 1,
+	},
+	mobCopperGolem: {
+		name: "minecraft:copper_golem", health: 12, walkSpeed: 0.05, followRange: 0, damage: 0,
+		experience: 0, hurtSound: "minecraft:entity.copper_golem.hurt", deathSound: "minecraft:entity.copper_golem.death",
+		spawnWeight: 0, passive: true,
+	},
+	mobNautilus: {
+		name: "minecraft:nautilus", health: 20, walkSpeed: 0.05, followRange: 0, damage: 0,
+		experience: 0, hurtSound: "minecraft:entity.nautilus.hurt", deathSound: "minecraft:entity.nautilus.death",
+		spawnWeight: 0, passive: true, aquatic: true,
+	},
+	mobMannequin: {
+		name: "minecraft:mannequin", health: 20, walkSpeed: 0, followRange: 0, damage: 0,
+		experience: 0, hurtSound: "minecraft:entity.armor_stand.hit", deathSound: "minecraft:entity.armor_stand.hit",
+		spawnWeight: 0, passive: true, stationary: true,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
@@ -814,6 +833,14 @@ type mob struct {
 	// 持有一个 map；由 entityMu 保护）。目前实现了持续时间的递减，
 	// 以及中毒/凋零/再生的周期结算。
 	Effects [mobEffectCount]mobEffectInstance
+
+	// TradeOffers/TradeXP/TradeLevel/TradeRestockAt 是村民/流浪商人的
+	// 交易状态；由 entityMu 保护。TradeRestockAt 为世界时间，到期后
+	// 打开交易窗口时重置所有报价的使用次数。
+	TradeOffers    []merchantOffer
+	TradeXP        int32
+	TradeLevel     int32
+	TradeRestockAt int64
 }
 
 // mobSplit 是一次岩浆怪死亡分裂（在解锁后生成子个体，避免 addMob 重入 entityMu）。
@@ -916,8 +943,18 @@ func creeperExplosionStats(charged bool) (float32, float32) {
 }
 
 // playerSnapshot 返回在线玩家列表快照。
+//
+// playersSnap 在玩家注册/注销时于 s.mu 下重建；Tick 与广播只读该不可变
+// 快照，避免每帧重新分配切片。首次使用（尚未注册玩家）回退到加锁构建。
 func (s *Server) playerSnapshot() []*session {
+	if snapshot := s.playersSnap.Load(); snapshot != nil {
+		return *snapshot
+	}
 	s.mu.Lock()
+	if len(s.players) == 0 {
+		s.mu.Unlock()
+		return nil
+	}
 	players := make([]*session, 0, len(s.players))
 	for _, player := range s.players {
 		players = append(players, player)
@@ -929,6 +966,9 @@ func (s *Server) playerSnapshot() []*session {
 // tick 推进一帧世界逻辑（玩家生命恢复、生物 AI、生成与清理、掉落物、世界时间）。
 // 由 tickLoop 按 tickInterval 调用，测试中可直接调用以获得确定性。
 func (s *Server) tick() {
+	start := time.Now()
+	s.metrics.ticks.Add(1)
+	defer func() { s.metrics.tickNanos.Add(time.Since(start).Nanoseconds()) }()
 	s.gameTicks.Add(1)
 	players := s.playerSnapshot()
 	s.tickPlayerEffects(players)
@@ -939,6 +979,7 @@ func (s *Server) tick() {
 	s.tickSleep(players)
 	// 挖掘进度推进与 Block Changed Ack（原版 ServerPlayerGameMode.tick）。
 	s.tickMining(players)
+	s.tickPhantomSpawns(players)
 	s.tickMobs(players)
 	s.tickGeneratedEntities()
 	s.tickVehicles(players)
@@ -962,9 +1003,12 @@ func (s *Server) tick() {
 	s.tickPrecipitation(players)
 	s.tickFurnaces()
 	s.tickBrewingStands()
-	s.tickRedstone()
+	s.tickRedstoneOnce()
+	s.tickMovingPistons()
 	s.tickFluids()
 	s.tickTnts(players)
+	s.tickFallingBlocks()
+	s.tickShulkerBullets()
 	s.tickPortals(players)
 	// 实体跟踪：为靠近的玩家补发实体、移除离开范围的实体（见 entity_tracking.go）。
 	s.tickEntityTracking(players)
@@ -1069,6 +1113,37 @@ func (t *mobTargetPlayer) wearsGoldArmor() bool {
 	return t.goldState == 2
 }
 
+// nearestHostileMobLocked 查找铁傀儡附近最近的敌对生物。调用方持有
+// entityMu；排除苦力怕和傀儡，避免铁傀儡互相攻击或追击不自爆的苦力怕。
+func (s *Server) nearestHostileMobLocked(source *mob) *mob {
+	var best *mob
+	bestDistance := math.MaxFloat64
+	for _, candidate := range s.mobs {
+		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != source.Dim {
+			continue
+		}
+		if mobKinds[candidate.Kind].passive {
+			continue
+		}
+		switch candidate.Kind {
+		case mobCreeper, mobIronGolem, mobSnowGolem:
+			continue
+		}
+		distance := math.Hypot(candidate.X-source.X, candidate.Z-source.Z)
+		if distance <= sourceFollowRange(source) && distance < bestDistance {
+			best, bestDistance = candidate, distance
+		}
+	}
+	return best
+}
+
+func sourceFollowRange(m *mob) float64 {
+	if m == nil {
+		return 0
+	}
+	return mobKinds[m.Kind].followRange
+}
+
 // tickMobs 更新全部生物：追击/游荡、攻击玩家、清理死亡与远离的生物。
 func (s *Server) tickMobs(players []*session) {
 	if !s.mobsEnabled {
@@ -1080,6 +1155,7 @@ func (s *Server) tickMobs(players []*session) {
 	arrows := scratch.arrows[:0]
 	potions := scratch.potions[:0]
 	sonicBooms := scratch.sonicBooms[:0]
+	shulkerShots := scratch.shulkerShots[:0]
 	summons := scratch.summons[:0]
 	priming := scratch.priming[:0]
 	explosions := scratch.explosions[:0]
@@ -1099,6 +1175,7 @@ func (s *Server) tickMobs(players []*session) {
 		scratch.arrows = arrows
 		scratch.potions = potions
 		scratch.sonicBooms = sonicBooms
+		scratch.shulkerShots = shulkerShots
 		scratch.summons = summons
 		scratch.priming = priming
 		scratch.explosions = explosions
@@ -1171,6 +1248,7 @@ func (s *Server) tickMobs(players []*session) {
 			nearest         *session
 			nearestDistance = math.MaxFloat64
 			nearestPlayer   *session
+			ownerPlayer     *session
 			playerDistance  = math.MaxFloat64
 		)
 		for i := range targets {
@@ -1182,6 +1260,9 @@ func (s *Server) tickMobs(players []*session) {
 			if distance < playerDistance {
 				playerDistance = distance
 				nearestPlayer = target.player
+			}
+			if m.Tamed && m.Owner != "" && target.player.name == m.Owner {
+				ownerPlayer = target.player
 			}
 			// 距离先判：大多数玩家都比当前最近目标远，能跳过效果/装备查询。
 			if distance < nearestDistance && target.attackable &&
@@ -1283,10 +1364,9 @@ func (s *Server) tickMobs(players []*session) {
 					}
 					if m.ShootCooldown <= 0 {
 						m.ShootCooldown = skeletonShootCooldown
-						sonicBooms = append(sonicBooms, pendingSonicBoom{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: px, y: py, z: pz, damage: 4, name: "a shulker bullet",
-							levitation: true,
+						shulkerShots = append(shulkerShots, pendingShulkerShot{
+							dim: m.Dim, x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+							target: nearest,
 						})
 					}
 				}
@@ -1295,6 +1375,68 @@ func (s *Server) tickMobs(players []*session) {
 				m.HurtCooldown--
 			}
 			continue
+		}
+		// 铁傀儡主动寻找敌对生物（原版 IronGolem 的 ActiveTargetGoal：
+		// 排除苦力怕/其他傀儡）。该目标优先于玩家，且不需要先被激怒。
+		if m.Kind == mobIronGolem {
+			if target := s.nearestHostileMobLocked(m); target != nil {
+				tx, ty, tz := target.X, target.Y, target.Z
+				distance := math.Hypot(tx-m.X, tz-m.Z)
+				if distance <= 2.2 && math.Abs(ty-m.Y) <= 2 {
+					if m.AttackCooldown > 0 {
+						m.AttackCooldown--
+					}
+					if m.AttackCooldown <= 0 && attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
+						m.AttackCooldown = mobAttackCooldown
+						m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
+						var env mobEnvironment
+						s.damageMob(target, stats.damage, s.mobAttackDamageTypeID, &env)
+						envs = append(envs, env)
+					}
+				} else {
+					s.navigateMob(mobWorld, m, tx, ty, tz, stats.walkSpeed)
+				}
+				if m.HurtCooldown > 0 {
+					m.HurtCooldown--
+				}
+				continue
+			}
+		}
+		// 雪傀儡同样会向敌对生物投掷雪球；箭矢碰撞已支持生物目标，
+		// 因此不需要额外投射物类型。
+		if m.Kind == mobSnowGolem {
+			if target := s.nearestHostileMobLocked(m); target != nil {
+				tx, ty, tz := target.X, target.Y, target.Z
+				distance := math.Hypot(tx-m.X, tz-m.Z)
+				if distance >= 2 && distance <= 12 &&
+					attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						arrows = append(arrows, pendingArrow{
+							mobID: m.ID, dim: m.Dim,
+							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+							targetX: tx, targetY: ty + 1.0, targetZ: tz, damage: 1,
+							typeID: s.snowballTypeID, speed: 0.8, name: "a snowball", noDrop: true,
+						})
+					}
+				} else if distance < 2 {
+					s.moveMobAway(mobWorld, m, tx, tz, stats.walkSpeed)
+				} else {
+					s.navigateMob(mobWorld, m, tx, ty, tz, stats.walkSpeed)
+				}
+				if m.HurtCooldown > 0 {
+					m.HurtCooldown--
+				}
+				continue
+			}
+		}
+		// 蜘蛛在白天（非夜晚）且未被激怒时保持中立；夜间或受击后敌对。
+		// 原版 Spider 还要求光照/亮度判定，这里用昼夜近似，洞穴蜘蛛不适用。
+		if m.Kind == mobSpider && !m.Angry && !s.isNight() {
+			nearest = nil
 		}
 		// 被动生物只游荡；猪灵未被激怒时保持中立；末影人未被激怒
 		// （被注视/受击）时同样不索敌。
@@ -1310,6 +1452,14 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		attemptedMove := false
 		moved := false
+		// 已驯服且未坐下的宠物跟随主人（原版 FollowOwnerGoal 的简化版）。
+		if m.Tamed && !m.Sitting && ownerPlayer != nil && isTamableMob(m.Kind) {
+			ox, _, oz, _, _ := ownerPlayer.playerPosition()
+			if distance := math.Hypot(ox-m.X, oz-m.Z); distance > 3 {
+				attemptedMove = true
+				moved = s.navigateMob(mobWorld, m, ox, m.Y, oz, stats.walkSpeed)
+			}
+		}
 		if nearest != nil && nearestDistance <= stats.followRange {
 			px, py, pz, _, _ := nearest.playerPosition()
 			switch m.Kind {
@@ -1668,6 +1818,11 @@ func (s *Server) tickMobs(players []*session) {
 				attemptedMove = true
 				moved = s.fleeMob(mobWorld, m, stats.walkSpeed*mobPanicSpeed)
 			default:
+				if m.Sitting {
+					// 坐下时停止游荡/跟随，但仍保留计时与受击逻辑。
+					m.WanderTicks = 0
+					break
+				}
 				// 幼年个体跟随 8 格内的同类成年个体（原版 FollowParentGoal）。
 				if m.Baby {
 					if parent := s.findParentLocked(m); parent != nil {
@@ -1778,6 +1933,9 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, arrow := range arrows {
 		s.fireArrow(arrow)
+	}
+	for _, shot := range shulkerShots {
+		s.spawnShulkerBullet(shot)
 	}
 	for _, summon := range summons {
 		s.addMob(summon.dim, summon.kind, summon.x, summon.y, summon.z)

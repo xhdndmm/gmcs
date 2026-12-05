@@ -17,6 +17,8 @@ import (
 type bedSpawnPoint struct {
 	Dim     world.Dimension
 	X, Y, Z float64
+	// Anchor 为 true 时表示下界重生锚，而不是床。
+	Anchor bool
 }
 
 // setBedSpawn 记录玩家的床重生点。
@@ -61,7 +63,10 @@ func (s *Server) tryUseBed(player *session, w *world.World, dim world.Dimension,
 		return false
 	}
 	if dim != world.DimensionOverworld {
-		player.tryWrite(protocol.EncodeSystemChat("床只能在主世界设置重生点。"))
+		// 原版床在下界/末地使用会爆炸；爆炸源为床中心，power 5。
+		centerX := float64(use.X) + 0.5
+		centerZ := float64(use.Z) + 0.5
+		s.explode(dim, centerX, float64(use.Y)+0.5, centerZ, 5, 5, "Bed", false)
 		return true
 	}
 	if bedIsOccupied(table, state) {
@@ -173,6 +178,7 @@ func (s *session) startSleeping(point bedSpawnPoint) {
 	s.sleepBed = &copy
 	s.sleeping = true
 	s.sleepTicks = 0
+	s.restTicks = 0 // 睡觉重置幻翼失眠计时
 	s.stateMu.Unlock()
 	if s.server != nil {
 		s.server.broadcastPlayerPose(s, playerPoseSleeping)
@@ -181,10 +187,22 @@ func (s *session) startSleeping(point bedSpawnPoint) {
 
 // validBedSpawn 报告记录的重生点是否仍对应一张完整的床。
 func (s *Server) validBedSpawn(point bedSpawnPoint) bool {
+	w := s.worldFor(point.Dim)
+	if w == nil {
+		return false
+	}
+	if point.Anchor {
+		if point.Dim != world.DimensionNether {
+			return false
+		}
+		x, z := int(math.Floor(point.X)), int(math.Floor(point.Z))
+		y := int(math.Floor(point.Y)) - 1
+		name, _, ok := registry.StateProps(w.BlockAt(x, y, z))
+		return ok && name == respawnAnchorName
+	}
 	if point.Dim != world.DimensionOverworld {
 		return false
 	}
-	w := s.worldFor(point.Dim)
 	if w == nil {
 		return false
 	}

@@ -85,6 +85,7 @@ var propStateBlocks = []string{
 	"minecraft:redstone_torch",
 	"minecraft:redstone_wall_torch",
 	"minecraft:redstone_wire",
+	"minecraft:respawn_anchor",
 	"minecraft:repeater",
 	"minecraft:rose_bush",
 	"minecraft:smoker",
@@ -98,6 +99,9 @@ var propStateBlocks = []string{
 	"minecraft:sunflower",
 	"minecraft:warped_button",
 	"minecraft:warped_pressure_plate",
+	"minecraft:moving_piston",
+	"minecraft:tripwire",
+	"minecraft:tripwire_hook",
 	"minecraft:water",
 }
 

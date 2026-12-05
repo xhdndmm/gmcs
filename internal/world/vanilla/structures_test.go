@@ -366,9 +366,10 @@ func TestStructureStartStoreRoundTrip(t *testing.T) {
 	defer runtime.SetStructureCacheDir("")
 	key := structureStartKey{seed: 1, set: 2, originX: -3, originZ: 4}
 	start := &structureStart{pieces: []structurePiece{{
-		name:   "test",
-		origin: [3]int{1, 2, 3},
-		size:   [3]int{1, 1, 1},
+		name:             "test",
+		origin:           [3]int{1, 2, 3},
+		size:             [3]int{1, 1, 1},
+		groundLevelDelta: 3,
 		blocks: []structureBlockPlacement{{
 			pos: [3]int{1, 2, 3}, state: SurfaceBlock{Name: "minecraft:stone"},
 			entity: &GeneratedBlockEntity{Type: "minecraft:chest", Items: []GeneratedItem{{Name: "minecraft:apple", Count: 2}}},
@@ -378,6 +379,9 @@ func TestStructureStartStoreRoundTrip(t *testing.T) {
 	loaded, ok := runtime.startStore().load(key, runtime)
 	if !ok || len(loaded.pieces) != 1 || len(loaded.pieces[0].blocks) != 1 {
 		t.Fatalf("loaded = %#v, ok=%v", loaded, ok)
+	}
+	if loaded.pieces[0].groundLevelDelta != 3 {
+		t.Fatalf("groundLevelDelta = %d, want 3", loaded.pieces[0].groundLevelDelta)
 	}
 	if got := loaded.pieces[0].blocks[0].state.Name; got != "minecraft:stone" {
 		t.Fatalf("state = %s", got)
@@ -847,5 +851,55 @@ func TestAllOfficialStructuresBuild(t *testing.T) {
 		if start == nil || len(start.pieces) == 0 {
 			t.Fatalf("结构 %s (%s) 无法生成", name, def.Type)
 		}
+	}
+}
+
+// TestJigsawStartsDoNotMirror 验证 jigsaw 起点/连接只使用旋转，不消耗
+// 额外的 mirror 随机数；这对应 1.21.11 JigsawPlacement 的 Rotation-only 语义。
+func TestJigsawStartsDoNotMirror(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	biomes, err := router.Biomes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, set := range runtime.sets {
+		if set.Name != "minecraft:villages" {
+			continue
+		}
+		start := runtime.cachedStart(4321, i, -136, 73, biomes, router)
+		if start == nil {
+			t.Fatal("village start missing")
+		}
+		for _, piece := range start.pieces {
+			if piece.mirror {
+				t.Fatalf("jigsaw piece %s was mirrored", piece.templateName)
+			}
+		}
+		return
+	}
+	t.Fatal("villages set missing")
+}
+
+// TestBeardifierIncludesAllPieceBoxes 验证非地形调整片段也进入 Beardifier
+// 的 pieces 列表，参与 bury 的 *0.4 项。
+func TestBeardifierIncludesAllPieceBoxes(t *testing.T) {
+	box := beardBox{MinX: 0, MinY: 0, MinZ: 0, MaxX: 4, MaxY: 4, MaxZ: 4}
+	beard := NewBeardifier(nil, []beardBox{box})
+	if beard == nil {
+		t.Fatal("包含片段时 Beardifier 不应为空")
+	}
+	if got := beard.Offset(2, 2, 2); got == 0 {
+		t.Fatal("片段子盒没有产生 bury 偏移")
 	}
 }

@@ -693,3 +693,28 @@ func TestWireDoesNotPowerBlockAbove(t *testing.T) {
 		t.Fatal("lamp directly above a powered wire should not light")
 	}
 }
+
+// TestPistonAnimationUsesMovingPiston 验证实际 tick 路径先放置 MOVING_PISTON，
+// 两个 tick 后落地为活塞头；测试辅助 tickRedstone 会立即结算。
+func TestPistonAnimationUsesMovingPiston(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	instance, _ := joinServer(t, cfg, "PistonAnimation")
+
+	baseX, baseY, baseZ := redstoneBase(instance)
+	y := baseY + 1
+	clearRedstoneArea(instance, baseX-1, y, baseZ, 3, 1, 0)
+	placeState(t, instance, baseX-1, y, baseZ, leverName,
+		map[string]string{"face": "floor", "facing": "north", "powered": "false"})
+	placePiston(t, instance, baseX, y, baseZ, pistonName, "east")
+	toggleLever(t, instance, baseX-1, y, baseZ)
+	instance.tickRedstoneOnce()
+	if name, _ := blockProps(t, instance, baseX+1, y, baseZ); name != "minecraft:moving_piston" {
+		t.Fatalf("head during animation = %s, want moving_piston", name)
+	}
+	instance.tickMovingPistons()
+	instance.tickMovingPistons()
+	if name, props := blockProps(t, instance, baseX+1, y, baseZ); name != pistonHeadName || props["facing"] != "east" {
+		t.Fatalf("head after animation = %s %v, want piston_head", name, props)
+	}
+}

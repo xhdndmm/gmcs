@@ -295,8 +295,12 @@ type NoiseSetting struct {
 	AquifersEnabled bool
 	// OreVeinsEnabled 对应原版 NoiseGeneratorSettings.isOreVeinsEnabled()。
 	OreVeinsEnabled bool
-	Router          map[string]json.RawMessage
-	Raw             json.RawMessage
+	// LegacyRandomSource 对应原版 NoiseGeneratorSettings.useLegacyRandomSource()。
+	// 下界为 true：密度/噪声/表面随机应使用 LegacyRandomSource，而不是
+	// Xoroshiro。此前忽略该字段，导致下界基础地形整体错误。
+	LegacyRandomSource bool
+	Router             map[string]json.RawMessage
+	Raw                json.RawMessage
 }
 
 // blockStateName 从原版方块状态 JSON 中取出注册名。
@@ -335,10 +339,11 @@ func (d *Data) NoiseSetting(name string) (NoiseSetting, error) {
 		Router map[string]json.RawMessage `json:"noise_router"`
 		// DefaultBlock / DefaultFluid 是方块状态 JSON，AquifersEnabled 决定是否
 		// 启用含水层（原版 NoiseGeneratorSettings 的对应字段）。
-		DefaultBlock    json.RawMessage `json:"default_block"`
-		DefaultFluid    json.RawMessage `json:"default_fluid"`
-		AquifersEnabled bool            `json:"aquifers_enabled"`
-		OreVeinsEnabled bool            `json:"ore_veins_enabled"`
+		DefaultBlock       json.RawMessage `json:"default_block"`
+		DefaultFluid       json.RawMessage `json:"default_fluid"`
+		AquifersEnabled    bool            `json:"aquifers_enabled"`
+		OreVeinsEnabled    bool            `json:"ore_veins_enabled"`
+		LegacyRandomSource bool            `json:"legacy_random_source"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return NoiseSetting{}, fmt.Errorf("解析噪声设置 %s 失败：%w", name, err)
@@ -356,18 +361,19 @@ func (d *Data) NoiseSetting(name string) (NoiseSetting, error) {
 		sizeVertical = 1
 	}
 	return NoiseSetting{
-		Name:            name,
-		SeaLevel:        parsed.SeaLevel,
-		MinY:            parsed.Noise.MinY,
-		Height:          parsed.Noise.Height,
-		CellWidth:       4 * sizeHorizontal,
-		CellHeight:      4 * sizeVertical,
-		DefaultBlock:    blockStateName(parsed.DefaultBlock),
-		DefaultFluid:    blockStateName(parsed.DefaultFluid),
-		AquifersEnabled: parsed.AquifersEnabled,
-		OreVeinsEnabled: parsed.OreVeinsEnabled,
-		Router:          parsed.Router,
-		Raw:             raw,
+		Name:               name,
+		SeaLevel:           parsed.SeaLevel,
+		MinY:               parsed.Noise.MinY,
+		Height:             parsed.Noise.Height,
+		CellWidth:          4 * sizeHorizontal,
+		CellHeight:         4 * sizeVertical,
+		DefaultBlock:       blockStateName(parsed.DefaultBlock),
+		DefaultFluid:       blockStateName(parsed.DefaultFluid),
+		AquifersEnabled:    parsed.AquifersEnabled,
+		OreVeinsEnabled:    parsed.OreVeinsEnabled,
+		LegacyRandomSource: parsed.LegacyRandomSource,
+		Router:             parsed.Router,
+		Raw:                raw,
 	}, nil
 }
 

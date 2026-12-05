@@ -126,26 +126,26 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 			width := maxX - minX + 2*radius + 1
 			depth := maxZ - minZ + 2*radius + 1
 			for attempt := 0; attempt < tries; attempt++ {
+				// 原版随机顺序 x、y、z；target 是地面下方的空气格，
+				// 花叶/落叶放在 target.above()。
 				tx := minX - radius + random.nextIntBounded(width)
-				tz := minZ - radius + random.nextIntBounded(depth)
 				ty := lowestY - vertical + random.nextIntBounded(2*vertical+1)
-				targetY := ty + 1
-				if !chunk.InRange(tx, targetY, tz) {
+				tz := minZ - radius + random.nextIntBounded(depth)
+				groundY := ty + 1
+				if !chunk.InRange(tx, ty, tz) || !chunk.InRange(tx, groundY, tz) {
 					continue
 				}
-				above := chunk.BlockAt(tx, targetY, tz)
-				// fcx 的 predicate 只接受空气或已有 leaf_litter；不能复用
-				// treeCanReplace（它会接受花草，导致额外采样随机数）。
-				if !above.IsAir() && above.Name != "minecraft:leaf_litter" {
+				if !chunk.BlockAt(tx, ty, tz).IsAir() {
 					continue
 				}
-				if !simpleBlockCanSurvive(chunk, SurfaceBlock{Name: "minecraft:leaf_litter"}, tx, targetY, tz) {
+				ground := chunk.BlockAt(tx, groundY, tz)
+				if ground.IsAir() || ground.HasFluid() {
 					continue
 				}
-				if chunkHeightmap(chunk, tx, tz, "OCEAN_FLOOR") > targetY {
+				if chunkHeightmap(chunk, tx, tz, "OCEAN_FLOOR") > groundY {
 					continue
 				}
-				chunk.SetBlock(tx, targetY, tz, decorator.provider.sample(random))
+				chunk.SetBlock(tx, groundY, tz, decorator.provider.sample(random))
 			}
 		case "minecraft:attached_to_leaves":
 			if decorator.provider == nil || len(decorator.directions) == 0 {
@@ -377,7 +377,10 @@ func (r *Router) placeBlobFoliage(chunk *GeneratedChunk, random *legacyRandom, c
 			rowRadius = 0
 		}
 		r.placeTreeLeavesRow(chunk, random, configuration, attachment, x, baseY-layer, z, rowRadius, leaves, func(dx, dz int) bool {
-			return absInt(dx) == rowRadius && absInt(dz) == rowRadius && (random.nextIntBounded(2) == 0 || dy == 0)
+			// 官方 BlobFoliagePlacer.shouldSkipLocation 只检查正方向角点：
+			// x == range && z == range && (nextInt(2)==0 || y==0)。
+			// 负方向角点不会短路到随机数，因此不能对四个角都消耗随机数。
+			return dx == rowRadius && dz == rowRadius && (random.nextIntBounded(2) == 0 || dy == 0)
 		})
 	}
 }

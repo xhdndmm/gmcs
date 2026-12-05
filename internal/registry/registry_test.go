@@ -347,3 +347,30 @@ func TestBlockStatePickleCount(t *testing.T) {
 		t.Fatal("越过海泡菜状态区间的 ID 不应被识别")
 	}
 }
+
+// TestAllRegisteredBlocksHaveStateRange 验证每个已注册方块都有默认状态 ID、
+// 连续状态区间，并且默认状态能反查回同名称。注册表数据更新时该测试会
+// 立即暴露缺失的状态范围/名称映射。
+func TestAllRegisteredBlocksHaveStateRange(t *testing.T) {
+	seen := make(map[uint16]string, len(BlockStateIDs))
+	for name, id := range BlockStateIDs {
+		rangeInfo, ok := BlockStateRangeOf(id)
+		if !ok {
+			t.Fatalf("%s default state %d has no state range", name, id)
+		}
+		if rangeInfo.Start > id || rangeInfo.End < id {
+			t.Fatalf("%s default state %d outside range %d..%d", name, id, rangeInfo.Start, rangeInfo.End)
+		}
+		got, ok := BlockNameByState(id)
+		if !ok || got != name {
+			t.Fatalf("%s default state reverse lookup = %q, ok=%v", name, got, ok)
+		}
+		if previous, exists := seen[id]; exists {
+			t.Fatalf("default state %d shared by %s and %s", id, previous, name)
+		}
+		seen[id] = name
+	}
+	if len(BlockStateIDs) == 0 {
+		t.Fatal("block registry is empty")
+	}
+}

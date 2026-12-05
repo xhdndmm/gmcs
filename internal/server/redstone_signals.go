@@ -230,6 +230,11 @@ func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir st
 	case name == daylightDetectorName:
 		power, _ := strconv.Atoi(props["power"])
 		return power
+	case name == tripwireHookName:
+		if props["powered"] == "true" {
+			return 15
+		}
+		return 0
 	case name == observerName:
 		if props["powered"] == "true" && dir == props["facing"] {
 			return 15
@@ -266,6 +271,12 @@ func (s *Server) blockDirectSignal(w *world.World, pos [3]int, state uint16, dir
 	case name == repeaterName || name == comparatorName || name == observerName:
 		// 原版二极管/侦测器的 getDirectSignal 委托 getSignal。
 		return s.blockOwnSignal(w, pos, state, dir)
+	case name == tripwireHookName:
+		// 原版 TripWireHookBlock.getDirectSignal：仅向 facing 方向强充能。
+		if props["powered"] == "true" && dir == props["facing"] {
+			return 15
+		}
+		return 0
 	}
 	// 压力板：仅向上提供 direct signal（弱充能下方方块）。
 	if info, ok := plateInfos[name]; ok && dir == "up" {

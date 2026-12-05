@@ -50,6 +50,7 @@ func (s *Server) tickPlayerEnvironment(players []*session) {
 		if !player.isJoined() {
 			continue
 		}
+		player.tickPlayerRest()
 		player.tickEnvironment(s, players)
 	}
 }

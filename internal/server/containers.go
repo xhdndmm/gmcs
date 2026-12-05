@@ -67,6 +67,8 @@ type containerState struct {
 	slots   []item.Stack
 	// vehicle 非空时表示箱子船库存（内容不写入区块方块实体）。
 	vehicle *vehicle
+	// merchant 非空时表示村民/流浪商人交易窗口（3 个槽位 + 玩家背包）。
+	merchant *merchantState
 	// viewers 是当前打开该容器的玩家会话。
 	viewers map[*session]struct{}
 	// closed 表示容器方块已被破坏（窗口数据不再有效）。
@@ -294,7 +296,11 @@ func (s *Server) closeWindowOutOfReach(player *session) {
 	switch {
 	case player.openContainer != nil:
 		container := player.openContainer
-		if !player.withinContainerReach(container.pos[0], container.pos[1], container.pos[2]) {
+		if container.merchant != nil {
+			if !s.merchantStillValid(player, container.merchant) {
+				s.closeContainer(player, true)
+			}
+		} else if !player.withinContainerReach(container.pos[0], container.pos[1], container.pos[2]) {
 			s.closeContainer(player, true)
 		}
 	case player.getAnvil() != nil:
@@ -376,6 +382,8 @@ func (s *Server) closeContainer(player *session, sendClose bool) {
 			s.flushFurnace(container.furnace)
 		case container.brewing != nil:
 			s.flushBrewing(container.brewing)
+		case container.merchant != nil:
+			s.closeMerchant(player, container)
 		default:
 			s.flushContainer(container)
 		}
@@ -392,7 +400,7 @@ func (s *Server) closeContainer(player *session, sendClose bool) {
 	if sendClose {
 		player.tryWrite(protocol.EncodeContainerClose(windowID))
 	}
-	if !closed && container.vehicle == nil {
+	if !closed && container.vehicle == nil && container.merchant == nil {
 		s.broadcastContainerAction(container, false, nil)
 	}
 }
@@ -583,6 +591,11 @@ func containerItemFromStack(stack item.Stack) world.ContainerItem {
 // flushContainer 把容器内容写回区块的方块实体并标记待保存。
 func (s *Server) flushContainer(container *containerState) {
 	container.mu.Lock()
+	if container.merchant != nil {
+		// 交易窗口没有方块实体；交易状态由 merchantState 写回 mob。
+		container.mu.Unlock()
+		return
+	}
 	if container.vehicle != nil {
 		vehicle := container.vehicle
 		storage := append([]item.Stack(nil), container.slots...)
@@ -804,12 +817,14 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 			return
 		}
 		// 箱子船没有方块；窗口只要求载具仍存在。方块容器继续做距离校验。
-		if container.vehicle == nil &&
+		if container.vehicle == nil && container.merchant == nil &&
 			!player.withinContainerReach(container.pos[0], container.pos[1], container.pos[2]) {
 			s.closeContainer(player, true)
 			return
 		}
-		if container.furnace != nil {
+		if container.merchant != nil {
+			backing = merchantSlotBacking{server: s, player: player, container: container}
+		} else if container.furnace != nil {
 			backing = furnaceSlotBacking{player: player, state: container.furnace}
 		} else if container.hopper != nil {
 			// 漏斗槽位由 hopperState 权威持有（与传输 Tick 共享同一份状态）。
@@ -846,7 +861,11 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 			break
 		}
 		cursor = s.applyContainerClick(player, backing, working, cursor, click)
-	case click.Slot == furnaceResultSlot: // 2：熔炉/铁砧/砂轮的结果槽
+	case click.Slot == furnaceResultSlot: // 2：熔炉/铁砧/砂轮/商人的结果槽
+		if merchant, ok := backing.(merchantSlotBacking); ok {
+			cursor = s.merchantResultClick(player, merchant, working, cursor, click)
+			break
+		}
 		if furnace, ok := backing.(furnaceSlotBacking); ok {
 			cursor = s.furnaceResultClick(player, furnace, working, cursor, click)
 			break
@@ -933,6 +952,9 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 			cartography.state.setInput(slot, working[slot])
 		}
 		working[cartographyResultSlot] = cartography.state.result()
+	}
+	if merchant, ok := backing.(merchantSlotBacking); ok {
+		working[merchantResultSlot] = merchant.OutputFor(working)
 	}
 
 	player.windowState++
