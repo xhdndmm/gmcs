@@ -2708,6 +2708,13 @@ var BlockPropertyStates = map[string][]PropertyState{
 		{ID: 6895, Props: map[string]string{"delay": "4", "facing": "east", "locked": "false", "powered": "true"}},
 		{ID: 6896, Props: map[string]string{"delay": "4", "facing": "east", "locked": "false", "powered": "false"}},
 	},
+	"minecraft:respawn_anchor": {
+		{ID: 21619, Props: map[string]string{"charges": "0"}},
+		{ID: 21620, Props: map[string]string{"charges": "1"}},
+		{ID: 21621, Props: map[string]string{"charges": "2"}},
+		{ID: 21622, Props: map[string]string{"charges": "3"}},
+		{ID: 21623, Props: map[string]string{"charges": "4"}},
+	},
 	"minecraft:rose_bush": {
 		{ID: 12717, Props: map[string]string{"half": "upper"}},
 		{ID: 12718, Props: map[string]string{"half": "lower"}},

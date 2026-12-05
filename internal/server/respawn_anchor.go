@@ -1,0 +1,88 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"gmcs/internal/config"
+	"gmcs/internal/item"
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+const respawnAnchorName = "minecraft:respawn_anchor"
+
+// tryUseRespawnAnchor 实现 RespawnAnchorBlock.useItemOn/useWithoutItem 的核心：
+// 荧石充能 0→4；下界中消耗 1 点充能设置重生点；其他维度有充能时爆炸。
+func (s *Server) tryUseRespawnAnchor(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, state uint16) bool {
+	name, props, ok := registry.StateProps(state)
+	if !ok || name != respawnAnchorName {
+		return false
+	}
+	charges := 0
+	for i := 0; i < len(props["charges"]); i++ {
+		if props["charges"][i] >= '0' && props["charges"][i] <= '4' {
+			charges = int(props["charges"][i] - '0')
+		}
+	}
+	held := player.inventory.Get(player.selectedHotbarSlot())
+	heldName, _ := registry.ItemName(held.ItemID)
+	if charges < 4 && heldName == "minecraft:glowstone" {
+		next, ok := registry.BlockStateWithProps(respawnAnchorName, map[string]string{"charges": string(rune('0' + charges + 1))})
+		if !ok {
+			return false
+		}
+		if !w.SetBlock(use.X, use.Y, use.Z, next) {
+			return false
+		}
+		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+		if player.gameModeID() != uint8(config.GameModeCreative) {
+			held.Count--
+			if held.Count <= 0 {
+				held = item.Empty()
+			}
+			player.inventory.Set(player.selectedHotbarSlot(), held)
+			player.syncInventorySlot(player.selectedHotbarSlot())
+		}
+		if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.respawn_anchor.charge"); ok {
+			s.playSoundAt(dim, float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5, sound)
+		}
+		return true
+	}
+	if charges <= 0 {
+		return true
+	}
+	if dim != world.DimensionNether {
+		s.explode(dim, float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5, 5, 5, "Respawn Anchor", false)
+		return true
+	}
+	point := bedSpawnPoint{Dim: dim, X: float64(use.X) + 0.5, Y: float64(use.Y) + 1, Z: float64(use.Z) + 0.5, Anchor: true}
+	player.setAnchorSpawn(point)
+	next, ok := registry.BlockStateWithProps(respawnAnchorName, map[string]string{"charges": string(rune('0' + charges - 1))})
+	if ok && w.SetBlock(use.X, use.Y, use.Z, next) {
+		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	}
+	player.tryWrite(protocol.EncodeSystemChat("已设置重生点。"))
+	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.respawn_anchor.set_spawn"); ok {
+		s.playSoundAt(dim, float64(use.X)+0.5, float64(use.Y)+1, float64(use.Z)+0.5, sound)
+	}
+	return true
+}
+
+// setAnchorSpawn 记录下界重生锚点；与床共用重生点存储，但允许下界维度。
+func (s *session) setAnchorSpawn(point bedSpawnPoint) {
+	if point.Dim != world.DimensionNether || !finitePose(point.X, point.Y, point.Z, 0, 0) {
+		return
+	}
+	s.stateMu.Lock()
+	s.bedSpawn = &point
+	s.stateMu.Unlock()
+}
+
+// playSoundAt 播放一个无实体来源的方块音效。
+func (s *Server) playSoundAt(dim world.Dimension, x, y, z float64, sound int32) {
+	packet := protocol.EncodeSoundEffect(sound, protocol.SoundCategoryBlock, x, y, z, 1, 1, 0)
+	s.writeToNearbyPlayers(packet, dim, x, z, nil)
+}
