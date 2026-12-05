@@ -2480,3 +2480,44 @@ BenchmarkWritePacketWithCompression   69.4–69.6 µs/op     863 MB/s         3 
 - 内存随在线时长/跑图的持续观测（已有 3.26 的 80 秒稳态观测和多玩家 loopback；
   数小时级运行仍待观测）
 - 掉落物高密度场景的广播路径与长时间内存增长
+
+## 当前性能验收（HEAD `4dee37b`，mi，2026-12-05）
+
+无 UI 客户端、loopback、`view_distance=10`、全新世界、12 个 gmcsload
+客户端随机移动 30 秒：
+
+```text
+gmcsload -players 12 -duration 30s -ramp 20ms \
+  -move-interval 50ms -random-move -move-radius 512 -speed 5.6
+```
+
+结果：
+
+| 指标 | 结果 |
+| --- | ---: |
+| 成功进入世界 | 12 / 12 |
+| ChunkData | 1,164 / 30 s |
+| 区块吞吐 | **≈38.8 区块/s** |
+| 峰值 RSS | **408,404 KiB ≈399 MiB** |
+| 包总量 | 58,177（71.96 MiB） |
+
+配置：
+
+```json
+{
+  "view_distance": 10,
+  "spawn_monsters": false,
+  "max_mobs": 0,
+  "memory_limit_mib": 400
+}
+```
+
+验收：
+
+```text
+> 8 区块/s
+< 500 MiB
+```
+
+两项均满足；`Go memory limit enabled mib=400` 已生效。峰值 RSS 仍接近
+400 MiB，后续若增加生成并发或视距，需要重新测量并保留 GOMEMLIMIT。
