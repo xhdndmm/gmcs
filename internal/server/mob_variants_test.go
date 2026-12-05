@@ -956,7 +956,12 @@ func TestShulkerBulletLevitation(t *testing.T) {
 	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 1, 10)
 	shulker := instance.addMob(world.DimensionOverworld, mobShulker, px, py, pz+6)
 	shulker.ShootCooldown = 0
-	instance.tick()
+	for i := 0; i < 40; i++ {
+		instance.tick()
+		if player.hasEffect(registry.MobEffectLevitation) {
+			break
+		}
+	}
 	if health, _, _ := player.healthStatus(); health >= maxPlayerHealth {
 		t.Fatalf("shulker bullet did not damage: health=%v", health)
 	}

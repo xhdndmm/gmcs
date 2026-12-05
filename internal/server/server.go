@@ -232,10 +232,12 @@ type Server struct {
 	soundEndermanTeleport int32
 
 	// 生成阶段产生的展示框（例如末地船鞘翅）；受 entityMu 保护。
-	itemFrameTypeID int32
-	frames          map[int32]*frameEntity
-	fallingBlocks   map[int32]*fallingBlock
-	fallingTypeID   int32
+	itemFrameTypeID     int32
+	frames              map[int32]*frameEntity
+	fallingBlocks       map[int32]*fallingBlock
+	fallingTypeID       int32
+	shulkerBullets      map[int32]*shulkerBullet
+	shulkerBulletTypeID int32
 	// 结构刷怪笼扫描计数（每 20 tick 一次）。
 	spawnerTicks int
 	// 末影龙与末地水晶（受 entityMu 保护）。
@@ -686,6 +688,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	server.resolveHopperRegistryIDs()
 	server.resolveTntRegistryIDs()
 	server.resolveFallingRegistryID()
+	server.resolveShulkerBulletID()
 	server.resolveLightningIDs()
 	server.resolvePlateSounds()
 	server.resolveOpenableSounds()

@@ -979,6 +979,7 @@ func (s *Server) tick() {
 	s.tickFluids()
 	s.tickTnts(players)
 	s.tickFallingBlocks()
+	s.tickShulkerBullets()
 	s.tickPortals(players)
 	// 实体跟踪：为靠近的玩家补发实体、移除离开范围的实体（见 entity_tracking.go）。
 	s.tickEntityTracking(players)
@@ -1094,6 +1095,7 @@ func (s *Server) tickMobs(players []*session) {
 	arrows := scratch.arrows[:0]
 	potions := scratch.potions[:0]
 	sonicBooms := scratch.sonicBooms[:0]
+	shulkerShots := scratch.shulkerShots[:0]
 	summons := scratch.summons[:0]
 	priming := scratch.priming[:0]
 	explosions := scratch.explosions[:0]
@@ -1113,6 +1115,7 @@ func (s *Server) tickMobs(players []*session) {
 		scratch.arrows = arrows
 		scratch.potions = potions
 		scratch.sonicBooms = sonicBooms
+		scratch.shulkerShots = shulkerShots
 		scratch.summons = summons
 		scratch.priming = priming
 		scratch.explosions = explosions
@@ -1301,10 +1304,9 @@ func (s *Server) tickMobs(players []*session) {
 					}
 					if m.ShootCooldown <= 0 {
 						m.ShootCooldown = skeletonShootCooldown
-						sonicBooms = append(sonicBooms, pendingSonicBoom{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: px, y: py, z: pz, damage: 4, name: "a shulker bullet",
-							levitation: true,
+						shulkerShots = append(shulkerShots, pendingShulkerShot{
+							dim: m.Dim, x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+							target: nearest,
 						})
 					}
 				}
@@ -1809,6 +1811,9 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, arrow := range arrows {
 		s.fireArrow(arrow)
+	}
+	for _, shot := range shulkerShots {
+		s.spawnShulkerBullet(shot)
 	}
 	for _, summon := range summons {
 		s.addMob(summon.dim, summon.kind, summon.x, summon.y, summon.z)
