@@ -36,7 +36,7 @@
 | WG-03 | `[~]` | 村庄参考仍有残差 | 已移除 jigsaw 非原版 mirror；新参考单区块 `2,951 / 98,304`，bell 仍偏差 |
 | WG-04 | `[~]` | 村庄 bell 位置偏移 | 官方 `(-2172,73,1170)` vs gmcs `(-2161,74,1182)` |
 | WG-05 | `[ ]` | 34 个结构逐方块参考矩阵 | 0/34 通过官方逐方块验收 |
-| WG-06 | `[ ]` | `Beardifier.ground_level_delta` 与完整片段子盒 | 计算核心有测试；结构元数据仍未接入 |
+| WG-06 | `[~]` | `Beardifier.ground_level_delta` 与完整片段子盒 | 已接入 groundLevelDelta 持久化与全部片段子盒；原版非零 delta 来源/逐方块参考未完成 |
 | WG-07 | `[ ]` | 远区 forceload 边界 `1,239 / 1,572,864` | 未排除参考未生成/流体 tick |
 | WG-08 | `[~]` | carver 组合、下界/末地地形参考 | 纯地形/cave 已有 0 基线；其余未完成 |
 | WG-09 | `[x]` | 4 个地物家族 golden 无写入项 | 已修复 randomized_int_state_provider、spring 单方块 valid_blocks、freeze 高度图、underwater magma；53 家族全部非零写入 |

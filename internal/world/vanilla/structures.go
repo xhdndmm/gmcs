@@ -90,6 +90,7 @@ type structurePiece struct {
 	mirror            bool
 	connectors        []pieceConnector
 	terrainAdaptation string
+	groundLevelDelta  int
 	// 专用生成器（矿洞/要塞）直接提供绝对坐标方块，template 为 nil。
 	size   [3]int
 	blocks []structureBlockPlacement

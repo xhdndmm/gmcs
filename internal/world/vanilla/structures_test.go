@@ -366,9 +366,10 @@ func TestStructureStartStoreRoundTrip(t *testing.T) {
 	defer runtime.SetStructureCacheDir("")
 	key := structureStartKey{seed: 1, set: 2, originX: -3, originZ: 4}
 	start := &structureStart{pieces: []structurePiece{{
-		name:   "test",
-		origin: [3]int{1, 2, 3},
-		size:   [3]int{1, 1, 1},
+		name:             "test",
+		origin:           [3]int{1, 2, 3},
+		size:             [3]int{1, 1, 1},
+		groundLevelDelta: 3,
 		blocks: []structureBlockPlacement{{
 			pos: [3]int{1, 2, 3}, state: SurfaceBlock{Name: "minecraft:stone"},
 			entity: &GeneratedBlockEntity{Type: "minecraft:chest", Items: []GeneratedItem{{Name: "minecraft:apple", Count: 2}}},
@@ -378,6 +379,9 @@ func TestStructureStartStoreRoundTrip(t *testing.T) {
 	loaded, ok := runtime.startStore().load(key, runtime)
 	if !ok || len(loaded.pieces) != 1 || len(loaded.pieces[0].blocks) != 1 {
 		t.Fatalf("loaded = %#v, ok=%v", loaded, ok)
+	}
+	if loaded.pieces[0].groundLevelDelta != 3 {
+		t.Fatalf("groundLevelDelta = %d, want 3", loaded.pieces[0].groundLevelDelta)
 	}
 	if got := loaded.pieces[0].blocks[0].state.Name; got != "minecraft:stone" {
 		t.Fatalf("state = %s", got)
@@ -885,4 +889,17 @@ func TestJigsawStartsDoNotMirror(t *testing.T) {
 		return
 	}
 	t.Fatal("villages set missing")
+}
+
+// TestBeardifierIncludesAllPieceBoxes 验证非地形调整片段也进入 Beardifier
+// 的 pieces 列表，参与 bury 的 *0.4 项。
+func TestBeardifierIncludesAllPieceBoxes(t *testing.T) {
+	box := beardBox{MinX: 0, MinY: 0, MinZ: 0, MaxX: 4, MaxY: 4, MaxZ: 4}
+	beard := NewBeardifier(nil, []beardBox{box})
+	if beard == nil {
+		t.Fatal("包含片段时 Beardifier 不应为空")
+	}
+	if got := beard.Offset(2, 2, 2); got == 0 {
+		t.Fatal("片段子盒没有产生 bury 偏移")
+	}
 }
