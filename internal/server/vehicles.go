@@ -63,6 +63,19 @@ func vehicleHasStorage(itemName string) bool {
 	return name == "chest_minecart" || strings.HasSuffix(name, "_chest_boat")
 }
 
+// vehicleTransferSlots 返回漏斗可搬运的载具槽位数；普通船/矿车返回 0。
+// 箱子船/箱子矿车使用 27 格，漏斗矿车使用 5 格。
+func vehicleTransferSlots(itemName string) int {
+	name := strings.TrimPrefix(itemName, "minecraft:")
+	if name == "hopper_minecart" {
+		return hopperSlots
+	}
+	if vehicleHasStorage(name) {
+		return 27
+	}
+	return 0
+}
+
 func vehicleSpec(itemName string) (vehicleKind, bool) {
 	name := strings.TrimPrefix(itemName, "minecraft:")
 	switch {
@@ -164,8 +177,8 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), TypeID: typeID,
 		Kind: kind, ItemName: name, Dim: dim, X: x, Y: y, Z: z,
 	}
-	if vehicleHasStorage(name) {
-		v.Storage = make([]item.Stack, 27)
+	if slots := vehicleTransferSlots(name); slots > 0 {
+		v.Storage = make([]item.Stack, slots)
 	}
 	s.entityMu.Lock()
 	// 同一位置已有载具时不再叠加（原版实体放置会先检查碰撞体积）。

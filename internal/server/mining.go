@@ -331,6 +331,9 @@ func (s *Server) finishBreakBlock(player *session, held item.Stack, dim world.Di
 // destroyBlockByPlayer 完成一次破坏的结算（破坏 + 掉落 + 耐久），
 // 仅由读循环调用（直接访问物品栏）。
 func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim world.Dimension, x, y, z int, state uint16) {
+	if s.spawnProtected(player, x, z) {
+		return
+	}
 	// 装饰罐的方块实体在破坏时会随方块一起移除，掉落的 pot_decorations
 	// 必须在 finishBreakBlock 之前读取。
 	potStack, potDrop := item.Stack{}, false

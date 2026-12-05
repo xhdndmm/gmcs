@@ -177,6 +177,9 @@ func (s *session) writeChunkFrame(dim world.Dimension, pos world.ChunkPos, chunk
 	}
 	err := s.writeFrame(frame)
 	s.server.chunkSendMu.Unlock()
+	if err == nil {
+		s.server.metrics.chunksSent.Add(1)
+	}
 	return err
 }
 

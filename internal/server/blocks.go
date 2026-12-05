@@ -37,6 +37,20 @@ func (s *session) canInteractBlocks() bool {
 	return false
 }
 
+// spawnProtected 报告玩家是否处于出生点保护范围。OP（等级 >= 2）不受限制；
+// 保护只作用于主世界出生点，半径由配置决定。
+func (s *Server) spawnProtected(player *session, x, z int) bool {
+	radius := s.config.SpawnProtectionRadius
+	if radius <= 0 || player == nil || player.dimensionID() != world.DimensionOverworld {
+		return false
+	}
+	if s.opLevel(player.name) >= 2 {
+		return false
+	}
+	sx, _, sz := s.spawnPositionFor(world.DimensionOverworld)
+	return math.Abs(float64(x)-sx) <= float64(radius) && math.Abs(float64(z)-sz) <= float64(radius)
+}
+
 // handlePlayerAction 处理 Player Action（block_dig）包：破坏方块、丢弃物品、
 // 与副手交换与释放使用键。状态编号与原版一致（1.21.11 枚举序号，包按序号编解码）：
 // 0 START_DESTROY_BLOCK、1 ABORT_DESTROY_BLOCK、2 STOP_DESTROY_BLOCK、
@@ -407,6 +421,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			return
 		}
 		state = s.railPlacementState(w, placeX, placeY, placeZ, name, state)
+	}
+	if s.spawnProtected(player, placeX, placeZ) {
+		return
 	}
 	if !w.SetBlock(placeX, placeY, placeZ, state) {
 		return

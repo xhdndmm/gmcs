@@ -61,6 +61,7 @@ func (l *preAuthLease) release() {
 
 type Server struct {
 	config  config.Config
+	metrics serverMetrics
 	clients chan struct{}
 
 	// worlds 是各维度的世界（惰性创建）；worldMu 保护 worlds 与 spawns。

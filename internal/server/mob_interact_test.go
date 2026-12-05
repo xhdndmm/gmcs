@@ -5,6 +5,7 @@
 package server
 
 import (
+	"math"
 	"testing"
 
 	"gmcs/internal/config"
@@ -175,5 +176,39 @@ func TestSheepShearingAndMooshroomStew(t *testing.T) {
 	name, ok := registry.ItemName(player.inventory.Get(player.selectedHotbarSlot()).ItemID)
 	if !ok || name != "minecraft:mushroom_stew" {
 		t.Fatalf("mooshroom result = %q, ok=%v", name, ok)
+	}
+}
+
+// TestTamedPetSitAndFollow 验证空手右键切换坐下，以及未坐下宠物向主人移动。
+func TestTamedPetSitAndFollow(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "PetOwner")
+	player := activeSession(t, instance, "PetOwner")
+	x, y, z := instance.spawnPositionFor(world.DimensionOverworld)
+	wolf := instance.addMob(world.DimensionOverworld, mobWolf, x+6, y, z)
+	wolf.Tamed = true
+	wolf.Owner = player.name
+	player.inventory.Set(player.selectedHotbarSlot(), item.Empty())
+	if !instance.tryToggleTamedSitting(player, protocol.InteractDetails{TargetID: wolf.ID, Hand: 0}) {
+		t.Fatal("tamed wolf sit toggle was not handled")
+	}
+	if !wolf.Sitting {
+		t.Fatal("wolf did not sit")
+	}
+	oldX := wolf.X
+	instance.tickMobs([]*session{player})
+	if wolf.X != oldX {
+		t.Fatalf("sitting wolf moved: %v -> %v", oldX, wolf.X)
+	}
+	if !instance.tryToggleTamedSitting(player, protocol.InteractDetails{TargetID: wolf.ID, Hand: 0}) || wolf.Sitting {
+		t.Fatal("wolf did not stand")
+	}
+	oldX = wolf.X
+	instance.tickMobs([]*session{player})
+	ownerX, _, _, _, _ := player.playerPosition()
+	if math.Abs(wolf.X-ownerX) >= math.Abs(oldX-ownerX) {
+		t.Fatalf("standing wolf did not follow owner: old=%v new=%v owner=%v", oldX, wolf.X, ownerX)
 	}
 }

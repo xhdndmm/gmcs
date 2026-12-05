@@ -139,6 +139,10 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	if player.gameModeID() == uint8(config.GameModeSpectator) {
 		return
 	}
+	// 已驯服猫/狼/鹦鹉：空手右键切换坐下/站起（原版 TamableAnimal）。
+	if s.tryToggleTamedSitting(player, details) {
+		return
+	}
 	// 猪：空手骑乘已上鞍的猪；手持鞍时先上鞍。
 	if s.tryPigInteraction(player, details.TargetID) {
 		return
@@ -278,4 +282,31 @@ func (s *session) syncInventorySlot(slot int) {
 	s.tryWrite(protocol.EncodeSetContainerSlot(
 		protocol.PlayerInventoryWindowID, s.windowState, int16(slot),
 		s.inventory.Get(slot).AppendSlot(nil)))
+}
+
+// tryToggleTamedSitting 处理已驯服宠物空手右键坐下/站起，并同步 TamableAnimal
+// flags（bit0=sitting，bit2=tamed）。
+func (s *Server) tryToggleTamedSitting(player *session, details protocol.InteractDetails) bool {
+	handSlot := player.selectedHotbarSlot()
+	if details.Hand == 1 {
+		handSlot = item.SlotOffhand
+	}
+	if !player.inventory.Get(handSlot).IsEmpty() {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	s.entityMu.Lock()
+	defer s.entityMu.Unlock()
+	m := s.mobs[details.TargetID]
+	if m == nil || m.Dead || m.Dim != player.dimensionID() || !m.Tamed || !isTamableMob(m.Kind) ||
+		math.Hypot(px-m.X, pz-m.Z) > 6 || math.Abs(py-m.Y) > 4 {
+		return false
+	}
+	m.Sitting = !m.Sitting
+	flags := int32(4)
+	if m.Sitting {
+		flags |= 1
+	}
+	player.tryWrite(protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataTamableFlagsIndex, byte(flags)))
+	return true
 }

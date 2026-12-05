@@ -937,6 +937,9 @@ func (s *Server) playerSnapshot() []*session {
 // tick 推进一帧世界逻辑（玩家生命恢复、生物 AI、生成与清理、掉落物、世界时间）。
 // 由 tickLoop 按 tickInterval 调用，测试中可直接调用以获得确定性。
 func (s *Server) tick() {
+	start := time.Now()
+	s.metrics.ticks.Add(1)
+	defer func() { s.metrics.tickNanos.Add(time.Since(start).Nanoseconds()) }()
 	s.gameTicks.Add(1)
 	players := s.playerSnapshot()
 	s.tickPlayerEffects(players)
@@ -1180,6 +1183,7 @@ func (s *Server) tickMobs(players []*session) {
 			nearest         *session
 			nearestDistance = math.MaxFloat64
 			nearestPlayer   *session
+			ownerPlayer     *session
 			playerDistance  = math.MaxFloat64
 		)
 		for i := range targets {
@@ -1191,6 +1195,9 @@ func (s *Server) tickMobs(players []*session) {
 			if distance < playerDistance {
 				playerDistance = distance
 				nearestPlayer = target.player
+			}
+			if m.Tamed && m.Owner != "" && target.player.name == m.Owner {
+				ownerPlayer = target.player
 			}
 			// 距离先判：大多数玩家都比当前最近目标远，能跳过效果/装备查询。
 			if distance < nearestDistance && target.attackable &&
@@ -1319,6 +1326,14 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		attemptedMove := false
 		moved := false
+		// 已驯服且未坐下的宠物跟随主人（原版 FollowOwnerGoal 的简化版）。
+		if m.Tamed && !m.Sitting && ownerPlayer != nil && isTamableMob(m.Kind) {
+			ox, _, oz, _, _ := ownerPlayer.playerPosition()
+			if distance := math.Hypot(ox-m.X, oz-m.Z); distance > 3 {
+				attemptedMove = true
+				moved = s.navigateMob(mobWorld, m, ox, m.Y, oz, stats.walkSpeed)
+			}
+		}
 		if nearest != nil && nearestDistance <= stats.followRange {
 			px, py, pz, _, _ := nearest.playerPosition()
 			switch m.Kind {
@@ -1677,6 +1692,11 @@ func (s *Server) tickMobs(players []*session) {
 				attemptedMove = true
 				moved = s.fleeMob(mobWorld, m, stats.walkSpeed*mobPanicSpeed)
 			default:
+				if m.Sitting {
+					// 坐下时停止游荡/跟随，但仍保留计时与受击逻辑。
+					m.WanderTicks = 0
+					break
+				}
 				// 幼年个体跟随 8 格内的同类成年个体（原版 FollowParentGoal）。
 				if m.Baby {
 					if parent := s.findParentLocked(m); parent != nil {

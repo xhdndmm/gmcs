@@ -229,3 +229,37 @@ func TestResolveCommandEntitiesSpecialKinds(t *testing.T) {
 		}
 	}
 }
+
+// TestExecuteIfUnlessConditions 验证 if/unless 的 block 与 score 条件。
+func TestExecuteIfUnlessConditions(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	player.uuid = [16]byte{42}
+	player.markJoined()
+	instance.players[player.uuid] = player
+	instance.handleCommand(player, "/scoreboard objectives add points dummy")
+	instance.handleCommand(player, "/scoreboard players set @s points 7")
+	instance.testWorld().SetBlock(5, 100, 7, registry.BlockStateIDs["minecraft:stone"])
+
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if block 5 100 7 minecraft:stone run setblock 1 100 1 minecraft:stone")
+	if got := instance.testWorld().BlockAt(1, 100, 1); got != registry.BlockStateIDs["minecraft:stone"] {
+		t.Fatal("if block condition did not run command")
+	}
+
+	buffer.Reset()
+	instance.handleCommand(player, "/execute unless block 5 100 7 minecraft:stone run setblock 2 100 2 minecraft:stone")
+	if got := instance.testWorld().BlockAt(2, 100, 2); got != world.AirBlock {
+		t.Fatal("unless block condition should not run command")
+	}
+
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if score @s points = @s points run setblock 3 100 3 minecraft:stone")
+	if got := instance.testWorld().BlockAt(3, 100, 3); got != registry.BlockStateIDs["minecraft:stone"] {
+		t.Fatal("if score equal condition did not run command")
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if score @s points >= @s points run setblock 4 100 4 minecraft:stone")
+	if got := instance.testWorld().BlockAt(4, 100, 4); got != registry.BlockStateIDs["minecraft:stone"] {
+		t.Fatal("if score >= condition did not run command")
+	}
+}
