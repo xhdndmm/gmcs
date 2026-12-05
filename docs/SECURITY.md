@@ -63,6 +63,16 @@
 - 注意：Animate 广播仍按包发送，没有按 Tick 合并同一玩家的重复动画；
   限流是当前的主要防护。
 
+### 7. NBT 深层嵌套导致栈溢出
+
+- 客户端可控的网络 NBT（物品组件/文本组件）由 `protocol.SkipNBT` 递归跳过。
+  恶意数据包可以构造数千层 Compound/List 嵌套，递归深度随包长增长，
+  足以触发 goroutine 栈上限的不可恢复崩溃。
+- 现在 `SkipNBT`/`skipNBTValue` 与原版 `NbtAccounter` 一致限制 512 层，
+  超过即返回错误并由调用方按非法数据包处理。
+- `TestSkipNBTDepthLimit` 与 `TestSkipNBTDeepList` 覆盖 512/513 层与
+  10 万层输入。
+
 ## 仍存在的风险
 
 - 默认 `online_mode=false` 的离线模式仍按用户名派生 UUID；启动时若离线

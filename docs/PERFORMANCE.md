@@ -2352,6 +2352,101 @@ BenchmarkServerTickManyPlayers：713 µs/op → 699 µs/op
 - 说明：以上为 micro-benchmark，真实玩家地图持有率、Boss 数量与客户端
   渲染仍是不同负载；不以单次数字声称生产吞吐提升。
 
+### 3.67 实体跟踪集合、索敌快照与密度节点数值化（2026-12-05，实测）
+
+本批不改变协议与游戏行为，只优化 tick/区块生成热路径，并顺手修复两处
+健壮性问题。测量环境：i7-12700F（20 线程）、Go 1.27.4、Linux；修改前后
+使用同一台机器与同一组基准命令。
+
+**改动**
+
+1. **实体跟踪集合改为“map 下标 + 切片遍历”**（`trackedIDSet`）：
+   之前每 tick 对每名玩家直接 `for id := range tr.ids` 遍历 map，再做
+   `alive` map 查找。100 名玩家同处 64 格时，单 tick 约 1.3 万次 map 迭代。
+   现在成员判定仍是 O(1) map，顺序遍历改为连续切片；删除采用交换到末尾
+   并在 O(1) 内维护下标。下标值用 `int32`（比 `int` 少一半值内存）。
+2. **生物索敌的玩家快照**：`tickMobs` 原先在“生物 × 玩家”内层循环里逐次
+   读取玩家维度/位置/可攻击性，并对每个组合取 `stateMu` 查隐身效果
+   （100 玩家 × 32 生物 = 3200 次加锁/tick）。现在每帧只构建一次玩家快照
+   （位置、维度、可攻击、隐身），金盔甲对猪灵懒计算（无猪灵时零成本），
+   并把距离判断提前到最外层短路。没有生物也没有末影龙时直接跳过快照构建，
+   避免空服务器为每名玩家做无意义的 `stateMu` 加锁。
+3. **密度函数节点数值化**：`Node.Kind nodeKind` 在解析阶段一次性编码，
+   `Evaluator.Evaluate` 的字符串 `switch` 改为整数跳转；测试里手工构造的
+   节点未设置 Kind 时回退按 Type 解析，不改变语义。
+4. **NBT 深度上限**（安全，非性能）：`SkipNBT`/`skipNBTValue` 限制嵌套
+   512 层（与原版 NbtAccounter 默认值一致），避免恶意深层 Compound/List
+   导致递归栈溢出。新增 `TestSkipNBTDepthLimit`、`TestSkipNBTDeepList`。
+5. **日志轮转失败恢复**（可靠性）：`RotatingWriter.rotate` 先关闭文件再
+   重命名；此前删除备份/重命名失败会把日志永久写向已关闭句柄。现在失败
+   路径会尽力重新打开原路径，写路径也对 `w.file == nil` 返回错误而不是
+   崩溃。新增 `TestRotatingWriterSurvivesRotationFailure`。
+
+**基准（修改前 → 修改后）**
+
+修改前后用 `git worktree` 在**同一时刻、同一台机器**分别构建 030efee 与
+工作树，避免 CPU 频率/后台负载造成跨时段偏差。删除 worktree 后数据仍可
+由相同命令复现。
+
+`internal/server`（两侧均 `-count=3`，同一时段连续运行）：
+
+```text
+BenchmarkServerTick            25,797 ns/op  →  24,588 ns/op   (−4.7%)
+BenchmarkServerTickManyPlayers 359,259 ns/op → 247,141 ns/op   (−31.2%)
+BenchmarkEntityTracking         5,032 ns/op  →   4,158 ns/op   (−17.4%)
+allocs/op（ManyPlayers）        30           →  23–25
+```
+
+`BenchmarkServerTick` 的玩家数量为 0（32 只生物）：实体跟踪在无会话时
+整帧跳过，因此也有约 5% 的收益。此前跨时段测得的 −9% 是 CPU 频率波动，
+已从结论中移除。
+
+`internal/world/vanilla`（`-benchtime=150x -count=3`，两次独立 A/B 方向一致）：
+
+```text
+BenchmarkGenerateChunkWarm   24.69 ms/op  →  24.10 ms/op   (−2.2%)
+                             2.607 MB/op  →  2.607 MB/op   （不变）
+                             3,167 allocs →  3,167 allocs  （不变）
+```
+
+整数分派只影响 `Evaluate` 的每点开销，收益约 2%；没有新增分配。
+
+**同机当前基线（单次/少量采样，不是稳定 SLO）**
+
+```text
+BenchmarkGenerateChunkSequential       96.2–96.5 ms/op    62.4 MB/op  245.8k allocs
+BenchmarkGenerateBaseChunk             20.9–21.1 ms/op     5.29 MB/op   6,958 allocs
+BenchmarkVanillaGeneratorChunk        123.2–126.1 ms/op   78.4 MB/op  346.7k allocs
+BenchmarkEncodeChunkDataPacket        88.8–122.3 µs/op    185–187 KB      32–33 allocs
+BenchmarkSaveChunkPayload             32.9–52.7 µs/op     32 KB/op        48 allocs
+BenchmarkLoadChunkPayload             22.2–26.3 µs/op     45 KB/op        23 allocs
+BenchmarkEncodeEntityPositionSync     13.6 ns/op          0 B/op           0 allocs
+BenchmarkEncodeAddEntity              55.8–56.9 ns/op     80 B/op          1 alloc
+BenchmarkWritePacketWithCompression   69.4–69.6 µs/op     863 MB/s         3 allocs
+```
+
+以上数值来自本机无后台负载时的批量运行；`EncodeChunkDataPacket` 与
+`SaveChunkPayload` 的采样波动较大，不作为性能声明，只用于记录当前量级。
+
+**验证**
+
+- 最终代码 `go test -count=1 ./...` 全部通过（server 44.2 s、
+  world/vanilla 16.5 s）；`go test -race -count=1 ./...` 全量通过
+  （server 338.6 s、world/vanilla 193.0 s，0 个 data race）。
+- 本机 loopback（`cmd/gmcsload`，20 客户端、`view_distance=6`、20 s，
+  随机移动/疾跑/跳跃/视角/挥手/攻击/基础聊天命令）：20/20 成功进入，
+  0 失败，服务端日志 0 ERROR/WARN；观测峰值 RSS 约 394 MiB
+  （VmHWM 463 MiB，包含前一轮负载的历史峰值），空闲阶段 2 后回落到
+  约 60–77 MiB。这是 loopback 观测，不代表真实网络/客户端渲染。
+- 空闲观测：最后一名玩家退出后，卸载扫描每 5 s 释放 3–5 个区块；由于
+  生物仍在 tick，其所在区块会被重新加载，直到空闲阶段 2（2 分钟）释放
+  实体后完全停止。这是现有“空闲卸载 + 实体 tick”的交互，本批没有改变
+  行为，记录为后续可优化点。
+- 本批没有启动真实客户端；渲染/手感/长时间在线仍未验证。
+- 实体跟踪、索敌与密度求值的语义均由现有测试（`entity_tracking_test.go`、
+  `effects_test.go`、`density_test.go`、官方密度快照）覆盖；未新增逐客户端
+  行为对比。
+
 ## 4. 尚未覆盖
 
 - 真实多玩家并发负载（登录风暴、区块流式加载压测、实体密度压力）；
