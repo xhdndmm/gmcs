@@ -43,7 +43,7 @@
 | WG-10 | `[~]` | 32 个近似 placed_feature 官方参考 | 地物运行时存在，逐方块未对拍 |
 | WG-11 | `[~]` | region feature 合并顺序/跨区块树冠冲突 | 3×3 缓存已有；顺序未完全对齐 |
 
-详细：`docs/worldgen-features-notes.md`、`docs/TODO.md` P1。
+详细：`docs/worldgen-features-notes.md`、`../../docs/TODO.md` P1。
 
 ## 2. 下界
 
@@ -58,7 +58,7 @@
 | N-07 | `[ ]` | 快乐恶魂挽具/牵引/骑乘 | 只有基础飞行/被动类型 |
 | N-08 | `[ ]` | 下界天空/雾/结构视觉 | 真实客户端禁止/未验证 |
 
-详细：`docs/NETHER_AUDIT.md`。
+详细：`NETHER_AUDIT.md`。
 
 ## 3. 末地
 
@@ -72,7 +72,7 @@
 | E-06 | `[~]` | 紫颂植物随机生长/破坏传播 | 方块/地物基础已有 |
 | E-07 | `[ ]` | 末地天空/雾/龙战/折跃门视觉 | 需真实客户端 |
 
-详细：`docs/END_AUDIT.md`。
+详细：`END_AUDIT.md`。
 
 ## 4. 主世界方块
 
@@ -88,7 +88,7 @@
 | B-08 | `[~]` | 方块实体/物品组件完整持久化 | 常见容器/蜂箱/装饰罐已有 |
 | B-09 | `[ ]` | 方块模型/碰撞/音效真实客户端验证 | 需客户端 |
 
-详细：`docs/OVERWORLD_BLOCK_AUDIT.md`。
+详细：`OVERWORLD_BLOCK_AUDIT.md`。
 
 ## 5. 主世界生物/怪物
 
@@ -110,7 +110,7 @@
 | H-06 | `[~]` | 凋灵阶段/召唤/破坏方块 | Boss 基础 |
 | H-07 | `[~]` | 生成配额/结构生成 | 洞穴池/群系池已有 |
 
-详细：`docs/OVERWORLD_MOB_AUDIT.md`、`docs/OVERWORLD_MONSTER_AUDIT.md`。
+详细：`OVERWORLD_MOB_AUDIT.md`、`OVERWORLD_MONSTER_AUDIT.md`。
 
 ## 6. 命令、协议、物品与容器
 
@@ -126,7 +126,7 @@
 | C-08 | `[~]` | 物品组件完整持久化/转移 | 常见组件已有 |
 | C-09 | `[~]` | 讲台/织布机/制图台/锻造台边界 | 主路径已有 |
 
-详细：`docs/TODO.md` P2、`docs/PACKET_ORACLE.md`。
+详细：`../../docs/TODO.md` P2、`docs/PACKET_ORACLE.md`。
 
 ## 7. 非生物实体
 

@@ -15,7 +15,7 @@
 
 ## 当前未完成总表
 
-见 [`UNFINISHED_CONTENT.md`](UNFINISHED_CONTENT.md)。
+见 [`../audit/UNFINISHED_CONTENT.md`](../audit/UNFINISHED_CONTENT.md)。
 
 ## 已完成
 
@@ -1689,7 +1689,7 @@ vancmp 参数：
 - [ ] 为 docs/README、PERFORMANCE、TODO 建立一致性检查清单
 - [x] 把参考世界生成、`vancmp`、oracle 命令写成可复制脚本
       （`scripts/vancmp-reference.sh`、`scripts/oracle-check.sh`）。
-- [x] 归档历史进度，保持 TODO 可读（`docs/PROGRESS_ARCHIVE.md`）。
+- [x] 归档历史进度，保持 TODO 可读（`../audit/PROGRESS_ARCHIVE.md`）。
 - [x] 新增 AGENTS 要求的测试/文档同步检查
       （`scripts/check_docs_links.py`，已接入 `scripts/test.sh`）。
 
@@ -1741,17 +1741,17 @@ vancmp 参数：
       群系专属被动生成表、权重、类别上限与模拟距离。
 - [~] 维度审计（下界）：地形/地表完整参考、要塞逐段模板、堡垒遗迹 processor、
       废弃传送门 setup 变体、炽足兽岩浆行走、快乐恶魂挽具仍待；
-      传送门回程搜索半径、床爆炸、重生锚已补齐（见 `NETHER_AUDIT.md`）。
+      传送门回程搜索半径、床爆炸、重生锚已补齐（见 `../audit/NETHER_AUDIT.md`）。
 - [~] 维度审计（末地）：龙路径点 AI、末地城逐方块、潜影贝弹射物、
       水晶光束视觉、出口平台逐方块与真实客户端仍待；
-      折跃门 ExitPortal/exact 已补齐（见 `END_AUDIT.md`）。
+      折跃门 ExitPortal/exact 已补齐（见 `../audit/END_AUDIT.md`）。
 - [ ] 128×128 区块参考：官方服务器 OOM，改用分段/外部参考或明确非目标。
 - [ ] 真实客户端区块边界、群系颜色/雾/天气、光照与结构视觉验证。
 
 #### 2.2.2 方块、物品、容器与红石
 
 - [~] 不把 1,166 个方块统称为完成；主世界方块审计表已建立，见
-      `OVERWORLD_BLOCK_AUDIT.md`；普通方块、台阶/
+      `../audit/OVERWORLD_BLOCK_AUDIT.md`；普通方块、台阶/
       楼梯/门、容器、红石、活塞、流体、农作物、发射器、工作台类、传送门、
       TNT/火焰、装饰方块）。
 - [x] 活塞移动动画、`MOVING_PISTON` 实体、收回推动实体：目标格改为

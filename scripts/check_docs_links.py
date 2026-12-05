@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-files = list((ROOT / "docs").glob("*.md")) + [ROOT / "README.md"]
+files = list((ROOT / "docs").glob("*.md")) + list((ROOT / "audit").glob("*.md")) + [ROOT / "README.md"]
 pattern = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 missing = []
 for path in files:

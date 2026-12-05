@@ -1,7 +1,7 @@
 # 进度归档（历史批次）
 
 本文件只归档已交付批次，避免 `TODO.md` 被大量历史记录淹没。详细测试数字
-仍以 `docs/PERFORMANCE.md`、`docs/TODO.md` 的基线表和 git 提交为准。
+仍以 `docs/PERFORMANCE.md`、`../../docs/TODO.md` 的基线表和 git 提交为准。
 
 | 批次 | 主要交付 | 提交/基线 |
 | --- | --- | --- |
@@ -14,7 +14,7 @@
 
 ## 使用方式
 
-- 当前可执行任务：`docs/TODO.md` 的 `2.x`；
+- 当前可执行任务：`../../docs/TODO.md` 的 `2.x`；
 - 性能数字：`docs/PERFORMANCE.md`；
 - 外部全内容证据审计（不随仓库更新）：
   `C:\Users\ziyua\mc-content-audit-1.21.11`；
