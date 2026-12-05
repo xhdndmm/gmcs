@@ -1438,7 +1438,7 @@ vancmp 参数：
 | 远区 forceload 边界 | 1,239 / 1,572,864 | 0 或解释清楚 |
 | 森林 4×4 树方块 | 4,399 / 1,572,864 | 0 |
 | 村庄 16 区块 | 12,671 / 1,572,864 | 0 |
-| Linux 定向/race | `fc1feb2`：未跑全量；worldgen `Fancy/Tree/Golden/Chunkgen` 定向通过，`Fancy/Tree/Golden` `-race -count=3` 通过 | 后续批次再补全量 |
+| Linux 定向/race | `582093d`：未跑全量；worldgen `Jigsaw/Tree/Fancy/Golden/Structure` 定向通过，`Jigsaw/Tree/Fancy` `-race -count=3` 通过 | 后续批次再补全量 |
 
 > 注意：`WORLDGEN_AUDIT.md` 的森林参考窗口是 4 区块
 > （**5,394 / 393,216**），与上表 4×4 区块（**4,399 / 1,572,864**）不是
