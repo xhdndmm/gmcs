@@ -237,7 +237,7 @@ func TestMobKindsTableValid(t *testing.T) {
 	for kind := mobKind(0); kind < mobKindCount; kind++ {
 		stats := mobKinds[kind]
 		if stats.name == "" || stats.health <= 0 ||
-			(!stats.stationary && (stats.walkSpeed <= 0 || (stats.spawnWeight <= 0 && kind != mobZombifiedPiglin && kind != mobPiglinBrute && kind != mobBogged && kind != mobWitch && kind != mobPillager && kind != mobVindicator && kind != mobWarden && kind != mobBreeze && kind != mobEvoker && kind != mobRavager && kind != mobWither && kind != mobElderGuardian && kind != mobPhantom && kind != mobVex && kind != mobIronGolem && kind != mobSnowGolem && kind != mobBee && kind != mobFox && kind != mobGoat && kind != mobLlama && kind != mobDolphin && kind != mobPanda && kind != mobPolarBear && kind != mobWolf && kind != mobHappyGhast))) ||
+			(!stats.stationary && (stats.walkSpeed <= 0 || (stats.spawnWeight <= 0 && kind != mobZombifiedPiglin && kind != mobPiglinBrute && kind != mobBogged && kind != mobWitch && kind != mobPillager && kind != mobVindicator && kind != mobWarden && kind != mobBreeze && kind != mobEvoker && kind != mobRavager && kind != mobWither && kind != mobElderGuardian && kind != mobPhantom && kind != mobVex && kind != mobIronGolem && kind != mobSnowGolem && kind != mobBee && kind != mobFox && kind != mobGoat && kind != mobLlama && kind != mobDolphin && kind != mobPanda && kind != mobPolarBear && kind != mobWolf && kind != mobHappyGhast && kind != mobCopperGolem && kind != mobNautilus && kind != mobMannequin))) ||
 			stats.hurtSound == "" || stats.deathSound == "" {
 			t.Errorf("mobKinds[%d] invalid: %+v", kind, stats)
 		}
@@ -252,7 +252,7 @@ func TestMobKindsTableValid(t *testing.T) {
 			t.Errorf("hostile mob %v needs a follow range", stats.name)
 		}
 	}
-	if mobKindCount != 87 {
+	if mobKindCount != 90 {
 		t.Fatalf("expected 87 mob kinds, got %d", mobKindCount)
 	}
 }
