@@ -126,28 +126,27 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 			width := maxX - minX + 2*radius + 1
 			depth := maxZ - minZ + 2*radius + 1
 			for attempt := 0; attempt < tries; attempt++ {
-				// 原版随机顺序 x、y、z；target 是地面下方的空气格，
-				// 花叶/落叶放在 target.above()。
+				// 原版 PlaceOnGroundDecorator：随机点 pos 是地面，
+				// target = pos.above() 必须是空气/可替换，pos 必须
+				// isSolidRender()，然后把装饰物放在 target。
 				tx := minX - radius + random.nextIntBounded(width)
 				ty := lowestY - vertical + random.nextIntBounded(2*vertical+1)
 				tz := minZ - radius + random.nextIntBounded(depth)
-				groundY := ty + 1
-				if !chunk.InRange(tx, ty, tz) || !chunk.InRange(tx, groundY, tz) {
+				targetY := ty + 1
+				if !chunk.InRange(tx, ty, tz) || !chunk.InRange(tx, targetY, tz) {
 					continue
 				}
-				if !treeCanReplace(chunk.BlockAt(tx, ty, tz)) {
-					continue
-				}
-				ground := chunk.BlockAt(tx, groundY, tz)
-				// 原版 PlaceOnGroundDecorator 还要求 target.above 有朝上的
-				// 坚固面；树叶/花草/雪层等可被树木替换的方块不能承托落叶。
+				ground := chunk.BlockAt(tx, ty, tz)
 				if !heightmapOceanFloorSolid(ground) {
 					continue
 				}
-				if chunkHeightmap(chunk, tx, tz, "OCEAN_FLOOR") > groundY {
+				if !treeReplaceableByTrees(chunk.BlockAt(tx, targetY, tz)) {
 					continue
 				}
-				chunk.SetBlock(tx, groundY, tz, decorator.provider.sample(random))
+				if chunkHeightmap(chunk, tx, tz, "MOTION_BLOCKING_NO_LEAVES") > targetY {
+					continue
+				}
+				chunk.SetBlock(tx, targetY, tz, decorator.provider.sample(random))
 			}
 		case "minecraft:attached_to_leaves":
 			if decorator.provider == nil || len(decorator.directions) == 0 {
