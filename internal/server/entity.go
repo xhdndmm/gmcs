@@ -924,8 +924,18 @@ func creeperExplosionStats(charged bool) (float32, float32) {
 }
 
 // playerSnapshot 返回在线玩家列表快照。
+//
+// playersSnap 在玩家注册/注销时于 s.mu 下重建；Tick 与广播只读该不可变
+// 快照，避免每帧重新分配切片。首次使用（尚未注册玩家）回退到加锁构建。
 func (s *Server) playerSnapshot() []*session {
+	if snapshot := s.playersSnap.Load(); snapshot != nil {
+		return *snapshot
+	}
 	s.mu.Lock()
+	if len(s.players) == 0 {
+		s.mu.Unlock()
+		return nil
+	}
 	players := make([]*session, 0, len(s.players))
 	for _, player := range s.players {
 		players = append(players, player)
