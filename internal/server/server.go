@@ -545,6 +545,9 @@ func (s *Server) spawnPositionFor(dim world.Dimension) (x, y, z float64) {
 
 // closeWorlds 关闭全部已加载的维度世界（保存区块）。
 func (s *Server) closeWorlds() error {
+	if err := s.saveCommandState(); err != nil {
+		slog.Error("保存命令状态失败", "error", err)
+	}
 	s.finishMovingPistons(true)
 	s.chunkUnloadMu.Lock()
 	defer s.chunkUnloadMu.Unlock()
@@ -723,6 +726,10 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	// 恢复世界时间与天气（level.json；不存在时从 0 开始，与原版新世界一致）。
 	if err := server.loadLevelState(); err != nil {
 		slog.Error("加载世界级别状态失败", "error", err)
+	}
+	// 恢复 /tag 与 /scoreboard 状态（command_state.json）。
+	if err := server.loadCommandState(); err != nil {
+		slog.Error("加载命令状态失败", "error", err)
 	}
 	if err := server.loadMaps(); err != nil {
 		slog.Error("加载地图数据失败", "error", err)

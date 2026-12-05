@@ -118,7 +118,7 @@
 | --- | --- | --- | --- |
 | C-01 | `[ ]` | 配方书原版解锁规则 | 当前全部解锁 |
 | C-02 | `[~]` | `/data merge|modify|remove` | 已支持实体 Tags/Health/FoodLevel/Saturation 基础路径；完整 NBT/方块路径待 |
-| C-03 | `[ ]` | scoreboard sidebar/显示槽/自动 criteria、tag 持久化 | 仅有内存基础命令 |
+| C-03 | `[~]` | scoreboard sidebar/显示槽/自动 criteria、tag 持久化 | tag/scoreboard 已持久化；sidebar/显示槽/自动 criteria 待 |
 | C-04 | `[~]` | `/execute` 完整参数类型/`if data`/原版错误 | block/entity/score 已有 |
 | C-05 | `[ ]` | 所有 clientbound/serverbound oracle 布局覆盖 | 部分包有 oracle |
 | C-06 | `[ ]` | 聊天会话公钥 Mojang 签名/命令参数签名 | 消息签名/确认已有 |
