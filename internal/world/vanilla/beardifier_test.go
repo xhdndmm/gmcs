@@ -107,3 +107,17 @@ func TestChunkSamplerBeardOffset(t *testing.T) {
 		t.Fatal("结构内部的 Beardifier 偏移不应为 0")
 	}
 }
+
+// TestBeardifierGroundLevelDelta 验证结构片段的 groundLevelDelta 会参与
+// beard_thin 的地面高度，而不是被固定为 0。
+func TestBeardifierGroundLevelDelta(t *testing.T) {
+	box := beardBox{MinX: 0, MinY: 64, MinZ: 0, MaxX: 4, MaxY: 68, MaxZ: 4}
+	zero := NewBeardifier([]beardRigid{{box: box, terrainAdjustment: "minecraft:beard_thin", groundLevelDelta: 0}}, nil)
+	raised := NewBeardifier([]beardRigid{{box: box, terrainAdjustment: "minecraft:beard_thin", groundLevelDelta: 4}}, nil)
+	if zero == nil || raised == nil {
+		t.Fatal("Beardifier should not be nil")
+	}
+	if got, want := raised.Offset(2, 68, 2), zero.Offset(2, 68, 2); got == want {
+		t.Fatalf("groundLevelDelta did not change offset: %v vs %v", got, want)
+	}
+}
