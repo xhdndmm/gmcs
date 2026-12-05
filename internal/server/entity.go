@@ -1404,6 +1404,11 @@ func (s *Server) tickMobs(players []*session) {
 				continue
 			}
 		}
+		// 蜘蛛在白天（非夜晚）且未被激怒时保持中立；夜间或受击后敌对。
+		// 原版 Spider 还要求光照/亮度判定，这里用昼夜近似，洞穴蜘蛛不适用。
+		if m.Kind == mobSpider && !m.Angry && !s.isNight() {
+			nearest = nil
+		}
 		// 被动生物只游荡；猪灵未被激怒时保持中立；末影人未被激怒
 		// （被注视/受击）时同样不索敌。
 		if stats.passive || (mobNeutralUntilProvoked(m.Kind) && !m.Angry) {
