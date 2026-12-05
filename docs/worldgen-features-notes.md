@@ -249,3 +249,11 @@ gmcs 的树木随机流。
 修复：`internal/world/vanilla/trees_exact.go` 改为 `math.Floor(dx+0.5)`，
 新增 `TestFancyFoliageRoundedCorners`。森林参考残差需要重新生成后复跑，
 当前不宣称树木已完成。
+
+## Jigsaw mirror 随机数修正（2026-12-05）
+
+原版 `JigsawPlacement` 的片段只有 `Rotation`，没有 mirror；gmcs 在起点的
+`makePiece` 与子片段连接处额外调用 `nextBoolean()` 并镜像模板，导致村庄/
+要塞的随机流和片段布局偏位。已移除这两处 mirror，并新增
+`TestJigsawStartsDoNotMirror`。村庄 bell 偏移与逐方块残差仍需重新参考对拍，
+当前不宣称 WG-03/04 完成。

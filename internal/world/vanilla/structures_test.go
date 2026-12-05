@@ -849,3 +849,40 @@ func TestAllOfficialStructuresBuild(t *testing.T) {
 		}
 	}
 }
+
+// TestJigsawStartsDoNotMirror 验证 jigsaw 起点/连接只使用旋转，不消耗
+// 额外的 mirror 随机数；这对应 1.21.11 JigsawPlacement 的 Rotation-only 语义。
+func TestJigsawStartsDoNotMirror(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	biomes, err := router.Biomes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, set := range runtime.sets {
+		if set.Name != "minecraft:villages" {
+			continue
+		}
+		start := runtime.cachedStart(4321, i, -136, 73, biomes, router)
+		if start == nil {
+			t.Fatal("village start missing")
+		}
+		for _, piece := range start.pieces {
+			if piece.mirror {
+				t.Fatalf("jigsaw piece %s was mirrored", piece.templateName)
+			}
+		}
+		return
+	}
+	t.Fatal("villages set missing")
+}
