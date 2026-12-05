@@ -19,7 +19,16 @@ const (
 	nbtTagEnd      = 0x00
 )
 
-var errNBTTruncated = fmt.Errorf("truncated NBT payload")
+var (
+	errNBTTruncated = fmt.Errorf("truncated NBT payload")
+	// errNBTTooDeep 表示嵌套层数超过原版 NbtAccounter 的默认上限。
+	// 客户端可以在单个数据包里塞入极深的 Compound/List 嵌套；没有上限时
+	// 递归跳过会耗尽 goroutine 栈并触发不可恢复的运行时崩溃（DoS）。
+	errNBTTooDeep = fmt.Errorf("NBT nesting exceeds %d levels", maxNBTDepth)
+)
+
+// maxNBTDepth 与原版 NbtAccounter.create 的默认深度上限一致（512）。
+const maxNBTDepth = 512
 
 // AppendNBTString 追加一个只含文本的 NBT String Tag（可用作 Text Component）。
 func AppendNBTString(dst []byte, value string) []byte {
@@ -61,6 +70,14 @@ func truncateUTF8(value string, limit int) string {
 // 只做结构解析（不构造对象），用于安全跳过客户端发来的文本组件等负载。
 // 未知标签类型或长度越界返回错误，绝不静默按 0 长度推进。
 func SkipNBT(data []byte, offset int) (int, error) {
+	return skipNBT(data, offset, 0)
+}
+
+// skipNBT 是 SkipNBT 的带深度版本；depth 表示当前已进入的嵌套层数。
+func skipNBT(data []byte, offset, depth int) (int, error) {
+	if depth > maxNBTDepth {
+		return offset, errNBTTooDeep
+	}
 	if offset >= len(data) {
 		return offset, errNBTTruncated
 	}
@@ -107,7 +124,7 @@ func SkipNBT(data []byte, offset int) (int, error) {
 		}
 		for i := 0; i < length; i++ {
 			var err error
-			offset, err = skipNBTValue(data, offset, element)
+			offset, err = skipNBTValue(data, offset, element, depth+1)
 			if err != nil {
 				return offset, err
 			}
@@ -133,7 +150,7 @@ func SkipNBT(data []byte, offset int) (int, error) {
 			}
 			offset += nameLength
 			var err error
-			offset, err = skipNBTValue(data, offset, child)
+			offset, err = skipNBTValue(data, offset, child, depth+1)
 			if err != nil {
 				return offset, err
 			}
@@ -163,7 +180,10 @@ func SkipNBT(data []byte, offset int) (int, error) {
 }
 
 // skipNBTValue 跳过一个已知类型标签的负载（不含类型字节）。
-func skipNBTValue(data []byte, offset int, tag byte) (int, error) {
+func skipNBTValue(data []byte, offset int, tag byte, depth int) (int, error) {
+	if depth > maxNBTDepth {
+		return offset, errNBTTooDeep
+	}
 	// 复用 SkipNBT：先人工塞回类型字节不可行，这里按标签类型直接分派。
 	switch tag {
 	case nbtTagEnd:
@@ -206,7 +226,7 @@ func skipNBTValue(data []byte, offset int, tag byte) (int, error) {
 		}
 		for i := 0; i < length; i++ {
 			var err error
-			offset, err = skipNBTValue(data, offset, element)
+			offset, err = skipNBTValue(data, offset, element, depth+1)
 			if err != nil {
 				return offset, err
 			}
@@ -231,7 +251,7 @@ func skipNBTValue(data []byte, offset int, tag byte) (int, error) {
 			}
 			offset += nameLength
 			var err error
-			offset, err = skipNBTValue(data, offset, child)
+			offset, err = skipNBTValue(data, offset, child, depth+1)
 			if err != nil {
 				return offset, err
 			}

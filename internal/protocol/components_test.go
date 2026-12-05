@@ -76,3 +76,42 @@ func TestSkipNBT(t *testing.T) {
 func itemIDForTest(name string) (int32, error) {
 	return registry.ItemID(name)
 }
+
+// TestSkipNBTDepthLimit 验证恶意深层嵌套不会无限递归（DoS 防护）。
+// 原版 NbtAccounter 的默认深度上限是 512。
+func TestSkipNBTDepthLimit(t *testing.T) {
+	nested := func(depth int) []byte {
+		payload := []byte{nbtTagCompound}
+		for i := 0; i < depth; i++ {
+			// 每个嵌套层：子 Compound 类型 + 空名称长度。
+			payload = append(payload, nbtTagCompound, 0, 0)
+		}
+		for i := 0; i <= depth; i++ {
+			payload = append(payload, nbtTagEnd)
+		}
+		return payload
+	}
+	if _, err := SkipNBT(nested(maxNBTDepth), 0); err != nil {
+		t.Fatalf("深度 %d 应被接受，得到 %v", maxNBTDepth, err)
+	}
+	if _, err := SkipNBT(nested(maxNBTDepth+1), 0); err == nil {
+		t.Fatalf("深度 %d 应被拒绝", maxNBTDepth+1)
+	}
+	// 远超上限的输入必须快速返回错误而不是栈溢出。
+	if _, err := SkipNBT(nested(100000), 0); err == nil {
+		t.Fatal("极深嵌套应被拒绝")
+	}
+}
+
+// TestSkipNBTDeepList 验证 List 嵌套同样受限（List 元素不带名称）。
+func TestSkipNBTDeepList(t *testing.T) {
+	// 每层：类型 9（List）+ 元素类型 9 + 长度 1。
+	var payload []byte
+	const depth = 4096
+	for i := 0; i < depth; i++ {
+		payload = append(payload, 9, 9, 0, 0, 0, 1)
+	}
+	if _, err := SkipNBT(payload, 0); err == nil {
+		t.Fatal("深层 List 嵌套应被拒绝")
+	}
+}
