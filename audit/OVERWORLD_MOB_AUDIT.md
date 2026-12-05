@@ -95,3 +95,45 @@ go test ./internal/server -run '^TestOverworldBiomeHostilePools$' -count=1
 ```
 
 敌对怪物专项矩阵见 [OVERWORLD_MONSTER_AUDIT.md](OVERWORLD_MONSTER_AUDIT.md)。
+
+## 6. 生物注册完整性检查（2026-12-05）
+
+官方 1.21.11 `entity_type` 共 157 条，其中非生物实体（船、投掷物、
+display、载具等）由非生物实体审计单独处理。服务器 `mobKinds` 现包含
+**90** 个生物/类生物类型，覆盖：
+
+```text
+全部主世界/下界/末地生物基础类型
+新增 copper_golem、nautilus、mannequin
+```
+
+新增回归测试：
+
+```text
+TestAllMobKindsRegistered
+```
+
+逐项验证：
+
+- 每个 `mobKind` 名称非空且唯一
+- 每个名称能解析到官方 `minecraft:entity_type`
+- 每个 `mobServer.mobTypeIDs[kind]` 非零
+- 生物种类数量不为空
+
+外部逐条证据分级（`entity_type` 全部 157 条）：
+
+```text
+X 测试源码名称引用      56
+P 非生成代码名称引用    59
+R 仅官方注册表/数据     42
+```
+
+因此：
+
+```text
+生物类型注册/网络 ID：完整
+特殊 AI/生成/装备/渲染：未完整
+```
+
+`copper_golem`、`nautilus`、`mannequin` 目前仅建立基础类型与注册，
+其专属 AI/交互仍需逐项实现；不能把“已注册”当作“行为完成”。

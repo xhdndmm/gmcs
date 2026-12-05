@@ -575,3 +575,38 @@ func TestBiomeSpecificPassiveSpawns(t *testing.T) {
 		}
 	}
 }
+
+// TestAllMobKindsRegistered 验证每个 mobKind 都有唯一的实体类型名，并且能
+// 在官方实体类型注册表中解析到非零网络 ID。该测试防止新增生物只加 AI 分支
+// 而忘记注册实体类型/刷怪蛋路径。
+func TestAllMobKindsRegistered(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.closeWorlds()
+	nameSeen := make(map[string]mobKind, len(mobKinds))
+	for kind, stats := range mobKinds {
+		if stats.name == "" {
+			t.Fatalf("mob kind %d has empty name", kind)
+		}
+		if previous, exists := nameSeen[stats.name]; exists {
+			t.Fatalf("entity type %s used by kinds %d and %d", stats.name, previous, kind)
+		}
+		nameSeen[stats.name] = mobKind(kind)
+		typeID, ok := registry.StaticEntryID("minecraft:entity_type", stats.name)
+		if !ok || typeID == 0 {
+			t.Fatalf("%s missing entity type registry ID", stats.name)
+		}
+		if got := instance.mobTypeIDs[mobKind(kind)]; got == 0 {
+			t.Fatalf("%s resolved mob type ID is zero", stats.name)
+		}
+	}
+	if len(mobKinds) < 70 {
+		t.Fatalf("mobKinds count = %d, expected full vanilla mob set", len(mobKinds))
+	}
+	t.Logf("registered mob kinds: %d", len(mobKinds))
+}

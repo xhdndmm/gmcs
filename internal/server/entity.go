@@ -233,6 +233,10 @@ const (
 	mobZombieNautilus
 	mobIllusioner
 	mobGiant
+	// 1.21.11 实体注册补充；目前只建立基础类型，特殊 AI 待后续。
+	mobCopperGolem
+	mobNautilus
+	mobMannequin
 )
 
 // mobStats 描述一种生物的基础数值与音效名。
@@ -270,7 +274,7 @@ type mobStats struct {
 }
 
 // mobKindCount 是支持的生物种类数量。
-const mobKindCount mobKind = mobGiant + 1
+const mobKindCount mobKind = mobMannequin + 1
 
 // mobKinds 是全部生物的基础数值（生命 20、伤害 2–3，与原版普通难度接近）。
 // 用数组按 mobKind 直接索引：tick 热路径每生物每帧多次访问，避免 map 哈希。
@@ -715,6 +719,21 @@ var mobKinds = [mobKindCount]mobStats{
 		name: "minecraft:giant", health: 100, walkSpeed: 0.05, followRange: 24, damage: 7,
 		experience: 5, hurtSound: "minecraft:entity.zombie.hurt", deathSound: "minecraft:entity.zombie.death",
 		spawnWeight: 1,
+	},
+	mobCopperGolem: {
+		name: "minecraft:copper_golem", health: 12, walkSpeed: 0.05, followRange: 0, damage: 0,
+		experience: 0, hurtSound: "minecraft:entity.copper_golem.hurt", deathSound: "minecraft:entity.copper_golem.death",
+		spawnWeight: 0, passive: true,
+	},
+	mobNautilus: {
+		name: "minecraft:nautilus", health: 20, walkSpeed: 0.05, followRange: 0, damage: 0,
+		experience: 0, hurtSound: "minecraft:entity.nautilus.hurt", deathSound: "minecraft:entity.nautilus.death",
+		spawnWeight: 0, passive: true, aquatic: true,
+	},
+	mobMannequin: {
+		name: "minecraft:mannequin", health: 20, walkSpeed: 0, followRange: 0, damage: 0,
+		experience: 0, hurtSound: "minecraft:entity.armor_stand.hit", deathSound: "minecraft:entity.armor_stand.hit",
+		spawnWeight: 0, passive: true, stationary: true,
 	}}
 
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
