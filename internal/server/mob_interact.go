@@ -121,6 +121,8 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 			s.broadcastToNearby(dim, pigSaddleMetadata(id, true), x, z, s.playerSnapshot())
 		} else if m.Kind == mobHappyGhast {
 			s.broadcastToNearby(dim, happyGhastHarnessMetadata(id, true), x, z, s.playerSnapshot())
+		} else if m.Kind == mobStrider {
+			s.broadcastToNearby(dim, striderSaddleMetadata(id, true), x, z, s.playerSnapshot())
 		}
 		return true
 	}

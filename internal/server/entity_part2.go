@@ -888,6 +888,12 @@ func happyGhastHarnessMetadata(id int32, harnessed bool) []byte {
 	return protocol.EncodeEntityMetadataBool(id, 17, harnessed)
 }
 
+// striderSaddleMetadata 返回炽足兽 Saddle 同步包。原版 Strider 的
+// DATA_SADDLE 是布尔元数据索引 18（反编译 dah.cB）。
+func striderSaddleMetadata(id int32, saddled bool) []byte {
+	return protocol.EncodeEntityMetadataBool(id, 18, saddled)
+}
+
 // mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志、幼年标记与猪鞍）。
 func mobMetadataPackets(m *mob) [][]byte {
 	var packets [][]byte
@@ -905,6 +911,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if m.Kind == mobHappyGhast && m.Saddle {
 		packets = append(packets, happyGhastHarnessMetadata(m.ID, true))
+	}
+	if m.Kind == mobStrider && m.Saddle {
+		packets = append(packets, striderSaddleMetadata(m.ID, true))
 	}
 	if isTamableMob(m.Kind) {
 		var flags byte
