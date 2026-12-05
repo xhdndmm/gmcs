@@ -1194,3 +1194,23 @@ func TestNestedBiomeFeatureReferencesHaveRuntime(t *testing.T) {
 		}
 	}
 }
+
+// TestEndPlatformVanillaShape 验证 EndPlatformFeature 以 fixed_placement
+// 原点 y 为基准：y-1 黑曜石，y..y+2 空气，范围 5×5。
+func TestEndPlatformVanillaShape(t *testing.T) {
+	chunk := NewGeneratedChunk(0, 0, -64, 384)
+	router := &Router{}
+	router.placeEndPlatform(chunk, 8, 49, 8)
+	for dx := -2; dx <= 2; dx++ {
+		for dz := -2; dz <= 2; dz++ {
+			if got := chunk.BlockAt(8+dx, 48, 8+dz).Name; got != "minecraft:obsidian" {
+				t.Fatalf("platform base (%d,48,%d)=%s", 8+dx, 8+dz, got)
+			}
+			for dy := 0; dy <= 2; dy++ {
+				if got := chunk.BlockAt(8+dx, 49+dy, 8+dz).Name; got != "minecraft:air" {
+					t.Fatalf("platform air (%d,%d,%d)=%s", 8+dx, 49+dy, 8+dz, got)
+				}
+			}
+		}
+	}
+}
