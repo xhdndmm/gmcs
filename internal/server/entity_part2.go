@@ -335,6 +335,16 @@ func (s *Server) trySpawnMob(players []*session) {
 	// 水域（海洋/河流/湖泊）：生成水生生物（原版鱼群与鱿鱼只在水下生成），
 	// 白天与夜晚都可以。只取水面以下 2 格起、海平面以下的位置。
 	if dim != world.DimensionEnd && dim != world.DimensionNether && isWaterState(column.TopState) {
+		// 原版溺尸在水下生成；不能把所有水面生成都交给鱼类。
+		if !s.peaceful() && s.nextRandom()%3 == 0 {
+			if _, ok := s.mobTypeIDs[mobDrowned]; ok {
+				y := column.TopY - 1
+				if y >= world.WorldMinY && s.spawnLightAllowed(w, dim, blockX, y, blockZ, false) {
+					s.addMob(dim, mobDrowned, float64(blockX)+0.5, float64(y), float64(blockZ)+0.5)
+					return
+				}
+			}
+		}
 		// 水生生物使用独立配额（原版 water 类生物上限远低于敌对/被动生物），
 		// 避免鱼群占满总上限导致陆地夜间不刷怪。
 		if aquaticCount >= max(1, s.config.MaxMobs/3) {
@@ -386,6 +396,13 @@ func (s *Server) trySpawnMob(players []*session) {
 			if biomeID, biomeOK := w.BiomeAt(blockX, blockZ); biomeOK {
 				if biome, nameOK := registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID)); nameOK {
 					kind, ok = s.pickNetherBiomeSpawnKind(biome)
+				}
+			}
+		}
+		if hostile && dim == world.DimensionOverworld {
+			if biomeID, biomeOK := w.BiomeAt(blockX, blockZ); biomeOK {
+				if biome, nameOK := registry.StaticEntryName("minecraft:worldgen/biome", int32(biomeID)); nameOK {
+					kind, ok = s.pickBiomeHostileKind(biome)
 				}
 			}
 		}
@@ -505,18 +522,24 @@ func (s *Server) spawnLightAllowed(w *world.World, dim world.Dimension, x, y, z 
 var biomePassiveMobs = map[string][]mobKind{
 	"minecraft:mushroom_fields":         {mobMooshroom},
 	"minecraft:badlands":                {mobArmadillo, mobRabbit},
+	"minecraft:desert":                  {mobCamel, mobRabbit},
 	"minecraft:eroded_badlands":         {mobArmadillo, mobRabbit},
 	"minecraft:wooded_badlands":         {mobArmadillo, mobRabbit, mobWolf},
-	"minecraft:jungle":                  {mobParrot, mobOcelot, mobChicken},
+	"minecraft:jungle":                  {mobParrot, mobOcelot, mobChicken, mobPanda},
 	"minecraft:bamboo_jungle":           {mobPanda, mobParrot, mobOcelot, mobChicken},
 	"minecraft:sparse_jungle":           {mobParrot, mobOcelot, mobChicken},
 	"minecraft:taiga":                   {mobWolf, mobFox, mobRabbit, mobSheep},
 	"minecraft:old_growth_pine_taiga":   {mobWolf, mobFox, mobRabbit, mobSheep},
 	"minecraft:old_growth_spruce_taiga": {mobWolf, mobFox, mobRabbit, mobSheep},
 	"minecraft:snowy_taiga":             {mobWolf, mobFox, mobRabbit},
+	"minecraft:beach":                   {mobTurtle},
+	"minecraft:jagged_peaks":            {mobGoat},
+	"minecraft:frozen_peaks":            {mobGoat},
+	"minecraft:stony_peaks":             {mobGoat},
+	"minecraft:grove":                   {mobWolf, mobFox, mobRabbit},
 	"minecraft:snowy_plains":            {mobPolarBear, mobRabbit},
 	"minecraft:ice_spikes":              {mobPolarBear, mobRabbit},
-	"minecraft:snowy_slopes":            {mobPolarBear, mobRabbit},
+	"minecraft:snowy_slopes":            {mobGoat, mobPolarBear, mobRabbit},
 	"minecraft:savanna":                 {mobHorse, mobDonkey, mobLlama, mobCow, mobSheep},
 	"minecraft:savanna_plateau":         {mobHorse, mobDonkey, mobLlama, mobCow, mobSheep},
 	"minecraft:windswept_savanna":       {mobHorse, mobDonkey, mobLlama},
@@ -615,6 +638,92 @@ func (s *Server) pickNetherBiomeSpawnKind(biome string) (mobKind, bool) {
 		roll -= weight
 	}
 	return s.pickSpawnKind(world.DimensionNether, true)
+}
+
+// biomeHostileMobs 是主世界主要群系的敌对生物候选。原版还受结构、
+// 类别上限、昼夜与光照影响；这里先修正“所有主世界群系共用同一池”的偏差。
+var biomeHostileMobs = map[string][]mobKind{
+	"minecraft:desert":                   {mobHusk, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:snowy_plains":             {mobStray, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:snowy_taiga":              {mobStray, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:ice_spikes":               {mobStray, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:swamp":                    {mobWitch, mobSlime, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobBogged},
+	"minecraft:mangrove_swamp":           {mobWitch, mobSlime, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobBogged},
+	"minecraft:jungle":                   {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:bamboo_jungle":            {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:sparse_jungle":            {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:ocean":                    {mobDrowned},
+	"minecraft:deep_ocean":               {mobDrowned},
+	"minecraft:warm_ocean":               {mobDrowned},
+	"minecraft:lukewarm_ocean":           {mobDrowned},
+	"minecraft:cold_ocean":               {mobDrowned},
+	"minecraft:deep_cold_ocean":          {mobDrowned},
+	"minecraft:frozen_ocean":             {mobDrowned},
+	"minecraft:deep_frozen_ocean":        {mobDrowned},
+	"minecraft:river":                    {mobDrowned, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:frozen_river":             {mobDrowned, mobStray, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:forest":                   {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:birch_forest":             {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:dark_forest":              {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:plains":                   {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:sunflower_plains":         {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:taiga":                    {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:savanna":                  {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:savanna_plateau":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:badlands":                 {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:eroded_badlands":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:wooded_badlands":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:meadow":                   {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:cherry_grove":             {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:grove":                    {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:snowy_slopes":             {mobStray, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:windswept_hills":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:windswept_forest":         {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:windswept_gravelly_hills": {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:windswept_savanna":        {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:stony_shore":              {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:beach":                    {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:snowy_beach":              {mobStray, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:mushroom_fields":          {},
+	"minecraft:lush_caves":               {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:dripstone_caves":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:deep_dark":                {mobZombie, mobSkeleton, mobSpider, mobCreeper, mobEnderman},
+}
+
+// pickBiomeHostileKind 按主世界群系权重挑选敌对生物；未列出的群系回退通用池。
+func (s *Server) pickBiomeHostileKind(biome string) (mobKind, bool) {
+	kinds, ok := biomeHostileMobs[biome]
+	if !ok || len(kinds) == 0 {
+		return s.pickSpawnKind(world.DimensionOverworld, true)
+	}
+	total := 0
+	for _, kind := range kinds {
+		if _, ok := s.mobTypeIDs[kind]; ok {
+			weight := mobKinds[kind].spawnWeight
+			if weight <= 0 {
+				weight = 1
+			}
+			total += weight
+		}
+	}
+	if total <= 0 {
+		return 0, false
+	}
+	roll := int(s.nextRandom() % uint64(total))
+	for _, kind := range kinds {
+		if _, ok := s.mobTypeIDs[kind]; !ok {
+			continue
+		}
+		weight := mobKinds[kind].spawnWeight
+		if weight <= 0 {
+			weight = 1
+		}
+		if roll < weight {
+			return kind, true
+		}
+		roll -= weight
+	}
+	return s.pickSpawnKind(world.DimensionOverworld, true)
 }
 
 // pickSpawnKind 按权重挑选一种可生成的生物：hostile 为 true 时挑选敌对

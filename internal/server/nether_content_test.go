@@ -185,3 +185,77 @@ func TestStriderWalksOnLava(t *testing.T) {
 	}
 	instance.entityMu.Unlock()
 }
+
+// TestOverworldBiomeHostilePools 验证沙漠/雪原/沼泽使用不同敌对池，
+// 并避免把尸壳/流浪者错误生成到普通森林。
+func TestOverworldBiomeHostilePools(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.closeWorlds()
+	for _, tc := range []struct {
+		biome string
+		want  mobKind
+	}{
+		{"minecraft:desert", mobHusk},
+		{"minecraft:snowy_plains", mobStray},
+		{"minecraft:swamp", mobSlime},
+	} {
+		seen := map[mobKind]bool{}
+		for i := 0; i < 300; i++ {
+			kind, ok := instance.pickBiomeHostileKind(tc.biome)
+			if !ok {
+				t.Fatalf("%s returned no kind", tc.biome)
+			}
+			seen[kind] = true
+		}
+		if !seen[tc.want] {
+			t.Fatalf("%s pool missing %s: %v", tc.biome, mobKinds[tc.want].name, seen)
+		}
+	}
+	seen := map[mobKind]bool{}
+	for i := 0; i < 500; i++ {
+		kind, _ := instance.pickBiomeHostileKind("minecraft:forest")
+		seen[kind] = true
+	}
+	if seen[mobHusk] || seen[mobStray] {
+		t.Fatalf("forest pool contains desert/snowy variants: %v", seen)
+	}
+}
+
+// TestOverworldBiomePassivePools 验证沙漠骆驼、海滩海龟、雪坡山羊可被选中。
+func TestOverworldBiomePassivePools(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.closeWorlds()
+	for _, tc := range []struct {
+		biome string
+		want  mobKind
+	}{
+		{"minecraft:desert", mobCamel},
+		{"minecraft:beach", mobTurtle},
+		{"minecraft:snowy_slopes", mobGoat},
+		{"minecraft:jungle", mobPanda},
+	} {
+		seen := map[mobKind]bool{}
+		for i := 0; i < 300; i++ {
+			kind, ok := instance.pickBiomePassiveKind(tc.biome)
+			if !ok {
+				t.Fatalf("%s returned no passive kind", tc.biome)
+			}
+			seen[kind] = true
+		}
+		if !seen[tc.want] {
+			t.Fatalf("%s passive pool missing %s: %v", tc.biome, mobKinds[tc.want].name, seen)
+		}
+	}
+}
