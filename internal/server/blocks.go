@@ -248,6 +248,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if s.tryFarmUse(player, w, use, current) {
 		return
 	}
+	if s.tryUseCopper(player, w, dim, use, current) {
+		return
+	}
 	if name, ok := s.blockNameOf(current); ok && name == respawnAnchorName {
 		if s.tryUseRespawnAnchor(player, w, dim, use, current) {
 			return
