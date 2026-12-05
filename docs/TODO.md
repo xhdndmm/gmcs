@@ -13,6 +13,10 @@
 > 工作方式：一次只改一个可验证变量；世界生成改动附 `tools/vancmp` 前后残差；
 > 修复 bug 必须带回归测试；性能改动先有 profile/benchmark 证据。
 
+## 当前未完成总表
+
+见 [`UNFINISHED_CONTENT.md`](UNFINISHED_CONTENT.md)。
+
 ## 已完成
 
 ### 1.1 可玩性基线
