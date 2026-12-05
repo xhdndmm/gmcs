@@ -94,7 +94,13 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 	}
 	if !m.Saddle {
 		held := player.inventory.Get(slot)
-		if !isItem(held, "minecraft:saddle") {
+		heldName, _ := registry.ItemName(held.ItemID)
+		if m.Kind == mobHappyGhast {
+			if !strings.HasSuffix(heldName, "_harness") {
+				s.entityMu.Unlock()
+				return false
+			}
+		} else if !isItem(held, "minecraft:saddle") {
 			s.entityMu.Unlock()
 			return false
 		}
@@ -109,9 +115,12 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 			player.inventory.Set(slot, held)
 			player.syncInventorySlot(slot)
 		}
-		// 猪鞍是 Pig 的同步元数据；其他可骑乘生物暂不发送专用装备元数据。
+		// 猪鞍/快乐恶魂挽具是实体同步元数据；其他可骑乘生物暂不发送
+		// 专用装备元数据。
 		if m.Kind == mobPig {
 			s.broadcastToNearby(dim, pigSaddleMetadata(id, true), x, z, s.playerSnapshot())
+		} else if m.Kind == mobHappyGhast {
+			s.broadcastToNearby(dim, happyGhastHarnessMetadata(id, true), x, z, s.playerSnapshot())
 		}
 		return true
 	}
@@ -124,7 +133,7 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 	player.vehicleInput.Store(0)
 	id, dim, x, y, z, yaw := m.ID, m.Dim, m.X, m.Y, m.Z, m.Yaw
 	s.entityMu.Unlock()
-	player.setPlayerPosition(x, y+0.6, z, yaw, player.pitchOrZero())
+	player.setPlayerPosition(x, y+mountedMobSeatHeightFor(m.Kind), z, yaw, player.pitchOrZero())
 	packet := protocol.EncodeSetPassengers(id, []int32{player.entityID})
 	player.tryWrite(packet)
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())

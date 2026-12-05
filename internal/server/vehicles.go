@@ -453,7 +453,7 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 		m.X, m.Y, m.Z, m.Yaw, m.Pitch = move.X, move.Y, move.Z, move.Yaw, move.Pitch
 		dim, x, z := m.Dim, m.X, m.Z
 		s.entityMu.Unlock()
-		player.setPlayerPosition(move.X, move.Y+mountedMobSeatHeight, move.Z, move.Yaw, move.Pitch)
+		player.setPlayerPosition(move.X, move.Y+mountedMobSeatHeightFor(m.Kind), move.Z, move.Yaw, move.Pitch)
 		s.broadcastToNearby(dim, protocol.EncodeMoveVehicle(move.X, move.Y, move.Z, move.Yaw, move.Pitch, move.OnGround), x, z, s.playerSnapshot())
 		return
 	}
@@ -538,6 +538,15 @@ const (
 	maxBoatSpeed          = 0.4
 	mountedMobSeatHeight  = 0.6
 )
+
+// mountedMobSeatHeightFor 返回不同可骑乘生物的乘客座位高度；快乐恶魂的
+// 挽具座位明显高于猪/马。
+func mountedMobSeatHeightFor(kind mobKind) float64 {
+	if kind == mobHappyGhast {
+		return 2.0
+	}
+	return mountedMobSeatHeight
+}
 
 // railShapeAxes 解析直轨/坡道的运动轴与坡道朝向。
 // resolved 为 true 时，dir 是该坡道“向上”的方向（+1/-1 沿 axis）。
