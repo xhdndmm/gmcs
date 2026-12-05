@@ -131,7 +131,7 @@
 ## 7. 非生物实体
 
 - `[ ]` `falling_block`、`painting`、`glow_item_frame`、`leash_knot`
-- `[ ]` `fishing_bobber`、`firework_rocket`
+- `[~]` `firework_rocket` 已实现物品发射/寿命/爆炸粒子；`fishing_bobber` 仍缺
 - `[ ]` 潜影贝弹射物、末影龙火球、旋风风弹独立实体
 - `[ ]` `display`/`text_display`/`item_display`/`block_display`/`marker`/`interaction`/`mannequin`
 - `[ ]` `ominous_item_spawner`、`evoker_fangs`

@@ -75,6 +75,9 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 	}
 
 	switch name {
+	case "minecraft:firework_rocket":
+		s.useFireworkRocket(player, slot, stack)
+		return
 	case "minecraft:ender_pearl":
 		s.throwEnderPearl(player, slot, stack)
 		return
