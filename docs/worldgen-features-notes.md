@@ -208,7 +208,7 @@ gmcs 的树木随机流。
 
 - 4×4 森林区块树方块残差 **4,399 / 1,572,864**（过滤工具保留完整 feature index，region features=true）；
 - 单区块 `(7,36)`：389 个差异；`(7,37)`：697 个差异（region features=true）；
-- 当前 4 区块树方块残差已从 **2,327** 降至 **1,970 / 393,216**（Blob 角点
+- 当前 4 区块树方块残差已从 **2,327** 降至 **1,673 / 393,216**（Blob 角点
   不再消耗随机数；rarity_filter 改为 nextFloat）；仍未归零。
 - 关键修复：
   1. `FeatureSorter.sources` 只使用当前维度 `BiomeSource.possibleBiomes()`，
