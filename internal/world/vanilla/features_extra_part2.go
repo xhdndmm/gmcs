@@ -114,13 +114,19 @@ func (r *Router) placeEndIsland(chunk *GeneratedChunk, random *legacyRandom, x, 
 }
 
 func (r *Router) placeEndPlatform(chunk *GeneratedChunk, x, y, z int) {
+	// 原版 EndPlatformFeature：以 fixed_placement 的 y 为原点，
+	// dy=-1 放黑曜石，dy=0..2 清空空气。
 	for dx := -2; dx <= 2; dx++ {
 		for dz := -2; dz <= 2; dz++ {
-			if chunk.InRange(x+dx, y, z+dz) {
-				chunk.SetBlock(x+dx, y, z+dz, SurfaceBlock{Name: "minecraft:obsidian"})
-				if chunk.InRange(x+dx, y+1, z+dz) {
-					chunk.SetBlock(x+dx, y+1, z+dz, SurfaceBlock{Name: "minecraft:air"})
+			for dy := -1; dy <= 2; dy++ {
+				if !chunk.InRange(x+dx, y+dy, z+dz) {
+					continue
 				}
+				name := "minecraft:air"
+				if dy == -1 {
+					name = "minecraft:obsidian"
+				}
+				chunk.SetBlock(x+dx, y+dy, z+dz, SurfaceBlock{Name: name})
 			}
 		}
 	}

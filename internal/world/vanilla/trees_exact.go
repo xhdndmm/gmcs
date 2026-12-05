@@ -97,7 +97,7 @@ func (r *Router) placeFancyTree(chunk *GeneratedChunk, random *legacyRandom, con
 		clusterCount = 1
 	}
 	coords := make([]treeFoliageCoords, 0, 16)
-	coords = append(coords, treeFoliageCoords{attachment: treeAttachment{x: x, y: y, z: z}, branchBase: top})
+	coords = append(coords, treeFoliageCoords{attachment: treeAttachment{x: x, y: top, z: z}, branchBase: top})
 	for current := trunkHeight - 5; current >= 0; current-- {
 		shape := fancyTreeShape(trunkHeight, current)
 		if shape < 0 {
@@ -208,7 +208,9 @@ func (r *Router) treeFits(chunk *GeneratedChunk, configuration treeConfiguration
 		for dx := -radius; dx <= radius; dx++ {
 			for dz := -radius; dz <= radius; dz++ {
 				block := chunk.BlockAt(x+dx, y+checkY, z+dz)
-				if treeCanReplace(block) || block.Name == configuration.leaves.Name || block.Name == configuration.trunk.Name {
+				// TreeFeature.getFreeHeight 只把空气/藤蔓视为可穿越；
+				// replaceable_by_trees 的草花仍会限制树干可用高度。
+				if block.IsAir() || block.Name == "minecraft:vine" {
 					continue
 				}
 				freeHeight = checkY - 2
@@ -232,6 +234,39 @@ func (r *Router) setTreeDirt(chunk *GeneratedChunk, x, y, z int) {
 	}
 }
 
+// treeLeafCanReplace 是 FoliagePlacer 的置叶谓词：只允许空气或树叶，
+// 不能像树干/树根那样替换草、花、水等 replaceable_by_trees 方块。
+func treeLeafCanReplace(block SurfaceBlock) bool {
+	return block.IsAir() || isLeafBlock(block.Name)
+}
+
+// treeReplaceableByTrees 对应原版 BlockTags.REPLACEABLE_BY_TREES；
+// 这是树干/树冠放置与 PlaceOnGround target 使用的精确集合。
+func treeReplaceableByTrees(block SurfaceBlock) bool {
+	if block.IsAir() || isLeafBlock(block.Name) {
+		return true
+	}
+	switch block.Name {
+	case "minecraft:pale_moss_carpet", "minecraft:short_grass", "minecraft:fern",
+		"minecraft:dead_bush", "minecraft:vine", "minecraft:glow_lichen",
+		"minecraft:sunflower", "minecraft:lilac", "minecraft:rose_bush",
+		"minecraft:peony", "minecraft:tall_grass", "minecraft:large_fern",
+		"minecraft:hanging_roots", "minecraft:pitcher_plant", "minecraft:water",
+		"minecraft:seagrass", "minecraft:tall_seagrass", "minecraft:bush",
+		"minecraft:firefly_bush", "minecraft:warped_roots", "minecraft:nether_sprouts",
+		"minecraft:crimson_roots", "minecraft:leaf_litter", "minecraft:short_dry_grass",
+		"minecraft:tall_dry_grass",
+		"minecraft:dandelion", "minecraft:poppy", "minecraft:blue_orchid",
+		"minecraft:allium", "minecraft:azure_bluet", "minecraft:red_tulip",
+		"minecraft:orange_tulip", "minecraft:white_tulip", "minecraft:pink_tulip",
+		"minecraft:oxeye_daisy", "minecraft:cornflower", "minecraft:lily_of_the_valley",
+		"minecraft:wither_rose", "minecraft:torchflower", "minecraft:pink_petals",
+		"minecraft:wildflowers":
+		return true
+	}
+	return false
+}
+
 func treeCanReplace(block SurfaceBlock) bool {
 	if isLeafBlock(block.Name) {
 		// 原版 TreeFeature.validTreePos 允许树叶（含其他树种）被树冠覆盖。
@@ -252,7 +287,7 @@ func (r *Router) placeTreeLog(chunk *GeneratedChunk, configuration treeConfigura
 		return false
 	}
 	current := chunk.BlockAt(x, y, z)
-	if !treeCanReplace(current) && current.Name != configuration.leaves.Name && current.Name != configuration.trunk.Name {
+	if !treeReplaceableByTrees(current) {
 		return false
 	}
 	chunk.SetBlock(x, y, z, configuration.trunk)
@@ -386,7 +421,7 @@ func (r *Router) placeTreeLeavesRow(chunk *GeneratedChunk, random *legacyRandom,
 			}
 			x, y, z := baseX+dx, baseY, baseZ+dz
 			target := chunk.BlockAt(x, y, z)
-			if !treeCanReplace(target) || target.Name == configuration.leaves.Name {
+			if !treeLeafCanReplace(target) {
 				continue
 			}
 			chunk.SetBlock(x, y, z, configuration.leaves)
