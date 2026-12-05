@@ -447,7 +447,7 @@ func (r *Router) placeFoliageLayer(chunk *GeneratedChunk, random *legacyRandom, 
 				continue
 			}
 			target := chunk.BlockAt(x+dx, layerY, z+dz)
-			if !target.IsAir() && target.Name != configuration.leaves.Name {
+			if !treeLeafCanReplace(target) {
 				continue
 			}
 			chunk.SetBlock(x+dx, layerY, z+dz, configuration.leaves)

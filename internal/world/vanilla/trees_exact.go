@@ -208,7 +208,9 @@ func (r *Router) treeFits(chunk *GeneratedChunk, configuration treeConfiguration
 		for dx := -radius; dx <= radius; dx++ {
 			for dz := -radius; dz <= radius; dz++ {
 				block := chunk.BlockAt(x+dx, y+checkY, z+dz)
-				if treeCanReplace(block) || block.Name == configuration.leaves.Name || block.Name == configuration.trunk.Name {
+				// TreeFeature.getFreeHeight 只把空气/藤蔓视为可穿越；
+				// replaceable_by_trees 的草花仍会限制树干可用高度。
+				if block.IsAir() || block.Name == "minecraft:vine" {
 					continue
 				}
 				freeHeight = checkY - 2
@@ -230,6 +232,12 @@ func (r *Router) setTreeDirt(chunk *GeneratedChunk, x, y, z int) {
 	if current.Name == "minecraft:grass_block" || treeCanReplace(current) || current.Name == "minecraft:dirt" || current.Name == "minecraft:coarse_dirt" || current.Name == "minecraft:podzol" || current.Name == "minecraft:mycelium" || current.Name == "minecraft:rooted_dirt" || current.Name == "minecraft:mud" {
 		chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:dirt"})
 	}
+}
+
+// treeLeafCanReplace 是 FoliagePlacer 的置叶谓词：只允许空气或树叶，
+// 不能像树干/树根那样替换草、花、水等 replaceable_by_trees 方块。
+func treeLeafCanReplace(block SurfaceBlock) bool {
+	return block.IsAir() || isLeafBlock(block.Name)
 }
 
 func treeCanReplace(block SurfaceBlock) bool {
@@ -386,7 +394,7 @@ func (r *Router) placeTreeLeavesRow(chunk *GeneratedChunk, random *legacyRandom,
 			}
 			x, y, z := baseX+dx, baseY, baseZ+dz
 			target := chunk.BlockAt(x, y, z)
-			if !treeCanReplace(target) || target.Name == configuration.leaves.Name {
+			if !treeLeafCanReplace(target) {
 				continue
 			}
 			chunk.SetBlock(x, y, z, configuration.leaves)
