@@ -137,3 +137,34 @@ R 仅官方注册表/数据     39
 
 `copper_golem`、`nautilus`、`mannequin` 目前仅建立基础类型与注册，
 其专属 AI/交互仍需逐项实现；不能把“已注册”当作“行为完成”。
+
+### 6.1 全实体类型注册检查
+
+新增：
+
+```text
+TestAllEntityTypesRegistered
+```
+
+遍历 `registry.StaticEntryIDs["minecraft:entity_type"]`：
+
+```text
+官方实体类型条目   157
+协议 ID 非负           157
+名称唯一               是
+反查一致               是
+```
+
+注意：原版实体类型协议 ID 允许为 0（例如部分船类型从 0 开始），因此测试
+只要求非负且唯一，不要求所有 ID 非零；生物 `mobTypeIDs` 另行要求非零。
+
+因此可确认：
+
+```text
+官方 157 个 entity_type：全部注册
+生物 90 个 mobKind：全部可解析到实体类型
+```
+
+但这仍不等于所有实体行为完成。外部 39 条 `R` 级别实体（`fishing_bobber`、
+`painting`、`glow_item_frame`、`leash_knot`、display/interaction/marker、
+`ominous_item_spawner`、`evoker_fangs` 等）仍需逐项实现/验收。
