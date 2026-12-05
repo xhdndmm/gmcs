@@ -332,8 +332,11 @@ func (r *Router) placeFancyFoliage(chunk *GeneratedChunk, random *legacyRandom, 
 			rowRadius++
 		}
 		r.placeTreeLeavesRow(chunk, random, configuration, attachment, attachment.x, baseY+dy, attachment.z, rowRadius, leaves, func(dx, dz int) bool {
-			x := float64(dx) + 0.5
-			z := float64(dz) + 0.5
+			// 原版 FancyFoliagePlacer.shouldSkipLocation：先对 dx+0.5 做
+			// Mth.floor，再平方；不能直接使用浮点半格坐标，否则会少放
+			// 对角树冠方块，fancy oak 树冠会系统性偏小。
+			x := math.Floor(float64(dx) + 0.5)
+			z := math.Floor(float64(dz) + 0.5)
 			return x*x+z*z > float64(rowRadius*rowRadius)
 		})
 	}

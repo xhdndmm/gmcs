@@ -239,3 +239,13 @@ gmcs 的树木随机流。
 
 结论：基础地形不只在区块 (0,0) 附近一致；远区内部已验证为 0，但全图
 仍不能宣称 0 残差，需单独处理 forceload 边界。
+
+## FancyFoliagePlacer 角点修正（2026-12-05）
+
+原版 `FancyFoliagePlacer` 的 `shouldSkipLocation` 先对 `dx+0.5` 做
+`Mth.floor` 再平方；gmcs 直接使用浮点半格坐标，导致 `radius=2` 时
+`(dx,dz)=(1,1)` 被误判为超出半径，fancy oak 树冠少放对角方块。
+
+修复：`internal/world/vanilla/trees_exact.go` 改为 `math.Floor(dx+0.5)`，
+新增 `TestFancyFoliageRoundedCorners`。森林参考残差需要重新生成后复跑，
+当前不宣称树木已完成。

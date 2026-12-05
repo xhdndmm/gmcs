@@ -1516,7 +1516,8 @@ vancmp 参数：
 
 - [ ] 固定森林参考世界与 `vancmp` 命令，输出可复现的差异清单
 - [ ] 按“树干位置 / 树冠几何 / 树叶 distance / 跨区块合并”拆分残差
-- [ ] fancy oak 大树冠几何逐层对齐（优先单棵树调试）
+- [~] fancy oak 大树冠几何：已修正 FancyFoliagePlacer 对角角点的 Mth.floor
+      规则（此前树冠偏小），仍需用森林参考复跑残差。
 - [ ] 复杂树（dark oak、giant、mega jungle、cherry、bending）单树对拍
 - [ ] 树木成功放置位置与随机数消费顺序对拍
 - [ ] 跨区块树冠冲突顺序与 region feature 合并顺序对齐原版
@@ -2350,7 +2351,8 @@ vancmp 参数：
         测试中的大量悬空方块；`placeVegetationPatch` 的 floor/ceiling 扫描方向
         已对齐 `VegetationPatchFeature`（floor 向下、ceiling 向上），但复杂
         几何仍不完整；end spike、monster room
-        仍需逐方块对拍；root system 已加入悬挂根/根柱但未逐方块对拍；折跃门已接入
+        仍需逐方块对拍；fancy foliage 角点规则已修正（2026-12-05）；root system
+      已加入悬挂根/根柱但未逐方块对拍；折跃门已接入
         ExitPortal 方块实体与 v10 存储持久化；龙死后中心出口传送门/龙蛋/
         折跃门方块已生成，但折跃门外岛结构联动与逐方块对拍仍未完成；
       - **树木近期对拍与修复（2026-12-04）**：改为官方完整地物参考，实现在
