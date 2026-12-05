@@ -93,6 +93,7 @@ type Server struct {
 	objectives        map[string]*scoreboardObjective
 	scores            map[string]map[string]int32
 	scoreboardDisplay map[string]string
+	teams             map[string]*scoreboardTeam
 	// playersSnap 是在线玩家列表的无锁快照（每次进出时重建）：
 	// 写缓冲 drain 在读循环每个包后遍历它（零分配零锁）。
 	playersSnap atomic.Pointer[[]*session]

@@ -63,6 +63,19 @@ func (s *Server) syncScoreboard(player *session) {
 	for slot, objective := range s.scoreboardDisplay {
 		display[slot] = objective
 	}
+	type teamSnapshot struct {
+		name       string
+		parameters protocol.TeamParameters
+		members    []string
+	}
+	teams := make([]teamSnapshot, 0, len(s.teams))
+	for _, team := range s.teams {
+		teams = append(teams, teamSnapshot{
+			name:       team.name,
+			parameters: team.parameters(),
+			members:    team.memberNames(),
+		})
+	}
 	s.scoreboardMu.Unlock()
 	for _, objective := range objectives {
 		player.tryWrite(protocol.EncodeSetObjective(objective.name, objective.display, protocol.ObjectiveMethodAdd))
@@ -75,6 +88,9 @@ func (s *Server) syncScoreboard(player *session) {
 		if ok {
 			player.tryWrite(protocol.EncodeSetDisplayObjective(id, objective))
 		}
+	}
+	for _, team := range teams {
+		player.tryWrite(protocol.EncodeSetPlayerTeam(team.name, protocol.TeamMethodAdd, team.parameters, team.members))
 	}
 }
 

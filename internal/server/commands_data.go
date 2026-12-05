@@ -15,21 +15,20 @@ import (
 	"gmcs/internal/world"
 )
 
-// handleDataCommand 实现只读 /data get：
+// handleDataCommand 实现 /data get 以及 entity/block 的写路径分派：
 //
-//	/data get entity <目标> [路径]
-//	/data get block <x> <y> <z> [路径]
+//	/data get entity|block ...
+//	/data merge|modify|remove entity|block ...
 //
 // 输出为简化的 SNBT 文本。支持直接字段名以及 Pos/Items 的数字下标；
-// entity 的 merge/modify/remove 常用字段子集见 commands_data_mutate.go，
-// block 的写路径仍未实现。
+// 实体与方块实体的常用字段子集见 commands_data_mutate.go。
 func (s *Server) handleDataCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) >= 1 && s.handleDataMutation(player, source, fields) {
 		return
 	}
 	if len(fields) < 2 || !strings.EqualFold(fields[0], "get") {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/data get entity <目标> [路径] | /data get block <x> <y> <z> [路径]"))
+		player.tryWrite(protocol.EncodeSystemChat("用法：/data get|merge|modify|remove entity|block ..."))
 		return
 	}
 	switch strings.ToLower(fields[1]) {
@@ -90,7 +89,7 @@ func (s *Server) handleDataCommand(player *session, source commandSource, argume
 		}
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Block at (%d, %d, %d) has the following block data: %s", x, y, z, formatDataResult(label, value))))
 	default:
-		player.tryWrite(protocol.EncodeSystemChat("用法：/data get entity <目标> [路径] | /data get block <x> <y> <z> [路径]"))
+		player.tryWrite(protocol.EncodeSystemChat("用法：/data get|merge|modify|remove entity|block ..."))
 	}
 }
 

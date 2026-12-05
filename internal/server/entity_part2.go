@@ -1595,6 +1595,14 @@ func (s *Server) damagePlayer(player *session, amount float32, sourceName string
 // 默认死亡消息（“<玩家> was slain by <来源>”）。deathTemplate 使用 fmt 的
 // 单个 %s 占位玩家名，如 "%s tried to swim in lava"。
 func (s *Server) damagePlayerWithMessage(player *session, amount float32, sourceName string, sourceMobID, damageTypeID int32, sourcePosition *[3]float64, deathTemplate string) bool {
+	// 队伍友伤：原版 Team.isAllowFriendlyFire=false 时同队玩家造成的伤害被取消。
+	// sourceMobID 对玩家近战/箭矢是攻击者实体 ID；生物与环境伤害不受影响。
+	if sourceMobID != 0 && sourceMobID != player.entityID && s.hasTeams() {
+		if attacker := s.playerByEntityID(sourceMobID); attacker != nil &&
+			!s.friendlyFireAllowed(attacker, player) {
+			return false
+		}
+	}
 	// 盾牌格挡：正面且不穿透盾牌的伤害完全由盾牌承受（不受护甲减伤影响）。
 	if player.tryBlockDamage(s, amount, damageTypeID, sourcePosition) {
 		return true

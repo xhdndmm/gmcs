@@ -117,6 +117,15 @@ func commandArguments(name string) []protocol.CommandArg {
 			lit("get", false,
 				lit("entity", false, entity(true, true, str("path", true))),
 				lit("block", false, arg("pos", protocol.BlockPosParser, true, str("path", true)))),
+			lit("merge", false,
+				lit("entity", false, entity(true, false, str("nbt", true))),
+				lit("block", false, arg("pos", protocol.BlockPosParser, false, str("nbt", true)))),
+			lit("modify", false,
+				lit("entity", false, entity(true, false, str("path", false, str("operation", false, str("value", true))))),
+				lit("block", false, arg("pos", protocol.BlockPosParser, false, str("path", false, str("operation", false, str("value", true)))))),
+			lit("remove", false,
+				lit("entity", false, entity(true, false, str("path", true))),
+				lit("block", false, arg("pos", protocol.BlockPosParser, false, str("path", true)))),
 		}
 	case "locate":
 		return []protocol.CommandArg{lit("biome", false, str("biome", true))}
@@ -125,6 +134,16 @@ func commandArguments(name string) []protocol.CommandArg {
 			lit("add", false, str("tag", true)),
 			lit("remove", false, str("tag", true)),
 			lit("list", true))}
+	case "team":
+		return []protocol.CommandArg{
+			lit("add", false, str("team", true, str("display_name", true))),
+			lit("remove", false, str("team", true)),
+			lit("empty", false, str("team", true)),
+			lit("join", false, str("team", false, str("members", true))),
+			lit("leave", false, str("members", true)),
+			lit("list", true, str("team", true)),
+			lit("modify", false, str("team", false, str("option", false, str("value", true)))),
+		}
 	case "scoreboard":
 		return []protocol.CommandArg{
 			lit("objectives", false,

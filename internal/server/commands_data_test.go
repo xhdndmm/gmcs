@@ -160,3 +160,64 @@ func TestScoreboardSetDisplay(t *testing.T) {
 	}
 	buffer.Reset()
 }
+
+// TestDataBlockMutation 验证 /data merge|modify|remove block 的 Items 与
+// LootTable 路径；方块实体读写走真实世界存储。
+func TestDataBlockMutation(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	stone, err := registry.ItemID("minecraft:stone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	diamond, err := registry.ItemID("minecraft:diamond")
+	if err != nil {
+		t.Fatal(err)
+	}
+	apple, err := registry.ItemID("minecraft:apple")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := instance.testWorld()
+	if err := w.SetBlockEntity(0, 100, 0, world.BlockEntity{
+		TypeID: 1, Items: []world.ContainerItem{{ItemID: stone, Count: 2}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	instance.handleCommand(player, `/data merge block 0 100 0 {Items:[{Slot:0b,id:"minecraft:diamond",count:3}]}`)
+	entity, err := w.BlockEntityAt(0, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entity.Items) != 1 || entity.Items[0].ItemID != diamond || entity.Items[0].Count != 3 {
+		t.Fatalf("items after merge = %+v", entity.Items)
+	}
+
+	instance.handleCommand(player, `/data modify block 0 100 0 Items append {Slot:1b,id:"minecraft:apple",count:1}`)
+	entity, err = w.BlockEntityAt(0, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entity.Items) != 2 || entity.Items[1].ItemID != apple || entity.Items[1].Count != 1 {
+		t.Fatalf("items after append = %+v", entity.Items)
+	}
+
+	instance.handleCommand(player, `/data modify block 0 100 0 LootTable set "minecraft:chests/simple_dungeon"`)
+	entity, err = w.BlockEntityAt(0, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entity.LootTable != "minecraft:chests/simple_dungeon" {
+		t.Fatalf("loot table = %q", entity.LootTable)
+	}
+
+	instance.handleCommand(player, `/data remove block 0 100 0 Items`)
+	entity, err = w.BlockEntityAt(0, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entity.Items) != 0 {
+		t.Fatalf("items after remove = %+v", entity.Items)
+	}
+	buffer.Reset()
+}

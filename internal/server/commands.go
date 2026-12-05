@@ -73,6 +73,7 @@ var commands = []commandSpec{
 	{Name: "locate", ArgName: "type", Level: 2, Node: "gmcs.command.locate"},
 	{Name: "tag", ArgName: "targets", Level: 2, Node: "gmcs.command.tag"},
 	{Name: "scoreboard", ArgName: "action", Level: 2, Node: "gmcs.command.scoreboard"},
+	{Name: "team", ArgName: "action", Level: 2, Node: "gmcs.command.team"},
 	{Name: "save-all", Level: 3, Node: "gmcs.command.save-all"},
 }
 
@@ -327,6 +328,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleTagCommand(player, source, argument)
 	case "scoreboard":
 		s.handleScoreboardCommand(player, source, argument)
+	case "team":
+		s.handleTeamCommand(player, source, argument)
 	case "save-all":
 		if err := s.saveAllWorlds(); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("保存失败：" + err.Error()))
@@ -1169,10 +1172,11 @@ var commandDescriptions = map[string]string{
 	"kill":       "/kill [目标] — 击杀玩家/实体（支持 @e 选择器）",
 	"dimension":  "/dimension <overworld|the_nether|the_end> — 切换维度",
 	"execute":    "/execute as|at|positioned|rotated ... run <命令> — 改变命令来源后执行",
-	"data":       "/data get entity|block <目标/坐标> [路径] — 读取实体/方块数据",
+	"data":       "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",
 	"locate":     "/locate biome <群系> — 查找附近群系",
 	"tag":        "/tag <目标> add|remove|list [标签] — 管理实体标签",
 	"scoreboard": "/scoreboard objectives add|remove|list|setdisplay ... 或 /scoreboard players set|add|remove|operation|get|reset|list ... — 管理记分项与分数",
+	"team":       "/team add|remove|empty|join|leave|list|modify ... — 管理队伍、名字颜色与友伤",
 	"clear":      "/clear [目标] [物品|*] [最大数量] — 清空物品栏或指定物品（支持选择器）",
 	"save-all":   "/save-all — 立即保存全部世界",
 }
@@ -1285,6 +1289,13 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 			}
 			return names
 		}
+	case "team":
+		if current == 0 {
+			return word("add", "remove", "empty", "join", "leave", "list", "modify")
+		}
+		if current == 2 && strings.EqualFold(args[0], "modify") {
+			return word("displayName", "color", "friendlyFire", "seeFriendlyInvisibles", "nametagVisibility", "deathMessageVisibility", "collisionRule", "prefix", "suffix")
+		}
 	case "scoreboard":
 		if current == 0 {
 			return word("objectives", "players")
@@ -1313,7 +1324,7 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		}
 	case "data":
 		if current == 0 {
-			return word("get")
+			return word("get", "merge", "modify", "remove")
 		}
 		if current == 1 {
 			return word("entity", "block")

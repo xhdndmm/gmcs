@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
 )
 
 // 这里实现 /data merge|modify|remove 的实体常用字段子集。完整 NBT 路径
@@ -24,8 +26,15 @@ func (s *Server) handleDataMutation(player *session, source commandSource, field
 	if action != "merge" && action != "modify" && action != "remove" {
 		return false
 	}
-	if len(fields) < 4 || !strings.EqualFold(fields[1], "entity") {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/data " + action + " entity <目标> ..."))
+	if len(fields) < 4 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/data " + action + " entity|block ..."))
+		return true
+	}
+	if strings.EqualFold(fields[1], "block") {
+		return s.handleDataBlockMutation(player, source, action, fields)
+	}
+	if !strings.EqualFold(fields[1], "entity") {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/data " + action + " entity|block ..."))
 		return true
 	}
 	entities, err := s.resolveCommandEntitiesFrom(player, source, fields[2])
@@ -78,6 +87,215 @@ func (s *Server) handleDataMutation(player *session, source commandSource, field
 		player.tryWrite(protocol.EncodeSystemChat("已修改实体数据。"))
 	}
 	return true
+}
+
+// handleDataBlockMutation 实现 /data merge|modify|remove block 的方块实体
+// 子集。当前支持容器 Items 与 LootTable；未知字段明确报错，不伪造成功。
+func (s *Server) handleDataBlockMutation(player *session, source commandSource, action string, fields []string) bool {
+	if len(fields) < 6 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/data " + action + " block <x> <y> <z> ..."))
+		return true
+	}
+	x, y, z, err := commandBlockPositionFrom(source, fields[2], fields[3], fields[4])
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+		return true
+	}
+	w := s.worldFor(source.dim)
+	if w == nil {
+		player.tryWrite(protocol.EncodeSystemChat("目标维度不可用。"))
+		return true
+	}
+	entity, err := w.BlockEntityAt(x, y, z)
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("读取方块实体失败：" + err.Error()))
+		return true
+	}
+	if entity.TypeID == 0 {
+		player.tryWrite(protocol.EncodeSystemChat("该方块没有可修改的方块实体数据。"))
+		return true
+	}
+
+	switch action {
+	case "merge":
+		if len(fields) != 6 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/data merge block <x> <y> <z> <NBT>"))
+			return true
+		}
+		values, err := parseSimpleSNBT(fields[5])
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return true
+		}
+		for key, value := range values {
+			if err := applyBlockEntityField(&entity, key, value, "set"); err != nil {
+				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+				return true
+			}
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已合并方块实体数据。"))
+	case "remove":
+		if len(fields) != 6 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/data remove block <x> <y> <z> <路径>"))
+			return true
+		}
+		if err := removeBlockEntityField(&entity, fields[5]); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return true
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已移除方块实体数据。"))
+	case "modify":
+		if len(fields) != 8 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/data modify block <x> <y> <z> <路径> <set|append|merge> <值>"))
+			return true
+		}
+		if err := applyBlockEntityField(&entity, fields[5], fields[7], strings.ToLower(fields[6])); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return true
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已修改方块实体数据。"))
+	}
+	if err := w.SetBlockEntity(x, y, z, entity); err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("写入方块实体失败：" + err.Error()))
+	}
+	return true
+}
+
+func applyBlockEntityField(entity *world.BlockEntity, key, value, action string) error {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "items":
+		items, err := parseCommandContainerItems(value)
+		if err != nil {
+			return err
+		}
+		switch action {
+		case "append":
+			for _, entry := range items {
+				slot := entry.Slot
+				if slot < 0 || slot >= len(entity.Items) || !entity.Items[slot].IsEmpty() {
+					slot = findFreeContainerSlot(entity.Items)
+				}
+				if slot < 0 {
+					entity.Items = append(entity.Items, entry.Item)
+				} else {
+					entity.Items[slot] = entry.Item
+				}
+			}
+		case "merge":
+			for _, entry := range items {
+				if entry.Slot < 0 || entry.Slot >= len(entity.Items) {
+					continue
+				}
+				entity.Items[entry.Slot] = entry.Item
+			}
+		default:
+			next := make([]world.ContainerItem, 0, len(items))
+			for _, entry := range items {
+				slot := entry.Slot
+				if slot < 0 {
+					slot = findFreeContainerSlot(next)
+					if slot < 0 {
+						slot = len(next)
+					}
+				}
+				if slot >= len(next) {
+					next = append(next, make([]world.ContainerItem, slot-len(next)+1)...)
+				}
+				next[slot] = entry.Item
+			}
+			entity.Items = next
+		}
+	case "loottable":
+		value = strings.Trim(strings.TrimSpace(value), `"'`)
+		if action == "append" || action == "merge" {
+			return fmt.Errorf("LootTable 不支持 %s 操作", action)
+		}
+		entity.LootTable = value
+	default:
+		return fmt.Errorf("暂不支持的方块实体数据路径：%s", key)
+	}
+	return nil
+}
+
+func removeBlockEntityField(entity *world.BlockEntity, path string) error {
+	switch strings.ToLower(strings.TrimSpace(path)) {
+	case "items":
+		entity.Items = nil
+		return nil
+	case "loottable":
+		entity.LootTable = ""
+		return nil
+	default:
+		return fmt.Errorf("暂不支持的方块实体数据路径：%s", path)
+	}
+}
+
+// commandContainerItem 是 /data 解析 Items 时的中间表示。
+type commandContainerItem struct {
+	Slot int
+	Item world.ContainerItem
+}
+
+func parseCommandContainerItems(value string) ([]commandContainerItem, error) {
+	value = strings.TrimSpace(value)
+	// /data modify ... append/merge 的值可以是单个 Compound，也可以是 List。
+	if len(value) >= 2 && value[0] == '{' && value[len(value)-1] == '}' {
+		value = "[" + value + "]"
+	}
+	if len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' {
+		return nil, fmt.Errorf("Items 必须是列表")
+	}
+	body := strings.TrimSpace(value[1 : len(value)-1])
+	if body == "" {
+		return nil, nil
+	}
+	items := make([]commandContainerItem, 0, len(splitTopLevel(body, ',')))
+	for _, entry := range splitTopLevel(body, ',') {
+		fields, err := parseSimpleSNBT(entry)
+		if err != nil {
+			return nil, err
+		}
+		slot := -1
+		if raw, ok := fields["Slot"]; ok {
+			number, err := parseCommandInt(raw)
+			if err != nil || number < 0 || number > 255 {
+				return nil, fmt.Errorf("Items 槽位无效：%s", raw)
+			}
+			slot = number
+		}
+		idText := strings.Trim(strings.TrimSpace(fields["id"]), `"'`)
+		itemID, err := registry.ItemID(idText)
+		if err != nil {
+			return nil, fmt.Errorf("Items 物品无效：%s", idText)
+		}
+		count := 1
+		if raw, ok := fields["count"]; ok {
+			count, err = parseCommandInt(raw)
+			if err != nil || count < 0 {
+				return nil, fmt.Errorf("Items 数量无效：%s", raw)
+			}
+		}
+		items = append(items, commandContainerItem{
+			Slot: slot,
+			Item: world.ContainerItem{ItemID: itemID, Count: int32(count)},
+		})
+	}
+	return items, nil
+}
+
+func parseCommandInt(value string) (int, error) {
+	value = strings.TrimSpace(value)
+	value = strings.TrimSuffix(strings.TrimSuffix(value, "b"), "s")
+	return strconv.Atoi(value)
+}
+
+func findFreeContainerSlot(items []world.ContainerItem) int {
+	for slot, item := range items {
+		if item.IsEmpty() {
+			return slot
+		}
+	}
+	return -1
 }
 
 // parseSimpleSNBT 解析无空格/无嵌套对象的简化 SNBT 复合值。

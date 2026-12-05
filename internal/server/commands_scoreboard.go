@@ -22,9 +22,10 @@ type scoreboardObjective struct {
 // handleScoreboardCommand 实现常用的 /scoreboard 子集：
 //
 //	/scoreboard objectives add|remove|list ...
-//	/scoreboard players set|add|remove|get|reset|list ...
+//	/scoreboard players set|add|remove|operation|get|reset|list ...
 //
-// 记分板目前是进程内状态；未实现 sidebar/belowname 显示与 criteria 自动计分。
+// 记分板目前是进程内状态；sidebar/belowname 显示、operation 与 criteria
+// 自动计分已接入，完整队伍/统计持久化仍见 /team 与 docs/TODO.md。
 func (s *Server) handleScoreboardCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) < 2 {

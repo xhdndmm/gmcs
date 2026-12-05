@@ -1347,7 +1347,7 @@
   仍由 `spawnGroundY` 的流体/安全地面检查拒绝；新增
   `TestFindSpawnSurfaceJustAboveSeaLevel`。
 
-### 1.10 2026-12-05 本批修复与验证
+### 1.10 本批修复与验证（2026-12-05 起）
 
 - [x] **饥饿系统对照 1.21.11 `FoodData.tick` 重写**：疲惫度每 tick 最多结算 1 点、
   快速/慢速自然恢复的两个计时器、Hard 难度饥饿可致死；新增
@@ -1370,6 +1370,16 @@
   49 区块冷预取基准的内存分配从约 1.13–1.15 GB 降至约 1.11–1.14 GB
   （单次 profile 中 `NewImprovedNoise` 的 29 MB 分配消失），耗时在噪声范围内
   无显著变化。
+- [x] **`/data` 方块写路径**：`merge|modify|remove block` 支持容器 `Items`
+      （set/append/merge、`Slot`/`id`/`count`）与 `LootTable`；实体路径继续
+      支持 Tags/Health/FoodLevel/Saturation。测试：`TestDataBlockMutation`。
+- [x] **队伍系统**：`/team add|remove|empty|join|leave|list|modify`，
+      支持 displayName/color/friendlyFire/seeFriendlyInvisibles/
+      nametagVisibility/deathMessageVisibility/collisionRule/prefix/suffix；
+      使用 Set Player Team（0x6B）下发 add/change/join/leave/remove，
+      同队友伤在 `damagePlayer` 与玩家箭矢路径中拦截。
+      测试：`TestSetPlayerTeamPacketLayout`、`TestTeamCommandsAndFriendlyFire`、
+      `TestTeamCommandRejectsDuplicate`。队伍与记分板一样仍为进程内状态。
 - [x] **三叉戟附魔**：忠诚命中后返回主人并保留完整物品堆栈；引雷在雷暴
   命中时在命中点生成闪电；穿刺对 `minecraft:sensitive_to_impaling` 目标
   每级 +2.5 伤害。激流仍未实现。
@@ -1406,8 +1416,8 @@
   残差在 FancyTrunkPlacer 挂点修正前为 **11,927 / 1,572,864**、修正后为
   **12,026 / 1,572,864**；不能与历史 4,399 的数字混用。该残差说明区域级
   feature 合并顺序仍是主要差异，单点几何修正不足以让它归零。
-- [x] 全量 `go test -race -count=1 ./...` 通过（server 378.0 s、world 20.8 s、
-  world/vanilla 199.8 s，0 个 data race）；`go vet ./...`、`gofmt`、
+- [x] 全量 `go test -race -count=1 ./...` 通过（server 377.3 s、world 20.7 s、
+  world/vanilla 199.2 s，0 个 data race）；`go vet ./...`、`gofmt`、
   `scripts/check_docs_links.py` 通过。
 - 未验证：真实客户端渲染、2 小时 soak、100 次重连仍未执行；森林/村庄结构
   残差未收敛到 0。
@@ -1735,13 +1745,13 @@ vancmp 参数：
       的 `as/at/positioned/rotated/run` 链；`/clear` 物品过滤与数量；
       Declare Commands 实体/方块/物品/维度参数类型与属性；`@e` 已覆盖
       玩家/生物/掉落物/箭矢/经验球/载具/TNT/展示框/末影龙/末地水晶；
-      `/data get` 只读、`/locate biome`、`/tag`、内存 `/scoreboard` 已接入；
-      未覆盖完整参数范围；记分板 health/food/air/armor/xp/level 自动计分与
-      deathCount/playerKillCount 已接入）
-- [~] `/execute`、`/data get`、`/locate biome`、`/locate structure`、`/tag`、
-      `/scoreboard`（含 setdisplay 与 players operation）基础已实现；
-      `/data merge|modify` 实体子集已接入；自动 criteria 与完整 Brigadier
-      参数仍待补齐
+      `/data get|merge|modify|remove` 实体与容器子集、`/locate biome`、`/tag`、
+      内存 `/scoreboard`、`/team` 已接入；未覆盖完整参数范围；记分板
+      health/food/air/armor/xp/level 自动计分与 deathCount/playerKillCount 已接入）
+- [~] `/execute`、`/data get|merge|modify|remove`、`/locate biome`、
+      `/locate structure`、`/tag`、`/scoreboard`（含 setdisplay 与 players
+      operation）、`/team` 基础已实现；实体与容器 `Items`/`LootTable` 写路径
+      已接入，完整 NBT 路径、自动 criteria 与完整 Brigadier 参数仍待补齐
 - [ ] 权限节点/OP 等级与命令树过滤保持一致
 - [ ] 正版聊天会话公钥签名与在线客户端对测
 - [ ] 版本升级清单：协议号、注册表、数据生成器、资源包格式
@@ -1758,7 +1768,8 @@ vancmp 参数：
       坐下/肩上海盗鹦鹉、青蛙/美西螈特殊 AI 等仍待继续；马/骆驼基础骑乘、
       驯服 flags 与 body 装备槽已接入
 - [ ] 结构内容：海底神殿、林地府邸、远古城市、试炼密室、堡垒遗迹等
-- [ ] 进度/统计/计分板/队伍等原版元系统（按需求评估）
+- [~] 原版元系统：记分板（objectives/players/operation/自动 criteria）与
+      `/team` 基础队伍已接入；进度、统计、完整 level.dat 队伍持久化仍待。
 - [~] 装饰实体：物品展示框、盔甲架基础类型已接入；画实体尚未实现
 - [ ] 更多红石元件与方块实体
 - [x] 出生点保护：`spawn_protection_radius`、非 OP 破坏/放置拦截与 OP 豁免
@@ -1906,8 +1917,10 @@ vancmp 参数：
 - [x] `/execute if|unless block|entity|score|data` 条件已接入；`data` 支持
       `entity <目标> <路径>` 与 `block <x> <y> <z> <路径>`，完整 Brigadier
       参数类型仍待。
-- [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation
-      基础路径已接入（`TestDataMutationTagsAndHealth`）；完整 NBT/方块路径仍待。
+- [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation 与
+      方块容器 `Items`/`LootTable` 基础路径已接入
+      （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；任意 NBT
+      路径与物品组件仍未覆盖。
 - [ ] 命令参数不是完整 Brigadier：引号、目标选择器、部分参数类型、结构定位仍待补；
       记分板 health/food/air/armor/xp/level 与 deathCount/playerKillCount 自动计分已接入，
       totalKillCount 覆盖玩家近战/横扫/箭矢与 PvP 击杀。
@@ -1931,8 +1944,8 @@ vancmp 参数：
 | `internal/server/chat_validation.go` | 1 | 聊天签名/校验仍有差异 |
 | `internal/server/combat_items.go` | 1 | 三叉戟忠诚/引雷/穿刺已接入，激流仍待 |
 | `internal/server/commands.go` | 2 | 部分命令/药水字段未覆盖 |
-| `internal/server/commands_data.go` | 1 | `/data merge/modify/remove` 实体子集已接入，方块写路径仍待 |
-| `internal/server/commands_data_test.go` | 1 | 实体子集测试已覆盖，方块写路径仍待 |
+| `internal/server/commands_data.go` | 1 | `/data merge/modify/remove` 实体与容器 `Items`/`LootTable` 子集已接入，完整 NBT 路径仍待 |
+| `internal/server/commands_data_test.go` | 1 | 实体与方块容器子集测试已覆盖 |
 | `internal/server/commands_entities.go` | 2 | 待逐项检查 |
 | `internal/server/commands_scoreboard.go` | 1 | 待逐项检查 |
 | `internal/server/commands_targets.go` | 1 | 待逐项检查 |

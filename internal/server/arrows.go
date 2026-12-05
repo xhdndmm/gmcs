@@ -246,6 +246,7 @@ func expandBox(box world.Box, radius float64) world.Box {
 // arrowHit 是一次待结算的箭矢玩家命中（位置为命中瞬间的快照）。
 type arrowHit struct {
 	player           *session
+	ownerID          int32
 	damage           float32
 	x, y, z          float64
 	srcX, srcY, srcZ float64
@@ -628,7 +629,7 @@ func (s *Server) tickArrows(players []*session) {
 				}
 				a.DealtDamage = true
 				hits = append(hits, arrowHit{
-					player: player, damage: a.Damage, x: a.X, y: a.Y, z: a.Z,
+					player: player, ownerID: a.OwnerID, damage: a.Damage, x: a.X, y: a.Y, z: a.Z,
 					srcX: a.X - a.VelX, srcY: a.Y - a.VelY, srcZ: a.Z - a.VelZ,
 					flame: a.Flame, potionID: a.PotionID, name: a.DamageName, wind: a.WindCharge, wither: a.WitherSkull,
 				})
@@ -763,7 +764,7 @@ func (s *Server) tickArrows(players []*session) {
 		if name == "" {
 			name = "an arrow"
 		}
-		if s.damagePlayer(hit.player, hit.damage, name, 0, s.arrowDamageTypeID, &position) {
+		if s.damagePlayer(hit.player, hit.damage, name, hit.ownerID, s.arrowDamageTypeID, &position) {
 			if hit.wither {
 				if packet := hit.player.applyEffect(registry.MobEffectWither, 10*20, 0, false); packet != nil {
 					hit.player.tryWrite(packet)
