@@ -427,6 +427,7 @@ func (s *Server) travelThroughEndGateway(player *session, x, y, z float64, yaw, 
 	end := s.worldFor(world.DimensionEnd)
 	// 生成阶段的 end_gateway 方块实体携带 ExitPortal；有目标时优先使用。
 	var targetY int
+	exact := false
 	for _, dy := range []float64{0, 1} {
 		bx := int(math.Floor(x))
 		by := int(math.Floor(y + dy))
@@ -435,12 +436,17 @@ func (s *Server) travelThroughEndGateway(player *session, x, y, z float64, yaw, 
 			targetX = float64(entity.GatewayExit[0]) + 0.5
 			targetY = entity.GatewayExit[1]
 			targetZ = float64(entity.GatewayExit[2]) + 0.5
+			exact = entity.GatewayExact
 			break
 		}
 	}
 	// 折跃门的目标通常是外岛地面；若目标列是虚空，才构建保底平台。
+	// exact=true 时 ExitPortal 已经是精确落点；exact=false / 无 NBT 时
+	// 从目标列地形选择一个安全站立高度（虚空则建平台）。
 	if targetY == 0 {
-		if surface := end.SurfaceY(int(math.Floor(targetX)), int(math.Floor(targetZ))); surface > world.WorldMinY+1 {
+		if exact {
+			targetY = endPlatformY
+		} else if surface := end.SurfaceY(int(math.Floor(targetX)), int(math.Floor(targetZ))); surface > world.WorldMinY+1 {
 			targetY = surface + 1
 		}
 	}
