@@ -135,11 +135,13 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 				if !chunk.InRange(tx, ty, tz) || !chunk.InRange(tx, groundY, tz) {
 					continue
 				}
-				if !chunk.BlockAt(tx, ty, tz).IsAir() {
+				if !treeCanReplace(chunk.BlockAt(tx, ty, tz)) {
 					continue
 				}
 				ground := chunk.BlockAt(tx, groundY, tz)
-				if ground.IsAir() || ground.HasFluid() {
+				// 原版 PlaceOnGroundDecorator 还要求 target.above 有朝上的
+				// 坚固面；树叶/花草/雪层等可被树木替换的方块不能承托落叶。
+				if !heightmapOceanFloorSolid(ground) {
 					continue
 				}
 				if chunkHeightmap(chunk, tx, tz, "OCEAN_FLOOR") > groundY {

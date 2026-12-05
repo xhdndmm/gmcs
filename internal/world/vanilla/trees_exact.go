@@ -97,7 +97,7 @@ func (r *Router) placeFancyTree(chunk *GeneratedChunk, random *legacyRandom, con
 		clusterCount = 1
 	}
 	coords := make([]treeFoliageCoords, 0, 16)
-	coords = append(coords, treeFoliageCoords{attachment: treeAttachment{x: x, y: y, z: z}, branchBase: top})
+	coords = append(coords, treeFoliageCoords{attachment: treeAttachment{x: x, y: top, z: z}, branchBase: top})
 	for current := trunkHeight - 5; current >= 0; current-- {
 		shape := fancyTreeShape(trunkHeight, current)
 		if shape < 0 {
