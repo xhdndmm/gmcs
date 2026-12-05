@@ -19,6 +19,11 @@ import (
 type Node struct {
 	// Type 是节点类型（已去掉 minecraft: 前缀，如 "add"）。
 	Type string
+	// Kind 是 Type 的数值编码，在解析阶段一次性解析。求值器每点调用
+	// Evaluate，字符串 switch 的哈希/比较是纯开销；Kind 让热路径只做
+	// 整数跳转（未设置时为 nodeUnknown，回退按 Type 解析，兼容测试中
+	// 直接构造的节点）。
+	Kind nodeKind
 	// Children 是子节点，顺序随类型而定（见 parseNode）。
 	Children []*Node
 	// Noise 是引用的噪声参数名（noise/shifted_noise/weird_scaled_sampler）。
@@ -126,6 +131,122 @@ var nodeSchemas = map[string]nodeFields{
 	"find_top_surface":     {nodes: []string{"density", "upper_bound"}, numbers: []string{"lower_bound", "cell_height"}},
 }
 
+// nodeKind 是密度函数节点类型的数值编码（求值热路径避免字符串 switch）。
+type nodeKind uint8
+
+const (
+	nodeUnknown nodeKind = iota
+	nodeConstant
+	nodeCoordinate
+	nodeAdd
+	nodeMul
+	nodeMin
+	nodeMax
+	nodeAbs
+	nodeSquare
+	nodeCube
+	nodeHalfNegative
+	nodeQuarterNegative
+	nodeInvert
+	nodeSqueeze
+	nodeClamp
+	nodeYClampedGradient
+	nodeNoise
+	nodeShiftedNoise
+	nodeShift
+	nodeShiftA
+	nodeShiftB
+	nodeWeirdScaledSampler
+	nodeRangeChoice
+	nodeBlendDensity
+	nodeEndIslands
+	nodeBlendAlpha
+	nodeBlendOffset
+	nodeFlatCache
+	nodeCache2D
+	nodeCacheOnce
+	nodeCacheAllInCell
+	nodeSpline
+	nodeOldBlendedNoise
+	nodeInterpolated
+	nodeFindTopSurface
+)
+
+// nodeKindOf 把节点类型名映射为数值编码；未知类型返回 nodeUnknown。
+func nodeKindOf(kind string) nodeKind {
+	switch kind {
+	case "constant":
+		return nodeConstant
+	case "coordinate":
+		return nodeCoordinate
+	case "add":
+		return nodeAdd
+	case "mul":
+		return nodeMul
+	case "min":
+		return nodeMin
+	case "max":
+		return nodeMax
+	case "abs":
+		return nodeAbs
+	case "square":
+		return nodeSquare
+	case "cube":
+		return nodeCube
+	case "half_negative":
+		return nodeHalfNegative
+	case "quarter_negative":
+		return nodeQuarterNegative
+	case "invert":
+		return nodeInvert
+	case "squeeze":
+		return nodeSqueeze
+	case "clamp":
+		return nodeClamp
+	case "y_clamped_gradient":
+		return nodeYClampedGradient
+	case "noise":
+		return nodeNoise
+	case "shifted_noise":
+		return nodeShiftedNoise
+	case "shift":
+		return nodeShift
+	case "shift_a":
+		return nodeShiftA
+	case "shift_b":
+		return nodeShiftB
+	case "weird_scaled_sampler":
+		return nodeWeirdScaledSampler
+	case "range_choice":
+		return nodeRangeChoice
+	case "blend_density":
+		return nodeBlendDensity
+	case "end_islands":
+		return nodeEndIslands
+	case "blend_alpha":
+		return nodeBlendAlpha
+	case "blend_offset":
+		return nodeBlendOffset
+	case "flat_cache":
+		return nodeFlatCache
+	case "cache_2d":
+		return nodeCache2D
+	case "cache_once":
+		return nodeCacheOnce
+	case "cache_all_in_cell":
+		return nodeCacheAllInCell
+	case "spline":
+		return nodeSpline
+	case "old_blended_noise":
+		return nodeOldBlendedNoise
+	case "interpolated":
+		return nodeInterpolated
+	case "find_top_surface":
+		return nodeFindTopSurface
+	}
+	return nodeUnknown
+}
+
 // parseNode 解析一个密度函数节点（raw 可以是字符串引用或对象）。
 // data 用于解析引用；where 用于报错定位。
 func parseNode(data *Data, where string, raw json.RawMessage) (*Node, []Problem) {
@@ -141,7 +262,7 @@ func parseNode(data *Data, where string, raw json.RawMessage) (*Node, []Problem)
 			// 原版内置的坐标密度函数没有 JSON 文件，直接按名字识别
 			// （DensityFunctions.Y/X/Z）。
 			if builtinCoordinateNode(name) {
-				return &Node{Type: "coordinate", RefName: name}, nil
+				return &Node{Type: "coordinate", Kind: nodeCoordinate, RefName: name}, nil
 			}
 			return nil, []Problem{{Where: where, Detail: "缺少密度函数 " + name}}
 		}
@@ -156,7 +277,7 @@ func parseNode(data *Data, where string, raw json.RawMessage) (*Node, []Problem)
 		// 数据文件也可以是纯数字（如 minecraft:zero = 0），等价于 constant。
 		var number float64
 		if numberErr := json.Unmarshal(raw, &number); numberErr == nil {
-			return &Node{Type: "constant", Value: number}, nil
+			return &Node{Type: "constant", Kind: nodeConstant, Value: number}, nil
 		}
 		return nil, []Problem{{Where: where, Detail: "节点不是 JSON 对象"}}
 	}
@@ -169,7 +290,7 @@ func parseNode(data *Data, where string, raw json.RawMessage) (*Node, []Problem)
 	if !ok {
 		return nil, []Problem{{Where: where, Detail: "不支持的节点类型 " + typeName}}
 	}
-	node := &Node{Type: short}
+	node := &Node{Type: short, Kind: nodeKindOf(short)}
 	var problems []Problem
 
 	for _, key := range schema.nodes {
@@ -186,7 +307,7 @@ func parseNode(data *Data, where string, raw json.RawMessage) (*Node, []Problem)
 		// 算术节点的参数可以是常数也可以是密度函数（原版 JSON 两种都出现，
 		// 例如 mul 的 argument1 = 0.64、shifted_noise 的 shift_x = 0.0）。
 		if number, ok := value.(float64); ok {
-			node.Children = append(node.Children, &Node{Type: "constant", Value: number})
+			node.Children = append(node.Children, &Node{Type: "constant", Kind: nodeConstant, Value: number})
 			continue
 		}
 		child, childProblems := parseNode(data, where+"/"+key, payload)

@@ -162,10 +162,14 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 	if node == nil {
 		panic("vanilla: 对 nil 密度函数节点求值")
 	}
-	switch node.Type {
-	case "constant":
+	kind := node.Kind
+	if kind == nodeUnknown {
+		kind = nodeKindOf(node.Type)
+	}
+	switch kind {
+	case nodeConstant:
 		return node.Value
-	case "coordinate":
+	case nodeCoordinate:
 		switch node.RefName {
 		case "minecraft:x":
 			return float64(ctx.X)
@@ -175,41 +179,41 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 			return float64(ctx.Z)
 		}
 		panic("vanilla: 未知的内置坐标密度函数 " + node.RefName)
-	case "add":
+	case nodeAdd:
 		return e.child(node, 0, ctx) + e.child(node, 1, ctx)
-	case "mul":
+	case nodeMul:
 		return e.child(node, 0, ctx) * e.child(node, 1, ctx)
-	case "min":
+	case nodeMin:
 		return math.Min(e.child(node, 0, ctx), e.child(node, 1, ctx))
-	case "max":
+	case nodeMax:
 		return math.Max(e.child(node, 0, ctx), e.child(node, 1, ctx))
-	case "abs", "square", "cube", "half_negative", "quarter_negative", "invert", "squeeze":
-		return mappedValue(node.Type, e.child(node, 0, ctx))
-	case "clamp":
+	case nodeAbs, nodeSquare, nodeCube, nodeHalfNegative, nodeQuarterNegative, nodeInvert, nodeSqueeze:
+		return mappedValue(kind, e.child(node, 0, ctx))
+	case nodeClamp:
 		return clampValue(e.child(node, 0, ctx), node.Min, node.Max)
-	case "y_clamped_gradient":
+	case nodeYClampedGradient:
 		return clampedMap(float64(ctx.Y), node.FromY, node.ToY, node.FromValue, node.ToValue)
-	case "noise":
+	case nodeNoise:
 		noise := e.noiseNode(node)
 		x, y, z := float64(ctx.X), float64(ctx.Y), float64(ctx.Z)
 		return noise.Value(x*node.XZScale, y*node.YScale, z*node.XZScale)
-	case "shifted_noise":
+	case nodeShiftedNoise:
 		noise := e.noiseNode(node)
 		x := float64(ctx.X)*node.XZScale + e.child(node, 0, ctx)
 		y := float64(ctx.Y)*node.YScale + e.child(node, 1, ctx)
 		z := float64(ctx.Z)*node.XZScale + e.child(node, 2, ctx)
 		return noise.Value(x, y, z)
-	case "shift", "shift_a", "shift_b":
+	case nodeShift, nodeShiftA, nodeShiftB:
 		noise := e.noiseNode(node)
 		x, y, z := float64(ctx.X), float64(ctx.Y), float64(ctx.Z)
-		switch node.Type {
-		case "shift_a":
+		switch kind {
+		case nodeShiftA:
 			y = 0
-		case "shift_b":
+		case nodeShiftB:
 			x, y, z = z, x, 0
 		}
 		return noise.Value(x*0.25, y*0.25, z*0.25) * 4
-	case "weird_scaled_sampler":
+	case nodeWeirdScaledSampler:
 		input := e.child(node, 0, ctx)
 		scale := rarityScale(node.RarityMapper, input)
 		noise := e.noiseNode(node)
@@ -218,47 +222,47 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 			float64(ctx.Y)/scale,
 			float64(ctx.Z)/scale,
 		))
-	case "range_choice":
+	case nodeRangeChoice:
 		value := e.child(node, 0, ctx)
 		if value >= node.Min && value < node.Max {
 			return e.child(node, 1, ctx)
 		}
 		return e.child(node, 2, ctx)
-	case "blend_density":
+	case nodeBlendDensity:
 		// 没有邻区块混合时原版 Blender.blendDensity 是恒等变换。
 		return e.child(node, 0, ctx)
-	case "end_islands":
+	case nodeEndIslands:
 		return endIslandsValue(ctx.X, ctx.Z)
-	case "blend_alpha":
+	case nodeBlendAlpha:
 		return 1
-	case "blend_offset":
+	case nodeBlendOffset:
 		return 0
-	case "flat_cache":
+	case nodeFlatCache:
 		// 原版 euu$g(FlatCache)：在区块内按 4 格对齐的 (x, z) 网格预计算，
 		// 子节点固定以 y=0 求值；同一石英列复用到整列方块（与 y 无关）。
 		return e.flatColumnValue(node, ctx)
-	case "cache_2d":
+	case nodeCache2D:
 		// 原版 euu$d(Cache2D)：以精确 (x, z) 为键缓存最近一次结果。
 		// 这里保留整块地图以适配区块采样时 z 为内层的遍历顺序（语义相同）。
 		return e.columnValue(node, ctx)
-	case "cache_once":
+	case nodeCacheOnce:
 		// 原版 euu$f：在同一个 NoiseChunk 求值格点内只算一次（单值缓存）。
 		return e.onceValue(node, ctx)
-	case "cache_all_in_cell":
+	case nodeCacheAllInCell:
 		// 原版 euu$e：一次算完整格 cellWidth×cellHeight×cellWidth 的方块值。
 		return e.allInCellValue(node, ctx)
-	case "spline":
+	case nodeSpline:
 		if node.Spline == nil {
 			panic("vanilla: spline 节点缺少控制点表")
 		}
 		// 原版 Spline.compute 先把坐标密度函数求值成 double、再窄化成 float 参与
 		// CubicSpline 求值，最后 f2d 转回 double。
 		return float64(e.evaluateSpline(node.Spline, ctx))
-	case "old_blended_noise":
+	case nodeOldBlendedNoise:
 		return e.blendedNoise(node).Value(ctx.X, ctx.Y, ctx.Z)
-	case "interpolated":
+	case nodeInterpolated:
 		return e.evaluateInterpolated(node, ctx)
-	case "find_top_surface":
+	case nodeFindTopSurface:
 		return e.evaluateFindTopSurface(node, ctx)
 	}
 	panic(fmt.Sprintf("vanilla: 密度函数节点类型 %q 尚未实现求值", node.Type))
@@ -516,31 +520,31 @@ func (e *Evaluator) child(node *Node, index int, ctx Context) float64 {
 
 // mappedValue 实现原版 DensityFunctions.Mapped（Mapped.Type 的 ordinal 顺序为
 // ABS/SQUARE/CUBE/HALF_NEGATIVE/QUARTER_NEGATIVE/INVERT/SQUEEZE）。
-func mappedValue(kind string, value float64) float64 {
+func mappedValue(kind nodeKind, value float64) float64 {
 	switch kind {
-	case "abs":
+	case nodeAbs:
 		return math.Abs(value)
-	case "square":
+	case nodeSquare:
 		return value * value
-	case "cube":
+	case nodeCube:
 		return value * value * value
-	case "half_negative":
+	case nodeHalfNegative:
 		if value > 0 {
 			return value
 		}
 		return value * 0.5
-	case "quarter_negative":
+	case nodeQuarterNegative:
 		if value > 0 {
 			return value
 		}
 		return value * 0.25
-	case "invert":
+	case nodeInvert:
 		return 1 / value
-	case "squeeze":
+	case nodeSqueeze:
 		clamped := clampValue(value, -1, 1)
 		return clamped/2 - clamped*clamped*clamped/24
 	}
-	panic("vanilla: 未知的 Mapped 类型 " + kind)
+	panic(fmt.Sprintf("vanilla: 未知的 Mapped 类型 %d", kind))
 }
 
 // rarityScale 实现原版 WeirdScaledSampler.RarityValueMapper 的缩放函数
