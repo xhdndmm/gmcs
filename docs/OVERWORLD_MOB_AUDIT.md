@@ -93,3 +93,5 @@
 go test ./internal/server -run 'Mob|Spawn|Breed|Tame|Pet|Hostile|Passive' -count=1
 go test ./internal/server -run '^TestOverworldBiomeHostilePools$' -count=1
 ```
+
+敌对怪物专项矩阵见 [OVERWORLD_MONSTER_AUDIT.md](OVERWORLD_MONSTER_AUDIT.md)。

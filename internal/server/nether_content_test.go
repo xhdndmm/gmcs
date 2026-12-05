@@ -259,3 +259,29 @@ func TestOverworldBiomePassivePools(t *testing.T) {
 		}
 	}
 }
+
+// TestCaveHostilePool 验证洞穴生成包含洞穴蜘蛛/蠹虫，而不是普通地表池。
+func TestCaveHostilePool(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.closeWorlds()
+	seen := map[mobKind]bool{}
+	for i := 0; i < 500; i++ {
+		kind, ok := instance.pickCaveHostileKind()
+		if !ok {
+			t.Fatal("cave pool empty")
+		}
+		seen[kind] = true
+	}
+	if !seen[mobCaveSpider] || !seen[mobSilverfish] {
+		t.Fatalf("cave pool missing cave spider/silverfish: %v", seen)
+	}
+	if seen[mobHusk] || seen[mobStray] {
+		t.Fatalf("cave pool contains desert/snow variants: %v", seen)
+	}
+}

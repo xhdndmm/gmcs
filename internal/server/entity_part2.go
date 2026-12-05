@@ -372,7 +372,7 @@ func (s *Server) trySpawnMob(players []*session) {
 	// 原版洞穴刷怪：主世界敌对生物不依赖地表光照，白天也会在洞穴内生成。
 	// 这里以一半概率优先尝试同一列下方的洞穴空间，失败后再走地表路径。
 	if dim == world.DimensionOverworld && !s.peaceful() && s.nextRandom()%2 == 0 {
-		if caveKind, caveKindOK := s.pickSpawnKind(dim, true); caveKindOK {
+		if caveKind, caveKindOK := s.pickCaveHostileKind(); caveKindOK {
 			if caveY, caveOK := s.caveSpawnFloor(w, blockX, blockZ); caveOK &&
 				s.spawnLightAllowed(w, dim, blockX, caveY, blockZ, false) {
 				s.addMob(dim, caveKind, float64(blockX)+0.5, float64(caveY), float64(blockZ)+0.5)
@@ -643,7 +643,7 @@ func (s *Server) pickNetherBiomeSpawnKind(biome string) (mobKind, bool) {
 // biomeHostileMobs 是主世界主要群系的敌对生物候选。原版还受结构、
 // 类别上限、昼夜与光照影响；这里先修正“所有主世界群系共用同一池”的偏差。
 var biomeHostileMobs = map[string][]mobKind{
-	"minecraft:desert":                   {mobHusk, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
+	"minecraft:desert":                   {mobHusk, mobParched, mobCamelHusk, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
 	"minecraft:snowy_plains":             {mobStray, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
 	"minecraft:snowy_taiga":              {mobStray, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime, mobWitch},
 	"minecraft:ice_spikes":               {mobStray, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
@@ -684,6 +684,7 @@ var biomeHostileMobs = map[string][]mobKind{
 	"minecraft:stony_shore":              {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:beach":                    {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:snowy_beach":              {mobStray, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:pale_garden":              {mobCreaking, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:mushroom_fields":          {},
 	"minecraft:lush_caves":               {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:dripstone_caves":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
@@ -724,6 +725,42 @@ func (s *Server) pickBiomeHostileKind(biome string) (mobKind, bool) {
 		roll -= weight
 	}
 	return s.pickSpawnKind(world.DimensionOverworld, true)
+}
+
+// caveHostileMobs 是主世界洞穴敌对候选；洞穴蜘蛛/蠹虫只在这里自然生成。
+var caveHostileMobs = []mobKind{
+	mobCaveSpider, mobSilverfish, mobZombie, mobSkeleton, mobSpider, mobCreeper, mobEnderman,
+}
+
+func (s *Server) pickCaveHostileKind() (mobKind, bool) {
+	total := 0
+	for _, kind := range caveHostileMobs {
+		if _, ok := s.mobTypeIDs[kind]; ok {
+			weight := mobKinds[kind].spawnWeight
+			if weight <= 0 {
+				weight = 1
+			}
+			total += weight
+		}
+	}
+	if total <= 0 {
+		return 0, false
+	}
+	roll := int(s.nextRandom() % uint64(total))
+	for _, kind := range caveHostileMobs {
+		if _, ok := s.mobTypeIDs[kind]; !ok {
+			continue
+		}
+		weight := mobKinds[kind].spawnWeight
+		if weight <= 0 {
+			weight = 1
+		}
+		if roll < weight {
+			return kind, true
+		}
+		roll -= weight
+	}
+	return 0, false
 }
 
 // pickSpawnKind 按权重挑选一种可生成的生物：hostile 为 true 时挑选敌对
