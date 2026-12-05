@@ -412,12 +412,19 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		return
 	}
 	s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(state))
+	if name == tripwireName || name == tripwireHookName {
+		s.updateTripwireConnections(w, dim, [3]int{placeX, placeY, placeZ})
+	}
 	s.updateRedstoneAround(dim, placeX, placeY, placeZ)
 	s.updateFluidsAround(dim, placeX, placeY, placeZ)
 	// 台阶：新方块可能改变相邻台阶的 shape（原版 StairsBlock.updateShape）。
 	s.updateStairsAround(dim, w, placeX, placeY, placeZ)
 	if railPlaced {
 		s.updateRailNeighbors(dim, w, placeX, placeY, placeZ)
+	}
+	if name == decoratedPotName {
+		// 装饰罐：把物品的 pot_decorations 组件写进方块实体。
+		s.saveDecoratedPot(w, dim, placeX, placeY, placeZ, stack)
 	}
 	if blockName, hasName := s.blockNameOf(state); hasName && blockName == hopperBlockName {
 		// 新放置的漏斗立即注册（无需等待周期扫描）。

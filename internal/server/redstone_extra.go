@@ -110,6 +110,9 @@ func orientPlacementState(state uint16, yaw, pitch float32) uint16 {
 		next["facing"] = oppositeDir(yawToFacing(yaw))
 	case observerName:
 		next["facing"] = yawToFacing(yaw)
+	case tripwireHookName:
+		// 绊线钩朝向玩家视线反方向（原版 TripWireHookBlock.getStateForPlacement）。
+		next["facing"] = oppositeDir(yawToFacing(yaw))
 	case pistonName, stickyPistonName:
 		look := yawToFacing(yaw)
 		switch {

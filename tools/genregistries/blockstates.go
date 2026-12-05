@@ -98,6 +98,9 @@ var propStateBlocks = []string{
 	"minecraft:sunflower",
 	"minecraft:warped_button",
 	"minecraft:warped_pressure_plate",
+	"minecraft:moving_piston",
+	"minecraft:tripwire",
+	"minecraft:tripwire_hook",
 	"minecraft:water",
 }
 

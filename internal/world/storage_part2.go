@@ -289,6 +289,16 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 				entity.Bees[index].MinTicksInHive = int32(uint32(value))
 			}
 		}
+		if version >= 18 {
+			for index := range entity.PotDecorations {
+				value, size := binary.Uvarint(payload[offset:])
+				if size <= 0 {
+					return 0, fmt.Errorf("装饰罐图案字段无效")
+				}
+				offset += size
+				entity.PotDecorations[index] = int32(uint32(value))
+			}
+		}
 		if chunk.blockEntities == nil {
 			chunk.blockEntities = make(map[int]BlockEntity)
 		}

@@ -331,6 +331,14 @@ func (s *Server) finishBreakBlock(player *session, held item.Stack, dim world.Di
 // destroyBlockByPlayer 完成一次破坏的结算（破坏 + 掉落 + 耐久），
 // 仅由读循环调用（直接访问物品栏）。
 func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim world.Dimension, x, y, z int, state uint16) {
+	// 装饰罐的方块实体在破坏时会随方块一起移除，掉落的 pot_decorations
+	// 必须在 finishBreakBlock 之前读取。
+	potStack, potDrop := item.Stack{}, false
+	if name, ok := s.blockNameOf(state); ok && name == decoratedPotName {
+		if w := s.worldFor(dim); w != nil {
+			potStack, potDrop = decoratedPotDropStack(w, x, y, z)
+		}
+	}
 	removed, correction := s.finishBreakBlock(player, held, dim, x, y, z, state)
 	if correction {
 		player.sendBlockCorrection(x, y, z)
@@ -351,7 +359,11 @@ func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim worl
 		}
 	}
 	if dropAllowed && miningHasCorrectToolForDrops(state, held) {
-		s.dropBlockItem(dim, state, x, y, z, held)
+		if potDrop {
+			s.spawnItem(dim, potStack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, 0.2, 0, itemPickupDelayMining)
+		} else {
+			s.dropBlockItem(dim, state, x, y, z, held)
+		}
 	}
 	if damage := miningToolDamage(held, state); damage > 0 {
 		player.applyToolDamage(damage)

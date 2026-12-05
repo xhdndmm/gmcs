@@ -57,8 +57,8 @@ func specialCrafting(grid []item.Stack) (specialCraftRecipe, bool) {
 }
 
 // decoratedPotRecipe 实现 crafting_special_decoratedpot（原版 DecoratedPotRecipe）：
-// 3×3 十字形的四个砖/陶片 → 装饰罐。当前物品组件模型未保存 pottery_patterns，
-// 因此返回不带图案的装饰罐；材料消耗与原版一致。
+// 3×3 十字形的四个砖/陶片 → 装饰罐，并把四个材料按 back/left/right/front
+// 写入 pot_decorations 数据组件；材料消耗与原版一致。
 func decoratedPotRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 	if len(grid) != 9 {
 		return specialCraftRecipe{}, false
@@ -84,7 +84,14 @@ func decoratedPotRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 	if err != nil {
 		return specialCraftRecipe{}, false
 	}
-	return specialCraftRecipe{result: item.Stack{ItemID: potID, Count: 1}, consume: consumedPerSlot(grid)}, true
+	result := item.Stack{ItemID: potID, Count: 1}
+	result.SetPotDecorations([]int32{
+		grid[1].ItemID, // back
+		grid[3].ItemID, // left
+		grid[5].ItemID, // right
+		grid[7].ItemID, // front
+	})
+	return specialCraftRecipe{result: result, consume: consumedPerSlot(grid)}, true
 }
 
 // consumedPerSlot 生成“每个非空格消耗 1 个”的消耗表。

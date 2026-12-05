@@ -218,6 +218,27 @@ type mobRecord struct {
 	Owner   string `json:"owner,omitempty"`
 	// Equipment 是生物装备槽（协议顺序 0–5）。
 	Equipment []playerItem `json:"equipment,omitempty"`
+	// 村民/流浪商人的交易报价与补货时间。
+	Trades         []merchantOfferRecord `json:"trades,omitempty"`
+	TradeXP        int32                 `json:"trade_xp,omitempty"`
+	TradeLevel     int32                 `json:"trade_level,omitempty"`
+	TradeRestockAt int64                 `json:"trade_restock_at,omitempty"`
+}
+
+// merchantOfferRecord 是交易报价的 JSON 形式（物品名 + 数量，避免存档依赖 ID）。
+type merchantOfferRecord struct {
+	Buy             string  `json:"buy"`
+	BuyCount        int32   `json:"buy_count"`
+	Sell            string  `json:"sell"`
+	SellCount       int32   `json:"sell_count"`
+	BuyB            string  `json:"buy_b,omitempty"`
+	BuyBCount       int32   `json:"buy_b_count,omitempty"`
+	Uses            int32   `json:"uses,omitempty"`
+	MaxUses         int32   `json:"max_uses"`
+	XP              int32   `json:"xp,omitempty"`
+	SpecialPrice    int32   `json:"special_price,omitempty"`
+	Demand          int32   `json:"demand,omitempty"`
+	PriceMultiplier float32 `json:"price_multiplier,omitempty"`
 }
 
 // storedMobEquipment 把生物装备槽转为持久化记录（空槽省略）。
@@ -240,6 +261,62 @@ func storedMobEquipment(m *mob) []playerItem {
 		})
 	}
 	return items
+}
+
+// storedMerchantOffers 把报价转换为名称记录；未知物品的报价被跳过。
+func storedMerchantOffers(offers []merchantOffer) []merchantOfferRecord {
+	result := make([]merchantOfferRecord, 0, len(offers))
+	for _, offer := range offers {
+		buy, ok := registry.ItemName(offer.Buy.ItemID)
+		if !ok {
+			continue
+		}
+		sell, ok := registry.ItemName(offer.Sell.ItemID)
+		if !ok {
+			continue
+		}
+		record := merchantOfferRecord{
+			Buy: buy, BuyCount: offer.Buy.Count, Sell: sell, SellCount: offer.Sell.Count,
+			Uses: offer.Uses, MaxUses: offer.MaxUses, XP: offer.XP,
+			SpecialPrice: offer.SpecialPrice, Demand: offer.Demand,
+			PriceMultiplier: offer.PriceMultiplier,
+		}
+		if offer.BuyB != nil {
+			if name, ok := registry.ItemName(offer.BuyB.ItemID); ok {
+				record.BuyB, record.BuyBCount = name, offer.BuyB.Count
+			}
+		}
+		result = append(result, record)
+	}
+	return result
+}
+
+// loadMerchantOffers 恢复报价；非法/未知物品记录跳过。
+func loadMerchantOffers(records []merchantOfferRecord) []merchantOffer {
+	result := make([]merchantOffer, 0, len(records))
+	for _, record := range records {
+		buy, err := item.FromName(record.Buy, max(1, record.BuyCount))
+		if err != nil {
+			continue
+		}
+		sell, err := item.FromName(record.Sell, max(1, record.SellCount))
+		if err != nil {
+			continue
+		}
+		offer := merchantOffer{
+			Buy: buy, Sell: sell,
+			Uses: max(0, record.Uses), MaxUses: max(1, record.MaxUses), XP: max(0, record.XP),
+			SpecialPrice: record.SpecialPrice, Demand: record.Demand,
+			PriceMultiplier: record.PriceMultiplier,
+		}
+		if record.BuyB != "" {
+			if stack, err := item.FromName(record.BuyB, max(1, record.BuyBCount)); err == nil {
+				offer.BuyB = &stack
+			}
+		}
+		result = append(result, offer)
+	}
+	return result
 }
 
 // saveEntities 把全部维度中的生物、掉落物与箭矢写入各自目录（原子写入）。
@@ -271,28 +348,32 @@ func (s *Server) saveEntities() error {
 		}
 		file := get(m.Dim)
 		file.mobs = append(file.mobs, mobRecord{
-			Type:          mobKinds[m.Kind].name,
-			UUID:          hex.EncodeToString(m.UUID[:]),
-			X:             m.X,
-			Y:             m.Y,
-			Z:             m.Z,
-			Yaw:           m.Yaw,
-			Pitch:         m.Pitch,
-			Health:        m.Health,
-			FireTicks:     m.FireTicks,
-			Charged:       m.Charged,
-			Baby:          m.Baby,
-			AgeTicks:      m.AgeTicks,
-			LoveTicks:     m.LoveTicks,
-			BreedCooldown: m.BreedCooldown,
-			EggTicks:      m.EggTicks,
-			Size:          m.Size,
-			Saddle:        m.Saddle,
-			Sheared:       m.Sheared,
-			Tamed:         m.Tamed,
-			Sitting:       m.Sitting,
-			Owner:         m.Owner,
-			Equipment:     storedMobEquipment(m),
+			Type:           mobKinds[m.Kind].name,
+			UUID:           hex.EncodeToString(m.UUID[:]),
+			X:              m.X,
+			Y:              m.Y,
+			Z:              m.Z,
+			Yaw:            m.Yaw,
+			Pitch:          m.Pitch,
+			Health:         m.Health,
+			FireTicks:      m.FireTicks,
+			Charged:        m.Charged,
+			Baby:           m.Baby,
+			AgeTicks:       m.AgeTicks,
+			LoveTicks:      m.LoveTicks,
+			BreedCooldown:  m.BreedCooldown,
+			EggTicks:       m.EggTicks,
+			Size:           m.Size,
+			Saddle:         m.Saddle,
+			Sheared:        m.Sheared,
+			Tamed:          m.Tamed,
+			Sitting:        m.Sitting,
+			Owner:          m.Owner,
+			Equipment:      storedMobEquipment(m),
+			Trades:         storedMerchantOffers(m.TradeOffers),
+			TradeXP:        m.TradeXP,
+			TradeLevel:     m.TradeLevel,
+			TradeRestockAt: m.TradeRestockAt,
 		})
 	}
 	for _, e := range s.items {
@@ -525,6 +606,15 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			stack.RepairCost = stored.RepairCost
 			stack.Enchantments = itemEnchantments(stored.Enchantments)
 			m.Equipment[stored.Slot] = stack
+		}
+		if kind == mobVillager || kind == mobWanderingTrader {
+			m.TradeOffers = loadMerchantOffers(record.Trades)
+			m.TradeXP = max(0, record.TradeXP)
+			m.TradeLevel = max(0, record.TradeLevel)
+			m.TradeRestockAt = record.TradeRestockAt
+			if len(m.TradeOffers) == 0 {
+				m.TradeOffers = generateMerchantOffers(kind)
+			}
 		}
 		m.HeadYaw = m.Yaw
 		s.mobs[m.ID] = m

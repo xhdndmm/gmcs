@@ -21,6 +21,7 @@ const (
 	componentWrittenBookContent   = 53
 	componentFireworkExplosion    = 66
 	componentFireworks            = 67
+	componentPotDecorations       = 72
 	componentBannerPatterns       = 70
 	componentBaseColor            = 71
 )
@@ -98,6 +99,20 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 		return offset, nil
 	case componentWrittenBookContent:
 		return decodeWrittenBookContent(packet, offset)
+	case componentPotDecorations:
+		count, offset, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		if count < 0 || count > 4 {
+			return offset, fmt.Errorf("invalid pot decorations count %d", count)
+		}
+		for i := int32(0); i < count; i++ {
+			if _, offset, err = decodeVarIntAt(packet, offset); err != nil {
+				return offset, err
+			}
+		}
+		return offset, nil
 	case componentFireworkExplosion:
 		return decodeFireworkExplosion(packet, offset)
 	case componentFireworks:

@@ -200,8 +200,15 @@ func (s *Server) redstoneTickCountNow() int64 {
 	return s.redstoneTickCount
 }
 
-// tickRedstone 推进红石计划刻（由主 tick 每帧调用）。
+// tickRedstone 推进红石计划刻并立即结算活塞动画，供测试与工具路径使用。
+// 实际服务器 tick 使用 tickRedstoneOnce + tickMovingPistons，保留 2 tick 动画。
 func (s *Server) tickRedstone() {
+	s.tickRedstoneOnce()
+	s.finishMovingPistons(true)
+}
+
+// tickRedstoneOnce 推进红石计划刻（由主 tick 每帧调用）。
+func (s *Server) tickRedstoneOnce() {
 	s.redstoneMu.Lock()
 	s.redstoneTickCount++
 	type scheduledFire struct {
@@ -271,6 +278,8 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 		s.tickDaylightDetector(w, key.dim, pos, state)
 	case name == pistonName || name == stickyPistonName:
 		s.tickPiston(w, key.dim, pos, state)
+	case name == tripwireName:
+		s.updateTripwireAt(w, key.dim, pos)
 	case isDispenserBlockName(name):
 		s.tickDispenser(w, key.dim, pos, state)
 	case name == fireBlockName || name == soulFireBlockName:

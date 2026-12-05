@@ -535,11 +535,17 @@ func (s *Server) retractPiston(w *world.World, dim world.Dimension, pos [3]int, 
 			return
 		}
 	}
-	// 不拉取：仅移除头部并收回基座。
+	// 不拉取：头部随收回动画回到基座并消失，基座进入未伸展状态。
 	changed := make([][3]int, 0, 2)
-	if s.isPistonHeadState(s.blockIfLoaded(w, headPos)) {
-		w.SetBlock(headPos[0], headPos[1], headPos[2], world.AirBlock)
-		changed = append(changed, headPos)
+	if headState := s.blockIfLoaded(w, headPos); s.isPistonHeadState(headState) {
+		if s.movingPistonBlockState(facing, name == stickyPistonName) != world.AirBlock {
+			if s.startMovingPistonVisual(w, dim, headPos, world.AirBlock, headState, facing,
+				name == stickyPistonName, false, true) {
+				changed = append(changed, headPos)
+			}
+		} else if w.SetBlock(headPos[0], headPos[1], headPos[2], world.AirBlock) {
+			changed = append(changed, headPos)
+		}
 	}
 	if base := s.pistonBaseState(name, facing, false); base != world.AirBlock {
 		if w.SetBlock(pos[0], pos[1], pos[2], base) {
@@ -557,6 +563,8 @@ func (s *Server) pistonMoveBlocks(w *world.World, dim world.Dimension, pos [3]in
 		moveDir = oppositeDir(facing)
 	}
 	headPos := offsetDir(pos, facing)
+	sticky := name == stickyPistonName
+	animated := s.movingPistonBlockState(facing, sticky) != world.AirBlock
 
 	// 快照被推动方块（原版同样先快照再移动）。
 	moved := append([][3]int(nil), resolver.toPush...)
@@ -590,7 +598,11 @@ func (s *Server) pistonMoveBlocks(w *world.World, dim world.Dimension, pos [3]in
 			}
 		}
 		s.moveContainerKey(dim, from, to)
-		if w.SetBlock(to[0], to[1], to[2], states[i]) {
+		if animated {
+			if s.startMovingPiston(w, dim, to, states[i], facing, sticky, extending, false) {
+				changed = append(changed, to)
+			}
+		} else if w.SetBlock(to[0], to[1], to[2], states[i]) {
 			changed = append(changed, to)
 		}
 	}
@@ -611,8 +623,12 @@ func (s *Server) pistonMoveBlocks(w *world.World, dim world.Dimension, pos [3]in
 
 	// 4. 伸展收尾：放置活塞头；基座进入 extended 状态。
 	if extending {
-		if head := s.pistonHeadState(facing, name == stickyPistonName); head != world.AirBlock {
-			if w.SetBlock(headPos[0], headPos[1], headPos[2], head) {
+		if head := s.pistonHeadState(facing, sticky); head != world.AirBlock {
+			if animated {
+				if s.startMovingPiston(w, dim, headPos, head, facing, sticky, true, true) {
+					changed = append(changed, headPos)
+				}
+			} else if w.SetBlock(headPos[0], headPos[1], headPos[2], head) {
 				changed = append(changed, headPos)
 			}
 		}
@@ -625,9 +641,12 @@ func (s *Server) pistonMoveBlocks(w *world.World, dim world.Dimension, pos [3]in
 
 	s.pistonFinish(dim, changed)
 
-	// 5. 推动实体（仅伸展）。
+	// 5. 推动实体：伸展推动整个柱体；收回时头部/被拉回的方块也会推开
+	// 站在其路径上的实体（原版 PistonMovingBlockEntity 的实体推动）。
 	if extending {
 		s.pistonPushEntities(w, dim, pos, facing, len(resolver.toPush)+1)
+	} else if len(resolver.toPush) > 0 || s.isPistonHeadState(s.blockIfLoaded(w, headPos)) {
+		s.pistonPushEntities(w, dim, pos, facing, 1)
 	}
 }
 

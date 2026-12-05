@@ -391,10 +391,14 @@ func (s *Server) entityInsideBlocks(w *world.World, dim world.Dimension, box wor
 		for z := z1; z <= z2; z++ {
 			n := w.LoadedColumn(x, y1, y2, z, column)
 			for i := 0; i < n; i++ {
-				if plateStateFast[column[i]] == 0 {
+				cell := [3]int{x, y1 + i, z}
+				if plateStateFast[column[i]] != 0 {
+					s.updatePressurePlate(w, dim, cell)
 					continue
 				}
-				s.updatePressurePlate(w, dim, [3]int{x, y1 + i, z})
+				if tripwireStateFast[column[i]] != 0 {
+					s.updateTripwireAt(w, dim, cell)
+				}
 			}
 		}
 	}

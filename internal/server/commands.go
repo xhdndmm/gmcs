@@ -1117,6 +1117,8 @@ func (s *Server) broadcastTime() {
 
 // saveAllWorlds 保存全部已加载维度世界。
 func (s *Server) saveAllWorlds() error {
+	// 先结算移动活塞，避免存档写入临时 MOVING_PISTON 方块。
+	s.finishMovingPistons(true)
 	s.worldMu.Lock()
 	worlds := make([]*world.World, 0, len(s.worlds))
 	for _, gameWorld := range s.worlds {

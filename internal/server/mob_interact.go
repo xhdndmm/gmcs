@@ -147,6 +147,10 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	if s.tryOpenVehicleContainer(player, details.TargetID) || s.tryMountVehicle(player, details.TargetID) {
 		return
 	}
+	// 村民/流浪商人：空手或任意手持物右键都打开交易窗口（原版 Merchant.use）。
+	if s.tryOpenMerchant(player, details.TargetID) {
+		return
+	}
 	px, py, pz, _, _ := player.playerPosition()
 	handSlot := player.selectedHotbarSlot()
 	if details.Hand == 1 {

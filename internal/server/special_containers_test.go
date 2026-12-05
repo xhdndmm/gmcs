@@ -348,6 +348,9 @@ func TestDecoratedPotRecipe(t *testing.T) {
 	if name, _ := registry.ItemName(recipe.result.ItemID); name != "minecraft:decorated_pot" {
 		t.Fatalf("decorated pot result = %s", name)
 	}
+	if decorations := recipe.result.PotDecorations(); decorations != [4]int32{brick.ItemID, brick.ItemID, brick.ItemID, brick.ItemID} {
+		t.Fatalf("decorated pot decorations = %v, want four bricks", decorations)
+	}
 	for _, slot := range []int{1, 3, 5, 7} {
 		if recipe.consume[slot] != 1 {
 			t.Fatalf("pot slot %d consume = %d", slot, recipe.consume[slot])

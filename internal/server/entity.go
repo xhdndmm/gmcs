@@ -814,6 +814,14 @@ type mob struct {
 	// 持有一个 map；由 entityMu 保护）。目前实现了持续时间的递减，
 	// 以及中毒/凋零/再生的周期结算。
 	Effects [mobEffectCount]mobEffectInstance
+
+	// TradeOffers/TradeXP/TradeLevel/TradeRestockAt 是村民/流浪商人的
+	// 交易状态；由 entityMu 保护。TradeRestockAt 为世界时间，到期后
+	// 打开交易窗口时重置所有报价的使用次数。
+	TradeOffers    []merchantOffer
+	TradeXP        int32
+	TradeLevel     int32
+	TradeRestockAt int64
 }
 
 // mobSplit 是一次岩浆怪死亡分裂（在解锁后生成子个体，避免 addMob 重入 entityMu）。
@@ -962,7 +970,8 @@ func (s *Server) tick() {
 	s.tickPrecipitation(players)
 	s.tickFurnaces()
 	s.tickBrewingStands()
-	s.tickRedstone()
+	s.tickRedstoneOnce()
+	s.tickMovingPistons()
 	s.tickFluids()
 	s.tickTnts(players)
 	s.tickPortals(players)

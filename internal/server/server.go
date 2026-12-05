@@ -335,6 +335,8 @@ type Server struct {
 	redstoneSeq       int64
 	torchToggles      map[containerKey][]int64
 	redstoneTickCount int64
+	// movingPistons 是进行中的活塞移动动画（目标格 → 最终方块）；受 redstoneMu 保护。
+	movingPistons map[containerKey]*movingPistonBlock
 
 	// 流体（水/岩浆）计划刻表（受 fluidMu 保护，见 fluids.go）。
 	fluidMu    sync.Mutex
@@ -538,6 +540,7 @@ func (s *Server) spawnPositionFor(dim world.Dimension) (x, y, z float64) {
 
 // closeWorlds 关闭全部已加载的维度世界（保存区块）。
 func (s *Server) closeWorlds() error {
+	s.finishMovingPistons(true)
 	s.chunkUnloadMu.Lock()
 	defer s.chunkUnloadMu.Unlock()
 	s.worldMu.Lock()

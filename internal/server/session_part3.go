@@ -501,6 +501,10 @@ func (s *session) playReadLoop() {
 			if err := protocol.ParseSwingArm(packet); err == nil {
 				s.server.broadcastSwing(s)
 			}
+		case protocol.PlayServerboundPacketIDSelectTrade:
+			if index, err := protocol.ParseSelectTrade(packet); err == nil {
+				s.server.handleSelectTrade(s, index)
+			}
 		case protocol.PlayServerboundPacketIDContainerClick:
 			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
 				continue // 交互洪泛（窗口点击）
