@@ -1806,6 +1806,8 @@ vancmp 参数：
 - [ ] 列出所有“已接收但未完整解析”的 serverbound 包。
 - [x] `/execute if|unless block|entity|score` 条件已接入（`if data` 与完整
       Brigadier 参数类型仍待）。
+- [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation
+      基础路径已接入；完整 NBT/方块路径仍待。
 - [ ] 命令参数不是完整 Brigadier：引号、目标选择器、部分参数类型、结构定位、
       记分板自动计分仍待补。
 - [ ] 权限节点/OP 等级与命令树过滤保持一致。

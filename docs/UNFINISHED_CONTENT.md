@@ -117,7 +117,7 @@
 | ID | 状态 | 未完成内容 | 证据/阻塞 |
 | --- | --- | --- | --- |
 | C-01 | `[ ]` | 配方书原版解锁规则 | 当前全部解锁 |
-| C-02 | `[ ]` | `/data merge|modify|remove` | 只有 `/data get` |
+| C-02 | `[~]` | `/data merge|modify|remove` | 已支持实体 Tags/Health/FoodLevel/Saturation 基础路径；完整 NBT/方块路径待 |
 | C-03 | `[ ]` | scoreboard sidebar/显示槽/自动 criteria、tag 持久化 | 仅有内存基础命令 |
 | C-04 | `[~]` | `/execute` 完整参数类型/`if data`/原版错误 | block/entity/score 已有 |
 | C-05 | `[ ]` | 所有 clientbound/serverbound oracle 布局覆盖 | 部分包有 oracle |
