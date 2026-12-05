@@ -134,21 +134,16 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 					continue
 				}
 				above := chunk.BlockAt(tx, targetY, tz)
-				// fcx 的 predicate 只接受空气或已有 leaf_litter；不能复用
-				// treeCanReplace（它会接受花草，导致额外采样随机数）。
 				if !above.IsAir() && above.Name != "minecraft:leaf_litter" {
 					continue
 				}
-				// 原版在目标为空气后先采样 provider，再做 canSurvive；
-				// 即使 canSurvive 失败也会消耗这次采样。
-				state := decorator.provider.sample(random)
-				if !simpleBlockCanSurvive(chunk, state, tx, targetY, tz) {
+				if !simpleBlockCanSurvive(chunk, SurfaceBlock{Name: "minecraft:leaf_litter"}, tx, targetY, tz) {
 					continue
 				}
 				if chunkHeightmap(chunk, tx, tz, "OCEAN_FLOOR") > targetY {
 					continue
 				}
-				chunk.SetBlock(tx, targetY, tz, state)
+				chunk.SetBlock(tx, targetY, tz, decorator.provider.sample(random))
 			}
 		case "minecraft:attached_to_leaves":
 			if decorator.provider == nil || len(decorator.directions) == 0 {
@@ -380,10 +375,10 @@ func (r *Router) placeBlobFoliage(chunk *GeneratedChunk, random *legacyRandom, c
 			rowRadius = 0
 		}
 		r.placeTreeLeavesRow(chunk, random, configuration, attachment, x, baseY-layer, z, rowRadius, leaves, func(dx, dz int) bool {
-			// BlobFoliagePlacer.shouldSkipLocation 是确定性的：只跳过
-			// 半径大于 0 时的四个角；不能在这里消耗随机数，否则同一棵树
-			// 的树冠形状和后续树木位置都会偏离原版。
-			return rowRadius > 0 && absInt(dx) == rowRadius && absInt(dz) == rowRadius
+			// 官方 BlobFoliagePlacer.shouldSkipLocation 只检查正方向角点：
+			// x == range && z == range && (nextInt(2)==0 || y==0)。
+			// 负方向角点不会短路到随机数，因此不能对四个角都消耗随机数。
+			return dx == rowRadius && dz == rowRadius && (random.nextIntBounded(2) == 0 || dy == 0)
 		})
 	}
 }
