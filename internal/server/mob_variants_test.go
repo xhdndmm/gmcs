@@ -1002,3 +1002,33 @@ func TestIronGolemAttacksHostileMob(t *testing.T) {
 	}
 	t.Fatal("iron golem did not damage the nearby zombie")
 }
+
+// TestSnowGolemAttacksHostileMob 验证雪傀儡会对敌对生物投掷雪球。
+func TestSnowGolemAttacksHostileMob(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "SnowGolemTarget")
+	if instance.snowballTypeID == 0 {
+		t.Skip("snowball entity type missing")
+	}
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 2, 8)
+	golem := instance.addMob(world.DimensionOverworld, mobSnowGolem, px, py, pz+3)
+	golem.ShootCooldown = 0
+	instance.addMob(world.DimensionOverworld, mobZombie, px, py, pz+6)
+	instance.tick()
+	instance.entityMu.Lock()
+	found := false
+	for _, a := range instance.arrows {
+		if a.TypeID == instance.snowballTypeID {
+			found = true
+			break
+		}
+	}
+	instance.entityMu.Unlock()
+	if !found {
+		t.Fatal("snow golem did not throw a snowball at the zombie")
+	}
+}

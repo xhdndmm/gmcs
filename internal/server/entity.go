@@ -1373,6 +1373,37 @@ func (s *Server) tickMobs(players []*session) {
 				continue
 			}
 		}
+		// 雪傀儡同样会向敌对生物投掷雪球；箭矢碰撞已支持生物目标，
+		// 因此不需要额外投射物类型。
+		if m.Kind == mobSnowGolem {
+			if target := s.nearestHostileMobLocked(m); target != nil {
+				tx, ty, tz := target.X, target.Y, target.Z
+				distance := math.Hypot(tx-m.X, tz-m.Z)
+				if distance >= 2 && distance <= 12 &&
+					attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
+					if m.ShootCooldown > 0 {
+						m.ShootCooldown--
+					}
+					if m.ShootCooldown <= 0 {
+						m.ShootCooldown = skeletonShootCooldown
+						arrows = append(arrows, pendingArrow{
+							mobID: m.ID, dim: m.Dim,
+							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+							targetX: tx, targetY: ty + 1.0, targetZ: tz, damage: 1,
+							typeID: s.snowballTypeID, speed: 0.8, name: "a snowball", noDrop: true,
+						})
+					}
+				} else if distance < 2 {
+					s.moveMobAway(mobWorld, m, tx, tz, stats.walkSpeed)
+				} else {
+					s.navigateMob(mobWorld, m, tx, ty, tz, stats.walkSpeed)
+				}
+				if m.HurtCooldown > 0 {
+					m.HurtCooldown--
+				}
+				continue
+			}
+		}
 		// 被动生物只游荡；猪灵未被激怒时保持中立；末影人未被激怒
 		// （被注视/受击）时同样不索敌。
 		if stats.passive || (mobNeutralUntilProvoked(m.Kind) && !m.Angry) {
