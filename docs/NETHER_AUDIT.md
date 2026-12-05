@@ -112,6 +112,24 @@
 7. **快乐恶魂**：挽具、牵引/骑乘与对应的合成/交互未完成。
 8. **真实客户端**：下界天空/雾、结构视觉、声音和实体渲染未验证。
 
+## 4.1 最新官方参考复跑（2026-12-05）
+
+使用全新官方 1.21.11 服务端参考世界（seed 4321，Nether 区块 0..3）：
+
+```text
+参考：C:\Users\ziyua\tmp-mcref\server\refcurrent\world\DIM-1
+区块：0..3 × 0..3
+基础地形（features/carvers/structures/ore-veins 关闭）：
+433,981 / 524,288 方块不一致
+```
+
+差异以 `air -> netherrack`、`basalt -> netherrack`、`blackstone ->
+netherrack` 为主，且参考世界 y=127 为空气而 gmcs 为基岩/下界岩。该结果说明
+当前下界基础地形仍不能宣称对齐；需要先修正/确认 Nether noise setting、
+屋顶基岩和参考数据包，再进行结构/地物对拍。
+
+此项归入 N-01，不能把“下界地形已接入”当成“逐方块对齐”。
+
 ## 5. 验收命令
 
 ```bash
