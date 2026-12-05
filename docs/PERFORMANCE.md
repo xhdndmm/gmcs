@@ -2521,3 +2521,25 @@ gmcsload -players 12 -duration 30s -ramp 20ms \
 
 两项均满足；`Go memory limit enabled mib=400` 已生效。峰值 RSS 仍接近
 400 MiB，后续若增加生成并发或视距，需要重新测量并保留 GOMEMLIMIT。
+
+### 在线玩家快照复用（HEAD `868ebb9`）
+
+`playerSnapshot` 改为读取玩家注册/注销时维护的不可变 `playersSnap`，不再每个
+Tick/广播调用重新分配玩家切片；无在线玩家时返回 nil，避免空切片分配。
+
+同一 mi 环境、12 客户端、30 秒随机移动复测：
+
+| 指标 | 结果 |
+| --- | ---: |
+| ChunkData | 1,487 / 30 s |
+| 区块吞吐 | **≈49.6 区块/s** |
+| 峰值 RSS | **402,464 KiB ≈393 MiB** |
+
+仍满足：
+
+```text
+> 8 区块/s
+< 500 MiB
+```
+
+全量普通测试通过；`go test -race ./internal/server` 通过（902.5s）。
