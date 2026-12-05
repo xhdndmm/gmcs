@@ -67,3 +67,32 @@
 go test ./internal/server -run 'Copper|Redstone|Piston|Hopper|Container|Block' -count=1
 go test ./internal/registry -count=1
 ```
+
+## 6. 注册完整性检查（2026-12-05）
+
+官方 1.21.11 共 **1,166** 个方块注册项。对 `registry.BlockStateIDs` /
+`BlockStateRangeOf` 做完整遍历：
+
+```text
+官方方块条目        1,166
+缺少默认状态 ID        0
+缺少连续状态区间       0
+默认状态反查失败       0
+```
+
+新增回归测试：
+
+```text
+TestAllRegisteredBlocksHaveStateRange
+```
+
+外部逐条证据分级仍为：
+
+```text
+X 测试源码名称引用     188
+P 非生成代码名称引用   288
+R 仅官方注册表/数据    690
+```
+
+因此**注册表完整**，但 690 个方块仍只有数据覆盖，不能把“已注册”
+当成“行为已实现”。B-01～B-09 的未完成项仍然有效。
