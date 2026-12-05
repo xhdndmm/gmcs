@@ -83,7 +83,7 @@ func TestContainerClosesWhenOutOfReach(t *testing.T) {
 	_ = expectPlayPacket(t, conn, protocol.PlayPacketIDContainerSetContent)
 
 	player := activeSession(t, instance, "Wanderer")
-	if player.openContainer == nil {
+	if player.connContainer() == nil {
 		t.Fatal("打开箱子后应记录打开的容器")
 	}
 
@@ -105,7 +105,7 @@ func TestContainerClosesWhenOutOfReach(t *testing.T) {
 	if gotWindow != windowID {
 		t.Fatalf("Close Container 窗口编号 = %d, want %d", gotWindow, windowID)
 	}
-	if player.openContainer != nil {
+	if player.connContainer() != nil {
 		t.Fatal("窗口关闭后 openContainer 应被清理")
 	}
 }

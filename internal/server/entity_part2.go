@@ -1222,6 +1222,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	player.addExhaustion(playerExhaustionAttack)
 	if died {
 		slog.Info("mob killed", "id", m.ID, "player", player.name)
+		s.incrementScoreboardCriteria(player.name, "totalKillCount", 1)
 		baby := m.Baby
 		s.dropMobLoot(kind, dim, x, y, z, lootingLevel(held), baby, true)
 		// 与原版一致：击杀经验以经验球形式掉落（玩家靠近后拾取）。
@@ -1289,6 +1290,7 @@ func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Di
 		}
 		if entry.drop {
 			s.dropMobLoot(entry.kind, dim, targetX, targetY, targetZ, 0, entry.baby, true)
+			s.incrementScoreboardCriteria(player.name, "totalKillCount", 1)
 		}
 	}
 }
@@ -1637,6 +1639,12 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 		player.tryWrite(protocol.EncodePlayerCombatKill(player.entityID, message))
 		s.broadcastPacket(protocol.EncodeSystemChat(message))
 		slog.Info("player died", "name", player.name, "source", sourceName)
+		// 原版 ServerPlayer.die / awardKillScore 的记分板副作用。
+		s.incrementScoreboardCriteria(player.name, "deathCount", 1)
+		if killer := s.playerByEntityID(sourceMobID); killer != nil && killer != player {
+			s.incrementScoreboardCriteria(killer.name, "playerKillCount", 1)
+			s.incrementScoreboardCriteria(killer.name, "totalKillCount", 1)
+		}
 		// 与原版 keepInventory 一致：开启时保留物品栏与经验，不生成死亡掉落。
 		if !s.rules.keepInventory.Load() {
 			s.dropPlayerInventory(player)

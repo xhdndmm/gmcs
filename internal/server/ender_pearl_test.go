@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/world"
 )
 
@@ -66,5 +67,65 @@ func TestEnderPearlTeleportsAndDamages(t *testing.T) {
 		if stack.Count != 1 {
 			t.Fatalf("pearl stack after throw = %+v", stack)
 		}
+	}
+}
+
+// TestEnderPearlCooldown 验证末影珍珠使用后 20 tick 内不能再次投掷，
+// 冷却期间不消耗物品；冷却结束后恢复（对应 1.21.11 use_cooldown 默认值）。
+func TestEnderPearlCooldown(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "PearlCooldown")
+	defer conn.Close()
+	player := findSession(t, instance, "PearlCooldown")
+
+	pearl, err := item.FromName("minecraft:ender_pearl", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(0, pearl)
+	instance.throwEnderPearl(player, 0, pearl)
+	if got := player.enderPearlCooldown.Load(); got != enderPearlCooldownTicks {
+		t.Fatalf("cooldown = %d, want %d", got, enderPearlCooldownTicks)
+	}
+	instance.entityMu.Lock()
+	arrows := len(instance.arrows)
+	instance.entityMu.Unlock()
+	if arrows != 1 {
+		t.Fatalf("arrows after first throw = %d, want 1", arrows)
+	}
+
+	// 冷却期间再次使用：不生成投射物、不消耗物品。
+	stack := player.inventory.Get(0)
+	if stack.Count != 1 {
+		t.Fatalf("stack after first throw = %d, want 1", stack.Count)
+	}
+	instance.throwEnderPearl(player, 0, stack)
+	instance.entityMu.Lock()
+	arrows = len(instance.arrows)
+	instance.entityMu.Unlock()
+	if arrows != 1 {
+		t.Fatalf("arrows during cooldown = %d, want 1", arrows)
+	}
+	if got := player.inventory.Get(0).Count; got != 1 {
+		t.Fatalf("stack during cooldown = %d, want 1", got)
+	}
+
+	for i := 0; i < enderPearlCooldownTicks; i++ {
+		instance.tickPortals([]*session{player})
+	}
+	if got := player.enderPearlCooldown.Load(); got != 0 {
+		t.Fatalf("cooldown after ticks = %d, want 0", got)
+	}
+	instance.throwEnderPearl(player, 0, player.inventory.Get(0))
+	instance.entityMu.Lock()
+	arrows = len(instance.arrows)
+	instance.entityMu.Unlock()
+	if arrows != 2 {
+		t.Fatalf("arrows after cooldown = %d, want 2", arrows)
+	}
+	if got := player.inventory.Get(0).Count; got != 0 {
+		t.Fatalf("stack after second throw = %d, want 0", got)
 	}
 }

@@ -53,6 +53,9 @@ func ParseHandshake(packet []byte) (Handshake, error) {
 }
 
 func decodeVarIntAt(data []byte, offset int) (int32, int, error) {
+	if offset < 0 || offset > len(data) {
+		return 0, offset, ErrMalformedVarInt
+	}
 	value, size, err := DecodeVarInt(data[offset:])
 	if err != nil {
 		return 0, offset, err

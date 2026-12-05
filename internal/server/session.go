@@ -165,8 +165,13 @@ type session struct {
 
 	// portalCooldown 是传送门冷却剩余 tick（传送后 300 tick）：
 	// 读循环在传送后设置，服务器 Tick 线程递减。
-	portalCooldown atomic.Int32 // inventory 是玩家物品栏，由会话串行访问。
-	inventory      item.Inventory
+	portalCooldown atomic.Int32
+	// enderPearlCooldown 是末影珍珠物品冷却剩余 tick（原版 use_cooldown 默认
+	// 1 秒 = 20 tick）：读循环检查/设置，Tick 线程递减。原版 ItemCooldowns
+	// 不写入玩家数据，重连会清空，因此这里也不持久化。
+	enderPearlCooldown atomic.Int32
+	// inventory 是玩家物品栏，由会话串行访问。
+	inventory item.Inventory
 	// selectedSlot 是当前选中的快捷栏槽位（0–8）。写入由读循环进行，
 	// 但周期自动保存（后台 goroutine）与玩家数据快照也会读取，故用原子字段。
 	selectedSlot atomic.Int32
@@ -174,6 +179,10 @@ type session struct {
 	// 容器窗口状态（由会话串行访问）：openContainer 是当前打开的容器，
 	// windowID 是窗口编号（0 保留给玩家物品栏），windowState 是槽位状态号，
 	// cursor 是鼠标持有的物品，drag 是进行中的拖拽分发。
+	// windowMu 只保护 openContainer 指针：测试会从测试 goroutine 直接调用
+	// 容器处理器，而会话 goroutine 在断开时调用 closeContainer；生产路径
+	// 由读循环串行访问，但测试与关闭路径仍需要 happens-before 边。
+	windowMu      sync.Mutex
 	openContainer *containerState
 	// invCraft / openCraft 是合成格状态：invCraft 为窗口 0 的 2×2 格
 	// （随物品栏生命周期），openCraft 为工作台 3×3 格（随窗口生命周期）。
@@ -956,13 +965,20 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 		s.stateMu.Unlock()
 		return s.health, s.food, s.saturation, false, false, -1
 	}
-	if !s.lastHurt.IsZero() && now.Sub(s.lastHurt) < playerHurtCooldown {
+	// bypasses_invulnerability（out_of_world / generic_kill 等）无视无敌帧，
+	// 否则 /kill 在玩家刚受伤后的 0.5 秒内会被静默忽略。
+	bypassInvulnerability := registry.DamageTypeInTag("minecraft:bypasses_invulnerability", damageTypeID)
+	if !bypassInvulnerability && !s.lastHurt.IsZero() && now.Sub(s.lastHurt) < playerHurtCooldown {
 		s.stateMu.Unlock()
 		return s.health, s.food, s.saturation, false, false, -1
 	}
 	s.lastHurt = now
 	final, armorDamage := server.computePlayerDamage(s, amount, damageTypeID)
-	final *= s.resistanceMultiplierLocked()
+	// 原版 LivingEntity.getDamageAfterMagicAbsorb 之前会检查 bypasses_effects
+	// （抗性提升等效果对 starving 之类伤害不生效）。
+	if !registry.DamageTypeInTag("minecraft:bypasses_effects", damageTypeID) {
+		final *= s.resistanceMultiplierLocked()
+	}
 	// 吸收效果先于生命值承受伤害（原版 LivingEntity.getAbsorptionAmount）。
 	// 吸收值耗尽后剩余伤害才扣生命；吸收伤害不改变生命值。
 	if s.absorption > 0 && final > 0 {

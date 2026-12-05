@@ -459,7 +459,7 @@ func (s *Server) craftResultClick(player *session, b craftSlotBacking, working [
 // 由会话 goroutine 调用。
 func (s *Server) openCraftingTable(player *session, x, y, z int) {
 	// 关闭上一个窗口（原版同一时间只允许一个活动窗口）。
-	if player.openContainer != nil {
+	if player.connContainer() != nil {
 		s.closeContainer(player, false)
 	}
 	if player.getOpenCraft() != nil {

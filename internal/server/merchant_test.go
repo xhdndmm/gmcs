@@ -28,7 +28,7 @@ func TestMerchantOpenTradeAndRestock(t *testing.T) {
 	instance.handleInteract(player, protocol.InteractDetails{
 		TargetID: villager.ID, Action: protocol.InteractActionInteract, Hand: 0,
 	})
-	container := player.openContainer
+	container := player.connContainer()
 	if container == nil || container.merchant == nil {
 		t.Fatal("merchant window did not open")
 	}

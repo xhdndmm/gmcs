@@ -73,6 +73,17 @@ type arrowEntity struct {
 	Pierced  int32
 	// HitMobs 记录穿透箭已经命中的生物 ID，避免同一实体重复结算。
 	HitMobs map[int32]struct{}
+	// Loyalty/Impaling/Channeling 是三叉戟附魔；DealtDamage 标记已经命中过
+	// 目标，忠诚三叉戟从此时开始返回。
+	Loyalty     int32
+	Impaling    int32
+	Channeling  bool
+	DealtDamage bool
+	// ItemStack 是投射物对应的完整物品堆栈（保留附魔/组件），用于落地/忠诚
+	// 返回时恢复；普通箭矢可为零值。
+	ItemStack item.Stack
+	// Returning 表示该投射物正在执行忠诚返回，跳过普通碰撞。
+	Returning bool
 }
 
 // explosionResistantBlocks 是爆炸不会摧毁的方块（与原版高爆炸抗性方块一致）。
@@ -249,6 +260,7 @@ type arrowHit struct {
 type arrowMobHit struct {
 	env         mobEnvironment
 	ownerPlayer bool
+	ownerID     int32
 	potionID    int32
 	// musicDisc 表示被骷髅类生物射死的苦力怕应额外掉落唱片。
 	musicDisc bool
@@ -284,6 +296,7 @@ type arrowDrop struct {
 	x, y, z  float64
 	potionID int32
 	itemID   int32
+	stack    item.Stack
 }
 
 // potionShatter 是一次喷溅药水碎裂（位置/药水内容在解锁后结算）。
@@ -314,6 +327,20 @@ type arrowRemoval struct {
 	potion  bool
 }
 
+// loyaltyReturn 是一支命中的忠诚三叉戟返回主人时待恢复的物品。
+type loyaltyReturn struct {
+	ownerID int32
+	dim     world.Dimension
+	x, y, z float64
+	stack   item.Stack
+}
+
+// lightningStrike 是引雷三叉戟命中后待生成的闪电位置。
+type lightningStrike struct {
+	dim     world.Dimension
+	x, y, z float64
+}
+
 // tickArrows 推进全部箭矢：物理、方块碰撞、玩家命中与超时移除。
 // 由 tick() 每帧调用。
 func (s *Server) tickArrows(players []*session) {
@@ -334,6 +361,8 @@ func (s *Server) tickArrows(players []*session) {
 		drops      []arrowDrop
 		explosions []fireballExplosion
 		pearls     []pearlTeleport
+		returns    []loyaltyReturn
+		strikes    []lightningStrike
 	)
 
 	s.entityMu.Lock()
@@ -351,6 +380,46 @@ func (s *Server) tickArrows(players []*session) {
 			a.VelX *= 0.98
 			a.VelY *= 0.98
 			a.VelZ *= 0.98
+			a.X += a.VelX
+			a.Y += a.VelY
+			a.Z += a.VelZ
+			moves = append(moves, arrowMove{
+				dim: a.Dim,
+				packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z,
+					a.VelX, a.VelY, a.VelZ, 0, 0, true),
+				x: a.X, z: a.Z,
+			})
+			continue
+		}
+		// 忠诚三叉戟命中后飞回主人；返回途中跳过方块/实体碰撞。
+		if a.Loyalty > 0 && a.DealtDamage {
+			a.Returning = true
+			owner := s.playerByEntityID(a.OwnerID)
+			stack := a.ItemStack
+			if stack.IsEmpty() && a.ItemID != 0 {
+				stack = item.Stack{ItemID: a.ItemID, Count: 1}
+			}
+			if owner == nil || owner.isDead() || owner.dimensionID() != a.Dim {
+				delete(s.arrows, id)
+				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
+				if !stack.IsEmpty() {
+					returns = append(returns, loyaltyReturn{ownerID: a.OwnerID, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, stack: stack})
+				}
+				continue
+			}
+			ox, oy, oz, _, _ := owner.playerPosition()
+			dx, dy, dz := ox-a.X, oy+0.5-a.Y, oz-a.Z
+			distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+			if distance < 1.0 {
+				delete(s.arrows, id)
+				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
+				if !stack.IsEmpty() {
+					returns = append(returns, loyaltyReturn{ownerID: a.OwnerID, dim: a.Dim, x: ox, y: oy, z: oz, stack: stack})
+				}
+				continue
+			}
+			speed := 0.05 * float64(a.Loyalty)
+			a.VelX, a.VelY, a.VelZ = dx/distance*speed, dy/distance*speed, dz/distance*speed
 			a.X += a.VelX
 			a.Y += a.VelY
 			a.Z += a.VelZ
@@ -478,8 +547,16 @@ func (s *Server) tickArrows(players []*session) {
 				hitMob = true
 				break
 			}
+			a.DealtDamage = true
+			damage := a.Damage
+			if a.Impaling > 0 {
+				if typeID, ok := s.mobTypeIDs[m.Kind]; ok &&
+					registry.EntityTypeInTag("minecraft:sensitive_to_impaling", typeID) {
+					damage += 2.5 * float32(a.Impaling)
+				}
+			}
 			env := mobEnvironment{dim: a.Dim, kind: m.Kind, x: m.X, z: m.Z}
-			if s.damageMob(m, a.Damage, s.arrowDamageTypeID, &env) {
+			if s.damageMob(m, damage, s.arrowDamageTypeID, &env) {
 				if a.PotionID > 0 {
 					s.applyPotionToMobLocked(m, a.PotionID, &env)
 				}
@@ -506,7 +583,8 @@ func (s *Server) tickArrows(players []*session) {
 					}
 				}
 				mobHits = append(mobHits, arrowMobHit{
-					env: env, ownerPlayer: a.OwnerID != 0, potionID: a.PotionID, musicDisc: musicDisc,
+					env: env, ownerPlayer: a.OwnerID != 0, ownerID: a.OwnerID,
+					potionID: a.PotionID, musicDisc: musicDisc,
 				})
 				if a.Piercing > 0 {
 					if a.HitMobs == nil {
@@ -548,6 +626,7 @@ func (s *Server) tickArrows(players []*session) {
 					hitPlayer = true
 					break
 				}
+				a.DealtDamage = true
 				hits = append(hits, arrowHit{
 					player: player, damage: a.Damage, x: a.X, y: a.Y, z: a.Z,
 					srcX: a.X - a.VelX, srcY: a.Y - a.VelY, srcZ: a.Z - a.VelZ,
@@ -559,13 +638,17 @@ func (s *Server) tickArrows(players []*session) {
 		}
 
 		if hitMob || hitPlayer || hitBlock || a.Y < float64(world.WorldMinY)-16 {
+			a.DealtDamage = true
+			if a.Channeling && (hitMob || hitPlayer || hitBlock) {
+				strikes = append(strikes, lightningStrike{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
+			}
 			if a.EnderPearl {
 				pearls = append(pearls, pearlTeleport{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, ownerID: a.OwnerID})
 			} else if hitBlock && !hitMob && !hitPlayer {
 				if a.Explode {
 					explosions = append(explosions, fireballExplosion{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
 				} else if !a.NoDrop {
-					drops = append(drops, arrowDrop{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID, itemID: a.ItemID})
+					drops = append(drops, arrowDrop{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID, itemID: a.ItemID, stack: a.ItemStack})
 				}
 			}
 			// 穿透箭在命中数未达到上限时继续飞行。
@@ -604,9 +687,32 @@ func (s *Server) tickArrows(players []*session) {
 	for _, explosion := range explosions {
 		s.explode(explosion.dim, explosion.x, explosion.y, explosion.z, 2, 1, "Ghast", false)
 	}
+	for _, ret := range returns {
+		owner := s.playerByEntityID(ret.ownerID)
+		stack := ret.stack
+		if owner != nil && !owner.isDead() && owner.dimensionID() == ret.dim && !stack.IsEmpty() {
+			remaining, changed := owner.inventory.Add(stack)
+			for _, slot := range changed {
+				owner.syncInventorySlot(slot)
+			}
+			if remaining > 0 {
+				stack.Count = remaining
+				s.spawnItem(ret.dim, stack, ret.x, ret.y, ret.z, 0, 0.1, 0, itemPickupDelayPlayer)
+			}
+			continue
+		}
+		if !stack.IsEmpty() {
+			s.spawnItem(ret.dim, stack, ret.x, ret.y, ret.z, 0, 0.1, 0, itemPickupDelayPlayer)
+		}
+	}
+	for _, strike := range strikes {
+		s.strikeLightningAtPoint(strike.dim, strike.x, strike.y, strike.z)
+	}
 	for _, drop := range drops {
 		var stack item.Stack
-		if drop.itemID != 0 {
+		if !drop.stack.IsEmpty() {
+			stack = drop.stack
+		} else if drop.itemID != 0 {
 			stack = item.Stack{ItemID: drop.itemID, Count: 1}
 		} else {
 			name := "minecraft:arrow"
@@ -694,6 +800,9 @@ func (s *Server) tickArrows(players []*session) {
 			if hit.ownerPlayer {
 				s.spawnXPOrbs(hit.env.dim, hit.env.lootX, hit.env.lootY+0.5, hit.env.lootZ,
 					mobKinds[hit.env.kind].experience)
+				if owner := s.playerByEntityID(hit.ownerID); owner != nil {
+					s.incrementScoreboardCriteria(owner.name, "totalKillCount", 1)
+				}
 			}
 		}
 	}

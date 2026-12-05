@@ -151,7 +151,7 @@ func (b smithingSlotBacking) CanPlace(index int, stack item.Stack) bool {
 // openSmithing 打开锻造台窗口（右键锻造台方块）。
 // 由会话 goroutine 调用。
 func (s *Server) openSmithing(player *session, x, y, z int) {
-	if player.openContainer != nil {
+	if player.connContainer() != nil {
 		s.closeContainer(player, false)
 	}
 	if player.getOpenCraft() != nil {

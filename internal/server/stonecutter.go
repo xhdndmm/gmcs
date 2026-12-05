@@ -189,7 +189,7 @@ func (b stonecutterSlotBacking) Supported(index int) bool {
 // openStonecutter 打开切石机窗口（右键切石机方块）。
 // 由会话 goroutine 调用。
 func (s *Server) openStonecutter(player *session, x, y, z int) {
-	if player.openContainer != nil {
+	if player.connContainer() != nil {
 		s.closeContainer(player, false)
 	}
 	if player.getOpenCraft() != nil {

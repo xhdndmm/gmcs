@@ -47,7 +47,7 @@ func AppendFloat64(dst []byte, value float64) []byte {
 }
 
 func DecodeInt32(data []byte, offset int) (int32, int, error) {
-	if len(data)-offset < 4 {
+	if offset < 0 || len(data)-offset < 4 {
 		return 0, offset, fmt.Errorf("expected 4 bytes for int32")
 	}
 	return int32(binary.BigEndian.Uint32(data[offset:])), offset + 4, nil
@@ -55,14 +55,14 @@ func DecodeInt32(data []byte, offset int) (int32, int, error) {
 
 // DecodeInt16 解码一个大端 int16。
 func DecodeInt16(data []byte, offset int) (int16, int, error) {
-	if len(data)-offset < 2 {
+	if offset < 0 || len(data)-offset < 2 {
 		return 0, offset, fmt.Errorf("expected 2 bytes for int16")
 	}
 	return int16(binary.BigEndian.Uint16(data[offset:])), offset + 2, nil
 }
 
 func DecodeInt64(data []byte, offset int) (int64, int, error) {
-	if len(data)-offset < 8 {
+	if offset < 0 || len(data)-offset < 8 {
 		return 0, offset, fmt.Errorf("expected 8 bytes for int64")
 	}
 	return int64(binary.BigEndian.Uint64(data[offset:])), offset + 8, nil

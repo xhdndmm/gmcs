@@ -29,16 +29,37 @@ type MetricsSnapshot struct {
 	Vehicles       int
 	Hoppers        int
 	ChunkCacheSize int
+	// ChunkQueue 是所有会话待发送区块队列之和（客户端流送积压）。
+	ChunkQueue int
+	// PendingChunks 是所有维度正在加载/生成中的区块请求之和。
+	PendingChunks int
+	// LoadedChunks 是所有维度内存中的区块数。
+	LoadedChunks int
 }
 
 // MetricsSnapshot 返回当前服务器指标（用于诊断/压测；不改变世界状态）。
 func (s *Server) MetricsSnapshot() MetricsSnapshot {
+	players := s.playerSnapshot()
 	snapshot := MetricsSnapshot{
 		Ticks:      s.metrics.ticks.Load(),
 		TickNanos:  s.metrics.tickNanos.Load(),
 		ChunksSent: s.metrics.chunksSent.Load(),
-		Players:    len(s.playerSnapshot()),
+		Players:    len(players),
 	}
+	for _, player := range players {
+		if player == nil {
+			continue
+		}
+		player.chunkMu.Lock()
+		snapshot.ChunkQueue += len(player.chunkQueue)
+		player.chunkMu.Unlock()
+	}
+	s.worldMu.RLock()
+	for _, gameWorld := range s.worlds {
+		snapshot.PendingChunks += gameWorld.PendingCount()
+		snapshot.LoadedChunks += gameWorld.ChunkCount()
+	}
+	s.worldMu.RUnlock()
 	snapshot.ChunkCacheHits = s.chunkPackets.hits.Load()
 	snapshot.ChunkCacheMiss = s.chunkPackets.misses.Load()
 	snapshot.ChunkCacheSize = s.chunkPackets.size()

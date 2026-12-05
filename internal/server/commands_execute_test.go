@@ -263,3 +263,39 @@ func TestExecuteIfUnlessConditions(t *testing.T) {
 		t.Fatal("if score >= condition did not run command")
 	}
 }
+
+// TestExecuteIfDataCondition 验证 if/unless data entity|block 路径判定。
+func TestExecuteIfDataCondition(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	player.uuid = [16]byte{43}
+	player.markJoined()
+	instance.players[player.uuid] = player
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	instance.handleCommand(player, "/tag @s add friendly")
+
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if data entity @s Tags run setblock 6 100 6 minecraft:stone")
+	if got := instance.testWorld().BlockAt(6, 100, 6); got != stone {
+		t.Fatal("if data entity existing path did not run")
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/execute unless data entity @s Missing run setblock 7 100 7 minecraft:stone")
+	if got := instance.testWorld().BlockAt(7, 100, 7); got != stone {
+		t.Fatal("unless data missing path did not run")
+	}
+
+	typeID, _ := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:chest")
+	if err := instance.testWorld().SetBlockEntity(5, 99, 7, world.BlockEntity{TypeID: typeID, LootTable: "minecraft:chests/simple_dungeon"}); err != nil {
+		t.Fatal(err)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if data block 5 99 7 LootTable run setblock 8 100 8 minecraft:stone")
+	if got := instance.testWorld().BlockAt(8, 100, 8); got != stone {
+		t.Fatal("if data block existing path did not run")
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if data block 5 99 7 Missing run setblock 9 100 9 minecraft:stone")
+	if got := instance.testWorld().BlockAt(9, 100, 9); got != world.AirBlock {
+		t.Fatal("if data block missing path should not run")
+	}
+}

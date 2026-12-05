@@ -364,3 +364,50 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
 		s.damagePlayerWithMessage(player, lightningDamage, "lightning bolt", 0, s.lightningDamageTypeID, &position, "%s was struck by lightning")
 	}
 }
+
+// strikeLightningAtPoint 在指定位置生成闪电（引雷三叉戟命中）。
+// 原版 EnchantmentEffectComponents.CHANNELING 只在雷暴时生成 LightningBolt，
+// 不要求落点满足地表降雨/可见天空；这里保留天气检查，但使用命中点而不是
+// 重新查找地表。
+func (s *Server) strikeLightningAtPoint(dim world.Dimension, x, y, z float64) {
+	if dim != world.DimensionOverworld || !s.lightningEnabled || !s.isThundering() {
+		return
+	}
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	bolt := &lightningBolt{
+		ID:    s.entityIDs.Add(1),
+		UUID:  newEntityUUID(),
+		Dim:   dim,
+		X:     x,
+		Y:     y,
+		Z:     z,
+		Ticks: lightningLifetime,
+	}
+	s.entityMu.Lock()
+	s.lightningBolts[bolt.ID] = bolt
+	s.entityMu.Unlock()
+	s.writeToNearbyPlayers(
+		protocol.EncodeAddEntity(bolt.ID, bolt.UUID, s.lightningTypeID, bolt.X, bolt.Y, bolt.Z, 0, 0, 0, 0, 0),
+		bolt.Dim, bolt.X, bolt.Z, nil)
+	s.writeToNearbyPlayers(
+		protocol.EncodeSoundEffect(s.soundLightningThunder, protocol.SoundCategoryWeather, bolt.X, bolt.Y, bolt.Z,
+			lightningThunderVolume, 0.8+float32(s.nextInt(5))/10, 0),
+		bolt.Dim, bolt.X, bolt.Z, nil)
+	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	if w.BlockAt(bx, by, bz) == world.AirBlock {
+		if below := w.BlockAt(bx, by-1, bz); below != world.AirBlock && registry.BlockStateCollides(below) {
+			if fireState, ok := registry.BlockStateIDs["minecraft:fire"]; ok {
+				if w.SetBlock(bx, by, bz, fireState) {
+					s.broadcastBlockUpdate(dim, bx, by, bz, int32(fireState))
+				}
+			}
+		}
+	}
+	s.damageEntitiesInLightning(bolt)
+	s.writeToNearbyPlayers(
+		protocol.EncodeSoundEffect(s.soundLightningImpact, protocol.SoundCategoryWeather, bolt.X, bolt.Y, bolt.Z, 1, 1, 0),
+		bolt.Dim, bolt.X, bolt.Z, nil)
+}

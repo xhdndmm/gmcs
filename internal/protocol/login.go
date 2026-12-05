@@ -7,6 +7,7 @@ package protocol
 import (
 	"crypto/md5"
 	"fmt"
+	"unicode/utf8"
 )
 
 // 1.21.11（协议 774）登录阶段的包 ID。
@@ -121,6 +122,9 @@ func appendString(dst []byte, value string) []byte {
 }
 
 func readStringAt(data []byte, offset int) (string, int, error) {
+	if offset < 0 || offset > len(data) {
+		return "", offset, fmt.Errorf("string offset out of range")
+	}
 	length, size, err := DecodeVarInt(data[offset:])
 	if err != nil {
 		return "", offset, err
@@ -130,5 +134,8 @@ func readStringAt(data []byte, offset int) (string, int, error) {
 	}
 	start := offset + size
 	end := start + int(length)
+	if !utf8.Valid(data[start:end]) {
+		return "", offset, fmt.Errorf("string is not valid UTF-8")
+	}
 	return string(data[start:end]), end, nil
 }

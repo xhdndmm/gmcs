@@ -26,6 +26,12 @@ type NoiseRegistry struct {
 	legacyFactory legacyPositionalRandomFactory
 	mu            sync.Mutex
 	cache         map[string]*NormalNoise
+	// blended 缓存 old_blended_noise 的 BlendedNoise 实例。它只依赖种子、
+	// 节点参数和 "minecraft:terrain" 派生随机流，构造一次后完全只读；
+	// 每个 Router 会话原本都会重建一棵 16+16+8 八度的 Perlin 树
+	// （约 70 KB），3×3 邻域并发生成时会放大到数十 MB。
+	blendedMu sync.Mutex
+	blended   map[*Node]*BlendedNoise
 }
 
 // NewNoiseRegistry 为给定数据包与种子创建噪声注册表。
@@ -38,7 +44,8 @@ func NewNoiseRegistry(data *Data, seed int64) *NoiseRegistry {
 func NewNoiseRegistryWithSetting(data *Data, seed int64, legacy bool) *NoiseRegistry {
 	registry := &NoiseRegistry{
 		data: data, seed: seed, legacy: legacy,
-		cache: make(map[string]*NormalNoise),
+		cache:   make(map[string]*NormalNoise),
+		blended: make(map[*Node]*BlendedNoise),
 	}
 	if legacy {
 		registry.legacyFactory = newLegacyRandom(seed).ForkPositional()
@@ -89,4 +96,31 @@ func (r *NoiseRegistry) Noise(name string) *NormalNoise {
 // 世界生成里 old_blended_noise 用的就是 fromHashOf("minecraft:terrain")。
 func (r *NoiseRegistry) FromHashOf(name string) *Xoroshiro {
 	return r.factory.FromHashOf(qualify(name))
+}
+
+// BlendedNoiseFor 返回节点对应的共享 BlendedNoise 实例。
+// 实例不可变且并发只读；按 Node 指针缓存（节点在 Router 生命周期内稳定）。
+func (r *NoiseRegistry) BlendedNoiseFor(node *Node) *BlendedNoise {
+	if node == nil {
+		panic("vanilla: nil old_blended_noise 节点")
+	}
+	r.blendedMu.Lock()
+	defer r.blendedMu.Unlock()
+	if noise, ok := r.blended[node]; ok {
+		return noise
+	}
+	var noise *BlendedNoise
+	if r.legacy {
+		noise = NewBlendedNoiseLegacy(
+			r.legacyFactory.FromHashOf("minecraft:terrain"),
+			node.XZScale, node.YScale, node.Legacy[2], node.Legacy[3], node.Legacy[4],
+		)
+	} else {
+		noise = NewBlendedNoise(
+			r.factory.FromHashOf("minecraft:terrain"),
+			node.XZScale, node.YScale, node.Legacy[2], node.Legacy[3], node.Legacy[4],
+		)
+	}
+	r.blended[node] = noise
+	return noise
 }

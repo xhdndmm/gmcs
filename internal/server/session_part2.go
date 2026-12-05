@@ -21,32 +21,27 @@ import (
 	"gmcs/internal/world"
 )
 
-// addExhaustion 累加疲劳度并按原版规则消耗饥饿值。
-// 由会话读循环调用（移动/攻击）或实体 Tick（通过 addExhaustionLocked）。
+// addExhaustion 累加疲劳度。原版 FoodData.addExhaustion 只累加；真正的
+// 饥饿值/饱食度消耗在下一次 tick 的 FoodData.tick 中每 tick 至多结算一次。
 func (s *session) addExhaustion(amount float32) {
 	s.stateMu.Lock()
-	s.exhaustion = min(s.exhaustion+amount, 40)
-	s.drainFoodLocked()
+	s.exhaustion = min(s.exhaustion+amount, maxPlayerExhaustion)
 	s.stateMu.Unlock()
 }
 
-// drainFoodLocked 把累计到阈值的疲劳度折算为饥饿值（每 4 点疲劳消耗 1 点）。
-// 调用方必须持有 stateMu。
-func (s *session) drainFoodLocked() {
-	// 和平难度不因疲劳消耗饥饿值（原版 FoodData.tick 的 difficulty != PEACEFUL 分支）。
-	if s.server.peaceful() {
-		if s.food <= 0 {
-			s.exhaustion = min(s.exhaustion, playerExhaustionPerFood)
-		}
+// drainExhaustionLocked 按原版 FoodData.tick 结算一次疲劳度：
+// exhaustion > 4 时减去 4，优先消耗 1 点饱食度；没有饱食度且不是和平难度时
+// 消耗 1 点饥饿值。调用方必须持有 stateMu。
+func (s *session) drainExhaustionLocked(difficulty config.Difficulty) {
+	if s.exhaustion <= playerExhaustionPerFood {
 		return
 	}
-	for s.exhaustion >= playerExhaustionPerFood && s.food > 0 {
-		s.exhaustion -= playerExhaustionPerFood
-		s.food--
-	}
-	if s.food <= 0 {
-		s.food = 0
-		s.exhaustion = min(s.exhaustion, playerExhaustionPerFood)
+	s.exhaustion -= playerExhaustionPerFood
+	switch {
+	case s.saturation > 0:
+		s.saturation = max(0, s.saturation-1)
+	case difficulty != config.DifficultyPeaceful:
+		s.food = max(0, s.food-1)
 	}
 }
 
@@ -55,14 +50,19 @@ type playerHungerStatus struct {
 	health, saturation float32
 	food               int32
 	changed            bool
+	// starvation 表示本 tick 应造成 1 点饥饿伤害；由调用方在释放 stateMu 后
+	// 通过 damagePlayer 结算，以复用死亡/护甲/无敌帧流程。
+	starvation bool
 }
 
-// applyHungerTick 推进饥饿系统一帧（每帧调用；内部按 80 tick 计时）：
-//   - 饥饿值 ≥ 18 且未满血时自然恢复：优先消耗饱食度（更快），
-//     否则每 4 秒恢复 1 点并积累疲劳；
-//   - 饥饿值为 0 时每 4 秒受到 1 点饥饿伤害（普通难度）。
-//
-// 不再使用“脱战回血”的简化模型。
+// applyHungerTick 推进一帧饥饿系统，逐条对应 1.21.11 FoodData.tick：
+//   - exhaustion > 4 时每 tick 消耗 1 点饱食度或饥饿值（和平难度不掉饥饿值）；
+//   - 饱食度 > 0、饥饿值满且受伤时：每 10 tick 恢复 min(saturation, 6)/6 点生命，
+//     并累加同量疲劳度；
+//   - 否则饥饿值 >= 18 且受伤时：每 80 tick 恢复 1 点生命并累加 6 点疲劳度；
+//   - 饥饿值为 0 时：每 80 tick 按难度判定饥饿伤害（Easy 不伤害；Normal
+//     在生命 > 1 时伤害；Hard 始终伤害，可以致死）；
+//   - 其余情况清零计时器。
 func (s *session) applyHungerTick() playerHungerStatus {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
@@ -70,42 +70,45 @@ func (s *session) applyHungerTick() playerHungerStatus {
 	if s.dead.Load() || s.gameMode.Load() == uint32(config.GameModeCreative) || s.gameMode.Load() == uint32(config.GameModeSpectator) {
 		return status
 	}
-	s.foodTimer++
-	if s.foodTimer < playerFoodTickInterval {
-		return status
-	}
-	s.foodTimer = 0
 	difficulty := config.Difficulty(s.server.difficultyID())
-	if difficulty == config.DifficultyPeaceful {
-		// 和平难度：不饿死；naturalRegeneration 开启时每 4 秒恢复 1 点生命。
-		if s.server.rules.naturalRegeneration.Load() && s.health < s.maxHealthLocked() && s.health > 0 {
-			s.health++
-			status.changed = true
-		}
-		status.health, status.food, status.saturation = s.health, s.food, s.saturation
-		return status
-	}
+	oldHealth, oldFood, oldSaturation := s.health, s.food, s.saturation
+	s.drainExhaustionLocked(difficulty)
+
+	hurt := s.health > 0 && s.health < s.maxHealthLocked()
+	naturalRegeneration := s.server.rules.naturalRegeneration.Load()
 	switch {
-	case s.server.rules.naturalRegeneration.Load() && s.food >= playerRegenFoodThreshold && s.health < s.maxHealthLocked() && s.health > 0:
-		// 自然恢复：有饱食度时消耗饱食度（不消耗饥饿值），否则消耗饥饿值。
-		if s.saturation > 0 {
-			s.saturation = max(0, s.saturation-playerSaturationPerRegen)
-		} else {
-			s.exhaustion += playerExhaustionRegen
-			s.drainFoodLocked()
+	case naturalRegeneration && s.saturation > 0 && hurt && s.food >= maxPlayerFood:
+		// 原版快速恢复：食物值满且仍有饱食度。
+		s.foodTimer++
+		if s.foodTimer >= playerFastRegenInterval {
+			s.foodTimer = 0
+			amount := min(s.saturation, playerFastRegenSaturationCap)
+			s.health = min(s.maxHealthLocked(), s.health+amount/playerFastRegenSaturationCap)
+			s.exhaustion = min(s.exhaustion+amount, maxPlayerExhaustion)
 		}
-		s.health++
-		status.changed = true
-	case s.food <= 0 && s.health > 1 && (difficulty == config.DifficultyHard || s.health > 10 || difficulty == config.DifficultyNormal):
-		// 饥饿伤害：Easy 不伤害；Normal 在生命 >1 时伤害；Hard 一直伤害。
-		// gmcs 为保持死亡流程一致性，最低降到 1 点（不在这里直接触发死亡）。
-		s.health--
-		status.changed = true
-		if s.health < 1 {
-			s.health = 1
+	case naturalRegeneration && s.food >= playerRegenFoodThreshold && hurt:
+		s.foodTimer++
+		if s.foodTimer >= playerSlowRegenInterval {
+			s.foodTimer = 0
+			s.health = min(s.maxHealthLocked(), s.health+1)
+			s.exhaustion = min(s.exhaustion+playerExhaustionRegen, maxPlayerExhaustion)
 		}
+	case s.food <= 0:
+		s.foodTimer++
+		if s.foodTimer >= playerStarvationInterval {
+			s.foodTimer = 0
+			if s.health > 10 || difficulty == config.DifficultyHard ||
+				(difficulty == config.DifficultyNormal && s.health > 1) {
+				status.starvation = true
+			}
+		}
+	default:
+		s.foodTimer = 0
 	}
+
 	status.health, status.food, status.saturation = s.health, s.food, s.saturation
+	// exhaustion 变化本身不需要 UpdateHealth；客户端只显示生命/饥饿/饱食度。
+	status.changed = s.health != oldHealth || s.food != oldFood || s.saturation != oldSaturation
 	return status
 }
 

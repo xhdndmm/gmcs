@@ -72,10 +72,22 @@ const (
 	maxPlayerHealth  = 20
 	maxPlayerFood    = 20
 	playerSaturation = 5
-	// playerFoodTickInterval 是自然恢复/饥饿伤害的结算间隔（4 秒）。
+	// enderPearlCooldownTicks 是末影珍珠使用后的物品冷却（原版 20 tick）。
+	enderPearlCooldownTicks = 20
+	// playerFoodTickInterval 是饥饿系统计时器的保存上限（原版
+	// FoodData.tickTimer 的最大分支间隔为 80 tick）。
 	playerFoodTickInterval = 80
+	// playerFastRegenInterval 是饱食度 > 0 且饥饿值满时的快速恢复间隔
+	// （原版 FoodData.tick 的 tickTimer >= 10 分支）。
+	playerFastRegenInterval = 10
+	// playerSlowRegenInterval 是饥饿值 >= 18 时的慢速恢复间隔（原版 80 tick）。
+	playerSlowRegenInterval = 80
+	// playerStarvationInterval 是饥饿值为 0 时的饥饿伤害间隔（原版 80 tick）。
+	playerStarvationInterval = 80
 	// playerRegenFoodThreshold 是自然恢复所需的最低饥饿值（原版 18）。
 	playerRegenFoodThreshold = 18
+	// maxPlayerExhaustion 是疲劳度上限（原版 FoodData.addExhaustion 的 40.0）。
+	maxPlayerExhaustion = 40.0
 	// playerExhaustionPerFood 是每消耗 1 点饥饿值所需的疲劳度（原版 4.0）。
 	playerExhaustionPerFood = 4.0
 	// playerExhaustionSprint 是每格疾跑产生的疲劳度（原版 0.1）。
@@ -86,10 +98,11 @@ const (
 	playerExhaustionAttack = 0.1
 	// playerExhaustionDamage 是每次受伤产生的疲劳度（原版 0.1）。
 	playerExhaustionDamage = 0.1
-	// playerExhaustionRegen 是自然恢复 1 点生命消耗的疲劳度（原版 6.0）。
+	// playerExhaustionRegen 是慢速自然恢复 1 点生命消耗的疲劳度（原版 6.0）。
 	playerExhaustionRegen = 6.0
-	// playerSaturationPerRegen 是自然恢复 1 点生命优先消耗的饱食度。
-	playerSaturationPerRegen = 1.0
+	// playerFastRegenSaturationCap 是快速恢复单次最多消耗的饱食度
+	// （原版 Math.min(saturation, 6.0f)）。
+	playerFastRegenSaturationCap = 6.0
 
 	// spawnCheckInterval 是生成检查的间隔（tick，20 TPS 下为 5 秒）。
 	spawnCheckInterval = 100
@@ -975,6 +988,7 @@ func (s *Server) tick() {
 	s.tickPlayerGravity(players)
 	s.tickHunger(players)
 	s.tickPlayerEnvironment(players)
+	s.tickScoreboardCriteria(players)
 	s.tickPlayerEquipment(players)
 	s.tickSleep(players)
 	// 挖掘进度推进与 Block Changed Ack（原版 ServerPlayerGameMode.tick）。
@@ -1031,16 +1045,25 @@ func (s *Server) tickPortals(players []*session) {
 		if cooldown := player.portalCooldown.Load(); cooldown > 0 {
 			player.portalCooldown.Add(-1)
 		}
+		if cooldown := player.enderPearlCooldown.Load(); cooldown > 0 {
+			player.enderPearlCooldown.Add(-1)
+		}
 	}
 }
 
 // tickHunger 推进玩家的饥饿系统并把变化同步给客户端。
+// 饥饿伤害必须走 damagePlayer 的死亡/护甲/无敌帧流程，因此由 applyHungerTick
+// 只返回“本 tick 应受伤”，在释放 stateMu 后结算。
 func (s *Server) tickHunger(players []*session) {
 	for _, player := range players {
 		if !player.isJoined() {
 			continue
 		}
 		status := player.applyHungerTick()
+		if status.starvation {
+			s.damagePlayerWithMessage(player, 1, "starvation", 0, s.starveDamageTypeID, nil, "%s starved to death")
+			continue
+		}
 		if status.changed {
 			player.tryWrite(protocol.EncodeUpdateHealth(status.health, status.food, status.saturation))
 		}

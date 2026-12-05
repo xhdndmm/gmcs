@@ -1214,3 +1214,34 @@ func TestEndPlatformVanillaShape(t *testing.T) {
 		}
 	}
 }
+
+// TestStateProviderRandomizedPropertyDoesNotMutateSharedState 回归
+// randomized_property 直接把随机值写进共享 SurfaceBlock.Properties map 的
+// 数据竞争：连续两次采样必须各自返回独立的新值，且不能污染 provider 原值。
+func TestStateProviderRandomizedPropertyDoesNotMutateSharedState(t *testing.T) {
+	base := SurfaceBlock{
+		Name:       "minecraft:leaf_litter",
+		Properties: map[string]string{"facing": "north"},
+	}
+	provider := stateProvider{
+		entries:            []weightedState{{state: base, weight: 1}},
+		randomizedProperty: "segment_amount",
+		randomizedValues:   &intProvider{kind: "minecraft:uniform", minimum: 1, maximum: 4},
+	}
+	random := newLegacyRandom(7)
+	first := provider.sample(random)
+	second := provider.sample(random)
+	if first.Properties["segment_amount"] == "" || second.Properties["segment_amount"] == "" {
+		t.Fatalf("randomized property missing: first=%v second=%v", first.Properties, second.Properties)
+	}
+	if _, ok := base.Properties["segment_amount"]; ok {
+		t.Fatalf("provider state map was mutated: %v", base.Properties)
+	}
+	first.Properties["segment_amount"] = "9"
+	if second.Properties["segment_amount"] == "9" {
+		t.Fatal("samples share the same Properties map")
+	}
+	if provider.entries[0].state.Properties["segment_amount"] != "" {
+		t.Fatalf("provider entry mutated: %v", provider.entries[0].state.Properties)
+	}
+}

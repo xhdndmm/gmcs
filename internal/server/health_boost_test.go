@@ -65,7 +65,9 @@ func TestHungerTickWithHealthBoostDoesNotDeadlock(t *testing.T) {
 	player.stateMu.Lock()
 	player.health = maxPlayerHealth
 	player.food = maxPlayerFood
-	player.foodTimer = playerFoodTickInterval - 1
+	// 饱食度为 0 时走 FoodData.tick 的慢速恢复分支（每 80 tick +1）。
+	player.saturation = 0
+	player.foodTimer = playerSlowRegenInterval - 1
 	player.stateMu.Unlock()
 	status := player.applyHungerTick()
 	if !status.changed || status.health != maxPlayerHealth+1 {

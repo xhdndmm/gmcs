@@ -492,26 +492,13 @@ func floorDiv(value, divisor int) int {
 	return quotient
 }
 
-// blendedNoise 按节点缓存 BlendedNoise 实例（参数固定，随机源由种子派生）。
+// blendedNoise 返回节点对应的 BlendedNoise。实例由 NoiseRegistry 跨求值
+// 会话共享（完全只读），这里保留每会话的指针缓存以避免重复加锁。
 func (e *Evaluator) blendedNoise(node *Node) *BlendedNoise {
 	if noise, ok := e.blended[node]; ok {
 		return noise
 	}
-	// 解析时 xz_scale / y_scale 落在 XZScale / YScale，其余三项落在 Legacy[2..4]。
-	// 官方 NoiseRouterData 的 base_3d_noise 由 RandomState 的随机源派生；
-	// 主世界用 Xoroshiro，下界 legacy_random_source=true 时用 Legacy 源。
-	var noise *BlendedNoise
-	if e.noises.Legacy() {
-		noise = NewBlendedNoiseLegacy(
-			e.noises.FromHashOfLegacy("minecraft:terrain"),
-			node.XZScale, node.YScale, node.Legacy[2], node.Legacy[3], node.Legacy[4],
-		)
-	} else {
-		noise = NewBlendedNoise(
-			e.noises.FromHashOf("minecraft:terrain"),
-			node.XZScale, node.YScale, node.Legacy[2], node.Legacy[3], node.Legacy[4],
-		)
-	}
+	noise := e.noises.BlendedNoiseFor(node)
 	e.blended[node] = noise
 	return noise
 }

@@ -262,3 +262,75 @@ gmcs 的树木随机流。
 要塞的随机流和片段布局偏位。已移除这两处 mirror，并新增
 `TestJigsawStartsDoNotMirror`。村庄 bell 偏移与逐方块残差仍需重新参考对拍，
 当前不宣称 WG-03/04 完成。
+
+## 11. 2026-12-05 森林参考复跑与 FancyTrunkPlacer 挂点
+
+### 11.1 可复现参考世界
+
+新增 `scripts/gen-reference-world.sh`：从官方 1.21.11 服务端 zip 解压、写入
+`server.properties`、通过控制台 FIFO 执行 `forceload add`、`save-all flush`
+和 `stop`，生成 Anvil 参考世界。示例（森林窗口，种子 4321，区块 5..10 ×
+35..39）：
+
+```bash
+scripts/gen-reference-world.sh \
+    /path/to/mc-server-mojang-1.21.11.zip /tmp/mcref 4321 80 560 175 639
+```
+
+该参考世界保留完整地物/雕刻器，关闭结构（`GENERATE_STRUCTURES=true` 可保留）。
+
+### 11.2 森林窗口残差
+
+对区域文件 `r.0.1.mca` 的 4×4 窗口（区块 7..10 × 36..39）使用：
+
+```bash
+go build -o /tmp/vancmp ./tools/vancmp
+/tmp/vancmp -mca /tmp/mcref/Mojang-1.21.11/world/region/r.0.1.mca \
+  -seed 4321 -limit 100 -cx-min 7 -cx-max 10 -cz-min 36 -cz-max 39 \
+  -structures=false \
+  -only-block 'minecraft:oak_log,minecraft:oak_leaves,minecraft:birch_log,minecraft:birch_leaves'
+```
+
+结果：
+
+| 版本 | log/leaves 残差 |
+| --- | ---: |
+| `FancyTrunkPlacer` 挂点修正前 | 11,927 / 1,572,864 |
+| 挂点修正后 | 12,026 / 1,572,864 |
+
+该窗口与历史记录的“森林 4×4 4,399 / 1,572,864”不是同一组数据包/坐标，
+两个数字不能混用。逐区块差异显示官方与 gmcs 的树干位置在部分区块相差
+1–2 格，且 gmcs 在部分位置少生成 2–3 棵树；这说明剩余差异主要来自
+区域级 feature 合并顺序（gmcs 目前先独立执行 3×3 邻域再合并写入，官方在
+同一个 WorldGenRegion 上按 step/feature index 顺序实时写入）以及树木成功
+位置，而不是单纯树冠几何。
+
+### 11.3 FancyTrunkPlacer 挂点修正（源码依据）
+
+1.21.11 反编译的 `FancyTrunkPlacer` 中：
+
+```java
+int trunkHeight = height + 2;
+int trunkTop = pos.getY() + Mth.floor((double)trunkHeight * 0.618);
+int initialOffset = trunkHeight - 5;
+list.add(new FoliageCoords(pos.above(initialOffset), trunkTop));
+```
+
+gmcs 此前把首个树冠挂点写成 `pos.above(trunkTop)`，导致 fancy oak 主树冠
+整体上移 2–5 格。现已改为 `pos.above(trunkHeight - 5)`，branchBase 仍为
+`trunkTop`；分支绘制循环也按原版只跳过 `branchBase == attachment.y` 的坐标。
+
+### 11.4 `randomized_property` 数据竞争
+
+`stateProvider.sample` 的 `randomized_property`（例如 leaf_litter 的
+`segment_amount`）此前直接写共享配置 map，多个预生成 worker 会并发写同一
+map。现复制 map 后再写，并新增
+`TestStateProviderRandomizedPropertyDoesNotMutateSharedState`。该修复不改变
+单线程下的随机数消耗顺序，但消除了 `-race` 数据竞争与跨会话属性串值。
+
+### 11.5 结论
+
+- fancy oak 挂点已按 1.21.11 源码修正，但该森林窗口总残差没有下降；
+  不能宣称树木/森林已完成。
+- 下一步应优先实现区域级 feature 执行（同一 WorldGenRegion 上按 step/index
+  实时写入），再复跑本窗口；单棵树的树冠 golden 需要独立的 Java oracle。

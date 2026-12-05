@@ -2468,6 +2468,52 @@ BenchmarkWritePacketWithCompression   69.4–69.6 µs/op     863 MB/s         3 
   `effects_test.go`、`density_test.go`、官方密度快照）覆盖；未新增逐客户端
   行为对比。
 
+### 3.68 共享 BlendedNoise 与随机属性 map 竞态修复（2026-12-05，实测）
+
+**改动**
+
+1. **跨求值会话共享 `BlendedNoise`**：`old_blended_noise` 的
+   `BlendedNoise` 只依赖世界种子、节点参数与
+   `minecraft:terrain` 派生随机流，构造后完全只读。此前每个 `Evaluator`
+   （每个 Router 会话一个）都按节点重新构造
+   `minLimit`/`maxLimit`/`main` 三棵 Perlin 树（16+16+8 个八度，
+   约 70 KB/节点）。3×3 邻域地物并行时会同时存在多个会话，49 区块冷预取
+   的 memory profile 中 `NewImprovedNoise` 占约 **29 MB**。现在由
+   `NoiseRegistry` 按 `*Node` 缓存只读实例，`Evaluator` 仍保留本地指针
+   缓存以避免每次采样加锁。
+
+2. **`randomized_property` 数据竞争**：`stateProvider.sample` 在
+   `randomized_property` 非空时直接写 `state.Properties[...]`，而该 map
+   来自共享的已解析配置。多个预生成 worker 会并发写同一 map，并且后续
+   放置会看到上一次的随机值。现改为复制 map 后再写；新增
+   `TestStateProviderRandomizedPropertyDoesNotMutateSharedState`。这不是
+   性能优化，但消除了 `-race` 下的潜在数据竞争与不可复现的装饰方块差异。
+
+**基准（`BenchmarkWorldPrefetch49`，`-benchtime=1x -count=3`）**
+
+该基准每次迭代都会重新构造生成器（在计时器外），因此内存数字包含地物/
+结构数据解析；49 区块生成路径本身的波动也较大。这里只把“共享 BlendedNoise
+减少了约 29 MB 的噪声构造分配”作为可归因结论。
+
+```text
+修改前：1,005–1,019 ms/49chunks   1,128–1,149 MB/op   5.214–5.227M allocs/op
+修改后：1,014–1,028 ms/49chunks   1,109–1,142 MB/op   5.200–5.236M allocs/op
+```
+
+修改后的 memory profile 中 `NewImprovedNoise` 不再出现在 top 分配列表；
+耗时差异落在噪声范围内，**不宣称吞吐提升**。`BenchmarkServerTick` 与
+`BenchmarkGenerateChunkWarm` 未观察到分配或耗时回归。
+
+**验证**
+
+- `go test -count=1 ./internal/server ./internal/world/vanilla
+  ./internal/world ./internal/protocol` 通过。
+- 全量 `go test -race -count=1 ./...` 通过（server 378.0 s、world 20.8 s、
+  vanilla 199.8 s，0 个 data race）。其中 `TestMerchantOpenTradeAndRestock`
+  暴露了测试直接调用容器处理器与断开路径 `closeContainer` 之间的
+  `session.openContainer` 竞争，已通过 `windowMu` 访问器修复。
+- 真实客户端渲染、2 小时 soak、100 次重连仍未执行。
+
 ## 4. 尚未覆盖
 
 - 真实多玩家并发负载（登录风暴、区块流式加载压测、实体密度压力）；

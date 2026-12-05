@@ -51,6 +51,11 @@ func TestHealthRegeneration(t *testing.T) {
 	if _, food, _ := player.healthStatus(); food < playerRegenFoodThreshold {
 		t.Fatalf("food = %d, want >= %d", food, playerRegenFoodThreshold)
 	}
+	// 固定走慢速恢复分支（FoodData.tick 的 foodLevel >= 18）：饱食度为 0。
+	player.stateMu.Lock()
+	player.saturation = 0
+	player.foodTimer = 0
+	player.stateMu.Unlock()
 
 	// 一个恢复周期后恢复 1 点。
 	for i := 0; i < playerFoodTickInterval; i++ {

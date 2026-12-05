@@ -37,9 +37,9 @@ import (
 //   - 经验修补：拾取经验时修复装备/物品栏中带 mending 的受损物品（每点经验 2 点耐久）；
 //   - 绑定诅咒：生存模式不能从盔甲槽取出；消失诅咒：死亡时不掉落。
 //
-// 未覆盖（docs/TODO.md 已记录）：横扫之刃、穿刺/引雷/忠诚等三叉戟附魔、
-// 深海探索者/迅捷潜行等移动属性（玩家移动由客户端负责）、经验修补在
-// 铁砧/砂轮之外的统计行为、附魔对生物装备的效果（gmcs 生物不穿戴装备）。
+// 未覆盖（docs/TODO.md 已记录）：激流、深海探索者/迅捷潜行等移动属性
+// （玩家移动由客户端负责）、经验修补在铁砧/砂轮之外的统计行为、
+// 附魔对生物装备的效果（gmcs 生物不穿戴装备）。
 
 // enchantIDs 是本次实现用到的附魔注册表 ID（首次使用时解析一次）。
 type enchantIDs struct {
@@ -71,6 +71,10 @@ type enchantIDs struct {
 	quickCharge          int32
 	multishot            int32
 	piercing             int32
+	loyalty              int32
+	channeling           int32
+	impaling             int32
+	riptide              int32
 }
 
 // enchants 返回附魔 ID 表；缺失条目返回 -1（调用方按“无此附魔”处理）。
@@ -111,6 +115,10 @@ var enchants = sync.OnceValue(func() enchantIDs {
 		quickCharge:          lookup("minecraft:quick_charge"),
 		multishot:            lookup("minecraft:multishot"),
 		piercing:             lookup("minecraft:piercing"),
+		loyalty:              lookup("minecraft:loyalty"),
+		channeling:           lookup("minecraft:channeling"),
+		impaling:             lookup("minecraft:impaling"),
+		riptide:              lookup("minecraft:riptide"),
 	}
 })
 

@@ -309,7 +309,7 @@ func (s *Server) tryOpenMerchant(player *session, targetID int32) bool {
 		return false
 	}
 	// 关闭玩家当前打开的其他窗口（同一时间只能有一个窗口）。
-	if player.openContainer != nil {
+	if player.connContainer() != nil {
 		s.closeContainer(player, false)
 	}
 	if player.getOpenCraft() != nil {
@@ -351,11 +351,11 @@ func (s *Server) tryOpenMerchant(player *session, targetID int32) bool {
 	}
 	container.viewers[player] = struct{}{}
 	container.slots[merchantResultSlot] = state.OutputFor(container.slots)
-	player.openContainer = container
+	player.setConnContainer(container)
 	player.windowID = player.nextWindowID()
 	player.windowState = 0
 	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, menuType, def.Title)); err != nil {
-		player.openContainer = nil
+		player.setConnContainer(nil)
 		return true
 	}
 	s.sendMerchantOffers(player, state)
@@ -365,7 +365,7 @@ func (s *Server) tryOpenMerchant(player *session, targetID int32) bool {
 
 // handleSelectTrade 处理客户端选择报价（Select Trade 包）。
 func (s *Server) handleSelectTrade(player *session, index int32) {
-	container := player.openContainer
+	container := player.connContainer()
 	if container == nil || container.merchant == nil {
 		return
 	}

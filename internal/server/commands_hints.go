@@ -130,13 +130,16 @@ func commandArguments(name string) []protocol.CommandArg {
 			lit("objectives", false,
 				lit("add", false, str("objective", false, str("criteria", true, str("display", true)))),
 				lit("remove", false, str("objective", true)),
-				lit("list", true)),
+				lit("list", true),
+				lit("setdisplay", false, str("slot", false, str("objective", true)))),
 			lit("players", false,
 				lit("set", false, entityAny(false, false, str("objective", false, intArg("score", -2147483648, 2147483647, true)))),
 				lit("add", false, entityAny(false, false, str("objective", false, intArg("score", -2147483648, 2147483647, true)))),
 				lit("remove", false, entityAny(false, false, str("objective", false, intArg("score", -2147483648, 2147483647, true)))),
 				lit("get", false, entityAny(false, false, str("objective", true))),
 				lit("reset", false, entityAny(false, false, str("objective", true))),
+				lit("operation", false, entityAny(false, false, str("objective", false,
+					str("operation", false, entityAny(false, false, str("source_objective", true)))))),
 				lit("list", true)),
 		}
 	case "execute":

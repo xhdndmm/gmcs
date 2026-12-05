@@ -78,3 +78,29 @@ func TestParseLoginAcknowledged(t *testing.T) {
 		t.Fatal("expected wrong packet ID to be rejected")
 	}
 }
+
+// TestReadStringAtRejectsInvalidOffset 回归公开解析器在越界/负 offset 上
+// 直接切片导致 panic 的问题；任何来自网络的数据都必须返回错误。
+func TestReadStringAtRejectsInvalidOffset(t *testing.T) {
+	for _, offset := range []int{-1, 2, 100} {
+		if _, _, err := readStringAt([]byte{0, 0}, offset); err == nil {
+			t.Fatalf("offset %d 未被拒绝", offset)
+		}
+	}
+	if _, _, err := DecodeInt32([]byte{0}, -1); err == nil {
+		t.Fatal("DecodeInt32 接受了负 offset")
+	}
+	if _, _, err := DecodeInt64([]byte{0}, -1); err == nil {
+		t.Fatal("DecodeInt64 接受了负 offset")
+	}
+	if _, err := SkipNBT([]byte{1, 2}, -1); err == nil {
+		t.Fatal("SkipNBT 接受了负 offset")
+	}
+	if _, _, err := decodeVarIntAt([]byte{0}, -1); err == nil {
+		t.Fatal("decodeVarIntAt 接受了负 offset")
+	}
+	invalid := []byte{1, 0xff}
+	if _, _, err := readStringAt(invalid, 0); err == nil {
+		t.Fatal("readStringAt 接受了非法 UTF-8")
+	}
+}

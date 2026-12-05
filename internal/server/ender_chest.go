@@ -97,7 +97,7 @@ func (b enderSlotBacking) Supported(int) bool { return true }
 // 由会话 goroutine 调用。
 func (s *Server) openEnderChest(player *session) {
 	// 关闭上一个窗口。
-	if player.openContainer != nil {
+	if player.connContainer() != nil {
 		s.closeContainer(player, false)
 	}
 	if player.getOpenCraft() != nil {

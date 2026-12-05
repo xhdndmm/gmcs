@@ -5,10 +5,13 @@
 package server
 
 import (
+	"math"
 	"testing"
+	"time"
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -60,17 +63,23 @@ func TestPeacefulRemovesHostileMobs(t *testing.T) {
 }
 
 func TestHungerDifficultyRules(t *testing.T) {
+	// 期望值对应 1.21.11 FoodData.tick 的饥饿伤害分支：
+	//   health > 10 || difficulty == HARD || (health > 1 && difficulty == NORMAL)
+	// 其中和平难度不会因疲劳掉饥饿值；这里直接把 food 设为 0，只验证伤害规则。
 	cases := []struct {
 		name       string
 		difficulty config.Difficulty
 		health     float32
 		wantHealth float32
+		wantDead   bool
 	}{
-		{"peaceful heals", config.DifficultyPeaceful, 10, 11},
-		{"easy does not starve", config.DifficultyEasy, 10, 10},
-		{"normal starves above ten", config.DifficultyNormal, 11, 10},
-		{"normal starves at ten", config.DifficultyNormal, 10, 9},
-		{"hard starves above one", config.DifficultyHard, 2, 1},
+		{"peaceful does not starve", config.DifficultyPeaceful, 10, 10, false},
+		{"easy does not starve", config.DifficultyEasy, 10, 10, false},
+		{"normal starves above ten", config.DifficultyNormal, 11, 10, false},
+		{"normal starves at ten", config.DifficultyNormal, 10, 9, false},
+		{"normal stops at one", config.DifficultyNormal, 1, 1, false},
+		{"hard starves above one", config.DifficultyHard, 2, 1, false},
+		{"hard starves to death at one", config.DifficultyHard, 1, 0, true},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -87,13 +96,119 @@ func TestHungerDifficultyRules(t *testing.T) {
 			player.health = tc.health
 			player.food = 0
 			player.saturation = 0
-			player.foodTimer = playerFoodTickInterval - 1
+			player.foodTimer = playerStarvationInterval - 1
 			player.stateMu.Unlock()
-			player.applyHungerTick()
+			instance.tickHunger([]*session{player})
 			health, _, _ := player.healthStatus()
 			if health != tc.wantHealth {
 				t.Fatalf("health = %v, want %v", health, tc.wantHealth)
 			}
+			if dead := player.dead.Load(); dead != tc.wantDead {
+				t.Fatalf("dead = %v, want %v", dead, tc.wantDead)
+			}
 		})
+	}
+}
+
+// TestHungerExhaustionDrainsOnePerTick 对应 FoodData.tick 的
+// "exhaustionLevel > 4 时每 tick 只扣 1 点饱食度/饥饿值"。
+func TestHungerExhaustionDrainsOnePerTick(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "Exhausted")
+	defer conn.Close()
+	player := findSession(t, instance, "Exhausted")
+
+	player.stateMu.Lock()
+	player.food = 20
+	player.saturation = 5
+	player.exhaustion = 10
+	player.foodTimer = 0
+	player.stateMu.Unlock()
+
+	player.applyHungerTick()
+	player.stateMu.Lock()
+	food, saturation, exhaustion := player.food, player.saturation, player.exhaustion
+	player.stateMu.Unlock()
+	if food != 20 || saturation != 4 || math.Abs(float64(exhaustion-6)) > 1e-6 {
+		t.Fatalf("first drain = food %d saturation %v exhaustion %v, want 20/4/6", food, saturation, exhaustion)
+	}
+
+	// 再经过一帧只会再扣 1 点饱食度，不会把剩余疲劳度一次性清零。
+	player.applyHungerTick()
+	player.stateMu.Lock()
+	food, saturation, exhaustion = player.food, player.saturation, player.exhaustion
+	player.stateMu.Unlock()
+	if food != 20 || saturation != 3 || math.Abs(float64(exhaustion-2)) > 1e-6 {
+		t.Fatalf("second drain = food %d saturation %v exhaustion %v, want 20/3/2", food, saturation, exhaustion)
+	}
+}
+
+// TestHungerFastRegeneration 对应 FoodData.tick 的快速恢复分支：
+// 食物值 20、饱食度 > 0 且受伤时每 10 tick 恢复 min(saturation, 6)/6 点。
+func TestHungerFastRegeneration(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "FastHealer")
+	defer conn.Close()
+	player := findSession(t, instance, "FastHealer")
+	player.stateMu.Lock()
+	player.health = 10
+	player.food = 20
+	player.saturation = 5
+	player.exhaustion = 0
+	player.foodTimer = 0
+	player.stateMu.Unlock()
+
+	for i := 0; i < playerFastRegenInterval; i++ {
+		player.applyHungerTick()
+	}
+	health, _, _ := player.healthStatus()
+	if math.Abs(float64(health-(10+5.0/6.0))) > 1e-4 {
+		t.Fatalf("health after fast regen = %v, want %v", health, 10+5.0/6.0)
+	}
+}
+
+// TestDamageTagBypassesEffectsAndInvulnerability 验证原版伤害标签：
+//   - bypasses_effects 的伤害（starve）不受抗性提升影响；
+//   - bypasses_invulnerability 的伤害无视受伤冷却。
+func TestDamageTagBypassesEffectsAndInvulnerability(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "DamageTags")
+	defer conn.Close()
+	player := findSession(t, instance, "DamageTags")
+
+	player.applyEffect(registry.MobEffectResistance, 200, 0, false)
+	player.stateMu.Lock()
+	player.health = 20
+	player.lastHurt = time.Time{}
+	player.stateMu.Unlock()
+
+	// starve 属于 bypasses_effects：抗性提升 1 级（-20%）不得减少伤害。
+	player.applyDamage(instance, 10, instance.starveDamageTypeID, time.Now())
+	health, _, _ := player.healthStatus()
+	if health != 10 {
+		t.Fatalf("starve damage with resistance = health %v, want 10", health)
+	}
+
+	// 同一帧内普通伤害会被无敌帧忽略。
+	player.applyDamage(instance, 4, instance.mobAttackDamageTypeID, time.Now())
+	health, _, _ = player.healthStatus()
+	if health != 10 {
+		t.Fatalf("damage during invulnerability = health %v, want 10", health)
+	}
+
+	// /kill 使用的 out_of_world 属于 bypasses_invulnerability，必须生效。
+	killType, ok := registry.SyncEntryID("minecraft:damage_type", "minecraft:out_of_world")
+	if !ok {
+		t.Fatal("missing out_of_world damage type")
+	}
+	player.applyDamage(instance, 100, killType, time.Now())
+	if !player.dead.Load() {
+		t.Fatal("out_of_world damage did not kill the player")
 	}
 }

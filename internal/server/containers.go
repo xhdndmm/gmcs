@@ -75,9 +75,13 @@ type containerState struct {
 	closed bool
 }
 
-// connContainer 返回会话当前打开的容器（由会话 goroutine 读写）。
+// connContainer 返回会话当前打开的容器。生产路径由会话 goroutine 串行
+// 读写；windowMu 为测试/关闭路径提供 happens-before 边。
 func (s *session) connContainer() *containerState {
-	return s.openContainer
+	s.windowMu.Lock()
+	container := s.openContainer
+	s.windowMu.Unlock()
+	return container
 }
 
 // findBlockEntityType 查询方块实体类型与菜单类型 ID。
@@ -169,7 +173,7 @@ func (s *Server) containerForState(state uint16) (*containerDef, string, bool) {
 // 由会话 goroutine 调用。
 func (s *Server) openContainer(player *session, x, y, z int, def *containerDef, blockName string) {
 	// 关闭上一个窗口（原版同一时间只允许一个容器窗口）。
-	if player.openContainer != nil {
+	if player.connContainer() != nil {
 		s.closeContainer(player, false)
 	}
 	if player.getOpenCraft() != nil {
@@ -234,7 +238,7 @@ func (s *Server) openContainer(player *session, x, y, z int, def *containerDef, 
 			container.slots = container.brewing.slots[:]
 		}
 	}
-	player.openContainer = container
+	player.setConnContainer(container)
 	player.windowID = player.nextWindowID()
 	player.windowState = 0
 
@@ -294,8 +298,8 @@ func (s *Server) registerViewer(dim world.Dimension, x, y, z int, def *container
 // 一次原子读。
 func (s *Server) closeWindowOutOfReach(player *session) {
 	switch {
-	case player.openContainer != nil:
-		container := player.openContainer
+	case player.connContainer() != nil:
+		container := player.connContainer()
 		if container.merchant != nil {
 			if !s.merchantStillValid(player, container.merchant) {
 				s.closeContainer(player, true)
@@ -355,16 +359,23 @@ func (s *Server) closeWindowOutOfReach(player *session) {
 	}
 }
 
+// setConnContainer 设置当前打开的原版容器窗口（受 windowMu 保护）。
+func (s *session) setConnContainer(container *containerState) {
+	s.windowMu.Lock()
+	s.openContainer = container
+	s.windowMu.Unlock()
+}
+
 // closeContainer 关闭玩家当前的容器窗口：退出观察者集合，最后一个观察者
 // 离开时把内容写回区块并移除服务器侧状态。sendClose 表示是否向客户端发送
 // Close Container（客户端主动关闭时为 false）。
 // 由会话 goroutine 调用。
 func (s *Server) closeContainer(player *session, sendClose bool) {
-	container := player.openContainer
+	container := player.connContainer()
 	if container == nil {
 		return
 	}
-	player.openContainer = nil
+	player.setConnContainer(nil)
 	s.releaseCursor(player)
 	player.drag = nil
 	windowID := player.windowID
@@ -463,7 +474,7 @@ func (s *Server) destroyContainer(dim world.Dimension, breaker *session, x, y, z
 			}
 			viewer.tryWrite(protocol.EncodeContainerClose(viewer.windowID))
 		}
-		if breaker != nil && breaker.openContainer == container {
+		if breaker != nil && breaker.connContainer() == container {
 			s.closeContainer(breaker, true)
 		}
 		s.broadcastContainerAction(container, false, nil)
@@ -806,8 +817,8 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		}
 		backing = lecternSlotBacking{state: state}
 		windowID = player.windowID
-	case player.openContainer != nil && click.WindowID == player.windowID:
-		container := player.openContainer
+	case player.connContainer() != nil && click.WindowID == player.windowID:
+		container := player.connContainer()
 		// 容器方块已被破坏：清理窗口状态（内容已掉落）。
 		container.mu.Lock()
 		closed := container.closed

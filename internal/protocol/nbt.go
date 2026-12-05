@@ -78,7 +78,7 @@ func skipNBT(data []byte, offset, depth int) (int, error) {
 	if depth > maxNBTDepth {
 		return offset, errNBTTooDeep
 	}
-	if offset >= len(data) {
+	if offset < 0 || offset >= len(data) {
 		return offset, errNBTTruncated
 	}
 	tag := data[offset]

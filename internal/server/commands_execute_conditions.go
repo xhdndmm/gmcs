@@ -56,6 +56,53 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 			return false, false, resolveErr
 		}
 		return (len(entities) > 0) != negate, true, nil
+	case "data":
+		// if data entity <目标> <路径> | if data block <x> <y> <z> <路径>
+		if len(tokens) < 3 {
+			return false, false, fmt.Errorf("用法：/execute if|unless data <entity|block> ...")
+		}
+		switch strings.ToLower(tokens[2]) {
+		case "entity":
+			if len(tokens) < 5 {
+				return false, false, fmt.Errorf("用法：/execute if|unless data entity <目标> <路径>")
+			}
+			entities, resolveErr := s.resolveCommandEntitiesFrom(actor, source, tokens[3])
+			if resolveErr != nil {
+				if strings.Contains(resolveErr.Error(), "没有匹配的目标") {
+					return negate, true, nil
+				}
+				return false, false, resolveErr
+			}
+			if len(entities) == 0 {
+				return negate, true, nil
+			}
+			if _, _, pathErr := selectCommandData(commandEntityData(entities[0]), tokens[4]); pathErr != nil {
+				return negate, true, nil
+			}
+			return !negate, true, nil
+		case "block":
+			if len(tokens) < 7 {
+				return false, false, fmt.Errorf("用法：/execute if|unless data block <x> <y> <z> <路径>")
+			}
+			x, y, z, parseErr := parseCommandPositionFrom(source, tokens[3], tokens[4], tokens[5])
+			if parseErr != nil {
+				return false, false, fmt.Errorf("坐标无效：%w", parseErr)
+			}
+			w := s.worldFor(source.dim)
+			if w == nil {
+				return false, false, fmt.Errorf("目标维度不可用")
+			}
+			entity, blockErr := w.BlockEntityAt(int(x), int(y), int(z))
+			if blockErr != nil {
+				return false, false, fmt.Errorf("读取方块实体失败：%w", blockErr)
+			}
+			if _, _, pathErr := selectCommandData(blockEntityData(entity), tokens[6]); pathErr != nil {
+				return negate, true, nil
+			}
+			return !negate, true, nil
+		default:
+			return false, false, fmt.Errorf("用法：/execute if|unless data <entity|block> ...")
+		}
 	case "score":
 		// if score <target> <objective> <op> <target> <objective>
 		if len(tokens) < 7 {
@@ -131,8 +178,25 @@ func (s *Server) parseExecuteCondition(actor *session, source commandSource, tok
 		matched, _, err := s.executeCondition(actor, source, tokens[:7], negate)
 		return matched, 7, err
 	case "data":
-		// data 条件需要完整 NBT 路径语义；此处明确拒绝而不是静默成功。
-		return false, 0, fmt.Errorf("execute if data 暂未支持")
+		if len(tokens) < 4 {
+			return false, 0, fmt.Errorf("用法：/execute if|unless data <entity|block> ...")
+		}
+		switch strings.ToLower(tokens[2]) {
+		case "entity":
+			if len(tokens) < 5 {
+				return false, 0, fmt.Errorf("用法：/execute if|unless data entity <目标> <路径>")
+			}
+			matched, _, err := s.executeCondition(actor, source, tokens[:5], negate)
+			return matched, 5, err
+		case "block":
+			if len(tokens) < 7 {
+				return false, 0, fmt.Errorf("用法：/execute if|unless data block <x> <y> <z> <路径>")
+			}
+			matched, _, err := s.executeCondition(actor, source, tokens[:7], negate)
+			return matched, 7, err
+		default:
+			return false, 0, fmt.Errorf("用法：/execute if|unless data <entity|block> ...")
+		}
 	}
 	return false, 0, fmt.Errorf("不支持的 execute 条件：%s", tokens[1])
 }

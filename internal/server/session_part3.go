@@ -559,7 +559,7 @@ func (s *session) playReadLoop() {
 			if err != nil {
 				continue
 			}
-			if s.openContainer != nil && windowID == s.windowID {
+			if s.connContainer() != nil && windowID == s.windowID {
 				s.server.closeContainer(s, false)
 			}
 			if s.getOpenCraft() != nil && windowID == s.windowID {

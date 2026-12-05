@@ -21,7 +21,8 @@ import (
 //	/data get block <x> <y> <z> [路径]
 //
 // 输出为简化的 SNBT 文本。支持直接字段名以及 Pos/Items 的数字下标；
-// merge/modify/remove 暂未实现。
+// entity 的 merge/modify/remove 常用字段子集见 commands_data_mutate.go，
+// block 的写路径仍未实现。
 func (s *Server) handleDataCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) >= 1 && s.handleDataMutation(player, source, fields) {

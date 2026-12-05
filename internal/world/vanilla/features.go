@@ -216,10 +216,15 @@ func (p stateProvider) sample(random *legacyRandom) SurfaceBlock {
 		value -= entry.weight
 	}
 	if p.randomizedProperty != "" && p.randomizedValues != nil {
-		if state.Properties == nil {
-			state.Properties = make(map[string]string)
+		// p.entries 的 SurfaceBlock 在多个 Router 会话之间共享（只读）。
+		// 随机属性必须写入副本，否则会数据竞争，且后续放置会看到上一次
+		// 随机值。setLeafDistance 采用同样的复制策略。
+		properties := make(map[string]string, len(state.Properties)+1)
+		for key, value := range state.Properties {
+			properties[key] = value
 		}
-		state.Properties[p.randomizedProperty] = strconv.Itoa(p.randomizedValues.sample(random))
+		properties[p.randomizedProperty] = strconv.Itoa(p.randomizedValues.sample(random))
+		state.Properties = properties
 	}
 	return state
 }

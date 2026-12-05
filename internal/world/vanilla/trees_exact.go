@@ -96,8 +96,14 @@ func (r *Router) placeFancyTree(chunk *GeneratedChunk, random *legacyRandom, con
 	if clusterCount < 1 {
 		clusterCount = 1
 	}
+	// 原版 FancyTrunkPlacer 的首个树冠挂点是 pos.above(trunkHeight-5)，
+	// branchBase 才是树干顶端 y+floor(trunkHeight*0.618)。此前把挂点也
+	// 写成 trunk top，fancy oak 的主树冠整体上移了 2–5 格。
 	coords := make([]treeFoliageCoords, 0, 16)
-	coords = append(coords, treeFoliageCoords{attachment: treeAttachment{x: x, y: top, z: z}, branchBase: top})
+	coords = append(coords, treeFoliageCoords{
+		attachment: treeAttachment{x: x, y: y + trunkHeight - 5, z: z},
+		branchBase: top,
+	})
 	for current := trunkHeight - 5; current >= 0; current-- {
 		shape := fancyTreeShape(trunkHeight, current)
 		if shape < 0 {
@@ -128,7 +134,8 @@ func (r *Router) placeFancyTree(chunk *GeneratedChunk, random *legacyRandom, con
 	}
 	_ = r.fancyLimb(chunk, configuration, random, [3]int{x, y, z}, [3]int{x, top, z}, true)
 	for _, coordinate := range coords {
-		if coordinate.attachment.x == x && coordinate.attachment.y == top && coordinate.attachment.z == z {
+		// 原版跳过 branchBase 与挂点完全相同的坐标（初始挂点通常不同）。
+		if coordinate.branchBase == coordinate.attachment.y && x == coordinate.attachment.x && z == coordinate.attachment.z {
 			continue
 		}
 		if !fancyTrimBranches(trunkHeight, coordinate.branchBase-y) {

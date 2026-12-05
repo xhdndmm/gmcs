@@ -148,7 +148,7 @@ func isEnchantingTableState(state uint16) bool {
 // openEnchanting 打开附魔台窗口（右键附魔台）。由会话 goroutine 调用。
 func (s *Server) openEnchanting(player *session, x, y, z int) {
 	// 关闭上一个窗口（原版同一时间只允许一个活动窗口）。
-	if player.openContainer != nil {
+	if player.connContainer() != nil {
 		s.closeContainer(player, false)
 	}
 	if player.getOpenCraft() != nil {

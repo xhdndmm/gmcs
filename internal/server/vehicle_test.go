@@ -136,7 +136,7 @@ func TestChestBoatContainer(t *testing.T) {
 	if !instance.tryOpenVehicleContainer(player, v.ID) {
 		t.Fatal("箱子船库存未打开")
 	}
-	if player.openContainer == nil || player.openContainer.vehicle != v {
+	if player.connContainer() == nil || player.connContainer().vehicle != v {
 		t.Fatal("箱子船窗口状态错误")
 	}
 	// 同一位置已有载具时不能再次叠加。
@@ -197,8 +197,8 @@ func TestChestMinecartContainer(t *testing.T) {
 	if !instance.tryOpenVehicleContainer(player, v.ID) {
 		t.Fatal("箱子矿车库存未打开")
 	}
-	if player.openContainer == nil || player.openContainer.def == nil || player.openContainer.def.Title != "Chest Minecart" {
-		t.Fatalf("箱子矿车窗口状态错误：%+v", player.openContainer)
+	if player.connContainer() == nil || player.connContainer().def == nil || player.connContainer().def.Title != "Chest Minecart" {
+		t.Fatalf("箱子矿车窗口状态错误：%+v", player.connContainer())
 	}
 }
 

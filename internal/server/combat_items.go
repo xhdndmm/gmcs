@@ -25,8 +25,7 @@ import (
 //     minecraft:bypasses_shield 标签的伤害时完全格挡，并按 1+floor(伤害)
 //     损耗盾牌耐久（不灭附魔可免除）；盾牌损坏时取消格挡。
 //
-// 已知限制（docs/TODO.md）：横扫之刃未实现；三叉戟附魔（忠诚/引雷/穿刺）
-// 未实现；盾牌方向只按水平视线判定。
+// 已知限制（docs/TODO.md）：三叉戟激流未实现；盾牌方向只按水平视线判定。
 
 const (
 	// bowFullCharge 是满蓄力时长（原版 20 tick = 1 秒）。
@@ -209,6 +208,18 @@ func (s *Server) firePlayerTrident(player *session) {
 	if projectile == nil {
 		return
 	}
+	loyalty := enchantLevel(trident, enchants().loyalty)
+	impaling := enchantLevel(trident, enchants().impaling)
+	channeling := enchantLevel(trident, enchants().channeling) > 0
+	s.entityMu.Lock()
+	projectile.Loyalty = loyalty
+	projectile.Impaling = impaling
+	projectile.Channeling = channeling
+	projectile.ItemStack = trident
+	if loyalty > 0 {
+		projectile.NoDrop = true
+	}
+	s.entityMu.Unlock()
 	s.consumeItemAt(player, slot)
 	s.broadcastToNearby(player.dimensionID(),
 		protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryPlayer, player.entityID, 1, 1, 0),

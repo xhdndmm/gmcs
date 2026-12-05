@@ -255,6 +255,8 @@ func TestPlayerIgnitesInFire(t *testing.T) {
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
 	instance, _ := joinServer(t, cfg, "BurningPlayer")
+	// 隔离自然恢复：满饥饿值的快速恢复（每 10 tick）会超过火焰伤害。
+	instance.rules.naturalRegeneration.Store(false)
 
 	baseX, floorY, baseZ := fluidBase(t, instance)
 	w := instance.testWorld()

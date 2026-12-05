@@ -1172,7 +1172,7 @@ var commandDescriptions = map[string]string{
 	"data":       "/data get entity|block <目标/坐标> [路径] — 读取实体/方块数据",
 	"locate":     "/locate biome <群系> — 查找附近群系",
 	"tag":        "/tag <目标> add|remove|list [标签] — 管理实体标签",
-	"scoreboard": "/scoreboard objectives|players ... — 管理记分项与分数",
+	"scoreboard": "/scoreboard objectives add|remove|list|setdisplay ... 或 /scoreboard players set|add|remove|operation|get|reset|list ... — 管理记分项与分数",
 	"clear":      "/clear [目标] [物品|*] [最大数量] — 清空物品栏或指定物品（支持选择器）",
 	"save-all":   "/save-all — 立即保存全部世界",
 }
@@ -1292,9 +1292,9 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		if current == 1 {
 			switch strings.ToLower(args[0]) {
 			case "objectives":
-				return word("add", "remove", "list")
+				return word("add", "remove", "list", "setdisplay")
 			case "players":
-				return word("set", "add", "remove", "get", "reset", "list")
+				return word("set", "add", "remove", "operation", "get", "reset", "list")
 			}
 		}
 	case "tag":
@@ -1323,10 +1323,18 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		}
 	case "execute":
 		if current == 0 {
-			return word("as", "at", "positioned", "rotated", "run")
+			return word("as", "at", "positioned", "rotated", "if", "unless", "run")
 		}
-		if current == 1 && (strings.EqualFold(args[0], "as") || strings.EqualFold(args[0], "at")) {
-			return targetNames()
+		if current == 1 {
+			if strings.EqualFold(args[0], "as") || strings.EqualFold(args[0], "at") {
+				return targetNames()
+			}
+			if strings.EqualFold(args[0], "if") || strings.EqualFold(args[0], "unless") {
+				return word("block", "entity", "score", "data")
+			}
+		}
+		if current == 2 && (strings.EqualFold(args[0], "if") || strings.EqualFold(args[0], "unless")) && strings.EqualFold(args[1], "data") {
+			return word("entity", "block")
 		}
 	case "gamemode":
 		if current == 0 {

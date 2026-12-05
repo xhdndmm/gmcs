@@ -241,6 +241,9 @@ func (s *Server) throwEnderPearl(player *session, slot int, stack item.Stack) {
 	if !s.arrowsEnabled || s.enderPearlTypeID == 0 {
 		return
 	}
+	if player.enderPearlCooldown.Load() > 0 {
+		return
+	}
 	x, y, z, yaw, pitch := player.playerPosition()
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180
@@ -260,4 +263,8 @@ func (s *Server) throwEnderPearl(player *session, slot int, stack item.Stack) {
 	projectile.NoDrop = true
 	s.entityMu.Unlock()
 	s.consumeItemAt(player, slot)
+	// 原版 use_cooldown 组件在物品使用后应用 20 tick 冷却（创造模式同样生效）；
+	// 客户端据此禁用快捷栏。
+	player.enderPearlCooldown.Store(enderPearlCooldownTicks)
+	player.tryWrite(protocol.EncodeSetCooldown("minecraft:ender_pearl", enderPearlCooldownTicks))
 }

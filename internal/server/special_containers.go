@@ -1024,7 +1024,7 @@ func (s *Server) cartographyResultClick(player *session, b cartographySlotBackin
 
 // closeAllWindows 关闭玩家当前可能打开的全部窗口（打开新窗口前调用）。
 func (s *Server) closeAllWindows(player *session) {
-	if player.openContainer != nil {
+	if player.connContainer() != nil {
 		s.closeContainer(player, false)
 	}
 	if player.getOpenCraft() != nil {

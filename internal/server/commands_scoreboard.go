@@ -153,11 +153,17 @@ func (s *Server) handleScoreboardObjectives(player *session, fields []string) {
 
 func (s *Server) handleScoreboardPlayers(player *session, source commandSource, fields []string) {
 	if len(fields) < 2 {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard players set|add|remove|get|reset|list ..."))
+		player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard players set|add|remove|operation|get|reset|list ..."))
 		return
 	}
 	action := strings.ToLower(fields[0])
 	switch action {
+	case "operation":
+		if len(fields) != 6 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard players operation <目标> <记分项> <操作> <来源> <来源记分项>"))
+			return
+		}
+		s.applyScoreboardOperation(player, source, fields[1], fields[2], fields[3], fields[4], fields[5])
 	case "set", "add", "remove":
 		if len(fields) != 4 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard players " + action + " <目标> <记分项> <分数>"))
@@ -247,7 +253,7 @@ func (s *Server) handleScoreboardPlayers(player *session, source commandSource, 
 		}
 		player.tryWrite(protocol.EncodeSystemChat("有分数的目标：" + strings.Join(names, ", ")))
 	default:
-		player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard players set|add|remove|get|reset|list ..."))
+		player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard players set|add|remove|operation|get|reset|list ..."))
 	}
 }
 
@@ -261,9 +267,15 @@ func (s *Server) applyScoreboardScore(player *session, source commandSource, tar
 	if s.objectives == nil {
 		s.objectives = make(map[string]*scoreboardObjective)
 	}
-	if _, ok := s.objectives[objective]; !ok {
+	targetObjective, ok := s.objectives[objective]
+	if !ok {
 		s.scoreboardMu.Unlock()
 		player.tryWrite(protocol.EncodeSystemChat("未知记分项：" + objective))
+		return
+	}
+	if autoScoreboardCriteria(targetObjective.criteria) {
+		s.scoreboardMu.Unlock()
+		player.tryWrite(protocol.EncodeSystemChat("该记分项由服务器自动更新，不能手动修改。"))
 		return
 	}
 	if s.scores == nil {
@@ -297,4 +309,133 @@ func (s *Server) applyScoreboardScore(player *session, source commandSource, tar
 		s.broadcastScoreboard(protocol.EncodeSetScore(update.name, objective, update.score))
 	}
 	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已更新 %d 个目标的 %s 分数。", len(entities), objective)))
+}
+
+// applyScoreboardOperation 实现 /scoreboard players operation，语义对照
+// 1.21.11 OperationArgument：= += -= *= /= %= < > ><。
+func (s *Server) applyScoreboardOperation(player *session, source commandSource, targetText, targetObjective, op, sourceText, sourceObjective string) {
+	targets, err := s.resolveCommandEntitiesFrom(player, source, targetText)
+	if err != nil || len(targets) == 0 {
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		} else {
+			player.tryWrite(protocol.EncodeSystemChat("没有匹配的目标。"))
+		}
+		return
+	}
+	sources, err := s.resolveCommandEntitiesFrom(player, source, sourceText)
+	if err != nil || len(sources) != 1 {
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		} else {
+			player.tryWrite(protocol.EncodeSystemChat("来源必须匹配单个实体。"))
+		}
+		return
+	}
+	op = strings.ToLower(strings.TrimSpace(op))
+	switch op {
+	case "=", "+=", "-=", "*=", "/=", "%=", "<", ">", "><":
+	default:
+		player.tryWrite(protocol.EncodeSystemChat("未知操作：" + op))
+		return
+	}
+
+	s.scoreboardMu.Lock()
+	targetObj, ok := s.objectives[targetObjective]
+	if !ok {
+		s.scoreboardMu.Unlock()
+		player.tryWrite(protocol.EncodeSystemChat("未知记分项：" + targetObjective))
+		return
+	}
+	if autoScoreboardCriteria(targetObj.criteria) {
+		s.scoreboardMu.Unlock()
+		player.tryWrite(protocol.EncodeSystemChat("该记分项由服务器自动更新，不能手动修改。"))
+		return
+	}
+	if _, ok := s.objectives[sourceObjective]; !ok {
+		s.scoreboardMu.Unlock()
+		player.tryWrite(protocol.EncodeSystemChat("未知记分项：" + sourceObjective))
+		return
+	}
+	if s.scores == nil {
+		s.scores = make(map[string]map[string]int32)
+	}
+	if s.scores[targetObjective] == nil {
+		s.scores[targetObjective] = make(map[string]int32)
+	}
+	if s.scores[sourceObjective] == nil {
+		s.scores[sourceObjective] = make(map[string]int32)
+	}
+	sourceName := sources[0].name
+	sourceScore := s.scores[sourceObjective][sourceName]
+	if (op == "/=" || op == "%=") && sourceScore == 0 {
+		s.scoreboardMu.Unlock()
+		player.tryWrite(protocol.EncodeSystemChat("不能除以零。"))
+		return
+	}
+	type update struct {
+		owner  string
+		score  int32
+		source bool
+	}
+	updates := make([]update, 0, len(targets))
+	for _, targetEntity := range targets {
+		current := s.scores[targetObjective][targetEntity.name]
+		var next int32
+		switch op {
+		case "=":
+			next = sourceScore
+		case "+=":
+			next = current + sourceScore
+		case "-=":
+			next = current - sourceScore
+		case "*=":
+			next = current * sourceScore
+		case "/=":
+			next = scoreboardFloorDiv(current, sourceScore)
+		case "%=":
+			next = scoreboardPositiveModulo(current, sourceScore)
+		case "<":
+			next = min(current, sourceScore)
+		case ">":
+			next = max(current, sourceScore)
+		case "><":
+			// 原版按 ScoreAccess 逐个目标交换；来源分数可能在不同目标间变化。
+			currentSource := s.scores[sourceObjective][sourceName]
+			s.scores[targetObjective][targetEntity.name] = currentSource
+			s.scores[sourceObjective][sourceName] = current
+			updates = append(updates, update{owner: targetEntity.name, score: currentSource})
+			if sourceName != targetEntity.name {
+				updates = append(updates, update{owner: sourceName, score: current, source: true})
+			}
+			continue
+		}
+		s.scores[targetObjective][targetEntity.name] = next
+		updates = append(updates, update{owner: targetEntity.name, score: next})
+	}
+	s.scoreboardMu.Unlock()
+	for _, entry := range updates {
+		objective := targetObjective
+		if entry.source {
+			objective = sourceObjective
+		}
+		s.broadcastScoreboard(protocol.EncodeSetScore(entry.owner, objective, entry.score))
+	}
+	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已对 %d 个目标执行 %s。", len(targets), op)))
+}
+
+func scoreboardFloorDiv(a, b int32) int32 {
+	q := a / b
+	if a%b != 0 && (a < 0) != (b < 0) {
+		q--
+	}
+	return q
+}
+
+func scoreboardPositiveModulo(a, b int32) int32 {
+	r := a % b
+	if r != 0 && (r < 0) != (b < 0) {
+		r += b
+	}
+	return r
 }

@@ -104,3 +104,32 @@ func BenchmarkBlendedNoiseValue(b *testing.B) {
 		i++
 	}
 }
+
+// TestBlendedNoiseSharedAcrossSessions 回归 3×3 邻域并发生成时每个 Router
+// 会话都重建一份 BlendedNoise 的内存放大问题：同一节点的只读实例必须由
+// NoiseRegistry 共享。
+func TestBlendedNoiseSharedAcrossSessions(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatalf("加载数据失败：%v", err)
+	}
+	raw, ok := data.Function("minecraft:overworld/base_3d_noise")
+	if !ok {
+		t.Fatal("缺少 minecraft:overworld/base_3d_noise")
+	}
+	node, problems := parseNode(data, "test", raw)
+	if len(problems) > 0 {
+		t.Fatalf("解析失败：%s", problems[0].String())
+	}
+	router := mustRouter(t, 1234)
+	first := router.NewSession()
+	second := router.NewSession()
+	a := first.evaluator.blendedNoise(node)
+	b := second.evaluator.blendedNoise(node)
+	if a != b {
+		t.Fatal("BlendedNoise 未跨求值会话共享")
+	}
+	if again := first.evaluator.blendedNoise(node); again != a {
+		t.Fatal("同一会话重复调用返回了不同实例")
+	}
+}

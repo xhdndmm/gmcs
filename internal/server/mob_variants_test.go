@@ -756,6 +756,8 @@ func TestPhantomFlyingAttack(t *testing.T) {
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
 	instance, _ := joinServer(t, cfg, "PhantomDive")
+	// 自然恢复会把幻翼的少量伤害回复掉，测试只验证攻击路径。
+	instance.rules.naturalRegeneration.Store(false)
 	player := findSession(t, instance, "PhantomDive")
 	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
 	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))

@@ -218,7 +218,7 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 // tryOpenVehicleContainer 打开箱子船/箱子矿车库存。其他载具返回 false，
 // 由骑乘逻辑处理。
 func (s *Server) tryOpenVehicleContainer(player *session, vehicleID int32) bool {
-	if player.openContainer != nil || player.getOpenCraft() != nil {
+	if player.connContainer() != nil || player.getOpenCraft() != nil {
 		return false
 	}
 	px, py, pz, _, _ := player.playerPosition()
@@ -241,12 +241,12 @@ func (s *Server) tryOpenVehicleContainer(player *session, vehicleID int32) bool 
 		container.def = &containerDef{MenuType: menu, Slots: len(container.slots), Title: title}
 	}
 	container.viewers[player] = struct{}{}
-	player.openContainer = container
+	player.setConnContainer(container)
 	player.windowID = player.nextWindowID()
 	player.windowState = 0
 	s.entityMu.Unlock()
 	if container.def == nil {
-		player.openContainer = nil
+		player.setConnContainer(nil)
 		return false
 	}
 	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, container.def.MenuType, container.def.Title)); err != nil {
