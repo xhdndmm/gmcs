@@ -134,6 +134,16 @@ vancmp -mca forestclean3/world/region/r.0.1.mca -seed 4321 \
 `random_selector`（默认橡木，另有倒木、桦木、fancy oak），当前差异主要
 集中在树木成功位置与 selector 分支，而不是单纯树冠方块属性。
 
+selector 诊断：
+
+```text
+正常随机 selector： 8,349
+强制默认橡木：      7,736
+```
+
+强制默认橡木虽然暂时降低残差，但不符合原版 selector 分支，不能采用；
+说明剩余残差同时包含位置和树型/分支差异。
+
 ## 4.1 地物过滤修复
 
 修复了 `Router.NewSession` 未复制 `featureAllow` /
@@ -177,6 +187,7 @@ piece，gmcs 只有 **20** 个，而且 20 个全部是街道。官方包含住�
 | --- | ---: | ---: |
 | 严格 AABB（当前） | 20 | 1,490 |
 | 允许 rigid 与 terrain_matching 重叠 | 37 | 1,511 |
+| 只检查直接父 piece | 512 | 2,044 |
 | 完全不做重叠检查 | 1,913 | 6,155 |
 | 不做重叠检查 + 174 上限 | 174 | 2,939 |
 
