@@ -110,6 +110,7 @@ func (s *Server) tickPlayerGravity(players []*session) {
 		}
 		newY := y + dy
 		player.setPlayerPosition(x, newY, z, yaw, pitch)
+		player.server.refreshPlayerPose(player)
 		player.server.broadcastPlayerMove(player)
 		player.physicsMu.Lock()
 		player.verticalVelocity = vy

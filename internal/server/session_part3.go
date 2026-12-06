@@ -598,6 +598,7 @@ func (s *session) playReadLoop() {
 				s.vehicleInput.Store(uint32(flags))
 				if flags&protocol.PlayerInputJump != 0 && s.airborne.Load() && s.wearingElytra() {
 					s.elytraGliding.Store(true)
+					s.server.refreshPlayerPose(s)
 				}
 				s.setSprinting(flags&protocol.PlayerInputSprint != 0)
 				if s.sneaking && s.mountedVehicle.Load() != 0 {

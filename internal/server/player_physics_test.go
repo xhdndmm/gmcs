@@ -106,3 +106,25 @@ func TestElytraKineticLandingDamage(t *testing.T) {
 		t.Fatalf("kinetic landing health = %v -> %v, want damage", before, after)
 	}
 }
+
+func TestPlayerPoseRefresh(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "PoseRefresh")
+	defer conn.Close()
+	player := findSession(t, instance, "PoseRefresh")
+	x, y, z, _, _ := player.playerPosition()
+	w := instance.testWorld()
+	w.SetBlock(int(x), int(y), int(z), world.WaterBlock)
+	player.setPlayerPosition(x, y, z, 0, 0)
+	instance.refreshPlayerPose(player)
+	if got := byte(player.poseState.Load() - 1); got != playerPoseSwimming {
+		t.Fatalf("water pose = %d, want swimming", got)
+	}
+	player.elytraGliding.Store(true)
+	instance.refreshPlayerPose(player)
+	if got := byte(player.poseState.Load() - 1); got != playerPoseFallFlying {
+		t.Fatalf("gliding pose = %d, want fall_flying", got)
+	}
+}

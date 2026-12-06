@@ -5,6 +5,8 @@
 package server
 
 import (
+	"math"
+
 	"gmcs/internal/protocol"
 	"gmcs/internal/world"
 )
@@ -16,8 +18,12 @@ const sleepNightTicks = 100
 
 // 玩家 Pose 元数据值（1.21.11 Pose 枚举协议序号）。
 const (
-	playerPoseStanding = 0
-	playerPoseSleeping = 2
+	playerPoseStanding   = 0
+	playerPoseFallFlying = 1
+	playerPoseSleeping   = 2
+	playerPoseSwimming   = 3
+	playerPoseSneaking   = 5
+	playerPoseCrawling   = 8
 )
 
 func playerPoseMetadata(entityID int32, pose byte) []byte {
@@ -30,6 +36,48 @@ func (s *Server) broadcastPlayerPose(player *session, pose byte) {
 	player.tryWrite(packet)
 	x, _, z, _, _ := player.playerPosition()
 	s.broadcastToNearby(player.dimensionID(), packet, x, z, s.playerSnapshot())
+}
+
+// setPlayerPose 仅在姿态变化时广播；姿态是实体元数据，客户端据此切换
+// 游泳/爬行/潜行/滑翔动画。
+func (s *Server) setPlayerPose(player *session, pose byte) {
+	if player == nil || player.poseState.Swap(uint32(pose+1)) == uint32(pose+1) {
+		return
+	}
+	s.broadcastPlayerPose(player, pose)
+}
+
+// refreshPlayerPose 根据当前移动状态推导姿态；只在移动/传送/入水路径调用。
+func (s *Server) refreshPlayerPose(player *session) {
+	if player == nil || player.isDead() {
+		return
+	}
+	w := player.playerWorld()
+	if w == nil {
+		return
+	}
+	x, y, z, _, _ := player.playerPosition()
+	pose := byte(playerPoseStanding)
+	switch {
+	case player.elytraGliding.Load():
+		pose = playerPoseFallFlying
+	case player.sneaking:
+		pose = playerPoseSneaking
+	case feetInWater(w, x, y, z):
+		pose = playerPoseSwimming
+	case !playerCrawlingSpace(w, x, y, z):
+		pose = playerPoseCrawling
+	}
+	s.setPlayerPose(player, pose)
+}
+
+// playerCrawlingSpace 报告玩家头部是否有足够净空；被方块压住时使用爬行姿态。
+func playerCrawlingSpace(w *world.World, x, y, z float64) bool {
+	by := int(math.Floor(y + 1.4))
+	return !w.Collides(world.Box{
+		MinX: x - 0.3, MinY: float64(by), MinZ: z - 0.3,
+		MaxX: x + 0.3, MaxY: float64(by) + 0.4, MaxZ: z + 0.3,
+	})
 }
 
 func (s *session) setSleeping(asleep bool) {

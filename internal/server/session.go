@@ -84,6 +84,8 @@ type session struct {
 	teleportSentAt  atomic.Int64
 	// elytraGliding 表示玩家已通过空中跳跃输入进入鞘翅滑翔。
 	elytraGliding atomic.Bool
+	// poseState 是当前已广播姿态 +1（0 表示尚未设置），用于去重。
+	poseState atomic.Uint32
 	// lastMoveYaw / lastMoveYawSet 记录上一次广播的偏航角（Float32bits），
 	// 用于跳过未变化的 Entity Head Rotation 包；广播可能来自读循环和
 	// 物理路径，使用原子值避免竞争。
@@ -585,6 +587,7 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	s.updateFallState(w, x, y, z)
 	s.addMovementExhaustion(math.Hypot(x-prevX, z-prevZ), y > prevY+0.5)
 	s.server.broadcastPlayerMove(s)
+	s.server.refreshPlayerPose(s)
 	s.updateChunks(x, z)
 	// 进入传送门方块时立即传送（带冷却防回环）。
 	s.server.checkPortalTravel(s)
@@ -645,7 +648,7 @@ func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool
 	case uint8(config.GameModeCreative), uint8(config.GameModeSpectator):
 		return true
 	}
-	if feetInWater(w, x, y, z) || feetInWater(w, prevX, prevY, z) {
+	if feetInWater(w, x, y, z) || feetInWater(w, prevX, prevY, z) || feetInBubbleColumn(w, x, y, z) {
 		s.airRise = 0
 		return true
 	}
@@ -776,6 +779,13 @@ func supportedAt(w *world.World, x, y, z float64) bool {
 // feetInWater 报告玩家脚部是否位于水中（任何等级；落水重置下落高度）。
 func feetInWater(w *world.World, x, y, z float64) bool {
 	return isWaterState(w.BlockAt(int(math.Floor(x)), int(math.Floor(y+0.1)), int(math.Floor(z))))
+}
+
+// feetInBubbleColumn 报告脚部是否位于气泡柱中；气泡柱可让玩家持续上升，
+// 不能按普通跳跃高度判飞行。
+func feetInBubbleColumn(w *world.World, x, y, z float64) bool {
+	name, ok := registry.BlockNameByState(w.BlockAt(int(math.Floor(x)), int(math.Floor(y+0.1)), int(math.Floor(z))))
+	return ok && name == "minecraft:bubble_column"
 }
 
 // noteTeleport 记录一个已发送、等待客户端确认的传送 ID。
