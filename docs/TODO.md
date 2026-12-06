@@ -1373,6 +1373,8 @@
 - [x] **`/data` 方块写路径**：`merge|modify|remove block` 支持容器 `Items`
       （set/append/merge、`Slot`/`id`/`count`）与 `LootTable`；实体路径继续
       支持 Tags/Health/FoodLevel/Saturation。测试：`TestDataBlockMutation`。
+- [x] **`/data entity` 位置/朝向**：`Pos`、`Rotation` 支持实体传送与朝向
+      同步；测试 `TestDataEntityPosAndRotation`。
 - [x] **记分项 modify 与队伍侧栏**：`/scoreboard objectives modify <obj>
       displayname|rendertype <value>`；`sidebar.team.<color>` 映射到官方
       DisplaySlot 3..18，并与 `command_state.json` 持久化。测试：
@@ -1424,8 +1426,8 @@
   残差在 FancyTrunkPlacer 挂点修正前为 **11,927 / 1,572,864**、修正后为
   **12,026 / 1,572,864**；不能与历史 4,399 的数字混用。该残差说明区域级
   feature 合并顺序仍是主要差异，单点几何修正不足以让它归零。
-- [x] 全量 `go test -race -count=1 ./...` 通过（server 378.1 s、world 20.6 s、
-  world/vanilla 199.3 s，0 个 data race）；`go vet ./...`、`gofmt`、
+- [x] 全量 `go test -race -count=1 ./...` 通过（server 378.2 s、world 21.5 s、
+  world/vanilla 200.8 s，0 个 data race）；`go vet ./...`、`gofmt`、
   `scripts/check_docs_links.py` 通过。
 - 未验证：真实客户端渲染、2 小时 soak、100 次重连仍未执行；森林/村庄结构
   残差未收敛到 0。
@@ -1926,8 +1928,8 @@ vancmp 参数：
 - [x] `/execute if|unless block|entity|score|data` 条件已接入；`data` 支持
       `entity <目标> <路径>` 与 `block <x> <y> <z> <路径>`，完整 Brigadier
       参数类型仍待。
-- [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation 与
-      方块容器 `Items`/`LootTable` 基础路径已接入
+- [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation/
+      Pos/Rotation 与方块容器 `Items`/`LootTable` 基础路径已接入
       （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；任意 NBT
       路径与物品组件仍未覆盖。
 - [ ] 命令参数不是完整 Brigadier：引号、目标选择器、部分参数类型、结构定位仍待补；
