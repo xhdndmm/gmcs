@@ -1749,9 +1749,14 @@ vancmp 参数：
       凋灵、末影龙、远古守卫者、幻翼、铁/雪傀儡均有实现与定向测试；
       原版逐行为对拍仍待（见 docs/AI.md 矩阵）。
 - [x] 幻翼失眠生成：连续 3 天未睡觉、夜间生成 1–2 只并在睡觉后重置。
-- [ ] 生物状态效果：药箭命中、跳跃提升、水下呼吸、缓慢对 AI 的影响
-- [ ] 状态效果粒子与客户端可见同步
-- [ ] 生物装备槽：马铠、狼铠、挽具（猪鞍已实现）
+- [x] 生物状态效果：药箭命中、跳跃提升、水下呼吸、缓慢对 AI 的影响
+      （`TestPotionEffectsApplyToMob`/`TestMobJumpBoostAllowsHigherStep`/
+      `TestMobWaterBreathingPreventsDrowning`/`TestMobMovementMultiplier`）。
+- [~] 状态效果包与客户端可见同步：Update/Remove Mob Effect 包已发送并有
+      布局测试；真实客户端粒子/HUD 仍待。
+- [x] 生物装备槽：马铠、狼铠、羊驼/商队羊驼地毯、猪鞍、快乐恶魂挽具
+      （`TestMobBodyEquipmentSlot`/`TestWolfArmorBodySlot`/
+      `TestLlamaCarpetBodySlot`）。
 - [ ] 繁殖/成长/求偶/幼年变体完整目标选择
 - [ ] 坐骑/乘客/载具与 AI 的互斥和清理路径
 

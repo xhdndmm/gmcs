@@ -93,3 +93,24 @@ func TestMobResistanceDamageMultiplier(t *testing.T) {
 		t.Fatalf("抗性 II 倍率 = %v, want 0.6", got)
 	}
 }
+
+// TestMobWaterBreathingPreventsDrowning 验证水下呼吸效果重置生物氧气，
+// 没有该效果时在水下会按周期受伤。
+func TestMobWaterBreathingPreventsDrowning(t *testing.T) {
+	instance := newHopperTestServer(t)
+	w := instance.testWorld()
+	m := &mob{Kind: mobZombie, Health: 20, Dim: world.DimensionOverworld, X: 8, Y: 64, Z: 8}
+	w.SetBlock(8, 65, 8, world.WaterBlock)
+	env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+	m.AirTicks = 0
+	instance.tickMobAir(w, m, &env)
+	if m.Health >= 20 {
+		t.Fatal("没有水下呼吸时未结算溺水伤害")
+	}
+	m.Health = 20
+	applyMobEffectInstance(&m.Effects, registry.MobEffectWaterBreathing, 200, 0)
+	instance.tickMobAir(w, m, &env)
+	if m.Health != 20 || m.AirTicks != 300 {
+		t.Fatalf("水下呼吸未阻止溺水：health=%v air=%d", m.Health, m.AirTicks)
+	}
+}

@@ -101,3 +101,21 @@ func TestWolfArmorBodySlot(t *testing.T) {
 		t.Fatal("wolf body equipment packet is empty")
 	}
 }
+
+// TestLlamaCarpetBodySlot 验证羊驼/商队羊驼允许地毯装备到 body 槽。
+func TestLlamaCarpetBodySlot(t *testing.T) {
+	carpet, err := item.FromName("minecraft:white_carpet", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []mobKind{mobLlama, mobTraderLlama} {
+		if !mobBodyEquipmentAllowed(kind, carpet) {
+			t.Fatalf("%v rejected llama carpet", kind)
+		}
+		m := &mob{ID: 93, Kind: kind, Health: 20}
+		m.Equipment[protocol.EquipmentBody] = carpet
+		if packet := mobEquipmentPacket(m); len(packet) == 0 {
+			t.Fatal("llama body equipment packet is empty")
+		}
+	}
+}
