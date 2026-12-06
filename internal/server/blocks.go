@@ -444,6 +444,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if !w.SetBlock(placeX, placeY, placeZ, state) {
 		return
 	}
+	if isOxidizableCopperState(state) {
+		s.registerCopperAt(dim, placeX, placeY, placeZ)
+	}
 	s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(state))
 	if name == tripwireName || name == tripwireHookName {
 		s.updateTripwireConnections(w, dim, [3]int{placeX, placeY, placeZ})

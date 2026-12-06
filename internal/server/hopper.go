@@ -292,6 +292,9 @@ func (s *Server) registerLoadedChunkBlocks() {
 			for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isFarmlandState) {
 				s.registerFarmland(loaded.dim, block[0], block[1], block[2])
 			}
+			for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isOxidizableCopperState) {
+				s.registerCopperAt(loaded.dim, block[0], block[1], block[2])
+			}
 		}
 	}
 }

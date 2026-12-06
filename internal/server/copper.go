@@ -54,6 +54,11 @@ func (s *Server) setCopperState(w *world.World, dim world.Dimension, x, y, z int
 	if !w.SetBlock(x, y, z, state) {
 		return false
 	}
+	if isOxidizableCopperState(state) {
+		s.registerCopperAt(dim, x, y, z)
+	} else {
+		s.unregisterCopperAt(dim, x, y, z)
+	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(state))
 	return true
 }

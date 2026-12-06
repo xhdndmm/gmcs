@@ -199,6 +199,14 @@ func (s *Server) dropFarmBlocksInChunks(dim world.Dimension, unloaded []world.Ch
 			delete(s.farmlands, key)
 		}
 	}
+	for key := range s.copperBlocks {
+		if key.dim != dim {
+			continue
+		}
+		if _, ok := keys[chunkKey{key.x >> 4, key.z >> 4}]; ok {
+			delete(s.copperBlocks, key)
+		}
+	}
 	s.farmMu.Unlock()
 }
 
@@ -216,6 +224,7 @@ func (s *Server) tickCrops() {
 	for _, key := range farmlands {
 		s.tickFarmlandAt(key)
 	}
+	s.tickCopper()
 }
 
 // appendFarmKeys 把注册表键复制到复用的临时切片（tick 单线程持有，
