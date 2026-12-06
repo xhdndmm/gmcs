@@ -7,10 +7,17 @@ package vanilla
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 
 	"gmcs/internal/registry"
 )
+
+func sortFeaturePositionsByY(positions []featurePosition) {
+	sort.SliceStable(positions, func(i, j int) bool {
+		return positions[i].y < positions[j].y
+	})
+}
 
 func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z, height int, leaves []featurePosition) {
 	for _, decorator := range configuration.decorators {
@@ -242,35 +249,62 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 				break
 			}
 		case "minecraft:beehive":
-			if len(leaves) == 0 || random.nextFloat() >= decorator.probability {
+			// 原版 BeehiveDecorator：每个树都无条件消耗一次 nextFloat；
+			// 命中概率后按 logs 的最低层确定 y，候选方向为 EAST/SOUTH/WEST，
+			// Util.shuffle 后选取第一个 air(pos) 且 air(pos.south()) 的位置。
+			if random.nextFloat() >= decorator.probability {
 				continue
 			}
-			for _, leaf := range leaves {
-				for _, dir := range [][3]int{{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}} {
-					tx, ty, tz := leaf.x+dir[0], leaf.y, leaf.z+dir[2]
-					if !chunk.InRange(tx, ty, tz) || !chunk.BlockAt(tx, ty, tz).IsAir() {
-						continue
-					}
-					facing := "north"
-					switch dir {
-					case [3]int{0, 0, 1}:
-						facing = "south"
-					case [3]int{-1, 0, 0}:
-						facing = "west"
-					case [3]int{1, 0, 0}:
-						facing = "east"
-					}
-					chunk.SetBlock(tx, ty, tz, SurfaceBlock{Name: "minecraft:bee_nest", Properties: map[string]string{"facing": facing, "honey_level": "0"}})
-					// 原版 BeehiveDecorator：2 + nextInt(2) 只蜜蜂，ticks_in_hive
-					// 取 nextInt(599)，min_ticks_in_hive = 600。
-					count := 2 + random.nextIntBounded(2)
-					bees := make([]GeneratedBee, count)
-					for index := range bees {
-						bees[index] = GeneratedBee{TicksInHive: random.nextIntBounded(599), MinTicksInHive: 600}
-					}
-					chunk.SetBlockEntity(tx, ty, tz, GeneratedBlockEntity{Type: "minecraft:bee_nest", Bees: bees})
-					return
+			logs := treeLogPositions(chunk, configuration, x, y, z, height)
+			if len(logs) == 0 {
+				continue
+			}
+			sortFeaturePositionsByY(logs)
+			lowestLogY := logs[0].y
+			highestLogY := logs[len(logs)-1].y
+			leavesForHive := append([]featurePosition(nil), leaves...)
+			sortFeaturePositionsByY(leavesForHive)
+			levelY := 0
+			if len(leavesForHive) > 0 {
+				levelY = maxInt(leavesForHive[0].y-1, lowestLogY+1)
+			} else {
+				levelY = minInt(lowestLogY+1+random.nextIntBounded(3), highestLogY)
+			}
+			candidates := make([]featurePosition, 0, len(logs)*3)
+			for _, log := range logs {
+				if log.y != levelY {
+					continue
 				}
+				for _, dir := range [][3]int{{1, 0, 0}, {0, 0, 1}, {-1, 0, 0}} {
+					candidates = append(candidates, featurePosition{x: log.x + dir[0], y: log.y, z: log.z + dir[2]})
+				}
+			}
+			if len(candidates) == 0 {
+				continue
+			}
+			for i := len(candidates) - 1; i > 0; i-- {
+				j := random.nextIntBounded(i + 1)
+				candidates[i], candidates[j] = candidates[j], candidates[i]
+			}
+			for _, candidate := range candidates {
+				if !chunk.InRange(candidate.x, candidate.y, candidate.z) ||
+					!chunk.InRange(candidate.x, candidate.y, candidate.z+1) {
+					continue
+				}
+				if !chunk.BlockAt(candidate.x, candidate.y, candidate.z).IsAir() ||
+					!chunk.BlockAt(candidate.x, candidate.y, candidate.z+1).IsAir() {
+					continue
+				}
+				chunk.SetBlock(candidate.x, candidate.y, candidate.z,
+					SurfaceBlock{Name: "minecraft:bee_nest", Properties: map[string]string{"facing": "south", "honey_level": "0"}})
+				count := 2 + random.nextIntBounded(2)
+				bees := make([]GeneratedBee, count)
+				for index := range bees {
+					bees[index] = GeneratedBee{TicksInHive: random.nextIntBounded(599), MinTicksInHive: 600}
+				}
+				chunk.SetBlockEntity(candidate.x, candidate.y, candidate.z,
+					GeneratedBlockEntity{Type: "minecraft:bee_nest", Bees: bees})
+				break
 			}
 		}
 	}

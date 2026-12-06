@@ -870,8 +870,12 @@ func TestCreakingHeartDecoratorReplacesInteriorLog(t *testing.T) {
 func TestBeehiveDecoratorWritesBees(t *testing.T) {
 	router := &Router{}
 	chunk := NewGeneratedChunk(0, 0, -64, 384)
+	trunk := SurfaceBlock{Name: "minecraft:oak_log"}
+	for y := 64; y <= 67; y++ {
+		chunk.SetBlock(8, y, 8, trunk)
+	}
 	configuration := treeConfiguration{
-		trunk:  SurfaceBlock{Name: "minecraft:oak_log"},
+		trunk:  trunk,
 		leaves: SurfaceBlock{Name: "minecraft:oak_leaves"},
 		decorators: []treeDecorator{{
 			kind:        "minecraft:beehive",
@@ -881,11 +885,21 @@ func TestBeehiveDecoratorWritesBees(t *testing.T) {
 	router.applyTreeDecorators(chunk, newLegacyRandom(7), configuration, 8, 64, 8, 4,
 		[]featurePosition{{x: 8, y: 68, z: 8}})
 
-	block := chunk.BlockAt(8, 68, 7)
-	if block.Name != "minecraft:bee_nest" {
-		t.Fatalf("期望在 (8,68,7) 放置 bee_nest，实际为 %q", block.Name)
+	var nest [3]int
+	found := false
+	chunk.ForEachBlock(func(x, y, z int, block SurfaceBlock) {
+		if block.Name == "minecraft:bee_nest" {
+			nest = [3]int{x, y, z}
+			found = true
+		}
+	})
+	if !found {
+		t.Fatal("beehive 装饰器没有放置 bee_nest")
 	}
-	entity, ok := chunk.BlockEntityAt(8, 68, 7)
+	if nest[1] != 67 {
+		t.Fatalf("bee_nest y = %d, want 67（最低树叶下方）", nest[1])
+	}
+	entity, ok := chunk.BlockEntityAt(nest[0], nest[1], nest[2])
 	if !ok || entity.Type != "minecraft:bee_nest" {
 		t.Fatalf("bee_nest 方块实体缺失：%+v ok=%v", entity, ok)
 	}

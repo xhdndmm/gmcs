@@ -253,3 +253,27 @@ func TestScoreboardObjectiveModifyAndTeamSlot(t *testing.T) {
 	}
 	buffer.Reset()
 }
+
+// TestDataEntityPosAndRotation 验证通过 /data 修改实体 Pos/Rotation。
+func TestDataEntityPosAndRotation(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, 8.5, 100, 9.5)
+	if zombie == nil {
+		t.Fatal("addMob returned nil")
+	}
+	instance.handleCommand(player, `/data modify entity @e[type=zombie,limit=1] Pos set [3.5,101.0,-2.5]`)
+	instance.entityMu.Lock()
+	x, y, z := zombie.X, zombie.Y, zombie.Z
+	instance.entityMu.Unlock()
+	if x != 3.5 || y != 101 || z != -2.5 {
+		t.Fatalf("position after Pos = (%v,%v,%v)", x, y, z)
+	}
+	instance.handleCommand(player, `/data modify entity @e[type=zombie,limit=1] Rotation set [90,15]`)
+	instance.entityMu.Lock()
+	yaw, pitch := zombie.Yaw, zombie.Pitch
+	instance.entityMu.Unlock()
+	if yaw != 90 || pitch != 15 {
+		t.Fatalf("rotation after Rotation = (%v,%v)", yaw, pitch)
+	}
+	buffer.Reset()
+}

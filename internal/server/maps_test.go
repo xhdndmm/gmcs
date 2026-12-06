@@ -187,7 +187,7 @@ func BenchmarkMapRender(b *testing.B) {
 	instance.mapMu.Unlock()
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		instance.mapMu.Lock()
 		instance.renderMapLocked(state)
 		instance.mapMu.Unlock()

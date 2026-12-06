@@ -6,6 +6,7 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -271,7 +272,8 @@ func parseCommandContainerItems(value string) ([]commandContainerItem, error) {
 		count := 1
 		if raw, ok := fields["count"]; ok {
 			count, err = parseCommandInt(raw)
-			if err != nil || count < 0 {
+			const maxContainerCount = 1<<31 - 1
+			if err != nil || count < 0 || count > maxContainerCount {
 				return nil, fmt.Errorf("Items 数量无效：%s", raw)
 			}
 		}
@@ -432,8 +434,42 @@ func (s *Server) setCommandEntityField(entity commandEntity, key, value, action 
 		entity.player.stateMu.Unlock()
 		entity.player.tryWrite(protocol.EncodeUpdateHealth(h, f, sat))
 		return nil
+	case "pos":
+		values, err := parseCommandFloatList(value, 3)
+		if err != nil {
+			return err
+		}
+		return s.teleportCommandEntity(entity, entity.dim, values[0], values[1], values[2], entity.yaw, entity.pitch)
+	case "rotation":
+		values, err := parseCommandFloatList(value, 2)
+		if err != nil {
+			return err
+		}
+		return s.teleportCommandEntity(entity, entity.dim, entity.x, entity.y, entity.z, float32(values[0]), float32(values[1]))
 	}
 	return fmt.Errorf("暂不支持的实体数据路径：%s", key)
+}
+
+// parseCommandFloatList 解析 /data 使用的 [a,b,...] 数值列表。
+func parseCommandFloatList(value string, want int) ([]float64, error) {
+	value = strings.TrimSpace(value)
+	if len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' {
+		return nil, fmt.Errorf("需要 [%d 个数值]", want)
+	}
+	parts := splitTopLevel(value[1:len(value)-1], ',')
+	if len(parts) != want {
+		return nil, fmt.Errorf("需要 %d 个数值", want)
+	}
+	out := make([]float64, want)
+	for i, part := range parts {
+		part = strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(part, "d"), "f"))
+		number, err := strconv.ParseFloat(part, 64)
+		if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
+			return nil, fmt.Errorf("数值无效：%s", part)
+		}
+		out[i] = number
+	}
+	return out, nil
 }
 
 func (s *Server) removeCommandEntityField(entity commandEntity, path string) error {
