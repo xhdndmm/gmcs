@@ -171,6 +171,25 @@ func NewBiomeSource(router *Router) (*BiomeSource, error) {
 		endCache: make(map[biomeKey]string),
 		end:      router.setting.Name == "minecraft:end",
 	}
+	// 下界五群系的 climate 使用 NormalNoise.createLegacyNetherBiome：
+	// 两个 PerlinNoise 共用一条顺序 LegacyRandomSource，而不是按
+	// octave 名字派生独立随机流。仅覆盖 temperature/vegetation，其他
+	// 下界噪声仍使用普通 legacy positional 流。
+	if router.setting.Name == "minecraft:nether" {
+		for _, name := range []string{"temperature", "vegetation"} {
+			node, ok := router.nodes[name]
+			if !ok || node.Noise == "" {
+				continue
+			}
+			params, ok := data.Noises[node.Noise]
+			if !ok {
+				continue
+			}
+			node.NoiseRef = NewNormalNoiseLegacyNether(
+				router.registry.legacyFactory.FromHashOf(node.Noise),
+				params.FirstOctave, params.Amplitudes)
+		}
+	}
 	source.tree = newBiomeTree(points)
 	return source, nil
 }

@@ -328,6 +328,44 @@ func NewNormalNoiseLegacySource(random *legacyRandom, firstOctave int, amplitude
 	return newNormalNoise(first, second, firstOctave, amplitudes)
 }
 
+// NewNormalNoiseLegacyNether 对应 NormalNoise.createLegacyNetherBiome：
+// 两个 PerlinNoise 共用一条顺序 LegacyRandomSource，而不是按 octave 名字
+// 派生独立随机流。下界的 temperature/vegetation 与噪声地形必须走这里。
+func NewNormalNoiseLegacyNether(random *legacyRandom, firstOctave int, amplitudes []float64) *NormalNoise {
+	first := newPerlinNoiseLegacySequential(random, firstOctave, amplitudes)
+	second := newPerlinNoiseLegacySequential(random, firstOctave, amplitudes)
+	return newNormalNoise(first, second, firstOctave, amplitudes)
+}
+
+// newPerlinNoiseLegacySequential 是 PerlinNoise.createLegacyForLegacyNetherBiome。
+func newPerlinNoiseLegacySequential(random *legacyRandom, firstOctave int, amplitudes []float64) *PerlinNoise {
+	size := len(amplitudes)
+	if size == 0 {
+		panic("vanilla: PerlinNoise 至少需要一个八度振幅")
+	}
+	perlin := &PerlinNoise{
+		amplitudes: append([]float64(nil), amplitudes...),
+		levels:     make([]*ImprovedNoise, size),
+	}
+	minOctave := -firstOctave
+	shared := NewImprovedNoiseLegacy(random)
+	if minOctave >= 0 && minOctave < size && amplitudes[minOctave] != 0 {
+		perlin.levels[minOctave] = shared
+	}
+	for i := minOctave - 1; i >= 0; i-- {
+		if i < size && amplitudes[i] != 0 {
+			perlin.levels[i] = NewImprovedNoiseLegacy(random)
+			continue
+		}
+		random.consumeCount(262)
+	}
+	if minOctave < size-1 {
+		panic("vanilla: PerlinNoise 暂不支持正八度")
+	}
+	perlin.initFactors(firstOctave)
+	return perlin
+}
+
 // NewPerlinNoiseLegacy 等价原版 PerlinNoise.createLegacy(RandomSource, int, DoubleList)
 // （混淆名 b）。这是世界生成实际使用的路径：每个非零振幅八度的 ImprovedNoise
 // 都从 forkPositional() 派生的独立随机流取数，按 "octave_<n>" 的 MD5 命名，
