@@ -10,6 +10,7 @@ import (
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -125,5 +126,27 @@ func TestItemPushedByWaterFlow(t *testing.T) {
 	}
 	if entity.X <= startX+0.1 {
 		t.Fatalf("水中掉落物 X = %v（起始 %v），未见向东漂移", entity.X, startX)
+	}
+}
+
+// TestFluidDestroysReplaceableBlockDropsItem 验证流动流体覆盖草/花等可替换
+// 方块时会生成对应掉落物，而不是让方块静默消失。
+func TestFluidDestroysReplaceableBlockDropsItem(t *testing.T) {
+	instance := newHopperTestServer(t)
+	w := instance.testWorld()
+	x, y, z := 12, 90, 12
+	w.SetBlock(x, y, z, world.StoneBlock)
+	grass := registry.BlockStateIDs["minecraft:short_grass"]
+	w.SetBlock(x, y+1, z, grass)
+	source, ok := fluidSourceState(waterBlockName)
+	if !ok {
+		t.Fatal("missing water source")
+	}
+	instance.fluidSpreadTo(w, world.DimensionOverworld, [3]int{x, y + 1, z}, grass, source)
+	instance.entityMu.Lock()
+	count := len(instance.items)
+	instance.entityMu.Unlock()
+	if count != 1 {
+		t.Fatalf("item entities = %d, want 1", count)
 	}
 }
