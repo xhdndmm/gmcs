@@ -280,6 +280,8 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 		s.tickPiston(w, key.dim, pos, state)
 	case name == tripwireName:
 		s.updateTripwireAt(w, key.dim, pos)
+	case name == "minecraft:detector_rail":
+		s.tickDetectorRail(w, key.dim, pos, state)
 	case isDispenserBlockName(name):
 		s.tickDispenser(w, key.dim, pos, state)
 	case name == fireBlockName || name == soulFireBlockName:
@@ -293,6 +295,17 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 			s.tickPressurePlate(w, key.dim, pos, state)
 		}
 	}
+}
+
+// tickDetectorRail 处理矿车离开后的探测铁轨脉冲结束。
+func (s *Server) tickDetectorRail(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	name, props, ok := registry.StateProps(state)
+	if !ok || name != "minecraft:detector_rail" || props["powered"] != "true" {
+		return
+	}
+	next := cloneProps(props)
+	next["powered"] = "false"
+	s.setRedstoneBlock(w, pos[0], pos[1], pos[2], name, next)
 }
 
 // tickButton 处理按钮到期：弹起并重算周边红石。
@@ -720,6 +733,8 @@ func (s *Server) refreshRedstoneConsumers(w *world.World, dim world.Dimension, p
 			s.refreshOpenable(w, dim, candidate, state)
 		case isHopperState(state):
 			s.refreshHopperEnabled(w, candidate, state)
+		case isRailState(state):
+			s.refreshRail(w, candidate, state)
 		}
 		if name, _, ok := registry.StateProps(state); ok && isDispenserBlockName(name) {
 			s.refreshDispenser(w, candidate, state)

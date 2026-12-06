@@ -230,6 +230,11 @@ func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir st
 	case name == daylightDetectorName:
 		power, _ := strconv.Atoi(props["power"])
 		return power
+	case name == "minecraft:detector_rail":
+		if props["powered"] == "true" {
+			return 15
+		}
+		return 0
 	case name == tripwireHookName:
 		if props["powered"] == "true" {
 			return 15

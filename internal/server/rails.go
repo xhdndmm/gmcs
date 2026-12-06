@@ -9,13 +9,19 @@ import (
 	"gmcs/internal/world"
 )
 
-// 铁轨自动连接。玩家放置/破坏铁轨时按相邻铁轨重新计算 shape；
-// 这里只处理水平直轨、四向弯轨和单方向坡道，完整原版 RailState
-// 的连接传播（多段坡道/交叉状态）仍是近似。
+// 铁轨自动连接与红石状态。水平/上下层坡道、弯轨、交叉与多段传播在
+// updateRailNeighbors 中递归重算；动力/激活铁轨响应红石，探测铁轨由
+// tickVehicles 的矿车脉冲驱动。
 
 func isRailBlockName(name string) bool {
 	return name == "minecraft:rail" || name == "minecraft:powered_rail" ||
 		name == "minecraft:detector_rail" || name == "minecraft:activator_rail"
+}
+
+// isRailState 报告方块状态是否为任意铁轨（供红石消费者分派）。
+func isRailState(state uint16) bool {
+	name, ok := registry.BlockNameByState(state)
+	return ok && isRailBlockName(name)
 }
 
 // railStateShape 返回铁轨状态的 shape 属性。
@@ -66,10 +72,11 @@ func railAt(w *world.World, x, y, z, dx, dz int) (uint16, string, bool) {
 	return state, name, true
 }
 
-// desiredRailShape 根据同层邻居与上方坡道邻居计算铁轨应使用的 shape。
+// desiredRailShape 根据同层邻居与上下层坡道邻居计算铁轨应使用的 shape。
 func desiredRailShape(w *world.World, x, y, z int) string {
 	connected := make(map[string]bool, 4)
 	above := make(map[string]bool, 4)
+	below := make(map[string]bool, 4)
 	for _, dir := range railDirections {
 		if _, _, ok := railAt(w, x, y, z, dir.dx, dir.dz); ok {
 			connected[dir.name] = true
@@ -77,6 +84,9 @@ func desiredRailShape(w *world.World, x, y, z int) string {
 		}
 		if _, _, ok := railAt(w, x, y+1, z, dir.dx, dir.dz); ok {
 			above[dir.name] = true
+		}
+		if _, _, ok := railAt(w, x, y-1, z, dir.dx, dir.dz); ok {
+			below[dir.name] = true
 		}
 	}
 	// 单方向高一层：该方向为坡道上升端。
@@ -91,6 +101,19 @@ func desiredRailShape(w *world.World, x, y, z int) string {
 	}
 	if above["west"] && !above["east"] {
 		return "ascending_west"
+	}
+	// 反向坡道：当前轨道比该方向邻居高，从邻居向上进入当前轨道。
+	if below["north"] && !below["south"] {
+		return "ascending_south"
+	}
+	if below["south"] && !below["north"] {
+		return "ascending_north"
+	}
+	if below["east"] && !below["west"] {
+		return "ascending_west"
+	}
+	if below["west"] && !below["east"] {
+		return "ascending_east"
 	}
 	n, s := connected["north"], connected["south"]
 	e, wst := connected["east"], connected["west"]
@@ -126,27 +149,79 @@ func (s *Server) railCanSurvive(w *world.World, x, y, z int) bool {
 
 // railPlacementState 返回玩家放置铁轨时应使用的状态。
 func (s *Server) railPlacementState(w *world.World, x, y, z int, name string, current uint16) uint16 {
-	return railStateWithShape(name, current, desiredRailShape(w, x, y, z))
+	state := railStateWithShape(name, current, desiredRailShape(w, x, y, z))
+	if name == "minecraft:powered_rail" || name == "minecraft:activator_rail" {
+		if s.bestNeighborSignal(w, [3]int{x, y, z}) > 0 ||
+			s.bestNeighborSignal(w, [3]int{x, y + 1, z}) > 0 {
+			if _, props, ok := registry.StateProps(state); ok {
+				next := cloneProps(props)
+				next["powered"] = "true"
+				if updated, ok := registry.BlockStateWithProps(name, next); ok {
+					state = updated
+				}
+			}
+		}
+	}
+	return state
 }
 
-// updateRailNeighbors 重算 (x,y,z) 四周同层铁轨的 shape；变化时广播方块更新。
+// refreshRail 按红石信号更新动力/激活铁轨的 powered；探测铁轨由矿车脉冲
+// 控制，不使用普通红石输入。
+func (s *Server) refreshRail(w *world.World, pos [3]int, state uint16) {
+	name, props, ok := registry.StateProps(state)
+	if !ok || (name != "minecraft:powered_rail" && name != "minecraft:activator_rail") {
+		return
+	}
+	powered := s.bestNeighborSignal(w, pos) > 0 || s.bestNeighborSignal(w, [3]int{pos[0], pos[1] + 1, pos[2]}) > 0
+	if (props["powered"] == "true") == powered {
+		return
+	}
+	next := cloneProps(props)
+	if powered {
+		next["powered"] = "true"
+	} else {
+		next["powered"] = "false"
+	}
+	s.setRedstoneBlock(w, pos[0], pos[1], pos[2], name, next)
+}
+
+// updateRailNeighbors 递归重算 (x,y,z) 附近铁轨的 shape，包括上下层
+// 坡道邻居；使用 visited 避免多段坡道/环路重复更新。
 func (s *Server) updateRailNeighbors(dim world.Dimension, w *world.World, x, y, z int) {
-	for _, dir := range railDirections {
-		nx, nz := x+dir.dx, z+dir.dz
-		state := w.BlockAt(nx, y, nz)
-		name, props, ok := registry.StateProps(state)
-		if !ok || !isRailBlockName(name) {
+	type railPos struct{ x, y, z int }
+	visited := make(map[railPos]bool)
+	queue := []railPos{{x, y, z}}
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		if visited[current] || len(visited) > 512 {
 			continue
 		}
-		shape := desiredRailShape(w, nx, y, nz)
-		if props["shape"] == shape {
-			continue
+		visited[current] = true
+		for _, dx := range []int{-1, 0, 1} {
+			for _, dy := range []int{-1, 0, 1} {
+				for _, dz := range []int{-1, 0, 1} {
+					if dx == 0 && dy == 0 && dz == 0 {
+						continue
+					}
+					nx, ny, nz := current.x+dx, current.y+dy, current.z+dz
+					state := w.BlockAt(nx, ny, nz)
+					name, props, ok := registry.StateProps(state)
+					if !ok || !isRailBlockName(name) {
+						continue
+					}
+					shape := desiredRailShape(w, nx, ny, nz)
+					if props["shape"] != shape {
+						next := railStateWithShape(name, state, shape)
+						if next != state && w.SetBlock(nx, ny, nz, next) {
+							s.broadcastBlockUpdate(dim, nx, ny, nz, int32(next))
+						}
+					}
+					queue = append(queue, railPos{nx, ny, nz})
+					s.refreshRail(w, [3]int{nx, ny, nz}, w.BlockAt(nx, ny, nz))
+				}
+			}
 		}
-		next := railStateWithShape(name, state, shape)
-		if next == state || !w.SetBlock(nx, y, nz, next) {
-			continue
-		}
-		s.broadcastBlockUpdate(dim, nx, y, nz, int32(next))
 	}
 }
 

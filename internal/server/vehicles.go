@@ -505,6 +505,7 @@ func (s *Server) handlePaddleBoat(player *session, entityID int32, left, right b
 type railInfo struct {
 	baseY   int
 	shape   string
+	name    string
 	powered bool
 }
 
@@ -518,6 +519,7 @@ func (s *Server) minecartRailAt(w *world.World, v *vehicle) (railInfo, bool) {
 	return railInfo{
 		baseY:   y,
 		shape:   props["shape"],
+		name:    name,
 		powered: props["powered"] == "true",
 	}, true
 }
@@ -667,14 +669,28 @@ func (s *Server) tickVehicles(players []*session) {
 		return
 	}
 	updates := s.tickScratch.vehicleUpdates[:0]
+	var activatorEjects []*session
+	type tntBlast struct {
+		dim     world.Dimension
+		x, y, z float64
+	}
+	var tntBlasts []tntBlast
 	defer func() { s.tickScratch.vehicleUpdates = updates }()
 	for _, v := range s.vehicles {
 		w := s.worldFor(v.Dim)
 		if w == nil {
 			continue
 		}
-		inWater := isWaterState(w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z))))
-		if v.Kind == vehicleBoat && inWater {
+		waterState := w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z)))
+		inWater := isWaterState(waterState)
+		waterName, _ := registry.BlockNameByState(waterState)
+		belowName := ""
+		if belowState := w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y))-1, int(math.Floor(v.Z))); true {
+			belowName, _ = registry.BlockNameByState(belowState)
+		}
+		inBubble := waterName == "minecraft:bubble_column"
+		onIce := strings.Contains(belowName, "ice")
+		if v.Kind == vehicleBoat && (inWater || inBubble || onIce) {
 			v.VelY = 0
 			// Player Input：bit0 前进、bit1 后退；划桨方向同时用于转向。
 			input := uint32(0)
@@ -699,10 +715,29 @@ func (s *Server) tickVehicles(players []*session) {
 				v.VelX *= scale
 				v.VelZ *= scale
 			}
-			v.X += v.VelX
-			v.Z += v.VelZ
-			v.VelX *= 0.9
-			v.VelZ *= 0.9
+			if inBubble {
+				v.VelY = 0.2
+				v.Y += v.VelY
+			} else {
+				v.VelY = 0
+			}
+			// 水/冰面均做逐轴碰撞，避免船穿过岸边方块。
+			dx := w.ClipMove(vehicleBox(v), 0, v.VelX)
+			v.X += dx
+			if dx != v.VelX {
+				v.VelX = 0
+			}
+			dz := w.ClipMove(vehicleBox(v), 2, v.VelZ)
+			v.Z += dz
+			if dz != v.VelZ {
+				v.VelZ = 0
+			}
+			friction := 0.9
+			if onIce {
+				friction = 0.98
+			}
+			v.VelX *= friction
+			v.VelZ *= friction
 			v.OnGround = true
 		} else if v.Kind == vehicleMinecart {
 			if rail, ok := s.minecartRailAt(w, v); ok {
@@ -719,6 +754,23 @@ func (s *Server) tickVehicles(players []*session) {
 				// 轨道形状约束：直轨吸到中心轴，坡道按进入位置抬升，
 				// 弯轨把速度转到另一轴，避免沿对角线漂出轨道。
 				applyRailVelocity(v, rail)
+				if rail.name == "minecraft:detector_rail" && !rail.powered {
+					if state := w.BlockAt(int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z))); isRailState(state) {
+						if name, props, ok := registry.StateProps(state); ok {
+							next := cloneProps(props)
+							next["powered"] = "true"
+							if updated, ok := registry.BlockStateWithProps(name, next); ok && w.SetBlock(int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z)), updated) {
+								s.broadcastBlockUpdate(v.Dim, int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z)), int32(updated))
+								s.scheduleRedstoneTick(v.Dim, [3]int{int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z))}, 20)
+							}
+						}
+					}
+				}
+				if v.ItemName == "minecraft:tnt_minecart" && rail.name == "minecraft:activator_rail" && rail.powered {
+					tntBlasts = append(tntBlasts, tntBlast{dim: v.Dim, x: v.X, y: v.Y, z: v.Z})
+					delete(s.vehicles, v.ID)
+					continue
+				}
 				if v.Passenger != nil {
 					if speed := math.Hypot(v.VelX, v.VelZ); speed > minecartMaxRiderSpeed {
 						scale := minecartMaxRiderSpeed / speed
@@ -757,11 +809,22 @@ func (s *Server) tickVehicles(players []*session) {
 				v.OnGround = false
 			}
 		}
+		if v.Kind == vehicleMinecart && v.Passenger != nil {
+			if rail, ok := s.minecartRailAt(w, v); ok && rail.name == "minecraft:activator_rail" && rail.powered {
+				activatorEjects = append(activatorEjects, v.Passenger)
+			}
+		}
 		if v.Passenger != nil {
 			updates = append(updates, vehicleUpdate{v: v, player: v.Passenger})
 		}
 	}
 	s.entityMu.Unlock()
+	for _, blast := range tntBlasts {
+		s.explode(blast.dim, blast.x, blast.y, blast.z, 4, 32, "TNT Minecart", false)
+	}
+	for _, player := range activatorEjects {
+		s.dismountVehicle(player)
+	}
 	for _, u := range updates {
 		u.player.setPlayerPosition(u.v.X, u.v.Y+vehicleSeatHeight, u.v.Z, u.v.Yaw, u.v.Pitch)
 		s.broadcastToNearby(u.v.Dim, protocol.EncodeEntityPositionSync(u.v.ID, u.v.X, u.v.Y, u.v.Z, u.v.VelX, u.v.VelY, u.v.VelZ, u.v.Yaw, u.v.Pitch, u.v.OnGround), u.v.X, u.v.Z, players)
