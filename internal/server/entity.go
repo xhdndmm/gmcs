@@ -869,6 +869,8 @@ type mob struct {
 	// TargetName 是当前玩家目标名；同一目标仍有效时保持，避免每 tick
 	// 在多个玩家之间抖动（原版 TargetGoal 的持续性）。
 	TargetName string
+	// LifeTicks 是唤魔者召唤的恼鬼剩余寿命（原版 Vex 约 60 秒）。
+	LifeTicks int
 	// FireTicks 是剩余着火 tick（原版 Entity.remainingFireTicks）：> 0 时每秒
 	// 受 1 点火焰伤害、入水清零，并通过实体共享标志 bit0 同步给客户端。
 	FireTicks int
@@ -1314,6 +1316,14 @@ func (s *Server) tickMobs(players []*session) {
 			continue
 		}
 
+		if m.LifeTicks > 0 {
+			m.LifeTicks--
+			if m.LifeTicks == 0 {
+				delete(s.mobs, id)
+				removals = append(removals, id)
+				continue
+			}
+		}
 		if m.HurtByTicks > 0 {
 			m.HurtByTicks--
 			if m.HurtByTicks == 0 {

@@ -429,3 +429,26 @@ func TestBeeFillsHive(t *testing.T) {
 		t.Fatalf("beehive honey = %q ok=%v, want 5", props["honey_level"], ok)
 	}
 }
+
+func TestVexLifetime(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "VexLife")
+	player := findSession(t, instance, "VexLife")
+	px, py, pz, _, _ := player.playerPosition()
+	vex := instance.addMob(world.DimensionOverworld, mobVex, px+4, py, pz)
+	if vex == nil || vex.LifeTicks != 1200 {
+		t.Fatalf("vex lifetime = %+v", vex)
+	}
+	instance.entityMu.Lock()
+	vex.LifeTicks = 1
+	instance.entityMu.Unlock()
+	instance.tick()
+	instance.entityMu.Lock()
+	_, exists := instance.mobs[vex.ID]
+	instance.entityMu.Unlock()
+	if exists {
+		t.Fatal("vex did not expire after LifeTicks")
+	}
+}

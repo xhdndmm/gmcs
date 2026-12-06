@@ -226,6 +226,8 @@ type mobRecord struct {
 	Sheared bool `json:"sheared,omitempty"`
 	// PandaVariant 是熊猫主基因（0–6）。
 	PandaVariant uint8 `json:"panda_variant,omitempty"`
+	// LifeTicks 是恼鬼等临时召唤生物的剩余寿命。
+	LifeTicks int `json:"life_ticks,omitempty"`
 	// Tamed/Sitting/Owner 是可驯服生物的持久化状态。
 	Tamed   bool   `json:"tamed,omitempty"`
 	Sitting bool   `json:"sitting,omitempty"`
@@ -382,6 +384,7 @@ func (s *Server) saveEntities() error {
 			Saddle:         m.Saddle,
 			Sheared:        m.Sheared,
 			PandaVariant:   m.PandaVariant,
+			LifeTicks:      m.LifeTicks,
 			Tamed:          m.Tamed,
 			Sitting:        m.Sitting,
 			Owner:          m.Owner,
@@ -621,6 +624,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		if kind == mobPanda {
 			m.PandaVariant = min(record.PandaVariant, 6)
+		}
+		if kind == mobVex {
+			m.LifeTicks = clampStoredInt(record.LifeTicks, 1, 1200)
 		}
 		if kind == mobPig {
 			m.Saddle = record.Saddle
