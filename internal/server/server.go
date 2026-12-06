@@ -167,6 +167,9 @@ type Server struct {
 	borderDamageBuffer  float64
 	borderWarningBlocks int32
 	borderWarningTime   int32
+	borderTargetHalf    float64
+	borderStep          float64
+	borderTicksLeft     int
 	// defaultGameMode 是新玩家的游戏模式。
 	defaultGameMode uint8
 	// difficulty/difficultyLockFlag 是世界难度与锁定标志（原版 Difficulty 序号）。

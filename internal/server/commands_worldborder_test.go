@@ -72,3 +72,27 @@ func TestWorldBorderDamage(t *testing.T) {
 		t.Fatalf("world border damage health = %v -> %v, want damage", before, after)
 	}
 }
+
+// TestWorldBorderTimedShrink 验证定时收缩在指定 tick 内线性改变服务端边界。
+func TestWorldBorderTimedShrink(t *testing.T) {
+	instance := newHopperTestServer(t)
+	instance.setWorldBorder(0, 0, 100)
+	packet := instance.setWorldBorderTimed(0, 0, 20, 20)
+	if len(packet) == 0 {
+		t.Fatal("timed world border packet is empty")
+	}
+	for i := 0; i < 10; i++ {
+		instance.tickWorldBorder()
+	}
+	_, _, half := instance.worldBorderSnapshot()
+	if half <= 10 || half >= 50 {
+		t.Fatalf("mid-shrink half = %v, want between 10 and 50", half)
+	}
+	for i := 0; i < 10; i++ {
+		instance.tickWorldBorder()
+	}
+	_, _, half = instance.worldBorderSnapshot()
+	if half != 10 {
+		t.Fatalf("final half = %v, want 10", half)
+	}
+}

@@ -29,8 +29,8 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 	}
 	switch fields[0] {
 	case "set", "add":
-		if len(fields) != 2 {
-			player.tryWrite(protocol.EncodeSystemChat("用法：/worldborder set|add <尺寸>"))
+		if len(fields) < 2 || len(fields) > 3 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/worldborder set|add <尺寸> [秒]"))
 			return
 		}
 		value, err := strconv.ParseFloat(fields[1], 64)
@@ -48,7 +48,17 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 		if size > 6.0e7 {
 			size = 6.0e7
 		}
-		s.broadcastWorldBorder(player, centerX, centerZ, size)
+		ticks := 0
+		if len(fields) == 3 {
+			seconds, err := strconv.ParseFloat(fields[2], 64)
+			if err != nil || seconds <= 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+				player.tryWrite(protocol.EncodeSystemChat("时间无效。"))
+				return
+			}
+			ticks = int(math.Ceil(seconds * 20))
+		}
+		packet := s.setWorldBorderTimed(centerX, centerZ, size, ticks)
+		s.broadcastWorldBorderPacket(player, packet)
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("世界边界尺寸已设置为 %.2f", size)))
 	case "damage":
 		if len(fields) != 3 || (fields[1] != "amount" && fields[1] != "buffer") {
@@ -112,9 +122,13 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 	}
 }
 
-// broadcastWorldBorder 更新边界状态、广播客户端包并持久化。
+// broadcastWorldBorder 立即更新边界状态、广播客户端包并持久化。
 func (s *Server) broadcastWorldBorder(player *session, centerX, centerZ, size float64) {
-	packet := s.setWorldBorder(centerX, centerZ, size)
+	s.broadcastWorldBorderPacket(player, s.setWorldBorder(centerX, centerZ, size))
+}
+
+// broadcastWorldBorderPacket 广播已构造的边界包并持久化当前状态。
+func (s *Server) broadcastWorldBorderPacket(player *session, packet []byte) {
 	for _, target := range s.playerSnapshot() {
 		if target != nil && target.isJoined() {
 			target.tryWrite(packet)

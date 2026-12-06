@@ -25,13 +25,51 @@ func (s *Server) worldBorderPacket(centerX, centerZ, size float64) []byte {
 	return protocol.EncodeInitializeWorldBorder(centerX, centerZ, size, size, 0, 29999984, warningBlocks, warningTime)
 }
 
-// setWorldBorder 更新世界边界并把客户端同步包返回给调用方广播。
+// setWorldBorder 立即更新世界边界并把客户端同步包返回给调用方广播。
 func (s *Server) setWorldBorder(centerX, centerZ, size float64) []byte {
 	half := size / 2
 	s.borderMu.Lock()
 	s.borderCenterX, s.borderCenterZ, s.borderHalfSize = centerX, centerZ, half
+	s.borderTargetHalf, s.borderStep, s.borderTicksLeft = 0, 0, 0
 	s.borderMu.Unlock()
 	return s.worldBorderPacket(centerX, centerZ, size)
+}
+
+// setWorldBorderTimed 在 ticks 个 tick 内线性收缩/扩展到 targetSize。
+// 返回一次带旧/新直径与速度的初始化包，客户端自行插值；服务端每 tick
+// 推进同一个半边长，保证碰撞与伤害使用当前值。
+func (s *Server) setWorldBorderTimed(centerX, centerZ, targetSize float64, ticks int) []byte {
+	if ticks <= 0 {
+		return s.setWorldBorder(centerX, centerZ, targetSize)
+	}
+	targetHalf := targetSize / 2
+	s.borderMu.Lock()
+	current := s.borderHalfSize
+	s.borderCenterX, s.borderCenterZ = centerX, centerZ
+	s.borderTargetHalf = targetHalf
+	s.borderTicksLeft = ticks
+	s.borderStep = (targetHalf - current) / float64(ticks)
+	currentSize := current * 2
+	warningBlocks, warningTime := s.borderWarningBlocks, s.borderWarningTime
+	s.borderMu.Unlock()
+	speed := int32(math.Ceil(math.Abs(targetSize-currentSize) / float64(ticks)))
+	return protocol.EncodeInitializeWorldBorder(centerX, centerZ, currentSize, targetSize, speed, 29999984, warningBlocks, warningTime)
+}
+
+// tickWorldBorder 推进正在收缩/扩展的世界边界。
+func (s *Server) tickWorldBorder() {
+	s.borderMu.Lock()
+	defer s.borderMu.Unlock()
+	if s.borderTicksLeft <= 0 {
+		return
+	}
+	s.borderTicksLeft--
+	if s.borderTicksLeft <= 0 {
+		s.borderHalfSize = s.borderTargetHalf
+		s.borderTargetHalf, s.borderStep = 0, 0
+		return
+	}
+	s.borderHalfSize += s.borderStep
 }
 
 // setWorldBorderSettings 更新伤害/警告参数。

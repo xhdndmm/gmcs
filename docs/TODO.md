@@ -1841,8 +1841,9 @@ vancmp 参数：
       （冒险模式 mayBuild 的完整物品组件语义仍待）。
 - [~] 世界边界、旁观模式、难度锁定等边角行为：`/difficulty` 运行时切换、
       Change Difficulty 广播与 `level.json` 持久化已接入；`/worldborder
-      get|set|add|center|damage|warning`、边界包广播、每秒边界伤害和
-      持久化已接入；动态收缩动画、旁观模式与难度锁定界面仍待。
+      get|set|add|center|damage|warning`、指定秒数线性收缩、边界包广播、
+      每秒边界伤害和持久化已接入；真实客户端收缩动画、旁观模式与难度
+      锁定界面仍待。
 
 ##### P3-2 性能与内存
 

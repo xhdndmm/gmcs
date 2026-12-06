@@ -1060,6 +1060,7 @@ func (s *Server) tick() {
 	s.tickXPOrbs(players)
 	s.tickHoppers()
 	s.tickComposters()
+	s.tickWorldBorder()
 	s.tickCrops()
 	s.tickWorldTime(players)
 	s.tickWeather(players)
