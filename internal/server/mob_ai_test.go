@@ -284,3 +284,32 @@ func TestBeePollinatesCrop(t *testing.T) {
 		t.Fatalf("wheat age after pollination = %d ok=%v, want 1", age, ok)
 	}
 }
+
+func TestZombieAttacksVillager(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "ZombiePrey")
+	instance.worldAge.Store(worldNightStart)
+	player := findSession(t, instance, "ZombiePrey")
+	px, py, pz, _, _ := player.playerPosition()
+	// 把玩家移远，让僵尸优先选择更近的村民。
+	player.setPlayerPosition(px+30, py, pz, 0, 0)
+	clearCorridor(instance, int(px), int(py)-1, int(pz), 3, 8)
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, px+2, py, pz)
+	villager := instance.addMob(world.DimensionOverworld, mobVillager, px+3, py, pz)
+	if zombie == nil || villager == nil {
+		t.Fatal("spawn zombie/villager failed")
+	}
+	before := villager.Health
+	for i := 0; i < 60; i++ {
+		instance.tick()
+		instance.entityMu.Lock()
+		health := villager.Health
+		instance.entityMu.Unlock()
+		if health < before {
+			return
+		}
+	}
+	t.Fatalf("zombie did not attack villager: health %v -> %v", before, villager.Health)
+}

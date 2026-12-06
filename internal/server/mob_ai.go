@@ -65,7 +65,7 @@ func (s *Server) nearestHostileMobNearLocked(source *mob, cx, cz, radius float64
 
 // tickWolfDefense 处理驯服狼的主人保护。返回 true 表示本 tick 已处理目标，
 // 调用方跳过普通玩家索敌。调用方必须持有 entityMu。
-func (s *Server) tickWolfDefense(w *world.World, m *mob, owner *session, stats mobStats, envs *[]mobEnvironment) bool {
+func (s *Server) tickWolfDefense(w *world.World, m *mob, owner *session, stats mobStats, envs *[]mobEnvironment) (bool, bool) {
 	ox, _, oz, _, _ := owner.playerPosition()
 	var target *mob
 	// 1) 主人最近被某个生物攻击：优先反击该生物（200 tick 仇恨窗口）。
@@ -82,7 +82,7 @@ func (s *Server) tickWolfDefense(w *world.World, m *mob, owner *session, stats m
 		target = s.nearestHostileMobNearLocked(m, ox, oz, 10)
 	}
 	if target == nil {
-		return false
+		return false, false
 	}
 	tx, ty, tz := target.X, target.Y, target.Z
 	distance := math.Hypot(tx-m.X, tz-m.Z)
@@ -97,10 +97,10 @@ func (s *Server) tickWolfDefense(w *world.World, m *mob, owner *session, stats m
 			s.damageMob(target, stats.damage, s.mobAttackDamageTypeID, &env)
 			*envs = append(*envs, env)
 		}
-	} else {
-		s.navigateMob(w, m, tx, ty, tz, stats.walkSpeed)
+	} else if s.navigateMob(w, m, tx, ty, tz, stats.walkSpeed) {
+		return true, true
 	}
-	return true
+	return true, false
 }
 
 // mobCategoryClass 是自然生成的类别配额；数值稳定用于测试/日志。
@@ -178,4 +178,72 @@ func (s *Server) alertPolarBearParentsLocked(baby *mob, attacker string) {
 			other.HurtByTicks = 200
 		}
 	}
+}
+
+// isZombiePrey 报告僵尸家族会主动攻击的非玩家生物。原版 Zombie 会攻击
+// 村民、流浪商人、铁傀儡与雪傀儡；这里不包含其他僵尸，避免同类内耗。
+func isZombiePrey(kind mobKind) bool {
+	switch kind {
+	case mobVillager, mobWanderingTrader, mobIronGolem, mobSnowGolem:
+		return true
+	}
+	return false
+}
+
+// nearestZombiePreyLocked 查找僵尸附近最近的村民/傀儡目标。调用方必须
+// 持有 entityMu。
+func (s *Server) nearestZombiePreyLocked(source *mob) *mob {
+	var best *mob
+	bestDistance := math.MaxFloat64
+	for _, candidate := range s.mobs {
+		if candidate == nil || candidate == source || candidate.Dead ||
+			candidate.Dim != source.Dim || !isZombiePrey(candidate.Kind) {
+			continue
+		}
+		distance := math.Hypot(candidate.X-source.X, candidate.Z-source.Z)
+		if distance <= sourceFollowRange(source) && distance < bestDistance {
+			best, bestDistance = candidate, distance
+		}
+	}
+	return best
+}
+
+// tickZombiePrey 处理僵尸对村民/傀儡的追击和近战；返回 true 表示本 tick
+// 已消耗目标（调用方跳过玩家目标分支）。调用方必须持有 entityMu。
+func (s *Server) tickZombiePrey(w *world.World, m *mob, stats mobStats, targets []mobTargetPlayer, envs *[]mobEnvironment) (bool, bool) {
+	if !zombieFamily(m.Kind) || m.Baby {
+		return false, false
+	}
+	prey := s.nearestZombiePreyLocked(m)
+	if prey == nil {
+		return false, false
+	}
+	// 若玩家明显更近，交给玩家目标分支；与原版多目标优先级近似。
+	for i := range targets {
+		target := &targets[i]
+		if !target.attackable || target.dim != m.Dim {
+			continue
+		}
+		if math.Hypot(target.x-m.X, target.z-m.Z) < math.Hypot(prey.X-m.X, prey.Z-m.Z) {
+			return false, false
+		}
+	}
+	tx, ty, tz := prey.X, prey.Y, prey.Z
+	distance := math.Hypot(tx-m.X, tz-m.Z)
+	if distance <= mobAttackRange && math.Abs(ty-m.Y) < mobAttackVerticalRange &&
+		attackPathClear(w, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
+		if m.AttackCooldown > 0 {
+			m.AttackCooldown--
+		}
+		if m.AttackCooldown <= 0 {
+			m.AttackCooldown = mobAttackCooldown
+			m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
+			var env mobEnvironment
+			s.damageMob(prey, stats.damage, s.mobAttackDamageTypeID, &env)
+			*envs = append(*envs, env)
+		}
+	} else if s.navigateMob(w, m, tx, ty, tz, stats.walkSpeed) {
+		return true, true
+	}
+	return true, false
 }

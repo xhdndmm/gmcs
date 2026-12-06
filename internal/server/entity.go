@@ -1187,6 +1187,18 @@ func sourceFollowRange(m *mob) float64 {
 	return mobKinds[m.Kind].followRange
 }
 
+// appendMobMove 把特殊 AI 分支内完成的一次移动写入本 tick 的实体同步
+// 列表；否则这些分支在主循环的公共移动同步之前 continue，客户端会看到
+// 生物停在原地。
+func appendMobMove(m *mob, w *world.World, moves *[]pendingMove, insides *[]insideCheck, heads *[]pendingMove) {
+	*moves = append(*moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
+	*insides = append(*insides, insideCheck{dim: m.Dim, box: mobBox(m.X, m.Y, m.Z), w: w})
+	if absAngleDelta(m.Yaw, m.HeadYaw) >= mobHeadYawThreshold {
+		m.HeadYaw = m.Yaw
+		*heads = append(*heads, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
+	}
+}
+
 // tickMobs 更新全部生物：追击/游荡、攻击玩家、清理死亡与远离的生物。
 func (s *Server) tickMobs(players []*session) {
 	if !s.mobsEnabled {
@@ -1513,7 +1525,10 @@ func (s *Server) tickMobs(players []*session) {
 		// 攻击主人附近 10 格内的敌对生物（原版 OwnerHurtByTargetGoal +
 		// DefendOwnerGoal 的简化）。狼仍不会主动攻击玩家。
 		if m.Kind == mobWolf && m.Tamed && ownerPlayer != nil {
-			if s.tickWolfDefense(mobWorld, m, ownerPlayer, stats, &envs) {
+			if handled, moved := s.tickWolfDefense(mobWorld, m, ownerPlayer, stats, &envs); handled {
+				if moved {
+					appendMobMove(m, mobWorld, &moves, &insides, &heads)
+				}
 				if m.HurtCooldown > 0 {
 					m.HurtCooldown--
 				}
@@ -1553,6 +1568,16 @@ func (s *Server) tickMobs(players []*session) {
 				attemptedMove = true
 				moved = s.navigateMob(mobWorld, m, ox, m.Y, oz, stats.walkSpeed)
 			}
+		}
+		// 僵尸家族会主动攻击村民/傀儡（原版 Zombie 的 NearestAttackableTargetGoal）。
+		if handled, moved := s.tickZombiePrey(mobWorld, m, stats, targets, &envs); handled {
+			if moved {
+				appendMobMove(m, mobWorld, &moves, &insides, &heads)
+			}
+			if m.HurtCooldown > 0 {
+				m.HurtCooldown--
+			}
+			continue
 		}
 		if nearest != nil && nearestDistance <= stats.followRange {
 			px, py, pz, _, _ := nearest.playerPosition()
