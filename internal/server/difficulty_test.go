@@ -212,3 +212,36 @@ func TestDamageTagBypassesEffectsAndInvulnerability(t *testing.T) {
 		t.Fatal("out_of_world damage did not kill the player")
 	}
 }
+
+// TestDifficultyCommandAndPersistence 验证 /difficulty 运行时切换、广播和
+// level.json 持久化。
+func TestDifficultyCommandAndPersistence(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"DifficultyOp"}
+	instance, conn := joinServer(t, cfg, "DifficultyOp")
+	defer conn.Close()
+	processBarrier(t, conn)
+
+	sendChatCommand(t, conn, "/difficulty hard")
+	expectSystemChat(t, conn, "难度已设置为 hard")
+	if got := instance.difficultyID(); got != uint8(config.DifficultyHard) {
+		t.Fatalf("difficulty = %d, want hard", got)
+	}
+	sendChatCommand(t, conn, "/difficulty")
+	expectSystemChat(t, conn, "当前难度：hard")
+	sendChatCommand(t, conn, "/difficulty impossible")
+	expectSystemChat(t, conn, "未知难度：impossible")
+
+	if err := instance.saveLevelState(); err != nil {
+		t.Fatal(err)
+	}
+	instance.difficulty.Store(uint32(config.DifficultyEasy))
+	if err := instance.loadLevelState(); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance.difficultyID(); got != uint8(config.DifficultyHard) {
+		t.Fatalf("restored difficulty = %d, want hard", got)
+	}
+}

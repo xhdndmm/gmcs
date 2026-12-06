@@ -111,3 +111,54 @@ func TestRailPlacementAndNeighborUpdate(t *testing.T) {
 		t.Fatalf("移除邻居后中心 shape=%q，want east_west", shape)
 	}
 }
+
+func TestPoweredRailRefreshesFromRedstone(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "PoweredRail")
+	defer conn.Close()
+	w := instance.testWorld()
+	x, y, z := 10, 64, 10
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	w.SetBlock(x, y-1, z, stone)
+	base := registry.BlockStateIDs["minecraft:powered_rail"]
+	w.SetBlock(x, y, z, base)
+	redstone := registry.BlockStateIDs["minecraft:redstone_block"]
+	w.SetBlock(x+1, y, z, redstone)
+	instance.updateRedstoneAround(world.DimensionOverworld, x, y, z)
+	_, props, ok := registry.StateProps(w.BlockAt(x, y, z))
+	if !ok || props["powered"] != "true" {
+		t.Fatalf("powered rail props=%v ok=%v, want powered", props, ok)
+	}
+}
+
+func TestDetectorRailPulsesUnderMinecart(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "DetectorRail")
+	defer conn.Close()
+	w := instance.testWorld()
+	x, y, z := 10, 64, 10
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	w.SetBlock(x, y-1, z, stone)
+	base := registry.BlockStateIDs["minecraft:detector_rail"]
+	w.SetBlock(x, y, z, base)
+	v := &vehicle{
+		ID: instance.entityIDs.Add(1), UUID: newEntityUUID(), Kind: vehicleMinecart,
+		ItemName: "minecraft:minecart", Dim: world.DimensionOverworld,
+		X: float64(x) + 0.5, Y: float64(y), Z: float64(z) + 0.5,
+	}
+	instance.entityMu.Lock()
+	if instance.vehicles == nil {
+		instance.vehicles = make(map[int32]*vehicle)
+	}
+	instance.vehicles[v.ID] = v
+	instance.entityMu.Unlock()
+	instance.tickVehicles(instance.playerSnapshot())
+	_, props, ok := registry.StateProps(w.BlockAt(x, y, z))
+	if !ok || props["powered"] != "true" {
+		t.Fatalf("detector rail props=%v ok=%v, want powered", props, ok)
+	}
+}

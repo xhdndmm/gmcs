@@ -355,7 +355,7 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 		}
 	}
 	beardApplied := false
-	if withStructures && !prepared {
+	if withStructures && r.beardEnabled && !prepared {
 		if beard := r.BeardifierForChunk(chunk, biomes); beard != nil {
 			var err error
 			chunk, biomes, err = r.generateBaseChunkWithBeard(chunkX, chunkZ, beard)

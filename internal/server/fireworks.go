@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
 
@@ -27,6 +28,14 @@ func (s *Server) useFireworkRocket(player *session, slot int, stack item.Stack) 
 	dirX := -math.Sin(float64(yaw) * math.Pi / 180)
 	dirZ := math.Cos(float64(yaw) * math.Pi / 180)
 	dirY := -math.Sin(float64(pitch) * math.Pi / 180)
+	// 滑翔中使用烟花会直接给玩家加速，而不是生成独立火箭实体。
+	if player.elytraGliding.Load() {
+		boost := 1.2
+		player.tryWrite(protocol.EncodeEntityVelocity(player.entityID,
+			dirX*boost, dirY*boost+0.15, dirZ*boost))
+		s.consumeItemAt(player, slot)
+		return
+	}
 	// 手持烟花火箭时沿视线方向发射；若视线几乎水平仍保留少量上升速度。
 	vx, vy, vz := dirX*0.35, dirY*0.35+0.25, dirZ*0.35
 	projectile := s.spawnProjectile(player.dimensionID(), px, py+1.6, pz,

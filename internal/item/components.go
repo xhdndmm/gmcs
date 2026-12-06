@@ -29,6 +29,8 @@ const (
 	ComponentFireworks            = 67
 	ComponentBannerPatterns       = 70
 	ComponentBaseColor            = 71
+	// ComponentContainer 是容器类物品（潜影盒/收纳袋）的嵌套物品列表。
+	ComponentContainer = 73
 )
 
 // BannerLayer 是一层旗帜图案（图案注册名 + 染料颜色 ID 0–15）。

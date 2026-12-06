@@ -1,0 +1,215 @@
+# 世界生成审计（当前代码复跑）
+
+本文件记录 2026-12-06 在当前 HEAD 上使用 `tools/vancmp` 的复跑结果。
+命令统一使用 seed `4321`，参考世界位于 `C:\Users\ziyua\tmp-mcref\server`。
+旧数字只作为历史对照，不再作为当前结论。
+
+## 1. 纯地形
+
+```bash
+vancmp -mca refbase/region/r.-1.-1.mca -seed 4321 -limit 100 \
+  -cx-min -4 -cx-max 3 -cz-min -4 -cz-max 3 \
+  -features=false -carvers=false -structures=false
+```
+
+结果：
+
+```text
+0 / 1,572,864
+```
+
+纯地形、含水层与表面规则在 8×8 区块窗口内逐方块一致。
+
+## 2. 雕刻器
+
+参考世界 `refcave` 只启用 `minecraft:cave`，`refcaveextra` 启用
+`minecraft:cave` 与 `minecraft:cave_extra_underground`。
+
+```bash
+vancmp -mca refcave/region/r.-1.-1.mca ... \
+  -features=false -structures=false -carvers=true \
+  -only-carver minecraft:cave
+
+vancmp -mca refcaveextra/region/r.-1.-1.mca ... \
+  -features=false -structures=false -carvers=true
+```
+
+结果：
+
+| 参考 | 过滤 | 残差 |
+| --- | --- | ---: |
+| `refcave` | 仅 `minecraft:cave` | 0 / 1,572,864 |
+| `refcaveextra` | cave + cave_extra | 0 / 1,572,864 |
+
+单独只跑 `cave_extra` 与只含 cave 的参考比较会得到 3,348，这是参考
+本身没有 cave 导致的预期差异，不计入缺陷。
+
+## 3. 远区 forceload 边界
+
+参考：`refbasefar2`，forceload `[100,100]..[103,103]`。
+
+```bash
+vancmp -mca refbasefar2/region/r.3.3.mca -seed 4321 -limit 100 \
+  -cx-min 100 -cx-max 103 -cz-min 100 -cz-max 103 \
+  -features=false -carvers=false -structures=false
+```
+
+结果：
+
+```text
+1,239 / 1,572,864
+```
+
+逐区块：
+
+| 区块 | 残差 |
+| --- | ---: |
+| (100,100) | 34 |
+| (101,100) | 61 |
+| (102,100) | 2 |
+| (103,100) | 301 |
+| (100,101) | 105 |
+| (101,101) | 0 |
+| (102,101) | 0 |
+| (103,101) | 0 |
+| (100,102) | 0 |
+| (101,102) | 0 |
+| (102,102) | 0 |
+| (103,102) | 0 |
+| (100,103) | 736 |
+| (101,103) | 0 |
+| (102,103) | 0 |
+| (103,103) | 0 |
+
+所有残差都落在 4×4 窗口的最外圈区块，内部 4 个区块为 0。差异集中在
+最外圈的地下水/深板岩/空气边界。最初怀疑是 vancmp 缺少邻区块 halo，
+因此新增 `-halo N` 诊断：先预生成目标区块周围 N 圈邻区块再比较。
+
+实测：
+
+```text
+-halo 0: 1,239 / 1,572,864
+-halo 1: 1,239 / 1,572,864
+-halo 3: 1,239 / 1,572,864
+```
+
+预生成 halo 完全不改变残差，因此“缺少 halo”不是原因，不能据此把边界
+残差归因于比较器。当前只能确认残差局限在最外圈且内部为 0；仍需继续
+区分官方后处理（流体 tick 等）与 gmcs 边界生成差异。
+
+## 4. 森林 4×4 树残差
+
+2026-12-06 重新生成了无结构地物参考：官方服务器
+`generate-structures=true`（保证 `generate_features=true`），在
+`world/datapacks` 中把 20 个 `worldgen/structure_set/*.json` 的
+`structures` 全部清空。这样保留完整地物与雕刻器，但不生成任何结构。
+
+参考：`forestclean3`（forceload `5..10 × 35..39`），比较窗口
+`5..8 × 35..38`：
+
+```bash
+vancmp -mca forestclean3/world/region/r.0.1.mca -seed 4321 \
+  -limit 16 -cx-min 5 -cx-max 8 -cz-min 35 -cz-max 38 \
+  -structures=false \
+  -only-block 'minecraft:oak_log,minecraft:oak_leaves,minecraft:birch_log,minecraft:birch_leaves'
+```
+
+当前结果：
+
+```text
+8,349 / 1,572,864
+```
+
+只隔离 `trees_birch_and_oak_leaf_litter`（区块 7,36）：
+
+```text
+355 / 98,304
+```
+
+旧 `reftreefull` 的 5,894 虽更低，但该世界 `level.dat` 的
+`generate_features=0`，区块地物来源不可复现；`reftreeforest` 又含矿井。
+两者都不能再作为森林树基准。当前正式数字采用上述 datapack 参考。
+
+树干坐标显示官方与 gmcs 的树原点/树型仍有差异；该特征包含
+`random_selector`（默认橡木，另有倒木、桦木、fancy oak），当前差异主要
+集中在树木成功位置与 selector 分支，而不是单纯树冠方块属性。
+
+selector 诊断：
+
+```text
+正常随机 selector： 8,349
+强制默认橡木：      7,736
+```
+
+强制默认橡木虽然暂时降低残差，但不符合原版 selector 分支，不能采用；
+说明剩余残差同时包含位置和树型/分支差异。
+
+## 4.1 地物过滤修复
+
+修复了 `Router.NewSession` 未复制 `featureAllow` /
+`featureIndexOffset` 的问题：区域地物由邻域会话执行，此前
+`-feature-filter` 只过滤中心会话，邻域仍会把未过滤地物写回中心。修复后
+单地物参考可以真正只执行一个 placed_feature。
+
+## 4.1 地物过滤修复
+
+2026-12-06 修复了 `Router.NewSession` 未复制 `featureAllow` /
+`featureIndexOffset` 的问题：区域地物由邻域会话执行，此前 `-feature-filter`
+只过滤中心会话，邻域仍会把未过滤地物写回中心。修复后
+`-feature-filter 'minecraft:trees_birch_and_oak_leaf_litter' -feature-exact=true`
+可以真正只执行单个 placed_feature，为后续单地物参考提供了可靠入口。
+
+## 5. 村庄 16 区块
+
+重新生成了只含结构、没有地物/雕刻器的参考 `villageclean2`：datapack 把
+所有群系的 `features` 清空、`carvers` 清空，保留 structure_set。
+
+完整比较：
+
+```text
+10,150 / 1,572,864
+```
+
+只比较村庄结构方块（18 种材料）：
+
+```text
+1,490 / 1,572,864
+```
+
+根因已定位：官方区块 (-136,73) 的 `village_plains` start 有 **174** 个
+piece，gmcs 只有 **20** 个，而且 20 个全部是街道。官方包含住宅、路灯、
+村民/动物、feature_pool_element 等大量子块；gmcs 的
+`overlapsAny` 把住宅与街道/中心的包围盒重叠全部拒绝。
+
+实验记录：
+
+| 规则 | piece 数 | 结构方块残差 |
+| --- | ---: | ---: |
+| 严格 AABB（当前） | 20 | 1,490 |
+| 允许 rigid 与 terrain_matching 重叠 | 37 | 1,511 |
+| 只检查直接父 piece | 512 | 2,044 |
+| 完全包含于单个已有包围盒 | 42 | 1,622 |
+| 完全包含于已有包围盒并集 | 34 | 1,621 |
+| 完全不做重叠检查 | 1,913 | 6,155 |
+| 不做重叠检查 + 174 上限 | 174 | 2,939 |
+
+因此简单放宽/收紧 `overlapsAny` 都不是正解；需要按原版
+`JigsawPlacement` 的包围盒/形状碰撞语义复刻，不能只做全局开关。
+bell 仍精确位于官方 `(-2172,73,1170)`。
+
+## 6. 结论
+
+| 项目 | 状态 |
+| --- | --- |
+| 纯地形 8×8 | 0 |
+| cave | 0 |
+| cave + cave_extra | 0 |
+| 远区内部区块 | 0 |
+| 远区最外圈 | 1,239，需 halo 比较器 |
+| 森林树 4×4（forestclean3） | 8,349 |
+| 单地物 trees_birch_and_oak_leaf_litter | 355 / 98,304 |
+| 村庄完整（villageclean2） | 10,150 |
+| 村庄结构材料 | 1,490 |
+| 村庄 16 区块 | 10,466 |
+
+本轮只确认了纯地形/雕刻器与远区内部；森林、村庄和边界比较器仍未完成。

@@ -35,6 +35,7 @@ type Router struct {
 	structureTerrain      map[chunkCoord]map[string]*[256]int
 	structureTerrainOrder []chunkCoord
 	structuresEnabled     bool
+	beardEnabled          bool
 	regionsEnabled        bool
 	structureCacheDir     string
 	featureCache          *featureResultCache
@@ -67,6 +68,7 @@ func NewRouter(data *Data, settingName string, seed int64) (*Router, error) {
 		setting:          setting,
 		seed:             seed,
 		evaluator:        NewEvaluatorWithCells(registry, setting.CellWidth, setting.CellHeight),
+		beardEnabled:     true,
 		nodes:            make(map[string]*Node, len(setting.Router)),
 		named:            make(map[string]*Node),
 		biomeSetCache:    make(map[chunkCoord]map[string]struct{}),
@@ -180,8 +182,11 @@ func (r *Router) NewSession() *Router {
 		configuredCache:    make(map[string]placedFeature),
 		structureTerrain:   make(map[chunkCoord]map[string]*[256]int),
 		structuresEnabled:  r.structuresEnabled,
+		beardEnabled:       r.beardEnabled,
 		regionsEnabled:     r.regionsEnabled,
 		structureCacheDir:  r.structureCacheDir,
+		featureIndexOffset: r.featureIndexOffset,
+		featureAllow:       r.featureAllow,
 		featureCache:       r.featureCache,
 		baseChunkCache:     r.baseChunkCache,
 		surfaceCache:       r.surfaceCache,
@@ -224,6 +229,11 @@ func (r *Router) ClearCaches() {
 		r.features.clearBiomeSetCache()
 	}
 	r.ClearTransientCaches()
+}
+
+// SetBeardifierEnabled 控制结构是否在密度阶段应用 Beardifier（对拍用）。
+func (r *Router) SetBeardifierEnabled(enabled bool) {
+	r.beardEnabled = enabled
 }
 
 // SetStructuresEnabled 控制是否在区块生成末尾放置结构（诊断/对拍用）。

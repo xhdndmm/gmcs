@@ -70,7 +70,7 @@ func (s *Server) mobPathGrid(w *world.World, m *mob) world.PathGrid {
 
 // mobGround3DGrid 是地面生物的 3D 脚部网格：下方有固体支撑，脚部与头部
 // 为空气。用于地表 A* 失败时尝试洞穴/多层地形。
-func (s *Server) mobGround3DGrid(w *world.World) world.Path3DGrid {
+func (s *Server) mobGround3DGrid(w *world.World, kind mobKind) world.Path3DGrid {
 	return func(x, y, z int) bool {
 		if y <= world.WorldMinY || y >= world.WorldMinY+world.WorldHeight-1 {
 			return false
@@ -79,7 +79,12 @@ func (s *Server) mobGround3DGrid(w *world.World) world.Path3DGrid {
 		if below == world.AirBlock || isWaterState(below) || isLavaState(below) {
 			return false
 		}
-		return s.isAirState(w.BlockAt(x, y, z)) && s.isAirState(w.BlockAt(x, y+1, z))
+		for bodyY := y; bodyY < y+mobBodyHeight(kind); bodyY++ {
+			if !s.isAirState(w.BlockAt(x, bodyY, z)) {
+				return false
+			}
+		}
+		return true
 	}
 }
 
@@ -135,7 +140,7 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 		limits3D.MaxRange = 32
 		limits3D.MaxStepUp = 1
 		limits3D.MaxFall = 3
-		m.Path = world.FindPath3D(s.mobGround3DGrid(w), from, goal, limits3D)
+		m.Path = world.FindPath3D(s.mobGround3DGrid(w, m.Kind), from, goal, limits3D)
 		m.PathStep = 0
 		m.Path3D = len(m.Path) > 0
 	}
@@ -428,7 +433,7 @@ func (s *Server) knockbackMob(m *mob, fromX, fromZ, distance float64) []byte {
 func playerLooksAtMob(player *session, m *mob) bool {
 	px, py, pz, yaw, pitch := player.playerPosition()
 	dx := m.X - px
-	dy := (m.Y + mobEyeHeight) - (py + playerEyeHeight)
+	dy := (m.Y + mobEyeHeight) - (py + player.eyeHeight())
 	dz := m.Z - pz
 	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
 	if distance < 1e-3 || distance > 24 {
@@ -1158,6 +1163,7 @@ func (s *Server) addMobSized(dim world.Dimension, kind mobKind, x, y, z float64,
 	if kind == mobVex {
 		m.LifeTicks = 1200 // 原版 Vex 召唤后约 60 秒消失
 	}
+	m.AirTicks = 300 // 原版 Mob 默认 300 tick 氧气
 	if kind == mobChicken {
 		m.EggTicks = mobChickenEggMinTicks + s.nextInt(mobChickenEggMaxTicks-mobChickenEggMinTicks+1)
 	}
@@ -1366,6 +1372,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		}
 	}
 	// 末影人受击：激怒并随机传送（近似原版；未死亡时）。
+	if kind == mobWarden {
+		m.WardenAnger = 150
+	}
 	if kind == mobEnderman {
 		m.Angry = true
 		if !died {

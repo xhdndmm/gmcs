@@ -50,9 +50,13 @@ type vehicle struct {
 	Yaw, Pitch       float32
 	VelX, VelY, VelZ float64
 	OnGround         bool
-	Passenger        *session
-	PaddleLeft       bool
-	PaddleRight      bool
+	// 熔炉矿车燃料与剩余推力（原版 MinecartFurnace）。
+	Fuel        int
+	PushX       float64
+	PushZ       float64
+	Passenger   *session
+	PaddleLeft  bool
+	PaddleRight bool
 	// Storage 是箱子船/箱子矿车的 27 格库存（其他载具为 nil）。
 	Storage []item.Stack
 }
@@ -111,7 +115,18 @@ func (s *Server) vehicleTypeID(name string) (int32, bool) {
 }
 
 func vehicleBox(v *vehicle) world.Box {
-	return world.Box{MinX: v.X - 0.5, MinY: v.Y, MinZ: v.Z - 0.5, MaxX: v.X + 0.5, MaxY: v.Y + 0.6, MaxZ: v.Z + 0.5}
+	// 原版实体尺寸：船 1.375×0.5625，矿车 0.98×0.7。
+	width, height := 1.0, 0.6
+	if v != nil {
+		switch v.Kind {
+		case vehicleBoat:
+			width, height = 1.375, 0.5625
+		case vehicleMinecart:
+			width, height = 0.98, 0.7
+		}
+	}
+	half := width / 2
+	return world.Box{MinX: v.X - half, MinY: v.Y, MinZ: v.Z - half, MaxX: v.X + half, MaxY: v.Y + height, MaxZ: v.Z + half}
 }
 
 func (s *Server) vehicleAddPacket(v *vehicle) []byte {
@@ -256,6 +271,47 @@ func (s *Server) tryOpenVehicleContainer(player *session, vehicleID int32) bool 
 	return true
 }
 
+// tryFuelFurnaceMinecart 处理给熔炉矿车添加燃料。原版使用
+// minecraft:furnace_minecart_fuel 标签，每件 +3600 tick，上限 32000；
+// 推力方向为“从玩家指向矿车”的水平单位向量。
+func (s *Server) tryFuelFurnaceMinecart(player *session, vehicleID int32, hand int32) bool {
+	if player == nil || player.isDead() {
+		return false
+	}
+	slot := player.selectedHotbarSlot()
+	if hand == 1 {
+		slot = item.SlotOffhand
+	}
+	held := player.inventory.Get(slot)
+	if held.IsEmpty() || !registry.ItemInTag("minecraft:furnace_minecart_fuel", held.ItemID) {
+		return false
+	}
+	px, py, pz, yaw, _ := player.playerPosition()
+	s.entityMu.Lock()
+	v := s.vehicles[vehicleID]
+	if v == nil || v.ItemName != "minecraft:furnace_minecart" || v.Dim != player.dimensionID() ||
+		math.Hypot(px-v.X, pz-v.Z) > 4 || math.Abs(py-v.Y) > 3 {
+		s.entityMu.Unlock()
+		return false
+	}
+	if v.Fuel+furnaceMinecartFuelTicks > furnaceMinecartMaxFuel {
+		s.entityMu.Unlock()
+		return false
+	}
+	v.Fuel += furnaceMinecartFuelTicks
+	dx, dz := v.X-px, v.Z-pz
+	if math.Hypot(dx, dz) < 1e-4 {
+		angle := float64(yaw) * math.Pi / 180
+		dx, dz = -math.Sin(angle), math.Cos(angle)
+	}
+	if length := math.Hypot(dx, dz); length > 1e-4 {
+		v.PushX, v.PushZ = dx/length, dz/length
+	}
+	s.entityMu.Unlock()
+	s.consumeItemAt(player, slot)
+	return true
+}
+
 // tryMountVehicle 处理右键载具；成功返回 true。
 func (s *Server) tryMountVehicle(player *session, vehicleID int32) bool {
 	if player.mountedVehicle.Load() != 0 {
@@ -357,6 +413,7 @@ func (s *Server) clearVehiclePassenger(player *session) {
 // dismountVehicle 让玩家离开载具并同步 Set Passengers。
 func (s *Server) dismountVehicle(player *session) {
 	id := player.mountedVehicle.Swap(0)
+	player.resetMovementState()
 	if id == 0 {
 		return
 	}
@@ -505,6 +562,7 @@ func (s *Server) handlePaddleBoat(player *session, entityID int32, left, right b
 type railInfo struct {
 	baseY   int
 	shape   string
+	name    string
 	powered bool
 }
 
@@ -518,6 +576,7 @@ func (s *Server) minecartRailAt(w *world.World, v *vehicle) (railInfo, bool) {
 	return railInfo{
 		baseY:   y,
 		shape:   props["shape"],
+		name:    name,
 		powered: props["powered"] == "true",
 	}, true
 }
@@ -531,21 +590,33 @@ const (
 )
 
 const (
-	minecartMaxSpeed      = 0.8
-	minecartMaxRiderSpeed = 0.4
-	minecartMinRollSpeed  = 0.02
-	minecartRailHeight    = 0.0625
-	maxBoatSpeed          = 0.4
-	mountedMobSeatHeight  = 0.6
+	minecartMaxSpeed         = 0.8
+	minecartMaxRiderSpeed    = 0.4
+	furnaceMinecartFuelTicks = 3600
+	furnaceMinecartMaxFuel   = 32000
+	minecartMinRollSpeed     = 0.02
+	minecartRailHeight       = 0.0625
+	maxBoatSpeed             = 0.4
+	mountedMobSeatHeight     = 0.6
 )
 
 // mountedMobSeatHeightFor 返回不同可骑乘生物的乘客座位高度；快乐恶魂的
 // 挽具座位明显高于猪/马。
 func mountedMobSeatHeightFor(kind mobKind) float64 {
-	if kind == mobHappyGhast {
+	switch kind {
+	case mobHappyGhast:
 		return 2.0
+	case mobHorse, mobSkeletonHorse, mobZombieHorse, mobDonkey, mobMule:
+		return 1.1
+	case mobCamel, mobCamelHusk:
+		return 1.7
+	case mobLlama, mobTraderLlama:
+		return 1.3
+	case mobStrider:
+		return 1.2
+	default:
+		return mountedMobSeatHeight
 	}
-	return mountedMobSeatHeight
 }
 
 // railShapeAxes 解析直轨/坡道的运动轴与坡道朝向。
@@ -657,14 +728,28 @@ func (s *Server) tickVehicles(players []*session) {
 		return
 	}
 	updates := s.tickScratch.vehicleUpdates[:0]
+	var activatorEjects []*session
+	type tntBlast struct {
+		dim     world.Dimension
+		x, y, z float64
+	}
+	var tntBlasts []tntBlast
 	defer func() { s.tickScratch.vehicleUpdates = updates }()
 	for _, v := range s.vehicles {
 		w := s.worldFor(v.Dim)
 		if w == nil {
 			continue
 		}
-		inWater := isWaterState(w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z))))
-		if v.Kind == vehicleBoat && inWater {
+		waterState := w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z)))
+		inWater := isWaterState(waterState)
+		waterName, _ := registry.BlockNameByState(waterState)
+		belowName := ""
+		if belowState := w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y))-1, int(math.Floor(v.Z))); true {
+			belowName, _ = registry.BlockNameByState(belowState)
+		}
+		inBubble := waterName == "minecraft:bubble_column"
+		onIce := strings.Contains(belowName, "ice")
+		if v.Kind == vehicleBoat && (inWater || inBubble || onIce) {
 			v.VelY = 0
 			// Player Input：bit0 前进、bit1 后退；划桨方向同时用于转向。
 			input := uint32(0)
@@ -689,12 +774,45 @@ func (s *Server) tickVehicles(players []*session) {
 				v.VelX *= scale
 				v.VelZ *= scale
 			}
-			v.X += v.VelX
-			v.Z += v.VelZ
-			v.VelX *= 0.9
-			v.VelZ *= 0.9
+			if inBubble {
+				v.VelY = 0.2
+				v.Y += v.VelY
+			} else {
+				v.VelY = 0
+			}
+			// 水/冰面均做逐轴碰撞，避免船穿过岸边方块。
+			dx := w.ClipMove(vehicleBox(v), 0, v.VelX)
+			v.X += dx
+			if dx != v.VelX {
+				v.VelX = 0
+			}
+			dz := w.ClipMove(vehicleBox(v), 2, v.VelZ)
+			v.Z += dz
+			if dz != v.VelZ {
+				v.VelZ = 0
+			}
+			friction := 0.9
+			if onIce {
+				friction = 0.98
+			}
+			v.VelX *= friction
+			v.VelZ *= friction
 			v.OnGround = true
 		} else if v.Kind == vehicleMinecart {
+			if v.Fuel > 0 {
+				v.Fuel--
+				if v.Fuel == 0 {
+					v.PushX, v.PushZ = 0, 0
+				} else if math.Hypot(v.PushX, v.PushZ) > 1e-7 &&
+					math.Hypot(v.VelX, v.VelZ) > 1e-3 {
+					// 原版 calculateNewPushAlong：把推力投影到当前速度方向。
+					speed := math.Hypot(v.VelX, v.VelZ)
+					pushLen := math.Hypot(v.PushX, v.PushZ)
+					v.PushX, v.PushZ = v.VelX/speed*pushLen, v.VelZ/speed*pushLen
+				}
+				v.VelX = v.VelX*0.8 + v.PushX
+				v.VelZ = v.VelZ*0.8 + v.PushZ
+			}
 			if rail, ok := s.minecartRailAt(w, v); ok {
 				v.Y = float64(rail.baseY) + minecartRailHeight
 				v.VelY = 0
@@ -709,6 +827,23 @@ func (s *Server) tickVehicles(players []*session) {
 				// 轨道形状约束：直轨吸到中心轴，坡道按进入位置抬升，
 				// 弯轨把速度转到另一轴，避免沿对角线漂出轨道。
 				applyRailVelocity(v, rail)
+				if rail.name == "minecraft:detector_rail" && !rail.powered {
+					if state := w.BlockAt(int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z))); isRailState(state) {
+						if name, props, ok := registry.StateProps(state); ok {
+							next := cloneProps(props)
+							next["powered"] = "true"
+							if updated, ok := registry.BlockStateWithProps(name, next); ok && w.SetBlock(int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z)), updated) {
+								s.broadcastBlockUpdate(v.Dim, int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z)), int32(updated))
+								s.scheduleRedstoneTick(v.Dim, [3]int{int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z))}, 20)
+							}
+						}
+					}
+				}
+				if v.ItemName == "minecraft:tnt_minecart" && rail.name == "minecraft:activator_rail" && rail.powered {
+					tntBlasts = append(tntBlasts, tntBlast{dim: v.Dim, x: v.X, y: v.Y, z: v.Z})
+					delete(s.vehicles, v.ID)
+					continue
+				}
 				if v.Passenger != nil {
 					if speed := math.Hypot(v.VelX, v.VelZ); speed > minecartMaxRiderSpeed {
 						scale := minecartMaxRiderSpeed / speed
@@ -723,10 +858,19 @@ func (s *Server) tickVehicles(players []*session) {
 				v.X += v.VelX
 				v.Z += v.VelZ
 			} else {
-				// 脱轨后按实体重力落地。
+				// 脱轨后按实体重力落地；水平方向同样必须逐轴裁剪，
+				// 否则脱轨矿车会直接穿过墙体。
 				v.VelY -= vehicleGravity
-				v.X += v.VelX
-				v.Z += v.VelZ
+				dx := w.ClipMove(vehicleBox(v), 0, v.VelX)
+				v.X += dx
+				if dx != v.VelX {
+					v.VelX = 0
+				}
+				dz := w.ClipMove(vehicleBox(v), 2, v.VelZ)
+				v.Z += dz
+				if dz != v.VelZ {
+					v.VelZ = 0
+				}
 				v.Y += w.ClipMove(vehicleBox(v), 1, v.VelY)
 				v.VelX *= vehicleDrag
 				v.VelZ *= vehicleDrag
@@ -736,8 +880,16 @@ func (s *Server) tickVehicles(players []*session) {
 			v.VelY -= vehicleGravity
 			v.VelX *= vehicleDrag
 			v.VelZ *= vehicleDrag
-			v.X += v.VelX
-			v.Z += v.VelZ
+			dx := w.ClipMove(vehicleBox(v), 0, v.VelX)
+			v.X += dx
+			if dx != v.VelX {
+				v.VelX = 0
+			}
+			dz := w.ClipMove(vehicleBox(v), 2, v.VelZ)
+			v.Z += dz
+			if dz != v.VelZ {
+				v.VelZ = 0
+			}
 			dy := w.ClipMove(vehicleBox(v), 1, v.VelY)
 			v.Y += dy
 			if dy != v.VelY {
@@ -747,11 +899,22 @@ func (s *Server) tickVehicles(players []*session) {
 				v.OnGround = false
 			}
 		}
+		if v.Kind == vehicleMinecart && v.Passenger != nil {
+			if rail, ok := s.minecartRailAt(w, v); ok && rail.name == "minecraft:activator_rail" && rail.powered {
+				activatorEjects = append(activatorEjects, v.Passenger)
+			}
+		}
 		if v.Passenger != nil {
 			updates = append(updates, vehicleUpdate{v: v, player: v.Passenger})
 		}
 	}
 	s.entityMu.Unlock()
+	for _, blast := range tntBlasts {
+		s.explode(blast.dim, blast.x, blast.y, blast.z, 4, 32, "TNT Minecart", false)
+	}
+	for _, player := range activatorEjects {
+		s.dismountVehicle(player)
+	}
 	for _, u := range updates {
 		u.player.setPlayerPosition(u.v.X, u.v.Y+vehicleSeatHeight, u.v.Z, u.v.Yaw, u.v.Pitch)
 		s.broadcastToNearby(u.v.Dim, protocol.EncodeEntityPositionSync(u.v.ID, u.v.X, u.v.Y, u.v.Z, u.v.VelX, u.v.VelY, u.v.VelZ, u.v.Yaw, u.v.Pitch, u.v.OnGround), u.v.X, u.v.Z, players)

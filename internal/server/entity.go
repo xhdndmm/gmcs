@@ -838,6 +838,16 @@ type mob struct {
 	SummonCooldown int
 	// RoarCooldown 是劫掠兽咆哮的剩余冷却。
 	RoarCooldown int
+	// LeapCooldown 是旋风人跳跃规避的剩余冷却。
+	LeapCooldown int
+	// WitherBreakTicks 是凋灵下一次破坏周围方块的倒计时。
+	WitherBreakTicks int
+	// AirTicks/DrownCooldown 是生物水下氧气与溺水伤害间隔。
+	AirTicks      int
+	DrownCooldown int
+	// WardenAnger/WardenDarknessCooldown 是监守者的愤怒值与黑暗脉冲冷却。
+	WardenAnger            int
+	WardenDarknessCooldown int
 	// WitherSummoned 标记凋灵是否已经在半血阶段召唤过凋灵骷髅。
 	WitherSummoned bool
 	// PandaVariant 是熊猫主基因（0 normal、1 lazy、2 worried、3 playful、
@@ -1475,6 +1485,14 @@ func (s *Server) tickMobs(players []*session) {
 		if !stats.stationary {
 			fluidMoved = s.mobFluidPush(mobWorld, m)
 		}
+		var airEnv mobEnvironment
+		s.tickMobAir(mobWorld, m, &airEnv)
+		if len(airEnv.packets) > 0 || airEnv.drop {
+			envs = append(envs, airEnv)
+			if m.Dead {
+				continue
+			}
+		}
 		// 环境燃烧：接触火/岩浆的点燃、着火伤害与入水熄灭（原版 Entity.baseTick
 		// 与 BaseFireBlock 的方块内效果）。
 		if env, ok := s.tickMobEnvironment(mobWorld, m); ok {
@@ -1798,6 +1816,22 @@ func (s *Server) tickMobs(players []*session) {
 				}
 				fallthrough
 			case mobWarden:
+				// 监守者愤怒随近距离玩家增加；达到阈值后周期性施加黑暗。
+				if nearestDistance <= 16 {
+					m.WardenAnger = min(150, m.WardenAnger+2)
+					if m.WardenAnger >= 80 {
+						if m.WardenDarknessCooldown > 0 {
+							m.WardenDarknessCooldown--
+						} else {
+							m.WardenDarknessCooldown = 200
+							if packet := nearest.applyEffect(registry.MobEffectDarkness, 200, 0, false); packet != nil {
+								nearest.tryWrite(packet)
+							}
+						}
+					}
+				} else if m.WardenAnger > 0 && s.worldAge.Load()%20 == 0 {
+					m.WardenAnger--
+				}
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				if clear && nearestDistance > 3 && nearestDistance <= 20 {
 					if m.ShootCooldown > 0 {
@@ -1857,6 +1891,12 @@ func (s *Server) tickMobs(players []*session) {
 				}
 				fallthrough
 			case mobWither:
+				if m.WitherBreakTicks <= 0 {
+					s.witherBreakAround(mobWorld, m)
+					m.WitherBreakTicks = 20
+				} else {
+					m.WitherBreakTicks--
+				}
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				// 阶段 1/2 缩短凋灵头颅冷却（原版护甲阶段的狂暴化近似）。
 				phase := witherPhase(m.Health)
@@ -1919,6 +1959,23 @@ func (s *Server) tickMobs(players []*session) {
 				}
 				fallthrough
 			case mobBreeze:
+				// 玩家贴脸时旋风人先向上跳跃拉开距离；服务端用一次位置
+				// 上移近似原版 Breeze 的跳跃，下一 tick 由重力/地面吸附回落。
+				if nearestDistance < 3 && m.LeapCooldown <= 0 {
+					m.LeapCooldown = 40
+					dx, dz := m.X-px, m.Z-pz
+					if distance := math.Hypot(dx, dz); distance > 1e-3 {
+						m.X += dx / distance * 1.5
+						m.Z += dz / distance * 1.5
+					}
+					m.Y += 1.5
+					m.Yaw = float32(math.Atan2(-(m.X-px), m.Z-pz) * 180 / math.Pi)
+					moved = true
+					break
+				}
+				if m.LeapCooldown > 0 {
+					m.LeapCooldown--
+				}
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				if clear && nearestDistance >= 3 && nearestDistance <= 12 {
 					if m.ShootCooldown > 0 {

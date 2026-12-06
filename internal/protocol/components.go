@@ -24,6 +24,7 @@ const (
 	componentPotDecorations       = 72
 	componentBannerPatterns       = 70
 	componentBaseColor            = 71
+	componentContainer            = 73
 )
 
 // RawComponent 是一个数据组件的原始网络负载（不含组件 ID）。
@@ -39,6 +40,35 @@ const maxComponentListSize = 1 << 16
 // 能够安全跳过的组件；其他组件返回 errorUnsupportedComponent。
 func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 	switch id {
+	case 3, 19: // damage / repair_cost：单个 VarInt
+		_, next, err := decodeVarIntAt(packet, offset)
+		return next, err
+	case 6: // custom_name：网络 NBT 文本组件
+		return SkipNBT(packet, offset)
+	case 13, 41: // enchantments / stored_enchantments：map<Holder, VarInt>
+		count, offset, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		if count < 0 || count > maxComponentListSize {
+			return offset, fmt.Errorf("invalid enchantment count %d", count)
+		}
+		for i := int32(0); i < count; i++ {
+			if _, offset, err = decodeVarIntAt(packet, offset); err != nil {
+				return offset, err
+			}
+			if _, offset, err = decodeVarIntAt(packet, offset); err != nil {
+				return offset, err
+			}
+		}
+		return offset, nil
+	case 54: // trim：material Holder + pattern Holder
+		_, next, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		_, end, err := decodeVarIntAt(packet, next)
+		return end, err
 	case potionContentsComponentID:
 		_, next, err := decodePotionContents(packet, offset)
 		return next, err
@@ -135,8 +165,70 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 			}
 		}
 		return offset, nil
+	case componentContainer:
+		count, offset, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		if count < 0 || count > 256 {
+			return offset, fmt.Errorf("invalid container item count %d", count)
+		}
+		for i := int32(0); i < count; i++ {
+			offset, err = skipItemStackPayload(packet, offset)
+			if err != nil {
+				return offset, err
+			}
+		}
+		return offset, nil
 	}
 	return offset, errUnsupportedComponents
+}
+
+// skipItemStackPayload 解析一个 ItemStack 网络结构（不含外层 Slot 的 count
+// 之外的额外包装），用于 container 组件中的嵌套物品栈。这里的结构是：
+// count、itemId、added components、removed component IDs。
+func skipItemStackPayload(packet []byte, offset int) (int, error) {
+	count, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil {
+		return offset, err
+	}
+	if count <= 0 {
+		return offset, nil
+	}
+	if _, offset, err = decodeVarIntAt(packet, offset); err != nil {
+		return offset, err
+	}
+	added, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil {
+		return offset, err
+	}
+	if added < 0 || added > maxComponentListSize {
+		return offset, fmt.Errorf("invalid nested component count %d", added)
+	}
+	for i := int32(0); i < added; i++ {
+		id, next, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		offset = next
+		offset, err = decodeComponentPayload(packet, offset, id)
+		if err != nil {
+			return offset, err
+		}
+	}
+	removed, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil {
+		return offset, err
+	}
+	if removed < 0 || removed > maxComponentListSize {
+		return offset, fmt.Errorf("invalid removed component count %d", removed)
+	}
+	for i := int32(0); i < removed; i++ {
+		if _, offset, err = decodeVarIntAt(packet, offset); err != nil {
+			return offset, err
+		}
+	}
+	return offset, nil
 }
 
 // decodeFilterableString 解析 Filterable<String>：

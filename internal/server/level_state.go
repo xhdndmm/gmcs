@@ -37,6 +37,16 @@ type levelState struct {
 	ThunderTicks int32 `json:"thunder_ticks,omitempty"`
 	// GameRules 是已实现游戏规则的持久化值；缺省时保持默认值。
 	GameRules map[string]json.RawMessage `json:"gamerules,omitempty"`
+	// Difficulty 是运行时难度（0–3）；缺省时保留 server.properties 配置。
+	Difficulty *int `json:"difficulty,omitempty"`
+	// 世界边界运行时状态；缺省时保留 server.properties 配置。
+	BorderCenterX      *float64 `json:"border_center_x,omitempty"`
+	BorderCenterZ      *float64 `json:"border_center_z,omitempty"`
+	BorderSize         *float64 `json:"border_size,omitempty"`
+	BorderDamageAmount *float64 `json:"border_damage_amount,omitempty"`
+	BorderDamageBuffer *float64 `json:"border_damage_buffer,omitempty"`
+	BorderWarnBlocks   *int32   `json:"border_warning_blocks,omitempty"`
+	BorderWarnTime     *int32   `json:"border_warning_time,omitempty"`
 }
 
 // levelSaveMu 串行化 level.json 的写入（自动保存 goroutine 与关闭路径并发）。
@@ -97,6 +107,41 @@ func (s *Server) loadLevelState() error {
 	s.weather.oThunderLevel = s.weather.thunderLevel
 	s.weatherMu.Unlock()
 	s.rainingFlag.Store(state.Raining)
+	if state.Difficulty != nil && *state.Difficulty >= 0 && *state.Difficulty <= 3 {
+		s.difficulty.Store(uint32(*state.Difficulty))
+	}
+	if state.BorderSize != nil && *state.BorderSize >= 0 {
+		cx, cz := 0.0, 0.0
+		if state.BorderCenterX != nil && finiteFloat(*state.BorderCenterX) {
+			cx = *state.BorderCenterX
+		}
+		if state.BorderCenterZ != nil && finiteFloat(*state.BorderCenterZ) {
+			cz = *state.BorderCenterZ
+		}
+		s.borderMu.Lock()
+		s.borderCenterX, s.borderCenterZ, s.borderHalfSize = cx, cz, *state.BorderSize/2
+		s.borderMu.Unlock()
+	}
+	if state.BorderDamageAmount != nil && *state.BorderDamageAmount >= 0 {
+		s.borderMu.Lock()
+		s.borderDamageAmount = *state.BorderDamageAmount
+		s.borderMu.Unlock()
+	}
+	if state.BorderDamageBuffer != nil && *state.BorderDamageBuffer >= 0 {
+		s.borderMu.Lock()
+		s.borderDamageBuffer = *state.BorderDamageBuffer
+		s.borderMu.Unlock()
+	}
+	if state.BorderWarnBlocks != nil && *state.BorderWarnBlocks >= 0 {
+		s.borderMu.Lock()
+		s.borderWarningBlocks = *state.BorderWarnBlocks
+		s.borderMu.Unlock()
+	}
+	if state.BorderWarnTime != nil && *state.BorderWarnTime >= 0 {
+		s.borderMu.Lock()
+		s.borderWarningTime = *state.BorderWarnTime
+		s.borderMu.Unlock()
+	}
 	if err := s.rules.load(state.GameRules); err != nil {
 		return fmt.Errorf("恢复游戏规则：%w", err)
 	}
@@ -115,7 +160,17 @@ func boolLevel(value bool) float32 {
 
 // saveLevelState 原子写入主世界级别状态（世界时间与天气）。
 func (s *Server) saveLevelState() error {
-	state := levelState{WorldSeed: s.config.WorldSeed, WorldAge: s.worldAge.Load(), GameRules: s.rules.raw()}
+	difficulty := int(s.difficultyID())
+	borderX, borderZ, borderHalf := s.worldBorderSnapshot()
+	borderSize := borderHalf * 2
+	borderAmount, borderBuffer := s.worldBorderDamageConfig()
+	s.borderMu.RLock()
+	borderWarnBlocks, borderWarnTime := s.borderWarningBlocks, s.borderWarningTime
+	s.borderMu.RUnlock()
+	state := levelState{WorldSeed: s.config.WorldSeed, WorldAge: s.worldAge.Load(), GameRules: s.rules.raw(), Difficulty: &difficulty,
+		BorderCenterX: &borderX, BorderCenterZ: &borderZ, BorderSize: &borderSize,
+		BorderDamageAmount: &borderAmount, BorderDamageBuffer: &borderBuffer,
+		BorderWarnBlocks: &borderWarnBlocks, BorderWarnTime: &borderWarnTime}
 	s.weatherMu.Lock()
 	state.Raining = s.weather.raining
 	state.Thundering = s.weather.thundering
