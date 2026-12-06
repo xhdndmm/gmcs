@@ -50,6 +50,7 @@ TestGenerateBlockEntityFromLootTableNBT
 TestLootTableEvaluatesEndCityTreasure
 TestTemplateLootTableBlockEntity
 TestGeneratedBlockEntityParsesSpawnerAndSign
+TestTemplatePlacementBlockEntities
 TestNetherFortressBuildsBridgeSpawnerAndWart
 TestStructureStartStoreRoundTrip
 ```
