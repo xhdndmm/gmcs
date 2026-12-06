@@ -88,7 +88,7 @@ func (s *session) runPlay() {
 	if centerX, centerZ, half := s.server.worldBorderSnapshot(); half > 0 {
 		// 世界边界（正方形；警告距离 5 格、警告时间 15 秒）。
 		size := half * 2
-		packets = append(packets, protocol.EncodeInitializeWorldBorder(centerX, centerZ, size, size, 0, 29999984, 5, 15))
+		packets = append(packets, s.server.worldBorderPacket(centerX, centerZ, size))
 	}
 	centerX := int(math.Floor(x)) >> 4
 	centerZ := int(math.Floor(z)) >> 4

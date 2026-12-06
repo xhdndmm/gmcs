@@ -159,10 +159,14 @@ type Server struct {
 
 	// 出生点（世界坐标，脚部位置）；按维度惰性计算。
 	// 世界边界：中心、半边长与读写锁；0 表示未启用边界。
-	borderMu       sync.RWMutex
-	borderCenterX  float64
-	borderCenterZ  float64
-	borderHalfSize float64
+	borderMu            sync.RWMutex
+	borderCenterX       float64
+	borderCenterZ       float64
+	borderHalfSize      float64
+	borderDamageAmount  float64
+	borderDamageBuffer  float64
+	borderWarningBlocks int32
+	borderWarningTime   int32
 	// defaultGameMode 是新玩家的游戏模式。
 	defaultGameMode uint8
 	// difficulty/difficultyLockFlag 是世界难度与锁定标志（原版 Difficulty 序号）。
@@ -183,6 +187,7 @@ type Server struct {
 	mobAttackDamageTypeID    int32
 	playerAttackDamageTypeID int32
 	fallDamageTypeID         int32
+	borderDamageTypeID       int32
 	arrowDamageTypeID        int32
 	explosionDamageTypeID    int32
 	magicDamageTypeID        int32
@@ -683,6 +688,10 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		idleStage4Delay:        15 * time.Minute,
 		playerAutosaveInterval: defaultPlayerAutosaveInterval,
 		borderHalfSize:         float64(cfg.WorldBorderSize) / 2,
+		borderDamageAmount:     0.2,
+		borderDamageBuffer:     5,
+		borderWarningBlocks:    5,
+		borderWarningTime:      15,
 		defaultGameMode:        uint8(gameMode),
 		rsaKey:                 rsaKey,
 		httpClient:             &http.Client{Timeout: 10 * time.Second},

@@ -34,4 +34,22 @@ func TestWorldBorderCommand(t *testing.T) {
 	expectSystemChat(t, conn, "世界边界尺寸已设置为 120.00")
 	sendChatCommand(t, conn, "/worldborder get")
 	expectSystemChat(t, conn, "世界边界：中心 (1000.00, 0.00)，尺寸 120.00")
+	sendChatCommand(t, conn, "/worldborder damage amount 1")
+	expectSystemChat(t, conn, "世界边界伤害参数已更新")
+	if amount, buffer := instance.worldBorderDamageConfig(); amount != 1 || buffer != 5 {
+		t.Fatalf("border damage = %v/%v, want 1/5", amount, buffer)
+	}
+	sendChatCommand(t, conn, "/worldborder damage buffer 0")
+	expectSystemChat(t, conn, "世界边界伤害参数已更新")
+	if amount, buffer := instance.worldBorderDamageConfig(); amount != 1 || buffer != 0 {
+		t.Fatalf("border damage = %v/%v, want 1/0", amount, buffer)
+	}
+	sendChatCommand(t, conn, "/worldborder warning distance 10")
+	expectSystemChat(t, conn, "世界边界警告参数已更新")
+	instance.borderMu.RLock()
+	warnDistance := instance.borderWarningBlocks
+	instance.borderMu.RUnlock()
+	if warnDistance != 10 {
+		t.Fatalf("border warning distance = %d, want 10", warnDistance)
+	}
 }

@@ -50,6 +50,50 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 		}
 		s.broadcastWorldBorder(player, centerX, centerZ, size)
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("世界边界尺寸已设置为 %.2f", size)))
+	case "damage":
+		if len(fields) != 3 || (fields[1] != "amount" && fields[1] != "buffer") {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/worldborder damage amount|buffer <值>"))
+			return
+		}
+		value, err := strconv.ParseFloat(fields[2], 64)
+		if err != nil || value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+			player.tryWrite(protocol.EncodeSystemChat("数值无效。"))
+			return
+		}
+		amount, buffer := s.worldBorderDamageConfig()
+		if fields[1] == "amount" {
+			amount = value
+		} else {
+			buffer = value
+		}
+		s.borderMu.Lock()
+		warnBlocks, warnTime := s.borderWarningBlocks, s.borderWarningTime
+		s.borderMu.Unlock()
+		s.setWorldBorderSettings(amount, buffer, warnBlocks, warnTime)
+		s.broadcastWorldBorder(player, centerX, centerZ, half*2)
+		player.tryWrite(protocol.EncodeSystemChat("世界边界伤害参数已更新"))
+	case "warning":
+		if len(fields) != 3 || (fields[1] != "distance" && fields[1] != "time") {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/worldborder warning distance|time <值>"))
+			return
+		}
+		value, err := strconv.ParseInt(fields[2], 10, 32)
+		if err != nil || value < 0 {
+			player.tryWrite(protocol.EncodeSystemChat("数值无效。"))
+			return
+		}
+		amount, buffer := s.worldBorderDamageConfig()
+		s.borderMu.Lock()
+		warnBlocks, warnTime := s.borderWarningBlocks, s.borderWarningTime
+		if fields[1] == "distance" {
+			warnBlocks = int32(value)
+		} else {
+			warnTime = int32(value)
+		}
+		s.borderMu.Unlock()
+		s.setWorldBorderSettings(amount, buffer, warnBlocks, warnTime)
+		s.broadcastWorldBorder(player, centerX, centerZ, half*2)
+		player.tryWrite(protocol.EncodeSystemChat("世界边界警告参数已更新"))
 	case "center":
 		if len(fields) != 3 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/worldborder center <x> <z>"))
@@ -64,7 +108,7 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 		s.broadcastWorldBorder(player, x, z, half*2)
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("世界边界中心已设置为 (%.2f, %.2f)", x, z)))
 	default:
-		player.tryWrite(protocol.EncodeSystemChat("用法：/worldborder get|set|add|center"))
+		player.tryWrite(protocol.EncodeSystemChat("用法：/worldborder get|set|add|center|damage|warning"))
 	}
 }
 

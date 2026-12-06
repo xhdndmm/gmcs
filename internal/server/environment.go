@@ -63,6 +63,7 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 		return
 	}
 	x, y, z, _, _ := s.playerPosition()
+	s.tickWorldBorderDamage(server, x, z)
 	// 火/水/岩浆/仙人掌判定：扫描玩家碰撞盒覆盖的方块（收缩 1e-7，与原版
 	// Entity.checkInsideBlocks 的“与方块立方体严格重叠”一致），
 	// 而不是只看脚部与上方一格。

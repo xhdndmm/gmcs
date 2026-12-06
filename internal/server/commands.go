@@ -1187,7 +1187,7 @@ var commandDescriptions = map[string]string{
 	"time":        "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
 	"weather":     "/weather <clear|rain|thunder> [秒] — 设置天气",
 	"difficulty":  "/difficulty [peaceful|easy|normal|hard] — 查看/设置世界难度",
-	"worldborder": "/worldborder get|set|add|center — 查看/修改世界边界",
+	"worldborder": "/worldborder get|set|add|center|damage|warning — 查看/修改世界边界",
 	"gamerule":    "/gamerule [规则] [值] — 查看/设置游戏规则",
 	"xp":          "/xp add|set|query [数量] [目标] — 修改或查询经验值（支持选择器）",
 	"experience":  "/experience add|set|query [数量] [目标] — /xp 的别名（支持选择器）",
@@ -1465,7 +1465,15 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		}
 	case "worldborder":
 		if current == 0 {
-			return word("get", "set", "add", "center")
+			return word("get", "set", "add", "center", "damage", "warning")
+		}
+		if current == 1 {
+			switch strings.ToLower(args[0]) {
+			case "damage":
+				return word("amount", "buffer")
+			case "warning":
+				return word("distance", "time")
+			}
 		}
 	case "xp", "experience":
 		if current == 0 {

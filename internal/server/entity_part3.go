@@ -209,6 +209,7 @@ func (s *Server) resolveMobRegistryIDs() {
 		{"minecraft:damage_type", "minecraft:hot_floor", &s.hotFloorDamageTypeID},
 		{"minecraft:damage_type", "minecraft:cactus", &s.cactusDamageTypeID},
 		{"minecraft:damage_type", "minecraft:starve", &s.starveDamageTypeID},
+		{"minecraft:damage_type", "minecraft:outside_border", &s.borderDamageTypeID},
 	} {
 		id, ok := syncLookup(item.registry, item.entry)
 		if !ok {
