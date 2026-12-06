@@ -66,6 +66,10 @@ func copperNextOxidation(name string) (string, bool) {
 		next = "weathered_" + strings.TrimPrefix(base, "exposed_")
 	case base == "copper_block":
 		next = "exposed_copper"
+	case base == "chiseled_copper":
+		next = "exposed_chiseled_copper"
+	case base == "lightning_rod":
+		next = "exposed_lightning_rod"
 	case strings.HasPrefix(base, "copper_"):
 		next = "exposed_" + base
 	case strings.HasPrefix(base, "cut_copper"):
