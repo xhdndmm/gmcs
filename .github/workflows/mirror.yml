@@ -15,7 +15,8 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Mirror GitHub to Codeberg
+      - name: Check Codeberg configuration
+        id: config
         env:
           CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
           # Codeberg/Forgejo expects the real account name as the HTTPS
@@ -27,9 +28,15 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${CODEBERG_TOKEN}" ]; then
-            echo "::error::CODEBERG_TOKEN secret is not configured"
-            exit 1
+            # Do not fail every push when the mirror secret is absent: a
+            # green workflow with an explicit warning is less noisy than 27
+            # failed runs. Configure CODEBERG_TOKEN (and optionally
+            # CODEBERG_USERNAME / CODEBERG_REPOSITORY) to enable mirroring.
+            echo "::warning title=Codeberg mirror skipped::CODEBERG_TOKEN secret is not configured"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
           if [ -z "${CODEBERG_USERNAME}" ]; then
             echo "::error::CODEBERG_USERNAME is empty"
             exit 1
@@ -39,6 +46,14 @@ jobs:
             exit 1
           fi
 
+      - name: Mirror GitHub to Codeberg
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
+          CODEBERG_USERNAME: ${{ secrets.CODEBERG_USERNAME || 'xhdndmm' }}
+          CODEBERG_REPOSITORY: ${{ vars.CODEBERG_REPOSITORY || 'xhdndmm/gmcs' }}
+        run: |
+          set -euo pipefail
           git clone --mirror \
             "https://github.com/${GITHUB_REPOSITORY}.git" \
             repo
