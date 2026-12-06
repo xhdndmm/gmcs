@@ -217,6 +217,7 @@ func (s *Server) tickCrops() {
 	s.farmMu.Lock()
 	crops := s.appendFarmKeys(&s.farmCropScratch, s.crops)
 	farmlands := s.appendFarmKeys(&s.farmFarmlandScratch, s.farmlands)
+	copper := s.appendFarmKeys(&s.farmCopperScratch, s.copperBlocks)
 	s.farmMu.Unlock()
 	for _, key := range crops {
 		s.tickCropAt(key)
@@ -224,7 +225,9 @@ func (s *Server) tickCrops() {
 	for _, key := range farmlands {
 		s.tickFarmlandAt(key)
 	}
-	s.tickCopper()
+	for _, key := range copper {
+		s.tickCopperAt(key)
+	}
 }
 
 // appendFarmKeys 把注册表键复制到复用的临时切片（tick 单线程持有，

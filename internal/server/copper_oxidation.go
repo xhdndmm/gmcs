@@ -196,13 +196,3 @@ func (s *Server) copperOxidationTarget(w *world.World, key containerKey, name st
 	}
 	return copperNextOxidation(name)
 }
-
-// tickCopper 推进已登记铜方块的随机刻。
-func (s *Server) tickCopper() {
-	s.farmMu.Lock()
-	keys := s.appendFarmKeys(&s.farmCopperScratch, s.copperBlocks)
-	s.farmMu.Unlock()
-	for _, key := range keys {
-		s.tickCopperAt(key)
-	}
-}
