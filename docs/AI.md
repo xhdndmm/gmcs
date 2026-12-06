@@ -1,0 +1,80 @@
+# 生物 AI 现状
+
+本文件记录 gmcs 1.21.11 生物 AI 的目标选择、寻路、特殊行为与验证状态。
+`docs/TODO.md` 是总清单；本文件只描述 AI 的实现边界，不把近似实现写成完整对齐。
+
+## 目标选择
+
+每 tick 对已加载生物构建一次玩家快照（位置、维度、可攻击、隐身、金甲懒计算），
+优先级从高到低：
+
+1. 驯服狼：主人最近攻击者（玩家或生物）与主人附近 10 格敌对生物。
+2. 生物自身的 `HurtByName`（近战/玩家箭矢）在 follow range 内。
+3. 生物自身的 `HurtByMobID`（生物近战/雪球/箭矢）在 follow range 内。
+4. 最近的同维度可攻击玩家。
+5. 特殊种类：铁傀儡/雪傀儡的敌对生物、僵尸家族的村民/傀儡、末影人注视、
+   蜘蛛昼夜、猪灵金甲、被动生物游荡等。
+
+`HurtByName/HurtByTicks` 约 10 秒后失效；目标死亡、换维度或超出 follow range
+自动回退。创造/旁观玩家不会被索敌。隐身玩家 2 格内仍可被发现。
+
+## 寻路
+
+- 地表：八邻接 A*（对角、切角阻挡、上跳/下落代价、路径失败回退到直线移动）。
+- 水体：`internal/world/pathfind3d.go` 三维 A*，只在脚部/身体均为水时成立；
+  路径失效后回退到直接游动。
+- 飞行：幻翼/恶魂使用三维空气 A*；恼鬼/蜜蜂等保留直线飞行。村民可打开木门，
+  已打开的门对所有生物可通行。
+- 失败回退：路径与地形不符时清空路径；直线受阻积累 `StuckTicks` 后侧移。
+
+仍缺：地面洞穴三维路径、完整门/活板门交互、飞行生物碰撞盒、路径优先级与
+真实客户端验证。
+
+## 特殊 AI 摘要
+
+- 僵尸家族：村民/流浪商人/傀儡目标、16 格群体仇恨、半血凋灵召唤凋灵骷髅。
+- 铁傀儡/雪傀儡：敌对生物索敌与生物攻击者优先。
+- 驯服狼：主人保护、玩家/生物攻击者、跟随/坐下。
+- 蜜蜂：花朵扫描、作物授粉、蜂巢归巢与停留。
+- 北极熊：幼崽受击时成年个体同步仇恨。
+- 山羊：接近玩家时加速冲撞，命中击退。
+- 熊猫：主基因元数据（20）、lazy/playful 速度、weak 伤害、aggressive 主动索敌。
+- 唤魔者：尖牙近似 + 10 秒恼鬼召唤冷却。
+- 劫掠兽：近距离咆哮伤害与击退。
+- 凋灵：半血召唤 3 只凋灵骷髅；阶段伤害倍率已存在。
+- 末影龙：水晶治疗、环绕/俯冲/栖息与火球路径仍为近似。
+
+## 状态效果对 AI
+
+- 速度/缓慢影响移动；跳跃提升放宽台阶；力量/虚弱影响近战伤害；
+  中毒/凋零/再生周期结算；隐身影响索敌；抗性影响受伤。
+- 生物没有氧气模型，水下呼吸暂无 AI 效果；药水粒子由客户端根据效果状态播放。
+- 状态效果仍缺逐效果对寻路/攻击冷却/目标选择的完整原版模拟。
+
+## 生成
+
+- `MaxMobs` 总上限 + 怪物/被动/水生/飞行类别上限（按比例近似）。
+- 模拟距离：视距换算、最低 32 格；超出模拟距离的生物跳过移动 AI，
+  仍保留基础效果结算。
+- 仍缺 per-chunk 密度、类别独立刷怪计时与真实客户端生成配额验证。
+
+## 验证
+
+已覆盖（mi Linux）：
+
+```text
+TestZombiePathsAroundWall / TestMobFallsOffLedge
+TestFindPath* / TestFindPath3D*
+TestZombieGroupRemembersAttacker / TestMobRemembersMeleeAttacker
+TestTamedWolfDefendsOwnerFromZombie / TestPolarBearParentsProtectCub
+TestBeePollinatesCrop / TestVillagerOpensWoodDoor
+TestEvokerSummonCooldown / TestWitherSummonsSkeletonsAtHalfHealth
+TestRavagerRoar / TestPandaVariantMetadataAndMovement
+TestMobCategoryCaps / TestMobSimulationDistanceMinimum
+TestMobJumpBoostAllowsHigherStep / TestMobAttackDamageEffects
+go test ./...
+go test -race ./...（2026-12-06）
+```
+
+未完成：真实 Minecraft 客户端视觉/音效验证（当前执行环境禁止启动游戏客户端）、
+完整目标选择器优先级矩阵、全特殊生物逐项对拍。
