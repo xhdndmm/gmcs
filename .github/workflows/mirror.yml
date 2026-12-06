@@ -2,6 +2,8 @@ name: Mirror to Codeberg
 
 on:
   push:
+    branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -16,14 +18,33 @@ jobs:
       - name: Mirror GitHub to Codeberg
         env:
           CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
+          # Codeberg/Forgejo expects the real account name as the HTTPS
+          # username; x-access-token is a GitHub-specific convention.
+          # Override with the CODEBERG_USERNAME secret if needed.
+          CODEBERG_USERNAME: ${{ secrets.CODEBERG_USERNAME || 'xhdndmm' }}
+          # Override with the CODEBERG_REPOSITORY repository variable for forks.
+          CODEBERG_REPOSITORY: ${{ vars.CODEBERG_REPOSITORY || 'xhdndmm/gmcs' }}
         run: |
+          set -euo pipefail
+          if [ -z "${CODEBERG_TOKEN}" ]; then
+            echo "::error::CODEBERG_TOKEN secret is not configured"
+            exit 1
+          fi
+          if [ -z "${CODEBERG_USERNAME}" ]; then
+            echo "::error::CODEBERG_USERNAME is empty"
+            exit 1
+          fi
+          if [ -z "${CODEBERG_REPOSITORY}" ]; then
+            echo "::error::CODEBERG_REPOSITORY is empty"
+            exit 1
+          fi
+
           git clone --mirror \
-            "https://github.com/${{ github.repository }}.git" \
+            "https://github.com/${GITHUB_REPOSITORY}.git" \
             repo
 
           cd repo
-
           git push -f --prune \
-            "https://x-access-token:${CODEBERG_TOKEN}@codeberg.org/xhdndmm/gmcs.git" \
+            "https://${CODEBERG_USERNAME}:${CODEBERG_TOKEN}@codeberg.org/${CODEBERG_REPOSITORY}.git" \
             "refs/heads/*:refs/heads/*" \
             "refs/tags/*:refs/tags/*"
