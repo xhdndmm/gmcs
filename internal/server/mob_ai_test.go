@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -312,4 +313,54 @@ func TestZombieAttacksVillager(t *testing.T) {
 		}
 	}
 	t.Fatalf("zombie did not attack villager: health %v -> %v", before, villager.Health)
+}
+
+func TestMobAttackDamageEffects(t *testing.T) {
+	m := &mob{}
+	if got := mobAttackDamage(m, 5); got != 5 {
+		t.Fatalf("base damage = %v, want 5", got)
+	}
+	m.Effects[registry.MobEffectStrength] = mobEffectInstance{active: true, amplifier: 0}
+	if got := mobAttackDamage(m, 5); got != 8 {
+		t.Fatalf("strength damage = %v, want 8", got)
+	}
+	m.Effects[registry.MobEffectWeakness] = mobEffectInstance{active: true, amplifier: 0}
+	if got := mobAttackDamage(m, 5); got != 4 {
+		t.Fatalf("strength+weakness damage = %v, want 4", got)
+	}
+	m.Effects[registry.MobEffectWeakness] = mobEffectInstance{active: true, amplifier: 2}
+	if got := mobAttackDamage(m, 1); got != 0 {
+		t.Fatalf("weakness floor = %v, want 0", got)
+	}
+}
+
+func TestPandaVariantMetadataAndMovement(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "PandaVariant")
+	player := findSession(t, instance, "PandaVariant")
+	px, py, pz, _, _ := player.playerPosition()
+	panda := instance.addMob(world.DimensionOverworld, mobPanda, px+3, py, pz)
+	if panda == nil {
+		t.Fatal("spawn panda failed")
+	}
+	if panda.PandaVariant > 6 {
+		t.Fatalf("panda variant = %d", panda.PandaVariant)
+	}
+	// 成年熊猫：ageable baby 一包 + 主基因一包。
+	if packets := mobMetadataPackets(panda); len(packets) < 2 {
+		t.Fatalf("panda metadata packets = %d, want at least 2", len(packets))
+	}
+	if protocol.EntityMetadataPandaMainGeneIndex != 20 {
+		t.Fatalf("panda main gene index = %d, want 20", protocol.EntityMetadataPandaMainGeneIndex)
+	}
+	lazy := &mob{Kind: mobPanda, PandaVariant: 1}
+	if mobMovementMultiplier(lazy) >= 1 {
+		t.Fatal("lazy panda should move slower")
+	}
+	weak := &mob{Kind: mobPanda, PandaVariant: 5}
+	if mobAttackDamage(weak, 6) >= 6 {
+		t.Fatal("weak panda should deal less damage")
+	}
 }

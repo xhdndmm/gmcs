@@ -551,7 +551,7 @@ var mobKinds = [mobKindCount]mobStats{
 	mobPanda: {
 		name: "minecraft:panda", health: 20, walkSpeed: 0.05, followRange: 16, damage: 6,
 		experience: 1, hurtSound: "minecraft:entity.panda.hurt", deathSound: "minecraft:entity.panda.death",
-		spawnWeight: 0,
+		spawnWeight: 0, ageable: true,
 	},
 	mobPolarBear: {
 		name: "minecraft:polar_bear", health: 30, walkSpeed: 0.06, followRange: 16, damage: 6,
@@ -838,6 +838,9 @@ type mob struct {
 	SummonCooldown int
 	// WitherSummoned 标记凋灵是否已经在半血阶段召唤过凋灵骷髅。
 	WitherSummoned bool
+	// PandaVariant 是熊猫主基因（0 normal、1 lazy、2 worried、3 playful、
+	// 4 brown、5 weak、6 aggressive）。
+	PandaVariant uint8
 	// BeeNectar/BeeStay/BeeCooldown/BeeTarget* 是蜜蜂授粉与归巢状态。
 	// BeeTarget 为花朵或蜂巢坐标；BeeStay 表示在蜂巢内停留的剩余 tick。
 	BeeNectar   bool
@@ -900,6 +903,8 @@ type pendingAttack struct {
 	name    string
 	kind    mobKind
 	x, y, z float64
+	// source 是攻击者快照，用于力量/虚弱效果结算；为 nil 时按原 damage。
+	source *mob
 }
 
 // pendingArrow 是一次待发射的骷髅箭矢（位置/目标为判定时的快照）。
@@ -1542,7 +1547,11 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		// 被动生物只游荡；猪灵未被激怒时保持中立；末影人未被激怒
 		// （被注视/受击）时同样不索敌。
-		if stats.passive || (mobNeutralUntilProvoked(m.Kind) && !m.Angry) {
+		neutral := mobNeutralUntilProvoked(m.Kind) && !m.Angry
+		if m.Kind == mobPanda && m.PandaVariant == 6 {
+			neutral = false // aggressive 主基因的熊猫主动攻击玩家
+		}
+		if stats.passive || neutral {
 			nearest = nil
 		}
 		if m.Kind == mobEnderman && !m.Angry {
@@ -1595,7 +1604,7 @@ func (s *Server) tickMobs(players []*session) {
 						m.AttackCooldown = mobAttackCooldown
 						attacks = append(attacks, pendingAttack{
 							mobID: m.ID, dim: m.Dim, player: nearest, damage: stats.damage,
-							name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z,
+							name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
 						})
 					} else if !clear {
 						attemptedMove = true
@@ -1729,7 +1738,7 @@ func (s *Server) tickMobs(players []*session) {
 					m.AttackCooldown = mobAttackCooldown
 					attacks = append(attacks, pendingAttack{
 						mobID: m.ID, dim: m.Dim, player: nearest, damage: stats.damage,
-						name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z,
+						name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
 					})
 				} else if !inRange {
 					attemptedMove = true
@@ -1926,7 +1935,7 @@ func (s *Server) tickMobs(players []*session) {
 					m.AttackCooldown = mobAttackCooldown
 					attacks = append(attacks, pendingAttack{
 						mobID: m.ID, dim: m.Dim, player: nearest, damage: stats.damage,
-						name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z,
+						name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
 					})
 				} else if !clear {
 					attemptedMove = true
@@ -2187,7 +2196,11 @@ func (s *Server) broadcastToNearby(dim world.Dimension, packet []byte, x, z floa
 func (s *Server) performMobAttack(attack pendingAttack) {
 	s.broadcastToNearby(attack.dim, protocol.EncodeAnimate(attack.mobID, 0), attack.x, attack.z, s.playerSnapshot())
 	position := [3]float64{attack.x, attack.y + 1, attack.z}
-	s.damagePlayer(attack.player, attack.damage, attack.name, attack.mobID, s.mobAttackDamageTypeID, &position)
+	damage := attack.damage
+	if attack.source != nil {
+		damage = mobAttackDamage(attack.source, damage)
+	}
+	s.damagePlayer(attack.player, damage, attack.name, attack.mobID, s.mobAttackDamageTypeID, &position)
 	if effect, ok := mobAttackEffectFor(attack.kind, s.difficultyID()); ok {
 		if packet := attack.player.applyEffect(effect.id, effect.duration, effect.amplifier, false); packet != nil {
 			attack.player.tryWrite(packet)

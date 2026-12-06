@@ -224,6 +224,8 @@ type mobRecord struct {
 	Saddle bool `json:"saddle,omitempty"`
 	// Sheared 是羊是否已被剪毛。
 	Sheared bool `json:"sheared,omitempty"`
+	// PandaVariant 是熊猫主基因（0–6）。
+	PandaVariant uint8 `json:"panda_variant,omitempty"`
 	// Tamed/Sitting/Owner 是可驯服生物的持久化状态。
 	Tamed   bool   `json:"tamed,omitempty"`
 	Sitting bool   `json:"sitting,omitempty"`
@@ -379,6 +381,7 @@ func (s *Server) saveEntities() error {
 			Size:           m.Size,
 			Saddle:         m.Saddle,
 			Sheared:        m.Sheared,
+			PandaVariant:   m.PandaVariant,
 			Tamed:          m.Tamed,
 			Sitting:        m.Sitting,
 			Owner:          m.Owner,
@@ -615,6 +618,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		if kind == mobChicken {
 			m.EggTicks = clampStoredInt(record.EggTicks, 1, mobChickenEggMaxTicks)
+		}
+		if kind == mobPanda {
+			m.PandaVariant = min(record.PandaVariant, 6)
 		}
 		if kind == mobPig {
 			m.Saddle = record.Saddle

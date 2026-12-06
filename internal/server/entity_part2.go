@@ -1050,6 +1050,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Kind == mobCreeper && m.Charged {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCreeperPoweredIndex, true))
 	}
+	if m.Kind == mobPanda {
+		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaMainGeneIndex, m.PandaVariant))
+	}
 	return packets
 }
 
@@ -1088,6 +1091,9 @@ func (s *Server) addMobSized(dim world.Dimension, kind mobKind, x, y, z float64,
 		m.Health = float32(size * size * 4)
 	}
 	s.rollMobEquipment(m)
+	if kind == mobPanda {
+		m.PandaVariant = uint8(s.nextRandom() % 7)
+	}
 	if kind == mobChicken {
 		m.EggTicks = mobChickenEggMinTicks + s.nextInt(mobChickenEggMaxTicks-mobChickenEggMinTicks+1)
 	}
