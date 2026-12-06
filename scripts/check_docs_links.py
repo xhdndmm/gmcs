@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+#[https://github.com/xhdndmm/gmcs]
+#MIT License
+#Copyright (c) 2026 喜欢电脑的猫咪
 """Check relative Markdown links in docs/ and README files.
 
 External URLs and anchors are ignored. Missing local targets make the command

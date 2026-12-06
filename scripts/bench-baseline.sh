@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+#[https://github.com/xhdndmm/gmcs]
+#MIT License
+#Copyright (c) 2026 喜欢电脑的猫咪
+#
 # Fixed benchmark entry point for 1.21.11 chunk generation / tick / save work.
 # Usage: scripts/bench-baseline.sh [count]
 set -euo pipefail

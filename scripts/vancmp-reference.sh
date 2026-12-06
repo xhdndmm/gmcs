@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+#[https://github.com/xhdndmm/gmcs]
+#MIT License
+#Copyright (c) 2026 喜欢电脑的猫咪
+#
 # Reproducible worldgen comparison entry point. Paths are supplied by the
 # caller; this script keeps the flag set identical to docs/worldgen-features-notes.md.
 #

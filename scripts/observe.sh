@@ -1,4 +1,8 @@
-#!/bin/sh
+#!/usr/bin/env bash
+#[https://github.com/xhdndmm/gmcs]
+#MIT License
+#Copyright (c) 2026 喜欢电脑的猫咪
+#
 # gmcs 服务器观测脚本：运行 gmcsload 压测，并采样服务器 Working Set/RSS。
 #
 # 用法：
