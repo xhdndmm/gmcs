@@ -159,8 +159,10 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	if s.tryPigInteraction(player, details.TargetID) {
 		return
 	}
-	// 箱子船右键优先打开库存；普通船/矿车右键骑乘（允许空手）。
-	if s.tryOpenVehicleContainer(player, details.TargetID) || s.tryMountVehicle(player, details.TargetID) {
+	// 箱子船右键优先打开库存；熔炉矿车先尝试加燃料，再骑乘。
+	if s.tryOpenVehicleContainer(player, details.TargetID) ||
+		s.tryFuelFurnaceMinecart(player, details.TargetID, details.Hand) ||
+		s.tryMountVehicle(player, details.TargetID) {
 		return
 	}
 	// 村民/流浪商人：空手或任意手持物右键都打开交易窗口（原版 Merchant.use）。

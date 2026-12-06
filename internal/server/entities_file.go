@@ -73,6 +73,9 @@ type vehicleRecord struct {
 	Z       float64      `json:"z"`
 	Yaw     float32      `json:"yaw"`
 	Pitch   float32      `json:"pitch"`
+	Fuel    int          `json:"fuel,omitempty"`
+	PushX   float64      `json:"push_x,omitempty"`
+	PushZ   float64      `json:"push_z,omitempty"`
 	Storage []playerItem `json:"storage,omitempty"`
 }
 
@@ -470,6 +473,7 @@ func (s *Server) saveEntities() error {
 		record := vehicleRecord{
 			Item: v.ItemName, UUID: hex.EncodeToString(v.UUID[:]),
 			X: v.X, Y: v.Y, Z: v.Z, Yaw: v.Yaw, Pitch: v.Pitch,
+			Fuel: v.Fuel, PushX: v.PushX, PushZ: v.PushZ,
 		}
 		if len(v.Storage) > 0 {
 			record.Storage = make([]playerItem, 0, len(v.Storage))
@@ -764,6 +768,10 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			ID: s.entityIDs.Add(1), UUID: uuid, TypeID: typeID, Kind: kind,
 			ItemName: record.Item, Dim: dim, X: record.X, Y: record.Y, Z: record.Z,
 			Yaw: yaw, Pitch: pitch,
+			Fuel: clampStoredInt(record.Fuel, 0, furnaceMinecartMaxFuel),
+		}
+		if finiteFloat(record.PushX) && finiteFloat(record.PushZ) {
+			v.PushX, v.PushZ = record.PushX, record.PushZ
 		}
 		if vehicleHasStorage(record.Item) {
 			v.Storage = make([]item.Stack, 27)

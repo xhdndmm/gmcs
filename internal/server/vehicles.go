@@ -50,9 +50,13 @@ type vehicle struct {
 	Yaw, Pitch       float32
 	VelX, VelY, VelZ float64
 	OnGround         bool
-	Passenger        *session
-	PaddleLeft       bool
-	PaddleRight      bool
+	// 熔炉矿车燃料与剩余推力（原版 MinecartFurnace）。
+	Fuel        int
+	PushX       float64
+	PushZ       float64
+	Passenger   *session
+	PaddleLeft  bool
+	PaddleRight bool
 	// Storage 是箱子船/箱子矿车的 27 格库存（其他载具为 nil）。
 	Storage []item.Stack
 }
@@ -264,6 +268,47 @@ func (s *Server) tryOpenVehicleContainer(player *session, vehicleID int32) bool 
 		return true
 	}
 	s.sendContainerContent(player, container)
+	return true
+}
+
+// tryFuelFurnaceMinecart 处理给熔炉矿车添加燃料。原版使用
+// minecraft:furnace_minecart_fuel 标签，每件 +3600 tick，上限 32000；
+// 推力方向为“从玩家指向矿车”的水平单位向量。
+func (s *Server) tryFuelFurnaceMinecart(player *session, vehicleID int32, hand int32) bool {
+	if player == nil || player.isDead() {
+		return false
+	}
+	slot := player.selectedHotbarSlot()
+	if hand == 1 {
+		slot = item.SlotOffhand
+	}
+	held := player.inventory.Get(slot)
+	if held.IsEmpty() || !registry.ItemInTag("minecraft:furnace_minecart_fuel", held.ItemID) {
+		return false
+	}
+	px, py, pz, yaw, _ := player.playerPosition()
+	s.entityMu.Lock()
+	v := s.vehicles[vehicleID]
+	if v == nil || v.ItemName != "minecraft:furnace_minecart" || v.Dim != player.dimensionID() ||
+		math.Hypot(px-v.X, pz-v.Z) > 4 || math.Abs(py-v.Y) > 3 {
+		s.entityMu.Unlock()
+		return false
+	}
+	if v.Fuel+furnaceMinecartFuelTicks > furnaceMinecartMaxFuel {
+		s.entityMu.Unlock()
+		return false
+	}
+	v.Fuel += furnaceMinecartFuelTicks
+	dx, dz := v.X-px, v.Z-pz
+	if math.Hypot(dx, dz) < 1e-4 {
+		angle := float64(yaw) * math.Pi / 180
+		dx, dz = -math.Sin(angle), math.Cos(angle)
+	}
+	if length := math.Hypot(dx, dz); length > 1e-4 {
+		v.PushX, v.PushZ = dx/length, dz/length
+	}
+	s.entityMu.Unlock()
+	s.consumeItemAt(player, slot)
 	return true
 }
 
@@ -545,12 +590,14 @@ const (
 )
 
 const (
-	minecartMaxSpeed      = 0.8
-	minecartMaxRiderSpeed = 0.4
-	minecartMinRollSpeed  = 0.02
-	minecartRailHeight    = 0.0625
-	maxBoatSpeed          = 0.4
-	mountedMobSeatHeight  = 0.6
+	minecartMaxSpeed         = 0.8
+	minecartMaxRiderSpeed    = 0.4
+	furnaceMinecartFuelTicks = 3600
+	furnaceMinecartMaxFuel   = 32000
+	minecartMinRollSpeed     = 0.02
+	minecartRailHeight       = 0.0625
+	maxBoatSpeed             = 0.4
+	mountedMobSeatHeight     = 0.6
 )
 
 // mountedMobSeatHeightFor 返回不同可骑乘生物的乘客座位高度；快乐恶魂的
@@ -752,6 +799,20 @@ func (s *Server) tickVehicles(players []*session) {
 			v.VelZ *= friction
 			v.OnGround = true
 		} else if v.Kind == vehicleMinecart {
+			if v.Fuel > 0 {
+				v.Fuel--
+				if v.Fuel == 0 {
+					v.PushX, v.PushZ = 0, 0
+				} else if math.Hypot(v.PushX, v.PushZ) > 1e-7 &&
+					math.Hypot(v.VelX, v.VelZ) > 1e-3 {
+					// 原版 calculateNewPushAlong：把推力投影到当前速度方向。
+					speed := math.Hypot(v.VelX, v.VelZ)
+					pushLen := math.Hypot(v.PushX, v.PushZ)
+					v.PushX, v.PushZ = v.VelX/speed*pushLen, v.VelZ/speed*pushLen
+				}
+				v.VelX = v.VelX*0.8 + v.PushX
+				v.VelZ = v.VelZ*0.8 + v.PushZ
+			}
 			if rail, ok := s.minecartRailAt(w, v); ok {
 				v.Y = float64(rail.baseY) + minecartRailHeight
 				v.VelY = 0

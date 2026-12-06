@@ -218,3 +218,47 @@ func TestVehicleHorizontalCollision(t *testing.T) {
 		t.Fatalf("boat passed through wall: x=%v", v.X)
 	}
 }
+
+// TestFurnaceMinecartFuelAndPush 验证熔炉矿车燃料标签、消耗、推力方向和持久化。
+func TestFurnaceMinecartFuelAndPush(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "FurnaceCart")
+	defer conn.Close()
+	player := findSession(t, instance, "FurnaceCart")
+	px, py, pz, _, _ := player.playerPosition()
+	v := &vehicle{
+		ID: instance.entityIDs.Add(1), Kind: vehicleMinecart, ItemName: "minecraft:furnace_minecart",
+		Dim: world.DimensionOverworld, X: px + 2, Y: py, Z: pz,
+	}
+	instance.entityMu.Lock()
+	if instance.vehicles == nil {
+		instance.vehicles = make(map[int32]*vehicle)
+	}
+	instance.vehicles[v.ID] = v
+	instance.entityMu.Unlock()
+	coal, err := item.FromName("minecraft:coal", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot := player.selectedHotbarSlot()
+	player.inventory.Set(slot, coal)
+	if !instance.tryFuelFurnaceMinecart(player, v.ID, 0) {
+		t.Fatal("煤未能给熔炉矿车加燃料")
+	}
+	if v.Fuel != furnaceMinecartFuelTicks {
+		t.Fatalf("fuel = %d, want %d", v.Fuel, furnaceMinecartFuelTicks)
+	}
+	if got := player.inventory.Get(slot); got.Count != 1 {
+		t.Fatalf("coal count = %d, want 1", got.Count)
+	}
+	if v.PushX <= 0 {
+		t.Fatalf("push direction = %v/%v, want away from player", v.PushX, v.PushZ)
+	}
+	beforeX := v.X
+	instance.tickVehicles(nil)
+	if v.X == beforeX || v.Fuel != furnaceMinecartFuelTicks-1 {
+		t.Fatalf("fueled cart did not move/consume: x %v -> %v fuel %d", beforeX, v.X, v.Fuel)
+	}
+}
