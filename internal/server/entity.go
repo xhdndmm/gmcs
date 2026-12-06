@@ -836,6 +836,8 @@ type mob struct {
 	// 召唤恼鬼的独立冷却，避免每 tick 重复召唤。
 	ShootCooldown  int
 	SummonCooldown int
+	// RoarCooldown 是劫掠兽咆哮的剩余冷却。
+	RoarCooldown int
 	// WitherSummoned 标记凋灵是否已经在半血阶段召唤过凋灵骷髅。
 	WitherSummoned bool
 	// PandaVariant 是熊猫主基因（0 normal、1 lazy、2 worried、3 playful、
@@ -856,6 +858,10 @@ type mob struct {
 	// 追打刚刚攻击自己的玩家，而不是永远选择最近的玩家。
 	HurtByName  string
 	HurtByTicks int
+	// HurtByMobID/HurtByMobTicks 是最近攻击自己的生物实体 ID 与仇恨窗口；
+	// 供僵尸/傀儡/狼等生物间仇恨与反击使用。
+	HurtByMobID    int32
+	HurtByMobTicks int
 	// FireTicks 是剩余着火 tick（原版 Entity.remainingFireTicks）：> 0 时每秒
 	// 受 1 点火焰伤害、入水清零，并通过实体共享标志 bit0 同步给客户端。
 	FireTicks int
@@ -1164,6 +1170,15 @@ func (t *mobTargetPlayer) wearsGoldArmor() bool {
 // nearestHostileMobLocked 查找铁傀儡附近最近的敌对生物。调用方持有
 // entityMu；排除苦力怕和傀儡，避免铁傀儡互相攻击或追击不自爆的苦力怕。
 func (s *Server) nearestHostileMobLocked(source *mob) *mob {
+	if source.HurtByMobTicks > 0 && source.HurtByMobID != 0 {
+		if preferred := s.mobs[source.HurtByMobID]; preferred != nil && !preferred.Dead &&
+			preferred.Dim == source.Dim && !mobKinds[preferred.Kind].passive {
+			distance := math.Hypot(preferred.X-source.X, preferred.Z-source.Z)
+			if distance <= sourceFollowRange(source) {
+				return preferred
+			}
+		}
+	}
 	var best *mob
 	bestDistance := math.MaxFloat64
 	for _, candidate := range s.mobs {
@@ -1296,6 +1311,12 @@ func (s *Server) tickMobs(players []*session) {
 			m.HurtByTicks--
 			if m.HurtByTicks == 0 {
 				m.HurtByName = ""
+			}
+		}
+		if m.HurtByMobTicks > 0 {
+			m.HurtByMobTicks--
+			if m.HurtByMobTicks == 0 {
+				m.HurtByMobID = 0
 			}
 		}
 		if env, ok := s.tickMobEffects(m); ok {
@@ -1483,7 +1504,7 @@ func (s *Server) tickMobs(players []*session) {
 						m.AttackCooldown = mobAttackCooldown
 						m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
 						var env mobEnvironment
-						s.damageMob(target, stats.damage, s.mobAttackDamageTypeID, &env)
+						s.damageMobFrom(m, target, stats.damage, s.mobAttackDamageTypeID, &env)
 						envs = append(envs, env)
 					}
 				} else {
@@ -1916,6 +1937,24 @@ func (s *Server) tickMobs(players []*session) {
 					attemptedMove = true
 					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
 				}
+			case mobRavager:
+				// 劫掠兽在近距离（但够不着）发出咆哮：造成伤害并击退。
+				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				if clear && nearestDistance > 2.2 && nearestDistance <= 8 {
+					if m.RoarCooldown > 0 {
+						m.RoarCooldown--
+					}
+					if m.RoarCooldown <= 0 {
+						m.RoarCooldown = 200
+						m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+						attacks = append(attacks, pendingAttack{
+							mobID: m.ID, dim: m.Dim, player: nearest, damage: 6,
+							name: "Ravager", kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
+						})
+					}
+					break
+				}
+				fallthrough
 			default:
 				// 山羊在进入近战范围前会加速冲撞；原版 Goat 的 ram 速度
 				// 明显高于普通步行，命中后的击退由 performMobAttack 处理。

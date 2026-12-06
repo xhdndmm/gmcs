@@ -364,3 +364,45 @@ func TestPandaVariantMetadataAndMovement(t *testing.T) {
 		t.Fatal("weak panda should deal less damage")
 	}
 }
+
+func TestRavagerRoar(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "RavagerRoar")
+	instance.worldAge.Store(worldNightStart)
+	player := findSession(t, instance, "RavagerRoar")
+	px, py, pz, _, _ := player.playerPosition()
+	clearCorridor(instance, int(px), int(py)-1, int(pz), 1, 8)
+	ravager := instance.addMob(world.DimensionOverworld, mobRavager, px+5, py, pz)
+	if ravager == nil {
+		t.Fatal("spawn ravager failed")
+	}
+	before := float32(maxPlayerHealth)
+	for i := 0; i < 20; i++ {
+		instance.tick()
+		if health, _, _ := player.healthStatus(); health < before {
+			return
+		}
+	}
+	t.Fatal("ravager roar did not damage player")
+}
+
+func TestHostileTargetPrefersAttackerMob(t *testing.T) {
+	instance := &Server{mobs: map[int32]*mob{}}
+	source := &mob{ID: 1, Kind: mobIronGolem, Dim: world.DimensionOverworld, X: 0, Z: 0}
+	near := &mob{ID: 2, Kind: mobZombie, Dim: world.DimensionOverworld, X: 2, Z: 0}
+	attacker := &mob{ID: 3, Kind: mobZombie, Dim: world.DimensionOverworld, X: 10, Z: 0}
+	instance.mobs[1] = source
+	instance.mobs[2] = near
+	instance.mobs[3] = attacker
+	source.HurtByMobID = 3
+	source.HurtByMobTicks = 200
+	if got := instance.nearestHostileMobLocked(source); got != attacker {
+		t.Fatalf("target = %+v, want attacker %+v", got, attacker)
+	}
+	source.HurtByMobTicks = 0
+	if got := instance.nearestHostileMobLocked(source); got != near {
+		t.Fatalf("target after expiry = %+v, want nearest %+v", got, near)
+	}
+}

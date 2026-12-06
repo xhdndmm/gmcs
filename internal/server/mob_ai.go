@@ -94,7 +94,7 @@ func (s *Server) tickWolfDefense(w *world.World, m *mob, owner *session, stats m
 			m.AttackCooldown = mobAttackCooldown
 			m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
 			var env mobEnvironment
-			s.damageMob(target, stats.damage, s.mobAttackDamageTypeID, &env)
+			s.damageMobFrom(m, target, stats.damage, s.mobAttackDamageTypeID, &env)
 			*envs = append(*envs, env)
 		}
 	} else if s.navigateMob(w, m, tx, ty, tz, stats.walkSpeed) {
@@ -239,7 +239,7 @@ func (s *Server) tickZombiePrey(w *world.World, m *mob, stats mobStats, targets 
 			m.AttackCooldown = mobAttackCooldown
 			m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
 			var env mobEnvironment
-			s.damageMob(prey, stats.damage, s.mobAttackDamageTypeID, &env)
+			s.damageMobFrom(m, prey, stats.damage, s.mobAttackDamageTypeID, &env)
 			*envs = append(*envs, env)
 		}
 	} else if s.navigateMob(w, m, tx, ty, tz, stats.walkSpeed) {
