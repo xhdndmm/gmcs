@@ -37,6 +37,8 @@ type levelState struct {
 	ThunderTicks int32 `json:"thunder_ticks,omitempty"`
 	// GameRules 是已实现游戏规则的持久化值；缺省时保持默认值。
 	GameRules map[string]json.RawMessage `json:"gamerules,omitempty"`
+	// Difficulty 是运行时难度（0–3）；缺省时保留 server.properties 配置。
+	Difficulty *int `json:"difficulty,omitempty"`
 }
 
 // levelSaveMu 串行化 level.json 的写入（自动保存 goroutine 与关闭路径并发）。
@@ -97,6 +99,9 @@ func (s *Server) loadLevelState() error {
 	s.weather.oThunderLevel = s.weather.thunderLevel
 	s.weatherMu.Unlock()
 	s.rainingFlag.Store(state.Raining)
+	if state.Difficulty != nil && *state.Difficulty >= 0 && *state.Difficulty <= 3 {
+		s.difficulty.Store(uint32(*state.Difficulty))
+	}
 	if err := s.rules.load(state.GameRules); err != nil {
 		return fmt.Errorf("恢复游戏规则：%w", err)
 	}
@@ -115,7 +120,8 @@ func boolLevel(value bool) float32 {
 
 // saveLevelState 原子写入主世界级别状态（世界时间与天气）。
 func (s *Server) saveLevelState() error {
-	state := levelState{WorldSeed: s.config.WorldSeed, WorldAge: s.worldAge.Load(), GameRules: s.rules.raw()}
+	difficulty := int(s.difficultyID())
+	state := levelState{WorldSeed: s.config.WorldSeed, WorldAge: s.worldAge.Load(), GameRules: s.rules.raw(), Difficulty: &difficulty}
 	s.weatherMu.Lock()
 	state.Raining = s.weather.raining
 	state.Thundering = s.weather.thundering

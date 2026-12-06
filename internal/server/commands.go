@@ -61,6 +61,7 @@ var commands = []commandSpec{
 	{Name: "give", ArgName: "item", Level: 2, Node: "gmcs.command.give"},
 	{Name: "time", ArgName: "value", Level: 2, Node: "gmcs.command.time"},
 	{Name: "weather", ArgName: "type", Level: 2, Node: "gmcs.command.weather"},
+	{Name: "difficulty", ArgName: "difficulty", Level: 2, Node: "gmcs.command.difficulty"},
 	{Name: "gamerule", ArgName: "rule", Level: 2, Node: "gmcs.command.gamerule"},
 	{Name: "xp", ArgName: "amount", Level: 2, Node: "gmcs.command.xp"},
 	{Name: "experience", ArgName: "amount", Level: 2, Node: "gmcs.command.xp"},
@@ -308,6 +309,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleTimeCommand(player, argument)
 	case "weather":
 		s.handleWeatherCommand(player, argument)
+	case "difficulty":
+		s.handleDifficultyCommand(player, argument)
 	case "gamerule":
 		s.handleGameRuleCommand(player, argument)
 	case "xp", "experience":
@@ -1449,6 +1452,10 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 	case "weather":
 		if current == 0 {
 			return word("clear", "rain", "thunder")
+		}
+	case "difficulty":
+		if current == 0 {
+			return word("peaceful", "easy", "normal", "hard")
 		}
 	case "xp", "experience":
 		if current == 0 {
