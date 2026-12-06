@@ -221,14 +221,39 @@ func (s *Server) tickCrops() {
 	farmlands := s.appendFarmKeys(&s.farmFarmlandScratch, s.farmlands)
 	copper := s.appendFarmKeys(&s.farmCopperScratch, s.copperBlocks)
 	s.farmMu.Unlock()
+	// 随机刻只推进模拟距离内的位置；没有玩家时（测试/控制台预热）保留
+	// 旧的确定性路径，避免离线测试与生成工具被距离过滤。
+	players := s.playerSnapshot()
+	inSimulation := func(key containerKey) bool {
+		if len(players) == 0 {
+			return true
+		}
+		limit := s.mobSimulationDistance()
+		for _, player := range players {
+			if player == nil || player.dimensionID() != key.dim {
+				continue
+			}
+			px, _, pz, _, _ := player.playerPosition()
+			if math.Hypot(px-float64(key.x), pz-float64(key.z)) <= limit {
+				return true
+			}
+		}
+		return false
+	}
 	for _, key := range crops {
-		s.tickCropAt(key)
+		if inSimulation(key) {
+			s.tickCropAt(key)
+		}
 	}
 	for _, key := range farmlands {
-		s.tickFarmlandAt(key)
+		if inSimulation(key) {
+			s.tickFarmlandAt(key)
+		}
 	}
 	for _, key := range copper {
-		s.tickCopperAt(key)
+		if inSimulation(key) {
+			s.tickCopperAt(key)
+		}
 	}
 }
 
