@@ -111,7 +111,18 @@ func (s *Server) vehicleTypeID(name string) (int32, bool) {
 }
 
 func vehicleBox(v *vehicle) world.Box {
-	return world.Box{MinX: v.X - 0.5, MinY: v.Y, MinZ: v.Z - 0.5, MaxX: v.X + 0.5, MaxY: v.Y + 0.6, MaxZ: v.Z + 0.5}
+	// 原版实体尺寸：船 1.375×0.5625，矿车 0.98×0.7。
+	width, height := 1.0, 0.6
+	if v != nil {
+		switch v.Kind {
+		case vehicleBoat:
+			width, height = 1.375, 0.5625
+		case vehicleMinecart:
+			width, height = 0.98, 0.7
+		}
+	}
+	half := width / 2
+	return world.Box{MinX: v.X - half, MinY: v.Y, MinZ: v.Z - half, MaxX: v.X + half, MaxY: v.Y + height, MaxZ: v.Z + half}
 }
 
 func (s *Server) vehicleAddPacket(v *vehicle) []byte {

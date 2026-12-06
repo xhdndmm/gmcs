@@ -184,3 +184,15 @@ func TestPlayerEyeHeightByPose(t *testing.T) {
 		}
 	}
 }
+
+// TestVehicleCollisionBoxDimensions 验证船/矿车使用原版实体尺寸。
+func TestVehicleCollisionBoxDimensions(t *testing.T) {
+	boat := vehicleBox(&vehicle{Kind: vehicleBoat, X: 1, Y: 2, Z: 3})
+	if boat.MaxX-boat.MinX != 1.375 || boat.MaxY-boat.MinY != 0.5625 {
+		t.Fatalf("boat box = %v", boat)
+	}
+	cart := vehicleBox(&vehicle{Kind: vehicleMinecart, X: 1, Y: 2, Z: 3})
+	if math.Abs((cart.MaxX-cart.MinX)-0.98) > 1e-9 || math.Abs((cart.MaxY-cart.MinY)-0.7) > 1e-9 {
+		t.Fatalf("minecart box = %v", cart)
+	}
+}
