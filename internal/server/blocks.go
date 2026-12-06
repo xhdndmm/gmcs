@@ -24,7 +24,7 @@ import (
 // 放置只支持不携带数据组件的方块物品；冒险与旁观模式不支持交互。
 
 const (
-	// playerEyeHeight 是玩家眼睛相对脚部的高度。
+	// playerEyeHeight 是站立姿态的眼睛相对脚部高度。
 	playerEyeHeight = 1.62
 )
 
@@ -364,6 +364,15 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	}
 	name, ok := registry.ItemName(stack.ItemID)
 	if !ok {
+		return
+	}
+	// 物品展示框：在点击面相邻空气方块生成空展示框。
+	if (name == "minecraft:item_frame" || name == "minecraft:glow_item_frame") &&
+		s.tryPlaceItemFrame(player, w, dim, use, current) {
+		return
+	}
+	// 画：在点击面相邻空气方块生成画实体。
+	if name == "minecraft:painting" && s.tryPlacePainting(player, w, dim, use, current) {
 		return
 	}
 	// 船/矿车：放置载具实体（原版 BoatItem/MinecartItem 的 useOn）。

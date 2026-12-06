@@ -391,10 +391,10 @@ func (s *Server) travelThroughNetherPortal(player *session, x, y, z float64, yaw
 	blockX, blockZ := int(math.Floor(targetX)), int(math.Floor(targetZ))
 	blockY := int(math.Floor(y))
 	// 边界裁剪：缩放到世界边界之外时拉回边界内。
-	if s.borderHalfSize > 0 {
-		limit := s.borderHalfSize - 8
-		blockX = int(math.Max(-limit, math.Min(limit, float64(blockX))))
-		blockZ = int(math.Max(-limit, math.Min(limit, float64(blockZ))))
+	if centerX, centerZ, half := s.worldBorderSnapshot(); half > 0 {
+		limit := half - 8
+		blockX = int(math.Max(centerX-limit, math.Min(centerX+limit, float64(blockX))))
+		blockZ = int(math.Max(centerZ-limit, math.Min(centerZ+limit, float64(blockZ))))
 	}
 	var destX, destY, destZ float64
 	if px, py, pz, ok := s.findExistingNetherPortal(w, blockX, blockY, blockZ); ok {
@@ -568,10 +568,10 @@ func (s *Server) buildNetherPortal(w *world.World, dim world.Dimension, x, y, z 
 		return float64(x) + 0.5, float64(y), float64(z) + 0.5
 	}
 	feetY := s.portalFeetY(w, dim, x, y, z)
-	if s.borderHalfSize > 0 {
-		limit := s.borderHalfSize - 4
-		x = int(math.Max(-limit, math.Min(limit, float64(x))))
-		z = int(math.Max(-limit, math.Min(limit, float64(z))))
+	if centerX, centerZ, half := s.worldBorderSnapshot(); half > 0 {
+		limit := half - 4
+		x = int(math.Max(centerX-limit, math.Min(centerX+limit, float64(x))))
+		z = int(math.Max(centerZ-limit, math.Min(centerZ+limit, float64(z))))
 	}
 	// 平台与框架：内部 x..x+1（宽 2）、y..y+2（高 3），门面在 z 平面。
 	for dx := -1; dx <= 2; dx++ {

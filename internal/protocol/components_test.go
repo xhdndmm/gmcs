@@ -115,3 +115,41 @@ func TestSkipNBTDeepList(t *testing.T) {
 		t.Fatal("深层 List 嵌套应被拒绝")
 	}
 }
+
+// TestParseSetCreativeSlotWithContainerComponent 验证 shulker/bundle 的
+// container 组件可跳过，并保留其嵌套 ItemStack（含子组件）。
+func TestParseSetCreativeSlotWithContainerComponent(t *testing.T) {
+	shulkerID, err := itemIDForTest("minecraft:shulker_box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stoneID, err := itemIDForTest("minecraft:stone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	packet := AppendVarInt(nil, PlayServerboundPacketIDSetCreativeSlot)
+	packet = append(packet, 0, 36)
+	packet = AppendVarInt(packet, 1)
+	packet = AppendVarInt(packet, shulkerID)
+	packet = AppendVarInt(packet, 1) // one outer component
+	packet = AppendVarInt(packet, componentContainer)
+	packet = AppendVarInt(packet, 1) // one contained item
+	packet = AppendVarInt(packet, 1) // nested stack count
+	packet = AppendVarInt(packet, stoneID)
+	packet = AppendVarInt(packet, 1) // nested damage component
+	packet = AppendVarInt(packet, 3) // damage component ID
+	packet = AppendVarInt(packet, 5)
+	packet = AppendVarInt(packet, 0) // nested removed components
+	packet = AppendVarInt(packet, 0) // outer removed components
+
+	slot, err := ParseSetCreativeSlot(packet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(slot.Components) != 1 || slot.Components[0].ID != componentContainer {
+		t.Fatalf("container components = %+v", slot.Components)
+	}
+	if len(slot.Components[0].Data) == 0 {
+		t.Fatal("container payload was not preserved")
+	}
+}

@@ -156,12 +156,12 @@ func (s *Server) firePlayerBow(player *session) {
 	}
 	var arrow *arrowEntity
 	if spectral && s.spectralArrowTypeID != 0 {
-		arrow = s.spawnProjectile(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+		arrow = s.spawnProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
 			dirX*speed, dirY*speed, dirZ*speed, damage, player.entityID,
 			enchantLevel(bow, ids.punch), enchantLevel(bow, ids.flame) > 0, potionID,
 			s.spectralArrowTypeID, arrowItemID, "an arrow")
 	} else {
-		arrow = s.spawnArrow(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+		arrow = s.spawnArrow(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
 			dirX*speed, dirY*speed, dirZ*speed, damage, player.entityID,
 			enchantLevel(bow, ids.punch), enchantLevel(bow, ids.flame) > 0, potionID)
 	}
@@ -198,13 +198,37 @@ func (s *Server) firePlayerTrident(player *session) {
 	if time.Since(player.tridentStart) < tridentChargeTime {
 		return
 	}
+	// 激流：水中或雨中释放时直接把玩家沿视线方向弹射，不生成三叉戟实体。
+	if riptide := enchantLevel(trident, enchants().riptide); riptide > 0 {
+		x, y, z, yaw, pitch := player.playerPosition()
+		w := s.worldFor(player.dimensionID())
+		wet := feetInWater(w, x, y, z) || s.entityInRain(player.dimensionID(), x, y, z, y+1.8)
+		if wet {
+			yawRad := float64(yaw) * math.Pi / 180
+			pitchRad := float64(pitch) * math.Pi / 180
+			dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
+			dirY := -math.Sin(pitchRad)
+			dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
+			speed := 1.2 + 0.45*float64(riptide)
+			player.tryWrite(protocol.EncodeEntityVelocity(player.entityID,
+				dirX*speed, dirY*speed, dirZ*speed))
+			if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.trident.riptide"); ok {
+				s.writeToNearbyPlayers(protocol.EncodeSoundEffect(id, protocol.SoundCategoryPlayer,
+					x, y, z, 1, 1, 0), player.dimensionID(), x, z, nil)
+			}
+			if player.gameModeID() != uint8(config.GameModeCreative) {
+				player.damageInventoryItem(slot, 1)
+			}
+			return
+		}
+	}
 	x, y, z, yaw, pitch := player.playerPosition()
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180
 	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
 	dirY := -math.Sin(pitchRad)
 	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
-	projectile := s.spawnProjectile(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+	projectile := s.spawnProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
 		dirX*tridentThrowSpeed, dirY*tridentThrowSpeed, dirZ*tridentThrowSpeed,
 		tridentThrowDamage, player.entityID, 0, false, 0,
 		s.tridentTypeID, tridentItemID(), "a trident")
@@ -280,7 +304,7 @@ func (s *Server) firePlayerCrossbow(player *session) {
 		}
 		dirX := -math.Cos(pitchRad) * math.Sin(angle)
 		dirZ := math.Cos(pitchRad) * math.Cos(angle)
-		arrow := s.spawnArrow(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+		arrow := s.spawnArrow(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
 			dirX*crossbowArrowSpeed, dirY*crossbowArrowSpeed, dirZ*crossbowArrowSpeed,
 			crossbowDamage, player.entityID, 0, false, potionID)
 		if arrow != nil {
@@ -386,7 +410,7 @@ func (s *session) tryBlockDamage(server *Server, amount float32, damageTypeID in
 		x, y, z, _, _ := s.playerPosition()
 		server.broadcastToNearby(s.dimensionID(),
 			protocol.EncodeSoundEffect(server.soundShieldBlock, protocol.SoundCategoryPlayer,
-				x, y+playerEyeHeight, z, 1, 1, 0),
+				x, y+s.eyeHeight(), z, 1, 1, 0),
 			x, z, server.playerSnapshot())
 	}
 	return true

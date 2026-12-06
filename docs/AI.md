@@ -24,8 +24,9 @@
 - 地表：八邻接 A*（对角、切角阻挡、上跳/下落代价、路径失败回退到直线移动）。
 - 水体：`internal/world/pathfind3d.go` 三维 A*，只在脚部/身体均为水时成立；
   路径失效后回退到直接游动。
-- 飞行：幻翼/恶魂使用三维空气 A*；恼鬼/蜜蜂等保留直线飞行。村民可打开木门，
-  已打开的门对所有生物可通行。
+- 飞行：幻翼/恶魂使用三维空气 A*，相邻节点按生物身体高度/宽度检查
+  碰撞盒净空（恶魂 3 格宽）；恼鬼/蜜蜂等保留直线飞行（恼鬼可穿墙）。
+  村民可打开木门，已打开的门对所有生物可通行。
 - 地表失败回退：目标有明显高度差且地表 A* 无路时，尝试三维洞穴/多层地面
   A*，沿路径逐节点移动；路径与地形不符时清空并回退。
 - 失败回退：直线受阻积累 `StuckTicks` 后侧移。
@@ -33,8 +34,24 @@
 仍缺：地面洞穴三维路径、完整门/活板门交互、飞行生物碰撞盒、路径优先级与
 真实客户端验证。
 
+## 特殊 AI 矩阵
+
+| 生物 | 当前实现 | 测试 |
+| --- | --- | --- |
+| 监守者 | 声波/近战、愤怒累积、黑暗脉冲 | `TestWardenSonicBoom`、`TestWardenDarknessPulse` |
+| 旋风人 | 风弹、贴脸跳跃后撤 | `TestBreezeFiresWindCharge`、`TestBreezeLeapsAwayWhenClose` |
+| 唤魔者/恼鬼 | 尖牙近似、召唤冷却、恼鬼寿命 | `TestEvokerFangs`、`TestEvokerSummonCooldown`、`TestVexLifetime` |
+| 劫掠兽 | 近战击退、近距离咆哮 | `TestRavagerType`、`TestRavagerRoar` |
+| 猪灵/疣猪兽 | 金甲中立、群体仇恨、幼年避战 | `TestPiglinGroupAnger`、`TestHoglinType` |
+| 凋灵 | 阶段减伤、凋灵头颅、半血召唤、破坏方块 | `TestWitherSkull`、`TestWitherSummonsSkeletonsAtHalfHealth`、`TestWitherBreaksNearbyBlocks` |
+| 末影龙 | 环绕/俯冲/栖息、龙息、水晶治疗与光束 | `TestDragonPerchAndBreath`、`TestDragonCrystalsSpawnAndHeal` |
+| 远古守卫者 | 光束伤害与挖掘疲劳 | `TestElderGuardianBeam` |
+| 幻翼 | 三维飞行接近与攻击 | `TestPhantomFlyingAttack` |
+| 铁傀儡/雪傀儡 | 敌对生物索敌、雪球 | `TestIronGolemAttacksHostileMob`、`TestSnowGolemAttacksHostileMob` |
+
 ## 特殊 AI 摘要
 
+- 监守者：声波/近战、愤怒累积与附近黑暗脉冲。
 - 僵尸家族：村民/流浪商人/傀儡目标、16 格群体仇恨（远处 50% 概率）、
   半血凋灵召唤凋灵骷髅。
 - 铁傀儡/雪傀儡：敌对生物索敌与生物攻击者优先。
@@ -44,9 +61,11 @@
 - 山羊：接近玩家时加速冲撞，命中击退。
 - 熊猫：主基因元数据（20）、metadata 22 翻滚标志、lazy/playful 速度、
   weak 伤害、aggressive 主动索敌；隐藏基因/坐下/打喷嚏仍待。
+- 旋风人：风弹远程、玩家贴脸时跳跃后撤。
 - 唤魔者：尖牙近似 + 10 秒恼鬼召唤冷却；召唤的恼鬼有 60 秒寿命并持久化。
 - 劫掠兽：近距离咆哮伤害与击退。
-- 凋灵：半血召唤 3 只凋灵骷髅；阶段伤害倍率已存在。
+- 凋灵：半血召唤 3 只凋灵骷髅、阶段伤害倍率、每 20 tick 破坏周围
+  低抗性方块（保留黑曜石/基岩等）。
 - 末影龙：水晶治疗、环绕/俯冲/栖息与火球路径仍为近似。
 
 ## 状态效果对 AI

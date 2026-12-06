@@ -84,6 +84,8 @@ type session struct {
 	teleportSentAt  atomic.Int64
 	// elytraGliding 表示玩家已通过空中跳跃输入进入鞘翅滑翔。
 	elytraGliding atomic.Bool
+	// poseState 是当前已广播姿态 +1（0 表示尚未设置），用于去重。
+	poseState atomic.Uint32
 	// lastMoveYaw / lastMoveYawSet 记录上一次广播的偏航角（Float32bits），
 	// 用于跳过未变化的 Entity Head Rotation 包；广播可能来自读循环和
 	// 物理路径，使用原子值避免竞争。
@@ -250,13 +252,16 @@ type session struct {
 	//
 	// pose 的更新一律在 stateMu 内做读-改-写（写者少，避免相互覆盖），
 	// 读者无需加锁即可取得同一时刻的一致位置快照。
-	stateMu    sync.Mutex
-	pose       atomic.Pointer[playerPose]
-	dead       atomic.Bool
-	gameMode   atomic.Uint32
-	health     float32
-	food       int32
-	saturation float32
+	stateMu          sync.Mutex
+	pose             atomic.Pointer[playerPose]
+	positionHistory  [16]playerPositionSample
+	positionHistoryI int
+	positionHistoryN int
+	dead             atomic.Bool
+	gameMode         atomic.Uint32
+	health           float32
+	food             int32
+	saturation       float32
 	// absorption 是吸收效果提供的额外“黄心”生命值；由 stateMu 保护。
 	absorption float32
 	// exhaustion 是饥饿系统的疲劳度：累计到 4 点消耗 1 点饥饿值。
@@ -414,6 +419,12 @@ type playerPose struct {
 	dim        world.Dimension
 }
 
+// playerPositionSample 是一次已接受的服务端位置，用于客户端预测回滚。
+type playerPositionSample struct {
+	x, y, z    float64
+	yaw, pitch float32
+}
+
 // loadPose 返回当前姿态快照；未经 newSession 构造的会话（零值测试字面量）
 // 返回零值姿态（维度零值即主世界，与旧字段零值行为一致）。
 func (s *session) loadPose() *playerPose {
@@ -459,6 +470,11 @@ func (s *session) setPlayerPosition(x, y, z float64, yaw, pitch float32) {
 	pose := *s.loadPose()
 	pose.x, pose.y, pose.z, pose.yaw, pose.pitch = x, y, z, yaw, pitch
 	s.pose.Store(&pose)
+	s.positionHistory[s.positionHistoryI] = playerPositionSample{x: x, y: y, z: z, yaw: yaw, pitch: pitch}
+	s.positionHistoryI = (s.positionHistoryI + 1) % len(s.positionHistory)
+	if s.positionHistoryN < len(s.positionHistory) {
+		s.positionHistoryN++
+	}
 	var wakeBed *bedSpawnPoint
 	wasSleeping := s.sleeping
 	if s.sleeping {
@@ -478,6 +494,28 @@ func (s *session) setPlayerPosition(x, y, z float64, yaw, pitch float32) {
 	if s.server != nil {
 		s.server.entityInsideBlocks(s.playerWorld(), s.dimensionID(), playerBox(x, y, z))
 	}
+}
+
+// lastClearPosition 从位置历史中向前寻找最近一个不与碰撞形状相交的位置。
+// 只在拒绝移动时调用；返回 false 表示历史里也没有可恢复位置。
+func (s *session) lastClearPosition(w *world.World) (x, y, z float64, yaw, pitch float32, ok bool) {
+	s.stateMu.Lock()
+	count := s.positionHistoryN
+	if count > len(s.positionHistory) {
+		count = len(s.positionHistory)
+	}
+	samples := make([]playerPositionSample, 0, count)
+	for i := 0; i < count; i++ {
+		index := (s.positionHistoryI - 1 - i + len(s.positionHistory)) % len(s.positionHistory)
+		samples = append(samples, s.positionHistory[index])
+	}
+	s.stateMu.Unlock()
+	for _, sample := range samples {
+		if positionClear(w, sample.x, sample.y, sample.z) {
+			return sample.x, sample.y, sample.z, sample.yaw, sample.pitch, true
+		}
+	}
+	return 0, 0, 0, 0, 0, false
 }
 
 // setPlayerRotation 更新朝向。
@@ -557,7 +595,11 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	// 旁观者可以穿过方块（原版 Player.isSpectator 时 noPhysics，服务端不做
 	// 穿墙校验）：否则切换旁观者后无法下潜观察地下。
 	spectator := s.gameModeID() == uint8(config.GameModeSpectator)
-	if !spectator && !positionClear(w, x, y, z) {
+	height := 1.8
+	if !spectator {
+		height = s.movementCollisionHeight(w, x, y, z)
+	}
+	if !spectator && !positionClearHeight(w, x, y, z, height) {
 		// 目标位置嵌在方块里：正常情况下是穿墙作弊；但如果服务器记录的
 		// 当前位置本身已经嵌在方块内（活塞推入、门/活板门关闭、方块生长、
 		// 恢复存档等），继续拒绝会让玩家永远无法移动。此时把玩家推出到
@@ -567,6 +609,10 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 				s.setPlayerPosition(ux, uy, uz, prevYaw, prevPitch)
 				s.resetFallState()
 				s.updateChunks(ux, uz)
+			} else if hx, hy, hz, hyaw, hpitch, ok := s.lastClearPosition(w); ok {
+				s.setPlayerPosition(hx, hy, hz, hyaw, hpitch)
+				s.resetFallState()
+				s.updateChunks(hx, hz)
 			}
 		}
 		s.resyncPosition()
@@ -585,6 +631,7 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	s.updateFallState(w, x, y, z)
 	s.addMovementExhaustion(math.Hypot(x-prevX, z-prevZ), y > prevY+0.5)
 	s.server.broadcastPlayerMove(s)
+	s.server.refreshPlayerPose(s)
 	s.updateChunks(x, z)
 	// 进入传送门方块时立即传送（带冷却防回环）。
 	s.server.checkPortalTravel(s)
@@ -645,7 +692,7 @@ func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool
 	case uint8(config.GameModeCreative), uint8(config.GameModeSpectator):
 		return true
 	}
-	if feetInWater(w, x, y, z) || feetInWater(w, prevX, prevY, z) {
+	if feetInWater(w, x, y, z) || feetInWater(w, prevX, prevY, z) || feetInBubbleColumn(w, x, y, z) {
 		s.airRise = 0
 		return true
 	}
@@ -736,11 +783,16 @@ func (s *session) acceptMove(x, y, z float64, now time.Time) bool {
 	return math.Sqrt(distanceSq) <= allowed
 }
 
-// playerBox 返回玩家碰撞盒（宽 0.6、高 1.8，脚底在 y）。
+// playerBox 返回玩家站立碰撞盒（宽 0.6、高 1.8，脚底在 y）。
 func playerBox(x, y, z float64) world.Box {
+	return playerBoxHeight(x, y, z, 1.8)
+}
+
+// playerBoxHeight 返回指定高度的玩家碰撞盒；爬行/游泳/滑翔姿态使用 0.6。
+func playerBoxHeight(x, y, z, height float64) world.Box {
 	return world.Box{
 		MinX: x - 0.3, MinY: y, MinZ: z - 0.3,
-		MaxX: x + 0.3, MaxY: y + 1.8, MaxZ: z + 0.3,
+		MaxX: x + 0.3, MaxY: y + height, MaxZ: z + 0.3,
 	}
 }
 
@@ -755,7 +807,13 @@ const moveClearance = 1e-3
 // （支持半砖/台阶/栅栏/门等非完整碰撞体），相触不算相交。
 // 碰撞盒按 moveClearance 内缩，容忍浮点误差。
 func positionClear(w *world.World, x, y, z float64) bool {
-	box := playerBox(x, y, z)
+	return positionClearHeight(w, x, y, z, 1.8)
+}
+
+// positionClearHeight 是带姿态高度的碰撞校验。原版爬行/游泳/滑翔时
+// 碰撞盒高度为 0.6，不能继续用站立 1.8 的盒子拒绝低矮空间中的移动。
+func positionClearHeight(w *world.World, x, y, z, height float64) bool {
+	box := playerBoxHeight(x, y, z, height)
 	box.MinX += moveClearance
 	box.MinY += moveClearance
 	box.MinZ += moveClearance
@@ -763,6 +821,25 @@ func positionClear(w *world.World, x, y, z float64) bool {
 	box.MaxY -= moveClearance
 	box.MaxZ -= moveClearance
 	return !w.Collides(box)
+}
+
+// movementCollisionHeight 返回目标位置应使用的碰撞盒高度。当前姿态为
+// 爬行时固定 0.6；否则先按站立检测，被低矮空间挡住且 0.6 盒子可通过时
+// 自动进入爬行。这样服务端不会在客户端已经趴下时仍按 1.8 回拉。
+func (s *session) movementCollisionHeight(w *world.World, x, y, z float64) float64 {
+	if s.poseState.Load() == uint32(playerPoseCrawling+1) {
+		return 0.6
+	}
+	if s.sneaking {
+		// 潜行姿态高度 1.5；1.5 格净空不足以站立但可潜行通过。
+		if positionClearHeight(w, x, y, z, 1.5) {
+			return 1.5
+		}
+	}
+	if !positionClearHeight(w, x, y, z, 1.8) && positionClearHeight(w, x, y, z, 0.6) {
+		return 0.6
+	}
+	return 1.8
 }
 
 // supportedAt 报告玩家脚下是否有可站立的碰撞面（服务器端重力模拟）。
@@ -776,6 +853,13 @@ func supportedAt(w *world.World, x, y, z float64) bool {
 // feetInWater 报告玩家脚部是否位于水中（任何等级；落水重置下落高度）。
 func feetInWater(w *world.World, x, y, z float64) bool {
 	return isWaterState(w.BlockAt(int(math.Floor(x)), int(math.Floor(y+0.1)), int(math.Floor(z))))
+}
+
+// feetInBubbleColumn 报告脚部是否位于气泡柱中；气泡柱可让玩家持续上升，
+// 不能按普通跳跃高度判飞行。
+func feetInBubbleColumn(w *world.World, x, y, z float64) bool {
+	name, ok := registry.BlockNameByState(w.BlockAt(int(math.Floor(x)), int(math.Floor(y+0.1)), int(math.Floor(z))))
+	return ok && name == "minecraft:bubble_column"
 }
 
 // noteTeleport 记录一个已发送、等待客户端确认的传送 ID。
@@ -820,12 +904,32 @@ const fallDamageThreshold = 3.0
 // 创造/旁观模式由 applyDamage 直接忽略。仅由会话读循环调用。
 func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	if s.elytraGliding.Load() {
-		_, _, supported := w.SurfaceBelow(playerBox(x, y, z), 0.1)
-		if !s.wearingElytra() || supported {
-			// 落地或卸下鞘翅即结束滑翔；滑翔落地本身不结算摔落伤害。
+		// 落水优先中断滑翔，不结算撞击伤害。
+		if feetInWater(w, x, y, z) {
 			s.elytraGliding.Store(false)
 			s.airborne.Store(false)
 			s.fallStartY = y
+			return
+		}
+		_, _, supported := w.SurfaceBelow(playerBox(x, y, z), 0.1)
+		if !s.wearingElytra() || supported {
+			// 高速滑翔撞地：原版由服务器按飞行速度结算 kinetic 伤害；
+			// 这里用最近垂直速度做保守近似，低速落地不受伤。
+			s.physicsMu.Lock()
+			impact := math.Abs(s.verticalVelocity)
+			s.physicsMu.Unlock()
+			s.elytraGliding.Store(false)
+			s.airborne.Store(false)
+			s.fallStartY = y
+			if supported && impact > 0.6 {
+				damage := float32(math.Ceil((impact - 0.6) * 4))
+				if damage > 12 {
+					damage = 12
+				}
+				if damage > 0 {
+					s.server.damagePlayer(s, damage, "kinetic energy", 0, s.server.fallDamageTypeID, nil)
+				}
+			}
 		} else {
 			// 滑翔期间不累计普通摔落距离。
 			s.airborne.Store(false)
@@ -874,6 +978,17 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	if damage > 0 {
 		s.server.damagePlayer(s, damage, "a fall", 0, s.server.fallDamageTypeID, nil)
 	}
+}
+
+// resetMovementState 清除传送/骑乘切换附近的移动预测状态，避免旧速度或
+// 旧确认窗口把新位置误判为作弊。
+func (s *session) resetMovementState() {
+	s.lastMoveTime = time.Time{}
+	s.airRise = 0
+	s.physicsMu.Lock()
+	s.verticalVelocity = 0
+	s.lastPhysicsMove = time.Time{}
+	s.physicsMu.Unlock()
 }
 
 // resetFallState 清除下落跟踪（传送/重生/拉回后调用，避免误判摔落伤害）。

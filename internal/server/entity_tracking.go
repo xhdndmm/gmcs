@@ -5,7 +5,6 @@
 package server
 
 import (
-	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/world"
 )
@@ -366,6 +365,11 @@ func (s *Server) tickEntityTracking(players []*session) {
 		frames = append(frames, frame)
 		alive[frame.Dim][frame.ID] = trackPos{x: frame.X, z: frame.Z}
 	}
+	paintings := make([]*paintingEntity, 0, len(s.paintings))
+	for _, painting := range s.paintings {
+		paintings = append(paintings, painting)
+		alive[painting.Dim][painting.ID] = trackPos{x: painting.X, z: painting.Z}
+	}
 	if s.dragon != nil && !s.dragon.Dead {
 		dragons = append(dragons, s.dragon)
 		alive[s.dragon.Dim][s.dragon.ID] = trackPos{x: s.dragon.X, z: s.dragon.Z}
@@ -443,6 +447,35 @@ func (s *Server) tickEntityTracking(players []*session) {
 			adds = append(adds, op)
 		}
 	}
+	for _, painting := range paintings {
+		packets := s.paintingPackets(painting)
+		if len(packets) == 0 {
+			continue
+		}
+		var op trackAddOp
+		op.count = len(packets)
+		for i, packet := range packets {
+			if i < len(op.packets) {
+				op.packets[i] = packet
+			}
+		}
+		built := false
+		for i := range tracked {
+			tp := &tracked[i]
+			if tp.dim != painting.Dim || !inTrackingRange(tp.x, tp.z, painting.X, painting.Z, entityTrackingRange) {
+				continue
+			}
+			if tp.tr.ids.has(painting.ID) {
+				continue
+			}
+			if !built {
+				op.player = tp.player
+				built = true
+			}
+			tp.tr.ids.add(painting.ID)
+			adds = append(adds, op)
+		}
+	}
 	for _, e := range items {
 		var p1, p2 []byte
 		built := false
@@ -502,7 +535,17 @@ func (s *Server) tickEntityTracking(players []*session) {
 		}
 	}
 	for _, frame := range frames {
-		var p1, p2 []byte
+		packets := s.framePackets(frame)
+		if len(packets) == 0 {
+			continue
+		}
+		var op trackAddOp
+		op.count = len(packets)
+		for i, packet := range packets {
+			if i < len(op.packets) {
+				op.packets[i] = packet
+			}
+		}
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
@@ -513,12 +556,11 @@ func (s *Server) tickEntityTracking(players []*session) {
 				continue
 			}
 			if !built {
-				p1 = protocol.EncodeAddEntity(frame.ID, frame.UUID, s.itemFrameTypeID, frame.X, frame.Y, frame.Z, 0, 0, 0, 0, 0)
-				p2 = protocol.EncodeEntityMetadataItem(frame.ID, item.Stack{ItemID: frame.ItemID, Count: 1}.AppendSlot(nil))
+				op.player = tp.player
 				built = true
 			}
 			tp.tr.ids.add(frame.ID)
-			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2}, count: 2})
+			adds = append(adds, op)
 		}
 	}
 	for _, a := range arrows {

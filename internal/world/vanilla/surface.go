@@ -283,8 +283,7 @@ func (cond verticalGradientCondition) test(c *surfaceContext) bool {
 		return false
 	}
 	chance := lerpUnclamped(inverseLerp(float64(y), float64(trueY), float64(falseY)), 1, 0)
-	random := c.system.gradientRandom(cond.randomName, c.blockX, y, c.blockZ)
-	return float64(random.NextFloat()) < chance
+	return float64(c.system.gradientValue(cond.randomName, c.blockX, y, c.blockZ)) < chance
 }
 
 // noStoneDepth 等价原版 Integer.MIN_VALUE 哨兵：上方没有流体。

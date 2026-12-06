@@ -158,8 +158,18 @@ type Server struct {
 	playerAutosaveInterval time.Duration
 
 	// 出生点（世界坐标，脚部位置）；按维度惰性计算。
-	// borderHalfSize 是世界边界的半边长（方块）；0 表示未启用边界。
-	borderHalfSize float64
+	// 世界边界：中心、半边长与读写锁；0 表示未启用边界。
+	borderMu            sync.RWMutex
+	borderCenterX       float64
+	borderCenterZ       float64
+	borderHalfSize      float64
+	borderDamageAmount  float64
+	borderDamageBuffer  float64
+	borderWarningBlocks int32
+	borderWarningTime   int32
+	borderTargetHalf    float64
+	borderStep          float64
+	borderTicksLeft     int
 	// defaultGameMode 是新玩家的游戏模式。
 	defaultGameMode uint8
 	// difficulty/difficultyLockFlag 是世界难度与锁定标志（原版 Difficulty 序号）。
@@ -180,6 +190,7 @@ type Server struct {
 	mobAttackDamageTypeID    int32
 	playerAttackDamageTypeID int32
 	fallDamageTypeID         int32
+	borderDamageTypeID       int32
 	arrowDamageTypeID        int32
 	explosionDamageTypeID    int32
 	magicDamageTypeID        int32
@@ -236,7 +247,9 @@ type Server struct {
 
 	// 生成阶段产生的展示框（例如末地船鞘翅）；受 entityMu 保护。
 	itemFrameTypeID      int32
+	paintingTypeID       int32
 	frames               map[int32]*frameEntity
+	paintings            map[int32]*paintingEntity
 	fallingBlocks        map[int32]*fallingBlock
 	fallingTypeID        int32
 	fireworkRocketTypeID int32
@@ -341,9 +354,11 @@ type Server struct {
 
 	// 容器系统：containerDefs 是方块名 → 容器定义（注册表数据缺失时为空）；
 	// 红石：计划刻表、火把熔断统计与 tick 计数（均受 redstoneMu 保护）。
-	redstoneMu        sync.Mutex
-	redstoneTicks     map[containerKey]int
-	redstoneOrder     map[containerKey]int64
+	redstoneMu    sync.Mutex
+	redstoneTicks map[containerKey]int
+	redstoneOrder map[containerKey]int64
+	// redstonePriority 对应原版 TickPriority（越小越先执行）。
+	redstonePriority  map[containerKey]int
 	redstoneSeq       int64
 	torchToggles      map[containerKey][]int64
 	redstoneTickCount int64
@@ -533,7 +548,8 @@ func (s *Server) spawnPositionFor(dim world.Dimension) (x, y, z float64) {
 		return 0, world.FlatSpawnY, 0
 	}
 
-	x, y, z, ok := gameWorld.FindSpawn(s.borderHalfSize)
+	_, _, borderHalf := s.worldBorderSnapshot()
+	x, y, z, ok := gameWorld.FindSpawn(borderHalf)
 	if !ok {
 		// 搜索范围内没有可用地势：回退到原点上方（生成器给出的高度）。
 		x, y, z = 0.5, float64(gameWorld.SurfaceY(0, 0)+1), 0.5
@@ -677,6 +693,10 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		idleStage4Delay:        15 * time.Minute,
 		playerAutosaveInterval: defaultPlayerAutosaveInterval,
 		borderHalfSize:         float64(cfg.WorldBorderSize) / 2,
+		borderDamageAmount:     0.2,
+		borderDamageBuffer:     5,
+		borderWarningBlocks:    5,
+		borderWarningTime:      15,
 		defaultGameMode:        uint8(gameMode),
 		rsaKey:                 rsaKey,
 		httpClient:             &http.Client{Timeout: 10 * time.Second},
@@ -790,10 +810,11 @@ func (s *Server) spawnInfo(dim world.Dimension, gameMode uint8) protocol.SpawnIn
 
 // insideBorder 报告坐标是否位于世界边界内（未启用边界时恒为 true）。
 func (s *Server) insideBorder(x, z float64) bool {
-	if s.borderHalfSize <= 0 {
+	centerX, centerZ, half := s.worldBorderSnapshot()
+	if half <= 0 {
 		return true
 	}
-	return math.Abs(x) <= s.borderHalfSize && math.Abs(z) <= s.borderHalfSize
+	return math.Abs(x-centerX) <= half && math.Abs(z-centerZ) <= half
 }
 
 func (s *Server) Serve(ctx context.Context, listener net.Listener) error {

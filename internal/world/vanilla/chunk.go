@@ -84,14 +84,15 @@ func (g *denseGrid) sample(ctx Context) (float64, bool) {
 //
 // 同一 Router 上的 ChunkSampler 不可并发使用（共享底层求值器）。
 type ChunkSampler struct {
-	router    *Router
-	evaluator *Evaluator
-	setting   NoiseSetting
-	originX   int
-	originZ   int
-	interp    []*Node
-	aquifer   *Aquifer
-	beard     *Beardifier
+	router      *Router
+	evaluator   *Evaluator
+	setting     NoiseSetting
+	originX     int
+	originZ     int
+	interp      []*Node
+	densityGrid *denseGrid
+	aquifer     *Aquifer
+	beard       *Beardifier
 }
 
 // NewChunkSampler 为指定区块预计算 lattice。返回后该 sampler 即为可用的
@@ -142,6 +143,9 @@ func (r *Router) NewChunkSampler(chunkX, chunkZ int) *ChunkSampler {
 	}
 	for _, node := range sampler.interp {
 		r.evaluator.grids[node] = sampler.buildGrid(node)
+	}
+	if final := r.evaluator.finalDensity; final != nil && final.Type == "minecraft:interpolated" {
+		sampler.densityGrid = r.evaluator.grids[final]
 	}
 	return sampler
 }
@@ -254,7 +258,16 @@ func (s *ChunkSampler) SetBeard(beard *Beardifier) {
 
 // Density 返回 final_density 在给定坐标的取值（必须位于该区块的 x/z 范围内）。
 func (s *ChunkSampler) Density(x, y, z int) float64 {
-	density := s.evaluator.Evaluate(s.evaluator.finalDensity, Context{X: x, Y: y, Z: z})
+	var density float64
+	if s.densityGrid != nil {
+		if value, ok := s.densityGrid.sample(Context{X: x, Y: y, Z: z}); ok {
+			density = value
+		} else {
+			density = s.evaluator.Evaluate(s.evaluator.finalDensity, Context{X: x, Y: y, Z: z})
+		}
+	} else {
+		density = s.evaluator.Evaluate(s.evaluator.finalDensity, Context{X: x, Y: y, Z: z})
+	}
 	if s.beard != nil {
 		density += s.beard.Offset(x, y, z)
 	}

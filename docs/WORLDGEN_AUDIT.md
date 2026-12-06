@@ -1,0 +1,426 @@
+# 世界生成审计（当前代码复跑）
+
+本文件记录 2026-12-06 在当前 HEAD 上使用 `tools/vancmp` 的复跑结果。
+命令统一使用 seed `4321`，参考世界位于 `C:\Users\ziyua\tmp-mcref\server`。
+旧数字只作为历史对照，不再作为当前结论。
+
+## 1. 纯地形
+
+```bash
+vancmp -mca refbase/region/r.-1.-1.mca -seed 4321 -limit 100 \
+  -cx-min -4 -cx-max 3 -cz-min -4 -cz-max 3 \
+  -features=false -carvers=false -structures=false
+```
+
+结果：
+
+```text
+0 / 1,572,864
+```
+
+纯地形、含水层与表面规则在 8×8 区块窗口内逐方块一致。
+
+## 2. 雕刻器
+
+参考世界 `refcave` 只启用 `minecraft:cave`，`refcaveextra` 启用
+`minecraft:cave` 与 `minecraft:cave_extra_underground`。
+
+```bash
+vancmp -mca refcave/region/r.-1.-1.mca ... \
+  -features=false -structures=false -carvers=true \
+  -only-carver minecraft:cave
+
+vancmp -mca refcaveextra/region/r.-1.-1.mca ... \
+  -features=false -structures=false -carvers=true
+```
+
+结果：
+
+| 参考 | 过滤 | 残差 |
+| --- | --- | ---: |
+| `refcave` | 仅 `minecraft:cave` | 0 / 1,572,864 |
+| `refcaveextra` | cave + cave_extra | 0 / 1,572,864 |
+
+单独只跑 `cave_extra` 与只含 cave 的参考比较会得到 3,348，这是参考
+本身没有 cave 导致的预期差异，不计入缺陷。
+
+## 3. 远区 forceload 边界
+
+参考：`refbasefar2`，forceload `[100,100]..[103,103]`。
+
+```bash
+vancmp -mca refbasefar2/region/r.3.3.mca -seed 4321 -limit 100 \
+  -cx-min 100 -cx-max 103 -cz-min 100 -cz-max 103 \
+  -features=false -carvers=false -structures=false
+```
+
+结果：
+
+```text
+1,239 / 1,572,864
+```
+
+逐区块：
+
+| 区块 | 残差 |
+| --- | ---: |
+| (100,100) | 34 |
+| (101,100) | 61 |
+| (102,100) | 2 |
+| (103,100) | 301 |
+| (100,101) | 105 |
+| (101,101) | 0 |
+| (102,101) | 0 |
+| (103,101) | 0 |
+| (100,102) | 0 |
+| (101,102) | 0 |
+| (102,102) | 0 |
+| (103,102) | 0 |
+| (100,103) | 736 |
+| (101,103) | 0 |
+| (102,103) | 0 |
+| (103,103) | 0 |
+
+所有残差都落在 4×4 窗口的最外圈区块，内部 4 个区块为 0。差异集中在
+最外圈的地下水/深板岩/空气边界。最初怀疑是 vancmp 缺少邻区块 halo，
+因此新增 `-halo N` 诊断：先预生成目标区块周围 N 圈邻区块再比较。
+
+实测：
+
+```text
+-halo 0: 1,239 / 1,572,864
+-halo 1: 1,239 / 1,572,864
+-halo 3: 1,239 / 1,572,864
+```
+
+预生成 halo 完全不改变残差，因此“缺少 halo”不是原因，不能据此把边界
+残差归因于比较器。当前只能确认残差局限在最外圈且内部为 0；仍需继续
+区分官方后处理（流体 tick 等）与 gmcs 边界生成差异。
+
+## 4. 森林 4×4 树残差
+
+2026-12-06 重新生成了无结构地物参考：官方服务器
+`generate-structures=true`（保证 `generate_features=true`），在
+`world/datapacks` 中把 20 个 `worldgen/structure_set/*.json` 的
+`structures` 全部清空。这样保留完整地物与雕刻器，但不生成任何结构。
+
+参考：`forestclean3`（forceload `5..10 × 35..39`），比较窗口
+`5..8 × 35..38`：
+
+```bash
+vancmp -mca forestclean3/world/region/r.0.1.mca -seed 4321 \
+  -limit 16 -cx-min 5 -cx-max 8 -cz-min 35 -cz-max 38 \
+  -structures=false \
+  -only-block 'minecraft:oak_log,minecraft:oak_leaves,minecraft:birch_log,minecraft:birch_leaves'
+```
+
+当前结果：
+
+```text
+8,349 / 1,572,864
+```
+
+只隔离 `trees_birch_and_oak_leaf_litter`（区块 7,36）：
+
+```text
+355 / 98,304
+```
+
+旧 `reftreefull` 的 5,894 虽更低，但该世界 `level.dat` 的
+`generate_features=0`，区块地物来源不可复现；`reftreeforest` 又含矿井。
+两者都不能再作为森林树基准。当前正式数字采用上述 datapack 参考。
+
+树干坐标显示官方与 gmcs 的树原点/树型仍有差异；该特征包含
+`random_selector`（默认橡木，另有倒木、桦木、fancy oak），当前差异主要
+集中在树木成功位置与 selector 分支，而不是单纯树冠方块属性。
+
+selector 诊断：
+
+```text
+正常随机 selector： 8,349
+强制默认橡木：      7,736
+```
+
+强制默认橡木虽然暂时降低残差，但不符合原版 selector 分支，不能采用；
+说明剩余残差同时包含位置和树型/分支差异。
+
+## 4.1 地物过滤修复
+
+修复了 `Router.NewSession` 未复制 `featureAllow` /
+`featureIndexOffset` 的问题：区域地物由邻域会话执行，此前
+`-feature-filter` 只过滤中心会话，邻域仍会把未过滤地物写回中心。修复后
+单地物参考可以真正只执行一个 placed_feature。
+
+## 4.1 地物过滤修复
+
+2026-12-06 修复了 `Router.NewSession` 未复制 `featureAllow` /
+`featureIndexOffset` 的问题：区域地物由邻域会话执行，此前 `-feature-filter`
+只过滤中心会话，邻域仍会把未过滤地物写回中心。修复后
+`-feature-filter 'minecraft:trees_birch_and_oak_leaf_litter' -feature-exact=true`
+可以真正只执行单个 placed_feature，为后续单地物参考提供了可靠入口。
+
+## 5. 村庄 16 区块
+
+重新生成了只含结构、没有地物/雕刻器的参考 `villageclean2`：datapack 把
+所有群系的 `features` 清空、`carvers` 清空，保留 structure_set。
+
+完整比较：
+
+```text
+10,150 / 1,572,864
+```
+
+只比较村庄结构方块（18 种材料）：
+
+```text
+1,490 / 1,572,864
+```
+
+根因已定位：官方区块 (-136,73) 的 `village_plains` start 有 **174** 个
+piece，gmcs 只有 **20** 个，而且 20 个全部是街道。官方包含住宅、路灯、
+村民/动物、feature_pool_element 等大量子块；gmcs 的
+`overlapsAny` 把住宅与街道/中心的包围盒重叠全部拒绝。
+
+实验记录：
+
+| 规则 | piece 数 | 结构方块残差 |
+| --- | ---: | ---: |
+| 严格 AABB（当前） | 20 | 1,490 |
+| 允许 rigid 与 terrain_matching 重叠 | 37 | 1,511 |
+| 只检查直接父 piece | 512 | 2,044 |
+| 完全包含于单个已有包围盒 | 42 | 1,622 |
+| 完全包含于已有包围盒并集 | 34 | 1,621 |
+| 完全不做重叠检查 | 1,913 | 6,155 |
+| 不做重叠检查 + 174 上限 | 174 | 2,939 |
+
+因此简单放宽/收紧 `overlapsAny` 都不是正解；需要按原版
+`JigsawPlacement` 的包围盒/形状碰撞语义复刻，不能只做全局开关。
+bell 仍精确位于官方 `(-2172,73,1170)`。
+
+## 6. 结论
+
+| 项目 | 状态 |
+| --- | --- |
+| 纯地形 8×8 | 0 |
+| cave | 0 |
+| cave + cave_extra | 0 |
+| 远区内部区块 | 0 |
+| 远区最外圈 | 1,239，需 halo 比较器 |
+| 森林树 4×4（forestclean3） | 8,349 |
+| 单地物 trees_birch_and_oak_leaf_litter | 355 / 98,304 |
+| 村庄完整（villageclean2） | 10,150 |
+| 村庄结构材料 | 1,490 |
+| 村庄 16 区块 | 10,466 |
+
+本轮只确认了纯地形/雕刻器与远区内部；森林、村庄和边界比较器仍未完成。
+
+## 7. 128×128 完整主世界残差（2026-12-07）
+
+参考：`ref128/world128`，种子 4321，`generate_features=1`。窗口取
+区块 `0..7 × 0..7`，即 128×128 方块：
+
+```bash
+vancmp -mca ref128/world128/region/r.0.0.mca -seed 4321 -limit 64 \
+  -cx-min 0 -cx-max 7 -cz-min 0 -cz-max 7 \
+  -features=true -structures=true
+```
+
+当前结果：
+
+```text
+45,274 / 6,291,456
+```
+
+目标：
+
+```text
+≤ 500 / 6,291,456
+```
+
+纯地形（`features=false -carvers=false -structures=false`）不是该参考的
+有效比较方式，因为参考包含完整地物；它得到 351,674，不代表 gmcs 基础
+地形错误。
+
+主要差异来源：
+
+```text
+海洋 seagrass/kelp/tall_seagrass/bubble_column 位置与数量
+amethyst_geode 位置/随机流（单区块即可差 3,000+ 方块）
+ore vein 旋转与矿石边缘
+feature 执行顺序/跨区块写入合并
+```
+
+当前不能声称 128×128 完整主世界已达到 500 方块以内；以上数字是当前
+可复现的失败基线，后续应按差异类别拆分修复。
+
+### 128×128 全高度与表层统计
+
+同一 `ref128` 8×8 区块窗口：
+
+```text
+全高度方块差异：45,274 / 6,291,456
+y ≥ 60 差异：       498 / ~2,000,000
+```
+
+`y ≥ 60` 统计包含海平面附近与地表，但**不是完整的 128×128×384 验收**；
+剩余全高度差异主要来自深层紫水晶洞、矿脉与海洋地物，不能把表层 498
+误写成完整主世界已达标。
+
+## 8. 128×128 下界残差（2026-12-07）
+
+官方参考由 1.21.11 服务端现场生成：
+
+```text
+netherfresh/world/DIM-1
+seed 4321
+forceload [0,0]..[7,7]
+```
+
+命令：
+
+```bash
+vancmp -mca netherfresh/world/DIM-1/region/r.0.0.mca \
+  -dimension nether -seed 4321 -limit 64 \
+  -cx-min 0 -cx-max 7 -cz-min 0 -cz-max 7 \
+  -features=true -carvers=true -structures=true
+```
+
+当前残差：
+
+```text
+1,213,725 / 2,097,152
+```
+
+本轮定位并修复：
+
+```text
+下界 climate 必须使用 NormalNoise.createLegacyNetherBiome
+（顺序 LegacyRandomSource，而不是按 octave 名称派生）
+
+下界 old_blended_noise 使用顺序 legacy 随机流
+末地仍保留 positional legacy 随机流
+```
+
+修复后 `(8,64,0)` 群系已从错误的 `crimson_forest` 变为官方
+`basalt_deltas`，但下界全高度地形/表面仍有大量差异，距离
+`≤500 / 128×128` 很远，不能标记完成。
+
+## 9. 128×128 末地残差（2026-12-07）
+
+官方参考由 1.21.11 服务端现场生成：
+
+```text
+endfresh/world/DIM1
+seed 4321
+forceload [0,0]..[7,7]
+```
+
+命令：
+
+```bash
+vancmp -mca endfresh/world/DIM1/region/r.0.0.mca \
+  -dimension end -seed 4321 -limit 64 \
+  -cx-min 0 -cx-max 7 -cz-min 0 -cz-max 7 \
+  -features=true -structures=true
+```
+
+当前残差：
+
+```text
+183,050 / 2,097,152
+```
+
+目标：
+
+```text
+≤ 500 / 2,097,152
+```
+
+差异集中在中心岛 end_stone 形状、黑曜石柱/平台和传送门平台；当前不能
+标记完整末地生成完成。
+
+## 10. 2048×2048 三维差异分类（2026-12-07）
+
+官方参考使用 1.21.11 服务端分段 forceload 生成（整块 2048×2048 全量
+forceload 在 6 GiB 堆下 OOM）：
+
+```text
+bigseg/world
+seed 4321
+3 维度
+每维度 23,716 个已保存区块
+```
+
+由于 gmcs 全量逐区块生成 49,152 个区块成本过高，本次按四个象限各取
+8×8 区块（每维度 256 区块）做差异分类；以下不是全量 2048×2048 总和。
+
+采样窗口：
+
+```text
+区块 (0..7,0..7)
+区块 (32..39,32..39)
+区块 (64..71,64..71)
+区块 (96..103,96..103)
+```
+
+采样残差：
+
+| 维度 | 0 | 32 | 64 | 96 |
+| --- | ---: | ---: | ---: | ---: |
+| 主世界 | 42,661 | 76,125 | 40,627 | 153,392 |
+| 下界 | 1,402,673 | 888,504 | 873,397 | 525,820 |
+| 末地 | 183,050 | 640 | 74,340 | 472,721 |
+
+主世界主要类别：
+
+```text
+air -> oak_leaves              23,580
+deepslate -> moss_block        17,730
+oak_leaves -> air              10,547
+tall_seagrass -> water          9,240
+stone -> moss_block             8,368
+jungle_leaves -> air            7,231
+deepslate -> clay               7,099
+water -> air                    6,987
+cave_air -> deepslate           6,658
+clay -> deepslate               6,302
+vine -> air                     6,232
+```
+
+下界主要类别：
+
+```text
+air -> netherrack             968,945
+netherrack -> air             761,308
+basalt -> netherrack          428,773
+basalt -> air                 236,528
+netherrack -> lava            159,603
+bedrock -> netherrack         130,464
+cave_air -> netherrack        118,747
+lava -> netherrack            112,955
+netherrack -> bedrock          62,542
+```
+
+末地主要类别：
+
+```text
+end_stone -> air              634,135
+air -> end_stone               84,808
+obsidian -> air                 4,595
+obsidian -> end_stone           3,668
+chorus_plant -> air             1,864
+air -> obsidian                 1,280
+```
+
+方向：
+
+```text
+主世界：树木/树叶跨区块合并、藤蔓/地表植被、海洋 seagrass/kelp、
+        深层 moss/clay 地物
+下界：密度/洞穴与表面规则整体不一致，次之为 basalt/blackstone 表面、
+        基岩层与熔岩
+末地：中心/外岛 end_stone 密度形状，其次是黑曜石柱/平台与紫颂植物
+```
+
+结论：三维差异不是单一结构问题，主世界主要是地物顺序/跨区块写入；
+下界是地形密度和表面系统；末地是 island density 与平台结构。

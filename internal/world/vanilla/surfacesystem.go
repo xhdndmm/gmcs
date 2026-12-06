@@ -24,6 +24,19 @@ import (
 // 原版把部分条件按"上下文更新计数"缓存（evh$i 的 a/y 字段），这里不做缓存：
 // 这些条件都是纯函数，跳过的只是性能优化，结果逐位相同。
 
+// surfaceGradientFactory 统一 Xoroshiro/Legacy 的坐标随机流。
+type surfaceGradientFactory interface {
+	at(x, y, z int) float32
+}
+
+type xoroshiroGradientFactory struct{ f positionalRandomFactory }
+
+func (f xoroshiroGradientFactory) at(x, y, z int) float32 { return f.f.At(x, y, z).NextFloat() }
+
+type legacyGradientFactory struct{ f legacyPositionalRandomFactory }
+
+func (f legacyGradientFactory) at(x, y, z int) float32 { return f.f.At(x, y, z).nextFloat() }
+
 // surfaceSystemNoises 是原版 SurfaceSystem 构造函数里取用的噪声键。
 var surfaceSystemNoiseNames = struct {
 	surface, surfaceSecondary, clayBandsOffset          string
@@ -44,11 +57,13 @@ var surfaceSystemNoiseNames = struct {
 // SurfaceSystem 等价原版 SurfaceSystem：把密度/含水层的结果按 surface_rule 换成
 // 最终方块（草、沙、深板岩、冰等）。
 type SurfaceSystem struct {
-	setting      NoiseSetting
-	defaultBlock string
-	seaLevel     int
-	positional   positionalRandomFactory
-	preliminary  func(x, z int) int
+	setting       NoiseSetting
+	defaultBlock  string
+	seaLevel      int
+	positional    positionalRandomFactory
+	legacy        bool
+	legacyFactory legacyPositionalRandomFactory
+	preliminary   func(x, z int) int
 
 	noiseSurface            *NormalNoise
 	noiseSurfaceSecondary   *NormalNoise
@@ -63,7 +78,7 @@ type SurfaceSystem struct {
 	clayBands []SurfaceBlock
 	rule      surfaceRule
 
-	gradientFactories map[string]positionalRandomFactory
+	gradientFactories map[string]surfaceGradientFactory
 }
 
 // NewSurfaceSystem 为给定区块采样器建立地表系统（与含水层共享求值器状态）。
@@ -75,6 +90,8 @@ func NewSurfaceSystem(s *ChunkSampler) (*SurfaceSystem, error) {
 		defaultBlock:            setting.DefaultBlock,
 		seaLevel:                setting.SeaLevel,
 		positional:              registry.factory,
+		legacy:                  registry.legacy,
+		legacyFactory:           registry.legacyFactory,
 		preliminary:             s.Aquifer().preliminarySurfaceLevel,
 		noiseSurface:            registry.Noise(surfaceSystemNoiseNames.surface),
 		noiseSurfaceSecondary:   registry.Noise(surfaceSystemNoiseNames.surfaceSecondary),
@@ -85,7 +102,7 @@ func NewSurfaceSystem(s *ChunkSampler) (*SurfaceSystem, error) {
 		noiseIcebergPillar:      registry.Noise(surfaceSystemNoiseNames.icebergPillar),
 		noiseIcebergPillarRoof:  registry.Noise(surfaceSystemNoiseNames.icebergPillarRoof),
 		noiseIcebergSurface:     registry.Noise(surfaceSystemNoiseNames.icebergSurface),
-		gradientFactories:       make(map[string]positionalRandomFactory),
+		gradientFactories:       make(map[string]surfaceGradientFactory),
 	}
 	clayRandom := registry.FromHashOf("clay_bands")
 	system.clayBands = buildClayBands(clayRandom)
@@ -142,7 +159,11 @@ func (e *surfaceProblemError) Error() string { return e.problem.String() }
 // getMinSurfaceLevel 等价原版 SurfaceSystem.getMinSurfaceLevel。
 func (s *SurfaceSystem) getMinSurfaceLevel(x, z int) int {
 	value := s.noiseSurface.Value(float64(x), 0, float64(z))*2.75 + 3.0
-	value += s.positional.At(x, 0, z).NextDouble() * 0.25
+	if s.legacy {
+		value += s.legacyFactory.At(x, 0, z).nextDouble() * 0.25
+	} else {
+		value += s.positional.At(x, 0, z).NextDouble() * 0.25
+	}
 	return int(value)
 }
 
@@ -162,14 +183,19 @@ func (s *SurfaceSystem) band(x, y, z int) SurfaceBlock {
 	return s.clayBands[index]
 }
 
-// gradientRandom 等价原版 RandomState.getOrCreateRandomFactory(name).at(x, y, z)。
-func (s *SurfaceSystem) gradientRandom(name string, x, y, z int) *Xoroshiro {
+// gradientValue 等价原版 RandomState.getOrCreateRandomFactory(name).at(x,y,z)
+// 的 NextFloat；下界 legacy 使用 LegacyRandomSource。
+func (s *SurfaceSystem) gradientValue(name string, x, y, z int) float32 {
 	factory, ok := s.gradientFactories[name]
 	if !ok {
-		factory = s.positional.FromHashOf(name).ForkPositional()
+		if s.legacy {
+			factory = legacyGradientFactory{f: s.legacyFactory.FromHashOf(name).ForkPositional()}
+		} else {
+			factory = xoroshiroGradientFactory{f: s.positional.FromHashOf(name).ForkPositional()}
+		}
 		s.gradientFactories[name] = factory
 	}
-	return factory.At(x, y, z)
+	return factory.at(x, y, z)
 }
 
 // buildClayBands 等价原版 SurfaceSystem.<clinit> 之后的粘土带初始化。

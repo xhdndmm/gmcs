@@ -706,8 +706,23 @@ func TestBastionRemnantUsesJigsawRuntime(t *testing.T) {
 	if setIndex < 0 {
 		t.Fatal("bastion_remnant structure set missing")
 	}
+	// 堡垒只生成在 nether_wastes；先找该群系区块，不能假设 (0,0)
+	// 在修正下界 climate 随机流后仍是 nether_wastes。
+	originX, originZ := 0, 0
+	foundBiome := false
+	for cx := -8; cx <= 8 && !foundBiome; cx++ {
+		for cz := -8; cz <= 8; cz++ {
+			if biomes.BiomeAtBlock(cx*16+8, 64, cz*16+8) == "minecraft:nether_wastes" {
+				originX, originZ, foundBiome = cx, cz, true
+				break
+			}
+		}
+	}
+	if !foundBiome {
+		t.Skip("nether_wastes biome not found in test radius")
+	}
 	for seed := int64(1); seed < 200; seed++ {
-		start := runtime.buildStart(seed, setIndex, 0, 0, biomes, router)
+		start := runtime.buildStart(seed, setIndex, originX, originZ, biomes, router)
 		if start == nil || len(start.pieces) == 0 {
 			continue
 		}
@@ -901,5 +916,146 @@ func TestBeardifierIncludesAllPieceBoxes(t *testing.T) {
 	}
 	if got := beard.Offset(2, 2, 2); got == 0 {
 		t.Fatal("片段子盒没有产生 bury 偏移")
+	}
+}
+
+// TestVillageStartTemplateAndBellPosition 锁定正式参考 (种子 4321,
+// 村庄起点区块 -136,73)：原版起点是 plains_fountain_01，NONE 旋转，
+// origin 为区块最小角；bell 位于 (-2172,73,1170)。
+func TestVillageStartTemplateAndBellPosition(t *testing.T) {
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	setIndex := -1
+	for i, set := range runtime.sets {
+		if set.Name == "minecraft:villages" {
+			setIndex = i
+			break
+		}
+	}
+	if setIndex < 0 {
+		t.Fatal("缺少 villages 结构集")
+	}
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	biomes, err := router.Biomes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := runtime.cachedStart(4321, setIndex, -136, 73, biomes, router)
+	if start == nil || len(start.pieces) == 0 {
+		t.Fatal("村庄起点未生成")
+	}
+	first := start.pieces[0]
+	if first.templateName != "minecraft:village/plains/town_centers/plains_fountain_01" {
+		t.Fatalf("村庄起点模板 = %q", first.templateName)
+	}
+	if first.origin != [3]int{-2176, 71, 1168} || first.rotation != rotateNone {
+		t.Fatalf("村庄起点 origin/rotation = %v/%v", first.origin, first.rotation)
+	}
+	for _, block := range first.template.Blocks {
+		if block.State >= 0 && block.State < len(first.template.Palette) &&
+			first.template.Palette[block.State].Name == "minecraft:bell" {
+			pos := [3]int{first.origin[0] + block.Pos[0], first.origin[1] + block.Pos[1], first.origin[2] + block.Pos[2]}
+			if pos != [3]int{-2172, 73, 1170} {
+				t.Fatalf("bell = %v", pos)
+			}
+			return
+		}
+	}
+	t.Fatal("起点模板没有 bell")
+}
+
+// TestTemplatePlacementBlockEntities 验证模板放置链路本身会创建箱子、
+// 刷怪笼和告示牌方块实体，而不是只验证 NBT 解析函数。
+func TestTemplatePlacementBlockEntities(t *testing.T) {
+	template := &structureTemplate{
+		Size: [3]int{3, 1, 1},
+		Palette: []SurfaceBlock{
+			{Name: "minecraft:chest"},
+			{Name: "minecraft:spawner"},
+			{Name: "minecraft:oak_sign"},
+		},
+		Blocks: []templateBlock{
+			{Pos: [3]int{0, 0, 0}, State: 0, NBT: nbtCompound{"id": "minecraft:chest", "LootTable": "minecraft:chests/abandoned_mineshaft"}},
+			{Pos: [3]int{1, 0, 0}, State: 1, NBT: nbtCompound{
+				"id":        "minecraft:spawner",
+				"SpawnData": nbtCompound{"entity": nbtCompound{"id": "minecraft:silverfish"}},
+			}},
+			{Pos: [3]int{2, 0, 0}, State: 2, NBT: nbtCompound{
+				"id":         "minecraft:sign",
+				"front_text": nbtCompound{"messages": []any{`{"text":"a"}`, `{"text":"b"}`, `""`, `""`}},
+			}},
+		},
+	}
+	chunk := NewGeneratedChunk(0, 0, -64, 384)
+	placeTemplate(chunk, template, 2, 64, 3, rotateNone, false, newLegacyRandom(1))
+	chest, ok := chunk.BlockEntityAt(2, 64, 3)
+	if !ok || chest.Type != "minecraft:chest" || chest.LootTable != "minecraft:chests/abandoned_mineshaft" {
+		t.Fatalf("chest entity = %+v ok=%v", chest, ok)
+	}
+	spawner, ok := chunk.BlockEntityAt(3, 64, 3)
+	if !ok || spawner.SpawnerEntity != "minecraft:silverfish" {
+		t.Fatalf("spawner entity = %+v ok=%v", spawner, ok)
+	}
+	sign, ok := chunk.BlockEntityAt(4, 64, 3)
+	if !ok || sign.FrontText[0] != "a" || sign.FrontText[1] != "b" {
+		t.Fatalf("sign entity = %+v ok=%v", sign, ok)
+	}
+}
+
+func TestStructureStartCacheReloads(t *testing.T) {
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.SetStructureCacheDir(t.TempDir())
+	defer runtime.SetStructureCacheDir("")
+	setIndex := -1
+	for i, set := range runtime.sets {
+		if set.Name == "minecraft:villages" {
+			setIndex = i
+			break
+		}
+	}
+	if setIndex < 0 {
+		t.Fatal("缺少 villages 结构集")
+	}
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	biomes, err := router.Biomes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := runtime.cachedStart(4321, setIndex, 52, 153, biomes, router)
+	if first == nil || len(first.pieces) == 0 {
+		t.Fatal("首次结构起点为空")
+	}
+	runtime.cacheMu.Lock()
+	clear(runtime.cache)
+	runtime.cacheOrder = runtime.cacheOrder[:0]
+	runtime.cacheMu.Unlock()
+	second := runtime.cachedStart(4321, setIndex, 52, 153, biomes, router)
+	if second == nil || len(second.pieces) != len(first.pieces) {
+		t.Fatalf("重载 piece 数 = %v, want %d", second, len(first.pieces))
+	}
+	if second.pieces[0].origin != first.pieces[0].origin ||
+		second.pieces[0].templateName != first.pieces[0].templateName {
+		t.Fatalf("重载起点 = %v %q, want %v %q",
+			second.pieces[0].origin, second.pieces[0].templateName,
+			first.pieces[0].origin, first.pieces[0].templateName)
 	}
 }

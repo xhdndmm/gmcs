@@ -71,6 +71,24 @@ func NewBlendedNoiseLegacy(random *legacyRandom, xzScale, yScale, xzFactor, yFac
 	return noise
 }
 
+// NewBlendedNoiseLegacyNether 使用顺序 LegacyRandomSource 构造下界
+// old_blended_noise。末地仍使用 positional 版本（见 NewBlendedNoiseLegacy）。
+func NewBlendedNoiseLegacyNether(random *legacyRandom, xzScale, yScale, xzFactor, yFactor, smearScaleMultiplier float64) *BlendedNoise {
+	minLimit := newPerlinNoiseLegacySequential(random, -15, octaveOnes(16))
+	maxLimit := newPerlinNoiseLegacySequential(random, -15, octaveOnes(16))
+	main := newPerlinNoiseLegacySequential(random, -7, octaveOnes(8))
+	noise := &BlendedNoise{
+		minLimit: minLimit, maxLimit: maxLimit, main: main,
+		xzScale: xzScale, yScale: yScale,
+		xzScaleFactor: xzFactor, yScaleFactor: yFactor,
+		smearScaleMultiplier: smearScaleMultiplier,
+	}
+	noise.xzMultiplier = 684.412 * noise.xzScale
+	noise.yMultiplier = 684.412 * noise.yScale
+	noise.minLimitHeightValue = minLimit.valueFactor(noise.yMultiplier + 2)
+	return noise
+}
+
 // octaveOnes 生成 n 个 1.0 振幅（原版 IntStream.rangeClosed(...).mapToDouble(i -> 1.0)）。
 func octaveOnes(n int) []float64 {
 	amplitudes := make([]float64, n)

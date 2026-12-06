@@ -14,14 +14,53 @@ import (
 // frameEntity 是生成阶段产生的物品展示框。展示框是固定装饰实体，
 // 不参与生物 AI/寻路；目前不做旋转、掉落或持久化。
 type frameEntity struct {
-	ID      int32
-	UUID    [16]byte
-	Dim     world.Dimension
-	X, Y, Z float64
-	ItemID  int32
-	Facing  string
+	ID        int32
+	UUID      [16]byte
+	Dim       world.Dimension
+	X, Y, Z   float64
+	ItemID    int32
+	Facing    string
+	Direction byte
 	// Rotation 是展示框内物品旋转（0–7，原版 ItemFrame rotation）。
 	Rotation int
+}
+
+// frameDirectionByte 把结构朝向名转成 HangingEntity 元数据方向。
+func frameDirectionByte(facing string) byte {
+	switch facing {
+	case "down":
+		return 0
+	case "up":
+		return 1
+	case "north":
+		return 2
+	case "south":
+		return 3
+	case "west":
+		return 4
+	case "east":
+		return 5
+	default:
+		return 3
+	}
+}
+
+// framePackets 构造物品展示框 AddEntity、物品、朝向和旋转元数据。
+func (s *Server) framePackets(frame *frameEntity) [][]byte {
+	if frame == nil || s.itemFrameTypeID == 0 {
+		return nil
+	}
+	itemData := item.Empty().AppendSlot(nil)
+	if frame.ItemID != 0 {
+		itemData = item.Stack{ItemID: frame.ItemID, Count: 1}.AppendSlot(nil)
+	}
+	return [][]byte{
+		protocol.EncodeAddEntity(frame.ID, frame.UUID, s.itemFrameTypeID,
+			frame.X, frame.Y, frame.Z, 0, 0, 0, 0, 0),
+		protocol.EncodeEntityMetadataItem(frame.ID, itemData),
+		protocol.EncodeEntityMetadataByte(frame.ID, protocol.EntityMetadataHangingDirectionIndex, frame.Direction),
+		protocol.EncodeEntityMetadataVarInt(frame.ID, protocol.EntityMetadataItemFrameRotationIndex, int32(frame.Rotation)),
+	}
 }
 
 // tickGeneratedEntities 把各维度生成器产生的实体交给服务器实体系统。
@@ -56,14 +95,15 @@ func (s *Server) spawnGeneratedFrame(entity world.PendingEntity) {
 		return
 	}
 	frame := &frameEntity{
-		ID:     s.entityIDs.Add(1),
-		UUID:   newEntityUUID(),
-		Dim:    entity.Dim,
-		X:      entity.X,
-		Y:      entity.Y,
-		Z:      entity.Z,
-		ItemID: itemID,
-		Facing: entity.Facing,
+		ID:        s.entityIDs.Add(1),
+		UUID:      newEntityUUID(),
+		Dim:       entity.Dim,
+		X:         entity.X,
+		Y:         entity.Y,
+		Z:         entity.Z,
+		ItemID:    itemID,
+		Facing:    entity.Facing,
+		Direction: frameDirectionByte(entity.Facing),
 	}
 	s.entityMu.Lock()
 	if s.frames == nil {
@@ -72,11 +112,7 @@ func (s *Server) spawnGeneratedFrame(entity world.PendingEntity) {
 	s.frames[frame.ID] = frame
 	targets := s.markTrackedNearbyLocked(frame.Dim, frame.X, frame.Z, nil, frame.ID)
 	s.entityMu.Unlock()
-	packets := [][]byte{
-		protocol.EncodeAddEntity(frame.ID, frame.UUID, s.itemFrameTypeID,
-			frame.X, frame.Y, frame.Z, 0, 0, 0, 0, 0),
-		protocol.EncodeEntityMetadataItem(frame.ID, item.Stack{ItemID: frame.ItemID, Count: 1}.AppendSlot(nil)),
-	}
+	packets := s.framePackets(frame)
 	for _, player := range targets {
 		for _, packet := range packets {
 			player.tryWrite(packet)

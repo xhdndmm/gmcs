@@ -61,6 +61,8 @@ var commands = []commandSpec{
 	{Name: "give", ArgName: "item", Level: 2, Node: "gmcs.command.give"},
 	{Name: "time", ArgName: "value", Level: 2, Node: "gmcs.command.time"},
 	{Name: "weather", ArgName: "type", Level: 2, Node: "gmcs.command.weather"},
+	{Name: "difficulty", ArgName: "difficulty", Level: 2, Node: "gmcs.command.difficulty"},
+	{Name: "worldborder", ArgName: "action", Level: 2, Node: "gmcs.command.worldborder"},
 	{Name: "gamerule", ArgName: "rule", Level: 2, Node: "gmcs.command.gamerule"},
 	{Name: "xp", ArgName: "amount", Level: 2, Node: "gmcs.command.xp"},
 	{Name: "experience", ArgName: "amount", Level: 2, Node: "gmcs.command.xp"},
@@ -308,6 +310,10 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleTimeCommand(player, argument)
 	case "weather":
 		s.handleWeatherCommand(player, argument)
+	case "difficulty":
+		s.handleDifficultyCommand(player, argument)
+	case "worldborder":
+		s.handleWorldBorderCommand(player, argument)
 	case "gamerule":
 		s.handleGameRuleCommand(player, argument)
 	case "xp", "experience":
@@ -545,8 +551,9 @@ func parseCommandRotationFrom(source commandSource, text string, axis int) (floa
 // clampTeleportPosition 应用世界边界与高度范围限制。
 func (s *Server) clampTeleportPosition(x, y, z float64) (float64, float64, float64) {
 	if !s.insideBorder(x, z) {
-		x = math.Max(-s.borderHalfSize, math.Min(s.borderHalfSize, x))
-		z = math.Max(-s.borderHalfSize, math.Min(s.borderHalfSize, z))
+		centerX, centerZ, half := s.worldBorderSnapshot()
+		x = math.Max(centerX-half, math.Min(centerX+half, x))
+		z = math.Max(centerZ-half, math.Min(centerZ+half, z))
 	}
 	y = math.Max(float64(world.WorldMinY), math.Min(float64(world.WorldMinY+world.WorldHeight-2), y))
 	return x, y, z
@@ -1164,35 +1171,37 @@ func permissionDeniedMessage(command commandSpec) string {
 
 // commandDescriptions 是 /help 的命令用法/说明（不带权限过滤）。
 var commandDescriptions = map[string]string{
-	"help":       "/help [命令] — 显示帮助或命令用法",
-	"list":       "/list — 列出在线玩家",
-	"spawn":      "/spawn — 传送到出生点",
-	"seed":       "/seed — 显示世界种子",
-	"say":        "/say <消息> — 向所有玩家广播消息",
-	"gamemode":   "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
-	"setblock":   "/setblock <x> <y> <z> <方块状态> [replace|keep|destroy] — 设置单个方块（支持 ~/^）",
-	"fill":       "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy|hollow|outline] — 填充区域（支持 ~/^）",
-	"summon":     "/summon <实体> [x y z] — 生成已支持的生物（坐标支持 ~/^）",
-	"effect":     "/effect give|clear <目标> <效果> [秒] [等级] — 状态效果（目标支持选择器）",
-	"enchant":    "/enchant [<目标>] <附魔> [等级] — 给主手物品附加附魔（目标支持选择器）",
-	"tp":         "/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]] — 传送（支持 ~/^ 与选择器）",
-	"give":       "/give <物品> [数量] [目标] — 给予自己或目标物品（支持选择器）",
-	"time":       "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
-	"weather":    "/weather <clear|rain|thunder> [秒] — 设置天气",
-	"gamerule":   "/gamerule [规则] [值] — 查看/设置游戏规则",
-	"xp":         "/xp add|set|query [数量] [目标] — 修改或查询经验值（支持选择器）",
-	"experience": "/experience add|set|query [数量] [目标] — /xp 的别名（支持选择器）",
-	"kick":       "/kick <目标> — 踢出玩家（支持选择器）",
-	"kill":       "/kill [目标] — 击杀玩家/实体（支持 @e 选择器）",
-	"dimension":  "/dimension <overworld|the_nether|the_end> — 切换维度",
-	"execute":    "/execute as|at|positioned|rotated ... run <命令> — 改变命令来源后执行",
-	"data":       "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",
-	"locate":     "/locate biome <群系> — 查找附近群系",
-	"tag":        "/tag <目标> add|remove|list [标签] — 管理实体标签",
-	"scoreboard": "/scoreboard objectives add|remove|modify|list|setdisplay ... 或 /scoreboard players ... — 管理记分项、显示槽与分数",
-	"team":       "/team add|remove|empty|join|leave|list|modify ... — 管理队伍、名字颜色与友伤",
-	"clear":      "/clear [目标] [物品|*] [最大数量] — 清空物品栏或指定物品（支持选择器）",
-	"save-all":   "/save-all — 立即保存世界、玩家、实体、地图与命令状态",
+	"help":        "/help [命令] — 显示帮助或命令用法",
+	"list":        "/list — 列出在线玩家",
+	"spawn":       "/spawn — 传送到出生点",
+	"seed":        "/seed — 显示世界种子",
+	"say":         "/say <消息> — 向所有玩家广播消息",
+	"gamemode":    "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
+	"setblock":    "/setblock <x> <y> <z> <方块状态> [replace|keep|destroy] — 设置单个方块（支持 ~/^）",
+	"fill":        "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy|hollow|outline] — 填充区域（支持 ~/^）",
+	"summon":      "/summon <实体> [x y z] — 生成已支持的生物（坐标支持 ~/^）",
+	"effect":      "/effect give|clear <目标> <效果> [秒] [等级] — 状态效果（目标支持选择器）",
+	"enchant":     "/enchant [<目标>] <附魔> [等级] — 给主手物品附加附魔（目标支持选择器）",
+	"tp":          "/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]] — 传送（支持 ~/^ 与选择器）",
+	"give":        "/give <物品> [数量] [目标] — 给予自己或目标物品（支持选择器）",
+	"time":        "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
+	"weather":     "/weather <clear|rain|thunder> [秒] — 设置天气",
+	"difficulty":  "/difficulty [peaceful|easy|normal|hard] — 查看/设置世界难度",
+	"worldborder": "/worldborder get|set|add|center|damage|warning — 查看/修改世界边界",
+	"gamerule":    "/gamerule [规则] [值] — 查看/设置游戏规则",
+	"xp":          "/xp add|set|query [数量] [目标] — 修改或查询经验值（支持选择器）",
+	"experience":  "/experience add|set|query [数量] [目标] — /xp 的别名（支持选择器）",
+	"kick":        "/kick <目标> — 踢出玩家（支持选择器）",
+	"kill":        "/kill [目标] — 击杀玩家/实体（支持 @e 选择器）",
+	"dimension":   "/dimension <overworld|the_nether|the_end> — 切换维度",
+	"execute":     "/execute as|at|positioned|rotated ... run <命令> — 改变命令来源后执行",
+	"data":        "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",
+	"locate":      "/locate biome <群系> — 查找附近群系",
+	"tag":         "/tag <目标> add|remove|list [标签] — 管理实体标签",
+	"scoreboard":  "/scoreboard objectives add|remove|modify|list|setdisplay ... 或 /scoreboard players ... — 管理记分项、显示槽与分数",
+	"team":        "/team add|remove|empty|join|leave|list|modify ... — 管理队伍、名字颜色与友伤",
+	"clear":       "/clear [目标] [物品|*] [最大数量] — 清空物品栏或指定物品（支持选择器）",
+	"save-all":    "/save-all — 立即保存世界、玩家、实体、地图与命令状态",
 }
 
 // helpText 生成 /help 的帮助文本（只列出玩家有权限使用的命令）。
@@ -1449,6 +1458,22 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 	case "weather":
 		if current == 0 {
 			return word("clear", "rain", "thunder")
+		}
+	case "difficulty":
+		if current == 0 {
+			return word("peaceful", "easy", "normal", "hard")
+		}
+	case "worldborder":
+		if current == 0 {
+			return word("get", "set", "add", "center", "damage", "warning")
+		}
+		if current == 1 {
+			switch strings.ToLower(args[0]) {
+			case "damage":
+				return word("amount", "buffer")
+			case "warning":
+				return word("distance", "time")
+			}
 		}
 	case "xp", "experience":
 		if current == 0 {

@@ -23,6 +23,7 @@ type NoiseRegistry struct {
 	seed          int64
 	factory       positionalRandomFactory
 	legacy        bool
+	legacyNether  bool
 	legacyFactory legacyPositionalRandomFactory
 	mu            sync.Mutex
 	cache         map[string]*NormalNoise
@@ -111,10 +112,17 @@ func (r *NoiseRegistry) BlendedNoiseFor(node *Node) *BlendedNoise {
 	}
 	var noise *BlendedNoise
 	if r.legacy {
-		noise = NewBlendedNoiseLegacy(
-			r.legacyFactory.FromHashOf("minecraft:terrain"),
-			node.XZScale, node.YScale, node.Legacy[2], node.Legacy[3], node.Legacy[4],
-		)
+		if r.legacyNether {
+			noise = NewBlendedNoiseLegacyNether(
+				r.legacyFactory.FromHashOf("minecraft:terrain"),
+				node.XZScale, node.YScale, node.Legacy[2], node.Legacy[3], node.Legacy[4],
+			)
+		} else {
+			noise = NewBlendedNoiseLegacy(
+				r.legacyFactory.FromHashOf("minecraft:terrain"),
+				node.XZScale, node.YScale, node.Legacy[2], node.Legacy[3], node.Legacy[4],
+			)
+		}
 	} else {
 		noise = NewBlendedNoise(
 			r.factory.FromHashOf("minecraft:terrain"),

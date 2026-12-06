@@ -6,6 +6,7 @@ package server
 
 import (
 	"testing"
+	"time"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -132,5 +133,38 @@ func TestTridentChannelingStrikesLightning(t *testing.T) {
 	instance.entityMu.Unlock()
 	if bolts == 0 {
 		t.Fatal("channeling did not spawn lightning")
+	}
+}
+
+func TestTridentRiptideLaunchesWithoutProjectile(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "Riptide")
+	defer conn.Close()
+	player := findSession(t, instance, "Riptide")
+	x, y, z, _, _ := player.playerPosition()
+	w := instance.testWorld()
+	w.SetBlock(int(x), int(y), int(z), world.WaterBlock)
+	player.setPlayerPosition(x, y, z, 0, 0)
+	trident, err := item.FromName("minecraft:trident", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trident = trident.WithEnchantment(enchants().riptide, 1)
+	slot := player.selectedHotbarSlot()
+	player.inventory.Set(slot, trident)
+	player.tridentSlot = slot
+	player.tridentItemID = trident.ItemID
+	player.tridentStart = time.Now().Add(-2 * time.Second)
+	instance.firePlayerTrident(player)
+	instance.entityMu.Lock()
+	count := len(instance.arrows)
+	instance.entityMu.Unlock()
+	if count != 0 {
+		t.Fatalf("riptide spawned %d projectiles", count)
+	}
+	if got := player.inventory.Get(slot); got.ItemID != trident.ItemID || got.Count != 1 {
+		t.Fatalf("riptide consumed trident: %+v", got)
 	}
 }

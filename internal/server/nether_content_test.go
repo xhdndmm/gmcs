@@ -167,9 +167,12 @@ func TestStriderWalksOnLava(t *testing.T) {
 	nether := instance.worldFor(world.DimensionNether)
 	x, y, z := 0, 80, 0
 	lav := registry.BlockStateIDs["minecraft:lava"]
-	nether.SetBlock(x, y-1, z, world.StoneBlock)
+	// 清出两块高的测试空间，避免真实下界地形在附近提供可站立地面。
+	for dy := 1; dy <= 3; dy++ {
+		nether.SetBlock(x, y-dy, z, world.StoneBlock)
+		nether.SetBlock(x+1, y-dy, z, world.StoneBlock)
+	}
 	nether.SetBlock(x, y, z, lav)
-	nether.SetBlock(x+1, y-1, z, world.StoneBlock)
 	nether.SetBlock(x+1, y, z, lav)
 	strider := &mob{Kind: mobStrider, Dim: world.DimensionNether, X: 0.5, Y: float64(y + 1), Z: 0.5}
 	instance.entityMu.Lock()

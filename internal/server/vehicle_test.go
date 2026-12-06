@@ -493,3 +493,63 @@ func TestPigSaddlePersists(t *testing.T) {
 		t.Fatal("猪鞍未持久化")
 	}
 }
+
+func TestMountedSeatHeights(t *testing.T) {
+	cases := map[mobKind]float64{
+		mobHorse: 1.1, mobDonkey: 1.1, mobMule: 1.1,
+		mobCamel: 1.7, mobLlama: 1.3, mobStrider: 1.2,
+		mobPig: 0.6, mobHappyGhast: 2.0,
+	}
+	for kind, want := range cases {
+		if got := mountedMobSeatHeightFor(kind); got != want {
+			t.Fatalf("%s seat height = %v, want %v", mobKinds[kind].name, got, want)
+		}
+	}
+}
+
+func TestBoatIceAndBubbleColumn(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "BoatPhysics")
+	defer conn.Close()
+	w := instance.testWorld()
+	x, y, z := 10, 64, 10
+	ice := registry.BlockStateIDs["minecraft:ice"]
+	w.SetBlock(x, y-1, z, ice)
+	for dx := -1; dx <= 1; dx++ {
+		for dz := -1; dz <= 1; dz++ {
+			w.SetBlock(x+dx, y-1, z+dz, ice)
+			for dy := 0; dy <= 2; dy++ {
+				w.SetBlock(x+dx, y+dy, z+dz, world.AirBlock)
+			}
+		}
+	}
+	boatState, ok := registry.BlockStateIDs["minecraft:oak_boat"]
+	_ = boatState
+	_ = ok
+	v := &vehicle{
+		ID: instance.entityIDs.Add(1), UUID: newEntityUUID(), Kind: vehicleBoat,
+		ItemName: "minecraft:oak_boat", Dim: world.DimensionOverworld,
+		X: float64(x) + 0.5, Y: float64(y), Z: float64(z) + 0.5, VelX: 0.2,
+	}
+	instance.entityMu.Lock()
+	if instance.vehicles == nil {
+		instance.vehicles = make(map[int32]*vehicle)
+	}
+	instance.vehicles[v.ID] = v
+	instance.entityMu.Unlock()
+	instance.tickVehicles(instance.playerSnapshot())
+	if v.X <= float64(x)+0.5 {
+		t.Fatalf("boat did not slide on ice: x=%v", v.X)
+	}
+	// 气泡柱推动船上升。
+	bubble := registry.BlockStateIDs["minecraft:bubble_column"]
+	w.SetBlock(x, y, z, bubble)
+	v.Y = float64(y)
+	v.VelX = 0
+	instance.tickVehicles(instance.playerSnapshot())
+	if v.Y <= float64(y) {
+		t.Fatalf("boat did not rise in bubble column: y=%v", v.Y)
+	}
+}

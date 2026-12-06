@@ -368,11 +368,16 @@ func (r *structureRuntime) SetStructureCacheDir(dir string) {
 
 func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int, biomes *BiomeSource, router *Router) *structureStart {
 	set := r.sets[setIndex]
+	cellX, cellZ := originX, originZ
+	if set.Spacing > 0 {
+		cellX = floorDiv(originX, set.Spacing)
+		cellZ = floorDiv(originZ, set.Spacing)
+	}
 	// 原版 Structure.GenerationContext.makeRandom 用 new WorldgenRandom(
 	// new LegacyRandomSource(0L))，再 setLargeFeatureSeed(worldSeed, chunkX,
 	// chunkZ)；set.Salt 只参与结构起点网格的哈希，不能再次混入这里。
 	random := newLegacyRandom(0)
-	random.setLargeFeatureSeed(seed, originX, originZ)
+	random.setLargeFeatureSeed(seed, cellX, cellZ)
 	choice := ""
 	var def structureDefinition
 	ok := false
@@ -441,7 +446,7 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	// 原版每个候选结构都使用独立的 GenerationContext 随机流；结构集
 	// 候选选择消耗的随机数不能污染起点模板和旋转。
 	random = newLegacyRandom(0)
-	random.setLargeFeatureSeed(seed, originX, originZ)
+	random.setLargeFeatureSeed(seed, cellX, cellZ)
 	pool := def.StartPool
 	element, ok := r.choosePoolElement(pool, random)
 	if !ok {
@@ -455,8 +460,8 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	// 原版 JigsawPlacement 的片段只有 Rotation，没有 mirror；此前多消耗
 	// 一次 nextBoolean 并把模板镜像，导致村庄/要塞等起点和 bell 位置偏移。
 	mirror := false
-	startX := originX*16 + 8
-	startZ := originZ*16 + 8
+	startX := originX * 16
+	startZ := originZ * 16
 	// 原版 JigsawStructure 用 getFirstFreeHeight 投影到 WORLD_SURFACE_WG，
 	// 高度图值之上还有一格自由空间；少了这一格整个村庄会下沉。
 	startY := r.startHeight(router, def, startX, startZ) + 1
@@ -467,51 +472,84 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	piece.terrainAdaptation = def.TerrainAdaptation
 	start := &structureStart{pieces: []structurePiece{piece}}
 	center := [3]int{startX, startY, startZ}
-	queue := []structurePiece{piece}
-	depth := 0
-	for len(queue) > 0 && depth < def.Size {
-		depth++
-		next := make([]structurePiece, 0)
-		for _, current := range queue {
-			for _, connector := range current.connectors {
-				if connector.pool == "" || connector.pool == "minecraft:empty" {
-					continue
-				}
-				targetElement, ok := r.choosePoolElement(connector.pool, random)
-				if !ok {
-					continue
-				}
-				targetTemplate, err := r.data.ParsedTemplate(targetElement.Location)
-				if err != nil {
-					continue
-				}
-				targetPiece, ok := alignPiece(r, current, connector, targetTemplate, targetElement.Location, targetElement.Processors, start, center, def, random)
-				if !ok {
-					continue
-				}
-				targetPiece.terrainAdaptation = def.TerrainAdaptation
-				start.pieces = append(start.pieces, targetPiece)
-				next = append(next, targetPiece)
+	// 原版 JigsawPlacement.Placer 使用 placement_priority 最高优先的队列
+	//（同优先级 FIFO），而不是按深度 BFS。
+	type queuedPiece struct {
+		piece    structurePiece
+		depth    int
+		priority int
+	}
+	queue := make([]queuedPiece, 0)
+	expand := func(current structurePiece, depth int) {
+		if depth >= def.Size {
+			return
+		}
+		for _, connector := range current.connectors {
+			if connector.pool == "" || connector.pool == "minecraft:empty" {
+				continue
+			}
+			targetElement, ok := r.choosePoolElement(connector.pool, random)
+			if !ok {
+				continue
+			}
+			targetTemplate, err := r.data.ParsedTemplate(targetElement.Location)
+			if err != nil {
+				continue
+			}
+			targetPiece, ok := alignPiece(r, current, connector, targetTemplate, targetElement.Location, targetElement.Processors, start, center, def, random)
+			if !ok {
+				continue
+			}
+			targetPiece.terrainAdaptation = def.TerrainAdaptation
+			start.pieces = append(start.pieces, targetPiece)
+			queue = append(queue, queuedPiece{piece: targetPiece, depth: depth + 1, priority: connector.placementPriority})
+		}
+	}
+	expand(piece, 0)
+	for len(queue) > 0 {
+		best := 0
+		for i := 1; i < len(queue); i++ {
+			if queue[i].priority > queue[best].priority {
+				best = i
 			}
 		}
-		queue = next
+		item := queue[best]
+		queue = append(queue[:best], queue[best+1:]...)
+		expand(item.piece, item.depth)
 	}
 	return start
 }
 
-func makePiece(runtime *structureRuntime, name string, template *structureTemplate, originX, originY, originZ int, rotation templateRotation, mirror bool, processors string, random *legacyRandom) structurePiece {
-	template = runtime.applyProcessorList(template, processors, random)
-	piece := structurePiece{name: name, template: template, templateName: name, processors: processors, origin: [3]int{originX, originY, originZ}, rotation: rotation, mirror: mirror, size: transformedSize(template.Size, rotation)}
-	jigsaws := template.jigsawBlocks()
-	// 原版 StructurePoolElement.getShuffledJigsawBlocks 先按随机顺序打乱，
-	// 再按 selection_priority 稳定排序；随机消耗顺序会影响后续连接展开。
-	for i := len(jigsaws) - 1; i > 0; i-- {
-		j := random.nextIntBounded(i + 1)
-		jigsaws[i], jigsaws[j] = jigsaws[j], jigsaws[i]
+// shuffleList 对应 bhs.c(List, RandomSource)：i 从 len 递减到 2，
+// j = nextInt(i)，交换 i-1 与 j。
+func shuffleList[T any](items []T, random *legacyRandom) {
+	for i := len(items); i > 1; i-- {
+		j := random.nextIntBounded(i)
+		items[i-1], items[j] = items[j], items[i-1]
 	}
+}
+
+// shuffledJigsaws 对应 StructurePoolElement.getShuffledJigsawBlocks：
+// 模板扫描顺序 → 洗牌 → selection_priority 稳定降序。
+func shuffledJigsaws(template *structureTemplate, random *legacyRandom) []jigsawBlock {
+	jigsaws := template.jigsawBlocks()
+	shuffleList(jigsaws, random)
 	sort.SliceStable(jigsaws, func(i, j int) bool {
 		return jigsaws[i].SelectionPriority > jigsaws[j].SelectionPriority
 	})
+	return jigsaws
+}
+
+func shuffledRotations(random *legacyRandom) []templateRotation {
+	rotations := []templateRotation{rotateNone, rotateClockwise90, rotate180, rotateCounterClockwise90}
+	shuffleList(rotations, random)
+	return rotations
+}
+
+func makePiece(runtime *structureRuntime, name string, template *structureTemplate, originX, originY, originZ int, rotation templateRotation, mirror bool, processors string, random *legacyRandom) structurePiece {
+	template = runtime.applyProcessorList(template, processors, random)
+	piece := structurePiece{name: name, template: template, templateName: name, processors: processors, origin: [3]int{originX, originY, originZ}, rotation: rotation, mirror: mirror, size: transformedSize(template.Size, rotation), groundLevelDelta: 1}
+	jigsaws := shuffledJigsaws(template, random)
 	for _, jigsaw := range jigsaws {
 		pos := transformTemplatePos(jigsaw.Pos, template.Size, rotation, mirror)
 		piece.connectors = append(piece.connectors, pieceConnector{
@@ -528,30 +566,28 @@ func makePiece(runtime *structureRuntime, name string, template *structureTempla
 }
 
 func alignPiece(runtime *structureRuntime, source structurePiece, connector pieceConnector, target *structureTemplate, name, processors string, start *structureStart, center [3]int, def structureDefinition, random *legacyRandom) (structurePiece, bool) {
-	targetJigsaws := target.jigsawBlocks()
-	if len(targetJigsaws) == 0 {
+	if len(target.jigsawBlocks()) == 0 {
 		return structurePiece{}, false
 	}
 	sourceDir := directionVector(connector.direction)
-	for attempt := 0; attempt < 8; attempt++ {
-		rotation := templateRotation(random.nextIntBounded(4))
-		// 原版 jigsaw 连接只随机旋转，不做镜像。
+	// 原版对每个目标池元素按随机顺序尝试全部 4 个旋转（egm.b(random)），
+	// 每个旋转内再按目标 jigsaw 的 selection_priority 顺序尝试；不是
+	// 有放回地随机抽 8 次，否则随机流和连接布局都会偏离。
+	for _, rotation := range shuffledRotations(random) {
 		mirror := false
 		type candidate struct {
 			jigsaw   jigsawBlock
 			priority int
 		}
-		candidates := make([]candidate, 0, len(targetJigsaws))
-		for _, targetJigsaw := range targetJigsaws {
+		candidates := make([]candidate, 0, len(target.jigsawBlocks()))
+		for _, targetJigsaw := range shuffledJigsaws(target, random) {
 			if connector.target != "" && targetJigsaw.Name != connector.target {
 				continue
 			}
-			// 目标连接块必须朝向源连接块（原版 JigsawPlacement 检查
-			// JigsawBlock 的 front 方向）；否则会在接口处生成背靠背的墙。
 			if targetDir := rotateDirection(targetJigsaw.Direction, rotation, mirror); oppositeDirection(targetDir) != connector.direction {
 				continue
 			}
-			candidates = append(candidates, candidate{jigsaw: targetJigsaw, priority: targetJigsaw.PlacementPriority})
+			candidates = append(candidates, candidate{jigsaw: targetJigsaw, priority: targetJigsaw.SelectionPriority})
 		}
 		sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].priority > candidates[j].priority })
 		for _, item := range candidates {
