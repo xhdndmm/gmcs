@@ -2589,3 +2589,28 @@ Tick/广播调用重新分配玩家切片；无在线玩家时返回 nil，避�
 ```
 
 全量普通测试通过；`go test -race ./internal/server` 通过（902.5s）。
+
+## 区块生成吞吐与 400 MiB 内存上限（2026-12-07）
+
+测试机：mi（Linux，Intel i5-8250U，8 vCPU）。
+命令：
+
+```bash
+GOMEMLIMIT=400MiB go test ./internal/world -run '^$' \
+  -bench BenchmarkWorldPrefetchDimensions -benchtime=1x -count=1
+```
+
+7×7 区块冷预取：
+
+| 维度 | 49 区块耗时 | 吞吐 |
+| --- | ---: | ---: |
+| 主世界 | 4,467 ms | 10.97 chunks/s |
+| 下界 | 1,043 ms | 46.95 chunks/s |
+| 末地 | 644 ms | 76.05 chunks/s |
+
+进程最大 RSS：约 **214 MiB**。默认 `memory_limit_mib=400` 已启用 Go
+软内存上限，三个维度均超过 8 chunks/s。
+
+同时 `ChunkSampler.Density` 对最终密度为 `minecraft:interpolated` 的区块
+直接复用预计算 lattice，避免逐方块再次经过求值器节点分派；结果仍与
+`K` 点采样一致（`TestChunkSamplerMatchesPointwise`）。
