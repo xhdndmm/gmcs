@@ -53,6 +53,7 @@ TestGeneratedBlockEntityParsesSpawnerAndSign
 TestTemplatePlacementBlockEntities
 TestNetherFortressBuildsBridgeSpawnerAndWart
 TestStructureStartStoreRoundTrip
+TestStructureStartCacheReloads
 ```
 
 仍缺：从完整官方区块逐方块验证告示牌文本、刷怪笼实体、箱子战利品 RNG、

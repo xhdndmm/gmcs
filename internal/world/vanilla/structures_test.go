@@ -995,3 +995,52 @@ func TestTemplatePlacementBlockEntities(t *testing.T) {
 		t.Fatalf("sign entity = %+v ok=%v", sign, ok)
 	}
 }
+
+func TestStructureStartCacheReloads(t *testing.T) {
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.SetStructureCacheDir(t.TempDir())
+	defer runtime.SetStructureCacheDir("")
+	setIndex := -1
+	for i, set := range runtime.sets {
+		if set.Name == "minecraft:villages" {
+			setIndex = i
+			break
+		}
+	}
+	if setIndex < 0 {
+		t.Fatal("缺少 villages 结构集")
+	}
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	biomes, err := router.Biomes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := runtime.cachedStart(4321, setIndex, 52, 153, biomes, router)
+	if first == nil || len(first.pieces) == 0 {
+		t.Fatal("首次结构起点为空")
+	}
+	runtime.cacheMu.Lock()
+	clear(runtime.cache)
+	runtime.cacheOrder = runtime.cacheOrder[:0]
+	runtime.cacheMu.Unlock()
+	second := runtime.cachedStart(4321, setIndex, 52, 153, biomes, router)
+	if second == nil || len(second.pieces) != len(first.pieces) {
+		t.Fatalf("重载 piece 数 = %v, want %d", second, len(first.pieces))
+	}
+	if second.pieces[0].origin != first.pieces[0].origin ||
+		second.pieces[0].templateName != first.pieces[0].templateName {
+		t.Fatalf("重载起点 = %v %q, want %v %q",
+			second.pieces[0].origin, second.pieces[0].templateName,
+			first.pieces[0].origin, first.pieces[0].templateName)
+	}
+}
