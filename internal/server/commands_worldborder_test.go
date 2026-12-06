@@ -53,3 +53,22 @@ func TestWorldBorderCommand(t *testing.T) {
 		t.Fatalf("border warning distance = %d, want 10", warnDistance)
 	}
 }
+
+// TestWorldBorderDamage 验证越过伤害缓冲区后每秒结算边界伤害。
+func TestWorldBorderDamage(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "BorderDamage")
+	defer conn.Close()
+	player := findSession(t, instance, "BorderDamage")
+	instance.setWorldBorder(0, 0, 10)
+	instance.setWorldBorderSettings(1, 0, 5, 15)
+	instance.worldAge.Store(20)
+	before, _, _ := player.healthStatus()
+	player.tickWorldBorderDamage(instance, 20, 0)
+	after, _, _ := player.healthStatus()
+	if after >= before {
+		t.Fatalf("world border damage health = %v -> %v, want damage", before, after)
+	}
+}
