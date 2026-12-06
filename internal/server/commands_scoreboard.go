@@ -24,8 +24,8 @@ type scoreboardObjective struct {
 //	/scoreboard objectives add|remove|list ...
 //	/scoreboard players set|add|remove|operation|get|reset|list ...
 //
-// 记分板目前是进程内状态；sidebar/belowname 显示、operation 与 criteria
-// 自动计分已接入，完整队伍/统计持久化仍见 /team 与 docs/TODO.md。
+// 记分板随 command_state.json 持久化；sidebar/belowname 显示、operation 与
+// criteria 自动计分已接入，统计/进度等原版元系统仍见 docs/TODO.md。
 func (s *Server) handleScoreboardCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) < 2 {

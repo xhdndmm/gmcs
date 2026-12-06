@@ -86,7 +86,7 @@ type Server struct {
 	preAuthMu sync.Mutex
 	preAuth   map[string]int
 	players   map[[16]byte]*session
-	// 命令标签（/tag）与记分板数据目前是进程内状态，按实体 UUID / 名称保存。
+	// 命令标签（/tag）、记分板与队伍按实体 UUID / 名称保存，并随 command_state.json 持久化。
 	tagMu             sync.Mutex
 	entityTags        map[[16]byte][]string
 	scoreboardMu      sync.Mutex

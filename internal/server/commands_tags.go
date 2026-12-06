@@ -12,7 +12,7 @@ import (
 	"gmcs/internal/protocol"
 )
 
-// entityTagsOf 返回实体标签副本。标签目前是进程内状态。
+// entityTagsOf 返回实体标签副本；标签随 command_state.json 持久化。
 func (s *Server) entityTagsOf(uuid [16]byte) []string {
 	s.tagMu.Lock()
 	defer s.tagMu.Unlock()
