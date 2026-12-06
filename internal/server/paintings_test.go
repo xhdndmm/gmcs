@@ -12,6 +12,7 @@ import (
 	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -25,23 +26,39 @@ func TestPaintingPlacementAndAttack(t *testing.T) {
 	player := findSession(t, instance, "Painter")
 	x, y, z := instance.spawnPositionFor(world.DimensionOverworld)
 	w := instance.testWorld()
-	w.SetBlock(int(x)+2, int(y), int(z), world.StoneBlock)
-	w.SetBlock(int(x)+2, int(y)+1, int(z), world.AirBlock)
+	for dy := 0; dy < 4; dy++ {
+		for dz := 0; dz < 4; dz++ {
+			w.SetBlock(int(x)+2, int(y)+dy, int(z)+dz, world.StoneBlock)
+			w.SetBlock(int(x)+3, int(y)+dy, int(z)+dz, world.AirBlock)
+		}
+	}
 	painting, err := item.FromName("minecraft:painting", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	player.inventory.Set(player.selectedHotbarSlot(), painting)
 	if !instance.tryPlacePainting(player, w, player.dimensionID(), protocol.UseItemOn{
-		X: int(x) + 2, Y: int(y), Z: int(z), Direction: 1,
+		X: int(x) + 2, Y: int(y), Z: int(z), Direction: 5,
 	}, w.BlockAt(int(x)+2, int(y), int(z))) {
 		t.Fatal("画放置失败")
 	}
 	instance.entityMu.Lock()
 	count := len(instance.paintings)
+	var placedVariant int32
+	for _, p := range instance.paintings {
+		placedVariant = p.Variant
+	}
 	instance.entityMu.Unlock()
 	if count != 1 {
 		t.Fatalf("paintings = %d, want 1", count)
+	}
+	variantNames := registry.SyncEntryNames("minecraft:painting_variant")
+	if int(placedVariant) >= len(variantNames) {
+		t.Fatalf("painting variant = %d", placedVariant)
+	}
+	size := paintingVariantSizes[strings.TrimPrefix(variantNames[placedVariant], "minecraft:")]
+	if size != [2]int{4, 4} {
+		t.Fatalf("painting variant size = %v, want 4x4", size)
 	}
 	if !player.inventory.Get(player.selectedHotbarSlot()).IsEmpty() {
 		t.Fatal("画物品未被消耗")

@@ -1836,8 +1836,8 @@ vancmp 参数：
       `/team` 基础队伍已接入，并随 `command_state.json` 持久化；进度、统计与
       原版 `level.dat`/`scoreboard.dat` 格式兼容仍待。
 - [~] 装饰实体：物品展示框、盔甲架基础类型已接入；画实体已接入
-      1×1 `minecraft:kebab` 放置、追踪、攻击掉落与 entities.json 持久化；
-      多尺寸变体、墙面适配/旋转与客户端视觉验证仍待。
+      多尺寸变体选择、墙面正方向空间检测、追踪、攻击掉落与
+      entities.json 持久化；画心/负方向扩展、精确位置与客户端视觉仍待。
 - [ ] 更多红石元件与方块实体
 - [x] 出生点保护：`spawn_protection_radius`、非 OP 破坏/放置拦截与 OP 豁免
       （冒险模式 mayBuild 的完整物品组件语义仍待）。

@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"strings"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -35,6 +36,86 @@ func (s *Server) paintingPackets(p *paintingEntity) [][]byte {
 	}
 }
 
+// paintingVariantSizes 是 1.21.11 官方 painting_variant 的宽高。
+var paintingVariantSizes = map[string][2]int{
+	"alban": {1, 1}, "aztec": {1, 1}, "aztec2": {1, 1},
+	"backyard": {3, 4}, "baroque": {2, 2}, "bomb": {1, 1},
+	"bouquet": {3, 3}, "burning_skull": {4, 4}, "bust": {2, 2},
+	"cavebird": {3, 3}, "changing": {4, 2}, "cotan": {3, 3},
+	"courbet": {2, 1}, "creebet": {2, 1}, "dennis": {3, 3},
+	"donkey_kong": {4, 3}, "earth": {2, 2}, "endboss": {3, 3},
+	"fern": {3, 3}, "fighters": {4, 2}, "finding": {4, 2},
+	"fire": {2, 2}, "graham": {1, 2}, "humble": {2, 2},
+	"kebab": {1, 1}, "lowmist": {4, 2}, "match": {2, 2},
+	"meditative": {1, 1}, "orb": {4, 4}, "owlemons": {3, 3},
+	"passage": {4, 2}, "pigscene": {4, 4}, "plant": {1, 1},
+	"pointer": {4, 4}, "pond": {3, 4}, "pool": {2, 1},
+	"prairie_ride": {1, 2}, "sea": {2, 1}, "skeleton": {4, 3},
+	"skull_and_roses": {2, 2}, "stage": {2, 2}, "sunflowers": {3, 3},
+	"sunset": {2, 1}, "tides": {3, 3}, "unpacked": {4, 4},
+	"void": {2, 2}, "wanderer": {1, 2}, "wasteland": {1, 1},
+	"water": {2, 2}, "wind": {2, 2}, "wither": {2, 2},
+}
+
+// paintingWallSpace 返回点击面后方墙面可用的正方向宽高。
+func paintingWallSpace(w *world.World, x, y, z int, direction byte) (width, height int) {
+	if direction < 2 || direction > 5 {
+		return 0, 0
+	}
+	normal := blockFaceOffsets[direction]
+	backX, backY, backZ := x-normal[0], y-normal[1], z-normal[2]
+	width, height = 16, 16
+	for d := 0; d < 16; d++ {
+		bx, by, bz := x+d, y, z
+		if direction == 4 || direction == 5 {
+			bx, bz = x, z+d
+		}
+		if w.BlockAt(bx, by, bz) != world.AirBlock ||
+			len(registry.BlockStateShape(w.BlockAt(bx-normal[0], by-normal[1], bz-normal[2]))) == 0 {
+			width = d
+			break
+		}
+	}
+	for d := 0; d < 16; d++ {
+		if w.BlockAt(x, y+d, z) != world.AirBlock ||
+			len(registry.BlockStateShape(w.BlockAt(backX, backY+d, backZ))) == 0 {
+			height = d
+			break
+		}
+	}
+	return width, height
+}
+
+// choosePaintingVariant 复刻原版“最大可容纳面积，面积相同随机”的选择。
+func (s *Server) choosePaintingVariant(w *world.World, x, y, z int, direction byte) (int32, bool) {
+	width, height := paintingWallSpace(w, x, y, z, direction)
+	if width <= 0 || height <= 0 {
+		return 0, false
+	}
+	bestArea := 0
+	candidates := make([]int32, 0, 8)
+	names := registry.SyncEntryNames("minecraft:painting_variant")
+	for i, fullName := range names {
+		name := strings.TrimPrefix(fullName, "minecraft:")
+		size, ok := paintingVariantSizes[name]
+		if !ok || size[0] > width || size[1] > height {
+			continue
+		}
+		area := size[0] * size[1]
+		if area > bestArea {
+			bestArea = area
+			candidates = candidates[:0]
+		}
+		if area == bestArea {
+			candidates = append(candidates, int32(i))
+		}
+	}
+	if len(candidates) == 0 {
+		return 0, false
+	}
+	return candidates[int(s.nextRandom()%uint64(len(candidates)))], true
+}
+
 // tryPlacePainting 处理画物品右键：在点击面的相邻空气方块放置 1×1 画。
 func (s *Server) tryPlacePainting(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, clicked uint16) bool {
 	if s.paintingTypeID == 0 || player == nil || player.isDead() || use.Direction < 0 {
@@ -48,7 +129,7 @@ func (s *Server) tryPlacePainting(player *session, w *world.World, dim world.Dim
 	if _, ok := world.SectionIndex(y); !ok || !s.isAirState(w.BlockAt(x, y, z)) {
 		return false
 	}
-	variant, ok := registry.SyncEntryID("minecraft:painting_variant", "minecraft:kebab")
+	variant, ok := s.choosePaintingVariant(w, x, y, z, byte(use.Direction))
 	if !ok {
 		return false
 	}
