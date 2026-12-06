@@ -22,7 +22,7 @@ func BenchmarkWorldPrefetch49(b *testing.B) {
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		b.StopTimer()
 		generator, err := NewVanillaGenerator(4321)
 		if err != nil {

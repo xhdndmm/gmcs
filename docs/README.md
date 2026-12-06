@@ -95,7 +95,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/kick <目标>` | 踢出在线玩家，目标支持玩家名与选择器（等级 3） |
 | `/kill [目标]` | 击杀玩家或 `@e` 匹配的生物/掉落物；玩家走正常死亡流程（等级 3） |
 | `/execute as\|at\|positioned\|rotated ... run <命令>` | 改变命令执行者/位置/朝向/维度后执行；`as` 支持玩家，`at` 支持玩家/生物/掉落物/箭矢/经验球/载具/TNT（等级 2） |
-| `/data get\|merge\|modify\|remove entity\|block ...` | 读取或修改实体/方块实体数据；实体常用字段与容器 `Items`/`LootTable` 已接入，支持简化 NBT 路径（等级 2） |
+| `/data get\|merge\|modify\|remove entity\|block ...` | 读取或修改实体/方块实体数据；实体常用字段（Tags/Health/Pos/Rotation 等）与容器 `Items`/`LootTable` 已接入，支持简化 NBT 路径（等级 2） |
 | `/locate biome <群系>` | 在附近有限范围内查找群系（等级 2） |
 | `/tag <目标> add\|remove\|list [标签]` | 管理实体标签；标签可用于 `@e[tag=...]`（等级 2） |
 | `/scoreboard objectives add\|remove\|modify\|list\|setdisplay ...` / `/scoreboard players set\|add\|remove\|operation\|get\|reset\|list ...` | 记分板管理（`command_state.json` 持久化，等级 2）；`modify` 支持 displayname/rendertype，显示槽含 `sidebar.team.<color>`；`health/food/air/armor/xp/level` 自动计分，死亡/击杀计数；`operation` 支持 `= += -= *= /= %= < > ><` |

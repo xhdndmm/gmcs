@@ -1373,6 +1373,8 @@
 - [x] **`/data` 方块写路径**：`merge|modify|remove block` 支持容器 `Items`
       （set/append/merge、`Slot`/`id`/`count`）与 `LootTable`；实体路径继续
       支持 Tags/Health/FoodLevel/Saturation。测试：`TestDataBlockMutation`。
+- [x] **`/data entity` 位置/朝向**：`Pos`、`Rotation` 支持实体传送与朝向
+      同步；测试 `TestDataEntityPosAndRotation`。
 - [x] **记分项 modify 与队伍侧栏**：`/scoreboard objectives modify <obj>
       displayname|rendertype <value>`；`sidebar.team.<color>` 映射到官方
       DisplaySlot 3..18，并与 `command_state.json` 持久化。测试：
@@ -1424,8 +1426,8 @@
   残差在 FancyTrunkPlacer 挂点修正前为 **11,927 / 1,572,864**、修正后为
   **12,026 / 1,572,864**；不能与历史 4,399 的数字混用。该残差说明区域级
   feature 合并顺序仍是主要差异，单点几何修正不足以让它归零。
-- [x] 全量 `go test -race -count=1 ./...` 通过（server 378.1 s、world 20.6 s、
-  world/vanilla 199.3 s，0 个 data race）；`go vet ./...`、`gofmt`、
+- [x] 全量 `go test -race -count=1 ./...` 通过（server 378.2 s、world 21.5 s、
+  world/vanilla 200.8 s，0 个 data race）；`go vet ./...`、`gofmt`、
   `scripts/check_docs_links.py` 通过。
 - 未验证：真实客户端渲染、2 小时 soak、100 次重连仍未执行；森林/村庄结构
   残差未收敛到 0。
@@ -1615,6 +1617,12 @@ vancmp 参数：
       FancyTrunkPlacer 挂点修正前为 **11,927 / 1,572,864**、修正后为
       **12,026 / 1,572,864**（log/leaves 过滤）。该窗口与历史 4,399
       不是同一组数据包/坐标，不能混用；差异清单可复现，但尚未收敛到 0。
+- [~] **FeatureSorter/BeehiveDecorator 对拍修正（2026-12-06）**：
+      FeatureSorter 仅在同一个 generation step 内连边；BeehiveDecorator 改为
+      原版的日志/树叶最低层、EAST/SOUTH/WEST 候选、Util.shuffle 与
+      south 朝向。单地物隔离（仅 `trees_birch_and_oak_leaf_litter`，count=1）
+      残差已降到 5 个原木方块，说明装饰器/后续随机流仍是主要差异；
+      完整森林窗口当前 **15,593 / 1,572,864**（16 区块，仍高于 300 目标）。
 - [ ] 按“树干位置 / 树冠几何 / 树叶 distance / 跨区块合并”拆分残差
 - [~] fancy oak 大树冠几何：已修正 FancyFoliagePlacer 对角角点的 Mth.floor
       规则，并按 1.21.11 `FancyTrunkPlacer` 反编译修正首个树冠挂点为
@@ -1941,8 +1949,8 @@ vancmp 参数：
 - [x] `/execute if|unless block|entity|score|data` 条件已接入；`data` 支持
       `entity <目标> <路径>` 与 `block <x> <y> <z> <路径>`，完整 Brigadier
       参数类型仍待。
-- [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation 与
-      方块容器 `Items`/`LootTable` 基础路径已接入
+- [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation/
+      Pos/Rotation 与方块容器 `Items`/`LootTable` 基础路径已接入
       （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；任意 NBT
       路径与物品组件仍未覆盖。
 - [ ] 命令参数不是完整 Brigadier：引号、目标选择器、部分参数类型、结构定位仍待补；
