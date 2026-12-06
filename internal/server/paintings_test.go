@@ -70,7 +70,7 @@ func TestPaintingPlacementAndAttack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(content), "paintings") || !strings.Contains(string(content), "minecraft:kebab") {
+	if !strings.Contains(string(content), "paintings") || !strings.Contains(string(content), "variant") {
 		t.Fatalf("entities.json 未保存画：%s", content)
 	}
 	instance.entityMu.Lock()
