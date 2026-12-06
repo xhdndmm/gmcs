@@ -272,3 +272,28 @@ func mobBodyHeight(kind mobKind) int {
 		return 2
 	}
 }
+
+// mobBodyWidth 返回寻路碰撞盒宽度（方块数，至少 1）。恶魂体积远大于
+// 普通生物；路径网格需要检查相邻列，避免擦墙。
+func mobBodyWidth(kind mobKind) int {
+	if kind == mobGhast {
+		return 3
+	}
+	return 1
+}
+
+// mobNodeClear 检查以 (x,y,z) 为中心的碰撞盒是否全部为空气。
+func (s *Server) mobNodeClear(w *world.World, x, y, z int, kind mobKind) bool {
+	width := mobBodyWidth(kind)
+	half := width / 2
+	for dx := -half; dx <= half; dx++ {
+		for dz := -half; dz <= half; dz++ {
+			for dy := 0; dy < mobBodyHeight(kind); dy++ {
+				if !s.isAirState(w.BlockAt(x+dx, y+dy, z+dz)) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
