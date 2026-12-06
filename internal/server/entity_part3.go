@@ -292,6 +292,11 @@ func (s *Server) resolveMobRegistryIDs() {
 	} else {
 		slog.Warn("缺少物品展示框实体类型，末地船展示框将跳过")
 	}
+	if paintingType, ok := staticLookup("minecraft:entity_type", "minecraft:painting"); ok {
+		s.paintingTypeID = paintingType
+	} else {
+		slog.Warn("缺少画实体类型，画物品将无法放置")
+	}
 	for _, item := range []struct {
 		entry  string
 		target *int32

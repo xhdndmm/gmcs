@@ -366,6 +366,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if !ok {
 		return
 	}
+	// 画：在点击面相邻空气方块生成画实体。
+	if name == "minecraft:painting" && s.tryPlacePainting(player, w, dim, use, current) {
+		return
+	}
 	// 船/矿车：放置载具实体（原版 BoatItem/MinecartItem 的 useOn）。
 	if s.tryPlaceVehicleItem(player, w, dim, name, use) {
 		return

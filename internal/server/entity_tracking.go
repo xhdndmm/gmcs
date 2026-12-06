@@ -366,6 +366,11 @@ func (s *Server) tickEntityTracking(players []*session) {
 		frames = append(frames, frame)
 		alive[frame.Dim][frame.ID] = trackPos{x: frame.X, z: frame.Z}
 	}
+	paintings := make([]*paintingEntity, 0, len(s.paintings))
+	for _, painting := range s.paintings {
+		paintings = append(paintings, painting)
+		alive[painting.Dim][painting.ID] = trackPos{x: painting.X, z: painting.Z}
+	}
 	if s.dragon != nil && !s.dragon.Dead {
 		dragons = append(dragons, s.dragon)
 		alive[s.dragon.Dim][s.dragon.ID] = trackPos{x: s.dragon.X, z: s.dragon.Z}
@@ -440,6 +445,35 @@ func (s *Server) tickEntityTracking(players []*session) {
 				op.packets[1+i] = packet
 				op.count = 2 + i
 			}
+			adds = append(adds, op)
+		}
+	}
+	for _, painting := range paintings {
+		packets := s.paintingPackets(painting)
+		if len(packets) == 0 {
+			continue
+		}
+		var op trackAddOp
+		op.count = len(packets)
+		for i, packet := range packets {
+			if i < len(op.packets) {
+				op.packets[i] = packet
+			}
+		}
+		built := false
+		for i := range tracked {
+			tp := &tracked[i]
+			if tp.dim != painting.Dim || !inTrackingRange(tp.x, tp.z, painting.X, painting.Z, entityTrackingRange) {
+				continue
+			}
+			if tp.tr.ids.has(painting.ID) {
+				continue
+			}
+			if !built {
+				op.player = tp.player
+				built = true
+			}
+			tp.tr.ids.add(painting.ID)
 			adds = append(adds, op)
 		}
 	}

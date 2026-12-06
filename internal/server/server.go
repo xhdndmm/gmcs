@@ -247,7 +247,9 @@ type Server struct {
 
 	// 生成阶段产生的展示框（例如末地船鞘翅）；受 entityMu 保护。
 	itemFrameTypeID      int32
+	paintingTypeID       int32
 	frames               map[int32]*frameEntity
+	paintings            map[int32]*paintingEntity
 	fallingBlocks        map[int32]*fallingBlock
 	fallingTypeID        int32
 	fireworkRocketTypeID int32

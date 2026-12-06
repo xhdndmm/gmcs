@@ -1292,6 +1292,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	px, py, pz, _, _ := player.playerPosition()
 
+	if s.tryAttackPainting(player, targetID) {
+		return
+	}
 	if s.tryAttackVehicle(player, targetID) {
 		return
 	}

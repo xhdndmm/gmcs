@@ -45,12 +45,13 @@ func (s *Server) entityFilePath(dim world.Dimension) string {
 }
 
 type entityFile struct {
-	Mobs     []mobRecord          `json:"mobs"`
-	Items    []itemRecord         `json:"items,omitempty"`
-	Arrows   []arrowRecord        `json:"arrows,omitempty"`
-	XPOrbs   []xpOrbRecord        `json:"xp_orbs,omitempty"`
-	Vehicles []vehicleRecord      `json:"vehicles,omitempty"`
-	Falling  []fallingBlockRecord `json:"falling_blocks,omitempty"`
+	Mobs      []mobRecord          `json:"mobs"`
+	Items     []itemRecord         `json:"items,omitempty"`
+	Arrows    []arrowRecord        `json:"arrows,omitempty"`
+	XPOrbs    []xpOrbRecord        `json:"xp_orbs,omitempty"`
+	Vehicles  []vehicleRecord      `json:"vehicles,omitempty"`
+	Falling   []fallingBlockRecord `json:"falling_blocks,omitempty"`
+	Paintings []paintingRecord     `json:"paintings,omitempty"`
 }
 
 // fallingBlockRecord 是一条持久化的下落实体。
@@ -77,6 +78,16 @@ type vehicleRecord struct {
 	PushX   float64      `json:"push_x,omitempty"`
 	PushZ   float64      `json:"push_z,omitempty"`
 	Storage []playerItem `json:"storage,omitempty"`
+}
+
+// paintingRecord 是一条持久化的画实体。
+type paintingRecord struct {
+	UUID      string  `json:"uuid"`
+	X         float64 `json:"x"`
+	Y         float64 `json:"y"`
+	Z         float64 `json:"z"`
+	Direction int     `json:"direction"`
+	Variant   string  `json:"variant"`
 }
 
 // xpOrbRecord 是一条持久化的经验球。Count 是合并后的可拾取次数
@@ -343,13 +354,14 @@ func (s *Server) saveEntities() error {
 	s.entitySaveMu.Lock()
 	defer s.entitySaveMu.Unlock()
 	type dimFile struct {
-		dim      world.Dimension
-		mobs     []mobRecord
-		items    []itemRecord
-		arrows   []arrowRecord
-		xpOrbs   []xpOrbRecord
-		vehicles []vehicleRecord
-		falling  []fallingBlockRecord
+		dim       world.Dimension
+		mobs      []mobRecord
+		items     []itemRecord
+		arrows    []arrowRecord
+		xpOrbs    []xpOrbRecord
+		vehicles  []vehicleRecord
+		falling   []fallingBlockRecord
+		paintings []paintingRecord
 	}
 	files := make(map[world.Dimension]*dimFile, 3)
 	get := func(dim world.Dimension) *dimFile {
@@ -496,11 +508,26 @@ func (s *Server) saveEntities() error {
 		}
 		file.vehicles = append(file.vehicles, record)
 	}
+	for _, p := range s.paintings {
+		if p == nil {
+			continue
+		}
+		variantNames := registry.SyncEntryNames("minecraft:painting_variant")
+		variant := ""
+		if p.Variant >= 0 && int(p.Variant) < len(variantNames) {
+			variant = variantNames[p.Variant]
+		}
+		file := get(p.Dim)
+		file.paintings = append(file.paintings, paintingRecord{
+			UUID: hex.EncodeToString(p.UUID[:]), X: p.X, Y: p.Y, Z: p.Z,
+			Direction: int(p.Direction), Variant: variant,
+		})
+	}
 	s.entityMu.Unlock()
 
 	var firstErr error
 	for _, file := range files {
-		content, err := json.MarshalIndent(entityFile{Mobs: file.mobs, Items: file.items, Arrows: file.arrows, XPOrbs: file.xpOrbs, Vehicles: file.vehicles, Falling: file.falling}, "", "  ")
+		content, err := json.MarshalIndent(entityFile{Mobs: file.mobs, Items: file.items, Arrows: file.arrows, XPOrbs: file.xpOrbs, Vehicles: file.vehicles, Falling: file.falling, Paintings: file.paintings}, "", "  ")
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -553,6 +580,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	restoredOrbs := 0
 	restoredVehicles := 0
 	restoredFalling := 0
+	restoredPaintings := 0
 	s.entityMu.Lock()
 	for _, record := range file.Mobs {
 		kind, ok := kindByName[record.Type]
@@ -799,6 +827,28 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		s.vehicles[v.ID] = v
 		restoredVehicles++
 	}
+	for _, record := range file.Paintings {
+		if s.paintingTypeID == 0 || !validStoredPosition(record.X, record.Y, record.Z) {
+			continue
+		}
+		variant, ok := registry.SyncEntryID("minecraft:painting_variant", record.Variant)
+		if !ok || record.Direction < 0 || record.Direction > 5 {
+			continue
+		}
+		uuid, uuidErr := parseMobUUID(record.UUID)
+		if uuidErr != nil {
+			uuid = newEntityUUID()
+		}
+		p := &paintingEntity{
+			ID: s.entityIDs.Add(1), UUID: uuid, Dim: dim, X: record.X, Y: record.Y, Z: record.Z,
+			Direction: byte(record.Direction), Variant: variant,
+		}
+		if s.paintings == nil {
+			s.paintings = make(map[int32]*paintingEntity)
+		}
+		s.paintings[p.ID] = p
+		restoredPaintings++
+	}
 	for _, record := range file.Falling {
 		if s.fallingTypeID == 0 || !fallingBlockNames[record.Block] {
 			slog.Warn("跳过不支持的下落方块", "block", record.Block)
@@ -876,6 +926,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	}
 	if restoredOrbs > 0 {
 		slog.Info("restored experience orbs from disk", "dimension", dim, "count", restoredOrbs)
+	}
+	if restoredPaintings > 0 {
+		slog.Info("restored paintings from disk", "dimension", dim, "count", restoredPaintings)
 	}
 	if restoredVehicles > 0 {
 		slog.Info("restored vehicles from disk", "dimension", dim, "count", restoredVehicles)

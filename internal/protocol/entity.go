@@ -542,3 +542,10 @@ func EncodeEntityMetadataBool(id int32, index uint8, value bool) []byte {
 	}
 	return append(packet, 0xFF)
 }
+
+// EntityMetadataHangingDirectionIndex / EntityMetadataPaintingVariantIndex
+// 是 HangingEntity/Painting 的朝向与画变体字段（1.21.11）。
+const (
+	EntityMetadataHangingDirectionIndex = 8
+	EntityMetadataPaintingVariantIndex  = 9
+)
