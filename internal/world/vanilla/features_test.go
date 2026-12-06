@@ -1024,6 +1024,19 @@ func TestFeatureAllowFilterKeepsOrderIndex(t *testing.T) {
 	if !ok || after != before {
 		t.Fatalf("过滤地物后 index 从 %d 变为 %d", before, after)
 	}
+	// 区域地物由 NewSession 的邻域会话执行；过滤器和 index 偏移必须复制，
+	// 否则中心区块被过滤后，邻域仍会把地物写回中心。
+	router.SetFeatureIndexOffset(3)
+	session := router.NewSession()
+	if session.featureAllow == nil || session.featureAllow("minecraft:trees_birch_and_oak_leaf_litter") {
+		t.Fatal("NewSession 没有复制 featureAllow")
+	}
+	if session.featureIndexOffset != 3 {
+		t.Fatalf("NewSession featureIndexOffset = %d, want 3", session.featureIndexOffset)
+	}
+	if !session.beardEnabled {
+		t.Fatal("NewSession 没有复制 beardEnabled")
+	}
 }
 
 func TestHugeMushroomAndCoralNestedFeatures(t *testing.T) {
