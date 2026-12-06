@@ -17,11 +17,20 @@ import (
 // 悬空时模拟重力并做预测回滚；这里采用“客户端位置优先、服务器仅在长时间
 // 无包时推进下落”的折中，避免和 20 TPS 的客户端位置包抖动。
 const (
-	playerGravity      = 0.08
-	playerVerticalDrag = 0.98
-	playerPhysicsIdle  = 100 * time.Millisecond
-	playerPhysicsSnap  = 0.5
+	playerGravity            = 0.08
+	playerSlowFallingGravity = 0.01
+	playerVerticalDrag       = 0.98
+	playerPhysicsIdle        = 100 * time.Millisecond
+	playerPhysicsSnap        = 0.5
 )
+
+// playerGravity 返回当前服务端补算重力；缓降把 0.08 降到 0.01。
+func (s *session) playerGravity() float64 {
+	if s.effectLevel(registry.MobEffectSlowFalling) > 0 {
+		return playerSlowFallingGravity
+	}
+	return playerGravity
+}
 
 func (s *session) wearingElytra() bool {
 	// 物品栏只由会话读循环串行访问；Tick 线程必须读取装备快照，
@@ -96,7 +105,7 @@ func (s *Server) tickPlayerGravity(players []*session) {
 			player.physicsMu.Unlock()
 			continue
 		}
-		vy = (vy - playerGravity) * playerVerticalDrag
+		vy = (vy - player.playerGravity()) * playerVerticalDrag
 		// 鞘翅滑翔：不受普通重力加速，近似为缓慢滑翔；客户端仍负责实际轨迹。
 		if player.wearingElytra() && player.elytraGliding.Load() && vy < -0.08 {
 			vy = -0.08

@@ -559,7 +559,11 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	// 旁观者可以穿过方块（原版 Player.isSpectator 时 noPhysics，服务端不做
 	// 穿墙校验）：否则切换旁观者后无法下潜观察地下。
 	spectator := s.gameModeID() == uint8(config.GameModeSpectator)
-	if !spectator && !positionClear(w, x, y, z) {
+	height := 1.8
+	if !spectator {
+		height = s.movementCollisionHeight(w, x, y, z)
+	}
+	if !spectator && !positionClearHeight(w, x, y, z, height) {
 		// 目标位置嵌在方块里：正常情况下是穿墙作弊；但如果服务器记录的
 		// 当前位置本身已经嵌在方块内（活塞推入、门/活板门关闭、方块生长、
 		// 恢复存档等），继续拒绝会让玩家永远无法移动。此时把玩家推出到
@@ -739,11 +743,16 @@ func (s *session) acceptMove(x, y, z float64, now time.Time) bool {
 	return math.Sqrt(distanceSq) <= allowed
 }
 
-// playerBox 返回玩家碰撞盒（宽 0.6、高 1.8，脚底在 y）。
+// playerBox 返回玩家站立碰撞盒（宽 0.6、高 1.8，脚底在 y）。
 func playerBox(x, y, z float64) world.Box {
+	return playerBoxHeight(x, y, z, 1.8)
+}
+
+// playerBoxHeight 返回指定高度的玩家碰撞盒；爬行/游泳/滑翔姿态使用 0.6。
+func playerBoxHeight(x, y, z, height float64) world.Box {
 	return world.Box{
 		MinX: x - 0.3, MinY: y, MinZ: z - 0.3,
-		MaxX: x + 0.3, MaxY: y + 1.8, MaxZ: z + 0.3,
+		MaxX: x + 0.3, MaxY: y + height, MaxZ: z + 0.3,
 	}
 }
 
@@ -758,7 +767,13 @@ const moveClearance = 1e-3
 // （支持半砖/台阶/栅栏/门等非完整碰撞体），相触不算相交。
 // 碰撞盒按 moveClearance 内缩，容忍浮点误差。
 func positionClear(w *world.World, x, y, z float64) bool {
-	box := playerBox(x, y, z)
+	return positionClearHeight(w, x, y, z, 1.8)
+}
+
+// positionClearHeight 是带姿态高度的碰撞校验。原版爬行/游泳/滑翔时
+// 碰撞盒高度为 0.6，不能继续用站立 1.8 的盒子拒绝低矮空间中的移动。
+func positionClearHeight(w *world.World, x, y, z, height float64) bool {
+	box := playerBoxHeight(x, y, z, height)
 	box.MinX += moveClearance
 	box.MinY += moveClearance
 	box.MinZ += moveClearance
@@ -766,6 +781,25 @@ func positionClear(w *world.World, x, y, z float64) bool {
 	box.MaxY -= moveClearance
 	box.MaxZ -= moveClearance
 	return !w.Collides(box)
+}
+
+// movementCollisionHeight 返回目标位置应使用的碰撞盒高度。当前姿态为
+// 爬行时固定 0.6；否则先按站立检测，被低矮空间挡住且 0.6 盒子可通过时
+// 自动进入爬行。这样服务端不会在客户端已经趴下时仍按 1.8 回拉。
+func (s *session) movementCollisionHeight(w *world.World, x, y, z float64) float64 {
+	if s.poseState.Load() == uint32(playerPoseCrawling+1) {
+		return 0.6
+	}
+	if s.sneaking {
+		// 潜行姿态高度 1.5；1.5 格净空不足以站立但可潜行通过。
+		if positionClearHeight(w, x, y, z, 1.5) {
+			return 1.5
+		}
+	}
+	if !positionClearHeight(w, x, y, z, 1.8) && positionClearHeight(w, x, y, z, 0.6) {
+		return 0.6
+	}
+	return 1.8
 }
 
 // supportedAt 报告玩家脚下是否有可站立的碰撞面（服务器端重力模拟）。
