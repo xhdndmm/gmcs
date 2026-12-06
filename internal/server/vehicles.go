@@ -357,6 +357,7 @@ func (s *Server) clearVehiclePassenger(player *session) {
 // dismountVehicle 让玩家离开载具并同步 Set Passengers。
 func (s *Server) dismountVehicle(player *session) {
 	id := player.mountedVehicle.Swap(0)
+	player.resetMovementState()
 	if id == 0 {
 		return
 	}

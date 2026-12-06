@@ -906,6 +906,17 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	}
 }
 
+// resetMovementState 清除传送/骑乘切换附近的移动预测状态，避免旧速度或
+// 旧确认窗口把新位置误判为作弊。
+func (s *session) resetMovementState() {
+	s.lastMoveTime = time.Time{}
+	s.airRise = 0
+	s.physicsMu.Lock()
+	s.verticalVelocity = 0
+	s.lastPhysicsMove = time.Time{}
+	s.physicsMu.Unlock()
+}
+
 // resetFallState 清除下落跟踪（传送/重生/拉回后调用，避免误判摔落伤害）。
 // airborne 使用原子字段：/tp 指定目标玩家时会由命令执行者的 goroutine 调用。
 // 腾空上升预算（airRise）不在此清零：它只在落地/入水时重置，

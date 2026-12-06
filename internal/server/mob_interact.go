@@ -133,6 +133,7 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 	m.Passenger = player
 	player.mountedVehicle.Store(m.ID)
 	player.vehicleInput.Store(0)
+	player.resetMovementState()
 	id, dim, x, y, z, yaw := m.ID, m.Dim, m.X, m.Y, m.Z, m.Yaw
 	s.entityMu.Unlock()
 	player.setPlayerPosition(x, y+mountedMobSeatHeightFor(m.Kind), z, yaw, player.pitchOrZero())
