@@ -493,3 +493,16 @@ func TestPigSaddlePersists(t *testing.T) {
 		t.Fatal("猪鞍未持久化")
 	}
 }
+
+func TestMountedSeatHeights(t *testing.T) {
+	cases := map[mobKind]float64{
+		mobHorse: 1.1, mobDonkey: 1.1, mobMule: 1.1,
+		mobCamel: 1.7, mobLlama: 1.3, mobStrider: 1.2,
+		mobPig: 0.6, mobHappyGhast: 2.0,
+	}
+	for kind, want := range cases {
+		if got := mountedMobSeatHeightFor(kind); got != want {
+			t.Fatalf("%s seat height = %v, want %v", mobKinds[kind].name, got, want)
+		}
+	}
+}

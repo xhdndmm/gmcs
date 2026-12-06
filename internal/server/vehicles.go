@@ -542,10 +542,20 @@ const (
 // mountedMobSeatHeightFor 返回不同可骑乘生物的乘客座位高度；快乐恶魂的
 // 挽具座位明显高于猪/马。
 func mountedMobSeatHeightFor(kind mobKind) float64 {
-	if kind == mobHappyGhast {
+	switch kind {
+	case mobHappyGhast:
 		return 2.0
+	case mobHorse, mobSkeletonHorse, mobZombieHorse, mobDonkey, mobMule:
+		return 1.1
+	case mobCamel, mobCamelHusk:
+		return 1.7
+	case mobLlama, mobTraderLlama:
+		return 1.3
+	case mobStrider:
+		return 1.2
+	default:
+		return mountedMobSeatHeight
 	}
-	return mountedMobSeatHeight
 }
 
 // railShapeAxes 解析直轨/坡道的运动轴与坡道朝向。
