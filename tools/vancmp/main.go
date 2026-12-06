@@ -97,6 +97,7 @@ func main() {
 	carvers := flag.Bool("carvers", true, "对比时是否运行雕刻器（false 用于验证密度/含水层/表面规则）")
 	features := flag.Bool("features", true, "对比时是否运行群系地物")
 	structures := flag.Bool("structures", true, "对比时是否运行结构")
+	beard := flag.Bool("beard", true, "结构是否应用 Beardifier 密度偏移")
 	featureFilter := flag.String("feature-filter", "", "只执行名称包含该子串的群系地物（空表示全部）")
 	featureExact := flag.Bool("feature-exact", false, "把 -feature-filter 当作精确地物名（可带 minecraft: 前缀）")
 	oreVeins := flag.Bool("ore-veins", true, "是否启用原版矿脉（ore_veins_enabled）")
@@ -312,6 +313,7 @@ func main() {
 	}
 	router.SetFeatureIndexOffset(*featureIndexOffset)
 	router.SetStructuresEnabled(*structures)
+	router.SetBeardifierEnabled(*beard)
 	router.SetRegionFeaturesEnabled(*regionFeatures)
 	var baseRouter *vanilla.Router
 	if baseRegion != nil {
