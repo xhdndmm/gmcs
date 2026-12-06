@@ -92,6 +92,7 @@ var propStateBlocks = []string{
 	"minecraft:nether_portal",
 	"minecraft:oak_button",
 	"minecraft:oak_pressure_plate",
+	"minecraft:note_block",
 	"minecraft:oak_slab",
 	"minecraft:observer",
 	"minecraft:pale_oak_button",

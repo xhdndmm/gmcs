@@ -244,6 +244,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			return
 		}
 	}
+	// 音符盒：右键循环 note 并播放当前乐器音色。
+	if s.tryUseNoteBlock(w, dim, use, current) {
+		return
+	}
 	// 蜡烛：叠加、点燃（原版 CandleBlock.use/useItemOn）。
 	if s.tryUseCandle(player, w, use, current) {
 		return
