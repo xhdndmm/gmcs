@@ -34,6 +34,21 @@
 仍缺：地面洞穴三维路径、完整门/活板门交互、飞行生物碰撞盒、路径优先级与
 真实客户端验证。
 
+## 特殊 AI 矩阵
+
+| 生物 | 当前实现 | 测试 |
+| --- | --- | --- |
+| 监守者 | 声波/近战、愤怒累积、黑暗脉冲 | `TestWardenSonicBoom`、`TestWardenDarknessPulse` |
+| 旋风人 | 风弹、贴脸跳跃后撤 | `TestBreezeFiresWindCharge`、`TestBreezeLeapsAwayWhenClose` |
+| 唤魔者/恼鬼 | 尖牙近似、召唤冷却、恼鬼寿命 | `TestEvokerFangs`、`TestEvokerSummonCooldown`、`TestVexLifetime` |
+| 劫掠兽 | 近战击退、近距离咆哮 | `TestRavagerType`、`TestRavagerRoar` |
+| 猪灵/疣猪兽 | 金甲中立、群体仇恨、幼年避战 | `TestPiglinGroupAnger`、`TestHoglinType` |
+| 凋灵 | 阶段减伤、凋灵头颅、半血召唤、破坏方块 | `TestWitherSkull`、`TestWitherSummonsSkeletonsAtHalfHealth`、`TestWitherBreaksNearbyBlocks` |
+| 末影龙 | 环绕/俯冲/栖息、龙息、水晶治疗与光束 | `TestDragonPerchAndBreath`、`TestDragonCrystalsSpawnAndHeal` |
+| 远古守卫者 | 光束伤害与挖掘疲劳 | `TestElderGuardianBeam` |
+| 幻翼 | 三维飞行接近与攻击 | `TestPhantomFlyingAttack` |
+| 铁傀儡/雪傀儡 | 敌对生物索敌、雪球 | `TestIronGolemAttacksHostileMob`、`TestSnowGolemAttacksHostileMob` |
+
 ## 特殊 AI 摘要
 
 - 监守者：声波/近战、愤怒累积与附近黑暗脉冲。
