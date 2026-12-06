@@ -86,6 +86,11 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 		}
 		switch id {
 		case registry.MobEffectPoison, registry.MobEffectWither:
+			// 原版中毒不会把生物生命降到 1 以下；凋零可以致死。
+			if id == registry.MobEffectPoison && m.Health <= 1 {
+				effect.nextTick = mobEffectInterval(int32(id)) >> uint(max(effect.amplifier, 0))
+				continue
+			}
 			s.damageMob(m, 1, s.magicDamageTypeID, &env)
 			if m.Dead {
 				return env, len(env.packets) > 0

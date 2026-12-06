@@ -452,3 +452,25 @@ func TestVexLifetime(t *testing.T) {
 		t.Fatal("vex did not expire after LifeTicks")
 	}
 }
+
+func TestMobFireResistanceEffect(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "FireResist")
+	player := findSession(t, instance, "FireResist")
+	px, py, pz, _, _ := player.playerPosition()
+	m := instance.addMob(world.DimensionOverworld, mobZombie, px+4, py, pz)
+	if m == nil {
+		t.Fatal("spawn zombie failed")
+	}
+	instance.entityMu.Lock()
+	m.Effects[registry.MobEffectFireResistance] = mobEffectInstance{active: true, duration: 200}
+	var env mobEnvironment
+	instance.damageMob(m, 4, instance.fireDamageTypeID, &env)
+	health := m.Health
+	instance.entityMu.Unlock()
+	if health != mobKinds[mobZombie].health {
+		t.Fatalf("fire resistance zombie health = %v, want %v", health, mobKinds[mobZombie].health)
+	}
+}

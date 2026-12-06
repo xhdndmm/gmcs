@@ -147,6 +147,11 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 		m.HurtByMobID = source.ID
 		m.HurtByMobTicks = 200
 	}
+	// 抗火效果免疫火焰/岩浆伤害（与原版 MobEffectInstance Fire Resistance 一致）。
+	if m.Effects[registry.MobEffectFireResistance].active &&
+		(damageTypeID == s.fireDamageTypeID || damageTypeID == s.lavaDamageTypeID) {
+		return false
+	}
 	m.HurtCooldown = mobHurtCooldownTicks
 	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
