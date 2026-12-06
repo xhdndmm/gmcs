@@ -1912,8 +1912,9 @@ func (s *Server) tickMobs(players []*session) {
 						})
 					}
 				default:
+					// 恶魂是飞行生物，不能使用地表寻路；直接三维靠近目标。
 					attemptedMove = true
-					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
+					moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
 				}
 			case mobCreeper:
 				clear := nearestDistance <= creeperResetRange && math.Abs(py-m.Y) < 3 &&
