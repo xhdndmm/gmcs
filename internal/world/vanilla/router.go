@@ -62,6 +62,7 @@ func NewRouter(data *Data, settingName string, seed int64) (*Router, error) {
 		return nil, err
 	}
 	registry := NewNoiseRegistryWithSetting(data, seed, setting.LegacyRandomSource)
+	registry.legacyNether = setting.Name == "minecraft:nether"
 	router := &Router{
 		data:             data,
 		registry:         registry,

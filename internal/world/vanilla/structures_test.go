@@ -706,8 +706,23 @@ func TestBastionRemnantUsesJigsawRuntime(t *testing.T) {
 	if setIndex < 0 {
 		t.Fatal("bastion_remnant structure set missing")
 	}
+	// 堡垒只生成在 nether_wastes；先找该群系区块，不能假设 (0,0)
+	// 在修正下界 climate 随机流后仍是 nether_wastes。
+	originX, originZ := 0, 0
+	foundBiome := false
+	for cx := -8; cx <= 8 && !foundBiome; cx++ {
+		for cz := -8; cz <= 8; cz++ {
+			if biomes.BiomeAtBlock(cx*16+8, 64, cz*16+8) == "minecraft:nether_wastes" {
+				originX, originZ, foundBiome = cx, cz, true
+				break
+			}
+		}
+	}
+	if !foundBiome {
+		t.Skip("nether_wastes biome not found in test radius")
+	}
 	for seed := int64(1); seed < 200; seed++ {
-		start := runtime.buildStart(seed, setIndex, 0, 0, biomes, router)
+		start := runtime.buildStart(seed, setIndex, originX, originZ, biomes, router)
 		if start == nil || len(start.pieces) == 0 {
 			continue
 		}

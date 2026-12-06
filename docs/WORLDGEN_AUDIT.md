@@ -265,3 +265,42 @@ y ≥ 60 差异：       498 / ~2,000,000
 `y ≥ 60` 统计包含海平面附近与地表，但**不是完整的 128×128×384 验收**；
 剩余全高度差异主要来自深层紫水晶洞、矿脉与海洋地物，不能把表层 498
 误写成完整主世界已达标。
+
+## 8. 128×128 下界残差（2026-12-07）
+
+官方参考由 1.21.11 服务端现场生成：
+
+```text
+netherfresh/world/DIM-1
+seed 4321
+forceload [0,0]..[7,7]
+```
+
+命令：
+
+```bash
+vancmp -mca netherfresh/world/DIM-1/region/r.0.0.mca \
+  -dimension nether -seed 4321 -limit 64 \
+  -cx-min 0 -cx-max 7 -cz-min 0 -cz-max 7 \
+  -features=true -carvers=true -structures=true
+```
+
+当前残差：
+
+```text
+1,213,725 / 2,097,152
+```
+
+本轮定位并修复：
+
+```text
+下界 climate 必须使用 NormalNoise.createLegacyNetherBiome
+（顺序 LegacyRandomSource，而不是按 octave 名称派生）
+
+下界 old_blended_noise 使用顺序 legacy 随机流
+末地仍保留 positional legacy 随机流
+```
+
+修复后 `(8,64,0)` 群系已从错误的 `crimson_forest` 变为官方
+`basalt_deltas`，但下界全高度地形/表面仍有大量差异，距离
+`≤500 / 128×128` 很远，不能标记完成。
