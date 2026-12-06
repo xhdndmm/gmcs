@@ -31,11 +31,17 @@ func (s *Server) alertZombieGroupLocked(source *mob, attacker string) {
 		if other == source || other.Dead || other.Dim != source.Dim || !zombieFamily(other.Kind) {
 			continue
 		}
-		if math.Hypot(other.X-source.X, other.Z-source.Z) <= 16 {
-			other.HurtByName = attacker
-			other.HurtByTicks = 200
-			other.Angry = true
+		distance := math.Hypot(other.X-source.X, other.Z-source.Z)
+		if distance > 16 {
+			continue
 		}
+		// 原版僵尸增援按难度概率触发；2 格内保证，远处 50% 近似。
+		if distance > 2 && s.nextRandom()%2 != 0 {
+			continue
+		}
+		other.HurtByName = attacker
+		other.HurtByTicks = 200
+		other.Angry = true
 	}
 }
 

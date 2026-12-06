@@ -143,6 +143,7 @@ func (s *Server) tickBee(w *world.World, m *mob) bool {
 		}
 		dx, dy, dz := m.BeeTargetX-m.X, m.BeeTargetY-m.Y, m.BeeTargetZ-m.Z
 		if math.Sqrt(dx*dx+dy*dy+dz*dz) <= 1.6 {
+			s.fillBeeHive(w, m.Dim, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ)
 			m.BeeNectar = false
 			m.BeeStay = 100 + int(s.nextRandom()%100)
 			m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ = 0, 0, 0
@@ -170,4 +171,26 @@ func (s *Server) tickBee(w *world.World, m *mob) bool {
 		return true
 	}
 	return s.moveFlyingMobToward(m, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ, mobKinds[mobBee].walkSpeed)
+}
+
+// fillBeeHive 把蜂箱/蜂巢的 honey_level 设为 5，保留 facing；供蜜蜂归巢。
+func (s *Server) fillBeeHive(w *world.World, dim world.Dimension, x, y, z float64) {
+	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	state := w.BlockAt(bx, by, bz)
+	name, props, ok := registry.StateProps(state)
+	if !ok || (name != "minecraft:bee_nest" && name != "minecraft:beehive") {
+		return
+	}
+	nextProps := make(map[string]string, len(props)+1)
+	for key, value := range props {
+		nextProps[key] = value
+	}
+	nextProps["honey_level"] = "5"
+	next, ok := registry.BlockStateWithProps(name, nextProps)
+	if !ok || next == state {
+		return
+	}
+	if w.SetBlock(bx, by, bz, next) {
+		s.broadcastBlockUpdate(dim, bx, by, bz, int32(next))
+	}
 }

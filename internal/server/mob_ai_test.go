@@ -406,3 +406,26 @@ func TestHostileTargetPrefersAttackerMob(t *testing.T) {
 		t.Fatalf("target after expiry = %+v, want nearest %+v", got, near)
 	}
 }
+
+func TestBeeFillsHive(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "BeeHive")
+	player := findSession(t, instance, "BeeHive")
+	px, py, pz, _, _ := player.playerPosition()
+	x, y, z := int(px)+3, int(py), int(pz)
+	w := instance.testWorld()
+	base := registry.BlockStateIDs["minecraft:beehive"]
+	w.SetBlock(x, y, z, base)
+	bee := &mob{Kind: mobBee, Dim: world.DimensionOverworld,
+		X: float64(x) + 0.5, Y: float64(y), Z: float64(z) + 0.5,
+		BeeNectar: true, BeeTargetX: float64(x) + 0.5, BeeTargetY: float64(y), BeeTargetZ: float64(z) + 0.5}
+	instance.entityMu.Lock()
+	instance.tickBee(w, bee)
+	instance.entityMu.Unlock()
+	_, props, ok := registry.StateProps(w.BlockAt(x, y, z))
+	if !ok || props["honey_level"] != "5" {
+		t.Fatalf("beehive honey = %q ok=%v, want 5", props["honey_level"], ok)
+	}
+}

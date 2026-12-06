@@ -33,6 +33,8 @@ var propStateBlocks = []string{
 	"minecraft:bamboo_pressure_plate",
 	"minecraft:birch_button",
 	"minecraft:birch_pressure_plate",
+	"minecraft:bee_nest",
+	"minecraft:beehive",
 	"minecraft:blast_furnace",
 	"minecraft:brewing_stand",
 	"minecraft:cherry_button",
