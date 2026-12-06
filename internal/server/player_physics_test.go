@@ -78,3 +78,31 @@ func TestElytraGlidingActivation(t *testing.T) {
 	sendPlayerInput(t, conn, protocol.PlayerInputJump)
 	waitFor(t, func() bool { return player.elytraGliding.Load() }, "跳跃输入未启动鞘翅滑翔")
 }
+
+func TestElytraKineticLandingDamage(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "GlideImpact")
+	defer conn.Close()
+	player := findSession(t, instance, "GlideImpact")
+	x, y, z, _, _ := player.playerPosition()
+	w := instance.testWorld()
+	gy := int(y) - 1
+	for dx := -1; dx <= 1; dx++ {
+		for dz := -1; dz <= 1; dz++ {
+			w.SetBlock(int(x)+dx, gy, int(z)+dz, world.StoneBlock)
+		}
+	}
+	player.setPlayerPosition(x, float64(gy+1), z, 0, 0)
+	player.elytraGliding.Store(true)
+	player.physicsMu.Lock()
+	player.verticalVelocity = -2
+	player.physicsMu.Unlock()
+	before, _, _ := player.healthStatus()
+	player.updateFallState(w, x, float64(gy+1), z)
+	after, _, _ := player.healthStatus()
+	if after >= before {
+		t.Fatalf("kinetic landing health = %v -> %v, want damage", before, after)
+	}
+}

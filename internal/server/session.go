@@ -820,12 +820,32 @@ const fallDamageThreshold = 3.0
 // 创造/旁观模式由 applyDamage 直接忽略。仅由会话读循环调用。
 func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	if s.elytraGliding.Load() {
-		_, _, supported := w.SurfaceBelow(playerBox(x, y, z), 0.1)
-		if !s.wearingElytra() || supported {
-			// 落地或卸下鞘翅即结束滑翔；滑翔落地本身不结算摔落伤害。
+		// 落水优先中断滑翔，不结算撞击伤害。
+		if feetInWater(w, x, y, z) {
 			s.elytraGliding.Store(false)
 			s.airborne.Store(false)
 			s.fallStartY = y
+			return
+		}
+		_, _, supported := w.SurfaceBelow(playerBox(x, y, z), 0.1)
+		if !s.wearingElytra() || supported {
+			// 高速滑翔撞地：原版由服务器按飞行速度结算 kinetic 伤害；
+			// 这里用最近垂直速度做保守近似，低速落地不受伤。
+			s.physicsMu.Lock()
+			impact := math.Abs(s.verticalVelocity)
+			s.physicsMu.Unlock()
+			s.elytraGliding.Store(false)
+			s.airborne.Store(false)
+			s.fallStartY = y
+			if supported && impact > 0.6 {
+				damage := float32(math.Ceil((impact - 0.6) * 4))
+				if damage > 12 {
+					damage = 12
+				}
+				if damage > 0 {
+					s.server.damagePlayer(s, damage, "kinetic energy", 0, s.server.fallDamageTypeID, nil)
+				}
+			}
 		} else {
 			// 滑翔期间不累计普通摔落距离。
 			s.airborne.Store(false)
