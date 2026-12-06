@@ -20,7 +20,7 @@ func BenchmarkGenerateChunkSequential(b *testing.B) {
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for i := 0; b.Loop(); i++ {
 		if _, err := router.GenerateChunk(i, 0); err != nil {
 			b.Fatalf("生成失败：%v", err)
 		}
@@ -38,7 +38,7 @@ func BenchmarkGenerateBaseChunk(b *testing.B) {
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for i := 0; b.Loop(); i++ {
 		if _, _, err := router.generateBaseChunk(i, 0); err != nil {
 			b.Fatal(err)
 		}
@@ -57,7 +57,7 @@ func BenchmarkGenerateChunkSequentialNoStructures(b *testing.B) {
 	router.SetStructuresEnabled(false)
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for i := 0; b.Loop(); i++ {
 		if _, err := router.GenerateChunk(i, 0); err != nil {
 			b.Fatal(err)
 		}
@@ -89,7 +89,7 @@ func BenchmarkGenerateChunkRings(b *testing.B) {
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for i := 0; b.Loop(); i++ {
 		p := positions[i%len(positions)]
 		if _, err := router.GenerateChunk(p.x, p.z); err != nil {
 			b.Fatal(err)

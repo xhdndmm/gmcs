@@ -272,7 +272,8 @@ func parseCommandContainerItems(value string) ([]commandContainerItem, error) {
 		count := 1
 		if raw, ok := fields["count"]; ok {
 			count, err = parseCommandInt(raw)
-			if err != nil || count < 0 {
+			const maxContainerCount = 1<<31 - 1
+			if err != nil || count < 0 || count > maxContainerCount {
 				return nil, fmt.Errorf("Items 数量无效：%s", raw)
 			}
 		}

@@ -40,18 +40,19 @@ type Evaluator struct {
 	// noiseCache 是当前会话的本地噪声指针缓存。NoiseRegistry 是跨 worker
 	// 共享的，使用全局 mutex 会使每个噪声采样都竞争；每个 Evaluator 只由
 	// 一个 worker 使用，这里做无锁 map 查询即可。
-	noiseCache   map[string]*NormalNoise
-	blended      map[*Node]*BlendedNoise
-	corners      map[cornerKey]float64
-	cells        map[cellKey][2][2][2]float64
-	grids        map[*Node]*denseGrid
-	finalDensity *Node
-	columns      map[columnKey]float64
-	flatColumns  map[columnKey]float64
-	once         map[*Node]onceValue
-	allCells     map[cellKey][]float64
-	cellWidth    int
-	cellHeight   int
+	noiseCache    map[string]*NormalNoise
+	blended       map[*Node]*BlendedNoise
+	corners       map[cornerKey]float64
+	cells         map[cellKey][2][2][2]float64
+	grids         map[*Node]*denseGrid
+	finalDensity  *Node
+	columns       map[columnKey]float64
+	flatColumns   map[columnKey]float64
+	once          map[*Node]onceValue
+	allCells      map[cellKey][]float64
+	cellWidth     int
+	cellHeight    int
+	allCellVolume int
 }
 
 // flatCacheCell 是原版 FlatCache（euu$g）的采样网格：QuartPos 固定的 4 格。
@@ -102,20 +103,38 @@ func NewEvaluatorWithCells(noises *NoiseRegistry, cellWidth, cellHeight int) *Ev
 	if cellWidth <= 0 || cellHeight <= 0 {
 		panic("vanilla: 内插值单元格尺寸必须为正")
 	}
-	return &Evaluator{
-		noises:      noises,
-		noiseCache:  make(map[string]*NormalNoise),
-		blended:     make(map[*Node]*BlendedNoise),
-		corners:     make(map[cornerKey]float64),
-		cells:       make(map[cellKey][2][2][2]float64),
-		grids:       make(map[*Node]*denseGrid),
-		columns:     make(map[columnKey]float64),
-		flatColumns: make(map[columnKey]float64),
-		once:        make(map[*Node]onceValue),
-		allCells:    make(map[cellKey][]float64),
-		cellWidth:   cellWidth,
-		cellHeight:  cellHeight,
+	volume, ok := cellVolume(cellWidth, cellHeight)
+	if !ok {
+		panic("vanilla: 内插值单元格尺寸过大，体积溢出 int")
 	}
+	return &Evaluator{
+		noises:        noises,
+		noiseCache:    make(map[string]*NormalNoise),
+		blended:       make(map[*Node]*BlendedNoise),
+		corners:       make(map[cornerKey]float64),
+		cells:         make(map[cellKey][2][2][2]float64),
+		grids:         make(map[*Node]*denseGrid),
+		columns:       make(map[columnKey]float64),
+		flatColumns:   make(map[columnKey]float64),
+		once:          make(map[*Node]onceValue),
+		allCells:      make(map[cellKey][]float64),
+		cellWidth:     cellWidth,
+		cellHeight:    cellHeight,
+		allCellVolume: volume,
+	}
+}
+
+// cellVolume 计算 cellWidth*cellHeight*cellWidth，并在乘法溢出前返回 false。
+func cellVolume(width, height int) (int, bool) {
+	maxInt := int(^uint(0) >> 1)
+	if width <= 0 || height <= 0 || height > maxInt/width {
+		return 0, false
+	}
+	area := width * height
+	if width > maxInt/area {
+		return 0, false
+	}
+	return area * width, true
 }
 
 // ResetInterpolationCache 清空 interpolated 的角点、单元格与密度函数缓存。
@@ -410,7 +429,7 @@ func (e *Evaluator) allInCellValue(node *Node, ctx Context) float64 {
 	key := cellKey{node: node, x: cellX, y: cellY, z: cellZ}
 	values, ok := e.allCells[key]
 	if !ok {
-		values = make([]float64, e.cellWidth*e.cellHeight*e.cellWidth)
+		values = make([]float64, e.allCellVolume)
 		for localY := 0; localY < e.cellHeight; localY++ {
 			for localX := 0; localX < e.cellWidth; localX++ {
 				for localZ := 0; localZ < e.cellWidth; localZ++ {
