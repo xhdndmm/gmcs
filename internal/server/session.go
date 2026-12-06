@@ -252,13 +252,16 @@ type session struct {
 	//
 	// pose 的更新一律在 stateMu 内做读-改-写（写者少，避免相互覆盖），
 	// 读者无需加锁即可取得同一时刻的一致位置快照。
-	stateMu    sync.Mutex
-	pose       atomic.Pointer[playerPose]
-	dead       atomic.Bool
-	gameMode   atomic.Uint32
-	health     float32
-	food       int32
-	saturation float32
+	stateMu          sync.Mutex
+	pose             atomic.Pointer[playerPose]
+	positionHistory  [16]playerPositionSample
+	positionHistoryI int
+	positionHistoryN int
+	dead             atomic.Bool
+	gameMode         atomic.Uint32
+	health           float32
+	food             int32
+	saturation       float32
 	// absorption 是吸收效果提供的额外“黄心”生命值；由 stateMu 保护。
 	absorption float32
 	// exhaustion 是饥饿系统的疲劳度：累计到 4 点消耗 1 点饥饿值。
@@ -416,6 +419,12 @@ type playerPose struct {
 	dim        world.Dimension
 }
 
+// playerPositionSample 是一次已接受的服务端位置，用于客户端预测回滚。
+type playerPositionSample struct {
+	x, y, z    float64
+	yaw, pitch float32
+}
+
 // loadPose 返回当前姿态快照；未经 newSession 构造的会话（零值测试字面量）
 // 返回零值姿态（维度零值即主世界，与旧字段零值行为一致）。
 func (s *session) loadPose() *playerPose {
@@ -461,6 +470,11 @@ func (s *session) setPlayerPosition(x, y, z float64, yaw, pitch float32) {
 	pose := *s.loadPose()
 	pose.x, pose.y, pose.z, pose.yaw, pose.pitch = x, y, z, yaw, pitch
 	s.pose.Store(&pose)
+	s.positionHistory[s.positionHistoryI] = playerPositionSample{x: x, y: y, z: z, yaw: yaw, pitch: pitch}
+	s.positionHistoryI = (s.positionHistoryI + 1) % len(s.positionHistory)
+	if s.positionHistoryN < len(s.positionHistory) {
+		s.positionHistoryN++
+	}
 	var wakeBed *bedSpawnPoint
 	wasSleeping := s.sleeping
 	if s.sleeping {
@@ -480,6 +494,28 @@ func (s *session) setPlayerPosition(x, y, z float64, yaw, pitch float32) {
 	if s.server != nil {
 		s.server.entityInsideBlocks(s.playerWorld(), s.dimensionID(), playerBox(x, y, z))
 	}
+}
+
+// lastClearPosition 从位置历史中向前寻找最近一个不与碰撞形状相交的位置。
+// 只在拒绝移动时调用；返回 false 表示历史里也没有可恢复位置。
+func (s *session) lastClearPosition(w *world.World) (x, y, z float64, yaw, pitch float32, ok bool) {
+	s.stateMu.Lock()
+	count := s.positionHistoryN
+	if count > len(s.positionHistory) {
+		count = len(s.positionHistory)
+	}
+	samples := make([]playerPositionSample, 0, count)
+	for i := 0; i < count; i++ {
+		index := (s.positionHistoryI - 1 - i + len(s.positionHistory)) % len(s.positionHistory)
+		samples = append(samples, s.positionHistory[index])
+	}
+	s.stateMu.Unlock()
+	for _, sample := range samples {
+		if positionClear(w, sample.x, sample.y, sample.z) {
+			return sample.x, sample.y, sample.z, sample.yaw, sample.pitch, true
+		}
+	}
+	return 0, 0, 0, 0, 0, false
 }
 
 // setPlayerRotation 更新朝向。
@@ -573,6 +609,10 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 				s.setPlayerPosition(ux, uy, uz, prevYaw, prevPitch)
 				s.resetFallState()
 				s.updateChunks(ux, uz)
+			} else if hx, hy, hz, hyaw, hpitch, ok := s.lastClearPosition(w); ok {
+				s.setPlayerPosition(hx, hy, hz, hyaw, hpitch)
+				s.resetFallState()
+				s.updateChunks(hx, hz)
 			}
 		}
 		s.resyncPosition()

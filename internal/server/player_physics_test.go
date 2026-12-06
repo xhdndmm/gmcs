@@ -262,3 +262,23 @@ func TestFurnaceMinecartFuelAndPush(t *testing.T) {
 		t.Fatalf("fueled cart did not move/consume: x %v -> %v fuel %d", beforeX, v.X, v.Fuel)
 	}
 }
+
+// TestPlayerPositionHistoryRollback 验证拒绝移动后可从最近历史位置回滚，
+// 而不是只在当前嵌入方块的位置上反复回拉。
+func TestPlayerPositionHistoryRollback(t *testing.T) {
+	instance := newHopperTestServer(t)
+	w := instance.testWorld()
+	for x := 8; x <= 10; x++ {
+		w.SetBlock(x, 63, 8, world.StoneBlock)
+		w.SetBlock(x, 64, 8, world.AirBlock)
+		w.SetBlock(x, 65, 8, world.AirBlock)
+	}
+	player := &session{}
+	player.setPlayerPosition(10.5, 64, 8.5, 0, 0)
+	w.SetBlock(8, 64, 8, world.StoneBlock)
+	player.setPlayerPosition(8.5, 64, 8.5, 0, 0)
+	x, y, z, _, _, ok := player.lastClearPosition(w)
+	if !ok || x != 10.5 || y != 64 || z != 8.5 {
+		t.Fatalf("rollback = (%v,%v,%v), ok=%v; want (10.5,64,8.5)", x, y, z, ok)
+	}
+}
