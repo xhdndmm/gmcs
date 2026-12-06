@@ -86,6 +86,7 @@ func (s *Server) tickPlayerGravity(players []*session) {
 		}
 		x, y, z, yaw, pitch := player.playerPosition()
 		if feetInWater(w, x, y, z) || feetOnClimbable(w, x, y, z) ||
+			feetInBubbleColumn(w, x, y, z) ||
 			player.effectLevel(registry.MobEffectLevitation) > 0 {
 			continue
 		}
