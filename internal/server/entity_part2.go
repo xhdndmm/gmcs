@@ -49,7 +49,9 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 	m.PathCooldown = mobPathRefreshTicks
 	from := world.PathNode{X: int(math.Floor(m.X)), Y: int(math.Floor(m.Y + 0.5)), Z: int(math.Floor(m.Z))}
 	goal := world.PathNode{X: int(math.Floor(targetX)), Y: int(math.Floor(targetY + 0.5)), Z: int(math.Floor(targetZ))}
-	m.Path = world.FindPath(world.SurfacePathGrid(w), from, goal, world.DefaultPathLimits())
+	limits := world.DefaultPathLimits()
+	limits.MaxStepUp += mobJumpBoostLevel(m)
+	m.Path = world.FindPath(world.SurfacePathGrid(w), from, goal, limits)
 	m.PathStep = 0
 	if len(m.Path) == 0 {
 		m.Path = nil
@@ -110,7 +112,10 @@ func (s *Server) tryMoveMob(w *world.World, m *mob, newX, newZ float64) bool {
 		return false
 	}
 	delta := groundY - m.Y
-	if delta > 1.1 || delta < -mobMaxFall {
+	// 跳跃提升每级额外允许约 0.5 格上跳；原版还提高跳跃初速度，
+	// gmcs 的离散网格用高度放宽近似。
+	maxStep := 1.1 + 0.5*float64(mobJumpBoostLevel(m))
+	if delta > maxStep || delta < -mobMaxFall {
 		return false
 	}
 	m.X, m.Y, m.Z = newX, groundY, newZ
@@ -303,11 +308,13 @@ func (s *Server) trySpawnMob(players []*session) {
 		return
 	}
 	s.entityMu.Lock()
-	count := len(s.mobs)
-	aquaticCount := 0
+	count := 0
+	categories := [mobCategoryCount]int{}
 	for _, m := range s.mobs {
-		if mobKinds[m.Kind].aquatic {
-			aquaticCount++
+		count++
+		category := mobCategoryOf(m.Kind)
+		if category < mobCategoryCount {
+			categories[category]++
 		}
 	}
 	s.entityMu.Unlock()
@@ -347,7 +354,7 @@ func (s *Server) trySpawnMob(players []*session) {
 		}
 		// 水生生物使用独立配额（原版 water 类生物上限远低于敌对/被动生物），
 		// 避免鱼群占满总上限导致陆地夜间不刷怪。
-		if aquaticCount >= max(1, s.config.MaxMobs/3) {
+		if categories[mobCategoryWater] >= mobCategoryCap(s.config.MaxMobs, mobCategoryWater) {
 			return
 		}
 		aquatic, aquaticOK := s.pickAquaticKind()
@@ -418,6 +425,10 @@ func (s *Server) trySpawnMob(players []*session) {
 		}
 	}
 	if !ok {
+		return
+	}
+	if category := mobCategoryOf(kind); category < mobCategoryCount &&
+		categories[category] >= mobCategoryCap(s.config.MaxMobs, category) {
 		return
 	}
 	// 被动生物只在主世界的草方块上生成（近似原版）。
@@ -1153,6 +1164,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	m.HurtByName = player.name
 	m.HurtByTicks = 200 // 10 秒仇恨窗口；原版 HurtByTargetGoal 持续到目标失效。
 	s.alertZombieGroupLocked(m, player.name)
+	s.alertPolarBearParentsLocked(m, player.name)
 	// 被动生物受击后逃跑（原版 PanicGoal 由 getLastHurtByMob 触发）。
 	if mobKinds[kind].passive {
 		m.PanicTicks = mobPanicTicks
@@ -1613,6 +1625,11 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 	health, food, saturation, applied, died, totemSlot := player.applyDamage(s, amount, damageTypeID, time.Now())
 	if !applied {
 		return false
+	}
+	// 记录伤害来源供驯服狼/盟友 AI 保护主人；环境伤害的 sourceMobID 为 0。
+	if sourceMobID != 0 && sourceMobID != player.entityID {
+		player.lastHurtEntityID.Store(sourceMobID)
+		player.lastHurtAt.Store(s.worldAge.Load())
 	}
 	if totemSlot >= 0 {
 		// 不死图腾：消耗物品、施加再生/抗火、同步吸收值与图腾使用音效。

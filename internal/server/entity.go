@@ -829,8 +829,12 @@ type mob struct {
 	Fuse int
 	// Charged 表示苦力怕被闪电充能（原版 powered）。
 	Charged bool
-	// ShootCooldown 是骷髅的射击冷却（tick）。
-	ShootCooldown int
+	// ShootCooldown 是骷髅的射击冷却（tick）；SummonCooldown 是唤魔者
+	// 召唤恼鬼的独立冷却，避免每 tick 重复召唤。
+	ShootCooldown  int
+	SummonCooldown int
+	// WitherSummoned 标记凋灵是否已经在半血阶段召唤过凋灵骷髅。
+	WitherSummoned bool
 	// Angry 标记末影人是否已被激怒（被注视或受击后敌视玩家）。
 	Angry bool
 	// HurtByName/HurtByTicks 记录最近一次近战攻击者的玩家名与仇恨剩余
@@ -1283,6 +1287,8 @@ func (s *Server) tickMobs(players []*session) {
 			nearestDistance  = math.MaxFloat64
 			nearestPlayer    *session
 			ownerPlayer      *session
+			ownerAttacker    *session
+			ownerAttackDist  = math.MaxFloat64
 			attackerPlayer   *session
 			attackerDistance = math.MaxFloat64
 			playerDistance   = math.MaxFloat64
@@ -1299,6 +1305,13 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			if m.Tamed && m.Owner != "" && target.player.name == m.Owner {
 				ownerPlayer = target.player
+			}
+			// 驯服狼的主人的最近攻击者（玩家）优先级高于普通索敌。
+			if m.Kind == mobWolf && m.Tamed && ownerPlayer != nil && target.attackable &&
+				target.player.entityID == ownerPlayer.lastHurtEntityID.Load() &&
+				s.worldAge.Load()-ownerPlayer.lastHurtAt.Load() <= 200 {
+				ownerAttacker = target.player
+				ownerAttackDist = distance
 			}
 			if m.HurtByName != "" && target.player.name == m.HurtByName && target.attackable &&
 				!(distance > 2 && target.invisible) {
@@ -1322,6 +1335,11 @@ func (s *Server) tickMobs(players []*session) {
 		}
 
 		stats := mobKinds[m.Kind]
+		// 超出模拟距离的生物不推进 AI/移动（原版未加载区块中的生物不 tick）；
+		// 仍保留效果/燃烧等前面的基础结算，并由玩家靠近后恢复。
+		if nearestPlayer != nil && playerDistance > s.mobSimulationDistance() {
+			continue
+		}
 		// 刚被近战攻击的中立/敌对生物优先追打攻击者（原版
 		// HurtByTargetGoal）；攻击者已离开 follow range 时仍回退到最近玩家。
 		if attackerPlayer != nil && attackerDistance <= stats.followRange {
@@ -1480,6 +1498,17 @@ func (s *Server) tickMobs(players []*session) {
 				continue
 			}
 		}
+		// 驯服狼保护主人：主人最近被生物攻击时优先攻击该生物；否则
+		// 攻击主人附近 10 格内的敌对生物（原版 OwnerHurtByTargetGoal +
+		// DefendOwnerGoal 的简化）。狼仍不会主动攻击玩家。
+		if m.Kind == mobWolf && m.Tamed && ownerPlayer != nil {
+			if s.tickWolfDefense(mobWorld, m, ownerPlayer, stats, &envs) {
+				if m.HurtCooldown > 0 {
+					m.HurtCooldown--
+				}
+				continue
+			}
+		}
 		// 蜘蛛在白天（非夜晚）且未被激怒时保持中立；夜间或受击后敌对。
 		// 原版 Spider 还要求光照/亮度判定，这里用昼夜近似，洞穴蜘蛛不适用。
 		if m.Kind == mobSpider && !m.Angry && !s.isNight() {
@@ -1496,6 +1525,13 @@ func (s *Server) tickMobs(players []*session) {
 			} else {
 				nearest = nil
 			}
+		}
+		// 主人被玩家攻击：驯服狼把该玩家设为当前目标，并进入激怒状态，
+		// 避免后面的中性生物清除逻辑把目标清空。
+		if ownerAttacker != nil && ownerAttackDist <= stats.followRange {
+			nearest = ownerAttacker
+			nearestDistance = ownerAttackDist
+			m.Angry = true
 		}
 		attemptedMove := false
 		moved := false
@@ -1689,6 +1725,15 @@ func (s *Server) tickMobs(players []*session) {
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				// 阶段 1/2 缩短凋灵头颅冷却（原版护甲阶段的狂暴化近似）。
 				phase := witherPhase(m.Health)
+				if phase >= 1 && !m.WitherSummoned {
+					m.WitherSummoned = true
+					for i := 0; i < 3; i++ {
+						summons = append(summons, pendingSummon{
+							dim: m.Dim, x: m.X + float64(i-1), y: m.Y, z: m.Z,
+							kind: mobWitherSkeleton,
+						})
+					}
+				}
 				cooldown := skeletonShootCooldown
 				if phase >= 1 {
 					cooldown = 30
@@ -1726,8 +1771,14 @@ func (s *Server) tickMobs(players []*session) {
 							x: px, y: py, z: pz, damage: 6, name: "Evoker Fangs",
 						})
 					}
-					for i := 0; i < 2; i++ {
-						summons = append(summons, pendingSummon{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, kind: mobVex})
+					if m.SummonCooldown > 0 {
+						m.SummonCooldown--
+					}
+					if m.SummonCooldown <= 0 {
+						m.SummonCooldown = 200 // 10 秒召唤冷却（原版 Evoker 召唤间隔近似）
+						for i := 0; i < 2; i++ {
+							summons = append(summons, pendingSummon{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, kind: mobVex})
+						}
 					}
 					break
 				}
@@ -1821,6 +1872,12 @@ func (s *Server) tickMobs(players []*session) {
 					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
 				}
 			default:
+				// 山羊在进入近战范围前会加速冲撞；原版 Goat 的 ram 速度
+				// 明显高于普通步行，命中后的击退由 performMobAttack 处理。
+				moveSpeed := stats.walkSpeed
+				if m.Kind == mobGoat && nearestDistance > mobAttackRange {
+					moveSpeed *= 1.8
+				}
 				// 僵尸/蜘蛛：抬手近战。
 				inAttack := nearestDistance <= mobAttackRange && math.Abs(py-m.Y) < mobAttackVerticalRange
 				clear := inAttack && attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
@@ -1837,7 +1894,7 @@ func (s *Server) tickMobs(players []*session) {
 					})
 				} else if !clear {
 					attemptedMove = true
-					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
+					moved = s.navigateMob(mobWorld, m, px, py, pz, moveSpeed)
 				}
 			}
 		} else {

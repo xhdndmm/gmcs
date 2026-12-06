@@ -141,3 +141,15 @@ func mobMovementMultiplier(m *mob) float64 {
 	}
 	return multiplier
 }
+
+// mobJumpBoostLevel 返回跳跃提升等级（0 表示无效果）。
+func mobJumpBoostLevel(m *mob) int {
+	if m == nil || int(registry.MobEffectJumpBoost) >= mobEffectCount {
+		return 0
+	}
+	effect := m.Effects[registry.MobEffectJumpBoost]
+	if !effect.active {
+		return 0
+	}
+	return int(max(effect.amplifier, 0)) + 1
+}

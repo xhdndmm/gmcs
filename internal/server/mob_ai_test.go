@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -40,5 +41,195 @@ func TestZombieGroupRemembersAttacker(t *testing.T) {
 	}
 	if math.Hypot(second.X-first.X, second.Z-first.Z) > 16 {
 		t.Fatal("test setup: nearby zombie outside alert range")
+	}
+}
+
+func TestTamedWolfDefendsOwnerFromZombie(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "WolfOwner")
+	player := findSession(t, instance, "WolfOwner")
+	px, py, pz, _, _ := player.playerPosition()
+
+	wolf := instance.addMob(world.DimensionOverworld, mobWolf, px+1, py, pz)
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, px+2, py, pz)
+	if wolf == nil || zombie == nil {
+		t.Fatal("spawn wolf/zombie failed")
+	}
+	instance.entityMu.Lock()
+	wolf.Tamed = true
+	wolf.Owner = player.name
+	instance.entityMu.Unlock()
+	before := zombie.Health
+	for i := 0; i < 40; i++ {
+		instance.tick()
+		instance.entityMu.Lock()
+		health := zombie.Health
+		instance.entityMu.Unlock()
+		if health < before {
+			return
+		}
+	}
+	t.Fatalf("tamed wolf did not defend owner: zombie health %v -> %v", before, zombie.Health)
+}
+
+func TestEvokerSummonCooldown(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "EvokerSummon")
+	instance.worldAge.Store(worldNightStart)
+	player := findSession(t, instance, "EvokerSummon")
+	px, py, pz, _, _ := player.playerPosition()
+	evoker := instance.addMob(world.DimensionOverworld, mobEvoker, px+5, py, pz)
+	if evoker == nil {
+		t.Fatal("spawn evoker failed")
+	}
+	instance.tick()
+	instance.entityMu.Lock()
+	first := 0
+	for _, m := range instance.mobs {
+		if m.Kind == mobVex {
+			first++
+		}
+	}
+	instance.entityMu.Unlock()
+	if first != 2 {
+		t.Fatalf("first evoker summon count = %d, want 2", first)
+	}
+	instance.tick()
+	instance.entityMu.Lock()
+	second := 0
+	for _, m := range instance.mobs {
+		if m.Kind == mobVex {
+			second++
+		}
+	}
+	instance.entityMu.Unlock()
+	if second != first {
+		t.Fatalf("evoker summoned again without cooldown: %d -> %d", first, second)
+	}
+}
+
+func TestWitherSummonsSkeletonsAtHalfHealth(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "WitherSummon")
+	instance.worldAge.Store(worldNightStart)
+	player := findSession(t, instance, "WitherSummon")
+	px, py, pz, _, _ := player.playerPosition()
+	wither := instance.addMob(world.DimensionOverworld, mobWither, px+8, py, pz)
+	if wither == nil {
+		t.Fatal("spawn wither failed")
+	}
+	instance.entityMu.Lock()
+	wither.Health = 140
+	instance.entityMu.Unlock()
+	instance.tick()
+	instance.entityMu.Lock()
+	spawned := 0
+	for _, m := range instance.mobs {
+		if m.Kind == mobWitherSkeleton {
+			spawned++
+		}
+	}
+	instance.entityMu.Unlock()
+	if spawned != 3 {
+		t.Fatalf("wither phase summon count = %d, want 3", spawned)
+	}
+	instance.tick()
+	instance.entityMu.Lock()
+	again := 0
+	for _, m := range instance.mobs {
+		if m.Kind == mobWitherSkeleton {
+			again++
+		}
+	}
+	instance.entityMu.Unlock()
+	if again != spawned {
+		t.Fatalf("wither summoned again: %d -> %d", spawned, again)
+	}
+}
+
+func TestMobCategoryCaps(t *testing.T) {
+	if got := mobCategoryOf(mobZombie); got != mobCategoryMonster {
+		t.Fatalf("zombie category = %v", got)
+	}
+	if got := mobCategoryOf(mobCow); got != mobCategoryCreature {
+		t.Fatalf("cow category = %v", got)
+	}
+	if got := mobCategoryOf(mobCod); got != mobCategoryWater {
+		t.Fatalf("cod category = %v", got)
+	}
+	if got := mobCategoryOf(mobVex); got != mobCategoryFlying {
+		t.Fatalf("vex category = %v", got)
+	}
+	if mobCategoryCap(8, mobCategoryMonster) != 6 ||
+		mobCategoryCap(8, mobCategoryCreature) != 4 ||
+		mobCategoryCap(8, mobCategoryWater) != 2 ||
+		mobCategoryCap(8, mobCategoryFlying) != 2 {
+		t.Fatal("unexpected category caps")
+	}
+}
+
+func TestMobSimulationDistanceMinimum(t *testing.T) {
+	s := &Server{config: config.Default()}
+	s.config.ViewDistance = 1
+	if got := s.mobSimulationDistance(); got < 32 {
+		t.Fatalf("simulation distance = %v, want >= 32", got)
+	}
+	s.config.ViewDistance = 10
+	if got := s.mobSimulationDistance(); got != 160 {
+		t.Fatalf("simulation distance = %v, want 160", got)
+	}
+}
+
+func TestMobJumpBoostAllowsHigherStep(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "JumpBoost")
+	player := findSession(t, instance, "JumpBoost")
+	px, py, pz, _, _ := player.playerPosition()
+	x, z := int(px)+3, int(pz)
+	// 两格高的台阶：无跳跃提升不能直接走上去。
+	instance.testWorld().SetBlock(x, int(py)-1, z, world.StoneBlock)
+	instance.testWorld().SetBlock(x, int(py), z, world.StoneBlock)
+	instance.testWorld().SetBlock(x, int(py)+1, z, world.StoneBlock)
+	m := &mob{Kind: mobZombie, Dim: world.DimensionOverworld, X: float64(x) - 0.5, Y: py, Z: float64(z) + 0.5}
+	if instance.tryMoveMob(instance.testWorld(), m, float64(x)+0.5, float64(z)+0.5) {
+		t.Fatal("mob without jump boost should not step up two blocks")
+	}
+	instance.entityMu.Lock()
+	m.Effects[registry.MobEffectJumpBoost] = mobEffectInstance{active: true, amplifier: 1}
+	instance.entityMu.Unlock()
+	if !instance.tryMoveMob(instance.testWorld(), m, float64(x)+0.5, float64(z)+0.5) {
+		t.Fatal("jump boost did not allow the higher step")
+	}
+}
+
+func TestPolarBearParentsProtectCub(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "PolarCub")
+	player := findSession(t, instance, "PolarCub")
+	px, py, pz, _, _ := player.playerPosition()
+	baby := instance.addMob(world.DimensionOverworld, mobPolarBear, px+1.5, py, pz)
+	adult := instance.addMob(world.DimensionOverworld, mobPolarBear, px+4.5, py, pz)
+	if baby == nil || adult == nil {
+		t.Fatal("spawn polar bears failed")
+	}
+	instance.entityMu.Lock()
+	baby.Baby = true
+	instance.entityMu.Unlock()
+	instance.handleAttack(player, baby.ID)
+	instance.entityMu.Lock()
+	angry, name := adult.Angry, adult.HurtByName
+	instance.entityMu.Unlock()
+	if !angry || name != player.name {
+		t.Fatalf("adult polar bear not alerted: angry=%v hurtBy=%q", angry, name)
 	}
 }

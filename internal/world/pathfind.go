@@ -232,19 +232,34 @@ func manhattanDistance(ax, az, bx, bz int) int {
 	return dx + dz
 }
 
-// pathHeuristic 是到目标的曼哈顿距离启发式（目标允许“相邻即到达”，
+// pathHeuristic 是八邻接网格的 octile 距离启发式（目标允许“相邻即到达”，
 // 因此减去 1 仍然可采纳）。
 func pathHeuristic(n, goal PathNode) float64 {
-	d := manhattanDistance(n.X, n.Z, goal.X, goal.Z)
+	dx := n.X - goal.X
+	if dx < 0 {
+		dx = -dx
+	}
+	dz := n.Z - goal.Z
+	if dz < 0 {
+		dz = -dz
+	}
+	if dx < dz {
+		dx, dz = dz, dx
+	}
+	d := float64(dx) + (math.Sqrt2-1)*float64(dz)
 	if d <= 1 {
 		return 0
 	}
-	return float64(d - 1)
+	return d - 1
 }
 
-// pathStepCost 是相邻列移动的代价：上坡 +0.4/格、下坡 +0.1/格。
-func pathStepCost(dy int) float64 {
+// pathStepCost 是相邻列移动的代价：对角移动按 √2，上坡 +0.4/格、
+// 下坡 +0.1/格。
+func pathStepCost(dy int, diagonal bool) float64 {
 	cost := 1.0
+	if diagonal {
+		cost = math.Sqrt2
+	}
 	if dy > 0 {
 		cost += 0.4 * float64(dy)
 	} else if dy < 0 {
@@ -253,10 +268,18 @@ func pathStepCost(dy int) float64 {
 	return cost
 }
 
-// pathArrived 报告节点 n 是否视为到达目标：水平相邻（曼哈顿 ≤ 1）
+// pathArrived 报告节点 n 是否视为到达目标：八邻接相邻（切比雪夫距离 ≤ 1）
 // 且高度差不超过 1 格（生物可触及的范围）。
 func pathArrived(n, goal PathNode) bool {
-	if manhattanDistance(n.X, n.Z, goal.X, goal.Z) > 1 {
+	dx := n.X - goal.X
+	if dx < 0 {
+		dx = -dx
+	}
+	dz := n.Z - goal.Z
+	if dz < 0 {
+		dz = -dz
+	}
+	if dx > 1 || dz > 1 {
 		return false
 	}
 	dy := n.Y - goal.Y
@@ -305,7 +328,10 @@ func FindPath(grid PathGrid, from, goal PathNode, limits PathLimits) []PathNode 
 	search.push(start, pathHeuristic(from, goal))
 
 	visited := 0
-	neighbors := [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
+	neighbors := [8][2]int{
+		{1, 0}, {-1, 0}, {0, 1}, {0, -1},
+		{1, 1}, {1, -1}, {-1, 1}, {-1, -1},
+	}
 
 	for len(search.heap) > 0 {
 		item := search.pop()
@@ -324,6 +350,16 @@ func FindPath(grid PathGrid, from, goal PathNode, limits PathLimits) []PathNode 
 		}
 		for _, d := range neighbors {
 			nx, nz := current.X+d[0], current.Z+d[1]
+			diagonal := d[0] != 0 && d[1] != 0
+			// 禁止从两个不可行走的方块之间斜穿（贴墙切角）。
+			if diagonal {
+				if _, ok := grid(current.X+d[0], current.Z); !ok {
+					continue
+				}
+				if _, ok := grid(current.X, current.Z+d[1]); !ok {
+					continue
+				}
+			}
 			key := pathKey(nx, nz)
 			next := search.find(key)
 			if next < 0 {
@@ -343,7 +379,7 @@ func FindPath(grid PathGrid, from, goal PathNode, limits PathLimits) []PathNode 
 			if dy > limits.MaxStepUp || dy < -limits.MaxFall {
 				continue
 			}
-			g := state.g + pathStepCost(dy)
+			g := state.g + pathStepCost(dy, diagonal)
 			if nextState.closed || nextState.g <= g {
 				continue
 			}

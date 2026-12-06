@@ -166,6 +166,10 @@ type session struct {
 	// portalCooldown 是传送门冷却剩余 tick（传送后 300 tick）：
 	// 读循环在传送后设置，服务器 Tick 线程递减。
 	portalCooldown atomic.Int32
+	// lastHurtEntityID/lastHurtAt 记录最近一次伤害来源（生物或玩家实体 ID）
+	// 与世界 tick；驯服狼据此保护主人。由伤害线程写，AI Tick 读。
+	lastHurtEntityID atomic.Int32
+	lastHurtAt       atomic.Int64
 	// enderPearlCooldown 是末影珍珠物品冷却剩余 tick（原版 use_cooldown 默认
 	// 1 秒 = 20 tick）：读循环检查/设置，Tick 线程递减。原版 ItemCooldowns
 	// 不写入玩家数据，重连会清空，因此这里也不持久化。
