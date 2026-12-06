@@ -356,3 +356,68 @@ func (s *Server) moveFlyingMobToward(m *mob, x, y, z, speed float64) bool {
 	m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
 	return true
 }
+
+// followFlyingPath 沿三维空气路径前进；节点被方块占用时清空路径并回退
+// 到直线飞行。调用方必须持有 entityMu。
+func (s *Server) followFlyingPath(w *world.World, m *mob, speed float64) bool {
+	for m.PathStep < len(m.Path) {
+		node := m.Path[m.PathStep]
+		centerX, centerY, centerZ := float64(node.X)+0.5, float64(node.Y), float64(node.Z)+0.5
+		dx, dy, dz := centerX-m.X, centerY-m.Y, centerZ-m.Z
+		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if distance <= 0.4 {
+			m.PathStep++
+			continue
+		}
+		step := min(speed, distance)
+		nx, ny, nz := m.X+dx/distance*step, m.Y+dy/distance*step, m.Z+dz/distance*step
+		if !s.isAirState(w.BlockAt(int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz)))) ||
+			!s.isAirState(w.BlockAt(int(math.Floor(nx)), int(math.Floor(ny))+1, int(math.Floor(nz)))) {
+			m.Path = nil
+			m.PathStep = 0
+			m.Path3D = false
+			return false
+		}
+		m.X, m.Y, m.Z = nx, ny, nz
+		m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+		return true
+	}
+	return false
+}
+
+// moveFlyingMobTowardWorld 让飞行生物通过三维空气 A* 绕开方块；找不到
+// 路径时回退到直线飞行（原版 Phantom/Ghast 的移动近似）。
+func (s *Server) moveFlyingMobTowardWorld(w *world.World, m *mob, x, y, z, speed float64) bool {
+	if m.Path3D && len(m.Path) > 0 {
+		if s.followFlyingPath(w, m, speed) {
+			return true
+		}
+		m.Path = nil
+		m.PathStep = 0
+		m.Path3D = false
+	}
+	if m.PathCooldown > 0 {
+		m.PathCooldown--
+	} else {
+		grid := func(bx, by, bz int) bool {
+			return s.isAirState(w.BlockAt(bx, by, bz)) && s.isAirState(w.BlockAt(bx, by+1, bz))
+		}
+		from := world.PathNode{X: int(math.Floor(m.X)), Y: int(math.Floor(m.Y)), Z: int(math.Floor(m.Z))}
+		goal := world.PathNode{X: int(math.Floor(x)), Y: int(math.Floor(y)), Z: int(math.Floor(z))}
+		limits := world.DefaultPath3DLimits()
+		limits.MaxNodes = 256
+		limits.MaxRange = 20
+		if path := world.FindPath3D(grid, from, goal, limits); len(path) > 0 {
+			m.Path = path
+			m.PathStep = 0
+			m.Path3D = true
+			m.PathCooldown = 20
+			if s.followFlyingPath(w, m, speed) {
+				return true
+			}
+		} else {
+			m.PathCooldown = 40
+		}
+	}
+	return s.moveFlyingMobToward(m, x, y, z, speed)
+}

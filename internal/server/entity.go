@@ -1763,7 +1763,11 @@ func (s *Server) tickMobs(players []*session) {
 					})
 				} else if !inRange {
 					attemptedMove = true
-					moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
+					if m.Kind == mobPhantom {
+						moved = s.moveFlyingMobTowardWorld(mobWorld, m, px, py+1, pz, stats.walkSpeed)
+					} else {
+						moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
+					}
 				}
 			case mobGuardian, mobElderGuardian:
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
@@ -1912,9 +1916,9 @@ func (s *Server) tickMobs(players []*session) {
 						})
 					}
 				default:
-					// 恶魂是飞行生物，不能使用地表寻路；直接三维靠近目标。
+					// 恶魂是飞行生物，不能使用地表寻路；用三维空气路径绕开方块。
 					attemptedMove = true
-					moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
+					moved = s.moveFlyingMobTowardWorld(mobWorld, m, px, py+1, pz, stats.walkSpeed)
 				}
 			case mobCreeper:
 				clear := nearestDistance <= creeperResetRange && math.Abs(py-m.Y) < 3 &&
