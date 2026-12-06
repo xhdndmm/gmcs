@@ -12,8 +12,8 @@ import (
 	"gmcs/internal/protocol"
 )
 
-// scoreboardTeam 是 1.21.11 PlayerTeam 的服务器侧状态。记分板目前是进程内
-// 状态，因此队伍也只在内存中维护；重启后的持久化与原版 level.dat 仍不一致。
+// scoreboardTeam 是 1.21.11 PlayerTeam 的服务器侧状态。队伍与记分板一起
+// 持久化到 command_state.json（gmcs 自定义格式，不是原版 level.dat）。
 type scoreboardTeam struct {
 	name                   string
 	display                string

@@ -9,12 +9,18 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
+	"sync"
 )
 
-// command_state.json 持久化 /tag 与 /scoreboard 的进程内状态。
+// command_state.json 持久化 /tag、/scoreboard 与 /team 的状态。
 // 原版把标签/记分板存进 level.dat/scoreboard.dat；gmcs 的世界数据目录
 // 已有 players.json/entities.json，因此使用独立 JSON 文件，避免污染 Anvil。
 const commandStateFileName = "command_state.json"
+
+// commandStateSaveMu 串行化 command_state.json 的写入（自动保存与关闭路径
+// 可能并发调用；快照在各自锁内完成，文件替换必须互斥）。
+var commandStateSaveMu sync.Mutex
 
 type diskCommandObjective struct {
 	Name     string `json:"name"`
@@ -22,19 +28,35 @@ type diskCommandObjective struct {
 	Display  string `json:"display"`
 }
 
+type diskCommandTeam struct {
+	Name                   string   `json:"name"`
+	Display                string   `json:"display,omitempty"`
+	Prefix                 string   `json:"prefix,omitempty"`
+	Suffix                 string   `json:"suffix,omitempty"`
+	Color                  int32    `json:"color,omitempty"`
+	Options                byte     `json:"options,omitempty"`
+	NametagVisibility      byte     `json:"nametag_visibility,omitempty"`
+	DeathMessageVisibility byte     `json:"death_message_visibility,omitempty"`
+	CollisionRule          byte     `json:"collision_rule,omitempty"`
+	Members                []string `json:"members,omitempty"`
+}
+
 type diskCommandState struct {
 	Objectives []diskCommandObjective      `json:"objectives,omitempty"`
 	Scores     map[string]map[string]int32 `json:"scores,omitempty"`
 	Tags       map[string][]string         `json:"tags,omitempty"`
 	Display    map[string]string           `json:"display,omitempty"`
+	Teams      []diskCommandTeam           `json:"teams,omitempty"`
 }
 
 func (s *Server) commandStatePath() string {
 	return filepath.Join(s.config.WorldDir, commandStateFileName)
 }
 
-// saveCommandState 原子写入标签与记分板。命令状态为空时不创建文件。
+// saveCommandState 原子写入标签、记分板与队伍。命令状态为空时删除旧文件。
 func (s *Server) saveCommandState() error {
+	commandStateSaveMu.Lock()
+	defer commandStateSaveMu.Unlock()
 	disk := diskCommandState{
 		Scores:  make(map[string]map[string]int32),
 		Tags:    make(map[string][]string),
@@ -64,7 +86,25 @@ func (s *Server) saveCommandState() error {
 			disk.Display[slot] = objective
 		}
 	}
+	for _, team := range s.teams {
+		if team == nil {
+			continue
+		}
+		disk.Teams = append(disk.Teams, diskCommandTeam{
+			Name:                   team.name,
+			Display:                team.display,
+			Prefix:                 team.prefix,
+			Suffix:                 team.suffix,
+			Color:                  team.color,
+			Options:                team.options,
+			NametagVisibility:      team.nametagVisibility,
+			DeathMessageVisibility: team.deathMessageVisibility,
+			CollisionRule:          team.collisionRule,
+			Members:                team.memberNames(),
+		})
+	}
 	s.scoreboardMu.Unlock()
+	sort.Slice(disk.Teams, func(i, j int) bool { return disk.Teams[i].Name < disk.Teams[j].Name })
 	s.tagMu.Lock()
 	for uuid, tags := range s.entityTags {
 		if len(tags) == 0 {
@@ -73,7 +113,11 @@ func (s *Server) saveCommandState() error {
 		disk.Tags[hex.EncodeToString(uuid[:])] = append([]string(nil), tags...)
 	}
 	s.tagMu.Unlock()
-	if len(disk.Objectives) == 0 && len(disk.Scores) == 0 && len(disk.Tags) == 0 {
+	if len(disk.Objectives) == 0 && len(disk.Scores) == 0 && len(disk.Tags) == 0 && len(disk.Teams) == 0 {
+		// 删除全部记分板/队伍后不能留下旧文件，否则重启会“复活”已删除状态。
+		if err := os.Remove(s.commandStatePath()); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 		return nil
 	}
 	raw, err := json.Marshal(disk)
@@ -101,7 +145,7 @@ func (s *Server) saveCommandState() error {
 	return os.Rename(tempName, path)
 }
 
-// loadCommandState 恢复标签与记分板；文件不存在/损坏时忽略并保留空状态。
+// loadCommandState 恢复标签、记分板与队伍；文件不存在/损坏时忽略并保留空状态。
 func (s *Server) loadCommandState() error {
 	raw, err := os.ReadFile(s.commandStatePath())
 	if err != nil {
@@ -142,6 +186,31 @@ func (s *Server) loadCommandState() error {
 		if objective != "" {
 			s.scoreboardDisplay[slot] = objective
 		}
+	}
+	if s.teams == nil {
+		s.teams = make(map[string]*scoreboardTeam)
+	}
+	for _, saved := range disk.Teams {
+		if saved.Name == "" {
+			continue
+		}
+		team := newScoreboardTeam(saved.Name)
+		if saved.Display != "" {
+			team.display = saved.Display
+		}
+		team.prefix = saved.Prefix
+		team.suffix = saved.Suffix
+		team.color = saved.Color
+		team.options = saved.Options
+		team.nametagVisibility = saved.NametagVisibility
+		team.deathMessageVisibility = saved.DeathMessageVisibility
+		team.collisionRule = saved.CollisionRule
+		for _, member := range saved.Members {
+			if member != "" {
+				team.members[member] = struct{}{}
+			}
+		}
+		s.teams[team.name] = team
 	}
 	s.scoreboardMu.Unlock()
 	s.tagMu.Lock()

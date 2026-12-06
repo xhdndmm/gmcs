@@ -598,6 +598,9 @@ func (s *Server) autosaveLoop(ctx context.Context, interval time.Duration) {
 			if err := s.saveMaps(); err != nil {
 				slog.Error("保存地图数据失败", "error", err)
 			}
+			if err := s.saveCommandState(); err != nil {
+				slog.Error("保存命令状态失败", "error", err)
+			}
 		}
 	}
 }

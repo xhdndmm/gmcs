@@ -1379,7 +1379,8 @@
       使用 Set Player Team（0x6B）下发 add/change/join/leave/remove，
       同队友伤在 `damagePlayer` 与玩家箭矢路径中拦截。
       测试：`TestSetPlayerTeamPacketLayout`、`TestTeamCommandsAndFriendlyFire`、
-      `TestTeamCommandRejectsDuplicate`。队伍与记分板一样仍为进程内状态。
+      `TestTeamCommandRejectsDuplicate`。队伍随 command_state.json 持久化，
+      并纳入自动保存与 /save-all。
 - [x] **三叉戟附魔**：忠诚命中后返回主人并保留完整物品堆栈；引雷在雷暴
   命中时在命中点生成闪电；穿刺对 `minecraft:sensitive_to_impaling` 目标
   每级 +2.5 伤害。激流仍未实现。
@@ -1416,8 +1417,8 @@
   残差在 FancyTrunkPlacer 挂点修正前为 **11,927 / 1,572,864**、修正后为
   **12,026 / 1,572,864**；不能与历史 4,399 的数字混用。该残差说明区域级
   feature 合并顺序仍是主要差异，单点几何修正不足以让它归零。
-- [x] 全量 `go test -race -count=1 ./...` 通过（server 377.3 s、world 20.7 s、
-  world/vanilla 199.2 s，0 个 data race）；`go vet ./...`、`gofmt`、
+- [x] 全量 `go test -race -count=1 ./...` 通过（server 380.3 s、world 20.8 s、
+  world/vanilla 199.4 s，0 个 data race）；`go vet ./...`、`gofmt`、
   `scripts/check_docs_links.py` 通过。
 - 未验证：真实客户端渲染、2 小时 soak、100 次重连仍未执行；森林/村庄结构
   残差未收敛到 0。
@@ -1769,7 +1770,8 @@ vancmp 参数：
       驯服 flags 与 body 装备槽已接入
 - [ ] 结构内容：海底神殿、林地府邸、远古城市、试炼密室、堡垒遗迹等
 - [~] 原版元系统：记分板（objectives/players/operation/自动 criteria）与
-      `/team` 基础队伍已接入；进度、统计、完整 level.dat 队伍持久化仍待。
+      `/team` 基础队伍已接入，并随 `command_state.json` 持久化；进度、统计与
+      原版 `level.dat`/`scoreboard.dat` 格式兼容仍待。
 - [~] 装饰实体：物品展示框、盔甲架基础类型已接入；画实体尚未实现
 - [ ] 更多红石元件与方块实体
 - [x] 出生点保护：`spawn_protection_radius`、非 OP 破坏/放置拦截与 OP 豁免
