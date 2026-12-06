@@ -68,6 +68,9 @@ func (s *Server) tryStartFallingAt(w *world.World, dim world.Dimension, x, y, z 
 		return false
 	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(world.AirBlock))
+	// 移除支撑后，上方同列的下落方块也失去支撑。原版会在邻居更新中逐格
+	// 转换；这里立即向上传播，避免整列沙子停留在空中。
+	s.tryStartFallingAt(w, dim, x, y+1, z)
 	f := &fallingBlock{
 		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: dim,
 		X: float64(x) + 0.5, Y: float64(y), Z: float64(z) + 0.5, State: state,

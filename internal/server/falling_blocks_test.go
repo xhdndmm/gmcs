@@ -117,3 +117,32 @@ func TestFallingBlockPersistence(t *testing.T) {
 		t.Fatalf("restored falling block did not land: %d", got)
 	}
 }
+
+// TestFallingColumnPropagatesUpward 验证底部支撑消失后整列沙子都转换为
+// falling_block，而不是只有最底层下落。
+func TestFallingColumnPropagatesUpward(t *testing.T) {
+	instance := newHopperTestServer(t)
+	w := instance.testWorld()
+	x, y, z := 9, 80, 9
+	for dy := -6; dy <= 5; dy++ {
+		w.SetBlock(x, y+dy, z, world.AirBlock)
+	}
+	w.SetBlock(x, y-5, z, world.StoneBlock)
+	for dy := 0; dy < 3; dy++ {
+		w.SetBlock(x, y+dy, z, world.SandBlock)
+	}
+	if !instance.tryStartFallingAt(w, world.DimensionOverworld, x, y, z) {
+		t.Fatal("bottom sand did not start falling")
+	}
+	instance.entityMu.Lock()
+	count := len(instance.fallingBlocks)
+	instance.entityMu.Unlock()
+	if count != 3 {
+		t.Fatalf("falling blocks = %d, want 3", count)
+	}
+	for dy := 0; dy < 3; dy++ {
+		if w.BlockAt(x, y+dy, z) != world.AirBlock {
+			t.Fatalf("sand y+%d still present", dy)
+		}
+	}
+}
