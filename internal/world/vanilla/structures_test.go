@@ -903,3 +903,57 @@ func TestBeardifierIncludesAllPieceBoxes(t *testing.T) {
 		t.Fatal("片段子盒没有产生 bury 偏移")
 	}
 }
+
+// TestVillageStartTemplateAndBellPosition 锁定正式参考 (种子 4321,
+// 村庄起点区块 -136,73)：原版起点是 plains_fountain_01，NONE 旋转，
+// origin 为区块最小角；bell 位于 (-2172,73,1170)。
+func TestVillageStartTemplateAndBellPosition(t *testing.T) {
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	setIndex := -1
+	for i, set := range runtime.sets {
+		if set.Name == "minecraft:villages" {
+			setIndex = i
+			break
+		}
+	}
+	if setIndex < 0 {
+		t.Fatal("缺少 villages 结构集")
+	}
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	biomes, err := router.Biomes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := runtime.cachedStart(4321, setIndex, -136, 73, biomes, router)
+	if start == nil || len(start.pieces) == 0 {
+		t.Fatal("村庄起点未生成")
+	}
+	first := start.pieces[0]
+	if first.templateName != "minecraft:village/plains/town_centers/plains_fountain_01" {
+		t.Fatalf("村庄起点模板 = %q", first.templateName)
+	}
+	if first.origin != [3]int{-2176, 71, 1168} || first.rotation != rotateNone {
+		t.Fatalf("村庄起点 origin/rotation = %v/%v", first.origin, first.rotation)
+	}
+	for _, block := range first.template.Blocks {
+		if block.State >= 0 && block.State < len(first.template.Palette) &&
+			first.template.Palette[block.State].Name == "minecraft:bell" {
+			pos := [3]int{first.origin[0] + block.Pos[0], first.origin[1] + block.Pos[1], first.origin[2] + block.Pos[2]}
+			if pos != [3]int{-2172, 73, 1170} {
+				t.Fatalf("bell = %v", pos)
+			}
+			return
+		}
+	}
+	t.Fatal("起点模板没有 bell")
+}

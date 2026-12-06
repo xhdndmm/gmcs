@@ -1658,15 +1658,20 @@ vancmp 参数：
 
 ##### P1-2 结构、jigsaw 与地形适配
 
-当前参考：村庄 16 区块 **12,671 / 1,572,864**。
-`WORLDGEN_AUDIT` 已定位 bell **不是完全缺失，而是位置偏移**：
-官方 `(-2172, 73, 1170)`，gmcs `(-2161, 74, 1182)`。
+当前参考：村庄 16 区块 **10,044 / 1,572,864**（2026-12-06，4×4 参考区域）。
+官方 bell `(-2172, 73, 1170)`，修正后 gmcs 也是 `(-2172, 73, 1170)`。
 
-- [ ] 修正村庄起点模板选择与旋转，定位 bell 位置偏移的直接原因
-- [ ] jigsaw 连接展开顺序、`selection_priority`、池元素权重与失败重试对齐
-- [ ] 起点高度与 `project_start_to_heightmap` 对齐
+- [x] 修正村庄起点模板选择与旋转：结构随机流按结构集网格单元播种，
+      起点 origin 使用区块最小角；参考起点为 `plains_fountain_01` NONE，
+      bell 精确对齐。回归测试 `TestVillageStartTemplateAndBellPosition`。
+- [~] jigsaw 连接展开顺序、`selection_priority`、池元素权重与失败重试：
+      已按原版洗牌算法、目标 jigsaw selection priority、4 个旋转随机顺序
+      与 placement priority 队列修正；目标池元素逐个尝试仍为近似。
+- [x] 起点高度与 `project_start_to_heightmap` 对齐：参考起点 origin y=71、
+      bell y=73 已精确匹配。
 - [ ] 结构片段包围盒与跨区块写入顺序对齐
-- [ ] 实现并验证 `Beardifier` 的 `ground_level_delta`
+- [~] 实现并验证 `Beardifier` 的 `ground_level_delta`：模板片段写入
+      `groundLevelDelta=1`，Beardifier 单元测试通过；逐结构残差对拍仍待。
 - [ ] 展开结构片段的完整子盒，不再按整块近似
 - [ ] 对比启用/禁用 Beardifier 的残差，确认每个结构家族都变好
 - [ ] 建立结构家族参考矩阵：村庄、矿洞、要塞、海底神殿、林地府邸、
