@@ -341,9 +341,11 @@ type Server struct {
 
 	// 容器系统：containerDefs 是方块名 → 容器定义（注册表数据缺失时为空）；
 	// 红石：计划刻表、火把熔断统计与 tick 计数（均受 redstoneMu 保护）。
-	redstoneMu        sync.Mutex
-	redstoneTicks     map[containerKey]int
-	redstoneOrder     map[containerKey]int64
+	redstoneMu    sync.Mutex
+	redstoneTicks map[containerKey]int
+	redstoneOrder map[containerKey]int64
+	// redstonePriority 对应原版 TickPriority（越小越先执行）。
+	redstonePriority  map[containerKey]int
 	redstoneSeq       int64
 	torchToggles      map[containerKey][]int64
 	redstoneTickCount int64

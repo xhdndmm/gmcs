@@ -166,6 +166,31 @@ func (s *Server) setRedstoneBlock(w *world.World, x, y, z int, name string, prop
 // scheduleRedstoneTick 为位置安排一次计划刻；该位置已有计划刻时忽略
 // （与原版“同一方块同一类型的计划刻只保留一个”一致）。
 func (s *Server) scheduleRedstoneTick(dim world.Dimension, pos [3]int, ticks int) {
+	s.scheduleRedstoneTickPriority(dim, pos, ticks, s.redstoneBlockPriority(dim, pos))
+}
+
+// redstoneBlockPriority 返回原版计划刻优先级近似：火把最高、二极管次高，
+// 其余方块默认 NORMAL。数值越小越先结算。
+func (s *Server) redstoneBlockPriority(dim world.Dimension, pos [3]int) int {
+	w := s.worldFor(dim)
+	if w == nil {
+		return 0
+	}
+	name, ok := registry.BlockNameByState(w.BlockAt(pos[0], pos[1], pos[2]))
+	if !ok {
+		return 0
+	}
+	switch {
+	case name == redstoneTorchName || name == redstoneWallTorchName:
+		return -3
+	case name == repeaterName || name == comparatorName:
+		return -1
+	default:
+		return 0
+	}
+}
+
+func (s *Server) scheduleRedstoneTickPriority(dim world.Dimension, pos [3]int, ticks, priority int) {
 	if ticks < 1 {
 		ticks = 1
 	}
@@ -176,11 +201,15 @@ func (s *Server) scheduleRedstoneTick(dim world.Dimension, pos [3]int, ticks int
 	if s.redstoneOrder == nil {
 		s.redstoneOrder = make(map[containerKey]int64)
 	}
+	if s.redstonePriority == nil {
+		s.redstonePriority = make(map[containerKey]int)
+	}
 	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	if _, exists := s.redstoneTicks[key]; !exists {
 		s.redstoneTicks[key] = ticks
 		s.redstoneSeq++
 		s.redstoneOrder[key] = s.redstoneSeq
+		s.redstonePriority[key] = priority
 	}
 	s.redstoneMu.Unlock()
 }
@@ -212,16 +241,18 @@ func (s *Server) tickRedstoneOnce() {
 	s.redstoneMu.Lock()
 	s.redstoneTickCount++
 	type scheduledFire struct {
-		key   containerKey
-		order int64
+		key      containerKey
+		order    int64
+		priority int
 	}
 	var fires []scheduledFire
 	for key, remaining := range s.redstoneTicks {
 		remaining--
 		if remaining <= 0 {
-			fires = append(fires, scheduledFire{key: key, order: s.redstoneOrder[key]})
+			fires = append(fires, scheduledFire{key: key, order: s.redstoneOrder[key], priority: s.redstonePriority[key]})
 			delete(s.redstoneTicks, key)
 			delete(s.redstoneOrder, key)
+			delete(s.redstonePriority, key)
 			continue
 		}
 		s.redstoneTicks[key] = remaining
@@ -230,6 +261,9 @@ func (s *Server) tickRedstoneOnce() {
 
 	// 原版同一 tick 的计划刻按调度顺序执行；map 遍历是随机的，必须显式排序。
 	sort.SliceStable(fires, func(i, j int) bool {
+		if fires[i].priority != fires[j].priority {
+			return fires[i].priority < fires[j].priority
+		}
 		if fires[i].order != fires[j].order {
 			return fires[i].order < fires[j].order
 		}
