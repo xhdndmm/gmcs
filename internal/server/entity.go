@@ -843,6 +843,10 @@ type mob struct {
 	// PandaVariant 是熊猫主基因（0 normal、1 lazy、2 worried、3 playful、
 	// 4 brown、5 weak、6 aggressive）。
 	PandaVariant uint8
+	// PandaFlags/PandaRollTicks 是熊猫 metadata 22 的翻滚/坐下标志与翻滚
+	// 剩余 tick；当前实现 playful 熊猫的翻滚视觉。
+	PandaFlags     uint8
+	PandaRollTicks int
 	// BeeNectar/BeeStay/BeeCooldown/BeeTarget* 是蜜蜂授粉与归巢状态。
 	// BeeTarget 为花朵或蜂巢坐标；BeeStay 表示在蜂巢内停留的剩余 tick。
 	BeeNectar   bool
@@ -1428,6 +1432,25 @@ func (s *Server) tickMobs(players []*session) {
 			delete(s.mobs, id)
 			removals = append(removals, id)
 			continue
+		}
+		if m.Kind == mobPanda {
+			if m.PandaRollTicks > 0 {
+				m.PandaRollTicks--
+				if m.PandaRollTicks == 0 {
+					m.PandaFlags &^= 4
+					ageUps = append(ageUps, pendingPacket{
+						dim: m.Dim, x: m.X, z: m.Z,
+						packet: protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaFlagsIndex, m.PandaFlags),
+					})
+				}
+			} else if m.PandaVariant == 3 && s.nextRandom()%800 == 0 {
+				m.PandaFlags |= 4
+				m.PandaRollTicks = 40
+				ageUps = append(ageUps, pendingPacket{
+					dim: m.Dim, x: m.X, z: m.Z,
+					packet: protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaFlagsIndex, m.PandaFlags),
+				})
+			}
 		}
 		mobWorld := s.worldFor(m.Dim)
 		fluidMoved := false

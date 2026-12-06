@@ -120,6 +120,12 @@ func mobMissesInvisiblePlayer(player *session, distance float64) bool {
 // alertPiglinGroupLocked 让 8 格内的同类猪灵/僵尸猪灵一起激怒。
 // 调用方必须持有 entityMu。对照原版受击后的群体仇恨。
 func (s *Server) alertPiglinGroupLocked(source *mob, kind mobKind) {
+	s.alertPiglinGroupToAttackerLocked(source, kind, "")
+}
+
+// alertPiglinGroupToAttackerLocked 在群体激怒时同时记录攻击者，保证
+// 8 格内的同类不会因为附近有更近的玩家而丢失真正攻击者。
+func (s *Server) alertPiglinGroupToAttackerLocked(source *mob, kind mobKind, attacker string) {
 	for _, other := range s.mobs {
 		if other == source || other.Dead || other.Kind != kind ||
 			other.Dim != source.Dim {
@@ -127,6 +133,10 @@ func (s *Server) alertPiglinGroupLocked(source *mob, kind mobKind) {
 		}
 		if math.Hypot(other.X-source.X, other.Z-source.Z) <= 8 {
 			other.Angry = true
+			if attacker != "" {
+				other.HurtByName = attacker
+				other.HurtByTicks = 200
+			}
 		}
 	}
 }

@@ -1112,6 +1112,7 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if m.Kind == mobPanda {
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaMainGeneIndex, m.PandaVariant))
+		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaFlagsIndex, m.PandaFlags))
 	}
 	return packets
 }
@@ -1356,7 +1357,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if mobNeutralUntilProvoked(kind) || kind == mobSpider {
 		m.Angry = true
 		if kind == mobZombifiedPiglin || kind == mobPiglin || kind == mobWolf {
-			s.alertPiglinGroupLocked(m, kind)
+			s.alertPiglinGroupToAttackerLocked(m, kind, player.name)
 		}
 	}
 	// 末影人受击：激怒并随机传送（近似原版；未死亡时）。

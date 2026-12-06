@@ -521,6 +521,10 @@ const EntityMetadataAgeableBabyIndex = 16
 // 2 worried、3 playful、4 brown、5 weak、6 aggressive）的元数据索引。
 const EntityMetadataPandaMainGeneIndex = 20
 
+// EntityMetadataPandaFlagsIndex 是 Panda 的 Byte 标志（bit2 打喷嚏、
+// bit4 翻滚、bit8 坐下、bit16 仰卧）。
+const EntityMetadataPandaFlagsIndex = 22
+
 // EntityMetadataCreeperPoweredIndex 是苦力怕 Powered 布尔字段的元数据索引。
 const EntityMetadataCreeperPoweredIndex = 17
 
