@@ -1617,6 +1617,12 @@ vancmp 参数：
       FancyTrunkPlacer 挂点修正前为 **11,927 / 1,572,864**、修正后为
       **12,026 / 1,572,864**（log/leaves 过滤）。该窗口与历史 4,399
       不是同一组数据包/坐标，不能混用；差异清单可复现，但尚未收敛到 0。
+- [~] **FeatureSorter/BeehiveDecorator 对拍修正（2026-12-06）**：
+      FeatureSorter 仅在同一个 generation step 内连边；BeehiveDecorator 改为
+      原版的日志/树叶最低层、EAST/SOUTH/WEST 候选、Util.shuffle 与
+      south 朝向。单地物隔离（仅 `trees_birch_and_oak_leaf_litter`，count=1）
+      残差已降到 5 个原木方块，说明装饰器/后续随机流仍是主要差异；
+      完整森林窗口当前 **15,593 / 1,572,864**（16 区块，仍高于 300 目标）。
 - [ ] 按“树干位置 / 树冠几何 / 树叶 distance / 跨区块合并”拆分残差
 - [~] fancy oak 大树冠几何：已修正 FancyFoliagePlacer 对角角点的 Mth.floor
       规则，并按 1.21.11 `FancyTrunkPlacer` 反编译修正首个树冠挂点为
