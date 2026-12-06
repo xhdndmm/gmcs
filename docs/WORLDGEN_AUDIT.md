@@ -99,23 +99,41 @@ vancmp -mca refbasefar2/region/r.3.3.mca -seed 4321 -limit 100 \
 
 ## 4. 森林 4×4 树残差
 
-参考：`reftreeforest` 的 `r.0.1.mca`，区块 `7..10 × 36..39`。
+使用无结构参考 `reftreefull`（forceload `0..15 × 32..47`），窗口取
+区块 `5..8 × 34..37`：
 
 ```bash
-vancmp -mca reftreeforest/region/r.0.1.mca -seed 4321 -limit 100 \
-  -cx-min 7 -cx-max 10 -cz-min 36 -cz-max 39 -structures=false \
+vancmp -mca reftreefull/region/r.0.1.mca -seed 4321 -limit 16 \
+  -cx-min 5 -cx-max 8 -cz-min 34 -cz-max 37 -structures=false \
   -only-block 'minecraft:oak_log,minecraft:oak_leaves,minecraft:birch_log,minecraft:birch_leaves'
 ```
 
 当前结果：
 
 ```text
-13,339 / 1,572,864
+5,894 / 1,572,864
 ```
 
-树干坐标对比显示官方与 gmcs 的树原点整体相差 1–4 格，不是单纯的树冠
-形状差异。剩余差异仍集中在树木成功位置与区域级 feature 执行顺序，尚未
-收敛到 0。
+只隔离 `trees_birch_and_oak_leaf_litter`（区块 7,36）：
+
+```text
+355 / 98,304
+```
+
+树干坐标显示官方与 gmcs 的树原点/树型仍有差异；该特征包含
+`random_selector`（默认橡木，另有倒木、桦木、fancy oak），当前差异主要
+集中在树木成功位置与 selector 分支，而不是单纯树冠方块属性。
+
+`reftreeforest` 参考含矿井（chunk 内可见 oak_planks/fence/cobweb），
+与 `-structures=false` 的 gmcs 不可直接比较，因此不再作为森林树残差基准。
+
+## 4.1 地物过滤修复
+
+2026-12-06 修复了 `Router.NewSession` 未复制 `featureAllow` /
+`featureIndexOffset` 的问题：区域地物由邻域会话执行，此前 `-feature-filter`
+只过滤中心会话，邻域仍会把未过滤地物写回中心。修复后
+`-feature-filter 'minecraft:trees_birch_and_oak_leaf_litter' -feature-exact=true`
+可以真正只执行单个 placed_feature，为后续单地物参考提供了可靠入口。
 
 ## 5. 村庄 16 区块
 
@@ -145,7 +163,8 @@ bell 已对齐官方坐标 `(-2172,73,1170)`；残差仍包含村庄建筑/道�
 | cave + cave_extra | 0 |
 | 远区内部区块 | 0 |
 | 远区最外圈 | 1,239，需 halo 比较器 |
-| 森林树 4×4 | 13,339 |
+| 森林树 4×4（reftreefull） | 5,894 |
+| 单地物 trees_birch_and_oak_leaf_litter | 355 / 98,304 |
 | 村庄 16 区块 | 10,466 |
 
 本轮只确认了纯地形/雕刻器与远区内部；森林、村庄和边界比较器仍未完成。
