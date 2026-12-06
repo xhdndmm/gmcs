@@ -13,7 +13,8 @@ import (
 
 // scoreboardSlotID 把显示槽名称映射为协议枚举。
 func scoreboardSlotID(slot string) (int32, bool) {
-	switch strings.ToLower(strings.TrimSpace(slot)) {
+	slot = strings.ToLower(strings.TrimSpace(slot))
+	switch slot {
 	case "list":
 		return protocol.ScoreboardSlotList, true
 	case "sidebar":
@@ -21,8 +22,12 @@ func scoreboardSlotID(slot string) (int32, bool) {
 	case "below_name", "belowname":
 		return protocol.ScoreboardSlotBelowName, true
 	default:
-		if strings.HasPrefix(strings.ToLower(slot), "sidebar.team.") {
-			return protocol.ScoreboardSlotSidebar, true
+		if strings.HasPrefix(slot, "sidebar.team.") {
+			color, ok := teamColorID(strings.TrimPrefix(slot, "sidebar.team."))
+			if !ok || color < 0 {
+				return 0, false
+			}
+			return protocol.ScoreboardSlotTeamBlack + color, true
 		}
 		return 0, false
 	}
@@ -78,7 +83,7 @@ func (s *Server) syncScoreboard(player *session) {
 	}
 	s.scoreboardMu.Unlock()
 	for _, objective := range objectives {
-		player.tryWrite(protocol.EncodeSetObjective(objective.name, objective.display, protocol.ObjectiveMethodAdd))
+		player.tryWrite(protocol.EncodeSetObjectiveWithRenderType(objective.name, objective.display, protocol.ObjectiveMethodAdd, objective.renderType))
 	}
 	for _, entry := range scores {
 		player.tryWrite(protocol.EncodeSetScore(entry.owner, entry.objective, entry.score))
@@ -103,6 +108,9 @@ func scoreboardDisplaySlotKey(id int32) string {
 	case protocol.ScoreboardSlotBelowName:
 		return "below_name"
 	default:
+		if id >= protocol.ScoreboardSlotTeamBlack && id <= protocol.ScoreboardSlotTeamWhite {
+			return "sidebar.team." + teamColorNames[id-protocol.ScoreboardSlotTeamBlack]
+		}
 		return strconv.Itoa(int(id))
 	}
 }

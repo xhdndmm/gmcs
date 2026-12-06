@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -218,6 +219,37 @@ func TestDataBlockMutation(t *testing.T) {
 	}
 	if len(entity.Items) != 0 {
 		t.Fatalf("items after remove = %+v", entity.Items)
+	}
+	buffer.Reset()
+}
+
+// TestScoreboardObjectiveModifyAndTeamSlot 验证 objectives modify 与
+// sidebar.team.<color> 的显示槽映射。
+func TestScoreboardObjectiveModifyAndTeamSlot(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	instance.handleCommand(player, "/scoreboard objectives add points dummy")
+	instance.handleCommand(player, `/scoreboard objectives modify points displayname "My Points"`)
+	instance.handleCommand(player, "/scoreboard objectives modify points rendertype hearts")
+	instance.scoreboardMu.Lock()
+	objective := instance.objectives["points"]
+	if objective == nil || objective.display != "My Points" || objective.renderType != 1 {
+		instance.scoreboardMu.Unlock()
+		t.Fatalf("objective = %+v", objective)
+	}
+	instance.scoreboardMu.Unlock()
+
+	if slot, ok := scoreboardSlotID("sidebar.team.red"); !ok || slot != protocol.ScoreboardSlotTeamRed {
+		t.Fatalf("team red slot = %d, ok=%v", slot, ok)
+	}
+	if key := scoreboardDisplaySlotKey(protocol.ScoreboardSlotTeamRed); key != "sidebar.team.red" {
+		t.Fatalf("team red key = %q", key)
+	}
+	instance.handleCommand(player, "/scoreboard objectives setdisplay sidebar.team.red points")
+	instance.scoreboardMu.Lock()
+	display := instance.scoreboardDisplay["sidebar.team.red"]
+	instance.scoreboardMu.Unlock()
+	if display != "points" {
+		t.Fatalf("team sidebar objective = %q, want points", display)
 	}
 	buffer.Reset()
 }

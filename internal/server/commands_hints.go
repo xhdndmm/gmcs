@@ -149,6 +149,7 @@ func commandArguments(name string) []protocol.CommandArg {
 			lit("objectives", false,
 				lit("add", false, str("objective", false, str("criteria", true, str("display", true)))),
 				lit("remove", false, str("objective", true)),
+				lit("modify", false, str("objective", false, str("option", false, str("value", true)))),
 				lit("list", true),
 				lit("setdisplay", false, str("slot", false, str("objective", true)))),
 			lit("players", false,
