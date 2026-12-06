@@ -17,6 +17,57 @@ import (
 	"gmcs/internal/world"
 )
 
+// mobDoorAt 查找 (x,z) 列上靠近 fromY 的门，返回门下格坐标与状态。
+func (s *Server) mobDoorAt(w *world.World, x, z int, fromY float64) ([3]int, uint16, string, bool) {
+	start := int(math.Floor(fromY)) + 2
+	for y := start; y >= start-4 && y >= world.WorldMinY; y-- {
+		state := w.BlockAt(x, y, z)
+		name, ok := s.blockNameOf(state)
+		if !ok || !isDoorState(state) {
+			continue
+		}
+		half, _ := doorHalfOf(name, state)
+		if half == 1 {
+			y--
+			state = w.BlockAt(x, y, z)
+		}
+		if name, ok = s.blockNameOf(state); !ok || !isDoorState(state) {
+			return [3]int{}, 0, "", false
+		}
+		return [3]int{x, y, z}, state, name, true
+	}
+	return [3]int{}, 0, "", false
+}
+
+// openDoorForMob 在生物走向门口时打开木门；返回是否打开。
+// 调用方必须持有 entityMu。
+func (s *Server) openDoorForMob(w *world.World, m *mob, x, z int) bool {
+	if !mobOpensDoors(m.Kind) {
+		return false
+	}
+	pos, state, name, ok := s.mobDoorAt(w, x, z, m.Y)
+	if !ok || isIronDoorName(name) || doorIsOpenState(name, state) {
+		return false
+	}
+	return s.setDoorOpen(w, m.Dim, pos, state, true)
+}
+
+// mobPathGrid 在 SurfacePathGrid 基础上把门列视为可通行：村民可以打开
+// 木门；已打开的门对所有生物可通行。其余地形仍沿用快速地表网格。
+func (s *Server) mobPathGrid(w *world.World, m *mob) world.PathGrid {
+	base := world.SurfacePathGrid(w)
+	openDoors := mobOpensDoors(m.Kind)
+	return func(x, z int) (int, bool) {
+		// 先检查门：门的上半格会让列顶变成门本身，不能直接用 base。
+		if pos, state, name, ok := s.mobDoorAt(w, x, z, m.Y); ok {
+			if doorIsOpenState(name, state) || (openDoors && !isIronDoorName(name)) {
+				return pos[1], true
+			}
+		}
+		return base(x, z)
+	}
+}
+
 // navigateMob 让生物朝目标位置移动一步：开阔地形直接直线移动（与旧行为
 // 一致且无需寻路开销），直线受阻时计算并沿 A* 路径行走（绕障、上跳 1 格、
 // 下落 ≤3 格）。有路径时只沿路径走（否则障碍边缘的直线回退会造成振荡）。
@@ -51,7 +102,7 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 	goal := world.PathNode{X: int(math.Floor(targetX)), Y: int(math.Floor(targetY + 0.5)), Z: int(math.Floor(targetZ))}
 	limits := world.DefaultPathLimits()
 	limits.MaxStepUp += mobJumpBoostLevel(m)
-	m.Path = world.FindPath(world.SurfacePathGrid(w), from, goal, limits)
+	m.Path = world.FindPath(s.mobPathGrid(w, m), from, goal, limits)
 	m.PathStep = 0
 	if len(m.Path) == 0 {
 		m.Path = nil
@@ -86,6 +137,10 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 	}
 	for y := start; y >= world.WorldMinY; y-- {
 		state := w.BlockAt(x, y, z)
+		if name, ok := s.blockNameOf(state); ok && isDoorState(state) && doorIsOpenState(name, state) {
+			// 打开的门没有碰撞，不能当作可站立地面。
+			continue
+		}
 		if m.Kind == mobStrider && isLavaState(state) {
 			return float64(y) + 1, true
 		}
@@ -107,6 +162,7 @@ func (s *Server) tryMoveMob(w *world.World, m *mob, newX, newZ float64) bool {
 		return false
 	}
 	blockX, blockZ := int(math.Floor(newX)), int(math.Floor(newZ))
+	s.openDoorForMob(w, m, blockX, blockZ)
 	groundY, ok := s.mobGroundY(w, m, blockX, blockZ, m.Y)
 	if !ok {
 		return false
@@ -161,10 +217,46 @@ func (s *Server) fleeMob(w *world.World, m *mob, speed float64) bool {
 	return s.navigateMob(w, m, m.X+dx*8, m.Y, m.Z+dz*8, speed)
 }
 
+// followMobPath3D 沿三维路径前进：到达当前节点附近后推进，移动前再次
+// 检查水体，路径与地形不符时清空并返回 false。调用方必须持有 entityMu。
+func (s *Server) followMobPath3D(w *world.World, m *mob, speed float64) bool {
+	for m.PathStep < len(m.Path) {
+		node := m.Path[m.PathStep]
+		centerX, centerY, centerZ := float64(node.X)+0.5, float64(node.Y), float64(node.Z)+0.5
+		dx, dy, dz := centerX-m.X, centerY-m.Y, centerZ-m.Z
+		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if distance <= 0.3 {
+			m.PathStep++
+			continue
+		}
+		step := min(speed, distance)
+		nx, ny, nz := m.X+dx/distance*step, m.Y+dy/distance*step, m.Z+dz/distance*step
+		if !s.waterBodyAt(w, nx, ny, nz) {
+			m.Path = nil
+			m.PathStep = 0
+			m.Path3D = false
+			return false
+		}
+		m.X, m.Y, m.Z = nx, ny, nz
+		m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+		return true
+	}
+	return false
+}
+
 // swimMob 让水生生物在水体内游动：每 2–6 秒选一个新的三维目标点
 // （限制在同一水体：海平面以下、海底以上），每 tick 朝目标点前进一小步。
 // 目标点离开水体或到达时重新选择。调用方必须持有 entityMu。
 func (s *Server) swimMob(w *world.World, m *mob, speed float64) bool {
+	if m.Path3D && len(m.Path) > 0 {
+		if s.followMobPath3D(w, m, speed) {
+			m.SwimTicks--
+			return true
+		}
+		m.Path = nil
+		m.PathStep = 0
+		m.Path3D = false
+	}
 	if m.SwimTicks <= 0 || !s.waterBodyAt(w, m.WanderX, m.WanderY, m.WanderZ) {
 		m.SwimTicks = 40 + int(s.nextRandom()%80)
 		angle := float64(s.nextRandom()%6283185) / 1000000
@@ -182,6 +274,22 @@ func (s *Server) swimMob(w *world.World, m *mob, speed float64) bool {
 			}
 			if bottom := float64(column.SolidY) + 1; m.WanderY < bottom {
 				m.WanderY = bottom
+			}
+		}
+		// 新目标：尝试三维水体寻路，绕开海底/岸线；失败时回退到直线游动。
+		if s.waterBodyAt(w, m.WanderX, m.WanderY, m.WanderZ) {
+			grid := func(x, y, z int) bool {
+				return s.waterBodyAt(w, float64(x)+0.5, float64(y), float64(z)+0.5)
+			}
+			from := world.PathNode{X: int(math.Floor(m.X)), Y: int(math.Floor(m.Y)), Z: int(math.Floor(m.Z))}
+			goal := world.PathNode{X: int(math.Floor(m.WanderX)), Y: int(math.Floor(m.WanderY)), Z: int(math.Floor(m.WanderZ))}
+			limits := world.DefaultPath3DLimits()
+			limits.MaxNodes = 256
+			limits.MaxRange = 16
+			if path := world.FindPath3D(grid, from, goal, limits); len(path) > 0 {
+				m.Path = path
+				m.PathStep = 0
+				m.Path3D = true
 			}
 		}
 	}

@@ -413,6 +413,82 @@ func (s *Server) placeDoor(player *session, w *world.World, dim world.Dimension,
 	return true
 }
 
+// doorIsOpenState 报告门状态是否为打开状态。
+func doorIsOpenState(name string, state uint16) bool {
+	table, ok := registry.PlacementDoorsOpen[name]
+	if !ok {
+		return false
+	}
+	for half := 0; half < 2; half++ {
+		for facing := 0; facing < 4; facing++ {
+			for hinge := 0; hinge < 2; hinge++ {
+				if table[half][facing][hinge] == state {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// setDoorOpen 直接设置门的开合状态（上下两格）。opening 为 true 时打开；
+// 返回是否成功。供玩家右键与村民 AI 共用。
+func (s *Server) setDoorOpen(w *world.World, dim world.Dimension, pos [3]int, current uint16, opening bool) bool {
+	name, ok := s.blockNameOf(current)
+	if !ok || isIronDoorName(name) {
+		return false
+	}
+	closed, ok := registry.PlacementDoors[name]
+	if !ok {
+		return false
+	}
+	open, ok := registry.PlacementDoorsOpen[name]
+	if !ok {
+		return false
+	}
+	half, ok := doorHalfOf(name, current)
+	if !ok {
+		return false
+	}
+	next, sibling := uint16(0), uint16(0)
+	found := false
+	for facing := 0; facing < 4 && !found; facing++ {
+		for hinge := 0; hinge < 2; hinge++ {
+			switch {
+			case opening && current == closed[half][facing][hinge]:
+				next, sibling, found = open[half][facing][hinge], open[1-half][facing][hinge], true
+			case !opening && current == open[half][facing][hinge]:
+				next, sibling, found = closed[half][facing][hinge], closed[1-half][facing][hinge], true
+			}
+			if found {
+				break
+			}
+		}
+	}
+	if !found {
+		return false
+	}
+	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+	siblingY := pos[1] + 1
+	if half == 1 {
+		siblingY = pos[1] - 1
+	}
+	if siblingName, ok := s.blockNameOf(w.BlockAt(pos[0], siblingY, pos[2])); ok && siblingName == name {
+		if w.SetBlock(pos[0], siblingY, pos[2], sibling) {
+			s.broadcastBlockUpdate(dim, pos[0], siblingY, pos[2], int32(sibling))
+		}
+	}
+	return true
+}
+
+// mobOpensDoors 报告该生物是否会主动打开木门（原版村民/流浪商人）。
+func mobOpensDoors(kind mobKind) bool {
+	return kind == mobVillager || kind == mobWanderingTrader
+}
+
 // toggleDoor 处理右键开合门（原版 DoorBlock.useWithoutItem：切换 open，
 // 通过邻居更新把同样的 open 值同步到另一半；铁门只能由红石打开）。
 func (s *Server) toggleDoor(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {

@@ -233,3 +233,54 @@ func TestPolarBearParentsProtectCub(t *testing.T) {
 		t.Fatalf("adult polar bear not alerted: angry=%v hurtBy=%q", angry, name)
 	}
 }
+
+func TestVillagerOpensWoodDoor(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "DoorMob")
+	player := findSession(t, instance, "DoorMob")
+	px, py, pz, _, _ := player.playerPosition()
+	x, y, z := int(px)+3, int(py), int(pz)
+	w := instance.testWorld()
+	w.SetBlock(x, y-1, z, world.StoneBlock)
+	closed := registry.PlacementDoors["minecraft:oak_door"][0][0][0]
+	upper := registry.PlacementDoors["minecraft:oak_door"][1][0][0]
+	w.SetBlock(x, y, z, closed)
+	w.SetBlock(x, y+1, z, upper)
+	m := &mob{Kind: mobVillager, Dim: world.DimensionOverworld, X: float64(x) - 0.5, Y: float64(y), Z: float64(z) + 0.5}
+	if !instance.openDoorForMob(w, m, x, z) {
+		t.Fatal("villager did not open the wooden door")
+	}
+	name, ok := instance.blockNameOf(w.BlockAt(x, y, z))
+	if !ok || name != "minecraft:oak_door" || !doorIsOpenState(name, w.BlockAt(x, y, z)) {
+		t.Fatalf("door state after opening = %d name=%q", w.BlockAt(x, y, z), name)
+	}
+}
+
+func TestBeePollinatesCrop(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "BeePollinate")
+	player := findSession(t, instance, "BeePollinate")
+	px, py, pz, _, _ := player.playerPosition()
+	x, y, z := int(px)+3, int(py), int(pz)
+	w := instance.testWorld()
+	w.SetBlock(x, y-1, z, world.GrassBlock)
+	crop := registry.BlockStateIDs["minecraft:wheat"]
+	w.SetBlock(x, y, z, crop)
+	bee := &mob{Kind: mobBee, Dim: world.DimensionOverworld,
+		X: float64(x) + 0.5, Y: float64(y), Z: float64(z) + 0.5,
+		BeeTargetX: float64(x) + 0.5, BeeTargetY: float64(y), BeeTargetZ: float64(z) + 0.5}
+	instance.entityMu.Lock()
+	instance.tickBee(w, bee)
+	instance.entityMu.Unlock()
+	if !bee.BeeNectar {
+		t.Fatal("bee did not harvest nectar")
+	}
+	age, ok := registry.BlockStateAge(w.BlockAt(x, y, z))
+	if !ok || age != 1 {
+		t.Fatalf("wheat age after pollination = %d ok=%v, want 1", age, ok)
+	}
+}

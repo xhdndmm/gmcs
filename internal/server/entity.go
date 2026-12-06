@@ -811,6 +811,9 @@ type mob struct {
 	PathStep  int
 	PathGoalX float64
 	PathGoalZ float64
+	// Path3D 表示 Path 由三维寻路生成（水生/飞行），followMobPath3D 使
+	// 用三维移动而不是地表 mobGroundY。
+	Path3D bool
 	// PathCooldown 是 A* 搜索失败后的重试冷却（避免对不可达目标每 tick 搜索）。
 	PathCooldown int
 	// WanderX/WanderY/WanderZ 是游荡目标；WanderTicks 归零时重新选择。
@@ -835,6 +838,14 @@ type mob struct {
 	SummonCooldown int
 	// WitherSummoned 标记凋灵是否已经在半血阶段召唤过凋灵骷髅。
 	WitherSummoned bool
+	// BeeNectar/BeeStay/BeeCooldown/BeeTarget* 是蜜蜂授粉与归巢状态。
+	// BeeTarget 为花朵或蜂巢坐标；BeeStay 表示在蜂巢内停留的剩余 tick。
+	BeeNectar   bool
+	BeeStay     int
+	BeeCooldown int
+	BeeTargetX  float64
+	BeeTargetY  float64
+	BeeTargetZ  float64
 	// Angry 标记末影人是否已被激怒（被注视或受击后敌视玩家）。
 	Angry bool
 	// HurtByName/HurtByTicks 记录最近一次近战攻击者的玩家名与仇恨剩余
@@ -1905,7 +1916,12 @@ func (s *Server) tickMobs(players []*session) {
 				removals = append(removals, id)
 				continue
 			case stats.flying:
-				// 飞行生物无目标时缓慢盘旋；具体追击由目标分支处理。
+				// 蜜蜂有独立的授粉/归巢目标；其他飞行生物无目标时缓慢盘旋。
+				if m.Kind == mobBee && s.tickBee(mobWorld, m) {
+					attemptedMove = true
+					moved = true
+					break
+				}
 				m.Yaw += 2
 			case stats.aquatic:
 				// 水生生物：在水体内三维游动（受击后加速游动）。
