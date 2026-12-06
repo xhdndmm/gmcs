@@ -36,7 +36,7 @@ func (s *Server) throwPotion(player *session, slot int, stack item.Stack, linger
 	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
 	dirY := -math.Sin(pitchRad)
 	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
-	projectile := s.spawnPotionProjectile(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+	projectile := s.spawnPotionProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
 		dirX*speed, dirY*speed, dirZ*speed, stack.PotionID, stack.ItemID, player.entityID, lingering)
 	if projectile == nil {
 		return
@@ -252,7 +252,7 @@ func (s *Server) throwEnderPearl(player *session, slot int, stack item.Stack) {
 	dirY := -math.Sin(pitchRad)
 	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
 	itemID, _ := registry.ItemID("minecraft:ender_pearl")
-	projectile := s.spawnProjectile(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+	projectile := s.spawnProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
 		dirX*speed, dirY*speed, dirZ*speed, 0, player.entityID, 0, false, 0,
 		s.enderPearlTypeID, itemID, "")
 	if projectile == nil {

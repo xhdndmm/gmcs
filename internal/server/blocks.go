@@ -24,7 +24,7 @@ import (
 // 放置只支持不携带数据组件的方块物品；冒险与旁观模式不支持交互。
 
 const (
-	// playerEyeHeight 是玩家眼睛相对脚部的高度。
+	// playerEyeHeight 是站立姿态的眼睛相对脚部高度。
 	playerEyeHeight = 1.62
 )
 

@@ -107,7 +107,7 @@ func (s *session) withinContainerReach(x, y, z int) bool {
 // （原版 Player.isWithinBlockInteractionRange 的 AABB 距离算法）。
 func (s *session) withinReach(x, y, z int, slack float64) bool {
 	px, py, pz, _, _ := s.playerPosition()
-	eyeY := py + playerEyeHeight
+	eyeY := py + s.eyeHeight()
 	dx := math.Max(math.Max(float64(x)-px, px-(float64(x)+1)), 0)
 	dy := math.Max(math.Max(float64(y)-eyeY, eyeY-(float64(y)+1)), 0)
 	dz := math.Max(math.Max(float64(z)-pz, pz-(float64(z)+1)), 0)

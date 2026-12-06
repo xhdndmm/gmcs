@@ -156,12 +156,12 @@ func (s *Server) firePlayerBow(player *session) {
 	}
 	var arrow *arrowEntity
 	if spectral && s.spectralArrowTypeID != 0 {
-		arrow = s.spawnProjectile(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+		arrow = s.spawnProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
 			dirX*speed, dirY*speed, dirZ*speed, damage, player.entityID,
 			enchantLevel(bow, ids.punch), enchantLevel(bow, ids.flame) > 0, potionID,
 			s.spectralArrowTypeID, arrowItemID, "an arrow")
 	} else {
-		arrow = s.spawnArrow(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+		arrow = s.spawnArrow(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
 			dirX*speed, dirY*speed, dirZ*speed, damage, player.entityID,
 			enchantLevel(bow, ids.punch), enchantLevel(bow, ids.flame) > 0, potionID)
 	}
@@ -228,7 +228,7 @@ func (s *Server) firePlayerTrident(player *session) {
 	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
 	dirY := -math.Sin(pitchRad)
 	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
-	projectile := s.spawnProjectile(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+	projectile := s.spawnProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
 		dirX*tridentThrowSpeed, dirY*tridentThrowSpeed, dirZ*tridentThrowSpeed,
 		tridentThrowDamage, player.entityID, 0, false, 0,
 		s.tridentTypeID, tridentItemID(), "a trident")
@@ -304,7 +304,7 @@ func (s *Server) firePlayerCrossbow(player *session) {
 		}
 		dirX := -math.Cos(pitchRad) * math.Sin(angle)
 		dirZ := math.Cos(pitchRad) * math.Cos(angle)
-		arrow := s.spawnArrow(player.dimensionID(), x, y+playerEyeHeight-0.1, z,
+		arrow := s.spawnArrow(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
 			dirX*crossbowArrowSpeed, dirY*crossbowArrowSpeed, dirZ*crossbowArrowSpeed,
 			crossbowDamage, player.entityID, 0, false, potionID)
 		if arrow != nil {
@@ -410,7 +410,7 @@ func (s *session) tryBlockDamage(server *Server, amount float32, damageTypeID in
 		x, y, z, _, _ := s.playerPosition()
 		server.broadcastToNearby(s.dimensionID(),
 			protocol.EncodeSoundEffect(server.soundShieldBlock, protocol.SoundCategoryPlayer,
-				x, y+playerEyeHeight, z, 1, 1, 0),
+				x, y+s.eyeHeight(), z, 1, 1, 0),
 			x, z, server.playerSnapshot())
 	}
 	return true

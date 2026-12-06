@@ -165,3 +165,22 @@ func TestPlayerSlowFallingGravity(t *testing.T) {
 		t.Fatalf("缓降重力 = %v, want %v", got, playerSlowFallingGravity)
 	}
 }
+
+// TestPlayerEyeHeightByPose 验证原版 Avatar 姿态眼睛高度：
+// 站立 1.62、潜行 1.27、爬行/游泳/滑翔 0.4。
+func TestPlayerEyeHeightByPose(t *testing.T) {
+	player := &session{}
+	if got := player.eyeHeight(); got != 1.62 {
+		t.Fatalf("站立 eye height = %v, want 1.62", got)
+	}
+	player.poseState.Store(uint32(playerPoseSneaking + 1))
+	if got := player.eyeHeight(); got != 1.27 {
+		t.Fatalf("潜行 eye height = %v, want 1.27", got)
+	}
+	for _, pose := range []byte{playerPoseCrawling, playerPoseSwimming, playerPoseFallFlying} {
+		player.poseState.Store(uint32(pose + 1))
+		if got := player.eyeHeight(); got != 0.4 {
+			t.Fatalf("pose %d eye height = %v, want 0.4", pose, got)
+		}
+	}
+}

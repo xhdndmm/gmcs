@@ -433,7 +433,7 @@ func (s *Server) knockbackMob(m *mob, fromX, fromZ, distance float64) []byte {
 func playerLooksAtMob(player *session, m *mob) bool {
 	px, py, pz, yaw, pitch := player.playerPosition()
 	dx := m.X - px
-	dy := (m.Y + mobEyeHeight) - (py + playerEyeHeight)
+	dy := (m.Y + mobEyeHeight) - (py + player.eyeHeight())
 	dz := m.Z - pz
 	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
 	if distance < 1e-3 || distance > 24 {

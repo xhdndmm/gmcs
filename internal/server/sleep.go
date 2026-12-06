@@ -80,6 +80,19 @@ func playerCrawlingSpace(w *world.World, x, y, z float64) bool {
 	})
 }
 
+// eyeHeight 返回当前姿态的眼睛高度。数值取自原版 Avatar：
+// 站立 1.62、潜行 1.27、游泳/爬行/滑翔 0.4。
+func (s *session) eyeHeight() float64 {
+	switch byte(s.poseState.Load() - 1) {
+	case playerPoseCrawling, playerPoseSwimming, playerPoseFallFlying:
+		return 0.4
+	case playerPoseSneaking:
+		return 1.27
+	default:
+		return playerEyeHeight
+	}
+}
+
 func (s *session) setSleeping(asleep bool) {
 	s.stateMu.Lock()
 	wasSleeping := s.sleeping
