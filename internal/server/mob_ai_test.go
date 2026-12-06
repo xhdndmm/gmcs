@@ -608,3 +608,24 @@ func TestPlayerTargetRetention(t *testing.T) {
 	}
 	_ = connB
 }
+
+func TestWardenDarknessPulse(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "WardenDarkness")
+	instance.worldAge.Store(worldNightStart)
+	player := findSession(t, instance, "WardenDarkness")
+	px, py, pz, _, _ := player.playerPosition()
+	warden := instance.addMob(world.DimensionOverworld, mobWarden, px+8, py, pz)
+	if warden == nil {
+		t.Fatal("spawn warden failed")
+	}
+	for i := 0; i < 45; i++ {
+		instance.tick()
+		if player.hasEffect(registry.MobEffectDarkness) {
+			return
+		}
+	}
+	t.Fatal("warden did not apply darkness")
+}

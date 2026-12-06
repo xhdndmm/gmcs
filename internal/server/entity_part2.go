@@ -1371,6 +1371,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		}
 	}
 	// 末影人受击：激怒并随机传送（近似原版；未死亡时）。
+	if kind == mobWarden {
+		m.WardenAnger = 150
+	}
 	if kind == mobEnderman {
 		m.Angry = true
 		if !died {

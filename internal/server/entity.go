@@ -842,6 +842,9 @@ type mob struct {
 	LeapCooldown int
 	// WitherBreakTicks 是凋灵下一次破坏周围方块的倒计时。
 	WitherBreakTicks int
+	// WardenAnger/WardenDarknessCooldown 是监守者的愤怒值与黑暗脉冲冷却。
+	WardenAnger            int
+	WardenDarknessCooldown int
 	// WitherSummoned 标记凋灵是否已经在半血阶段召唤过凋灵骷髅。
 	WitherSummoned bool
 	// PandaVariant 是熊猫主基因（0 normal、1 lazy、2 worried、3 playful、
@@ -1802,6 +1805,22 @@ func (s *Server) tickMobs(players []*session) {
 				}
 				fallthrough
 			case mobWarden:
+				// 监守者愤怒随近距离玩家增加；达到阈值后周期性施加黑暗。
+				if nearestDistance <= 16 {
+					m.WardenAnger = min(150, m.WardenAnger+2)
+					if m.WardenAnger >= 80 {
+						if m.WardenDarknessCooldown > 0 {
+							m.WardenDarknessCooldown--
+						} else {
+							m.WardenDarknessCooldown = 200
+							if packet := nearest.applyEffect(registry.MobEffectDarkness, 200, 0, false); packet != nil {
+								nearest.tryWrite(packet)
+							}
+						}
+					}
+				} else if m.WardenAnger > 0 && s.worldAge.Load()%20 == 0 {
+					m.WardenAnger--
+				}
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				if clear && nearestDistance > 3 && nearestDistance <= 20 {
 					if m.ShootCooldown > 0 {
