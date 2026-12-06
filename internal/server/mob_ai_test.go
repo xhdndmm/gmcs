@@ -527,3 +527,84 @@ func TestBreezeLeapsAwayWhenClose(t *testing.T) {
 		t.Fatalf("breeze did not leap: y %v -> %v", beforeY, afterY)
 	}
 }
+
+func TestWitherBreaksNearbyBlocks(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "WitherBreak")
+	instance.worldAge.Store(worldNightStart)
+	player := findSession(t, instance, "WitherBreak")
+	px, py, pz, _, _ := player.playerPosition()
+	x, y, z := int(px)+4, int(py), int(pz)
+	w := instance.testWorld()
+	for dx := -1; dx <= 1; dx++ {
+		for dz := -1; dz <= 1; dz++ {
+			w.SetBlock(x+dx, y, z+dz, world.StoneBlock)
+		}
+	}
+	wither := instance.addMob(world.DimensionOverworld, mobWither, float64(x), float64(y), float64(z))
+	if wither == nil {
+		t.Fatal("spawn wither failed")
+	}
+	instance.tick()
+	removed := false
+	for dx := -1; dx <= 1; dx++ {
+		for dz := -1; dz <= 1; dz++ {
+			if w.BlockAt(x+dx, y, z+dz) == world.AirBlock {
+				removed = true
+			}
+		}
+	}
+	if !removed {
+		t.Fatal("wither did not break nearby blocks")
+	}
+}
+
+func TestPlayerTargetRetention(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.ViewDistance = 2
+	instance, connA := joinServer(t, cfg, "RetainA")
+	playerA := findSession(t, instance, "RetainA")
+	connB := joinAt(t, cfg, connA.RemoteAddr().String(), "RetainB")
+	playerB := findSession(t, instance, "RetainB")
+	ax, ay, az, _, _ := playerA.playerPosition()
+	bx, by, bz, _, _ := playerB.playerPosition()
+	_ = bx
+	_ = by
+	_ = bz
+	// 一块小平台，避免生物被地形卡住。
+	for dx := -2; dx <= 12; dx++ {
+		for dz := -2; dz <= 2; dz++ {
+			instance.testWorld().SetBlock(int(ax)+dx, int(ay)-1, int(az)+dz, world.StoneBlock)
+			for dy := 1; dy <= 4; dy++ {
+				instance.testWorld().SetBlock(int(ax)+dx, int(ay)+dy, int(az)+dz, world.AirBlock)
+			}
+		}
+	}
+	playerA.setPlayerPosition(ax, ay, az, 0, 0)
+	playerB.setPlayerPosition(ax+10, ay, az, 0, 0)
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, ax+2, ay, az)
+	if zombie == nil {
+		t.Fatal("spawn zombie failed")
+	}
+	instance.tick()
+	instance.entityMu.Lock()
+	first := zombie.TargetName
+	instance.entityMu.Unlock()
+	if first != playerA.name {
+		t.Fatalf("initial target = %q, want %q", first, playerA.name)
+	}
+	// B 更近，但 A 仍是有效目标：由 TargetName 保留。
+	playerB.setPlayerPosition(ax+1, ay, az, 0, 0)
+	instance.tick()
+	instance.entityMu.Lock()
+	second := zombie.TargetName
+	instance.entityMu.Unlock()
+	if second != playerA.name {
+		t.Fatalf("retained target = %q, want %q", second, playerA.name)
+	}
+	_ = connB
+}

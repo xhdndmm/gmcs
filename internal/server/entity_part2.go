@@ -70,7 +70,7 @@ func (s *Server) mobPathGrid(w *world.World, m *mob) world.PathGrid {
 
 // mobGround3DGrid 是地面生物的 3D 脚部网格：下方有固体支撑，脚部与头部
 // 为空气。用于地表 A* 失败时尝试洞穴/多层地形。
-func (s *Server) mobGround3DGrid(w *world.World) world.Path3DGrid {
+func (s *Server) mobGround3DGrid(w *world.World, kind mobKind) world.Path3DGrid {
 	return func(x, y, z int) bool {
 		if y <= world.WorldMinY || y >= world.WorldMinY+world.WorldHeight-1 {
 			return false
@@ -79,7 +79,12 @@ func (s *Server) mobGround3DGrid(w *world.World) world.Path3DGrid {
 		if below == world.AirBlock || isWaterState(below) || isLavaState(below) {
 			return false
 		}
-		return s.isAirState(w.BlockAt(x, y, z)) && s.isAirState(w.BlockAt(x, y+1, z))
+		for bodyY := y; bodyY < y+mobBodyHeight(kind); bodyY++ {
+			if !s.isAirState(w.BlockAt(x, bodyY, z)) {
+				return false
+			}
+		}
+		return true
 	}
 }
 
@@ -135,7 +140,7 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 		limits3D.MaxRange = 32
 		limits3D.MaxStepUp = 1
 		limits3D.MaxFall = 3
-		m.Path = world.FindPath3D(s.mobGround3DGrid(w), from, goal, limits3D)
+		m.Path = world.FindPath3D(s.mobGround3DGrid(w, m.Kind), from, goal, limits3D)
 		m.PathStep = 0
 		m.Path3D = len(m.Path) > 0
 	}

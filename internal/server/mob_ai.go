@@ -262,3 +262,13 @@ func (s *Server) tickZombiePrey(w *world.World, m *mob, stats mobStats, targets 
 	}
 	return true, false
 }
+
+// mobBodyHeight 返回寻路所需的近似身体高度（脚部往上占用的方块数）。
+func mobBodyHeight(kind mobKind) int {
+	switch kind {
+	case mobEnderman, mobWarden, mobGhast:
+		return 3
+	default:
+		return 2
+	}
+}

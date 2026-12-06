@@ -840,6 +840,8 @@ type mob struct {
 	RoarCooldown int
 	// LeapCooldown 是旋风人跳跃规避的剩余冷却。
 	LeapCooldown int
+	// WitherBreakTicks 是凋灵下一次破坏周围方块的倒计时。
+	WitherBreakTicks int
 	// WitherSummoned 标记凋灵是否已经在半血阶段召唤过凋灵骷髅。
 	WitherSummoned bool
 	// PandaVariant 是熊猫主基因（0 normal、1 lazy、2 worried、3 playful、
@@ -1859,6 +1861,12 @@ func (s *Server) tickMobs(players []*session) {
 				}
 				fallthrough
 			case mobWither:
+				if m.WitherBreakTicks <= 0 {
+					s.witherBreakAround(mobWorld, m)
+					m.WitherBreakTicks = 20
+				} else {
+					m.WitherBreakTicks--
+				}
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				// 阶段 1/2 缩短凋灵头颅冷却（原版护甲阶段的狂暴化近似）。
 				phase := witherPhase(m.Health)

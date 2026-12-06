@@ -371,12 +371,14 @@ func (s *Server) followFlyingPath(w *world.World, m *mob, speed float64) bool {
 		}
 		step := min(speed, distance)
 		nx, ny, nz := m.X+dx/distance*step, m.Y+dy/distance*step, m.Z+dz/distance*step
-		if !s.isAirState(w.BlockAt(int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz)))) ||
-			!s.isAirState(w.BlockAt(int(math.Floor(nx)), int(math.Floor(ny))+1, int(math.Floor(nz)))) {
-			m.Path = nil
-			m.PathStep = 0
-			m.Path3D = false
-			return false
+		bx, by, bz := int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz))
+		for bodyY := by; bodyY < by+mobBodyHeight(m.Kind); bodyY++ {
+			if !s.isAirState(w.BlockAt(bx, bodyY, bz)) {
+				m.Path = nil
+				m.PathStep = 0
+				m.Path3D = false
+				return false
+			}
 		}
 		m.X, m.Y, m.Z = nx, ny, nz
 		m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
@@ -400,7 +402,12 @@ func (s *Server) moveFlyingMobTowardWorld(w *world.World, m *mob, x, y, z, speed
 		m.PathCooldown--
 	} else {
 		grid := func(bx, by, bz int) bool {
-			return s.isAirState(w.BlockAt(bx, by, bz)) && s.isAirState(w.BlockAt(bx, by+1, bz))
+			for bodyY := by; bodyY < by+mobBodyHeight(m.Kind); bodyY++ {
+				if !s.isAirState(w.BlockAt(bx, bodyY, bz)) {
+					return false
+				}
+			}
+			return true
 		}
 		from := world.PathNode{X: int(math.Floor(m.X)), Y: int(math.Floor(m.Y)), Z: int(math.Floor(m.Z))}
 		goal := world.PathNode{X: int(math.Floor(x)), Y: int(math.Floor(y)), Z: int(math.Floor(z))}
