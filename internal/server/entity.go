@@ -862,6 +862,9 @@ type mob struct {
 	// 供僵尸/傀儡/狼等生物间仇恨与反击使用。
 	HurtByMobID    int32
 	HurtByMobTicks int
+	// TargetName 是当前玩家目标名；同一目标仍有效时保持，避免每 tick
+	// 在多个玩家之间抖动（原版 TargetGoal 的持续性）。
+	TargetName string
 	// FireTicks 是剩余着火 tick（原版 Entity.remainingFireTicks）：> 0 时每秒
 	// 受 1 点火焰伤害、入水清零，并通过实体共享标志 bit0 同步给客户端。
 	FireTicks int
@@ -1340,6 +1343,8 @@ func (s *Server) tickMobs(players []*session) {
 			ownerAttackDist  = math.MaxFloat64
 			attackerPlayer   *session
 			attackerDistance = math.MaxFloat64
+			retained         *session
+			retainedDistance = math.MaxFloat64
 			playerDistance   = math.MaxFloat64
 		)
 		for i := range targets {
@@ -1367,6 +1372,11 @@ func (s *Server) tickMobs(players []*session) {
 				attackerPlayer = target.player
 				attackerDistance = distance
 			}
+			if m.TargetName != "" && target.player.name == m.TargetName && target.attackable &&
+				!(distance > 2 && target.invisible) {
+				retained = target.player
+				retainedDistance = distance
+			}
 			// 距离先判：大多数玩家都比当前最近目标远，能跳过效果/装备查询。
 			if distance < nearestDistance && target.attackable &&
 				!(m.Kind == mobPiglin && !m.Angry && target.wearsGoldArmor()) &&
@@ -1388,6 +1398,11 @@ func (s *Server) tickMobs(players []*session) {
 		// 仍保留效果/燃烧等前面的基础结算，并由玩家靠近后恢复。
 		if nearestPlayer != nil && playerDistance > s.mobSimulationDistance() {
 			continue
+		}
+		// 保留上一 tick 仍有效的玩家目标；攻击者/主人保护目标在下面覆盖。
+		if retained != nil && retainedDistance <= stats.followRange {
+			nearest = retained
+			nearestDistance = retainedDistance
 		}
 		// 刚被近战攻击的中立/敌对生物优先追打攻击者（原版
 		// HurtByTargetGoal）；攻击者已离开 follow range 时仍回退到最近玩家。
@@ -1588,6 +1603,11 @@ func (s *Server) tickMobs(players []*session) {
 			nearest = ownerAttacker
 			nearestDistance = ownerAttackDist
 			m.Angry = true
+		}
+		if nearest != nil {
+			m.TargetName = nearest.name
+		} else {
+			m.TargetName = ""
 		}
 		attemptedMove := false
 		moved := false
