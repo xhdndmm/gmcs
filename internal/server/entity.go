@@ -838,6 +838,8 @@ type mob struct {
 	SummonCooldown int
 	// RoarCooldown 是劫掠兽咆哮的剩余冷却。
 	RoarCooldown int
+	// LeapCooldown 是旋风人跳跃规避的剩余冷却。
+	LeapCooldown int
 	// WitherSummoned 标记凋灵是否已经在半血阶段召唤过凋灵骷髅。
 	WitherSummoned bool
 	// PandaVariant 是熊猫主基因（0 normal、1 lazy、2 worried、3 playful、
@@ -1919,6 +1921,23 @@ func (s *Server) tickMobs(players []*session) {
 				}
 				fallthrough
 			case mobBreeze:
+				// 玩家贴脸时旋风人先向上跳跃拉开距离；服务端用一次位置
+				// 上移近似原版 Breeze 的跳跃，下一 tick 由重力/地面吸附回落。
+				if nearestDistance < 3 && m.LeapCooldown <= 0 {
+					m.LeapCooldown = 40
+					dx, dz := m.X-px, m.Z-pz
+					if distance := math.Hypot(dx, dz); distance > 1e-3 {
+						m.X += dx / distance * 1.5
+						m.Z += dz / distance * 1.5
+					}
+					m.Y += 1.5
+					m.Yaw = float32(math.Atan2(-(m.X-px), m.Z-pz) * 180 / math.Pi)
+					moved = true
+					break
+				}
+				if m.LeapCooldown > 0 {
+					m.LeapCooldown--
+				}
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				if clear && nearestDistance >= 3 && nearestDistance <= 12 {
 					if m.ShootCooldown > 0 {

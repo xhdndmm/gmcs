@@ -505,3 +505,25 @@ func TestWolfAttacksOwnerTarget(t *testing.T) {
 	}
 	t.Fatalf("wolf did not attack owner's target: health %v -> %v", before, zombie.Health)
 }
+
+func TestBreezeLeapsAwayWhenClose(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "BreezeLeap")
+	instance.worldAge.Store(worldNightStart)
+	player := findSession(t, instance, "BreezeLeap")
+	px, py, pz, _, _ := player.playerPosition()
+	breeze := instance.addMob(world.DimensionOverworld, mobBreeze, px+2, py, pz)
+	if breeze == nil {
+		t.Fatal("spawn breeze failed")
+	}
+	beforeY := breeze.Y
+	instance.tick()
+	instance.entityMu.Lock()
+	afterY := breeze.Y
+	instance.entityMu.Unlock()
+	if afterY <= beforeY+1 {
+		t.Fatalf("breeze did not leap: y %v -> %v", beforeY, afterY)
+	}
+}
