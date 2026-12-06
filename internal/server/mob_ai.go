@@ -83,7 +83,16 @@ func (s *Server) tickWolfDefense(w *world.World, m *mob, owner *session, stats m
 			}
 		}
 	}
-	// 2) 否则保护主人附近的敌对生物。
+	// 2) 主人最近攻击的生物目标（OwnerHurtTargetGoal）。
+	if target == nil {
+		if id := owner.lastAttackEntityID.Load(); id != 0 && s.worldAge.Load()-owner.lastAttackAt.Load() <= 200 {
+			if attacked := s.mobs[id]; attacked != nil && !attacked.Dead && attacked.Dim == m.Dim &&
+				math.Hypot(attacked.X-m.X, attacked.Z-m.Z) <= stats.followRange {
+				target = attacked
+			}
+		}
+	}
+	// 3) 否则保护主人附近的敌对生物。
 	if target == nil {
 		target = s.nearestHostileMobNearLocked(m, ox, oz, 10)
 	}

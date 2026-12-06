@@ -1355,6 +1355,8 @@ func (s *Server) tickMobs(players []*session) {
 			ownerPlayer      *session
 			ownerAttacker    *session
 			ownerAttackDist  = math.MaxFloat64
+			ownerTarget      *session
+			ownerTargetDist  = math.MaxFloat64
 			attackerPlayer   *session
 			attackerDistance = math.MaxFloat64
 			retained         *session
@@ -1380,6 +1382,12 @@ func (s *Server) tickMobs(players []*session) {
 				s.worldAge.Load()-ownerPlayer.lastHurtAt.Load() <= 200 {
 				ownerAttacker = target.player
 				ownerAttackDist = distance
+			}
+			if m.Kind == mobWolf && m.Tamed && ownerPlayer != nil && target.attackable &&
+				target.player.entityID == ownerPlayer.lastAttackEntityID.Load() &&
+				s.worldAge.Load()-ownerPlayer.lastAttackAt.Load() <= 200 {
+				ownerTarget = target.player
+				ownerTargetDist = distance
 			}
 			if m.HurtByName != "" && target.player.name == m.HurtByName && target.attackable &&
 				!(distance > 2 && target.invisible) {
@@ -1635,6 +1643,10 @@ func (s *Server) tickMobs(players []*session) {
 		if ownerAttacker != nil && ownerAttackDist <= stats.followRange {
 			nearest = ownerAttacker
 			nearestDistance = ownerAttackDist
+			m.Angry = true
+		} else if ownerTarget != nil && ownerTargetDist <= stats.followRange {
+			nearest = ownerTarget
+			nearestDistance = ownerTargetDist
 			m.Angry = true
 		}
 		if nearest != nil {

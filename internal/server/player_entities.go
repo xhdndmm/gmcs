@@ -152,6 +152,8 @@ func (s *Server) handlePlayerAttack(attacker *session, targetID int32, px, py, p
 	if !attackPathClear(s.worldFor(attacker.dimensionID()), px, py+mobEyeHeight, pz, tx, ty+mobEyeHeight, tz) {
 		return
 	}
+	attacker.lastAttackEntityID.Store(target.entityID)
+	attacker.lastAttackAt.Store(s.worldAge.Load())
 	position := [3]float64{px, py + 1, pz}
 	held := attacker.inventory.Get(attacker.selectedHotbarSlot())
 	// 斧头命中格挡中的玩家：本次伤害被盾牌挡住，但盾牌被禁用 5 秒。

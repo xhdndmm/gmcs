@@ -474,3 +474,34 @@ func TestMobFireResistanceEffect(t *testing.T) {
 		t.Fatalf("fire resistance zombie health = %v, want %v", health, mobKinds[mobZombie].health)
 	}
 }
+
+func TestWolfAttacksOwnerTarget(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "WolfTarget")
+	player := findSession(t, instance, "WolfTarget")
+	px, py, pz, _, _ := player.playerPosition()
+	wolf := instance.addMob(world.DimensionOverworld, mobWolf, px+1, py, pz)
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, px+3, py, pz)
+	if wolf == nil || zombie == nil {
+		t.Fatal("spawn wolf/zombie failed")
+	}
+	instance.entityMu.Lock()
+	wolf.Tamed = true
+	wolf.Owner = player.name
+	instance.entityMu.Unlock()
+	player.lastAttackEntityID.Store(zombie.ID)
+	player.lastAttackAt.Store(instance.worldAge.Load())
+	before := zombie.Health
+	for i := 0; i < 40; i++ {
+		instance.tick()
+		instance.entityMu.Lock()
+		health := zombie.Health
+		instance.entityMu.Unlock()
+		if health < before {
+			return
+		}
+	}
+	t.Fatalf("wolf did not attack owner's target: health %v -> %v", before, zombie.Health)
+}

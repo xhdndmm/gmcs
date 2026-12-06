@@ -1326,6 +1326,8 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		s.entityMu.Unlock()
 		return // 受击无敌帧内：忽略。
 	}
+	player.lastAttackEntityID.Store(m.ID)
+	player.lastAttackAt.Store(s.worldAge.Load())
 	m.HurtCooldown = mobHurtCooldownTicks
 	held := player.inventory.Get(player.selectedHotbarSlot())
 	damage := playerMeleeDamage(player)
