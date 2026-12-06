@@ -421,6 +421,18 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 		}
 	}
 
+	// 紫颂：植物 0–1 个紫颂果（官方 loot table 的 set_count uniform 0..1）；
+	// 花掉落自身。
+	if name == "minecraft:chorus_plant" {
+		if s.nextRandom()%2 == 0 {
+			return []blockDropSpec{{Item: "minecraft:chorus_fruit", Count: 1}}
+		}
+		return nil
+	}
+	if name == "minecraft:chorus_flower" {
+		return []blockDropSpec{{Item: "minecraft:chorus_flower", Count: 1}}
+	}
+
 	// 树叶：剪刀或精准采集掉树叶本身；否则按原版概率表掉树苗/木棍/苹果。
 	if strings.HasSuffix(name, "_leaves") {
 		if silk || shears {

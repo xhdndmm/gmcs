@@ -76,6 +76,8 @@ var growableCropBlocks = []string{
 	"minecraft:melon_stem",
 	"minecraft:pumpkin_stem",
 	"minecraft:pitcher_crop",
+	"minecraft:chorus_flower",
+	"minecraft:sugar_cane",
 }
 
 // cocoaBlockName 是可可豆方块名。
@@ -264,6 +266,14 @@ func (s *Server) tickCropAt(key containerKey) {
 	name, hasName := s.blockNameOf(state)
 	if hasName && name == pitcherCropName {
 		s.tickPitcherAt(w, key, state)
+		return
+	}
+	if hasName && name == chorusFlowerName {
+		s.tickChorusAt(w, key, state)
+		return
+	}
+	if hasName && name == sugarCaneBlockName {
+		s.tickSugarCaneAt(w, key, state)
 		return
 	}
 	switch {
@@ -884,6 +894,9 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	}
 	if name == pitcherCropName {
 		return s.applyPitcherBoneMeal(w, dim, pos, state)
+	}
+	if name == sugarCaneBlockName {
+		return s.applySugarCaneBoneMeal(w, dim, pos, state)
 	}
 	age, ok := registry.BlockStateAge(state)
 	if !ok {

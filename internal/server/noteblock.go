@@ -15,6 +15,52 @@ import (
 
 const noteBlockName = "minecraft:note_block"
 
+func isNoteBlockState(state uint16) bool {
+	name, _, ok := registry.StateProps(state)
+	return ok && name == noteBlockName
+}
+
+// noteBlockInstrument 返回方块状态对应的 NoteBlockInstrument；未知方块回退
+// harp。表由 1.21.11 官方 BlockState.instrument() 导出。
+func (s *Server) noteBlockInstrument(state uint16) string {
+	name, ok := s.blockNameOf(state)
+	if !ok {
+		return "harp"
+	}
+	if instrument, ok := noteBlockInstruments[name]; ok {
+		return instrument
+	}
+	return "harp"
+}
+
+func nonTunableInstrument(instrument string) bool {
+	switch instrument {
+	case "zombie", "skeleton", "creeper", "dragon", "wither_skeleton", "piglin", "custom_head":
+		return true
+	}
+	return false
+}
+
+// noteBlockPlacementState 复刻 NoteBlock.getStateForPlacement：优先使用
+// 下方方块乐器；下方为 harp 时使用上方方块乐器，头部/不可调音乐器回退 harp。
+func (s *Server) noteBlockPlacementState(w *world.World, x, y, z int) (uint16, bool) {
+	below := s.noteBlockInstrument(w.BlockAt(x, y-1, z))
+	if below != "harp" {
+		return registry.BlockStateWithProps(noteBlockName, map[string]string{
+			"instrument": below, "note": "0", "powered": "false",
+		})
+	}
+	above := s.noteBlockInstrument(w.BlockAt(x, y+1, z))
+	if above != "harp" && !nonTunableInstrument(above) {
+		return registry.BlockStateWithProps(noteBlockName, map[string]string{
+			"instrument": above, "note": "0", "powered": "false",
+		})
+	}
+	return registry.BlockStateWithProps(noteBlockName, map[string]string{
+		"instrument": "harp", "note": "0", "powered": "false",
+	})
+}
+
 // tryUseNoteBlock 处理音符盒右键：note 0..24 循环，使用方块当前
 // instrument 播放 block.note_block.<instrument>，音高 2^((note-12)/12)。
 func (s *Server) tryUseNoteBlock(w *world.World, dim world.Dimension, use protocol.UseItemOn, state uint16) bool {
@@ -40,6 +86,12 @@ func (s *Server) tryUseNoteBlock(w *world.World, dim world.Dimension, use protoc
 		return false
 	}
 	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	s.playNoteBlockSound(dim, use.X, use.Y, use.Z, props, note)
+	return true
+}
+
+// playNoteBlockSound 播放音符盒音色；note 为 0–24。
+func (s *Server) playNoteBlockSound(dim world.Dimension, x, y, z int, props map[string]string, note int) {
 	instrument := props["instrument"]
 	if instrument == "" {
 		instrument = "harp"
@@ -48,11 +100,36 @@ func (s *Server) tryUseNoteBlock(w *world.World, dim world.Dimension, use protoc
 	if !ok {
 		sound, ok = registry.StaticEntryID("minecraft:sound_event", "minecraft:block.note_block.harp")
 	}
-	if ok {
-		pitch := float32(math.Pow(2, float64(note-12)/12.0))
-		packet := protocol.EncodeSoundEffect(sound, protocol.SoundCategoryBlock,
-			float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5, 1, pitch, 0)
-		s.writeToNearbyPlayers(packet, dim, float64(use.X)+0.5, float64(use.Z)+0.5, nil)
+	if !ok {
+		return
 	}
-	return true
+	pitch := float32(math.Pow(2, float64(note-12)/12.0))
+	packet := protocol.EncodeSoundEffect(sound, protocol.SoundCategoryBlock,
+		float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 1, pitch, 0)
+	s.writeToNearbyPlayers(packet, dim, float64(x)+0.5, float64(z)+0.5, nil)
+}
+
+// refreshNoteBlock 实现 NoteBlock.neighborChanged：只在上电沿播放一次，
+// powered 状态跟随邻里信号。
+func (s *Server) refreshNoteBlock(w *world.World, pos [3]int, state uint16) {
+	name, props, ok := registry.StateProps(state)
+	if !ok || name != noteBlockName {
+		return
+	}
+	powered := props["powered"] == "true"
+	signal := s.bestNeighborSignal(w, pos) > 0
+	if signal == powered {
+		return
+	}
+	next := cloneProps(props)
+	next["powered"] = boolString(signal)
+	nextState, ok := registry.BlockStateWithProps(noteBlockName, next)
+	if !ok || !w.SetBlock(pos[0], pos[1], pos[2], nextState) {
+		return
+	}
+	s.broadcastBlockUpdate(w.Dimension(), pos[0], pos[1], pos[2], int32(nextState))
+	if signal {
+		note, _ := strconv.Atoi(props["note"])
+		s.playNoteBlockSound(w.Dimension(), pos[0], pos[1], pos[2], props, note)
+	}
 }

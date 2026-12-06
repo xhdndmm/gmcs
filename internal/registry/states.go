@@ -263,6 +263,8 @@ var cropAges = map[string]cropAgeInfo{
 	"minecraft:pumpkin_stem":     {7, 1},
 	"minecraft:cocoa":            {2, 4},
 	"minecraft:pitcher_crop":     {4, 2},
+	"minecraft:chorus_flower":    {5, 1},
+	"minecraft:sugar_cane":       {15, 1},
 }
 
 // BlockStateRangeOf 返回状态所属方块的连续状态 ID 区间。

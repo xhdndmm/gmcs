@@ -42,6 +42,8 @@ var propStateBlocks = []string{
 	"minecraft:campfire",
 	"minecraft:candle",
 	"minecraft:composter",
+	"minecraft:chorus_flower",
+	"minecraft:chorus_plant",
 	"minecraft:copper_bulb",
 	"minecraft:lightning_rod",
 	"minecraft:exposed_lightning_rod",

@@ -325,6 +325,10 @@ func (s *Server) finishBreakBlock(player *session, held item.Stack, dim world.Di
 	s.removeDoorPair(w, dim, x, y, z, state)
 	// 床：同步移除另一半。
 	s.removeBedPair(w, dim, x, y, z, state)
+	// 紫颂植物/花：破坏连通的整株结构，避免悬浮方块。
+	if isChorusState(state) {
+		s.removeChorusConnected(w, dim, x, y, z)
+	}
 	// 上方的重力方块失去支撑，转为 falling_block。
 	s.tryStartFallingAt(w, dim, x, y+1, z)
 	return true, false
