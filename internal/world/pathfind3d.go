@@ -21,11 +21,14 @@ type Path3DLimits struct {
 	MaxRange int
 	// AllowVertical 允许直接上下移动（游泳/飞行）；false 时只允许水平移动。
 	AllowVertical bool
+	// MaxStepUp/MaxFall 限制相邻节点的垂直落差（地面行走用）。
+	MaxStepUp int
+	MaxFall   int
 }
 
 // DefaultPath3DLimits 返回常用限制（768 节点、48 格、允许垂直移动）。
 func DefaultPath3DLimits() Path3DLimits {
-	return Path3DLimits{MaxNodes: 768, MaxRange: 48, AllowVertical: true}
+	return Path3DLimits{MaxNodes: 768, MaxRange: 48, AllowVertical: true, MaxStepUp: 1, MaxFall: 3}
 }
 
 type path3DInfo struct {
@@ -110,6 +113,12 @@ func FindPath3D(grid Path3DGrid, from, goal PathNode, limits Path3DLimits) []Pat
 	if limits.MaxRange <= 0 {
 		limits.MaxRange = 48
 	}
+	if limits.MaxStepUp <= 0 {
+		limits.MaxStepUp = 1
+	}
+	if limits.MaxFall <= 0 {
+		limits.MaxFall = 3
+	}
 	if path3DChebyshev(from, goal) > limits.MaxRange {
 		return nil
 	}
@@ -157,6 +166,9 @@ func FindPath3D(grid Path3DGrid, from, goal PathNode, limits Path3DLimits) []Pat
 						continue
 					}
 					next := PathNode{X: item.node.X + dx, Y: item.node.Y + dy, Z: item.node.Z + dz}
+					if dy > limits.MaxStepUp || dy < -limits.MaxFall {
+						continue
+					}
 					if !grid(next.X, next.Y, next.Z) {
 						continue
 					}

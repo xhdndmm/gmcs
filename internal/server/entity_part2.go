@@ -68,6 +68,21 @@ func (s *Server) mobPathGrid(w *world.World, m *mob) world.PathGrid {
 	}
 }
 
+// mobGround3DGrid 是地面生物的 3D 脚部网格：下方有固体支撑，脚部与头部
+// 为空气。用于地表 A* 失败时尝试洞穴/多层地形。
+func (s *Server) mobGround3DGrid(w *world.World) world.Path3DGrid {
+	return func(x, y, z int) bool {
+		if y <= world.WorldMinY || y >= world.WorldMinY+world.WorldHeight-1 {
+			return false
+		}
+		below := w.BlockAt(x, y-1, z)
+		if below == world.AirBlock || isWaterState(below) || isLavaState(below) {
+			return false
+		}
+		return s.isAirState(w.BlockAt(x, y, z)) && s.isAirState(w.BlockAt(x, y+1, z))
+	}
+}
+
 // navigateMob 让生物朝目标位置移动一步：开阔地形直接直线移动（与旧行为
 // 一致且无需寻路开销），直线受阻时计算并沿 A* 路径行走（绕障、上跳 1 格、
 // 下落 ≤3 格）。有路径时只沿路径走（否则障碍边缘的直线回退会造成振荡）。
@@ -82,6 +97,14 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 		if math.Abs(m.PathGoalX-targetX) > 2 || math.Abs(m.PathGoalZ-targetZ) > 2 {
 			m.Path = nil
 			m.PathStep = 0
+			m.Path3D = false
+		} else if m.Path3D {
+			if s.followMobPath3D(w, m, speed) {
+				return true
+			}
+			m.Path = nil
+			m.PathStep = 0
+			m.Path3D = false
 		} else if s.followMobPath(w, m, speed) {
 			return true
 		} else {
@@ -102,8 +125,20 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 	goal := world.PathNode{X: int(math.Floor(targetX)), Y: int(math.Floor(targetY + 0.5)), Z: int(math.Floor(targetZ))}
 	limits := world.DefaultPathLimits()
 	limits.MaxStepUp += mobJumpBoostLevel(m)
+	m.Path3D = false
 	m.Path = world.FindPath(s.mobPathGrid(w, m), from, goal, limits)
 	m.PathStep = 0
+	if len(m.Path) == 0 && math.Abs(targetY-m.Y) > 1.5 {
+		// 地表路径失败且目标有明显高度差：尝试洞穴/多层地面 3D 路径。
+		limits3D := world.DefaultPath3DLimits()
+		limits3D.MaxNodes = 256
+		limits3D.MaxRange = 32
+		limits3D.MaxStepUp = 1
+		limits3D.MaxFall = 3
+		m.Path = world.FindPath3D(s.mobGround3DGrid(w), from, goal, limits3D)
+		m.PathStep = 0
+		m.Path3D = len(m.Path) > 0
+	}
 	if len(m.Path) == 0 {
 		m.Path = nil
 		return false
@@ -231,13 +266,38 @@ func (s *Server) followMobPath3D(w *world.World, m *mob, speed float64) bool {
 		}
 		step := min(speed, distance)
 		nx, ny, nz := m.X+dx/distance*step, m.Y+dy/distance*step, m.Z+dz/distance*step
-		if !s.waterBodyAt(w, nx, ny, nz) {
-			m.Path = nil
-			m.PathStep = 0
-			m.Path3D = false
-			return false
+		stats := mobKinds[m.Kind]
+		switch {
+		case stats.aquatic:
+			if !s.waterBodyAt(w, nx, ny, nz) {
+				m.Path = nil
+				m.PathStep = 0
+				m.Path3D = false
+				return false
+			}
+			m.X, m.Y, m.Z = nx, ny, nz
+		case stats.flying:
+			if !s.isAirState(w.BlockAt(int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz)))) {
+				m.Path = nil
+				m.PathStep = 0
+				m.Path3D = false
+				return false
+			}
+			m.X, m.Y, m.Z = nx, ny, nz
+		default:
+			if !s.tryMoveMob(w, m, centerX, centerZ) {
+				m.Path = nil
+				m.PathStep = 0
+				m.Path3D = false
+				return false
+			}
+			if math.Abs(m.Y-centerY) > 1.1 {
+				m.Path = nil
+				m.PathStep = 0
+				m.Path3D = false
+				return false
+			}
 		}
-		m.X, m.Y, m.Z = nx, ny, nz
 		m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
 		return true
 	}
