@@ -338,3 +338,89 @@ vancmp -mca endfresh/world/DIM1/region/r.0.0.mca \
 
 差异集中在中心岛 end_stone 形状、黑曜石柱/平台和传送门平台；当前不能
 标记完整末地生成完成。
+
+## 10. 2048×2048 三维差异分类（2026-12-07）
+
+官方参考使用 1.21.11 服务端分段 forceload 生成（整块 2048×2048 全量
+forceload 在 6 GiB 堆下 OOM）：
+
+```text
+bigseg/world
+seed 4321
+3 维度
+每维度 23,716 个已保存区块
+```
+
+由于 gmcs 全量逐区块生成 49,152 个区块成本过高，本次按四个象限各取
+8×8 区块（每维度 256 区块）做差异分类；以下不是全量 2048×2048 总和。
+
+采样窗口：
+
+```text
+区块 (0..7,0..7)
+区块 (32..39,32..39)
+区块 (64..71,64..71)
+区块 (96..103,96..103)
+```
+
+采样残差：
+
+| 维度 | 0 | 32 | 64 | 96 |
+| --- | ---: | ---: | ---: | ---: |
+| 主世界 | 42,661 | 76,125 | 40,627 | 153,392 |
+| 下界 | 1,402,673 | 888,504 | 873,397 | 525,820 |
+| 末地 | 183,050 | 640 | 74,340 | 472,721 |
+
+主世界主要类别：
+
+```text
+air -> oak_leaves              23,580
+deepslate -> moss_block        17,730
+oak_leaves -> air              10,547
+tall_seagrass -> water          9,240
+stone -> moss_block             8,368
+jungle_leaves -> air            7,231
+deepslate -> clay               7,099
+water -> air                    6,987
+cave_air -> deepslate           6,658
+clay -> deepslate               6,302
+vine -> air                     6,232
+```
+
+下界主要类别：
+
+```text
+air -> netherrack             968,945
+netherrack -> air             761,308
+basalt -> netherrack          428,773
+basalt -> air                 236,528
+netherrack -> lava            159,603
+bedrock -> netherrack         130,464
+cave_air -> netherrack        118,747
+lava -> netherrack            112,955
+netherrack -> bedrock          62,542
+```
+
+末地主要类别：
+
+```text
+end_stone -> air              634,135
+air -> end_stone               84,808
+obsidian -> air                 4,595
+obsidian -> end_stone           3,668
+chorus_plant -> air             1,864
+air -> obsidian                 1,280
+```
+
+方向：
+
+```text
+主世界：树木/树叶跨区块合并、藤蔓/地表植被、海洋 seagrass/kelp、
+        深层 moss/clay 地物
+下界：密度/洞穴与表面规则整体不一致，次之为 basalt/blackstone 表面、
+        基岩层与熔岩
+末地：中心/外岛 end_stone 密度形状，其次是黑曜石柱/平台与紫颂植物
+```
+
+结论：三维差异不是单一结构问题，主世界主要是地物顺序/跨区块写入；
+下界是地形密度和表面系统；末地是 island density 与平台结构。
