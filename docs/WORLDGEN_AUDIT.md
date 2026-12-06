@@ -213,3 +213,42 @@ bell 仍精确位于官方 `(-2172,73,1170)`。
 | 村庄 16 区块 | 10,466 |
 
 本轮只确认了纯地形/雕刻器与远区内部；森林、村庄和边界比较器仍未完成。
+
+## 7. 128×128 完整主世界残差（2026-12-07）
+
+参考：`ref128/world128`，种子 4321，`generate_features=1`。窗口取
+区块 `0..7 × 0..7`，即 128×128 方块：
+
+```bash
+vancmp -mca ref128/world128/region/r.0.0.mca -seed 4321 -limit 64 \
+  -cx-min 0 -cx-max 7 -cz-min 0 -cz-max 7 \
+  -features=true -structures=true
+```
+
+当前结果：
+
+```text
+45,274 / 6,291,456
+```
+
+目标：
+
+```text
+≤ 500 / 6,291,456
+```
+
+纯地形（`features=false -carvers=false -structures=false`）不是该参考的
+有效比较方式，因为参考包含完整地物；它得到 351,674，不代表 gmcs 基础
+地形错误。
+
+主要差异来源：
+
+```text
+海洋 seagrass/kelp/tall_seagrass/bubble_column 位置与数量
+amethyst_geode 位置/随机流（单区块即可差 3,000+ 方块）
+ore vein 旋转与矿石边缘
+feature 执行顺序/跨区块写入合并
+```
+
+当前不能声称 128×128 完整主世界已达到 500 方块以内；以上数字是当前
+可复现的失败基线，后续应按差异类别拆分修复。
