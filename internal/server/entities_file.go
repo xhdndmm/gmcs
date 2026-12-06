@@ -45,11 +45,23 @@ func (s *Server) entityFilePath(dim world.Dimension) string {
 }
 
 type entityFile struct {
-	Mobs     []mobRecord     `json:"mobs"`
-	Items    []itemRecord    `json:"items,omitempty"`
-	Arrows   []arrowRecord   `json:"arrows,omitempty"`
-	XPOrbs   []xpOrbRecord   `json:"xp_orbs,omitempty"`
-	Vehicles []vehicleRecord `json:"vehicles,omitempty"`
+	Mobs     []mobRecord          `json:"mobs"`
+	Items    []itemRecord         `json:"items,omitempty"`
+	Arrows   []arrowRecord        `json:"arrows,omitempty"`
+	XPOrbs   []xpOrbRecord        `json:"xp_orbs,omitempty"`
+	Vehicles []vehicleRecord      `json:"vehicles,omitempty"`
+	Falling  []fallingBlockRecord `json:"falling_blocks,omitempty"`
+}
+
+// fallingBlockRecord 是一条持久化的下落实体。
+type fallingBlockRecord struct {
+	Block    string  `json:"block"`
+	UUID     string  `json:"uuid"`
+	X        float64 `json:"x"`
+	Y        float64 `json:"y"`
+	Z        float64 `json:"z"`
+	VelY     float64 `json:"velY,omitempty"`
+	AgeTicks int     `json:"age_ticks,omitempty"`
 }
 
 // vehicleRecord 是一条持久化的船/矿车。Storage 只对箱子船/箱子矿车有值。
@@ -330,6 +342,7 @@ func (s *Server) saveEntities() error {
 		arrows   []arrowRecord
 		xpOrbs   []xpOrbRecord
 		vehicles []vehicleRecord
+		falling  []fallingBlockRecord
 	}
 	files := make(map[world.Dimension]*dimFile, 3)
 	get := func(dim world.Dimension) *dimFile {
@@ -429,6 +442,20 @@ func (s *Server) saveEntities() error {
 			AgeTicks: o.AgeTicks,
 		})
 	}
+	for _, f := range s.fallingBlocks {
+		if f == nil {
+			continue
+		}
+		name, ok := s.blockNameOf(f.State)
+		if !ok {
+			continue
+		}
+		file := get(f.Dim)
+		file.falling = append(file.falling, fallingBlockRecord{
+			Block: name, UUID: hex.EncodeToString(f.UUID[:]),
+			X: f.X, Y: f.Y, Z: f.Z, VelY: f.VelY, AgeTicks: f.Age,
+		})
+	}
 	for _, v := range s.vehicles {
 		if v == nil {
 			continue
@@ -463,7 +490,7 @@ func (s *Server) saveEntities() error {
 
 	var firstErr error
 	for _, file := range files {
-		content, err := json.MarshalIndent(entityFile{Mobs: file.mobs, Items: file.items, Arrows: file.arrows, XPOrbs: file.xpOrbs, Vehicles: file.vehicles}, "", "  ")
+		content, err := json.MarshalIndent(entityFile{Mobs: file.mobs, Items: file.items, Arrows: file.arrows, XPOrbs: file.xpOrbs, Vehicles: file.vehicles, Falling: file.falling}, "", "  ")
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -515,6 +542,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	restoredArrows := 0
 	restoredOrbs := 0
 	restoredVehicles := 0
+	restoredFalling := 0
 	s.entityMu.Lock()
 	for _, record := range file.Mobs {
 		kind, ok := kindByName[record.Type]
@@ -751,6 +779,34 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		s.vehicles[v.ID] = v
 		restoredVehicles++
 	}
+	for _, record := range file.Falling {
+		if s.fallingTypeID == 0 || !fallingBlockNames[record.Block] {
+			slog.Warn("跳过不支持的下落方块", "block", record.Block)
+			continue
+		}
+		if !validStoredPosition(record.X, record.Y, record.Z) {
+			slog.Warn("跳过坐标无效的下落方块记录", "block", record.Block)
+			continue
+		}
+		state, ok := registry.BlockStateIDs[record.Block]
+		if !ok {
+			slog.Warn("下落方块状态缺失，跳过", "block", record.Block)
+			continue
+		}
+		uuid, uuidErr := parseMobUUID(record.UUID)
+		if uuidErr != nil {
+			slog.Warn("下落方块 UUID 无效，重新生成", "uuid", record.UUID, "error", uuidErr)
+			uuid = newEntityUUID()
+		}
+		f := &fallingBlock{
+			ID: s.entityIDs.Add(1), UUID: uuid, Dim: dim, State: state,
+			X: record.X, Y: record.Y, Z: record.Z,
+			VelY: storedVelocity(record.VelY),
+			Age:  clampStoredInt(record.AgeTicks, 0, 600),
+		}
+		s.fallingBlocks[f.ID] = f
+		restoredFalling++
+	}
 	if s.xpOrbsEnabled {
 		for _, record := range file.XPOrbs {
 			if !validStoredPosition(record.X, record.Y, record.Z) {
@@ -803,6 +859,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	}
 	if restoredVehicles > 0 {
 		slog.Info("restored vehicles from disk", "dimension", dim, "count", restoredVehicles)
+	}
+	if restoredFalling > 0 {
+		slog.Info("restored falling blocks from disk", "dimension", dim, "count", restoredFalling)
 	}
 	return nil
 }
