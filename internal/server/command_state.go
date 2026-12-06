@@ -23,9 +23,10 @@ const commandStateFileName = "command_state.json"
 var commandStateSaveMu sync.Mutex
 
 type diskCommandObjective struct {
-	Name     string `json:"name"`
-	Criteria string `json:"criteria"`
-	Display  string `json:"display"`
+	Name       string `json:"name"`
+	Criteria   string `json:"criteria"`
+	Display    string `json:"display"`
+	RenderType int32  `json:"render_type,omitempty"`
 }
 
 type diskCommandTeam struct {
@@ -68,7 +69,8 @@ func (s *Server) saveCommandState() error {
 			continue
 		}
 		disk.Objectives = append(disk.Objectives, diskCommandObjective{
-			Name: objective.name, Criteria: objective.criteria, Display: objective.display,
+			Name: objective.name, Criteria: objective.criteria,
+			Display: objective.display, RenderType: objective.renderType,
 		})
 	}
 	for objective, scores := range s.scores {
@@ -170,7 +172,8 @@ func (s *Server) loadCommandState() error {
 			continue
 		}
 		s.objectives[objective.Name] = &scoreboardObjective{
-			name: objective.Name, criteria: objective.Criteria, display: objective.Display,
+			name: objective.Name, criteria: objective.Criteria,
+			display: objective.Display, renderType: objective.RenderType,
 		}
 	}
 	for objective, scores := range disk.Scores {

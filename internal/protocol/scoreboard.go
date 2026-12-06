@@ -17,6 +17,23 @@ const (
 	ScoreboardSlotList      = 0
 	ScoreboardSlotSidebar   = 1
 	ScoreboardSlotBelowName = 2
+	// 3..18 是 sidebar.team.<color>，顺序为 ChatFormatting 颜色顺序。
+	ScoreboardSlotTeamBlack       = 3
+	ScoreboardSlotTeamDarkBlue    = 4
+	ScoreboardSlotTeamDarkGreen   = 5
+	ScoreboardSlotTeamDarkAqua    = 6
+	ScoreboardSlotTeamDarkRed     = 7
+	ScoreboardSlotTeamDarkPurple  = 8
+	ScoreboardSlotTeamGold        = 9
+	ScoreboardSlotTeamGray        = 10
+	ScoreboardSlotTeamDarkGray    = 11
+	ScoreboardSlotTeamBlue        = 12
+	ScoreboardSlotTeamGreen       = 13
+	ScoreboardSlotTeamAqua        = 14
+	ScoreboardSlotTeamRed         = 15
+	ScoreboardSlotTeamLightPurple = 16
+	ScoreboardSlotTeamYellow      = 17
+	ScoreboardSlotTeamWhite       = 18
 
 	// Objective method：0 add、1 remove、2 change。
 	ObjectiveMethodAdd    = 0
@@ -29,15 +46,20 @@ func appendProtocolString(dst []byte, value string) []byte {
 	return append(dst, value...)
 }
 
-// EncodeSetObjective 编码 Set Objective。渲染类型固定为 integer；
-// 可选 number format 为首选格式，客户端在缺失时使用默认格式。
+// EncodeSetObjective 编码 Set Objective，渲染类型固定为 integer。
 func EncodeSetObjective(name, display string, method byte) []byte {
+	return EncodeSetObjectiveWithRenderType(name, display, method, 0)
+}
+
+// EncodeSetObjectiveWithRenderType 编码 Set Objective。renderType 0=integer、
+// 1=hearts；可选 number format 为首选格式，客户端在缺失时使用默认格式。
+func EncodeSetObjectiveWithRenderType(name, display string, method byte, renderType int32) []byte {
 	packet := AppendVarInt(nil, int32(PlayPacketIDSetObjective))
 	packet = appendProtocolString(packet, name)
 	packet = append(packet, method)
 	if method == ObjectiveMethodAdd || method == ObjectiveMethodChange {
 		packet = AppendNBTString(packet, display)
-		packet = AppendVarInt(packet, 0)   // RenderType.integer
+		packet = AppendVarInt(packet, renderType)
 		packet = AppendBool(packet, false) // Optional number format
 	}
 	return packet

@@ -1373,6 +1373,13 @@
 - [x] **`/data` 方块写路径**：`merge|modify|remove block` 支持容器 `Items`
       （set/append/merge、`Slot`/`id`/`count`）与 `LootTable`；实体路径继续
       支持 Tags/Health/FoodLevel/Saturation。测试：`TestDataBlockMutation`。
+- [x] **记分项 modify 与队伍侧栏**：`/scoreboard objectives modify <obj>
+      displayname|rendertype <value>`；`sidebar.team.<color>` 映射到官方
+      DisplaySlot 3..18，并与 `command_state.json` 持久化。测试：
+      `TestScoreboardObjectiveModifyAndTeamSlot`、`TestSetObjectiveRenderType`。
+- [x] **`/save-all` 完整性**：除区块外同时保存 players.json、entities.json、
+      maps.json、command_state.json 与 level.json；测试
+      `TestSaveAllPersistsPlayerData`。
 - [x] **队伍系统**：`/team add|remove|empty|join|leave|list|modify`，
       支持 displayName/color/friendlyFire/seeFriendlyInvisibles/
       nametagVisibility/deathMessageVisibility/collisionRule/prefix/suffix；
@@ -1417,8 +1424,8 @@
   残差在 FancyTrunkPlacer 挂点修正前为 **11,927 / 1,572,864**、修正后为
   **12,026 / 1,572,864**；不能与历史 4,399 的数字混用。该残差说明区域级
   feature 合并顺序仍是主要差异，单点几何修正不足以让它归零。
-- [x] 全量 `go test -race -count=1 ./...` 通过（server 380.3 s、world 20.8 s、
-  world/vanilla 199.4 s，0 个 data race）；`go vet ./...`、`gofmt`、
+- [x] 全量 `go test -race -count=1 ./...` 通过（server 378.1 s、world 20.6 s、
+  world/vanilla 199.3 s，0 个 data race）；`go vet ./...`、`gofmt`、
   `scripts/check_docs_links.py` 通过。
 - 未验证：真实客户端渲染、2 小时 soak、100 次重连仍未执行；森林/村庄结构
   残差未收敛到 0。

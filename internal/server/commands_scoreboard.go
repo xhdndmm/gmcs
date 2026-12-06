@@ -14,9 +14,10 @@ import (
 )
 
 type scoreboardObjective struct {
-	name     string
-	criteria string
-	display  string
+	name       string
+	criteria   string
+	display    string
+	renderType int32
 }
 
 // handleScoreboardCommand 实现常用的 /scoreboard 子集：
@@ -70,7 +71,7 @@ func (s *Server) handleScoreboardObjectives(player *session, fields []string) {
 		}
 		s.objectives[name] = &scoreboardObjective{name: name, criteria: criteria, display: display}
 		s.scoreboardMu.Unlock()
-		s.broadcastScoreboard(protocol.EncodeSetObjective(name, display, protocol.ObjectiveMethodAdd))
+		s.broadcastScoreboard(protocol.EncodeSetObjectiveWithRenderType(name, display, protocol.ObjectiveMethodAdd, 0))
 		player.tryWrite(protocol.EncodeSystemChat("已添加记分项 " + name + "（" + criteria + "）"))
 	case "remove":
 		if len(fields) != 2 {
@@ -94,6 +95,8 @@ func (s *Server) handleScoreboardObjectives(player *session, fields []string) {
 		}
 		s.broadcastScoreboard(protocol.EncodeSetObjective(name, "", protocol.ObjectiveMethodRemove))
 		player.tryWrite(protocol.EncodeSystemChat("已移除记分项 " + name))
+	case "modify":
+		s.handleScoreboardObjectiveModify(player, fields[1:])
 	case "setdisplay":
 		if len(fields) < 2 || len(fields) > 3 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard objectives setdisplay <list|sidebar|below_name> [记分项]"))
@@ -150,6 +153,50 @@ func (s *Server) handleScoreboardObjectives(player *session, fields []string) {
 	default:
 		player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard objectives add|remove|list"))
 	}
+}
+
+func (s *Server) handleScoreboardObjectiveModify(player *session, fields []string) {
+	if len(fields) < 3 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard objectives modify <记分项> displayname|rendertype <值>"))
+		return
+	}
+	name, option := fields[0], strings.ToLower(fields[1])
+	value := strings.Trim(strings.Join(fields[2:], " "), `"'`)
+	s.scoreboardMu.Lock()
+	objective := s.objectives[name]
+	if objective == nil {
+		s.scoreboardMu.Unlock()
+		player.tryWrite(protocol.EncodeSystemChat("未知记分项：" + name))
+		return
+	}
+	switch option {
+	case "displayname":
+		if value == "" {
+			s.scoreboardMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat("显示名不能为空。"))
+			return
+		}
+		objective.display = value
+	case "rendertype":
+		switch strings.ToLower(value) {
+		case "integer":
+			objective.renderType = 0
+		case "hearts":
+			objective.renderType = 1
+		default:
+			s.scoreboardMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat("未知渲染类型：" + value))
+			return
+		}
+	default:
+		s.scoreboardMu.Unlock()
+		player.tryWrite(protocol.EncodeSystemChat("未知记分项选项：" + option))
+		return
+	}
+	display, renderType := objective.display, objective.renderType
+	s.scoreboardMu.Unlock()
+	s.broadcastScoreboard(protocol.EncodeSetObjectiveWithRenderType(name, display, protocol.ObjectiveMethodChange, renderType))
+	player.tryWrite(protocol.EncodeSystemChat("已修改记分项 " + name + " 的 " + option))
 }
 
 func (s *Server) handleScoreboardPlayers(player *session, source commandSource, fields []string) {

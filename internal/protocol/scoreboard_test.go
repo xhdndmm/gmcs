@@ -20,3 +20,28 @@ func TestScoreboardPackets(t *testing.T) {
 		t.Fatalf("reset packet id = %#x", id)
 	}
 }
+
+func TestSetObjectiveRenderType(t *testing.T) {
+	packet := EncodeSetObjectiveWithRenderType("points", "Points", ObjectiveMethodAdd, 1)
+	_, offset, err := DecodeVarInt(packet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, next, err := readStringAt(packet, offset); err != nil {
+		t.Fatal(err)
+	} else {
+		offset = next
+	}
+	if packet[offset] != ObjectiveMethodAdd {
+		t.Fatalf("method = %d", packet[offset])
+	}
+	offset++
+	offset, err = SkipNBT(packet, offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderType, _, err := DecodeVarInt(packet[offset:])
+	if err != nil || renderType != 1 {
+		t.Fatalf("render type = %d, err=%v", renderType, err)
+	}
+}

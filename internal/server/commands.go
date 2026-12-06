@@ -1137,6 +1137,20 @@ func (s *Server) saveAllWorlds() error {
 	if err := s.saveMaps(); err != nil && firstErr == nil {
 		firstErr = err
 	}
+	if err := s.saveCommandState(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	if err := s.saveLevelState(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	if err := s.saveAllPlayerData(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	if s.mobsEnabled || s.itemsEnabled {
+		if err := s.saveEntities(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 	return firstErr
 }
 
@@ -1175,10 +1189,10 @@ var commandDescriptions = map[string]string{
 	"data":       "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",
 	"locate":     "/locate biome <群系> — 查找附近群系",
 	"tag":        "/tag <目标> add|remove|list [标签] — 管理实体标签",
-	"scoreboard": "/scoreboard objectives add|remove|list|setdisplay ... 或 /scoreboard players set|add|remove|operation|get|reset|list ... — 管理记分项与分数",
+	"scoreboard": "/scoreboard objectives add|remove|modify|list|setdisplay ... 或 /scoreboard players ... — 管理记分项、显示槽与分数",
 	"team":       "/team add|remove|empty|join|leave|list|modify ... — 管理队伍、名字颜色与友伤",
 	"clear":      "/clear [目标] [物品|*] [最大数量] — 清空物品栏或指定物品（支持选择器）",
-	"save-all":   "/save-all — 立即保存全部世界",
+	"save-all":   "/save-all — 立即保存世界、玩家、实体、地图与命令状态",
 }
 
 // helpText 生成 /help 的帮助文本（只列出玩家有权限使用的命令）。
@@ -1303,10 +1317,13 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		if current == 1 {
 			switch strings.ToLower(args[0]) {
 			case "objectives":
-				return word("add", "remove", "list", "setdisplay")
+				return word("add", "remove", "modify", "list", "setdisplay")
 			case "players":
 				return word("set", "add", "remove", "operation", "get", "reset", "list")
 			}
+		}
+		if current == 2 && strings.EqualFold(args[0], "objectives") && strings.EqualFold(args[1], "modify") {
+			return word("displayname", "rendertype")
 		}
 	case "tag":
 		if current == 0 {
