@@ -1,0 +1,37 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"testing"
+
+	"gmcs/internal/config"
+)
+
+// TestWorldBorderCommand 验证 /worldborder set/add/center/get 的运行时状态。
+func TestWorldBorderCommand(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"BorderOp"}
+	instance, conn := joinServer(t, cfg, "BorderOp")
+	defer conn.Close()
+	processBarrier(t, conn)
+
+	sendChatCommand(t, conn, "/worldborder set 100")
+	expectSystemChat(t, conn, "世界边界尺寸已设置为 100.00")
+	if !instance.insideBorder(50, 50) || instance.insideBorder(50.01, 0) {
+		t.Fatal("size 100 border bounds incorrect")
+	}
+	sendChatCommand(t, conn, "/worldborder center 1000 0")
+	expectSystemChat(t, conn, "世界边界中心已设置为 (1000.00, 0.00)")
+	if !instance.insideBorder(1050, 0) || instance.insideBorder(1050.01, 0) {
+		t.Fatal("centered border bounds incorrect")
+	}
+	sendChatCommand(t, conn, "/worldborder add 20")
+	expectSystemChat(t, conn, "世界边界尺寸已设置为 120.00")
+	sendChatCommand(t, conn, "/worldborder get")
+	expectSystemChat(t, conn, "世界边界：中心 (1000.00, 0.00)，尺寸 120.00")
+}

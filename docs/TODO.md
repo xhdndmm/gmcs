@@ -1835,8 +1835,9 @@ vancmp 参数：
 - [x] 出生点保护：`spawn_protection_radius`、非 OP 破坏/放置拦截与 OP 豁免
       （冒险模式 mayBuild 的完整物品组件语义仍待）。
 - [~] 世界边界、旁观模式、难度锁定等边角行为：`/difficulty` 运行时切换、
-      Change Difficulty 广播与 `level.json` 持久化已接入；世界边界动态
-      修改、旁观模式与难度锁定界面仍待。
+      Change Difficulty 广播与 `level.json` 持久化已接入；`/worldborder
+      get|set|add|center`、边界包广播和持久化已接入；边界伤害/警告、
+      旁观模式与难度锁定界面仍待。
 
 ##### P3-2 性能与内存
 

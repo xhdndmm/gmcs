@@ -85,10 +85,10 @@ func (s *session) runPlay() {
 		protocol.EncodeSetDefaultSpawnPosition(dim.Name(),
 			int(math.Floor(spawnX)), int(math.Floor(spawnY)), int(math.Floor(spawnZ)), 0, 0),
 	}
-	if s.server.borderHalfSize > 0 {
-		// 世界边界（正方形，以 0,0 为中心；警告距离 5 格、警告时间 15 秒）。
-		size := s.server.borderHalfSize * 2
-		packets = append(packets, protocol.EncodeInitializeWorldBorder(0, 0, size, size, 0, 29999984, 5, 15))
+	if centerX, centerZ, half := s.server.worldBorderSnapshot(); half > 0 {
+		// 世界边界（正方形；警告距离 5 格、警告时间 15 秒）。
+		size := half * 2
+		packets = append(packets, protocol.EncodeInitializeWorldBorder(centerX, centerZ, size, size, 0, 29999984, 5, 15))
 	}
 	centerX := int(math.Floor(x)) >> 4
 	centerZ := int(math.Floor(z)) >> 4

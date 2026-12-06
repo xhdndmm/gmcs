@@ -39,6 +39,10 @@ type levelState struct {
 	GameRules map[string]json.RawMessage `json:"gamerules,omitempty"`
 	// Difficulty 是运行时难度（0–3）；缺省时保留 server.properties 配置。
 	Difficulty *int `json:"difficulty,omitempty"`
+	// 世界边界运行时状态；缺省时保留 server.properties 配置。
+	BorderCenterX *float64 `json:"border_center_x,omitempty"`
+	BorderCenterZ *float64 `json:"border_center_z,omitempty"`
+	BorderSize    *float64 `json:"border_size,omitempty"`
 }
 
 // levelSaveMu 串行化 level.json 的写入（自动保存 goroutine 与关闭路径并发）。
@@ -102,6 +106,18 @@ func (s *Server) loadLevelState() error {
 	if state.Difficulty != nil && *state.Difficulty >= 0 && *state.Difficulty <= 3 {
 		s.difficulty.Store(uint32(*state.Difficulty))
 	}
+	if state.BorderSize != nil && *state.BorderSize >= 0 {
+		cx, cz := 0.0, 0.0
+		if state.BorderCenterX != nil && finiteFloat(*state.BorderCenterX) {
+			cx = *state.BorderCenterX
+		}
+		if state.BorderCenterZ != nil && finiteFloat(*state.BorderCenterZ) {
+			cz = *state.BorderCenterZ
+		}
+		s.borderMu.Lock()
+		s.borderCenterX, s.borderCenterZ, s.borderHalfSize = cx, cz, *state.BorderSize/2
+		s.borderMu.Unlock()
+	}
 	if err := s.rules.load(state.GameRules); err != nil {
 		return fmt.Errorf("恢复游戏规则：%w", err)
 	}
@@ -121,7 +137,10 @@ func boolLevel(value bool) float32 {
 // saveLevelState 原子写入主世界级别状态（世界时间与天气）。
 func (s *Server) saveLevelState() error {
 	difficulty := int(s.difficultyID())
-	state := levelState{WorldSeed: s.config.WorldSeed, WorldAge: s.worldAge.Load(), GameRules: s.rules.raw(), Difficulty: &difficulty}
+	borderX, borderZ, borderHalf := s.worldBorderSnapshot()
+	borderSize := borderHalf * 2
+	state := levelState{WorldSeed: s.config.WorldSeed, WorldAge: s.worldAge.Load(), GameRules: s.rules.raw(), Difficulty: &difficulty,
+		BorderCenterX: &borderX, BorderCenterZ: &borderZ, BorderSize: &borderSize}
 	s.weatherMu.Lock()
 	state.Raining = s.weather.raining
 	state.Thundering = s.weather.thundering

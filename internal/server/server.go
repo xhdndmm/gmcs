@@ -158,7 +158,10 @@ type Server struct {
 	playerAutosaveInterval time.Duration
 
 	// 出生点（世界坐标，脚部位置）；按维度惰性计算。
-	// borderHalfSize 是世界边界的半边长（方块）；0 表示未启用边界。
+	// 世界边界：中心、半边长与读写锁；0 表示未启用边界。
+	borderMu       sync.RWMutex
+	borderCenterX  float64
+	borderCenterZ  float64
 	borderHalfSize float64
 	// defaultGameMode 是新玩家的游戏模式。
 	defaultGameMode uint8
@@ -535,7 +538,8 @@ func (s *Server) spawnPositionFor(dim world.Dimension) (x, y, z float64) {
 		return 0, world.FlatSpawnY, 0
 	}
 
-	x, y, z, ok := gameWorld.FindSpawn(s.borderHalfSize)
+	_, _, borderHalf := s.worldBorderSnapshot()
+	x, y, z, ok := gameWorld.FindSpawn(borderHalf)
 	if !ok {
 		// 搜索范围内没有可用地势：回退到原点上方（生成器给出的高度）。
 		x, y, z = 0.5, float64(gameWorld.SurfaceY(0, 0)+1), 0.5
@@ -792,10 +796,11 @@ func (s *Server) spawnInfo(dim world.Dimension, gameMode uint8) protocol.SpawnIn
 
 // insideBorder 报告坐标是否位于世界边界内（未启用边界时恒为 true）。
 func (s *Server) insideBorder(x, z float64) bool {
-	if s.borderHalfSize <= 0 {
+	centerX, centerZ, half := s.worldBorderSnapshot()
+	if half <= 0 {
 		return true
 	}
-	return math.Abs(x) <= s.borderHalfSize && math.Abs(z) <= s.borderHalfSize
+	return math.Abs(x-centerX) <= half && math.Abs(z-centerZ) <= half
 }
 
 func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
