@@ -797,10 +797,19 @@ func (s *Server) tickVehicles(players []*session) {
 				v.X += v.VelX
 				v.Z += v.VelZ
 			} else {
-				// 脱轨后按实体重力落地。
+				// 脱轨后按实体重力落地；水平方向同样必须逐轴裁剪，
+				// 否则脱轨矿车会直接穿过墙体。
 				v.VelY -= vehicleGravity
-				v.X += v.VelX
-				v.Z += v.VelZ
+				dx := w.ClipMove(vehicleBox(v), 0, v.VelX)
+				v.X += dx
+				if dx != v.VelX {
+					v.VelX = 0
+				}
+				dz := w.ClipMove(vehicleBox(v), 2, v.VelZ)
+				v.Z += dz
+				if dz != v.VelZ {
+					v.VelZ = 0
+				}
 				v.Y += w.ClipMove(vehicleBox(v), 1, v.VelY)
 				v.VelX *= vehicleDrag
 				v.VelZ *= vehicleDrag
@@ -810,8 +819,16 @@ func (s *Server) tickVehicles(players []*session) {
 			v.VelY -= vehicleGravity
 			v.VelX *= vehicleDrag
 			v.VelZ *= vehicleDrag
-			v.X += v.VelX
-			v.Z += v.VelZ
+			dx := w.ClipMove(vehicleBox(v), 0, v.VelX)
+			v.X += dx
+			if dx != v.VelX {
+				v.VelX = 0
+			}
+			dz := w.ClipMove(vehicleBox(v), 2, v.VelZ)
+			v.Z += dz
+			if dz != v.VelZ {
+				v.VelZ = 0
+			}
 			dy := w.ClipMove(vehicleBox(v), 1, v.VelY)
 			v.Y += dy
 			if dy != v.VelY {

@@ -196,3 +196,25 @@ func TestVehicleCollisionBoxDimensions(t *testing.T) {
 		t.Fatalf("minecart box = %v", cart)
 	}
 }
+
+// TestVehicleHorizontalCollision 验证离开水面/铁轨后的船与矿车仍做水平
+// 逐轴碰撞，而不是直接穿过墙体。
+func TestVehicleHorizontalCollision(t *testing.T) {
+	instance := newHopperTestServer(t)
+	w := instance.testWorld()
+	for x := 8; x <= 11; x++ {
+		w.SetBlock(x, 63, 8, world.StoneBlock)
+		w.SetBlock(x, 64, 8, world.AirBlock)
+		w.SetBlock(x, 65, 8, world.AirBlock)
+	}
+	w.SetBlock(10, 64, 8, world.StoneBlock)
+	w.SetBlock(10, 65, 8, world.StoneBlock)
+	v := &vehicle{ID: 1, Kind: vehicleBoat, Dim: world.DimensionOverworld, X: 8.5, Y: 64, Z: 8.5, VelX: 1}
+	instance.entityMu.Lock()
+	instance.vehicles = map[int32]*vehicle{v.ID: v}
+	instance.entityMu.Unlock()
+	instance.tickVehicles(nil)
+	if v.X >= 9.5 {
+		t.Fatalf("boat passed through wall: x=%v", v.X)
+	}
+}
