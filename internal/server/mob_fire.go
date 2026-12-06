@@ -181,3 +181,29 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 	}
 	return true
 }
+
+// tickMobAir 推进生物氧气。水生生物与水下呼吸效果不消耗氧气；其他生物
+// 头部浸水时 300 tick 后开始每 20 tick 受 2 点溺水伤害，离开水后恢复。
+func (s *Server) tickMobAir(w *world.World, m *mob, env *mobEnvironment) {
+	if m == nil || m.Dead || mobKinds[m.Kind].aquatic {
+		return
+	}
+	waterBreathing := m.Effects[registry.MobEffectWaterBreathing].active
+	inWater := w != nil && isWaterState(w.BlockAt(
+		int(math.Floor(m.X)), int(math.Floor(m.Y+1.0)), int(math.Floor(m.Z))))
+	if waterBreathing || !inWater {
+		m.AirTicks = 300
+		m.DrownCooldown = 0
+		return
+	}
+	if m.AirTicks > 0 {
+		m.AirTicks--
+		return
+	}
+	if m.DrownCooldown > 0 {
+		m.DrownCooldown--
+		return
+	}
+	m.DrownCooldown = 20
+	s.damageMob(m, 2, s.drownDamageTypeID, env)
+}

@@ -1163,6 +1163,7 @@ func (s *Server) addMobSized(dim world.Dimension, kind mobKind, x, y, z float64,
 	if kind == mobVex {
 		m.LifeTicks = 1200 // 原版 Vex 召唤后约 60 秒消失
 	}
+	m.AirTicks = 300 // 原版 Mob 默认 300 tick 氧气
 	if kind == mobChicken {
 		m.EggTicks = mobChickenEggMinTicks + s.nextInt(mobChickenEggMaxTicks-mobChickenEggMinTicks+1)
 	}

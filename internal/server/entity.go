@@ -842,6 +842,9 @@ type mob struct {
 	LeapCooldown int
 	// WitherBreakTicks 是凋灵下一次破坏周围方块的倒计时。
 	WitherBreakTicks int
+	// AirTicks/DrownCooldown 是生物水下氧气与溺水伤害间隔。
+	AirTicks      int
+	DrownCooldown int
 	// WardenAnger/WardenDarknessCooldown 是监守者的愤怒值与黑暗脉冲冷却。
 	WardenAnger            int
 	WardenDarknessCooldown int
@@ -1481,6 +1484,14 @@ func (s *Server) tickMobs(players []*session) {
 		fluidMoved := false
 		if !stats.stationary {
 			fluidMoved = s.mobFluidPush(mobWorld, m)
+		}
+		var airEnv mobEnvironment
+		s.tickMobAir(mobWorld, m, &airEnv)
+		if len(airEnv.packets) > 0 || airEnv.drop {
+			envs = append(envs, airEnv)
+			if m.Dead {
+				continue
+			}
 		}
 		// 环境燃烧：接触火/岩浆的点燃、着火伤害与入水熄灭（原版 Entity.baseTick
 		// 与 BaseFireBlock 的方块内效果）。
