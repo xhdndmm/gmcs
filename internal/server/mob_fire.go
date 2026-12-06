@@ -134,7 +134,22 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 // 受击音效；生命值归零时标记死亡并记录掉落（掉落由调用方在解锁后生成）。
 // 返回 true 表示伤害已生效。调用方必须持有 entityMu。
 func (s *Server) damageMob(m *mob, damage float32, damageTypeID int32, env *mobEnvironment) bool {
+	return s.damageMobFrom(nil, m, damage, damageTypeID, env)
+}
+
+// damageMobFrom 与 damageMob 相同，并记录攻击的生物实体（source 为 nil
+// 表示环境伤害）。调用方必须持有 entityMu。
+func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int32, env *mobEnvironment) bool {
 	if m.HurtCooldown > 0 || m.Dead {
+		return false
+	}
+	if source != nil && source != m {
+		m.HurtByMobID = source.ID
+		m.HurtByMobTicks = 200
+	}
+	// 抗火效果免疫火焰/岩浆伤害（与原版 MobEffectInstance Fire Resistance 一致）。
+	if m.Effects[registry.MobEffectFireResistance].active &&
+		(damageTypeID == s.fireDamageTypeID || damageTypeID == s.lavaDamageTypeID) {
 		return false
 	}
 	m.HurtCooldown = mobHurtCooldownTicks

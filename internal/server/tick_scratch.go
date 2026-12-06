@@ -68,6 +68,7 @@ type tickScratch struct {
 	trackDragons   []*dragonEntity
 	trackCrystals  []*endCrystal
 	trackVehicles  []*vehicle
+	trackFalling   []*fallingBlock
 	vehicleUpdates []vehicleUpdate
 	// trackAlive 是各维度的存活实体索引（id → 水平位置），跨帧复用。
 	trackAlive [3]map[int32]trackPos

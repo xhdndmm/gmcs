@@ -1,0 +1,196 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"math"
+
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+// 蜜蜂的简化 BeeGoal：寻找花朵 → 采蜜并催熟附近作物 → 寻找蜂巢 →
+// 在蜂巢内停留一段时间。原版还会处理蜂巢占用/天气/归巢路径；gmcs 用
+// 方块扫描与直线飞行近似，避免新增每 tick 全局路径搜索。
+
+var beeFlowerBlocks = map[string]bool{
+	"minecraft:dandelion":          true,
+	"minecraft:poppy":              true,
+	"minecraft:blue_orchid":        true,
+	"minecraft:allium":             true,
+	"minecraft:azure_bluet":        true,
+	"minecraft:red_tulip":          true,
+	"minecraft:orange_tulip":       true,
+	"minecraft:white_tulip":        true,
+	"minecraft:pink_tulip":         true,
+	"minecraft:oxeye_daisy":        true,
+	"minecraft:cornflower":         true,
+	"minecraft:lily_of_the_valley": true,
+	"minecraft:sunflower":          true,
+	"minecraft:lilac":              true,
+	"minecraft:rose_bush":          true,
+	"minecraft:peony":              true,
+	"minecraft:torchflower":        true,
+}
+
+// beePollinates 报告该方块是否可被蜜蜂授粉催熟（作物类）。
+func beePollinates(name string) bool {
+	switch name {
+	case "minecraft:wheat", "minecraft:carrots", "minecraft:potatoes",
+		"minecraft:beetroots", "minecraft:melon_stem", "minecraft:pumpkin_stem",
+		"minecraft:sweet_berry_bush", "minecraft:torchflower_crop":
+		return true
+	}
+	return false
+}
+
+// pollinateNearbyCrops 把蜜蜂周围 2 格内的作物年龄 +1（受 maxAge 限制）。
+func (s *Server) pollinateNearbyCrops(w *world.World, dim world.Dimension, x, y, z float64) {
+	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	for dx := -2; dx <= 2; dx++ {
+		for dy := -1; dy <= 1; dy++ {
+			for dz := -2; dz <= 2; dz++ {
+				state := w.BlockAt(bx+dx, by+dy, bz+dz)
+				name, ok := registry.BlockNameByState(state)
+				if !ok || !beePollinates(name) {
+					continue
+				}
+				age, ok := registry.BlockStateAge(state)
+				maxAge, maxOK := registry.BlockStateMaxAge(state)
+				if !ok || !maxOK || age >= maxAge {
+					continue
+				}
+				next, ok := registry.BlockStateWithAge(state, age+1)
+				if ok && w.SetBlock(bx+dx, by+dy, bz+dz, next) {
+					s.broadcastBlockUpdate(dim, bx+dx, by+dy, bz+dz, int32(next))
+				}
+			}
+		}
+	}
+}
+
+// findBeeFlower 在 8 格范围内寻找最近的花朵。
+func (s *Server) findBeeFlower(w *world.World, x, y, z float64) (float64, float64, float64, bool) {
+	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	bestX, bestY, bestZ, best := 0, 0, 0, math.MaxFloat64
+	for dx := -8; dx <= 8; dx++ {
+		for dz := -8; dz <= 8; dz++ {
+			for dy := -3; dy <= 3; dy++ {
+				name, ok := registry.BlockNameByState(w.BlockAt(bx+dx, by+dy, bz+dz))
+				if !ok || !beeFlowerBlocks[name] {
+					continue
+				}
+				dist := float64(dx*dx + dz*dz + dy*dy)
+				if dist < best {
+					best = dist
+					bestX, bestY, bestZ = bx+dx, by+dy, bz+dz
+				}
+			}
+		}
+	}
+	if best == math.MaxFloat64 {
+		return 0, 0, 0, false
+	}
+	return float64(bestX) + 0.5, float64(bestY) + 0.5, float64(bestZ) + 0.5, true
+}
+
+// findBeeHive 在 16 格范围内寻找最近的蜂箱/蜂巢。
+func (s *Server) findBeeHive(w *world.World, x, y, z float64) (float64, float64, float64, bool) {
+	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	bestX, bestY, bestZ, best := 0, 0, 0, math.MaxFloat64
+	for dx := -16; dx <= 16; dx++ {
+		for dz := -16; dz <= 16; dz++ {
+			for dy := -6; dy <= 6; dy++ {
+				name, ok := registry.BlockNameByState(w.BlockAt(bx+dx, by+dy, bz+dz))
+				if !ok || (name != "minecraft:bee_nest" && name != "minecraft:beehive") {
+					continue
+				}
+				dist := float64(dx*dx + dz*dz + dy*dy)
+				if dist < best {
+					best = dist
+					bestX, bestY, bestZ = bx+dx, by+dy, bz+dz
+				}
+			}
+		}
+	}
+	if best == math.MaxFloat64 {
+		return 0, 0, 0, false
+	}
+	return float64(bestX) + 0.5, float64(bestY) + 0.5, float64(bestZ) + 0.5, true
+}
+
+// tickBee 推进一帧蜜蜂授粉/归巢。返回 true 表示本 tick 已经移动或停留。
+// 调用方必须持有 entityMu。
+func (s *Server) tickBee(w *world.World, m *mob) bool {
+	if m.BeeStay > 0 {
+		m.BeeStay--
+		return true
+	}
+	if m.BeeCooldown > 0 {
+		m.BeeCooldown--
+	}
+	if m.BeeNectar {
+		// 带着花蜜归巢；目标失效时重新搜索蜂巢。
+		if m.BeeTargetX == 0 && m.BeeTargetY == 0 && m.BeeTargetZ == 0 {
+			if x, y, z, ok := s.findBeeHive(w, m.X, m.Y, m.Z); ok {
+				m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ = x, y, z
+			} else {
+				m.BeeCooldown = 80
+				return false
+			}
+		}
+		dx, dy, dz := m.BeeTargetX-m.X, m.BeeTargetY-m.Y, m.BeeTargetZ-m.Z
+		if math.Sqrt(dx*dx+dy*dy+dz*dz) <= 1.6 {
+			s.fillBeeHive(w, m.Dim, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ)
+			m.BeeNectar = false
+			m.BeeStay = 100 + int(s.nextRandom()%100)
+			m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ = 0, 0, 0
+			return true
+		}
+		return s.moveFlyingMobToward(m, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ, mobKinds[mobBee].walkSpeed)
+	}
+	// 寻找花朵；没有目标时按冷却重新扫描。
+	if m.BeeTargetX == 0 && m.BeeTargetY == 0 && m.BeeTargetZ == 0 {
+		if m.BeeCooldown > 0 {
+			return false
+		}
+		if x, y, z, ok := s.findBeeFlower(w, m.X, m.Y, m.Z); ok {
+			m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ = x, y, z
+		} else {
+			m.BeeCooldown = 100
+			return false
+		}
+	}
+	dx, dy, dz := m.BeeTargetX-m.X, m.BeeTargetY-m.Y, m.BeeTargetZ-m.Z
+	if math.Sqrt(dx*dx+dy*dy+dz*dz) <= 1.2 {
+		m.BeeNectar = true
+		s.pollinateNearbyCrops(w, m.Dim, m.X, m.Y, m.Z)
+		m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ = 0, 0, 0
+		return true
+	}
+	return s.moveFlyingMobToward(m, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ, mobKinds[mobBee].walkSpeed)
+}
+
+// fillBeeHive 把蜂箱/蜂巢的 honey_level 设为 5，保留 facing；供蜜蜂归巢。
+func (s *Server) fillBeeHive(w *world.World, dim world.Dimension, x, y, z float64) {
+	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	state := w.BlockAt(bx, by, bz)
+	name, props, ok := registry.StateProps(state)
+	if !ok || (name != "minecraft:bee_nest" && name != "minecraft:beehive") {
+		return
+	}
+	nextProps := make(map[string]string, len(props)+1)
+	for key, value := range props {
+		nextProps[key] = value
+	}
+	nextProps["honey_level"] = "5"
+	next, ok := registry.BlockStateWithProps(name, nextProps)
+	if !ok || next == state {
+		return
+	}
+	if w.SetBlock(bx, by, bz, next) {
+		s.broadcastBlockUpdate(dim, bx, by, bz, int32(next))
+	}
+}

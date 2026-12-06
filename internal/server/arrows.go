@@ -35,6 +35,9 @@ type arrowEntity struct {
 	// OwnerID 是射出该箭的玩家实体 ID（0 = 生物/环境箭矢）。
 	// 用于避免自伤、决定击杀经验归属。
 	OwnerID int32
+	// OwnerName 是射手玩家名（仅玩家箭矢）；用于命中后设置生物的
+	// HurtBy 目标，让中立/敌对生物追打刚刚射箭的玩家。
+	OwnerName string
 	// ShooterMobID 是射出该箭的生物实体 ID（0 = 玩家/环境箭矢）。
 	// 扫掠命中会跳过射手自身（箭矢生成在射手碰撞盒内）。
 	ShooterMobID int32
@@ -558,6 +561,17 @@ func (s *Server) tickArrows(players []*session) {
 			}
 			env := mobEnvironment{dim: a.Dim, kind: m.Kind, x: m.X, z: m.Z}
 			if s.damageMob(m, damage, s.arrowDamageTypeID, &env) {
+				if a.OwnerName != "" && !m.Dead {
+					m.HurtByName = a.OwnerName
+					m.HurtByTicks = 200
+					s.alertZombieGroupLocked(m, a.OwnerName)
+				}
+				if a.ShooterMobID != 0 && !m.Dead {
+					if shooter := s.mobs[a.ShooterMobID]; shooter != nil {
+						m.HurtByMobID = shooter.ID
+						m.HurtByMobTicks = 200
+					}
+				}
 				if a.PotionID > 0 {
 					s.applyPotionToMobLocked(m, a.PotionID, &env)
 				}

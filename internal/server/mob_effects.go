@@ -86,6 +86,11 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 		}
 		switch id {
 		case registry.MobEffectPoison, registry.MobEffectWither:
+			// 原版中毒不会把生物生命降到 1 以下；凋零可以致死。
+			if id == registry.MobEffectPoison && m.Health <= 1 {
+				effect.nextTick = mobEffectInterval(int32(id)) >> uint(max(effect.amplifier, 0))
+				continue
+			}
 			s.damageMob(m, 1, s.magicDamageTypeID, &env)
 			if m.Dead {
 				return env, len(env.packets) > 0
@@ -130,6 +135,14 @@ func mobMovementMultiplier(m *mob) float64 {
 		return 1
 	}
 	multiplier := 1.0
+	if m.Kind == mobPanda {
+		switch m.PandaVariant {
+		case 1: // lazy
+			multiplier *= 0.55
+		case 3: // playful
+			multiplier *= 1.25
+		}
+	}
 	if effect := m.Effects[registry.MobEffectSpeed]; effect.active {
 		multiplier += 0.2 * float64(max(effect.amplifier, 0)+1)
 	}
@@ -140,4 +153,37 @@ func mobMovementMultiplier(m *mob) float64 {
 		multiplier = 0.1
 	}
 	return multiplier
+}
+
+// mobJumpBoostLevel 返回跳跃提升等级（0 表示无效果）。
+func mobJumpBoostLevel(m *mob) int {
+	if m == nil || int(registry.MobEffectJumpBoost) >= mobEffectCount {
+		return 0
+	}
+	effect := m.Effects[registry.MobEffectJumpBoost]
+	if !effect.active {
+		return 0
+	}
+	return int(max(effect.amplifier, 0)) + 1
+}
+
+// mobAttackDamage 应用力量/虚弱对生物近战伤害的修正（原版每级力量
+// +3、虚弱 -4 攻击伤害，最低 0）。
+func mobAttackDamage(m *mob, base float32) float32 {
+	if m == nil {
+		return base
+	}
+	if effect := m.Effects[registry.MobEffectStrength]; effect.active {
+		base += 3 * float32(max(effect.amplifier, 0)+1)
+	}
+	if effect := m.Effects[registry.MobEffectWeakness]; effect.active {
+		base -= 4 * float32(max(effect.amplifier, 0)+1)
+	}
+	if m.Kind == mobPanda && m.PandaVariant == 5 { // weak 主基因
+		base *= 0.5
+	}
+	if base < 0 {
+		return 0
+	}
+	return base
 }

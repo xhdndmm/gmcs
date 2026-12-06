@@ -303,8 +303,10 @@ type Server struct {
 	farmMu              sync.Mutex
 	crops               map[containerKey]struct{}
 	farmlands           map[containerKey]struct{}
+	copperBlocks        map[containerKey]struct{}
 	farmCropScratch     []containerKey
 	farmFarmlandScratch []containerKey
+	farmCopperScratch   []containerKey
 	// soundHoeTill/soundCropPlant/soundBoneMealUse 是农业音效（缺失时为 0，静默）。
 	soundHoeTill     int32
 	soundCropPlant   int32

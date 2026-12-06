@@ -27,8 +27,16 @@ func assertPathValid(t *testing.T, grid PathGrid, from, goal PathNode, path []Pa
 		if _, ok := grid(node.X, node.Z); !ok {
 			t.Fatalf("路径节点 %d %v 不可行走", i, node)
 		}
-		if d := manhattanDistance(current.X, current.Z, node.X, node.Z); d != 1 {
-			t.Fatalf("路径节点 %d %v 与前一节点 %v 不相邻（距离 %d）", i, node, current, d)
+		dx := current.X - node.X
+		if dx < 0 {
+			dx = -dx
+		}
+		dz := current.Z - node.Z
+		if dz < 0 {
+			dz = -dz
+		}
+		if dx > 1 || dz > 1 || dx+dz == 0 {
+			t.Fatalf("路径节点 %d %v 与前一节点 %v 不相邻（dx=%d dz=%d）", i, node, current, dx, dz)
 		}
 		dy := node.Y - current.Y
 		if dy > limits.MaxStepUp || dy < -limits.MaxFall {
@@ -36,8 +44,16 @@ func assertPathValid(t *testing.T, grid PathGrid, from, goal PathNode, path []Pa
 		}
 		current = node
 	}
-	if d := manhattanDistance(current.X, current.Z, goal.X, goal.Z); d > 1 {
-		t.Fatalf("路径终点 %v 与目标 %v 不相邻（距离 %d）", current, goal, d)
+	dx := current.X - goal.X
+	if dx < 0 {
+		dx = -dx
+	}
+	dz := current.Z - goal.Z
+	if dz < 0 {
+		dz = -dz
+	}
+	if dx > 1 || dz > 1 {
+		t.Fatalf("路径终点 %v 与目标 %v 不相邻（dx=%d dz=%d）", current, goal, dx, dz)
 	}
 }
 
@@ -80,7 +96,9 @@ func TestFindPathAroundWall(t *testing.T) {
 	if path == nil {
 		t.Fatal("绕墙路径不应为 nil")
 	}
-	if len(path) < 8 {
+	// 八邻接允许斜向绕行，路径会比旧的四邻接实现短；这里只要求至少
+	// 能离开起点并绕过墙体。
+	if len(path) < 4 {
 		t.Fatalf("绕墙路径过短：%v", path)
 	}
 	assertPathValid(t, grid, from, goal, path, DefaultPathLimits())
@@ -192,5 +210,30 @@ func TestSurfacePathGrid(t *testing.T) {
 	}
 	if _, ok := grid(4, 4); ok {
 		t.Fatal("水面列不应可行走")
+	}
+}
+
+func TestFindPathUsesDiagonal(t *testing.T) {
+	grid := func(x, z int) (int, bool) { return 64, true }
+	path := FindPath(grid, PathNode{X: 0, Y: 64, Z: 0}, PathNode{X: 2, Y: 64, Z: 2}, DefaultPathLimits())
+	if len(path) != 1 {
+		t.Fatalf("diagonal path length = %d (%v), want 1", len(path), path)
+	}
+	if path[0] != (PathNode{X: 1, Y: 64, Z: 1}) {
+		t.Fatalf("diagonal path node = %v, want (1,64,1)", path[0])
+	}
+}
+
+func TestFindPathDoesNotCutCorners(t *testing.T) {
+	// 只有对角方向开放，两个正交列都是障碍：不能斜穿。
+	grid := func(x, z int) (int, bool) {
+		if x == 1 && z == 0 || x == 0 && z == 1 {
+			return 0, false
+		}
+		return 64, true
+	}
+	path := FindPath(grid, PathNode{X: 0, Y: 64, Z: 0}, PathNode{X: 1, Y: 64, Z: 1}, DefaultPathLimits())
+	if len(path) != 0 {
+		t.Fatalf("corner-cutting path = %v, want nil", path)
 	}
 }

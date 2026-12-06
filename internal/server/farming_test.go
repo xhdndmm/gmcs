@@ -832,3 +832,48 @@ func TestPlantAndGrowPitcherCrop(t *testing.T) {
 		t.Fatal("增长后上半格状态错误")
 	}
 }
+
+func TestSugarCaneCanSurviveAndGrow(t *testing.T) {
+	instance := newHopperTestServer(t)
+	w := instance.testWorld()
+	x, y, z := 10, 90, 10
+	w.SetBlock(x, y-1, z, world.GrassBlock)
+	w.SetBlock(x+1, y, z, world.WaterBlock)
+	state := registry.BlockStateIDs[sugarCaneBlockName]
+	if !sugarCaneCanSurvive(w, x, y, z) {
+		t.Fatal("sugar cane should survive next to water")
+	}
+	w.SetBlock(x, y, z, state)
+	if !isGrowableCropState(state) {
+		t.Fatal("sugar cane was not registered as growable")
+	}
+	top, ok := registry.BlockStateWithAge(state, 15)
+	if !ok {
+		t.Fatal("sugar cane age state missing")
+	}
+	w.SetBlock(x, y, z, top)
+	instance.tickSugarCaneAt(w, containerKey{dim: world.DimensionOverworld, x: x, y: y, z: z}, top)
+	if got := w.BlockAt(x, y+1, z); got != state {
+		t.Fatalf("new sugar cane above = %d, want %d", got, state)
+	}
+	age, ok := registry.BlockStateAge(w.BlockAt(x, y, z))
+	if !ok || age != 0 {
+		t.Fatalf("sugar cane reset age=%d ok=%v, want 0", age, ok)
+	}
+}
+
+func TestSugarCaneBoneMealGrowsTop(t *testing.T) {
+	instance := newHopperTestServer(t)
+	w := instance.testWorld()
+	x, y, z := 11, 90, 11
+	w.SetBlock(x, y-1, z, world.GrassBlock)
+	w.SetBlock(x+1, y, z, world.WaterBlock)
+	state := registry.BlockStateIDs[sugarCaneBlockName]
+	w.SetBlock(x, y, z, state)
+	if !instance.applyBoneMeal(w, world.DimensionOverworld, [3]int{x, y, z}, state) {
+		t.Fatal("bone meal did not grow sugar cane")
+	}
+	if got := w.BlockAt(x, y+1, z); got != state {
+		t.Fatalf("sugar cane above = %d, want %d", got, state)
+	}
+}

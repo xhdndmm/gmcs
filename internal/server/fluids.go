@@ -7,6 +7,7 @@ package server
 import (
 	"strconv"
 
+	"gmcs/internal/item"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -692,6 +693,24 @@ func (c *fluidSpreadContext) isHole(pos [3]int) bool {
 // fluidSpreadTo 对应原版 spreadTo：把目标位置的方块替换为新流体状态，
 // 并调度目标位置的后续扩散与邻居流体更新。目标已是相同状态时直接返回
 // （避免无变化的重复调度形成无限 tick 级联）。
+// dropFluidReplacedBlock 为被流动流体覆盖的小方块生成掉落物。
+// 原版由方块自身的 getDrops 决定；这里优先使用与方块同名的物品，
+// 找不到物品的方块（火、红石线等）保持静默，避免生成错误物品。
+func (s *Server) dropFluidReplacedBlock(dim world.Dimension, pos [3]int, targetState uint16) {
+	if targetState == world.AirBlock || isWaterState(targetState) || isLavaState(targetState) {
+		return
+	}
+	name, ok := s.blockNameOf(targetState)
+	if !ok || !fluidReplaceableNames[name] {
+		return
+	}
+	stack, err := item.FromName(name, 1)
+	if err != nil {
+		return
+	}
+	s.spawnItem(dim, stack, float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5, 0, 0, 0, itemPickupDelayMining)
+}
+
 func (s *Server) fluidSpreadTo(w *world.World, dim world.Dimension, pos [3]int, targetState uint16, newState uint16) {
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return
@@ -708,6 +727,9 @@ func (s *Server) fluidSpreadTo(w *world.World, dim world.Dimension, pos [3]int, 
 			}
 		}
 	}
+	// 原版流动流体会摧毁可替换的小方块并产生掉落物；此前直接覆盖，
+	// 草/花/树苗等会静默消失。这里在写入流体前生成对应方块物品。
+	s.dropFluidReplacedBlock(dim, pos, targetState)
 	if !w.SetBlock(pos[0], pos[1], pos[2], newState) {
 		return
 	}

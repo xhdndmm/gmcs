@@ -76,6 +76,8 @@ var growableCropBlocks = []string{
 	"minecraft:melon_stem",
 	"minecraft:pumpkin_stem",
 	"minecraft:pitcher_crop",
+	"minecraft:chorus_flower",
+	"minecraft:sugar_cane",
 }
 
 // cocoaBlockName 是可可豆方块名。
@@ -199,6 +201,14 @@ func (s *Server) dropFarmBlocksInChunks(dim world.Dimension, unloaded []world.Ch
 			delete(s.farmlands, key)
 		}
 	}
+	for key := range s.copperBlocks {
+		if key.dim != dim {
+			continue
+		}
+		if _, ok := keys[chunkKey{key.x >> 4, key.z >> 4}]; ok {
+			delete(s.copperBlocks, key)
+		}
+	}
 	s.farmMu.Unlock()
 }
 
@@ -209,12 +219,16 @@ func (s *Server) tickCrops() {
 	s.farmMu.Lock()
 	crops := s.appendFarmKeys(&s.farmCropScratch, s.crops)
 	farmlands := s.appendFarmKeys(&s.farmFarmlandScratch, s.farmlands)
+	copper := s.appendFarmKeys(&s.farmCopperScratch, s.copperBlocks)
 	s.farmMu.Unlock()
 	for _, key := range crops {
 		s.tickCropAt(key)
 	}
 	for _, key := range farmlands {
 		s.tickFarmlandAt(key)
+	}
+	for _, key := range copper {
+		s.tickCopperAt(key)
 	}
 }
 
@@ -252,6 +266,14 @@ func (s *Server) tickCropAt(key containerKey) {
 	name, hasName := s.blockNameOf(state)
 	if hasName && name == pitcherCropName {
 		s.tickPitcherAt(w, key, state)
+		return
+	}
+	if hasName && name == chorusFlowerName {
+		s.tickChorusAt(w, key, state)
+		return
+	}
+	if hasName && name == sugarCaneBlockName {
+		s.tickSugarCaneAt(w, key, state)
 		return
 	}
 	switch {
@@ -872,6 +894,9 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	}
 	if name == pitcherCropName {
 		return s.applyPitcherBoneMeal(w, dim, pos, state)
+	}
+	if name == sugarCaneBlockName {
+		return s.applySugarCaneBoneMeal(w, dim, pos, state)
 	}
 	age, ok := registry.BlockStateAge(state)
 	if !ok {

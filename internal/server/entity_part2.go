@@ -17,6 +17,72 @@ import (
 	"gmcs/internal/world"
 )
 
+// mobDoorAt 查找 (x,z) 列上靠近 fromY 的门，返回门下格坐标与状态。
+func (s *Server) mobDoorAt(w *world.World, x, z int, fromY float64) ([3]int, uint16, string, bool) {
+	start := int(math.Floor(fromY)) + 2
+	for y := start; y >= start-4 && y >= world.WorldMinY; y-- {
+		state := w.BlockAt(x, y, z)
+		name, ok := s.blockNameOf(state)
+		if !ok || !isDoorState(state) {
+			continue
+		}
+		half, _ := doorHalfOf(name, state)
+		if half == 1 {
+			y--
+			state = w.BlockAt(x, y, z)
+		}
+		if name, ok = s.blockNameOf(state); !ok || !isDoorState(state) {
+			return [3]int{}, 0, "", false
+		}
+		return [3]int{x, y, z}, state, name, true
+	}
+	return [3]int{}, 0, "", false
+}
+
+// openDoorForMob 在生物走向门口时打开木门；返回是否打开。
+// 调用方必须持有 entityMu。
+func (s *Server) openDoorForMob(w *world.World, m *mob, x, z int) bool {
+	if !mobOpensDoors(m.Kind) {
+		return false
+	}
+	pos, state, name, ok := s.mobDoorAt(w, x, z, m.Y)
+	if !ok || isIronDoorName(name) || doorIsOpenState(name, state) {
+		return false
+	}
+	return s.setDoorOpen(w, m.Dim, pos, state, true)
+}
+
+// mobPathGrid 在 SurfacePathGrid 基础上把门列视为可通行：村民可以打开
+// 木门；已打开的门对所有生物可通行。其余地形仍沿用快速地表网格。
+func (s *Server) mobPathGrid(w *world.World, m *mob) world.PathGrid {
+	base := world.SurfacePathGrid(w)
+	openDoors := mobOpensDoors(m.Kind)
+	return func(x, z int) (int, bool) {
+		// 先检查门：门的上半格会让列顶变成门本身，不能直接用 base。
+		if pos, state, name, ok := s.mobDoorAt(w, x, z, m.Y); ok {
+			if doorIsOpenState(name, state) || (openDoors && !isIronDoorName(name)) {
+				return pos[1], true
+			}
+		}
+		return base(x, z)
+	}
+}
+
+// mobGround3DGrid 是地面生物的 3D 脚部网格：下方有固体支撑，脚部与头部
+// 为空气。用于地表 A* 失败时尝试洞穴/多层地形。
+func (s *Server) mobGround3DGrid(w *world.World) world.Path3DGrid {
+	return func(x, y, z int) bool {
+		if y <= world.WorldMinY || y >= world.WorldMinY+world.WorldHeight-1 {
+			return false
+		}
+		below := w.BlockAt(x, y-1, z)
+		if below == world.AirBlock || isWaterState(below) || isLavaState(below) {
+			return false
+		}
+		return s.isAirState(w.BlockAt(x, y, z)) && s.isAirState(w.BlockAt(x, y+1, z))
+	}
+}
+
 // navigateMob 让生物朝目标位置移动一步：开阔地形直接直线移动（与旧行为
 // 一致且无需寻路开销），直线受阻时计算并沿 A* 路径行走（绕障、上跳 1 格、
 // 下落 ≤3 格）。有路径时只沿路径走（否则障碍边缘的直线回退会造成振荡）。
@@ -31,6 +97,14 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 		if math.Abs(m.PathGoalX-targetX) > 2 || math.Abs(m.PathGoalZ-targetZ) > 2 {
 			m.Path = nil
 			m.PathStep = 0
+			m.Path3D = false
+		} else if m.Path3D {
+			if s.followMobPath3D(w, m, speed) {
+				return true
+			}
+			m.Path = nil
+			m.PathStep = 0
+			m.Path3D = false
 		} else if s.followMobPath(w, m, speed) {
 			return true
 		} else {
@@ -49,8 +123,22 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 	m.PathCooldown = mobPathRefreshTicks
 	from := world.PathNode{X: int(math.Floor(m.X)), Y: int(math.Floor(m.Y + 0.5)), Z: int(math.Floor(m.Z))}
 	goal := world.PathNode{X: int(math.Floor(targetX)), Y: int(math.Floor(targetY + 0.5)), Z: int(math.Floor(targetZ))}
-	m.Path = world.FindPath(world.SurfacePathGrid(w), from, goal, world.DefaultPathLimits())
+	limits := world.DefaultPathLimits()
+	limits.MaxStepUp += mobJumpBoostLevel(m)
+	m.Path3D = false
+	m.Path = world.FindPath(s.mobPathGrid(w, m), from, goal, limits)
 	m.PathStep = 0
+	if len(m.Path) == 0 && math.Abs(targetY-m.Y) > 1.5 {
+		// 地表路径失败且目标有明显高度差：尝试洞穴/多层地面 3D 路径。
+		limits3D := world.DefaultPath3DLimits()
+		limits3D.MaxNodes = 256
+		limits3D.MaxRange = 32
+		limits3D.MaxStepUp = 1
+		limits3D.MaxFall = 3
+		m.Path = world.FindPath3D(s.mobGround3DGrid(w), from, goal, limits3D)
+		m.PathStep = 0
+		m.Path3D = len(m.Path) > 0
+	}
 	if len(m.Path) == 0 {
 		m.Path = nil
 		return false
@@ -84,6 +172,10 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 	}
 	for y := start; y >= world.WorldMinY; y-- {
 		state := w.BlockAt(x, y, z)
+		if name, ok := s.blockNameOf(state); ok && isDoorState(state) && doorIsOpenState(name, state) {
+			// 打开的门没有碰撞，不能当作可站立地面。
+			continue
+		}
 		if m.Kind == mobStrider && isLavaState(state) {
 			return float64(y) + 1, true
 		}
@@ -105,12 +197,16 @@ func (s *Server) tryMoveMob(w *world.World, m *mob, newX, newZ float64) bool {
 		return false
 	}
 	blockX, blockZ := int(math.Floor(newX)), int(math.Floor(newZ))
+	s.openDoorForMob(w, m, blockX, blockZ)
 	groundY, ok := s.mobGroundY(w, m, blockX, blockZ, m.Y)
 	if !ok {
 		return false
 	}
 	delta := groundY - m.Y
-	if delta > 1.1 || delta < -mobMaxFall {
+	// 跳跃提升每级额外允许约 0.5 格上跳；原版还提高跳跃初速度，
+	// gmcs 的离散网格用高度放宽近似。
+	maxStep := 1.1 + 0.5*float64(mobJumpBoostLevel(m))
+	if delta > maxStep || delta < -mobMaxFall {
 		return false
 	}
 	m.X, m.Y, m.Z = newX, groundY, newZ
@@ -156,10 +252,71 @@ func (s *Server) fleeMob(w *world.World, m *mob, speed float64) bool {
 	return s.navigateMob(w, m, m.X+dx*8, m.Y, m.Z+dz*8, speed)
 }
 
+// followMobPath3D 沿三维路径前进：到达当前节点附近后推进，移动前再次
+// 检查水体，路径与地形不符时清空并返回 false。调用方必须持有 entityMu。
+func (s *Server) followMobPath3D(w *world.World, m *mob, speed float64) bool {
+	for m.PathStep < len(m.Path) {
+		node := m.Path[m.PathStep]
+		centerX, centerY, centerZ := float64(node.X)+0.5, float64(node.Y), float64(node.Z)+0.5
+		dx, dy, dz := centerX-m.X, centerY-m.Y, centerZ-m.Z
+		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if distance <= 0.3 {
+			m.PathStep++
+			continue
+		}
+		step := min(speed, distance)
+		nx, ny, nz := m.X+dx/distance*step, m.Y+dy/distance*step, m.Z+dz/distance*step
+		stats := mobKinds[m.Kind]
+		switch {
+		case stats.aquatic:
+			if !s.waterBodyAt(w, nx, ny, nz) {
+				m.Path = nil
+				m.PathStep = 0
+				m.Path3D = false
+				return false
+			}
+			m.X, m.Y, m.Z = nx, ny, nz
+		case stats.flying:
+			if !s.isAirState(w.BlockAt(int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz)))) {
+				m.Path = nil
+				m.PathStep = 0
+				m.Path3D = false
+				return false
+			}
+			m.X, m.Y, m.Z = nx, ny, nz
+		default:
+			if !s.tryMoveMob(w, m, centerX, centerZ) {
+				m.Path = nil
+				m.PathStep = 0
+				m.Path3D = false
+				return false
+			}
+			if math.Abs(m.Y-centerY) > 1.1 {
+				m.Path = nil
+				m.PathStep = 0
+				m.Path3D = false
+				return false
+			}
+		}
+		m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+		return true
+	}
+	return false
+}
+
 // swimMob 让水生生物在水体内游动：每 2–6 秒选一个新的三维目标点
 // （限制在同一水体：海平面以下、海底以上），每 tick 朝目标点前进一小步。
 // 目标点离开水体或到达时重新选择。调用方必须持有 entityMu。
 func (s *Server) swimMob(w *world.World, m *mob, speed float64) bool {
+	if m.Path3D && len(m.Path) > 0 {
+		if s.followMobPath3D(w, m, speed) {
+			m.SwimTicks--
+			return true
+		}
+		m.Path = nil
+		m.PathStep = 0
+		m.Path3D = false
+	}
 	if m.SwimTicks <= 0 || !s.waterBodyAt(w, m.WanderX, m.WanderY, m.WanderZ) {
 		m.SwimTicks = 40 + int(s.nextRandom()%80)
 		angle := float64(s.nextRandom()%6283185) / 1000000
@@ -177,6 +334,22 @@ func (s *Server) swimMob(w *world.World, m *mob, speed float64) bool {
 			}
 			if bottom := float64(column.SolidY) + 1; m.WanderY < bottom {
 				m.WanderY = bottom
+			}
+		}
+		// 新目标：尝试三维水体寻路，绕开海底/岸线；失败时回退到直线游动。
+		if s.waterBodyAt(w, m.WanderX, m.WanderY, m.WanderZ) {
+			grid := func(x, y, z int) bool {
+				return s.waterBodyAt(w, float64(x)+0.5, float64(y), float64(z)+0.5)
+			}
+			from := world.PathNode{X: int(math.Floor(m.X)), Y: int(math.Floor(m.Y)), Z: int(math.Floor(m.Z))}
+			goal := world.PathNode{X: int(math.Floor(m.WanderX)), Y: int(math.Floor(m.WanderY)), Z: int(math.Floor(m.WanderZ))}
+			limits := world.DefaultPath3DLimits()
+			limits.MaxNodes = 256
+			limits.MaxRange = 16
+			if path := world.FindPath3D(grid, from, goal, limits); len(path) > 0 {
+				m.Path = path
+				m.PathStep = 0
+				m.Path3D = true
 			}
 		}
 	}
@@ -303,11 +476,13 @@ func (s *Server) trySpawnMob(players []*session) {
 		return
 	}
 	s.entityMu.Lock()
-	count := len(s.mobs)
-	aquaticCount := 0
+	count := 0
+	categories := [mobCategoryCount]int{}
 	for _, m := range s.mobs {
-		if mobKinds[m.Kind].aquatic {
-			aquaticCount++
+		count++
+		category := mobCategoryOf(m.Kind)
+		if category < mobCategoryCount {
+			categories[category]++
 		}
 	}
 	s.entityMu.Unlock()
@@ -347,7 +522,7 @@ func (s *Server) trySpawnMob(players []*session) {
 		}
 		// 水生生物使用独立配额（原版 water 类生物上限远低于敌对/被动生物），
 		// 避免鱼群占满总上限导致陆地夜间不刷怪。
-		if aquaticCount >= max(1, s.config.MaxMobs/3) {
+		if categories[mobCategoryWater] >= mobCategoryCap(s.config.MaxMobs, mobCategoryWater) {
 			return
 		}
 		aquatic, aquaticOK := s.pickAquaticKind()
@@ -418,6 +593,10 @@ func (s *Server) trySpawnMob(players []*session) {
 		}
 	}
 	if !ok {
+		return
+	}
+	if category := mobCategoryOf(kind); category < mobCategoryCount &&
+		categories[category] >= mobCategoryCap(s.config.MaxMobs, category) {
 		return
 	}
 	// 被动生物只在主世界的草方块上生成（近似原版）。
@@ -931,6 +1110,10 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Kind == mobCreeper && m.Charged {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCreeperPoweredIndex, true))
 	}
+	if m.Kind == mobPanda {
+		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaMainGeneIndex, m.PandaVariant))
+		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaFlagsIndex, m.PandaFlags))
+	}
 	return packets
 }
 
@@ -969,6 +1152,12 @@ func (s *Server) addMobSized(dim world.Dimension, kind mobKind, x, y, z float64,
 		m.Health = float32(size * size * 4)
 	}
 	s.rollMobEquipment(m)
+	if kind == mobPanda {
+		m.PandaVariant = uint8(s.nextRandom() % 7)
+	}
+	if kind == mobVex {
+		m.LifeTicks = 1200 // 原版 Vex 召唤后约 60 秒消失
+	}
 	if kind == mobChicken {
 		m.EggTicks = mobChickenEggMinTicks + s.nextInt(mobChickenEggMaxTicks-mobChickenEggMinTicks+1)
 	}
@@ -1137,6 +1326,8 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		s.entityMu.Unlock()
 		return // 受击无敌帧内：忽略。
 	}
+	player.lastAttackEntityID.Store(m.ID)
+	player.lastAttackAt.Store(s.worldAge.Load())
 	m.HurtCooldown = mobHurtCooldownTicks
 	held := player.inventory.Get(player.selectedHotbarSlot())
 	damage := playerMeleeDamage(player)
@@ -1150,6 +1341,10 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
 	kind := m.Kind
+	m.HurtByName = player.name
+	m.HurtByTicks = 200 // 10 秒仇恨窗口；原版 HurtByTargetGoal 持续到目标失效。
+	s.alertZombieGroupLocked(m, player.name)
+	s.alertPolarBearParentsLocked(m, player.name)
 	// 被动生物受击后逃跑（原版 PanicGoal 由 getLastHurtByMob 触发）。
 	if mobKinds[kind].passive {
 		m.PanicTicks = mobPanicTicks
@@ -1167,7 +1362,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if mobNeutralUntilProvoked(kind) || kind == mobSpider {
 		m.Angry = true
 		if kind == mobZombifiedPiglin || kind == mobPiglin || kind == mobWolf {
-			s.alertPiglinGroupLocked(m, kind)
+			s.alertPiglinGroupToAttackerLocked(m, kind, player.name)
 		}
 	}
 	// 末影人受击：激怒并随机传送（近似原版；未死亡时）。
@@ -1610,6 +1805,11 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 	health, food, saturation, applied, died, totemSlot := player.applyDamage(s, amount, damageTypeID, time.Now())
 	if !applied {
 		return false
+	}
+	// 记录伤害来源供驯服狼/盟友 AI 保护主人；环境伤害的 sourceMobID 为 0。
+	if sourceMobID != 0 && sourceMobID != player.entityID {
+		player.lastHurtEntityID.Store(sourceMobID)
+		player.lastHurtAt.Store(s.worldAge.Load())
 	}
 	if totemSlot >= 0 {
 		// 不死图腾：消耗物品、施加再生/抗火、同步吸收值与图腾使用音效。

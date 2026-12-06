@@ -244,6 +244,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			return
 		}
 	}
+	// 音符盒：右键循环 note 并播放当前乐器音色。
+	if s.tryUseNoteBlock(w, dim, use, current) {
+		return
+	}
 	// 蜡烛：叠加、点燃（原版 CandleBlock.use/useItemOn）。
 	if s.tryUseCandle(player, w, use, current) {
 		return
@@ -418,6 +422,11 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	} else {
 		return
 	}
+	if name == noteBlockName {
+		if noteState, ok := s.noteBlockPlacementState(w, placeX, placeY, placeZ); ok {
+			state = noteState
+		}
+	}
 	// 树叶：玩家放置的树叶为 persistent=true（原版 LeavesBlock.getStateForPlacement），
 	// 不会像自然生成的树叶一样衰减。
 	if persistent, ok := leafPersistentState(name); ok {
@@ -438,11 +447,20 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		}
 		state = s.railPlacementState(w, placeX, placeY, placeZ, name, state)
 	}
+	if name == sugarCaneBlockName && !sugarCaneCanSurvive(w, placeX, placeY, placeZ) {
+		return
+	}
 	if s.spawnProtected(player, placeX, placeZ) {
 		return
 	}
 	if !w.SetBlock(placeX, placeY, placeZ, state) {
 		return
+	}
+	if isOxidizableCopperState(state) {
+		s.registerCopperAt(dim, placeX, placeY, placeZ)
+	}
+	if isGrowableCropState(state) {
+		s.registerCrop(dim, placeX, placeY, placeZ)
 	}
 	s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(state))
 	if name == tripwireName || name == tripwireHookName {
@@ -662,6 +680,13 @@ func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state in
 	s.broadcastBlockUpdateNoLight(dim, x, y, z, state)
 	s.broadcastLightUpdatesAround(dim, x, z)
 	s.chunkSendMu.Unlock()
+	// 任何方块变为空气都可能让上方的重力方块失去支撑（爆炸、活塞、
+	// 流体等路径不经过玩家破坏入口）。
+	if state == int32(world.AirBlock) {
+		if w := s.worldFor(dim); w != nil {
+			s.tryStartFallingAt(w, dim, x, y+1, z)
+		}
+	}
 }
 
 // broadcastBlockUpdateNoLight 发送方块更新但不发送 Light Update；

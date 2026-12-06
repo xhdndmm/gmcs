@@ -1,0 +1,202 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"strings"
+
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+// 铜的随机氧化：1.21.11 WeatheringCopper/ChangeOverTimeBlock。
+// 每随机刻以 3/4096 选中登记位置，再按 ChangeOverTimeBlock.changeOverTime
+// 的 0.05688889 基础概率和 4 格邻域比例推进一级氧化。
+const (
+	copperOxidationTickNumerator   = 3
+	copperOxidationTickDenominator = 4096
+	copperOxidationBaseChance      = 0.05688889
+)
+
+// copperOxidationOrdinal 返回 0=未氧化、1=exposed、2=weathered、3=oxidized。
+func copperOxidationOrdinal(name string) (int, bool) {
+	base := strings.TrimPrefix(name, "minecraft:")
+	if strings.HasPrefix(base, "waxed_") {
+		return 0, false
+	}
+	switch {
+	case strings.HasPrefix(base, "exposed_"):
+		return 1, true
+	case strings.HasPrefix(base, "weathered_"):
+		return 2, true
+	case strings.HasPrefix(base, "oxidized_"):
+		return 3, true
+	}
+	return 0, true
+}
+
+// copperFamily 把氧化等级去掉，得到同一方块家族的名字。
+func copperFamily(name string) string {
+	base := strings.TrimPrefix(name, "minecraft:")
+	base = strings.TrimPrefix(base, "waxed_")
+	base = strings.TrimPrefix(base, "exposed_")
+	base = strings.TrimPrefix(base, "weathered_")
+	base = strings.TrimPrefix(base, "oxidized_")
+	if base == "copper" {
+		return "copper_block"
+	}
+	return base
+}
+
+// copperNextOxidation 返回下一级氧化方块名；不可氧化/已氧化返回 false。
+func copperNextOxidation(name string) (string, bool) {
+	base := strings.TrimPrefix(name, "minecraft:")
+	if strings.HasPrefix(base, "waxed_") {
+		return "", false
+	}
+	var next string
+	switch {
+	case strings.HasPrefix(base, "oxidized_"):
+		return "", false
+	case strings.HasPrefix(base, "weathered_"):
+		next = "oxidized_" + strings.TrimPrefix(base, "weathered_")
+	case strings.HasPrefix(base, "exposed_"):
+		next = "weathered_" + strings.TrimPrefix(base, "exposed_")
+	case base == "copper_block":
+		next = "exposed_copper"
+	case base == "chiseled_copper":
+		next = "exposed_chiseled_copper"
+	case base == "lightning_rod":
+		next = "exposed_lightning_rod"
+	case strings.HasPrefix(base, "copper_"):
+		next = "exposed_" + base
+	case strings.HasPrefix(base, "cut_copper"):
+		next = "exposed_" + base
+	default:
+		return "", false
+	}
+	target := "minecraft:" + next
+	if _, ok := registry.BlockStateIDs[target]; !ok {
+		return "", false
+	}
+	return target, true
+}
+
+func isOxidizableCopperState(state uint16) bool {
+	name, _, ok := registry.StateProps(state)
+	if !ok {
+		return false
+	}
+	_, ok = copperNextOxidation(name)
+	return ok
+}
+
+func (s *Server) registerCopperAt(dim world.Dimension, x, y, z int) {
+	key := containerKey{dim: dim, x: x, y: y, z: z}
+	s.farmMu.Lock()
+	if s.copperBlocks == nil {
+		s.copperBlocks = make(map[containerKey]struct{})
+	}
+	s.copperBlocks[key] = struct{}{}
+	s.farmMu.Unlock()
+}
+
+func (s *Server) unregisterCopperAt(dim world.Dimension, x, y, z int) {
+	s.farmMu.Lock()
+	delete(s.copperBlocks, containerKey{dim: dim, x: x, y: y, z: z})
+	s.farmMu.Unlock()
+}
+
+func (s *Server) nextRandomFloat24() float64 {
+	return float64(s.nextRandom()&0xFFFFFF) / float64(1<<24)
+}
+
+// tickCopperAt 执行一个已登记铜方块的随机刻。
+func (s *Server) tickCopperAt(key containerKey) {
+	w := s.worldFor(key.dim)
+	if w == nil || !w.ChunkLoaded(key.x, key.z) {
+		s.unregisterCopperAt(key.dim, key.x, key.y, key.z)
+		return
+	}
+	state := w.BlockAt(key.x, key.y, key.z)
+	if !isOxidizableCopperState(state) {
+		s.unregisterCopperAt(key.dim, key.x, key.y, key.z)
+		return
+	}
+	if s.nextRandom()%copperOxidationTickDenominator >= copperOxidationTickNumerator {
+		return
+	}
+	name, _, _ := registry.StateProps(state)
+	next, ok := s.copperOxidationTarget(w, key, name)
+	if !ok {
+		return
+	}
+	s.applyCopperOxidation(w, key, next)
+}
+
+// applyCopperOxidation 应用一次已判定成功的氧化转换，保留方块属性。
+func (s *Server) applyCopperOxidation(w *world.World, key containerKey, next string) bool {
+	state := w.BlockAt(key.x, key.y, key.z)
+	_, props, _ := registry.StateProps(state)
+	targetState, ok := registry.BlockStateWithProps(next, props)
+	if !ok {
+		targetState = registry.BlockStateIDs[next]
+	}
+	if !w.SetBlock(key.x, key.y, key.z, targetState) {
+		return false
+	}
+	s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(targetState))
+	if !isOxidizableCopperState(targetState) {
+		s.unregisterCopperAt(key.dim, key.x, key.y, key.z)
+	}
+	return true
+}
+
+// copperOxidationTarget 计算 ChangeOverTimeBlock 的邻域判定和目标状态。
+func (s *Server) copperOxidationTarget(w *world.World, key containerKey, name string) (string, bool) {
+	if s.nextRandomFloat24() >= copperOxidationBaseChance {
+		return "", false
+	}
+	current, _ := copperOxidationOrdinal(name)
+	family := copperFamily(name)
+	older, same, newer := 0, 0, 0
+	for dx := -4; dx <= 4; dx++ {
+		for dy := -4; dy <= 4; dy++ {
+			for dz := -4; dz <= 4; dz++ {
+				if dx == 0 && dy == 0 && dz == 0 {
+					continue
+				}
+				other := w.BlockAt(key.x+dx, key.y+dy, key.z+dz)
+				otherName, _, ok := registry.StateProps(other)
+				if !ok || copperFamily(otherName) != family {
+					continue
+				}
+				ordinal, ok := copperOxidationOrdinal(otherName)
+				if !ok {
+					continue
+				}
+				if ordinal < current {
+					older++
+				} else if ordinal == current {
+					same++
+				} else {
+					newer++
+				}
+			}
+		}
+	}
+	if older > 0 {
+		return "", false
+	}
+	ratio := float64(newer+1) / float64(newer+same+1)
+	chance := ratio * ratio
+	if current == 0 {
+		chance *= 0.75
+	}
+	if s.nextRandomFloat24() >= chance {
+		return "", false
+	}
+	return copperNextOxidation(name)
+}

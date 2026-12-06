@@ -710,6 +710,8 @@ func (s *Server) refreshRedstoneConsumers(w *world.World, dim world.Dimension, p
 			s.refreshLamp(w, candidate, state)
 		case isCopperBulbState(state):
 			s.refreshCopperBulb(w, candidate, state)
+		case isNoteBlockState(state):
+			s.refreshNoteBlock(w, candidate, state)
 		case isDiodeState(state):
 			s.checkDiodeUpdate(w, dim, candidate, state)
 		case isTorchState(state):
