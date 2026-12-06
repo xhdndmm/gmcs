@@ -1869,15 +1869,17 @@ vancmp 参数：
       与 gmcs 边界生成差异。
 - [x] vancmp 已加入 `-halo N` 诊断开关（预生成邻区块，丢弃结果），
       用于验证边界残差是否受邻区块生成影响。
-- [ ] 森林 4×4 树方块（`reftreefull`，区块 5..8×34..37）当前
-      `5,894 / 1,572,864` 收敛到 0；单地物
+- [ ] 森林 4×4 树方块（datapack 无结构参考 `forestclean3`，区块
+      5..8×35..38）当前 `8,349 / 1,572,864` 收敛到 0；单地物
       `trees_birch_and_oak_leaf_litter` 单区块为 `355 / 98,304`。树干原点/
       树型仍有差异，需继续定位 selector 分支与 feature 执行顺序。
 - [x] 修复 vancmp/区域地物的 `featureAllow`/`featureIndexOffset` 继承：
       `NewSession` 未复制过滤器，导致 `-feature-filter` 只过滤中心区块、
       邻域仍写回未过滤地物；修复后单地物官方参考可复现。
-- [ ] 村庄 16 区块当前 `10,466 / 1,572,864` 收敛到 0；bell 已对齐官方
-      `(-2172,73,1170)`，剩余为建筑/道路与参考地表装饰混合差异。
+- [ ] 村庄 16 区块（无地物/雕刻器参考 `villageclean2`）当前
+      `10,150 / 1,572,864`，结构材料残差 `1,490`；bell 已对齐官方
+      `(-2172,73,1170)`。根因：官方 start 有 174 piece，gmcs 仅 20 个
+      街道，住宅被 `overlapsAny` 拒绝；需复刻原版 jigsaw 碰撞语义。
 - [x] 地物家族 golden：`TestFeatureFamilyGolden` 覆盖 53 个已接入
       configured_feature 家族，固定地形/种子/位置与写入摘要；这是回归
       golden，不替代官方逐方块参考。当前固定地形下 4 个家族（block_column、

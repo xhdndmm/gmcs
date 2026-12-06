@@ -99,19 +99,25 @@ vancmp -mca refbasefar2/region/r.3.3.mca -seed 4321 -limit 100 \
 
 ## 4. 森林 4×4 树残差
 
-使用无结构参考 `reftreefull`（forceload `0..15 × 32..47`），窗口取
-区块 `5..8 × 34..37`：
+2026-12-06 重新生成了无结构地物参考：官方服务器
+`generate-structures=true`（保证 `generate_features=true`），在
+`world/datapacks` 中把 20 个 `worldgen/structure_set/*.json` 的
+`structures` 全部清空。这样保留完整地物与雕刻器，但不生成任何结构。
+
+参考：`forestclean3`（forceload `5..10 × 35..39`），比较窗口
+`5..8 × 35..38`：
 
 ```bash
-vancmp -mca reftreefull/region/r.0.1.mca -seed 4321 -limit 16 \
-  -cx-min 5 -cx-max 8 -cz-min 34 -cz-max 37 -structures=false \
+vancmp -mca forestclean3/world/region/r.0.1.mca -seed 4321 \
+  -limit 16 -cx-min 5 -cx-max 8 -cz-min 35 -cz-max 38 \
+  -structures=false \
   -only-block 'minecraft:oak_log,minecraft:oak_leaves,minecraft:birch_log,minecraft:birch_leaves'
 ```
 
 当前结果：
 
 ```text
-5,894 / 1,572,864
+8,349 / 1,572,864
 ```
 
 只隔离 `trees_birch_and_oak_leaf_litter`（区块 7,36）：
@@ -120,12 +126,20 @@ vancmp -mca reftreefull/region/r.0.1.mca -seed 4321 -limit 16 \
 355 / 98,304
 ```
 
+旧 `reftreefull` 的 5,894 虽更低，但该世界 `level.dat` 的
+`generate_features=0`，区块地物来源不可复现；`reftreeforest` 又含矿井。
+两者都不能再作为森林树基准。当前正式数字采用上述 datapack 参考。
+
 树干坐标显示官方与 gmcs 的树原点/树型仍有差异；该特征包含
 `random_selector`（默认橡木，另有倒木、桦木、fancy oak），当前差异主要
 集中在树木成功位置与 selector 分支，而不是单纯树冠方块属性。
 
-`reftreeforest` 参考含矿井（chunk 内可见 oak_planks/fence/cobweb），
-与 `-structures=false` 的 gmcs 不可直接比较，因此不再作为森林树残差基准。
+## 4.1 地物过滤修复
+
+修复了 `Router.NewSession` 未复制 `featureAllow` /
+`featureIndexOffset` 的问题：区域地物由邻域会话执行，此前
+`-feature-filter` 只过滤中心会话，邻域仍会把未过滤地物写回中心。修复后
+单地物参考可以真正只执行一个 placed_feature。
 
 ## 4.1 地物过滤修复
 
@@ -137,22 +151,38 @@ vancmp -mca reftreefull/region/r.0.1.mca -seed 4321 -limit 16 \
 
 ## 5. 村庄 16 区块
 
-参考：`refstruct` 的 `r.-5.2.mca`，区块 `-136..-133 × 73..76`。
+重新生成了只含结构、没有地物/雕刻器的参考 `villageclean2`：datapack 把
+所有群系的 `features` 清空、`carvers` 清空，保留 structure_set。
 
-```bash
-vancmp -mca refstruct/region/r.-5.2.mca -seed 4321 -limit 100 \
-  -cx-min -136 -cx-max -133 -cz-min 73 -cz-max 76 \
-  -features=false -carvers=false -structures=true
-```
-
-当前结果：
+完整比较：
 
 ```text
-10,466 / 1,572,864
+10,150 / 1,572,864
 ```
 
-bell 已对齐官方坐标 `(-2172,73,1170)`；残差仍包含村庄建筑/道路与参考
-世界地表装饰、结构模板细节的混合差异，尚未归零。
+只比较村庄结构方块（18 种材料）：
+
+```text
+1,490 / 1,572,864
+```
+
+根因已定位：官方区块 (-136,73) 的 `village_plains` start 有 **174** 个
+piece，gmcs 只有 **20** 个，而且 20 个全部是街道。官方包含住宅、路灯、
+村民/动物、feature_pool_element 等大量子块；gmcs 的
+`overlapsAny` 把住宅与街道/中心的包围盒重叠全部拒绝。
+
+实验记录：
+
+| 规则 | piece 数 | 结构方块残差 |
+| --- | ---: | ---: |
+| 严格 AABB（当前） | 20 | 1,490 |
+| 允许 rigid 与 terrain_matching 重叠 | 37 | 1,511 |
+| 完全不做重叠检查 | 1,913 | 6,155 |
+| 不做重叠检查 + 174 上限 | 174 | 2,939 |
+
+因此简单放宽/收紧 `overlapsAny` 都不是正解；需要按原版
+`JigsawPlacement` 的包围盒/形状碰撞语义复刻，不能只做全局开关。
+bell 仍精确位于官方 `(-2172,73,1170)`。
 
 ## 6. 结论
 
@@ -163,8 +193,10 @@ bell 已对齐官方坐标 `(-2172,73,1170)`；残差仍包含村庄建筑/道�
 | cave + cave_extra | 0 |
 | 远区内部区块 | 0 |
 | 远区最外圈 | 1,239，需 halo 比较器 |
-| 森林树 4×4（reftreefull） | 5,894 |
+| 森林树 4×4（forestclean3） | 8,349 |
 | 单地物 trees_birch_and_oak_leaf_litter | 355 / 98,304 |
+| 村庄完整（villageclean2） | 10,150 |
+| 村庄结构材料 | 1,490 |
 | 村庄 16 区块 | 10,466 |
 
 本轮只确认了纯地形/雕刻器与远区内部；森林、村庄和边界比较器仍未完成。
