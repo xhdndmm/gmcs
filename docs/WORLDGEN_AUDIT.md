@@ -304,3 +304,37 @@ vancmp -mca netherfresh/world/DIM-1/region/r.0.0.mca \
 修复后 `(8,64,0)` 群系已从错误的 `crimson_forest` 变为官方
 `basalt_deltas`，但下界全高度地形/表面仍有大量差异，距离
 `≤500 / 128×128` 很远，不能标记完成。
+
+## 9. 128×128 末地残差（2026-12-07）
+
+官方参考由 1.21.11 服务端现场生成：
+
+```text
+endfresh/world/DIM1
+seed 4321
+forceload [0,0]..[7,7]
+```
+
+命令：
+
+```bash
+vancmp -mca endfresh/world/DIM1/region/r.0.0.mca \
+  -dimension end -seed 4321 -limit 64 \
+  -cx-min 0 -cx-max 7 -cz-min 0 -cz-max 7 \
+  -features=true -structures=true
+```
+
+当前残差：
+
+```text
+183,050 / 2,097,152
+```
+
+目标：
+
+```text
+≤ 500 / 2,097,152
+```
+
+差异集中在中心岛 end_stone 形状、黑曜石柱/平台和传送门平台；当前不能
+标记完整末地生成完成。
