@@ -86,3 +86,18 @@ func TestTamableMobMetadata(t *testing.T) {
 		t.Fatal("tamable metadata packet missing")
 	}
 }
+
+func TestWolfArmorBodySlot(t *testing.T) {
+	armor, err := item.FromName("minecraft:wolf_armor", 1)
+	if err != nil {
+		t.Skip("wolf armor item missing")
+	}
+	if !mobBodyEquipmentAllowed(mobWolf, armor) {
+		t.Fatal("wolf armor should be allowed on wolf body slot")
+	}
+	wolf := &mob{ID: 88, Kind: mobWolf, Health: 8}
+	wolf.Equipment[protocol.EquipmentBody] = armor
+	if packet := mobEquipmentPacket(wolf); packet == nil {
+		t.Fatal("wolf body equipment packet is empty")
+	}
+}
