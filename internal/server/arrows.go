@@ -566,6 +566,12 @@ func (s *Server) tickArrows(players []*session) {
 					m.HurtByTicks = 200
 					s.alertZombieGroupLocked(m, a.OwnerName)
 				}
+				if a.ShooterMobID != 0 && !m.Dead {
+					if shooter := s.mobs[a.ShooterMobID]; shooter != nil {
+						m.HurtByMobID = shooter.ID
+						m.HurtByMobTicks = 200
+					}
+				}
 				if a.PotionID > 0 {
 					s.applyPotionToMobLocked(m, a.PotionID, &env)
 				}
