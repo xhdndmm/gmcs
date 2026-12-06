@@ -833,6 +833,11 @@ type mob struct {
 	ShootCooldown int
 	// Angry 标记末影人是否已被激怒（被注视或受击后敌视玩家）。
 	Angry bool
+	// HurtByName/HurtByTicks 记录最近一次近战攻击者的玩家名与仇恨剩余
+	// tick（原版 LivingEntity.getLastHurtByMob）；用于中立/敌对生物优先
+	// 追打刚刚攻击自己的玩家，而不是永远选择最近的玩家。
+	HurtByName  string
+	HurtByTicks int
 	// FireTicks 是剩余着火 tick（原版 Entity.remainingFireTicks）：> 0 时每秒
 	// 受 1 点火焰伤害、入水清零，并通过实体共享标志 bit0 同步给客户端。
 	FireTicks int
@@ -1255,6 +1260,12 @@ func (s *Server) tickMobs(players []*session) {
 			continue
 		}
 
+		if m.HurtByTicks > 0 {
+			m.HurtByTicks--
+			if m.HurtByTicks == 0 {
+				m.HurtByName = ""
+			}
+		}
 		if env, ok := s.tickMobEffects(m); ok {
 			envs = append(envs, env)
 			if m.Dead {
@@ -1268,11 +1279,13 @@ func (s *Server) tickMobs(players []*session) {
 		// 寻找最近的玩家（含旁观者，用于反弃用检查）与最近的可攻击玩家（AI 目标）。
 		// 只有同维度的玩家可见/可攻击该生物。
 		var (
-			nearest         *session
-			nearestDistance = math.MaxFloat64
-			nearestPlayer   *session
-			ownerPlayer     *session
-			playerDistance  = math.MaxFloat64
+			nearest          *session
+			nearestDistance  = math.MaxFloat64
+			nearestPlayer    *session
+			ownerPlayer      *session
+			attackerPlayer   *session
+			attackerDistance = math.MaxFloat64
+			playerDistance   = math.MaxFloat64
 		)
 		for i := range targets {
 			target := &targets[i]
@@ -1286,6 +1299,11 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			if m.Tamed && m.Owner != "" && target.player.name == m.Owner {
 				ownerPlayer = target.player
+			}
+			if m.HurtByName != "" && target.player.name == m.HurtByName && target.attackable &&
+				!(distance > 2 && target.invisible) {
+				attackerPlayer = target.player
+				attackerDistance = distance
 			}
 			// 距离先判：大多数玩家都比当前最近目标远，能跳过效果/装备查询。
 			if distance < nearestDistance && target.attackable &&
@@ -1304,6 +1322,12 @@ func (s *Server) tickMobs(players []*session) {
 		}
 
 		stats := mobKinds[m.Kind]
+		// 刚被近战攻击的中立/敌对生物优先追打攻击者（原版
+		// HurtByTargetGoal）；攻击者已离开 follow range 时仍回退到最近玩家。
+		if attackerPlayer != nil && attackerDistance <= stats.followRange {
+			nearest = attackerPlayer
+			nearestDistance = attackerDistance
+		}
 		// 幼年生物成长：AgeTicks 归零时转为成年并广播元数据（原版
 		// AgeableMob.ageUp → setAge(0) 同步 Baby 字段）。
 		if m.Baby {

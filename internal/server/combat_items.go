@@ -168,6 +168,9 @@ func (s *Server) firePlayerBow(player *session) {
 	if arrow == nil {
 		return
 	}
+	s.entityMu.Lock()
+	arrow.OwnerName = player.name
+	s.entityMu.Unlock()
 	s.broadcastToNearby(player.dimensionID(),
 		protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryPlayer, player.entityID, 1, 1, 0),
 		x, z, s.playerSnapshot())
@@ -281,11 +284,12 @@ func (s *Server) firePlayerCrossbow(player *session) {
 			dirX*crossbowArrowSpeed, dirY*crossbowArrowSpeed, dirZ*crossbowArrowSpeed,
 			crossbowDamage, player.entityID, 0, false, potionID)
 		if arrow != nil {
+			s.entityMu.Lock()
+			arrow.OwnerName = player.name
 			if piercing := enchantLevel(crossbow, enchants().piercing); piercing > 0 {
-				s.entityMu.Lock()
 				arrow.Piercing = piercing + 1
-				s.entityMu.Unlock()
 			}
+			s.entityMu.Unlock()
 		}
 	}
 	s.broadcastToNearby(player.dimensionID(),

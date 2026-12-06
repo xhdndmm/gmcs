@@ -1150,6 +1150,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
 	kind := m.Kind
+	m.HurtByName = player.name
+	m.HurtByTicks = 200 // 10 秒仇恨窗口；原版 HurtByTargetGoal 持续到目标失效。
+	s.alertZombieGroupLocked(m, player.name)
 	// 被动生物受击后逃跑（原版 PanicGoal 由 getLastHurtByMob 触发）。
 	if mobKinds[kind].passive {
 		m.PanicTicks = mobPanicTicks

@@ -610,3 +610,32 @@ func TestAllMobKindsRegistered(t *testing.T) {
 	}
 	t.Logf("registered mob kinds: %d", len(mobKinds))
 }
+
+func TestMobRemembersMeleeAttacker(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "Retaliate")
+	player := findSession(t, instance, "Retaliate")
+	px, py, pz, _, _ := player.playerPosition()
+
+	mob := instance.addMob(world.DimensionOverworld, mobZombie, px+1.5, py, pz)
+	if mob == nil {
+		t.Fatal("spawn zombie failed")
+	}
+	instance.handleAttack(player, mob.ID)
+
+	instance.entityMu.Lock()
+	name, ticks := mob.HurtByName, mob.HurtByTicks
+	instance.entityMu.Unlock()
+	if name != player.name || ticks <= 0 {
+		t.Fatalf("hurt-by = %q/%d, want %q and >0", name, ticks, player.name)
+	}
+	instance.tick()
+	instance.entityMu.Lock()
+	ticks = mob.HurtByTicks
+	instance.entityMu.Unlock()
+	if ticks >= 200 {
+		t.Fatalf("hurt-by ticks did not decay: %d", ticks)
+	}
+}
