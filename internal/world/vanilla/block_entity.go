@@ -54,6 +54,10 @@ func blockEntityBlock(name string) bool {
 		"minecraft:crafter", "minecraft:chiseled_bookshelf", "minecraft:end_gateway":
 		return true
 	}
+	// 模板中的告示牌使用具体木材变体（oak_sign / spruce_hanging_sign 等）。
+	if strings.HasSuffix(name, "_sign") || strings.HasSuffix(name, "_hanging_sign") {
+		return true
+	}
 	return false
 }
 
@@ -103,7 +107,8 @@ func generatedBlockEntityFromNBT(name string, data nbtCompound) (GeneratedBlockE
 		entity.SpawnerMinDelay = nbtIntValue(data["MinSpawnDelay"])
 		entity.SpawnerMaxDelay = nbtIntValue(data["MaxSpawnDelay"])
 	}
-	if name == "minecraft:sign" || name == "minecraft:hanging_sign" {
+	if strings.HasSuffix(name, "_sign") || strings.HasSuffix(name, "_hanging_sign") ||
+		name == "minecraft:sign" || name == "minecraft:hanging_sign" {
 		entity.FrontText = signMessages(data, "front_text")
 		entity.BackText = signMessages(data, "back_text")
 	}

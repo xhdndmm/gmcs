@@ -957,3 +957,41 @@ func TestVillageStartTemplateAndBellPosition(t *testing.T) {
 	}
 	t.Fatal("起点模板没有 bell")
 }
+
+// TestTemplatePlacementBlockEntities 验证模板放置链路本身会创建箱子、
+// 刷怪笼和告示牌方块实体，而不是只验证 NBT 解析函数。
+func TestTemplatePlacementBlockEntities(t *testing.T) {
+	template := &structureTemplate{
+		Size: [3]int{3, 1, 1},
+		Palette: []SurfaceBlock{
+			{Name: "minecraft:chest"},
+			{Name: "minecraft:spawner"},
+			{Name: "minecraft:oak_sign"},
+		},
+		Blocks: []templateBlock{
+			{Pos: [3]int{0, 0, 0}, State: 0, NBT: nbtCompound{"id": "minecraft:chest", "LootTable": "minecraft:chests/abandoned_mineshaft"}},
+			{Pos: [3]int{1, 0, 0}, State: 1, NBT: nbtCompound{
+				"id":        "minecraft:spawner",
+				"SpawnData": nbtCompound{"entity": nbtCompound{"id": "minecraft:silverfish"}},
+			}},
+			{Pos: [3]int{2, 0, 0}, State: 2, NBT: nbtCompound{
+				"id":         "minecraft:sign",
+				"front_text": nbtCompound{"messages": []any{`{"text":"a"}`, `{"text":"b"}`, `""`, `""`}},
+			}},
+		},
+	}
+	chunk := NewGeneratedChunk(0, 0, -64, 384)
+	placeTemplate(chunk, template, 2, 64, 3, rotateNone, false, newLegacyRandom(1))
+	chest, ok := chunk.BlockEntityAt(2, 64, 3)
+	if !ok || chest.Type != "minecraft:chest" || chest.LootTable != "minecraft:chests/abandoned_mineshaft" {
+		t.Fatalf("chest entity = %+v ok=%v", chest, ok)
+	}
+	spawner, ok := chunk.BlockEntityAt(3, 64, 3)
+	if !ok || spawner.SpawnerEntity != "minecraft:silverfish" {
+		t.Fatalf("spawner entity = %+v ok=%v", spawner, ok)
+	}
+	sign, ok := chunk.BlockEntityAt(4, 64, 3)
+	if !ok || sign.FrontText[0] != "a" || sign.FrontText[1] != "b" {
+		t.Fatalf("sign entity = %+v ok=%v", sign, ok)
+	}
+}
