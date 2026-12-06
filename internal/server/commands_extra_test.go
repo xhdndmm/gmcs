@@ -30,6 +30,7 @@ func testItemID(t *testing.T, name string) int32 {
 // （不依赖世界与网络的命令：/seed、/xp、/give、/clear、/time、/save-all）。
 func TestNewCommandsOffline(t *testing.T) {
 	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
 	cfg.Ops = []string{"Tester"}
 	cfg.WorldSeed = 987654321
 	instance := &Server{config: cfg}
@@ -241,4 +242,22 @@ func TestTeleportTargetCommand(t *testing.T) {
 		x, y, z, _, _ := target.playerPosition()
 		return x == ax && y == ay && z == az
 	}, "目标玩家未被传送到另一玩家")
+}
+
+// TestSaveAllPersistsPlayerData 验证 /save-all 不只保存区块，也会保存
+// players.json（原版 save-all 会保存所有已加载数据）。
+func TestSaveAllPersistsPlayerData(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Saver"}
+	instance, conn := joinServer(t, cfg, "Saver")
+	defer conn.Close()
+	player := findSession(t, instance, "Saver")
+	player.setPlayerPosition(12.5, 71, -4.5, 90, 10)
+	instance.handleCommand(player, "/save-all")
+	record := readSavedPlayer(t, cfg.WorldDir, player.uuid)
+	if record.X != 12.5 || record.Y != 71 || record.Z != -4.5 {
+		t.Fatalf("saved position = (%v,%v,%v), want (12.5,71,-4.5)", record.X, record.Y, record.Z)
+	}
 }

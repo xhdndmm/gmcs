@@ -101,7 +101,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/scoreboard objectives add\|remove\|list\|setdisplay ...` / `/scoreboard players set\|add\|remove\|operation\|get\|reset\|list ...` | 记分板管理（`command_state.json` 持久化，等级 2）；`health/food/air/armor/xp/level` 自动计分，死亡/击杀计数；`operation` 支持 `= += -= *= /= %= < > ><` |
 | `/team add\|remove\|empty\|join\|leave\|list\|modify ...` | 队伍管理（`command_state.json` 持久化，等级 2）；支持颜色、前后缀、友伤、隐身可见性、名牌可见性与碰撞规则，Set Player Team 0x6B 下发 |
 | `/dimension <overworld\|the_nether\|the_end>` | 传送到目标维度出生点（等级 3） |
-| `/save-all` | 立即保存全部已加载世界（等级 3） |
+| `/save-all` | 立即保存世界、玩家、实体、地图、level/命令状态（等级 3） |
 
 >命令补全（Tab）覆盖命令名、`/gamemode`/`/time`/`/weather`/`/dimension` 参数与玩家目标（在线玩家名及 `@p`/`@a`/`@r`/`@s`；`@e` 用于 `/execute at`、`/kill`、`/tp` 的实体目标（玩家/生物/掉落物/箭矢/经验球/载具/TNT）），聊天输入时还会补全在线玩家名；
 `ops` 名单项支持 `name`（等价 4 级）或 `name:level`（1–4 级），命令树按玩家等级过滤并在执行时再次校验

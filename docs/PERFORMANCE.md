@@ -2508,7 +2508,7 @@ BenchmarkWritePacketWithCompression   69.4–69.6 µs/op     863 MB/s         3 
 
 - `go test -count=1 ./internal/server ./internal/world/vanilla
   ./internal/world ./internal/protocol` 通过。
-- 全量 `go test -race -count=1 ./...` 通过（server 380.3 s、world 20.8 s、
+- 全量 `go test -race -count=1 ./...` 通过（server 377.5 s、world 21.0 s、
   vanilla 199.4 s，0 个 data race）。其中 `TestMerchantOpenTradeAndRestock`
   暴露了测试直接调用容器处理器与断开路径 `closeContainer` 之间的
   `session.openContainer` 竞争，已通过 `windowMu` 访问器修复。

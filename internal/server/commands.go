@@ -1137,6 +1137,20 @@ func (s *Server) saveAllWorlds() error {
 	if err := s.saveMaps(); err != nil && firstErr == nil {
 		firstErr = err
 	}
+	if err := s.saveCommandState(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	if err := s.saveLevelState(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	if err := s.saveAllPlayerData(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	if s.mobsEnabled || s.itemsEnabled {
+		if err := s.saveEntities(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 	return firstErr
 }
 
@@ -1178,7 +1192,7 @@ var commandDescriptions = map[string]string{
 	"scoreboard": "/scoreboard objectives add|remove|list|setdisplay ... 或 /scoreboard players set|add|remove|operation|get|reset|list ... — 管理记分项与分数",
 	"team":       "/team add|remove|empty|join|leave|list|modify ... — 管理队伍、名字颜色与友伤",
 	"clear":      "/clear [目标] [物品|*] [最大数量] — 清空物品栏或指定物品（支持选择器）",
-	"save-all":   "/save-all — 立即保存全部世界",
+	"save-all":   "/save-all — 立即保存世界、玩家、实体、地图与命令状态",
 }
 
 // helpText 生成 /help 的帮助文本（只列出玩家有权限使用的命令）。
