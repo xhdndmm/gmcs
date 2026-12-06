@@ -549,3 +549,6 @@ const (
 	EntityMetadataHangingDirectionIndex = 8
 	EntityMetadataPaintingVariantIndex  = 9
 )
+
+// EntityMetadataItemFrameRotationIndex 是 ItemFrame 的物品旋转（0–7，VarInt）。
+const EntityMetadataItemFrameRotationIndex = 9

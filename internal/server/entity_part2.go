@@ -1224,9 +1224,7 @@ func (s *Server) sendExistingEntities(player *session) error {
 			continue
 		}
 		tr.ids.add(frame.ID)
-		packets = append(packets,
-			protocol.EncodeAddEntity(frame.ID, frame.UUID, s.itemFrameTypeID, frame.X, frame.Y, frame.Z, 0, 0, 0, 0, 0),
-			protocol.EncodeEntityMetadataItem(frame.ID, item.Stack{ItemID: frame.ItemID, Count: 1}.AppendSlot(nil)))
+		packets = append(packets, s.framePackets(frame)...)
 	}
 	for _, e := range s.items {
 		if e.Dim != dim || !inRange(e.X, e.Z) {
@@ -1292,6 +1290,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	px, py, pz, _, _ := player.playerPosition()
 
+	if s.tryAttackItemFrame(player, targetID) {
+		return
+	}
 	if s.tryAttackPainting(player, targetID) {
 		return
 	}

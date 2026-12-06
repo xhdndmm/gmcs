@@ -366,6 +366,11 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if !ok {
 		return
 	}
+	// 物品展示框：在点击面相邻空气方块生成空展示框。
+	if (name == "minecraft:item_frame" || name == "minecraft:glow_item_frame") &&
+		s.tryPlaceItemFrame(player, w, dim, use, current) {
+		return
+	}
 	// 画：在点击面相邻空气方块生成画实体。
 	if name == "minecraft:painting" && s.tryPlacePainting(player, w, dim, use, current) {
 		return

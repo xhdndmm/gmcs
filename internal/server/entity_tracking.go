@@ -5,7 +5,6 @@
 package server
 
 import (
-	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/world"
 )
@@ -536,7 +535,17 @@ func (s *Server) tickEntityTracking(players []*session) {
 		}
 	}
 	for _, frame := range frames {
-		var p1, p2 []byte
+		packets := s.framePackets(frame)
+		if len(packets) == 0 {
+			continue
+		}
+		var op trackAddOp
+		op.count = len(packets)
+		for i, packet := range packets {
+			if i < len(op.packets) {
+				op.packets[i] = packet
+			}
+		}
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
@@ -547,12 +556,11 @@ func (s *Server) tickEntityTracking(players []*session) {
 				continue
 			}
 			if !built {
-				p1 = protocol.EncodeAddEntity(frame.ID, frame.UUID, s.itemFrameTypeID, frame.X, frame.Y, frame.Z, 0, 0, 0, 0, 0)
-				p2 = protocol.EncodeEntityMetadataItem(frame.ID, item.Stack{ItemID: frame.ItemID, Count: 1}.AppendSlot(nil))
+				op.player = tp.player
 				built = true
 			}
 			tp.tr.ids.add(frame.ID)
-			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2}, count: 2})
+			adds = append(adds, op)
 		}
 	}
 	for _, a := range arrows {

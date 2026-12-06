@@ -159,6 +159,9 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	if s.tryPigInteraction(player, details.TargetID) {
 		return
 	}
+	if s.tryUseItemFrame(player, details.TargetID, details.Hand) {
+		return
+	}
 	// 箱子船右键优先打开库存；熔炉矿车先尝试加燃料，再骑乘。
 	if s.tryOpenVehicleContainer(player, details.TargetID) ||
 		s.tryFuelFurnaceMinecart(player, details.TargetID, details.Hand) ||
