@@ -108,6 +108,7 @@ func main() {
 	baseMCA := flag.String("base-mca", "", "纯地形参考区域文件；只统计基础地形与 gmcs 一致的位置（用于隔离地物残差）")
 	onlyBlock := flag.String("only-block", "", "只比较指定方块名（逗号分隔，如 minecraft:tuff），用于隔离单个地物")
 	featureIndexOffset := flag.Int("feature-index-offset", 0, "诊断：给 setFeatureSeed 的 feature index 加偏移")
+	halo := flag.Int("halo", 0, "生成目标区块前预生成多少圈邻区块（模拟官方 WorldGenRegion 边界）")
 	blockOut := flag.String("block-out", "", "把 -only-block 选中方块的全部坐标写入该文件（official/gmcs 前缀）")
 	cxMin := flag.Int("cx-min", -1<<30, "只对比区块 x >= 该值的区块")
 	cxMax := flag.Int("cx-max", 1<<30, "只对比区块 x <= 该值的区块")
@@ -545,6 +546,17 @@ func main() {
 		}
 		compared++
 		official := region[pos]
+		for dz := -*halo; dz <= *halo; dz++ {
+			for dx := -*halo; dx <= *halo; dx++ {
+				if dx == 0 && dz == 0 {
+					continue
+				}
+				if _, err := router.GenerateChunk(pos.x+dx, pos.z+dz); err != nil {
+					fmt.Fprintf(os.Stderr, "生成 halo 区块 (%d,%d) 失败: %v\n", pos.x+dx, pos.z+dz, err)
+					os.Exit(1)
+				}
+			}
+		}
 		chunk, err := router.GenerateChunk(pos.x, pos.z)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "生成区块 (%d,%d) 失败: %v\n", pos.x, pos.z, err)
