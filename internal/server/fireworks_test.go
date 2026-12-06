@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"io"
 	"testing"
 
@@ -52,5 +53,39 @@ func TestFireworkRocketUseAndExplode(t *testing.T) {
 	instance.entityMu.Unlock()
 	if exists {
 		t.Fatal("firework rocket did not expire")
+	}
+}
+
+func TestElytraFireworkBoostDoesNotSpawnRocket(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.closeWorlds()
+	player := &session{server: instance, name: "Glider", writer: io.Discard}
+	player.setPlayerPosition(8, 100, 8, 0, 0)
+	player.elytraGliding.Store(true)
+	// 用一个记录 writer 检查 Entity Velocity 包。
+	var buf bytes.Buffer
+	player.writer = &buf
+	rocket, _ := item.FromName("minecraft:firework_rocket", 1)
+	player.inventory.Set(player.selectedHotbarSlot(), rocket)
+	instance.handleUseItem(player, 0)
+	instance.entityMu.Lock()
+	for _, a := range instance.arrows {
+		if a.Firework {
+			instance.entityMu.Unlock()
+			t.Fatal("gliding firework spawned a rocket entity")
+		}
+	}
+	instance.entityMu.Unlock()
+	if got := player.inventory.Get(player.selectedHotbarSlot()).Count; got != 0 {
+		t.Fatalf("rocket count = %d, want 0", got)
+	}
+	if buf.Len() == 0 {
+		t.Fatal("gliding firework did not send velocity")
 	}
 }
