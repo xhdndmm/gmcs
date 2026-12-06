@@ -697,12 +697,9 @@ func (r *featureRegistry) buildFeatureOrderFor(sourceBiomes []string) {
 			}
 		}
 		for i := 0; i+1 < len(flattened); i++ {
-			// FeatureSorter 只在同一地物阶段的相邻条目之间连边；
-			// 跨阶段连边虽然不会改变阶段顺序，却会改变 DFS 后序，
-			// 从而改变同一阶段内地物的 index 与 setFeatureSeed。
-			if flattened[i].step != flattened[i+1].step {
-				continue
-			}
+			// 原版 FeatureSorter 对每个群系展开后的相邻地物全部连边，
+			// 不区分 generation step；跨阶段边会改变 DFS 后序，进而改变
+			// 同一阶段内的 feature index 与 setFeatureSeed。
 			if edges[flattened[i]] == nil {
 				edges[flattened[i]] = make(map[node]struct{})
 			}
