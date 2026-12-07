@@ -16,8 +16,9 @@ func TestGeneratedRegistryCountsMatchOfficialReports(t *testing.T) {
 	if got := len(blockStateNameRanges); got != 1166 {
 		t.Fatalf("方块状态区间数 = %d, want 1166", got)
 	}
-	if got := len(BlockPropertyStates); got != 107 {
-		t.Fatalf("参与属性匹配的方块数 = %d, want 107", got)
+	// 108 = 原先 107 个属性方块 + scaffolding（放置 distance/bottom/waterlogged）。
+	if got := len(BlockPropertyStates); got != 108 {
+		t.Fatalf("参与属性匹配的方块数 = %d, want 108", got)
 	}
 	if got := len(ItemIDs); got != 1505 {
 		t.Fatalf("物品数 = %d, want 1505", got)
