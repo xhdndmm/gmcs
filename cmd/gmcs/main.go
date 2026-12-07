@@ -106,8 +106,14 @@ func run() error {
 	// Serve 正常路径也会关闭 listener；这里兜底覆盖 Serve 之前的错误返回路径。
 	defer func() { _ = listener.Close() }()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
-	defer stop()
+	signalCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
+	defer stopSignals()
+	ctx, stopServer := context.WithCancel(signalCtx)
+	defer stopServer()
+
+	// 服务器控制台：接受可选前导 "/" 的命令；stop/end 通过取消 Serve
+	// context 触发优雅关闭（Save/Close 由 Serve 的关闭路径完成）。
+	startConsole(os.Stdin, os.Stdout, instance.ExecuteConsoleCommand, stopServer)
 
 	// 可选：pprof 诊断监听（CPU/内存/goroutine 分析，默认关闭）。
 	if cfg.PprofAddress != "" {

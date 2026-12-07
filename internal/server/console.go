@@ -1,0 +1,69 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"fmt"
+	"log/slog"
+	"strings"
+
+	"gmcs/internal/protocol"
+)
+
+// consoleHelpText 是服务器控制台支持的命令说明。
+const consoleHelpText = `控制台命令：
+  help                 显示此帮助
+  list                 列出在线玩家
+  seed                 显示世界种子
+  say <消息>           向所有玩家发送服务器消息
+  save-all             立即保存世界、玩家与实体
+  stop                 优雅停止服务器
+`
+
+// ExecuteConsoleCommand 执行一条服务器控制台命令（不经过玩家权限校验）。
+// 控制台与游戏内命令一样接受可选的前导 "/"。返回应打印的文本，以及是否
+// 请求停止服务器；停止由启动器负责取消 Serve context。
+func (s *Server) ExecuteConsoleCommand(line string) (output string, stop bool) {
+	fields, err := splitCommandTokens(line)
+	if err != nil {
+		return "命令语法错误：" + err.Error(), false
+	}
+	if len(fields) == 0 {
+		return "", false
+	}
+	name := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
+	argument := strings.Join(fields[1:], " ")
+	switch name {
+	case "help", "?":
+		return consoleHelpText, false
+	case "list":
+		names := s.onlineNames()
+		return fmt.Sprintf("当前有 %d/%d 名玩家在线：%s", len(names), s.config.MaxPlayers, strings.Join(names, ", ")), false
+	case "seed":
+		return fmt.Sprintf("世界种子：%d", s.config.WorldSeed), false
+	case "say":
+		message := strings.TrimSpace(argument)
+		if message == "" {
+			return "用法：say <消息>", false
+		}
+		s.broadcastPacket(protocol.EncodeSystemChat("[Server] " + message))
+		slog.Info("console say", "message", message)
+		return "已广播：" + message, false
+	case "save-all", "save":
+		if strings.TrimSpace(argument) != "" && !strings.EqualFold(strings.TrimSpace(argument), "flush") {
+			return "用法：save-all [flush]", false
+		}
+		if err := s.saveAllWorlds(); err != nil {
+			return "保存失败：" + err.Error(), false
+		}
+		slog.Info("console save-all")
+		return "已保存全部世界。", false
+	case "stop", "end":
+		slog.Info("console stop")
+		return "正在停止服务器...", true
+	default:
+		return "未知控制台命令：" + name + "（输入 help 查看可用命令）", false
+	}
+}
