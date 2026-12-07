@@ -115,3 +115,48 @@ func TestIdleReleaseStages(t *testing.T) {
 		t.Fatal("阶段 4 后主世界无法按需重建")
 	}
 }
+
+// TestIdleTickDoesNotReloadChunks 验证无玩家时后台 tick 不推进实体模拟：
+// 生物 tick 会通过方块查询重新加载刚被空闲卸载的区块，形成每 5 秒一次的
+// unload→load→save 抖动（TODO 已知限制）。tickBackground 在无已加入玩家
+// 时应保持区块全部卸载；tick() 仍保留测试用的确定性实体推进。
+func TestIdleTickDoesNotReloadChunks(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "IdleTicker")
+	player := findSession(t, instance, "IdleTicker")
+	gameWorld := instance.testWorld()
+	if mob := instance.addMob(world.DimensionOverworld, mobZombie, 0.5, float64(world.FlatGroundLevel+1), 0.5); mob == nil {
+		t.Fatal("生成测试生物失败")
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitPlayerOffline(t, instance, player.uuid)
+	if err := instance.unloadFarChunks(); err != nil {
+		t.Fatal(err)
+	}
+	if got := gameWorld.ChunkCount(); got != 0 {
+		t.Fatalf("空闲卸载后仍有 %d 个区块", got)
+	}
+	instance.entityMu.Lock()
+	mobs := len(instance.mobs)
+	instance.entityMu.Unlock()
+	if mobs == 0 {
+		t.Fatal("阶段 1 不应清空实体；测试前提不成立")
+	}
+	for i := 0; i < 100; i++ {
+		instance.tickBackground()
+	}
+	if got := gameWorld.ChunkCount(); got != 0 {
+		t.Fatalf("无玩家 tick 重新加载了 %d 个区块", got)
+	}
+	// 对照组：tick() 保持旧的确定性实体推进语义（测试依赖）。
+	for i := 0; i < 5; i++ {
+		instance.tick()
+	}
+	if got := gameWorld.ChunkCount(); got == 0 {
+		t.Fatal("tick() 应保留无玩家时的实体推进语义")
+	}
+}

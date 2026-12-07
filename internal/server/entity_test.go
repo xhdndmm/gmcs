@@ -54,6 +54,10 @@ func joinServerObserved(t *testing.T, cfg config.Config, name string, observers 
 	ctx, cancel := context.WithCancel(context.Background())
 	serveResult := make(chan error, 1)
 	go func() { serveResult <- instance.Serve(ctx, listener) }()
+	// 先注册世界清理，再注册 Serve 取消：Cleanup 为 LIFO，因此先停止
+	// Serve/连接，最后关闭维度并释放 region 句柄，避免 Windows 上
+	// TempDir 删除仍打开的 .mca 文件。
+	t.Cleanup(func() { _ = instance.closeWorlds() })
 	t.Cleanup(func() {
 		cancel()
 		select {

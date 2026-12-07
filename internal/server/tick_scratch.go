@@ -20,6 +20,7 @@ type tickScratch struct {
 	sonicBooms     []pendingSonicBoom
 	shulkerShots   []pendingShulkerShot
 	summons        []pendingSummon
+	fangs          []pendingEvokerFang
 	priming        []pendingPriming
 	explosions     []pendingExplosion
 	moves          []pendingMove

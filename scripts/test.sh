@@ -78,14 +78,40 @@ fi
 echo "==> gofmt -l ."
 unformatted=$(gofmt -l .)
 if [ -n "$unformatted" ]; then
-	echo "以下文件未通过 gofmt 检查：" >&2
-	printf '%s\n' "$unformatted" >&2
-	echo "提示：可运行 gofmt -w . 自动修复" >&2
-	exit 1
+	# Windows 工作区可能因 core.autocrlf 检出 CRLF；CI 使用 LF。先运行
+	# Python 辅助脚本，只有 LF 规范化后仍不格式化的文件才算失败。
+	python_bin=""
+	for candidate in python3 python; do
+		if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys' >/dev/null 2>&1; then
+			python_bin=$candidate
+			break
+		fi
+	done
+	if [ -n "$python_bin" ] && printf '%s\n' "$unformatted" | "$python_bin" scripts/check_gofmt.py; then
+		:
+	else
+		echo "以下文件未通过 gofmt 检查：" >&2
+		printf '%s\n' "$unformatted" >&2
+		echo "提示：可运行 gofmt -w . 自动修复" >&2
+		exit 1
+	fi
 fi
 
 echo "==> documentation links"
-python3 scripts/check_docs_links.py
+# Windows 的 python3 可能是 Microsoft Store 占位符；优先选择能实际运行的
+# python3，其次 python，均不可用时给出明确提示。
+python_bin=""
+for candidate in python3 python; do
+	if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys' >/dev/null 2>&1; then
+		python_bin=$candidate
+		break
+	fi
+done
+if [ -z "$python_bin" ]; then
+	echo "警告：未找到可用的 Python，跳过文档链接检查" >&2
+else
+	"$python_bin" scripts/check_docs_links.py
+fi
 
 echo "==> go build ./..."
 go build ./...

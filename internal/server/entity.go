@@ -1027,13 +1027,58 @@ func (s *Server) playerSnapshot() []*session {
 }
 
 // tick 推进一帧世界逻辑（玩家生命恢复、生物 AI、生成与清理、掉落物、世界时间）。
-// 由 tickLoop 按 tickInterval 调用，测试中可直接调用以获得确定性。
+// 测试直接调用它以获得确定性；生产路径由 tickBackground 驱动，在没有
+// 已加入玩家时跳过实体模拟（见 tickBackground）。
 func (s *Server) tick() {
+	s.tickFrame(s.playerSnapshot(), true)
+}
+
+// tickBackground 是 tickLoop 每帧调用的入口。原版只有实体 ticking chunk
+// （玩家附近的区块）才会推进实体；服务器没有已加入玩家时不存在实体
+// ticking chunk，因此跳过生物/投射物/掉落物等实体模拟，避免它们在空闲
+// 卸载后反复重新加载区块（每 5 秒产生一次 unload→load→save 抖动）。
+// 世界时间、天气与光照等世界级状态仍照常推进；方块实体与计划刻在无玩家
+// 时暂停（区块已被空闲卸载，重新加载后恢复）。
+// 测试使用 tick() 保留“无玩家也能确定性地推进实体”的旧行为。
+func (s *Server) tickBackground() {
+	players := s.playerSnapshot()
+	simulateEntities := false
+	for _, player := range players {
+		if player != nil && player.isJoined() {
+			simulateEntities = true
+			break
+		}
+	}
+	s.tickFrame(players, simulateEntities)
+}
+
+// tickFrame 推进一帧世界逻辑；simulateEntities 为 false 时跳过需要实体
+// ticking chunk 的模拟（无玩家在线）。
+func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	start := time.Now()
 	s.metrics.ticks.Add(1)
-	defer func() { s.metrics.tickNanos.Add(time.Since(start).Nanoseconds()) }()
+	defer func() {
+		elapsed := time.Since(start)
+		s.metrics.tickNanos.Add(elapsed.Nanoseconds())
+		// 记录单帧峰值与超时次数（P99 需要直方图；这里先提供尖峰诊断）。
+		for {
+			previous := s.metrics.maxTickNanos.Load()
+			if elapsed.Nanoseconds() <= previous ||
+				s.metrics.maxTickNanos.CompareAndSwap(previous, elapsed.Nanoseconds()) {
+				break
+			}
+		}
+		interval := s.tickInterval
+		if interval <= 0 {
+			interval = defaultTickInterval
+		}
+		if elapsed > interval {
+			s.metrics.tickOverruns.Add(1)
+		}
+		index := s.metrics.tickSampleCount.Add(1) - 1
+		s.metrics.tickSamples[index%tickDurationSamples].Store(elapsed.Nanoseconds())
+	}()
 	s.gameTicks.Add(1)
-	players := s.playerSnapshot()
 	s.tickPlayerEffects(players)
 	s.tickPlayerGravity(players)
 	s.tickHunger(players)
@@ -1043,44 +1088,56 @@ func (s *Server) tick() {
 	s.tickSleep(players)
 	// 挖掘进度推进与 Block Changed Ack（原版 ServerPlayerGameMode.tick）。
 	s.tickMining(players)
-	s.tickPhantomSpawns(players)
-	s.tickMobs(players)
+	// 生成阶段产生的实体（地物展示框等）必须被接管，否则 pendingEntities
+	// 会一直积累；该路径只读取世界列表，不加载区块。
 	s.tickGeneratedEntities()
-	s.tickVehicles(players)
-	s.tickDragon(players)
-	s.tickMaps(players)
-	s.spawnerTicks++
-	if s.spawnerTicks >= 20 {
-		s.spawnerTicks = 0
-		s.tickSpawners(players)
+	if simulateEntities {
+		s.tickPhantomSpawns(players)
+		s.tickMobs(players)
+		s.tickEvokerFangs(players)
+		s.tickVehicles(players)
+		s.tickDragon(players)
+		s.spawnerTicks++
+		if s.spawnerTicks >= 20 {
+			s.spawnerTicks = 0
+			s.tickSpawners(players)
+		}
+		s.tickArrows(players)
+		s.tickPotionClouds(players)
+		s.tickItems(players)
+		s.tickXPOrbs(players)
 	}
-	s.tickArrows(players)
-	s.tickPotionClouds(players)
-	s.tickItems(players)
-	s.tickXPOrbs(players)
-	s.tickHoppers()
-	s.tickComposters()
+	s.tickMaps(players)
 	s.tickWorldBorder()
-	s.tickCrops()
 	s.tickWorldTime(players)
 	s.tickWeather(players)
 	s.tickLightning(players)
 	s.tickPrecipitation(players)
-	s.tickFurnaces()
-	s.tickBrewingStands()
-	s.tickRedstoneOnce()
-	s.tickMovingPistons()
-	s.tickFluids()
-	s.tickTnts(players)
-	s.tickFallingBlocks()
-	s.tickShulkerBullets()
+	// 方块实体（熔炉/酿造台/漏斗/堆肥桶）与作物随机刻只在区块加载时
+	// 存在；空闲卸载会丢弃这些缓存，因此无玩家时不再推进它们，避免
+	// 反向加载已卸载区块（原版只有 ticking chunk 的方块实体才 tick）。
+	if simulateEntities {
+		s.tickHoppers()
+		s.tickComposters()
+		s.tickCrops()
+		s.tickFurnaces()
+		s.tickBrewingStands()
+		s.tickRedstoneOnce()
+		s.tickMovingPistons()
+		s.tickFluids()
+		s.tickTnts(players)
+		s.tickFallingBlocks()
+		s.tickShulkerBullets()
+	}
 	s.tickPortals(players)
-	// 实体跟踪：为靠近的玩家补发实体、移除离开范围的实体（见 entity_tracking.go）。
-	s.tickEntityTracking(players)
-	s.spawnTicks++
-	if s.spawnTicks >= spawnCheckInterval {
-		s.spawnTicks = 0
-		s.trySpawnMob(players)
+	if simulateEntities {
+		// 实体跟踪：为靠近的玩家补发实体、移除离开范围的实体（见 entity_tracking.go）。
+		s.tickEntityTracking(players)
+		s.spawnTicks++
+		if s.spawnTicks >= spawnCheckInterval {
+			s.spawnTicks = 0
+			s.trySpawnMob(players)
+		}
 	}
 	// 把本帧全部广播写入会话写缓冲的数据刷出：动画/伤害/移动等广播
 	// （tryWrite）聚合成更少的系统调用；没有写入的会话无锁直接跳过。
@@ -1252,6 +1309,7 @@ func (s *Server) tickMobs(players []*session) {
 	sonicBooms := scratch.sonicBooms[:0]
 	shulkerShots := scratch.shulkerShots[:0]
 	summons := scratch.summons[:0]
+	fangs := scratch.fangs[:0]
 	priming := scratch.priming[:0]
 	explosions := scratch.explosions[:0]
 	moves := scratch.moves[:0]
@@ -1272,6 +1330,7 @@ func (s *Server) tickMobs(players []*session) {
 		scratch.sonicBooms = sonicBooms
 		scratch.shulkerShots = shulkerShots
 		scratch.summons = summons
+		scratch.fangs = fangs
 		scratch.priming = priming
 		scratch.explosions = explosions
 		scratch.moves = moves
@@ -1942,10 +2001,18 @@ func (s *Server) tickMobs(players []*session) {
 					}
 					if m.ShootCooldown <= 0 {
 						m.ShootCooldown = skeletonShootCooldown
-						sonicBooms = append(sonicBooms, pendingSonicBoom{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: px, y: py, z: pz, damage: 6, name: "Evoker Fangs",
-						})
+						if s.evokerFangTypeID == 0 {
+							// 注册表缺少尖牙实体时退回即时伤害。
+							sonicBooms = append(sonicBooms, pendingSonicBoom{
+								mobID: m.ID, dim: m.Dim, player: nearest,
+								x: px, y: py, z: pz, damage: 6, name: "Evoker Fangs",
+							})
+						} else {
+							fangs = append(fangs, pendingEvokerFang{
+								dim: m.Dim, x: m.X, y: m.Y, z: m.Z, target: nearest,
+								ownerID: m.ID, ownerName: mobKinds[m.Kind].name,
+							})
+						}
 					}
 					if m.SummonCooldown > 0 {
 						m.SummonCooldown--
@@ -2260,6 +2327,9 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, summon := range summons {
 		s.addMob(summon.dim, summon.kind, summon.x, summon.y, summon.z)
+	}
+	for _, fang := range fangs {
+		s.spawnEvokerFangLine(fang)
 	}
 	for _, boom := range sonicBooms {
 		position := [3]float64{boom.x, boom.y + 1, boom.z}

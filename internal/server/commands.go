@@ -49,8 +49,15 @@ var commands = []commandSpec{
 	{Name: "help", Executable: true},
 	{Name: "list"},
 	{Name: "spawn"},
+	{Name: "spawnpoint", ArgName: "[player] [x y z]", Level: 2, Node: "gmcs.command.spawnpoint"},
+	{Name: "setworldspawn", ArgName: "[x y z]", Level: 2, Node: "gmcs.command.setworldspawn"},
+	{Name: "playsound", ArgName: "sound [target] [volume] [pitch]", Level: 2, Node: "gmcs.command.playsound"},
 	{Name: "seed", Level: 2, Node: "gmcs.command.seed"},
 	{Name: "say", ArgName: "message", Level: 2, Node: "gmcs.command.say"},
+	{Name: "me", ArgName: "action"},
+	{Name: "msg", ArgName: "target message"},
+	{Name: "tell", ArgName: "target message"},
+	{Name: "w", ArgName: "target message"},
 	{Name: "gamemode", ArgName: "mode [player]", Level: 2, Node: "gmcs.command.gamemode"},
 	{Name: "setblock", ArgName: "block", Level: 2, Node: "gmcs.command.setblock"},
 	{Name: "fill", ArgName: "region", Level: 2, Node: "gmcs.command.fill"},
@@ -267,8 +274,22 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		}
 		s.broadcastPacket(protocol.EncodeSystemChat("[Server] " + message))
 		slog.Info("server say", "name", player.name, "message", message)
+	case "me":
+		s.executeMeCommand(player, strings.TrimSpace(argument))
+	case "msg", "tell", "w":
+		if len(fields) < 3 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/msg <玩家> <消息>"))
+			return
+		}
+		s.executeMsgCommand(player, fields[1], strings.Join(fields[2:], " "))
 	case "spawn":
 		player.teleportToSpawn()
+	case "spawnpoint":
+		s.executeSpawnpointCommand(executor, player, source, fields[1:])
+	case "setworldspawn":
+		s.executeSetWorldSpawnCommand(player, source, fields[1:])
+	case "playsound":
+		s.executePlaySoundCommand(player, fields[1:])
 	case "gamemode":
 		args := strings.Fields(strings.ToLower(argument))
 		if len(args) < 1 || len(args) > 2 {

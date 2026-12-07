@@ -15,7 +15,7 @@ import (
 )
 
 // 铜氧化/打蜡方块交互：蜜脾打蜡、斧头除蜡/刮氧化层。
-// 随机氧化（random tick）仍未实现；这里先补齐玩家可主动控制的转换。
+// 随机氧化见 copper_oxidation.go；这里处理玩家可主动控制的转换。
 
 func copperNameWithoutWax(name string) string {
 	if strings.HasPrefix(name, "minecraft:waxed_") {

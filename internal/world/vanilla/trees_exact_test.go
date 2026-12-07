@@ -55,7 +55,7 @@ func TestComplexTreePlacersProduceCanopy(t *testing.T) {
 		}
 		logs, leaves := 0, 0
 		random := newLegacyRandom(17)
-		router.placeTree(chunk, random, *tree, 8, 64, 8)
+		router.placeTree(chunk, nil, random, *tree, 8, 64, 8)
 		chunk.ForEachBlock(func(_, _ int, _ int, block SurfaceBlock) {
 			if block.Name == tree.trunk.Name {
 				logs++

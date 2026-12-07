@@ -459,6 +459,18 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if name == sugarCaneBlockName && !sugarCaneCanSurvive(w, placeX, placeY, placeZ) {
 		return
 	}
+	// 脚手架：必须有下方完整支撑、下方脚手架或水平相邻脚手架；否则客户端
+	// 会立即把它当作无支撑方块。原版 ScaffoldingBlock.canSurvive 用距离
+	// 0..6 判断，这里只做放置时等价的可支撑性检查。
+	scaffoldingPlaced := name == "minecraft:scaffolding"
+	if scaffoldingPlaced {
+		if !scaffoldingCanSurvive(w, placeX, placeY, placeZ) {
+			return
+		}
+		if scaffoldState, ok := scaffoldingPlacementState(w, placeX, placeY, placeZ); ok {
+			state = scaffoldState
+		}
+	}
 	if s.spawnProtected(player, placeX, placeZ) {
 		return
 	}
@@ -472,6 +484,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		s.registerCrop(dim, placeX, placeY, placeZ)
 	}
 	s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(state))
+	if scaffoldingPlaced {
+		s.propagateScaffoldingDistances(dim, w, [3]int{placeX, placeY, placeZ})
+	}
 	if name == tripwireName || name == tripwireHookName {
 		s.updateTripwireConnections(w, dim, [3]int{placeX, placeY, placeZ})
 	}
@@ -689,12 +704,19 @@ func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state in
 	s.broadcastBlockUpdateNoLight(dim, x, y, z, state)
 	s.broadcastLightUpdatesAround(dim, x, z)
 	s.chunkSendMu.Unlock()
-	// 任何方块变为空气都可能让上方的重力方块失去支撑（爆炸、活塞、
+	// 任何方块变为空气都可能让上方依附方块失去支撑（爆炸、活塞、
 	// 流体等路径不经过玩家破坏入口）。
 	if state == int32(world.AirBlock) {
 		if w := s.worldFor(dim); w != nil {
 			s.tryStartFallingAt(w, dim, x, y+1, z)
+			// 火把/梯子/拉杆/告示牌/铁轨/压力板/植物等失去支撑时移除并掉落。
+			s.dropUnsupportedAttachedBlocks(dim, x, y, z)
 		}
+	}
+	// 甘蔗的水源可能在任意方块更新中被替换/移除；只在更新后四周检查，
+	// 避免每次空气更新都扫描甘蔗列。
+	if !registry.IsWaterState(uint16(state)) && !registry.IsWaterloggedState(uint16(state)) {
+		s.dropUnsupportedSugarCane(dim, x, y, z)
 	}
 }
 

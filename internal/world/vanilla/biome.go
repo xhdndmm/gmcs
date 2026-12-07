@@ -441,11 +441,16 @@ func (t *biomeTree) query(node int, target *climateTarget, best *int, bestDistan
 	if node < 0 {
 		return
 	}
-	entry := &t.nodes[node]
-	lower := t.nodeLower(node, target)
-	if lower > *bestDistance {
+	t.queryLower(node, t.nodeLower(node, target), target, best, bestDistance)
+}
+
+// queryLower 与 query 相同，但调用方已经算出该节点的包围盒下界。这样
+// 递归时不会对每个子节点重复计算 nodeLower（原实现每层至少多算一次）。
+func (t *biomeTree) queryLower(node int, lower int64, target *climateTarget, best *int, bestDistance *int64) {
+	if node < 0 || lower > *bestDistance {
 		return
 	}
+	entry := &t.nodes[node]
 	if entry.index >= 0 {
 		distance := t.points[entry.index].distance(target)
 		if distance < *bestDistance || (distance == *bestDistance && entry.index < *best) {
@@ -453,7 +458,6 @@ func (t *biomeTree) query(node int, target *climateTarget, best *int, bestDistan
 			*bestDistance = distance
 		}
 	}
-	// 先访问包围盒下界较小的一侧。
 	leftLower, rightLower := int64(math.MaxInt64), int64(math.MaxInt64)
 	if entry.left >= 0 {
 		leftLower = t.nodeLower(entry.left, target)
@@ -462,11 +466,11 @@ func (t *biomeTree) query(node int, target *climateTarget, best *int, bestDistan
 		rightLower = t.nodeLower(entry.right, target)
 	}
 	if leftLower < rightLower {
-		t.query(entry.left, target, best, bestDistance)
-		t.query(entry.right, target, best, bestDistance)
+		t.queryLower(entry.left, leftLower, target, best, bestDistance)
+		t.queryLower(entry.right, rightLower, target, best, bestDistance)
 	} else {
-		t.query(entry.right, target, best, bestDistance)
-		t.query(entry.left, target, best, bestDistance)
+		t.queryLower(entry.right, rightLower, target, best, bestDistance)
+		t.queryLower(entry.left, leftLower, target, best, bestDistance)
 	}
 }
 

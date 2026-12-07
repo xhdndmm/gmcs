@@ -93,22 +93,60 @@ func ReadPacketWithCompression(reader io.Reader, threshold int32) ([]byte, error
 	if dataLength < 0 || dataLength > MaxPacketSize || dataLength < threshold {
 		return nil, fmt.Errorf("invalid uncompressed packet length %d for threshold %d", dataLength, threshold)
 	}
-	decompressor, err := zlib.NewReader(bytes.NewReader(frame[offset:]))
+	// 解压长度已在包头声明：按声明长度精确分配并读取，避免 io.ReadAll
+	// 的扩容复制；解压器本身从池中复用（flate 状态约 40 KiB/次，
+	// 高频移动包下每包新建会制造大量 GC 压力）。
+	decompressor, err := acquirePacketDecompressor(bytes.NewReader(frame[offset:]))
 	if err != nil {
 		return nil, fmt.Errorf("create packet decompressor: %w", err)
 	}
-	packet, readErr := io.ReadAll(io.LimitReader(decompressor, MaxPacketSize+1))
+	packet := make([]byte, int(dataLength))
+	_, readErr := io.ReadFull(decompressor, packet)
+	if readErr == nil {
+		// 声明长度之后不允许还有解压数据；多读一个字节探测 EOF。
+		var extra [1]byte
+		for probe := 0; probe < 4; probe++ {
+			n, probeErr := decompressor.Read(extra[:])
+			if n > 0 {
+				readErr = fmt.Errorf("decompressed packet is longer than declared length %d", dataLength)
+				break
+			}
+			if probeErr == io.EOF {
+				break
+			}
+			if probeErr != nil {
+				readErr = probeErr
+				break
+			}
+		}
+	}
 	closeErr := decompressor.Close()
+	packetDecompressPool.Put(decompressor)
 	if readErr != nil {
 		return nil, fmt.Errorf("decompress packet: %w", readErr)
 	}
 	if closeErr != nil {
 		return nil, fmt.Errorf("close packet decompressor: %w", closeErr)
 	}
-	if len(packet) > MaxPacketSize || int32(len(packet)) != dataLength {
-		return nil, fmt.Errorf("decompressed packet length %d does not match declared length %d", len(packet), dataLength)
-	}
 	return packet, nil
+}
+
+// packetDecompressPool 复用 zlib 解压器。未预先构造：zlib.NewReader 在
+// 创建时需要读取合法头部，空 reader 无法作为池的初始值；首次使用后回池。
+var packetDecompressPool sync.Pool
+
+// acquirePacketDecompressor 从池中取得解压器并重置到给定 reader。
+func acquirePacketDecompressor(reader io.Reader) (io.ReadCloser, error) {
+	if pooled := packetDecompressPool.Get(); pooled != nil {
+		decompressor := pooled.(io.ReadCloser)
+		if resetter, ok := decompressor.(zlib.Resetter); ok {
+			if err := resetter.Reset(reader, nil); err != nil {
+				return nil, err
+			}
+			return decompressor, nil
+		}
+	}
+	return zlib.NewReader(reader)
 }
 
 func readFrame(reader io.Reader) ([]byte, error) {
@@ -165,10 +203,13 @@ func CompressPacketFrame(packet []byte, threshold int32) ([]byte, error) {
 		return nil, fmt.Errorf("packet length %d exceeds the maximum %d", len(packet), MaxPacketSize)
 	}
 	if int64(len(packet)) < int64(threshold) {
-		payload := AppendVarInt(make([]byte, 0, 5+len(packet)), 0)
-		payload = append(payload, packet...)
-		frame := AppendVarInt(make([]byte, 0, 5+len(payload)), int32(len(payload)))
-		return append(frame, payload...), nil
+		// 帧 = varint(0) + 包数据；帧长度前缀 = varint(5+len(packet))。
+		// 一次精确分配写完整个帧，避免中间 payload 切片。
+		payloadLength := 1 + len(packet) // dataLength=0 的 varint 占 1 字节
+		frame := make([]byte, 0, varIntLen(int32(payloadLength))+payloadLength)
+		frame = AppendVarInt(frame, int32(payloadLength))
+		frame = AppendVarInt(frame, 0)
+		return append(frame, packet...), nil
 	}
 
 	buffer := compressBufferPool.Get().(*bytes.Buffer)
@@ -186,16 +227,32 @@ func CompressPacketFrame(packet []byte, threshold int32) ([]byte, error) {
 	}
 
 	// 帧格式：帧长度 varint | 数据长度 varint | 压缩数据。
-	frame := make([]byte, 0, 10+buffer.Len())
-	frame = AppendVarInt(frame, int32(len(packet)))
-	compressed := buffer.Bytes()
-	frameLen := AppendVarInt(make([]byte, 0, 5), int32(len(frame)+len(compressed)))
-	frameLen = append(frameLen, frame...)
 	// compressed 仍指向池化 buffer 的底层数组；必须先把数据复制到返回帧，
 	// 之后才能归还 buffer，否则其他 goroutine 会复用并覆盖该内存。
-	result := append(frameLen, compressed...)
+	compressed := buffer.Bytes()
+	payloadLength := varIntLen(int32(len(packet))) + len(compressed)
+	frame := make([]byte, 0, varIntLen(int32(payloadLength))+payloadLength)
+	frame = AppendVarInt(frame, int32(payloadLength))
+	frame = AppendVarInt(frame, int32(len(packet)))
+	frame = append(frame, compressed...)
 	compressBufferPool.Put(buffer)
-	return result, nil
+	return frame, nil
+}
+
+// varIntLen 返回非负 int32 的 VarInt 编码字节数。
+func varIntLen(value int32) int {
+	switch encoded := uint32(value); {
+	case encoded < 1<<7:
+		return 1
+	case encoded < 1<<14:
+		return 2
+	case encoded < 1<<21:
+		return 3
+	case encoded < 1<<28:
+		return 4
+	default:
+		return 5
+	}
 }
 
 // writeAll 写出全部字节，处理短写。

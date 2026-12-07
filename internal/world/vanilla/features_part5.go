@@ -19,7 +19,16 @@ func sortFeaturePositionsByY(positions []featurePosition) {
 	})
 }
 
-func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z, height int, leaves []featurePosition) {
+// treeViewBlockAt 在树/装饰器执行时优先通过 featureWorld 读取 3×3
+// 邻域（原版 WorldGenRegion），没有 world 的单元测试回退到中心区块。
+func treeViewBlockAt(chunk *GeneratedChunk, world *featureWorld, x, y, z int) SurfaceBlock {
+	if world != nil {
+		return world.BlockAt(x, y, z)
+	}
+	return chunk.BlockAt(x, y, z)
+}
+
+func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, x, y, z, height int, leaves []featurePosition) {
 	for _, decorator := range configuration.decorators {
 		switch decorator.kind {
 		case "minecraft:trunk_vine":
@@ -29,7 +38,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 						continue
 					}
 					px, pz := x+direction[0], z+direction[2]
-					if chunk.InRange(px, trunkY, pz) && chunk.BlockAt(px, trunkY, pz).IsAir() {
+					if chunk.InRange(px, trunkY, pz) && treeViewBlockAt(chunk, world, px, trunkY, pz).IsAir() {
 						properties := map[string]string{"north": "false", "south": "false", "east": "false", "west": "false", "up": "false", "down": "false"}
 						switch direction {
 						case [3]int{0, 0, -1}:
@@ -53,7 +62,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 					}
 					px, pz := leaf.x+direction[0], leaf.z+direction[2]
 					py := leaf.y
-					if !chunk.InRange(px, py, pz) || !chunk.BlockAt(px, py, pz).IsAir() {
+					if !chunk.InRange(px, py, pz) || !treeViewBlockAt(chunk, world, px, py, pz).IsAir() {
 						continue
 					}
 					properties := map[string]string{"north": "false", "south": "false", "east": "false", "west": "false", "up": "false", "down": "false"}
@@ -69,7 +78,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 					}
 					chunk.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:vine", Properties: properties})
 					for extension := 1; extension <= 4; extension++ {
-						if !chunk.InRange(px, py-extension, pz) || !chunk.BlockAt(px, py-extension, pz).IsAir() {
+						if !chunk.InRange(px, py-extension, pz) || !treeViewBlockAt(chunk, world, px, py-extension, pz).IsAir() {
 							break
 						}
 						chunk.SetBlock(px, py-extension, pz, SurfaceBlock{Name: "minecraft:vine", Properties: properties})
@@ -84,7 +93,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 				directions := [][3]int{{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}}
 				direction := directions[random.nextIntBounded(len(directions))]
 				px, pz := x+direction[0], z+direction[2]
-				if !chunk.InRange(px, trunkY, pz) || !chunk.BlockAt(px, trunkY, pz).IsAir() {
+				if !chunk.InRange(px, trunkY, pz) || !treeViewBlockAt(chunk, world, px, trunkY, pz).IsAir() {
 					continue
 				}
 				facing := "north"
@@ -104,7 +113,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 			}
 			// 原版 PlaceOnGroundDecorator 以最低树干层的 log 包围盒为基础，
 			// 横向扩展 radius、纵向扩展 height，然后每个 try 采样目标点。
-			logs := treeLogPositions(chunk, configuration, x, y, z, height)
+			logs := treeLogPositions(chunk, world, configuration, x, y, z, height)
 			if len(logs) == 0 {
 				continue
 			}
@@ -143,14 +152,14 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 				if !chunk.InRange(tx, ty, tz) || !chunk.InRange(tx, targetY, tz) {
 					continue
 				}
-				ground := chunk.BlockAt(tx, ty, tz)
+				ground := treeViewBlockAt(chunk, world, tx, ty, tz)
 				if !heightmapOceanFloorSolid(ground) {
 					continue
 				}
-				if !treeReplaceableByTrees(chunk.BlockAt(tx, targetY, tz)) {
+				if !treeReplaceableByTrees(treeViewBlockAt(chunk, world, tx, targetY, tz)) {
 					continue
 				}
-				if chunkHeightmap(chunk, tx, tz, "MOTION_BLOCKING_NO_LEAVES") > targetY {
+				if treeViewHeightmap(chunk, world, tx, tz, "MOTION_BLOCKING_NO_LEAVES") > targetY {
 					continue
 				}
 				chunk.SetBlock(tx, targetY, tz, decorator.provider.sample(random))
@@ -183,14 +192,14 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 				if _, blocked := excluded[[3]int{tx, ty, tz}]; blocked || random.nextFloat() >= decorator.probability {
 					continue
 				}
-				if !chunk.InRange(tx, ty, tz) || !treeCanReplace(chunk.BlockAt(tx, ty, tz)) {
+				if !chunk.InRange(tx, ty, tz) || !treeCanReplace(treeViewBlockAt(chunk, world, tx, ty, tz)) {
 					continue
 				}
 				chunk.SetBlock(tx, ty, tz, decorator.provider.sample(random))
 				excluded[[3]int{tx, ty, tz}] = struct{}{}
 			}
 		case "minecraft:pale_moss":
-			logs := treeLogPositions(chunk, configuration, x, y, z, height)
+			logs := treeLogPositions(chunk, world, configuration, x, y, z, height)
 			shuffleFeaturePositions(random, logs)
 			// 原版先以 ground_probability 直接执行 configured feature
 			// minecraft:pale_moss_patch（不套用 placed_feature 的 placement
@@ -214,29 +223,29 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 					continue
 				}
 				if !chunk.InRange(log.x, log.y-1, log.z) ||
-					!treeCanReplace(chunk.BlockAt(log.x, log.y-1, log.z)) {
+					!treeCanReplace(treeViewBlockAt(chunk, world, log.x, log.y-1, log.z)) {
 					continue
 				}
-				addPaleMossHanger(chunk, random, log.x, log.y-1, log.z)
+				addPaleMossHanger(chunk, world, random, log.x, log.y-1, log.z)
 			}
 			for _, leaf := range leaves {
 				if random.nextFloat() >= decorator.leavesProbability {
 					continue
 				}
 				if !chunk.InRange(leaf.x, leaf.y-1, leaf.z) ||
-					!treeCanReplace(chunk.BlockAt(leaf.x, leaf.y-1, leaf.z)) {
+					!treeCanReplace(treeViewBlockAt(chunk, world, leaf.x, leaf.y-1, leaf.z)) {
 					continue
 				}
-				addPaleMossHanger(chunk, random, leaf.x, leaf.y-1, leaf.z)
+				addPaleMossHanger(chunk, world, random, leaf.x, leaf.y-1, leaf.z)
 			}
 		case "minecraft:creaking_heart":
 			if random.nextFloat() >= decorator.probability {
 				continue
 			}
-			logs := treeLogPositions(chunk, configuration, x, y, z, height)
+			logs := treeLogPositions(chunk, world, configuration, x, y, z, height)
 			shuffleFeaturePositions(random, logs)
 			for _, log := range logs {
-				if !allNeighborsAreLogs(chunk, log.x, log.y, log.z) {
+				if !allNeighborsAreLogs(chunk, world, log.x, log.y, log.z) {
 					continue
 				}
 				chunk.SetBlock(log.x, log.y, log.z, SurfaceBlock{
@@ -255,7 +264,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 			if random.nextFloat() >= decorator.probability {
 				continue
 			}
-			logs := treeLogPositions(chunk, configuration, x, y, z, height)
+			logs := treeLogPositions(chunk, world, configuration, x, y, z, height)
 			if len(logs) == 0 {
 				continue
 			}
@@ -291,8 +300,8 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 					!chunk.InRange(candidate.x, candidate.y, candidate.z+1) {
 					continue
 				}
-				if !chunk.BlockAt(candidate.x, candidate.y, candidate.z).IsAir() ||
-					!chunk.BlockAt(candidate.x, candidate.y, candidate.z+1).IsAir() {
+				if !treeViewBlockAt(chunk, world, candidate.x, candidate.y, candidate.z).IsAir() ||
+					!treeViewBlockAt(chunk, world, candidate.x, candidate.y, candidate.z+1).IsAir() {
 					continue
 				}
 				chunk.SetBlock(candidate.x, candidate.y, candidate.z,
@@ -317,7 +326,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, random *legacyRandom
 // 装饰器使用。原版 TreeDecorator.Context 直接持有 trunk placer 写入的 logs 列表；
 // gmcs 的树干放置器返回后不再保留该列表，因此在地物写入完成后按树干材料
 // 扫描树冠下方的小范围。只用于这些需要 logs 列表的装饰器。
-func treeLogPositions(chunk *GeneratedChunk, configuration treeConfiguration, x, y, z, height int) []featurePosition {
+func treeLogPositions(chunk *GeneratedChunk, world *featureWorld, configuration treeConfiguration, x, y, z, height int) []featurePosition {
 	// 直树干只有一个 x/z；直接返回当前树干的 log，避免把邻近树的 log
 	// 误当作本树 PlaceOnGroundDecorator 的最低层包围盒。
 	if configuration.trunkType == "minecraft:straight_trunk_placer" {
@@ -336,7 +345,10 @@ func treeLogPositions(chunk *GeneratedChunk, configuration treeConfiguration, x,
 				if !chunk.InRange(px, py, pz) {
 					continue
 				}
-				block := chunk.BlockAt(px, py, pz)
+				block := treeViewBlockAt(chunk, world, px, py, pz)
+				if world != nil {
+					block = world.BlockAt(px, py, pz)
+				}
 				if block.Name != configuration.trunk.Name && !isLogSurfaceName(block.Name) {
 					continue
 				}
@@ -364,17 +376,53 @@ func shuffleFeaturePositions(random *legacyRandom, positions []featurePosition) 
 	}
 }
 
+// treeViewHeightmap 是装饰器使用的邻域感知高度图；world 非空时逐格
+// 通过 featureWorld 读取，保证跨区块 target 与官方 WorldGenRegion 一致。
+func treeViewHeightmap(chunk *GeneratedChunk, world *featureWorld, x, z int, kind string) int {
+	if world == nil {
+		return chunkHeightmap(chunk, x, z, kind)
+	}
+	if x < chunk.MinX || x >= chunk.MinX+16 || z < chunk.MinZ || z >= chunk.MinZ+16 {
+		// 邻区块也必须在 3×3 范围内；world.BlockAt 会处理。
+		if !world.coversChunk(x, z) {
+			return chunk.MinY - 1
+		}
+	}
+	for y := chunk.MinY + chunk.Height - 1; y >= chunk.MinY; y-- {
+		block := world.BlockAt(x, y, z)
+		switch kind {
+		case "OCEAN_FLOOR", "OCEAN_FLOOR_WG":
+			if heightmapOceanFloorSolid(block) {
+				return y
+			}
+		case "MOTION_BLOCKING":
+			if !block.IsAir() {
+				return y
+			}
+		case "MOTION_BLOCKING_NO_LEAVES":
+			if !block.IsAir() && !isLeafBlock(block.Name) {
+				return y
+			}
+		default:
+			if !block.IsAir() {
+				return y
+			}
+		}
+	}
+	return chunk.MinY - 1
+}
+
 // addPaleMossHanger 从指定空中位置向下挂 pale_moss_carpet；与原版
 // PaleMossDecorator.addMossHanger 的 0.5 终止概率一致。
-func addPaleMossHanger(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
-	for chunk.InRange(x, y, z) && treeCanReplace(chunk.BlockAt(x, y, z)) && random.nextFloat() >= 0.5 {
+func addPaleMossHanger(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, x, y, z int) {
+	for chunk.InRange(x, y, z) && treeCanReplace(treeViewBlockAt(chunk, world, x, y, z)) && random.nextFloat() >= 0.5 {
 		chunk.SetBlock(x, y, z, SurfaceBlock{
 			Name:       "minecraft:pale_moss_carpet",
 			Properties: map[string]string{"bottom": "false"},
 		})
 		y--
 	}
-	if chunk.InRange(x, y, z) && treeCanReplace(chunk.BlockAt(x, y, z)) {
+	if chunk.InRange(x, y, z) && treeCanReplace(treeViewBlockAt(chunk, world, x, y, z)) {
 		chunk.SetBlock(x, y, z, SurfaceBlock{
 			Name:       "minecraft:pale_moss_carpet",
 			Properties: map[string]string{"bottom": "true"},
@@ -382,23 +430,49 @@ func addPaleMossHanger(chunk *GeneratedChunk, random *legacyRandom, x, y, z int)
 	}
 }
 
-func allNeighborsAreLogs(chunk *GeneratedChunk, x, y, z int) bool {
+func allNeighborsAreLogs(chunk *GeneratedChunk, world *featureWorld, x, y, z int) bool {
 	for _, dir := range [][3]int{{0, 1, 0}, {0, -1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}} {
 		if !chunk.InRange(x+dir[0], y+dir[1], z+dir[2]) ||
-			!isLogSurfaceName(chunk.BlockAt(x+dir[0], y+dir[1], z+dir[2]).Name) {
+			!isLogSurfaceName(treeViewBlockAt(chunk, world, x+dir[0], y+dir[1], z+dir[2]).Name) {
 			return false
 		}
 	}
 	return true
 }
 
-func (r *Router) placeBlobFoliage(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z, height int, leaves *[]featurePosition) {
-	radius := configuration.foliageRadius.sample(random)
-	offset := configuration.foliageOffset.sample(random)
-	foliageHeight := configuration.foliageHeight
-	if foliageHeight <= 0 {
-		foliageHeight = 3
+// sampleStraightFoliage 按原版 TreeFeature.place 的顺序，在树干放置前
+// 采样直树干的 foliageHeight 与 foliageRadius（含 PineFoliagePlacer 的
+// 额外 height 随机数）。offset 仍由各 createFoliage 在树干之后采样。
+func (r *Router) sampleStraightFoliage(random *legacyRandom, configuration treeConfiguration, height int) (foliageHeight, radius int) {
+	switch configuration.foliageType {
+	case "minecraft:spruce_foliage_placer":
+		foliageHeight = height - configuration.foliageTrunkHeight.sample(random)
+		if foliageHeight < 4 {
+			foliageHeight = 4
+		}
+	case "minecraft:pine_foliage_placer":
+		foliageHeight = configuration.foliageHeightRandom.sample(random)
+		if foliageHeight <= 0 {
+			foliageHeight = configuration.foliageHeight
+		}
+		if foliageHeight <= 0 {
+			foliageHeight = 3
+		}
+	default:
+		foliageHeight = configuration.foliageHeight
+		if foliageHeight <= 0 {
+			foliageHeight = 3
+		}
 	}
+	radius = configuration.foliageRadius.sample(random)
+	if configuration.foliageType == "minecraft:pine_foliage_placer" {
+		radius += random.nextIntBounded(maxInt(height+1, 1))
+	}
+	return foliageHeight, radius
+}
+
+func (r *Router) placeBlobFoliage(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, x, y, z, height, foliageHeight, radius int, leaves *[]featurePosition) {
+	offset := configuration.foliageOffset.sample(random)
 	attachment := treeAttachment{x: x, y: y + height, z: z}
 	baseY := attachment.y + offset
 	// 原版 BlobFoliagePlacer 从 offset 层向下遍历，半径使用
@@ -411,7 +485,7 @@ func (r *Router) placeBlobFoliage(chunk *GeneratedChunk, random *legacyRandom, c
 		if rowRadius < 0 {
 			rowRadius = 0
 		}
-		r.placeTreeLeavesRow(chunk, random, configuration, attachment, x, baseY-layer, z, rowRadius, leaves, func(dx, dz int) bool {
+		r.placeTreeLeavesRow(chunk, world, random, configuration, attachment, x, baseY-layer, z, rowRadius, leaves, func(dx, dz int) bool {
 			// 官方 BlobFoliagePlacer.shouldSkipLocation 只检查正方向角点：
 			// x == range && z == range && (nextInt(2)==0 || y==0)。
 			// 负方向角点不会短路到随机数，因此不能对四个角都消耗随机数。
@@ -420,12 +494,7 @@ func (r *Router) placeBlobFoliage(chunk *GeneratedChunk, random *legacyRandom, c
 	}
 }
 
-func (r *Router) placeSpruceFoliage(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z, height int, leaves *[]featurePosition) {
-	foliageHeight := height - configuration.foliageTrunkHeight.sample(random)
-	if foliageHeight < 4 {
-		foliageHeight = 4
-	}
-	radius := configuration.foliageRadius.sample(random)
+func (r *Router) placeSpruceFoliage(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, x, y, z, height, foliageHeight, radius int, leaves *[]featurePosition) {
 	offset := configuration.foliageOffset.sample(random)
 	attachment := treeAttachment{x: x, y: y + height, z: z}
 	baseY := attachment.y + offset
@@ -433,7 +502,7 @@ func (r *Router) placeSpruceFoliage(chunk *GeneratedChunk, random *legacyRandom,
 	limit := 1
 	step := 0
 	for dy := 0; dy >= -foliageHeight; dy-- {
-		r.placeTreeLeavesRow(chunk, random, configuration, attachment, x, baseY+dy, z, current, leaves, func(dx, dz int) bool {
+		r.placeTreeLeavesRow(chunk, world, random, configuration, attachment, x, baseY+dy, z, current, leaves, func(dx, dz int) bool {
 			return absInt(dx) == current && absInt(dz) == current && current > 0
 		})
 		if current >= limit {
@@ -448,21 +517,13 @@ func (r *Router) placeSpruceFoliage(chunk *GeneratedChunk, random *legacyRandom,
 	}
 }
 
-func (r *Router) placePineFoliage(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z, height int, leaves *[]featurePosition) {
-	foliageHeight := configuration.foliageHeightRandom.sample(random)
-	if foliageHeight <= 0 {
-		foliageHeight = configuration.foliageHeight
-	}
-	if foliageHeight <= 0 {
-		foliageHeight = 3
-	}
-	radius := configuration.foliageRadius.sample(random) + random.nextIntBounded(maxInt(height+1, 1))
+func (r *Router) placePineFoliage(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, x, y, z, height, foliageHeight, radius int, leaves *[]featurePosition) {
 	offset := configuration.foliageOffset.sample(random)
 	attachment := treeAttachment{x: x, y: y + height, z: z}
 	baseY := attachment.y + offset
 	current := 0
 	for dy := 0; dy >= -foliageHeight; dy-- {
-		r.placeTreeLeavesRow(chunk, random, configuration, attachment, x, baseY+dy, z, current, leaves, func(dx, dz int) bool {
+		r.placeTreeLeavesRow(chunk, world, random, configuration, attachment, x, baseY+dy, z, current, leaves, func(dx, dz int) bool {
 			return absInt(dx) == current && absInt(dz) == current && current > 0
 		})
 		if current >= 1 && dy == -foliageHeight+1 {
@@ -473,13 +534,13 @@ func (r *Router) placePineFoliage(chunk *GeneratedChunk, random *legacyRandom, c
 	}
 }
 
-func (r *Router) placeFoliageLayer(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, layerY, z, radius int, leaves *[]featurePosition) {
+func (r *Router) placeFoliageLayer(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, x, layerY, z, radius int, leaves *[]featurePosition) {
 	for dx := -radius; dx <= radius; dx++ {
 		for dz := -radius; dz <= radius; dz++ {
 			if radius > 0 && absInt(dx) == radius && absInt(dz) == radius && random.nextIntBounded(2) == 0 {
 				continue
 			}
-			target := chunk.BlockAt(x+dx, layerY, z+dz)
+			target := treeViewBlockAt(chunk, world, x+dx, layerY, z+dz)
 			if !treeLeafCanReplace(target) {
 				continue
 			}

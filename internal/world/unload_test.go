@@ -5,6 +5,9 @@
 package world
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -233,6 +236,7 @@ func TestUnloadFarWithoutCentersIsNoop(t *testing.T) {
 // TestCloseSavesDirtyChunks 验证关闭世界会把已生成（待保存）的区块写入磁盘。
 func TestCloseSavesDirtyChunks(t *testing.T) {
 	dir := t.TempDir()
+	cleanupRegionCache(t)
 	instance, err := Open(dir, FlatGenerator{})
 	if err != nil {
 		t.Fatal(err)
@@ -361,5 +365,111 @@ func TestReleaseRegionHandles(t *testing.T) {
 	regionCache.mu.Unlock()
 	if after != 0 {
 		t.Fatalf("ReleaseRegionHandles 后仍有 %d 个句柄缓存", after)
+	}
+}
+
+// TestReleaseRegionHandlesUnderOnlyClosesMatchingDirectory 验证维度关闭时只
+// 释放自己的区域文件句柄，不会误关其他维度的缓存。这是 Windows 上世界目录
+// 能被删除的必要条件。
+func TestReleaseRegionHandlesUnderOnlyClosesMatchingDirectory(t *testing.T) {
+	dirA, dirB := t.TempDir(), t.TempDir()
+	pathA := filepath.Join(dirA, "r.0.0.mca")
+	pathB := filepath.Join(dirB, "r.0.0.mca")
+	for _, path := range []string{pathA, pathB} {
+		if err := os.WriteFile(path, make([]byte, 8192), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entryA, err := openRegion(pathA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entryA.release()
+	entryB, err := openRegion(pathB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entryB.release()
+	ReleaseRegionHandlesUnder(dirA)
+	regionCache.mu.Lock()
+	_, cachedA := regionCache.entries[pathA]
+	_, cachedB := regionCache.entries[pathB]
+	regionCache.mu.Unlock()
+	if cachedA {
+		t.Fatal("A 的缓存项未释放")
+	}
+	if !cachedB {
+		t.Fatal("B 的缓存项被误释放")
+	}
+	ReleaseRegionHandlesUnder(dirB)
+	regionCache.mu.Lock()
+	_, cachedB = regionCache.entries[pathB]
+	regionCache.mu.Unlock()
+	if cachedB {
+		t.Fatal("B 的缓存项未释放")
+	}
+}
+
+// blockingGenerator 在首次生成时阻塞，直到测试释放；用于验证 Close 会等待
+// 正在生成的预取 worker，而不是让它在 Close 返回后继续打开区域文件。
+type blockingGenerator struct {
+	FlatGenerator
+	started chan struct{}
+	release chan struct{}
+}
+
+func (g *blockingGenerator) GenerateChunk(x, z int) *Chunk {
+	select {
+	case g.started <- struct{}{}:
+	default:
+	}
+	<-g.release
+	return g.FlatGenerator.GenerateChunk(x, z)
+}
+
+// TestCloseWaitsForInFlightPrefetch 验证关闭世界会等待预取 worker 完成：
+// worker 在 Close 清理区域文件句柄之后重新 open 文件会让关闭后的世界目录
+// 在 Windows 上无法删除（TestDuplicateLogin 等清理失败的根因）。
+func TestCloseWaitsForInFlightPrefetch(t *testing.T) {
+	dir := t.TempDir()
+	cleanupRegionCache(t)
+	generator := &blockingGenerator{started: make(chan struct{}, 1), release: make(chan struct{})}
+	instance, err := Open(dir, generator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance.Prefetch([]ChunkPos{{X: 5, Z: 5}})
+	select {
+	case <-generator.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("预取 worker 未开始生成")
+	}
+	closed := make(chan struct{})
+	go func() {
+		_ = instance.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+		t.Fatal("Close 在预取 worker 完成前返回")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(generator.release)
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("释放生成器后 Close 仍未返回")
+	}
+	// 关闭后不应留下该目录的区域文件句柄缓存。
+	regionCache.mu.Lock()
+	leftover := 0
+	for path := range regionCache.entries {
+		if strings.HasPrefix(path, dir) {
+			leftover++
+		}
+	}
+	regionCache.mu.Unlock()
+	if leftover != 0 {
+		t.Fatalf("关闭后仍缓存 %d 个区域文件句柄", leftover)
 	}
 }

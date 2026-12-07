@@ -12,12 +12,18 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // ErrWorldClosed 表示世界已关闭，不能再加载/生成区块。调用方（例如
 // 服务器关闭时的区块卸载循环）可以据此跳过预期错误日志。
 var ErrWorldClosed = errors.New("世界已关闭")
+
+// errPrefetchCancelled 表示排队中的后台预生成请求被空闲服务器取消。
+// 同步加载路径（World.Chunk）遇到它会改为自行加载，因此不会把取消
+// 暴露给会话层。
+var errPrefetchCancelled = errors.New("预生成请求已取消")
 
 // ChunkPos 是一个区块坐标。
 type ChunkPos struct {
@@ -51,6 +57,11 @@ type World struct {
 	priorityPending map[ChunkPos]struct{}
 	quit            chan struct{}
 	closeQuitOnce   sync.Once
+	// workerWg 跟踪预生成 worker。Close 必须等 worker 退出后再释放区域
+	// 文件句柄：否则 worker 可能在 ReleaseRegionHandlesUnder 之后重新
+	// open 区域文件，关闭后的世界仍留下打开的文件（Windows 上导致
+	// 世界目录无法删除）。
+	workerWg sync.WaitGroup
 
 	// saveMu 串行化磁盘写入，防止并发 Flush 互相覆盖区域文件。
 	saveMu sync.Mutex
@@ -65,6 +76,9 @@ type World struct {
 	loadedChunks []ChunkPos
 	// pendingEntities 是生成阶段产生、等待服务器实体系统接管的实体。
 	pendingEntities []PendingEntity
+
+	// stats 是区块加载/生成与预取的累计观测值。
+	stats worldStats
 }
 
 // chunkFuture 表示一次进行中的区块加载/生成；done 关闭后可从 chunks 读取
@@ -74,9 +88,101 @@ type chunkFuture struct {
 	err  error
 }
 
-// AsyncPrefetchWorkers 是异步预生成的 worker 数量上限。
+// worldStats 是区块加载/生成的累计观测值（只增不减，供 MetricsSnapshot
+// 计算平均耗时与预取命中率；读路径用原子操作，不参与世界锁）。
+// DiskLoads 只统计成功的磁盘读取；DiskMisses 是磁盘未命中（随后生成）。
+type worldStats struct {
+	diskLoads      atomic.Int64
+	diskLoadNanos  atomic.Int64
+	diskMisses     atomic.Int64
+	generations    atomic.Int64
+	generateNanos  atomic.Int64
+	prefetchQueued atomic.Int64
+	prefetchHit    atomic.Int64
+	prefetchCancel atomic.Int64
+}
+
+// WorldStats 是 World.Stats 的只读快照。
+type WorldStats struct {
+	DiskLoads      int64
+	DiskLoadNanos  int64
+	DiskMisses     int64
+	Generations    int64
+	GenerateNanos  int64
+	PrefetchQueued int64
+	PrefetchHit    int64
+	PrefetchCancel int64
+}
+
+// Stats 返回区块加载/生成的累计观测值（不改变世界状态）。
+func (w *World) Stats() WorldStats {
+	return WorldStats{
+		DiskLoads:      w.stats.diskLoads.Load(),
+		DiskLoadNanos:  w.stats.diskLoadNanos.Load(),
+		DiskMisses:     w.stats.diskMisses.Load(),
+		Generations:    w.stats.generations.Load(),
+		GenerateNanos:  w.stats.generateNanos.Load(),
+		PrefetchQueued: w.stats.prefetchQueued.Load(),
+		PrefetchHit:    w.stats.prefetchHit.Load(),
+		PrefetchCancel: w.stats.prefetchCancel.Load(),
+	}
+}
+
+// recordChunkSource 记录一次磁盘加载或地形生成及其耗时。
+func (w *World) recordChunkSource(generated bool, elapsed time.Duration) {
+	if generated {
+		w.stats.generations.Add(1)
+		w.stats.generateNanos.Add(elapsed.Nanoseconds())
+		return
+	}
+	w.stats.diskLoads.Add(1)
+	w.stats.diskLoadNanos.Add(elapsed.Nanoseconds())
+}
+
+// AsyncPrefetchWorkers 是低内存模式下的异步预生成 worker 数量上限。
 // 生成是 CPU 密集型纯函数（只读种子），可以安全并行。
 const AsyncPrefetchWorkers = 3
+
+// highPerformanceMode 由启动器在创建世界前设置：高性能内存模式允许更多
+// 生成 worker 和更大的预取队列。使用原子变量避免测试/运行期读写竞态。
+var highPerformanceMode atomic.Bool
+
+// SetHighPerformanceMode 切换高/低内存模式的生成并发参数。应在打开世界
+// 之前调用；已创建的世界保持自己的 worker/队列配置。
+func SetHighPerformanceMode(enabled bool) {
+	highPerformanceMode.Store(enabled)
+}
+
+// HighPerformanceMode 报告当前是否启用高性能生成参数。
+func HighPerformanceMode() bool {
+	return highPerformanceMode.Load()
+}
+
+// prefetchWorkerCount 返回预生成 worker 数：低内存 3，高性能 4，均不超过
+// GOMAXPROCS。高性能模式不把内部 3×3/5×5 并行度继续放大，避免超订阅；
+// 额外吞吐来自世界预生成 worker、较大缓存和更大的预取队列。保留为纯函数
+// 便于测试，不依赖全局状态。
+func prefetchWorkerCount(highPerformance bool, procs int) int {
+	limit := AsyncPrefetchWorkers
+	if highPerformance {
+		limit = 4
+	}
+	if procs < 1 {
+		procs = 1
+	}
+	if limit > procs {
+		return procs
+	}
+	return limit
+}
+
+// prefetchQueueCapacity 返回预生成队列容量；高性能模式加倍。
+func prefetchQueueCapacity(highPerformance bool) int {
+	if highPerformance {
+		return prefetchQueueLimit * 2
+	}
+	return prefetchQueueLimit
+}
 
 // chunkLoadTrackLimit 是待消费“新加载区块”列表的长度上限。
 // 超过后丢弃多余记录（调用方应配合低频全量扫描兜底）。
@@ -127,7 +233,8 @@ func OpenDimension(dir string, generator Generator, dimension Dimension) (*World
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("创建世界目录：%w", err)
 	}
-	workers := min(AsyncPrefetchWorkers, max(1, runtime.GOMAXPROCS(0)))
+	highPerformance := highPerformanceMode.Load()
+	workers := prefetchWorkerCount(highPerformance, runtime.GOMAXPROCS(0))
 	w := &World{
 		dir:             dir,
 		generator:       generator,
@@ -135,13 +242,17 @@ func OpenDimension(dir string, generator Generator, dimension Dimension) (*World
 		chunks:          make(map[ChunkPos]*Chunk),
 		dirty:           make(map[ChunkPos]struct{}),
 		pending:         make(map[ChunkPos]*chunkFuture),
-		genQueue:        make(chan ChunkPos, prefetchQueueLimit),
+		genQueue:        make(chan ChunkPos, prefetchQueueCapacity(highPerformance)),
 		priorityQueue:   make(chan ChunkPos, 256),
 		priorityPending: make(map[ChunkPos]struct{}),
 		quit:            make(chan struct{}),
 	}
+	w.workerWg.Add(workers)
 	for i := 0; i < workers; i++ {
-		go w.prefetchWorker()
+		go func() {
+			defer w.workerWg.Done()
+			w.prefetchWorker()
+		}()
 	}
 	return w, nil
 }
@@ -165,8 +276,10 @@ func (w *World) Prefetch(positions []ChunkPos) {
 		}
 		w.mu.Unlock()
 		if cached || inFlight {
+			w.stats.prefetchHit.Add(1)
 			continue
 		}
+		w.stats.prefetchQueued.Add(1)
 		select {
 		case w.genQueue <- pos:
 		default:
@@ -195,6 +308,7 @@ func (w *World) PrefetchPriority(positions []ChunkPos) {
 		_, cached := w.chunks[pos]
 		if cached {
 			w.mu.Unlock()
+			w.stats.prefetchHit.Add(1)
 			continue
 		}
 		if _, inFlight := w.pending[pos]; !inFlight {
@@ -206,8 +320,10 @@ func (w *World) PrefetchPriority(positions []ChunkPos) {
 		}
 		w.mu.Unlock()
 		if alreadyQueued {
+			w.stats.prefetchHit.Add(1)
 			continue
 		}
+		w.stats.prefetchQueued.Add(1)
 		select {
 		case w.priorityQueue <- pos:
 		default:
@@ -228,6 +344,52 @@ func (w *World) PrefetchPriority(positions []ChunkPos) {
 			}
 		}
 	}
+}
+
+// CancelPrefetch 取消所有仍在队列中的后台预生成请求（空闲服务器
+// 卸载全部区块后调用）：防止 worker 继续生成无人使用的区块，把刚卸载的
+// 区块重新发布回内存，造成每 5 秒一次的 unload→generate→save 抖动。
+// 正在生成的请求不等待；其结果会因 pending 已被删除而被丢弃。
+// 被取消位置的同步等待者会收到 errPrefetchCancelled 并改为自行加载。
+func (w *World) CancelPrefetch() int {
+	cancelled := 0
+	w.mu.Lock()
+	for {
+		select {
+		case pos := <-w.priorityQueue:
+			delete(w.priorityPending, pos)
+			cancelled += w.cancelPendingLocked(pos)
+			continue
+		default:
+		}
+		break
+	}
+	for {
+		select {
+		case pos := <-w.genQueue:
+			cancelled += w.cancelPendingLocked(pos)
+			continue
+		default:
+		}
+		break
+	}
+	w.mu.Unlock()
+	if cancelled > 0 {
+		w.stats.prefetchCancel.Add(int64(cancelled))
+	}
+	return cancelled
+}
+
+// cancelPendingLocked 取消一个位置的未来请求（调用方持有 w.mu）。
+func (w *World) cancelPendingLocked(pos ChunkPos) int {
+	future, ok := w.pending[pos]
+	if !ok {
+		return 0
+	}
+	delete(w.pending, pos)
+	future.err = errPrefetchCancelled
+	close(future.done)
+	return 1
 }
 
 // nextPrefetch 优先取高优先级队列；没有时再取普通预取队列。
@@ -277,11 +439,17 @@ func (w *World) prefetchWorker() {
 			continue
 		}
 
+		start := time.Now()
 		chunk, err := LoadChunk(w.dir, pos.X, pos.Z)
 		generated := false
 		if err == nil && chunk == nil {
+			start = time.Now()
 			chunk = w.generator.GenerateChunk(pos.X, pos.Z)
+			w.recordChunkSource(true, time.Since(start))
+			w.stats.diskMisses.Add(1)
 			generated = true
+		} else {
+			w.recordChunkSource(false, time.Since(start))
 		}
 
 		w.mu.Lock()
@@ -552,6 +720,10 @@ func (w *World) Chunk(x, z int) (*Chunk, error) {
 			w.mu.Unlock()
 			// 等待进行中的异步加载/生成，然后重新读取结果。
 			<-future.done
+			if errors.Is(future.err, errPrefetchCancelled) {
+				// 空闲服务器取消了排队的预生成：同步路径自行加载。
+				continue
+			}
 			if future.err != nil {
 				return nil, future.err
 			}
@@ -562,11 +734,17 @@ func (w *World) Chunk(x, z int) (*Chunk, error) {
 		w.pending[pos] = &chunkFuture{done: make(chan struct{})}
 		w.mu.Unlock()
 
+		start := time.Now()
 		chunk, err := LoadChunk(w.dir, x, z)
 		generated := false
 		if err == nil && chunk == nil {
+			start = time.Now()
 			chunk = w.generator.GenerateChunk(x, z)
+			w.recordChunkSource(true, time.Since(start))
+			w.stats.diskMisses.Add(1)
 			generated = true
+		} else {
+			w.recordChunkSource(false, time.Since(start))
 		}
 
 		w.mu.Lock()
@@ -988,5 +1166,13 @@ func (w *World) Close() error {
 	}
 	w.mu.Unlock()
 	w.closeQuitOnce.Do(func() { close(w.quit) })
+	// 等预生成 worker 真正退出后再释放句柄：worker 退出前可能仍在读取
+	// 磁盘区块（LoadChunk），若在其重新 open 之后才清理缓存，关闭后的
+	// 世界会残留打开的 region 文件。worker 只做只读加载/纯函数生成，
+	// 等待时间上界是一次进行中的区块生成。
+	w.workerWg.Wait()
+	// 维度关闭后释放该目录下不再被读取的区域文件句柄；正在 ReadAt 的引用
+	// 会在 release 时关闭，不影响并发读取。
+	ReleaseRegionHandlesUnder(w.dir)
 	return err
 }

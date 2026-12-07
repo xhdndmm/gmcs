@@ -84,6 +84,12 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 	case "minecraft:ender_eye":
 		s.useEnderEye(player)
 		return
+	case "minecraft:snowball":
+		s.throwThrownItem(player, slot, stack, false)
+		return
+	case "minecraft:egg":
+		s.throwThrownItem(player, slot, stack, true)
+		return
 	case "minecraft:splash_potion":
 		s.throwPotion(player, slot, stack, false)
 		return

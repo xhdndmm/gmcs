@@ -8,8 +8,10 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: Format, Vet, Test, Race
+  # 快速门禁：格式、静态检查与构建。后续测试/race 矩阵依赖它，避免在明显
+  # 无法编译的提交上占用多个 runner。
+  checks:
+    name: Format, Vet, Build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -30,16 +32,74 @@ jobs:
       - name: 静态检查（go vet）
         run: go vet ./...
 
-      - name: 单元测试
-        # 世界生成/网络集成测试在共享 CI runner 上会因包并行而明显变慢；
-        # 保留默认 10 分钟容易把“慢”误报成“挂死”。真实死锁仍会在超时后失败。
-        run: go test -count=1 -timeout=20m ./...
-
-      - name: 数据竞争检测
-        run: go test -race -count=1 -timeout=20m ./...
-
       - name: 构建
         run: go build ./...
+
+  # 单元测试与 race 按包分组并行：保留全部覆盖，同时把 PR 反馈时间从
+  # “全仓顺序执行”降到最慢分组（server/race）。世界生成与网络集成测试在
+  # 共享 runner 上较慢，20 分钟超时用于区分“慢”与“挂死”。
+  unit:
+    name: Unit (${{ matrix.group }})
+    needs: checks
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: server
+            packages: ./internal/server
+          - group: world
+            packages: ./internal/world ./internal/world/vanilla
+          - group: protocol
+            packages: ./internal/protocol ./internal/registry
+          - group: cmd
+            packages: ./cmd/... ./internal/config ./internal/item ./internal/logging
+          - group: tools
+            packages: ./tools/...
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 单元测试（${{ matrix.group }}）
+        # rerun-tests.py 汇总耗时/失败用例，并对首次失败测试做一次定向重跑；
+        # 区分 persistent 与 flaky，原始 JSON 事件写入 logs/test-json.log。
+        env:
+          TEST_TIMEOUT: 20m
+        run: python3 scripts/rerun-tests.py ${{ matrix.packages }}
+
+  race:
+    name: Race (${{ matrix.group }})
+    needs: checks
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: server
+            packages: ./internal/server
+          - group: world
+            packages: ./internal/world ./internal/world/vanilla
+          - group: protocol
+            packages: ./internal/protocol ./internal/registry
+          - group: cmd
+            packages: ./cmd/... ./internal/config ./internal/item ./internal/logging
+          - group: tools
+            packages: ./tools/...
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 数据竞争检测（${{ matrix.group }}）
+        env:
+          TEST_TIMEOUT: 20m
+          GOFLAGS: -race
+        run: python3 scripts/rerun-tests.py ${{ matrix.packages }}
 
   build-matrix:
     name: Cross Build (${{ matrix.goos }}/${{ matrix.goarch }})

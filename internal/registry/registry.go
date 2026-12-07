@@ -229,6 +229,17 @@ var cachedTags = sync.OnceValue(func() []RegistryTags {
 	return result
 })
 
+// ChatTypeID 返回同步注册表 minecraft:chat_type 的数字 ID（0 起）。
+// chat_type 不参与静态注册表 protocol_id，而是按客户端数据包顺序分配。
+func ChatTypeID(name string) (int32, bool) {
+	for index, entry := range syncEntries["minecraft:chat_type"] {
+		if entry == name {
+			return int32(index), true
+		}
+	}
+	return 0, false
+}
+
 // staticIndex 是 StaticEntryIDs 的查询副本（注册表名 → 条目 → ID）。
 var staticIndex = sync.OnceValue(func() map[string]map[string]int32 {
 	return StaticEntryIDs

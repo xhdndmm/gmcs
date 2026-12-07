@@ -117,6 +117,7 @@ var propStateBlocks = []string{
 	"minecraft:respawn_anchor",
 	"minecraft:repeater",
 	"minecraft:rose_bush",
+	"minecraft:scaffolding",
 	"minecraft:smoker",
 	"minecraft:snow",
 	"minecraft:soul_fire",

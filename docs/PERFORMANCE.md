@@ -217,6 +217,40 @@ v13 把 section 从旧的 4096 × u16 改为调色板 + 连续位流。真实主
 结论：满足 `>8 区块/s` 与 `<500 MiB`。该压测为单机 loopback，真实网络 /
 长时间运行仍需单独验证。
 
+### 2.2.1d 启动时自动内存模式（2026-12-07）
+
+历史基准中的“默认 400 MiB”是引入 `memory_mode` 之前的固定值。当前默认
+`memory_mode=auto`：启动时读取系统空闲内存，与 2 GiB 阈值比较：
+
+| 条件 | 模式 | Go 软上限 | 预生成 worker | 预取队列 |
+| --- | --- | ---: | ---: | ---: |
+| 空闲 ≥ 2 GiB | high | 3584 MiB | 最多 4（不超过 GOMAXPROCS） | 8192 |
+| 空闲 < 2 GiB / 检测失败 | low | 400 MiB | 最多 3（原默认） | 4096 |
+
+high 模式同时把基础地形 LRU 从 160 扩大到 512、地物结果缓存从 32 扩大到 96、
+prepared 区块缓存从 16 扩大到 32；它不改变视距、tick 频率、密度/雕刻器/地物
+算法或方块结果。
+`memory_limit_mib>0` 与 `GOMEMLIMIT` 环境变量优先于模式默认上限；显式
+`memory_mode=low|high` 可覆盖自动判断。auto 下显式上限低于 1024 MiB 时
+选择 low，防止小堆搭配 high 的生成并发。Linux 的探针为 `/proc/meminfo`
+`MemAvailable`，Windows 为 `GlobalMemoryStatusEx`，其他平台回退 low。
+
+参考 A/B（49 个冷区块，`-benchtime=1x`，单次结果仅用于方向判断）：
+
+| 环境 | 维度 | low chunks/s | high chunks/s | 变化 |
+| --- | --- | ---: | ---: | ---: |
+| Windows i5-10210U | 主世界 | 7.37 | 8.65 | +17% |
+| Windows i5-10210U | 下界 | 22.59 | 27.63 | +22% |
+| Windows i5-10210U | 末地 | 70.79 | 76.63 | +8% |
+| mi i5-8250U | 主世界 | 11.52–11.64 | 11.10–11.39 | 约 −2%（噪声范围） |
+| mi i5-8250U | 下界 | 28.79–29.09 | 32.91–33.03 | +13% |
+| mi i5-8250U | 末地 | 80.97–87.21 | 95.78–100.9 | +16% |
+
+主世界额外 worker 收益被内部地物并行抵消，因此 high 不增加内部 3×3/5×5
+worker；下界/末地收益更明显。低内存路径仍是 `>8 区块/s、RSS<500 MiB` 的
+已验证基线；high 路径尚未在真实 4 GiB 满载机器上做长时间 soak，不能把
+3.5 GiB 软上限当成 RSS 保证。
+
 ### 2.2.1b 全维度并发复测与头部旋转优化（2026-12-05）
 
 场景与 2.2.1 相同，但运行 30 秒，代码为 `f43b8b7`：
@@ -2604,12 +2638,14 @@ GOMEMLIMIT=400MiB go test ./internal/world -run '^$' \
 
 | 维度 | 49 区块耗时 | 吞吐 |
 | --- | ---: | ---: |
-| 主世界 | 4,467 ms | 10.97 chunks/s |
-| 下界 | 1,043 ms | 46.95 chunks/s |
-| 末地 | 644 ms | 76.05 chunks/s |
+| 主世界 | 4,519 ms | 10.84 chunks/s |
+| 下界 | 1,733 ms | 28.27 chunks/s |
+| 末地 | 643 ms | 76.14 chunks/s |
 
 进程最大 RSS：约 **214 MiB**。默认 `memory_limit_mib=400` 已启用 Go
-软内存上限，三个维度均超过 8 chunks/s。
+软内存上限，三个维度均超过 8 chunks/s。下界从历史约 47 chunks/s 降到
+约 28 chunks/s 是近期 legacy/下界地物兼容修正的代价；同机基线
+`41f2b43` 也是约 27 chunks/s，因此不是本轮形状修正引入的回退。
 
 同时 `ChunkSampler.Density` 对最终密度为 `minecraft:interpolated` 的区块
 直接复用预计算 lattice，避免逐方块再次经过求值器节点分派；结果仍与
@@ -2642,3 +2678,149 @@ go test ./internal/world/vanilla -run '^$' \
 allocs/op）。后续可将模糊群系的结果按 quart 角点缓存、或把表面规则的
 biome 查询移到规则树真正需要的位置，但必须有逐方块参考与 benchmark
 同时证明不改变结果。
+
+## 3.69 2026-12-07 下界地物形状修正的 A/B
+
+本轮修正 `ReplaceBlobsFeature`、`DeltaFeature`、`BasaltColumnsFeature`
+与 `BasaltPillarFeature` 后，用同一台 Windows 机器在
+`BenchmarkWorldPrefetchDimensions` 上跑 1 次 49 区块冷预取：
+
+```text
+修正前（基线 41f2b43）：主世界 8.94 chunks/s，下界 27.34，末地 69.49
+修正后：               主世界 8.99 chunks/s，下界 27.22，末地 78.76
+```
+
+主世界/下界在 1 次 `-benchtime=1x` 的运行噪声内没有变化，末地略有提高但
+不作为优化结论。下界分配字节从 621 MB 降到 604 MB（约 −2.7%），
+主要来自 ReplaceBlobs 由立方体改为曼哈顿球后的写入量减少。该基准只
+证明没有明显负优化，最终吞吐仍以 mi 的 10.84/28.27/76.14 chunks/s
+表格为准。
+
+## 3.70 协议解压、压缩帧与区域保存（2026-12-07，实测）
+
+环境：Windows 10，Intel i5-10210U（8 逻辑核），Go 1.27.4，未启用 PGO。
+对比基线为同一 worktree 的 `36efd41`（未含本轮改动），两组命令交替执行，
+以降低热降频/系统负载漂移的影响。
+
+### 协议读取：入站压缩包
+
+新增 `BenchmarkReadPacketWithCompression`（1200 B 包，threshold=256）：
+
+| 指标 | 修改前 | 修改后 |
+| --- | ---: | ---: |
+| 耗时（3 次中位数） | 19.2 µs/op | 2.5 µs/op |
+| 内存 | 43,692 B/op | 1,387 B/op |
+| 分配 | 14 allocs/op | 5 allocs/op |
+
+实现要点：
+
+- zlib 解压器改为 `sync.Pool` 复用（`zlib.Resetter.Reset`）。此前每个入站
+  包都新建解压器，flate 窗口/状态约占 40 KiB，多人服务器在每 tick 的移动
+  包上会制造大量 GC 压力。
+- 解压长度已在包头声明，改为按声明长度精确分配 + `io.ReadFull`，再用一个
+  字节探测“声明长度之后是否还有数据”；替代 `io.ReadAll(LimitReader)` 的
+  扩容复制。
+- 未压缩路径保持 1 alloc；协议错误语义不变（长度不匹配、压缩流截断、
+  超过 `MaxPacketSize` 均拒绝）。
+
+### 协议写入：压缩帧单次分配
+
+`CompressPacketFrame` 改为一次精确分配完整帧（帧长度 VarInt + 数据长度
+VarInt + 压缩数据），不再构造中间 `frame`/`frameLen` 切片。60 KB 包：
+
+| 指标 | 修改前 | 修改后 |
+| --- | ---: | ---: |
+| 分配 | 3 allocs/op | 1 allocs/op |
+| 内存 | 261–722 B/op | 128–549 B/op |
+| 耗时 | 194 µs/op（5 次中位数） | 192 µs/op（同轮中位数） |
+
+耗时在 Windows 笔记本的 zlib/降频噪声内没有可分离的变化，**不能声称更快**；
+可确认的是每次压缩少 2 次分配、少一次中间切片拷贝。低于阈值的未压缩帧
+同样从 2 次分配降为 1 次。
+
+### 区域保存：减少 fsync 次数
+
+`SavePayloads` 先写 sidecar 日志（tmp fsync + rename + 目录同步），再应用
+区域文件。日志已持久化，崩溃恢复依赖日志重放，因此应用阶段的“数据 fsync →
+头部 fsync → truncate fsync”可以合并为最后一次 fsync；日志删除后也不再
+同步目录（残留日志的重放是幂等的）。每个区域保存的 fsync 从 4 次降到 1 次，
+目录 fsync 从 2 次降到 1 次。
+
+Windows 上 `BenchmarkSaveChunkPayload`（单区块、区域日志 + fsync + rename）
+六组交替采样：
+
+| 指标 | 修改前 | 修改后 |
+| --- | ---: | ---: |
+| 耗时（9 次采样中位数） | 24.3 ms/op | 19.2 ms/op |
+| 分配 | 52 allocs/op | 47 allocs/op |
+
+Windows 的 fsync 延迟波动很大（同组 16–41 ms），因此只记录中位数趋势；
+Linux CI 的绝对数值以第 2 节历史记录为准。崩溃一致性由
+`TestRegionJournalRecovery`（日志已落盘、区域文件被破坏后重放）继续覆盖。
+
+### 空闲服务器：停止实体/方块实体抖动
+
+无玩家时的后台 tick 改为 `tickBackground`：跳过生物/投射物/掉落物/载具/
+刷怪器/实体跟踪等需要“实体 ticking chunk”的模拟；方块实体（熔炉/酿造台）、
+红石/流体计划刻也只在有玩家时推进。测试仍然调用 `tick()` 保留确定性实体
+推进，因此既有 AI/战斗测试语义不变。
+
+同时：
+
+- `World.CancelPrefetch` 在空闲卸载前取消排队中的后台预生成，避免 worker
+  继续生成并把刚卸载的区块重新发布回内存；同步 `Chunk` 遇到被取消的预取
+  会自行加载，不向会话层暴露取消错误。
+- 区块卸载后丢弃该区块的熔炉/酿造台/堆肥桶到期项/红石与流体计划刻；
+  熔炉/酿造台 tick 对已卸载区块直接丢弃缓存，不触发重新加载。
+- `World.Close` 等待预生成 worker 退出后再释放区域文件句柄，修复 Windows
+  上 `TestDuplicateLoginReplacesOldSession`、`tools/mapconvert` 与
+  `BenchmarkLoadChunkPayload` 的临时目录清理失败。
+
+8 客户端、45 秒随机漫游、视距 4 的单机 loopback 观测（非稳定基准）：
+
+```text
+修改前：退出后 14 秒 RSS 约 252 MiB，每 3–5 秒仍有 1 个区块 unload→load 日志
+修改后：退出后 30 秒 RSS 约 109 MiB，仅 10 秒时结算一个在途预取，之后稳定
+```
+
+单次观测不能当成长时间 soak 结论；2 小时稳定性、100 次重连与真实客户端
+流送仍未验证。
+
+### 可观测性
+
+`Server.MetricsSnapshot` 新增：
+
+- `MaxTickNanos`、`TickOverruns`：单帧峰值与超过目标 tick 间隔的次数；
+- `ChunkDiskLoads` / `ChunkDiskLoadNanos`、`ChunkDiskMisses`、
+  `ChunkGenerations` / `ChunkGenerateNanos`：区块磁盘读取、磁盘未命中与
+  地形生成的次数/累计耗时；
+- `PrefetchQueued` / `PrefetchHit` / `PrefetchCancel`：后台预取入队、命中
+  （已在缓存或进行中）与空闲取消数。
+
+`WorldStats` 位于 world 包，便于 benchmark 或工具直接读取。tick 分位数
+使用最近 1024 帧的原子环形样本计算（快照时排序），样本不足时按已有帧
+计算；开销为每帧一次原子写。
+
+### 100 次重连与空闲回落（2026-12-07，观测）
+
+Windows 本机、8 核 i5-10210U、单机 loopback、视距 4：启动完成空闲基线
+16 goroutine / 约 98 MiB RSS；随后执行 10 轮 × 10 个 gmcsload 离线客户端
+（每轮 2 秒随机漫游，共 100 次登录/断连），再空闲 35 秒：
+
+| 时刻 | goroutine | RSS |
+| --- | ---: | ---: |
+| 启动完成 | 16 | 98 MiB |
+| 100 次重连后立即 | 24 | 337 MiB |
+| 空闲 35 秒后 | 16 | 48 MiB |
+
+日志无 `error`/`panic`，空闲扫描把区块全部释放并进入阶段 1。该观测验证
+goroutine 与进程内存能回落到基线，但未单独统计 fd、实体表峰值，也不能
+替代 2 小时 soak 与真实客户端验证。
+
+### tick 循环追帧（2026-12-07）
+
+旧实现用 `time.Ticker(50ms)` 驱动 tick：一次慢帧后，Ticker 会丢弃已经
+错过的 tick，服务器长期速率低于 20 TPS。新实现维护“下一帧目标时刻”：
+正常在目标上累加 50 ms，慢帧后立即开始下一帧追回；落后超过 2 s 时像
+原版 `MinecraftServer` 一样重置到当前时刻，避免连续补帧雪崩。该改动
+不改变单帧内容，只改变调度；空世界/测试仍通过显式 `tick()` 驱动。

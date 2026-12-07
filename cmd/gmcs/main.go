@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"gmcs/internal/config"
 	"gmcs/internal/logging"
 	"gmcs/internal/server"
+	"gmcs/internal/world"
 )
 
 func main() {
@@ -58,11 +60,6 @@ func run() error {
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("配置无效（%s）：%w", *configPath, err)
 	}
-	if cfg.MemoryLimitMiB > 0 && os.Getenv("GOMEMLIMIT") == "" {
-		limit := int64(cfg.MemoryLimitMiB) << 20
-		debug.SetMemoryLimit(limit)
-		slog.Info("Go memory limit enabled", "mib", cfg.MemoryLimitMiB)
-	}
 
 	// 日志：控制台 + 可选文件（按大小轮转）。
 	maxBytes := int64(cfg.LogMaxSizeMB) << 20
@@ -72,6 +69,23 @@ func run() error {
 	}
 	slog.SetDefault(logger)
 	defer func() { _ = logCloser.Close() }()
+
+	// 内存模式：在打开世界前根据启动时系统空闲内存选择生成并发与 Go
+	// 软内存上限。GOMEMLIMIT 环境变量优先于自动上限。
+	freeBytes, memoryDetected := availableMemoryBytes()
+	memoryMode, memoryLimitMiB := resolveMemoryMode(cfg, freeBytes, memoryDetected)
+	world.SetHighPerformanceMode(memoryMode == memoryModeHigh)
+	if memoryLimitMiB > 0 && os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(int64(memoryLimitMiB) << 20)
+		slog.Info("memory mode enabled", "mode", memoryMode, "free_mib", freeBytes>>20,
+			"detected", memoryDetected, "limit_mib", memoryLimitMiB,
+			"high_performance", world.HighPerformanceMode())
+	} else {
+		slog.Info("memory mode selected", "mode", memoryMode, "free_mib", freeBytes>>20,
+			"detected", memoryDetected, "limit_mib", memoryLimitMiB,
+			"gomemlimit_override", os.Getenv("GOMEMLIMIT") != "",
+			"high_performance", world.HighPerformanceMode())
+	}
 
 	if !cfg.OnlineMode && (len(cfg.Ops) > 0 || len(cfg.Permissions) > 0) {
 		slog.Warn("离线模式配置了 ops/permissions：玩家名可被冒充，公网部署应启用正版验证或可信代理",
@@ -93,12 +107,18 @@ func run() error {
 	// Serve 正常路径也会关闭 listener；这里兜底覆盖 Serve 之前的错误返回路径。
 	defer func() { _ = listener.Close() }()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
-	defer stop()
+	signalCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
+	defer stopSignals()
+	ctx, stopServer := context.WithCancel(signalCtx)
+	defer stopServer()
+
+	// 服务器控制台：接受可选前导 "/" 的命令；stop/end 通过取消 Serve
+	// context 触发优雅关闭（Save/Close 由 Serve 的关闭路径完成）。
+	startConsole(os.Stdin, os.Stdout, instance.ExecuteConsoleCommand, stopServer)
 
 	// 可选：pprof 诊断监听（CPU/内存/goroutine 分析，默认关闭）。
 	if cfg.PprofAddress != "" {
-		stopPprof, err := startPprof(cfg.PprofAddress)
+		stopPprof, err := startPprof(cfg.PprofAddress, instance.MetricsSnapshot)
 		if err != nil {
 			return err
 		}
@@ -127,14 +147,30 @@ func isLoopbackAddress(addr string) bool {
 	return ip.IsLoopback()
 }
 
-// startPprof 在 addr 上启动 /debug/pprof 监听，返回关闭函数。
-func startPprof(addr string) (func(), error) {
+// diagnosticMux 构造 pprof + 指标快照的只读诊断路由；metrics 为 nil 时
+// 不注册 /debug/metrics。单独拆出便于测试而不启动监听。
+func diagnosticMux(metrics func() server.MetricsSnapshot) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/debug/pprof/", pprof.Index)
 	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
 	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
 	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	if metrics != nil {
+		mux.HandleFunc("/debug/metrics", func(writer http.ResponseWriter, request *http.Request) {
+			writer.Header().Set("Content-Type", "application/json")
+			writer.Header().Set("Cache-Control", "no-store")
+			if err := json.NewEncoder(writer).Encode(metrics()); err != nil {
+				slog.Warn("metrics response", "error", err)
+			}
+		})
+	}
+	return mux
+}
+
+// startPprof 在 addr 上启动 /debug/pprof 与 /debug/metrics 监听，返回关闭函数。
+func startPprof(addr string, metrics func() server.MetricsSnapshot) (func(), error) {
+	mux := diagnosticMux(metrics)
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("pprof listen on %s: %w", addr, err)

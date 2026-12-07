@@ -1124,11 +1124,22 @@ func mobMetadataPackets(m *mob) [][]byte {
 
 // addMob 生成一只指定种类的生物并把 Add Entity 广播给同维度的附近玩家。
 func (s *Server) addMob(dim world.Dimension, kind mobKind, x, y, z float64) *mob {
-	return s.addMobSized(dim, kind, x, y, z, 0)
+	return s.addMobSpawn(dim, kind, x, y, z, 0, false)
 }
 
 // addMobSized 生成指定体型的生物；size<=0 时使用该种类默认体型。
 func (s *Server) addMobSized(dim world.Dimension, kind mobKind, x, y, z float64, size int) *mob {
+	return s.addMobSpawn(dim, kind, x, y, z, size, false)
+}
+
+// addBabyMob 生成一只强制幼年的生物（鸡蛋孵化/繁殖等确定性路径使用，
+// 不经过 AgeableMob 的 5% 随机幼年判定）。
+func (s *Server) addBabyMob(dim world.Dimension, kind mobKind, x, y, z float64) *mob {
+	return s.addMobSpawn(dim, kind, x, y, z, 0, true)
+}
+
+// addMobSpawn 是 addMob/addMobSized/addBabyMob 的共同实现。
+func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64, size int, forceBaby bool) *mob {
 	if kind >= mobKindCount {
 		return nil
 	}
@@ -1168,7 +1179,7 @@ func (s *Server) addMobSized(dim world.Dimension, kind mobKind, x, y, z float64,
 		m.EggTicks = mobChickenEggMinTicks + s.nextInt(mobChickenEggMaxTicks-mobChickenEggMinTicks+1)
 	}
 	// 原版 AgeableMob.finalizeSpawn：nextFloat() < 0.05 生成幼年个体。
-	if stats.ageable && s.nextRandom()%20 == 0 {
+	if forceBaby || (stats.ageable && s.nextRandom()%20 == 0) {
 		m.Baby = true
 		m.AgeTicks = mobBabyGrowTicks
 	}

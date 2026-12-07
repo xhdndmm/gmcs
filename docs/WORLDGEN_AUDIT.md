@@ -206,7 +206,7 @@ bell 仍精确位于官方 `(-2172,73,1170)`。
 | cave + cave_extra | 0 |
 | 远区内部区块 | 0 |
 | 远区最外圈 | 1,239，需 halo 比较器 |
-| 森林树 4×4（forestclean3） | 8,349 |
+| 森林树 4×4（forestclean3） | 8,216（历史 8,349） |
 | 单地物 trees_birch_and_oak_leaf_litter | 355 / 98,304 |
 | 村庄完整（villageclean2） | 10,150 |
 | 村庄结构材料 | 1,490 |
@@ -536,3 +536,262 @@ TestGeneratedRegistryCountsMatchOfficialReports
 
 注意：下界完整地物/结构与主世界完整地物/结构仍未对齐；以上“0”只指
 对应命令与清空条件，不代表所有群系、结构、客户端视觉已经完成。
+
+## 13. 2026-12-07 下界地物形状与随机流修正
+
+本轮针对 8×8 下界完整残差做逐特征反编译校正，参考为官方 1.21.11
+`netherfresh`（seed 4321，窗口 `0..7 × 0..7`，启用地物/雕刻器/结构）：
+
+```text
+修正前：426,635 / 2,097,152
+修正后：399,359 / 2,097,152
+```
+
+逐项修正：
+
+- **ReplaceBlobsFeature（basalt_blobs）**：目标搜索从特征原点**下方一格**
+  开始；替换形状是 `BlockPos.betweenClosed(center, rx, ry, rz)` 的
+  曼哈顿八面体（循环在距离 > max(rx,ry,rz) 时终止），不是旧实现的立方体。
+  单次写入量降到约 44%。新增
+  `TestNetherrackReplaceBlobsUsesManhattanSphere`。
+- **DeltaFeature**：只有 `nextDouble() < 0.9` 才采样 rim；rim 两个半径有
+  一个为 0 时整次不写；rim 偏移是水平 `(rimX,0,rimZ)`，不是旧实现的
+  向下 y 偏移；size/rim 的位置集合按曼哈顿距离限制；`canPlace` 按原版
+  要求上方空气、下方与四邻接非空气（水/岩浆也算非空气），并补齐
+  `CANNOT_PLACE_ON` 的 lava/magma/soul_sand 等集合。新增
+  `TestDeltaFeatureUsesHorizontalRimOffset`。
+- **BasaltColumnsFeature**：改为原版随机列采样（`nextFloat() < 0.9`
+  决定 clustered，reach/height 采样、`nextInt` 三元组随机位置、按曼哈顿
+  距离衰减的列簇），不再是固定半径圆柱。
+- **BasaltPillarFeature**：补齐原点空气/下方非空气门槛、四方向每层
+  `nextInt(10)` 侧枝、顶部 `nextBoolean` 侧枝和 7×7 底部散点；
+  修正随机数消费顺序。
+- **含水层 preliminary 范围**：构造函数的范围终点使用网格**最后一个
+  cell**（`origin + size - 1`，再取格内偏移 9），此前多算了一整个格，
+  可能改变 `maxGridY`。该修正在当前 8×8 参考上未改变主世界完整残差，
+  但属于反编译语义修正。
+
+当前仍存在的下界大类差异（修正后）：
+
+```text
+basalt -> netherrack          83,319
+blackstone -> basalt          38,019
+nether_bricks -> air          35,133   # 下界要塞/堡垒结构
+basalt -> blackstone          34,975
+netherrack -> basalt          31,941
+basalt -> air                 30,515
+blackstone -> netherrack      25,327
+air -> basalt                 16,615
+cave_air -> netherrack        13,520
+basalt -> lava                12,232
+```
+
+说明：形状/随机流修正只覆盖了一部分；剩余以 basalt 表面和结构模板
+为主，仍需按结构家族和群系 surface/feature 顺序继续拆分。以上“399,359”
+只代表该参考文件、该窗口和该命令，不代表下界已逐方块对齐。
+
+## 10. 2026-12-07 参考世界复核（当前代码）
+
+使用 `tmp-mcref/server/refbase`（seed 4321，区块 `-4..3 × -4..3`，64 区块）
+复核纯地形。关键前提：该参考世界生成时关闭了 ore veins，比较命令必须带
+`-ore-veins=false`；否则会把矿脉差异误计为地形差异。
+
+```bash
+for region in r.-1.-1 r.-1.0 r.0.-1 r.0.0; do
+  vancmp -mca tmp-mcref/server/refbase/region/$region.mca \
+    -seed 4321 -limit 100 \
+    -cx-min -4 -cx-max 3 -cz-min -4 -cz-max 3 \
+    -features=false -carvers=false -structures=false -ore-veins=false
+done
+```
+
+结果（当前代码、aquifers 默认开启）：
+
+```text
+r.-1.-1  0 / 1,572,864
+r.-1.0   0 / 1,572,864
+r.0.-1   0 / 1,572,864
+r.0.0    0 / 1,572,864
+合计     0 / 6,291,456
+```
+
+因此 TODO 中“主世界基础地形（含水层开启）8×8：5,195”的旧记录不适用于
+这组参考；按上述 flag 复跑为 **0**。若错误地保留 `-ore-veins=true`，同一
+参考会出现 4,483 个差异（stone/deepslate/granite/diorite 等），这是矿脉
+而不是地形/含水层残差。
+
+森林参考复跑（`forestclean3`，区块 `5..8 × 35..38`）：
+
+```text
+完整地物：8,216 / 1,572,864（邻域读取修正后；历史 8,349）
+单地物 trees_birch_and_oak_leaf_litter（7,36）：355 / 98,304
+```
+
+远区边界参考复跑（`refbasefar2`，区块 `100..103 × 100..103`）：
+
+```text
+1,239 / 1,572,864（-ore-veins=false 不变）
+```
+
+逐项差异全部是 `official water -> gmcs stone/air`，且集中在 4×4 窗口最外圈；
+内部区块为 0。该现象仍更像官方生成后流体 tick/边界后处理，而不是密度或
+含水层分歧；本轮没有新的参考生成方法可以排除它，因此继续保留为未解决项。
+
+森林残差本轮未改动生成算法；尝试收紧 `place_on_ground` 的目标谓词后
+单地物残差从 355 升到 494，已回退。剩余差异仍集中在树木成功位置、selector
+分支与装饰器随机消费顺序，不能仅凭单点修改收敛。
+
+### 10.1 单地物过滤的注意事项
+
+`vancmp -feature-filter` 只执行匹配的 placed feature，**不会执行同一群系中
+在它之前的地物**（例如 `lake_lava_*`、`forest_flowers`）。对树这类依赖
+世界块状态的 feature，这会让过滤后的地形与官方参考不同：例如森林参考
+区块 (7,36) 的 (127,581) 列在官方世界里是湖水的含水层/湖泊结果，而
+过滤执行时 gmcs 看不到这些水，`surface_water_depth_filter` 的判定随之
+不同。因此：
+
+- 比较树/花草等“依赖前置地物状态”的地物时，应执行完整群系地物，只用
+  `-only-block` 过滤统计方块，而不是 `-feature-filter`；
+- 完整森林 4×4 的 8,216 与 (7,36) 的原木残差 32 是当前有效数字；
+- 单地物 355 仍可作为“只执行该地物”的诊断值，但不能单独归因于树算法。
+
+本轮还验证了另一种隔离方法：用官方服务端 + 清空 structure_set 的 datapack
+生成参考世界，并覆盖目标 configured feature 的 `decorators=[]`。结果表明
+即使移除全部树装饰器，(7,36) 的原木仍有 32 个差异（官方 7 棵、gmcs 9 棵，
+其中 5 棵位置/高度一致），因此剩余差异至少包含树干高度/空间校验或 selector
+分支，而不是仅由 place_on_ground/beehive 装饰器造成。该实验没有产生足以
+安全修改生产算法的结论，代码已回退，仅保留本记录。
+
+### 10.2 树随机流顺序审计（2026-12-07）
+
+用 CFR 反编译 1.21.11 `TreeFeature.place` 确认顺序：
+
+```text
+trunkPlacer.getTreeHeight(random)
+foliagePlacer.foliageHeight(random, height, config)
+foliagePlacer.foliageRadius(random, height - foliageHeight)
+getMaxFreeTreeHeight(...)
+trunkPlacer.placeTrunk(...)      // 可能继续消费 random
+for each attachment:
+    foliagePlacer.createFoliage(...)  // 每个 attachment 单独采样 offset
+```
+
+据此修正：
+
+- 直树干（straight_trunk_placer + blob/spruce/pine）的
+  foliageHeight/foliageRadius 改到 placeTrunk 之前；offset 仍在树干后。
+- fancy 树的 offset 改为每个 attachment 单独采样；此前多个挂点共用一次。
+
+森林参考残差未变化（`8,349 / 1,572,864`，区块 (7,36) 原木
+`32 / 98,304`）：橡木/白桦的 radius/height/offset provider 都是常量，
+移动顺序不改变随机流。剩余差异仍指向树木空间校验（`TrunkPlacer.isFree`
+= REPLACEABLE_BY_TREES 或 DIRT 标签，且默认拒绝 vines）、复杂树
+（暗橡/巨树/巨型丛林/弯曲/樱花/金合欢）仍在 placeTrunk 前采样 offset，
+以及候选位置/selector 分支。
+
+下一步应按 placer 逐个把 offset 采样移到 `createFoliage` 的每个挂点，
+并把 `treeFits` 替换为 `getMaxFreeTreeHeight` 的精确 `isFree + vine`
+语义；每改一类树必须用完整群系地物（不要用 feature-filter）复跑残差。
+
+### 10.3 `treeFits` / `isFree` 实验（已回退）
+
+按原版 `TreeFeature.getMaxFreeTreeHeight` 的 `TrunkPlacer.isFree`
+（REPLACEABLE_BY_TREES 或 DIRT 标签，默认 vines 阻挡）替换 gmcs 的
+air/leaves 近似后，完整森林 4×4 残差从 `8,349` 升到 `8,363`，
+区块 (7,36) 原木从 `32` 升到 `36`。该结果说明“更宽松的 isFree”在当前
+实现中会放大其它差异（候选位置/selector/树干几何），不能单独采用；
+实验已完整回退，代码回到 `de8c487` 的 foliage 顺序修正。
+
+后续若要重做，必须同时修正：
+- `TreeFeature.validTreePos/REPLACEABLE_BY_TREES` 的完整标签（含全部
+  小花/1.21.11 新方块）；
+- 复杂树干 placer 的 offset/per-attachment 顺序；
+- `TreeFeature.place` 的 `min_clipped_height` 与高度裁剪；
+- 并逐类树使用完整群系地物复跑，而不是只改 `treeFits`。
+
+### 5.1 村庄复跑（2026-12-07）
+
+参考 `villageclean2`，只启用结构：
+
+```bash
+vancmp -mca villageclean2/world/region/r.-5.2.mca -seed 4321 -limit 64 \
+  -cx-min -136 -cx-max -133 -cz-min 73 -cz-max 76 \
+  -features=false -carvers=false -structures=true
+```
+
+当前完整方块残差：
+
+```text
+9,854 / 1,572,864
+```
+
+较审计记录 10,150 略低，但仍远未收敛；结构材料子集（历史 1,490）本轮
+未单独复跑。bell 仍为官方 `(-2172,73,1170)`；jigsaw 包围盒/形状碰撞语义
+仍是主因。
+
+### 10.4 树木邻域读取修正（2026-12-07）
+
+原版树木/装饰器在 `WorldGenRegion` 的 3×3 区块内读写；gmcs 的树函数
+此前只接收中心 `GeneratedChunk`，越界一律当空气。区块边缘的树因此会在
+邻区块已有实心方块时错误通过空间校验。典型例：森林候选 (127,66,581)
+的 (128,580,67) 是高一格 grass，官方 straight oak 因 `FeatureSize`
+半径 1 检测失败，gmcs 看不到而放置。
+
+修正：`placeTree`/各 placer/`treeFits`/树干/树叶/树装饰器的读取都优先走
+`featureWorld.BlockAt`（3×3 邻域、overlay 可见）；写入仍由
+`source.SetBlock` 的 capture 记录，跨区块结果按原有 region 合并逻辑处理。
+`place_on_ground` 的 `MOTION_BLOCKING_NO_LEAVES` 也改用邻域感知扫描。
+
+复跑 `forestclean3` 4×4（区块 5..8 × 35..38）：
+
+```text
+修正前：8,349 / 1,572,864
+修正后：8,216 / 1,572,864（-133）
+```
+
+区块 (7,36) 原木仍为 32，说明剩余差异还包含 selector 分支/树型/树冠
+几何；邻域读取修正至少消除了跨区块空间校验这一类假阳性。vanilla 全包
+测试通过。
+
+### 10.5 BlobFoliage 角点随机数实验（已回退）
+
+CFR 反编译 1.21.11 `FoliagePlacer.placeLeavesRow` 显示：非 doubleTrunk 时先取
+`abs(dx)/abs(dz)`，`BlobFoliagePlacer.shouldSkipLocation` 对
+`abs(x)==range && abs(z)==range` 的四个角都可能消耗 `nextInt(2)`。当前 gmcs
+只在正方向角点消耗一次（历史注释如此记录）。
+
+把实现改为四个角都消耗后，森林 4×4 残差从 `8,216` 升到 `8,314`，因此已
+回退。第一棵树的上层树冠会变化，但区块 (7,36) 周围有邻区块树冠交叉，
+无法用该窗口单独判断；需要“count=1、默认 oak、无装饰器、孤立树木”的
+参考世界做单树逐方块对拍后再决定。当前保留能降低官方参考残差的实现，
+不把“反编译看起来正确”当作已验证结论。
+
+### 10.6 孤立单树参考（count=1、无装饰器）
+
+用官方服务端生成 `count=1`、仅保留 `trees_birch_and_oak_leaf_litter`、
+树配置去掉装饰器的参考世界；gmcs 侧用临时 `-feature-count 1` + 跳过装饰器，
+比较区块 (6,37)/(6,38) 的孤立 oak（(105,599)、(106,612)）：
+
+```text
+树位置/高度：完全一致
+原木+树叶：positive-only 角点 → 17 个差异
+         四角 abs(dx)/abs(dz) → 0 个差异
+```
+
+因此 `BlobFoliagePlacer` 的四个角确实都应参与 `nextInt(2)`，当前保留的
+positive-only 是**已知偏差**。但把四角实现放回完整森林参考后，残差从
+`8,216` 升到 `8,314`，说明装饰器/后续候选的随机流仍有别的差异，不能只
+改这一处。完整参考仍以 8,216 为准，四角实现待装饰器对齐后重新启用。
+
+进一步用带装饰器的 count=1 参考（区块 6,37/6,38）：
+
+```text
+原木+树叶：0 差异（树本身一致）
+leaf_litter：54-55 差异（位置不同，数量接近）
+bee_nest：0 差异
+```
+
+官方 1.21.11 的 oak/birch 配置各有**两个** `place_on_ground` 装饰器
+（tries=96 radius=4 height=2；tries=150 radius=2 height=2），gmcs 解析
+数量和参数正确，但 leaf_litter 位置仍不一致，下一步应单独对拍
+`PlaceOnGroundDecorator` 的 ground/target/heightmap 三条件与随机流。

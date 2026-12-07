@@ -6,8 +6,10 @@ package server
 
 import (
 	"math"
+	"strconv"
 	"strings"
 
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -294,6 +296,137 @@ func supportedBelow(w *world.World, x, y, z int) bool {
 		return false
 	}
 	return len(registry.BlockStateShape(below)) > 0
+}
+
+// scaffoldingDistance 返回脚手架到最近支撑的距离（0..7，7 表示无支撑）。
+// 对应 ScaffoldingBlock.getDistance：下方完整方块为 0；下方脚手架沿用其
+// distance；水平邻居脚手架取 distance+1 的最小值。
+func scaffoldingDistance(w *world.World, x, y, z int) int {
+	distance := 7
+	if fullBlockSupportAt(w, x, y-1, z) {
+		return 0
+	}
+	if below := w.BlockAt(x, y-1, z); blockNameOfState(below) == "minecraft:scaffolding" {
+		if _, props, ok := registry.StateProps(below); ok {
+			if d, err := strconv.Atoi(props["distance"]); err == nil && d >= 0 && d <= 7 {
+				distance = d
+			}
+		}
+	}
+	for _, d := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+		if neighbor := w.BlockAt(x+d[0], y, z+d[1]); blockNameOfState(neighbor) == "minecraft:scaffolding" {
+			if _, props, ok := registry.StateProps(neighbor); ok {
+				if nd, err := strconv.Atoi(props["distance"]); err == nil && nd+1 < distance {
+					distance = nd + 1
+				}
+			}
+		}
+	}
+	return distance
+}
+
+// scaffoldingCanSurvive 报告脚手架能否在 (x,y,z) 放置。原版
+// ScaffoldingBlock.canSurvive 要求 getDistance < 7。
+func scaffoldingCanSurvive(w *world.World, x, y, z int) bool {
+	return scaffoldingDistance(w, x, y, z) < 7
+}
+
+// scaffoldingPlacementState 计算脚手架放置后的 distance/bottom/waterlogged。
+// 对应 ScaffoldingBlock.getStateForPlacement：distance 由 getDistance 得到；
+// 下方为水时 bottom=true；目标格本身是水时 waterlogged=true。
+func scaffoldingPlacementState(w *world.World, x, y, z int) (uint16, bool) {
+	distance := scaffoldingDistance(w, x, y, z)
+	bottom := isWaterState(w.BlockAt(x, y-1, z))
+	waterlogged := isWaterState(w.BlockAt(x, y, z))
+	// 传播时目标位置已经是脚手架：保留其 waterlogged，不能被“当前方块
+	// 不是水”误清掉；放置时目标格为水才设置 waterlogged=true。
+	if current := w.BlockAt(x, y, z); blockNameOfState(current) == "minecraft:scaffolding" {
+		if _, props, ok := registry.StateProps(current); ok {
+			waterlogged = props["waterlogged"] == "true"
+		}
+	}
+	return registry.BlockStateWithProps("minecraft:scaffolding", map[string]string{
+		"distance":    strconv.Itoa(distance),
+		"bottom":      strconv.FormatBool(bottom),
+		"waterlogged": strconv.FormatBool(waterlogged),
+	})
+}
+
+// propagateScaffoldingDistances 在放置脚手架后更新连通网络的 distance。
+// 原版通过 neighborChanged/updateShape 逐格传播；这里对最多 512 个连通
+// 脚手架做广度收集，再迭代 8 轮（distance 上限 7），只广播真正变化的格。
+func (s *Server) propagateScaffoldingDistances(dim world.Dimension, w *world.World, start [3]int) {
+	seen := map[[3]int]bool{start: true}
+	queue := [][3]int{start}
+	network := make([][3]int, 0, 32)
+	for head := 0; head < len(queue) && len(network) < 512; head++ {
+		pos := queue[head]
+		network = append(network, pos)
+		for _, d := range [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}} {
+			next := [3]int{pos[0] + d[0], pos[1] + d[1], pos[2] + d[2]}
+			if seen[next] || blockNameOfState(w.BlockAt(next[0], next[1], next[2])) != "minecraft:scaffolding" {
+				continue
+			}
+			seen[next] = true
+			queue = append(queue, next)
+		}
+	}
+	for pass := 0; pass < 8; pass++ {
+		changed := false
+		for _, pos := range network {
+			current := w.BlockAt(pos[0], pos[1], pos[2])
+			if blockNameOfState(current) != "minecraft:scaffolding" {
+				continue
+			}
+			next, ok := scaffoldingPlacementState(w, pos[0], pos[1], pos[2])
+			if !ok || next == current {
+				continue
+			}
+			if !w.SetBlock(pos[0], pos[1], pos[2], next) {
+				continue
+			}
+			s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+			changed = true
+		}
+		if !changed {
+			break
+		}
+	}
+}
+
+// updateScaffoldingAfterRemoval 在方块被移除后处理六邻域的脚手架：
+// 仍可支撑的连通网络重算 distance；失去支撑的脚手架移除并掉落自身，
+// 再递归检查它支撑的其他脚手架。visited 防止环状网络重复处理。
+func (s *Server) updateScaffoldingAfterRemoval(dim world.Dimension, w *world.World, x, y, z int) {
+	visited := make(map[[3]int]bool)
+	var walk func(pos [3]int)
+	walk = func(pos [3]int) {
+		for _, d := range [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}} {
+			next := [3]int{pos[0] + d[0], pos[1] + d[1], pos[2] + d[2]}
+			if visited[next] || blockNameOfState(w.BlockAt(next[0], next[1], next[2])) != "minecraft:scaffolding" {
+				continue
+			}
+			visited[next] = true
+			if scaffoldingDistance(w, next[0], next[1], next[2]) < 7 {
+				s.propagateScaffoldingDistances(dim, w, next)
+				continue
+			}
+			state := w.BlockAt(next[0], next[1], next[2])
+			if !w.SetBlock(next[0], next[1], next[2], world.AirBlock) {
+				continue
+			}
+			s.dropBlockItem(dim, state, next[0], next[1], next[2], item.Empty())
+			s.broadcastBlockUpdate(dim, next[0], next[1], next[2], int32(world.AirBlock))
+			walk(next)
+		}
+	}
+	walk([3]int{x, y, z})
+}
+
+// blockNameOfState 是 registry.BlockNameByState 的轻量包装，供支撑判断使用。
+func blockNameOfState(state uint16) string {
+	name, _ := registry.BlockNameByState(state)
+	return name
 }
 
 // hangingSignPlacement 计算立式悬挂告示牌的 attached 状态。

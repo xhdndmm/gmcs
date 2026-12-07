@@ -5,6 +5,8 @@
 package server
 
 import (
+	"os"
+	"strings"
 	"testing"
 
 	"gmcs/internal/config"
@@ -144,5 +146,49 @@ func TestGlowItemFramePlacementAndDrop(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("发光展示框没有掉落 glow_item_frame")
+	}
+}
+
+// TestItemFramePersistence 验证展示框的位置、朝向、旋转、内容物和发光
+// 标记随 entities.json 往返；不依赖世界生成，避免 Windows 临时目录句柄噪声。
+func TestItemFramePersistence(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	stoneID, err := registry.ItemID("minecraft:stone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := &Server{
+		config: cfg, itemFrameTypeID: 1, glowItemFrameTypeID: 2,
+		frames: map[int32]*frameEntity{
+			7: {
+				ID: 7, Dim: world.DimensionOverworld, X: 12.5, Y: 64, Z: -3.5,
+				ItemID: stoneID, Direction: 5, Rotation: 3, Glow: true,
+			},
+		},
+	}
+	first.entityIDs.Add(7)
+	if err := first.saveEntities(); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(first.entityFilePath(world.DimensionOverworld))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(content), "item_frames") || !strings.Contains(string(content), "glow") {
+		t.Fatalf("entities.json 未保存展示框：%s", content)
+	}
+	second := &Server{config: cfg, itemFrameTypeID: 1, glowItemFrameTypeID: 2}
+	if err := second.loadEntitiesFor(world.DimensionOverworld); err != nil {
+		t.Fatal(err)
+	}
+	if len(second.frames) != 1 {
+		t.Fatalf("恢复展示框 = %d, want 1", len(second.frames))
+	}
+	for _, frame := range second.frames {
+		if frame.X != 12.5 || frame.Y != 64 || frame.Z != -3.5 ||
+			frame.Direction != 5 || frame.Rotation != 3 || !frame.Glow || frame.ItemID != stoneID {
+			t.Fatalf("恢复展示框 = %+v", frame)
+		}
 	}
 }

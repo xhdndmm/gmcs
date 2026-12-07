@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -114,6 +115,36 @@ func ReleaseRegionHandles() {
 	}
 	regionCache.entries = make(map[string]*list.Element)
 	regionCache.order.Init()
+}
+
+// ReleaseRegionHandlesUnder 释放指定目录下的区域文件句柄；服务器关闭某个
+// 维度时调用，避免 Windows 上临时/旧世界目录因缓存句柄无法删除。仍在读取
+// 的引用会保持文件打开，直到 release。
+func ReleaseRegionHandlesUnder(dir string) {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return
+	}
+	absDir = filepath.Clean(absDir)
+	regionCache.mu.Lock()
+	defer regionCache.mu.Unlock()
+	for elem := regionCache.order.Front(); elem != nil; {
+		next := elem.Next()
+		entry := elem.Value.(*regionFileEntry)
+		absPath, pathErr := filepath.Abs(entry.path)
+		if pathErr == nil {
+			absPath = filepath.Clean(absPath)
+			if absPath == absDir || strings.HasPrefix(absPath, absDir+string(filepath.Separator)) {
+				regionCache.order.Remove(elem)
+				delete(regionCache.entries, entry.path)
+				entry.retired = true
+				if entry.refs == 0 {
+					_ = entry.file.Close()
+				}
+			}
+		}
+		elem = next
+	}
 }
 
 // 存储布局与 Minecraft 的区域文件一致：每个区域文件覆盖 32×32 个区块，
@@ -435,7 +466,8 @@ func saveRegion(path string, payloads map[int][]byte) error {
 	if err := os.Remove(regionJournalPath(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("删除区域日志 %s: %w", path, err)
 	}
-	syncDir(path)
+	// 不在这里再同步目录：若删除目录项未持久化，崩溃后残留的日志重放
+	// 与已提交的区域内容完全一致（幂等），比日志删除后目录项回滚更安全。
 	dropRegion(path)
 	return nil
 }
