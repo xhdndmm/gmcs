@@ -95,4 +95,25 @@ func TestScaffoldingPlacementSupport(t *testing.T) {
 	if !ok || props["distance"] != "1" {
 		t.Fatalf("相邻脚手架 distance = %q, want 1", props["distance"])
 	}
+
+	// 距离传播：把一个无支撑、状态过期的脚手架接到 distance=0 的链上，
+	// 传播后应变成 distance=1。
+	staleX := x + 2
+	w.SetBlock(staleX, groundY, z, world.AirBlock)
+	stale, ok := registry.BlockStateWithProps("minecraft:scaffolding", map[string]string{
+		"distance": "7", "bottom": "false", "waterlogged": "false",
+	})
+	if !ok || !w.SetBlock(staleX, groundY+1, z, stale) {
+		t.Fatal("放置过期脚手架失败")
+	}
+	rootX := x + 3
+	root, ok := scaffoldingPlacementState(w, rootX, groundY+1, z)
+	if !ok || !w.SetBlock(rootX, groundY+1, z, root) {
+		t.Fatal("放置距离 0 的脚手架失败")
+	}
+	instance.propagateScaffoldingDistances(world.DimensionOverworld, w, [3]int{staleX, groundY + 1, z})
+	_, props, ok = registry.StateProps(w.BlockAt(staleX, groundY+1, z))
+	if !ok || props["distance"] != "1" {
+		t.Fatalf("传播后 distance = %q, want 1", props["distance"])
+	}
 }

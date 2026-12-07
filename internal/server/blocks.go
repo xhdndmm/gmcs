@@ -462,7 +462,8 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	// 脚手架：必须有下方完整支撑、下方脚手架或水平相邻脚手架；否则客户端
 	// 会立即把它当作无支撑方块。原版 ScaffoldingBlock.canSurvive 用距离
 	// 0..6 判断，这里只做放置时等价的可支撑性检查。
-	if name == "minecraft:scaffolding" {
+	scaffoldingPlaced := name == "minecraft:scaffolding"
+	if scaffoldingPlaced {
 		if !scaffoldingCanSurvive(w, placeX, placeY, placeZ) {
 			return
 		}
@@ -483,6 +484,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		s.registerCrop(dim, placeX, placeY, placeZ)
 	}
 	s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(state))
+	if scaffoldingPlaced {
+		s.propagateScaffoldingDistances(dim, w, [3]int{placeX, placeY, placeZ})
+	}
 	if name == tripwireName || name == tripwireHookName {
 		s.updateTripwireConnections(w, dim, [3]int{placeX, placeY, placeZ})
 	}
