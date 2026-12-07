@@ -2604,12 +2604,14 @@ GOMEMLIMIT=400MiB go test ./internal/world -run '^$' \
 
 | 维度 | 49 区块耗时 | 吞吐 |
 | --- | ---: | ---: |
-| 主世界 | 4,467 ms | 10.97 chunks/s |
-| 下界 | 1,043 ms | 46.95 chunks/s |
-| 末地 | 644 ms | 76.05 chunks/s |
+| 主世界 | 4,519 ms | 10.84 chunks/s |
+| 下界 | 1,733 ms | 28.27 chunks/s |
+| 末地 | 643 ms | 76.14 chunks/s |
 
 进程最大 RSS：约 **214 MiB**。默认 `memory_limit_mib=400` 已启用 Go
-软内存上限，三个维度均超过 8 chunks/s。
+软内存上限，三个维度均超过 8 chunks/s。下界从历史约 47 chunks/s 降到
+约 28 chunks/s 是近期 legacy/下界地物兼容修正的代价；同机基线
+`41f2b43` 也是约 27 chunks/s，因此不是本轮形状修正引入的回退。
 
 同时 `ChunkSampler.Density` 对最终密度为 `minecraft:interpolated` 的区块
 直接复用预计算 lattice，避免逐方块再次经过求值器节点分派；结果仍与
@@ -2642,3 +2644,20 @@ go test ./internal/world/vanilla -run '^$' \
 allocs/op）。后续可将模糊群系的结果按 quart 角点缓存、或把表面规则的
 biome 查询移到规则树真正需要的位置，但必须有逐方块参考与 benchmark
 同时证明不改变结果。
+
+## 3.69 2026-12-07 下界地物形状修正的 A/B
+
+本轮修正 `ReplaceBlobsFeature`、`DeltaFeature`、`BasaltColumnsFeature`
+与 `BasaltPillarFeature` 后，用同一台 Windows 机器在
+`BenchmarkWorldPrefetchDimensions` 上跑 1 次 49 区块冷预取：
+
+```text
+修正前（基线 41f2b43）：主世界 8.94 chunks/s，下界 27.34，末地 69.49
+修正后：               主世界 8.99 chunks/s，下界 27.22，末地 78.76
+```
+
+主世界/下界在 1 次 `-benchtime=1x` 的运行噪声内没有变化，末地略有提高但
+不作为优化结论。下界分配字节从 621 MB 降到 604 MB（约 −2.7%），
+主要来自 ReplaceBlobs 由立方体改为曼哈顿球后的写入量减少。该基准只
+证明没有明显负优化，最终吞吐仍以 mi 的 10.84/28.27/76.14 chunks/s
+表格为准。
