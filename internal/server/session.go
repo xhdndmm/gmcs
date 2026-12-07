@@ -1109,10 +1109,10 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 		s.absorption -= absorbed
 		final -= absorbed
 	}
-	// 受伤会积累疲劳度（与原版一致：0.1）。
-	s.exhaustion += playerExhaustionDamage
+	// 受伤会积累疲劳度（与原版一致：0.1）；0 伤害（雪球/鸡蛋等）不积累。
 	wouldDie := s.health-final <= 0
 	if final > 0 {
+		s.exhaustion += playerExhaustionDamage
 		s.health -= final
 	}
 	totemUsed := wouldDie && totemSlot >= 0

@@ -127,7 +127,7 @@ func (s *Server) tickLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.tick()
+			s.tickBackground()
 		}
 	}
 }
@@ -245,6 +245,11 @@ func (s *Server) resolveMobRegistryIDs() {
 		s.snowballTypeID = id
 	} else {
 		slog.Warn("缺少雪球实体类型，雪傀儡将只进行近战")
+	}
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:egg"); ok {
+		s.eggTypeID = id
+	} else {
+		slog.Warn("缺少鸡蛋实体类型，玩家将无法投掷鸡蛋")
 	}
 	if id, ok := staticLookup("minecraft:entity_type", "minecraft:wither_skull"); ok {
 		s.witherSkullTypeID = id

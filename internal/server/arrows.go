@@ -67,6 +67,10 @@ type arrowEntity struct {
 	WindCharge bool
 	// WitherSkull 为 true 时命中玩家后施加凋零。
 	WitherSkull bool
+	// Snowball/Egg 标记玩家投掷的雪球/鸡蛋：命中不造成常规伤害
+	// （雪球仅对烈焰人造成 3 点），鸡蛋有 1/8 概率生成幼年鸡。
+	Snowball bool
+	Egg      bool
 	// Firework 标记烟花火箭；寿命结束时播放爆炸粒子。
 	Firework           bool
 	FireworkLife       int
@@ -345,6 +349,12 @@ type lightningStrike struct {
 	x, y, z float64
 }
 
+// eggHatch 是投掷鸡蛋命中后待结算的孵化位置。
+type eggHatch struct {
+	dim     world.Dimension
+	x, y, z float64
+}
+
 // tickArrows 推进全部箭矢：物理、方块碰撞、玩家命中与超时移除。
 // 由 tick() 每帧调用。
 func (s *Server) tickArrows(players []*session) {
@@ -367,6 +377,7 @@ func (s *Server) tickArrows(players []*session) {
 		pearls     []pearlTeleport
 		returns    []loyaltyReturn
 		strikes    []lightningStrike
+		eggHatches []eggHatch
 	)
 
 	s.entityMu.Lock()
@@ -553,6 +564,16 @@ func (s *Server) tickArrows(players []*session) {
 			}
 			a.DealtDamage = true
 			damage := a.Damage
+			if a.Snowball {
+				// 原版 ThrownSnowball：只对烈焰人造成 3 点伤害，其余目标 0 点
+				// （仍走 hurt 流程触发受伤动画/仇恨）。
+				damage = 0
+				if m.Kind == mobBlaze {
+					damage = 3
+				}
+			} else if a.Egg {
+				damage = 0
+			}
 			if a.Impaling > 0 {
 				if typeID, ok := s.mobTypeIDs[m.Kind]; ok &&
 					registry.EntityTypeInTag("minecraft:sensitive_to_impaling", typeID) {
@@ -642,8 +663,12 @@ func (s *Server) tickArrows(players []*session) {
 					break
 				}
 				a.DealtDamage = true
+				damage := a.Damage
+				if a.Snowball || a.Egg {
+					damage = 0
+				}
 				hits = append(hits, arrowHit{
-					player: player, ownerID: a.OwnerID, damage: a.Damage, x: a.X, y: a.Y, z: a.Z,
+					player: player, ownerID: a.OwnerID, damage: damage, x: a.X, y: a.Y, z: a.Z,
 					srcX: a.X - a.VelX, srcY: a.Y - a.VelY, srcZ: a.Z - a.VelZ,
 					flame: a.Flame, potionID: a.PotionID, name: a.DamageName, wind: a.WindCharge, wither: a.WitherSkull,
 				})
@@ -654,6 +679,9 @@ func (s *Server) tickArrows(players []*session) {
 
 		if hitMob || hitPlayer || hitBlock || a.Y < float64(world.WorldMinY)-16 {
 			a.DealtDamage = true
+			if a.Egg {
+				eggHatches = append(eggHatches, eggHatch{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
+			}
 			if a.Channeling && (hitMob || hitPlayer || hitBlock) {
 				strikes = append(strikes, lightningStrike{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
 			}
@@ -722,6 +750,9 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	for _, strike := range strikes {
 		s.strikeLightningAtPoint(strike.dim, strike.x, strike.y, strike.z)
+	}
+	for _, hatch := range eggHatches {
+		s.hatchEgg(hatch.dim, hatch.x, hatch.y, hatch.z)
 	}
 	for _, drop := range drops {
 		var stack item.Stack
