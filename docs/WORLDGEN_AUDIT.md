@@ -464,7 +464,7 @@ go run ./tools/vancmp \
 | 主世界基础地形（8×8，含含水层与矿脉） | 5,195 / 6,291,456 |
 | 末地完整地物+结构（8×8，官方参考） | 0 / 2,097,152 |
 | 下界完整地物+结构（8×8，官方参考） | 426,651 / 2,097,152 |
-| 主世界完整地物+结构（8×8，官方参考） | 37,332 / 6,291,456 |
+| 主世界完整地物+结构（8×8，官方参考） | 29,998 / 6,291,456 |
 
 主世界基础地形剩余 5,195 全部集中在含水层的 air/water/deepslate 边界；
 密度符号与官方 0 差异，说明不是密度或表面规则，而是 `NoiseBasedAquifer`
@@ -504,6 +504,10 @@ go run ./tools/vancmp \
 - **末地黑曜石柱**：`end_spike` 的空 `spikes` 配置回退到
   `SpikeFeature.getSpikesForLevel`（LegacyRandomSource 洗牌 0..9），
   不再在每个区块原点造 10 格柱子；补齐柱顶基岩/火与铁栏笼。
+- **紫水晶晶洞**：`GeodeFeature` 的 `size` 来自 `distribution_points`
+  （3..4），点偏移才使用 `outer_wall_distance`（4..6）；crack 概率使用
+  `nextFloat`。此前的字段交换会生成过大的晶洞，修正后 8×8 完整残差
+  从 37,332 降到 29,998。
 - **下界雕刻器**：`genworldgen` 现在保留单字符串形式的群系 carvers，
   并提取 `nether_carver_replaceables`；新增 `NetherWorldCarver`
   （caveBound=10、thickness×2、yScale=5、y≤31 放岩浆否则空气）。
