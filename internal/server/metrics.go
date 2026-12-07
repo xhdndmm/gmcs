@@ -10,15 +10,20 @@ import (
 
 // serverMetrics 是进程内累计指标；只增不减，读取时做快照。
 type serverMetrics struct {
-	ticks      atomic.Int64
-	tickNanos  atomic.Int64
-	chunksSent atomic.Int64
+	ticks        atomic.Int64
+	tickNanos    atomic.Int64
+	maxTickNanos atomic.Int64
+	tickOverruns atomic.Int64
+	chunksSent   atomic.Int64
 }
 
 // MetricsSnapshot 是 Server.MetricsSnapshot 的只读结果。
 type MetricsSnapshot struct {
-	Ticks          int64
-	TickNanos      int64
+	Ticks        int64
+	TickNanos    int64
+	MaxTickNanos int64
+	// TickOverruns 是单帧耗时超过目标 tick 间隔（默认 50ms）的次数。
+	TickOverruns   int64
 	ChunksSent     int64
 	ChunkCacheHits uint64
 	ChunkCacheMiss uint64
@@ -35,16 +40,30 @@ type MetricsSnapshot struct {
 	PendingChunks int
 	// LoadedChunks 是所有维度内存中的区块数。
 	LoadedChunks int
+	// ChunkDiskLoads / ChunkGenerations 是所有维度的区块磁盘读取与地形生成
+	// 次数；Nanos 为对应累计耗时。平均每区块耗时 = Nanos / 次数。
+	ChunkDiskLoads     int64
+	ChunkDiskLoadNanos int64
+	ChunkDiskMisses    int64
+	ChunkGenerations   int64
+	ChunkGenerateNanos int64
+	// PrefetchQueued / PrefetchHit 是后台预取请求的入队数与命中（已在缓存或
+	// 已在进行中）数；PrefetchCancel 是空闲卸载取消的排队请求数。
+	PrefetchQueued int64
+	PrefetchHit    int64
+	PrefetchCancel int64
 }
 
 // MetricsSnapshot 返回当前服务器指标（用于诊断/压测；不改变世界状态）。
 func (s *Server) MetricsSnapshot() MetricsSnapshot {
 	players := s.playerSnapshot()
 	snapshot := MetricsSnapshot{
-		Ticks:      s.metrics.ticks.Load(),
-		TickNanos:  s.metrics.tickNanos.Load(),
-		ChunksSent: s.metrics.chunksSent.Load(),
-		Players:    len(players),
+		Ticks:        s.metrics.ticks.Load(),
+		TickNanos:    s.metrics.tickNanos.Load(),
+		MaxTickNanos: s.metrics.maxTickNanos.Load(),
+		TickOverruns: s.metrics.tickOverruns.Load(),
+		ChunksSent:   s.metrics.chunksSent.Load(),
+		Players:      len(players),
 	}
 	for _, player := range players {
 		if player == nil {
@@ -58,6 +77,15 @@ func (s *Server) MetricsSnapshot() MetricsSnapshot {
 	for _, gameWorld := range s.worlds {
 		snapshot.PendingChunks += gameWorld.PendingCount()
 		snapshot.LoadedChunks += gameWorld.ChunkCount()
+		stats := gameWorld.Stats()
+		snapshot.ChunkDiskLoads += stats.DiskLoads
+		snapshot.ChunkDiskLoadNanos += stats.DiskLoadNanos
+		snapshot.ChunkDiskMisses += stats.DiskMisses
+		snapshot.ChunkGenerations += stats.Generations
+		snapshot.ChunkGenerateNanos += stats.GenerateNanos
+		snapshot.PrefetchQueued += stats.PrefetchQueued
+		snapshot.PrefetchHit += stats.PrefetchHit
+		snapshot.PrefetchCancel += stats.PrefetchCancel
 	}
 	s.worldMu.RUnlock()
 	snapshot.ChunkCacheHits = s.chunkPackets.hits.Load()

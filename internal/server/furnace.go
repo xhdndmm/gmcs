@@ -162,6 +162,12 @@ func (s *Server) tickFurnaces() {
 	}
 	s.furnaceMu.Unlock()
 	for _, state := range states {
+		// 防御：运行时状态若指向已卸载区块（卸载与 tick 并发或容器仍打开
+		// 等边界），不得通过写回/方块查询重新加载区块，直接丢弃缓存。
+		if gameWorld := s.worldFor(state.dim); gameWorld == nil || !gameWorld.ChunkLoaded(state.pos[0], state.pos[2]) {
+			s.dropFurnaceState(state)
+			continue
+		}
 		if s.tickFurnace(state) {
 			s.flushFurnace(state)
 			// 有玩家查看窗口时同步进度条与槽位。
@@ -176,6 +182,16 @@ func (s *Server) tickFurnaces() {
 		// 燃烧状态变化时同步方块 lit 属性（锁外写方块，避免与世界锁交叉）。
 		s.applyFurnaceLit(state)
 	}
+}
+
+// dropFurnaceState 从运行时表移除指定熔炉状态（仅当表项仍指向它）。
+func (s *Server) dropFurnaceState(state *furnaceState) {
+	key := containerKey{dim: state.dim, x: state.pos[0], y: state.pos[1], z: state.pos[2]}
+	s.furnaceMu.Lock()
+	if s.furnaces[key] == state {
+		delete(s.furnaces, key)
+	}
+	s.furnaceMu.Unlock()
 }
 
 // applyFurnaceLit 把熔炉方块的 lit 属性同步到世界并广播。

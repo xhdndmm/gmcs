@@ -419,3 +419,109 @@ func TestChunkPacketSingleflight(t *testing.T) {
 		}
 	}
 }
+
+// TestReleaseChunkCachesDropsBlockEntityState 验证区块卸载后丢弃相关的
+// 方块实体/计划刻运行时状态：保留它们会让 tick 循环通过方块查询重新加载
+// 已卸载区块（熔炉写回、红石计划刻、流体计划刻）。
+func TestReleaseChunkCachesDropsBlockEntityState(t *testing.T) {
+	instance := &Server{
+		furnaces:         make(map[containerKey]*furnaceState),
+		brewings:         make(map[containerKey]*brewingState),
+		composterDue:     make(map[composterKey]int64),
+		redstoneTicks:    make(map[containerKey]int),
+		redstoneOrder:    make(map[containerKey]int64),
+		redstonePriority: make(map[containerKey]int),
+		torchToggles:     make(map[containerKey][]int64),
+		fluidTicks:       make(map[containerKey]int),
+		containers:       make(map[containerKey]*containerState),
+	}
+	dim := world.DimensionOverworld
+	unloadedKey := containerKey{dim: dim, x: 40*16 + 1, y: 70, z: 40*16 + 1}
+	keptKey := containerKey{dim: dim, x: 1, y: 70, z: 1}
+	instance.furnaces[unloadedKey] = &furnaceState{}
+	instance.furnaces[keptKey] = &furnaceState{}
+	instance.brewings[unloadedKey] = &brewingState{}
+	instance.brewings[keptKey] = &brewingState{}
+	instance.composterDue[composterKey{dim: dim, x: unloadedKey.x, y: unloadedKey.y, z: unloadedKey.z}] = 1
+	instance.composterDue[composterKey{dim: dim, x: keptKey.x, y: keptKey.y, z: keptKey.z}] = 1
+	instance.redstoneTicks[unloadedKey] = 1
+	instance.redstoneTicks[keptKey] = 1
+	instance.redstoneOrder[unloadedKey] = 1
+	instance.redstoneOrder[keptKey] = 1
+	instance.redstonePriority[unloadedKey] = 1
+	instance.redstonePriority[keptKey] = 1
+	instance.torchToggles[unloadedKey] = []int64{1}
+	instance.torchToggles[keptKey] = []int64{1}
+	instance.fluidTicks[unloadedKey] = 1
+	instance.fluidTicks[keptKey] = 1
+
+	instance.releaseChunkCaches(dim, []world.ChunkPos{{X: 40, Z: 40}})
+
+	if _, ok := instance.furnaces[unloadedKey]; ok {
+		t.Fatal("已卸载区块的熔炉状态未丢弃")
+	}
+	if _, ok := instance.brewings[unloadedKey]; ok {
+		t.Fatal("已卸载区块的酿造台状态未丢弃")
+	}
+	if _, ok := instance.composterDue[composterKey{dim: dim, x: unloadedKey.x, y: unloadedKey.y, z: unloadedKey.z}]; ok {
+		t.Fatal("已卸载区块的堆肥桶到期项未丢弃")
+	}
+	if _, ok := instance.redstoneTicks[unloadedKey]; ok {
+		t.Fatal("已卸载区块的红石计划刻未丢弃")
+	}
+	if _, ok := instance.redstoneOrder[unloadedKey]; ok {
+		t.Fatal("已卸载区块的红石调度序号未丢弃")
+	}
+	if _, ok := instance.redstonePriority[unloadedKey]; ok {
+		t.Fatal("已卸载区块的红石优先级未丢弃")
+	}
+	if _, ok := instance.torchToggles[unloadedKey]; ok {
+		t.Fatal("已卸载区块的火把熔断记录未丢弃")
+	}
+	if _, ok := instance.fluidTicks[unloadedKey]; ok {
+		t.Fatal("已卸载区块的流体计划刻未丢弃")
+	}
+	if _, ok := instance.furnaces[keptKey]; !ok {
+		t.Fatal("其他区块的熔炉状态被误删")
+	}
+	if _, ok := instance.redstoneTicks[keptKey]; !ok {
+		t.Fatal("其他区块的红石计划刻被误删")
+	}
+	if _, ok := instance.fluidTicks[keptKey]; !ok {
+		t.Fatal("其他区块的流体计划刻被误删")
+	}
+}
+
+// TestTickDropsStateForUnloadedChunks 验证熔炉/酿造台 tick 在遇到已卸载
+// 区块的状态时只丢弃缓存，不会为了写回而重新加载区块。
+func TestTickDropsStateForUnloadedChunks(t *testing.T) {
+	dim := world.DimensionOverworld
+	gameWorld, err := world.Open(t.TempDir(), world.FlatGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gameWorld.Close()
+	instance := &Server{
+		worlds:   map[world.Dimension]*world.World{dim: gameWorld},
+		furnaces: make(map[containerKey]*furnaceState),
+		brewings: make(map[containerKey]*brewingState),
+		config:   config.Default(),
+	}
+	pos := [3]int{40*16 + 1, world.FlatGroundLevel, 40*16 + 1}
+	furnace := &furnaceState{dim: dim, pos: pos}
+	brewing := &brewingState{dim: dim, pos: pos}
+	furnaceKey := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	instance.furnaces[furnaceKey] = furnace
+	instance.brewings[furnaceKey] = brewing
+	instance.tickFurnaces()
+	instance.tickBrewingStands()
+	if _, ok := instance.furnaces[furnaceKey]; ok {
+		t.Fatal("未卸载区块的熔炉状态未丢弃")
+	}
+	if _, ok := instance.brewings[furnaceKey]; ok {
+		t.Fatal("未卸载区块的酿造台状态未丢弃")
+	}
+	if got := gameWorld.ChunkCount(); got != 0 {
+		t.Fatalf("tick 重新加载了 %d 个区块", got)
+	}
+}

@@ -587,6 +587,9 @@ func (s *Server) unloadFarChunks() error {
 	if len(centers) == 0 {
 		// 服务器没有已加入玩家：先立即释放全部区块（含区块帧缓存），
 		// 再按空闲持续时间逐级释放运行时缓存、实体和空闲维度。
+		// 空闲 tick 不再推进方块实体/活塞动画；在卸载前结算进行中的
+		// 活塞动画，避免区块带着 moving_piston 状态落盘后永久卡住。
+		s.finishMovingPistons(true)
 		err := s.unloadAllChunks()
 		s.advanceIdleRelease(time.Now())
 		return err
@@ -621,11 +624,140 @@ func (s *Server) releaseChunkCaches(dim world.Dimension, unloaded []world.ChunkP
 		return
 	}
 	s.dropHoppersInChunks(dim, unloaded)
+	s.dropFurnacesInChunks(dim, unloaded)
+	s.dropBrewingsInChunks(dim, unloaded)
+	s.dropCompostersInChunks(dim, unloaded)
+	s.dropBlockTicksInChunks(dim, unloaded)
 	s.dropFarmBlocksInChunks(dim, unloaded)
 	s.dropLightningRodsInChunks(dim, unloaded)
 	for _, pos := range unloaded {
 		s.evictChunkPacket(dim, pos)
 	}
+}
+
+// unloadedChunkSet 把区块位置列表转成 O(1) 查询集合。
+func unloadedChunkSet(unloaded []world.ChunkPos) map[[2]int]struct{} {
+	keys := make(map[[2]int]struct{}, len(unloaded))
+	for _, pos := range unloaded {
+		keys[[2]int{pos.X, pos.Z}] = struct{}{}
+	}
+	return keys
+}
+
+// dropFurnacesInChunks 丢弃已卸载区块的熔炉运行时状态。状态在每次变化时
+// 已写回方块实体并随脏区块保存；保留缓存会让 tickFurnaces 通过写回路径
+// 重新加载区块（与漏斗同理）。仍被玩家打开的容器不丢弃。
+func (s *Server) dropFurnacesInChunks(dim world.Dimension, unloaded []world.ChunkPos) {
+	if len(unloaded) == 0 {
+		return
+	}
+	chunks := unloadedChunkSet(unloaded)
+	// 先快照打开的容器，避免持有 furnaceMu 时再取 containerMu（锁顺序）。
+	s.containerMu.Lock()
+	open := make(map[containerKey]struct{}, len(s.containers))
+	for key := range s.containers {
+		open[key] = struct{}{}
+	}
+	s.containerMu.Unlock()
+	s.furnaceMu.Lock()
+	for key := range s.furnaces {
+		if key.dim != dim {
+			continue
+		}
+		if _, ok := chunks[[2]int{key.x >> 4, key.z >> 4}]; !ok {
+			continue
+		}
+		if _, opened := open[key]; opened {
+			continue
+		}
+		delete(s.furnaces, key)
+	}
+	s.furnaceMu.Unlock()
+}
+
+// dropBrewingsInChunks 丢弃已卸载区块的酿造台运行时状态（规则同熔炉）。
+func (s *Server) dropBrewingsInChunks(dim world.Dimension, unloaded []world.ChunkPos) {
+	if len(unloaded) == 0 {
+		return
+	}
+	chunks := unloadedChunkSet(unloaded)
+	s.containerMu.Lock()
+	open := make(map[containerKey]struct{}, len(s.containers))
+	for key := range s.containers {
+		open[key] = struct{}{}
+	}
+	s.containerMu.Unlock()
+	s.brewingMu.Lock()
+	for key := range s.brewings {
+		if key.dim != dim {
+			continue
+		}
+		if _, ok := chunks[[2]int{key.x >> 4, key.z >> 4}]; !ok {
+			continue
+		}
+		if _, opened := open[key]; opened {
+			continue
+		}
+		delete(s.brewings, key)
+	}
+	s.brewingMu.Unlock()
+}
+
+// dropCompostersInChunks 丢弃已卸载区块的堆肥桶到期表项；堆肥进度保存在
+// 方块状态中，兜底扫描会在区块重新加载后重新登记。
+func (s *Server) dropCompostersInChunks(dim world.Dimension, unloaded []world.ChunkPos) {
+	if len(unloaded) == 0 {
+		return
+	}
+	chunks := unloadedChunkSet(unloaded)
+	s.composterMu.Lock()
+	for key := range s.composterDue {
+		if key.dim != dim {
+			continue
+		}
+		if _, ok := chunks[[2]int{key.x >> 4, key.z >> 4}]; ok {
+			delete(s.composterDue, key)
+		}
+	}
+	s.composterMu.Unlock()
+}
+
+// dropBlockTicksInChunks 丢弃已卸载区块的计划刻（红石/流体）。原版计划刻
+// 随区块卸载丢弃、不会在重新加载后继续执行；保留它们会让 tickRedstoneOnce
+// 通过方块查询重新加载区块。
+func (s *Server) dropBlockTicksInChunks(dim world.Dimension, unloaded []world.ChunkPos) {
+	if len(unloaded) == 0 {
+		return
+	}
+	chunks := unloadedChunkSet(unloaded)
+	inChunk := func(key containerKey) bool {
+		if key.dim != dim {
+			return false
+		}
+		_, ok := chunks[[2]int{key.x >> 4, key.z >> 4}]
+		return ok
+	}
+	s.redstoneMu.Lock()
+	for key := range s.redstoneTicks {
+		if inChunk(key) {
+			delete(s.redstoneTicks, key)
+			delete(s.redstoneOrder, key)
+			delete(s.redstonePriority, key)
+		}
+	}
+	for key := range s.torchToggles {
+		if inChunk(key) {
+			delete(s.torchToggles, key)
+		}
+	}
+	s.redstoneMu.Unlock()
+	s.fluidMu.Lock()
+	for key := range s.fluidTicks {
+		if inChunk(key) {
+			delete(s.fluidTicks, key)
+		}
+	}
+	s.fluidMu.Unlock()
 }
 
 // releaseIdleDimensions 释放"当前没有任何已加入玩家的已打开维度"的
@@ -720,6 +852,11 @@ func (s *Server) unloadAllChunks() error {
 	// 避免空闲服务器长期残留这些区块（测试把周期卸载设为 1h 时会暴露）。
 	// 加入光照初始化后，视距内区块的加载/光照计算可能比旧实现更久；
 	// 给在途生成 1 秒窗口，避免空闲测试/退出后残留少量区块。
+	// 先取消排队中的后台预生成：无玩家时继续生成只会把区块重新发布
+	// 回内存，与空闲卸载互相拉锯（见 CancelPrefetch）。
+	for _, gameWorld := range worlds {
+		gameWorld.CancelPrefetch()
+	}
 	for attempt := 0; attempt < 100; attempt++ {
 		remaining := 0
 		for dim, gameWorld := range worlds {

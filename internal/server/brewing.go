@@ -146,6 +146,11 @@ func (s *Server) tickBrewingStands() {
 	}
 	s.brewingMu.Unlock()
 	for _, state := range states {
+		// 防御：已卸载区块的酿造台状态不得触发写回而重新加载区块。
+		if gameWorld := s.worldFor(state.dim); gameWorld == nil || !gameWorld.ChunkLoaded(state.pos[0], state.pos[2]) {
+			s.dropBrewingState(state)
+			continue
+		}
 		if s.tickBrewing(state) {
 			s.flushBrewing(state)
 			// 有玩家查看窗口时同步进度与槽位。
@@ -183,6 +188,16 @@ func (s *Server) scanBrewingStands() {
 			s.registerBrewing(item.dim, pos[0], pos[1], pos[2])
 		}
 	}
+}
+
+// dropBrewingState 从运行时表移除指定酿造台状态（仅当表项仍指向它）。
+func (s *Server) dropBrewingState(state *brewingState) {
+	key := containerKey{dim: state.dim, x: state.pos[0], y: state.pos[1], z: state.pos[2]}
+	s.brewingMu.Lock()
+	if s.brewings[key] == state {
+		delete(s.brewings, key)
+	}
+	s.brewingMu.Unlock()
 }
 
 // tickBrewing 推进单个酿造台一 tick；返回是否有变更需要写回。
