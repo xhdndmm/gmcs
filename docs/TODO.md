@@ -1657,6 +1657,9 @@ vancmp 参数：
 - [x] 固定基准入口 `scripts/bench-baseline.sh`：区块生成/暖缓存、编码、
       保存、实体 tick、服务端 tick。
 - [~] P50/P95/P99 tick：空世界测试已记录；单玩家/10/20 玩家矩阵仍待。
+      tick 循环已改为固定目标时刻追帧（落后 >2 s 重置），不再因
+      `time.Ticker` 丢帧导致长期 TPS 下降（`TestAdvanceTickDeadline`/
+      `TestTickLoopRunsAtConfiguredRate`）。
 - [x] `Server.MetricsSnapshot` 指标快照：tick、区块发送、缓存命中/未命中、
       玩家/生物/掉落物/经验球/载具/漏斗数量。
 - [~] `MetricsSnapshot` 已暴露区块队列长度、加载中请求数、内存区块数；
