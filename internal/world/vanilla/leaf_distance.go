@@ -37,7 +37,7 @@ func (r *Router) updateLeavesDistance(chunk *GeneratedChunk, configuration treeC
 	if len(leaves) == 0 {
 		return
 	}
-	logs := treeLogPositions(chunk, configuration, x, y, z, height)
+	logs := treeLogPositions(chunk, nil, configuration, x, y, z, height)
 	if len(logs) == 0 {
 		return
 	}

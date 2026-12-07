@@ -280,7 +280,7 @@ func (r *Router) placePlacedAt(chunk *GeneratedChunk, world *featureWorld, rando
 	case placed.ore != nil:
 		r.placeOre(world, random, *placed.ore, position.x, position.y, position.z)
 	case placed.tree != nil:
-		r.placeTree(chunk, random, *placed.tree, position.x, position.y, position.z)
+		r.placeTree(chunk, world, random, *placed.tree, position.x, position.y, position.z)
 	case placed.selector != nil:
 		r.placeSelector(chunk, random, *placed.selector, position.x, position.y, position.z)
 	case placed.patch != nil:
@@ -492,7 +492,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, random *legacyRandom, re
 		case placed.ore != nil:
 			r.placeOre(world, random, *placed.ore, x, y, z)
 		case placed.tree != nil:
-			r.placeTree(chunk, random, *placed.tree, x, y, z)
+			r.placeTree(chunk, world, random, *placed.tree, x, y, z)
 		case placed.selector != nil:
 			r.placeSelector(chunk, random, *placed.selector, x, y, z)
 		case placed.patch != nil:
@@ -640,7 +640,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, random *legacyRandom, re
 		case placed.ore != nil:
 			r.placeOre(world, random, *placed.ore, position.x, position.y, position.z)
 		case placed.tree != nil:
-			r.placeTree(chunk, random, *placed.tree, position.x, position.y, position.z)
+			r.placeTree(chunk, world, random, *placed.tree, position.x, position.y, position.z)
 		case placed.selector != nil:
 			r.placeSelector(chunk, random, *placed.selector, position.x, position.y, position.z)
 		case placed.patch != nil:
@@ -699,31 +699,31 @@ func treeMinimumWidth(configuration treeConfiguration, treeHeight, layer int) in
 // placeTree 实现 straight/dark_oak/giant/mega_jungle 等树干放置器与
 // blob/spruce/pine 树叶放置器。2×2 树干已支持；复杂分叉树仍退化为
 // 2×2 主干，minimum_size 只做基础空间检查。
-func (r *Router) placeTree(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z int) {
+func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, x, y, z int) {
 	switch configuration.trunkType {
 	case "minecraft:forking_trunk_placer":
-		r.placeForkingTree(chunk, random, configuration, x, y, z)
+		r.placeForkingTree(chunk, world, random, configuration, x, y, z)
 		return
 	case "minecraft:fancy_trunk_placer":
-		r.placeFancyTree(chunk, random, configuration, x, y, z)
+		r.placeFancyTree(chunk, world, random, configuration, x, y, z)
 		return
 	case "minecraft:dark_oak_trunk_placer":
-		r.placeDarkOakTree(chunk, random, configuration, x, y, z)
+		r.placeDarkOakTree(chunk, world, random, configuration, x, y, z)
 		return
 	case "minecraft:giant_trunk_placer":
-		r.placeGiantTree(chunk, random, configuration, x, y, z)
+		r.placeGiantTree(chunk, world, random, configuration, x, y, z)
 		return
 	case "minecraft:mega_jungle_trunk_placer":
-		r.placeMegaJungleTree(chunk, random, configuration, x, y, z)
+		r.placeMegaJungleTree(chunk, world, random, configuration, x, y, z)
 		return
 	case "minecraft:upwards_branching_trunk_placer":
-		r.placeUpwardsTree(chunk, random, configuration, x, y, z)
+		r.placeUpwardsTree(chunk, world, random, configuration, x, y, z)
 		return
 	case "minecraft:bending_trunk_placer":
-		r.placeBendingTree(chunk, random, configuration, x, y, z)
+		r.placeBendingTree(chunk, world, random, configuration, x, y, z)
 		return
 	case "minecraft:cherry_trunk_placer":
-		r.placeCherryTree(chunk, random, configuration, x, y, z)
+		r.placeCherryTree(chunk, world, random, configuration, x, y, z)
 		return
 	}
 	height := configuration.baseHeight + random.nextIntBounded(configuration.heightRandA+1) + random.nextIntBounded(configuration.heightRandB+1)
@@ -741,6 +741,9 @@ func (r *Router) placeTree(chunk *GeneratedChunk, random *legacyRandom, configur
 		for dx := -radius; dx <= radius && !blocked; dx++ {
 			for dz := -radius; dz <= radius; dz++ {
 				block := chunk.BlockAt(x+dx, y+checkY, z+dz)
+				if world != nil {
+					block = world.BlockAt(x+dx, y+checkY, z+dz)
+				}
 				if block.IsAir() || block.Name == configuration.leaves.Name || block.Name == configuration.trunk.Name {
 					continue
 				}
@@ -798,7 +801,7 @@ func (r *Router) placeTree(chunk *GeneratedChunk, random *legacyRandom, configur
 	if configuration.trunkType == "minecraft:upwards_branching_trunk_placer" ||
 		configuration.trunkType == "minecraft:cherry_trunk_placer" ||
 		configuration.trunkType == "minecraft:fancy_trunk_placer" {
-		r.placeTreeBranches(chunk, random, configuration, x, y, z, height)
+		r.placeTreeBranches(chunk, world, random, configuration, x, y, z, height)
 	}
 	// 深色橡木/巨型树在主干顶部向外分叉；简单增加两层树干。
 	if width == 2 && configuration.trunkType != "minecraft:mega_jungle_trunk_placer" {
@@ -826,16 +829,16 @@ func (r *Router) placeTree(chunk *GeneratedChunk, random *legacyRandom, configur
 	}
 	switch configuration.foliageType {
 	case "minecraft:spruce_foliage_placer":
-		r.placeSpruceFoliage(chunk, random, configuration, leafX, y, leafZ, height, foliageHeight, foliageRadius, &leaves)
+		r.placeSpruceFoliage(chunk, world, random, configuration, leafX, y, leafZ, height, foliageHeight, foliageRadius, &leaves)
 	case "minecraft:pine_foliage_placer":
-		r.placePineFoliage(chunk, random, configuration, leafX, y, leafZ, height, foliageHeight, foliageRadius, &leaves)
+		r.placePineFoliage(chunk, world, random, configuration, leafX, y, leafZ, height, foliageHeight, foliageRadius, &leaves)
 	default:
-		r.placeBlobFoliage(chunk, random, configuration, leafX, y, leafZ, height, foliageHeight, foliageRadius, &leaves)
+		r.placeBlobFoliage(chunk, world, random, configuration, leafX, y, leafZ, height, foliageHeight, foliageRadius, &leaves)
 	}
-	r.applyTreeDecorators(chunk, random, configuration, x, y, z, height, leaves)
+	r.applyTreeDecorators(chunk, world, random, configuration, x, y, z, height, leaves)
 }
 
-func (r *Router) placeTreeBranches(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z, height int) {
+func (r *Router) placeTreeBranches(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, x, y, z, height int) {
 	branchCount := 1
 	if configuration.branchCount.kind != "" {
 		branchCount = configuration.branchCount.sample(random)
@@ -868,7 +871,7 @@ func (r *Router) placeTreeBranches(chunk *GeneratedChunk, random *legacyRandom, 
 			}
 		}
 		if chunk.InRange(bx, by+1, bz) {
-			r.placeFoliageLayer(chunk, random, configuration, bx, by+1, bz, 1, &[]featurePosition{})
+			r.placeFoliageLayer(chunk, world, random, configuration, bx, by+1, bz, 1, &[]featurePosition{})
 		}
 	}
 }

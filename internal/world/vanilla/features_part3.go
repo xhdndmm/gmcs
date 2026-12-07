@@ -503,7 +503,7 @@ func (r *Router) placePlacedFeatureAt(chunk *GeneratedChunk, world *featureWorld
 	case placed.ore != nil:
 		r.placeOre(world, random, *placed.ore, position.x, position.y, position.z)
 	case placed.tree != nil:
-		r.placeTree(chunk, random, *placed.tree, position.x, position.y, position.z)
+		r.placeTree(chunk, world, random, *placed.tree, position.x, position.y, position.z)
 	case placed.selector != nil:
 		r.placeSelector(chunk, random, *placed.selector, position.x, position.y, position.z)
 	case placed.patch != nil:

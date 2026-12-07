@@ -829,7 +829,7 @@ func TestPaleMossDecoratorPlacesHangingCarpet(t *testing.T) {
 		}},
 	}
 	router := &Router{}
-	router.applyTreeDecorators(chunk, newLegacyRandom(7), config, 2, 64, 2, 3, nil)
+	router.applyTreeDecorators(chunk, nil, newLegacyRandom(7), config, 2, 64, 2, 3, nil)
 	found := false
 	chunk.ForEachBlock(func(_, _, _ int, block SurfaceBlock) {
 		if block.Name == "minecraft:pale_moss_carpet" {
@@ -859,7 +859,7 @@ func TestCreakingHeartDecoratorReplacesInteriorLog(t *testing.T) {
 		}},
 	}
 	router := &Router{}
-	router.applyTreeDecorators(chunk, newLegacyRandom(9), config, 2, 64, 2, 3, nil)
+	router.applyTreeDecorators(chunk, nil, newLegacyRandom(9), config, 2, 64, 2, 3, nil)
 	found := false
 	chunk.ForEachBlock(func(_, _, _ int, block SurfaceBlock) {
 		if block.Name == "minecraft:creaking_heart" {
@@ -888,7 +888,7 @@ func TestBeehiveDecoratorWritesBees(t *testing.T) {
 			probability: 1,
 		}},
 	}
-	router.applyTreeDecorators(chunk, newLegacyRandom(7), configuration, 8, 64, 8, 4,
+	router.applyTreeDecorators(chunk, nil, newLegacyRandom(7), configuration, 8, 64, 8, 4,
 		[]featurePosition{{x: 8, y: 68, z: 8}})
 
 	var nest [3]int
@@ -956,7 +956,7 @@ func TestPaleMossDecoratorPlacesGroundPatch(t *testing.T) {
 			groundProbability: 1,
 		}},
 	}
-	router.applyTreeDecorators(chunk, newLegacyRandom(7), configuration, 8, 64, 8, 1, nil)
+	router.applyTreeDecorators(chunk, nil, newLegacyRandom(7), configuration, 8, 64, 8, 1, nil)
 	found := false
 	chunk.ForEachBlock(func(_, _, _ int, block SurfaceBlock) {
 		if block.Name == "minecraft:pale_moss_block" {
