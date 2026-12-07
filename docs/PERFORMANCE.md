@@ -2695,3 +2695,107 @@ biome 查询移到规则树真正需要的位置，但必须有逐方块参考�
 主要来自 ReplaceBlobs 由立方体改为曼哈顿球后的写入量减少。该基准只
 证明没有明显负优化，最终吞吐仍以 mi 的 10.84/28.27/76.14 chunks/s
 表格为准。
+
+## 3.70 协议解压、压缩帧与区域保存（2026-12-07，实测）
+
+环境：Windows 10，Intel i5-10210U（8 逻辑核），Go 1.27.4，未启用 PGO。
+对比基线为同一 worktree 的 `36efd41`（未含本轮改动），两组命令交替执行，
+以降低热降频/系统负载漂移的影响。
+
+### 协议读取：入站压缩包
+
+新增 `BenchmarkReadPacketWithCompression`（1200 B 包，threshold=256）：
+
+| 指标 | 修改前 | 修改后 |
+| --- | ---: | ---: |
+| 耗时（3 次中位数） | 19.2 µs/op | 2.5 µs/op |
+| 内存 | 43,692 B/op | 1,387 B/op |
+| 分配 | 14 allocs/op | 5 allocs/op |
+
+实现要点：
+
+- zlib 解压器改为 `sync.Pool` 复用（`zlib.Resetter.Reset`）。此前每个入站
+  包都新建解压器，flate 窗口/状态约占 40 KiB，多人服务器在每 tick 的移动
+  包上会制造大量 GC 压力。
+- 解压长度已在包头声明，改为按声明长度精确分配 + `io.ReadFull`，再用一个
+  字节探测“声明长度之后是否还有数据”；替代 `io.ReadAll(LimitReader)` 的
+  扩容复制。
+- 未压缩路径保持 1 alloc；协议错误语义不变（长度不匹配、压缩流截断、
+  超过 `MaxPacketSize` 均拒绝）。
+
+### 协议写入：压缩帧单次分配
+
+`CompressPacketFrame` 改为一次精确分配完整帧（帧长度 VarInt + 数据长度
+VarInt + 压缩数据），不再构造中间 `frame`/`frameLen` 切片。60 KB 包：
+
+| 指标 | 修改前 | 修改后 |
+| --- | ---: | ---: |
+| 分配 | 3 allocs/op | 1 allocs/op |
+| 内存 | 261–722 B/op | 128–549 B/op |
+| 耗时 | 194 µs/op（5 次中位数） | 192 µs/op（同轮中位数） |
+
+耗时在 Windows 笔记本的 zlib/降频噪声内没有可分离的变化，**不能声称更快**；
+可确认的是每次压缩少 2 次分配、少一次中间切片拷贝。低于阈值的未压缩帧
+同样从 2 次分配降为 1 次。
+
+### 区域保存：减少 fsync 次数
+
+`SavePayloads` 先写 sidecar 日志（tmp fsync + rename + 目录同步），再应用
+区域文件。日志已持久化，崩溃恢复依赖日志重放，因此应用阶段的“数据 fsync →
+头部 fsync → truncate fsync”可以合并为最后一次 fsync；日志删除后也不再
+同步目录（残留日志的重放是幂等的）。每个区域保存的 fsync 从 4 次降到 1 次，
+目录 fsync 从 2 次降到 1 次。
+
+Windows 上 `BenchmarkSaveChunkPayload`（单区块、区域日志 + fsync + rename）
+六组交替采样：
+
+| 指标 | 修改前 | 修改后 |
+| --- | ---: | ---: |
+| 耗时（9 次采样中位数） | 24.3 ms/op | 19.2 ms/op |
+| 分配 | 52 allocs/op | 47 allocs/op |
+
+Windows 的 fsync 延迟波动很大（同组 16–41 ms），因此只记录中位数趋势；
+Linux CI 的绝对数值以第 2 节历史记录为准。崩溃一致性由
+`TestRegionJournalRecovery`（日志已落盘、区域文件被破坏后重放）继续覆盖。
+
+### 空闲服务器：停止实体/方块实体抖动
+
+无玩家时的后台 tick 改为 `tickBackground`：跳过生物/投射物/掉落物/载具/
+刷怪器/实体跟踪等需要“实体 ticking chunk”的模拟；方块实体（熔炉/酿造台）、
+红石/流体计划刻也只在有玩家时推进。测试仍然调用 `tick()` 保留确定性实体
+推进，因此既有 AI/战斗测试语义不变。
+
+同时：
+
+- `World.CancelPrefetch` 在空闲卸载前取消排队中的后台预生成，避免 worker
+  继续生成并把刚卸载的区块重新发布回内存；同步 `Chunk` 遇到被取消的预取
+  会自行加载，不向会话层暴露取消错误。
+- 区块卸载后丢弃该区块的熔炉/酿造台/堆肥桶到期项/红石与流体计划刻；
+  熔炉/酿造台 tick 对已卸载区块直接丢弃缓存，不触发重新加载。
+- `World.Close` 等待预生成 worker 退出后再释放区域文件句柄，修复 Windows
+  上 `TestDuplicateLoginReplacesOldSession`、`tools/mapconvert` 与
+  `BenchmarkLoadChunkPayload` 的临时目录清理失败。
+
+8 客户端、45 秒随机漫游、视距 4 的单机 loopback 观测（非稳定基准）：
+
+```text
+修改前：退出后 14 秒 RSS 约 252 MiB，每 3–5 秒仍有 1 个区块 unload→load 日志
+修改后：退出后 30 秒 RSS 约 109 MiB，仅 10 秒时结算一个在途预取，之后稳定
+```
+
+单次观测不能当成长时间 soak 结论；2 小时稳定性、100 次重连与真实客户端
+流送仍未验证。
+
+### 可观测性
+
+`Server.MetricsSnapshot` 新增：
+
+- `MaxTickNanos`、`TickOverruns`：单帧峰值与超过目标 tick 间隔的次数；
+- `ChunkDiskLoads` / `ChunkDiskLoadNanos`、`ChunkDiskMisses`、
+  `ChunkGenerations` / `ChunkGenerateNanos`：区块磁盘读取、磁盘未命中与
+  地形生成的次数/累计耗时；
+- `PrefetchQueued` / `PrefetchHit` / `PrefetchCancel`：后台预取入队、命中
+  （已在缓存或进行中）与空闲取消数。
+
+`WorldStats` 位于 world 包，便于 benchmark 或工具直接读取。P50/P95/P99
+tick 分布仍需直方图，尚未实现。
