@@ -1647,7 +1647,11 @@ vancmp 参数：
 - [ ] 强杀进程后重启：region sidecar、players.json、entities.json、
       structures 数据不损坏
 - [ ] 磁盘满/只读/压缩失败时的错误处理与可恢复性
-- [ ] 登录/配置阶段超时、半包、恶意压缩比与超大包的上限
+- [~] 登录/配置阶段超时、半包、恶意压缩比与超大包的上限：协议层已覆盖
+      超长帧、截断帧、声明长度不匹配、压缩炸弹与发送侧超大包
+      （`TestReadPacketRejectsTruncatedFrame`、`...DecompressionBomb`、
+      `TestCompressPacketFrameRejectsOversizedPacket`）；登录/配置 30 秒
+      超时的真实连接测试仍待。
 - [~] 观察 30s/2m/5m/15m 空闲释放阶段是否真正释放内存与句柄：阶段 1 的
       区块/运行时缓存释放与 RSS 回落已用 8 客户端 loopback 观测（约
       252 MiB → 109 MiB）；阶段 2–4 仍以定向测试（`TestIdleReleaseStages`）

@@ -228,3 +228,44 @@ func TestReadPacketWithCompressionRejectsLengthMismatch(t *testing.T) {
 		t.Fatalf("正确长度解码失败: %v", err)
 	}
 }
+
+// TestReadPacketWithCompressionRejectsDecompressionBomb 验证压缩炸弹不会
+// 按压缩流的实际展开大小分配内存：声明长度只有 1 字节时必须拒绝，而不是
+// 解压出 1 MiB 后再比较。
+func TestReadPacketWithCompressionRejectsDecompressionBomb(t *testing.T) {
+	payload := make([]byte, 1<<20) // 全零，zlib 压缩后很小
+	var compressed bytes.Buffer
+	writer := zlib.NewWriter(&compressed)
+	if _, err := writer.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// 数据长度声明为 1，实际解压出 1 MiB。
+	body := AppendVarInt(nil, 1)
+	body = append(body, compressed.Bytes()...)
+	frame := AppendVarInt(nil, int32(len(body)))
+	frame = append(frame, body...)
+	if _, err := ReadPacketWithCompression(bytes.NewReader(frame), 1); err == nil {
+		t.Fatal("压缩炸弹的声明长度不匹配时应报错")
+	}
+}
+
+// TestReadPacketRejectsTruncatedFrame 验证帧长度大于实际数据时返回错误，
+// 而不是阻塞或读取越界。
+func TestReadPacketRejectsTruncatedFrame(t *testing.T) {
+	frame := AppendVarInt(nil, 10)
+	frame = append(frame, 1, 2, 3)
+	if _, err := ReadPacket(bytes.NewReader(frame)); err == nil {
+		t.Fatal("截断帧应返回错误")
+	}
+}
+
+// TestCompressPacketFrameRejectsOversizedPacket 验证发送侧也拒绝超大包。
+func TestCompressPacketFrameRejectsOversizedPacket(t *testing.T) {
+	packet := make([]byte, MaxPacketSize+1)
+	if _, err := CompressPacketFrame(packet, 1); err == nil {
+		t.Fatal("超过 MaxPacketSize 的包应被拒绝")
+	}
+}
