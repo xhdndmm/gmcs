@@ -1709,6 +1709,8 @@ vancmp 参数：
       foliageHeight/radius 与 fancy offset 顺序（残差未变，providers 为常量）；
       暗橡/巨树/巨型丛林/弯曲/樱花/金合欢仍在 placeTrunk 前采样 offset，
       `treeFits` 仍用 air/leaves 而非原版 `isFree + vine` 语义，需逐类修正。
+      单独替换 `treeFits` 为 isFree 会使森林残差 8,349→8,363、(7,36) 原木
+      32→36，已回退；必须与候选位置/树干几何一起修正（WORLDGEN_AUDIT 10.3）。
 - [ ] 跨区块树冠冲突顺序与 region feature 合并顺序对齐原版
 - [ ] `place_on_ground`、`attached_to_leaves`、`alter_ground`、`beehive`、
       `pale_moss`、`creaking_heart` 装饰器逐项对拍

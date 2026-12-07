@@ -692,3 +692,19 @@ for each attachment:
 下一步应按 placer 逐个把 offset 采样移到 `createFoliage` 的每个挂点，
 并把 `treeFits` 替换为 `getMaxFreeTreeHeight` 的精确 `isFree + vine`
 语义；每改一类树必须用完整群系地物（不要用 feature-filter）复跑残差。
+
+### 10.3 `treeFits` / `isFree` 实验（已回退）
+
+按原版 `TreeFeature.getMaxFreeTreeHeight` 的 `TrunkPlacer.isFree`
+（REPLACEABLE_BY_TREES 或 DIRT 标签，默认 vines 阻挡）替换 gmcs 的
+air/leaves 近似后，完整森林 4×4 残差从 `8,349` 升到 `8,363`，
+区块 (7,36) 原木从 `32` 升到 `36`。该结果说明“更宽松的 isFree”在当前
+实现中会放大其它差异（候选位置/selector/树干几何），不能单独采用；
+实验已完整回退，代码回到 `de8c487` 的 foliage 顺序修正。
+
+后续若要重做，必须同时修正：
+- `TreeFeature.validTreePos/REPLACEABLE_BY_TREES` 的完整标签（含全部
+  小花/1.21.11 新方块）；
+- 复杂树干 placer 的 offset/per-attachment 顺序；
+- `TreeFeature.place` 的 `min_clipped_height` 与高度裁剪；
+- 并逐类树使用完整群系地物复跑，而不是只改 `treeFits`。
