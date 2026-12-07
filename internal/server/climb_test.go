@@ -116,6 +116,20 @@ func TestScaffoldingPlacementSupport(t *testing.T) {
 	if !ok || props["distance"] != "1" {
 		t.Fatalf("传播后 distance = %q, want 1", props["distance"])
 	}
+
+	// 距离传播不能清掉已有脚手架的 waterlogged。
+	wetX := x + 4
+	wet, ok := registry.BlockStateWithProps("minecraft:scaffolding", map[string]string{
+		"distance": "0", "bottom": "false", "waterlogged": "true",
+	})
+	if !ok || !w.SetBlock(wetX, groundY+1, z, wet) {
+		t.Fatal("放置含水脚手架失败")
+	}
+	instance.propagateScaffoldingDistances(world.DimensionOverworld, w, [3]int{wetX, groundY + 1, z})
+	_, props, ok = registry.StateProps(w.BlockAt(wetX, groundY+1, z))
+	if !ok || props["waterlogged"] != "true" {
+		t.Fatalf("传播后 waterlogged = %q, want true", props["waterlogged"])
+	}
 }
 
 // TestScaffoldingDropsWhenSupportRemoved 验证支撑方块被移除后，脚手架

@@ -338,6 +338,13 @@ func scaffoldingPlacementState(w *world.World, x, y, z int) (uint16, bool) {
 	distance := scaffoldingDistance(w, x, y, z)
 	bottom := isWaterState(w.BlockAt(x, y-1, z))
 	waterlogged := isWaterState(w.BlockAt(x, y, z))
+	// 传播时目标位置已经是脚手架：保留其 waterlogged，不能被“当前方块
+	// 不是水”误清掉；放置时目标格为水才设置 waterlogged=true。
+	if current := w.BlockAt(x, y, z); blockNameOfState(current) == "minecraft:scaffolding" {
+		if _, props, ok := registry.StateProps(current); ok {
+			waterlogged = props["waterlogged"] == "true"
+		}
+	}
 	return registry.BlockStateWithProps("minecraft:scaffolding", map[string]string{
 		"distance":    strconv.Itoa(distance),
 		"bottom":      strconv.FormatBool(bottom),
