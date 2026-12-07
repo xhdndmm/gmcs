@@ -288,6 +288,8 @@ func (s *Server) removeBlockAndBroadcast(dim world.Dimension, w *world.World, x,
 	s.updateStairsAround(dim, w, x, y, z)
 	s.updateRailsAround(dim, w, x, y, z)
 	s.updateLeafLitterAbove(dim, w, x, y, z)
+	// 脚手架：移除支撑后检查相邻网络，失去距离 0..6 的脚手架掉落。
+	s.updateScaffoldingAfterRemoval(dim, w, x, y, z)
 	// 树叶衰减：失去原木支撑的自然树叶掉落消失（原版 LeavesBlock 的 distance）。
 	s.decayLeavesAround(dim, w, x, y, z, current)
 	if current == world.ObsidianBlock {

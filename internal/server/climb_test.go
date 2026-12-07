@@ -117,3 +117,37 @@ func TestScaffoldingPlacementSupport(t *testing.T) {
 		t.Fatalf("传播后 distance = %q, want 1", props["distance"])
 	}
 }
+
+// TestScaffoldingDropsWhenSupportRemoved 验证支撑方块被移除后，脚手架
+// 会失去 distance 0..6 的支撑并被移除，而不是悬浮保留。
+func TestScaffoldingDropsWhenSupportRemoved(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "ScaffoldDrop")
+	defer conn.Close()
+	t.Cleanup(func() { _ = instance.testWorld().Close() })
+	x, groundY, z := farmTestSpot(t, instance)
+	w := instance.testWorld()
+	stone, ok := registry.BlockStateIDs["minecraft:stone"]
+	if !ok {
+		t.Fatal("缺少石头方块状态")
+	}
+	scaffold, ok := scaffoldingPlacementState(w, x, groundY+1, z)
+	if !ok {
+		t.Fatal("计算脚手架状态失败")
+	}
+	// 清理目标及水平邻域，保证唯一支撑来自下方石头。
+	for _, p := range [][3]int{{x, groundY + 1, z}, {x + 1, groundY + 1, z}, {x - 1, groundY + 1, z}, {x, groundY + 1, z + 1}, {x, groundY + 1, z - 1}} {
+		w.SetBlock(p[0], p[1], p[2], world.AirBlock)
+	}
+	if !w.SetBlock(x, groundY, z, stone) || !w.SetBlock(x, groundY+1, z, scaffold) {
+		t.Fatal("准备脚手架支撑失败")
+	}
+	if !instance.removeBlockAndBroadcast(world.DimensionOverworld, w, x, groundY, z, stone) {
+		t.Fatal("移除支撑失败")
+	}
+	if got := w.BlockAt(x, groundY+1, z); got != world.AirBlock {
+		t.Fatalf("失去支撑的脚手架仍存在: state=%d", got)
+	}
+}
