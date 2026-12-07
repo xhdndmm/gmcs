@@ -1722,6 +1722,8 @@ vancmp 参数：
       `treeFits` 仍用 air/leaves 而非原版 `isFree + vine` 语义，需逐类修正。
       单独替换 `treeFits` 为 isFree 会使森林残差 8,349→8,363、(7,36) 原木
       32→36，已回退；必须与候选位置/树干几何一起修正（WORLDGEN_AUDIT 10.3）。
+      2026-12-07 已让树/装饰器读取 3×3 邻域，森林 8,349→8,216；(7,36)
+      原木仍 32（WORLDGEN_AUDIT 10.4）。
 - [ ] 跨区块树冠冲突顺序与 region feature 合并顺序对齐原版
 - [ ] `place_on_ground`、`attached_to_leaves`、`alter_ground`、`beehive`、
       `pale_moss`、`creaking_heart` 装饰器逐项对拍
@@ -1985,9 +1987,9 @@ vancmp 参数：
 - [x] vancmp 已加入 `-halo N` 诊断开关（预生成邻区块，丢弃结果），
       用于验证边界残差是否受邻区块生成影响。
 - [ ] 森林 4×4 树方块（datapack 无结构参考 `forestclean3`，区块
-      5..8×35..38）当前 `8,349 / 1,572,864` 收敛到 0；单地物
-      `trees_birch_and_oak_leaf_litter` 单区块为 `355 / 98,304`（2026-12-07
-      复跑一致）。树干原点/树型仍有差异，需继续定位 selector 分支与
+      5..8×35..38）当前 `8,216 / 1,572,864`（邻域读取修正后，历史 8,349）
+      收敛到 0；单地物 `trees_birch_and_oak_leaf_litter` 单区块
+      `355 / 98,304`（2026-12-07 复跑一致）。树干原点/树型仍有差异，需继续定位 selector 分支与
       feature 执行顺序。尝试收紧 `place_on_ground` 为目标 air/vine 后
       残差升到 494，已回退，不能按单点谓词修改。
 - [x] 修复 vancmp/区域地物的 `featureAllow`/`featureIndexOffset` 继承：
