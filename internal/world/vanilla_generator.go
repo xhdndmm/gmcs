@@ -43,7 +43,11 @@ func NewVanillaDimensionGenerator(dimension Dimension, settingName string, seed 
 	if err != nil {
 		return nil, err
 	}
-	base, err := vanilla.NewRouter(data, settingName, seed)
+	profile := vanilla.DefaultPerformanceProfile()
+	if highPerformanceMode.Load() {
+		profile = vanilla.HighPerformancePerformanceProfile()
+	}
+	base, err := vanilla.NewRouterWithPerformance(data, settingName, seed, profile)
 	if err != nil {
 		return nil, err
 	}

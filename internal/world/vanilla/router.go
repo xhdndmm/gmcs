@@ -42,6 +42,8 @@ type Router struct {
 	baseChunkCache           *baseChunkCache
 	featureIndexOffset       int
 	featureAllow             func(string) bool
+	featureRegionWorkers     int
+	basePrefetchWorkers      int
 	// oreFactory 是 RandomState 的 oreRandom：fromHashOf("minecraft:ore").forkPositional()。
 	// 矿石脉的逐方块随机数不能直接使用主工厂，否则矿脉边界与官方不一致。
 	// legacy 维度当前都关闭 ore_veins；保留对应工厂以备数据变化。
@@ -63,29 +65,38 @@ type surfaceRuleCache struct {
 
 type chunkCoord struct{ x, z int }
 
-// NewRouter 解析指定噪声设置的全部路由项。
+// NewRouter 解析指定噪声设置的全部路由项，使用低内存默认缓存/并行配置。
 func NewRouter(data *Data, settingName string, seed int64) (*Router, error) {
+	return NewRouterWithPerformance(data, settingName, seed, DefaultPerformanceProfile())
+}
+
+// NewRouterWithPerformance 与 NewRouter 相同，但允许选择高性能生成 profile。
+// profile 只调整缓存和内部并行度，blocks 输出仍由同一套算法决定。
+func NewRouterWithPerformance(data *Data, settingName string, seed int64, profile PerformanceProfile) (*Router, error) {
+	profile = profile.normalize()
 	setting, err := data.NoiseSetting(settingName)
 	if err != nil {
 		return nil, err
 	}
 	registry := NewNoiseRegistryWithSetting(data, seed, setting.LegacyRandomSource)
 	router := &Router{
-		data:             data,
-		registry:         registry,
-		setting:          setting,
-		seed:             seed,
-		evaluator:        NewEvaluatorWithCells(registry, setting.CellWidth, setting.CellHeight),
-		beardEnabled:     true,
-		nodes:            make(map[string]*Node, len(setting.Router)),
-		named:            make(map[string]*Node),
-		biomeSetCache:    make(map[chunkCoord]map[string]struct{}),
-		configuredCache:  make(map[string]placedFeature),
-		structureTerrain: make(map[chunkCoord]map[string]*[256]int),
-		regionsEnabled:   true,
-		featureCache:     newFeatureResultCache(32),
-		baseChunkCache:   newBaseChunkCache(baseChunkCacheLimit),
-		surfaceCache:     &surfaceRuleCache{},
+		data:                 data,
+		registry:             registry,
+		setting:              setting,
+		seed:                 seed,
+		evaluator:            NewEvaluatorWithCells(registry, setting.CellWidth, setting.CellHeight),
+		beardEnabled:         true,
+		nodes:                make(map[string]*Node, len(setting.Router)),
+		named:                make(map[string]*Node),
+		biomeSetCache:        make(map[chunkCoord]map[string]struct{}),
+		configuredCache:      make(map[string]placedFeature),
+		structureTerrain:     make(map[chunkCoord]map[string]*[256]int),
+		regionsEnabled:       true,
+		featureCache:         newFeatureResultCacheWithLimits(profile.FeatureResultCacheLimit, profile.PreparedChunkCacheLimit),
+		baseChunkCache:       newBaseChunkCache(profile.BaseChunkCacheLimit),
+		featureRegionWorkers: profile.FeatureRegionWorkers,
+		basePrefetchWorkers:  profile.BasePrefetchWorkers,
+		surfaceCache:         &surfaceRuleCache{},
 	}
 	if setting.LegacyRandomSource {
 		router.legacyOreFactory = registry.legacyFactory.FromHashOf("minecraft:ore").ForkPositional()
@@ -208,6 +219,8 @@ func (r *Router) NewSession() *Router {
 		structureCacheDir:        r.structureCacheDir,
 		featureIndexOffset:       r.featureIndexOffset,
 		featureAllow:             r.featureAllow,
+		featureRegionWorkers:     r.featureRegionWorkers,
+		basePrefetchWorkers:      r.basePrefetchWorkers,
 		featureCache:             r.featureCache,
 		baseChunkCache:           r.baseChunkCache,
 		surfaceCache:             r.surfaceCache,

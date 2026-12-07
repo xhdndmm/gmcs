@@ -30,17 +30,27 @@ type featureResultCache struct {
 	entries map[chunkCoord]*featureResultEntry
 	order   []chunkCoord
 	limit   int
+	// preparedLimit 是可直接复用中心区块的上限，不能跟随 writes 缓存无限增长。
+	preparedLimit int
 	// preparedOrder 只记录设置过 prepared 的 key，淘汰时无需扫描整个
 	// order（96 项）；该扫描在 8 个预生成 worker 下会造成明显锁竞争。
 	preparedOrder []chunkCoord
 }
 
 func newFeatureResultCache(limit int) *featureResultCache {
+	return newFeatureResultCacheWithLimits(limit, preparedCacheLimit)
+}
+
+func newFeatureResultCacheWithLimits(limit, preparedLimit int) *featureResultCache {
+	if preparedLimit <= 0 {
+		preparedLimit = preparedCacheLimit
+	}
 	return &featureResultCache{
 		entries:       make(map[chunkCoord]*featureResultEntry, limit),
 		order:         make([]chunkCoord, 0, limit),
-		preparedOrder: make([]chunkCoord, 0, preparedCacheLimit),
+		preparedOrder: make([]chunkCoord, 0, preparedLimit),
 		limit:         limit,
+		preparedLimit: preparedLimit,
 	}
 }
 
@@ -66,7 +76,7 @@ func (c *featureResultCache) setPrepared(key chunkCoord, result *featureResult, 
 	c.preparedOrder = append(c.preparedOrder, key)
 	// 只淘汰最旧的 prepared 项。order 中可能已有 taken/evicted 的 key，
 	// 跳过它们即可；正常情况下循环最多处理新增的少量项。
-	for len(c.preparedOrder) > preparedCacheLimit {
+	for len(c.preparedOrder) > c.preparedLimit {
 		oldest := c.preparedOrder[0]
 		c.preparedOrder = c.preparedOrder[1:]
 		old, ok := c.entries[oldest]
@@ -250,7 +260,7 @@ func (r *Router) applyRegionFeatures(chunk *GeneratedChunk, biomes *BiomeSource,
 			}
 		}
 		close(jobs)
-		workers := min(3, runtime.GOMAXPROCS(0))
+		workers := min(r.featureRegionWorkers, runtime.GOMAXPROCS(0))
 		if workers < 1 {
 			workers = 1
 		}
@@ -326,7 +336,7 @@ func (r *Router) prefetchBaseNeighborhoodAt(chunkX, chunkZ int) {
 	}()
 	// 复用固定数量的求值会话；5×5 预取如果每块新建 Router，会重复分配
 	// 求值器/密度网格，反而增加 GC 峰值。
-	workers := min(4, runtime.GOMAXPROCS(0))
+	workers := min(r.basePrefetchWorkers, runtime.GOMAXPROCS(0))
 	if workers < 1 {
 		workers = 1
 	}

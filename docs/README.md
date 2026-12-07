@@ -75,7 +75,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `pprof_address` | pprof 诊断监听地址（如 `127.0.0.1:6060`，空值表示关闭；仅本地诊断，勿暴露公网） | `""` |
 
 启动时还会读取当前系统空闲内存：`auto` 模式在空闲内存 ≥ 2 GiB 时选择
-`high`（Go 软上限 3584 MiB，预生成 worker 最多 6 个、预取队列加倍），
+`high`（Go 软上限 3584 MiB，预生成 worker 最多 4 个、基础地形/地物缓存扩大、预取队列加倍），
 否则选择 `low`（Go 软上限 400 MiB，worker 最多 3 个）。Linux 使用
 `/proc/meminfo` 的 `MemAvailable`，Windows 使用 `GlobalMemoryStatusEx`；
 无法检测的平台保守回退到 `low`。显式 `memory_limit_mib` 或环境变量

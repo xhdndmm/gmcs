@@ -94,12 +94,14 @@ func HighPerformanceMode() bool {
 	return highPerformanceMode.Load()
 }
 
-// prefetchWorkerCount 返回预生成 worker 数：低内存 3，高性能 6，均不超过
-// GOMAXPROCS。保留为纯函数便于测试，不依赖全局状态。
+// prefetchWorkerCount 返回预生成 worker 数：低内存 3，高性能 4，均不超过
+// GOMAXPROCS。高性能模式不把内部 3×3/5×5 并行度继续放大，避免超订阅；
+// 额外吞吐来自世界预生成 worker、较大缓存和更大的预取队列。保留为纯函数
+// 便于测试，不依赖全局状态。
 func prefetchWorkerCount(highPerformance bool, procs int) int {
 	limit := AsyncPrefetchWorkers
 	if highPerformance {
-		limit = 6
+		limit = 4
 	}
 	if procs < 1 {
 		procs = 1

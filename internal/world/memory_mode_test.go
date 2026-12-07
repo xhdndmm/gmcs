@@ -17,7 +17,7 @@ func TestPrefetchWorkerCount(t *testing.T) {
 		{"low 8 cpu", false, 8, AsyncPrefetchWorkers},
 		{"high 1 cpu", true, 1, 1},
 		{"high 4 cpu", true, 4, 4},
-		{"high 8 cpu", true, 8, 6},
+		{"high 8 cpu", true, 8, 4},
 		{"high invalid procs", true, 0, 1},
 	}
 	for _, test := range tests {
