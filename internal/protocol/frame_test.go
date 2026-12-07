@@ -6,6 +6,7 @@ package protocol
 
 import (
 	"bytes"
+	"compress/zlib"
 	"errors"
 	"testing"
 )
@@ -196,5 +197,34 @@ func TestCompressPacketFrameConcurrentIntegrity(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// TestReadPacketWithCompressionRejectsLengthMismatch 验证按声明长度精确读取
+// 后仍能拒绝“解压结果比声明更长/更短”的恶意或损坏帧。
+func TestReadPacketWithCompressionRejectsLengthMismatch(t *testing.T) {
+	packet := []byte("gmcs-compression-length-check")
+	makeFrame := func(declared int32) []byte {
+		var compressed bytes.Buffer
+		writer := zlib.NewWriter(&compressed)
+		if _, err := writer.Write(packet); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		payload := AppendVarInt(nil, declared)
+		payload = append(payload, compressed.Bytes()...)
+		frame := AppendVarInt(nil, int32(len(payload)))
+		return append(frame, payload...)
+	}
+	if _, err := ReadPacketWithCompression(bytes.NewReader(makeFrame(int32(len(packet)-1))), 1); err == nil {
+		t.Fatal("声明长度小于实际解压长度时应报错")
+	}
+	if _, err := ReadPacketWithCompression(bytes.NewReader(makeFrame(int32(len(packet)+1))), 1); err == nil {
+		t.Fatal("声明长度大于实际解压长度时应报错")
+	}
+	if got, err := ReadPacketWithCompression(bytes.NewReader(makeFrame(int32(len(packet)))), 1); err != nil || !bytes.Equal(got, packet) {
+		t.Fatalf("正确长度解码失败: %v", err)
 	}
 }
