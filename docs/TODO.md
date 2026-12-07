@@ -1752,8 +1752,11 @@ vancmp 参数：
       EndIsland 种子修正后，8×8 清空地物/雕刻器/结构参考均为
       0 / 2,097,152（seed 4321）
 - [x] 主世界密度探针 8×8：0 / 6,291,456；矿脉随机工厂已修正
-- [ ] 主世界基础地形含水层残差 5,195 / 6,291,456（air/water/deepslate
-      格点选择），需继续对拍 NoiseBasedAquifer
+- [x] 主世界基础地形含水层残差：2026-12-07 用 `refbase`（seed 4321，
+      区块 -4..3×-4..3）复跑，`-features=false -carvers=false
+      -structures=false -ore-veins=false`、aquifers 默认开启，合计
+      **0 / 6,291,456**。旧记录 5,195 不适用于该参考；保留
+      `-ore-veins=true` 会多出 4,483 个矿脉差异。详见 WORLDGEN_AUDIT 10。
 - [ ] 用“非边界+新生成+未 tick”三层对照排除参考伪差
 - [ ] 多种 carver 组合（cave/canyon/cave_extra）交互残差
 - [ ] 保持纯地形/cave 的 0 残差回归测试，禁止回退
@@ -1948,16 +1951,19 @@ vancmp 参数：
 
 - [x] 按最新代码复跑纯地形、cave/cave_extra、远区内部与 forceload 边界：
       纯地形 0、cave 0、cave+cave_extra 0；详见 `docs/WORLDGEN_AUDIT.md`。
-- [ ] 远区 forceload 边界 `1,239 / 1,572,864`：已确认全部落在 4×4 窗口
-      最外圈、内部区块为 0；新增 vancmp `-halo` 诊断后预生成 1/3 圈邻区块
-      残差均不变，因此排除“缺少 halo”解释，仍需区分官方后处理（流体 tick）
-      与 gmcs 边界生成差异。
+- [ ] 远区 forceload 边界 `1,239 / 1,572,864`：2026-12-07 复跑不变
+      （`-ore-veins=false` 也不变）；差异全部是 official water →
+      gmcs stone/air，集中在 4×4 窗口最外圈、内部区块为 0。此前
+      `-halo` 诊断也排除了缺少邻区块的生成差异；仍需区分官方生成后
+      流体 tick/边界后处理与 gmcs 边界生成差异。
 - [x] vancmp 已加入 `-halo N` 诊断开关（预生成邻区块，丢弃结果），
       用于验证边界残差是否受邻区块生成影响。
 - [ ] 森林 4×4 树方块（datapack 无结构参考 `forestclean3`，区块
       5..8×35..38）当前 `8,349 / 1,572,864` 收敛到 0；单地物
-      `trees_birch_and_oak_leaf_litter` 单区块为 `355 / 98,304`。树干原点/
-      树型仍有差异，需继续定位 selector 分支与 feature 执行顺序。
+      `trees_birch_and_oak_leaf_litter` 单区块为 `355 / 98,304`（2026-12-07
+      复跑一致）。树干原点/树型仍有差异，需继续定位 selector 分支与
+      feature 执行顺序。尝试收紧 `place_on_ground` 为目标 air/vine 后
+      残差升到 494，已回退，不能按单点谓词修改。
 - [x] 修复 vancmp/区域地物的 `featureAllow`/`featureIndexOffset` 继承：
       `NewSession` 未复制过滤器，导致 `-feature-filter` 只过滤中心区块、
       邻域仍写回未过滤地物；修复后单地物官方参考可复现。

@@ -589,3 +589,54 @@ basalt -> lava                12,232
 说明：形状/随机流修正只覆盖了一部分；剩余以 basalt 表面和结构模板
 为主，仍需按结构家族和群系 surface/feature 顺序继续拆分。以上“399,359”
 只代表该参考文件、该窗口和该命令，不代表下界已逐方块对齐。
+
+## 10. 2026-12-07 参考世界复核（当前代码）
+
+使用 `tmp-mcref/server/refbase`（seed 4321，区块 `-4..3 × -4..3`，64 区块）
+复核纯地形。关键前提：该参考世界生成时关闭了 ore veins，比较命令必须带
+`-ore-veins=false`；否则会把矿脉差异误计为地形差异。
+
+```bash
+for region in r.-1.-1 r.-1.0 r.0.-1 r.0.0; do
+  vancmp -mca tmp-mcref/server/refbase/region/$region.mca \
+    -seed 4321 -limit 100 \
+    -cx-min -4 -cx-max 3 -cz-min -4 -cz-max 3 \
+    -features=false -carvers=false -structures=false -ore-veins=false
+done
+```
+
+结果（当前代码、aquifers 默认开启）：
+
+```text
+r.-1.-1  0 / 1,572,864
+r.-1.0   0 / 1,572,864
+r.0.-1   0 / 1,572,864
+r.0.0    0 / 1,572,864
+合计     0 / 6,291,456
+```
+
+因此 TODO 中“主世界基础地形（含水层开启）8×8：5,195”的旧记录不适用于
+这组参考；按上述 flag 复跑为 **0**。若错误地保留 `-ore-veins=true`，同一
+参考会出现 4,483 个差异（stone/deepslate/granite/diorite 等），这是矿脉
+而不是地形/含水层残差。
+
+森林参考复跑（`forestclean3`，区块 `5..8 × 35..38`）：
+
+```text
+完整地物：8,349 / 1,572,864（与历史记录一致）
+单地物 trees_birch_and_oak_leaf_litter（7,36）：355 / 98,304
+```
+
+远区边界参考复跑（`refbasefar2`，区块 `100..103 × 100..103`）：
+
+```text
+1,239 / 1,572,864（-ore-veins=false 不变）
+```
+
+逐项差异全部是 `official water -> gmcs stone/air`，且集中在 4×4 窗口最外圈；
+内部区块为 0。该现象仍更像官方生成后流体 tick/边界后处理，而不是密度或
+含水层分歧；本轮没有新的参考生成方法可以排除它，因此继续保留为未解决项。
+
+森林残差本轮未改动生成算法；尝试收紧 `place_on_ground` 的目标谓词后
+单地物残差从 355 升到 494，已回退。剩余差异仍集中在树木成功位置、selector
+分支与装饰器随机消费顺序，不能仅凭单点修改收敛。
