@@ -2089,7 +2089,8 @@ vancmp 参数：
 - [~] 花盆放入/取出与掉落、蜡烛叠加/点燃/掉落已实现；蘑菇、可可豆、
       甘蔗、竹子、海龟蛋、滴水石锥等碰撞边界仍待。
 - [~] 甘蔗：支撑/邻水放置校验、随机刻 age 增长、三格高度限制、骨粉
-      追加顶格已接入；掉落表/客户端视觉仍待。
+      追加顶格、同层水源被移除后的整列掉落（`TestSugarCaneLosesWater`）
+      已接入；掉落表/客户端视觉仍待。
 - [~] 脚手架：下方完整支撑/下方脚手架/水平相邻脚手架放置校验、放置时
   `distance`/`bottom`/`waterlogged` 计算、放置后邻居距离传播，以及支撑
   被移除后的整链掉落已完成；`minecraft:climbable` 标签下的持续上升与
@@ -3050,9 +3051,9 @@ vancmp 参数：
   动画仍需对拍；地面/墙式火把、梯子、拉杆/按钮、墙式告示牌、铁轨、
   压力板、常见作物/花/树苗/蘑菇菌类/甘蔗/竹子/仙人掌/双格植物失去支撑
   会立即移除并掉落（`TestFloorTorchDropsWhenSupportRemoved`、
-  `TestAttachedBlocksDropWithSupport`、`TestDoublePlantDropsWithSupport`），
-  脚手架已有整链掉落；甘蔗邻水支撑、可可豆、藤蔓/垂滴叶、附着茎、
-  睡莲等水生/多面附着方块仍未覆盖。
+  `TestAttachedBlocksDropWithSupport`、`TestDoublePlantDropsWithSupport`、
+  `TestSugarCaneLosesWater`），脚手架已有整链掉落；甘蔗已覆盖同层水源
+  移除，可可豆、藤蔓/垂滴叶、附着茎、睡莲等水生/多面附着方块仍未覆盖。
   计划刻优先级为近似实现（未逐项对拍）；比较器已读取物品展示框精确 rotation；
   阳光传感器与绊线电源已接入；
   压力板不参与漏斗/发射器读取容器。

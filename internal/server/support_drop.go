@@ -225,6 +225,41 @@ func faceAttachedSupportOffset(state uint16, name string) (int, int, int, bool) 
 	return 0, 0, 0, false
 }
 
+// dropUnsupportedSugarCane 在方块更新后检查四周同层甘蔗：原版甘蔗要求
+// 下方为沙/泥土/甘蔗，且同一格水平四邻至少有一格水（含 waterlogged）。
+// 水被移除后失去最后水源的甘蔗会立即掉落。
+func (s *Server) dropUnsupportedSugarCane(dim world.Dimension, x, y, z int) {
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	for _, off := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+		cx, cz := x+off[0], z+off[1]
+		if blockNameOfState(w.BlockAt(cx, y, cz)) != "minecraft:sugar_cane" {
+			continue
+		}
+		if sugarCaneHasWater(w, cx, y, cz) {
+			continue
+		}
+		state := w.BlockAt(cx, y, cz)
+		if w.SetBlock(cx, y, cz, world.AirBlock) {
+			s.dropBlockItem(dim, state, cx, y, cz, item.Empty())
+			s.broadcastBlockUpdate(dim, cx, y, cz, int32(world.AirBlock))
+		}
+	}
+}
+
+// sugarCaneHasWater 报告甘蔗同层四邻是否有水（源/流动/waterlogged）。
+func sugarCaneHasWater(w *world.World, x, y, z int) bool {
+	for _, off := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+		state := w.BlockAt(x+off[0], y, z+off[1])
+		if registry.IsWaterState(state) || registry.IsWaterloggedState(state) {
+			return true
+		}
+	}
+	return false
+}
+
 // facingOffset 把 facing 转成偏移；toward=false 表示 facing 指向支撑，
 // toward=true 表示 facing 背向支撑（墙式告示牌的约定）。
 func facingOffset(facing string, away bool) (int, int, int, bool) {

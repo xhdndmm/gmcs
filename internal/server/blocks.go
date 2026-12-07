@@ -709,9 +709,14 @@ func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state in
 	if state == int32(world.AirBlock) {
 		if w := s.worldFor(dim); w != nil {
 			s.tryStartFallingAt(w, dim, x, y+1, z)
-			// 火把/梯子/拉杆/告示牌/铁轨/压力板等失去支撑时移除并掉落。
+			// 火把/梯子/拉杆/告示牌/铁轨/压力板/植物等失去支撑时移除并掉落。
 			s.dropUnsupportedAttachedBlocks(dim, x, y, z)
 		}
+	}
+	// 甘蔗的水源可能在任意方块更新中被替换/移除；只在更新后四周检查，
+	// 避免每次空气更新都扫描甘蔗列。
+	if !registry.IsWaterState(uint16(state)) && !registry.IsWaterloggedState(uint16(state)) {
+		s.dropUnsupportedSugarCane(dim, x, y, z)
 	}
 }
 

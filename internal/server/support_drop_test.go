@@ -150,3 +150,54 @@ func TestDoublePlantDropsWithSupport(t *testing.T) {
 		t.Fatalf("双格植物上半未移除: %d", got)
 	}
 }
+
+// TestSugarCaneLosesWater 验证甘蔗在相邻水源被移除后立即掉落，且整列
+// 甘蔗随下方支撑消失一并移除。
+func TestSugarCaneLosesWater(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "CaneWater")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	x, y, z := int(px), int(py)+4, int(pz)
+	w := instance.worldFor(world.DimensionOverworld)
+	sand := registry.BlockStateIDs["minecraft:sand"]
+	cane := registry.BlockStateIDs["minecraft:sugar_cane"]
+	water := registry.BlockStateIDs["minecraft:water"]
+	if !w.SetBlock(x, y, z, sand) || !w.SetBlock(x+1, y+1, z, water) ||
+		!w.SetBlock(x, y+1, z, cane) || !w.SetBlock(x, y+2, z, cane) {
+		t.Fatal("无法放置甘蔗测试方块")
+	}
+	w.SetBlock(x+1, y+1, z, world.AirBlock)
+	instance.broadcastBlockUpdate(world.DimensionOverworld, x+1, y+1, z, int32(world.AirBlock))
+	if got := w.BlockAt(x, y+1, z); got != world.AirBlock {
+		t.Fatalf("甘蔗下半未掉落: %d", got)
+	}
+	if got := w.BlockAt(x, y+2, z); got != world.AirBlock {
+		t.Fatalf("甘蔗上半未掉落: %d", got)
+	}
+}
+
+// TestSugarCaneKeepsOtherWater 验证仍有其他水源时不误删甘蔗。
+func TestSugarCaneKeepsOtherWater(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "CaneKeep")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	x, y, z := int(px), int(py)+4, int(pz)
+	w := instance.worldFor(world.DimensionOverworld)
+	sand := registry.BlockStateIDs["minecraft:sand"]
+	cane := registry.BlockStateIDs["minecraft:sugar_cane"]
+	water := registry.BlockStateIDs["minecraft:water"]
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	w.SetBlock(x, y, z, sand)
+	w.SetBlock(x, y+1, z, cane)
+	w.SetBlock(x+1, y+1, z, water)
+	w.SetBlock(x-1, y+1, z, stone)
+	w.SetBlock(x-1, y+1, z, world.AirBlock)
+	instance.broadcastBlockUpdate(world.DimensionOverworld, x-1, y+1, z, int32(world.AirBlock))
+	if got := w.BlockAt(x, y+1, z); got != cane {
+		t.Fatalf("仍有东侧水源时误删甘蔗: %d", got)
+	}
+}
