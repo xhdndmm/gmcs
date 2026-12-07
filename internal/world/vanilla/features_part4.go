@@ -730,6 +730,10 @@ func (r *Router) placeTree(chunk *GeneratedChunk, random *legacyRandom, configur
 	if height <= 0 || y+height+configuration.foliageHeight >= chunk.MinY+chunk.Height {
 		return
 	}
+	// 原版 TreeFeature.place 在 placeTrunk 之前先采样 foliageHeight 与
+	// foliageRadius；直树干（橡木/白桦等）必须保持这个随机数顺序，否则
+	// 后续树的候选位置会整体错位。
+	foliageHeight, foliageRadius := r.sampleStraightFoliage(random, configuration, height)
 	freeHeight := height
 	for checkY := 0; checkY <= height+1; checkY++ {
 		radius := treeMinimumWidth(configuration, height, checkY)
@@ -822,11 +826,11 @@ func (r *Router) placeTree(chunk *GeneratedChunk, random *legacyRandom, configur
 	}
 	switch configuration.foliageType {
 	case "minecraft:spruce_foliage_placer":
-		r.placeSpruceFoliage(chunk, random, configuration, leafX, y, leafZ, height, &leaves)
+		r.placeSpruceFoliage(chunk, random, configuration, leafX, y, leafZ, height, foliageHeight, foliageRadius, &leaves)
 	case "minecraft:pine_foliage_placer":
-		r.placePineFoliage(chunk, random, configuration, leafX, y, leafZ, height, &leaves)
+		r.placePineFoliage(chunk, random, configuration, leafX, y, leafZ, height, foliageHeight, foliageRadius, &leaves)
 	default:
-		r.placeBlobFoliage(chunk, random, configuration, leafX, y, leafZ, height, &leaves)
+		r.placeBlobFoliage(chunk, random, configuration, leafX, y, leafZ, height, foliageHeight, foliageRadius, &leaves)
 	}
 	r.applyTreeDecorators(chunk, random, configuration, x, y, z, height, leaves)
 }

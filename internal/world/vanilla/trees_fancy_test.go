@@ -21,7 +21,7 @@ func TestFancyFoliageRoundedCorners(t *testing.T) {
 	attachment := treeAttachment{x: 8, y: 70, z: 8}
 	random := newLegacyRandom(1)
 	router := &Router{}
-	router.placeFancyFoliage(chunk, random, configuration, attachment, 2, 2, 0, &leaves)
+	router.placeFancyFoliage(chunk, random, configuration, attachment, 2, 2, &leaves)
 	if got := chunk.BlockAt(9, 70, 9).Name; got != "minecraft:oak_leaves" {
 		t.Fatalf("fancy foliage corner (9,70,9) = %s, want oak_leaves", got)
 	}

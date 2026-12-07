@@ -17,7 +17,7 @@ func TestBlobFoliageSkipsOnlyPositiveCorners(t *testing.T) {
 		chunk := NewGeneratedChunk(0, 0, -64, 384)
 		router := &Router{setting: NoiseSetting{MinY: -64, Height: 384}}
 		var positions []featurePosition
-		router.placeBlobFoliage(chunk, newLegacyRandom(seed), configuration, 8, 64, 8, 6, &positions)
+		router.placeBlobFoliage(chunk, newLegacyRandom(seed), configuration, 8, 64, 8, 6, 3, 2, &positions)
 		if got := chunk.BlockAt(7, 70, 7).Name; got != leaves.Name {
 			t.Fatalf("seed %d: negative corner = %s, want %s", seed, got, leaves.Name)
 		}

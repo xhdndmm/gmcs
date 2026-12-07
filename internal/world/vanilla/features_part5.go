@@ -392,13 +392,39 @@ func allNeighborsAreLogs(chunk *GeneratedChunk, x, y, z int) bool {
 	return true
 }
 
-func (r *Router) placeBlobFoliage(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z, height int, leaves *[]featurePosition) {
-	radius := configuration.foliageRadius.sample(random)
-	offset := configuration.foliageOffset.sample(random)
-	foliageHeight := configuration.foliageHeight
-	if foliageHeight <= 0 {
-		foliageHeight = 3
+// sampleStraightFoliage 按原版 TreeFeature.place 的顺序，在树干放置前
+// 采样直树干的 foliageHeight 与 foliageRadius（含 PineFoliagePlacer 的
+// 额外 height 随机数）。offset 仍由各 createFoliage 在树干之后采样。
+func (r *Router) sampleStraightFoliage(random *legacyRandom, configuration treeConfiguration, height int) (foliageHeight, radius int) {
+	switch configuration.foliageType {
+	case "minecraft:spruce_foliage_placer":
+		foliageHeight = height - configuration.foliageTrunkHeight.sample(random)
+		if foliageHeight < 4 {
+			foliageHeight = 4
+		}
+	case "minecraft:pine_foliage_placer":
+		foliageHeight = configuration.foliageHeightRandom.sample(random)
+		if foliageHeight <= 0 {
+			foliageHeight = configuration.foliageHeight
+		}
+		if foliageHeight <= 0 {
+			foliageHeight = 3
+		}
+	default:
+		foliageHeight = configuration.foliageHeight
+		if foliageHeight <= 0 {
+			foliageHeight = 3
+		}
 	}
+	radius = configuration.foliageRadius.sample(random)
+	if configuration.foliageType == "minecraft:pine_foliage_placer" {
+		radius += random.nextIntBounded(maxInt(height+1, 1))
+	}
+	return foliageHeight, radius
+}
+
+func (r *Router) placeBlobFoliage(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z, height, foliageHeight, radius int, leaves *[]featurePosition) {
+	offset := configuration.foliageOffset.sample(random)
 	attachment := treeAttachment{x: x, y: y + height, z: z}
 	baseY := attachment.y + offset
 	// 原版 BlobFoliagePlacer 从 offset 层向下遍历，半径使用
@@ -420,12 +446,7 @@ func (r *Router) placeBlobFoliage(chunk *GeneratedChunk, random *legacyRandom, c
 	}
 }
 
-func (r *Router) placeSpruceFoliage(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z, height int, leaves *[]featurePosition) {
-	foliageHeight := height - configuration.foliageTrunkHeight.sample(random)
-	if foliageHeight < 4 {
-		foliageHeight = 4
-	}
-	radius := configuration.foliageRadius.sample(random)
+func (r *Router) placeSpruceFoliage(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z, height, foliageHeight, radius int, leaves *[]featurePosition) {
 	offset := configuration.foliageOffset.sample(random)
 	attachment := treeAttachment{x: x, y: y + height, z: z}
 	baseY := attachment.y + offset
@@ -448,15 +469,7 @@ func (r *Router) placeSpruceFoliage(chunk *GeneratedChunk, random *legacyRandom,
 	}
 }
 
-func (r *Router) placePineFoliage(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z, height int, leaves *[]featurePosition) {
-	foliageHeight := configuration.foliageHeightRandom.sample(random)
-	if foliageHeight <= 0 {
-		foliageHeight = configuration.foliageHeight
-	}
-	if foliageHeight <= 0 {
-		foliageHeight = 3
-	}
-	radius := configuration.foliageRadius.sample(random) + random.nextIntBounded(maxInt(height+1, 1))
+func (r *Router) placePineFoliage(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, x, y, z, height, foliageHeight, radius int, leaves *[]featurePosition) {
 	offset := configuration.foliageOffset.sample(random)
 	attachment := treeAttachment{x: x, y: y + height, z: z}
 	baseY := attachment.y + offset

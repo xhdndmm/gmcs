@@ -82,7 +82,6 @@ func (r *Router) placeFancyTree(chunk *GeneratedChunk, random *legacyRandom, con
 	height := configuration.baseHeight + random.nextIntBounded(configuration.heightRandA+1) + random.nextIntBounded(configuration.heightRandB+1)
 	foliageHeight := configuration.foliageHeight
 	radius := configuration.foliageRadius.sample(random)
-	offset := configuration.foliageOffset.sample(random)
 	if foliageHeight <= 0 {
 		foliageHeight = 4
 	}
@@ -148,7 +147,7 @@ func (r *Router) placeFancyTree(chunk *GeneratedChunk, random *legacyRandom, con
 		if !fancyTrimBranches(trunkHeight, coordinate.branchBase-y) {
 			continue
 		}
-		r.placeFancyFoliage(chunk, random, configuration, coordinate.attachment, foliageHeight, radius, offset, &leaves)
+		r.placeFancyFoliage(chunk, random, configuration, coordinate.attachment, foliageHeight, radius, &leaves)
 	}
 	r.applyTreeDecorators(chunk, random, configuration, x, y, z, height, leaves)
 }
@@ -366,7 +365,10 @@ func (r *Router) placeAcaciaFoliage(chunk *GeneratedChunk, random *legacyRandom,
 	row(radius+attachment.radiusOffset-1, 0)
 }
 
-func (r *Router) placeFancyFoliage(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, attachment treeAttachment, foliageHeight, radius, offset int, leaves *[]featurePosition) {
+func (r *Router) placeFancyFoliage(chunk *GeneratedChunk, random *legacyRandom, configuration treeConfiguration, attachment treeAttachment, foliageHeight, radius int, leaves *[]featurePosition) {
+	// 原版 FoliagePlacer.createFoliage 对每个 attachment 单独采样 offset
+	// （在 placeTrunk 之后），不能把所有挂点共用一个 offset。
+	offset := configuration.foliageOffset.sample(random)
 	baseY := attachment.y + offset
 	for dy := 0; dy >= -foliageHeight; dy-- {
 		rowRadius := radius
