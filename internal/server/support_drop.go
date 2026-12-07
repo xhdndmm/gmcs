@@ -12,6 +12,67 @@ import (
 	"gmcs/internal/world"
 )
 
+// supportedPlants 是下方方块被移除后应一并破坏的农作物/花草/菌类。
+// 原版由 BushBlock/CropBlock.canSurvive 的邻居更新完成；这里按方块名
+// 覆盖常见植物，不校验下方方块类型（正常世界不会让这些方块悬空）。
+var supportedPlants = map[string]bool{
+	"minecraft:wheat":              true,
+	"minecraft:carrots":            true,
+	"minecraft:potatoes":           true,
+	"minecraft:beetroots":          true,
+	"minecraft:torchflower_crop":   true,
+	"minecraft:pitcher_crop":       true,
+	"minecraft:melon_stem":         true,
+	"minecraft:pumpkin_stem":       true,
+	"minecraft:sweet_berry_bush":   true,
+	"minecraft:bamboo":             true,
+	"minecraft:sugar_cane":         true,
+	"minecraft:cactus":             true,
+	"minecraft:short_grass":        true,
+	"minecraft:fern":               true,
+	"minecraft:dead_bush":          true,
+	"minecraft:dandelion":          true,
+	"minecraft:poppy":              true,
+	"minecraft:blue_orchid":        true,
+	"minecraft:allium":             true,
+	"minecraft:azure_bluet":        true,
+	"minecraft:red_tulip":          true,
+	"minecraft:orange_tulip":       true,
+	"minecraft:white_tulip":        true,
+	"minecraft:pink_tulip":         true,
+	"minecraft:oxeye_daisy":        true,
+	"minecraft:cornflower":         true,
+	"minecraft:lily_of_the_valley": true,
+	"minecraft:wither_rose":        true,
+	"minecraft:torchflower":        true,
+	"minecraft:azalea":             true,
+	"minecraft:flowering_azalea":   true,
+	"minecraft:oak_sapling":        true,
+	"minecraft:spruce_sapling":     true,
+	"minecraft:birch_sapling":      true,
+	"minecraft:jungle_sapling":     true,
+	"minecraft:acacia_sapling":     true,
+	"minecraft:dark_oak_sapling":   true,
+	"minecraft:cherry_sapling":     true,
+	"minecraft:pale_oak_sapling":   true,
+	"minecraft:mangrove_propagule": true,
+	"minecraft:brown_mushroom":     true,
+	"minecraft:red_mushroom":       true,
+	"minecraft:crimson_fungus":     true,
+	"minecraft:warped_fungus":      true,
+	"minecraft:crimson_roots":      true,
+	"minecraft:warped_roots":       true,
+	"minecraft:nether_sprouts":     true,
+	"minecraft:nether_wart":        true,
+	"minecraft:tall_grass":         true,
+	"minecraft:large_fern":         true,
+	"minecraft:sunflower":          true,
+	"minecraft:lilac":              true,
+	"minecraft:rose_bush":          true,
+	"minecraft:peony":              true,
+	"minecraft:pitcher_plant":      true,
+}
+
 // dropUnsupportedAttachedBlocks 在方块被移除后检查六个相邻格：
 // 火把、梯子、拉杆/按钮、告示牌、铁轨、压力板等依附方块失去支撑时
 // 立即移除并掉落自身（原版 canSurvive/neighborChanged 的常见路径）。
@@ -37,7 +98,15 @@ func (s *Server) dropUnsupportedAttachedBlocks(dim world.Dimension, x, y, z int)
 	}
 	for _, pos := range toBreak {
 		state := w.BlockAt(pos[0], pos[1], pos[2])
-		if state == world.AirBlock || !w.SetBlock(pos[0], pos[1], pos[2], world.AirBlock) {
+		if state == world.AirBlock {
+			continue
+		}
+		name := blockNameOfState(state)
+		// 双格植物：先移除另一半且不掉落，再由当前格统一结算一次掉落。
+		if doublePlants[name] || name == "minecraft:pitcher_crop" {
+			s.removeDoublePlantPair(w, dim, pos[0], pos[1], pos[2], state)
+		}
+		if !w.SetBlock(pos[0], pos[1], pos[2], world.AirBlock) {
 			continue
 		}
 		s.dropBlockItem(dim, state, pos[0], pos[1], pos[2], item.Empty())
@@ -48,6 +117,9 @@ func (s *Server) dropUnsupportedAttachedBlocks(dim world.Dimension, x, y, z int)
 // attachedSupportOffset 返回从依附方块指向其支撑方块的偏移。
 // 墙式火把/梯子/拉杆/按钮的 facing 指支撑；墙式告示牌的 facing 指背向支撑。
 func attachedSupportOffset(state uint16, name string) (int, int, int, bool) {
+	if supportedPlants[name] {
+		return 0, -1, 0, true
+	}
 	switch name {
 	case "minecraft:torch", "minecraft:soul_torch", "minecraft:redstone_torch",
 		"minecraft:rail", "minecraft:powered_rail", "minecraft:detector_rail",

@@ -3048,9 +3048,11 @@ vancmp 参数：
   燃料表按 1.21.11 FuelValues 数值维护；配方书“全部解锁”。
 - 红石差异：活塞移动动画/收回推动实体已接入，但逐方块形状与真实客户端
   动画仍需对拍；地面/墙式火把、梯子、拉杆/按钮、墙式告示牌、铁轨、
-  压力板失去支撑会立即移除并掉落（`TestFloorTorchDropsWhenSupportRemoved`、
-  `TestAttachedBlocksDropWithSupport`），脚手架已有整链掉落，作物、花、
-  蘑菇、可可豆、藤蔓/垂滴叶等仍未覆盖；
+  压力板、常见作物/花/树苗/蘑菇菌类/甘蔗/竹子/仙人掌/双格植物失去支撑
+  会立即移除并掉落（`TestFloorTorchDropsWhenSupportRemoved`、
+  `TestAttachedBlocksDropWithSupport`、`TestDoublePlantDropsWithSupport`），
+  脚手架已有整链掉落；甘蔗邻水支撑、可可豆、藤蔓/垂滴叶、附着茎、
+  睡莲等水生/多面附着方块仍未覆盖。
   计划刻优先级为近似实现（未逐项对拍）；比较器已读取物品展示框精确 rotation；
   阳光传感器与绊线电源已接入；
   压力板不参与漏斗/发射器读取容器。

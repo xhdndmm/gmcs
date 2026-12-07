@@ -94,6 +94,13 @@ func TestAttachedBlocksDropWithSupport(t *testing.T) {
 		{"oak_wall_sign", registry.PlacementWallSigns["minecraft:oak_wall_sign"][east], [3]int{1, 0, 0}},
 		{"rail", registry.BlockStateIDs["minecraft:rail"], [3]int{0, 1, 0}},
 		{"stone_pressure_plate", registry.BlockStateIDs["minecraft:stone_pressure_plate"], [3]int{0, 1, 0}},
+		{"wheat", registry.BlockStateIDs["minecraft:wheat"], [3]int{0, 1, 0}},
+		{"dandelion", registry.BlockStateIDs["minecraft:dandelion"], [3]int{0, 1, 0}},
+		{"oak_sapling", registry.BlockStateIDs["minecraft:oak_sapling"], [3]int{0, 1, 0}},
+		{"brown_mushroom", registry.BlockStateIDs["minecraft:brown_mushroom"], [3]int{0, 1, 0}},
+		{"sugar_cane", registry.BlockStateIDs["minecraft:sugar_cane"], [3]int{0, 1, 0}},
+		{"cactus", registry.BlockStateIDs["minecraft:cactus"], [3]int{0, 1, 0}},
+		{"nether_wart", registry.BlockStateIDs["minecraft:nether_wart"], [3]int{0, 1, 0}},
 	}
 	for i, tc := range cases {
 		x := baseX + i*3
@@ -107,5 +114,39 @@ func TestAttachedBlocksDropWithSupport(t *testing.T) {
 		if got := w.BlockAt(ax, ay, az); got != world.AirBlock {
 			t.Fatalf("%s: 失去支撑后未移除，state=%d", tc.name, got)
 		}
+	}
+}
+
+// TestDoublePlantDropsWithSupport 验证双格植物失去支撑时两半都被移除，
+// 且由 removeDoublePlantPair 统一处理，避免递归双倍掉落。
+func TestDoublePlantDropsWithSupport(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "DoublePlant")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	x, y, z := int(px), int(py)+4, int(pz)
+	w := instance.worldFor(world.DimensionOverworld)
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	defaultState := registry.BlockStateIDs["minecraft:tall_grass"]
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok || r.End-r.Start != 1 {
+		t.Fatalf("tall_grass 状态区间异常: %+v", r)
+	}
+	lower := r.Start
+	upper := r.End
+	if isUpper, known := registry.BlockStateHalfUpper(lower); known && isUpper {
+		lower, upper = upper, lower
+	}
+	if !w.SetBlock(x, y, z, stone) || !w.SetBlock(x, y+1, z, lower) || !w.SetBlock(x, y+2, z, upper) {
+		t.Fatal("无法放置测试方块")
+	}
+	w.SetBlock(x, y, z, world.AirBlock)
+	instance.broadcastBlockUpdate(world.DimensionOverworld, x, y, z, int32(world.AirBlock))
+	if got := w.BlockAt(x, y+1, z); got != world.AirBlock {
+		t.Fatalf("双格植物下半未移除: %d", got)
+	}
+	if got := w.BlockAt(x, y+2, z); got != world.AirBlock {
+		t.Fatalf("双格植物上半未移除: %d", got)
 	}
 }
