@@ -5,9 +5,13 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/server"
 )
 
 func TestIsLoopbackAddress(t *testing.T) {
@@ -87,5 +91,34 @@ func TestResolveMemoryModeExplicitOverride(t *testing.T) {
 	cfg.MemoryLimitMiB = 0
 	if mode, limit := resolveMemoryMode(cfg, 8<<30, true); mode != memoryModeHigh || limit != memoryHighLimitMiB {
 		t.Fatalf("auto without explicit limit = (%s,%d)", mode, limit)
+	}
+}
+
+// TestDiagnosticMetricsHandler 验证 /debug/metrics 返回 MetricsSnapshot JSON，
+// 且未提供 metrics 时不注册该端点。
+func TestDiagnosticMetricsHandler(t *testing.T) {
+	mux := diagnosticMux(func() server.MetricsSnapshot {
+		return server.MetricsSnapshot{Ticks: 7, Players: 2, LoadedChunks: 42, TickP99Nanos: 1234}
+	})
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/debug/metrics", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+	if got := recorder.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("Content-Type = %q", got)
+	}
+	var snapshot server.MetricsSnapshot
+	if err := json.Unmarshal(recorder.Body.Bytes(), &snapshot); err != nil {
+		t.Fatalf("decode metrics: %v", err)
+	}
+	if snapshot.Ticks != 7 || snapshot.Players != 2 || snapshot.LoadedChunks != 42 || snapshot.TickP99Nanos != 1234 {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+	// nil provider：/debug/metrics 不应存在。
+	recorder = httptest.NewRecorder()
+	diagnosticMux(nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/debug/metrics", nil))
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("nil metrics status = %d, want 404", recorder.Code)
 	}
 }

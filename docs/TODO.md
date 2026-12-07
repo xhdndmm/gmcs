@@ -1675,7 +1675,8 @@ vancmp 参数：
       2026-12-07 增补：区块磁盘读取/未命中/生成次数与累计耗时、预取
       入队/命中/取消数、单帧最大耗时与超时次数。P50/P95/P99 直方图仍待补
 - [~] `MetricsSnapshot.ChunkQueue` 已汇总每玩家待发送区块队列，
-      `ChunkCacheSize` 提供帧缓存条目数；压缩 CPU 时间仍待补
+      `ChunkCacheSize` 提供帧缓存条目数；`pprof_address` 启用时
+      `/debug/metrics` 以 JSON 暴露快照（只绑回环）。压缩 CPU 时间仍待补
 - [x] pprof 入口只绑定本地，并验证不会暴露公网（`cmd/gmcs` 拒绝非回环地址）
 - [x] 为性能回退设置可比较的基线表：`docs/PERFORMANCE.md` 第 2 节
       给出环境/命令/当前快照，`scripts/bench-baseline.sh` 固定入口；

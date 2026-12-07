@@ -673,7 +673,9 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 
 - 位置校验的细节见「玩家表现与物理」；本节只保留诊断与压测工具。
 - `pprof_address`：启用后在 `/debug/pprof/*` 提供 CPU/内存/goroutine 分析
-  （`go tool pprof http://127.0.0.1:6060/debug/pprof/profile?seconds=20`）。
+  （`go tool pprof http://127.0.0.1:6060/debug/pprof/profile?seconds=20`），
+  并在 `/debug/metrics` 返回 `MetricsSnapshot` JSON（tick 分位数、区块/预取/
+  实体/队列统计；只绑定回环地址）。
 - `Server.MetricsSnapshot()`：tick 数/累计耗时/单帧峰值/超时次数/最近 1024
   帧 P50/P95/P99、区块发送与
   帧缓存命中、区块磁盘读取/未命中/生成次数与累计耗时、预取入队/命中/取消、
