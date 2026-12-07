@@ -4,7 +4,11 @@
 
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"gmcs/internal/config"
+)
 
 func TestIsLoopbackAddress(t *testing.T) {
 	for _, addr := range []string{"127.0.0.1:6060", "[::1]:6060", "localhost:6060"} {
@@ -26,5 +30,52 @@ func TestPprofRequiresLoopback(t *testing.T) {
 	}
 	if isLoopbackAddress("0.0.0.0:6060") || isLoopbackAddress(":6060") {
 		t.Fatal("wildcard addresses must be rejected")
+	}
+}
+
+func TestChooseMemoryMode(t *testing.T) {
+	tests := []struct {
+		name     string
+		free     uint64
+		detected bool
+		wantMode string
+		wantMiB  int
+	}{
+		{name: "detection failed", free: 8 << 30, detected: false, wantMode: memoryModeLow, wantMiB: memoryLowLimitMiB},
+		{name: "below 2g", free: (2 << 30) - 1, detected: true, wantMode: memoryModeLow, wantMiB: memoryLowLimitMiB},
+		{name: "exactly 2g", free: 2 << 30, detected: true, wantMode: memoryModeHigh, wantMiB: memoryHighLimitMiB},
+		{name: "above 2g", free: 16 << 30, detected: true, wantMode: memoryModeHigh, wantMiB: memoryHighLimitMiB},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			mode, limit := chooseMemoryMode(test.free, test.detected)
+			if mode != test.wantMode || limit != test.wantMiB {
+				t.Fatalf("chooseMemoryMode = (%s,%d), want (%s,%d)", mode, limit, test.wantMode, test.wantMiB)
+			}
+		})
+	}
+}
+
+func TestMemoryModeLimits(t *testing.T) {
+	if memoryLowLimitMiB >= 500 {
+		t.Fatalf("low memory limit = %d MiB, want <500", memoryLowLimitMiB)
+	}
+	if memoryHighLimitMiB >= 4096 {
+		t.Fatalf("high memory limit = %d MiB, want <4096", memoryHighLimitMiB)
+	}
+}
+
+func TestResolveMemoryModeExplicitOverride(t *testing.T) {
+	cfg := config.Default()
+	if mode, limit := resolveMemoryMode(cfg, 8<<30, true); mode != memoryModeHigh || limit != memoryHighLimitMiB {
+		t.Fatalf("auto on large host = (%s,%d)", mode, limit)
+	}
+	cfg.MemoryMode = "low"
+	if mode, limit := resolveMemoryMode(cfg, 8<<30, true); mode != memoryModeLow || limit != memoryLowLimitMiB {
+		t.Fatalf("forced low = (%s,%d)", mode, limit)
+	}
+	cfg.MemoryLimitMiB = 768
+	if mode, limit := resolveMemoryMode(cfg, 8<<30, true); mode != memoryModeLow || limit != 768 {
+		t.Fatalf("explicit limit = (%s,%d), want (low,768)", mode, limit)
 	}
 }

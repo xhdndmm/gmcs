@@ -22,6 +22,7 @@ import (
 	"gmcs/internal/config"
 	"gmcs/internal/logging"
 	"gmcs/internal/server"
+	"gmcs/internal/world"
 )
 
 func main() {
@@ -58,11 +59,6 @@ func run() error {
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("配置无效（%s）：%w", *configPath, err)
 	}
-	if cfg.MemoryLimitMiB > 0 && os.Getenv("GOMEMLIMIT") == "" {
-		limit := int64(cfg.MemoryLimitMiB) << 20
-		debug.SetMemoryLimit(limit)
-		slog.Info("Go memory limit enabled", "mib", cfg.MemoryLimitMiB)
-	}
 
 	// 日志：控制台 + 可选文件（按大小轮转）。
 	maxBytes := int64(cfg.LogMaxSizeMB) << 20
@@ -72,6 +68,23 @@ func run() error {
 	}
 	slog.SetDefault(logger)
 	defer func() { _ = logCloser.Close() }()
+
+	// 内存模式：在打开世界前根据启动时系统空闲内存选择生成并发与 Go
+	// 软内存上限。GOMEMLIMIT 环境变量优先于自动上限。
+	freeBytes, memoryDetected := availableMemoryBytes()
+	memoryMode, memoryLimitMiB := resolveMemoryMode(cfg, freeBytes, memoryDetected)
+	world.SetHighPerformanceMode(memoryMode == memoryModeHigh)
+	if memoryLimitMiB > 0 && os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(int64(memoryLimitMiB) << 20)
+		slog.Info("memory mode enabled", "mode", memoryMode, "free_mib", freeBytes>>20,
+			"detected", memoryDetected, "limit_mib", memoryLimitMiB,
+			"high_performance", world.HighPerformanceMode())
+	} else {
+		slog.Info("memory mode selected", "mode", memoryMode, "free_mib", freeBytes>>20,
+			"detected", memoryDetected, "limit_mib", memoryLimitMiB,
+			"gomemlimit_override", os.Getenv("GOMEMLIMIT") != "",
+			"high_performance", world.HighPerformanceMode())
+	}
 
 	if !cfg.OnlineMode && (len(cfg.Ops) > 0 || len(cfg.Permissions) > 0) {
 		slog.Warn("离线模式配置了 ops/permissions：玩家名可被冒充，公网部署应启用正版验证或可信代理",

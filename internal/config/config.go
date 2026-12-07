@@ -65,8 +65,11 @@ type Config struct {
 	ViewDistance int `json:"view_distance"`
 	// WorldDir 是地图数据目录。
 	WorldDir string `json:"world_dir"`
-	// MemoryLimitMiB 是 Go 运行时软内存上限（MiB）；0 表示不限制。
-	// 默认 400 MiB，配合 12 客户端/三维度压测保持 RSS < 500 MiB。
+	// MemoryMode 是启动时的内存模式：auto（默认，按启动时系统空闲内存
+	// 自动选择）、low（低内存兼容，<500 MiB）或 high（高性能，<4 GiB）。
+	MemoryMode string `json:"memory_mode"`
+	// MemoryLimitMiB 是显式 Go 运行时软内存上限（MiB）；0 表示由
+	// MemoryMode 选择默认值。显式非 0 值时覆盖模式默认上限。
 	MemoryLimitMiB int `json:"memory_limit_mib"`
 	// WorldSeed 是地形生成种子：相同种子生成相同地形。
 	// 首次运行（生成配置文件）时会写入一个随机值。
@@ -146,7 +149,8 @@ func Default() Config {
 		MaxConnections:        256,
 		ViewDistance:          10,
 		WorldDir:              "world",
-		MemoryLimitMiB:        400,
+		MemoryMode:            "auto",
+		MemoryLimitMiB:        0,
 		WorldSeed:             0,
 		WorldBorderSize:       0,
 		SpawnProtectionRadius: 0,
@@ -230,6 +234,14 @@ func (c Config) Validate() error {
 	}
 	if c.WorldDir == "" {
 		return fmt.Errorf("world directory must not be empty")
+	}
+	switch c.MemoryMode {
+	case "", "auto", "low", "high":
+	default:
+		return fmt.Errorf("unknown memory mode %q (want auto, low or high)", c.MemoryMode)
+	}
+	if c.MemoryLimitMiB < 0 {
+		return fmt.Errorf("memory limit must not be negative")
 	}
 	if c.AutosaveSeconds < 0 {
 		return fmt.Errorf("autosave seconds must not be negative")

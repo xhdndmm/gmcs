@@ -217,6 +217,24 @@ v13 把 section 从旧的 4096 × u16 改为调色板 + 连续位流。真实主
 结论：满足 `>8 区块/s` 与 `<500 MiB`。该压测为单机 loopback，真实网络 /
 长时间运行仍需单独验证。
 
+### 2.2.1d 启动时自动内存模式（2026-12-07）
+
+历史基准中的“默认 400 MiB”是引入 `memory_mode` 之前的固定值。当前默认
+`memory_mode=auto`：启动时读取系统空闲内存，与 2 GiB 阈值比较：
+
+| 条件 | 模式 | Go 软上限 | 预生成 worker | 预取队列 |
+| --- | --- | ---: | ---: | ---: |
+| 空闲 ≥ 2 GiB | high | 3584 MiB | 最多 6（不超过 GOMAXPROCS） | 8192 |
+| 空闲 < 2 GiB / 检测失败 | low | 400 MiB | 最多 3（原默认） | 4096 |
+
+high 模式只为生成并发和堆缓存留出预算，不改变视距、tick 频率或方块逻辑。
+`memory_limit_mib>0` 与 `GOMEMLIMIT` 环境变量优先于模式默认上限；显式
+`memory_mode=low|high` 可覆盖自动判断。Linux 的探针为 `/proc/meminfo`
+`MemAvailable`，Windows 为 `GlobalMemoryStatusEx`，其他平台回退 low。
+
+低内存路径仍是 `>8 区块/s、RSS<500 MiB` 的已验证基线；high 路径尚未在
+真实 4 GiB 满载机器上做长时间 soak，不能把 3.5 GiB 软上限当成 RSS 保证。
+
 ### 2.2.1b 全维度并发复测与头部旋转优化（2026-12-05）
 
 场景与 2.2.1 相同，但运行 30 秒，代码为 `f43b8b7`：

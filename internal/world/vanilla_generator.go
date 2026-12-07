@@ -47,7 +47,7 @@ func NewVanillaDimensionGenerator(dimension Dimension, settingName string, seed 
 	if err != nil {
 		return nil, err
 	}
-	generationConcurrency := min(3, max(1, runtime.GOMAXPROCS(0)))
+	generationConcurrency := prefetchWorkerCount(highPerformanceMode.Load(), runtime.GOMAXPROCS(0))
 	generator := &VanillaGenerator{dimension: dimension, base: base, genSem: make(chan struct{}, generationConcurrency)}
 	generator.pool.New = func() any { return base.NewSession() }
 	return generator, nil

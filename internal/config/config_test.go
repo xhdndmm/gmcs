@@ -16,6 +16,12 @@ func TestDefaultConfigIsValid(t *testing.T) {
 	if err := Default().Validate(); err != nil {
 		t.Fatalf("default config should be valid: %v", err)
 	}
+	if got := Default().MemoryMode; got != "auto" {
+		t.Fatalf("default memory mode = %q, want auto", got)
+	}
+	if got := Default().MemoryLimitMiB; got != 0 {
+		t.Fatalf("default memory limit = %d, want 0 (mode decides)", got)
+	}
 }
 
 // TestStringListAcceptsSingleString 验证 ops/starting_items 允许写成单个字符串，
@@ -90,6 +96,8 @@ func TestValidateRejectsInvalidValues(t *testing.T) {
 		{name: "negative max mobs", mutate: func(c *Config) { c.MaxMobs = -1 }},
 		{name: "negative world border", mutate: func(c *Config) { c.WorldBorderSize = -1 }},
 		{name: "world border too small", mutate: func(c *Config) { c.WorldBorderSize = 8 }},
+		{name: "unknown memory mode", mutate: func(c *Config) { c.MemoryMode = "turbo" }},
+		{name: "negative memory limit", mutate: func(c *Config) { c.MemoryLimitMiB = -1 }},
 	}
 
 	for _, test := range tests {

@@ -52,7 +52,8 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `max_connections` | 最大并发连接数 | `256` |
 | `view_distance` | 发送给客户端的视距（区块，2–32） | `10` |
 | `world_dir` | 地图数据目录 | `world` |
-| `memory_limit_mib` | Go 运行时软内存上限（MiB；0 表示不限制） | `400` |
+| `memory_mode` | 内存模式：`auto`（按启动时空闲内存自动选择）、`low`（<500 MiB）、`high`（<4 GiB，提高生成并发） | `auto` |
+| `memory_limit_mib` | 显式 Go 运行时软内存上限（MiB）；0 表示使用 `memory_mode` 选择的默认值；非 0 覆盖模式默认值 | `0` |
 | `world_seed` | 地形生成种子（首次启动随机生成并固定） | 随机 |
 | `world_border_size` | 世界边界边长（方块，正方形，以 0,0 为中心；0 不限制） | `0` |
 | `game_mode` | 新玩家的游戏模式（survival/creative/adventure/spectator） | `survival` |
@@ -72,6 +73,13 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `log_max_size_mb` | 日志轮转大小（MiB；超过后当前文件重命名为 `<文件>.1`） | `16` |
 | `audit_log_file` | 审计日志文件（JSONL：聊天/命令/加入退出/击杀等，空值禁用） | `logs/audit.jsonl` |
 | `pprof_address` | pprof 诊断监听地址（如 `127.0.0.1:6060`，空值表示关闭；仅本地诊断，勿暴露公网） | `""` |
+
+启动时还会读取当前系统空闲内存：`auto` 模式在空闲内存 ≥ 2 GiB 时选择
+`high`（Go 软上限 3584 MiB，预生成 worker 最多 6 个、预取队列加倍），
+否则选择 `low`（Go 软上限 400 MiB，worker 最多 3 个）。Linux 使用
+`/proc/meminfo` 的 `MemAvailable`，Windows 使用 `GlobalMemoryStatusEx`；
+无法检测的平台保守回退到 `low`。显式 `memory_limit_mib` 或环境变量
+`GOMEMLIMIT` 优先。
 
 ## 内置命令
 
