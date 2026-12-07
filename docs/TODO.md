@@ -1677,7 +1677,9 @@ vancmp 参数：
 - [~] `MetricsSnapshot.ChunkQueue` 已汇总每玩家待发送区块队列，
       `ChunkCacheSize` 提供帧缓存条目数；压缩 CPU 时间仍待补
 - [x] pprof 入口只绑定本地，并验证不会暴露公网（`cmd/gmcs` 拒绝非回环地址）
-- [ ] 为性能回退设置可比较的基线表（不是“感觉更快”）
+- [x] 为性能回退设置可比较的基线表：`docs/PERFORMANCE.md` 第 2 节
+      给出环境/命令/当前快照，`scripts/bench-baseline.sh` 固定入口；
+      仍是人工对比，没有自动阈值门禁。
 
 **验收**：每个性能 PR 都有前后 benchmark；常见负载下 tick P99 不出现
 秒级尖峰。
@@ -1947,7 +1949,9 @@ vancmp 参数：
 - [~] 保存 IO 异步化与写合并：每个区域保存的 fsync 从 4 次降到 1 次、
       目录同步从 2 次降到 1 次（依赖已持久化的 sidecar 日志，崩溃恢复到
       日志重放）；保存仍在卸载/关服线程同步执行，未做异步队列与写合并。
-- [ ] 每玩家/每区块内存基线，防止实体表与缓存无限增长
+- [~] 每玩家/每区块内存基线：`TestChunkStorageFootprint` 对每区块 section
+      存储有确定性上限，`TestChunkMemoryDemo` 可手工测量 HeapAlloc；
+      每玩家实体/队列内存与长时间增长曲线仍待自动化。
 - [x] PGO 配置随代码更新并记录收益（`cmd/gmcs/default.pgo` + `scripts/genpgo.sh` + PERFORMANCE 记录）
 - [ ] 高并发登录/传送/爆炸压力测试
 
