@@ -5,6 +5,8 @@
 package world
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -361,5 +363,40 @@ func TestReleaseRegionHandles(t *testing.T) {
 	regionCache.mu.Unlock()
 	if after != 0 {
 		t.Fatalf("ReleaseRegionHandles 后仍有 %d 个句柄缓存", after)
+	}
+}
+
+// TestReleaseRegionHandlesUnderOnlyClosesMatchingDirectory 验证维度关闭时只
+// 释放自己的区域文件句柄，不会误关其他维度的缓存。这是 Windows 上世界目录
+// 能被删除的必要条件。
+func TestReleaseRegionHandlesUnderOnlyClosesMatchingDirectory(t *testing.T) {
+	dirA, dirB := t.TempDir(), t.TempDir()
+	pathA := filepath.Join(dirA, "r.0.0.mca")
+	pathB := filepath.Join(dirB, "r.0.0.mca")
+	for _, path := range []string{pathA, pathB} {
+		if err := os.WriteFile(path, make([]byte, 8192), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entryA, err := openRegion(pathA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entryA.release()
+	entryB, err := openRegion(pathB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entryB.release()
+	ReleaseRegionHandlesUnder(dirA)
+	if err := os.Remove(pathA); err != nil {
+		t.Fatalf("A 的句柄未释放：%v", err)
+	}
+	if err := os.Remove(pathB); err == nil {
+		t.Fatal("B 的缓存句柄被误关闭")
+	}
+	ReleaseRegionHandlesUnder(dirB)
+	if err := os.Remove(pathB); err != nil {
+		t.Fatalf("B 的句柄未释放：%v", err)
 	}
 }

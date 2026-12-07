@@ -988,5 +988,8 @@ func (w *World) Close() error {
 	}
 	w.mu.Unlock()
 	w.closeQuitOnce.Do(func() { close(w.quit) })
+	// 维度关闭后释放该目录下不再被读取的区域文件句柄；正在 ReadAt 的引用
+	// 会在 release 时关闭，不影响并发读取。
+	ReleaseRegionHandlesUnder(w.dir)
 	return err
 }
