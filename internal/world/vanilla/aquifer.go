@@ -341,7 +341,7 @@ func newAquifer(s *ChunkSampler) *Aquifer {
 	// gridY = floorDiv(preliminary+12, 12) + 1（字节码中的 "- -1"）。
 	preliminary := aquifer.preliminarySurfaceLevelRange(
 		aquiferGridToBlockXZ(grid.originX, 0), aquiferGridToBlockXZ(grid.originZ, 0),
-		aquiferGridToBlockXZ(grid.originX+grid.sizeX, 9), aquiferGridToBlockXZ(grid.originZ+grid.sizeZ, 9),
+		aquiferGridToBlockXZ(grid.originX+grid.sizeX-1, 9), aquiferGridToBlockXZ(grid.originZ+grid.sizeZ-1, 9),
 	) + 8
 	gridY := floorDiv(preliminary+12, 12) + 1
 	aquifer.maxGridY = aquiferGridToBlockY(gridY, 11) - 1

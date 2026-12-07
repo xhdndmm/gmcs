@@ -536,3 +536,56 @@ TestGeneratedRegistryCountsMatchOfficialReports
 
 注意：下界完整地物/结构与主世界完整地物/结构仍未对齐；以上“0”只指
 对应命令与清空条件，不代表所有群系、结构、客户端视觉已经完成。
+
+## 13. 2026-12-07 下界地物形状与随机流修正
+
+本轮针对 8×8 下界完整残差做逐特征反编译校正，参考为官方 1.21.11
+`netherfresh`（seed 4321，窗口 `0..7 × 0..7`，启用地物/雕刻器/结构）：
+
+```text
+修正前：426,635 / 2,097,152
+修正后：399,359 / 2,097,152
+```
+
+逐项修正：
+
+- **ReplaceBlobsFeature（basalt_blobs）**：目标搜索从特征原点**下方一格**
+  开始；替换形状是 `BlockPos.betweenClosed(center, rx, ry, rz)` 的
+  曼哈顿八面体（循环在距离 > max(rx,ry,rz) 时终止），不是旧实现的立方体。
+  单次写入量降到约 44%。新增
+  `TestNetherrackReplaceBlobsUsesManhattanSphere`。
+- **DeltaFeature**：只有 `nextDouble() < 0.9` 才采样 rim；rim 两个半径有
+  一个为 0 时整次不写；rim 偏移是水平 `(rimX,0,rimZ)`，不是旧实现的
+  向下 y 偏移；size/rim 的位置集合按曼哈顿距离限制；`canPlace` 按原版
+  要求上方空气、下方与四邻接非空气（水/岩浆也算非空气），并补齐
+  `CANNOT_PLACE_ON` 的 lava/magma/soul_sand 等集合。新增
+  `TestDeltaFeatureUsesHorizontalRimOffset`。
+- **BasaltColumnsFeature**：改为原版随机列采样（`nextFloat() < 0.9`
+  决定 clustered，reach/height 采样、`nextInt` 三元组随机位置、按曼哈顿
+  距离衰减的列簇），不再是固定半径圆柱。
+- **BasaltPillarFeature**：补齐原点空气/下方非空气门槛、四方向每层
+  `nextInt(10)` 侧枝、顶部 `nextBoolean` 侧枝和 7×7 底部散点；
+  修正随机数消费顺序。
+- **含水层 preliminary 范围**：构造函数的范围终点使用网格**最后一个
+  cell**（`origin + size - 1`，再取格内偏移 9），此前多算了一整个格，
+  可能改变 `maxGridY`。该修正在当前 8×8 参考上未改变主世界完整残差，
+  但属于反编译语义修正。
+
+当前仍存在的下界大类差异（修正后）：
+
+```text
+basalt -> netherrack          83,319
+blackstone -> basalt          38,019
+nether_bricks -> air          35,133   # 下界要塞/堡垒结构
+basalt -> blackstone          34,975
+netherrack -> basalt          31,941
+basalt -> air                 30,515
+blackstone -> netherrack      25,327
+air -> basalt                 16,615
+cave_air -> netherrack        13,520
+basalt -> lava                12,232
+```
+
+说明：形状/随机流修正只覆盖了一部分；剩余以 basalt 表面和结构模板
+为主，仍需按结构家族和群系 surface/feature 顺序继续拆分。以上“399,359”
+只代表该参考文件、该窗口和该命令，不代表下界已逐方块对齐。
