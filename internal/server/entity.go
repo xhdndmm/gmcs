@@ -1075,6 +1075,8 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 		if elapsed > interval {
 			s.metrics.tickOverruns.Add(1)
 		}
+		index := s.metrics.tickSampleCount.Add(1) - 1
+		s.metrics.tickSamples[index%tickDurationSamples].Store(elapsed.Nanoseconds())
 	}()
 	s.gameTicks.Add(1)
 	s.tickPlayerEffects(players)

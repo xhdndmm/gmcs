@@ -2797,8 +2797,9 @@ Linux CI 的绝对数值以第 2 节历史记录为准。崩溃一致性由
 - `PrefetchQueued` / `PrefetchHit` / `PrefetchCancel`：后台预取入队、命中
   （已在缓存或进行中）与空闲取消数。
 
-`WorldStats` 位于 world 包，便于 benchmark 或工具直接读取。P50/P95/P99
-tick 分布仍需直方图，尚未实现。
+`WorldStats` 位于 world 包，便于 benchmark 或工具直接读取。tick 分位数
+使用最近 1024 帧的原子环形样本计算（快照时排序），样本不足时按已有帧
+计算；开销为每帧一次原子写。
 
 ### 100 次重连与空闲回落（2026-12-07，观测）
 

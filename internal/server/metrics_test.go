@@ -29,6 +29,10 @@ func TestMetricsSnapshot(t *testing.T) {
 	if snapshot.TickOverruns < 0 {
 		t.Fatalf("tick overruns = %d", snapshot.TickOverruns)
 	}
+	if snapshot.TickP50Nanos <= 0 || snapshot.TickP99Nanos < snapshot.TickP50Nanos {
+		t.Fatalf("tick percentiles p50=%d p95=%d p99=%d",
+			snapshot.TickP50Nanos, snapshot.TickP95Nanos, snapshot.TickP99Nanos)
+	}
 	if snapshot.Mobs != 1 {
 		t.Fatalf("mob metrics = %+v, want 1", snapshot)
 	}

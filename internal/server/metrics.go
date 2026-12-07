@@ -5,16 +5,24 @@
 package server
 
 import (
+	"sort"
 	"sync/atomic"
 )
 
 // serverMetrics 是进程内累计指标；只增不减，读取时做快照。
+const tickDurationSamples = 1024
+
 type serverMetrics struct {
 	ticks        atomic.Int64
 	tickNanos    atomic.Int64
 	maxTickNanos atomic.Int64
 	tickOverruns atomic.Int64
 	chunksSent   atomic.Int64
+
+	// tickSamples 是最近 tickDurationSamples 帧的耗时环形缓冲（纳秒），
+	// 用于计算 P50/P95/P99；只由 tick 线程写入、诊断快照读取。
+	tickSamples     [tickDurationSamples]atomic.Int64
+	tickSampleCount atomic.Uint64
 }
 
 // MetricsSnapshot 是 Server.MetricsSnapshot 的只读结果。
@@ -23,7 +31,12 @@ type MetricsSnapshot struct {
 	TickNanos    int64
 	MaxTickNanos int64
 	// TickOverruns 是单帧耗时超过目标 tick 间隔（默认 50ms）的次数。
-	TickOverruns   int64
+	TickOverruns int64
+	// TickP50Nanos / TickP95Nanos / TickP99Nanos 是最近 1024 帧的近似
+	// 分位数（样本不足时基于已有帧）。ChunksSent 是累计发送区块数。
+	TickP50Nanos   int64
+	TickP95Nanos   int64
+	TickP99Nanos   int64
 	ChunksSent     int64
 	ChunkCacheHits uint64
 	ChunkCacheMiss uint64
@@ -65,6 +78,7 @@ func (s *Server) MetricsSnapshot() MetricsSnapshot {
 		ChunksSent:   s.metrics.chunksSent.Load(),
 		Players:      len(players),
 	}
+	snapshot.TickP50Nanos, snapshot.TickP95Nanos, snapshot.TickP99Nanos = s.metrics.tickPercentiles()
 	for _, player := range players {
 		if player == nil {
 			continue
@@ -101,6 +115,35 @@ func (s *Server) MetricsSnapshot() MetricsSnapshot {
 	snapshot.Hoppers = len(s.hoppers)
 	s.hopperMu.Unlock()
 	return snapshot
+}
+
+// tickPercentiles 返回最近 tick 样本的 P50/P95/P99（纳秒）。样本不足时
+// 使用现有样本；没有样本时返回 0。
+func (m *serverMetrics) tickPercentiles() (p50, p95, p99 int64) {
+	total := m.tickSampleCount.Load()
+	if total == 0 {
+		return 0, 0, 0
+	}
+	count := int(total)
+	if count > tickDurationSamples {
+		count = tickDurationSamples
+	}
+	samples := make([]int64, 0, count)
+	for i := 0; i < count; i++ {
+		index := int((total - 1 - uint64(i)) % tickDurationSamples)
+		if value := m.tickSamples[index].Load(); value > 0 {
+			samples = append(samples, value)
+		}
+	}
+	if len(samples) == 0 {
+		return 0, 0, 0
+	}
+	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+	at := func(percent int) int64 {
+		index := (len(samples) - 1) * percent / 100
+		return samples[index]
+	}
+	return at(50), at(95), at(99)
 }
 
 // chunkPacketCacheSize 返回缓存项数（诊断/指标用）。
