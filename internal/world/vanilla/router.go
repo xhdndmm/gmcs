@@ -42,6 +42,11 @@ type Router struct {
 	baseChunkCache        *baseChunkCache
 	featureIndexOffset    int
 	featureAllow          func(string) bool
+	// oreFactory 是 RandomState 的 oreRandom：fromHashOf("minecraft:ore").forkPositional()。
+	// 矿石脉的逐方块随机数不能直接使用主工厂，否则矿脉边界与官方不一致。
+	// legacy 维度当前都关闭 ore_veins；保留对应工厂以备数据变化。
+	oreFactory       positionalRandomFactory
+	legacyOreFactory legacyPositionalRandomFactory
 	// surfaceCache 缓存从 noise_setting.surface_rule 解析出的不可变规则；
 	// 每个区块都会用到同一规则，不能每次 generateBaseChunk 重新解析。
 	surfaceCache *surfaceRuleCache
@@ -62,7 +67,6 @@ func NewRouter(data *Data, settingName string, seed int64) (*Router, error) {
 		return nil, err
 	}
 	registry := NewNoiseRegistryWithSetting(data, seed, setting.LegacyRandomSource)
-	registry.legacyNether = setting.Name == "minecraft:nether"
 	router := &Router{
 		data:             data,
 		registry:         registry,
@@ -79,6 +83,11 @@ func NewRouter(data *Data, settingName string, seed int64) (*Router, error) {
 		featureCache:     newFeatureResultCache(32),
 		baseChunkCache:   newBaseChunkCache(baseChunkCacheLimit),
 		surfaceCache:     &surfaceRuleCache{},
+	}
+	if setting.LegacyRandomSource {
+		router.legacyOreFactory = registry.legacyFactory.FromHashOf("minecraft:ore").ForkPositional()
+	} else {
+		router.oreFactory = registry.factory.FromHashOf("minecraft:ore").ForkPositional()
 	}
 	carvers, err := parseCarverDefinitions(data)
 	if err != nil {
@@ -191,6 +200,8 @@ func (r *Router) NewSession() *Router {
 		featureCache:       r.featureCache,
 		baseChunkCache:     r.baseChunkCache,
 		surfaceCache:       r.surfaceCache,
+		oreFactory:         r.oreFactory,
+		legacyOreFactory:   r.legacyOreFactory,
 	}
 	if r.biomes != nil {
 		session.biomes = r.biomes.cloneFor(session)

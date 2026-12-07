@@ -10,38 +10,58 @@ import (
 )
 
 // 末地岛屿密度函数（DensityFunctions.EndIslandDensityFunction）的移植。
-// 原版在代码里用固定种子 0 的 LegacyRandomSource，再 setSeed(17292)
-// 构造 SimplexNoise；因此结果与世界种子无关。
-
+//
+// 原版 RandomState 会为世界种子构造 new EndIslandDensityFunction(seed)：
+// 先用 LegacyRandomSource(seed) 跳过 17292 个 nextInt，再用剩余随机流
+// 构造 SimplexNoise。因此不同世界种子的外岛位置不同，必须按种子缓存。
 var endIslandNoise struct {
-	once    sync.Once
-	simplex *simplexNoise
+	mu     sync.Mutex
+	bySeed map[int64]*SimplexNoise
 }
 
-func endIslandsValue(x, z int) float64 {
-	endIslandNoise.once.Do(func() {
-		endIslandNoise.simplex = newSimplexNoise(0, 17292)
-	})
-	return (endIslandHeight(endIslandNoise.simplex, x/8, z/8) - 8) / 128
+func endIslandNoiseFor(seed int64) *SimplexNoise {
+	endIslandNoise.mu.Lock()
+	defer endIslandNoise.mu.Unlock()
+	if endIslandNoise.bySeed == nil {
+		endIslandNoise.bySeed = make(map[int64]*SimplexNoise)
+	}
+	if noise, ok := endIslandNoise.bySeed[seed]; ok {
+		return noise
+	}
+	random := newLegacyRandom(seed)
+	random.consumeCount(17292)
+	noise := newBiomeSimplexNoise(random)
+	endIslandNoise.bySeed[seed] = noise
+	return noise
 }
 
-func endIslandHeight(noise *simplexNoise, x, z int) float64 {
+func endIslandsValue(seed int64, x, z int) float64 {
+	// 原版 getHeightValue 返回 float，compute() 先转 double 再做 (f-8)/128。
+	return (float64(endIslandHeight(endIslandNoiseFor(seed), x/8, z/8)) - 8) / 128
+}
+
+func endIslandHeight(noise *SimplexNoise, x, z int) float32 {
 	x2, z2 := x/2, z/2
 	oddX, oddZ := x%2, z%2
-	height := 100 - math.Sqrt(float64(x*x+z*z))*8
-	height = clampFloat(height, -100, 80)
+	// 原版 Mth.sqrt 接收 float；这里保持 float32 运算以对齐 Java 单精度结果。
+	height := float32(100) - float32(math.Sqrt(float64(float32(x*x+z*z))))*8
+	height = clampFloat32(height, -100, 80)
 	for dx := -12; dx <= 12; dx++ {
 		for dz := -12; dz <= 12; dz++ {
 			nx := int64(x2 + dx)
 			nz := int64(z2 + dz)
-			if nx*nx+nz*nz <= 4096 || !(noise.Value2(float64(nx), float64(nz)) < -0.9) {
+			if nx*nx+nz*nz <= 4096 {
 				continue
 			}
-			radius := float64((nx*3439+nz*147)%13) + 9
-			ex := float64(oddX - dx*2)
-			ez := float64(oddZ - dz*2)
-			candidate := 100 - math.Hypot(ex, ez)*radius
-			candidate = clampFloat(candidate, -100, 80)
+			// 原版比较的是 double 噪声值与 float 常量 -0.9F，不能写成 -0.9。
+			if !(noise.Value2D(float64(nx), float64(nz)) < float64(float32(-0.9))) {
+				continue
+			}
+			radius := float32(math.Mod(float64(float32(absInt(int(nx)))*3439+float32(absInt(int(nz)))*147), 13)) + 9
+			ex := float32(oddX - dx*2)
+			ez := float32(oddZ - dz*2)
+			candidate := float32(100) - float32(math.Sqrt(float64(ex*ex+ez*ez)))*radius
+			candidate = clampFloat32(candidate, -100, 80)
 			if candidate > height {
 				height = candidate
 			}
@@ -50,7 +70,7 @@ func endIslandHeight(noise *simplexNoise, x, z int) float64 {
 	return height
 }
 
-func clampFloat(value, min, max float64) float64 {
+func clampFloat32(value, min, max float32) float32 {
 	if value < min {
 		return min
 	}
@@ -60,82 +80,13 @@ func clampFloat(value, min, max float64) float64 {
 	return value
 }
 
-// simplexNoise 是原版 SimplexNoise 的 2D 子集，足够 EndIslandDensityFunction 使用。
-type simplexNoise struct {
-	perm [512]int
-}
-
-func newSimplexNoise(seed, extraSeed int64) *simplexNoise {
-	random := newLegacyRandom(seed)
-	random.setSeed(extraSeed)
-	// 原版构造函数先读三个偏移量（2D 求值不使用），再洗牌。
-	_ = random.nextDouble()
-	_ = random.nextDouble()
-	_ = random.nextDouble()
-	noise := &simplexNoise{}
-	for i := 0; i < 256; i++ {
-		noise.perm[i] = i
+// clampFloat 是 float64 版本的 Mth.clamp，供地物/结构代码复用。
+func clampFloat(value, min, max float64) float64 {
+	if value < min {
+		return min
 	}
-	for i := 0; i < 256; i++ {
-		j := random.nextIntBounded(256-i) + i
-		noise.perm[i], noise.perm[j] = noise.perm[j], noise.perm[i]
+	if value > max {
+		return max
 	}
-	copy(noise.perm[256:], noise.perm[:256])
-	return noise
-}
-
-func (n *simplexNoise) grad(index int, x, y float64) float64 {
-	gradient := [12][2]float64{
-		{1, 1}, {-1, 1}, {1, -1}, {-1, -1},
-		{1, 0}, {-1, 0}, {1, 0}, {-1, 0},
-		{0, 1}, {0, -1}, {0, 1}, {0, -1},
-	}
-	index %= 12
-	return gradient[index][0]*x + gradient[index][1]*y
-}
-
-// Value2 等价原版 SimplexNoise.getValue(double x, double y)。
-func (n *simplexNoise) Value2(x, y float64) float64 {
-	skew := 0.5 * (math.Sqrt(3) - 1)
-	unskew := (3 - math.Sqrt(3)) / 6
-	s := (x + y) * skew
-	i := floorDouble(x + s)
-	j := floorDouble(y + s)
-	t := float64(i+j) * unskew
-	x0 := x - (float64(i) - t)
-	y0 := y - (float64(j) - t)
-	var i1, j1 int
-	if x0 > y0 {
-		i1, j1 = 1, 0
-	} else {
-		i1, j1 = 0, 1
-	}
-	x1 := x0 - float64(i1) + unskew
-	y1 := y0 - float64(j1) + unskew
-	x2 := x0 - 1 + 2*unskew
-	y2 := y0 - 1 + 2*unskew
-	ii := i & 0xff
-	jj := j & 0xff
-	gi0 := n.perm[ii+n.perm[jj]] % 12
-	gi1 := n.perm[ii+i1+n.perm[jj+j1]] % 12
-	gi2 := n.perm[ii+1+n.perm[jj+1]] % 12
-	n0 := simplexCorner(gi0, x0, y0)
-	n1 := simplexCorner(gi1, x1, y1)
-	n2 := simplexCorner(gi2, x2, y2)
-	return 70 * (n0 + n1 + n2)
-}
-
-func simplexCorner(index int, x, y float64) float64 {
-	attenuation := 0.5 - x*x - y*y
-	if attenuation < 0 {
-		return 0
-	}
-	attenuation *= attenuation
-	gradient := [12][2]float64{
-		{1, 1}, {-1, 1}, {1, -1}, {-1, -1},
-		{1, 0}, {-1, 0}, {1, 0}, {-1, 0},
-		{0, 1}, {0, -1}, {0, 1}, {0, -1},
-	}
-	index %= 12
-	return attenuation * attenuation * (gradient[index][0]*x + gradient[index][1]*y)
+	return value
 }

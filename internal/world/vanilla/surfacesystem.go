@@ -313,7 +313,7 @@ func (c *surfaceContext) computePreliminarySurfaceLevel() int {
 // biome 返回当前方块所在群系（原版 Context 在每方块上用 (x, y, z) 查群系）。
 func (c *surfaceContext) biome() string {
 	if !c.hasBiome {
-		c.biomeName = c.biomes.BiomeAtBlock(c.blockX, c.blockY, c.blockZ)
+		c.biomeName = c.biomes.FuzzyBiomeAt(c.blockX, c.blockY, c.blockZ)
 		c.climate = c.biomes.Climate(c.biomeName)
 		c.hasBiome = true
 	}

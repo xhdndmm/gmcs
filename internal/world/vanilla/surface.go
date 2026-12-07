@@ -304,7 +304,7 @@ func (a verticalAnchor) resolveY(minY, height int) int {
 	case a.aboveBottom != nil:
 		return minY + *a.aboveBottom
 	case a.belowTop != nil:
-		return minY + height - *a.belowTop
+		return minY + height - 1 - *a.belowTop
 	default:
 		panic("vanilla: 空的 VerticalAnchor")
 	}

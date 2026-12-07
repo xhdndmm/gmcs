@@ -251,7 +251,7 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 		// 没有邻区块混合时原版 Blender.blendDensity 是恒等变换。
 		return e.child(node, 0, ctx)
 	case nodeEndIslands:
-		return endIslandsValue(ctx.X, ctx.Z)
+		return endIslandsValue(e.noises.seed, ctx.X, ctx.Z)
 	case nodeBlendAlpha:
 		return 1
 	case nodeBlendOffset:

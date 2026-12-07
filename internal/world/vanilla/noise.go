@@ -87,6 +87,8 @@ func (n *ImprovedNoise) NoiseSmeared(x, y, z, yScale, yMax float64) float64 {
 		}
 		smear = math.Floor(bound/yScale+1.0000000116860974e-7) * yScale
 	}
+	// 原版 sampleAndLerp 的第四个 double 参数保留未抹平的本地 y（local 10），
+	// y 方向的插值系数用 fade(hy)，而梯度偏移用 hy-smear。两者不能混用。
 	return n.sampleAndLerpWithDeltas(i, j, k, dx, hy-smear, dz, [3]float64{fade(dx), fade(hy), fade(dz)}, blendXYZ)
 }
 
@@ -455,6 +457,9 @@ const normalNoiseInputFactor = 1.0181268882175227
 // 两份同参数、但随机相位不同的 PerlinNoise 相加后按 valueFactor 归一化，
 // 使输出落在约 [-1, 1]。
 type NormalNoise struct {
+	// zero 用于 RandomState$NoiseWiringHelper 在 legacy 维度替换
+	// minecraft:offset 的全零噪声。
+	zero        bool
 	first       *PerlinNoise
 	second      *PerlinNoise
 	firstOctave int
@@ -503,11 +508,17 @@ func newNormalNoise(first, second *PerlinNoise, firstOctave int, amplitudes []fl
 
 // MaxValue 返回归一化后的理论上界（原版 maxValue()）。
 func (n *NormalNoise) MaxValue() float64 {
+	if n.zero {
+		return 0
+	}
 	return n.maxValue
 }
 
 // Value 返回 (x, y, z) 处的噪声值（原版 NormalNoise.getValue(x,y,z)）。
 func (n *NormalNoise) Value(x, y, z float64) float64 {
+	if n.zero {
+		return 0
+	}
 	scaledX := x * normalNoiseInputFactor
 	scaledY := y * normalNoiseInputFactor
 	scaledZ := z * normalNoiseInputFactor

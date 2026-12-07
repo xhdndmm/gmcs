@@ -133,15 +133,38 @@ func (r *Router) placeEndPlatform(chunk *GeneratedChunk, x, y, z int) {
 }
 
 func (r *Router) placeEndSpike(chunk *GeneratedChunk, raw json.RawMessage, x, y, z int) {
-	// 末地黑曜石柱由 EndSpikeFeature 在出生点固定位置生成；这里使用保底形状，
-	// 精确高度/笼子需要结构 start 数据。
-	height := 10
-	for h := 0; h < height; h++ {
-		if chunk.InRange(x, y+h, z) {
-			chunk.SetBlock(x, y+h, z, SurfaceBlock{Name: "minecraft:obsidian"})
-		}
+	// 原版 EndSpikeFeature：config.spikes 非空时使用配置的柱子；为空时
+	// 回退到 SpikeFeature.getSpikesForLevel(level)，由世界种子决定 10 根
+	// 黑曜石柱。之前按固定 10 格生成会在每个区块的起点制造一根假柱子。
+	var encoded struct {
+		Spikes []struct {
+			CenterX int  `json:"centerX"`
+			CenterZ int  `json:"centerZ"`
+			Radius  int  `json:"radius"`
+			Height  int  `json:"height"`
+			Guarded bool `json:"guarded"`
+		} `json:"spikes"`
 	}
-	_ = raw
+	if json.Unmarshal(raw, &encoded) != nil {
+		return
+	}
+	if len(encoded.Spikes) == 0 {
+		// 空 spikes 时原版回退到 SpikeFeature.getSpikesForLevel(level)，
+		// 由世界种子决定 10 根柱子；不能在每个区块原点造一根。
+		for _, spike := range endSpikesForSeed(r.seed) {
+			r.placeEndSpikeInChunk(chunk, spike)
+		}
+		return
+	}
+	for _, spike := range encoded.Spikes {
+		r.placeEndSpikeInChunk(chunk, endSpike{
+			centerX: spike.CenterX,
+			centerZ: spike.CenterZ,
+			radius:  spike.Radius,
+			height:  spike.Height,
+			guarded: spike.Guarded,
+		})
+	}
 }
 
 func (r *Router) placeEndGateway(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {

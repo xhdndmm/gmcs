@@ -23,14 +23,13 @@ type NoiseRegistry struct {
 	seed          int64
 	factory       positionalRandomFactory
 	legacy        bool
-	legacyNether  bool
 	legacyFactory legacyPositionalRandomFactory
 	mu            sync.Mutex
 	cache         map[string]*NormalNoise
 	// blended 缓存 old_blended_noise 的 BlendedNoise 实例。它只依赖种子、
-	// 节点参数和 "minecraft:terrain" 派生随机流，构造一次后完全只读；
-	// 每个 Router 会话原本都会重建一棵 16+16+8 八度的 Perlin 树
-	// （约 70 KB），3×3 邻域并发生成时会放大到数十 MB。
+	// 节点参数与维度随机源，构造一次后完全只读；每个 Router 会话原本都会
+	// 重建一棵 16+16+8 八度的 Perlin 树（约 70 KB），3×3 邻域并发生成时
+	// 会放大到数十 MB。
 	blendedMu sync.Mutex
 	blended   map[*Node]*BlendedNoise
 }
@@ -69,11 +68,19 @@ func (r *NoiseRegistry) Seed() int64 {
 	return r.seed
 }
 
+// zeroNormalNoise 是 legacy 维度中 SHIFT 噪声的特例：原版
+// RandomState$NoiseWiringHelper 把 minecraft:offset 替换成
+// firstOctave=0、amplitudes=[0] 的零噪声（下界/末地位移为 0）。
+var zeroNormalNoise = &NormalNoise{zero: true}
+
 // Noise 返回指定噪声参数对应的 NormalNoise。
 // name 可以带或不带 minecraft: 前缀；未定义的噪声参数会 panic（数据包与实现
 // 不匹配是编程错误，不应静默产出 0 噪声）。
 func (r *NoiseRegistry) Noise(name string) *NormalNoise {
 	key := qualify(name)
+	if r.legacy && key == "minecraft:offset" {
+		return zeroNormalNoise
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if noise, ok := r.cache[key]; ok {
@@ -112,17 +119,13 @@ func (r *NoiseRegistry) BlendedNoiseFor(node *Node) *BlendedNoise {
 	}
 	var noise *BlendedNoise
 	if r.legacy {
-		if r.legacyNether {
-			noise = NewBlendedNoiseLegacyNether(
-				r.legacyFactory.FromHashOf("minecraft:terrain"),
-				node.XZScale, node.YScale, node.Legacy[2], node.Legacy[3], node.Legacy[4],
-			)
-		} else {
-			noise = NewBlendedNoiseLegacy(
-				r.legacyFactory.FromHashOf("minecraft:terrain"),
-				node.XZScale, node.YScale, node.Legacy[2], node.Legacy[3], node.Legacy[4],
-			)
-		}
+		// RandomState$NoiseWiringHelper：legacy_random_source=true 时
+		// old_blended_noise 使用 new LegacyRandomSource(世界种子 + 0)，
+		// 而不是 fromHashOf("minecraft:terrain")。下界与末地都走这条路径。
+		noise = NewBlendedNoiseLegacy(
+			newLegacyRandom(r.seed),
+			node.XZScale, node.YScale, node.Legacy[2], node.Legacy[3], node.Legacy[4],
+		)
 	} else {
 		noise = NewBlendedNoise(
 			r.factory.FromHashOf("minecraft:terrain"),

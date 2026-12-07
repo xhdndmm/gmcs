@@ -399,16 +399,23 @@ func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bo
 	if veininess+edgeFactor < 0.4 {
 		return SurfaceBlock{}, false
 	}
-	positional := r.registry.factory.At(x, y, z)
-	if positional.NextFloat() > 0.7 {
+	var nextFloat func() float32
+	if r.registry.legacy {
+		positional := r.legacyOreFactory.At(x, y, z)
+		nextFloat = positional.nextFloat
+	} else {
+		positional := r.oreFactory.At(x, y, z)
+		nextFloat = positional.NextFloat
+	}
+	if nextFloat() > 0.7 {
 		return SurfaceBlock{}, false
 	}
 	if sampler.Field("vein_ridged", x, y, z) >= 0 {
 		return SurfaceBlock{}, false
 	}
 	threshold := clampedMap(veininess, 0.4, 0.6, 0.1, 0.3)
-	if float64(positional.NextFloat()) < threshold && sampler.Field("vein_gap", x, y, z) > -0.3 {
-		if positional.NextFloat() < 0.02 {
+	if float64(nextFloat()) < threshold && sampler.Field("vein_gap", x, y, z) > -0.3 {
+		if nextFloat() < 0.02 {
 			return SurfaceBlock{Name: raw}, true
 		}
 		return SurfaceBlock{Name: ore}, true

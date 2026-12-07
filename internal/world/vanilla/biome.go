@@ -7,6 +7,8 @@ package vanilla
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -60,13 +62,16 @@ type biomeParameterPoint struct {
 	offset int64
 }
 
-// distance 等价原版 ParameterPoint.fitness(TargetPoint)：各维距离之和再加 offset 绝对值。
+// distance 等价原版 ParameterPoint.fitness(TargetPoint)：
+// 各维距离的平方和，再加上 offset 的平方。原版用平方距离而不是线性距离，
+// 这会让最接近的参数点（而不是各维绝对差之和最小）胜出。
 func (p *biomeParameterPoint) distance(target *climateTarget) int64 {
 	var sum int64
 	for i := range p.spans {
-		sum += absInt64(p.spans[i].distance(target.values[i]))
+		gap := p.spans[i].distance(target.values[i])
+		sum += gap * gap
 	}
-	return sum + absInt64(p.offset)
+	return sum + p.offset*p.offset
 }
 
 // climateTarget 等价原版 Climate.TargetPoint（量化后的六维坐标）。
@@ -127,6 +132,8 @@ type BiomeSource struct {
 	tree         *biomeTree
 	climate      [6]*Node
 	climateReady bool
+	// fuzzySeed 是原版 BiomeManager 的模糊群系偏移（SHA-256(level seed)）。
+	fuzzySeed int64
 }
 
 type biomeTreeNode struct {
@@ -151,11 +158,12 @@ func NewBiomeSource(router *Router) (*BiomeSource, error) {
 	if router.setting.Name == "minecraft:end" {
 		// 末地使用 TheEndBiomeSource（固定五群系规则），不需要多噪声参数表。
 		return &BiomeSource{
-			router:   router,
-			climates: data.BiomeClimates(),
-			cache:    make(map[biomeKey]uint16),
-			endCache: make(map[biomeKey]string),
-			end:      true,
+			router:    router,
+			climates:  data.BiomeClimates(),
+			cache:     make(map[biomeKey]uint16),
+			endCache:  make(map[biomeKey]string),
+			end:       true,
+			fuzzySeed: fuzzyBiomeSeed(router.seed),
 		}, nil
 	}
 	fileName := biomeParameterFileName(router.setting.Name)
@@ -164,30 +172,28 @@ func NewBiomeSource(router *Router) (*BiomeSource, error) {
 		return nil, err
 	}
 	source := &BiomeSource{
-		router:   router,
-		points:   points,
-		climates: data.BiomeClimates(),
-		cache:    make(map[biomeKey]uint16),
-		endCache: make(map[biomeKey]string),
-		end:      router.setting.Name == "minecraft:end",
+		router:    router,
+		points:    points,
+		climates:  data.BiomeClimates(),
+		cache:     make(map[biomeKey]uint16),
+		endCache:  make(map[biomeKey]string),
+		end:       router.setting.Name == "minecraft:end",
+		fuzzySeed: fuzzyBiomeSeed(router.seed),
 	}
-	// 下界五群系的 climate 使用 NormalNoise.createLegacyNetherBiome：
-	// 两个 PerlinNoise 共用一条顺序 LegacyRandomSource，而不是按
-	// octave 名字派生独立随机流。仅覆盖 temperature/vegetation，其他
-	// 下界噪声仍使用普通 legacy positional 流。
-	if router.setting.Name == "minecraft:nether" {
-		for _, name := range []string{"temperature", "vegetation"} {
+	// RandomState$NoiseWiringHelper：legacy_random_source=true 时，
+	// temperature / vegetation 分别使用 new LegacyRandomSource(世界种子 + 0/1)
+	// 与 NormalNoise.createLegacyNetherBiome（顺序八度），并且参数由代码
+	// 硬编码为 firstOctave=-7、amplitudes=[1,1]。不能复用注册表里的
+	// minecraft:temperature / minecraft:vegetation 参数，否则下界群系分布会错。
+	if router.setting.LegacyRandomSource {
+		legacyAmplitudes := []float64{1, 1}
+		for index, name := range []string{"temperature", "vegetation"} {
 			node, ok := router.nodes[name]
 			if !ok || node.Noise == "" {
 				continue
 			}
-			params, ok := data.Noises[node.Noise]
-			if !ok {
-				continue
-			}
 			node.NoiseRef = NewNormalNoiseLegacyNether(
-				router.registry.legacyFactory.FromHashOf(node.Noise),
-				params.FirstOctave, params.Amplitudes)
+				newLegacyRandom(router.seed+int64(index)), -7, legacyAmplitudes)
 		}
 	}
 	source.tree = newBiomeTree(points)
@@ -259,13 +265,14 @@ func (b *BiomeSource) possibleBiomes() []string {
 // cache 与其中的 router/evaluator 指向新会话，避免并发写同一张缓存。
 func (b *BiomeSource) cloneFor(router *Router) *BiomeSource {
 	return &BiomeSource{
-		router:   router,
-		points:   b.points,
-		climates: b.climates,
-		cache:    make(map[biomeKey]uint16),
-		endCache: make(map[biomeKey]string),
-		end:      b.end,
-		tree:     b.tree,
+		router:    router,
+		points:    b.points,
+		climates:  b.climates,
+		cache:     make(map[biomeKey]uint16),
+		endCache:  make(map[biomeKey]string),
+		end:       b.end,
+		tree:      b.tree,
+		fuzzySeed: b.fuzzySeed,
 	}
 }
 
@@ -326,7 +333,7 @@ func (b *BiomeSource) BiomeAt(quartX, quartY, quartZ int) string {
 		if name, ok := b.endCache[key]; ok {
 			return name
 		}
-		name := endBiomeAt(quartX, quartZ)
+		name := endBiomeAt(b.router.seed, quartX, quartZ)
 		b.endCache[key] = name
 		return name
 	}
@@ -435,17 +442,7 @@ func (t *biomeTree) query(node int, target *climateTarget, best *int, bestDistan
 		return
 	}
 	entry := &t.nodes[node]
-	var lower int64
-	for d := 0; d < 6; d++ {
-		value := target.values[d]
-		switch {
-		case value < entry.min[d]:
-			lower += entry.min[d] - value
-		case value > entry.max[d]:
-			lower += value - entry.max[d]
-		}
-	}
-	lower += entry.minAbsOffset
+	lower := t.nodeLower(node, target)
 	if lower > *bestDistance {
 		return
 	}
@@ -478,19 +475,127 @@ func (t *biomeTree) nodeLower(node int, target *climateTarget) int64 {
 	var lower int64
 	for d := 0; d < 6; d++ {
 		value := target.values[d]
+		var gap int64
 		switch {
 		case value < entry.min[d]:
-			lower += entry.min[d] - value
+			gap = entry.min[d] - value
 		case value > entry.max[d]:
-			lower += value - entry.max[d]
+			gap = value - entry.max[d]
 		}
+		lower += gap * gap
 	}
-	return lower + entry.minAbsOffset
+	return lower + entry.minAbsOffset*entry.minAbsOffset
 }
 
+// fuzzyBiomeSeed 等价 BiomeManager.getFuzzyOffset(seed)：
+// Guava Hashing.sha256().hashLong(seed) 的 SHA-256（seed 按小端 8 字节输入）；
+// HashCode.asLong() 再按小端读取前 8 字节。
+func fuzzyBiomeSeed(seed int64) int64 {
+	var input [8]byte
+	binary.LittleEndian.PutUint64(input[:], uint64(seed))
+	sum := sha256.Sum256(input[:])
+	return int64(binary.LittleEndian.Uint64(sum[:8]))
+}
+
+// FuzzyBiomeAt 复刻 BiomeManager.getBiome(BlockPos)：SurfaceSystem 的地表规则
+// 使用带随机偏移的模糊群系，而不是直接使用 BiomeSource 的 quart 网格。
+// 它从方块坐标周围 8 个 quart 角点中选出加权距离最近的一个，再返回该角点的
+// 原始群系。坐标、抖动与哈希顺序按 1.21.11 字节码复刻。
+func (b *BiomeSource) FuzzyBiomeAt(x, y, z int) string {
+	x0, y0, z0 := x-2, y-2, z-2
+	qx, qy, qz := x0>>2, y0>>2, z0>>2
+	dx := float64(x0&3) / 4
+	dy := float64(y0&3) / 4
+	dz := float64(z0&3) / 4
+	best := 0
+	bestDistance := math.Inf(1)
+	for i := 0; i < 8; i++ {
+		negX := i&4 == 0
+		negY := i&2 == 0
+		negZ := i&1 == 0
+		cx, cy, cz := qx, qy, qz
+		if !negX {
+			cx++
+		}
+		if !negY {
+			cy++
+		}
+		if !negZ {
+			cz++
+		}
+		ox, oy, oz := dx, dy, dz
+		if !negX {
+			ox--
+		}
+		if !negY {
+			oy--
+		}
+		if !negZ {
+			oz--
+		}
+		distance := fuzzyBiomeDistance(b.fuzzySeed, cx, cy, cz, ox, oy, oz)
+		if distance < bestDistance {
+			best = i
+			bestDistance = distance
+		}
+	}
+	bx, by, bz := qx, qy, qz
+	if best&4 != 0 {
+		bx++
+	}
+	if best&2 != 0 {
+		by++
+	}
+	if best&1 != 0 {
+		bz++
+	}
+	return b.BiomeAt(bx, by, bz)
+}
+
+// fuzzyBiomeDistance 等价 BiomeManager.getFiddledDistance：
+// 用 LinearCongruentialGenerator 对角点坐标与种子做三轮混合，得到三个
+// [0.9, -0.9] 抖动，再计算 (dx+jx)^2 + (dy+jy)^2 + (dz+jz)^2。
+func fuzzyBiomeDistance(seed int64, x, y, z int, dx, dy, dz float64) float64 {
+	value := seed
+	value = lcgNext(value, int64(x))
+	value = lcgNext(value, int64(y))
+	value = lcgNext(value, int64(z))
+	value = lcgNext(value, int64(x))
+	value = lcgNext(value, int64(y))
+	value = lcgNext(value, int64(z))
+	jx := fuzzyJitter(value)
+	value = lcgNext(value, seed)
+	jy := fuzzyJitter(value)
+	value = lcgNext(value, seed)
+	jz := fuzzyJitter(value)
+	return squareFloat(dz+jz) + squareFloat(dy+jy) + squareFloat(dx+jx)
+}
+
+func lcgNext(seed, salt int64) int64 {
+	seed *= seed*6364136223846793005 + 1442695040888963407
+	return seed + salt
+}
+
+func fuzzyJitter(value int64) float64 {
+	// 原版用 Math.floorMod，负 hash 也落在 [0,1023]；Go 的 % 会保留负号。
+	f := float64(floorMod64(value>>24, 1024)) / 1024
+	return (f - 0.5) * 0.9
+}
+
+func floorMod64(value, modulus int64) int64 {
+	result := value % modulus
+	if result < 0 {
+		result += modulus
+	}
+	return result
+}
+
+func squareFloat(value float64) float64 { return value * value }
+
 // endBiomeAt 复刻 TheEndBiomeSource.getNoiseBiome 的群系选择。
-// 输入是 quart 坐标；原版先转成方块坐标，再按 section 坐标判断主岛。
-func endBiomeAt(quartX, quartZ int) string {
+// 原版按 section 中心（(section*2+1)*8）采样 end_islands，而不是直接
+// 使用 quart 转出的方块坐标；两者会在 section 内部产生不同的群系边界。
+func endBiomeAt(seed int64, quartX, quartZ int) string {
 	blockX := quartX * 4
 	blockZ := quartZ * 4
 	sectionX := blockX >> 4
@@ -498,7 +603,7 @@ func endBiomeAt(quartX, quartZ int) string {
 	if sectionX*sectionX+sectionZ*sectionZ <= 4096 {
 		return "minecraft:the_end"
 	}
-	value := endIslandsValue(blockX, blockZ)
+	value := endIslandsValue(seed, (sectionX*2+1)*8, (sectionZ*2+1)*8)
 	switch {
 	case value > 0.25:
 		return "minecraft:end_highlands"

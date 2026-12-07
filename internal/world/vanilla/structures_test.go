@@ -122,7 +122,7 @@ func TestEndCityBaseAssembly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := runtime.buildEndCity(4321, 40, 72, router)
+	start := runtime.buildEndCity(4321, 0, 0, router)
 	if start == nil || len(start.pieces) < 4 {
 		t.Fatalf("末地城基础拼装失败：%+v", start)
 	}
@@ -539,7 +539,7 @@ func TestEndCityRecursiveAssembly(t *testing.T) {
 	}
 	bridge, tower, ship := false, false, false
 	for seed := int64(0); seed < 80 && !(bridge && tower && ship); seed++ {
-		start := runtime.buildEndCity(seed, 40, 72, router)
+		start := runtime.buildEndCity(seed, 0, 0, router)
 		if start == nil {
 			continue
 		}

@@ -109,6 +109,7 @@ func main() {
 	onlyBlock := flag.String("only-block", "", "只比较指定方块名（逗号分隔，如 minecraft:tuff），用于隔离单个地物")
 	featureIndexOffset := flag.Int("feature-index-offset", 0, "诊断：给 setFeatureSeed 的 feature index 加偏移")
 	halo := flag.Int("halo", 0, "生成目标区块前预生成多少圈邻区块（模拟官方 WorldGenRegion 边界）")
+	biomeAt := flag.String("biome-at", "", "诊断：比较指定方块坐标 x,y,z 的官方/gmcs 群系")
 	blockOut := flag.String("block-out", "", "把 -only-block 选中方块的全部坐标写入该文件（official/gmcs 前缀）")
 	cxMin := flag.Int("cx-min", -1<<30, "只对比区块 x >= 该值的区块")
 	cxMax := flag.Int("cx-max", 1<<30, "只对比区块 x <= 该值的区块")
@@ -247,7 +248,7 @@ func main() {
 		os.Exit(1)
 	}
 	if *density {
-		if err := applyDensityProbe(data); err != nil {
+		if err := applyDensityProbe(data, dimensionSetting(*dimension)); err != nil {
 			fmt.Fprintf(os.Stderr, "构造密度探针设置失败: %v\n", err)
 			os.Exit(1)
 		}
@@ -326,6 +327,27 @@ func main() {
 		baseRouter.SetFeaturesEnabled(false)
 		baseRouter.SetStructuresEnabled(false)
 	}
+	if *biomeAt != "" {
+		var bx, by, bz int
+		if _, err := fmt.Sscanf(*biomeAt, "%d,%d,%d", &bx, &by, &bz); err != nil {
+			fmt.Fprintf(os.Stderr, "-biome-at 需要形如 x,y,z 的方块坐标: %v\n", err)
+			os.Exit(2)
+		}
+		official, err := readRegionBiomeAt(*mca, bx, by, bz)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "读取官方群系失败: %v\n", err)
+			os.Exit(1)
+		}
+		biomes, err := router.Biomes()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "构造群系源失败: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("官方=%s gmcs-raw=%s gmcs-fuzzy=%s\n",
+			official, biomes.BiomeAtBlock(bx, by, bz), biomes.FuzzyBiomeAt(bx, by, bz))
+		return
+	}
+
 	setting := router.Setting()
 	const cellsPerLayer = 16 * 16
 	// 诊断工具只需要处理正常维度高度；给体素数量设硬上限，既避免
@@ -710,8 +732,7 @@ var densityNode string
 // applyDensityProbe 把内嵌数据改成"密度探针"设置：默认方块是石头、默认流体是空气、
 // 海平面压到世界之下、关闭含水层与表面规则。这样官方世界的方块就直接等于
 // final_density 的符号（stone = 密度为正），可与 gmcs 的密度逐方块对拍。
-func applyDensityProbe(data *vanilla.Data) error {
-	const name = "minecraft:overworld"
+func applyDensityProbe(data *vanilla.Data, name string) error {
 	raw, ok := data.NoiseSettings[name]
 	if !ok {
 		return fmt.Errorf("内嵌数据缺少 %s", name)

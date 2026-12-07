@@ -54,26 +54,12 @@ func NewBlendedNoise(random *Xoroshiro, xzScale, yScale, xzFactor, yFactor, smea
 }
 
 // NewBlendedNoiseLegacy 是 BlendedNoise 的 LegacyRandomSource 版本。
-// 下界 noise_settings.legacy_random_source=true 时必须走这里。
+// noise_settings.legacy_random_source=true 的维度（下界、末地）必须走这里。
+//
+// 原版 BlendedNoise 构造调用 PerlinNoise.createLegacyForBlendedNoise，
+// 该函数的 legacy 参数为 false：三棵 PerlinNoise 共用同一条顺序随机流，
+// 每个非零振幅八度消耗 262 个随机数。不能按 "octave_n" 派生独立流。
 func NewBlendedNoiseLegacy(random *legacyRandom, xzScale, yScale, xzFactor, yFactor, smearScaleMultiplier float64) *BlendedNoise {
-	minLimit := NewPerlinNoiseLegacySource(random, -15, octaveOnes(16))
-	maxLimit := NewPerlinNoiseLegacySource(random, -15, octaveOnes(16))
-	main := NewPerlinNoiseLegacySource(random, -7, octaveOnes(8))
-	noise := &BlendedNoise{
-		minLimit: minLimit, maxLimit: maxLimit, main: main,
-		xzScale: xzScale, yScale: yScale,
-		xzScaleFactor: xzFactor, yScaleFactor: yFactor,
-		smearScaleMultiplier: smearScaleMultiplier,
-	}
-	noise.xzMultiplier = 684.412 * noise.xzScale
-	noise.yMultiplier = 684.412 * noise.yScale
-	noise.minLimitHeightValue = minLimit.valueFactor(noise.yMultiplier + 2)
-	return noise
-}
-
-// NewBlendedNoiseLegacyNether 使用顺序 LegacyRandomSource 构造下界
-// old_blended_noise。末地仍使用 positional 版本（见 NewBlendedNoiseLegacy）。
-func NewBlendedNoiseLegacyNether(random *legacyRandom, xzScale, yScale, xzFactor, yFactor, smearScaleMultiplier float64) *BlendedNoise {
 	minLimit := newPerlinNoiseLegacySequential(random, -15, octaveOnes(16))
 	maxLimit := newPerlinNoiseLegacySequential(random, -15, octaveOnes(16))
 	main := newPerlinNoiseLegacySequential(random, -7, octaveOnes(8))

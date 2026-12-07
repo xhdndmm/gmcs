@@ -20,7 +20,7 @@ func (s *SurfaceSystem) BuildSurface(chunk *GeneratedChunk, biomes *BiomeSource)
 			topY := chunk.HeightAt(x, z) + 1
 			// 原版按 settings.useLegacyRandomSource() 在"y=0"与"表层高度"之间选群系
 			// 采样高度（overworld 的 legacy_random_source 为 false，取表层高度）。
-			biomeName := biomes.BiomeAtBlock(x, topY, z)
+			biomeName := biomes.FuzzyBiomeAt(x, topY, z)
 			if biomeName == "minecraft:eroded_badlands" {
 				s.erodedBadlandsExtension(chunk, x, z, topY)
 			}
