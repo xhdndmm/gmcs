@@ -25,7 +25,8 @@ import (
 //     minecraft:bypasses_shield 标签的伤害时完全格挡，并按 1+floor(伤害)
 //     损耗盾牌耐久（不灭附魔可免除）；盾牌损坏时取消格挡。
 //
-// 已知限制（docs/TODO.md）：三叉戟激流未实现；盾牌方向只按水平视线判定。
+// 已知限制（docs/TODO.md）：三叉戟激流已实现直接弹射，但未生成原版
+// 激流粒子/拖尾；盾牌方向只按水平视线判定。
 
 const (
 	// bowFullCharge 是满蓄力时长（原版 20 tick = 1 秒）。

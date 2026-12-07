@@ -1852,7 +1852,7 @@ vancmp 参数：
       `/locate structure`、`/tag`、`/scoreboard`（含 setdisplay 与 players
       operation）、`/team` 基础已实现；实体与容器 `Items`/`LootTable` 写路径
       已接入，完整 NBT 路径、自动 criteria 与完整 Brigadier 参数仍待补齐
-- [ ] 权限节点/OP 等级与命令树过滤保持一致
+- [x] 权限节点/OP 等级与命令树过滤保持一致：`commands.go` 的 `opLevel`/`permissionIndex`/命令树过滤已有 `TestNodePermissions`、`TestOpLevels` 覆盖。
 - [ ] 正版聊天会话公钥签名与在线客户端对测
 - [ ] 版本升级清单：协议号、注册表、数据生成器、资源包格式
 
@@ -1897,7 +1897,7 @@ vancmp 参数：
 
 ##### P3-3 工程质量与文档
 
-- [ ] 清理代码中过期的“未实现”注释（以当前实现为准）
+- [~] 清理代码中过期的“未实现”注释（以当前实现为准）：已修正三叉戟激流、铜随机氧化、PlayerInput/快捷栏等过期说明；其余以实际限制为准保留。
 - [ ] 为 docs/README、PERFORMANCE、TODO 建立一致性检查清单
 - [x] 把参考世界生成、`vancmp`、oracle 命令写成可复制脚本
       （`scripts/vancmp-reference.sh`、`scripts/oracle-check.sh`）。
