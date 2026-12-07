@@ -1695,7 +1695,10 @@ vancmp 参数：
       south 朝向。单地物隔离（仅 `trees_birch_and_oak_leaf_litter`，count=1）
       残差已降到 5 个原木方块，说明装饰器/后续随机流仍是主要差异；
       完整森林窗口当前 **15,593 / 1,572,864**（16 区块，仍高于 300 目标）。
-- [ ] 按“树干位置 / 树冠几何 / 树叶 distance / 跨区块合并”拆分残差
+- [ ] 按“树干位置 / 树冠几何 / 树叶 distance / 跨区块合并”拆分残差。
+      注意：`-feature-filter` 会跳过湖/花等地物，树对比应执行完整群系地物后
+      只用 `-only-block` 统计原木（详见 WORLDGEN_AUDIT 10.1）；移除全部树
+      装饰器后 (7,36) 原木仍有 32 个差异，说明不是单一装饰器问题。
 - [~] fancy oak 大树冠几何：已修正 FancyFoliagePlacer 对角角点的 Mth.floor
       规则，并按 1.21.11 `FancyTrunkPlacer` 反编译修正首个树冠挂点为
       `pos.above(trunkHeight-5)`（此前误用树干顶端）。修复在参考世界复跑后
