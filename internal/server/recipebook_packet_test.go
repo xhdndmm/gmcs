@@ -94,8 +94,10 @@ func (r *recipeBookAddReader) slotDisplay(field string) {
 func (r *recipeBookAddReader) ingredient(field string) {
 	r.t.Helper()
 	count := r.varint(field + " 原料集合长度")
-	if count <= 0 {
-		r.failf("%s：原料集合使用标签形式（0），本服务器只发送显式物品 ID", field)
+	if count <= 1 {
+		// HolderSet 的显式列表编码是 数量+1；1 表示空列表，客户端
+		// Ingredient 构造函数会抛出 "Ingredients can't be empty"。
+		r.failf("%s：原料集合为空（长度编码 %d）", field, count)
 	}
 	for i := int32(1); i < count; i++ {
 		r.itemID(field + " 物品")

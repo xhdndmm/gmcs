@@ -60,13 +60,22 @@ func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
 		}
 	}
 	shaped := func(result string, count int32, width, height int32, ingredients [][]int32) specialBookDisplay {
+		// 有序显示的 Ingredients 必须保留空格占位（SlotDisplay.empty）；
+		// 但 craftingRequirements 是 Ingredient 列表，客户端 Ingredient
+		// 构造函数拒绝空原料集合，必须去掉空占位格。
+		requirements := make([][]int32, 0, len(ingredients))
+		for _, ingredient := range ingredients {
+			if len(ingredient) > 0 {
+				requirements = append(requirements, ingredient)
+			}
+		}
 		return specialBookDisplay{
 			Display: protocol.RecipeDisplay{
 				Type: protocol.RecipeDisplayCraftingShaped, Width: width, Height: height,
 				Ingredients: ingredients, ResultItem: itemID(result), ResultCount: count,
 				CraftingStation: itemID("minecraft:crafting_table"),
 			},
-			Category: protocol.RecipeCategoryCraftingMisc, Requirements: ingredients,
+			Category: protocol.RecipeCategoryCraftingMisc, Requirements: requirements,
 			Targets: ingredients,
 		}
 	}
