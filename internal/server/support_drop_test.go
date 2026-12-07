@@ -68,3 +68,44 @@ func TestFloorTorchKeepsSupport(t *testing.T) {
 		t.Fatalf("有支撑的火把被误删：state=%d", got)
 	}
 }
+
+// TestAttachedBlocksDropWithSupport 覆盖墙式火把、梯子、拉杆、按钮、
+// 墙式告示牌、铁轨和压力板在支撑被移除后的掉落。
+func TestAttachedBlocksDropWithSupport(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "AttachedDrop")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseY, baseZ := int(px), int(py)+4, int(pz)
+	w := instance.worldFor(world.DimensionOverworld)
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	west := horizontalFacingIndex("west")
+	east := horizontalFacingIndex("east")
+	cases := []struct {
+		name   string
+		state  uint16
+		offset [3]int
+	}{
+		{"wall_torch", registry.PlacementWallTorches["minecraft:wall_torch"][west], [3]int{1, 0, 0}},
+		{"ladder", registry.PlacementLadders["minecraft:ladder"][west], [3]int{1, 0, 0}},
+		{"lever", registry.PlacementFaceAttached["minecraft:lever"][1][west], [3]int{1, 0, 0}},
+		{"oak_button", registry.PlacementFaceAttached["minecraft:oak_button"][1][west], [3]int{1, 0, 0}},
+		{"oak_wall_sign", registry.PlacementWallSigns["minecraft:oak_wall_sign"][east], [3]int{1, 0, 0}},
+		{"rail", registry.BlockStateIDs["minecraft:rail"], [3]int{0, 1, 0}},
+		{"stone_pressure_plate", registry.BlockStateIDs["minecraft:stone_pressure_plate"], [3]int{0, 1, 0}},
+	}
+	for i, tc := range cases {
+		x := baseX + i*3
+		sx, sy, sz := x, baseY, baseZ
+		ax, ay, az := sx+tc.offset[0], sy+tc.offset[1], sz+tc.offset[2]
+		if !w.SetBlock(sx, sy, sz, stone) || !w.SetBlock(ax, ay, az, tc.state) {
+			t.Fatalf("%s: 放置测试方块失败", tc.name)
+		}
+		w.SetBlock(sx, sy, sz, world.AirBlock)
+		instance.broadcastBlockUpdate(world.DimensionOverworld, sx, sy, sz, int32(world.AirBlock))
+		if got := w.BlockAt(ax, ay, az); got != world.AirBlock {
+			t.Fatalf("%s: 失去支撑后未移除，state=%d", tc.name, got)
+		}
+	}
+}

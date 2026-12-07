@@ -709,8 +709,8 @@ func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state in
 	if state == int32(world.AirBlock) {
 		if w := s.worldFor(dim); w != nil {
 			s.tryStartFallingAt(w, dim, x, y+1, z)
-			// 地面火把需要下方顶面支撑；失去支撑时立即移除并掉落。
-			s.dropUnsupportedFloorTorches(dim, x, y, z)
+			// 火把/梯子/拉杆/告示牌/铁轨/压力板等失去支撑时移除并掉落。
+			s.dropUnsupportedAttachedBlocks(dim, x, y, z)
 		}
 	}
 }
