@@ -1601,8 +1601,12 @@ vancmp 参数：
 - [x] 拆分 CI 门禁（2026-12-07）：`checks`（gofmt/vet/build）作为快速门禁，
       `unit` 与 `race` 按 server/world/protocol+registry/cmd/tools 五组矩阵并行，
       保留全仓覆盖并把 PR 等待时间降到最慢分组；`.github/workflows/ci.yml` 已更新。
-- [ ] 为 `go test` 建立失败重跑规则，区分真 flaky 与资源竞争
-- [ ] 在 CI 记录测试耗时、失败用例与 race 摘要，便于定位回归
+- [x] 为 `go test` 建立失败重跑规则：`scripts/rerun-tests.py` 解析
+      `go test -json`，首次失败后按包和测试名定向重跑一次，区分
+      persistent 与 flaky；已用于 CI unit/race 矩阵。
+- [x] 在 CI 记录测试耗时、失败用例与 race 摘要：脚本输出最慢 10 个包、
+      失败包/测试与重跑结果，原始 JSON 事件写入 `logs/test-json.log`；
+      race 矩阵通过 `GOFLAGS=-race` 复用同一流程。
 - [x] 将 Windows 临时目录清理噪声单独标记，不再误判为断言失败：`joinServer` 在 Serve 停止后统一 `closeWorlds`，定向测试不再因仍打开的 `.mca` 句柄失败。
 - [x] 继续消除同类句柄泄漏（2026-12-07）：`World.Close` 等待预生成 worker
       退出后再释放区域句柄（worker 可能在清理后重新 open）；`tools/mapconvert`

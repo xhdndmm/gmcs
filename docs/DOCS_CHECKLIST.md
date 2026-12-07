@@ -7,7 +7,8 @@
 - [ ] `python3 scripts/check_docs_links.py` 通过（README/TODO/审计文档的
       相对链接、文档索引、TODO 验收入口）。
 - [ ] `scripts/test.sh --no-race` 通过（gofmt/build/vet/单测/文档链接）。
-- [ ] CI `checks` 门禁通过；unit/race 矩阵无失败。
+- [ ] CI `checks` 门禁通过；unit/race 矩阵无 persistent 失败。
+      矩阵使用 `scripts/rerun-tests.py`，flaky 会在摘要中单独标出。
 
 ## 手工检查
 

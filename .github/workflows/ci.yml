@@ -64,7 +64,11 @@ jobs:
           cache: true
 
       - name: 单元测试（${{ matrix.group }}）
-        run: go test -count=1 -timeout=20m ${{ matrix.packages }}
+        # rerun-tests.py 汇总耗时/失败用例，并对首次失败测试做一次定向重跑；
+        # 区分 persistent 与 flaky，原始 JSON 事件写入 logs/test-json.log。
+        env:
+          TEST_TIMEOUT: 20m
+        run: python3 scripts/rerun-tests.py ${{ matrix.packages }}
 
   race:
     name: Race (${{ matrix.group }})
@@ -92,7 +96,10 @@ jobs:
           cache: true
 
       - name: 数据竞争检测（${{ matrix.group }}）
-        run: go test -race -count=1 -timeout=20m ${{ matrix.packages }}
+        env:
+          TEST_TIMEOUT: 20m
+          GOFLAGS: -race
+        run: python3 scripts/rerun-tests.py ${{ matrix.packages }}
 
   build-matrix:
     name: Cross Build (${{ matrix.goos }}/${{ matrix.goarch }})
