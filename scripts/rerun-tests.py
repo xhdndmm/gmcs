@@ -24,7 +24,7 @@ import re
 import subprocess
 import sys
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 from pathlib import Path
 
 
@@ -42,8 +42,9 @@ def parse_events(proc, raw_log):
     failed_tests: dict[str, set[str]] = defaultdict(set)
     failed_packages: set[str] = set()
     package_elapsed: dict[str, float] = {}
-    test_output: dict[tuple[str, str], list[str]] = defaultdict(list)
-    build_output: dict[str, list[str]] = defaultdict(list)
+    # 只保留每个测试/包最近若干行，避免完整 -json 输出常驻内存。
+    test_output: dict[tuple[str, str], deque[str]] = defaultdict(lambda: deque(maxlen=20))
+    build_output: dict[str, deque[str]] = defaultdict(lambda: deque(maxlen=30))
     for line in proc.stdout:
         raw_log.write(line)
         raw_log.flush()
@@ -133,14 +134,14 @@ def main() -> int:
                 continue
             print(f"\n失败输出 {short_package(package)}：")
             for test in sorted(tests):
-                lines = test_output.get((package, test), [])
-                for line in lines[-12:]:
+                lines = list(test_output.get((package, test), []))[-12:]
+                for line in lines:
                     print("  " + line.rstrip())
         for package in sorted(failed_packages):
-            lines = build_output.get(package, [])
+            lines = list(build_output.get(package, []))
             if lines:
                 print(f"\n包级失败输出 {short_package(package)}：")
-                for line in lines[-20:]:
+                for line in lines:
                     print("  " + line.rstrip())
         if failed_packages and not failed_tests:
             print(f"\n包级失败（无具体测试），用时 {time.time() - started:.1f}s")
