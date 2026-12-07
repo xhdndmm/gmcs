@@ -79,7 +79,8 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 否则选择 `low`（Go 软上限 400 MiB，worker 最多 3 个）。Linux 使用
 `/proc/meminfo` 的 `MemAvailable`，Windows 使用 `GlobalMemoryStatusEx`；
 无法检测的平台保守回退到 `low`。显式 `memory_limit_mib` 或环境变量
-`GOMEMLIMIT` 优先。
+`GOMEMLIMIT` 优先；`auto` 下显式上限低于 1024 MiB 时仍选 low，避免小堆
+配合高生成并发。
 
 ## 内置命令
 

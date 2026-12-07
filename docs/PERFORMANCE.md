@@ -231,7 +231,8 @@ high 模式同时把基础地形 LRU 从 160 扩大到 512、地物结果缓存�
 prepared 区块缓存从 16 扩大到 32；它不改变视距、tick 频率、密度/雕刻器/地物
 算法或方块结果。
 `memory_limit_mib>0` 与 `GOMEMLIMIT` 环境变量优先于模式默认上限；显式
-`memory_mode=low|high` 可覆盖自动判断。Linux 的探针为 `/proc/meminfo`
+`memory_mode=low|high` 可覆盖自动判断。auto 下显式上限低于 1024 MiB 时
+选择 low，防止小堆搭配 high 的生成并发。Linux 的探针为 `/proc/meminfo`
 `MemAvailable`，Windows 为 `GlobalMemoryStatusEx`，其他平台回退 low。
 
 参考 A/B（49 个冷区块，`-benchtime=1x`，单次结果仅用于方向判断）：

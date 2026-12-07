@@ -74,8 +74,18 @@ func TestResolveMemoryModeExplicitOverride(t *testing.T) {
 	if mode, limit := resolveMemoryMode(cfg, 8<<30, true); mode != memoryModeLow || limit != memoryLowLimitMiB {
 		t.Fatalf("forced low = (%s,%d)", mode, limit)
 	}
+	cfg.MemoryMode = "high"
 	cfg.MemoryLimitMiB = 768
-	if mode, limit := resolveMemoryMode(cfg, 8<<30, true); mode != memoryModeLow || limit != 768 {
-		t.Fatalf("explicit limit = (%s,%d), want (low,768)", mode, limit)
+	if mode, limit := resolveMemoryMode(cfg, 8<<30, true); mode != memoryModeHigh || limit != 768 {
+		t.Fatalf("forced high explicit limit = (%s,%d), want (high,768)", mode, limit)
+	}
+	cfg.MemoryMode = "auto"
+	cfg.MemoryLimitMiB = 400
+	if mode, limit := resolveMemoryMode(cfg, 8<<30, true); mode != memoryModeLow || limit != 400 {
+		t.Fatalf("auto with small explicit limit = (%s,%d), want (low,400)", mode, limit)
+	}
+	cfg.MemoryLimitMiB = 0
+	if mode, limit := resolveMemoryMode(cfg, 8<<30, true); mode != memoryModeHigh || limit != memoryHighLimitMiB {
+		t.Fatalf("auto without explicit limit = (%s,%d)", mode, limit)
 	}
 }

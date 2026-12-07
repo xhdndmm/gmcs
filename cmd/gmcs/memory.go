@@ -20,6 +20,8 @@ const (
 	memoryAutoThreshold = uint64(2) << 30 // 2 GiB 空闲内存
 	memoryLowLimitMiB   = 400             // < 500 MB
 	memoryHighLimitMiB  = 3584            // < 4 GiB
+	// auto 模式下显式上限低于该值时视为紧凑内存配置，不放大生成并发。
+	memoryAutoSmallLimitMiB = 1024
 )
 
 // chooseMemoryMode 根据启动时的系统空闲内存选择模式和默认堆上限。
@@ -39,7 +41,14 @@ func chooseMemoryMode(freeBytes uint64, detected bool) (mode string, limitMiB in
 func resolveMemoryMode(cfg config.Config, freeBytes uint64, detected bool) (mode string, limitMiB int) {
 	mode = strings.ToLower(strings.TrimSpace(cfg.MemoryMode))
 	if mode == "" || mode == memoryModeAuto {
-		mode, limitMiB = chooseMemoryMode(freeBytes, detected)
+		// 显式的小堆上限意味着用户主动选择紧凑内存策略；即使机器空闲很
+		// 多，也不应自动启用 high 的额外生成并发，避免在 400 MiB 级上限
+		// 下同时放大 worker 和缓存。
+		if cfg.MemoryLimitMiB > 0 && cfg.MemoryLimitMiB < memoryAutoSmallLimitMiB {
+			mode, limitMiB = memoryModeLow, cfg.MemoryLimitMiB
+		} else {
+			mode, limitMiB = chooseMemoryMode(freeBytes, detected)
+		}
 	} else if mode == memoryModeHigh {
 		limitMiB = memoryHighLimitMiB
 	} else {
