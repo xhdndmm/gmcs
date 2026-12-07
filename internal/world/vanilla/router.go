@@ -50,6 +50,9 @@ type Router struct {
 	// surfaceCache 缓存从 noise_setting.surface_rule 解析出的不可变规则；
 	// 每个区块都会用到同一规则，不能每次 generateBaseChunk 重新解析。
 	surfaceCache *surfaceRuleCache
+	// biomesMu 只保护 biomes 的惰性初始化错误重试；正常路径在 NewRouter
+	// 中已构建并缓存，不再需要锁。
+	biomesMu sync.Mutex
 }
 
 type surfaceRuleCache struct {
@@ -107,12 +110,6 @@ func NewRouter(data *Data, settingName string, seed int64) (*Router, error) {
 		return nil, err
 	}
 	router.features = features
-	// FeatureSorter 的 sources 必须与当前维度 BiomeSource.possibleBiomes()
-	// 一致，否则下界/末地群系会插到 featureIndex 前面，改变主世界树木的
-	// setFeatureSeed 序号。
-	if source, sourceErr := NewBiomeSource(router); sourceErr == nil {
-		features.buildFeatureOrderFor(source.possibleBiomes())
-	}
 	router.carverReplaceables = make(map[string]struct{}, len(data.CarverReplaceables))
 	for _, name := range data.CarverReplaceables {
 		router.carverReplaceables[name] = struct{}{}
@@ -134,6 +131,15 @@ func NewRouter(data *Data, settingName string, seed int64) (*Router, error) {
 	}
 	router.evaluator.finalDensity = finalDensity
 	router.bindNoiseNodes()
+	// FeatureSorter 的 sources 必须与当前维度 BiomeSource.possibleBiomes()
+	// 一致，否则下界/末地群系会插到 featureIndex 前面，改变主世界树木的
+	// setFeatureSeed 序号。这里同时把 source 缓存到 Router，避免首个区块
+	// 生成时再构造一次；后者会在多个预取 worker 之间写 node.NoiseRef，
+	// 产生数据竞争。
+	if source, sourceErr := NewBiomeSource(router); sourceErr == nil {
+		router.biomes = source
+		features.buildFeatureOrderFor(source.possibleBiomes())
+	}
 	return router, nil
 }
 
@@ -303,6 +309,11 @@ func (r *Router) Evaluator() *Evaluator {
 // Biomes 返回缓存的群系源（首次调用时构造）。参数表解析成本较高，
 // 区块生成时不应每次重建。
 func (r *Router) Biomes() (*BiomeSource, error) {
+	if r.biomes != nil {
+		return r.biomes, nil
+	}
+	r.biomesMu.Lock()
+	defer r.biomesMu.Unlock()
 	if r.biomes == nil {
 		source, err := NewBiomeSource(r)
 		if err != nil {
