@@ -235,6 +235,7 @@ func TestUnloadFarWithoutCentersIsNoop(t *testing.T) {
 // TestCloseSavesDirtyChunks 验证关闭世界会把已生成（待保存）的区块写入磁盘。
 func TestCloseSavesDirtyChunks(t *testing.T) {
 	dir := t.TempDir()
+	cleanupRegionCache(t)
 	instance, err := Open(dir, FlatGenerator{})
 	if err != nil {
 		t.Fatal(err)

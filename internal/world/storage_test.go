@@ -106,6 +106,7 @@ func TestDecodeChunkPayloadRejectsCorrupt(t *testing.T) {
 
 func TestSaveAndLoadChunk(t *testing.T) {
 	dir := t.TempDir()
+	cleanupRegionCache(t)
 	chunk := FlatGenerator{}.GenerateChunk(3, -9)
 	payloads := map[ChunkPos][]byte{{X: 3, Z: -9}: compressedPayload(t, chunk)}
 	if err := SavePayloads(dir, payloads); err != nil {
@@ -135,6 +136,7 @@ func TestSaveAndLoadChunk(t *testing.T) {
 
 func TestRegionFileKeepsNeighborChunks(t *testing.T) {
 	dir := t.TempDir()
+	cleanupRegionCache(t)
 	first := FlatGenerator{}.GenerateChunk(0, 0)
 	if err := SavePayloads(dir, map[ChunkPos][]byte{{X: 0, Z: 0}: compressedPayload(t, first)}); err != nil {
 		t.Fatal(err)
@@ -361,6 +363,7 @@ func legacyV12PayloadForTest(chunk *Chunk) []byte {
 
 func TestSavePayloadsManyRegionsConcurrent(t *testing.T) {
 	dir := t.TempDir()
+	cleanupRegionCache(t)
 	payloads := make(map[ChunkPos][]byte)
 	for i := 0; i < 8; i++ {
 		chunk := FlatGenerator{}.GenerateChunk(i*32, i*32)
@@ -419,6 +422,7 @@ func TestDecodeCompactSectionRejectsMalformed(t *testing.T) {
 
 func TestRegionJournalRecovery(t *testing.T) {
 	dir := t.TempDir()
+	cleanupRegionCache(t)
 	chunk := FlatGenerator{}.GenerateChunk(0, 0)
 	if err := SavePayloads(dir, map[ChunkPos][]byte{{X: 0, Z: 0}: compressedPayload(t, chunk)}); err != nil {
 		t.Fatal(err)
@@ -454,6 +458,7 @@ func TestRegionJournalRecovery(t *testing.T) {
 
 func TestRegionIncrementalReusesFreedSectors(t *testing.T) {
 	dir := t.TempDir()
+	cleanupRegionCache(t)
 	path := filepath.Join(dir, "r.0.0.mca")
 	small := func(x, z int) []byte {
 		chunk := NewChunk(x, z)
@@ -515,6 +520,7 @@ func TestRegionIncrementalReusesFreedSectors(t *testing.T) {
 
 func TestRegionIncrementalTruncatesTrailingFreeSectors(t *testing.T) {
 	dir := t.TempDir()
+	cleanupRegionCache(t)
 	path := filepath.Join(dir, "r.0.0.mca")
 	small := func(x, z int) []byte {
 		chunk := NewChunk(x, z)
