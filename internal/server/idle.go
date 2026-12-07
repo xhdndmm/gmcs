@@ -187,8 +187,8 @@ func (s *Server) releaseIdleEntities() error {
 	clear(s.tnts)
 	clear(s.xpOrbs)
 	clear(s.lightningBolts)
-	// 展示框/末影龙不是 entities.json 的持久化对象；保留它们，避免重新进入
-	// 末地时丢失结构生成的展示框或 Boss 状态。
+	// 末影龙不是 entities.json 的持久化对象；保留它，避免重新进入末地时
+	// 丢失 Boss 状态。展示框已持久化，可随维度卸载重新读档。
 	s.entityMu.Unlock()
 
 	// 实体文件已落盘；清空“已加载”标记，玩家重新进入维度时会重新读取。

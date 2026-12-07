@@ -52,6 +52,7 @@ type entityFile struct {
 	Vehicles  []vehicleRecord      `json:"vehicles,omitempty"`
 	Falling   []fallingBlockRecord `json:"falling_blocks,omitempty"`
 	Paintings []paintingRecord     `json:"paintings,omitempty"`
+	Frames    []frameRecord        `json:"item_frames,omitempty"`
 }
 
 // fallingBlockRecord 是一条持久化的下落实体。
@@ -88,6 +89,19 @@ type paintingRecord struct {
 	Z         float64 `json:"z"`
 	Direction int     `json:"direction"`
 	Variant   string  `json:"variant"`
+}
+
+// frameRecord 是一条持久化的物品展示框。Item 为空表示空展示框；
+// Glow 区分普通/发光展示框；Rotation 为 0–7。
+type frameRecord struct {
+	UUID      string  `json:"uuid"`
+	X         float64 `json:"x"`
+	Y         float64 `json:"y"`
+	Z         float64 `json:"z"`
+	Direction int     `json:"direction"`
+	Rotation  int     `json:"rotation,omitempty"`
+	Glow      bool    `json:"glow,omitempty"`
+	Item      string  `json:"item,omitempty"`
 }
 
 // xpOrbRecord 是一条持久化的经验球。Count 是合并后的可拾取次数
@@ -362,6 +376,7 @@ func (s *Server) saveEntities() error {
 		vehicles  []vehicleRecord
 		falling   []fallingBlockRecord
 		paintings []paintingRecord
+		frames    []frameRecord
 	}
 	files := make(map[world.Dimension]*dimFile, 3)
 	get := func(dim world.Dimension) *dimFile {
@@ -508,6 +523,25 @@ func (s *Server) saveEntities() error {
 		}
 		file.vehicles = append(file.vehicles, record)
 	}
+	for _, f := range s.frames {
+		if f == nil {
+			continue
+		}
+		itemName := ""
+		if f.ItemID != 0 {
+			name, ok := registry.ItemName(f.ItemID)
+			if !ok {
+				continue
+			}
+			itemName = name
+		}
+		file := get(f.Dim)
+		file.frames = append(file.frames, frameRecord{
+			UUID: hex.EncodeToString(f.UUID[:]), X: f.X, Y: f.Y, Z: f.Z,
+			Direction: int(f.Direction), Rotation: f.Rotation & 7,
+			Glow: f.Glow, Item: itemName,
+		})
+	}
 	for _, p := range s.paintings {
 		if p == nil {
 			continue
@@ -527,7 +561,7 @@ func (s *Server) saveEntities() error {
 
 	var firstErr error
 	for _, file := range files {
-		content, err := json.MarshalIndent(entityFile{Mobs: file.mobs, Items: file.items, Arrows: file.arrows, XPOrbs: file.xpOrbs, Vehicles: file.vehicles, Falling: file.falling, Paintings: file.paintings}, "", "  ")
+		content, err := json.MarshalIndent(entityFile{Mobs: file.mobs, Items: file.items, Arrows: file.arrows, XPOrbs: file.xpOrbs, Vehicles: file.vehicles, Falling: file.falling, Paintings: file.paintings, Frames: file.frames}, "", "  ")
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -581,6 +615,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	restoredVehicles := 0
 	restoredFalling := 0
 	restoredPaintings := 0
+	restoredFrames := 0
 	s.entityMu.Lock()
 	for _, record := range file.Mobs {
 		kind, ok := kindByName[record.Type]
@@ -849,6 +884,35 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		s.paintings[p.ID] = p
 		restoredPaintings++
 	}
+	for _, record := range file.Frames {
+		if s.itemFrameTypeID == 0 || !validStoredPosition(record.X, record.Y, record.Z) ||
+			record.Direction < 0 || record.Direction > 5 || record.Rotation < 0 || record.Rotation > 7 {
+			continue
+		}
+		var itemID int32
+		if record.Item != "" {
+			id, err := registry.ItemID(record.Item)
+			if err != nil {
+				continue
+			}
+			itemID = id
+		}
+		uuid, uuidErr := parseMobUUID(record.UUID)
+		if uuidErr != nil {
+			uuid = newEntityUUID()
+		}
+		f := &frameEntity{
+			ID: s.entityIDs.Add(1), UUID: uuid, Dim: dim,
+			X: record.X, Y: record.Y, Z: record.Z, ItemID: itemID,
+			Direction: byte(record.Direction), Glow: record.Glow,
+			Rotation: record.Rotation,
+		}
+		if s.frames == nil {
+			s.frames = make(map[int32]*frameEntity)
+		}
+		s.frames[f.ID] = f
+		restoredFrames++
+	}
 	for _, record := range file.Falling {
 		if s.fallingTypeID == 0 || !fallingBlockNames[record.Block] {
 			slog.Warn("跳过不支持的下落方块", "block", record.Block)
@@ -929,6 +993,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	}
 	if restoredPaintings > 0 {
 		slog.Info("restored paintings from disk", "dimension", dim, "count", restoredPaintings)
+	}
+	if restoredFrames > 0 {
+		slog.Info("restored item frames from disk", "dimension", dim, "count", restoredFrames)
 	}
 	if restoredVehicles > 0 {
 		slog.Info("restored vehicles from disk", "dimension", dim, "count", restoredVehicles)

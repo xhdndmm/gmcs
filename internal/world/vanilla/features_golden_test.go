@@ -355,7 +355,7 @@ func loadFeatureFamilyGolden(t *testing.T) map[string]featureFamilyResult {
 		if err != nil {
 			t.Fatalf("invalid feature golden count: %q", line)
 		}
-		result[parts[0]] = featureFamilyResult{count: count, digest: parts[2]}
+		result[strings.TrimSpace(parts[0])] = featureFamilyResult{count: count, digest: strings.TrimSuffix(parts[2], "\r")}
 	}
 	return result
 }

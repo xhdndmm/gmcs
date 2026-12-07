@@ -12,7 +12,7 @@ import (
 )
 
 // frameEntity 是生成阶段产生的物品展示框。展示框是固定装饰实体，
-// 不参与生物 AI/寻路；目前不做旋转、掉落或持久化。
+// 不参与生物 AI/寻路；位置、内容物、旋转与发光标记随 entities.json 持久化。
 type frameEntity struct {
 	ID        int32
 	UUID      [16]byte
