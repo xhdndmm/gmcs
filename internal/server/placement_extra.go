@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"strconv"
 	"strings"
 
 	"gmcs/internal/protocol"
@@ -313,6 +314,39 @@ func scaffoldingCanSurvive(w *world.World, x, y, z int) bool {
 		}
 	}
 	return false
+}
+
+// scaffoldingPlacementState 计算脚手架放置后的 distance/bottom/waterlogged。
+// 对应 ScaffoldingBlock.getStateForPlacement：下方完整支撑 distance=0；
+// 否则取下方脚手架距离或水平邻居距离+1，初值 7；下方为水时 bottom=true；
+// 目标格本身是水时 waterlogged=true。
+func scaffoldingPlacementState(w *world.World, x, y, z int) (uint16, bool) {
+	distance := 7
+	if fullBlockSupportAt(w, x, y-1, z) {
+		distance = 0
+	} else if below := w.BlockAt(x, y-1, z); blockNameOfState(below) == "minecraft:scaffolding" {
+		if _, props, ok := registry.StateProps(below); ok {
+			if d, err := strconv.Atoi(props["distance"]); err == nil && d >= 0 && d <= 7 {
+				distance = d
+			}
+		}
+	}
+	for _, d := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+		if neighbor := w.BlockAt(x+d[0], y, z+d[1]); blockNameOfState(neighbor) == "minecraft:scaffolding" {
+			if _, props, ok := registry.StateProps(neighbor); ok {
+				if nd, err := strconv.Atoi(props["distance"]); err == nil && nd+1 < distance {
+					distance = nd + 1
+				}
+			}
+		}
+	}
+	bottom := isWaterState(w.BlockAt(x, y-1, z))
+	waterlogged := isWaterState(w.BlockAt(x, y, z))
+	return registry.BlockStateWithProps("minecraft:scaffolding", map[string]string{
+		"distance":    strconv.Itoa(distance),
+		"bottom":      strconv.FormatBool(bottom),
+		"waterlogged": strconv.FormatBool(waterlogged),
+	})
 }
 
 // blockNameOfState 是 registry.BlockNameByState 的轻量包装，供支撑判断使用。

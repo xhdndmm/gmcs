@@ -53,8 +53,7 @@ func TestScaffoldingPlacementSupport(t *testing.T) {
 	t.Cleanup(func() { _ = instance.testWorld().Close() })
 	x, groundY, z := farmTestSpot(t, instance)
 	w := instance.testWorld()
-	scaffold, ok := registry.BlockStateIDs["minecraft:scaffolding"]
-	if !ok {
+	if _, ok := registry.BlockStateIDs["minecraft:scaffolding"]; !ok {
 		t.Fatal("缺少脚手架方块状态")
 	}
 	// 清理目标与四邻，避免自然方块/其他测试留下支撑。
@@ -64,16 +63,36 @@ func TestScaffoldingPlacementSupport(t *testing.T) {
 	if !scaffoldingCanSurvive(w, x, groundY+1, z) {
 		t.Fatal("实心地面上的脚手架应可放置")
 	}
+	state, ok := scaffoldingPlacementState(w, x, groundY+1, z)
+	if !ok {
+		t.Fatal("地面支撑应能计算脚手架状态")
+	}
+	_, props, ok := registry.StateProps(state)
+	if !ok || props["distance"] != "0" || props["bottom"] != "false" || props["waterlogged"] != "false" {
+		t.Fatalf("地面脚手架属性 = %+v, want distance=0 bottom=false waterlogged=false", props)
+	}
 	// 移除地面支撑后，悬空应拒绝。
 	w.SetBlock(x, groundY, z, world.AirBlock)
 	if scaffoldingCanSurvive(w, x, groundY+1, z) {
 		t.Fatal("完全悬空的脚手架不应可放置")
 	}
-	// 水平相邻脚手架提供支撑。
-	if !w.SetBlock(x+1, groundY+1, z, scaffold) {
+	// 水平相邻脚手架提供支撑（先按自身地面支撑计算 distance=0）。
+	neighbor, ok := scaffoldingPlacementState(w, x+1, groundY+1, z)
+	if !ok {
+		t.Fatal("相邻位置脚手架状态计算失败")
+	}
+	if !w.SetBlock(x+1, groundY+1, z, neighbor) {
 		t.Fatal("放置相邻脚手架失败")
 	}
 	if !scaffoldingCanSurvive(w, x, groundY+1, z) {
 		t.Fatal("相邻脚手架应提供支撑")
+	}
+	state, ok = scaffoldingPlacementState(w, x, groundY+1, z)
+	if !ok {
+		t.Fatal("相邻脚手架应能计算状态")
+	}
+	_, props, ok = registry.StateProps(state)
+	if !ok || props["distance"] != "1" {
+		t.Fatalf("相邻脚手架 distance = %q, want 1", props["distance"])
 	}
 }
