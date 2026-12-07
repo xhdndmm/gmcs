@@ -1906,7 +1906,7 @@ vancmp 参数：
       玩家/生物/掉落物/箭矢/经验球/载具/TNT/展示框/末影龙/末地水晶；
       `/data get|merge|modify|remove` 实体与容器子集、`/locate biome`、`/tag`、
       内存 `/scoreboard`、`/team`、`/me`、`/msg|/tell|/w`、`/spawnpoint`、
-      `/setworldspawn` 已接入；未覆盖
+      `/setworldspawn`、简化版 `/playsound` 已接入；未覆盖
       完整参数范围；记分板
       health/food/air/armor/xp/level 自动计分与 deathCount/playerKillCount 已接入）
 - [~] `/execute`、`/data get|merge|modify|remove`、`/locate biome`、
