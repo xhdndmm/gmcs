@@ -276,7 +276,8 @@ func rotateLeft64(value uint64, bits int) uint64 {
 
 // NextFloat 返回 [0, 1) 的单精度随机数。
 func (r *Xoroshiro) NextFloat() float32 {
-	return float32(r.NextDouble())
+	// XoroshiroRandomSource.nextFloat()：nextLong 的高 24 位乘 2^-24。
+	return float32(uint64(r.NextLong())>>40) * (1.0 / (1 << 24))
 }
 
 // NextBoolean 等价原版 RandomSource.nextBoolean()：取 nextLong 的最低位。

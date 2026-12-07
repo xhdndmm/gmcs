@@ -7,7 +7,6 @@ package vanilla
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"strings"
 )
 
@@ -303,17 +302,28 @@ func (r *Router) placeNetherrackBlobs(chunk *GeneratedChunk, random *legacyRando
 	if err != nil {
 		return
 	}
-	radius := radiusProvider.sample(random)
-	if radius <= 0 {
+	// ReplaceBlobsFeature：先从特征位置向下找目标方块，再以找到的位置
+	// 为中心替换一个 xRadius × yRadius × zRadius 的立方体。三个半径分别
+	// 采样，不是球体，也没有 1/3 跳过。
+	cursorY := y
+	if cursorY < chunk.MinY+1 {
+		cursorY = chunk.MinY + 1
+	}
+	if maxY := chunk.MinY + chunk.Height - 1; cursorY > maxY {
+		cursorY = maxY
+	}
+	for cursorY > chunk.MinY+1 && chunk.BlockAt(x, cursorY, z).Name != target.Name {
+		cursorY--
+	}
+	if chunk.BlockAt(x, cursorY, z).Name != target.Name {
 		return
 	}
-	for dx := -radius; dx <= radius; dx++ {
-		for dy := -radius; dy <= radius; dy++ {
-			for dz := -radius; dz <= radius; dz++ {
-				if dx*dx+dy*dy+dz*dz > radius*radius || random.nextIntBounded(3) == 0 {
-					continue
-				}
-				px, py, pz := x+dx, y+dy, z+dz
+	radiusX := radiusProvider.sample(random)
+	radiusY := radiusProvider.sample(random)
+	radiusZ := radiusProvider.sample(random)
+	for px := x - radiusX; px <= x+radiusX; px++ {
+		for py := cursorY - radiusY; py <= cursorY+radiusY; py++ {
+			for pz := z - radiusZ; pz <= z+radiusZ; pz++ {
 				if !chunk.InRange(px, py, pz) || chunk.BlockAt(px, py, pz).Name != target.Name {
 					continue
 				}
@@ -821,35 +831,60 @@ func (r *Router) placeDelta(chunk *GeneratedChunk, random *legacyRandom, raw jso
 	if err != nil {
 		return
 	}
-	size := sizeProvider.sample(random)
-	rimSize := rimProvider.sample(random)
-	if size <= 0 {
+	// DeltaFeature.place：rim 启用概率 90%，rim 的两个尺寸与池子的两个
+	// 尺寸各自独立采样。rim 任一侧为 0 时不写入任何方块。
+	if random.nextDouble() >= 0.9 {
 		return
 	}
-	for dx := -size; dx <= size; dx++ {
-		for dz := -size; dz <= size; dz++ {
-			distance := math.Sqrt(float64(dx*dx + dz*dz))
-			if distance > float64(size) {
+	rimX := rimProvider.sample(random)
+	rimZ := rimProvider.sample(random)
+	if rimX == 0 || rimZ == 0 {
+		return
+	}
+	sizeX := sizeProvider.sample(random)
+	sizeZ := sizeProvider.sample(random)
+	for dx := -sizeX; dx <= sizeX; dx++ {
+		for dz := -sizeZ; dz <= sizeZ; dz++ {
+			px, pz := x+dx, z+dz
+			if !deltaCanPlace(chunk, px, y, pz, contents.Name) {
 				continue
 			}
-			px, pz := x+dx, z+dz
-			py := y
-			for py > chunk.MinY && (chunk.BlockAt(px, py-1, pz).IsAir() || chunk.BlockAt(px, py-1, pz).HasFluid()) {
-				py--
-			}
-			if distance > float64(size-rimSize) {
-				for py < chunk.MinY+chunk.Height && chunk.BlockAt(px, py, pz).IsAir() {
-					py++
-				}
-				chunk.SetBlock(px, py, pz, rim)
-			} else {
-				for py > chunk.MinY && chunk.BlockAt(px, py-1, pz).IsAir() {
-					py--
-				}
-				if py < chunk.MinY+chunk.Height {
-					chunk.SetBlock(px, py, pz, contents)
-				}
+			chunk.SetBlock(px, y, pz, rim)
+			if deltaCanPlace(chunk, px, y-rimX, pz, contents.Name) {
+				chunk.SetBlock(px, y-rimX, pz, contents)
 			}
 		}
 	}
+}
+
+// deltaCanPlace 等价 DeltaFeature.canPlace：当前位置不是 contents，且不在
+// 保护方块集合内；下方与四个水平邻居必须是实心，上方必须不是实心。
+func deltaCanPlace(chunk *GeneratedChunk, x, y, z int, contents string) bool {
+	if !chunk.InRange(x, y, z) {
+		return false
+	}
+	state := chunk.BlockAt(x, y, z)
+	if state.Name == contents {
+		return false
+	}
+	switch state.Name {
+	case "minecraft:bedrock", "minecraft:spawner", "minecraft:chest",
+		"minecraft:nether_bricks", "minecraft:nether_brick_fence",
+		"minecraft:nether_brick_stairs", "minecraft:nether_wart":
+		return false
+	}
+	solid := func(bx, by, bz int) bool {
+		if by < chunk.MinY || by >= chunk.MinY+chunk.Height {
+			return false
+		}
+		block := chunk.BlockAt(bx, by, bz)
+		return !block.IsAir() && !block.HasFluid()
+	}
+	if solid(x, y+1, z) {
+		return false
+	}
+	if !solid(x, y-1, z) {
+		return false
+	}
+	return solid(x+1, y, z) && solid(x-1, y, z) && solid(x, y, z+1) && solid(x, y, z-1)
 }

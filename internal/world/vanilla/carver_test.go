@@ -34,7 +34,7 @@ func TestCarveEllipsoidAllowsDistantTunnelCenter(t *testing.T) {
 	}
 	definition := router.carvers["minecraft:cave"]
 	// 中心在区块外，但半径覆盖 (0,10,0)；旧实现会在距离检查处直接返回。
-	context.carveEllipsoid(-20, 10, 0, 25, 25, 25, definition, func(float64, float64, float64, int) bool { return false })
+	context.carveEllipsoid(-20, 10, 0, 25, 25, 25, definition, false, func(float64, float64, float64, int) bool { return false })
 	if !context.mask[chunk.index(0, 10, 0)] {
 		t.Fatal("椭球与区块相交但目标位置未被标记为已雕刻")
 	}

@@ -337,3 +337,34 @@ func TestMissingNoiseReferenceIsRejected(t *testing.T) {
 		t.Fatalf("错误信息不符合预期：%v", problems[0])
 	}
 }
+
+// TestNetherCarverData 验证下界群系的单字符串 carvers 引用、nether_cave
+// 配置雕刻器与 nether_carver_replaceables 都已从官方数据提取。
+func TestNetherCarverData(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := parseBiomeCarverNames(data.BiomeCarvers["minecraft:nether_wastes"])
+	if err != nil {
+		t.Fatalf("解析下界群系雕刻器失败：%v", err)
+	}
+	if len(names) != 1 || names[0] != "minecraft:nether_cave" {
+		t.Fatalf("nether_wastes carvers = %v, want [minecraft:nether_cave]", names)
+	}
+	if _, ok := data.ConfiguredCarvers["minecraft:nether_cave"]; !ok {
+		t.Fatal("缺少 minecraft:nether_cave 配置雕刻器")
+	}
+	if len(data.NetherCarverReplaceables) == 0 {
+		t.Fatal("nether_carver_replaceables 为空")
+	}
+	seen := map[string]bool{}
+	for _, name := range data.NetherCarverReplaceables {
+		seen[name] = true
+	}
+	for _, name := range []string{"minecraft:netherrack", "minecraft:basalt", "minecraft:blackstone", "minecraft:soul_sand", "minecraft:soul_soil"} {
+		if !seen[name] {
+			t.Fatalf("nether_carver_replaceables 缺少 %s", name)
+		}
+	}
+}

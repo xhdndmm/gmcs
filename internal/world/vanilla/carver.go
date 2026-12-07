@@ -270,10 +270,12 @@ func (r *Router) carveChunk(chunk *GeneratedChunk, sampler *ChunkSampler, biomes
 				switch definition.kind {
 				case "minecraft:cave":
 					context.carveCaves(definition, sourceX, sourceZ, random)
+				case "minecraft:nether_cave":
+					context.carveNetherCaves(definition, sourceX, sourceZ, random)
 				case "minecraft:canyon":
 					context.carveCanyon(definition, sourceX, sourceZ, random)
 				default:
-					return fmt.Errorf("不支持 overworld 雕刻器类型 %s", definition.kind)
+					return fmt.Errorf("不支持的雕刻器类型 %s", definition.kind)
 				}
 			}
 		}
@@ -281,10 +283,31 @@ func (r *Router) carveChunk(chunk *GeneratedChunk, sampler *ChunkSampler, biomes
 	return nil
 }
 
+// caveCarverProfile 是 CaveWorldCarver 与 NetherWorldCarver 的差异参数。
+type caveCarverProfile struct {
+	caveBound int
+	yScale    float64
+	nether    bool
+	thickness func(*worldgenRandom) float32
+}
+
+var caveCarverProfiles = map[string]caveCarverProfile{
+	"minecraft:cave":        {caveBound: 15, yScale: 1, thickness: caveThickness},
+	"minecraft:nether_cave": {caveBound: 10, yScale: 5, nether: true, thickness: netherCaveThickness},
+}
+
 // carveCaves 对应原版 CaveWorldCarver.carve（1.21.11 字节码逐条复刻）。
 func (c *carvingContext) carveCaves(definition carverDefinition, sourceX, sourceZ int, random *worldgenRandom) {
-	// CaveWorldCarver.carve：count = nextInt(nextInt(nextInt(15) + 1) + 1)。
-	count := random.nextIntBounded(random.nextIntBounded(random.nextIntBounded(15)+1) + 1)
+	c.carveCaveLike(definition, sourceX, sourceZ, random, caveCarverProfiles["minecraft:cave"])
+}
+
+func (c *carvingContext) carveNetherCaves(definition carverDefinition, sourceX, sourceZ int, random *worldgenRandom) {
+	c.carveCaveLike(definition, sourceX, sourceZ, random, caveCarverProfiles["minecraft:nether_cave"])
+}
+
+func (c *carvingContext) carveCaveLike(definition carverDefinition, sourceX, sourceZ int, random *worldgenRandom, profile caveCarverProfile) {
+	// CaveWorldCarver.carve：count = nextInt(nextInt(nextInt(caveBound) + 1) + 1)。
+	count := random.nextIntBounded(random.nextIntBounded(random.nextIntBounded(profile.caveBound)+1) + 1)
 	for range count {
 		x := float64(sourceX*16 + random.nextIntBounded(16))
 		y := float64(definition.y.sample(random, c.router.setting))
@@ -303,17 +326,17 @@ func (c *carvingContext) carveCaves(definition carverDefinition, sourceX, source
 			// 垂直半径 = 水平半径 * yScale。
 			horizontalRadius := 1.5 + float64(mthSin(math.Pi/2)*roomRadius)
 			verticalRadius := horizontalRadius * float64(yScale)
-			c.carveEllipsoid(x+1, y, z, horizontalRadius, verticalRadius, horizontalRadius, definition, shouldSkip)
+			c.carveEllipsoid(x+1, y, z, horizontalRadius, verticalRadius, horizontalRadius, definition, profile.nether, shouldSkip)
 			tunnelCount += random.nextIntBounded(4)
 		}
 		for range tunnelCount {
 			yaw := random.nextFloat() * 2 * float32(math.Pi)
 			pitch := (random.nextFloat() - 0.5) / 4
-			thickness := caveThickness(random)
+			thickness := profile.thickness(random)
 			// getRange() 固定为 4：SectionPos.sectionToBlockCoord(4*2-1) = 112。
 			length := 112 - random.nextIntBounded(112/4)
 			seed := random.nextLong()
-			c.carveCaveTunnel(definition, seed, x, y, z, thickness, yaw, pitch, float64(horizontal), float64(vertical), length, 0, shouldSkip)
+			c.carveCaveTunnel(definition, seed, x, y, z, thickness, yaw, pitch, float64(horizontal), float64(vertical), profile.yScale, length, 0, shouldSkip)
 		}
 	}
 }
@@ -339,9 +362,15 @@ func caveThickness(random *worldgenRandom) float32 {
 	return thickness
 }
 
+// netherCaveThickness 对应 NetherWorldCarver.getThickness：没有 Cave 的
+// 1/10 加粗分支，整体乘 2。
+func netherCaveThickness(random *worldgenRandom) float32 {
+	return (random.nextFloat()*2 + random.nextFloat()) * 2
+}
+
 // carveCaveTunnel 对应原版 CaveWorldCarver.createTunnel。
 // 注意：隧道内部的随机流是 RandomSource.create(seed)，即 LegacyRandomSource。
-func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64, x, y, z float64, thickness, yaw, pitch float32, horizontal, vertical float64, length, start int, shouldSkip func(float64, float64, float64, int) bool) {
+func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64, x, y, z float64, thickness, yaw, pitch float32, horizontal, vertical, yScale float64, length, start int, shouldSkip func(float64, float64, float64, int) bool) {
 	random := newLegacyRandom(seed)
 	branchStep := random.nextIntBounded(length/2) + length/4
 	branch := random.nextIntBounded(6) == 0
@@ -349,7 +378,7 @@ func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64
 	for step := start; step < length; step++ {
 		radius := 1.5 + float64(mthSin(float64(carverRadiusAngle(step, length)))*thickness)
 		radiusX := radius * horizontal
-		radiusY := radius * vertical
+		radiusY := radius * vertical * yScale
 		radiusZ := radius * horizontal
 		cosPitch := mthCos(float64(pitch))
 		x += float64(mthCos(float64(yaw)) * cosPitch)
@@ -372,8 +401,8 @@ func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64
 		yawChange += (yawA - yawB) * yawScale * 4
 		if step == branchStep && thickness > 1 {
 			branchSeedA, branchThicknessA, branchSeedB, branchThicknessB := caveBranchParams(random)
-			c.carveCaveTunnel(definition, branchSeedA, x, y, z, branchThicknessA, yaw-float32(math.Pi/2), pitch/3, horizontal, vertical, length, step, shouldSkip)
-			c.carveCaveTunnel(definition, branchSeedB, x, y, z, branchThicknessB, yaw+float32(math.Pi/2), pitch/3, horizontal, vertical, length, step, shouldSkip)
+			c.carveCaveTunnel(definition, branchSeedA, x, y, z, branchThicknessA, yaw-float32(math.Pi/2), pitch/3, horizontal, vertical, yScale, length, step, shouldSkip)
+			c.carveCaveTunnel(definition, branchSeedB, x, y, z, branchThicknessB, yaw+float32(math.Pi/2), pitch/3, horizontal, vertical, yScale, length, step, shouldSkip)
 			return
 		}
 		if random.nextIntBounded(4) == 0 {
@@ -382,7 +411,7 @@ func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64
 		if !canReachChunk(c.chunk, x, z, step, length, thickness) {
 			return
 		}
-		c.carveEllipsoid(x, y, z, radiusX, radiusY, radiusZ, definition, shouldSkip)
+		c.carveEllipsoid(x, y, z, radiusX, radiusY, radiusZ, definition, false, shouldSkip)
 	}
 }
 
@@ -462,7 +491,7 @@ func (c *carvingContext) doCarveCanyon(definition carverDefinition, seed int64, 
 			}
 			return (nx*nx+nz*nz)*float64(widthFactors[index])+ny*ny/6 >= 1
 		}
-		c.carveEllipsoid(x, y, z, horizontalRadius, verticalRadius, horizontalRadius, definition, shouldSkip)
+		c.carveEllipsoid(x, y, z, horizontalRadius, verticalRadius, horizontalRadius, definition, false, shouldSkip)
 	}
 }
 
@@ -493,7 +522,7 @@ func canReachChunk(chunk *GeneratedChunk, x, z float64, step, length int, radius
 	return dx*dx+dz*dz-remaining*remaining <= limit*limit
 }
 
-func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radiusY, radiusZ float64, definition carverDefinition, shouldSkip func(float64, float64, float64, int) bool) {
+func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radiusY, radiusZ float64, definition carverDefinition, nether bool, shouldSkip func(float64, float64, float64, int) bool) {
 	if radiusX <= 0 || radiusY <= 0 || radiusZ <= 0 {
 		return
 	}
@@ -525,7 +554,21 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 					continue
 				}
 				c.mask[index] = true
-				if _, ok := c.router.carverReplaceables[c.chunk.BlockAt(x, y, z).Name]; !ok {
+				replaceables := c.router.carverReplaceables
+				if nether {
+					replaceables = c.router.netherCarverReplaceables
+				}
+				if _, ok := replaceables[c.chunk.BlockAt(x, y, z).Name]; !ok {
+					continue
+				}
+				if nether {
+					// NetherWorldCarver.carveBlock：y <= minY+31 放岩浆，否则放空气；
+					// 不使用含水层，也不使用 config lava_level。
+					if y <= c.chunk.MinY+31 {
+						c.chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:lava"})
+					} else {
+						c.chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:air"})
+					}
 					continue
 				}
 				if y <= lavaLevel {

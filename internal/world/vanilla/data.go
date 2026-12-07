@@ -72,6 +72,8 @@ type Data struct {
 	DimensionTypes map[string]json.RawMessage
 	// CarverReplaceables 是原版 overworld_carver_replaceables 标签递归展开结果。
 	CarverReplaceables []string
+	// NetherCarverReplaceables 是原版 nether_carver_replaceables 的展开结果。
+	NetherCarverReplaceables []string
 	// Biomes 是群系气候数据（只保留 temperature/downfall/has_precipitation/
 	// temperature_modifier，原始 JSON）。
 	Biomes map[string]json.RawMessage
@@ -111,20 +113,21 @@ func Load() (*Data, error) {
 
 // rawBundle 是数据文件的序列化结构（字段名与 tools/genworldgen 一致）。
 type rawBundle struct {
-	Version            string                     `json:"version"`
-	Source             string                     `json:"source"`
-	NoiseSettings      map[string]json.RawMessage `json:"noise_settings"`
-	Functions          map[string]json.RawMessage `json:"density_functions"`
-	Noises             map[string]json.RawMessage `json:"noises"`
-	BiomeSources       map[string]json.RawMessage `json:"multi_noise_biome_sources"`
-	ConfiguredCarvers  map[string]json.RawMessage `json:"configured_carvers"`
-	BiomeCarvers       map[string]json.RawMessage `json:"biome_carvers"`
-	ConfiguredFeatures map[string]json.RawMessage `json:"configured_features"`
-	PlacedFeatures     map[string]json.RawMessage `json:"placed_features"`
-	BiomeFeatures      map[string]json.RawMessage `json:"biome_features"`
-	DimensionTypes     map[string]json.RawMessage `json:"dimension_types"`
-	CarverReplaceables []string                   `json:"carver_replaceables"`
-	Biomes             map[string]json.RawMessage `json:"biomes"`
+	Version                  string                     `json:"version"`
+	Source                   string                     `json:"source"`
+	NoiseSettings            map[string]json.RawMessage `json:"noise_settings"`
+	Functions                map[string]json.RawMessage `json:"density_functions"`
+	Noises                   map[string]json.RawMessage `json:"noises"`
+	BiomeSources             map[string]json.RawMessage `json:"multi_noise_biome_sources"`
+	ConfiguredCarvers        map[string]json.RawMessage `json:"configured_carvers"`
+	BiomeCarvers             map[string]json.RawMessage `json:"biome_carvers"`
+	ConfiguredFeatures       map[string]json.RawMessage `json:"configured_features"`
+	PlacedFeatures           map[string]json.RawMessage `json:"placed_features"`
+	BiomeFeatures            map[string]json.RawMessage `json:"biome_features"`
+	DimensionTypes           map[string]json.RawMessage `json:"dimension_types"`
+	CarverReplaceables       []string                   `json:"carver_replaceables"`
+	NetherCarverReplaceables []string                   `json:"nether_carver_replaceables"`
+	Biomes                   map[string]json.RawMessage `json:"biomes"`
 }
 
 // loadFrom 从文件系统读取并解析数据包。
@@ -147,19 +150,20 @@ func loadFrom(fs embed.FS, name string) (*Data, error) {
 		return nil, fmt.Errorf("解析 %s 失败：%w", name, err)
 	}
 	data := &Data{
-		Version:            raw.Version,
-		NoiseSettings:      raw.NoiseSettings,
-		Functions:          raw.Functions,
-		Noises:             make(map[string]NoiseParameters, len(raw.Noises)),
-		BiomeSources:       raw.BiomeSources,
-		ConfiguredCarvers:  raw.ConfiguredCarvers,
-		BiomeCarvers:       raw.BiomeCarvers,
-		ConfiguredFeatures: raw.ConfiguredFeatures,
-		PlacedFeatures:     raw.PlacedFeatures,
-		BiomeFeatures:      raw.BiomeFeatures,
-		DimensionTypes:     raw.DimensionTypes,
-		CarverReplaceables: raw.CarverReplaceables,
-		Biomes:             raw.Biomes,
+		Version:                  raw.Version,
+		NoiseSettings:            raw.NoiseSettings,
+		Functions:                raw.Functions,
+		Noises:                   make(map[string]NoiseParameters, len(raw.Noises)),
+		BiomeSources:             raw.BiomeSources,
+		ConfiguredCarvers:        raw.ConfiguredCarvers,
+		BiomeCarvers:             raw.BiomeCarvers,
+		ConfiguredFeatures:       raw.ConfiguredFeatures,
+		PlacedFeatures:           raw.PlacedFeatures,
+		BiomeFeatures:            raw.BiomeFeatures,
+		DimensionTypes:           raw.DimensionTypes,
+		CarverReplaceables:       raw.CarverReplaceables,
+		NetherCarverReplaceables: raw.NetherCarverReplaceables,
+		Biomes:                   raw.Biomes,
 	}
 	for name, payload := range raw.Noises {
 		var params struct {
@@ -180,13 +184,27 @@ func loadFrom(fs embed.FS, name string) (*Data, error) {
 //   - overworld 噪声设置的路由表每一项都能解析；
 //   - 群系地物、placed_feature 和 configured_feature 引用完整。
 //
+// parseBiomeCarverNames 解析群系 carvers 字段。主世界是字符串数组，
+// 下界是单个字符串；两种形式都归一化为列表。
+func parseBiomeCarverNames(raw json.RawMessage) ([]string, error) {
+	var names []string
+	if err := json.Unmarshal(raw, &names); err == nil {
+		return names, nil
+	}
+	var single string
+	if err := json.Unmarshal(raw, &single); err != nil {
+		return nil, fmt.Errorf("期望字符串或字符串数组: %w", err)
+	}
+	return []string{single}, nil
+}
+
 // 校验失败意味着数据文件与实现不匹配（例如升级数据包后出现新节点类型），
 // 必须显式报错：静默地把未知节点当成 0 计算会产出错误地形。
 func (d *Data) Validate() []Problem {
 	var problems []Problem
 	for biome, raw := range d.BiomeCarvers {
-		var names []string
-		if err := json.Unmarshal(raw, &names); err != nil {
+		names, err := parseBiomeCarverNames(raw)
+		if err != nil {
 			problems = append(problems, Problem{Where: biome, Detail: fmt.Sprintf("解析群系雕刻器失败：%v", err)})
 			continue
 		}

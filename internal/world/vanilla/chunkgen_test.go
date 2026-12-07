@@ -168,7 +168,7 @@ func TestCarveEllipsoidUsesBlockCenters(t *testing.T) {
 		aquifer: &Aquifer{setting: setting, picker: newAquiferFluidPicker(0, fluidWater), disabled: true},
 		mask:    make([]bool, len(chunk.blocks)),
 	}
-	context.carveEllipsoid(8.5, 10.5, 8.5, 1, 0.4, 1, carverDefinition{lavaLevel: heightAnchor{kind: "absolute", value: 0}},
+	context.carveEllipsoid(8.5, 10.5, 8.5, 1, 0.4, 1, carverDefinition{lavaLevel: heightAnchor{kind: "absolute", value: 0}}, false,
 		func(nx, ny, nz float64, _ int) bool { return nx*nx+ny*ny+nz*nz >= 1 })
 	// 原版 WorldCarver.carveEllipsoid 的纵向归一化使用 (blockY - 0.5 - centerY)，
 	// 因此 centerY=10.5 时被雕刻的中心方块是 y=11。

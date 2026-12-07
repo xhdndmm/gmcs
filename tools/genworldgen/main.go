@@ -41,19 +41,20 @@ import (
 
 // bundle 是打包后的数据文件结构。
 type bundle struct {
-	Version            string                     `json:"version"`
-	Source             string                     `json:"source"`
-	NoiseSettings      map[string]json.RawMessage `json:"noise_settings"`
-	Functions          map[string]json.RawMessage `json:"density_functions"`
-	Noises             map[string]json.RawMessage `json:"noises"`
-	BiomeSources       map[string]json.RawMessage `json:"multi_noise_biome_sources"`
-	ConfiguredCarvers  map[string]json.RawMessage `json:"configured_carvers"`
-	BiomeCarvers       map[string]json.RawMessage `json:"biome_carvers"`
-	ConfiguredFeatures map[string]json.RawMessage `json:"configured_features"`
-	PlacedFeatures     map[string]json.RawMessage `json:"placed_features"`
-	BiomeFeatures      map[string]json.RawMessage `json:"biome_features"`
-	DimensionTypes     map[string]json.RawMessage `json:"dimension_types"`
-	CarverReplaceables []string                   `json:"carver_replaceables"`
+	Version                  string                     `json:"version"`
+	Source                   string                     `json:"source"`
+	NoiseSettings            map[string]json.RawMessage `json:"noise_settings"`
+	Functions                map[string]json.RawMessage `json:"density_functions"`
+	Noises                   map[string]json.RawMessage `json:"noises"`
+	BiomeSources             map[string]json.RawMessage `json:"multi_noise_biome_sources"`
+	ConfiguredCarvers        map[string]json.RawMessage `json:"configured_carvers"`
+	BiomeCarvers             map[string]json.RawMessage `json:"biome_carvers"`
+	ConfiguredFeatures       map[string]json.RawMessage `json:"configured_features"`
+	PlacedFeatures           map[string]json.RawMessage `json:"placed_features"`
+	BiomeFeatures            map[string]json.RawMessage `json:"biome_features"`
+	DimensionTypes           map[string]json.RawMessage `json:"dimension_types"`
+	CarverReplaceables       []string                   `json:"carver_replaceables"`
+	NetherCarverReplaceables []string                   `json:"nether_carver_replaceables"`
 	// Biomes 只保留气候相关字段（temperature/downfall/has_precipitation/
 	// temperature_modifier），地表规则的 temperature 条件与降雪判定需要它们。
 	Biomes map[string]json.RawMessage `json:"biomes"`
@@ -228,9 +229,14 @@ func main() {
 		fmt.Fprintf(os.Stderr, "提取 placed_feature 失败: %v\n", err)
 		os.Exit(1)
 	}
-	result.CarverReplaceables, err = extractCarverReplaceables(files, dataPrefix)
+	result.CarverReplaceables, err = extractCarverReplaceables(files, dataPrefix, "minecraft:overworld_carver_replaceables")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "提取 overworld_carver_replaceables 失败: %v\n", err)
+		os.Exit(1)
+	}
+	result.NetherCarverReplaceables, err = extractCarverReplaceables(files, dataPrefix, "minecraft:nether_carver_replaceables")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "提取 nether_carver_replaceables 失败: %v\n", err)
 		os.Exit(1)
 	}
 	// 群系只保留气候字段：完整群系 JSON 含特征列表/生成设置，体积大且与地形无关。
@@ -262,12 +268,9 @@ func main() {
 			result.BiomeFeatures[name] = features
 		}
 		if carvers, ok := full["carvers"]; ok {
-			var names []string
-			if err := json.Unmarshal(carvers, &names); err == nil {
-				// Overworld biomes use the carver list format. Nether biomes use a
-				// single string reference and are outside this extraction stage.
-				result.BiomeCarvers[name] = carvers
-			}
+			// Overworld biomes use a list; nether biomes use a single string
+			// reference. Keep both raw forms; the runtime decoder normalizes them.
+			result.BiomeCarvers[name] = carvers
 		}
 	}
 
@@ -313,8 +316,7 @@ func readFile(file *zip.File) ([]byte, error) {
 	return io.ReadAll(reader)
 }
 
-func extractCarverReplaceables(files map[string]*zip.File, dataPrefix string) ([]string, error) {
-	const rootTag = "minecraft:overworld_carver_replaceables"
+func extractCarverReplaceables(files map[string]*zip.File, dataPrefix string, rootTag string) ([]string, error) {
 	base := strings.TrimSuffix(dataPrefix, "minecraft/")
 	pending := []string{rootTag}
 	seenTags := make(map[string]bool)

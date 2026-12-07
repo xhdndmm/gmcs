@@ -5,7 +5,6 @@
 package vanilla
 
 import (
-	"encoding/json"
 	"fmt"
 	"sort"
 	"sync"
@@ -17,31 +16,32 @@ import (
 // 求值器。提供密度值层面的能力（final_density / Solid）；含水层的逐方块判定见
 // aquifer.go（ChunkSampler.Substance），表面规则、雕刻器与地物属于后续阶段。
 type Router struct {
-	data                  *Data
-	registry              *NoiseRegistry
-	setting               NoiseSetting
-	seed                  int64
-	evaluator             *Evaluator
-	nodes                 map[string]*Node
-	keys                  []string
-	biomes                *BiomeSource
-	named                 map[string]*Node
-	carvers               map[string]carverDefinition
-	biomeCarvers          map[string][]string
-	carverReplaceables    map[string]struct{}
-	features              *featureRegistry
-	biomeSetCache         map[chunkCoord]map[string]struct{}
-	configuredCache       map[string]placedFeature
-	structureTerrain      map[chunkCoord]map[string]*[256]int
-	structureTerrainOrder []chunkCoord
-	structuresEnabled     bool
-	beardEnabled          bool
-	regionsEnabled        bool
-	structureCacheDir     string
-	featureCache          *featureResultCache
-	baseChunkCache        *baseChunkCache
-	featureIndexOffset    int
-	featureAllow          func(string) bool
+	data                     *Data
+	registry                 *NoiseRegistry
+	setting                  NoiseSetting
+	seed                     int64
+	evaluator                *Evaluator
+	nodes                    map[string]*Node
+	keys                     []string
+	biomes                   *BiomeSource
+	named                    map[string]*Node
+	carvers                  map[string]carverDefinition
+	biomeCarvers             map[string][]string
+	carverReplaceables       map[string]struct{}
+	netherCarverReplaceables map[string]struct{}
+	features                 *featureRegistry
+	biomeSetCache            map[chunkCoord]map[string]struct{}
+	configuredCache          map[string]placedFeature
+	structureTerrain         map[chunkCoord]map[string]*[256]int
+	structureTerrainOrder    []chunkCoord
+	structuresEnabled        bool
+	beardEnabled             bool
+	regionsEnabled           bool
+	structureCacheDir        string
+	featureCache             *featureResultCache
+	baseChunkCache           *baseChunkCache
+	featureIndexOffset       int
+	featureAllow             func(string) bool
 	// oreFactory 是 RandomState 的 oreRandom：fromHashOf("minecraft:ore").forkPositional()。
 	// 矿石脉的逐方块随机数不能直接使用主工厂，否则矿脉边界与官方不一致。
 	// legacy 维度当前都关闭 ore_veins；保留对应工厂以备数据变化。
@@ -99,8 +99,8 @@ func NewRouter(data *Data, settingName string, seed int64) (*Router, error) {
 	router.carvers = carvers
 	router.biomeCarvers = make(map[string][]string, len(data.BiomeCarvers))
 	for biome, raw := range data.BiomeCarvers {
-		var names []string
-		if err := json.Unmarshal(raw, &names); err != nil {
+		names, err := parseBiomeCarverNames(raw)
+		if err != nil {
 			return nil, fmt.Errorf("解析群系 %s 的雕刻器失败：%w", biome, err)
 		}
 		router.biomeCarvers[biome] = names
@@ -113,6 +113,10 @@ func NewRouter(data *Data, settingName string, seed int64) (*Router, error) {
 	router.carverReplaceables = make(map[string]struct{}, len(data.CarverReplaceables))
 	for _, name := range data.CarverReplaceables {
 		router.carverReplaceables[name] = struct{}{}
+	}
+	router.netherCarverReplaceables = make(map[string]struct{}, len(data.NetherCarverReplaceables))
+	for _, name := range data.NetherCarverReplaceables {
+		router.netherCarverReplaceables[name] = struct{}{}
 	}
 	for key := range setting.Router {
 		router.keys = append(router.keys, key)
@@ -183,31 +187,32 @@ func (r *Router) bindNoiseNodes() {
 // 并行生成区块。Router 本身（NewRouter 的返回值）不应跨 goroutine 使用。
 func (r *Router) NewSession() *Router {
 	session := &Router{
-		data:               r.data,
-		registry:           r.registry,
-		setting:            r.setting,
-		seed:               r.seed,
-		nodes:              r.nodes,
-		keys:               r.keys,
-		named:              make(map[string]*Node),
-		carvers:            r.carvers,
-		biomeCarvers:       r.biomeCarvers,
-		carverReplaceables: r.carverReplaceables,
-		features:           r.features,
-		biomeSetCache:      make(map[chunkCoord]map[string]struct{}),
-		configuredCache:    make(map[string]placedFeature),
-		structureTerrain:   make(map[chunkCoord]map[string]*[256]int),
-		structuresEnabled:  r.structuresEnabled,
-		beardEnabled:       r.beardEnabled,
-		regionsEnabled:     r.regionsEnabled,
-		structureCacheDir:  r.structureCacheDir,
-		featureIndexOffset: r.featureIndexOffset,
-		featureAllow:       r.featureAllow,
-		featureCache:       r.featureCache,
-		baseChunkCache:     r.baseChunkCache,
-		surfaceCache:       r.surfaceCache,
-		oreFactory:         r.oreFactory,
-		legacyOreFactory:   r.legacyOreFactory,
+		data:                     r.data,
+		registry:                 r.registry,
+		setting:                  r.setting,
+		seed:                     r.seed,
+		nodes:                    r.nodes,
+		keys:                     r.keys,
+		named:                    make(map[string]*Node),
+		carvers:                  r.carvers,
+		biomeCarvers:             r.biomeCarvers,
+		carverReplaceables:       r.carverReplaceables,
+		netherCarverReplaceables: r.netherCarverReplaceables,
+		features:                 r.features,
+		biomeSetCache:            make(map[chunkCoord]map[string]struct{}),
+		configuredCache:          make(map[string]placedFeature),
+		structureTerrain:         make(map[chunkCoord]map[string]*[256]int),
+		structuresEnabled:        r.structuresEnabled,
+		beardEnabled:             r.beardEnabled,
+		regionsEnabled:           r.regionsEnabled,
+		structureCacheDir:        r.structureCacheDir,
+		featureIndexOffset:       r.featureIndexOffset,
+		featureAllow:             r.featureAllow,
+		featureCache:             r.featureCache,
+		baseChunkCache:           r.baseChunkCache,
+		surfaceCache:             r.surfaceCache,
+		oreFactory:               r.oreFactory,
+		legacyOreFactory:         r.legacyOreFactory,
 	}
 	if r.biomes != nil {
 		session.biomes = r.biomes.cloneFor(session)
