@@ -25,10 +25,13 @@ func (s *Server) tryPlaceItemFrame(player *session, w *world.World, dim world.Di
 	if _, ok := world.SectionIndex(y); !ok || w.BlockAt(x, y, z) != world.AirBlock {
 		return false
 	}
+	held := player.inventory.Get(player.selectedHotbarSlot())
+	heldName, _ := registry.ItemName(held.ItemID)
 	frame := &frameEntity{
 		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: dim,
 		X: float64(x) + 0.5, Y: float64(y), Z: float64(z) + 0.5,
 		Direction: byte(use.Direction),
+		Glow:      heldName == "minecraft:glow_item_frame",
 	}
 	s.entityMu.Lock()
 	if s.frames == nil {
@@ -113,7 +116,11 @@ func (s *Server) tryAttackItemFrame(player *session, targetID int32) bool {
 	if itemID != 0 {
 		s.spawnItem(dim, item.Stack{ItemID: itemID, Count: 1}, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
 	}
-	if stack, err := item.FromName("minecraft:item_frame", 1); err == nil {
+	dropName := "minecraft:item_frame"
+	if frame.Glow {
+		dropName = "minecraft:glow_item_frame"
+	}
+	if stack, err := item.FromName(dropName, 1); err == nil {
 		s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
 	}
 	return true

@@ -2052,7 +2052,7 @@ vancmp 参数：
 - [ ] 投掷蛋、雪球、光灵箭、末影之眼的实体差异与拾取/视觉。
 - [ ] 潜影贝弹射物、末影龙火球、旋风风弹物品/实体。
 - [x] 下落方块（`falling_block`，沙/砂砾/混凝土粉末/铁砧/龙蛋）基础路径。
-- [ ] 画（`painting`）、发光展示框
+- [x] 画（`painting`）、发光展示框：画放置/攻击/持久化已有测试；发光展示框使用独立实体类型并在破坏时掉落 `glow_item_frame`（`TestGlowItemFramePlacementAndDrop`）
       （`glow_item_frame`）、拴绳结（`leash_knot`）。
 - [ ] 钓鱼浮标（`fishing_bobber`）、烟花火箭实体/鞘翅推进。
 - [ ] 不祥物品生成器（`ominous_item_spawner`）、尖牙实体（`evoker_fangs`）。

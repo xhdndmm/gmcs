@@ -21,6 +21,8 @@ type frameEntity struct {
 	ItemID    int32
 	Facing    string
 	Direction byte
+	// Glow 表示发光物品展示框；实体类型与掉落物都不同于普通展示框。
+	Glow bool
 	// Rotation 是展示框内物品旋转（0–7，原版 ItemFrame rotation）。
 	Rotation int
 }
@@ -50,12 +52,16 @@ func (s *Server) framePackets(frame *frameEntity) [][]byte {
 	if frame == nil || s.itemFrameTypeID == 0 {
 		return nil
 	}
+	entityType := s.itemFrameTypeID
+	if frame.Glow && s.glowItemFrameTypeID != 0 {
+		entityType = s.glowItemFrameTypeID
+	}
 	itemData := item.Empty().AppendSlot(nil)
 	if frame.ItemID != 0 {
 		itemData = item.Stack{ItemID: frame.ItemID, Count: 1}.AppendSlot(nil)
 	}
 	return [][]byte{
-		protocol.EncodeAddEntity(frame.ID, frame.UUID, s.itemFrameTypeID,
+		protocol.EncodeAddEntity(frame.ID, frame.UUID, entityType,
 			frame.X, frame.Y, frame.Z, 0, 0, 0, 0, 0),
 		protocol.EncodeEntityMetadataItem(frame.ID, itemData),
 		protocol.EncodeEntityMetadataByte(frame.ID, protocol.EntityMetadataHangingDirectionIndex, frame.Direction),

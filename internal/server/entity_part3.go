@@ -292,6 +292,11 @@ func (s *Server) resolveMobRegistryIDs() {
 	} else {
 		slog.Warn("缺少物品展示框实体类型，末地船展示框将跳过")
 	}
+	if glowType, ok := staticLookup("minecraft:entity_type", "minecraft:glow_item_frame"); ok {
+		s.glowItemFrameTypeID = glowType
+	} else {
+		slog.Warn("缺少发光物品展示框实体类型，将回退为普通展示框")
+	}
 	if paintingType, ok := staticLookup("minecraft:entity_type", "minecraft:painting"); ok {
 		s.paintingTypeID = paintingType
 	} else {
