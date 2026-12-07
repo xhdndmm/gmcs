@@ -1634,7 +1634,9 @@ vancmp 参数：
 
 - [ ] 2 小时以上单玩家/多玩家在线，含跑图、爆炸、容器、战斗、天气
 - [ ] 反复重连 100 次，检查 goroutine、文件句柄、区块缓存、实体表是否回落
-- [ ] 自动保存与手动 `/save-all` 并发时的一致性
+- [~] 自动保存与手动 `/save-all` 并发时的一致性：新增
+      `TestSaveAllWorldsConcurrent`（8 个并发保存 + 20 帧 tick）；
+      各子系统锁与原子写路径已覆盖，race 检测依赖 Linux CI。
 - [ ] 强杀进程后重启：region sidecar、players.json、entities.json、
       structures 数据不损坏
 - [ ] 磁盘满/只读/压缩失败时的错误处理与可恢复性
