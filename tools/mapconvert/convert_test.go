@@ -87,6 +87,14 @@ func TestConversionRoundTripDirectories(t *testing.T) {
 	src := t.TempDir()
 	vanilla := t.TempDir()
 	back := t.TempDir()
+	// 区域文件句柄按目录缓存，Windows 上未释放时 t.TempDir 的 RemoveAll
+	// 会因文件仍被占用而失败；LoadChunk/SavePayloads 是包级缓存，
+	// 使用方（包括测试）负责在目录不再使用后释放。
+	t.Cleanup(func() {
+		world.ReleaseRegionHandlesUnder(src)
+		world.ReleaseRegionHandlesUnder(vanilla)
+		world.ReleaseRegionHandlesUnder(back)
+	})
 	chunk := world.NewChunkDim(0, 0, world.DimensionOverworld)
 	state, err := registry.BlockStateID("minecraft:stone")
 	if err != nil {

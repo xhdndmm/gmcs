@@ -268,18 +268,15 @@ func applyRegionJournal(path string, header []byte, finalSize int64, writes []re
 		return err
 	}
 	// 数据必须先落盘，再提交头部；旧头部在新头部提交前仍指向旧扇区。
+	// 日志在调用前已 fsync + rename 落盘，因此崩溃后的恢复由日志重放
+	// 保证：这里的中间 fsync 不是恢复正确性的必要条件，只保留提交后的
+	// 一次同步，把每个区域保存的 fsync 次数从 4 次降到 1 次。
 	for _, item := range writes {
 		if _, err := file.WriteAt(item.data, item.offset); err != nil {
 			return fail(err)
 		}
 	}
-	if err := file.Sync(); err != nil {
-		return fail(err)
-	}
 	if _, err := file.WriteAt(header, 0); err != nil {
-		return fail(err)
-	}
-	if err := file.Sync(); err != nil {
 		return fail(err)
 	}
 	if err := file.Truncate(finalSize); err != nil {

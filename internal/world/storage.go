@@ -466,7 +466,8 @@ func saveRegion(path string, payloads map[int][]byte) error {
 	if err := os.Remove(regionJournalPath(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("删除区域日志 %s: %w", path, err)
 	}
-	syncDir(path)
+	// 不在这里再同步目录：若删除目录项未持久化，崩溃后残留的日志重放
+	// 与已提交的区域内容完全一致（幂等），比日志删除后目录项回滚更安全。
 	dropRegion(path)
 	return nil
 }

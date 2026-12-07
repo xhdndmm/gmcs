@@ -136,6 +136,8 @@ func BenchmarkSaveChunkPayload(b *testing.B) {
 // BenchmarkLoadChunkPayload 衡量单区块磁盘加载 + v13 解码（不含生成）。
 func BenchmarkLoadChunkPayload(b *testing.B) {
 	dir := b.TempDir()
+	// 区域文件句柄按目录缓存；基准结束后释放，避免 Windows 临时目录清理失败。
+	b.Cleanup(func() { ReleaseRegionHandlesUnder(dir) })
 	chunk := FlatGenerator{}.GenerateChunk(0, 0)
 	if err := SavePayloads(dir, map[ChunkPos][]byte{{X: 0, Z: 0}: compressedPayload(b, chunk)}); err != nil {
 		b.Fatal(err)
