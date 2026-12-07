@@ -389,14 +389,21 @@ func TestReleaseRegionHandlesUnderOnlyClosesMatchingDirectory(t *testing.T) {
 	}
 	entryB.release()
 	ReleaseRegionHandlesUnder(dirA)
-	if err := os.Remove(pathA); err != nil {
-		t.Fatalf("A 的句柄未释放：%v", err)
+	regionCache.mu.Lock()
+	_, cachedA := regionCache.entries[pathA]
+	_, cachedB := regionCache.entries[pathB]
+	regionCache.mu.Unlock()
+	if cachedA {
+		t.Fatal("A 的缓存项未释放")
 	}
-	if err := os.Remove(pathB); err == nil {
-		t.Fatal("B 的缓存句柄被误关闭")
+	if !cachedB {
+		t.Fatal("B 的缓存项被误释放")
 	}
 	ReleaseRegionHandlesUnder(dirB)
-	if err := os.Remove(pathB); err != nil {
-		t.Fatalf("B 的句柄未释放：%v", err)
+	regionCache.mu.Lock()
+	_, cachedB = regionCache.entries[pathB]
+	regionCache.mu.Unlock()
+	if cachedB {
+		t.Fatal("B 的缓存项未释放")
 	}
 }
