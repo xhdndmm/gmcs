@@ -765,3 +765,33 @@ CFR 反编译 1.21.11 `FoliagePlacer.placeLeavesRow` 显示：非 doubleTrunk �
 无法用该窗口单独判断；需要“count=1、默认 oak、无装饰器、孤立树木”的
 参考世界做单树逐方块对拍后再决定。当前保留能降低官方参考残差的实现，
 不把“反编译看起来正确”当作已验证结论。
+
+### 10.6 孤立单树参考（count=1、无装饰器）
+
+用官方服务端生成 `count=1`、仅保留 `trees_birch_and_oak_leaf_litter`、
+树配置去掉装饰器的参考世界；gmcs 侧用临时 `-feature-count 1` + 跳过装饰器，
+比较区块 (6,37)/(6,38) 的孤立 oak（(105,599)、(106,612)）：
+
+```text
+树位置/高度：完全一致
+原木+树叶：positive-only 角点 → 17 个差异
+         四角 abs(dx)/abs(dz) → 0 个差异
+```
+
+因此 `BlobFoliagePlacer` 的四个角确实都应参与 `nextInt(2)`，当前保留的
+positive-only 是**已知偏差**。但把四角实现放回完整森林参考后，残差从
+`8,216` 升到 `8,314`，说明装饰器/后续候选的随机流仍有别的差异，不能只
+改这一处。完整参考仍以 8,216 为准，四角实现待装饰器对齐后重新启用。
+
+进一步用带装饰器的 count=1 参考（区块 6,37/6,38）：
+
+```text
+原木+树叶：0 差异（树本身一致）
+leaf_litter：54-55 差异（位置不同，数量接近）
+bee_nest：0 差异
+```
+
+官方 1.21.11 的 oak/birch 配置各有**两个** `place_on_ground` 装饰器
+（tries=96 radius=4 height=2；tries=150 radius=2 height=2），gmcs 解析
+数量和参数正确，但 leaf_litter 位置仍不一致，下一步应单独对拍
+`PlaceOnGroundDecorator` 的 ground/target/heightmap 三条件与随机流。

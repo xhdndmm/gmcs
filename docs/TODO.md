@@ -1723,8 +1723,10 @@ vancmp 参数：
       单独替换 `treeFits` 为 isFree 会使森林残差 8,349→8,363、(7,36) 原木
       32→36，已回退；必须与候选位置/树干几何一起修正（WORLDGEN_AUDIT 10.3）。
       2026-12-07 已让树/装饰器读取 3×3 邻域，森林 8,349→8,216；(7,36)
-      原木仍 32（WORLDGEN_AUDIT 10.4）。BlobFoliage 四角随机数实验会把
-      残差升到 8,314，已回退；需要孤立单树参考再判定（10.5）。
+      原木仍 32（WORLDGEN_AUDIT 10.4）。孤立单树 count=1 参考证明
+      BlobFoliage 四角都消耗 nextInt(2)（positive-only 差 17、四角差 0），
+      但四角放回完整森林会升到 8,314，说明仍需先对齐 leaf_litter 装饰器
+      随机流（10.6）；当前保留 8,216 的 positive-only 作为已知偏差。
 - [ ] 跨区块树冠冲突顺序与 region feature 合并顺序对齐原版
 - [ ] `place_on_ground`、`attached_to_leaves`、`alter_ground`、`beehive`、
       `pale_moss`、`creaking_heart` 装饰器逐项对拍
