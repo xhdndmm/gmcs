@@ -215,9 +215,15 @@ func TestSeagrassFeaturePlacesPlant(t *testing.T) {
 	}
 	random := newWorldgenRandom()
 	random.setSeed(999)
-	router.placeSeagrass(chunk, random.legacyRandom, seagrassConfiguration{probability: 1}, 8, 51, 8)
-	if block := chunk.BlockAt(8, 51, 8); block.Name != "minecraft:tall_seagrass" && block.Name != "minecraft:seagrass" {
-		t.Fatalf("海草没有放置，实际为 %s", block.Name)
+	router.placeSeagrass(chunk, nil, random.legacyRandom, seagrassConfiguration{probability: 1}, 8, 51, 8)
+	found := false
+	chunk.ForEachBlock(func(_, _, _ int, block SurfaceBlock) {
+		if block.Name == "minecraft:tall_seagrass" || block.Name == "minecraft:seagrass" {
+			found = true
+		}
+	})
+	if !found {
+		t.Fatal("海草没有放置")
 	}
 }
 

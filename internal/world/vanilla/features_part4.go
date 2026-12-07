@@ -81,23 +81,45 @@ func (r *Router) placeLake(chunk *GeneratedChunk, random *legacyRandom, configur
 	}
 }
 
-func (r *Router) placeSeagrass(chunk *GeneratedChunk, random *legacyRandom, configuration seagrassConfiguration, x, y, z int) {
-	if !chunk.InRange(x, y, z) || chunk.BlockAt(x, y, z).Name != "minecraft:water" {
+func (r *Router) placeSeagrass(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration seagrassConfiguration, x, y, z int) {
+	// SeagrassFeature.place：先无条件消费四次 nextInt(8) 得到 x/z 偏移
+	// （x 两次、z 两次），再在偏移列重新取 OCEAN_FLOOR 高度。概率使用
+	// nextDouble（不是 nextFloat），否则一次调用只消费一个随机数，后续
+	// 地物的随机流会整体错位。
+	px := x + random.nextIntBounded(8) - random.nextIntBounded(8)
+	pz := z + random.nextIntBounded(8) - random.nextIntBounded(8)
+	if world == nil {
+		world = r.newFeatureWorld(chunk)
+	}
+	if !world.InRange(px, chunk.MinY, pz) {
 		return
 	}
-	below := chunk.BlockAt(x, y-1, z)
-	if below.IsAir() || below.HasFluid() {
+	py := world.OceanFloorHeight(px, pz) + 1
+	if world.BlockAt(px, py, pz).Name != "minecraft:water" {
 		return
 	}
-	tall := random.nextFloat() < configuration.probability
-	if tall && chunk.InRange(x, y+1, z) && chunk.BlockAt(x, y+1, z).Name == "minecraft:water" {
-		chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:tall_seagrass", Properties: map[string]string{"half": "lower"}})
-		chunk.SetBlock(x, y+1, z, SurfaceBlock{Name: "minecraft:tall_seagrass", Properties: map[string]string{"half": "upper"}})
+	below := world.BlockAt(px, py-1, pz)
+	if below.IsAir() || below.HasFluid() || below.Name == "minecraft:magma_block" {
 		return
 	}
-	chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:seagrass"})
+	switch below.Name {
+	case "minecraft:seagrass", "minecraft:tall_seagrass", "minecraft:kelp",
+		"minecraft:kelp_plant", "minecraft:sea_pickle":
+		// SeagrassBlock.mayPlaceOn 要求下方是结实的完整面；水生植物
+		// 不是有效支撑，否则同一次 count 会在植物上叠出海草。
+		return
+	}
+	tall := random.nextDouble() < float64(configuration.probability)
+	if tall {
+		if world.BlockAt(px, py+1, pz).Name != "minecraft:water" {
+			return
+		}
+		world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:tall_seagrass", Properties: map[string]string{"half": "lower"}})
+		world.SetBlock(px, py+1, pz, SurfaceBlock{Name: "minecraft:tall_seagrass", Properties: map[string]string{"half": "upper"}})
+		return
+	}
+	world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:seagrass"})
 }
-
 func (r *Router) placeSpring(chunk *GeneratedChunk, spring springConfiguration, x, y, z int) {
 	if !chunk.InRange(x, y, z) {
 		return
@@ -268,7 +290,7 @@ func (r *Router) placePlacedAt(chunk *GeneratedChunk, world *featureWorld, rando
 	case placed.spring != nil:
 		r.placeSpring(chunk, *placed.spring, position.x, position.y, position.z)
 	case placed.seagrass != nil:
-		r.placeSeagrass(chunk, random, *placed.seagrass, position.x, position.y, position.z)
+		r.placeSeagrass(chunk, world, random, *placed.seagrass, position.x, position.y, position.z)
 	case placed.lake != nil:
 		r.placeLake(chunk, random, *placed.lake, position.x, position.y, position.z)
 	}
@@ -480,7 +502,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, random *legacyRandom, re
 		case placed.spring != nil:
 			r.placeSpring(chunk, *placed.spring, x, y, z)
 		case placed.seagrass != nil:
-			r.placeSeagrass(chunk, random, *placed.seagrass, x, y, z)
+			r.placeSeagrass(chunk, world, random, *placed.seagrass, x, y, z)
 		case placed.lake != nil:
 			r.placeLake(chunk, random, *placed.lake, x, y, z)
 		case placed.vegetation != nil:
@@ -628,7 +650,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, random *legacyRandom, re
 		case placed.spring != nil:
 			r.placeSpring(chunk, *placed.spring, position.x, position.y, position.z)
 		case placed.seagrass != nil:
-			r.placeSeagrass(chunk, random, *placed.seagrass, position.x, position.y, position.z)
+			r.placeSeagrass(chunk, world, random, *placed.seagrass, position.x, position.y, position.z)
 		case placed.lake != nil:
 			r.placeLake(chunk, random, *placed.lake, position.x, position.y, position.z)
 		case placed.vegetation != nil:

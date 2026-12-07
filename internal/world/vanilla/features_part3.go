@@ -10,7 +10,6 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"sync"
 
 	"gmcs/internal/registry"
 )
@@ -203,6 +202,9 @@ type featureChunkView interface {
 type featureWorld struct {
 	router *Router
 	source *GeneratedChunk
+	// overlay 记录地物写入邻区块 3×3 范围的方块。WorldGenRegion 的写入
+	// 对后续同批地物可见；邻区块基础地形本身不能修改，只用 overlay 覆盖读取。
+	overlay map[[3]int]SurfaceBlock
 	// chunks 是中心区块 3×3 邻域的固定槽位（dx/dz 各 -1..1）。
 	// 地物高度/海洋底面查询非常频繁，用数组避免每次 hash map 查找。
 	// 邻域快照使用紧凑 baseChunk；中心区块仍使用可修改的 GeneratedChunk。
@@ -213,9 +215,12 @@ type featureWorld struct {
 }
 
 func (r *Router) newFeatureWorld(source *GeneratedChunk) *featureWorld {
-	world := &featureWorld{router: r, source: source}
+	world := &featureWorld{router: r, source: source, overlay: make(map[[3]int]SurfaceBlock)}
 	world.chunks[1][1] = source
-	world.oceans[1][1] = source.OceanFloorHeights()
+	// 高度图在整个地物阶段保持地物前快照；海草/海带写入不能反过来
+	// 抬高 OCEAN_FLOOR，否则 count 会在同一列叠出多层植物。
+	baseOceans := *source.OceanFloorHeights()
+	world.oceans[1][1] = &baseOceans
 	return world
 }
 
@@ -270,6 +275,9 @@ func (w *featureWorld) BlockAt(x, y, z int) SurfaceBlock {
 	if chunk == nil {
 		return SurfaceBlock{Name: "minecraft:air"}
 	}
+	if block, ok := w.overlay[[3]int{x, y, z}]; ok {
+		return block
+	}
 	return chunk.BlockAt(x, y, z)
 }
 
@@ -277,7 +285,11 @@ func (w *featureWorld) SetBlock(x, y, z int, block SurfaceBlock) {
 	if !w.InRange(x, y, z) {
 		return
 	}
-	// 越界位置由 source.SetBlock 写入 capture，不修改邻区块基础地形。
+	// 越界位置由 source.SetBlock 写入 capture，不修改邻区块基础地形；
+	// overlay 让同一地物后续读取看到刚才的写入。
+	if !w.source.InRange(x, y, z) {
+		w.overlay[[3]int{x, y, z}] = block
+	}
 	w.source.SetBlock(x, y, z, block)
 }
 
@@ -501,7 +513,7 @@ func (r *Router) placePlacedFeatureAt(chunk *GeneratedChunk, world *featureWorld
 	case placed.spring != nil:
 		r.placeSpring(chunk, *placed.spring, position.x, position.y, position.z)
 	case placed.seagrass != nil:
-		r.placeSeagrass(chunk, random, *placed.seagrass, position.x, position.y, position.z)
+		r.placeSeagrass(chunk, world, random, *placed.seagrass, position.x, position.y, position.z)
 	case placed.lake != nil:
 		r.placeLake(chunk, random, *placed.lake, position.x, position.y, position.z)
 	case placed.vegetation != nil:
@@ -553,16 +565,14 @@ func countOnEveryLayerY(chunk *GeneratedChunk, x, z, layer int) int {
 	return math.MinInt
 }
 
-var featureNoiseOnce = sync.OnceValue(func() *NormalNoise {
-	return NewNormalNoise(NewXoroshiro(0), -4, []float64{1})
-})
-
 func noiseBasedCount(x, y, z int, modifier placementModifier) int {
 	if modifier.noiseFactor == 0 {
 		return 0
 	}
-	value := featureNoiseOnce().Value(float64(x)/modifier.noiseFactor, float64(y)/modifier.noiseFactor, float64(z)/modifier.noiseFactor)
-	count := int(math.Round((value + modifier.noiseOffset) * float64(modifier.noiseToCountRatio)))
+	// 原版使用 Biome.BIOME_INFO_NOISE（PerlinSimplexNoise，seed 2345）的
+	// 二维取值，坐标是 x/z；不是按 y 采样的 NormalNoise。
+	value := biomeInfoNoise.Value(float64(x)/modifier.noiseFactor, float64(z)/modifier.noiseFactor, false)
+	count := int(math.Ceil((value + modifier.noiseOffset) * float64(modifier.noiseToCountRatio)))
 	if count < 0 {
 		return 0
 	}
@@ -570,8 +580,8 @@ func noiseBasedCount(x, y, z int, modifier placementModifier) int {
 }
 
 func noiseThresholdCount(x, z int, modifier placementModifier) int {
-	// NoiseThresholdCountPlacement 的噪声因子固定为 80。
-	value := featureNoiseOnce().Value(float64(x)/80, 0, float64(z)/80)
+	// NoiseThresholdCountPlacement 同样使用 BIOME_INFO_NOISE，噪声因子固定为 80。
+	value := biomeInfoNoise.Value(float64(x)/80, float64(z)/80, false)
 	if value < modifier.noiseLevel {
 		return modifier.belowNoise
 	}
@@ -646,7 +656,9 @@ func heightmapOceanFloorSolid(block SurfaceBlock) bool {
 		"minecraft:wildflowers", "minecraft:sunflower", "minecraft:lilac",
 		"minecraft:rose_bush", "minecraft:peony", "minecraft:leaf_litter",
 		"minecraft:vine", "minecraft:glow_lichen", "minecraft:snow",
-		"minecraft:sugar_cane", "minecraft:wheat", "minecraft:carrots",
+		"minecraft:sugar_cane", "minecraft:seagrass", "minecraft:tall_seagrass",
+		"minecraft:kelp", "minecraft:kelp_plant", "minecraft:sea_pickle",
+		"minecraft:wheat", "minecraft:carrots",
 		"minecraft:potatoes", "minecraft:beetroots", "minecraft:melon_stem",
 		"minecraft:pumpkin_stem", "minecraft:torch", "minecraft:wall_torch":
 		return false
@@ -813,27 +825,31 @@ func (r *Router) placeMultiface(chunk *GeneratedChunk, random *legacyRandom, con
 }
 
 func (r *Router) placeKelp(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
-	if !chunk.InRange(x, y, z) || chunk.BlockAt(x, y, z).Name != "minecraft:water" {
-		return
-	}
-	below := chunk.BlockAt(x, y-1, z)
-	if below.IsAir() || below.HasFluid() {
+	// KelpFeature.place：先看 OCEAN_FLOOR 处是否为水；不是水时不消耗随机数。
+	// 是水才采样 1..10，并循环 offset=0..height（含 height）。条件要求当前格
+	// 和上方格都是水；offset==height 放 age 20..23 的海带顶，否则 kelp_plant。
+	// 水柱中途结束则把上一格改成海带顶。
+	posY := chunkHeightmap(chunk, x, z, "OCEAN_FLOOR_WG") + 1
+	if !chunk.InRange(x, posY, z) || chunk.BlockAt(x, posY, z).Name != "minecraft:water" {
 		return
 	}
 	height := random.nextIntBounded(10) + 1
-	for offset := 0; offset < height; offset++ {
-		posY := y + offset
-		if !chunk.InRange(x, posY, z) || chunk.BlockAt(x, posY, z).Name != "minecraft:water" {
+	for offset := 0; offset <= height; offset++ {
+		current := chunk.BlockAt(x, posY, z)
+		above := chunk.BlockAt(x, posY+1, z)
+		if chunk.InRange(x, posY, z) && current.Name == "minecraft:water" && above.Name == "minecraft:water" {
+			if offset == height {
+				chunk.SetBlock(x, posY, z, SurfaceBlock{Name: "minecraft:kelp", Properties: map[string]string{"age": fmt.Sprintf("%d", 20+random.nextIntBounded(4))}})
+			} else {
+				chunk.SetBlock(x, posY, z, SurfaceBlock{Name: "minecraft:kelp_plant"})
+			}
+		} else if offset > 0 {
+			chunk.SetBlock(x, posY-1, z, SurfaceBlock{Name: "minecraft:kelp", Properties: map[string]string{"age": fmt.Sprintf("%d", 20+random.nextIntBounded(4))}})
 			break
 		}
-		if offset == height-1 {
-			chunk.SetBlock(x, posY, z, SurfaceBlock{Name: "minecraft:kelp", Properties: map[string]string{"age": fmt.Sprintf("%d", random.nextIntBounded(26))}})
-		} else {
-			chunk.SetBlock(x, posY, z, SurfaceBlock{Name: "minecraft:kelp_plant"})
-		}
+		posY++
 	}
 }
-
 func (r *Router) placeBamboo(chunk *GeneratedChunk, random *legacyRandom, configuration bambooConfiguration, x, y, z int) {
 	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {
 		return
