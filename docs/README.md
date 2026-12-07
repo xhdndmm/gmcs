@@ -803,6 +803,7 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 | [worldgen-features-notes.md](worldgen-features-notes.md) | 地物逐方块对拍记录 |
 | [PACKET_ORACLE.md](PACKET_ORACLE.md) | Clientbound 包覆盖清单与 oracle 运行方式 |
 | [DOCS_CHECKLIST.md](DOCS_CHECKLIST.md) | 发布/PR 前的文档一致性检查清单 |
+| [UPGRADE.md](UPGRADE.md) | 升级 Minecraft 版本时的协议/数据/存档检查清单 |
 
 ## 许可证
 [MIT License](../LICENSE)

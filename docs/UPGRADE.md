@@ -1,0 +1,61 @@
+# Minecraft 版本升级清单
+
+gmcs 当前目标版本见 `docs/README.md`（1.21.11，协议 774）。升级到新的
+Java Edition 版本时按以下顺序执行；任何一步失败都应停止，不要只改协议号。
+
+## 1. 版本与协议常量
+
+- [ ] 更新 `internal/protocol` 的协议版本常量与 `README`/`TODO` 顶部版本。
+- [ ] 检查 Login/Configuration/Play 的 packet ID 表（`internal/protocol/*.go`、
+      `internal/server/session_part3.go` 的分派）。
+- [ ] 跑 `scripts/oracle-check.sh`，用新版官方服务端重新生成/对比包布局。
+- [ ] 更新 `docs/PACKET_ORACLE.md` 的覆盖清单与版本说明。
+
+## 2. 数据生成（必须重新生成，不能只改协议号）
+
+```bash
+# 官方服务端 data generator（版本对应）
+java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports
+# 生成注册表/方块状态/物品组件/配方
+
+go run ./tools/genregistries -reports <reports目录>
+# 生成世界生成数据（噪声设置/密度函数/群系/地物/结构/战利品）
+
+go run ./tools/genworldgen -jar server.jar -out internal/world/vanilla/data/worldgen.json.gz
+# 结构模板与结构数据包
+
+go run ./tools/genstructures -jar server.jar -out internal/world/vanilla/data/structures.tar.gz
+```
+
+- [ ] 检查生成器是否有未知节点/缺失引用并 fail-fast，不能静默跳过。
+- [ ] 更新 `registry` 的计数器测试（方块/状态/实体/维度/配方数量）。
+- [ ] 重新生成 `internal/registry/light_generated.go` 与方块碰撞/硬度表。
+- [ ] 检查数据包 `pack_format`（当前 94）与 `min_format/max_format`。
+
+## 3. 协议与客户端兼容
+
+- [ ] 用 `tools/vandump` 对官方服务端抓包，核对新增/变更包。
+- [ ] 检查 NBT/Slot/Entity Metadata/Chunk Paletted Container 的格式变化。
+- [ ] 更新 `internal/protocol/oracle` 的期望负载测试。
+- [ ] 资源包/注册表包（Configuration 阶段）大小与顺序在新版客户端可用。
+
+## 4. 世界生成与存档
+
+- [ ] 用官方服务端生成参考世界，按 `docs/WORLDGEN_AUDIT.md` 的方法复跑
+      纯地形、cave、地物、结构；记录残差与命令。
+- [ ] 检查区块负载版本（`internal/world/storage.go` 的 v18）是否能读取旧档；
+      需要时增加迁移版本并更新 `tools/mapconvert`。
+- [ ] 检查 `level.dat`/玩家数据/结构起点/实体存档字段变化。
+- [ ] 升级后旧世界边界、生物群系、光照与方块状态 ID 不得静默错位。
+
+## 5. 测试与文档
+
+```bash
+scripts/test.sh              # gofmt/build/vet/unit/docs links
+go test -race ./...          # Linux CI
+scripts/bench-baseline.sh    # 需要时更新性能基线
+```
+
+- [ ] 更新 README 功能表、TODO 版本/快照、PERFORMANCE 基准环境与数字。
+- [ ] 更新 `docs/DOCS_CHECKLIST.md` 中引用的参考世界/协议版本。
+- [ ] 在 REVIEW/提交说明中记录未验证项（客户端视觉效果、长时 soak）。
