@@ -2614,3 +2614,28 @@ GOMEMLIMIT=400MiB go test ./internal/world -run '^$' \
 同时 `ChunkSampler.Density` 对最终密度为 `minecraft:interpolated` 的区块
 直接复用预计算 lattice，避免逐方块再次经过求值器节点分派；结果仍与
 `K` 点采样一致（`TestChunkSamplerMatchesPointwise`）。
+
+## 3.68 世界生成 legacy/模糊群系修正的基准代价（2026-12-07）
+
+本批为兼容性修正了 legacy 维度随机流、MultiNoise 平方 fitness、SurfaceSystem
+模糊群系与末地黑曜石柱。它们不在区块生成的密度热点上，但模糊群系会在
+表面规则中增加 `BiomeManager` 的 8 角点距离计算。使用同一台 i7-12700F、
+Go 1.27.4，HEAD 与修正后代码在同一 worktree 中分别运行：
+
+```bash
+go test ./internal/world/vanilla -run '^$' \
+  -bench 'BenchmarkGenerateBaseChunk$|BenchmarkGenerateChunkWarm$' \
+  -benchmem -benchtime=1s -count=5
+```
+
+| Benchmark | 修正前 | 修正后 | 变化 |
+| --- | ---: | ---: | ---: |
+| `BenchmarkGenerateBaseChunk` | 18.90 ms/op | 20.20 ms/op | +6.9% |
+| `BenchmarkGenerateChunkWarm` | 23.90 ms/op | 24.53 ms/op | +2.6% |
+| 分配（BaseChunk） | 544 allocs/op | 570 allocs/op | 约 +26 allocs/op |
+
+这是**正确性代价**，不是优化结论：修正前下界基础地形 8×8 残差为
+`251,384 / 2,097,152`（更早版本更高），修正后为 0；末地完整生成从
+`8,269 / 2,097,152` 降到 0（黑曜石柱修正后）。后续可将模糊群系的结果
+按 quart 角点缓存、或把表面规则的 biome 查询移到规则树真正需要的位置，
+但必须有逐方块参考与 benchmark 同时证明不改变结果。

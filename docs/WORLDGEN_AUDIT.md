@@ -424,3 +424,97 @@ air -> obsidian                 1,280
 
 结论：三维差异不是单一结构问题，主世界主要是地物顺序/跨区块写入；
 下界是地形密度和表面系统；末地是 island density 与平台结构。
+
+## 11. 2026-12-07 legacy 随机流与下界/末地基础地形复跑
+
+本轮使用官方 1.21.11 服务端现场生成参考世界，种子 `4321`，窗口
+`0..7 × 0..7`（8×8 区块）。参考世界使用 datapack 清空全部群系的
+`features` / `carvers` 与全部 structure_set 的 structures；下界、末地
+分别用 `/execute in <dimension> run forceload add 0 0 127 127` 生成。
+
+命令：
+
+```bash
+# 下界基础地形（无地物/雕刻器/结构）
+go run ./tools/vancmp \
+  -mca /tmp/ref/clean/DIM-1/region/r.0.0.mca -dimension nether \
+  -seed 4321 -limit 64 -cx-min 0 -cx-max 7 -cz-min 0 -cz-max 7 \
+  -features=false -carvers=false -structures=false
+
+# 末地基础地形（无地物/结构）
+go run ./tools/vancmp \
+  -mca /tmp/ref/clean/DIM1/region/r.0.0.mca -dimension end \
+  -seed 4321 -limit 64 -cx-min 0 -cx-max 7 -cz-min 0 -cz-max 7 \
+  -features=false -structures=false
+
+# 主世界密度探针（关闭含水层/表面规则/矿脉，默认方块石头、流体空气）
+go run ./tools/vancmp \
+  -mca /tmp/ref/probew/region/r.0.0.mca -dimension overworld \
+  -seed 4321 -limit 64 -cx-min 0 -cx-max 7 -cz-min 0 -cz-max 7 \
+  -density -features=false -carvers=false -structures=false -ore-veins=false
+```
+
+结果：
+
+| 项目 | 残差 |
+| --- | ---: |
+| 主世界密度符号（8×8，探针） | 0 / 6,291,456 |
+| 下界基础地形（8×8，含水层/表面规则） | 0 / 2,097,152 |
+| 末地基础地形（8×8） | 0 / 2,097,152 |
+| 主世界基础地形（8×8，含含水层与矿脉） | 5,195 / 6,291,456 |
+| 末地完整地物+结构（8×8，官方参考） | 0 / 2,097,152 |
+| 下界完整地物+结构（8×8，官方参考） | 681,776 / 2,097,152 |
+| 主世界完整地物+结构（8×8，官方参考） | 37,332 / 6,291,456 |
+
+主世界基础地形剩余 5,195 全部集中在含水层的 air/water/deepslate 边界；
+密度符号与官方 0 差异，说明不是密度或表面规则，而是 `NoiseBasedAquifer`
+的少数格点/压力选择仍有差异。下界完整残差拆分为：
+
+```text
+仅结构（清空地物/雕刻器）: 69,188 / 2,097,152
+仅地物（清空结构）:        634,628 / 2,097,152
+```
+
+## 12. 本轮修正
+
+- **legacy 维度 old_blended_noise**：`RandomState$NoiseWiringHelper` 对
+  `legacy_random_source=true` 使用 `new LegacyRandomSource(seed)`（不是
+  `fromHashOf("terrain")`），三棵 PerlinNoise 顺序消费随机源。末地此前
+  错误使用 positional 流，是 128×128 末地残差的主要来源之一。
+- **ImprovedNoise.noiseWithYScale**：插值系数使用**未抹平**的本地 y，
+  只有梯度偏移使用 `y - smear`；此前误改为 `fade(y-smear)`。
+- **下界 temperature/vegetation**：使用硬编码 `firstOctave=-7`、
+  `amplitudes=[1,1]` 与 `LegacyRandomSource(seed+0/1)`，不再使用
+  `minecraft:temperature` / `minecraft:vegetation` 注册参数。
+- **legacy SHIFT 噪声**：`minecraft:offset` 在 legacy 维度被替换为零噪声；
+  此前使用真实 offset 噪声，导致下界 climate 目标偏移，群系边界错误。
+- **EndIslandDensityFunction**：按世界种子构造
+  `LegacyRandomSource(seed) + consumeCount(17292)`，并修正
+  `abs(nx)*3439 + abs(nz)*147` 的取模与 float 精度。
+- **MultiNoise fitness**：原版是各维距离的平方和再加 offset 平方，
+  不是线性距离和；同时修正 k-d 树下界与 `section` 中心群系采样。
+- **SurfaceSystem 模糊群系**：地表规则使用 `BiomeManager.getBiome`
+  （SHA-256 fuzzy offset + 8 角点抖动），而不是直接使用 quart 网格。
+- **below_top 锚点**：解析为 `minY + height - 1 - belowTop`；此前少减 1，
+  导致下界基岩顶随机层整体缺失。
+- **OreVeinifier 随机工厂**：使用
+  `fromHashOf("minecraft:ore").forkPositional()`，不是主位置工厂。
+- **末地黑曜石柱**：`end_spike` 的空 `spikes` 配置回退到
+  `SpikeFeature.getSpikesForLevel`（LegacyRandomSource 洗牌 0..9），
+  不再在每个区块原点造 10 格柱子；补齐柱顶基岩/火与铁栏笼。
+
+验证测试：
+
+```text
+TestBlendedNoiseLegacyOfficialValues
+TestNormalNoiseLegacyNetherOfficialValues
+TestLegacyShiftNoiseIsZero
+TestNetherBiomeOfficialRawAndFuzzy
+TestEndIslandsOfficialSeedValues
+TestEndSpikesOfficialSeedLayout
+TestEndSpikePlacementWritesPillarTop
+TestGeneratedRegistryCountsMatchOfficialReports
+```
+
+注意：下界完整地物/结构与主世界完整地物/结构仍未对齐；以上“0”只指
+对应命令与清空条件，不代表所有群系、结构、客户端视觉已经完成。
