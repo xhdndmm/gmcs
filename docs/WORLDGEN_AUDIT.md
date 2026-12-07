@@ -661,3 +661,34 @@ r.0.0    0 / 1,572,864
 其中 5 棵位置/高度一致），因此剩余差异至少包含树干高度/空间校验或 selector
 分支，而不是仅由 place_on_ground/beehive 装饰器造成。该实验没有产生足以
 安全修改生产算法的结论，代码已回退，仅保留本记录。
+
+### 10.2 树随机流顺序审计（2026-12-07）
+
+用 CFR 反编译 1.21.11 `TreeFeature.place` 确认顺序：
+
+```text
+trunkPlacer.getTreeHeight(random)
+foliagePlacer.foliageHeight(random, height, config)
+foliagePlacer.foliageRadius(random, height - foliageHeight)
+getMaxFreeTreeHeight(...)
+trunkPlacer.placeTrunk(...)      // 可能继续消费 random
+for each attachment:
+    foliagePlacer.createFoliage(...)  // 每个 attachment 单独采样 offset
+```
+
+据此修正：
+
+- 直树干（straight_trunk_placer + blob/spruce/pine）的
+  foliageHeight/foliageRadius 改到 placeTrunk 之前；offset 仍在树干后。
+- fancy 树的 offset 改为每个 attachment 单独采样；此前多个挂点共用一次。
+
+森林参考残差未变化（`8,349 / 1,572,864`，区块 (7,36) 原木
+`32 / 98,304`）：橡木/白桦的 radius/height/offset provider 都是常量，
+移动顺序不改变随机流。剩余差异仍指向树木空间校验（`TrunkPlacer.isFree`
+= REPLACEABLE_BY_TREES 或 DIRT 标签，且默认拒绝 vines）、复杂树
+（暗橡/巨树/巨型丛林/弯曲/樱花/金合欢）仍在 placeTrunk 前采样 offset，
+以及候选位置/selector 分支。
+
+下一步应按 placer 逐个把 offset 采样移到 `createFoliage` 的每个挂点，
+并把 `treeFits` 替换为 `getMaxFreeTreeHeight` 的精确 `isFree + vine`
+语义；每改一类树必须用完整群系地物（不要用 feature-filter）复跑残差。

@@ -1705,7 +1705,10 @@ vancmp 参数：
       尚未降低总残差，剩余主要是跨区块 feature 合并顺序与树木成功位置；
       不宣称 fancy oak 已对齐。
 - [ ] 复杂树（dark oak、giant、mega jungle、cherry、bending）单树对拍
-- [ ] 树木成功放置位置与随机数消费顺序对拍
+- [ ] 树木成功放置位置与随机数消费顺序对拍：已按反编译修正直树干
+      foliageHeight/radius 与 fancy offset 顺序（残差未变，providers 为常量）；
+      暗橡/巨树/巨型丛林/弯曲/樱花/金合欢仍在 placeTrunk 前采样 offset，
+      `treeFits` 仍用 air/leaves 而非原版 `isFree + vine` 语义，需逐类修正。
 - [ ] 跨区块树冠冲突顺序与 region feature 合并顺序对齐原版
 - [ ] `place_on_ground`、`attached_to_leaves`、`alter_ground`、`beehive`、
       `pale_moss`、`creaking_heart` 装饰器逐项对拍
