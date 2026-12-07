@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"gmcs/internal/world"
 )
 
 // 主世界级别状态持久化（gmcs 自定义 level.json，不是原版 level.dat）。
@@ -47,6 +49,16 @@ type levelState struct {
 	BorderDamageBuffer *float64 `json:"border_damage_buffer,omitempty"`
 	BorderWarnBlocks   *int32   `json:"border_warning_blocks,omitempty"`
 	BorderWarnTime     *int32   `json:"border_warning_time,omitempty"`
+	// Spawns 是 /setworldspawn 设置的各维度出生点（缺省时按地形搜索）。
+	Spawns []levelSpawn `json:"spawns,omitempty"`
+}
+
+// levelSpawn 是一个维度的持久化出生点。
+type levelSpawn struct {
+	Dimension string  `json:"dimension"`
+	X         float64 `json:"x"`
+	Y         float64 `json:"y"`
+	Z         float64 `json:"z"`
 }
 
 // levelSaveMu 串行化 level.json 的写入（自动保存 goroutine 与关闭路径并发）。
@@ -142,6 +154,21 @@ func (s *Server) loadLevelState() error {
 		s.borderWarningTime = *state.BorderWarnTime
 		s.borderMu.Unlock()
 	}
+	for _, stored := range state.Spawns {
+		dim, ok := world.ParseDimension(stored.Dimension)
+		if !ok || !finiteFloat(stored.X) || !finiteFloat(stored.Y) || !finiteFloat(stored.Z) {
+			slog.Warn("跳过无效的世界出生点", "dimension", stored.Dimension)
+			continue
+		}
+		s.spawnMu.Lock()
+		s.worldMu.Lock()
+		if s.spawns == nil {
+			s.spawns = make(map[world.Dimension]spawnPoint)
+		}
+		s.spawns[dim] = spawnPoint{x: stored.X, y: stored.Y, z: stored.Z}
+		s.worldMu.Unlock()
+		s.spawnMu.Unlock()
+	}
 	if err := s.rules.load(state.GameRules); err != nil {
 		return fmt.Errorf("恢复游戏规则：%w", err)
 	}
@@ -167,10 +194,19 @@ func (s *Server) saveLevelState() error {
 	s.borderMu.RLock()
 	borderWarnBlocks, borderWarnTime := s.borderWarningBlocks, s.borderWarningTime
 	s.borderMu.RUnlock()
+	s.spawnMu.Lock()
+	s.worldMu.Lock()
+	spawns := make([]levelSpawn, 0, len(s.spawns))
+	for dim, point := range s.spawns {
+		spawns = append(spawns, levelSpawn{Dimension: dim.Name(), X: point.x, Y: point.y, Z: point.z})
+	}
+	s.worldMu.Unlock()
+	s.spawnMu.Unlock()
 	state := levelState{WorldSeed: s.config.WorldSeed, WorldAge: s.worldAge.Load(), GameRules: s.rules.raw(), Difficulty: &difficulty,
 		BorderCenterX: &borderX, BorderCenterZ: &borderZ, BorderSize: &borderSize,
 		BorderDamageAmount: &borderAmount, BorderDamageBuffer: &borderBuffer,
-		BorderWarnBlocks: &borderWarnBlocks, BorderWarnTime: &borderWarnTime}
+		BorderWarnBlocks: &borderWarnBlocks, BorderWarnTime: &borderWarnTime,
+		Spawns: spawns}
 	s.weatherMu.Lock()
 	state.Raining = s.weather.raining
 	state.Thundering = s.weather.thundering

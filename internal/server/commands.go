@@ -50,6 +50,7 @@ var commands = []commandSpec{
 	{Name: "list"},
 	{Name: "spawn"},
 	{Name: "spawnpoint", ArgName: "[player] [x y z]", Level: 2, Node: "gmcs.command.spawnpoint"},
+	{Name: "setworldspawn", ArgName: "[x y z]", Level: 2, Node: "gmcs.command.setworldspawn"},
 	{Name: "seed", Level: 2, Node: "gmcs.command.seed"},
 	{Name: "say", ArgName: "message", Level: 2, Node: "gmcs.command.say"},
 	{Name: "me", ArgName: "action"},
@@ -284,6 +285,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		player.teleportToSpawn()
 	case "spawnpoint":
 		s.executeSpawnpointCommand(executor, player, source, fields[1:])
+	case "setworldspawn":
+		s.executeSetWorldSpawnCommand(player, source, fields[1:])
 	case "gamemode":
 		args := strings.Fields(strings.ToLower(argument))
 		if len(args) < 1 || len(args) > 2 {
