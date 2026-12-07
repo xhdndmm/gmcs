@@ -704,11 +704,13 @@ func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state in
 	s.broadcastBlockUpdateNoLight(dim, x, y, z, state)
 	s.broadcastLightUpdatesAround(dim, x, z)
 	s.chunkSendMu.Unlock()
-	// 任何方块变为空气都可能让上方的重力方块失去支撑（爆炸、活塞、
+	// 任何方块变为空气都可能让上方依附方块失去支撑（爆炸、活塞、
 	// 流体等路径不经过玩家破坏入口）。
 	if state == int32(world.AirBlock) {
 		if w := s.worldFor(dim); w != nil {
 			s.tryStartFallingAt(w, dim, x, y+1, z)
+			// 地面火把需要下方顶面支撑；失去支撑时立即移除并掉落。
+			s.dropUnsupportedFloorTorches(dim, x, y, z)
 		}
 	}
 }
