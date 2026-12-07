@@ -142,7 +142,7 @@ func (r *Router) placeGeodeExact(chunk *GeneratedChunk, random *legacyRandom, cf
 	// 原版 GeodeFeature 使用独立的 LegacyRandomSource 构造 -4..0 的 NormalNoise。
 	noiseRandom := newLegacyRandom(r.seed)
 	noise := NewNormalNoiseLegacySource(noiseRandom, -4, []float64{1})
-	size := cfg.outerDistance.sample(random)
+	size := cfg.distribution.sample(random)
 	if size <= 0 {
 		return
 	}
@@ -162,7 +162,7 @@ func (r *Router) placeGeodeExact(chunk *GeneratedChunk, random *legacyRandom, cf
 		points = append(points, geodePoint{x: px, y: py, z: pz, offset: cfg.pointOffset.sample(random)})
 	}
 	crackPoints := make([]geodePoint, 0)
-	crack := random.nextDouble() < cfg.crackChance
+	crack := random.nextFloat() < float32(cfg.crackChance)
 	if crack {
 		side := random.nextIntBounded(4)
 		span := size*2 + 1
