@@ -2144,7 +2144,10 @@ vancmp 参数：
       `TestItemFramePersistence`）。
 - [ ] 钓鱼浮标（`fishing_bobber`）与钓鱼战利品；烟花火箭实体已接入
       （`fireworks.go`，含飞行寿命与爆炸粒子），鞘翅推进/爆炸细节仍待。
-- [ ] 不祥物品生成器（`ominous_item_spawner`）、尖牙实体（`evoker_fangs`）。
+- [~] 尖牙实体 `evoker_fangs` 已接入（5 颗等距尖牙、20 tick 预警、
+      6 点伤害、玩家/生物与召唤者跳过、测试 `TestEvokerFangs`/
+      `TestEvokerFangsDamageMobs`）；不祥物品生成器
+      `ominous_item_spawner` 仍未实现。
 - [ ] 显示/交互实体：`display`/`text_display`/`item_display`/`block_display`/
       `marker`/`interaction`/`mannequin`。
 - [~] 区域效果云仍不是独立网络实体（服务端效果云）；船/矿车攻击移除已接入

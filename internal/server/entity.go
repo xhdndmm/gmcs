@@ -1094,6 +1094,7 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	if simulateEntities {
 		s.tickPhantomSpawns(players)
 		s.tickMobs(players)
+		s.tickEvokerFangs(players)
 		s.tickVehicles(players)
 		s.tickDragon(players)
 		s.spawnerTicks++
@@ -1308,6 +1309,7 @@ func (s *Server) tickMobs(players []*session) {
 	sonicBooms := scratch.sonicBooms[:0]
 	shulkerShots := scratch.shulkerShots[:0]
 	summons := scratch.summons[:0]
+	fangs := scratch.fangs[:0]
 	priming := scratch.priming[:0]
 	explosions := scratch.explosions[:0]
 	moves := scratch.moves[:0]
@@ -1328,6 +1330,7 @@ func (s *Server) tickMobs(players []*session) {
 		scratch.sonicBooms = sonicBooms
 		scratch.shulkerShots = shulkerShots
 		scratch.summons = summons
+		scratch.fangs = fangs
 		scratch.priming = priming
 		scratch.explosions = explosions
 		scratch.moves = moves
@@ -1998,10 +2001,18 @@ func (s *Server) tickMobs(players []*session) {
 					}
 					if m.ShootCooldown <= 0 {
 						m.ShootCooldown = skeletonShootCooldown
-						sonicBooms = append(sonicBooms, pendingSonicBoom{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: px, y: py, z: pz, damage: 6, name: "Evoker Fangs",
-						})
+						if s.evokerFangTypeID == 0 {
+							// 注册表缺少尖牙实体时退回即时伤害。
+							sonicBooms = append(sonicBooms, pendingSonicBoom{
+								mobID: m.ID, dim: m.Dim, player: nearest,
+								x: px, y: py, z: pz, damage: 6, name: "Evoker Fangs",
+							})
+						} else {
+							fangs = append(fangs, pendingEvokerFang{
+								dim: m.Dim, x: m.X, y: m.Y, z: m.Z, target: nearest,
+								ownerID: m.ID, ownerName: mobKinds[m.Kind].name,
+							})
+						}
 					}
 					if m.SummonCooldown > 0 {
 						m.SummonCooldown--
@@ -2316,6 +2327,9 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, summon := range summons {
 		s.addMob(summon.dim, summon.kind, summon.x, summon.y, summon.z)
+	}
+	for _, fang := range fangs {
+		s.spawnEvokerFangLine(fang)
 	}
 	for _, boom := range sonicBooms {
 		position := [3]float64{boom.x, boom.y + 1, boom.z}

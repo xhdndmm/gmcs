@@ -277,6 +277,11 @@ func (s *Server) resolveMobRegistryIDs() {
 	} else {
 		slog.Warn("缺少羊驼唾液实体类型，羊驼将只进行近战")
 	}
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:evoker_fangs"); ok {
+		s.evokerFangTypeID = id
+	} else {
+		slog.Warn("缺少尖牙实体类型，唤魔者将退回即时伤害")
+	}
 	if id, ok := staticLookup("minecraft:entity_type", "minecraft:snowball"); ok {
 		s.snowballTypeID = id
 	} else {

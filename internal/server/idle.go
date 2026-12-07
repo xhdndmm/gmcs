@@ -184,6 +184,7 @@ func (s *Server) releaseIdleEntities() error {
 	clear(s.mobs)
 	clear(s.items)
 	clear(s.arrows)
+	clear(s.evokerFangs)
 	clear(s.tnts)
 	clear(s.xpOrbs)
 	clear(s.lightningBolts)

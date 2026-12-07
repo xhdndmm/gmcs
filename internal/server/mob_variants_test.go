@@ -645,8 +645,24 @@ func TestEvokerFangs(t *testing.T) {
 	evoker := instance.addMob(world.DimensionOverworld, mobEvoker, px, py, pz+6)
 	evoker.ShootCooldown = 0
 	instance.tick()
+	instance.entityMu.Lock()
+	fangs := len(instance.evokerFangs)
+	instance.entityMu.Unlock()
+	if fangs == 0 {
+		t.Fatal("evoker did not spawn fangs")
+	}
+	// 原版 EvokerFangs 有 20 tick 预警；到期才造成伤害并移除。
+	for i := 0; i < 20; i++ {
+		instance.tick()
+	}
 	if health, _, _ := player.healthStatus(); health >= maxPlayerHealth {
 		t.Fatalf("evoker fangs did not damage: health=%v", health)
+	}
+	instance.entityMu.Lock()
+	remaining := len(instance.evokerFangs)
+	instance.entityMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("evoker fangs not removed: %d", remaining)
 	}
 	if spawnerMobs["minecraft:evoker"] != mobEvoker {
 		t.Fatal("evoker spawner mapping incorrect")
@@ -1061,5 +1077,38 @@ func TestSpiderNeutralDuringDay(t *testing.T) {
 	}
 	if health, _, _ := player.healthStatus(); health >= maxPlayerHealth {
 		t.Fatalf("spider did not attack at night: health=%v", health)
+	}
+}
+
+// TestEvokerFangsDamageMobs 验证尖牙除玩家外也会伤害周围生物，并跳过召唤者。
+func TestEvokerFangsDamageMobs(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "FangMob")
+	player := findSession(t, instance, "FangMob")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	evoker := instance.addMob(world.DimensionOverworld, mobEvoker, px, py, pz+5)
+	cow := instance.addMob(world.DimensionOverworld, mobCow, px+0.5, py, pz)
+	if evoker == nil || cow == nil {
+		t.Fatal("spawn test mobs failed")
+	}
+	before := cow.Health
+	instance.spawnEvokerFangLine(pendingEvokerFang{
+		dim: world.DimensionOverworld, x: px, y: py, z: pz + 5,
+		target: player, ownerID: evoker.ID, ownerName: "minecraft:evoker",
+	})
+	for i := 0; i < 20; i++ {
+		instance.tick()
+	}
+	instance.entityMu.Lock()
+	after := cow.Health
+	evokerHealth := evoker.Health
+	instance.entityMu.Unlock()
+	if after >= before {
+		t.Fatalf("尖牙未伤害牛：%v -> %v", before, after)
+	}
+	if evokerHealth < mobKinds[mobEvoker].health {
+		t.Fatal("尖牙伤害了召唤者")
 	}
 }
