@@ -19,6 +19,8 @@ type bedSpawnPoint struct {
 	X, Y, Z float64
 	// Anchor 为 true 时表示下界重生锚，而不是床。
 	Anchor bool
+	// Forced 表示 /spawnpoint 设置的强制重生点，不依赖床/锚方块。
+	Forced bool
 }
 
 // setBedSpawn 记录玩家的床重生点。
@@ -26,6 +28,17 @@ func (s *session) setBedSpawn(point bedSpawnPoint) {
 	if point.Dim != world.DimensionOverworld || !finitePose(point.X, point.Y, point.Z, 0, 0) {
 		return
 	}
+	s.stateMu.Lock()
+	s.bedSpawn = &point
+	s.stateMu.Unlock()
+}
+
+// setForcedSpawn 记录 /spawnpoint 设置的强制重生点（任意维度、不校验方块）。
+func (s *session) setForcedSpawn(point bedSpawnPoint) {
+	if !finitePose(point.X, point.Y, point.Z, 0, 0) {
+		return
+	}
+	point.Forced = true
 	s.stateMu.Lock()
 	s.bedSpawn = &point
 	s.stateMu.Unlock()
@@ -187,6 +200,9 @@ func (s *session) startSleeping(point bedSpawnPoint) {
 
 // validBedSpawn 报告记录的重生点是否仍对应一张完整的床。
 func (s *Server) validBedSpawn(point bedSpawnPoint) bool {
+	if point.Forced {
+		return finitePose(point.X, point.Y, point.Z, 0, 0)
+	}
 	w := s.worldFor(point.Dim)
 	if w == nil {
 		return false

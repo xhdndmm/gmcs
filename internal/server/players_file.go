@@ -446,6 +446,9 @@ func storedBedSpawn(point *bedSpawnPoint) *spawnRecord {
 	if point.Anchor {
 		kind = "anchor"
 	}
+	if point.Forced {
+		kind = "forced"
+	}
 	return &spawnRecord{Dimension: point.Dim.Name(), X: point.X, Y: point.Y, Z: point.Z, Kind: kind}
 }
 
