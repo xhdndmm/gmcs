@@ -69,17 +69,6 @@ func endSpikesForSeed(seed int64) []endSpike {
 	return spikes
 }
 
-// placeEndSpikesInChunk 复刻 SpikeFeature.placeSpike 的方块写入部分：
-// 半径内的黑曜石柱、柱顶以上 y>65 的空气清理，以及 guarded 柱子的铁栏笼。
-func (r *Router) placeEndSpikesInChunk(chunk *GeneratedChunk) {
-	if r.setting.Name != "minecraft:end" {
-		return
-	}
-	for _, spike := range endSpikesForSeed(r.seed) {
-		r.placeEndSpikeInChunk(chunk, spike)
-	}
-}
-
 func (r *Router) placeEndSpikeInChunk(chunk *GeneratedChunk, spike endSpike) {
 	minX, maxX := spike.centerX-spike.radius, spike.centerX+spike.radius
 	minZ, maxZ := spike.centerZ-spike.radius, spike.centerZ+spike.radius
