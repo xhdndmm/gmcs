@@ -1726,7 +1726,10 @@ vancmp 参数：
       end spike 建立单地物参考
 - [ ] `OCEAN_FLOOR_WG` 高度门槛导致的矿石/团块残差单独定位
 - [ ] 审计 204 个 placed_feature：区分“已执行”“近似”“未验证”
-- [ ] 为每个地物家族增加 golden/参考测试，防止回退
+- [x] 为每个地物家族增加 golden/参考测试：`TestFeatureFamilyGolden` 按
+      configured_feature type 为每个运行时家族选代表地物，固定地形/种子/
+      位置记录写入摘要（`internal/world/vanilla/testdata/feature_family_golden.txt`）；
+      官方逐方块参考仍由 vancmp/WORLDGEN_AUDIT 单独跟踪。
 
 **验收**：森林 4×4 树方块参考为 0；单地物参考全部有记录；没有“类型已接入
 但从未对拍”的地物。
