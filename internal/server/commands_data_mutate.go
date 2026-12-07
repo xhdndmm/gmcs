@@ -244,7 +244,7 @@ func parseCommandContainerItems(value string) ([]commandContainerItem, error) {
 		value = "[" + value + "]"
 	}
 	if len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' {
-		return nil, fmt.Errorf("Items 必须是列表")
+		return nil, fmt.Errorf("items 必须是列表")
 	}
 	body := strings.TrimSpace(value[1 : len(value)-1])
 	if body == "" {
@@ -260,21 +260,20 @@ func parseCommandContainerItems(value string) ([]commandContainerItem, error) {
 		if raw, ok := fields["Slot"]; ok {
 			number, err := parseCommandInt(raw)
 			if err != nil || number < 0 || number > 255 {
-				return nil, fmt.Errorf("Items 槽位无效：%s", raw)
+				return nil, fmt.Errorf("items 槽位无效：%s", raw)
 			}
 			slot = number
 		}
 		idText := strings.Trim(strings.TrimSpace(fields["id"]), `"'`)
 		itemID, err := registry.ItemID(idText)
 		if err != nil {
-			return nil, fmt.Errorf("Items 物品无效：%s", idText)
+			return nil, fmt.Errorf("items 物品无效：%s", idText)
 		}
 		count := 1
 		if raw, ok := fields["count"]; ok {
 			count, err = parseCommandInt(raw)
-			const maxContainerCount = 1<<31 - 1
-			if err != nil || count < 0 || count > maxContainerCount {
-				return nil, fmt.Errorf("Items 数量无效：%s", raw)
+			if err != nil || count < 0 || count > math.MaxInt32 {
+				return nil, fmt.Errorf("items 数量无效：%s", raw)
 			}
 		}
 		items = append(items, commandContainerItem{

@@ -56,8 +56,6 @@ func TestMerchantOpenTradeAndRestock(t *testing.T) {
 	container.slots[merchantInputSlotA] = stick
 	container.mu.Unlock()
 	instance.handleSelectTrade(player, 0)
-	container.merchant.mu.Lock()
-	container.merchant.mu.Unlock()
 
 	player.setCursor(item.Empty())
 	instance.handleContainerClick(player, protocol.ContainerClick{

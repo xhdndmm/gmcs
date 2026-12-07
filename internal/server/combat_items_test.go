@@ -373,8 +373,6 @@ func TestCrossbowPiercingHitsMultipleMobs(t *testing.T) {
 	instance.entityMu.Unlock()
 	for i := 0; i < 4; i++ {
 		instance.tick()
-		instance.entityMu.Lock()
-		instance.entityMu.Unlock()
 	}
 	instance.entityMu.Lock()
 	firstHealth, secondHealth := first.Health, second.Health

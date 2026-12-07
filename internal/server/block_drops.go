@@ -388,7 +388,7 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 	if _, isCandle := candleBlockNames[name]; isCandle {
 		if _, props, ok := registry.StateProps(state); ok {
 			count, _ := strconv.Atoi(props["candles"])
-			if count <= 0 {
+			if count < 1 || count > 4 {
 				count = 1
 			}
 			return []blockDropSpec{{Item: name, Count: int32(count)}}
