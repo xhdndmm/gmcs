@@ -48,4 +48,13 @@ func TestSpawnpointCommand(t *testing.T) {
 	if !instance.validBedSpawn(nether) {
 		t.Fatal("强制重生点应允许任意维度")
 	}
+
+	// 实际死亡重生应使用 forced 点，而不是世界出生点。
+	instance.handleCommand(player, "/spawnpoint 10 70 -5")
+	player.dead.Store(true)
+	instance.respawnPlayer(player)
+	x, y, z, _, _ := player.playerPosition()
+	if x != 10.5 || y != 70 || z != -4.5 || player.dimensionID() != world.DimensionOverworld {
+		t.Fatalf("重生位置 = %.2f,%.2f,%.2f dim=%v", x, y, z, player.dimensionID())
+	}
 }
