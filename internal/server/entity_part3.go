@@ -115,21 +115,57 @@ func newEntityUUID() [16]byte {
 	return uuid
 }
 
-// tickLoop 按 tickInterval 驱动实体 Tick；tickInterval <= 0 时后台 Tick 禁用（测试手动驱动）。
+// tickLoopMaxLag 是允许追帧的最大落后量；超过后把下一帧对齐到当前时刻，
+// 与原版 MinecraftServer 的 2000 ms 过载重置一致，避免长时间慢 tick 后
+// 连续补帧造成雪崩。
+const tickLoopMaxLag = 2 * time.Second
+
+// tickLoop 按 tickInterval 驱动实体 Tick；tickInterval <= 0 时后台 Tick 禁用
+// （测试手动驱动）。使用固定下一帧时刻而不是 time.Ticker：偶发的慢帧后
+// 立即开始下一帧追回时间，长期平均仍为 20 TPS；Ticker 在慢帧后会直接
+// 丢弃错过的 tick，使服务器永久变慢。
 func (s *Server) tickLoop(ctx context.Context) {
 	if s.tickInterval <= 0 {
 		return
 	}
-	ticker := time.NewTicker(s.tickInterval)
-	defer ticker.Stop()
+	interval := s.tickInterval
+	next := time.Now()
+	timer := time.NewTimer(0)
+	defer timer.Stop()
 	for {
+		wait := time.Until(next)
+		if wait < 0 {
+			wait = 0
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(wait)
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			s.tickBackground()
+		case <-timer.C:
 		}
+		now := time.Now()
+		s.tickBackground()
+		next = advanceTickDeadline(now, next, interval, tickLoopMaxLag)
 	}
+}
+
+// advanceTickDeadline 计算下一帧的目标时刻：正常情况在上一帧目标上累加
+// interval（保留整数 tick 的长期平均）；落后超过 maxLag 时从当前时刻
+// 重新起算（原版过载重置）。
+func advanceTickDeadline(now, next time.Time, interval, maxLag time.Duration) time.Time {
+	if interval <= 0 {
+		return now
+	}
+	if now.Sub(next) > maxLag {
+		return now.Add(interval)
+	}
+	return next.Add(interval)
 }
 
 // moveMobAway 让生物朝远离目标的方向移动一步（骷髅保持射程）。
