@@ -1942,7 +1942,8 @@ vancmp 参数：
 ##### P3-3 工程质量与文档
 
 - [~] 清理代码中过期的“未实现”注释（以当前实现为准）：已修正三叉戟激流、铜随机氧化、PlayerInput/快捷栏等过期说明；其余以实际限制为准保留。
-- [ ] 为 docs/README、PERFORMANCE、TODO 建立一致性检查清单
+- [x] 为 docs/README、PERFORMANCE、TODO 建立一致性检查清单
+      （`docs/DOCS_CHECKLIST.md`；自动链接检查在 `scripts/test.sh`）
 - [x] 把参考世界生成、`vancmp`、oracle 命令写成可复制脚本
       （`scripts/vancmp-reference.sh`、`scripts/oracle-check.sh`）。
 - [x] 归档历史进度，保持 TODO 可读（历史审计文件已从仓库移除，
@@ -2192,31 +2193,21 @@ vancmp 参数：
 
 #### 2.2.6 性能、稳定性与验证
 
-- [ ] 2 小时以上单玩家/多玩家在线，含跑图、爆炸、容器、战斗、天气。
-- [~] 反复重连 100 次（2026-12-07）：10 轮 × 10 离线客户端、随机漫游 2 秒；
-      空闲 35 秒后 goroutine 从基线 16 → 峰值 24 → 回落到 16，RSS
-      336 MiB → 48 MiB，日志无 error/panic。未单独统计 fd 数量与实体表
-      峰值，长时间 soak 仍未做。。
-- [ ] 自动保存与手动 `/save-all` 并发一致性；强杀进程后重启数据不损坏。
-- [ ] 磁盘满/只读/压缩失败时的错误处理与可恢复性。
-- [ ] 登录/配置阶段超时、半包、恶意压缩比与超大包上限。
-- [ ] 记录 30s/2m/5m/15m 空闲释放阶段是否真正释放内存与句柄。
-- [x] 固定基准入口：`BenchmarkGenerateChunk`、`BenchmarkGenerateChunkWarm`、
-      区块编码、实体 tick、保存、网络写；空世界 P50/P95/P99 已记录。
-- [~] 记录区块生成队列长度、加载中请求、内存区块数已接入 MetricsSnapshot；
-      预取命中率、单区块耗时分布、每玩家发送队列、
-      压缩 CPU、帧缓存大小。
-- [ ] 真实客户端流送矩阵：`view_distance=2/6/10/16`，出生、直走、高速飞行、
-      掉线重连、跨维度、死亡重生；记录 7×7 中心铺满/空洞/卸载行为。
-- [ ] 高并发登录/传送/爆炸压力测试；真实网络环境负载与长时间稳定性。
+以下条目与 P0-2/P0-3/P0-4/P3-2 重复，状态以上文为准，避免维护两份勾选状态：
+真实客户端流送矩阵 → P0-2；2 小时 soak、100 次重连、强杀/磁盘故障、
+登录/配置上限、空闲释放阶段 → P0-3；基准入口/指标 → P0-4；
+区块生成 worker、实体 tick 分区、内存基线、高并发压力 → P3-2。
 
 #### 2.2.7 工程质量与文档
 
-- [ ] 清理代码中过期的“未实现”注释（以当前实现为准）。
-- [ ] 为 `docs/README`、`PERFORMANCE`、`TODO` 建立一致性检查清单。
-- [ ] 把参考世界生成、`vancmp`、oracle 命令写成可复制脚本。
-- [ ] 每次重要改动后同步更新对应 `docs/*_AUDIT.md` 与本文三部分。
-- [ ] 新增 AGENTS 要求的测试/文档同步检查。
+- [~] 清理代码中过期的“未实现”注释：已修正活塞动画、漏斗矿车、载具攻击、
+  随机刻、投掷物等；审计表中剩余条目多为真实限制，仍需逐项甄别。
+- [x] 建立文档一致性检查清单：`docs/DOCS_CHECKLIST.md`，并说明自动检查
+  （`scripts/check_docs_links.py` 已接入 `scripts/test.sh`）。
+- [x] 参考世界生成、`vancmp`、oracle 命令已有可复制脚本：
+  `scripts/vancmp-reference.sh`、`scripts/oracle-check.sh`、`scripts/gen-reference-world.sh`。
+- [x] 本轮重要改动已同步 REVIEW/PERFORMANCE/TODO/WORLDGEN_AUDIT。
+- [x] AGENTS 要求的测试/文档同步检查已接入 `scripts/test.sh`。
 
 ### 2.3 下一批 10 个可执行任务
 
