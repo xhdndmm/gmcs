@@ -5,6 +5,7 @@ import (
 
 	"gmcs/internal/config"
 	"gmcs/internal/registry"
+	"gmcs/internal/world"
 )
 
 func TestClimbableAllowsSustainedRise(t *testing.T) {
@@ -13,6 +14,7 @@ func TestClimbableAllowsSustainedRise(t *testing.T) {
 	cfg.SpawnMonsters = false
 	instance, conn := joinServer(t, cfg, "Climber")
 	defer conn.Close()
+	t.Cleanup(func() { _ = instance.testWorld().Close() })
 	player := findSession(t, instance, "Climber")
 	x, groundY, z := farmTestSpot(t, instance)
 	ladder, ok := registry.BlockStateIDs["minecraft:ladder"]
@@ -37,5 +39,41 @@ func TestClimbableAllowsSustainedRise(t *testing.T) {
 	if player.acceptRise(w, float64(x)+0.5, prevY, float64(x)+1.5, prevY+0.8, float64(z)+0.5) {
 		// 目标格可能恰好有支撑；换到明确的空中位置验证。
 		t.Log("目标位置意外有支撑，跳过空中拒绝断言")
+	}
+}
+
+// TestScaffoldingPlacementSupport 验证脚手架放置支撑规则：实心地面、
+// 下方脚手架或水平相邻脚手架均可；完全悬空则不可放置。
+func TestScaffoldingPlacementSupport(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "Scaffold")
+	defer conn.Close()
+	t.Cleanup(func() { _ = instance.testWorld().Close() })
+	x, groundY, z := farmTestSpot(t, instance)
+	w := instance.testWorld()
+	scaffold, ok := registry.BlockStateIDs["minecraft:scaffolding"]
+	if !ok {
+		t.Fatal("缺少脚手架方块状态")
+	}
+	// 清理目标与四邻，避免自然方块/其他测试留下支撑。
+	for _, p := range [][3]int{{x, groundY + 1, z}, {x + 1, groundY + 1, z}, {x - 1, groundY + 1, z}, {x, groundY + 1, z + 1}, {x, groundY + 1, z - 1}} {
+		w.SetBlock(p[0], p[1], p[2], world.AirBlock)
+	}
+	if !scaffoldingCanSurvive(w, x, groundY+1, z) {
+		t.Fatal("实心地面上的脚手架应可放置")
+	}
+	// 移除地面支撑后，悬空应拒绝。
+	w.SetBlock(x, groundY, z, world.AirBlock)
+	if scaffoldingCanSurvive(w, x, groundY+1, z) {
+		t.Fatal("完全悬空的脚手架不应可放置")
+	}
+	// 水平相邻脚手架提供支撑。
+	if !w.SetBlock(x+1, groundY+1, z, scaffold) {
+		t.Fatal("放置相邻脚手架失败")
+	}
+	if !scaffoldingCanSurvive(w, x, groundY+1, z) {
+		t.Fatal("相邻脚手架应提供支撑")
 	}
 }

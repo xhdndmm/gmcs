@@ -296,6 +296,31 @@ func supportedBelow(w *world.World, x, y, z int) bool {
 	return len(registry.BlockStateShape(below)) > 0
 }
 
+// scaffoldingCanSurvive 报告脚手架能否在 (x,y,z) 放置。原版
+// ScaffoldingBlock.canSurvive 要求 getDistance < 7：下方完整方块返回 0，
+// 下方或水平相邻脚手架按距离加一。这里不写 distance 状态，只判断最终是否
+// 有支撑；客户端碰撞与攀爬标签不依赖 distance 的精确值。
+func scaffoldingCanSurvive(w *world.World, x, y, z int) bool {
+	if fullBlockSupportAt(w, x, y-1, z) {
+		return true
+	}
+	if state := w.BlockAt(x, y-1, z); blockNameOfState(state) == "minecraft:scaffolding" {
+		return true
+	}
+	for _, d := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+		if state := w.BlockAt(x+d[0], y, z+d[1]); blockNameOfState(state) == "minecraft:scaffolding" {
+			return true
+		}
+	}
+	return false
+}
+
+// blockNameOfState 是 registry.BlockNameByState 的轻量包装，供支撑判断使用。
+func blockNameOfState(state uint16) string {
+	name, _ := registry.BlockNameByState(state)
+	return name
+}
+
 // hangingSignPlacement 计算立式悬挂告示牌的 attached 状态。
 // 原版 CeilingHangingSignBlock.getStateForPlacement：上方方块不能提供
 // 中心向下支撑（或玩家潜行进行二次使用时）attached=true。状态区间按
