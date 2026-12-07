@@ -2109,7 +2109,8 @@ vancmp 参数：
 - [ ] 不祥物品生成器（`ominous_item_spawner`）、尖牙实体（`evoker_fangs`）。
 - [ ] 显示/交互实体：`display`/`text_display`/`item_display`/`block_display`/
       `marker`/`interaction`/`mannequin`。
-- [ ] 区域效果云作为独立实体、船/矿车攻击移除与完整载具物理。
+- [~] 区域效果云仍不是独立网络实体（服务端效果云）；船/矿车攻击移除已接入
+      （`tryAttackVehicle` 会卸下乘客、掉落载具与库存）；完整载具物理仍待。
 
 #### 2.2.5 协议、命令、网络与代码标记
 
