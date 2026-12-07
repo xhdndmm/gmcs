@@ -752,3 +752,16 @@ vancmp -mca villageclean2/world/region/r.-5.2.mca -seed 4321 -limit 64 \
 区块 (7,36) 原木仍为 32，说明剩余差异还包含 selector 分支/树型/树冠
 几何；邻域读取修正至少消除了跨区块空间校验这一类假阳性。vanilla 全包
 测试通过。
+
+### 10.5 BlobFoliage 角点随机数实验（已回退）
+
+CFR 反编译 1.21.11 `FoliagePlacer.placeLeavesRow` 显示：非 doubleTrunk 时先取
+`abs(dx)/abs(dz)`，`BlobFoliagePlacer.shouldSkipLocation` 对
+`abs(x)==range && abs(z)==range` 的四个角都可能消耗 `nextInt(2)`。当前 gmcs
+只在正方向角点消耗一次（历史注释如此记录）。
+
+把实现改为四个角都消耗后，森林 4×4 残差从 `8,216` 升到 `8,314`，因此已
+回退。第一棵树的上层树冠会变化，但区块 (7,36) 周围有邻区块树冠交叉，
+无法用该窗口单独判断；需要“count=1、默认 oak、无装饰器、孤立树木”的
+参考世界做单树逐方块对拍后再决定。当前保留能降低官方参考残差的实现，
+不把“反编译看起来正确”当作已验证结论。
