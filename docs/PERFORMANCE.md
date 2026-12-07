@@ -2630,12 +2630,15 @@ go test ./internal/world/vanilla -run '^$' \
 
 | Benchmark | 修正前 | 修正后 | 变化 |
 | --- | ---: | ---: | ---: |
-| `BenchmarkGenerateBaseChunk` | 18.90 ms/op | 20.20 ms/op | +6.9% |
-| `BenchmarkGenerateChunkWarm` | 23.90 ms/op | 24.53 ms/op | +2.6% |
-| 分配（BaseChunk） | 544 allocs/op | 570 allocs/op | 约 +26 allocs/op |
+| `BenchmarkGenerateBaseChunk` | 19.63 ms/op | 21.21 ms/op | +8.0% |
+| `BenchmarkGenerateChunkWarm` | 26.16 ms/op | 26.78 ms/op | +2.4% |
+| 分配（BaseChunk） | 约 549 allocs/op | 约 385 allocs/op | 约 −164 allocs/op |
+| 分配字节（BaseChunk） | 2.84 MB/op | 2.71 MB/op | 约 −4.6% |
 
-这是**正确性代价**，不是优化结论：修正前下界基础地形 8×8 残差为
-`251,384 / 2,097,152`（更早版本更高），修正后为 0；末地完整生成从
-`8,269 / 2,097,152` 降到 0（黑曜石柱修正后）。后续可将模糊群系的结果
-按 quart 角点缓存、或把表面规则的 biome 查询移到规则树真正需要的位置，
-但必须有逐方块参考与 benchmark 同时证明不改变结果。
+基础区块 +8% 是**正确性代价**，不是优化结论：修正前下界基础地形 8×8
+残差为 `251,384 / 2,097,152`（更早版本更高），修正后为 0；末地完整生成
+从 `8,269 / 2,097,152` 降到 0（黑曜石柱修正后）。同时把 BiomeSource
+从首个区块的惰性构造移到 Router 初始化，抵消了一部分分配（−164
+allocs/op）。后续可将模糊群系的结果按 quart 角点缓存、或把表面规则的
+biome 查询移到规则树真正需要的位置，但必须有逐方块参考与 benchmark
+同时证明不改变结果。
