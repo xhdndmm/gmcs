@@ -708,3 +708,23 @@ air/leaves 近似后，完整森林 4×4 残差从 `8,349` 升到 `8,363`，
 - 复杂树干 placer 的 offset/per-attachment 顺序；
 - `TreeFeature.place` 的 `min_clipped_height` 与高度裁剪；
 - 并逐类树使用完整群系地物复跑，而不是只改 `treeFits`。
+
+### 5.1 村庄复跑（2026-12-07）
+
+参考 `villageclean2`，只启用结构：
+
+```bash
+vancmp -mca villageclean2/world/region/r.-5.2.mca -seed 4321 -limit 64 \
+  -cx-min -136 -cx-max -133 -cz-min 73 -cz-max 76 \
+  -features=false -carvers=false -structures=true
+```
+
+当前完整方块残差：
+
+```text
+9,854 / 1,572,864
+```
+
+较审计记录 10,150 略低，但仍远未收敛；结构材料子集（历史 1,490）本轮
+未单独复跑。bell 仍为官方 `(-2172,73,1170)`；jigsaw 包围盒/形状碰撞语义
+仍是主因。

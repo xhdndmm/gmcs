@@ -1993,10 +1993,12 @@ vancmp 参数：
 - [x] 修复 vancmp/区域地物的 `featureAllow`/`featureIndexOffset` 继承：
       `NewSession` 未复制过滤器，导致 `-feature-filter` 只过滤中心区块、
       邻域仍写回未过滤地物；修复后单地物官方参考可复现。
-- [ ] 村庄 16 区块（无地物/雕刻器参考 `villageclean2`）当前
-      `10,150 / 1,572,864`，结构材料残差 `1,490`；bell 已对齐官方
-      `(-2172,73,1170)`。根因：官方 start 有 174 piece，gmcs 仅 20 个
-      街道，住宅被 `overlapsAny` 拒绝；需复刻原版 jigsaw 碰撞语义。
+- [ ] 村庄 16 区块（无地物/雕刻器参考 `villageclean2`）2026-12-07 复跑
+      `9,854 / 1,572,864`（`r.-5.2`，区块 -136..-133 × 73..76，
+      `-features=false -carvers=false -structures=true`），结构材料残差
+      仍待复跑（历史 1,490）；bell 已对齐官方 `(-2172,73,1170)`。
+      根因：官方 start 有 174 piece，gmcs 仅 20 个街道，住宅被
+      `overlapsAny` 拒绝；需复刻原版 jigsaw 碰撞语义。
 - [x] 地物家族 golden：`TestFeatureFamilyGolden` 覆盖 53 个已接入
       configured_feature 家族，固定地形/种子/位置与写入摘要；这是回归
       golden，不替代官方逐方块参考。当前固定地形下 4 个家族（block_column、
