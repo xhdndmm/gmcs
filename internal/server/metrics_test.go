@@ -76,3 +76,28 @@ func TestMetricsSnapshotChunkStats(t *testing.T) {
 		t.Fatalf("预取入队数未增长: before=%d snapshot=%d", before.PrefetchQueued, snapshot.PrefetchQueued)
 	}
 }
+
+// TestTickPercentiles 验证环形样本的 P50/P95/P99 计算与写满后的环绕。
+func TestTickPercentiles(t *testing.T) {
+	var metrics serverMetrics
+	for value := int64(1); value <= 100; value++ {
+		index := metrics.tickSampleCount.Add(1) - 1
+		metrics.tickSamples[index%tickDurationSamples].Store(value)
+	}
+	p50, p95, p99 := metrics.tickPercentiles()
+	if p50 != 50 || p95 != 95 || p99 != 99 {
+		t.Fatalf("分位数 = %d/%d/%d, want 50/95/99", p50, p95, p99)
+	}
+	// 再写入 1024 个更大的样本，确保只统计最近窗口。
+	for value := int64(1000); value < 1000+tickDurationSamples; value++ {
+		index := metrics.tickSampleCount.Add(1) - 1
+		metrics.tickSamples[index%tickDurationSamples].Store(value)
+	}
+	p50, p95, p99 = metrics.tickPercentiles()
+	if p50 < 1000 || p95 < 1000 || p99 < 1000 {
+		t.Fatalf("环绕后仍包含旧样本: %d/%d/%d", p50, p95, p99)
+	}
+	if p50 > p95 || p95 > p99 {
+		t.Fatalf("分位数未单调: %d/%d/%d", p50, p95, p99)
+	}
+}
