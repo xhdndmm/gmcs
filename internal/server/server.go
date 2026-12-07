@@ -179,6 +179,10 @@ type Server struct {
 	rules gameRuleState
 	// mobsEnabled 为 false 时禁用全部生物逻辑（注册表数据缺失时）。
 	mobsEnabled bool
+	// 命令聊天使用的 chat_type 注册表 ID（emote / msg incoming/outgoing）。
+	chatTypeEmoteID       int32
+	chatTypeMsgIncomingID int32
+	chatTypeMsgOutgoingID int32
 	// 玩家实体同步（注册表缺少玩家实体类型时禁用）。
 	playerTypeID          int32
 	playerEntitiesEnabled bool
@@ -717,6 +721,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	// 预计算主世界出生点（进入世界的第一个玩家必须立即得到可用坐标）。
 	server.spawnPositionFor(world.DimensionOverworld)
 	server.resolveMobRegistryIDs()
+	server.resolveChatTypeIDs()
 	server.resolvePlayerEntityType()
 	server.resolveItemRegistryIDs()
 	server.resolveXPOrbRegistryIDs()

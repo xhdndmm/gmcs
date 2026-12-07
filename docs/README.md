@@ -109,6 +109,8 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/spawn` | 传送回出生点 |
 | `/seed` | 显示世界种子（需要权限等级 2） |
 | `/say <消息>` | 向所有玩家广播消息；支持 `"带 空格 的消息"` 引号与 `\` 转义（需要权限等级 2） |
+| `/me <动作>` | 以 emote 聊天样式向所有玩家广播 `* 玩家 动作`；未签名服务器消息 |
+| `/msg <玩家> <消息>` / `/tell` / `/w` | 私聊：目标收到 incoming 样式，发送者收到 outgoing 样式；玩家名大小写不敏感 |
 | `/gamemode <模式> [玩家]` | 切换自己或指定玩家的游戏模式（survival/creative/adventure/spectator，等级 2） |
 | `/setblock <x> <y> <z> <方块状态> [replace|keep|destroy]` | 设置单个方块；坐标支持 `~` 与 `^`，方块状态支持 `axis`、树叶属性；`destroy` 掉落旧方块，等级 2 |
 | `/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy|hollow|outline]` | 填充区域（最大 32768 格）；坐标支持 `~` 与 `^`，支持 `destroy` 掉落、`hollow` 外壳+内部空气与 `outline` 仅外壳，等级 2 |

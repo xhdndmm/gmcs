@@ -323,6 +323,71 @@ func TestEncodePlayerChatMessage(t *testing.T) {
 	}
 }
 
+// TestEncodePlayerChatMessageChatTypeAndTarget 验证 /me、/msg 使用的
+// chat_type 与 outgoing target 显示名编码。
+func TestEncodePlayerChatMessageChatTypeAndTarget(t *testing.T) {
+	packet := EncodePlayerChatMessage(PlayerChatData{
+		Message:     "hello",
+		Timestamp:   1,
+		DisplayName: "Alice",
+		ChatTypeID:  2,
+		TargetName:  "Bob",
+	})
+	_, offset, err := DecodeVarInt(packet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, offset, err = decodeVarIntAt(packet, offset) // global index
+	if err != nil {
+		t.Fatal(err)
+	}
+	offset += 16                                                     // sender uuid
+	if _, offset, err = decodeVarIntAt(packet, offset); err != nil { // sender index
+		t.Fatal(err)
+	}
+	offset++ // signature flag 0
+	if _, offset, err = readStringAt(packet, offset); err != nil {
+		t.Fatal(err)
+	}
+	if _, offset, err = DecodeInt64(packet, offset); err != nil { // timestamp
+		t.Fatal(err)
+	}
+	if _, offset, err = DecodeInt64(packet, offset); err != nil { // salt
+		t.Fatal(err)
+	}
+	if _, offset, err = decodeVarIntAt(packet, offset); err != nil { // last seen count
+		t.Fatal(err)
+	}
+	if packet[offset] != 0x01 {
+		t.Fatalf("unsigned content flag = %#x", packet[offset])
+	}
+	offset++
+	if _, offset, err = readNBTStringForTest(t, packet, offset); err != nil { // content
+		t.Fatal(err)
+	}
+	if _, offset, err = decodeVarIntAt(packet, offset); err != nil { // filter type
+		t.Fatal(err)
+	}
+	chatType, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || chatType != 3 {
+		t.Fatalf("chat type = %d (err=%v), want 3", chatType, err)
+	}
+	if _, offset, err = readNBTStringForTest(t, packet, offset); err != nil { // network name
+		t.Fatal(err)
+	}
+	if packet[offset] != 0x01 {
+		t.Fatalf("network target flag = %#x, want 1", packet[offset])
+	}
+	offset++
+	target, offset, err := readNBTStringForTest(t, packet, offset)
+	if err != nil || target != "Bob" {
+		t.Fatalf("network target = %q (err=%v)", target, err)
+	}
+	if offset != len(packet) {
+		t.Fatalf("%d trailing bytes", len(packet)-offset)
+	}
+}
+
 // readNBTStringForTest 读取 AppendNBTString 写入的文本组件。
 func readNBTStringForTest(t *testing.T, data []byte, offset int) (string, int, error) {
 	t.Helper()

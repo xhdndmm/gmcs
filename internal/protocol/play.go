@@ -381,6 +381,11 @@ type PlayerChatData struct {
 	LastSeen [][]byte
 	// DisplayName 是发送者显示名（聊天栏中 <名字> 部分）。
 	DisplayName string
+	// ChatTypeID 是 chat_type 注册表 ID（0 = minecraft:chat）；
+	// 编码时写 id+1 的 Holder 引用。命令生成的 emote/msg 使用不同 ID。
+	ChatTypeID int32
+	// TargetName 是 msg_command_outgoing 的 target 显示名；空表示无。
+	TargetName string
 }
 
 // EncodePlayerChatMessage 编码 Player Chat 包。
@@ -412,9 +417,19 @@ func EncodePlayerChatMessage(chat PlayerChatData) []byte {
 	packet = AppendNBTString(packet, chat.Message)
 	packet = AppendVarInt(packet, 0) // filterType = 0（原样通过，无 mask）
 	// type：chat_type 注册表引用（Holder 编码为 id + 1）。
-	packet = AppendVarInt(packet, registry.ChatTypeChatID+1)
+	chatTypeID := chat.ChatTypeID
+	if chatTypeID == 0 {
+		chatTypeID = registry.ChatTypeChatID
+	}
+	packet = AppendVarInt(packet, chatTypeID+1)
 	packet = AppendNBTString(packet, chat.DisplayName) // networkName
-	return append(packet, 0x00)                        // networkTargetName：无
+	if chat.TargetName == "" {
+		packet = append(packet, 0x00) // networkTargetName：无
+	} else {
+		packet = append(packet, 0x01)
+		packet = AppendNBTString(packet, chat.TargetName)
+	}
+	return packet
 }
 
 // EncodePlayerInfoRemove 编码 Player Info Remove 包（从玩家列表移除条目）。
