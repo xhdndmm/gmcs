@@ -1089,11 +1089,12 @@ func TestEvokerFangsDamageMobs(t *testing.T) {
 	player := findSession(t, instance, "FangMob")
 	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
 	evoker := instance.addMob(world.DimensionOverworld, mobEvoker, px, py, pz+5)
-	cow := instance.addMob(world.DimensionOverworld, mobCow, px+0.5, py, pz)
-	if evoker == nil || cow == nil {
+	// 潜影贝是 stationary 生物，20 tick 内不会游荡离开尖牙范围。
+	targetMob := instance.addMob(world.DimensionOverworld, mobShulker, px+0.5, py, pz)
+	if evoker == nil || targetMob == nil {
 		t.Fatal("spawn test mobs failed")
 	}
-	before := cow.Health
+	before := targetMob.Health
 	instance.spawnEvokerFangLine(pendingEvokerFang{
 		dim: world.DimensionOverworld, x: px, y: py, z: pz + 5,
 		target: player, ownerID: evoker.ID, ownerName: "minecraft:evoker",
@@ -1102,11 +1103,11 @@ func TestEvokerFangsDamageMobs(t *testing.T) {
 		instance.tick()
 	}
 	instance.entityMu.Lock()
-	after := cow.Health
+	after := targetMob.Health
 	evokerHealth := evoker.Health
 	instance.entityMu.Unlock()
 	if after >= before {
-		t.Fatalf("尖牙未伤害牛：%v -> %v", before, after)
+		t.Fatalf("尖牙未伤害目标生物：%v -> %v", before, after)
 	}
 	if evokerHealth < mobKinds[mobEvoker].health {
 		t.Fatal("尖牙伤害了召唤者")
