@@ -1545,8 +1545,10 @@ go test ./internal/server -run '<targeted>' -count=1
 go test -race -count=1 -timeout=20m ./...
 ```
 
-Linux CI 为准；Windows 本地已知临时目录 `.mca` 清理噪声，断言通过时不要把
-`TempDir RemoveAll cleanup` 当成功能失败。
+Linux CI 为准；Windows 本地历史上的临时目录 `.mca` 清理噪声已由
+`joinServer` 统一 `closeWorlds` 修复，定向测试可通过。若仍出现
+`TempDir RemoveAll cleanup`，应先检查测试是否绕过了 `joinServer`，不要
+直接当成功能失败。
 
 ##### 4.4 世界生成参考
 
@@ -2081,7 +2083,7 @@ vancmp 参数：
 - [ ] 命令参数不是完整 Brigadier：引号、目标选择器、部分参数类型、结构定位仍待补；
       记分板 health/food/air/armor/xp/level 与 deathCount/playerKillCount 自动计分已接入，
       totalKillCount 覆盖玩家近战/横扫/箭矢与 PvP 击杀。
-- [ ] 权限节点/OP 等级与命令树过滤保持一致。
+- [x] 权限节点/OP 等级与命令树过滤保持一致（见 4.2 节与 `TestNodePermissions`/`TestOpLevels`）。
 - [ ] 正版聊天会话公钥签名与在线客户端对测；命令参数签名未校验。
 - [ ] 版本升级清单：协议号、注册表、数据生成器、资源包格式。
 - [~] `FILE_AUDIT` 旧基线为 42/502 个仍含 TODO/未实现/暂不支持标记的 Go 文件；
