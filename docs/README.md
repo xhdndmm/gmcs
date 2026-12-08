@@ -119,7 +119,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/title <目标> title|subtitle|actionbar <JSON> / times ... / clear|reset` | 发送标题、副标题、动作栏、淡入淡出时间或清除标题（等级 2） |
 | `/gamemode <模式> [玩家]` | 切换自己或指定玩家的游戏模式（survival/creative/adventure/spectator，等级 2） |
 | `/setblock <x> <y> <z> <方块状态> [replace|keep|destroy]` | 设置单个方块；坐标支持 `~` 与 `^`，方块状态支持 `axis`、树叶、台阶/半砖、门/活板门/栅栏门、告示牌/梯子、栅栏/玻璃板/墙等完整放置属性；`destroy` 掉落旧方块，等级 2 |
-| `/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy|hollow|outline]` | 填充区域（最大 32768 格）；坐标支持 `~` 与 `^`，支持 `destroy` 掉落、`hollow` 外壳+内部空气与 `outline` 仅外壳，等级 2 |
+| `/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace [过滤方块]|destroy|hollow|outline]` | 填充区域（最大 32768 格）；坐标支持 `~` 与 `^`，支持 `replace` 过滤、`destroy` 掉落、`hollow` 外壳+内部空气与 `outline` 仅外壳，等级 2 |
 | `/clone <x1> <y1> <z1> <x2> <y2> <z2> <destX> <destY> <destZ> [replace|masked|filtered <方块>]` | 复制区域（最大 32768 格），包含方块状态与方块实体数据；坐标支持 `~`/`^`，等级 2 |
 | `/summon <实体> [x y z]` | 生成已支持的生物，坐标支持 `~` 与 `^`（等级 2） |
 | `/effect give|clear <目标> <效果> [秒] [等级]` | 给予或清除玩家状态效果；目标支持玩家名与 `@p/@a/@r/@s`（等级 2） |

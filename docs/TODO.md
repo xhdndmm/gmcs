@@ -263,6 +263,7 @@
   `/fill` 在全部写入完成后统一对变化位置调用
   `updateRedstoneAround`/`updateFluidsAround`；新增 `TestFillUpdatesRedstone`/
   `TestFillUpdatesFluids` 覆盖红石灯点亮与水流扩散。
+- `/fill ... replace <过滤方块>` 支持只替换匹配方块；新增 `TestFillReplaceFilter`。
 - 新增 `/clone <begin> <end> <destination> [replace|masked|filtered <方块>]`：
   先完整读取源区域，复制方块状态与方块实体数据；支持 replace/masked/filtered、
   目标方块实体清理、光照/红石/流体/台阶 shape 更新。测试：

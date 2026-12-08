@@ -219,3 +219,32 @@ func TestFillUpdatesRedstone(t *testing.T) {
 		t.Fatal("/fill 放置红石块后相邻红石灯未点亮")
 	}
 }
+
+// TestFillReplaceFilter 校验 /fill ... replace <过滤方块> 只替换匹配方块。
+func TestFillReplaceFilter(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Builder"}
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	var buffer bytes.Buffer
+	player := &session{server: instance, writer: &buffer, name: "Builder"}
+	w := instance.testWorld()
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	dirt := registry.BlockStateIDs["minecraft:dirt"]
+	stoneSrc := registry.BlockStateIDs["minecraft:cobblestone"]
+	if !w.SetBlock(0, 100, 0, stone) || !w.SetBlock(1, 100, 0, dirt) {
+		t.Fatal("放置测试方块失败")
+	}
+	instance.handleCommand(player, "/fill 0 100 0 1 100 0 minecraft:cobblestone replace minecraft:dirt")
+	if got := w.BlockAt(0, 100, 0); got != stone {
+		t.Fatalf("replace 过滤误替换 stone: %d", got)
+	}
+	if got := w.BlockAt(1, 100, 0); got != stoneSrc {
+		t.Fatalf("replace 过滤未替换 dirt: %d", got)
+	}
+}

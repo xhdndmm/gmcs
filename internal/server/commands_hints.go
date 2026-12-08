@@ -72,7 +72,8 @@ func commandArguments(name string) []protocol.CommandArg {
 		return []protocol.CommandArg{arg("from", protocol.BlockPosParser, false,
 			arg("to", protocol.BlockPosParser, false,
 				arg("block", protocol.BlockStateParser, true,
-					lit("replace", true), lit("keep", true), lit("destroy", true),
+					lit("replace", true, arg("filter", protocol.BlockStateParser, true)),
+					lit("keep", true), lit("destroy", true),
 					lit("hollow", true), lit("outline", true))))}
 	case "clone":
 		return []protocol.CommandArg{arg("from", protocol.BlockPosParser, false,

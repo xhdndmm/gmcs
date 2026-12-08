@@ -1225,7 +1225,7 @@ var commandDescriptions = map[string]string{
 	"title":       "/title <目标> title|subtitle|actionbar <JSON> | times <淡入> <停留> <淡出> | clear|reset",
 	"gamemode":    "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
 	"setblock":    "/setblock <x> <y> <z> <方块状态> [replace|keep|destroy] — 设置单个方块（支持 ~/^）",
-	"fill":        "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy|hollow|outline] — 填充区域（支持 ~/^）",
+	"fill":        "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace [过滤方块]|destroy|hollow|outline] — 填充区域（支持 ~/^）",
 	"clone":       "/clone <x1> <y1> <z1> <x2> <y2> <z2> <destX> <destY> <destZ> [replace|masked|filtered <方块>] — 复制区域（支持 ~/^）",
 	"summon":      "/summon <实体> [x y z] — 生成已支持的生物（坐标支持 ~/^）",
 	"effect":      "/effect give|clear <目标> <效果> [秒] [等级] — 状态效果（目标支持选择器）",

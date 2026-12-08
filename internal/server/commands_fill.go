@@ -18,11 +18,11 @@ import (
 const fillMaxVolume = 32768
 
 // handleFillCommand 实现 /fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态>
-// [keep|replace|destroy|hollow|outline]。
+// [keep|replace [过滤方块]|destroy|hollow|outline]。
 func (s *Server) handleFillCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
-	if len(fields) < 7 || len(fields) > 8 {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy]"))
+	if len(fields) < 7 || len(fields) > 9 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace [过滤方块]|destroy|hollow|outline]"))
 		return
 	}
 	x1, y1, z1, err := commandBlockPositionFrom(source, fields[0], fields[1], fields[2])
@@ -41,7 +41,9 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 		return
 	}
 	mode := "replace"
-	if len(fields) == 8 {
+	var filterState uint16
+	filterSet := false
+	if len(fields) >= 8 {
 		mode = strings.ToLower(fields[7])
 		switch mode {
 		case "replace", "keep", "destroy", "hollow", "outline":
@@ -49,6 +51,19 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 			player.tryWrite(protocol.EncodeSystemChat("未知模式：" + mode + "（keep/replace/destroy/hollow/outline）"))
 			return
 		}
+	}
+	if len(fields) == 9 {
+		if mode != "replace" {
+			player.tryWrite(protocol.EncodeSystemChat("只有 replace 模式支持过滤方块"))
+			return
+		}
+		var filterErr error
+		filterState, filterErr = parseBlockStateSpec(fields[8])
+		if filterErr != nil {
+			player.tryWrite(protocol.EncodeSystemChat("过滤方块状态无效：" + filterErr.Error()))
+			return
+		}
+		filterSet = true
 	}
 	if x1 > x2 {
 		x1, x2 = x2, x1
@@ -97,6 +112,9 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 					}
 				}
 				if old == target {
+					continue
+				}
+				if filterSet && old != filterState {
 					continue
 				}
 				if mode == "keep" && old != world.AirBlock {
