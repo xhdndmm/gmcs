@@ -268,6 +268,10 @@
   目标方块实体清理、光照/红石/流体/台阶 shape 更新。测试：
   `TestCloneCommandReplaceAndMasked`、`TestCloneCommandCopiesBlockEntity`、
   `TestCloneCommandFiltered`。
+- 新增 `/title <目标> title|subtitle|actionbar <JSON> | times <淡入> <停留> <淡出> |
+  clear|reset`，使用 `EncodeSetTitleText`/`EncodeSetSubtitleText`/
+  `EncodeSetActionBarText`/`EncodeSetTitlesAnimation`/`EncodeClearTitles`；
+  测试 `TestTitleCommand` 与协议布局测试 `TestEncodeTitlePackets`。
 
 - 验证（本地 Windows，无 CGO）：`go build ./...`、`go vet ./...`、
   `go test ./internal/world/vanilla -run '<定向>' -count=1`

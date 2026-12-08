@@ -59,6 +59,13 @@ func commandArguments(name string) []protocol.CommandArg {
 		return []protocol.CommandArg{arg("pos", protocol.BlockPosParser, false,
 			arg("block", protocol.BlockStateParser, true,
 				lit("replace", true), lit("keep", true), lit("destroy", true)))}
+	case "title":
+		return []protocol.CommandArg{entity(false, false,
+			lit("title", false, greedy("title")),
+			lit("subtitle", false, greedy("subtitle")),
+			lit("actionbar", false, greedy("actionbar")),
+			lit("times", false, intArg("fadeIn", 0, 2147483647, false, intArg("stay", 0, 2147483647, false, intArg("fadeOut", 0, 2147483647, true)))),
+			lit("clear", true), lit("reset", true))}
 	case "fill":
 		return []protocol.CommandArg{arg("from", protocol.BlockPosParser, false,
 			arg("to", protocol.BlockPosParser, false,

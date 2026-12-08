@@ -50,7 +50,7 @@
 | 11 | `minecraft:chunk_batch_finished` | `EncodeChunkBatchFinished` |
 | 12 | `minecraft:chunk_batch_start` | `EncodeChunkBatchStart` |
 | 13 | `minecraft:chunks_biomes` | — |
-| 14 | `minecraft:clear_titles` | — |
+| 14 | `minecraft:clear_titles` | `EncodeClearTitles` |
 | 15 | `minecraft:command_suggestions` | — |
 | 16 | `minecraft:commands` | `EncodeDeclareCommands` |
 | 17 | `minecraft:container_close` | `EncodeContainerClose` |
@@ -121,7 +121,7 @@
 | 82 | `minecraft:section_blocks_update` | — |
 | 83 | `minecraft:select_advancements_tab` | — |
 | 84 | `minecraft:server_data` | — |
-| 85 | `minecraft:set_action_bar_text` | — |
+| 85 | `minecraft:set_action_bar_text` | `EncodeSetActionBarText` |
 | 86 | `minecraft:set_border_center` | — |
 | 87 | `minecraft:set_border_lerp_size` | — |
 | 88 | `minecraft:set_border_size` | — |
@@ -146,10 +146,10 @@
 | 107 | `minecraft:set_player_team` | `EncodeSetPlayerTeam` |
 | 108 | `minecraft:set_score` | `EncodeSetScore` |
 | 109 | `minecraft:set_simulation_distance` | — |
-| 110 | `minecraft:set_subtitle_text` | — |
+| 110 | `minecraft:set_subtitle_text` | `EncodeSetSubtitleText` |
 | 111 | `minecraft:set_time` | `EncodeUpdateTime` |
-| 112 | `minecraft:set_title_text` | — |
-| 113 | `minecraft:set_titles_animation` | — |
+| 112 | `minecraft:set_title_text` | `EncodeSetTitleText` |
+| 113 | `minecraft:set_titles_animation` | `EncodeSetTitlesAnimation` |
 | 114 | `minecraft:sound_entity` | `EncodeEntitySoundEffect` |
 | 115 | `minecraft:sound` | `EncodeSoundEffect` |
 | 116 | `minecraft:start_configuration` | — |

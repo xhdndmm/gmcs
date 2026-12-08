@@ -55,6 +55,7 @@ var commands = []commandSpec{
 	{Name: "seed", Level: 2, Node: "gmcs.command.seed"},
 	{Name: "say", ArgName: "message", Level: 2, Node: "gmcs.command.say"},
 	{Name: "tellraw", ArgName: "targets message", Level: 2, Node: "gmcs.command.tellraw"},
+	{Name: "title", ArgName: "targets action", Level: 2, Node: "gmcs.command.title"},
 	{Name: "me", ArgName: "action"},
 	{Name: "msg", ArgName: "target message"},
 	{Name: "tell", ArgName: "target message"},
@@ -280,6 +281,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 	case "tellraw":
 		// tellraw 的 JSON 内含双引号；不能使用已去掉引号的 fields 拼接。
 		s.executeTellRawCommand(player, source, rawCommandArgument(commandLine))
+	case "title":
+		s.handleTitleCommand(player, source, rawCommandArgument(commandLine))
 	case "say":
 		message := argument
 		if message == "" {
@@ -1216,6 +1219,7 @@ var commandDescriptions = map[string]string{
 	"seed":        "/seed — 显示世界种子",
 	"say":         "/say <消息> — 向所有玩家广播消息",
 	"tellraw":     "/tellraw <目标> <JSON 文本组件> — 向目标发送富文本（text/translate/color/格式/extra）",
+	"title":       "/title <目标> title|subtitle|actionbar <JSON> | times <淡入> <停留> <淡出> | clear|reset",
 	"gamemode":    "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
 	"setblock":    "/setblock <x> <y> <z> <方块状态> [replace|keep|destroy] — 设置单个方块（支持 ~/^）",
 	"fill":        "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy|hollow|outline] — 填充区域（支持 ~/^）",
