@@ -233,3 +233,31 @@ func TestFluidInfoForFlowWaterlogged(t *testing.T) {
 		t.Fatal("普通方块被错误识别为水")
 	}
 }
+
+// TestWaterloggedCountsAsSource 验证含水方块计入同层源数量，并能让相邻
+// 岩浆按水接触规则凝固。
+func TestWaterloggedCountsAsSource(t *testing.T) {
+	instance := newHopperTestServer(t)
+	w := instance.testWorld()
+	x, y, z := 12, 90, 12
+	wet, ok := registry.BlockStateWithProps("minecraft:oak_slab", map[string]string{
+		"type": "bottom", "waterlogged": "true",
+	})
+	if !ok {
+		t.Skip("oak_slab waterlogged state missing")
+	}
+	w.SetBlock(x+1, y, z, wet)
+	if got := instance.fluidSourceNeighborCount(w, [3]int{x, y, z}, waterBlockName); got != 1 {
+		t.Fatalf("含水方块源邻居数 = %d, want 1", got)
+	}
+	lava, ok := fluidSourceState(lavaBlockName)
+	if !ok {
+		t.Fatal("缺少岩浆源状态")
+	}
+	w.SetBlock(x, y, z, lava)
+	info, _ := fluidInfoOf(lava)
+	if instance.fluidShouldSpread(w, world.DimensionOverworld, [3]int{x, y, z}, lava, info) {
+		t.Fatal("相邻含水方块未让岩浆凝固")
+	}
+	// 转换写入依赖测试世界区块加载；核心行为是返回 false（本次已凝固）。
+}

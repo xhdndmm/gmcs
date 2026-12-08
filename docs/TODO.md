@@ -206,7 +206,7 @@
 - `fluidInfoForFlow` 把 waterlogged 方块视为 amount=8 的水源，用于水流
   向量、掉落物推动、生物入水判定与海水判定；normal 流体状态解析保持不变，
   含水方块不会被水替换。
-- 测试：`TestFluidInfoForFlowWaterlogged`。
+- 测试：`TestFluidInfoForFlowWaterlogged`、`TestWaterloggedCountsAsSource`。
 - 未完成：含水方块仍不参与流体自身 tick、水位重算、完整流动衰减与实体
   碰撞顶面；桶的填充/取出逻辑独立于流体模拟。
 
@@ -2127,7 +2127,8 @@ vancmp 参数：
 - [~] 流体 `level 1/9` 高度：`FlowingFluid.getHeight` 的“上方同种流体返回 1.0”
       已用于实体水流推动（`fluidSurfaceHeight`，测试
       `TestFluidSurfaceHeightAboveWater`）；含水方块已作为水源参与流向/推动/
-      海水判定（`fluidInfoForFlow`，测试 `TestFluidInfoForFlowWaterlogged`），
+      海水判定/相邻源计数/岩浆凝固（`fluidInfoForFlow`，测试
+      `TestFluidInfoForFlowWaterlogged`/`TestWaterloggedCountsAsSource`），
       但仍不参与流体 tick/水位重算，完整流动衰减与碰撞顶面仍未完成。
 - [~] 计划刻优先级与同 tick 结算顺序：红石已有火把/二极管优先级与稳定
       排序；流体计划刻新增 `fluidOrder/fluidSeq` 并按调度序号稳定结算

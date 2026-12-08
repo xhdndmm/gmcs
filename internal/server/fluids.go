@@ -35,8 +35,8 @@ import (
 //   - 桶：空桶收集源流体，水桶/岩浆桶放置源流体（下界倒水蒸发）。
 //
 // 已知简化（见 docs/TODO.md）：
-//   - 含水方块只参与流向/实体推动/海水判定，不参与流体自身 tick、
-//     水位重算或流体替换；桶的填充/取出由 buckets.go 单独处理；
+//   - 含水方块参与流向/实体推动/海水判定/相邻源计数/岩浆凝固，但不参与
+//     流体自身 tick、水位重算或流体替换；桶的填充/取出由 buckets.go 单独处理；
 //   - 流体摧毁可替换方块（草/花/火把/红石线等）时不产生掉落物
 //     （原版会掉落）；
 //   - 岩浆不点燃相邻可燃方块、不随机造成伤害（伤害由环境的岩浆方块处理）；
@@ -363,7 +363,7 @@ func (s *Server) fluidShouldSpread(w *world.World, dim world.Dimension, pos [3]i
 			continue
 		}
 		candidateState := w.BlockAt(candidate[0], candidate[1], candidate[2])
-		if candidateInfo, ok := fluidInfoOf(candidateState); ok && candidateInfo.name == waterBlockName {
+		if candidateInfo, ok := fluidInfoForFlow(candidateState); ok && candidateInfo.name == waterBlockName {
 			target := "minecraft:cobblestone"
 			if info.source {
 				target = "minecraft:obsidian"
@@ -452,7 +452,7 @@ func (s *Server) fluidNewLiquid(w *world.World, dim world.Dimension, pos [3]int,
 		if _, ok := world.SectionIndex(target[1]); !ok {
 			continue
 		}
-		targetInfo, ok := fluidInfoOf(s.blockIfLoaded(w, target))
+		targetInfo, ok := fluidInfoForFlow(s.blockIfLoaded(w, target))
 		if !ok || targetInfo.name != name {
 			continue
 		}
@@ -468,7 +468,7 @@ func (s *Server) fluidNewLiquid(w *world.World, dim world.Dimension, pos [3]int,
 		below := [3]int{pos[0], pos[1] - 1, pos[2]}
 		if _, ok := world.SectionIndex(below[1]); ok {
 			belowState := w.BlockAt(below[0], below[1], below[2])
-			belowInfo, belowIsFluid := fluidInfoOf(belowState)
+			belowInfo, belowIsFluid := fluidInfoForFlow(belowState)
 			if fullCubeState(belowState) || (belowIsFluid && belowInfo.name == name && belowInfo.source) {
 				if source, ok := fluidSourceState(name); ok {
 					return source, true
@@ -480,7 +480,7 @@ func (s *Server) fluidNewLiquid(w *world.World, dim world.Dimension, pos [3]int,
 	above := [3]int{pos[0], pos[1] + 1, pos[2]}
 	if _, ok := world.SectionIndex(above[1]); ok {
 		aboveState := w.BlockAt(above[0], above[1], above[2])
-		if aboveInfo, ok := fluidInfoOf(aboveState); ok && aboveInfo.name == name {
+		if aboveInfo, ok := fluidInfoForFlow(aboveState); ok && aboveInfo.name == name {
 			if falling, ok := fluidFallingState(name); ok {
 				return falling, true
 			}
@@ -553,7 +553,7 @@ func (s *Server) fluidIsWaterHole(w *world.World, dim world.Dimension, pos [3]in
 	if !belowOK {
 		return false
 	}
-	if belowInfo, ok := fluidInfoOf(belowState); ok && belowInfo.name == fluidNameOfState(state) {
+	if belowInfo, ok := fluidInfoForFlow(belowState); ok && belowInfo.name == fluidNameOfState(state) {
 		return true
 	}
 	return s.fluidReplaceable(belowState)
@@ -672,7 +672,7 @@ func (s *Server) fluidSourceNeighborCount(w *world.World, pos [3]int, name strin
 		if _, ok := world.SectionIndex(target[1]); !ok {
 			continue
 		}
-		if info, ok := fluidInfoOf(s.blockIfLoaded(w, target)); ok && info.name == name && info.source {
+		if info, ok := fluidInfoForFlow(s.blockIfLoaded(w, target)); ok && info.name == name && info.source {
 			count++
 		}
 	}
@@ -718,8 +718,8 @@ func (c *fluidSpreadContext) isHole(pos [3]int) bool {
 	hole := false
 	if _, ok := world.SectionIndex(below[1]); ok {
 		belowState := c.blockState(below)
-		belowInfo, belowIsFluid := fluidInfoOf(belowState)
-		stateInfo, stateIsFluid := fluidInfoOf(state)
+		belowInfo, belowIsFluid := fluidInfoForFlow(belowState)
+		stateInfo, stateIsFluid := fluidInfoForFlow(state)
 		switch {
 		case belowIsFluid && stateIsFluid && belowInfo.name == stateInfo.name:
 			hole = true
