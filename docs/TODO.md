@@ -201,6 +201,16 @@
 - 验证：`go test ./...` 通过；`go test -race ./internal/world/vanilla`
   通过。真实客户端视觉与下界完整地物/结构对齐仍未验证。
 
+### 1.17 /tellraw 富文本命令（2026-12-08）
+
+- 新增 `/tellraw <目标> <JSON>`，支持根字符串、`text`/`translate`、
+  `color`、格式布尔、`extra`/`with` 的常用文本组件；使用网络 NBT 组件下发
+  System Chat。
+- 测试：`TestTellrawComponentEncoding`、`TestTellrawRejectsUnsupportedField`、
+  `TestTellrawCommand`。
+- 已知限制：clickEvent/hoverEvent/font 等复杂组件会被明确拒绝；
+  `/execute run tellraw` 仍受通用命令引号词法影响，需后续保留原始 JSON 参数。
+
 ### 1.16 含水方块流向参与（2026-12-08）
 
 - `fluidInfoForFlow` 把 waterlogged 方块视为 amount=8 的水源，用于水流
@@ -2224,6 +2234,9 @@ vancmp 参数：
 - [x] `/execute if|unless block|entity|score|data` 条件已接入；`data` 支持
       `entity <目标> <路径>` 与 `block <x> <y> <z> <路径>`，完整 Brigadier
       参数类型仍待。
+- [~] `/tellraw <目标> <JSON>`：支持常用 text/translate/color/格式布尔/
+      extra/with 文本组件（`tellraw.go`，`TestTellrawCommand`）；clickEvent、
+      hoverEvent、font 等复杂组件与 `/execute run tellraw` 的引号保留仍待。
 - [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation/
       Pos/Rotation 与方块容器 `Items`/`LootTable` 基础路径已接入
       （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；任意 NBT

@@ -250,9 +250,15 @@ func EncodePlayerInfoAddPlayer(uuid [16]byte, username string, properties []Game
 
 // EncodeSystemChat 编码 System Chat Message 包；内容为只含文本的 NBT String Tag。
 func EncodeSystemChat(text string) []byte {
+	return EncodeSystemChatComponent(AppendNBTString(nil, text), false)
+}
+
+// EncodeSystemChatComponent 编码带任意文本组件 NBT 的 System Chat；
+// overlay=true 表示显示在动作栏。
+func EncodeSystemChatComponent(component []byte, overlay bool) []byte {
 	packet := AppendVarInt(nil, int32(PlayPacketIDSystemChat))
-	packet = AppendNBTString(packet, text)
-	return AppendBool(packet, false) // 聊天栏而非操作栏
+	packet = append(packet, component...)
+	return AppendBool(packet, overlay)
 }
 
 // EncodePlayDisconnect 编码 Play 阶段的 Disconnect 包。
