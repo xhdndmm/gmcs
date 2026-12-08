@@ -54,6 +54,8 @@ type dragonEntity struct {
 	DiveX        float64
 	DiveY        float64
 	DiveZ        float64
+	// FireballCooldown 是下一次末影龙火球的剩余 tick。
+	FireballCooldown int
 }
 
 const (
@@ -74,6 +76,8 @@ const (
 	dragonCrystalHealInterval = 10
 	// dragonCrystalHealRange 是水晶治疗半径（原版 32 格）。
 	dragonCrystalHealRange = 32.0
+	dragonFireballInterval = 100
+	dragonFireballSpeed    = 0.6
 )
 
 func (s *Server) tickDragon(players []*session) {
@@ -112,6 +116,8 @@ func (s *Server) tickDragon(players []*session) {
 
 	breath := false
 	diveHit := false
+	fireball := false
+	var fireballX, fireballY, fireballZ float64
 	var divePlayer *session
 	if dragon.PerchTicks > 0 {
 		dragon.PerchTicks--
@@ -179,6 +185,26 @@ func (s *Server) tickDragon(players []*session) {
 					break
 				}
 			}
+			// 环绕阶段周期性向末地玩家发射龙火球；这是原版 EnderDragon
+			// 火球攻击的可玩近似，命中后走现有爆炸投射物结算。
+			if dragon.FireballCooldown > 0 {
+				dragon.FireballCooldown--
+			}
+			if dragon.FireballCooldown == 0 && dragon.DiveTicks == 0 {
+				for _, player := range players {
+					if !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
+						continue
+					}
+					px, py, pz, _, _ := player.playerPosition()
+					if math.Hypot(px-dragon.X, pz-dragon.Z) > 80 {
+						continue
+					}
+					fireball = true
+					fireballX, fireballY, fireballZ = px, py+1.0, pz
+					dragon.FireballCooldown = dragonFireballInterval
+					break
+				}
+			}
 		}
 	}
 	x, y, z, yaw := dragon.X, dragon.Y, dragon.Z, dragon.Yaw
@@ -197,6 +223,9 @@ func (s *Server) tickDragon(players []*session) {
 		}
 	}
 	s.entityMu.Unlock()
+	if fireball {
+		s.spawnDragonFireball(id, x, y, z, fireballX, fireballY, fireballZ)
+	}
 	packet := protocol.EncodeEntityPositionSync(id, x, y, z, 0, 0, 0, yaw, 0, true)
 	s.broadcastToNearby(world.DimensionEnd, packet, x, z, players)
 	for _, beam := range beamPackets {
@@ -209,6 +238,32 @@ func (s *Server) tickDragon(players []*session) {
 		position := [3]float64{x, y, z}
 		s.damagePlayer(divePlayer, 10, "dragon", id, s.mobAttackDamageTypeID, &position)
 	}
+}
+
+// spawnDragonFireball 生成一枚从末影龙飞向目标点的龙火球。
+func (s *Server) spawnDragonFireball(ownerID int32, x, y, z, targetX, targetY, targetZ float64) *arrowEntity {
+	if s.dragonFireballTypeID == 0 {
+		return nil
+	}
+	dx, dy, dz := targetX-x, targetY-y, targetZ-z
+	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	if distance < 1e-3 {
+		return nil
+	}
+	speed := dragonFireballSpeed / distance
+	arrow := s.spawnProjectile(world.DimensionEnd, x, y, z,
+		dx*speed, dy*speed, dz*speed, 0, 0, 0, false, 0,
+		s.dragonFireballTypeID, 0, "a dragon fireball")
+	if arrow == nil {
+		return nil
+	}
+	s.entityMu.Lock()
+	arrow.Explode = true
+	arrow.Flame = true
+	arrow.NoDrop = true
+	arrow.ShooterMobID = ownerID
+	s.entityMu.Unlock()
+	return arrow
 }
 
 // endExitPortalPresent 报告已加载的末地世界中心是否存在出口传送门。

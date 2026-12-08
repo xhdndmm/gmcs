@@ -268,10 +268,11 @@ type Server struct {
 	// 结构刷怪笼扫描计数（每 20 tick 一次）。
 	spawnerTicks int
 	// 末影龙与末地水晶（受 entityMu 保护）。
-	dragonTypeID     int32
-	endCrystalTypeID int32
-	dragon           *dragonEntity
-	dragonCrystals   []*endCrystal
+	dragonTypeID         int32
+	dragonFireballTypeID int32
+	endCrystalTypeID     int32
+	dragon               *dragonEntity
+	dragonCrystals       []*endCrystal
 
 	// 简单载具（船/矿车）：受 entityMu 保护。
 	vehicles       map[int32]*vehicle

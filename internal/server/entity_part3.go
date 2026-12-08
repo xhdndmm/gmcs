@@ -333,6 +333,11 @@ func (s *Server) resolveMobRegistryIDs() {
 	if crystalType, ok := staticLookup("minecraft:entity_type", "minecraft:end_crystal"); ok {
 		s.endCrystalTypeID = crystalType
 	}
+	if fireballType, ok := staticLookup("minecraft:entity_type", "minecraft:dragon_fireball"); ok {
+		s.dragonFireballTypeID = fireballType
+	} else {
+		slog.Warn("缺少末影龙火球实体类型，末影龙火球将跳过")
+	}
 	if frameType, ok := staticLookup("minecraft:entity_type", "minecraft:item_frame"); ok {
 		s.itemFrameTypeID = frameType
 	} else {
