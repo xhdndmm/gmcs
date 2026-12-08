@@ -272,6 +272,9 @@
   clear|reset`，使用 `EncodeSetTitleText`/`EncodeSetSubtitleText`/
   `EncodeSetActionBarText`/`EncodeSetTitlesAnimation`/`EncodeClearTitles`；
   测试 `TestTitleCommand` 与协议布局测试 `TestEncodeTitlePackets`。
+- 新增 `/stopsound <目标> [source] [sound]` 与 `EncodeStopSound`；
+  支持 11 个 SoundSource 类别和具体声音 ID；测试 `TestStopSoundCommand`/
+  `TestEncodeStopSound`。
 
 - 验证（本地 Windows，无 CGO）：`go build ./...`、`go vet ./...`、
   `go test ./internal/world/vanilla -run '<定向>' -count=1`

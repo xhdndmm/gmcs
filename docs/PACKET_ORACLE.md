@@ -153,7 +153,7 @@
 | 114 | `minecraft:sound_entity` | `EncodeEntitySoundEffect` |
 | 115 | `minecraft:sound` | `EncodeSoundEffect` |
 | 116 | `minecraft:start_configuration` | — |
-| 117 | `minecraft:stop_sound` | — |
+| 117 | `minecraft:stop_sound` | `EncodeStopSound` |
 | 118 | `minecraft:store_cookie` | — |
 | 119 | `minecraft:system_chat` | `EncodeSystemChat` |
 | 120 | `minecraft:tab_list` | — |

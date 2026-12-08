@@ -110,6 +110,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/spawnpoint [玩家] [x y z]` | 设置强制重生点（任意维度、不依赖床/锚；坐标支持 `~`/`^`，等级 2） |
 | `/setworldspawn [x y z]` | 设置当前维度的世界出生点、广播 Set Default Spawn 并持久化到 `level.json`（等级 2） |
 | `/playsound <声音> [目标] [音量] [音高]` | 在目标位置播放已注册声音（master 分类；原版 source/坐标/minVolume 暂未实现，等级 2） |
+| `/stopsound <目标> [source] [sound]` | 停止目标的声音；source 支持 master/music/record/weather/block/hostile/neutral/player/ambient/voice/ui（等级 2） |
 | `/seed` | 显示世界种子（需要权限等级 2） |
 | `/say <消息>` | 向所有玩家广播消息；支持 `"带 空格 的消息"` 引号与 `\` 转义（需要权限等级 2） |
 | `/me <动作>` | 以 emote 聊天样式向所有玩家广播 `* 玩家 动作`；未签名服务器消息 |
@@ -144,7 +145,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 
 >命令补全（Tab）覆盖命令名、`/gamemode`/`/time`/`/weather`/`/dimension` 参数与玩家目标（在线玩家名及 `@p`/`@a`/`@r`/`@s`；`@e` 用于 `/execute at`、`/kill`、`/tp` 的实体目标（玩家/生物/掉落物/箭矢/经验球/载具/TNT）），聊天输入时还会补全在线玩家名；
 `ops` 名单项支持 `name`（等价 4 级）或 `name:level`（1–4 级），命令树按玩家等级过滤并在执行时再次校验
-（`/say`、`/gamemode`、`/setblock`、`/fill`、`/clone`、`/title`、`/summon`、`/effect`、`/enchant`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear`、`/execute`、`/data`、`/locate`、`/tag`、`/scoreboard`、`/team` 需 2 级，
+（`/say`、`/gamemode`、`/setblock`、`/fill`、`/clone`、`/title`、`/stopsound`、`/summon`、`/effect`、`/enchant`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear`、`/execute`、`/data`、`/locate`、`/tag`、`/scoreboard`、`/team` 需 2 级，
 `/kick`、`/kill`、`/dimension`、`/save-all` 需 3 级；`/help`、`/list`、`/spawn` 所有玩家可用）。
 也可以不改 `ops`，而在 `permissions` 中按玩家授予权限节点（如
 `"permissions": {"Alice": "gmcs.command.gamemode", "*": "gmcs.command.spawn"}`）：

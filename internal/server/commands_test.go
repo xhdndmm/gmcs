@@ -199,7 +199,7 @@ func TestNodePermissions(t *testing.T) {
 	if got := names(&session{name: "Alice"}); got != "help,list,spawn,me,msg,tell,w,gamemode" {
 		t.Fatalf("Alice commands = %q", got)
 	}
-	if got := names(&session{name: "Bob"}); got != "help,list,spawn,spawnpoint,setworldspawn,playsound,seed,say,tellraw,title,me,msg,tell,w,gamemode,setblock,fill,clone,summon,effect,enchant,tp,give,time,weather,difficulty,worldborder,gamerule,xp,experience,clear,kick,kill,dimension,execute,data,locate,tag,scoreboard,team,save-all" {
+	if got := names(&session{name: "Bob"}); got != "help,list,spawn,spawnpoint,setworldspawn,playsound,stopsound,seed,say,tellraw,title,me,msg,tell,w,gamemode,setblock,fill,clone,summon,effect,enchant,tp,give,time,weather,difficulty,worldborder,gamerule,xp,experience,clear,kick,kill,dimension,execute,data,locate,tag,scoreboard,team,save-all" {
 		t.Fatalf("Bob commands = %q", got)
 	}
 	if got := names(&session{name: "Guest"}); got != "help,list,spawn,me,msg,tell,w" {
@@ -267,10 +267,10 @@ func TestOpLevels(t *testing.T) {
 	if got := join(commandNames("Frank"), ","); got != "help,list,spawn,me,msg,tell,w" {
 		t.Fatalf("level 1 commands = %q", got)
 	}
-	if got := join(commandNames("Bob"), ","); got != "help,list,spawn,spawnpoint,setworldspawn,playsound,seed,say,tellraw,title,me,msg,tell,w,gamemode,setblock,fill,clone,summon,effect,enchant,tp,give,time,weather,difficulty,worldborder,gamerule,xp,experience,clear,execute,data,locate,tag,scoreboard,team" {
+	if got := join(commandNames("Bob"), ","); got != "help,list,spawn,spawnpoint,setworldspawn,playsound,stopsound,seed,say,tellraw,title,me,msg,tell,w,gamemode,setblock,fill,clone,summon,effect,enchant,tp,give,time,weather,difficulty,worldborder,gamerule,xp,experience,clear,execute,data,locate,tag,scoreboard,team" {
 		t.Fatalf("level 2 commands = %q", got)
 	}
-	if got := join(commandNames("Carol"), ","); got != "help,list,spawn,spawnpoint,setworldspawn,playsound,seed,say,tellraw,title,me,msg,tell,w,gamemode,setblock,fill,clone,summon,effect,enchant,tp,give,time,weather,difficulty,worldborder,gamerule,xp,experience,clear,kick,kill,dimension,execute,data,locate,tag,scoreboard,team,save-all" {
+	if got := join(commandNames("Carol"), ","); got != "help,list,spawn,spawnpoint,setworldspawn,playsound,stopsound,seed,say,tellraw,title,me,msg,tell,w,gamemode,setblock,fill,clone,summon,effect,enchant,tp,give,time,weather,difficulty,worldborder,gamerule,xp,experience,clear,kick,kill,dimension,execute,data,locate,tag,scoreboard,team,save-all" {
 		t.Fatalf("level 3 commands = %q", got)
 	}
 }
