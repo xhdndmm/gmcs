@@ -2180,10 +2180,11 @@ vancmp 参数：
       entities.json 持久化（`TestGlowItemFramePlacementAndDrop`、
       `TestItemFramePersistence`）。
 - [~] 钓鱼浮标（`fishing_bobber`）与钓鱼战利品：抛竿/收杆、浮标落水、
-      100–599 tick 等待、20–80 tick 靠近与 20–40 tick 咬钩窗口、鱼/垃圾/宝藏三类战利品（原版
-      85/10/5 quality 权重）、经验球、鱼竿耐久、鱼饵/海之眷顾等级与钩住
-      掉落物/生物/玩家已接入（`fishing.go`，测试 `TestFishing*`）；尚未实现
-      雨量等待修正、鱼群靠近粒子、宝藏随机附魔与逐项损坏状态。烟花火箭实体已接入（`fireworks.go`，含飞行寿命与
+      100–599 tick 等待、20–80 tick 靠近与 20–40 tick 咬钩窗口、
+      鱼/垃圾/宝藏三类战利品（原版 85/10/5 quality 权重）、经验球、
+      鱼竿耐久、鱼饵/海之眷顾等级与钩住掉落物/生物/玩家已接入
+      （`fishing.go`，测试 `TestFishing*`）；尚未实现雨量等待修正、
+      鱼群靠近粒子、宝藏随机附魔与逐项损坏状态。烟花火箭实体已接入（`fireworks.go`，含飞行寿命与
       爆炸粒子），鞘翅推进/爆炸细节仍待。
 - [~] 尖牙实体 `evoker_fangs` 已接入（5 颗等距尖牙、20 tick 预警、
       6 点伤害、玩家/生物与召唤者跳过、测试 `TestEvokerFangs`/
