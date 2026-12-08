@@ -13,8 +13,8 @@ import (
 	"gmcs/internal/protocol"
 )
 
-// /tellraw 的文本组件编码。支持常用 text/translate/color/格式布尔/extra/with；
-// clickEvent、hoverEvent、font 等复杂组件暂未覆盖，遇到未知字段会返回错误，
+// /tellraw 的文本组件编码。支持常用 text/translate/color/格式布尔/font/
+// extra/with；clickEvent、hoverEvent 尚未覆盖，遇到未知字段会返回错误，
 // 而不是静默发送与输入不一致的组件。
 
 const (
@@ -31,13 +31,31 @@ func (s *Server) executeTellRawCommand(player *session, source commandSource, ar
 		player.tryWrite(protocol.EncodeSystemChat("用法：/tellraw <targets> <json>"))
 		return
 	}
-	space := strings.IndexAny(argument, " \t")
-	if space < 0 {
+	spans, err := splitCommandTokensWithOffsets(argument)
+	if err != nil || len(spans) < 2 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/tellraw <targets> <json>"))
 		return
 	}
-	targetText := strings.TrimSpace(argument[:space])
-	jsonText := strings.TrimSpace(argument[space+1:])
+	targetText := spans[0].text
+	// JSON 可能包含空格（字符串值/格式空白）。如果整个参数被单/双引号
+	// 包住，使用词法解出的 token（保留内部 JSON 引号）；否则取第一个
+	// JSON token 到行尾的原始子串，避免通用词法去掉 JSON 双引号。
+	jsonText := strings.TrimSpace(argument[spans[1].start:])
+	if spans[1].start < len(argument) {
+		switch argument[spans[1].start] {
+		case '\'':
+			// 外层单引号：内部双引号是 JSON 的一部分，token 文本即 JSON。
+			jsonText = spans[1].text
+		case '"':
+			// 外层双引号有两种意图：JSON 对象（内部引号转义）或根字符串
+			// （"hello"）。先尝试 token 文本作为 JSON；若它不是合法 JSON，
+			// 则保留外层双引号，按 JSON 字符串处理。
+			jsonText = spans[1].text
+			if !json.Valid([]byte(jsonText)) {
+				jsonText = strings.TrimSpace(argument[spans[1].start:spans[1].end])
+			}
+		}
+	}
 	if targetText == "" || jsonText == "" {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/tellraw <targets> <json>"))
 		return

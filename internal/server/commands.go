@@ -359,7 +359,9 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 	case "dimension":
 		s.handleDimensionCommand(player, argument)
 	case "execute":
-		s.handleExecuteCommand(executor, player, source, argument)
+		// execute run 需要保留 tellraw JSON 的原始引号，不能传已拼接的
+		// fields；handleExecuteCommand 自己按 Brigadier 词法切分。
+		s.handleExecuteCommand(executor, player, source, rawCommandArgument(commandLine))
 	case "data":
 		s.handleDataCommand(player, source, argument)
 	case "locate":

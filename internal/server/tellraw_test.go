@@ -64,3 +64,39 @@ func TestTellrawCommand(t *testing.T) {
 		t.Fatalf("System Chat NBT 无效: %v", err)
 	}
 }
+
+// TestTellrawQuotedAndExecuteRawJSON 覆盖带空格 JSON、外层引号与
+// /execute run tellraw 的原始 JSON 保留。
+func TestTellrawQuotedAndExecuteRawJSON(t *testing.T) {
+	cases := []struct {
+		name    string
+		command string
+	}{
+		{"spaces", `/tellraw @s {"text":"Hi there","color":"red"}`},
+		{"single-quoted", `/tellraw @s '{"text":"Hi there","color":"red"}'`},
+		{"execute-spaces", `/execute as @s run tellraw @s {"text":"Hi there","color":"red"}`},
+		{"root-string", `/tellraw @s "hello world"`},
+		{"root-string-single", `/tellraw @s '"hello world"'`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.WorldDir = t.TempDir()
+			cfg.SpawnMonsters = false
+			cfg.Ops = []string{"Teller"}
+			_, conn := joinServer(t, cfg, "Teller")
+			sendCommandLine(t, conn, c.command)
+			payload := expectPlayPacket(t, conn, protocol.PlayPacketIDSystemChat)
+			_, offset, err := protocol.DecodeVarInt(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if offset >= len(payload) || (payload[offset] != nbtTagCompound && payload[offset] != nbtTagString) {
+				t.Fatalf("System Chat 组件 tag = %#x, want compound/string; payload=%x", payload[offset], payload)
+			}
+			if _, err := protocol.SkipNBT(payload, offset); err != nil {
+				t.Fatalf("System Chat NBT 无效: %v", err)
+			}
+		})
+	}
+}
