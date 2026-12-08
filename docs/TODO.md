@@ -287,7 +287,7 @@
   复用 `soundSourceByName` 与 `parseCommandPositionFrom`，新增
   `TestPlaySoundSourcePosition`。`min_volume` 因 1.21.11 Sound Effect 包没有该字段
   只解析校验，不声称线上对齐。
-- 新增 `/particle` 的无参数粒子子集（62 种，ID 来自 1.21.11
+- 新增 `/particle` 的无参数粒子子集（58 种，ID 来自 1.21.11
   `reports/registries.json`），新增 `EncodeLevelParticles`（0x2E，字段顺序按
   官方 `ClientboundLevelParticlesPacket`）；支持坐标/`~`/`^`、delta、speed、
   count、force/normal、viewers；block/dust/item 等带数据粒子明确拒绝。
@@ -309,8 +309,9 @@
 - 测试：`TestTellrawComponentEncoding`、`TestTellrawRejectsUnsupportedField`、
   `TestTellrawCommand`、`TestTellrawClickAndHoverEvents`。
 - `font`、`click_event`（open_url/open_file/run_command/suggest_command/
-  change_page/copy_to_clipboard/show_dialog）与 `hover_event`
-  （show_text/show_item）已支持；show_entity/custom 等复杂事件仍明确拒绝。
+  change_page/copy_to_clipboard/show_dialog/custom）与 `hover_event`
+  （show_text/show_item/show_entity）已支持；custom 的 payload 支持
+  字符串/布尔/数字/对象/列表的通用 NBT 转换。
   `/execute run tellraw` 的原始 JSON 参数已在 2026-12-08 修复（见 §1.18）。
 
 ### 1.16 含水方块流向参与（2026-12-08）
@@ -2325,7 +2326,9 @@ vancmp 参数：
 - [~] 雪球/鸡蛋投掷已接入（消耗、视线轨迹、雪球对烈焰人 3 点伤害、
       鸡蛋 1/8 概率孵化幼年鸡；测试 `TestThrowSnowballConsumesAndSpawnsProjectile`、
       `TestSnowballOnlyDamagesBlaze`、`TestHatchEggSpawnsBabyChickens`）；
-      光灵箭仍沿用普通箭实体外观，末影之眼仍是方位提示而非投掷实体。
+      光灵箭使用 `spectral_arrow` 实体/物品，命中生物/玩家施加 200 tick
+      发光（`TestSpectralArrowAppliesGlowing`），发射器也生成光灵箭
+      （`TestDispenserSpectralArrow`）；末影之眼仍是方位提示而非投掷实体。
 - [~] 潜影贝弹射物（`shulker_bullet.go`）、旋风风弹（箭矢 `WindCharge`
       路径）已接入；末影龙火球基础路径已接入（`dragon_fireball` 投射物、
       环绕期向末地玩家发射、命中走现有爆炸结算），但未实现原版龙息区域云、
@@ -2360,8 +2363,8 @@ vancmp 参数：
       参数类型仍待。
 - [~] `/tellraw <目标> <JSON>`：支持常用 text/translate/color/格式布尔/
       extra/with 文本组件（`tellraw.go`，`TestTellrawCommand`）；`font`、
-      `click_event` 常见 action 与 `hover_event` show_text/show_item 已支持；
-      show_entity/custom 等复杂事件仍待。
+      `click_event` 常见 action + custom 与 `hover_event`
+      show_text/show_item/show_entity 已支持；更深层的 NBT 类型仍待。
 - [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation/
       Pos/Rotation 与方块容器 `Items`/`LootTable` 基础路径已接入
       （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；任意 NBT

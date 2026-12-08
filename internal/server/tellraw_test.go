@@ -123,10 +123,30 @@ func TestTellrawClickAndHoverEvents(t *testing.T) {
 	if _, err := encodeTellrawComponent(`{"text":"Hi","hover_event":{"action":"show_item","id":"minecraft:stone","count":2}}`); err != nil {
 		t.Fatalf("show_item 编码失败: %v", err)
 	}
+	// show_entity：官方 1.21.11 EntityTooltipInfo 字段为 id(实体类型)/uuid/name。
+	component, err = encodeTellrawComponent(`{"text":"Hi","hover_event":{"action":"show_entity","id":"minecraft:pig","uuid":"123e4567-e89b-12d3-a456-426614174000","name":{"text":"Pig"}}}`)
+	if err != nil {
+		t.Fatalf("show_entity 编码失败: %v", err)
+	}
+	for _, want := range []string{"show_entity", "minecraft:pig", "Pig"} {
+		if !bytes.Contains(component, []byte(want)) {
+			t.Fatalf("show_entity 缺少 %q", want)
+		}
+	}
+	// custom：官方字段为 id + 可选 payload（CompoundTag）。
+	component, err = encodeTellrawComponent(`{"text":"Hi","click_event":{"action":"custom","id":"example:test","payload":{"foo":"bar","n":3,"ok":true}}}`)
+	if err != nil {
+		t.Fatalf("custom 编码失败: %v", err)
+	}
+	for _, want := range []string{"custom", "example:test", "payload", "foo", "bar"} {
+		if !bytes.Contains(component, []byte(want)) {
+			t.Fatalf("custom 缺少 %q", want)
+		}
+	}
 	if _, err := encodeTellrawComponent(`{"text":"Hi","hover_event":{"action":"show_entity","id":"minecraft:pig"}}`); err == nil {
-		t.Fatal("show_entity 应明确拒绝")
+		t.Fatal("show_entity 缺少 uuid 应报错")
 	}
 	if _, err := encodeTellrawComponent(`{"text":"Hi","click_event":{"action":"custom"}}`); err == nil {
-		t.Fatal("custom 应明确拒绝")
+		t.Fatal("custom 缺少 id 应报错")
 	}
 }

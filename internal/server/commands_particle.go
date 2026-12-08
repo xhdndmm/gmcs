@@ -11,75 +11,76 @@ import (
 	"strings"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 )
 
-// simpleParticleIDs 是无额外参数的 1.21.11 粒子注册表 ID（来自官方
-// reports/registries.json 的 minecraft:particle_type protocol_id）。
-// block/dust/item 等需要 ParticleOptions 尾部数据的类型不在此表中，命令会
-// 明确拒绝，避免发送不完整的粒子包。
-var simpleParticleIDs = map[string]int32{
-	"minecraft:angry_villager":        0,
-	"minecraft:ash":                   82,
-	"minecraft:bubble":                3,
-	"minecraft:bubble_pop":            70,
-	"minecraft:cloud":                 4,
-	"minecraft:crit":                  6,
-	"minecraft:current_down":          71,
-	"minecraft:damage_indicator":      7,
-	"minecraft:dolphin":               74,
-	"minecraft:dragon_breath":         8,
-	"minecraft:dripping_lava":         9,
-	"minecraft:dripping_water":        12,
-	"minecraft:dust_plume":            105,
-	"minecraft:effect":                16,
-	"minecraft:enchant":               19,
-	"minecraft:enchanted_hit":         18,
-	"minecraft:end_rod":               20,
-	"minecraft:explosion":             23,
-	"minecraft:explosion_emitter":     22,
-	"minecraft:falling_honey":         78,
-	"minecraft:falling_nectar":        80,
-	"minecraft:falling_spore_blossom": 81,
-	"minecraft:firework":              30,
-	"minecraft:fishing":               31,
-	"minecraft:flame":                 32,
-	"minecraft:glow":                  98,
-	"minecraft:glow_squid_ink":        97,
-	"minecraft:happy_villager":        43,
-	"minecraft:heart":                 45,
-	"minecraft:instant_effect":        46,
-	"minecraft:item_slime":            50,
-	"minecraft:item_snowball":         52,
-	"minecraft:landing_honey":         79,
-	"minecraft:landing_lava":          11,
-	"minecraft:lava":                  54,
-	"minecraft:mycelium":              55,
-	"minecraft:nautilus":              73,
-	"minecraft:note":                  56,
-	"minecraft:poof":                  57,
-	"minecraft:portal":                58,
-	"minecraft:rain":                  59,
-	"minecraft:sculk_charge_pop":      39,
-	"minecraft:sculk_soul":            37,
-	"minecraft:small_flame":           91,
-	"minecraft:smoke":                 60,
-	"minecraft:sneeze":                62,
-	"minecraft:snowflake":             92,
-	"minecraft:sonic_boom":            28,
-	"minecraft:soul":                  41,
-	"minecraft:soul_fire_flame":       40,
-	"minecraft:spit":                  63,
-	"minecraft:splash":                68,
-	"minecraft:spore_blossom_air":     85,
-	"minecraft:squid_ink":             64,
-	"minecraft:sweep_attack":          65,
-	"minecraft:tinted_leaves":         36,
-	"minecraft:totem_of_undying":      66,
-	"minecraft:underwater":            67,
-	"minecraft:wax_off":               100,
-	"minecraft:wax_on":                99,
-	"minecraft:white_ash":             90,
-	"minecraft:witch":                 69,
+// simpleParticleNames 是当前命令支持的无额外参数粒子名（1.21.11）。
+// 注册表 ID 由 tools/genregistries 生成的 minecraft:particle_type 静态表提供，
+// 不再在命令层手写数字。block/dust/item 等需要 ParticleOptions 尾部数据的
+// 类型不在集合内，命令会明确拒绝。
+var simpleParticleNames = map[string]struct{}{
+	"minecraft:angry_villager":        {},
+	"minecraft:ash":                   {},
+	"minecraft:bubble":                {},
+	"minecraft:bubble_pop":            {},
+	"minecraft:cloud":                 {},
+	"minecraft:crit":                  {},
+	"minecraft:current_down":          {},
+	"minecraft:damage_indicator":      {},
+	"minecraft:dolphin":               {},
+	"minecraft:dragon_breath":         {},
+	"minecraft:dripping_lava":         {},
+	"minecraft:dripping_water":        {},
+	"minecraft:dust_plume":            {},
+	"minecraft:effect":                {},
+	"minecraft:enchant":               {},
+	"minecraft:enchanted_hit":         {},
+	"minecraft:end_rod":               {},
+	"minecraft:explosion":             {},
+	"minecraft:explosion_emitter":     {},
+	"minecraft:falling_honey":         {},
+	"minecraft:falling_nectar":        {},
+	"minecraft:falling_spore_blossom": {},
+	"minecraft:firework":              {},
+	"minecraft:fishing":               {},
+	"minecraft:flame":                 {},
+	"minecraft:glow":                  {},
+	"minecraft:glow_squid_ink":        {},
+	"minecraft:happy_villager":        {},
+	"minecraft:heart":                 {},
+	"minecraft:instant_effect":        {},
+	"minecraft:item_slime":            {},
+	"minecraft:item_snowball":         {},
+	"minecraft:landing_honey":         {},
+	"minecraft:landing_lava":          {},
+	"minecraft:lava":                  {},
+	"minecraft:mycelium":              {},
+	"minecraft:nautilus":              {},
+	"minecraft:note":                  {},
+	"minecraft:poof":                  {},
+	"minecraft:portal":                {},
+	"minecraft:rain":                  {},
+	"minecraft:sculk_charge_pop":      {},
+	"minecraft:sculk_soul":            {},
+	"minecraft:small_flame":           {},
+	"minecraft:smoke":                 {},
+	"minecraft:sneeze":                {},
+	"minecraft:snowflake":             {},
+	"minecraft:sonic_boom":            {},
+	"minecraft:soul":                  {},
+	"minecraft:soul_fire_flame":       {},
+	"minecraft:spit":                  {},
+	"minecraft:splash":                {},
+	"minecraft:spore_blossom_air":     {},
+	"minecraft:squid_ink":             {},
+	"minecraft:sweep_attack":          {},
+	"minecraft:tinted_leaves":         {},
+	"minecraft:totem_of_undying":      {},
+	"minecraft:underwater":            {},
+	"minecraft:wax_off":               {},
+	"minecraft:wax_on":                {},
+	"minecraft:white_ash":             {},
+	"minecraft:witch":                 {},
 }
 
 // handleParticleCommand 实现 /particle 的常用无参数粒子形式：
@@ -100,9 +101,13 @@ func (s *Server) handleParticleCommand(player *session, source commandSource, ar
 	if !strings.Contains(name, ":") {
 		name = "minecraft:" + name
 	}
-	particleID, ok := simpleParticleIDs[name]
-	if !ok {
+	if _, ok := simpleParticleNames[name]; !ok {
 		player.tryWrite(protocol.EncodeSystemChat("不支持的粒子（仅支持无参数粒子）：" + name))
+		return
+	}
+	particleID, ok := registry.StaticEntryID("minecraft:particle_type", name)
+	if !ok {
+		player.tryWrite(protocol.EncodeSystemChat("未知粒子注册表项：" + name))
 		return
 	}
 

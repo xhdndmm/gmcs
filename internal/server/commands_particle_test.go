@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 )
 
 // TestParticleCommandPacket 验证 /particle 的坐标、delta、速度、数量、
@@ -51,14 +52,16 @@ func TestParticleCommandPacket(t *testing.T) {
 	}
 	offset += size
 	particle, _, err := protocol.DecodeVarInt(packet[offset:])
-	if err != nil || particle != simpleParticleIDs["minecraft:flame"] {
-		t.Fatalf("particle = %d, err=%v", particle, err)
+	wantID, _ := registry.StaticEntryID("minecraft:particle_type", "minecraft:flame")
+	if err != nil || particle != wantID {
+		t.Fatalf("particle = %d, err=%v, want %d", particle, err, wantID)
 	}
 }
 
 func TestParticleCommandRejectsDataParticle(t *testing.T) {
 	instance, player, buf := newBossBarCommandTest(t)
 	instance.handleCommand(player, "/particle dust 0 0 0 0 0 0 1 1")
+	instance.handleCommand(player, "/particle effect 0 0 0 0 0 0 1 1")
 	if text := sessionOutputText(t, buf.Bytes()); text == "" || !strings.Contains(text, "不支持") {
 		t.Fatalf("unsupported particle output = %q", text)
 	}

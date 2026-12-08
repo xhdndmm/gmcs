@@ -50,6 +50,8 @@ type arrowEntity struct {
 	PotionID int32
 	// TypeID 非 0 时覆盖箭矢实体类型（喷溅/滞留药水投射物）。
 	TypeID int32
+	// Spectral 标记光灵箭：命中生物/玩家时施加 200 tick Glowing。
+	Spectral bool
 	// Splash/Lingering 标记药水投射物，接触后碎裂而不是结算箭矢伤害。
 	Splash    bool
 	Lingering bool
@@ -138,6 +140,11 @@ func (s *Server) spawnProjectile(dim world.Dimension, x, y, z, vx, vy, vz float6
 	if !s.arrowsEnabled {
 		return nil
 	}
+	if itemID != 0 {
+		if name, ok := registry.ItemName(itemID); ok && name == "minecraft:spectral_arrow" {
+			typeID = s.spectralArrowTypeID
+		}
+	}
 	arrow := &arrowEntity{
 		ID:         s.entityIDs.Add(1),
 		UUID:       newEntityUUID(),
@@ -154,6 +161,7 @@ func (s *Server) spawnProjectile(dim world.Dimension, x, y, z, vx, vy, vz float6
 		Flame:      flame,
 		PotionID:   potionID,
 		TypeID:     typeID,
+		Spectral:   typeID != 0 && typeID == s.spectralArrowTypeID,
 		ItemID:     itemID,
 		DamageName: damageName,
 	}
@@ -275,6 +283,7 @@ type arrowHit struct {
 	name             string
 	wind             bool
 	wither           bool
+	spectral         bool
 }
 
 // arrowMobHit 是一次待结算的箭矢生物命中（env 持锁时收集，解锁后广播/掉落）。
@@ -618,6 +627,11 @@ func (s *Server) tickArrows(players []*session) {
 				if a.PotionID > 0 {
 					s.applyPotionToMobLocked(m, a.PotionID, &env)
 				}
+				if a.Spectral && !m.Dead {
+					applyMobEffectInstance(&m.Effects, registry.MobEffectGlowing, 200, 0)
+					instance := m.Effects[registry.MobEffectGlowing]
+					env.packets = append(env.packets, mobEffectPacket(m.ID, registry.MobEffectGlowing, instance))
+				}
 				// 被动生物中箭后逃跑（原版 PanicGoal 由 hurt 设置 hurtBy）。
 				if mobKinds[m.Kind].passive && !m.Dead {
 					m.PanicTicks = mobPanicTicks
@@ -693,6 +707,7 @@ func (s *Server) tickArrows(players []*session) {
 					player: player, ownerID: a.OwnerID, damage: damage, x: a.X, y: a.Y, z: a.Z,
 					srcX: a.X - a.VelX, srcY: a.Y - a.VelY, srcZ: a.Z - a.VelZ,
 					flame: a.Flame, potionID: a.PotionID, name: a.DamageName, wind: a.WindCharge, wither: a.WitherSkull,
+					spectral: a.Spectral,
 				})
 				hitPlayer = true
 				break
@@ -857,6 +872,11 @@ func (s *Server) tickArrows(players []*session) {
 			}
 			if hit.potionID > 0 {
 				for _, packet := range s.applyPotionEffects(hit.player, registry.PotionEffectList(hit.potionID-1)) {
+					hit.player.tryWrite(packet)
+				}
+			}
+			if hit.spectral {
+				if packet := hit.player.applyEffect(registry.MobEffectGlowing, 200, 0, false); packet != nil {
 					hit.player.tryWrite(packet)
 				}
 			}

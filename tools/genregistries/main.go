@@ -100,6 +100,7 @@ var staticIDRegistries = []string{
 	"minecraft:block",
 	"minecraft:menu",
 	"minecraft:block_entity_type",
+	"minecraft:particle_type",
 }
 
 // skippedTagDirs 是数据包中存在 tags、但服务器不通过 Update Tags 发送的
