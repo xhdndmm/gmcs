@@ -61,6 +61,11 @@ func TestParseBlockStateSpec(t *testing.T) {
 			}()},
 		{"glass_pane[east=true,west=true,waterlogged=false]",
 			registry.PlacementPanes["minecraft:glass_pane"][10]},
+		{"cobblestone_wall[up=true,north=tall,east=low,south=none,west=none,waterlogged=true]",
+			func() uint16 {
+				wet, _ := registry.WaterloggedState(registry.PlacementWalls["minecraft:cobblestone_wall"][144], true)
+				return wet
+			}()},
 	}
 	for _, tc := range cases {
 		got, err := parseBlockStateSpec(tc.spec)
@@ -108,6 +113,8 @@ func TestParseBlockStateSpec(t *testing.T) {
 		"ladder[facing=up]",
 		"oak_fence[up=true]",
 		"glass_pane[north=maybe]",
+		"cobblestone_wall[north=sideways]",
+		"cobblestone_wall[up=maybe]",
 	}
 	for _, spec := range invalid {
 		if _, err := parseBlockStateSpec(spec); err == nil {

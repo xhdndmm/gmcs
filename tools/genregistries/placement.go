@@ -117,6 +117,8 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 	// fences/panes：连接方向位（north=1、east=2、south=4、west=8）→ 状态。
 	fences := make(map[string][16]uint16)
 	panes := make(map[string][16]uint16)
+	// walls：up(2) × 四向 none/low/tall(3^4=81) = 162 个 dry 状态。
+	walls := make(map[string][162]uint16)
 	wallTorches := make(map[string][4]uint16)
 	ladders := make(map[string][4]uint16)
 	// leaves：树叶方块 → 玩家放置状态（persistent=true、distance=7、waterlogged=false）。
@@ -381,6 +383,33 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 			trapdoorsOpen[name] = openTable
 			trapdoorsPowered[name] = poweredTable
 			trapdoorsClosedPowered[name] = closedPoweredTable
+		case strings.HasSuffix(name, "_wall"):
+			var table [162]uint16
+			for up := 0; up < 2; up++ {
+				for north := 0; north < 3; north++ {
+					for east := 0; east < 3; east++ {
+						for south := 0; south < 3; south++ {
+							for west := 0; west < 3; west++ {
+								mask := ((north*3+east)*3+south)*3 + west
+								if _, err := placementStateID(data, map[string]string{
+									"up": boolString(up == 1), "north": wallSideValue(north),
+									"east": wallSideValue(east), "south": wallSideValue(south),
+									"west": wallSideValue(west),
+								}); err != nil {
+									return fmt.Errorf("%s: %w", name, err)
+								}
+								id, _ := placementStateID(data, map[string]string{
+									"up": boolString(up == 1), "north": wallSideValue(north),
+									"east": wallSideValue(east), "south": wallSideValue(south),
+									"west": wallSideValue(west),
+								})
+								table[up*81+mask] = id
+							}
+						}
+					}
+				}
+			}
+			walls[name] = table
 		case name == "minecraft:iron_bars" || strings.HasSuffix(name, "_pane"):
 			var table [16]uint16
 			for mask := 0; mask < 16; mask++ {
@@ -517,6 +546,7 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 	writeGatesTable(&b, "PlacementFenceGatesClosedPowered", "栅栏门的通电关闭状态", "open=false、powered=true", gatesClosedPowered)
 	writeConnectionTable(&b, "PlacementFences", "栅栏", fences)
 	writeConnectionTable(&b, "PlacementPanes", "玻璃板/铁栏杆", panes)
+	writeWallTable(&b, "PlacementWalls", walls)
 	writeFaceAttachedTable(&b, faceAttached)
 	writeSimpleFacingTable(&b, "PlacementWallTorches", "墙式火把", wallTorches)
 	writeSimpleFacingTable(&b, "PlacementLadders", "梯子", ladders)
@@ -837,6 +867,39 @@ func writeConnectionTable(b *strings.Builder, varName, title string, table map[s
 		for i := 0; i < 16; i++ {
 			if i > 0 {
 				b.WriteString(", ")
+			}
+			fmt.Fprintf(b, "%d", states[i])
+		}
+		b.WriteString("},\n")
+	}
+	b.WriteString("}\n\n")
+}
+
+func wallSideValue(index int) string {
+	switch index {
+	case 0:
+		return "none"
+	case 1:
+		return "low"
+	default:
+		return "tall"
+	}
+}
+
+// writeWallTable 生成墙的 up/四向 none-low-tall 状态表。
+func writeWallTable(b *strings.Builder, varName string, table map[string][162]uint16) {
+	fmt.Fprintf(b, "// %s 是墙的连接状态：map[方块名][up*81 + north*27 + east*9 + south*3 + west]。\n", varName)
+	b.WriteString("// 四向取值 0=none、1=low、2=tall；waterlogged=false。\n")
+	fmt.Fprintf(b, "var %s = map[string][162]uint16{\n", varName)
+	for _, name := range sortedNames(table) {
+		states := table[name]
+		fmt.Fprintf(b, "\t%q: {\n\t\t", name)
+		for i := 0; i < 162; i++ {
+			if i > 0 {
+				b.WriteString(", ")
+				if i%16 == 0 {
+					b.WriteString("\n\t\t")
+				}
 			}
 			fmt.Fprintf(b, "%d", states[i])
 		}

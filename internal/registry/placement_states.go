@@ -553,3 +553,72 @@ func PaneState(name string, props map[string]string) (uint16, bool) {
 	}
 	return state, true
 }
+
+// IsWallName 报告方块名是否为墙。
+func IsWallName(name string) bool {
+	_, ok := PlacementWalls[name]
+	return ok
+}
+
+// WallState 按 up/north/east/south/west/waterlogged 查找墙状态。
+// 缺省值为 up=true、四向 none、waterlogged=false。
+func WallState(name string, props map[string]string) (uint16, bool) {
+	table, ok := PlacementWalls[name]
+	if !ok {
+		return 0, false
+	}
+	up := 1
+	sides := [4]int{}
+	wet := false
+	for key, value := range props {
+		switch key {
+		case "up":
+			parsed, valid := boolProperty(value)
+			if !valid {
+				return 0, false
+			}
+			if parsed {
+				up = 1
+			} else {
+				up = 0
+			}
+		case "north", "east", "south", "west":
+			side := -1
+			switch value {
+			case "none":
+				side = 0
+			case "low":
+				side = 1
+			case "tall":
+				side = 2
+			}
+			if side < 0 {
+				return 0, false
+			}
+			switch key {
+			case "north":
+				sides[0] = side
+			case "east":
+				sides[1] = side
+			case "south":
+				sides[2] = side
+			case "west":
+				sides[3] = side
+			}
+		case "waterlogged":
+			parsed, valid := boolProperty(value)
+			if !valid {
+				return 0, false
+			}
+			wet = parsed
+		default:
+			return 0, false
+		}
+	}
+	mask := ((sides[0]*3+sides[1])*3+sides[2])*3 + sides[3]
+	state := table[up*81+mask]
+	if wet {
+		return WaterloggedState(state, true)
+	}
+	return state, true
+}
