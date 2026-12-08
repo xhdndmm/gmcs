@@ -576,9 +576,10 @@
   已按 `FoodData.tick` 接入。
   `/gamerule`（等级 2，含补全）支持 `doWeatherCycle`、`doDaylightCycle`、
   `keepInventory`、`mobGriefing`、`fire_spread_radius_around_player`、
-  `naturalRegeneration`、`doMobSpawning`、`showDeathMessages`，并持久化到
-  `world/level.json`；`showDeathMessages=false` 只抑制聊天广播，死者仍收到
-  Player Combat Kill 死亡界面（`TestShowDeathMessagesSuppressesChat`）。
+  `naturalRegeneration`、`doMobSpawning`、`showDeathMessages`、`doTileDrops`，
+  并持久化到 `world/level.json`；`showDeathMessages=false` 只抑制聊天广播，
+  死者仍收到 Player Combat Kill 死亡界面（`TestShowDeathMessagesSuppressesChat`）；
+  `doTileDrops=false` 抑制方块掉落（`TestDoTileDropsSuppressesBlockDrops`）。
 
 - [~] 状态效果（效果 ID 来自官方 `minecraft:mob_effect` 静态注册表，
   持续时间/等级来自 `Potions` 构造）：已实现 Update/Remove Mob Effect 包、

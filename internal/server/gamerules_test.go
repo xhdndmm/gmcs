@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -157,5 +158,32 @@ func TestShowDeathMessagesSuppressesChat(t *testing.T) {
 	}
 	if bytes.Contains(buf.Bytes(), []byte("was slain")) {
 		t.Fatalf("showDeathMessages=false broadcast death chat: %q", buf.Bytes())
+	}
+}
+
+// TestDoTileDropsSuppressesBlockDrops 验证 doTileDrops=false 时破坏方块不生成
+// 掉落物实体。
+func TestDoTileDropsSuppressesBlockDrops(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "NoTileDrops")
+	defer conn.Close()
+	player := findSession(t, instance, "NoTileDrops")
+	instance.rules.doTileDrops.Store(false)
+	stone, ok := registry.BlockStateIDs["minecraft:stone"]
+	if !ok {
+		t.Fatal("missing stone block state")
+	}
+	instance.entityMu.Lock()
+	before := len(instance.items)
+	instance.entityMu.Unlock()
+	x, y, z, _, _ := player.playerPosition()
+	instance.dropBlockItem(player.dimensionID(), stone, int(x)+2, int(y), int(z), item.Stack{})
+	instance.entityMu.Lock()
+	after := len(instance.items)
+	instance.entityMu.Unlock()
+	if after != before {
+		t.Fatalf("doTileDrops=false spawned %d block drops", after-before)
 	}
 }

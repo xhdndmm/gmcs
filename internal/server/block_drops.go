@@ -586,6 +586,9 @@ func (s *Server) blockDrop(state uint16) (string, int32) {
 // dropBlockItem 在方块中心生成挖掘掉落物（仅生存模式调用）。
 // 掉落物带原版风格的小幅随机水平速度与 0.2 的向上速度。
 func (s *Server) dropBlockItem(dim world.Dimension, state uint16, x, y, z int, held item.Stack) {
+	if !s.rules.doTileDrops.Load() {
+		return
+	}
 	for _, spec := range s.blockDrops(state, held) {
 		if spec.Item == "" || spec.Count <= 0 {
 			continue
