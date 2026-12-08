@@ -26,6 +26,10 @@ func TestParseBlockStateSpec(t *testing.T) {
 		{"SPRUCE_LOG[AXIS=Z]", axis[2]},
 		{"oak_leaves[persistent=true]", registry.LeafPersistentStates["minecraft:oak_leaves"]},
 		{"minecraft:oak_leaves[distance=7]", registry.BlockStateIDs["minecraft:oak_leaves"]},
+		{"oak_stairs[half=top,facing=east,shape=inner_left,waterlogged=true]",
+			registry.PlacementStairsShapeWaterlogged["minecraft:oak_stairs"][1][3][1]},
+		{"minecraft:oak_slab[type=top,waterlogged=true]",
+			registry.PlacementSlabsWaterlogged["minecraft:oak_slab"][1]},
 	}
 	for _, tc := range cases {
 		got, err := parseBlockStateSpec(tc.spec)
@@ -63,6 +67,9 @@ func TestParseBlockStateSpec(t *testing.T) {
 		"oak_leaves[unknown=true]",
 		"stone[axis=y]",
 		"stone[a=b,a=c]",
+		"oak_stairs[shape=bad]",
+		"oak_stairs[unknown=true]",
+		"oak_slab[type=sideways]",
 	}
 	for _, spec := range invalid {
 		if _, err := parseBlockStateSpec(spec); err == nil {

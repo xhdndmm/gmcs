@@ -117,6 +117,10 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 	leaves := make(map[string]uint16)
 	// stairsShapes：台阶方块 → [half][facing][shape]，用于邻居形状更新。
 	stairsShapes := make(map[string][2][4][5]uint16)
+	// stairsShapesWet / slabsWet：waterlogged=true 的对应状态，供命令解析与
+	// 含水放置使用。
+	stairsShapesWet := make(map[string][2][4][5]uint16)
+	slabsWet := make(map[string][3]uint16)
 	// beds：床 → [facing][part]（part：0=foot、1=head，occupied=false）。
 	beds := make(map[string][4][2]uint16)
 	// standingSigns：立式告示牌 → [rotation]（0–15）。
@@ -149,6 +153,7 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 		case strings.HasSuffix(name, "_stairs"):
 			var table [2][4]uint16
 			var shapeTable [2][4][5]uint16
+			var shapeTableWet [2][4][5]uint16
 			for half, halfValue := range []string{"bottom", "top"} {
 				for facingIndex, facingValue := range placementHorizontalFacingValues {
 					for shapeIndex, shapeValue := range placementStairsShapeValues {
@@ -159,12 +164,21 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 							return fmt.Errorf("%s: %w", name, err)
 						}
 						shapeTable[half][facingIndex][shapeIndex] = id
+						wetID, err := placementStateID(data, map[string]string{
+							"half": halfValue, "facing": facingValue, "shape": shapeValue,
+							"waterlogged": "true",
+						})
+						if err != nil {
+							return fmt.Errorf("%s waterlogged: %w", name, err)
+						}
+						shapeTableWet[half][facingIndex][shapeIndex] = wetID
 					}
 					table[half][facingIndex] = shapeTable[half][facingIndex][0]
 				}
 			}
 			stairs[name] = table
 			stairsShapes[name] = shapeTable
+			stairsShapesWet[name] = shapeTableWet
 		case strings.HasSuffix(name, "_bed"):
 			// 床：facing = 玩家水平朝向，part 由放置逻辑决定（foot/head）。
 			var table [4][2]uint16
@@ -215,14 +229,21 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 			standingSigns[name] = table
 		case strings.HasSuffix(name, "_slab"):
 			var table [3]uint16
+			var tableWet [3]uint16
 			for i, typeValue := range []string{"bottom", "top", "double"} {
 				id, err := placementStateID(data, map[string]string{"type": typeValue})
 				if err != nil {
 					return fmt.Errorf("%s: %w", name, err)
 				}
 				table[i] = id
+				wetID, err := placementStateID(data, map[string]string{"type": typeValue, "waterlogged": "true"})
+				if err != nil {
+					return fmt.Errorf("%s waterlogged: %w", name, err)
+				}
+				tableWet[i] = wetID
 			}
 			slabs[name] = table
+			slabsWet[name] = tableWet
 		case strings.HasSuffix(name, "_door"):
 			var table [2][4][2]uint16
 			var openTable [2][4][2]uint16
@@ -415,6 +436,8 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 
 	writeStairsTable(&b, stairs)
 	writeSlabsTable(&b, slabs)
+	writeSlabsTableWet(&b, slabsWet)
+	writeStairsShapeTableWet(&b, stairsShapesWet)
 	writeAxisTable(&b, axis)
 	writeFacingTable(&b, facing)
 	writeTrapdoorsTable(&b, "PlacementTrapdoors", "活板门的关闭放置状态", "open=false、powered=false", trapdoors)
@@ -686,6 +709,43 @@ func writeStairsShapeTable(b *strings.Builder, table map[string][2][4][5]uint16)
 			b.WriteString("},\n")
 		}
 		b.WriteString("\t},\n")
+	}
+	b.WriteString("}\n\n")
+}
+
+// writeStairsShapeTableWet 生成台阶的 waterlogged=true 完整形态状态表。
+func writeStairsShapeTableWet(b *strings.Builder, table map[string][2][4][5]uint16) {
+	b.WriteString("// PlacementStairsShapeWaterlogged 是台阶 waterlogged=true 的完整形态状态：\n")
+	b.WriteString("// map[方块名][half][facing][shape]，索引与 PlacementStairsShape 相同。\n")
+	b.WriteString("var PlacementStairsShapeWaterlogged = map[string][2][4][5]uint16{\n")
+	for _, name := range sortedNames(table) {
+		states := table[name]
+		fmt.Fprintf(b, "\t%q: {\n", name)
+		for half := 0; half < 2; half++ {
+			b.WriteString("\t\t{")
+			for facing := 0; facing < 4; facing++ {
+				if facing > 0 {
+					b.WriteString(", ")
+				}
+				fmt.Fprintf(b, "{%d, %d, %d, %d, %d}",
+					states[half][facing][0], states[half][facing][1], states[half][facing][2],
+					states[half][facing][3], states[half][facing][4])
+			}
+			b.WriteString("},\n")
+		}
+		b.WriteString("\t},\n")
+	}
+	b.WriteString("}\n\n")
+}
+
+// writeSlabsTableWet 生成半砖 waterlogged=true 的放置状态表。
+func writeSlabsTableWet(b *strings.Builder, table map[string][3]uint16) {
+	b.WriteString("// PlacementSlabsWaterlogged 是半砖 waterlogged=true 的放置状态：\n")
+	b.WriteString("// map[方块名][type]，type 与 PlacementSlabs 相同。\n")
+	b.WriteString("var PlacementSlabsWaterlogged = map[string][3]uint16{\n")
+	for _, name := range sortedNames(table) {
+		states := table[name]
+		fmt.Fprintf(b, "\t%q: {%d, %d, %d},\n", name, states[0], states[1], states[2])
 	}
 	b.WriteString("}\n\n")
 }
