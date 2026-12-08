@@ -391,3 +391,52 @@ func TestFishingOpenWaterVolume(t *testing.T) {
 		t.Fatal("缺少一个水方块仍判定为 open water")
 	}
 }
+
+// TestFishingBobberHooksMob 验证浮标可钩住生物并跟随；收杆后移除浮标。
+func TestFishingBobberHooksMob(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "FisherMob")
+	player := findSession(t, instance, "FisherMob")
+	typeID, ok := registry.StaticEntryID("minecraft:entity_type", "minecraft:fishing_bobber")
+	if !ok {
+		t.Skip("fishing_bobber entity type missing")
+	}
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	player.setPlayerPosition(spawnX+5, spawnY, spawnZ, 0, 0)
+	slot := fishingTestRod(t, player)
+	m := instance.addMob(world.DimensionOverworld, mobShulker, spawnX+2, spawnY, spawnZ)
+	if m == nil {
+		t.Fatal("生成潜影贝失败")
+	}
+	bobber := instance.spawnProjectile(world.DimensionOverworld,
+		m.X, m.Y+0.8, m.Z, 0, 0, 0, 0, player.entityID, 0, false, 0,
+		typeID, 0, "")
+	if bobber == nil {
+		t.Fatal("创建钓鱼浮标失败")
+	}
+	instance.entityMu.Lock()
+	bobber.Fishing = true
+	bobber.NoDrop = true
+	instance.entityMu.Unlock()
+	player.fishingBobberID.Store(bobber.ID)
+
+	instance.tick()
+	instance.entityMu.Lock()
+	hooked := bobber.FishingHookedMob
+	instance.entityMu.Unlock()
+	if hooked != m.ID {
+		t.Fatalf("钩住生物 = %d, want %d", hooked, m.ID)
+	}
+	instance.handleUseItem(player, 0)
+	instance.entityMu.Lock()
+	_, exists := instance.arrows[bobber.ID]
+	instance.entityMu.Unlock()
+	if exists {
+		t.Fatal("收杆后浮标仍存在")
+	}
+	if rod := player.inventory.Get(slot); rod.Damage != 1 {
+		t.Fatalf("鱼竿耐久损耗 = %d, want 1", rod.Damage)
+	}
+}

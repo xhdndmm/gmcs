@@ -95,13 +95,15 @@ type arrowEntity struct {
 	// Fishing 标记钓鱼浮标；FishingInWater 表示浮标已落入水体并开始等待。
 	// FishingWait 是下一次咬钩的倒计时，FishingBite 是咬钩窗口剩余 tick，
 	// FishingLure 是鱼饵附魔等级（每级减少 100 tick 等待）。
-	Fishing           bool
-	FishingInWater    bool
-	FishingWait       int
-	FishingApproach   int
-	FishingBite       int
-	FishingLure       int32
-	FishingHookedItem int32
+	Fishing             bool
+	FishingInWater      bool
+	FishingWait         int
+	FishingApproach     int
+	FishingBite         int
+	FishingLure         int32
+	FishingHookedItem   int32
+	FishingHookedMob    int32
+	FishingHookedPlayer int32
 }
 
 // explosionResistantBlocks 是爆炸不会摧毁的方块（与原版高爆炸抗性方块一致）。
@@ -400,7 +402,7 @@ func (s *Server) tickArrows(players []*session) {
 	for id, a := range s.arrows {
 		a.AgeTicks++
 		if a.Fishing {
-			s.tickFishingBobberLocked(a, &moves, &removals, &fishingSounds)
+			s.tickFishingBobberLocked(a, players, &moves, &removals, &fishingSounds)
 			continue
 		}
 		if a.Firework {

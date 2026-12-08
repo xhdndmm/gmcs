@@ -15,14 +15,14 @@ import (
 )
 
 // 钓鱼：鱼竿抛出后生成服务器控制的 fishing_bobber 投射物，浮标落入水体后
-// 等待 100–599 tick（鱼饵每级减少 100 tick），随后进入 20 tick 的咬钩窗口。
-// 玩家在窗口内再次使用鱼竿收杆，按原版三类战利品（鱼/垃圾/宝藏）抽取并
-// 损耗 1 点鱼竿耐久。创造模式不损耗耐久。
+// 等待 100–599 tick（鱼饵每级减少 100 tick），再经过 20–80 tick 靠近与
+// 20–40 tick 咬钩窗口。玩家在窗口内再次使用鱼竿收杆，按原版三类战利品
+// （鱼/垃圾/宝藏）抽取并损耗 1 点鱼竿耐久。创造模式不损耗耐久。
 //
 // 实现边界：浮标不作为独立实体表管理，而是复用 arrows 投射物表（同样需要
-// 实体跟踪、Add/Remove 与位置同步）；没有实现浮标钩住玩家/生物、雨中等待
-// 时间缩短、鱼群靠近粒子、经验修补/海之眷顾的完整原版权重表与附魔书随机
-// 附魔。这些差异记录在 docs/TODO.md，不能把本实现描述为“与原版完全一致”。
+// 实体跟踪、Add/Remove 与位置同步）；已实现钩住掉落物/生物/玩家的基础跟随
+// 与收杆拉力，但未实现雨中等待、鱼群靠近粒子、宝藏随机附魔与逐项损坏状态。
+// 这些差异记录在 docs/TODO.md，不能把本实现描述为“与原版完全一致”。
 
 const (
 	// fishingBobberGravity/Drag 是浮标飞行阶段的重力与阻力（原版投射物近似）。
@@ -53,34 +53,44 @@ type fishingSound struct {
 
 // tickFishingBobberLocked 推进一支钓鱼浮标。调用方持有 s.entityMu。
 // 返回后由 tickArrows 统一发送位置包、移除包和音效。
-func (s *Server) tickFishingBobberLocked(a *arrowEntity,
+func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 	moves *[]arrowMove, removals *[]arrowRemoval, sounds *[]fishingSound) {
 	owner := s.playerByEntityID(a.OwnerID)
 	if a.AgeTicks > arrowLifetimeTicks || owner == nil || owner.isDead() || owner.dimensionID() != a.Dim {
 		s.removeFishingBobberLocked(a, owner, removals)
 		return
 	}
-	ox, oy, oz, _, _ := owner.playerPosition()
+	ox, _, oz, _, _ := owner.playerPosition()
 	if math.Hypot(ox-a.X, oz-a.Z) > fishingMaxDistance {
 		s.removeFishingBobberLocked(a, owner, removals)
 		return
 	}
 
-	// 已钩住掉落物：把掉落物持续拉向玩家，并让浮标跟随掉落物。
-	if a.FishingHookedItem != 0 {
-		item := s.items[a.FishingHookedItem]
-		if item == nil || item.Dim != a.Dim {
+	// 已钩住实体：浮标跟随目标；收杆时才施加拉力（原版 FishingHook 的
+	// hookedIn 只在 retrieve 时 pullEntity）。
+	if a.FishingHookedItem != 0 || a.FishingHookedMob != 0 || a.FishingHookedPlayer != 0 {
+		var x, y, z float64
+		valid := false
+		switch {
+		case a.FishingHookedItem != 0:
+			if item := s.items[a.FishingHookedItem]; item != nil && item.Dim == a.Dim {
+				x, y, z, valid = item.X, item.Y, item.Z, true
+			}
+		case a.FishingHookedMob != 0:
+			if m := s.mobs[a.FishingHookedMob]; m != nil && !m.Dead && m.Dim == a.Dim {
+				x, y, z, valid = m.X, m.Y, m.Z, true
+			}
+		case a.FishingHookedPlayer != 0:
+			if target := s.playerByEntityID(a.FishingHookedPlayer); target != nil && target.dimensionID() == a.Dim {
+				tx, ty, tz, _, _ := target.playerPosition()
+				x, y, z, valid = tx, ty, tz, true
+			}
+		}
+		if !valid {
 			s.removeFishingBobberLocked(a, owner, removals)
 			return
 		}
-		dx, dy, dz := ox-item.X, oy+0.5-item.Y, oz-item.Z
-		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-		if distance > 1.0 {
-			item.VelX += dx / distance * 0.1
-			item.VelY += dy/distance*0.1 + 0.04
-			item.VelZ += dz / distance * 0.1
-		}
-		a.X, a.Y, a.Z = item.X, item.Y+0.2, item.Z
+		a.X, a.Y, a.Z = x, y+0.8, z
 		*moves = append(*moves, arrowMove{
 			dim: a.Dim,
 			packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z,
@@ -90,8 +100,8 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity,
 		return
 	}
 
-	// 浮标飞行/漂浮时碰到掉落物会钩住它（原版 FishingHook.checkCollision
-	// 的掉落物分支）；钩住后不再钓鱼，收杆时把掉落物拉向玩家。
+	// 浮标飞行/漂浮时碰到实体会钩住它（原版 FishingHook.checkCollision）。
+	// 掉落物优先，生物/玩家其次；跳过浮标主人。
 	for id, item := range s.items {
 		if item == nil || item.Dim != a.Dim {
 			continue
@@ -100,18 +110,36 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity,
 			continue
 		}
 		a.FishingHookedItem = id
-		a.FishingInWater = false
-		a.FishingWait = 0
-		a.FishingApproach = 0
-		a.FishingBite = 0
-		a.VelX, a.VelY, a.VelZ = 0, 0, 0
 		a.X, a.Y, a.Z = item.X, item.Y+0.2, item.Z
-		*moves = append(*moves, arrowMove{
-			dim: a.Dim,
-			packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z,
-				0, 0, 0, 0, 0, true),
-			x: a.X, z: a.Z,
-		})
+		s.pauseFishingForHookLocked(a)
+		*moves = append(*moves, arrowMove{dim: a.Dim, packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z, 0, 0, 0, 0, 0, true), x: a.X, z: a.Z})
+		return
+	}
+	for _, m := range s.mobs {
+		if m == nil || m.Dead || m.Dim != a.Dim {
+			continue
+		}
+		if math.Abs(m.X-a.X) > 0.55 || math.Abs(m.Y+0.5-a.Y) > 0.75 || math.Abs(m.Z-a.Z) > 0.55 {
+			continue
+		}
+		a.FishingHookedMob = m.ID
+		a.X, a.Y, a.Z = m.X, m.Y+0.8, m.Z
+		s.pauseFishingForHookLocked(a)
+		*moves = append(*moves, arrowMove{dim: a.Dim, packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z, 0, 0, 0, 0, 0, true), x: a.X, z: a.Z})
+		return
+	}
+	for _, target := range players {
+		if target == nil || target.entityID == a.OwnerID || !target.isJoined() || target.dimensionID() != a.Dim {
+			continue
+		}
+		px, py, pz, _, _ := target.playerPosition()
+		if math.Abs(px-a.X) > 0.55 || math.Abs(py+0.9-a.Y) > 0.9 || math.Abs(pz-a.Z) > 0.55 {
+			continue
+		}
+		a.FishingHookedPlayer = target.entityID
+		a.X, a.Y, a.Z = px, py+0.8, pz
+		s.pauseFishingForHookLocked(a)
+		*moves = append(*moves, arrowMove{dim: a.Dim, packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z, 0, 0, 0, 0, 0, true), x: a.X, z: a.Z})
 		return
 	}
 
@@ -204,6 +232,15 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity,
 	}
 }
 
+// pauseFishingForHookLocked 清空浮标的钓鱼计时（钩住实体后不再咬钩）。
+func (s *Server) pauseFishingForHookLocked(a *arrowEntity) {
+	a.FishingInWater = false
+	a.FishingWait = 0
+	a.FishingApproach = 0
+	a.FishingBite = 0
+	a.VelX, a.VelY, a.VelZ = 0, 0, 0
+}
+
 // removeFishingBobberLocked 从 arrows 表删除浮标并清空主人的活动 ID。
 func (s *Server) removeFishingBobberLocked(a *arrowEntity, owner *session, removals *[]arrowRemoval) {
 	delete(s.arrows, a.ID)
@@ -289,20 +326,38 @@ func (s *Server) retrieveFishingBobber(player *session, id int32, slot int, stac
 		s.entityMu.Unlock()
 		return false
 	}
-	caught := bobber.FishingBite > 0 && bobber.FishingHookedItem == 0
+	caught := bobber.FishingBite > 0 && bobber.FishingHookedItem == 0 &&
+		bobber.FishingHookedMob == 0 && bobber.FishingHookedPlayer == 0
 	dim, x, y, z := bobber.Dim, bobber.X, bobber.Y, bobber.Z
-	// 钩住掉落物时收杆给它一个朝向玩家的速度（原版 FishingHook.pullEntity）。
-	if bobber.FishingHookedItem != 0 {
+	// 钩住实体时收杆施加一次朝向玩家的拉力（原版 FishingHook.pullEntity）。
+	px, py, pz, _, _ := player.playerPosition()
+	pull := func(ex, ey, ez float64) (float64, float64, float64) {
+		dx, dy, dz := px-ex, py+0.5-ey, pz-ez
+		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if distance < 1e-3 {
+			return 0, 0.1, 0
+		}
+		return dx / distance * 0.25, dy/distance*0.25 + 0.04, dz / distance * 0.25
+	}
+	switch {
+	case bobber.FishingHookedItem != 0:
 		if hooked := s.items[bobber.FishingHookedItem]; hooked != nil && hooked.Dim == bobber.Dim {
-			px, py, pz, _, _ := player.playerPosition()
-			dx, dy, dz := px-hooked.X, py+0.5-hooked.Y, pz-hooked.Z
-			distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-			if distance < 1e-3 {
-				dx, dy, dz, distance = 0, 0.1, 0, 1
+			vx, vy, vz := pull(hooked.X, hooked.Y, hooked.Z)
+			hooked.VelX += vx
+			hooked.VelY += vy
+			hooked.VelZ += vz
+		}
+	case bobber.FishingHookedMob != 0:
+		if hooked := s.mobs[bobber.FishingHookedMob]; hooked != nil && !hooked.Dead && hooked.Dim == bobber.Dim {
+			if w := s.worldFor(bobber.Dim); w != nil {
+				s.moveMobToward(w, hooked, px, pz, 0.35)
 			}
-			hooked.VelX += dx / distance * 0.1
-			hooked.VelY += dy/distance*0.1 + 0.04
-			hooked.VelZ += dz / distance * 0.1
+		}
+	case bobber.FishingHookedPlayer != 0:
+		if hooked := s.playerByEntityID(bobber.FishingHookedPlayer); hooked != nil {
+			hx, hy, hz, _, _ := hooked.playerPosition()
+			vx, vy, vz := pull(hx, hy, hz)
+			hooked.tryWrite(protocol.EncodeEntityVelocity(hooked.entityID, vx, vy, vz))
 		}
 	}
 	delete(s.arrows, id)

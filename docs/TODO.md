@@ -214,20 +214,21 @@
 
 - 新增 `internal/server/fishing.go`：鱼竿右键抛竿生成 `minecraft:fishing_bobber`
   投射物；浮标受重力/阻力与方块碰撞，落入水体后等待 100–599 tick（鱼饵每级
-  −100 tick），进入 20 tick 咬钩窗口；再次右键收杆按 5%+5%/级宝藏、10% 垃圾、
-  其余鱼类的原版根表 quality 权重抽取战利品，生成 1–6 经验并损耗鱼竿耐久。
+  −100 tick），再经过 20–80 tick 靠近与 20–40 tick 咬钩窗口；再次右键收杆按
+  原版根表 quality 权重（85/10/5，宝藏受 open_water 限制）抽取战利品，
+  生成 1–6 经验并损耗鱼竿耐久。
 - 浮标复用箭矢投射物表，因此自动接入实体跟踪、Add/Remove 与位置同步；
   断开/死亡/换维度/超过 32 格时由 Tick 清理，静默移除不播放箭矢命中音效。
-  飞行/漂浮时碰到掉落物会钩住并把掉落物拉向玩家（收杆时同样施加拉力），
-  钩住掉落物时不产出钓鱼战利品。
+  飞行/漂浮时碰到掉落物/生物/玩家会钩住并跟随；收杆时对掉落物施加拉力、
+  对生物尝试移动、对玩家发送速度包，钩住实体时不产出钓鱼战利品。
 - 测试：`TestFishingCastAndReel`、`TestFishingBobberBiteCatchesLoot`、
   `TestFishingBiteWindowExpires`、`TestFishingLootTableValid`、
   `TestFishingRodBreaksAfterReel`、`TestFishingLureWaitTicks`、
-  `TestFishingBobberHooksItem`、`TestFishingCategoryWeights`、
-  `TestFishingOpenWaterVolume`。
-- 未验证/已知限制：真实客户端抛竿/收杆视觉与音效、钩住生物/玩家、雨量等待
-  修正、原版逐项战利品附魔/损坏状态、鱼群靠近粒子；宝藏使用
-  5×5×4 全水近似 open_water，未区分流动水与碰撞形状。
+  `TestFishingBobberHooksItem`、`TestFishingBobberHooksMob`、
+  `TestFishingCategoryWeights`、`TestFishingOpenWaterVolume`。
+- 未验证/已知限制：真实客户端抛竿/收杆视觉与音效、钩住生物/玩家的完整
+  物理/客户端验证、雨量等待修正、原版逐项战利品附魔/损坏状态、鱼群靠近
+  粒子；宝藏使用 5×5×4 全水近似 open_water，未区分流动水与碰撞形状。
 
 ### 1.10 本批交付（2026-12-05）
 
@@ -2181,10 +2182,8 @@ vancmp 参数：
 - [~] 钓鱼浮标（`fishing_bobber`）与钓鱼战利品：抛竿/收杆、浮标落水、
       100–599 tick 等待、20–80 tick 靠近与 20–40 tick 咬钩窗口、鱼/垃圾/宝藏三类战利品（原版
       85/10/5 quality 权重）、经验球、鱼竿耐久、鱼饵/海之眷顾等级与钩住
-      掉落物已接入（`fishing.go`，测试
-      `TestFishing*`）；尚未实现钩住玩家/生物、雨量等待修正、鱼群靠近粒子、
-      宝藏随机附魔与逐项
-      原版权重/损坏状态。烟花火箭实体已接入（`fireworks.go`，含飞行寿命与
+      掉落物/生物/玩家已接入（`fishing.go`，测试 `TestFishing*`）；尚未实现
+      雨量等待修正、鱼群靠近粒子、宝藏随机附魔与逐项损坏状态。烟花火箭实体已接入（`fireworks.go`，含飞行寿命与
       爆炸粒子），鞘翅推进/爆炸细节仍待。
 - [~] 尖牙实体 `evoker_fangs` 已接入（5 颗等距尖牙、20 tick 预警、
       6 点伤害、玩家/生物与召唤者跳过、测试 `TestEvokerFangs`/
