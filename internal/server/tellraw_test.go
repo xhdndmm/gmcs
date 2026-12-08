@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"testing"
 
 	"gmcs/internal/config"
@@ -98,5 +99,34 @@ func TestTellrawQuotedAndExecuteRawJSON(t *testing.T) {
 				t.Fatalf("System Chat NBT 无效: %v", err)
 			}
 		})
+	}
+}
+
+// TestTellrawClickAndHoverEvents 覆盖 1.21.11 Style.Serializer 的
+// click_event/hover_event NBT 字段。
+func TestTellrawClickAndHoverEvents(t *testing.T) {
+	component, err := encodeTellrawComponent(`{"text":"Hi","click_event":{"action":"run_command","command":"/say hi"},"hover_event":{"action":"show_text","value":{"text":"Tip"}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := protocol.SkipNBT(component, 0); err != nil {
+		t.Fatalf("click/hover 组件 NBT 无效: %v", err)
+	}
+	for _, want := range []string{"click_event", "hover_event", "run_command", "/say hi", "Tip"} {
+		if !bytes.Contains(component, []byte(want)) {
+			t.Fatalf("组件缺少 %q: %x", want, component)
+		}
+	}
+	if _, err := encodeTellrawComponent(`{"text":"Hi","click_event":{"action":"change_page","page":3}}`); err != nil {
+		t.Fatalf("change_page 编码失败: %v", err)
+	}
+	if _, err := encodeTellrawComponent(`{"text":"Hi","hover_event":{"action":"show_item","id":"minecraft:stone","count":2}}`); err != nil {
+		t.Fatalf("show_item 编码失败: %v", err)
+	}
+	if _, err := encodeTellrawComponent(`{"text":"Hi","hover_event":{"action":"show_entity","id":"minecraft:pig"}}`); err == nil {
+		t.Fatal("show_entity 应明确拒绝")
+	}
+	if _, err := encodeTellrawComponent(`{"text":"Hi","click_event":{"action":"custom"}}`); err == nil {
+		t.Fatal("custom 应明确拒绝")
 	}
 }

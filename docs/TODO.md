@@ -282,8 +282,10 @@
   `color`、格式布尔、`extra`/`with` 的常用文本组件；使用网络 NBT 组件下发
   System Chat。
 - 测试：`TestTellrawComponentEncoding`、`TestTellrawRejectsUnsupportedField`、
-  `TestTellrawCommand`。
-- 已知限制：`font` 已支持；clickEvent/hoverEvent 仍会被明确拒绝。
+  `TestTellrawCommand`、`TestTellrawClickAndHoverEvents`。
+- `font`、`click_event`（open_url/open_file/run_command/suggest_command/
+  change_page/copy_to_clipboard/show_dialog）与 `hover_event`
+  （show_text/show_item）已支持；show_entity/custom 等复杂事件仍明确拒绝。
   `/execute run tellraw` 的原始 JSON 参数已在 2026-12-08 修复（见 §1.18）。
 
 ### 1.16 含水方块流向参与（2026-12-08）
@@ -2324,8 +2326,9 @@ vancmp 参数：
       `entity <目标> <路径>` 与 `block <x> <y> <z> <路径>`，完整 Brigadier
       参数类型仍待。
 - [~] `/tellraw <目标> <JSON>`：支持常用 text/translate/color/格式布尔/
-      extra/with 文本组件（`tellraw.go`，`TestTellrawCommand`）；`font`
-      已支持，clickEvent/hoverEvent 与 `/execute run tellraw` 的引号保留仍待。
+      extra/with 文本组件（`tellraw.go`，`TestTellrawCommand`）；`font`、
+      `click_event` 常见 action 与 `hover_event` show_text/show_item 已支持；
+      show_entity/custom 等复杂事件仍待。
 - [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation/
       Pos/Rotation 与方块容器 `Items`/`LootTable` 基础路径已接入
       （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；任意 NBT
