@@ -1369,8 +1369,9 @@
   `TestPlantAndGrowPitcherCrop`。
 
 - [x] **西瓜/南瓜茎结果（本批）**：茎进入 age=7 后，随机选择水平方向；
-  目标为空气且下方属于 `minecraft:dirt` 标签时生成西瓜/南瓜，茎状态
-  不变。新增 `TestStemGrowsFruit`。
+  目标为空气且下方属于 `minecraft:dirt` 标签时生成西瓜/南瓜，茎替换为
+  指向果实的 `attached_*_stem`；果实被移除后恢复为 age=7 的普通茎。
+  新增 `TestStemGrowsFruit`（覆盖 attached 状态与恢复）。
 
 - [x] **可可豆种植与生长（本批）**：可可豆只能贴在水平朝向的丛林原木/
   木块侧面，按点击面设置 facing；随机刻 age<2 时 1/5 概率增长并保留
@@ -3053,8 +3054,8 @@ vancmp 参数：
   会立即移除并掉落（`TestFloorTorchDropsWhenSupportRemoved`、
   `TestAttachedBlocksDropWithSupport`、`TestDoublePlantDropsWithSupport`、
   `TestSugarCaneLosesWater`），脚手架已有整链掉落；甘蔗已覆盖同层水源
-  移除，可可豆/睡莲已按附着方向/下方方块掉落；藤蔓/垂滴叶、附着茎等
-  多面附着方块仍未覆盖。
+  移除，可可豆/睡莲已按附着方向/下方方块掉落，西瓜/南瓜附着茎会随果实
+  移除恢复；藤蔓/垂滴叶等多面附着方块仍未覆盖。
   计划刻优先级为近似实现（未逐项对拍）；比较器已读取物品展示框精确 rotation；
   阳光传感器与绊线电源已接入；
   压力板不参与漏斗/发射器读取容器。

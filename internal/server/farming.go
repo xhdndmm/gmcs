@@ -809,7 +809,8 @@ func (s *Server) tryGrowStemFruit(w *world.World, key containerKey, state uint16
 	default:
 		return 0, false
 	}
-	direction := [4][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}[s.nextInt(4)]
+	directionIndex := s.nextInt(4)
+	direction := [4][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}[directionIndex]
 	x, z := key.x+direction[0], key.z+direction[1]
 	y := key.y
 	if !w.ChunkLoaded(x, z) || w.BlockAt(x, y, z) != world.AirBlock {
@@ -823,6 +824,15 @@ func (s *Server) tryGrowStemFruit(w *world.World, key containerKey, state uint16
 		return 0, false
 	}
 	s.broadcastBlockUpdate(key.dim, x, y, z, int32(fruit))
+	attachedName := "minecraft:attached_melon_stem"
+	if fruitName == "minecraft:pumpkin" {
+		attachedName = "minecraft:attached_pumpkin_stem"
+	}
+	if base, ok := registry.BlockStateIDs[attachedName]; ok {
+		// 原版 StemBlock 结果后把茎替换为 attached_*_stem，facing 指向果实；
+		// 状态顺序与方向数组一致：north、south、west、east。
+		return base + uint16(directionIndex), true
+	}
 	return state, true
 }
 
@@ -1018,4 +1028,46 @@ func (s *Server) playFarmSound(dim world.Dimension, x, y, z int, soundID int32, 
 	packet := protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
 		float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, volume, pitch, 0)
 	s.writeToNearbyPlayers(packet, dim, float64(x), float64(z), nil)
+}
+
+// revertAttachedStems 在西瓜/南瓜被移除后，把指向该果实的附着茎恢复为
+// age=7 的普通茎（原版 AttachedStemBlock 的邻居更新）。
+func (s *Server) revertAttachedStems(dim world.Dimension, x, y, z int) {
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	directions := [4][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}
+	for _, offset := range directions {
+		cx, cz := x+offset[0], z+offset[1]
+		state := w.BlockAt(cx, y, cz)
+		name := blockNameOfState(state)
+		stemName := ""
+		switch name {
+		case "minecraft:attached_melon_stem":
+			stemName = "minecraft:melon_stem"
+		case "minecraft:attached_pumpkin_stem":
+			stemName = "minecraft:pumpkin_stem"
+		default:
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(state)
+		if !ok || r.End-r.Start != 3 {
+			continue
+		}
+		facing := int(state-r.Start) % 4
+		// facing 指向果实：茎在果实的相反方向。
+		if cx+directions[facing][0] != x || cz+directions[facing][1] != z {
+			continue
+		}
+		stemDefault, ok := registry.BlockStateIDs[stemName]
+		if !ok {
+			continue
+		}
+		stem, ok := registry.BlockStateWithAge(stemDefault, 7)
+		if !ok || !w.SetBlock(cx, y, cz, stem) {
+			continue
+		}
+		s.broadcastBlockUpdate(dim, cx, y, cz, int32(stem))
+	}
 }
