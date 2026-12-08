@@ -23,6 +23,7 @@ import (
 //   - 裸方块名：取默认状态；
 //   - 柱状方块 [axis=x|y|z]（使用 registry.PlacementAxis）；
 //   - 树叶 [distance=1..7,persistent=true|false,waterlogged=true|false]；
+//   - 台阶/半砖、门/活板门/栅栏门的完整放置属性；
 //   - registry.BlockPropertyStates 中登记的其他属性方块（缺省属性取默认值）。
 //
 // 与原版 /setblock 的 replace 模式一样不产生掉落；新方块不会创建方块实体，
