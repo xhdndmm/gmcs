@@ -825,3 +825,26 @@ heightmap MOTION_BLOCKING_NO_LEAVES <= target.y
 一致；从第二棵候选树开始位置分叉，说明分歧发生在第一棵树的随机消费，而不是
 feature 起点或 biome。`tmp-treefix` 的 count=1 参考移除了 beehive decorator，
 不能直接与当前 vanilla 配置对比，只能用于树冠几何/随机调用的辅助实验。
+
+## 12. count=1 控制参考（2026-12-08）
+
+用只覆盖 `placed_feature/trees_birch_and_oak_leaf_litter`（count=1）的数据包
+生成官方参考，并在 vancmp 中临时把同一特征 count 强制为 1，可隔离单棵树。
+
+关键诊断：覆盖 count 时**不能先采样原版权重 count**。原版 count=1 是常量，
+不消耗随机；若先执行 `modifier.count.sample(random)` 再覆盖，会让后续
+`in_square` 的随机流整体偏移，导致树原点看似随机不一致。修正诊断后，
+大部分区块的原点/树干与官方一致，16 区块仅剩 50 个原木方块差异。
+
+剩余差异集中在：
+
+- 8,35：官方候选位置 (138,66,571) 上方是 `short_grass`，官方树因
+  `getFreeHeight` 失败；只执行树特征时 gmcs 视野中没有草，会误放树。
+- 8,36：官方同区块有两棵树，gmcs 少一棵。
+- 9,36/9,37：森林/丛林边界，群系仍有差异，不能用于森林树基准。
+
+这指向**完整地物执行顺序/环境**：树放置必须看到此前地物写下的草花。
+后续应先用完整群系地物运行 count=1 参考，比较官方/`gmcs` 的
+`FeatureSorter` 顺序与 3×3 写入可见性，再决定 `treeFits` 或
+PlaceOnGround target 的修改。不要再用 `-feature-filter` 单独树特征
+直接给树定位下结论。
