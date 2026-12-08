@@ -222,9 +222,11 @@
 - 测试：`TestFishingCastAndReel`、`TestFishingBobberBiteCatchesLoot`、
   `TestFishingBiteWindowExpires`、`TestFishingLootTableValid`、
   `TestFishingRodBreaksAfterReel`、`TestFishingLureWaitTicks`、
-  `TestFishingBobberHooksItem`、`TestFishingCategoryWeights`。
+  `TestFishingBobberHooksItem`、`TestFishingCategoryWeights`、
+  `TestFishingOpenWaterVolume`。
 - 未验证/已知限制：真实客户端抛竿/收杆视觉与音效、钩住生物/玩家、雨量等待
-  修正、原版逐项战利品权重/附魔书随机附魔、鱼群靠近粒子。
+  修正、原版逐项战利品附魔/损坏状态、鱼群靠近粒子；宝藏使用
+  5×5×4 全水近似 open_water，未区分流动水与碰撞形状。
 
 ### 1.10 本批交付（2026-12-05）
 

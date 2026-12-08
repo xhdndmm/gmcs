@@ -231,7 +231,7 @@ func TestFishingLootTableValid(t *testing.T) {
 		}
 	}
 	for i := 0; i < 200; i++ {
-		if stack := instance.rollFishingLoot(int32(i % 4)); stack.IsEmpty() {
+		if stack := instance.rollFishingLoot(int32(i%4), true); stack.IsEmpty() {
 			t.Fatal("钓鱼战利品抽取返回空堆栈")
 		}
 	}
@@ -345,18 +345,49 @@ func TestFishingBobberHooksItem(t *testing.T) {
 func TestFishingCategoryWeights(t *testing.T) {
 	cases := []struct {
 		luck                 int32
+		open                 bool
 		fish, junk, treasure int
 	}{
-		{0, 85, 10, 5},
-		{1, 84, 8, 7},
-		{3, 82, 4, 11},
-		{10, 75, 0, 25},
+		{0, true, 85, 10, 5},
+		{1, true, 84, 8, 7},
+		{3, true, 82, 4, 11},
+		{10, true, 75, 0, 25},
+		{3, false, 82, 4, 0},
 	}
 	for _, tc := range cases {
-		fish, junk, treasure := fishingCategoryWeights(tc.luck)
+		fish, junk, treasure := fishingCategoryWeights(tc.luck, tc.open)
 		if fish != tc.fish || junk != tc.junk || treasure != tc.treasure {
-			t.Fatalf("luck=%d weights = %d/%d/%d, want %d/%d/%d",
-				tc.luck, fish, junk, treasure, tc.fish, tc.junk, tc.treasure)
+			t.Fatalf("luck=%d open=%v weights = %d/%d/%d, want %d/%d/%d",
+				tc.luck, tc.open, fish, junk, treasure, tc.fish, tc.junk, tc.treasure)
 		}
+	}
+}
+
+// TestFishingOpenWaterVolume 验证 open_water 的 5×5×4 水体判定：完整水体
+// 返回 true，缺少任意一层水返回 false。
+func TestFishingOpenWaterVolume(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "FisherWater")
+	w := instance.testWorld()
+	x, y, z := 20, 90, 20
+	source, ok := fluidSourceState(waterBlockName)
+	if !ok {
+		t.Fatal("缺少水源状态")
+	}
+	for dy := -1; dy <= 2; dy++ {
+		for dx := -2; dx <= 2; dx++ {
+			for dz := -2; dz <= 2; dz++ {
+				w.SetBlock(x+dx, y+dy, z+dz, source)
+			}
+		}
+	}
+	if !fishingOpenWater(w, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5) {
+		t.Fatal("完整 5×5×4 水体应判定为 open water")
+	}
+	w.SetBlock(x+2, y+2, z+2, world.AirBlock)
+	if fishingOpenWater(w, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5) {
+		t.Fatal("缺少一个水方块仍判定为 open water")
 	}
 }

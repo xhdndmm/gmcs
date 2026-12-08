@@ -318,7 +318,8 @@ func (s *Server) retrieveFishingBobber(player *session, id int32, slot int, stac
 	}
 	if caught {
 		ids := enchants()
-		loot := s.rollFishingLoot(enchantLevel(stack, ids.luckOfTheSea))
+		loot := s.rollFishingLoot(enchantLevel(stack, ids.luckOfTheSea),
+			fishingOpenWater(s.worldFor(dim), x, y, z))
 		if !loot.IsEmpty() {
 			ox, _, oz, _, _ := player.playerPosition()
 			dx, dz := ox-x, oz-z
@@ -350,6 +351,30 @@ func (s *Server) damageFishingRod(player *session, slot int, stack item.Stack) {
 		return
 	}
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), updated.AppendSlot(nil)))
+}
+
+// fishingOpenWater 近似原版 FishingHook.isOpenWater：以浮标所在方块为基准，
+// 检查 x/z ±2、y−1..+2 的 5×5×4 体积是否全部为水（含水方块也计入）。
+// 原版还要求流体源与空碰撞形状；本实现未区分流动水，已在 TODO 记录。
+func fishingOpenWater(w *world.World, x, y, z float64) bool {
+	if w == nil {
+		return false
+	}
+	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	for dy := -1; dy <= 2; dy++ {
+		if _, ok := world.SectionIndex(by + dy); !ok {
+			return false
+		}
+		for dx := -2; dx <= 2; dx++ {
+			for dz := -2; dz <= 2; dz++ {
+				state := w.BlockAt(bx+dx, by+dy, bz+dz)
+				if !isWaterState(state) && !registry.IsWaterloggedState(state) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // fishingLootEntry 是钓鱼战利品表中的一项。权重对应原版 fishing 战利品表
@@ -395,22 +420,27 @@ var fishingTreasureLoot = []fishingLootEntry{
 // 原版条目：fish weight=85 quality=-1、junk weight=10 quality=-2、
 // treasure weight=5 quality=+2；luck（海之眷顾）通过 weight+quality*luck
 // 调整，权重下限为 0。宝藏还要求 in_open_water，本实现暂未建模。
-func fishingCategoryWeights(luck int32) (fish, junk, treasure int) {
+func fishingCategoryWeights(luck int32, openWater bool) (fish, junk, treasure int) {
 	if luck < 0 {
 		luck = 0
 	}
 	level := int(luck)
 	fish = max(0, 85-level)
 	junk = max(0, 10-2*level)
-	treasure = max(0, 5+2*level)
+	if openWater {
+		treasure = max(0, 5+2*level)
+	}
 	return fish, junk, treasure
 }
 
 // rollFishingLoot 按海之眷顾等级抽取钓鱼战利品。
 // 使用原版根表的 quality 权重；不模拟 open_water、天气和每项战利品的
 // 独立随机附魔/损坏状态。
-func (s *Server) rollFishingLoot(luck int32) item.Stack {
-	fishWeight, junkWeight, treasureWeight := fishingCategoryWeights(luck)
+func (s *Server) rollFishingLoot(luck int32, openWater bool) item.Stack {
+	fishWeight, junkWeight, treasureWeight := fishingCategoryWeights(luck, openWater)
+	if fishWeight+junkWeight+treasureWeight <= 0 {
+		return item.Empty()
+	}
 	roll := s.nextInt(fishWeight + junkWeight + treasureWeight)
 	var table []fishingLootEntry
 	switch {
