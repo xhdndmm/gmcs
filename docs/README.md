@@ -567,8 +567,8 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   门/活板门/栅栏门开合时广播开合音效（按材质分组：木质/铁质/铜质/竹/
   樱花木/下界木，栅栏门统一 `block.fence_gate.*`，音量 1、音高 0.9–1.0）。
   放置形态表由
-  `tools/genregistries` 生成，只保存放置会用到的属性组合（约 35 KiB 源码），
-  不为每个台阶展开全部 80 个状态，避免启动内存膨胀。台阶按
+  `tools/genregistries` 生成，保存放置/形状刷新/含水转换需要的属性组合
+  （约 96 KiB 源码；只生成状态 ID 表，不为所有方块建 map）。台阶按
   `StairsBlock.getStairsShape` 在前方/后方邻居台阶变化时更新
   straight/inner/outer shape；在水中放置任何支持 `waterlogged` 的方块会保留
   `waterlogged=true`，破坏含水方块会恢复水源。栅栏门的 `in_wall`
