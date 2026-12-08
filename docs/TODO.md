@@ -1755,9 +1755,9 @@ vancmp 参数：
       32→36，已回退；必须与候选位置/树干几何一起修正（WORLDGEN_AUDIT 10.3）。
       2026-12-07 已让树/装饰器读取 3×3 邻域，森林 8,349→8,216；(7,36)
       原木仍 32（WORLDGEN_AUDIT 10.4）。孤立单树 count=1 参考证明
-      BlobFoliage 四角都消耗 nextInt(2)（positive-only 差 17、四角差 0），
-      但四角放回完整森林会升到 8,314，说明仍需先对齐 leaf_litter 装饰器
-      随机流（10.6）；当前保留 8,216 的 positive-only 作为已知偏差。
+      BlobFoliage 顶层四角都消耗 nextInt(2)；只在 radius=1 层启用四角规则后，
+      完整森林降到 7,315、叶落降到 1,494，radius=2 层仍保留正方向角点规则，
+      继续对拍装饰器随机流。
 - [ ] 跨区块树冠冲突顺序与 region feature 合并顺序对齐原版
 - [ ] `place_on_ground`、`attached_to_leaves`、`alter_ground`、`beehive`、
       `pale_moss`、`creaking_heart` 装饰器逐项对拍
@@ -2026,7 +2026,8 @@ vancmp 参数：
 - [x] vancmp 已加入 `-halo N` 诊断开关（预生成邻区块，丢弃结果），
       用于验证边界残差是否受邻区块生成影响。
 - [ ] 森林 4×4 树方块（datapack 无结构参考 `forestclean3`，区块
-      5..8×35..38）当前 `8,216 / 1,572,864`（邻域读取修正后，历史 8,349）
+      5..8×35..38）当前 `7,315 / 1,572,864`（radius=1 四角规则后，
+      历史 8,216/8,349）
       收敛到 0；单地物 `trees_birch_and_oak_leaf_litter` 单区块
       `355 / 98,304`（2026-12-07 复跑一致）。树干原点/树型仍有差异，需继续定位 selector 分支与
       feature 执行顺序。尝试收紧 `place_on_ground` 为目标 air/vine 后
