@@ -127,3 +127,33 @@ func IsSlabName(name string) bool {
 	_, ok := PlacementSlabs[name]
 	return ok
 }
+
+// WaterloggedStateForPlacement 把 dry 的台阶/半砖状态转换为对应的
+// waterlogged=true 状态。用于玩家在水中放置方块时保留水源；其他方块
+// 返回 false。
+func WaterloggedStateForPlacement(state uint16) (uint16, bool) {
+	name, ok := BlockNameByState(state)
+	if !ok {
+		return 0, false
+	}
+	if table, ok := PlacementStairsShape[name]; ok {
+		for h := 0; h < 2; h++ {
+			for f := 0; f < 4; f++ {
+				for s := 0; s < 5; s++ {
+					if table[h][f][s] == state {
+						return PlacementStairsShapeWaterlogged[name][h][f][s], true
+					}
+				}
+			}
+		}
+		return 0, false
+	}
+	if table, ok := PlacementSlabs[name]; ok {
+		for typ := 0; typ < 3; typ++ {
+			if table[typ] == state {
+				return PlacementSlabsWaterlogged[name][typ], true
+			}
+		}
+	}
+	return 0, false
+}

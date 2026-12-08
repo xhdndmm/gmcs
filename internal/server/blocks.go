@@ -474,6 +474,13 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if s.spawnProtected(player, placeX, placeZ) {
 		return
 	}
+	// 在水中放置台阶/半砖时保留水源（原版 SimpleWaterloggedBlock 的
+	// getStateForPlacement：fluidState == WATER → waterlogged=true）。
+	if isWaterState(existing) {
+		if wet, ok := registry.WaterloggedStateForPlacement(state); ok {
+			state = wet
+		}
+	}
 	if !w.SetBlock(placeX, placeY, placeZ, state) {
 		return
 	}

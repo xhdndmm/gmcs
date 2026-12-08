@@ -21,18 +21,18 @@ func newWaterloggedTestConfig(t *testing.T) config.Config {
 }
 
 func TestWaterloggedStateAndEnvironment(t *testing.T) {
-	dry, ok := registry.BlockStateWithProps("minecraft:oak_stairs", map[string]string{
-		"facing": "north", "half": "bottom", "shape": "straight", "waterlogged": "false",
+	dry, ok := registry.StairState("minecraft:oak_stairs", map[string]string{
+		"facing": "north", "half": "bottom", "shape": "straight",
 	})
 	if !ok {
-		t.Skip("oak stairs waterlogged states unavailable")
+		t.Fatal("oak stairs dry state unavailable")
 	}
-	wet, ok := registry.WaterloggedState(dry, true)
-	if !ok || !registry.IsWaterloggedState(wet) {
-		t.Fatalf("waterlogged state = %d, ok=%v", wet, ok)
+	wet := registry.PlacementStairsShapeWaterlogged["minecraft:oak_stairs"][0][0][0]
+	if !registry.IsWaterloggedState(wet) {
+		t.Fatalf("waterlogged state = %d 未被识别", wet)
 	}
-	if next, ok := registry.WaterloggedState(wet, false); !ok || registry.IsWaterloggedState(next) {
-		t.Fatalf("dry state = %d, ok=%v", next, ok)
+	if registry.IsWaterloggedState(dry) {
+		t.Fatalf("dry state = %d 被误识别为含水", dry)
 	}
 	cfg := newWaterloggedTestConfig(t)
 	instance, err := newServer(cfg, testGenerator{})

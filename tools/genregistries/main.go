@@ -176,6 +176,9 @@ func main() {
 				fatal("写入方块 blocksMotion 表：%v", err)
 			}
 		}
+		if err := writeWaterloggedStates(filepath.Dir(*outPath), *version, stateData); err != nil {
+			fatal("写入 waterlogged 状态表：%v", err)
+		}
 		if err := writeBlockFlags(filepath.Dir(*outPath), *version); err != nil {
 			fatal("写入方块行为表：%v", err)
 		}
@@ -237,6 +240,9 @@ func main() {
 		if err := writeBlockMotion(filepath.Dir(*outPath), *version, *motionPath, blockShapeData); err != nil {
 			fatal("写入方块 blocksMotion 表：%v", err)
 		}
+	}
+	if err := writeWaterloggedStates(filepath.Dir(*outPath), *version, blockShapeData); err != nil {
+		fatal("写入 waterlogged 状态表：%v", err)
 	}
 	if err := writeBlockFlags(filepath.Dir(*outPath), *version); err != nil {
 		fatal("写入方块行为表：%v", err)

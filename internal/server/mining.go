@@ -276,12 +276,18 @@ func (s *Server) blockBreakDenied(player *session, held item.Stack, state uint16
 // removeBlockAndBroadcast 把方块置为空气并把变化广播给附近玩家、红石与流体系统。
 // 返回是否实际移除了方块。不包含破坏前的会话级钩子（见 playerBreakHooks）。
 func (s *Server) removeBlockAndBroadcast(dim world.Dimension, w *world.World, x, y, z int, current uint16) bool {
-	if !w.SetBlock(x, y, z, world.AirBlock) {
+	next := world.AirBlock
+	if registry.IsWaterloggedState(current) {
+		// 破坏含水方块后保留水源（原版 waterlogged 方块移除时流体状态
+		// 仍在方块位置；这里用水源状态代替）。
+		next = registry.BlockStateIDs["minecraft:water"]
+	}
+	if !w.SetBlock(x, y, z, next) {
 		return false
 	}
 	s.unregisterFarm(dim, x, y, z)
 	s.spawnSilverfishFromInfested(dim, current, x, y, z)
-	s.broadcastBlockUpdate(dim, x, y, z, int32(world.AirBlock))
+	s.broadcastBlockUpdate(dim, x, y, z, int32(next))
 	s.updateRedstoneAround(dim, x, y, z)
 	s.updateFluidsAround(dim, x, y, z)
 	// 台阶：邻居变化后重算形状（原版 StairsBlock.updateShape）。
