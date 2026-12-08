@@ -191,6 +191,25 @@ func parseBlockStateSpec(spec string) (uint16, error) {
 	for key, value := range props {
 		merged[key] = value
 	}
+	// 门/活板门/栅栏门不在 BlockPropertyStates；用放置表反查完整形态。
+	if registry.IsDoorName(name) {
+		if state, ok := registry.DoorState(name, merged); ok {
+			return state, nil
+		}
+		return 0, fmt.Errorf("方块 %s 不支持属性 %s", name, formatBlockProps(props))
+	}
+	if registry.IsTrapdoorName(name) {
+		if state, ok := registry.TrapdoorState(name, merged); ok {
+			return state, nil
+		}
+		return 0, fmt.Errorf("方块 %s 不支持属性 %s", name, formatBlockProps(props))
+	}
+	if registry.IsFenceGateName(name) {
+		if state, ok := registry.FenceGateState(name, merged); ok {
+			return state, nil
+		}
+		return 0, fmt.Errorf("方块 %s 不支持属性 %s", name, formatBlockProps(props))
+	}
 	// 台阶/半砖不在 BlockPropertyStates（那是一个刻意保持较小的运行时
 	// 属性表）；用放置表反查完整形态，支持 shape/facing/waterlogged 等属性。
 	if registry.IsStairName(name) {

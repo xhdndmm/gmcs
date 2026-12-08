@@ -141,3 +141,226 @@ func WaterloggedStateForPlacement(state uint16) (uint16, bool) {
 	}
 	return next, true
 }
+
+// IsDoorName 报告方块名是否为门。
+func IsDoorName(name string) bool {
+	_, ok := PlacementDoors[name]
+	return ok
+}
+
+// IsTrapdoorName 报告方块名是否为活板门。
+func IsTrapdoorName(name string) bool {
+	_, ok := PlacementTrapdoors[name]
+	return ok
+}
+
+// IsFenceGateName 报告方块名是否为栅栏门。
+func IsFenceGateName(name string) bool {
+	_, ok := PlacementFenceGates[name]
+	return ok
+}
+
+func boolProperty(value string) (bool, bool) {
+	switch value {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	}
+	return false, false
+}
+
+func horizontalFacingIndex(value string) (int, bool) {
+	switch value {
+	case "north":
+		return 0, true
+	case "south":
+		return 1, true
+	case "west":
+		return 2, true
+	case "east":
+		return 3, true
+	}
+	return 0, false
+}
+
+// DoorState 按 half/facing/hinge/open/powered 查找门状态；缺省值为
+// lower/north/left/false/false。门没有 waterlogged 属性。
+func DoorState(name string, props map[string]string) (uint16, bool) {
+	table, ok := PlacementDoors[name]
+	if !ok {
+		return 0, false
+	}
+	half, facing, hinge := 0, 0, 0
+	open, powered := false, false
+	for key, value := range props {
+		switch key {
+		case "half":
+			switch value {
+			case "lower":
+				half = 0
+			case "upper":
+				half = 1
+			default:
+				return 0, false
+			}
+		case "facing":
+			var ok bool
+			facing, ok = horizontalFacingIndex(value)
+			if !ok {
+				return 0, false
+			}
+		case "hinge":
+			switch value {
+			case "left":
+				hinge = 0
+			case "right":
+				hinge = 1
+			default:
+				return 0, false
+			}
+		case "open":
+			var ok bool
+			open, ok = boolProperty(value)
+			if !ok {
+				return 0, false
+			}
+		case "powered":
+			var ok bool
+			powered, ok = boolProperty(value)
+			if !ok {
+				return 0, false
+			}
+		default:
+			return 0, false
+		}
+	}
+	switch {
+	case !open && !powered:
+		table = PlacementDoors[name]
+	case open && !powered:
+		table = PlacementDoorsOpen[name]
+	case open && powered:
+		table = PlacementDoorsPowered[name]
+	default:
+		table = PlacementDoorsClosedPowered[name]
+	}
+	return table[half][facing][hinge], true
+}
+
+// TrapdoorState 按 half/facing/open/powered/waterlogged 查找活板门状态。
+func TrapdoorState(name string, props map[string]string) (uint16, bool) {
+	table, ok := PlacementTrapdoors[name]
+	if !ok {
+		return 0, false
+	}
+	half, facing := 0, 0
+	open, powered, wet := false, false, false
+	for key, value := range props {
+		switch key {
+		case "half":
+			switch value {
+			case "bottom":
+				half = 0
+			case "top":
+				half = 1
+			default:
+				return 0, false
+			}
+		case "facing":
+			var ok bool
+			facing, ok = horizontalFacingIndex(value)
+			if !ok {
+				return 0, false
+			}
+		case "open":
+			var ok bool
+			open, ok = boolProperty(value)
+			if !ok {
+				return 0, false
+			}
+		case "powered":
+			var ok bool
+			powered, ok = boolProperty(value)
+			if !ok {
+				return 0, false
+			}
+		case "waterlogged":
+			var ok bool
+			wet, ok = boolProperty(value)
+			if !ok {
+				return 0, false
+			}
+		default:
+			return 0, false
+		}
+	}
+	switch {
+	case !open && !powered:
+		table = PlacementTrapdoors[name]
+	case open && !powered:
+		table = PlacementTrapdoorsOpen[name]
+	case open && powered:
+		table = PlacementTrapdoorsPowered[name]
+	default:
+		table = PlacementTrapdoorsClosedPowered[name]
+	}
+	state := table[half][facing]
+	if wet {
+		return WaterloggedState(state, true)
+	}
+	return state, true
+}
+
+// FenceGateState 按 in_wall/facing/open/powered 查找栅栏门状态。
+func FenceGateState(name string, props map[string]string) (uint16, bool) {
+	table, ok := PlacementFenceGates[name]
+	if !ok {
+		return 0, false
+	}
+	inWall, facing := 0, 0
+	open, powered := false, false
+	for key, value := range props {
+		switch key {
+		case "in_wall":
+			parsed, ok := boolProperty(value)
+			if !ok {
+				return 0, false
+			}
+			if parsed {
+				inWall = 1
+			}
+		case "facing":
+			var ok bool
+			facing, ok = horizontalFacingIndex(value)
+			if !ok {
+				return 0, false
+			}
+		case "open":
+			var ok bool
+			open, ok = boolProperty(value)
+			if !ok {
+				return 0, false
+			}
+		case "powered":
+			var ok bool
+			powered, ok = boolProperty(value)
+			if !ok {
+				return 0, false
+			}
+		default:
+			return 0, false
+		}
+	}
+	switch {
+	case !open && !powered:
+		table = PlacementFenceGates[name]
+	case open && !powered:
+		table = PlacementFenceGatesOpen[name]
+	case open && powered:
+		table = PlacementFenceGatesPowered[name]
+	default:
+		table = PlacementFenceGatesClosedPowered[name]
+	}
+	return table[inWall][facing], true
+}

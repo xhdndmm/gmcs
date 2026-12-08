@@ -30,6 +30,18 @@ func TestParseBlockStateSpec(t *testing.T) {
 			registry.PlacementStairsShapeWaterlogged["minecraft:oak_stairs"][1][3][1]},
 		{"minecraft:oak_slab[type=top,waterlogged=true]",
 			registry.PlacementSlabsWaterlogged["minecraft:oak_slab"][1]},
+		{"oak_door[half=upper,facing=east,hinge=right,open=true,powered=false]",
+			registry.PlacementDoorsOpen["minecraft:oak_door"][1][3][1]},
+		{"oak_door[open=false,powered=true]",
+			registry.PlacementDoorsClosedPowered["minecraft:oak_door"][0][0][0]},
+		{"oak_trapdoor[half=top,facing=west,open=false,powered=true,waterlogged=true]",
+			func() uint16 {
+				wet, _ := registry.WaterloggedState(
+					registry.PlacementTrapdoorsClosedPowered["minecraft:oak_trapdoor"][1][2], true)
+				return wet
+			}()},
+		{"oak_fence_gate[in_wall=true,facing=south,open=false,powered=true]",
+			registry.PlacementFenceGatesClosedPowered["minecraft:oak_fence_gate"][1][1]},
 	}
 	for _, tc := range cases {
 		got, err := parseBlockStateSpec(tc.spec)
@@ -70,6 +82,9 @@ func TestParseBlockStateSpec(t *testing.T) {
 		"oak_stairs[shape=bad]",
 		"oak_stairs[unknown=true]",
 		"oak_slab[type=sideways]",
+		"oak_door[hinge=sideways]",
+		"oak_trapdoor[waterlogged=yes]",
+		"oak_fence_gate[in_wall=yes]",
 	}
 	for _, spec := range invalid {
 		if _, err := parseBlockStateSpec(spec); err == nil {

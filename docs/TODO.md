@@ -251,9 +251,10 @@
   `/tellraw` 支持带空格 JSON 与外层单/双引号。新增
   `TestTellrawQuotedAndExecuteRawJSON`；命令相关定向测试通过。
 - `/fill` 写入/覆盖台阶后按 `StairsBlock.getStairsShape` 刷新水平邻域
-  shape（`TestFillUpdatesStairShapes`）；`/setblock`/`/fill` 现在支持台阶/半砖
-  的 `half/facing/shape/type/waterlogged` 完整属性（`Registry.StairState`/
-  `SlabState`，`TestParseBlockStateSpec`）。其他放置方块的完整属性解析仍待补。
+  shape（`TestFillUpdatesStairShapes`）；`/setblock`/`/fill` 现在支持台阶/半砖、
+  门/活板门/栅栏门的完整属性（`Registry.StairState`/`SlabState`/`DoorState`/
+  `TrapdoorState`/`FenceGateState`，`TestParseBlockStateSpec`）。栅栏/墙/
+  玻璃板/告示牌/梯子等连接属性仍待补。
   `/fill` 在全部写入完成后统一对变化位置调用
   `updateRedstoneAround`/`updateFluidsAround`；新增 `TestFillUpdatesRedstone`/
   `TestFillUpdatesFluids` 覆盖红石灯点亮与水流扩散。

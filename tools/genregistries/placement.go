@@ -107,10 +107,13 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 	doors := make(map[string][2][4][2]uint16)
 	doorsOpen := make(map[string][2][4][2]uint16)
 	doorsPowered := make(map[string][2][4][2]uint16)
+	doorsClosedPowered := make(map[string][2][4][2]uint16)
 	trapdoorsPowered := make(map[string][2][4]uint16)
+	trapdoorsClosedPowered := make(map[string][2][4]uint16)
 	gates := make(map[string][2][4]uint16)
 	gatesOpen := make(map[string][2][4]uint16)
 	gatesPowered := make(map[string][2][4]uint16)
+	gatesClosedPowered := make(map[string][2][4]uint16)
 	wallTorches := make(map[string][4]uint16)
 	ladders := make(map[string][4]uint16)
 	// leaves：树叶方块 → 玩家放置状态（persistent=true、distance=7、waterlogged=false）。
@@ -248,6 +251,7 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 			var table [2][4][2]uint16
 			var openTable [2][4][2]uint16
 			var poweredTable [2][4][2]uint16
+			var closedPoweredTable [2][4][2]uint16
 			for half, halfValue := range []string{"lower", "upper"} {
 				for facingIndex, facingValue := range placementHorizontalFacingValues {
 					for hingeIndex, hingeValue := range []string{"left", "right"} {
@@ -275,23 +279,34 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 							return fmt.Errorf("%s: %w", name, err)
 						}
 						poweredTable[half][facingIndex][hingeIndex] = poweredID
+						closedPoweredID, err := placementStateID(data, map[string]string{
+							"half": halfValue, "facing": facingValue, "hinge": hingeValue,
+							"open": "false", "powered": "true",
+						})
+						if err != nil {
+							return fmt.Errorf("%s closed powered: %w", name, err)
+						}
+						closedPoweredTable[half][facingIndex][hingeIndex] = closedPoweredID
 					}
 				}
 			}
 			doors[name] = table
 			doorsOpen[name] = openTable
 			doorsPowered[name] = poweredTable
+			doorsClosedPowered[name] = closedPoweredTable
 		case strings.HasSuffix(name, "_fence_gate"):
 			// in_wall：0=false、1=true（沿 facing 轴的两侧邻居是否为墙）。
 			var table [2][4]uint16
 			var openTable [2][4]uint16
 			var poweredTable [2][4]uint16
+			var closedPoweredTable [2][4]uint16
 			for inWall, inWallValue := range []string{"false", "true"} {
 				for facingIndex, facingValue := range placementHorizontalFacingValues {
 					for variant, target := range []map[string]string{
 						{"open": "false", "powered": "false"},
 						{"open": "true", "powered": "false"},
 						{"open": "true", "powered": "true"},
+						{"open": "false", "powered": "true"},
 					} {
 						props := map[string]string{"facing": facingValue, "in_wall": inWallValue}
 						for k, v := range target {
@@ -306,8 +321,10 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 							table[inWall][facingIndex] = id
 						case 1:
 							openTable[inWall][facingIndex] = id
-						default:
+						case 2:
 							poweredTable[inWall][facingIndex] = id
+						default:
+							closedPoweredTable[inWall][facingIndex] = id
 						}
 					}
 				}
@@ -315,10 +332,12 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 			gates[name] = table
 			gatesOpen[name] = openTable
 			gatesPowered[name] = poweredTable
+			gatesClosedPowered[name] = closedPoweredTable
 		case strings.HasSuffix(name, "_trapdoor"):
 			var table [2][4]uint16
 			var openTable [2][4]uint16
 			var poweredTable [2][4]uint16
+			var closedPoweredTable [2][4]uint16
 			for half, halfValue := range []string{"bottom", "top"} {
 				for facingIndex, facingValue := range placementHorizontalFacingValues {
 					id, err := placementStateID(data, map[string]string{
@@ -345,11 +364,20 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 						return fmt.Errorf("%s: %w", name, err)
 					}
 					poweredTable[half][facingIndex] = poweredID
+					closedPoweredID, err := placementStateID(data, map[string]string{
+						"half": halfValue, "facing": facingValue,
+						"open": "false", "powered": "true",
+					})
+					if err != nil {
+						return fmt.Errorf("%s closed powered: %w", name, err)
+					}
+					closedPoweredTable[half][facingIndex] = closedPoweredID
 				}
 			}
 			trapdoors[name] = table
 			trapdoorsOpen[name] = openTable
 			trapdoorsPowered[name] = poweredTable
+			trapdoorsClosedPowered[name] = closedPoweredTable
 		case name == "minecraft:lever", strings.HasSuffix(name, "_button"):
 			var table [3][4]uint16
 			for faceIndex, faceValue := range []string{"floor", "wall", "ceiling"} {
@@ -443,12 +471,15 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 	writeTrapdoorsTable(&b, "PlacementTrapdoors", "活板门的关闭放置状态", "open=false、powered=false", trapdoors)
 	writeTrapdoorsTable(&b, "PlacementTrapdoorsOpen", "活板门的打开状态", "open=true、powered=false", trapdoorsOpen)
 	writeTrapdoorsTable(&b, "PlacementTrapdoorsPowered", "活板门的通电打开状态", "open=true、powered=true", trapdoorsPowered)
+	writeTrapdoorsTable(&b, "PlacementTrapdoorsClosedPowered", "活板门的通电关闭状态", "open=false、powered=true", trapdoorsClosedPowered)
 	writeDoorsTable(&b, "PlacementDoors", "门的关闭放置状态", "open=false、powered=false", doors)
 	writeDoorsTable(&b, "PlacementDoorsOpen", "门的打开状态", "open=true、powered=false", doorsOpen)
 	writeDoorsTable(&b, "PlacementDoorsPowered", "门的通电打开状态", "open=true、powered=true", doorsPowered)
+	writeDoorsTable(&b, "PlacementDoorsClosedPowered", "门的通电关闭状态", "open=false、powered=true", doorsClosedPowered)
 	writeGatesTable(&b, "PlacementFenceGates", "栅栏门的关闭放置状态", "open=false、powered=false", gates)
 	writeGatesTable(&b, "PlacementFenceGatesOpen", "栅栏门的打开状态", "open=true、powered=false", gatesOpen)
 	writeGatesTable(&b, "PlacementFenceGatesPowered", "栅栏门的通电打开状态", "open=true、powered=true", gatesPowered)
+	writeGatesTable(&b, "PlacementFenceGatesClosedPowered", "栅栏门的通电关闭状态", "open=false、powered=true", gatesClosedPowered)
 	writeFaceAttachedTable(&b, faceAttached)
 	writeSimpleFacingTable(&b, "PlacementWallTorches", "墙式火把", wallTorches)
 	writeSimpleFacingTable(&b, "PlacementLadders", "梯子", ladders)
