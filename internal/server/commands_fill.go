@@ -101,6 +101,19 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 					continue
 				}
 				if mode == "destroy" && old != world.AirBlock {
+					// destroy 模式等同破坏：容器内容物也要掉落到世界。
+					if def, _, ok := s.containerForState(old); ok {
+						switch {
+						case def.IsFurnace:
+							s.destroyFurnace(dim, player, x, y, z, def)
+						case def.IsHopper:
+							s.destroyHopper(dim, player, x, y, z, def)
+						case def.IsBrewing:
+							s.destroyBrewing(dim, player, x, y, z, def)
+						default:
+							s.destroyContainer(dim, player, x, y, z, def)
+						}
+					}
 					for _, drop := range s.blockDrops(old, held) {
 						if stack, dropErr := item.FromName(drop.Item, drop.Count); dropErr == nil {
 							s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, 0.2, 0, itemPickupDelayPlayer)

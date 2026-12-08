@@ -141,3 +141,43 @@ func TestFillRemovesOldBlockEntity(t *testing.T) {
 		t.Fatalf("/fill 覆盖后旧方块实体仍存在: %+v", entity)
 	}
 }
+
+// TestFillDestroyDropsContainerContents 校验 /fill ... destroy 覆盖箱子时，
+// 箱子内容物也掉落，而不是只掉落箱子方块。
+func TestFillDestroyDropsContainerContents(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Builder"}
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	var buffer bytes.Buffer
+	player := &session{server: instance, writer: &buffer, name: "Builder"}
+	w := instance.testWorld()
+	if !w.SetBlock(5, 100, 5, registry.BlockStateIDs["minecraft:chest"]) {
+		t.Fatal("无法放置箱子")
+	}
+	stoneID, err := registry.ItemID("minecraft:stone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SetBlockEntity(5, 100, 5, world.BlockEntity{Items: []world.ContainerItem{{ItemID: stoneID, Count: 3}}}); err != nil {
+		t.Fatal(err)
+	}
+	instance.handleCommand(player, "/fill 5 100 5 5 100 5 minecraft:stone destroy")
+	instance.entityMu.Lock()
+	defer instance.entityMu.Unlock()
+	found := false
+	for _, e := range instance.items {
+		if e.Stack.ItemID == stoneID && e.Stack.Count == 3 {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("箱子内容物没有掉落；items=%d", len(instance.items))
+	}
+}
