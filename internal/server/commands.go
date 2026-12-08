@@ -62,6 +62,7 @@ var commands = []commandSpec{
 	{Name: "gamemode", ArgName: "mode [player]", Level: 2, Node: "gmcs.command.gamemode"},
 	{Name: "setblock", ArgName: "block", Level: 2, Node: "gmcs.command.setblock"},
 	{Name: "fill", ArgName: "region", Level: 2, Node: "gmcs.command.fill"},
+	{Name: "clone", ArgName: "region", Level: 2, Node: "gmcs.command.clone"},
 	{Name: "summon", ArgName: "entity", Level: 2, Node: "gmcs.command.summon"},
 	{Name: "effect", ArgName: "effect", Level: 2, Node: "gmcs.command.effect"},
 	{Name: "enchant", ArgName: "enchantment", Level: 2, Node: "gmcs.command.enchant"},
@@ -330,6 +331,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleSetBlockCommand(player, source, argument)
 	case "fill":
 		s.handleFillCommand(player, source, argument)
+	case "clone":
+		s.handleCloneCommand(player, source, rawCommandArgument(commandLine))
 	case "summon":
 		s.handleSummonCommand(player, source, argument)
 	case "effect":
@@ -1216,6 +1219,7 @@ var commandDescriptions = map[string]string{
 	"gamemode":    "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
 	"setblock":    "/setblock <x> <y> <z> <方块状态> [replace|keep|destroy] — 设置单个方块（支持 ~/^）",
 	"fill":        "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy|hollow|outline] — 填充区域（支持 ~/^）",
+	"clone":       "/clone <x1> <y1> <z1> <x2> <y2> <z2> <destX> <destY> <destZ> [replace|masked|filtered <方块>] — 复制区域（支持 ~/^）",
 	"summon":      "/summon <实体> [x y z] — 生成已支持的生物（坐标支持 ~/^）",
 	"effect":      "/effect give|clear <目标> <效果> [秒] [等级] — 状态效果（目标支持选择器）",
 	"enchant":     "/enchant [<目标>] <附魔> [等级] — 给主手物品附加附魔（目标支持选择器）",

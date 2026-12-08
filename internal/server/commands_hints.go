@@ -65,6 +65,12 @@ func commandArguments(name string) []protocol.CommandArg {
 				arg("block", protocol.BlockStateParser, true,
 					lit("replace", true), lit("keep", true), lit("destroy", true),
 					lit("hollow", true), lit("outline", true))))}
+	case "clone":
+		return []protocol.CommandArg{arg("from", protocol.BlockPosParser, false,
+			arg("to", protocol.BlockPosParser, false,
+				arg("destination", protocol.BlockPosParser, false,
+					lit("replace", true), lit("masked", true),
+					lit("filtered", false, arg("filter", protocol.BlockStateParser, true)))))}
 	case "summon":
 		return []protocol.CommandArg{str("entity", true,
 			arg("pos", protocol.Vec3Parser, true))}
