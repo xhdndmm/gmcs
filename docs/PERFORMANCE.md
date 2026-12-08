@@ -2860,13 +2860,16 @@ HEAD^（回退前，3 次中位数）： 387.7 ms/op  60.1 MB/op  219,465 allocs
 `-benchmem -benchtime=1s -count=1` 连续 3 次：
 
 ```text
-HEAD^（map）：   693.1 / 638.5 / 766.1 µs/op
-                5.34–6.38 KB/op, 32–36 allocs/op
-位图：           513.0 / 601.7 / 494.9 µs/op
-                4.43–4.80 KB/op, 27–28 allocs/op
+HEAD^（map）：      693.1 / 638.5 / 766.1 µs/op
+                  5.34–6.38 KB/op, 32–36 allocs/op
+仅位图：            574.3 / 604.1 / 505.1 µs/op
+                  5.05–5.16 KB/op, 29 allocs/op
+位图 + 平方范围：   510.8 / 581.2 / 471.4 µs/op
+                  4.57–4.90 KB/op, 27–28 allocs/op
 ```
 
-3 次中位数约 **693 → 513 µs/op（约 −26%）**；分配也下降。该结果只代表
-本机基准，不作为稳定吞吐承诺。额外常驻内存约 8 KiB/玩家（首次低 ID add
-后分配）；100 名玩家约 800 KiB。`TestTrackedIDSetMaintainsIndex` 覆盖低 ID、
-高 ID 回退与 clear 复用。
+3 次中位数约 **693 → 511 µs/op（约 −26%）**；分配也下降。`inTrackingRange`
+改为调用方预计算 `range*range` 的平方比较，去掉了每次的盒式粗筛与 limit 乘法。
+该结果只代表本机基准，不作为稳定吞吐承诺。额外常驻内存约 8 KiB/玩家
+（首次低 ID add 后分配）；100 名玩家约 800 KiB。
+`TestTrackedIDSetMaintainsIndex` 覆盖低 ID、高 ID 回退与 clear 复用。

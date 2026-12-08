@@ -37,6 +37,9 @@ const (
 	// entityTrackingRemoveRange 是移除范围（下发范围 + 16 格滞回，
 	// 避免实体在边界附近抖动时反复 Add/Remove）。
 	entityTrackingRemoveRange = entityTrackingRange + 16
+	// 预计算平方，热路径只做乘加与比较，不再每次乘 limit*limit。
+	entityTrackingRangeSq       = entityTrackingRange * entityTrackingRange
+	entityTrackingRemoveRangeSq = entityTrackingRemoveRange * entityTrackingRemoveRange
 )
 
 // trackedIDSet 是“客户端已下发的实体 ID”集合。
@@ -315,14 +318,12 @@ type trackedPlayer struct {
 	tr     *sessionTracker
 }
 
-// inTrackingRange 报告水平距离是否在给定的（含端点）范围内（先做盒式粗筛）。
-func inTrackingRange(px, pz, x, z float64, limit float64) bool {
+// inTrackingRangeSq 报告水平距离平方是否在 limitSq 内；调用方传入预计算的
+// range*range，热路径只做两次乘法、一次加法与比较。
+func inTrackingRangeSq(px, pz, x, z float64, limitSq float64) bool {
 	dx := x - px
 	dz := z - pz
-	if dx > limit || dx < -limit || dz > limit || dz < -limit {
-		return false
-	}
-	return dx*dx+dz*dz <= limit*limit
+	return dx*dx+dz*dz <= limitSq
 }
 
 // tickEntityTracking 为每名玩家增量同步实体集合（加入/移除/治愈）。
@@ -463,7 +464,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
-			if tp.dim != m.Dim || !inTrackingRange(tp.x, tp.z, m.X, m.Z, entityTrackingRange) {
+			if tp.dim != m.Dim || !inTrackingRangeSq(tp.x, tp.z, m.X, m.Z, entityTrackingRangeSq) {
 				continue
 			}
 			if tp.tr.ids.has(m.ID) {
@@ -502,7 +503,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
-			if tp.dim != painting.Dim || !inTrackingRange(tp.x, tp.z, painting.X, painting.Z, entityTrackingRange) {
+			if tp.dim != painting.Dim || !inTrackingRangeSq(tp.x, tp.z, painting.X, painting.Z, entityTrackingRangeSq) {
 				continue
 			}
 			if tp.tr.ids.has(painting.ID) {
@@ -521,7 +522,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
-			if tp.dim != e.Dim || !inTrackingRange(tp.x, tp.z, e.X, e.Z, entityTrackingRange) {
+			if tp.dim != e.Dim || !inTrackingRangeSq(tp.x, tp.z, e.X, e.Z, entityTrackingRangeSq) {
 				continue
 			}
 			if tp.tr.ids.has(e.ID) {
@@ -541,7 +542,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
-			if tp.dim != dragon.Dim || !inTrackingRange(tp.x, tp.z, dragon.X, dragon.Z, entityTrackingRange) {
+			if tp.dim != dragon.Dim || !inTrackingRangeSq(tp.x, tp.z, dragon.X, dragon.Z, entityTrackingRangeSq) {
 				continue
 			}
 			if tp.tr.ids.has(dragon.ID) {
@@ -560,7 +561,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
-			if tp.dim != crystal.Dim || !inTrackingRange(tp.x, tp.z, crystal.X, crystal.Z, entityTrackingRange) {
+			if tp.dim != crystal.Dim || !inTrackingRangeSq(tp.x, tp.z, crystal.X, crystal.Z, entityTrackingRangeSq) {
 				continue
 			}
 			if tp.tr.ids.has(crystal.ID) {
@@ -589,7 +590,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
-			if tp.dim != frame.Dim || !inTrackingRange(tp.x, tp.z, frame.X, frame.Z, entityTrackingRange) {
+			if tp.dim != frame.Dim || !inTrackingRangeSq(tp.x, tp.z, frame.X, frame.Z, entityTrackingRangeSq) {
 				continue
 			}
 			if tp.tr.ids.has(frame.ID) {
@@ -608,7 +609,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
-			if tp.dim != a.Dim || !inTrackingRange(tp.x, tp.z, a.X, a.Z, entityTrackingRange) {
+			if tp.dim != a.Dim || !inTrackingRangeSq(tp.x, tp.z, a.X, a.Z, entityTrackingRangeSq) {
 				continue
 			}
 			if tp.tr.ids.has(a.ID) {
@@ -634,7 +635,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
-			if tp.dim != v.Dim || !inTrackingRange(tp.x, tp.z, v.X, v.Z, entityTrackingRange) {
+			if tp.dim != v.Dim || !inTrackingRangeSq(tp.x, tp.z, v.X, v.Z, entityTrackingRangeSq) {
 				continue
 			}
 			if tp.tr.ids.has(v.ID) {
@@ -653,7 +654,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
-			if tp.dim != f.Dim || !inTrackingRange(tp.x, tp.z, f.X, f.Z, entityTrackingRange) {
+			if tp.dim != f.Dim || !inTrackingRangeSq(tp.x, tp.z, f.X, f.Z, entityTrackingRangeSq) {
 				continue
 			}
 			if tp.tr.ids.has(f.ID) {
@@ -673,7 +674,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
-			if tp.dim != t.Dim || !inTrackingRange(tp.x, tp.z, t.X, t.Z, entityTrackingRange) {
+			if tp.dim != t.Dim || !inTrackingRangeSq(tp.x, tp.z, t.X, t.Z, entityTrackingRangeSq) {
 				continue
 			}
 			if tp.tr.ids.has(t.ID) {
@@ -694,7 +695,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
-			if tp.dim != o.Dim || !inTrackingRange(tp.x, tp.z, o.X, o.Z, entityTrackingRange) {
+			if tp.dim != o.Dim || !inTrackingRangeSq(tp.x, tp.z, o.X, o.Z, entityTrackingRangeSq) {
 				continue
 			}
 			if tp.tr.ids.has(o.ID) {
@@ -716,7 +717,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		built := false
 		for j := range tracked {
 			tp := &tracked[j]
-			if tp.player == q.player || tp.dim != q.dim || !inTrackingRange(tp.x, tp.z, q.x, q.z, entityTrackingRange) {
+			if tp.player == q.player || tp.dim != q.dim || !inTrackingRangeSq(tp.x, tp.z, q.x, q.z, entityTrackingRangeSq) {
 				continue
 			}
 			if tp.tr.ids.has(q.player.entityID) {
@@ -750,7 +751,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 				ids = shrinkTrackedIDs(tp.tr.ids, ids, j, id)
 				continue
 			}
-			if !inTrackingRange(tp.x, tp.z, pos.x, pos.z, entityTrackingRemoveRange) {
+			if !inTrackingRangeSq(tp.x, tp.z, pos.x, pos.z, entityTrackingRemoveRangeSq) {
 				removeIDs = append(removeIDs, id)
 				ids = shrinkTrackedIDs(tp.tr.ids, ids, j, id)
 				continue

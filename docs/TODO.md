@@ -243,8 +243,8 @@
   官方谓词，不声称降低森林总残差。单地物
   `trees_birch_and_oak_leaf_litter`（7,36）当前 457 / 98,304（旧语义 355）。
 - 性能：实体跟踪 `trackedIDSet` 对 ID < 65536 使用精确位图、高 ID 回退 map；
-  `BenchmarkServerTickManyPlayers` 3 次中位数约 693 → 513 µs/op（−26%），
-  约 +8 KiB/玩家（见 PERFORMANCE 3.72）。
+  `BenchmarkServerTickManyPlayers` 3 次中位数约 693 → 511 µs/op（−26%），
+  约 +8 KiB/玩家；范围判定改为预计算平方（见 PERFORMANCE 3.72）。
 - 性能（Windows 同机 `BenchmarkGenerateChunkSequential`，
   `-benchtime=5x -count=3` 中位数）：修复前 `HEAD^` 387.7 ms/op、
   60.1 MB/op、219,465 allocs/op；修复后 385.7 ms/op、60.1 MB/op、

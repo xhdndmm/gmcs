@@ -1214,7 +1214,7 @@ func (s *Server) sendExistingEntities(player *session) error {
 	tr.dim = dim
 	packets := make([][]byte, 0, 32)
 	inRange := func(x, z float64) bool {
-		return inTrackingRange(px, pz, x, z, entityTrackingRange)
+		return inTrackingRangeSq(px, pz, x, z, entityTrackingRangeSq)
 	}
 	for _, m := range s.mobs {
 		if m.Dead || m.Dim != dim || !inRange(m.X, m.Z) {
