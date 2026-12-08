@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 
 	"gmcs/internal/config"
 	"gmcs/internal/registry"
+	"gmcs/internal/world"
 )
 
 func TestGameRuleCommandAndPersistence(t *testing.T) {
@@ -128,5 +130,32 @@ func TestGameRuleCompletion(t *testing.T) {
 	matches, start, length := instance.commandSuggestions(op, "/gamerule doWeatherCycle t")
 	if len(matches) != 1 || matches[0] != "true" || start != len("/gamerule doWeatherCycle ") || length != 1 {
 		t.Fatalf("gamerule completion = %v [%d,%d)", matches, start, length)
+	}
+}
+
+// TestShowDeathMessagesSuppressesChat 验证 showDeathMessages=false 时死亡消息
+// 不再广播到其他玩家，但死亡界面包仍发给死者（由 death_screen_test 覆盖）。
+func TestShowDeathMessagesSuppressesChat(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "Quiet")
+	defer conn.Close()
+	player := findSession(t, instance, "Quiet")
+	observer := &session{server: instance, name: "Watcher", uuid: [16]byte{9}}
+	observer.joined.Store(true)
+	observer.pose.Store(&playerPose{dim: world.DimensionOverworld})
+	var buf bytes.Buffer
+	observer.writer = &buf
+	instance.mu.Lock()
+	instance.players[observer.uuid] = observer
+	instance.publishPlayersSnapshotLocked()
+	instance.mu.Unlock()
+	instance.rules.showDeathMessages.Store(false)
+	if !instance.damagePlayer(player, maxPlayerHealth, "test", 0, instance.mobAttackDamageTypeID, nil) {
+		t.Fatal("lethal damage was not applied")
+	}
+	if bytes.Contains(buf.Bytes(), []byte("was slain")) {
+		t.Fatalf("showDeathMessages=false broadcast death chat: %q", buf.Bytes())
 	}
 }

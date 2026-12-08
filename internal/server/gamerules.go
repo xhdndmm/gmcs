@@ -43,6 +43,7 @@ var gameRuleSpecs = []gameRuleSpec{
 	{name: "fire_spread_radius_around_player", kind: gameRuleInt, defaultInt: 128, minInt: -1, maxInt: 1 << 20},
 	{name: "naturalRegeneration", kind: gameRuleBool, defaultBool: true},
 	{name: "doMobSpawning", kind: gameRuleBool, defaultBool: true},
+	{name: "showDeathMessages", kind: gameRuleBool, defaultBool: true},
 }
 
 func gameRuleSpecByName(name string) (gameRuleSpec, bool) {
@@ -61,6 +62,7 @@ type gameRuleState struct {
 	mobGriefing                  atomic.Bool
 	naturalRegeneration          atomic.Bool
 	doMobSpawning                atomic.Bool
+	showDeathMessages            atomic.Bool
 	fireSpreadRadiusAroundPlayer atomic.Int32
 }
 
@@ -71,6 +73,7 @@ func (r *gameRuleState) reset() {
 	r.mobGriefing.Store(true)
 	r.naturalRegeneration.Store(true)
 	r.doMobSpawning.Store(true)
+	r.showDeathMessages.Store(true)
 	r.fireSpreadRadiusAroundPlayer.Store(128)
 }
 
@@ -93,6 +96,8 @@ func (r *gameRuleState) get(name string) (string, bool) {
 		return strconv.FormatBool(r.naturalRegeneration.Load()), true
 	case "doMobSpawning":
 		return strconv.FormatBool(r.doMobSpawning.Load()), true
+	case "showDeathMessages":
+		return strconv.FormatBool(r.showDeathMessages.Load()), true
 	case "fire_spread_radius_around_player":
 		return strconv.FormatInt(int64(r.fireSpreadRadiusAroundPlayer.Load()), 10), true
 	default:
@@ -125,6 +130,8 @@ func (r *gameRuleState) set(name, value string) error {
 			r.naturalRegeneration.Store(parsed)
 		case "doMobSpawning":
 			r.doMobSpawning.Store(parsed)
+		case "showDeathMessages":
+			r.showDeathMessages.Store(parsed)
 		default:
 			return fmt.Errorf("规则 %s 不是布尔规则", name)
 		}

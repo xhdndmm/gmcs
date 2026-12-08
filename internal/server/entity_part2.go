@@ -1869,7 +1869,9 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 		// 原版 ServerPlayer.die：先给自己发 Player Combat Kill（显示死亡界面），
 		// 再把死亡消息广播到聊天栏。只发 System Chat 时客户端不会进入死亡界面。
 		player.tryWrite(protocol.EncodePlayerCombatKill(player.entityID, message))
-		s.broadcastPacket(protocol.EncodeSystemChat(message))
+		if s.rules.showDeathMessages.Load() {
+			s.broadcastPacket(protocol.EncodeSystemChat(message))
+		}
 		slog.Info("player died", "name", player.name, "source", sourceName)
 		// 原版 ServerPlayer.die / awardKillScore 的记分板副作用。
 		s.incrementScoreboardCriteria(player.name, "deathCount", 1)
