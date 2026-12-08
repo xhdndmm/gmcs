@@ -250,6 +250,9 @@
   `/execute` 之后的原始参数，`run tellraw` 使用 `run` 之后的原始子串，
   `/tellraw` 支持带空格 JSON 与外层单/双引号。新增
   `TestTellrawQuotedAndExecuteRawJSON`；命令相关定向测试通过。
+- `/fill` 写入/覆盖台阶后按 `StairsBlock.getStairsShape` 刷新水平邻域
+  shape（`TestFillUpdatesStairShapes`）；`/fill` 的方块状态属性解析仍不覆盖
+  所有台阶属性（当前可用默认状态和注册表已有的属性表）。
 - 验证（本地 Windows，无 CGO）：`go build ./...`、`go vet ./...`、
   `go test ./internal/world/vanilla -run '<定向>' -count=1`
   （区域缓存/并发/树木/高度图/golden）通过；`-race` 未在本机运行
