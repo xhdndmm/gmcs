@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -31,7 +32,7 @@ func mobBoxHasWater(w *world.World, box world.Box) bool {
 		}
 		for x := x0; x <= x1; x++ {
 			for z := z0; z <= z1; z++ {
-				if isWaterState(w.BlockAt(x, y, z)) {
+				if state := w.BlockAt(x, y, z); isWaterState(state) || registry.IsWaterloggedState(state) {
 					return true
 				}
 			}

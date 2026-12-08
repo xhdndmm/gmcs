@@ -35,8 +35,8 @@ import (
 //   - 桶：空桶收集源流体，水桶/岩浆桶放置源流体（下界倒水蒸发）。
 //
 // 已知简化（见 docs/TODO.md）：
-//   - 不支持含水方块（waterlogged）：流体不进入楼梯/台阶等可含水方块，
-//     桶不能给这类方块填充/取出流体；
+//   - 含水方块只参与流向/实体推动/海水判定，不参与流体自身 tick、
+//     水位重算或流体替换；桶的填充/取出由 buckets.go 单独处理；
 //   - 流体摧毁可替换方块（草/花/火把/红石线等）时不产生掉落物
 //     （原版会掉落）；
 //   - 岩浆不点燃相邻可燃方块、不随机造成伤害（伤害由环境的岩浆方块处理）；
@@ -91,6 +91,18 @@ func fluidInfoOf(state uint16) (fluidInfo, bool) {
 		info.amount = 8 - level
 	}
 	return info, true
+}
+
+// fluidInfoForFlow 把含水方块（waterlogged）视为水源参与流向、推动和
+// 相邻水位计算；它不参与流体方块的自身 tick，也不会被流体覆盖。
+func fluidInfoForFlow(state uint16) (fluidInfo, bool) {
+	if info, ok := fluidInfoOf(state); ok {
+		return info, true
+	}
+	if registry.IsWaterloggedState(state) {
+		return fluidInfo{name: waterBlockName, source: true, amount: 8}, true
+	}
+	return fluidInfo{}, false
 }
 
 // fluidSourceState 返回指定流体的源方块状态（level 0）。

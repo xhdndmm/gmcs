@@ -205,3 +205,31 @@ func TestFluidTickOrderSequence(t *testing.T) {
 		t.Fatalf("到期后 fluidOrder 残留 %d 项", remaining)
 	}
 }
+
+// TestFluidInfoForFlowWaterlogged 验证含水方块作为水源参与流向/推动计算，
+// 但 fluidCanBeReplacedWith 不允许水直接覆盖它。
+func TestFluidInfoForFlowWaterlogged(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "WaterloggedFlow")
+	wet, ok := registry.BlockStateWithProps("minecraft:oak_slab", map[string]string{
+		"type": "bottom", "waterlogged": "true",
+	})
+	if !ok {
+		t.Skip("oak_slab waterlogged state missing")
+	}
+	info, ok := fluidInfoForFlow(wet)
+	if !ok || info.name != waterBlockName || !info.source || info.amount != 8 {
+		t.Fatalf("waterlogged fluidInfoForFlow = %+v, %v", info, ok)
+	}
+	if instance.fluidCanBeReplacedWith(wet, waterBlockName, "down") {
+		t.Fatal("waterlogged 方块被水替换")
+	}
+	if state := instance.testWorld().BlockAt(0, 64, 0); func() bool {
+		info, ok := fluidInfoForFlow(state)
+		return ok && info.name == waterBlockName
+	}() {
+		t.Fatal("普通方块被错误识别为水")
+	}
+}

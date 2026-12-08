@@ -201,6 +201,15 @@
 - 验证：`go test ./...` 通过；`go test -race ./internal/world/vanilla`
   通过。真实客户端视觉与下界完整地物/结构对齐仍未验证。
 
+### 1.16 含水方块流向参与（2026-12-08）
+
+- `fluidInfoForFlow` 把 waterlogged 方块视为 amount=8 的水源，用于水流
+  向量、掉落物推动、生物入水判定与海水判定；normal 流体状态解析保持不变，
+  含水方块不会被水替换。
+- 测试：`TestFluidInfoForFlowWaterlogged`。
+- 未完成：含水方块仍不参与流体自身 tick、水位重算、完整流动衰减与实体
+  碰撞顶面；桶的填充/取出逻辑独立于流体模拟。
+
 ### 1.15 末影龙火球基础路径（2026-12-08）
 
 - `internal/server/dragon.go` 增加龙火球：环绕阶段每 100 tick 向 80 格内的
@@ -2117,8 +2126,9 @@ vancmp 参数：
       播放并同步 powered；计划刻/客户端音效验证仍待。
 - [~] 流体 `level 1/9` 高度：`FlowingFluid.getHeight` 的“上方同种流体返回 1.0”
       已用于实体水流推动（`fluidSurfaceHeight`，测试
-      `TestFluidSurfaceHeightAboveWater`）；完整流动衰减、含水方块联动与
-      实体碰撞顶面仍未完成。
+      `TestFluidSurfaceHeightAboveWater`）；含水方块已作为水源参与流向/推动/
+      海水判定（`fluidInfoForFlow`，测试 `TestFluidInfoForFlowWaterlogged`），
+      但仍不参与流体 tick/水位重算，完整流动衰减与碰撞顶面仍未完成。
 - [~] 计划刻优先级与同 tick 结算顺序：红石已有火把/二极管优先级与稳定
       排序；流体计划刻新增 `fluidOrder/fluidSeq` 并按调度序号稳定结算
       （`TestFluidTickOrderSequence`）；红石/流体跨类型顺序仍待逐项对拍。
