@@ -378,7 +378,7 @@ func (s *Server) placeDoor(player *session, w *world.World, dim world.Dimension,
 	if _, ok := world.SectionIndex(y + 1); !ok {
 		return false
 	}
-	if w.BlockAt(x, y, z) != world.AirBlock || w.BlockAt(x, y+1, z) != world.AirBlock {
+	if !replaceableForPlacement(w.BlockAt(x, y, z)) || !replaceableForPlacement(w.BlockAt(x, y+1, z)) {
 		return false
 	}
 	_, _, _, yaw, _ := player.playerPosition()

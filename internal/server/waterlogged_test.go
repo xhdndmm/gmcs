@@ -80,3 +80,31 @@ func TestPlaceStairsInWaterKeepsWaterlogged(t *testing.T) {
 		t.Fatalf("水中放置的台阶 state=%d 不是 waterlogged", state)
 	}
 }
+
+// TestPlaceDoorInWater 校验门（无 waterlogged 属性）可以在水中放置并替换
+// 水源；门保持 dry 状态，不会凭空变成含水门。
+func TestPlaceDoorInWater(t *testing.T) {
+	instance := newHopperTestServer(t)
+	x, z := 74, 74
+	groundY := hopperTestPad(t, instance, x, z, 4)
+	w := instance.testWorld()
+	water := registry.BlockStateIDs["minecraft:water"]
+	w.SetBlock(x, groundY+1, z, water)
+	w.SetBlock(x, groundY+2, z, water)
+	player := &session{server: instance, name: "DoorWater"}
+	player.setPlayerPosition(float64(x)+0.5, float64(groundY+1), float64(z)+0.5, 0, 0)
+	use := protocol.UseItemOn{X: x, Y: groundY, Z: z, CursorX: 0.5, CursorY: 1, CursorZ: 0.5, Direction: 1}
+	if !instance.placeDoor(player, w, world.DimensionOverworld, use, "minecraft:oak_door") {
+		t.Fatal("水中门放置失败")
+	}
+	for _, y := range []int{groundY + 1, groundY + 2} {
+		state := w.BlockAt(x, y, z)
+		name, ok := registry.BlockNameByState(state)
+		if !ok || name != "minecraft:oak_door" {
+			t.Fatalf("门 (%d) = %s, want oak_door", y, name)
+		}
+		if registry.IsWaterloggedState(state) {
+			t.Fatalf("门不应是 waterlogged: %d", state)
+		}
+	}
+}
