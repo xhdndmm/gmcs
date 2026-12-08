@@ -263,8 +263,8 @@ type Server struct {
 	shulkerBullets       map[int32]*shulkerBullet
 	shulkerBulletTypeID  int32
 	// evokerFangs 是唤魔者尖牙（20 tick 预警后伤害周围实体；不持久化）。
-	evokerFangs       map[int32]*evokerFang
-	evokerFangTypeID  int32
+	evokerFangs      map[int32]*evokerFang
+	evokerFangTypeID int32
 	// 结构刷怪笼扫描计数（每 20 tick 一次）。
 	spawnerTicks int
 	// 末影龙与末地水晶（受 entityMu 保护）。
