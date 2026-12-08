@@ -705,6 +705,46 @@ func TestRegionFeatureCacheConcurrentDeterministic(t *testing.T) {
 	}
 }
 
+// TestRegionFeatureWarmCenterMatchesCold 校验“先由邻域计算中心结果，再作为
+// 中心生成”的 prepared/replay 路径与冷生成一致。该路径曾因 sync.Once 竞争
+// 丢失中心地物。
+func TestRegionFeatureWarmCenterMatchesCold(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cold, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cold.SetStructuresEnabled(false)
+	want, err := cold.GenerateChunk(12, -3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warm, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warm.SetStructuresEnabled(false)
+	// 生成东侧邻区块；它的 8 邻域会先计算 (12,-3) 的地物并缓存/prepared。
+	if _, err := warm.GenerateChunk(13, -3); err != nil {
+		t.Fatal(err)
+	}
+	got, err := warm.GenerateChunk(12, -3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.featuresApplied {
+		t.Fatal("warm 中心区块没有标记 featuresApplied")
+	}
+	want.ForEachBlock(func(x, y, z int, block SurfaceBlock) {
+		if other := got.BlockAt(x, y, z).Name; other != block.Name {
+			t.Fatalf("warm 中心与冷生成不一致 (%d,%d,%d): %s != %s", x, y, z, other, block.Name)
+		}
+	})
+}
+
 func TestRegionFeaturesApplyNeighborWrites(t *testing.T) {
 	data, err := Load()
 	if err != nil {

@@ -293,6 +293,7 @@ func (r *Router) applyRegionFeatures(chunk *GeneratedChunk, biomes *BiomeSource,
 				apply(ordered[dx+1][dz+1])
 			}
 		}
+		chunk.featuresApplied = true
 		return
 	}
 	for dz := -1; dz <= 1; dz++ {
@@ -303,6 +304,7 @@ func (r *Router) applyRegionFeatures(chunk *GeneratedChunk, biomes *BiomeSource,
 			apply(r.ensureFeatureResult(chunk.ChunkX+dx, chunk.ChunkZ+dz, nil, biomes))
 		}
 	}
+	chunk.featuresApplied = true
 }
 
 // prefetchBaseNeighborhood 在中心区块执行地物前，并行准备 3×3 邻域的
