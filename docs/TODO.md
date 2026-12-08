@@ -254,8 +254,9 @@
   shape（`TestFillUpdatesStairShapes`）；`/setblock`/`/fill` 现在支持台阶/半砖、
   门/活板门/栅栏门/告示牌/梯子/栅栏/玻璃板的完整属性
   （`Registry.StairState`/`SlabState`/`DoorState`/`TrapdoorState`/
-  `FenceGateState`/`SignState`/`LadderState`/`FenceState`/`PaneState`，
-  `TestParseBlockStateSpec`）。墙（none/low/tall 三态连接）仍待补。
+  `FenceGateState`/`SignState`/`LadderState`/`FenceState`/`PaneState`/
+  `WallState`，`TestParseBlockStateSpec`）。红石线全状态、告示牌 attached
+  变体等少量复杂状态仍按注册表已有属性或默认状态。
   `/fill` 在全部写入完成后统一对变化位置调用
   `updateRedstoneAround`/`updateFluidsAround`；新增 `TestFillUpdatesRedstone`/
   `TestFillUpdatesFluids` 覆盖红石灯点亮与水流扩散。
