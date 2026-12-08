@@ -13,7 +13,8 @@
 退出码：0 = 全部通过或仅 flaky；1 = 存在 persistent 失败或 go test 启动失败。
 原始 JSON 事件写入 logs/test-json.log，便于 CI 归档。
 
-说明：脚本不重试 race 测试；race/flaky 问题仍需人工判断资源竞争。
+说明：race 模式（GOFLAGS 含 -race）或输出中出现 DATA RACE 时不重跑，
+任何失败都按 persistent 处理，避免用重跑掩盖数据竞争。
 """
 
 from __future__ import annotations
@@ -85,6 +86,14 @@ def short_package(package: str) -> str:
     return package.removeprefix("gmcs/")
 
 
+def race_mode() -> bool:
+    return "-race" in os.environ.get("GOFLAGS", "").split()
+
+
+def has_data_race(test_output: dict[tuple[str, str], deque[str]]) -> bool:
+    return any("DATA RACE" in line for lines in test_output.values() for line in lines)
+
+
 def print_summary(elapsed: dict[str, float], failed_packages: set[str], failed_tests: dict[str, set[str]]):
     if elapsed:
         print("\n最慢的 10 个包：")
@@ -145,6 +154,14 @@ def main() -> int:
                     print("  " + line.rstrip())
         if failed_packages and not failed_tests:
             print(f"\n包级失败（无具体测试），用时 {time.time() - started:.1f}s")
+            return 1
+        if proc.returncode != 0 and not failed_tests and not failed_packages:
+            # go test 可能因启动失败、构建脚本错误或被信号杀死而退出，
+            # 但没有发出 fail 事件；不能把它当成通过。
+            print(f"\ngo test 退出码 {proc.returncode}，但未解析到失败用例；按失败处理。")
+            return 1
+        if race_mode() or has_data_race(test_output):
+            print("\nrace 模式或检测到 DATA RACE：不重跑，失败按 persistent 处理。")
             return 1
         still_failing, flaky = rerun(list(failed_tests), failed_tests, raw_log)
         if still_failing:
