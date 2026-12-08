@@ -117,6 +117,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/msg <玩家> <消息>` / `/tell` / `/w` | 私聊：目标收到 incoming 样式，发送者收到 outgoing 样式；玩家名大小写不敏感 |
 | `/tellraw <目标> <JSON>` | 向目标发送富文本组件（text/translate/color/格式/extra/font）；支持 `click_event` 常见动作与 `hover_event` show_text/show_item |
 | `/title <目标> title|subtitle|actionbar <JSON> / times ... / clear|reset` | 发送标题、副标题、动作栏、淡入淡出时间或清除标题（等级 2） |
+| `/bossbar add|remove|list|get|set ...` | 创建/删除/查询/修改自定义 Boss 条；支持名称组件、颜色、样式、值、最大值、可见性与玩家列表（等级 2） |
 | `/gamemode <模式> [玩家]` | 切换自己或指定玩家的游戏模式（survival/creative/adventure/spectator，等级 2） |
 | `/setblock <x> <y> <z> <方块状态> [replace|keep|destroy]` | 设置单个方块；坐标支持 `~` 与 `^`，方块状态支持 `axis`、树叶、台阶/半砖、门/活板门/栅栏门、告示牌/梯子、栅栏/玻璃板/墙等完整放置属性；`destroy` 掉落旧方块，等级 2 |
 | `/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace [过滤方块]|destroy|hollow|outline]` | 填充区域（最大 32768 格）；坐标支持 `~` 与 `^`，支持 `replace` 过滤、`destroy` 掉落、`hollow` 外壳+内部空气与 `outline` 仅外壳，等级 2 |
@@ -145,7 +146,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 
 >命令补全（Tab）覆盖命令名、`/gamemode`/`/time`/`/weather`/`/dimension` 参数与玩家目标（在线玩家名及 `@p`/`@a`/`@r`/`@s`；`@e` 用于 `/execute at`、`/kill`、`/tp` 的实体目标（玩家/生物/掉落物/箭矢/经验球/载具/TNT）），聊天输入时还会补全在线玩家名；
 `ops` 名单项支持 `name`（等价 4 级）或 `name:level`（1–4 级），命令树按玩家等级过滤并在执行时再次校验
-（`/say`、`/gamemode`、`/setblock`、`/fill`、`/clone`、`/title`、`/stopsound`、`/summon`、`/effect`、`/enchant`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear`、`/execute`、`/data`、`/locate`、`/tag`、`/scoreboard`、`/team` 需 2 级，
+（`/say`、`/gamemode`、`/setblock`、`/fill`、`/clone`、`/title`、`/bossbar`、`/stopsound`、`/summon`、`/effect`、`/enchant`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear`、`/execute`、`/data`、`/locate`、`/tag`、`/scoreboard`、`/team` 需 2 级，
 `/kick`、`/kill`、`/dimension`、`/save-all` 需 3 级；`/help`、`/list`、`/spawn` 所有玩家可用）。
 也可以不改 `ops`，而在 `permissions` 中按玩家授予权限节点（如
 `"permissions": {"Alice": "gmcs.command.gamemode", "*": "gmcs.command.spawn"}`）：

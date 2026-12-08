@@ -57,6 +57,7 @@ var commands = []commandSpec{
 	{Name: "say", ArgName: "message", Level: 2, Node: "gmcs.command.say"},
 	{Name: "tellraw", ArgName: "targets message", Level: 2, Node: "gmcs.command.tellraw"},
 	{Name: "title", ArgName: "targets action", Level: 2, Node: "gmcs.command.title"},
+	{Name: "bossbar", ArgName: "action", Level: 2, Node: "gmcs.command.bossbar"},
 	{Name: "me", ArgName: "action"},
 	{Name: "msg", ArgName: "target message"},
 	{Name: "tell", ArgName: "target message"},
@@ -284,6 +285,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.executeTellRawCommand(player, source, rawCommandArgument(commandLine))
 	case "title":
 		s.handleTitleCommand(player, source, rawCommandArgument(commandLine))
+	case "bossbar":
+		s.handleBossBarCommand(player, source, rawCommandArgument(commandLine))
 	case "say":
 		message := argument
 		if message == "" {

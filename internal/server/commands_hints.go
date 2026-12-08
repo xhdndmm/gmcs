@@ -68,6 +68,22 @@ func commandArguments(name string) []protocol.CommandArg {
 			lit("actionbar", false, greedy("actionbar")),
 			lit("times", false, intArg("fadeIn", 0, 2147483647, false, intArg("stay", 0, 2147483647, false, intArg("fadeOut", 0, 2147483647, true)))),
 			lit("clear", true), lit("reset", true))}
+	case "bossbar":
+		return []protocol.CommandArg{
+			lit("add", false, str("id", false, greedy("name"))),
+			lit("remove", false, str("id", true)),
+			lit("list", true),
+			lit("get", false, str("id", false,
+				lit("value", true), lit("max", true), lit("players", true), lit("visible", true))),
+			lit("set", false, str("id", false,
+				lit("name", false, greedy("name")),
+				lit("color", false, str("color", true)),
+				lit("style", false, str("style", true)),
+				lit("value", false, intArg("value", 0, 2147483647, true)),
+				lit("max", false, intArg("max", 1, 2147483647, true)),
+				lit("visible", false, str("visible", true)),
+				lit("players", false, entity(false, true)))),
+		}
 	case "fill":
 		return []protocol.CommandArg{arg("from", protocol.BlockPosParser, false,
 			arg("to", protocol.BlockPosParser, false,

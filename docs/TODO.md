@@ -276,6 +276,13 @@
 - 新增 `/stopsound <目标> [source] [sound]` 与 `EncodeStopSound`；
   支持 11 个 SoundSource 类别和具体声音 ID；测试 `TestStopSoundCommand`/
   `TestEncodeStopSound`。
+- 新增 `/bossbar add|remove|list|get|set`：名称组件、颜色、样式、值、最大值、
+  可见性、玩家列表；玩家列表按 UUID 保存，断线只停止当前显示、UUID 保留（对齐官方
+  `CustomBossEvent`），复用实体 Boss 条的 add/health/title/style/flags/remove
+  同步。测试 `TestBossBarCommandLifecycle`/`TestBossBarCommandValidation`/
+  `TestBossBarCommandListAndGet`/`TestBossBarCommandStatePersists`。自定义条
+  持久化到 gmcs 的 `command_state.json`（非官方 level.dat），重启后保留；
+  与原版 level.dat 的自定义条不互通。
 
 - 验证（本地 Windows，无 CGO）：`go build ./...`、`go vet ./...`、
   `go test ./internal/world/vanilla -run '<定向>' -count=1`

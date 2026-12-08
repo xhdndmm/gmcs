@@ -86,6 +86,11 @@ type Server struct {
 	preAuthMu sync.Mutex
 	preAuth   map[string]int
 	players   map[[16]byte]*session
+	// customBossMu 保护 /bossbar 创建的自定义 Boss 条；自定义条使用负数
+	// 协议 id，避免与实体（Wither/末影龙）的正数 id 冲突。
+	customBossMu   sync.Mutex
+	customBossBars map[string]*customBossBar
+	customBossSeq  atomic.Int32
 	// 命令标签（/tag）、记分板与队伍按实体 UUID / 名称保存，并随 command_state.json 持久化。
 	tagMu             sync.Mutex
 	entityTags        map[[16]byte][]string
