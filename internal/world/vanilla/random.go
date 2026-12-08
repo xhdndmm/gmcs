@@ -7,7 +7,9 @@ package vanilla
 import (
 	"crypto/md5"
 	"encoding/binary"
+	"fmt"
 	"math"
+	"os"
 )
 
 // 随机源：NextLong 与原版 XoroshiroRandomSource 逐位一致（用 tools/vgoracle 从官方
@@ -88,6 +90,9 @@ func (r *legacyRandom) setSeed(seed int64) {
 }
 
 func (r *legacyRandom) next(bits uint) uint32 {
+	if os.Getenv("GMCS_DEBUG_TREE_TRACE") != "" {
+		fmt.Fprintf(os.Stderr, "G_BITS %d\n", bits)
+	}
 	if r.xoroshiro != nil {
 		return uint32(uint64(r.xoroshiro.NextLong()) >> (64 - bits))
 	}

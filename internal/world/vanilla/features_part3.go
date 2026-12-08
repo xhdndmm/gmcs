@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"sort"
 	"strings"
 
@@ -78,6 +79,9 @@ func (r *Router) applyFeatures(chunk *GeneratedChunk, biomes *BiomeSource) {
 	random := newFeatureWorldgenRandom()
 	decorationSeed := random.setDecorationSeed(r.seed, chunk.MinX, chunk.MinZ)
 	world := r.newFeatureWorld(chunk)
+	if os.Getenv("GMCS_DEBUG_TREE_TRACE") != "" {
+		fmt.Fprintf(os.Stderr, "FEATURE_CHUNK %d %d\n", chunk.ChunkX, chunk.ChunkZ)
+	}
 	for step, order := range r.features.featureSteps {
 		indices := make([]int, 0, len(order.names))
 		for biome := range present {
@@ -217,6 +221,27 @@ type featureWorld struct {
 func (r *Router) newFeatureWorld(source *GeneratedChunk) *featureWorld {
 	world := &featureWorld{router: r, source: source, overlay: make(map[[3]int]SurfaceBlock)}
 	world.chunks[1][1] = source
+	// 官方 forceload 区块生成顺序是 z 内层、x 外层（官方 worldtrace 的
+	// WorldGenRegion 构造顺序：{5,33},{5,34},...,{5,39},{6,33},...）。
+	// 中心区块执行地物时，只能看到 (x-1, z-1..z+1) 与 (x, z-1) 四个
+	// “前序”邻居已生成的地物写入；其余邻居此时还没有地物。这里把
+	// featureCache 中这四个邻居的结果叠加为只读 overlay，模拟官方
+	// WorldGenRegion 的可见性。
+	if r.featureCache != nil {
+		for _, delta := range [][2]int{{-1, -1}, {-1, 0}, {-1, 1}, {0, -1}} {
+			entry := r.featureCache.peek(chunkCoord{x: source.ChunkX + delta[0], z: source.ChunkZ + delta[1]})
+			if entry == nil {
+				continue
+			}
+			result := r.featureCache.resultFor(entry)
+			if result == nil {
+				continue
+			}
+			for pos, block := range result.writes {
+				world.overlay[pos] = block
+			}
+		}
+	}
 	// 高度图在整个地物阶段保持地物前快照；海草/海带写入不能反过来
 	// 抬高 OCEAN_FLOOR，否则 count 会在同一列叠出多层植物。
 	baseOceans := *source.OceanFloorHeights()
@@ -379,6 +404,9 @@ func (r *Router) applyPlacedFeature(chunk *GeneratedChunk, world *featureWorld, 
 		switch modifier.kind {
 		case "minecraft:count":
 			count := modifier.count.sample(random)
+			if os.Getenv("GMCS_DEBUG_TREE_TRACE") != "" {
+				fmt.Fprintf(os.Stderr, "G_COUNT %d\n", count)
+			}
 			for n := 0; n < count; n++ {
 				apply(index+1, position)
 			}
@@ -395,22 +423,22 @@ func (r *Router) applyPlacedFeature(chunk *GeneratedChunk, world *featureWorld, 
 		case "minecraft:in_square":
 			position.x += random.nextIntBounded(16)
 			position.z += random.nextIntBounded(16)
+			if os.Getenv("GMCS_DEBUG_TREE_TRACE") != "" {
+				fmt.Fprintf(os.Stderr, "G_IN_SQUARE x=%d z=%d\n", position.x, position.z)
+			}
 			apply(index+1, position)
 		case "minecraft:height_range":
 			position.y = modifier.height.sample(random, r.setting)
 			apply(index+1, position)
 		case "minecraft:heightmap":
-			position.y = chunkHeightmap(chunk, position.x, position.z, modifier.heightmap) + 1
+			position.y = treeViewHeightmap(chunk, world, position.x, position.z, modifier.heightmap) + 1
 			apply(index+1, position)
 		case "minecraft:surface_water_depth_filter":
-			depth := 0
-			for y := position.y; y < chunk.MinY+chunk.Height; y++ {
-				if chunk.BlockAt(position.x, y, position.z).Name != "minecraft:water" {
-					break
-				}
-				depth++
-			}
-			if depth <= modifier.maxWaterDepth {
+			// 原版 SurfaceWaterDepthFilter：
+			// WORLD_SURFACE - OCEAN_FLOOR <= max_water_depth。
+			oceanFloor := treeViewHeightmap(chunk, world, position.x, position.z, "OCEAN_FLOOR")
+			worldSurface := treeViewHeightmap(chunk, world, position.x, position.z, "WORLD_SURFACE")
+			if worldSurface-oceanFloor <= modifier.maxWaterDepth {
 				apply(index+1, position)
 			}
 		case "minecraft:rarity_filter":
@@ -487,7 +515,11 @@ func (r *Router) applyPlacedFeature(chunk *GeneratedChunk, world *featureWorld, 
 				apply(index+1, position)
 			}
 		case "minecraft:biome":
-			if !r.featureAllowedAt(placed.feature, biomes, position) {
+			allowed := r.featureAllowedAt(placed.feature, biomes, position)
+			if os.Getenv("GMCS_DEBUG_TREE_TRACE") != "" {
+				fmt.Fprintf(os.Stderr, "BIOME x=%d y=%d z=%d name=%s allowed=%v\n", position.x, position.y, position.z, biomes.BiomeAtBlock(position.x, position.y, position.z), allowed)
+			}
+			if !allowed {
 				return
 			}
 			apply(index+1, position)
@@ -621,11 +653,12 @@ func chunkHeightmap(chunk *GeneratedChunk, x, z int, kind string) int {
 				return y
 			}
 		case "MOTION_BLOCKING":
-			if !block.IsAir() {
+			// 官方 MOTION_BLOCKING = blocksMotion || 含流体。
+			if heightmapOceanFloorSolid(block) || block.HasFluid() {
 				return y
 			}
 		case "MOTION_BLOCKING_NO_LEAVES":
-			if !block.IsAir() && !isLeafBlock(block.Name) {
+			if (heightmapOceanFloorSolid(block) || block.HasFluid()) && !isLeafBlock(block.Name) {
 				return y
 			}
 		default: // WORLD_SURFACE, WORLD_SURFACE_WG
@@ -637,37 +670,32 @@ func chunkHeightmap(chunk *GeneratedChunk, x, z int, kind string) int {
 	return chunk.MinY - 1
 }
 
-// heightmapOceanFloorSolid 对应原版 Heightmap.Types.OCEAN_FLOOR 的
-// BlockState::isSolid 谓词。树叶、花草、雪层等非固体方块不能作为
-// 海洋地板高度；否则树木的 OCEAN_FLOOR 高度会落到已有树冠/花草上，
-// 生成“树上的树”，并让后续树木整体上移。
+// heightmapOceanFloorSolid 对应原版 Heightmap.Types.OCEAN_FLOOR 的谓词：
+// BlockStateBase.blocksMotion()——方块是否有碰撞形状（官方 euq$c =
+// eog$a::d）。树叶、原木、泥土、石头都算；空气、水、岩浆、花草、雪层
+// 不算。1.21.11 官方 worldtrace 证明树叶计入 OCEAN_FLOOR：树冠覆盖的
+// 列高度是树冠顶，后续树的高度修饰器会把树直接叠在树冠上。
 func heightmapOceanFloorSolid(block SurfaceBlock) bool {
-	if block.IsAir() || block.HasFluid() || isLeafBlock(block.Name) {
+	if block.IsAir() || block.HasFluid() {
 		return false
 	}
-	switch block.Name {
-	case "minecraft:short_grass", "minecraft:tall_grass", "minecraft:fern",
-		"minecraft:large_fern", "minecraft:dead_bush", "minecraft:bush",
-		"minecraft:dandelion", "minecraft:poppy", "minecraft:blue_orchid",
-		"minecraft:allium", "minecraft:azure_bluet", "minecraft:red_tulip",
-		"minecraft:orange_tulip", "minecraft:white_tulip", "minecraft:pink_tulip",
-		"minecraft:oxeye_daisy", "minecraft:cornflower", "minecraft:lily_of_the_valley",
-		"minecraft:wither_rose", "minecraft:torchflower", "minecraft:pink_petals",
-		"minecraft:wildflowers", "minecraft:sunflower", "minecraft:lilac",
-		"minecraft:rose_bush", "minecraft:peony", "minecraft:leaf_litter",
-		"minecraft:vine", "minecraft:glow_lichen", "minecraft:snow",
-		"minecraft:sugar_cane", "minecraft:seagrass", "minecraft:tall_seagrass",
-		"minecraft:kelp", "minecraft:kelp_plant", "minecraft:sea_pickle",
-		"minecraft:wheat", "minecraft:carrots",
-		"minecraft:potatoes", "minecraft:beetroots", "minecraft:melon_stem",
-		"minecraft:pumpkin_stem", "minecraft:torch", "minecraft:wall_torch":
-		return false
+	state, ok := blockStateIDForPredicate(block)
+	if !ok {
+		// 注册表没有该状态时回退到“非空气非流体”。
+		return true
 	}
-	if strings.HasSuffix(block.Name, "_sapling") || strings.HasSuffix(block.Name, "_mushroom") ||
-		strings.HasSuffix(block.Name, "_bush") || strings.HasSuffix(block.Name, "_carpet") {
-		return false
+	return registry.BlockStateCollides(state)
+}
+
+// blockStateIDForPredicate 解析 SurfaceBlock 到注册表状态 ID，供碰撞/
+// 渲染谓词使用。有属性状态的方块按属性解析（如雪层、含水方块）；
+// 其余方块直接用默认状态（leaf_litter 等单状态方块在属性表里没有条目）。
+func blockStateIDForPredicate(block SurfaceBlock) (uint16, bool) {
+	if len(registry.BlockPropertyStates[block.Name]) > 0 {
+		return registry.BlockStateWithProps(block.Name, block.Properties)
 	}
-	return true
+	id, err := registry.BlockStateID(block.Name)
+	return id, err == nil
 }
 
 func isLeafBlock(name string) bool {
@@ -703,6 +731,18 @@ func (r *Router) blockPredicateMatches(chunk *GeneratedChunk, predicate *blockPr
 			return false
 		}
 		below := chunk.BlockAt(x, y-1, z)
+		if strings.HasSuffix(predicate.state, "_sapling") {
+			// 原版 SaplingBlock.canSurvive：下方必须是 #dirt 或耕地。
+			// 官方 worldtrace 证明树冠上的树苗不满足该谓词，随机选择器
+			// 的默认树因此被拒绝（block_predicate_filter）。
+			if below.Name == "minecraft:farmland" {
+				return true
+			}
+			if state, err := registry.BlockStateID(below.Name); err == nil {
+				return registry.BlockTagContains("minecraft:dirt", state)
+			}
+			return false
+		}
 		return !below.IsAir() && !below.HasFluid()
 	case "minecraft:matching_blocks":
 		if predicate.block != "" && qualify(predicate.block) == block.Name {

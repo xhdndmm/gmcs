@@ -42,6 +42,7 @@ type Router struct {
 	baseChunkCache           *baseChunkCache
 	featureIndexOffset       int
 	featureAllow             func(string) bool
+	treeLogs                 []featurePosition
 	featureRegionWorkers     int
 	basePrefetchWorkers      int
 	// oreFactory 是 RandomState 的 oreRandom：fromHashOf("minecraft:ore").forkPositional()。
