@@ -1,8 +1,14 @@
 # 世界生成审计（当前代码复跑）
 
-本文件记录 2026-12-06 在当前 HEAD 上使用 `tools/vancmp` 的复跑结果。
-命令统一使用 seed `4321`，参考世界位于 `C:\Users\ziyua\tmp-mcref\server`。
-旧数字只作为历史对照，不再作为当前结论。
+本文件记录 2026-12-06 起使用 `tools/vancmp` 的复跑结果；最后更新
+2026-12-08（HEAD `7a78585` + 本地 review 修复）。命令统一使用 seed `4321`，
+参考世界位于 `C:\Users\ziyua\tmp-mcref\server`。旧数字只作为历史对照。
+
+> **2026-12-08 当前值（canonical）**：主世界 8×8 完整 **26,369**；下界 8×8
+> 完整 **399,359**；森林 4×4 **8,067**（`HEAD^` 7,315）；村庄 16 区块
+> **9,854**；远区边界 **1,239**；末地 8×8 完整 **0**。除森林和 12-08
+> 语义修正外，其余为 12-07 记录，未在 12-08 复跑。下文 §1–§15 是历史
+> 记录；§10–§13 曾出现重复编号，已把后一组改为 §16–§21，引用时以标题为准。
 
 ## 1. 纯地形
 
@@ -197,7 +203,7 @@ piece，gmcs 只有 **20** 个，而且 20 个全部是街道。官方包含住�
 `JigsawPlacement` 的包围盒/形状碰撞语义复刻，不能只做全局开关。
 bell 仍精确位于官方 `(-2172,73,1170)`。
 
-## 6. 结论
+## 6. 结论（2026-12-07 历史快照，当前值见顶部）
 
 | 项目 | 状态 |
 | --- | --- |
@@ -461,14 +467,13 @@ go run ./tools/vancmp \
 | 主世界密度符号（8×8，探针） | 0 / 6,291,456 |
 | 下界基础地形（8×8，含水层/表面规则） | 0 / 2,097,152 |
 | 末地基础地形（8×8） | 0 / 2,097,152 |
-| 主世界基础地形（8×8，含含水层与矿脉） | 5,195 / 6,291,456 |
+| 主世界基础地形（8×8，含含水层与矿脉） | 5,195 / 6,291,456（旧记录，见 §16） |
 | 末地完整地物+结构（8×8，官方参考） | 0 / 2,097,152 |
-| 下界完整地物+结构（8×8，官方参考） | 426,635 / 2,097,152 |
-| 主世界完整地物+结构（8×8，官方参考） | 25,935 / 6,291,456 |
+| 下界完整地物+结构（8×8，官方参考） | 399,359 / 2,097,152 |
+| 主世界完整地物+结构（8×8，官方参考） | 26,369 / 6,291,456 |
 
-主世界基础地形剩余 5,195 全部集中在含水层的 air/water/deepslate 边界；
-密度符号与官方 0 差异，说明不是密度或表面规则，而是 `NoiseBasedAquifer`
-的少数格点/压力选择仍有差异。下界完整残差拆分为：
+主世界基础地形 5,195 是含 `-ore-veins=true` 的旧记录，差异来自矿脉而不是
+含水层；按 `-ore-veins=false` 复跑为 0（见 §16）。下界完整残差拆分为：
 
 ```text
 仅结构（清空地物/雕刻器）: 69,188 / 2,097,152
@@ -590,7 +595,7 @@ basalt -> lava                12,232
 为主，仍需按结构家族和群系 surface/feature 顺序继续拆分。以上“399,359”
 只代表该参考文件、该窗口和该命令，不代表下界已逐方块对齐。
 
-## 10. 2026-12-07 参考世界复核（当前代码）
+## 16. 2026-12-07 参考世界复核（当前代码）
 
 使用 `tmp-mcref/server/refbase`（seed 4321，区块 `-4..3 × -4..3`，64 区块）
 复核纯地形。关键前提：该参考世界生成时关闭了 ore veins，比较命令必须带
@@ -796,7 +801,7 @@ bee_nest：0 差异
 数量和参数正确，但 leaf_litter 位置仍不一致，下一步应单独对拍
 `PlaceOnGroundDecorator` 的 ground/target/heightmap 三条件与随机流。
 
-## 11. PlaceOnGround 随机流实验（2026-12-08）
+## 17. PlaceOnGround 随机流实验（2026-12-08）
 
 反编译 `fcx`（1.21.11 `PlaceOnGroundDecorator`）确认：
 
@@ -826,7 +831,7 @@ heightmap MOTION_BLOCKING_NO_LEAVES <= target.y
 feature 起点或 biome。`tmp-treefix` 的 count=1 参考移除了 beehive decorator，
 不能直接与当前 vanilla 配置对比，只能用于树冠几何/随机调用的辅助实验。
 
-## 12. count=1 控制参考（2026-12-08）
+## 18. count=1 控制参考（2026-12-08）
 
 用只覆盖 `placed_feature/trees_birch_and_oak_leaf_litter`（count=1）的数据包
 生成官方参考，并在 vancmp 中临时把同一特征 count 强制为 1，可隔离单棵树。
@@ -849,7 +854,7 @@ feature 起点或 biome。`tmp-treefix` 的 count=1 参考移除了 beehive deco
 PlaceOnGround target 的修改。不要再用 `-feature-filter` 单独树特征
 直接给树定位下结论。
 
-## 13. 单棵树冠差异（2026-12-08）
+## 19. 单棵树冠差异（2026-12-08）
 
 在 count=1、只执行树特征的隔离环境中，区块 (6,36) 官方与 gmcs 的原木
 完全一致（基地 106,66,583，6 格高），但树冠仍有差异：
@@ -877,7 +882,7 @@ doubleTrunk/坐标变换影响，不能只看一行条件）。
 2. 用单棵树固定随机种子逐层比较 shouldSkip 调用次数；
 3. 再决定是四角、positive-only，还是只在顶层使用四角。
 
-## 14. 单树/计数级隔离（2026-12-08）
+## 20. 单树/计数级隔离（2026-12-08）
 
 为避免完整森林中其它地物与群系边界干扰，制作了两个官方控制世界：
 
@@ -910,7 +915,7 @@ radius=1 层启用四角规则后，生产代码的森林残差从 8,216 降到 
 leaf_litter 从 1,529 降到 1,494，单树 (6,36) 从 15 降到 12。该规则是
 基于单树/计数级对拍的兼容性近似，仍需继续核对 radius=2 与装饰器随机流。
 
-## 15. radius=2 与装饰器随机流补充（2026-12-08）
+## 21. radius=2 与装饰器随机流补充（2026-12-08）
 
 在 `worldtype_oak2_nodec`（强制 oak、count=2、移除装饰器）上逐次追加
 `consumeCount(N)` 诊断：
@@ -940,3 +945,81 @@ radius=2 的两层各差 3 次角点随机。进一步把 radius=2 也改为四�
 
 下一步应把“所有层四角”与 selector/装饰器随机流一起对齐，再整体切换；
 不能只按单树结果修改全局树冠规则。
+
+
+## 22. 2026-12-08 review：回退递归实验、并发生成修复与语义核对
+
+### 22.1 回退 depth-12 前序邻居递归
+
+`featurePriorDepth = 12` 的 4 邻居递归闭包是 247 个不同区块；按
+4 个前序 + 中心 + 8 邻域的实际调用路径，每个中心区块会触发数百次地物
+计算，而 feature 缓存上限 32/96、基础地形缓存 160 都小于工作集，导致
+反复淘汰与重算。`TestRegionFeatureCacheDeterministic` 在默认 10 分钟
+超时内无法完成，`go vet` 还报 `feature_region.go` 的 unreachable code。
+已回退 `feature_region.go` 到 `sync.Once`，移除 depth 升级、缓存 overlay
+和 `GMCS_DEBUG_TREE_TRACE` 热路径打印。
+
+### 22.2 并发生成同一区块时中心地物丢失
+
+`applyRegionFeatures` 在 `centerResult == nil` 时调用
+`ensureFeatureResult(center, chunk)`，但另一个 goroutine 可能先赢得
+`sync.Once`，本次调用只返回缓存结果、不会把中心地物写入自己的 base
+chunk，随后只合并 8 邻域结果，造成 tuff/泥土/矿石等中心地物成片缺失。
+修复：调用后无条件 `apply(result)`（对已写方块幂等）。回归测试
+`TestRegionFeatureCacheConcurrentDeterministic` 用 4 个会话并发生成
+(12,-3) 并与串行结果逐方块比较。
+
+### 22.3 官方 1.21.11 语义核对（保留）
+
+- `Heightmap.Types`（官方 `euq$a`）：`OCEAN_FLOOR`/`OCEAN_FLOOR_WG` 使用
+  `euq.c`，而 `euq.c` 的 bootstrap 目标是 `eog$a::d`
+  （`BlockStateBase.blocksMotion`）。因此树叶计入 OCEAN_FLOOR，花草/流体
+  不计入；`MOTION_BLOCKING` 为 blocksMotion 或含流体，
+  `MOTION_BLOCKING_NO_LEAVES` 再排除树叶。已用
+  `tools/vgoracle/BlockMotion.java` 导出 29,671 个状态的位集
+  （`block_motion_generated.go` + 快照测试）；雪层/地毯/蜘蛛网证明它
+  不能由碰撞形状代替。
+- `SurfaceWaterDepthFilter`（官方 `ffb`）确实比较
+  `WORLD_SURFACE - OCEAN_FLOOR <= max_water_depth`。
+- `PlaceOnGroundDecorator`（官方 `fcx`）目标谓词为
+  `state.isAir() || state.is(VINE)`，地面要求
+  `BlockStateBase.isSolidRender()`（`block_motion_generated.go` 的
+  `BlockStateSolidRender`），并用 `MOTION_BLOCKING_NO_LEAVES` 的
+  “最高位置 +1”与目标 y 比较。
+- `treeLogs` 不应包含 `setTreeDirt` 写入的泥土；泥土只改地表，不是
+  trunk placer 的 logs 列表。
+
+### 22.4 森林复跑
+
+```bash
+tools/vancmp -mca forestclean3/world/region/r.0.1.mca -seed 4321 \
+  -limit 16 -cx-min 5 -cx-max 8 -cz-min 35 -cz-max 38 \
+  -structures=false \
+  -only-block 'minecraft:oak_log,minecraft:oak_leaves,minecraft:birch_log,minecraft:birch_leaves'
+```
+
+```text
+当前（含 12-08 官方语义）：       8,067 / 1,572,864
+HEAD^（旧语义）：                 7,315 / 1,572,864
+仅回退 OCEAN_FLOOR 树叶：         8,510 / 1,572,864
+仅回退 place_on_ground 目标：     7,806 / 1,572,864
+仅回退 solidRender 地面：         7,526 / 1,572,864
+```
+
+官方谓词与剩余 fancy oak/selector/region 合并近似存在耦合：单独回退
+某项可能让总残差暂时变小，但会重新引入已证伪的谓词。当前保留官方
+`OCEAN_FLOOR`、place_on_ground air/vine 与 solidRender，不声称降低
+森林总残差。单地物 `trees_birch_and_oak_leaf_litter`（7,36）当前
+457 / 98,304。
+
+### 22.5 性能 A/B
+
+Windows 同机、`go test ./internal/world/vanilla -run '^$'
+-bench 'BenchmarkGenerateChunkSequential$' -benchtime=2x -count=1`：
+
+```text
+HEAD^：  526.7 ms/op  90.4 MB/op  381,975 allocs/op
+修复后： 506.5 ms/op  90.4 MB/op  381,986 allocs/op
+```
+
+差异在噪声内；修复解除了单区块 >10 分钟的病态路径，没有引入分配回退。

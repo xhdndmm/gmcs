@@ -201,7 +201,9 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   卸载**（玩家在卸载边界来回移动不会反复加载/卸载/写盘）；无玩家的已打开维度
   空闲 30 秒后释放全部区块（脏区块先落盘）；**所有玩家退出后立即**取消排队中的
   后台预取、释放全部区块、区块帧缓存与区域文件句柄（未保存先落盘），并暂停
-  实体与方块实体模拟（原版只有实体 ticking chunk 才推进它们）。之后服务器按
+  实体与方块实体模拟。这是空闲卸载策略的取舍：原版在 spawn chunk 仍加载时
+  会继续 ticking，gmcs 选择在最后一名玩家退出后暂停（见
+  `REVIEW_2026-12-07.md` 的“未完成/风险/未验证”）。之后服务器按
   空闲时长逐级释放运行时缓存（30 秒）、持久化并清空实体表（2 分钟）、关闭
   非主世界维度（5 分钟），最终关闭包括主世界在内的全部维度（15 分钟，玩家再次
   加入时按需重建）；跑图与长时间空置都不会让内存持续增长。区块突发以
@@ -566,8 +568,9 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   樱花木/下界木，栅栏门统一 `block.fence_gate.*`，音量 1、音高 0.9–1.0）。
   放置形态表由
   `tools/genregistries` 生成，只保存放置会用到的属性组合（约 35 KiB 源码），
-  不为每个台阶展开全部 80 个状态，避免启动内存膨胀。已知近似：台阶不做
-  邻居形状更新（shape 恒为 straight）、含水状态一律 false。栅栏门的 `in_wall`
+  不为每个台阶展开全部 80 个状态，避免启动内存膨胀。台阶按
+  `StairsBlock.getStairsShape` 在前方/后方邻居台阶变化时更新
+  straight/inner/outer shape；已知近似：含水状态一律 false。栅栏门的 `in_wall`
   （沿朝向轴两侧有墙时为 true）与门的铰链（邻居坚固面/相邻下半格门 + 点击位置
   回退，对齐 `DoorBlock.getHinge`）均按原版在放置时计算；放置位置或上方一格有
   红石信号时，门/栅栏门直接以打开（通电）状态放置。
@@ -763,19 +766,28 @@ java -cp "/tmp/vgoracle:<server.jar>:<official-libraries>/*" \
   oracle.BlockLight /tmp/block_light.txt
 gzip -n -c /tmp/block_light.txt > internal/registry/testdata/block_light_1.21.11.txt.gz
 
+# 2b. 导出每个方块状态的 blocksMotion / solidRender（OCEAN_FLOOR 与
+#     PlaceOnGround 地面谓词；不能用碰撞形状代替）
+javac -cp "" -d /tmp/vgoracle tools/vgoracle/BlockMotion.java
+java -cp "/tmp/vgoracle:<server.jar>:<official-libraries>/*" \
+  oracle.BlockMotion /tmp/block_motion.txt
+gzip -n -c /tmp/block_motion.txt > internal/registry/testdata/block_motion_1.21.11.txt.gz
+
 # 3. 从官方客户端 jar 与报告生成本仓库的注册表/方块/物品/食物/堆叠上限/
-#    方块光照数据
+#    方块光照与 blocksMotion 数据
 go run ./tools/genregistries \
   -jar <client.jar> \
   -reports generated/reports/registries.json \
   -blocks generated/reports/blocks.json \
   -items generated/reports/items.json \
-  -light internal/registry/testdata/block_light_1.21.11.txt.gz
+  -light internal/registry/testdata/block_light_1.21.11.txt.gz \
+  -motion internal/registry/testdata/block_motion_1.21.11.txt.gz
 
 # 仅重新生成方块形状/属性/光照表时（不需要客户端 jar 与 registries.json）：
 go run ./tools/genregistries -states-only \
   -blocks generated/reports/blocks.json \
-  -light internal/registry/testdata/block_light_1.21.11.txt.gz
+  -light internal/registry/testdata/block_light_1.21.11.txt.gz \
+  -motion internal/registry/testdata/block_motion_1.21.11.txt.gz
 
 # 4. 从官方服务端（或客户端）jar 提取原版世界生成数据（噪声设置、密度函数、
 #    噪声参数、多噪声群系参数表、三个维度的 dimension_type），
@@ -816,6 +828,10 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 | [PACKET_ORACLE.md](PACKET_ORACLE.md) | Clientbound 包覆盖清单与 oracle 运行方式 |
 | [DOCS_CHECKLIST.md](DOCS_CHECKLIST.md) | 发布/PR 前的文档一致性检查清单 |
 | [UPGRADE.md](UPGRADE.md) | 升级 Minecraft 版本时的协议/数据/存档检查清单 |
+| [AI.md](AI.md) | 生物 AI 目标选择、寻路与验证边界 |
+| [WORLDGEN_AUDIT.md](WORLDGEN_AUDIT.md) | 世界生成逐项复跑与残差记录 |
+| [STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md) | 结构覆盖矩阵 |
+| [REVIEW_2026-12-08.md](REVIEW_2026-12-08.md) | 2026-12-08 review 的发现、修复与验证记录 |
 
 ## 许可证
 [MIT License](../LICENSE)

@@ -174,7 +174,7 @@ PERFORMANCE.md）。加 `-random-move` 可让模拟玩家在指定半径内随�
 - 关键路径（区块生成/编码、实体包、Tick）避免无谓分配；缓冲能复用就复用
   （参考 `EncodeChunkDataPacket` 的缓冲预分配）
 - 性能改动应给出优化前后数据（记录到 [PERFORMANCE.md](PERFORMANCE.md)），
-  并证明协议输出不变（可用对照测试，如 `TestPackIndirectMatchesPackBits`）
+  并证明协议输出不变（可用对照测试，如 `TestPackBitsRoundTrip`）
 
 ### 5.5 协议与版本
 

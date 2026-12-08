@@ -30,9 +30,9 @@ import (
 //   - WallOrFloorItem（火把）：点击顶面放地面火把、点击侧面放墙式火把
 //     （facing = 点击面的反方向）、点击底面不能放置。
 //
-// 已知近似（见 docs/TODO.md）：台阶不做邻居形状更新（shape 恒为 straight）；
-// 含水（waterlogged）一律为 false；活板门放置时不检查红石供电
-// （原版供电时直接以打开状态放置）。
+// 台阶邻居形状更新见 placement_extra.go（StairsBlock.getStairsShape）。
+// 已知近似（见 docs/TODO.md）：含水（waterlogged）一律为 false；
+// 活板门放置时不检查红石供电（原版供电时直接以打开状态放置）。
 
 // torchWallVariants 是地面火把 → 墙式火把的映射。
 var torchWallVariants = map[string]string{

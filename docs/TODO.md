@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-06
+> 最后整理：2026-12-08（HEAD 7a78585 + 本地 review 修复）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -51,8 +51,8 @@
   - cave-only / cave+extra 64 区块：`0 / 6,291,456`
   - 远区内部基础地形：`0`
   - 远区 forceload 边界：`1,239 / 1,572,864`（未解释清楚，不计入完成）
-  - 森林 4×4 树方块：`4,399 / 1,572,864`
-  - 村庄 16 区块：`12,671 / 1,572,864`
+  - 森林 4×4 树方块：`8,067 / 1,572,864`（`HEAD^` 7,315）
+  - 村庄 16 区块：`9,854 / 1,572,864`
 
 > 以上只要仍有非零残差，就不能把对应群系/地物/结构标记为完成。
 
@@ -194,12 +194,68 @@
   （LegacyRandomSource 洗牌 0..9），补齐柱顶基岩/火/铁栏；不再每个区块
   原点生成 10 格假柱。
 - 复跑结果（官方 1.21.11，seed 4321，8×8）：主世界密度 0、下界基础地形
-  0、末地基础地形 0、末地完整地物+结构 0；主世界基础地形（含水层开启）
-  5,195、下界完整 426,635、主世界完整 25,935。详见 `WORLDGEN_AUDIT` 11。
+  0、末地基础地形 0、末地完整地物+结构 0；下界完整 399,359、主世界完整
+  26,369。含水层 5,195 是含矿脉采样的旧记录，`-ore-veins=false` 为 0。
+  详见 `WORLDGEN_AUDIT` 10/11。
 - 新增 `tools/vancmp -biome-at` 诊断；新增 legacy 随机流、末地柱、群系
   目标与注册表计数回归测试。
-- 验证：`go test ./...` 通过；`go test -race ./internal/world/vanilla`
-  通过。真实客户端视觉与下界完整地物/结构对齐仍未验证。
+- 验证（2026-12-07 记录；2026-12-08 review 未重跑全量）：
+  `go test ./...` 通过；`go test -race ./internal/world/vanilla` 通过。
+  真实客户端视觉与下界完整地物/结构对齐仍未验证。
+
+### 1.18 2026-12-08 review：回退递归地物实验并修复并发生成
+
+- `7a78585` 的 depth-12 前序邻居递归在默认配置下，每个中心区块会拉起
+  247 个不同区块的地物计算（4 个前序邻居逐层递归；feature 缓存上限
+  32/96/160 均小于工作集），单区块 `TestRegionFeatureCacheDeterministic`
+  超过 10 分钟仍未完成；同时升级路径在 `done` 未清零时会向并发调用方
+  返回旧深度的结果，`setPrepared/takePrepared` 与新的 entry 锁还存在
+  发布竞争。
+- 回退 `internal/world/vanilla/feature_region.go` 到 `sync.Once`，移除
+  `featurePriorDepth`、深度升级、`newFeatureWorld` 的缓存 overlay 与
+  `GMCS_DEBUG_TREE_TRACE` 热路径环境变量/打印；保留 `features_part3/5`
+  中经官方 1.21.11 jar 反编译确认的语义修正。
+- 修复并发生成同一区块时中心地物丢失：`applyRegionFeatures` 在
+  `centerResult == nil` 分支调用 `ensureFeatureResult` 后，不再假设本次
+  调用一定执行了 `applyFeatures`（另一个 goroutine 可能赢得
+  `sync.Once`）；现在无条件重放返回结果（对已写方块幂等）。新增
+  `TestRegionFeatureCacheConcurrentDeterministic`（4 个会话并发 vs 串行）。
+- 保留的官方语义修正（均有测试/反编译证据）：
+  - `OCEAN_FLOOR`/`OCEAN_FLOOR_WG` 谓词为
+    `BlockStateBase.blocksMotion()`（官方 jar `euq$a` + `euq.c =
+    eog$a::d`）；已用 `tools/vgoracle/BlockMotion.java` 导出全部 29,671 个
+    状态的位集（`internal/registry/block_motion_generated.go`）。树叶计入，
+    花草/流体不计入；雪层/地毯/蜘蛛网不能用碰撞形状代替。
+  - `MOTION_BLOCKING` = blocksMotion 或含流体；`NO_LEAVES` 再排除树叶。
+  - `SurfaceWaterDepthFilter` = `WORLD_SURFACE - OCEAN_FLOOR <=
+    max_water_depth`（官方 `ffb` 字节码）。
+  - `place_on_ground` 目标为 air/vine，ground 使用
+    `BlockStateBase.isSolidRender()`，heightmap 位置比较使用“最高方块 +1”
+    （官方 `fcx` 字节码）。
+  - `would_survive` 的树苗支撑只接受 `#minecraft:dirt`/farmland。
+  - `treeLogs` 只记录原木/树枝，不再混入 `setTreeDirt` 的泥土；
+    `treeLogPositions` 优先使用当前树的日志列表，空时回退扫描。
+- 参考结果（`tools/vancmp`，seed 4321，`forestclean3` 区块 5..8 × 35..38，
+  仅 oak/birch log/leaves）：当前 **8,067 / 1,572,864**；`HEAD^` 同命令
+  **7,315**。在完整官方谓词组合下单独回退：OCEAN_FLOOR 树叶 → 8,510；
+  `place_on_ground` 目标 air/vine → 7,806；solidRender 地面 → 7,526。
+  这说明官方谓词与剩余树型/selector/合并顺序近似存在耦合；当前保留
+  官方谓词，不声称降低森林总残差。单地物
+  `trees_birch_and_oak_leaf_litter`（7,36）当前 457 / 98,304（旧语义 355）。
+- 性能（Windows 同机 `BenchmarkGenerateChunkSequential`，
+  `-benchtime=5x`）：修复前 `HEAD^` 360.8 ms/op、60.1 MB/op、
+  219,603 allocs/op；修复后 336.0 ms/op、60.1 MB/op、219,600 allocs/op
+  （同机同 workload，无回退）。
+- 命令词法：`splitCommandTokens` 增加带原始区间的变体；`/execute` 现在接收
+  `/execute` 之后的原始参数，`run tellraw` 使用 `run` 之后的原始子串，
+  `/tellraw` 支持带空格 JSON 与外层单/双引号。新增
+  `TestTellrawQuotedAndExecuteRawJSON`；命令相关定向测试通过。
+- 验证（本地 Windows，无 CGO）：`go build ./...`、`go vet ./...`、
+  `go test ./internal/world/vanilla -run '<定向>' -count=1`
+  （区域缓存/并发/树木/高度图/golden）通过；`-race` 未在本机运行
+  （无 CGO），由 CI 覆盖。按操作者要求未运行 `go test ./...`。
+- 已知限制：前序邻居可见性仍未实现为稳定的 region 调度；森林/村庄/
+  下界残差仍非 0；真实客户端视觉未验证。
 
 ### 1.17 /tellraw 富文本命令（2026-12-08）
 
@@ -208,8 +264,8 @@
   System Chat。
 - 测试：`TestTellrawComponentEncoding`、`TestTellrawRejectsUnsupportedField`、
   `TestTellrawCommand`。
-- 已知限制：clickEvent/hoverEvent/font 等复杂组件会被明确拒绝；
-  `/execute run tellraw` 仍受通用命令引号词法影响，需后续保留原始 JSON 参数。
+- 已知限制：`font` 已支持；clickEvent/hoverEvent 仍会被明确拒绝。
+  `/execute run tellraw` 的原始 JSON 参数已在 2026-12-08 修复（见 §1.18）。
 
 ### 1.16 含水方块流向参与（2026-12-08）
 
@@ -1246,7 +1302,7 @@
     `unstickPlayerPosition`：先向上推、再逐圈找空位）；新增
     `TestUnstickPlayerPosition`、`TestJoinPositionIsMovable`、
     `TestSpawnColumnAvoidsCollisionShapes`；
-  - `TestPrefetchAfterClose` 偶发失败（CI 红）：`World.Chunk` 的缓存命中快速路径
+  - `TestCloseWaitsForInFlightPrefetch` 偶发失败（CI 红）：`World.Chunk` 的缓存命中快速路径
     未读取 `closed`，预取 worker 在 Close 前发布的区块会在 Close 后被当作成功返回；
     改为在同一次 RLock 内读取 `closed`。
 
@@ -1274,8 +1330,9 @@
     水域生成（独立配额，避免占满总上限），水体内三维游动；
   - **日光**：僵尸/骷髅在白天、主世界、头顶可见天空、不在水/雨中时持续着火 8 秒
     （原版 `Mob.isSunBurnTick`），天亮后不再“怪物不在乎天亮”；
-  - 新增测试：`TestTreeCanopyCrossesChunkBorder`、`TestUndergroundIsMostlySolid`、
-    `TestRiverBanksAreSmooth`、`TestRecipeBookPlaceCraft`（更新为原版语义）、
+  - 新增测试（历史名称，部分在后续重构中删除）：`TestTreeCanopyCrossesChunkBorder`、
+    `TestUndergroundIsMostlySolid`、`TestRiverBanksAreSmooth`、
+    `TestRecipeBookPlaceCraft`（更新为原版语义）、
     `TestRecipeBookGhostRecipeWhenInsufficient`、`TestCactusDamagesPlayerAndMob`、
     `TestPassiveMobPanicsWhenHurt`、`TestSpectatorMovesThroughBlocks`、
     `TestStuckPlayerIsPushedOut`、`TestSunlightBurnsUndead`、
@@ -1538,18 +1595,22 @@
 
 - **可玩性基线**：登录/配置阶段、区块流送、核心世界与容器、命令、天气、
   战斗、农业、状态效果、床重生、主要生物、服务端地图与配方书均已可用。
-- **世界生成基线**（官方 1.21.11 无界面服务端，种子 4321）：
+- **世界生成基线**（官方 1.21.11 无界面服务端，种子 4321；以下除注明外
+  均为历史记录，最新复跑与证据见 §1.18 和 §2.2.1）：
   - 纯地形 64 区块：**0 / 6,291,456**
   - cave-only / cave+extra 64 区块：**0 / 6,291,456**
   - 远区内部区块基础地形：**0**；forceload 边界仍合计 **1,239 / 1,572,864**
   - 主世界密度探针 8×8：**0 / 6,291,456**；下界基础地形 8×8：
     **0 / 2,097,152**；末地基础地形 8×8：**0 / 2,097,152**
   - 末地完整地物+结构 8×8：**0 / 2,097,152**；下界完整 8×8：
-    **426,635 / 2,097,152**；主世界完整 8×8：**25,935 / 6,291,456**
-  - 森林 4×4 完整地物树方块：**4,399 / 1,572,864**（历史参考，未在本批复跑）
-  - 村庄结构 16 区块：**12,671 / 1,572,864**（历史参考；bell 为位置偏移）
-  - 主世界基础地形（含水层开启）8×8：**5,195 / 6,291,456**，差异为
-    air/water/deepslate 的含水层格点选择，不是密度符号
+    **399,359 / 2,097,152**；主世界完整 8×8：**26,369 / 6,291,456**
+    （2026-12-07 记录；2026-12-08 语义修正后未复跑）
+  - 森林 4×4 完整地物树方块：**8,067 / 1,572,864**（2026-12-08 复跑；
+    `HEAD^` 为 7,315）
+  - 村庄结构 16 区块：**9,854 / 1,572,864**（2026-12-07 复跑；
+    bell 已对齐官方位置）
+  - 主世界“基础地形 5,195”是含 `-ore-veins=true` 的旧记录，差异来自矿脉
+    而非含水层；按 `-ore-veins=false` 复跑为 **0**（见 `WORLDGEN_AUDIT` 10）。
 - **移动物理**：船/矿车/猪基础骑乘、箱子船库存、船桨动画、矿车基础轨道、
   鞘翅滑翔启动、传送确认跟踪、铁轨自动连接已接入；仍缺完整轨迹与其他坐骑。
 - **最近 Windows 全量测试（2026-12-07）**：`go test ./... -count=1` 通过
@@ -1567,6 +1628,11 @@
 
 #### 审计来源与基线
 
+> 下表 10 个 `*_AUDIT.md` 已在 `030efee` 中删除；表内结论只保留为历史
+> 基线，不再作为当前证据。当前世界生成证据以 `WORLDGEN_AUDIT.md`、
+> `worldgen-features-notes.md` 和 §2.2.1 为准；生物/方块结论以
+> §2.2.2/2.2.3 与对应测试为准。
+
 | 审计 | 基线 | 覆盖范围 | 关键结论 |
 | --- | --- | --- | --- |
 | `BIOME_AUDIT.md` | `bc8ba38` | 65 个群系（主世界 55 / 下界 5 / 末地 5） | 参数/地物运行时已覆盖，逐群系/逐方块未完成，全部 `[~]` |
@@ -1579,7 +1645,7 @@
 | `NEUTRAL_MOBS_AUDIT.md` | `e180309` | 中立生物 | 基础触发已覆盖；完整原版中立 AI 未完成 |
 | `NON_MOB_ENTITIES_AUDIT.md` | `3b743d8` | 投射物/载具/显示实体等 | 主要投射物/载具路径已有；多种实体仍缺失，未完成 |
 | `STRUCTURE_AUDIT.md` | `81d4ef6` | 34 个官方结构 | 34/34 有生成路径；`[x]` 0、`[~]` 34；没有结构通过完整逐方块参考验收 |
-| `WORLDGEN_AUDIT.md` | `2026-12-07` | 地形/雕刻器/地物/结构/参考世界 | 主世界密度、下界/末地基础地形、末地 8×8 完整生成均为 0；下界完整 426,635、主世界完整 25,935、主世界含水层 5,195；森林/村庄/远区边界历史残差仍需复跑 |
+| `WORLDGEN_AUDIT.md` | `2026-12-08` | 地形/雕刻器/地物/结构/参考世界 | 主世界密度、下界/末地基础地形、末地 8×8 完整生成均为 0；下界完整 399,359、主世界完整 26,369、森林 4×4 8,067；含水层 5,195 旧记录为矿脉采样差异，`-ore-veins=false` 为 0；村庄/远区边界仍非 0 |
 
 > 审计基线较旧时，数字必须先按最新代码复跑再引用；本文件保留“历史记录”
 > 与“当前待验证”两种表述，避免把旧数据当成最新结论。
@@ -1635,14 +1701,13 @@ vancmp 参数：
 | cave / cave+extra | 0 / 6,291,456 | 保持 0 |
 | 远区内部基础地形 | 0 | 保持 0 |
 | 远区 forceload 边界 | 1,239 / 1,572,864 | 0 或解释清楚 |
-| 森林 4×4 树方块 | 4,399 / 1,572,864 | 0 |
-| 村庄 16 区块 | 12,671 / 1,572,864 | 0 |
+| 森林 4×4 树方块 | 8,067 / 1,572,864 | 0 |
+| 村庄 16 区块 | 9,854 / 1,572,864 | 0 |
 | Linux 全量/race | `ead950b`：`go test ./...` 通过；`go test -race ./...` 通过（server 1082.7s、vanilla 644.5s） | 后续没有指令不再跑全量 |
 | 三维度压测 | `e728b19`：12 客户端 30s，4,848 ChunkData ≈161.6/s，峰值 RSS 406.7 MiB | >8/s、<500 MiB |
 
-> 注意：`WORLDGEN_AUDIT.md` 的森林参考窗口是 4 区块
-> （**5,394 / 393,216**），与上表 4×4 区块（**4,399 / 1,572,864**）不是
-> 同一组坐标；两者都要保留，不能混用。
+> 注意：上表是 4×4 区块窗口。文档历史中的森林 4 区块窗口
+> （`5,394 / 393,216`）来自已删除的旧参考，当前不再引用，也不与上表混用。
 
 ### 2.1 优先级路线图
 
@@ -1747,8 +1812,8 @@ vancmp 参数：
 
 ##### P1-1 阶段 5 地物与树木逐方块收敛
 
-当前参考：森林 4×4 树方块 **4,399 / 1,572,864**；`WORLDGEN_AUDIT`
-的另一组 4 区块窗口为 **5,394 / 393,216**。两组坐标/窗口不同，不能混用。
+当前参考：森林 4×4 树方块 **8,067 / 1,572,864**（2026-12-08 复跑；
+`HEAD^` 7,315）。历史 4,399/5,394 来自旧参考或旧语义，当前不再引用。
 禁止把 `trees_*` 标记为完成，直到同一参考稳定为 0。
 
 - [x] 固定参考世界生成脚本与 `vancmp` 命令：`scripts/gen-reference-world.sh`
@@ -2053,12 +2118,14 @@ vancmp 参数：
 - [x] vancmp 已加入 `-halo N` 诊断开关（预生成邻区块，丢弃结果），
       用于验证边界残差是否受邻区块生成影响。
 - [ ] 森林 4×4 树方块（datapack 无结构参考 `forestclean3`，区块
-      5..8×35..38）当前 `7,315 / 1,572,864`（radius=1 四角规则后，
-      历史 8,216/8,349）
-      收敛到 0；单地物 `trees_birch_and_oak_leaf_litter` 单区块
-      `355 / 98,304`（2026-12-07 复跑一致）。树干原点/树型仍有差异，需继续定位 selector 分支与
-      feature 执行顺序。尝试收紧 `place_on_ground` 为目标 air/vine 后
-      残差升到 494，已回退，不能按单点谓词修改。
+      5..8×35..38）2026-12-08 复跑 `8,067 / 1,572,864`（`HEAD^` 7,315；
+      历史 8,216/8,349），未收敛到 0；单地物
+      `trees_birch_and_oak_leaf_litter`（7,36）当前 `457 / 98,304`。
+      当前包含官方 `OCEAN_FLOOR`/`place_on_ground` 语义修正；在完整谓词
+      组合下单独回退 OCEAN_FLOOR 树叶/place_on_ground 目标/solidRender
+      地面分别为 8,510 / 7,806 / 7,526，说明残差与剩余树型、selector、
+      合并顺序近似耦合，不能按单一残差数字回退官方谓词。树干原点/树型仍
+      有差异，需继续定位 selector 分支与 feature 执行顺序。
 - [x] 修复 vancmp/区域地物的 `featureAllow`/`featureIndexOffset` 继承：
       `NewSession` 未复制过滤器，导致 `-feature-filter` 只过滤中心区块、
       邻域仍写回未过滤地物；修复后单地物官方参考可复现。
@@ -2235,8 +2302,8 @@ vancmp 参数：
       `entity <目标> <路径>` 与 `block <x> <y> <z> <路径>`，完整 Brigadier
       参数类型仍待。
 - [~] `/tellraw <目标> <JSON>`：支持常用 text/translate/color/格式布尔/
-      extra/with 文本组件（`tellraw.go`，`TestTellrawCommand`）；clickEvent、
-      hoverEvent、font 等复杂组件与 `/execute run tellraw` 的引号保留仍待。
+      extra/with 文本组件（`tellraw.go`，`TestTellrawCommand`）；`font`
+      已支持，clickEvent/hoverEvent 与 `/execute run tellraw` 的引号保留仍待。
 - [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation/
       Pos/Rotation 与方块容器 `Items`/`LootTable` 基础路径已接入
       （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；任意 NBT
@@ -2325,7 +2392,9 @@ vancmp 参数：
 
 1. [x] 等 `5288f2f` Linux `-race` 全量转绿；`030efee` 已全量通过一次
    （2026-12-05）。剩余：同一提交连续两次通过。
-2. [ ] 定位村庄 bell 位置偏移：起点模板选择、旋转、jigsaw 连接三选一先证伪。
+2. [x] 定位村庄 bell 位置偏移：已确认是起点模板位置偏移而非完全缺失；
+   回归测试 `TestVillageStartTemplateAndBellPosition`，官方与 gmcs 均为
+   `(-2172,73,1170)`。
 3. [ ] 单棵 fancy oak 树冠逐层对拍，降低森林 4×4 残差。
 4. [ ] 实现 `Beardifier.ground_level_delta`，用村庄参考验证残差方向。
 5. [ ] 整理 forceload 边界 1,239 差异，排除参考生成/tick 伪差。
@@ -2615,7 +2684,8 @@ vancmp 参数：
       `TEMPERATURE_NOISE` / `FROZEN_TEMPERATURE_NOISE` / `BIOME_INFO_NOISE`；
       实现 `Biome.getHeightAdjustedTemperature` 的 FROZEN 修正与海平面 +17
       高度修正。新增 `TestBiomeSimplexNoiseDeterministic` 与
-      `TestBiomeTemperatureModifierFrozen`。
+      旧 `TestBiomeTemperatureModifierFrozen`；该测试已随重构删除，当前温度
+      修饰由群系参数测试覆盖，仍待补逐群系断言。
     - [~] **区块 (0,0) 之外验证**：官方参考世界远区区块 (100..103,100..103)
       的内部区块基础地形为 0 差异；forceload 边界少数区块仍有约 1,239 个
       方块差异（stone/water→air 等），尚未逐项定位，因此暂不宣称全图 0 残差。
@@ -2793,13 +2863,18 @@ vancmp 参数：
       已加入悬挂根/根柱但未逐方块对拍；折跃门已接入
         ExitPortal 方块实体与 v10 存储持久化；龙死后中心出口传送门/龙蛋/
         折跃门方块已生成，但折跃门外岛结构联动与逐方块对拍仍未完成；
-      - **树木近期对拍与修复（2026-12-04）**：改为官方完整地物参考，实现在
-        当前维度 `possibleBiomes()` 上构建 FeatureSorter、`BiomeFilter`、
-        `OCEAN_FLOOR` 排除树叶/花草、Blob 树冠半径方向、`PlaceOnGroundDecorator`
-        的最低树干包围盒/随机采样、当前树 log 上下文与树冠覆盖其他树叶。
-        森林 4×4 树方块残差 **4,399 / 1,572,864**；此前的 17,674 来自改变
-        feature index 的过滤数据包，已作废。剩余主要差异是 fancy oak 大树冠、
-        部分树木成功位置和 region features 合并顺序。
+      - **树木近期对拍与修复（2026-12-04；2026-12-08 修订）**：改为官方
+        完整地物参考，实现在当前维度 `possibleBiomes()` 上构建
+        FeatureSorter、`BiomeFilter`、`OCEAN_FLOOR` 使用
+        `BlockStateBase.blocksMotion()`（树叶计入；花草/流体不计入，
+        与官方 `euq$a`/`eog$a::d` 一致）、Blob 树冠半径方向、
+        `PlaceOnGroundDecorator` 的最低树干包围盒/随机采样、地面使用官方
+        `isSolidRender()`、当前树 log 上下文与树冠覆盖其他树叶。森林 4×4
+        树方块 2026-12-08 残差
+        **8,067 / 1,572,864**（`HEAD^` 7,315；历史 4,399/8,216/8,349
+        均为旧参考或旧语义）；此前的 17,674 来自改变 feature index 的
+        过滤数据包，已作废。剩余主要差异是 fancy oak 大树冠、部分树木
+        成功位置和 region features 合并顺序。
       - **已对拍：ore_tuff 单地物**（数据包只保留该地物、carvers 为空、
         ore_veins 关闭）。种子 4321 / 12345 / 987654321，区块 -4..3：
         tuff 残差分别为 136 / 20 / 26，且全部是“官方 tuff / gmcs air”，
@@ -3078,16 +3153,17 @@ vancmp 参数：
 
 - 2026-12-07 复跑：主世界密度探针 8×8 `0 / 6,291,456`；下界基础地形
   8×8 `0 / 2,097,152`；末地基础地形与完整地物+结构 8×8
-  `0 / 2,097,152`。主世界基础地形（含水层开启）仍有
-  `5,195 / 6,291,456`，集中在 air/water/deepslate 的含水层格点。
-- 下界完整地物+结构 8×8 仍为 `426,635 / 2,097,152`（仅结构
-  `69,188`、仅地物 `342,311`、仅雕刻器 `44,393`）；主世界完整 8×8 为
-  `25,935 / 6,291,456`。这些不能标记为完成。
-- 阶段 5 尚未完全对齐（历史参考）：森林 4×4 树方块 **4,399 / 1,572,864**，
-  村庄 16 区块 **12,671 / 1,572,864**，远区 forceload 边界
+  `0 / 2,097,152`。主世界“基础地形 5,195”是含 `-ore-veins=true` 的旧
+  记录，按 `-ore-veins=false` 复跑为 0，差异不是含水层。
+- 下界完整地物+结构 8×8 为 `399,359 / 2,097,152`；主世界完整 8×8 为
+  `26,369 / 6,291,456`（2026-12-07 记录；2026-12-08 语义修正后未复跑）。
+  这些不能标记为完成。
+- 阶段 5 尚未完全对齐：森林 4×4 树方块 2026-12-08 复跑
+  **8,067 / 1,572,864**（`HEAD^` 7,315），村庄 16 区块历史
+  **9,854 / 1,572,864**，远区 forceload 边界
   **1,239 / 1,572,864**。这些数字不能标记为完成。
-- `WORLDGEN_AUDIT` 另记森林 4 区块窗口 **5,394 / 393,216**；该参考与 4×4
-  窗口不同，需分别复现。
+- 文档历史中的森林 4 区块窗口 **5,394 / 393,216** 来自已删除的旧参考，
+  当前不再引用。
 - 树木剩余主要来自 fancy oak 大树冠、部分成功位置、跨区块 feature 合并顺序；
   geode/iceberg/dripstone/sculk/root system/monster room 等尚未全部单地物
   对拍。末地黑曜石柱的种子布局/柱顶已按官方修正，但完整 128×128 未复跑。
@@ -3162,8 +3238,9 @@ vancmp 参数：
   弓未建模客户端拉弓动作与移动减速；盾牌方向只按水平视线判定。
 - 下界/末地传送门为简化实现：下界回程按 16 格搜索、末地出口平台固定、
   框架部分破坏不逐块熄灭。
-- 友好/敌对/中立生物的完整交互/AI 明细见 `2.2.3` 与各 `*_MOBS_AUDIT.md`；
-  非生物实体缺失明细见 `2.2.4` 与 `NON_MOB_ENTITIES_AUDIT.md`。
+- 友好/敌对/中立生物的完整交互/AI 明细见 `2.2.3`；非生物实体缺失明细
+  见 `2.2.4`。原 `*_MOBS_AUDIT.md`/`NON_MOB_ENTITIES_AUDIT.md` 基线已在
+  `030efee` 删除，当前以 TODO 条目和测试为准。
 
 ### C5 环境、农业与性能
 

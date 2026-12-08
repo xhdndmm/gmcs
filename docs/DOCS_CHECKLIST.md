@@ -4,8 +4,8 @@
 
 ## 自动检查
 
-- [ ] `python3 scripts/check_docs_links.py` 通过（README/TODO/审计文档的
-      相对链接、文档索引、TODO 验收入口）。
+- [ ] `python3 scripts/check_docs_links.py` 通过（只检查相对链接目标的
+      存在性；不检查锚点、文档索引或 TODO 验收入口，后者需手工检查）。
 - [ ] `scripts/test.sh --no-race` 通过（gofmt/build/vet/单测/文档链接）。
 - [ ] CI `checks` 门禁通过；unit/race 矩阵无 persistent 失败。
       矩阵使用 `scripts/rerun-tests.py`，flaky 会在摘要中单独标出。

@@ -4,6 +4,8 @@
 覆盖 **Configuration（20）** 与 **Play（139）** 阶段的全部 clientbound 包。
 “编码函数”列列出 gmcs 当前实际用于该包的函数；`—` 表示尚未实现发包路径，
 不代表客户端不能接收该包。`world.*` 表示编码函数位于 `internal/world`。
+本表已于 2026-12-08 按 HEAD `7a78585` + 本地修复核对；发送路径存在但尚未
+接入 packet oracle 的包仍需逐个补布局测试。
 
 ## Configuration（20 个）
 
@@ -43,7 +45,7 @@
 | 6 | `minecraft:block_entity_data` | — |
 | 7 | `minecraft:block_event` | `EncodeBlockAction` |
 | 8 | `minecraft:block_update` | `EncodeBlockUpdate` |
-| 9 | `minecraft:boss_event` | — |
+| 9 | `minecraft:boss_event` | `EncodeBossBarAdd / Health / Properties / Style / Title / Remove` |
 | 10 | `minecraft:change_difficulty` | `EncodeChangeDifficulty` |
 | 11 | `minecraft:chunk_batch_finished` | `EncodeChunkBatchFinished` |
 | 12 | `minecraft:chunk_batch_start` | `EncodeChunkBatchStart` |
@@ -56,7 +58,7 @@
 | 19 | `minecraft:container_set_data` | `EncodeSetContainerProperty` |
 | 20 | `minecraft:container_set_slot` | `EncodeSetContainerSlot` |
 | 21 | `minecraft:cookie_request` | — |
-| 22 | `minecraft:cooldown` | — |
+| 22 | `minecraft:cooldown` | `EncodeSetCooldown` |
 | 23 | `minecraft:custom_chat_completions` | — |
 | 24 | `minecraft:custom_payload` | — |
 | 25 | `minecraft:damage_event` | `EncodeDamageEvent` |
@@ -84,12 +86,12 @@
 | 47 | `minecraft:light_update` | `world.EncodeLightUpdatePacket` |
 | 48 | `minecraft:login` | `EncodeLoginPlay` |
 | 49 | `minecraft:map_item_data` | `EncodeMapItemData` |
-| 50 | `minecraft:merchant_offers` | — |
+| 50 | `minecraft:merchant_offers` | `EncodeMerchantOffers` |
 | 51 | `minecraft:move_entity_pos` | — |
 | 52 | `minecraft:move_entity_pos_rot` | — |
 | 53 | `minecraft:move_minecart_along_track` | — |
 | 54 | `minecraft:move_entity_rot` | — |
-| 55 | `minecraft:move_vehicle` | — |
+| 55 | `minecraft:move_vehicle` | `EncodeMoveVehicle` |
 | 56 | `minecraft:open_book` | — |
 | 57 | `minecraft:open_screen` | `EncodeOpenScreen` |
 | 58 | `minecraft:open_sign_editor` | — |
@@ -104,14 +106,14 @@
 | 67 | `minecraft:player_info_remove` | `EncodePlayerInfoRemove` |
 | 68 | `minecraft:player_info_update` | `EncodePlayerInfoAddPlayer` |
 | 69 | `minecraft:player_look_at` | — |
-| 70 | `minecraft:player_position` | — |
+| 70 | `minecraft:player_position` | `EncodeSynchronizePlayerPosition` |
 | 71 | `minecraft:player_rotation` | — |
 | 72 | `minecraft:recipe_book_add` | `EncodeRecipeBookAdd` |
 | 73 | `minecraft:recipe_book_remove` | `EncodeRecipeBookRemove` |
 | 74 | `minecraft:recipe_book_settings` | `EncodeRecipeBookSettings` |
 | 75 | `minecraft:remove_entities` | `EncodeRemoveEntities` |
 | 76 | `minecraft:remove_mob_effect` | `EncodeRemoveMobEffect` |
-| 77 | `minecraft:reset_score` | — |
+| 77 | `minecraft:reset_score` | `EncodeResetScore` |
 | 78 | `minecraft:resource_pack_pop` | — |
 | 79 | `minecraft:resource_pack_push` | — |
 | 80 | `minecraft:respawn` | `EncodeRespawn` |
@@ -130,7 +132,7 @@
 | 93 | `minecraft:set_chunk_cache_radius` | — |
 | 94 | `minecraft:set_cursor_item` | `EncodeSetCursorItem` |
 | 95 | `minecraft:set_default_spawn_position` | `EncodeSetDefaultSpawnPosition` |
-| 96 | `minecraft:set_display_objective` | — |
+| 96 | `minecraft:set_display_objective` | `EncodeSetDisplayObjective` |
 | 97 | `minecraft:set_entity_data` | `EncodeEntityMetadataByte / VarInt / Item / SkinParts` |
 | 98 | `minecraft:set_entity_link` | — |
 | 99 | `minecraft:set_entity_motion` | `EncodeEntityVelocity` |
@@ -138,11 +140,11 @@
 | 101 | `minecraft:set_experience` | `EncodeSetExperience` |
 | 102 | `minecraft:set_health` | `EncodeUpdateHealth` |
 | 103 | `minecraft:set_held_slot` | `EncodeSetHeldSlot` |
-| 104 | `minecraft:set_objective` | — |
-| 105 | `minecraft:set_passengers` | — |
+| 104 | `minecraft:set_objective` | `EncodeSetObjective` |
+| 105 | `minecraft:set_passengers` | `EncodeSetPassengers` |
 | 106 | `minecraft:set_player_inventory` | `EncodeSetPlayerInventory` |
-| 107 | `minecraft:set_player_team` | — |
-| 108 | `minecraft:set_score` | — |
+| 107 | `minecraft:set_player_team` | `EncodeSetPlayerTeam` |
+| 108 | `minecraft:set_score` | `EncodeSetScore` |
 | 109 | `minecraft:set_simulation_distance` | — |
 | 110 | `minecraft:set_subtitle_text` | — |
 | 111 | `minecraft:set_time` | `EncodeUpdateTime` |

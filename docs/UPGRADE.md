@@ -29,7 +29,11 @@ go run ./tools/genstructures -jar server.jar -out internal/world/vanilla/data/st
 
 - [ ] 检查生成器是否有未知节点/缺失引用并 fail-fast，不能静默跳过。
 - [ ] 更新 `registry` 的计数器测试（方块/状态/实体/维度/配方数量）。
-- [ ] 重新生成 `internal/registry/light_generated.go` 与方块碰撞/硬度表。
+- [ ] 重新生成 `internal/registry/light_generated.go`、`block_motion_generated.go`
+      与方块碰撞/硬度表；`BlockMotion` 快照同时提供 `blocksMotion` 与
+      `solidRender`（OCEAN_FLOOR/place_on_ground），不能用碰撞形状代替。
+- [ ] 运行 `tools/vgoracle/BlockLight.java` 与 `tools/vgoracle/BlockMotion.java`
+      导出新版本快照，再以 `-light`/`-motion` 传给 `tools/genregistries`。
 - [ ] 检查数据包 `pack_format`（当前 94）与 `min_format/max_format`。
 
 ## 3. 协议与客户端兼容

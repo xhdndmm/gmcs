@@ -409,7 +409,7 @@ zlib 使用标准库默认级别，复用 writer/buffer 对象池，优先稳定
    section 等长的中间索引数组（4096 × uint16）；新实现用栈上局部数组（≤256 条目）
    做线性查找，典型调色板 ≤16 种方块时查找开销远低于 map。
 2. **内联紧密位流打包**：新增 `packIndirect` 直接把方块写进 long 数组，省掉中间索引
-   数组；原 `packBits` 保留为测试参考实现，并由 `TestPackIndirectMatchesPackBits`
+   数组；原 `packBits` 保留为测试参考实现，并由 `TestPackBitsRoundTrip`
    验证两者输出逐字节一致。
 3. **包缓冲一次预分配**：`Chunk Data` 包当前按 128 KiB 预分配（区块数据 + 最多
    26 个 section 的天空光/方块光数组），消除 append 增长造成的反复拷贝。
@@ -1193,7 +1193,7 @@ IO 会阻塞所有实体 Tick 与世界查询；缓存命中路径原先也取�
 命中只取读锁；缺失时注册请求（与 `Prefetch` 共用去重表）并在锁外完成
 `LoadChunk`/`GenerateChunk`，经 `publishChunkLoad` 统一发布（与预生成
 worker 共用），并发请求同一区块共享同一结果。行为保留：关闭时解决
-悬挂请求并返回错误（`TestPrefetchAfterClose`）。
+悬挂请求并返回错误（`TestCloseWaitsForInFlightPrefetch`）。
 
 **5. 安全性**
 
@@ -1230,8 +1230,7 @@ worker 共用），并发请求同一区块共享同一结果。行为保留：�
 峰值以上表为准。）
 
 正确性验证：`go test ./...`、`go test -race ./...` 全绿；新增
-`TestChunkConcurrentSingleLoad`（32 goroutine 并发请求同一区块只生成
-一次、同一实例）、`TestChunkMixedPrefetchRace`（Prefetch 与同步请求
+`TestWorldConcurrentChunkAccess`（并发访问/缓存一致性）、`TestCloseWaitsForInFlightPrefetch`（Prefetch 与关闭/同步请求
 并发去重）；本批后重新生成 `cmd/gmcs/default.pgo` 并复测基准。
 尚未验证：真实网络与真实客户端的多玩家负载（loopback 不覆盖网络栈
 差异）；`writeDrainLoop` 仅在测试模式（后台 Tick 禁用）运行，生产
@@ -2651,6 +2650,9 @@ GOMEMLIMIT=400MiB go test ./internal/world -run '^$' \
 直接复用预计算 lattice，避免逐方块再次经过求值器节点分派；结果仍与
 `K` 点采样一致（`TestChunkSamplerMatchesPointwise`）。
 
+> 说明：3.68–3.70 记录位于文件末尾，编号沿用历史；内容属于第 3 节
+> “优化记录（历史）”。后续整理时再统一搬家，当前保留原编号避免链接失效。
+
 ## 3.68 世界生成 legacy/模糊群系修正的基准代价（2026-12-07）
 
 本批为兼容性修正了 legacy 维度随机流、MultiNoise 平方 fitness、SurfaceSystem
@@ -2824,3 +2826,25 @@ goroutine 与进程内存能回落到基线，但未单独统计 fd、实体表�
 正常在目标上累加 50 ms，慢帧后立即开始下一帧追回；落后超过 2 s 时像
 原版 `MinecraftServer` 一样重置到当前时刻，避免连续补帧雪崩。该改动
 不改变单帧内容，只改变调度；空世界/测试仍通过显式 `tick()` 驱动。
+
+## 3.71 2026-12-08 世界生成递归实验回退（历史）
+
+`7a78585` 的 depth-12 前序邻居递归把单个中心区块扩展为 247 个不同区块的
+地物计算（4 个前序邻居逐层递归；feature 缓存 32/96 与基础地形缓存 160
+均小于工作集），单区块 `TestRegionFeatureCacheDeterministic` 超过 10 分钟
+未完成，`TestOreFeaturesGenerated` 等真实区块测试同样超时。已回退
+`feature_region.go` 到 `sync.Once` 路径，并修复并发生成同一区块时中心
+地物丢失的问题（`applyRegionFeatures` 在非 prepared 的 center 结果为空
+时重放 `ensureFeatureResult` 的返回结果）。
+
+同机 Windows、Go 1.27.4、`BenchmarkGenerateChunkSequential`、
+`-benchmem -benchtime=5x -count=1`：
+
+```text
+HEAD^（回退前）： 360.8 ms/op  60.1 MB/op  219,603 allocs/op
+回退后：          336.0 ms/op  60.1 MB/op  219,600 allocs/op
+```
+
+两者使用同一 workload；回退解除病态路径后时间略低，分配基本不变。
+该记录只证明没有性能回退，不把单次 5x 样本当作稳定吞吐承诺。完整测试与
+`-race` 由 Linux CI 覆盖；本机无 CGO。
