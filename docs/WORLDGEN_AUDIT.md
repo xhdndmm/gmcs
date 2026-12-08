@@ -795,3 +795,33 @@ bee_nest：0 差异
 （tries=96 radius=4 height=2；tries=150 radius=2 height=2），gmcs 解析
 数量和参数正确，但 leaf_litter 位置仍不一致，下一步应单独对拍
 `PlaceOnGroundDecorator` 的 ground/target/heightmap 三条件与随机流。
+
+## 11. PlaceOnGround 随机流实验（2026-12-08）
+
+反编译 `fcx`（1.21.11 `PlaceOnGroundDecorator`）确认：
+
+```text
+target = pos.above()
+target 必须 isAir() || is(Blocks.VINE)
+ground 必须 isSolidRender()
+heightmap MOTION_BLOCKING_NO_LEAVES <= target.y
+```
+
+当前实现曾用 `treeReplaceableByTrees`（草/花/树叶等都可替换）作为 target
+条件，比原版宽。按反编译改为 air/vine 后，森林 4×4 窗口：
+
+| 指标 | 改前 | 改后 |
+| --- | ---: | ---: |
+| leaf_litter | 1,529 | 1,463 |
+| oak/birch log+leaves | 8,216 | 8,304 |
+| 全部方块 | 13,935 | 13,993 |
+
+叶落本身改善，但后置树木的随机流被改变，树干/树叶总残差反而增加，因此本次
+**没有落地生产代码**，保留基线 8,216。下一步必须先对齐第一棵树的随机消费
+（fancy 树干/树冠、beehive、两段 place_on_ground 的 provider 采样），再启用
+正确的 air/vine target；单独改 target 会以错误随机流换取局部改善。
+
+控制变量：forestclean3 的同一区块中，官方与 gmcs 第一棵 fancy oak 的树基
+一致；从第二棵候选树开始位置分叉，说明分歧发生在第一棵树的随机消费，而不是
+feature 起点或 biome。`tmp-treefix` 的 count=1 参考移除了 beehive decorator，
+不能直接与当前 vanilla 配置对比，只能用于树冠几何/随机调用的辅助实验。
