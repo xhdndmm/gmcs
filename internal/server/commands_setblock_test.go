@@ -42,6 +42,18 @@ func TestParseBlockStateSpec(t *testing.T) {
 			}()},
 		{"oak_fence_gate[in_wall=true,facing=south,open=false,powered=true]",
 			registry.PlacementFenceGatesClosedPowered["minecraft:oak_fence_gate"][1][1]},
+		{"ladder[facing=east,waterlogged=true]",
+			func() uint16 {
+				wet, _ := registry.WaterloggedState(registry.PlacementLadders["minecraft:ladder"][3], true)
+				return wet
+			}()},
+		{"oak_sign[rotation=5,waterlogged=true]",
+			func() uint16 {
+				wet, _ := registry.WaterloggedState(registry.PlacementStandingSigns["minecraft:oak_sign"][5], true)
+				return wet
+			}()},
+		{"oak_wall_sign[facing=west,waterlogged=false]",
+			registry.PlacementWallSigns["minecraft:oak_wall_sign"][2]},
 	}
 	for _, tc := range cases {
 		got, err := parseBlockStateSpec(tc.spec)
@@ -85,6 +97,8 @@ func TestParseBlockStateSpec(t *testing.T) {
 		"oak_door[hinge=sideways]",
 		"oak_trapdoor[waterlogged=yes]",
 		"oak_fence_gate[in_wall=yes]",
+		"oak_sign[rotation=16]",
+		"ladder[facing=up]",
 	}
 	for _, spec := range invalid {
 		if _, err := parseBlockStateSpec(spec); err == nil {

@@ -4,6 +4,8 @@
 
 package registry
 
+import "strconv"
+
 // StairState 按半格/朝向/shape/waterlogged 查找台阶状态。
 // 未提供的属性使用原版默认值：half=bottom、facing=north、shape=straight、
 // waterlogged=false。未知属性或非法值返回 false，调用方应报错而不是
@@ -363,4 +365,112 @@ func FenceGateState(name string, props map[string]string) (uint16, bool) {
 		table = PlacementFenceGatesClosedPowered[name]
 	}
 	return table[inWall][facing], true
+}
+
+// IsLadderName 报告方块名是否为梯子。
+func IsLadderName(name string) bool {
+	_, ok := PlacementLadders[name]
+	return ok
+}
+
+// IsSignName 报告方块名是否为立式/墙式告示牌（含悬挂告示牌）。
+func IsSignName(name string) bool {
+	if _, ok := PlacementStandingSigns[name]; ok {
+		return true
+	}
+	_, ok := PlacementWallSigns[name]
+	return ok
+}
+
+// LadderState 按 facing/waterlogged 查找梯子状态。
+func LadderState(name string, props map[string]string) (uint16, bool) {
+	table, ok := PlacementLadders[name]
+	if !ok {
+		return 0, false
+	}
+	facing := 0
+	wet := false
+	for key, value := range props {
+		switch key {
+		case "facing":
+			var ok bool
+			facing, ok = horizontalFacingIndex(value)
+			if !ok {
+				return 0, false
+			}
+		case "waterlogged":
+			var ok bool
+			wet, ok = boolProperty(value)
+			if !ok {
+				return 0, false
+			}
+		default:
+			return 0, false
+		}
+	}
+	state := table[facing]
+	if wet {
+		return WaterloggedState(state, true)
+	}
+	return state, true
+}
+
+// SignState 按 rotation/facing/waterlogged 查找告示牌状态。立式牌用
+// rotation（0–15），墙式牌用 facing；两者都支持 waterlogged。
+func SignState(name string, props map[string]string) (uint16, bool) {
+	if table, ok := PlacementStandingSigns[name]; ok {
+		rotation := 0
+		wet := false
+		for key, value := range props {
+			switch key {
+			case "rotation":
+				parsed, err := strconv.Atoi(value)
+				if err != nil || parsed < 0 || parsed > 15 {
+					return 0, false
+				}
+				rotation = parsed
+			case "waterlogged":
+				var ok bool
+				wet, ok = boolProperty(value)
+				if !ok {
+					return 0, false
+				}
+			default:
+				return 0, false
+			}
+		}
+		state := table[rotation]
+		if wet {
+			return WaterloggedState(state, true)
+		}
+		return state, true
+	}
+	if table, ok := PlacementWallSigns[name]; ok {
+		facing := 0
+		wet := false
+		for key, value := range props {
+			switch key {
+			case "facing":
+				var ok bool
+				facing, ok = horizontalFacingIndex(value)
+				if !ok {
+					return 0, false
+				}
+			case "waterlogged":
+				var ok bool
+				wet, ok = boolProperty(value)
+				if !ok {
+					return 0, false
+				}
+			default:
+				return 0, false
+			}
+		}
+		state := table[facing]
+		if wet {
+			return WaterloggedState(state, true)
+		}
+		return state, true
+	}
+	return 0, false
 }
