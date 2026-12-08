@@ -56,9 +56,57 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity,
 		s.removeFishingBobberLocked(a, owner, removals)
 		return
 	}
-	ox, _, oz, _, _ := owner.playerPosition()
+	ox, oy, oz, _, _ := owner.playerPosition()
 	if math.Hypot(ox-a.X, oz-a.Z) > fishingMaxDistance {
 		s.removeFishingBobberLocked(a, owner, removals)
+		return
+	}
+
+	// 已钩住掉落物：把掉落物持续拉向玩家，并让浮标跟随掉落物。
+	if a.FishingHookedItem != 0 {
+		item := s.items[a.FishingHookedItem]
+		if item == nil || item.Dim != a.Dim {
+			s.removeFishingBobberLocked(a, owner, removals)
+			return
+		}
+		dx, dy, dz := ox-item.X, oy+0.5-item.Y, oz-item.Z
+		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if distance > 1.0 {
+			item.VelX += dx / distance * 0.1
+			item.VelY += dy/distance*0.1 + 0.04
+			item.VelZ += dz / distance * 0.1
+		}
+		a.X, a.Y, a.Z = item.X, item.Y+0.2, item.Z
+		*moves = append(*moves, arrowMove{
+			dim: a.Dim,
+			packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z,
+				0, 0, 0, 0, 0, true),
+			x: a.X, z: a.Z,
+		})
+		return
+	}
+
+	// 浮标飞行/漂浮时碰到掉落物会钩住它（原版 FishingHook.checkCollision
+	// 的掉落物分支）；钩住后不再钓鱼，收杆时把掉落物拉向玩家。
+	for id, item := range s.items {
+		if item == nil || item.Dim != a.Dim {
+			continue
+		}
+		if math.Abs(item.X-a.X) > 0.55 || math.Abs(item.Y+0.1-a.Y) > 0.55 || math.Abs(item.Z-a.Z) > 0.55 {
+			continue
+		}
+		a.FishingHookedItem = id
+		a.FishingInWater = false
+		a.FishingWait = 0
+		a.FishingBite = 0
+		a.VelX, a.VelY, a.VelZ = 0, 0, 0
+		a.X, a.Y, a.Z = item.X, item.Y+0.2, item.Z
+		*moves = append(*moves, arrowMove{
+			dim: a.Dim,
+			packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z,
+				0, 0, 0, 0, 0, true),
+			x: a.X, z: a.Z,
+		})
 		return
 	}
 
@@ -230,8 +278,22 @@ func (s *Server) retrieveFishingBobber(player *session, id int32, slot int, stac
 		s.entityMu.Unlock()
 		return false
 	}
-	caught := bobber.FishingBite > 0
+	caught := bobber.FishingBite > 0 && bobber.FishingHookedItem == 0
 	dim, x, y, z := bobber.Dim, bobber.X, bobber.Y, bobber.Z
+	// 钩住掉落物时收杆给它一个朝向玩家的速度（原版 FishingHook.pullEntity）。
+	if bobber.FishingHookedItem != 0 {
+		if hooked := s.items[bobber.FishingHookedItem]; hooked != nil && hooked.Dim == bobber.Dim {
+			px, py, pz, _, _ := player.playerPosition()
+			dx, dy, dz := px-hooked.X, py+0.5-hooked.Y, pz-hooked.Z
+			distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+			if distance < 1e-3 {
+				dx, dy, dz, distance = 0, 0.1, 0, 1
+			}
+			hooked.VelX += dx / distance * 0.1
+			hooked.VelY += dy/distance*0.1 + 0.04
+			hooked.VelZ += dz / distance * 0.1
+		}
+	}
 	delete(s.arrows, id)
 	player.fishingBobberID.CompareAndSwap(id, 0)
 	s.entityMu.Unlock()

@@ -267,3 +267,67 @@ func TestFishingLureWaitTicks(t *testing.T) {
 		}
 	}
 }
+
+// TestFishingBobberHooksItem 验证浮标碰到掉落物会钩住它，收杆把掉落物
+// 拉向玩家且不产出钓鱼战利品。
+func TestFishingBobberHooksItem(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "FisherHook")
+	player := findSession(t, instance, "FisherHook")
+	typeID, ok := registry.StaticEntryID("minecraft:entity_type", "minecraft:fishing_bobber")
+	if !ok {
+		t.Skip("fishing_bobber entity type missing")
+	}
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	player.setPlayerPosition(spawnX+5, spawnY, spawnZ, 0, 0)
+	slot := fishingTestRod(t, player)
+	bobber := instance.spawnProjectile(world.DimensionOverworld,
+		spawnX+2, spawnY+1, spawnZ, 0, 0, 0, 0, player.entityID, 0, false, 0,
+		typeID, 0, "")
+	if bobber == nil {
+		t.Fatal("创建钓鱼浮标失败")
+	}
+	instance.entityMu.Lock()
+	bobber.Fishing = true
+	bobber.NoDrop = true
+	instance.entityMu.Unlock()
+	player.fishingBobberID.Store(bobber.ID)
+	stack, err := item.FromName("minecraft:stone", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped := instance.spawnItem(world.DimensionOverworld, stack,
+		spawnX+2, spawnY+1, spawnZ, 0, 0, 0, 1000)
+	if dropped == nil {
+		t.Fatal("创建掉落物失败")
+	}
+
+	instance.tick()
+	instance.entityMu.Lock()
+	hooked := bobber.FishingHookedItem
+	instance.entityMu.Unlock()
+	if hooked != dropped.ID {
+		t.Fatalf("钩住掉落物 = %d, want %d", hooked, dropped.ID)
+	}
+
+	instance.handleUseItem(player, 0)
+	instance.entityMu.Lock()
+	_, bobberExists := instance.arrows[bobber.ID]
+	items := len(instance.items)
+	velX := dropped.VelX
+	instance.entityMu.Unlock()
+	if bobberExists {
+		t.Fatal("收杆后浮标仍存在")
+	}
+	if items == 0 {
+		t.Fatal("钩住的掉落物不应被删除")
+	}
+	if velX <= 0 {
+		t.Fatalf("收杆拉动掉落物速度 X = %v, want 朝玩家（正）", velX)
+	}
+	if rod := player.inventory.Get(slot); rod.Damage != 1 {
+		t.Fatalf("鱼竿耐久损耗 = %d, want 1", rod.Damage)
+	}
+}
