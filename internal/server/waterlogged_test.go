@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"testing"
 
 	"gmcs/internal/config"
@@ -106,5 +107,37 @@ func TestPlaceDoorInWater(t *testing.T) {
 		if registry.IsWaterloggedState(state) {
 			t.Fatalf("门不应是 waterlogged: %d", state)
 		}
+	}
+}
+
+// TestBucketRemovesWaterloggedStair 校验空桶从含水台阶取水：方块变为 dry
+// 台阶而不是空气，玩家获得水桶。
+func TestBucketRemovesWaterloggedStair(t *testing.T) {
+	instance := newHopperTestServer(t)
+	w := instance.testWorld()
+	wet := registry.PlacementStairsShapeWaterlogged["minecraft:oak_stairs"][0][0][0]
+	dry := registry.PlacementStairsShape["minecraft:oak_stairs"][0][0][0]
+	if !w.SetBlock(20, 100, 20, wet) {
+		t.Fatal("无法放置含水台阶")
+	}
+	player := &session{server: instance, name: "BucketWater", writer: &bytes.Buffer{}}
+	bucketID, err := registry.ItemID(bucketItemName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(0, item.Stack{ItemID: bucketID, Count: 1})
+	player.setSelectedHotbarSlot(0)
+	if !instance.tryUseBucket(player, w, protocol.UseItemOn{X: 20, Y: 100, Z: 20, Direction: 1}) {
+		t.Fatal("空桶取水失败")
+	}
+	if got := w.BlockAt(20, 100, 20); got != dry {
+		t.Fatalf("取水后台阶 = %d, want dry=%d", got, dry)
+	}
+	wantBucket, err := registry.ItemID(waterBucketItemName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := player.inventory.Get(0); got.ItemID != wantBucket {
+		t.Fatalf("取水后物品 = %d, want water bucket %d", got.ItemID, wantBucket)
 	}
 }
