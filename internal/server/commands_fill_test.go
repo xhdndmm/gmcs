@@ -11,6 +11,7 @@ import (
 
 	"gmcs/internal/config"
 	"gmcs/internal/registry"
+	"gmcs/internal/world"
 )
 
 // TestFillCommand 验证 /fill 区域填充、keep 与体积上限。
@@ -107,5 +108,36 @@ func TestFillUpdatesStairShapes(t *testing.T) {
 	want := registry.PlacementStairsShape["minecraft:oak_stairs"][0][3][3]
 	if got := w.BlockAt(0, 100, 0); got != want {
 		t.Fatalf("fill 后西侧台阶 = %d, want outer_left=%d", got, want)
+	}
+}
+
+// TestFillRemovesOldBlockEntity 校验 /fill 覆盖箱子等内容容器时清理旧方块实体，
+// 避免已覆盖坐标上的容器内容被保存/读取。
+func TestFillRemovesOldBlockEntity(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Builder"}
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	var buffer bytes.Buffer
+	player := &session{server: instance, writer: &buffer, name: "Builder"}
+	w := instance.testWorld()
+	if !w.SetBlock(3, 100, 3, registry.BlockStateIDs["minecraft:chest"]) {
+		t.Fatal("无法放置箱子")
+	}
+	if err := w.SetBlockEntity(3, 100, 3, world.BlockEntity{LootTable: "minecraft:chests/simple_dungeon"}); err != nil {
+		t.Fatal(err)
+	}
+	instance.handleCommand(player, "/fill 3 100 3 3 100 3 minecraft:stone")
+	entity, err := w.BlockEntityAt(3, 100, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !entity.Empty() {
+		t.Fatalf("/fill 覆盖后旧方块实体仍存在: %+v", entity)
 	}
 }

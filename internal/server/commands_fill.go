@@ -110,6 +110,11 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 				if !w.SetBlock(x, y, z, target) {
 					continue
 				}
+				// 批量替换方块时清理旧方块实体，避免箱子/熔炉等内容留在
+				// 已被覆盖的坐标（原版 replace/hollow/outline 不保留旧数据）。
+				if old != world.AirBlock {
+					_ = w.RemoveBlockEntity(x, y, z)
+				}
 				s.broadcastBlockUpdateNoLightTo(players, dim, x, y, z, int32(target))
 				lightChunks[[2]int{x >> 4, z >> 4}] = struct{}{}
 				changed++
