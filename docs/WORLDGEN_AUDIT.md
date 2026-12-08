@@ -848,3 +848,31 @@ feature 起点或 biome。`tmp-treefix` 的 count=1 参考移除了 beehive deco
 `FeatureSorter` 顺序与 3×3 写入可见性，再决定 `treeFits` 或
 PlaceOnGround target 的修改。不要再用 `-feature-filter` 单独树特征
 直接给树定位下结论。
+
+## 13. 单棵树冠差异（2026-12-08）
+
+在 count=1、只执行树特征的隔离环境中，区块 (6,36) 官方与 gmcs 的原木
+完全一致（基地 106,66,583，6 格高），但树冠仍有差异：
+
+- 原木：6 / 6，0 差异；
+- 树叶：官方 56、gmcs 62，多出 17；
+- 叶落：缺少 22、多出 10。
+
+按层看（相对基地）：
+
+```text
+官方 y72: 5 格十字   y71: 7   y70: 22   y69: 22
+gmcs y72: 8 格       y71: 8   y70: 23   y69: 23
+```
+
+官方顶层只留下十字、四个角全部缺失，提示 `BlobFoliagePlacer`
+的角点规则更接近“四个角分别消费随机数”，而不是当前 positive-only
+（反编译 `fbj` 的 `dx == range && dz == range` 可能受 `fbo.b` 的
+doubleTrunk/坐标变换影响，不能只看一行条件）。
+
+但直接把当前实现改成 `abs(dx)==radius && abs(dz)==radius` 后，隔离树的
+树叶数量大幅偏离、且随机流改变，不能直接采用。下一步需要：
+
+1. 按完整 `fbo.a` / `fbo.b` / `fbj.a` 调用链核对 doubleTrunk 与角点参数；
+2. 用单棵树固定随机种子逐层比较 shouldSkip 调用次数；
+3. 再决定是四角、positive-only，还是只在顶层使用四角。
