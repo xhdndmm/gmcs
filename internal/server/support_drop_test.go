@@ -217,3 +217,45 @@ func cocoaFacingWestState(t *testing.T) uint16 {
 	}
 	return r.Start + 2
 }
+
+// TestVineFacesUpdateWithSupport 验证藤蔓失去一面支撑时只清除对应朝向，
+// 全部支撑消失后整块藤蔓掉落。
+func TestVineFacesUpdateWithSupport(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "VineSupport")
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	x, y, z := int(px), int(py)+6, int(pz)
+	w := instance.worldFor(world.DimensionOverworld)
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	vineDefault := registry.BlockStateIDs["minecraft:vine"]
+	r, ok := registry.BlockStateRangeOf(vineDefault)
+	if !ok || r.End-r.Start != 31 {
+		t.Fatal("藤蔓状态区间异常")
+	}
+	vine := r.Start // 全部面为 true
+	supports := [][3]int{{0, 1, 0}, {0, 0, 1}, {0, 0, -1}, {1, 0, 0}, {-1, 0, 0}}
+	for _, off := range supports {
+		if !w.SetBlock(x+off[0], y+off[1], z+off[2], stone) {
+			t.Fatal("无法放置藤蔓支撑")
+		}
+	}
+	if !w.SetBlock(x, y, z, vine) {
+		t.Fatal("无法放置藤蔓")
+	}
+	// 移除西侧支撑：只清除 west 面（状态 ID +1）。
+	w.SetBlock(x-1, y, z, world.AirBlock)
+	instance.broadcastBlockUpdate(world.DimensionOverworld, x-1, y, z, int32(world.AirBlock))
+	if got, want := w.BlockAt(x, y, z), vine+1; got != want {
+		t.Fatalf("西侧支撑移除后藤蔓状态 = %d, want %d", got, want)
+	}
+	// 依次移除其余支撑，最终藤蔓应消失。
+	for _, off := range [][3]int{{0, 1, 0}, {0, 0, 1}, {0, 0, -1}, {1, 0, 0}} {
+		w.SetBlock(x+off[0], y+off[1], z+off[2], world.AirBlock)
+		instance.broadcastBlockUpdate(world.DimensionOverworld, x+off[0], y+off[1], z+off[2], int32(world.AirBlock))
+	}
+	if got := w.BlockAt(x, y, z); got != world.AirBlock {
+		t.Fatalf("全部支撑移除后藤蔓仍存在: %d", got)
+	}
+}

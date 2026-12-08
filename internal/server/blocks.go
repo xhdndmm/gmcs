@@ -711,6 +711,8 @@ func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state in
 			s.tryStartFallingAt(w, dim, x, y+1, z)
 			// 果实被移除后，指向它的附着茎恢复为 age=7 的普通茎。
 			s.revertAttachedStems(dim, x, y, z)
+			// 藤蔓按面更新，失去全部支撑时掉落。
+			s.updateVinesAround(dim, x, y, z)
 			// 火把/梯子/拉杆/告示牌/铁轨/压力板/植物等失去支撑时移除并掉落。
 			s.dropUnsupportedAttachedBlocks(dim, x, y, z)
 		}

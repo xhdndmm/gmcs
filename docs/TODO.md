@@ -3055,7 +3055,8 @@ vancmp 参数：
   `TestAttachedBlocksDropWithSupport`、`TestDoublePlantDropsWithSupport`、
   `TestSugarCaneLosesWater`），脚手架已有整链掉落；甘蔗已覆盖同层水源
   移除，可可豆/睡莲已按附着方向/下方方块掉落，西瓜/南瓜附着茎会随果实
-  移除恢复；藤蔓/垂滴叶等多面附着方块仍未覆盖。
+  移除恢复；藤蔓按面更新支撑（`TestVineFacesUpdateWithSupport`），
+  垂滴叶等多面附着方块仍未覆盖。
   计划刻优先级为近似实现（未逐项对拍）；比较器已读取物品展示框精确 rotation；
   阳光传感器与绊线电源已接入；
   压力板不参与漏斗/发射器读取容器。
