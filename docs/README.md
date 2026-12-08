@@ -570,8 +570,8 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   `tools/genregistries` 生成，只保存放置会用到的属性组合（约 35 KiB 源码），
   不为每个台阶展开全部 80 个状态，避免启动内存膨胀。台阶按
   `StairsBlock.getStairsShape` 在前方/后方邻居台阶变化时更新
-  straight/inner/outer shape；在水中放置台阶/半砖会保留 `waterlogged=true`，
-  破坏含水方块会恢复水源；其他 waterloggable 方块的放置含水仍待补。栅栏门的 `in_wall`
+  straight/inner/outer shape；在水中放置任何支持 `waterlogged` 的方块会保留
+  `waterlogged=true`，破坏含水方块会恢复水源。栅栏门的 `in_wall`
   （沿朝向轴两侧有墙时为 true）与门的铰链（邻居坚固面/相邻下半格门 + 点击位置
   回退，对齐 `DoorBlock.getHinge`）均按原版在放置时计算；放置位置或上方一格有
   红石信号时，门/栅栏门直接以打开（通电）状态放置。

@@ -2211,8 +2211,9 @@ vancmp 参数：
       海水判定/相邻源计数/岩浆凝固（`fluidInfoForFlow`，测试
       `TestFluidInfoForFlowWaterlogged`/`TestWaterloggedCountsAsSource`），
       但仍不参与流体 tick/水位重算，完整流动衰减与碰撞顶面仍未完成。
-      `block_waterlogged_generated.go` 用全量 bitset 识别 10,488 个含水状态；
-      水中放置台阶/半砖保留 waterlogged=true，破坏含水方块恢复水源。
+      `block_waterlogged_generated.go` 用全量 bitset 与 dry/wet 配对表识别
+      10,488 个含水状态；水中放置任意 waterloggable 方块保留
+      waterlogged=true，破坏含水方块恢复水源。
 - [~] 计划刻优先级与同 tick 结算顺序：红石已有火把/二极管优先级与稳定
       排序；流体计划刻新增 `fluidOrder/fluidSeq` 并按调度序号稳定结算
       （`TestFluidTickOrderSequence`）；红石/流体跨类型顺序仍待逐项对拍。

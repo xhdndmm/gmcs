@@ -9,6 +9,7 @@ import (
 	"go/format"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -27,18 +28,60 @@ func writeWaterloggedStates(outDir, version string, blocks map[string]blockShape
 	count := maxID + 1
 	words := make([]uint64, (count+63)/64)
 	positive := 0
-	for _, block := range blocks {
+	type pair struct{ dry, wet uint16 }
+	var pairs []pair
+	for name, block := range blocks {
+		// 同一方块内除 waterlogged 外的属性组合相同的 dry/wet 状态成对。
+		groups := make(map[string][2]uint16)
 		for _, state := range block.states {
-			if state.props["waterlogged"] != "true" {
+			value, has := state.props["waterlogged"]
+			if !has {
 				continue
 			}
-			if int(state.id) >= count {
-				return fmt.Errorf("waterlogged 状态 ID %d 越界（count=%d）", state.id, count)
+			keys := make([]string, 0, len(state.props))
+			for key := range state.props {
+				if key == "waterlogged" {
+					continue
+				}
+				keys = append(keys, key)
 			}
-			words[state.id>>6] |= uint64(1) << uint(state.id&63)
-			positive++
+			sort.Strings(keys)
+			var key strings.Builder
+			key.WriteString(name)
+			for _, k := range keys {
+				key.WriteByte('\x00')
+				key.WriteString(k)
+				key.WriteByte('=')
+				key.WriteString(state.props[k])
+			}
+			entry := groups[key.String()]
+			if value == "true" {
+				entry[1] = state.id
+				words[state.id>>6] |= uint64(1) << uint(state.id&63)
+				positive++
+			} else {
+				entry[0] = state.id
+			}
+			groups[key.String()] = entry
+		}
+		for _, entry := range groups {
+			if entry[0] != 0 && entry[1] != 0 {
+				pairs = append(pairs, pair{dry: entry[0], wet: entry[1]})
+			}
 		}
 	}
+	// 双向映射，按状态 ID 排序，供 WaterloggedState 二分查找。
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].dry != pairs[j].dry {
+			return pairs[i].dry < pairs[j].dry
+		}
+		return pairs[i].wet < pairs[j].wet
+	})
+	encoded := make([]uint32, 0, len(pairs)*2)
+	for _, p := range pairs {
+		encoded = append(encoded, uint32(p.dry)<<16|uint32(p.wet), uint32(p.wet)<<16|uint32(p.dry))
+	}
+	sort.Slice(encoded, func(i, j int) bool { return encoded[i] < encoded[j] })
 
 	var b strings.Builder
 	b.WriteString(licenseHeader)
@@ -47,6 +90,7 @@ func writeWaterloggedStates(outDir, version string, blocks map[string]blockShape
 	b.WriteString("// 全部 waterlogged=true 方块状态的位集；由 blocks.json 全量状态生成，\n")
 	b.WriteString("// 不依赖 BlockPropertyStates 的裁剪列表。\n\n")
 	b.WriteString("package registry\n\n")
+	b.WriteString("import \"sort\"\n\n")
 	fmt.Fprintf(&b, "// BlockWaterloggedStateCount 是方块状态总数（用于越界检查）。\nconst BlockWaterloggedStateCount = %d\n\n", count)
 	b.WriteString("// blockWaterloggedBits 按状态 ID 保存 waterlogged 位集。\n")
 	b.WriteString("var blockWaterloggedBits = [...]uint64{\n")
@@ -69,6 +113,33 @@ func writeWaterloggedStates(outDir, version string, blocks map[string]blockShape
 	b.WriteString("\t\treturn false\n")
 	b.WriteString("\t}\n")
 	b.WriteString("\treturn blockWaterloggedBits[state>>6]&(uint64(1)<<(state&63)) != 0\n")
+	b.WriteString("}\n\n")
+	b.WriteString("// blockWaterloggedPairs 保存 dry/wet 双向映射，编码为 dry<<16|wet，按 dry 排序。\n")
+	b.WriteString("var blockWaterloggedPairs = [...]uint32{\n")
+	for i, value := range encoded {
+		if i%8 == 0 {
+			b.WriteString("\t")
+		}
+		fmt.Fprintf(&b, "0x%08x, ", value)
+		if i%8 == 7 {
+			b.WriteString("\n")
+		}
+	}
+	if len(encoded)%8 != 0 {
+		b.WriteString("\n")
+	}
+	b.WriteString("}\n\n")
+	b.WriteString("// BlockStateWaterloggedPair 返回与 state 配对的 waterlogged 状态。\n")
+	b.WriteString("// 双向映射：dry 返回 wet，wet 返回 dry；不支持时返回 false。\n")
+	b.WriteString("func BlockStateWaterloggedPair(state uint16) (uint16, bool) {\n")
+	b.WriteString("\tneed := uint32(state) << 16\n")
+	b.WriteString("\ti := sort.Search(len(blockWaterloggedPairs), func(i int) bool {\n")
+	b.WriteString("\t\treturn blockWaterloggedPairs[i] >= need\n")
+	b.WriteString("\t})\n")
+	b.WriteString("\tif i < len(blockWaterloggedPairs) && blockWaterloggedPairs[i]>>16 == uint32(state) {\n")
+	b.WriteString("\t\treturn uint16(blockWaterloggedPairs[i] & 0xffff), true\n")
+	b.WriteString("\t}\n")
+	b.WriteString("\treturn 0, false\n")
 	b.WriteString("}\n")
 
 	source, err := format.Source([]byte(b.String()))

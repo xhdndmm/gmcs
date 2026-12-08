@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -27,12 +29,12 @@ func TestWaterloggedStateAndEnvironment(t *testing.T) {
 	if !ok {
 		t.Fatal("oak stairs dry state unavailable")
 	}
-	wet := registry.PlacementStairsShapeWaterlogged["minecraft:oak_stairs"][0][0][0]
-	if !registry.IsWaterloggedState(wet) {
-		t.Fatalf("waterlogged state = %d 未被识别", wet)
+	wet, ok := registry.WaterloggedState(dry, true)
+	if !ok || !registry.IsWaterloggedState(wet) {
+		t.Fatalf("waterlogged state = %d, ok=%v", wet, ok)
 	}
-	if registry.IsWaterloggedState(dry) {
-		t.Fatalf("dry state = %d 被误识别为含水", dry)
+	if next, ok := registry.WaterloggedState(wet, false); !ok || next != dry {
+		t.Fatalf("dry state = %d, ok=%v, want %d", next, ok, dry)
 	}
 	cfg := newWaterloggedTestConfig(t)
 	instance, err := newServer(cfg, testGenerator{})
@@ -44,5 +46,37 @@ func TestWaterloggedStateAndEnvironment(t *testing.T) {
 	box := world.Box{MinX: 4.1, MinY: 100.1, MinZ: 4.1, MaxX: 4.9, MaxY: 100.9, MaxZ: 4.9}
 	if blocks := environmentInBox(instance.testWorld(), box); !blocks.water {
 		t.Fatal("waterlogged block was not detected as water")
+	}
+}
+
+// TestPlaceStairsInWaterKeepsWaterlogged 校验玩家在水中放置台阶时，
+// 目标方块变为 waterlogged=true 的台阶，而不是把水源替换成 dry 台阶。
+func TestPlaceStairsInWaterKeepsWaterlogged(t *testing.T) {
+	cfg := newWaterloggedTestConfig(t)
+	instance, _ := joinServer(t, cfg, "WaterBuilder")
+	player := findSession(t, instance, "WaterBuilder")
+	baseX, floorY, baseZ := fluidBase(t, instance)
+	w := instance.testWorld()
+
+	w.SetBlock(baseX, floorY-1, baseZ, world.StoneBlock)
+	water := registry.BlockStateIDs["minecraft:water"]
+	w.SetBlock(baseX, floorY, baseZ, water)
+	player.setPlayerPosition(float64(baseX)+0.5, float64(floorY), float64(baseZ)+1.5, 0, 0)
+	stairID, err := registry.ItemID("minecraft:oak_stairs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(0, item.Stack{ItemID: stairID, Count: 4})
+	player.setSelectedHotbarSlot(0)
+	instance.handleUseItemOn(player, protocol.UseItemOn{
+		X: baseX, Y: floorY - 1, Z: baseZ, Direction: 1,
+	})
+	state := w.BlockAt(baseX, floorY, baseZ)
+	name, ok := registry.BlockNameByState(state)
+	if !ok || name != "minecraft:oak_stairs" {
+		t.Fatalf("placed state = %d (%s), want oak_stairs", state, name)
+	}
+	if !registry.IsWaterloggedState(state) {
+		t.Fatalf("水中放置的台阶 state=%d 不是 waterlogged", state)
 	}
 }
