@@ -21,16 +21,8 @@ type featureResult struct {
 }
 
 type featureResultEntry struct {
-	// mu 保护以下字段；cond 用于等待进行中的计算完成。
-	mu     sync.Mutex
-	cond   *sync.Cond
+	once   sync.Once
 	result *featureResult
-	// depth 是已请求的最大递归深度；runningDepth 是当前/最近一次计算
-	// 实际使用的深度。done 表示 result 已发布且深度满足 depth。
-	depth        int
-	runningDepth int
-	computing    bool
-	done         bool
 }
 
 type featureResultCache struct {
@@ -117,11 +109,19 @@ func (c *featureResultCache) clear() {
 	c.mu.Unlock()
 }
 
-// resultFor 读取已完成结果（未完成时返回 nil，不等待）。
+// resultFor 在锁内读取已完成结果；entry.result 由 setResult 在锁内发布。
 func (c *featureResultCache) resultFor(entry *featureResultEntry) *featureResult {
-	entry.mu.Lock()
-	defer entry.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	return entry.result
+}
+
+func (c *featureResultCache) setResult(entry *featureResultEntry, result *featureResult) {
+	// 即使条目在计算期间被淘汰，也要发布到本地 entry；当前调用方仍需
+	// 使用完整写入结果，只是不再重新加入缓存。
+	c.mu.Lock()
+	entry.result = result
+	c.mu.Unlock()
 }
 
 func (c *featureResultCache) get(key chunkCoord) *featureResultEntry {
@@ -131,7 +131,6 @@ func (c *featureResultCache) get(key chunkCoord) *featureResultEntry {
 		return entry
 	}
 	entry := &featureResultEntry{}
-	entry.cond = sync.NewCond(&entry.mu)
 	c.entries[key] = entry
 	c.order = append(c.order, key)
 	if c.limit > 0 && len(c.order) > c.limit {
@@ -144,64 +143,15 @@ func (c *featureResultCache) get(key chunkCoord) *featureResultEntry {
 	return entry
 }
 
-// featurePriorDepth 是“前序邻居”地物结果的递归计算深度。官方 WorldGenRegion
-// 生成级联（区块状态依赖）约为 3 圈；再远的区块生成时其前序邻居通常没有
-// 地物，只提供基础地形。限制递归深度可以保证真实服务器在全新世界生成
-// 孤立区块时不会沿对角线递归到世界原点。
-const featurePriorDepth = 12
-
 // ensureFeatureResult 返回某区块的地物写入结果。base 可选：如果调用方已经
 // 生成了该区块的基础地形，可直接复用，避免重复地形生成。
 func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, biomes *BiomeSource) *featureResult {
-	return r.ensureFeatureResultDepth(chunkX, chunkZ, base, biomes, featurePriorDepth)
-}
-
-func (r *Router) ensureFeatureResultDepth(chunkX, chunkZ int, base *GeneratedChunk, biomes *BiomeSource, depth int) *featureResult {
 	if r.featureCache == nil {
 		return nil
 	}
 	key := chunkCoord{x: chunkX, z: chunkZ}
 	entry := r.featureCache.get(key)
-	// 等待已有计算完成；如果其深度不满足要求，则以更深深度重算。
-	// 前序邻居关系严格沿 (x,z) 递减，不会形成等待环。
-	for {
-		entry.mu.Lock()
-		if entry.depth < depth {
-			entry.depth = depth
-		}
-		if entry.done && entry.runningDepth >= depth {
-			entry.mu.Unlock()
-			return entry.result
-		}
-		if entry.computing {
-			for !entry.done {
-				entry.cond.Wait()
-			}
-			if entry.runningDepth >= depth {
-				entry.mu.Unlock()
-				return entry.result
-			}
-			// 已有结果深度不足，升级重算。
-		}
-		entry.computing = true
-		entry.runningDepth = entry.depth
-		computeDepth := entry.runningDepth
-		entry.mu.Unlock()
-		result := r.computeFeatureResult(key, chunkX, chunkZ, base, biomes, computeDepth)
-		entry.mu.Lock()
-		entry.result = result
-		entry.done = true
-		entry.computing = false
-		entry.cond.Broadcast()
-		entry.mu.Unlock()
-		return result
-	}
-}
-
-// computeFeatureResult 执行单个区块的地物计算（前序邻居按 computeDepth 递归
-// 准备），返回完整写入结果；base 可选（调用方已生成的基础地形）。
-func (r *Router) computeFeatureResult(key chunkCoord, chunkX, chunkZ int, base *GeneratedChunk, biomes *BiomeSource, computeDepth int) *featureResult {
-	{
+	entry.once.Do(func() {
 		chunk := base
 		if chunk == nil {
 			// 地物 WorldGenRegion/邻域预取可能已经生成并缓存了该区块的
@@ -214,13 +164,13 @@ func (r *Router) computeFeatureResult(key chunkCoord, chunkX, chunkZ int, base *
 				return generated
 			})
 			if cached == nil {
-				return nil
+				return
 			}
 			chunk = cached.materialize()
 			biomes, _ = r.Biomes()
 		}
 		if chunk == nil || biomes == nil || r.features == nil {
-			return nil
+			return
 		}
 		// 在应用地物前保存基础地形快照，供其他区块的地物 WorldGenRegion
 		// 读取；否则每次越界查询都会重新运行密度/雕刻器。
@@ -231,13 +181,6 @@ func (r *Router) computeFeatureResult(key chunkCoord, chunkX, chunkZ int, base *
 			writes:   make(map[[3]int]SurfaceBlock, 512),
 			entities: make(map[[3]int]GeneratedBlockEntity),
 		}
-		// 前序邻居（(x-1, z-1..z+1) 与 (x, z-1)）的地物先完成，其写入对
-		// 本区块的地物可见；按官方 z 内层/x 外层的生成顺序递归准备。
-		if computeDepth > 0 {
-			for _, delta := range [][2]int{{-1, -1}, {-1, 0}, {-1, 1}, {0, -1}} {
-				r.ensureFeatureResultDepth(chunkX+delta[0], chunkZ+delta[1], nil, biomes, computeDepth-1)
-			}
-		}
 		// 记录完整结果（包括当前区块内的写入），这样该区块以后作为
 		// 中心区块生成时可以直接重放结果，而不必再次执行全部地物。
 		// 邻域合并时仍只取落在中心区块内的坐标。
@@ -247,15 +190,15 @@ func (r *Router) computeFeatureResult(key chunkCoord, chunkX, chunkZ int, base *
 		r.applyFeatures(chunk, biomes)
 		chunk.capture = nil
 		chunk.captureEntities = nil
+		r.featureCache.setResult(entry, result)
 		// 只有邻域探测生成的独立 base chunk 才能交给 prepared 缓存。
 		// 中心生成路径传入的 base 就是当前返回值，后续结构/调用方还会
 		// 修改它；若缓存指针会导致下次复用时重复应用结构。
 		if base == nil {
 			r.featureCache.setPrepared(key, result, chunk)
 		}
-		return result
-	}
-	return nil
+	})
+	return r.featureCache.resultFor(entry)
 }
 
 // applyRegionFeatures 执行中心区块及 3×3 邻域的地物，并把所有落在当前区块
@@ -292,20 +235,20 @@ func (r *Router) applyRegionFeatures(chunk *GeneratedChunk, biomes *BiomeSource,
 	if entry != nil {
 		centerResult = r.featureCache.resultFor(entry)
 	}
-	if centerResult != nil && !prepared {
-		apply(centerResult)
-	} else if centerResult == nil {
-		// 官方 z 内层/x 外层的生成顺序：中心区块执行地物前，(x-1, z-1..z+1)
-		// 与 (x, z-1) 四个“前序”邻居的地物已经完成。先同步算完它们，
-		// 中心执行地物时通过 featureWorld overlay 看到其写入；规则只依赖
-		// 区块坐标，与调用顺序无关，因此缓存复用与并行计算都保持确定。
-		for _, delta := range [][2]int{{-1, -1}, {-1, 0}, {-1, 1}, {0, -1}} {
-			r.ensureFeatureResult(chunk.ChunkX+delta[0], chunk.ChunkZ+delta[1], nil, biomes)
+	if !prepared {
+		if centerResult != nil {
+			apply(centerResult)
+		} else {
+			// ensureFeatureResult 在首次计算时会把自身地物写入 base chunk；
+			// 但如果另一个并发会话先赢得 sync.Once，它只返回缓存结果，不会
+			// 修改本会话的 base chunk。这里无条件重放一次结果：对已写入的
+			// 方块是幂等的，同时修复并发生成同一区块时中心自身地物丢失。
+			apply(r.ensureFeatureResult(chunk.ChunkX, chunk.ChunkZ, chunk, biomes))
 		}
-		// 首次生成中心区块：ensureFeatureResult 已经把自身地物写入
-		// base chunk，这里不再重复回放。
-		r.ensureFeatureResult(chunk.ChunkX, chunk.ChunkZ, chunk, biomes)
 	}
+	// prepared=true 表示 chunk 是从 featureCache 取出的、已经执行过自身
+	// 地物的完整区块；即使 entry 在 peek 前被淘汰（centerResult==nil），
+	// 也不能再对它执行或重放中心地物，否则会叠加两次。
 	// 8 个邻域区块的 base chunk + 地物互相独立，使用各自求值会话并行生成。
 	// 共享 featureCache/baseChunkCache（内部有锁），降低冷启动延迟。
 	if _, err := r.Biomes(); err == nil {

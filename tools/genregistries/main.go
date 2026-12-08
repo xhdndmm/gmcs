@@ -14,7 +14,9 @@
 //   - 方块默认状态的全局 ID 表（reports/blocks.json，用于地形生成）；
 //   - 物品注册表 ID 表（reports/registries.json 的 minecraft:item）；
 //   - 可选的方块状态光照表（-light，读取 tools/vgoracle/BlockLight.java 导出的
-//     官方 lightEmission/lightBlock 快照）。
+//     官方 lightEmission/lightBlock 快照）；
+//   - 可选的方块状态 blocksMotion 表（-motion，读取
+//     tools/vgoracle/BlockMotion.java 导出的快照），用于 OCEAN_FLOOR。
 //
 // reports/ 的生成方式（需与服务器协议版本一致的服务端 jar）：
 //
@@ -23,7 +25,7 @@
 // 用法：
 //
 //	go run ./tools/genregistries -jar <client.jar> -reports <registries.json> -blocks <blocks.json> \
-//	  -light <block_light.txt.gz>
+//	  -light <block_light.txt.gz> -motion <block_motion.txt>
 package main
 
 import (
@@ -127,6 +129,7 @@ func main() {
 	outPath := flag.String("out", "internal/registry/data_generated.go", "输出 Go 文件路径")
 	version := flag.String("version", "1.21.11", "Minecraft 版本（写入文件注释）")
 	lightPath := flag.String("light", "", "官方 BlockLight 导出的光照快照路径（.txt 或 .txt.gz；可选）")
+	motionPath := flag.String("motion", "", "官方 BlockMotion 导出的 blocksMotion 快照路径（.txt 或 .txt.gz；可选）")
 	statesOnly := flag.Bool("states-only", false, "仅从 -blocks 生成方块状态相关表（碰撞形状与属性状态），不需要 -jar 与 -reports")
 	flag.Parse()
 	if *jarPath == "" && !*statesOnly {
@@ -166,6 +169,11 @@ func main() {
 		if *lightPath != "" {
 			if err := writeBlockLight(filepath.Dir(*outPath), *version, *lightPath, stateData); err != nil {
 				fatal("写入方块光照表：%v", err)
+			}
+		}
+		if *motionPath != "" {
+			if err := writeBlockMotion(filepath.Dir(*outPath), *version, *motionPath, stateData); err != nil {
+				fatal("写入方块 blocksMotion 表：%v", err)
 			}
 		}
 		if err := writeBlockFlags(filepath.Dir(*outPath), *version); err != nil {
@@ -223,6 +231,11 @@ func main() {
 	if *lightPath != "" {
 		if err := writeBlockLight(filepath.Dir(*outPath), *version, *lightPath, blockShapeData); err != nil {
 			fatal("写入方块光照表：%v", err)
+		}
+	}
+	if *motionPath != "" {
+		if err := writeBlockMotion(filepath.Dir(*outPath), *version, *motionPath, blockShapeData); err != nil {
+			fatal("写入方块 blocksMotion 表：%v", err)
 		}
 	}
 	if err := writeBlockFlags(filepath.Dir(*outPath), *version); err != nil {

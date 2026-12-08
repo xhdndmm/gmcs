@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"os"
 	"sort"
 	"strings"
 
@@ -79,9 +78,6 @@ func (r *Router) applyFeatures(chunk *GeneratedChunk, biomes *BiomeSource) {
 	random := newFeatureWorldgenRandom()
 	decorationSeed := random.setDecorationSeed(r.seed, chunk.MinX, chunk.MinZ)
 	world := r.newFeatureWorld(chunk)
-	if os.Getenv("GMCS_DEBUG_TREE_TRACE") != "" {
-		fmt.Fprintf(os.Stderr, "FEATURE_CHUNK %d %d\n", chunk.ChunkX, chunk.ChunkZ)
-	}
 	for step, order := range r.features.featureSteps {
 		indices := make([]int, 0, len(order.names))
 		for biome := range present {
@@ -114,6 +110,9 @@ func (r *Router) applyFeatures(chunk *GeneratedChunk, biomes *BiomeSource) {
 			r.applyPlacedFeature(chunk, world, random.legacyRandom, placed, biomes)
 		}
 	}
+	// 标记该区块已经执行过地物；computeFeatureResult 会据此避免把
+	// 已带地物的区块写入基础地形缓存。
+	chunk.featuresApplied = true
 }
 
 // collectFeatureBiomes 收集中心区块周围 3×3 区块内所有 section 的群系。
@@ -221,27 +220,6 @@ type featureWorld struct {
 func (r *Router) newFeatureWorld(source *GeneratedChunk) *featureWorld {
 	world := &featureWorld{router: r, source: source, overlay: make(map[[3]int]SurfaceBlock)}
 	world.chunks[1][1] = source
-	// 官方 forceload 区块生成顺序是 z 内层、x 外层（官方 worldtrace 的
-	// WorldGenRegion 构造顺序：{5,33},{5,34},...,{5,39},{6,33},...）。
-	// 中心区块执行地物时，只能看到 (x-1, z-1..z+1) 与 (x, z-1) 四个
-	// “前序”邻居已生成的地物写入；其余邻居此时还没有地物。这里把
-	// featureCache 中这四个邻居的结果叠加为只读 overlay，模拟官方
-	// WorldGenRegion 的可见性。
-	if r.featureCache != nil {
-		for _, delta := range [][2]int{{-1, -1}, {-1, 0}, {-1, 1}, {0, -1}} {
-			entry := r.featureCache.peek(chunkCoord{x: source.ChunkX + delta[0], z: source.ChunkZ + delta[1]})
-			if entry == nil {
-				continue
-			}
-			result := r.featureCache.resultFor(entry)
-			if result == nil {
-				continue
-			}
-			for pos, block := range result.writes {
-				world.overlay[pos] = block
-			}
-		}
-	}
 	// 高度图在整个地物阶段保持地物前快照；海草/海带写入不能反过来
 	// 抬高 OCEAN_FLOOR，否则 count 会在同一列叠出多层植物。
 	baseOceans := *source.OceanFloorHeights()
@@ -404,9 +382,6 @@ func (r *Router) applyPlacedFeature(chunk *GeneratedChunk, world *featureWorld, 
 		switch modifier.kind {
 		case "minecraft:count":
 			count := modifier.count.sample(random)
-			if os.Getenv("GMCS_DEBUG_TREE_TRACE") != "" {
-				fmt.Fprintf(os.Stderr, "G_COUNT %d\n", count)
-			}
 			for n := 0; n < count; n++ {
 				apply(index+1, position)
 			}
@@ -423,9 +398,6 @@ func (r *Router) applyPlacedFeature(chunk *GeneratedChunk, world *featureWorld, 
 		case "minecraft:in_square":
 			position.x += random.nextIntBounded(16)
 			position.z += random.nextIntBounded(16)
-			if os.Getenv("GMCS_DEBUG_TREE_TRACE") != "" {
-				fmt.Fprintf(os.Stderr, "G_IN_SQUARE x=%d z=%d\n", position.x, position.z)
-			}
 			apply(index+1, position)
 		case "minecraft:height_range":
 			position.y = modifier.height.sample(random, r.setting)
@@ -516,9 +488,6 @@ func (r *Router) applyPlacedFeature(chunk *GeneratedChunk, world *featureWorld, 
 			}
 		case "minecraft:biome":
 			allowed := r.featureAllowedAt(placed.feature, biomes, position)
-			if os.Getenv("GMCS_DEBUG_TREE_TRACE") != "" {
-				fmt.Fprintf(os.Stderr, "BIOME x=%d y=%d z=%d name=%s allowed=%v\n", position.x, position.y, position.z, biomes.BiomeAtBlock(position.x, position.y, position.z), allowed)
-			}
 			if !allowed {
 				return
 			}
@@ -643,10 +612,11 @@ func chunkHeightmap(chunk *GeneratedChunk, x, z int, kind string) int {
 	}
 	for y := chunk.MinY + chunk.Height - 1; y >= chunk.MinY; y-- {
 		block := chunk.BlockAt(x, y, z)
-		// 原版 Heightmap.Types 的谓词：
+		// 原版 Heightmap.Types 的谓词（1.21.11 官方 jar，euq$a）：
 		// - WORLD_SURFACE：任何非空气方块（水/岩浆也算）；
-		// - OCEAN_FLOOR：非空气且非流体；
-		// - MOTION_BLOCKING：非空气（MOTION_BLOCKING_NO_LEAVES 再排除树叶）。
+		// - OCEAN_FLOOR：blocksMotion（有碰撞形状；树叶算，流体不算）；
+		// - MOTION_BLOCKING：blocksMotion 或含流体；
+		// - MOTION_BLOCKING_NO_LEAVES：MOTION_BLOCKING 再排除树叶。
 		switch kind {
 		case "OCEAN_FLOOR", "OCEAN_FLOOR_WG":
 			if heightmapOceanFloorSolid(block) {
@@ -684,15 +654,39 @@ func heightmapOceanFloorSolid(block SurfaceBlock) bool {
 		// 注册表没有该状态时回退到“非空气非流体”。
 		return true
 	}
-	return registry.BlockStateCollides(state)
+	// blocksMotion 是 legacy solid，不是碰撞形状：雪层/地毯有碰撞形状但
+	// blocksMotion=false，蜘蛛网则相反。使用官方逐状态导出表。
+	return registry.BlockStateBlocksMotion(state)
+}
+
+// solidRenderBlock 是 PlaceOnGroundDecorator 的地面谓词，对应官方
+// BlockStateBase.isSolidRender()。它与 blocksMotion/碰撞形状都不同：
+// 树叶、玻璃、台阶 blocksMotion=true 但 solidRender=false；石头/泥土为 true。
+func solidRenderBlock(block SurfaceBlock) bool {
+	state, ok := blockStateIDForPredicate(block)
+	if !ok {
+		return heightmapOceanFloorSolid(block)
+	}
+	return registry.BlockStateSolidRender(state)
 }
 
 // blockStateIDForPredicate 解析 SurfaceBlock 到注册表状态 ID，供碰撞/
 // 渲染谓词使用。有属性状态的方块按属性解析（如雪层、含水方块）；
 // 其余方块直接用默认状态（leaf_litter 等单状态方块在属性表里没有条目）。
 func blockStateIDForPredicate(block SurfaceBlock) (uint16, bool) {
+	if len(block.Properties) == 0 {
+		// 无属性时直接取默认状态。树叶/雪层/台阶等有属性表的方块
+		// 若走 BlockStateWithProps("") 会遍历全部状态后失败，再回退到
+		// 默认状态；高度图扫描会因此多做一次无效查找。
+		id, err := registry.BlockStateID(block.Name)
+		return id, err == nil
+	}
 	if len(registry.BlockPropertyStates[block.Name]) > 0 {
-		return registry.BlockStateWithProps(block.Name, block.Properties)
+		if id, ok := registry.BlockStateWithProps(block.Name, block.Properties); ok {
+			return id, true
+		}
+		// SurfaceBlock 可能只带部分属性；回退到默认状态，而不是把整个
+		// 方块当作无碰撞/无 motion。
 	}
 	id, err := registry.BlockStateID(block.Name)
 	return id, err == nil

@@ -7,7 +7,6 @@ package vanilla
 import (
 	"fmt"
 	"math"
-	"os"
 	"sort"
 	"strings"
 
@@ -112,9 +111,6 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 			if decorator.provider == nil {
 				continue
 			}
-			if os.Getenv("GMCS_DEBUG_TREE_TRACE") != "" {
-				fmt.Fprintf(os.Stderr, "PHASE decorator %s tries=%d\n", decorator.kind, decorator.tries)
-			}
 			// 原版 PlaceOnGroundDecorator 以最低树干层的 log 包围盒为基础，
 			// 横向扩展 radius、纵向扩展 height，然后每个 try 采样目标点。
 			logs := r.treeLogPositions(chunk, world, configuration, x, y, z, height)
@@ -153,9 +149,6 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 				ty := lowestY - vertical + random.nextIntBounded(2*vertical+1)
 				tz := minZ - radius + random.nextIntBounded(depth)
 				targetY := ty + 1
-				if os.Getenv("GMCS_DEBUG_TREE_TRACE") != "" {
-					fmt.Fprintf(os.Stderr, "PG_ATTEMPT %d x=%d y=%d z=%d target=%d ground=%s targetBlock=%s hm=%d\n", attempt, tx, ty, tz, targetY, treeViewBlockAt(chunk, world, tx, ty, tz).Name, treeViewBlockAt(chunk, world, tx, targetY, tz).Name, treeViewHeightmap(chunk, world, tx, tz, "MOTION_BLOCKING_NO_LEAVES"))
-				}
 				if world != nil {
 					if !world.InRange(tx, ty, tz) || !world.InRange(tx, targetY, tz) {
 						continue
@@ -164,7 +157,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 					continue
 				}
 				ground := treeViewBlockAt(chunk, world, tx, ty, tz)
-				if !heightmapOceanFloorSolid(ground) {
+				if !solidRenderBlock(ground) {
 					continue
 				}
 				// 官方 fcx 的目标谓词：state.isAir() || state.is(Blocks.VINE)。
@@ -178,9 +171,6 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 				// treeViewHeightmap 返回最高方块本身，因此上界要加一。
 				if treeViewHeightmap(chunk, world, tx, tz, "MOTION_BLOCKING_NO_LEAVES")+1 > targetY {
 					continue
-				}
-				if os.Getenv("GMCS_DEBUG_TREE_TRACE") != "" {
-					fmt.Fprintf(os.Stderr, "PG_ACCEPT %d x=%d y=%d z=%d\n", attempt, tx, targetY, tz)
 				}
 				placed := decorator.provider.sample(random)
 				if chunk.InRange(tx, targetY, tz) {

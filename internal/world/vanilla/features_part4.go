@@ -6,9 +6,7 @@ package vanilla
 
 import (
 	"encoding/json"
-	"fmt"
 	"math"
-	"os"
 	"strings"
 
 	"gmcs/internal/registry"
@@ -258,9 +256,6 @@ func leafLitterCanSurviveName(name string) bool {
 }
 
 func (r *Router) placeSelector(chunk *GeneratedChunk, random *legacyRandom, selector selectorConfiguration, x, y, z int) {
-	if os.Getenv("GMCS_DEBUG_TREE_TRACE") != "" {
-		fmt.Fprintf(os.Stderr, "G_SELECTOR x=%d y=%d z=%d\n", x, y, z)
-	}
 	// 原版 RandomSelectorFeature：nextFloat() 与每个 entry 的 chance
 	// 比较，未命中任何 entry 时选 default。官方 worldtrace 第二棵树
 	// 的随机流（31,31,24,24,24,24）证明比较消费 31 位 + 命中后
@@ -710,9 +705,6 @@ func treeMinimumWidth(configuration treeConfiguration, treeHeight, layer int) in
 // 2×2 主干，minimum_size 只做基础空间检查。
 func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, x, y, z int) {
 	r.treeLogs = r.treeLogs[:0]
-	if os.Getenv("GMCS_DEBUG_TREE_TRACE") != "" {
-		fmt.Fprintf(os.Stderr, "TREE %s x=%d y=%d z=%d\n", configuration.trunkType, x, y, z)
-	}
 	switch configuration.trunkType {
 	case "minecraft:forking_trunk_placer":
 		r.placeForkingTree(chunk, world, random, configuration, x, y, z)

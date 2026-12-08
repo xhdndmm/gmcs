@@ -67,6 +67,13 @@ func TestComplexTreePlacersProduceCanopy(t *testing.T) {
 		if logs == 0 || leaves == 0 {
 			t.Fatalf("%s 未生成树干/树冠：logs=%d leaves=%d", name, logs, leaves)
 		}
+		// treeLogs 是本次树木的树干/树枝列表（PlaceOnGround 与 leaves distance
+		// 的上下文）。它只能包含树干方块，不能混入 setTreeDirt 的泥土。
+		for _, pos := range router.treeLogs {
+			if got := chunk.BlockAt(pos.x, pos.y, pos.z).Name; got != tree.trunk.Name {
+				t.Fatalf("%s treeLogs 含非树干方块 %s @ (%d,%d,%d)", name, got, pos.x, pos.y, pos.z)
+			}
+		}
 		// 树叶 distance 必须由 updateLeavesDistance 写入，并且与 BFS 语义
 		// 一致：贴着日志的树叶为 1，d>1 的树叶至少要有一个 d-1 的树叶邻居。
 		chunk.ForEachBlock(func(bx, by, bz int, block SurfaceBlock) {
