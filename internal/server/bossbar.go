@@ -20,7 +20,8 @@ import (
 // 这里统一按玩家维度同步：同一维度的玩家看到当前所有 Wither 血条，
 // 离开维度/死亡/被移除后发送 remove。
 //
-// 数据包布局已由 tools/packetoracle 的官方 1.21.11 客户端解码器验证。
+// 数据包布局由 tools/packetoracle 的 oracle 测试覆盖（需 GMCS_ORACLE=1
+// 与官方客户端 jar；默认跳过）。
 
 const (
 	witherBossColor    = protocol.BossBarColorPurple
@@ -41,6 +42,8 @@ type bossBarView struct {
 	dim      world.Dimension
 	health   float32
 	titleKey string
+	// title 是快照时已转换好的标题（自定义条），避免每个玩家重复 string(NBT)。
+	title string
 	// titleNBT 非空时使用任意网络 NBT 文本组件（/bossbar 自定义标题）；
 	// titleKey 用于实体血条的 translate 组件。
 	titleNBT []byte
@@ -137,6 +140,10 @@ func (s *Server) syncBossBars(players []*session) {
 	if len(players) == 0 {
 		return
 	}
+	// tick 与 /bossbar 命令都会调用；整个快照+同步必须线性化，否则旧快照
+	// 可能在命令发送 Remove 后重新 Add 同一 UUID，或 Add/Remove 顺序颠倒。
+	s.bossSyncMu.Lock()
+	defer s.bossSyncMu.Unlock()
 	bars := s.bossBarSnapshot()
 	for _, player := range players {
 		if player.isJoined() {
@@ -237,8 +244,8 @@ type bossBarSeen struct {
 }
 
 func bossBarTitle(bar bossBarView) string {
-	if bar.titleNBT != nil {
-		return string(bar.titleNBT)
+	if bar.title != "" {
+		return bar.title
 	}
 	return bar.titleKey
 }

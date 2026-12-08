@@ -375,7 +375,7 @@ func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim worl
 			dropAllowed = false
 		}
 	}
-	if dropAllowed && miningHasCorrectToolForDrops(state, held) {
+	if dropAllowed && miningHasCorrectToolForDrops(state, held) && s.rules.doTileDrops.Load() {
 		if potDrop {
 			s.spawnItem(dim, potStack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, 0.2, 0, itemPickupDelayMining)
 		} else {

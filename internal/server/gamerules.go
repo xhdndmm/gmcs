@@ -45,6 +45,8 @@ var gameRuleSpecs = []gameRuleSpec{
 	{name: "doMobSpawning", kind: gameRuleBool, defaultBool: true},
 	{name: "showDeathMessages", kind: gameRuleBool, defaultBool: true},
 	{name: "doTileDrops", kind: gameRuleBool, defaultBool: true},
+	{name: "doMobLoot", kind: gameRuleBool, defaultBool: true},
+	{name: "doInsomnia", kind: gameRuleBool, defaultBool: true},
 }
 
 func gameRuleSpecByName(name string) (gameRuleSpec, bool) {
@@ -65,6 +67,8 @@ type gameRuleState struct {
 	doMobSpawning                atomic.Bool
 	showDeathMessages            atomic.Bool
 	doTileDrops                  atomic.Bool
+	doMobLoot                    atomic.Bool
+	doInsomnia                   atomic.Bool
 	fireSpreadRadiusAroundPlayer atomic.Int32
 }
 
@@ -77,6 +81,8 @@ func (r *gameRuleState) reset() {
 	r.doMobSpawning.Store(true)
 	r.showDeathMessages.Store(true)
 	r.doTileDrops.Store(true)
+	r.doMobLoot.Store(true)
+	r.doInsomnia.Store(true)
 	r.fireSpreadRadiusAroundPlayer.Store(128)
 }
 
@@ -103,6 +109,10 @@ func (r *gameRuleState) get(name string) (string, bool) {
 		return strconv.FormatBool(r.showDeathMessages.Load()), true
 	case "doTileDrops":
 		return strconv.FormatBool(r.doTileDrops.Load()), true
+	case "doMobLoot":
+		return strconv.FormatBool(r.doMobLoot.Load()), true
+	case "doInsomnia":
+		return strconv.FormatBool(r.doInsomnia.Load()), true
 	case "fire_spread_radius_around_player":
 		return strconv.FormatInt(int64(r.fireSpreadRadiusAroundPlayer.Load()), 10), true
 	default:
@@ -139,6 +149,10 @@ func (r *gameRuleState) set(name, value string) error {
 			r.showDeathMessages.Store(parsed)
 		case "doTileDrops":
 			r.doTileDrops.Store(parsed)
+		case "doMobLoot":
+			r.doMobLoot.Store(parsed)
+		case "doInsomnia":
+			r.doInsomnia.Store(parsed)
 		default:
 			return fmt.Errorf("规则 %s 不是布尔规则", name)
 		}

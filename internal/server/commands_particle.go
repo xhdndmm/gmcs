@@ -149,8 +149,8 @@ func (s *Server) handleParticleCommand(player *session, source commandSource, ar
 		}
 	}
 	speed, err := parseParticleFloat(speedText)
-	if err != nil || math.IsNaN(float64(speed)) || math.IsInf(float64(speed), 0) {
-		player.tryWrite(protocol.EncodeSystemChat("speed 必须是有限数"))
+	if err != nil || math.IsNaN(float64(speed)) || math.IsInf(float64(speed), 0) || speed < 0 {
+		player.tryWrite(protocol.EncodeSystemChat("speed 必须是有限的非负数"))
 		return
 	}
 	count64, err := strconv.ParseInt(countText, 10, 32)

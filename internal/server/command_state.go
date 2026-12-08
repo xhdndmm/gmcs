@@ -68,7 +68,7 @@ func (s *Server) commandStatePath() string {
 	return filepath.Join(s.config.WorldDir, commandStateFileName)
 }
 
-// saveCommandState 原子写入标签、记分板与队伍。命令状态为空时删除旧文件。
+// saveCommandState 原子写入标签、记分板、队伍与 Boss 条。命令状态为空时删除旧文件。
 func (s *Server) saveCommandState() error {
 	commandStateSaveMu.Lock()
 	defer commandStateSaveMu.Unlock()
@@ -176,7 +176,7 @@ func (s *Server) saveCommandState() error {
 	return os.Rename(tempName, path)
 }
 
-// loadCommandState 恢复标签、记分板与队伍；文件不存在/损坏时忽略并保留空状态。
+// loadCommandState 恢复标签、记分板、队伍与 Boss 条；文件不存在/损坏时忽略并保留空状态。
 func (s *Server) loadCommandState() error {
 	raw, err := os.ReadFile(s.commandStatePath())
 	if err != nil {
@@ -268,7 +268,8 @@ func (s *Server) loadCommandState() error {
 			id := normalizeBossBarID(saved.ID)
 			title, titleErr := base64.StdEncoding.DecodeString(saved.Title)
 			uuidBytes, uuidErr := hex.DecodeString(saved.UUID)
-			if id == "" || saved.Title == "" || titleErr != nil || uuidErr != nil || len(uuidBytes) != 16 {
+			if id == "" || saved.Title == "" || titleErr != nil || uuidErr != nil || len(uuidBytes) != 16 ||
+				saved.Color < 0 || saved.Color > 6 || saved.Overlay < 0 || saved.Overlay > 4 {
 				continue
 			}
 			var uuid [16]byte
@@ -292,7 +293,8 @@ func (s *Server) loadCommandState() error {
 				value = 0
 			}
 			s.customBossBars[id] = &customBossBar{
-				id: id, protoID: s.customBossSeq.Add(-1), uuid: uuid, titleNBT: title,
+				id: id, protoID: s.customBossSeq.Add(-1), uuid: uuid,
+				titleNBT: title, title: string(title),
 				value: value, max: maxValue, color: saved.Color, overlay: saved.Overlay,
 				visible: saved.Visible, players: players,
 			}

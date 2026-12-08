@@ -7,6 +7,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -185,5 +186,77 @@ func TestDoTileDropsSuppressesBlockDrops(t *testing.T) {
 	instance.entityMu.Unlock()
 	if after != before {
 		t.Fatalf("doTileDrops=false spawned %d block drops", after-before)
+	}
+}
+
+// TestDoMobLootSuppressesMobDrops 验证 doMobLoot=false 时不生成生物死亡掉落，
+// 恢复 true 后仍能正常生成。
+func TestDoMobLootSuppressesMobDrops(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "NoMobLoot")
+	defer conn.Close()
+	player := findSession(t, instance, "NoMobLoot")
+	x, y, z, _, _ := player.playerPosition()
+	dim := player.dimensionID()
+	countItems := func() int {
+		instance.entityMu.Lock()
+		defer instance.entityMu.Unlock()
+		return len(instance.items)
+	}
+	before := countItems()
+	instance.rules.doMobLoot.Store(false)
+	instance.dropMobLoot(mobWither, dim, x+2, y, z, 0, false, true)
+	if after := countItems(); after != before {
+		t.Fatalf("doMobLoot=false spawned %d drops", after-before)
+	}
+	instance.rules.doMobLoot.Store(true)
+	instance.dropMobLoot(mobWither, dim, x+2, y, z, 0, false, true)
+	if after := countItems(); after != before+1 {
+		t.Fatalf("doMobLoot=true spawned %d drops, want 1", after-before)
+	}
+}
+
+// TestDoTileDropsSuppressesCommandDestroy 验证 /setblock ... destroy 也遵守
+// doTileDrops，而不是绕过 dropBlockItem 直接生成掉落。
+func TestDoTileDropsSuppressesCommandDestroy(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"NoDestroyDrops"}
+	instance, conn := joinServer(t, cfg, "NoDestroyDrops")
+	defer conn.Close()
+	player := findSession(t, instance, "NoDestroyDrops")
+	stone, ok := registry.BlockStateIDs["minecraft:stone"]
+	if !ok {
+		t.Fatal("missing stone block state")
+	}
+	x, y, z, _, _ := player.playerPosition()
+	bx, by, bz := int(x)+2, int(y), int(z)
+	w := instance.testWorld()
+	if !w.SetBlock(bx, by, bz, stone) {
+		t.Fatal("放置 stone 失败")
+	}
+	instance.rules.doTileDrops.Store(false)
+	instance.entityMu.Lock()
+	before := len(instance.items)
+	instance.entityMu.Unlock()
+	instance.handleCommand(player, fmt.Sprintf("/setblock %d %d %d minecraft:air destroy", bx, by, bz))
+	instance.entityMu.Lock()
+	after := len(instance.items)
+	instance.entityMu.Unlock()
+	if after != before {
+		t.Fatalf("/setblock destroy with doTileDrops=false spawned %d drops", after-before)
+	}
+	if !w.SetBlock(bx+1, by, bz, stone) {
+		t.Fatal("放置 fill stone 失败")
+	}
+	instance.handleCommand(player, fmt.Sprintf("/fill %d %d %d %d %d %d minecraft:air destroy", bx+1, by, bz, bx+1, by, bz))
+	instance.entityMu.Lock()
+	after = len(instance.items)
+	instance.entityMu.Unlock()
+	if after != before {
+		t.Fatalf("/fill destroy with doTileDrops=false spawned %d drops", after-before)
 	}
 }

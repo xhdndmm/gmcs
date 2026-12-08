@@ -42,3 +42,30 @@ func TestPhantomSpawnsAfterInsomnia(t *testing.T) {
 		t.Fatalf("rest ticks after phantom spawn = %d, want 0", rest)
 	}
 }
+
+// TestDoInsomniaPreventsPhantomSpawns 验证 doInsomnia=false 时不生成幻翼。
+func TestDoInsomniaPreventsPhantomSpawns(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = true
+	cfg.MaxMobs = 16
+	instance, _ := joinServer(t, cfg, "NoInsomnia")
+	player := findSession(t, instance, "NoInsomnia")
+	instance.worldAge.Store(worldNightStart)
+	instance.rules.doInsomnia.Store(false)
+	player.stateMu.Lock()
+	player.restTicks = phantomInsomniaTicks
+	player.stateMu.Unlock()
+	instance.tickPhantomSpawns([]*session{player})
+	instance.entityMu.Lock()
+	phantoms := 0
+	for _, m := range instance.mobs {
+		if m.Kind == mobPhantom {
+			phantoms++
+		}
+	}
+	instance.entityMu.Unlock()
+	if phantoms != 0 {
+		t.Fatalf("doInsomnia=false spawned %d phantoms", phantoms)
+	}
+}

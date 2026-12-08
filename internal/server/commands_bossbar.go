@@ -26,6 +26,7 @@ type customBossBar struct {
 	protoID  int32
 	uuid     [16]byte
 	titleNBT []byte
+	title    string
 	value    int32
 	max      int32
 	color    int32
@@ -86,7 +87,7 @@ func (s *Server) customBossBarSnapshot() []bossBarView {
 		}
 		bars = append(bars, bossBarView{
 			id: bar.protoID, uuid: bar.uuid, health: health,
-			titleNBT: bar.titleNBT, players: bar.players, allDims: true,
+			titleNBT: bar.titleNBT, title: bar.title, players: bar.players, allDims: true,
 			color: bar.color, overlay: bar.overlay,
 		})
 	}
@@ -132,7 +133,7 @@ func (s *Server) bossBarAdd(player *session, argument string, spans []commandTok
 		return
 	}
 	nameJSON := bossBarComponentArgument(argument, spans, 1)
-	titleNBT, err := encodeTellrawComponent(nameJSON)
+	titleNBT, err := encodeBossBarTitle(nameJSON)
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("名称组件无效：" + err.Error()))
 		return
@@ -148,7 +149,7 @@ func (s *Server) bossBarAdd(player *session, argument string, spans []commandTok
 	}
 	bar := &customBossBar{
 		id: id, protoID: s.customBossSeq.Add(-1), uuid: newBossBarUUID(),
-		titleNBT: titleNBT, value: 0, max: 100,
+		titleNBT: titleNBT, title: string(titleNBT), value: 0, max: 100,
 		color: protocol.BossBarColorWhite, overlay: protocol.BossBarOverlayProgress,
 		visible: true, players: make(map[[16]byte]string),
 	}
@@ -262,13 +263,14 @@ func (s *Server) bossBarSet(player *session, source commandSource, argument stri
 	var message string
 	switch field {
 	case "name":
-		titleNBT, err := encodeTellrawComponent(value)
+		titleNBT, err := encodeBossBarTitle(value)
 		if err != nil {
 			s.customBossMu.Unlock()
 			player.tryWrite(protocol.EncodeSystemChat("名称组件无效：" + err.Error()))
 			return
 		}
 		bar.titleNBT = titleNBT
+		bar.title = string(titleNBT)
 		message = "已更新名称"
 	case "color":
 		color, ok := parseBossBarColor(value)
@@ -371,6 +373,24 @@ func bossBarComponentArgument(argument string, spans []commandTokenSpan, index i
 		return spans[index+1].text
 	}
 	return raw
+}
+
+// encodeBossBarTitle 兼容原版 ComponentArgument 的宽松行为：先按 JSON
+// 组件解析，失败时把裸文本当作 text 组件（例如 /bossbar add foo Hello）。
+func encodeBossBarTitle(raw string) ([]byte, error) {
+	title, err := encodeTellrawComponent(raw)
+	if err == nil {
+		return title, nil
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.HasPrefix(raw, "{") || strings.HasPrefix(raw, "[") {
+		return nil, err
+	}
+	quoted, marshalErr := json.Marshal(map[string]string{"text": raw})
+	if marshalErr != nil {
+		return nil, err
+	}
+	return encodeTellrawComponent(string(quoted))
 }
 
 func parseBool(value string) (bool, bool) {

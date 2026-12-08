@@ -91,6 +91,8 @@ type Server struct {
 	customBossMu   sync.Mutex
 	customBossBars map[string]*customBossBar
 	customBossSeq  atomic.Int32
+	// bossSyncMu 线性化 tick 与 /bossbar 命令的 Boss 条快照/发送。
+	bossSyncMu sync.Mutex
 	// 命令标签（/tag）、记分板与队伍按实体 UUID / 名称保存，并随 command_state.json 持久化。
 	tagMu             sync.Mutex
 	entityTags        map[[16]byte][]string

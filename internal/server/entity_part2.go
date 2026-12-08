@@ -1576,6 +1576,9 @@ func chargedCreeperHead(kind mobKind) string {
 // 常规掉落 + uniform(0..等级)，蜘蛛眼同样附加。playerKill 用于原版
 // “killed_by_player”条件的掉落（湿海绵、金锭、潮汐纹饰模板）。
 func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64, looting int32, baby bool, playerKill bool) {
+	if !s.rules.doMobLoot.Load() {
+		return
+	}
 	spawn := func(name string, count int32) {
 		s.spawnMobLootItem(dim, x, y, z, name, count)
 	}

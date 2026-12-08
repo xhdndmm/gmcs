@@ -89,7 +89,7 @@ func TestBossBarCommandLifecycle(t *testing.T) {
 // TestBossBarCommandValidation 校验重复/缺失 id 与非法参数不会创建或修改状态。
 func TestBossBarCommandValidation(t *testing.T) {
 	instance, player, _ := newBossBarCommandTest(t)
-	instance.handleCommand(player, `/bossbar add test "Hello"`)
+	instance.handleCommand(player, `/bossbar add test Hello`)
 	instance.handleCommand(player, `/bossbar add test "Again"`)
 	if len(instance.customBossBars) != 1 {
 		t.Fatalf("重复 add 改变了条数：%d", len(instance.customBossBars))

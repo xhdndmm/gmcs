@@ -70,7 +70,7 @@ func (s *Server) handleSetBlockCommand(player *session, source commandSource, ar
 	}
 	if old != state {
 		if old != world.AirBlock {
-			if mode == "destroy" {
+			if mode == "destroy" && s.rules.doTileDrops.Load() {
 				held := player.inventory.Get(player.selectedHotbarSlot())
 				for _, drop := range s.blockDrops(old, held) {
 					if stack, err := item.FromName(drop.Item, drop.Count); err == nil {

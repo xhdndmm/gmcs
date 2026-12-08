@@ -82,7 +82,7 @@
 | 43 | `minecraft:keep_alive` | `EncodeKeepAlivePlay` |
 | 44 | `minecraft:level_chunk_with_light` | `world.EncodeChunkDataPacket` |
 | 45 | `minecraft:level_event` | `EncodeWorldEvent` |
-| 46 | `minecraft:level_particles` | — |
+| 46 | `minecraft:level_particles` | `EncodeLevelParticles` |
 | 47 | `minecraft:light_update` | `world.EncodeLightUpdatePacket` |
 | 48 | `minecraft:login` | `EncodeLoginPlay` |
 | 49 | `minecraft:map_item_data` | `EncodeMapItemData` |

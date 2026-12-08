@@ -120,7 +120,7 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 				if mode == "keep" && old != world.AirBlock {
 					continue
 				}
-				if mode == "destroy" && old != world.AirBlock {
+				if mode == "destroy" && old != world.AirBlock && s.rules.doTileDrops.Load() {
 					// destroy 模式等同破坏：容器内容物也要掉落到世界。
 					if def, _, ok := s.containerForState(old); ok {
 						switch {
