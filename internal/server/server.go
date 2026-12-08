@@ -377,6 +377,10 @@ type Server struct {
 	// 流体（水/岩浆）计划刻表（受 fluidMu 保护，见 fluids.go）。
 	fluidMu    sync.Mutex
 	fluidTicks map[containerKey]int
+	// fluidOrder/fluidSeq 记录调度顺序，保证同一 tick 到期的流体计划刻
+	// 不依赖 map 遍历顺序（对应 LevelTicks 的 subTickOrder）。
+	fluidOrder map[containerKey]int64
+	fluidSeq   int64
 
 	// containers 是已打开容器（按维度 + 方块坐标索引），受 containerMu 保护。
 	containerDefs map[string]*containerDef

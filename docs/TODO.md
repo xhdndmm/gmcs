@@ -200,6 +200,15 @@
 - 验证：`go test ./...` 通过；`go test -race ./internal/world/vanilla`
   通过。真实客户端视觉与下界完整地物/结构对齐仍未验证。
 
+### 1.14 流体高度与计划刻顺序（2026-12-08）
+
+- `fluidSurfaceHeight` 对齐原版 `FlowingFluid.getHeight`：上方仍是同种流体时
+  顶面高度为 1.0，否则为 `amount/9`；掉落物水流推动使用该高度判定流体是否
+  接触碰撞盒。
+- 流体计划刻新增调度序号，同一 tick 到期的多个流体位置按调度顺序稳定结算，
+  不再依赖 Go map 遍历顺序；区块卸载/空闲释放同步清理序号表。
+- 测试：`TestFluidSurfaceHeightAboveWater`、`TestFluidTickOrderSequence`。
+
 ### 1.13 钓鱼与投射物（2026-12-08）
 
 - 新增 `internal/server/fishing.go`：鱼竿右键抛竿生成 `minecraft:fishing_bobber`
@@ -2093,8 +2102,13 @@ vancmp 参数：
 - [~] 音符盒：右键循环 note 0–24 并按当前 instrument 播放
       `block.note_block.*`；放置时按上下方方块 instrument 设置音色，红石上电沿
       播放并同步 powered；计划刻/客户端音效验证仍待。
-- [ ] 流体 `level 1/9` 高度、完整流动衰减与含水方块联动。
-- [ ] 计划刻优先级与同 tick 结算顺序。
+- [~] 流体 `level 1/9` 高度：`FlowingFluid.getHeight` 的“上方同种流体返回 1.0”
+      已用于实体水流推动（`fluidSurfaceHeight`，测试
+      `TestFluidSurfaceHeightAboveWater`）；完整流动衰减、含水方块联动与
+      实体碰撞顶面仍未完成。
+- [~] 计划刻优先级与同 tick 结算顺序：红石已有火把/二极管优先级与稳定
+      排序；流体计划刻新增 `fluidOrder/fluidSeq` 并按调度序号稳定结算
+      （`TestFluidTickOrderSequence`）；红石/流体跨类型顺序仍待逐项对拍。
 - [x] 漏斗与实体容器（漏斗矿车/箱子矿车/箱子船）。
 - [~] 落方块：沙/红沙/砂砾/混凝土粉末/铁砧/龙蛋在放置到空中或上方方块被破坏时会转成
       `falling_block` 实体并落地/入水结算；已持久化方块/位置/速度/年龄、加入实体跟踪，

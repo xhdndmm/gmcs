@@ -5,6 +5,7 @@
 package server
 
 import (
+	"sort"
 	"strconv"
 
 	"gmcs/internal/item"
@@ -220,9 +221,16 @@ func (s *Server) scheduleFluidTick(dim world.Dimension, pos [3]int, ticks int) {
 	if s.fluidTicks == nil {
 		s.fluidTicks = make(map[containerKey]int)
 	}
+	if s.fluidOrder == nil {
+		s.fluidOrder = make(map[containerKey]int64)
+	}
 	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	if existing, ok := s.fluidTicks[key]; !ok || ticks < existing {
 		s.fluidTicks[key] = ticks
+		if _, exists := s.fluidOrder[key]; !exists {
+			s.fluidSeq++
+			s.fluidOrder[key] = s.fluidSeq
+		}
 	}
 	s.fluidMu.Unlock()
 }
@@ -234,19 +242,42 @@ func (s *Server) tickFluids() {
 		s.fluidMu.Unlock()
 		return
 	}
-	var fires []containerKey
+	type scheduledFluid struct {
+		key   containerKey
+		order int64
+	}
+	var fires []scheduledFluid
 	for key, remaining := range s.fluidTicks {
 		remaining--
 		if remaining <= 0 {
-			fires = append(fires, key)
+			fires = append(fires, scheduledFluid{key: key, order: s.fluidOrder[key]})
 			delete(s.fluidTicks, key)
+			delete(s.fluidOrder, key)
 			continue
 		}
 		s.fluidTicks[key] = remaining
 	}
 	s.fluidMu.Unlock()
-	for _, key := range fires {
-		s.fireFluidTick(key)
+	// 原版 LevelTicks 同 tick 按 subTickOrder 结算；map 遍历顺序随机，
+	// 必须显式排序，否则相同输入可能产生不同的流体传播结果。
+	sort.SliceStable(fires, func(i, j int) bool {
+		if fires[i].order != fires[j].order {
+			return fires[i].order < fires[j].order
+		}
+		a, b := fires[i].key, fires[j].key
+		if a.dim != b.dim {
+			return a.dim < b.dim
+		}
+		if a.x != b.x {
+			return a.x < b.x
+		}
+		if a.y != b.y {
+			return a.y < b.y
+		}
+		return a.z < b.z
+	})
+	for _, fire := range fires {
+		s.fireFluidTick(fire.key)
 	}
 }
 

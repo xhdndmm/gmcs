@@ -150,3 +150,58 @@ func TestFluidDestroysReplaceableBlockDropsItem(t *testing.T) {
 		t.Fatalf("item entities = %d, want 1", count)
 	}
 }
+
+// TestFluidSurfaceHeightAboveWater 验证 FlowingFluid.getHeight 的“上方同种
+// 流体返回 1.0”规则；普通单层水仍返回 amount/9。
+func TestFluidSurfaceHeightAboveWater(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "FluidHeight")
+	w := instance.testWorld()
+	baseX, baseY, baseZ := fluidBase(t, instance)
+	source, ok := fluidSourceState(waterBlockName)
+	if !ok {
+		t.Fatal("缺少水源状态")
+	}
+	w.SetBlock(baseX, baseY, baseZ, source)
+	if got := fluidSurfaceHeight(w, baseX, baseY, baseZ); math.Abs(got-8.0/9.0) > 1e-9 {
+		t.Fatalf("单层水高度 = %v, want %v", got, 8.0/9.0)
+	}
+	falling, ok := fluidFallingState(waterBlockName)
+	if !ok {
+		t.Fatal("缺少下落水状态")
+	}
+	w.SetBlock(baseX, baseY+1, baseZ, falling)
+	if got := fluidSurfaceHeight(w, baseX, baseY, baseZ); math.Abs(got-1) > 1e-9 {
+		t.Fatalf("上方有水时高度 = %v, want 1", got)
+	}
+}
+
+// TestFluidTickOrderSequence 验证流体计划刻登记调度序号，并在到期后清理
+// 序号表；实际结算顺序由 tickFluids 的稳定排序使用该序号。
+func TestFluidTickOrderSequence(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "FluidOrder")
+	dim := world.DimensionOverworld
+	first := [3]int{1, world.FlatGroundLevel + 1, 1}
+	second := [3]int{2, world.FlatGroundLevel + 1, 1}
+	instance.scheduleFluidTick(dim, first, 1)
+	instance.scheduleFluidTick(dim, second, 1)
+	instance.fluidMu.Lock()
+	firstOrder := instance.fluidOrder[containerKey{dim: dim, x: first[0], y: first[1], z: first[2]}]
+	secondOrder := instance.fluidOrder[containerKey{dim: dim, x: second[0], y: second[1], z: second[2]}]
+	instance.fluidMu.Unlock()
+	if firstOrder == 0 || secondOrder == 0 || firstOrder >= secondOrder {
+		t.Fatalf("调度顺序 = %d, %d, want first < second", firstOrder, secondOrder)
+	}
+	instance.tickFluids()
+	instance.fluidMu.Lock()
+	remaining := len(instance.fluidOrder)
+	instance.fluidMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("到期后 fluidOrder 残留 %d 项", remaining)
+	}
+}

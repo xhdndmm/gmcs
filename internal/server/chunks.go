@@ -755,6 +755,7 @@ func (s *Server) dropBlockTicksInChunks(dim world.Dimension, unloaded []world.Ch
 	for key := range s.fluidTicks {
 		if inChunk(key) {
 			delete(s.fluidTicks, key)
+			delete(s.fluidOrder, key)
 		}
 	}
 	s.fluidMu.Unlock()
