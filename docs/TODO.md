@@ -283,6 +283,12 @@
   `TestBossBarCommandListAndGet`/`TestBossBarCommandStatePersists`。自定义条
   持久化到 gmcs 的 `command_state.json`（非官方 level.dat），重启后保留；
   与原版 level.dat 的自定义条不互通。
+- 新增 `/particle` 的无参数粒子子集（62 种，ID 来自 1.21.11
+  `reports/registries.json`），新增 `EncodeLevelParticles`（0x2E，字段顺序按
+  官方 `ClientboundLevelParticlesPacket`）；支持坐标/`~`/`^`、delta、speed、
+  count、force/normal、viewers；block/dust/item 等带数据粒子明确拒绝。
+  测试 `TestEncodeLevelParticles`/`TestParticleCommandPacket`/
+  `TestParticleCommandRejectsDataParticle`。
 
 - 验证（本地 Windows，无 CGO）：`go build ./...`、`go vet ./...`、
   `go test ./internal/world/vanilla -run '<定向>' -count=1`

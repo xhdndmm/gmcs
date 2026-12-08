@@ -84,6 +84,14 @@ func commandArguments(name string) []protocol.CommandArg {
 				lit("visible", false, str("visible", true)),
 				lit("players", false, entity(false, true)))),
 		}
+	case "particle":
+		return []protocol.CommandArg{str("name", false,
+			arg("pos", protocol.Vec3Parser, false,
+				arg("delta", protocol.Vec3Parser, false,
+					str("speed", true,
+						intArg("count", 0, 1000000, true,
+							lit("force", true, entity(false, true)),
+							lit("normal", true, entity(false, true)))))))}
 	case "fill":
 		return []protocol.CommandArg{arg("from", protocol.BlockPosParser, false,
 			arg("to", protocol.BlockPosParser, false,
