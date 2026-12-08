@@ -77,6 +77,8 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 	// 台阶 shape 取决于水平邻居；批量 fill 时先把可能受影响的台阶位置
 	// 收集起来，全部写入完成后统一重算并广播。
 	stairsCandidates := make(map[[3]int]struct{})
+	// 红石/流体邻域在全部写入完成后统一更新，避免中间状态触发额外调度。
+	changedPositions := make([][3]int, 0, min(int(volume), 4096))
 	for y := y1; y <= y2; y++ {
 		if _, ok := world.SectionIndex(y); !ok {
 			continue
@@ -131,6 +133,7 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 				s.broadcastBlockUpdateNoLightTo(players, dim, x, y, z, int32(target))
 				lightChunks[[2]int{x >> 4, z >> 4}] = struct{}{}
 				changed++
+				changedPositions = append(changedPositions, [3]int{x, y, z})
 				if s.isStairState(old) || s.isStairState(target) {
 					for dz := -1; dz <= 1; dz++ {
 						for dx := -1; dx <= 1; dx++ {
@@ -140,6 +143,10 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 				}
 			}
 		}
+	}
+	for _, pos := range changedPositions {
+		s.updateRedstoneAround(dim, pos[0], pos[1], pos[2])
+		s.updateFluidsAround(dim, pos[0], pos[1], pos[2])
 	}
 	for pos := range stairsCandidates {
 		s.refreshStairsShape(dim, w, pos[0], pos[1], pos[2])

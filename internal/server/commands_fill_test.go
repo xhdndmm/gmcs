@@ -6,6 +6,7 @@ package server
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -179,5 +180,42 @@ func TestFillDestroyDropsContainerContents(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("箱子内容物没有掉落；items=%d", len(instance.items))
+	}
+}
+
+// TestFillUpdatesFluids 校验 /fill 放置流体后调度邻域流体 tick。
+func TestFillUpdatesFluids(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Builder"}
+	instance, _ := joinServer(t, cfg, "Builder")
+	player := findSession(t, instance, "Builder")
+	baseX, floorY, baseZ := fluidBase(t, instance)
+	instance.handleCommand(player, fmt.Sprintf("/fill %d %d %d %d %d %d minecraft:water",
+		baseX, floorY, baseZ, baseX, floorY, baseZ))
+	runTicks(instance, 10)
+	if !isWaterState(instance.testWorld().BlockAt(baseX+1, floorY, baseZ)) {
+		t.Fatal("/fill 放置水流后没有向相邻格流动")
+	}
+}
+
+// TestFillUpdatesRedstone 校验 /fill 放置红石块后点亮相邻红石灯。
+func TestFillUpdatesRedstone(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Builder"}
+	instance, _ := joinServer(t, cfg, "Builder")
+	player := findSession(t, instance, "Builder")
+	baseX, baseY, baseZ := redstoneBase(instance)
+	y := baseY + 1
+	instance.testWorld().SetBlock(baseX, y, baseZ, world.AirBlock)
+	instance.testWorld().SetBlock(baseX+1, y, baseZ, world.AirBlock)
+	placeState(t, instance, baseX+1, y, baseZ, lampName, map[string]string{"lit": "false"})
+	instance.handleCommand(player, fmt.Sprintf("/fill %d %d %d %d %d %d minecraft:redstone_block",
+		baseX, y, baseZ, baseX, y, baseZ))
+	if _, props := blockProps(t, instance, baseX+1, y, baseZ); props["lit"] != "true" {
+		t.Fatal("/fill 放置红石块后相邻红石灯未点亮")
 	}
 }
