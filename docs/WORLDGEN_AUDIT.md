@@ -909,3 +909,34 @@ positive-only           单树 16；count=10 原木 ~783
 radius=1 层启用四角规则后，生产代码的森林残差从 8,216 降到 7,315，
 leaf_litter 从 1,529 降到 1,494，单树 (6,36) 从 15 降到 12。该规则是
 基于单树/计数级对拍的兼容性近似，仍需继续核对 radius=2 与装饰器随机流。
+
+## 15. radius=2 与装饰器随机流补充（2026-12-08）
+
+在 `worldtype_oak2_nodec`（强制 oak、count=2、移除装饰器）上逐次追加
+`consumeCount(N)` 诊断：
+
+```text
+N=0：区块 (6,36) 第二棵树位置不一致
+N=6：第二棵树原木位置完全一致；16 区块原木残差 21（边界树）
+```
+
+这与“radius=1 四角 + radius=2 正方向角点”相比，正好少 6 次随机数：
+radius=2 的两层各差 3 次角点随机。进一步把 radius=2 也改为四角后，
+`worldtype_oak2_nodec` 的 16 区块原木残差同样为 21，说明树本身随机流
+可以用“所有层四角”对齐。
+
+但完整森林参考并不能直接采用：
+
+```text
+生产 r1（radius=1 四角，radius=2 正方向）       7,315
+所有层四角，PlaceOnGround 原谓词                8,314
+所有层四角 + air/vine + PlaceOnGround world 写入 8,733
+```
+
+`worldtype_oak2`（带两个 PlaceOnGround 装饰器）中，air/vine + world 写入
+后区块 (6,36) 原木已完全一致，但完整森林的 fancy oak、birch、selector
+和装饰器组合仍会被波及；因此没有把实验实现合入生产代码。当前生产仍保留
+`radius=1` 四角、`radius=2` 正方向角点的净收益版本。
+
+下一步应把“所有层四角”与 selector/装饰器随机流一起对齐，再整体切换；
+不能只按单树结果修改全局树冠规则。
