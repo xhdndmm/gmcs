@@ -379,23 +379,36 @@ var fishingTreasureLoot = []fishingLootEntry{
 	{"minecraft:saddle", 1},
 }
 
-// rollFishingLoot 按海之眷顾等级抽取钓鱼战利品。
-// 宝藏概率为 5% + 5%/级，垃圾固定 10%，其余为鱼；这是原版权重表的近似，
-// 不模拟天气、位置和每项战利品的独立随机附魔。
-func (s *Server) rollFishingLoot(luck int32) item.Stack {
-	treasureChance := 5 + int(luck)*5
-	if treasureChance > 50 {
-		treasureChance = 50
+// fishingCategoryWeights 返回原版 fishing 根战利品表的三类权重。
+//
+// 原版条目：fish weight=85 quality=-1、junk weight=10 quality=-2、
+// treasure weight=5 quality=+2；luck（海之眷顾）通过 weight+quality*luck
+// 调整，权重下限为 0。宝藏还要求 in_open_water，本实现暂未建模。
+func fishingCategoryWeights(luck int32) (fish, junk, treasure int) {
+	if luck < 0 {
+		luck = 0
 	}
-	roll := s.nextInt(100)
+	level := int(luck)
+	fish = max(0, 85-level)
+	junk = max(0, 10-2*level)
+	treasure = max(0, 5+2*level)
+	return fish, junk, treasure
+}
+
+// rollFishingLoot 按海之眷顾等级抽取钓鱼战利品。
+// 使用原版根表的 quality 权重；不模拟 open_water、天气和每项战利品的
+// 独立随机附魔/损坏状态。
+func (s *Server) rollFishingLoot(luck int32) item.Stack {
+	fishWeight, junkWeight, treasureWeight := fishingCategoryWeights(luck)
+	roll := s.nextInt(fishWeight + junkWeight + treasureWeight)
 	var table []fishingLootEntry
 	switch {
-	case roll < treasureChance:
-		table = fishingTreasureLoot
-	case roll < treasureChance+10:
+	case roll < fishWeight:
+		table = fishingFishLoot
+	case roll < fishWeight+junkWeight:
 		table = fishingJunkLoot
 	default:
-		table = fishingFishLoot
+		table = fishingTreasureLoot
 	}
 	total := 0
 	for _, entry := range table {
@@ -410,7 +423,11 @@ func (s *Server) rollFishingLoot(luck int32) item.Stack {
 		}
 		pick -= entry.weight
 	}
-	stack, err := item.FromName(name, 1)
+	count := int32(1)
+	if name == "minecraft:ink_sac" {
+		count = 10 // 原版 junk 表用 set_count(10) 设置墨囊数量。
+	}
+	stack, err := item.FromName(name, count)
 	if err != nil {
 		return item.Empty()
 	}

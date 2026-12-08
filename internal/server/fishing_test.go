@@ -331,3 +331,24 @@ func TestFishingBobberHooksItem(t *testing.T) {
 		t.Fatalf("鱼竿耐久损耗 = %d, want 1", rod.Damage)
 	}
 }
+
+// TestFishingCategoryWeights 验证原版 quality 权重：基础 85/10/5，
+// 海之眷顾每级 fish −1、junk −2、treasure +2，且权重不为负。
+func TestFishingCategoryWeights(t *testing.T) {
+	cases := []struct {
+		luck                 int32
+		fish, junk, treasure int
+	}{
+		{0, 85, 10, 5},
+		{1, 84, 8, 7},
+		{3, 82, 4, 11},
+		{10, 75, 0, 25},
+	}
+	for _, tc := range cases {
+		fish, junk, treasure := fishingCategoryWeights(tc.luck)
+		if fish != tc.fish || junk != tc.junk || treasure != tc.treasure {
+			t.Fatalf("luck=%d weights = %d/%d/%d, want %d/%d/%d",
+				tc.luck, fish, junk, treasure, tc.fish, tc.junk, tc.treasure)
+		}
+	}
+}
