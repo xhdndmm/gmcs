@@ -98,6 +98,7 @@ type arrowEntity struct {
 	Fishing           bool
 	FishingInWater    bool
 	FishingWait       int
+	FishingApproach   int
 	FishingBite       int
 	FishingLure       int32
 	FishingHookedItem int32

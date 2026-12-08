@@ -33,8 +33,12 @@ const (
 	fishingWaitRange = 500
 	// fishingLureReduction 是每级鱼饵减少的等待 tick（原版 5 秒）。
 	fishingLureReduction = 100
-	// fishingBiteTicks 是咬钩窗口（原版 20 tick）。
-	fishingBiteTicks = 20
+	// fishingApproachMin/Range 是鱼靠近浮标的 20–80 tick（原版 l = nextInt(61)+20）。
+	fishingApproachMin   = 20
+	fishingApproachRange = 61
+	// fishingBiteMin/Range 是咬钩窗口 20–40 tick（原版 j = nextInt(21)+20）。
+	fishingBiteMin   = 20
+	fishingBiteRange = 21
 	// fishingMaxDistance 是浮标与玩家的最大有效距离（原版约 32 格）。
 	fishingMaxDistance = 32.0
 )
@@ -98,6 +102,7 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity,
 		a.FishingHookedItem = id
 		a.FishingInWater = false
 		a.FishingWait = 0
+		a.FishingApproach = 0
 		a.FishingBite = 0
 		a.VelX, a.VelY, a.VelZ = 0, 0, 0
 		a.X, a.Y, a.Z = item.X, item.Y+0.2, item.Z
@@ -115,6 +120,7 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity,
 		if !fishingWaterAt(s.worldFor(a.Dim), a.X, a.Y-0.1, a.Z) {
 			a.FishingInWater = false
 			a.FishingWait = 0
+			a.FishingApproach = 0
 			a.FishingBite = 0
 		} else {
 			if a.FishingBite > 0 {
@@ -123,13 +129,18 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity,
 					// 咬钩窗口结束仍未收杆：鱼逃走，重新等待。
 					a.FishingWait = s.fishingWaitTicks(a.FishingLure)
 				}
-			} else if a.FishingWait > 0 {
-				a.FishingWait--
-				if a.FishingWait <= 0 {
-					a.FishingBite = fishingBiteTicks
+			} else if a.FishingApproach > 0 {
+				a.FishingApproach--
+				if a.FishingApproach == 0 {
+					a.FishingBite = fishingBiteMin + s.nextInt(fishingBiteRange)
 					if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.fishing_bobber.splash"); ok {
 						*sounds = append(*sounds, fishingSound{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, id: sound, volume: 1, pitch: 1})
 					}
+				}
+			} else if a.FishingWait > 0 {
+				a.FishingWait--
+				if a.FishingWait <= 0 {
+					a.FishingApproach = fishingApproachMin + s.nextInt(fishingApproachRange)
 				}
 			}
 			return

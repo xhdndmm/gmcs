@@ -137,14 +137,22 @@ func TestFishingBobberBiteCatchesLoot(t *testing.T) {
 	bobber.FishingWait = 1
 	instance.entityMu.Unlock()
 
-	instance.tick() // 等待归零，进入咬钩窗口
+	instance.tick() // 等待归零，进入靠近阶段
 	instance.entityMu.Lock()
-	if bobber.FishingBite != fishingBiteTicks {
-		bite := bobber.FishingBite
-		instance.entityMu.Unlock()
-		t.Fatalf("咬钩窗口 = %d, want %d", bite, fishingBiteTicks)
-	}
+	approach := bobber.FishingApproach
 	instance.entityMu.Unlock()
+	if approach < fishingApproachMin || approach >= fishingApproachMin+fishingApproachRange {
+		t.Fatalf("靠近阶段 = %d, want %d..%d", approach, fishingApproachMin, fishingApproachMin+fishingApproachRange-1)
+	}
+	for i := 0; i < approach; i++ {
+		instance.tick()
+	}
+	instance.entityMu.Lock()
+	bite := bobber.FishingBite
+	instance.entityMu.Unlock()
+	if bite < fishingBiteMin || bite >= fishingBiteMin+fishingBiteRange {
+		t.Fatalf("咬钩窗口 = %d, want %d..%d", bite, fishingBiteMin, fishingBiteMin+fishingBiteRange-1)
+	}
 
 	instance.handleUseItem(player, 0)
 	instance.entityMu.Lock()

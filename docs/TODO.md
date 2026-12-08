@@ -222,7 +222,7 @@
 - 测试：`TestFishingCastAndReel`、`TestFishingBobberBiteCatchesLoot`、
   `TestFishingBiteWindowExpires`、`TestFishingLootTableValid`、
   `TestFishingRodBreaksAfterReel`、`TestFishingLureWaitTicks`、
-  `TestFishingBobberHooksItem`。
+  `TestFishingBobberHooksItem`、`TestFishingCategoryWeights`。
 - 未验证/已知限制：真实客户端抛竿/收杆视觉与音效、钩住生物/玩家、雨量等待
   修正、原版逐项战利品权重/附魔书随机附魔、鱼群靠近粒子。
 
@@ -2176,7 +2176,7 @@ vancmp 参数：
       entities.json 持久化（`TestGlowItemFramePlacementAndDrop`、
       `TestItemFramePersistence`）。
 - [~] 钓鱼浮标（`fishing_bobber`）与钓鱼战利品：抛竿/收杆、浮标落水、
-      100–599 tick 等待、20 tick 咬钩窗口、鱼/垃圾/宝藏三类战利品（原版
+      100–599 tick 等待、20–80 tick 靠近与 20–40 tick 咬钩窗口、鱼/垃圾/宝藏三类战利品（原版
       85/10/5 quality 权重）、经验球、鱼竿耐久、鱼饵/海之眷顾等级与钩住
       掉落物已接入（`fishing.go`，测试
       `TestFishing*`）；尚未实现钩住玩家/生物、雨量等待修正、鱼群靠近粒子、
