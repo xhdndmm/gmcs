@@ -75,3 +75,37 @@ func TestFillCommand(t *testing.T) {
 		t.Fatalf("超限输出 = %q", text)
 	}
 }
+
+// TestFillUpdatesStairShapes 校验批量 fill 放置台阶后，相邻已有台阶会按
+// StairsBlock.getStairsShape 重算并更新 shape。
+func TestFillUpdatesStairShapes(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Builder"}
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	var buffer bytes.Buffer
+	player := &session{server: instance, writer: &buffer, name: "Builder"}
+	w := instance.testWorld()
+
+	// 直接用注册表状态放置初始台阶（/setblock 的台阶属性解析是独立问题）：
+	// half=bottom、facing=east、shape=straight。
+	initial := registry.PlacementStairsShape["minecraft:oak_stairs"][0][3][0]
+	if !w.SetBlock(0, 100, 0, initial) {
+		t.Fatal("无法放置初始台阶")
+	}
+	if got := w.BlockAt(0, 100, 0); got != initial {
+		t.Fatalf("初始台阶 = %d, want %d", got, initial)
+	}
+	instance.handleCommand(player, "/fill 1 100 0 1 100 0 minecraft:oak_stairs")
+	// facing=east 的台阶在东侧出现 facing=north 的同 half 台阶后应为
+	// outer_left（shape 索引 3）。
+	want := registry.PlacementStairsShape["minecraft:oak_stairs"][0][3][3]
+	if got := w.BlockAt(0, 100, 0); got != want {
+		t.Fatalf("fill 后西侧台阶 = %d, want outer_left=%d", got, want)
+	}
+}

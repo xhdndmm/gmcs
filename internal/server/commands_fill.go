@@ -10,6 +10,7 @@ import (
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -73,6 +74,9 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 	changed := 0
 	players := s.playerSnapshot()
 	lightChunks := make(map[[2]int]struct{})
+	// 台阶 shape 取决于水平邻居；批量 fill 时先把可能受影响的台阶位置
+	// 收集起来，全部写入完成后统一重算并广播。
+	stairsCandidates := make(map[[3]int]struct{})
 	for y := y1; y <= y2; y++ {
 		if _, ok := world.SectionIndex(y); !ok {
 			continue
@@ -109,11 +113,31 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 				s.broadcastBlockUpdateNoLightTo(players, dim, x, y, z, int32(target))
 				lightChunks[[2]int{x >> 4, z >> 4}] = struct{}{}
 				changed++
+				if s.isStairState(old) || s.isStairState(target) {
+					for dz := -1; dz <= 1; dz++ {
+						for dx := -1; dx <= 1; dx++ {
+							stairsCandidates[[3]int{x + dx, y, z + dz}] = struct{}{}
+						}
+					}
+				}
 			}
 		}
+	}
+	for pos := range stairsCandidates {
+		s.refreshStairsShape(dim, w, pos[0], pos[1], pos[2])
 	}
 	for chunk := range lightChunks {
 		s.broadcastLightUpdatesAroundTo(players, dim, chunk[0]<<4, chunk[1]<<4)
 	}
 	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已填充 %d 个方块。", changed)))
+}
+
+// isStairState 报告状态是否为注册表中的台阶方块。
+func (s *Server) isStairState(state uint16) bool {
+	name, ok := s.blockNameOf(state)
+	if !ok {
+		return false
+	}
+	_, ok = registry.PlacementStairsShape[name]
+	return ok
 }
