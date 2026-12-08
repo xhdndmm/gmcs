@@ -254,6 +254,8 @@
   shape（`TestFillUpdatesStairShapes`）；`/setblock`/`/fill` 现在支持台阶/半砖
   的 `half/facing/shape/type/waterlogged` 完整属性（`Registry.StairState`/
   `SlabState`，`TestParseBlockStateSpec`）。其他放置方块的完整属性解析仍待补。
+  已知限制：`/fill` 仍未逐方块调用 `updateRedstoneAround`/`updateFluidsAround`，
+  批量填充红石/流体后的邻域调度仍需补齐。
 - 验证（本地 Windows，无 CGO）：`go build ./...`、`go vet ./...`、
   `go test ./internal/world/vanilla -run '<定向>' -count=1`
   （区域缓存/并发/树木/高度图/golden）通过；`-race` 未在本机运行
