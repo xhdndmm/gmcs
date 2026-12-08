@@ -2848,3 +2848,25 @@ HEAD^（回退前，3 次中位数）： 387.7 ms/op  60.1 MB/op  219,465 allocs
 两者使用同一 workload；回退解除病态路径后时间略低，分配基本不变。
 该记录只证明没有性能回退，不把单次 5x 样本当作稳定吞吐承诺。完整测试与
 `-race` 由 Linux CI 覆盖；本机无 CGO。
+
+## 3.72 实体跟踪会员判定位图（2026-12-09）
+
+`trackedIDSet.has` 是 `tickEntityTracking` 的最热路径之一（每实体×每玩家一次）。
+原实现只查 `map[int32]int32`；本轮为 ID < 65536 增加精确位图，
+高 ID 仍回退到 map，切片顺序遍历与删除交换逻辑不变。位图首次 add 时按需
+分配 8 KiB，维度切换/clear 复用同一块内存。
+
+同机 Windows、Go 1.27.4、`BenchmarkServerTickManyPlayers`、
+`-benchmem -benchtime=1s -count=1` 连续 3 次：
+
+```text
+HEAD^（map）：   693.1 / 638.5 / 766.1 µs/op
+                5.34–6.38 KB/op, 32–36 allocs/op
+位图：           513.0 / 601.7 / 494.9 µs/op
+                4.43–4.80 KB/op, 27–28 allocs/op
+```
+
+3 次中位数约 **693 → 513 µs/op（约 −26%）**；分配也下降。该结果只代表
+本机基准，不作为稳定吞吐承诺。额外常驻内存约 8 KiB/玩家（首次低 ID add
+后分配）；100 名玩家约 800 KiB。`TestTrackedIDSetMaintainsIndex` 覆盖低 ID、
+高 ID 回退与 clear 复用。

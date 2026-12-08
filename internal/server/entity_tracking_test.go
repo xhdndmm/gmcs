@@ -385,4 +385,18 @@ func TestTrackedIDSetMaintainsIndex(t *testing.T) {
 	if !set.has(1) || set.size() != 1 {
 		t.Fatal("清空后无法继续复用")
 	}
+	// 高 ID 回退到 map 路径；删除后位图/has 必须一致。
+	const highID = trackedIDBitsetSize + 123
+	set.add(highID)
+	if !set.has(highID) {
+		t.Fatal("高 ID 未被跟踪")
+	}
+	set.remove(highID)
+	if set.has(highID) {
+		t.Fatal("高 ID 删除后仍可见")
+	}
+	set.clear()
+	if set.has(1) || set.has(highID) {
+		t.Fatal("清空后位图仍有残留")
+	}
 }

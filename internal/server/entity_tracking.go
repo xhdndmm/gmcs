@@ -49,21 +49,56 @@ type trackedIDSet struct {
 	// index 用 int32 下标（单玩家跟踪集远小于 2³¹），比 int 少一半值内存。
 	index map[int32]int32
 	list  []int32
+	// bits 是 ID < trackedIDBitsetSize 的成员位图。tickEntityTracking 的
+	// 热路径主要是 has（每实体×每玩家一次），位图避免 map 哈希；高 ID 或
+	// 越界 ID 仍回退到 index map。8 KiB/玩家，按需分配。
+	bits []uint64
 }
+
+const trackedIDBitsetSize = 1 << 16
 
 func newTrackedIDSet() *trackedIDSet {
 	return &trackedIDSet{index: make(map[int32]int32)}
 }
 
+func (t *trackedIDSet) lowID(id int32) bool {
+	return id >= 0 && id < trackedIDBitsetSize
+}
+
 func (t *trackedIDSet) has(id int32) bool {
+	if t.lowID(id) {
+		if t.bits == nil {
+			return false
+		}
+		return t.bits[id>>6]&(uint64(1)<<uint(id&63)) != 0
+	}
 	_, ok := t.index[id]
 	return ok
 }
 
-func (t *trackedIDSet) add(id int32) {
-	if _, ok := t.index[id]; ok {
+func (t *trackedIDSet) setBit(id int32, value bool) {
+	if !t.lowID(id) {
 		return
 	}
+	if t.bits == nil {
+		if !value {
+			return
+		}
+		t.bits = make([]uint64, trackedIDBitsetSize/64)
+	}
+	mask := uint64(1) << uint(id&63)
+	if value {
+		t.bits[id>>6] |= mask
+	} else {
+		t.bits[id>>6] &^= mask
+	}
+}
+
+func (t *trackedIDSet) add(id int32) {
+	if t.has(id) {
+		return
+	}
+	t.setBit(id, true)
 	t.index[id] = int32(len(t.list))
 	t.list = append(t.list, id)
 }
@@ -73,6 +108,7 @@ func (t *trackedIDSet) remove(id int32) {
 	if !ok {
 		return
 	}
+	t.setBit(id, false)
 	i := int(raw)
 	last := len(t.list) - 1
 	moved := t.list[last]
@@ -87,6 +123,9 @@ func (t *trackedIDSet) remove(id int32) {
 func (t *trackedIDSet) clear() {
 	clear(t.index)
 	t.list = t.list[:0]
+	if t.bits != nil {
+		clear(t.bits)
+	}
 }
 
 // shrinkTrackedIDs 删除顺序遍历中的 list[j]：把末尾元素交换过来（O(1)），
@@ -95,6 +134,7 @@ func shrinkTrackedIDs(set *trackedIDSet, ids []int32, j int, id int32) []int32 {
 	last := len(ids) - 1
 	moved := ids[last]
 	ids[j] = moved
+	set.setBit(id, false)
 	delete(set.index, id)
 	if j != last {
 		set.index[moved] = int32(j)
