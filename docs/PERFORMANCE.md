@@ -2841,8 +2841,8 @@ goroutine 与进程内存能回落到基线，但未单独统计 fd、实体表�
 `-benchmem -benchtime=5x -count=1`：
 
 ```text
-HEAD^（回退前）： 360.8 ms/op  60.1 MB/op  219,603 allocs/op
-回退后：          336.0 ms/op  60.1 MB/op  219,600 allocs/op
+HEAD^（回退前，3 次中位数）： 387.7 ms/op  60.1 MB/op  219,465 allocs/op
+回退后（3 次中位数）：          385.7 ms/op  60.1 MB/op  219,463 allocs/op
 ```
 
 两者使用同一 workload；回退解除病态路径后时间略低，分配基本不变。

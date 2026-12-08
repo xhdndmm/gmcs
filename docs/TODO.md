@@ -243,9 +243,9 @@
   官方谓词，不声称降低森林总残差。单地物
   `trees_birch_and_oak_leaf_litter`（7,36）当前 457 / 98,304（旧语义 355）。
 - 性能（Windows 同机 `BenchmarkGenerateChunkSequential`，
-  `-benchtime=5x`）：修复前 `HEAD^` 360.8 ms/op、60.1 MB/op、
-  219,603 allocs/op；修复后 336.0 ms/op、60.1 MB/op、219,600 allocs/op
-  （同机同 workload，无回退）。
+  `-benchtime=5x -count=3` 中位数）：修复前 `HEAD^` 387.7 ms/op、
+  60.1 MB/op、219,465 allocs/op；修复后 385.7 ms/op、60.1 MB/op、
+  219,463 allocs/op（同机同 workload，无回退）。
 - 命令词法：`splitCommandTokens` 增加带原始区间的变体；`/execute` 现在接收
   `/execute` 之后的原始参数，`run tellraw` 使用 `run` 之后的原始子串，
   `/tellraw` 支持带空格 JSON 与外层单/双引号。新增
