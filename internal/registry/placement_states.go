@@ -474,3 +474,82 @@ func SignState(name string, props map[string]string) (uint16, bool) {
 	}
 	return 0, false
 }
+
+// IsFenceName 报告方块名是否为栅栏（不含栅栏门）。
+func IsFenceName(name string) bool {
+	_, ok := PlacementFences[name]
+	return ok
+}
+
+// IsPaneName 报告方块名是否为玻璃板/铁栏杆。
+func IsPaneName(name string) bool {
+	_, ok := PlacementPanes[name]
+	return ok
+}
+
+func connectionMask(props map[string]string) (mask int, wet bool, ok bool) {
+	for key, value := range props {
+		switch key {
+		case "north", "east", "south", "west":
+			parsed, valid := boolProperty(value)
+			if !valid {
+				return 0, false, false
+			}
+			if parsed {
+				switch key {
+				case "north":
+					mask |= 1
+				case "east":
+					mask |= 2
+				case "south":
+					mask |= 4
+				case "west":
+					mask |= 8
+				}
+			}
+		case "waterlogged":
+			parsed, valid := boolProperty(value)
+			if !valid {
+				return 0, false, false
+			}
+			wet = parsed
+		default:
+			return 0, false, false
+		}
+	}
+	return mask, wet, true
+}
+
+// FenceState 按四向连接/waterlogged 查找栅栏状态。
+func FenceState(name string, props map[string]string) (uint16, bool) {
+	table, ok := PlacementFences[name]
+	if !ok {
+		return 0, false
+	}
+	mask, wet, ok := connectionMask(props)
+	if !ok {
+		return 0, false
+	}
+	state := table[mask]
+	if wet {
+		return WaterloggedState(state, true)
+	}
+	return state, true
+}
+
+// PaneState 按四向连接/waterlogged 查找玻璃板/铁栏杆状态。
+func PaneState(name string, props map[string]string) (uint16, bool) {
+	table, ok := PlacementPanes[name]
+	if !ok {
+		return 0, false
+	}
+	mask, wet, ok := connectionMask(props)
+	if !ok {
+		return 0, false
+	}
+	state := table[mask]
+	if wet {
+		return WaterloggedState(state, true)
+	}
+	return state, true
+}

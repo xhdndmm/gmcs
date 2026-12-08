@@ -252,9 +252,10 @@
   `TestTellrawQuotedAndExecuteRawJSON`；命令相关定向测试通过。
 - `/fill` 写入/覆盖台阶后按 `StairsBlock.getStairsShape` 刷新水平邻域
   shape（`TestFillUpdatesStairShapes`）；`/setblock`/`/fill` 现在支持台阶/半砖、
-  门/活板门/栅栏门/告示牌/梯子的完整属性（`Registry.StairState`/`SlabState`/
-  `DoorState`/`TrapdoorState`/`FenceGateState`/`SignState`/`LadderState`，
-  `TestParseBlockStateSpec`）。栅栏/墙/玻璃板等连接属性仍待补。
+  门/活板门/栅栏门/告示牌/梯子/栅栏/玻璃板的完整属性
+  （`Registry.StairState`/`SlabState`/`DoorState`/`TrapdoorState`/
+  `FenceGateState`/`SignState`/`LadderState`/`FenceState`/`PaneState`，
+  `TestParseBlockStateSpec`）。墙（none/low/tall 三态连接）仍待补。
   `/fill` 在全部写入完成后统一对变化位置调用
   `updateRedstoneAround`/`updateFluidsAround`；新增 `TestFillUpdatesRedstone`/
   `TestFillUpdatesFluids` 覆盖红石灯点亮与水流扩散。

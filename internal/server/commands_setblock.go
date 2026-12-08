@@ -192,7 +192,19 @@ func parseBlockStateSpec(spec string) (uint16, error) {
 	for key, value := range props {
 		merged[key] = value
 	}
-	// 梯子/告示牌不在 BlockPropertyStates；用放置表反查完整形态。
+	// 栅栏/玻璃板/梯子/告示牌不在 BlockPropertyStates；用放置表反查完整形态。
+	if registry.IsFenceName(name) {
+		if state, ok := registry.FenceState(name, merged); ok {
+			return state, nil
+		}
+		return 0, fmt.Errorf("方块 %s 不支持属性 %s", name, formatBlockProps(props))
+	}
+	if registry.IsPaneName(name) {
+		if state, ok := registry.PaneState(name, merged); ok {
+			return state, nil
+		}
+		return 0, fmt.Errorf("方块 %s 不支持属性 %s", name, formatBlockProps(props))
+	}
 	if registry.IsLadderName(name) {
 		if state, ok := registry.LadderState(name, merged); ok {
 			return state, nil

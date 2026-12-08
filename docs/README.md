@@ -568,7 +568,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   樱花木/下界木，栅栏门统一 `block.fence_gate.*`，音量 1、音高 0.9–1.0）。
   放置形态表由
   `tools/genregistries` 生成，保存放置/形状刷新/含水转换需要的属性组合
-  （约 104 KiB 源码；只生成状态 ID 表，不为所有方块建 map）。台阶按
+  （约 110 KiB 源码；只生成状态 ID 表，不为所有方块建 map）。台阶按
   `StairsBlock.getStairsShape` 在前方/后方邻居台阶变化时更新
   straight/inner/outer shape；在水中放置任何支持 `waterlogged` 的方块会保留
   `waterlogged=true`，破坏含水方块会恢复水源。栅栏门的 `in_wall`
