@@ -50,7 +50,7 @@ var fluidHorizontalDirs = []struct {
 // fluidFlowVector 返回 (x, y, z) 处流体的流向（原版 FlowingFluid.getFlow）。
 // 非流体位置返回零向量；静态平地水面的流向为零。
 func (s *Server) fluidFlowVector(w *world.World, pos [3]int) (float64, float64, float64) {
-	own, ok := fluidInfoOf(w.BlockAt(pos[0], pos[1], pos[2]))
+	own, ok := fluidInfoForFlow(w.BlockAt(pos[0], pos[1], pos[2]))
 	if !ok {
 		return 0, 0, 0
 	}
@@ -62,7 +62,7 @@ func (s *Server) fluidFlowVector(w *world.World, pos [3]int) (float64, float64, 
 			continue
 		}
 		neighborState := w.BlockAt(nx, ny, nz)
-		neighbor, neighborIsFluid := fluidInfoOf(neighborState)
+		neighbor, neighborIsFluid := fluidInfoForFlow(neighborState)
 		// 原版 affectsFlow：空流体或同种流体才参与水位差计算。
 		if neighborIsFluid && neighbor.name != own.name {
 			continue
@@ -76,7 +76,7 @@ func (s *Server) fluidFlowVector(w *world.World, pos [3]int) (float64, float64, 
 			if !fluidBlocksMotion(neighborState) {
 				if by := ny - 1; by >= 0 {
 					if _, ok := world.SectionIndex(by); ok {
-						if below, belowOK := fluidInfoOf(w.BlockAt(nx, by, nz)); belowOK && below.name == own.name {
+						if below, belowOK := fluidInfoForFlow(w.BlockAt(nx, by, nz)); belowOK && below.name == own.name {
 							neighborHeight = float64(below.amount) / 9.0
 							if neighborHeight > 0 {
 								offset = ownHeight - (neighborHeight - 0.8888889)
@@ -131,6 +131,22 @@ func (s *Server) fluidSolidFace(w *world.World, x, y, z int, dir string) bool {
 	return s.faceSturdy(w.BlockAt(x, y, z), dir)
 }
 
+// fluidSurfaceHeight 对应原版 FlowingFluid.getHeight(FluidState, BlockGetter,
+// BlockPos)：上方仍是同种流体时返回 1.0，否则返回 FluidState.getOwnHeight()
+// （amount/9）。用于实体碰撞盒与流体顶面的相交判定。
+func fluidSurfaceHeight(w *world.World, x, y, z int) float64 {
+	info, ok := fluidInfoOf(w.BlockAt(x, y, z))
+	if !ok {
+		return 0
+	}
+	if _, ok := world.SectionIndex(y + 1); ok {
+		if above, aboveOK := fluidInfoOf(w.BlockAt(x, y+1, z)); aboveOK && above.name == info.name {
+			return 1.0
+		}
+	}
+	return float64(info.amount) / 9.0
+}
+
 // itemWaterFlowPush 返回掉落物一帧内受到的水流推动速度增量
 // （原版 Entity.updateFluidHeightAndDoFluidPushing 的水分支）：
 // 遍历碰撞盒覆盖的方块，取水中流向的平均值（流体高度低于 0.4 时按高度缩放），
@@ -150,12 +166,13 @@ func (s *Server) itemWaterFlowPush(w *world.World, box world.Box, velX, velZ flo
 				continue
 			}
 			for bz := z0; bz <= z1; bz++ {
-				info, ok := fluidInfoOf(w.BlockAt(bx, by, bz))
+				info, ok := fluidInfoForFlow(w.BlockAt(bx, by, bz))
 				if !ok || info.name != waterBlockName {
 					continue
 				}
 				// 原版：流体顶面（y + getHeight）低于实体盒底部时不参与推动。
-				height := float64(by) + float64(info.amount)/9.0 - box.MinY
+				// getHeight 在上方仍是同种流体时返回 1.0，否则返回 amount/9。
+				height := float64(by) + fluidSurfaceHeight(w, bx, by, bz) - box.MinY
 				if height < 0 {
 					continue
 				}

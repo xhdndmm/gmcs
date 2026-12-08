@@ -680,8 +680,8 @@ func TestPlantCocoaOnJungleLog(t *testing.T) {
 	}
 }
 
-// TestStemGrowsFruit 验证西瓜/南瓜茎 age=7 时会在相邻的耕地/泥土上方
-// 生成对应果实；茎本身状态保持不变。
+// TestStemGrowsFruit 验证西瓜/南瓜茎 age=7 时会在相邻位置生成对应果实，
+// 茎变为指向果实的 attached_stem；果实移除后茎恢复为 age=7。
 func TestStemGrowsFruit(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
@@ -707,8 +707,14 @@ func TestStemGrowsFruit(t *testing.T) {
 	}
 	key := containerKey{dim: world.DimensionOverworld, x: x, y: groundY + 1, z: z}
 	placed := false
+	attached := stem
+	fruitX, fruitZ := 0, 0
 	for attempt := 0; attempt < 100 && !placed; attempt++ {
-		_, placed = instance.tryGrowStemFruit(w, key, stem)
+		next, ok := instance.tryGrowStemFruit(w, key, stem)
+		if ok {
+			attached = next
+			placed = true
+		}
 	}
 	if !placed {
 		t.Fatal("西瓜茎未在相邻位置生成西瓜")
@@ -716,14 +722,24 @@ func TestStemGrowsFruit(t *testing.T) {
 	found := false
 	for _, direction := range [][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}} {
 		if w.BlockAt(x+direction[0], groundY+1, z+direction[1]) == registry.BlockStateIDs["minecraft:melon"] {
+			fruitX, fruitZ = x+direction[0], z+direction[1]
 			found = true
 		}
 	}
 	if !found {
 		t.Fatal("相邻位置没有西瓜方块")
 	}
+	if name := blockNameOfState(attached); name != "minecraft:attached_melon_stem" {
+		t.Fatalf("结果后茎应为 attached_melon_stem，实际 %q", name)
+	}
+	if !w.SetBlock(x, groundY+1, z, attached) {
+		t.Fatal("无法写入 attached 茎")
+	}
+	instance.broadcastBlockUpdate(world.DimensionOverworld, x, groundY+1, z, int32(attached))
+	w.SetBlock(fruitX, groundY+1, fruitZ, world.AirBlock)
+	instance.broadcastBlockUpdate(world.DimensionOverworld, fruitX, groundY+1, fruitZ, int32(world.AirBlock))
 	if got := w.BlockAt(x, groundY+1, z); got != stem {
-		t.Fatalf("结果后茎状态改变：%d, want %d", got, stem)
+		t.Fatalf("果实移除后茎未恢复：%d, want %d", got, stem)
 	}
 }
 

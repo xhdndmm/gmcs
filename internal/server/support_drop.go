@@ -71,12 +71,13 @@ var supportedPlants = map[string]bool{
 	"minecraft:rose_bush":          true,
 	"minecraft:peony":              true,
 	"minecraft:pitcher_plant":      true,
+	"minecraft:lily_pad":           true,
 }
 
 // dropUnsupportedAttachedBlocks 在方块被移除后检查六个相邻格：
 // 火把、梯子、拉杆/按钮、告示牌、铁轨、压力板等依附方块失去支撑时
 // 立即移除并掉落自身（原版 canSurvive/neighborChanged 的常见路径）。
-// 作物、花、蘑菇、可可豆、脚手架等仍有专门逻辑或尚未覆盖，见 docs/TODO.md。
+// 作物、花、蘑菇、可可豆、睡莲、脚手架等见 docs/TODO.md 的覆盖说明。
 func (s *Server) dropUnsupportedAttachedBlocks(dim world.Dimension, x, y, z int) {
 	w := s.worldFor(dim)
 	if w == nil {
@@ -134,6 +135,14 @@ func attachedSupportOffset(state uint16, name string) (int, int, int, bool) {
 		return facingOffset(facing, false)
 	case "minecraft:lever":
 		return faceAttachedSupportOffset(state, name)
+	case "minecraft:cocoa":
+		// 可可豆状态按 age×facing 排列，facing 指向所依附的原木。
+		r, ok := registry.BlockStateRangeOf(state)
+		if !ok {
+			return 0, 0, 0, false
+		}
+		facing := [4]string{"north", "south", "west", "east"}[(state-r.Start)%4]
+		return facingOffset(facing, false)
 	}
 	if strings.HasSuffix(name, "_button") {
 		return faceAttachedSupportOffset(state, name)
@@ -280,4 +289,71 @@ func facingOffset(facing string, away bool) (int, int, int, bool) {
 		dx, dz = -dx, -dz
 	}
 	return dx, dy, dz, true
+}
+
+// updateVinesAround 在方块变化后更新相邻藤蔓的面：失去支撑的面被清除，
+// 全部面都失去支撑时藤蔓掉落。原版 VineBlock.getUpdatedState 的近似实现。
+// 藤蔓状态共 32 个，ID 顺序为 east/north/south/up/west 全 true 开始，
+// 每清除一个面 ID +1（位权 west=1、up=2、south=4、north=8、east=16）。
+func (s *Server) updateVinesAround(dim world.Dimension, x, y, z int) {
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	for _, off := range [][3]int{{0, 1, 0}, {0, -1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}} {
+		cx, cy, cz := x+off[0], y+off[1], z+off[2]
+		state := w.BlockAt(cx, cy, cz)
+		if blockNameOfState(state) != "minecraft:vine" {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(state)
+		if !ok || r.End-r.Start != 31 {
+			continue
+		}
+		oldMask := 31 - int(state-r.Start)
+		newMask := 0
+		faces := []struct {
+			bit int
+			dx  int
+			dy  int
+			dz  int
+		}{
+			{1, -1, 0, 0}, // west
+			{2, 0, 1, 0},  // up
+			{4, 0, 0, 1},  // south
+			{8, 0, 0, -1}, // north
+			{16, 1, 0, 0}, // east
+		}
+		for _, face := range faces {
+			if oldMask&face.bit == 0 {
+				continue
+			}
+			if vineSupport(w.BlockAt(cx+face.dx, cy+face.dy, cz+face.dz)) {
+				newMask |= face.bit
+			}
+		}
+		if newMask == oldMask {
+			continue
+		}
+		if newMask == 0 {
+			if w.SetBlock(cx, cy, cz, world.AirBlock) {
+				s.dropBlockItem(dim, state, cx, cy, cz, item.Empty())
+				s.broadcastBlockUpdate(dim, cx, cy, cz, int32(world.AirBlock))
+			}
+			continue
+		}
+		next := r.Start + uint16(31-newMask)
+		if w.SetBlock(cx, cy, cz, next) {
+			s.broadcastBlockUpdate(dim, cx, cy, cz, int32(next))
+		}
+	}
+}
+
+// vineSupport 近似 VineBlock 的 isAcceptableNeighbour：非空气/流体且有
+// 碰撞形状的方块面可以支撑藤蔓。
+func vineSupport(state uint16) bool {
+	if state == world.AirBlock || registry.IsWaterState(state) || registry.IsLavaState(state) {
+		return false
+	}
+	return len(registry.BlockStateShape(state)) > 0
 }

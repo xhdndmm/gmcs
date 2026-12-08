@@ -150,3 +150,114 @@ func TestFluidDestroysReplaceableBlockDropsItem(t *testing.T) {
 		t.Fatalf("item entities = %d, want 1", count)
 	}
 }
+
+// TestFluidSurfaceHeightAboveWater 验证 FlowingFluid.getHeight 的“上方同种
+// 流体返回 1.0”规则；普通单层水仍返回 amount/9。
+func TestFluidSurfaceHeightAboveWater(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "FluidHeight")
+	w := instance.testWorld()
+	baseX, baseY, baseZ := fluidBase(t, instance)
+	source, ok := fluidSourceState(waterBlockName)
+	if !ok {
+		t.Fatal("缺少水源状态")
+	}
+	w.SetBlock(baseX, baseY, baseZ, source)
+	if got := fluidSurfaceHeight(w, baseX, baseY, baseZ); math.Abs(got-8.0/9.0) > 1e-9 {
+		t.Fatalf("单层水高度 = %v, want %v", got, 8.0/9.0)
+	}
+	falling, ok := fluidFallingState(waterBlockName)
+	if !ok {
+		t.Fatal("缺少下落水状态")
+	}
+	w.SetBlock(baseX, baseY+1, baseZ, falling)
+	if got := fluidSurfaceHeight(w, baseX, baseY, baseZ); math.Abs(got-1) > 1e-9 {
+		t.Fatalf("上方有水时高度 = %v, want 1", got)
+	}
+}
+
+// TestFluidTickOrderSequence 验证流体计划刻登记调度序号，并在到期后清理
+// 序号表；实际结算顺序由 tickFluids 的稳定排序使用该序号。
+func TestFluidTickOrderSequence(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "FluidOrder")
+	dim := world.DimensionOverworld
+	first := [3]int{1, world.FlatGroundLevel + 1, 1}
+	second := [3]int{2, world.FlatGroundLevel + 1, 1}
+	instance.scheduleFluidTick(dim, first, 1)
+	instance.scheduleFluidTick(dim, second, 1)
+	instance.fluidMu.Lock()
+	firstOrder := instance.fluidOrder[containerKey{dim: dim, x: first[0], y: first[1], z: first[2]}]
+	secondOrder := instance.fluidOrder[containerKey{dim: dim, x: second[0], y: second[1], z: second[2]}]
+	instance.fluidMu.Unlock()
+	if firstOrder == 0 || secondOrder == 0 || firstOrder >= secondOrder {
+		t.Fatalf("调度顺序 = %d, %d, want first < second", firstOrder, secondOrder)
+	}
+	instance.tickFluids()
+	instance.fluidMu.Lock()
+	remaining := len(instance.fluidOrder)
+	instance.fluidMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("到期后 fluidOrder 残留 %d 项", remaining)
+	}
+}
+
+// TestFluidInfoForFlowWaterlogged 验证含水方块作为水源参与流向/推动计算，
+// 但 fluidCanBeReplacedWith 不允许水直接覆盖它。
+func TestFluidInfoForFlowWaterlogged(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "WaterloggedFlow")
+	wet, ok := registry.BlockStateWithProps("minecraft:oak_slab", map[string]string{
+		"type": "bottom", "waterlogged": "true",
+	})
+	if !ok {
+		t.Skip("oak_slab waterlogged state missing")
+	}
+	info, ok := fluidInfoForFlow(wet)
+	if !ok || info.name != waterBlockName || !info.source || info.amount != 8 {
+		t.Fatalf("waterlogged fluidInfoForFlow = %+v, %v", info, ok)
+	}
+	if instance.fluidCanBeReplacedWith(wet, waterBlockName, "down") {
+		t.Fatal("waterlogged 方块被水替换")
+	}
+	if state := instance.testWorld().BlockAt(0, 64, 0); func() bool {
+		info, ok := fluidInfoForFlow(state)
+		return ok && info.name == waterBlockName
+	}() {
+		t.Fatal("普通方块被错误识别为水")
+	}
+}
+
+// TestWaterloggedCountsAsSource 验证含水方块计入同层源数量，并能让相邻
+// 岩浆按水接触规则凝固。
+func TestWaterloggedCountsAsSource(t *testing.T) {
+	instance := newHopperTestServer(t)
+	w := instance.testWorld()
+	x, y, z := 12, 90, 12
+	wet, ok := registry.BlockStateWithProps("minecraft:oak_slab", map[string]string{
+		"type": "bottom", "waterlogged": "true",
+	})
+	if !ok {
+		t.Skip("oak_slab waterlogged state missing")
+	}
+	w.SetBlock(x+1, y, z, wet)
+	if got := instance.fluidSourceNeighborCount(w, [3]int{x, y, z}, waterBlockName); got != 1 {
+		t.Fatalf("含水方块源邻居数 = %d, want 1", got)
+	}
+	lava, ok := fluidSourceState(lavaBlockName)
+	if !ok {
+		t.Fatal("缺少岩浆源状态")
+	}
+	w.SetBlock(x, y, z, lava)
+	info, _ := fluidInfoOf(lava)
+	if instance.fluidShouldSpread(w, world.DimensionOverworld, [3]int{x, y, z}, lava, info) {
+		t.Fatal("相邻含水方块未让岩浆凝固")
+	}
+	// 转换写入依赖测试世界区块加载；核心行为是返回 false（本次已凝固）。
+}

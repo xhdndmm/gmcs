@@ -263,15 +263,16 @@ type Server struct {
 	shulkerBullets       map[int32]*shulkerBullet
 	shulkerBulletTypeID  int32
 	// evokerFangs 是唤魔者尖牙（20 tick 预警后伤害周围实体；不持久化）。
-	evokerFangs       map[int32]*evokerFang
-	evokerFangTypeID  int32
+	evokerFangs      map[int32]*evokerFang
+	evokerFangTypeID int32
 	// 结构刷怪笼扫描计数（每 20 tick 一次）。
 	spawnerTicks int
 	// 末影龙与末地水晶（受 entityMu 保护）。
-	dragonTypeID     int32
-	endCrystalTypeID int32
-	dragon           *dragonEntity
-	dragonCrystals   []*endCrystal
+	dragonTypeID         int32
+	dragonFireballTypeID int32
+	endCrystalTypeID     int32
+	dragon               *dragonEntity
+	dragonCrystals       []*endCrystal
 
 	// 简单载具（船/矿车）：受 entityMu 保护。
 	vehicles       map[int32]*vehicle
@@ -377,6 +378,10 @@ type Server struct {
 	// 流体（水/岩浆）计划刻表（受 fluidMu 保护，见 fluids.go）。
 	fluidMu    sync.Mutex
 	fluidTicks map[containerKey]int
+	// fluidOrder/fluidSeq 记录调度顺序，保证同一 tick 到期的流体计划刻
+	// 不依赖 map 遍历顺序（对应 LevelTicks 的 subTickOrder）。
+	fluidOrder map[containerKey]int64
+	fluidSeq   int64
 
 	// containers 是已打开容器（按维度 + 方块坐标索引），受 containerMu 保护。
 	containerDefs map[string]*containerDef

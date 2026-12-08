@@ -5,6 +5,7 @@
 package server
 
 import (
+	"sort"
 	"strconv"
 
 	"gmcs/internal/item"
@@ -34,8 +35,8 @@ import (
 //   - 桶：空桶收集源流体，水桶/岩浆桶放置源流体（下界倒水蒸发）。
 //
 // 已知简化（见 docs/TODO.md）：
-//   - 不支持含水方块（waterlogged）：流体不进入楼梯/台阶等可含水方块，
-//     桶不能给这类方块填充/取出流体；
+//   - 含水方块参与流向/实体推动/海水判定/相邻源计数/岩浆凝固，但不参与
+//     流体自身 tick、水位重算或流体替换；桶的填充/取出由 buckets.go 单独处理；
 //   - 流体摧毁可替换方块（草/花/火把/红石线等）时不产生掉落物
 //     （原版会掉落）；
 //   - 岩浆不点燃相邻可燃方块、不随机造成伤害（伤害由环境的岩浆方块处理）；
@@ -90,6 +91,18 @@ func fluidInfoOf(state uint16) (fluidInfo, bool) {
 		info.amount = 8 - level
 	}
 	return info, true
+}
+
+// fluidInfoForFlow 把含水方块（waterlogged）视为水源参与流向、推动和
+// 相邻水位计算；它不参与流体方块的自身 tick，也不会被流体覆盖。
+func fluidInfoForFlow(state uint16) (fluidInfo, bool) {
+	if info, ok := fluidInfoOf(state); ok {
+		return info, true
+	}
+	if registry.IsWaterloggedState(state) {
+		return fluidInfo{name: waterBlockName, source: true, amount: 8}, true
+	}
+	return fluidInfo{}, false
 }
 
 // fluidSourceState 返回指定流体的源方块状态（level 0）。
@@ -220,9 +233,16 @@ func (s *Server) scheduleFluidTick(dim world.Dimension, pos [3]int, ticks int) {
 	if s.fluidTicks == nil {
 		s.fluidTicks = make(map[containerKey]int)
 	}
+	if s.fluidOrder == nil {
+		s.fluidOrder = make(map[containerKey]int64)
+	}
 	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	if existing, ok := s.fluidTicks[key]; !ok || ticks < existing {
 		s.fluidTicks[key] = ticks
+		if _, exists := s.fluidOrder[key]; !exists {
+			s.fluidSeq++
+			s.fluidOrder[key] = s.fluidSeq
+		}
 	}
 	s.fluidMu.Unlock()
 }
@@ -234,19 +254,42 @@ func (s *Server) tickFluids() {
 		s.fluidMu.Unlock()
 		return
 	}
-	var fires []containerKey
+	type scheduledFluid struct {
+		key   containerKey
+		order int64
+	}
+	var fires []scheduledFluid
 	for key, remaining := range s.fluidTicks {
 		remaining--
 		if remaining <= 0 {
-			fires = append(fires, key)
+			fires = append(fires, scheduledFluid{key: key, order: s.fluidOrder[key]})
 			delete(s.fluidTicks, key)
+			delete(s.fluidOrder, key)
 			continue
 		}
 		s.fluidTicks[key] = remaining
 	}
 	s.fluidMu.Unlock()
-	for _, key := range fires {
-		s.fireFluidTick(key)
+	// 原版 LevelTicks 同 tick 按 subTickOrder 结算；map 遍历顺序随机，
+	// 必须显式排序，否则相同输入可能产生不同的流体传播结果。
+	sort.SliceStable(fires, func(i, j int) bool {
+		if fires[i].order != fires[j].order {
+			return fires[i].order < fires[j].order
+		}
+		a, b := fires[i].key, fires[j].key
+		if a.dim != b.dim {
+			return a.dim < b.dim
+		}
+		if a.x != b.x {
+			return a.x < b.x
+		}
+		if a.y != b.y {
+			return a.y < b.y
+		}
+		return a.z < b.z
+	})
+	for _, fire := range fires {
+		s.fireFluidTick(fire.key)
 	}
 }
 
@@ -320,7 +363,7 @@ func (s *Server) fluidShouldSpread(w *world.World, dim world.Dimension, pos [3]i
 			continue
 		}
 		candidateState := w.BlockAt(candidate[0], candidate[1], candidate[2])
-		if candidateInfo, ok := fluidInfoOf(candidateState); ok && candidateInfo.name == waterBlockName {
+		if candidateInfo, ok := fluidInfoForFlow(candidateState); ok && candidateInfo.name == waterBlockName {
 			target := "minecraft:cobblestone"
 			if info.source {
 				target = "minecraft:obsidian"
@@ -409,7 +452,7 @@ func (s *Server) fluidNewLiquid(w *world.World, dim world.Dimension, pos [3]int,
 		if _, ok := world.SectionIndex(target[1]); !ok {
 			continue
 		}
-		targetInfo, ok := fluidInfoOf(s.blockIfLoaded(w, target))
+		targetInfo, ok := fluidInfoForFlow(s.blockIfLoaded(w, target))
 		if !ok || targetInfo.name != name {
 			continue
 		}
@@ -425,7 +468,7 @@ func (s *Server) fluidNewLiquid(w *world.World, dim world.Dimension, pos [3]int,
 		below := [3]int{pos[0], pos[1] - 1, pos[2]}
 		if _, ok := world.SectionIndex(below[1]); ok {
 			belowState := w.BlockAt(below[0], below[1], below[2])
-			belowInfo, belowIsFluid := fluidInfoOf(belowState)
+			belowInfo, belowIsFluid := fluidInfoForFlow(belowState)
 			if fullCubeState(belowState) || (belowIsFluid && belowInfo.name == name && belowInfo.source) {
 				if source, ok := fluidSourceState(name); ok {
 					return source, true
@@ -437,7 +480,7 @@ func (s *Server) fluidNewLiquid(w *world.World, dim world.Dimension, pos [3]int,
 	above := [3]int{pos[0], pos[1] + 1, pos[2]}
 	if _, ok := world.SectionIndex(above[1]); ok {
 		aboveState := w.BlockAt(above[0], above[1], above[2])
-		if aboveInfo, ok := fluidInfoOf(aboveState); ok && aboveInfo.name == name {
+		if aboveInfo, ok := fluidInfoForFlow(aboveState); ok && aboveInfo.name == name {
 			if falling, ok := fluidFallingState(name); ok {
 				return falling, true
 			}
@@ -510,7 +553,7 @@ func (s *Server) fluidIsWaterHole(w *world.World, dim world.Dimension, pos [3]in
 	if !belowOK {
 		return false
 	}
-	if belowInfo, ok := fluidInfoOf(belowState); ok && belowInfo.name == fluidNameOfState(state) {
+	if belowInfo, ok := fluidInfoForFlow(belowState); ok && belowInfo.name == fluidNameOfState(state) {
 		return true
 	}
 	return s.fluidReplaceable(belowState)
@@ -629,7 +672,7 @@ func (s *Server) fluidSourceNeighborCount(w *world.World, pos [3]int, name strin
 		if _, ok := world.SectionIndex(target[1]); !ok {
 			continue
 		}
-		if info, ok := fluidInfoOf(s.blockIfLoaded(w, target)); ok && info.name == name && info.source {
+		if info, ok := fluidInfoForFlow(s.blockIfLoaded(w, target)); ok && info.name == name && info.source {
 			count++
 		}
 	}
@@ -675,8 +718,8 @@ func (c *fluidSpreadContext) isHole(pos [3]int) bool {
 	hole := false
 	if _, ok := world.SectionIndex(below[1]); ok {
 		belowState := c.blockState(below)
-		belowInfo, belowIsFluid := fluidInfoOf(belowState)
-		stateInfo, stateIsFluid := fluidInfoOf(state)
+		belowInfo, belowIsFluid := fluidInfoForFlow(belowState)
+		stateInfo, stateIsFluid := fluidInfoForFlow(state)
 		switch {
 		case belowIsFluid && stateIsFluid && belowInfo.name == stateInfo.name:
 			hole = true

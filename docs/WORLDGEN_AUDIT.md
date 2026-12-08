@@ -206,7 +206,7 @@ bell 仍精确位于官方 `(-2172,73,1170)`。
 | cave + cave_extra | 0 |
 | 远区内部区块 | 0 |
 | 远区最外圈 | 1,239，需 halo 比较器 |
-| 森林树 4×4（forestclean3） | 8,216（历史 8,349） |
+| 森林树 4×4（forestclean3） | 7,315（历史 8,216/8,349） |
 | 单地物 trees_birch_and_oak_leaf_litter | 355 / 98,304 |
 | 村庄完整（villageclean2） | 10,150 |
 | 村庄结构材料 | 1,490 |
@@ -623,7 +623,7 @@ r.0.0    0 / 1,572,864
 森林参考复跑（`forestclean3`，区块 `5..8 × 35..38`）：
 
 ```text
-完整地物：8,216 / 1,572,864（邻域读取修正后；历史 8,349）
+完整地物：7,315 / 1,572,864（radius=1 四角规则后；历史 8,216/8,349）
 单地物 trees_birch_and_oak_leaf_litter（7,36）：355 / 98,304
 ```
 
@@ -652,7 +652,7 @@ r.0.0    0 / 1,572,864
 
 - 比较树/花草等“依赖前置地物状态”的地物时，应执行完整群系地物，只用
   `-only-block` 过滤统计方块，而不是 `-feature-filter`；
-- 完整森林 4×4 的 8,216 与 (7,36) 的原木残差 32 是当前有效数字；
+- 完整森林 4×4 的 7,315 与 (7,36) 的原木残差 32 是当前有效数字；
 - 单地物 355 仍可作为“只执行该地物”的诊断值，但不能单独归因于树算法。
 
 本轮还验证了另一种隔离方法：用官方服务端 + 清空 structure_set 的 datapack
@@ -795,3 +795,148 @@ bee_nest：0 差异
 （tries=96 radius=4 height=2；tries=150 radius=2 height=2），gmcs 解析
 数量和参数正确，但 leaf_litter 位置仍不一致，下一步应单独对拍
 `PlaceOnGroundDecorator` 的 ground/target/heightmap 三条件与随机流。
+
+## 11. PlaceOnGround 随机流实验（2026-12-08）
+
+反编译 `fcx`（1.21.11 `PlaceOnGroundDecorator`）确认：
+
+```text
+target = pos.above()
+target 必须 isAir() || is(Blocks.VINE)
+ground 必须 isSolidRender()
+heightmap MOTION_BLOCKING_NO_LEAVES <= target.y
+```
+
+当前实现曾用 `treeReplaceableByTrees`（草/花/树叶等都可替换）作为 target
+条件，比原版宽。按反编译改为 air/vine 后，森林 4×4 窗口：
+
+| 指标 | 改前 | 改后 |
+| --- | ---: | ---: |
+| leaf_litter | 1,529 | 1,463 |
+| oak/birch log+leaves | 8,216 | 8,304 |
+| 全部方块 | 13,935 | 13,993 |
+
+叶落本身改善，但后置树木的随机流被改变，树干/树叶总残差反而增加，因此本次
+**没有落地生产代码**，保留基线 8,216。下一步必须先对齐第一棵树的随机消费
+（fancy 树干/树冠、beehive、两段 place_on_ground 的 provider 采样），再启用
+正确的 air/vine target；单独改 target 会以错误随机流换取局部改善。
+
+控制变量：forestclean3 的同一区块中，官方与 gmcs 第一棵 fancy oak 的树基
+一致；从第二棵候选树开始位置分叉，说明分歧发生在第一棵树的随机消费，而不是
+feature 起点或 biome。`tmp-treefix` 的 count=1 参考移除了 beehive decorator，
+不能直接与当前 vanilla 配置对比，只能用于树冠几何/随机调用的辅助实验。
+
+## 12. count=1 控制参考（2026-12-08）
+
+用只覆盖 `placed_feature/trees_birch_and_oak_leaf_litter`（count=1）的数据包
+生成官方参考，并在 vancmp 中临时把同一特征 count 强制为 1，可隔离单棵树。
+
+关键诊断：覆盖 count 时**不能先采样原版权重 count**。原版 count=1 是常量，
+不消耗随机；若先执行 `modifier.count.sample(random)` 再覆盖，会让后续
+`in_square` 的随机流整体偏移，导致树原点看似随机不一致。修正诊断后，
+大部分区块的原点/树干与官方一致，16 区块仅剩 50 个原木方块差异。
+
+剩余差异集中在：
+
+- 8,35：官方候选位置 (138,66,571) 上方是 `short_grass`，官方树因
+  `getFreeHeight` 失败；只执行树特征时 gmcs 视野中没有草，会误放树。
+- 8,36：官方同区块有两棵树，gmcs 少一棵。
+- 9,36/9,37：森林/丛林边界，群系仍有差异，不能用于森林树基准。
+
+这指向**完整地物执行顺序/环境**：树放置必须看到此前地物写下的草花。
+后续应先用完整群系地物运行 count=1 参考，比较官方/`gmcs` 的
+`FeatureSorter` 顺序与 3×3 写入可见性，再决定 `treeFits` 或
+PlaceOnGround target 的修改。不要再用 `-feature-filter` 单独树特征
+直接给树定位下结论。
+
+## 13. 单棵树冠差异（2026-12-08）
+
+在 count=1、只执行树特征的隔离环境中，区块 (6,36) 官方与 gmcs 的原木
+完全一致（基地 106,66,583，6 格高），但树冠仍有差异：
+
+- 原木：6 / 6，0 差异；
+- 树叶：官方 56、gmcs 62，多出 17；
+- 叶落：缺少 22、多出 10。
+
+按层看（相对基地）：
+
+```text
+官方 y72: 5 格十字   y71: 7   y70: 22   y69: 22
+gmcs y72: 8 格       y71: 8   y70: 23   y69: 23
+```
+
+官方顶层只留下十字、四个角全部缺失，提示 `BlobFoliagePlacer`
+的角点规则更接近“四个角分别消费随机数”，而不是当前 positive-only
+（反编译 `fbj` 的 `dx == range && dz == range` 可能受 `fbo.b` 的
+doubleTrunk/坐标变换影响，不能只看一行条件）。
+
+但直接把当前实现改成 `abs(dx)==radius && abs(dz)==radius` 后，隔离树的
+树叶数量大幅偏离、且随机流改变，不能直接采用。下一步需要：
+
+1. 按完整 `fbo.a` / `fbo.b` / `fbj.a` 调用链核对 doubleTrunk 与角点参数；
+2. 用单棵树固定随机种子逐层比较 shouldSkip 调用次数；
+3. 再决定是四角、positive-only，还是只在顶层使用四角。
+
+## 14. 单树/计数级隔离（2026-12-08）
+
+为避免完整森林中其它地物与群系边界干扰，制作了两个官方控制世界：
+
+- `worldiso`：森林群系除目标树外其它 47 个 placed_feature 全部替换为
+  `minecraft:no_op`，目标树 count=1；只 force-load 目标 16 区块。
+- `worldone`：同样配置，但只 force-load 区块 (6,36)，用于单棵树几何对拍。
+- `worldiso10`：与 `worldiso` 相同，但目标树 count=10。
+
+结果：
+
+```text
+count=1，16 区块，原木不一致      8 / 1,572,864
+count=2..10，原木不一致           61, 163, 267, 333, 367, 480, 553, 617, 664
+count=1，区块 (6,36) 单树总不一致  15 / 98,304
+```
+
+说明前几棵树放置位置基本正确，但每多一棵树残差近似累加；首棵树本身仍有
+树冠差异。单树树冠逐层对比显示官方在半径 1 顶层留下十字（四角均缺失），
+当前 positive-only 实现会保留负方向角点，因此曾试验：
+
+```text
+positive-only           单树 16；count=10 原木 ~783
+四角 abs                单树 7； count=10 原木 ~803
+每层一次随机四角         单树 -；count=10 原木 ~801
+每层一次随机（含 dy=0）   单树 -；count=10 原木 ~783（与 positive 相同）
+```
+
+四角形状更接近官方单树，但全层四角随机消费使后续树位置变差；改为只在
+radius=1 层启用四角规则后，生产代码的森林残差从 8,216 降到 7,315，
+leaf_litter 从 1,529 降到 1,494，单树 (6,36) 从 15 降到 12。该规则是
+基于单树/计数级对拍的兼容性近似，仍需继续核对 radius=2 与装饰器随机流。
+
+## 15. radius=2 与装饰器随机流补充（2026-12-08）
+
+在 `worldtype_oak2_nodec`（强制 oak、count=2、移除装饰器）上逐次追加
+`consumeCount(N)` 诊断：
+
+```text
+N=0：区块 (6,36) 第二棵树位置不一致
+N=6：第二棵树原木位置完全一致；16 区块原木残差 21（边界树）
+```
+
+这与“radius=1 四角 + radius=2 正方向角点”相比，正好少 6 次随机数：
+radius=2 的两层各差 3 次角点随机。进一步把 radius=2 也改为四角后，
+`worldtype_oak2_nodec` 的 16 区块原木残差同样为 21，说明树本身随机流
+可以用“所有层四角”对齐。
+
+但完整森林参考并不能直接采用：
+
+```text
+生产 r1（radius=1 四角，radius=2 正方向）       7,315
+所有层四角，PlaceOnGround 原谓词                8,314
+所有层四角 + air/vine + PlaceOnGround world 写入 8,733
+```
+
+`worldtype_oak2`（带两个 PlaceOnGround 装饰器）中，air/vine + world 写入
+后区块 (6,36) 原木已完全一致，但完整森林的 fancy oak、birch、selector
+和装饰器组合仍会被波及；因此没有把实验实现合入生产代码。当前生产仍保留
+`radius=1` 四角、`radius=2` 正方向角点的净收益版本。
+
+下一步应把“所有层四角”与 selector/装饰器随机流一起对齐，再整体切换；
+不能只按单树结果修改全局树冠规则。

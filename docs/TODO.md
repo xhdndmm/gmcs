@@ -143,7 +143,8 @@
   `/clear` 物品过滤与数量；新增 `/data get` 只读、`/locate biome`、`/tag`
   与内存 `/scoreboard`，并声明整数参数范围。
 - 方块：waterlogged 状态查询、实体水域判定、桶取放、比较器读取物品展示框
-  与阳光传感器已接入；活塞移动动画/MOVING_PISTON、绊线电源已接入，计划刻优先级仍待。
+  与阳光传感器已接入；活塞移动动画/MOVING_PISTON、绊线电源已接入，跨类型
+  计划刻顺序仍待逐项对拍。
 - 下界：新增炽足兽与自然僵尸猪灵生成，补齐下界生物池；下界要塞/堡垒遗迹
   结构仍待专用生成与参考对拍。
 - 实体覆盖：新增 25 种基础实体类型（村民/流浪商人、猫/豹猫、鹦鹉/蝙蝠、
@@ -199,6 +200,62 @@
   目标与注册表计数回归测试。
 - 验证：`go test ./...` 通过；`go test -race ./internal/world/vanilla`
   通过。真实客户端视觉与下界完整地物/结构对齐仍未验证。
+
+### 1.17 /tellraw 富文本命令（2026-12-08）
+
+- 新增 `/tellraw <目标> <JSON>`，支持根字符串、`text`/`translate`、
+  `color`、格式布尔、`extra`/`with` 的常用文本组件；使用网络 NBT 组件下发
+  System Chat。
+- 测试：`TestTellrawComponentEncoding`、`TestTellrawRejectsUnsupportedField`、
+  `TestTellrawCommand`。
+- 已知限制：clickEvent/hoverEvent/font 等复杂组件会被明确拒绝；
+  `/execute run tellraw` 仍受通用命令引号词法影响，需后续保留原始 JSON 参数。
+
+### 1.16 含水方块流向参与（2026-12-08）
+
+- `fluidInfoForFlow` 把 waterlogged 方块视为 amount=8 的水源，用于水流
+  向量、掉落物推动、生物入水判定与海水判定；normal 流体状态解析保持不变，
+  含水方块不会被水替换。
+- 测试：`TestFluidInfoForFlowWaterlogged`、`TestWaterloggedCountsAsSource`。
+- 未完成：含水方块仍不参与流体自身 tick、水位重算、完整流动衰减与实体
+  碰撞顶面；桶的填充/取出逻辑独立于流体模拟。
+
+### 1.15 末影龙火球基础路径（2026-12-08）
+
+- `internal/server/dragon.go` 增加龙火球：环绕阶段每 100 tick 向 80 格内的
+  末地玩家发射 `minecraft:dragon_fireball`，投射物复用箭矢/实体跟踪系统，
+  命中后走现有爆炸结算；测试 `TestSpawnDragonFireball`。
+- 已知差异：尚未实现原版龙息区域云、精确爆炸半径/伤害与客户端粒子；
+  火球爆炸沿用现有 Ghast 2 格半径近似，不能称为完整原版龙火球。
+
+### 1.14 流体高度与计划刻顺序（2026-12-08）
+
+- `fluidSurfaceHeight` 对齐原版 `FlowingFluid.getHeight`：上方仍是同种流体时
+  顶面高度为 1.0，否则为 `amount/9`；掉落物水流推动使用该高度判定流体是否
+  接触碰撞盒。
+- 流体计划刻新增调度序号，同一 tick 到期的多个流体位置按调度顺序稳定结算，
+  不再依赖 Go map 遍历顺序；区块卸载/空闲释放同步清理序号表。
+- 测试：`TestFluidSurfaceHeightAboveWater`、`TestFluidTickOrderSequence`。
+
+### 1.13 钓鱼与投射物（2026-12-08）
+
+- 新增 `internal/server/fishing.go`：鱼竿右键抛竿生成 `minecraft:fishing_bobber`
+  投射物；浮标受重力/阻力与方块碰撞，落入水体后等待 100–599 tick（鱼饵每级
+  −100 tick），再经过 20–80 tick 靠近与 20–40 tick 咬钩窗口；再次右键收杆按
+  原版根表 quality 权重（85/10/5，宝藏受 open_water 限制）抽取战利品，
+  生成 1–6 经验并损耗鱼竿耐久。
+- 浮标复用箭矢投射物表，因此自动接入实体跟踪、Add/Remove 与位置同步；
+  断开/死亡/换维度/超过 32 格时由 Tick 清理，静默移除不播放箭矢命中音效。
+  飞行/漂浮时碰到掉落物/生物/玩家会钩住并跟随；收杆时对掉落物施加拉力、
+  对生物尝试移动、对玩家发送速度包，钩住实体时不产出钓鱼战利品。
+- 测试：`TestFishingCastAndReel`、`TestFishingBobberBiteCatchesLoot`、
+  `TestFishingBiteWindowExpires`、`TestFishingLootTableValid`、
+  `TestFishingRodBreaksAfterReel`、`TestFishingLureWaitTicks`、
+  `TestFishingBobberHooksItem`、`TestFishingBobberHooksMob`、
+  `TestFishingCategoryWeights`、`TestFishingOpenWaterVolume`。
+- 未验证/已知限制：真实客户端抛竿/收杆视觉与音效、钩住生物/玩家的完整
+  物理/客户端验证、雨量等待修正、原版逐项战利品附魔/损坏状态、鱼群靠近
+  粒子；宝藏使用 5×5×4 全水近似 open_water，未区分流动水与碰撞形状。
 
 ### 1.10 本批交付（2026-12-05）
 
@@ -1369,8 +1426,9 @@
   `TestPlantAndGrowPitcherCrop`。
 
 - [x] **西瓜/南瓜茎结果（本批）**：茎进入 age=7 后，随机选择水平方向；
-  目标为空气且下方属于 `minecraft:dirt` 标签时生成西瓜/南瓜，茎状态
-  不变。新增 `TestStemGrowsFruit`。
+  目标为空气且下方属于 `minecraft:dirt` 标签时生成西瓜/南瓜，茎替换为
+  指向果实的 `attached_*_stem`；果实被移除后恢复为 age=7 的普通茎。
+  新增 `TestStemGrowsFruit`（覆盖 attached 状态与恢复）。
 
 - [x] **可可豆种植与生长（本批）**：可可豆只能贴在水平朝向的丛林原木/
   木块侧面，按点击面设置 facing；随机刻 age<2 时 1/5 概率增长并保留
@@ -1724,9 +1782,9 @@ vancmp 参数：
       32→36，已回退；必须与候选位置/树干几何一起修正（WORLDGEN_AUDIT 10.3）。
       2026-12-07 已让树/装饰器读取 3×3 邻域，森林 8,349→8,216；(7,36)
       原木仍 32（WORLDGEN_AUDIT 10.4）。孤立单树 count=1 参考证明
-      BlobFoliage 四角都消耗 nextInt(2)（positive-only 差 17、四角差 0），
-      但四角放回完整森林会升到 8,314，说明仍需先对齐 leaf_litter 装饰器
-      随机流（10.6）；当前保留 8,216 的 positive-only 作为已知偏差。
+      BlobFoliage 顶层四角都消耗 nextInt(2)；只在 radius=1 层启用四角规则后，
+      完整森林降到 7,315、叶落降到 1,494，radius=2 层仍保留正方向角点规则，
+      继续对拍装饰器随机流。
 - [ ] 跨区块树冠冲突顺序与 region feature 合并顺序对齐原版
 - [ ] `place_on_ground`、`attached_to_leaves`、`alter_ground`、`beehive`、
       `pale_moss`、`creaking_heart` 装饰器逐项对拍
@@ -1995,7 +2053,8 @@ vancmp 参数：
 - [x] vancmp 已加入 `-halo N` 诊断开关（预生成邻区块，丢弃结果），
       用于验证边界残差是否受邻区块生成影响。
 - [ ] 森林 4×4 树方块（datapack 无结构参考 `forestclean3`，区块
-      5..8×35..38）当前 `8,216 / 1,572,864`（邻域读取修正后，历史 8,349）
+      5..8×35..38）当前 `7,315 / 1,572,864`（radius=1 四角规则后，
+      历史 8,216/8,349）
       收敛到 0；单地物 `trees_birch_and_oak_leaf_litter` 单区块
       `355 / 98,304`（2026-12-07 复跑一致）。树干原点/树型仍有差异，需继续定位 selector 分支与
       feature 执行顺序。尝试收紧 `place_on_ground` 为目标 air/vine 后
@@ -2075,8 +2134,15 @@ vancmp 参数：
 - [~] 音符盒：右键循环 note 0–24 并按当前 instrument 播放
       `block.note_block.*`；放置时按上下方方块 instrument 设置音色，红石上电沿
       播放并同步 powered；计划刻/客户端音效验证仍待。
-- [ ] 流体 `level 1/9` 高度、完整流动衰减与含水方块联动。
-- [ ] 计划刻优先级与同 tick 结算顺序。
+- [~] 流体 `level 1/9` 高度：`FlowingFluid.getHeight` 的“上方同种流体返回 1.0”
+      已用于实体水流推动（`fluidSurfaceHeight`，测试
+      `TestFluidSurfaceHeightAboveWater`）；含水方块已作为水源参与流向/推动/
+      海水判定/相邻源计数/岩浆凝固（`fluidInfoForFlow`，测试
+      `TestFluidInfoForFlowWaterlogged`/`TestWaterloggedCountsAsSource`），
+      但仍不参与流体 tick/水位重算，完整流动衰减与碰撞顶面仍未完成。
+- [~] 计划刻优先级与同 tick 结算顺序：红石已有火把/二极管优先级与稳定
+      排序；流体计划刻新增 `fluidOrder/fluidSeq` 并按调度序号稳定结算
+      （`TestFluidTickOrderSequence`）；红石/流体跨类型顺序仍待逐项对拍。
 - [x] 漏斗与实体容器（漏斗矿车/箱子矿车/箱子船）。
 - [~] 落方块：沙/红沙/砂砾/混凝土粉末/铁砧/龙蛋在放置到空中或上方方块被破坏时会转成
       `falling_block` 实体并落地/入水结算；已持久化方块/位置/速度/年龄、加入实体跟踪，
@@ -2137,14 +2203,21 @@ vancmp 参数：
       `TestSnowballOnlyDamagesBlaze`、`TestHatchEggSpawnsBabyChickens`）；
       光灵箭仍沿用普通箭实体外观，末影之眼仍是方位提示而非投掷实体。
 - [~] 潜影贝弹射物（`shulker_bullet.go`）、旋风风弹（箭矢 `WindCharge`
-      路径）已接入；末影龙火球仍未实现，弹射物视觉/追踪逐项验证待补。
+      路径）已接入；末影龙火球基础路径已接入（`dragon_fireball` 投射物、
+      环绕期向末地玩家发射、命中走现有爆炸结算），但未实现原版龙息区域云、
+      精确爆炸半径/伤害与完整客户端视觉。
 - [x] 下落方块（`falling_block`，沙/砂砾/混凝土粉末/铁砧/龙蛋）基础路径。
 - [x] 画（`painting`）与物品展示框：画放置/攻击/持久化已有测试；普通
       与发光展示框使用独立实体类型，支持旋转、内容物、攻击掉落和
       entities.json 持久化（`TestGlowItemFramePlacementAndDrop`、
       `TestItemFramePersistence`）。
-- [ ] 钓鱼浮标（`fishing_bobber`）与钓鱼战利品；烟花火箭实体已接入
-      （`fireworks.go`，含飞行寿命与爆炸粒子），鞘翅推进/爆炸细节仍待。
+- [~] 钓鱼浮标（`fishing_bobber`）与钓鱼战利品：抛竿/收杆、浮标落水、
+      100–599 tick 等待、20–80 tick 靠近与 20–40 tick 咬钩窗口、
+      鱼/垃圾/宝藏三类战利品（原版 85/10/5 quality 权重）、经验球、
+      鱼竿耐久、鱼饵/海之眷顾等级与钩住掉落物/生物/玩家已接入
+      （`fishing.go`，测试 `TestFishing*`）；尚未实现雨量等待修正、
+      鱼群靠近粒子、宝藏随机附魔与逐项损坏状态。烟花火箭实体已接入（`fireworks.go`，含飞行寿命与
+      爆炸粒子），鞘翅推进/爆炸细节仍待。
 - [~] 尖牙实体 `evoker_fangs` 已接入（5 颗等距尖牙、20 tick 预警、
       6 点伤害、玩家/生物与召唤者跳过、测试 `TestEvokerFangs`/
       `TestEvokerFangsDamageMobs`）；不祥物品生成器
@@ -2161,6 +2234,9 @@ vancmp 参数：
 - [x] `/execute if|unless block|entity|score|data` 条件已接入；`data` 支持
       `entity <目标> <路径>` 与 `block <x> <y> <z> <路径>`，完整 Brigadier
       参数类型仍待。
+- [~] `/tellraw <目标> <JSON>`：支持常用 text/translate/color/格式布尔/
+      extra/with 文本组件（`tellraw.go`，`TestTellrawCommand`）；clickEvent、
+      hoverEvent、font 等复杂组件与 `/execute run tellraw` 的引号保留仍待。
 - [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation/
       Pos/Rotation 与方块容器 `Items`/`LootTable` 基础路径已接入
       （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；任意 NBT
@@ -2975,7 +3051,7 @@ vancmp 参数：
 | 结构 | 34/34 有生成路径（`[x]` 0、`[~]` 34）；没有结构通过完整逐方块参考验收 |
 | 方块 | 1,166 个注册项/state/碰撞已覆盖；特殊行为按类别部分实现，不能称全部完成 |
 | 生物 | 基础类型覆盖较全；完整原版 AI/目标选择/生成配额/装备槽/客户端验证均未完成；0 个敌对生物达到完整逐项验证 |
-| 非生物实体 | 主要投射物/载具路径已有；投掷蛋、潜影贝弹射物、画、钓鱼浮标、烟花火箭、显示实体等仍缺失 |
+| 非生物实体 | 主要投射物/载具路径已有；钓鱼浮标基础路径已接入；末影龙火球基础路径已接入；显示实体、鱼钩/鱼群细节、龙息云等仍缺失 |
 | 维度 | 主世界/下界/末地全部 `[~]`；没有维度达到完整原版完成标准 |
 | 测试/验证 | 审计基线记录 Linux 全量/`-race`/模拟 12 客户端通过；真实客户端视觉、2 小时稳定性、100 次重连未验证 |
 | 代码标记 | 42/552 个 Go 文件仍含 TODO/未实现/暂不支持标记（非测试 29 个），需逐项甄别 |
@@ -3053,7 +3129,9 @@ vancmp 参数：
   会立即移除并掉落（`TestFloorTorchDropsWhenSupportRemoved`、
   `TestAttachedBlocksDropWithSupport`、`TestDoublePlantDropsWithSupport`、
   `TestSugarCaneLosesWater`），脚手架已有整链掉落；甘蔗已覆盖同层水源
-  移除，可可豆、藤蔓/垂滴叶、附着茎、睡莲等水生/多面附着方块仍未覆盖。
+  移除，可可豆/睡莲已按附着方向/下方方块掉落，西瓜/南瓜附着茎会随果实
+  移除恢复；藤蔓按面更新支撑（`TestVineFacesUpdateWithSupport`），
+  垂滴叶等多面附着方块仍未覆盖。
   计划刻优先级为近似实现（未逐项对拍）；比较器已读取物品展示框精确 rotation；
   阳光传感器与绊线电源已接入；
   压力板不参与漏斗/发射器读取容器。
@@ -3079,7 +3157,8 @@ vancmp 参数：
 - 摔落/速度校验仍可能放过小幅连续加速；悬停式飞行只检测上升。鞘翅已有
   启动、滑翔重力上限与摔落免疫，但完整视线/俯仰轨迹、烟花与撞墙伤害未实现；
   实体堆叠摔落减免未实现。
-- 三叉戟忠诚/引雷/穿刺已实现，激流/附魔统计/钓鱼等仍未实现；横扫之刃已实现；
+- 三叉戟忠诚/引雷/穿刺已实现，激流/附魔统计等仍未实现；钓鱼基础已接入，
+  钩生物/雨量修正等仍待；横扫之刃已实现；
   弓未建模客户端拉弓动作与移动减速；盾牌方向只按水平视线判定。
 - 下界/末地传送门为简化实现：下界回程按 16 格搜索、末地出口平台固定、
   框架部分破坏不逐块熄灭。

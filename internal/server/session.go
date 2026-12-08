@@ -180,6 +180,10 @@ type session struct {
 	// 1 秒 = 20 tick）：读循环检查/设置，Tick 线程递减。原版 ItemCooldowns
 	// 不写入玩家数据，重连会清空，因此这里也不持久化。
 	enderPearlCooldown atomic.Int32
+	// fishingBobberID 是玩家当前放出的钓鱼浮标实体 ID（0 = 未放出）。
+	// 读循环负责收杆，Tick 线程在浮标过期/玩家离开时清理；使用原子值
+	// 避免两条路径竞争。
+	fishingBobberID atomic.Int32
 	// inventory 是玩家物品栏，由会话串行访问。
 	inventory item.Inventory
 	// selectedSlot 是当前选中的快捷栏槽位（0–8）。写入由读循环进行，
