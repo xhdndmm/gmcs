@@ -44,6 +44,15 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 			ok = strings.EqualFold(name, qualifyBlockName(want))
 		}
 		return ok != negate, true, nil
+	case "dimension":
+		if len(tokens) < 3 {
+			return false, false, fmt.Errorf("用法：/execute if|unless dimension <维度>")
+		}
+		want := strings.ToLower(strings.TrimSpace(tokens[2]))
+		if !strings.Contains(want, ":") {
+			want = "minecraft:" + want
+		}
+		return (dimensionName(source.dim) == want) != negate, true, nil
 	case "entity":
 		if len(tokens) < 3 {
 			return false, false, fmt.Errorf("用法：/execute if|unless entity <目标>")
@@ -165,6 +174,12 @@ func (s *Server) parseExecuteCondition(actor *session, source commandSource, tok
 		}
 		matched, _, err := s.executeCondition(actor, source, tokens[:6], negate)
 		return matched, 6, err
+	case "dimension":
+		if len(tokens) < 3 {
+			return false, 0, fmt.Errorf("用法：/execute if|unless dimension <维度>")
+		}
+		matched, _, err := s.executeCondition(actor, source, tokens[:3], negate)
+		return matched, 3, err
 	case "entity":
 		if len(tokens) < 3 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless entity <目标>")

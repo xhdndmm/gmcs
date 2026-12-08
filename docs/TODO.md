@@ -2329,7 +2329,7 @@ vancmp 参数：
 
 - [ ] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试。
 - [ ] 列出所有“已接收但未完整解析”的 serverbound 包。
-- [x] `/execute if|unless block|entity|score|data` 条件已接入；`data` 支持
+- [x] `/execute if|unless block|entity|score|data|dimension` 条件已接入；`data` 支持
       `entity <目标> <路径>` 与 `block <x> <y> <z> <路径>`，完整 Brigadier
       参数类型仍待。
 - [~] `/tellraw <目标> <JSON>`：支持常用 text/translate/color/格式布尔/

@@ -262,6 +262,17 @@ func TestExecuteIfUnlessConditions(t *testing.T) {
 	if got := instance.testWorld().BlockAt(4, 100, 4); got != registry.BlockStateIDs["minecraft:stone"] {
 		t.Fatal("if score >= condition did not run command")
 	}
+
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if dimension overworld run setblock 10 100 10 minecraft:stone")
+	if got := instance.testWorld().BlockAt(10, 100, 10); got != registry.BlockStateIDs["minecraft:stone"] {
+		t.Fatal("if dimension overworld did not run command")
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if dimension the_nether run setblock 11 100 11 minecraft:stone")
+	if got := instance.testWorld().BlockAt(11, 100, 11); got != world.AirBlock {
+		t.Fatal("if dimension the_nether should not run in overworld")
+	}
 }
 
 // TestExecuteIfDataCondition 验证 if/unless data entity|block 路径判定。
