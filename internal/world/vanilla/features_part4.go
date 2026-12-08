@@ -812,18 +812,19 @@ func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *l
 	// 深色橡木/巨型树在主干顶部向外分叉；简单增加两层树干。
 	if width == 2 && configuration.trunkType != "minecraft:mega_jungle_trunk_placer" {
 		for offset := height - 2; offset < height; offset++ {
-			if random.nextBoolean() {
-				chunk.SetBlock(x-1, y+offset, z+random.nextIntBounded(2), configuration.trunk)
+			placeBranch := func(bx, by, bz int, place bool) {
+				if !place {
+					return
+				}
+				chunk.SetBlock(bx, by, bz, configuration.trunk)
+				if chunk.InRange(bx, by, bz) {
+					r.treeLogs = append(r.treeLogs, featurePosition{x: bx, y: by, z: bz})
+				}
 			}
-			if random.nextBoolean() {
-				chunk.SetBlock(x+width, y+offset, z+random.nextIntBounded(2), configuration.trunk)
-			}
-			if random.nextBoolean() {
-				chunk.SetBlock(x+random.nextIntBounded(2), y+offset, z-1, configuration.trunk)
-			}
-			if random.nextBoolean() {
-				chunk.SetBlock(x+random.nextIntBounded(2), y+offset, z+width, configuration.trunk)
-			}
+			placeBranch(x-1, y+offset, z+random.nextIntBounded(2), random.nextBoolean())
+			placeBranch(x+width, y+offset, z+random.nextIntBounded(2), random.nextBoolean())
+			placeBranch(x+random.nextIntBounded(2), y+offset, z-1, random.nextBoolean())
+			placeBranch(x+random.nextIntBounded(2), y+offset, z+width, random.nextBoolean())
 		}
 	}
 	leaves := make([]featurePosition, 0, 64)
@@ -874,6 +875,7 @@ func (r *Router) placeTreeBranches(chunk *GeneratedChunk, world *featureWorld, r
 			by++
 			if chunk.InRange(bx, by, bz) {
 				chunk.SetBlock(bx, by, bz, configuration.trunk)
+				r.treeLogs = append(r.treeLogs, featurePosition{x: bx, y: by, z: bz})
 			}
 		}
 		if chunk.InRange(bx, by+1, bz) {

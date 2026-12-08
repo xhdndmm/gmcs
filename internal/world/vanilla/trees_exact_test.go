@@ -68,7 +68,18 @@ func TestComplexTreePlacersProduceCanopy(t *testing.T) {
 			t.Fatalf("%s 未生成树干/树冠：logs=%d leaves=%d", name, logs, leaves)
 		}
 		// treeLogs 是本次树木的树干/树枝列表（PlaceOnGround 与 leaves distance
-		// 的上下文）。它只能包含树干方块，不能混入 setTreeDirt 的泥土。
+		// 的上下文）。它只能包含树干方块，不能混入 setTreeDirt 的泥土；
+		// 反过来，本次写入 chunk 的树干/树枝方块都应出现在 treeLogs 中，
+		// 否则 leaves distance 的 BFS 会缺少分支根。
+		trunkBlocks := 0
+		chunk.ForEachBlock(func(_, _, _ int, block SurfaceBlock) {
+			if block.Name == tree.trunk.Name {
+				trunkBlocks++
+			}
+		})
+		if trunkBlocks != len(router.treeLogs) {
+			t.Fatalf("%s 树干方块 = %d，treeLogs = %d", name, trunkBlocks, len(router.treeLogs))
+		}
 		for _, pos := range router.treeLogs {
 			if got := chunk.BlockAt(pos.x, pos.y, pos.z).Name; got != tree.trunk.Name {
 				t.Fatalf("%s treeLogs 含非树干方块 %s @ (%d,%d,%d)", name, got, pos.x, pos.y, pos.z)
