@@ -1,0 +1,269 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"testing"
+
+	"gmcs/internal/config"
+	"gmcs/internal/item"
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+// fishingTestPool 在玩家旁边挖一个 3×3 水池，返回水池中心与玩家站位。
+func fishingTestPool(t *testing.T, instance *Server) (x, y, z int) {
+	t.Helper()
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	x, z = int(spawnX)+3, int(spawnZ)+3
+	y = int(spawnY)
+	w := instance.testWorld()
+	for dx := -1; dx <= 1; dx++ {
+		for dz := -1; dz <= 1; dz++ {
+			w.SetBlock(x+dx, y, z+dz, world.AirBlock)
+			w.SetBlock(x+dx, y+1, z+dz, world.AirBlock)
+			w.SetBlock(x+dx, y+2, z+dz, world.AirBlock)
+			w.SetBlock(x+dx, y-1, z+dz, world.StoneBlock)
+		}
+	}
+	water, ok := fluidSourceState(waterBlockName)
+	if !ok {
+		t.Fatal("water source state missing")
+	}
+	w.SetBlock(x, y, z, water)
+	return x, y, z
+}
+
+// fishingTestRod 给玩家装备一根鱼竿并返回槽位。
+func fishingTestRod(t *testing.T, player *session) int {
+	t.Helper()
+	stack, err := item.FromName("minecraft:fishing_rod", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot := player.selectedHotbarSlot()
+	player.inventory.Set(slot, stack)
+	return slot
+}
+
+// TestFishingCastAndReel 验证抛竿生成 fishing_bobber 投射物、收杆移除并
+// 损耗 1 点鱼竿耐久；没有咬钩时不产出战利品。
+func TestFishingCastAndReel(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "FisherCast")
+	player := findSession(t, instance, "FisherCast")
+	x, y, z := fishingTestPool(t, instance)
+	slot := fishingTestRod(t, player)
+	player.setPlayerPosition(float64(x)+0.5, float64(y)+2, float64(z)+0.5, 0, 90)
+
+	instance.handleUseItem(player, 0)
+	instance.entityMu.Lock()
+	var bobber *arrowEntity
+	for _, a := range instance.arrows {
+		if a.Fishing {
+			bobber = a
+		}
+	}
+	instance.entityMu.Unlock()
+	if bobber == nil {
+		t.Fatal("抛竿没有生成钓鱼浮标")
+	}
+	if bobber.TypeID == 0 || bobber.OwnerID != player.entityID || !bobber.NoDrop {
+		t.Fatalf("浮标字段: type=%d owner=%d noDrop=%v", bobber.TypeID, bobber.OwnerID, bobber.NoDrop)
+	}
+	if got := player.fishingBobberID.Load(); got != bobber.ID {
+		t.Fatalf("活动浮标 = %d, want %d", got, bobber.ID)
+	}
+
+	instance.handleUseItem(player, 0)
+	instance.entityMu.Lock()
+	_, exists := instance.arrows[bobber.ID]
+	instance.entityMu.Unlock()
+	if exists {
+		t.Fatal("收杆后浮标仍存在")
+	}
+	if got := player.fishingBobberID.Load(); got != 0 {
+		t.Fatalf("收杆后活动浮标 = %d, want 0", got)
+	}
+	if rod := player.inventory.Get(slot); rod.Damage != 1 {
+		t.Fatalf("鱼竿耐久损耗 = %d, want 1", rod.Damage)
+	}
+}
+
+// TestFishingBobberBiteCatchesLoot 验证浮标落水后进入咬钩窗口，窗口内收杆
+// 产出战利品与经验并损耗耐久。
+func TestFishingBobberBiteCatchesLoot(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "FisherCatch")
+	player := findSession(t, instance, "FisherCatch")
+	x, y, z := fishingTestPool(t, instance)
+	slot := fishingTestRod(t, player)
+	player.setPlayerPosition(float64(x)+0.5, float64(y)+2, float64(z)+0.5, 0, 90)
+
+	instance.handleUseItem(player, 0)
+	for i := 0; i < 80; i++ {
+		instance.tick()
+		instance.entityMu.Lock()
+		inWater := false
+		for _, a := range instance.arrows {
+			if a.Fishing && a.FishingInWater {
+				inWater = true
+				break
+			}
+		}
+		instance.entityMu.Unlock()
+		if inWater {
+			break
+		}
+	}
+	instance.entityMu.Lock()
+	var bobber *arrowEntity
+	for _, a := range instance.arrows {
+		if a.Fishing {
+			bobber = a
+			break
+		}
+	}
+	if bobber == nil || !bobber.FishingInWater {
+		instance.entityMu.Unlock()
+		t.Fatal("浮标没有落入水中")
+	}
+	bobber.FishingWait = 1
+	instance.entityMu.Unlock()
+
+	instance.tick() // 等待归零，进入咬钩窗口
+	instance.entityMu.Lock()
+	if bobber.FishingBite != fishingBiteTicks {
+		bite := bobber.FishingBite
+		instance.entityMu.Unlock()
+		t.Fatalf("咬钩窗口 = %d, want %d", bite, fishingBiteTicks)
+	}
+	instance.entityMu.Unlock()
+
+	instance.handleUseItem(player, 0)
+	instance.entityMu.Lock()
+	_, exists := instance.arrows[bobber.ID]
+	items := len(instance.items)
+	orbs := len(instance.xpOrbs)
+	instance.entityMu.Unlock()
+	if exists {
+		t.Fatal("咬钩收杆后浮标仍存在")
+	}
+	if items == 0 {
+		t.Fatal("咬钩收杆没有生成战利品")
+	}
+	if orbs == 0 {
+		t.Fatal("咬钩收杆没有生成经验球")
+	}
+	if rod := player.inventory.Get(slot); rod.Damage != 1 {
+		t.Fatalf("鱼竿耐久损耗 = %d, want 1", rod.Damage)
+	}
+}
+
+// TestFishingBiteWindowExpires 验证咬钩窗口结束仍未收杆时不会永久保持
+// 咬钩状态，而是重新进入等待。
+func TestFishingBiteWindowExpires(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "FisherExpire")
+	player := findSession(t, instance, "FisherExpire")
+	x, y, z := fishingTestPool(t, instance)
+	fishingTestRod(t, player)
+	player.setPlayerPosition(float64(x)+0.5, float64(y)+2, float64(z)+0.5, 0, 90)
+	instance.handleUseItem(player, 0)
+
+	instance.entityMu.Lock()
+	var bobber *arrowEntity
+	for _, a := range instance.arrows {
+		if a.Fishing {
+			bobber = a
+			break
+		}
+	}
+	if bobber == nil {
+		instance.entityMu.Unlock()
+		t.Fatal("抛竿没有生成浮标")
+	}
+	bobber.X, bobber.Y, bobber.Z = float64(x)+0.5, float64(y)+0.5, float64(z)+0.5
+	bobber.FishingInWater = true
+	bobber.FishingBite = 1
+	bobber.FishingWait = 0
+	instance.entityMu.Unlock()
+
+	instance.tick()
+	instance.entityMu.Lock()
+	bite, wait := bobber.FishingBite, bobber.FishingWait
+	instance.entityMu.Unlock()
+	if bite != 0 {
+		t.Fatalf("过期后咬钩窗口 = %d, want 0", bite)
+	}
+	if wait <= 0 {
+		t.Fatalf("过期后等待时间 = %d, want > 0", wait)
+	}
+}
+
+// TestFishingLootTableValid 验证三类战利品表中的物品名都能解析为真实物品。
+func TestFishingLootTableValid(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "FisherLoot")
+	for _, table := range [][]fishingLootEntry{fishingFishLoot, fishingJunkLoot, fishingTreasureLoot} {
+		for _, entry := range table {
+			if _, err := item.FromName(entry.name, 1); err != nil {
+				t.Fatalf("战利品 %q 不是有效物品: %v", entry.name, err)
+			}
+		}
+	}
+	for i := 0; i < 200; i++ {
+		if stack := instance.rollFishingLoot(int32(i % 4)); stack.IsEmpty() {
+			t.Fatal("钓鱼战利品抽取返回空堆栈")
+		}
+	}
+}
+
+// TestFishingRodBreaksAfterReel 验证鱼竿在最后 1 点耐久被消耗后从槽位移除。
+func TestFishingRodBreaksAfterReel(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "FisherBreak")
+	player := findSession(t, instance, "FisherBreak")
+	x, y, z := fishingTestPool(t, instance)
+	slot := fishingTestRod(t, player)
+	maxDamage, ok := registry.MaxDamage(player.inventory.Get(slot).ItemID)
+	if !ok {
+		t.Fatal("鱼竿没有最大耐久")
+	}
+	rod := player.inventory.Get(slot)
+	rod.Damage = maxDamage - 1
+	player.inventory.Set(slot, rod)
+	player.setPlayerPosition(float64(x)+0.5, float64(y)+2, float64(z)+0.5, 0, 90)
+
+	instance.handleUseItem(player, 0)
+	instance.handleUseItem(player, 0)
+	if got := player.inventory.Get(slot); !got.IsEmpty() {
+		t.Fatalf("最后一点耐久消耗后鱼竿仍存在: %+v", got)
+	}
+}
+
+// TestFishingLureWaitTicks 验证鱼饵每级减少 100 tick 且等待时间有下限。
+func TestFishingLureWaitTicks(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "FisherLure")
+	for i := 0; i < 100; i++ {
+		wait := instance.fishingWaitTicks(3)
+		if wait < 20 || wait > 299 {
+			t.Fatalf("鱼饵 III 等待 = %d, want 20..299", wait)
+		}
+	}
+}

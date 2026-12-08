@@ -108,6 +108,9 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 		player.crossbowItemID = stack.ItemID
 		player.crossbowStart = time.Now()
 		return
+	case "minecraft:fishing_rod":
+		s.useFishingRod(player, slot, stack)
+		return
 	case "minecraft:trident":
 		player.tridentCharging = true
 		player.tridentSlot = slot

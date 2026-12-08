@@ -75,6 +75,8 @@ type enchantIDs struct {
 	channeling           int32
 	impaling             int32
 	riptide              int32
+	luckOfTheSea         int32
+	lure                 int32
 }
 
 // enchants 返回附魔 ID 表；缺失条目返回 -1（调用方按“无此附魔”处理）。
@@ -119,6 +121,8 @@ var enchants = sync.OnceValue(func() enchantIDs {
 		channeling:           lookup("minecraft:channeling"),
 		impaling:             lookup("minecraft:impaling"),
 		riptide:              lookup("minecraft:riptide"),
+		luckOfTheSea:         lookup("minecraft:luck_of_the_sea"),
+		lure:                 lookup("minecraft:lure"),
 	}
 })
 
