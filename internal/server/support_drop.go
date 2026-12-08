@@ -71,12 +71,13 @@ var supportedPlants = map[string]bool{
 	"minecraft:rose_bush":          true,
 	"minecraft:peony":              true,
 	"minecraft:pitcher_plant":      true,
+	"minecraft:lily_pad":           true,
 }
 
 // dropUnsupportedAttachedBlocks 在方块被移除后检查六个相邻格：
 // 火把、梯子、拉杆/按钮、告示牌、铁轨、压力板等依附方块失去支撑时
 // 立即移除并掉落自身（原版 canSurvive/neighborChanged 的常见路径）。
-// 作物、花、蘑菇、可可豆、脚手架等仍有专门逻辑或尚未覆盖，见 docs/TODO.md。
+// 作物、花、蘑菇、可可豆、睡莲、脚手架等见 docs/TODO.md 的覆盖说明。
 func (s *Server) dropUnsupportedAttachedBlocks(dim world.Dimension, x, y, z int) {
 	w := s.worldFor(dim)
 	if w == nil {
@@ -134,6 +135,14 @@ func attachedSupportOffset(state uint16, name string) (int, int, int, bool) {
 		return facingOffset(facing, false)
 	case "minecraft:lever":
 		return faceAttachedSupportOffset(state, name)
+	case "minecraft:cocoa":
+		// 可可豆状态按 age×facing 排列，facing 指向所依附的原木。
+		r, ok := registry.BlockStateRangeOf(state)
+		if !ok {
+			return 0, 0, 0, false
+		}
+		facing := [4]string{"north", "south", "west", "east"}[(state-r.Start)%4]
+		return facingOffset(facing, false)
 	}
 	if strings.HasSuffix(name, "_button") {
 		return faceAttachedSupportOffset(state, name)

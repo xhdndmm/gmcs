@@ -101,6 +101,8 @@ func TestAttachedBlocksDropWithSupport(t *testing.T) {
 		{"sugar_cane", registry.BlockStateIDs["minecraft:sugar_cane"], [3]int{0, 1, 0}},
 		{"cactus", registry.BlockStateIDs["minecraft:cactus"], [3]int{0, 1, 0}},
 		{"nether_wart", registry.BlockStateIDs["minecraft:nether_wart"], [3]int{0, 1, 0}},
+		{"lily_pad", registry.BlockStateIDs["minecraft:lily_pad"], [3]int{0, 1, 0}},
+		{"cocoa", cocoaFacingWestState(t), [3]int{1, 0, 0}},
 	}
 	for i, tc := range cases {
 		x := baseX + i*3
@@ -200,4 +202,18 @@ func TestSugarCaneKeepsOtherWater(t *testing.T) {
 	if got := w.BlockAt(x, y+1, z); got != cane {
 		t.Fatalf("仍有东侧水源时误删甘蔗: %d", got)
 	}
+}
+
+// cocoaFacingWestState 返回 age=0、facing=west 的可可豆状态（状态布局 age×facing）。
+func cocoaFacingWestState(t *testing.T) uint16 {
+	t.Helper()
+	state, ok := registry.BlockStateIDs[cocoaBlockName]
+	if !ok {
+		t.Fatal("缺少可可豆方块")
+	}
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || r.End-r.Start != 11 {
+		t.Fatalf("可可豆状态区间异常: %+v", r)
+	}
+	return r.Start + 2
 }
