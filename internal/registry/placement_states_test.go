@@ -48,3 +48,27 @@ func TestBlockStateWaterloggedKnownStates(t *testing.T) {
 		}
 	}
 }
+
+// TestWaterloggedPairsCoverAllWetStates 校验每个 waterlogged=true 状态都有
+// 对应的 dry 状态，且反向映射也成立。
+func TestWaterloggedPairsCoverAllWetStates(t *testing.T) {
+	pairs := 0
+	for id := 0; id < BlockWaterloggedStateCount; id++ {
+		state := uint16(id)
+		if !BlockStateWaterlogged(state) {
+			continue
+		}
+		dry, ok := BlockStateWaterloggedPair(state)
+		if !ok || BlockStateWaterlogged(dry) {
+			t.Fatalf("wet state %d 缺少 dry 配对", state)
+		}
+		back, ok := BlockStateWaterloggedPair(dry)
+		if !ok || back != state {
+			t.Fatalf("dry state %d 反向配对 = %d, %v; want %d", dry, back, ok, state)
+		}
+		pairs++
+	}
+	if pairs < 10000 {
+		t.Fatalf("waterlogged 配对数 = %d，低于预期", pairs)
+	}
+}
