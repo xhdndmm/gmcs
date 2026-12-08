@@ -51,7 +51,7 @@ var commands = []commandSpec{
 	{Name: "spawn"},
 	{Name: "spawnpoint", ArgName: "[player] [x y z]", Level: 2, Node: "gmcs.command.spawnpoint"},
 	{Name: "setworldspawn", ArgName: "[x y z]", Level: 2, Node: "gmcs.command.setworldspawn"},
-	{Name: "playsound", ArgName: "sound [target] [volume] [pitch]", Level: 2, Node: "gmcs.command.playsound"},
+	{Name: "playsound", ArgName: "sound [source] [targets] [x y z] [volume] [pitch] [min_volume]", Level: 2, Node: "gmcs.command.playsound"},
 	{Name: "stopsound", ArgName: "targets [source] [sound]", Level: 2, Node: "gmcs.command.stopsound"},
 	{Name: "seed", Level: 2, Node: "gmcs.command.seed"},
 	{Name: "say", ArgName: "message", Level: 2, Node: "gmcs.command.say"},
@@ -313,7 +313,7 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 	case "setworldspawn":
 		s.executeSetWorldSpawnCommand(player, source, fields[1:])
 	case "playsound":
-		s.executePlaySoundCommand(player, fields[1:])
+		s.handlePlaySoundCommand(player, source, argument)
 	case "stopsound":
 		s.handleStopSoundCommand(player, source, argument)
 	case "gamemode":

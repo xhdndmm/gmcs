@@ -283,6 +283,10 @@
   `TestBossBarCommandListAndGet`/`TestBossBarCommandStatePersists`。自定义条
   持久化到 gmcs 的 `command_state.json`（非官方 level.dat），重启后保留；
   与原版 level.dat 的自定义条不互通。
+- `/playsound` 扩展为官方参数顺序：`sound [source] [targets] [x y z] [volume] [pitch] [min_volume]`；
+  复用 `soundSourceByName` 与 `parseCommandPositionFrom`，新增
+  `TestPlaySoundSourcePosition`。`min_volume` 因 1.21.11 Sound Effect 包没有该字段
+  只解析校验，不声称线上对齐。
 - 新增 `/particle` 的无参数粒子子集（62 种，ID 来自 1.21.11
   `reports/registries.json`），新增 `EncodeLevelParticles`（0x2E，字段顺序按
   官方 `ClientboundLevelParticlesPacket`）；支持坐标/`~`/`^`、delta、speed、

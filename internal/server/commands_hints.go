@@ -59,6 +59,12 @@ func commandArguments(name string) []protocol.CommandArg {
 		return []protocol.CommandArg{arg("pos", protocol.BlockPosParser, false,
 			arg("block", protocol.BlockStateParser, true,
 				lit("replace", true), lit("keep", true), lit("destroy", true)))}
+	case "playsound":
+		return []protocol.CommandArg{str("sound", false,
+			str("source", false,
+				entity(false, false,
+					arg("pos", protocol.Vec3Parser, false,
+						str("volume", true, str("pitch", true, str("min_volume", true)))))))}
 	case "stopsound":
 		return []protocol.CommandArg{entity(false, false, str("source", true, str("sound", true)))}
 	case "title":
