@@ -32,6 +32,13 @@ func TestEffectCommand(t *testing.T) {
 	if !target.hasEffect(speed) {
 		t.Fatal("effect give 未施加效果")
 	}
+	instance.handleCommand(admin, "/effect give Tester minecraft:speed 60 0 true")
+	target.stateMu.Lock()
+	hidden := !target.effects[speed].visible
+	target.stateMu.Unlock()
+	if !hidden {
+		t.Fatal("effect give hideParticles=true 仍显示粒子")
+	}
 	instance.handleCommand(admin, "/effect clear Tester")
 	if target.hasEffect(speed) {
 		t.Fatal("effect clear 未移除效果")

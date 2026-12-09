@@ -17,8 +17,8 @@ import (
 // @p/@a/@r/@s 目标选择器（多个目标会逐个应用）。
 func (s *Server) handleEffectCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(strings.ToLower(argument))
-	if len(fields) < 2 || len(fields) > 5 {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give <玩家> <效果> [秒] [等级] | /effect clear <玩家> [效果]"))
+	if len(fields) < 2 || len(fields) > 6 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give <玩家> <效果> [秒] [等级] [隐藏粒子] | /effect clear <玩家> [效果]"))
 		return
 	}
 	targets, err := s.resolveCommandTargetsFrom(player, source, fields[1])
@@ -59,7 +59,7 @@ func (s *Server) handleEffectCommand(player *session, source commandSource, argu
 			seconds = parsed
 		}
 		amplifier := int32(0)
-		if len(fields) == 5 {
+		if len(fields) >= 5 {
 			parsed, parseErr := strconv.ParseInt(fields[4], 10, 32)
 			if parseErr != nil || parsed < 0 || parsed > 255 {
 				player.tryWrite(protocol.EncodeSystemChat("等级无效（0–255）。"))
@@ -67,13 +67,22 @@ func (s *Server) handleEffectCommand(player *session, source commandSource, argu
 			}
 			amplifier = int32(parsed)
 		}
+		hideParticles := false
+		if len(fields) == 6 {
+			parsed, parseErr := strconv.ParseBool(fields[5])
+			if parseErr != nil {
+				player.tryWrite(protocol.EncodeSystemChat("隐藏粒子必须是 true/false。"))
+				return
+			}
+			hideParticles = parsed
+		}
 		for _, target := range targets {
-			if packet := target.applyEffect(effectID, int32(seconds*20), amplifier, false); packet != nil {
+			if packet := target.applyEffectWithVisibility(effectID, int32(seconds*20), amplifier, false, !hideParticles); packet != nil {
 				target.tryWrite(packet)
 			}
 			health, food, saturation := target.healthStatus()
 			target.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已给予 %s 效果 %s（%d 秒，等级 %d）", target.name, effectName, seconds, amplifier)))
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已给予 %s 效果 %s（%d 秒，等级 %d，隐藏粒子=%t）", target.name, effectName, seconds, amplifier, hideParticles)))
 		}
 	case "clear":
 		for _, target := range targets {

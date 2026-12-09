@@ -84,10 +84,15 @@ func effectPacket(entityID, effectID int32, effect mobEffectInstance) []byte {
 	return protocol.EncodeUpdateMobEffect(entityID, effectID, effect.amplifier, effect.duration, flags)
 }
 
-// applyEffect 添加/合并一个持续效果，返回需要发送的 Update Mob Effect 包。
-// 相同效果按原版 MobEffectInstance.update：取较高等级；等级相同时延长到较长
-// 持续时间。instant 效果由调用方先结算，不进入持续效果数组。
+// applyEffect 添加/合并一个持续效果，默认显示粒子与图标。
 func (s *session) applyEffect(id, duration, amplifier int32, ambient bool) []byte {
+	return s.applyEffectWithVisibility(id, duration, amplifier, ambient, true)
+}
+
+// applyEffectWithVisibility 与 applyEffect 相同，但可隐藏粒子（/effect ...
+// hideParticles=true）。showIcon 保持 true，对应原版 MobEffectInstance 的
+// 两个独立 flags。
+func (s *session) applyEffectWithVisibility(id, duration, amplifier int32, ambient, visible bool) []byte {
 	if id < 0 || id >= mobEffectCount || duration <= 0 {
 		return nil
 	}
@@ -109,14 +114,14 @@ func (s *session) applyEffect(id, duration, amplifier int32, ambient bool) []byt
 			effect.nextTick = effectWitherInterval >> max(effect.amplifier, 0)
 		}
 		effect.ambient = effect.ambient || ambient
-		effect.visible = true
+		effect.visible = visible
 		effect.showIcon = true
 		s.applyAbsorptionLocked(id, amplifier)
 		packet := effectPacket(s.entityID, id, *effect)
 		s.stateMu.Unlock()
 		return packet
 	}
-	*effect = mobEffectInstance{active: true, duration: duration, amplifier: amplifier, ambient: ambient, visible: true, showIcon: true}
+	*effect = mobEffectInstance{active: true, duration: duration, amplifier: amplifier, ambient: ambient, visible: visible, showIcon: true}
 	s.applyAbsorptionLocked(id, amplifier)
 	switch id {
 	case registry.MobEffectRegeneration:
