@@ -63,6 +63,8 @@ var commands = []commandSpec{
 	{Name: "msg", ArgName: "target message"},
 	{Name: "tell", ArgName: "target message"},
 	{Name: "w", ArgName: "target message"},
+	{Name: "teammsg", ArgName: "message", Node: "gmcs.command.teammsg"},
+	{Name: "tm", ArgName: "message", Node: "gmcs.command.teammsg"},
 	{Name: "gamemode", ArgName: "mode [player]", Level: 2, Node: "gmcs.command.gamemode"},
 	{Name: "setblock", ArgName: "block", Level: 2, Node: "gmcs.command.setblock"},
 	{Name: "fill", ArgName: "region", Level: 2, Node: "gmcs.command.fill"},
@@ -318,6 +320,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		slog.Info("server say", "name", player.name, "message", message)
 	case "me":
 		s.executeMeCommand(player, strings.TrimSpace(argument))
+	case "teammsg", "tm":
+		s.handleTeamMsgCommand(player, argument)
 	case "msg", "tell", "w":
 		if len(fields) < 3 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/msg <玩家> <消息>"))

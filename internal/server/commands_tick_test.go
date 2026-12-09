@@ -14,8 +14,15 @@ func TestTickCommandFreezeAndQuery(t *testing.T) {
 	instance, player, buf := newBossBarCommandTest(t)
 	instance.tickInterval = 5 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go instance.tickLoop(ctx)
+	done := make(chan struct{})
+	go func() {
+		instance.tickLoop(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
 	time.Sleep(40 * time.Millisecond)
 	instance.handleCommand(player, "/tick freeze")
 	before := instance.metrics.ticks.Load()

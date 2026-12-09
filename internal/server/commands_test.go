@@ -196,16 +196,16 @@ func TestNodePermissions(t *testing.T) {
 		}
 		return strings.Join(list, ",")
 	}
-	if got := names(&session{name: "Alice"}); got != "help,list,spawn,me,msg,tell,w,gamemode" {
+	if got := names(&session{name: "Alice"}); got != "help,list,spawn,me,msg,tell,w,teammsg,tm,gamemode" {
 		t.Fatalf("Alice commands = %q", got)
 	}
-	if got := names(&session{name: "Bob"}); got != "help,list,spawn,spawnpoint,setworldspawn,playsound,stopsound,seed,say,tellraw,title,bossbar,particle,me,msg,tell,w,gamemode,setblock,fill,clone,summon,effect,enchant,tp,give,time,weather,difficulty,worldborder,gamerule,xp,experience,clear,kick,kill,damage,ride,tick,dimension,execute,data,locate,tag,scoreboard,team,whitelist,save-all,stop,save-off,save-on,ban,pardon,banlist,op,deop" {
+	if got := names(&session{name: "Bob"}); got != "help,list,spawn,spawnpoint,setworldspawn,playsound,stopsound,seed,say,tellraw,title,bossbar,particle,me,msg,tell,w,teammsg,tm,gamemode,setblock,fill,clone,summon,effect,enchant,tp,give,time,weather,difficulty,worldborder,gamerule,xp,experience,clear,kick,kill,damage,ride,tick,dimension,execute,data,locate,tag,scoreboard,team,whitelist,save-all,stop,save-off,save-on,ban,pardon,banlist,op,deop" {
 		t.Fatalf("Bob commands = %q", got)
 	}
-	if got := names(&session{name: "Guest"}); got != "help,list,spawn,me,msg,tell,w" {
+	if got := names(&session{name: "Guest"}); got != "help,list,spawn,me,msg,tell,w,teammsg,tm" {
 		t.Fatalf("Guest commands = %q", got)
 	}
-	if got := names(&session{name: "alice"}); got != "help,list,spawn,me,msg,tell,w,gamemode" {
+	if got := names(&session{name: "alice"}); got != "help,list,spawn,me,msg,tell,w,teammsg,tm,gamemode" {
 		t.Fatalf("alice commands = %q", got)
 	}
 
@@ -261,16 +261,16 @@ func TestOpLevels(t *testing.T) {
 		return names
 	}
 	join := strings.Join
-	if got := join(commandNames("Guest"), ","); got != "help,list,spawn,me,msg,tell,w" {
+	if got := join(commandNames("Guest"), ","); got != "help,list,spawn,me,msg,tell,w,teammsg,tm" {
 		t.Fatalf("level 0 commands = %q", got)
 	}
-	if got := join(commandNames("Frank"), ","); got != "help,list,spawn,me,msg,tell,w" {
+	if got := join(commandNames("Frank"), ","); got != "help,list,spawn,me,msg,tell,w,teammsg,tm" {
 		t.Fatalf("level 1 commands = %q", got)
 	}
-	if got := join(commandNames("Bob"), ","); got != "help,list,spawn,spawnpoint,setworldspawn,playsound,stopsound,seed,say,tellraw,title,bossbar,particle,me,msg,tell,w,gamemode,setblock,fill,clone,summon,effect,enchant,tp,give,time,weather,difficulty,worldborder,gamerule,xp,experience,clear,damage,ride,execute,data,locate,tag,scoreboard,team" {
+	if got := join(commandNames("Bob"), ","); got != "help,list,spawn,spawnpoint,setworldspawn,playsound,stopsound,seed,say,tellraw,title,bossbar,particle,me,msg,tell,w,teammsg,tm,gamemode,setblock,fill,clone,summon,effect,enchant,tp,give,time,weather,difficulty,worldborder,gamerule,xp,experience,clear,damage,ride,execute,data,locate,tag,scoreboard,team" {
 		t.Fatalf("level 2 commands = %q", got)
 	}
-	if got := join(commandNames("Carol"), ","); got != "help,list,spawn,spawnpoint,setworldspawn,playsound,stopsound,seed,say,tellraw,title,bossbar,particle,me,msg,tell,w,gamemode,setblock,fill,clone,summon,effect,enchant,tp,give,time,weather,difficulty,worldborder,gamerule,xp,experience,clear,kick,kill,damage,ride,tick,dimension,execute,data,locate,tag,scoreboard,team,whitelist,save-all,ban,pardon,banlist,op,deop" {
+	if got := join(commandNames("Carol"), ","); got != "help,list,spawn,spawnpoint,setworldspawn,playsound,stopsound,seed,say,tellraw,title,bossbar,particle,me,msg,tell,w,teammsg,tm,gamemode,setblock,fill,clone,summon,effect,enchant,tp,give,time,weather,difficulty,worldborder,gamerule,xp,experience,clear,kick,kill,damage,ride,tick,dimension,execute,data,locate,tag,scoreboard,team,whitelist,save-all,ban,pardon,banlist,op,deop" {
 		t.Fatalf("level 3 commands = %q", got)
 	}
 }

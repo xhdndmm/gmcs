@@ -115,6 +115,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/say <消息>` | 向所有玩家广播消息；支持 `"带 空格 的消息"` 引号与 `\` 转义（需要权限等级 2） |
 | `/me <动作>` | 以 emote 聊天样式向所有玩家广播 `* 玩家 动作`；未签名服务器消息 |
 | `/msg <玩家> <消息>` / `/tell` / `/w` | 私聊：目标收到 incoming 样式，发送者收到 outgoing 样式；玩家名大小写不敏感 |
+| `/teammsg <消息>` / `/tm <消息>` | 只向同队在线玩家发送聊天（等级 0） |
 | `/tellraw <目标> <JSON>` | 向目标发送富文本组件（text/translate/color/格式/extra/font）；支持 `click_event` 常见动作与 `hover_event` show_text/show_item |
 | `/title <目标> title|subtitle|actionbar <JSON> / times ... / clear|reset` | 发送标题、副标题、动作栏、淡入淡出时间或清除标题（等级 2） |
 | `/bossbar add|remove|list|get|set ...` | 创建/删除/查询/修改自定义 Boss 条；支持名称组件、颜色、样式、值、最大值、可见性与玩家列表（等级 2） |
