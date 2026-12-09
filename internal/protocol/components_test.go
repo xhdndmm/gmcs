@@ -17,6 +17,7 @@ func TestParseSetCreativeSlotWithBannerPatterns(t *testing.T) {
 	packet = AppendVarInt(packet, 1) // count
 	packet = AppendVarInt(packet, itemID)
 	packet = AppendVarInt(packet, 2) // added components
+	packet = AppendVarInt(packet, 0) // removed components
 	// banner_patterns：1 层，creeper(ID 4 → Holder 5)，红色(14)
 	packet = AppendVarInt(packet, componentBannerPatterns)
 	packet = AppendVarInt(packet, 1)
@@ -25,7 +26,6 @@ func TestParseSetCreativeSlotWithBannerPatterns(t *testing.T) {
 	// base_color：白色(0)
 	packet = AppendVarInt(packet, componentBaseColor)
 	packet = AppendVarInt(packet, 0)
-	packet = AppendVarInt(packet, 0) // removed
 
 	slot, err := ParseSetCreativeSlot(packet)
 	if err != nil {
@@ -132,15 +132,15 @@ func TestParseSetCreativeSlotWithContainerComponent(t *testing.T) {
 	packet = AppendVarInt(packet, 1)
 	packet = AppendVarInt(packet, shulkerID)
 	packet = AppendVarInt(packet, 1) // one outer component
+	packet = AppendVarInt(packet, 0) // outer removed components
 	packet = AppendVarInt(packet, componentContainer)
 	packet = AppendVarInt(packet, 1) // one contained item
 	packet = AppendVarInt(packet, 1) // nested stack count
 	packet = AppendVarInt(packet, stoneID)
-	packet = AppendVarInt(packet, 1) // nested damage component
+	packet = AppendVarInt(packet, 1) // nested added components
+	packet = AppendVarInt(packet, 0) // nested removed components
 	packet = AppendVarInt(packet, 3) // damage component ID
 	packet = AppendVarInt(packet, 5)
-	packet = AppendVarInt(packet, 0) // nested removed components
-	packet = AppendVarInt(packet, 0) // outer removed components
 
 	slot, err := ParseSetCreativeSlot(packet)
 	if err != nil {

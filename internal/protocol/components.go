@@ -215,6 +215,13 @@ func skipItemStackPayload(packet []byte, offset int) (int, error) {
 	if added < 0 || added > maxComponentListSize {
 		return offset, fmt.Errorf("invalid nested component count %d", added)
 	}
+	removed, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil {
+		return offset, err
+	}
+	if removed < 0 || removed > maxComponentListSize {
+		return offset, fmt.Errorf("invalid removed component count %d", removed)
+	}
 	for i := int32(0); i < added; i++ {
 		id, next, err := decodeVarIntAt(packet, offset)
 		if err != nil {
@@ -225,13 +232,6 @@ func skipItemStackPayload(packet []byte, offset int) (int, error) {
 		if err != nil {
 			return offset, err
 		}
-	}
-	removed, offset, err := decodeVarIntAt(packet, offset)
-	if err != nil {
-		return offset, err
-	}
-	if removed < 0 || removed > maxComponentListSize {
-		return offset, fmt.Errorf("invalid removed component count %d", removed)
 	}
 	for i := int32(0); i < removed; i++ {
 		if _, offset, err = decodeVarIntAt(packet, offset); err != nil {

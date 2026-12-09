@@ -766,6 +766,15 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 	if added < 0 || added > maxComponentListSize {
 		return result, fmt.Errorf("invalid creative slot component count %d", added)
 	}
+	// 1.21.11 的 DataComponentPatch 顺序为：添加数量、移除数量、添加的组件、
+	// 移除的组件 ID。仓库的 item.Stack.AppendSlot 与官方抓包负载均按该顺序。
+	removed, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil {
+		return result, err
+	}
+	if removed != 0 {
+		return result, errUnsupportedComponents
+	}
 	for i := int32(0); i < added; i++ {
 		componentID, next, err := decodeVarIntAt(packet, offset)
 		if err != nil {
@@ -791,13 +800,6 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 			}
 			result.PotionID = potionID
 		}
-	}
-	removed, _, err := decodeVarIntAt(packet, offset)
-	if err != nil {
-		return result, err
-	}
-	if removed != 0 {
-		return result, errUnsupportedComponents
 	}
 	return result, nil
 }

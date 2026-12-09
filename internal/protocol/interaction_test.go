@@ -196,6 +196,7 @@ func TestParseSetCreativeSlot(t *testing.T) {
 	withComponents = AppendVarInt(withComponents, 1) // item ID
 	withComponents = AppendVarInt(withComponents, 1) // added components
 	withComponents = AppendVarInt(withComponents, 0) // removed components
+	withComponents = AppendVarInt(withComponents, 0) // unsupported component ID
 	if _, err := ParseSetCreativeSlot(withComponents); !errors.Is(err, errUnsupportedComponents) {
 		t.Fatalf("err = %v, want errUnsupportedComponents", err)
 	}
@@ -206,11 +207,11 @@ func TestParseSetCreativeSlot(t *testing.T) {
 	withPotion = AppendVarInt(withPotion, 1) // count
 	withPotion = AppendVarInt(withPotion, 1) // item ID（测试值）
 	withPotion = AppendVarInt(withPotion, 1) // added components
+	withPotion = AppendVarInt(withPotion, 0) // removed components
 	withPotion = AppendVarInt(withPotion, potionContentsComponentID)
 	withPotion = append(withPotion, 1)        // optional(potion) 存在
 	withPotion = AppendVarInt(withPotion, 31) // regeneration 的裸 ID
 	withPotion = append(withPotion, 0, 0, 0)  // color/effects/name 均为空
-	withPotion = AppendVarInt(withPotion, 0)  // removed components
 	parsed, err = ParseSetCreativeSlot(withPotion)
 	if err != nil || parsed.PotionID != 32 {
 		t.Fatalf("药水解析 = %+v (err=%v), want PotionID=32", parsed, err)
