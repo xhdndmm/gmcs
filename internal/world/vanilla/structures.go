@@ -421,7 +421,11 @@ func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource, ski
 						adaptStructureTerrain(chunk, piece)
 					}
 					random := newLegacyRandom(r.seed + int64(piece.origin[0])*31 + int64(piece.origin[1])*17 + int64(piece.origin[2])*13)
-					placeTemplate(chunk, piece.template, piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
+					if featureWorld == nil {
+						featureWorld = r.newFeatureWorld(chunk)
+					}
+					placeTemplateWithWorld(chunk, featureWorld, piece.template,
+						piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
 				}
 			}
 		}

@@ -53,7 +53,7 @@
   - 远区 forceload 边界：`1,239 / 1,572,864`（未解释清楚，不计入完成）
   - 森林 4×4 树方块：`7,400 / 1,572,864`（fancy oak 随机流修正后；
     历史 8,067/7,315）
-  - 村庄 16 区块：`3,493 / 1,572,864`（2026-12-09 复跑）
+  - 村庄 16 区块：`3,221 / 1,572,864`（2026-12-09 复跑）
 
 > 以上只要仍有非零残差，就不能把对应群系/地物/结构标记为完成。
 
@@ -1909,7 +1909,7 @@ vancmp 参数：
 | 远区内部基础地形 | 0 | 保持 0 |
 | 远区 forceload 边界 | 1,239 / 1,572,864 | 0 或解释清楚 |
 | 森林 4×4 树方块 | 8,067 / 1,572,864 | 0 |
-| 村庄 16 区块 | 3,493 / 1,572,864 | 0 |
+| 村庄 16 区块 | 3,221 / 1,572,864 | 0 |
 | Linux 全量/race | `ead950b`：`go test ./...` 通过；`go test -race ./...` 通过（server 1082.7s、vanilla 644.5s） | 后续没有指令不再跑全量 |
 | 三维度压测 | `e728b19`：12 客户端 30s，4,848 ChunkData ≈161.6/s，峰值 RSS 406.7 MiB | >8/s、<500 MiB |
 
@@ -2075,7 +2075,7 @@ vancmp 参数：
 
 ##### P1-2 结构、jigsaw 与地形适配
 
-当前参考：村庄 16 区块 **3,493 / 1,572,864**（2026-12-06，4×4 参考区域）。
+当前参考：村庄 16 区块 **3,221 / 1,572,864**（2026-12-06，4×4 参考区域）。
 官方 bell `(-2172, 73, 1170)`，修正后 gmcs 也是 `(-2172, 73, 1170)`。
 
 - [x] 修正村庄起点模板选择与旋转：结构随机流按结构集网格单元播种，
@@ -3407,7 +3407,7 @@ vancmp 参数：
   这些不能标记为完成。
   阶段 5 尚未完全对齐：森林 4×4 树方块 2026-12-09 复跑
   **7,400 / 1,572,864**（fancy oak 随机流修正后），村庄 16 区块当前
-  **3,493 / 1,572,864**，远区 forceload 边界
+  **3,221 / 1,572,864**，远区 forceload 边界
   **1,239 / 1,572,864**。这些数字不能标记为完成。
 - 文档历史中的森林 4 区块窗口 **5,394 / 393,216** 来自已删除的旧参考，
   当前不再引用。
@@ -3513,6 +3513,9 @@ vancmp 参数：
 - [x] Align Beardifier rigid/junction boxes, strict bounds, and squared kernels.
 - [x] Execute structure feature_pool_element with the structure random stream.
 - [x] Align RandomPatch, state-provider, and BlockPile random consumption.
-- [~] Village 16 chunks: 3,493 / 1,572,864; not complete.
+- [~] Village 16 chunks: 3,221 / 1,572,864; not complete.
 - [ ] Align adjusted template material and add cross-chunk FeaturePool region
   results before expecting zero residual.
+
+- [x] Defer rule processors to world placement and honor location_predicate.
+- [~] Village 16 chunks: 3,221 / 1,572,864; still non-zero.

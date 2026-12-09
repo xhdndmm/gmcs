@@ -5,7 +5,7 @@
 参考世界位于 `C:\Users\ziyua\tmp-mcref\server`。旧数字只作为历史对照。
 
 > **2026-12-09 当前值（canonical）**：主世界 8×8 完整 **26,369**；下界 8×8
-> 完整 **399,359**；森林 4×4 **7,400**；村庄 16 区块 **3,493**；
+> 完整 **399,359**；森林 4×4 **7,400**；村庄 16 区块 **3,221**；
 > 远区边界 **1,239**；末地 8×8 完整 **0**。除森林和村庄外
 > 语义修正外，其余为 12-07 记录，未在 12-08 复跑。下文 §1–§15 是历史
 > 记录；§10–§13 曾出现重复编号，已把后一组改为 §16–§21，引用时以标题为准。
@@ -1033,7 +1033,7 @@ HEAD^：  526.7 ms/op  90.4 MB/op  381,975 allocs/op
 
 ### 22.6 2026-12-09 Village Jigsaw, Beardifier, and FeaturePool
 
-The 16-chunk village comparison is now 3,493 / 1,572,864, down from the
+The 16-chunk village comparison is now 3,221 / 1,572,864, down from the
 previous 3,536 baseline.
 
 Confirmed in this pass:
@@ -1062,3 +1062,18 @@ Run:
     vancmp -mca villageclean2/world/region/r.-5.2.mca -seed 4321 -limit 100 \
       -cx-min -136 -cx-max -133 -cz-min 73 -cz-max 76 \
       -features=false -carvers=false -ore-veins=false -structures=true
+
+### 22.7 2026-12-09 Deferred Rule Processors
+
+Village 16-chunk residual is now 3,221 / 1,572,864.
+
+The previous rule processor implementation applied input predicates only
+and ignored location_predicate. This unconditionally converted street
+dirt_path blocks to planks/water. Rule processors are now deferred until
+template placement, use Mth.getSeed(worldPos) per block, and inspect the
+world before replacement.
+
+Regression: TestStreetProcessorUsesLocationPredicate.
+
+Remaining non-zero material is still being investigated, especially buried
+street layers and terrain-adjusted dirt/grass distribution.

@@ -24,13 +24,19 @@ type processorDefinition struct {
 }
 
 type processorRule struct {
-	InputType   string
-	Block       string
-	Tag         string
-	Properties  map[string]string
-	Probability float32
-	Output      *SurfaceBlock
-	OutputAir   bool
+	InputType           string
+	Block               string
+	Tag                 string
+	Properties          map[string]string
+	Probability         float32
+	LocationType        string
+	LocationBlock       string
+	LocationTag         string
+	LocationProperties  map[string]string
+	LocationProbability float32
+	Output              *SurfaceBlock
+	OutputAir           bool
+	Limit               int
 }
 
 // encodedProcessor 是一个 processor_list 条目的 JSON 结构。Delegate/Limit 供
@@ -54,6 +60,13 @@ type encodedRule struct {
 		Properties    map[string]string `json:"properties"`
 		Probability   float32           `json:"probability"`
 	} `json:"input_predicate"`
+	LocationPredicate struct {
+		PredicateType string            `json:"predicate_type"`
+		Block         string            `json:"block"`
+		Tag           string            `json:"tag"`
+		Properties    map[string]string `json:"properties"`
+		Probability   float32           `json:"probability"`
+	} `json:"location_predicate"`
 	OutputState json.RawMessage `json:"output_state"`
 }
 
@@ -75,7 +88,13 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 	if err := json.Unmarshal(raw, &encoded); err != nil {
 		return template
 	}
-	clone := &structureTemplate{Size: template.Size, Palette: append([]SurfaceBlock(nil), template.Palette...), Blocks: append([]templateBlock(nil), template.Blocks...)}
+	clone := &structureTemplate{
+		Size:     template.Size,
+		Palette:  append([]SurfaceBlock(nil), template.Palette...),
+		Blocks:   append([]templateBlock(nil), template.Blocks...),
+		Entities: append([]nbtCompound(nil), template.Entities...),
+		rules:    append([]processorRule(nil), template.rules...),
+	}
 	for _, processor := range encoded.Processors {
 		switch qualify(processor.Type) {
 		case "minecraft:block_rot":
@@ -124,14 +143,14 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 				}
 			}
 		case "minecraft:rule":
-			applyRules(clone, processor.Rules, random, 0)
+			clone.rules = append(clone.rules, parseProcessorRules(processor.Rules, 0)...)
 		case "minecraft:capped":
 			var delegate encodedProcessor
 			if err := json.Unmarshal(processor.Delegate, &delegate); err != nil {
 				continue
 			}
 			if qualify(delegate.Type) == "minecraft:rule" {
-				applyRules(clone, delegate.Rules, random, int(processor.Limit))
+				clone.rules = append(clone.rules, parseProcessorRules(delegate.Rules, int(processor.Limit))...)
 			}
 		}
 	}
@@ -154,6 +173,96 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 		}
 	}
 	return clone
+}
+
+func parseProcessorRules(encoded []encodedRule, limit int) []processorRule {
+	rules := make([]processorRule, 0, len(encoded))
+	for _, rule := range encoded {
+		if rule.OutputState == nil {
+			continue
+		}
+		output, err := parseFeatureSurfaceBlock(rule.OutputState)
+		if err != nil {
+			continue
+		}
+		inputType := qualify(rule.InputPredicate.PredicateType)
+		if inputType == "" {
+			inputType = "minecraft:block_match"
+		}
+		locationType := qualify(rule.LocationPredicate.PredicateType)
+		if locationType == "" {
+			locationType = "minecraft:always_true"
+		}
+		outputCopy := output
+		rules = append(rules, processorRule{
+			InputType:           inputType,
+			Block:               qualify(rule.InputPredicate.Block),
+			Tag:                 strings.TrimPrefix(rule.InputPredicate.Tag, "#"),
+			Properties:          rule.InputPredicate.Properties,
+			Probability:         rule.InputPredicate.Probability,
+			LocationType:        locationType,
+			LocationBlock:       qualify(rule.LocationPredicate.Block),
+			LocationTag:         strings.TrimPrefix(rule.LocationPredicate.Tag, "#"),
+			LocationProperties:  rule.LocationPredicate.Properties,
+			LocationProbability: rule.LocationPredicate.Probability,
+			Output:              &outputCopy,
+			Limit:               limit,
+		})
+	}
+	return rules
+}
+
+// applyTemplateRules 在真实世界坐标执行 rule processor。原版 RuleProcessor
+// 为每个目标位置创建 Mth.getSeed(pos) 随机源，location_predicate 读取放置
+// 前的世界方块；这一步不能提前固化到模板调色板中。
+func applyTemplateRules(template *structureTemplate, state SurfaceBlock, worldAt func(int, int, int) SurfaceBlock,
+	x, y, z int, limits map[int]int) SurfaceBlock {
+	if template == nil || len(template.rules) == 0 {
+		return state
+	}
+	random := newLegacyRandom(mthGetSeed(x, y, z))
+	for index, rule := range template.rules {
+		if rule.Output == nil {
+			continue
+		}
+		if rule.Limit > 0 && limits[index] >= rule.Limit {
+			continue
+		}
+		if !processorInputMatches(rule.InputType, rule.Block, rule.Tag, rule.Properties, state) {
+			continue
+		}
+		if rule.Probability > 0 && random.nextFloat() >= rule.Probability {
+			continue
+		}
+		location := worldAt(x, y, z)
+		if !processorLocationMatches(rule.LocationType, rule.LocationBlock, rule.LocationTag,
+			rule.LocationProperties, rule.LocationProbability, location, random) {
+			continue
+		}
+		limits[index]++
+		state = *rule.Output
+		break
+	}
+	return state
+}
+
+func processorLocationMatches(inputType, blockName, tag string, properties map[string]string,
+	probability float32, block SurfaceBlock, random *legacyRandom) bool {
+	switch inputType {
+	case "minecraft:always_true":
+		return true
+	case "minecraft:random_block_match":
+		return block.Name == blockName && (probability <= 0 || random.nextFloat() < probability)
+	case "minecraft:tag_match":
+		if state, err := registry.BlockStateID(block.Name); err == nil {
+			return registry.BlockTagContains(tag, state)
+		}
+		return false
+	case "minecraft:blockstate_match", "minecraft:block_match":
+		return processorInputMatches("minecraft:blockstate_match", blockName, tag, properties, block)
+	default:
+		return false
+	}
 }
 
 // applyRules 应用 rule 处理器的规则；limit > 0 时最多改写 limit 个方块

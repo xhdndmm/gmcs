@@ -37,6 +37,7 @@ type diskStructurePiece struct {
 	Rotation          int                  `json:"rotation"`
 	Mirror            bool                 `json:"mirror,omitempty"`
 	Materialized      bool                 `json:"materialized,omitempty"`
+	Processors        string               `json:"processors,omitempty"`
 	Projection        string               `json:"projection,omitempty"`
 	Feature           string               `json:"feature,omitempty"`
 	TerrainAdaptation string               `json:"terrain_adaptation,omitempty"`
@@ -101,6 +102,7 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 			origin:            item.Origin,
 			rotation:          templateRotation(item.Rotation),
 			mirror:            item.Mirror,
+			processors:        item.Processors,
 			projection:        item.Projection,
 			feature:           item.Feature,
 			terrainAdaptation: item.TerrainAdaptation,
@@ -114,6 +116,10 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 			}
 			piece.template = template
 			piece.templateName = item.Template
+			if piece.processors != "" {
+				random := newLegacyRandom(int64(piece.origin[0])*31 + int64(piece.origin[1])*17 + int64(piece.origin[2])*13)
+				piece.template = runtime.applyProcessorList(piece.template, piece.processors, random)
+			}
 		} else {
 			piece.blocks = make([]structureBlockPlacement, 0, len(item.Blocks))
 			for _, block := range item.Blocks {
@@ -151,6 +157,7 @@ func (s *structureStartStore) save(key structureStartKey, start *structureStart)
 			Origin:            piece.origin,
 			Rotation:          int(piece.rotation),
 			Mirror:            piece.mirror,
+			Processors:        piece.processors,
 			Projection:        piece.projection,
 			Feature:           piece.feature,
 			TerrainAdaptation: piece.terrainAdaptation,
@@ -159,7 +166,7 @@ func (s *structureStartStore) save(key structureStartKey, start *structureStart)
 			Template:          piece.templateName,
 		}
 		blocks := piece.blocks
-		if piece.template != nil && piece.processors != "" {
+		if piece.template != nil && piece.processors != "" && len(piece.template.rules) == 0 {
 			// processor_list 结果依赖随机流；直接保存处理后的方块，避免重启后
 			// 用不同随机状态重新处理模板导致结构与首次生成不同。
 			item.Materialized = true

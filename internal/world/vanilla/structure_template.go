@@ -17,6 +17,10 @@ type structureTemplate struct {
 	Palette  []SurfaceBlock
 	Blocks   []templateBlock
 	Entities []nbtCompound
+	// rules execute against the placed world position. Street processors inspect
+	// location predicates such as "is this position water?" and cannot be
+	// materialized before the template is placed.
+	rules []processorRule
 }
 
 type templateBlock struct {
