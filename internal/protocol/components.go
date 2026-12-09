@@ -27,8 +27,8 @@ const (
 	componentContainer            = 73
 	// componentInstrument 是山羊角的 instrument 组件（Holder<Instrument>）。
 	componentInstrument = 59
-	// componentLodestoneTracker 是磁石指南针的 lodestone_tracker 组件
-	// （LodestoneTracker：Optional<GlobalPos> target + boolean tracked）。
+	// componentLodestoneTracker 是指南针目标组件（可选 GlobalPos + tracked），
+	// 回溯指南针（minecraft:recovery_compass）靠它指向死亡点。
 	componentLodestoneTracker = 65
 )
 
@@ -199,17 +199,13 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 		_, next, err := decodeVarIntAt(packet, offset)
 		return next, err
 	case componentLodestoneTracker:
-		// LodestoneTracker：Optional<GlobalPos>（present 布尔；为 true 时先是
-		// 维度 Identifier 字符串，再是打包的 BlockPos long）+ bool tracked。
-		if offset >= len(packet) {
-			return offset, fmt.Errorf("truncated lodestone tracker flag")
+		// LodestoneTracker.STREAM_CODEC：optional(GlobalPos) + bool tracked；
+		// GlobalPos 为维度标识字符串 + 打包方块坐标 long。
+		if offset >= len(packet) || packet[offset] > 1 {
+			return offset, fmt.Errorf("invalid lodestone tracker target flag")
 		}
-		present := packet[offset]
-		offset++
-		if present > 1 {
-			return offset, fmt.Errorf("invalid lodestone tracker flag")
-		}
-		if present == 1 {
+		if packet[offset] == 1 {
+			offset++
 			_, next, err := readStringAt(packet, offset)
 			if err != nil {
 				return offset, err
@@ -219,11 +215,10 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 				return offset, fmt.Errorf("truncated lodestone tracker position")
 			}
 			offset += 8
+		} else {
+			offset++
 		}
-		if offset >= len(packet) {
-			return offset, fmt.Errorf("truncated lodestone tracker tracked flag")
-		}
-		if packet[offset] > 1 {
+		if offset >= len(packet) || packet[offset] > 1 {
 			return offset, fmt.Errorf("invalid lodestone tracker tracked flag")
 		}
 		return offset + 1, nil

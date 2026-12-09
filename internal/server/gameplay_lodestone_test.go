@@ -57,8 +57,9 @@ func lockedCompass(t *testing.T, dimension string, x, y, z int) item.Stack {
 		t.Fatal(err)
 	}
 	return stack.WithLodestoneTracker(item.LodestoneTracker{
-		Target:  &item.LodestoneTarget{Dimension: dimension, X: x, Y: y, Z: z},
-		Tracked: true,
+		Target:    item.LodestoneTarget{Dimension: dimension, X: int32(x), Y: int32(y), Z: int32(z)},
+		HasTarget: true,
+		Tracked:   true,
 	})
 }
 
@@ -78,12 +79,12 @@ func requireLodestoneTarget(t *testing.T, stack item.Stack, dimension string, x,
 	if err != nil || end != len(payload) {
 		t.Fatalf("协议层解析 lodestone_tracker 失败：end=%d err=%v", end, err)
 	}
-	tracker, ok := stack.LodestoneTrackerComponent()
-	if !ok || tracker.Target == nil {
+	tracker, ok := stack.LodestoneTracker()
+	if !ok || !tracker.HasTarget {
 		t.Fatalf("解析磁石目标失败：%+v ok=%v", tracker, ok)
 	}
 	target := tracker.Target
-	if target.Dimension != dimension || target.X != x || target.Y != y || target.Z != z || !tracker.Tracked {
+	if target.Dimension != dimension || target.X != int32(x) || target.Y != int32(y) || target.Z != int32(z) || !tracker.Tracked {
 		t.Fatalf("磁石目标 = %+v tracked=%v, want %s (%d,%d,%d)",
 			target, tracker.Tracked, dimension, x, y, z)
 	}
@@ -166,8 +167,8 @@ func TestLodestoneTrackerClearedWhenLodestoneBroken(t *testing.T) {
 	if want := []byte{0, 1}; !bytes.Equal(payload, want) {
 		t.Fatalf("清空后的 lodestone_tracker 负载 = %x, want %x", payload, want)
 	}
-	tracker, ok := cleared.LodestoneTrackerComponent()
-	if !ok || tracker.Target != nil || !tracker.Tracked {
+	tracker, ok := cleared.LodestoneTracker()
+	if !ok || tracker.HasTarget || !tracker.Tracked {
 		t.Fatalf("清空后的目标 = %+v ok=%v, want 无目标且 tracked=true", tracker, ok)
 	}
 	if end, err := protocol.DecodeComponentPayload(payload, 0, item.ComponentLodestoneTracker); err != nil || end != len(payload) {
@@ -201,9 +202,9 @@ func TestLodestoneCompassIgnoresOtherTargets(t *testing.T) {
 	if _, present := held.Component(item.ComponentLodestoneTracker); present {
 		t.Fatal("非磁石方块不应写入 lodestone_tracker")
 	}
-	tracker, ok := held.LodestoneTrackerComponent()
-	if !ok || tracker.Target != nil || tracker.Tracked {
-		t.Fatalf("未锁定的指南针应没有目标：%+v ok=%v", tracker, ok)
+	tracker, _ := held.LodestoneTracker()
+	if tracker.HasTarget || tracker.Tracked {
+		t.Fatalf("未锁定的指南针应没有目标：%+v", tracker)
 	}
 
 	paper, err := item.FromName("minecraft:paper", 1)
@@ -228,8 +229,9 @@ func TestLodestoneTrackerComponentEncoding(t *testing.T) {
 	}
 	nether := world.DimensionNether.Name()
 	locked := stack.WithLodestoneTracker(item.LodestoneTracker{
-		Target:  &item.LodestoneTarget{Dimension: nether, X: -100, Y: 64, Z: 1000},
-		Tracked: true,
+		Target:    item.LodestoneTarget{Dimension: nether, X: -100, Y: 64, Z: 1000},
+		HasTarget: true,
+		Tracked:   true,
 	})
 	requireLodestoneTarget(t, locked, nether, -100, 64, 1000)
 
@@ -242,13 +244,13 @@ func TestLodestoneTrackerComponentEncoding(t *testing.T) {
 	if want := []byte{0, 1}; !bytes.Equal(payload, want) {
 		t.Fatalf("空目标负载 = %x, want %x", payload, want)
 	}
-	if tracker, ok := cleared.LodestoneTrackerComponent(); !ok || tracker.Target != nil || !tracker.Tracked {
+	if tracker, ok := cleared.LodestoneTracker(); !ok || tracker.HasTarget || !tracker.Tracked {
 		t.Fatalf("空目标解析结果 = %+v ok=%v", tracker, ok)
 	}
 
 	// 损坏负载（present=true 但维度字符串被截断）：不能当成空目标。
 	broken := stack.WithComponent(item.ComponentLodestoneTracker, []byte{1, 0x05, 'a'})
-	if _, ok := broken.LodestoneTrackerComponent(); ok {
+	if _, ok := broken.LodestoneTracker(); ok {
 		t.Fatal("截断的 lodestone_tracker 应按解析失败处理")
 	}
 	if _, err := protocol.DecodeComponentPayload([]byte{1, 0x05, 'a'}, 0, item.ComponentLodestoneTracker); err == nil {

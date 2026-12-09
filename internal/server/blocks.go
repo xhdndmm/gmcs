@@ -2077,8 +2077,9 @@ func (s *Server) tryUseLodestoneCompass(player *session, dim world.Dimension, x,
 	}
 	s.playLodestoneCompassLockSound(dim, x, y, z)
 	tracker := item.LodestoneTracker{
-		Target:  &item.LodestoneTarget{Dimension: dim.Name(), X: x, Y: y, Z: z},
-		Tracked: true,
+		Target:    item.LodestoneTarget{Dimension: dim.Name(), X: int32(x), Y: int32(y), Z: int32(z)},
+		HasTarget: true,
+		Tracked:   true,
 	}
 	infinite := player.gameModeID() == uint8(config.GameModeCreative)
 	if !infinite && stack.Count == 1 {
@@ -2136,12 +2137,12 @@ func (s *Server) clearLodestoneTrackers(dim world.Dimension, x, y, z int) {
 			if _, present := stack.Component(item.ComponentLodestoneTracker); !present {
 				continue
 			}
-			tracker, ok := stack.LodestoneTrackerComponent()
-			if !ok || tracker.Target == nil {
+			tracker, ok := stack.LodestoneTracker()
+			if !ok || !tracker.HasTarget {
 				continue
 			}
 			target := tracker.Target
-			if target.Dimension != dimension || target.X != x || target.Y != y || target.Z != z {
+			if target.Dimension != dimension || target.X != int32(x) || target.Y != int32(y) || target.Z != int32(z) {
 				continue
 			}
 			cleared := stack.WithLodestoneTracker(item.LodestoneTracker{Tracked: tracker.Tracked})

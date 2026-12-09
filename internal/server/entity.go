@@ -1307,6 +1307,8 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	s.tickPlayerEffects(players)
 	s.tickPlayerGravity(players)
 	s.tickHunger(players)
+	// 回溯指南针：死亡后把指南针目标写到死亡点（见 tickRecoveryCompasses）。
+	s.tickRecoveryCompasses(players)
 	s.tickPlayerEnvironment(players)
 	// 潮涌核心：每 conduitTickInterval 为范围内玩家刷新潮涌能量，满框架时
 	// 攻击附近敌对生物（见 blocks.go）。
@@ -1420,6 +1422,62 @@ func (s *Server) tickHunger(players []*session) {
 		if status.changed {
 			player.tryWrite(protocol.EncodeUpdateHealth(status.health, status.food, status.saturation))
 		}
+	}
+}
+
+// recoveryCompassItemName 是回溯指南针的物品名（指向玩家最近死亡点）。
+const recoveryCompassItemName = "minecraft:recovery_compass"
+
+// tickRecoveryCompasses 为处于死亡状态的玩家绑定回溯指南针。
+//
+// 原版 ServerPlayer 在死亡时把 lastDeathLocation 更新为当前维度与方块坐标，
+// 回溯指南针的 lodestone_tracker 组件据此指向该点。死亡（含死亡掉落）在
+// 伤害结算内完成，本函数由每帧 Tick 驱动：以“指南针目标是否已等于当前
+// 死亡点”幂等判定，同一次死亡的后续帧不再写组件，重生后再次死亡会把目标
+// 更新为新的死亡点（“最近一次死亡”语义）。
+func (s *Server) tickRecoveryCompasses(players []*session) {
+	for _, player := range players {
+		if player == nil || !player.isJoined() || !player.isDead() {
+			continue
+		}
+		s.bindRecoveryCompass(player)
+	}
+}
+
+// bindRecoveryCompass 把玩家的回溯指南针指向当前死亡点：物品栏里已有指南针
+// 时更新它的 lodestone_tracker 组件，一件也没有时生成一件。物品栏放不下时
+// 不生成也不掉落：死亡状态会在多个 Tick 中保持，掉落会造成重复生成。
+func (s *Server) bindRecoveryCompass(player *session) {
+	x, y, z, _, _ := player.playerPosition()
+	target := item.LodestoneTracker{
+		HasTarget: true,
+		Tracked:   true,
+		Target: item.LodestoneTarget{
+			Dimension: dimensionName(player.dimensionID()),
+			X:         int32(math.Floor(x)),
+			Y:         int32(math.Floor(y)),
+			Z:         int32(math.Floor(z)),
+		},
+	}
+	for slot := 0; slot < item.InventorySlots; slot++ {
+		stack := player.inventory.Get(slot)
+		if stack.IsEmpty() || !isItem(stack, recoveryCompassItemName) {
+			continue
+		}
+		if current, ok := stack.LodestoneTracker(); ok && current == target {
+			return
+		}
+		player.inventory.Set(slot, stack.WithLodestoneTracker(target))
+		player.syncInventorySlot(slot)
+		return
+	}
+	id, err := registry.ItemID(recoveryCompassItemName)
+	if err != nil {
+		return
+	}
+	_, changed := player.inventory.Add(item.Stack{ItemID: id, Count: 1}.WithLodestoneTracker(target))
+	for _, slot := range changed {
+		player.syncInventorySlot(slot)
 	}
 }
 

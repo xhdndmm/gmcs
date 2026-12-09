@@ -31,8 +31,8 @@ const (
 	ComponentBaseColor            = 71
 	// ComponentContainer 是容器类物品（潜影盒/收纳袋）的嵌套物品列表。
 	ComponentContainer = 73
-	// ComponentLodestoneTracker 是磁石指南针的 lodestone_tracker 组件
-	// （GlobalPos 目标 + tracked）。
+	// ComponentLodestoneTracker 是指南针的目标（minecraft:lodestone_tracker：
+	// 可选 GlobalPos + tracked），回溯指南针靠它指向死亡点。
 	ComponentLodestoneTracker = 65
 )
 
@@ -279,74 +279,80 @@ func (s Stack) WithMapPostProcessing(flag int32) Stack {
 	return s.WithComponent(ComponentMapPostProcessing, protocol.AppendVarInt(nil, flag))
 }
 
-// LodestoneTarget 是磁石指南针的目标（原版 GlobalPos：维度名 + 方块坐标）。
+// LodestoneTarget 是指南针指向的目标（原版 GlobalPos）：维度标识 + 方块坐标。
 type LodestoneTarget struct {
+	// Dimension 是维度标识，如 "minecraft:overworld"。
 	Dimension string
-	X, Y, Z   int
+	X, Y, Z   int32
 }
 
-// LodestoneTracker 是 minecraft:lodestone_tracker 组件的内容
-// （原版 LodestoneTracker：Optional<GlobalPos> target + tracked 标记）。
-// Target 为 nil 表示没有目标（指南针随机旋转）；Tracked 为 true 时目标位置的
-// 磁石被移除后清空目标。
+// LodestoneTracker 是 lodestone_tracker 组件的语义值。HasTarget=false 对应
+// 原版 Optional.empty（指南针不指向任何位置，仍可 tracked）。
 type LodestoneTracker struct {
-	Target  *LodestoneTarget
-	Tracked bool
+	Target    LodestoneTarget
+	HasTarget bool
+	Tracked   bool
 }
 
-// LodestoneTrackerComponent 解析磁石指南针组件。组件缺失时返回零值
-// （无目标、tracked=false，与未锁定过的指南针等价）与 ok=true：两者在协议上
-// 的差别等价于原版“没有组件”与 Optional.empty，客户端都按无目标处理；
-// 负载损坏时 ok=false。
-func (s Stack) LodestoneTrackerComponent() (LodestoneTracker, bool) {
+// LodestoneTracker 解析 lodestone_tracker 组件
+// （LodestoneTracker.STREAM_CODEC：optional(GlobalPos) + bool tracked；
+// GlobalPos 为维度标识字符串 + 打包方块坐标 long）。组件缺失或负载损坏时
+// ok=false。
+func (s Stack) LodestoneTracker() (LodestoneTracker, bool) {
 	payload, present := s.Component(ComponentLodestoneTracker)
-	if !present {
-		return LodestoneTracker{}, true
-	}
-	// optional(GlobalPos)：present 布尔 +（为 true 时）维度 Identifier
-	// （VarInt 长度 + UTF-8）+ 打包的 BlockPos long；随后是 tracked 布尔。
-	if len(payload) < 2 || payload[0] > 1 {
+	if !present || len(payload) < 2 || payload[0] > 1 {
 		return LodestoneTracker{}, false
 	}
-	tracker := LodestoneTracker{}
 	offset := 1
+	var tracker LodestoneTracker
 	if payload[0] == 1 {
 		dimension, next, err := readString(payload, offset)
 		if err != nil {
 			return LodestoneTracker{}, false
 		}
-		packed, next, err := protocol.DecodeInt64(payload, next)
-		if err != nil {
+		x, y, z, next, ok := readPackedBlockPos(payload, next)
+		if !ok {
 			return LodestoneTracker{}, false
 		}
-		x, y, z := protocol.UnpackPosition(packed)
-		tracker.Target = &LodestoneTarget{Dimension: dimension, X: x, Y: y, Z: z}
+		tracker.Target = LodestoneTarget{Dimension: dimension, X: x, Y: y, Z: z}
+		tracker.HasTarget = true
 		offset = next
 	}
-	if offset+1 != len(payload) || payload[offset] > 1 {
+	if offset >= len(payload) || payload[offset] > 1 || offset+1 != len(payload) {
 		return LodestoneTracker{}, false
 	}
 	tracker.Tracked = payload[offset] == 1
 	return tracker, true
 }
 
-// WithLodestoneTracker 返回带指定磁石指南针组件的副本（Target 为 nil 时写出
-// Optional.empty，与原版 LodestoneTracker.tick 清空目标的结果一致）。
+// WithLodestoneTracker 返回带 lodestone_tracker 组件的副本。
 func (s Stack) WithLodestoneTracker(tracker LodestoneTracker) Stack {
-	payload := make([]byte, 0, 24)
-	if tracker.Target == nil {
-		payload = append(payload, 0)
-	} else {
-		payload = append(payload, 1)
-		payload = protocol.AppendString(payload, tracker.Target.Dimension)
-		payload = protocol.AppendInt64(payload, protocol.PackPosition(tracker.Target.X, tracker.Target.Y, tracker.Target.Z))
+	dst := protocol.AppendBool(nil, tracker.HasTarget)
+	if tracker.HasTarget {
+		dst = protocol.AppendString(dst, tracker.Target.Dimension)
+		dst = appendPackedBlockPos(dst, tracker.Target.X, tracker.Target.Y, tracker.Target.Z)
 	}
-	if tracker.Tracked {
-		payload = append(payload, 1)
-	} else {
-		payload = append(payload, 0)
+	dst = protocol.AppendBool(dst, tracker.Tracked)
+	return s.WithComponent(ComponentLodestoneTracker, dst)
+}
+
+// appendPackedBlockPos 追加原版 BlockPos.STREAM_CODEC 的打包坐标：
+// x 26 位 | z 26 位 | y 12 位（BlockPos.asLong）。
+func appendPackedBlockPos(dst []byte, x, y, z int32) []byte {
+	packed := (uint64(x)&0x3FFFFFF)<<38 | (uint64(z)&0x3FFFFFF)<<12 | (uint64(y) & 0xFFF)
+	return protocol.AppendInt64(dst, int64(packed))
+}
+
+// readPackedBlockPos 解析打包方块坐标，按原版 BlockPos.getX/getY/getZ 展开。
+func readPackedBlockPos(data []byte, offset int) (x, y, z int32, next int, ok bool) {
+	packed, next, err := protocol.DecodeInt64(data, offset)
+	if err != nil {
+		return 0, 0, 0, offset, false
 	}
-	return s.WithComponent(ComponentLodestoneTracker, payload)
+	x = int32(packed >> 38)
+	y = int32(packed << 52 >> 52)
+	z = int32(packed << 26 >> 38)
+	return x, y, z, next, true
 }
 
 // DyedColor 返回皮革护甲染色（RGB）。
