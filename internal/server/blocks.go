@@ -110,6 +110,10 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 	if s.handlePistonBreak(dim, player, w, x, y, z, current) {
 		return true
 	}
+	// 破坏营火：内容物掉落到世界中（原版 CampfireBlock.onRemove → dropAllItems）。
+	if name, ok := s.blockNameOf(current); ok && name == campfireBlockName {
+		s.destroyCampfire(dim, x, y, z)
+	}
 	// 破坏容器方块：先关闭观察窗口，再把内容物掉落到世界中（与原版一致）。
 	if def, _, ok := s.containerForState(current); ok {
 		switch {
@@ -470,6 +474,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		if s.tryUseJukebox(player, w, dim, use, current) {
 			return
 		}
+	}
+	// 右键营火：放入食物 / 空手取出 / 水桶或铲子熄灭（见 campfire.go）。
+	if s.tryCampfireUse(player, w, use, current) {
+		return
 	}
 	// 右键堆肥桶：填入可堆肥物品 / 取出骨粉（原版 ComposterBlock.useItemOn 与
 	// useWithoutItem 的组合语义；潜行不影响）。

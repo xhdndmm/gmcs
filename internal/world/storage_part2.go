@@ -299,6 +299,24 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 				entity.PotDecorations[index] = int32(uint32(value))
 			}
 		}
+		if version >= 19 {
+			for index := range entity.CampfireCookProgress {
+				value, size := binary.Uvarint(payload[offset:])
+				if size <= 0 {
+					return 0, fmt.Errorf("营火烹饪进度字段无效")
+				}
+				offset += size
+				entity.CampfireCookProgress[index] = int32(uint32(value))
+			}
+			for index := range entity.CampfireCookTotal {
+				value, size := binary.Uvarint(payload[offset:])
+				if size <= 0 {
+					return 0, fmt.Errorf("营火烹饪总时长字段无效")
+				}
+				offset += size
+				entity.CampfireCookTotal[index] = int32(uint32(value))
+			}
+		}
 		if chunk.blockEntities == nil {
 			chunk.blockEntities = make(map[int]BlockEntity)
 		}

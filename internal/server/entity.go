@@ -1206,7 +1206,7 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	s.tickWeather(players)
 	s.tickLightning(players)
 	s.tickPrecipitation(players)
-	// 方块实体（熔炉/酿造台/漏斗/堆肥桶）与作物随机刻只在区块加载时
+	// 方块实体（熔炉/酿造台/漏斗/堆肥桶/营火）与作物随机刻只在区块加载时
 	// 存在；空闲卸载会丢弃这些缓存，因此无玩家时不再推进它们，避免
 	// 反向加载已卸载区块（原版只有 ticking chunk 的方块实体才 tick）。
 	if simulateEntities {
@@ -1215,6 +1215,7 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 		s.tickCrops()
 		s.tickFurnaces()
 		s.tickBrewingStands()
+		s.tickCampfires()
 		s.tickRedstoneOnce()
 		s.tickMovingPistons()
 		s.tickFluids()

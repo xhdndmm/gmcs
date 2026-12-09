@@ -181,7 +181,8 @@ func ReleaseRegionHandlesUnder(dir string) {
 // version 15 起槽位追加原始数据组件列表（数量 + 数量 × (id varint, len uvarint, 负载)）；
 // version 16 起方块实体追加讲台页码（uvarint）；
 // version 17 起方块实体追加蜂箱蜜蜂列表（数量 + 每只 ticks/min_ticks）；
-// version 18 起方块实体追加装饰罐四个图案物品 ID。
+// version 18 起方块实体追加装饰罐四个图案物品 ID；
+// version 19 起方块实体追加营火 4 个食物槽的烹饪进度与总时长（各 4 × uvarint）。
 // 头部、坐标、群系与旧版方块状态为大端；v13 位流按 little-endian u64 存储。
 // 负载使用 zlib 压缩（区域文件压缩类型 2）。
 const (
@@ -199,8 +200,9 @@ const (
 	// v5 追加槽位药水 ID 与酿造台进度，v6 追加槽位耐久/铁砧惩罚/自定义名称，
 	// v7 追加槽位附魔列表，v8 追加槽位纹饰图案/材质名，v9 追加漏斗传送冷却，
 	// v10 追加末地折跃门目标，v14 追加以 nibble 数组保存的天空光/方块光，
-	// v15 追加槽位原始数据组件，v16 追加讲台页码，v17 追加蜂箱蜜蜂，v18 追加装饰罐图案。
-	chunkVersion = 18
+	// v15 追加槽位原始数据组件，v16 追加讲台页码，v17 追加蜂箱蜜蜂，v18 追加装饰罐图案，
+	// v19 追加营火 4 槽烹饪进度/总时长。
+	chunkVersion = 19
 	// maxChunkPayload 是解压后区块负载的大小上限（防压缩炸弹）。
 	maxChunkPayload = 1 << 20
 	// maxStoredNameLength 是容器槽位自定义名称的存储长度上限（协议字符串上限）。
@@ -577,6 +579,7 @@ func encodeChunkPayload(chunk *Chunk) []byte {
 		size += 5                       // 讲台页码（v16）
 		size += 5 + len(entity.Bees)*10 // 蜜蜂列表（v17）
 		size += 4 * 5                   // 装饰罐图案（v18）
+		size += 8 * 5                   // 营火烹饪进度/总时长（v19，各 4 个 varint）
 		for _, line := range entity.FrontText {
 			size += len(line) + 2
 		}
@@ -715,6 +718,13 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 		// 装饰罐图案（v18）。
 		for _, decoration := range entity.PotDecorations {
 			offset += binary.PutUvarint(dst[offset:], uint64(uint32(decoration)))
+		}
+		// 营火 4 槽烹饪进度与总时长（v19；非营火为 0，仍写出以保证格式统一）。
+		for _, value := range entity.CampfireCookProgress {
+			offset += binary.PutUvarint(dst[offset:], uint64(uint32(value)))
+		}
+		for _, value := range entity.CampfireCookTotal {
+			offset += binary.PutUvarint(dst[offset:], uint64(uint32(value)))
 		}
 	}
 	return offset

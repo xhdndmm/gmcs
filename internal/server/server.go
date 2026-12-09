@@ -441,6 +441,12 @@ type Server struct {
 	cookKinds          map[int32]registry.CookingKind
 	furnaceScanCounter int
 
+	// 营火系统：campfires 是已注册的营火运行时状态（按维度 + 方块坐标索引），
+	// 受 campfireMu 保护（见 campfire.go）。
+	campfireMu          sync.Mutex
+	campfires           map[containerKey]*campfireState
+	campfireScanCounter int
+
 	// 酿造台系统：brewings 是已注册的酿造台运行时状态（按维度 + 方块坐标索引），
 	// 受 brewingMu 保护。
 	brewingMu          sync.Mutex
@@ -799,6 +805,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	server.buildRecipeBook()
 	server.furnaces = make(map[containerKey]*furnaceState)
 	server.brewings = make(map[containerKey]*brewingState)
+	server.campfires = make(map[containerKey]*campfireState)
 	server.initBrewingItems()
 	bucketItemID, bucketLavaItemID = initFurnaceItems()
 	if server.registryPackets, server.tagsPacket, err = buildRegistryPackets(); err != nil {
