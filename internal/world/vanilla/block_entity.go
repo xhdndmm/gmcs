@@ -116,8 +116,8 @@ func generatedBlockEntityFromNBT(name string, data nbtCompound) (GeneratedBlockE
 	return entity, true
 }
 
-// signMessages 读取告示牌一侧的 4 行文本。模板 NBT 中 messages 是 JSON
-// 文本组件字符串；这里保存其文本展示值，无法解析时保留原字符串。
+// signMessages 读取告示牌一侧的 4 行文本。模板 NBT 里的 messages 是文本组件：
+// 1.21 模板写 NBT compound（{text:...}），早期数据写 JSON 字符串，两种都解析。
 func signMessages(data nbtCompound, side string) [4]string {
 	var result [4]string
 	text, ok := nbtCompoundValue(data[side])
@@ -129,13 +129,39 @@ func signMessages(data nbtCompound, side string) [4]string {
 		return result
 	}
 	for index := 0; index < len(messages) && index < 4; index++ {
-		raw, ok := nbtStringValue(messages[index])
+		switch message := messages[index].(type) {
+		case string:
+			result[index] = decodeTextComponent(message)
+		case nbtCompound:
+			result[index] = plainTextComponent(message)
+		}
+	}
+	return result
+}
+
+// plainTextComponent 取 NBT 文本组件的展示文本：text 字段加 extra 子组件
+// （原版 Component.getString 的拼接语义）。translate/score 等高级组件类型与
+// 样式不处理，告示牌模板只使用 text/extra。
+func plainTextComponent(component nbtCompound) string {
+	return plainTextComponentDepth(component, 0)
+}
+
+func plainTextComponentDepth(component nbtCompound, depth int) string {
+	if depth > 8 {
+		return ""
+	}
+	var builder strings.Builder
+	text, _ := nbtStringValue(component["text"])
+	builder.WriteString(text)
+	extra, _ := component["extra"].([]any)
+	for _, raw := range extra {
+		child, ok := nbtCompoundValue(raw)
 		if !ok {
 			continue
 		}
-		result[index] = decodeTextComponent(raw)
+		builder.WriteString(plainTextComponentDepth(child, depth+1))
 	}
-	return result
+	return builder.String()
 }
 
 // SetBlockEntity 设置生成区块中的方块实体；越界坐标忽略。
