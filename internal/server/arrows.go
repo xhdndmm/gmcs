@@ -408,10 +408,11 @@ func (s *Server) tickArrows(players []*session) {
 
 	s.entityMu.Lock()
 	var fishingSounds []fishingSound
+	var fishingParticles []fishingParticle
 	for id, a := range s.arrows {
 		a.AgeTicks++
 		if a.Fishing {
-			s.tickFishingBobberLocked(a, players, &moves, &removals, &fishingSounds)
+			s.tickFishingBobberLocked(a, players, &moves, &removals, &fishingSounds, &fishingParticles)
 			continue
 		}
 		if a.Firework {
@@ -845,6 +846,11 @@ func (s *Server) tickArrows(players []*session) {
 			protocol.EncodeSoundEffect(sound.id, protocol.SoundCategoryNeutral,
 				sound.x, sound.y, sound.z, sound.volume, sound.pitch, 0),
 			sound.x, sound.z, players)
+	}
+	for _, particle := range fishingParticles {
+		s.broadcastToNearby(particle.dim,
+			protocol.EncodeLevelParticles(particle.x, particle.y, particle.z, 0.25, 0.25, 0.25, 0.1, 2, particle.id, false),
+			particle.x, particle.z, players)
 	}
 	for _, hit := range hits {
 		position := [3]float64{hit.srcX, hit.srcY, hit.srcZ}

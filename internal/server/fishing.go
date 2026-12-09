@@ -51,10 +51,17 @@ type fishingSound struct {
 	volume, pitch float32
 }
 
+// fishingParticle 是一次待广播的鱼群靠近粒子。
+type fishingParticle struct {
+	dim     world.Dimension
+	x, y, z float64
+	id      int32
+}
+
 // tickFishingBobberLocked 推进一支钓鱼浮标。调用方持有 s.entityMu。
 // 返回后由 tickArrows 统一发送位置包、移除包和音效。
 func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
-	moves *[]arrowMove, removals *[]arrowRemoval, sounds *[]fishingSound) {
+	moves *[]arrowMove, removals *[]arrowRemoval, sounds *[]fishingSound, particles *[]fishingParticle) {
 	owner := s.playerByEntityID(a.OwnerID)
 	if a.AgeTicks > arrowLifetimeTicks || owner == nil || owner.isDead() || owner.dimensionID() != a.Dim {
 		s.removeFishingBobberLocked(a, owner, removals)
@@ -158,6 +165,11 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 					a.FishingWait = s.fishingWaitTicks(a.FishingLure)
 				}
 			} else if a.FishingApproach > 0 {
+				if a.AgeTicks%4 == 0 {
+					if particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:fishing"); ok {
+						*particles = append(*particles, fishingParticle{dim: a.Dim, x: a.X, y: a.Y + 0.2, z: a.Z, id: particleID})
+					}
+				}
 				// 原版 FishingHook.catchingFish：靠近计时器按 weather 修正
 				// step（雨天 +1、上方被遮挡 -1）。两个 nextFloat 判定在
 				// 每 tick 都消耗，保持随机流顺序。

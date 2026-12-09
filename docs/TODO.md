@@ -288,6 +288,7 @@
 - 审计修复：World 卸载在快照内清除 dirty 并在写盘前复核 chunk revision，
   避免卸载期间方块修改丢失；空闲维度释放保留 forceload；修正 forceload/tick
   命令树、query 参数与 nil 世界、teammsg 使用队伍显示名。
+- 钓鱼靠近阶段广播 `minecraft:fishing` 粒子（每 4 tick、count=2）。
 - 钓鱼宝藏随机附魔：弓/鱼竿/附魔书生成非诅咒附魔（等级 1..max）；
   `TestFishingTreasureEnchanted`。
 - 钓鱼 junk 战利品：皮革靴/鱼竿按 set_damage 生成合法未损坏耐久；
