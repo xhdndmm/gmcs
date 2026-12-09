@@ -104,6 +104,24 @@ func commandNameMatches(actualName, wanted string) bool {
 	return match
 }
 
+func parseCommandNBTFilter(expression string) (map[string]string, error) {
+	expression = strings.TrimSpace(expression)
+	if len(expression) < 2 || expression[0] != '{' || expression[len(expression)-1] != '}' {
+		return nil, fmt.Errorf("nbt 必须是复合值")
+	}
+	return parseSimpleSNBT(expression)
+}
+
+func commandNBTMatches(data commandData, filter map[string]string) bool {
+	for key, expected := range filter {
+		actual, ok := data.get(key)
+		if !ok || actual != expected {
+			return false
+		}
+	}
+	return true
+}
+
 func snapshotCommandEntity(server *Server, entity commandEntity) commandEntity {
 	entity.server = server
 	return entity
@@ -173,6 +191,9 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		scoresOnly    string
 		scoresFilter  map[string]string
 		scoresEnabled bool
+		nbtOnly       string
+		nbtFilter     map[string]string
+		nbtEnabled    bool
 	)
 	var spatial selectorSpatial
 	spatial.init(source.x, source.y, source.z)
@@ -219,6 +240,8 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 				if err := spatial.set(key, value); err != nil {
 					return nil, err
 				}
+			case "nbt":
+				nbtOnly = value
 			default:
 				return nil, fmt.Errorf("暂不支持目标选择器选项：%s", key)
 			}
@@ -231,6 +254,14 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 			return nil, fmt.Errorf("scores 选择器无效：%s", scoresOnly)
 		}
 		scoresEnabled = true
+	}
+	if nbtOnly != "" {
+		var err error
+		nbtFilter, err = parseCommandNBTFilter(nbtOnly)
+		if err != nil {
+			return nil, fmt.Errorf("nbt 选择器无效：%w", err)
+		}
+		nbtEnabled = true
 	}
 	entities := s.snapshotCommandEntities()
 	filtered := make([]commandEntity, 0, len(entities))
@@ -259,6 +290,9 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 			continue
 		}
 		if scoresEnabled && !s.commandScoresMatchParsed(entity.name, scoresFilter) {
+			continue
+		}
+		if nbtEnabled && !commandNBTMatches(s.commandEntityData(entity), nbtFilter) {
 			continue
 		}
 		if !spatial.contains(entity.x, entity.y, entity.z) {

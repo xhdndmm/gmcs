@@ -21,8 +21,8 @@ import (
 //	@s  命令执行者自己
 //
 // 支持 [distance=..N]、[limit=N]、[sort=nearest|furthest|random]、
-// [type=player]、[name=玩家名]、[tag=标签或!标签]、[team=队伍或!队伍]
-// 与 scores 过滤。@e 由
+// [type=player]、[name=玩家名]、[tag=标签或!标签]、[team=队伍或!队伍]、
+// [scores=...] 与顶层 [nbt={...}] 过滤。@e 由
 // resolveCommandEntities 处理；
 // 本函数只负责玩家目标，因此遇到 @e 会返回明确错误。
 func (s *Server) resolveCommandTargets(source *session, text string) ([]*session, error) {
@@ -65,6 +65,9 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 		scoresOnly    string
 		scoresFilter  map[string]string
 		scoresEnabled bool
+		nbtOnly       string
+		nbtFilter     map[string]string
+		nbtEnabled    bool
 	)
 	var spatial selectorSpatial
 	spatial.init(source.x, source.y, source.z)
@@ -118,6 +121,8 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 					if err := spatial.set(key, value); err != nil {
 						return nil, err
 					}
+				case "nbt":
+					nbtOnly = value
 				default:
 					return nil, fmt.Errorf("暂不支持目标选择器选项：%s", key)
 				}
@@ -131,6 +136,14 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 			return nil, fmt.Errorf("scores 选择器无效：%s", scoresOnly)
 		}
 		scoresEnabled = true
+	}
+	if nbtOnly != "" {
+		var err error
+		nbtFilter, err = parseCommandNBTFilter(nbtOnly)
+		if err != nil {
+			return nil, fmt.Errorf("nbt 选择器无效：%w", err)
+		}
+		nbtEnabled = true
 	}
 
 	candidates := s.playerSnapshot()
@@ -154,6 +167,9 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 			continue
 		}
 		if scoresEnabled && !s.commandScoresMatchParsed(candidate.name, scoresFilter) {
+			continue
+		}
+		if nbtEnabled && !commandNBTMatches(s.commandEntityData(snapshotPlayerEntity(candidate)), nbtFilter) {
 			continue
 		}
 		sx, sy, sz := source.x, source.y, source.z

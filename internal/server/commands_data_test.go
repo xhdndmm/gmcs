@@ -157,6 +157,13 @@ func TestTargetSelectorNameMatchesCustomName(t *testing.T) {
 	if _, err := instance.resolveCommandEntities(player, "@e[name=zombie]"); err == nil {
 		t.Fatal("name selector matched a mob type name")
 	}
+	if entities, err := instance.resolveCommandEntities(player, `@e[nbt={CustomName:"NamedZombie"}]`); err != nil ||
+		len(entities) != 1 || entities[0].id != zombie.ID {
+		t.Fatalf("nbt selector = %v, %v", entities, err)
+	}
+	if _, err := instance.resolveCommandEntities(player, `@e[nbt={CustomName:"Other"}]`); err == nil {
+		t.Fatal("nbt selector matched the wrong custom name")
+	}
 	if players, err := instance.resolveCommandTargets(player, "@a[name=Builder]"); err != nil ||
 		len(players) != 1 || players[0] != player {
 		t.Fatalf("player name selector = %v, %v", players, err)
