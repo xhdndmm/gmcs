@@ -1027,6 +1027,9 @@ func (s *Server) entityAutosaveLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if s.savesOff.Load() {
+				continue
+			}
 			if err := s.saveEntities(); err != nil {
 				slog.Error("entity autosave failed", "error", err)
 			}

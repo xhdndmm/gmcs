@@ -117,6 +117,8 @@ type Server struct {
 	// stopOnce/stopCh 允许 /stop 请求 Serve 优雅关闭。
 	stopOnce sync.Once
 	stopCh   chan struct{}
+	// savesOff 是 /save-off 的运行时开关；显式 /save-all 与关闭仍会保存。
+	savesOff atomic.Bool
 
 	entityIDs         atomic.Int32
 	keepAliveInterval time.Duration
@@ -630,6 +632,9 @@ func (s *Server) autosaveLoop(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if s.savesOff.Load() {
+				continue
+			}
 			s.worldMu.Lock()
 			worlds := make([]*world.World, 0, len(s.worlds))
 			for _, gameWorld := range s.worlds {

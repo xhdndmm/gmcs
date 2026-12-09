@@ -92,6 +92,8 @@ var commands = []commandSpec{
 	{Name: "whitelist", ArgName: "action", Level: 3, Node: "gmcs.command.whitelist"},
 	{Name: "save-all", Level: 3, Node: "gmcs.command.save-all"},
 	{Name: "stop", Level: 4, Node: "gmcs.command.stop"},
+	{Name: "save-off", Level: 4, Node: "gmcs.command.save-off"},
+	{Name: "save-on", Level: 4, Node: "gmcs.command.save-off"},
 	{Name: "ban", ArgName: "player [reason]", Level: 3, Node: "gmcs.command.ban"},
 	{Name: "pardon", ArgName: "player", Level: 3, Node: "gmcs.command.ban"},
 	{Name: "banlist", Executable: true, Level: 3, Node: "gmcs.command.ban"},
@@ -405,6 +407,12 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 	case "stop":
 		s.requestStop()
 		player.tryWrite(protocol.EncodeSystemChat("正在关闭服务器..."))
+	case "save-off":
+		s.savesOff.Store(true)
+		player.tryWrite(protocol.EncodeSystemChat("自动保存已关闭（显式 /save-all 仍会保存）"))
+	case "save-on":
+		s.savesOff.Store(false)
+		player.tryWrite(protocol.EncodeSystemChat("自动保存已开启"))
 	case "save-all":
 		if err := s.saveAllWorlds(); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("保存失败：" + err.Error()))

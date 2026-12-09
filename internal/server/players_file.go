@@ -250,6 +250,9 @@ func (s *Server) playerAutosaveLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if s.savesOff.Load() {
+				continue
+			}
 			if err := s.saveAllPlayerData(); err != nil {
 				slog.Error("自动保存玩家数据失败", "error", err)
 			}
