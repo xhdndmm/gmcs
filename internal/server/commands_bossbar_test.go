@@ -6,6 +6,7 @@ package server
 
 import (
 	"bytes"
+	"sync"
 	"testing"
 
 	"gmcs/internal/config"
@@ -13,7 +14,51 @@ import (
 	"gmcs/internal/world"
 )
 
-func newBossBarCommandTest(t *testing.T) (*Server, *session, *bytes.Buffer) {
+// lockedBytesBuffer 是后台 tick 与会话命令测试共享的安全写缓冲。
+// bytes.Buffer 本身不支持并发 Write/Reset，Race runner 上 tickLoop 的
+// drainPlayerWrites 会与测试线程读取输出同时发生。
+type lockedBytesBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBytesBuffer) Write(data []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(data)
+}
+
+func (b *lockedBytesBuffer) Read(data []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Read(data)
+}
+
+func (b *lockedBytesBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]byte(nil), b.buf.Bytes()...)
+}
+
+func (b *lockedBytesBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
+func (b *lockedBytesBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Len()
+}
+
+func (b *lockedBytesBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func newBossBarCommandTest(t *testing.T) (*Server, *session, *lockedBytesBuffer) {
 	t.Helper()
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
@@ -24,14 +69,14 @@ func newBossBarCommandTest(t *testing.T) (*Server, *session, *bytes.Buffer) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = instance.closeWorlds() })
-	var buf bytes.Buffer
-	player := &session{server: instance, writer: &buf, name: "BossAdmin", uuid: [16]byte{1}}
+	buf := &lockedBytesBuffer{}
+	player := &session{server: instance, writer: buf, name: "BossAdmin", uuid: [16]byte{1}}
 	player.joined.Store(true)
 	player.pose.Store(&playerPose{dim: world.DimensionOverworld})
 	instance.mu.Lock()
 	instance.players[[16]byte{1}] = player
 	instance.mu.Unlock()
-	return instance, player, &buf
+	return instance, player, buf
 }
 
 // TestBossBarCommandLifecycle 校验 /bossbar 的创建、玩家列表、值/颜色/样式、

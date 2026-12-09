@@ -6,13 +6,17 @@ package server
 
 import (
 	"bytes"
+	"io"
 	"testing"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/world"
 )
 
-func decodeBossBarPacket(t *testing.T, data *bytes.Buffer) (action int32, health float32) {
+func decodeBossBarPacket(t *testing.T, data interface {
+	io.Reader
+	Bytes() []byte
+}) (action int32, health float32) {
 	t.Helper()
 	packet, err := protocol.ReadPacketWithCompression(data, compressionThreshold)
 	if err != nil {
