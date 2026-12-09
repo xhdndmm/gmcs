@@ -32,14 +32,18 @@ const (
 
 // ParseRenameItem 解析 Rename Item 包：单个字符串（窗口内输入的新名称）。
 // 名称的长度与空白处理由菜单层按原版规则进行（AnvilMenu.setItemName）。
+// 该包只有一个字段，因此尾部出现多余字节即视为格式错误。
 func ParseRenameItem(packet []byte) (string, error) {
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDRenameItem {
 		return "", fmt.Errorf("invalid rename item packet")
 	}
-	name, _, err := readStringAt(packet, offset)
+	name, offset, err := readStringAt(packet, offset)
 	if err != nil {
 		return "", fmt.Errorf("rename item name: %w", err)
+	}
+	if offset != len(packet) {
+		return "", fmt.Errorf("rename item packet has %d trailing bytes", len(packet)-offset)
 	}
 	return name, nil
 }
@@ -168,9 +172,12 @@ func ParseContainerClose(packet []byte) (int32, error) {
 	if err != nil || packetID != PlayServerboundPacketIDContainerClose {
 		return 0, fmt.Errorf("invalid container close packet")
 	}
-	windowID, _, err := decodeVarIntAt(packet, offset)
+	windowID, offset, err := decodeVarIntAt(packet, offset)
 	if err != nil {
 		return 0, err
+	}
+	if offset != len(packet) {
+		return 0, fmt.Errorf("container close packet has %d trailing bytes", len(packet)-offset)
 	}
 	return windowID, nil
 }

@@ -315,38 +315,34 @@ func EncodeRecipeBookRemove(displayIDs []int32) []byte {
 // ParseContainerButtonClick 解析 Container Button Click（0x10）：
 // 窗口 ID + 按钮编号（切石机为选中配方下标）。
 func ParseContainerButtonClick(packet []byte) (windowID int32, buttonID int32, err error) {
-	_, offset, err := DecodeVarInt(packet)
-	if err != nil {
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayServerboundPacketIDContainerButtonClick {
+		return 0, 0, fmt.Errorf("invalid container button click packet")
+	}
+	if windowID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, err
 	}
-	windowID, size, err := DecodeVarInt(packet[offset:])
-	if err != nil {
+	if buttonID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, err
 	}
-	offset += size
-	buttonID, _, err = DecodeVarInt(packet[offset:])
-	if err != nil {
-		return 0, 0, err
+	if offset != len(packet) {
+		return 0, 0, fmt.Errorf("container button click packet has %d trailing bytes", len(packet)-offset)
 	}
 	return windowID, buttonID, nil
 }
 
 // ParsePlaceRecipe 解析 Place Recipe（0x26）：窗口 ID、配方显示编号、是否尽可能多次。
 func ParsePlaceRecipe(packet []byte) (windowID int32, displayID int32, makeAll bool, err error) {
-	_, offset, err := DecodeVarInt(packet)
-	if err != nil {
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayServerboundPacketIDPlaceRecipe {
+		return 0, 0, false, fmt.Errorf("invalid place recipe packet")
+	}
+	if windowID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, false, err
 	}
-	windowID, size, err := DecodeVarInt(packet[offset:])
-	if err != nil {
+	if displayID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, false, err
 	}
-	offset += size
-	displayID, size, err = DecodeVarInt(packet[offset:])
-	if err != nil {
-		return 0, 0, false, err
-	}
-	offset += size
 	if offset >= len(packet) {
 		return 0, 0, false, fmt.Errorf("配方请求缺少 makeAll 字段")
 	}
@@ -354,22 +350,26 @@ func ParsePlaceRecipe(packet []byte) (windowID int32, displayID int32, makeAll b
 	if value != 0 && value != 1 {
 		return 0, 0, false, fmt.Errorf("makeAll 字段非法：%d", value)
 	}
+	if offset+1 != len(packet) {
+		return 0, 0, false, fmt.Errorf("place recipe packet has %d trailing bytes", len(packet)-offset-1)
+	}
 	return windowID, displayID, value == 1, nil
 }
 
 // ParseRecipeBookChangeSettings 解析配方书开关/过滤设置（0x2D）。
 func ParseRecipeBookChangeSettings(packet []byte) (bookID int32, open, filtering bool, err error) {
-	_, offset, err := DecodeVarInt(packet)
-	if err != nil {
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayServerboundPacketIDRecipeBookChangeSettings {
+		return 0, false, false, fmt.Errorf("invalid recipe book change settings packet")
+	}
+	if bookID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, false, false, err
 	}
-	bookID, size, err := DecodeVarInt(packet[offset:])
-	if err != nil {
-		return 0, false, false, err
-	}
-	offset += size
 	if offset+2 > len(packet) {
 		return 0, false, false, fmt.Errorf("配方书设置字段缺失")
+	}
+	if offset+2 != len(packet) {
+		return 0, false, false, fmt.Errorf("recipe book change settings packet has %d trailing bytes", len(packet)-offset-2)
 	}
 	return bookID, packet[offset] != 0, packet[offset+1] != 0, nil
 }
@@ -385,10 +385,15 @@ func EncodePlaceGhostRecipe(windowID, displayID int32) []byte {
 
 // ParseRecipeBookSeenRecipe 解析配方书查看记录（0x2E）：配方显示编号。
 func ParseRecipeBookSeenRecipe(packet []byte) (displayID int32, err error) {
-	_, offset, err := DecodeVarInt(packet)
-	if err != nil {
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayServerboundPacketIDRecipeBookSeenRecipe {
+		return 0, fmt.Errorf("invalid recipe book seen recipe packet")
+	}
+	if displayID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, err
 	}
-	displayID, _, err = DecodeVarInt(packet[offset:])
-	return displayID, err
+	if offset != len(packet) {
+		return 0, fmt.Errorf("recipe book seen recipe packet has %d trailing bytes", len(packet)-offset)
+	}
+	return displayID, nil
 }

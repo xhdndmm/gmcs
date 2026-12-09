@@ -331,9 +331,12 @@ func ParseConfirmTeleportation(packet []byte) (int32, error) {
 	if err != nil || packetID != PlayServerboundPacketIDConfirmTeleportation {
 		return 0, fmt.Errorf("invalid confirm teleportation packet")
 	}
-	teleportID, _, err := decodeVarIntAt(packet, offset)
+	teleportID, offset, err := decodeVarIntAt(packet, offset)
 	if err != nil {
 		return 0, err
+	}
+	if offset != len(packet) {
+		return 0, fmt.Errorf("confirm teleportation packet has %d trailing bytes", len(packet)-offset)
 	}
 	return teleportID, nil
 }
@@ -817,13 +820,19 @@ func decodePotionContents(packet []byte, offset int) (potionID int32, next int, 
 }
 
 // ParseSwingArm 解析 Swing Arm（挥手）包，校验包 ID 与长度。
+// hand 是 InteractionHand 枚举（0 主手、1 副手）；其他值在原版解码阶段即失败，
+// 因此这里一并拒绝。包的其余字节不参与判定（gmcs 只按主手动画广播）。
 func ParseSwingArm(packet []byte) error {
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDSwingArm {
 		return fmt.Errorf("invalid swing arm packet")
 	}
-	if _, _, err := decodeVarIntAt(packet, offset); err != nil { // hand
+	hand, _, err := decodeVarIntAt(packet, offset) // hand
+	if err != nil {
 		return err
+	}
+	if hand != 0 && hand != 1 {
+		return fmt.Errorf("invalid swing hand %d", hand)
 	}
 	return nil
 }

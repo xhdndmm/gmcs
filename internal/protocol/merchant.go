@@ -35,9 +35,12 @@ func ParseSelectTrade(packet []byte) (int32, error) {
 	if err != nil || packetID != PlayServerboundPacketIDSelectTrade {
 		return 0, fmt.Errorf("invalid select trade packet")
 	}
-	value, _, err := DecodeVarInt(packet[offset:])
+	value, offset, err := decodeVarIntAt(packet, offset)
 	if err != nil {
 		return 0, fmt.Errorf("select trade index: %w", err)
+	}
+	if offset != len(packet) {
+		return 0, fmt.Errorf("select trade packet has %d trailing bytes", len(packet)-offset)
 	}
 	return value, nil
 }
