@@ -323,6 +323,12 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 		return
 	}
 	state := w.BlockAt(pos[0], pos[1], pos[2])
+	// 大滴水叶不在 BlockPropertyStates 中，StateProps 查不到，必须先按状态
+	// 区间分派倾斜计划刻。
+	if _, ok := bigDripleafTiltOf(state); ok {
+		s.tickBigDripleafAt(w, key.dim, pos, state)
+		return
+	}
 	name, _, ok := registry.StateProps(state)
 	if !ok {
 		// 标靶不在属性状态表中，先用状态反解识别再单独分派。

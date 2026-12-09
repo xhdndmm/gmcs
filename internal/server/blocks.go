@@ -1237,3 +1237,231 @@ func (s *Server) tickPlayerTurtleEgg(players []*session) {
 		s.tryTrampleTurtleEgg(player.dimensionID(), player.playerWorld(), x, y, z, 0)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// 大滴水叶（big_dripleaf）倾斜
+// ---------------------------------------------------------------------------
+
+const (
+	bigDripleafBlockName = "minecraft:big_dripleaf"
+	// bigDripleafTiltTicks 是实体站在叶面上到完全倾斜的 tick 数（20 tick = 1 秒）。
+	// 原版 BigDripleafBlock 用 UNSTABLE/PARTIAL 两个中间态分步倾斜；这里按功能
+	// 规格简化为一次 20 tick 计时后直接进入 full。
+	bigDripleafTiltTicks = 20
+	// bigDripleafStateCount 是大滴水叶的状态数：facing(4) × tilt(4) × waterlogged(2)。
+	bigDripleafStateCount = 32
+	// bigDripleafFacingStride/bigDripleafTiltStride 是状态布局的步长：每级 facing
+	// 占 8 个状态、每级 tilt 占 2 个状态（waterlogged 是最内层属性）。
+	bigDripleafFacingStride = 8
+	bigDripleafTiltStride   = 2
+	// bigDripleafDropNudge 是完全倾斜时把实体脚部推到方块底面之下的距离。
+	bigDripleafDropNudge = 0.01
+)
+
+// 大滴水叶的倾斜阶段，顺序与原版 BigDripleafBlock.Tilt 一致。
+// 本实现只用 none/full 两端：计时到期直接进入 full。
+const (
+	bigDripleafTiltNone = iota
+	bigDripleafTiltUnstable
+	bigDripleafTiltPartial
+	bigDripleafTiltFull
+)
+
+// bigDripleafRangeOf 返回大滴水叶状态所属的状态区间，并校验派生倾斜阶段所需的
+// 布局前提：区间正好 32 个状态，且 waterlogged 是最快属性（dry/wet 状态相邻）。
+//
+// 布局来源：1.21.11 数据生成器的 reports/blocks.json 中 minecraft:big_dripleaf
+// 的 32 个状态按 facing(north,south,west,east) 外层 × tilt(none,unstable,
+// partial,full) 中层 × waterlogged(true,false) 内层排列（状态 27661–27692，
+// 默认状态 27662 = 北/无倾斜/不含水）。该方块不在 registry.BlockPropertyStates
+// 中，没有属性匹配表可用，因此只能按“状态 − 区间起点”派生；前提不成立时返回
+// false，调用方按不支持处理（不猜测布局）。
+func bigDripleafRangeOf(state uint16) (registry.BlockStateRange, bool) {
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || r.Name != bigDripleafBlockName || int(r.End-r.Start) != bigDripleafStateCount-1 {
+		return registry.BlockStateRange{}, false
+	}
+	paired, ok := registry.BlockStateWaterloggedPair(state)
+	if !ok || (paired != state+1 && paired != state-1) {
+		return registry.BlockStateRange{}, false
+	}
+	return r, true
+}
+
+// bigDripleafTiltOf 返回大滴水叶状态的倾斜阶段（0 = 无倾斜 … 3 = 完全倾斜）。
+func bigDripleafTiltOf(state uint16) (int, bool) {
+	r, ok := bigDripleafRangeOf(state)
+	if !ok {
+		return 0, false
+	}
+	return int(state-r.Start) % bigDripleafFacingStride / bigDripleafTiltStride, true
+}
+
+// bigDripleafStateWithTilt 返回同一 facing/waterlogged、倾斜阶段为 tilt 的状态。
+// tilt 在 0–3 之间时状态偏移只在同一 facing 的 8 个状态内变化（tilt×2 +
+// waterlogged 位），因此 facing 与 waterlogged 都保持不变。
+func bigDripleafStateWithTilt(state uint16, tilt int) (uint16, bool) {
+	current, ok := bigDripleafTiltOf(state)
+	if !ok || tilt < bigDripleafTiltNone || tilt > bigDripleafTiltFull {
+		return 0, false
+	}
+	next := uint16(int(state) + (tilt-current)*bigDripleafTiltStride)
+	if got, ok := bigDripleafTiltOf(next); !ok || got != tilt {
+		return 0, false
+	}
+	if registry.BlockStateWaterlogged(next) != registry.BlockStateWaterlogged(state) {
+		return 0, false
+	}
+	return next, true
+}
+
+// bigDripleafCellOf 返回实体脚部所在的方块坐标。
+func bigDripleafCellOf(x, y, z float64) [3]int {
+	return [3]int{int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))}
+}
+
+// bigDripleafStandingAt 报告是否有玩家或生物站在方块 (x, y, z) 的格内。
+// gmcs 没有该方块的碰撞盒（见 tools/genregistries/shapes.go 的 emptyTypes），
+// 无法用支撑面判定，因此按“脚部所在格”近似。由计划刻路径调用
+// （entityMu 在函数内自行加锁）。
+func (s *Server) bigDripleafStandingAt(dim world.Dimension, pos [3]int) bool {
+	for _, player := range s.playerSnapshot() {
+		if !player.isJoined() || player.dimensionID() != dim {
+			continue
+		}
+		if player.gameModeID() == uint8(config.GameModeSpectator) {
+			continue
+		}
+		x, y, z, _, _ := player.playerPosition()
+		if bigDripleafCellOf(x, y, z) == pos {
+			return true
+		}
+	}
+	s.entityMu.Lock()
+	defer s.entityMu.Unlock()
+	for _, m := range s.mobs {
+		if m.Dim != dim || m.Dead {
+			continue
+		}
+		if bigDripleafCellOf(m.X, m.Y, m.Z) == pos {
+			return true
+		}
+	}
+	return false
+}
+
+// startBigDripleafTimer 在实体的脚部格是尚未倾斜的大滴水叶时启动倾斜计时。
+// 同一位置已有计划刻时不重复安排（与原版“同一方块计划刻只保留一个”一致）。
+func (s *Server) startBigDripleafTimer(dim world.Dimension, cell [3]int) {
+	if _, ok := world.SectionIndex(cell[1]); !ok {
+		return
+	}
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	tilt, ok := bigDripleafTiltOf(w.BlockAt(cell[0], cell[1], cell[2]))
+	if !ok || tilt != bigDripleafTiltNone {
+		return
+	}
+	s.scheduleRedstoneTick(dim, cell, bigDripleafTiltTicks)
+}
+
+// tickBigDripleaf 为站在大滴水叶上的玩家与生物启动倾斜计时。由 Tick 帧调用，
+// 计时本身由计划刻推进（见 tickBigDripleafAt）。
+func (s *Server) tickBigDripleaf(players []*session) {
+	for _, player := range players {
+		if !player.isJoined() || player.gameModeID() == uint8(config.GameModeSpectator) {
+			continue
+		}
+		x, y, z, _, _ := player.playerPosition()
+		s.startBigDripleafTimer(player.dimensionID(), bigDripleafCellOf(x, y, z))
+	}
+	s.entityMu.Lock()
+	for _, m := range s.mobs {
+		if m.Dead {
+			continue
+		}
+		s.startBigDripleafTimer(m.Dim, bigDripleafCellOf(m.X, m.Y, m.Z))
+	}
+	s.entityMu.Unlock()
+}
+
+// tickBigDripleafAt 结算大滴水叶的倾斜计划刻：
+//   - 格内没有玩家/生物：倾斜恢复为 none；
+//   - 有实体站着且尚未完全倾斜：状态改为 full（保留 facing/waterlogged），
+//     把站着的实体下推，并再安排一次检查以便实体离开后恢复；
+//   - 已经 full 且仍有实体站着：保持 full 并继续检查（不重复下推）。
+func (s *Server) tickBigDripleafAt(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	tilt, ok := bigDripleafTiltOf(state)
+	if !ok {
+		return
+	}
+	if !s.bigDripleafStandingAt(dim, pos) {
+		if tilt == bigDripleafTiltNone {
+			return
+		}
+		if next, ok := bigDripleafStateWithTilt(state, bigDripleafTiltNone); ok &&
+			w.SetBlock(pos[0], pos[1], pos[2], next) {
+			s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+		}
+		return
+	}
+	if tilt == bigDripleafTiltFull {
+		s.scheduleRedstoneTick(dim, pos, bigDripleafTiltTicks)
+		return
+	}
+	next, ok := bigDripleafStateWithTilt(state, bigDripleafTiltFull)
+	if !ok || !w.SetBlock(pos[0], pos[1], pos[2], next) {
+		return
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+	s.dropEntitiesIntoBigDripleaf(dim, pos)
+	s.scheduleRedstoneTick(dim, pos, bigDripleafTiltTicks)
+}
+
+// dropEntitiesIntoBigDripleaf 把站在完全倾斜的大滴水叶上的玩家与生物下推到
+// 方块底面之下。原版靠碰撞形状（完全倾斜后叶面几乎贴地）让实体自然下落；
+// gmcs 没有该方块的碰撞盒，只能用位置下推近似“叶面不再提供支撑”。
+// 仅由计划刻路径调用。
+func (s *Server) dropEntitiesIntoBigDripleaf(dim world.Dimension, pos [3]int) {
+	targetY := float64(pos[1]) - bigDripleafDropNudge
+	for _, player := range s.playerSnapshot() {
+		if !player.isJoined() || player.dimensionID() != dim {
+			continue
+		}
+		if player.gameModeID() == uint8(config.GameModeSpectator) {
+			continue
+		}
+		x, y, z, yaw, pitch := player.playerPosition()
+		if bigDripleafCellOf(x, y, z) != pos {
+			continue
+		}
+		player.setPlayerPosition(x, targetY, z, yaw, pitch)
+		player.resyncPosition()
+	}
+	type droppedMob struct {
+		packet []byte
+		x, z   float64
+	}
+	var moves []droppedMob
+	s.entityMu.Lock()
+	for _, m := range s.mobs {
+		if m.Dim != dim || m.Dead {
+			continue
+		}
+		if bigDripleafCellOf(m.X, m.Y, m.Z) != pos {
+			continue
+		}
+		m.Y = targetY
+		moves = append(moves, droppedMob{
+			packet: protocol.EncodeEntityPositionSync(m.ID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch, true),
+			x:      m.X,
+			z:      m.Z,
+		})
+	}
+	s.entityMu.Unlock()
+	for _, move := range moves {
+		s.writeToNearbyPlayers(move.packet, dim, move.x, move.z, nil)
+	}
+}
