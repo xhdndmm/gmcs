@@ -124,7 +124,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace [过滤方块]|destroy|hollow|outline]` | 填充区域（最大 32768 格）；坐标支持 `~` 与 `^`，支持 `replace` 过滤、`destroy` 掉落、`hollow` 外壳+内部空气与 `outline` 仅外壳，等级 2 |
 | `/clone <x1> <y1> <z1> <x2> <y2> <z2> <destX> <destY> <destZ> [replace|masked|filtered <方块>]` | 复制区域（最大 32768 格），包含方块状态与方块实体数据；坐标支持 `~`/`^`，等级 2 |
 | `/summon <实体> [x y z]` | 生成已支持的生物，坐标支持 `~` 与 `^`（等级 2） |
-| `/effect give|clear <目标> <效果> [秒] [等级] [隐藏粒子]` | 给予或清除玩家状态效果；隐藏粒子设置 Update Mob Effect 的 visible flag；目标支持玩家名与 `@p/@a/@r/@s`（等级 2） |
+| `/effect give|clear <目标> <效果> [秒|infinite] [等级] [隐藏粒子]` | 给予或清除玩家状态效果；`infinite` 使用 -1 时长，隐藏粒子设置 visible flag；目标支持玩家名与 `@p/@a/@r/@s`（等级 2） |
 | `/enchant [<目标>] <附魔> [等级]` | 给主手物品附加附魔；目标支持玩家名与选择器（等级 2） |
 | `/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]]` | 传送自己/指定玩家到坐标或玩家；目标支持选择器，坐标支持 `~`/`^`，等级 2 |
 | `/give <物品> [数量] [目标]` | 给予自己或目标物品（带/不带 `minecraft:` 前缀；放不下时掉落；支持 `potion[potion_contents={potion:"minecraft:regeneration"}]`，目标支持选择器，等级 2） |

@@ -602,7 +602,7 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 	// 持续状态效果（旧记录缺省为空；非法 ID/持续时间直接跳过）。
 	s.stateMu.Lock()
 	for _, effect := range record.Effects {
-		if effect.ID < 0 || effect.ID >= mobEffectCount || effect.Duration <= 0 {
+		if effect.ID < 0 || effect.ID >= mobEffectCount || effect.Duration == 0 || effect.Duration < -1 {
 			continue
 		}
 		instance := mobEffectInstance{active: true, duration: effect.Duration, amplifier: max(effect.Amplifier, 0),

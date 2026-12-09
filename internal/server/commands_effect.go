@@ -50,13 +50,19 @@ func (s *Server) handleEffectCommand(player *session, source commandSource, argu
 	switch fields[0] {
 	case "give":
 		seconds := int64(30)
+		infinite := false
 		if len(fields) >= 4 {
-			parsed, parseErr := strconv.ParseInt(fields[3], 10, 32)
-			if parseErr != nil || parsed <= 0 || parsed > 1000000 {
-				player.tryWrite(protocol.EncodeSystemChat("时长无效（1–1000000 秒）。"))
-				return
+			if strings.EqualFold(fields[3], "infinite") {
+				infinite = true
+				seconds = -1
+			} else {
+				parsed, parseErr := strconv.ParseInt(fields[3], 10, 32)
+				if parseErr != nil || parsed <= 0 || parsed > 1000000 {
+					player.tryWrite(protocol.EncodeSystemChat("时长无效（1–1000000 秒或 infinite）。"))
+					return
+				}
+				seconds = parsed
 			}
-			seconds = parsed
 		}
 		amplifier := int32(0)
 		if len(fields) >= 5 {
@@ -77,12 +83,20 @@ func (s *Server) handleEffectCommand(player *session, source commandSource, argu
 			hideParticles = parsed
 		}
 		for _, target := range targets {
-			if packet := target.applyEffectWithVisibility(effectID, int32(seconds*20), amplifier, false, !hideParticles); packet != nil {
+			duration := int32(seconds * 20)
+			if infinite {
+				duration = -1
+			}
+			if packet := target.applyEffectWithVisibility(effectID, duration, amplifier, false, !hideParticles); packet != nil {
 				target.tryWrite(packet)
 			}
 			health, food, saturation := target.healthStatus()
 			target.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已给予 %s 效果 %s（%d 秒，等级 %d，隐藏粒子=%t）", target.name, effectName, seconds, amplifier, hideParticles)))
+			durationText := fmt.Sprintf("%d 秒", seconds)
+			if infinite {
+				durationText = "无限时长"
+			}
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已给予 %s 效果 %s（%s，等级 %d，隐藏粒子=%t）", target.name, effectName, durationText, amplifier, hideParticles)))
 		}
 	case "clear":
 		for _, target := range targets {

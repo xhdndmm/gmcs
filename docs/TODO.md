@@ -283,8 +283,8 @@
   `TestBossBarCommandListAndGet`/`TestBossBarCommandStatePersists`。自定义条
   持久化到 gmcs 的 `command_state.json`（非官方 level.dat），重启后保留；
   与原版 level.dat 的自定义条不互通。
-- `/effect give` 增加可选 `隐藏粒子` 参数，设置效果的 visible flag（图标仍显示）；
-  新增 `TestEffectCommand` 覆盖。
+- `/effect give` 增加可选 `隐藏粒子` 参数与 `infinite` 时长（-1），
+  设置 visible flag（图标仍显示）；`TestEffectCommand` 覆盖无限时长与隐藏粒子。
 - `/playsound` 扩展为官方参数顺序：`sound [source] [targets] [x y z] [volume] [pitch] [min_volume]`；
   复用 `soundSourceByName` 与 `parseCommandPositionFrom`，新增
   `TestPlaySoundSourcePosition`。`min_volume` 因 1.21.11 Sound Effect 包没有该字段

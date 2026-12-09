@@ -93,7 +93,7 @@ func (s *session) applyEffect(id, duration, amplifier int32, ambient bool) []byt
 // hideParticles=true）。showIcon 保持 true，对应原版 MobEffectInstance 的
 // 两个独立 flags。
 func (s *session) applyEffectWithVisibility(id, duration, amplifier int32, ambient, visible bool) []byte {
-	if id < 0 || id >= mobEffectCount || duration <= 0 {
+	if id < 0 || id >= mobEffectCount || duration == 0 || duration < -1 {
 		return nil
 	}
 	s.stateMu.Lock()
@@ -102,6 +102,8 @@ func (s *session) applyEffectWithVisibility(id, duration, amplifier int32, ambie
 		if amplifier > effect.amplifier {
 			effect.amplifier = amplifier
 			effect.duration = duration
+		} else if amplifier == effect.amplifier && (duration == -1 || effect.duration == -1 && duration > 0) {
+			effect.duration = -1
 		} else if amplifier == effect.amplifier && duration > effect.duration {
 			effect.duration = duration
 		}

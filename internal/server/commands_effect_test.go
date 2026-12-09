@@ -39,6 +39,17 @@ func TestEffectCommand(t *testing.T) {
 	if !hidden {
 		t.Fatal("effect give hideParticles=true 仍显示粒子")
 	}
+	instance.handleCommand(admin, "/effect give Tester minecraft:speed infinite 2")
+	target.stateMu.Lock()
+	infinite := target.effects[speed].duration == -1
+	target.stateMu.Unlock()
+	if !infinite {
+		t.Fatal("effect give infinite 未设置 -1 时长")
+	}
+	target.tickEffects()
+	if !target.hasEffect(speed) {
+		t.Fatal("无限时长效果在 tick 后消失")
+	}
 	instance.handleCommand(admin, "/effect clear Tester")
 	if target.hasEffect(speed) {
 		t.Fatal("effect clear 未移除效果")
