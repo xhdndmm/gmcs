@@ -2,6 +2,26 @@ package vanilla
 
 import "testing"
 
+// TestTemplateAirDoesNotReplaceExistingTerrain 回归村庄街道模板：
+// 模板中没有实际方块的空位不能把已生成的地形改写为空气，否则街道覆盖层
+// 会把石/泥土挖出大片空洞。
+func TestTemplateAirDoesNotReplaceExistingTerrain(t *testing.T) {
+	chunk := NewGeneratedChunk(0, 0, -64, 384)
+	chunk.SetBlock(0, 0, 0, SurfaceBlock{Name: "minecraft:stone"})
+	template := &structureTemplate{
+		Size:    [3]int{1, 1, 1},
+		Palette: []SurfaceBlock{{Name: "minecraft:air"}},
+		Blocks: []templateBlock{{
+			Pos:   [3]int{0, 0, 0},
+			State: 0,
+		}},
+	}
+	placeTemplate(chunk, template, 0, 0, 0, rotateNone, false, nil)
+	if got := chunk.BlockAt(0, 0, 0).Name; got != "minecraft:stone" {
+		t.Fatalf("template air replaced terrain with %s, want stone", got)
+	}
+}
+
 func TestParseStructureTemplateNBT(t *testing.T) {
 	for _, path := range []string{"testdata/terminator.nbt", "testdata/gold.nbt"} {
 		raw := mustReadTestdata(t, path)

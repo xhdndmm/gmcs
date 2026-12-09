@@ -87,6 +87,9 @@ func placeTemplateWithWorld(chunk *GeneratedChunk, world templateWorld, template
 		if state.Name == "minecraft:structure_void" {
 			continue
 		}
+		if state.Name == "minecraft:air" && !world.BlockAt(x, y, z).IsAir() {
+			continue
+		}
 		state = rotateSurfaceBlock(state, rotation, mirror)
 		chunk.SetBlock(x, y, z, state)
 		if entity, ok := generatedBlockEntityFromNBT(state.Name, block.NBT); ok {
