@@ -285,6 +285,8 @@
   与原版 level.dat 的自定义条不互通。
 - `/effect give` 增加可选 `隐藏粒子` 参数与 `infinite` 时长（-1），
   设置 visible flag（图标仍显示）；`TestEffectCommand` 覆盖无限时长与隐藏粒子。
+- `/execute if|unless loaded <x y z>` 与 `if|unless biome <x y z> <群系>` 已接入；
+  `TestExecuteIfUnlessConditions` 覆盖加载区块、未加载区块与群系匹配。
 - 新增 `/damage <目标> <伤害> [伤害类型] [at <x y z>|by <实体>]`：
   玩家/生物伤害，默认 `minecraft:generic`，支持来源位置/实体；测试
   `TestDamageCommandPlayer`。无 `by` 时沿用普通 hurt 流程，不额外绕过无敌帧。
@@ -2392,7 +2394,8 @@ vancmp 参数：
 
 - [ ] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试。
 - [ ] 列出所有“已接收但未完整解析”的 serverbound 包。
-- [x] `/execute if|unless block|entity|score|data|dimension` 条件已接入；`data` 支持
+- [x] `/execute if|unless block|entity|score|data|dimension|loaded|biome`
+      条件已接入；`data` 支持
       `entity <目标> <路径>` 与 `block <x> <y> <z> <路径>`，完整 Brigadier
       参数类型仍待。
 - [~] `/tellraw <目标> <JSON>`：支持常用 text/translate/color/格式布尔/

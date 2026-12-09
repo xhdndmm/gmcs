@@ -273,6 +273,29 @@ func TestExecuteIfUnlessConditions(t *testing.T) {
 	if got := instance.testWorld().BlockAt(11, 100, 11); got != world.AirBlock {
 		t.Fatal("if dimension the_nether should not run in overworld")
 	}
+
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if loaded 5 100 7 run setblock 12 100 12 minecraft:stone")
+	if got := instance.testWorld().BlockAt(12, 100, 12); got != registry.BlockStateIDs["minecraft:stone"] {
+		t.Fatal("if loaded loaded chunk did not run")
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/execute unless loaded 4000 100 4000 run setblock 13 100 13 minecraft:stone")
+	if got := instance.testWorld().BlockAt(13, 100, 13); got != registry.BlockStateIDs["minecraft:stone"] {
+		t.Fatal("unless loaded unloaded chunk did not run")
+	}
+
+	biomeID, ok := instance.testWorld().BiomeAt(5, 7)
+	if ok {
+		names := registry.SyncEntryNames("minecraft:worldgen/biome")
+		if int(biomeID) < len(names) {
+			buffer.Reset()
+			instance.handleCommand(player, "/execute if biome 5 100 7 "+names[biomeID]+" run setblock 14 100 14 minecraft:stone")
+			if got := instance.testWorld().BlockAt(14, 100, 14); got != registry.BlockStateIDs["minecraft:stone"] {
+				t.Fatal("if biome matching did not run")
+			}
+		}
+	}
 }
 
 // TestExecuteIfDataCondition 验证 if/unless data entity|block 路径判定。

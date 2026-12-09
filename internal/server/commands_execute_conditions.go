@@ -6,6 +6,7 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -44,6 +45,42 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 			ok = strings.EqualFold(name, qualifyBlockName(want))
 		}
 		return ok != negate, true, nil
+	case "loaded":
+		if len(tokens) < 5 {
+			return false, false, fmt.Errorf("用法：/execute if|unless loaded <x> <y> <z>")
+		}
+		x, _, z, parseErr := parseCommandPositionFrom(source, tokens[2], tokens[3], tokens[4])
+		if parseErr != nil {
+			return false, false, fmt.Errorf("坐标无效：%w", parseErr)
+		}
+		w := s.worldFor(source.dim)
+		if w == nil {
+			return false, false, fmt.Errorf("目标维度不可用")
+		}
+		ok := w.ChunkLoaded(int(math.Floor(x))>>4, int(math.Floor(z))>>4)
+		return ok != negate, true, nil
+	case "biome":
+		if len(tokens) < 6 {
+			return false, false, fmt.Errorf("用法：/execute if|unless biome <x> <y> <z> <群系>")
+		}
+		x, _, z, parseErr := parseCommandPositionFrom(source, tokens[2], tokens[3], tokens[4])
+		if parseErr != nil {
+			return false, false, fmt.Errorf("坐标无效：%w", parseErr)
+		}
+		w := s.worldFor(source.dim)
+		if w == nil {
+			return false, false, fmt.Errorf("目标维度不可用")
+		}
+		biome, ok := w.BiomeAt(int(x), int(z))
+		if !ok {
+			return negate, true, nil
+		}
+		want := qualifyEntityName(tokens[5])
+		wantID, found := registry.SyncEntryID("minecraft:worldgen/biome", want)
+		if !found {
+			return false, false, fmt.Errorf("未知群系：%s", tokens[5])
+		}
+		return (int32(biome) == wantID) != negate, true, nil
 	case "dimension":
 		if len(tokens) < 3 {
 			return false, false, fmt.Errorf("用法：/execute if|unless dimension <维度>")
@@ -171,6 +208,18 @@ func (s *Server) parseExecuteCondition(actor *session, source commandSource, tok
 	case "block":
 		if len(tokens) < 6 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless block <x> <y> <z> <方块>")
+		}
+		matched, _, err := s.executeCondition(actor, source, tokens[:6], negate)
+		return matched, 6, err
+	case "loaded":
+		if len(tokens) < 5 {
+			return false, 0, fmt.Errorf("用法：/execute if|unless loaded <x> <y> <z>")
+		}
+		matched, _, err := s.executeCondition(actor, source, tokens[:5], negate)
+		return matched, 5, err
+	case "biome":
+		if len(tokens) < 6 {
+			return false, 0, fmt.Errorf("用法：/execute if|unless biome <x> <y> <z> <群系>")
 		}
 		matched, _, err := s.executeCondition(actor, source, tokens[:6], negate)
 		return matched, 6, err
