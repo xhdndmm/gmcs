@@ -28,7 +28,9 @@ import (
 //   - 作物按方块状态 age 判定成熟度（小麦/甜菜根/胡萝卜/马铃薯/下界疣），
 //     时运按原版 apply_bonus（binomial_with_bonus_count / uniform_bonus_count）；
 //   - 少数与原版一致的“不同名”特例见 blockDropOverrides；
-//   - 无工具要求：挖掘系统已按“正确工具”门控掉落（miningHasCorrectToolForDrops）。
+//   - 无工具要求：挖掘系统已按“正确工具”门控掉落（miningHasCorrectToolForDrops）；
+//   - 紫水晶簇无精准采集时掉 2–4 个紫水晶碎片（时运按 ore_drops），
+//     紫水晶芽无精准采集时无掉落。
 //
 // 已覆盖常见特殊表（作物/树叶/矿石/海泡菜等）；甘蔗与竹子按官方默认表
 // 掉落自身。生物头颅已覆盖凋灵骷髅常规头与充能苦力怕头颅；末影龙/玩家
@@ -522,6 +524,17 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 		if _, err := registry.ItemID(itemName); err == nil {
 			return []blockDropSpec{{Item: itemName, Count: 1}}
 		}
+		return nil
+	}
+
+	// 紫水晶：成熟簇无精准采集时掉 2–4 个紫水晶碎片（近似：官方战利品表的
+	// set_count uniform 2..4），时运按 ore_drops 公式放大；未成熟的芽没有
+	// 战利品表，无精准采集时掉落为空（上方分支已处理精准采集掉方块本身）。
+	switch name {
+	case amethystClusterName:
+		count := s.randIntBetween(2, 4) * s.oreDropsMultiplier(fortune)
+		return []blockDropSpec{{Item: "minecraft:amethyst_shard", Count: count}}
+	case smallAmethystBudName, mediumAmethystBudName, largeAmethystBudName:
 		return nil
 	}
 

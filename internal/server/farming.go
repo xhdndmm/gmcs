@@ -30,6 +30,8 @@ import (
 //   - 洞穴藤蔓：cave_vines 是带 age 的生长尖端、cave_vines_plant 是本体，
 //     随机刻向下生长（GrowingPlantHeadBlock，age 上限 25）、浆果再生，
 //     右键采摘浆果（CaveVines.use，掉落发光浆果并清除 berries）。
+//   - BuddingAmethystBlock.randomTick：紫水晶母岩的随机刻推进相邻的紫水晶
+//     芽/簇（母岩本身不变，芽/簇没有随机刻）。
 //
 // 已知近似（见 docs/TODO.md 已知限制）：
 //   - 光照使用光照引擎的 getRawBrightness，室内火把/玻璃温室与树荫按光照值判定；
@@ -68,8 +70,10 @@ var plantableCrops = map[string]string{
 	"minecraft:pitcher_pod":       "minecraft:pitcher_crop",
 }
 
-// growableCropBlocks 是参与随机刻生长的作物方块（均受 registry.BlockStateAge
+// growableCropBlocks 是登记进随机刻表的方块（均受 registry.BlockStateAge
 // 支持；nether_wart 使用独立的 1/10 增长规则，其余使用 CropBlock 生长公式）。
+// 紫水晶母岩没有 age 属性，是唯一“随机刻推进相邻方块”的条目：它把相邻的
+// 紫水晶芽/簇推进一级（见 tickBuddingAmethystAt）。
 var growableCropBlocks = []string{
 	"minecraft:wheat",
 	"minecraft:beetroots",
@@ -88,6 +92,7 @@ var growableCropBlocks = []string{
 	// （本体不生长，但随机刻会再生浆果），两者都参与随机刻。
 	"minecraft:cave_vines",
 	"minecraft:cave_vines_plant",
+	"minecraft:budding_amethyst",
 }
 
 // cocoaBlockName 是可可豆方块名。
@@ -330,6 +335,10 @@ func (s *Server) tickCropAt(key containerKey) {
 	}
 	if hasName && (name == caveVinesBlockName || name == caveVinesPlantBlockName) {
 		s.tickCaveVinesAt(w, key, state, name)
+		return
+	}
+	if hasName && name == buddingAmethystName {
+		s.tickBuddingAmethystAt(w, key)
 		return
 	}
 	switch {
@@ -1627,4 +1636,142 @@ func (s *Server) tickMobSweetBerry(w *world.World, m *mob) (env mobEnvironment, 
 	env = mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
 	s.damageMob(m, sweetBerryDamage, damageTypeID, &env)
 	return env, slowed, len(env.packets) > 0
+}
+
+// ---------------------------------------------------------------------------
+// 紫水晶母岩与紫水晶芽/簇
+// （minecraft:budding_amethyst / *_amethyst_bud / minecraft:amethyst_cluster）
+// ---------------------------------------------------------------------------
+//
+// 原版对照（1.21.11 BuddingAmethystBlock）：
+//   - randomTick：random.nextInt(5) == 0 时随机取一个方向（Direction.values()），
+//     该方向上的空气或满水位水 → 小紫水晶芽；未含水的小芽 → 中芽 → 大芽 →
+//     紫水晶簇；新方块的 facing 取该方向，waterlogged 取目标位置的流体是否为水；
+//     成功时在母岩位置播放 amethyst_block_chime。
+//   - 芽/簇方块本身没有 randomTick（AmethystClusterBlock），因此只有母岩登记
+//     进随机刻表。
+
+const (
+	buddingAmethystName   = "minecraft:budding_amethyst"
+	smallAmethystBudName  = "minecraft:small_amethyst_bud"
+	mediumAmethystBudName = "minecraft:medium_amethyst_bud"
+	largeAmethystBudName  = "minecraft:large_amethyst_bud"
+	amethystClusterName   = "minecraft:amethyst_cluster"
+	// amethystGrowthChance 是原版 randomTick 生长判定的分母：
+	// random.nextInt(5) != 0 时直接返回，即 1/5 尝试生长。
+	amethystGrowthChance = 5
+	// amethystClusterStateCount 是单个紫水晶芽/簇方块的状态数
+	// （facing 六个方向 × waterlogged 两个取值）。
+	amethystClusterStateCount = 12
+	// amethystChimeSound 是生长成功时播放的音效
+	// （原版 SoundEvents.AMETHYST_BLOCK_CHIME）。
+	amethystChimeSound = "minecraft:block.amethyst_block.chime"
+)
+
+// amethystDirections 按原版 BuddingAmethystBlock.DIRECTIONS（Direction.values()）
+// 的顺序列出六个方向，并给出该方向在芽/簇方块状态中的 facing 序号。
+// 状态区间内 facing 的排列顺序取自 blocks.json 的属性枚举顺序
+// （north、east、south、west、up、down，与 observer/lightning_rod 一致）。
+var amethystDirections = [6]struct {
+	offset      [3]int
+	facingIndex int
+}{
+	{[3]int{0, -1, 0}, 5}, // down
+	{[3]int{0, 1, 0}, 4},  // up
+	{[3]int{0, 0, -1}, 0}, // north
+	{[3]int{0, 0, 1}, 2},  // south
+	{[3]int{-1, 0, 0}, 3}, // west
+	{[3]int{1, 0, 0}, 1},  // east
+}
+
+// amethystState 返回紫水晶芽/簇在指定方向与含水状态下的方块状态。
+//
+// 这四个方块的 12 个状态在方块状态表中连续排列，顺序为
+// facing（north、east、south、west、up、down）× waterlogged（true、false），
+// 即区间内偏移 = facingIndex*2 +（含水为 0、干燥为 1）。waterlogged 的切换
+// 走 registry 由 blocks.json 生成的配对表，属性顺序与预期不符时返回 false，
+// 而不是写出一个错误的方块状态。
+func amethystState(name string, facingIndex int, waterlogged bool) (uint16, bool) {
+	if facingIndex < 0 || facingIndex > len(amethystDirections)-1 {
+		return 0, false
+	}
+	defaultState, ok := registry.BlockStateIDs[name]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok || r.Name != name || r.End-r.Start != amethystClusterStateCount-1 {
+		return 0, false
+	}
+	dry := r.Start + uint16(facingIndex*2+1)
+	state, ok := registry.WaterloggedState(dry, waterlogged)
+	if !ok || registry.BlockStateWaterlogged(state) != waterlogged {
+		return 0, false
+	}
+	if stateName, ok := registry.BlockNameByState(state); !ok || stateName != name {
+		return 0, false
+	}
+	return state, true
+}
+
+// amethystChimeSoundID 返回紫水晶生长音效的注册表 ID；缺失时为 0，
+// playFarmSound 会静默跳过。
+var amethystChimeSoundID = sync.OnceValue(func() int32 {
+	id, ok := registry.StaticEntryID("minecraft:sound_event", amethystChimeSound)
+	if !ok {
+		return 0
+	}
+	return id
+})
+
+// canAmethystClusterGrowAt 对应原版 BuddingAmethystBlock.canClusterGrowAtState：
+// 空气，或满水位的水方块（源与下落水的 amount 都是 8，流动水更小）。
+func canAmethystClusterGrowAt(state uint16) bool {
+	if state == world.AirBlock {
+		return true
+	}
+	info, ok := fluidInfoOf(state)
+	return ok && info.name == waterBlockName && info.amount == 8
+}
+
+// tickBuddingAmethystAt 执行一次紫水晶母岩的随机刻（原版
+// BuddingAmethystBlock.randomTick）：1/5 概率随机选一个方向，把该方向上的
+// 空气/满水位水变成小紫水晶芽，或把未含水的芽/簇推进一级，最终成为成熟簇。
+func (s *Server) tickBuddingAmethystAt(w *world.World, key containerKey) {
+	if s.nextInt(amethystGrowthChance) != 0 {
+		return
+	}
+	direction := amethystDirections[s.nextInt(len(amethystDirections))]
+	x, y, z := key.x+direction.offset[0], key.y+direction.offset[1], key.z+direction.offset[2]
+	if _, ok := world.SectionIndex(y); !ok {
+		return
+	}
+	target := w.BlockAt(x, y, z)
+	name, hasName := s.blockNameOf(target)
+	next := ""
+	switch {
+	case canAmethystClusterGrowAt(target):
+		next = smallAmethystBudName
+	case hasName && !registry.BlockStateWaterlogged(target):
+		// 原版要求目标芽未含水：被水填满的芽不再生长。
+		switch name {
+		case smallAmethystBudName:
+			next = mediumAmethystBudName
+		case mediumAmethystBudName:
+			next = largeAmethystBudName
+		case largeAmethystBudName:
+			next = amethystClusterName
+		}
+	}
+	if next == "" {
+		return
+	}
+	// 原版 getStateForPlacement：facing 取生长方向，waterlogged 取目标位置
+	// 的流体是否为水（满水位水 → 含水，空气/芽 → 不含水）。
+	state, ok := amethystState(next, direction.facingIndex, isWaterState(target))
+	if !ok || !w.SetBlock(x, y, z, state) {
+		return
+	}
+	s.broadcastBlockUpdate(key.dim, x, y, z, int32(state))
+	s.playFarmSound(key.dim, key.x, key.y, key.z, amethystChimeSoundID(), 1, 1)
 }
