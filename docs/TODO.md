@@ -287,7 +287,7 @@
   设置 visible flag（图标仍显示）；`TestEffectCommand` 覆盖无限时长与隐藏粒子。
 - 新增 `/ban <玩家> [原因]`、`/pardon <玩家>`、`/banlist`，名单保存到
   世界目录 `banned-players.json`；登录阶段优先于白名单拒绝封禁玩家。
-  测试 `TestBanCommandAndPersistence`（未覆盖网络层拒绝包）。
+  测试 `TestBanCommandAndPersistence`/`TestBanLoginRejected`。
 - 新增 `/whitelist on|off|add|remove|list|reload`，状态保存在世界目录
   `whitelist.json`；登录阶段拒绝未列入名单的玩家。测试
   `TestWhitelistCommandAndPersistence`/`TestWhitelistLoginRejected`（登录阶段
