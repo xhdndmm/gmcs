@@ -1315,6 +1315,11 @@ func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64,
 	if kind == mobVex {
 		m.LifeTicks = 1200 // 原版 Vex 召唤后约 60 秒消失
 	}
+	if kind == mobWarden {
+		// 声波在射程内需要先蓄力 34 tick（原版 SonicBoom 的
+		// TICKS_BEFORE_PLAYING_SOUND），因此生成后首枚声波同样从蓄力开始。
+		m.ShootCooldown = wardenSonicBoomChargeTicks
+	}
 	m.AirTicks = 300 // 原版 Mob 默认 300 tick 氧气
 	if kind == mobChicken {
 		m.EggTicks = mobChickenEggMinTicks + s.nextInt(mobChickenEggMaxTicks-mobChickenEggMinTicks+1)

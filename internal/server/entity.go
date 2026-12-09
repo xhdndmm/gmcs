@@ -1148,11 +1148,14 @@ type pendingSummon struct {
 }
 
 type pendingSonicBoom struct {
-	mobID         int32
-	dim           world.Dimension
-	player        *session
-	x, y, z       float64
-	damage        float32
+	mobID   int32
+	dim     world.Dimension
+	player  *session
+	x, y, z float64
+	damage  float32
+	// damageTypeID 是结算用的伤害类型：监守者声波用 minecraft:sonic_boom
+	// （穿护甲/附魔/盾牌），守卫者光束与唤魔者尖牙用近似的 magic。
+	damageTypeID  int32
 	name          string
 	darkness      bool
 	miningFatigue bool
@@ -2269,16 +2272,21 @@ func (s *Server) tickMobs(players []*session) {
 					m.WardenAnger--
 				}
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				if clear && nearestDistance > 3 && nearestDistance <= 20 {
+				// 声波：射程内蓄力 34 tick 后发射，发射后 100 tick 周期内不再发射
+				// （见 warden.go 的常量注释）。倒计时只在射程内推进，射程外保留
+				// 已累积的蓄力进度。
+				if clear && wardenSonicBoomInRange(nearestDistance, py-m.Y) {
 					if m.ShootCooldown > 0 {
 						m.ShootCooldown--
 					}
 					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
+						m.ShootCooldown = wardenSonicBoomCycleTicks
 						sonicBooms = append(sonicBooms, pendingSonicBoom{
 							mobID: m.ID, dim: m.Dim, player: nearest,
 							x: px, y: py, z: pz,
-							damage: 10, name: "a sonic boom", darkness: true,
+							damage: wardenSonicBoomDamage, name: "a sonic boom",
+							damageTypeID: wardenSonicBoomDamageTypeID(s.magicDamageTypeID),
+							darkness:     true,
 						})
 					}
 					break
@@ -2326,7 +2334,8 @@ func (s *Server) tickMobs(players []*session) {
 						}
 						sonicBooms = append(sonicBooms, pendingSonicBoom{
 							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: px, y: py, z: pz, damage: beamDamage, name: "a guardian beam", miningFatigue: miningFatigue,
+							x: px, y: py, z: pz, damage: beamDamage, name: "a guardian beam",
+							damageTypeID: s.magicDamageTypeID, miningFatigue: miningFatigue,
 						})
 					}
 					break
@@ -2388,6 +2397,7 @@ func (s *Server) tickMobs(players []*session) {
 							sonicBooms = append(sonicBooms, pendingSonicBoom{
 								mobID: m.ID, dim: m.Dim, player: nearest,
 								x: px, y: py, z: pz, damage: 6, name: "Evoker Fangs",
+								damageTypeID: s.magicDamageTypeID,
 							})
 						} else {
 							fangs = append(fangs, pendingEvokerFang{
@@ -2746,7 +2756,7 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, boom := range sonicBooms {
 		position := [3]float64{boom.x, boom.y + 1, boom.z}
-		s.damagePlayer(boom.player, boom.damage, boom.name, boom.mobID, s.magicDamageTypeID, &position)
+		s.damagePlayer(boom.player, boom.damage, boom.name, boom.mobID, boom.damageTypeID, &position)
 		if boom.darkness {
 			if packet := boom.player.applyEffect(registry.MobEffectDarkness, 10*20, 0, false); packet != nil {
 				boom.player.tryWrite(packet)
