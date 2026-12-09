@@ -22,7 +22,10 @@ import (
 const whitelistFileName = "whitelist.json"
 
 // whitelistSaveMu 串行化 whitelist.json 的临时文件/重命名。
-var whitelistSaveMu sync.Mutex
+var (
+	whitelistSaveMu    sync.Mutex
+	whitelistCommandMu sync.Mutex
+)
 
 type diskWhitelist struct {
 	Enabled bool     `json:"enabled"`
@@ -126,6 +129,8 @@ func (s *Server) whitelistNames() []string {
 
 // handleWhitelistCommand 实现 /whitelist on|off|add|remove|list|reload。
 func (s *Server) handleWhitelistCommand(player *session, argument string) {
+	whitelistCommandMu.Lock()
+	defer whitelistCommandMu.Unlock()
 	fields := strings.Fields(argument)
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/whitelist on|off|add <玩家>|remove <玩家>|list|reload"))

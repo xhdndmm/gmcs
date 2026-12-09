@@ -180,6 +180,12 @@ func commandArguments(name string) []protocol.CommandArg {
 			lit("add", false, str("tag", true)),
 			lit("remove", false, str("tag", true)),
 			lit("list", true))}
+	case "ban":
+		return []protocol.CommandArg{str("player", false, greedy("reason"))}
+	case "pardon":
+		return []protocol.CommandArg{str("player", true)}
+	case "banlist":
+		return []protocol.CommandArg{}
 	case "whitelist":
 		return []protocol.CommandArg{
 			lit("on", true), lit("off", true),

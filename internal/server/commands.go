@@ -91,6 +91,9 @@ var commands = []commandSpec{
 	{Name: "team", ArgName: "action", Level: 2, Node: "gmcs.command.team"},
 	{Name: "whitelist", ArgName: "action", Level: 3, Node: "gmcs.command.whitelist"},
 	{Name: "save-all", Level: 3, Node: "gmcs.command.save-all"},
+	{Name: "ban", ArgName: "player [reason]", Level: 3, Node: "gmcs.command.ban"},
+	{Name: "pardon", ArgName: "player", Level: 3, Node: "gmcs.command.ban"},
+	{Name: "banlist", Executable: true, Level: 3, Node: "gmcs.command.ban"},
 }
 
 // commandByName 按名查找命令。
@@ -390,6 +393,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleTeamCommand(player, source, argument)
 	case "whitelist":
 		s.handleWhitelistCommand(player, argument)
+	case "ban", "pardon", "banlist":
+		s.handleBanCommand(player, name, argument)
 	case "save-all":
 		if err := s.saveAllWorlds(); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("保存失败：" + err.Error()))
