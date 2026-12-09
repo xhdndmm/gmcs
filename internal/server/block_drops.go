@@ -426,6 +426,14 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 	if name == turtleEggBlockName {
 		return []blockDropSpec{{Item: name, Count: 1}}
 	}
+	// 洞穴藤蔓：只有带浆果的藤蔓掉落 1 个发光浆果（近似：1.21.11 战利品表
+	// 的 berries 条件未核对；不带浆果的藤蔓不掉落，也没有对应物品）。
+	if name == caveVinesBlockName || name == caveVinesPlantBlockName {
+		if berries, ok := caveVinesBerries(state); ok && berries {
+			return []blockDropSpec{{Item: glowBerriesItemName, Count: 1}}
+		}
+		return nil
+	}
 	// 海泡菜：掉落数量等于 pickles 属性（1–4），不受精准采集/时运影响。
 	if name == "minecraft:sea_pickle" {
 		if count, ok := registry.BlockStatePickleCount(state); ok {

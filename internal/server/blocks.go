@@ -514,6 +514,13 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if s.tryPickSweetBerries(player, w, use, current) {
 		return
 	}
+	// 洞穴藤蔓：右键采摘发光浆果（原版 CaveVinesBlock.useWithoutItem →
+	// CaveVines.use）。与其它方块交互一致：潜行且手持物品时改为放置方块。
+	if held := player.inventory.Get(player.selectedHotbarSlot()); !player.sneaking || held.IsEmpty() {
+		if s.tryPickCaveVines(player, w, use, current) {
+			return
+		}
+	}
 	if s.tryUseCopper(player, w, dim, use, current) {
 		return
 	}

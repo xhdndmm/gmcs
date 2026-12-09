@@ -26,11 +26,18 @@ import (
 //   - FarmBlock.randomTick（ecs）：4 格内水面 → 湿度 7；否则湿度递减，
 //     湿度 0 且上方不是 maintains_farmland 标签方块时变为泥土；
 //   - BoneMealItem.useOn/applyBonemeal（dkd）：对可催熟方块先作用于被点击
-//     方块、再作用于点击面外侧方块；成功时消耗 1 个骨粉并广播世界事件 1505。
+//     方块、再作用于点击面外侧方块；成功时消耗 1 个骨粉并广播世界事件 1505；
+//   - 洞穴藤蔓：cave_vines 是带 age 的生长尖端、cave_vines_plant 是本体，
+//     随机刻向下生长（GrowingPlantHeadBlock，age 上限 25）、浆果再生，
+//     右键采摘浆果（CaveVines.use，掉落发光浆果并清除 berries）。
 //
 // 已知近似（见 docs/TODO.md 已知限制）：
 //   - 光照使用光照引擎的 getRawBrightness，室内火把/玻璃温室与树荫按光照值判定；
-//   - 随机刻按模拟距离过滤（无玩家时保留测试/预热的确定性全量路径）。
+//   - 随机刻按模拟距离过滤（无玩家时保留测试/预热的确定性全量路径）；
+//   - 洞穴藤蔓的向下生长概率 10%、浆果出现概率 11% 取自原版
+//     GrowingPlantHeadBlock/CaveVinesBlock 的常量，但未与 1.21.11 字节码核对；
+//     采摘后把 cave_vines 的 age 重置为 0、骨粉优先补浆果按 batch 7 规格实现，
+//     原版 CaveVines.use/performBonemeal 是否如此未核对。
 
 const (
 	// cropRandomTickNumerator/cropRandomTickDenominator 是每个方块每 tick
@@ -77,6 +84,10 @@ var growableCropBlocks = []string{
 	"minecraft:chorus_flower",
 	"minecraft:sugar_cane",
 	"minecraft:sweet_berry_bush",
+	// 洞穴藤蔓：cave_vines 是带 age 的生长尖端，cave_vines_plant 是本体
+	// （本体不生长，但随机刻会再生浆果），两者都参与随机刻。
+	"minecraft:cave_vines",
+	"minecraft:cave_vines_plant",
 }
 
 // cocoaBlockName 是可可豆方块名。
@@ -87,6 +98,23 @@ const farmlandBlockName = "minecraft:farmland"
 
 // netherWartBlockName 是下界疣方块名。
 const netherWartBlockName = "minecraft:nether_wart"
+
+// 洞穴藤蔓（发光浆果）：1.21.11 的 cave_vines 只有 age(0..25) 与 berries
+// 两个属性（没有 waterlogged），cave_vines_plant 只有 berries。
+const (
+	caveVinesBlockName      = "minecraft:cave_vines"
+	caveVinesPlantBlockName = "minecraft:cave_vines_plant"
+	// caveVinesMaxAge 是 cave_vines 的 age 上限（原版 AGE_25）。
+	caveVinesMaxAge = 25
+	// caveVinesGrowPercent 是随机刻向下生长一格的百分比概率（原版
+	// GrowingPlantHeadBlock 的 growthChance 0.1，近似值见文件头）。
+	caveVinesGrowPercent = 10
+	// caveVinesBerryPercent 是新长出的藤蔓带浆果、以及无浆果藤蔓长出浆果的
+	// 百分比概率（原版 CaveVinesBlock.CHANCE_OF_BERRIES_ON_GROWTH 0.11）。
+	caveVinesBerryPercent = 11
+	// glowBerriesItemName 是采摘与破坏洞穴藤蔓掉落的物品。
+	glowBerriesItemName = "minecraft:glow_berries"
+)
 
 // growableCropStateTable 是按方块状态 ID 索引的“可生长作物”位表。
 // 区块加载扫描与随机刻路径会逐方块查询，使用 O(1) 数组而不是名称查找。
@@ -298,6 +326,10 @@ func (s *Server) tickCropAt(key containerKey) {
 	}
 	if hasName && name == sugarCaneBlockName {
 		s.tickSugarCaneAt(w, key, state)
+		return
+	}
+	if hasName && (name == caveVinesBlockName || name == caveVinesPlantBlockName) {
+		s.tickCaveVinesAt(w, key, state, name)
 		return
 	}
 	switch {
@@ -872,6 +904,105 @@ func cocoaStateWithAge(state uint16, age int) (uint16, bool) {
 	return r.Start + uint16(age*4+facing), true
 }
 
+// 洞穴藤蔓状态：cave_vines 的状态区间为 age(0..25) × berries，共 52 个
+// 连续状态；BooleanProperty 的取值顺序是 true 在前，因此区间内偶数偏移是
+// berries=true（默认状态是 age=0、berries=false，即区间起点 +1）。
+// cave_vines_plant 只有 berries，共 2 个状态。这两个方块不在 registry 的
+// 作物表（cropAges）中，所以这里用状态区间派生 age/berries。
+
+// caveVinesRange 返回洞穴藤蔓方块的状态区间；head 报告它是否为 cave_vines
+// （带 age 的生长尖端）。非洞穴藤蔓或区间形状不符时 ok=false。
+func caveVinesRange(state uint16) (r registry.BlockStateRange, head, ok bool) {
+	r, ok = registry.BlockStateRangeOf(state)
+	if !ok {
+		return registry.BlockStateRange{}, false, false
+	}
+	switch r.Name {
+	case caveVinesBlockName:
+		if int(r.End-r.Start) != caveVinesMaxAge*2+1 {
+			return registry.BlockStateRange{}, false, false
+		}
+		return r, true, true
+	case caveVinesPlantBlockName:
+		if r.End-r.Start != 1 {
+			return registry.BlockStateRange{}, false, false
+		}
+		return r, false, true
+	}
+	return registry.BlockStateRange{}, false, false
+}
+
+// caveVinesBerries 报告洞穴藤蔓状态（cave_vines / cave_vines_plant）是否
+// 带发光浆果；非洞穴藤蔓返回 ok=false。
+func caveVinesBerries(state uint16) (berries, ok bool) {
+	r, _, ok := caveVinesRange(state)
+	if !ok {
+		return false, false
+	}
+	return (state-r.Start)%2 == 0, true
+}
+
+// caveVinesAgeOf 返回 cave_vines（生长尖端）的 age；cave_vines_plant
+// 本体没有 age 属性，返回 ok=false。
+func caveVinesAgeOf(state uint16) (int, bool) {
+	r, head, ok := caveVinesRange(state)
+	if !ok || !head {
+		return 0, false
+	}
+	return int(state-r.Start) / 2, true
+}
+
+// caveVinesStateWith 返回 cave_vines 指定 age 与 berries 的状态。
+func caveVinesStateWith(age int, berries bool) (uint16, bool) {
+	defaultState, ok := registry.BlockStateIDs[caveVinesBlockName]
+	if !ok {
+		return 0, false
+	}
+	r, head, ok := caveVinesRange(defaultState)
+	if !ok || !head || age < 0 || age > caveVinesMaxAge {
+		return 0, false
+	}
+	state := r.Start + uint16(age*2)
+	if !berries {
+		state++
+	}
+	return state, true
+}
+
+// caveVinesPlantStateWith 返回 cave_vines_plant 指定 berries 的状态。
+func caveVinesPlantStateWith(berries bool) (uint16, bool) {
+	defaultState, ok := registry.BlockStateIDs[caveVinesPlantBlockName]
+	if !ok {
+		return 0, false
+	}
+	r, _, ok := caveVinesRange(defaultState)
+	if !ok {
+		return 0, false
+	}
+	if berries {
+		return r.Start, true
+	}
+	return r.Start + 1, true
+}
+
+// caveVinesWithBerries 返回同一洞穴藤蔓方块、指定 berries 的状态
+// （cave_vines 保留当前 age；本体没有 age）。
+func caveVinesWithBerries(state uint16, berries bool) (uint16, bool) {
+	if age, ok := caveVinesAgeOf(state); ok {
+		return caveVinesStateWith(age, berries)
+	}
+	return caveVinesPlantStateWith(berries)
+}
+
+// caveVinesPickedState 返回采摘浆果后的状态：berries=false；cave_vines
+// 尖端同时把 age 重置为 0（近似，见文件头的已知近似）。
+func caveVinesPickedState(state uint16) (uint16, bool) {
+	if _, ok := caveVinesAgeOf(state); ok {
+		return caveVinesStateWith(0, false)
+	}
+	return caveVinesPlantStateWith(false)
+}
+
 // cropPlantReplaceable 报告作物种植目标位置是否可被覆盖。原版 BlockItem
 // 会替换空气与 minecraft:replaceable 标签中的草/花/雪层；这里列出常见
 // 单格可替换方块，避免把双格植物的上半格残留。
@@ -924,7 +1055,14 @@ func (s *Server) tryBoneMeal(player *session, w *world.World, use protocol.UseIt
 // 仅实现作物（CropBlock）：原版 NetherWartBlock 不是 BonemealableBlock。
 func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
 	name, ok := s.blockNameOf(state)
-	if !ok || name == netherWartBlockName || !isGrowableCropState(state) {
+	if !ok {
+		return false
+	}
+	// 洞穴藤蔓的 age 只在 cave_vines 上，不在作物表里，单独处理。
+	if name == caveVinesBlockName || name == caveVinesPlantBlockName {
+		return s.applyCaveVinesBoneMeal(w, dim, pos, state)
+	}
+	if name == netherWartBlockName || !isGrowableCropState(state) {
 		return false
 	}
 	if name == pitcherCropName {
@@ -1000,6 +1138,137 @@ func (s *Server) applyPitcherBoneMeal(w *world.World, dim world.Dimension, pos [
 	}
 	s.broadcastBlockUpdate(dim, pos[0], lowerY, pos[2], int32(nextLower))
 	s.broadcastBlockUpdate(dim, pos[0], lowerY+1, pos[2], int32(nextUpper))
+	s.broadcastWorldEvent(dim, pos, boneMealGrowthEvent, 15)
+	s.playFarmSound(dim, pos[0], pos[1], pos[2], s.soundBoneMealUse, 1, 1)
+	return true
+}
+
+// 洞穴藤蔓（发光浆果）。
+//
+// 随机刻：没有浆果的藤蔓按 caveVinesBerryPercent 长出浆果；只有 cave_vines
+// （生长尖端）向下生长，cave_vines_plant 是本体。采摘：右键掉落 1 个发光浆果
+// 并清除 berries。骨粉：先补浆果，否则让尖端向下长一格。
+
+// caveVinesPickSoundID 是 block.cave_vines.pick_berries 的音效 ID
+// （注册表缺项时为 0，playFarmSound 静默跳过）。
+var caveVinesPickSoundID = sync.OnceValue(func() int32 {
+	id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.cave_vines.pick_berries")
+	if !ok {
+		return 0
+	}
+	return id
+})
+
+// tickCaveVinesAt 对单个已登记的洞穴藤蔓位置执行一次随机刻。
+func (s *Server) tickCaveVinesAt(w *world.World, key containerKey, state uint16, name string) {
+	berries, ok := caveVinesBerries(state)
+	if !ok {
+		return
+	}
+	if !berries && s.nextInt(100) < caveVinesBerryPercent {
+		if next, ok := caveVinesWithBerries(state, true); ok &&
+			w.SetBlock(key.x, key.y, key.z, next) {
+			s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(next))
+			state, berries = next, true
+		}
+	}
+	if name != caveVinesBlockName {
+		return // cave_vines_plant 是本体，不生长
+	}
+	age, ok := caveVinesAgeOf(state)
+	if !ok || age >= caveVinesMaxAge || s.nextInt(100) >= caveVinesGrowPercent {
+		return
+	}
+	s.growCaveVines(w, key.dim, key.x, key.y, key.z, age, berries)
+}
+
+// growCaveVines 让 cave_vines 尖端向下生长一格：新尖端放在下方空气格
+// （age+1，按 caveVinesBerryPercent 决定是否带浆果），原尖端变为
+// cave_vines_plant 本体并继承浆果状态（原版 GrowingPlantHeadBlock 的
+// 生长方向是向下）。返回是否真的生长。
+func (s *Server) growCaveVines(w *world.World, dim world.Dimension, x, y, z, age int, berries bool) bool {
+	if age >= caveVinesMaxAge {
+		return false
+	}
+	belowY := y - 1
+	if _, ok := world.SectionIndex(belowY); !ok {
+		return false
+	}
+	if w.BlockAt(x, belowY, z) != world.AirBlock {
+		return false
+	}
+	head, ok := caveVinesStateWith(age+1, s.nextInt(100) < caveVinesBerryPercent)
+	if !ok {
+		return false
+	}
+	body, ok := caveVinesPlantStateWith(berries)
+	if !ok {
+		return false
+	}
+	if !w.SetBlock(x, belowY, z, head) {
+		return false
+	}
+	s.registerCrop(dim, x, belowY, z)
+	s.broadcastBlockUpdate(dim, x, belowY, z, int32(head))
+	if w.SetBlock(x, y, z, body) {
+		s.broadcastBlockUpdate(dim, x, y, z, int32(body))
+	}
+	return true
+}
+
+// pickCaveVines 采摘洞穴藤蔓上的发光浆果（原版 CaveVines.use）：掉落 1 个
+// 发光浆果并清除 berries；cave_vines 尖端同时把 age 重置为 0（近似，见文件头）。
+// 返回 false 表示该位置没有可采的浆果。
+func (s *Server) pickCaveVines(w *world.World, dim world.Dimension, x, y, z int, state uint16) bool {
+	if berries, ok := caveVinesBerries(state); !ok || !berries {
+		return false
+	}
+	next, ok := caveVinesPickedState(state)
+	if !ok {
+		return false
+	}
+	stack, err := item.FromName(glowBerriesItemName, 1)
+	if err != nil {
+		return false
+	}
+	if !w.SetBlock(x, y, z, next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, x, y, z, int32(next))
+	s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5,
+		0, 0.1, 0, itemPickupDelayPlayer)
+	s.playFarmSound(dim, x, y, z, caveVinesPickSoundID(), 1, 1)
+	return true
+}
+
+// tryPickCaveVines 处理右键采摘。手持物品的用途已在 tryFarmUse 中按原版
+// “物品 useOn 先于方块 useWithoutItem”的顺序处理过，因此这里与手持物品无关。
+// 仅由会话读循环调用。
+func (s *Server) tryPickCaveVines(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	return s.pickCaveVines(w, player.dimensionID(), use.X, use.Y, use.Z, current)
+}
+
+// applyCaveVinesBoneMeal 对洞穴藤蔓使用骨粉：没有浆果时先长出浆果；
+// 已有浆果时让 cave_vines 尖端向下长一格。两者都不成立时返回 false
+// （原版语义：不消耗骨粉）。近似说明见文件头。
+func (s *Server) applyCaveVinesBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
+	berries, ok := caveVinesBerries(state)
+	if !ok {
+		return false
+	}
+	changed := false
+	if !berries {
+		if next, ok := caveVinesWithBerries(state, true); ok &&
+			w.SetBlock(pos[0], pos[1], pos[2], next) {
+			s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+			changed = true
+		}
+	} else if age, ok := caveVinesAgeOf(state); ok {
+		changed = s.growCaveVines(w, dim, pos[0], pos[1], pos[2], age, berries)
+	}
+	if !changed {
+		return false
+	}
 	s.broadcastWorldEvent(dim, pos, boneMealGrowthEvent, 15)
 	s.playFarmSound(dim, pos[0], pos[1], pos[2], s.soundBoneMealUse, 1, 1)
 	return true
