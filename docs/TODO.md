@@ -2338,7 +2338,9 @@ vancmp 参数：
 
 - [x] 按最新代码复跑纯地形、cave/cave_extra、远区内部与 forceload 边界：
       纯地形 0、cave 0、cave+cave_extra 0；详见 `docs/WORLDGEN_AUDIT.md`。
-- [ ] 远区 forceload 边界 `1,239 / 1,572,864`：2026-12-07 复跑不变
+- [~] 远区 forceload 边界 `1,239 / 1,572,864`：2026-12-07 复跑不变；
+  2026-12-09 已排除 halo、参考窗口边界和 forceload 前 `/tick freeze` 伪差，
+  仍需定位区块角落地下的 aquifer/surface 边界路径。
       （`-ore-veins=false` 也不变）；差异全部是 official water →
       gmcs stone/air，集中在 4×4 窗口最外圈、内部区块为 0。此前
       `-halo` 诊断也排除了缺少邻区块的生成差异；仍需区分官方生成后

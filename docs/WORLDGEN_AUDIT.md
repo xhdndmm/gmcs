@@ -100,8 +100,12 @@ vancmp -mca refbasefar2/region/r.3.3.mca -seed 4321 -limit 100 \
 ```
 
 预生成 halo 完全不改变残差，因此“缺少 halo”不是原因，不能据此把边界
-残差归因于比较器。当前只能确认残差局限在最外圈且内部为 0；仍需继续
-区分官方后处理（流体 tick 等）与 gmcs 边界生成差异。
+残差归因于比较器。2026-12-09 又用全新的官方参考世界把 forceload 扩大到
+`96..107 × 96..107`，并在 `forceload` 前执行 `/tick freeze`；对同一
+`100..103 × 100..103` 窗口复跑仍为 **1,239 / 1,572,864**。因此参考窗口
+边界缺失、扩圈后的邻区块和短时间流体 tick 都不是恢复残差的主因。差异仍
+集中在少数区块角落地下的 water/stone/air 分布，下一步应拆分
+`preliminary_surface_level`、aquifer cell 和 surface rule 的边界输入。
 
 ## 4. 森林 4×4 树残差
 
