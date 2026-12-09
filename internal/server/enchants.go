@@ -34,6 +34,8 @@ import (
 //     击退 +0.5×等级、火焰附加 4 秒×等级、抢夺增加掉落；
 //   - 挖掘：效率 +等级²+1（仅在工具速度 > 1 时）、水下挖掘 ÷5（水下速掘无效化）、
 //     精准采集、时运（矿石/红石/青金石/西瓜/燧石/树苗掉落）、剪刀采集树叶；
+//   - 灵魂疾行：在灵魂沙/灵魂土上每级 +10.5% 移动速度（见
+//     session.soulSpeedMovementMultiplierAt），并按走过的距离消耗靴子耐久；
 //   - 经验修补：拾取经验时修复装备/物品栏中带 mending 的受损物品（每点经验 2 点耐久）；
 //   - 绑定诅咒：生存模式不能从盔甲槽取出；消失诅咒：死亡时不掉落。
 //
@@ -77,6 +79,7 @@ type enchantIDs struct {
 	riptide              int32
 	luckOfTheSea         int32
 	lure                 int32
+	soulSpeed            int32
 }
 
 // enchants 返回附魔 ID 表；缺失条目返回 -1（调用方按“无此附魔”处理）。
@@ -123,6 +126,7 @@ var enchants = sync.OnceValue(func() enchantIDs {
 		riptide:              lookup("minecraft:riptide"),
 		luckOfTheSea:         lookup("minecraft:luck_of_the_sea"),
 		lure:                 lookup("minecraft:lure"),
+		soulSpeed:            lookup("minecraft:soul_speed"),
 	}
 })
 
@@ -338,6 +342,57 @@ func miningEnchantSpeed(held item.Stack, base float32) float32 {
 		return base
 	}
 	return base + float32(level*level+1)
+}
+
+// 灵魂疾行（soul_speed）的数值：
+//   - 移动速度每级 +10.5%（原版 SoulSpeedEnchantment.SPEED_BOOST_PER_LEVEL，
+//     以 1 + 0.105×等级 的形式乘到 movement_speed 属性上）；
+//   - 在灵魂沙/灵魂土上移动时消耗靴子耐久（1 点/次，是否发生按位移折算）。
+//     原版逐 tick 的耐久触发概率常量无法在本环境对照反编译字节码确认，
+//     这里取“每 4 格 1 点”的近似：单次移动的触发概率 = 位移×0.25（上限 1）；
+//   - 最大等级 3 取自附魔注册表的 max_level（registry.EnchantmentMaxLevel）。
+const (
+	soulSpeedSpeedBoostPerLevel = 0.105
+	soulSpeedDurabilityPerBlock = 0.25
+)
+
+// soulSpeedLevel 返回靴子上生效的灵魂疾行等级：按原版 max_level
+// （注册表 max_level，1.21.11 为 3）钳制，异常组件无法把速度抬到上限以上。
+func soulSpeedLevel(boots item.Stack) int32 {
+	id := enchants().soulSpeed
+	level := enchantLevel(boots, id)
+	if maxLevel, ok := registry.EnchantmentMaxLevel(id); ok && level > maxLevel {
+		return maxLevel
+	}
+	return level
+}
+
+// soulSpeedMovementMultiplier 返回灵魂疾行等级对应的移动速度乘数
+// （1 + 0.105×等级；等级 <= 0 时为 1）。
+func soulSpeedMovementMultiplier(level int32) float64 {
+	if level <= 0 {
+		return 1
+	}
+	return 1 + soulSpeedSpeedBoostPerLevel*float64(level)
+}
+
+// soulSpeedWearChance 返回一次水平位移因灵魂疾行消耗 1 点靴子耐久的概率
+// （近似模型：每 4 格 1 点，位移为 0 时不消耗）。
+func soulSpeedWearChance(distance float64) float64 {
+	if distance <= 0 {
+		return 0
+	}
+	return math.Min(distance*soulSpeedDurabilityPerBlock, 1)
+}
+
+// soulSpeedWearsDurability 按 soulSpeedWearChance 的概率判定本次移动是否
+// 消耗 1 点靴子耐久。
+func soulSpeedWearsDurability(server *Server, distance float64) bool {
+	chance := soulSpeedWearChance(distance)
+	if chance <= 0 {
+		return false
+	}
+	return float64(server.nextRandom()%10000) < chance*10000
 }
 
 // hasSilkTouch/hasFortune 返回附魔等级（0 表示无）。

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -103,6 +104,54 @@ func (s *session) noteSlimeBlockLanding(w *world.World, x, y, z float64) {
 	if fall := s.fallStartY - top; fall > 0 {
 		s.slimeBounceRise = fall
 	}
+}
+
+// 灵魂疾行（minecraft:soul_speed）：玩家站在灵魂沙/灵魂土上时按附魔等级
+// 获得移动速度加成，并按走过的水平距离消耗靴子耐久。生效条件对照原版
+// LivingEntity.tryAddSoulSpeed：脚下方块属于 minecraft:soul_speed_blocks
+// 标签（1.21.11 数据包：soul_sand、soul_soil）且靴子带该附魔；数值与
+// 耐久消耗的近似说明见 enchants.go 的 soulSpeedSpeedBoostPerLevel。
+
+// soulSpeedLevelOn 返回玩家在 (x, y, z) 处生效的灵魂疾行等级：
+// 脚下支撑面是灵魂沙/灵魂土且靴子带该附魔时返回钳制后的等级，否则 0。
+// 只读方块与物品栏（物品栏由会话读循环串行访问，调用方须在同一 goroutine）。
+func (s *session) soulSpeedLevelOn(w *world.World, x, y, z float64) int32 {
+	if w == nil {
+		return 0
+	}
+	// 原版 getBlockStateOn：取脚底支撑面方块（脚底 0.1 格以内的碰撞面）。
+	_, surface, ok := w.SurfaceBelow(playerBox(x, y, z), 0.1)
+	if !ok || !registry.BlockTagContains("minecraft:soul_speed_blocks", surface) {
+		return 0
+	}
+	return soulSpeedLevel(s.inventory.Get(item.SlotFeet))
+}
+
+// soulSpeedMovementMultiplierAt 返回灵魂疾行在 (x, y, z) 处提供的移动速度
+// 乘数（生效时为 1 + 0.105×等级，否则 1）。
+func (s *session) soulSpeedMovementMultiplierAt(w *world.World, x, y, z float64) float64 {
+	return soulSpeedMovementMultiplier(s.soulSpeedLevelOn(w, x, y, z))
+}
+
+// applySoulSpeedWear 按本次移动的水平位移在灵魂沙/灵魂土上消耗靴子耐久。
+// 创造/旁观不消耗（与弓、三叉戟等耐久路径一致）；不灭附魔按原版概率免除。
+// 仅由会话读循环调用。
+func (s *session) applySoulSpeedWear(w *world.World, dx, dz, x, y, z float64) {
+	switch s.gameModeID() {
+	case uint8(config.GameModeCreative), uint8(config.GameModeSpectator):
+		return
+	}
+	if s.soulSpeedLevelOn(w, x, y, z) <= 0 {
+		return
+	}
+	distance := math.Hypot(dx, dz)
+	if !soulSpeedWearsDurability(s.server, distance) {
+		return
+	}
+	if unbreakingSavesDurability(s.server, s.inventory.Get(item.SlotFeet), true) {
+		return
+	}
+	s.damageInventoryItem(item.SlotFeet, 1)
 }
 
 // playerGravity 返回当前服务端补算重力；缓降把 0.08 降到 0.01。

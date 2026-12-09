@@ -669,6 +669,8 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 		s.noteSlimeBlockLanding(w, x, y, z)
 	}
 	s.addMovementExhaustion(math.Hypot(x-prevX, z-prevZ), y > prevY+0.5)
+	// 灵魂疾行：在灵魂沙/灵魂土上移动时按位移消耗靴子耐久。
+	s.applySoulSpeedWear(w, x-prevX, z-prevZ, x, y, z)
 	s.server.broadcastPlayerMove(s)
 	s.server.refreshPlayerPose(s)
 	s.updateChunks(x, z)
@@ -834,7 +836,13 @@ func (s *session) acceptMove(x, y, z float64, now time.Time) bool {
 			elapsedTicks = 1
 		}
 	}
-	allowed := moveSpeedPerTick * s.movementSpeedMultiplier() * math.Sqrt(elapsedTicks)
+	// 灵魂疾行在灵魂沙/灵魂土上提高移动速度（原版 movement_speed 修饰），
+	// 不把合法的高速移动误判为超速。
+	speed := s.movementSpeedMultiplier()
+	if w := s.playerWorld(); w != nil {
+		speed *= s.soulSpeedMovementMultiplierAt(w, x, y, z)
+	}
+	allowed := moveSpeedPerTick * speed * math.Sqrt(elapsedTicks)
 	return math.Sqrt(distanceSq) <= allowed
 }
 
