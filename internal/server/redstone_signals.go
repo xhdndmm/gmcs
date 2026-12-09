@@ -363,6 +363,12 @@ func (s *Server) wirePowerAt(w *world.World, pos [3]int) int {
 
 // diodeInputPower 返回中继器/比较器的“背面输入”强度（原版 DiodeBlock.getInputSignal）：
 // 输入方块位于 facing 方向，信号查询方向为 facing；红石线输入额外直接取其 power。
+//
+// 比较器在原版 ComparatorBlock.getInputSignal 中会再读输入方块的模拟输出
+// （getAnalogOutputSignal）并覆盖该值；gmcs 的容器/讲台读取在
+// comparatorInputSignal（redstone_extra.go）中完成，而蛋糕不发射红石信号、
+// 也不属于容器，因此这里为“读取者是比较器”的情形补上蛋糕的模拟输出。
+// 中继器等其余读取者与原版一致读不到蛋糕（蛋糕没有发射值）。
 func (s *Server) diodeInputPower(w *world.World, pos [3]int, facing string) int {
 	inputPos := offsetDir(pos, facing)
 	signal := s.emittedSignal(w, inputPos, facing)
@@ -371,7 +377,23 @@ func (s *Server) diodeInputPower(w *world.World, pos [3]int, facing string) int 
 			signal = power
 		}
 	}
+	if s.stateIsNamed(s.blockIfLoaded(w, pos), comparatorName) {
+		if analog := cakeAnalogSignal(s.blockIfLoaded(w, inputPos)); analog > signal {
+			signal = analog
+		}
+	}
 	return signal
+}
+
+// cakeAnalogSignal 返回蛋糕的比较器模拟输出（原版
+// CakeBlock.getAnalogOutputSignal：完整蛋糕 14，每吃一片 − 2，只剩一片时 2）；
+// 非蛋糕状态返回 0。
+func cakeAnalogSignal(state uint16) int {
+	bites, ok := cakeBitesOf(state)
+	if !ok {
+		return 0
+	}
+	return (cakeMaxBites + 1 - bites) * 2
 }
 
 // blockIfLoaded 读取方块状态；坐标所在 section 未加载时返回空气。

@@ -100,6 +100,10 @@ func blocksNeverDropping(name string) bool {
 		"minecraft:frosted_ice", "minecraft:budding_amethyst",
 		"minecraft:reinforced_deepslate":
 		return true
+	case cakeBlockName:
+		// 蛋糕没有战利品表（原版 1.21.11 的 data/minecraft/loot_table/blocks
+		// 无 cake.json）：放置后无论 bites 多少、是否精准采集都不掉落。
+		return true
 	}
 	return false
 }

@@ -254,6 +254,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if s.tryUseCandle(player, w, use, current) {
 		return
 	}
+	// 蛋糕：空手右键吃一片（原版 CakeBlock.useWithoutItem）。
+	if s.tryUseCake(player, w, use, current) {
+		return
+	}
 	// 花盆：放入/取出植物（原版 FlowerPotBlock.useItemOn/useWithoutItem）。
 	if s.tryUseFlowerPot(player, w, use, current) {
 		return
@@ -531,6 +535,95 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		player.inventory.Set(slot, stack)
 		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
 	}
+}
+
+// ---------------------------------------------------------------------------
+// 蛋糕（逐片食用）
+// ---------------------------------------------------------------------------
+
+const (
+	cakeBlockName = "minecraft:cake"
+	// cakeMaxBites 是蛋糕方块 bites 属性的最大值（原版 CakeBlock.MAX_BITES）：
+	// 0 = 完整蛋糕，6 = 只剩一片（比较器输出 2），再吃一片即移除方块。
+	cakeMaxBites = 6
+	// cakeSliceNutrition 与 cakeSliceSaturation 是每片恢复的饥饿值与饱食度
+	// （原版 CakeBlock.useWithoutItem 的 foodData.eat(2, 0.1F)：营养 2，
+	// 饱食度增量 = 2 × 0.1 × 2 = 0.4）。
+	cakeSliceNutrition  = int32(2)
+	cakeSliceSaturation = float32(0.4)
+)
+
+// cakeBitesOf 返回蛋糕状态的 bites 值（0–6）；非蛋糕状态返回 false。
+//
+// 蛋糕不在 registry.BlockPropertyStates（没有属性匹配表），但它的 7 个状态在
+// 方块状态区间内按 bites 升序连续排列（默认状态即 bites=0；逐片变窄的碰撞盒
+// 也由该顺序决定），所以用“状态 ID − 区间起点”取值。
+func cakeBitesOf(state uint16) (int, bool) {
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || r.Name != cakeBlockName || r.End-r.Start != cakeMaxBites {
+		return 0, false
+	}
+	return int(state - r.Start), true
+}
+
+// cakeStateWithBites 返回蛋糕方块指定 bites 值对应的状态。
+func cakeStateWithBites(bites int) (uint16, bool) {
+	if bites < 0 || bites > cakeMaxBites {
+		return 0, false
+	}
+	base, ok := registry.BlockStateIDs[cakeBlockName]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != cakeBlockName || r.End-r.Start != cakeMaxBites {
+		return 0, false
+	}
+	return r.Start + uint16(bites), true
+}
+
+// tryUseCake 处理空手右键蛋糕：吃掉一片（原版 CakeBlock.useWithoutItem）。
+// 饥饿值已满时不结算、也不改变方块（原版 Player.canEat 的判定；创造模式沿用
+// 仓库既有食物路径，同样受饥饿值门控）。返回 true 表示这次右键已处理。
+func (s *Server) tryUseCake(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	bites, ok := cakeBitesOf(current)
+	if !ok {
+		return false
+	}
+	if !player.inventory.Get(player.selectedHotbarSlot()).IsEmpty() {
+		return false // 只处理空手：手持物品时先走物品使用/方块放置
+	}
+	if !player.eatCakeSlice() {
+		return true
+	}
+	// bites 达到最大值时最后一片被吃掉，方块移除（原版 removeBlock）。
+	nextState := world.AirBlock
+	if bites < cakeMaxBites {
+		nextState, _ = cakeStateWithBites(bites + 1)
+	}
+	if !w.SetBlock(use.X, use.Y, use.Z, nextState) {
+		return true
+	}
+	dim := player.dimensionID()
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(nextState))
+	// 比较器输出随剩余片数变化（见 cakeAnalogSignal），需要刷新周围的红石消费方。
+	s.updateRedstoneAround(dim, use.X, use.Y, use.Z)
+	health, food, saturation := player.healthStatus()
+	player.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
+	return true
+}
+
+// eatCakeSlice 应用一片蛋糕的饥饿恢复（原版 FoodData.eat(2, 0.1F)）。
+// 饥饿值已满或已死亡时返回 false（不结算）。
+func (s *session) eatCakeSlice() bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.dead.Load() || s.food >= maxPlayerFood {
+		return false
+	}
+	s.food = min(maxPlayerFood, s.food+cakeSliceNutrition)
+	s.saturation = min(float32(s.food), s.saturation+cakeSliceSaturation)
+	return true
 }
 
 // pushEntitiesUp 把嵌入新放置方块 (x, y, z) 的实体向上推到方块顶面
