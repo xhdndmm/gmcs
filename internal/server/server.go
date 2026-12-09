@@ -444,6 +444,9 @@ type Server struct {
 
 	// chunkPackets 是跨玩家共享的区块数据包缓存（见 chunkPacket）。
 	chunkPackets chunkPacketCache
+	// chunkCacheGeneration 在空闲全量卸载时递增，丢弃此前开始编码、
+	// 卸载后才完成的迟到帧，避免它们重新填充已清空的帧缓存。
+	chunkCacheGeneration atomic.Uint64
 	// chunkSendMu 串行化“区块帧入队”和“方块更新入队”，保证迟到的
 	// 旧区块帧不会覆盖已经发送的 TNT/方块变化。
 	chunkSendMu sync.Mutex

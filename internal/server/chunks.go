@@ -440,6 +440,7 @@ const chunkPacketCacheMax = 4096
 // 等待者不重复编码，领取同一份共享帧。
 func (s *Server) chunkPacket(dim world.Dimension, pos world.ChunkPos, chunk *world.Chunk) []byte {
 	key := chunkPacketKey{dim: dim, pos: pos}
+	cacheGeneration := s.chunkCacheGeneration.Load()
 	for {
 		rev := chunk.Revision()
 		s.chunkPackets.mu.Lock()
@@ -492,6 +493,14 @@ func (s *Server) chunkPacket(dim world.Dimension, pos world.ChunkPos, chunk *wor
 		if s.chunkPackets.order == nil {
 			s.chunkPackets.entries = make(map[chunkPacketKey]*list.Element)
 			s.chunkPackets.order = list.New()
+		}
+		// 编码期间发生空闲全量卸载：不要把这个迟到帧写回缓存，否则
+		// 空闲测试/退出后帧缓存会重新出现少量条目。
+		if cacheGeneration != s.chunkCacheGeneration.Load() {
+			delete(s.chunkPackets.inflight, key)
+			close(done)
+			s.chunkPackets.mu.Unlock()
+			return frame
 		}
 		// 编码期间方块可能已被修改（例如点燃 TNT 后立即广播 Air）。
 		// 不能把旧 revision 的帧当作本次发送结果，否则迟到的区块包会覆盖
@@ -840,6 +849,9 @@ func (s *Server) evictChunkPacket(dim world.Dimension, pos world.ChunkPos) {
 // unloadAllChunks 卸载所有已打开维度的全部区块并驱逐区块帧缓存；
 // 服务器没有玩家时由卸载循环调用（释放内存资源）。
 func (s *Server) unloadAllChunks() error {
+	// 先让所有正在编码的区块帧失效；卸载完成后再次递增，覆盖卸载窗口内
+	// 才启动的编码。
+	s.chunkCacheGeneration.Add(1)
 	s.worldMu.Lock()
 	worlds := make(map[world.Dimension]*world.World, len(s.worlds))
 	for dim, gameWorld := range s.worlds {
@@ -880,6 +892,7 @@ func (s *Server) unloadAllChunks() error {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	s.chunkCacheGeneration.Add(1)
 	// 空闲服务器不再持有区域文件句柄（fd 交给 GC 回收）。
 	world.ReleaseRegionHandles()
 	return firstErr

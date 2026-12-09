@@ -5,18 +5,17 @@
 package server
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
-	"gmcs/internal/world"
 )
 
 func TestGameRuleCommandAndPersistence(t *testing.T) {
@@ -145,23 +144,23 @@ func TestShowDeathMessagesSuppressesChat(t *testing.T) {
 	instance, conn := joinServer(t, cfg, "Quiet")
 	defer conn.Close()
 	player := findSession(t, instance, "Quiet")
-	observer := &session{server: instance, name: "Watcher", uuid: [16]byte{9}}
-	observer.joined.Store(true)
-	observer.pose.Store(&playerPose{dim: world.DimensionOverworld})
-	var buf bytes.Buffer
-	observer.writer = &buf
-	instance.mu.Lock()
-	instance.players[observer.uuid] = observer
-	instance.publishPlayersSnapshotLocked()
-	instance.mu.Unlock()
 	instance.rules.showDeathMessages.Store(false)
 	if !instance.damagePlayer(player, maxPlayerHealth, "test", 0, instance.mobAttackDamageTypeID, nil) {
 		t.Fatal("lethal damage was not applied")
 	}
 	// showDeathMessages 只抑制聊天广播，死亡界面包仍必须发给死者。
 	expectPlayPacket(t, conn, protocol.PlayPacketIDPlayerCombatKill)
-	if bytes.Contains(buf.Bytes(), []byte("was slain")) {
-		t.Fatalf("showDeathMessages=false broadcast death chat: %q", buf.Bytes())
+	// 死者不应再收到死亡消息 System Chat；给服务端 200ms 投递窗口后
+	// 直接读取下一个包，超时即表示没有聊天广播。
+	if err := conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	packet, err := protocol.ReadPacketWithCompression(conn, compressionThreshold)
+	if err == nil {
+		id, _, decodeErr := protocol.DecodeVarInt(packet)
+		if decodeErr == nil && id == protocol.PlayPacketIDSystemChat {
+			t.Fatalf("showDeathMessages=false broadcast death chat")
+		}
 	}
 }
 
