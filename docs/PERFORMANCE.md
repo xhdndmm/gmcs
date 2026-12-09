@@ -3020,3 +3020,17 @@ O(1) 计数递减；样本写入只用 `atomic.Int64` 与 CAS 最大值更新。
 正式结论需在固定环境用 `BenchmarkGenerateChunk` /
 `BenchmarkVanillaGeneratorChunk` 复跑。结构启用属于原版兼容修复：此前
 生产服务器不放置村庄等结构，`<WorldDir>/structure_starts` 也从未创建。
+
+## 3.77 第三批遗留的 region 复用与 tick 批处理（2026-12-10，短测）
+
+- R2（entity tick 批处理）：在 `78ff64a` 与改动分支上分别跑
+  `BenchmarkServerTickManyPlayers -benchtime=10000x -count=1` 各 3 次
+  （本机 8 核 Windows，Go 1.27.4）。基线中位约 **556µs/op**，改动后约
+  **204µs/op**（约 −63%），allocs/op 均为 10。只是短 benchmark，不是长时间
+  soak，也不代表真实客户端负载。
+- R1（worldgen plain base 复用）：mi 上的背景观测 `BenchmarkGenerateChunkWarm`
+  约 **58ms → 2.7ms**；冷路径与完整同机前后 A/B 尚未完成，不能把该数字
+  当成稳定基线。正确性由 `TestMaterializeCachedBase*`、
+  `TestGenerateChunkWithWarmBaseMatchesCold`、density/feature golden 覆盖。
+- 两项都未在真实客户端/长时间运行下验证；结构默认开启后的冷路径成本仍以
+  §3.76 的单次观测为准，需要正式 benchmark。

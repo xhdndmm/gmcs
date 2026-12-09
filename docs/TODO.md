@@ -131,6 +131,29 @@
 - 验证：上述 4 项定向测试、真实 `gofmt -l . | check_gofmt.py`、
   `test-groups.py --verify` 通过；已提交并推送到 `fork/main`。
 
+### 1.23 第三批遗留收尾：容器边界、region 复用、tick 批处理与流体（2026-12-10）
+
+- **3E 容器边界**：新增 `containers_edge_test.go` 10 个边界用例（窗口 id
+  不匹配、超距关闭/归还、满背包 Shift、组件不同不合、双击上限、拖拽非法槽、
+  铁砧/制图台替换、破坏打开的箱子/讲台）。测试抓到并修复“讲台破坏时
+  dropLecternBook 删除实体后 closeLectern/flushLectern 又把书/实体重建”的
+  真实 bug（改为先关窗口再掉落/删除）。提交 `e73dd5c` + `39934cd`。
+- **R1 region/邻域复用**：plain 基础地形快照可复用，中心区块直接展开
+  `materializeCachedBase`；8 个邻域地物与缺失 5×5 基础地形进入同一个有界
+  region worker 池，结果按固定 dx/dz 顺序合并。提交 `c63b398`。
+  测试：`TestMaterializeCachedBase*`、`TestGenerateChunkWithWarmBaseMatchesCold`、
+  density/feature golden。背景观测 warm ~58ms→~2.7ms（mi，未做最终同机 A/B）。
+- **R2 entity tick 批处理**：玩家目标按维度分桶、模拟距离每帧缓存；
+  `trackedAliveIndex` 用相邻帧位图/位置比较跳过无变化的清理扫描；
+  `mobGroundY`/`mobBoxHasWater` 列批量读取。提交 `531061f`。
+  隔离 A/B：`BenchmarkServerTickManyPlayers` 中位 ~556µs→~204µs（−63%），
+  allocs 10→10；测试 1.9s 通过。
+- **R3 流体**：含水方块按水源参与相邻源/水位/下落，增加共享面遮挡；
+  `fluidSurfaceHeight` 与找坡使用 `fluidInfoForFlow`。提交 `d89fff9`。
+  9 个 waterlogged/水位/衰减测试通过；仍缺碰撞顶面/真实客户端/完整衰减矩阵。
+- 验证：四项已合并到 main；`go build ./...`、`go vet`、真实 gofmt、
+  `test-groups.py --verify`、合并后 server 定向 19.6s、vanilla 14.2s 均通过。
+
 ### 1.1 可玩性基线
 
 - 登录/配置阶段、区块流送、核心世界与容器、命令、天气、战斗、农业、
@@ -2361,7 +2384,11 @@ vancmp 参数：
 
 - [~] 含水方块状态：waterlogged 状态查询/环境判定/桶取放与基础切换、
       桶填充/取出已接入；流体扩散与含水方块联动仍待。
-- [ ] 流体高度/水位/流动衰减完整化
+- [~] 流体高度/水位/流动衰减完整化（2026-12-10 已补大部分）：含水方块按常量
+      水源参与相邻源计数/水位/下落与流向；共享面遮挡改用碰撞形状近似
+      `canPassThroughWall`；`fluidSurfaceHeight` 含水方块为 8/9（上方流体 1.0），
+      找坡不再穿过源。测试 `TestFluid*`/`TestWaterlogged*` 9 个通过。仍缺：
+      流体碰撞顶面/客户端视觉、完整流动衰减矩阵、下雨/细雪等外部更新。
 - [x] 活塞移动动画与 MOVING_PISTON 实体、收回推动实体：`piston_animation.go`
       写入 moving_piston 状态、下发移动方块实体（`progress` 2 tick 动画）并在
       动画期间推动实体；测试 `TestPistonAnimationUsesMovingPiston` 与既有活塞套件。
@@ -2391,8 +2418,10 @@ vancmp 参数：
       仍缺玩家冻结（需 session 计数 + Entity Data 索引 7）、融化掉落表
       （当前仍掉 snow 物品而非原版雪球）、`TicksFrozen` 重载持久化、逐格
       融化（当前只采样列顶）与客户端视觉。
-- [~] 容器审计：马铠/狼铠/羊驼地毯 body 槽、讲台/织布机/制图台
-      主路径和边界测试已接入；更多边界组合与真实客户端验证仍待。
+- [x] 容器审计：马铠/狼铠/羊驼地毯 body 槽、讲台/织布机/制图台
+      主路径和边界测试已接入；2026-12-10 新增 10 个容器边界用例，并修复
+      讲台破坏时方块实体被 flush 重建的真实 bug（`TestContainerEdge*`）。
+      客户端视觉仍未验证。
 
 **验收**：已知限制中每条“未实现”都有对应任务或明确非目标；方块交互不再
 出现服务器与客户端碰撞形状不一致导致的回拉。
@@ -2458,11 +2487,18 @@ vancmp 参数：
 
 ##### P3-2 性能与内存
 
-- [ ] 区块生成 region worker 与邻域缓存，减少重复 3×3 生成
+- [~] 区块生成 region worker 与邻域缓存，减少重复 3×3 生成（2026-12-10 已完成
+      邻域复用阶段）：plain 基础地形快照可复用，中心区块经
+      `materializeCachedBase` 展开；8 个邻域地物与缺失 5×5 基础地形进同一
+      region worker 池。测试/背景观测见 §1.23；仍缺完整“区块生成 region
+      worker”与冷路径基准的同机 A/B。
 - [~] 区块编码/压缩/发送零拷贝或缓冲复用：区块编码缓冲池、共享压缩帧缓存、
       入站 zlib 解压器池与单次分配的压缩帧已接入（PERFORMANCE 3.70）；
       区块压缩发送仍是“压缩后复制进帧”，未做到真正零拷贝。
-- [ ] 实体 tick 与 AI 的分区/批处理
+- [~] 实体 tick 与 AI 的分区/批处理（2026-12-10 已完成批处理阶段）：玩家目标
+      按维度分桶、模拟距离缓存、trackedAlive 相邻帧比较跳过无变化清理、
+      地面/水体列批量读取。隔离 benchmark 中位 556→204µs（−63%）；仍缺
+      完整 AI 目标/寻路的分区与并行。
 - [~] 保存 IO 异步化与写合并：每个区域保存的 fsync 从 4 次降到 1 次、
       目录同步从 2 次降到 1 次（依赖已持久化的 sidecar 日志，崩溃恢复到
       日志重放）；保存仍在卸载/关服线程同步执行，未做异步队列与写合并。
