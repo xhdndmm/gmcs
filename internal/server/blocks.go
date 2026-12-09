@@ -144,9 +144,10 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 			s.closeGrindstone(player, false)
 		}
 	}
-	// 讲台：掉出书并关闭破坏者的阅读窗口。
+	// 讲台：先关闭破坏者的阅读窗口（flush 会把书写回方块实体），再掉出书并
+	// 删除方块实体。顺序反了会在 dropLecternBook 删除实体后又被 flushLectern
+	// 重建一个空/带书的方块实体。
 	if name, ok := s.blockNameOf(current); ok && name == "minecraft:lectern" {
-		s.dropLecternBook(dim, player, x, y, z)
 		if state := player.getLectern(); state != nil {
 			state.mu.Lock()
 			lecternDim, lecternPos := state.dim, state.pos
@@ -155,6 +156,7 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 				s.closeLectern(player, false)
 			}
 		}
+		s.dropLecternBook(dim, player, x, y, z)
 	}
 	// 破坏织布机/制图台：关闭破坏者正在使用的窗口。
 	if state := player.getLoom(); state != nil {
