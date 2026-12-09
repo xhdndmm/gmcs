@@ -114,8 +114,39 @@ func parseCommandNBTFilter(expression string) (map[string]string, error) {
 
 func commandNBTMatches(data commandData, filter map[string]string) bool {
 	for key, expected := range filter {
-		actual, ok := data.get(key)
-		if !ok || actual != expected {
+		actual, ok := commandDataLookup(data, key)
+		if !ok || !commandNBTScalarMatches(actual, expected, 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// commandNBTScalarMatches 对 compound 做递归子集匹配；数组和标量先保持
+// 字符串精确比较。limit 防止畸形输入在命令解析阶段递归过深。
+func commandNBTScalarMatches(actual, expected string, depth int) bool {
+	if depth > 16 {
+		return false
+	}
+	expected = strings.TrimSpace(expected)
+	if len(expected) < 2 || expected[0] != '{' || expected[len(expected)-1] != '}' {
+		return actual == expected
+	}
+	expectedFields, err := parseSimpleSNBT(expected)
+	if err != nil {
+		return false
+	}
+	actual = strings.TrimSpace(actual)
+	if len(actual) < 2 || actual[0] != '{' || actual[len(actual)-1] != '}' {
+		return false
+	}
+	actualFields, err := parseSimpleSNBT(actual)
+	if err != nil {
+		return false
+	}
+	for key, childExpected := range expectedFields {
+		childActual, ok := actualFields[key]
+		if !ok || !commandNBTScalarMatches(childActual, childExpected, depth+1) {
 			return false
 		}
 	}

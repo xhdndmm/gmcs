@@ -2431,6 +2431,8 @@ vancmp 参数：
       `TestPlacePoweredTrapdoorOpens`。
 - [x] 生物移动落到耕地时按实际下落距离触发 `FarmBlock.fallOn`，
       回归测试 `TestMobFallingTramplesFarmland`。
+- [x] `nbt={...}` 目标选择器支持嵌套 compound 的子集匹配；
+      回归测试 `TestCommandNBTNestedFilter`。
 - [x] 绊线/绊线钩电源：线路端点检测、实体进入/离开重算、10 tick 释放与
       绊线钩 15 信号已接入；比较器读取物品展示框 `rotation`（0–7）已精确。
 - [~] 音符盒：右键循环 note 0–24 并按当前 instrument 播放
@@ -2572,7 +2574,8 @@ vancmp 参数：
       `name` 按实体自定义名或玩家名匹配并支持 `!`，不再把实体类型名当作
       未命名实体名称（`TestTargetSelectorNameMatchesCustomName`）；
        `nbt={字段:值}` 已支持顶层实体数据过滤
-      （`TestTargetSelectorNameMatchesCustomName`）；任意嵌套 NBT 谓词仍待。
+      （`TestTargetSelectorNameMatchesCustomName`）；`nbt={...}` 的嵌套
+      compound 子集匹配已接入并由 `TestCommandNBTNestedFilter` 覆盖。
       记分板 health/food/air/armor/xp/level 与 deathCount/playerKillCount 自动计分已接入，
       totalKillCount 覆盖玩家近战/横扫/箭矢与 PvP 击杀。
 - [x] 权限节点/OP 等级与命令树过滤保持一致（见 4.2 节与 `TestNodePermissions`/`TestOpLevels`）。
