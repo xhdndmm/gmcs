@@ -5,7 +5,7 @@
 参考世界位于 `C:\Users\ziyua\tmp-mcref\server`。旧数字只作为历史对照。
 
 > **2026-12-09 当前值（canonical）**：主世界 8×8 完整 **26,369**；下界 8×8
-> 完整 **399,359**；森林 4×4 **7,686**；村庄 16 区块 **3,221**；
+> 完整 **399,359**；森林 4×4 **7,686**；村庄 16 区块 **1,735**；
 > 远区边界 **1,239**；末地 8×8 完整 **0**。除森林和村庄外
 > 语义修正外，其余为 12-07 记录，未在 12-08 复跑。下文 §1–§15 是历史
 > 记录；§10–§13 曾出现重复编号，已把后一组改为 §16–§21，引用时以标题为准。
@@ -1040,7 +1040,7 @@ HEAD^：  526.7 ms/op  90.4 MB/op  381,975 allocs/op
 
 ### 22.6 2026-12-09 Village Jigsaw, Beardifier, and FeaturePool
 
-The 16-chunk village comparison is now 3,221 / 1,572,864, down from the
+The 16-chunk village comparison is now 1,735 / 1,572,864, down from the
 previous 3,536 baseline.
 
 Confirmed in this pass:
@@ -1072,7 +1072,7 @@ Run:
 
 ### 22.7 2026-12-09 Deferred Rule Processors
 
-Village 16-chunk residual is now 3,221 / 1,572,864.
+Village 16-chunk residual is now 1,735 / 1,572,864.
 
 The previous rule processor implementation applied input predicates only
 and ignored location_predicate. This unconditionally converted street
@@ -1084,3 +1084,16 @@ Regression: TestStreetProcessorUsesLocationPredicate.
 
 Remaining non-zero material is still being investigated, especially buried
 street layers and terrain-adjusted dirt/grass distribution.
+
+### 22.8 Template Air Preservation
+
+The village street templates contain explicit air cells. Applying those cells
+over existing terrain removed large runs of stone and dirt. Template placement
+now leaves a non-air terrain block intact when the template cell is air;
+`structure_void` still skips unconditionally.
+
+The 16-chunk village reference improved from `3,221` to
+`1,735 / 1,572,864`. The remaining dominant mismatches are dirt/dirt_path
+material transitions, buried street layers, and cross-chunk feature writes.
+
+Regression: `TestTemplateAirDoesNotReplaceExistingTerrain`.
