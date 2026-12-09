@@ -14,7 +14,8 @@ import (
 	"gmcs/internal/world"
 )
 
-// 环境效果：玩家环境（岩浆/着火/溺水/岩浆块/仙人掌）与玩家/生物的细雪冻结。
+// 环境效果：玩家环境（岩浆/着火/溺水/岩浆块/仙人掌）、玩家/生物的细雪冻结
+// 与生物的岩浆块踩踏伤害。
 // 玩家部分的数值与判定对齐原版 Entity.baseTick / lavaHurt / lavaIgnite 与
 // LivingEntity 的氧气结算：
 //
@@ -181,6 +182,41 @@ func (s *Server) tickMobFreeze(w *world.World, m *mob) (mobEnvironment, bool) {
 	return env, len(env.packets) > 0 || env.drop
 }
 
+// magmaTopAt 报告脚底位于 y 的实体是否踩在岩浆块顶面：踩踏伤害由支撑方块
+// （脚底下方那一格）触发，且脚底必须落在该方块顶面 0.1 格容差内，避免悬空
+// 或嵌入方块的实体被误判（与玩家 supportedAt 的 0.1 格容差一致）。
+func magmaTopAt(w *world.World, x, y, z float64) bool {
+	if w == nil || !fluidAt(w, x, y-0.1, z, world.MagmaBlock) {
+		return false
+	}
+	return math.Abs(y-float64(math.Floor(y-0.1)+1)) <= 0.1
+}
+
+// tickMobMagma 结算生物一帧的岩浆块踩踏伤害（原版 MagmaBlock.stepOn 对踩在
+// 顶面的 LivingEntity 调用 hurt(damageSources().hotFloor(), 1.0F)）。
+// stepOn 每 tick 触发一次，实际节奏由 0.5 秒受击无敌帧决定（mobHurtCooldownTicks
+// = 10），持续站立时每 10 tick 结算 1 点，与玩家岩浆块路径相同。
+// 抗火效果免疫 hot_floor：damageMob 的抗火判定只覆盖火焰/岩浆两种伤害类型，
+// 这里补上与玩家 applyDamage 相同的 hotFloorDamageTypeID 判定。
+// 与原版的已知差异：原版 fireImmune 生物（烈焰人/岩浆怪等）因 hot_floor 属于
+// is_fire 标签而免疫，这里与仓库既有的生物岩浆伤害路径保持一致，不做
+// fireImmune 豁免（见 mob_fire.go 的“岩浆伤害仍生效”）。
+// 生物没有潜行/冰霜行者状态，仓库也没有对应的岩浆块豁免机制。
+// 调用方必须持有 entityMu。
+func (s *Server) tickMobMagma(w *world.World, m *mob) (mobEnvironment, bool) {
+	if w == nil || m.Dead || m.Effects[registry.MobEffectFireResistance].active {
+		return mobEnvironment{}, false
+	}
+	if !magmaTopAt(w, m.X, m.Y, m.Z) {
+		return mobEnvironment{}, false
+	}
+	env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+	if !s.damageMob(m, envMagmaDamage, s.hotFloorDamageTypeID, &env) {
+		return mobEnvironment{}, false
+	}
+	return env, len(env.packets) > 0 || env.drop
+}
+
 // tickPlayerFreeze 推进玩家一帧的细雪冻结，并在完全冻结时结算冻结伤害。
 // 与 tickMobFreeze 共用同一套阈值/衰减/伤害常数与原版判定顺序（原版
 // LivingEntity.tick 的 freezing 段对玩家与生物走同一条代码路径）：火/岩浆的
@@ -296,8 +332,9 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 		}
 		s.fireTicks.Store(ticks)
 	}
-	// 岩浆块：站在顶面时周期性伤害。
-	if supportedAt(w, x, y, z) && fluidAt(w, x, y-0.1, z, world.MagmaBlock) {
+	// 岩浆块：站在顶面时周期性伤害（原版 MagmaBlock.stepOn；节奏由 0.5 秒
+	// 受击无敌帧决定，即每 10 tick 1 点）。生物的同类结算见 tickMobMagma。
+	if supportedAt(w, x, y, z) && magmaTopAt(w, x, y, z) {
 		server.damagePlayerWithMessage(s, envMagmaDamage, "magma", 0, server.hotFloorDamageTypeID, nil,
 			"%s discovered the floor was lava")
 	}

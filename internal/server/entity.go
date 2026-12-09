@@ -1790,6 +1790,14 @@ func (s *Server) tickMobs(players []*session) {
 				continue
 			}
 		}
+		// 岩浆块踩踏：站在顶部时每 0.5 秒受到 1 点 hot_floor 伤害（原版
+		// MagmaBlock.stepOn；NoAI 生物同样生效）。
+		if env, ok := s.tickMobMagma(mobWorld, m); ok {
+			envs = append(envs, env)
+			if m.Dead {
+				continue
+			}
+		}
 		// 细雪冻结：累计冻结 tick，完全冻结后周期受到冻结伤害（原版
 		// InsideBlockEffectType.FREEZE 与 LivingEntity.tick 的 freezing 段）。
 		// NoAI 生物同样会冻结，因此放在 NoAI 分支之前。
