@@ -114,6 +114,15 @@ type session struct {
 	// goroutine 访问。
 	chunkMu    sync.Mutex
 	sentChunks map[world.ChunkPos]struct{}
+	// chunkWindow / chunkFillStart / chunkFillDone 是区块流送服务端指标的
+	// 观测状态，均由 chunkMu 保护（不新增锁），只用于 metrics.go 的诊断
+	// 指标，不参与发送决策。chunkWindow 是当前中心窗口的计时/空洞状态；
+	// chunkFillStart 是“进入世界铺满”的计时起点（0 = 首次登录未经过
+	// resetChunkTracking，取首次 syncChunks 开始时刻）；chunkFillDone
+	// 表示本次进入世界的铺满样本已记录（之后中心变化按追平窗口统计）。
+	chunkWindow    chunkStreamWindow
+	chunkFillStart int64
+	chunkFillDone  bool
 	// pendingBlockUpdates 暂存尚未发送区块的方块更新；区块帧入队后再补发，
 	// 避免客户端在未加载区块时丢弃 Block Update。
 	pendingBlockUpdates map[world.ChunkPos][][]byte

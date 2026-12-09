@@ -31,6 +31,119 @@ func (s *session) viewDistance() int {
 	return s.server.config.ViewDistance
 }
 
+// chunkWindowRadius 返回区块窗口的有效半径 min(3, viewDistance)。
+// 进入世界与跨区块移动时服务器会同步发送这一圈区块，其余交给流 worker，
+// 因此这一圈既是一次同步阻塞的上界，也是“铺满/追平”指标的观察范围。
+func chunkWindowRadius(viewDistance int) int {
+	if viewDistance < 0 {
+		return 0
+	}
+	return min(3, viewDistance)
+}
+
+// chunkWindowHoles 返回以 center 为中心、半径 chunkWindowRadius(viewDistance)
+// 的正方形窗口内尚未发送的区块数。窗口边界按 Chebyshev 距离裁剪到视距：
+// (center.X±r, center.Z±r) 其中 r = min(3, viewDistance)，共 (2r+1)² 个。
+// sent 只读（调用方保证）。
+func chunkWindowHoles(center world.ChunkPos, viewDistance int, sent map[world.ChunkPos]struct{}) int {
+	radius := chunkWindowRadius(viewDistance)
+	holes := 0
+	for dx := -radius; dx <= radius; dx++ {
+		for dz := -radius; dz <= radius; dz++ {
+			if _, ok := sent[world.ChunkPos{X: center.X + dx, Z: center.Z + dz}]; !ok {
+				holes++
+			}
+		}
+	}
+	return holes
+}
+
+// chunkStreamWindow 是服务端区块流送指标的单窗口观测状态，由 session.chunkMu
+// 保护（不新增任何锁）。fill 窗口统计“进入世界铺满中心窗口”，其余窗口
+// 统计“中心变化后补满”；补满时由 markChunkSent* 记录一次耗时样本。
+// 它只用于诊断，不参与发送决策。
+type chunkStreamWindow struct {
+	// center 是本窗口的中心区块（setChunkCenter 时对齐到客户端实际中心）。
+	center world.ChunkPos
+	// viewDistance 是本窗口建立时的视距，用于重算窗口半径。
+	viewDistance int
+	// startNanos 是计时起点（fill 为 resetChunkTracking 时刻或首个 sync
+	// 开始时刻；catch-up 为 syncChunks 入口时刻）。
+	startNanos int64
+	// pending 是窗口内尚未发送的区块数；0 表示已补满。
+	pending int
+	// fill 为 true 表示这是“进入世界铺满”窗口。
+	fill bool
+	// active 表示窗口仍在计时（尚未补满）。
+	active bool
+}
+
+// beginChunkWindow 记录一次区块窗口观测起点：统计窗口空洞并发布，决定本次
+// 是“进入世界铺满”还是“中心变化补满”样本。每个中心变化调用一次（不在
+// 每区块热路径上），由 chunkMu 保护。
+func (s *session) beginChunkWindow(center world.ChunkPos, viewDistance int, now int64) {
+	s.chunkMu.Lock()
+	defer s.chunkMu.Unlock()
+	holes := chunkWindowHoles(center, viewDistance, s.sentChunks)
+	fill := !s.chunkFillDone
+	start := now
+	if fill && s.chunkFillStart != 0 {
+		start = s.chunkFillStart
+	}
+	s.chunkWindow = chunkStreamWindow{
+		center:       center,
+		viewDistance: viewDistance,
+		startNanos:   start,
+		pending:      holes,
+		fill:         fill,
+		// 首次进入世界即使窗口已满也要记录一次 fill 样本，跨区块移动没有
+		// 空洞（无处可发）时不产生无意义的 0 耗时样本。
+		active: holes > 0 || fill,
+	}
+	s.server.metrics.observeChunkStreamHoles(holes)
+	if s.chunkWindow.pending == 0 {
+		s.completeChunkWindowLocked(now)
+	}
+}
+
+// noteChunkWindowProgressLocked 在区块首次标记已发送时推进窗口计数，窗口
+// 补满时记录一次耗时样本。调用方必须持有 chunkMu。
+func (s *session) noteChunkWindowProgressLocked(pos world.ChunkPos) {
+	window := &s.chunkWindow
+	if !window.active || window.pending == 0 {
+		return
+	}
+	radius := chunkWindowRadius(window.viewDistance)
+	if absInt(pos.X-window.center.X) > radius || absInt(pos.Z-window.center.Z) > radius {
+		return
+	}
+	window.pending--
+	if window.pending == 0 {
+		s.completeChunkWindowLocked(time.Now().UnixNano())
+	}
+}
+
+// completeChunkWindowLocked 记录窗口补满样本并结束本次窗口观测。
+// 调用方必须持有 chunkMu。
+func (s *session) completeChunkWindowLocked(now int64) {
+	window := &s.chunkWindow
+	if !window.active {
+		return
+	}
+	window.active = false
+	elapsed := now - window.startNanos
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	if window.fill {
+		s.chunkFillDone = true
+		s.chunkFillStart = 0
+		s.server.metrics.observeChunkFill(elapsed)
+		return
+	}
+	s.server.metrics.observeChunkStreamCatchUp(elapsed)
+}
+
 // syncChunks 同步发送 (centerX, centerZ) 附近的核心区块，并把视距内其余
 // 尚未发送的区块排入后台流队列。
 //
@@ -42,6 +155,9 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 	radius := s.viewDistance()
 	dim := s.dimensionID()
 	gameWorld := s.server.worldFor(dim)
+	// 观测：中心变化（或进入世界）时统计立即窗口空洞数并开始 fill/catch-up
+	// 计时；补满时刻在 markChunkSent*/setChunkCenter 里记录。
+	s.beginChunkWindow(world.ChunkPos{X: centerX, Z: centerZ}, radius, time.Now().UnixNano())
 
 	// 按由近到远的环序收集尚未发送的区块。
 	missing := make([]world.ChunkPos, 0, (2*radius+1)*(2*radius+1))
@@ -131,6 +247,7 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 	gen := s.chunkStreamGen
 	s.chunkQueue = append(s.chunkQueue[:0], missing[immediate:]...)
 	hasQueue := len(s.chunkQueue) > 0
+	s.server.metrics.observeChunkStreamQueue(len(s.chunkQueue))
 	s.chunkMu.Unlock()
 	if hasQueue {
 		go s.streamChunks(gen, dim)
@@ -290,12 +407,21 @@ func (s *session) chunkSent(pos world.ChunkPos) bool {
 
 func (s *session) markChunkSent(pos world.ChunkPos) {
 	s.chunkMu.Lock()
-	s.sentChunks[pos] = struct{}{}
+	s.markChunkSentLocked(pos)
+	s.chunkMu.Unlock()
+}
+
+// markChunkSentLocked 记录已发送区块（并补发暂存的方块更新），首次标记时
+// 推进流送窗口观测。调用方必须持有 chunkMu。
+func (s *session) markChunkSentLocked(pos world.ChunkPos) {
+	if _, sent := s.sentChunks[pos]; !sent {
+		s.sentChunks[pos] = struct{}{}
+		s.noteChunkWindowProgressLocked(pos)
+	}
 	for _, packet := range s.pendingBlockUpdates[pos] {
 		s.tryWrite(packet)
 	}
 	delete(s.pendingBlockUpdates, pos)
-	s.chunkMu.Unlock()
 }
 
 // markChunkSentIf 只在 generation 仍有效时标记，避免旧流 worker 在维度/
@@ -306,7 +432,10 @@ func (s *session) markChunkSentIf(gen uint64, pos world.ChunkPos) bool {
 	if gen != s.chunkStreamGen {
 		return false
 	}
-	s.sentChunks[pos] = struct{}{}
+	if _, sent := s.sentChunks[pos]; !sent {
+		s.sentChunks[pos] = struct{}{}
+		s.noteChunkWindowProgressLocked(pos)
+	}
 	for _, packet := range s.pendingBlockUpdates[pos] {
 		s.tryWrite(packet)
 	}
@@ -338,6 +467,11 @@ func (s *session) resetChunkTracking() {
 	s.sentChunks = make(map[world.ChunkPos]struct{})
 	s.pendingBlockUpdates = make(map[world.ChunkPos][][]byte)
 	s.chunkQueue = nil
+	// 世界重建：旧窗口的计时/空洞状态作废（不产生样本），进入世界铺满
+	// 窗口从这里重新计时；旧 generation 的流 worker 也不会再推进该窗口。
+	s.chunkWindow = chunkStreamWindow{}
+	s.chunkFillDone = false
+	s.chunkFillStart = time.Now().UnixNano()
 	s.chunkMu.Unlock()
 }
 
@@ -363,6 +497,17 @@ func (s *session) chunkCenter() world.ChunkPos {
 func (s *session) setChunkCenter(center world.ChunkPos) {
 	s.chunkMu.Lock()
 	s.centerChunk = center
+	// 同步发送结束：把窗口锚点对齐到客户端实际使用的中心，并用最终已发送
+	// 集合重算剩余空洞。剩 0 时立即记录样本（重复记不了：窗口已不再计时），
+	// 否则由后台流 worker 在 markChunkSentIf 里补满。
+	window := &s.chunkWindow
+	if window.active && window.pending > 0 {
+		window.center = center
+		window.pending = chunkWindowHoles(center, window.viewDistance, s.sentChunks)
+		if window.pending == 0 {
+			s.completeChunkWindowLocked(time.Now().UnixNano())
+		}
+	}
 	s.chunkMu.Unlock()
 }
 

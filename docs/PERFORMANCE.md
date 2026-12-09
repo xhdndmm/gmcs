@@ -2947,3 +2947,63 @@ HEAD^（map）：      693.1 / 638.5 / 766.1 µs/op
 主槽位路径。
 `TestMannequinLateTrackingSendsAllMetadata` 与
 `TestFrameTrackingSendsAllMetadata` 覆盖该路径。
+## 3.75 区块流送服务端指标（P0-2，2026-12-09）
+
+区块流送的三个关键现象——首次进入世界 7×7 中心区块铺满时间、连续移动时前方
+区块的追平时间与最大空洞数、预取/流送积压规模——此前只能靠人工截图与客户端
+目视观察。本次把它们做成服务端侧可查询指标：`Server.MetricsSnapshot()` 新增
+字段，`pprof_address` 启用后由既有 `/debug/metrics` 直接以 JSON 返回，无需改动
+协议或发送策略。
+
+新增字段与口径：
+
+- `ChunkFillSamples` / `ChunkFillLastNanos` / `ChunkFillMaxNanos`：进入世界
+  （含重生、维度切换）到“中心窗口铺满”的耗时样本（纳秒）。起点为
+  `resetChunkTracking` 时刻；首次登录不经过 `resetChunkTracking`，退化为首次
+  `syncChunks` 的开始时刻。终点为中心窗口（半径 `min(3, viewDistance)` 的
+  `(2r+1)²` 个区块）全部写入该会话发送队列的时刻。
+- `ChunkStreamHolesLast` / `ChunkStreamHolesMax`：玩家区块中心变化那一刻
+  （`syncChunks` 入口、尚未发送新区块前）中心窗口内尚未发送的区块数及历史最大
+  值。窗口补满后该值不会回写为 0：它衡量“这次跨区块需要同步补发多少区块”，
+  不是当前剩余空洞。
+- `ChunkStreamCatchUpSamples` / `ChunkStreamCatchUpLastNanos` /
+  `ChunkStreamCatchUpMaxNanos`：中心变化 → 新中心窗口补满的耗时样本（纳秒），
+  起点是中心变化的 `syncChunks` 入口。
+- `ChunkStreamQueueLast` / `ChunkStreamQueueMax`：每次中心变化后交给后台流
+  worker 的待发送区块数（该会话 `chunkQueue` 长度）及历史最大值，用于观测
+  预取/流送积压规模（不代表发送速率）。
+
+采集方式：
+
+```bash
+curl -s http://127.0.0.1:6060/debug/metrics
+```
+
+端口取配置中的 `pprof_address`（该监听只绑定回环地址）。每次进入世界或跨区块
+移动后采样一次即可；`ChunkFillSamples` / `ChunkStreamCatchUpSamples` 是跨全部
+玩家累计的样本数，`Last`/`Max` 是最近一次与历史最大值，单位均为纳秒。
+
+实现与开销：窗口空洞只在每次中心变化时统计一次（最多 `(2·min(3, viewDistance)+1)²`
+次 map 查表，视距 ≥3 时为 49 次）；补满检测在每个区块首次标记已发送时做一次
+O(1) 计数递减；样本写入只用 `atomic.Int64` 与 CAS 最大值更新。因此不新增锁，
+也不在每区块热路径上分配内存。会话侧窗口状态（中心、起点、剩余空洞、完成标志）
+由既有 `chunkMu` 保护；`resetChunkTracking`（重生/维度切换）会作废旧窗口，
+旧 generation 的流 worker 仍由既有 `markChunkSentIf` 的 generation 校验挡住，
+不会推进新窗口。
+
+口径边界（重要）：这些是**服务端发送侧代理指标**。终点是“写入会话发送队列”，
+不含网络传输、客户端解码与渲染时间，也不等于客户端实际可交互/画面补全时间。
+真实客户端视觉验证仍然待做，不能据此声称与原版一致，也不要把这些数字当作
+客户端帧时间或“玩家感知延迟”。
+
+测试：`TestChunkStreamWindowHoles`（窗口边界与视距裁剪）、
+`TestChunkStreamWindowFillSample`（进入世界铺满 + 跨区块追平样本）、
+`TestChunkStreamWindowStaleGeneration`（重置/generation 切换不污染新窗口）、
+`TestChunkStreamWindowSessionsIndependent`（多玩家窗口互不推进）、
+`TestChunkStreamMetricsEndToEnd`（真实登录 → 轮询 ≤5s 等到 fill 样本 →
+跨区块移动 → `ChunkStreamHoles*` / `ChunkStreamCatchUp*` 更新）。
+以上均为断言“样本出现且 Max ≥ Last”，不断言精确耗时数值。
+
+已知限制：Windows 上 `time.Now()` 粒度约 50µs，纯内存模拟路径（单测里 25 次
+标记发送）会得到 0 耗时，因此单测用人为提前 5ms 的起点验证“确实从起点计时”；
+真实登录/移动路径的区块生成耗时远大于该粒度。本节不记录未经实测的性能数字。
