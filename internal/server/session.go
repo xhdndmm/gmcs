@@ -331,6 +331,13 @@ type session struct {
 	// 传送/重生后由下一次落地或下降的移动包清零。
 	slimeBounceRise float64
 
+	// 冰霜行者霜冰：frostWalkerIce 记录本会话冻出的霜冰格与下一次老化检查的
+	// 剩余 tick（原版 FrostedIceBlock 的方块计划刻，见 player_physics.go）。
+	// 生成在读循环的移动包路径（写），老化由 Tick 线程推进（读-改-写），
+	// 因此由 frostWalkerMu 保护；没有方块计划刻分派点时这是唯一的驱动途径。
+	frostWalkerMu  sync.Mutex
+	frostWalkerIce map[containerKey]int32
+
 	// 挖掘状态（原版 ServerPlayerGameMode，受 stateMu 保护：读循环处理
 	// START/STOP/ABORT，服务器 Tick 线程推进进度）：
 	// miningDestroying 为正在挖掘；miningPos/miningStartTick 是目标与开始刻；
@@ -664,6 +671,9 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	s.recordPhysicsMove(prevY, y, now)
 	wasAirborne := s.airborne.Load()
 	s.updateFallState(w, x, y, z)
+	// 冰霜行者：上一位置站立（未腾空）时把脚下水源冻成霜冰（原版
+	// FrostWalkerEnchantment.onEntityMoved 只在 onGround 时触发）。
+	s.server.freezeFrostWalkerWater(s, w, x, y, z, !wasAirborne)
 	if wasAirborne {
 		// 本次移动包落地：落在黏液块上时记下反弹允许的上升量。
 		s.noteSlimeBlockLanding(w, x, y, z)

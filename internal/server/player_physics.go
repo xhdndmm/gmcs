@@ -249,6 +249,10 @@ func elytraGlideStep(vy float64, yaw, pitch float32) (dx, dy, dz float64) {
 // tickPlayerGravity 在没有新位置包时推进玩家下落，并在明显偏离客户端
 // 预测时发送位置回拉。由服务器 Tick goroutine 调用。
 func (s *Server) tickPlayerGravity(players []*session) {
+	// 冰霜行者霜冰的老化与融化：Tick 帧没有可用的方块计划刻分派点
+	// （fireRedstoneTick 在 redstone.go，不处理霜冰），由本函数的每帧玩家
+	// 遍历入口推进（见本文件“冰霜行者”段）。
+	s.tickFrostWalkerIce(players)
 	now := time.Now()
 	for _, player := range players {
 		if !player.isJoined() || player.isDead() {
@@ -469,4 +473,266 @@ func playerHorizontalSpeedPerTick(inWater bool, level int32, movementSpeed float
 		waterHorizontalSpeedPerTick(level, movementSpeed, sprinting, true),
 		waterHorizontalSpeedPerTick(level, movementSpeed, sprinting, false),
 	)
+}
+
+// ---------------------------------------------------------------------------
+// 冰霜行者（minecraft:frost_walker）
+// ---------------------------------------------------------------------------
+//
+// 原版对照（1.21.11 服务端：FrostWalkerEnchantment.onEntityMoved 与
+// FrostedIceBlock）：
+//   - 只在实体 onGround 时触发；冻结半径 f = min(16, 2 + 等级)（I 级 3 格、
+//     II 级 4 格）；候选格是脚部方块下方一层（冰面所在层）、水平 ±f 的闭区间；
+//   - 候选格中心到实体脚部位置的 3D 距离必须 < f（BlockPos.closerToCenterThan）；
+//   - 只有“上方是空气、且该格是水源（level=0）”的水会被冻成 age=0 的霜冰；
+//     流动水、岩浆、上方被方块或流体遮挡的水都不受影响；
+//   - 霜冰按方块光老化：方块光 > 11 - age 时立即融回水源；否则按计划刻
+//     老化 age 0→3（每级 20–40 tick），age=3 融回水源；初始老化延迟 60–120 tick。
+//
+// 近似与限制（未与原版逐 tick 对齐，数值按原版常量换算，不声称完全一致）：
+//   - 原版计划刻由区块的方块 tick 表驱动，gmcs 没有可用的方块计划刻分派点，
+//     改为每个会话记录自己冻出的霜冰格、由 tickPlayerGravity 的每帧玩家遍历
+//     入口推进（见 tickFrostWalkerIce）；玩家退出后其霜冰不再推进老化；
+//   - 原版的光照融化走 randomTick（每方块每 tick 1/4096 概率），gmcs 没有
+//     随机刻，改为在计划刻到期时按同一光照门槛立即融化（因此比原版慢半个
+//     老化周期）；
+//   - 原版 tick 里还有 nextInt(3) 与 meltNearby（相邻霜冰加速）分支，这里
+//     简化为“到期即老化一级”；
+//   - 冻结只在收到移动包时进行（原版每个 onGround tick 都会调用
+//     onEntityMoved），因此站立不动不会重冻已融化的水面。
+const (
+	// frostWalkerMaxRadius 是冻结半径上限（原版 Math.min(16, 2 + 等级)）。
+	frostWalkerMaxRadius = 16
+	// frostWalkerIceMaxAge 是霜冰的最高老化等级（FrostedIceBlock.MAX_AGE）。
+	frostWalkerIceMaxAge = 3
+	// frostWalkerIceInitialDelayMin/Max 是新冻出霜冰的首次老化延迟
+	// （原版 scheduleTick(pos, FROSTED_ICE, nextInt(60, 120))）。
+	frostWalkerIceInitialDelayMin = 60
+	frostWalkerIceInitialDelayMax = 120
+	// frostWalkerIceStepMin/Max 是每级老化的延迟
+	// （原版 slightlyMelt 的 scheduleTick(..., nextInt(20, 40))）。
+	frostWalkerIceStepMin = 20
+	frostWalkerIceStepMax = 40
+	// frostWalkerIceLightBase 是霜冰融化的方块光基数（原版 11 - age）。
+	frostWalkerIceLightBase = 11
+	// frostWalkerIceTrackCapacity 是会话霜冰登记表的初始容量。
+	frostWalkerIceTrackCapacity = 64
+)
+
+// frostWalkerRadius 返回冰霜行者等级的冻结半径；无附魔返回 0。
+func frostWalkerRadius(level int32) int {
+	if level <= 0 {
+		return 0
+	}
+	return min(frostWalkerMaxRadius, 2+int(level))
+}
+
+// frostWalkerCell 是候选冻结格的方块坐标。
+type frostWalkerCell [3]int
+
+// frostWalkerCandidateCells 按原版 BlockPos.betweenClosed 的遍历顺序
+// （x 外层、y 中层、z 内层；y 只有脚部方块下方一层）返回格中心到脚部位置
+// 3D 距离 < 冻结半径的候选格。level <= 0 时返回 nil。
+func frostWalkerCandidateCells(level int32, x, y, z float64) []frostWalkerCell {
+	radius := frostWalkerRadius(level)
+	if radius <= 0 {
+		return nil
+	}
+	iceY := int(math.Floor(y)) - 1
+	baseX, baseZ := int(math.Floor(x)), int(math.Floor(z))
+	limit := float64(radius) * float64(radius)
+	cells := make([]frostWalkerCell, 0, (2*radius+1)*(2*radius+1))
+	for dx := -radius; dx <= radius; dx++ {
+		for dz := -radius; dz <= radius; dz++ {
+			cellX, cellZ := baseX+dx, baseZ+dz
+			dx3 := float64(cellX) + 0.5 - x
+			dy3 := float64(iceY) + 0.5 - y
+			dz3 := float64(cellZ) + 0.5 - z
+			if dx3*dx3+dy3*dy3+dz3*dz3 >= limit {
+				continue
+			}
+			cells = append(cells, frostWalkerCell{cellX, iceY, cellZ})
+		}
+	}
+	return cells
+}
+
+// frostedIceBlockName 是霜冰的方块名。
+const frostedIceBlockName = "minecraft:frosted_ice"
+
+// frostedIceRangeOf 返回霜冰状态所属的连续区间，并校验派生 age 所需的布局前提：
+// 区间正好 4 个状态（age 0–3）、默认状态是区间起点（age 0）。
+// 霜冰不在 registry.BlockPropertyStates 中，没有属性匹配表可用，只能按
+// “状态 − 区间起点”派生；前提不成立时返回 false（不猜测布局）。
+func frostedIceRangeOf(state uint16) (registry.BlockStateRange, bool) {
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || r.Name != frostedIceBlockName || int(r.End-r.Start) != frostWalkerIceMaxAge {
+		return registry.BlockStateRange{}, false
+	}
+	base, ok := registry.BlockStateIDs[frostedIceBlockName]
+	if !ok || base != r.Start {
+		return registry.BlockStateRange{}, false
+	}
+	return r, true
+}
+
+// frostedIceAgeOf 返回霜冰状态的老化等级（0–3）；非霜冰返回 false。
+func frostedIceAgeOf(state uint16) (int, bool) {
+	r, ok := frostedIceRangeOf(state)
+	if !ok {
+		return 0, false
+	}
+	return int(state - r.Start), true
+}
+
+// frostedIceStateOfAge 返回指定老化等级的霜冰状态。
+func frostedIceStateOfAge(age int) (uint16, bool) {
+	state, ok := registry.BlockStateIDs[frostedIceBlockName]
+	if !ok {
+		return 0, false
+	}
+	r, ok := frostedIceRangeOf(state)
+	if !ok || age < 0 || age > frostWalkerIceMaxAge {
+		return 0, false
+	}
+	return r.Start + uint16(age), true
+}
+
+// frostWalkerFreezableAt 报告该位置能否被冰霜行者冻结：该格是水源（level=0）、
+// 上方是空气且不含流体（原版 onEntityMoved 的 blocksWater 判定；含水方块
+// waterlogged=true 视为上方有流体）。
+func (s *Server) frostWalkerFreezableAt(w *world.World, x, y, z int) bool {
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
+	info, ok := fluidInfoOf(w.BlockAt(x, y, z))
+	if !ok || info.name != waterBlockName || !info.source {
+		return false
+	}
+	above := w.BlockAt(x, y+1, z)
+	return above == world.AirBlock && !registry.IsWaterloggedState(above)
+}
+
+// freezeFrostWalkerWater 把玩家周围的可冻结水源冻成 age=0 的霜冰并登记老化，
+// 返回冻结的格数。onGround 是本次移动前的腾空状态（原版 onEntityMoved 只在
+// onGround 时触发）。仅由会话读循环（移动包路径）调用。
+func (s *Server) freezeFrostWalkerWater(player *session, w *world.World, x, y, z float64, onGround bool) int {
+	if w == nil || !onGround || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) {
+		return 0
+	}
+	level := frostWalkerLevel(player.inventory.Get(item.SlotFeet))
+	ice, ok := frostedIceStateOfAge(0)
+	if level <= 0 || !ok {
+		return 0
+	}
+	dim := player.dimensionID()
+	frozen := 0
+	for _, cell := range frostWalkerCandidateCells(level, x, y, z) {
+		if !s.frostWalkerFreezableAt(w, cell[0], cell[1], cell[2]) {
+			continue
+		}
+		if !w.SetBlock(cell[0], cell[1], cell[2], ice) {
+			continue
+		}
+		s.broadcastBlockUpdate(dim, cell[0], cell[1], cell[2], int32(ice))
+		player.trackFrostWalkerIce(containerKey{dim: dim, x: cell[0], y: cell[1], z: cell[2]},
+			s.randIntBetween(frostWalkerIceInitialDelayMin, frostWalkerIceInitialDelayMax))
+		frozen++
+	}
+	return frozen
+}
+
+// trackFrostWalkerIce 登记一个刚冻出的霜冰格及其下一次老化检查的延迟。
+// 读循环（移动包）与 Tick 线程通过 frostWalkerMu 串行访问登记表。
+func (s *session) trackFrostWalkerIce(key containerKey, delay int32) {
+	s.frostWalkerMu.Lock()
+	if s.frostWalkerIce == nil {
+		s.frostWalkerIce = make(map[containerKey]int32, frostWalkerIceTrackCapacity)
+	}
+	s.frostWalkerIce[key] = delay
+	s.frostWalkerMu.Unlock()
+}
+
+// trackFrostWalkerIceCount 返回当前登记（仍在老化）的霜冰格数；测试与诊断用。
+func (s *session) trackFrostWalkerIceCount() int {
+	s.frostWalkerMu.Lock()
+	count := len(s.frostWalkerIce)
+	s.frostWalkerMu.Unlock()
+	return count
+}
+
+// tickFrostWalkerIce 推进全部玩家登记的霜冰老化（原版 FrostedIceBlock 计划刻）。
+// 由 tickPlayerGravity 在每帧玩家遍历入口调用一次。
+func (s *Server) tickFrostWalkerIce(players []*session) {
+	for _, player := range players {
+		if player == nil {
+			continue
+		}
+		player.advanceFrostWalkerIce(s)
+	}
+}
+
+// advanceFrostWalkerIce 递减该玩家登记表里每个霜冰格的延迟，到期格逐个结算。
+// 到期格在锁外结算（结算会写方块/广播/刷新光照，不应持有会话锁）。
+func (s *session) advanceFrostWalkerIce(server *Server) {
+	s.frostWalkerMu.Lock()
+	if len(s.frostWalkerIce) == 0 {
+		s.frostWalkerMu.Unlock()
+		return
+	}
+	var due []containerKey
+	for key, remaining := range s.frostWalkerIce {
+		remaining--
+		if remaining > 0 {
+			s.frostWalkerIce[key] = remaining
+			continue
+		}
+		due = append(due, key)
+	}
+	s.frostWalkerMu.Unlock()
+	for _, key := range due {
+		next := server.ageFrostWalkerIce(key)
+		s.frostWalkerMu.Lock()
+		if next > 0 {
+			s.frostWalkerIce[key] = next
+		} else {
+			delete(s.frostWalkerIce, key)
+		}
+		s.frostWalkerMu.Unlock()
+	}
+}
+
+// ageFrostWalkerIce 结算一个到期霜冰格，返回下一次检查的延迟（0 表示不再跟踪：
+// 方块已不是霜冰，或已融回水源）。
+//
+// 方块光 > 11 - age 时老化一级；age 3 融回水源（原版 FrostedIceBlock.tick 的
+// slightlyMelt / melt）；光照不足时按 frostWalkerIceRetryMin–Max 重试。
+func (s *Server) ageFrostWalkerIce(key containerKey) int32 {
+	w := s.worldFor(key.dim)
+	if w == nil {
+		return 0
+	}
+	state := w.BlockAt(key.x, key.y, key.z)
+	age, ok := frostedIceAgeOf(state)
+	if !ok {
+		return 0
+	}
+	if int(w.LightAt(key.x, key.y, key.z, false)) <= frostWalkerIceLightBase-age {
+		return s.randIntBetween(frostWalkerIceStepMin, frostWalkerIceStepMax)
+	}
+	if age >= frostWalkerIceMaxAge {
+		water, ok := fluidSourceState(waterBlockName)
+		if !ok || !w.SetBlock(key.x, key.y, key.z, water) {
+			return 0
+		}
+		s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(water))
+		return 0
+	}
+	next, ok := frostedIceStateOfAge(age + 1)
+	if !ok || !w.SetBlock(key.x, key.y, key.z, next) {
+		return 0
+	}
+	s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(next))
+	return s.randIntBetween(frostWalkerIceStepMin, frostWalkerIceStepMax)
 }

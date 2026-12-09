@@ -34,23 +34,18 @@ import (
 //     击退 +0.5×等级、火焰附加 4 秒×等级、抢夺增加掉落；
 //   - 挖掘：效率 +等级²+1（仅在工具速度 > 1 时）、水下挖掘 ÷5（水下速掘无效化）、
 //     精准采集、时运（矿石/红石/青金石/西瓜/燧石/树苗掉落）、剪刀采集树叶；
-<<<<<<< HEAD
 //   - 灵魂疾行：在灵魂沙/灵魂土上每级 +10.5% 移动速度（见
 //     session.soulSpeedMovementMultiplierAt），并按走过的距离消耗靴子耐久；
-=======
 //   - 深海探索者：每级把水中水平阻尼降低 1/3（water_movement_efficiency，
 //     上限 III），只影响水平速度、不影响垂直游泳（模型见 player_physics.go）；
->>>>>>> 596a917 (feat(enchantments): apply depth strider to water movement)
 //   - 经验修补：拾取经验时修复装备/物品栏中带 mending 的受损物品（每点经验 2 点耐久）；
-//   - 绑定诅咒：生存模式不能从盔甲槽取出；消失诅咒：死亡时不掉落。
+//   - 绑定诅咒：生存模式不能从盔甲槽取出；消失诅咒：死亡时不掉落；
 //   - 迅捷潜行：潜行地面移动速度 0.3 + 0.15×等级（见 player_physics.go 的
-//     sneakSpeedMultiplier，只修改潜行速度，不修改正常移动）。
+//     sneakSpeedMultiplier，只修改潜行速度，不修改正常移动）；
+//   - 冰霜行者：站立移动时把周围水源冻成霜冰、霜冰按方块光老化并融回水源
+//     （见 player_physics.go 的冰霜行者段）。
 //
-<<<<<<< HEAD
-// 未覆盖（docs/TODO.md 已记录）：深海探索者等其他移动属性
-=======
-// 未覆盖（docs/TODO.md 已记录）：迅捷潜行/灵魂疾行等其余移动属性
->>>>>>> 596a917 (feat(enchantments): apply depth strider to water movement)
+// 未覆盖（docs/TODO.md 已记录）：其余移动属性
 // （玩家移动由客户端负责）、经验修补在铁砧/砂轮之外的统计行为、
 // 附魔对生物装备的效果（gmcs 生物不穿戴装备）。
 
@@ -82,6 +77,7 @@ type enchantIDs struct {
 	depthStrider         int32
 	bindingCurse         int32
 	vanishingCurse       int32
+	frostWalker          int32
 	quickCharge          int32
 	multishot            int32
 	piercing             int32
@@ -131,6 +127,7 @@ var enchants = sync.OnceValue(func() enchantIDs {
 		depthStrider:         lookup("minecraft:depth_strider"),
 		bindingCurse:         lookup("minecraft:binding_curse"),
 		vanishingCurse:       lookup("minecraft:vanishing_curse"),
+		frostWalker:          lookup("minecraft:frost_walker"),
 		quickCharge:          lookup("minecraft:quick_charge"),
 		multishot:            lookup("minecraft:multishot"),
 		piercing:             lookup("minecraft:piercing"),
@@ -496,6 +493,11 @@ func (s *session) repairWithExperience(points int32) int32 {
 		remaining -= used
 	}
 	return points - remaining
+}
+
+// frostWalkerLevel 返回靴子上的冰霜行者等级（0 表示无）。
+func frostWalkerLevel(stack item.Stack) int32 {
+	return enchantLevel(stack, enchants().frostWalker)
 }
 
 // hasBindingCurse 报告物品是否带绑定诅咒。
