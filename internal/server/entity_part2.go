@@ -215,6 +215,17 @@ func (s *Server) tryMoveMob(w *world.World, m *mob, newX, newZ float64) bool {
 	if delta > maxStep || delta < -mobMaxFall {
 		return false
 	}
+	if delta < -0.5 {
+		supportY := int(math.Floor(groundY)) - 1
+		surface := w.BlockAt(blockX, supportY, blockZ)
+		surfaceTop := float64(supportY)
+		for _, box := range registry.BlockStateShape(surface) {
+			if top := float64(supportY) + float64(box.Y2)/16; top > surfaceTop {
+				surfaceTop = top
+			}
+		}
+		s.tryTrampleFarmland(m.Dim, w, surface, surfaceTop, newX, newZ, m.Y-surfaceTop)
+	}
 	m.X, m.Y, m.Z = newX, groundY, newZ
 	return true
 }

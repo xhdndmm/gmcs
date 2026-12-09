@@ -30,8 +30,7 @@ import (
 //
 // 已知近似（见 docs/TODO.md 已知限制）：
 //   - 光照使用光照引擎的 getRawBrightness，室内火把/玻璃温室与树荫按光照值判定；
-//   - 随机刻按模拟距离过滤（无玩家时保留测试/预热的确定性全量路径）；
-//   - 踩踏农田只对玩家判定（生物不跟踪下落距离）。
+//   - 随机刻按模拟距离过滤（无玩家时保留测试/预热的确定性全量路径）。
 
 const (
 	// cropRandomTickNumerator/cropRandomTickDenominator 是每个方块每 tick
@@ -569,9 +568,8 @@ func (s *Server) tryTillSoil(player *session, w *world.World, use protocol.UseIt
 	return true
 }
 
-// tryTrampleFarmland 实现原版 FarmBlock.fallOn 的玩家踩踏分支：
-// 落到耕地上时，若 fallDistance 满足随机判定则退化为泥土。
-// gmcs 的生物不跟踪下落距离，因此只有玩家会踩踏农田（见 docs/TODO.md）。
+// tryTrampleFarmland 实现原版 FarmBlock.fallOn：落到耕地上时，若
+// fallDistance 满足随机判定则退化为泥土。玩家和生物路径共用该规则。
 func (s *Server) tryTrampleFarmland(dim world.Dimension, w *world.World, surface uint16, topY, x, z, fall float64) {
 	if _, ok := registry.FarmlandMoisture(surface); !ok {
 		return

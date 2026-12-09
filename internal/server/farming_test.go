@@ -605,6 +605,28 @@ func TestTrampleFarmland(t *testing.T) {
 	}
 }
 
+// TestMobFallingTramplesFarmland 验证生物寻路落到耕地时也会触发 fallOn。
+func TestMobFallingTramplesFarmland(t *testing.T) {
+	instance := newHopperTestServer(t)
+	x, z := 40, 40
+	groundY := hopperTestPad(t, instance, x, z, 8)
+	w := instance.testWorld()
+	setFarmland(t, instance, x, groundY, z, 7)
+	m := &mob{
+		ID: 99, Kind: mobCow, Dim: world.DimensionOverworld,
+		X: float64(x) + 1.5, Y: float64(groundY) + 4, Z: float64(z) + 0.5,
+	}
+	instance.entityMu.Lock()
+	moved := instance.tryMoveMob(w, m, float64(x)+0.5, float64(z)+0.5)
+	instance.entityMu.Unlock()
+	if !moved {
+		t.Fatal("生物应能落到 3 格下方的耕地")
+	}
+	if name, _ := registry.BlockNameByState(w.BlockAt(x, groundY, z)); name != "minecraft:dirt" {
+		t.Fatalf("生物踩踏后应变为泥土：%s", name)
+	}
+}
+
 // TestPlantCropReplacesShortGrass 验证作物可以替换目标位置的短草
 // （原版 minecraft:replaceable 语义），而不是只接受空气。
 func TestPlantCropReplacesShortGrass(t *testing.T) {

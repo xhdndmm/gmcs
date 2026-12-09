@@ -2429,6 +2429,8 @@ vancmp 参数：
       `open=true, powered=true` 状态，并保留 half/facing。
       回归测试 `TestPoweredTrapdoorPlacementState`、
       `TestPlacePoweredTrapdoorOpens`。
+- [x] 生物移动落到耕地时按实际下落距离触发 `FarmBlock.fallOn`，
+      回归测试 `TestMobFallingTramplesFarmland`。
 - [x] 绊线/绊线钩电源：线路端点检测、实体进入/离开重算、10 tick 释放与
       绊线钩 15 信号已接入；比较器读取物品展示框 `rotation`（0–7）已精确。
 - [~] 音符盒：右键循环 note 0–24 并按当前 instrument 播放
@@ -2659,7 +2661,10 @@ vancmp 参数：
    `(-2172,73,1170)`。
 3. [x] 单棵 fancy oak 树干/树冠逐方块对拍；强制 count=1 已为 0/98,304。
    完整森林仍需处理 selector 与跨区块 feature 合并顺序。
-4. [ ] 实现 `Beardifier.ground_level_delta`，用村庄参考验证残差方向。
+4. [x] 实现 `Beardifier.ground_level_delta`，用村庄参考验证残差方向；
+   `bounds` 先并集后外扩 24 格，核函数按官方 `float[]` 舍入；
+   全局/仅道路 +1 实验均变差并已回退，村庄基准仍为
+   `1,735 / 1,572,864`。
 5. [ ] 整理 forceload 边界 1,239 差异，排除参考生成/tick 伪差。
 6. [x] 骑马最小闭环：鞍、乘客、移动、下马、持久化。
    `TestHorseRiding` 与 `entities.json` 装备/乘客路径已覆盖。
