@@ -952,6 +952,7 @@ const fallDamageThreshold = 3.0
 // updateFallState 以服务器端支撑面检测（脚底碰撞形状顶面）跟踪下落并结算
 // 摔落伤害，不依赖客户端上报的着地标志。落点是水时不受伤害；
 // 减伤按提供支撑面的方块计算（干草堆/床/粘液块/蜂蜜块/细雪）。
+// 贴着蜂蜜块侧面下滑期间不累计下落距离（见 honeySlide）。
 // 创造/旁观模式由 applyDamage 直接忽略。仅由会话读循环调用。
 func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	if s.elytraGliding.Load() {
@@ -1003,6 +1004,14 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 			s.fallStartY = y
 			return
 		}
+		if s.honeySlide(w, x, y, z) {
+			// 蜂蜜块侧面下滑：原版 HoneyBlock.doSlideMovement 会
+			// resetFallDistance，因此下滑期间下落起点始终贴在当前高度，
+			// 滑到地面不掉血；离开蜂蜜块后从当时高度重新累计。
+			s.airborne.Store(true)
+			s.fallStartY = y
+			return
+		}
 		if !s.airborne.Load() {
 			s.airborne.Store(true)
 			s.fallStartY = y
@@ -1029,6 +1038,66 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	if damage > 0 {
 		s.server.damagePlayer(s, damage, "a fall", 0, s.server.fallDamageTypeID, nil)
 	}
+}
+
+// 蜂蜜块侧面下滑的判定常量：取自 1.21.11 jar 的 HoneyBlock
+// （反编译类 edr 的 isSlidingDown/doSlideMovement）。
+const (
+	// honeySlideMinFall 是触发下滑的最小下落速度（格/tick）。原版要求
+	// deltaMovement.y/0.98+0.08 < -0.08，即下一 tick 的竖直位移快于
+	// 0.08 格；verticalVelocity 记录的就是每 tick 实测位移，因此直接比 -0.08。
+	honeySlideMinFall = 0.08
+	// honeySlideBlockTopLead 是脚底相对方块顶面的余量：原版要求
+	// entity.y <= pos.y + 0.9375 - 1e-7（脚底最多低于顶面 0.0625）。
+	honeySlideBlockTopLead = 0.9375
+	// honeySlideSideOffset 是“贴着侧面”的判定基准：原版要求
+	// |方块中心 - 实体中心| > 0.4375 + 实体宽度/2。
+	honeySlideSideOffset = 0.4375
+	// honeySlideReach 近似原版 Entity.checkInsideBlocks 对碰撞盒的 1e-5 膨胀
+	// （用膨胀后的盒子收集相交方块）。gmcs 的碰撞盒贴墙时不会真正进入方块格，
+	// 这里取与 moveClearance 同量级的 1e-3 覆盖浮点误差。
+	honeySlideReach = 1e-3
+)
+
+// honeySlide 报告玩家是否正在蜂蜜块侧面下滑（原版 HoneyBlock 贴墙下滑）。
+// 条件：下落快于 0.08 格/tick、脚底不高于某蜂蜜块顶面 0.0625、且碰撞盒偏在
+// 该蜂蜜块一侧（贴墙而不是踩在顶上）。原版下滑时重置 fallDistance；这里的
+// 调用方（updateFallState）据此把下落起点贴到当前高度。
+// 仅由会话读循环调用（与 updateFallState 同 goroutine）。
+func (s *session) honeySlide(w *world.World, x, y, z float64) bool {
+	s.physicsMu.Lock()
+	falling := s.verticalVelocity < -honeySlideMinFall
+	s.physicsMu.Unlock()
+	if !falling {
+		return false
+	}
+	honey, ok := registry.BlockStateIDs["minecraft:honey_block"]
+	if !ok {
+		return false
+	}
+	box := playerBox(x, y, z)
+	// 原版用实体宽度算侧面偏移，玩家碰撞盒宽 0.6。
+	offset := honeySlideSideOffset + (box.MaxX-box.MinX)/2
+	x1, x2 := int(math.Floor(box.MinX-honeySlideReach)), int(math.Floor(box.MaxX+honeySlideReach))
+	z1, z2 := int(math.Floor(box.MinZ-honeySlideReach)), int(math.Floor(box.MaxZ+honeySlideReach))
+	// 只扫描与碰撞盒竖直相交的方块格（原版同样由 inside-blocks 集合限制）。
+	y1, y2 := int(math.Floor(box.MinY)), int(math.Ceil(box.MaxY))-1
+	for by := y1; by <= y2; by++ {
+		if y > float64(by)+honeySlideBlockTopLead {
+			continue
+		}
+		for bx := x1; bx <= x2; bx++ {
+			for bz := z1; bz <= z2; bz++ {
+				if w.BlockAt(bx, by, bz) != honey {
+					continue
+				}
+				if math.Abs(float64(bx)+0.5-x) > offset || math.Abs(float64(bz)+0.5-z) > offset {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // resetMovementState 清除传送/骑乘切换附近的移动预测状态，避免旧速度或
@@ -1071,8 +1140,8 @@ func (s *session) addMovementExhaustion(distance float64, jumped bool) {
 	}
 }
 
-// fallDamageMultiplier 返回落点方块对摔落伤害的倍率（默认 1；干草堆 0.2，
-// 床 0.5，粘液块/蜂蜜块/细雪完全免疫）。
+// fallDamageMultiplier 返回落点方块对摔落伤害的倍率（默认 1；干草堆/蜂蜜块
+// 0.2，床 0.5，粘液块/细雪完全免疫）。
 func (s *Server) fallDamageMultiplier(landed uint16) float32 {
 	if factor, ok := s.fallDamageMultipliers[landed]; ok {
 		return factor
@@ -1085,11 +1154,14 @@ func (s *Server) fallDamageMultiplier(landed uint16) float32 {
 // （旋转过的干草堆等状态的减免效果暂未覆盖，见 docs/TODO.md）。
 func (s *Server) resolveFallDamageBlocks() {
 	multipliers := make(map[uint16]float32)
+	// 蜂蜜块 0.2 与干草堆同级：1.21.11 jar 的 HoneyBlock.fallOn 直接把
+	// fallDistance 与 0.2F 传给 causeFallDamage（减免 80%），而不是像
+	// 粘液块那样完全免疫。
 	for name, factor := range map[string]float32{
 		"minecraft:hay_block":   0.2,
 		"minecraft:red_bed":     0.5,
 		"minecraft:slime_block": 0,
-		"minecraft:honey_block": 0,
+		"minecraft:honey_block": 0.2,
 		"minecraft:powder_snow": 0,
 	} {
 		if state, ok := registry.BlockStateIDs[name]; ok {
