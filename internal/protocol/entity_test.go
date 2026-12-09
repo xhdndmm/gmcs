@@ -439,9 +439,27 @@ func TestParsePlayerMovement(t *testing.T) {
 	rotation = AppendFloat32(rotation, 90)
 	rotation = AppendFloat32(rotation, -45)
 	rotation = append(rotation, 0x00)
-	yaw, pitch, err := ParsePlayerRotation(rotation)
-	if err != nil || yaw != 90 || pitch != -45 {
-		t.Fatalf("rotation = (%v, %v), err=%v", yaw, pitch, err)
+	yaw, pitch, onGround, err := ParsePlayerRotation(rotation)
+	if err != nil || yaw != 90 || pitch != -45 || onGround {
+		t.Fatalf("rotation = (%v, %v, %v), err=%v", yaw, pitch, onGround, err)
+	}
+
+	// flags bit0 = 着地：rotation-only 包同样必须更新着地状态。
+	groundRotation := AppendVarInt(nil, PlayServerboundPacketIDPlayerRotation)
+	groundRotation = AppendFloat32(groundRotation, 90)
+	groundRotation = AppendFloat32(groundRotation, -45)
+	groundRotation = append(groundRotation, 0x01)
+	yaw, pitch, onGround, err = ParsePlayerRotation(groundRotation)
+	if err != nil || yaw != 90 || pitch != -45 || !onGround {
+		t.Fatalf("ground rotation = (%v, %v, %v), err=%v", yaw, pitch, onGround, err)
+	}
+
+	// 缺少 flags 字节的 rotation 包必须被拒绝。
+	truncatedRotation := AppendVarInt(nil, PlayServerboundPacketIDPlayerRotation)
+	truncatedRotation = AppendFloat32(truncatedRotation, 90)
+	truncatedRotation = AppendFloat32(truncatedRotation, -45)
+	if _, _, _, err := ParsePlayerRotation(truncatedRotation); err == nil {
+		t.Fatal("expected error for truncated rotation packet")
 	}
 
 	look := AppendVarInt(nil, PlayServerboundPacketIDPlayerPositionRotation)
@@ -470,7 +488,8 @@ func TestParsePlayerMovement(t *testing.T) {
 		badRotation := AppendVarInt(nil, PlayServerboundPacketIDPlayerRotation)
 		badRotation = AppendFloat32(badRotation, value)
 		badRotation = AppendFloat32(badRotation, 0)
-		if _, _, err := ParsePlayerRotation(badRotation); err == nil {
+		badRotation = append(badRotation, 0x00)
+		if _, _, _, err := ParsePlayerRotation(badRotation); err == nil {
 			t.Fatalf("expected error for non-finite yaw %v", value)
 		}
 		badLook := AppendVarInt(nil, PlayServerboundPacketIDPlayerPositionRotation)

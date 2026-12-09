@@ -98,12 +98,18 @@ func (s *Server) broadcastPlayerMove(player *session) {
 }
 
 // broadcastSwing 广播玩家的挥手动画（攻击挥空时其他玩家也能看到动作）。
-func (s *Server) broadcastSwing(player *session) {
+// hand 是 InteractionHand（0 主手、1 副手）：原版 Animate 包的动画编号
+// 0 = 挥主手、3 = 挥副手，副手必须发 3，否则其他客户端会看到主手动作。
+func (s *Server) broadcastSwing(player *session, hand int) {
 	if !s.playerEntitiesEnabled || !player.isJoined() {
 		return
 	}
+	animation := uint8(0)
+	if hand == 1 {
+		animation = 3
+	}
 	x, _, z, _, _ := player.playerPosition()
-	s.writeToNearbyPlayers(protocol.EncodeAnimate(player.entityID, 0), player.dimensionID(), x, z, player)
+	s.writeToNearbyPlayers(protocol.EncodeAnimate(player.entityID, animation), player.dimensionID(), x, z, player)
 }
 
 // broadcastPlayerRemove 通知同维度的其他玩家移除该玩家实体。

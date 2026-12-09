@@ -63,22 +63,29 @@ func ParsePlayerPositionRotation(packet []byte) (x, y, z float64, yaw, pitch flo
 	return x, y, z, yaw, pitch, flags&0x01 != 0, nil
 }
 
-// ParsePlayerRotation 解析 Player Rotation（0x1F）包。
-func ParsePlayerRotation(packet []byte) (yaw, pitch float32, err error) {
+// ParsePlayerRotation 解析 Player Rotation（0x1F）包：yaw/pitch 与末尾 flags 字节。
+// flags 的 bit 0x01 是着地标志（与位置包同义），供挖掘速度等按原版 Player.onGround
+// 判定的路径使用；缺少该字节即视为截断包。bit 0x02（水平碰撞）原版只用在客户端
+// 预测里，服务端不采信，读到后不使用。
+func ParsePlayerRotation(packet []byte) (yaw, pitch float32, onGround bool, err error) {
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDPlayerRotation {
-		return 0, 0, fmt.Errorf("invalid player rotation packet")
+		return 0, 0, false, fmt.Errorf("invalid player rotation packet")
 	}
 	if yaw, offset, err = DecodeFloat32(packet, offset); err != nil {
-		return 0, 0, err
+		return 0, 0, false, err
 	}
-	if pitch, _, err = DecodeFloat32(packet, offset); err != nil {
-		return 0, 0, err
+	if pitch, offset, err = DecodeFloat32(packet, offset); err != nil {
+		return 0, 0, false, err
 	}
+	if offset >= len(packet) {
+		return 0, 0, false, fmt.Errorf("truncated player rotation packet")
+	}
+	flags := packet[offset]
 	if err := validFinite(float64(yaw), float64(pitch)); err != nil {
-		return 0, 0, err
+		return 0, 0, false, err
 	}
-	return yaw, pitch, nil
+	return yaw, pitch, flags&0x01 != 0, nil
 }
 
 // validFinite 拒绝 NaN/Inf 坐标。

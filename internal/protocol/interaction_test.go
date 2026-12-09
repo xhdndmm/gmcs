@@ -221,10 +221,10 @@ func TestParseSetCreativeSlot(t *testing.T) {
 func TestParseSwingArm(t *testing.T) {
 	packet := AppendVarInt(nil, PlayServerboundPacketIDSwingArm)
 	packet = AppendVarInt(packet, 0)
-	if err := ParseSwingArm(packet); err != nil {
-		t.Fatal(err)
+	if hand, err := ParseSwingArm(packet); err != nil || hand != 0 {
+		t.Fatalf("hand=%d err=%v", hand, err)
 	}
-	if err := ParseSwingArm([]byte{0x00, 0x00}); err == nil {
+	if _, err := ParseSwingArm([]byte{0x00, 0x00}); err == nil {
 		t.Fatal("错误的包 ID 应返回错误")
 	}
 }

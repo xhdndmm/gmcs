@@ -701,20 +701,41 @@ func ParseSetCarriedItem(packet []byte) (int32, error) {
 var errUnsupportedComponents = errors.New("item with unsupported data components")
 
 // CreativeSlot 是 Set Creative Mode Slot 中解析出的物品堆栈。
-// 目前只保留协议层能够安全跳过的 potion_contents 组件；其他组件会返回
-// errUnsupportedComponents，避免把带附魔/耐久等组件的物品降级成默认物品。
+// 只保留能由 item.Stack 原样往返的组件（见 creativeSlotComponentAllowed）；
+// 其他组件会返回 errUnsupportedComponents，避免把带附魔/耐久等组件的物品
+// 静默降级成默认物品。
 type CreativeSlot struct {
 	Slot     int
 	ItemID   int32
 	Count    int32
 	PotionID int32 // 1-based 药水 ID（0 表示没有 potion_contents 覆盖）
-	// Components 保存所有可解析组件的原始负载（含 potion_contents），
+	// Components 保存所有可保留组件的原始负载（含 potion_contents），
 	// 供 item.Stack 原样保存并转发给其他客户端。
 	Components []RawComponent
 }
 
 // potionContentsComponentID 是 minecraft:potion_contents 的 data component ID。
 const potionContentsComponentID = 49
+
+// creativeSlotComponentAllowed 是创造模式槽位的组件白名单：
+// decodeComponentPayload 能解析、且 item.Stack 能原样往返的组件。
+//
+// 带专用字段的组件（damage 3、repair_cost 19、custom_name 6、enchantments 13、
+// stored_enchantments 41、trim 54）虽然能解析，但 item.Stack 用专用字段编码它们，
+// 而 ParseSetCreativeSlot 只填 PotionID：保留原始负载会让 Slot 编码回写 0/空值
+// （附魔、耐久被静默清零）。因此这些 ID 整包拒绝，与 errUnsupportedComponents
+// 的既有约定一致：宁可拒绝，不静默降级。potion_contents 例外：它解析成
+// CreativeSlot.PotionID，能原样回写。
+func creativeSlotComponentAllowed(id int32) bool {
+	switch id {
+	case potionContentsComponentID, componentDyedColor, componentMapID, componentMapPostProcessing,
+		componentSuspiciousStewEffect, componentWrittenBookContent, componentFireworkExplosion,
+		componentFireworks, componentBannerPatterns, componentBaseColor, componentPotDecorations,
+		componentContainer:
+		return true
+	}
+	return false
+}
 
 // ParseSetCreativeSlot 解析 Set Creative Mode Slot 包。
 // 返回槽位、物品 ID、数量与可保留的组件；数量为 0 表示清空槽位。
@@ -742,12 +763,18 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 	if err != nil {
 		return result, err
 	}
+	if added < 0 || added > maxComponentListSize {
+		return result, fmt.Errorf("invalid creative slot component count %d", added)
+	}
 	for i := int32(0); i < added; i++ {
 		componentID, next, err := decodeVarIntAt(packet, offset)
 		if err != nil {
 			return result, err
 		}
 		offset = next
+		if !creativeSlotComponentAllowed(componentID) {
+			return result, errUnsupportedComponents
+		}
 		start := offset
 		end, err := decodeComponentPayload(packet, offset, componentID)
 		if err != nil {
@@ -819,22 +846,21 @@ func decodePotionContents(packet []byte, offset int) (potionID int32, next int, 
 	return potionID, offset + 1, nil
 }
 
-// ParseSwingArm 解析 Swing Arm（挥手）包，校验包 ID 与长度。
-// hand 是 InteractionHand 枚举（0 主手、1 副手）；其他值在原版解码阶段即失败，
-// 因此这里一并拒绝。包的其余字节不参与判定（gmcs 只按主手动画广播）。
-func ParseSwingArm(packet []byte) error {
+// ParseSwingArm 解析 Swing Arm（挥手）包，返回 InteractionHand（0 主手、1 副手）。
+// 其他值在原版解码阶段即失败，因此这里一并拒绝。
+func ParseSwingArm(packet []byte) (hand int, err error) {
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDSwingArm {
-		return fmt.Errorf("invalid swing arm packet")
+		return 0, fmt.Errorf("invalid swing arm packet")
 	}
-	hand, _, err := decodeVarIntAt(packet, offset) // hand
+	rawHand, _, err := decodeVarIntAt(packet, offset)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if hand != 0 && hand != 1 {
-		return fmt.Errorf("invalid swing hand %d", hand)
+	if rawHand != 0 && rawHand != 1 {
+		return 0, fmt.Errorf("invalid swing hand %d", rawHand)
 	}
-	return nil
+	return int(rawHand), nil
 }
 
 // MaxChatMessageLength 是聊天消息的最大字符数（与 1.21.11 一致）。

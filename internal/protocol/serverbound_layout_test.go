@@ -266,16 +266,20 @@ func TestServerboundLayoutSwingArmHand(t *testing.T) {
 	for _, hand := range []int32{0, 1} {
 		packet := appendServerboundPacket(PlayServerboundPacketIDSwingArm)
 		packet = AppendVarInt(packet, hand)
-		if err := ParseSwingArm(packet); err != nil {
+		parsed, err := ParseSwingArm(packet)
+		if err != nil {
 			t.Fatalf("hand %d 应被接受：%v", hand, err)
+		}
+		if parsed != int(hand) {
+			t.Fatalf("hand = %d, want %d", parsed, hand)
 		}
 	}
 	invalid := appendServerboundPacket(PlayServerboundPacketIDSwingArm)
 	invalid = AppendVarInt(invalid, 2)
-	if err := ParseSwingArm(invalid); err == nil {
+	if _, err := ParseSwingArm(invalid); err == nil {
 		t.Fatal("越界的手枚举应返回错误")
 	}
-	if err := ParseSwingArm(appendServerboundPacket(PlayServerboundPacketIDSwingArm)); err == nil {
+	if _, err := ParseSwingArm(appendServerboundPacket(PlayServerboundPacketIDSwingArm)); err == nil {
 		t.Fatal("缺少手字段应返回错误")
 	}
 }

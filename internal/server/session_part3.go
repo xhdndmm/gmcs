@@ -449,13 +449,15 @@ func (s *session) playReadLoop() {
 			s.setPlayerOnGround(onGround)
 			s.handleMove(x, y, z, yaw, pitch, true, time.Now())
 		case protocol.PlayServerboundPacketIDPlayerRotation:
-			yaw, pitch, err := protocol.ParsePlayerRotation(packet)
+			yaw, pitch, onGround, err := protocol.ParsePlayerRotation(packet)
 			if err != nil {
 				continue
 			}
 			if !s.moveBudget.allow(time.Now(), moveRate, moveBurst) {
 				continue
 			}
+			// rotation-only 包同样客户端上报了着地状态（原版 ServerboundMovePlayerPacket.Rot）。
+			s.setPlayerOnGround(onGround)
 			s.setPlayerRotation(yaw, pitch)
 			s.server.broadcastPlayerMove(s)
 		case protocol.PlayServerboundPacketIDPlayerAction:
@@ -500,8 +502,8 @@ func (s *session) playReadLoop() {
 			if !s.swingBudget.allow(time.Now(), swingRate, swingBurst) {
 				continue // 挥臂洪泛：丢弃，避免动画广播放大
 			}
-			if err := protocol.ParseSwingArm(packet); err == nil {
-				s.server.broadcastSwing(s)
+			if hand, err := protocol.ParseSwingArm(packet); err == nil {
+				s.server.broadcastSwing(s, hand)
 			}
 		case protocol.PlayServerboundPacketIDSelectTrade:
 			if index, err := protocol.ParseSelectTrade(packet); err == nil {
