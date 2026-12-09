@@ -2,9 +2,11 @@
 """运行 go test -json，汇总耗时/失败用例，并对失败测试做一次定向重跑。
 
 用法：
-  python3 scripts/rerun-tests.py [go test 的包列表...]
+  python3 scripts/rerun-tests.py [--run REGEX] [go test 的包列表...]
 
 默认包列表为 ./...。环境变量 TEST_TIMEOUT 控制单次 go test 超时（默认 20m）。
+`--run` 会把正则原样传给 `go test -run`，用于按测试组隔离执行；失败重跑
+仍只使用实际失败的顶层测试名，不会扩大测试范围。
 输出：
   - 最慢的 10 个包；
   - 失败包 / 失败测试；
@@ -19,6 +21,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -127,12 +130,17 @@ def rerun(packages: list[str], failed_tests: dict[str, set[str]], raw_log):
 
 
 def main() -> int:
-    packages = sys.argv[1:] or ["./..."]
+    parser = argparse.ArgumentParser(description="运行 go test 并汇总、定向重跑失败用例")
+    parser.add_argument("--run", dest="run_regex", default="", help="传给 go test 的顶层测试正则")
+    parser.add_argument("packages", nargs="*", help="go test 包列表；默认 ./...")
+    args = parser.parse_args()
+    packages = args.packages or ["./..."]
     Path("logs").mkdir(exist_ok=True)
     started = time.time()
     with open("logs/test-json.log", "w", encoding="utf-8") as raw_log:
-        print(f"运行 go test -json：{' '.join(packages)}")
-        proc = run_go_test(packages)
+        regex_suffix = f"（-run {args.run_regex}）" if args.run_regex else ""
+        print(f"运行 go test -json{regex_suffix}：{' '.join(packages)}")
+        proc = run_go_test(packages, run_regex=args.run_regex or None)
         failed_tests, failed_packages, elapsed, test_output, build_output = parse_events(proc, raw_log)
         print_summary(elapsed, failed_packages, failed_tests)
         if proc.returncode == 0 and not failed_tests and not failed_packages:

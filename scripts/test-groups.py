@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""按源码职责发现并隔离运行大型测试包中的顶层测试。
+
+Go 的 `-run` 只接受测试名正则，不提供“按测试文件运行”的官方参数。
+本脚本扫描 `_test.go` 中的 Test/Example 定义，按文件名职责分组，再把
+精确的测试名集合交给 rerun-tests.py。这样每个测试只会进入一个分组，
+同时保留失败重跑、JSON 日志和 race 不重跑逻辑。
+
+用法：
+  python3 scripts/test-groups.py --verify
+  python3 scripts/test-groups.py --suite server --group commands
+  python3 scripts/test-groups.py --suite vanilla --group features
+  python3 scripts/test-groups.py --suite server --list
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parent.parent
+TEST_DEFINITION = re.compile(
+    r"^func\s+((?:Test|Example)[A-Za-z0-9_]*)\s*\(",
+    re.MULTILINE,
+)
+
+SUITES: dict[str, dict[str, object]] = {
+    "server": {
+        "package": "./internal/server",
+        "directory": "internal/server",
+        "rules": (
+            (
+                "commands",
+                (
+                    "command",
+                    "gamerule",
+                    "bossbar",
+                    "ban",
+                    "console",
+                    "difficulty",
+                    "forceload",
+                    "^ops",
+                    "whitelist",
+                ),
+            ),
+            (
+                "entities",
+                (
+                    "mob",
+                    "entity",
+                    "entities",
+                    "dragon",
+                    "phantom",
+                    "merchant",
+                    "vehicle",
+                    "leash",
+                    "nametag",
+                    "spawn",
+                    "arrow",
+                    "projectile",
+                    "trident",
+                    "potion",
+                    "ender_pearl",
+                    "fishing",
+                    "piglin",
+                    "display_entities",
+                    "end_gateway",
+                    "mannequin",
+                    "nether_content",
+                    "paintings",
+                    "item_frames",
+                    "thrown_items",
+                    "xp_orbs",
+                ),
+            ),
+            (
+                "gameplay",
+                (
+                    "anvil",
+                    "beds",
+                    "benchmark",
+                    "block_drops",
+                    "brewing",
+                    "combat",
+                    "container",
+                    "crafting",
+                    "death",
+                    "decorated_pot",
+                    "eating",
+                    "effect",
+                    "enchant",
+                    "ender_chest",
+                    "equip",
+                    "farming",
+                    "gameplay",
+                    "health",
+                    "hopper",
+                    "interaction",
+                    "item_",
+                    "maps",
+                    "mining",
+                    "quickmove",
+                    "recipebook",
+                    "scoreboard",
+                    "smithing",
+                    "teams",
+                    "tellraw",
+                    "window",
+                ),
+            ),
+            (
+                "blocks",
+                (
+                    "candle",
+                    "cauldron",
+                    "chorus",
+                    "climb",
+                    "composter",
+                    "copper",
+                    "dispenser",
+                    "explosion",
+                    "fall",
+                    "fence",
+                    "fire",
+                    "flower",
+                    "fluid",
+                    "furnace",
+                    "grindstone",
+                    "honey",
+                    "magma",
+                    "noteblock",
+                    "openable",
+                    "placement",
+                    "pressure",
+                    "processing",
+                    "rails",
+                    "redstone",
+                    "sleep",
+                    "support_drop",
+                    "tnt",
+                    "tripwire",
+                    "waterlogged",
+                ),
+            ),
+            (
+                "world",
+                (
+                    "auth",
+                    "cache",
+                    "chat",
+                    "chunk",
+                    "dimension",
+                    "environment",
+                    "idle",
+                    "keepalive",
+                    "level_state",
+                    "light_",
+                    "lightning",
+                    "metrics",
+                    "movement",
+                    "physics",
+                    "player_sync",
+                    "players_",
+                    "portal",
+                    "precipitation",
+                    "save",
+                    "security",
+                    "server",
+                    "session",
+                    "skin",
+                    "sunburn",
+                    "tick",
+                    "weather",
+                    "world",
+                ),
+            ),
+        ),
+    },
+    "world": {
+        "package": "./internal/world",
+        "directory": "internal/world",
+        "rules": (
+            ("storage", ("storage", "unload", "region", "memcheck")),
+            (
+                "core",
+                (
+                    "benchmark",
+                    "chunk",
+                    "collision",
+                    "column",
+                    "dimension",
+                    "light",
+                    "memory",
+                    "pathfind",
+                    "prefetch",
+                    "section",
+                    "spawn",
+                    "vanilla_generator",
+                ),
+            ),
+        ),
+    },
+    "vanilla": {
+        "package": "./internal/world/vanilla",
+        "directory": "internal/world/vanilla",
+        "rules": (
+            ("structures", ("structure", "jigsaw", "beardifier", "village")),
+            (
+                "features",
+                (
+                    "feature",
+                    "tree",
+                    "end_spikes",
+                    "nether_biome",
+                    "official_ore",
+                    "testdata",
+                ),
+            ),
+            (
+                "terrain",
+                (
+                    "aquifer",
+                    "base_chunk_cache",
+                    "biome",
+                    "blended",
+                    "carver",
+                    "chunk",
+                    "density",
+                    "interpolated",
+                    "legacy_wiring",
+                    "noise",
+                    "router",
+                    "simplex",
+                    "surface",
+                ),
+            ),
+            (
+                "data",
+                (
+                    "cache",
+                    "data",
+                    "nbt",
+                    "performance",
+                    "random",
+                    "registry",
+                    "storage_benchmark",
+                    "stream_bench",
+                ),
+            ),
+        ),
+    },
+}
+
+
+def classify_file(stem: str, rules: tuple[tuple[str, tuple[str, ...]], ...]) -> str:
+    for group, patterns in rules:
+        if any(
+            stem == pattern[1:] if pattern.startswith("^") else pattern in stem
+            for pattern in patterns
+        ):
+            return group
+    return "misc"
+
+
+def discover(suite_name: str) -> tuple[dict[str, dict[str, str]], dict[str, str]]:
+    suite = SUITES[suite_name]
+    directory = ROOT / str(suite["directory"])
+    groups = [group for group, _ in suite["rules"]]  # type: ignore[misc]
+    groups.append("misc")
+    tests: dict[str, dict[str, str]] = {group: {} for group in groups}
+    owners: dict[str, str] = {}
+
+    for path in sorted(directory.glob("*_test.go")):
+        group = classify_file(path.stem.removesuffix("_test"), suite["rules"])  # type: ignore[arg-type]
+        text = path.read_text(encoding="utf-8")
+        for name in TEST_DEFINITION.findall(text):
+            if name == "TestMain":
+                continue
+            previous = owners.get(name)
+            if previous is not None:
+                raise RuntimeError(
+                    f"{suite_name}: 测试 {name} 同时定义在 {previous} 和 {path.name}"
+                )
+            owners[name] = path.name
+            tests[group][name] = path.name
+    return tests, owners
+
+
+def verify() -> int:
+    failed = False
+    for suite_name, suite in SUITES.items():
+        tests, owners = discover(suite_name)
+        print(
+            f"{suite_name}: {len(owners)} 个测试，"
+            f"{len(tests)} 个分组（{suite['package']}）"
+        )
+        for group, names in tests.items():
+            print(f"  {group:12s} {len(names):4d}")
+            if group == "misc" and names:
+                print(
+                    f"错误：{suite_name} 存在未分类测试；请更新 scripts/test-groups.py 规则",
+                    file=sys.stderr,
+                )
+                failed = True
+            elif group != "misc" and not names:
+                print(f"错误：测试组 {suite_name}/{group} 为空", file=sys.stderr)
+                failed = True
+    return 1 if failed else 0
+
+
+def list_groups(suite_name: str, group: str | None = None) -> int:
+    tests, owners = discover(suite_name)
+    print(f"{suite_name}: {len(owners)} 个测试（{SUITES[suite_name]['package']}）")
+    selected = [group] if group else list(tests)
+    for group_name in selected:
+        if group_name not in tests:
+            print(f"未知测试组 {suite_name}/{group_name}", file=sys.stderr)
+            return 2
+        names = tests[group_name]
+        print(f"{group_name}\t{len(names)}")
+        for name in sorted(names):
+            print(f"  {name}\t{names[name]}")
+    return 0
+
+
+def run_group(suite_name: str, group: str) -> int:
+    suite = SUITES[suite_name]
+    tests, _ = discover(suite_name)
+    if group not in tests:
+        available = ", ".join(tests)
+        print(f"未知测试组 {suite_name}/{group}；可用：{available}", file=sys.stderr)
+        return 2
+    names = sorted(tests[group])
+    if not names:
+        print(f"测试组 {suite_name}/{group} 没有顶层测试")
+        return 0
+    pattern = "^(?:" + "|".join(re.escape(name) for name in names) + ")$"
+    print(
+        f"测试组 {suite_name}/{group}: {len(names)} 个测试，"
+        f"包 {suite['package']}"
+    )
+    return subprocess.call(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "rerun-tests.py"),
+            "--run",
+            pattern,
+            str(suite["package"]),
+        ],
+        cwd=ROOT,
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="发现并隔离运行大型 Go 测试包")
+    parser.add_argument("--verify", action="store_true", help="检查分组覆盖，不运行测试")
+    parser.add_argument("--suite", choices=sorted(SUITES), help="测试套件")
+    parser.add_argument("--group", help="测试组名")
+    parser.add_argument("--list", action="store_true", help="列出测试组和测试名")
+    args = parser.parse_args()
+
+    if args.verify:
+        if args.suite or args.group or args.list:
+            parser.error("--verify 不能与 --suite/--group/--list 同时使用")
+        return verify()
+    if not args.suite:
+        parser.error("必须指定 --suite，或使用 --verify")
+    tests, _ = discover(args.suite)
+    if args.list:
+        return list_groups(args.suite, args.group)
+    if not args.group:
+        parser.error(f"必须指定 --group；可用：{', '.join(tests)}")
+    return run_group(args.suite, args.group)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

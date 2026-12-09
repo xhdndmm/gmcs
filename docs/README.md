@@ -773,6 +773,9 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 scripts/test.sh          # gofmt + build + vet + 单元测试 + race
 scripts/test.sh --bench  # 附加 benchmark
 go test -race ./...      # 仅数据竞争检测
+python3 scripts/test-groups.py --verify
+python3 scripts/test-groups.py --suite server --group world
+python3 scripts/test-groups.py --suite vanilla --group terrain
 
 go run ./cmd/gmcsload -addr 127.0.0.1:25565 -players 50 -duration 20s  # 负载压测
 go run ./cmd/gmcsload -random-move -move-radius 128 -players 20 -duration 30s  # 随机漫游

@@ -111,6 +111,7 @@ if [ -z "$python_bin" ]; then
 	echo "警告：未找到可用的 Python，跳过文档链接检查" >&2
 else
 	"$python_bin" scripts/check_docs_links.py
+	"$python_bin" scripts/test-groups.py --verify
 fi
 
 echo "==> go build ./..."
