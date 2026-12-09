@@ -321,6 +321,11 @@ type session struct {
 	// airRise 是本次腾空累计上升（方块）：悬空上升限制（防飞行）用，
 	// 落地/入水时清零。
 	airRise float64
+	// slimeBounceRise 是黏液块反弹剩余的允许上升量（方块，0 表示无反弹）：
+	// 客户端落在黏液块上会自行反弹，服务端把这次落差记为上升预算，
+	// acceptRise 在预算内不判飞行。仅由会话读循环访问（与 airRise 相同）；
+	// 传送/重生后由下一次落地或下降的移动包清零。
+	slimeBounceRise float64
 
 	// 挖掘状态（原版 ServerPlayerGameMode，受 stateMu 保护：读循环处理
 	// START/STOP/ABORT，服务器 Tick 线程推进进度）：
@@ -653,7 +658,12 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	s.lastMoveTime = now
 	s.setPlayerPosition(x, y, z, yaw, pitch)
 	s.recordPhysicsMove(prevY, y, now)
+	wasAirborne := s.airborne.Load()
 	s.updateFallState(w, x, y, z)
+	if wasAirborne {
+		// 本次移动包落地：落在黏液块上时记下反弹允许的上升量。
+		s.noteSlimeBlockLanding(w, x, y, z)
+	}
 	s.addMovementExhaustion(math.Hypot(x-prevX, z-prevZ), y > prevY+0.5)
 	s.server.broadcastPlayerMove(s)
 	s.server.refreshPlayerPose(s)
@@ -711,6 +721,7 @@ const (
 
 // acceptRise 校验悬空状态下的上升（简易飞行检测）：一次腾空累计上升
 // 不得超过 maxJumpRise。创造/旁观豁免；落地或入水时清零（游泳/跳跃合法）。
+// 黏液块落地后的反弹上升先用 slimeBounceRise 预算抵扣，不算作飞行。
 // 注意：被回拉（resync）不清零——否则作弊者可“分段上升”绕过限制。
 func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool {
 	switch s.gameModeID() {
@@ -719,27 +730,42 @@ func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool
 	}
 	if feetInWater(w, x, y, z) || feetInWater(w, prevX, prevY, z) || feetInBubbleColumn(w, x, y, z) {
 		s.airRise = 0
+		s.slimeBounceRise = 0
 		return true
 	}
 	if feetOnClimbable(w, x, y, z) {
 		// 梯子/藤蔓/脚手架：客户端持续上升是合法的，不能按飞行回拉。
 		s.airRise = 0
+		s.slimeBounceRise = 0
 		return true
 	}
 	if s.effectLevel(registry.MobEffectLevitation) > 0 {
 		// 漂浮效果会让客户端持续上升；服务端不再按普通跳跃高度回拉。
 		s.airRise = 0
+		s.slimeBounceRise = 0
 		return true
 	}
 	if supportedAt(w, x, y, z) {
 		// 落到支撑面（落地/走上台阶）：本次腾空结束。
 		s.airRise = 0
+		s.slimeBounceRise = 0
 		return true
 	}
 	if y <= prevY {
-		return true // 悬空中的下降或水平移动
+		// 悬空中的下降或水平移动：黏液块反弹的上升段已结束。
+		s.slimeBounceRise = 0
+		return true
 	}
-	s.airRise += y - prevY
+	rise := y - prevY
+	// 黏液块反弹（原版 SlimeBlock.bounceUp）：先用落地时按落差记下的预算
+	// 抵扣反弹上升，不把原版高弹当飞行；预算用完后再按普通跳跃上限校验。
+	if s.slimeBounceRise > 0 {
+		if used := math.Min(rise, s.slimeBounceRise); used > 0 {
+			s.slimeBounceRise -= used
+			rise -= used
+		}
+	}
+	s.airRise += rise
 	return s.airRise <= s.jumpRiseLimit()
 }
 

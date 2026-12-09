@@ -48,6 +48,63 @@ const (
 	elytraMaxFall            = 2.0
 )
 
+// 黏液块反弹（原版 SlimeBlock.bounceUp）：实体落在黏液块顶面且垂直速度为负时
+// 把垂直速度取反并按实体类型缩放——生物 1.0（非生物的 0.8 分支这里不需要，
+// 玩家与生物都是生物实体）；潜行中的生物被 LivingEntity.isSuppressingBounce
+// 抑制，不反弹。原版 SlimeBlock 同时不结算摔落伤害，本条已由
+// Server.fallDamageMultipliers 的 0 倍率覆盖（见 resolveFallDamageBlocks）。
+const slimeBlockLivingBounce = 1.0
+
+// slimeBlockBounceVelocity 返回落在黏液块顶面后的垂直速度（格/tick）：
+// 向下运动按生物反弹系数取反；向上运动或抑制反弹（潜行）时原样返回。
+func slimeBlockBounceVelocity(vy float64, suppressBounce bool) float64 {
+	if vy >= 0 || suppressBounce {
+		return vy
+	}
+	return -vy * slimeBlockLivingBounce
+}
+
+// isSlimeBlockState 报告方块状态是否为黏液块。
+func (s *Server) isSlimeBlockState(state uint16) bool {
+	name, ok := s.blockNameOf(state)
+	return ok && name == "minecraft:slime_block"
+}
+
+// slimeBlockLandingBounce 返回玩家落在黏液块顶面时应反弹的垂直速度。
+// impactVy 是本 tick 碰撞前的垂直速度（负值表示下落）；潜行不反弹
+// （sneaking 由读循环写入，Tick 线程按最近一次上报值判定，与 refreshPlayerPose
+// 读取潜行状态的约定一致）。
+func (s *session) slimeBlockLandingBounce(w *world.World, x, y, z, impactVy float64) (float64, bool) {
+	if impactVy >= 0 {
+		return 0, false
+	}
+	_, surface, ok := w.SurfaceBelow(playerBox(x, y, z), 0.1)
+	if !ok || !s.server.isSlimeBlockState(surface) {
+		return 0, false
+	}
+	bounce := slimeBlockBounceVelocity(impactVy, s.sneaking)
+	return bounce, bounce > 0
+}
+
+// noteSlimeBlockLanding 按这次黏液块落地的下落距离记下反弹允许的上升量。
+// 原版客户端落在黏液块上会自行反弹（反弹高度≈落差），服务端把这次落差记为
+// acceptRise 的上升预算，避免把原版高弹判成飞行；潜行（原版
+// LivingEntity.isSuppressingBounce）与普通方块不记录。仅由会话读循环调用。
+func (s *session) noteSlimeBlockLanding(w *world.World, x, y, z float64) {
+	if s.airborne.Load() || s.sneaking {
+		return
+	}
+	top, surface, ok := w.SurfaceBelow(playerBox(x, y, z), 0.1)
+	if !ok || !s.server.isSlimeBlockState(surface) {
+		return
+	}
+	// 原版生物反弹系数是 1.0，但垂直 0.98 阻尼让实际反弹高度略低于落差，
+	// 因此取落差作为上升预算的上界（近似）。
+	if fall := s.fallStartY - top; fall > 0 {
+		s.slimeBounceRise = fall
+	}
+}
+
 // playerGravity 返回当前服务端补算重力；缓降把 0.08 降到 0.01。
 func (s *session) playerGravity() float64 {
 	if s.effectLevel(registry.MobEffectSlowFalling) > 0 {
@@ -164,7 +221,9 @@ func (s *Server) tickPlayerGravity(players []*session) {
 			player.effectLevel(registry.MobEffectLevitation) > 0 {
 			continue
 		}
-		if supportedAt(w, x, y, z) {
+		// 贴地只在“不再向上运动”时按站立处理：黏液块反弹与服务端补算的跳跃
+		// 需要继续推进上升（滑翔仍按原逻辑在贴地时结束）。
+		if supportedAt(w, x, y, z) && (vy <= 0 || gliding) {
 			player.physicsMu.Lock()
 			player.verticalVelocity = 0
 			player.physicsMu.Unlock()
@@ -178,6 +237,9 @@ func (s *Server) tickPlayerGravity(players []*session) {
 			continue
 		}
 		vy = (vy - player.playerGravity()) * playerVerticalDrag
+		// 落地反弹取碰撞前的垂直速度（原版 SlimeBlock.bounceUp 读的是
+		// Entity.move 碰撞前的 deltaMovement）。
+		impactVy := vy
 		box := playerBox(x, y, z)
 		dy := w.ClipMove(box, 1, vy)
 		if math.Abs(dy) < 1e-9 {
@@ -186,6 +248,7 @@ func (s *Server) tickPlayerGravity(players []*session) {
 			player.physicsMu.Unlock()
 			continue
 		}
+		landed := vy < 0 && dy > vy
 		newY := y + dy
 		player.setPlayerPosition(x, newY, z, yaw, pitch)
 		player.server.refreshPlayerPose(player)
@@ -198,6 +261,19 @@ func (s *Server) tickPlayerGravity(players []*session) {
 			player.resyncPosition()
 		}
 		player.updateFallState(w, x, newY, z)
+		if !landed {
+			continue
+		}
+		// 落在黏液块顶面且未潜行：按原版系数把落地速度取反后继续腾空（摔落
+		// 伤害已由落地时的 0 倍率结算为 0）。回拉包会把客户端速度清零，因此
+		// 反弹速度用 Entity Velocity 另发一次并继续服务端补算。
+		if bounce, ok := player.slimeBlockLandingBounce(w, x, newY, z, impactVy); ok {
+			player.physicsMu.Lock()
+			player.verticalVelocity = bounce
+			player.physicsMu.Unlock()
+			player.airborne.Store(true)
+			player.tryWrite(protocol.EncodeEntityVelocity(player.entityID, 0, bounce, 0))
+		}
 	}
 }
 
