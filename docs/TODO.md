@@ -316,9 +316,11 @@
   `TestTickCommandStepAndRate`。确定性 `tick()` 测试入口不受影响。
 - 新增 `/ride <目标> mount <载具>|dismount`：玩家强制骑乘可骑乘生物或载具，
   不要求鞍/交互距离；目标/载具已有乘客时拒绝。`TestRideCommandMountDismount`。
-- `/execute if|unless loaded <x y z>`、`biome <x y z> <群系>` 与
-  `blocks <起点> <终点> <目标起点> [all|masked]` 已接入；
-  `TestExecuteIfUnlessConditions` 覆盖加载/未加载区块、群系与区域比较。
+- `/execute if|unless loaded <x y z>`、`biome <x y z> <群系>`、
+  `blocks <起点> <终点> <目标起点> [all|masked]` 与
+  `items entity <目标> <槽位> <物品谓词>` 已接入；
+  `TestExecuteIfUnlessConditions` 覆盖加载/未加载区块、群系、区域比较与
+  快捷栏物品谓词。
 - 新增 `/damage <目标> <伤害> [伤害类型] [at <x y z>|by <实体>]`：
   玩家/生物伤害，默认 `minecraft:generic`，支持来源位置/实体；测试
   `TestDamageCommandPlayer`。无 `by` 时沿用普通 hurt 流程，不额外绕过无敌帧。
@@ -2426,7 +2428,7 @@ vancmp 参数：
 
 - [ ] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试。
 - [ ] 列出所有“已接收但未完整解析”的 serverbound 包。
-- [x] `/execute if|unless block|blocks|entity|score|data|dimension|loaded|biome`
+- [x] `/execute if|unless block|blocks|entity|items|score|data|dimension|loaded|biome`
       条件已接入；`data` 支持
       `entity <目标> <路径>` 与 `block <x> <y> <z> <路径>`，完整 Brigadier
       参数类型仍待。

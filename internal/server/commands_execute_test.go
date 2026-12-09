@@ -308,6 +308,19 @@ func TestExecuteIfUnlessConditions(t *testing.T) {
 		t.Fatal("if blocks masked did not ignore source air")
 	}
 
+	// items：玩家快捷栏中的物品谓词。
+	player.inventory.Set(item.SlotHotbarStart, item.Stack{ItemID: registry.ItemIDs["minecraft:stone"], Count: 1})
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if items entity @s hotbar.0 minecraft:stone run setblock 19 100 19 minecraft:stone")
+	if got := instance.testWorld().BlockAt(19, 100, 19); got != stone {
+		t.Fatal("if items matching item did not run")
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/execute unless items entity @s hotbar.0 minecraft:dirt run setblock 20 100 20 minecraft:stone")
+	if got := instance.testWorld().BlockAt(20, 100, 20); got != stone {
+		t.Fatal("unless items mismatching item did not run")
+	}
+
 	biomeID, ok := instance.testWorld().BiomeAt(5, 7)
 	if ok {
 		names := registry.SyncEntryNames("minecraft:worldgen/biome")

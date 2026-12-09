@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gmcs/internal/item"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -46,6 +47,33 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 			ok = strings.EqualFold(name, qualifyBlockName(want))
 		}
 		return ok != negate, true, nil
+	case "items":
+		if len(tokens) < 6 || !strings.EqualFold(tokens[2], "entity") {
+			return false, false, fmt.Errorf("用法：/execute if|unless items entity <目标> <槽位> <物品谓词>")
+		}
+		targets, resolveErr := s.resolveCommandEntitiesFrom(actor, source, tokens[3])
+		if resolveErr != nil || len(targets) == 0 {
+			return negate, true, nil
+		}
+		var target *session
+		for _, candidate := range targets {
+			if candidate.kind == commandEntityPlayer && candidate.player != nil {
+				target = candidate.player
+				break
+			}
+		}
+		if target == nil {
+			return false, false, fmt.Errorf("items 当前只支持玩家目标")
+		}
+		slot, ok := executeItemSlot(target, tokens[4])
+		if !ok {
+			return false, false, fmt.Errorf("未知槽位：%s", tokens[4])
+		}
+		matched, predicateErr := executeItemPredicate(target.inventory.Get(slot), tokens[5])
+		if predicateErr != nil {
+			return false, false, predicateErr
+		}
+		return matched != negate, true, nil
 	case "blocks":
 		if len(tokens) < 11 {
 			return false, false, fmt.Errorf("用法：/execute if|unless blocks <起点> <终点> <目标起点> [all|masked]")
@@ -235,6 +263,67 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 	}
 }
 
+func executeItemSlot(target *session, text string) (int, bool) {
+	text = strings.ToLower(strings.TrimSpace(text))
+	switch text {
+	case "weapon.mainhand":
+		return target.selectedHotbarSlot(), true
+	case "weapon.offhand":
+		return item.SlotOffhand, true
+	case "armor.head":
+		return item.SlotHead, true
+	case "armor.chest":
+		return item.SlotChest, true
+	case "armor.legs":
+		return item.SlotLegs, true
+	case "armor.feet":
+		return item.SlotFeet, true
+	}
+	if strings.HasPrefix(text, "hotbar.") {
+		index, err := strconv.Atoi(strings.TrimPrefix(text, "hotbar."))
+		if err == nil && index >= 0 && index <= 8 {
+			return item.SlotHotbarStart + index, true
+		}
+		return 0, false
+	}
+	if strings.HasPrefix(text, "inventory.") {
+		index, err := strconv.Atoi(strings.TrimPrefix(text, "inventory."))
+		if err == nil && index >= 0 && index <= 26 {
+			return item.SlotMainStart + index, true
+		}
+		return 0, false
+	}
+	if strings.HasPrefix(text, "container.") {
+		index, err := strconv.Atoi(strings.TrimPrefix(text, "container."))
+		if err == nil && index >= 0 && index < item.InventorySlots {
+			return index, true
+		}
+		return 0, false
+	}
+	return 0, false
+}
+
+func executeItemPredicate(stack item.Stack, predicate string) (bool, error) {
+	predicate = strings.TrimSpace(predicate)
+	if predicate == "" {
+		return false, fmt.Errorf("物品谓词不能为空")
+	}
+	if strings.Contains(predicate, "[") || strings.Contains(predicate, "{") {
+		return false, fmt.Errorf("物品谓词组件暂不支持：%s", predicate)
+	}
+	if predicate == "*" {
+		return !stack.IsEmpty(), nil
+	}
+	if strings.HasPrefix(predicate, "#") {
+		return !stack.IsEmpty() && registry.ItemInTag(strings.TrimPrefix(predicate, "#"), stack.ItemID), nil
+	}
+	want, err := registry.ItemID(qualifyEntityName(predicate))
+	if err != nil {
+		return false, fmt.Errorf("未知物品：%s", predicate)
+	}
+	return !stack.IsEmpty() && stack.ItemID == want, nil
+}
+
 func (s *Server) scoreboardScore(target, objective string) int32 {
 	s.scoreboardMu.Lock()
 	defer s.scoreboardMu.Unlock()
@@ -284,6 +373,12 @@ func (s *Server) parseExecuteCondition(actor *session, source commandSource, tok
 		}
 		matched, _, err := s.executeCondition(actor, source, tokens[:consumed], negate)
 		return matched, consumed, err
+	case "items":
+		if len(tokens) < 6 {
+			return false, 0, fmt.Errorf("用法：/execute if|unless items entity <目标> <槽位> <物品谓词>")
+		}
+		matched, _, err := s.executeCondition(actor, source, tokens[:6], negate)
+		return matched, 6, err
 	case "loaded":
 		if len(tokens) < 5 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless loaded <x> <y> <z>")
