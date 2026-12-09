@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"gmcs/internal/registry"
+	"gmcs/internal/world"
 )
 
 // executeCondition 实现 /execute if|unless 的常用条件。返回 consumed 表示
@@ -45,6 +46,68 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 			ok = strings.EqualFold(name, qualifyBlockName(want))
 		}
 		return ok != negate, true, nil
+	case "blocks":
+		if len(tokens) < 11 {
+			return false, false, fmt.Errorf("用法：/execute if|unless blocks <起点> <终点> <目标起点> [all|masked]")
+		}
+		x1, y1, z1, parseErr := parseCommandPositionFrom(source, tokens[2], tokens[3], tokens[4])
+		if parseErr != nil {
+			return false, false, fmt.Errorf("起点坐标无效：%w", parseErr)
+		}
+		x2, y2, z2, parseErr := parseCommandPositionFrom(source, tokens[5], tokens[6], tokens[7])
+		if parseErr != nil {
+			return false, false, fmt.Errorf("终点坐标无效：%w", parseErr)
+		}
+		dx, dy, dz, parseErr := parseCommandPositionFrom(source, tokens[8], tokens[9], tokens[10])
+		if parseErr != nil {
+			return false, false, fmt.Errorf("目标坐标无效：%w", parseErr)
+		}
+		ax, ay, az := int(math.Floor(x1)), int(math.Floor(y1)), int(math.Floor(z1))
+		bx, by, bz := int(math.Floor(x2)), int(math.Floor(y2)), int(math.Floor(z2))
+		if ax > bx {
+			ax, bx = bx, ax
+		}
+		if ay > by {
+			ay, by = by, ay
+		}
+		if az > bz {
+			az, bz = bz, az
+		}
+		sx, sy, sz := bx-ax+1, by-ay+1, bz-az+1
+		if int64(sx)*int64(sy)*int64(sz) > 32768 {
+			return false, false, fmt.Errorf("区域过大（最大 32768 格）")
+		}
+		mode := "all"
+		if len(tokens) > 11 {
+			switch strings.ToLower(tokens[11]) {
+			case "all":
+			case "masked":
+				mode = "masked"
+			default:
+				return false, false, fmt.Errorf("模式必须是 all 或 masked")
+			}
+		}
+		w := s.worldFor(source.dim)
+		if w == nil {
+			return false, false, fmt.Errorf("目标维度不可用")
+		}
+		ox, oy, oz := int(math.Floor(dx)), int(math.Floor(dy)), int(math.Floor(dz))
+		matched := true
+		for y := 0; y < sy && matched; y++ {
+			for z := 0; z < sz && matched; z++ {
+				for x := 0; x < sx; x++ {
+					sourceState := w.BlockAt(ax+x, ay+y, az+z)
+					if mode == "masked" && sourceState == world.AirBlock {
+						continue
+					}
+					if w.BlockAt(ox+x, oy+y, oz+z) != sourceState {
+						matched = false
+						break
+					}
+				}
+			}
+		}
+		return matched != negate, true, nil
 	case "loaded":
 		if len(tokens) < 5 {
 			return false, false, fmt.Errorf("用法：/execute if|unless loaded <x> <y> <z>")
@@ -211,6 +274,16 @@ func (s *Server) parseExecuteCondition(actor *session, source commandSource, tok
 		}
 		matched, _, err := s.executeCondition(actor, source, tokens[:6], negate)
 		return matched, 6, err
+	case "blocks":
+		if len(tokens) < 11 {
+			return false, 0, fmt.Errorf("用法：/execute if|unless blocks <起点> <终点> <目标起点> [all|masked]")
+		}
+		consumed := 11
+		if len(tokens) > 11 && !strings.EqualFold(tokens[11], "run") {
+			consumed = 12
+		}
+		matched, _, err := s.executeCondition(actor, source, tokens[:consumed], negate)
+		return matched, consumed, err
 	case "loaded":
 		if len(tokens) < 5 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless loaded <x> <y> <z>")

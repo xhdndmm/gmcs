@@ -285,6 +285,29 @@ func TestExecuteIfUnlessConditions(t *testing.T) {
 		t.Fatal("unless loaded unloaded chunk did not run")
 	}
 
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	instance.testWorld().SetBlock(5, 100, 7, stone)
+	instance.testWorld().SetBlock(15, 100, 17, stone)
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if blocks 5 100 7 5 100 7 15 100 17 run setblock 16 100 16 minecraft:stone")
+	if got := instance.testWorld().BlockAt(16, 100, 16); got != stone {
+		t.Fatal("if blocks equal regions did not run")
+	}
+	instance.testWorld().SetBlock(15, 100, 17, world.AirBlock)
+	buffer.Reset()
+	instance.handleCommand(player, "/execute unless blocks 5 100 7 5 100 7 15 100 17 run setblock 17 100 17 minecraft:stone")
+	if got := instance.testWorld().BlockAt(17, 100, 17); got != stone {
+		t.Fatal("unless blocks unequal regions did not run")
+	}
+	// masked：源空气块不参与比较，因此源空气/目标石仍匹配。
+	instance.testWorld().SetBlock(5, 100, 7, world.AirBlock)
+	instance.testWorld().SetBlock(15, 100, 17, stone)
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if blocks 5 100 7 5 100 7 15 100 17 masked run setblock 18 100 18 minecraft:stone")
+	if got := instance.testWorld().BlockAt(18, 100, 18); got != stone {
+		t.Fatal("if blocks masked did not ignore source air")
+	}
+
 	biomeID, ok := instance.testWorld().BiomeAt(5, 7)
 	if ok {
 		names := registry.SyncEntryNames("minecraft:worldgen/biome")
