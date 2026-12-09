@@ -62,8 +62,8 @@ func (s *Server) loadOps() error {
 }
 
 func (s *Server) saveOps() error {
-	opsSaveMu.Lock()
-	defer opsSaveMu.Unlock()
+	s.opsSaveMu.Lock()
+	defer s.opsSaveMu.Unlock()
 	s.opsMu.Lock()
 	ops := append([]string(nil), s.config.Ops...)
 	s.opsMu.Unlock()
@@ -79,27 +79,15 @@ func (s *Server) saveOps() error {
 		return err
 	}
 	raw = append(raw, '\n')
-	if err := os.MkdirAll(s.config.WorldDir, 0o755); err != nil {
-		return err
-	}
-	path := s.opsPath()
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, raw, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(temp, path); err != nil {
-		_ = os.Remove(temp)
-		return err
-	}
-	return nil
+	return writeAtomicFile(s.opsPath(), raw, 0o644)
 }
 
 // handleOpCommand 实现 /op <玩家> [等级] 与 /deop <玩家>。
 func (s *Server) handleOpCommand(player *session, action, argument string) {
-	opsCommandMu.Lock()
-	defer opsCommandMu.Unlock()
+	s.opsCommandMu.Lock()
+	defer s.opsCommandMu.Unlock()
 	fields := strings.Fields(argument)
-	if len(fields) < 1 || len(fields) > 2 {
+	if len(fields) < 1 || len(fields) > 2 || (strings.EqualFold(action, "deop") && len(fields) != 1) {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/op <玩家> [等级 1-4] | /deop <玩家>"))
 		return
 	}

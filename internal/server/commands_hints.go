@@ -155,7 +155,7 @@ func commandArguments(name string) []protocol.CommandArg {
 	case "kill":
 		return []protocol.CommandArg{entityAny(false, true)}
 	case "kick":
-		return []protocol.CommandArg{entity(false, true)}
+		return []protocol.CommandArg{entity(false, true, greedy("reason"))}
 	case "dimension":
 		return []protocol.CommandArg{arg("dimension", protocol.DimensionParser, true)}
 	case "data":
@@ -185,7 +185,7 @@ func commandArguments(name string) []protocol.CommandArg {
 	case "deop":
 		return []protocol.CommandArg{str("player", true)}
 	case "ban":
-		return []protocol.CommandArg{str("player", false, greedy("reason"))}
+		return []protocol.CommandArg{str("player", true, greedy("reason"))}
 	case "pardon":
 		return []protocol.CommandArg{str("player", true)}
 	case "banlist":

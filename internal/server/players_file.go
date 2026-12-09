@@ -322,16 +322,7 @@ func (s *Server) writePlayerFileLocked() error {
 		return err
 	}
 	content = append(content, '\n')
-	path := filepath.Join(s.config.WorldDir, playerFileName)
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, content, 0o644); err != nil {
-		return fmt.Errorf("写入 %s：%w", temp, err)
-	}
-	if err := os.Rename(temp, path); err != nil {
-		_ = os.Remove(temp)
-		return fmt.Errorf("重命名 %s：%w", path, err)
-	}
-	return nil
+	return writeAtomicFile(filepath.Join(s.config.WorldDir, playerFileName), content, 0o644)
 }
 
 // sanitizePlayerRecord 隔离持久化记录中的非有限数值。协议解析已经拒绝

@@ -285,6 +285,12 @@
   与原版 level.dat 的自定义条不互通。
 - `/effect give` 增加可选 `隐藏粒子` 参数与 `infinite` 时长（-1），
   设置 visible flag（图标仍显示）；`TestEffectCommand` 覆盖无限时长与隐藏粒子。
+- `/kick` 增加可选 `原因`，写入断开提示与广播；目标选择器仍可用。
+- Review 收口：`/stop` 现在取消并等待全部后台循环后才 `closeWorlds`；
+  管理名单损坏时启动 fail-fast；白名单/封禁/管理员/玩家数据写入使用
+  fsync+rename；`/save-on` 独立权限节点；`/kick`/`/ban` 命令树可执行；
+  `/help` 补齐管理员命令并加缺失说明回退；命令锁改为 per-server。
+  已知：封禁 reason 仍未持久化/展示。
 - 新增 `/save-off`/`/save-on`：关闭/开启周期自动保存（区块、实体、玩家、
   命令状态），显式 `/save-all` 与关闭流程仍保存；`TestSaveOffOnCommands`。
 - 新增 `/stop`：通过服务器级 stop channel 触发 `Serve` 优雅关闭，

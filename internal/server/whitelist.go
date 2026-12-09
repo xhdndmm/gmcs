@@ -69,8 +69,8 @@ func (s *Server) loadWhitelist() error {
 
 // saveWhitelist 原子写入白名单；空且关闭时删除旧文件。
 func (s *Server) saveWhitelist() error {
-	whitelistSaveMu.Lock()
-	defer whitelistSaveMu.Unlock()
+	s.whitelistSaveMu.Lock()
+	defer s.whitelistSaveMu.Unlock()
 	s.whitelistMu.Lock()
 	enabled := s.whitelistEnabled
 	players := make([]string, 0, len(s.whitelistPlayers))
@@ -91,19 +91,7 @@ func (s *Server) saveWhitelist() error {
 		return err
 	}
 	raw = append(raw, '\n')
-	if err := os.MkdirAll(s.config.WorldDir, 0o755); err != nil {
-		return err
-	}
-	path := s.whitelistPath()
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, raw, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(temp, path); err != nil {
-		_ = os.Remove(temp)
-		return err
-	}
-	return nil
+	return writeAtomicFile(s.whitelistPath(), raw, 0o644)
 }
 
 func (s *Server) isWhitelisted(name string) bool {
@@ -129,8 +117,8 @@ func (s *Server) whitelistNames() []string {
 
 // handleWhitelistCommand 实现 /whitelist on|off|add|remove|list|reload。
 func (s *Server) handleWhitelistCommand(player *session, argument string) {
-	whitelistCommandMu.Lock()
-	defer whitelistCommandMu.Unlock()
+	s.whitelistCommandMu.Lock()
+	defer s.whitelistCommandMu.Unlock()
 	fields := strings.Fields(argument)
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/whitelist on|off|add <玩家>|remove <玩家>|list|reload"))

@@ -62,8 +62,8 @@ func (s *Server) loadBanList() error {
 }
 
 func (s *Server) saveBanList() error {
-	banSaveMu.Lock()
-	defer banSaveMu.Unlock()
+	s.banSaveMu.Lock()
+	defer s.banSaveMu.Unlock()
 	s.banMu.Lock()
 	players := make([]string, 0, len(s.bannedPlayers))
 	for name := range s.bannedPlayers {
@@ -82,19 +82,7 @@ func (s *Server) saveBanList() error {
 		return err
 	}
 	raw = append(raw, '\n')
-	if err := os.MkdirAll(s.config.WorldDir, 0o755); err != nil {
-		return err
-	}
-	path := s.bannedPlayersPath()
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, raw, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(temp, path); err != nil {
-		_ = os.Remove(temp)
-		return err
-	}
-	return nil
+	return writeAtomicFile(s.bannedPlayersPath(), raw, 0o644)
 }
 
 func (s *Server) isBanned(name string) bool {
@@ -117,8 +105,8 @@ func (s *Server) banList() []string {
 
 // handleBanCommand 实现 /ban <玩家> [原因] 与 /pardon <玩家>。
 func (s *Server) handleBanCommand(player *session, action, argument string) {
-	banCommandMu.Lock()
-	defer banCommandMu.Unlock()
+	s.banCommandMu.Lock()
+	defer s.banCommandMu.Unlock()
 	fields := strings.Fields(argument)
 	if strings.ToLower(action) == "banlist" {
 		names := s.banList()

@@ -111,3 +111,20 @@ func TestBanLoginRejected(t *testing.T) {
 		t.Fatalf("disconnect reason = %x", packet[offset:])
 	}
 }
+
+// TestKickReason 验证 /kick 的可选原因进入断开包与广播。
+func TestKickReason(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.ViewDistance = 2
+	cfg.Ops = []string{"Admin"}
+	_, adminConn := joinServer(t, cfg, "Admin")
+	addr := adminConn.RemoteAddr().String()
+	guestConn := joinAt(t, cfg, addr, "Guest")
+	sendChatCommand(t, adminConn, "/kick Guest Spam")
+	disconnect := expectPlayPacket(t, guestConn, protocol.PlayPacketIDDisconnect)
+	if !bytes.Contains(disconnect, []byte("Spam")) {
+		t.Fatalf("kick reason missing from disconnect: %x", disconnect)
+	}
+}

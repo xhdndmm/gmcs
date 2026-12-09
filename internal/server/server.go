@@ -87,13 +87,19 @@ type Server struct {
 	preAuth   map[string]int
 	players   map[[16]byte]*session
 	// whitelistMu 保护白名单状态；文件为世界目录下的 whitelist.json。
-	whitelistMu      sync.Mutex
-	whitelistEnabled bool
-	whitelistPlayers map[string]struct{}
+	whitelistMu        sync.Mutex
+	whitelistSaveMu    sync.Mutex
+	whitelistCommandMu sync.Mutex
+	whitelistEnabled   bool
+	whitelistPlayers   map[string]struct{}
 	// banMu 保护 banned-players.json 的内存名单。
 	banMu         sync.Mutex
+	banSaveMu     sync.Mutex
+	banCommandMu  sync.Mutex
 	bannedPlayers map[string]struct{}
 	opsMu         sync.Mutex
+	opsSaveMu     sync.Mutex
+	opsCommandMu  sync.Mutex
 	// customBossMu 保护 /bossbar 创建的自定义 Boss 条；自定义条使用负数
 	// 协议 id，避免与实体（Wither/末影龙）的正数 id 冲突。
 	customBossMu   sync.Mutex
@@ -801,14 +807,15 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	if err := server.loadCommandState(); err != nil {
 		slog.Error("加载命令状态失败", "error", err)
 	}
+	// 管理名单损坏时必须 fail-fast，不能静默当成“空名单/白名单关闭”启动。
 	if err := server.loadWhitelist(); err != nil {
-		slog.Error("加载白名单失败", "error", err)
+		return nil, fmt.Errorf("加载白名单失败：%w", err)
 	}
 	if err := server.loadBanList(); err != nil {
-		slog.Error("加载封禁名单失败", "error", err)
+		return nil, fmt.Errorf("加载封禁名单失败：%w", err)
 	}
 	if err := server.loadOps(); err != nil {
-		slog.Error("加载管理员名单失败", "error", err)
+		return nil, fmt.Errorf("加载管理员名单失败：%w", err)
 	}
 	if err := server.loadMaps(); err != nil {
 		slog.Error("加载地图数据失败", "error", err)
@@ -875,10 +882,16 @@ func (s *Server) insideBorder(x, z float64) bool {
 }
 
 func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
+	// 后台循环使用独立的 runCtx：/stop 关闭 stopCh 后也必须停止这些循环，
+	// 否则 Serve 可能在 closeWorlds 后仍让它们访问已关闭的 World。调用方
+	// 的 ctx 取消时同样通过 shutdown -> cancelRun 传播。
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
 	var shutdownOnce sync.Once
 	shutdownDone := make(chan struct{})
 	shutdown := func() {
 		shutdownOnce.Do(func() {
+			cancelRun()
 			_ = listener.Close()
 			s.mu.Lock()
 			s.closing = true
@@ -901,33 +914,38 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 		}
 	}()
 
-	// 自动保存循环：ctx 取消（服务器关闭）时退出；最终的保存由 Serve 结尾执行。
-	if interval := s.config.AutosaveSeconds; interval > 0 {
-		go s.autosaveLoop(ctx, time.Duration(interval)*time.Second)
+	var loops sync.WaitGroup
+	startLoop := func(loop func(context.Context)) {
+		loops.Add(1)
+		go func() {
+			defer loops.Done()
+			loop(runCtx)
+		}()
 	}
-
+	// 自动保存循环：runCtx 取消（服务器关闭）时退出；最终保存由 Serve 结尾执行。
+	if interval := s.config.AutosaveSeconds; interval > 0 {
+		startLoop(func(loopCtx context.Context) {
+			s.autosaveLoop(loopCtx, time.Duration(interval)*time.Second)
+		})
+	}
 	// 实体 Tick 循环：推进生物 AI 并提供确定性测试入口（tickInterval <= 0 时禁用）。
-	go s.tickLoop(ctx)
-
+	startLoop(s.tickLoop)
 	// 后台 Tick 被禁用时（测试手动驱动 tick），启动低频写缓冲刷写循环：
 	// 直接调用内部 API 产生的广播（不经读循环）也能在有限时间内到达
 	// 客户端，不依赖调用方恰好触发其它 flush 时机。生产模式（tick > 0）
 	// 由 Tick 结尾的 drain 覆盖，无需该循环。
-	go s.writeDrainLoop(ctx)
-
-	// 实体数据周期保存：ctx 取消（服务器关闭）时退出。
+	startLoop(s.writeDrainLoop)
+	// 实体数据周期保存：runCtx 取消（服务器关闭）时退出。
 	if s.mobsEnabled || s.itemsEnabled {
-		go s.entityAutosaveLoop(ctx)
+		startLoop(s.entityAutosaveLoop)
 	}
-
-	// 玩家数据周期保存：ctx 取消（服务器关闭）时退出。
+	// 玩家数据周期保存：runCtx 取消（服务器关闭）时退出。
 	if s.playerAutosaveInterval > 0 {
-		go s.playerAutosaveLoop(ctx)
+		startLoop(s.playerAutosaveLoop)
 	}
-
 	// 区块卸载循环：周期性把远离所有玩家的区块移出内存缓存，
 	// 避免长时间跑图导致内存占用持续增长。
-	go s.chunkUnloadLoop(ctx)
+	startLoop(s.chunkUnloadLoop)
 
 	var serveErr error
 	for {
@@ -966,7 +984,8 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	}
 	<-shutdownDone
 	s.wg.Wait()
-	// 全部会话结束：保存全部已加载维度世界。
+	loops.Wait()
+	// 全部会话结束、后台循环停止：保存全部已加载维度世界。
 	if err := s.closeWorlds(); err != nil {
 		slog.Error("failed to save the world", "error", err)
 		if serveErr == nil {

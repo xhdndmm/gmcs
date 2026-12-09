@@ -93,7 +93,7 @@ var commands = []commandSpec{
 	{Name: "save-all", Level: 3, Node: "gmcs.command.save-all"},
 	{Name: "stop", Level: 4, Node: "gmcs.command.stop"},
 	{Name: "save-off", Level: 4, Node: "gmcs.command.save-off"},
-	{Name: "save-on", Level: 4, Node: "gmcs.command.save-off"},
+	{Name: "save-on", Level: 4, Node: "gmcs.command.save-on"},
 	{Name: "ban", ArgName: "player [reason]", Level: 3, Node: "gmcs.command.ban"},
 	{Name: "pardon", ArgName: "player", Level: 3, Node: "gmcs.command.ban"},
 	{Name: "banlist", Executable: true, Level: 3, Node: "gmcs.command.ban"},
@@ -285,7 +285,11 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 			}
 			return
 		}
-		player.tryWrite(protocol.EncodeSystemChat(commandDescriptions[target.Name]))
+		description := commandDescriptions[target.Name]
+		if description == "" {
+			description = "/" + target.Name + " — 无说明"
+		}
+		player.tryWrite(protocol.EncodeSystemChat(description))
 	case "list":
 		names := s.onlineNames()
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
@@ -421,21 +425,31 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		player.tryWrite(protocol.EncodeSystemChat("已保存全部世界。"))
 		slog.Info("worlds saved", "by", player.name)
 	case "kick":
-		if strings.TrimSpace(argument) == "" {
-			player.tryWrite(protocol.EncodeSystemChat("用法：/kick <玩家名|选择器>"))
+		fields := strings.Fields(argument)
+		if len(fields) == 0 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/kick <玩家名|选择器> [原因]"))
 			return
 		}
-		victims, err := s.resolveCommandTargetsFrom(player, source, argument)
+		victims, err := s.resolveCommandTargetsFrom(player, source, fields[0])
 		if err != nil {
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return
 		}
+		reason := strings.Join(fields[1:], " ")
 		for _, victim := range victims {
 			// 发送断开提示后由异步 writer 写完再关闭（读循环随即退出）。
-			victim.kickWithMessage("Kicked by an operator")
-			s.broadcastPacket(protocol.EncodeSystemChat(victim.name + " was kicked by " + player.name))
-			slog.Info("player kicked", "name", victim.name, "by", player.name)
-			s.auditLog("kick", "player", victim.name, "by", player.name)
+			message := "Kicked by an operator"
+			if reason != "" {
+				message += ": " + reason
+			}
+			victim.kickWithMessage(message)
+			broadcast := victim.name + " was kicked by " + player.name
+			if reason != "" {
+				broadcast += ": " + reason
+			}
+			s.broadcastPacket(protocol.EncodeSystemChat(broadcast))
+			slog.Info("player kicked", "name", victim.name, "by", player.name, "reason", reason)
+			s.auditLog("kick", "player", victim.name, "by", player.name, "reason", reason)
 		}
 	}
 }
@@ -1271,7 +1285,7 @@ var commandDescriptions = map[string]string{
 	"gamerule":    "/gamerule [规则] [值] — 查看/设置游戏规则",
 	"xp":          "/xp add|set|query [数量] [目标] — 修改或查询经验值（支持选择器）",
 	"experience":  "/experience add|set|query [数量] [目标] — /xp 的别名（支持选择器）",
-	"kick":        "/kick <目标> — 踢出玩家（支持选择器）",
+	"kick":        "/kick <目标> [原因] — 踢出玩家（支持选择器）",
 	"kill":        "/kill [目标] — 击杀玩家/实体（支持 @e 选择器）",
 	"dimension":   "/dimension <overworld|the_nether|the_end> — 切换维度",
 	"execute":     "/execute as|at|positioned|rotated ... run <命令> — 改变命令来源后执行",
@@ -1282,6 +1296,15 @@ var commandDescriptions = map[string]string{
 	"team":        "/team add|remove|empty|join|leave|list|modify ... — 管理队伍、名字颜色与友伤",
 	"clear":       "/clear [目标] [物品|*] [最大数量] — 清空物品栏或指定物品（支持选择器）",
 	"save-all":    "/save-all — 立即保存世界、玩家、实体、地图与命令状态",
+	"whitelist":   "/whitelist on|off|add|remove|list|reload — 管理白名单",
+	"ban":         "/ban <玩家> [原因] — 封禁玩家",
+	"pardon":      "/pardon <玩家> — 解除封禁",
+	"banlist":     "/banlist — 查看封禁名单",
+	"op":          "/op <玩家> [等级] — 授予管理员权限",
+	"deop":        "/deop <玩家> — 移除管理员权限",
+	"stop":        "/stop — 优雅关闭服务器",
+	"save-off":    "/save-off — 关闭自动保存",
+	"save-on":     "/save-on — 开启自动保存",
 }
 
 // helpText 生成 /help 的帮助文本（只列出玩家有权限使用的命令）。
@@ -1291,9 +1314,11 @@ func (s *Server) helpText(player *session) string {
 		if !s.canUseCommand(player, command) {
 			continue
 		}
-		if description, ok := commandDescriptions[command.Name]; ok {
-			lines = append(lines, description)
+		description := commandDescriptions[command.Name]
+		if description == "" {
+			description = "/" + command.Name + " — 无说明"
 		}
+		lines = append(lines, description)
 	}
 	lines = append(lines, "权限：管理员在 gmcs.json 的 ops 中配置（name 或 name:等级）；",
 		"也可在 permissions 中按玩家授予节点（如 \"Alice\": \"gmcs.command.gamemode\"，\"*\" 表示所有玩家）")
