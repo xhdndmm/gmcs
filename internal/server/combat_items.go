@@ -416,3 +416,131 @@ func (s *session) tryBlockDamage(server *Server, amount float32, damageTypeID in
 	}
 	return true
 }
+
+// 重锤（mace）的下落攻击（smash attack）。数值口径取自 1.21.11 资料
+// （MaceItem 的 SMASH_ATTACK_* 与 Mace 条目的下落攻击说明）：
+//
+//   - 触发条件：攻击时下落距离严格大于 1.5 格、玩家未着地、不在鞘翅滑翔中
+//     （缓降期间服务端不累计下落距离，见 session.updateFallState）。
+//   - 额外伤害：前 3 格每格 4 点，之后 5 格每格 2 点，再之后每格 1 点；
+//     原版对累计的下落伤害没有上限。
+//   - 暴击：下落攻击通常同时满足暴击条件，基础伤害与下落加成一起 ×1.5。
+//   - 击退：命中点周围 2.5 格内的生物一起被推开，落距大于 5 格时更强。
+//   - 落地重置：命中后把下落起点重置到攻击时的高度，之前累计的摔落伤害不再
+//     结算（原版同时清零竖直动量）。
+//
+// 已知近似：gmcs 没有逐物品攻击力表，重锤基础伤害沿用 playerAttackDamage；
+// 未发送原版 smash_attack 粒子与 item.mace.smash_* 音效；Density/Breach/
+// Wind Burst 附魔与击退抗性属性未建模；下落攻击只接入玩家攻击生物的
+// handleAttack 路径（玩家对玩家的攻击见 handlePlayerAttack），命中点
+// 周围的击退也只作用于生物（不对其他玩家施加击退）。
+const (
+	// maceSmashMinFall 是触发下落攻击的最小下落距离（原版 1.5 格，需严格大于）。
+	maceSmashMinFall = 1.5
+	// maceSmashTier1Blocks/maceSmashTier1Damage：前 3 格每格 4 点额外伤害。
+	maceSmashTier1Blocks = 3.0
+	maceSmashTier1Damage = 4.0
+	// maceSmashTier2Blocks/maceSmashTier2Damage：之后 5 格每格 2 点。
+	maceSmashTier2Blocks = 5.0
+	maceSmashTier2Damage = 2.0
+	// maceSmashTier3Damage：8 格之后每格 1 点。
+	maceSmashTier3Damage = 1.0
+	// maceSmashHeavyFall 是击退变强的落距阈值（原版大于 5 格）。
+	maceSmashHeavyFall = 5.0
+	// maceSmashKnockback 是普通下落攻击的水平击退距离：原版命中后调用
+	// push(水平分量, 0.7, 水平分量)，gmcs 用位移近似为 0.7 格。
+	maceSmashKnockback = 0.7
+	// maceSmashHeavyKnockback 是落距大于 5 格时的水平击退距离。原版只说明
+	// "更强的击退"，具体倍率未从 jar 复核，这里取 1.2 格近似。
+	maceSmashHeavyKnockback = 1.2
+	// maceSmashRadius 是下落攻击波及周围生物的水平半径（原版 2.5 格）。
+	maceSmashRadius = 2.5
+)
+
+// isMaceItemName 报告物品名是否为重锤。
+func isMaceItemName(name string) bool {
+	return name == "minecraft:mace"
+}
+
+// maceSmashBonusDamage 返回下落距离 fall 对应的下落攻击额外伤害。
+// 落距不大于 1.5 格时不构成下落攻击，返回 0。
+func maceSmashBonusDamage(fall float64) float32 {
+	if fall <= maceSmashMinFall {
+		return 0
+	}
+	bonus := maceSmashTier1Damage * math.Min(fall, maceSmashTier1Blocks)
+	rest := fall - maceSmashTier1Blocks
+	if rest > 0 {
+		bonus += maceSmashTier2Damage * math.Min(rest, maceSmashTier2Blocks)
+	}
+	if rest > maceSmashTier2Blocks {
+		bonus += maceSmashTier3Damage * (rest - maceSmashTier2Blocks)
+	}
+	return float32(bonus)
+}
+
+// maceSmashKnockbackDistance 返回下落攻击的水平击退距离：落距大于 5 格时
+// 原版会施加更强的击退。
+func maceSmashKnockbackDistance(fall float64) float64 {
+	if fall > maceSmashHeavyFall {
+		return maceSmashHeavyKnockback
+	}
+	return maceSmashKnockback
+}
+
+// playerFallDistance 返回玩家当前累计的下落距离（格）。原版 fallDistance
+// 的口径是“下落起点高度 - 当前高度”；gmcs 的起点由 updateFallState 维护
+// （腾空期间只在更高处更新），这里用同一口径近似。
+// 仅由会话读循环调用（与 updateFallState 同 goroutine）。
+func (s *session) playerFallDistance(y float64) float64 {
+	if !s.airborne.Load() {
+		return 0
+	}
+	return s.fallStartY - y
+}
+
+// maceSmashFallDistance 返回本次攻击可用于下落攻击的下落距离，0 表示这次
+// 攻击不构成下落攻击（未持重锤、下落不多于 1.5 格或正在鞘翅滑翔）。
+// 仅由会话读循环调用（与 updateFallState 同 goroutine）。
+func (s *session) maceSmashFallDistance(held item.Stack, y float64) float64 {
+	if s.elytraGliding.Load() {
+		return 0 // 原版鞘翅滑翔中不触发下落攻击
+	}
+	if name, ok := registry.ItemName(held.ItemID); !ok || !isMaceItemName(name) {
+		return 0
+	}
+	if fall := s.playerFallDistance(y); fall > maceSmashMinFall {
+		return fall
+	}
+	return 0
+}
+
+// resetFallForSmash 把下落起点重置到攻击时的高度：原版下落攻击命中后把
+// fallDistance 归零，因此命中前累计的摔落伤害不再结算，之后继续下落从
+// 当前高度重新累计。
+// 仅由会话读循环调用（与 updateFallState 同 goroutine）。
+func (s *session) resetFallForSmash(y float64) {
+	s.fallStartY = y
+}
+
+// maceSmashKnockbackNearby 把命中点周围 maceSmashRadius 格内的其他生物从
+// 命中点向外推开，返回需要广播的位移包。原版下落攻击命中后会对附近生物
+// 一并施加击退；中心坐标由调用方在推开目标之前取好。
+// 调用方必须持有 entityMu。
+func (s *Server) maceSmashKnockbackNearby(target *mob, centerX, centerZ, fall float64) [][]byte {
+	distance := maceSmashKnockbackDistance(fall)
+	var packets [][]byte
+	for _, other := range s.mobs {
+		if other == target || other.Dead || other.Dim != target.Dim {
+			continue
+		}
+		if math.Hypot(other.X-centerX, other.Z-centerZ) > maceSmashRadius ||
+			math.Abs(other.Y-target.Y) > maceSmashRadius {
+			continue
+		}
+		if packet := s.knockbackMob(other, centerX, centerZ, distance); packet != nil {
+			packets = append(packets, packet)
+		}
+	}
+	return packets
+}

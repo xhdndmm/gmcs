@@ -1549,6 +1549,12 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	m.HurtCooldown = mobHurtCooldownTicks
 	held := player.inventory.Get(player.selectedHotbarSlot())
 	damage := playerMeleeDamage(player)
+	// 重锤下落攻击：按落距追加额外伤害；暴击随后把基础伤害与下落加成一起
+	// 放大（数值口径见 combat_items.go 的重锤常量）。
+	smashFall := player.maceSmashFallDistance(held, py)
+	if smashFall > 0 {
+		damage += maceSmashBonusDamage(smashFall)
+	}
 	// 跳跃暴击：下落中攻击造成 1.5 倍伤害（与原版一致）。
 	if player.isFalling() {
 		damage *= playerCritMultiplier
@@ -1632,11 +1638,20 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 				m.FireTicks = ticks
 			}
 		}
-		// 击退：基础 0.4 格，每级 +0.5 格。
+		// 击退：基础 0.4 格，每级 +0.5 格；重锤下落攻击在基础击退之上再追加
+		// 一段更强的水平击退（落距大于 5 格时更强），并把命中点周围的生物
+		// 一起推开。
 		knockback := mobKnockback + 0.5*float64(enchantLevel(held, enchants().knockback))
+		if smashFall > 0 {
+			knockback += maceSmashKnockbackDistance(smashFall)
+		}
+		centerX, centerZ := m.X, m.Z
 		if packet := s.knockbackMob(m, px, pz, knockback); packet != nil {
 			// 未死亡：沿攻击者反方向击退一小段。
 			packets = append(packets, packet)
+		}
+		if smashFall > 0 {
+			packets = append(packets, s.maceSmashKnockbackNearby(m, centerX, centerZ, smashFall)...)
 		}
 	}
 	x, y, z := m.X, m.Y, m.Z
@@ -1645,6 +1660,11 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 
 	for _, packet := range packets {
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	}
+	// 重锤下落攻击命中后重置下落起点（原版把 fallDistance 归零）：命中前
+	// 累计的摔落伤害不再结算，之后继续下落从当前高度重新累计。
+	if smashFall > 0 {
+		player.resetFallForSmash(py)
 	}
 	// 横扫之刃：剑、非疾跑、附魔等级 > 0 时对目标附近生物造成横扫伤害。
 	s.applySweepAttack(player, held, dim, m.ID, x, y, z, px, pz)
