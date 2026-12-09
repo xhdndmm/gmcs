@@ -550,5 +550,37 @@ func (s *Server) rollFishingLoot(luck int32, openWater bool) item.Stack {
 			stack.Damage = 1 + int32(s.nextInt(int(maxDamage-1)))
 		}
 	}
+	if !junkCategory && (name == "minecraft:bow" || name == "minecraft:fishing_rod" || name == "minecraft:enchanted_book") {
+		s.enchantFishingTreasure(&stack)
+	}
 	return stack
+}
+
+// enchantFishingTreasure 近似原版 enchant_randomly：随机选择一条可作用于
+// 该物品（附魔书除外）的非诅咒附魔，等级 1..max。未使用官方 on_random_loot
+// 标签，具体附魔池可能与原版不同，已在文档标注。
+func (s *Server) enchantFishingTreasure(stack *item.Stack) {
+	candidates := make([]int32, 0, 16)
+	book := registry.HasStoredEnchantments(stack.ItemID)
+	for id := int32(0); id < int32(len(registry.EnchantmentNames)); id++ {
+		if registry.EnchantmentIsCurse(id) {
+			continue
+		}
+		if book || registry.EnchantmentSupported(id, stack.ItemID) {
+			candidates = append(candidates, id)
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	id := candidates[s.nextInt(len(candidates))]
+	maxLevel, ok := registry.EnchantmentMaxLevel(id)
+	if !ok || maxLevel < 1 {
+		maxLevel = 1
+	}
+	level := int32(1)
+	if maxLevel > 1 {
+		level += int32(s.nextInt(int(maxLevel)))
+	}
+	stack.Enchantments = []item.EnchantmentEntry{{ID: id, Level: level}}
 }

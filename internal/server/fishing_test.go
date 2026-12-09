@@ -461,3 +461,28 @@ func TestFishingJunkDamage(t *testing.T) {
 	}
 	t.Fatal("未抽到 junk 皮革靴")
 }
+
+// TestFishingTreasureEnchanted 验证宝藏弓/附魔书生成一条合法附魔。
+func TestFishingTreasureEnchanted(t *testing.T) {
+	instance, _, _ := newBossBarCommandTest(t)
+	for _, name := range []string{"minecraft:bow", "minecraft:enchanted_book", "minecraft:fishing_rod"} {
+		stack, err := item.FromName(name, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		instance.enchantFishingTreasure(&stack)
+		if len(stack.Enchantments) != 1 {
+			t.Fatalf("%s 附魔数量 = %d", name, len(stack.Enchantments))
+		}
+		entry := stack.Enchantments[0]
+		if entry.Level < 1 {
+			t.Fatalf("%s 附魔等级 = %d", name, entry.Level)
+		}
+		if maxLevel, ok := registry.EnchantmentMaxLevel(entry.ID); ok && entry.Level > maxLevel {
+			t.Fatalf("%s 附魔等级 %d 超过上限 %d", name, entry.Level, maxLevel)
+		}
+		if !registry.HasStoredEnchantments(stack.ItemID) && !registry.EnchantmentSupported(entry.ID, stack.ItemID) {
+			t.Fatalf("%s 附魔 %d 不被支持", name, entry.ID)
+		}
+	}
+}
