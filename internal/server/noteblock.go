@@ -13,7 +13,12 @@ import (
 	"gmcs/internal/world"
 )
 
-const noteBlockName = "minecraft:note_block"
+const (
+	noteBlockName = "minecraft:note_block"
+	// noteBlockTicks 是供电沿到播放的延迟（原版 NoteBlock.neighborChanged 在
+	// 上电沿 level.scheduleTick(pos, this, 1)）。
+	noteBlockTicks = 1
+)
 
 func isNoteBlockState(state uint16) bool {
 	name, _, ok := registry.StateProps(state)
@@ -109,8 +114,11 @@ func (s *Server) playNoteBlockSound(dim world.Dimension, x, y, z int, props map[
 	s.writeToNearbyPlayers(packet, dim, float64(x)+0.5, float64(z)+0.5, nil)
 }
 
-// refreshNoteBlock 实现 NoteBlock.neighborChanged：只在上电沿播放一次，
-// powered 状态跟随邻里信号。
+// refreshNoteBlock 实现 NoteBlock.neighborChanged：powered 跟随邻里信号，
+// 上电沿（无→有）安排 noteBlockTicks 后的计划刻播放；断电沿只复位 powered，
+// 不播放也不撤销已到点的计划刻（到点由 tickNoteBlock 检查 powered）。
+// 同一位置已有计划刻时 scheduleRedstoneTick 忽略新调度，因此同一 tick 内的
+// 重复邻居更新只会播放一次。
 func (s *Server) refreshNoteBlock(w *world.World, pos [3]int, state uint16) {
 	name, props, ok := registry.StateProps(state)
 	if !ok || name != noteBlockName {
@@ -129,7 +137,20 @@ func (s *Server) refreshNoteBlock(w *world.World, pos [3]int, state uint16) {
 	}
 	s.broadcastBlockUpdate(w.Dimension(), pos[0], pos[1], pos[2], int32(nextState))
 	if signal {
-		note, _ := strconv.Atoi(props["note"])
-		s.playNoteBlockSound(w.Dimension(), pos[0], pos[1], pos[2], props, note)
+		s.scheduleRedstoneTick(w.Dimension(), pos, noteBlockTicks)
 	}
+}
+
+// tickNoteBlock 实现 NoteBlock.tick：计划刻到点时若仍通电则按当前 note/
+// instrument 播放一次（断电后到点不播放）。
+func (s *Server) tickNoteBlock(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	name, props, ok := registry.StateProps(state)
+	if !ok || name != noteBlockName || props["powered"] != "true" {
+		return
+	}
+	note, err := strconv.Atoi(props["note"])
+	if err != nil || note < 0 || note > 24 {
+		note = 0
+	}
+	s.playNoteBlockSound(dim, pos[0], pos[1], pos[2], props, note)
 }
