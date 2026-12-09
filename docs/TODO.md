@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-09（HEAD 17c0a15 + 本地 review 修复）
+> 最后整理：2026-12-09（HEAD e495581 + 本地 review 修复）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -294,7 +294,8 @@
 - 新增 `/save-off`/`/save-on`：关闭/开启周期自动保存（区块、实体、玩家、
   命令状态），显式 `/save-all` 与关闭流程仍保存；`TestSaveOffOnCommands`。
 - 新增 `/stop`：通过服务器级 stop channel 触发 `Serve` 优雅关闭，
-  由原有 shutdown 路径关闭连接并保存世界；`TestStopCommandSignalsServe`。
+  由原有 shutdown 路径关闭连接并保存世界；`TestStopCommandSignalsServe`/
+  `TestStopChannelStopsServe`（真实 Serve 等待循环退出）。
 - 新增 `/op <玩家> [等级]`、`/deop <玩家>`，名单保存到世界目录 `ops.json`；
   存在时优先于 `gmcs.json` 的 `ops`，避免 `/deop` 后重启恢复权限。测试
   `TestOpCommandAndPersistence`。
