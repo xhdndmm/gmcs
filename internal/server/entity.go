@@ -1457,6 +1457,7 @@ func (s *Server) tickMobs(players []*session) {
 	eggs := scratch.eggs[:0]
 	splits := scratch.splits[:0]
 	equipmentDrops := scratch.equipmentDrops[:0]
+	riderDismounts := scratch.riderDismounts[:0]
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -1478,6 +1479,7 @@ func (s *Server) tickMobs(players []*session) {
 		scratch.eggs = eggs
 		scratch.splits = splits
 		scratch.equipmentDrops = equipmentDrops
+		scratch.riderDismounts = riderDismounts
 	}()
 
 	s.entityMu.Lock()
@@ -1505,6 +1507,22 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for id, m := range s.mobs {
 		if m.Dead {
+			if passenger := m.Passenger; passenger != nil {
+				// 死亡坐骑必须解除座位；否则玩家会继续保留 mountedVehicle ID，
+				// 在坐骑移除后反复发送无效 Move Vehicle 包。
+				m.Passenger = nil
+				passenger.mountedVehicle.Store(0)
+				passenger.vehicleInput.Store(0)
+				riderDismounts = append(riderDismounts, pendingRiderDismount{
+					player: passenger,
+					id:     id,
+					dim:    m.Dim,
+					x:      m.X,
+					y:      m.Y,
+					z:      m.Z,
+					yaw:    m.Yaw,
+				})
+			}
 			if !m.EquipmentDropped && mobHasEquipment(m) {
 				m.EquipmentDropped = true
 				equipmentDrops = append(equipmentDrops, mobEquipmentDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, equipment: m.Equipment})
@@ -2472,6 +2490,14 @@ func (s *Server) tickMobs(players []*session) {
 
 	// Wither 血条按维度同步（死亡/移除后自动 remove）。
 	s.syncBossBars(players)
+
+	for _, dismount := range riderDismounts {
+		dismount.player.setPlayerPosition(dismount.x, dismount.y+0.7, dismount.z, dismount.yaw, 0)
+		dismount.player.resetMovementState()
+		dismount.player.resyncPosition()
+		packet := protocol.EncodeSetPassengers(dismount.id, nil)
+		s.broadcastToNearby(dismount.dim, packet, dismount.x, dismount.z, players)
+	}
 
 	// 池缓冲构造移动包：同一缓冲顺序复用，广播是同步写，完成即归还。
 	buf := packetBufferPool.Get().(*[]byte)

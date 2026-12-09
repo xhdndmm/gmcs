@@ -33,6 +33,7 @@ type tickScratch struct {
 	eggs           []pendingEgg
 	splits         []mobSplit
 	equipmentDrops []mobEquipmentDrop
+	riderDismounts []pendingRiderDismount
 
 	// 掉落物 Tick。
 	itemMoves    []pendingPacket
@@ -109,6 +110,15 @@ type pendingBirth struct {
 type pendingEgg struct {
 	dim     world.Dimension
 	x, y, z float64
+}
+
+// pendingRiderDismount 是死亡坐骑的乘客清理快照。
+type pendingRiderDismount struct {
+	player  *session
+	id      int32
+	dim     world.Dimension
+	x, y, z float64
+	yaw     float32
 }
 
 // xpGain 是一次按玩家合并后的经验发放。

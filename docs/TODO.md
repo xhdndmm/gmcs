@@ -2181,7 +2181,9 @@ vancmp 参数：
       （`TestMobBodyEquipmentSlot`/`TestWolfArmorBodySlot`/
       `TestLlamaCarpetBodySlot`）。
 - [ ] 繁殖/成长/求偶/幼年变体完整目标选择
-- [ ] 坐骑/乘客/载具与 AI 的互斥和清理路径
+- [~] 坐骑/乘客/载具与 AI 的互斥和清理路径：死亡坐骑会在下一 Tick
+      解除乘客、清零 `mountedVehicle` 并同步一次 Set Passengers；
+      测试 `TestPigDeathDismountsRider`。更多载具组合与断线竞态仍待审计。
 
 **验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
 用命令/日志统计；药箭对生物生效。
