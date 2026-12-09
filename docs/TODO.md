@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-10（HEAD ca042a7 + 本地 review 修复）
+> 最后整理：2026-12-10（HEAD 3a087f3 + 本地 review 修复）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -285,6 +285,9 @@
   与原版 level.dat 的自定义条不互通。
 - `/effect give` 增加可选 `隐藏粒子` 参数与 `infinite` 时长（-1），
   设置 visible flag（图标仍显示）；`TestEffectCommand` 覆盖无限时长与隐藏粒子。
+- 审计修复：World 卸载在快照内清除 dirty 并在写盘前复核 chunk revision，
+  避免卸载期间方块修改丢失；空闲维度释放保留 forceload；修正 forceload/tick
+  命令树、query 参数与 nil 世界、teammsg 使用队伍显示名。
 - 新增 `/ban-ip <IP|玩家> [原因]` 与 `/pardon-ip <IP>`：`banned-ips.json`
   持久化，登录阶段优先拒绝；支持在线玩家名解析远端 IP。
   `TestBanIPCommandAndPersistence`/`TestBanIPLoginRejected`。
