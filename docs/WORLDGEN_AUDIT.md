@@ -1097,3 +1097,30 @@ The 16-chunk village reference improved from `3,221` to
 material transitions, buried street layers, and cross-chunk feature writes.
 
 Regression: `TestTemplateAirDoesNotReplaceExistingTerrain`.
+
+### 22.9 2026-12-09 Beardifier Bounds and Placement Probe
+
+The official structure-start NBT for the seed 4321 plains village confirms
+that the 174 expanded pieces match gmcs by template, position, rotation, size,
+and `ground_level_delta`. The Beardifier bounds are the union of all rigid and
+junction boxes followed by a 24-block expansion; expanding each box separately
+is not equivalent for separated pieces. The kernel table is also stored as
+`float[]` in 1.21.11, so the Go implementation now rounds the exponential
+factor to `float32` before applying the inverse-square-root factor.
+
+An experimental one-block placement offset was rejected:
+
+- global `originY + groundLevelDelta`: `2,098 / 1,572,864`;
+- only `terrain_matching` pieces: `1,772 / 1,572,864`;
+- retained baseline: `1,735 / 1,572,864`.
+
+The canonical village command remains:
+
+```text
+vancmp -mca villageclean2/world/region/r.-5.2.mca -seed 4321 -limit 100 \
+  -cx-min -136 -cx-max -133 -cz-min 73 -cz-max 76 \
+  -features=false -carvers=false -ore-veins=false -structures=true
+```
+
+The remaining mismatch is still material/placement order rather than an
+incorrect expanded jigsaw layout. Do not claim the village is complete.

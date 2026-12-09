@@ -3170,12 +3170,15 @@ vancmp 参数：
       树冠/树木成功位置/region 合并顺序、结构起点模板与 bell 位置、
       Beardifier 密度阶段精确偏移、地下结构覆盖面。carver 多类交互残差
       尚未收敛；真实客户端渲染与数小时级运行验证未做。
-      2026-12-03：Beardifier 的纯计算核心（`beardifier.go`）已按 1.21.11
+      2026-12-09：Beardifier 的纯计算核心（`beardifier.go`）已按 1.21.11
       `eud` 复刻并加入单元测试；已接入 `ChunkSampler`，并在结构片段算出后
-      重新生成基础地形（`structure_beard.go`）。目前 `ground_level_delta`
-      仍按 0、结构片段子盒尚未完整展开；已取得官方村庄参考并逐方块对拍，
-      残差 `12,671 / 1,572,864`，bell 位置与起点模板/连接布局仍未对齐；
-      `adaptStructureTerrain` 仍在无 Beardifier 的路径保留。
+      重新生成基础地形（`structure_beard.go`）。`groundLevelDelta`、rigid
+      piece 和 junction 子盒均参与计算；本次又修正了 bounds 的“先并集后
+      外扩 24 格”语义与核函数 float32 舍入。官方村庄 NBT 的 174 个片段与
+      gmcs 的位置、模板、旋转和地面高度差已对齐，但逐方块残差仍为
+      `1,735 / 1,572,864`，不能标记为完成。模板材料、跨区块 FeaturePool
+      写入和部分街道层仍然是剩余差异；`adaptStructureTerrain` 仍在无
+      Beardifier 的路径保留。
 
 - [x] 实际测试中的悬空 sculk/滴水石/草花已修复：sculk 增加 `canSpreadFrom`
   与支撑检查、滴水石增加洞穴支撑搜索、`simple_block` 增加地表支撑检查、
@@ -3520,7 +3523,8 @@ vancmp 参数：
 ## 2026-12-09 Village Jigsaw and FeaturePool Progress
 
 - [x] Match all 174 official plains-village Jigsaw pieces.
-- [x] Align Beardifier rigid/junction boxes, strict bounds, and squared kernels.
+- [x] Align Beardifier rigid/junction boxes, union-then-expand bounds, and
+  float32-squared kernels.
 - [x] Execute structure feature_pool_element with the structure random stream.
 - [x] Align RandomPatch, state-provider, and BlockPile random consumption.
 - [~] Village 16 chunks: 1,735 / 1,572,864; not complete.
