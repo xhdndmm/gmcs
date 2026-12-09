@@ -5,7 +5,7 @@
 参考世界位于 `C:\Users\ziyua\tmp-mcref\server`。旧数字只作为历史对照。
 
 > **2026-12-09 当前值（canonical）**：主世界 8×8 完整 **26,369**；下界 8×8
-> 完整 **399,359**；森林 4×4 **7,400**；村庄 16 区块 **3,221**；
+> 完整 **399,359**；森林 4×4 **7,686**；村庄 16 区块 **3,221**；
 > 远区边界 **1,239**；末地 8×8 完整 **0**。除森林和村庄外
 > 语义修正外，其余为 12-07 记录，未在 12-08 复跑。下文 §1–§15 是历史
 > 记录；§10–§13 曾出现重复编号，已把后一组改为 §16–§21，引用时以标题为准。
@@ -123,7 +123,7 @@ vancmp -mca forestclean3/world/region/r.0.1.mca -seed 4321 \
 当前结果：
 
 ```text
-7,400 / 1,572,864
+7,686 / 1,572,864
 ```
 
 只隔离 `trees_birch_and_oak_leaf_litter`（区块 7,36）：
@@ -212,8 +212,8 @@ bell 仍精确位于官方 `(-2172,73,1170)`。
 | cave + cave_extra | 0 |
 | 远区内部区块 | 0 |
 | 远区最外圈 | 1,239，需 halo 比较器 |
-| 森林树 4×4（forestclean3） | 7,400（当前；历史 8,067/7,315/8,216/8,349） |
-| 单地物 trees_birch_and_oak_leaf_litter | 355 / 98,304 |
+| 森林树 4×4（forestclean3） | 7,686（当前 fancy 官方树形；历史 7,677/8,067/7,315/8,216/8,349） |
+| trees_birch_and_oak_leaf_litter 目标区块 | 完整 selector 309；强制 fancy 0 / 98,304 |
 | 村庄完整（villageclean2） | 10,150 |
 | 村庄结构材料 | 1,490 |
 | 村庄 16 区块 | 10,466 |
@@ -628,8 +628,8 @@ r.0.0    0 / 1,572,864
 森林参考复跑（`forestclean3`，区块 `5..8 × 35..38`）：
 
 ```text
-完整地物：7,400 / 1,572,864（fancy oak 随机流修正后；历史 8,067/7,315/8,349）
-单地物 trees_birch_and_oak_leaf_litter（7,36）：355 / 98,304
+完整地物：7,686 / 1,572,864（fancy oak 树形/树冠修正后；历史 7,677/8,067/7,315/8,349）
+目标树 (7,36)：完整 selector 309 / 98,304；强制 fancy oak 0 / 98,304
 ```
 
 远区边界参考复跑（`refbasefar2`，区块 `100..103 × 100..103`）：
@@ -1005,7 +1005,7 @@ tools/vancmp -mca forestclean3/world/region/r.0.1.mca -seed 4321 \
 ```
 
 ```text
-当前（fancy oak 随机流修正）：     7,400 / 1,572,864
+当前（fancy oak 官方树形/树冠）：  7,686 / 1,572,864
 12-08 官方语义快照：              8,067 / 1,572,864
 HEAD^（旧语义）：                 7,315 / 1,572,864
 仅回退 OCEAN_FLOOR 树叶：         8,510 / 1,572,864
@@ -1016,8 +1016,15 @@ HEAD^（旧语义）：                 7,315 / 1,572,864
 官方谓词与剩余 fancy oak/selector/region 合并近似存在耦合：单独回退
 某项可能让总残差暂时变小，但会重新引入已证伪的谓词。当前保留官方
 `OCEAN_FLOOR`、place_on_ground air/vine 与 solidRender，不声称降低
-森林总残差。单地物 `trees_birch_and_oak_leaf_litter`（7,36）当前
-457 / 98,304。
+森林总残差。完整 selector/region 的 `trees_birch_and_oak_leaf_litter`
+目标区块 (7,36) 当前为 309 / 98,304；单棵强制 fancy oak 已为 0。
+
+2026-12-09 fancy oaks now use the official trunk branch generation and the
+absolute half-cell foliage-square test. The forced fancy-oak count=1 reference
+at (7,36) is `0 / 98,304` (the old approximation was 96). The complete
+selector/region target chunk remains `309 / 98,304`, so the remaining forest
+residual is still a selector/region-order problem rather than fancy tree
+geometry.
 
 ### 22.5 性能 A/B
 
