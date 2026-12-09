@@ -849,7 +849,34 @@ func (s *session) acceptMove(x, y, z float64, now time.Time) bool {
 		speed *= s.soulSpeedMovementMultiplierAt(w, x, y, z)
 	}
 	allowed := moveSpeedPerTick * speed * math.Sqrt(elapsedTicks)
+	if factor, ok := s.waterSpeedFactorAt(x, y, z); ok {
+		// 水中：水平允许位移按原版 travelInWater 模型缩放（深海探索者每级
+		// 降低 1/3 水中阻尼），垂直分量保持原上限——附魔只改水平阻尼，
+		// 原版水中垂直速度仍是 ×0.8。
+		return math.Hypot(dx, dz) <= allowed*factor && math.Abs(dy) <= allowed
+	}
 	return math.Sqrt(distanceSq) <= allowed
+}
+
+// waterSpeedFactorAt 报告目标位置（或当前位置，覆盖进出水的那个位置包）
+// 是否在水中，并返回水中水平速度相对陆地步行速度的比值：无附魔步行约
+// 0.46、III 级步行约 1.02、III 级疾跑约 1.33（模型见 player_physics.go）。
+// 这是服务端 anti-cheat 对原版客户端游泳效果的近似接入，不是服务端权威
+// 游泳模拟——原版服务端（ServerGamePacketListenerImpl）不做这层缩放。
+// 仅由会话读循环调用（读取 s.sprinting 与物品栏）。
+func (s *session) waterSpeedFactorAt(x, y, z float64) (float64, bool) {
+	w := s.playerWorld()
+	if w == nil {
+		return 0, false
+	}
+	px, py, pz, _, _ := s.playerPosition()
+	if !feetInWater(w, x, y, z) && !feetInWater(w, px, py, pz) {
+		return 0, false
+	}
+	speed := playerBaseMovementSpeed * s.movementSpeedMultiplier()
+	level := depthStriderLevel(s.inventory.Get(item.SlotFeet))
+	water := playerHorizontalSpeedPerTick(true, level, speed, s.sprinting)
+	return water / landHorizontalSpeedPerTick(speed, s.sprinting), true
 }
 
 // playerBox 返回玩家站立碰撞盒（宽 0.6、高 1.8，脚底在 y）。

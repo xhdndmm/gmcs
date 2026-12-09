@@ -376,3 +376,97 @@ func (s *Server) tickElytraGlide(player *session, w *world.World, x, y, z float6
 	}
 	player.updateFallState(w, newX, newY, newZ)
 }
+
+// 水中水平移动与深海探索者（depth_strider）。原版 1.21.11
+// LivingEntity.travelInWater（字节码 chl.a(ftm,D,Z,D)）：
+//
+//	friction = isSprinting() ? 0.9 : getWaterSlowDown()（=0.8）
+//	accel    = 0.02
+//	eff      = water_movement_efficiency 属性（0…1）
+//	不在支撑面上时 eff ×0.5
+//	eff > 0 时 friction += (0.54600006 - friction) × eff
+//	            accel    += (getSpeed() - 0.02) × eff
+//	本次位移的垂直分量仍 ×0.8（与附魔无关），水平分量 ×friction
+//
+// 深海探索者附魔数据（server.jar data/minecraft/enchantment/depth_strider.json）：
+// 以 linear base = per_level_above_first = 0.33333334 修改
+// water_movement_efficiency，max_level = 3，因此每级把水中水平阻尼降低 1/3，
+// III 级把 0.8 完全换成 0.54600006。
+const (
+	waterSlowDown                 = 0.8
+	waterSprintSlowDown           = 0.9
+	waterFrictionAtFullEfficiency = 0.54600006
+	waterBaseAcceleration         = 0.02
+	waterEfficiencyPerLevel       = 0.33333334
+	maxWaterMovementEfficiency    = 1
+	maxDepthStriderLevel          = 3
+	// playerBaseMovementSpeed 是原版玩家 movement_speed 属性基值；疾跑通过
+	// ×1.3 的属性修饰提高它。
+	playerBaseMovementSpeed     = 0.1
+	playerSprintSpeedMultiplier = 1.3
+	// landWalkSpeedPerTick 是陆地步行的终端水平速度：约 4.317 格/秒
+	// ≈ 0.21585 格/tick（原版移动属性 0.1 + 0.91 阻尼的稳态值，近似）。
+	landWalkSpeedPerTick = 0.21585
+)
+
+// depthStriderEfficiency 返回深海探索者等级对应的 water_movement_efficiency：
+// 每级 0.33333334，等级上限 III（附魔 max_level），属性上限 1.0。
+func depthStriderEfficiency(level int32) float64 {
+	if level <= 0 {
+		return 0
+	}
+	level = min(level, maxDepthStriderLevel)
+	return min(float64(level)*waterEfficiencyPerLevel, maxWaterMovementEfficiency)
+}
+
+// waterFriction 返回水中水平阻尼（每 tick 的速度乘数）：疾跑 0.9、其余
+// getWaterSlowDown() 的 0.8；深海探索者按 eff 插值到 0.54600006。
+func waterFriction(sprinting bool, efficiency float64) float64 {
+	friction := waterSlowDown
+	if sprinting {
+		friction = waterSprintSlowDown
+	}
+	efficiency = min(max(efficiency, 0), maxWaterMovementEfficiency)
+	return friction + (waterFrictionAtFullEfficiency-friction)*efficiency
+}
+
+// waterHorizontalSpeedPerTick 返回水中水平终端速度（格/tick）：
+// accel / (1 - friction)。onGround 对应原版 travelInWater 对不在支撑面上的
+// 实体把 water_movement_efficiency 减半（游泳时附魔收益减半）。movementSpeed
+// 是 movement_speed 属性值（疾跑修饰在函数内叠加）。
+// 垂直速度不经过这里：原版水中垂直仍按 0.8 阻尼，不受附魔影响。
+func waterHorizontalSpeedPerTick(level int32, movementSpeed float64, sprinting, onGround bool) float64 {
+	efficiency := depthStriderEfficiency(level)
+	if !onGround {
+		efficiency *= 0.5
+	}
+	if sprinting {
+		movementSpeed *= playerSprintSpeedMultiplier
+	}
+	acceleration := waterBaseAcceleration +
+		(movementSpeed-waterBaseAcceleration)*min(efficiency, maxWaterMovementEfficiency)
+	return acceleration / (1 - waterFriction(sprinting, efficiency))
+}
+
+// landHorizontalSpeedPerTick 返回陆地步行的终端水平速度（格/tick）：
+// 4.317 格/秒的近似值按移动速度属性缩放（疾跑 ×1.3）。深海探索者只改
+// 水中阻尼，不参与陆地速度。
+func landHorizontalSpeedPerTick(movementSpeed float64, sprinting bool) float64 {
+	if sprinting {
+		movementSpeed *= playerSprintSpeedMultiplier
+	}
+	return landWalkSpeedPerTick * movementSpeed / playerBaseMovementSpeed
+}
+
+// playerHorizontalSpeedPerTick 按介质返回每 tick 的水平速度上界：陆上走步行
+// 速度模型（与深海探索者无关），水中走 travelInWater 模型，并取“站在支撑面上/
+// 游泳”两种状态的较大值作为校验容差上界。
+func playerHorizontalSpeedPerTick(inWater bool, level int32, movementSpeed float64, sprinting bool) float64 {
+	if !inWater {
+		return landHorizontalSpeedPerTick(movementSpeed, sprinting)
+	}
+	return max(
+		waterHorizontalSpeedPerTick(level, movementSpeed, sprinting, true),
+		waterHorizontalSpeedPerTick(level, movementSpeed, sprinting, false),
+	)
+}
