@@ -1356,6 +1356,8 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 		s.tickFurnaces()
 		s.tickBrewingStands()
 		s.tickCampfires()
+		// 信标：每 80 tick 向已激活信标范围内的玩家重新施加效果（见 blocks.go）。
+		s.tickBeacons(players)
 		s.tickRedstoneOnce()
 		s.tickMovingPistons()
 		s.tickFluids()

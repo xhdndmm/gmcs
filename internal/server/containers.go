@@ -49,6 +49,9 @@ type containerDef struct {
 	// IsShulkerBox 标记潜影盒：内容不散落到世界，破坏时随掉落物品的
 	// minecraft:container 组件转移（见 block_drops.go 的 dropBlockItem）。
 	IsShulkerBox bool
+	// IsBeacon 标记信标窗口：唯一的支付槽只接受原版 BEACON_PAYMENT_ITEMS 且堆叠
+	// 上限 1，支付物品进入槽位即扣除并激活（见 blocks.go 的信标说明）。
+	IsBeacon bool
 }
 
 // containerKey 是容器在某个维度中的方块坐标。
@@ -149,6 +152,14 @@ func (s *Server) resolveContainerDefs() {
 		defs["minecraft:brewing_stand"] = def
 	} else {
 		slog.Warn("容器类型不可用：注册表数据缺失", "block", "minecraft:brewing_stand")
+	}
+	// 信标：只有 1 个支付槽（原版 BeaconMenu 的支付槽 + 效果按钮，按钮包不在本
+	// 实现的分派路径内，见 blocks.go 的信标说明）。
+	if def, ok := resolveContainerDef(beaconBlockName, "minecraft:beacon", "minecraft:beacon", "Beacon", 1); ok {
+		def.IsBeacon = true
+		defs[beaconBlockName] = def
+	} else {
+		slog.Warn("容器类型不可用：注册表数据缺失", "block", beaconBlockName)
 	}
 	for _, name := range []string{
 		"minecraft:shulker_box",
@@ -796,6 +807,22 @@ func (b containerSlotBacking) Set(index int, stack item.Stack) {
 // Supported 报告槽位是否可交互。
 func (b containerSlotBacking) Supported(int) bool { return true }
 
+// CanPlace 限制信标支付槽只能放入支付物品（原版 BeaconMenu 支付槽 mayPlace）。
+func (b containerSlotBacking) CanPlace(slot int, stack item.Stack) bool {
+	if !b.container.def.IsBeacon || slot != beaconPaymentSlot {
+		return true
+	}
+	return isBeaconPaymentItem(stack)
+}
+
+// SlotLimit 限制信标支付槽的堆叠上限为 1（原版 BeaconMenu 支付槽 getMaxStackSize）。
+func (b containerSlotBacking) SlotLimit(slot int) int32 {
+	if b.container.def.IsBeacon && slot == beaconPaymentSlot {
+		return beaconSlotLimit
+	}
+	return 0
+}
+
 // broadcastContainerSlot 把单个槽位变更发送给容器的其他观察者。
 func (s *Server) broadcastContainerSlot(container *containerState, index int, stack item.Stack, except *session) {
 	container.mu.Lock()
@@ -1077,6 +1104,10 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 	if !cursor.Equal(player.getCursor()) {
 		player.setCursor(cursor)
 		player.tryWrite(protocol.EncodeSetCursorItem(cursor.AppendSlot(nil)))
+	}
+	// 信标：支付物品进入支付槽即生效（近似原版 GUI 的确认按钮，见 blocks.go）。
+	if simple, ok := backing.(containerSlotBacking); ok {
+		s.activateBeaconFromSlot(player, simple.container)
 	}
 }
 

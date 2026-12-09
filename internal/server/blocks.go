@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"strings"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -1472,5 +1473,308 @@ func (s *Server) dropEntitiesIntoBigDripleaf(dim world.Dimension, pos [3]int) {
 	s.entityMu.Unlock()
 	for _, move := range moves {
 		s.writeToNearbyPlayers(move.packet, dim, move.x, move.z, nil)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 信标（原版 BeaconBlockEntity 的基座判定、激活与效果施加）
+// ---------------------------------------------------------------------------
+//
+// 已实现：铁/金/钻石/绿宝石/下界合金块基座（1–4 层）、天空可见判定、支付物品
+// （铁锭/金锭/钻石/绿宝石/下界合金锭）扣除与激活、每 80 tick 向范围内玩家施加
+// 该基座等级解锁的效果。
+//
+// 近似与已知限制（在当前的代码约束内无法与原版一致）：
+//   - 原版由信标 GUI 的“确认”按钮（Container Button Click）触发扣款与生效，并
+//     允许玩家在 GUI 里选择主/副效果；按钮包的分派在会话读循环，不经过方块交互
+//     代码，因此本实现改以“支付物品进入支付槽”作为生效时机，并按基座等级直接
+//     施加全部解锁效果（L1 速度+急迫，L2 再加速度… 见 beaconEffectLevels）。
+//   - 激活状态只保存在内存（world.BlockEntity 没有原版的 primary_effect /
+//     secondary_effect 字段），重启后需要重新放入支付物品。
+//   - 天空可见判定用 TopBlock（该列最高非空气方块）近似原版 canSeeSky 的
+//     MOTION_BLOCKING 高度图：火把/草等不阻挡运动的方块会被判为遮挡。
+//   - 信标登记进容器定义表以复用窗口/持久化/破坏掉落路径，副作用是漏斗可以向
+//     支付槽搬运、比较器可以读出支付槽填充度（原版信标两者都不支持）。
+//   - 客户端光束渲染不做验证（需要真实客户端）。
+
+const (
+	// beaconBlockName 是信标的方块名。
+	beaconBlockName = "minecraft:beacon"
+	// beaconPaymentSlot 是支付物品所在槽位（原版 BeaconMenu 只有这 1 个槽位）。
+	beaconPaymentSlot = 0
+	// beaconSlotLimit 是支付槽的堆叠上限（原版 BeaconMenu 支付槽 getMaxStackSize）。
+	beaconSlotLimit = 1
+	// beaconMaxLevel 是信标基座的最大层数（原版 4 层，底层 9×9）。
+	beaconMaxLevel = 4
+	// beaconEffectInterval 是重新施加效果的周期（原版 80 tick = 4 秒）。
+	beaconEffectInterval = 80
+)
+
+// beaconBaseBlockNames 是原版 BlockTags.BEACON_BASE_BLOCKS：铁块/金块/钻石块/
+// 绿宝石块/下界合金块。
+var beaconBaseBlockNames = [...]string{
+	"minecraft:iron_block",
+	"minecraft:gold_block",
+	"minecraft:diamond_block",
+	"minecraft:emerald_block",
+	"minecraft:netherite_block",
+}
+
+// beaconPaymentItemNames 是原版 ItemTags.BEACON_PAYMENT_ITEMS：铁锭/金锭/钻石/
+// 绿宝石/下界合金锭。
+var beaconPaymentItemNames = [...]string{
+	"minecraft:iron_ingot",
+	"minecraft:gold_ingot",
+	"minecraft:diamond",
+	"minecraft:emerald",
+	"minecraft:netherite_ingot",
+}
+
+// beaconEffectLevels 按基座等级（下标 = 层数 - 1）保存激活后施加的效果。
+//
+// 近似：原版由玩家选择 1 个主效果 + 1 个副效果（4 级时副效果可与主效果相同以
+// 提升等级，副效果还可选再生）；本实现没有 GUI 按钮包的处理路径，因此按原版 GUI
+// 的等级解锁规则直接施加全部可用效果：L1 速度/急迫、L2 增加抗性/跳跃提升、
+// L3 增加力量、L4 与 L3 相同（不含再生与副效果）。
+var beaconEffectLevels = [beaconMaxLevel][]int32{
+	{registry.MobEffectSpeed, registry.MobEffectHaste},
+	{registry.MobEffectSpeed, registry.MobEffectHaste, registry.MobEffectResistance, registry.MobEffectJumpBoost},
+	{registry.MobEffectSpeed, registry.MobEffectHaste, registry.MobEffectResistance, registry.MobEffectJumpBoost, registry.MobEffectStrength},
+	{registry.MobEffectSpeed, registry.MobEffectHaste, registry.MobEffectResistance, registry.MobEffectJumpBoost, registry.MobEffectStrength},
+}
+
+// beaconBaseStateTable 是按方块状态 ID 索引的“信标基座方块”查找表
+// （基座判定每层最多 81 格，逐格比较方块名开销太大）。
+var beaconBaseStateTable = sync.OnceValue(func() []bool {
+	maxState := uint16(0)
+	ranges := make([]registry.BlockStateRange, 0, len(beaconBaseBlockNames))
+	for _, name := range beaconBaseBlockNames {
+		defaultState, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(defaultState)
+		if !ok {
+			continue
+		}
+		ranges = append(ranges, r)
+		if r.End > maxState {
+			maxState = r.End
+		}
+	}
+	table := make([]bool, int(maxState)+1)
+	for _, r := range ranges {
+		for state := int(r.Start); state <= int(r.End); state++ {
+			table[state] = true
+		}
+	}
+	return table
+})
+
+// isBeaconBaseState 报告方块状态是否属于信标基座方块。
+func isBeaconBaseState(state uint16) bool {
+	table := beaconBaseStateTable()
+	return int(state) < len(table) && table[state]
+}
+
+// isBeaconState 报告方块状态是否为信标。
+func isBeaconState(state uint16) bool {
+	id, ok := registry.BlockStateIDs[beaconBlockName]
+	return ok && state == id
+}
+
+// isBeaconPaymentItem 报告物品是否为信标支付物品。
+func isBeaconPaymentItem(stack item.Stack) bool {
+	if stack.IsEmpty() {
+		return false
+	}
+	name, ok := registry.ItemName(stack.ItemID)
+	if !ok {
+		return false
+	}
+	for _, payment := range beaconPaymentItemNames {
+		if name == payment {
+			return true
+		}
+	}
+	return false
+}
+
+// beaconBaseLevel 返回信标下方有效基座层数（0–4），对应原版
+// BeaconBlockEntity.updateBase：第 k 层位于信标下方 k 格，覆盖以信标为中心
+// (2k+1)² 的范围，该层全部为 BEACON_BASE_BLOCKS 方块才计入；遇到第一个不完整
+// 的层即结束统计（上层不会再被检查）。
+func beaconBaseLevel(w *world.World, x, y, z int) int {
+	if w == nil {
+		return 0
+	}
+	levels := 0
+	for k := 1; k <= beaconMaxLevel; k++ {
+		layerY := y - k
+		if _, ok := world.SectionIndex(layerY); !ok {
+			break
+		}
+		complete := true
+		for dx := -k; dx <= k && complete; dx++ {
+			for dz := -k; dz <= k; dz++ {
+				if !isBeaconBaseState(w.BlockAt(x+dx, layerY, z+dz)) {
+					complete = false
+					break
+				}
+			}
+		}
+		if !complete {
+			break
+		}
+		levels = k
+	}
+	return levels
+}
+
+// beaconSkyOpen 报告信标上方该列是否可以看见天空（近似，见文件段首说明）。
+func beaconSkyOpen(w *world.World, x, y, z int) bool {
+	if w == nil {
+		return false
+	}
+	_, top, ok := w.TopBlock(x, z)
+	if !ok {
+		return false
+	}
+	// TopBlock 含信标本体：top == y 表示信标上方没有其他方块。
+	return top <= y
+}
+
+// beaconActiveLevels 返回信标当前生效的基座层数：基座无效或天空被遮挡时返回
+// false（对应原版信标停止施加效果；激活状态保留，修好后继续生效）。
+func beaconActiveLevels(w *world.World, x, y, z int) (int, bool) {
+	levels := beaconBaseLevel(w, x, y, z)
+	if levels == 0 || !beaconSkyOpen(w, x, y, z) {
+		return 0, false
+	}
+	return levels, true
+}
+
+// beaconEffectRange 返回效果作用半径（原版 BeaconBlockEntity.applyEffects 的
+// levels*10+10 格）。
+func beaconEffectRange(levels int) float64 {
+	return float64(levels*10 + 10)
+}
+
+// beaconEffectDuration 返回效果时长（tick；原版 (9+levels*2)*20）。
+func beaconEffectDuration(levels int) int32 {
+	return int32((9 + levels*2) * 20)
+}
+
+// registerBeacon 把 (x, y, z) 处的信标记为已激活（支付物品已生效）。
+// 该位置当前不是信标方块时返回 false。
+func (s *Server) registerBeacon(dim world.Dimension, x, y, z int) bool {
+	w := s.worldFor(dim)
+	if w == nil || !w.ChunkLoaded(x, z) || !isBeaconState(w.BlockAt(x, y, z)) {
+		return false
+	}
+	key := containerKey{dim: dim, x: x, y: y, z: z}
+	s.beaconMu.Lock()
+	s.beacons[key] = struct{}{}
+	s.beaconMu.Unlock()
+	return true
+}
+
+// unregisterBeacon 移除已激活信标（方块被破坏/替换时）。
+func (s *Server) unregisterBeacon(key containerKey) {
+	s.beaconMu.Lock()
+	delete(s.beacons, key)
+	s.beaconMu.Unlock()
+}
+
+// applyBeaconEffects 向信标范围内的玩家施加该基座等级的效果。范围对应原版
+// applyEffects 的 AABB：水平与向下各 10+10×层数 格，向上不限制（原版向上扩展到
+// 建筑高度）。ambient=true 对应原版信标效果的环境标记。
+func (s *Server) applyBeaconEffects(players []*session, dim world.Dimension, pos [3]int, levels int) {
+	if levels <= 0 || levels > beaconMaxLevel {
+		return
+	}
+	radius := beaconEffectRange(levels)
+	duration := beaconEffectDuration(levels)
+	effects := beaconEffectLevels[levels-1]
+	for _, player := range players {
+		if player == nil || !player.isJoined() || player.dimensionID() != dim {
+			continue
+		}
+		x, y, z, _, _ := player.playerPosition()
+		if math.Abs(x-float64(pos[0])) > radius || math.Abs(z-float64(pos[2])) > radius {
+			continue
+		}
+		if y < float64(pos[1])-radius {
+			continue
+		}
+		for _, effect := range effects {
+			if packet := player.applyEffect(effect, duration, 0, true); packet != nil {
+				player.tryWrite(packet)
+			}
+		}
+	}
+}
+
+// activateBeaconFromSlot 处理“支付物品进入信标支付槽”：扣除 1 个支付物品并注册
+// 激活状态（近似原版 GUI 确认按钮，见文件段首说明）。效果由 80 tick 周期施加，
+// 与原版一样最多等 4 秒生效。基座无效或天空被遮挡时不扣除也不激活（原版的确认
+// 按钮同样只在基座有效时可用）。由会话读循环在窗口点击后调用。
+func (s *Server) activateBeaconFromSlot(player *session, container *containerState) {
+	if player == nil || container == nil || !container.def.IsBeacon {
+		return
+	}
+	container.mu.Lock()
+	slot := container.slots[beaconPaymentSlot]
+	container.mu.Unlock()
+	if !isBeaconPaymentItem(slot) {
+		return
+	}
+	dim, pos := container.dim, container.pos
+	w := s.worldFor(dim)
+	if _, ok := beaconActiveLevels(w, pos[0], pos[1], pos[2]); !ok {
+		return
+	}
+	remaining := slot
+	remaining.Count--
+	if remaining.Count <= 0 {
+		remaining = item.Empty()
+	}
+	container.mu.Lock()
+	container.slots[beaconPaymentSlot] = remaining
+	container.mu.Unlock()
+	s.flushContainer(container)
+	player.windowState++
+	player.tryWrite(protocol.EncodeSetContainerSlot(player.windowID, player.windowState, int16(beaconPaymentSlot), remaining.AppendSlot(nil)))
+	s.broadcastContainerSlot(container, beaconPaymentSlot, remaining, player)
+	s.registerBeacon(dim, pos[0], pos[1], pos[2])
+}
+
+// tickBeacons 每 beaconEffectInterval tick 向已激活信标范围内的玩家重新施加效果
+// （原版 BeaconBlockEntity.tick 的 80 tick 周期）。区块未加载时保留激活状态并
+// 跳过；方块已被破坏/替换时移除激活状态。
+func (s *Server) tickBeacons(players []*session) {
+	if len(players) == 0 || s.gameTicks.Load()%beaconEffectInterval != 0 {
+		return
+	}
+	s.beaconMu.Lock()
+	keys := make([]containerKey, 0, len(s.beacons))
+	for key := range s.beacons {
+		keys = append(keys, key)
+	}
+	s.beaconMu.Unlock()
+	for _, key := range keys {
+		w := s.worldFor(key.dim)
+		if w == nil || !w.ChunkLoaded(key.x, key.z) {
+			continue
+		}
+		if !isBeaconState(w.BlockAt(key.x, key.y, key.z)) {
+			s.unregisterBeacon(key)
+			continue
+		}
+		levels, ok := beaconActiveLevels(w, key.x, key.y, key.z)
+		if !ok {
+			continue
+		}
+		s.applyBeaconEffects(players, key.dim, [3]int{key.x, key.y, key.z}, levels)
 	}
 }
