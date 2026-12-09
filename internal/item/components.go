@@ -15,7 +15,7 @@ import (
 //
 // 这些组件不设专用 Stack 字段，而是以原始网络负载保存在 Stack.Components 中；
 // 本文件按 1.21.11 的 StreamCodec 定义解析/重建需要修改的字段（旗帜图案、
-// 成书内容、地图、染色、烟花、可疑炖菜）。解析失败一律返回 ok=false，
+// 成书内容、地图、染色、烟花、可疑炖菜、容器内容）。解析失败一律返回 ok=false，
 // 调用方不得把损坏组件当成空组件覆盖。
 
 // 数据组件类型 ID（reports/registries.json，1.21.11）。
@@ -521,6 +521,344 @@ func readFilterableString(data []byte, offset int) (string, int, error) {
 		}
 	}
 	return raw, offset, nil
+}
+
+// maxContainerSlots 是 container 组件的槽位上限（原版 ItemContainerContents.MAX_SIZE）。
+const maxContainerSlots = 256
+
+// maxContainerDepth 限制嵌套 container（潜影盒里放潜影盒）的解析深度，
+// 避免恶意负载造成无界递归。
+const maxContainerDepth = 8
+
+// ContainerContents 解析 container 组件（潜影盒/收纳袋的嵌套物品列表）。
+// 列表位置即容器槽位（空槽为 count=0 的空堆栈）；组件缺失时返回 nil 与
+// ok=true，负载损坏或超出上限时 ok=false（调用方不得当成空容器覆盖）。
+func (s Stack) ContainerContents() ([]Stack, bool) {
+	payload, present := s.Component(ComponentContainer)
+	if !present {
+		return nil, true
+	}
+	return readContainerContents(payload, 0)
+}
+
+// WithContainerContents 返回带 container 组件的副本：槽位按参数顺序写出
+// （空槽写 count=0，保留槽位位置）。没有非空槽时移除组件（空盒不写组件）。
+//
+// 嵌套物品不使用 Stack.AppendSlot：container 组件里的嵌套 ItemStack 必须与
+// protocol.skipItemStackPayload（本仓库解析 container 负载的唯一路径）的字段
+// 顺序一致（added 组件数据在前、removed 组件 ID 在后），而 AppendSlot 写的是
+// “added 数、removed 数、added 数据”。两者存在仓库既有的顺序差异，
+// 本函数只对 container 组件使用与 protocol 一致的顺序。
+// 组件负载本身仍由 AppendSlot 的同一套逻辑生成（componentIDs +
+// appendComponent），不另写一份编码。
+func (s Stack) WithContainerContents(slots []Stack) Stack {
+	filled := false
+	for _, slot := range slots {
+		if !slot.IsEmpty() {
+			filled = true
+			break
+		}
+	}
+	if !filled {
+		return s.WithoutComponent(ComponentContainer)
+	}
+	dst := protocol.AppendVarInt(nil, int32(len(slots)))
+	for _, slot := range slots {
+		dst = appendNestedStack(dst, slot.normalizeTypedComponents())
+	}
+	return s.WithComponent(ComponentContainer, dst)
+}
+
+// appendNestedStack 按 protocol.skipItemStackPayload 的结构追加一个嵌套
+// ItemStack：count；count > 0 时依次为 itemId、添加的组件数、组件数据、
+// 移除的组件 ID 数。空堆栈只写 count = 0（OPTIONAL 编码）。
+func appendNestedStack(dst []byte, s Stack) []byte {
+	if s.IsEmpty() {
+		return protocol.AppendVarInt(dst, 0)
+	}
+	dst = protocol.AppendVarInt(dst, s.Count)
+	dst = protocol.AppendVarInt(dst, s.ItemID)
+	ids := s.componentIDs()
+	dst = protocol.AppendVarInt(dst, int32(len(ids)))
+	for _, id := range ids {
+		dst = s.appendComponent(dst, id)
+	}
+	// 本服务器不写移除列表（与 AppendSlot 一致）。
+	return protocol.AppendVarInt(dst, 0)
+}
+
+// normalizeTypedComponents 返回把原始负载形式、但能用专用字段表达的组件
+// （damage/repair_cost/enchantments/potion_contents/trim/custom_name）
+// 转成专用字段的副本。无法转换的负载（如复合文本组件的 custom_name）
+// 保留原始负载不变，不静默丢弃。
+func (s Stack) normalizeTypedComponents() Stack {
+	if len(s.Components) == 0 {
+		return s
+	}
+	clone := s
+	kept := make([]RawComponent, 0, len(s.Components))
+	for _, entry := range s.Components {
+		converted, ok := clone.withTypedComponent(entry.ID, entry.Data)
+		if ok {
+			clone = converted
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if len(kept) == len(s.Components) {
+		return clone
+	}
+	clone.Components = normalizeComponents(kept)
+	return clone
+}
+
+// withTypedComponent 把 id 的负载写入 stack 的专用字段。专用字段已有值时保持
+// 不变（item.go 的写出规则以专用字段为准），无法表达时 ok=false（调用方保留
+// 原始负载）。
+func (s Stack) withTypedComponent(id int32, payload []byte) (Stack, bool) {
+	switch id {
+	case damageComponentID:
+		value, ok := readNonNegativeVarInt(payload)
+		if !ok {
+			return s, false
+		}
+		if s.Damage == 0 {
+			s.Damage = value
+		}
+		return s, true
+	case repairCostComponentID:
+		value, ok := readNonNegativeVarInt(payload)
+		if !ok {
+			return s, false
+		}
+		if s.RepairCost == 0 {
+			s.RepairCost = value
+		}
+		return s, true
+	case enchantmentsComponentID, storedEnchantmentsComponentID:
+		entries, ok := readEnchantmentEntries(payload)
+		if !ok {
+			return s, false
+		}
+		if len(s.Enchantments) == 0 {
+			s.Enchantments = entries
+		}
+		return s, true
+	case trimComponentID:
+		material, pattern, ok := readTrimHolders(payload)
+		if !ok {
+			return s, false
+		}
+		if s.TrimMaterial == "" && s.TrimPattern == "" {
+			s.TrimMaterial, s.TrimPattern = material, pattern
+		}
+		return s, true
+	case potionContentsComponentID:
+		potionID, ok := readPotionContentsID(payload)
+		if !ok {
+			return s, false
+		}
+		if s.PotionID == 0 && potionID >= 0 {
+			s.PotionID = potionID + 1
+		}
+		return s, true
+	case customNameComponentID:
+		name, ok := readPlainNBTString(payload)
+		if !ok {
+			return s, false
+		}
+		if s.CustomName == "" {
+			s.CustomName = name
+		}
+		return s, true
+	}
+	return s, false
+}
+
+// readNonNegativeVarInt 读取一个非负 VarInt（占满整个负载）。
+func readNonNegativeVarInt(payload []byte) (int32, bool) {
+	value, offset, err := readVarInt(payload, 0)
+	if err != nil || value < 0 || offset != len(payload) {
+		return 0, false
+	}
+	return value, true
+}
+
+// readEnchantmentEntries 解析 ItemEnchantments：VarInt 条目数 + 条目数 ×
+// 单个条目（Holder 裸注册表 ID、等级 VarInt）。
+func readEnchantmentEntries(payload []byte) ([]EnchantmentEntry, bool) {
+	count, offset, err := readVarInt(payload, 0)
+	if err != nil || count < 0 || count > maxContainerSlots {
+		return nil, false
+	}
+	entries := make([]EnchantmentEntry, 0, count)
+	for i := int32(0); i < count; i++ {
+		id, next, err := readVarInt(payload, offset)
+		if err != nil {
+			return nil, false
+		}
+		level, next, err := readVarInt(payload, next)
+		if err != nil {
+			return nil, false
+		}
+		offset = next
+		entries = append(entries, EnchantmentEntry{ID: id, Level: level})
+	}
+	if offset != len(payload) {
+		return nil, false
+	}
+	return entries, true
+}
+
+// readTrimHolders 解析 trim 组件（Holder 对：材质、图案，编码为注册表 ID + 1）
+// 并返回注册名。
+func readTrimHolders(payload []byte) (material, pattern string, ok bool) {
+	materialID, offset, err := readVarInt(payload, 0)
+	if err != nil || materialID <= 0 {
+		return "", "", false
+	}
+	patternID, offset, err := readVarInt(payload, offset)
+	if err != nil || patternID <= 0 || offset != len(payload) {
+		return "", "", false
+	}
+	materials := registry.SyncEntryNames("minecraft:trim_material")
+	patterns := registry.SyncEntryNames("minecraft:trim_pattern")
+	if int(materialID-1) >= len(materials) || int(patternID-1) >= len(patterns) {
+		return "", "", false
+	}
+	return materials[materialID-1], patterns[patternID-1], true
+}
+
+// readPotionContentsID 解析 potion_contents 负载中只含药水种类的情形（与
+// appendPotionContents 写出的形状一致），返回裸注册表 ID（无药水时 -1）。
+// 含 customColor/customEffects/customName 时 ok=false：Stack 没有这些字段，
+// 不能静默降级成普通药水。
+func readPotionContentsID(payload []byte) (int32, bool) {
+	if len(payload) < 1 || payload[0] > 1 {
+		return 0, false
+	}
+	potionID := int32(-1)
+	offset := 1
+	if payload[0] == 1 {
+		id, next, err := readVarInt(payload, offset)
+		if err != nil {
+			return 0, false
+		}
+		potionID = id
+		offset = next
+	}
+	// optional(customColor)：bool，必须为空。
+	if offset >= len(payload) || payload[offset] != 0 {
+		return 0, false
+	}
+	offset++
+	// customEffects：VarInt 列表长度，必须为空。
+	effects, next, err := readVarInt(payload, offset)
+	if err != nil || effects != 0 {
+		return 0, false
+	}
+	offset = next
+	// optional(customName)：bool，必须为空。
+	if offset >= len(payload) || payload[offset] != 0 || offset+1 != len(payload) {
+		return 0, false
+	}
+	return potionID, true
+}
+
+// readPlainNBTString 解析“纯字符串根标签”的网络 NBT（protocol.AppendNBTString 的
+// 形状：TAG_String 0x08 + 2 字节长度 + UTF-8）。复合文本组件（如 {"text":…}）
+// 没有对应的 Stack.CustomName 字符串表示，返回 false 由调用方保留原始负载。
+func readPlainNBTString(payload []byte) (string, bool) {
+	const nbtTagString = 8
+	if len(payload) < 3 || payload[0] != nbtTagString {
+		return "", false
+	}
+	length := int(payload[1])<<8 | int(payload[2])
+	if 3+length != len(payload) {
+		return "", false
+	}
+	return string(payload[3:]), true
+}
+
+// readContainerContents 解析 container 负载：VarInt 槽位数 + 该数量个嵌套
+// ItemStack（OPTIONAL 编码：空槽为 count=0）。
+func readContainerContents(payload []byte, depth int) ([]Stack, bool) {
+	if depth >= maxContainerDepth {
+		return nil, false
+	}
+	count, offset, err := readVarInt(payload, 0)
+	if err != nil || count < 0 || count > maxContainerSlots {
+		return nil, false
+	}
+	slots := make([]Stack, count)
+	for i := range slots {
+		stack, next, err := readNestedStack(payload, offset, depth)
+		if err != nil {
+			return nil, false
+		}
+		offset = next
+		slots[i] = stack
+	}
+	if offset != len(payload) {
+		return nil, false
+	}
+	return slots, true
+}
+
+// readNestedStack 解析一个嵌套 ItemStack：count、itemId、添加的组件（ID + 负载）
+// 与移除的组件 ID 数量。组件负载长度复用 protocol 的同一份规则（组件负载没有
+// 长度前缀，不能在这里另写一份）。能用专用字段表达的组件写入专用字段
+// （与 WithContainerContents 的写出规则互逆），其余按原始负载保存；
+// 嵌套 container 递归校验以限制深度。
+func readNestedStack(payload []byte, offset, depth int) (Stack, int, error) {
+	count, offset, err := readVarInt(payload, offset)
+	if err != nil {
+		return Stack{}, offset, err
+	}
+	if count <= 0 {
+		return Stack{}, offset, nil // 空槽
+	}
+	itemID, offset, err := readVarInt(payload, offset)
+	if err != nil {
+		return Stack{}, offset, err
+	}
+	added, offset, err := readVarInt(payload, offset)
+	if err != nil || added < 0 || added > maxContainerSlots {
+		return Stack{}, offset, fmt.Errorf("invalid nested component count")
+	}
+	stack := Stack{ItemID: itemID, Count: count}
+	for i := int32(0); i < added; i++ {
+		id, next, err := readVarInt(payload, offset)
+		if err != nil {
+			return Stack{}, offset, err
+		}
+		offset = next
+		start := offset
+		end, err := protocol.DecodeComponentPayload(payload, offset, id)
+		if err != nil || end <= start || end > len(payload) {
+			return Stack{}, offset, fmt.Errorf("invalid nested component %d", id)
+		}
+		offset = end
+		if id == ComponentContainer {
+			if _, ok := readContainerContents(payload[start:end], depth+1); !ok {
+				return Stack{}, offset, fmt.Errorf("invalid nested container")
+			}
+		}
+		if converted, ok := stack.withTypedComponent(id, payload[start:end]); ok {
+			stack = converted
+			continue
+		}
+		stack = stack.WithComponent(id, payload[start:end])
+	}
+	removed, offset, err := readVarInt(payload, offset)
+	if err != nil {
+		return Stack{}, offset, err
+	}
+	// 本服务器从不写出移除列表；出现时拒绝而不是忽略（否则组件语义会悄悄改变）。
+	if removed != 0 {
+		return Stack{}, offset, fmt.Errorf("unsupported nested removed components")
+	}
+	return stack, offset, nil
 }
 
 // skipFilterableComponent 跳过一个 Filterable<Component>（网络 NBT）。

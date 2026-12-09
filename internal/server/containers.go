@@ -7,8 +7,10 @@ package server
 import (
 	"log/slog"
 	"math"
+	"strings"
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -44,6 +46,9 @@ type containerDef struct {
 	IsHopper bool
 	// IsBrewing 标记酿造台（槽位由 brewingState 权威持有，参与酿造 Tick）。
 	IsBrewing bool
+	// IsShulkerBox 标记潜影盒：内容不散落到世界，破坏时随掉落物品的
+	// minecraft:container 组件转移（见 block_drops.go 的 dropBlockItem）。
+	IsShulkerBox bool
 }
 
 // containerKey 是容器在某个维度中的方块坐标。
@@ -154,7 +159,10 @@ func (s *Server) resolveContainerDefs() {
 		"minecraft:brown_shulker_box", "minecraft:green_shulker_box", "minecraft:red_shulker_box",
 		"minecraft:black_shulker_box",
 	} {
-		add(name, "minecraft:shulker_box", "minecraft:shulker_box", "Shulker Box", 27)
+		add(name, "minecraft:shulker_box", "minecraft:shulker_box", "Shulker Box", shulkerBoxSlots)
+		if def, ok := defs[name]; ok {
+			def.IsShulkerBox = true
+		}
 	}
 	s.containerDefs = defs
 }
@@ -479,7 +487,88 @@ func (s *Server) destroyContainer(dim world.Dimension, breaker *session, x, y, z
 		}
 		s.broadcastContainerAction(container, false, nil)
 	}
-	s.dropContainerContents(dim, x, y, z, def)
+	if !def.IsShulkerBox {
+		s.dropContainerContents(dim, x, y, z, def)
+		return
+	}
+	// 潜影盒：内容不散落到世界，而是留到掉落物生成时写进物品的
+	// minecraft:container 组件（原版 loot_table/blocks/shulker_box 的
+	// copy_components：方块实体内容 → 掉落物品组件）。
+	//
+	// 不产生掉落的破坏路径（创造模式、doTileDrops 关闭）必须在这些直接丢弃内容，
+	// 否则带内容的方块实体会残留在空气位置，同坐标重新放置容器时变成幽灵物品。
+	// 这里的判定与 mining.go 的掉落门控一致（潜影盒 requires=false，因此
+	// miningHasCorrectToolForDrops 恒为 true）。
+	if !s.rules.doTileDrops.Load() || (breaker != nil && breaker.gameModeID() == uint8(config.GameModeCreative)) {
+		if w := s.worldFor(dim); w != nil {
+			if err := w.RemoveBlockEntity(x, y, z); err != nil {
+				slog.Error("清除潜影盒内容失败", "x", x, "y", y, "z", z, "error", err)
+			}
+		}
+	}
+}
+
+// shulkerBoxSlots 是潜影盒的槽位数（原版 ShulkerBoxBlockEntity.CONTAINER_SIZE）。
+const shulkerBoxSlots = 27
+
+// isShulkerBoxBlockName 报告方块名是否为潜影盒（无色或 16 色）。
+func isShulkerBoxBlockName(name string) bool {
+	return name == "minecraft:shulker_box" || strings.HasSuffix(name, "_shulker_box")
+}
+
+// shulkerBoxBlockEntityType 返回潜影盒方块实体类型 ID。
+func shulkerBoxBlockEntityType() (int32, bool) {
+	return registry.StaticEntryID("minecraft:block_entity_type", "minecraft:shulker_box")
+}
+
+// takeShulkerBoxContents 取出潜影盒方块实体的 27 槽内容并清空方块实体。
+// 非潜影盒方块返回 (nil, false)；潜影盒返回 27 个槽位（空槽为空堆栈），
+// 调用方据此判断是否写 container 组件（空盒不写）。
+func (s *Server) takeShulkerBoxContents(dim world.Dimension, state uint16, x, y, z int) ([]item.Stack, bool) {
+	name, ok := s.blockNameOf(state)
+	if !ok || !isShulkerBoxBlockName(name) {
+		return nil, false
+	}
+	slots := make([]item.Stack, shulkerBoxSlots)
+	w := s.worldFor(dim)
+	if w == nil {
+		return slots, true
+	}
+	if entity, err := w.BlockEntityAt(x, y, z); err == nil {
+		for i := 0; i < len(slots) && i < len(entity.Items); i++ {
+			if !entity.Items[i].IsEmpty() {
+				slots[i] = stackFromContainer(entity.Items[i])
+			}
+		}
+	}
+	if err := w.RemoveBlockEntity(x, y, z); err != nil {
+		slog.Error("清除潜影盒方块实体失败", "x", x, "y", y, "z", z, "error", err)
+	}
+	return slots, true
+}
+
+// restoreShulkerBoxContents 在放置潜影盒后把物品的 container 组件恢复为方块实体
+// 内容（原版：潜影盒放置时内容跟随物品进入方块）。空盒/无组件时写入全空内容，
+// 由 world.BlockEntity.Empty 语义清掉同坐标的残留方块实体（不留幽灵内容）。
+func (s *Server) restoreShulkerBoxContents(w *world.World, dim world.Dimension, x, y, z int, stack item.Stack) {
+	if w == nil || stack.IsEmpty() {
+		return
+	}
+	slots, ok := stack.ContainerContents()
+	if !ok {
+		return // 负载损坏：不覆盖，避免把内容静默丢弃
+	}
+	typeID, ok := shulkerBoxBlockEntityType()
+	if !ok {
+		return
+	}
+	items := make([]world.ContainerItem, shulkerBoxSlots)
+	for i := 0; i < len(items) && i < len(slots); i++ {
+		items[i] = containerItemFromStack(slots[i])
+	}
+	if err := w.SetBlockEntity(x, y, z, world.BlockEntity{TypeID: typeID, Items: items}); err != nil {
+		slog.Error("恢复潜影盒内容失败", "dimension", dim, "x", x, "y", y, "z", z, "error", err)
+	}
 }
 
 // broadcastContainerAction 向附近玩家广播箱子开合动画（Block Action）。

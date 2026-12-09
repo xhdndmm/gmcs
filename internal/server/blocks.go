@@ -750,6 +750,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		// 装饰罐：把物品的 pot_decorations 组件写进方块实体。
 		s.saveDecoratedPot(w, dim, placeX, placeY, placeZ, stack)
 	}
+	if isShulkerBoxBlockName(name) {
+		// 潜影盒：把物品的 container 组件恢复为方块实体内容。
+		s.restoreShulkerBoxContents(w, dim, placeX, placeY, placeZ, stack)
+	}
 	if fallingBlockNames[name] {
 		s.tryStartFallingAt(w, dim, placeX, placeY, placeZ)
 	}

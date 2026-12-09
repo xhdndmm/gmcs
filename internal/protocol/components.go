@@ -184,6 +184,16 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 	return offset, errUnsupportedComponents
 }
 
+// DecodeComponentPayload 解析一个组件负载并返回结束偏移（负载不含组件 ID）。
+//
+// 组件负载没有长度前缀，解析位置只能由本包按组件 ID 的规则决定；因此需要
+// 解析嵌套 ItemStack（minecraft:container 组件）的其他包必须复用这里，不得
+// 复制一份组件长度表。行为与内部 decodeComponentPayload 完全一致：不支持的
+// 组件返回错误，调用方不得把错误当成空组件。
+func DecodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
+	return decodeComponentPayload(packet, offset, id)
+}
+
 // skipItemStackPayload 解析一个 ItemStack 网络结构（不含外层 Slot 的 count
 // 之外的额外包装），用于 container 组件中的嵌套物品栈。这里的结构是：
 // count、itemId、added components、removed component IDs。

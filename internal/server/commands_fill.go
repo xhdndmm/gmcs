@@ -122,6 +122,7 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 				}
 				if mode == "destroy" && old != world.AirBlock && s.rules.doTileDrops.Load() {
 					// destroy 模式等同破坏：容器内容物也要掉落到世界。
+					var shulkerDef *containerDef
 					if def, _, ok := s.containerForState(old); ok {
 						switch {
 						case def.IsFurnace:
@@ -130,13 +131,24 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 							s.destroyHopper(dim, player, x, y, z, def)
 						case def.IsBrewing:
 							s.destroyBrewing(dim, player, x, y, z, def)
+						case def.IsShulkerBox:
+							// 潜影盒：内容写进掉落物品的 container 组件（与玩家破坏一致），
+							// 不散落到世界。
+							shulkerDef = def
 						default:
 							s.destroyContainer(dim, player, x, y, z, def)
 						}
 					}
-					for _, drop := range s.blockDrops(old, held) {
-						if stack, dropErr := item.FromName(drop.Item, drop.Count); dropErr == nil {
-							s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, 0.2, 0, itemPickupDelayPlayer)
+					if shulkerDef != nil {
+						// 先读方块实体生成带内容的掉落，再关闭窗口（destroyContainer
+						// 会按破坏者模式清理已取走内容的方块实体）。
+						s.dropBlockItem(dim, old, x, y, z, held)
+						s.destroyContainer(dim, player, x, y, z, shulkerDef)
+					} else {
+						for _, drop := range s.blockDrops(old, held) {
+							if stack, dropErr := item.FromName(drop.Item, drop.Count); dropErr == nil {
+								s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, 0.2, 0, itemPickupDelayPlayer)
+							}
 						}
 					}
 				}

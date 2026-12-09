@@ -600,7 +600,12 @@ func (s *Server) blockDrop(state uint16) (string, int32) {
 
 // dropBlockItem 在方块中心生成挖掘掉落物（仅生存模式调用）。
 // 掉落物带原版风格的小幅随机水平速度与 0.2 的向上速度。
+//
+// 潜影盒例外：内容不散落，而是写进掉落物品的 minecraft:container 组件
+// （原版 loot_table/blocks/shulker_box 的 copy_components）；空盒不写组件。
+// 方块实体在掉落物生成前取走并清空，因此无掉落的破坏路径也不会留下内容。
 func (s *Server) dropBlockItem(dim world.Dimension, state uint16, x, y, z int, held item.Stack) {
+	contents, shulkerBox := s.takeShulkerBoxContents(dim, state, x, y, z)
 	if !s.rules.doTileDrops.Load() {
 		return
 	}
@@ -612,6 +617,9 @@ func (s *Server) dropBlockItem(dim world.Dimension, state uint16, x, y, z int, h
 		if err != nil {
 			slog.Warn("无法生成方块掉落物", "item", spec.Item, "error", err)
 			continue
+		}
+		if shulkerBox {
+			stack = stack.WithContainerContents(contents)
 		}
 		vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
 		vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
