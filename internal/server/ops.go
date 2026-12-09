@@ -82,6 +82,41 @@ func (s *Server) saveOps() error {
 	return writeAtomicFile(s.opsPath(), raw, 0o644)
 }
 
+// setOpLevel 替换同名项并写入 ops.json；调用方应持有 opsCommandMu。
+func (s *Server) setOpLevel(name string, level int) error {
+	s.opsMu.Lock()
+	filtered := make(config.StringList, 0, len(s.config.Ops)+1)
+	for _, entry := range s.config.Ops {
+		entryName, _ := splitOpEntry(entry)
+		if entryName == "" || !strings.EqualFold(entryName, name) {
+			filtered = append(filtered, entry)
+		}
+	}
+	if level == 4 {
+		filtered = append(filtered, name)
+	} else {
+		filtered = append(filtered, name+":"+strconv.Itoa(level))
+	}
+	s.config.Ops = filtered
+	s.opsMu.Unlock()
+	return s.saveOps()
+}
+
+// removeOpLevel 移除同名项并写入 ops.json；调用方应持有 opsCommandMu。
+func (s *Server) removeOpLevel(name string) error {
+	s.opsMu.Lock()
+	filtered := make(config.StringList, 0, len(s.config.Ops))
+	for _, entry := range s.config.Ops {
+		entryName, _ := splitOpEntry(entry)
+		if entryName == "" || !strings.EqualFold(entryName, name) {
+			filtered = append(filtered, entry)
+		}
+	}
+	s.config.Ops = filtered
+	s.opsMu.Unlock()
+	return s.saveOps()
+}
+
 // handleOpCommand 实现 /op <玩家> [等级] 与 /deop <玩家>。
 func (s *Server) handleOpCommand(player *session, action, argument string) {
 	s.opsCommandMu.Lock()
@@ -105,24 +140,13 @@ func (s *Server) handleOpCommand(player *session, action, argument string) {
 		}
 		level = parsed
 	}
-	s.opsMu.Lock()
-	filtered := make(config.StringList, 0, len(s.config.Ops))
-	for _, entry := range s.config.Ops {
-		entryName, _ := splitOpEntry(entry)
-		if entryName == "" || !strings.EqualFold(entryName, name) {
-			filtered = append(filtered, entry)
-		}
-	}
+	var err error
 	if strings.EqualFold(action, "op") {
-		if level == 4 {
-			filtered = append(filtered, name)
-		} else {
-			filtered = append(filtered, name+":"+strconv.Itoa(level))
-		}
+		err = s.setOpLevel(name, level)
+	} else {
+		err = s.removeOpLevel(name)
 	}
-	s.config.Ops = filtered
-	s.opsMu.Unlock()
-	if err := s.saveOps(); err != nil {
+	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("管理员名单已修改，但保存失败：" + err.Error()))
 		return
 	}

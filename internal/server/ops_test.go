@@ -40,3 +40,19 @@ func TestOpCommandAndPersistence(t *testing.T) {
 		t.Fatalf("deop not persisted: opLevel(Bob) = %d", got)
 	}
 }
+
+func TestConsoleOpDeopRecovery(t *testing.T) {
+	instance, _, _ := newBossBarCommandTest(t)
+	if output, stop := instance.ExecuteConsoleCommand("op ConsoleAdmin 3"); stop || output == "" {
+		t.Fatalf("console op output=%q stop=%v", output, stop)
+	}
+	if got := instance.opLevel("ConsoleAdmin"); got != 3 {
+		t.Fatalf("console opLevel = %d, want 3", got)
+	}
+	if output, stop := instance.ExecuteConsoleCommand("deop ConsoleAdmin"); stop || output == "" {
+		t.Fatalf("console deop output=%q stop=%v", output, stop)
+	}
+	if got := instance.opLevel("ConsoleAdmin"); got != 0 {
+		t.Fatalf("console deopLevel = %d, want 0", got)
+	}
+}

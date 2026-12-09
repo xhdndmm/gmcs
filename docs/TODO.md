@@ -286,6 +286,8 @@
 - `/effect give` 增加可选 `隐藏粒子` 参数与 `infinite` 时长（-1），
   设置 visible flag（图标仍显示）；`TestEffectCommand` 覆盖无限时长与隐藏粒子。
 - `/kick` 增加可选 `原因`，写入断开提示与广播；目标选择器仍可用。
+- 控制台新增 `op <玩家> [等级]`/`deop <玩家>`，用于恢复被误删的
+  `ops.json` 管理员（`TestConsoleOpDeopRecovery`）。
 - Review 收口：`/stop` 现在取消并等待全部后台循环后才 `closeWorlds`；
   管理名单损坏时启动 fail-fast；白名单/封禁/管理员/玩家数据写入使用
   fsync+rename；`/save-on` 独立权限节点；`/kick`/`/ban` 命令树可执行；
