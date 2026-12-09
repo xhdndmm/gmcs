@@ -22,6 +22,8 @@ import (
 //     刷怪笼/试炼刷怪笼/宝库/霜冰/紫水晶母岩/强化深板岩无论附魔如何都不掉落；
 //   - 时运：矿石按 ore_drops（随机倍数）、红石/西瓜按 uniform_bonus_count、
 //     砂砾的燧石概率按 table_bonus、树叶的树苗/木棍概率按 table_bonus；
+//   - 雪层（minecraft:snow，layers 1–8）无精准采集时每层掉 1 个雪球（时运不影响）；
+//     雪块固定 4 个雪球；
 //   - 剪刀采集树叶掉落树叶本身；
 //   - 作物按方块状态 age 判定成熟度（小麦/甜菜根/胡萝卜/马铃薯/下界疣），
 //     时运按原版 apply_bonus（binomial_with_bonus_count / uniform_bonus_count）；
@@ -552,6 +554,15 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 	// 雪块：4 个雪球（时运不影响）。
 	if name == "minecraft:snow_block" {
 		return []blockDropSpec{{Item: "minecraft:snowball", Count: 4}}
+	}
+
+	// 雪层：无精准采集时按层数掉 1 个/层的雪球（时运不影响）；精准采集
+	// 在上方分支已经掉落雪层方块本身。破坏与融化（SnowLayerBlock.randomTick
+	// 的 dropResources）都走本表，因此两条路径的掉落一致。
+	if name == "minecraft:snow" && !silk {
+		if layers, ok := snowLayerCount(state); ok {
+			return []blockDropSpec{{Item: "minecraft:snowball", Count: int32(layers)}}
+		}
 	}
 
 	// 矿石：ore_drops（base 1）。
