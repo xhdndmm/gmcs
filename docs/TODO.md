@@ -287,8 +287,8 @@
   复用 `soundSourceByName` 与 `parseCommandPositionFrom`，新增
   `TestPlaySoundSourcePosition`。`min_volume` 因 1.21.11 Sound Effect 包没有该字段
   只解析校验，不声称线上对齐。
-- 新增 `/particle` 的无参数粒子子集（58 种，ID 来自 1.21.11
-  `reports/registries.json`），新增 `EncodeLevelParticles`（0x2E，字段顺序按
+- 新增 `/particle` 的无参数粒子子集（58 种，ID 由 `tools/genregistries`
+  生成的 `minecraft:particle_type` 静态表提供），新增 `EncodeLevelParticles`（0x2E，字段顺序按
   官方 `ClientboundLevelParticlesPacket`）；支持坐标/`~`/`^`、delta、speed、
   count、force/normal、viewers；block/dust/item 等带数据粒子明确拒绝。
   测试 `TestEncodeLevelParticles`/`TestParticleCommandPacket`/

@@ -14,6 +14,7 @@ import (
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -157,6 +158,8 @@ func TestShowDeathMessagesSuppressesChat(t *testing.T) {
 	if !instance.damagePlayer(player, maxPlayerHealth, "test", 0, instance.mobAttackDamageTypeID, nil) {
 		t.Fatal("lethal damage was not applied")
 	}
+	// showDeathMessages 只抑制聊天广播，死亡界面包仍必须发给死者。
+	expectPlayPacket(t, conn, protocol.PlayPacketIDPlayerCombatKill)
 	if bytes.Contains(buf.Bytes(), []byte("was slain")) {
 		t.Fatalf("showDeathMessages=false broadcast death chat: %q", buf.Bytes())
 	}

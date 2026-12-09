@@ -48,6 +48,7 @@ type bossBarView struct {
 	// titleKey 用于实体血条的 translate 组件。
 	titleNBT []byte
 	// players 非 nil 时仅对这些玩家 UUID 显示；nil 表示所有玩家。
+	// 快照发布后该 map 只读；命令层更新时必须整体替换，不能原地修改。
 	players map[[16]byte]string
 	allDims bool
 	color   int32
