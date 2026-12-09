@@ -1085,6 +1085,57 @@ func mobTameFoodTag(kind mobKind) string {
 	}
 }
 
+// catGiftEntry 是 gameplay/cat_morning_gift 战利品表的一条条目。
+type catGiftEntry struct {
+	item   string
+	weight int
+}
+
+// catGiftTable 是已驯服猫的早晨礼物表（原版 gameplay/cat_morning_gift：
+// 单次抽取 1 条，总权重 44）。权重按原版战利品表；离线环境无法核对
+// 上游数据，若与某版本的战利品表有差异，应以此表为唯一修改点。
+var catGiftTable = [...]catGiftEntry{
+	{item: "minecraft:rabbit_hide", weight: 10},
+	{item: "minecraft:rabbit_foot", weight: 2},
+	{item: "minecraft:chicken", weight: 10},
+	{item: "minecraft:phantom_membrane", weight: 2},
+	{item: "minecraft:string", weight: 10},
+	{item: "minecraft:rotten_flesh", weight: 10},
+}
+
+// catGiftTableTotalWeight 是 catGiftTable 的权重总和。
+func catGiftTableTotalWeight() int {
+	total := 0
+	for _, entry := range catGiftTable {
+		total += entry.weight
+	}
+	return total
+}
+
+// catGiftItem 按权重掷一次猫礼物条目。
+func (s *Server) catGiftItem() string {
+	roll := s.nextInt(catGiftTableTotalWeight())
+	for _, entry := range catGiftTable {
+		if roll < entry.weight {
+			return entry.item
+		}
+		roll -= entry.weight
+	}
+	return catGiftTable[0].item
+}
+
+// catGiftReady 报告猫本 tick 是否可以送出礼物：已驯服、成年、未坐下，
+// 且主人（owner 为 nil 表示主人不在线/不在附近）在 mobCatGiftOwnerRange
+// 格内。原版 CatRelaxOnOwnerGoal 要求猫在睡着的玩家床边，这里用水平
+// 距离近似。
+func catGiftReady(m *mob, owner *session) bool {
+	if m.Kind != mobCat || !m.Tamed || m.Baby || m.Sitting || owner == nil {
+		return false
+	}
+	ownerX, _, ownerZ, _, _ := owner.playerPosition()
+	return math.Hypot(ownerX-m.X, ownerZ-m.Z) <= mobCatGiftOwnerRange
+}
+
 // pigSaddleMetadata 返回猪鞍的 Set Entity Data 包（Saddle 为 VarInt 0/1）。
 func pigSaddleMetadata(id int32, saddled bool) []byte {
 	value := int32(0)

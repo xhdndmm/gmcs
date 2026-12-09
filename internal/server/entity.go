@@ -166,6 +166,15 @@ const (
 	// nextInt(2400) + 3600 tick，即 180–300 秒）。
 	mobZombieVillagerCureMinTicks  = 3600
 	mobZombieVillagerCureSpanTicks = 2400
+	// mobCatGiftIntervalTicks 是已驯服猫两次礼物之间的累计 tick（一个
+	// 游戏日 = 24000 tick）。原版没有固定倒计时：CatRelaxOnOwnerGoal 在
+	// 玩家睡醒（早晨）时让猫掉落 gameplay/cat_morning_gift 战利品；这里用
+	// 固定间隔近似“每早一次”。
+	mobCatGiftIntervalTicks = 24000
+	// mobCatGiftOwnerRange 是允许猫送礼的主人最大水平距离（格）。原版
+	// CatRelaxOnOwnerGoal 要求猫在睡着的玩家床边（数格内）；这里按宠物
+	// 跟随范围放宽到 16 格，属近似值。
+	mobCatGiftOwnerRange = 16
 )
 
 // playerEntityInteractionRange 返回当前玩家的实体交互距离。原版基础值为
@@ -820,6 +829,10 @@ type mob struct {
 	// CureTicks 是僵尸村民用金苹果开始治愈后的剩余转化 tick（原版
 	// ZombieVillager.villagerConversionTime，3600–5999）；0 表示未在治愈。
 	CureTicks int
+	// CatGiftTicks 是已驯服猫距下一次送礼累计的 tick：每 tick 自增，达到
+	// mobCatGiftIntervalTicks 后若主人在附近就送出礼物并清零。不持久化，
+	// 生物重新载入后从 0 重新计时。
+	CatGiftTicks int
 	// Size 是岩浆怪/史莱姆体型（原版 Slime.getSize）；其他生物为 0。
 	// Split 防止死亡动画期间重复分裂。
 	Size  int
@@ -1036,6 +1049,13 @@ type mobSplit struct {
 	kind    mobKind
 	x, y, z float64
 	size    int
+}
+
+// pendingCatGift 是一次猫礼物（entityMu 解锁后调用 spawnItem，避免在
+// 实体锁内重入 entityMu）。
+type pendingCatGift struct {
+	dim     world.Dimension
+	x, y, z float64
 }
 
 // pendingSnifferDig 是一次嗅探兽挖掘的待生成掉落物（entityMu 解锁后
@@ -1590,14 +1610,15 @@ func (s *Server) tickMobs(players []*session) {
 	splits := scratch.splits[:0]
 	equipmentDrops := scratch.equipmentDrops[:0]
 	riderDismounts := scratch.riderDismounts[:0]
-	// 嗅探兽挖掘掉落需要 spawnItem（会再次加 entityMu），因此锁内只排队，
-	// 解锁后结算；没有嗅探兽挖掘的帧不分配切片。
+	// 嗅探兽挖掘掉落与猫礼物都需要 spawnItem（会再次加 entityMu），因此
+	// 锁内只排队，解锁后结算；这些事件很少发生，没有事件的帧不分配切片。
 	var snifferDigs []pendingSnifferDig
 	// 治愈到期的僵尸村民同样要在锁外生成村民（addMob 需要再次加 entityMu）；
 	// 没有到期治愈的帧不分配切片。
 	var cures []pendingZombieVillagerCure
 	// 雪傀儡雪迹同理：锁内只记录位置，解锁后再写方块并广播。
 	var snowTrails []pendingSnowTrail
+	var catGifts []pendingCatGift
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -2022,6 +2043,18 @@ func (s *Server) tickMobs(players []*session) {
 			if m.EggTicks <= 0 {
 				m.EggTicks = mobChickenEggMinTicks + s.nextInt(mobChickenEggMaxTicks-mobChickenEggMinTicks+1)
 				eggs = append(eggs, pendingEgg{dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
+			}
+		}
+		// 已驯服猫的礼物：累计到一个游戏日后，若主人在附近就在猫脚下
+		// 生成 gameplay/cat_morning_gift 战利品。主人不在附近时计时停在
+		// 上限等待（礼物不会掉落在地上等人），主人回来后立即送出。
+		if m.Kind == mobCat && m.Tamed && !m.Baby {
+			if m.CatGiftTicks < mobCatGiftIntervalTicks {
+				m.CatGiftTicks++
+			}
+			if m.CatGiftTicks >= mobCatGiftIntervalTicks && catGiftReady(m, ownerPlayer) {
+				m.CatGiftTicks = 0
+				catGifts = append(catGifts, pendingCatGift{dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
 			}
 		}
 		if stats.stationary {
@@ -2756,6 +2789,9 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, trail := range snowTrails {
 		s.placeSnowTrail(trail)
+	}
+	for _, gift := range catGifts {
+		s.spawnMobLootItem(gift.dim, gift.x, gift.y, gift.z, s.catGiftItem(), 1)
 	}
 	for _, drop := range equipmentDrops {
 		for _, stack := range drop.equipment {
