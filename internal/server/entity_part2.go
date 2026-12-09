@@ -479,27 +479,6 @@ func playerLooksAtMob(player *session, m *mob) bool {
 		px, py+mobEyeHeight, pz, m.X, m.Y+mobEyeHeight, m.Z)
 }
 
-// teleportEnderman 尝试把末影人随机传送到附近的合法位置；失败时返回 nil。
-// 调用方必须持有 entityMu。
-func (s *Server) teleportEnderman(m *mob) []byte {
-	w := s.worldFor(m.Dim)
-	for attempt := 0; attempt < 16; attempt++ {
-		dx := int(s.nextRandom()%33) - 16
-		dz := int(s.nextRandom()%33) - 16
-		newX, newZ := m.X+float64(dx), m.Z+float64(dz)
-		if !s.insideBorder(newX, newZ) {
-			continue
-		}
-		groundY, ok := s.mobGroundY(w, m, int(math.Floor(newX)), int(math.Floor(newZ)), m.Y+12)
-		if !ok || math.Abs(groundY-m.Y) > 12 {
-			continue
-		}
-		m.X, m.Y, m.Z = newX, groundY, newZ
-		return protocol.EncodeEntityPositionSync(m.ID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch, true)
-	}
-	return nil
-}
-
 // trySpawnMob 在随机玩家附近尝试生成一只生物。
 // 与原版一致：敌对生物只在夜晚生成（下界与末地不区分昼夜），被动生物在
 // 白天生成且需要草方块；末地只生成末影人。无光照引擎，因此不区分亮度。
@@ -1341,6 +1320,9 @@ func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64,
 		Y:      y,
 		Z:      z,
 		Health: stats.health,
+		// 末影人受伤传送的伤害基准（见 tickEndermanTeleport）：生成时同步，
+		// 避免刚生成就被箭矢命中时报漏一次传送。
+		PrevHealth: stats.health,
 		// 方块内移动判定（甜浆果丛）以上一 tick 位置为基准，生成时先写入。
 		PrevX: x,
 		PrevZ: z,
@@ -1618,13 +1600,15 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	if kind == mobEnderman {
 		m.Angry = true
-		if !died {
-			if movePacket := s.teleportEnderman(m); movePacket != nil {
-				packets = append(packets, movePacket)
-				packets = append(packets, protocol.EncodeEntitySoundEffect(s.soundEndermanTeleport,
+		if !died && s.teleportEnderman(m) {
+			packets = append(packets,
+				protocol.EncodeEntityPositionSync(m.ID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch, true),
+				protocol.EncodeEntitySoundEffect(s.soundEndermanTeleport,
 					protocol.SoundCategoryHostile, m.ID, 1, 1, 0))
-			}
 		}
+		// 近战传送已在此结算：同步生命值基准，避免 tickMobs 的受伤传送
+		// 判定（见 tickEndermanTeleport）重复传送一次。
+		m.PrevHealth = m.Health
 	}
 	// 潜影贝受击后会尝试传送到附近的可站立位置（原版 Shulker#teleportSomewhere）；
 	// 冷却与尝试次数见 shulker.go。

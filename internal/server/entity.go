@@ -891,6 +891,11 @@ type mob struct {
 	WasInRange bool
 	// HurtCooldown 是受击无敌帧剩余 tick。
 	HurtCooldown int
+	// PrevHealth 是上一帧结算后的生命值，用于检测在 tickMobs 之外结算的
+	// 伤害（箭矢/投掷物/爆炸/环境），供末影人受伤传送判定使用
+	// （见 tickEndermanTeleport）。由 entities.json 恢复的生物为 0，
+	// 首次 tickMobs 只同步基准、不会误判受伤。
+	PrevHealth float32
 	// StuckTicks 记录被挡住而无法移动的 tick 数（触发侧移避障）。
 	StuckTicks int
 	// Path/PathStep/PathGoalX/PathGoalZ 是 A* 寻路状态：路径跟随到完成为止；
@@ -2727,6 +2732,13 @@ func (s *Server) tickMobs(players []*session) {
 			}
 		}
 
+		// 末影人传送：箭矢/投掷物在 tickMobs 之外结算伤害，因此在这里
+		// 根据生命值下降与伤害来源触发传送（见 tickEndermanTeleport）。
+		// 放在 AI 之后，保证本帧的位置同步包含传送落点。
+		if env, teleported := s.tickEndermanTeleport(m); teleported {
+			envs = append(envs, env)
+			moved = true
+		}
 		if moved || fluidMoved {
 			m.StuckTicks = 0
 		} else if attemptedMove && !stats.aquatic {
