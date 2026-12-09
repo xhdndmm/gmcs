@@ -2183,7 +2183,10 @@ vancmp 参数：
 - [x] 生物装备槽：马铠、狼铠、羊驼/商队羊驼地毯、猪鞍、快乐恶魂挽具
       （`TestMobBodyEquipmentSlot`/`TestWolfArmorBodySlot`/
       `TestLlamaCarpetBodySlot`）。
-- [ ] 繁殖/成长/求偶/幼年变体完整目标选择
+- [~] 繁殖/成长/求偶/幼年变体目标选择：成年同类求偶、600 tick 求偶、
+      6000 tick 冷却、幼年成长/喂食加速与 8 格同类成年跟随已接入
+      （`TestBreedTwoCowsSpawnsBaby`、`TestFeedBabyCowSpeedsGrowth`、
+      `TestBabyFollowsParent`）；更完整的原版目标优先级和变体筛选仍待。
 - [~] 坐骑/乘客/载具与 AI 的互斥和清理路径：死亡坐骑会在下一 Tick
       解除乘客、清零 `mountedVehicle` 并同步一次 Set Passengers；
       测试 `TestPigDeathDismountsRider`。更多载具组合与断线竞态仍待审计。
