@@ -49,6 +49,19 @@ const (
 	skeletonArrowSpeed    = 1.6
 	skeletonArrowDamage   = 2
 
+	// 旋风人：风弹射程、间隔与初速参考原版 Shoot 行为（1.21.11）。
+	// breezeShootRange 对应 ATTACK_RANGE_MAX_SQRT = 256（射程 16 格）。
+	breezeShootRange = 16.0
+	// breezeShootMinRange 是跳跃规避与风弹射击的分界距离（近似原版贴脸滑行）。
+	breezeShootMinRange = 3.0
+	// breezeShootCooldown 是两发风弹之间的间隔：原版 Shoot 行为由
+	// 15 tick 蓄力（SHOOT_INITIAL_DELAY_TICKS）+ 4 tick 恢复
+	// （SHOOT_RECOVER_DELAY_TICKS）+ 10 tick BREEZE_SHOOT_COOLDOWN 组成；
+	// gmcs 不建模蓄力动画，只保留约 30 tick 的总间隔。
+	breezeShootCooldown = 30
+	// breezeWindChargeSpeed 对应原版 Shoot 的 PROJECTILE_MOVEMENT_SCALE（格/tick）。
+	breezeWindChargeSpeed = 0.7
+
 	// 苦力怕：引信与爆炸。
 	creeperTriggerRange    = 3.0
 	creeperResetRange      = 6.0
@@ -2339,11 +2352,18 @@ func (s *Server) tickMobs(players []*session) {
 					}
 					break
 				}
-				fallthrough
+				// 视线受阻或超出召唤范围：寻路接近；唤魔者不进入旋风人分支，
+				// 避免非旋风人生物发射风弹。
+				attemptedMove = true
+				moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
 			case mobBreeze:
+				// 风弹间隔与原版 Brain 记忆一致地每 tick 递减，与是否在射程内无关。
+				if m.ShootCooldown > 0 {
+					m.ShootCooldown--
+				}
 				// 玩家贴脸时旋风人先向上跳跃拉开距离；服务端用一次位置
 				// 上移近似原版 Breeze 的跳跃，下一 tick 由重力/地面吸附回落。
-				if nearestDistance < 3 && m.LeapCooldown <= 0 {
+				if nearestDistance < breezeShootMinRange && m.LeapCooldown <= 0 {
 					m.LeapCooldown = 40
 					dx, dz := m.X-px, m.Z-pz
 					if distance := math.Hypot(dx, dz); distance > 1e-3 {
@@ -2359,23 +2379,28 @@ func (s *Server) tickMobs(players []*session) {
 					m.LeapCooldown--
 				}
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				if clear && nearestDistance >= 3 && nearestDistance <= 12 {
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
+				switch {
+				case clear && nearestDistance <= breezeShootRange:
+					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
 					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
+						m.ShootCooldown = breezeShootCooldown
 						arrows = append(arrows, pendingArrow{
 							mobID: m.ID, dim: m.Dim, player: nearest,
 							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
 							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
-							typeID: s.breezeWindChargeTypeID, speed: 0.6, name: "a wind charge",
-							noDrop: true, windCharge: true,
+							typeID: s.breezeWindChargeTypeID, speed: breezeWindChargeSpeed,
+							name: "a wind charge", noDrop: true, windCharge: true,
 						})
 					}
-					break
+				case nearestDistance < breezeShootMinRange:
+					attemptedMove = true
+					moved = s.moveMobAway(mobWorld, m, px, pz, stats.walkSpeed)
+				default:
+					// 视线受阻或超出射程：滑行接近目标；旋风人不再复用烈焰人
+					// 分支，避免发射小火球。
+					attemptedMove = true
+					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
 				}
-				fallthrough
 			case mobBlaze:
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				switch {
