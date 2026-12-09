@@ -1141,3 +1141,99 @@ func (s *Server) broadcastLightUpdatesAroundTo(players []*session, dim world.Dim
 		}
 	}
 }
+
+// 海龟蛋（minecraft:turtle_egg）踩踏破坏。
+//
+// 原版 TurtleEggBlock 在实体踩到蛋块时按概率破坏并播放蛋壳破碎音效：
+//   - stepOn（实体站在蛋块上）：nextInt(100) == 0，即每次约 1/100；
+//   - fallOn（实体落到蛋块上）：nextInt(3) == 0，即每次约 1/3。
+// 命中时移除方块并掉落 1 个海龟蛋；未命中时不改动方块、不产生掉落。
+//
+// 与 1.21.11 的已知差异（gmcs 状态模型限制）：
+//   - 掉落池固定 1 个蛋：海龟蛋的 eggs 属性（1–4）不改变掉落数量，与原版
+//     战利品表一致（rolls = 1），见 blockDrops；
+//   - 逐蛋递减未实现：注册表没有生成海龟蛋的 eggs/hatch 属性
+//     （registry.StateProps 对状态 14888–14899 返回 false），无法在不硬编码
+//     状态布局的前提下把多蛋方块改成“少一个蛋”，因此命中后整块移除；
+//   - fallOn 概率已实现但暂无生产接线：玩家落地结算在
+//     session.updateFallState、生物寻路落地在 tryMoveMob，两者不在本次
+//     改动范围内；tick 中的玩家与生物踩踏按 stepOn 概率结算。
+
+// turtleEggBlockName 是海龟蛋方块名。
+const turtleEggBlockName = "minecraft:turtle_egg"
+
+// 原版 stepOn/fallOn 的破坏概率分母（1/100、1/3）。
+const (
+	turtleEggStepChance = 100
+	turtleEggFallChance = 3
+)
+
+// turtleEggBreakSound 是原版 TurtleEggBlock 播放的蛋壳破碎音效。
+const turtleEggBreakSound = "minecraft:entity.turtle.egg_break"
+
+// turtleEggBlockAt 返回实体脚部坐标（向下取整）处的海龟蛋方块状态与坐标；
+// 脚下不是海龟蛋时 ok=false。实体站在蛋块顶面时脚部 y 落在蛋块所在格内，
+// 因此向下取整后的方块就是被踩的蛋块。
+func (s *Server) turtleEggBlockAt(w *world.World, x, y, z float64) (state uint16, bx, by, bz int, ok bool) {
+	if w == nil {
+		return 0, 0, 0, 0, false
+	}
+	bx, by, bz = int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	state = w.BlockAt(bx, by, bz)
+	name, found := s.blockNameOf(state)
+	if !found || name != turtleEggBlockName {
+		return 0, 0, 0, 0, false
+	}
+	return state, bx, by, bz, true
+}
+
+// tryTrampleTurtleEgg 结算一次实体踩踏：实体脚下是海龟蛋时按原版概率破坏，
+// fall <= 0.5 按 stepOn 概率（1/100），否则按 fallOn 概率（1/3）。
+// 返回 true 表示本次命中：方块已移除，并按掉落表生成 1 个海龟蛋
+// （受 doTileDrops 约束）。
+func (s *Server) tryTrampleTurtleEgg(dim world.Dimension, w *world.World, x, y, z, fall float64) bool {
+	state, bx, by, bz, ok := s.turtleEggBlockAt(w, x, y, z)
+	if !ok {
+		return false
+	}
+	chance := uint64(turtleEggStepChance)
+	if fall > 0.5 {
+		chance = turtleEggFallChance
+	}
+	if s.nextRandom()%chance != 0 {
+		return false
+	}
+	if !w.SetBlock(bx, by, bz, world.AirBlock) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, bx, by, bz, int32(world.AirBlock))
+	s.dropBlockItem(dim, state, bx, by, bz, item.Empty())
+	s.playTurtleEggBreakSound(dim, bx, by, bz)
+	return true
+}
+
+// playTurtleEggBreakSound 播放蛋壳破碎音效（原版音量 0.7、音高 0.9–1.1）。
+func (s *Server) playTurtleEggBreakSound(dim world.Dimension, x, y, z int) {
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", turtleEggBreakSound)
+	if !ok {
+		return
+	}
+	packet := protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
+		float64(x)+0.5, float64(y)+0.5, float64(z)+0.5,
+		0.7, float32(0.9+s.nextRandomFloat24()*0.2), 0)
+	s.writeToNearbyPlayers(packet, dim, float64(x), float64(z), nil)
+}
+
+// tickPlayerTurtleEgg 结算玩家踩踏海龟蛋（原版 TurtleEggBlock.stepOn）：
+// 玩家脚部所在方块是海龟蛋时按 1/100 概率破坏。旁观者不参与方块碰撞，
+// 死亡玩家不参与。每名玩家每 tick 一次方块查询，无分配。
+func (s *Server) tickPlayerTurtleEgg(players []*session) {
+	for _, player := range players {
+		if !player.isJoined() || player.isDead() ||
+			player.gameModeID() == uint8(config.GameModeSpectator) {
+			continue
+		}
+		x, y, z, _, _ := player.playerPosition()
+		s.tryTrampleTurtleEgg(player.dimensionID(), player.playerWorld(), x, y, z, 0)
+	}
+}

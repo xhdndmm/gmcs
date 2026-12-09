@@ -420,6 +420,12 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 	if drops, handled := s.cropDrops(name, state, fortune); handled {
 		return drops
 	}
+	// 海龟蛋：掉落池固定 1 个海龟蛋，与 eggs 属性（1–4）无关；精准采集与
+	// 时运同样只改变“是否掉落”，不改变数量。踩踏破坏（tryTrampleTurtleEgg）
+	// 与挖掘共用该规则。
+	if name == turtleEggBlockName {
+		return []blockDropSpec{{Item: name, Count: 1}}
+	}
 	// 海泡菜：掉落数量等于 pickles 属性（1–4），不受精准采集/时运影响。
 	if name == "minecraft:sea_pickle" {
 		if count, ok := registry.BlockStatePickleCount(state); ok {

@@ -1172,6 +1172,8 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	s.tickPlayerGravity(players)
 	s.tickHunger(players)
 	s.tickPlayerEnvironment(players)
+	// 踩踏海龟蛋（原版 TurtleEggBlock.stepOn）：玩家脚下是蛋块时按概率破坏。
+	s.tickPlayerTurtleEgg(players)
 	// 甜浆果丛：丛内水平移动的玩家受到 1 点伤害（原版
 	// SweetBerryBushBlock.entityInside）。
 	s.tickSweetBerryBushPlayers(players)
@@ -2587,6 +2589,11 @@ func (s *Server) tickMobs(players []*session) {
 	// 移动过的生物通知压力板（原版 Entity.checkInsideBlocks 在移动后调用）。
 	for _, inside := range insides {
 		s.entityInsideBlocks(inside.w, inside.dim, inside.box)
+	}
+	// 踩踏海龟蛋（原版 TurtleEggBlock.stepOn）：生物脚下是蛋块时按概率破坏。
+	// 必须在实体锁外结算：破坏会生成掉落物实体（spawnItem 需要 entityMu）。
+	for _, move := range moves {
+		s.tryTrampleTurtleEgg(move.dim, s.worldFor(move.dim), move.x, move.y, move.z, 0)
 	}
 	for _, prime := range priming {
 		s.broadcastPacket(protocol.EncodeEntitySoundEffect(s.soundCreeperPrime, protocol.SoundCategoryHostile, prime.mobID, 1, 1, 0))
