@@ -616,6 +616,8 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   同一区块的并发请求合并为一次编码）、区块卸载/预取/宽限策略
   （见上“区块流式加载”）、保存与卸载编码不阻塞世界锁、区域文件
   copy-on-write 增量写入 + sidecar 日志崩溃恢复与句柄缓存；
+  `players.json`/`entities.json` 同样走临时文件 fsync + rename 的原子写，
+  崩溃窗口不会留下空文件/截断文件（`TestSaveCrash*`、`TestSaveEntitiesWritesCompleteFile`）；
   会话级令牌桶限流（聊天/命令、移动、交互、容器点击、创造模式物品操作、
   Tab 补全）抵御包洪泛；区块/区域/NBT 解压与长度均有上限（防压缩炸弹与
   恶意地图）；`max_players` 满员时按原版踢出
@@ -727,7 +729,11 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   帧 P50/P95/P99、区块发送与
   帧缓存命中、区块磁盘读取/未命中/生成次数与累计耗时、预取入队/命中/取消、
   每玩家待发送区块队列、加载中/已加载区块、玩家/生物/掉落物/经验球/载具/漏斗
-  数量；供测试、压测与诊断工具读取（当前未暴露为 HTTP 端点）。
+  数量、区块流送服务端指标（`ChunkFill*` 进入世界铺满、`ChunkStreamHoles*`
+  中心变化窗口空洞、`ChunkStreamCatchUp*` 补满耗时、`ChunkStreamQueue*`
+  待发送队列）；供测试、压测与诊断工具读取，启用 `pprof_address` 时由
+  `/debug/metrics` 输出（只绑回环）。这些是服务端发送侧代理值，不是
+  客户端渲染/可交互时间；口径见 [docs/PERFORMANCE.md](PERFORMANCE.md) §3.75。
 - `cmd/gmcsload`：离线模式负载压测客户端（登录 → 配置 → 进入世界 → 持续移动），
   输出进入世界耗时、收包量、流量、包类型分布与模拟行为统计；单机 loopback
   结果见 [docs/PERFORMANCE.md](PERFORMANCE.md)。
@@ -862,7 +868,8 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 | [MIGRATION.md](MIGRATION.md) | gmcs 与原版服务器地图互迁教程 |
 | [MAP_CONVERT.md](MAP_CONVERT.md) | gmcs 与原版 Anvil 区域地图转换工具 |
 | [worldgen-features-notes.md](worldgen-features-notes.md) | 地物逐方块对拍记录 |
-| [PACKET_ORACLE.md](PACKET_ORACLE.md) | Clientbound 包覆盖清单与 oracle 运行方式 |
+| [PACKET_ORACLE.md](PACKET_ORACLE.md) | Clientbound 包覆盖清单、验证级别表与 oracle 运行方式 |
+| [SERVERBOUND_COVERAGE.md](SERVERBOUND_COVERAGE.md) | Serverbound 包解析覆盖、明确忽略项与 partial 缺口 |
 | [DOCS_CHECKLIST.md](DOCS_CHECKLIST.md) | 发布/PR 前的文档一致性检查清单 |
 | [UPGRADE.md](UPGRADE.md) | 升级 Minecraft 版本时的协议/数据/存档检查清单 |
 | [AI.md](AI.md) | 生物 AI 目标选择、寻路与验证边界 |
@@ -870,6 +877,7 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 | [STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md) | 结构覆盖矩阵 |
 | [REVIEW_2026-12-08.md](REVIEW_2026-12-08.md) | 2026-12-08 review 的发现、修复与验证记录 |
 | [REVIEW_2026-12-09.md](REVIEW_2026-12-09.md) | 2026-12-09 review：实体跟踪性能、MobCategory 与反弃用修复 |
+| [REVIEW_2026-12-10.md](REVIEW_2026-12-10.md) | 2026-12-10 review：协议审计、崩溃/IO 恢复与区块流送指标 |
 
 ## 许可证
 [MIT License](../LICENSE)

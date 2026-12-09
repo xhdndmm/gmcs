@@ -48,3 +48,7 @@ logs/
 # 官方混淆映射（Mojang 许可禁止再分发，只用于本地反编译核对）
 /server.txt
 /tools/mappings/
+
+# Python helper caches
+__pycache__/
+*.pyc

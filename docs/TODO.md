@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-09（HEAD 0112339 + 本地 review 修复）
+> 最后整理：2026-12-10（HEAD 929f314 + 本轮 5 个 TODO：协议审计、崩溃/IO 恢复、区块流送指标）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -18,6 +18,49 @@
 见本文“待完成”与“已知限制”。
 
 ## 已完成
+
+### 1.20 协议审计、存储故障恢复与区块流送指标（2026-12-10）
+
+- **clientbound 审计 + 布局测试**：新增 `internal/protocol/packet_audit_test.go`
+  （116 个 `Encode*` 全覆盖；`go/ast` 双向校验、`sample()` 校验实际包 ID）与
+  `packet_layout_test.go`（55 个逐字段布局测试）。`docs/PACKET_ORACLE.md`
+  新增 116 行验证级别表：oracle 23 / layout 93 / server 0 / none 0。
+  本机无 1.21.11 客户端 jar，oracle 用例本轮未运行（测试会 Skip），
+  不得据此声称与官方解码器逐包对拍。
+- **serverbound 审计 + 解析校验收紧**：新增
+  `internal/protocol/serverbound_audit_test.go`（43 行清单，`go/ast` 校验
+  常量/ID/分发/ignored 原因/测试依据）、`serverbound_layout_test.go`
+  （12 个解析测试）与 `internal/server/session_serverbound_test.go`
+  （忽略包/未知 ID/畸形包后会话仍存活）。补齐
+  `ParseContainerButtonClick`/`ParsePlaceRecipe`/`ParseRecipeBookChangeSettings`/
+  `ParseRecipeBookSeenRecipe` 的包 ID 校验，以及 `ParseRenameItem`/
+  `ParseConfirmTeleportation`/`ParseSelectTrade`/`ParseContainerClose`/
+  `ParseMoveVehicle`/`ParsePaddleBoat` 的尾部字节校验与 `ParseSwingArm`
+  的 hand 枚举校验。新增 `docs/SERVERBOUND_COVERAGE.md`。
+- **崩溃重启数据安全**：新增 `internal/world/region_recovery_test.go`
+  （无日志/部分应用/清零/截断/`*.journal.tmp`/损坏日志/连续提交 6 类窗口）、
+  `internal/server/save_crash_test.go`（players/entities 临时文件残留、
+  损坏文件报错、保存后快照重开、实体存档原子性）、
+  `internal/world/vanilla/structure_store_crash_test.go`。修复
+  `saveEntities` 用无 fsync 的 `os.WriteFile + Rename`，改走 `writeAtomicFile`。
+- **IO 故障错误处理与可恢复性**：新增
+  `internal/world/region_io_failure_test.go`（目录不可用、区域文件只读、
+  journal 路径被占用、255 扇区超限、zlib 损坏）与
+  `internal/server/save_io_failure_test.go`（save-all 失败保留内存 dirty、
+  tick 继续、恢复后仍能保存；players/entities 失败保留旧文件与内存；
+  `writeAtomicFile` 失败保留旧内容）。产品代码无改动：审计确认
+  `Flush`/`unloadChunks`/`saveRegion`/`saveAllWorlds` 已返回错误并保留
+  dirty/journal。
+- **区块流送服务端指标**：`MetricsSnapshot` 新增 `ChunkFill*`（进入世界 →
+  中心窗口铺满）、`ChunkStreamHoles*`（中心变化时窗口空洞）、
+  `ChunkStreamCatchUp*`（中心变化 → 窗口补满）、`ChunkStreamQueue*`；
+  `/debug/metrics` 直接输出。埋点只在中心变化与每区块首次标记发送时做
+  O(1) 计数（无新锁、无每区块分配）。测试
+  `TestChunkStreamWindowHoles/FillSample/StaleGeneration/SessionsIndependent`
+  与 `TestChunkStreamMetricsEndToEnd`；口径见 PERFORMANCE §3.75。
+- 验证：`go build ./...`、`go vet ./...`、`internal/protocol` 整包、上述
+  定向测试、`test-groups.py --verify`、文档链接与 gofmt 检查均通过。
+  按要求未运行全量测试；真实客户端视觉与 `-race` 仍由 CI/外部验证。
 
 ### 1.1 可玩性基线
 
@@ -1957,13 +2000,21 @@ vancmp 参数：
 
 - [!] 固定测试矩阵：`view_distance=2/6/10/16`，出生、直走、斜走、高速飞行、
       掉线重连、跨维度、死亡重生（需要可运行客户端）
-- [ ] 记录首次进入世界的 7×7 中心区块铺满时间
-- [ ] 记录连续移动时前方区块追平时间与最大空洞数
+- [~] 记录首次进入世界的 7×7 中心区块铺满时间：服务器侧指标已就绪
+      （`ChunkFillSamples/LastNanos/MaxNanos`），可在 `gmcsload`/真实客户端
+      登录后从 `/debug/metrics` 采样；本机尚未记录代表性数值
+- [~] 记录连续移动时前方区块追平时间与最大空洞数：服务器侧指标已就绪
+      （`ChunkStreamHoles*`、`ChunkStreamCatchUp*`），数值记录仍待
 - [ ] 验证区块边界处方块、光照、实体不闪烁、不重复、不丢失
 - [ ] 验证传送/重生/维度切换后旧区块卸载与新中心区块重发
 - [ ] 验证预取队列积压时的降级策略（降低发送速率而不是阻塞 tick）
 - [x] 验证客户端 Chunk Batch Received 慢时不会无限堆积帧缓存（服务端按回报速率节流 + 有界帧缓存测试）
-- [ ] 把上述观测做成脚本或服务器侧指标，减少对人工截图依赖
+- [x] 把上述观测做成脚本或服务器侧指标，减少对人工截图依赖（2026-12-10）：
+      `MetricsSnapshot` 新增 `ChunkFill*`、`ChunkStreamHoles*`、
+      `ChunkStreamCatchUp*`、`ChunkStreamQueue*`，`/debug/metrics` 输出；
+      测试 `TestChunkStreamWindow*`、`TestChunkStreamMetricsEndToEnd`；
+      说明见 `docs/PERFORMANCE.md` §3.75。仍是服务端发送侧代理指标，
+      不代表客户端渲染/可交互时间。
 
 **验收**：`view_distance=10` 下沿直线移动 512 格无可见空洞；断线重连不出现
 永久空洞；区块队列与内存不持续增长。
@@ -1978,9 +2029,20 @@ vancmp 参数：
 - [~] 自动保存与手动 `/save-all` 并发时的一致性：新增
       `TestSaveAllWorldsConcurrent`（8 个并发保存 + 20 帧 tick）；
       各子系统锁与原子写路径已覆盖，race 检测依赖 Linux CI。
-- [ ] 强杀进程后重启：region sidecar、players.json、entities.json、
-      structures 数据不损坏
-- [ ] 磁盘满/只读/压缩失败时的错误处理与可恢复性
+- [x] 强杀进程后重启：region sidecar、players.json、entities.json、
+      structures 数据不损坏（2026-12-10）：6 类 region journal 崩溃窗口、
+      players/entities 临时文件残留与损坏文件、结构起点 store temp/损坏回退、
+      保存后快照重开端到端；`TestRegionRecovery*`、`TestSaveCrash*`、
+      `TestStructureStartStore*`。修复 `saveEntities` 未 fsync 的原子写缺陷
+      （改用 `writeAtomicFile`）。崩溃现场用文件系统状态模拟，未在 Linux
+      实机做 2 小时 soak。
+- [x] 磁盘满/只读/压缩失败时的错误处理与可恢复性（2026-12-10）：
+      `TestRegionIO*` 覆盖目录不可用、区域文件只读（journal 已落盘 → 恢复可写
+      后重放）、journal 路径被占用、255 扇区超限、zlib 损坏；
+      `TestSaveAllWorlds*`/`TestSavePlayerAndEntityFilesFailure*`/
+      `TestAtomicFileFailure*` 验证 save-all 失败保留内存 dirty、tick 继续、
+      旧文件完整、恢复后可保存。未直接注入 ENOSPC（用超限负载/只读作为等价
+      故障）；Windows 上目录只读用例会 Skip，Linux CI 非 root 会实际执行。
 - [~] 登录/配置阶段超时、半包、恶意压缩比与超大包的上限：协议层已覆盖
       超长帧、截断帧、声明长度不匹配、压缩炸弹与发送侧超大包
       （`TestReadPacketRejectsTruncatedFrame`、`...DecompressionBomb`、
@@ -2247,8 +2309,12 @@ vancmp 参数：
 
 - [~] Play/Configuration 剩余数据包接入 `packetoracle` 与
       `internal/protocol/oracle`
-- [ ] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试
-- [ ] 列出所有“已接收但未完整解析”的 serverbound 包
+- [x] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试（2026-12-10）：
+      116 个编码函数已全部登记（oracle 23 / layout 93 / server 0 / none 0），
+      见 `docs/PACKET_ORACLE.md`；本机无客户端 jar，oracle 未运行
+- [x] 列出所有“已接收但未完整解析”的 serverbound 包（2026-12-10）：
+      43 行覆盖表与 partial/ignored 原因见 `docs/SERVERBOUND_COVERAGE.md`；
+      补齐 4 个包 ID 校验、6 个尾部字节校验与 SwingArm hand 校验
 - [x] 区块批处理按客户端回报速率限流（`Chunk Batch Received` → 50ms 窗口预算）
 - [~] 命令 Brigadier 语法（本批已补：引号/反斜杠转义；`@p/@a/@r/@s` 与
       `@e` 的 `distance/limit/sort/type/name` 过滤；`~`/`^` 坐标；`/execute`
@@ -2553,8 +2619,11 @@ vancmp 参数：
 
 #### 2.2.5 协议、命令、网络与代码标记
 
-- [ ] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试。
-- [ ] 列出所有“已接收但未完整解析”的 serverbound 包。
+- [x] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试（2026-12-10）：
+      116 个编码函数全部有字节级布局测试或 oracle 覆盖，见
+      `docs/PACKET_ORACLE.md` 的验证级别表；oracle 本轮未运行（本机无 jar）。
+- [x] 列出所有“已接收但未完整解析”的 serverbound 包（2026-12-10）：
+      见 `docs/SERVERBOUND_COVERAGE.md`；ignored/partial 行均写明原因与缺口。
 - [x] `/execute if|unless block|blocks|entity|items|score|data|dimension|loaded|biome`
       条件已接入；`data` 支持
       `entity <目标> <路径>` 与 `block <x> <y> <z> <路径>`，完整 Brigadier
