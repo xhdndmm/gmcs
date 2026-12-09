@@ -154,6 +154,11 @@ func commandArguments(name string) []protocol.CommandArg {
 		return []protocol.CommandArg{entity(false, true, str("item", true, intArg("count", 0, 1000000, true)))}
 	case "kill":
 		return []protocol.CommandArg{entityAny(false, true)}
+	case "random":
+		return []protocol.CommandArg{
+			lit("value", false, intArg("min", -2147483648, 2147483647, false, intArg("max", -2147483648, 2147483647, true))),
+			lit("roll", false, intArg("max", 1, 2147483647, true)),
+		}
 	case "tick":
 		return []protocol.CommandArg{
 			lit("freeze", true), lit("unfreeze", true),
