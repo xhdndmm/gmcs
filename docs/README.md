@@ -157,7 +157,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/stop` | 请求优雅关闭服务器；保存世界后退出（等级 4） |
 | `/save-off` / `/save-on` | 关闭/开启自动保存；显式 `/save-all` 与关闭流程仍会保存（等级 4） |
 
->命令补全（Tab）覆盖命令名、`/gamemode`/`/time`/`/weather`/`/dimension` 参数与玩家目标（在线玩家名及 `@p`/`@a`/`@r`/`@s`；`@e` 用于 `/execute at`、`/kill`、`/tp` 的实体目标（玩家/生物/掉落物/箭矢/经验球/载具/TNT/显示实体）），聊天输入时还会补全在线玩家名；目标选择器支持 `tag`、`team`、`scores={objective=范围}` 与 `x/y/z`、`dx/dy/dz` 空间过滤，`tag`/`team` 支持 `!` 取反；
+>命令补全（Tab）覆盖命令名、`/gamemode`/`/time`/`/weather`/`/dimension` 参数与玩家目标（在线玩家名及 `@p`/`@a`/`@r`/`@s`；`@e` 用于 `/execute at`、`/kill`、`/tp` 的实体目标（玩家/生物/掉落物/箭矢/经验球/载具/TNT/显示实体）），聊天输入时还会补全在线玩家名；目标选择器支持 `name`、`tag`、`team`、`scores={objective=范围}` 与 `x/y/z`、`dx/dy/dz` 空间过滤，`name`/`tag`/`team` 支持 `!` 取反；
 > 管理名单说明：`whitelist.json`、`banned-players.json`、`ops.json` 是 gmcs 自有 JSON 格式（按玩家名，不含 UUID），不等同于原版同名文件，不能直接互换；`ops.json` 存在时覆盖 `gmcs.json` 的 `ops`。
 
 `ops` 名单项支持 `name`（等价 4 级）或 `name:level`（1–4 级），命令树按玩家等级过滤并在执行时再次校验

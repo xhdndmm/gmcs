@@ -38,16 +38,17 @@ const (
 // commandEntity 是实体目标选择器解析后的只读快照。
 // 真正修改实体前仍需按 ID 重新检查/加锁（实体可能已被移除）。
 type commandEntity struct {
-	kind     commandEntityKind
-	id       int32
-	uuid     [16]byte
-	name     string
-	typeName string
-	dim      world.Dimension
-	x, y, z  float64
-	yaw      float32
-	pitch    float32
-	tags     []string
+	kind       commandEntityKind
+	id         int32
+	uuid       [16]byte
+	name       string
+	typeName   string
+	customName string
+	dim        world.Dimension
+	x, y, z    float64
+	yaw        float32
+	pitch      float32
+	tags       []string
 	// server 用于在真正读取 /data 时重新进入 entityMu；选择器阶段
 	// 只冻结定位字段，避免为每个候选实体构造完整 SNBT。
 	server *Server
@@ -88,6 +89,19 @@ func (e commandEntity) commandDisplayKind() displayKind {
 		return e.display.Kind
 	}
 	return displayText
+}
+
+func commandNameMatches(actualName, wanted string) bool {
+	wanted = strings.TrimSpace(wanted)
+	negate := strings.HasPrefix(wanted, "!")
+	if negate {
+		wanted = strings.TrimPrefix(wanted, "!")
+	}
+	match := strings.EqualFold(actualName, wanted)
+	if negate {
+		return !match
+	}
+	return match
 }
 
 func snapshotCommandEntity(server *Server, entity commandEntity) commandEntity {
@@ -227,8 +241,14 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		if typeName != "" && !commandEntityTypeMatches(entity, typeName) {
 			continue
 		}
-		if nameOnly != "" && !strings.EqualFold(entity.name, nameOnly) && !strings.EqualFold(entity.typeName, nameOnly) {
-			continue
+		if nameOnly != "" {
+			actualName := entity.customName
+			if entity.kind == commandEntityPlayer {
+				actualName = entity.name
+			}
+			if !commandNameMatches(actualName, nameOnly) {
+				continue
+			}
 		}
 		if tagOnly != "" && !commandTagMatches(entity.tags, tagOnly) {
 			continue
@@ -316,7 +336,8 @@ func (s *Server) snapshotCommandEntities() []commandEntity {
 		entity := commandEntity{
 			kind: commandEntityMob, id: m.ID, uuid: m.UUID,
 			name: mobKinds[m.Kind].name, typeName: mobKinds[m.Kind].name,
-			dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch, mob: m,
+			customName: m.CustomName,
+			dim:        m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch, mob: m,
 			mobKind: m.Kind, mobKindKnown: true,
 		}
 		out = append(out, snapshotCommandEntity(s, entity))

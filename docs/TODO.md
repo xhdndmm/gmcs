@@ -2540,6 +2540,8 @@ vancmp 参数：
       玩家/`@e` 选择器已支持 `tag`（含 `!`）、`team`（含 `!`）与
       `scores={objective=范围}`、`x/y/z` 与 `dx/dy/dz` 空间过滤
       （`TestTargetSelectorTeamFilter` / `TestTagCommandAndSelector`）；
+      `name` 按实体自定义名或玩家名匹配并支持 `!`，不再把实体类型名当作
+      未命名实体名称（`TestTargetSelectorNameMatchesCustomName`）；
       记分板 health/food/air/armor/xp/level 与 deathCount/playerKillCount 自动计分已接入，
       totalKillCount 覆盖玩家近战/横扫/箭矢与 PvP 击杀。
 - [x] 权限节点/OP 等级与命令树过滤保持一致（见 4.2 节与 `TestNodePermissions`/`TestOpLevels`）。

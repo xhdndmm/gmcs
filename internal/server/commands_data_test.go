@@ -136,6 +136,33 @@ func TestTargetSelectorTeamFilter(t *testing.T) {
 	}
 }
 
+func TestTargetSelectorNameMatchesCustomName(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	player.uuid = [16]byte{0x41}
+	player.markJoined()
+	instance.players[player.uuid] = player
+	player.setPlayerPosition(0.5, 64, 0.5, 0, 0)
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, 2.5, 64, 0.5)
+	if zombie == nil {
+		t.Fatal("spawn zombie failed")
+	}
+	instance.entityMu.Lock()
+	zombie.CustomName = "NamedZombie"
+	instance.entityMu.Unlock()
+
+	entities, err := instance.resolveCommandEntities(player, "@e[name=NamedZombie]")
+	if err != nil || len(entities) != 1 || entities[0].id != zombie.ID {
+		t.Fatalf("custom name selector = %v, %v", entities, err)
+	}
+	if _, err := instance.resolveCommandEntities(player, "@e[name=zombie]"); err == nil {
+		t.Fatal("name selector matched a mob type name")
+	}
+	if players, err := instance.resolveCommandTargets(player, "@a[name=Builder]"); err != nil ||
+		len(players) != 1 || players[0] != player {
+		t.Fatalf("player name selector = %v, %v", players, err)
+	}
+}
+
 func TestLocateBiome(t *testing.T) {
 	instance, player, buffer := newExecuteTestServer(t)
 	instance.handleCommand(player, "/locate biome minecraft:plains")

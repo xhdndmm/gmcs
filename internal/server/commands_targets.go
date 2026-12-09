@@ -142,7 +142,7 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 	}
 	filtered := joined[:0]
 	for _, candidate := range joined {
-		if nameOnly != "" && !strings.EqualFold(candidate.name, nameOnly) {
+		if nameOnly != "" && !commandNameMatches(candidate.name, nameOnly) {
 			continue
 		}
 		if tagOnly != "" && !commandTagMatches(s.entityTagsOf(candidate.uuid), tagOnly) {
