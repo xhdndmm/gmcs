@@ -241,7 +241,7 @@ func (s *Server) tryOpenVehicleContainer(player *session, vehicleID int32) bool 
 	s.entityMu.Lock()
 	v := s.vehicles[vehicleID]
 	if v == nil || len(v.Storage) == 0 || v.Dim != player.dimensionID() ||
-		math.Hypot(px-v.X, pz-v.Z) > 4 || math.Abs(py-v.Y) > 3 {
+		math.Hypot(px-v.X, pz-v.Z) > playerEntityInteractionRange(player) || math.Abs(py-v.Y) > 3 {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -291,7 +291,7 @@ func (s *Server) tryFuelFurnaceMinecart(player *session, vehicleID int32, hand i
 	s.entityMu.Lock()
 	v := s.vehicles[vehicleID]
 	if v == nil || v.ItemName != "minecraft:furnace_minecart" || v.Dim != player.dimensionID() ||
-		math.Hypot(px-v.X, pz-v.Z) > 4 || math.Abs(py-v.Y) > 3 {
+		math.Hypot(px-v.X, pz-v.Z) > playerEntityInteractionRange(player) || math.Abs(py-v.Y) > 3 {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -322,7 +322,7 @@ func (s *Server) tryMountVehicle(player *session, vehicleID int32) bool {
 	s.entityMu.Lock()
 	v := s.vehicles[vehicleID]
 	if v == nil || v.Passenger != nil || v.Dim != player.dimensionID() ||
-		math.Hypot(px-v.X, pz-v.Z) > 4 || math.Abs(py-v.Y) > 3 {
+		math.Hypot(px-v.X, pz-v.Z) > playerEntityInteractionRange(player) || math.Abs(py-v.Y) > 3 {
 		s.entityMu.Unlock()
 		return false
 	}

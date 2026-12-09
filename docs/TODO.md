@@ -420,6 +420,9 @@
 - 玩家实体交互距离改为官方 `entity_interaction_range` 基础值 3.0；
   创造模式按官方 `creative_mode_entity_range` 修正增加 2.0。回归测试见
   `TestPlayerEntityInteractionRangeMatchesVanillaAttribute`。
+- 生物/载具右键交互（上鞍、骑乘、载具容器、驯服宠物切换）统一复用同一
+  实体交互距离，不再使用硬编码的 4/6 格；测试
+  `TestMobInteractionUsesEntityInteractionRange`。
 - 生物 `PersistenceRequired` 已可通过 `/data`/`/summon NBT` 设置并随
   entities.json 持久化；反弃用逻辑会保留显式持久化的生物。
 - `NoAI` 已支持 `/data`/`/summon NBT`，停止寻路、游荡和主动攻击，同时

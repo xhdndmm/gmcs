@@ -712,7 +712,8 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   profile 支持 name/UUID/properties 列表或 map、`/data` 与持久化（属性最多
   16 项并按官方字符串长度上限校验），真实皮肤视觉仍待客户端验证。
 - 玩家实体攻击/交互距离对齐 `entity_interaction_range`：生存 3.0 格，
-  创造模式按 `creative_mode_entity_range` 增加 2.0 格。
+  创造模式按 `creative_mode_entity_range` 增加 2.0 格；生物骑乘/上鞍、
+  载具容器与驯服宠物切换也使用该距离。
 - 可攻击其他玩家：伤害/受伤动画/生命同步与生物战斗一致；挥空也播放挥手动画。
 
 ### 诊断与压测

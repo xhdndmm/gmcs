@@ -88,7 +88,7 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 	s.entityMu.Lock()
 	m := s.mobs[targetID]
 	if m == nil || m.Dead || !isRideableMob(m.Kind) || m.Dim != player.dimensionID() ||
-		math.Hypot(px-m.X, pz-m.Z) > 4 || math.Abs(py-m.Y) > 3 {
+		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 3 {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -188,7 +188,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	s.entityMu.Lock()
 	m := s.mobs[details.TargetID]
 	if m == nil || m.Dead || m.Dim != player.dimensionID() ||
-		math.Hypot(px-m.X, pz-m.Z) > 6 || math.Abs(py-m.Y) > 4 {
+		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
 		s.entityMu.Unlock()
 		return
 	}
@@ -338,7 +338,7 @@ func (s *Server) tryToggleTamedSitting(player *session, details protocol.Interac
 	defer s.entityMu.Unlock()
 	m := s.mobs[details.TargetID]
 	if m == nil || m.Dead || m.Dim != player.dimensionID() || !m.Tamed || !isTamableMob(m.Kind) ||
-		math.Hypot(px-m.X, pz-m.Z) > 6 || math.Abs(py-m.Y) > 4 {
+		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
 		return false
 	}
 	m.Sitting = !m.Sitting

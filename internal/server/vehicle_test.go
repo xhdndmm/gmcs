@@ -427,6 +427,27 @@ func TestPigDeathDismountsRider(t *testing.T) {
 	}
 }
 
+func TestMobInteractionUsesEntityInteractionRange(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	player.setPlayerPosition(0.5, 64, 0.5, 0, 0)
+	pig := instance.addMob(world.DimensionOverworld, mobPig, 4.5, 64, 0.5)
+	if pig == nil {
+		t.Fatal("无法生成猪")
+	}
+	instance.entityMu.Lock()
+	pig.Saddle = true
+	instance.entityMu.Unlock()
+
+	if instance.tryPigInteraction(player, pig.ID) {
+		t.Fatal("生存模式在四格外骑乘了猪")
+	}
+	player.setGameMode(uint8(config.GameModeCreative))
+	if !instance.tryPigInteraction(player, pig.ID) {
+		t.Fatal("创造模式在四格内未能骑乘猪")
+	}
+	instance.dismountVehicle(player)
+}
+
 // TestHorseRiding 验证马/骆驼等可骑乘生物复用猪的简化鞍/座位路径。
 func TestHorseRiding(t *testing.T) {
 	cfg := config.Default()
