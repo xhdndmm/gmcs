@@ -84,11 +84,16 @@ func effectPacket(entityID, effectID int32, effect mobEffectInstance) []byte {
 	return protocol.EncodeUpdateMobEffect(entityID, effectID, effect.amplifier, effect.duration, flags)
 }
 
-// applyEffect 添加/合并一个持续效果，返回需要发送的 Update Mob Effect 包。
-// 相同效果按原版 MobEffectInstance.update：取较高等级；等级相同时延长到较长
-// 持续时间。instant 效果由调用方先结算，不进入持续效果数组。
+// applyEffect 添加/合并一个持续效果，默认显示粒子与图标。
 func (s *session) applyEffect(id, duration, amplifier int32, ambient bool) []byte {
-	if id < 0 || id >= mobEffectCount || duration <= 0 {
+	return s.applyEffectWithVisibility(id, duration, amplifier, ambient, true)
+}
+
+// applyEffectWithVisibility 与 applyEffect 相同，但可隐藏粒子（/effect ...
+// hideParticles=true）。showIcon 保持 true，对应原版 MobEffectInstance 的
+// 两个独立 flags。
+func (s *session) applyEffectWithVisibility(id, duration, amplifier int32, ambient, visible bool) []byte {
+	if id < 0 || id >= mobEffectCount || duration == 0 || duration < -1 {
 		return nil
 	}
 	s.stateMu.Lock()
@@ -97,6 +102,8 @@ func (s *session) applyEffect(id, duration, amplifier int32, ambient bool) []byt
 		if amplifier > effect.amplifier {
 			effect.amplifier = amplifier
 			effect.duration = duration
+		} else if amplifier == effect.amplifier && (duration == -1 || effect.duration == -1 && duration > 0) {
+			effect.duration = -1
 		} else if amplifier == effect.amplifier && duration > effect.duration {
 			effect.duration = duration
 		}
@@ -109,14 +116,14 @@ func (s *session) applyEffect(id, duration, amplifier int32, ambient bool) []byt
 			effect.nextTick = effectWitherInterval >> max(effect.amplifier, 0)
 		}
 		effect.ambient = effect.ambient || ambient
-		effect.visible = true
+		effect.visible = visible
 		effect.showIcon = true
 		s.applyAbsorptionLocked(id, amplifier)
 		packet := effectPacket(s.entityID, id, *effect)
 		s.stateMu.Unlock()
 		return packet
 	}
-	*effect = mobEffectInstance{active: true, duration: duration, amplifier: amplifier, ambient: ambient, visible: true, showIcon: true}
+	*effect = mobEffectInstance{active: true, duration: duration, amplifier: amplifier, ambient: ambient, visible: visible, showIcon: true}
 	s.applyAbsorptionLocked(id, amplifier)
 	switch id {
 	case registry.MobEffectRegeneration:
@@ -129,6 +136,33 @@ func (s *session) applyEffect(id, duration, amplifier int32, ambient bool) []byt
 	packet := effectPacket(s.entityID, id, *effect)
 	s.stateMu.Unlock()
 	return packet
+}
+
+// conduitPowerEffects 是潮涌核心下发的效果 ID：潮涌能量本身，加上 gmcs 按
+// 独立效果 ID 结算的三项收益。
+//
+// 原版只下发潮涌能量一个效果，水下呼吸/夜视/挖掘加速由客户端与实体逻辑从
+// 该效果派生；gmcs 的水下呼吸（environment.go 的氧气结算）、挖掘加速
+// （mining.go 的挖掘速度）与夜视都按各自效果 ID 生效，因此这里同时下发三者
+// 才能得到与原版一致的游戏性。已知差异：客户端会多显示三个效果图标。
+var conduitPowerEffects = [...]int32{
+	registry.MobEffectConduitPower,
+	registry.MobEffectWaterBreathing,
+	registry.MobEffectNightVision,
+	registry.MobEffectHaste,
+}
+
+// applyConduitPower 用 duration 刷新潮涌能量及其收益效果（等级均为 I 级），
+// 返回需要发送的 Update Mob Effect 包。由潮涌核心的周期结算调用（见
+// blocks.go 的 tickConduitAt）。
+func (s *session) applyConduitPower(duration int32) [][]byte {
+	packets := make([][]byte, 0, len(conduitPowerEffects))
+	for _, id := range conduitPowerEffects {
+		if packet := s.applyEffect(id, duration, 0, false); packet != nil {
+			packets = append(packets, packet)
+		}
+	}
+	return packets
 }
 
 // maxHealthLocked 返回当前最大生命值：基础 20，生命提升每级 +4。

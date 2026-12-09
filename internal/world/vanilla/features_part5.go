@@ -113,7 +113,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 			}
 			// 原版 PlaceOnGroundDecorator 以最低树干层的 log 包围盒为基础，
 			// 横向扩展 radius、纵向扩展 height，然后每个 try 采样目标点。
-			logs := treeLogPositions(chunk, world, configuration, x, y, z, height)
+			logs := r.treeLogPositions(chunk, world, configuration, x, y, z, height)
 			if len(logs) == 0 {
 				continue
 			}
@@ -149,20 +149,33 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 				ty := lowestY - vertical + random.nextIntBounded(2*vertical+1)
 				tz := minZ - radius + random.nextIntBounded(depth)
 				targetY := ty + 1
-				if !chunk.InRange(tx, ty, tz) || !chunk.InRange(tx, targetY, tz) {
+				if world != nil {
+					if !world.InRange(tx, ty, tz) || !world.InRange(tx, targetY, tz) {
+						continue
+					}
+				} else if !chunk.InRange(tx, ty, tz) || !chunk.InRange(tx, targetY, tz) {
 					continue
 				}
 				ground := treeViewBlockAt(chunk, world, tx, ty, tz)
-				if !heightmapOceanFloorSolid(ground) {
+				if !solidRenderBlock(ground) {
 					continue
 				}
-				if !treeReplaceableByTrees(treeViewBlockAt(chunk, world, tx, targetY, tz)) {
+				// 官方 fcx 的目标谓词：state.isAir() || state.is(Blocks.VINE)。
+				// 不是 REPLACEABLE_BY_TREES：leaf_litter/花草等目标会被拒绝。
+				targetBlock := treeViewBlockAt(chunk, world, tx, targetY, tz)
+				if !targetBlock.IsAir() && targetBlock.Name != "minecraft:vine" {
 					continue
 				}
-				if treeViewHeightmap(chunk, world, tx, tz, "MOTION_BLOCKING_NO_LEAVES") > targetY {
+				// 原版比较的是 heightmap 返回的“最高方块上方”位置：
+				// getHeightmapPos(...).getY() <= target.getY()。
+				// treeViewHeightmap 返回最高方块本身，因此上界要加一。
+				if treeViewHeightmap(chunk, world, tx, tz, "MOTION_BLOCKING_NO_LEAVES")+1 > targetY {
 					continue
 				}
-				chunk.SetBlock(tx, targetY, tz, decorator.provider.sample(random))
+				placed := decorator.provider.sample(random)
+				if chunk.InRange(tx, targetY, tz) {
+					chunk.SetBlock(tx, targetY, tz, placed)
+				}
 			}
 		case "minecraft:attached_to_leaves":
 			if decorator.provider == nil || len(decorator.directions) == 0 {
@@ -199,7 +212,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 				excluded[[3]int{tx, ty, tz}] = struct{}{}
 			}
 		case "minecraft:pale_moss":
-			logs := treeLogPositions(chunk, world, configuration, x, y, z, height)
+			logs := r.treeLogPositions(chunk, world, configuration, x, y, z, height)
 			shuffleFeaturePositions(random, logs)
 			// 原版先以 ground_probability 直接执行 configured feature
 			// minecraft:pale_moss_patch（不套用 placed_feature 的 placement
@@ -242,7 +255,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 			if random.nextFloat() >= decorator.probability {
 				continue
 			}
-			logs := treeLogPositions(chunk, world, configuration, x, y, z, height)
+			logs := r.treeLogPositions(chunk, world, configuration, x, y, z, height)
 			shuffleFeaturePositions(random, logs)
 			for _, log := range logs {
 				if !allNeighborsAreLogs(chunk, world, log.x, log.y, log.z) {
@@ -264,7 +277,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 			if random.nextFloat() >= decorator.probability {
 				continue
 			}
-			logs := treeLogPositions(chunk, world, configuration, x, y, z, height)
+			logs := r.treeLogPositions(chunk, world, configuration, x, y, z, height)
 			if len(logs) == 0 {
 				continue
 			}
@@ -326,7 +339,10 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 // 装饰器使用。原版 TreeDecorator.Context 直接持有 trunk placer 写入的 logs 列表；
 // gmcs 的树干放置器返回后不再保留该列表，因此在地物写入完成后按树干材料
 // 扫描树冠下方的小范围。只用于这些需要 logs 列表的装饰器。
-func treeLogPositions(chunk *GeneratedChunk, world *featureWorld, configuration treeConfiguration, x, y, z, height int) []featurePosition {
+func (r *Router) treeLogPositions(chunk *GeneratedChunk, world *featureWorld, configuration treeConfiguration, x, y, z, height int) []featurePosition {
+	if len(r.treeLogs) > 0 {
+		return append([]featurePosition(nil), r.treeLogs...)
+	}
 	// 直树干只有一个 x/z；直接返回当前树干的 log，避免把邻近树的 log
 	// 误当作本树 PlaceOnGroundDecorator 的最低层包围盒。
 	if configuration.trunkType == "minecraft:straight_trunk_placer" {
@@ -396,11 +412,12 @@ func treeViewHeightmap(chunk *GeneratedChunk, world *featureWorld, x, z int, kin
 				return y
 			}
 		case "MOTION_BLOCKING":
-			if !block.IsAir() {
+			// 官方 MOTION_BLOCKING = blocksMotion || 含流体。
+			if heightmapOceanFloorSolid(block) || block.HasFluid() {
 				return y
 			}
 		case "MOTION_BLOCKING_NO_LEAVES":
-			if !block.IsAir() && !isLeafBlock(block.Name) {
+			if (heightmapOceanFloorSolid(block) || block.HasFluid()) && !isLeafBlock(block.Name) {
 				return y
 			}
 		default:
@@ -486,15 +503,9 @@ func (r *Router) placeBlobFoliage(chunk *GeneratedChunk, world *featureWorld, ra
 			rowRadius = 0
 		}
 		r.placeTreeLeavesRow(chunk, world, random, configuration, attachment, x, baseY-layer, z, rowRadius, leaves, func(dx, dz int) bool {
-			// 半径 1 的顶层：官方隔离单树表现为四个角都可能被随机跳过
-			// （顶层常见十字），这里对四角分别消费随机数；半径 2 层仍按
-			// BlobFoliagePlacer.shouldSkipLocation 的正方向角点规则。
-			// 该分支来自单树/计数级对拍：radius=1 四角规则把森林 4×4
-			// 原木+树叶残差从 8,216 降到 7,315，叶落从 1,529 降到 1,494。
-			if rowRadius == 1 {
-				return absInt(dx) == rowRadius && absInt(dz) == rowRadius &&
-					(random.nextIntBounded(2) == 0 || dy == 0)
-			}
+			// 1.21.11 BlobFoliagePlacer.shouldSkipLocation 只检查正方向
+			// 角点；顶层 dy==0 时固定跳过，其余层先消费一次 nextInt(2)。
+			// 负方向及混合方向角点不调用随机数。
 			return dx == rowRadius && dz == rowRadius && (random.nextIntBounded(2) == 0 || dy == 0)
 		})
 	}

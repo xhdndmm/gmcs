@@ -6,6 +6,10 @@ package server
 
 import "gmcs/internal/world"
 
+// tickDimensionBucketCount 是 world.Dimension 的枚举数量（主世界/下界/末地，
+// 见 world.AllDimensions）。tick 按该数量索引维度分桶。
+const tickDimensionBucketCount = 3
+
 // tickScratch 是单线程 tick 复用的临时切片集合：避免每帧为生物/掉落物/
 // 经验球的移动与结算重新分配临时切片。
 //
@@ -33,6 +37,7 @@ type tickScratch struct {
 	eggs           []pendingEgg
 	splits         []mobSplit
 	equipmentDrops []mobEquipmentDrop
+	riderDismounts []pendingRiderDismount
 
 	// 掉落物 Tick。
 	itemMoves    []pendingPacket
@@ -53,8 +58,9 @@ type tickScratch struct {
 	// orbBuckets 是经验球合并的空间索引（同 itemBuckets）。
 	orbBuckets map[uint64][]*xpOrb
 
-	// 生物 Tick 的玩家快照。
-	mobTargets []mobTargetPlayer
+	// 生物 Tick 的玩家快照，按维度分桶（每帧只构建一次，供全部生物
+	// 复用；同维度生物只扫描本桶，跳过跨维度比较）。
+	mobTargetsByDim [tickDimensionBucketCount][]mobTargetPlayer
 
 	// 实体跟踪 Tick（entity_tracking.go）。
 	trackAdds      []trackAddOp
@@ -66,13 +72,19 @@ type tickScratch struct {
 	trackTnts      []*primedTnt
 	trackOrbs      []*xpOrb
 	trackFrames    []*frameEntity
+	trackDisplays  []*displayEntity
 	trackDragons   []*dragonEntity
 	trackCrystals  []*endCrystal
 	trackVehicles  []*vehicle
 	trackFalling   []*fallingBlock
+	trackPaintings []*paintingEntity
 	vehicleUpdates []vehicleUpdate
-	// trackAlive 是各维度的存活实体索引（id → 水平位置），跨帧复用。
-	trackAlive [3]map[int32]trackPos
+	// trackAlive 是存活实体索引（id → 维度与水平位置），跨帧复用。
+	trackAlive trackedAliveIndex
+	// trackPlayerJoinsSettled 表示上一帧已完整登记“同维度且在范围内的
+	// 玩家互相可见性”，且之后没有玩家移动或跟踪集变化：本帧可跳过
+	// O(玩家²) 的玩家实体加入扫描（见 tickEntityTracking）。
+	trackPlayerJoinsSettled bool
 }
 
 // pendingMove 是一次实体位置/朝向同步（生物移动与头部转向）。
@@ -108,6 +120,15 @@ type pendingBirth struct {
 type pendingEgg struct {
 	dim     world.Dimension
 	x, y, z float64
+}
+
+// pendingRiderDismount 是死亡坐骑的乘客清理快照。
+type pendingRiderDismount struct {
+	player  *session
+	id      int32
+	dim     world.Dimension
+	x, y, z float64
+	yaw     float32
 }
 
 // xpGain 是一次按玩家合并后的经验发放。

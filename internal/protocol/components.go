@@ -25,6 +25,14 @@ const (
 	componentBannerPatterns       = 70
 	componentBaseColor            = 71
 	componentContainer            = 73
+	// componentBundleContents 是收纳袋内容组件（BundleContents）。
+	// 注意：收纳袋不使用 minecraft:container（73），两者负载结构相同但语义不同。
+	componentBundleContents = 48
+	// componentInstrument 是山羊角的 instrument 组件（Holder<Instrument>）。
+	componentInstrument = 59
+	// componentLodestoneTracker 是指南针目标组件（可选 GlobalPos + tracked），
+	// 回溯指南针（minecraft:recovery_compass）靠它指向死亡点。
+	componentLodestoneTracker = 65
 )
 
 // RawComponent 是一个数据组件的原始网络负载（不含组件 ID）。
@@ -180,8 +188,73 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 			}
 		}
 		return offset, nil
+	case componentBundleContents:
+		// 收纳袋内容（BundleContents 的 list codec）：VarInt 条目数 + 该数量个
+		// 嵌套 ItemStack，与 container 组件的嵌套结构相同。条目上限 64 来自原版
+		// 权重上限（最轻的单件权重为 1/64）。
+		count, offset, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		if count < 0 || count > 64 {
+			return offset, fmt.Errorf("invalid bundle item count %d", count)
+		}
+		for i := int32(0); i < count; i++ {
+			offset, err = skipItemStackPayload(packet, offset)
+			if err != nil {
+				return offset, err
+			}
+		}
+		return offset, nil
+	case componentInstrument:
+		// Holder<Instrument>：VarInt 1（引用）+ VarInt（同步注册表 ID + 1）。
+		// 首值 0 表示内联值（客户端不会发送内联 instrument），与
+		// banner_patterns 的处理一致：拒绝而不是误解析。
+		kind, offset, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		if kind != 1 {
+			return offset, errUnsupportedComponents
+		}
+		_, next, err := decodeVarIntAt(packet, offset)
+		return next, err
+	case componentLodestoneTracker:
+		// LodestoneTracker.STREAM_CODEC：optional(GlobalPos) + bool tracked；
+		// GlobalPos 为维度标识字符串 + 打包方块坐标 long。
+		if offset >= len(packet) || packet[offset] > 1 {
+			return offset, fmt.Errorf("invalid lodestone tracker target flag")
+		}
+		if packet[offset] == 1 {
+			offset++
+			_, next, err := readStringAt(packet, offset)
+			if err != nil {
+				return offset, err
+			}
+			offset = next
+			if offset+8 > len(packet) {
+				return offset, fmt.Errorf("truncated lodestone tracker position")
+			}
+			offset += 8
+		} else {
+			offset++
+		}
+		if offset >= len(packet) || packet[offset] > 1 {
+			return offset, fmt.Errorf("invalid lodestone tracker tracked flag")
+		}
+		return offset + 1, nil
 	}
 	return offset, errUnsupportedComponents
+}
+
+// DecodeComponentPayload 解析一个组件负载并返回结束偏移（负载不含组件 ID）。
+//
+// 组件负载没有长度前缀，解析位置只能由本包按组件 ID 的规则决定；因此需要
+// 解析嵌套 ItemStack（minecraft:container 组件）的其他包必须复用这里，不得
+// 复制一份组件长度表。行为与内部 decodeComponentPayload 完全一致：不支持的
+// 组件返回错误，调用方不得把错误当成空组件。
+func DecodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
+	return decodeComponentPayload(packet, offset, id)
 }
 
 // skipItemStackPayload 解析一个 ItemStack 网络结构（不含外层 Slot 的 count
@@ -205,6 +278,13 @@ func skipItemStackPayload(packet []byte, offset int) (int, error) {
 	if added < 0 || added > maxComponentListSize {
 		return offset, fmt.Errorf("invalid nested component count %d", added)
 	}
+	removed, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil {
+		return offset, err
+	}
+	if removed < 0 || removed > maxComponentListSize {
+		return offset, fmt.Errorf("invalid removed component count %d", removed)
+	}
 	for i := int32(0); i < added; i++ {
 		id, next, err := decodeVarIntAt(packet, offset)
 		if err != nil {
@@ -215,13 +295,6 @@ func skipItemStackPayload(packet []byte, offset int) (int, error) {
 		if err != nil {
 			return offset, err
 		}
-	}
-	removed, offset, err := decodeVarIntAt(packet, offset)
-	if err != nil {
-		return offset, err
-	}
-	if removed < 0 || removed > maxComponentListSize {
-		return offset, fmt.Errorf("invalid removed component count %d", removed)
 	}
 	for i := int32(0); i < removed; i++ {
 		if _, offset, err = decodeVarIntAt(packet, offset); err != nil {

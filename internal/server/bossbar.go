@@ -20,7 +20,8 @@ import (
 // 这里统一按玩家维度同步：同一维度的玩家看到当前所有 Wither 血条，
 // 离开维度/死亡/被移除后发送 remove。
 //
-// 数据包布局已由 tools/packetoracle 的官方 1.21.11 客户端解码器验证。
+// 数据包布局由 tools/packetoracle 的 oracle 测试覆盖（需 GMCS_ORACLE=1
+// 与官方客户端 jar；默认跳过）。
 
 const (
 	witherBossColor    = protocol.BossBarColorPurple
@@ -41,9 +42,18 @@ type bossBarView struct {
 	dim      world.Dimension
 	health   float32
 	titleKey string
-	color    int32
-	overlay  int32
-	flags    uint8
+	// title 是快照时已转换好的标题（自定义条），避免每个玩家重复 string(NBT)。
+	title string
+	// titleNBT 非空时使用任意网络 NBT 文本组件（/bossbar 自定义标题）；
+	// titleKey 用于实体血条的 translate 组件。
+	titleNBT []byte
+	// players 非 nil 时仅对这些玩家 UUID 显示；nil 表示所有玩家。
+	// 快照发布后该 map 只读；命令层更新时必须整体替换，不能原地修改。
+	players map[[16]byte]string
+	allDims bool
+	color   int32
+	overlay int32
+	flags   uint8
 }
 
 // witherPhase 返回 Wither 的阶段：0（>50%）、1（25%–50%）、2（≤25%）。
@@ -94,7 +104,7 @@ func (s *Server) bossBarSnapshot() []bossBarView {
 	s.entityMu.Lock()
 	if len(s.mobs) == 0 && s.dragon == nil {
 		s.entityMu.Unlock()
-		return nil
+		return s.customBossBarSnapshot()
 	}
 	bars := make([]bossBarView, 0, 2)
 	for _, m := range s.mobs {
@@ -115,6 +125,7 @@ func (s *Server) bossBarSnapshot() []bossBarView {
 		})
 	}
 	s.entityMu.Unlock()
+	bars = append(bars, s.customBossBarSnapshot()...)
 	return bars
 }
 
@@ -130,6 +141,10 @@ func (s *Server) syncBossBars(players []*session) {
 	if len(players) == 0 {
 		return
 	}
+	// tick 与 /bossbar 命令都会调用；整个快照+同步必须线性化，否则旧快照
+	// 可能在命令发送 Remove 后重新 Add 同一 UUID，或 Add/Remove 顺序颠倒。
+	s.bossSyncMu.Lock()
+	defer s.bossSyncMu.Unlock()
 	bars := s.bossBarSnapshot()
 	for _, player := range players {
 		if player.isJoined() {
@@ -144,8 +159,13 @@ func (s *session) syncBossBars(bars []bossBarView) {
 	dim := s.dimensionID()
 	var want map[int32]bossBarView
 	for _, bar := range bars {
-		if bar.dim != dim {
+		if !bar.allDims && bar.dim != dim {
 			continue
+		}
+		if bar.players != nil {
+			if _, ok := bar.players[s.uuid]; !ok {
+				continue
+			}
 		}
 		if want == nil {
 			want = make(map[int32]bossBarView, len(bars))
@@ -170,17 +190,42 @@ func (s *session) syncBossBars(bars []bossBarView) {
 	}
 	for id, bar := range want {
 		seen, ok := s.bossBars[id]
+		title := bossBarTitle(bar)
 		if !ok || seen.uuid != bar.uuid {
-			packets = append(packets, protocol.EncodeBossBarAddTranslatable(
-				bar.uuid, bar.titleKey, bar.health, bar.color, bar.overlay, bar.flags))
-			s.bossBars[id] = bossBarSeen{uuid: bar.uuid, health: bar.health}
+			if bar.titleNBT != nil {
+				packets = append(packets, protocol.EncodeBossBarAdd(
+					bar.uuid, bar.titleNBT, bar.health, bar.color, bar.overlay, bar.flags))
+			} else {
+				packets = append(packets, protocol.EncodeBossBarAddTranslatable(
+					bar.uuid, bar.titleKey, bar.health, bar.color, bar.overlay, bar.flags))
+			}
+			s.bossBars[id] = bossBarSeen{
+				uuid: bar.uuid, title: title, color: bar.color, overlay: bar.overlay,
+				flags: bar.flags, health: bar.health,
+			}
 			continue
+		}
+		if seen.title != title {
+			if bar.titleNBT != nil {
+				packets = append(packets, protocol.EncodeBossBarTitle(bar.uuid, bar.titleNBT))
+			} else {
+				packets = append(packets, protocol.EncodeBossBarTitle(bar.uuid, protocol.AppendNBTTranslatable(nil, bar.titleKey)))
+			}
+			seen.title = title
+		}
+		if seen.color != bar.color || seen.overlay != bar.overlay {
+			packets = append(packets, protocol.EncodeBossBarStyle(bar.uuid, bar.color, bar.overlay))
+			seen.color, seen.overlay = bar.color, bar.overlay
+		}
+		if seen.flags != bar.flags {
+			packets = append(packets, protocol.EncodeBossBarProperties(bar.uuid, bar.flags))
+			seen.flags = bar.flags
 		}
 		if math.Abs(float64(seen.health-bar.health)) > 0.0001 {
 			packets = append(packets, protocol.EncodeBossBarHealth(bar.uuid, bar.health))
 			seen.health = bar.health
-			s.bossBars[id] = seen
 		}
+		s.bossBars[id] = seen
 	}
 	s.bossMu.Unlock()
 
@@ -191,6 +236,17 @@ func (s *session) syncBossBars(bars []bossBarView) {
 
 // bossBarSeen 记录玩家已收到的 Boss 血条状态，避免每 tick 重复 add。
 type bossBarSeen struct {
-	uuid   [16]byte
-	health float32
+	uuid    [16]byte
+	title   string
+	color   int32
+	overlay int32
+	flags   uint8
+	health  float32
+}
+
+func bossBarTitle(bar bossBarView) string {
+	if bar.title != "" {
+		return bar.title
+	}
+	return bar.titleKey
 }

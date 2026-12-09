@@ -14,7 +14,8 @@
 - `carvers` 设为 `[]`；
 - 覆盖 `data/minecraft/worldgen/noise_settings/overworld.json`，设置
   `"ore_veins_enabled": false`；
-- `pack.mcmeta` 使用 `pack_format: 94`。
+- `pack.mcmeta` 使用 `pack_format: 81`（1.21.11 服务端只接受 81；
+  写成 94 会被拒绝，导致所谓“隔离参考世界”实际仍运行原版全部数据）。
 
 服务器启动参数/世界属性：
 
@@ -124,7 +125,7 @@ go test ./internal/world/vanilla -run TestOreTuffMatchesOfficialSnapshot -count=
 ## 6. 基础地形对拍补充（2026-11-29）
 
 用官方 1.21.11 服务端生成两类参考世界（数据包 `pack.mcmeta` 包含
-`pack_format/min_format/max_format=94`）：
+`pack_format/min_format/max_format=81`）：
 
 - 密度探针：`default_block=stone`、`default_fluid=air`、`sea_level=-65`、
   关闭含水层/矿脉、表面规则恒为石头；
@@ -215,7 +216,8 @@ gmcs 的树木随机流。
      不能混入下界/末地群系（`buildFeatureOrderFor`）；
   2. 实现原版 `BiomeFilter` placement modifier，邻区丛林/河流的树木不会被
      错误放到森林中心；
-  3. `OCEAN_FLOOR` 高度图排除树叶/花草，避免树木高度落到已有树冠上；
+  3. `OCEAN_FLOOR` 高度图使用 `BlockStateBase.blocksMotion()`（官方
+     1.21.11 `euq$a`/`euq.c=eog$a::d`）：树叶计入，花草/流体不计入；
   4. `BlobFoliagePlacer` 的树冠半径从顶部向下递增（旧实现方向相反，树冠
      只有一两层）；修正后单区块树叶数量已接近官方；
   5. `PlaceOnGroundDecorator` 按原版最低树干层包围盒/height 采样，并只把

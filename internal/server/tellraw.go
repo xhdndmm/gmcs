@@ -5,23 +5,32 @@
 package server
 
 import (
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"sort"
 	"strings"
 
 	"gmcs/internal/protocol"
 )
 
-// /tellraw 的文本组件编码。支持常用 text/translate/color/格式布尔/extra/with；
-// clickEvent、hoverEvent、font 等复杂组件暂未覆盖，遇到未知字段会返回错误，
-// 而不是静默发送与输入不一致的组件。
+// /tellraw 的文本组件编码。支持常用 text/translate/color/格式布尔/font/
+// extra/with；click_event 覆盖 open_url/open_file/run_command/suggest_command/
+// change_page/copy_to_clipboard/show_dialog/custom，hover_event 覆盖 show_text/
+// show_item/show_entity。show_entity 使用官方 1.21.11 EntityTooltipInfo 字段：
+// id(实体类型字符串)、uuid(UUID 字符串→int array)、可选 name。
 
 const (
 	nbtTagByte     = 0x01
+	nbtTagInt      = 0x03
+	nbtTagDouble   = 0x06
 	nbtTagString   = 0x08
 	nbtTagList     = 0x09
 	nbtTagCompound = 0x0A
+	nbtTagIntArray = 0x0B
 )
 
 // executeTellRawCommand 实现 /tellraw <targets> <json>。
@@ -31,13 +40,31 @@ func (s *Server) executeTellRawCommand(player *session, source commandSource, ar
 		player.tryWrite(protocol.EncodeSystemChat("用法：/tellraw <targets> <json>"))
 		return
 	}
-	space := strings.IndexAny(argument, " \t")
-	if space < 0 {
+	spans, err := splitCommandTokensWithOffsets(argument)
+	if err != nil || len(spans) < 2 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/tellraw <targets> <json>"))
 		return
 	}
-	targetText := strings.TrimSpace(argument[:space])
-	jsonText := strings.TrimSpace(argument[space+1:])
+	targetText := spans[0].text
+	// JSON 可能包含空格（字符串值/格式空白）。如果整个参数被单/双引号
+	// 包住，使用词法解出的 token（保留内部 JSON 引号）；否则取第一个
+	// JSON token 到行尾的原始子串，避免通用词法去掉 JSON 双引号。
+	jsonText := strings.TrimSpace(argument[spans[1].start:])
+	if spans[1].start < len(argument) {
+		switch argument[spans[1].start] {
+		case '\'':
+			// 外层单引号：内部双引号是 JSON 的一部分，token 文本即 JSON。
+			jsonText = spans[1].text
+		case '"':
+			// 外层双引号有两种意图：JSON 对象（内部引号转义）或根字符串
+			// （"hello"）。先尝试 token 文本作为 JSON；若它不是合法 JSON，
+			// 则保留外层双引号，按 JSON 字符串处理。
+			jsonText = spans[1].text
+			if !json.Valid([]byte(jsonText)) {
+				jsonText = strings.TrimSpace(argument[spans[1].start:spans[1].end])
+			}
+		}
+	}
 	if targetText == "" || jsonText == "" {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/tellraw <targets> <json>"))
 		return
@@ -126,6 +153,22 @@ func appendTellrawCompound(dst []byte, fields map[string]any) ([]byte, error) {
 			if err != nil {
 				return nil, err
 			}
+		case "click_event", "clickEvent":
+			encoded, err := appendClickEvent(value)
+			if err != nil {
+				return nil, err
+			}
+			if dst, err = appendNBTFieldRaw(dst, "click_event", encoded); err != nil {
+				return nil, err
+			}
+		case "hover_event", "hoverEvent":
+			encoded, err := appendHoverEvent(value)
+			if err != nil {
+				return nil, err
+			}
+			if dst, err = appendNBTFieldRaw(dst, "hover_event", encoded); err != nil {
+				return nil, err
+			}
 		default:
 			return nil, fmt.Errorf("暂不支持文本组件字段 %s", key)
 		}
@@ -150,6 +193,275 @@ func appendNBTComponentList(dst []byte, name string, values []any) ([]byte, erro
 		dst = append(dst, element[1:]...)
 	}
 	return dst, nil
+}
+
+// appendNBTFieldRaw 追加一个字段，payload 是已经编码好的 NBT tag（不含字段名）。
+func appendNBTFieldRaw(dst []byte, name string, encoded []byte) ([]byte, error) {
+	if len(encoded) == 0 {
+		return nil, errors.New("空 NBT 字段")
+	}
+	dst = append(dst, encoded[0])
+	dst = appendNBTName(dst, name)
+	return append(dst, encoded[1:]...), nil
+}
+
+func appendNBTFieldInt(dst []byte, name string, value int32) []byte {
+	dst = append(dst, nbtTagInt)
+	dst = appendNBTName(dst, name)
+	return appendInt32(dst, value)
+}
+
+// appendClickEvent 编码 1.21.11 Style.Serializer 的 click_event 子结构。
+func appendClickEvent(value any) ([]byte, error) {
+	fields, ok := value.(map[string]any)
+	if !ok {
+		return nil, errors.New("click_event 必须是对象")
+	}
+	action, ok := fields["action"].(string)
+	if !ok || action == "" {
+		return nil, errors.New("click_event 缺少 action")
+	}
+	var encoded []byte
+	encoded = append(encoded, nbtTagCompound)
+	encoded = appendNBTFieldString(encoded, "action", action)
+	field := ""
+	switch action {
+	case "open_url":
+		field = "url"
+	case "open_file":
+		field = "path"
+	case "run_command", "suggest_command":
+		field = "command"
+	case "copy_to_clipboard":
+		field = "value"
+	case "show_dialog":
+		field = "dialog"
+	case "change_page":
+		page, ok := fields["page"].(float64)
+		if !ok || page != float64(int32(page)) {
+			return nil, errors.New("change_page 需要整数 page")
+		}
+		encoded = appendNBTFieldInt(encoded, "page", int32(page))
+		for key := range fields {
+			if key != "action" && key != "page" {
+				return nil, fmt.Errorf("click_event.change_page 不支持字段 %s", key)
+			}
+		}
+		return append(encoded, 0), nil
+	case "custom":
+		id, ok := fields["id"].(string)
+		if !ok || id == "" {
+			return nil, errors.New("click_event.custom 缺少 id")
+		}
+		encoded = appendNBTFieldString(encoded, "id", normalizeResourceLocation(id))
+		if payload, exists := fields["payload"]; exists {
+			payloadNBT, err := appendJSONNBT(nil, payload)
+			if err != nil {
+				return nil, fmt.Errorf("click_event.custom.payload：%w", err)
+			}
+			if encoded, err = appendNBTFieldRaw(encoded, "payload", payloadNBT); err != nil {
+				return nil, err
+			}
+		}
+		for key := range fields {
+			if key != "action" && key != "id" && key != "payload" {
+				return nil, fmt.Errorf("click_event.custom 不支持字段 %s", key)
+			}
+		}
+		return append(encoded, 0), nil
+	default:
+		return nil, fmt.Errorf("未知 click_event action %s", action)
+	}
+	text, ok := fields[field].(string)
+	if !ok || text == "" {
+		return nil, fmt.Errorf("click_event.%s 需要字符串 %s", action, field)
+	}
+	encoded = appendNBTFieldString(encoded, field, text)
+	for key := range fields {
+		if key != "action" && key != field {
+			return nil, fmt.Errorf("click_event.%s 不支持字段 %s", action, key)
+		}
+	}
+	return append(encoded, 0), nil
+}
+
+// appendHoverEvent 编码 hover_event。show_text 的 value 是嵌套组件；
+// show_item 支持 id/count，其余字段明确拒绝。
+func appendHoverEvent(value any) ([]byte, error) {
+	fields, ok := value.(map[string]any)
+	if !ok {
+		return nil, errors.New("hover_event 必须是对象")
+	}
+	action, ok := fields["action"].(string)
+	if !ok || action == "" {
+		return nil, errors.New("hover_event 缺少 action")
+	}
+	encoded := []byte{nbtTagCompound}
+	encoded = appendNBTFieldString(encoded, "action", action)
+	switch action {
+	case "show_text":
+		component, exists := fields["value"]
+		if !exists {
+			return nil, errors.New("hover_event.show_text 缺少 value")
+		}
+		nested, err := appendTellrawValue(nil, component, true)
+		if err != nil {
+			return nil, err
+		}
+		if encoded, err = appendNBTFieldRaw(encoded, "value", nested); err != nil {
+			return nil, err
+		}
+		for key := range fields {
+			if key != "action" && key != "value" {
+				return nil, fmt.Errorf("hover_event.show_text 不支持字段 %s", key)
+			}
+		}
+	case "show_entity":
+		id, ok := fields["id"].(string)
+		if !ok || id == "" {
+			return nil, errors.New("hover_event.show_entity 缺少 id（实体类型）")
+		}
+		uuid, ok := fields["uuid"].(string)
+		if !ok || uuid == "" {
+			return nil, errors.New("hover_event.show_entity 缺少 uuid")
+		}
+		uuidValues, err := parseUUIDIntArray(uuid)
+		if err != nil {
+			return nil, fmt.Errorf("hover_event.show_entity.uuid：%w", err)
+		}
+		encoded = appendNBTFieldString(encoded, "id", normalizeResourceLocation(id))
+		encoded = appendNBTFieldIntArray(encoded, "uuid", uuidValues)
+		if component, exists := fields["name"]; exists {
+			nested, err := appendTellrawValue(nil, component, true)
+			if err != nil {
+				return nil, err
+			}
+			if encoded, err = appendNBTFieldRaw(encoded, "name", nested); err != nil {
+				return nil, err
+			}
+		}
+		for key := range fields {
+			if key != "action" && key != "id" && key != "uuid" && key != "name" {
+				return nil, fmt.Errorf("hover_event.show_entity 不支持字段 %s", key)
+			}
+		}
+	case "show_item":
+		id, ok := fields["id"].(string)
+		if !ok || id == "" {
+			return nil, errors.New("hover_event.show_item 缺少 id")
+		}
+		encoded = appendNBTFieldString(encoded, "id", id)
+		if raw, exists := fields["count"]; exists {
+			count, ok := raw.(float64)
+			if !ok || count != float64(int32(count)) {
+				return nil, errors.New("hover_event.show_item.count 必须是整数")
+			}
+			encoded = appendNBTFieldInt(encoded, "count", int32(count))
+		}
+		for key := range fields {
+			if key != "action" && key != "id" && key != "count" {
+				return nil, fmt.Errorf("hover_event.show_item 不支持字段 %s", key)
+			}
+		}
+	default:
+		return nil, fmt.Errorf("hover_event action %s 暂不支持", action)
+	}
+	return append(encoded, 0), nil
+}
+
+func normalizeResourceLocation(value string) string {
+	value = strings.TrimSpace(value)
+	if value != "" && !strings.Contains(value, ":") {
+		return "minecraft:" + value
+	}
+	return value
+}
+
+func parseUUIDIntArray(value string) ([4]int32, error) {
+	cleaned := strings.ReplaceAll(strings.TrimSpace(value), "-", "")
+	var result [4]int32
+	if len(cleaned) != 32 {
+		return result, errors.New("UUID 必须是 32 个十六进制字符（可含连字符）")
+	}
+	raw, err := hex.DecodeString(cleaned)
+	if err != nil {
+		return result, errors.New("UUID 含非十六进制字符")
+	}
+	for i := 0; i < 4; i++ {
+		result[i] = int32(binary.BigEndian.Uint32(raw[i*4 : i*4+4]))
+	}
+	return result, nil
+}
+
+func appendNBTFieldIntArray(dst []byte, name string, values [4]int32) []byte {
+	dst = append(dst, nbtTagIntArray)
+	dst = appendNBTName(dst, name)
+	dst = appendInt32(dst, int32(len(values)))
+	for _, value := range values {
+		dst = appendInt32(dst, value)
+	}
+	return dst
+}
+
+// appendJSONNBT 把 JSON 值转换为 NBT tag；用于 click_event.custom 的
+// payload（官方字段是 CompoundTag）。支持对象/列表/字符串/布尔/数字，
+// 对象键排序保证确定性。
+func appendJSONNBT(dst []byte, value any) ([]byte, error) {
+	switch typed := value.(type) {
+	case string:
+		return appendNBTStringPayload(append(dst, nbtTagString), typed), nil
+	case bool:
+		b := byte(0)
+		if typed {
+			b = 1
+		}
+		return append(dst, nbtTagByte, b), nil
+	case float64:
+		if typed == math.Trunc(typed) && typed >= math.MinInt32 && typed <= math.MaxInt32 {
+			return appendInt32(append(dst, nbtTagInt), int32(typed)), nil
+		}
+		return protocol.AppendFloat64(append(dst, nbtTagDouble), typed), nil
+	case map[string]any:
+		dst = append(dst, nbtTagCompound)
+		keys := make([]string, 0, len(typed))
+		for key := range typed {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			child, err := appendJSONNBT(nil, typed[key])
+			if err != nil {
+				return nil, err
+			}
+			dst = append(dst, child[0])
+			dst = appendNBTName(dst, key)
+			dst = append(dst, child[1:]...)
+		}
+		return append(dst, 0), nil
+	case []any:
+		encoded := make([][]byte, len(typed))
+		tag := byte(0)
+		for i, element := range typed {
+			child, err := appendJSONNBT(nil, element)
+			if err != nil {
+				return nil, err
+			}
+			if i == 0 {
+				tag = child[0]
+			} else if child[0] != tag {
+				return nil, errors.New("payload 列表元素必须是相同 NBT 类型")
+			}
+			encoded[i] = child
+		}
+		dst = append(dst, nbtTagList, tag)
+		dst = appendInt32(dst, int32(len(encoded)))
+		for _, child := range encoded {
+			dst = append(dst, child[1:]...)
+		}
+		return dst, nil
+	default:
+		return nil, errors.New("payload 只支持字符串/布尔/数字/对象/列表")
+	}
 }
 
 func appendNBTFieldString(dst []byte, name, value string) []byte {

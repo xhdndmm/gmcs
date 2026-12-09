@@ -5,6 +5,9 @@
 package server
 
 import (
+	"encoding/binary"
+	"math"
+
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -28,6 +31,28 @@ const (
 	// 与一个普通桶一致地回退为移除/弹出。
 	powderSnowBucketItemName = "minecraft:powder_snow_bucket"
 )
+
+// 美西螈桶（对照 1.21.11 反编译的 Bucketable/cti 与 Axolotl/ctr）：
+//
+//   - 水桶右键美西螈（Mob.interact 的 Bucketable 分支要求手持水桶）→ 收起为
+//     minecraft:axolotl_bucket，桶里保存变体（minecraft:axolotl/variant）与
+//     年龄（minecraft:bucket_entity_data 的 Age，负值表示幼年）；
+//   - 美西螈桶右键水面 → 在点击面外侧生成对应变体/年龄的美西螈并变回空桶；
+//   - 创造模式不消耗手持物品（与其它桶一致）。
+const (
+	axolotlBucketItemName = "minecraft:axolotl_bucket"
+	// bucketEntityDataComponentID / axolotlVariantComponentID 是 1.21.11
+	// reports/registries.json 的 minecraft:data_component_type ID（与
+	// internal/item 中 damage=3、potion_contents=49 等常量同一份注册表）。
+	// internal/item 没有美西螈桶的专用字段，因此本文件按原始网络负载读写。
+	bucketEntityDataComponentID = 57 // NBT Compound：原版存 Age 等实体字段
+	axolotlVariantComponentID   = 99 // VarInt：变体 ID（0 lucy、1 wild、2 gold、3 cyan、4 blue）
+	axolotlVariantCount         = 5
+)
+
+// 网络 NBT 单标签编码所需的终止符（1.20.2 起根 Compound 省略标签名；
+// 其余标签类型常量复用 tellraw.go 中的 nbtTagInt/nbtTagCompound）。
+const nbtTagEnd = 0x00
 
 // bucketFluidName 返回桶物品对应的流体名（非流体桶返回 false）。
 func bucketFluidName(name string) (string, bool) {
@@ -139,6 +164,10 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 		s.replaceHeldItemWithRemainder(player, filled)
 		return true
 	}
+	// 美西螈桶：在点击面外侧的水面释放美西螈并变回空桶。
+	if name == axolotlBucketItemName {
+		return s.releaseAxolotlBucket(player, w, use)
+	}
 	// 水桶/岩浆桶：在点击面外侧放置源流体。
 	fluidName, isBucket := bucketFluidName(name)
 	if !isBucket {
@@ -164,6 +193,163 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 	}
 	s.replaceHeldItemWithRemainder(player, bucketID)
 	return true
+}
+
+// tryBucketAxolotl 处理水桶右键美西螈：收起为美西螈桶（原版 Bucketable 的
+// Mob.interact 路径，cti.a 要求手持 minecraft:water_bucket）。
+// 返回 true 表示本次交互已被处理。
+func (s *Server) tryBucketAxolotl(player *session, details protocol.InteractDetails) bool {
+	handSlot := player.selectedHotbarSlot()
+	if details.Hand == 1 {
+		handSlot = item.SlotOffhand
+	}
+	if !isItem(player.inventory.Get(handSlot), waterBucketItemName) {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	s.entityMu.Lock()
+	m := s.mobs[details.TargetID]
+	if m == nil || m.Dead || m.Kind != mobAxolotl || m.Dim != player.dimensionID() ||
+		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		s.entityMu.Unlock()
+		return false
+	}
+	bucket, ok := axolotlBucketStack(m)
+	if !ok {
+		s.entityMu.Unlock()
+		return false
+	}
+	id, dim, x, z := m.ID, m.Dim, m.X, m.Z
+	m.Dead = true // 原版 Bucketable 走 discard()：不再被 AI/同步视为存活实体
+	delete(s.mobs, id)
+	s.entityMu.Unlock()
+	// 原版先播放实体音效再移除实体（cti.a 的 playSound 早于 discard）。
+	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.bucket.fill_axolotl"); ok {
+		s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(soundID, protocol.SoundCategoryNeutral,
+			id, 1, 1, 0), x, z, s.playerSnapshot())
+	}
+	s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{id}), x, z, s.playerSnapshot())
+	if player.gameModeID() == 1 { // 创造模式保留水桶
+		return true
+	}
+	player.inventory.Set(handSlot, bucket)
+	player.syncInventorySlot(handSlot)
+	return true
+}
+
+// releaseAxolotlBucket 处理美西螈桶右键水面：在点击面外侧生成生物并变回空桶
+// （原版 FishBucketItem.use；gmcs 以点击水面作为释放条件）。
+func (s *Server) releaseAxolotlBucket(player *session, w *world.World, use protocol.UseItemOn) bool {
+	offset := blockFaceOffsets[use.Direction]
+	tx, ty, tz := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
+	if _, ok := world.SectionIndex(ty); !ok {
+		return false
+	}
+	if !isWaterBlockState(w.BlockAt(use.X, use.Y, use.Z)) && !isWaterBlockState(w.BlockAt(tx, ty, tz)) {
+		return false
+	}
+	held := player.inventory.Get(player.selectedHotbarSlot())
+	dim := w.Dimension()
+	m := s.addMob(dim, mobAxolotl, float64(tx)+0.5, float64(ty), float64(tz)+0.5)
+	if m == nil {
+		return false
+	}
+	s.applyAxolotlBucketState(m, axolotlBucketVariant(held), axolotlBucketAge(held))
+	s.playBucketSound(dim, tx, ty, tz, "minecraft:item.bucket.empty_axolotl")
+	if player.gameModeID() == 1 { // 创造模式保留美西螈桶
+		return true
+	}
+	bucketID, err := registry.ItemID(bucketItemName)
+	if err != nil {
+		return true
+	}
+	s.replaceHeldItemWithRemainder(player, bucketID)
+	return true
+}
+
+// isWaterBlockState 报告状态是否为水（含流动水；含水方块不算水面）。
+func isWaterBlockState(state uint16) bool {
+	info, ok := fluidInfoOf(state)
+	return ok && info.name == waterBlockName
+}
+
+// applyAxolotlBucketState 把桶里保存的变体/年龄写回新生成的生物。
+// 年龄按原版 getAge 语义换算：负值表示幼年，取反得到剩余成长 tick。
+// 变体只保存在服务端状态（元数据同步见已知限制）；幼年标记生成包已按随机
+// 年龄发出，因此需要变化时补发 AgeableMob 的 Baby 元数据。
+func (s *Server) applyAxolotlBucketState(m *mob, variant uint8, age int32) {
+	if variant >= axolotlVariantCount {
+		variant = 0
+	}
+	baby := age < 0
+	ageTicks := 0
+	if baby {
+		ageTicks = int(min(max(-int64(age), 1), int64(mobBabyGrowTicks)))
+	}
+	s.entityMu.Lock()
+	m.AxolotlVariant = variant
+	changed := m.Baby != baby || m.AgeTicks != ageTicks
+	m.Baby = baby
+	m.AgeTicks = ageTicks
+	id, dim, x, z := m.ID, m.Dim, m.X, m.Z
+	s.entityMu.Unlock()
+	if changed {
+		s.broadcastToNearby(dim, protocol.EncodeEntityMetadataBool(id,
+			protocol.EntityMetadataAgeableBabyIndex, baby), x, z, s.playerSnapshot())
+	}
+}
+
+// axolotlBucketStack 构造收起的美西螈桶：写入变体与 Age 组件。
+func axolotlBucketStack(m *mob) (item.Stack, bool) {
+	id, err := registry.ItemID(axolotlBucketItemName)
+	if err != nil {
+		return item.Empty(), false
+	}
+	variant := m.AxolotlVariant
+	if variant >= axolotlVariantCount {
+		variant = 0
+	}
+	age := int32(0)
+	if m.Baby {
+		age = -int32(m.AgeTicks)
+	}
+	stack := item.Stack{ItemID: id, Count: 1}
+	stack = stack.WithComponent(bucketEntityDataComponentID, axolotlBucketEntityData(age))
+	stack = stack.WithComponent(axolotlVariantComponentID, protocol.AppendVarInt(nil, int32(variant)))
+	return stack, true
+}
+
+// axolotlBucketEntityData 构造 bucket_entity_data 组件负载：无名根 Compound
+// （1.20.2 起的网络 NBT），只含原版 Axolotl.saveToBucketTag 写入的 Age。
+func axolotlBucketEntityData(age int32) []byte {
+	data := []byte{nbtTagCompound, nbtTagInt, 0, 3, 'A', 'g', 'e'}
+	data = binary.BigEndian.AppendUint32(data, uint32(age))
+	return append(data, nbtTagEnd)
+}
+
+// axolotlBucketAge 从 bucket_entity_data 组件读取 Age；组件缺失或负载不是
+// 本服务器写出的 Compound{Age:int} 时返回 0（成年）。
+func axolotlBucketAge(stack item.Stack) int32 {
+	payload, ok := stack.Component(bucketEntityDataComponentID)
+	if !ok || len(payload) != 12 || payload[0] != nbtTagCompound || payload[1] != nbtTagInt ||
+		payload[2] != 0 || payload[3] != 3 || string(payload[4:7]) != "Age" || payload[11] != nbtTagEnd {
+		return 0
+	}
+	return int32(binary.BigEndian.Uint32(payload[7:11]))
+}
+
+// axolotlBucketVariant 从 axolotl/variant 组件读取变体 ID；组件缺失、负载
+// 损坏或 ID 越界时返回 0（lucy）。
+func axolotlBucketVariant(stack item.Stack) uint8 {
+	payload, ok := stack.Component(axolotlVariantComponentID)
+	if !ok {
+		return 0
+	}
+	value, n, err := protocol.DecodeVarInt(payload)
+	if err != nil || n != len(payload) || value < 0 || value >= axolotlVariantCount {
+		return 0
+	}
+	return uint8(value)
 }
 
 // filledBucketItemName 返回流体对应的装满桶物品名。

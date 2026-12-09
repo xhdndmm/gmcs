@@ -69,8 +69,8 @@ func TestPlayerPoseMetadataPacket(t *testing.T) {
 	if index := packetField(t, packet, 3); index != protocol.EntityMetadataPoseIndex {
 		t.Fatalf("Pose 元数据索引 = %d，want %d", index, protocol.EntityMetadataPoseIndex)
 	}
-	if kind := packetField(t, packet, 4); kind != 0 {
-		t.Fatalf("Pose 元数据类型 = %d，want 0（byte）", kind)
+	if kind := packetField(t, packet, 4); kind != protocol.EntityMetadataPoseType {
+		t.Fatalf("Pose 元数据类型 = %d，want %d（POSE）", kind, protocol.EntityMetadataPoseType)
 	}
 	if value := packetField(t, packet, 5); value != playerPoseSleeping {
 		t.Fatalf("Pose 值 = %d，want %d", value, playerPoseSleeping)

@@ -5,6 +5,7 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -13,7 +14,7 @@ import (
 	"sync"
 )
 
-// command_state.json 持久化 /tag、/scoreboard 与 /team 的状态。
+// command_state.json 持久化 /tag、/scoreboard、/team 与 /bossbar 的状态。
 // 原版把标签/记分板存进 level.dat/scoreboard.dat；gmcs 的世界数据目录
 // 已有 players.json/entities.json，因此使用独立 JSON 文件，避免污染 Anvil。
 const commandStateFileName = "command_state.json"
@@ -42,19 +43,32 @@ type diskCommandTeam struct {
 	Members                []string `json:"members,omitempty"`
 }
 
+type diskCommandBossBar struct {
+	ID      string            `json:"id"`
+	UUID    string            `json:"uuid"`
+	Title   string            `json:"title"` // 网络 NBT 组件的 base64
+	Value   int32             `json:"value"`
+	Max     int32             `json:"max"`
+	Color   int32             `json:"color"`
+	Overlay int32             `json:"overlay"`
+	Visible bool              `json:"visible"`
+	Players map[string]string `json:"players,omitempty"` // UUID hex -> 玩家名
+}
+
 type diskCommandState struct {
 	Objectives []diskCommandObjective      `json:"objectives,omitempty"`
 	Scores     map[string]map[string]int32 `json:"scores,omitempty"`
 	Tags       map[string][]string         `json:"tags,omitempty"`
 	Display    map[string]string           `json:"display,omitempty"`
 	Teams      []diskCommandTeam           `json:"teams,omitempty"`
+	BossBars   []diskCommandBossBar        `json:"boss_bars,omitempty"`
 }
 
 func (s *Server) commandStatePath() string {
 	return filepath.Join(s.config.WorldDir, commandStateFileName)
 }
 
-// saveCommandState 原子写入标签、记分板与队伍。命令状态为空时删除旧文件。
+// saveCommandState 原子写入标签、记分板、队伍与 Boss 条。命令状态为空时删除旧文件。
 func (s *Server) saveCommandState() error {
 	commandStateSaveMu.Lock()
 	defer commandStateSaveMu.Unlock()
@@ -115,7 +129,22 @@ func (s *Server) saveCommandState() error {
 		disk.Tags[hex.EncodeToString(uuid[:])] = append([]string(nil), tags...)
 	}
 	s.tagMu.Unlock()
-	if len(disk.Objectives) == 0 && len(disk.Scores) == 0 && len(disk.Tags) == 0 && len(disk.Teams) == 0 {
+	s.customBossMu.Lock()
+	for _, bar := range s.customBossBars {
+		players := make(map[string]string, len(bar.players))
+		for uuid, name := range bar.players {
+			players[hex.EncodeToString(uuid[:])] = name
+		}
+		disk.BossBars = append(disk.BossBars, diskCommandBossBar{
+			ID: bar.id, UUID: hex.EncodeToString(bar.uuid[:]),
+			Title: base64.StdEncoding.EncodeToString(bar.titleNBT),
+			Value: bar.value, Max: bar.max, Color: bar.color, Overlay: bar.overlay,
+			Visible: bar.visible, Players: players,
+		})
+	}
+	s.customBossMu.Unlock()
+	sort.Slice(disk.BossBars, func(i, j int) bool { return disk.BossBars[i].ID < disk.BossBars[j].ID })
+	if len(disk.Objectives) == 0 && len(disk.Scores) == 0 && len(disk.Tags) == 0 && len(disk.Teams) == 0 && len(disk.BossBars) == 0 {
 		// 删除全部记分板/队伍后不能留下旧文件，否则重启会“复活”已删除状态。
 		if err := os.Remove(s.commandStatePath()); err != nil && !os.IsNotExist(err) {
 			return err
@@ -126,28 +155,10 @@ func (s *Server) saveCommandState() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(s.config.WorldDir, 0o755); err != nil {
-		return err
-	}
-	path := s.commandStatePath()
-	temp, err := os.CreateTemp(s.config.WorldDir, commandStateFileName+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tempName := temp.Name()
-	if _, err := temp.Write(raw); err != nil {
-		_ = temp.Close()
-		_ = os.Remove(tempName)
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		_ = os.Remove(tempName)
-		return err
-	}
-	return os.Rename(tempName, path)
+	return writeAtomicFile(s.commandStatePath(), raw, 0o644)
 }
 
-// loadCommandState 恢复标签、记分板与队伍；文件不存在/损坏时忽略并保留空状态。
+// loadCommandState 恢复标签、记分板、队伍与 Boss 条；文件不存在/损坏时忽略并保留空状态。
 func (s *Server) loadCommandState() error {
 	raw, err := os.ReadFile(s.commandStatePath())
 	if err != nil {
@@ -230,5 +241,47 @@ func (s *Server) loadCommandState() error {
 		s.entityTags[uuid] = append([]string(nil), tags...)
 	}
 	s.tagMu.Unlock()
+	if len(disk.BossBars) > 0 {
+		s.customBossMu.Lock()
+		if s.customBossBars == nil {
+			s.customBossBars = make(map[string]*customBossBar)
+		}
+		for _, saved := range disk.BossBars {
+			id := normalizeBossBarID(saved.ID)
+			title, titleErr := base64.StdEncoding.DecodeString(saved.Title)
+			uuidBytes, uuidErr := hex.DecodeString(saved.UUID)
+			if id == "" || saved.Title == "" || titleErr != nil || uuidErr != nil || len(uuidBytes) != 16 ||
+				saved.Color < 0 || saved.Color > 6 || saved.Overlay < 0 || saved.Overlay > 4 {
+				continue
+			}
+			var uuid [16]byte
+			copy(uuid[:], uuidBytes)
+			players := make(map[[16]byte]string, len(saved.Players))
+			for raw, name := range saved.Players {
+				decoded, err := hex.DecodeString(raw)
+				if err != nil || len(decoded) != 16 {
+					continue
+				}
+				var playerUUID [16]byte
+				copy(playerUUID[:], decoded)
+				players[playerUUID] = name
+			}
+			maxValue := saved.Max
+			if maxValue < 1 {
+				maxValue = 100
+			}
+			value := saved.Value
+			if value < 0 {
+				value = 0
+			}
+			s.customBossBars[id] = &customBossBar{
+				id: id, protoID: s.customBossSeq.Add(-1), uuid: uuid,
+				titleNBT: title, title: string(title),
+				value: value, max: maxValue, color: saved.Color, overlay: saved.Overlay,
+				visible: saved.Visible, players: players,
+			}
+		}
+		s.customBossMu.Unlock()
+	}
 	return nil
 }

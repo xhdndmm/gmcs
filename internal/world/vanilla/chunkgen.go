@@ -36,6 +36,9 @@ type GeneratedChunk struct {
 	// featuresApplied 标记该区块是否已经执行过地物；基础地形缓存不能
 	// 保存执行过地物的区块。
 	featuresApplied bool
+	// bearded 标记基础地形叠加过 Beardifier（结构对密度阶段的偏移）。
+	// 这种地形只对生成它的区块有效，不能作为 plain 快照供其它区块复用。
+	bearded bool
 }
 
 // GeneratedEntity 是结构模板/标记方块在生成阶段产生的实体。
@@ -63,6 +66,7 @@ func (c *GeneratedChunk) cloneTerrain() *GeneratedChunk {
 		blocks:       append([]SurfaceBlock(nil), c.blocks...),
 		heights:      c.heights,
 		oceanHeights: c.oceanHeights,
+		bearded:      c.bearded,
 	}
 }
 
@@ -256,11 +260,32 @@ func (r *Router) generateBaseChunk(chunkX, chunkZ int) (*GeneratedChunk, *BiomeS
 	return r.generateBaseChunkWithBeard(chunkX, chunkZ, nil)
 }
 
+// materializeCachedBase 返回该位置已有基础地形快照的可修改副本；没有可复用
+// 快照时返回 nil，调用方需要自行生成。
+//
+// 3×3 邻域地物会为 5×5 窗口里的每个区块生成基础地形快照，中心区块自己的
+// 快照也包含在其中（它的地物结果被邻域合并时用过）。中心区块随后生成时
+// 直接展开这份快照即可，不必把密度/含水层/表面规则/雕刻器再跑一遍。
+// 只能复用 plain 快照：带 Beardifier 的地形只对生成它的区块有效。
+func (r *Router) materializeCachedBase(chunkX, chunkZ int) *GeneratedChunk {
+	if r.baseChunkCache == nil {
+		return nil
+	}
+	snapshot := r.baseChunkCache.getPlainCompact(chunkCoord{x: chunkX, z: chunkZ})
+	if snapshot == nil {
+		return nil
+	}
+	return snapshot.materialize()
+}
+
 // generateBaseChunkWithBeard 与 generateBaseChunk 相同，但在密度阶段叠加
 // Beardifier 偏移。结构运行时在算出结构片段后调用它重新生成一次基础地形。
 func (r *Router) generateBaseChunkWithBeard(chunkX, chunkZ int, beard *Beardifier) (*GeneratedChunk, *BiomeSource, error) {
 	setting := r.setting
 	chunk := NewGeneratedChunk(chunkX, chunkZ, setting.MinY, setting.Height)
+	// 记录 Beardifier 是否参与密度阶段：带 Beardifier 的地形只属于这个
+	// 区块，不能当作 plain 基础地形快照复用。
+	chunk.bearded = beard != nil
 	sampler := r.NewChunkSampler(chunkX, chunkZ)
 	sampler.SetBeard(beard)
 	aquifer := sampler.Aquifer()
@@ -336,7 +361,7 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 	var chunk *GeneratedChunk
 	var biomes *BiomeSource
 	prepared := false
-	if r.features != nil && r.featureCache != nil {
+	if r.biomeFeaturesEnabled && r.features != nil && r.featureCache != nil {
 		chunk = r.featureCache.takePrepared(chunkCoord{x: chunkX, z: chunkZ})
 		if chunk != nil {
 			prepared = true
@@ -348,10 +373,20 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 		}
 	}
 	if chunk == nil {
-		var err error
-		chunk, biomes, err = r.generateBaseChunk(chunkX, chunkZ)
-		if err != nil {
-			return nil, err
+		if snapshot := r.materializeCachedBase(chunkX, chunkZ); snapshot != nil {
+			// 邻域地物读取已经生成过这个位置的基础地形；展开复用，避免
+			// 重新运行密度/含水层/表面规则/雕刻器。
+			chunk = snapshot
+			var err error
+			if biomes, err = r.Biomes(); err != nil {
+				return nil, err
+			}
+		} else {
+			var err error
+			chunk, biomes, err = r.generateBaseChunk(chunkX, chunkZ)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	beardApplied := false
@@ -365,10 +400,9 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 			beardApplied = true
 		}
 	}
-	if r.features != nil {
-		// 即使中心区块是 prepared 结果，邻域地物仍可能读取基础地形快照；
-		// 预先填充 5×5 邻域，避免在地物执行时串行生成缺失的 base chunk。
-		r.prefetchBaseNeighborhood(chunk)
+	if r.biomeFeaturesEnabled && r.features != nil {
+		// 5×5 基础地形预取与 3×3 邻域地物由同一个 region worker 池执行：
+		// 邻域地物读取的正是这 25 块基础地形，串行预取会让两者各自等侯。
 		r.applyRegionFeatures(chunk, biomes, prepared)
 	}
 	if withStructures {

@@ -107,16 +107,28 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 	doors := make(map[string][2][4][2]uint16)
 	doorsOpen := make(map[string][2][4][2]uint16)
 	doorsPowered := make(map[string][2][4][2]uint16)
+	doorsClosedPowered := make(map[string][2][4][2]uint16)
 	trapdoorsPowered := make(map[string][2][4]uint16)
+	trapdoorsClosedPowered := make(map[string][2][4]uint16)
 	gates := make(map[string][2][4]uint16)
 	gatesOpen := make(map[string][2][4]uint16)
 	gatesPowered := make(map[string][2][4]uint16)
+	gatesClosedPowered := make(map[string][2][4]uint16)
+	// fences/panes：连接方向位（north=1、east=2、south=4、west=8）→ 状态。
+	fences := make(map[string][16]uint16)
+	panes := make(map[string][16]uint16)
+	// walls：up(2) × 四向 none/low/tall(3^4=81) = 162 个 dry 状态。
+	walls := make(map[string][162]uint16)
 	wallTorches := make(map[string][4]uint16)
 	ladders := make(map[string][4]uint16)
 	// leaves：树叶方块 → 玩家放置状态（persistent=true、distance=7、waterlogged=false）。
 	leaves := make(map[string]uint16)
 	// stairsShapes：台阶方块 → [half][facing][shape]，用于邻居形状更新。
 	stairsShapes := make(map[string][2][4][5]uint16)
+	// stairsShapesWet / slabsWet：waterlogged=true 的对应状态，供命令解析与
+	// 含水放置使用。
+	stairsShapesWet := make(map[string][2][4][5]uint16)
+	slabsWet := make(map[string][3]uint16)
 	// beds：床 → [facing][part]（part：0=foot、1=head，occupied=false）。
 	beds := make(map[string][4][2]uint16)
 	// standingSigns：立式告示牌 → [rotation]（0–15）。
@@ -149,6 +161,7 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 		case strings.HasSuffix(name, "_stairs"):
 			var table [2][4]uint16
 			var shapeTable [2][4][5]uint16
+			var shapeTableWet [2][4][5]uint16
 			for half, halfValue := range []string{"bottom", "top"} {
 				for facingIndex, facingValue := range placementHorizontalFacingValues {
 					for shapeIndex, shapeValue := range placementStairsShapeValues {
@@ -159,12 +172,21 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 							return fmt.Errorf("%s: %w", name, err)
 						}
 						shapeTable[half][facingIndex][shapeIndex] = id
+						wetID, err := placementStateID(data, map[string]string{
+							"half": halfValue, "facing": facingValue, "shape": shapeValue,
+							"waterlogged": "true",
+						})
+						if err != nil {
+							return fmt.Errorf("%s waterlogged: %w", name, err)
+						}
+						shapeTableWet[half][facingIndex][shapeIndex] = wetID
 					}
 					table[half][facingIndex] = shapeTable[half][facingIndex][0]
 				}
 			}
 			stairs[name] = table
 			stairsShapes[name] = shapeTable
+			stairsShapesWet[name] = shapeTableWet
 		case strings.HasSuffix(name, "_bed"):
 			// 床：facing = 玩家水平朝向，part 由放置逻辑决定（foot/head）。
 			var table [4][2]uint16
@@ -215,18 +237,26 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 			standingSigns[name] = table
 		case strings.HasSuffix(name, "_slab"):
 			var table [3]uint16
+			var tableWet [3]uint16
 			for i, typeValue := range []string{"bottom", "top", "double"} {
 				id, err := placementStateID(data, map[string]string{"type": typeValue})
 				if err != nil {
 					return fmt.Errorf("%s: %w", name, err)
 				}
 				table[i] = id
+				wetID, err := placementStateID(data, map[string]string{"type": typeValue, "waterlogged": "true"})
+				if err != nil {
+					return fmt.Errorf("%s waterlogged: %w", name, err)
+				}
+				tableWet[i] = wetID
 			}
 			slabs[name] = table
+			slabsWet[name] = tableWet
 		case strings.HasSuffix(name, "_door"):
 			var table [2][4][2]uint16
 			var openTable [2][4][2]uint16
 			var poweredTable [2][4][2]uint16
+			var closedPoweredTable [2][4][2]uint16
 			for half, halfValue := range []string{"lower", "upper"} {
 				for facingIndex, facingValue := range placementHorizontalFacingValues {
 					for hingeIndex, hingeValue := range []string{"left", "right"} {
@@ -254,23 +284,34 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 							return fmt.Errorf("%s: %w", name, err)
 						}
 						poweredTable[half][facingIndex][hingeIndex] = poweredID
+						closedPoweredID, err := placementStateID(data, map[string]string{
+							"half": halfValue, "facing": facingValue, "hinge": hingeValue,
+							"open": "false", "powered": "true",
+						})
+						if err != nil {
+							return fmt.Errorf("%s closed powered: %w", name, err)
+						}
+						closedPoweredTable[half][facingIndex][hingeIndex] = closedPoweredID
 					}
 				}
 			}
 			doors[name] = table
 			doorsOpen[name] = openTable
 			doorsPowered[name] = poweredTable
+			doorsClosedPowered[name] = closedPoweredTable
 		case strings.HasSuffix(name, "_fence_gate"):
 			// in_wall：0=false、1=true（沿 facing 轴的两侧邻居是否为墙）。
 			var table [2][4]uint16
 			var openTable [2][4]uint16
 			var poweredTable [2][4]uint16
+			var closedPoweredTable [2][4]uint16
 			for inWall, inWallValue := range []string{"false", "true"} {
 				for facingIndex, facingValue := range placementHorizontalFacingValues {
 					for variant, target := range []map[string]string{
 						{"open": "false", "powered": "false"},
 						{"open": "true", "powered": "false"},
 						{"open": "true", "powered": "true"},
+						{"open": "false", "powered": "true"},
 					} {
 						props := map[string]string{"facing": facingValue, "in_wall": inWallValue}
 						for k, v := range target {
@@ -285,8 +326,10 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 							table[inWall][facingIndex] = id
 						case 1:
 							openTable[inWall][facingIndex] = id
-						default:
+						case 2:
 							poweredTable[inWall][facingIndex] = id
+						default:
+							closedPoweredTable[inWall][facingIndex] = id
 						}
 					}
 				}
@@ -294,10 +337,12 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 			gates[name] = table
 			gatesOpen[name] = openTable
 			gatesPowered[name] = poweredTable
+			gatesClosedPowered[name] = closedPoweredTable
 		case strings.HasSuffix(name, "_trapdoor"):
 			var table [2][4]uint16
 			var openTable [2][4]uint16
 			var poweredTable [2][4]uint16
+			var closedPoweredTable [2][4]uint16
 			for half, halfValue := range []string{"bottom", "top"} {
 				for facingIndex, facingValue := range placementHorizontalFacingValues {
 					id, err := placementStateID(data, map[string]string{
@@ -324,11 +369,79 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 						return fmt.Errorf("%s: %w", name, err)
 					}
 					poweredTable[half][facingIndex] = poweredID
+					closedPoweredID, err := placementStateID(data, map[string]string{
+						"half": halfValue, "facing": facingValue,
+						"open": "false", "powered": "true",
+					})
+					if err != nil {
+						return fmt.Errorf("%s closed powered: %w", name, err)
+					}
+					closedPoweredTable[half][facingIndex] = closedPoweredID
 				}
 			}
 			trapdoors[name] = table
 			trapdoorsOpen[name] = openTable
 			trapdoorsPowered[name] = poweredTable
+			trapdoorsClosedPowered[name] = closedPoweredTable
+		case strings.HasSuffix(name, "_wall"):
+			var table [162]uint16
+			for up := 0; up < 2; up++ {
+				for north := 0; north < 3; north++ {
+					for east := 0; east < 3; east++ {
+						for south := 0; south < 3; south++ {
+							for west := 0; west < 3; west++ {
+								mask := ((north*3+east)*3+south)*3 + west
+								if _, err := placementStateID(data, map[string]string{
+									"up": boolString(up == 1), "north": wallSideValue(north),
+									"east": wallSideValue(east), "south": wallSideValue(south),
+									"west": wallSideValue(west),
+								}); err != nil {
+									return fmt.Errorf("%s: %w", name, err)
+								}
+								id, _ := placementStateID(data, map[string]string{
+									"up": boolString(up == 1), "north": wallSideValue(north),
+									"east": wallSideValue(east), "south": wallSideValue(south),
+									"west": wallSideValue(west),
+								})
+								table[up*81+mask] = id
+							}
+						}
+					}
+				}
+			}
+			walls[name] = table
+		case name == "minecraft:iron_bars" || strings.HasSuffix(name, "_pane"):
+			var table [16]uint16
+			for mask := 0; mask < 16; mask++ {
+				props := map[string]string{
+					"north": boolString(mask&1 != 0),
+					"east":  boolString(mask&2 != 0),
+					"south": boolString(mask&4 != 0),
+					"west":  boolString(mask&8 != 0),
+				}
+				id, err := placementStateID(data, props)
+				if err != nil {
+					return fmt.Errorf("%s: %w", name, err)
+				}
+				table[mask] = id
+			}
+			panes[name] = table
+		case strings.HasSuffix(name, "_fence") && !strings.HasSuffix(name, "_fence_gate"):
+			var table [16]uint16
+			for mask := 0; mask < 16; mask++ {
+				props := map[string]string{
+					"north": boolString(mask&1 != 0),
+					"east":  boolString(mask&2 != 0),
+					"south": boolString(mask&4 != 0),
+					"west":  boolString(mask&8 != 0),
+				}
+				id, err := placementStateID(data, props)
+				if err != nil {
+					return fmt.Errorf("%s: %w", name, err)
+				}
+				table[mask] = id
+			}
+			fences[name] = table
 		case name == "minecraft:lever", strings.HasSuffix(name, "_button"):
 			var table [3][4]uint16
 			for faceIndex, faceValue := range []string{"floor", "wall", "ceiling"} {
@@ -415,17 +528,25 @@ func writePlacementStates(outDir, version string, blocks map[string]blockShapeDa
 
 	writeStairsTable(&b, stairs)
 	writeSlabsTable(&b, slabs)
+	writeSlabsTableWet(&b, slabsWet)
+	writeStairsShapeTableWet(&b, stairsShapesWet)
 	writeAxisTable(&b, axis)
 	writeFacingTable(&b, facing)
 	writeTrapdoorsTable(&b, "PlacementTrapdoors", "活板门的关闭放置状态", "open=false、powered=false", trapdoors)
 	writeTrapdoorsTable(&b, "PlacementTrapdoorsOpen", "活板门的打开状态", "open=true、powered=false", trapdoorsOpen)
 	writeTrapdoorsTable(&b, "PlacementTrapdoorsPowered", "活板门的通电打开状态", "open=true、powered=true", trapdoorsPowered)
+	writeTrapdoorsTable(&b, "PlacementTrapdoorsClosedPowered", "活板门的通电关闭状态", "open=false、powered=true", trapdoorsClosedPowered)
 	writeDoorsTable(&b, "PlacementDoors", "门的关闭放置状态", "open=false、powered=false", doors)
 	writeDoorsTable(&b, "PlacementDoorsOpen", "门的打开状态", "open=true、powered=false", doorsOpen)
 	writeDoorsTable(&b, "PlacementDoorsPowered", "门的通电打开状态", "open=true、powered=true", doorsPowered)
+	writeDoorsTable(&b, "PlacementDoorsClosedPowered", "门的通电关闭状态", "open=false、powered=true", doorsClosedPowered)
 	writeGatesTable(&b, "PlacementFenceGates", "栅栏门的关闭放置状态", "open=false、powered=false", gates)
 	writeGatesTable(&b, "PlacementFenceGatesOpen", "栅栏门的打开状态", "open=true、powered=false", gatesOpen)
 	writeGatesTable(&b, "PlacementFenceGatesPowered", "栅栏门的通电打开状态", "open=true、powered=true", gatesPowered)
+	writeGatesTable(&b, "PlacementFenceGatesClosedPowered", "栅栏门的通电关闭状态", "open=false、powered=true", gatesClosedPowered)
+	writeConnectionTable(&b, "PlacementFences", "栅栏", fences)
+	writeConnectionTable(&b, "PlacementPanes", "玻璃板/铁栏杆", panes)
+	writeWallTable(&b, "PlacementWalls", walls)
 	writeFaceAttachedTable(&b, faceAttached)
 	writeSimpleFacingTable(&b, "PlacementWallTorches", "墙式火把", wallTorches)
 	writeSimpleFacingTable(&b, "PlacementLadders", "梯子", ladders)
@@ -686,6 +807,103 @@ func writeStairsShapeTable(b *strings.Builder, table map[string][2][4][5]uint16)
 			b.WriteString("},\n")
 		}
 		b.WriteString("\t},\n")
+	}
+	b.WriteString("}\n\n")
+}
+
+// writeStairsShapeTableWet 生成台阶的 waterlogged=true 完整形态状态表。
+func writeStairsShapeTableWet(b *strings.Builder, table map[string][2][4][5]uint16) {
+	b.WriteString("// PlacementStairsShapeWaterlogged 是台阶 waterlogged=true 的完整形态状态：\n")
+	b.WriteString("// map[方块名][half][facing][shape]，索引与 PlacementStairsShape 相同。\n")
+	b.WriteString("var PlacementStairsShapeWaterlogged = map[string][2][4][5]uint16{\n")
+	for _, name := range sortedNames(table) {
+		states := table[name]
+		fmt.Fprintf(b, "\t%q: {\n", name)
+		for half := 0; half < 2; half++ {
+			b.WriteString("\t\t{")
+			for facing := 0; facing < 4; facing++ {
+				if facing > 0 {
+					b.WriteString(", ")
+				}
+				fmt.Fprintf(b, "{%d, %d, %d, %d, %d}",
+					states[half][facing][0], states[half][facing][1], states[half][facing][2],
+					states[half][facing][3], states[half][facing][4])
+			}
+			b.WriteString("},\n")
+		}
+		b.WriteString("\t},\n")
+	}
+	b.WriteString("}\n\n")
+}
+
+// writeSlabsTableWet 生成半砖 waterlogged=true 的放置状态表。
+func writeSlabsTableWet(b *strings.Builder, table map[string][3]uint16) {
+	b.WriteString("// PlacementSlabsWaterlogged 是半砖 waterlogged=true 的放置状态：\n")
+	b.WriteString("// map[方块名][type]，type 与 PlacementSlabs 相同。\n")
+	b.WriteString("var PlacementSlabsWaterlogged = map[string][3]uint16{\n")
+	for _, name := range sortedNames(table) {
+		states := table[name]
+		fmt.Fprintf(b, "\t%q: {%d, %d, %d},\n", name, states[0], states[1], states[2])
+	}
+	b.WriteString("}\n\n")
+}
+
+// boolString 返回 Java 风格 bool 字符串。
+func boolString(value bool) string {
+	if value {
+		return "true"
+	}
+	return "false"
+}
+
+// writeConnectionTable 生成栅栏/玻璃板的四向连接状态表。
+func writeConnectionTable(b *strings.Builder, varName, title string, table map[string][16]uint16) {
+	fmt.Fprintf(b, "// %s 是%s的连接状态：map[方块名][mask]。\n", varName, title)
+	b.WriteString("// mask 位：north=1、east=2、south=4、west=8；waterlogged=false。\n")
+	fmt.Fprintf(b, "var %s = map[string][16]uint16{\n", varName)
+	for _, name := range sortedNames(table) {
+		states := table[name]
+		fmt.Fprintf(b, "\t%q: {", name)
+		for i := 0; i < 16; i++ {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			fmt.Fprintf(b, "%d", states[i])
+		}
+		b.WriteString("},\n")
+	}
+	b.WriteString("}\n\n")
+}
+
+func wallSideValue(index int) string {
+	switch index {
+	case 0:
+		return "none"
+	case 1:
+		return "low"
+	default:
+		return "tall"
+	}
+}
+
+// writeWallTable 生成墙的 up/四向 none-low-tall 状态表。
+func writeWallTable(b *strings.Builder, varName string, table map[string][162]uint16) {
+	fmt.Fprintf(b, "// %s 是墙的连接状态：map[方块名][up*81 + north*27 + east*9 + south*3 + west]。\n", varName)
+	b.WriteString("// 四向取值 0=none、1=low、2=tall；waterlogged=false。\n")
+	fmt.Fprintf(b, "var %s = map[string][162]uint16{\n", varName)
+	for _, name := range sortedNames(table) {
+		states := table[name]
+		fmt.Fprintf(b, "\t%q: {\n\t\t", name)
+		for i := 0; i < 162; i++ {
+			if i > 0 {
+				b.WriteString(", ")
+				if i%16 == 0 {
+					b.WriteString("\n\t\t")
+				}
+			}
+			fmt.Fprintf(b, "%d", states[i])
+		}
+		b.WriteString("},\n")
 	}
 	b.WriteString("}\n\n")
 }

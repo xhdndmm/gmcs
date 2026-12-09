@@ -7,6 +7,7 @@ package server
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -59,8 +60,8 @@ func (s *Server) handleDataMutation(player *session, source commandSource, field
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return true
 		}
-		for key, value := range values {
-			if err := s.setCommandEntityField(entity, key, value, "set"); err != nil {
+		for _, key := range orderedCommandEntityFields(values) {
+			if err := s.setCommandEntityField(entity, key, values[key], "set"); err != nil {
 				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 				return true
 			}
@@ -88,6 +89,33 @@ func (s *Server) handleDataMutation(player *session, source commandSource, field
 		player.tryWrite(protocol.EncodeSystemChat("已修改实体数据。"))
 	}
 	return true
+}
+
+// orderedCommandEntityFields 保证有依赖的字段按固定顺序合并：
+// block_state 必须先于 block_state_properties，item 必须先于 item_display。
+func orderedCommandEntityFields(values map[string]string) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	priority := func(key string) int {
+		switch strings.ToLower(key) {
+		case "block_state", "item":
+			return 0
+		case "block_state_properties", "item_display":
+			return 1
+		default:
+			return 2
+		}
+	}
+	sort.SliceStable(keys, func(i, j int) bool {
+		left, right := priority(keys[i]), priority(keys[j])
+		if left != right {
+			return left < right
+		}
+		return keys[i] < keys[j]
+	})
+	return keys
 }
 
 // handleDataBlockMutation 实现 /data merge|modify|remove block 的方块实体
@@ -324,8 +352,24 @@ func splitTopLevel(body string, separator byte) []string {
 	parts := make([]string, 0, 4)
 	depth := 0
 	start := 0
+	var quote byte
+	escaped := false
 	for i := 0; i < len(body); i++ {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quote != 0 {
+			if body[i] == '\\' {
+				escaped = true
+			} else if body[i] == quote {
+				quote = 0
+			}
+			continue
+		}
 		switch body[i] {
+		case '\'', '"':
+			quote = body[i]
 		case '{', '[':
 			depth++
 		case '}', ']':
@@ -362,7 +406,109 @@ func parseTagValue(value string) []string {
 }
 
 func (s *Server) setCommandEntityField(entity commandEntity, key, value, action string) error {
-	switch strings.ToLower(key) {
+	normalizedKey := strings.ToLower(key)
+	if normalizedKey == "persistencerequired" {
+		if entity.kind != commandEntityMob || entity.mob == nil {
+			return fmt.Errorf("该实体没有 PersistenceRequired 字段")
+		}
+		parsed, err := parseSNBTBool(value)
+		if err != nil {
+			return fmt.Errorf("PersistenceRequired 无效：%s", value)
+		}
+		s.entityMu.Lock()
+		m := s.mobs[entity.id]
+		if m == nil || m != entity.mob {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		m.PersistenceRequired = parsed
+		s.entityMu.Unlock()
+		return nil
+	}
+	if normalizedKey == "noai" {
+		if entity.kind != commandEntityMob || entity.mob == nil {
+			return fmt.Errorf("该实体没有 NoAI 字段")
+		}
+		parsed, err := parseSNBTBool(value)
+		if err != nil {
+			return fmt.Errorf("NoAI 无效：%s", value)
+		}
+		s.entityMu.Lock()
+		m := s.mobs[entity.id]
+		if m == nil || m != entity.mob {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		m.NoAI = parsed
+		s.entityMu.Unlock()
+		return nil
+	}
+	if normalizedKey == "invulnerable" {
+		if entity.kind != commandEntityMob || entity.mob == nil {
+			return fmt.Errorf("该实体没有 Invulnerable 字段")
+		}
+		parsed, err := parseSNBTBool(value)
+		if err != nil {
+			return fmt.Errorf("Invulnerable 无效：%s", value)
+		}
+		s.entityMu.Lock()
+		m := s.mobs[entity.id]
+		if m == nil || m != entity.mob {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		m.Invulnerable = parsed
+		s.entityMu.Unlock()
+		return nil
+	}
+	if normalizedKey == "glowing" {
+		if entity.kind != commandEntityMob || entity.mob == nil {
+			return fmt.Errorf("该实体没有 Glowing 字段")
+		}
+		parsed, err := parseSNBTBool(value)
+		if err != nil {
+			return fmt.Errorf("Glowing 无效：%s", value)
+		}
+		s.entityMu.Lock()
+		m := s.mobs[entity.id]
+		if m == nil || m != entity.mob {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		m.Glowing = parsed
+		var flags byte
+		if m.FireTicks > 0 {
+			flags |= 1
+		}
+		if m.Glowing {
+			flags |= 0x40
+		}
+		packet := protocol.EncodeEntityMetadataByte(m.ID, 0, flags)
+		dim, x, z := m.Dim, m.X, m.Z
+		s.entityMu.Unlock()
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return nil
+	}
+	if entity.kind == commandEntityMob && entity.isMannequin() {
+		switch normalizedKey {
+		case "hidden_layers", "main_hand", "pose", "immovable",
+			"description", "hide_description", "profile":
+			return s.setMannequinCommandField(entity, normalizedKey, value, action)
+		}
+	}
+	if entity.kind == commandEntityDisplay {
+		switch normalizedKey {
+		case "teleport_duration", "interpolation_duration", "start_interpolation",
+			"translation", "scale", "left_rotation", "right_rotation", "billboard",
+			"brightness", "view_range", "shadow_radius", "shadow_strength", "width",
+			"height", "glow_color_override", "text", "line_width", "background",
+			"text_opacity", "see_through", "item", "item_display", "block_state",
+			"block_state_properties", "response", "attack", "interaction",
+			"attack.player", "attack.timestamp", "interaction.player", "interaction.timestamp":
+			return s.setDisplayCommandField(entity, key, value, action)
+		}
+	}
+	switch normalizedKey {
 	case "tags":
 		current := append([]string(nil), entity.tags...)
 		next := parseTagValue(value)
@@ -379,7 +525,54 @@ func (s *Server) setCommandEntityField(entity commandEntity, key, value, action 
 		}
 		s.setEntityTags(entity.uuid, next)
 		return nil
+	case "customname":
+		if entity.kind != commandEntityMob || entity.mob == nil {
+			return fmt.Errorf("该实体没有 CustomName 字段")
+		}
+		raw := strings.Trim(strings.TrimSpace(value), `"'`)
+		if len(raw) > 256 {
+			return fmt.Errorf("CustomName 过长")
+		}
+		s.entityMu.Lock()
+		m := s.mobs[entity.id]
+		if m == nil || m != entity.mob {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		m.CustomName = raw
+		var component []byte
+		if m.CustomName != "" {
+			component = protocol.AppendNBTString(nil, m.CustomName)
+		}
+		packet := protocol.EncodeEntityMetadataOptionalText(m.ID, protocol.EntityMetadataCustomNameIndex, component)
+		dim, x, z := m.Dim, m.X, m.Z
+		s.entityMu.Unlock()
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return nil
+	case "customnamevisible":
+		if entity.kind != commandEntityMob || entity.mob == nil {
+			return fmt.Errorf("该实体没有 CustomNameVisible 字段")
+		}
+		visible, err := parseSNBTBool(value)
+		if err != nil {
+			return fmt.Errorf("CustomNameVisible 无效：%s", value)
+		}
+		s.entityMu.Lock()
+		m := s.mobs[entity.id]
+		if m == nil || m != entity.mob {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		m.CustomNameVisible = visible
+		packet := protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCustomNameVisibleIndex, visible)
+		dim, x, z := m.Dim, m.X, m.Z
+		s.entityMu.Unlock()
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return nil
 	case "health":
+		if entity.kind == commandEntityMob && entity.isMannequin() {
+			return fmt.Errorf("Mannequin 没有 Health 字段")
+		}
 		health, err := strconv.ParseFloat(strings.TrimSpace(value), 32)
 		if err != nil || health < 0 {
 			return fmt.Errorf("生命值无效：%s", value)
@@ -449,6 +642,257 @@ func (s *Server) setCommandEntityField(entity commandEntity, key, value, action 
 	return fmt.Errorf("暂不支持的实体数据路径：%s", key)
 }
 
+func (s *Server) setMannequinCommandField(entity commandEntity, key, value, action string) error {
+	if action != "set" {
+		return fmt.Errorf("Mannequin 字段只支持 set")
+	}
+	s.entityMu.Lock()
+	m := s.mobs[entity.id]
+	if m == nil || m != entity.mob || m.Kind != mobMannequin {
+		s.entityMu.Unlock()
+		return fmt.Errorf("实体已不存在")
+	}
+	var err error
+	switch key {
+	case "hidden_layers":
+		var parsed byte
+		parsed, err = parseMannequinHiddenLayers(value)
+		if err == nil {
+			m.MannequinHiddenLayers = parsed
+		}
+	case "main_hand":
+		switch strings.ToLower(strings.Trim(strings.TrimSpace(value), `"'`)) {
+		case "left", "0", "0b":
+			m.MannequinMainHand = 0
+		case "right", "1", "1b":
+			m.MannequinMainHand = 1
+		default:
+			err = fmt.Errorf("main_hand 必须是 left/right 或 0/1")
+		}
+	case "pose":
+		var parsed int
+		parsed, err = parseCommandInt(value)
+		if err != nil {
+			break
+		}
+		switch parsed {
+		case 0, 1, 2, 3, 5:
+			m.MannequinPose = byte(parsed)
+		default:
+			err = fmt.Errorf("pose 只支持 0(standing)、1(fall_flying)、2(sleeping)、3(swimming)、5(crouching)")
+		}
+	case "immovable":
+		var parsed bool
+		parsed, err = parseSNBTBool(value)
+		if err == nil {
+			m.MannequinImmovable = parsed
+		}
+	case "hide_description":
+		var parsed bool
+		parsed, err = parseSNBTBool(value)
+		if err == nil {
+			m.MannequinHideDesc = parsed
+		}
+	case "description":
+		raw := strings.Trim(strings.TrimSpace(value), `"'`)
+		if len(raw) > maxDisplayTextJSONSize {
+			err = fmt.Errorf("description 组件过大")
+			break
+		}
+		if strings.HasPrefix(strings.TrimSpace(raw), "{") {
+			if _, componentErr := encodeTellrawComponent(raw); componentErr != nil {
+				err = fmt.Errorf("description 组件无效：%w", componentErr)
+				break
+			}
+		}
+		m.MannequinDescription = raw
+	case "profile":
+		name, uuid, properties, profileErr := parseMannequinProfileWithProperties(value)
+		if profileErr != nil {
+			err = profileErr
+			break
+		}
+		m.MannequinProfileName = name
+		m.MannequinProfileUUID = uuid
+		m.setMannequinProfileProperties(properties)
+	default:
+		err = fmt.Errorf("暂不支持的 Mannequin 数据路径：%s", key)
+	}
+	if err != nil {
+		s.entityMu.Unlock()
+		return err
+	}
+	packets := mobMetadataPackets(m)
+	dim, x, z := m.Dim, m.X, m.Z
+	s.entityMu.Unlock()
+	for _, packet := range packets {
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	}
+	return nil
+}
+
+func parseMannequinHiddenLayers(value string) (byte, error) {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "[") {
+		layers := parseTagValue(value)
+		if layers == nil {
+			return 0, fmt.Errorf("hidden_layers 列表无效")
+		}
+		mask := byte(0)
+		for _, layer := range layers {
+			switch strings.ToLower(strings.TrimSpace(layer)) {
+			case "cape":
+				mask |= 1
+			case "jacket":
+				mask |= 1 << 1
+			case "left_sleeve":
+				mask |= 1 << 2
+			case "right_sleeve":
+				mask |= 1 << 3
+			case "left_pants_leg":
+				mask |= 1 << 4
+			case "right_pants_leg":
+				mask |= 1 << 5
+			case "hat":
+				mask |= 1 << 6
+			default:
+				return 0, fmt.Errorf("未知 hidden_layers 层：%s", layer)
+			}
+		}
+		return mask, nil
+	}
+	parsed, err := parseCommandInt(value)
+	if err != nil || parsed < 0 || parsed > 0x7F {
+		return 0, fmt.Errorf("hidden_layers 必须是 0–127 或层名列表")
+	}
+	return byte(parsed), nil
+}
+
+func parseMannequinProfile(value string) (string, [16]byte, error) {
+	name, uuid, _, err := parseMannequinProfileWithProperties(value)
+	return name, uuid, err
+}
+
+func parseMannequinProfileWithProperties(value string) (string, [16]byte, []profileProperty, error) {
+	var uuid [16]byte
+	raw := strings.TrimSpace(value)
+	if strings.HasPrefix(raw, "{") {
+		fields, err := parseSimpleSNBT(raw)
+		if err != nil {
+			return "", uuid, nil, fmt.Errorf("profile 无效：%w", err)
+		}
+		name := strings.Trim(strings.TrimSpace(fields["name"]), `"'`)
+		if name != "" && len(name) > 16 {
+			return "", uuid, nil, fmt.Errorf("profile name 长度不能超过 16")
+		}
+		if rawUUID, ok := fields["id"]; ok {
+			parsed, err := parseSNBTUUID(rawUUID)
+			if err != nil {
+				return "", uuid, nil, fmt.Errorf("profile UUID 无效：%w", err)
+			}
+			uuid = parsed
+		}
+		properties, err := parseProfileProperties(fields["properties"])
+		if err != nil {
+			return "", uuid, nil, err
+		}
+		return name, uuid, properties, nil
+	}
+	raw = strings.Trim(raw, `"'`)
+	if raw == "" {
+		return "", uuid, nil, nil
+	}
+	if parsed, err := parseSNBTUUID(raw); err == nil {
+		return "", parsed, nil, nil
+	}
+	if len(raw) > 16 {
+		return "", uuid, nil, fmt.Errorf("profile name 长度不能超过 16")
+	}
+	return raw, uuid, nil, nil
+}
+
+func parseProfileProperties(value string) ([]profileProperty, error) {
+	value = strings.TrimSpace(value)
+	if value == "" || value == "[]" {
+		return nil, nil
+	}
+	if strings.HasPrefix(value, "{") {
+		if !strings.HasSuffix(value, "}") {
+			return nil, fmt.Errorf("profile properties 复合值无效")
+		}
+		fields, err := parseSimpleSNBT(value)
+		if err != nil {
+			return nil, fmt.Errorf("profile properties 无效：%w", err)
+		}
+		if len(fields) > 16 {
+			return nil, fmt.Errorf("profile properties 不能超过 16 项")
+		}
+		names := make([]string, 0, len(fields))
+		for name := range fields {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		var properties []profileProperty
+		for _, name := range names {
+			if name == "" || len(name) > 64 {
+				return nil, fmt.Errorf("profile property 名称无效")
+			}
+			values := parseTagValue(fields[name])
+			if values == nil {
+				return nil, fmt.Errorf("profile property %s 必须是字符串列表", name)
+			}
+			for _, propertyValue := range values {
+				if propertyValue == "" || len(propertyValue) > 32767 {
+					return nil, fmt.Errorf("profile property 值无效")
+				}
+				properties = append(properties, profileProperty{Name: name, Value: propertyValue})
+				if len(properties) > 16 {
+					return nil, fmt.Errorf("profile properties 不能超过 16 项")
+				}
+			}
+		}
+		return properties, nil
+	}
+	if len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' {
+		return nil, fmt.Errorf("profile properties 必须是列表")
+	}
+	body := strings.TrimSpace(value[1 : len(value)-1])
+	if body == "" {
+		return nil, nil
+	}
+	parts := splitTopLevel(body, ',')
+	if len(parts) > 16 {
+		return nil, fmt.Errorf("profile properties 不能超过 16 项")
+	}
+	properties := make([]profileProperty, 0, len(parts))
+	for _, part := range parts {
+		fields, err := parseSimpleSNBT(part)
+		if err != nil {
+			return nil, fmt.Errorf("profile property 无效：%w", err)
+		}
+		for key := range fields {
+			switch strings.ToLower(strings.TrimSpace(key)) {
+			case "name", "value", "signature":
+			default:
+				return nil, fmt.Errorf("profile property 不支持字段：%s", key)
+			}
+		}
+		name := strings.Trim(strings.TrimSpace(fields["name"]), `"'`)
+		propertyValue := strings.Trim(strings.TrimSpace(fields["value"]), `"'`)
+		signature := strings.Trim(strings.TrimSpace(fields["signature"]), `"'`)
+		if name == "" || propertyValue == "" {
+			return nil, fmt.Errorf("profile property 必须包含 name 和 value")
+		}
+		if len(name) > 64 || len(propertyValue) > 32767 || len(signature) > 1024 {
+			return nil, fmt.Errorf("profile property 字段过长")
+		}
+		properties = append(properties, profileProperty{
+			Name: name, Value: propertyValue, Signature: signature,
+		})
+	}
+	return properties, nil
+}
+
 // parseCommandFloatList 解析 /data 使用的 [a,b,...] 数值列表。
 func parseCommandFloatList(value string, want int) ([]float64, error) {
 	value = strings.TrimSpace(value)
@@ -478,6 +922,103 @@ func (s *Server) removeCommandEntityField(entity commandEntity, path string) err
 	}
 	if strings.EqualFold(path, "Health") {
 		return s.setCommandEntityField(entity, "Health", "0", "set")
+	}
+	if entity.kind == commandEntityMob && entity.mob != nil {
+		switch {
+		case strings.EqualFold(path, "CustomName"):
+			return s.setCommandEntityField(entity, "CustomName", "\"\"", "set")
+		case strings.EqualFold(path, "CustomNameVisible"):
+			return s.setCommandEntityField(entity, "CustomNameVisible", "false", "set")
+		case strings.EqualFold(path, "PersistenceRequired"):
+			return s.setCommandEntityField(entity, "PersistenceRequired", "false", "set")
+		case strings.EqualFold(path, "NoAI"):
+			return s.setCommandEntityField(entity, "NoAI", "false", "set")
+		case strings.EqualFold(path, "Invulnerable"):
+			return s.setCommandEntityField(entity, "Invulnerable", "false", "set")
+		case strings.EqualFold(path, "Glowing"):
+			return s.setCommandEntityField(entity, "Glowing", "false", "set")
+		}
+	}
+	if entity.kind == commandEntityMob && entity.isMannequin() {
+		defaults := map[string]string{
+			"hidden_layers":    "127",
+			"main_hand":        "right",
+			"pose":             "0",
+			"immovable":        "false",
+			"description":      "\"entity.minecraft.mannequin.label\"",
+			"hide_description": "false",
+			"profile":          "{}",
+		}
+		if value, ok := defaults[strings.ToLower(path)]; ok {
+			return s.setCommandEntityField(entity, path, value, "set")
+		}
+	}
+	if entity.kind == commandEntityDisplay {
+		if strings.EqualFold(path, "block_state_properties") {
+			return s.setCommandEntityField(entity, "block_state", "\"minecraft:stone\"", "set")
+		}
+		lowerPath := strings.ToLower(path)
+		s.entityMu.Lock()
+		d := s.displays[entity.id]
+		if d == nil || d != entity.display {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		isInteraction := entity.commandDisplayKind() == displayInteraction
+		s.entityMu.Unlock()
+		if isInteraction && (lowerPath == "attack" || lowerPath == "interaction") {
+			s.entityMu.Lock()
+			d := s.displays[entity.id]
+			if d == nil || d != entity.display {
+				s.entityMu.Unlock()
+				return fmt.Errorf("实体不可用")
+			}
+			if lowerPath == "attack" {
+				d.Attack = nil
+			} else {
+				d.Interaction = nil
+			}
+			s.entityMu.Unlock()
+			return nil
+		}
+		if isInteraction {
+			interactionDefaults := map[string]string{
+				"width":    "1f",
+				"height":   "1f",
+				"response": "0b",
+			}
+			if value, ok := interactionDefaults[lowerPath]; ok {
+				return s.setCommandEntityField(entity, path, value, "set")
+			}
+		}
+		defaults := map[string]string{
+			"teleport_duration":      "0",
+			"interpolation_duration": "0",
+			"start_interpolation":    "0",
+			"translation":            "[0f,0f,0f]",
+			"scale":                  "[1f,1f,1f]",
+			"left_rotation":          "[0f,0f,0f,1f]",
+			"right_rotation":         "[0f,0f,0f,1f]",
+			"billboard":              "0b",
+			"brightness":             "-1",
+			"view_range":             "1f",
+			"shadow_radius":          "0f",
+			"shadow_strength":        "1f",
+			"width":                  "0f",
+			"height":                 "0f",
+			"glow_color_override":    "-1",
+			"text":                   "\"\"",
+			"line_width":             "200",
+			"background":             "1073741824",
+			"text_opacity":           "-1b",
+			"see_through":            "0b",
+			"item":                   "{id:\"minecraft:stone\",count:0b}",
+			"item_display":           "0b",
+			"block_state":            "\"minecraft:stone\"",
+		}
+		if value, ok := defaults[strings.ToLower(path)]; ok {
+			return s.setCommandEntityField(entity, path, value, "set")
+		}
 	}
 	return fmt.Errorf("暂不支持的实体数据路径：%s", path)
 }

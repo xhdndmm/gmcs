@@ -55,6 +55,11 @@ func (s *Server) tryUseRespawnAnchor(player *session, w *world.World, dim world.
 		return true
 	}
 	if dim != world.DimensionNether {
+		// 原版 RespawnAnchorBlock.explode 先移除锚方块再爆炸：重生锚自身
+		// 爆炸抗性很高（在 explosionResistantBlocks 中），不先移除会残留。
+		if w.SetBlock(use.X, use.Y, use.Z, world.AirBlock) {
+			s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(world.AirBlock))
+		}
 		s.explode(dim, float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5, 5, 5, "Respawn Anchor", false)
 		return true
 	}

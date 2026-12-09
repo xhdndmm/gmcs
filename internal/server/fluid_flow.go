@@ -22,9 +22,9 @@ import (
 //     非玩家实体归一化，乘运动比例 0.014；当水平速度与流向都很小时把流向
 //     放大到 0.0045（避免“贴着水面不动”）。
 //
-// gmcs 目前只把水流推动应用在掉落物上（玩家由客户端移动负责，生物寻路不建模
-// 水流漂流）；水面高度用 FluidState.getAmount()/9 近似（原版 getHeight 还包含
-// 上方流体的修正）。
+// gmcs 把同一套流向/高度计算用于掉落物、生物漂流与玩家速度包；水面高度
+// 用 fluidSurfaceHeight 对齐 getHeight（amount/9，上方同种流体 1.0），
+// 含水方块按水源（amount 8）参与。
 const (
 	// fluidFlowMotionScale 是水中每 tick 的流向推动比例（原版 0.014）。
 	fluidFlowMotionScale = 0.014
@@ -122,25 +122,43 @@ func fluidBlocksMotion(state uint16) bool {
 	return len(registry.BlockStateShape(state)) > 0
 }
 
-// fluidSolidFace 报告 (x, y, z) 方块在 dir 方向的表面是否完整（原版 isSolidFace，
-// 使用原版 isFaceSturdy 的形状近似）。
+// fluidSolidFace 报告 (x, y, z) 方块在 dir 方向的表面是否完整（原版
+// FlowingFluid.isSolidFace 的近似）。流体（含含水方块持有的水源）本身
+// 不构成实心面；其余用碰撞形状的完整面近似 isFaceSturdy。
 func (s *Server) fluidSolidFace(w *world.World, x, y, z int, dir string) bool {
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
-	return s.faceSturdy(w.BlockAt(x, y, z), dir)
+	state := w.BlockAt(x, y, z)
+	if _, ok := fluidInfoForFlow(state); ok {
+		return false
+	}
+	return s.faceSturdy(state, dir)
+}
+
+// fluidCanPassThroughWall 对应原版 FlowingFluid.canPassThroughWall：报告
+// 流体能否从 from 沿 dir 穿过与 to 的共享面。来源总是无碰撞形状的流体
+// 方块（LiquidBlock 无碰撞，含水方块也不会作为 tick 来源），因此
+// Shapes.mergedFaceOccludes 的结果只取决于目标方块朝向来源一侧的面：
+// 楼梯/半砖等含水实体按其实体方块碰撞形状遮挡共享面。
+func (s *Server) fluidCanPassThroughWall(w *world.World, from, to [3]int, dir string) bool {
+	if _, ok := world.SectionIndex(to[1]); !ok {
+		return false
+	}
+	return !s.faceSturdy(w.BlockAt(to[0], to[1], to[2]), oppositeDir(dir))
 }
 
 // fluidSurfaceHeight 对应原版 FlowingFluid.getHeight(FluidState, BlockGetter,
 // BlockPos)：上方仍是同种流体时返回 1.0，否则返回 FluidState.getOwnHeight()
-// （amount/9）。用于实体碰撞盒与流体顶面的相交判定。
+// （amount/9）。含水方块按水-源（amount 8）参与，因此其水面高度与水源一致
+// （8/9，上方同种流体时为 1.0）。用于实体碰撞盒与流体顶面的相交判定。
 func fluidSurfaceHeight(w *world.World, x, y, z int) float64 {
-	info, ok := fluidInfoOf(w.BlockAt(x, y, z))
+	info, ok := fluidInfoForFlow(w.BlockAt(x, y, z))
 	if !ok {
 		return 0
 	}
 	if _, ok := world.SectionIndex(y + 1); ok {
-		if above, aboveOK := fluidInfoOf(w.BlockAt(x, y+1, z)); aboveOK && above.name == info.name {
+		if above, aboveOK := fluidInfoForFlow(w.BlockAt(x, y+1, z)); aboveOK && above.name == info.name {
 			return 1.0
 		}
 	}

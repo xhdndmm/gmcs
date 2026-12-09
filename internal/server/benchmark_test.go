@@ -74,7 +74,8 @@ func BenchmarkServerTickManyPlayers(b *testing.B) {
 	}
 	defer instance.worldFor(world.DimensionOverworld).Close()
 
-	// 固定为夜晚并使用蜘蛛：白天阳光会烧死僵尸，长时间基准口径会漂移。
+	// 使用静止盔甲架：不会攻击、移动或广播位置，避免长基准中玩家死亡
+	// 和移动包写入干扰实体跟踪/玩家环境扫描的测量。
 	instance.worldAge.Store(worldNightStart)
 	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
 	gameWorld := instance.worldFor(world.DimensionOverworld)
@@ -85,7 +86,7 @@ func BenchmarkServerTickManyPlayers(b *testing.B) {
 		if !ok {
 			b.Fatal("no ground at spawn area")
 		}
-		instance.addMob(world.DimensionOverworld, mobSpider, float64(x)+0.5, groundY, float64(z)+0.5)
+		instance.addMob(world.DimensionOverworld, mobArmorStand, float64(x)+0.5, groundY, float64(z)+0.5)
 	}
 	// 100 名轻量玩家围绕出生点铺开（部分位于生物广播半径内）。
 	instance.mu.Lock()

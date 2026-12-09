@@ -187,6 +187,7 @@ type springConfiguration struct {
 }
 
 type stateProvider struct {
+	kind    string
 	entries []weightedState
 	// randomized_int_state_provider：先采样 source，再覆盖一个整数属性。
 	randomizedProperty string
@@ -202,18 +203,37 @@ func (p stateProvider) sample(random *legacyRandom) SurfaceBlock {
 	if len(p.entries) == 0 {
 		return SurfaceBlock{Name: "minecraft:air"}
 	}
-	total := 0
-	for _, entry := range p.entries {
-		total += entry.weight
-	}
-	value := random.nextIntBounded(total)
-	state := p.entries[len(p.entries)-1].state
-	for _, entry := range p.entries {
-		if value < entry.weight {
-			state = entry.state
-			break
+	state := p.entries[0].state
+	switch p.kind {
+	case "minecraft:simple_state_provider":
+		// SimpleStateProvider 直接返回方块状态，不消费随机数。
+	case "minecraft:rotated_block_provider":
+		// RotatedBlockProvider 随机选择水平轴；Direction.Axis.pickRandomAxis
+		// 对 {X,Z} 使用 nextInt(2)。
+		properties := make(map[string]string, len(state.Properties)+1)
+		for key, value := range state.Properties {
+			properties[key] = value
 		}
-		value -= entry.weight
+		if random.nextIntBounded(2) == 0 {
+			properties["axis"] = "x"
+		} else {
+			properties["axis"] = "z"
+		}
+		state.Properties = properties
+	default:
+		total := 0
+		for _, entry := range p.entries {
+			total += entry.weight
+		}
+		value := random.nextIntBounded(total)
+		state = p.entries[len(p.entries)-1].state
+		for _, entry := range p.entries {
+			if value < entry.weight {
+				state = entry.state
+				break
+			}
+			value -= entry.weight
+		}
 	}
 	if p.randomizedProperty != "" && p.randomizedValues != nil {
 		// p.entries 的 SurfaceBlock 在多个 Router 会话之间共享（只读）。

@@ -153,6 +153,49 @@ func TestStairsShapeRefresh(t *testing.T) {
 	}
 }
 
+// TestWaterloggedStairsShapeRefresh 验证 waterlogged=true 的台阶在邻居形状
+// 变化后仍保持 waterlogged，而不是被 dry 表覆盖。
+func TestWaterloggedStairsShapeRefresh(t *testing.T) {
+	instance := newHopperTestServer(t)
+	w := instance.testWorld()
+	x, groundY, z := farmTestSpot(t, instance)
+	y := groundY + 1
+	table := registry.PlacementStairsShapeWaterlogged["minecraft:oak_stairs"]
+	const (
+		half       = 0
+		south      = 1
+		west       = 2
+		outerRight = stairsOuterRight
+	)
+	w.SetBlock(x, y, z, table[half][south][stairsStraight])
+	w.SetBlock(x, y, z+1, table[half][west][stairsStraight])
+	instance.refreshStairsShape(world.DimensionOverworld, w, x, y, z)
+	if got, want := w.BlockAt(x, y, z), table[half][south][outerRight]; got != want {
+		t.Fatalf("含水台阶 shape = %d, want %d", got, want)
+	}
+}
+
+// TestBreakWaterloggedStairsLeavesWater 校验破坏含水台阶后保留水源。
+func TestBreakWaterloggedStairsLeavesWater(t *testing.T) {
+	instance := newHopperTestServer(t)
+	w := instance.testWorld()
+	x, groundY, z := farmTestSpot(t, instance)
+	y := groundY + 1
+	wet := registry.PlacementStairsShapeWaterlogged["minecraft:oak_stairs"][0][0][0]
+	if !registry.IsWaterloggedState(wet) {
+		t.Fatal("wet 状态未被 IsWaterloggedState 识别")
+	}
+	if !w.SetBlock(x, y, z, wet) {
+		t.Fatal("无法放置含水台阶")
+	}
+	if !instance.removeBlockAndBroadcast(world.DimensionOverworld, w, x, y, z, wet) {
+		t.Fatal("破坏含水台阶失败")
+	}
+	if !registry.IsWaterState(w.BlockAt(x, y, z)) {
+		t.Fatalf("破坏含水台阶后 = %d, want water", w.BlockAt(x, y, z))
+	}
+}
+
 // TestHangingSignAttachedState 验证悬挂告示牌在完整方块下方 attached=false，
 // 在非完整支撑（按钮）下方 attached=true。
 func TestHangingSignAttachedState(t *testing.T) {

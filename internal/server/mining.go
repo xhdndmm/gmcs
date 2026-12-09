@@ -37,7 +37,7 @@ import (
 //
 // 已知限制（见 docs/TODO.md）：
 //   - 急迫/挖掘疲劳已接入，导管之力（Conduit Power）未实现；
-//   - 无出生点保护（mayInteract）与冒险模式 mayBuild 检查；
+//   - 出生点保护已接入；冒险模式 mayBuild 的完整物品组件语义仍待补；
 //   - 延迟破坏的耐久损耗由读循环在下一个数据包处补发（Tick 线程不访问物品栏）。
 
 const (
@@ -276,12 +276,18 @@ func (s *Server) blockBreakDenied(player *session, held item.Stack, state uint16
 // removeBlockAndBroadcast 把方块置为空气并把变化广播给附近玩家、红石与流体系统。
 // 返回是否实际移除了方块。不包含破坏前的会话级钩子（见 playerBreakHooks）。
 func (s *Server) removeBlockAndBroadcast(dim world.Dimension, w *world.World, x, y, z int, current uint16) bool {
-	if !w.SetBlock(x, y, z, world.AirBlock) {
+	next := world.AirBlock
+	if registry.IsWaterloggedState(current) {
+		// 破坏含水方块后保留水源（原版 waterlogged 方块移除时流体状态
+		// 仍在方块位置；这里用水源状态代替）。
+		next = registry.BlockStateIDs["minecraft:water"]
+	}
+	if !w.SetBlock(x, y, z, next) {
 		return false
 	}
 	s.unregisterFarm(dim, x, y, z)
 	s.spawnSilverfishFromInfested(dim, current, x, y, z)
-	s.broadcastBlockUpdate(dim, x, y, z, int32(world.AirBlock))
+	s.broadcastBlockUpdate(dim, x, y, z, int32(next))
 	s.updateRedstoneAround(dim, x, y, z)
 	s.updateFluidsAround(dim, x, y, z)
 	// 台阶：邻居变化后重算形状（原版 StairsBlock.updateShape）。
@@ -369,7 +375,7 @@ func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim worl
 			dropAllowed = false
 		}
 	}
-	if dropAllowed && miningHasCorrectToolForDrops(state, held) {
+	if dropAllowed && miningHasCorrectToolForDrops(state, held) && s.rules.doTileDrops.Load() {
 		if potDrop {
 			s.spawnItem(dim, potStack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, 0.2, 0, itemPickupDelayMining)
 		} else {
@@ -688,7 +694,8 @@ func (s *Server) completeDelayedDestroy(player *session, held item.Stack, dim wo
 }
 
 // breakHasWindowHooks 报告破坏该方块是否会触碰破坏者会话的窗口状态
-// （容器内容物、铁砧/砂轮机/附魔台窗口关闭、活塞联动）：这类方块的延迟破坏
+// （容器内容物、铁砧/砂轮机/附魔台窗口关闭、活塞联动），或需要在读循环完成
+// 内容物掉落与方块实体清理（雕纹书架）：这类方块的延迟破坏
 // 由读循环完成，避免 Tick 线程并发访问读循环独占的字段。
 func (s *Server) breakHasWindowHooks(state uint16) bool {
 	if _, _, ok := s.containerForState(state); ok {
@@ -701,5 +708,5 @@ func (s *Server) breakHasWindowHooks(state uint16) bool {
 	if !ok {
 		return true // 未知识别的状态按需要钩子处理（保守）
 	}
-	return name == grindstoneBlockName || name == enchantingTableName
+	return name == grindstoneBlockName || name == enchantingTableName || name == chiseledBookshelfName
 }

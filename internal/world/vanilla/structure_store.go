@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 )
 
 // structureStartStore 把已经生成的结构 start 持久化到磁盘，避免服务器重启后
@@ -19,14 +18,21 @@ import (
 //
 // 这不是 Anvil 兼容格式，也不替代结构引用/区块状态；它只解决 gmcs 自身
 // 重启后结构展开确定性的问题。
+//
+// store 是不可变的：dir 只在创建时设置，之后只能由 structureRuntime
+// 整体替换（见 structureRuntime.SetStructureCacheDir）。因此 path/load/save
+// 读 dir 不需要锁——多个 prefetch worker 并发展开区块时会共用同一个 store
+// 实例，锁共享可变 dir 才是数据竞争。并发 save 各自写独立的
+// <seed>_<set>_<x>_<z>.json（CreateTemp + Rename），同一 key 的并发写结果
+// 也是某一次完整写入的内容，不需要额外串行化。
 type structureStartStore struct {
-	mu  sync.Mutex
 	dir string
 }
 
 // diskStructureStart 是 structureStart 的可持久化表示。
 type diskStructureStart struct {
-	Pieces []diskStructurePiece `json:"pieces"`
+	Pieces    []diskStructurePiece    `json:"pieces"`
+	Junctions []diskStructureJunction `json:"junctions,omitempty"`
 }
 
 type diskStructurePiece struct {
@@ -36,10 +42,18 @@ type diskStructurePiece struct {
 	Rotation          int                  `json:"rotation"`
 	Mirror            bool                 `json:"mirror,omitempty"`
 	Materialized      bool                 `json:"materialized,omitempty"`
+	Processors        string               `json:"processors,omitempty"`
+	Projection        string               `json:"projection,omitempty"`
+	Feature           string               `json:"feature,omitempty"`
 	TerrainAdaptation string               `json:"terrain_adaptation,omitempty"`
 	GroundLevelDelta  int                  `json:"ground_level_delta,omitempty"`
 	Size              [3]int               `json:"size,omitempty"`
 	Blocks            []diskStructureBlock `json:"blocks,omitempty"`
+}
+
+type diskStructureJunction struct {
+	Point [3]int `json:"point"`
+	Owner [6]int `json:"owner"`
 }
 
 type diskStructureBlock struct {
@@ -60,10 +74,7 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 	if s == nil || s.dir == "" {
 		return nil, false
 	}
-	s.mu.Lock()
-	path := s.path(key)
-	s.mu.Unlock()
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(s.path(key))
 	if err != nil {
 		return nil, false
 	}
@@ -71,13 +82,31 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 	if err := json.Unmarshal(raw, &disk); err != nil {
 		return nil, false
 	}
-	start := &structureStart{pieces: make([]structurePiece, 0, len(disk.Pieces))}
+	start := &structureStart{
+		pieces:    make([]structurePiece, 0, len(disk.Pieces)),
+		junctions: make([]structureJunction, 0, len(disk.Junctions)),
+	}
+	for _, item := range disk.Junctions {
+		start.junctions = append(start.junctions, structureJunction{
+			point: beardBox{
+				MinX: item.Point[0], MinY: item.Point[1], MinZ: item.Point[2],
+				MaxX: item.Point[0], MaxY: item.Point[1], MaxZ: item.Point[2],
+			},
+			owner: beardBox{
+				MinX: item.Owner[0], MinY: item.Owner[1], MinZ: item.Owner[2],
+				MaxX: item.Owner[3], MaxY: item.Owner[4], MaxZ: item.Owner[5],
+			},
+		})
+	}
 	for _, item := range disk.Pieces {
 		piece := structurePiece{
 			name:              item.Name,
 			origin:            item.Origin,
 			rotation:          templateRotation(item.Rotation),
 			mirror:            item.Mirror,
+			processors:        item.Processors,
+			projection:        item.Projection,
+			feature:           item.Feature,
 			terrainAdaptation: item.TerrainAdaptation,
 			groundLevelDelta:  item.GroundLevelDelta,
 			size:              item.Size,
@@ -89,6 +118,10 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 			}
 			piece.template = template
 			piece.templateName = item.Template
+			if piece.processors != "" {
+				random := newLegacyRandom(int64(piece.origin[0])*31 + int64(piece.origin[1])*17 + int64(piece.origin[2])*13)
+				piece.template = runtime.applyProcessorList(piece.template, piece.processors, random)
+			}
 		} else {
 			piece.blocks = make([]structureBlockPlacement, 0, len(item.Blocks))
 			for _, block := range item.Blocks {
@@ -107,20 +140,35 @@ func (s *structureStartStore) save(key structureStartKey, start *structureStart)
 	if s == nil || s.dir == "" || start == nil {
 		return
 	}
-	disk := diskStructureStart{Pieces: make([]diskStructurePiece, 0, len(start.pieces))}
+	disk := diskStructureStart{
+		Pieces:    make([]diskStructurePiece, 0, len(start.pieces)),
+		Junctions: make([]diskStructureJunction, 0, len(start.junctions)),
+	}
+	for _, junction := range start.junctions {
+		disk.Junctions = append(disk.Junctions, diskStructureJunction{
+			Point: [3]int{junction.point.MinX, junction.point.MinY, junction.point.MinZ},
+			Owner: [6]int{
+				junction.owner.MinX, junction.owner.MinY, junction.owner.MinZ,
+				junction.owner.MaxX, junction.owner.MaxY, junction.owner.MaxZ,
+			},
+		})
+	}
 	for _, piece := range start.pieces {
 		item := diskStructurePiece{
 			Name:              piece.name,
 			Origin:            piece.origin,
 			Rotation:          int(piece.rotation),
 			Mirror:            piece.mirror,
+			Processors:        piece.processors,
+			Projection:        piece.projection,
+			Feature:           piece.feature,
 			TerrainAdaptation: piece.terrainAdaptation,
 			GroundLevelDelta:  piece.groundLevelDelta,
 			Size:              piece.size,
 			Template:          piece.templateName,
 		}
 		blocks := piece.blocks
-		if piece.template != nil && piece.processors != "" {
+		if piece.template != nil && piece.processors != "" && len(piece.template.rules) == 0 {
 			// processor_list 结果依赖随机流；直接保存处理后的方块，避免重启后
 			// 用不同随机状态重新处理模板导致结构与首次生成不同。
 			item.Materialized = true
@@ -140,8 +188,6 @@ func (s *structureStartStore) save(key structureStartKey, start *structureStart)
 	if err != nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return
 	}

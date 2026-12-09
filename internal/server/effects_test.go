@@ -218,11 +218,11 @@ func TestCreativePotionSlotKeepsPotionID(t *testing.T) {
 	packet = protocol.AppendVarInt(packet, 1)
 	packet = protocol.AppendVarInt(packet, potionID)
 	packet = protocol.AppendVarInt(packet, 1)
+	packet = protocol.AppendVarInt(packet, 0)  // removed components
 	packet = protocol.AppendVarInt(packet, 49) // potion_contents
 	packet = append(packet, 1)
 	packet = protocol.AppendVarInt(packet, registry.PotionRegeneration)
 	packet = append(packet, 0, 0, 0)
-	packet = protocol.AppendVarInt(packet, 0)
 	if err := protocol.WritePacketWithCompression(conn, packet, compressionThreshold); err != nil {
 		t.Fatal(err)
 	}

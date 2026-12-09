@@ -56,22 +56,30 @@ func facingAxisOf(facing int) int {
 	return 0
 }
 
-// stairsStateParts 反查台阶状态对应的 (half, facing, shape)。
-func stairsStateParts(name string, state uint16) (half, facing, shape int, ok bool) {
-	table, exists := registry.PlacementStairsShape[name]
-	if !exists {
-		return 0, 0, 0, false
-	}
-	for h := 0; h < 2; h++ {
-		for f := 0; f < 4; f++ {
-			for s := 0; s < 5; s++ {
-				if table[h][f][s] == state {
-					return h, f, s, true
+// stairsStateParts 反查台阶状态对应的 (half, facing, shape, waterlogged)。
+func stairsStateParts(name string, state uint16) (half, facing, shape int, wet bool, ok bool) {
+	for _, candidate := range []struct {
+		table map[string][2][4][5]uint16
+		wet   bool
+	}{
+		{registry.PlacementStairsShape, false},
+		{registry.PlacementStairsShapeWaterlogged, true},
+	} {
+		table, exists := candidate.table[name]
+		if !exists {
+			continue
+		}
+		for h := 0; h < 2; h++ {
+			for f := 0; f < 4; f++ {
+				for s := 0; s < 5; s++ {
+					if table[h][f][s] == state {
+						return h, f, s, candidate.wet, true
+					}
 				}
 			}
 		}
 	}
-	return 0, 0, 0, false
+	return 0, 0, 0, false, false
 }
 
 // stairsPartsAt 返回该位置台阶的 (half, facing)，非台阶返回 ok=false。
@@ -81,7 +89,7 @@ func (s *Server) stairsPartsAt(w *world.World, x, y, z int) (half, facing int, o
 	if !hasName {
 		return 0, 0, false
 	}
-	half, facing, _, ok = stairsStateParts(name, state)
+	half, facing, _, _, ok = stairsStateParts(name, state)
 	return half, facing, ok
 }
 
@@ -135,13 +143,16 @@ func (s *Server) refreshStairsShape(dim world.Dimension, w *world.World, x, y, z
 	if !ok {
 		return
 	}
-	half, facing, shape, ok := stairsStateParts(name, state)
+	half, facing, shape, wet, ok := stairsStateParts(name, state)
 	if !ok {
 		return
 	}
 	next := s.stairsShapeFor(w, x, y, z, half, facing)
 	if next == shape {
 		return
+	}
+	if wet {
+		table = registry.PlacementStairsShapeWaterlogged[name]
 	}
 	newState := table[half][facing][next]
 	if w.SetBlock(x, y, z, newState) {

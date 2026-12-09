@@ -55,3 +55,24 @@ func TestResolveCommandTargetsSelectors(t *testing.T) {
 		t.Fatal("@e should return an explicit unsupported error")
 	}
 }
+
+func TestCommandNBTNestedFilter(t *testing.T) {
+	data := commandData{fields: []commandDataField{
+		{key: "SelectedItem", value: `{id:"minecraft:stone",count:1,components:{"minecraft:custom_name":"Rock"}}`},
+		{key: "Health", value: "20.0f"},
+	}}
+	filter, err := parseCommandNBTFilter(`{SelectedItem:{id:"minecraft:stone",components:{"minecraft:custom_name":"Rock"}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !commandNBTMatches(data, filter) {
+		t.Fatal("nested NBT subset should match")
+	}
+	missing, err := parseCommandNBTFilter(`{SelectedItem:{id:"minecraft:dirt"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if commandNBTMatches(data, missing) {
+		t.Fatal("wrong nested NBT value should not match")
+	}
+}

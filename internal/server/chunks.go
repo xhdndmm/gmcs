@@ -31,6 +31,119 @@ func (s *session) viewDistance() int {
 	return s.server.config.ViewDistance
 }
 
+// chunkWindowRadius 返回区块窗口的有效半径 min(3, viewDistance)。
+// 进入世界与跨区块移动时服务器会同步发送这一圈区块，其余交给流 worker，
+// 因此这一圈既是一次同步阻塞的上界，也是“铺满/追平”指标的观察范围。
+func chunkWindowRadius(viewDistance int) int {
+	if viewDistance < 0 {
+		return 0
+	}
+	return min(3, viewDistance)
+}
+
+// chunkWindowHoles 返回以 center 为中心、半径 chunkWindowRadius(viewDistance)
+// 的正方形窗口内尚未发送的区块数。窗口边界按 Chebyshev 距离裁剪到视距：
+// (center.X±r, center.Z±r) 其中 r = min(3, viewDistance)，共 (2r+1)² 个。
+// sent 只读（调用方保证）。
+func chunkWindowHoles(center world.ChunkPos, viewDistance int, sent map[world.ChunkPos]struct{}) int {
+	radius := chunkWindowRadius(viewDistance)
+	holes := 0
+	for dx := -radius; dx <= radius; dx++ {
+		for dz := -radius; dz <= radius; dz++ {
+			if _, ok := sent[world.ChunkPos{X: center.X + dx, Z: center.Z + dz}]; !ok {
+				holes++
+			}
+		}
+	}
+	return holes
+}
+
+// chunkStreamWindow 是服务端区块流送指标的单窗口观测状态，由 session.chunkMu
+// 保护（不新增任何锁）。fill 窗口统计“进入世界铺满中心窗口”，其余窗口
+// 统计“中心变化后补满”；补满时由 markChunkSent* 记录一次耗时样本。
+// 它只用于诊断，不参与发送决策。
+type chunkStreamWindow struct {
+	// center 是本窗口的中心区块（setChunkCenter 时对齐到客户端实际中心）。
+	center world.ChunkPos
+	// viewDistance 是本窗口建立时的视距，用于重算窗口半径。
+	viewDistance int
+	// startNanos 是计时起点（fill 为 resetChunkTracking 时刻或首个 sync
+	// 开始时刻；catch-up 为 syncChunks 入口时刻）。
+	startNanos int64
+	// pending 是窗口内尚未发送的区块数；0 表示已补满。
+	pending int
+	// fill 为 true 表示这是“进入世界铺满”窗口。
+	fill bool
+	// active 表示窗口仍在计时（尚未补满）。
+	active bool
+}
+
+// beginChunkWindow 记录一次区块窗口观测起点：统计窗口空洞并发布，决定本次
+// 是“进入世界铺满”还是“中心变化补满”样本。每个中心变化调用一次（不在
+// 每区块热路径上），由 chunkMu 保护。
+func (s *session) beginChunkWindow(center world.ChunkPos, viewDistance int, now int64) {
+	s.chunkMu.Lock()
+	defer s.chunkMu.Unlock()
+	holes := chunkWindowHoles(center, viewDistance, s.sentChunks)
+	fill := !s.chunkFillDone
+	start := now
+	if fill && s.chunkFillStart != 0 {
+		start = s.chunkFillStart
+	}
+	s.chunkWindow = chunkStreamWindow{
+		center:       center,
+		viewDistance: viewDistance,
+		startNanos:   start,
+		pending:      holes,
+		fill:         fill,
+		// 首次进入世界即使窗口已满也要记录一次 fill 样本，跨区块移动没有
+		// 空洞（无处可发）时不产生无意义的 0 耗时样本。
+		active: holes > 0 || fill,
+	}
+	s.server.metrics.observeChunkStreamHoles(holes)
+	if s.chunkWindow.pending == 0 {
+		s.completeChunkWindowLocked(now)
+	}
+}
+
+// noteChunkWindowProgressLocked 在区块首次标记已发送时推进窗口计数，窗口
+// 补满时记录一次耗时样本。调用方必须持有 chunkMu。
+func (s *session) noteChunkWindowProgressLocked(pos world.ChunkPos) {
+	window := &s.chunkWindow
+	if !window.active || window.pending == 0 {
+		return
+	}
+	radius := chunkWindowRadius(window.viewDistance)
+	if absInt(pos.X-window.center.X) > radius || absInt(pos.Z-window.center.Z) > radius {
+		return
+	}
+	window.pending--
+	if window.pending == 0 {
+		s.completeChunkWindowLocked(time.Now().UnixNano())
+	}
+}
+
+// completeChunkWindowLocked 记录窗口补满样本并结束本次窗口观测。
+// 调用方必须持有 chunkMu。
+func (s *session) completeChunkWindowLocked(now int64) {
+	window := &s.chunkWindow
+	if !window.active {
+		return
+	}
+	window.active = false
+	elapsed := now - window.startNanos
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	if window.fill {
+		s.chunkFillDone = true
+		s.chunkFillStart = 0
+		s.server.metrics.observeChunkFill(elapsed)
+		return
+	}
+	s.server.metrics.observeChunkStreamCatchUp(elapsed)
+}
+
 // syncChunks 同步发送 (centerX, centerZ) 附近的核心区块，并把视距内其余
 // 尚未发送的区块排入后台流队列。
 //
@@ -42,6 +155,9 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 	radius := s.viewDistance()
 	dim := s.dimensionID()
 	gameWorld := s.server.worldFor(dim)
+	// 观测：中心变化（或进入世界）时统计立即窗口空洞数并开始 fill/catch-up
+	// 计时；补满时刻在 markChunkSent*/setChunkCenter 里记录。
+	s.beginChunkWindow(world.ChunkPos{X: centerX, Z: centerZ}, radius, time.Now().UnixNano())
 
 	// 按由近到远的环序收集尚未发送的区块。
 	missing := make([]world.ChunkPos, 0, (2*radius+1)*(2*radius+1))
@@ -131,6 +247,7 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 	gen := s.chunkStreamGen
 	s.chunkQueue = append(s.chunkQueue[:0], missing[immediate:]...)
 	hasQueue := len(s.chunkQueue) > 0
+	s.server.metrics.observeChunkStreamQueue(len(s.chunkQueue))
 	s.chunkMu.Unlock()
 	if hasQueue {
 		go s.streamChunks(gen, dim)
@@ -198,6 +315,21 @@ func (s *session) chunkSendRate() float32 {
 // 服务器把整个队列倾泻到连接上。
 func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 	gameWorld := s.server.worldFor(dim)
+	if s.output == nil {
+		// 后台流只在 Play 阶段由 syncChunks 启动；Play 阶段的 writeFrame 是
+		// 有界队列的非阻塞入队（满则失败关闭连接）。未进入 Play 的轻量会话
+		// （测试）没有队列，同步写可能阻塞，因此不在持有 chunkMu 时发送。
+		return
+	}
+	// 批次包固定不变：预先压缩，循环内只做非阻塞入队（不在 chunkMu 内压缩）。
+	batchStartFrame, err := compressForOutput(protocol.EncodeChunkBatchStart())
+	if err != nil {
+		return
+	}
+	batchFinishedFrame, err := compressForOutput(protocol.EncodeChunkBatchFinished(1))
+	if err != nil {
+		return
+	}
 	windowStart := time.Now()
 	sentInWindow := 0
 	for {
@@ -234,27 +366,42 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 			return
 		default:
 		}
-		// 加载期间可能发生维度切换/重生；旧 generation 不再发送或标记，
-		// 否则新维度的同名区块坐标会被误认为已发送。
+		// 编码在 chunkMu 之外完成；chunkSendMu 内的 revision 复核是既有行为
+		// （保证迟到的旧帧不会覆盖已入队的方块更新）。
+		rev := chunk.Revision()
+		frame := s.server.chunkPacket(dim, pos, chunk)
+		s.server.chunkSendMu.Lock()
+		if chunk.Revision() != rev {
+			frame = s.server.chunkPacket(dim, pos, chunk)
+		}
+		// generation 校验与帧入队必须在同一把 chunkMu 内完成：否则旧维度/
+		// 旧中心的区块帧可能排到 Respawn 或新中心控制包之后，客户端会把
+		// 旧内容写进新维度同名坐标的区块。帧已在锁外编码，这里只做非阻塞
+		// 入队，因此不会在锁内做阻塞网络写；chunkSendMu -> chunkMu 与
+		// broadcastBlockUpdate -> queueBlockUpdate 的既有加锁顺序一致。
 		s.chunkMu.Lock()
-		current := gen == s.chunkStreamGen
+		if gen != s.chunkStreamGen {
+			s.chunkMu.Unlock()
+			s.server.chunkSendMu.Unlock()
+			return
+		}
+		sendErr := s.writeFrame(batchStartFrame)
+		if sendErr == nil {
+			sendErr = s.writeFrame(frame)
+		}
+		if sendErr == nil {
+			sendErr = s.writeFrame(batchFinishedFrame)
+		}
+		if sendErr != nil {
+			s.chunkMu.Unlock()
+			s.server.chunkSendMu.Unlock()
+			_ = s.conn.Close()
+			return
+		}
+		s.markChunkSentLocked(pos)
 		s.chunkMu.Unlock()
-		if !current {
-			return
-		}
-		if err := s.writePacket(protocol.EncodeChunkBatchStart()); err != nil {
-			_ = s.conn.Close()
-			return
-		}
-		if err := s.writeChunkFrame(dim, pos, chunk); err != nil {
-			_ = s.conn.Close()
-			return
-		}
-		if err := s.writePacket(protocol.EncodeChunkBatchFinished(1)); err != nil {
-			_ = s.conn.Close()
-			return
-		}
-		s.markChunkSentIf(gen, pos)
+		s.server.chunkSendMu.Unlock()
+		s.server.metrics.chunksSent.Add(1)
 		sentInWindow++
 		rate := s.chunkSendRate()
 		perWindow := 0
@@ -290,12 +437,21 @@ func (s *session) chunkSent(pos world.ChunkPos) bool {
 
 func (s *session) markChunkSent(pos world.ChunkPos) {
 	s.chunkMu.Lock()
-	s.sentChunks[pos] = struct{}{}
+	s.markChunkSentLocked(pos)
+	s.chunkMu.Unlock()
+}
+
+// markChunkSentLocked 记录已发送区块（并补发暂存的方块更新），首次标记时
+// 推进流送窗口观测。调用方必须持有 chunkMu。
+func (s *session) markChunkSentLocked(pos world.ChunkPos) {
+	if _, sent := s.sentChunks[pos]; !sent {
+		s.sentChunks[pos] = struct{}{}
+		s.noteChunkWindowProgressLocked(pos)
+	}
 	for _, packet := range s.pendingBlockUpdates[pos] {
 		s.tryWrite(packet)
 	}
 	delete(s.pendingBlockUpdates, pos)
-	s.chunkMu.Unlock()
 }
 
 // markChunkSentIf 只在 generation 仍有效时标记，避免旧流 worker 在维度/
@@ -306,7 +462,10 @@ func (s *session) markChunkSentIf(gen uint64, pos world.ChunkPos) bool {
 	if gen != s.chunkStreamGen {
 		return false
 	}
-	s.sentChunks[pos] = struct{}{}
+	if _, sent := s.sentChunks[pos]; !sent {
+		s.sentChunks[pos] = struct{}{}
+		s.noteChunkWindowProgressLocked(pos)
+	}
 	for _, packet := range s.pendingBlockUpdates[pos] {
 		s.tryWrite(packet)
 	}
@@ -338,6 +497,11 @@ func (s *session) resetChunkTracking() {
 	s.sentChunks = make(map[world.ChunkPos]struct{})
 	s.pendingBlockUpdates = make(map[world.ChunkPos][][]byte)
 	s.chunkQueue = nil
+	// 世界重建：旧窗口的计时/空洞状态作废（不产生样本），进入世界铺满
+	// 窗口从这里重新计时；旧 generation 的流 worker 也不会再推进该窗口。
+	s.chunkWindow = chunkStreamWindow{}
+	s.chunkFillDone = false
+	s.chunkFillStart = time.Now().UnixNano()
 	s.chunkMu.Unlock()
 }
 
@@ -363,6 +527,17 @@ func (s *session) chunkCenter() world.ChunkPos {
 func (s *session) setChunkCenter(center world.ChunkPos) {
 	s.chunkMu.Lock()
 	s.centerChunk = center
+	// 同步发送结束：把窗口锚点对齐到客户端实际使用的中心，并用最终已发送
+	// 集合重算剩余空洞。剩 0 时立即记录样本（重复记不了：窗口已不再计时），
+	// 否则由后台流 worker 在 markChunkSentIf 里补满。
+	window := &s.chunkWindow
+	if window.active && window.pending > 0 {
+		window.center = center
+		window.pending = chunkWindowHoles(center, window.viewDistance, s.sentChunks)
+		if window.pending == 0 {
+			s.completeChunkWindowLocked(time.Now().UnixNano())
+		}
+	}
 	s.chunkMu.Unlock()
 }
 
@@ -440,6 +615,7 @@ const chunkPacketCacheMax = 4096
 // 等待者不重复编码，领取同一份共享帧。
 func (s *Server) chunkPacket(dim world.Dimension, pos world.ChunkPos, chunk *world.Chunk) []byte {
 	key := chunkPacketKey{dim: dim, pos: pos}
+	cacheGeneration := s.chunkCacheGeneration.Load()
 	for {
 		rev := chunk.Revision()
 		s.chunkPackets.mu.Lock()
@@ -492,6 +668,14 @@ func (s *Server) chunkPacket(dim world.Dimension, pos world.ChunkPos, chunk *wor
 		if s.chunkPackets.order == nil {
 			s.chunkPackets.entries = make(map[chunkPacketKey]*list.Element)
 			s.chunkPackets.order = list.New()
+		}
+		// 编码期间发生空闲全量卸载：不要把这个迟到帧写回缓存，否则
+		// 空闲测试/退出后帧缓存会重新出现少量条目。
+		if cacheGeneration != s.chunkCacheGeneration.Load() || s.chunkCacheIdle.Load() {
+			delete(s.chunkPackets.inflight, key)
+			close(done)
+			s.chunkPackets.mu.Unlock()
+			return frame
 		}
 		// 编码期间方块可能已被修改（例如点燃 TNT 后立即广播 Air）。
 		// 不能把旧 revision 的帧当作本次发送结果，否则迟到的区块包会覆盖
@@ -597,9 +781,14 @@ func (s *Server) unloadFarChunks() error {
 	// 有玩家在线：取消尚未完成的空闲释放进度。
 	s.resetIdleRelease()
 	var firstErr error
+	forcedByDimension := s.forceLoadSnapshot()
 	for dim, dimCenters := range centers {
 		gameWorld := s.worldFor(dim)
-		unloaded, err := gameWorld.UnloadFar(dimCenters, s.config.ViewDistance+chunkUnloadMargin, s.chunkUnloadGrace)
+		forced := forcedByDimension[dim]
+		unloaded, err := gameWorld.UnloadFarExcept(dimCenters, s.config.ViewDistance+chunkUnloadMargin, s.chunkUnloadGrace, func(pos world.ChunkPos) bool {
+			_, ok := forced[pos]
+			return ok
+		})
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -808,7 +997,11 @@ func (s *Server) releaseIdleDimensions(active map[world.Dimension][]world.ChunkP
 	s.dimIdleMu.Unlock()
 
 	for _, target := range releases {
-		unloaded, err := target.gameWorld.UnloadAll()
+		forced := s.forceLoadSnapshot()[target.dim]
+		unloaded, err := target.gameWorld.UnloadAllExcept(func(pos world.ChunkPos) bool {
+			_, ok := forced[pos]
+			return ok
+		})
 		if err != nil {
 			slog.Error("空闲维度区块释放失败", "dimension", target.dim, "error", err)
 			continue
@@ -840,6 +1033,10 @@ func (s *Server) evictChunkPacket(dim world.Dimension, pos world.ChunkPos) {
 // unloadAllChunks 卸载所有已打开维度的全部区块并驱逐区块帧缓存；
 // 服务器没有玩家时由卸载循环调用（释放内存资源）。
 func (s *Server) unloadAllChunks() error {
+	// 先让所有正在编码的区块帧失效；空闲期间禁止任何区块帧重新入缓存，
+	// 直到新玩家注册（registerPlayer 清除该标志）。
+	s.chunkCacheIdle.Store(true)
+	s.chunkCacheGeneration.Add(1)
 	s.worldMu.Lock()
 	worlds := make(map[world.Dimension]*world.World, len(s.worlds))
 	for dim, gameWorld := range s.worlds {
@@ -860,8 +1057,19 @@ func (s *Server) unloadAllChunks() error {
 	}
 	for attempt := 0; attempt < 100; attempt++ {
 		remaining := 0
+		forcedByDimension := s.forceLoadSnapshot()
 		for dim, gameWorld := range worlds {
-			unloaded, err := gameWorld.UnloadAll()
+			forced := forcedByDimension[dim]
+			forcedLoaded := 0
+			for pos := range forced {
+				if gameWorld.ChunkLoaded(pos.X, pos.Z) {
+					forcedLoaded++
+				}
+			}
+			unloaded, err := gameWorld.UnloadAllExcept(func(pos world.ChunkPos) bool {
+				_, ok := forced[pos]
+				return ok
+			})
 			if err != nil {
 				if firstErr == nil {
 					firstErr = err
@@ -872,13 +1080,30 @@ func (s *Server) unloadAllChunks() error {
 			if len(unloaded) > 0 {
 				slog.Info("空闲服务器释放区块", "dimension", dim, "count", len(unloaded))
 			}
-			remaining += gameWorld.ChunkCount() + gameWorld.PendingCount()
+			worldRemaining := gameWorld.ChunkCount() + gameWorld.PendingCount()
+			// forcedLoaded 是在卸载前统计的；forceload 区块不会被卸载，
+			// 因此剩余的 forced 数不应让空闲释放循环空转 1 秒。
+			if worldRemaining > forcedLoaded {
+				remaining += worldRemaining - forcedLoaded
+			}
 			gameWorld.ReleaseCaches()
 		}
 		if remaining == 0 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	s.chunkCacheGeneration.Add(1)
+	if !s.hasJoinedIdlePlayers() {
+		// UnloadAllExcept 只返回本次实际卸载的位置；此前已由其他路径卸载的
+		// 区块可能仍留给 LRU 条目。空闲全量卸载没有接收者，因此统一清空
+		// entries/order，避免已不可见的帧继续持有 Chunk 指针。inflight 不在这里
+		// 删除：等待者仍需要完成信号，编码结束后的 generation/idle 检查会阻止
+		// 迟到帧重新入缓存。期间有新玩家加入时保留缓存，避免误清活跃数据。
+		s.chunkPackets.mu.Lock()
+		s.chunkPackets.entries = nil
+		s.chunkPackets.order = nil
+		s.chunkPackets.mu.Unlock()
 	}
 	// 空闲服务器不再持有区域文件句柄（fd 交给 GC 回收）。
 	world.ReleaseRegionHandles()

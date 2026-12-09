@@ -35,13 +35,20 @@ import (
 //   - 桶：空桶收集源流体，水桶/岩浆桶放置源流体（下界倒水蒸发）。
 //
 // 已知简化（见 docs/TODO.md）：
-//   - 含水方块参与流向/实体推动/海水判定/相邻源计数/岩浆凝固，但不参与
-//     流体自身 tick、水位重算或流体替换；桶的填充/取出由 buckets.go 单独处理；
-//   - 流体摧毁可替换方块（草/花/火把/红石线等）时不产生掉落物
-//     （原版会掉落）；
+//   - 含水方块按常量水源参与流体 tick 的相邻源计数、水位/下落判定、流向、
+//     实体推动、海水判定与岩浆凝固（fluidInfoForFlow）；实体方块的碰撞形状
+//     按原版 canPassThroughWall 参与面遮挡判定。它不是 LiquidBlock，不会被
+//     流体替换或在 tick 中扩散：原版 SimpleWaterloggedBlock.placeLiquid 调度
+//     的流动水 tick 会因位置上 FluidState 是水源类型而在 ServerLevel.tickFluid
+//     的类型比较中被丢弃，这里保持同样的稳定水源语义；桶在含水方块上的
+//     填充/取出由 buckets.go 单独处理；
+//   - 流体摧毁可替换方块（草/花/火把/红石线等）时按
+//     fluidReplaceableNames 生成同名物品掉落；没有同名物品的方块（火等）
+//     保持静默；
 //   - 岩浆不点燃相邻可燃方块、不随机造成伤害（伤害由环境的岩浆方块处理）；
-//   - canPassThroughWall 的面遮挡检查简化为“目标可被流体替换即通过”
-//     （对完整/常见方块结果一致）；
+//   - canPassThroughWall 用“目标方块朝向来源一侧的碰撞面是否完整”近似原版
+//     Shapes.mergedFaceOccludes：本实现的来源总是无碰撞形状的流体方块，
+//     合并面只取决于目标方块；
 //   - 水不因下雨/细雪等外部因素更新。
 
 // waterBlockName / lavaBlockName 是流体方块名。
@@ -294,6 +301,13 @@ func (s *Server) tickFluids() {
 }
 
 // fireFluidTick 触发到期流体计划刻。
+//
+// 含水方块不是可流动的 LiquidBlock：它持有的水源 FluidState 只作为
+// 相邻流体的源参与 getNewLiquid/getFlow/推动计算（fluidInfoForFlow），
+// 自身不执行 tick。原版 SimpleWaterloggedBlock.placeLiquid 虽然会调度
+// 流入水的计划刻，但 ServerLevel.tickFluid 用位置上的 FluidState 类型
+// 比较（水源 vs 流动水）后会把该 tick 丢弃；这里同样直接返回，保持
+// 含水方块不变、不扩散。
 func (s *Server) fireFluidTick(key containerKey) {
 	w := s.worldFor(key.dim)
 	if w == nil {
@@ -444,12 +458,18 @@ func (s *Server) tickFluid(w *world.World, dim world.Dimension, pos [3]int, stat
 
 // fluidNewLiquid 对应原版 FlowingFluid.getNewLiquid：以指定流体类型计算
 // 位置应处于的流体状态（源/流动/下落/消失）。返回 (0, true) 表示应为空（消失）。
+//
+// 横向邻居与上方同流体都要求 canPassThroughWall：含水方块按其实体方块
+// 碰撞形状遮挡共享面时（例如下方水上方是底半砖）不参与水位/下落判定。
 func (s *Server) fluidNewLiquid(w *world.World, dim world.Dimension, pos [3]int, name string) (uint16, bool) {
 	sourceCount := 0
 	maxAmount := 0
 	for _, direction := range horizontalDirections {
 		target := [3]int{pos[0] + direction.dx, pos[1], pos[2] + direction.dz}
 		if _, ok := world.SectionIndex(target[1]); !ok {
+			continue
+		}
+		if !s.fluidCanPassThroughWall(w, pos, target, direction.dir) {
 			continue
 		}
 		targetInfo, ok := fluidInfoForFlow(s.blockIfLoaded(w, target))
@@ -476,13 +496,16 @@ func (s *Server) fluidNewLiquid(w *world.World, dim world.Dimension, pos [3]int,
 			}
 		}
 	}
-	// 上方同流体：变为下落（level 8；原版 getNewLiquid 的 pos.relative(UP)）。
+	// 上方同流体（且共享面可穿过）：变为下落（level 8；原版 getNewLiquid 的
+	// pos.relative(UP)）。含水方块按其实体方块形状参与共享面遮挡。
 	above := [3]int{pos[0], pos[1] + 1, pos[2]}
 	if _, ok := world.SectionIndex(above[1]); ok {
 		aboveState := w.BlockAt(above[0], above[1], above[2])
-		if aboveInfo, ok := fluidInfoForFlow(aboveState); ok && aboveInfo.name == name {
-			if falling, ok := fluidFallingState(name); ok {
-				return falling, true
+		if s.fluidCanPassThroughWall(w, pos, above, "up") {
+			if aboveInfo, ok := fluidInfoForFlow(aboveState); ok && aboveInfo.name == name {
+				if falling, ok := fluidFallingState(name); ok {
+					return falling, true
+				}
 			}
 		}
 	}
@@ -539,18 +562,26 @@ func (s *Server) fluidSpread(w *world.World, dim world.Dimension, pos [3]int, st
 	}
 }
 
-// fluidCanSpreadTo 对应原版 canSpreadTo：目标不是同流体源、可持有流体。
+// fluidCanSpreadTo 对应原版 canMaybePassThrough：目标不是同流体源、可持有
+// 流体，并且沿 dir 的共享面没有被目标方块的碰撞形状遮挡。
 func (s *Server) fluidCanSpreadTo(w *world.World, dim world.Dimension, pos [3]int, state uint16, info fluidInfo, dir string, target [3]int, targetState uint16, targetInfo fluidInfo, targetIsFluid bool) bool {
 	if targetIsFluid && targetInfo.name == info.name && targetInfo.source {
 		return false
 	}
-	return s.fluidReplaceable(targetState)
+	if !s.fluidReplaceable(targetState) {
+		return false
+	}
+	return s.fluidCanPassThroughWall(w, pos, target, dir)
 }
 
-// fluidIsWaterHole 对应原版 isWaterHole：下方可被本流体填充（已有同流体或
-// 可替换）时为“水孔”，此时本方块不向侧面扩散（水柱下落不散开）。
+// fluidIsWaterHole 对应原版 isWaterHole：共享面可穿过，且下方可被本流体
+// 填充（已有同流体或可替换）时为“水孔”，此时本方块不向侧面扩散
+// （水柱下落不散开）。含水方块按其实体方块形状参与面遮挡。
 func (s *Server) fluidIsWaterHole(w *world.World, dim world.Dimension, pos [3]int, state uint16, below [3]int, belowState uint16, belowOK bool) bool {
 	if !belowOK {
+		return false
+	}
+	if !s.fluidCanPassThroughWall(w, pos, below, "down") {
 		return false
 	}
 	if belowInfo, ok := fluidInfoForFlow(belowState); ok && belowInfo.name == fluidNameOfState(state) {
@@ -640,14 +671,16 @@ func (s *Server) fluidSlopeDistanceTo(w *world.World, dim world.Dimension, pos [
 		}
 		targetState := ctx.blockState(target)
 		targetInfo, targetIsFluid := fluidInfoOf(targetState)
-		// canPassThrough：目标可被同种流体替换（含已有同种流体）。
+		// 原版 canPassThrough：目标不是同种源流体，可持有流体，且共享面
+		// 可穿过。已存在的同种流体会被水位重算覆盖，但不能是源方块
+		// （源不会作为找坡路径被穿过）。
 		passable := false
-		if targetIsFluid && targetInfo.name == name {
-			passable = true
+		if targetIsFluid {
+			passable = targetInfo.name == name && !targetInfo.source
 		} else {
 			passable = s.fluidReplaceable(targetState)
 		}
-		if !passable {
+		if !passable || !s.fluidCanPassThroughWall(w, pos, target, direction.dir) {
 			continue
 		}
 		if ctx.isHole(target) {

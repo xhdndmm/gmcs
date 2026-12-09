@@ -97,6 +97,15 @@ type BlockEntity struct {
 	// PotDecorations 是装饰罐四个面的图案物品 ID（back/left/right/front）；
 	// 0 表示使用默认砖面。
 	PotDecorations [4]int32
+	// CampfireCookProgress / CampfireCookTotal 是营火 4 个食物槽各自的
+	// 烹饪进度与总时长（tick；对应原版 CampfireBlockEntity 的 CookingTimes /
+	// CookingTotalTimes），下标与 Items[0..3] 槽位一一对应。
+	CampfireCookProgress [4]int32
+	CampfireCookTotal    [4]int32
+	// ChiseledBookshelfLastSlot 是雕纹书架最后交互槽位的 1 基编号
+	// （原版 ChiseledBookShelfBlockEntity.lastInteractedSlot + 1）：0 表示从未
+	// 交互（零值即该语义），1–6 对应槽位 0–5，比较器输出直接取该值。
+	ChiseledBookshelfLastSlot int32
 }
 
 // BeeEntry 是蜂箱/蜂巢中的一只蜜蜂（原版 BeehiveBlockEntity.BeeData）。
@@ -108,7 +117,7 @@ type BeeEntry struct {
 
 // Empty 报告方块实体是否没有任何内容（槽位全空且无处理进度）。
 func (b BlockEntity) Empty() bool {
-	if b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 || b.LecternPage > 0 || len(b.Bees) > 0 || b.PotDecorations != [4]int32{} {
+	if b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 || b.LecternPage > 0 || len(b.Bees) > 0 || b.PotDecorations != [4]int32{} || b.CampfireCookProgress != [4]int32{} || b.CampfireCookTotal != [4]int32{} || b.ChiseledBookshelfLastSlot > 0 {
 		return false
 	}
 	for _, slot := range b.Items {

@@ -1,0 +1,191 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"gmcs/internal/protocol"
+)
+
+// banned-players.json 是 gmcs 的玩家封禁名单（按玩家名；原版使用
+// banned-players.json 的 UUID/name 条目，gmcs 暂不实现 UUID 级封禁）。
+const bannedPlayersFileName = "banned-players.json"
+
+var (
+	banSaveMu    sync.Mutex
+	banCommandMu sync.Mutex
+)
+
+type diskBannedPlayer struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type diskBannedPlayers struct {
+	Players []diskBannedPlayer `json:"players,omitempty"`
+}
+
+func (s *Server) bannedPlayersPath() string {
+	return filepath.Join(s.config.WorldDir, bannedPlayersFileName)
+}
+
+func (s *Server) loadBanList() error {
+	raw, err := os.ReadFile(s.bannedPlayersPath())
+	if err != nil {
+		if os.IsNotExist(err) {
+			s.banMu.Lock()
+			s.bannedPlayers = nil
+			s.banMu.Unlock()
+			return nil
+		}
+		return err
+	}
+	// 兼容旧版 {"players":["name",...]} 与新格式
+	// {"players":[{"name":"name","reason":"..."}]}。
+	var disk struct {
+		Players []json.RawMessage `json:"players"`
+	}
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		return fmt.Errorf("解析 %s：%w", bannedPlayersFileName, err)
+	}
+	players := make(map[string]string, len(disk.Players))
+	for _, entry := range disk.Players {
+		var name, reason string
+		if err := json.Unmarshal(entry, &name); err != nil {
+			var record diskBannedPlayer
+			if err := json.Unmarshal(entry, &record); err != nil {
+				continue
+			}
+			name, reason = record.Name, record.Reason
+		}
+		name = strings.ToLower(strings.TrimSpace(name))
+		if name != "" {
+			players[name] = reason
+		}
+	}
+	s.banMu.Lock()
+	s.bannedPlayers = players
+	s.banMu.Unlock()
+	return nil
+}
+
+func (s *Server) saveBanList() error {
+	s.banSaveMu.Lock()
+	defer s.banSaveMu.Unlock()
+	s.banMu.Lock()
+	players := make([]diskBannedPlayer, 0, len(s.bannedPlayers))
+	for name, reason := range s.bannedPlayers {
+		players = append(players, diskBannedPlayer{Name: name, Reason: reason})
+	}
+	s.banMu.Unlock()
+	sort.Slice(players, func(i, j int) bool { return players[i].Name < players[j].Name })
+	if len(players) == 0 {
+		if err := os.Remove(s.bannedPlayersPath()); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	raw, err := json.MarshalIndent(diskBannedPlayers{Players: players}, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	return writeAtomicFile(s.bannedPlayersPath(), raw, 0o644)
+}
+
+func (s *Server) isBanned(name string) bool {
+	s.banMu.Lock()
+	defer s.banMu.Unlock()
+	_, ok := s.bannedPlayers[strings.ToLower(strings.TrimSpace(name))]
+	return ok
+}
+
+// banReason 返回封禁原因；未封禁返回空串。
+func (s *Server) banReason(name string) string {
+	s.banMu.Lock()
+	defer s.banMu.Unlock()
+	return s.bannedPlayers[strings.ToLower(strings.TrimSpace(name))]
+}
+
+func (s *Server) banList() []string {
+	s.banMu.Lock()
+	names := make([]string, 0, len(s.bannedPlayers))
+	for name, reason := range s.bannedPlayers {
+		if reason != "" {
+			names = append(names, name+" ("+reason+")")
+		} else {
+			names = append(names, name)
+		}
+	}
+	s.banMu.Unlock()
+	sort.Strings(names)
+	return names
+}
+
+// handleBanCommand 实现 /ban <玩家> [原因] 与 /pardon <玩家>。
+func (s *Server) handleBanCommand(player *session, action, argument string) {
+	s.banCommandMu.Lock()
+	defer s.banCommandMu.Unlock()
+	fields := strings.Fields(argument)
+	if strings.ToLower(action) == "banlist" {
+		names := s.banList()
+		if len(names) == 0 {
+			player.tryWrite(protocol.EncodeSystemChat("封禁名单为空"))
+			return
+		}
+		player.tryWrite(protocol.EncodeSystemChat("封禁名单：" + strings.Join(names, ", ")))
+		return
+	}
+	if len(fields) == 0 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/ban <玩家> [原因] | /pardon <玩家> | /banlist"))
+		return
+	}
+	name := strings.ToLower(strings.TrimSpace(fields[0]))
+	if name == "" {
+		player.tryWrite(protocol.EncodeSystemChat("玩家名不能为空"))
+		return
+	}
+	reason := strings.TrimSpace(strings.Join(fields[1:], " "))
+	switch strings.ToLower(action) {
+	case "ban":
+		s.banMu.Lock()
+		if s.bannedPlayers == nil {
+			s.bannedPlayers = make(map[string]string)
+		}
+		s.bannedPlayers[name] = reason
+		s.banMu.Unlock()
+		if err := s.saveBanList(); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("封禁已应用，但保存失败：" + err.Error()))
+			return
+		}
+		message := "已封禁 " + name
+		if reason != "" {
+			message += "（原因：" + reason + "）"
+		}
+		player.tryWrite(protocol.EncodeSystemChat(message))
+		// 在线目标立即断开，避免只拦截下一次登录。
+		if target := s.findJoinedPlayer(name); target != nil {
+			target.kickWithMessage("You are banned from this server!")
+		}
+	case "pardon":
+		s.banMu.Lock()
+		delete(s.bannedPlayers, name)
+		s.banMu.Unlock()
+		if err := s.saveBanList(); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("解除封禁已应用，但保存失败：" + err.Error()))
+			return
+		}
+		player.tryWrite(protocol.EncodeSystemChat("已解除封禁 " + name))
+	default:
+		player.tryWrite(protocol.EncodeSystemChat("用法：/ban <玩家> [原因] | /pardon <玩家> | /banlist"))
+	}
+}

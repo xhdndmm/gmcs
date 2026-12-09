@@ -32,21 +32,32 @@ const (
 	commandEntityFrame
 	commandEntityDragon
 	commandEntityCrystal
+	commandEntityDisplay
 )
 
 // commandEntity 是实体目标选择器解析后的只读快照。
 // 真正修改实体前仍需按 ID 重新检查/加锁（实体可能已被移除）。
 type commandEntity struct {
-	kind     commandEntityKind
-	id       int32
-	uuid     [16]byte
-	name     string
-	typeName string
-	dim      world.Dimension
-	x, y, z  float64
-	yaw      float32
-	pitch    float32
-	tags     []string
+	kind       commandEntityKind
+	id         int32
+	uuid       [16]byte
+	name       string
+	typeName   string
+	customName string
+	dim        world.Dimension
+	x, y, z    float64
+	yaw        float32
+	pitch      float32
+	tags       []string
+	// server 用于在真正读取 /data 时重新进入 entityMu；选择器阶段
+	// 只冻结定位字段，避免为每个候选实体构造完整 SNBT。
+	server *Server
+	// mobKind/displayKind 在快照时冻结，避免命令线程在锁外读取
+	// *mob/*displayEntity 的 Kind 字段。
+	mobKind          mobKind
+	mobKindKnown     bool
+	displayKind      displayKind
+	displayKindKnown bool
 
 	player  *session
 	mob     *mob
@@ -58,6 +69,93 @@ type commandEntity struct {
 	frame   *frameEntity
 	dragon  *dragonEntity
 	crystal *endCrystal
+	display *displayEntity
+}
+
+func (e commandEntity) isMannequin() bool {
+	if e.mobKindKnown {
+		return e.mobKind == mobMannequin
+	}
+	// 兼容测试和 /summon 内部临时构造的命令实体；生产快照始终会设置
+	// mobKindKnown。此回退不会用于网络命令读取路径。
+	return e.mob != nil && e.mob.Kind == mobMannequin
+}
+
+func (e commandEntity) commandDisplayKind() displayKind {
+	if e.displayKindKnown {
+		return e.displayKind
+	}
+	if e.display != nil {
+		return e.display.Kind
+	}
+	return displayText
+}
+
+func commandNameMatches(actualName, wanted string) bool {
+	wanted = strings.TrimSpace(wanted)
+	negate := strings.HasPrefix(wanted, "!")
+	if negate {
+		wanted = strings.TrimPrefix(wanted, "!")
+	}
+	match := strings.EqualFold(actualName, wanted)
+	if negate {
+		return !match
+	}
+	return match
+}
+
+func parseCommandNBTFilter(expression string) (map[string]string, error) {
+	expression = strings.TrimSpace(expression)
+	if len(expression) < 2 || expression[0] != '{' || expression[len(expression)-1] != '}' {
+		return nil, fmt.Errorf("nbt 必须是复合值")
+	}
+	return parseSimpleSNBT(expression)
+}
+
+func commandNBTMatches(data commandData, filter map[string]string) bool {
+	for key, expected := range filter {
+		actual, ok := commandDataLookup(data, key)
+		if !ok || !commandNBTScalarMatches(actual, expected, 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// commandNBTScalarMatches 对 compound 做递归子集匹配；数组和标量先保持
+// 字符串精确比较。limit 防止畸形输入在命令解析阶段递归过深。
+func commandNBTScalarMatches(actual, expected string, depth int) bool {
+	if depth > 16 {
+		return false
+	}
+	expected = strings.TrimSpace(expected)
+	if len(expected) < 2 || expected[0] != '{' || expected[len(expected)-1] != '}' {
+		return actual == expected
+	}
+	expectedFields, err := parseSimpleSNBT(expected)
+	if err != nil {
+		return false
+	}
+	actual = strings.TrimSpace(actual)
+	if len(actual) < 2 || actual[0] != '{' || actual[len(actual)-1] != '}' {
+		return false
+	}
+	actualFields, err := parseSimpleSNBT(actual)
+	if err != nil {
+		return false
+	}
+	for key, childExpected := range expectedFields {
+		childActual, ok := actualFields[key]
+		if !ok || !commandNBTScalarMatches(childActual, childExpected, depth+1) {
+			return false
+		}
+	}
+	return true
+}
+
+func snapshotCommandEntity(server *Server, entity commandEntity) commandEntity {
+	entity.server = server
+	return entity
 }
 
 func (e commandEntity) position() (float64, float64, float64, float32, float32) {
@@ -65,7 +163,8 @@ func (e commandEntity) position() (float64, float64, float64, float32, float32) 
 }
 
 // resolveCommandEntities 解析 @e（以及 @a/@p/@r/@s）实体目标。
-// 当前支持玩家、生物与掉落物；其他实体类型暂不进入 @e 集合。
+// 当前快照覆盖玩家、生物、掉落物、箭矢、经验球、载具、TNT、展示框、画、
+// 末影龙、末地水晶与显示/交互实体；未接入的实体类型不会伪造到 @e。
 func (s *Server) resolveCommandEntities(source *session, text string) ([]commandEntity, error) {
 	return s.resolveCommandEntitiesFrom(source, commandSourceForSession(source), text)
 }
@@ -112,16 +211,25 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		options = rest[1 : len(rest)-1]
 	}
 	var (
-		limit    = -1
-		sortMode = "nearest"
-		minDist  = 0.0
-		maxDist  = math.Inf(1)
-		typeName string
-		nameOnly string
-		tagOnly  string
+		limit         = -1
+		sortMode      = "nearest"
+		minDist       = 0.0
+		maxDist       = math.Inf(1)
+		typeName      string
+		nameOnly      string
+		tagOnly       string
+		teamOnly      string
+		scoresOnly    string
+		scoresFilter  map[string]string
+		scoresEnabled bool
+		nbtOnly       string
+		nbtFilter     map[string]string
+		nbtEnabled    bool
 	)
+	var spatial selectorSpatial
+	spatial.init(source.x, source.y, source.z)
 	if strings.TrimSpace(options) != "" {
-		for _, option := range strings.Split(options, ",") {
+		for _, option := range splitTopLevel(options, ',') {
 			option = strings.TrimSpace(option)
 			key, value, ok := strings.Cut(option, "=")
 			if !ok {
@@ -155,13 +263,41 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 				nameOnly = strings.Trim(value, `"'`)
 			case "tag":
 				tagOnly = strings.Trim(value, `"'`)
+			case "team":
+				teamOnly = strings.Trim(value, `"'`)
+			case "scores":
+				scoresOnly = value
+			case "x", "y", "z", "dx", "dy", "dz":
+				if err := spatial.set(key, value); err != nil {
+					return nil, err
+				}
+			case "nbt":
+				nbtOnly = value
 			default:
 				return nil, fmt.Errorf("暂不支持目标选择器选项：%s", key)
 			}
 		}
 	}
+	if scoresOnly != "" {
+		var ok bool
+		scoresFilter, ok = parseCommandScoresFilter(scoresOnly)
+		if !ok {
+			return nil, fmt.Errorf("scores 选择器无效：%s", scoresOnly)
+		}
+		scoresEnabled = true
+	}
+	if nbtOnly != "" {
+		var err error
+		nbtFilter, err = parseCommandNBTFilter(nbtOnly)
+		if err != nil {
+			return nil, fmt.Errorf("nbt 选择器无效：%w", err)
+		}
+		nbtEnabled = true
+	}
 	entities := s.snapshotCommandEntities()
 	filtered := make([]commandEntity, 0, len(entities))
+	minDistSq := minDist * minDist
+	maxDistSq := maxDist * maxDist
 	for _, entity := range entities {
 		if entity.dim != source.dim {
 			continue
@@ -169,29 +305,49 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		if typeName != "" && !commandEntityTypeMatches(entity, typeName) {
 			continue
 		}
-		if nameOnly != "" && !strings.EqualFold(entity.name, nameOnly) && !strings.EqualFold(entity.typeName, nameOnly) {
+		if nameOnly != "" {
+			actualName := entity.customName
+			if entity.kind == commandEntityPlayer {
+				actualName = entity.name
+			}
+			if !commandNameMatches(actualName, nameOnly) {
+				continue
+			}
+		}
+		if tagOnly != "" && !commandTagMatches(entity.tags, tagOnly) {
 			continue
 		}
-		if tagOnly != "" && !containsCommandTag(entity.tags, tagOnly) {
+		if teamOnly != "" && !commandTeamMatches(s.commandEntityTeam(entity.name), teamOnly) {
+			continue
+		}
+		if scoresEnabled && !s.commandScoresMatchParsed(entity.name, scoresFilter) {
+			continue
+		}
+		if nbtEnabled && !commandNBTMatches(s.commandEntityData(entity), nbtFilter) {
+			continue
+		}
+		if !spatial.contains(entity.x, entity.y, entity.z) {
 			continue
 		}
 		sx, sy, sz := source.x, source.y, source.z
-		distance := math.Hypot(math.Hypot(entity.x-sx, entity.y-sy), entity.z-sz)
-		if distance < minDist || distance > maxDist {
+		dx, dy, dz := entity.x-sx, entity.y-sy, entity.z-sz
+		distanceSq := dx*dx + dy*dy + dz*dz
+		if distanceSq < minDistSq || distanceSq > maxDistSq {
 			continue
 		}
 		filtered = append(filtered, entity)
 	}
 	entities = filtered
 	sx, sy, sz := source.x, source.y, source.z
-	distance := func(entity commandEntity) float64 {
-		return math.Hypot(math.Hypot(entity.x-sx, entity.y-sy), entity.z-sz)
+	distanceSq := func(entity commandEntity) float64 {
+		dx, dy, dz := entity.x-sx, entity.y-sy, entity.z-sz
+		return dx*dx + dy*dy + dz*dz
 	}
 	switch sortMode {
 	case "nearest":
-		sort.SliceStable(entities, func(i, j int) bool { return distance(entities[i]) < distance(entities[j]) })
+		sort.SliceStable(entities, func(i, j int) bool { return distanceSq(entities[i]) < distanceSq(entities[j]) })
 	case "furthest":
-		sort.SliceStable(entities, func(i, j int) bool { return distance(entities[i]) > distance(entities[j]) })
+		sort.SliceStable(entities, func(i, j int) bool { return distanceSq(entities[i]) > distanceSq(entities[j]) })
 	case "random":
 		s.shuffleCommandEntities(entities)
 	}
@@ -246,11 +402,14 @@ func (s *Server) snapshotCommandEntities() []commandEntity {
 		if m == nil || m.Dead {
 			continue
 		}
-		out = append(out, commandEntity{
+		entity := commandEntity{
 			kind: commandEntityMob, id: m.ID, uuid: m.UUID,
 			name: mobKinds[m.Kind].name, typeName: mobKinds[m.Kind].name,
-			dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch, mob: m,
-		})
+			customName: m.CustomName,
+			dim:        m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch, mob: m,
+			mobKind: m.Kind, mobKindKnown: true,
+		}
+		out = append(out, snapshotCommandEntity(s, entity))
 	}
 	if s.itemsEnabled {
 		for _, e := range s.items {
@@ -261,11 +420,12 @@ func (s *Server) snapshotCommandEntities() []commandEntity {
 			if itemName, ok := registry.ItemName(e.Stack.ItemID); ok {
 				name = itemName
 			}
-			out = append(out, commandEntity{
+			entity := commandEntity{
 				kind: commandEntityItem, id: e.ID, uuid: e.UUID,
 				name: name, typeName: "minecraft:item",
 				dim: e.Dim, x: e.X, y: e.Y, z: e.Z, item: e,
-			})
+			}
+			out = append(out, snapshotCommandEntity(s, entity))
 		}
 	}
 	if s.arrowsEnabled {
@@ -279,11 +439,12 @@ func (s *Server) snapshotCommandEntities() []commandEntity {
 					typeName = name
 				}
 			}
-			out = append(out, commandEntity{
+			entity := commandEntity{
 				kind: commandEntityArrow, id: a.ID, uuid: a.UUID,
 				name: typeName, typeName: typeName,
 				dim: a.Dim, x: a.X, y: a.Y, z: a.Z, arrow: a,
-			})
+			}
+			out = append(out, snapshotCommandEntity(s, entity))
 		}
 	}
 	if s.xpOrbsEnabled {
@@ -291,11 +452,12 @@ func (s *Server) snapshotCommandEntities() []commandEntity {
 			if orb == nil {
 				continue
 			}
-			out = append(out, commandEntity{
+			entity := commandEntity{
 				kind: commandEntityXPOrb, id: orb.ID, uuid: orb.UUID,
 				name: "minecraft:experience_orb", typeName: "minecraft:experience_orb",
 				dim: orb.Dim, x: orb.X, y: orb.Y, z: orb.Z, xpOrb: orb,
-			})
+			}
+			out = append(out, snapshotCommandEntity(s, entity))
 		}
 	}
 	for _, v := range s.vehicles {
@@ -303,51 +465,69 @@ func (s *Server) snapshotCommandEntities() []commandEntity {
 			continue
 		}
 		name := vehicleEntityName(v.ItemName)
-		out = append(out, commandEntity{
+		entity := commandEntity{
 			kind: commandEntityVehicle, id: v.ID, uuid: v.UUID,
 			name: name, typeName: "minecraft:" + strings.TrimPrefix(name, "minecraft:"),
 			dim: v.Dim, x: v.X, y: v.Y, z: v.Z, yaw: v.Yaw, pitch: v.Pitch, vehicle: v,
-		})
+		}
+		out = append(out, snapshotCommandEntity(s, entity))
 	}
 	if s.tntsEnabled {
 		for _, t := range s.tnts {
 			if t == nil {
 				continue
 			}
-			out = append(out, commandEntity{
+			entity := commandEntity{
 				kind: commandEntityTNT, id: t.ID, uuid: t.UUID,
 				name: "minecraft:tnt", typeName: "minecraft:tnt",
 				dim: t.Dim, x: t.X, y: t.Y, z: t.Z, tnt: t,
-			})
+			}
+			out = append(out, snapshotCommandEntity(s, entity))
 		}
 	}
 	for _, frame := range s.frames {
 		if frame == nil {
 			continue
 		}
-		out = append(out, commandEntity{
+		entity := commandEntity{
 			kind: commandEntityFrame, id: frame.ID, uuid: frame.UUID,
 			name: "minecraft:item_frame", typeName: "minecraft:item_frame",
 			dim: frame.Dim, x: frame.X, y: frame.Y, z: frame.Z, frame: frame,
-		})
+		}
+		out = append(out, snapshotCommandEntity(s, entity))
 	}
 	if s.dragon != nil && !s.dragon.Dead {
 		d := s.dragon
-		out = append(out, commandEntity{
+		entity := commandEntity{
 			kind: commandEntityDragon, id: d.ID, uuid: d.UUID,
 			name: "minecraft:ender_dragon", typeName: "minecraft:ender_dragon",
 			dim: d.Dim, x: d.X, y: d.Y, z: d.Z, yaw: d.Yaw, dragon: d,
-		})
+		}
+		out = append(out, snapshotCommandEntity(s, entity))
 	}
 	for _, crystal := range s.dragonCrystals {
 		if crystal == nil || crystal.Dead {
 			continue
 		}
-		out = append(out, commandEntity{
+		entity := commandEntity{
 			kind: commandEntityCrystal, id: crystal.ID, uuid: crystal.UUID,
 			name: "minecraft:end_crystal", typeName: "minecraft:end_crystal",
 			dim: crystal.Dim, x: crystal.X, y: crystal.Y, z: crystal.Z, crystal: crystal,
-		})
+		}
+		out = append(out, snapshotCommandEntity(s, entity))
+	}
+	for _, display := range s.displays {
+		if display == nil {
+			continue
+		}
+		name := displayTypeName(display.Kind)
+		entity := commandEntity{
+			kind: commandEntityDisplay, id: display.ID, uuid: display.UUID,
+			name: name, typeName: name,
+			dim: display.Dim, x: display.X, y: display.Y, z: display.Z, display: display,
+			displayKind: display.Kind, displayKindKnown: true,
+		}
+		out = append(out, snapshotCommandEntity(s, entity))
 	}
 	s.entityMu.Unlock()
 	s.attachCommandEntityTags(out)
@@ -366,6 +546,7 @@ func snapshotPlayerEntity(player *session) commandEntity {
 		kind: commandEntityPlayer, id: player.entityID, uuid: player.uuid,
 		name: player.name, typeName: "minecraft:player",
 		dim: player.dimensionID(), x: x, y: y, z: z, yaw: yaw, pitch: pitch, player: player,
+		server: player.server,
 	}
 }
 
@@ -387,9 +568,20 @@ func (s *Server) killCommandEntity(entity commandEntity) bool {
 			s.entityMu.Unlock()
 			return false
 		}
+		if m.Kind == mobMannequin {
+			delete(s.mobs, entity.id)
+			dim, x, z := m.Dim, m.X, m.Z
+			s.entityMu.Unlock()
+			s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{entity.id}),
+				x, z, s.playerSnapshot())
+			return true
+		}
 		m.HurtCooldown = 0
+		wasInvulnerable := m.Invulnerable
+		m.Invulnerable = false
 		env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
 		ok := s.damageMob(m, 1e9, s.mobAttackDamageTypeID, &env)
+		m.Invulnerable = wasInvulnerable
 		s.entityMu.Unlock()
 		if !ok {
 			return false
@@ -525,6 +717,19 @@ func (s *Server) killCommandEntity(entity commandEntity) bool {
 			return false
 		}
 		s.destroyDragonCrystal(target)
+		return true
+	case commandEntityDisplay:
+		s.entityMu.Lock()
+		display := s.displays[entity.id]
+		if display == nil || display != entity.display {
+			s.entityMu.Unlock()
+			return false
+		}
+		delete(s.displays, entity.id)
+		dim, x, z := display.Dim, display.X, display.Z
+		s.entityMu.Unlock()
+		s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{entity.id}),
+			x, z, s.playerSnapshot())
 		return true
 	}
 	return false
@@ -668,6 +873,18 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 			return fmt.Errorf("实体已不存在")
 		}
 		target.X, target.Y, target.Z = x, y, z
+		s.entityMu.Unlock()
+		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return nil
+	case commandEntityDisplay:
+		s.entityMu.Lock()
+		display := s.displays[entity.id]
+		if display == nil || display != entity.display {
+			s.entityMu.Unlock()
+			return fmt.Errorf("实体已不存在")
+		}
+		display.X, display.Y, display.Z = x, y, z
 		s.entityMu.Unlock()
 		packet := protocol.EncodeEntityPositionSync(entity.id, x, y, z, 0, 0, 0, 0, 0, true)
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())

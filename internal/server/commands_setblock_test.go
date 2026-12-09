@@ -26,6 +26,46 @@ func TestParseBlockStateSpec(t *testing.T) {
 		{"SPRUCE_LOG[AXIS=Z]", axis[2]},
 		{"oak_leaves[persistent=true]", registry.LeafPersistentStates["minecraft:oak_leaves"]},
 		{"minecraft:oak_leaves[distance=7]", registry.BlockStateIDs["minecraft:oak_leaves"]},
+		{"oak_stairs[half=top,facing=east,shape=inner_left,waterlogged=true]",
+			registry.PlacementStairsShapeWaterlogged["minecraft:oak_stairs"][1][3][1]},
+		{"minecraft:oak_slab[type=top,waterlogged=true]",
+			registry.PlacementSlabsWaterlogged["minecraft:oak_slab"][1]},
+		{"oak_door[half=upper,facing=east,hinge=right,open=true,powered=false]",
+			registry.PlacementDoorsOpen["minecraft:oak_door"][1][3][1]},
+		{"oak_door[open=false,powered=true]",
+			registry.PlacementDoorsClosedPowered["minecraft:oak_door"][0][0][0]},
+		{"oak_trapdoor[half=top,facing=west,open=false,powered=true,waterlogged=true]",
+			func() uint16 {
+				wet, _ := registry.WaterloggedState(
+					registry.PlacementTrapdoorsClosedPowered["minecraft:oak_trapdoor"][1][2], true)
+				return wet
+			}()},
+		{"oak_fence_gate[in_wall=true,facing=south,open=false,powered=true]",
+			registry.PlacementFenceGatesClosedPowered["minecraft:oak_fence_gate"][1][1]},
+		{"ladder[facing=east,waterlogged=true]",
+			func() uint16 {
+				wet, _ := registry.WaterloggedState(registry.PlacementLadders["minecraft:ladder"][3], true)
+				return wet
+			}()},
+		{"oak_sign[rotation=5,waterlogged=true]",
+			func() uint16 {
+				wet, _ := registry.WaterloggedState(registry.PlacementStandingSigns["minecraft:oak_sign"][5], true)
+				return wet
+			}()},
+		{"oak_wall_sign[facing=west,waterlogged=false]",
+			registry.PlacementWallSigns["minecraft:oak_wall_sign"][2]},
+		{"oak_fence[north=true,east=false,south=true,west=false,waterlogged=true]",
+			func() uint16 {
+				wet, _ := registry.WaterloggedState(registry.PlacementFences["minecraft:oak_fence"][5], true)
+				return wet
+			}()},
+		{"glass_pane[east=true,west=true,waterlogged=false]",
+			registry.PlacementPanes["minecraft:glass_pane"][10]},
+		{"cobblestone_wall[up=true,north=tall,east=low,south=none,west=none,waterlogged=true]",
+			func() uint16 {
+				wet, _ := registry.WaterloggedState(registry.PlacementWalls["minecraft:cobblestone_wall"][144], true)
+				return wet
+			}()},
 	}
 	for _, tc := range cases {
 		got, err := parseBlockStateSpec(tc.spec)
@@ -63,6 +103,18 @@ func TestParseBlockStateSpec(t *testing.T) {
 		"oak_leaves[unknown=true]",
 		"stone[axis=y]",
 		"stone[a=b,a=c]",
+		"oak_stairs[shape=bad]",
+		"oak_stairs[unknown=true]",
+		"oak_slab[type=sideways]",
+		"oak_door[hinge=sideways]",
+		"oak_trapdoor[waterlogged=yes]",
+		"oak_fence_gate[in_wall=yes]",
+		"oak_sign[rotation=16]",
+		"ladder[facing=up]",
+		"oak_fence[up=true]",
+		"glass_pane[north=maybe]",
+		"cobblestone_wall[north=sideways]",
+		"cobblestone_wall[up=maybe]",
 	}
 	for _, spec := range invalid {
 		if _, err := parseBlockStateSpec(spec); err == nil {

@@ -214,6 +214,43 @@ func TestMobSentToApproachingPlayer(t *testing.T) {
 	}
 }
 
+// TestFrameTrackingSendsAllMetadata 回归 late-track 时 item frame 的 Add +
+// item/direction/rotation 四个包都必须下发；trackAddOp 的固定槽位溢出不能
+// 静默丢掉旋转元数据。
+func TestFrameTrackingSendsAllMetadata(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "FrameLate")
+	player := findSession(t, instance, "FrameLate")
+	processBarrier(t, conn)
+	x, y, z, _, _ := player.playerPosition()
+	frame := &frameEntity{
+		ID:        instance.entityIDs.Add(1),
+		UUID:      newEntityUUID(),
+		Dim:       world.DimensionOverworld,
+		X:         x + 100,
+		Y:         y,
+		Z:         z,
+		Direction: 2,
+	}
+	instance.entityMu.Lock()
+	if instance.frames == nil {
+		instance.frames = make(map[int32]*frameEntity)
+	}
+	instance.frames[frame.ID] = frame
+	instance.entityMu.Unlock()
+
+	player.setPlayerPosition(x+97, y, z, 0, 0)
+	runTicks(instance, 1)
+	if got := parseAddEntityID(t, expectPlayPacket(t, conn, protocol.PlayPacketIDAddEntity)); got != frame.ID {
+		t.Fatalf("AddEntity id = %d, want frame %d", got, frame.ID)
+	}
+	for i := 0; i < 3; i++ {
+		expectPlayPacket(t, conn, protocol.PlayPacketIDEntityMetadata)
+	}
+}
+
 // TestPlayerEntitySentWhenOtherApproaches 验证玩家实体也走同一套跟踪：
 // 远处玩家的实体在加入时不下发，靠近后补发（含皮肤与装备）。
 func TestPlayerEntitySentWhenOtherApproaches(t *testing.T) {
@@ -384,5 +421,19 @@ func TestTrackedIDSetMaintainsIndex(t *testing.T) {
 	set.add(1)
 	if !set.has(1) || set.size() != 1 {
 		t.Fatal("清空后无法继续复用")
+	}
+	// 高 ID 回退到 map 路径；删除后位图/has 必须一致。
+	const highID = trackedIDBitsetSize + 123
+	set.add(highID)
+	if !set.has(highID) {
+		t.Fatal("高 ID 未被跟踪")
+	}
+	set.remove(highID)
+	if set.has(highID) {
+		t.Fatal("高 ID 删除后仍可见")
+	}
+	set.clear()
+	if set.has(1) || set.has(highID) {
+		t.Fatal("清空后位图仍有残留")
 	}
 }

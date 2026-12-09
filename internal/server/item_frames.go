@@ -33,6 +33,8 @@ func (s *Server) tryPlaceItemFrame(player *session, w *world.World, dim world.Di
 		Direction: byte(use.Direction),
 		Glow:      heldName == "minecraft:glow_item_frame",
 	}
+	// 入表前生成包；展示框随后可能被其他玩家旋转或放入物品。
+	packets := s.framePackets(frame)
 	s.entityMu.Lock()
 	if s.frames == nil {
 		s.frames = make(map[int32]*frameEntity)
@@ -40,7 +42,7 @@ func (s *Server) tryPlaceItemFrame(player *session, w *world.World, dim world.Di
 	s.frames[frame.ID] = frame
 	targets := s.markTrackedNearbyLocked(dim, frame.X, frame.Z, player, frame.ID)
 	s.entityMu.Unlock()
-	for _, packet := range s.framePackets(frame) {
+	for _, packet := range packets {
 		player.tryWrite(packet)
 		for _, target := range targets {
 			target.tryWrite(packet)
@@ -105,7 +107,7 @@ func (s *Server) tryAttackItemFrame(player *session, targetID int32) bool {
 	s.entityMu.Lock()
 	frame := s.frames[targetID]
 	if frame == nil || frame.Dim != player.dimensionID() ||
-		math.Hypot(px-frame.X, pz-frame.Z) > playerAttackRange || math.Abs(py-frame.Y) > 3 {
+		math.Hypot(px-frame.X, pz-frame.Z) > playerEntityInteractionRange(player) || math.Abs(py-frame.Y) > 3 {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -113,15 +115,17 @@ func (s *Server) tryAttackItemFrame(player *session, targetID int32) bool {
 	dim, x, y, z, itemID := frame.Dim, frame.X, frame.Y, frame.Z, frame.ItemID
 	s.entityMu.Unlock()
 	s.broadcastToNearby(dim, protocol.EncodeEntityDestroy([]int32{targetID}), x, z, s.playerSnapshot())
-	if itemID != 0 {
-		s.spawnItem(dim, item.Stack{ItemID: itemID, Count: 1}, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
-	}
-	dropName := "minecraft:item_frame"
-	if frame.Glow {
-		dropName = "minecraft:glow_item_frame"
-	}
-	if stack, err := item.FromName(dropName, 1); err == nil {
-		s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
+	if s.rules.doEntityDrops.Load() {
+		if itemID != 0 {
+			s.spawnItem(dim, item.Stack{ItemID: itemID, Count: 1}, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
+		}
+		dropName := "minecraft:item_frame"
+		if frame.Glow {
+			dropName = "minecraft:glow_item_frame"
+		}
+		if stack, err := item.FromName(dropName, 1); err == nil {
+			s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
+		}
 	}
 	return true
 }

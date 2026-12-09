@@ -187,7 +187,9 @@ func TestTamedPetSitAndFollow(t *testing.T) {
 	instance, _ := joinServer(t, cfg, "PetOwner")
 	player := activeSession(t, instance, "PetOwner")
 	x, y, z := instance.spawnPositionFor(world.DimensionOverworld)
-	wolf := instance.addMob(world.DimensionOverworld, mobWolf, x+6, y, z)
+	// 空手切换坐姿必须位于原版实体交互距离内；跟随行为在下方单独移到
+	// FollowOwnerGoal 的 3 格阈值之外验证。
+	wolf := instance.addMob(world.DimensionOverworld, mobWolf, x+2, y, z)
 	wolf.Tamed = true
 	wolf.Owner = player.name
 	player.inventory.Set(player.selectedHotbarSlot(), item.Empty())
@@ -205,7 +207,10 @@ func TestTamedPetSitAndFollow(t *testing.T) {
 	if !instance.tryToggleTamedSitting(player, protocol.InteractDetails{TargetID: wolf.ID, Hand: 0}) || wolf.Sitting {
 		t.Fatal("wolf did not stand")
 	}
+	instance.entityMu.Lock()
+	wolf.X = x + 6
 	oldX = wolf.X
+	instance.entityMu.Unlock()
 	instance.tickMobs([]*session{player})
 	ownerX, _, _, _, _ := player.playerPosition()
 	if math.Abs(wolf.X-ownerX) >= math.Abs(oldX-ownerX) {

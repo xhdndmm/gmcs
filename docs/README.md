@@ -109,17 +109,23 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/spawn` | 传送回出生点 |
 | `/spawnpoint [玩家] [x y z]` | 设置强制重生点（任意维度、不依赖床/锚；坐标支持 `~`/`^`，等级 2） |
 | `/setworldspawn [x y z]` | 设置当前维度的世界出生点、广播 Set Default Spawn 并持久化到 `level.json`（等级 2） |
-| `/playsound <声音> [目标] [音量] [音高]` | 在目标位置播放已注册声音（master 分类；原版 source/坐标/minVolume 暂未实现，等级 2） |
+| `/playsound <声音> [source] [目标] [x y z] [音量] [音高] [最小音量]` | 在目标或指定坐标播放已注册声音；source 支持 11 个类别，坐标支持 `~`/`^`；`最小音量` 解析但不进入 1.21.11 Sound Effect 包（等级 2） |
+| `/stopsound <目标> [source] [sound]` | 停止目标的声音；source 支持 master/music/record/weather/block/hostile/neutral/player/ambient/voice/ui（等级 2） |
 | `/seed` | 显示世界种子（需要权限等级 2） |
 | `/say <消息>` | 向所有玩家广播消息；支持 `"带 空格 的消息"` 引号与 `\` 转义（需要权限等级 2） |
 | `/me <动作>` | 以 emote 聊天样式向所有玩家广播 `* 玩家 动作`；未签名服务器消息 |
 | `/msg <玩家> <消息>` / `/tell` / `/w` | 私聊：目标收到 incoming 样式，发送者收到 outgoing 样式；玩家名大小写不敏感 |
-| `/tellraw <目标> <JSON>` | 向目标发送常用富文本组件（text/translate/color/格式/extra）；复杂事件组件仍待 |
+| `/teammsg <消息>` / `/tm <消息>` | 只向同队在线玩家发送聊天（等级 0） |
+| `/tellraw <目标> <JSON>` | 向目标发送富文本组件（text/translate/color/格式/extra/font）；支持 `click_event` 常见动作与 `hover_event` show_text/show_item |
+| `/title <目标> title|subtitle|actionbar <JSON> / times ... / clear|reset` | 发送标题、副标题、动作栏、淡入淡出时间或清除标题（等级 2） |
+| `/bossbar add|remove|list|get|set ...` | 创建/删除/查询/修改自定义 Boss 条；支持名称组件、颜色、样式、值、最大值、可见性与玩家列表（等级 2） |
+| `/particle <粒子> [x y z [dx dy dz]] <speed> <count> [force|normal] [viewers]` | 发送无额外参数粒子；坐标支持 `~`/`^`，viewers 省略时发送给来源维度在线玩家（等级 2；block/dust/item 等带数据粒子暂不支持） |
 | `/gamemode <模式> [玩家]` | 切换自己或指定玩家的游戏模式（survival/creative/adventure/spectator，等级 2） |
-| `/setblock <x> <y> <z> <方块状态> [replace|keep|destroy]` | 设置单个方块；坐标支持 `~` 与 `^`，方块状态支持 `axis`、树叶属性；`destroy` 掉落旧方块，等级 2 |
-| `/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace|destroy|hollow|outline]` | 填充区域（最大 32768 格）；坐标支持 `~` 与 `^`，支持 `destroy` 掉落、`hollow` 外壳+内部空气与 `outline` 仅外壳，等级 2 |
-| `/summon <实体> [x y z]` | 生成已支持的生物，坐标支持 `~` 与 `^`（等级 2） |
-| `/effect give|clear <目标> <效果> [秒] [等级]` | 给予或清除玩家状态效果；目标支持玩家名与 `@p/@a/@r/@s`（等级 2） |
+| `/setblock <x> <y> <z> <方块状态> [replace|keep|destroy]` | 设置单个方块；坐标支持 `~` 与 `^`，方块状态支持 `axis`、树叶、台阶/半砖、门/活板门/栅栏门、告示牌/梯子、栅栏/玻璃板/墙等完整放置属性；`destroy` 掉落旧方块，等级 2 |
+| `/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace [过滤方块]|destroy|hollow|outline]` | 填充区域（最大 32768 格）；坐标支持 `~` 与 `^`，支持 `replace` 过滤、`destroy` 掉落、`hollow` 外壳+内部空气与 `outline` 仅外壳，等级 2 |
+| `/clone <x1> <y1> <z1> <x2> <y2> <z2> <destX> <destY> <destZ> [replace|masked|filtered <方块>]` | 复制区域（最大 32768 格），包含方块状态与方块实体数据；坐标支持 `~`/`^`，等级 2 |
+| `/summon <实体> [x y z] [NBT]` | 生成已支持的生物或 `text_display`/`item_display`/`block_display`/`marker`/`interaction`/`mannequin`；坐标支持 `~`/`^`，支持引号/复合 NBT 的常用字段（等级 2） |
+| `/effect give|clear <目标> <效果> [秒|infinite] [等级] [隐藏粒子]` | 给予或清除玩家状态效果；`infinite` 使用 -1 时长，隐藏粒子设置 visible flag；目标支持玩家名与 `@p/@a/@r/@s`（等级 2） |
 | `/enchant [<目标>] <附魔> [等级]` | 给主手物品附加附魔；目标支持玩家名与选择器（等级 2） |
 | `/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]]` | 传送自己/指定玩家到坐标或玩家；目标支持选择器，坐标支持 `~`/`^`，等级 2 |
 | `/give <物品> [数量] [目标]` | 给予自己或目标物品（带/不带 `minecraft:` 前缀；放不下时掉落；支持 `potion[potion_contents={potion:"minecraft:regeneration"}]`，目标支持选择器，等级 2） |
@@ -129,21 +135,34 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/xp add|set|query [数量] [目标]` | 增加/设置/查询经验值，目标支持玩家名与选择器（等级 2） |
 | `/experience add|set|query [数量] [玩家]` | `/xp` 的原版别名（等级 2） |
 | `/clear [目标] [物品\|*] [最大数量]` | 清空物品栏或指定物品；目标支持玩家名与选择器（等级 2） |
-| `/kick <目标>` | 踢出在线玩家，目标支持玩家名与选择器（等级 3） |
+| `/kick <目标> [原因]` | 踢出在线玩家，目标支持玩家名与选择器；原因写入断开提示（等级 3） |
 | `/kill [目标]` | 击杀玩家或 `@e` 匹配的生物/掉落物；玩家走正常死亡流程（等级 3） |
+| `/damage <目标> <伤害> [伤害类型] [at <x y z>|by <实体>]` | 对玩家/生物造成伤害；默认 `minecraft:generic`，支持位置与来源实体（等级 2） |
+| `/ride <目标> mount <载具>` / `/ride <目标> dismount` | 强制玩家骑乘可骑乘生物/载具或下坐骑；不要求鞍和距离（等级 2） |
+| `/tick freeze|unfreeze|step [次数]|rate <1-10000>|query` | 冻结/恢复/单步/调整 Tick 速率并查询状态（等级 3） |
+| `/random value <最小值> <最大值>` / `/random roll <最大值>` | 使用服务器确定性随机源生成随机数（等级 2） |
+| `/forceload add|remove|query` | 强制加载/释放/查询区块；状态保存到 `forceload.json`，最多 256 区块（等级 2） |
 | `/execute as\|at\|positioned\|rotated ... run <命令>` | 改变命令执行者/位置/朝向/维度后执行；`as` 支持玩家，`at` 支持玩家/生物/掉落物/箭矢/经验球/载具/TNT（等级 2） |
-| `/data get\|merge\|modify\|remove entity\|block ...` | 读取或修改实体/方块实体数据；实体常用字段（Tags/Health/Pos/Rotation 等）与容器 `Items`/`LootTable` 已接入，支持简化 NBT 路径（等级 2） |
+| `/data get\|merge\|modify\|remove entity\|block ...` | 读取或修改实体/方块实体数据；支持常用实体字段、显示实体变换/文本/物品/方块状态，以及容器 `Items`/`LootTable` 的简化 NBT 路径（等级 2） |
 | `/locate biome <群系>` | 在附近有限范围内查找群系（等级 2） |
 | `/tag <目标> add\|remove\|list [标签]` | 管理实体标签；标签可用于 `@e[tag=...]`（等级 2） |
 | `/scoreboard objectives add\|remove\|modify\|list\|setdisplay ...` / `/scoreboard players set\|add\|remove\|operation\|get\|reset\|list ...` | 记分板管理（`command_state.json` 持久化，等级 2）；`modify` 支持 displayname/rendertype，显示槽含 `sidebar.team.<color>`；`health/food/air/armor/xp/level` 自动计分，死亡/击杀计数；`operation` 支持 `= += -= *= /= %= < > ><` |
 | `/team add\|remove\|empty\|join\|leave\|list\|modify ...` | 队伍管理（`command_state.json` 持久化，等级 2）；支持颜色、前后缀、友伤、隐身可见性、名牌可见性与碰撞规则，Set Player Team 0x6B 下发 |
+| `/op <玩家> [等级]` / `/deop <玩家>` | 授予/移除管理员权限；等级 1–4，名单保存到世界目录 `ops.json`（等级 3） |
+| `/ban <玩家> [原因]` / `/pardon <玩家>` / `/banlist` | 封禁/解封玩家；名单保存到世界目录 `banned-players.json`，登录阶段拒绝封禁玩家（等级 3） |
+| `/ban-ip <IP|玩家> [原因]` / `/pardon-ip <IP>` | 按远端 IP 封禁/解封玩家；保存到 `banned-ips.json`（等级 3） |
+| `/whitelist on|off|add|remove|list|reload` | 管理世界目录下的 `whitelist.json`；开启后只允许名单内玩家登录（等级 3） |
 | `/dimension <overworld\|the_nether\|the_end>` | 传送到目标维度出生点（等级 3） |
 | `/save-all` | 立即保存世界、玩家、实体、地图、level/命令状态（等级 3） |
+| `/stop` | 请求优雅关闭服务器；保存世界后退出（等级 4） |
+| `/save-off` / `/save-on` | 关闭/开启自动保存；显式 `/save-all` 与关闭流程仍会保存（等级 4） |
 
->命令补全（Tab）覆盖命令名、`/gamemode`/`/time`/`/weather`/`/dimension` 参数与玩家目标（在线玩家名及 `@p`/`@a`/`@r`/`@s`；`@e` 用于 `/execute at`、`/kill`、`/tp` 的实体目标（玩家/生物/掉落物/箭矢/经验球/载具/TNT）），聊天输入时还会补全在线玩家名；
+>命令补全（Tab）覆盖命令名、`/gamemode`/`/time`/`/weather`/`/dimension` 参数与玩家目标（在线玩家名及 `@p`/`@a`/`@r`/`@s`；`@e` 用于 `/execute at`、`/kill`、`/tp` 的实体目标（玩家/生物/掉落物/箭矢/经验球/载具/TNT/显示实体）），聊天输入时还会补全在线玩家名；目标选择器支持 `name`、`tag`、`team`、`scores={objective=范围}`、顶层 `nbt={字段:值}` 与 `x/y/z`、`dx/dy/dz` 空间过滤，`name`/`tag`/`team` 支持 `!` 取反；
+> 管理名单说明：`whitelist.json`、`banned-players.json`、`ops.json` 是 gmcs 自有 JSON 格式（按玩家名，不含 UUID），不等同于原版同名文件，不能直接互换；`ops.json` 存在时覆盖 `gmcs.json` 的 `ops`。
+
 `ops` 名单项支持 `name`（等价 4 级）或 `name:level`（1–4 级），命令树按玩家等级过滤并在执行时再次校验
-（`/say`、`/gamemode`、`/setblock`、`/fill`、`/summon`、`/effect`、`/enchant`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear`、`/execute`、`/data`、`/locate`、`/tag`、`/scoreboard`、`/team` 需 2 级，
-`/kick`、`/kill`、`/dimension`、`/save-all` 需 3 级；`/help`、`/list`、`/spawn` 所有玩家可用）。
+（`/say`、`/gamemode`、`/setblock`、`/fill`、`/clone`、`/title`、`/bossbar`、`/particle`、`/stopsound`、`/summon`、`/effect`、`/enchant`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear`、`/damage`、`/ride`、`/random`、`/forceload`、`/execute`、`/data`、`/locate`、`/tag`、`/scoreboard`、`/team` 需 2 级，
+`/kick`、`/kill`、`/dimension`、`/tick`、`/save-all`、`/whitelist`、`/ban`、`/pardon`、`/banlist`、`/ban-ip`、`/pardon-ip`、`/op`、`/deop` 需 3 级；`/stop`、`/save-off`、`/save-on` 需 4 级；`/help`、`/list`、`/spawn` 所有玩家可用）。
 也可以不改 `ops`，而在 `permissions` 中按玩家授予权限节点（如
 `"permissions": {"Alice": "gmcs.command.gamemode", "*": "gmcs.command.spawn"}`）：
 拥有节点即可使用对应命令，节点形式为 `gmcs.command.<命令名>`。
@@ -165,6 +184,10 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   已知残差。现代树干/树冠放置器已按原版移植，树木/geode/dripstone 等
   仍有已记录的逐方块残差；矿洞/要塞已有专用运行时但尚未逐方块验证；
   旧版 gmcs 自研生成器已移除，旧存档不会自动转换。
+  2026-12-10 修复：`structuresEnabled` 此前默认关闭，生产服务器实际不放置
+  结构；现默认开启（新生成区块会放置村庄等结构与 Beardifier），已有区块
+  不会回溯生成。结构展开有额外生成开销（单次观测约 +40%，非 benchmark，
+  见 PERFORMANCE §3.76）。
 - **出生点与恢复**：出生点在世界边界内搜索陆地（候选列要求玩家碰撞盒
   不与任何碰撞形状相交且脚下确有支撑面，栅栏/墙/箱子顶面之类的列会被跳过；
   恢复存档时若位置被方块占据，会先向上推、再就近寻找可站立空位）。
@@ -201,7 +224,9 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   卸载**（玩家在卸载边界来回移动不会反复加载/卸载/写盘）；无玩家的已打开维度
   空闲 30 秒后释放全部区块（脏区块先落盘）；**所有玩家退出后立即**取消排队中的
   后台预取、释放全部区块、区块帧缓存与区域文件句柄（未保存先落盘），并暂停
-  实体与方块实体模拟（原版只有实体 ticking chunk 才推进它们）。之后服务器按
+  实体与方块实体模拟。这是空闲卸载策略的取舍：原版在 spawn chunk 仍加载时
+  会继续 ticking，gmcs 选择在最后一名玩家退出后暂停（见
+  `REVIEW_2026-12-07.md` 的“未完成/风险/未验证”）。之后服务器按
   空闲时长逐级释放运行时缓存（30 秒）、持久化并清空实体表（2 分钟）、关闭
   非主世界维度（5 分钟），最终关闭包括主世界在内的全部维度（15 分钟，玩家再次
   加入时按需重建）；跑图与长时间空置都不会让内存持续增长。区块突发以
@@ -224,7 +249,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   包含速度/缓慢移动乘数、跳跃提升上限、飘浮豁免与缓降摔落免疫
   （再生、中毒、凋零、瞬间治疗/伤害、饱和、抗性、火焰抗性、水下呼吸、
   急迫/挖掘疲劳），效果随 players.json 保存；吸收效果会先消耗黄心生命，
-  剩余吸收值也随玩家数据保存；`/gamerule` 支持 7 条规则。
+  剩余吸收值也随玩家数据保存；`/gamerule` 支持 12 条规则。
   创造模式物品栏中的 `potion_contents` 与 `/give` 的药水组件会保留；
   金苹果在饥饿值已满时仍可食用并施加吸收/再生；生命提升每级 +4 最大生命，
   到期/移除/牛奶时夹回上限。喷溅药水（4 格、距离衰减）与滞留药水（3 格、
@@ -294,7 +319,9 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   Bolt 实体（客户端渲染闪电与雷声），雷击点会点火、3×6×3 范围内的生物与玩家
   受到 5 点闪电伤害并被点燃 8 秒（死亡消息 “was struck by lightning”）；
   只有下雨且雷击点可见天空时才落雷。雷电实体存活 2 tick 后移除。
-  群系降水类型、降雨时炼药锅逐级接水、降雪填充细雪锅均已实现。
+  群系降水类型、降雨时炼药锅逐级接水、降雪填充细雪锅均已实现。雪层在
+  方块光 > 11 时融化；生物在细雪中累计冻结（140 tick 后每 40 tick 1 点伤害，
+  冻结免疫标签与皮革护甲生效）。
 
 #### 数值、掉落与经验
 
@@ -341,7 +368,8 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 #### 生物与战斗限制
 
 - 生物寻路为地表模型（不考虑头顶净空与水中游泳；末影人瞬移为随机尝试）、
-  爆炸按 1/power 概率掉落被炸毁方块、光照属性表仍为近似；完整列表见 [TODO.md](TODO.md)。
+  爆炸按 1/power 概率掉落被炸毁方块；方块光照 `lightEmission`/`lightBlock`
+  已按官方 1.21.11 状态表生成并逐状态对拍；完整列表见 [TODO.md](TODO.md)。
 
 ### 方块交互与玩家物理
 
@@ -565,9 +593,11 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   门/活板门/栅栏门开合时广播开合音效（按材质分组：木质/铁质/铜质/竹/
   樱花木/下界木，栅栏门统一 `block.fence_gate.*`，音量 1、音高 0.9–1.0）。
   放置形态表由
-  `tools/genregistries` 生成，只保存放置会用到的属性组合（约 35 KiB 源码），
-  不为每个台阶展开全部 80 个状态，避免启动内存膨胀。已知近似：台阶不做
-  邻居形状更新（shape 恒为 straight）、含水状态一律 false。栅栏门的 `in_wall`
+  `tools/genregistries` 生成，保存放置/形状刷新/含水转换需要的属性组合
+  （约 140 KiB 源码；只生成状态 ID 表，不为所有方块建 map）。台阶按
+  `StairsBlock.getStairsShape` 在前方/后方邻居台阶变化时更新
+  straight/inner/outer shape；在水中放置任何支持 `waterlogged` 的方块会保留
+  `waterlogged=true`，破坏含水方块会恢复水源。栅栏门的 `in_wall`
   （沿朝向轴两侧有墙时为 true）与门的铰链（邻居坚固面/相邻下半格门 + 点击位置
   回退，对齐 `DoorBlock.getHinge`）均按原版在放置时计算；放置位置或上方一格有
   红石信号时，门/栅栏门直接以打开（通电）状态放置。
@@ -593,6 +623,8 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   同一区块的并发请求合并为一次编码）、区块卸载/预取/宽限策略
   （见上“区块流式加载”）、保存与卸载编码不阻塞世界锁、区域文件
   copy-on-write 增量写入 + sidecar 日志崩溃恢复与句柄缓存；
+  `players.json`/`entities.json` 同样走临时文件 fsync + rename 的原子写，
+  崩溃窗口不会留下空文件/截断文件（`TestSaveCrash*`、`TestSaveEntitiesWritesCompleteFile`）；
   会话级令牌桶限流（聊天/命令、移动、交互、容器点击、创造模式物品操作、
   Tab 补全）抵御包洪泛；区块/区域/NBT 解压与长度均有上限（防压缩炸弹与
   恶意地图）；`max_players` 满员时按原版踢出
@@ -674,9 +706,23 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   基础约束、自动连接、船桨动画、猪坐骑、鞘翅跳跃启动和传送确认跟踪；
   其他坐骑仍未实现。
 - **实体跟踪**：每名玩家维护“客户端当前持有的实体集合”（生物/掉落物/箭矢/TNT/
-  经验球/其他玩家），实体进入 64 格时补发 Add Entity、离开 80 格时补发
+  经验球/展示框/画/载具/显示实体/其他玩家），实体进入 64 格时补发
+  Add Entity、离开 80 格时补发
   Remove Entities；维度切换与死亡重生后（客户端清空世界）自动重新下发范围内实体。
-  加入时只发送 64 格内的既有实体。
+  加入时只发送 64 格内的既有实体。存活索引对低实体 ID 使用直接寻址、高 ID
+  回退 map；反弃用按官方 MobCategory 使用 128 格（WATER_AMBIENT 64 格），
+  命名/驯服/牵引/载客生物不按距离消失。
+- **显示实体**：`text_display`、`item_display`、`block_display` 使用官方
+  1.21.11 元数据索引 8–27，支持变换、插值、文本、物品、方块状态、
+  `/data`、`@e`、实体跟踪和 `entities.json` 持久化；`marker` 支持生成、
+  跟踪与持久化；`interaction` 支持官方宽度/高度/response 元数据、
+  attack/interaction 玩家动作记录、`/data`、跟踪与持久化。
+  `mannequin` 已支持官方模型层列表、主手、姿态、immovable 与描述元数据；
+  profile 支持 name/UUID/properties 列表或 map、`/data` 与持久化（属性最多
+  16 项并按官方字符串长度上限校验），真实皮肤视觉仍待客户端验证。
+- 玩家实体攻击/交互距离对齐 `entity_interaction_range`：生存 3.0 格，
+  创造模式按 `creative_mode_entity_range` 增加 2.0 格；生物骑乘/上鞍、
+  载具容器与驯服宠物切换也使用该距离。
 - 可攻击其他玩家：伤害/受伤动画/生命同步与生物战斗一致；挥空也播放挥手动画。
 
 ### 诊断与压测
@@ -690,7 +736,11 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   帧 P50/P95/P99、区块发送与
   帧缓存命中、区块磁盘读取/未命中/生成次数与累计耗时、预取入队/命中/取消、
   每玩家待发送区块队列、加载中/已加载区块、玩家/生物/掉落物/经验球/载具/漏斗
-  数量；供测试、压测与诊断工具读取（当前未暴露为 HTTP 端点）。
+  数量、区块流送服务端指标（`ChunkFill*` 进入世界铺满、`ChunkStreamHoles*`
+  中心变化窗口空洞、`ChunkStreamCatchUp*` 补满耗时、`ChunkStreamQueue*`
+  待发送队列）；供测试、压测与诊断工具读取，启用 `pprof_address` 时由
+  `/debug/metrics` 输出（只绑回环）。这些是服务端发送侧代理值，不是
+  客户端渲染/可交互时间；口径见 [docs/PERFORMANCE.md](PERFORMANCE.md) §3.75。
 - `cmd/gmcsload`：离线模式负载压测客户端（登录 → 配置 → 进入世界 → 持续移动），
   输出进入世界耗时、收包量、流量、包类型分布与模拟行为统计；单机 loopback
   结果见 [docs/PERFORMANCE.md](PERFORMANCE.md)。
@@ -736,6 +786,9 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 scripts/test.sh          # gofmt + build + vet + 单元测试 + race
 scripts/test.sh --bench  # 附加 benchmark
 go test -race ./...      # 仅数据竞争检测
+python3 scripts/test-groups.py --verify
+python3 scripts/test-groups.py --suite server --group world
+python3 scripts/test-groups.py --suite vanilla --group terrain
 
 go run ./cmd/gmcsload -addr 127.0.0.1:25565 -players 50 -duration 20s  # 负载压测
 go run ./cmd/gmcsload -random-move -move-radius 128 -players 20 -duration 30s  # 随机漫游
@@ -763,19 +816,28 @@ java -cp "/tmp/vgoracle:<server.jar>:<official-libraries>/*" \
   oracle.BlockLight /tmp/block_light.txt
 gzip -n -c /tmp/block_light.txt > internal/registry/testdata/block_light_1.21.11.txt.gz
 
+# 2b. 导出每个方块状态的 blocksMotion / solidRender（OCEAN_FLOOR 与
+#     PlaceOnGround 地面谓词；不能用碰撞形状代替）
+javac -cp "" -d /tmp/vgoracle tools/vgoracle/BlockMotion.java
+java -cp "/tmp/vgoracle:<server.jar>:<official-libraries>/*" \
+  oracle.BlockMotion /tmp/block_motion.txt
+gzip -n -c /tmp/block_motion.txt > internal/registry/testdata/block_motion_1.21.11.txt.gz
+
 # 3. 从官方客户端 jar 与报告生成本仓库的注册表/方块/物品/食物/堆叠上限/
-#    方块光照数据
+#    方块光照与 blocksMotion 数据
 go run ./tools/genregistries \
   -jar <client.jar> \
   -reports generated/reports/registries.json \
   -blocks generated/reports/blocks.json \
   -items generated/reports/items.json \
-  -light internal/registry/testdata/block_light_1.21.11.txt.gz
+  -light internal/registry/testdata/block_light_1.21.11.txt.gz \
+  -motion internal/registry/testdata/block_motion_1.21.11.txt.gz
 
 # 仅重新生成方块形状/属性/光照表时（不需要客户端 jar 与 registries.json）：
 go run ./tools/genregistries -states-only \
   -blocks generated/reports/blocks.json \
-  -light internal/registry/testdata/block_light_1.21.11.txt.gz
+  -light internal/registry/testdata/block_light_1.21.11.txt.gz \
+  -motion internal/registry/testdata/block_motion_1.21.11.txt.gz
 
 # 4. 从官方服务端（或客户端）jar 提取原版世界生成数据（噪声设置、密度函数、
 #    噪声参数、多噪声群系参数表、三个维度的 dimension_type），
@@ -813,9 +875,16 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 | [MIGRATION.md](MIGRATION.md) | gmcs 与原版服务器地图互迁教程 |
 | [MAP_CONVERT.md](MAP_CONVERT.md) | gmcs 与原版 Anvil 区域地图转换工具 |
 | [worldgen-features-notes.md](worldgen-features-notes.md) | 地物逐方块对拍记录 |
-| [PACKET_ORACLE.md](PACKET_ORACLE.md) | Clientbound 包覆盖清单与 oracle 运行方式 |
+| [PACKET_ORACLE.md](PACKET_ORACLE.md) | Clientbound 包覆盖清单、验证级别表与 oracle 运行方式 |
+| [SERVERBOUND_COVERAGE.md](SERVERBOUND_COVERAGE.md) | Serverbound 包解析覆盖、明确忽略项与 partial 缺口 |
 | [DOCS_CHECKLIST.md](DOCS_CHECKLIST.md) | 发布/PR 前的文档一致性检查清单 |
 | [UPGRADE.md](UPGRADE.md) | 升级 Minecraft 版本时的协议/数据/存档检查清单 |
+| [AI.md](AI.md) | 生物 AI 目标选择、寻路与验证边界 |
+| [WORLDGEN_AUDIT.md](WORLDGEN_AUDIT.md) | 世界生成逐项复跑与残差记录 |
+| [STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md) | 结构覆盖矩阵 |
+| [REVIEW_2026-12-08.md](REVIEW_2026-12-08.md) | 2026-12-08 review 的发现、修复与验证记录 |
+| [REVIEW_2026-12-09.md](REVIEW_2026-12-09.md) | 2026-12-09 review：实体跟踪性能、MobCategory 与反弃用修复 |
+| [REVIEW_2026-12-10.md](REVIEW_2026-12-10.md) | 2026-12-10 review：协议审计、崩溃/IO 恢复、区块流送指标、区块重发/结构默认启用/鞘翅第一阶段 |
 
 ## 许可证
 [MIT License](../LICENSE)

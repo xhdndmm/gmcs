@@ -75,15 +75,7 @@ const (
 var stateKindFlags = buildStateKindFlags()
 
 func buildStateKindFlags() []uint8 {
-	maxID := 0
-	for _, states := range BlockPropertyStates {
-		for _, state := range states {
-			if int(state.ID) > maxID {
-				maxID = int(state.ID)
-			}
-		}
-	}
-	table := make([]uint8, maxID+1)
+	table := make([]uint8, BlockWaterloggedStateCount)
 	mark := func(blockName string, flag StateKind) {
 		for _, state := range BlockPropertyStates[blockName] {
 			table[state.ID] |= uint8(flag)
@@ -94,12 +86,11 @@ func buildStateKindFlags() []uint8 {
 	mark("minecraft:fire", StateKindFire)
 	mark("minecraft:soul_fire", StateKindFire)
 	mark("minecraft:powder_snow", StateKindPowderSnow)
-	// 所有 waterlogged=true 的属性状态；环境扫描与桶交互使用位表避免 map 查找。
-	for _, states := range BlockPropertyStates {
-		for _, state := range states {
-			if state.Props["waterlogged"] == "true" {
-				table[state.ID] |= uint8(StateKindWaterlogged)
-			}
+	// 所有 waterlogged=true 的状态（含不在 BlockPropertyStates 中的台阶/半砖/
+	// 树叶等）；由 blocks.json 全量生成的位集，查询保持 O(1)。
+	for id := 0; id < BlockWaterloggedStateCount; id++ {
+		if BlockStateWaterlogged(uint16(id)) {
+			table[id] |= uint8(StateKindWaterlogged)
 		}
 	}
 	// 仙人掌/细雪不在属性方块表（BlockPropertyStates）中，按全量状态区间表标记。
@@ -164,29 +155,24 @@ type PropertyStateRef struct {
 // 含水方块本身是固体（如楼梯/台阶），不参与流体方块扩散，但应按“含水”
 // 参与实体环境判定和桶交互。
 func IsWaterloggedState(id uint16) bool {
-	return StateKindOf(id)&StateKindWaterlogged != 0
+	return BlockStateWaterlogged(id)
 }
 
 // WaterloggedState 返回指定方块状态切换 waterlogged 后的状态；该方块不
-// 支持 waterlogged 时返回 false。
+// 支持 waterlogged 时返回 false。使用 blocks.json 全量生成的 dry/wet 配对表，
+// 因此台阶/半砖/树叶等不在 BlockPropertyStates 中的方块也可用。
 func WaterloggedState(id uint16, value bool) (uint16, bool) {
-	name, props, ok := StateProps(id)
-	if !ok {
+	if BlockStateWaterlogged(id) == value {
+		if _, ok := BlockStateWaterloggedPair(id); ok {
+			return id, true
+		}
 		return 0, false
 	}
-	if _, exists := props["waterlogged"]; !exists {
+	next, ok := BlockStateWaterloggedPair(id)
+	if !ok || BlockStateWaterlogged(next) != value {
 		return 0, false
 	}
-	next := make(map[string]string, len(props))
-	for key, existing := range props {
-		next[key] = existing
-	}
-	if value {
-		next["waterlogged"] = "true"
-	} else {
-		next["waterlogged"] = "false"
-	}
-	return BlockStateWithProps(name, next)
+	return next, true
 }
 
 // StateProps 返回属性状态的方块名与属性（非属性方块状态返回 false）。// StateProps 返回属性状态的方块名与属性（非属性方块状态返回 false）。
@@ -234,6 +220,23 @@ func BlockStateWithProps(name string, props map[string]string) (uint16, bool) {
 	}
 	stateLookupCache.Store(key, stateCacheEntry{id: found, ok: ok})
 	return found, ok
+}
+
+// StateWithProps 在通用属性表和楼梯/台阶/门等专用放置表中查找状态。
+// 专用表接受部分属性，并对未给出的属性使用默认值。
+func StateWithProps(name string, props map[string]string) (uint16, bool) {
+	if state, ok := BlockStateWithProps(name, props); ok {
+		return state, true
+	}
+	for _, lookup := range []func(string, map[string]string) (uint16, bool){
+		StairState, SlabState, DoorState, TrapdoorState, FenceGateState,
+		LadderState, SignState, FenceState, PaneState, WallState,
+	} {
+		if state, ok := lookup(name, props); ok {
+			return state, true
+		}
+	}
+	return 0, false
 }
 
 type stateCacheEntry struct {

@@ -7,6 +7,8 @@ package server
 import (
 	"log/slog"
 	"math"
+	"strings"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -109,6 +111,15 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 	if s.handlePistonBreak(dim, player, w, x, y, z, current) {
 		return true
 	}
+	// 破坏营火/灵魂营火：内容物掉落到世界中（原版 CampfireBlock.onRemove →
+	// dropAllItems；两种方块共用该逻辑）。
+	if name, ok := s.blockNameOf(current); ok && isCampfireBlockName(name) {
+		s.destroyCampfire(dim, x, y, z)
+	}
+	// 破坏磁石：所有指向该位置的指南针清空目标（见 clearLodestoneTrackers）。
+	if name, ok := s.blockNameOf(current); ok && name == lodestoneBlockName {
+		s.clearLodestoneTrackers(dim, x, y, z)
+	}
 	// 破坏容器方块：先关闭观察窗口，再把内容物掉落到世界中（与原版一致）。
 	if def, _, ok := s.containerForState(current); ok {
 		switch {
@@ -121,6 +132,15 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 		default:
 			s.destroyContainer(dim, player, x, y, z, def)
 		}
+	}
+	// 破坏唱片机：掉出唱片并删除方块实体（原版 JukeboxBlock.onRemove 的
+	// Containers.dropContents）。不清理方块实体时唱片会留在已破坏的位置。
+	if name, ok := s.blockNameOf(current); ok && name == jukeboxBlockName {
+		s.dropJukeboxRecord(dim, w, x, y, z)
+	}
+	// 雕纹书架：掉出 6 个槽位的书并清理方块实体。
+	if name, ok := s.blockNameOf(current); ok && name == chiseledBookshelfName {
+		s.dropChiseledBookshelfContents(dim, x, y, z)
 	}
 	// 破坏铁砧：关闭破坏者正在使用的铁砧窗口（其他玩家的窗口在下次交互时
 	// 通过 stillValid 校验关闭；破坏位置与窗口不符时不影响）。
@@ -144,9 +164,10 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 			s.closeGrindstone(player, false)
 		}
 	}
-	// 讲台：掉出书并关闭破坏者的阅读窗口。
+	// 讲台：先关闭破坏者的阅读窗口（flush 会把书写回方块实体），再掉出书并
+	// 删除方块实体。顺序反了会在 dropLecternBook 删除实体后又被 flushLectern
+	// 重建一个空/带书的方块实体。
 	if name, ok := s.blockNameOf(current); ok && name == "minecraft:lectern" {
-		s.dropLecternBook(dim, player, x, y, z)
 		if state := player.getLectern(); state != nil {
 			state.mu.Lock()
 			lecternDim, lecternPos := state.dim, state.pos
@@ -155,6 +176,7 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 				s.closeLectern(player, false)
 			}
 		}
+		s.dropLecternBook(dim, player, x, y, z)
 	}
 	// 破坏织布机/制图台：关闭破坏者正在使用的窗口。
 	if state := player.getLoom(); state != nil {
@@ -196,6 +218,226 @@ var itemBlockOverrides = map[string]string{
 	"minecraft:redstone": "minecraft:redstone_wire",
 }
 
+// 唱片机（minecraft:jukebox）。
+//
+// 交互（原版 JukeboxBlock.useItemOn / useWithoutItem）：
+//   - 空唱片机 + 手持音乐唱片：放入 1 张唱片，has_record=true，唱片保存在
+//     方块实体里（随区块持久化），并向附近玩家发送世界事件 1010（data 是
+//     minecraft:jukebox_song 注册表 ID，客户端据此播放对应的 sound_event）；
+//   - 已有唱片：右键弹出唱片（无论手持什么物品，原版 useItemOn 直接返回
+//     TRY_WITH_EMPTY_HAND），has_record=false，世界事件 1011 停止播放，
+//     唱片作为掉落物弹出。
+//
+// 比较器：原版 JukeboxBlockEntity.getComparatorOutput 返回唱片对应
+// jukebox_song 的 comparator_output（与播放进度无关），无唱片时为 0
+// （见 jukeboxAnalogSignal）。
+
+const (
+	// jukeboxBlockName 是唱片机方块名。
+	jukeboxBlockName = "minecraft:jukebox"
+	// levelEventPlayJukeboxSong 与 levelEventStopJukeboxSong 是唱片机开始/停止
+	// 播放的世界事件（原版 LevelEvent.SOUND_PLAY_JUKEBOX_SONG /
+	// SOUND_STOP_JUKEBOX_SONG）；开始事件的 data 是 jukebox_song 注册表 ID。
+	levelEventPlayJukeboxSong = 1010
+	levelEventStopJukeboxSong = 1011
+	// jukeboxDropPickupDelay 是弹出唱片的拾取延迟（原版
+	// ItemEntity.setDefaultPickUpDelay）。
+	jukeboxDropPickupDelay = 10
+)
+
+// jukeboxSongComparatorOutput 是 jukebox_song 注册名 → 比较器输出强度。
+// 数据取自 1.21.11 官方数据包 data/minecraft/jukebox_song/*.json 的
+// comparator_output 字段（即原版 JukeboxSong.comparatorOutput）：
+// 13→1、cat→2、blocks→3、chirp→4、far→5、mall→6、mellohi→7、stal→8、
+// lava_chicken/strad→9、tears/ward→10、11/creator_music_box→11、
+// creator/wait→12、pigstep/precipice→13、otherside/relic→14、5→15。
+var jukeboxSongComparatorOutput = map[string]int{
+	"minecraft:11":                11,
+	"minecraft:13":                1,
+	"minecraft:5":                 15,
+	"minecraft:blocks":            3,
+	"minecraft:cat":               2,
+	"minecraft:chirp":             4,
+	"minecraft:creator":           12,
+	"minecraft:creator_music_box": 11,
+	"minecraft:far":               5,
+	"minecraft:lava_chicken":      9,
+	"minecraft:mall":              6,
+	"minecraft:mellohi":           7,
+	"minecraft:otherside":         14,
+	"minecraft:pigstep":           13,
+	"minecraft:precipice":         13,
+	"minecraft:relic":             14,
+	"minecraft:stal":              8,
+	"minecraft:strad":             9,
+	"minecraft:tears":             10,
+	"minecraft:wait":              12,
+	"minecraft:ward":              10,
+}
+
+// jukeboxSongName 返回音乐唱片物品对应的 jukebox_song 注册名。
+// 1.21.11 的 21 张音乐唱片与 21 个 jukebox_song 一一对应，歌曲名是物品名
+// 去掉 "minecraft:music_disc_" 前缀；非音乐唱片物品返回 false。
+func jukeboxSongName(itemName string) (string, bool) {
+	const prefix = "minecraft:music_disc_"
+	if !strings.HasPrefix(itemName, prefix) {
+		return "", false
+	}
+	return "minecraft:" + itemName[len(prefix):], true
+}
+
+// jukeboxState 返回 has_record 取指定值的唱片机方块状态。
+// 唱片机没有登记在 registry.BlockPropertyStates 中（生成器只收录需要按属性
+// 查询的方块），因此按状态区间派生：唱片机只有 has_record 一个布尔属性、
+// 共两个连续状态，默认状态（registry.BlockStateIDs）是 has_record=false。
+func jukeboxState(hasRecord bool) (uint16, bool) {
+	defaultState, ok := registry.BlockStateIDs[jukeboxBlockName]
+	if !ok {
+		return 0, false
+	}
+	stateRange, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok || stateRange.End-stateRange.Start != 1 {
+		return 0, false
+	}
+	if !hasRecord {
+		return defaultState, true
+	}
+	if defaultState == stateRange.Start {
+		return stateRange.End, true
+	}
+	return stateRange.Start, true
+}
+
+// tryUseJukebox 处理唱片机右键（语义见本段开头的说明）。返回 true 表示交互
+// 已被处理，调用方不再进入物品使用/方块放置流程。
+func (s *Server) tryUseJukebox(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, state uint16) bool {
+	withRecord, ok := jukeboxState(true)
+	if !ok {
+		return false
+	}
+	if state == withRecord {
+		s.ejectJukeboxRecord(dim, w, use.X, use.Y, use.Z)
+		return true
+	}
+	held := player.inventory.Get(player.selectedHotbarSlot())
+	if held.IsEmpty() {
+		return false
+	}
+	itemName, ok := registry.ItemName(held.ItemID)
+	if !ok {
+		return false
+	}
+	song, ok := jukeboxSongName(itemName)
+	if !ok {
+		return false
+	}
+	// 歌曲必须在 jukebox_song 同步注册表中（世界事件 1010 的 data 用该 ID）。
+	songID, ok := registry.SyncEntryID("minecraft:jukebox_song", song)
+	if !ok {
+		return false
+	}
+	typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", jukeboxBlockName)
+	if !ok {
+		// 方块实体类型缺失时无法安全持久化唱片（区块数据会带错误类型 ID），
+		// 按“不支持”处理而不是写入伪造 ID。
+		slog.Warn("唱片机不可用：缺少方块实体类型注册表项", "block", jukeboxBlockName)
+		return false
+	}
+	disc := held
+	disc.Count = 1
+	entity := world.BlockEntity{
+		TypeID: typeID,
+		Items:  []world.ContainerItem{containerItemFromStack(disc)},
+	}
+	if err := w.SetBlockEntity(use.X, use.Y, use.Z, entity); err != nil {
+		return false
+	}
+	if !w.SetBlock(use.X, use.Y, use.Z, withRecord) {
+		// 方块写入失败时回滚方块实体，避免留下无人使用的唱片记录。
+		_ = w.RemoveBlockEntity(use.X, use.Y, use.Z)
+		return false
+	}
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(withRecord))
+	s.broadcastWorldEvent(dim, [3]int{use.X, use.Y, use.Z}, levelEventPlayJukeboxSong, songID)
+	// 原版 JukeboxSongPlayer.play 在开始播放后 updateNeighborsAt(pos, block)，
+	// 使相邻比较器重新计算模拟输出。
+	s.updateRedstoneAround(dim, use.X, use.Y, use.Z)
+	s.consumeHeldItem(player)
+	return true
+}
+
+// ejectJukeboxRecord 弹出唱片机中的唱片（原版
+// JukeboxBlockEntity.popOutTheItem）：清空方块实体、has_record=false、
+// 世界事件 1011 停止播放，并把唱片作为掉落物弹出到方块中心上方。
+func (s *Server) ejectJukeboxRecord(dim world.Dimension, w *world.World, x, y, z int) {
+	withoutRecord, ok := jukeboxState(false)
+	if !ok {
+		return
+	}
+	disc := s.jukeboxRecordAt(w, x, y, z)
+	if !w.SetBlock(x, y, z, withoutRecord) {
+		return
+	}
+	if err := w.RemoveBlockEntity(x, y, z); err != nil {
+		return
+	}
+	s.broadcastBlockUpdate(dim, x, y, z, int32(withoutRecord))
+	s.broadcastWorldEvent(dim, [3]int{x, y, z}, levelEventStopJukeboxSong, 0)
+	s.updateRedstoneAround(dim, x, y, z)
+	s.popJukeboxDisc(dim, x, y, z, disc)
+}
+
+// dropJukeboxRecord 在唱片机被破坏时掉出唱片并删除方块实体
+// （原版 JukeboxBlock.onRemove → Containers.dropContents）。
+func (s *Server) dropJukeboxRecord(dim world.Dimension, w *world.World, x, y, z int) {
+	disc := s.jukeboxRecordAt(w, x, y, z)
+	if err := w.RemoveBlockEntity(x, y, z); err != nil {
+		return
+	}
+	s.popJukeboxDisc(dim, x, y, z, disc)
+}
+
+// jukeboxRecordAt 返回唱片机方块实体中保存的唱片；无唱片时返回空堆栈。
+func (s *Server) jukeboxRecordAt(w *world.World, x, y, z int) item.Stack {
+	entity, err := w.BlockEntityAt(x, y, z)
+	if err != nil || len(entity.Items) == 0 {
+		return item.Empty()
+	}
+	return stackFromContainer(entity.Items[0])
+}
+
+// popJukeboxDisc 把唱片作为掉落物弹出到方块中心上方（原版
+// popOutTheItem：atLowerCornerWithOffset(0.5, 1.01, 0.5) + offsetRandom(0.7)）。
+func (s *Server) popJukeboxDisc(dim world.Dimension, x, y, z int, disc item.Stack) {
+	if disc.IsEmpty() {
+		return
+	}
+	s.spawnItem(dim, disc,
+		float64(x)+0.5+(randUnit(s)-0.5)*0.7,
+		float64(y)+1.01,
+		float64(z)+0.5+(randUnit(s)-0.5)*0.7,
+		0, 0, 0, jukeboxDropPickupDelay)
+}
+
+// jukeboxAnalogSignal 返回唱片机的比较器输出（原版
+// JukeboxBlockEntity.getComparatorOutput）：唱片对应 jukebox_song 的
+// comparator_output；无唱片或该歌曲没有 comparator_output 数据时为 0。
+func (s *Server) jukeboxAnalogSignal(w *world.World, pos [3]int) int {
+	disc := s.jukeboxRecordAt(w, pos[0], pos[1], pos[2])
+	if disc.IsEmpty() {
+		return 0
+	}
+	itemName, ok := registry.ItemName(disc.ItemID)
+	if !ok {
+		return 0
+	}
+	song, ok := jukeboxSongName(itemName)
+	if !ok {
+		return 0
+	}
+	return jukeboxSongComparatorOutput[song]
+}
+
 // handleUseItemOn 处理 Use Item On（block_place）包：打开容器或放置方块。
 func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	// 原版在 Use Item On 后确认方块预测序号；不确认会让客户端一直保留
@@ -234,8 +476,22 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 				if s.placeEndCrystal(player, w, dim, use, current) {
 					return
 				}
+			case lodestoneCompassItemName:
+				if s.tryUseLodestoneCompass(player, dim, use.X, use.Y, use.Z, current) {
+					return
+				}
 			}
 		}
+	}
+	// 唱片机：插入/弹出唱片（原版 JukeboxBlock.useItemOn/useWithoutItem）。
+	if name, ok := s.blockNameOf(current); ok && name == jukeboxBlockName {
+		if s.tryUseJukebox(player, w, dim, use, current) {
+			return
+		}
+	}
+	// 右键营火：放入食物 / 空手取出 / 水桶或铲子熄灭（见 campfire.go）。
+	if s.tryCampfireUse(player, w, use, current) {
+		return
 	}
 	// 右键堆肥桶：填入可堆肥物品 / 取出骨粉（原版 ComposterBlock.useItemOn 与
 	// useWithoutItem 的组合语义；潜行不影响）。
@@ -252,6 +508,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if s.tryUseCandle(player, w, use, current) {
 		return
 	}
+	// 蛋糕：空手右键吃一片（原版 CakeBlock.useWithoutItem）。
+	if s.tryUseCake(player, w, use, current) {
+		return
+	}
 	// 花盆：放入/取出植物（原版 FlowerPotBlock.useItemOn/useWithoutItem）。
 	if s.tryUseFlowerPot(player, w, use, current) {
 		return
@@ -259,6 +519,17 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	// 农业物品（锄头/种子/骨粉）按原版顺序在方块交互之前处理。
 	if s.tryFarmUse(player, w, use, current) {
 		return
+	}
+	// 甜浆果丛：成熟时右键采摘（原版 SweetBerryBushBlock.useWithoutItem）。
+	if s.tryPickSweetBerries(player, w, use, current) {
+		return
+	}
+	// 洞穴藤蔓：右键采摘发光浆果（原版 CaveVinesBlock.useWithoutItem →
+	// CaveVines.use）。与其它方块交互一致：潜行且手持物品时改为放置方块。
+	if held := player.inventory.Get(player.selectedHotbarSlot()); !player.sneaking || held.IsEmpty() {
+		if s.tryPickCaveVines(player, w, use, current) {
+			return
+		}
 	}
 	if s.tryUseCopper(player, w, dim, use, current) {
 		return
@@ -269,6 +540,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		}
 	}
 	if !player.sneaking {
+		// 雕纹书架：右键放入/取出书（原版 ChiseledBookShelfBlock.useItemOn/useWithoutItem）。
+		if s.tryUseChiseledBookshelf(player, w, use, current) {
+			return
+		}
 		// 拉杆/按钮：切换红石状态。
 		if s.handleRedstoneUse(w, use.X, use.Y, use.Z, current) {
 			return
@@ -431,6 +706,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	} else {
 		return
 	}
+	if powered, ok := poweredTrapdoorState(name, state); ok &&
+		s.bestNeighborSignal(w, [3]int{placeX, placeY, placeZ}) > 0 {
+		state = powered
+	}
 	if name == noteBlockName {
 		if noteState, ok := s.noteBlockPlacementState(w, placeX, placeY, placeZ); ok {
 			state = noteState
@@ -474,6 +753,13 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if s.spawnProtected(player, placeX, placeZ) {
 		return
 	}
+	// 在水中放置台阶/半砖时保留水源（原版 SimpleWaterloggedBlock 的
+	// getStateForPlacement：fluidState == WATER → waterlogged=true）。
+	if isWaterState(existing) {
+		if wet, ok := registry.WaterloggedStateForPlacement(state); ok {
+			state = wet
+		}
+	}
 	if !w.SetBlock(placeX, placeY, placeZ, state) {
 		return
 	}
@@ -501,6 +787,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		// 装饰罐：把物品的 pot_decorations 组件写进方块实体。
 		s.saveDecoratedPot(w, dim, placeX, placeY, placeZ, stack)
 	}
+	if isShulkerBoxBlockName(name) {
+		// 潜影盒：把物品的 container 组件恢复为方块实体内容。
+		s.restoreShulkerBoxContents(w, dim, placeX, placeY, placeZ, stack)
+	}
 	if fallingBlockNames[name] {
 		s.tryStartFallingAt(w, dim, placeX, placeY, placeZ)
 	}
@@ -518,6 +808,97 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		player.inventory.Set(slot, stack)
 		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
 	}
+	// 雕刻南瓜/南瓜灯放在两块雪块上会生成雪傀儡（原版 CarvedPumpkinBlock.onPlace）。
+	s.trySpawnSnowGolemOnPumpkin(w, dim, placeX, placeY, placeZ, state)
+}
+
+// ---------------------------------------------------------------------------
+// 蛋糕（逐片食用）
+// ---------------------------------------------------------------------------
+
+const (
+	cakeBlockName = "minecraft:cake"
+	// cakeMaxBites 是蛋糕方块 bites 属性的最大值（原版 CakeBlock.MAX_BITES）：
+	// 0 = 完整蛋糕，6 = 只剩一片（比较器输出 2），再吃一片即移除方块。
+	cakeMaxBites = 6
+	// cakeSliceNutrition 与 cakeSliceSaturation 是每片恢复的饥饿值与饱食度
+	// （原版 CakeBlock.useWithoutItem 的 foodData.eat(2, 0.1F)：营养 2，
+	// 饱食度增量 = 2 × 0.1 × 2 = 0.4）。
+	cakeSliceNutrition  = int32(2)
+	cakeSliceSaturation = float32(0.4)
+)
+
+// cakeBitesOf 返回蛋糕状态的 bites 值（0–6）；非蛋糕状态返回 false。
+//
+// 蛋糕不在 registry.BlockPropertyStates（没有属性匹配表），但它的 7 个状态在
+// 方块状态区间内按 bites 升序连续排列（默认状态即 bites=0；逐片变窄的碰撞盒
+// 也由该顺序决定），所以用“状态 ID − 区间起点”取值。
+func cakeBitesOf(state uint16) (int, bool) {
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || r.Name != cakeBlockName || r.End-r.Start != cakeMaxBites {
+		return 0, false
+	}
+	return int(state - r.Start), true
+}
+
+// cakeStateWithBites 返回蛋糕方块指定 bites 值对应的状态。
+func cakeStateWithBites(bites int) (uint16, bool) {
+	if bites < 0 || bites > cakeMaxBites {
+		return 0, false
+	}
+	base, ok := registry.BlockStateIDs[cakeBlockName]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != cakeBlockName || r.End-r.Start != cakeMaxBites {
+		return 0, false
+	}
+	return r.Start + uint16(bites), true
+}
+
+// tryUseCake 处理空手右键蛋糕：吃掉一片（原版 CakeBlock.useWithoutItem）。
+// 饥饿值已满时不结算、也不改变方块（原版 Player.canEat 的判定；创造模式沿用
+// 仓库既有食物路径，同样受饥饿值门控）。返回 true 表示这次右键已处理。
+func (s *Server) tryUseCake(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	bites, ok := cakeBitesOf(current)
+	if !ok {
+		return false
+	}
+	if !player.inventory.Get(player.selectedHotbarSlot()).IsEmpty() {
+		return false // 只处理空手：手持物品时先走物品使用/方块放置
+	}
+	if !player.eatCakeSlice() {
+		return true
+	}
+	// bites 达到最大值时最后一片被吃掉，方块移除（原版 removeBlock）。
+	nextState := world.AirBlock
+	if bites < cakeMaxBites {
+		nextState, _ = cakeStateWithBites(bites + 1)
+	}
+	if !w.SetBlock(use.X, use.Y, use.Z, nextState) {
+		return true
+	}
+	dim := player.dimensionID()
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(nextState))
+	// 比较器输出随剩余片数变化（见 cakeAnalogSignal），需要刷新周围的红石消费方。
+	s.updateRedstoneAround(dim, use.X, use.Y, use.Z)
+	health, food, saturation := player.healthStatus()
+	player.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
+	return true
+}
+
+// eatCakeSlice 应用一片蛋糕的饥饿恢复（原版 FoodData.eat(2, 0.1F)）。
+// 饥饿值已满或已死亡时返回 false（不结算）。
+func (s *session) eatCakeSlice() bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.dead.Load() || s.food >= maxPlayerFood {
+		return false
+	}
+	s.food = min(maxPlayerFood, s.food+cakeSliceNutrition)
+	s.saturation = min(float32(s.food), s.saturation+cakeSliceSaturation)
+	return true
 }
 
 // pushEntitiesUp 把嵌入新放置方块 (x, y, z) 的实体向上推到方块顶面
@@ -776,6 +1157,997 @@ func (s *Server) broadcastLightUpdatesAroundTo(players []*session, dim world.Dim
 				continue
 			}
 			player.tryWrite(lightPacket)
+		}
+	}
+}
+
+// 海龟蛋（minecraft:turtle_egg）踩踏破坏。
+//
+// 原版 TurtleEggBlock 在实体踩到蛋块时按概率破坏并播放蛋壳破碎音效：
+//   - stepOn（实体站在蛋块上）：nextInt(100) == 0，即每次约 1/100；
+//   - fallOn（实体落到蛋块上）：nextInt(3) == 0，即每次约 1/3。
+// 命中时移除方块并掉落 1 个海龟蛋；未命中时不改动方块、不产生掉落。
+//
+// 与 1.21.11 的已知差异（gmcs 状态模型限制）：
+//   - 掉落池固定 1 个蛋：海龟蛋的 eggs 属性（1–4）不改变掉落数量，与原版
+//     战利品表一致（rolls = 1），见 blockDrops；
+//   - 逐蛋递减未实现：注册表没有生成海龟蛋的 eggs/hatch 属性
+//     （registry.StateProps 对状态 14888–14899 返回 false），无法在不硬编码
+//     状态布局的前提下把多蛋方块改成“少一个蛋”，因此命中后整块移除；
+//   - fallOn 概率已实现但暂无生产接线：玩家落地结算在
+//     session.updateFallState、生物寻路落地在 tryMoveMob，两者不在本次
+//     改动范围内；tick 中的玩家与生物踩踏按 stepOn 概率结算。
+
+// turtleEggBlockName 是海龟蛋方块名。
+const turtleEggBlockName = "minecraft:turtle_egg"
+
+// 原版 stepOn/fallOn 的破坏概率分母（1/100、1/3）。
+const (
+	turtleEggStepChance = 100
+	turtleEggFallChance = 3
+)
+
+// turtleEggBreakSound 是原版 TurtleEggBlock 播放的蛋壳破碎音效。
+const turtleEggBreakSound = "minecraft:entity.turtle.egg_break"
+
+// turtleEggBlockAt 返回实体脚部坐标（向下取整）处的海龟蛋方块状态与坐标；
+// 脚下不是海龟蛋时 ok=false。实体站在蛋块顶面时脚部 y 落在蛋块所在格内，
+// 因此向下取整后的方块就是被踩的蛋块。
+func (s *Server) turtleEggBlockAt(w *world.World, x, y, z float64) (state uint16, bx, by, bz int, ok bool) {
+	if w == nil {
+		return 0, 0, 0, 0, false
+	}
+	bx, by, bz = int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	state = w.BlockAt(bx, by, bz)
+	name, found := s.blockNameOf(state)
+	if !found || name != turtleEggBlockName {
+		return 0, 0, 0, 0, false
+	}
+	return state, bx, by, bz, true
+}
+
+// tryTrampleTurtleEgg 结算一次实体踩踏：实体脚下是海龟蛋时按原版概率破坏，
+// fall <= 0.5 按 stepOn 概率（1/100），否则按 fallOn 概率（1/3）。
+// 返回 true 表示本次命中：方块已移除，并按掉落表生成 1 个海龟蛋
+// （受 doTileDrops 约束）。
+func (s *Server) tryTrampleTurtleEgg(dim world.Dimension, w *world.World, x, y, z, fall float64) bool {
+	state, bx, by, bz, ok := s.turtleEggBlockAt(w, x, y, z)
+	if !ok {
+		return false
+	}
+	chance := uint64(turtleEggStepChance)
+	if fall > 0.5 {
+		chance = turtleEggFallChance
+	}
+	if s.nextRandom()%chance != 0 {
+		return false
+	}
+	if !w.SetBlock(bx, by, bz, world.AirBlock) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, bx, by, bz, int32(world.AirBlock))
+	s.dropBlockItem(dim, state, bx, by, bz, item.Empty())
+	s.playTurtleEggBreakSound(dim, bx, by, bz)
+	return true
+}
+
+// playTurtleEggBreakSound 播放蛋壳破碎音效（原版音量 0.7、音高 0.9–1.1）。
+func (s *Server) playTurtleEggBreakSound(dim world.Dimension, x, y, z int) {
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", turtleEggBreakSound)
+	if !ok {
+		return
+	}
+	packet := protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
+		float64(x)+0.5, float64(y)+0.5, float64(z)+0.5,
+		0.7, float32(0.9+s.nextRandomFloat24()*0.2), 0)
+	s.writeToNearbyPlayers(packet, dim, float64(x), float64(z), nil)
+}
+
+// tickPlayerTurtleEgg 结算玩家踩踏海龟蛋（原版 TurtleEggBlock.stepOn）：
+// 玩家脚部所在方块是海龟蛋时按 1/100 概率破坏。旁观者不参与方块碰撞，
+// 死亡玩家不参与。每名玩家每 tick 一次方块查询，无分配。
+func (s *Server) tickPlayerTurtleEgg(players []*session) {
+	for _, player := range players {
+		if !player.isJoined() || player.isDead() ||
+			player.gameModeID() == uint8(config.GameModeSpectator) {
+			continue
+		}
+		x, y, z, _, _ := player.playerPosition()
+		s.tryTrampleTurtleEgg(player.dimensionID(), player.playerWorld(), x, y, z, 0)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 大滴水叶（big_dripleaf）倾斜
+// ---------------------------------------------------------------------------
+
+const (
+	bigDripleafBlockName = "minecraft:big_dripleaf"
+	// bigDripleafTiltTicks 是实体站在叶面上到完全倾斜的 tick 数（20 tick = 1 秒）。
+	// 原版 BigDripleafBlock 用 UNSTABLE/PARTIAL 两个中间态分步倾斜；这里按功能
+	// 规格简化为一次 20 tick 计时后直接进入 full。
+	bigDripleafTiltTicks = 20
+	// bigDripleafStateCount 是大滴水叶的状态数：facing(4) × tilt(4) × waterlogged(2)。
+	bigDripleafStateCount = 32
+	// bigDripleafFacingStride/bigDripleafTiltStride 是状态布局的步长：每级 facing
+	// 占 8 个状态、每级 tilt 占 2 个状态（waterlogged 是最内层属性）。
+	bigDripleafFacingStride = 8
+	bigDripleafTiltStride   = 2
+	// bigDripleafDropNudge 是完全倾斜时把实体脚部推到方块底面之下的距离。
+	bigDripleafDropNudge = 0.01
+)
+
+// 大滴水叶的倾斜阶段，顺序与原版 BigDripleafBlock.Tilt 一致。
+// 本实现只用 none/full 两端：计时到期直接进入 full。
+const (
+	bigDripleafTiltNone = iota
+	bigDripleafTiltUnstable
+	bigDripleafTiltPartial
+	bigDripleafTiltFull
+)
+
+// bigDripleafRangeOf 返回大滴水叶状态所属的状态区间，并校验派生倾斜阶段所需的
+// 布局前提：区间正好 32 个状态，且 waterlogged 是最快属性（dry/wet 状态相邻）。
+//
+// 布局来源：1.21.11 数据生成器的 reports/blocks.json 中 minecraft:big_dripleaf
+// 的 32 个状态按 facing(north,south,west,east) 外层 × tilt(none,unstable,
+// partial,full) 中层 × waterlogged(true,false) 内层排列（状态 27661–27692，
+// 默认状态 27662 = 北/无倾斜/不含水）。该方块不在 registry.BlockPropertyStates
+// 中，没有属性匹配表可用，因此只能按“状态 − 区间起点”派生；前提不成立时返回
+// false，调用方按不支持处理（不猜测布局）。
+func bigDripleafRangeOf(state uint16) (registry.BlockStateRange, bool) {
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || r.Name != bigDripleafBlockName || int(r.End-r.Start) != bigDripleafStateCount-1 {
+		return registry.BlockStateRange{}, false
+	}
+	paired, ok := registry.BlockStateWaterloggedPair(state)
+	if !ok || (paired != state+1 && paired != state-1) {
+		return registry.BlockStateRange{}, false
+	}
+	return r, true
+}
+
+// bigDripleafTiltOf 返回大滴水叶状态的倾斜阶段（0 = 无倾斜 … 3 = 完全倾斜）。
+func bigDripleafTiltOf(state uint16) (int, bool) {
+	r, ok := bigDripleafRangeOf(state)
+	if !ok {
+		return 0, false
+	}
+	return int(state-r.Start) % bigDripleafFacingStride / bigDripleafTiltStride, true
+}
+
+// bigDripleafStateWithTilt 返回同一 facing/waterlogged、倾斜阶段为 tilt 的状态。
+// tilt 在 0–3 之间时状态偏移只在同一 facing 的 8 个状态内变化（tilt×2 +
+// waterlogged 位），因此 facing 与 waterlogged 都保持不变。
+func bigDripleafStateWithTilt(state uint16, tilt int) (uint16, bool) {
+	current, ok := bigDripleafTiltOf(state)
+	if !ok || tilt < bigDripleafTiltNone || tilt > bigDripleafTiltFull {
+		return 0, false
+	}
+	next := uint16(int(state) + (tilt-current)*bigDripleafTiltStride)
+	if got, ok := bigDripleafTiltOf(next); !ok || got != tilt {
+		return 0, false
+	}
+	if registry.BlockStateWaterlogged(next) != registry.BlockStateWaterlogged(state) {
+		return 0, false
+	}
+	return next, true
+}
+
+// bigDripleafCellOf 返回实体脚部所在的方块坐标。
+func bigDripleafCellOf(x, y, z float64) [3]int {
+	return [3]int{int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))}
+}
+
+// bigDripleafStandingAt 报告是否有玩家或生物站在方块 (x, y, z) 的格内。
+// gmcs 没有该方块的碰撞盒（见 tools/genregistries/shapes.go 的 emptyTypes），
+// 无法用支撑面判定，因此按“脚部所在格”近似。由计划刻路径调用
+// （entityMu 在函数内自行加锁）。
+func (s *Server) bigDripleafStandingAt(dim world.Dimension, pos [3]int) bool {
+	for _, player := range s.playerSnapshot() {
+		if !player.isJoined() || player.dimensionID() != dim {
+			continue
+		}
+		if player.gameModeID() == uint8(config.GameModeSpectator) {
+			continue
+		}
+		x, y, z, _, _ := player.playerPosition()
+		if bigDripleafCellOf(x, y, z) == pos {
+			return true
+		}
+	}
+	s.entityMu.Lock()
+	defer s.entityMu.Unlock()
+	for _, m := range s.mobs {
+		if m.Dim != dim || m.Dead {
+			continue
+		}
+		if bigDripleafCellOf(m.X, m.Y, m.Z) == pos {
+			return true
+		}
+	}
+	return false
+}
+
+// startBigDripleafTimer 在实体的脚部格是尚未倾斜的大滴水叶时启动倾斜计时。
+// 同一位置已有计划刻时不重复安排（与原版“同一方块计划刻只保留一个”一致）。
+func (s *Server) startBigDripleafTimer(dim world.Dimension, cell [3]int) {
+	if _, ok := world.SectionIndex(cell[1]); !ok {
+		return
+	}
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	tilt, ok := bigDripleafTiltOf(w.BlockAt(cell[0], cell[1], cell[2]))
+	if !ok || tilt != bigDripleafTiltNone {
+		return
+	}
+	s.scheduleRedstoneTick(dim, cell, bigDripleafTiltTicks)
+}
+
+// tickBigDripleaf 为站在大滴水叶上的玩家与生物启动倾斜计时。由 Tick 帧调用，
+// 计时本身由计划刻推进（见 tickBigDripleafAt）。
+func (s *Server) tickBigDripleaf(players []*session) {
+	for _, player := range players {
+		if !player.isJoined() || player.gameModeID() == uint8(config.GameModeSpectator) {
+			continue
+		}
+		x, y, z, _, _ := player.playerPosition()
+		s.startBigDripleafTimer(player.dimensionID(), bigDripleafCellOf(x, y, z))
+	}
+	s.entityMu.Lock()
+	for _, m := range s.mobs {
+		if m.Dead {
+			continue
+		}
+		s.startBigDripleafTimer(m.Dim, bigDripleafCellOf(m.X, m.Y, m.Z))
+	}
+	s.entityMu.Unlock()
+}
+
+// tickBigDripleafAt 结算大滴水叶的倾斜计划刻：
+//   - 格内没有玩家/生物：倾斜恢复为 none；
+//   - 有实体站着且尚未完全倾斜：状态改为 full（保留 facing/waterlogged），
+//     把站着的实体下推，并再安排一次检查以便实体离开后恢复；
+//   - 已经 full 且仍有实体站着：保持 full 并继续检查（不重复下推）。
+func (s *Server) tickBigDripleafAt(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	tilt, ok := bigDripleafTiltOf(state)
+	if !ok {
+		return
+	}
+	if !s.bigDripleafStandingAt(dim, pos) {
+		if tilt == bigDripleafTiltNone {
+			return
+		}
+		if next, ok := bigDripleafStateWithTilt(state, bigDripleafTiltNone); ok &&
+			w.SetBlock(pos[0], pos[1], pos[2], next) {
+			s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+		}
+		return
+	}
+	if tilt == bigDripleafTiltFull {
+		s.scheduleRedstoneTick(dim, pos, bigDripleafTiltTicks)
+		return
+	}
+	next, ok := bigDripleafStateWithTilt(state, bigDripleafTiltFull)
+	if !ok || !w.SetBlock(pos[0], pos[1], pos[2], next) {
+		return
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+	s.dropEntitiesIntoBigDripleaf(dim, pos)
+	s.scheduleRedstoneTick(dim, pos, bigDripleafTiltTicks)
+}
+
+// dropEntitiesIntoBigDripleaf 把站在完全倾斜的大滴水叶上的玩家与生物下推到
+// 方块底面之下。原版靠碰撞形状（完全倾斜后叶面几乎贴地）让实体自然下落；
+// gmcs 没有该方块的碰撞盒，只能用位置下推近似“叶面不再提供支撑”。
+// 仅由计划刻路径调用。
+func (s *Server) dropEntitiesIntoBigDripleaf(dim world.Dimension, pos [3]int) {
+	targetY := float64(pos[1]) - bigDripleafDropNudge
+	for _, player := range s.playerSnapshot() {
+		if !player.isJoined() || player.dimensionID() != dim {
+			continue
+		}
+		if player.gameModeID() == uint8(config.GameModeSpectator) {
+			continue
+		}
+		x, y, z, yaw, pitch := player.playerPosition()
+		if bigDripleafCellOf(x, y, z) != pos {
+			continue
+		}
+		player.setPlayerPosition(x, targetY, z, yaw, pitch)
+		player.resyncPosition()
+	}
+	type droppedMob struct {
+		packet []byte
+		x, z   float64
+	}
+	var moves []droppedMob
+	s.entityMu.Lock()
+	for _, m := range s.mobs {
+		if m.Dim != dim || m.Dead {
+			continue
+		}
+		if bigDripleafCellOf(m.X, m.Y, m.Z) != pos {
+			continue
+		}
+		m.Y = targetY
+		moves = append(moves, droppedMob{
+			packet: protocol.EncodeEntityPositionSync(m.ID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch, true),
+			x:      m.X,
+			z:      m.Z,
+		})
+	}
+	s.entityMu.Unlock()
+	for _, move := range moves {
+		s.writeToNearbyPlayers(move.packet, dim, move.x, move.z, nil)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 信标（原版 BeaconBlockEntity 的基座判定、激活与效果施加）
+// ---------------------------------------------------------------------------
+//
+// 已实现：铁/金/钻石/绿宝石/下界合金块基座（1–4 层）、天空可见判定、支付物品
+// （铁锭/金锭/钻石/绿宝石/下界合金锭）扣除与激活、每 80 tick 向范围内玩家施加
+// 该基座等级解锁的效果。
+//
+// 近似与已知限制（在当前的代码约束内无法与原版一致）：
+//   - 原版由信标 GUI 的“确认”按钮（Container Button Click）触发扣款与生效，并
+//     允许玩家在 GUI 里选择主/副效果；按钮包的分派在会话读循环，不经过方块交互
+//     代码，因此本实现改以“支付物品进入支付槽”作为生效时机，并按基座等级直接
+//     施加全部解锁效果（L1 速度+急迫，L2 再加速度… 见 beaconEffectLevels）。
+//   - 激活状态只保存在内存（world.BlockEntity 没有原版的 primary_effect /
+//     secondary_effect 字段），重启后需要重新放入支付物品。
+//   - 天空可见判定用 TopBlock（该列最高非空气方块）近似原版 canSeeSky 的
+//     MOTION_BLOCKING 高度图：火把/草等不阻挡运动的方块会被判为遮挡。
+//   - 信标登记进容器定义表以复用窗口/持久化/破坏掉落路径，副作用是漏斗可以向
+//     支付槽搬运、比较器可以读出支付槽填充度（原版信标两者都不支持）。
+//   - 客户端光束渲染不做验证（需要真实客户端）。
+
+const (
+	// beaconBlockName 是信标的方块名。
+	beaconBlockName = "minecraft:beacon"
+	// beaconPaymentSlot 是支付物品所在槽位（原版 BeaconMenu 只有这 1 个槽位）。
+	beaconPaymentSlot = 0
+	// beaconSlotLimit 是支付槽的堆叠上限（原版 BeaconMenu 支付槽 getMaxStackSize）。
+	beaconSlotLimit = 1
+	// beaconMaxLevel 是信标基座的最大层数（原版 4 层，底层 9×9）。
+	beaconMaxLevel = 4
+	// beaconEffectInterval 是重新施加效果的周期（原版 80 tick = 4 秒）。
+	beaconEffectInterval = 80
+)
+
+// beaconBaseBlockNames 是原版 BlockTags.BEACON_BASE_BLOCKS：铁块/金块/钻石块/
+// 绿宝石块/下界合金块。
+var beaconBaseBlockNames = [...]string{
+	"minecraft:iron_block",
+	"minecraft:gold_block",
+	"minecraft:diamond_block",
+	"minecraft:emerald_block",
+	"minecraft:netherite_block",
+}
+
+// beaconPaymentItemNames 是原版 ItemTags.BEACON_PAYMENT_ITEMS：铁锭/金锭/钻石/
+// 绿宝石/下界合金锭。
+var beaconPaymentItemNames = [...]string{
+	"minecraft:iron_ingot",
+	"minecraft:gold_ingot",
+	"minecraft:diamond",
+	"minecraft:emerald",
+	"minecraft:netherite_ingot",
+}
+
+// beaconEffectLevels 按基座等级（下标 = 层数 - 1）保存激活后施加的效果。
+//
+// 近似：原版由玩家选择 1 个主效果 + 1 个副效果（4 级时副效果可与主效果相同以
+// 提升等级，副效果还可选再生）；本实现没有 GUI 按钮包的处理路径，因此按原版 GUI
+// 的等级解锁规则直接施加全部可用效果：L1 速度/急迫、L2 增加抗性/跳跃提升、
+// L3 增加力量、L4 与 L3 相同（不含再生与副效果）。
+var beaconEffectLevels = [beaconMaxLevel][]int32{
+	{registry.MobEffectSpeed, registry.MobEffectHaste},
+	{registry.MobEffectSpeed, registry.MobEffectHaste, registry.MobEffectResistance, registry.MobEffectJumpBoost},
+	{registry.MobEffectSpeed, registry.MobEffectHaste, registry.MobEffectResistance, registry.MobEffectJumpBoost, registry.MobEffectStrength},
+	{registry.MobEffectSpeed, registry.MobEffectHaste, registry.MobEffectResistance, registry.MobEffectJumpBoost, registry.MobEffectStrength},
+}
+
+// beaconBaseStateTable 是按方块状态 ID 索引的“信标基座方块”查找表
+// （基座判定每层最多 81 格，逐格比较方块名开销太大）。
+var beaconBaseStateTable = sync.OnceValue(func() []bool {
+	maxState := uint16(0)
+	ranges := make([]registry.BlockStateRange, 0, len(beaconBaseBlockNames))
+	for _, name := range beaconBaseBlockNames {
+		defaultState, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(defaultState)
+		if !ok {
+			continue
+		}
+		ranges = append(ranges, r)
+		if r.End > maxState {
+			maxState = r.End
+		}
+	}
+	table := make([]bool, int(maxState)+1)
+	for _, r := range ranges {
+		for state := int(r.Start); state <= int(r.End); state++ {
+			table[state] = true
+		}
+	}
+	return table
+})
+
+// isBeaconBaseState 报告方块状态是否属于信标基座方块。
+func isBeaconBaseState(state uint16) bool {
+	table := beaconBaseStateTable()
+	return int(state) < len(table) && table[state]
+}
+
+// isBeaconState 报告方块状态是否为信标。
+func isBeaconState(state uint16) bool {
+	id, ok := registry.BlockStateIDs[beaconBlockName]
+	return ok && state == id
+}
+
+// isBeaconPaymentItem 报告物品是否为信标支付物品。
+func isBeaconPaymentItem(stack item.Stack) bool {
+	if stack.IsEmpty() {
+		return false
+	}
+	name, ok := registry.ItemName(stack.ItemID)
+	if !ok {
+		return false
+	}
+	for _, payment := range beaconPaymentItemNames {
+		if name == payment {
+			return true
+		}
+	}
+	return false
+}
+
+// beaconBaseLevel 返回信标下方有效基座层数（0–4），对应原版
+// BeaconBlockEntity.updateBase：第 k 层位于信标下方 k 格，覆盖以信标为中心
+// (2k+1)² 的范围，该层全部为 BEACON_BASE_BLOCKS 方块才计入；遇到第一个不完整
+// 的层即结束统计（上层不会再被检查）。
+func beaconBaseLevel(w *world.World, x, y, z int) int {
+	if w == nil {
+		return 0
+	}
+	levels := 0
+	for k := 1; k <= beaconMaxLevel; k++ {
+		layerY := y - k
+		if _, ok := world.SectionIndex(layerY); !ok {
+			break
+		}
+		complete := true
+		for dx := -k; dx <= k && complete; dx++ {
+			for dz := -k; dz <= k; dz++ {
+				if !isBeaconBaseState(w.BlockAt(x+dx, layerY, z+dz)) {
+					complete = false
+					break
+				}
+			}
+		}
+		if !complete {
+			break
+		}
+		levels = k
+	}
+	return levels
+}
+
+// beaconSkyOpen 报告信标上方该列是否可以看见天空（近似，见文件段首说明）。
+func beaconSkyOpen(w *world.World, x, y, z int) bool {
+	if w == nil {
+		return false
+	}
+	_, top, ok := w.TopBlock(x, z)
+	if !ok {
+		return false
+	}
+	// TopBlock 含信标本体：top == y 表示信标上方没有其他方块。
+	return top <= y
+}
+
+// beaconActiveLevels 返回信标当前生效的基座层数：基座无效或天空被遮挡时返回
+// false（对应原版信标停止施加效果；激活状态保留，修好后继续生效）。
+func beaconActiveLevels(w *world.World, x, y, z int) (int, bool) {
+	levels := beaconBaseLevel(w, x, y, z)
+	if levels == 0 || !beaconSkyOpen(w, x, y, z) {
+		return 0, false
+	}
+	return levels, true
+}
+
+// beaconEffectRange 返回效果作用半径（原版 BeaconBlockEntity.applyEffects 的
+// levels*10+10 格）。
+func beaconEffectRange(levels int) float64 {
+	return float64(levels*10 + 10)
+}
+
+// beaconEffectDuration 返回效果时长（tick；原版 (9+levels*2)*20）。
+func beaconEffectDuration(levels int) int32 {
+	return int32((9 + levels*2) * 20)
+}
+
+// registerBeacon 把 (x, y, z) 处的信标记为已激活（支付物品已生效）。
+// 该位置当前不是信标方块时返回 false。
+func (s *Server) registerBeacon(dim world.Dimension, x, y, z int) bool {
+	w := s.worldFor(dim)
+	if w == nil || !w.ChunkLoaded(x, z) || !isBeaconState(w.BlockAt(x, y, z)) {
+		return false
+	}
+	key := containerKey{dim: dim, x: x, y: y, z: z}
+	s.beaconMu.Lock()
+	s.beacons[key] = struct{}{}
+	s.beaconMu.Unlock()
+	return true
+}
+
+// unregisterBeacon 移除已激活信标（方块被破坏/替换时）。
+func (s *Server) unregisterBeacon(key containerKey) {
+	s.beaconMu.Lock()
+	delete(s.beacons, key)
+	s.beaconMu.Unlock()
+}
+
+// applyBeaconEffects 向信标范围内的玩家施加该基座等级的效果。范围对应原版
+// applyEffects 的 AABB：水平与向下各 10+10×层数 格，向上不限制（原版向上扩展到
+// 建筑高度）。ambient=true 对应原版信标效果的环境标记。
+func (s *Server) applyBeaconEffects(players []*session, dim world.Dimension, pos [3]int, levels int) {
+	if levels <= 0 || levels > beaconMaxLevel {
+		return
+	}
+	radius := beaconEffectRange(levels)
+	duration := beaconEffectDuration(levels)
+	effects := beaconEffectLevels[levels-1]
+	for _, player := range players {
+		if player == nil || !player.isJoined() || player.dimensionID() != dim {
+			continue
+		}
+		x, y, z, _, _ := player.playerPosition()
+		if math.Abs(x-float64(pos[0])) > radius || math.Abs(z-float64(pos[2])) > radius {
+			continue
+		}
+		if y < float64(pos[1])-radius {
+			continue
+		}
+		for _, effect := range effects {
+			if packet := player.applyEffect(effect, duration, 0, true); packet != nil {
+				player.tryWrite(packet)
+			}
+		}
+	}
+}
+
+// activateBeaconFromSlot 处理“支付物品进入信标支付槽”：扣除 1 个支付物品并注册
+// 激活状态（近似原版 GUI 确认按钮，见文件段首说明）。效果由 80 tick 周期施加，
+// 与原版一样最多等 4 秒生效。基座无效或天空被遮挡时不扣除也不激活（原版的确认
+// 按钮同样只在基座有效时可用）。由会话读循环在窗口点击后调用。
+func (s *Server) activateBeaconFromSlot(player *session, container *containerState) {
+	if player == nil || container == nil || !container.def.IsBeacon {
+		return
+	}
+	container.mu.Lock()
+	slot := container.slots[beaconPaymentSlot]
+	container.mu.Unlock()
+	if !isBeaconPaymentItem(slot) {
+		return
+	}
+	dim, pos := container.dim, container.pos
+	w := s.worldFor(dim)
+	if _, ok := beaconActiveLevels(w, pos[0], pos[1], pos[2]); !ok {
+		return
+	}
+	remaining := slot
+	remaining.Count--
+	if remaining.Count <= 0 {
+		remaining = item.Empty()
+	}
+	container.mu.Lock()
+	container.slots[beaconPaymentSlot] = remaining
+	container.mu.Unlock()
+	s.flushContainer(container)
+	player.windowState++
+	player.tryWrite(protocol.EncodeSetContainerSlot(player.windowID, player.windowState, int16(beaconPaymentSlot), remaining.AppendSlot(nil)))
+	s.broadcastContainerSlot(container, beaconPaymentSlot, remaining, player)
+	s.registerBeacon(dim, pos[0], pos[1], pos[2])
+}
+
+// tickBeacons 每 beaconEffectInterval tick 向已激活信标范围内的玩家重新施加效果
+// （原版 BeaconBlockEntity.tick 的 80 tick 周期）。区块未加载时保留激活状态并
+// 跳过；方块已被破坏/替换时移除激活状态。
+func (s *Server) tickBeacons(players []*session) {
+	if len(players) == 0 || s.gameTicks.Load()%beaconEffectInterval != 0 {
+		return
+	}
+	s.beaconMu.Lock()
+	keys := make([]containerKey, 0, len(s.beacons))
+	for key := range s.beacons {
+		keys = append(keys, key)
+	}
+	s.beaconMu.Unlock()
+	for _, key := range keys {
+		w := s.worldFor(key.dim)
+		if w == nil || !w.ChunkLoaded(key.x, key.z) {
+			continue
+		}
+		if !isBeaconState(w.BlockAt(key.x, key.y, key.z)) {
+			s.unregisterBeacon(key)
+			continue
+		}
+		levels, ok := beaconActiveLevels(w, key.x, key.y, key.z)
+		if !ok {
+			continue
+		}
+		s.applyBeaconEffects(players, key.dim, [3]int{key.x, key.y, key.z}, levels)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 潮涌核心（conduit）
+// ---------------------------------------------------------------------------
+
+// 潮涌核心（minecraft:conduit）的激活、给玩家上效果与攻击敌对生物。
+//
+// 行为范围（与原版 ConduitBlock / ConduitBlockEntity 对应的部分）：
+//   - 框架：导管所在 3×3×3 外壳中的海晶石家族方块（prismarine、
+//     prismarine_bricks、dark_prismarine、sea_lantern，即原版
+//     minecraft:conduit_frame 方块标签的成员），外壳共 26 格；
+//   - 激活：导管方块处于水中（waterlogged）且框架至少 16 格；
+//   - 框架档位：16–22 格为第 1 档，23 格起为第 2 档（每 7 格升一档）；
+//     效果半径第 1 档 32 格，每升一档 +16 格；
+//   - 效果：每 conduitTickInterval 为半径内的玩家刷新潮涌能量
+//     （水下呼吸 / 夜视 / 挖掘加速，见 effects.go 的 applyConduitPower）；
+//   - 攻击：框架填满时每 conduitTickInterval 攻击 8 格内的敌对生物，
+//     每次 4 点魔法伤害。
+//
+// 与原版/本功能规格的已知差异（均在对应位置标注）：
+//   - 原版完整框架为 42 格，比一个 3×3×3 外壳的 26 格更大；本实现只覆盖外壳，
+//     因此“外壳填满（26 格）”即视为完整框架、也是攻击阈值。原版框架的精确
+//     格数、外壳之外多出的位置，以及各档位半径的官方常量均未在本机与官方
+//     源码核对（数值按公开资料取近似）。
+//   - 原版只下发潮涌能量一个效果，它的水下呼吸/夜视/挖掘加速由客户端派生；
+//     gmcs 这三项在服务端各自按独立效果 ID 结算，因此这里同时下发三个子效果
+//     （已知差异：客户端会多显示 3 个效果图标）。
+//   - 攻击目标只按“敌对生物 + 距离”筛选；原版是否额外要求目标接触水未核对。
+//   - 客户端表现（方块激活粒子、音效、攻击射线）不实现，也不验证。
+
+const (
+	// conduitBlockName 是潮涌核心的方块名（方块实体类型同名）。
+	conduitBlockName = "minecraft:conduit"
+	// conduitTickInterval 是效果刷新与攻击结算的间隔（tick，2 秒）。
+	conduitTickInterval = 40
+	// conduitPowerDuration 是每次下发的效果持续时间（tick）：每 40 tick 刷新
+	// 260 tick，留出余量后才自然消失（原版刷新节奏相同）。
+	conduitPowerDuration = 260
+	// conduitFrameMinBlocks 是激活所需的最少框架方块数。
+	conduitFrameMinBlocks = 16
+	// conduitFrameFullBlocks 是 3×3×3 外壳的格数，也是攻击所需的最少框架方块数。
+	conduitFrameFullBlocks = 26
+	// conduitBlocksPerRangeStep 是效果半径每提升一档所需的额外框架方块数。
+	conduitBlocksPerRangeStep = 7
+	// conduitMinEffectRange 是第 1 档框架的效果半径（方块）。
+	conduitMinEffectRange = 32
+	// conduitEffectRangeStep 是每升一档增加的效果半径（方块）。
+	conduitEffectRangeStep = 16
+	// conduitAttackRange 是满框架时的攻击半径（方块）。
+	conduitAttackRange = 8
+	// conduitAttackDamage 是每次攻击的伤害（4 点 = 2 颗心）。
+	conduitAttackDamage = 4
+)
+
+// conduitFrameNames 是原版 minecraft:conduit_frame 方块标签的成员。
+// registry 目前没有收录方块标签数据（BlockTagContains 对该标签返回 false），
+// 因此在此按方块名列出。
+var conduitFrameNames = [...]string{
+	"minecraft:prismarine",
+	"minecraft:prismarine_bricks",
+	"minecraft:dark_prismarine",
+	"minecraft:sea_lantern",
+}
+
+// conduitFrameOffsets 是 3×3×3 外壳的 26 个偏移：除导管自身外的全部位置
+// （含与导管正交相邻的 6 个面位，均按原版视为框架位）。
+var conduitFrameOffsets = func() [conduitFrameFullBlocks][3]int {
+	var offsets [conduitFrameFullBlocks][3]int
+	index := 0
+	for dx := -1; dx <= 1; dx++ {
+		for dy := -1; dy <= 1; dy++ {
+			for dz := -1; dz <= 1; dz++ {
+				if dx == 0 && dy == 0 && dz == 0 {
+					continue
+				}
+				offsets[index] = [3]int{dx, dy, dz}
+				index++
+			}
+		}
+	}
+	return offsets
+}()
+
+// conduitStates 是潮涌核心的全部方块状态（干燥与浸水）。潮涌核心只有
+// waterlogged 一个属性，因此状态恰好两个，且登记在 dry/wet 配对表而不在
+// BlockPropertyStates 中（registry.IsPropertyBlockState 对它返回 false）。
+// 这里预先解析成两个状态 ID：40 tick 的扫描路径用 O(1) 相等判定，
+// 避免对每个方块状态做方块名二分查找。
+var conduitStates = sync.OnceValue(func() [2]uint16 {
+	defaultState, ok := registry.BlockStateIDs[conduitBlockName]
+	if !ok {
+		return [2]uint16{}
+	}
+	states := [2]uint16{defaultState, defaultState}
+	for index, wet := range []bool{false, true} {
+		if state, ok := registry.WaterloggedState(defaultState, wet); ok {
+			states[index] = state
+		}
+	}
+	return states
+})
+
+// isConduitState 报告方块状态是否为潮涌核心。
+func isConduitState(state uint16) bool {
+	states := conduitStates()
+	return state == states[0] || state == states[1]
+}
+
+// isConduitFrameState 报告方块状态是否为合法的潮涌核心框架方块。
+func isConduitFrameState(state uint16) bool {
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return false
+	}
+	for _, frame := range conduitFrameNames {
+		if name == frame {
+			return true
+		}
+	}
+	return false
+}
+
+// conduitFrameBlocks 返回 (x, y, z) 处导管周围的框架方块数（0..26）。
+// 只读取已加载区块（未加载的邻居按空气处理，不会触发区块加载）。
+func (s *Server) conduitFrameBlocks(w *world.World, x, y, z int) int {
+	count := 0
+	for _, offset := range conduitFrameOffsets {
+		if isConduitFrameState(w.BlockAt(x+offset[0], y+offset[1], z+offset[2])) {
+			count++
+		}
+	}
+	return count
+}
+
+// conduitFrameLevel 返回框架档位：0 表示未激活（框架不足 16 格）；1 表示刚
+// 激活（16–20 格），此后每 conduitBlocksPerRangeStep 格升一档。
+func conduitFrameLevel(count int) int {
+	if count < conduitFrameMinBlocks {
+		return 0
+	}
+	return (count-conduitFrameMinBlocks)/conduitBlocksPerRangeStep + 1
+}
+
+// conduitEffectRange 返回框架档位对应的效果半径（方块）；未激活返回 0。
+func conduitEffectRange(level int) int {
+	if level <= 0 {
+		return 0
+	}
+	return conduitMinEffectRange + (level-1)*conduitEffectRangeStep
+}
+
+// conduitInRange 报告坐标 (px, py, pz) 是否在以 (x, y, z) 处方块为中心、
+// 半径 radius 的立方盒内：原版用 AABB.inflate(range) 的方形判定，因此三个轴
+// 的容差都是 radius+0.5。
+func conduitInRange(x, y, z, radius int, px, py, pz float64) bool {
+	limit := float64(radius) + 0.5
+	return math.Abs(px-(float64(x)+0.5)) <= limit &&
+		math.Abs(py-(float64(y)+0.5)) <= limit &&
+		math.Abs(pz-(float64(z)+0.5)) <= limit
+}
+
+// tickConduits 按 conduitTickInterval 的相位结算已加载区块中的全部潮涌核心。
+// 由 Tick 帧调用；没有已加入玩家时直接返回（与原版“只有 ticking chunk 的方块
+// 实体才 tick”一致）。
+//
+// 潮涌核心的方块实体没有可持久化数据，激活状态完全由周围方块推导，因此这里
+// 不建立运行时注册表：每 40 tick 扫描一次已加载区块的方块状态（调色板可快速
+// 排除不含导管的 section，代价与营火/堆肥桶的周期扫描同级），区块卸载后自然
+// 不再参与。
+func (s *Server) tickConduits(players []*session) {
+	joined := false
+	for _, player := range players {
+		if player != nil && player.isJoined() {
+			joined = true
+			break
+		}
+	}
+	if !joined || s.gameTicks.Load()%conduitTickInterval != 0 {
+		return
+	}
+	for _, loaded := range s.knownWorlds() {
+		for _, pos := range loaded.world.BlockStatePositions(isConduitState) {
+			s.tickConduitAt(loaded.world, loaded.dim, pos, players)
+		}
+	}
+}
+
+// tickConduitAt 结算单个潮涌核心的一次周期：校验浸水与框架 → 给范围内玩家
+// 刷新效果 → 满框架时攻击敌对生物。
+func (s *Server) tickConduitAt(w *world.World, dim world.Dimension, pos [3]int, players []*session) {
+	// 未浸水的导管不激活：原版要求导管处于水中，gmcs 用方块状态的
+	// waterlogged 属性表达同一条件。
+	if !registry.BlockStateWaterlogged(w.BlockAt(pos[0], pos[1], pos[2])) {
+		return
+	}
+	count := s.conduitFrameBlocks(w, pos[0], pos[1], pos[2])
+	level := conduitFrameLevel(count)
+	if level == 0 {
+		return
+	}
+	radius := conduitEffectRange(level)
+	for _, player := range players {
+		if player == nil || !player.isJoined() || player.isDead() || player.dimensionID() != dim {
+			continue
+		}
+		px, py, pz, _, _ := player.playerPosition()
+		if !conduitInRange(pos[0], pos[1], pos[2], radius, px, py, pz) {
+			continue
+		}
+		for _, packet := range player.applyConduitPower(conduitPowerDuration) {
+			player.tryWrite(packet)
+		}
+	}
+	if count < conduitFrameFullBlocks {
+		return
+	}
+	s.huntConduitMobs(dim, pos, players)
+}
+
+// huntConduitMobs 让满框架的潮涌核心攻击 conduitAttackRange 内的敌对生物。
+// 伤害走生物通用结算（受击动画/音效/无敌帧/掉落），因此需要在解锁后再广播
+// 数据包并生成掉落物。
+func (s *Server) huntConduitMobs(dim world.Dimension, pos [3]int, players []*session) {
+	var envs []mobEnvironment
+	s.entityMu.Lock()
+	for _, m := range s.mobs {
+		if m.Dead || m.Dim != dim || mobVanillaCategoryOf(m.Kind) != vanillaMobMonster {
+			continue
+		}
+		if !conduitInRange(pos[0], pos[1], pos[2], conduitAttackRange, m.X, m.Y, m.Z) {
+			continue
+		}
+		env := mobEnvironment{dim: dim, kind: m.Kind, x: m.X, z: m.Z}
+		if !s.damageMob(m, conduitAttackDamage, s.magicDamageTypeID, &env) {
+			continue
+		}
+		envs = append(envs, env)
+	}
+	s.entityMu.Unlock()
+	for _, env := range envs {
+		for _, packet := range env.packets {
+			s.broadcastToNearby(dim, packet, env.x, env.z, players)
+		}
+		if env.drop {
+			s.dropMobLoot(env.kind, dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 磁石指南针（minecraft:lodestone_tracker）
+// ---------------------------------------------------------------------------
+
+const (
+	// lodestoneBlockName 是磁石方块（原版 Blocks.LODESTONE）。
+	lodestoneBlockName = "minecraft:lodestone"
+	// lodestoneCompassItemName 是能被磁石锁定的指南针物品（原版 CompassItem
+	// 对应的 minecraft:compass；恢复指南针不属于本功能）。
+	lodestoneCompassItemName = "minecraft:compass"
+	// lodestoneCompassLockSound 是锁定磁石时播放的音效（原版
+	// SoundEvents.LODESTONE_COMPASS_LOCK，SoundSource.PLAYERS，音量/音高 1.0）。
+	lodestoneCompassLockSound = "minecraft:item.lodestone_compass.lock"
+)
+
+// tryUseLodestoneCompass 处理“手持指南针右键磁石”。
+//
+// 对照 1.21.11 反编译的 CompassItem.useOn：目标方块不是磁石时不做处理（继续
+// 后续方块/物品交互），否则在方块位置播放 LODESTONE_COMPASS_LOCK（PLAYERS 分类）,
+// 并把 GlobalPos（维度 + 方块坐标）与 tracked=true 写入 minecraft:lodestone_tracker
+// （new LodestoneTracker(Optional.of(GlobalPos.of(dimension, pos)), true)）。
+// 生存模式且手中只有 1 个时直接改写该堆栈；否则复制一个保留其余组件的指南针
+// 写入目标、消耗 1 个（创造模式不消耗）、放入背包，放不下时掉落。
+//
+// 目标所在维度与玩家当前维度不一致时组件保持不变，客户端按“没有目标”随机
+// 旋转（原版 CompassItemPropertyFunction 先比较维度）。
+// 返回 true 表示本次交互已被处理。
+func (s *Server) tryUseLodestoneCompass(player *session, dim world.Dimension, x, y, z int, current uint16) bool {
+	if name, ok := s.blockNameOf(current); !ok || name != lodestoneBlockName {
+		return false
+	}
+	slot := player.selectedHotbarSlot()
+	stack := player.inventory.Get(slot)
+	if stack.IsEmpty() {
+		return false
+	}
+	if name, ok := registry.ItemName(stack.ItemID); !ok || name != lodestoneCompassItemName {
+		return false
+	}
+	s.playLodestoneCompassLockSound(dim, x, y, z)
+	tracker := item.LodestoneTracker{
+		Target:    item.LodestoneTarget{Dimension: dim.Name(), X: int32(x), Y: int32(y), Z: int32(z)},
+		HasTarget: true,
+		Tracked:   true,
+	}
+	infinite := player.gameModeID() == uint8(config.GameModeCreative)
+	if !infinite && stack.Count == 1 {
+		locked := stack.WithLodestoneTracker(tracker)
+		player.inventory.Set(slot, locked)
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), locked.AppendSlot(nil)))
+		return true
+	}
+	// 多数量或创造模式：复制 1 个指南针（保留其余组件）写入目标后放回背包。
+	locked := stack
+	locked.Count = 1
+	locked = locked.WithLodestoneTracker(tracker)
+	if !infinite {
+		stack.Count--
+		player.inventory.Set(slot, stack)
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+	}
+	remaining, changed := player.inventory.Add(locked)
+	for _, changedSlot := range changed {
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(changedSlot), player.inventory.Get(changedSlot).AppendSlot(nil)))
+	}
+	if remaining > 0 {
+		locked.Count = remaining
+		s.dropItemFromPlayerStack(player, locked)
+	}
+	return true
+}
+
+// playLodestoneCompassLockSound 播放磁石锁定音效（原版音量/音高 1.0，
+// SoundSource.PLAYERS：附近玩家都能听到）。
+func (s *Server) playLodestoneCompassLockSound(dim world.Dimension, x, y, z int) {
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", lodestoneCompassLockSound)
+	if !ok {
+		return
+	}
+	packet := protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryPlayer,
+		float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 1, 1, 0)
+	s.writeToNearbyPlayers(packet, dim, float64(x), float64(z), nil)
+}
+
+// clearLodestoneTrackers 清空所有指向 (dim, x, y, z) 的指南针目标，保留
+// tracked 标记。
+//
+// 对照 1.21.11 反编译的 LodestoneTracker.tick：tracked 为 true 且目标存在时，
+// 目标维度与物品所在维度不同则原样返回（跨维度保留目标），否则目标位置超出
+// 世界边界或不再是磁石 POI 时返回 new LodestoneTracker(Optional.empty(), true)。
+// 原版由 CompassItem.inventoryTick 逐 tick 调用；服务器没有 POI 索引与物品
+// tick，因此在磁石被玩家破坏的钩子里对所有在线玩家的物品栏扫描一次
+// （破坏是低频事件），只清空目标维度/坐标与本次破坏一致的指南针。
+func (s *Server) clearLodestoneTrackers(dim world.Dimension, x, y, z int) {
+	dimension := dim.Name()
+	for _, player := range s.playerSnapshot() {
+		for slot := 0; slot < item.InventorySlots; slot++ {
+			stack := player.inventory.Get(slot)
+			if _, present := stack.Component(item.ComponentLodestoneTracker); !present {
+				continue
+			}
+			tracker, ok := stack.LodestoneTracker()
+			if !ok || !tracker.HasTarget {
+				continue
+			}
+			target := tracker.Target
+			if target.Dimension != dimension || target.X != int32(x) || target.Y != int32(y) || target.Z != int32(z) {
+				continue
+			}
+			cleared := stack.WithLodestoneTracker(item.LodestoneTracker{Tracked: tracker.Tracked})
+			player.inventory.Set(slot, cleared)
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), cleared.AppendSlot(nil)))
 		}
 	}
 }

@@ -24,6 +24,10 @@ type baseChunk struct {
 	blocks  []uint16
 	heights [256]int
 	ocean   [256]int
+	// plain 表示快照只含基础地形（密度/含水层/表面/雕刻器），没有叠加
+	// Beardifier。只有 plain 快照与同位置的冷生成结果逐方块一致；
+	// 叠加过 Beardifier 的地形只对生成它的区块有效，不能复用。
+	plain bool
 }
 
 func newBaseChunk(c *GeneratedChunk) *baseChunk {
@@ -35,6 +39,7 @@ func newBaseChunk(c *GeneratedChunk) *baseChunk {
 		minX: c.MinX, minZ: c.MinZ, minY: c.MinY, height: c.Height,
 		heights: c.heights, ocean: c.oceanHeights,
 		blocks: make([]uint16, len(c.blocks)),
+		plain:  !c.bearded,
 	}
 	paletteIndex := make(map[string]uint16, 16)
 	for i, block := range c.blocks {

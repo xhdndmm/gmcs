@@ -35,27 +35,49 @@ jobs:
       - name: 构建
         run: go build ./...
 
+      - name: 测试分组完整性
+        run: python3 scripts/test-groups.py --verify
+
   # 单元测试与 race 按包分组并行：保留全部覆盖，同时把 PR 反馈时间从
-  # “全仓顺序执行”降到最慢分组（server/race）。世界生成与网络集成测试在
-  # 共享 runner 上较慢，20 分钟超时用于区分“慢”与“挂死”。
+  # “全仓顺序执行”降到最慢分组。server/vanilla 等大包再按源码职责拆分，
+  # 每个测试只进入一个分组；分组不完整会由 checks 立即拒绝。
   unit:
     name: Unit (${{ matrix.group }})
     needs: checks
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - group: server
-            packages: ./internal/server
-          - group: world
-            packages: ./internal/world ./internal/world/vanilla
+          - group: server-commands
+            command: python3 scripts/test-groups.py --suite server --group commands
+          - group: server-entities
+            command: python3 scripts/test-groups.py --suite server --group entities
+          - group: server-gameplay
+            command: python3 scripts/test-groups.py --suite server --group gameplay
+          - group: server-blocks
+            command: python3 scripts/test-groups.py --suite server --group blocks
+          - group: server-world
+            command: python3 scripts/test-groups.py --suite server --group world
+          - group: world-storage
+            command: python3 scripts/test-groups.py --suite world --group storage
+          - group: world-core
+            command: python3 scripts/test-groups.py --suite world --group core
+          - group: vanilla-structures
+            command: python3 scripts/test-groups.py --suite vanilla --group structures
+          - group: vanilla-features
+            command: python3 scripts/test-groups.py --suite vanilla --group features
+          - group: vanilla-terrain
+            command: python3 scripts/test-groups.py --suite vanilla --group terrain
+          - group: vanilla-data
+            command: python3 scripts/test-groups.py --suite vanilla --group data
           - group: protocol
-            packages: ./internal/protocol ./internal/registry
+            command: python3 scripts/rerun-tests.py ./internal/protocol ./internal/registry
           - group: cmd
-            packages: ./cmd/... ./internal/config ./internal/item ./internal/logging
+            command: python3 scripts/rerun-tests.py ./cmd/... ./internal/config ./internal/item ./internal/logging
           - group: tools
-            packages: ./tools/...
+            command: python3 scripts/rerun-tests.py ./tools/...
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -68,26 +90,45 @@ jobs:
         # 区分 persistent 与 flaky，原始 JSON 事件写入 logs/test-json.log。
         env:
           TEST_TIMEOUT: 20m
-        run: python3 scripts/rerun-tests.py ${{ matrix.packages }}
+        run: ${{ matrix.command }}
 
   race:
     name: Race (${{ matrix.group }})
     needs: checks
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - group: server
-            packages: ./internal/server
-          - group: world
-            packages: ./internal/world ./internal/world/vanilla
+          - group: server-commands
+            command: python3 scripts/test-groups.py --suite server --group commands
+          - group: server-entities
+            command: python3 scripts/test-groups.py --suite server --group entities
+          - group: server-gameplay
+            command: python3 scripts/test-groups.py --suite server --group gameplay
+          - group: server-blocks
+            command: python3 scripts/test-groups.py --suite server --group blocks
+          - group: server-world
+            command: python3 scripts/test-groups.py --suite server --group world
+          - group: world-storage
+            command: python3 scripts/test-groups.py --suite world --group storage
+          - group: world-core
+            command: python3 scripts/test-groups.py --suite world --group core
+          - group: vanilla-structures
+            command: python3 scripts/test-groups.py --suite vanilla --group structures
+          - group: vanilla-features
+            command: python3 scripts/test-groups.py --suite vanilla --group features
+          - group: vanilla-terrain
+            command: python3 scripts/test-groups.py --suite vanilla --group terrain
+          - group: vanilla-data
+            command: python3 scripts/test-groups.py --suite vanilla --group data
           - group: protocol
-            packages: ./internal/protocol ./internal/registry
+            command: python3 scripts/rerun-tests.py ./internal/protocol ./internal/registry
           - group: cmd
-            packages: ./cmd/... ./internal/config ./internal/item ./internal/logging
+            command: python3 scripts/rerun-tests.py ./cmd/... ./internal/config ./internal/item ./internal/logging
           - group: tools
-            packages: ./tools/...
+            command: python3 scripts/rerun-tests.py ./tools/...
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -99,7 +140,7 @@ jobs:
         env:
           TEST_TIMEOUT: 20m
           GOFLAGS: -race
-        run: python3 scripts/rerun-tests.py ${{ matrix.packages }}
+        run: ${{ matrix.command }}
 
   build-matrix:
     name: Cross Build (${{ matrix.goos }}/${{ matrix.goarch }})

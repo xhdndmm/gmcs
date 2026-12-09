@@ -23,6 +23,7 @@ import (
 //   - 裸方块名：取默认状态；
 //   - 柱状方块 [axis=x|y|z]（使用 registry.PlacementAxis）；
 //   - 树叶 [distance=1..7,persistent=true|false,waterlogged=true|false]；
+//   - 台阶/半砖、门/活板门/栅栏门/告示牌/梯子/栅栏/玻璃板/墙的完整放置属性；
 //   - registry.BlockPropertyStates 中登记的其他属性方块（缺省属性取默认值）。
 //
 // 与原版 /setblock 的 replace 模式一样不产生掉落；新方块不会创建方块实体，
@@ -69,7 +70,7 @@ func (s *Server) handleSetBlockCommand(player *session, source commandSource, ar
 	}
 	if old != state {
 		if old != world.AirBlock {
-			if mode == "destroy" {
+			if mode == "destroy" && s.rules.doTileDrops.Load() {
 				held := player.inventory.Get(player.selectedHotbarSlot())
 				for _, drop := range s.blockDrops(old, held) {
 					if stack, err := item.FromName(drop.Item, drop.Count); err == nil {
@@ -190,6 +191,70 @@ func parseBlockStateSpec(spec string) (uint16, error) {
 	}
 	for key, value := range props {
 		merged[key] = value
+	}
+	// 墙/栅栏/玻璃板/梯子/告示牌不在 BlockPropertyStates；用放置表反查完整形态。
+	if registry.IsWallName(name) {
+		if state, ok := registry.WallState(name, merged); ok {
+			return state, nil
+		}
+		return 0, fmt.Errorf("方块 %s 不支持属性 %s", name, formatBlockProps(props))
+	}
+	if registry.IsFenceName(name) {
+		if state, ok := registry.FenceState(name, merged); ok {
+			return state, nil
+		}
+		return 0, fmt.Errorf("方块 %s 不支持属性 %s", name, formatBlockProps(props))
+	}
+	if registry.IsPaneName(name) {
+		if state, ok := registry.PaneState(name, merged); ok {
+			return state, nil
+		}
+		return 0, fmt.Errorf("方块 %s 不支持属性 %s", name, formatBlockProps(props))
+	}
+	if registry.IsLadderName(name) {
+		if state, ok := registry.LadderState(name, merged); ok {
+			return state, nil
+		}
+		return 0, fmt.Errorf("方块 %s 不支持属性 %s", name, formatBlockProps(props))
+	}
+	if registry.IsSignName(name) {
+		if state, ok := registry.SignState(name, merged); ok {
+			return state, nil
+		}
+		return 0, fmt.Errorf("方块 %s 不支持属性 %s", name, formatBlockProps(props))
+	}
+	// 门/活板门/栅栏门不在 BlockPropertyStates；用放置表反查完整形态。
+	if registry.IsDoorName(name) {
+		if state, ok := registry.DoorState(name, merged); ok {
+			return state, nil
+		}
+		return 0, fmt.Errorf("方块 %s 不支持属性 %s", name, formatBlockProps(props))
+	}
+	if registry.IsTrapdoorName(name) {
+		if state, ok := registry.TrapdoorState(name, merged); ok {
+			return state, nil
+		}
+		return 0, fmt.Errorf("方块 %s 不支持属性 %s", name, formatBlockProps(props))
+	}
+	if registry.IsFenceGateName(name) {
+		if state, ok := registry.FenceGateState(name, merged); ok {
+			return state, nil
+		}
+		return 0, fmt.Errorf("方块 %s 不支持属性 %s", name, formatBlockProps(props))
+	}
+	// 台阶/半砖不在 BlockPropertyStates（那是一个刻意保持较小的运行时
+	// 属性表）；用放置表反查完整形态，支持 shape/facing/waterlogged 等属性。
+	if registry.IsStairName(name) {
+		if state, ok := registry.StairState(name, merged); ok {
+			return state, nil
+		}
+		return 0, fmt.Errorf("方块 %s 不支持属性 %s", name, formatBlockProps(props))
+	}
+	if registry.IsSlabName(name) {
+		if state, ok := registry.SlabState(name, merged); ok {
+			return state, nil
+		}
+		return 0, fmt.Errorf("方块 %s 不支持属性 %s", name, formatBlockProps(props))
 	}
 	if state, ok := registry.BlockStateWithProps(name, merged); ok {
 		return state, nil

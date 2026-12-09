@@ -250,6 +250,9 @@ func (s *Server) playerAutosaveLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if s.savesOff.Load() {
+				continue
+			}
 			if err := s.saveAllPlayerData(); err != nil {
 				slog.Error("自动保存玩家数据失败", "error", err)
 			}
@@ -319,16 +322,7 @@ func (s *Server) writePlayerFileLocked() error {
 		return err
 	}
 	content = append(content, '\n')
-	path := filepath.Join(s.config.WorldDir, playerFileName)
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, content, 0o644); err != nil {
-		return fmt.Errorf("写入 %s：%w", temp, err)
-	}
-	if err := os.Rename(temp, path); err != nil {
-		_ = os.Remove(temp)
-		return fmt.Errorf("重命名 %s：%w", path, err)
-	}
-	return nil
+	return writeAtomicFile(filepath.Join(s.config.WorldDir, playerFileName), content, 0o644)
 }
 
 // sanitizePlayerRecord 隔离持久化记录中的非有限数值。协议解析已经拒绝
@@ -602,7 +596,7 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 	// 持续状态效果（旧记录缺省为空；非法 ID/持续时间直接跳过）。
 	s.stateMu.Lock()
 	for _, effect := range record.Effects {
-		if effect.ID < 0 || effect.ID >= mobEffectCount || effect.Duration <= 0 {
+		if effect.ID < 0 || effect.ID >= mobEffectCount || effect.Duration == 0 || effect.Duration < -1 {
 			continue
 		}
 		instance := mobEffectInstance{active: true, duration: effect.Duration, amplifier: max(effect.Amplifier, 0),

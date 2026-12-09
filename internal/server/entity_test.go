@@ -408,6 +408,39 @@ func TestMobAttackBlockedByWall(t *testing.T) {
 	}
 }
 
+func TestPlayerEntityInteractionRangeMatchesVanillaAttribute(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)
+	player.setPlayerPosition(px, py, pz, 0, 0)
+	baseX, baseZ := int(math.Floor(px)), int(math.Floor(pz))
+	clearCorridor(instance, baseX, int(math.Floor(py))-1, baseZ, 4, 2)
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, px+4, py, pz)
+	if zombie == nil {
+		t.Fatal("spawn zombie failed")
+	}
+
+	instance.handleAttack(player, zombie.ID)
+	instance.entityMu.Lock()
+	health := zombie.Health
+	instance.entityMu.Unlock()
+	if health != mobKinds[mobZombie].health {
+		t.Fatalf("survival attack at four blocks changed health to %v", health)
+	}
+	if !attackPathClear(instance.worldFor(world.DimensionOverworld), px, py+mobEyeHeight, pz,
+		px+4, py+mobEyeHeight, pz) {
+		t.Fatal("test attack path is blocked")
+	}
+
+	player.setGameMode(uint8(config.GameModeCreative))
+	instance.handleAttack(player, zombie.ID)
+	instance.entityMu.Lock()
+	health = zombie.Health
+	instance.entityMu.Unlock()
+	if health >= mobKinds[mobZombie].health {
+		t.Fatalf("creative attack at four blocks did not damage zombie: health=%v", health)
+	}
+}
+
 // TestWorldBorderLimitsMobSpawn 验证启用世界边界后生物只会生成在边界内。
 func TestWorldBorderLimitsMobSpawn(t *testing.T) {
 	cfg := config.Default()

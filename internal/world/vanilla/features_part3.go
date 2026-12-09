@@ -61,7 +61,7 @@ func (r *Router) featureAllowedAt(feature string, biomes *BiomeSource, position 
 }
 
 func (r *Router) applyFeatures(chunk *GeneratedChunk, biomes *BiomeSource) {
-	if r.features == nil {
+	if !r.biomeFeaturesEnabled || r.features == nil {
 		return
 	}
 	if len(r.features.featureSteps) == 0 {
@@ -110,6 +110,9 @@ func (r *Router) applyFeatures(chunk *GeneratedChunk, biomes *BiomeSource) {
 			r.applyPlacedFeature(chunk, world, random.legacyRandom, placed, biomes)
 		}
 	}
+	// 标记该区块已经执行过地物；computeFeatureResult 会据此避免把
+	// 已带地物的区块写入基础地形缓存。
+	chunk.featuresApplied = true
 }
 
 // collectFeatureBiomes 收集中心区块周围 3×3 区块内所有 section 的群系。
@@ -361,6 +364,12 @@ func (w *featureWorld) OceanFloorHeight(x, z int) int {
 // 随机数消耗与地物自身的随机数消耗是交错进行的；先算完所有位置再放置会从
 // 第二个位置起把随机流错位。
 func (r *Router) applyPlacedFeature(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, placed placedFeature, biomes *BiomeSource) {
+	r.applyPlacedFeatureFrom(chunk, world, random, placed, biomes,
+		featurePosition{x: chunk.MinX, y: 0, z: chunk.MinZ})
+}
+
+func (r *Router) applyPlacedFeatureFrom(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom,
+	placed placedFeature, biomes *BiomeSource, origin featurePosition) {
 	var apply func(index int, position featurePosition)
 	apply = func(index int, position featurePosition) {
 		if index >= len(placed.placements) {
@@ -400,17 +409,14 @@ func (r *Router) applyPlacedFeature(chunk *GeneratedChunk, world *featureWorld, 
 			position.y = modifier.height.sample(random, r.setting)
 			apply(index+1, position)
 		case "minecraft:heightmap":
-			position.y = chunkHeightmap(chunk, position.x, position.z, modifier.heightmap) + 1
+			position.y = treeViewHeightmap(chunk, world, position.x, position.z, modifier.heightmap) + 1
 			apply(index+1, position)
 		case "minecraft:surface_water_depth_filter":
-			depth := 0
-			for y := position.y; y < chunk.MinY+chunk.Height; y++ {
-				if chunk.BlockAt(position.x, y, position.z).Name != "minecraft:water" {
-					break
-				}
-				depth++
-			}
-			if depth <= modifier.maxWaterDepth {
+			// 原版 SurfaceWaterDepthFilter：
+			// WORLD_SURFACE - OCEAN_FLOOR <= max_water_depth。
+			oceanFloor := treeViewHeightmap(chunk, world, position.x, position.z, "OCEAN_FLOOR")
+			worldSurface := treeViewHeightmap(chunk, world, position.x, position.z, "WORLD_SURFACE")
+			if worldSurface-oceanFloor <= modifier.maxWaterDepth {
 				apply(index+1, position)
 			}
 		case "minecraft:rarity_filter":
@@ -487,7 +493,8 @@ func (r *Router) applyPlacedFeature(chunk *GeneratedChunk, world *featureWorld, 
 				apply(index+1, position)
 			}
 		case "minecraft:biome":
-			if !r.featureAllowedAt(placed.feature, biomes, position) {
+			allowed := r.featureAllowedAt(placed.feature, biomes, position)
+			if !allowed {
 				return
 			}
 			apply(index+1, position)
@@ -495,7 +502,7 @@ func (r *Router) applyPlacedFeature(chunk *GeneratedChunk, world *featureWorld, 
 			return
 		}
 	}
-	apply(0, featurePosition{x: chunk.MinX, y: 0, z: chunk.MinZ})
+	apply(0, origin)
 }
 
 func (r *Router) placePlacedFeatureAt(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, placed placedFeature, position featurePosition) {
@@ -519,7 +526,7 @@ func (r *Router) placePlacedFeatureAt(chunk *GeneratedChunk, world *featureWorld
 	case placed.vegetation != nil:
 		r.placeVegetationPatch(chunk, random, *placed.vegetation, position.x, position.y, position.z)
 	case placed.pile != nil:
-		r.placeBlockPile(chunk, random, *placed.pile, position.x, position.y, position.z)
+		r.placeBlockPile(chunk, world, random, *placed.pile, position.x, position.y, position.z)
 	case placed.disk != nil:
 		r.placeDisk(chunk, random, *placed.disk, position.x, position.y, position.z)
 	case placed.bamboo != nil:
@@ -611,21 +618,23 @@ func chunkHeightmap(chunk *GeneratedChunk, x, z int, kind string) int {
 	}
 	for y := chunk.MinY + chunk.Height - 1; y >= chunk.MinY; y-- {
 		block := chunk.BlockAt(x, y, z)
-		// 原版 Heightmap.Types 的谓词：
+		// 原版 Heightmap.Types 的谓词（1.21.11 官方 jar，euq$a）：
 		// - WORLD_SURFACE：任何非空气方块（水/岩浆也算）；
-		// - OCEAN_FLOOR：非空气且非流体；
-		// - MOTION_BLOCKING：非空气（MOTION_BLOCKING_NO_LEAVES 再排除树叶）。
+		// - OCEAN_FLOOR：blocksMotion（有碰撞形状；树叶算，流体不算）；
+		// - MOTION_BLOCKING：blocksMotion 或含流体；
+		// - MOTION_BLOCKING_NO_LEAVES：MOTION_BLOCKING 再排除树叶。
 		switch kind {
 		case "OCEAN_FLOOR", "OCEAN_FLOOR_WG":
 			if heightmapOceanFloorSolid(block) {
 				return y
 			}
 		case "MOTION_BLOCKING":
-			if !block.IsAir() {
+			// 官方 MOTION_BLOCKING = blocksMotion || 含流体。
+			if heightmapOceanFloorSolid(block) || block.HasFluid() {
 				return y
 			}
 		case "MOTION_BLOCKING_NO_LEAVES":
-			if !block.IsAir() && !isLeafBlock(block.Name) {
+			if (heightmapOceanFloorSolid(block) || block.HasFluid()) && !isLeafBlock(block.Name) {
 				return y
 			}
 		default: // WORLD_SURFACE, WORLD_SURFACE_WG
@@ -637,37 +646,56 @@ func chunkHeightmap(chunk *GeneratedChunk, x, z int, kind string) int {
 	return chunk.MinY - 1
 }
 
-// heightmapOceanFloorSolid 对应原版 Heightmap.Types.OCEAN_FLOOR 的
-// BlockState::isSolid 谓词。树叶、花草、雪层等非固体方块不能作为
-// 海洋地板高度；否则树木的 OCEAN_FLOOR 高度会落到已有树冠/花草上，
-// 生成“树上的树”，并让后续树木整体上移。
+// heightmapOceanFloorSolid 对应原版 Heightmap.Types.OCEAN_FLOOR 的谓词：
+// BlockStateBase.blocksMotion()——方块是否有碰撞形状（官方 euq$c =
+// eog$a::d）。树叶、原木、泥土、石头都算；空气、水、岩浆、花草、雪层
+// 不算。1.21.11 官方 worldtrace 证明树叶计入 OCEAN_FLOOR：树冠覆盖的
+// 列高度是树冠顶，后续树的高度修饰器会把树直接叠在树冠上。
 func heightmapOceanFloorSolid(block SurfaceBlock) bool {
-	if block.IsAir() || block.HasFluid() || isLeafBlock(block.Name) {
+	if block.IsAir() || block.HasFluid() {
 		return false
 	}
-	switch block.Name {
-	case "minecraft:short_grass", "minecraft:tall_grass", "minecraft:fern",
-		"minecraft:large_fern", "minecraft:dead_bush", "minecraft:bush",
-		"minecraft:dandelion", "minecraft:poppy", "minecraft:blue_orchid",
-		"minecraft:allium", "minecraft:azure_bluet", "minecraft:red_tulip",
-		"minecraft:orange_tulip", "minecraft:white_tulip", "minecraft:pink_tulip",
-		"minecraft:oxeye_daisy", "minecraft:cornflower", "minecraft:lily_of_the_valley",
-		"minecraft:wither_rose", "minecraft:torchflower", "minecraft:pink_petals",
-		"minecraft:wildflowers", "minecraft:sunflower", "minecraft:lilac",
-		"minecraft:rose_bush", "minecraft:peony", "minecraft:leaf_litter",
-		"minecraft:vine", "minecraft:glow_lichen", "minecraft:snow",
-		"minecraft:sugar_cane", "minecraft:seagrass", "minecraft:tall_seagrass",
-		"minecraft:kelp", "minecraft:kelp_plant", "minecraft:sea_pickle",
-		"minecraft:wheat", "minecraft:carrots",
-		"minecraft:potatoes", "minecraft:beetroots", "minecraft:melon_stem",
-		"minecraft:pumpkin_stem", "minecraft:torch", "minecraft:wall_torch":
-		return false
+	state, ok := blockStateIDForPredicate(block)
+	if !ok {
+		// 注册表没有该状态时回退到“非空气非流体”。
+		return true
 	}
-	if strings.HasSuffix(block.Name, "_sapling") || strings.HasSuffix(block.Name, "_mushroom") ||
-		strings.HasSuffix(block.Name, "_bush") || strings.HasSuffix(block.Name, "_carpet") {
-		return false
+	// blocksMotion 是 legacy solid，不是碰撞形状：雪层/地毯有碰撞形状但
+	// blocksMotion=false，蜘蛛网则相反。使用官方逐状态导出表。
+	return registry.BlockStateBlocksMotion(state)
+}
+
+// solidRenderBlock 是 PlaceOnGroundDecorator 的地面谓词，对应官方
+// BlockStateBase.isSolidRender()。它与 blocksMotion/碰撞形状都不同：
+// 树叶、玻璃、台阶 blocksMotion=true 但 solidRender=false；石头/泥土为 true。
+func solidRenderBlock(block SurfaceBlock) bool {
+	state, ok := blockStateIDForPredicate(block)
+	if !ok {
+		return heightmapOceanFloorSolid(block)
 	}
-	return true
+	return registry.BlockStateSolidRender(state)
+}
+
+// blockStateIDForPredicate 解析 SurfaceBlock 到注册表状态 ID，供碰撞/
+// 渲染谓词使用。有属性状态的方块按属性解析（如雪层、含水方块）；
+// 其余方块直接用默认状态（leaf_litter 等单状态方块在属性表里没有条目）。
+func blockStateIDForPredicate(block SurfaceBlock) (uint16, bool) {
+	if len(block.Properties) == 0 {
+		// 无属性时直接取默认状态。树叶/雪层/台阶等有属性表的方块
+		// 若走 BlockStateWithProps("") 会遍历全部状态后失败，再回退到
+		// 默认状态；高度图扫描会因此多做一次无效查找。
+		id, err := registry.BlockStateID(block.Name)
+		return id, err == nil
+	}
+	if len(registry.BlockPropertyStates[block.Name]) > 0 {
+		if id, ok := registry.BlockStateWithProps(block.Name, block.Properties); ok {
+			return id, true
+		}
+		// SurfaceBlock 可能只带部分属性；回退到默认状态，而不是把整个
+		// 方块当作无碰撞/无 motion。
+	}
+	id, err := registry.BlockStateID(block.Name)
+	return id, err == nil
 }
 
 func isLeafBlock(name string) bool {
@@ -703,6 +731,18 @@ func (r *Router) blockPredicateMatches(chunk *GeneratedChunk, predicate *blockPr
 			return false
 		}
 		below := chunk.BlockAt(x, y-1, z)
+		if strings.HasSuffix(predicate.state, "_sapling") {
+			// 原版 SaplingBlock.canSurvive：下方必须是 #dirt 或耕地。
+			// 官方 worldtrace 证明树冠上的树苗不满足该谓词，随机选择器
+			// 的默认树因此被拒绝（block_predicate_filter）。
+			if below.Name == "minecraft:farmland" {
+				return true
+			}
+			if state, err := registry.BlockStateID(below.Name); err == nil {
+				return registry.BlockTagContains("minecraft:dirt", state)
+			}
+			return false
+		}
 		return !below.IsAir() && !below.HasFluid()
 	case "minecraft:matching_blocks":
 		if predicate.block != "" && qualify(predicate.block) == block.Name {
@@ -923,24 +963,37 @@ func (r *Router) placeDisk(chunk *GeneratedChunk, random *legacyRandom, configur
 	}
 }
 
-func (r *Router) placeBlockPile(chunk *GeneratedChunk, random *legacyRandom, configuration pileConfiguration, x, y, z int) {
+func (r *Router) placeBlockPile(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom,
+	configuration pileConfiguration, x, y, z int) {
+	if world == nil {
+		world = r.newFeatureWorld(chunk)
+	}
+	if y < chunk.MinY+5 {
+		return
+	}
 	radiusX := random.nextIntBounded(2) + 2
 	radiusZ := random.nextIntBounded(2) + 2
-	for dx := -radiusX; dx <= radiusX; dx++ {
-		for dz := -radiusZ; dz <= radiusZ; dz++ {
-			for dy := 0; dy <= 1; dy++ {
+	// BlockPos.betweenClosed 的顺序是 x 最快、随后 y、最后 z。该顺序直接
+	// 决定 BlockPileFeature 仍在条件内的随机数消费，不能交换循环层级。
+	for dz := -radiusZ; dz <= radiusZ; dz++ {
+		for dy := 0; dy <= 1; dy++ {
+			for dx := -radiusX; dx <= radiusX; dx++ {
 				if float32(dx*dx+dz*dz) > random.nextFloat()*10-random.nextFloat()*6 && random.nextFloat() >= 0.031 {
 					continue
 				}
 				posX, posY, posZ := x+dx, y+dy, z+dz
-				if !chunk.InRange(posX, posY, posZ) || !chunk.BlockAt(posX, posY, posZ).IsAir() {
+				if !world.InRange(posX, posY, posZ) || !world.BlockAt(posX, posY, posZ).IsAir() {
 					continue
 				}
-				below := chunk.BlockAt(posX, posY-1, posZ)
-				if below.IsAir() || below.HasFluid() {
+				below := world.BlockAt(posX, posY-1, posZ)
+				if below.Name == "minecraft:dirt_path" {
+					if !random.nextBoolean() {
+						continue
+					}
+				} else if !solidRenderBlock(below) {
 					continue
 				}
-				chunk.SetBlock(posX, posY, posZ, configuration.provider.sample(random))
+				world.SetBlock(posX, posY, posZ, configuration.provider.sample(random))
 			}
 		}
 	}

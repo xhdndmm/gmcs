@@ -17,8 +17,8 @@ import (
 // @p/@a/@r/@s 目标选择器（多个目标会逐个应用）。
 func (s *Server) handleEffectCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(strings.ToLower(argument))
-	if len(fields) < 2 || len(fields) > 5 {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give <玩家> <效果> [秒] [等级] | /effect clear <玩家> [效果]"))
+	if len(fields) < 2 || len(fields) > 6 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give <玩家> <效果> [秒] [等级] [隐藏粒子] | /effect clear <玩家> [效果]"))
 		return
 	}
 	targets, err := s.resolveCommandTargetsFrom(player, source, fields[1])
@@ -50,16 +50,22 @@ func (s *Server) handleEffectCommand(player *session, source commandSource, argu
 	switch fields[0] {
 	case "give":
 		seconds := int64(30)
+		infinite := false
 		if len(fields) >= 4 {
-			parsed, parseErr := strconv.ParseInt(fields[3], 10, 32)
-			if parseErr != nil || parsed <= 0 || parsed > 1000000 {
-				player.tryWrite(protocol.EncodeSystemChat("时长无效（1–1000000 秒）。"))
-				return
+			if strings.EqualFold(fields[3], "infinite") {
+				infinite = true
+				seconds = -1
+			} else {
+				parsed, parseErr := strconv.ParseInt(fields[3], 10, 32)
+				if parseErr != nil || parsed <= 0 || parsed > 1000000 {
+					player.tryWrite(protocol.EncodeSystemChat("时长无效（1–1000000 秒或 infinite）。"))
+					return
+				}
+				seconds = parsed
 			}
-			seconds = parsed
 		}
 		amplifier := int32(0)
-		if len(fields) == 5 {
+		if len(fields) >= 5 {
 			parsed, parseErr := strconv.ParseInt(fields[4], 10, 32)
 			if parseErr != nil || parsed < 0 || parsed > 255 {
 				player.tryWrite(protocol.EncodeSystemChat("等级无效（0–255）。"))
@@ -67,13 +73,30 @@ func (s *Server) handleEffectCommand(player *session, source commandSource, argu
 			}
 			amplifier = int32(parsed)
 		}
+		hideParticles := false
+		if len(fields) == 6 {
+			parsed, parseErr := strconv.ParseBool(fields[5])
+			if parseErr != nil {
+				player.tryWrite(protocol.EncodeSystemChat("隐藏粒子必须是 true/false。"))
+				return
+			}
+			hideParticles = parsed
+		}
 		for _, target := range targets {
-			if packet := target.applyEffect(effectID, int32(seconds*20), amplifier, false); packet != nil {
+			duration := int32(seconds * 20)
+			if infinite {
+				duration = -1
+			}
+			if packet := target.applyEffectWithVisibility(effectID, duration, amplifier, false, !hideParticles); packet != nil {
 				target.tryWrite(packet)
 			}
 			health, food, saturation := target.healthStatus()
 			target.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已给予 %s 效果 %s（%d 秒，等级 %d）", target.name, effectName, seconds, amplifier)))
+			durationText := fmt.Sprintf("%d 秒", seconds)
+			if infinite {
+				durationText = "无限时长"
+			}
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已给予 %s 效果 %s（%s，等级 %d，隐藏粒子=%t）", target.name, effectName, durationText, amplifier, hideParticles)))
 		}
 	case "clear":
 		for _, target := range targets {

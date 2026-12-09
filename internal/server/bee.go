@@ -7,8 +7,21 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
+)
+
+// 蜜蜂蜇刺：被激怒的蜜蜂命中玩家时造成 1 点伤害并施加约 10 秒中毒 I
+// （中毒由 mobAttackEffectFor 施加，见 mob_attack_effects.go），随后蜜蜂
+// 失去螫针并在约 20 tick 内死亡（原版行为；gmcs 用倒计时近似，且不发送
+// "has_stung" 元数据，仅靠死亡动画表现）。
+const (
+	// beeStingDamage 是蜇刺的固定伤害。mobKinds[mobBee].damage 是原版
+	// Bee 的 ATTACK_DAMAGE 属性值（2），蜇刺本身不按该属性结算。
+	beeStingDamage float32 = 1
+	// beeStingerDeathTicks 是失去螫针后到死亡的 tick 数（原版约 20 tick）。
+	beeStingerDeathTicks = 20
 )
 
 // 蜜蜂的简化 BeeGoal：寻找花朵 → 采蜜并催熟附近作物 → 寻找蜂巢 →
@@ -171,6 +184,38 @@ func (s *Server) tickBee(w *world.World, m *mob) bool {
 		return true
 	}
 	return s.moveFlyingMobToward(m, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ, mobKinds[mobBee].walkSpeed)
+}
+
+// beeSting 记录一次蜇刺：蜜蜂失去螫针并开始死亡倒计时。
+// 蜇刺动作本身即触发（与目标是否受到伤害无关，创造/旁观玩家不会被
+// 选作目标，因此不会触发）。调用方必须持有 entityMu。
+func (m *mob) beeSting() {
+	m.BeeStung = true
+	m.BeeStingTicks = beeStingerDeathTicks
+}
+
+// tickBeeStinger 推进失去螫针后的死亡倒计时；倒计时结束时结算死亡，
+// 通过 env 在锁外广播死亡动画/音效并记录掉落（蜜蜂无物品掉落）。
+// 调用方必须持有 entityMu；ok 为 true 表示本 tick 死亡。
+func (s *Server) tickBeeStinger(m *mob) (env mobEnvironment, ok bool) {
+	if !m.BeeStung || m.Dead {
+		return env, false
+	}
+	if m.BeeStingTicks > 0 {
+		m.BeeStingTicks--
+		return env, false
+	}
+	env.dim, env.kind = m.Dim, m.Kind
+	env.x, env.z, env.drop = m.X, m.Z, true
+	env.baby, env.lootX, env.lootY, env.lootZ = m.Baby, m.X, m.Y, m.Z
+	m.Health = 0
+	m.Dead = true
+	m.DeadTicks = 0
+	env.packets = append(env.packets,
+		protocol.EncodeEntityEvent(m.ID, protocol.EntityEventDeath),
+		protocol.EncodeEntitySoundEffect(s.mobDeathSound(m.Kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0),
+	)
+	return env, true
 }
 
 // fillBeeHive 把蜂箱/蜂巢的 honey_level 设为 5，保留 facing；供蜜蜂归巢。

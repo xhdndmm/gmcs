@@ -22,11 +22,15 @@ import (
 //     刷怪笼/试炼刷怪笼/宝库/霜冰/紫水晶母岩/强化深板岩无论附魔如何都不掉落；
 //   - 时运：矿石按 ore_drops（随机倍数）、红石/西瓜按 uniform_bonus_count、
 //     砂砾的燧石概率按 table_bonus、树叶的树苗/木棍概率按 table_bonus；
+//   - 雪层（minecraft:snow，layers 1–8）无精准采集时每层掉 1 个雪球（时运不影响）；
+//     雪块固定 4 个雪球；
 //   - 剪刀采集树叶掉落树叶本身；
 //   - 作物按方块状态 age 判定成熟度（小麦/甜菜根/胡萝卜/马铃薯/下界疣），
 //     时运按原版 apply_bonus（binomial_with_bonus_count / uniform_bonus_count）；
 //   - 少数与原版一致的“不同名”特例见 blockDropOverrides；
-//   - 无工具要求：挖掘系统已按“正确工具”门控掉落（miningHasCorrectToolForDrops）。
+//   - 无工具要求：挖掘系统已按“正确工具”门控掉落（miningHasCorrectToolForDrops）；
+//   - 紫水晶簇无精准采集时掉 2–4 个紫水晶碎片（时运按 ore_drops），
+//     紫水晶芽无精准采集时无掉落。
 //
 // 已覆盖常见特殊表（作物/树叶/矿石/海泡菜等）；甘蔗与竹子按官方默认表
 // 掉落自身。生物头颅已覆盖凋灵骷髅常规头与充能苦力怕头颅；末影龙/玩家
@@ -97,6 +101,10 @@ func blocksNeverDropping(name string) bool {
 		"minecraft:spawner", "minecraft:trial_spawner", "minecraft:vault",
 		"minecraft:frosted_ice", "minecraft:budding_amethyst",
 		"minecraft:reinforced_deepslate":
+		return true
+	case cakeBlockName:
+		// 蛋糕没有战利品表（原版 1.21.11 的 data/minecraft/loot_table/blocks
+		// 无 cake.json）：放置后无论 bites 多少、是否精准采集都不掉落。
 		return true
 	}
 	return false
@@ -414,6 +422,20 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 	if drops, handled := s.cropDrops(name, state, fortune); handled {
 		return drops
 	}
+	// 海龟蛋：掉落池固定 1 个海龟蛋，与 eggs 属性（1–4）无关；精准采集与
+	// 时运同样只改变“是否掉落”，不改变数量。踩踏破坏（tryTrampleTurtleEgg）
+	// 与挖掘共用该规则。
+	if name == turtleEggBlockName {
+		return []blockDropSpec{{Item: name, Count: 1}}
+	}
+	// 洞穴藤蔓：只有带浆果的藤蔓掉落 1 个发光浆果（近似：1.21.11 战利品表
+	// 的 berries 条件未核对；不带浆果的藤蔓不掉落，也没有对应物品）。
+	if name == caveVinesBlockName || name == caveVinesPlantBlockName {
+		if berries, ok := caveVinesBerries(state); ok && berries {
+			return []blockDropSpec{{Item: glowBerriesItemName, Count: 1}}
+		}
+		return nil
+	}
 	// 海泡菜：掉落数量等于 pickles 属性（1–4），不受精准采集/时运影响。
 	if name == "minecraft:sea_pickle" {
 		if count, ok := registry.BlockStatePickleCount(state); ok {
@@ -505,6 +527,17 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 		return nil
 	}
 
+	// 紫水晶：成熟簇无精准采集时掉 2–4 个紫水晶碎片（近似：官方战利品表的
+	// set_count uniform 2..4），时运按 ore_drops 公式放大；未成熟的芽没有
+	// 战利品表，无精准采集时掉落为空（上方分支已处理精准采集掉方块本身）。
+	switch name {
+	case amethystClusterName:
+		count := s.randIntBetween(2, 4) * s.oreDropsMultiplier(fortune)
+		return []blockDropSpec{{Item: "minecraft:amethyst_shard", Count: count}}
+	case smallAmethystBudName, mediumAmethystBudName, largeAmethystBudName:
+		return nil
+	}
+
 	// 玻璃/冰类：只有精准采集才掉落。
 	if name == "minecraft:glass" || strings.HasSuffix(name, "_glass") ||
 		name == "minecraft:glass_pane" || strings.HasSuffix(name, "_glass_pane") ||
@@ -554,6 +587,15 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 		return []blockDropSpec{{Item: "minecraft:snowball", Count: 4}}
 	}
 
+	// 雪层：无精准采集时按层数掉 1 个/层的雪球（时运不影响）；精准采集
+	// 在上方分支已经掉落雪层方块本身。破坏与融化（SnowLayerBlock.randomTick
+	// 的 dropResources）都走本表，因此两条路径的掉落一致。
+	if name == "minecraft:snow" && !silk {
+		if layers, ok := snowLayerCount(state); ok {
+			return []blockDropSpec{{Item: "minecraft:snowball", Count: int32(layers)}}
+		}
+	}
+
 	// 矿石：ore_drops（base 1）。
 	if drop, ok := oreDrops[name]; ok {
 		return []blockDropSpec{{Item: drop, Count: s.oreDropsMultiplier(fortune)}}
@@ -585,7 +627,15 @@ func (s *Server) blockDrop(state uint16) (string, int32) {
 
 // dropBlockItem 在方块中心生成挖掘掉落物（仅生存模式调用）。
 // 掉落物带原版风格的小幅随机水平速度与 0.2 的向上速度。
+//
+// 潜影盒例外：内容不散落，而是写进掉落物品的 minecraft:container 组件
+// （原版 loot_table/blocks/shulker_box 的 copy_components）；空盒不写组件。
+// 方块实体在掉落物生成前取走并清空，因此无掉落的破坏路径也不会留下内容。
 func (s *Server) dropBlockItem(dim world.Dimension, state uint16, x, y, z int, held item.Stack) {
+	contents, shulkerBox := s.takeShulkerBoxContents(dim, state, x, y, z)
+	if !s.rules.doTileDrops.Load() {
+		return
+	}
 	for _, spec := range s.blockDrops(state, held) {
 		if spec.Item == "" || spec.Count <= 0 {
 			continue
@@ -594,6 +644,9 @@ func (s *Server) dropBlockItem(dim world.Dimension, state uint16, x, y, z int, h
 		if err != nil {
 			slog.Warn("无法生成方块掉落物", "item", spec.Item, "error", err)
 			continue
+		}
+		if shulkerBox {
+			stack = stack.WithContainerContents(contents)
 		}
 		vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
 		vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2

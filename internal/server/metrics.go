@@ -23,6 +23,19 @@ type serverMetrics struct {
 	// 用于计算 P50/P95/P99；只由 tick 线程写入、诊断快照读取。
 	tickSamples     [tickDurationSamples]atomic.Int64
 	tickSampleCount atomic.Uint64
+
+	// 区块流送样本：由各会话在自己的窗口补满时发布（写入方持有会话
+	// chunkMu，这里只做原子累加/最大值更新），MetricsSnapshot 直接读取。
+	chunkFillSamples            atomic.Int64
+	chunkFillLastNanos          atomic.Int64
+	chunkFillMaxNanos           atomic.Int64
+	chunkStreamHolesLast        atomic.Int64
+	chunkStreamHolesMax         atomic.Int64
+	chunkStreamCatchUpSamples   atomic.Int64
+	chunkStreamCatchUpLastNanos atomic.Int64
+	chunkStreamCatchUpMaxNanos  atomic.Int64
+	chunkStreamQueueLast        atomic.Int64
+	chunkStreamQueueMax         atomic.Int64
 }
 
 // MetricsSnapshot 是 Server.MetricsSnapshot 的只读结果。
@@ -45,6 +58,7 @@ type MetricsSnapshot struct {
 	Items          int
 	XPOrbs         int
 	Vehicles       int
+	Displays       int
 	Hoppers        int
 	ChunkCacheSize int
 	// ChunkQueue 是所有会话待发送区块队列之和（客户端流送积压）。
@@ -65,6 +79,34 @@ type MetricsSnapshot struct {
 	PrefetchQueued int64
 	PrefetchHit    int64
 	PrefetchCancel int64
+	// ChunkFillSamples / ChunkFillLastNanos / ChunkFillMaxNanos 是“进入世界
+	// 铺满中心窗口”的服务端代理耗时样本（纳秒）：起点是 resetChunkTracking
+	// （重生/维度切换）的时刻，首次登录（未经过 reset）退化为首个 syncChunks
+	// 的开始时刻；终点是中心窗口（半径 min(3, viewDistance) 的 (2r+1)² 个
+	// 区块）全部写入发送队列的时刻。它衡量服务器生成/编码并下发这一圈区块
+	// 的耗时，不等于客户端实际渲染或可交互时间（不含网络往返、客户端解码
+	// 与渲染），也不是客户端截图口径。样本跨全部玩家累计。
+	ChunkFillSamples   int64
+	ChunkFillLastNanos int64
+	ChunkFillMaxNanos  int64
+	// ChunkStreamHolesLast / ChunkStreamHolesMax 是玩家区块中心变化那一刻
+	// （每次 syncChunks 入口，尚未发送新区块前）中心窗口内尚未发送的区块数
+	// 及历史最大值。窗口补满后该值不会回写为 0：它衡量“这次跨区块需要同步
+	// 补发多少区块”，而不是当前剩余空洞。
+	ChunkStreamHolesLast int64
+	ChunkStreamHolesMax  int64
+	// ChunkStreamCatchUpSamples / ChunkStreamCatchUpLastNanos /
+	// ChunkStreamCatchUpMaxNanos 是“中心变化 → 新中心窗口补满”的服务端代理
+	// 耗时样本（纳秒）：起点是中心变化的 syncChunks 入口，终点同 ChunkFill。
+	// 与 ChunkFill 一样只是服务端发送侧代理值，不代表客户端视觉追平时间。
+	ChunkStreamCatchUpSamples   int64
+	ChunkStreamCatchUpLastNanos int64
+	ChunkStreamCatchUpMaxNanos  int64
+	// ChunkStreamQueueLast / ChunkStreamQueueMax 是每次中心变化后交给后台流
+	// worker 的待发送区块数（该会话 chunkQueue 长度）及历史最大值；用于观测
+	// 预取/流送积压规模，不代表发送速率。
+	ChunkStreamQueueLast int64
+	ChunkStreamQueueMax  int64
 }
 
 // MetricsSnapshot 返回当前服务器指标（用于诊断/压测；不改变世界状态）。
@@ -105,11 +147,22 @@ func (s *Server) MetricsSnapshot() MetricsSnapshot {
 	snapshot.ChunkCacheHits = s.chunkPackets.hits.Load()
 	snapshot.ChunkCacheMiss = s.chunkPackets.misses.Load()
 	snapshot.ChunkCacheSize = s.chunkPackets.size()
+	snapshot.ChunkFillSamples = s.metrics.chunkFillSamples.Load()
+	snapshot.ChunkFillLastNanos = s.metrics.chunkFillLastNanos.Load()
+	snapshot.ChunkFillMaxNanos = s.metrics.chunkFillMaxNanos.Load()
+	snapshot.ChunkStreamHolesLast = s.metrics.chunkStreamHolesLast.Load()
+	snapshot.ChunkStreamHolesMax = s.metrics.chunkStreamHolesMax.Load()
+	snapshot.ChunkStreamCatchUpSamples = s.metrics.chunkStreamCatchUpSamples.Load()
+	snapshot.ChunkStreamCatchUpLastNanos = s.metrics.chunkStreamCatchUpLastNanos.Load()
+	snapshot.ChunkStreamCatchUpMaxNanos = s.metrics.chunkStreamCatchUpMaxNanos.Load()
+	snapshot.ChunkStreamQueueLast = s.metrics.chunkStreamQueueLast.Load()
+	snapshot.ChunkStreamQueueMax = s.metrics.chunkStreamQueueMax.Load()
 	s.entityMu.Lock()
 	snapshot.Mobs = len(s.mobs)
 	snapshot.Items = len(s.items)
 	snapshot.XPOrbs = len(s.xpOrbs)
 	snapshot.Vehicles = len(s.vehicles)
+	snapshot.Displays = len(s.displays)
 	s.entityMu.Unlock()
 	s.hopperMu.Lock()
 	snapshot.Hoppers = len(s.hoppers)
@@ -144,6 +197,47 @@ func (m *serverMetrics) tickPercentiles() (p50, p95, p99 int64) {
 		return samples[index]
 	}
 	return at(50), at(95), at(99)
+}
+
+// observeChunkFill 记录一次“进入世界铺满中心窗口”的耗时样本（纳秒）。
+func (m *serverMetrics) observeChunkFill(nanos int64) {
+	m.chunkFillSamples.Add(1)
+	m.chunkFillLastNanos.Store(nanos)
+	raiseAtomicMax(&m.chunkFillMaxNanos, nanos)
+}
+
+// observeChunkStreamCatchUp 记录一次“中心变化后补满窗口”的耗时样本（纳秒）。
+func (m *serverMetrics) observeChunkStreamCatchUp(nanos int64) {
+	m.chunkStreamCatchUpSamples.Add(1)
+	m.chunkStreamCatchUpLastNanos.Store(nanos)
+	raiseAtomicMax(&m.chunkStreamCatchUpMaxNanos, nanos)
+}
+
+// observeChunkStreamHoles 记录一次中心变化时的窗口空洞数与历史最大值。
+func (m *serverMetrics) observeChunkStreamHoles(holes int) {
+	value := int64(holes)
+	m.chunkStreamHolesLast.Store(value)
+	raiseAtomicMax(&m.chunkStreamHolesMax, value)
+}
+
+// observeChunkStreamQueue 记录一次中心变化后的待发送队列长度与历史最大值。
+func (m *serverMetrics) observeChunkStreamQueue(length int) {
+	value := int64(length)
+	m.chunkStreamQueueLast.Store(value)
+	raiseAtomicMax(&m.chunkStreamQueueMax, value)
+}
+
+// raiseAtomicMax 用 CAS 把 target 提升到至少 value（写少读多，无锁）。
+func raiseAtomicMax(target *atomic.Int64, value int64) {
+	for {
+		current := target.Load()
+		if value <= current {
+			return
+		}
+		if target.CompareAndSwap(current, value) {
+			return
+		}
+	}
 }
 
 // chunkPacketCacheSize 返回缓存项数（诊断/指标用）。

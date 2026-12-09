@@ -6,10 +6,13 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
+	"gmcs/internal/item"
 	"gmcs/internal/registry"
+	"gmcs/internal/world"
 )
 
 // executeCondition 实现 /execute if|unless 的常用条件。返回 consumed 表示
@@ -44,6 +47,140 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 			ok = strings.EqualFold(name, qualifyBlockName(want))
 		}
 		return ok != negate, true, nil
+	case "items":
+		if len(tokens) < 6 || !strings.EqualFold(tokens[2], "entity") {
+			return false, false, fmt.Errorf("用法：/execute if|unless items entity <目标> <槽位> <物品谓词>")
+		}
+		targets, resolveErr := s.resolveCommandEntitiesFrom(actor, source, tokens[3])
+		if resolveErr != nil || len(targets) == 0 {
+			return negate, true, nil
+		}
+		var target *session
+		for _, candidate := range targets {
+			if candidate.kind == commandEntityPlayer && candidate.player != nil {
+				target = candidate.player
+				break
+			}
+		}
+		if target == nil {
+			return false, false, fmt.Errorf("items 当前只支持玩家目标")
+		}
+		slot, ok := executeItemSlot(target, tokens[4])
+		if !ok {
+			return false, false, fmt.Errorf("未知槽位：%s", tokens[4])
+		}
+		matched, predicateErr := executeItemPredicate(target.inventory.Get(slot), tokens[5])
+		if predicateErr != nil {
+			return false, false, predicateErr
+		}
+		return matched != negate, true, nil
+	case "blocks":
+		if len(tokens) < 11 {
+			return false, false, fmt.Errorf("用法：/execute if|unless blocks <起点> <终点> <目标起点> [all|masked]")
+		}
+		x1, y1, z1, parseErr := parseCommandPositionFrom(source, tokens[2], tokens[3], tokens[4])
+		if parseErr != nil {
+			return false, false, fmt.Errorf("起点坐标无效：%w", parseErr)
+		}
+		x2, y2, z2, parseErr := parseCommandPositionFrom(source, tokens[5], tokens[6], tokens[7])
+		if parseErr != nil {
+			return false, false, fmt.Errorf("终点坐标无效：%w", parseErr)
+		}
+		dx, dy, dz, parseErr := parseCommandPositionFrom(source, tokens[8], tokens[9], tokens[10])
+		if parseErr != nil {
+			return false, false, fmt.Errorf("目标坐标无效：%w", parseErr)
+		}
+		ax, ay, az := int(math.Floor(x1)), int(math.Floor(y1)), int(math.Floor(z1))
+		bx, by, bz := int(math.Floor(x2)), int(math.Floor(y2)), int(math.Floor(z2))
+		if ax > bx {
+			ax, bx = bx, ax
+		}
+		if ay > by {
+			ay, by = by, ay
+		}
+		if az > bz {
+			az, bz = bz, az
+		}
+		sx, sy, sz := bx-ax+1, by-ay+1, bz-az+1
+		if int64(sx)*int64(sy)*int64(sz) > 32768 {
+			return false, false, fmt.Errorf("区域过大（最大 32768 格）")
+		}
+		mode := "all"
+		if len(tokens) > 11 {
+			switch strings.ToLower(tokens[11]) {
+			case "all":
+			case "masked":
+				mode = "masked"
+			default:
+				return false, false, fmt.Errorf("模式必须是 all 或 masked")
+			}
+		}
+		w := s.worldFor(source.dim)
+		if w == nil {
+			return false, false, fmt.Errorf("目标维度不可用")
+		}
+		ox, oy, oz := int(math.Floor(dx)), int(math.Floor(dy)), int(math.Floor(dz))
+		matched := true
+		for y := 0; y < sy && matched; y++ {
+			for z := 0; z < sz && matched; z++ {
+				for x := 0; x < sx; x++ {
+					sourceState := w.BlockAt(ax+x, ay+y, az+z)
+					if mode == "masked" && sourceState == world.AirBlock {
+						continue
+					}
+					if w.BlockAt(ox+x, oy+y, oz+z) != sourceState {
+						matched = false
+						break
+					}
+				}
+			}
+		}
+		return matched != negate, true, nil
+	case "loaded":
+		if len(tokens) < 5 {
+			return false, false, fmt.Errorf("用法：/execute if|unless loaded <x> <y> <z>")
+		}
+		x, _, z, parseErr := parseCommandPositionFrom(source, tokens[2], tokens[3], tokens[4])
+		if parseErr != nil {
+			return false, false, fmt.Errorf("坐标无效：%w", parseErr)
+		}
+		w := s.worldFor(source.dim)
+		if w == nil {
+			return false, false, fmt.Errorf("目标维度不可用")
+		}
+		ok := w.ChunkLoaded(int(math.Floor(x))>>4, int(math.Floor(z))>>4)
+		return ok != negate, true, nil
+	case "biome":
+		if len(tokens) < 6 {
+			return false, false, fmt.Errorf("用法：/execute if|unless biome <x> <y> <z> <群系>")
+		}
+		x, _, z, parseErr := parseCommandPositionFrom(source, tokens[2], tokens[3], tokens[4])
+		if parseErr != nil {
+			return false, false, fmt.Errorf("坐标无效：%w", parseErr)
+		}
+		w := s.worldFor(source.dim)
+		if w == nil {
+			return false, false, fmt.Errorf("目标维度不可用")
+		}
+		biome, ok := w.BiomeAt(int(x), int(z))
+		if !ok {
+			return negate, true, nil
+		}
+		want := qualifyEntityName(tokens[5])
+		wantID, found := registry.SyncEntryID("minecraft:worldgen/biome", want)
+		if !found {
+			return false, false, fmt.Errorf("未知群系：%s", tokens[5])
+		}
+		return (int32(biome) == wantID) != negate, true, nil
+	case "dimension":
+		if len(tokens) < 3 {
+			return false, false, fmt.Errorf("用法：/execute if|unless dimension <维度>")
+		}
+		want := strings.ToLower(strings.TrimSpace(tokens[2]))
+		if !strings.Contains(want, ":") {
+			want = "minecraft:" + want
+		}
+		return (dimensionName(source.dim) == want) != negate, true, nil
 	case "entity":
 		if len(tokens) < 3 {
 			return false, false, fmt.Errorf("用法：/execute if|unless entity <目标>")
@@ -126,6 +263,67 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 	}
 }
 
+func executeItemSlot(target *session, text string) (int, bool) {
+	text = strings.ToLower(strings.TrimSpace(text))
+	switch text {
+	case "weapon.mainhand":
+		return target.selectedHotbarSlot(), true
+	case "weapon.offhand":
+		return item.SlotOffhand, true
+	case "armor.head":
+		return item.SlotHead, true
+	case "armor.chest":
+		return item.SlotChest, true
+	case "armor.legs":
+		return item.SlotLegs, true
+	case "armor.feet":
+		return item.SlotFeet, true
+	}
+	if strings.HasPrefix(text, "hotbar.") {
+		index, err := strconv.Atoi(strings.TrimPrefix(text, "hotbar."))
+		if err == nil && index >= 0 && index <= 8 {
+			return item.SlotHotbarStart + index, true
+		}
+		return 0, false
+	}
+	if strings.HasPrefix(text, "inventory.") {
+		index, err := strconv.Atoi(strings.TrimPrefix(text, "inventory."))
+		if err == nil && index >= 0 && index <= 26 {
+			return item.SlotMainStart + index, true
+		}
+		return 0, false
+	}
+	if strings.HasPrefix(text, "container.") {
+		index, err := strconv.Atoi(strings.TrimPrefix(text, "container."))
+		if err == nil && index >= 0 && index < item.InventorySlots {
+			return index, true
+		}
+		return 0, false
+	}
+	return 0, false
+}
+
+func executeItemPredicate(stack item.Stack, predicate string) (bool, error) {
+	predicate = strings.TrimSpace(predicate)
+	if predicate == "" {
+		return false, fmt.Errorf("物品谓词不能为空")
+	}
+	if strings.Contains(predicate, "[") || strings.Contains(predicate, "{") {
+		return false, fmt.Errorf("物品谓词组件暂不支持：%s", predicate)
+	}
+	if predicate == "*" {
+		return !stack.IsEmpty(), nil
+	}
+	if strings.HasPrefix(predicate, "#") {
+		return !stack.IsEmpty() && registry.ItemInTag(strings.TrimPrefix(predicate, "#"), stack.ItemID), nil
+	}
+	want, err := registry.ItemID(qualifyEntityName(predicate))
+	if err != nil {
+		return false, fmt.Errorf("未知物品：%s", predicate)
+	}
+	return !stack.IsEmpty() && stack.ItemID == want, nil
+}
+
 func (s *Server) scoreboardScore(target, objective string) int32 {
 	s.scoreboardMu.Lock()
 	defer s.scoreboardMu.Unlock()
@@ -133,6 +331,71 @@ func (s *Server) scoreboardScore(target, objective string) int32 {
 		return scores[target]
 	}
 	return 0
+}
+
+// commandScoresMatch 实现目标选择器 scores={objective=分数范围,...}。
+// 分数不存在时按原版谓词视为不匹配；支持 n、n..m、..m 与 n..。
+func (s *Server) commandScoresMatch(target, expression string) bool {
+	fields, ok := parseCommandScoresFilter(expression)
+	return ok && s.commandScoresMatchParsed(target, fields)
+}
+
+func parseCommandScoresFilter(expression string) (map[string]string, bool) {
+	expression = strings.TrimSpace(expression)
+	if len(expression) < 2 || expression[0] != '{' || expression[len(expression)-1] != '}' {
+		return nil, false
+	}
+	fields := make(map[string]string)
+	body := strings.TrimSpace(expression[1 : len(expression)-1])
+	if body != "" {
+		for _, field := range splitTopLevel(body, ',') {
+			objective, rawRange, ok := strings.Cut(field, "=")
+			if !ok || strings.TrimSpace(objective) == "" {
+				return nil, false
+			}
+			fields[strings.TrimSpace(objective)] = strings.TrimSpace(rawRange)
+		}
+	}
+	return fields, true
+}
+
+func (s *Server) commandScoresMatchParsed(target string, fields map[string]string) bool {
+	if len(fields) == 0 {
+		return true
+	}
+	s.scoreboardMu.Lock()
+	defer s.scoreboardMu.Unlock()
+	for objective, rawRange := range fields {
+		score, ok := s.scores[objective][target]
+		if !ok || !scoreboardRangeContains(rawRange, score) {
+			return false
+		}
+	}
+	return true
+}
+
+func scoreboardRangeContains(raw string, score int32) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	if lowerText, upperText, rangeSyntax := strings.Cut(raw, ".."); rangeSyntax {
+		if lowerText != "" {
+			lower, err := strconv.ParseInt(lowerText, 10, 32)
+			if err != nil || score < int32(lower) {
+				return false
+			}
+		}
+		if upperText != "" {
+			upper, err := strconv.ParseInt(upperText, 10, 32)
+			if err != nil || score > int32(upper) {
+				return false
+			}
+		}
+		return true
+	}
+	value, err := strconv.ParseInt(raw, 10, 32)
+	return err == nil && score == int32(value)
 }
 
 func compareScore(left int32, op string, right int32) bool {
@@ -165,6 +428,40 @@ func (s *Server) parseExecuteCondition(actor *session, source commandSource, tok
 		}
 		matched, _, err := s.executeCondition(actor, source, tokens[:6], negate)
 		return matched, 6, err
+	case "blocks":
+		if len(tokens) < 11 {
+			return false, 0, fmt.Errorf("用法：/execute if|unless blocks <起点> <终点> <目标起点> [all|masked]")
+		}
+		consumed := 11
+		if len(tokens) > 11 && !strings.EqualFold(tokens[11], "run") {
+			consumed = 12
+		}
+		matched, _, err := s.executeCondition(actor, source, tokens[:consumed], negate)
+		return matched, consumed, err
+	case "items":
+		if len(tokens) < 6 {
+			return false, 0, fmt.Errorf("用法：/execute if|unless items entity <目标> <槽位> <物品谓词>")
+		}
+		matched, _, err := s.executeCondition(actor, source, tokens[:6], negate)
+		return matched, 6, err
+	case "loaded":
+		if len(tokens) < 5 {
+			return false, 0, fmt.Errorf("用法：/execute if|unless loaded <x> <y> <z>")
+		}
+		matched, _, err := s.executeCondition(actor, source, tokens[:5], negate)
+		return matched, 5, err
+	case "biome":
+		if len(tokens) < 6 {
+			return false, 0, fmt.Errorf("用法：/execute if|unless biome <x> <y> <z> <群系>")
+		}
+		matched, _, err := s.executeCondition(actor, source, tokens[:6], negate)
+		return matched, 6, err
+	case "dimension":
+		if len(tokens) < 3 {
+			return false, 0, fmt.Errorf("用法：/execute if|unless dimension <维度>")
+		}
+		matched, _, err := s.executeCondition(actor, source, tokens[:3], negate)
+		return matched, 3, err
 	case "entity":
 		if len(tokens) < 3 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless entity <目标>")

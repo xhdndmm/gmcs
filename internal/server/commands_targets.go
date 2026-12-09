@@ -21,7 +21,9 @@ import (
 //	@s  命令执行者自己
 //
 // 支持 [distance=..N]、[limit=N]、[sort=nearest|furthest|random]、
-// [type=player] 与 [name=玩家名] 过滤。@e 由 resolveCommandEntities 处理；
+// [type=player]、[name=玩家名]、[tag=标签或!标签]、[team=队伍或!队伍]、
+// [scores=...] 与顶层 [nbt={...}] 过滤。@e 由
+// resolveCommandEntities 处理；
 // 本函数只负责玩家目标，因此遇到 @e 会返回明确错误。
 func (s *Server) resolveCommandTargets(source *session, text string) ([]*session, error) {
 	return s.resolveCommandTargetsFrom(source, commandSourceForSession(source), text)
@@ -53,19 +55,29 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 		return nil, fmt.Errorf("目标选择器无效：%s", text)
 	}
 	var (
-		limit    = -1
-		sortMode string
-		minDist  = 0.0
-		maxDist  = math.Inf(1)
-		nameOnly string
+		limit         = -1
+		sortMode      string
+		minDist       = 0.0
+		maxDist       = math.Inf(1)
+		nameOnly      string
+		tagOnly       string
+		teamOnly      string
+		scoresOnly    string
+		scoresFilter  map[string]string
+		scoresEnabled bool
+		nbtOnly       string
+		nbtFilter     map[string]string
+		nbtEnabled    bool
 	)
+	var spatial selectorSpatial
+	spatial.init(source.x, source.y, source.z)
 	if strings.HasPrefix(rest, "[") {
 		if !strings.HasSuffix(rest, "]") {
 			return nil, fmt.Errorf("目标选择器缺少 ]")
 		}
 		options := rest[1 : len(rest)-1]
 		if strings.TrimSpace(options) != "" {
-			for _, option := range strings.Split(options, ",") {
+			for _, option := range splitTopLevel(options, ',') {
 				option = strings.TrimSpace(option)
 				key, value, ok := strings.Cut(option, "=")
 				if !ok {
@@ -99,11 +111,39 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 					}
 				case "name":
 					nameOnly = strings.Trim(value, `"'`)
+				case "tag":
+					tagOnly = strings.Trim(value, `"'`)
+				case "team":
+					teamOnly = strings.Trim(value, `"'`)
+				case "scores":
+					scoresOnly = value
+				case "x", "y", "z", "dx", "dy", "dz":
+					if err := spatial.set(key, value); err != nil {
+						return nil, err
+					}
+				case "nbt":
+					nbtOnly = value
 				default:
 					return nil, fmt.Errorf("暂不支持目标选择器选项：%s", key)
 				}
 			}
 		}
+	}
+	if scoresOnly != "" {
+		var ok bool
+		scoresFilter, ok = parseCommandScoresFilter(scoresOnly)
+		if !ok {
+			return nil, fmt.Errorf("scores 选择器无效：%s", scoresOnly)
+		}
+		scoresEnabled = true
+	}
+	if nbtOnly != "" {
+		var err error
+		nbtFilter, err = parseCommandNBTFilter(nbtOnly)
+		if err != nil {
+			return nil, fmt.Errorf("nbt 选择器无效：%w", err)
+		}
+		nbtEnabled = true
 	}
 
 	candidates := s.playerSnapshot()
@@ -114,19 +154,37 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 		}
 	}
 	filtered := joined[:0]
+	minDistSq := minDist * minDist
+	maxDistSq := maxDist * maxDist
 	for _, candidate := range joined {
-		if nameOnly != "" && !strings.EqualFold(candidate.name, nameOnly) {
+		if nameOnly != "" && !commandNameMatches(candidate.name, nameOnly) {
+			continue
+		}
+		if tagOnly != "" && !commandTagMatches(s.entityTagsOf(candidate.uuid), tagOnly) {
+			continue
+		}
+		if teamOnly != "" && !commandTeamMatches(s.commandEntityTeam(candidate.name), teamOnly) {
+			continue
+		}
+		if scoresEnabled && !s.commandScoresMatchParsed(candidate.name, scoresFilter) {
+			continue
+		}
+		if nbtEnabled && !commandNBTMatches(s.commandEntityData(snapshotPlayerEntity(candidate)), nbtFilter) {
 			continue
 		}
 		sx, sy, sz := source.x, source.y, source.z
 		cx, cy, cz, _, _ := candidate.playerPosition()
-		distance := math.Hypot(math.Hypot(cx-sx, cy-sy), cz-sz)
+		if !spatial.contains(cx, cy, cz) {
+			continue
+		}
+		dx, dy, dz := cx-sx, cy-sy, cz-sz
+		distanceSq := dx*dx + dy*dy + dz*dz
 		if kind == 'p' || kind == 'r' || !math.IsInf(maxDist, 1) || minDist > 0 {
 			if candidate.dimensionID() != source.dim {
 				continue
 			}
 		}
-		if distance < minDist || distance > maxDist {
+		if distanceSq < minDistSq || distanceSq > maxDistSq {
 			continue
 		}
 		filtered = append(filtered, candidate)
@@ -136,7 +194,9 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 	nearest := func(a, b *session) bool {
 		ax, ay, az, _, _ := a.playerPosition()
 		bx, by, bz, _, _ := b.playerPosition()
-		return math.Hypot(math.Hypot(ax-source.x, ay-source.y), az-source.z) < math.Hypot(math.Hypot(bx-source.x, by-source.y), bz-source.z)
+		adx, ady, adz := ax-source.x, ay-source.y, az-source.z
+		bdx, bdy, bdz := bx-source.x, by-source.y, bz-source.z
+		return adx*adx+ady*ady+adz*adz < bdx*bdx+bdy*bdy+bdz*bdz
 	}
 	if sortMode == "" {
 		switch kind {
@@ -244,6 +304,96 @@ func parseSelectorDistance(text string) (float64, float64, error) {
 		return 0, 0, err
 	}
 	return value, value, nil
+}
+
+// selectorSpatial 实现目标选择器 x/y/z 与 dx/dy/dz 范围。
+// 坐标支持绝对值和以命令来源为基准的 ~ 相对值；范围端点包含边界。
+type selectorSpatial struct {
+	x, y, z    float64
+	dx, dy, dz float64
+	originSet  bool
+	sizeSet    bool
+}
+
+func (b *selectorSpatial) init(x, y, z float64) {
+	b.x, b.y, b.z = x, y, z
+}
+
+func (b *selectorSpatial) set(key, value string) error {
+	key = strings.ToLower(strings.TrimSpace(key))
+	value = strings.TrimSpace(value)
+	switch key {
+	case "x", "y", "z":
+		base := b.x
+		if key == "y" {
+			base = b.y
+		} else if key == "z" {
+			base = b.z
+		}
+		parsed, err := parseSelectorCoordinate(value, base)
+		if err != nil {
+			return fmt.Errorf("%s 坐标无效：%s", key, value)
+		}
+		switch key {
+		case "x":
+			b.x = parsed
+		case "y":
+			b.y = parsed
+		case "z":
+			b.z = parsed
+		}
+		b.originSet = true
+	case "dx", "dy", "dz":
+		parsed, err := strconv.ParseFloat(value, 64)
+		if err != nil || parsed < 0 || !finiteFloat(parsed) {
+			return fmt.Errorf("%s 范围无效：%s", key, value)
+		}
+		switch key {
+		case "dx":
+			b.dx = parsed
+		case "dy":
+			b.dy = parsed
+		case "dz":
+			b.dz = parsed
+		}
+		b.sizeSet = true
+	default:
+		return fmt.Errorf("不支持的空间选项：%s", key)
+	}
+	return nil
+}
+
+func (b selectorSpatial) contains(x, y, z float64) bool {
+	if !b.originSet && !b.sizeSet {
+		return true
+	}
+	originX, originY, originZ := b.x, b.y, b.z
+	return x >= originX && x <= originX+b.dx &&
+		y >= originY && y <= originY+b.dy &&
+		z >= originZ && z <= originZ+b.dz
+}
+
+func parseSelectorCoordinate(value string, base float64) (float64, error) {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.HasPrefix(value, "^") {
+		return 0, fmt.Errorf("坐标无效：%s", value)
+	}
+	if strings.HasPrefix(value, "~") {
+		offset := value[1:]
+		if offset == "" {
+			return base, nil
+		}
+		number, err := strconv.ParseFloat(offset, 64)
+		if err != nil || !finiteFloat(number) {
+			return 0, err
+		}
+		return base + number, nil
+	}
+	number, err := strconv.ParseFloat(value, 64)
+	if err != nil || !finiteFloat(number) {
+		return 0, err
+	}
+	return number, nil
 }
 
 // findCommandTarget 解析必须恰好一个玩家的目标参数。

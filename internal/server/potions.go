@@ -36,9 +36,8 @@ func (s *Server) throwPotion(player *session, slot int, stack item.Stack, linger
 	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
 	dirY := -math.Sin(pitchRad)
 	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
-	projectile := s.spawnPotionProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
-		dirX*speed, dirY*speed, dirZ*speed, stack.PotionID, stack.ItemID, player.entityID, lingering)
-	if projectile == nil {
+	if !s.spawnPotionProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
+		dirX*speed, dirY*speed, dirZ*speed, stack.PotionID, stack.ItemID, player.entityID, lingering) {
 		return
 	}
 	s.consumeItemAt(player, slot)
@@ -46,13 +45,13 @@ func (s *Server) throwPotion(player *session, slot int, stack item.Stack, linger
 
 // spawnPotionProjectile 创建药水投射物并广播 Add Entity 与物品元数据。
 func (s *Server) spawnPotionProjectile(dim world.Dimension, x, y, z, vx, vy, vz float64,
-	potionID, itemID, ownerID int32, lingering bool) *arrowEntity {
+	potionID, itemID, ownerID int32, lingering bool) bool {
 	typeID := s.splashPotionTypeID
 	if lingering {
 		typeID = s.lingeringPotionTypeID
 	}
 	if !s.arrowsEnabled || typeID == 0 {
-		return nil
+		return false
 	}
 	a := &arrowEntity{
 		ID:        s.entityIDs.Add(1),
@@ -74,14 +73,14 @@ func (s *Server) spawnPotionProjectile(dim world.Dimension, x, y, z, vx, vy, vz 
 	s.entityMu.Lock()
 	s.arrows[a.ID] = a
 	targets := s.markTrackedNearbyLocked(dim, a.X, a.Z, nil, a.ID)
-	s.entityMu.Unlock()
 	packets := append([][]byte{s.arrowAddEntityPacket(a)}, arrowMetadataPackets(a)...)
+	s.entityMu.Unlock()
 	for _, player := range targets {
 		for _, packet := range packets {
 			player.tryWrite(packet)
 		}
 	}
-	return a
+	return true
 }
 
 // consumeItemAt 消耗指定槽位的一个物品并同步客户端（创造模式不消耗）。
@@ -218,7 +217,11 @@ func (s *Server) extinguishPotionAoe(dim world.Dimension, x, y, z, radius float6
 		m.FireTicks = 0
 		if m.FireSynced {
 			m.FireSynced = false
-			packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 0, 0))
+			var flags byte
+			if m.Glowing {
+				flags |= 0x40
+			}
+			packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 0, flags))
 		}
 	}
 	s.entityMu.Unlock()

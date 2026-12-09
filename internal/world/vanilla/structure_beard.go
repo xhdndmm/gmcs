@@ -21,18 +21,40 @@ func (r *Router) BeardifierForChunk(chunk *GeneratedChunk, biomes *BiomeSource) 
 	rigids := make([]beardRigid, 0, 8)
 	pieces := make([]beardBox, 0, 8)
 	addStart := func(start *structureStart) {
-		if start == nil {
+		if start == nil || len(start.pieces) == 0 ||
+			!beardTerrainAdaptation(start.pieces[0].terrainAdaptation) {
 			return
+		}
+		minChunkX := chunk.ChunkX*16 - beardKernelRadius
+		maxChunkX := chunk.ChunkX*16 + 15 + beardKernelRadius
+		minChunkZ := chunk.ChunkZ*16 - beardKernelRadius
+		maxChunkZ := chunk.ChunkZ*16 + 15 + beardKernelRadius
+		for _, junction := range start.junctions {
+			if junction.owner.MaxX < minChunkX || junction.owner.MinX > maxChunkX ||
+				junction.owner.MaxZ < minChunkZ || junction.owner.MinZ > maxChunkZ {
+				continue
+			}
+			// 原版这里使用严格边界：junction.x <= chunkMin-12 或
+			// x >= chunkMin+15+12 时跳过，恰好落在 12 格外沿的连接点不算。
+			if junction.point.MinX > minChunkX && junction.point.MinX < maxChunkX &&
+				junction.point.MinZ > minChunkZ && junction.point.MinZ < maxChunkZ {
+				pieces = append(pieces, junction.point)
+			}
 		}
 		for _, piece := range start.pieces {
 			box, ok := beardBoxForPiece(piece)
 			if !ok {
 				continue
 			}
+			if box.MaxX < minChunkX || box.MinX > maxChunkX ||
+				box.MaxZ < minChunkZ || box.MinZ > maxChunkZ {
+				continue
+			}
 			// 原版把全部片段子盒传给 Beardifier；非地形调整片段也参与
 			// bury 的 *0.4 项，而不是只参与 rigid 偏移。
-			pieces = append(pieces, box)
-			if !beardTerrainAdaptation(piece.terrainAdaptation) {
+			rigidPiece := piece.projection == "rigid" ||
+				(piece.template == nil && piece.templateName == "")
+			if !rigidPiece || !beardTerrainAdaptation(piece.terrainAdaptation) {
 				continue
 			}
 			rigids = append(rigids, beardRigid{
@@ -111,4 +133,11 @@ func beardBoxForPiece(piece structurePiece) (beardBox, bool) {
 		MaxY: piece.origin[1] + size[1] - 1,
 		MaxZ: piece.origin[2] + size[2] - 1,
 	}, true
+}
+
+func jigsawRectToBeardBox(rect jigsawRect) beardBox {
+	return beardBox{
+		MinX: rect.minX, MinY: rect.minY, MinZ: rect.minZ,
+		MaxX: rect.maxX, MaxY: rect.maxY, MaxZ: rect.maxZ,
+	}
 }

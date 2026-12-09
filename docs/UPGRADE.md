@@ -29,8 +29,13 @@ go run ./tools/genstructures -jar server.jar -out internal/world/vanilla/data/st
 
 - [ ] 检查生成器是否有未知节点/缺失引用并 fail-fast，不能静默跳过。
 - [ ] 更新 `registry` 的计数器测试（方块/状态/实体/维度/配方数量）。
-- [ ] 重新生成 `internal/registry/light_generated.go` 与方块碰撞/硬度表。
-- [ ] 检查数据包 `pack_format`（当前 94）与 `min_format/max_format`。
+- [ ] 重新生成 `internal/registry/light_generated.go`、`block_motion_generated.go`
+      与方块碰撞/硬度表；`BlockMotion` 快照同时提供 `blocksMotion` 与
+      `solidRender`（OCEAN_FLOOR/place_on_ground），不能用碰撞形状代替。
+- [ ] 运行 `tools/vgoracle/BlockLight.java` 与 `tools/vgoracle/BlockMotion.java`
+      导出新版本快照，再以 `-light`/`-motion` 传给 `tools/genregistries`。
+- [ ] 检查数据包 `pack_format`（1.21.11 当前为 **81**；写成 94 会被服务端拒绝）
+      与 `min_format/max_format`。
 
 ## 3. 协议与客户端兼容
 
@@ -46,6 +51,8 @@ go run ./tools/genstructures -jar server.jar -out internal/world/vanilla/data/st
 - [ ] 检查区块负载版本（`internal/world/storage.go` 的 v18）是否能读取旧档；
       需要时增加迁移版本并更新 `tools/mapconvert`。
 - [ ] 检查 `level.dat`/玩家数据/结构起点/实体存档字段变化。
+- [ ] 检查结构默认开启（`structuresEnabled`）与 `<WorldDir>/structure_starts`
+      的迁移：旧区块不会回溯生成结构；升级后确认结构数据/模板池引用仍完整。
 - [ ] 升级后旧世界边界、生物群系、光照与方块状态 ID 不得静默错位。
 
 ## 5. 测试与文档

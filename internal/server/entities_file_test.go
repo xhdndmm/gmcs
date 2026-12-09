@@ -27,6 +27,9 @@ func TestMobPersistence(t *testing.T) {
 	spawnX, spawnY, spawnZ := first.spawnPositionFor(world.DimensionOverworld)
 	savedMob := first.addMob(world.DimensionOverworld, mobZombie, spawnX+1, spawnY, spawnZ+1)
 	savedMob.Health = 7
+	savedMob.PersistenceRequired = true
+	savedMob.Invulnerable = true
+	savedMob.Glowing = true
 
 	if err := first.saveEntities(); err != nil {
 		t.Fatal(err)
@@ -60,6 +63,15 @@ func TestMobPersistence(t *testing.T) {
 	}
 	if got.Health != 7 {
 		t.Fatalf("restored health = %v, want 7", got.Health)
+	}
+	if !got.PersistenceRequired {
+		t.Fatal("restored PersistenceRequired = false, want true")
+	}
+	if !got.Invulnerable {
+		t.Fatal("restored Invulnerable = false, want true")
+	}
+	if !got.Glowing {
+		t.Fatal("restored Glowing = false, want true")
 	}
 	if math.Abs(got.X-(spawnX+1)) > 1e-6 || math.Abs(got.Y-spawnY) > 1e-6 || math.Abs(got.Z-(spawnZ+1)) > 1e-6 {
 		t.Fatalf("restored position = (%v, %v, %v)", got.X, got.Y, got.Z)

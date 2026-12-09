@@ -27,9 +27,15 @@ func (s *Server) applyPotionToMobLocked(m *mob, potionID int32, env *mobEnvironm
 			// 生物没有饥饿值；饱和对生物无实际效果。
 		default:
 			applyMobEffectInstance(&m.Effects, effect.ID, effect.Duration, effect.Amplifier)
+			if effect.ID == registry.MobEffectGlowing {
+				m.Glowing = true
+			}
 			if env != nil {
 				instance := m.Effects[effect.ID]
 				env.packets = append(env.packets, mobEffectPacket(m.ID, effect.ID, instance))
+				if effect.ID == registry.MobEffectGlowing {
+					env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, mobSharedFlags(m)))
+				}
 			}
 		}
 	}
@@ -78,6 +84,10 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 		if effect.duration <= 0 {
 			effect.active = false
 			env.packets = append(env.packets, protocol.EncodeRemoveMobEffect(m.ID, int32(id)))
+			if id == registry.MobEffectGlowing {
+				m.Glowing = false
+				env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, mobSharedFlags(m)))
+			}
 			continue
 		}
 		if effect.nextTick > 0 {
@@ -105,6 +115,17 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 		}
 	}
 	return env, len(env.packets) > 0
+}
+
+func mobSharedFlags(m *mob) byte {
+	var flags byte
+	if m != nil && m.FireTicks > 0 {
+		flags |= 1
+	}
+	if m != nil && m.Glowing {
+		flags |= 0x40
+	}
+	return flags
 }
 
 func mobEffectInterval(id int32) int32 {

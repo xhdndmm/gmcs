@@ -28,10 +28,15 @@ type executeContext struct {
 // 子命令可链式组合；as 目前只接受玩家目标（生物不能执行玩家命令），
 // at 接受玩家、生物与掉落物。
 func (s *Server) handleExecuteCommand(executor, actor *session, source commandSource, argument string) {
-	tokens, err := splitCommandTokens(argument)
+	argument = strings.TrimSpace(argument)
+	spans, err := splitCommandTokensWithOffsets(argument)
 	if err != nil {
 		actor.tryWrite(protocol.EncodeSystemChat("命令语法错误：" + err.Error()))
 		return
+	}
+	tokens := make([]string, len(spans))
+	for i, span := range spans {
+		tokens[i] = span.text
 	}
 	if len(tokens) == 0 {
 		actor.tryWrite(protocol.EncodeSystemChat("用法：/execute <as|at|positioned|rotated> ... run <命令>"))
@@ -43,6 +48,14 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 		switch clause {
 		case "run":
 			command := strings.Join(tokens[i+1:], " ")
+			// tellraw 的 JSON 在引号内会被通用词法去掉引号；这里用 run 之后
+			// 的原始子串重建命令，让 handleCommandWithSource 看到原始 JSON。
+			if i+1 < len(tokens) &&
+				(strings.EqualFold(tokens[i+1], "tellraw") ||
+					strings.EqualFold(tokens[i+1], "summon") ||
+					strings.EqualFold(tokens[i+1], "data")) {
+				command = strings.TrimSpace(argument[spans[i].end:])
+			}
 			if command == "" {
 				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute ... run <命令>"))
 				return

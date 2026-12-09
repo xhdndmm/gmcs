@@ -40,14 +40,15 @@ func (s *Server) spawnShulkerBullet(shot pendingShulkerShot) {
 		X: shot.x, Y: shot.y, Z: shot.z, Target: shot.target, Damage: 4,
 		TypeID: s.shulkerBulletTypeID,
 	}
+	packet := protocol.EncodeAddEntity(b.ID, b.UUID, b.TypeID, b.X, b.Y, b.Z, 0, 0, 0, 0, 0)
+	dim, x, z := b.Dim, b.X, b.Z
 	s.entityMu.Lock()
 	if s.shulkerBullets == nil {
 		s.shulkerBullets = make(map[int32]*shulkerBullet)
 	}
 	s.shulkerBullets[b.ID] = b
 	s.entityMu.Unlock()
-	packet := protocol.EncodeAddEntity(b.ID, b.UUID, b.TypeID, b.X, b.Y, b.Z, 0, 0, 0, 0, 0)
-	s.writeToNearbyPlayers(packet, b.Dim, b.X, b.Z, nil)
+	s.writeToNearbyPlayers(packet, dim, x, z, nil)
 }
 
 func (s *Server) tickShulkerBullets() {

@@ -43,6 +43,131 @@ func TestDataGetEntityAndBlock(t *testing.T) {
 	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "count:2") {
 		t.Fatalf("block data output = %q", output)
 	}
+	buffer.Reset()
+	instance.handleCommand(player, "/data get block 0 100 0 Items[0].id")
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, `Items[0].id = "minecraft:stone"`) {
+		t.Fatalf("nested block data output = %q", output)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/data get block 0 100 0")
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "Block at (0, 100, 0)") {
+		t.Fatalf("full block data output = %q", output)
+	}
+}
+
+func TestCommandEntityDataReadsCurrentMobState(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	x, y, z := instance.spawnPositionFor(world.DimensionOverworld)
+	mob := instance.addMob(world.DimensionOverworld, mobZombie, x+1, y, z+1)
+	instance.entityMu.Lock()
+	mob.Health = 17
+	mob.CustomName = "snapshot-name"
+	instance.entityMu.Unlock()
+
+	entities, err := instance.resolveCommandEntities(player, "@e[type=minecraft:zombie,limit=1]")
+	if err != nil || len(entities) != 1 {
+		t.Fatalf("resolve command entity = %v, %v", entities, err)
+	}
+
+	instance.entityMu.Lock()
+	mob.Health = 3
+	mob.CustomName = "live-name"
+	instance.entityMu.Unlock()
+	data := commandEntityData(entities[0])
+	if value, ok := data.get("Health"); !ok || value != "3" {
+		t.Fatalf("entity Health = %q (present=%v), want 3", value, ok)
+	}
+	if value, ok := data.get("CustomName"); !ok || !strings.Contains(value, "live-name") {
+		t.Fatalf("entity CustomName = %q (present=%v), want live-name", value, ok)
+	}
+}
+
+func TestTargetSelectorTeamFilter(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	player.uuid = [16]byte{0x31}
+	player.markJoined()
+	instance.players[player.uuid] = player
+	player.setPlayerPosition(10.5, 64, -3.5, 0, 0)
+	instance.scoreboardMu.Lock()
+	team := newScoreboardTeam("red")
+	team.members[player.name] = struct{}{}
+	instance.teams = map[string]*scoreboardTeam{"red": team}
+	instance.scoreboardMu.Unlock()
+
+	players, err := instance.resolveCommandTargets(player, "@a[team=red]")
+	if err != nil || len(players) != 1 || players[0] != player {
+		t.Fatalf("team player selector = %v, %v", players, err)
+	}
+	entities, err := instance.resolveCommandEntities(player, "@e[team=red]")
+	if err != nil || len(entities) != 1 || entities[0].player != player {
+		t.Fatalf("team entity selector = %v, %v", entities, err)
+	}
+	if _, err := instance.resolveCommandTargets(player, "@a[team=!red]"); err == nil {
+		t.Fatal("negated team selector matched a red player")
+	}
+	instance.scoreboardMu.Lock()
+	instance.scores = map[string]map[string]int32{"points": {player.name: 7}}
+	instance.scoreboardMu.Unlock()
+	players, err = instance.resolveCommandTargets(player, "@a[scores={points=1..10}]")
+	if err != nil || len(players) != 1 {
+		t.Fatalf("score selector = %v, %v", players, err)
+	}
+	if entities, err := instance.resolveCommandEntities(player, "@e[scores={points=7}]"); err != nil ||
+		len(entities) != 1 || entities[0].player != player {
+		t.Fatalf("score entity selector = %v, %v", entities, err)
+	}
+	if _, err := instance.resolveCommandEntities(player, "@e[scores={points=8}]"); err == nil {
+		t.Fatal("score selector matched the wrong value")
+	}
+	if players, err := instance.resolveCommandTargets(player, "@a[x=10.5,y=64,z=-3.5]"); err != nil ||
+		len(players) != 1 {
+		t.Fatalf("spatial target selector = %v, %v", players, err)
+	}
+	if players, err := instance.resolveCommandTargets(player, "@a[x=~,y=~,z=~]"); err != nil ||
+		len(players) != 1 {
+		t.Fatalf("relative target selector = %v, %v", players, err)
+	}
+	if players, err := instance.resolveCommandEntities(player, "@e[dx=1,dy=1,dz=1]"); err != nil ||
+		len(players) != 1 {
+		t.Fatalf("relative spatial entity selector = %v, %v", players, err)
+	}
+	if _, err := instance.resolveCommandTargets(player, "@a[x=20,y=64,z=-3.5]"); err == nil {
+		t.Fatal("spatial selector matched an entity outside its box")
+	}
+}
+
+func TestTargetSelectorNameMatchesCustomName(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	player.uuid = [16]byte{0x41}
+	player.markJoined()
+	instance.players[player.uuid] = player
+	player.setPlayerPosition(0.5, 64, 0.5, 0, 0)
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, 2.5, 64, 0.5)
+	if zombie == nil {
+		t.Fatal("spawn zombie failed")
+	}
+	instance.entityMu.Lock()
+	zombie.CustomName = "NamedZombie"
+	instance.entityMu.Unlock()
+
+	entities, err := instance.resolveCommandEntities(player, "@e[name=NamedZombie]")
+	if err != nil || len(entities) != 1 || entities[0].id != zombie.ID {
+		t.Fatalf("custom name selector = %v, %v", entities, err)
+	}
+	if _, err := instance.resolveCommandEntities(player, "@e[name=zombie]"); err == nil {
+		t.Fatal("name selector matched a mob type name")
+	}
+	if entities, err := instance.resolveCommandEntities(player, `@e[nbt={CustomName:"NamedZombie"}]`); err != nil ||
+		len(entities) != 1 || entities[0].id != zombie.ID {
+		t.Fatalf("nbt selector = %v, %v", entities, err)
+	}
+	if _, err := instance.resolveCommandEntities(player, `@e[nbt={CustomName:"Other"}]`); err == nil {
+		t.Fatal("nbt selector matched the wrong custom name")
+	}
+	if players, err := instance.resolveCommandTargets(player, "@a[name=Builder]"); err != nil ||
+		len(players) != 1 || players[0] != player {
+		t.Fatalf("player name selector = %v, %v", players, err)
+	}
 }
 
 func TestLocateBiome(t *testing.T) {
@@ -78,6 +203,13 @@ func TestTagCommandAndSelector(t *testing.T) {
 	entities, err := instance.resolveCommandEntities(player, "@e[tag=friendly]")
 	if err != nil || len(entities) != 1 || entities[0].player != player {
 		t.Fatalf("tag selector = %v, %v", entities, err)
+	}
+	players, err := instance.resolveCommandTargets(player, "@a[tag=friendly]")
+	if err != nil || len(players) != 1 || players[0] != player {
+		t.Fatalf("player tag selector = %v, %v", players, err)
+	}
+	if _, err := instance.resolveCommandTargets(player, "@a[tag=!friendly]"); err == nil {
+		t.Fatal("negated player tag selector matched a tagged player")
 	}
 	instance.handleCommand(player, "/tag @s remove friendly")
 }

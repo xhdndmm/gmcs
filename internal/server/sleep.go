@@ -27,7 +27,7 @@ const (
 )
 
 func playerPoseMetadata(entityID int32, pose byte) []byte {
-	return protocol.EncodeEntityMetadataByte(entityID, protocol.EntityMetadataPoseIndex, pose)
+	return protocol.EncodeEntityMetadataPose(entityID, protocol.EntityMetadataPoseIndex, int32(pose))
 }
 
 // broadcastPlayerPose 同步玩家实体姿态；自己与附近客户端都需要更新。

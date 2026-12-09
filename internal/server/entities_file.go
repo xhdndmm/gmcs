@@ -14,6 +14,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gmcs/internal/item"
@@ -22,7 +23,8 @@ import (
 	"gmcs/internal/world"
 )
 
-// 实体持久化：各维度世界目录下的 entities.json（生物 + 掉落物 + 箭矢 + 经验球）。
+// 实体持久化：各维度世界目录下的 entities.json（生物、掉落物、箭矢、经验球、
+// 载具、落方块、画、展示框与显示实体）。
 //
 // 说明：gmcs 的区块存储是自定义格式（不含实体），因此实体单独保存在
 // 维度目录的 entities.json 中（主世界为世界目录，下界/末地为其子目录）；
@@ -53,6 +55,7 @@ type entityFile struct {
 	Falling   []fallingBlockRecord `json:"falling_blocks,omitempty"`
 	Paintings []paintingRecord     `json:"paintings,omitempty"`
 	Frames    []frameRecord        `json:"item_frames,omitempty"`
+	Displays  []displayRecord      `json:"displays,omitempty"`
 }
 
 // fallingBlockRecord 是一条持久化的下落实体。
@@ -102,6 +105,75 @@ type frameRecord struct {
 	Rotation  int     `json:"rotation,omitempty"`
 	Glow      bool    `json:"glow,omitempty"`
 	Item      string  `json:"item,omitempty"`
+}
+
+// displayRecord 保留 1.21.11 Display 家族的变换、插值和具体内容。
+type displayRecord struct {
+	Type                  string                   `json:"type"`
+	UUID                  string                   `json:"uuid"`
+	DisplayConfigured     bool                     `json:"display_configured,omitempty"`
+	X                     float64                  `json:"x"`
+	Y                     float64                  `json:"y"`
+	Z                     float64                  `json:"z"`
+	TeleportDuration      int32                    `json:"teleport_duration"`
+	InterpolationDuration int32                    `json:"interpolation_duration"`
+	StartInterpolation    int32                    `json:"start_interpolation"`
+	Translation           [3]float32               `json:"translation"`
+	Scale                 [3]float32               `json:"scale"`
+	LeftRotation          [4]float32               `json:"left_rotation"`
+	RightRotation         [4]float32               `json:"right_rotation"`
+	Billboard             byte                     `json:"billboard"`
+	Brightness            int32                    `json:"brightness"`
+	ViewRange             float32                  `json:"view_range"`
+	ShadowRadius          float32                  `json:"shadow_radius"`
+	ShadowStrength        float32                  `json:"shadow_strength"`
+	Width                 float32                  `json:"width"`
+	Height                float32                  `json:"height"`
+	GlowColorOverride     int32                    `json:"glow_color_override"`
+	TextJSON              string                   `json:"text"`
+	TextLineWidth         int32                    `json:"line_width"`
+	TextBackground        int32                    `json:"background"`
+	TextOpacity           byte                     `json:"text_opacity"`
+	TextSeeThrough        byte                     `json:"see_through"`
+	Item                  *playerItem              `json:"item,omitempty"`
+	ItemDisplay           byte                     `json:"item_display"`
+	BlockStateID          uint16                   `json:"block_state_id"`
+	BlockState            string                   `json:"block_state"`
+	BlockProperties       map[string]string        `json:"block_state_properties,omitempty"`
+	InteractionResponse   bool                     `json:"response"`
+	Attack                *interactionActionRecord `json:"attack,omitempty"`
+	Interaction           *interactionActionRecord `json:"interaction,omitempty"`
+	// present 记录旧 JSON 中实际出现的字段；旧版本没有 display_configured，
+	// 不能仅凭零值判断字段是缺省还是用户显式设置为 0。
+	present map[string]struct{}
+}
+
+type interactionActionRecord struct {
+	Player    string `json:"player"`
+	Timestamp int64  `json:"timestamp"`
+}
+
+func (r *displayRecord) UnmarshalJSON(data []byte) error {
+	type plain displayRecord
+	var value plain
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	*r = displayRecord(value)
+	r.present = make(map[string]struct{}, len(fields))
+	for key := range fields {
+		r.present[key] = struct{}{}
+	}
+	return nil
+}
+
+func (r displayRecord) hasField(key string) bool {
+	_, ok := r.present[key]
+	return ok
 }
 
 // xpOrbRecord 是一条持久化的经验球。Count 是合并后的可拾取次数
@@ -166,6 +238,24 @@ func finiteFloat(v float64) bool {
 // finitePosition 报告坐标是否全部为有限值。
 func finitePosition(x, y, z float64) bool {
 	return finiteFloat(x) && finiteFloat(y) && finiteFloat(z)
+}
+
+func finiteFloat32Array3(value, fallback [3]float32) [3]float32 {
+	for _, component := range value {
+		if !finiteFloat(float64(component)) {
+			return fallback
+		}
+	}
+	return value
+}
+
+func finiteFloat32Array4(value, fallback [4]float32) [4]float32 {
+	for _, component := range value {
+		if !finiteFloat(float64(component)) {
+			return fallback
+		}
+	}
+	return value
 }
 
 // validStoredY 报告 Y 是否在合理世界范围内（留 64 格余量，兼容掉入虚空/高空的实体）。
@@ -234,6 +324,9 @@ type mobRecord struct {
 	// FireTicks 是剩余着火 tick（原版实体存档的 Fire 字段；0 时省略字段，
 	// 旧存档不含该字段时按 0 恢复）。
 	FireTicks int `json:"fire_ticks,omitempty"`
+	// TicksFrozen 是累计细雪冻结 tick（原版实体存档的 TicksFrozen 字段，
+	// 范围 0–mobFreezeTicksRequired；0 时省略字段，旧存档不含该字段时按 0 恢复）。
+	TicksFrozen int `json:"ticks_frozen,omitempty"`
 	// Charged 是闪电充能苦力怕标记（只对 creeper 生效）。
 	Charged bool `json:"charged,omitempty"`
 	// Baby/AgeTicks 是幼年标记与剩余成长 tick（原版 AgeableMob 的 Age 字段
@@ -256,12 +349,33 @@ type mobRecord struct {
 	PandaVariant uint8 `json:"panda_variant,omitempty"`
 	// LifeTicks 是恼鬼等临时召唤生物的剩余寿命。
 	LifeTicks int `json:"life_ticks,omitempty"`
+	// PersistenceRequired 禁止按距离反弃用。
+	PersistenceRequired bool `json:"persistence_required,omitempty"`
+	NoAI                bool `json:"no_ai,omitempty"`
+	Invulnerable        bool `json:"invulnerable,omitempty"`
+	Glowing             bool `json:"glowing,omitempty"`
+	// CustomName 是命名牌名称；空表示未命名。
+	CustomName        string `json:"custom_name,omitempty"`
+	CustomNameVisible bool   `json:"custom_name_visible,omitempty"`
+	// LeashHolder 是牵引到的玩家 UUID（hex）。
+	LeashHolder string `json:"leash_holder,omitempty"`
 	// Tamed/Sitting/Owner 是可驯服生物的持久化状态。
 	Tamed   bool   `json:"tamed,omitempty"`
 	Sitting bool   `json:"sitting,omitempty"`
 	Owner   string `json:"owner,omitempty"`
 	// Equipment 是生物装备槽（协议顺序 0–5）。
 	Equipment []playerItem `json:"equipment,omitempty"`
+	// Mannequin 的装饰状态；旧存档缺省时使用官方默认值。
+	MannequinConfigured        bool              `json:"mannequin_configured,omitempty"`
+	MannequinHiddenLayers      byte              `json:"mannequin_hidden_layers,omitempty"`
+	MannequinMainHand          byte              `json:"mannequin_main_hand,omitempty"`
+	MannequinPose              byte              `json:"mannequin_pose,omitempty"`
+	MannequinImmovable         bool              `json:"mannequin_immovable,omitempty"`
+	MannequinDescription       string            `json:"mannequin_description,omitempty"`
+	MannequinHideDesc          bool              `json:"mannequin_hide_description,omitempty"`
+	MannequinProfileName       string            `json:"mannequin_profile_name,omitempty"`
+	MannequinProfileUUID       string            `json:"mannequin_profile_uuid,omitempty"`
+	MannequinProfileProperties []profileProperty `json:"mannequin_profile_properties,omitempty"`
 	// 村民/流浪商人的交易报价与补货时间。
 	Trades         []merchantOfferRecord `json:"trades,omitempty"`
 	TradeXP        int32                 `json:"trade_xp,omitempty"`
@@ -363,6 +477,13 @@ func loadMerchantOffers(records []merchantOfferRecord) []merchantOffer {
 	return result
 }
 
+func leashHolderHex(uuid [16]byte) string {
+	if uuid == [16]byte{} {
+		return ""
+	}
+	return hex.EncodeToString(uuid[:])
+}
+
 // saveEntities 把全部维度中的生物、掉落物与箭矢写入各自目录（原子写入）。
 func (s *Server) saveEntities() error {
 	s.entitySaveMu.Lock()
@@ -377,6 +498,7 @@ func (s *Server) saveEntities() error {
 		falling   []fallingBlockRecord
 		paintings []paintingRecord
 		frames    []frameRecord
+		displays  []displayRecord
 	}
 	files := make(map[world.Dimension]*dimFile, 3)
 	get := func(dim world.Dimension) *dimFile {
@@ -395,34 +517,52 @@ func (s *Server) saveEntities() error {
 		}
 		file := get(m.Dim)
 		file.mobs = append(file.mobs, mobRecord{
-			Type:           mobKinds[m.Kind].name,
-			UUID:           hex.EncodeToString(m.UUID[:]),
-			X:              m.X,
-			Y:              m.Y,
-			Z:              m.Z,
-			Yaw:            m.Yaw,
-			Pitch:          m.Pitch,
-			Health:         m.Health,
-			FireTicks:      m.FireTicks,
-			Charged:        m.Charged,
-			Baby:           m.Baby,
-			AgeTicks:       m.AgeTicks,
-			LoveTicks:      m.LoveTicks,
-			BreedCooldown:  m.BreedCooldown,
-			EggTicks:       m.EggTicks,
-			Size:           m.Size,
-			Saddle:         m.Saddle,
-			Sheared:        m.Sheared,
-			PandaVariant:   m.PandaVariant,
-			LifeTicks:      m.LifeTicks,
-			Tamed:          m.Tamed,
-			Sitting:        m.Sitting,
-			Owner:          m.Owner,
-			Equipment:      storedMobEquipment(m),
-			Trades:         storedMerchantOffers(m.TradeOffers),
-			TradeXP:        m.TradeXP,
-			TradeLevel:     m.TradeLevel,
-			TradeRestockAt: m.TradeRestockAt,
+			Type:                       mobKinds[m.Kind].name,
+			UUID:                       hex.EncodeToString(m.UUID[:]),
+			X:                          m.X,
+			Y:                          m.Y,
+			Z:                          m.Z,
+			Yaw:                        m.Yaw,
+			Pitch:                      m.Pitch,
+			Health:                     m.Health,
+			FireTicks:                  m.FireTicks,
+			TicksFrozen:                m.TicksFrozen,
+			Charged:                    m.Charged,
+			Baby:                       m.Baby,
+			AgeTicks:                   m.AgeTicks,
+			LoveTicks:                  m.LoveTicks,
+			BreedCooldown:              m.BreedCooldown,
+			EggTicks:                   m.EggTicks,
+			Size:                       m.Size,
+			Saddle:                     m.Saddle,
+			Sheared:                    m.Sheared,
+			PandaVariant:               m.PandaVariant,
+			LifeTicks:                  m.LifeTicks,
+			PersistenceRequired:        m.PersistenceRequired,
+			NoAI:                       m.NoAI,
+			Invulnerable:               m.Invulnerable,
+			Glowing:                    m.Glowing,
+			CustomName:                 m.CustomName,
+			CustomNameVisible:          m.CustomNameVisible,
+			LeashHolder:                leashHolderHex(m.LeashHolder),
+			Tamed:                      m.Tamed,
+			Sitting:                    m.Sitting,
+			Owner:                      m.Owner,
+			Equipment:                  storedMobEquipment(m),
+			MannequinConfigured:        true,
+			MannequinHiddenLayers:      m.MannequinHiddenLayers,
+			MannequinMainHand:          m.MannequinMainHand,
+			MannequinPose:              m.MannequinPose,
+			MannequinImmovable:         m.MannequinImmovable,
+			MannequinDescription:       m.MannequinDescription,
+			MannequinHideDesc:          m.MannequinHideDesc,
+			MannequinProfileName:       m.MannequinProfileName,
+			MannequinProfileUUID:       hex.EncodeToString(m.MannequinProfileUUID[:]),
+			MannequinProfileProperties: append([]profileProperty(nil), m.mannequinProfileProperties()...),
+			Trades:                     storedMerchantOffers(m.TradeOffers),
+			TradeXP:                    m.TradeXP,
+			TradeLevel:                 m.TradeLevel,
+			TradeRestockAt:             m.TradeRestockAt,
 		})
 	}
 	for _, e := range s.items {
@@ -542,6 +682,63 @@ func (s *Server) saveEntities() error {
 			Glow: f.Glow, Item: itemName,
 		})
 	}
+	for _, d := range s.displays {
+		if d == nil {
+			continue
+		}
+		record := displayRecord{
+			Type: displayTypeName(d.Kind), UUID: hex.EncodeToString(d.UUID[:]),
+			DisplayConfigured: true,
+			X:                 d.X, Y: d.Y, Z: d.Z,
+			TeleportDuration: d.TeleportDuration, InterpolationDuration: d.InterpolationDuration,
+			StartInterpolation: d.StartInterpolation,
+			Translation:        d.Translation, Scale: d.Scale,
+			LeftRotation: d.LeftRotation, RightRotation: d.RightRotation,
+			Billboard: d.Billboard, Brightness: d.Brightness,
+			ViewRange: d.ViewRange, ShadowRadius: d.ShadowRadius, ShadowStrength: d.ShadowStrength,
+			Width: d.Width, Height: d.Height, GlowColorOverride: d.GlowColorOverride,
+			TextJSON: d.TextJSON, TextLineWidth: d.TextLineWidth,
+			TextBackground: d.TextBackground, TextOpacity: d.TextOpacity,
+			TextSeeThrough: d.TextSeeThrough,
+			ItemDisplay:    d.ItemDisplay,
+		}
+		if d.Kind == displayInteraction {
+			record.InteractionResponse = d.InteractionResponse
+			if d.Attack != nil {
+				record.Attack = &interactionActionRecord{
+					Player:    hex.EncodeToString(d.Attack.PlayerUUID[:]),
+					Timestamp: d.Attack.Timestamp,
+				}
+			}
+			if d.Interaction != nil {
+				record.Interaction = &interactionActionRecord{
+					Player:    hex.EncodeToString(d.Interaction.PlayerUUID[:]),
+					Timestamp: d.Interaction.Timestamp,
+				}
+			}
+		}
+		if !d.Item.IsEmpty() {
+			if name, ok := registry.ItemName(d.Item.ItemID); ok {
+				record.Item = &playerItem{
+					Item: name, Count: d.Item.Count, Potion: d.Item.PotionID,
+					Damage: d.Item.Damage, RepairCost: d.Item.RepairCost,
+					CustomName:   d.Item.CustomName,
+					Enchantments: storedEnchantments(d.Item.Enchantments),
+					TrimPattern:  d.Item.TrimPattern, TrimMaterial: d.Item.TrimMaterial,
+					Components: storedComponents(d.Item.Components),
+				}
+			}
+		}
+		if d.Kind == displayBlock {
+			record.BlockStateID = d.BlockState
+			if name, props, ok := registry.StateProps(d.BlockState); ok {
+				record.BlockState = name
+				record.BlockProperties = cloneProps(props)
+			}
+		}
+		file := get(d.Dim)
+		file.displays = append(file.displays, record)
+	}
 	for _, p := range s.paintings {
 		if p == nil {
 			continue
@@ -561,7 +758,7 @@ func (s *Server) saveEntities() error {
 
 	var firstErr error
 	for _, file := range files {
-		content, err := json.MarshalIndent(entityFile{Mobs: file.mobs, Items: file.items, Arrows: file.arrows, XPOrbs: file.xpOrbs, Vehicles: file.vehicles, Falling: file.falling, Paintings: file.paintings, Frames: file.frames}, "", "  ")
+		content, err := json.MarshalIndent(entityFile{Mobs: file.mobs, Items: file.items, Arrows: file.arrows, XPOrbs: file.xpOrbs, Vehicles: file.vehicles, Falling: file.falling, Paintings: file.paintings, Frames: file.frames, Displays: file.displays}, "", "  ")
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -570,17 +767,12 @@ func (s *Server) saveEntities() error {
 		}
 		content = append(content, '\n')
 		path := s.entityFilePath(file.dim)
-		temp := path + ".tmp"
-		if err := os.WriteFile(temp, content, 0o644); err != nil {
+		// 与 players.json 一致走 writeAtomicFile：临时文件先 fsync 再 rename。
+		// 直接 os.WriteFile + rename 只保证名字替换的原子性，掉电/强制终止后
+		// 可能出现“entities.json 存在但为空或被截断”的损坏存档。
+		if err := writeAtomicFile(path, content, 0o644); err != nil {
 			if firstErr == nil {
-				firstErr = fmt.Errorf("写入 %s：%w", temp, err)
-			}
-			continue
-		}
-		if err := os.Rename(temp, path); err != nil {
-			_ = os.Remove(temp)
-			if firstErr == nil {
-				firstErr = fmt.Errorf("重命名 %s：%w", path, err)
+				firstErr = fmt.Errorf("写入 %s：%w", path, err)
 			}
 		}
 	}
@@ -616,6 +808,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	restoredFalling := 0
 	restoredPaintings := 0
 	restoredFrames := 0
+	restoredDisplays := 0
 	s.entityMu.Lock()
 	for _, record := range file.Mobs {
 		kind, ok := kindByName[record.Type]
@@ -659,21 +852,31 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			pitch = 0
 		}
 		m := &mob{
-			ID:     s.entityIDs.Add(1),
-			UUID:   uuid,
-			TypeID: typeID,
-			Kind:   kind,
-			Dim:    dim,
-			X:      record.X,
-			Y:      record.Y,
-			Z:      record.Z,
-			Yaw:    yaw,
-			Pitch:  pitch,
-			Health: health,
-			Size:   size,
+			ID:                s.entityIDs.Add(1),
+			UUID:              uuid,
+			TypeID:            typeID,
+			Kind:              kind,
+			Dim:               dim,
+			X:                 record.X,
+			Y:                 record.Y,
+			Z:                 record.Z,
+			Yaw:               yaw,
+			Pitch:             pitch,
+			Health:            health,
+			Size:              size,
+			CustomName:        record.CustomName,
+			CustomNameVisible: record.CustomNameVisible,
+		}
+		if raw := strings.TrimSpace(record.LeashHolder); raw != "" {
+			if decoded, err := hex.DecodeString(raw); err == nil && len(decoded) == 16 {
+				copy(m.LeashHolder[:], decoded)
+			}
 		}
 		// 着火时长限幅（异常存档不会让生物永久燃烧）。
 		m.FireTicks = clampStoredInt(record.FireTicks, 0, maxStoredFireTicks)
+		// 冻结 tick 限幅到原版 getTicksRequiredToFreeze（0–140），越界存档
+		// 不会让生物一载入就处于“完全冻结”的伤害结算状态。
+		m.TicksFrozen = clampStoredInt(record.TicksFrozen, 0, mobFreezeTicksRequired)
 		if kind == mobCreeper {
 			m.Charged = record.Charged
 		}
@@ -692,8 +895,39 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		if kind == mobPanda {
 			m.PandaVariant = min(record.PandaVariant, 6)
 		}
+		if kind == mobMannequin {
+			// 旧存档没有 mannequin_configured，保持官方默认值；新存档
+			// 使用完整快照，因此 hidden_layers=0、left hand、隐藏描述也能恢复。
+			m.MannequinHiddenLayers = 0x7F
+			m.MannequinMainHand = 1
+			m.MannequinDescription = "entity.minecraft.mannequin.label"
+			if record.MannequinConfigured {
+				m.MannequinHiddenLayers = record.MannequinHiddenLayers
+				m.MannequinMainHand = record.MannequinMainHand
+				m.MannequinPose = record.MannequinPose
+				m.MannequinImmovable = record.MannequinImmovable
+				m.MannequinDescription = record.MannequinDescription
+				m.MannequinHideDesc = record.MannequinHideDesc
+				m.MannequinProfileName = record.MannequinProfileName
+				m.setMannequinProfileProperties(sanitizeProfileProperties(record.MannequinProfileProperties))
+				if decoded, err := parseMobUUID(record.MannequinProfileUUID); err == nil {
+					m.MannequinProfileUUID = decoded
+				}
+			}
+		}
 		if kind == mobVex {
 			m.LifeTicks = clampStoredInt(record.LifeTicks, 1, 1200)
+		}
+		m.PersistenceRequired = record.PersistenceRequired
+		m.NoAI = record.NoAI
+		m.Invulnerable = record.Invulnerable
+		m.Glowing = record.Glowing
+		// 可剔服生物（狼/猫/鹦鹉）的剔服归属：狼铠等 body 装备只能由主人
+		// 取下，因此必须随存档恢复。
+		if isTamableMob(kind) {
+			m.Tamed = record.Tamed
+			m.Sitting = record.Sitting
+			m.Owner = record.Owner
 		}
 		if kind == mobPig {
 			m.Saddle = record.Saddle
@@ -913,6 +1147,140 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		s.frames[f.ID] = f
 		restoredFrames++
 	}
+	for _, record := range file.Displays {
+		if !validStoredPosition(record.X, record.Y, record.Z) {
+			continue
+		}
+		kind, ok := displayKindFromName(record.Type)
+		if !ok || s.displayTypeID(kind) == 0 {
+			continue
+		}
+		uuid, uuidErr := parseMobUUID(record.UUID)
+		if uuidErr != nil {
+			uuid = newEntityUUID()
+		}
+		d := newDisplayEntity(s.entityIDs.Add(1), uuid, dim, kind, record.X, record.Y, record.Z)
+		configured := record.DisplayConfigured
+		has := func(field string) bool { return configured || record.hasField(field) }
+		if has("teleport_duration") {
+			d.TeleportDuration = int32(clampStoredInt(int(record.TeleportDuration), 0, 59))
+		}
+		if has("interpolation_duration") {
+			d.InterpolationDuration = int32(clampStoredInt(int(record.InterpolationDuration), 0, 1<<30))
+		}
+		if has("start_interpolation") {
+			d.StartInterpolation = int32(clampStoredInt(int(record.StartInterpolation), 0, 1<<30))
+		}
+		if has("translation") {
+			d.Translation = finiteFloat32Array3(record.Translation, [3]float32{})
+		}
+		if has("scale") {
+			d.Scale = finiteFloat32Array3(record.Scale, [3]float32{1, 1, 1})
+		}
+		if has("left_rotation") {
+			d.LeftRotation = finiteFloat32Array4(record.LeftRotation, [4]float32{0, 0, 0, 1})
+		}
+		if has("right_rotation") {
+			d.RightRotation = finiteFloat32Array4(record.RightRotation, [4]float32{0, 0, 0, 1})
+		}
+		if record.Billboard <= 3 && has("billboard") {
+			d.Billboard = record.Billboard
+		}
+		if has("brightness") {
+			d.Brightness = record.Brightness
+		}
+		if has("view_range") && finiteFloat(float64(record.ViewRange)) && record.ViewRange > 0 {
+			d.ViewRange = record.ViewRange
+		}
+		if has("shadow_radius") &&
+			finiteFloat(float64(record.ShadowRadius)) && record.ShadowRadius >= 0 {
+			d.ShadowRadius = record.ShadowRadius
+		}
+		if has("shadow_strength") &&
+			finiteFloat(float64(record.ShadowStrength)) && record.ShadowStrength >= 0 {
+			d.ShadowStrength = record.ShadowStrength
+		}
+		if kind == displayInteraction {
+			if has("width") && finiteFloat(float64(record.Width)) && record.Width > 0 {
+				d.Width = record.Width
+			}
+			if has("height") && finiteFloat(float64(record.Height)) && record.Height > 0 {
+				d.Height = record.Height
+			}
+			if has("response") {
+				d.InteractionResponse = record.InteractionResponse
+			}
+			d.Attack = restoredInteractionAction(record.Attack)
+			d.Interaction = restoredInteractionAction(record.Interaction)
+		} else {
+			if has("width") && finiteFloat(float64(record.Width)) && record.Width >= 0 {
+				d.Width = record.Width
+			}
+			if has("height") && finiteFloat(float64(record.Height)) && record.Height >= 0 {
+				d.Height = record.Height
+			}
+		}
+		if has("glow_color_override") {
+			d.GlowColorOverride = record.GlowColorOverride
+		}
+		if has("text") {
+			if len(record.TextJSON) <= maxDisplayTextJSONSize {
+				if _, err := encodeTellrawComponent(record.TextJSON); err == nil {
+					d.TextJSON = record.TextJSON
+				}
+			}
+		}
+		if has("line_width") {
+			d.TextLineWidth = int32(clampStoredInt(int(record.TextLineWidth), 1, 1<<30))
+		}
+		if has("background") {
+			d.TextBackground = record.TextBackground
+		}
+		if has("text_opacity") {
+			d.TextOpacity = record.TextOpacity
+		}
+		if record.TextSeeThrough > 1 {
+			d.TextSeeThrough = 0
+		} else if has("see_through") {
+			d.TextSeeThrough = record.TextSeeThrough
+		}
+		if record.Item != nil && !strings.EqualFold(record.Item.Item, "minecraft:air") && record.Item.Count > 0 {
+			if stack, err := item.FromName(record.Item.Item, record.Item.Count); err == nil {
+				stack.PotionID = record.Item.Potion
+				stack.Damage = record.Item.Damage
+				stack.RepairCost = record.Item.RepairCost
+				stack.CustomName = record.Item.CustomName
+				stack.Enchantments = itemEnchantments(record.Item.Enchantments)
+				applyStoredTrim(&stack, *record.Item)
+				applyStoredComponents(&stack, record.Item.Components)
+				d.Item = sanitizeStoredStack(stack)
+			}
+		}
+		if has("item_display") && record.ItemDisplay <= 3 {
+			d.ItemDisplay = record.ItemDisplay
+		}
+		blockStateLoaded := false
+		if record.BlockStateID != 0 {
+			if _, ok := registry.BlockNameByState(record.BlockStateID); ok {
+				d.BlockState = record.BlockStateID
+				blockStateLoaded = true
+			}
+		}
+		if !blockStateLoaded && record.BlockState != "" {
+			props := record.BlockProperties
+			if props == nil {
+				props = map[string]string{}
+			}
+			if state, ok := registry.StateWithProps(record.BlockState, props); ok {
+				d.BlockState = state
+			}
+		}
+		if s.displays == nil {
+			s.displays = make(map[int32]*displayEntity)
+		}
+		s.displays[d.ID] = d
+		restoredDisplays++
+	}
 	for _, record := range file.Falling {
 		if s.fallingTypeID == 0 || !fallingBlockNames[record.Block] {
 			slog.Warn("跳过不支持的下落方块", "block", record.Block)
@@ -997,6 +1365,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 	if restoredFrames > 0 {
 		slog.Info("restored item frames from disk", "dimension", dim, "count", restoredFrames)
 	}
+	if restoredDisplays > 0 {
+		slog.Info("restored displays from disk", "dimension", dim, "count", restoredDisplays)
+	}
 	if restoredVehicles > 0 {
 		slog.Info("restored vehicles from disk", "dimension", dim, "count", restoredVehicles)
 	}
@@ -1018,6 +1389,17 @@ func parseMobUUID(value string) ([16]byte, error) {
 	return uuid, nil
 }
 
+func restoredInteractionAction(record *interactionActionRecord) *interactionAction {
+	if record == nil {
+		return nil
+	}
+	uuid, err := parseMobUUID(record.Player)
+	if err != nil {
+		return nil
+	}
+	return &interactionAction{PlayerUUID: uuid, Timestamp: record.Timestamp}
+}
+
 // entityAutosaveLoop 周期保存生物与掉落物数据；ctx 取消时退出。
 func (s *Server) entityAutosaveLoop(ctx context.Context) {
 	ticker := time.NewTicker(mobAutosaveInterval)
@@ -1027,6 +1409,9 @@ func (s *Server) entityAutosaveLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if s.savesOff.Load() {
+				continue
+			}
 			if err := s.saveEntities(); err != nil {
 				slog.Error("entity autosave failed", "error", err)
 			}

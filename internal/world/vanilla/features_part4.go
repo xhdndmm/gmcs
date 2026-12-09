@@ -165,9 +165,12 @@ func (s springConfiguration) matches(block SurfaceBlock) bool {
 
 func (r *Router) placePatch(chunk *GeneratedChunk, random *legacyRandom, patch patchConfiguration, x, y, z int) {
 	for attempt := 0; attempt < patch.tries; attempt++ {
-		offsetX := x + random.nextIntBounded(patch.xzSpread*2+1) - patch.xzSpread
-		offsetY := y + random.nextIntBounded(patch.yzSpread*2+1) - patch.yzSpread
-		offsetZ := z + random.nextIntBounded(patch.xzSpread*2+1) - patch.xzSpread
+		// RandomPatchFeature 对每个轴调用两次 nextInt(spread+1) 并相减；
+		// 不是一次 nextInt(2*spread+1) 再减 spread。两者范围相同，但随机流
+		// 消费和分布不同，会从结构中的下一个 feature piece 开始整体错位。
+		offsetX := x + random.nextIntBounded(patch.xzSpread+1) - random.nextIntBounded(patch.xzSpread+1)
+		offsetY := y + random.nextIntBounded(patch.yzSpread+1) - random.nextIntBounded(patch.yzSpread+1)
+		offsetZ := z + random.nextIntBounded(patch.xzSpread+1) - random.nextIntBounded(patch.xzSpread+1)
 		r.applyFeatureRef(chunk, random, patch.feature, offsetX, offsetY, offsetZ)
 	}
 }
@@ -256,6 +259,10 @@ func leafLitterCanSurviveName(name string) bool {
 }
 
 func (r *Router) placeSelector(chunk *GeneratedChunk, random *legacyRandom, selector selectorConfiguration, x, y, z int) {
+	// 原版 RandomSelectorFeature：nextFloat() 与每个 entry 的 chance
+	// 比较，未命中任何 entry 时选 default。官方 worldtrace 第二棵树
+	// 的随机流（31,31,24,24,24,24）证明比较消费 31 位 + 命中后
+	// feature 加载再消费 4 次 24 位，与这里的实现完全一致。
 	var chosen *featureRef
 	for _, entry := range selector.entries {
 		if random.nextFloat() < entry.chance {
@@ -508,7 +515,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, random *legacyRandom, re
 		case placed.vegetation != nil:
 			r.placeVegetationPatch(chunk, random, *placed.vegetation, x, y, z)
 		case placed.pile != nil:
-			r.placeBlockPile(chunk, random, *placed.pile, x, y, z)
+			r.placeBlockPile(chunk, world, random, *placed.pile, x, y, z)
 		case placed.disk != nil:
 			r.placeDisk(chunk, random, *placed.disk, x, y, z)
 		case placed.bamboo != nil:
@@ -656,7 +663,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, random *legacyRandom, re
 		case placed.vegetation != nil:
 			r.placeVegetationPatch(chunk, random, *placed.vegetation, position.x, position.y, position.z)
 		case placed.pile != nil:
-			r.placeBlockPile(chunk, random, *placed.pile, position.x, position.y, position.z)
+			r.placeBlockPile(chunk, world, random, *placed.pile, position.x, position.y, position.z)
 		case placed.disk != nil:
 			r.placeDisk(chunk, random, *placed.disk, position.x, position.y, position.z)
 		case placed.bamboo != nil:
@@ -700,6 +707,7 @@ func treeMinimumWidth(configuration treeConfiguration, treeHeight, layer int) in
 // blob/spruce/pine 树叶放置器。2×2 树干已支持；复杂分叉树仍退化为
 // 2×2 主干，minimum_size 只做基础空间检查。
 func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, x, y, z int) {
+	r.treeLogs = r.treeLogs[:0]
 	switch configuration.trunkType {
 	case "minecraft:forking_trunk_placer":
 		r.placeForkingTree(chunk, world, random, configuration, x, y, z)
@@ -794,6 +802,7 @@ func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *l
 		for dz := 0; dz < width; dz++ {
 			for offset := 0; offset < height; offset++ {
 				chunk.SetBlock(x+dx, y+offset, z+dz, configuration.trunk)
+				r.treeLogs = append(r.treeLogs, featurePosition{x: x + dx, y: y + offset, z: z + dz})
 			}
 		}
 	}
@@ -806,18 +815,19 @@ func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *l
 	// 深色橡木/巨型树在主干顶部向外分叉；简单增加两层树干。
 	if width == 2 && configuration.trunkType != "minecraft:mega_jungle_trunk_placer" {
 		for offset := height - 2; offset < height; offset++ {
-			if random.nextBoolean() {
-				chunk.SetBlock(x-1, y+offset, z+random.nextIntBounded(2), configuration.trunk)
+			placeBranch := func(bx, by, bz int, place bool) {
+				if !place {
+					return
+				}
+				chunk.SetBlock(bx, by, bz, configuration.trunk)
+				if chunk.InRange(bx, by, bz) {
+					r.treeLogs = append(r.treeLogs, featurePosition{x: bx, y: by, z: bz})
+				}
 			}
-			if random.nextBoolean() {
-				chunk.SetBlock(x+width, y+offset, z+random.nextIntBounded(2), configuration.trunk)
-			}
-			if random.nextBoolean() {
-				chunk.SetBlock(x+random.nextIntBounded(2), y+offset, z-1, configuration.trunk)
-			}
-			if random.nextBoolean() {
-				chunk.SetBlock(x+random.nextIntBounded(2), y+offset, z+width, configuration.trunk)
-			}
+			placeBranch(x-1, y+offset, z+random.nextIntBounded(2), random.nextBoolean())
+			placeBranch(x+width, y+offset, z+random.nextIntBounded(2), random.nextBoolean())
+			placeBranch(x+random.nextIntBounded(2), y+offset, z-1, random.nextBoolean())
+			placeBranch(x+random.nextIntBounded(2), y+offset, z+width, random.nextBoolean())
 		}
 	}
 	leaves := make([]featurePosition, 0, 64)
@@ -868,6 +878,7 @@ func (r *Router) placeTreeBranches(chunk *GeneratedChunk, world *featureWorld, r
 			by++
 			if chunk.InRange(bx, by, bz) {
 				chunk.SetBlock(bx, by, bz, configuration.trunk)
+				r.treeLogs = append(r.treeLogs, featurePosition{x: bx, y: by, z: bz})
 			}
 		}
 		if chunk.InRange(bx, by+1, bz) {

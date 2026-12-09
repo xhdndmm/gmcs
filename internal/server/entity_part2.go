@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strings"
 	"time"
 
 	"gmcs/internal/config"
@@ -170,26 +171,41 @@ func (s *Server) followMobPath(w *world.World, m *mob, speed float64) bool {
 
 // mobGroundY 从 fromY 附近向下寻找可站立地面，避免把下界基岩顶/洞穴
 // 上方的方块误当成目标列地面。炽足兽把岩浆表面视为可站立地面。
+//
+// 空气/水/岩浆先判并携带“上方方块是空气”的结果：常见落地路径只需 2 次
+// 列读取，且不再对空气逐格做方块名二分查找（门判定只在非流体候选上做）。
 func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (float64, bool) {
 	start := int(math.Floor(fromY)) + 1
 	if maxY := world.WorldMinY + world.WorldHeight - 2; start > maxY {
 		start = maxY
 	}
+	aboveAir := false
+	aboveKnown := false
 	for y := start; y >= world.WorldMinY; y-- {
 		state := w.BlockAt(x, y, z)
-		if name, ok := s.blockNameOf(state); ok && isDoorState(state) && doorIsOpenState(name, state) {
-			// 打开的门没有碰撞，不能当作可站立地面。
+		water, lava := isWaterState(state), isLavaState(state)
+		if state == world.AirBlock || water || lava {
+			if m.Kind == mobStrider && lava {
+				return float64(y) + 1, true
+			}
+			aboveAir, aboveKnown = state == world.AirBlock, true
 			continue
 		}
-		if m.Kind == mobStrider && isLavaState(state) {
-			return float64(y) + 1, true
+		// 非空气/水/岩浆的方块才可能是门：只在候选上解析方块名（二分）。
+		if name, ok := s.blockNameOf(state); ok {
+			if _, door := registry.PlacementDoors[name]; door && doorIsOpenState(name, state) {
+				// 打开的门没有碰撞，不能当作可站立地面。
+				aboveAir, aboveKnown = false, true
+				continue
+			}
 		}
-		if state == world.AirBlock || isWaterState(state) || isLavaState(state) {
-			continue
+		if !aboveKnown {
+			aboveAir = y+1 <= world.WorldMinY+world.WorldHeight-1 && s.isAirState(w.BlockAt(x, y+1, z))
 		}
-		if y+1 <= world.WorldMinY+world.WorldHeight-1 && s.isAirState(w.BlockAt(x, y+1, z)) {
+		if aboveAir {
 			return float64(y + 1), true
 		}
+		aboveAir, aboveKnown = s.isAirState(state), true
 	}
 	return 0, false
 }
@@ -213,6 +229,17 @@ func (s *Server) tryMoveMob(w *world.World, m *mob, newX, newZ float64) bool {
 	maxStep := 1.1 + 0.5*float64(mobJumpBoostLevel(m))
 	if delta > maxStep || delta < -mobMaxFall {
 		return false
+	}
+	if delta < -0.5 {
+		supportY := int(math.Floor(groundY)) - 1
+		surface := w.BlockAt(blockX, supportY, blockZ)
+		surfaceTop := float64(supportY)
+		for _, box := range registry.BlockStateShape(surface) {
+			if top := float64(supportY) + float64(box.Y2)/16; top > surfaceTop {
+				surfaceTop = top
+			}
+		}
+		s.tryTrampleFarmland(m.Dim, w, surface, surfaceTop, newX, newZ, m.Y-surfaceTop)
 	}
 	m.X, m.Y, m.Z = newX, groundY, newZ
 	return true
@@ -452,27 +479,6 @@ func playerLooksAtMob(player *session, m *mob) bool {
 		px, py+mobEyeHeight, pz, m.X, m.Y+mobEyeHeight, m.Z)
 }
 
-// teleportEnderman 尝试把末影人随机传送到附近的合法位置；失败时返回 nil。
-// 调用方必须持有 entityMu。
-func (s *Server) teleportEnderman(m *mob) []byte {
-	w := s.worldFor(m.Dim)
-	for attempt := 0; attempt < 16; attempt++ {
-		dx := int(s.nextRandom()%33) - 16
-		dz := int(s.nextRandom()%33) - 16
-		newX, newZ := m.X+float64(dx), m.Z+float64(dz)
-		if !s.insideBorder(newX, newZ) {
-			continue
-		}
-		groundY, ok := s.mobGroundY(w, m, int(math.Floor(newX)), int(math.Floor(newZ)), m.Y+12)
-		if !ok || math.Abs(groundY-m.Y) > 12 {
-			continue
-		}
-		m.X, m.Y, m.Z = newX, groundY, newZ
-		return protocol.EncodeEntityPositionSync(m.ID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch, true)
-	}
-	return nil
-}
-
 // trySpawnMob 在随机玩家附近尝试生成一只生物。
 // 与原版一致：敌对生物只在夜晚生成（下界与末地不区分昼夜），被动生物在
 // 白天生成且需要草方块；末地只生成末影人。无光照引擎，因此不区分亮度。
@@ -604,8 +610,8 @@ func (s *Server) trySpawnMob(players []*session) {
 		categories[category] >= mobCategoryCap(s.config.MaxMobs, category) {
 		return
 	}
-	// 被动生物只在主世界的草方块上生成（近似原版）。
-	if mobKinds[kind].passive && dim != world.DimensionNether {
+	// CREATURE 类别仅在适合的地表生成；中立动物也属于该类别。
+	if mobVanillaCategoryOf(kind) == vanillaMobCreature && dim != world.DimensionNether {
 		allowed := false
 		switch column.TopState {
 		case world.GrassBlock, world.RedSandBlock, world.SandBlock, world.SnowBlock:
@@ -630,7 +636,8 @@ func (s *Server) trySpawnMob(players []*session) {
 		}
 		spawnY = int(ground)
 	}
-	if !s.spawnLightAllowed(w, dim, blockX, spawnY, blockZ, mobKinds[kind].passive) {
+	if !s.spawnLightAllowed(w, dim, blockX, spawnY, blockZ,
+		mobVanillaCategoryOf(kind) != vanillaMobMonster) {
 		return
 	}
 	s.addMob(dim, kind, float64(blockX)+0.5, float64(spawnY), float64(blockZ)+0.5)
@@ -1057,6 +1064,57 @@ func mobTameFoodTag(kind mobKind) string {
 	}
 }
 
+// catGiftEntry 是 gameplay/cat_morning_gift 战利品表的一条条目。
+type catGiftEntry struct {
+	item   string
+	weight int
+}
+
+// catGiftTable 是已驯服猫的早晨礼物表（原版 gameplay/cat_morning_gift：
+// 单次抽取 1 条，总权重 44）。权重按原版战利品表；离线环境无法核对
+// 上游数据，若与某版本的战利品表有差异，应以此表为唯一修改点。
+var catGiftTable = [...]catGiftEntry{
+	{item: "minecraft:rabbit_hide", weight: 10},
+	{item: "minecraft:rabbit_foot", weight: 2},
+	{item: "minecraft:chicken", weight: 10},
+	{item: "minecraft:phantom_membrane", weight: 2},
+	{item: "minecraft:string", weight: 10},
+	{item: "minecraft:rotten_flesh", weight: 10},
+}
+
+// catGiftTableTotalWeight 是 catGiftTable 的权重总和。
+func catGiftTableTotalWeight() int {
+	total := 0
+	for _, entry := range catGiftTable {
+		total += entry.weight
+	}
+	return total
+}
+
+// catGiftItem 按权重掷一次猫礼物条目。
+func (s *Server) catGiftItem() string {
+	roll := s.nextInt(catGiftTableTotalWeight())
+	for _, entry := range catGiftTable {
+		if roll < entry.weight {
+			return entry.item
+		}
+		roll -= entry.weight
+	}
+	return catGiftTable[0].item
+}
+
+// catGiftReady 报告猫本 tick 是否可以送出礼物：已驯服、成年、未坐下，
+// 且主人（owner 为 nil 表示主人不在线/不在附近）在 mobCatGiftOwnerRange
+// 格内。原版 CatRelaxOnOwnerGoal 要求猫在睡着的玩家床边，这里用水平
+// 距离近似。
+func catGiftReady(m *mob, owner *session) bool {
+	if m.Kind != mobCat || !m.Tamed || m.Baby || m.Sitting || owner == nil {
+		return false
+	}
+	ownerX, _, ownerZ, _, _ := owner.playerPosition()
+	return math.Hypot(ownerX-m.X, ownerZ-m.Z) <= mobCatGiftOwnerRange
+}
+
 // pigSaddleMetadata 返回猪鞍的 Set Entity Data 包（Saddle 为 VarInt 0/1）。
 func pigSaddleMetadata(id int32, saddled bool) []byte {
 	value := int32(0)
@@ -1081,8 +1139,24 @@ func striderSaddleMetadata(id int32, saddled bool) []byte {
 // mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志、幼年标记与猪鞍）。
 func mobMetadataPackets(m *mob) [][]byte {
 	var packets [][]byte
+	if m.LeashHolderID != 0 {
+		packets = append(packets, protocol.EncodeSetEntityLink(m.ID, m.LeashHolderID))
+	}
+	if m.CustomName != "" {
+		packets = append(packets,
+			protocol.EncodeEntityMetadataOptionalText(m.ID, protocol.EntityMetadataCustomNameIndex,
+				protocol.AppendNBTString(nil, m.CustomName)),
+			protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCustomNameVisibleIndex, m.CustomNameVisible))
+	}
+	var sharedFlags byte
 	if m.FireTicks > 0 {
-		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 0, 1))
+		sharedFlags |= 1
+	}
+	if m.Glowing {
+		sharedFlags |= 0x40
+	}
+	if sharedFlags != 0 {
+		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 0, sharedFlags))
 	}
 	if mobKinds[m.Kind].ageable {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, m.Baby))
@@ -1119,7 +1193,95 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaMainGeneIndex, m.PandaVariant))
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaFlagsIndex, m.PandaFlags))
 	}
+	if m.Kind == mobMannequin {
+		packets = append(packets,
+			protocol.EncodeEntityMetadataHumanoidArm(m.ID, protocol.EntityMetadataPlayerMainHandIndex, int32(m.MannequinMainHand)),
+			protocol.EncodeEntityMetadataByte(m.ID, 16, m.MannequinHiddenLayers),
+			protocol.EncodeEntityMetadataBool(m.ID, 18, m.MannequinImmovable),
+			protocol.EncodeEntityMetadataPose(m.ID, protocol.EntityMetadataPoseIndex, int32(m.MannequinPose)),
+			protocol.EncodeEntityMetadataProfile(m.ID, 17, mannequinProfilePayload(m)),
+		)
+		var description []byte
+		if !m.MannequinHideDesc && m.MannequinDescription != "" {
+			rawDescription := strings.TrimSpace(m.MannequinDescription)
+			if rawDescription == "entity.minecraft.mannequin.label" {
+				description = protocol.AppendNBTTranslatable(nil, rawDescription)
+			} else if strings.HasPrefix(rawDescription, "{") {
+				if component, err := encodeTellrawComponent(m.MannequinDescription); err == nil {
+					description = component
+				}
+			} else {
+				description = protocol.AppendNBTString(nil, m.MannequinDescription)
+			}
+		}
+		packets = append(packets, protocol.EncodeEntityMetadataOptionalText(m.ID, 19, description))
+	}
 	return packets
+}
+
+// mannequinProfilePayload 编码 ResolvableProfile 的 name/id/properties
+// 三个字段。属性列表的顺序与 entries 中保存的保持一致。
+func mannequinProfilePayload(m *mob) []byte {
+	var payload []byte
+	hasName := m != nil && m.MannequinProfileName != "" && len(m.MannequinProfileName) <= 16
+	payload = protocol.AppendBool(payload, hasName)
+	if hasName {
+		payload = protocol.AppendString(payload, m.MannequinProfileName)
+	}
+	hasUUID := m != nil && m.MannequinProfileUUID != ([16]byte{})
+	payload = protocol.AppendBool(payload, hasUUID)
+	if hasUUID {
+		payload = append(payload, m.MannequinProfileUUID[:]...)
+	}
+	properties := []profileProperty(nil)
+	if m != nil {
+		properties = sanitizeProfileProperties(m.mannequinProfileProperties())
+	}
+	payload = protocol.AppendVarInt(payload, int32(len(properties)))
+	for _, property := range properties {
+		payload = protocol.AppendString(payload, property.Name)
+		payload = protocol.AppendString(payload, property.Value)
+		hasSignature := property.Signature != ""
+		payload = protocol.AppendBool(payload, hasSignature)
+		if hasSignature {
+			payload = protocol.AppendString(payload, property.Signature)
+		}
+	}
+	return payload
+}
+
+// sanitizeProfileProperties 应用原版 ResolvableProfile 的列表和字符串上限。
+// 无效或超限项会被截断/跳过，避免坏存档造成巨大客户端数据包。
+func sanitizeProfileProperties(properties []profileProperty) []profileProperty {
+	if len(properties) == 0 {
+		return nil
+	}
+	limit := len(properties)
+	if limit > 16 {
+		limit = 16
+	}
+	valid := true
+	for _, property := range properties[:limit] {
+		if property.Name == "" || property.Value == "" ||
+			len(property.Name) > 64 || len(property.Value) > 32767 ||
+			len(property.Signature) > 1024 {
+			valid = false
+			break
+		}
+	}
+	if valid && limit == len(properties) {
+		return properties
+	}
+	out := make([]profileProperty, 0, limit)
+	for _, property := range properties[:limit] {
+		if property.Name == "" || property.Value == "" ||
+			len(property.Name) > 64 || len(property.Value) > 32767 ||
+			len(property.Signature) > 1024 {
+			continue
+		}
+		out = append(out, property)
+	}
+	return out
 }
 
 // addMob 生成一只指定种类的生物并把 Add Entity 广播给同维度的附近玩家。
@@ -1158,6 +1320,12 @@ func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64,
 		Y:      y,
 		Z:      z,
 		Health: stats.health,
+		// 末影人受伤传送的伤害基准（见 tickEndermanTeleport）：生成时同步，
+		// 避免刚生成就被箭矢命中时报漏一次传送。
+		PrevHealth: stats.health,
+		// 方块内移动判定（甜浆果丛）以上一 tick 位置为基准，生成时先写入。
+		PrevX: x,
+		PrevZ: z,
 	}
 	if kind == mobMagmaCube {
 		if size <= 0 {
@@ -1171,8 +1339,19 @@ func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64,
 	if kind == mobPanda {
 		m.PandaVariant = uint8(s.nextRandom() % 7)
 	}
+	if kind == mobMannequin {
+		// Mannequin.defineSynchedData 默认隐藏所有模型层、右手与描述组件。
+		m.MannequinHiddenLayers = 0x7F
+		m.MannequinMainHand = 1
+		m.MannequinDescription = "entity.minecraft.mannequin.label"
+	}
 	if kind == mobVex {
 		m.LifeTicks = 1200 // 原版 Vex 召唤后约 60 秒消失
+	}
+	if kind == mobWarden {
+		// 声波在射程内需要先蓄力 34 tick（原版 SonicBoom 的
+		// TICKS_BEFORE_PLAYING_SOUND），因此生成后首枚声波同样从蓄力开始。
+		m.ShootCooldown = wardenSonicBoomChargeTicks
 	}
 	m.AirTicks = 300 // 原版 Mob 默认 300 tick 氧气
 	if kind == mobChicken {
@@ -1183,22 +1362,23 @@ func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64,
 		m.Baby = true
 		m.AgeTicks = mobBabyGrowTicks
 	}
+	// 生成包在发布到 s.mobs 前构造；发布后 tick goroutine 可能同时修改字段。
+	if m.FireTicks > 0 {
+		m.FireSynced = true
+	}
+	packets := [][]byte{protocol.EncodeAddEntity(m.ID, m.UUID, m.TypeID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch)}
+	packets = append(packets, mobMetadataPackets(m)...)
+	logID, logX, logY, logZ := m.ID, m.X, m.Y, m.Z
 	s.entityMu.Lock()
 	s.mobs[m.ID] = m
 	targets := s.markTrackedNearbyLocked(dim, x, z, nil, m.ID)
 	s.entityMu.Unlock()
-	packets := [][]byte{protocol.EncodeAddEntity(m.ID, m.UUID, m.TypeID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch)}
-	// 生成的生物可能已着火（读档恢复）或为幼年：把对应元数据一并下发。
-	if m.FireTicks > 0 {
-		m.FireSynced = true
-	}
-	packets = append(packets, mobMetadataPackets(m)...)
 	for _, player := range targets {
 		for _, packet := range packets {
 			player.tryWrite(packet)
 		}
 	}
-	slog.Debug("mob spawned", "id", m.ID, "kind", stats.name, "x", m.X, "y", m.Y, "z", m.Z)
+	slog.Debug("mob spawned", "id", logID, "kind", stats.name, "x", logX, "y", logY, "z", logZ)
 	return m
 }
 
@@ -1214,7 +1394,7 @@ func (s *Server) sendExistingEntities(player *session) error {
 	tr.dim = dim
 	packets := make([][]byte, 0, 32)
 	inRange := func(x, z float64) bool {
-		return inTrackingRange(px, pz, x, z, entityTrackingRange)
+		return inTrackingRangeSq(px, pz, x, z, entityTrackingRangeSq)
 	}
 	for _, m := range s.mobs {
 		if m.Dead || m.Dim != dim || !inRange(m.X, m.Z) {
@@ -1236,6 +1416,13 @@ func (s *Server) sendExistingEntities(player *session) error {
 		}
 		tr.ids.add(frame.ID)
 		packets = append(packets, s.framePackets(frame)...)
+	}
+	for _, display := range s.displays {
+		if display.Dim != dim || !inRange(display.X, display.Z) {
+			continue
+		}
+		tr.ids.add(display.ID)
+		packets = append(packets, s.displayPackets(display)...)
 	}
 	for _, e := range s.items {
 		if e.Dim != dim || !inRange(e.X, e.Z) {
@@ -1301,6 +1488,12 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	px, py, pz, _, _ := player.playerPosition()
 
+	if s.tryAttackInteraction(player, targetID) {
+		return
+	}
+	if s.tryAttackMannequin(player, targetID) {
+		return
+	}
 	if s.tryAttackItemFrame(player, targetID) {
 		return
 	}
@@ -1335,7 +1528,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		s.entityMu.Unlock()
 		return // 不同维度：忽略。
 	}
-	if math.Hypot(px-m.X, pz-m.Z) > playerAttackRange || math.Abs(py-m.Y) > 3 {
+	if math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 3 {
 		s.entityMu.Unlock()
 		return // 超出攻击距离：忽略（简单的服务端校验）。
 	}
@@ -1347,17 +1540,33 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		s.entityMu.Unlock()
 		return // 受击无敌帧内：忽略。
 	}
+	if m.Invulnerable {
+		s.entityMu.Unlock()
+		return
+	}
 	player.lastAttackEntityID.Store(m.ID)
 	player.lastAttackAt.Store(s.worldAge.Load())
 	m.HurtCooldown = mobHurtCooldownTicks
 	held := player.inventory.Get(player.selectedHotbarSlot())
 	damage := playerMeleeDamage(player)
+	// 重锤下落攻击：按落距追加额外伤害；暴击随后把基础伤害与下落加成一起
+	// 放大（数值口径见 combat_items.go 的重锤常量）。
+	smashFall := player.maceSmashFallDistance(held, py)
+	if smashFall > 0 {
+		damage += maceSmashBonusDamage(smashFall)
+	}
 	// 跳跃暴击：下落中攻击造成 1.5 倍伤害（与原版一致）。
 	if player.isFalling() {
 		damage *= playerCritMultiplier
 	}
 	// 锋利/亡灵杀手/节肢杀手（数值展开自 1.21.11 附魔数据）。
 	damage += s.meleeEnchantDamage(held, m)
+	var packets [][]byte
+	// 狼铠：原版 Wolf.actuallyHurt 完全吸收伤害（生命值不变），改为消耗铠甲耐久。
+	armorAbsorbed := s.absorbWolfArmorDamage(m, damage, s.playerAttackDamageTypeID, &packets)
+	if armorAbsorbed {
+		damage = 0
+	}
 	// Wither 半血后的护甲阶段按倍率减伤。
 	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
@@ -1373,10 +1582,15 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
 	position := [3]float64{m.X, m.Y + 1, m.Z}
-	packets := [][]byte{
+	packets = append(packets,
 		protocol.EncodeHurtAnimation(m.ID, m.Yaw),
 		protocol.EncodeDamageEvent(m.ID, s.playerAttackDamageTypeID, player.entityID, player.entityID, &position),
-		protocol.EncodeEntitySoundEffect(s.mobHurtSound(kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0),
+	)
+	// 被狼铠吸收时原版不发出生物受击音效（改用 wolf armor 音效，由
+	// absorbWolfArmorDamage 追加）。
+	if !armorAbsorbed {
+		packets = append(packets, protocol.EncodeEntitySoundEffect(
+			s.mobHurtSound(kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0))
 	}
 	died := m.Health <= 0
 	// 猪灵受击后激怒（原版猪灵未被激怒时保持中立）。
@@ -1392,18 +1606,21 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	if kind == mobEnderman {
 		m.Angry = true
-		if !died {
-			if movePacket := s.teleportEnderman(m); movePacket != nil {
-				packets = append(packets, movePacket)
-				packets = append(packets, protocol.EncodeEntitySoundEffect(s.soundEndermanTeleport,
+		if !died && s.teleportEnderman(m) {
+			packets = append(packets,
+				protocol.EncodeEntityPositionSync(m.ID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch, true),
+				protocol.EncodeEntitySoundEffect(s.soundEndermanTeleport,
 					protocol.SoundCategoryHostile, m.ID, 1, 1, 0))
-			}
 		}
+		// 近战传送已在此结算：同步生命值基准，避免 tickMobs 的受伤传送
+		// 判定（见 tickEndermanTeleport）重复传送一次。
+		m.PrevHealth = m.Health
 	}
-	// 潜影贝受击后会尝试短距离传送（原版 Shulker 的 teleport 行为）。
+	// 潜影贝受击后会尝试传送到附近的可站立位置（原版 Shulker#teleportSomewhere）；
+	// 冷却与尝试次数见 shulker.go。
 	if kind == mobShulker && !died {
-		if movePacket := s.teleportShulker(m); movePacket != nil {
-			packets = append(packets, movePacket)
+		if s.tryShulkerTeleport(m) {
+			packets = append(packets, protocol.EncodeEntityPositionSync(m.ID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch, true))
 		}
 	}
 	if died {
@@ -1421,11 +1638,20 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 				m.FireTicks = ticks
 			}
 		}
-		// 击退：基础 0.4 格，每级 +0.5 格。
+		// 击退：基础 0.4 格，每级 +0.5 格；重锤下落攻击在基础击退之上再追加
+		// 一段更强的水平击退（落距大于 5 格时更强），并把命中点周围的生物
+		// 一起推开。
 		knockback := mobKnockback + 0.5*float64(enchantLevel(held, enchants().knockback))
+		if smashFall > 0 {
+			knockback += maceSmashKnockbackDistance(smashFall)
+		}
+		centerX, centerZ := m.X, m.Z
 		if packet := s.knockbackMob(m, px, pz, knockback); packet != nil {
 			// 未死亡：沿攻击者反方向击退一小段。
 			packets = append(packets, packet)
+		}
+		if smashFall > 0 {
+			packets = append(packets, s.maceSmashKnockbackNearby(m, centerX, centerZ, smashFall)...)
 		}
 	}
 	x, y, z := m.X, m.Y, m.Z
@@ -1434,6 +1660,11 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 
 	for _, packet := range packets {
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	}
+	// 重锤下落攻击命中后重置下落起点（原版把 fallDistance 归零）：命中前
+	// 累计的摔落伤害不再结算，之后继续下落从当前高度重新累计。
+	if smashFall > 0 {
+		player.resetFallForSmash(py)
 	}
 	// 横扫之刃：剑、非疾跑、附魔等级 > 0 时对目标附近生物造成横扫伤害。
 	s.applySweepAttack(player, held, dim, m.ID, x, y, z, px, pz)
@@ -1447,6 +1678,24 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		// 与原版一致：击杀经验以经验球形式掉落（玩家靠近后拾取）。
 		s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
 	}
+}
+
+// tryAttackMannequin 消耗对 Mannequin 的攻击动作。Mannequin 是装饰性
+// Entity，不是 LivingEntity；不能进入生物生命/死亡/掉落路径。
+func (s *Server) tryAttackMannequin(player *session, targetID int32) bool {
+	if player == nil || player.isDead() {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	dim := player.dimensionID()
+	s.entityMu.Lock()
+	defer s.entityMu.Unlock()
+	m := s.mobs[targetID]
+	if m == nil || m.Kind != mobMannequin || m.Dim != dim ||
+		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 3 {
+		return false
+	}
+	return true
 }
 
 // applySweepAttack 实现横扫之刃：对主目标周围 1×0.25×1 范围内的其他生物
@@ -1514,6 +1763,108 @@ func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Di
 	}
 }
 
+// snifferState 对应原版 Sniffer.State 中 gmcs 实际实现的三个状态。
+// 原版还会经过 SEARCHING 与 FEELING_HAPPY；gmcs 把 SEARCHING 并入
+// 嗅探（原地不动）并把 FEELING_HAPPY 并入空闲，只保留可验证的
+// “空闲 → 嗅探 → 挖掘 → 掉落 → 冷却”循环。
+type snifferState uint8
+
+const (
+	// snifferIdling 是等待下一次嗅探的游荡状态，也是新建嗅探兽的初始状态。
+	snifferIdling snifferState = iota
+	// snifferSniffing 是嗅探动画状态，生物原地不动。
+	snifferSniffing
+	// snifferDigging 是挖掘动画状态，动画结束时掉落一次战利品。
+	snifferDigging
+)
+
+// 嗅探兽（Sniffer）挖掘循环的时长。gmcs 没有本地原版数据 dump，以下
+// 数值按公开资料近似取值（嗅探/挖掘动画约 3 秒、挖掘冷却约 8 分钟），
+// 未与官方 1.21.11 逐 tick 核对；掉落语义与冷却门槛不依赖精确时长。
+const (
+	// snifferSniffTicks 是嗅探动画时长（近似：3 秒）。
+	snifferSniffTicks = 60
+	// snifferDigTicks 是挖掘动画时长（近似：3 秒），挖掘完成时掉落。
+	snifferDigTicks = 60
+	// snifferDigCooldownTicks 是挖掘后的冷却（近似：9600 tick / 8 分钟）。
+	snifferDigCooldownTicks = 9600
+	// snifferDiggableTag 是挖掘所需的方块标签：草方块/泥土/砂土/灰化土/
+	// 缠根泥土/苔藓块/泥巴/红树林根泥/苍白苔藓块。
+	snifferDiggableTag = "minecraft:sniffer_diggable_block"
+)
+
+// snifferCanDig 报告嗅探兽脚下的方块是否属于原版 sniffer_diggable_block
+// 标签（原版 Sniffer.canDig 的方块条件）。
+func snifferCanDig(w *world.World, m *mob) bool {
+	if w == nil {
+		return false
+	}
+	below := w.BlockAt(int(math.Floor(m.X)), int(math.Floor(m.Y))-1, int(math.Floor(m.Z)))
+	return registry.BlockTagContains(snifferDiggableTag, below)
+}
+
+// snifferDigLootItem 掷一次挖掘战利品。原版 gameplay/sniffer_digging
+// 战利品表只有 torchflower_seeds 与 pitcher_pod 两条条目、权重同为 1，
+// 因此这里等价于等概率二选一。
+func (s *Server) snifferDigLootItem() string {
+	if s.nextRandom()%2 == 0 {
+		return "minecraft:torchflower_seeds"
+	}
+	return "minecraft:pitcher_pod"
+}
+
+// tickSniffer 推进嗅探兽的嗅探/挖掘循环，返回 true 表示本 tick 原地不动
+// （嗅探或挖掘动画中）。返回 false 时调用方按普通被动生物继续游荡/逃跑。
+// 调用方必须持有 entityMu；掉落物只排队到 digs，由解锁后结算。
+// gmcs 没有发送 Sniffer 的状态元数据与挖掘音效，客户端看不到挖掘动画；
+// 这里只保证服务端行为（停步、动画时长、掉落与冷却）。
+func (s *Server) tickSniffer(w *world.World, m *mob, digs *[]pendingSnifferDig) bool {
+	if m.PanicTicks > 0 {
+		// 受击逃跑会打断当前嗅探/挖掘（原版 Sniffer 受伤后停止当前动画）。
+		m.SnifferState = snifferIdling
+		m.SnifferTicks = 0
+		return false
+	}
+	switch m.SnifferState {
+	case snifferSniffing:
+		if m.SnifferTicks > 0 {
+			m.SnifferTicks--
+			return true
+		}
+		if !snifferCanDig(w, m) {
+			// 嗅探结束时脚下已不是可挖掘方块：放弃本次挖掘，不消耗冷却。
+			m.SnifferState = snifferIdling
+			return false
+		}
+		m.SnifferState = snifferDigging
+		m.SnifferTicks = snifferDigTicks
+		return true
+	case snifferDigging:
+		if m.SnifferTicks > 0 {
+			m.SnifferTicks--
+			return true
+		}
+		*digs = append(*digs, pendingSnifferDig{
+			dim: m.Dim, x: m.X, y: m.Y, z: m.Z, item: s.snifferDigLootItem(),
+		})
+		m.SnifferState = snifferIdling
+		m.SnifferTicks = 0
+		m.SnifferCooldown = snifferDigCooldownTicks
+		return true
+	default: // snifferIdling
+		if m.SnifferCooldown > 0 {
+			m.SnifferCooldown--
+			return false
+		}
+		if !snifferCanDig(w, m) {
+			return false
+		}
+		m.SnifferState = snifferSniffing
+		m.SnifferTicks = snifferSniffTicks
+		return true
+	}
+}
+
 // mobHurtSound/mobDeathSound 返回受击/死亡音效 ID（缺失时回退到僵尸音效）。
 func (s *Server) mobHurtSound(kind mobKind) int32 {
 	if id, ok := s.mobHurtSounds[kind]; ok {
@@ -1576,11 +1927,14 @@ func chargedCreeperHead(kind mobKind) string {
 // 常规掉落 + uniform(0..等级)，蜘蛛眼同样附加。playerKill 用于原版
 // “killed_by_player”条件的掉落（湿海绵、金锭、潮汐纹饰模板）。
 func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64, looting int32, baby bool, playerKill bool) {
+	if !s.rules.doMobLoot.Load() {
+		return
+	}
 	spawn := func(name string, count int32) {
 		s.spawnMobLootItem(dim, x, y, z, name, count)
 	}
-	// 原版动物战利品表带 is_baby 条件：幼年个体不掉落物品。
-	if baby && mobKinds[kind].passive {
+	// 原版动物战利品表带 is_baby 条件：幼年 Animal 不掉落物品。
+	if baby && mobVanillaCategoryOf(kind) == vanillaMobCreature {
 		return
 	}
 	switch kind {
@@ -1869,7 +2223,9 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 		// 原版 ServerPlayer.die：先给自己发 Player Combat Kill（显示死亡界面），
 		// 再把死亡消息广播到聊天栏。只发 System Chat 时客户端不会进入死亡界面。
 		player.tryWrite(protocol.EncodePlayerCombatKill(player.entityID, message))
-		s.broadcastPacket(protocol.EncodeSystemChat(message))
+		if s.rules.showDeathMessages.Load() {
+			s.broadcastPacket(protocol.EncodeSystemChat(message))
+		}
 		slog.Info("player died", "name", player.name, "source", sourceName)
 		// 原版 ServerPlayer.die / awardKillScore 的记分板副作用。
 		s.incrementScoreboardCriteria(player.name, "deathCount", 1)

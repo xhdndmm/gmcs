@@ -4,6 +4,11 @@
 本文件只记录有可复现命令的条目；没有完整区块参考的条目明确写为 blocked，
 不能把“结构能生成”当作“逐方块对齐”。
 
+> 2026-12-10 起生产默认放置结构（此前 `structuresEnabled` 默认 false，
+> 服务器实际不放置结构、`structure_starts` 也不创建）；本表残差仍以
+> vancmp 的 `-structures=true` 参考为准。启用结构会改变新生区块，已有
+> 区块不会回溯。
+
 vancmp 参数基准：
 
 ```text
@@ -14,7 +19,7 @@ vancmp 参数基准：
 
 | 家族 | 参考世界/区域 | 区块范围 | 残差 | 状态 |
 | --- | --- | --- | ---: | --- |
-| 村庄 plains | `refstruct/region/r.-5.2.mca` | (-136..-133, 73..76) | 10,044 / 1,572,864 | 部分；bell 已精确对齐 |
+| 村庄 plains | `refstruct/region/r.-5.2.mca` | (-136..-133, 73..76) | 1,735 / 1,572,864 | 部分；bell 已精确对齐（2026-12-09 模板空气修复后；旧 3,221） |
 | 矿洞 mineshaft | `refdefault/region/r.0.1.mca` | (8..11, 31..34) | 62,938 / 884,736 | 不可采信：参考世界含其他结构/地物，需专门结构参考 |
 | 试炼密室 trial_chambers | `refstruct/region/r.-5.2.mca` | (-130..-127, 69..72) | 0 / 0 | blocked：参考区块 status=structure_starts，不是 full |
 | 下界要塞 fortress | `refcurrent/world/DIM-1/region/r.-1.0.mca` | (-10..-7, 0..3) | 0 / 0 | blocked：参考区块未到 full |
@@ -31,13 +36,17 @@ vancmp 参数基准：
 村庄参考：
 
 ```text
--beard=true   10,044 / 1,572,864
+2026-12-06 修复前对比（模板空气修复后村庄残差已降至 1,735）：
+
+```text
+-beard=true   3,221 / 1,572,864
 -beard=false   9,960 / 1,572,864
 ```
 
-启用 Beardifier 当前反而多 84 个方块差异，因此**不能**宣称
+当时启用 Beardifier 反而多 84 个方块差异，因此**不能**宣称
 “每个结构家族启用后都变好”。在修正 Beardifier 的 ground delta/子盒
-或地形适配前，默认生产方式不应仅凭这一项切换。
+或地形适配前，不能仅凭这一项切换生产行为；2026-12-10 的默认启用
+是为了补齐“服务器完全不放置结构”的生产缺口，不代表逐方块已对齐。
 
 ## Processor、方块实体与持久化
 
@@ -54,10 +63,29 @@ TestTemplatePlacementBlockEntities
 TestNetherFortressBuildsBridgeSpawnerAndWart
 TestStructureStartStoreRoundTrip
 TestStructureStartCacheReloads
+TestStructureContentCoverageProcessorTypes
+TestStructureContentCoverageProcessorRuntime
+TestStructureContentCoverageProcessorListsApply
+TestStructureContentCoverageBlockEntityTypes
+TestStructureContentCoverageSpawnerRoundTrip
+TestStructureContentCoverageSignRoundTrip
+TestStructureContentCoverageLootReferences
+TestStructureStartRestartPreservesGeneratedStart
+TestStructureStartRestartTemplatePiecesKeepMaterializedLoot
+TestStructureStartRestartAfterCacheEviction
+TestStructureStartRestartReadsDiskInsteadOfRebuilding
+TestWorldStructureStartCacheSurvivesRestart
 ```
 
+2026-12-10 新增的数据驱动覆盖：processor_type 数据↔运行时双向校验、
+1202 个模板方块实体分类、刷怪笼/告示牌往返、34 张战利品表引用；
+并修复了 1.21 模板告示牌 `front_text.messages` 为 NBT compound 时文本
+被清空的问题。
+
 仍缺：从完整官方区块逐方块验证告示牌文本、刷怪笼实体、箱子战利品 RNG、
-processor 随机种子和结构起点在真实服务器重启后的去重。
+processor 随机种子与原版逐字节对拍，以及结构逐方块验收。结构起点在真实
+服务器重启后的“读盘而非重建/不重复”已由 2026-12-10 的 store 重启测试覆盖，
+但尚未与原版区块 NBT 互读。
 
 ## 复现命令
 

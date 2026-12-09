@@ -195,6 +195,8 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 	if slots := vehicleTransferSlots(name); slots > 0 {
 		v.Storage = make([]item.Stack, slots)
 	}
+	// 入表前构造生成包；入表后载具物理可能并发修改坐标。
+	add := s.vehicleAddPacket(v)
 	s.entityMu.Lock()
 	// 同一位置已有载具时不再叠加（原版实体放置会先检查碰撞体积）。
 	for _, other := range s.vehicles {
@@ -209,7 +211,6 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 	s.vehicles[v.ID] = v
 	targets := s.markTrackedNearbyLocked(dim, x, z, player, v.ID)
 	s.entityMu.Unlock()
-	add := s.vehicleAddPacket(v)
 	for _, target := range targets {
 		target.tryWrite(add)
 	}
@@ -240,7 +241,7 @@ func (s *Server) tryOpenVehicleContainer(player *session, vehicleID int32) bool 
 	s.entityMu.Lock()
 	v := s.vehicles[vehicleID]
 	if v == nil || len(v.Storage) == 0 || v.Dim != player.dimensionID() ||
-		math.Hypot(px-v.X, pz-v.Z) > 4 || math.Abs(py-v.Y) > 3 {
+		math.Hypot(px-v.X, pz-v.Z) > playerEntityInteractionRange(player) || math.Abs(py-v.Y) > 3 {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -290,7 +291,7 @@ func (s *Server) tryFuelFurnaceMinecart(player *session, vehicleID int32, hand i
 	s.entityMu.Lock()
 	v := s.vehicles[vehicleID]
 	if v == nil || v.ItemName != "minecraft:furnace_minecart" || v.Dim != player.dimensionID() ||
-		math.Hypot(px-v.X, pz-v.Z) > 4 || math.Abs(py-v.Y) > 3 {
+		math.Hypot(px-v.X, pz-v.Z) > playerEntityInteractionRange(player) || math.Abs(py-v.Y) > 3 {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -321,7 +322,7 @@ func (s *Server) tryMountVehicle(player *session, vehicleID int32) bool {
 	s.entityMu.Lock()
 	v := s.vehicles[vehicleID]
 	if v == nil || v.Passenger != nil || v.Dim != player.dimensionID() ||
-		math.Hypot(px-v.X, pz-v.Z) > 4 || math.Abs(py-v.Y) > 3 {
+		math.Hypot(px-v.X, pz-v.Z) > playerEntityInteractionRange(player) || math.Abs(py-v.Y) > 3 {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -451,7 +452,7 @@ func (s *Server) tryAttackVehicle(player *session, targetID int32) bool {
 	s.entityMu.Lock()
 	v := s.vehicles[targetID]
 	if v == nil || v.Dim != player.dimensionID() ||
-		math.Hypot(px-v.X, pz-v.Z) > playerAttackRange || math.Abs(py-v.Y) > 3 {
+		math.Hypot(px-v.X, pz-v.Z) > playerEntityInteractionRange(player) || math.Abs(py-v.Y) > 3 {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -472,15 +473,17 @@ func (s *Server) tryAttackVehicle(player *session, targetID int32) bool {
 	}
 	remove := protocol.EncodeRemoveEntities([]int32{targetID})
 	s.broadcastToNearby(dim, remove, x, z, s.playerSnapshot())
-	base, err := item.FromName(itemName, 1)
-	if err == nil {
-		s.spawnItem(dim, base, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
-	}
-	for _, stack := range storage {
-		if stack.IsEmpty() {
-			continue
+	if s.rules.doEntityDrops.Load() {
+		base, err := item.FromName(itemName, 1)
+		if err == nil {
+			s.spawnItem(dim, base, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
 		}
-		s.spawnItem(dim, stack, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+		for _, stack := range storage {
+			if stack.IsEmpty() {
+				continue
+			}
+			s.spawnItem(dim, stack, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+		}
 	}
 	return true
 }

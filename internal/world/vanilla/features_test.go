@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -631,6 +632,9 @@ func TestRegionFeatureCacheDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !first.featuresApplied {
+		t.Fatal("GenerateChunk 返回的区块没有标记 featuresApplied")
+	}
 	// 先清空缓存，第二次从头生成；结果必须与缓存路径一致。
 	router.featureCache = newFeatureResultCache(96)
 	second, err := router.GenerateChunk(12, -3)
@@ -640,6 +644,103 @@ func TestRegionFeatureCacheDeterministic(t *testing.T) {
 	first.ForEachBlock(func(x, y, z int, block SurfaceBlock) {
 		if got := second.BlockAt(x, y, z); got.Name != block.Name {
 			t.Fatalf("region 缓存导致不一致 (%d,%d,%d): %s != %s", x, y, z, block.Name, got.Name)
+		}
+	})
+}
+
+// TestRegionFeatureCacheConcurrentDeterministic 校验共享 featureCache 的并发
+// 生成与串行结果一致。它覆盖 applyRegionFeatures 的 8 个邻域会话：这些会话
+// 共享 featureCache/baseChunkCache，任何一个时序相关的 overlay 或缓存复用
+// 都会让同一坐标的输出不同。
+func TestRegionFeatureCacheConcurrentDeterministic(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reference, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reference.SetStructuresEnabled(false)
+	want, err := reference.GenerateChunk(12, -3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.SetStructuresEnabled(false)
+	const workers = 4
+	var wg sync.WaitGroup
+	results := make(chan *GeneratedChunk, workers)
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		session := base.NewSession()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			chunk, err := session.GenerateChunk(12, -3)
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- chunk
+		}()
+	}
+	wg.Wait()
+	close(results)
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for got := range results {
+		want.ForEachBlock(func(x, y, z int, block SurfaceBlock) {
+			if other := got.BlockAt(x, y, z).Name; other != block.Name {
+				t.Fatalf("并发生成与串行不一致 (%d,%d,%d): %s != %s", x, y, z, other, block.Name)
+			}
+		})
+	}
+}
+
+// TestRegionFeatureWarmCenterMatchesCold 校验“先由邻域计算中心结果，再作为
+// 中心生成”的 prepared/replay 路径与冷生成一致。该路径曾因 sync.Once 竞争
+// 丢失中心地物。
+func TestRegionFeatureWarmCenterMatchesCold(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cold, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cold.SetStructuresEnabled(false)
+	want, err := cold.GenerateChunk(12, -3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warm, err := NewRouter(data, "minecraft:overworld", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warm.SetStructuresEnabled(false)
+	// 生成东侧邻区块；它的 8 邻域会先计算 (12,-3) 的地物并缓存/prepared。
+	if _, err := warm.GenerateChunk(13, -3); err != nil {
+		t.Fatal(err)
+	}
+	got, err := warm.GenerateChunk(12, -3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.featuresApplied {
+		t.Fatal("warm 中心区块没有标记 featuresApplied")
+	}
+	want.ForEachBlock(func(x, y, z int, block SurfaceBlock) {
+		if other := got.BlockAt(x, y, z).Name; other != block.Name {
+			t.Fatalf("warm 中心与冷生成不一致 (%d,%d,%d): %s != %s", x, y, z, other, block.Name)
 		}
 	})
 }
@@ -1001,13 +1102,66 @@ func TestVegetationPatchFloorAndCeilingOrientation(t *testing.T) {
 	}
 }
 
-func TestOceanFloorHeightmapIgnoresLeaves(t *testing.T) {
+// TestOceanFloorHeightmapIncludesLeaves 校验 1.21.11 Heightmap.Types 的
+// OCEAN_FLOOR 谓词。官方 jar 的 euq$a 用 eog$a::d（BlockStateBase.blocksMotion）
+// 作为 OCEAN_FLOOR/OCEAN_FLOOR_WG 的谓词；树叶有完整碰撞形状，因此计入
+// OCEAN_FLOOR；花草没有碰撞形状，不计入。MOTION_BLOCKING_NO_LEAVES 则显式
+// 排除树叶，但花草（含水/不含水）仍按 blocksMotion/流体判定。
+func TestOceanFloorHeightmapIncludesLeaves(t *testing.T) {
 	chunk := NewGeneratedChunk(0, 0, -64, 384)
 	chunk.SetBlock(3, 64, 3, SurfaceBlock{Name: "minecraft:stone"})
 	chunk.SetBlock(3, 65, 3, SurfaceBlock{Name: "minecraft:oak_leaves"})
 	chunk.SetBlock(3, 66, 3, SurfaceBlock{Name: "minecraft:short_grass"})
-	if got := chunkHeightmap(chunk, 3, 3, "OCEAN_FLOOR"); got != 64 {
-		t.Fatalf("OCEAN_FLOOR 高度 = %d, want 64", got)
+	// 雪层/蜘蛛网用于区分 blocksMotion 与碰撞形状：两者有碰撞形状但
+	// blocksMotion=false（官方 1.21.11 BlockMotion 快照）。
+	chunk.SetBlock(3, 67, 3, SurfaceBlock{Name: "minecraft:snow"})
+	chunk.SetBlock(3, 68, 3, SurfaceBlock{Name: "minecraft:cobweb"})
+	if got := chunkHeightmap(chunk, 3, 3, "OCEAN_FLOOR"); got != 65 {
+		t.Fatalf("OCEAN_FLOOR 高度 = %d, want 65（树叶 blocksMotion）", got)
+	}
+	if got := chunk.HeightAt(3, 3); got != 68 {
+		t.Fatalf("HeightAt = %d, want 68（WORLD_SURFACE 计入雪/蜘蛛网）", got)
+	}
+	if got := chunkHeightmap(chunk, 3, 3, "MOTION_BLOCKING"); got != 65 {
+		t.Fatalf("MOTION_BLOCKING 高度 = %d, want 65（花草/雪/蜘蛛网不算）", got)
+	}
+	if got := chunkHeightmap(chunk, 3, 3, "MOTION_BLOCKING_NO_LEAVES"); got != 64 {
+		t.Fatalf("MOTION_BLOCKING_NO_LEAVES 高度 = %d, want 64", got)
+	}
+	// 流体在 MOTION_BLOCKING / NO_LEAVES 中计入，但在 OCEAN_FLOOR 中不计入。
+	chunk.SetBlock(3, 66, 3, SurfaceBlock{Name: "minecraft:air"})
+	chunk.SetBlock(3, 66, 3, SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}})
+	if got := chunkHeightmap(chunk, 3, 3, "OCEAN_FLOOR"); got != 65 {
+		t.Fatalf("OCEAN_FLOOR 高度 = %d, want 65（流体不算）", got)
+	}
+	if got := chunkHeightmap(chunk, 3, 3, "MOTION_BLOCKING_NO_LEAVES"); got != 66 {
+		t.Fatalf("MOTION_BLOCKING_NO_LEAVES 高度 = %d, want 66（流体计入；雪/蜘蛛网不算）", got)
+	}
+}
+
+// TestSolidRenderGroundPredicate 校验 PlaceOnGroundDecorator 的地面谓词。
+// 官方 fcx 使用 BlockStateBase.isSolidRender()：树叶/玻璃/台阶不是
+// solidRender，即使它们 blocksMotion=true。
+func TestSolidRenderGroundPredicate(t *testing.T) {
+	cases := []struct {
+		name  string
+		block SurfaceBlock
+		want  bool
+	}{
+		{"stone", SurfaceBlock{Name: "minecraft:stone"}, true},
+		{"grass_block", SurfaceBlock{Name: "minecraft:grass_block"}, true},
+		{"dirt", SurfaceBlock{Name: "minecraft:dirt"}, true},
+		{"oak_leaves", SurfaceBlock{Name: "minecraft:oak_leaves"}, false},
+		{"glass", SurfaceBlock{Name: "minecraft:glass"}, false},
+		{"oak_slab", SurfaceBlock{Name: "minecraft:oak_slab"}, false},
+		{"short_grass", SurfaceBlock{Name: "minecraft:short_grass"}, false},
+		{"water", SurfaceBlock{Name: "minecraft:water"}, false},
+		{"snow", SurfaceBlock{Name: "minecraft:snow"}, false},
+	}
+	for _, c := range cases {
+		if got := solidRenderBlock(c.block); got != c.want {
+			t.Fatalf("%s solidRender = %v，want %v", c.name, got, c.want)
+		}
 	}
 }
 

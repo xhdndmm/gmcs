@@ -6,14 +6,18 @@ package server
 
 import (
 	"math"
+	"sync"
 
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
-// 玩家环境效果：岩浆/着火/溺水/岩浆块。数值与判定对齐原版
-// Entity.baseTick / lavaHurt / lavaIgnite 与 LivingEntity 的氧气结算：
+// 环境效果：玩家环境（岩浆/着火/溺水/岩浆块/仙人掌）、玩家/生物的细雪冻结
+// 与生物的岩浆块踩踏伤害。
+// 玩家部分的数值与判定对齐原版 Entity.baseTick / lavaHurt / lavaIgnite 与
+// LivingEntity 的氧气结算：
 //
 //   - 接触岩浆：点燃 15 秒，并受到 4 点岩浆伤害（伤害受 0.5 秒受伤
 //     无敌帧限制，即每秒约 8 点）；
@@ -43,6 +47,219 @@ const (
 	// 造成 1 点，频率由 0.5 秒受伤无敌帧限制）。
 	envCactusDamage = 1
 )
+
+// 细雪冻结（玩家与生物）：对照官方 1.21.11 反编译（server_mappings：Entity = cgk、
+// LivingEntity = chl、PowderSnowBlock = eft）：
+//
+//   - PowderSnowBlock 注册的 InsideBlockEffectType.FREEZE 在
+//     Entity.checkInsideBlocks 中对**每个**重叠的细雪方块应用一次：
+//     setIsInPowderSnow(true)，可冻结实体 ticksFrozen =
+//     min(getTicksRequiredToFreeze(), ticksFrozen+1)；
+//   - LivingEntity.tick 的 freezing 段：不在细雪中或不可冻结时
+//     ticksFrozen = max(0, ticksFrozen-2)；实体 tickCount % 40 == 0、完全
+//     冻结（ticksFrozen >= 140）且可冻结时 hurt(damageSources().freeze(), 1.0)，
+//     且 is_freezing 标签的伤害对 freeze_hurts_extra_types 实体 ×5；
+//   - BaseFireBlock / LavaFluid / LavaCauldronBlock 注册的 CLEAR_FREEZE 把
+//     ticksFrozen 清零；
+//   - Entity.canFreeze：实体类型不在 freeze_immune_entity_types 标签；
+//     LivingEntity.canFreeze 另外检查已穿戴的 freeze_immune_wearables
+//     （皮革靴子等）。
+//
+// 已知近似：
+//   - 伤害节奏用实体独立的 40 tick 倒计时，而原版用 tickCount % 40
+//     （相位取决于实体年龄，服务端无法从本仓库状态观测）；
+//   - 冻结 tick 通过 Entity Data 索引 7（DATA_TICKS_FROZEN）同步到客户端，
+//     但客户端蓝色叠加与伤害动画本批没有真实客户端验证。
+const (
+	// mobFreezeTicksRequired 是开始受到冻结伤害的冻结 tick 阈值
+	// （原版 Entity.BASE_TICKS_REQUIRED_TO_FREEZE / getTicksRequiredToFreeze = 140）。
+	mobFreezeTicksRequired = 140
+	// mobFreezeHurtFrequency 是冻结伤害间隔（原版 Entity.FREEZE_HURT_FREQUENCY = 40
+	// 与 LivingEntity.tick 的 tickCount % 40 == 0 判定）。
+	mobFreezeHurtFrequency = 40
+	// mobFreezeDecayPerTick 是不在细雪中每 tick 衰减的冻结 tick
+	// （原版 LivingEntity.tick：max(0, ticksFrozen - 2)）。
+	mobFreezeDecayPerTick = 2
+	// mobFreezeDamage 是每次冻结伤害（原版 hurt(damageSources().freeze(), 1.0F)）。
+	mobFreezeDamage = 1
+	// mobFreezeExtraDamageMultiplier 是 freeze_hurts_extra_types 实体（烈焰人/
+	// 岩浆怪/炝足兽）的冻结伤害倍率（原版 LivingEntity.hurt：×5）。
+	mobFreezeExtraDamageMultiplier = 5
+	// playerTicksFrozenMetadataIndex 是 Entity Data 中 DATA_TICKS_FROZEN 的索引
+	// （原版 Entity.defineSynchedData 的第 7 项，类型 VarInt）；protocol 包未
+	// 导出该索引，这里按原版定义本地声明。
+	playerTicksFrozenMetadataIndex uint8 = 7
+)
+
+// freezeDamageType 返回 minecraft:freeze 的伤害类型 ID（原版 damageSources().freeze()）。
+// 服务器初始化时的伤害类型表（resolveMobRegistryIDs）没有登记该项，这里按同步
+// 注册表惰性解析；注册表缺失时返回 -1，调用方跳过冻结伤害而不是发送错误 ID。
+var freezeDamageType = sync.OnceValue(func() int32 {
+	if id, ok := registry.SyncEntryID("minecraft:damage_type", "minecraft:freeze"); ok {
+		return id
+	}
+	return -1
+})
+
+// equipmentPreventsFreeze 报告穿戴的护甲是否命中原版 freeze_immune_wearables
+// 标签（皮革头盔/胸甲/护腿/靴子等，任一件即免疫）。
+// LivingEntity.canFreeze 对穿戴物品的检查只有这一项，生物与玩家共用。
+func equipmentPreventsFreeze(stacks *[protocol.EquipmentSlotCount]item.Stack) bool {
+	for _, slot := range []byte{
+		protocol.EquipmentHead, protocol.EquipmentChest, protocol.EquipmentLegs,
+		protocol.EquipmentFeet, protocol.EquipmentBody,
+	} {
+		stack := stacks[slot]
+		if stack.ItemID != 0 && registry.ItemInTag("minecraft:freeze_immune_wearables", stack.ItemID) {
+			return true
+		}
+	}
+	return false
+}
+
+// mobCanFreeze 对应原版 Entity.canFreeze / LivingEntity.canFreeze：实体类型不在
+// freeze_immune_entity_types 标签，且已穿戴的护甲不在 freeze_immune_wearables 标签。
+func (s *Server) mobCanFreeze(m *mob) bool {
+	if registry.EntityTypeInTag("minecraft:freeze_immune_entity_types", m.TypeID) {
+		return false
+	}
+	return !equipmentPreventsFreeze(&m.Equipment)
+}
+
+// canFreeze 是玩家侧的 LivingEntity.canFreeze：玩家类型不在
+// freeze_immune_entity_types 标签里，唯一的豁免是穿戴的
+// freeze_immune_wearables（皮革护甲任一件）。装备快照由会话读循环维护，
+// 这里读同一份快照，不在 Tick 中直接访问物品栏。
+func (s *session) canFreeze() bool {
+	snapshot := s.equipmentSnapshot()
+	return !equipmentPreventsFreeze(&snapshot)
+}
+
+// tickMobFreeze 推进生物一帧的细雪冻结，返回需要广播的环境结果（受击动画/
+// 伤害事件/死亡掉落）。调用方必须持有 entityMu。
+//
+// 盒内细雪方块数量决定本 tick 的累加量：环境扫描与 tickMobEnvironment 相同，
+// 这里独立扫描一次以免改动燃烧结算的状态结构。
+func (s *Server) tickMobFreeze(w *world.World, m *mob) (mobEnvironment, bool) {
+	if w == nil || m.Dead {
+		return mobEnvironment{}, false
+	}
+	blocks := environmentInBox(w, mobBox(m.X, m.Y, m.Z))
+	canFreeze := s.mobCanFreeze(m)
+	switch {
+	// 火方块/岩浆的 CLEAR_FREEZE 优先于进雪累加（原版两者都是方块内效果）。
+	case blocks.fire || blocks.lava:
+		m.TicksFrozen = 0
+	case blocks.powderSnow && canFreeze:
+		m.TicksFrozen = min(m.TicksFrozen+blocks.powderSnowBlocks, mobFreezeTicksRequired)
+	default:
+		m.TicksFrozen = max(m.TicksFrozen-mobFreezeDecayPerTick, 0)
+	}
+	if m.TicksFrozen < mobFreezeTicksRequired || !canFreeze {
+		m.FreezeHurtCooldown = 0
+		return mobEnvironment{}, false
+	}
+	// 完全冻结：每 mobFreezeHurtFrequency tick 结算一次冻结伤害。
+	if m.FreezeHurtCooldown > 0 {
+		m.FreezeHurtCooldown--
+		if m.FreezeHurtCooldown > 0 {
+			return mobEnvironment{}, false
+		}
+	}
+	m.FreezeHurtCooldown = mobFreezeHurtFrequency
+	damageTypeID := freezeDamageType()
+	if damageTypeID < 0 {
+		return mobEnvironment{}, false
+	}
+	damage := float32(mobFreezeDamage)
+	if registry.EntityTypeInTag("minecraft:freeze_hurts_extra_types", m.TypeID) {
+		damage *= mobFreezeExtraDamageMultiplier
+	}
+	env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+	if !s.damageMob(m, damage, damageTypeID, &env) {
+		return mobEnvironment{}, false
+	}
+	return env, len(env.packets) > 0 || env.drop
+}
+
+// magmaTopAt 报告脚底位于 y 的实体是否踩在岩浆块顶面：踩踏伤害由支撑方块
+// （脚底下方那一格）触发，且脚底必须落在该方块顶面 0.1 格容差内，避免悬空
+// 或嵌入方块的实体被误判（与玩家 supportedAt 的 0.1 格容差一致）。
+func magmaTopAt(w *world.World, x, y, z float64) bool {
+	if w == nil || !fluidAt(w, x, y-0.1, z, world.MagmaBlock) {
+		return false
+	}
+	return math.Abs(y-float64(math.Floor(y-0.1)+1)) <= 0.1
+}
+
+// tickMobMagma 结算生物一帧的岩浆块踩踏伤害（原版 MagmaBlock.stepOn 对踩在
+// 顶面的 LivingEntity 调用 hurt(damageSources().hotFloor(), 1.0F)）。
+// stepOn 每 tick 触发一次，实际节奏由 0.5 秒受击无敌帧决定（mobHurtCooldownTicks
+// = 10），持续站立时每 10 tick 结算 1 点，与玩家岩浆块路径相同。
+// 抗火效果免疫 hot_floor：damageMob 的抗火判定只覆盖火焰/岩浆两种伤害类型，
+// 这里补上与玩家 applyDamage 相同的 hotFloorDamageTypeID 判定。
+// 与原版的已知差异：原版 fireImmune 生物（烈焰人/岩浆怪等）因 hot_floor 属于
+// is_fire 标签而免疫，这里与仓库既有的生物岩浆伤害路径保持一致，不做
+// fireImmune 豁免（见 mob_fire.go 的“岩浆伤害仍生效”）。
+// 生物没有潜行/冰霜行者状态，仓库也没有对应的岩浆块豁免机制。
+// 调用方必须持有 entityMu。
+func (s *Server) tickMobMagma(w *world.World, m *mob) (mobEnvironment, bool) {
+	if w == nil || m.Dead || m.Effects[registry.MobEffectFireResistance].active {
+		return mobEnvironment{}, false
+	}
+	if !magmaTopAt(w, m.X, m.Y, m.Z) {
+		return mobEnvironment{}, false
+	}
+	env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+	if !s.damageMob(m, envMagmaDamage, s.hotFloorDamageTypeID, &env) {
+		return mobEnvironment{}, false
+	}
+	return env, len(env.packets) > 0 || env.drop
+}
+
+// tickPlayerFreeze 推进玩家一帧的细雪冻结，并在完全冻结时结算冻结伤害。
+// 与 tickMobFreeze 共用同一套阈值/衰减/伤害常数与原版判定顺序（原版
+// LivingEntity.tick 的 freezing 段对玩家与生物走同一条代码路径）：火/岩浆的
+// CLEAR_FREEZE 优先，其次进雪按重叠细雪方块数累加，其余情况每 tick 衰减 2；
+// 达到 140 后每 40 tick 结算 1 点 minecraft:freeze 伤害。
+// 玩家没有 freeze_hurts_extra_types 的伤害倍率。
+// 仅由服务器 Tick goroutine 调用。
+func (s *session) tickPlayerFreeze(server *Server, blocks environmentBlocks) {
+	// 常见情况：既不在火/岩浆/细雪里，也没有待衰减的冻结 tick。直接返回，
+	// 避免每 tick 为每个玩家取装备快照（canFreeze 会拿 stateMu）。
+	if !blocks.fire && !blocks.lava && !blocks.powderSnow && s.ticksFrozen == 0 {
+		return
+	}
+	canFreeze := s.canFreeze()
+	switch {
+	// 火方块/岩浆的 CLEAR_FREEZE 优先于进雪累加（原版两者都是方块内效果）。
+	case blocks.fire || blocks.lava:
+		s.ticksFrozen = 0
+	case blocks.powderSnow && canFreeze:
+		s.ticksFrozen = min(s.ticksFrozen+blocks.powderSnowBlocks, mobFreezeTicksRequired)
+	default:
+		s.ticksFrozen = max(s.ticksFrozen-mobFreezeDecayPerTick, 0)
+	}
+	if s.ticksFrozen < mobFreezeTicksRequired || !canFreeze {
+		s.freezeHurtCooldown = 0
+		return
+	}
+	// 完全冻结：每 mobFreezeHurtFrequency tick 结算一次冻结伤害。
+	if s.freezeHurtCooldown > 0 {
+		s.freezeHurtCooldown--
+		if s.freezeHurtCooldown > 0 {
+			return
+		}
+	}
+	s.freezeHurtCooldown = mobFreezeHurtFrequency
+	damageTypeID := freezeDamageType()
+	if damageTypeID < 0 {
+		// 伤害类型表缺失时跳过伤害，而不是发送错误的 ID（与 tickMobFreeze 一致）。
+		return
+	}
+	server.damagePlayerWithMessage(s, mobFreezeDamage, "freeze", 0, damageTypeID, nil,
+		"%s froze to death")
+}
 
 // tickPlayerEnvironment 推进所有在线玩家的环境效果（由服务器 Tick 调用）。
 func (s *Server) tickPlayerEnvironment(players []*session) {
@@ -115,11 +332,15 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 		}
 		s.fireTicks.Store(ticks)
 	}
-	// 岩浆块：站在顶面时周期性伤害。
-	if supportedAt(w, x, y, z) && fluidAt(w, x, y-0.1, z, world.MagmaBlock) {
+	// 岩浆块：站在顶面时周期性伤害（原版 MagmaBlock.stepOn；节奏由 0.5 秒
+	// 受击无敌帧决定，即每 10 tick 1 点）。生物的同类结算见 tickMobMagma。
+	if supportedAt(w, x, y, z) && magmaTopAt(w, x, y, z) {
 		server.damagePlayerWithMessage(s, envMagmaDamage, "magma", 0, server.hotFloorDamageTypeID, nil,
 			"%s discovered the floor was lava")
 	}
+	// 细雪冻结：复用上面这次方块盒扫描的结果；玩家冻结 tick 存在会话里
+	// （生物走 tickMobFreeze）。
+	s.tickPlayerFreeze(server, blocks)
 	// 溺水：仅当眼睛（头部）浸水时氧气下降。
 	// 呼吸附魔按原版 oxygen_bonus 属性把上限提高到 300 + 等级×20
 	// （LivingEntity.getMaxAirSupply）；上限缓存在 airCapacity。
@@ -154,6 +375,13 @@ func (s *session) syncEnvironmentMetadata(server *Server, players []*session, x,
 			flags = 1 // 实体共享标志 bit0：着火。
 		}
 		packet := protocol.EncodeEntityMetadataByte(s.entityID, 0, flags)
+		server.broadcastToNearby(s.dimensionID(), packet, x, z, players)
+	}
+	// 冻结 tick（Entity Data 索引 7，DATA_TICKS_FROZEN）：取值范围只有 0–140，
+	// 按值变化同步即可（进雪时每 tick 变化，到上限与离雪归零后不再发包）。
+	if frozen := int32(s.ticksFrozen); frozen != s.envFreezeSynced {
+		s.envFreezeSynced = frozen
+		packet := protocol.EncodeEntityMetadataVarInt(s.entityID, playerTicksFrozenMetadataIndex, frozen)
 		server.broadcastToNearby(s.dimensionID(), packet, x, z, players)
 	}
 	// 氧气：跨过 20 的整数倍、重置或耗尽时同步（降低包量；客户端气泡
@@ -201,6 +429,9 @@ func entityBlockSpan(box world.Box) (x0, y0, z0, x1, y1, z1 int) {
 // environmentBlocks 是实体盒覆盖方块中包含的环境危害类别。
 type environmentBlocks struct {
 	fire, water, lava, cactus, powderSnow bool
+	// powderSnowBlocks 是盒内细雪方块的数量：原版 checkInsideBlocks 对每个
+	// 重叠方块应用一次 InsideBlockEffectType.FREEZE，冻结 tick 按数量累加。
+	powderSnowBlocks int
 }
 
 // environmentInBox 扫描实体盒覆盖的方块，报告是否包含火/灵魂火、
@@ -237,6 +468,7 @@ func environmentInBox(w *world.World, box world.Box) environmentBlocks {
 						blocks.cactus = true
 					case kind&registry.StateKindPowderSnow != 0:
 						blocks.powderSnow = true
+						blocks.powderSnowBlocks++
 					}
 				}
 			}

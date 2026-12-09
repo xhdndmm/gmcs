@@ -111,3 +111,76 @@ func TestArrowHitsMobAtHighSpeed(t *testing.T) {
 		t.Fatalf("命中后仍存在 %d 支箭", remaining)
 	}
 }
+
+// TestSpectralArrowAppliesGlowing 验证光灵箭命中生物时施加 200 tick 发光效果。
+func TestSpectralArrowAppliesGlowing(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "Spectral")
+	player := findSession(t, instance, "Spectral")
+	if instance.spectralArrowTypeID == 0 {
+		t.Skip("spectral arrow entity type unavailable")
+	}
+	itemID, err := registry.ItemID("minecraft:spectral_arrow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	clearCorridor(instance, int(spawnX), int(spawnY)-1, int(spawnZ), 1, 6)
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, spawnX, spawnY, spawnZ+2)
+	arrow := instance.spawnProjectile(world.DimensionOverworld, spawnX, spawnY+playerEyeHeight, spawnZ,
+		0, 0, 3, 6, player.entityID, 0, false, 0,
+		instance.spectralArrowTypeID, itemID, "an arrow")
+	if arrow == nil || !arrow.Spectral {
+		t.Fatal("光灵箭未标记 Spectral")
+	}
+	instance.tick()
+	instance.entityMu.Lock()
+	effect := zombie.Effects[registry.MobEffectGlowing]
+	glowing := zombie.Glowing
+	instance.entityMu.Unlock()
+	if !effect.active || effect.duration < 190 {
+		t.Fatalf("光灵箭未施加发光：active=%v duration=%d", effect.active, effect.duration)
+	}
+	if !glowing {
+		t.Fatal("光灵箭未同步实体 Glowing flags")
+	}
+}
+
+// TestDispenserSpectralArrow 验证发射器使用光灵箭实体/物品，而不是普通箭。
+func TestDispenserSpectralArrow(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, "SpecDisp")
+	if instance.spectralArrowTypeID == 0 {
+		t.Skip("spectral arrow entity type unavailable")
+	}
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	if !instance.shootDispenserArrow(world.DimensionOverworld,
+		[3]int{int(spawnX), int(spawnY), int(spawnZ)}, "north", true) {
+		t.Fatal("发射器未生成光灵箭")
+	}
+	instance.entityMu.Lock()
+	var (
+		spectral bool
+		typeID   int32
+		itemID   int32
+		found    bool
+	)
+	for _, candidate := range instance.arrows {
+		spectral = candidate.Spectral
+		typeID = candidate.TypeID
+		itemID = candidate.ItemID
+		found = true
+		break
+	}
+	instance.entityMu.Unlock()
+	if !found || !spectral || typeID != instance.spectralArrowTypeID {
+		t.Fatalf("发射器光灵箭状态错误：found=%v spectral=%v type=%d", found, spectral, typeID)
+	}
+	if name, _ := registry.ItemName(itemID); name != "minecraft:spectral_arrow" {
+		t.Fatalf("发射器光灵箭物品 = %q", name)
+	}
+}

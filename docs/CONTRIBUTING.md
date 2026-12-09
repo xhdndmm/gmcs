@@ -54,11 +54,19 @@ gofmt -l .                  # 格式检查（应无输出）
 go vet ./...
 go test ./...
 go test -race ./...
+python3 scripts/test-groups.py --verify                 # 检查大包测试分组是否完整
+python3 scripts/test-groups.py --suite server --group commands
+python3 scripts/test-groups.py --suite vanilla --group features
 scripts/test.sh             # gofmt + build + vet + test + race，一步到位
 scripts/test.sh --no-race   # 平台不支持 race 时
 scripts/test.sh --bench     # 附加 benchmark
 go test -run=^$ -bench=. -benchmem ./...   # 仅 benchmark
 ```
+
+CI 会把 `internal/server`、`internal/world` 和 `internal/world/vanilla`
+拆成多个独立 runner 组。`scripts/test-groups.py` 从 `_test.go` 的顶层
+Test/Example 定义发现测试，按文件职责生成精确 `-run` 正则；每个测试只会
+进入一个组。新增测试文件后必须更新分组规则，`--verify` 会拒绝未分类测试。
 
 端到端负载观测（可选）：启用 `pprof_address` 后可用 `/debug/pprof` 采集 CPU/内存
 profile；`go run ./cmd/gmcsload -addr 127.0.0.1:25565 -players 50 -duration 20s`
@@ -174,7 +182,7 @@ PERFORMANCE.md）。加 `-random-move` 可让模拟玩家在指定半径内随�
 - 关键路径（区块生成/编码、实体包、Tick）避免无谓分配；缓冲能复用就复用
   （参考 `EncodeChunkDataPacket` 的缓冲预分配）
 - 性能改动应给出优化前后数据（记录到 [PERFORMANCE.md](PERFORMANCE.md)），
-  并证明协议输出不变（可用对照测试，如 `TestPackIndirectMatchesPackBits`）
+  并证明协议输出不变（可用对照测试，如 `TestPackBitsRoundTrip`）
 
 ### 5.5 协议与版本
 

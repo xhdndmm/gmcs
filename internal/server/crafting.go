@@ -5,6 +5,7 @@
 package server
 
 import (
+	"log/slog"
 	"sync"
 
 	"gmcs/internal/config"
@@ -198,37 +199,46 @@ func equipQuickMoveTarget(working []item.Stack, stack item.Stack) int {
 
 // resultOf 计算当前合成结果；working 非空时按 working 副本计算。
 func (b craftSlotBacking) resultOf(working []item.Stack) item.Stack {
-	ids := make([]int32, b.gridCount())
-	grid := b.state.gridSnapshot()
-	for i := range ids {
-		stack := grid[i]
-		if working != nil {
-			stack = working[1+i]
+	return craftingResultOfGrid(b.gridWithWorking(working), b.state.width)
+}
+
+// gridWithWorking 返回合成格内容：working 非空时取窗口工作副本的合成格部分
+// （working[1+i]），否则读取会话状态的快照。
+func (b craftSlotBacking) gridWithWorking(working []item.Stack) []item.Stack {
+	grid := make([]item.Stack, b.gridCount())
+	if working != nil {
+		for i := range grid {
+			grid[i] = working[1+i]
 		}
-		if stack.IsEmpty() {
-			ids[i] = 0
-			continue
-		}
-		ids[i] = stack.ItemID
+		return grid
 	}
-	if result, ok := repairCraftingResult(grid, working, b.state.width); ok {
+	copy(grid, b.state.gridSnapshot())
+	return grid
+}
+
+// craftingResultOfGrid 按合成格内容（width×width，行主序）匹配配方并返回产物；
+// grid 不会被修改。合成窗口的结果槽与合成器共用这一入口。
+func craftingResultOfGrid(grid []item.Stack, width int) item.Stack {
+	ids := make([]int32, len(grid))
+	for i, stack := range grid {
+		if !stack.IsEmpty() {
+			ids[i] = stack.ItemID
+		}
+	}
+	// 修复/药箭配方按合成窗口的布局读取（下标 0 是结果槽占位，合成格从 1 开始），
+	// 因此构造一层窗口切片传入；下标 0 的内容不会被读到。
+	window := make([]item.Stack, 1+len(grid))
+	copy(window[1:], grid)
+	if result, ok := repairCraftingResult(grid, window, width); ok {
 		return result
 	}
-	if result, ok := tippedArrowCraftingResult(grid, working, b.state.width); ok {
+	if result, ok := tippedArrowCraftingResult(grid, window, width); ok {
 		return result
 	}
-	specialGrid := make([]item.Stack, len(grid))
-	for i := range grid {
-		if working != nil {
-			specialGrid[i] = working[1+i]
-		} else {
-			specialGrid[i] = grid[i]
-		}
-	}
-	if recipe, ok := specialCrafting(specialGrid); ok {
+	if recipe, ok := specialCrafting(grid); ok {
 		return recipe.result
 	}
-	result, ok := registry.MatchCraftingResult(ids, int32(b.state.width), int32(b.state.width))
+	result, ok := registry.MatchCraftingResult(ids, int32(width), int32(width))
 	if !ok {
 		return item.Empty()
 	}
@@ -335,9 +345,22 @@ func tippedArrowCraftingResult(grid, working []item.Stack, width int) (item.Stac
 
 // consumeGrid 消耗一轮原料（每个占用格 −1）。
 func (b craftSlotBacking) consumeGrid(working []item.Stack) {
-	if recipe, ok := specialCrafting(craftGridStacks(working, b.state.width)); ok {
+	grid := b.gridWithWorking(working)
+	consumeCraftingGrid(grid)
+	for i := range grid {
+		working[1+i] = grid[i]
+	}
+}
+
+// consumeCraftingGrid 消耗一轮原料：特殊配方按其每格消耗数量（-1 表示整栈），
+// 其余配方每个占用格消耗 1 个（数量归零后清空）。
+func consumeCraftingGrid(grid []item.Stack) {
+	if recipe, ok := specialCrafting(grid); ok {
 		for i, amount := range recipe.consume {
-			stack := working[1+i]
+			if i >= len(grid) {
+				break
+			}
+			stack := grid[i]
 			if stack.IsEmpty() || amount == 0 {
 				continue
 			}
@@ -346,14 +369,12 @@ func (b craftSlotBacking) consumeGrid(working []item.Stack) {
 			} else {
 				stack.Count -= amount
 			}
-			working[1+i] = stack
+			grid[i] = stack
 		}
 		return
 	}
-	b.state.mu.Lock()
-	defer b.state.mu.Unlock()
-	for i := 0; i < b.gridCount(); i++ {
-		stack := working[1+i]
+	for i := range grid {
+		stack := grid[i]
 		if stack.IsEmpty() {
 			continue
 		}
@@ -361,20 +382,8 @@ func (b craftSlotBacking) consumeGrid(working []item.Stack) {
 		if stack.Count <= 0 {
 			stack = item.Empty()
 		}
-		working[1+i] = stack
+		grid[i] = stack
 	}
-}
-
-// craftGridStacks 返回合成格内容的副本（resultOf 的 working 可能为 nil，
-// 此时从会话状态读取）。
-func craftGridStacks(working []item.Stack, width int) []item.Stack {
-	grid := make([]item.Stack, width*width)
-	for i := range grid {
-		if working != nil {
-			grid[i] = working[1+i]
-		}
-	}
-	return grid
 }
 
 // invRange 返回玩家槽位区的起止（结果槽快速移动用；原版 move(9,45,true)
@@ -551,5 +560,198 @@ func (s *Server) returnCraftGrid(player *session, state *craftingState) {
 			s.dropFromContainer(player, left)
 		}
 		state.grid[i] = item.Empty()
+	}
+}
+
+// 合成器（minecraft:crafter）：9 个输入槽 + 1 个输出槽。
+//
+// 原版 CrafterBlock：上电沿把方块属性 triggered 置 true 并安排计划刻，计划刻
+// 到点后按 3×3 配方合成一次；断电沿把 triggered 清回 false。
+// 本实现无法按方块属性读写 triggered（registry.BlockPropertyStates 不包含
+// minecraft:crafter，注册表没有它的属性状态表），因此上电沿锁存与禁用槽位
+// 记在服务器侧运行时状态（containerState.crafter）里；槽位内容以区块方块实体
+// 为唯一权威（随区块持久化，服务器侧不保存副本）。
+const (
+	// crafterBlockName 是合成器的方块名。
+	crafterBlockName = "minecraft:crafter"
+	// crafterWidth 是合成格边长（原版 3×3）。
+	crafterWidth = 3
+	// crafterInputSlots 是输入槽数量（原版 3×3 合成格）。
+	crafterInputSlots = crafterWidth * crafterWidth
+	// crafterOutputSlot 是输出槽下标（原版 CrafterBlockEntity 的槽位 9）。
+	crafterOutputSlot = crafterInputSlots
+	// crafterSlots 是方块实体槽位总数（9 输入 + 1 输出）。
+	crafterSlots = crafterInputSlots + 1
+	// crafterCraftDelayTicks 是上电沿到合成计划刻的延迟。原版延迟未在本环境
+	// 核实，这里取 1 tick（与音符盒上电沿的计划刻一致）。
+	crafterCraftDelayTicks = 1
+)
+
+// crafterState 是一个合成器方块的运行时状态（不保存槽位内容）。
+type crafterState struct {
+	mu sync.Mutex
+	// disabled 是禁用槽位位掩码（bit i 对应输入槽 i）：禁用槽位既不参与配方
+	// 匹配，也不会被合成消耗（对应原版 CrafterBlockEntity 的 disabled_slots）。
+	disabled uint16
+	// powered 是最近一次邻居变化观测到的供电状态，用于识别上升沿。
+	powered bool
+}
+
+// crafterStateRange 是合成器的连续方块状态区间（合成器不在
+// BlockPropertyStates 中，只能按状态区间识别；保留两次比较的热路径判定）。
+var crafterStateRange = sync.OnceValue(func() [2]uint16 {
+	r, ok := registry.BlockStateRangeOf(registry.BlockStateIDs[crafterBlockName])
+	if !ok {
+		return [2]uint16{1, 0}
+	}
+	return [2]uint16{r.Start, r.End}
+})
+
+// crafterBlockEntityTypeID 返回合成器的方块实体类型 ID（缺失时为 0）。
+var crafterBlockEntityTypeID = sync.OnceValue(func() int32 {
+	id, _ := registry.StaticEntryID("minecraft:block_entity_type", crafterBlockName)
+	return id
+})
+
+// isCrafterState 报告方块状态是否为合成器。
+func isCrafterState(state uint16) bool {
+	r := crafterStateRange()
+	return state >= r[0] && state <= r[1]
+}
+
+// crafterStateAt 返回合成器的运行时状态，没有时创建。
+//
+// 合成器状态复用 s.containers（Server 侧唯一按方块坐标索引的运行时状态表）：
+// 合成器不是可打开的容器，因此不会与容器窗口状态冲突；该坐标已有其它容器
+// 的窗口状态时返回 nil，不覆盖正在打开的窗口。
+func (s *Server) crafterStateAt(dim world.Dimension, pos [3]int) *crafterState {
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.containerMu.Lock()
+	defer s.containerMu.Unlock()
+	if container := s.containers[key]; container != nil {
+		return container.crafter
+	}
+	state := &crafterState{}
+	s.containers[key] = &containerState{dim: dim, pos: pos, crafter: state, viewers: make(map[*session]struct{})}
+	return state
+}
+
+// setCrafterSlotDisabled 设置合成器输入槽的禁用状态（原版由合成器窗口的槽位
+// 开关触发；本实现的合成器窗口尚未接入，禁用状态只能经此入口改变）。
+// 槽位越界或坐标处已有其它容器状态时返回 false。
+func (s *Server) setCrafterSlotDisabled(dim world.Dimension, pos [3]int, slot int, disabled bool) bool {
+	if slot < 0 || slot >= crafterInputSlots {
+		return false
+	}
+	state := s.crafterStateAt(dim, pos)
+	if state == nil {
+		return false
+	}
+	mask := uint16(1) << uint(slot)
+	state.mu.Lock()
+	if disabled {
+		state.disabled |= mask
+	} else {
+		state.disabled &^= mask
+	}
+	state.mu.Unlock()
+	return true
+}
+
+// refreshCrafter 处理合成器的红石邻居变化：上电沿安排一次合成计划刻，断电沿
+// 清除锁存（原版 CrafterBlock.neighborChanged 的 triggered 语义）。
+func (s *Server) refreshCrafter(w *world.World, dim world.Dimension, pos [3]int) {
+	state := s.crafterStateAt(dim, pos)
+	if state == nil {
+		return
+	}
+	powered := s.bestNeighborSignal(w, pos) > 0
+	state.mu.Lock()
+	rose := powered && !state.powered
+	state.powered = powered
+	state.mu.Unlock()
+	if rose {
+		s.scheduleRedstoneTick(dim, pos, crafterCraftDelayTicks)
+	}
+}
+
+// crafterOutputWith 返回把合成产物并入输出槽后的内容；输出槽为空或持有同种
+// 物品且未超过堆叠上限时成功（原版 CrafterBlockEntity 的输出槽规则）。
+func crafterOutputWith(output, result item.Stack) (item.Stack, bool) {
+	if output.IsEmpty() {
+		return result, true
+	}
+	if !output.SameKind(result) || output.Count+result.Count > output.MaxStack() {
+		return item.Stack{}, false
+	}
+	output.Count += result.Count
+	return output, true
+}
+
+// tickCrafter 处理合成器的合成计划刻：按 9 个输入槽匹配 3×3 配方，成功时消耗
+// 每个参与槽位的原料并把产物放入输出槽。
+//
+// 语义：
+//   - 禁用槽位不参与配方匹配，也不会被消耗；
+//   - 输出槽放不下产物（已有其它物品或已满）时本次不合成、不消耗、不掉落；
+//   - 配方不匹配时什么都不做；计划刻等待期间断电则本次合成取消。
+func (s *Server) tickCrafter(w *world.World, dim world.Dimension, pos [3]int) {
+	state := s.crafterStateAt(dim, pos)
+	if state == nil {
+		return
+	}
+	state.mu.Lock()
+	powered, disabled := state.powered, state.disabled
+	state.mu.Unlock()
+	if !powered {
+		return
+	}
+	// 坐标处必须是合成器（方块可能已被替换）。方块实体是槽位内容的唯一权威。
+	if name, ok := s.blockNameOf(w.BlockAt(pos[0], pos[1], pos[2])); !ok || name != crafterBlockName {
+		return
+	}
+	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
+	if err != nil {
+		slog.Debug("无法读取合成器内容", "x", pos[0], "y", pos[1], "z", pos[2], "error", err)
+		return
+	}
+	inputs := make([]item.Stack, crafterInputSlots)
+	grid := make([]item.Stack, crafterInputSlots)
+	for i := range inputs {
+		if i < len(entity.Items) {
+			inputs[i] = stackFromContainer(entity.Items[i])
+		}
+		if disabled&(uint16(1)<<uint(i)) == 0 {
+			grid[i] = inputs[i]
+		}
+	}
+	result := craftingResultOfGrid(grid, crafterWidth)
+	if result.IsEmpty() {
+		return
+	}
+	output := item.Empty()
+	if len(entity.Items) > crafterOutputSlot {
+		output = stackFromContainer(entity.Items[crafterOutputSlot])
+	}
+	merged, ok := crafterOutputWith(output, result)
+	if !ok {
+		return
+	}
+	consumeCraftingGrid(grid)
+	items := make([]world.ContainerItem, crafterSlots)
+	for i := 0; i < crafterInputSlots; i++ {
+		stack := grid[i]
+		if disabled&(uint16(1)<<uint(i)) != 0 {
+			stack = inputs[i] // 禁用槽位不消耗
+		}
+		items[i] = containerItemFromStack(stack)
+	}
+	items[crafterOutputSlot] = containerItemFromStack(merged)
+	entity.Items = items
+	if entity.TypeID == 0 {
+		entity.TypeID = crafterBlockEntityTypeID()
+	}
+	if err := w.SetBlockEntity(pos[0], pos[1], pos[2], entity); err != nil {
+		slog.Error("保存合成器内容失败", "x", pos[0], "y", pos[1], "z", pos[2], "error", err)
 	}
 }

@@ -59,12 +59,58 @@ func commandArguments(name string) []protocol.CommandArg {
 		return []protocol.CommandArg{arg("pos", protocol.BlockPosParser, false,
 			arg("block", protocol.BlockStateParser, true,
 				lit("replace", true), lit("keep", true), lit("destroy", true)))}
+	case "playsound":
+		return []protocol.CommandArg{str("sound", false,
+			str("source", false,
+				entity(false, false,
+					arg("pos", protocol.Vec3Parser, false,
+						str("volume", true, str("pitch", true, str("min_volume", true)))))))}
+	case "stopsound":
+		return []protocol.CommandArg{entity(false, false, str("source", true, str("sound", true)))}
+	case "title":
+		return []protocol.CommandArg{entity(false, false,
+			lit("title", false, greedy("title")),
+			lit("subtitle", false, greedy("subtitle")),
+			lit("actionbar", false, greedy("actionbar")),
+			lit("times", false, intArg("fadeIn", 0, 2147483647, false, intArg("stay", 0, 2147483647, false, intArg("fadeOut", 0, 2147483647, true)))),
+			lit("clear", true), lit("reset", true))}
+	case "bossbar":
+		return []protocol.CommandArg{
+			lit("add", false, str("id", false, greedy("name"))),
+			lit("remove", false, str("id", true)),
+			lit("list", true),
+			lit("get", false, str("id", false,
+				lit("value", true), lit("max", true), lit("players", true), lit("visible", true))),
+			lit("set", false, str("id", false,
+				lit("name", false, greedy("name")),
+				lit("color", false, str("color", true)),
+				lit("style", false, str("style", true)),
+				lit("value", false, intArg("value", 0, 2147483647, true)),
+				lit("max", false, intArg("max", 1, 2147483647, true)),
+				lit("visible", false, str("visible", true)),
+				lit("players", false, entity(false, true)))),
+		}
+	case "particle":
+		return []protocol.CommandArg{str("name", false,
+			arg("pos", protocol.Vec3Parser, false,
+				arg("delta", protocol.Vec3Parser, false,
+					str("speed", true,
+						intArg("count", 0, 1000000, true,
+							lit("force", true, entity(false, true)),
+							lit("normal", true, entity(false, true)))))))}
 	case "fill":
 		return []protocol.CommandArg{arg("from", protocol.BlockPosParser, false,
 			arg("to", protocol.BlockPosParser, false,
 				arg("block", protocol.BlockStateParser, true,
-					lit("replace", true), lit("keep", true), lit("destroy", true),
+					lit("replace", true, arg("filter", protocol.BlockStateParser, true)),
+					lit("keep", true), lit("destroy", true),
 					lit("hollow", true), lit("outline", true))))}
+	case "clone":
+		return []protocol.CommandArg{arg("from", protocol.BlockPosParser, false,
+			arg("to", protocol.BlockPosParser, false,
+				arg("destination", protocol.BlockPosParser, false,
+					lit("replace", true), lit("masked", true),
+					lit("filtered", false, arg("filter", protocol.BlockStateParser, true)))))}
 	case "summon":
 		return []protocol.CommandArg{str("entity", true,
 			arg("pos", protocol.Vec3Parser, true))}
@@ -108,8 +154,39 @@ func commandArguments(name string) []protocol.CommandArg {
 		return []protocol.CommandArg{entity(false, true, str("item", true, intArg("count", 0, 1000000, true)))}
 	case "kill":
 		return []protocol.CommandArg{entityAny(false, true)}
+	case "ban-ip":
+		return []protocol.CommandArg{str("ip", false, str("reason", true))}
+	case "pardon-ip":
+		return []protocol.CommandArg{str("ip", true)}
+	case "forceload":
+		return []protocol.CommandArg{
+			lit("add", false, arg("from", protocol.BlockPosParser, false, arg("to", protocol.BlockPosParser, true))),
+			lit("remove", false, arg("from", protocol.BlockPosParser, true)),
+			lit("query", true, arg("pos", protocol.BlockPosParser, true)),
+		}
+	case "random":
+		return []protocol.CommandArg{
+			lit("value", false, intArg("min", -2147483648, 2147483647, false, intArg("max", -2147483648, 2147483647, true))),
+			lit("roll", false, intArg("max", 1, 2147483647, true)),
+		}
+	case "tick":
+		return []protocol.CommandArg{
+			lit("freeze", true), lit("unfreeze", true),
+			lit("step", true, intArg("steps", 1, 1000000, true)),
+			lit("rate", false, intArg("rate", 1, 10000, true)),
+			lit("query", true),
+		}
+	case "ride":
+		return []protocol.CommandArg{entity(false, false,
+			lit("mount", false, entityAny(true, true)),
+			lit("dismount", true))}
+	case "damage":
+		return []protocol.CommandArg{entityAny(false, false,
+			str("amount", true, str("damageType", true,
+				lit("at", false, arg("pos", protocol.Vec3Parser, true)),
+				lit("by", false, str("entity", true, lit("from", false, str("cause", true)))))))}
 	case "kick":
-		return []protocol.CommandArg{entity(false, true)}
+		return []protocol.CommandArg{entity(false, true, greedy("reason"))}
 	case "dimension":
 		return []protocol.CommandArg{arg("dimension", protocol.DimensionParser, true)}
 	case "data":
@@ -134,6 +211,25 @@ func commandArguments(name string) []protocol.CommandArg {
 			lit("add", false, str("tag", true)),
 			lit("remove", false, str("tag", true)),
 			lit("list", true))}
+	case "op":
+		return []protocol.CommandArg{str("player", true, intArg("level", 1, 4, true))}
+	case "deop":
+		return []protocol.CommandArg{str("player", true)}
+	case "ban":
+		return []protocol.CommandArg{str("player", true, greedy("reason"))}
+	case "pardon":
+		return []protocol.CommandArg{str("player", true)}
+	case "banlist":
+		return []protocol.CommandArg{}
+	case "save-off", "save-on", "stop":
+		return []protocol.CommandArg{}
+	case "whitelist":
+		return []protocol.CommandArg{
+			lit("on", true), lit("off", true),
+			lit("add", false, str("player", true)),
+			lit("remove", false, str("player", true)),
+			lit("list", true), lit("reload", true),
+		}
 	case "team":
 		return []protocol.CommandArg{
 			lit("add", false, str("team", true, str("display_name", true))),

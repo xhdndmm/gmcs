@@ -498,6 +498,31 @@ func (s *session) runLogin() bool {
 			return false
 		}
 	}
+	if s.server.isIPBanned(remoteIP(s.conn)) {
+		reason := s.server.ipBanReason(remoteIP(s.conn))
+		message := "Your IP is banned from this server!"
+		if reason != "" {
+			message += " Reason: " + reason
+		}
+		slog.Info("player rejected by IP ban", "name", s.name, "remote", s.conn.RemoteAddr(), "reason", reason)
+		_ = s.writeRawPacket(protocol.EncodeLoginDisconnect(message))
+		return false
+	}
+	if s.server.isBanned(s.name) {
+		reason := s.server.banReason(s.name)
+		message := "You are banned from this server!"
+		if reason != "" {
+			message += " Reason: " + reason
+		}
+		slog.Info("player rejected by ban", "name", s.name, "remote", s.conn.RemoteAddr(), "reason", reason)
+		_ = s.writeRawPacket(protocol.EncodeLoginDisconnect(message))
+		return false
+	}
+	if !s.server.isWhitelisted(s.name) {
+		slog.Info("player rejected by whitelist", "name", s.name, "remote", s.conn.RemoteAddr())
+		_ = s.writeRawPacket(protocol.EncodeLoginDisconnect("You are not white-listed on this server!"))
+		return false
+	}
 	s.entityID = s.server.entityIDs.Add(1)
 
 	if err := s.writeRawPacket(protocol.EncodeSetCompression(compressionThreshold)); err != nil {
@@ -748,7 +773,14 @@ func (s *session) teleportTo(dim world.Dimension, x, y, z float64, yaw, pitch fl
 
 	centerX := int(math.Floor(x)) >> 4
 	centerZ := int(math.Floor(z)) >> 4
-	s.resetChunkTracking()
+	// 只有跨维度才清空已发送记录：Respawn 会让客户端丢弃整个客户端世界，
+	// 必须重发新维度窗口；同维度 /tp 保留已发送集合（与原版 ChunkMap
+	// 一致），只补发新进入视距的区块，并把视距外的旧区块 Forget 掉，
+	// 避免重复发送客户端已有的 ChunkData。中心变化由 syncChunks 递增
+	// generation 并重排流队列。
+	if previous != dim {
+		s.resetChunkTracking()
+	}
 
 	packets := make([][]byte, 0, 3)
 	if previous != dim {

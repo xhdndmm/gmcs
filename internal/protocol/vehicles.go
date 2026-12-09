@@ -58,8 +58,11 @@ func ParseMoveVehicle(packet []byte) (MoveVehicle, error) {
 	if result.Pitch, offset, err = DecodeFloat32(packet, offset); err != nil {
 		return MoveVehicle{}, err
 	}
-	if result.OnGround, _, err = DecodeBool(packet, offset); err != nil {
+	if result.OnGround, offset, err = DecodeBool(packet, offset); err != nil {
 		return MoveVehicle{}, err
+	}
+	if offset != len(packet) {
+		return MoveVehicle{}, fmt.Errorf("move vehicle packet has %d trailing bytes", len(packet)-offset)
 	}
 	return result, nil
 }
@@ -88,8 +91,11 @@ func ParsePaddleBoat(packet []byte) (entityID int32, left, right bool, err error
 	if left, offset, err = DecodeBool(packet, offset); err != nil {
 		return 0, false, false, err
 	}
-	if right, _, err = DecodeBool(packet, offset); err != nil {
+	if right, offset, err = DecodeBool(packet, offset); err != nil {
 		return 0, false, false, err
+	}
+	if offset != len(packet) {
+		return 0, false, false, fmt.Errorf("paddle boat packet has %d trailing bytes", len(packet)-offset)
 	}
 	return entityID, left, right, nil
 }

@@ -286,13 +286,22 @@ func parseStateProvider(raw json.RawMessage) (stateProvider, error) {
 	}
 	var provider stateProvider
 	switch qualify(encoded.Type) {
-	case "minecraft:simple_state_provider", "minecraft:rotated_block_provider":
+	case "minecraft:simple_state_provider":
 		state, err := parseFeatureSurfaceBlock(encoded.State)
 		if err != nil {
 			return stateProvider{}, err
 		}
+		provider.kind = "minecraft:simple_state_provider"
+		provider.entries = []weightedState{{state: state, weight: 1}}
+	case "minecraft:rotated_block_provider":
+		state, err := parseFeatureSurfaceBlock(encoded.State)
+		if err != nil {
+			return stateProvider{}, err
+		}
+		provider.kind = "minecraft:rotated_block_provider"
 		provider.entries = []weightedState{{state: state, weight: 1}}
 	case "minecraft:weighted_state_provider":
+		provider.kind = "minecraft:weighted_state_provider"
 		for _, entry := range encoded.Entries {
 			state, err := parseFeatureSurfaceBlock(entry.Data)
 			if err != nil {

@@ -89,15 +89,15 @@ func (r *Router) placeFancyTree(chunk *GeneratedChunk, world *featureWorld, rand
 		return
 	}
 	r.setTreeDirt(chunk, world, x, y-1, z)
+	// FancyTrunkPlacer.placeTrunk 的随机流顺序：树干高度是 height+2，
+	// 主枝基准点是 floor((height+2)*0.618)。每个有效横向候选只消费两次
+	// nextFloat；候选线段的碰撞检查不消费随机数，树枝在候选确定后写入。
 	trunkHeight := height + 2
 	top := y + int(math.Floor(float64(trunkHeight)*0.618))
 	clusterCount := int(math.Min(1, math.Floor(1.382+math.Pow(float64(trunkHeight)/13.0, 2.0))))
 	if clusterCount < 1 {
 		clusterCount = 1
 	}
-	// 原版 FancyTrunkPlacer 的首个树冠挂点是 pos.above(trunkHeight-5)，
-	// branchBase 才是树干顶端 y+floor(trunkHeight*0.618)。此前把挂点也
-	// 写成 trunk top，fancy oak 的主树冠整体上移了 2–5 格。
 	coords := make([]treeFoliageCoords, 0, 16)
 	coords = append(coords, treeFoliageCoords{
 		attachment: treeAttachment{x: x, y: y + trunkHeight - 5, z: z},
@@ -109,7 +109,7 @@ func (r *Router) placeFancyTree(chunk *GeneratedChunk, world *featureWorld, rand
 			continue
 		}
 		for attempt := 0; attempt < clusterCount; attempt++ {
-			spread := 1.0 * shape * (float64(random.nextFloat()) + 0.328)
+			spread := shape * (float64(random.nextFloat()) + 0.328)
 			angle := float64(random.nextFloat()*2) * math.Pi
 			px := x + int(math.Floor(spread*math.Sin(angle)+0.5))
 			pz := z + int(math.Floor(spread*math.Cos(angle)+0.5))
@@ -128,12 +128,14 @@ func (r *Router) placeFancyTree(chunk *GeneratedChunk, world *featureWorld, rand
 			if !r.fancyLimb(chunk, world, configuration, random, [3]int{x, baseY, z}, [3]int{px, py, pz}, false) {
 				continue
 			}
-			coords = append(coords, treeFoliageCoords{attachment: treeAttachment{x: px, y: py, z: pz}, branchBase: baseY})
+			coords = append(coords, treeFoliageCoords{
+				attachment: treeAttachment{x: px, y: py, z: pz},
+				branchBase: baseY,
+			})
 		}
 	}
 	_ = r.fancyLimb(chunk, world, configuration, random, [3]int{x, y, z}, [3]int{x, top, z}, true)
 	for _, coordinate := range coords {
-		// 原版跳过 branchBase 与挂点完全相同的坐标（初始挂点通常不同）。
 		if coordinate.branchBase == coordinate.attachment.y && x == coordinate.attachment.x && z == coordinate.attachment.z {
 			continue
 		}
@@ -306,6 +308,7 @@ func (r *Router) placeTreeLog(chunk *GeneratedChunk, world *featureWorld, config
 		return false
 	}
 	chunk.SetBlock(x, y, z, configuration.trunk)
+	r.treeLogs = append(r.treeLogs, featurePosition{x: x, y: y, z: z})
 	return true
 }
 
@@ -385,11 +388,11 @@ func (r *Router) placeFancyFoliage(chunk *GeneratedChunk, world *featureWorld, r
 			rowRadius++
 		}
 		r.placeTreeLeavesRow(chunk, world, random, configuration, attachment, attachment.x, baseY+dy, attachment.z, rowRadius, leaves, func(dx, dz int) bool {
-			// 原版 FancyFoliagePlacer.shouldSkipLocation：先对 dx+0.5 做
-			// Mth.floor，再平方；不能直接使用浮点半格坐标，否则会少放
-			// 对角树冠方块，fancy oak 树冠会系统性偏小。
-			x := math.Floor(float64(dx) + 0.5)
-			z := math.Floor(float64(dz) + 0.5)
+			// FancyFoliagePlacer.shouldSkipLocation 先经过 fbo.b 的 abs，
+			// 再计算 Mth.square(abs(dx)+0.5)+Mth.square(abs(dz)+0.5)。
+			// 不能 floor，也不能直接使用有符号半格坐标。
+			x := float64(absInt(dx)) + 0.5
+			z := float64(absInt(dz)) + 0.5
 			return x*x+z*z > float64(rowRadius*rowRadius)
 		})
 	}

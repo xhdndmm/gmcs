@@ -161,6 +161,21 @@ func TestClearCommandItemFilterAndLimit(t *testing.T) {
 	}
 }
 
+func TestClearCommandItemTag(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	planks, _ := item.FromName("minecraft:oak_planks", 3)
+	stone, _ := item.FromName("minecraft:stone", 2)
+	player.inventory.Set(0, planks)
+	player.inventory.Set(1, stone)
+	instance.handleCommand(player, "/clear #minecraft:planks")
+	if got := player.inventory.Get(0); !got.IsEmpty() {
+		t.Fatalf("planks = %+v, want empty", got)
+	}
+	if got := player.inventory.Get(1).Count; got != 2 {
+		t.Fatalf("stone count = %d, want 2", got)
+	}
+}
+
 func TestResolveCommandEntitiesExtendedKinds(t *testing.T) {
 	instance, player, _ := newExecuteTestServer(t)
 	instance.entityMu.Lock()
@@ -261,6 +276,76 @@ func TestExecuteIfUnlessConditions(t *testing.T) {
 	instance.handleCommand(player, "/execute if score @s points >= @s points run setblock 4 100 4 minecraft:stone")
 	if got := instance.testWorld().BlockAt(4, 100, 4); got != registry.BlockStateIDs["minecraft:stone"] {
 		t.Fatal("if score >= condition did not run command")
+	}
+
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if dimension overworld run setblock 10 100 10 minecraft:stone")
+	if got := instance.testWorld().BlockAt(10, 100, 10); got != registry.BlockStateIDs["minecraft:stone"] {
+		t.Fatal("if dimension overworld did not run command")
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if dimension the_nether run setblock 11 100 11 minecraft:stone")
+	if got := instance.testWorld().BlockAt(11, 100, 11); got != world.AirBlock {
+		t.Fatal("if dimension the_nether should not run in overworld")
+	}
+
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if loaded 5 100 7 run setblock 12 100 12 minecraft:stone")
+	if got := instance.testWorld().BlockAt(12, 100, 12); got != registry.BlockStateIDs["minecraft:stone"] {
+		t.Fatal("if loaded loaded chunk did not run")
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/execute unless loaded 4000 100 4000 run setblock 13 100 13 minecraft:stone")
+	if got := instance.testWorld().BlockAt(13, 100, 13); got != registry.BlockStateIDs["minecraft:stone"] {
+		t.Fatal("unless loaded unloaded chunk did not run")
+	}
+
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	instance.testWorld().SetBlock(5, 100, 7, stone)
+	instance.testWorld().SetBlock(15, 100, 17, stone)
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if blocks 5 100 7 5 100 7 15 100 17 run setblock 16 100 16 minecraft:stone")
+	if got := instance.testWorld().BlockAt(16, 100, 16); got != stone {
+		t.Fatal("if blocks equal regions did not run")
+	}
+	instance.testWorld().SetBlock(15, 100, 17, world.AirBlock)
+	buffer.Reset()
+	instance.handleCommand(player, "/execute unless blocks 5 100 7 5 100 7 15 100 17 run setblock 17 100 17 minecraft:stone")
+	if got := instance.testWorld().BlockAt(17, 100, 17); got != stone {
+		t.Fatal("unless blocks unequal regions did not run")
+	}
+	// masked：源空气块不参与比较，因此源空气/目标石仍匹配。
+	instance.testWorld().SetBlock(5, 100, 7, world.AirBlock)
+	instance.testWorld().SetBlock(15, 100, 17, stone)
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if blocks 5 100 7 5 100 7 15 100 17 masked run setblock 18 100 18 minecraft:stone")
+	if got := instance.testWorld().BlockAt(18, 100, 18); got != stone {
+		t.Fatal("if blocks masked did not ignore source air")
+	}
+
+	// items：玩家快捷栏中的物品谓词。
+	player.inventory.Set(item.SlotHotbarStart, item.Stack{ItemID: registry.ItemIDs["minecraft:stone"], Count: 1})
+	buffer.Reset()
+	instance.handleCommand(player, "/execute if items entity @s hotbar.0 minecraft:stone run setblock 19 100 19 minecraft:stone")
+	if got := instance.testWorld().BlockAt(19, 100, 19); got != stone {
+		t.Fatal("if items matching item did not run")
+	}
+	buffer.Reset()
+	instance.handleCommand(player, "/execute unless items entity @s hotbar.0 minecraft:dirt run setblock 20 100 20 minecraft:stone")
+	if got := instance.testWorld().BlockAt(20, 100, 20); got != stone {
+		t.Fatal("unless items mismatching item did not run")
+	}
+
+	biomeID, ok := instance.testWorld().BiomeAt(5, 7)
+	if ok {
+		names := registry.SyncEntryNames("minecraft:worldgen/biome")
+		if int(biomeID) < len(names) {
+			buffer.Reset()
+			instance.handleCommand(player, "/execute if biome 5 100 7 "+names[biomeID]+" run setblock 14 100 14 minecraft:stone")
+			if got := instance.testWorld().BlockAt(14, 100, 14); got != registry.BlockStateIDs["minecraft:stone"] {
+				t.Fatal("if biome matching did not run")
+			}
+		}
 	}
 }
 

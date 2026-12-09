@@ -306,8 +306,15 @@ func TestFirePlacedAgesAndBurnsOut(t *testing.T) {
 	if name, _, ok := registry.StateProps(w.BlockAt(baseX, floorY, baseZ)); !ok || name != fireBlockName {
 		t.Fatalf("fire block = %q, want fire", name)
 	}
-	// age 0→15 需要 15 次火焰推进（每次延迟 30–39 tick），随后一次熄灭。
-	runTicks(instance, (fireMaxAge+2)*(fireTickDelay(instance)+1))
+	// age 0→15 需要 15 次推进；之后每次推进只有 1/4 概率熄灭。雪层/天气
+	// 抽样会消耗共享随机源，固定“额外 2 tick”依赖特定 RNG 序列；改为按
+	// 计划刻循环推进，最多 200 次（(3/4)^200 失败概率可忽略）。
+	for i := 0; i < 200; i++ {
+		if w.BlockAt(baseX, floorY, baseZ) == world.AirBlock {
+			break
+		}
+		runTicks(instance, fireTickDelay(instance)+1)
+	}
 	if state := w.BlockAt(baseX, floorY, baseZ); state != world.AirBlock {
 		t.Fatalf("fire after aging = %d, want air (extinguished)", state)
 	}

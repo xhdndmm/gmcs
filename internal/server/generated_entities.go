@@ -64,7 +64,7 @@ func (s *Server) framePackets(frame *frameEntity) [][]byte {
 		protocol.EncodeAddEntity(frame.ID, frame.UUID, entityType,
 			frame.X, frame.Y, frame.Z, 0, 0, 0, 0, 0),
 		protocol.EncodeEntityMetadataItem(frame.ID, itemData),
-		protocol.EncodeEntityMetadataByte(frame.ID, protocol.EntityMetadataHangingDirectionIndex, frame.Direction),
+		protocol.EncodeEntityMetadataDirection(frame.ID, protocol.EntityMetadataHangingDirectionIndex, int32(frame.Direction)),
 		protocol.EncodeEntityMetadataVarInt(frame.ID, protocol.EntityMetadataItemFrameRotationIndex, int32(frame.Rotation)),
 	}
 }
@@ -111,6 +111,7 @@ func (s *Server) spawnGeneratedFrame(entity world.PendingEntity) {
 		Facing:    entity.Facing,
 		Direction: frameDirectionByte(entity.Facing),
 	}
+	packets := s.framePackets(frame)
 	s.entityMu.Lock()
 	if s.frames == nil {
 		s.frames = make(map[int32]*frameEntity)
@@ -118,7 +119,6 @@ func (s *Server) spawnGeneratedFrame(entity world.PendingEntity) {
 	s.frames[frame.ID] = frame
 	targets := s.markTrackedNearbyLocked(frame.Dim, frame.X, frame.Z, nil, frame.ID)
 	s.entityMu.Unlock()
-	packets := s.framePackets(frame)
 	for _, player := range targets {
 		for _, packet := range packets {
 			player.tryWrite(packet)

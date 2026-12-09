@@ -112,6 +112,44 @@ func TestRailPlacementAndNeighborUpdate(t *testing.T) {
 	}
 }
 
+func TestRailStateMultiSegmentPropagation(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "RailMulti")
+	defer conn.Close()
+	w := instance.testWorld()
+	x, y, z := 20, 80, 20
+	for dx := 0; dx <= 3; dx++ {
+		if !w.SetBlock(x+dx, y, z, railTestState(t, "east_west")) {
+			t.Fatalf("设置平台铁轨失败 dx=%d", dx)
+		}
+	}
+	if !w.SetBlock(x+4, y+1, z, railTestState(t, "north_south")) {
+		t.Fatal("设置坡道铁轨失败")
+	}
+	if shape := desiredRailShape(w, x+3, y, z); shape != "ascending_east" {
+		t.Fatalf("坡道设置后低端 desired shape=%q, want ascending_east", shape)
+	}
+	instance.updateRailNeighbors(world.DimensionOverworld, w, x+4, y+1, z)
+	if shape, _ := railStateShape(w.BlockAt(x+3, y, z)); shape != "ascending_east" {
+		t.Fatalf("低端坡道 shape=%q, want ascending_east", shape)
+	}
+	if shape, _ := railStateShape(w.BlockAt(x+4, y+1, z)); shape != "ascending_east" {
+		t.Fatalf("高端坡道 shape=%q, want ascending_east", shape)
+	}
+	for dx := 0; dx <= 2; dx++ {
+		if shape, _ := railStateShape(w.BlockAt(x+dx, y, z)); shape != "east_west" {
+			t.Fatalf("远处平台铁轨 dx=%d shape=%q, want east_west", dx, shape)
+		}
+	}
+	w.SetBlock(x+4, y+1, z, world.AirBlock)
+	instance.updateRailsAround(world.DimensionOverworld, w, x+4, y+1, z)
+	if shape, _ := railStateShape(w.BlockAt(x+3, y, z)); shape != "east_west" {
+		t.Fatalf("移除坡道后 shape=%q, want east_west", shape)
+	}
+}
+
 func TestPoweredRailRefreshesFromRedstone(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()

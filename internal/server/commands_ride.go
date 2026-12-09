@@ -1,0 +1,111 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"fmt"
+	"strings"
+
+	"gmcs/internal/protocol"
+)
+
+// handleRideCommand 实现 /ride <target> mount <vehicle> | dismount。
+// 当前目标限定为玩家；mount 不要求鞍/距离，允许直接骑乘可骑乘生物或载具，
+// 但目标或载具已有乘客时拒绝。
+func (s *Server) handleRideCommand(player *session, source commandSource, argument string) {
+	fields := strings.Fields(argument)
+	if len(fields) < 2 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/ride <目标> mount <载具> | /ride <目标> dismount"))
+		return
+	}
+	targets, err := s.resolveCommandTargetsFrom(player, source, fields[0])
+	if err != nil || len(targets) == 0 {
+		player.tryWrite(protocol.EncodeSystemChat("目标无效：需要玩家目标"))
+		return
+	}
+	action := strings.ToLower(fields[1])
+	if action == "dismount" {
+		if len(fields) != 2 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/ride <目标> dismount"))
+			return
+		}
+		count := 0
+		for _, target := range targets {
+			if target.mountedVehicle.Load() == 0 {
+				continue
+			}
+			s.dismountVehicle(target)
+			count++
+		}
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已让 %d 名玩家下坐骑。", count)))
+		return
+	}
+	if action != "mount" || len(fields) != 3 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/ride <目标> mount <载具>"))
+		return
+	}
+	vehicles, err := s.resolveCommandEntitiesFrom(player, source, fields[2])
+	if err != nil || len(vehicles) != 1 {
+		player.tryWrite(protocol.EncodeSystemChat("载具必须是单个生物或载具实体"))
+		return
+	}
+	vehicle := vehicles[0]
+	count := 0
+	for _, target := range targets {
+		if target.mountedVehicle.Load() != 0 {
+			player.tryWrite(protocol.EncodeSystemChat(target.name + " 已经在骑乘"))
+			continue
+		}
+		if target.dimensionID() != vehicle.dim {
+			player.tryWrite(protocol.EncodeSystemChat("目标与载具不在同一维度"))
+			continue
+		}
+		switch vehicle.kind {
+		case commandEntityMob:
+			s.entityMu.Lock()
+			m := s.mobs[vehicle.id]
+			if m == nil || m != vehicle.mob || m.Dead || m.Passenger != nil || !isRideableMob(m.Kind) {
+				s.entityMu.Unlock()
+				player.tryWrite(protocol.EncodeSystemChat("载具不可骑乘或已有乘客"))
+				continue
+			}
+			m.Passenger = target
+			target.mountedVehicle.Store(m.ID)
+			target.vehicleInput.Store(0)
+			target.resetMovementState()
+			id, dim, x, y, z, yaw := m.ID, m.Dim, m.X, m.Y, m.Z, m.Yaw
+			s.entityMu.Unlock()
+			target.setPlayerPosition(x, y+mountedMobSeatHeightFor(m.Kind), z, yaw, target.pitchOrZero())
+			packet := protocol.EncodeSetPassengers(id, []int32{target.entityID})
+			target.tryWrite(packet)
+			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+			count++
+		case commandEntityVehicle:
+			s.entityMu.Lock()
+			v := s.vehicles[vehicle.id]
+			if v == nil || v != vehicle.vehicle || v.Passenger != nil {
+				s.entityMu.Unlock()
+				player.tryWrite(protocol.EncodeSystemChat("载具不可骑乘或已有乘客"))
+				continue
+			}
+			v.Passenger = target
+			target.mountedVehicle.Store(v.ID)
+			target.vehicleInput.Store(0)
+			target.resetMovementState()
+			id, dim, x, y, z, yaw := v.ID, v.Dim, v.X, v.Y, v.Z, v.Yaw
+			s.entityMu.Unlock()
+			target.setPlayerPosition(x, y+vehicleSeatHeight, z, yaw, target.pitchOrZero())
+			packet := protocol.EncodeSetPassengers(id, []int32{target.entityID})
+			target.tryWrite(packet)
+			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+			count++
+		default:
+			player.tryWrite(protocol.EncodeSystemChat("目标实体不是可骑乘生物或载具"))
+		}
+	}
+	if len(targets) > 1 && count > 0 {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已让 %d 名玩家骑乘。", count)))
+	}
+}

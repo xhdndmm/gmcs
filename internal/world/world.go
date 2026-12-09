@@ -992,11 +992,21 @@ func (w *World) Flush() error {
 // 已由调用方持有的 *Chunk 指针仍然有效，后续访问同一位置会从磁盘或
 // 生成器重新加载。没有中心点时不做任何事（UnloadAll 用于释放全部区块）。
 func (w *World) UnloadFar(centers []ChunkPos, radius int, grace time.Duration) ([]ChunkPos, error) {
+	return w.UnloadFarExcept(centers, radius, grace, nil)
+}
+
+// UnloadFarExcept 与 UnloadFar 相同，但 keep 返回 true 的区块永远不会因
+// 远离玩家而卸载（/forceload）。keep 在持有世界锁时调用。
+func (w *World) UnloadFarExcept(centers []ChunkPos, radius int, grace time.Duration, keep func(ChunkPos) bool) ([]ChunkPos, error) {
 	if len(centers) == 0 {
 		return nil, nil
 	}
 	now := time.Now()
 	return w.unloadChunks(func(pos ChunkPos, chunk *Chunk) bool {
+		if keep != nil && keep(pos) {
+			chunk.farSince.Store(0)
+			return true
+		}
 		if withinAny(pos, centers, radius) {
 			chunk.farSince.Store(0)
 			return true
@@ -1020,6 +1030,15 @@ func (w *World) UnloadAll() ([]ChunkPos, error) {
 	return w.unloadChunks(nil)
 }
 
+// UnloadAllExcept 与 UnloadAll 相同，但保留 keep 返回 true 的区块
+// （用于 /forceload；调用方负责后续释放不再需要的缓存）。
+func (w *World) UnloadAllExcept(keep func(ChunkPos) bool) ([]ChunkPos, error) {
+	if keep == nil {
+		return w.unloadChunks(nil)
+	}
+	return w.unloadChunks(func(pos ChunkPos, _ *Chunk) bool { return keep(pos) })
+}
+
 // unloadChunks 卸载 keep 返回 false 的全部区块；keep 为 nil 时卸载全部。
 // keep 在持有世界锁时按（位置, 区块）调用（供调用方维护区块上的卸载状态）。
 //
@@ -1036,6 +1055,7 @@ func (w *World) unloadChunks(keep func(pos ChunkPos, chunk *Chunk) bool) ([]Chun
 		chunk *Chunk
 		// dirty 是快照时的待保存标记；chunk 置 nil 表示编码失败（跳过卸载）。
 		dirty bool
+		rev   uint64
 	}
 	w.mu.Lock()
 	if w.closed {
@@ -1048,12 +1068,18 @@ func (w *World) unloadChunks(keep func(pos ChunkPos, chunk *Chunk) bool) ([]Chun
 			continue
 		}
 		_, dirty := w.dirty[pos]
-		candidates = append(candidates, unloadItem{pos: pos, chunk: chunk, dirty: dirty})
+		if dirty {
+			// 在同一个临界区清除标记：编码期间的新修改会重新 MarkDirty，
+			// 不会被这里误删（Flush 也使用同一模式）。
+			delete(w.dirty, pos)
+		}
+		candidates = append(candidates, unloadItem{pos: pos, chunk: chunk, dirty: dirty, rev: chunk.Revision()})
 	}
 	w.mu.Unlock()
 
 	// 锁外编码待保存的区块（与 Flush 相同的模式）。
 	payloads := make(map[ChunkPos][]byte)
+	revisions := make(map[ChunkPos]uint64)
 	var encodeErr error
 	for i := range candidates {
 		item := &candidates[i]
@@ -1066,22 +1092,37 @@ func (w *World) unloadChunks(keep func(pos ChunkPos, chunk *Chunk) bool) ([]Chun
 			if encodeErr == nil {
 				encodeErr = fmt.Errorf("区块 (%d,%d) 编码失败：%w", item.pos.X, item.pos.Z, err)
 			}
+			w.mu.Lock()
+			w.dirty[item.pos] = struct{}{}
+			w.mu.Unlock()
+			item.chunk = nil
+			continue
+		}
+		if item.chunk.Revision() != item.rev {
+			// 编码期间区块被修改：丢弃旧 payload，保留区块并恢复 dirty。
+			w.mu.Lock()
+			w.dirty[item.pos] = struct{}{}
+			w.mu.Unlock()
 			item.chunk = nil
 			continue
 		}
 		payloads[item.pos] = compressed
+		revisions[item.pos] = item.rev
 	}
 
 	if len(payloads) > 0 {
-		// 编码成功即视为已保存版本：先清除待保存标记，之后若区块再被修改
-		// （MarkDirty 重新置位）会在最终复查中检测到并保留在内存中。
+		// 写入前在同一 saveMu 临界区内再次核对 revision，避免 Flush 或
+		// 并发修改后用旧 payload 覆盖磁盘上的新版本。
+		w.saveMu.Lock()
 		w.mu.Lock()
 		for pos := range payloads {
-			delete(w.dirty, pos)
+			itemChunk, ok := w.chunks[pos]
+			if !ok || revisions[pos] != itemChunk.Revision() {
+				delete(payloads, pos)
+				w.dirty[pos] = struct{}{}
+			}
 		}
 		w.mu.Unlock()
-
-		w.saveMu.Lock()
 		err := SavePayloads(w.dir, payloads)
 		w.saveMu.Unlock()
 		if err != nil {

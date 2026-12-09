@@ -123,7 +123,10 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 		m.FireSynced = onFire
 		var flags byte
 		if onFire {
-			flags = 1
+			flags |= 1
+		}
+		if m.Glowing {
+			flags |= 0x40
 		}
 		env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, flags))
 	}
@@ -140,7 +143,7 @@ func (s *Server) damageMob(m *mob, damage float32, damageTypeID int32, env *mobE
 // damageMobFrom 与 damageMob 相同，并记录攻击的生物实体（source 为 nil
 // 表示环境伤害）。调用方必须持有 entityMu。
 func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int32, env *mobEnvironment) bool {
-	if m.HurtCooldown > 0 || m.Dead {
+	if m == nil || m.Kind == mobMannequin || m.Invulnerable || m.HurtCooldown > 0 || m.Dead {
 		return false
 	}
 	if source != nil && source != m {
@@ -153,14 +156,24 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 		return false
 	}
 	m.HurtCooldown = mobHurtCooldownTicks
+	// 狼铠：原版 Wolf.actuallyHurt 完全吸收伤害（生命值不变），改为消耗铠甲耐久。
+	armorAbsorbed := s.absorbWolfArmorDamage(m, damage, damageTypeID, &env.packets)
+	if armorAbsorbed {
+		damage = 0
+	}
 	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
 	position := [3]float64{m.X, m.Y + 1, m.Z}
 	env.packets = append(env.packets,
 		protocol.EncodeHurtAnimation(m.ID, m.Yaw),
 		protocol.EncodeDamageEvent(m.ID, damageTypeID, 0, 0, &position),
-		protocol.EncodeEntitySoundEffect(s.mobHurtSound(m.Kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0),
 	)
+	// 被狼铠吸收时原版不发出生物受击音效（改用 wolf armor 音效，由
+	// absorbWolfArmorDamage 追加）。
+	if !armorAbsorbed {
+		env.packets = append(env.packets, protocol.EncodeEntitySoundEffect(
+			s.mobHurtSound(m.Kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0))
+	}
 	if m.Health <= 0 {
 		m.Health = 0
 		m.Dead = true
@@ -176,7 +189,11 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 		if m.FireSynced || m.FireTicks != 0 {
 			m.FireTicks = 0
 			m.FireSynced = false
-			env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, 0))
+			var flags byte
+			if m.Glowing {
+				flags |= 0x40
+			}
+			env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, flags))
 		}
 	}
 	return true

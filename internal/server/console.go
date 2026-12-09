@@ -7,6 +7,7 @@ package server
 import (
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 
 	"gmcs/internal/protocol"
@@ -19,6 +20,8 @@ const consoleHelpText = `控制台命令：
   seed                 显示世界种子
   say <消息>           向所有玩家发送服务器消息
   save-all             立即保存世界、玩家与实体
+  op <玩家> [等级]      授予管理员权限（1-4）
+  deop <玩家>           移除管理员权限
   stop                 优雅停止服务器
 `
 
@@ -60,6 +63,38 @@ func (s *Server) ExecuteConsoleCommand(line string) (output string, stop bool) {
 		}
 		slog.Info("console save-all")
 		return "已保存全部世界。", false
+	case "op":
+		fields := strings.Fields(argument)
+		if len(fields) < 1 || len(fields) > 2 {
+			return "用法：op <玩家> [等级 1-4]", false
+		}
+		level := 4
+		if len(fields) == 2 {
+			parsed, err := strconv.Atoi(fields[1])
+			if err != nil || parsed < 1 || parsed > 4 {
+				return "等级必须是 1–4", false
+			}
+			level = parsed
+		}
+		s.opsCommandMu.Lock()
+		err := s.setOpLevel(fields[0], level)
+		s.opsCommandMu.Unlock()
+		if err != nil {
+			return "保存管理员名单失败：" + err.Error(), false
+		}
+		return fmt.Sprintf("已将 %s 设为管理员（等级 %d）", fields[0], level), false
+	case "deop":
+		fields := strings.Fields(argument)
+		if len(fields) != 1 {
+			return "用法：deop <玩家>", false
+		}
+		s.opsCommandMu.Lock()
+		err := s.removeOpLevel(fields[0])
+		s.opsCommandMu.Unlock()
+		if err != nil {
+			return "保存管理员名单失败：" + err.Error(), false
+		}
+		return "已移除管理员 " + fields[0], false
 	case "stop", "end":
 		slog.Info("console stop")
 		return "正在停止服务器...", true

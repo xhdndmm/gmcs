@@ -5,6 +5,7 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
 	"testing"
@@ -438,9 +439,27 @@ func TestParsePlayerMovement(t *testing.T) {
 	rotation = AppendFloat32(rotation, 90)
 	rotation = AppendFloat32(rotation, -45)
 	rotation = append(rotation, 0x00)
-	yaw, pitch, err := ParsePlayerRotation(rotation)
-	if err != nil || yaw != 90 || pitch != -45 {
-		t.Fatalf("rotation = (%v, %v), err=%v", yaw, pitch, err)
+	yaw, pitch, onGround, err := ParsePlayerRotation(rotation)
+	if err != nil || yaw != 90 || pitch != -45 || onGround {
+		t.Fatalf("rotation = (%v, %v, %v), err=%v", yaw, pitch, onGround, err)
+	}
+
+	// flags bit0 = 着地：rotation-only 包同样必须更新着地状态。
+	groundRotation := AppendVarInt(nil, PlayServerboundPacketIDPlayerRotation)
+	groundRotation = AppendFloat32(groundRotation, 90)
+	groundRotation = AppendFloat32(groundRotation, -45)
+	groundRotation = append(groundRotation, 0x01)
+	yaw, pitch, onGround, err = ParsePlayerRotation(groundRotation)
+	if err != nil || yaw != 90 || pitch != -45 || !onGround {
+		t.Fatalf("ground rotation = (%v, %v, %v), err=%v", yaw, pitch, onGround, err)
+	}
+
+	// 缺少 flags 字节的 rotation 包必须被拒绝。
+	truncatedRotation := AppendVarInt(nil, PlayServerboundPacketIDPlayerRotation)
+	truncatedRotation = AppendFloat32(truncatedRotation, 90)
+	truncatedRotation = AppendFloat32(truncatedRotation, -45)
+	if _, _, _, err := ParsePlayerRotation(truncatedRotation); err == nil {
+		t.Fatal("expected error for truncated rotation packet")
 	}
 
 	look := AppendVarInt(nil, PlayServerboundPacketIDPlayerPositionRotation)
@@ -469,7 +488,8 @@ func TestParsePlayerMovement(t *testing.T) {
 		badRotation := AppendVarInt(nil, PlayServerboundPacketIDPlayerRotation)
 		badRotation = AppendFloat32(badRotation, value)
 		badRotation = AppendFloat32(badRotation, 0)
-		if _, _, err := ParsePlayerRotation(badRotation); err == nil {
+		badRotation = append(badRotation, 0x00)
+		if _, _, _, err := ParsePlayerRotation(badRotation); err == nil {
 			t.Fatalf("expected error for non-finite yaw %v", value)
 		}
 		badLook := AppendVarInt(nil, PlayServerboundPacketIDPlayerPositionRotation)
@@ -537,6 +557,44 @@ func TestEncodeEntityMetadataItem(t *testing.T) {
 	}
 	if offset+1 != len(packet) {
 		t.Fatalf("metadata trailing bytes: %d", len(packet)-offset-1)
+	}
+}
+
+func TestDisplayEntityMetadataIndices(t *testing.T) {
+	component := AppendNBTString(nil, "hello")
+	packet := EncodeEntityMetadataComponent(42, 23, component)
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayPacketIDEntityMetadata {
+		t.Fatalf("component packet id = %#x (err=%v)", packetID, err)
+	}
+	entityID, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || entityID != 42 {
+		t.Fatalf("component entity id = %d (err=%v)", entityID, err)
+	}
+	if packet[offset] != 23 {
+		t.Fatalf("component metadata index = %d, want 23", packet[offset])
+	}
+	offset++
+	metaType, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || metaType != EntityMetadataComponentType {
+		t.Fatalf("component metadata type = %d (err=%v)", metaType, err)
+	}
+	if !bytes.Equal(packet[offset:len(packet)-1], component) || packet[len(packet)-1] != 0xFF {
+		t.Fatal("component payload/terminator mismatch")
+	}
+
+	slot := AppendVarInt(nil, 1)
+	slot = AppendVarInt(slot, 1)
+	slot = AppendVarInt(slot, 0)
+	slot = AppendVarInt(slot, 0)
+	packet = EncodeEntityMetadataItemAt(42, 23, slot)
+	_, offset, err = DecodeVarInt(packet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, offset, err = decodeVarIntAt(packet, offset)
+	if err != nil || packet[offset] != 23 {
+		t.Fatalf("item-display metadata index = %d (err=%v), want 23", packet[offset], err)
 	}
 }
 
@@ -680,6 +738,109 @@ func TestEncodeEntityMetadataHumanoidArm(t *testing.T) {
 	}
 }
 
+func TestEncodeEntityMetadataPose(t *testing.T) {
+	packet := EncodeEntityMetadataPose(7, EntityMetadataPoseIndex, 5)
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayPacketIDEntityMetadata {
+		t.Fatalf("metadata id = %#x (err=%v)", packetID, err)
+	}
+	_, offset, err = decodeVarIntAt(packet, offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if packet[offset] != EntityMetadataPoseIndex {
+		t.Fatalf("metadata index = %d, want %d", packet[offset], EntityMetadataPoseIndex)
+	}
+	offset++
+	metaType, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || metaType != EntityMetadataPoseType {
+		t.Fatalf("metadata type = %d (err=%v), want %d", metaType, err, EntityMetadataPoseType)
+	}
+	pose, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || pose != 5 {
+		t.Fatalf("pose = %d (err=%v), want 5", pose, err)
+	}
+	if offset >= len(packet) || packet[offset] != 0xFF {
+		t.Fatal("terminator missing")
+	}
+}
+
+func TestEncodeEntityMetadataDirectionAndPaintingVariant(t *testing.T) {
+	tests := []struct {
+		name     string
+		packet   []byte
+		index    uint8
+		dataType int32
+		value    int32
+	}{
+		{
+			name:     "direction",
+			packet:   EncodeEntityMetadataDirection(7, EntityMetadataHangingDirectionIndex, 5),
+			index:    EntityMetadataHangingDirectionIndex,
+			dataType: EntityMetadataDirectionType,
+			value:    5,
+		},
+		{
+			name:     "painting variant",
+			packet:   EncodeEntityMetadataPaintingVariant(7, EntityMetadataPaintingVariantIndex, 42),
+			index:    EntityMetadataPaintingVariantIndex,
+			dataType: EntityMetadataPaintingVariantType,
+			value:    43,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			packetID, offset, err := DecodeVarInt(test.packet)
+			if err != nil || packetID != PlayPacketIDEntityMetadata {
+				t.Fatalf("packet id = %#x (err=%v)", packetID, err)
+			}
+			_, offset, err = decodeVarIntAt(test.packet, offset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.packet[offset] != test.index {
+				t.Fatalf("index = %d, want %d", test.packet[offset], test.index)
+			}
+			offset++
+			dataType, offset, err := decodeVarIntAt(test.packet, offset)
+			if err != nil || dataType != test.dataType {
+				t.Fatalf("data type = %d (err=%v), want %d", dataType, err, test.dataType)
+			}
+			value, offset, err := decodeVarIntAt(test.packet, offset)
+			if err != nil || value != test.value {
+				t.Fatalf("value = %d (err=%v), want %d", value, err, test.value)
+			}
+			if offset >= len(test.packet) || test.packet[offset] != 0xFF {
+				t.Fatal("terminator missing")
+			}
+		})
+	}
+}
+
+func TestEncodeEntityMetadataProfile(t *testing.T) {
+	profile := []byte{0, 0, 0}
+	packet := EncodeEntityMetadataProfile(7, 17, profile)
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayPacketIDEntityMetadata {
+		t.Fatalf("packet id = %#x (err=%v)", packetID, err)
+	}
+	_, offset, err = decodeVarIntAt(packet, offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if packet[offset] != 17 {
+		t.Fatalf("metadata index = %d, want 17", packet[offset])
+	}
+	offset++
+	dataType, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || dataType != EntityMetadataProfileType {
+		t.Fatalf("metadata type = %d (err=%v), want %d", dataType, err, EntityMetadataProfileType)
+	}
+	if string(packet[offset:offset+len(profile)]) != string(profile) {
+		t.Fatalf("profile payload = %x, want %x", packet[offset:], profile)
+	}
+}
+
 func TestEncodeEntityMetadataOptionalBlockPos(t *testing.T) {
 	pos := [3]int{-12, 70, 34}
 	packet := EncodeEntityMetadataOptionalBlockPos(7, EntityMetadataEndCrystalBeamTargetIndex, &pos)
@@ -703,5 +864,61 @@ func TestEncodeEntityMetadataOptionalBlockPos(t *testing.T) {
 	offset += n
 	if packet[offset] != 1 {
 		t.Fatal("optional block pos missing present flag")
+	}
+}
+
+// TestEncodeEntityMetadataOptionalText 验证自定义名称的 optional component
+// 布局：index、类型 6、present 字节、网络 NBT 组件。
+func TestEncodeEntityMetadataOptionalText(t *testing.T) {
+	component := AppendNBTString(nil, "Bessie")
+	packet := EncodeEntityMetadataOptionalText(7, EntityMetadataCustomNameIndex, component)
+	offset := 0
+	id, n, err := DecodeVarInt(packet)
+	if err != nil || id != PlayPacketIDEntityMetadata {
+		t.Fatalf("packet id = %d, err=%v", id, err)
+	}
+	offset += n
+	entity, n, err := DecodeVarInt(packet[offset:])
+	if err != nil || entity != 7 {
+		t.Fatalf("entity id = %d, err=%v", entity, err)
+	}
+	offset += n
+	if packet[offset] != EntityMetadataCustomNameIndex {
+		t.Fatalf("index = %d", packet[offset])
+	}
+	offset++
+	typ, n, err := DecodeVarInt(packet[offset:])
+	if err != nil || typ != EntityMetadataOptionalComponentType {
+		t.Fatalf("type = %d, err=%v", typ, err)
+	}
+	offset += n
+	if packet[offset] != 1 {
+		t.Fatal("present = false")
+	}
+	offset++
+	if _, err := SkipNBT(packet, offset); err != nil {
+		t.Fatalf("component NBT: %v", err)
+	}
+	if packet[len(packet)-1] != 0xFF {
+		t.Fatal("metadata terminator missing")
+	}
+}
+
+func TestEncodeSetEntityLink(t *testing.T) {
+	packet := EncodeSetEntityLink(12, 34)
+	offset := 0
+	id, n, err := DecodeVarInt(packet)
+	if err != nil || id != PlayPacketIDSetEntityLink {
+		t.Fatalf("packet id = %d, err=%v", id, err)
+	}
+	offset += n
+	source, n, err := DecodeVarInt(packet[offset:])
+	if err != nil || source != 12 {
+		t.Fatalf("source = %d, err=%v", source, err)
+	}
+	offset += n
+	dest, _, err := DecodeVarInt(packet[offset:])
+	if err != nil || dest != 34 {
+		t.Fatalf("dest = %d, err=%v", dest, err)
 	}
 }

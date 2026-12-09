@@ -26,13 +26,20 @@ import (
 //   - FarmBlock.randomTick（ecs）：4 格内水面 → 湿度 7；否则湿度递减，
 //     湿度 0 且上方不是 maintains_farmland 标签方块时变为泥土；
 //   - BoneMealItem.useOn/applyBonemeal（dkd）：对可催熟方块先作用于被点击
-//     方块、再作用于点击面外侧方块；成功时消耗 1 个骨粉并广播世界事件 1505。
+//     方块、再作用于点击面外侧方块；成功时消耗 1 个骨粉并广播世界事件 1505；
+//   - 洞穴藤蔓：cave_vines 是带 age 的生长尖端、cave_vines_plant 是本体，
+//     随机刻向下生长（GrowingPlantHeadBlock，age 上限 25）、浆果再生，
+//     右键采摘浆果（CaveVines.use，掉落发光浆果并清除 berries）。
+//   - BuddingAmethystBlock.randomTick：紫水晶母岩的随机刻推进相邻的紫水晶
+//     芽/簇（母岩本身不变，芽/簇没有随机刻）。
 //
 // 已知近似（见 docs/TODO.md 已知限制）：
 //   - 光照使用光照引擎的 getRawBrightness，室内火把/玻璃温室与树荫按光照值判定；
-//   - 随机刻作用于内存中所有已加载区块（原版仅模拟距离内），表现为玩家离开
-//     后视距+4 范围内的作物仍会生长到区块卸载宽限结束；
-//   - 踩踏农田只对玩家判定（生物不跟踪下落距离）。
+//   - 随机刻按模拟距离过滤（无玩家时保留测试/预热的确定性全量路径）；
+//   - 洞穴藤蔓的向下生长概率 10%、浆果出现概率 11% 取自原版
+//     GrowingPlantHeadBlock/CaveVinesBlock 的常量，但未与 1.21.11 字节码核对；
+//     采摘后把 cave_vines 的 age 重置为 0、骨粉优先补浆果按 batch 7 规格实现，
+//     原版 CaveVines.use/performBonemeal 是否如此未核对。
 
 const (
 	// cropRandomTickNumerator/cropRandomTickDenominator 是每个方块每 tick
@@ -63,8 +70,10 @@ var plantableCrops = map[string]string{
 	"minecraft:pitcher_pod":       "minecraft:pitcher_crop",
 }
 
-// growableCropBlocks 是参与随机刻生长的作物方块（均受 registry.BlockStateAge
+// growableCropBlocks 是登记进随机刻表的方块（均受 registry.BlockStateAge
 // 支持；nether_wart 使用独立的 1/10 增长规则，其余使用 CropBlock 生长公式）。
+// 紫水晶母岩没有 age 属性，是唯一“随机刻推进相邻方块”的条目：它把相邻的
+// 紫水晶芽/簇推进一级（见 tickBuddingAmethystAt）。
 var growableCropBlocks = []string{
 	"minecraft:wheat",
 	"minecraft:beetroots",
@@ -78,6 +87,12 @@ var growableCropBlocks = []string{
 	"minecraft:pitcher_crop",
 	"minecraft:chorus_flower",
 	"minecraft:sugar_cane",
+	"minecraft:sweet_berry_bush",
+	// 洞穴藤蔓：cave_vines 是带 age 的生长尖端，cave_vines_plant 是本体
+	// （本体不生长，但随机刻会再生浆果），两者都参与随机刻。
+	"minecraft:cave_vines",
+	"minecraft:cave_vines_plant",
+	"minecraft:budding_amethyst",
 }
 
 // cocoaBlockName 是可可豆方块名。
@@ -88,6 +103,23 @@ const farmlandBlockName = "minecraft:farmland"
 
 // netherWartBlockName 是下界疣方块名。
 const netherWartBlockName = "minecraft:nether_wart"
+
+// 洞穴藤蔓（发光浆果）：1.21.11 的 cave_vines 只有 age(0..25) 与 berries
+// 两个属性（没有 waterlogged），cave_vines_plant 只有 berries。
+const (
+	caveVinesBlockName      = "minecraft:cave_vines"
+	caveVinesPlantBlockName = "minecraft:cave_vines_plant"
+	// caveVinesMaxAge 是 cave_vines 的 age 上限（原版 AGE_25）。
+	caveVinesMaxAge = 25
+	// caveVinesGrowPercent 是随机刻向下生长一格的百分比概率（原版
+	// GrowingPlantHeadBlock 的 growthChance 0.1，近似值见文件头）。
+	caveVinesGrowPercent = 10
+	// caveVinesBerryPercent 是新长出的藤蔓带浆果、以及无浆果藤蔓长出浆果的
+	// 百分比概率（原版 CaveVinesBlock.CHANCE_OF_BERRIES_ON_GROWTH 0.11）。
+	caveVinesBerryPercent = 11
+	// glowBerriesItemName 是采摘与破坏洞穴藤蔓掉落的物品。
+	glowBerriesItemName = "minecraft:glow_berries"
+)
 
 // growableCropStateTable 是按方块状态 ID 索引的“可生长作物”位表。
 // 区块加载扫描与随机刻路径会逐方块查询，使用 O(1) 数组而不是名称查找。
@@ -301,7 +333,17 @@ func (s *Server) tickCropAt(key containerKey) {
 		s.tickSugarCaneAt(w, key, state)
 		return
 	}
+	if hasName && (name == caveVinesBlockName || name == caveVinesPlantBlockName) {
+		s.tickCaveVinesAt(w, key, state, name)
+		return
+	}
+	if hasName && name == buddingAmethystName {
+		s.tickBuddingAmethystAt(w, key)
+		return
+	}
 	switch {
+	case hasName && name == sweetBerryBushName:
+		next, grew = s.sweetBerryRandomTick(w, key.x, key.y, key.z, state)
 	case hasName && name == netherWartBlockName:
 		next, grew = s.netherWartRandomTick(state)
 	case hasName && name == cocoaBlockName:
@@ -570,9 +612,8 @@ func (s *Server) tryTillSoil(player *session, w *world.World, use protocol.UseIt
 	return true
 }
 
-// tryTrampleFarmland 实现原版 FarmBlock.fallOn 的玩家踩踏分支：
-// 落到耕地上时，若 fallDistance 满足随机判定则退化为泥土。
-// gmcs 的生物不跟踪下落距离，因此只有玩家会踩踏农田（见 docs/TODO.md）。
+// tryTrampleFarmland 实现原版 FarmBlock.fallOn：落到耕地上时，若
+// fallDistance 满足随机判定则退化为泥土。玩家和生物路径共用该规则。
 func (s *Server) tryTrampleFarmland(dim world.Dimension, w *world.World, surface uint16, topY, x, z, fall float64) {
 	if _, ok := registry.FarmlandMoisture(surface); !ok {
 		return
@@ -872,6 +913,105 @@ func cocoaStateWithAge(state uint16, age int) (uint16, bool) {
 	return r.Start + uint16(age*4+facing), true
 }
 
+// 洞穴藤蔓状态：cave_vines 的状态区间为 age(0..25) × berries，共 52 个
+// 连续状态；BooleanProperty 的取值顺序是 true 在前，因此区间内偶数偏移是
+// berries=true（默认状态是 age=0、berries=false，即区间起点 +1）。
+// cave_vines_plant 只有 berries，共 2 个状态。这两个方块不在 registry 的
+// 作物表（cropAges）中，所以这里用状态区间派生 age/berries。
+
+// caveVinesRange 返回洞穴藤蔓方块的状态区间；head 报告它是否为 cave_vines
+// （带 age 的生长尖端）。非洞穴藤蔓或区间形状不符时 ok=false。
+func caveVinesRange(state uint16) (r registry.BlockStateRange, head, ok bool) {
+	r, ok = registry.BlockStateRangeOf(state)
+	if !ok {
+		return registry.BlockStateRange{}, false, false
+	}
+	switch r.Name {
+	case caveVinesBlockName:
+		if int(r.End-r.Start) != caveVinesMaxAge*2+1 {
+			return registry.BlockStateRange{}, false, false
+		}
+		return r, true, true
+	case caveVinesPlantBlockName:
+		if r.End-r.Start != 1 {
+			return registry.BlockStateRange{}, false, false
+		}
+		return r, false, true
+	}
+	return registry.BlockStateRange{}, false, false
+}
+
+// caveVinesBerries 报告洞穴藤蔓状态（cave_vines / cave_vines_plant）是否
+// 带发光浆果；非洞穴藤蔓返回 ok=false。
+func caveVinesBerries(state uint16) (berries, ok bool) {
+	r, _, ok := caveVinesRange(state)
+	if !ok {
+		return false, false
+	}
+	return (state-r.Start)%2 == 0, true
+}
+
+// caveVinesAgeOf 返回 cave_vines（生长尖端）的 age；cave_vines_plant
+// 本体没有 age 属性，返回 ok=false。
+func caveVinesAgeOf(state uint16) (int, bool) {
+	r, head, ok := caveVinesRange(state)
+	if !ok || !head {
+		return 0, false
+	}
+	return int(state-r.Start) / 2, true
+}
+
+// caveVinesStateWith 返回 cave_vines 指定 age 与 berries 的状态。
+func caveVinesStateWith(age int, berries bool) (uint16, bool) {
+	defaultState, ok := registry.BlockStateIDs[caveVinesBlockName]
+	if !ok {
+		return 0, false
+	}
+	r, head, ok := caveVinesRange(defaultState)
+	if !ok || !head || age < 0 || age > caveVinesMaxAge {
+		return 0, false
+	}
+	state := r.Start + uint16(age*2)
+	if !berries {
+		state++
+	}
+	return state, true
+}
+
+// caveVinesPlantStateWith 返回 cave_vines_plant 指定 berries 的状态。
+func caveVinesPlantStateWith(berries bool) (uint16, bool) {
+	defaultState, ok := registry.BlockStateIDs[caveVinesPlantBlockName]
+	if !ok {
+		return 0, false
+	}
+	r, _, ok := caveVinesRange(defaultState)
+	if !ok {
+		return 0, false
+	}
+	if berries {
+		return r.Start, true
+	}
+	return r.Start + 1, true
+}
+
+// caveVinesWithBerries 返回同一洞穴藤蔓方块、指定 berries 的状态
+// （cave_vines 保留当前 age；本体没有 age）。
+func caveVinesWithBerries(state uint16, berries bool) (uint16, bool) {
+	if age, ok := caveVinesAgeOf(state); ok {
+		return caveVinesStateWith(age, berries)
+	}
+	return caveVinesPlantStateWith(berries)
+}
+
+// caveVinesPickedState 返回采摘浆果后的状态：berries=false；cave_vines
+// 尖端同时把 age 重置为 0（近似，见文件头的已知近似）。
+func caveVinesPickedState(state uint16) (uint16, bool) {
+	if _, ok := caveVinesAgeOf(state); ok {
+		return caveVinesStateWith(0, false)
+	}
+	return caveVinesPlantStateWith(false)
+}
+
 // cropPlantReplaceable 报告作物种植目标位置是否可被覆盖。原版 BlockItem
 // 会替换空气与 minecraft:replaceable 标签中的草/花/雪层；这里列出常见
 // 单格可替换方块，避免把双格植物的上半格残留。
@@ -924,7 +1064,14 @@ func (s *Server) tryBoneMeal(player *session, w *world.World, use protocol.UseIt
 // 仅实现作物（CropBlock）：原版 NetherWartBlock 不是 BonemealableBlock。
 func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
 	name, ok := s.blockNameOf(state)
-	if !ok || name == netherWartBlockName || !isGrowableCropState(state) {
+	if !ok {
+		return false
+	}
+	// 洞穴藤蔓的 age 只在 cave_vines 上，不在作物表里，单独处理。
+	if name == caveVinesBlockName || name == caveVinesPlantBlockName {
+		return s.applyCaveVinesBoneMeal(w, dim, pos, state)
+	}
+	if name == netherWartBlockName || !isGrowableCropState(state) {
 		return false
 	}
 	if name == pitcherCropName {
@@ -932,6 +1079,9 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	}
 	if name == sugarCaneBlockName {
 		return s.applySugarCaneBoneMeal(w, dim, pos, state)
+	}
+	if name == sweetBerryBushName {
+		return s.applySweetBerryBoneMeal(w, dim, pos, state)
 	}
 	age, ok := registry.BlockStateAge(state)
 	if !ok {
@@ -997,6 +1147,137 @@ func (s *Server) applyPitcherBoneMeal(w *world.World, dim world.Dimension, pos [
 	}
 	s.broadcastBlockUpdate(dim, pos[0], lowerY, pos[2], int32(nextLower))
 	s.broadcastBlockUpdate(dim, pos[0], lowerY+1, pos[2], int32(nextUpper))
+	s.broadcastWorldEvent(dim, pos, boneMealGrowthEvent, 15)
+	s.playFarmSound(dim, pos[0], pos[1], pos[2], s.soundBoneMealUse, 1, 1)
+	return true
+}
+
+// 洞穴藤蔓（发光浆果）。
+//
+// 随机刻：没有浆果的藤蔓按 caveVinesBerryPercent 长出浆果；只有 cave_vines
+// （生长尖端）向下生长，cave_vines_plant 是本体。采摘：右键掉落 1 个发光浆果
+// 并清除 berries。骨粉：先补浆果，否则让尖端向下长一格。
+
+// caveVinesPickSoundID 是 block.cave_vines.pick_berries 的音效 ID
+// （注册表缺项时为 0，playFarmSound 静默跳过）。
+var caveVinesPickSoundID = sync.OnceValue(func() int32 {
+	id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.cave_vines.pick_berries")
+	if !ok {
+		return 0
+	}
+	return id
+})
+
+// tickCaveVinesAt 对单个已登记的洞穴藤蔓位置执行一次随机刻。
+func (s *Server) tickCaveVinesAt(w *world.World, key containerKey, state uint16, name string) {
+	berries, ok := caveVinesBerries(state)
+	if !ok {
+		return
+	}
+	if !berries && s.nextInt(100) < caveVinesBerryPercent {
+		if next, ok := caveVinesWithBerries(state, true); ok &&
+			w.SetBlock(key.x, key.y, key.z, next) {
+			s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(next))
+			state, berries = next, true
+		}
+	}
+	if name != caveVinesBlockName {
+		return // cave_vines_plant 是本体，不生长
+	}
+	age, ok := caveVinesAgeOf(state)
+	if !ok || age >= caveVinesMaxAge || s.nextInt(100) >= caveVinesGrowPercent {
+		return
+	}
+	s.growCaveVines(w, key.dim, key.x, key.y, key.z, age, berries)
+}
+
+// growCaveVines 让 cave_vines 尖端向下生长一格：新尖端放在下方空气格
+// （age+1，按 caveVinesBerryPercent 决定是否带浆果），原尖端变为
+// cave_vines_plant 本体并继承浆果状态（原版 GrowingPlantHeadBlock 的
+// 生长方向是向下）。返回是否真的生长。
+func (s *Server) growCaveVines(w *world.World, dim world.Dimension, x, y, z, age int, berries bool) bool {
+	if age >= caveVinesMaxAge {
+		return false
+	}
+	belowY := y - 1
+	if _, ok := world.SectionIndex(belowY); !ok {
+		return false
+	}
+	if w.BlockAt(x, belowY, z) != world.AirBlock {
+		return false
+	}
+	head, ok := caveVinesStateWith(age+1, s.nextInt(100) < caveVinesBerryPercent)
+	if !ok {
+		return false
+	}
+	body, ok := caveVinesPlantStateWith(berries)
+	if !ok {
+		return false
+	}
+	if !w.SetBlock(x, belowY, z, head) {
+		return false
+	}
+	s.registerCrop(dim, x, belowY, z)
+	s.broadcastBlockUpdate(dim, x, belowY, z, int32(head))
+	if w.SetBlock(x, y, z, body) {
+		s.broadcastBlockUpdate(dim, x, y, z, int32(body))
+	}
+	return true
+}
+
+// pickCaveVines 采摘洞穴藤蔓上的发光浆果（原版 CaveVines.use）：掉落 1 个
+// 发光浆果并清除 berries；cave_vines 尖端同时把 age 重置为 0（近似，见文件头）。
+// 返回 false 表示该位置没有可采的浆果。
+func (s *Server) pickCaveVines(w *world.World, dim world.Dimension, x, y, z int, state uint16) bool {
+	if berries, ok := caveVinesBerries(state); !ok || !berries {
+		return false
+	}
+	next, ok := caveVinesPickedState(state)
+	if !ok {
+		return false
+	}
+	stack, err := item.FromName(glowBerriesItemName, 1)
+	if err != nil {
+		return false
+	}
+	if !w.SetBlock(x, y, z, next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, x, y, z, int32(next))
+	s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5,
+		0, 0.1, 0, itemPickupDelayPlayer)
+	s.playFarmSound(dim, x, y, z, caveVinesPickSoundID(), 1, 1)
+	return true
+}
+
+// tryPickCaveVines 处理右键采摘。手持物品的用途已在 tryFarmUse 中按原版
+// “物品 useOn 先于方块 useWithoutItem”的顺序处理过，因此这里与手持物品无关。
+// 仅由会话读循环调用。
+func (s *Server) tryPickCaveVines(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	return s.pickCaveVines(w, player.dimensionID(), use.X, use.Y, use.Z, current)
+}
+
+// applyCaveVinesBoneMeal 对洞穴藤蔓使用骨粉：没有浆果时先长出浆果；
+// 已有浆果时让 cave_vines 尖端向下长一格。两者都不成立时返回 false
+// （原版语义：不消耗骨粉）。近似说明见文件头。
+func (s *Server) applyCaveVinesBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
+	berries, ok := caveVinesBerries(state)
+	if !ok {
+		return false
+	}
+	changed := false
+	if !berries {
+		if next, ok := caveVinesWithBerries(state, true); ok &&
+			w.SetBlock(pos[0], pos[1], pos[2], next) {
+			s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+			changed = true
+		}
+	} else if age, ok := caveVinesAgeOf(state); ok {
+		changed = s.growCaveVines(w, dim, pos[0], pos[1], pos[2], age, berries)
+	}
+	if !changed {
+		return false
+	}
 	s.broadcastWorldEvent(dim, pos, boneMealGrowthEvent, 15)
 	s.playFarmSound(dim, pos[0], pos[1], pos[2], s.soundBoneMealUse, 1, 1)
 	return true
@@ -1070,4 +1351,427 @@ func (s *Server) revertAttachedStems(dim world.Dimension, x, y, z int) {
 		}
 		s.broadcastBlockUpdate(dim, cx, y, cz, int32(stem))
 	}
+}
+
+// ---------------------------------------------------------------------------
+// 甜浆果丛（minecraft:sweet_berry_bush）
+// ---------------------------------------------------------------------------
+
+// 甜浆果丛交互：成熟采摘、随机刻生长、骨粉催熟与丛内实体效果。
+//
+// 原版对照（1.21.11 服务端 SweetBerryBushBlock）：
+//   - useWithoutItem：age == 3 时掉落 1 + nextInt(2) + 1 = 2–3 个甜浆果、
+//     播放 block.sweet_berry_bush.pick_berries，并把方块年龄改回 1；age 1/2
+//     的丛不响应右键；
+//   - randomTick：age < 3、rawBrightness(pos.above()) >= 9 时以
+//     nextInt(5) == 0 的概率长一级；performBonemeal：age < 3 时年龄 +1；
+//   - entityInside：玩家与生物（狐狸/蜜蜂除外）在丛中按
+//     makeStuckInBlock(new Vec3(0.8, 0.75, 0.8)) 减速；age > 0 且水平位移的
+//     任一轴 >= 0.003 时受到 1 点 minecraft:sweet_berry_bush 伤害。
+//
+// 已知近似：
+//   - 玩家的水平移动由客户端权威：原版同样只在 Entity.move 本地应用
+//     stuckSpeedMultiplier（该值不通过网络同步），因此减速只作用于服务端
+//     驱动的生物移动，玩家侧只结算伤害；
+//   - 玩家位移用最近两个位置包采样之差近似原版 getKnownMovement，生物用
+//     上一 tick 的位置差近似原版 Entity.oldPosition；
+//   - 伤害节奏由玩家 0.5 秒无敌帧与生物 HurtCooldown 提供（与原版一致）。
+const (
+	// sweetBerryBushName 是甜浆果丛方块名。
+	sweetBerryBushName = "minecraft:sweet_berry_bush"
+	// sweetBerryRipeAge 是可采摘的成熟年龄（原版 AGE == 3）。
+	sweetBerryRipeAge = 3
+	// sweetBerryPickedAge 是采摘后的年龄（原版 setValue(AGE, 1)）。
+	sweetBerryPickedAge = 1
+	// sweetBerryDamage 是丛内移动的伤害（原版 hurtServer(..., 1.0F)）。
+	sweetBerryDamage = 1
+	// sweetBerryMoveThreshold 是触发伤害的最小水平位移（原版 0.003F）。
+	sweetBerryMoveThreshold = 0.003
+	// sweetBerryStuckHorizontal/sweetBerryStuckVertical 是原版
+	// makeStuckInBlock(new Vec3(0.8, 0.75, 0.8)) 的水平/垂直速度乘数。
+	sweetBerryStuckHorizontal = 0.8
+	sweetBerryStuckVertical   = 0.75
+	// sweetBerryGrowLight 是随机刻生长的最低光照（原版
+	// getRawBrightness(pos.above(), 0) >= 9）。
+	sweetBerryGrowLight = 9
+	// sweetBerryGrowChance 是随机刻生长的概率分母（原版 nextInt(5) == 0）。
+	sweetBerryGrowChance = 5
+)
+
+// sweetBerryStateFast 是按方块状态 ID 索引的“甜浆果丛”位表：丛内实体判定
+// 每 tick 逐方块查询，用 O(1) 数组代替方块名二分查找。
+var sweetBerryStateFast = sync.OnceValue(func() []bool {
+	defaultState, ok := registry.BlockStateIDs[sweetBerryBushName]
+	if !ok {
+		return nil
+	}
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok {
+		return nil
+	}
+	table := make([]bool, int(r.End)+1)
+	for state := int(r.Start); state <= int(r.End); state++ {
+		table[state] = true
+	}
+	return table
+})
+
+// isSweetBerryBushState 报告方块状态是否为甜浆果丛（任意年龄）。
+func isSweetBerryBushState(state uint16) bool {
+	table := sweetBerryStateFast()
+	return int(state) < len(table) && table[state]
+}
+
+// sweetBerryDamageTypeID 返回 minecraft:sweet_berry_bush 的伤害类型 ID；
+// 同步注册表缺项时返回 -1，调用方跳过伤害而不是发送错误 ID。
+var sweetBerryDamageTypeID = sync.OnceValue(func() int32 {
+	if id, ok := registry.SyncEntryID("minecraft:damage_type", "minecraft:sweet_berry_bush"); ok {
+		return id
+	}
+	return -1
+})
+
+// sweetBerryPickSound 返回采摘音效 ID（原版
+// block.sweet_berry_bush.pick_berries）；缺项时返回 0，playFarmSound 静默跳过。
+var sweetBerryPickSound = sync.OnceValue(func() int32 {
+	if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.sweet_berry_bush.pick_berries"); ok {
+		return id
+	}
+	return 0
+})
+
+// tryPickSweetBerries 处理右键采摘甜浆果丛（原版
+// SweetBerryBushBlock.useWithoutItem）：只有成熟（age == 3）的丛可以被采摘，
+// 掉落 2–3 个甜浆果、播放采摘音效并把年龄改回 1；age 1/2 与其他方块返回
+// false，交给后续交互处理。仅由会话读循环调用。
+func (s *Server) tryPickSweetBerries(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if !isSweetBerryBushState(current) {
+		return false
+	}
+	age, ok := registry.BlockStateAge(current)
+	if !ok || age < sweetBerryRipeAge {
+		return false
+	}
+	next, ok := registry.BlockStateWithAge(current, sweetBerryPickedAge)
+	if !ok {
+		return false
+	}
+	dim := player.dimensionID()
+	if !w.SetBlock(use.X, use.Y, use.Z, next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	// 掉落数量：原版 popResource(1 + nextInt(2) + (成熟 ? 1 : 0))；这里只处理
+	// 成熟丛，因此恒为 2–3 个。
+	if s.rules.doTileDrops.Load() {
+		if stack, err := item.FromName("minecraft:sweet_berries", int32(2+s.nextInt(2))); err == nil {
+			vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+			vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+			s.spawnItem(dim, stack, float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5,
+				vx, 0.2, vz, itemPickupDelayMining)
+		}
+	}
+	// 音高：原版 0.8F + random.nextFloat() * 0.4F。
+	s.playFarmSound(dim, use.X, use.Y, use.Z, sweetBerryPickSound(), 1, float32(0.8+randUnit(s)*0.4))
+	return true
+}
+
+// sweetBerryRandomTick 是原版 SweetBerryBushBlock.randomTick：未成熟、
+// 上方方块 rawBrightness >= 9 时，每个随机刻以 1/5 概率长一级。
+func (s *Server) sweetBerryRandomTick(w *world.World, x, y, z int, state uint16) (uint16, bool) {
+	age, ok := registry.BlockStateAge(state)
+	if !ok || age >= sweetBerryRipeAge {
+		return 0, false
+	}
+	if s.nextInt(sweetBerryGrowChance) != 0 {
+		return 0, false
+	}
+	if cropLightLevel(w, x, y+1, z) < sweetBerryGrowLight {
+		return 0, false
+	}
+	return registry.BlockStateWithAge(state, age+1)
+}
+
+// applySweetBerryBoneMeal 是原版 SweetBerryBushBlock.performBonemeal：
+// 未成熟时年龄 +1（一次骨粉只长一级，与 CropBlock 的 2–5 级不同）。
+func (s *Server) applySweetBerryBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
+	age, ok := registry.BlockStateAge(state)
+	if !ok || age >= sweetBerryRipeAge {
+		return false
+	}
+	next, ok := registry.BlockStateWithAge(state, age+1)
+	if !ok {
+		return false
+	}
+	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+	s.broadcastWorldEvent(dim, pos, boneMealGrowthEvent, 15)
+	s.playFarmSound(dim, pos[0], pos[1], pos[2], s.soundBoneMealUse, 1, 1)
+	return true
+}
+
+// sweetBerryBushInBox 报告实体盒覆盖的方块中是否有甜浆果丛，并返回其中最高
+// 的年龄。原版 Entity.checkInsideBlocks 对每个重叠方块调用一次 entityInside，
+// 因此减速对任意年龄生效、伤害只在 age > 0 时生效，这里取最高年龄即可。
+// 每 (x,z) 列做一次按列批量读取（实体盒最多覆盖 2×2 列、每列 1–3 层）。
+func sweetBerryBushInBox(w *world.World, box world.Box) (inBush bool, maxAge int) {
+	if w == nil {
+		return false, 0
+	}
+	x0, y0, z0, x1, y1, z1 := entityBlockSpan(box)
+	var buf [8]uint16
+	for x := x0; x <= x1; x++ {
+		for z := z0; z <= z1; z++ {
+			for y := y0; y <= y1; y += len(buf) {
+				to := min(y+len(buf)-1, y1)
+				n := w.LoadedColumn(x, y, to, z, buf[:to-y+1])
+				for i := 0; i < n; i++ {
+					if !isSweetBerryBushState(buf[i]) {
+						continue
+					}
+					inBush = true
+					if age, ok := registry.BlockStateAge(buf[i]); ok && age > maxAge {
+						maxAge = age
+					}
+				}
+			}
+		}
+	}
+	return inBush, maxAge
+}
+
+// sweetBerryStuckSpeed 返回在甜浆果丛中移动时的水平/垂直速度乘数（原版
+// makeStuckInBlock(new Vec3(0.8, 0.75, 0.8))）；不在丛中时都是 1。
+func sweetBerryStuckSpeed(inBush bool) (horizontal, vertical float64) {
+	if !inBush {
+		return 1, 1
+	}
+	return sweetBerryStuckHorizontal, sweetBerryStuckVertical
+}
+
+// knownMovement 返回玩家最近一次移动数据包的水平/垂直位移，等价于原版
+// ServerPlayer.getKnownMovement：取最近两个位置采样之差（采样由
+// setPlayerPosition 在 stateMu 内写入）。采样不足两个时返回 0。
+func (s *session) knownMovement() (dx, dy, dz float64) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	n := min(s.positionHistoryN, len(s.positionHistory))
+	if n < 2 {
+		return 0, 0, 0
+	}
+	last := (s.positionHistoryI - 1 + len(s.positionHistory)) % len(s.positionHistory)
+	prev := (s.positionHistoryI - 2 + len(s.positionHistory)) % len(s.positionHistory)
+	current, before := s.positionHistory[last], s.positionHistory[prev]
+	return current.x - before.x, current.y - before.y, current.z - before.z
+}
+
+// tickSweetBerryBushPlayers 结算玩家与甜浆果丛的交互（原版
+// SweetBerryBushBlock.entityInside）：在 age > 0 的丛中水平移动时受到 1 点
+// 甜浆果丛伤害。创造/旁观免疫与 0.5 秒受伤无敌帧由 applyDamage 提供。
+func (s *Server) tickSweetBerryBushPlayers(players []*session) {
+	for _, player := range players {
+		if player == nil || !player.isJoined() || player.isDead() {
+			continue
+		}
+		w := player.playerWorld()
+		if w == nil {
+			continue
+		}
+		x, y, z, _, _ := player.playerPosition()
+		inBush, age := sweetBerryBushInBox(w, playerBox(x, y, z))
+		if !inBush || age <= 0 {
+			continue
+		}
+		dx, _, dz := player.knownMovement()
+		if math.Abs(dx) < sweetBerryMoveThreshold && math.Abs(dz) < sweetBerryMoveThreshold {
+			continue
+		}
+		damageTypeID := sweetBerryDamageTypeID()
+		if damageTypeID < 0 {
+			// 伤害类型缺失：不发送错误的 ID（该服务器的注册表不完整）。
+			return
+		}
+		s.damagePlayerWithMessage(player, sweetBerryDamage, "sweet berry bush", 0, damageTypeID, nil,
+			"%s was poked to death by a sweet berry bush")
+	}
+}
+
+// sweetBerryBushImmune 报告该生物是否免疫甜浆果丛（原版 entityInside 排除
+// EntityType.FOX 与 EntityType.BEE）。
+func sweetBerryBushImmune(kind mobKind) bool {
+	return kind == mobFox || kind == mobBee
+}
+
+// tickMobSweetBerry 结算单个生物与甜浆果丛的交互（原版
+// SweetBerryBushBlock.entityInside）。调用方必须持有 entityMu；
+// slowed 为 true 表示生物在丛中，调用方应把移动速度乘以
+// sweetBerryStuckHorizontal；ok 为 true 表示产生了需要广播的伤害包。
+func (s *Server) tickMobSweetBerry(w *world.World, m *mob) (env mobEnvironment, slowed, ok bool) {
+	if w == nil || m.Dead || sweetBerryBushImmune(m.Kind) {
+		return mobEnvironment{}, false, false
+	}
+	// 每 tick 都推进基准位置（无论是否在丛中），否则进入丛的第一帧会把
+	// 整段历史位移当作一次移动结算。
+	movedX, movedZ := m.X-m.PrevX, m.Z-m.PrevZ
+	if m.PrevX == 0 && m.PrevZ == 0 {
+		// (0,0) 是“基准位置未初始化”的哨兵：entities.json 恢复的生物不经过
+		// addMobSpawn，本 tick 只建立基准、不结算位移。
+		movedX, movedZ = 0, 0
+	}
+	m.PrevX, m.PrevZ = m.X, m.Z
+	inBush, age := sweetBerryBushInBox(w, mobBox(m.X, m.Y, m.Z))
+	if !inBush {
+		return mobEnvironment{}, false, false
+	}
+	slowed = true
+	if age <= 0 || (math.Abs(movedX) < sweetBerryMoveThreshold && math.Abs(movedZ) < sweetBerryMoveThreshold) {
+		return mobEnvironment{}, slowed, false
+	}
+	damageTypeID := sweetBerryDamageTypeID()
+	if damageTypeID < 0 {
+		return mobEnvironment{}, slowed, false
+	}
+	env = mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+	s.damageMob(m, sweetBerryDamage, damageTypeID, &env)
+	return env, slowed, len(env.packets) > 0
+}
+
+// ---------------------------------------------------------------------------
+// 紫水晶母岩与紫水晶芽/簇
+// （minecraft:budding_amethyst / *_amethyst_bud / minecraft:amethyst_cluster）
+// ---------------------------------------------------------------------------
+//
+// 原版对照（1.21.11 BuddingAmethystBlock）：
+//   - randomTick：random.nextInt(5) == 0 时随机取一个方向（Direction.values()），
+//     该方向上的空气或满水位水 → 小紫水晶芽；未含水的小芽 → 中芽 → 大芽 →
+//     紫水晶簇；新方块的 facing 取该方向，waterlogged 取目标位置的流体是否为水；
+//     成功时在母岩位置播放 amethyst_block_chime。
+//   - 芽/簇方块本身没有 randomTick（AmethystClusterBlock），因此只有母岩登记
+//     进随机刻表。
+
+const (
+	buddingAmethystName   = "minecraft:budding_amethyst"
+	smallAmethystBudName  = "minecraft:small_amethyst_bud"
+	mediumAmethystBudName = "minecraft:medium_amethyst_bud"
+	largeAmethystBudName  = "minecraft:large_amethyst_bud"
+	amethystClusterName   = "minecraft:amethyst_cluster"
+	// amethystGrowthChance 是原版 randomTick 生长判定的分母：
+	// random.nextInt(5) != 0 时直接返回，即 1/5 尝试生长。
+	amethystGrowthChance = 5
+	// amethystClusterStateCount 是单个紫水晶芽/簇方块的状态数
+	// （facing 六个方向 × waterlogged 两个取值）。
+	amethystClusterStateCount = 12
+	// amethystChimeSound 是生长成功时播放的音效
+	// （原版 SoundEvents.AMETHYST_BLOCK_CHIME）。
+	amethystChimeSound = "minecraft:block.amethyst_block.chime"
+)
+
+// amethystDirections 按原版 BuddingAmethystBlock.DIRECTIONS（Direction.values()）
+// 的顺序列出六个方向，并给出该方向在芽/簇方块状态中的 facing 序号。
+// 状态区间内 facing 的排列顺序取自 blocks.json 的属性枚举顺序
+// （north、east、south、west、up、down，与 observer/lightning_rod 一致）。
+var amethystDirections = [6]struct {
+	offset      [3]int
+	facingIndex int
+}{
+	{[3]int{0, -1, 0}, 5}, // down
+	{[3]int{0, 1, 0}, 4},  // up
+	{[3]int{0, 0, -1}, 0}, // north
+	{[3]int{0, 0, 1}, 2},  // south
+	{[3]int{-1, 0, 0}, 3}, // west
+	{[3]int{1, 0, 0}, 1},  // east
+}
+
+// amethystState 返回紫水晶芽/簇在指定方向与含水状态下的方块状态。
+//
+// 这四个方块的 12 个状态在方块状态表中连续排列，顺序为
+// facing（north、east、south、west、up、down）× waterlogged（true、false），
+// 即区间内偏移 = facingIndex*2 +（含水为 0、干燥为 1）。waterlogged 的切换
+// 走 registry 由 blocks.json 生成的配对表，属性顺序与预期不符时返回 false，
+// 而不是写出一个错误的方块状态。
+func amethystState(name string, facingIndex int, waterlogged bool) (uint16, bool) {
+	if facingIndex < 0 || facingIndex > len(amethystDirections)-1 {
+		return 0, false
+	}
+	defaultState, ok := registry.BlockStateIDs[name]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok || r.Name != name || r.End-r.Start != amethystClusterStateCount-1 {
+		return 0, false
+	}
+	dry := r.Start + uint16(facingIndex*2+1)
+	state, ok := registry.WaterloggedState(dry, waterlogged)
+	if !ok || registry.BlockStateWaterlogged(state) != waterlogged {
+		return 0, false
+	}
+	if stateName, ok := registry.BlockNameByState(state); !ok || stateName != name {
+		return 0, false
+	}
+	return state, true
+}
+
+// amethystChimeSoundID 返回紫水晶生长音效的注册表 ID；缺失时为 0，
+// playFarmSound 会静默跳过。
+var amethystChimeSoundID = sync.OnceValue(func() int32 {
+	id, ok := registry.StaticEntryID("minecraft:sound_event", amethystChimeSound)
+	if !ok {
+		return 0
+	}
+	return id
+})
+
+// canAmethystClusterGrowAt 对应原版 BuddingAmethystBlock.canClusterGrowAtState：
+// 空气，或满水位的水方块（源与下落水的 amount 都是 8，流动水更小）。
+func canAmethystClusterGrowAt(state uint16) bool {
+	if state == world.AirBlock {
+		return true
+	}
+	info, ok := fluidInfoOf(state)
+	return ok && info.name == waterBlockName && info.amount == 8
+}
+
+// tickBuddingAmethystAt 执行一次紫水晶母岩的随机刻（原版
+// BuddingAmethystBlock.randomTick）：1/5 概率随机选一个方向，把该方向上的
+// 空气/满水位水变成小紫水晶芽，或把未含水的芽/簇推进一级，最终成为成熟簇。
+func (s *Server) tickBuddingAmethystAt(w *world.World, key containerKey) {
+	if s.nextInt(amethystGrowthChance) != 0 {
+		return
+	}
+	direction := amethystDirections[s.nextInt(len(amethystDirections))]
+	x, y, z := key.x+direction.offset[0], key.y+direction.offset[1], key.z+direction.offset[2]
+	if _, ok := world.SectionIndex(y); !ok {
+		return
+	}
+	target := w.BlockAt(x, y, z)
+	name, hasName := s.blockNameOf(target)
+	next := ""
+	switch {
+	case canAmethystClusterGrowAt(target):
+		next = smallAmethystBudName
+	case hasName && !registry.BlockStateWaterlogged(target):
+		// 原版要求目标芽未含水：被水填满的芽不再生长。
+		switch name {
+		case smallAmethystBudName:
+			next = mediumAmethystBudName
+		case mediumAmethystBudName:
+			next = largeAmethystBudName
+		case largeAmethystBudName:
+			next = amethystClusterName
+		}
+	}
+	if next == "" {
+		return
+	}
+	// 原版 getStateForPlacement：facing 取生长方向，waterlogged 取目标位置
+	// 的流体是否为水（满水位水 → 含水，空气/芽 → 不含水）。
+	state, ok := amethystState(next, direction.facingIndex, isWaterState(target))
+	if !ok || !w.SetBlock(x, y, z, state) {
+		return
+	}
+	s.broadcastBlockUpdate(key.dim, x, y, z, int32(state))
+	s.playFarmSound(key.dim, key.x, key.y, key.z, amethystChimeSoundID(), 1, 1)
 }

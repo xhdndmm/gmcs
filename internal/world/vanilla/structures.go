@@ -16,6 +16,7 @@ import (
 type structureDefinition struct {
 	Type                  string
 	Biomes                string
+	Step                  string
 	StartPool             string
 	StartJigsawName       string
 	ProjectStart          string
@@ -23,6 +24,7 @@ type structureDefinition struct {
 	MineshaftType         string
 	Size                  int
 	MaxDistanceFromCenter int
+	UseExpansionHack      bool
 	StartHeight           structureStartHeight
 }
 
@@ -51,12 +53,94 @@ type weightedStructure struct {
 	Weight int
 }
 
+// structureRegistryOrder 是 1.21.11 BuiltInRegistries.STRUCTURE 的注册顺序。
+// 官方 applyBiomeDecoration 会按该顺序为同一 generation step 内的结构分配
+// feature index；不能使用 map 顺序或字典序，否则结构内树木等随机流会错位。
+var structureRegistryOrder = []string{
+	"minecraft:pillager_outpost",
+	"minecraft:mineshaft",
+	"minecraft:mineshaft_mesa",
+	"minecraft:mansion",
+	"minecraft:jungle_pyramid",
+	"minecraft:desert_pyramid",
+	"minecraft:igloo",
+	"minecraft:shipwreck",
+	"minecraft:shipwreck_beached",
+	"minecraft:swamp_hut",
+	"minecraft:stronghold",
+	"minecraft:monument",
+	"minecraft:ocean_ruin_cold",
+	"minecraft:ocean_ruin_warm",
+	"minecraft:fortress",
+	"minecraft:nether_fossil",
+	"minecraft:end_city",
+	"minecraft:buried_treasure",
+	"minecraft:bastion_remnant",
+	"minecraft:village_plains",
+	"minecraft:village_desert",
+	"minecraft:village_savanna",
+	"minecraft:village_snowy",
+	"minecraft:village_taiga",
+	"minecraft:ruined_portal",
+	"minecraft:ruined_portal_desert",
+	"minecraft:ruined_portal_jungle",
+	"minecraft:ruined_portal_swamp",
+	"minecraft:ruined_portal_mountain",
+	"minecraft:ruined_portal_ocean",
+	"minecraft:ruined_portal_nether",
+	"minecraft:ancient_city",
+	"minecraft:trail_ruins",
+	"minecraft:trial_chambers",
+}
+
+var generationStepOrdinals = map[string]int{
+	"minecraft:raw_generation":         0,
+	"minecraft:lakes":                  1,
+	"minecraft:local_modifications":    2,
+	"minecraft:underground_structures": 3,
+	"minecraft:surface_structures":     4,
+	"minecraft:strongholds":            5,
+	"minecraft:underground_ores":       6,
+	"minecraft:underground_decoration": 7,
+	"minecraft:fluid_springs":          8,
+	"minecraft:vegetal_decoration":     9,
+	"minecraft:top_layer_modification": 10,
+}
+
+func buildStructureStepIndexes(defs map[string]structureDefinition) map[string]int {
+	counts := make(map[string]int)
+	indexes := make(map[string]int, len(structureRegistryOrder))
+	for _, name := range structureRegistryOrder {
+		def, ok := defs[name]
+		if !ok {
+			continue
+		}
+		step := def.Step
+		if step == "" {
+			step = "minecraft:surface_structures"
+		}
+		indexes[name] = counts[step]
+		counts[step]++
+	}
+	return indexes
+}
+
+func structureGenerationStep(step string) int {
+	if ordinal, ok := generationStepOrdinals[step]; ok {
+		return ordinal
+	}
+	return generationStepOrdinals["minecraft:surface_structures"]
+}
+
 type structureRuntime struct {
-	data   *structureData
-	defs   map[string]structureDefinition
-	sets   []structureSetDefinition
-	pools  map[string]*templatePool
-	poolMu sync.Mutex
+	data  *structureData
+	defs  map[string]structureDefinition
+	sets  []structureSetDefinition
+	pools map[string]*templatePool
+	// stepIndexes 按 1.21.11 内置 structure registry 顺序，记录每种结构在
+	// 所属 generation step 内的下标。该下标参与 FeaturePoolElement 的随机种子。
+	stepIndexes map[string]int
+	poolMu      sync.Mutex
 	// cache 只缓存最近展开的 structure start。结构 start 可能包含矿洞/要塞的
 	// 数千个方块，若按探索范围无限保留会持续占用内存；磁盘持久化仍负责
 	// 跨重启一致性，缓存只是热路径加速。
@@ -77,7 +161,13 @@ type structureStartKey struct {
 }
 
 type structureStart struct {
-	pieces []structurePiece
+	pieces    []structurePiece
+	junctions []structureJunction
+}
+
+type structureJunction struct {
+	point beardBox
+	owner beardBox
 }
 
 type structurePiece struct {
@@ -85,6 +175,10 @@ type structurePiece struct {
 	template          *structureTemplate
 	templateName      string
 	processors        string
+	element           templatePoolElementDef
+	projection        string
+	feature           string
+	position          [3]int
 	origin            [3]int
 	rotation          templateRotation
 	mirror            bool
@@ -105,9 +199,11 @@ type structureBlockPlacement struct {
 type pieceConnector struct {
 	pos               [3]int
 	direction         string
+	topDirection      string
 	name              string
 	target            string
 	pool              string
+	joint             string
 	selectionPriority int
 	placementPriority int
 }
@@ -135,6 +231,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 			var encoded struct {
 				Type              string          `json:"type"`
 				Biomes            json.RawMessage `json:"biomes"`
+				Step              string          `json:"step"`
 				StartPool         string          `json:"start_pool"`
 				StartJigsawName   string          `json:"start_jigsaw_name"`
 				ProjectStart      string          `json:"project_start_to_heightmap"`
@@ -142,6 +239,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 				MineshaftType     string          `json:"mineshaft_type"`
 				Size              int             `json:"size"`
 				MaxDistance       int             `json:"max_distance_from_center"`
+				UseExpansionHack  bool            `json:"use_expansion_hack"`
 				StartHeight       struct {
 					Absolute    *int `json:"absolute"`
 					AboveBottom *int `json:"above_bottom"`
@@ -153,13 +251,15 @@ func loadStructureRuntime() (*structureRuntime, error) {
 			}
 			def := structureDefinition{
 				Type:                  qualify(encoded.Type),
+				Step:                  qualify(encoded.Step),
 				StartPool:             qualify(encoded.StartPool),
 				StartJigsawName:       encoded.StartJigsawName,
 				ProjectStart:          encoded.ProjectStart,
-				TerrainAdaptation:     encoded.TerrainAdaptation,
+				TerrainAdaptation:     qualify(encoded.TerrainAdaptation),
 				MineshaftType:         encoded.MineshaftType,
 				Size:                  encoded.Size,
 				MaxDistanceFromCenter: encoded.MaxDistance,
+				UseExpansionHack:      encoded.UseExpansionHack,
 			}
 			def.StartHeight = structureStartHeight{Absolute: encoded.StartHeight.Absolute, AboveBottom: encoded.StartHeight.AboveBottom}
 			var biomeNames []string
@@ -178,6 +278,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 			}
 			runtime.defs[name] = def
 		}
+		runtime.stepIndexes = buildStructureStepIndexes(runtime.defs)
 		setNames := make([]string, 0, len(data.StructureSets))
 		for name := range data.StructureSets {
 			setNames = append(setNames, name)
@@ -249,6 +350,10 @@ func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource, ski
 	if r.structureCacheDir != "" {
 		runtime.SetStructureCacheDir(r.structureCacheDir)
 	}
+	decorationRandom := newFeatureWorldgenRandom()
+	decorationSeed := decorationRandom.setDecorationSeed(r.seed, chunk.MinX, chunk.MinZ)
+	structureRandoms := make(map[string]*legacyRandom)
+	var featureWorld *featureWorld
 	for setIndex, set := range runtime.sets {
 		if len(set.Structures) == 0 {
 			continue
@@ -279,7 +384,35 @@ func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource, ski
 				if start == nil {
 					continue
 				}
+				structureName, definition, ok := runtime.selectStartStructure(r.seed, setIndex, originX, originZ, biomes)
+				if !ok {
+					continue
+				}
+				structureRandom := structureRandoms[structureName]
+				if structureRandom == nil {
+					structureRandom = newFeatureRandom(0)
+					featureIndex := runtime.stepIndexes[structureName]
+					step := structureGenerationStep(definition.Step)
+					structureRandom.setSeed(decorationSeed + int64(featureIndex) + int64(10000*step))
+					structureRandoms[structureName] = structureRandom
+				}
 				for _, piece := range start.pieces {
+					if piece.feature != "" {
+						// FeaturePoolElement 是结构 piece 本身：官方只在该 piece 的
+						// 1×1×1 包围盒与当前 chunk 相交时调用 PlacedFeature.place，
+						// 不消费随机数的无关 piece 必须跳过。
+						if jigsawPieceIntersectsChunk(piece, chunk) && r.features != nil {
+							placed, ok := r.features.placed[piece.feature]
+							if ok && placed.supported && placed.hasRuntime() {
+								if featureWorld == nil {
+									featureWorld = r.newFeatureWorld(chunk)
+								}
+								r.applyPlacedFeatureFrom(chunk, featureWorld, structureRandom, placed, biomes,
+									featurePosition{x: piece.origin[0], y: piece.origin[1], z: piece.origin[2]})
+							}
+						}
+						continue
+					}
 					if piece.template == nil {
 						placeStructureBlocks(chunk, piece)
 						continue
@@ -288,11 +421,22 @@ func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource, ski
 						adaptStructureTerrain(chunk, piece)
 					}
 					random := newLegacyRandom(r.seed + int64(piece.origin[0])*31 + int64(piece.origin[1])*17 + int64(piece.origin[2])*13)
-					placeTemplate(chunk, piece.template, piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
+					if featureWorld == nil {
+						featureWorld = r.newFeatureWorld(chunk)
+					}
+					placeTemplateWithWorld(chunk, featureWorld, piece.template,
+						piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
 				}
 			}
 		}
 	}
+}
+
+func jigsawPieceIntersectsChunk(piece structurePiece, chunk *GeneratedChunk) bool {
+	box := jigsawPieceBox(piece)
+	return box.maxX >= chunk.MinX && box.minX < chunk.MinX+16 &&
+		box.maxZ >= chunk.MinZ && box.minZ < chunk.MinZ+16 &&
+		box.maxY >= chunk.MinY && box.minY < chunk.MinY+chunk.Height
 }
 
 func randomSpreadOrigin(seed int64, set structureSetDefinition, cellX, cellZ int) (int, int) {
@@ -349,6 +493,9 @@ func (r *structureRuntime) cachedStart(seed int64, setIndex, originX, originZ in
 	return start
 }
 
+// startStore 返回当前的 structure start 磁盘缓存 store。
+// store 不可变（dir 只在创建时设置），目录变化时整体替换指针，因此这个返回值
+// 可以被多个生成 worker 同时使用。
 func (r *structureRuntime) startStore() *structureStartStore {
 	r.storeMu.Lock()
 	defer r.storeMu.Unlock()
@@ -359,11 +506,40 @@ func (r *structureRuntime) startStore() *structureStartStore {
 }
 
 // SetStructureCacheDir 配置结构 start 的磁盘缓存目录；空字符串关闭持久化。
+//
+// applyStructures 与 BeardifierForChunk 每个区块都会调用一次，因此目录未变化时
+// 必须直接返回：store 是不可变的，改目录要替换指针，不能去写并发读取的
+// store.dir（那会是数据竞争）；同时避免每区块替换实例造成分配。
 func (r *structureRuntime) SetStructureCacheDir(dir string) {
-	store := r.startStore()
-	store.mu.Lock()
-	store.dir = dir
-	store.mu.Unlock()
+	r.storeMu.Lock()
+	defer r.storeMu.Unlock()
+	if r.store != nil && r.store.dir == dir {
+		return
+	}
+	r.store = &structureStartStore{dir: dir}
+}
+
+func (r *structureRuntime) selectStartStructure(seed int64, setIndex, originX, originZ int,
+	biomes *BiomeSource) (string, structureDefinition, bool) {
+	set := r.sets[setIndex]
+	cellX, cellZ := originX, originZ
+	if set.Spacing > 0 {
+		cellX = floorDiv(originX, set.Spacing)
+		cellZ = floorDiv(originZ, set.Spacing)
+	}
+	random := newLegacyRandom(0)
+	random.setLargeFeatureSeed(seed, cellX, cellZ)
+	remaining := append([]weightedStructure(nil), set.Structures...)
+	for len(remaining) > 0 {
+		index := chooseWeightedStructureIndex(remaining, random)
+		choice := remaining[index].Name
+		remaining = append(remaining[:index], remaining[index+1:]...)
+		def, ok := r.defs[choice]
+		if ok && r.biomeAllowed(def, biomes, originX*16+8, originZ*16+8) {
+			return choice, def, true
+		}
+	}
+	return "", structureDefinition{}, false
 }
 
 func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int, biomes *BiomeSource, router *Router) *structureStart {
@@ -376,23 +552,8 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	// 原版 Structure.GenerationContext.makeRandom 用 new WorldgenRandom(
 	// new LegacyRandomSource(0L))，再 setLargeFeatureSeed(worldSeed, chunkX,
 	// chunkZ)；set.Salt 只参与结构起点网格的哈希，不能再次混入这里。
-	random := newLegacyRandom(0)
-	random.setLargeFeatureSeed(seed, cellX, cellZ)
-	choice := ""
-	var def structureDefinition
-	ok := false
-	remaining := append([]weightedStructure(nil), set.Structures...)
-	for len(remaining) > 0 {
-		index := chooseWeightedStructureIndex(remaining, random)
-		choice = remaining[index].Name
-		remaining = append(remaining[:index], remaining[index+1:]...)
-		def, ok = r.defs[choice]
-		if ok && r.biomeAllowed(def, biomes, originX*16+8, originZ*16+8) {
-			break
-		}
-		choice = ""
-	}
-	if choice == "" {
+	_, def, ok := r.selectStartStructure(seed, setIndex, originX, originZ, biomes)
+	if !ok {
 		return nil
 	}
 	if def.Type == "minecraft:end_city" {
@@ -445,7 +606,7 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	}
 	// 原版每个候选结构都使用独立的 GenerationContext 随机流；结构集
 	// 候选选择消耗的随机数不能污染起点模板和旋转。
-	random = newLegacyRandom(0)
+	random := newLegacyRandom(0)
 	random.setLargeFeatureSeed(seed, cellX, cellZ)
 	pool := def.StartPool
 	element, ok := r.choosePoolElement(pool, random)
@@ -459,7 +620,6 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	rotation := templateRotation(random.nextIntBounded(4))
 	// 原版 JigsawPlacement 的片段只有 Rotation，没有 mirror；此前多消耗
 	// 一次 nextBoolean 并把模板镜像，导致村庄/要塞等起点和 bell 位置偏移。
-	mirror := false
 	startX := originX * 16
 	startZ := originZ * 16
 	// 原版 JigsawStructure 用 getFirstFreeHeight 投影到 WORLD_SURFACE_WG，
@@ -468,54 +628,207 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	if startY < -64 {
 		startY = -64
 	}
-	piece := makePiece(r, element.Location, template, startX, startY, startZ, rotation, mirror, element.Processors, random)
+	piece := makeJigsawPiece(r, element, template, startX, startY, startZ, rotation)
 	piece.terrainAdaptation = def.TerrainAdaptation
 	start := &structureStart{pieces: []structurePiece{piece}}
-	center := [3]int{startX, startY, startZ}
+	// 原版 JigsawPlacement 的布局随机流以结构起点区块重新派生；起点池选择
+	// 与旋转仍来自结构网格随机流。这里在分叉后跳过这两个已完成的抽样。
+	random = newLegacyRandom(0)
+	random.setLargeFeatureSeed(seed, originX, originZ)
+	random.consumeCount(2)
+	startBox := jigsawPieceBox(piece)
+	center := [3]int{(startBox.minX + startBox.maxX) / 2, startY, (startBox.minZ + startBox.maxZ) / 2}
+	radius := def.MaxDistanceFromCenter
+	if radius <= 0 {
+		radius = 80
+	}
+	free := &jigsawFreeSpace{boxes: []jigsawShapeBox{{
+		minX: int64(center[0]-radius) * 4,
+		minY: int64(maxInt(-64, center[1]-radius)) * 4,
+		minZ: int64(center[2]-radius) * 4,
+		maxX: int64(center[0]+radius+1) * 4,
+		maxY: int64(minInt(320, center[1]+radius+1)) * 4,
+		maxZ: int64(center[2]+radius+1) * 4,
+	}}}
+	free.remove(jigsawShapeFromRect(startBox))
 	// 原版 JigsawPlacement.Placer 使用 placement_priority 最高优先的队列
 	//（同优先级 FIFO），而不是按深度 BFS。
 	type queuedPiece struct {
 		piece    structurePiece
 		depth    int
 		priority int
+		sequence int
+		free     *jigsawFreeSpace
 	}
-	queue := make([]queuedPiece, 0)
-	expand := func(current structurePiece, depth int) {
-		if depth >= def.Size {
-			return
-		}
-		for _, connector := range current.connectors {
-			if connector.pool == "" || connector.pool == "minecraft:empty" {
+	queue := make([]queuedPiece, 0, 32)
+	sequence := 0
+	enqueue := func(item queuedPiece) {
+		item.sequence = sequence
+		sequence++
+		index := sort.Search(len(queue), func(index int) bool {
+			if queue[index].priority != item.priority {
+				return queue[index].priority < item.priority
+			}
+			return queue[index].sequence > item.sequence
+		})
+		queue = append(queue, queuedPiece{})
+		copy(queue[index+1:], queue[index:])
+		queue[index] = item
+	}
+	var expand func(structurePiece, int, *jigsawFreeSpace)
+	expand = func(current structurePiece, depth int, currentFree *jigsawFreeSpace) {
+		currentBox := jigsawPieceBox(current)
+		currentConnectors := r.shuffledPieceConnectors(current, random)
+		var localInsideFree *jigsawFreeSpace
+		for _, sourceConnector := range currentConnectors {
+			if sourceConnector.pool == "" || sourceConnector.pool == "minecraft:empty" {
 				continue
 			}
-			targetElement, ok := r.choosePoolElement(connector.pool, random)
-			if !ok {
+			sourceDirection := directionVector(sourceConnector.direction)
+			sourceFront := [3]int{
+				sourceConnector.pos[0] + sourceDirection[0],
+				sourceConnector.pos[1] + sourceDirection[1],
+				sourceConnector.pos[2] + sourceDirection[2],
+			}
+			sourceYOffset := sourceConnector.pos[1] - currentBox.minY
+			branchFree := currentFree
+			if currentBox.contains(sourceFront) {
+				if localInsideFree == nil {
+					localInsideFree = jigsawFreeSpaceFromRect(currentBox)
+				}
+				branchFree = localInsideFree
+			}
+
+			candidates := make([]templatePoolElementDef, 0, 16)
+			if depth != def.Size {
+				candidates = append(candidates, r.shuffledPoolElements(sourceConnector.pool, random)...)
+			}
+			normalPool, _ := r.pool(sourceConnector.pool)
+			if normalPool != nil && normalPool.Fallback != "" && normalPool.Fallback != "minecraft:empty" {
+				candidates = append(candidates, r.shuffledPoolElements(normalPool.Fallback, random)...)
+			}
+			if len(candidates) == 0 {
 				continue
 			}
-			targetTemplate, err := r.data.ParsedTemplate(targetElement.Location)
-			if err != nil {
-				continue
+
+			surfaceY := 0
+			haveSurfaceY := false
+			placed := false
+			for _, targetElement := range candidates {
+				if isEmptyPoolElement(targetElement) {
+					break
+				}
+				for _, targetRotation := range shuffledRotations(random) {
+					targetJigsaws, initialBox, ok := r.jigsawElementGeometry(targetElement, targetRotation, random)
+					if !ok {
+						continue
+					}
+					requiredClearance := 0
+					if def.UseExpansionHack && initialBox.height() <= 16 {
+						requiredClearance = r.requiredJigsawClearance(targetJigsaws, targetRotation, initialBox)
+					}
+					targetRigid := isRigidPoolElementDef(targetElement)
+					for _, targetJigsaw := range targetJigsaws {
+						if !jigsawConnectorsAttach(sourceConnector, targetJigsaw, targetRotation) {
+							continue
+						}
+						targetLocal := transformJigsawPos(targetJigsaw.Pos, targetRotation)
+						candidatePosition := [3]int{
+							sourceFront[0] - targetLocal[0],
+							sourceFront[1] - targetLocal[1],
+							sourceFront[2] - targetLocal[2],
+						}
+						targetTemplate, _ := r.jigsawElementTemplate(targetElement)
+						targetBox := r.jigsawElementBox(targetElement, targetTemplate, candidatePosition, targetRotation)
+						horizontalOffset := sourceYOffset - targetLocal[1] + sourceDirection[1]
+						desiredBaseY := currentBox.minY + horizontalOffset
+						if !(isRigidPoolElement(current) && targetRigid) {
+							if !haveSurfaceY {
+								surfaceY = r.worldgenSurfaceHeight(router, sourceConnector.pos[0], sourceConnector.pos[2])
+								haveSurfaceY = true
+							}
+							desiredBaseY = surfaceY - targetLocal[1]
+						}
+						yOffset := desiredBaseY - targetBox.minY
+						candidatePosition[1] += yOffset
+						targetBox.minY += yOffset
+						targetBox.maxY += yOffset
+						if requiredClearance > 0 {
+							// 原版 ffg.l() - ffg.i() 是闭区间跨度（height-1），
+							// 不是 ffg.e() 的方块数量。差这一格会多展开一层，
+							// 改变碰撞，并把房屋包围盒持续放大。
+							targetBox.includeY(targetBox.minY + maxInt(requiredClearance+1, targetBox.maxY-targetBox.minY))
+						}
+						expandedBox := jigsawShapeFromRect(targetBox)
+						expandedBox.minX++
+						expandedBox.minY++
+						expandedBox.minZ++
+						expandedBox.maxX--
+						expandedBox.maxY--
+						expandedBox.maxZ--
+						if !branchFree.contains(expandedBox) {
+							continue
+						}
+
+						targetPiece := makeJigsawPieceAtBox(targetElement, targetTemplate, candidatePosition, targetRotation, targetBox)
+						targetPiece.terrainAdaptation = def.TerrainAdaptation
+						currentRigid := isRigidPoolElement(current)
+						childGroundLevelDelta := 1
+						if targetRigid {
+							childGroundLevelDelta = current.groundLevelDelta - horizontalOffset
+						}
+						targetPiece.groundLevelDelta = childGroundLevelDelta
+						junctionBaseY := sourceConnector.pos[1]
+						if !currentRigid {
+							if targetRigid {
+								junctionBaseY = desiredBaseY + targetLocal[1]
+							} else {
+								junctionBaseY = surfaceY + horizontalOffset/2
+							}
+						}
+						start.pieces = append(start.pieces, targetPiece)
+						start.junctions = append(start.junctions,
+							structureJunction{
+								point: pointBeardBox(sourceFront[0], junctionBaseY-sourceYOffset+current.groundLevelDelta, sourceFront[2]),
+								owner: jigsawRectToBeardBox(currentBox),
+							},
+							structureJunction{
+								point: pointBeardBox(sourceConnector.pos[0], junctionBaseY-targetLocal[1]+childGroundLevelDelta, sourceConnector.pos[2]),
+								owner: jigsawRectToBeardBox(targetBox),
+							})
+						branchFree.remove(jigsawShapeFromRect(targetBox))
+						if depth+1 <= def.Size {
+							enqueue(queuedPiece{
+								piece:    targetPiece,
+								depth:    depth + 1,
+								priority: sourceConnector.placementPriority,
+								free:     branchFree,
+							})
+						}
+						placed = true
+						break
+					}
+					if placed {
+						break
+					}
+				}
+				if placed {
+					break
+				}
 			}
-			targetPiece, ok := alignPiece(r, current, connector, targetTemplate, targetElement.Location, targetElement.Processors, start, center, def, random)
-			if !ok {
-				continue
-			}
-			targetPiece.terrainAdaptation = def.TerrainAdaptation
-			start.pieces = append(start.pieces, targetPiece)
-			queue = append(queue, queuedPiece{piece: targetPiece, depth: depth + 1, priority: connector.placementPriority})
 		}
 	}
-	expand(piece, 0)
+	expand(piece, 0, free)
 	for len(queue) > 0 {
-		best := 0
-		for i := 1; i < len(queue); i++ {
-			if queue[i].priority > queue[best].priority {
-				best = i
-			}
+		item := queue[0]
+		queue = queue[1:]
+		expand(item.piece, item.depth, item.free)
+	}
+	for index := range start.pieces {
+		target := &start.pieces[index]
+		if target.template != nil && target.processors != "" {
+			target.template = r.applyProcessorList(target.template, target.processors, random)
 		}
-		item := queue[best]
-		queue = append(queue[:best], queue[best+1:]...)
-		expand(item.piece, item.depth)
 	}
 	return start
 }
@@ -555,6 +868,7 @@ func makePiece(runtime *structureRuntime, name string, template *structureTempla
 		piece.connectors = append(piece.connectors, pieceConnector{
 			pos:               [3]int{originX + pos[0], originY + pos[1], originZ + pos[2]},
 			direction:         rotateDirection(jigsaw.Direction, rotation, mirror),
+			topDirection:      rotateDirection(jigsaw.TopDirection, rotation, mirror),
 			name:              jigsaw.Name,
 			target:            jigsaw.Target,
 			pool:              jigsaw.Pool,
@@ -892,6 +1206,49 @@ func (r *structureRuntime) startHeight(router *Router, def structureDefinition, 
 	return 64
 }
 
+// worldgenSurfaceHeight 对应结构放置阶段读取的 WORLD_SURFACE_WG。
+// 此时高度图来自 NOISE 阶段，只包含密度材质规则，不包含之后才放置的表层、
+// 含水层水体或地物。直接扫描最终 GeneratedChunk 会把海平面水体误判为地面，
+// 导致村庄分支被放到错误高度。
+func (r *structureRuntime) worldgenSurfaceHeight(router *Router, x, z int) int {
+	key := chunkCoord{x: x >> 4, z: z >> 4}
+	entry, ok := router.structureTerrain[key]
+	if !ok {
+		entry = make(map[string]*[256]int)
+		router.structureTerrain[key] = entry
+		router.structureTerrainOrder = append(router.structureTerrainOrder, key)
+		const terrainCacheLimit = 64
+		for len(router.structureTerrainOrder) > terrainCacheLimit {
+			oldest := router.structureTerrainOrder[0]
+			router.structureTerrainOrder = router.structureTerrainOrder[1:]
+			delete(router.structureTerrain, oldest)
+		}
+	}
+	const cacheKey = "WORLDGEN_SURFACE_DENSITY"
+	heights, ok := entry[cacheKey]
+	if !ok {
+		heights = new([256]int)
+		sampler := router.NewChunkSampler(key.x, key.z)
+		minY := router.setting.MinY
+		maxY := minY + router.setting.Height
+		for localZ := 0; localZ < 16; localZ++ {
+			for localX := 0; localX < 16; localX++ {
+				worldX, worldZ := key.x*16+localX, key.z*16+localZ
+				height := minY + 1
+				for y := maxY - 1; y >= minY; y-- {
+					if sampler.Density(worldX, y, worldZ) > 0 {
+						height = y + 1
+						break
+					}
+				}
+				heights[localZ*16+localX] = height
+			}
+		}
+		entry[cacheKey] = heights
+	}
+	return heights[(z&15)*16+(x&15)]
+}
+
 func (r *structureRuntime) biomeAllowed(def structureDefinition, biomes *BiomeSource, x, z int) bool {
 	if def.Biomes == "" {
 		return true
@@ -997,6 +1354,9 @@ func (r *structureRuntime) pool(name string) (*templatePool, error) {
 }
 
 func rotateDirection(direction string, rotation templateRotation, mirror bool) string {
+	if direction == "up" || direction == "down" {
+		return direction
+	}
 	index := map[string]int{"north": 0, "east": 1, "south": 2, "west": 3}[direction]
 	if mirror {
 		index = (4 - index) % 4

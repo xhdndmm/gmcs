@@ -10,6 +10,10 @@ import (
 	"strings"
 )
 
+type templateWorld interface {
+	BlockAt(x, y, z int) SurfaceBlock
+}
+
 // templateRotation 是结构模板的 0/90/180/270 度旋转。
 type templateRotation int
 
@@ -48,11 +52,22 @@ func transformedSize(size [3]int, rotation templateRotation) [3]int {
 
 // placeTemplate 把一个结构模板按旋转/镜像写入区块；越界部分裁掉。
 func placeTemplate(chunk *GeneratedChunk, template *structureTemplate, originX, originY, originZ int, rotation templateRotation, mirror bool, random *legacyRandom) {
+	placeTemplateWithWorld(chunk, nil, template, originX, originY, originZ, rotation, mirror, random)
+}
+
+func placeTemplateWithWorld(chunk *GeneratedChunk, world templateWorld, template *structureTemplate,
+	originX, originY, originZ int, rotation templateRotation, mirror bool, random *legacyRandom) {
+	if world == nil {
+		world = chunk
+	}
+	limits := make(map[int]int)
 	for _, block := range template.Blocks {
 		if block.State < 0 || block.State >= len(template.Palette) {
 			continue
 		}
 		state := template.Palette[block.State]
+		pos := transformTemplatePos(block.Pos, template.Size, rotation, mirror)
+		x, y, z := originX+pos[0], originY+pos[1], originZ+pos[2]
 		if state.Name == "minecraft:jigsaw" {
 			// jigsaw 方块在最终结构中变成 final_state；空/缺省时保留空气。
 			if final, ok := nbtStringValue(block.NBT["final_state"]); ok {
@@ -62,14 +77,17 @@ func placeTemplate(chunk *GeneratedChunk, template *structureTemplate, originX, 
 			} else {
 				continue
 			}
+		} else {
+			state = applyTemplateRules(template, state, world.BlockAt, x, y, z, limits)
 		}
-		pos := transformTemplatePos(block.Pos, template.Size, rotation, mirror)
-		x, y, z := originX+pos[0], originY+pos[1], originZ+pos[2]
 		if state.Name == "minecraft:structure_block" {
 			placeStructureMarker(chunk, block.NBT, x, y, z, rotation, mirror, random)
 			continue
 		}
 		if state.Name == "minecraft:structure_void" {
+			continue
+		}
+		if state.Name == "minecraft:air" && !world.BlockAt(x, y, z).IsAir() {
 			continue
 		}
 		state = rotateSurfaceBlock(state, rotation, mirror)

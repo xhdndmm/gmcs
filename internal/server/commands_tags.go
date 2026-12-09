@@ -42,6 +42,20 @@ func containsCommandTag(tags []string, wanted string) bool {
 	return false
 }
 
+// commandTagMatches 支持 tag=foo 与 tag=!foo。
+func commandTagMatches(tags []string, wanted string) bool {
+	wanted = strings.TrimSpace(wanted)
+	negate := strings.HasPrefix(wanted, "!")
+	if negate {
+		wanted = strings.TrimPrefix(wanted, "!")
+	}
+	match := containsCommandTag(tags, wanted)
+	if negate {
+		return !match
+	}
+	return match
+}
+
 // handleTagCommand 实现 /tag <目标> add|remove|list [标签]。
 func (s *Server) handleTagCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)

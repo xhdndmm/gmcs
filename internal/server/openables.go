@@ -20,8 +20,11 @@ import (
 //   - DoorBlock/TrapDoorBlock/FenceGateBlock.neighborChanged：powered 变化时
 //     把 powered 与 open 一起设置；门的两半由 updateShape 同步。
 //
-// 已知近似（见 docs/TODO.md）：门铰链未采用邻居双门/固体判定（仅按点击
-// 位置回退）；开合音效按方块材质分组广播，不使用逐方块 BlockSetType 的完整数据。
+// 门铰链在 placement.go 的 doorHingeIndex 中按 DoorBlock.getHinge 计算
+// （邻居坚固面/相邻下半格门 + 点击位置回退）。
+//
+// 已知近似（见 docs/TODO.md）：开合音效按方块材质分组广播，不使用逐方块
+// BlockSetType 的完整数据。
 
 // fenceGateFacingByIndex 返回栅栏门 facing 索引对应的方向名（与放置表一致：
 // 0=north、1=south、2=west、3=east）。

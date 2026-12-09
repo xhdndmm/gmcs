@@ -79,7 +79,7 @@ func TestFallDamage(t *testing.T) {
 }
 
 // TestFallDamageProtection 验证受保护方块对摔落伤害的减免：
-// 干草堆减 80%、床减 50%、粘液块/蜂蜜块完全免疫。
+// 干草堆/蜂蜜块减 80%、床减 50%、粘液块完全免疫。
 // 直接调用会话的下落跟踪（不经过网络）：先确保读循环已处理完站立包。
 func TestFallDamageProtection(t *testing.T) {
 	cfg := config.Default()
@@ -123,5 +123,5 @@ func TestFallDamageProtection(t *testing.T) {
 	} // 下落 20 格：基础伤害 17 点。	check("hay", registry.BlockStateIDs["minecraft:hay_block"], maxPlayerHealth-17*0.2)
 	check("bed", registry.BlockStateIDs["minecraft:red_bed"], maxPlayerHealth-17*0.5)
 	check("slime", registry.BlockStateIDs["minecraft:slime_block"], maxPlayerHealth)
-	check("honey", registry.BlockStateIDs["minecraft:honey_block"], maxPlayerHealth)
+	check("honey", registry.BlockStateIDs["minecraft:honey_block"], maxPlayerHealth-17*0.2)
 }

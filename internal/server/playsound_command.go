@@ -13,69 +13,118 @@ import (
 	"gmcs/internal/registry"
 )
 
-// executePlaySoundCommand 处理简化版 /playsound：
+// handlePlaySoundCommand 实现原版 1.21.11 /playsound 参数顺序：
 //
-//	/playsound <sound> [targets] [volume] [pitch]
+//	/playsound <sound> [<source>] <targets> [<x> <y> <z>] [<volume>] [<pitch>] [<min_volume>]
 //
-// 声音在接收者位置播放（master 分类）。原版的 source、坐标、minVolume
-// 暂未实现，见 docs/TODO.md。
-func (s *Server) executePlaySoundCommand(executor *session, args []string) {
-	if len(args) == 0 {
-		executor.tryWrite(protocol.EncodeSystemChat("用法：/playsound <声音> [目标] [音量] [音高]"))
+// 兼容旧版 gmcs 的 /playsound <sound> [targets] [volume] [pitch]：省略
+// targets 时以执行者为目标。source 使用 SoundSource 名称（master/music/...），
+// 坐标支持 ~/^。min_volume 会被解析和校验，但 1.21.11 的 Sound Effect 包
+// 没有该字段，因此不会改变线上数据；这是有意记录的限制，不声称完全对齐。
+func (s *Server) handlePlaySoundCommand(executor *session, source commandSource, argument string) {
+	fields := strings.Fields(argument)
+	if len(fields) == 0 {
+		executor.tryWrite(protocol.EncodeSystemChat("用法：/playsound <声音> [source] [目标] [x y z] [音量] [音高] [最小音量]"))
 		return
 	}
-	soundName := strings.TrimSpace(args[0])
+	soundName := strings.TrimSpace(fields[0])
 	if !strings.Contains(soundName, ":") {
 		soundName = "minecraft:" + soundName
 	}
 	soundID, ok := registry.StaticEntryID("minecraft:sound_event", soundName)
 	if !ok {
-		executor.tryWrite(protocol.EncodeSystemChat("未知声音：" + args[0]))
+		executor.tryWrite(protocol.EncodeSystemChat("未知声音：" + fields[0]))
 		return
 	}
+
+	index := 1
+	category := int32(protocol.SoundCategoryMaster)
+	if index < len(fields) {
+		if value, ok := soundSourceByName[strings.ToLower(fields[index])]; ok {
+			category = value
+			index++
+		}
+	}
+
 	targets := []*session{executor}
-	volume := float32(1)
-	pitch := float32(1)
-	rest := args[1:]
-	if len(rest) > 0 {
-		if _, err := strconv.ParseFloat(rest[0], 32); err != nil || s.findJoinedPlayer(rest[0]) != nil || strings.HasPrefix(rest[0], "@") {
-			resolved, err := s.resolveCommandTargets(executor, rest[0])
-			if err != nil || len(resolved) == 0 {
-				executor.tryWrite(protocol.EncodeSystemChat("目标无效：" + rest[0]))
-				return
-			}
-			targets = resolved
-			rest = rest[1:]
-		}
-	}
-	if len(rest) > 0 {
-		value, err := strconv.ParseFloat(rest[0], 32)
-		if err != nil || value < 0 {
-			executor.tryWrite(protocol.EncodeSystemChat("音量无效。"))
+	if index < len(fields) && !isNumericArgument(fields[index]) && !isCoordinateArgument(fields[index]) {
+		resolved, err := s.resolveCommandTargetsFrom(executor, source, fields[index])
+		if err != nil {
+			executor.tryWrite(protocol.EncodeSystemChat("目标无效：" + err.Error()))
 			return
 		}
-		volume = float32(value)
-		rest = rest[1:]
-	}
-	if len(rest) > 0 {
-		value, err := strconv.ParseFloat(rest[0], 32)
-		if err != nil || value <= 0 {
-			executor.tryWrite(protocol.EncodeSystemChat("音高无效。"))
+		if len(resolved) == 0 {
+			executor.tryWrite(protocol.EncodeSystemChat("没有匹配的玩家"))
 			return
 		}
-		pitch = float32(value)
-		rest = rest[1:]
+		targets = resolved
+		index++
 	}
-	if len(rest) > 0 {
-		executor.tryWrite(protocol.EncodeSystemChat("用法：/playsound <声音> [目标] [音量] [音高]"))
+
+	var position *[3]float64
+	if len(fields)-index >= 3 {
+		x, y, z, err := parseCommandPositionFrom(source, fields[index], fields[index+1], fields[index+2])
+		if err != nil {
+			executor.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+			return
+		}
+		position = &[3]float64{x, y, z}
+		index += 3
+	}
+
+	volume, pitch, minVolume, err := parsePlaySoundLevels(fields[index:])
+	if err != nil {
+		executor.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return
 	}
+	_ = minVolume // Sound Effect 包没有 minVolume 字段。
+
+	packets := 0
 	for _, target := range targets {
 		if target == nil || !target.isJoined() {
 			continue
 		}
-		x, y, z, _, _ := target.playerPosition()
-		target.tryWrite(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryMaster, x, y, z, volume, pitch, 0))
+		x, y, z := source.x, source.y, source.z
+		if position != nil {
+			x, y, z = position[0], position[1], position[2]
+		} else {
+			x, y, z, _, _ = target.playerPosition()
+		}
+		seed := int64(s.nextRandom())
+		target.tryWrite(protocol.EncodeSoundEffect(soundID, category, x, y, z, volume, pitch, seed))
+		packets++
 	}
-	executor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已播放声音 %s。", soundName)))
+	if packets == 0 {
+		executor.tryWrite(protocol.EncodeSystemChat("没有可播放声音的玩家"))
+		return
+	}
+	executor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已向 %d 名玩家播放声音 %s。", packets, soundName)))
+}
+
+func isNumericArgument(text string) bool {
+	_, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
+	return err == nil
+}
+
+func isCoordinateArgument(text string) bool {
+	return strings.HasPrefix(text, "~") || strings.HasPrefix(text, "^")
+}
+
+// parsePlaySoundLevels 解析 [volume] [pitch] [min_volume]，缺省 1/1/0。
+func parsePlaySoundLevels(fields []string) (float32, float32, float32, error) {
+	if len(fields) > 3 {
+		return 0, 0, 0, fmt.Errorf("用法：/playsound <声音> [source] [目标] [x y z] [音量] [音高] [最小音量]")
+	}
+	values := []float32{1, 1, 0}
+	for i, text := range fields {
+		value, err := strconv.ParseFloat(text, 32)
+		if err != nil || value < 0 {
+			return 0, 0, 0, fmt.Errorf("音量/音高/最小音量必须是非负数")
+		}
+		values[i] = float32(value)
+	}
+	if values[1] <= 0 {
+		return 0, 0, 0, fmt.Errorf("音高必须大于 0")
+	}
+	return values[0], values[1], values[2], nil
 }

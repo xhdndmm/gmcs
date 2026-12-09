@@ -120,6 +120,17 @@ func newEntityUUID() [16]byte {
 // 连续补帧造成雪崩。
 const tickLoopMaxLag = 2 * time.Second
 
+// currentTickInterval 返回 /tick rate 覆盖值或配置的 tick 间隔。
+func (s *Server) currentTickInterval() time.Duration {
+	if nanos := s.tickRateNanos.Load(); nanos > 0 {
+		return time.Duration(nanos)
+	}
+	if s.tickInterval > 0 {
+		return s.tickInterval
+	}
+	return defaultTickInterval
+}
+
 // tickLoop 按 tickInterval 驱动实体 Tick；tickInterval <= 0 时后台 Tick 禁用
 // （测试手动驱动）。使用固定下一帧时刻而不是 time.Ticker：偶发的慢帧后
 // 立即开始下一帧追回时间，长期平均仍为 20 TPS；Ticker 在慢帧后会直接
@@ -128,7 +139,6 @@ func (s *Server) tickLoop(ctx context.Context) {
 	if s.tickInterval <= 0 {
 		return
 	}
-	interval := s.tickInterval
 	next := time.Now()
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -150,7 +160,15 @@ func (s *Server) tickLoop(ctx context.Context) {
 		case <-timer.C:
 		}
 		now := time.Now()
-		s.tickBackground()
+		frozen := s.tickFrozen.Load()
+		if frozen && s.tickSteps.Load() > 0 {
+			s.tickSteps.Add(-1)
+			frozen = false
+		}
+		interval := s.currentTickInterval()
+		if !frozen {
+			s.tickBackground()
+		}
 		next = advanceTickDeadline(now, next, interval, tickLoopMaxLag)
 	}
 }
@@ -352,6 +370,20 @@ func (s *Server) resolveMobRegistryIDs() {
 		s.paintingTypeID = paintingType
 	} else {
 		slog.Warn("缺少画实体类型，画物品将无法放置")
+	}
+	for _, entry := range []struct {
+		name   string
+		target *int32
+	}{
+		{"minecraft:text_display", &s.textDisplayTypeID},
+		{"minecraft:item_display", &s.itemDisplayTypeID},
+		{"minecraft:block_display", &s.blockDisplayTypeID},
+		{"minecraft:marker", &s.markerTypeID},
+		{"minecraft:interaction", &s.interactionTypeID},
+	} {
+		if id, ok := staticLookup("minecraft:entity_type", entry.name); ok {
+			*entry.target = id
+		}
 	}
 	for _, item := range []struct {
 		entry  string

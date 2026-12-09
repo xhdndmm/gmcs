@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-06
+> 最后整理：2026-12-10（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批已提交 3A–3D `40ded35..2c6876d`，3E/R1–R3 进行中）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -18,6 +18,167 @@
 见本文“待完成”与“已知限制”。
 
 ## 已完成
+
+### 1.24 50 个功能批次（2026-12-10）
+
+本批在第三批 3A–3E 与 R1–R3 之后继续完成并合入 50 个可观察功能，
+按行为拆分计数；全部有回归测试，验证记录见 §1.23、REVIEW §7/§8 与
+`PERFORMANCE.md`。
+
+- 协议/容器/交互（7）：玩家粉雪冻结、Player Rotation flags、SwingArm
+  副手、SetCreativeSlot 组件白名单、避雷针红石、潜影盒 container 组件、
+  铁砧落方块伤害。
+- 环境/积雪/流体（3）：雪层每层掉雪球、生物 TicksFrozen 持久化、逐格
+  积雪融化；流体/碰撞仍未完整，保持 `[~]`。
+- 方块/红石/物品（16）：蛋糕、唱片机、标靶、岩浆块、营火、雕纹书架、
+  海龟蛋、大滴水叶、黏液块、蜜块、洞穴藤蔓、紫水晶、山羊角、收纳袋、
+  合成器、灵魂营火、织布机、制图台、信标、潮涌核心、重生锚、磁石、
+  回溯指南针、重锤、陷阱箱开窗供电等（部分条目在 §2.2 仍有近似项）。
+- 生物（17）：甜浆果、美西螈桶、蜜蜂蜇刺、嗅探兽、沼骸毒箭、旋风人、
+  狼铠、末影龙水晶治疗、监守者音波、僵尸村民治愈、雪傀儡、猫礼物、
+  潜影贝/末影人传送、铁傀儡、犰狳等。
+- 未达到/未验证：真实客户端视觉、2h soak、public 负载、完整 fluid
+  collision、合成器破坏掉落/窗口/持久化、信标按钮选择、结构逐方块
+  参考等；这些在对应条目保留 `[~]`，不得因本批计数而标 `[x]`。
+- 最终验证：`gofmt`（stdin 检查）、`go build ./...`、`go vet ./...`、
+  `go test ./internal/protocol ./internal/item ./internal/world`，
+  server 分组 entities 380 / gameplay 402 / world 192 / blocks 225 /
+  commands 127 全通过；`scripts/test-groups.py --verify` 退出 0。
+
+### 1.20 协议审计、存储故障恢复与区块流送指标（2026-12-10）
+
+- **clientbound 审计 + 布局测试**：新增 `internal/protocol/packet_audit_test.go`
+  （116 个 `Encode*` 全覆盖；`go/ast` 双向校验、`sample()` 校验实际包 ID）与
+  `packet_layout_test.go`（55 个逐字段布局测试）。`docs/PACKET_ORACLE.md`
+  新增 116 行验证级别表：oracle 23 / layout 93 / server 0 / none 0。
+  本机无 1.21.11 客户端 jar，oracle 用例本轮未运行（测试会 Skip），
+  不得据此声称与官方解码器逐包对拍。
+- **serverbound 审计 + 解析校验收紧**：新增
+  `internal/protocol/serverbound_audit_test.go`（43 行清单，`go/ast` 校验
+  常量/ID/分发/ignored 原因/测试依据）、`serverbound_layout_test.go`
+  （12 个解析测试）与 `internal/server/session_serverbound_test.go`
+  （忽略包/未知 ID/畸形包后会话仍存活）。补齐
+  `ParseContainerButtonClick`/`ParsePlaceRecipe`/`ParseRecipeBookChangeSettings`/
+  `ParseRecipeBookSeenRecipe` 的包 ID 校验，以及 `ParseRenameItem`/
+  `ParseConfirmTeleportation`/`ParseSelectTrade`/`ParseContainerClose`/
+  `ParseMoveVehicle`/`ParsePaddleBoat` 的尾部字节校验与 `ParseSwingArm`
+  的 hand 枚举校验。新增 `docs/SERVERBOUND_COVERAGE.md`。
+- **崩溃重启数据安全**：新增 `internal/world/region_recovery_test.go`
+  （无日志/部分应用/清零/截断/`*.journal.tmp`/损坏日志/连续提交 6 类窗口）、
+  `internal/server/save_crash_test.go`（players/entities 临时文件残留、
+  损坏文件报错、保存后快照重开、实体存档原子性）、
+  `internal/world/vanilla/structure_store_crash_test.go`。修复
+  `saveEntities` 用无 fsync 的 `os.WriteFile + Rename`，改走 `writeAtomicFile`。
+- **IO 故障错误处理与可恢复性**：新增
+  `internal/world/region_io_failure_test.go`（目录不可用、区域文件只读、
+  journal 路径被占用、255 扇区超限、zlib 损坏）与
+  `internal/server/save_io_failure_test.go`（save-all 失败保留内存 dirty、
+  tick 继续、恢复后仍能保存；players/entities 失败保留旧文件与内存；
+  `writeAtomicFile` 失败保留旧内容）。产品代码无改动：审计确认
+  `Flush`/`unloadChunks`/`saveRegion`/`saveAllWorlds` 已返回错误并保留
+  dirty/journal。
+- **区块流送服务端指标**：`MetricsSnapshot` 新增 `ChunkFill*`（进入世界 →
+  中心窗口铺满）、`ChunkStreamHoles*`（中心变化时窗口空洞）、
+  `ChunkStreamCatchUp*`（中心变化 → 窗口补满）、`ChunkStreamQueue*`；
+  `/debug/metrics` 直接输出。埋点只在中心变化与每区块首次标记发送时做
+  O(1) 计数（无新锁、无每区块分配）。测试
+  `TestChunkStreamWindowHoles/FillSample/StaleGeneration/SessionsIndependent`
+  与 `TestChunkStreamMetricsEndToEnd`；口径见 PERFORMANCE §3.75。
+- 验证：`go build ./...`、`go vet ./...`、`internal/protocol` 整包、上述
+  定向测试、`test-groups.py --verify`、文档链接与 gofmt 检查均通过。
+  按要求未运行全量测试；真实客户端视觉与 `-race` 仍由 CI/外部验证。
+
+### 1.21 区块流送回归、结构生产开关与鞘翅第一阶段（2026-12-10，第二批）
+
+- **传送/重生/维度切换区块重发**：新增 `internal/server/dimension_chunk_resend_test.go`
+  4 个协议级测试（同维度近距/远距 `/tp`、死亡重生、跨维度切换、旧 generation
+  帧隔离）。修复两个真实缺陷：
+  - `teleportTo` 此前同维度 `/tp` 也清空 `sentChunks`，导致窗口内区块重复
+    ChunkData、视距外旧区块永远收不到 Forget；改为仅跨维度重置（原版
+    ChunkMap 语义）。
+  - `streamChunks` 的“generation 校验→帧入队”不是原子的，旧维度帧可能排到
+    Respawn/新中心之后；改为先编码/预压缩，再持 `chunkSendMu → chunkMu`
+    （与既有 `broadcastBlockUpdate → queueBlockUpdate` 同序）做非阻塞入队，
+    锁内不做阻塞网络写。
+  回归：34 个既有 chunk/teleport/dimension/portal/respawn 测试通过；mi 上
+  `-race` 通过。
+- **预取队列积压降级**：新增 `internal/world/prefetch_degrade_test.go`
+  （队列满不阻塞/撤销 pending、优先级回退、双队列满 future 失败、排空后恢复）
+  与 `internal/server/session_chunk_backlog_test.go`（视距 10 积压、tick 持续
+  前进、`/list` 不被阻塞、rate=1 限速、队列有界并最终排空）。未改生产代码
+  （审计确认 `Prefetch`/`PrefetchPriority` 已是非阻塞降级）。
+- **结构起点持久化重启**：新增
+  `internal/world/vanilla/structure_store_restart_test.go`（7 个测试：重启后
+  pieces/方块/方块实体/junction 一致、缓存驱逐后读盘、读盘而非重建、重复
+  save 幂等、不可用目录、Router 接线）与 `internal/server/world_structure_test.go`
+  （真实 server 的 `<WorldDir>/structure_starts` 跨重启一致）。
+- **修复生产缺口：结构从未放置**：`router.go` 的 `structuresEnabled` 自引入
+  以来默认 false，`applyStructures`/`BeardifierForChunk` 全被挡住，服务器与
+  `structure_starts` 持久化从未生效。现默认开启，`SetStructuresEnabled(false)`
+  保留给 vancmp/诊断。**可观察行为变化**：新生区块开始放置结构；已有区块不会
+  回溯。单次观测区块 (0,0) 种子 4321 生成 1.78s → 2.51s（非 benchmark）。
+- **结构内容覆盖**：新增
+  `internal/world/vanilla/structure_content_coverage_test.go`（processor_type
+  数据↔运行时双向校验、1202 个模板方块实体分类、刷怪笼/告示牌往返、34 张
+  战利品表引用）。修复告示牌 `front_text.messages` 为 NBT compound 时文本被
+  静默清空的缺陷（`block_entity.go`）。
+- **鞘翅滑翔第一阶段**：`player_physics.go` 增加视线向量与俯仰加速的
+  服务端补算（俯冲加下落/前向速度、抬头减速/上升，带上限与逐轴 ClipMove），
+  明确是服务端近似；客户端仍是位置权威。新增 `physics_elytra_test.go` 5 个测试，
+  既有 `TestElytra*` 保持通过。
+- **并发修复**：启用结构后暴露 `structureStartStore.dir` 的并发读写（prefetch
+  worker 与 `SetStructureCacheDir`）。store 改为不可变 + 指针原子替换；
+  mi 上 `-race` 覆盖 server/vanilla 结构路径通过。
+- 验证：`go build ./...`、`go vet ./...`、`test-groups.py --verify`、文档链接、
+  gofmt、上述定向测试；C 的全组回归（vanilla structures/terrain/features/data、
+  world core/storage、server world）通过，未改既有测试；未跑全量/本机 race。
+
+### 1.22 第三批：地物审计、登录超时、音符盒与积雪冻结（2026-12-10）
+
+- **placed_feature 审计**：新增
+  `internal/world/vanilla/feature_coverage_audit_test.go`（758 行）。从内置
+  数据现算被群系引用的 204 个 placed_feature，按严格口径分为 executed 22 /
+  approximate 48 / unverified 134（原 TODO 的 `[x]172` 是“有运行时”口径，
+  不是逐项验证）；数据共 258 个地物，54 个未被任何群系引用。测试用 `go/ast`
+  解析真实分派、校验 evidence 令牌、缺项/过期项双向报告。
+- **登录/配置超时真实连接**：`loginTimeout`/`configurationTimeout` 改为可注入
+  包级 var（生产默认仍 30s）；新增
+  `TestLoginTimeoutClosesStalledConnection`（不发/半包）与
+  `TestConfigurationTimeoutClosesPartialFrame`，断言连接由读超时关闭、
+  goroutine 回落到基线 +8，正常 `joinServer` 流程仍通过。
+- **音符盒计划刻**：供电沿不再当帧播放，而是复用既有红石计划刻队列延迟
+  1 tick；到点时若已断电则不播，同 tick 重复邻居更新不重复调度。测试
+  `TestNoteBlock*` 与红石/活塞/灯回归通过；客户端音效仍待验证。
+- **积雪融化 + 生物粉雪冻结**：按 1.21.11 反编译实现雪层方块光 > 11 融化
+  （任意天气抽样）与生物细雪冻结（140 tick 阈值、每 40 tick 1 点伤害、
+  免疫标签/皮革护甲、火/岩浆清零）。测试
+  `TestSnowLayerMeltsInBlockLight` 等；玩家冻结、融化掉落表、
+  `TicksFrozen` 持久化、逐格融化与客户端视觉仍是已知缺口。
+- 验证：上述 4 项定向测试、真实 `gofmt -l . | check_gofmt.py`、
+  `test-groups.py --verify` 通过；已提交并推送到 `fork/main`。
+
+### 1.23 第三批遗留收尾：容器边界、region 复用、tick 批处理与流体（2026-12-10）
+
+- **3E 容器边界**：新增 `containers_edge_test.go` 10 个边界用例（窗口 id
+  不匹配、超距关闭/归还、满背包 Shift、组件不同不合、双击上限、拖拽非法槽、
+  铁砧/制图台替换、破坏打开的箱子/讲台）。测试抓到并修复“讲台破坏时
+  dropLecternBook 删除实体后 closeLectern/flushLectern 又把书/实体重建”的
+  真实 bug（改为先关窗口再掉落/删除）。提交 `e73dd5c` + `39934cd`。
+- **R1 region/邻域复用**：plain 基础地形快照可复用，中心区块直接展开
+  `materializeCachedBase`；8 个邻域地物与缺失 5×5 基础地形进入同一个有界
+  region worker 池，结果按固定 dx/dz 顺序合并。提交 `c63b398`。
+  测试：`TestMaterializeCachedBase*`、`TestGenerateChunkWithWarmBaseMatchesCold`、
+  density/feature golden。背景观测 warm ~58ms→~2.7ms（mi，未做最终同机 A/B）。
+- **R2 entity tick 批处理**：玩家目标按维度分桶、模拟距离每帧缓存；
+  `trackedAliveIndex` 用相邻帧位图/位置比较跳过无变化的清理扫描；
+  `mobGroundY`/`mobBoxHasWater` 列批量读取。提交 `531061f`。
+  隔离 A/B：`BenchmarkServerTickManyPlayers` 中位 ~556µs→~204µs（−63%），
+  allocs 10→10；测试 1.9s 通过。
+- **R3 流体**：含水方块按水源参与相邻源/水位/下落，增加共享面遮挡；
+  `fluidSurfaceHeight` 与找坡使用 `fluidInfoForFlow`。提交 `d89fff9`。
+  9 个 waterlogged/水位/衰减测试通过；仍缺碰撞顶面/真实客户端/完整衰减矩阵。
+- 验证：四项已合并到 main；`go build ./...`、`go vet`、真实 gofmt、
+  `test-groups.py --verify`、合并后 server 定向 19.6s、vanilla 14.2s 均通过。
 
 ### 1.1 可玩性基线
 
@@ -51,8 +212,9 @@
   - cave-only / cave+extra 64 区块：`0 / 6,291,456`
   - 远区内部基础地形：`0`
   - 远区 forceload 边界：`1,239 / 1,572,864`（未解释清楚，不计入完成）
-  - 森林 4×4 树方块：`4,399 / 1,572,864`
-  - 村庄 16 区块：`12,671 / 1,572,864`
+  - 森林 4×4 树方块：`7,686 / 1,572,864`（fancy oak 官方树形/树冠修正后；
+    历史 8,067/7,315）
+  - 村庄 16 区块：`1,735 / 1,572,864`（2026-12-09 模板空气修复后复跑）
 
 > 以上只要仍有非零残差，就不能把对应群系/地物/结构标记为完成。
 
@@ -194,12 +356,262 @@
   （LegacyRandomSource 洗牌 0..9），补齐柱顶基岩/火/铁栏；不再每个区块
   原点生成 10 格假柱。
 - 复跑结果（官方 1.21.11，seed 4321，8×8）：主世界密度 0、下界基础地形
-  0、末地基础地形 0、末地完整地物+结构 0；主世界基础地形（含水层开启）
-  5,195、下界完整 426,635、主世界完整 25,935。详见 `WORLDGEN_AUDIT` 11。
+  0、末地基础地形 0、末地完整地物+结构 0；下界完整 399,359、主世界完整
+  26,369。含水层 5,195 是含矿脉采样的旧记录，`-ore-veins=false` 为 0。
+  详见 `WORLDGEN_AUDIT` 10/11。
 - 新增 `tools/vancmp -biome-at` 诊断；新增 legacy 随机流、末地柱、群系
   目标与注册表计数回归测试。
-- 验证：`go test ./...` 通过；`go test -race ./internal/world/vanilla`
-  通过。真实客户端视觉与下界完整地物/结构对齐仍未验证。
+- 验证（2026-12-07 记录；2026-12-08 review 未重跑全量）：
+  `go test ./...` 通过；`go test -race ./internal/world/vanilla` 通过。
+  真实客户端视觉与下界完整地物/结构对齐仍未验证。
+
+### 1.18 2026-12-08 review：回退递归地物实验并修复并发生成
+
+- `7a78585` 的 depth-12 前序邻居递归在默认配置下，每个中心区块会拉起
+  247 个不同区块的地物计算（4 个前序邻居逐层递归；feature 缓存上限
+  32/96/160 均小于工作集），单区块 `TestRegionFeatureCacheDeterministic`
+  超过 10 分钟仍未完成；同时升级路径在 `done` 未清零时会向并发调用方
+  返回旧深度的结果，`setPrepared/takePrepared` 与新的 entry 锁还存在
+  发布竞争。
+- 回退 `internal/world/vanilla/feature_region.go` 到 `sync.Once`，移除
+  `featurePriorDepth`、深度升级、`newFeatureWorld` 的缓存 overlay 与
+  `GMCS_DEBUG_TREE_TRACE` 热路径环境变量/打印；保留 `features_part3/5`
+  中经官方 1.21.11 jar 反编译确认的语义修正。
+- 修复并发生成同一区块时中心地物丢失：`applyRegionFeatures` 在
+  `centerResult == nil` 分支调用 `ensureFeatureResult` 后，不再假设本次
+  调用一定执行了 `applyFeatures`（另一个 goroutine 可能赢得
+  `sync.Once`）；现在无条件重放返回结果（对已写方块幂等）。新增
+  `TestRegionFeatureCacheConcurrentDeterministic`（4 个会话并发 vs 串行）。
+- 保留的官方语义修正（均有测试/反编译证据）：
+  - `OCEAN_FLOOR`/`OCEAN_FLOOR_WG` 谓词为
+    `BlockStateBase.blocksMotion()`（官方 jar `euq$a` + `euq.c =
+    eog$a::d`）；已用 `tools/vgoracle/BlockMotion.java` 导出全部 29,671 个
+    状态的位集（`internal/registry/block_motion_generated.go`）。树叶计入，
+    花草/流体不计入；雪层/地毯/蜘蛛网不能用碰撞形状代替。
+  - `MOTION_BLOCKING` = blocksMotion 或含流体；`NO_LEAVES` 再排除树叶。
+  - `SurfaceWaterDepthFilter` = `WORLD_SURFACE - OCEAN_FLOOR <=
+    max_water_depth`（官方 `ffb` 字节码）。
+  - `place_on_ground` 目标为 air/vine，ground 使用
+    `BlockStateBase.isSolidRender()`，heightmap 位置比较使用“最高方块 +1”
+    （官方 `fcx` 字节码）。
+  - `would_survive` 的树苗支撑只接受 `#minecraft:dirt`/farmland。
+  - `treeLogs` 只记录原木/树枝，不再混入 `setTreeDirt` 的泥土；
+    `treeLogPositions` 优先使用当前树的日志列表，空时回退扫描。
+- 参考结果（`tools/vancmp`，seed 4321，`forestclean3` 区块 5..8 × 35..38，
+  仅 oak/birch log/leaves）：当前 **7,686 / 1,572,864**；fancy oak 官方
+  树形/树冠修正后，旧近似为 7,677，12-08 快照为 8,067，`HEAD^` 7,315。
+  在完整官方谓词组合下单独回退：OCEAN_FLOOR
+  树叶 → 8,510；
+  `place_on_ground` 目标 air/vine → 7,806；solidRender 地面 → 7,526。
+  这说明官方谓词与剩余树型/selector/合并顺序近似存在耦合；当前保留
+  官方谓词，不声称降低森林总残差。单地物
+  强制 fancy-oak count=1（7,36）当前 0 / 98,304（旧近似 96）；完整
+  selector/region 目标区块仍为 309 / 98,304，剩余来自 selector 与跨区块
+  feature 合并顺序。
+- 性能：实体跟踪 `trackedIDSet` 对 ID < 65536 使用精确位图、高 ID 回退 map；
+  `BenchmarkServerTickManyPlayers` 3 次中位数约 693 → 511 µs/op（−26%），
+  约 +8 KiB/玩家；范围判定改为预计算平方（见 PERFORMANCE 3.72）。
+- 性能（2026-12-09）：实体存活索引同样改为低 ID 直接索引、高 ID map 回退，
+  多人基准改用静止盔甲架稳定口径；同 workload 中位数约 493 → 310 µs/op
+  （−37%），按需扩容复测约 461 → 292 µs/op，分配约 12 → 10；
+  位置槽常用约 24 KiB、最大约 1.5 MiB（见 PERFORMANCE 3.73）。
+- 性能（Windows 同机 `BenchmarkGenerateChunkSequential`，
+  `-benchtime=5x -count=3` 中位数）：修复前 `HEAD^` 387.7 ms/op、
+  60.1 MB/op、219,465 allocs/op；修复后 385.7 ms/op、60.1 MB/op、
+  219,463 allocs/op（同机同 workload，无回退）。
+- 命令词法：`splitCommandTokens` 增加带原始区间的变体；`/execute` 现在接收
+  `/execute` 之后的原始参数，`run tellraw` 使用 `run` 之后的原始子串，
+  `/tellraw` 支持带空格 JSON 与外层单/双引号。新增
+  `TestTellrawQuotedAndExecuteRawJSON`；命令相关定向测试通过。
+- `/fill` 写入/覆盖台阶后按 `StairsBlock.getStairsShape` 刷新水平邻域
+  shape（`TestFillUpdatesStairShapes`）；`/setblock`/`/fill` 现在支持台阶/半砖、
+  门/活板门/栅栏门/告示牌/梯子/栅栏/玻璃板的完整属性
+  （`Registry.StairState`/`SlabState`/`DoorState`/`TrapdoorState`/
+  `FenceGateState`/`SignState`/`LadderState`/`FenceState`/`PaneState`/
+  `WallState`，`TestParseBlockStateSpec`）。红石线全状态、告示牌 attached
+  变体等少量复杂状态仍按注册表已有属性或默认状态。
+  `/fill` 在全部写入完成后统一对变化位置调用
+  `updateRedstoneAround`/`updateFluidsAround`；新增 `TestFillUpdatesRedstone`/
+  `TestFillUpdatesFluids` 覆盖红石灯点亮与水流扩散。
+- `/fill ... replace <过滤方块>` 支持只替换匹配方块；新增 `TestFillReplaceFilter`。
+- 新增 `/clone <begin> <end> <destination> [replace|masked|filtered <方块>]`：
+  先完整读取源区域，复制方块状态与方块实体数据；支持 replace/masked/filtered、
+  目标方块实体清理、光照/红石/流体/台阶 shape 更新。测试：
+  `TestCloneCommandReplaceAndMasked`、`TestCloneCommandCopiesBlockEntity`、
+  `TestCloneCommandFiltered`。
+- 新增 `/title <目标> title|subtitle|actionbar <JSON> | times <淡入> <停留> <淡出> |
+  clear|reset`，使用 `EncodeSetTitleText`/`EncodeSetSubtitleText`/
+  `EncodeSetActionBarText`/`EncodeSetTitlesAnimation`/`EncodeClearTitles`；
+  测试 `TestTitleCommand` 与协议布局测试 `TestEncodeTitlePackets`。
+- 新增 `/stopsound <目标> [source] [sound]` 与 `EncodeStopSound`；
+  支持 11 个 SoundSource 类别和具体声音 ID；测试 `TestStopSoundCommand`/
+  `TestEncodeStopSound`。
+- 新增 `/bossbar add|remove|list|get|set`：名称组件、颜色、样式、值、最大值、
+  可见性、玩家列表；玩家列表按 UUID 保存，断线只停止当前显示、UUID 保留（对齐官方
+  `CustomBossEvent`），复用实体 Boss 条的 add/health/title/style/flags/remove
+  同步。测试 `TestBossBarCommandLifecycle`/`TestBossBarCommandValidation`/
+  `TestBossBarCommandListAndGet`/`TestBossBarCommandStatePersists`。自定义条
+  持久化到 gmcs 的 `command_state.json`（非官方 level.dat），重启后保留；
+  与原版 level.dat 的自定义条不互通。
+- `/effect give` 增加可选 `隐藏粒子` 参数与 `infinite` 时长（-1），
+  设置 visible flag（图标仍显示）；`TestEffectCommand` 覆盖无限时长与隐藏粒子。
+- 审计修复：World 卸载在快照内清除 dirty 并在写盘前复核 chunk revision，
+  避免卸载期间方块修改丢失；空闲维度释放保留 forceload；修正 forceload/tick
+  命令树、query 参数与 nil 世界、teammsg 使用队伍显示名。
+- 钓鱼靠近阶段广播 `minecraft:fishing` 粒子（每 4 tick、count=2）。
+- 钓鱼宝藏随机附魔：弓/鱼竿/附魔书生成非诅咒附魔（等级 1..max）；
+  `TestFishingTreasureEnchanted`。
+- 钓鱼 junk 战利品：皮革靴/鱼竿按 set_damage 生成合法未损坏耐久；
+  `TestFishingJunkDamage`。
+- 钓鱼天气修正：靠近阶段按原版 `FishingHook.catchingFish` 的 step
+  （雨天 +1、上方遮挡 -1）递减；等待阶段保持不变。`TestFishing*` 通过。
+- 牵引绳：右键生物使用 lead 绑定到玩家，Set Entity Link 同步；超过 6 格
+  向持有者拉近；再次使用解除；UUID 随 entities.json 持久化。当前只支持
+  玩家牵引，不支持栅栏绳结/掉落返还。`TestLeadAttachPullDetach`。
+- 命名牌：右键生物使用物品自身的 `custom_name`，同步 Optional<Component>
+  与 visible 元数据；空名称不消耗，名称随 entities.json 持久化。
+  `/data get entity <目标> CustomName` / `CustomNameVisible` 可读取；
+  `TestNameTagNamesMob`/协议布局测试。
+- 新增 `/ban-ip <IP|玩家> [原因]` 与 `/pardon-ip <IP>`：`banned-ips.json`
+  持久化，登录阶段优先拒绝；支持在线玩家名解析远端 IP。
+  `TestBanIPCommandAndPersistence`/`TestBanIPLoginRejected`。
+- 新增 `/forceload add|remove|query`：世界目录 `forceload.json` 持久化，
+  最多 256 区块；卸载循环用 keep 谓词保留，Serve 每秒确保加载。
+  `TestForceloadCommandAndPersistence`。
+- 新增 `/random value|roll`，使用服务器确定性随机源；不支持命名随机序列。
+- `/clear` 支持 `#minecraft:*` 物品标签过滤；`TestClearCommandItemTag`
+  验证标签匹配与数量限制。
+  `TestRandomCommand`。
+- 新增 `/teammsg <消息>` 与 `/tm` 别名，只向同队在线玩家发送聊天；
+  `TestTeamMsgOnlyTeamMembers`。
+- 新增 `/tick freeze|unfreeze|step|rate|query`：冻结/恢复/单步控制
+  tickLoop，运行时覆盖 tick 间隔；`TestTickCommandFreezeAndQuery`/
+  `TestTickCommandStepAndRate`。确定性 `tick()` 测试入口不受影响。
+- 新增 `/ride <目标> mount <载具>|dismount`：玩家强制骑乘可骑乘生物或载具，
+  不要求鞍/交互距离；目标/载具已有乘客时拒绝。`TestRideCommandMountDismount`。
+- `/execute if|unless loaded <x y z>`、`biome <x y z> <群系>`、
+  `blocks <起点> <终点> <目标起点> [all|masked]` 与
+  `items entity <目标> <槽位> <物品谓词>` 已接入；
+  `TestExecuteIfUnlessConditions` 覆盖加载/未加载区块、群系、区域比较与
+  快捷栏物品谓词。
+- 新增 `/damage <目标> <伤害> [伤害类型] [at <x y z>|by <实体>]`：
+  玩家/生物伤害，默认 `minecraft:generic`，支持来源位置/实体；测试
+  `TestDamageCommandPlayer`。无 `by` 时沿用普通 hurt 流程，不额外绕过无敌帧。
+- `/kick` 增加可选 `原因`，写入断开提示与广播；目标选择器仍可用。
+- 控制台新增 `op <玩家> [等级]`/`deop <玩家>`，用于恢复被误删的
+  `ops.json` 管理员（`TestConsoleOpDeopRecovery`）。
+- CI 修复：空闲 `unloadAllChunks` 递增 chunk cache generation 并设置
+  `chunkCacheIdle`，丢弃卸载窗口内完成的迟到区块帧且无玩家时禁止回填缓存；`showDeathMessages` 测试不再裸写
+  players map，改为验证受害者连接没有死亡聊天，消除 race。
+- Review 收口：`/stop` 现在取消并等待全部后台循环后才 `closeWorlds`；
+  管理名单损坏时启动 fail-fast；白名单/封禁/管理员/玩家数据写入使用
+  fsync+rename；`/save-on` 独立权限节点；`/kick`/`/ban` 命令树可执行；
+  `/help` 补齐管理员命令并加缺失说明回退；命令锁改为 per-server。
+  已知：白名单仍按玩家名，不保存 UUID。
+- 新增 `/save-off`/`/save-on`：关闭/开启周期自动保存（区块、实体、玩家、
+  命令状态），显式 `/save-all` 与关闭流程仍保存；`TestSaveOffOnCommands`。
+- 新增 `/stop`：通过服务器级 stop channel 触发 `Serve` 优雅关闭，
+  由原有 shutdown 路径关闭连接并保存世界；`TestStopCommandSignalsServe`/
+  `TestStopChannelStopsServe`（真实 Serve 等待循环退出）。
+- 新增 `/op <玩家> [等级]`、`/deop <玩家>`，名单保存到世界目录 `ops.json`；
+  存在时优先于 `gmcs.json` 的 `ops`，避免 `/deop` 后重启恢复权限。测试
+  `TestOpCommandAndPersistence`。
+- 新增 `/ban <玩家> [原因]`、`/pardon <玩家>`、`/banlist`，名单保存到
+  世界目录 `banned-players.json`（name + reason）；登录阶段优先于白名单拒绝
+  封禁玩家并展示原因。测试 `TestBanCommandAndPersistence`/
+  `TestBanLoginRejected`。
+- 新增 `/whitelist on|off|add|remove|list|reload`，状态保存在世界目录
+  `whitelist.json`；登录阶段拒绝未列入名单的玩家。测试
+  `TestWhitelistCommandAndPersistence`/`TestWhitelistLoginRejected`（登录阶段
+  Login Disconnect 已覆盖）。
+- `/playsound` 扩展为官方参数顺序：`sound [source] [targets] [x y z] [volume] [pitch] [min_volume]`；
+  复用 `soundSourceByName` 与 `parseCommandPositionFrom`，新增
+  `TestPlaySoundSourcePosition`。`min_volume` 因 1.21.11 Sound Effect 包没有该字段
+  只解析校验，不声称线上对齐。
+- 新增 `/particle` 的无参数粒子子集（58 种，ID 由 `tools/genregistries`
+  生成的 `minecraft:particle_type` 静态表提供），新增 `EncodeLevelParticles`（0x2E，字段顺序按
+  官方 `ClientboundLevelParticlesPacket`）；支持坐标/`~`/`^`、delta、speed、
+  count、force/normal、viewers；block/dust/item 等带数据粒子明确拒绝。
+  测试 `TestEncodeLevelParticles`/`TestParticleCommandPacket`/
+  `TestParticleCommandRejectsDataParticle`。
+
+- 验证（本地 Windows，无 CGO）：`go build ./...`、`go vet ./...`、
+  `go test ./internal/world/vanilla -run '<定向>' -count=1`
+  （区域缓存/并发/树木/高度图/golden）通过；`-race` 未在本机运行
+  （无 CGO），由 CI 覆盖。按操作者要求未运行 `go test ./...`。
+- 已知限制：前序邻居可见性仍未实现为稳定的 region 调度；森林/村庄/
+  下界残差仍非 0；真实客户端视觉未验证。
+
+### 1.19 实体跟踪与生物类别/反弃用修正（2026-12-09）
+
+- 新增官方 1.21.11 `MobCategory` 独立映射，不再用 `mobStats.passive` 代替
+  生成类别。和平难度只清理 MONSTER；蜜蜂、山羊、熊猫、北极熊、狼、傀儡、
+  村民等中立/生物盟友保留。自然生成地表光照与幼年动物战利品条件同步使用
+  官方类别。测试：`TestVanillaMobCategoriesMatch12111`、
+  `TestPeacefulRemovesOnlyMonsterCategory`。
+- 反弃用改为官方主要规则：多数类别 128 格、WATER_AMBIENT 64 格、
+  32 格内重置 `noActionTime`，超过 600 tick 且仍在 32 格外时按 1/800 概率
+  随机消失；命名、驯服、牵引、载客及官方 `removeWhenFarAway=false` 的生物
+  不按距离清理。测试：`TestMobRemoveWhenFarAwayPolicy`、
+  `TestMobDespawnDistanceAndPersistence`。
+- 补齐未驯服猫/未信任豹猫的 2400 tick 成年门槛；已驯服/已信任个体
+  始终保留。`TicksLived` 只在猫科实体累计并饱和，避免扩大所有生物的
+  计时状态。
+- 实体跟踪存活索引改为低 ID 直接索引 + 高 ID map 回退；`tickMobs` 的玩家
+  距离选择先用平方距离，避免每只生物对每个玩家重复开方。
+  多人基准改用静止盔甲架，消除玩家死亡与移动广播造成的口径漂移。
+- 修复“实体发布后解锁再构造生成包”的并发读：生物、载具、展示框、画、
+  水晶、尖牙、潜影贝弹射物、闪电、药水/发射器投射物的 Add/Metadata 在
+  发布前构造；掉落方块物理字段更新收回 `entityMu`，广播/掉落/Remove
+  延后到解锁后。
+- 新增 `TestProjectileSpawnAndTickConcurrent` 与
+  `TestFallingBlockSpawnAndTickConcurrent` 并发回归；本机 `-count=10` 通过，
+  完整 `-race` 仍由 CI 执行。
+- 新增显示实体运行时 `text_display`/`item_display`/`block_display`：
+  官方元数据索引 8–27（`tools/vgoracle/DisplayEntityData.java` 反射导出）、
+  变换/插值/文本/物品/方块状态、`/summon`、`@e`、`/data`、`/kill`、
+  实体跟踪和 entities.json 持久化。修复空闲释放未清空画/展示框/载具/
+  落方块表导致重载重复的问题。
+- `interaction` 已按官方 1.21.11 `Interaction` 类实现：宽度/高度/响应
+  元数据索引 8/9/10、攻击/交互的玩家 UUID 与 worldAge 记录、
+  `/data` 路径、`/kill`、`@e`、实体跟踪和 entities.json 持久化；
+  回归测试见 `TestInteraction*`。
+- `/data` 选择器定位字段在 `entityMu` 内冻结；真正读取实体数据时再次
+  进入 `entityMu`，命令线程不再在锁外读取已发布生物/掉落物/箭矢等可变
+  指针，且无需为每个候选实体预先生成 SNBT；覆盖
+  `TestCommandEntityDataReadsCurrentMobState`。
+- 旧 Display JSON 缺少 `display_configured` 时按字段实际存在性恢复，
+  避免把显式零值误判为缺省；覆盖
+  `TestLegacyDisplayPersistencePreservesDefaultsAndExplicitZeros`。
+- 玩家实体交互距离改为官方 `entity_interaction_range` 基础值 3.0；
+  创造模式按官方 `creative_mode_entity_range` 修正增加 2.0。回归测试见
+  `TestPlayerEntityInteractionRangeMatchesVanillaAttribute`。
+- 生物/载具右键交互（上鞍、骑乘、载具容器、驯服宠物切换）统一复用同一
+  实体交互距离，不再使用硬编码的 4/6 格；测试
+  `TestMobInteractionUsesEntityInteractionRange`。
+- 生物 `PersistenceRequired` 已可通过 `/data`/`/summon NBT` 设置并随
+  entities.json 持久化；反弃用逻辑会保留显式持久化的生物。
+- `NoAI` 已支持 `/data`/`/summon NBT`，停止寻路、游荡和主动攻击，同时
+  保留生命/环境结算；与 `PersistenceRequired` 一起持久化。
+- `Invulnerable` 已支持 `/data`/`/summon NBT` 与持久化，普通近战/环境
+  伤害被忽略，`/kill` 仍可移除；回归测试
+  `TestInvulnerableMobIgnoresAttackButKillCommandWorks`。
+- `Glowing` 已支持 `/data`/NBT 与实体共享 flags 同步；与 `NoAI`、
+  `Invulnerable`、`PersistenceRequired` 一起持久化。
+- 修复无玩家空闲全量卸载的帧缓存残留：`unloadAllChunks` 统一清空 LRU
+  `entries/order`，不依赖本次 `UnloadAllExcept` 返回的位置；回归测试
+  `TestIdleServerReleasesChunks`。
+- 修正 1.21.11 实体元数据序列化器类型：Pose 使用 POSE=20、
+  HangingEntity 朝向使用 DIRECTION=12、Painting variant 使用
+  registry-holder=30；回归测试
+  `TestEncodeEntityMetadataPose` 与
+  `TestEncodeEntityMetadataDirectionAndPaintingVariant`。
+- Windows i5-10210U、Go 1.27.4、同一 workload、`-benchtime=3s -count=3`
+  中位数约 **493 → 310 µs/op（−37%）**，分配约 12 → 10 allocs/op；
+  低 ID 索引首次启用增加约 1.5 MiB 常驻内存。详见 PERFORMANCE 3.73。
+- 验证：`go build ./...`、`go vet ./...`、本轮文件 gofmt、文档链接检查、
+  生物/生成/维度/实体跟踪定向测试、协议 20s fuzz 均通过。按要求未运行全量
+  测试；真实客户端与 `-race` 仍由 CI/外部验证。
 
 ### 1.17 /tellraw 富文本命令（2026-12-08）
 
@@ -207,9 +619,12 @@
   `color`、格式布尔、`extra`/`with` 的常用文本组件；使用网络 NBT 组件下发
   System Chat。
 - 测试：`TestTellrawComponentEncoding`、`TestTellrawRejectsUnsupportedField`、
-  `TestTellrawCommand`。
-- 已知限制：clickEvent/hoverEvent/font 等复杂组件会被明确拒绝；
-  `/execute run tellraw` 仍受通用命令引号词法影响，需后续保留原始 JSON 参数。
+  `TestTellrawCommand`、`TestTellrawClickAndHoverEvents`。
+- `font`、`click_event`（open_url/open_file/run_command/suggest_command/
+  change_page/copy_to_clipboard/show_dialog/custom）与 `hover_event`
+  （show_text/show_item/show_entity）已支持；custom 的 payload 支持
+  字符串/布尔/数字/对象/列表的通用 NBT 转换。
+  `/execute run tellraw` 的原始 JSON 参数已在 2026-12-08 修复（见 §1.18）。
 
 ### 1.16 含水方块流向参与（2026-12-08）
 
@@ -255,7 +670,8 @@
   `TestFishingCategoryWeights`、`TestFishingOpenWaterVolume`。
 - 未验证/已知限制：真实客户端抛竿/收杆视觉与音效、钩住生物/玩家的完整
   物理/客户端验证、雨量等待修正、原版逐项战利品附魔/损坏状态、鱼群靠近
-  粒子；宝藏使用 5×5×4 全水近似 open_water，未区分流动水与碰撞形状。
+  粒子；宝藏的 open_water 已改为 5×5×4 水源且要求空碰撞形状，流动水和
+  waterlogged 固体不再计入，真实客户端视觉仍待验证。
 
 ### 1.10 本批交付（2026-12-05）
 
@@ -478,7 +894,17 @@
   已按 `FoodData.tick` 接入。
   `/gamerule`（等级 2，含补全）支持 `doWeatherCycle`、`doDaylightCycle`、
   `keepInventory`、`mobGriefing`、`fire_spread_radius_around_player`、
-  `naturalRegeneration`、`doMobSpawning`，并持久化到 `world/level.json`。
+  `naturalRegeneration`、`doMobSpawning`、`showDeathMessages`、`doTileDrops`、
+  `doMobLoot`、`doInsomnia`、`doEntityDrops`，并持久化到
+  `world/level.json`；
+  `showDeathMessages=false` 只抑制聊天广播，死者仍收到 Player Combat Kill
+  死亡界面（`TestShowDeathMessagesSuppressesChat`）；`doTileDrops=false` 抑制
+  方块掉落（`TestDoTileDropsSuppressesBlockDrops`/`TestDoTileDropsSuppressesCommandDestroy`）；
+  `doMobLoot=false` 抑制
+  生物死亡掉落（`TestDoMobLootSuppressesMobDrops`；XP 与装备掉落暂不在该规则内，
+  未与原版逐项对拍）；`doInsomnia=false` 禁止
+  幻翼生成（`TestDoInsomniaPreventsPhantomSpawns`）；`doEntityDrops=false`
+  抑制展示框/画/载具掉落。
 
 - [~] 状态效果（效果 ID 来自官方 `minecraft:mob_effect` 静态注册表，
   持续时间/等级来自 `Potions` 构造）：已实现 Update/Remove Mob Effect 包、
@@ -1246,7 +1672,7 @@
     `unstickPlayerPosition`：先向上推、再逐圈找空位）；新增
     `TestUnstickPlayerPosition`、`TestJoinPositionIsMovable`、
     `TestSpawnColumnAvoidsCollisionShapes`；
-  - `TestPrefetchAfterClose` 偶发失败（CI 红）：`World.Chunk` 的缓存命中快速路径
+  - `TestCloseWaitsForInFlightPrefetch` 偶发失败（CI 红）：`World.Chunk` 的缓存命中快速路径
     未读取 `closed`，预取 worker 在 Close 前发布的区块会在 Close 后被当作成功返回；
     改为在同一次 RLock 内读取 `closed`。
 
@@ -1274,8 +1700,9 @@
     水域生成（独立配额，避免占满总上限），水体内三维游动；
   - **日光**：僵尸/骷髅在白天、主世界、头顶可见天空、不在水/雨中时持续着火 8 秒
     （原版 `Mob.isSunBurnTick`），天亮后不再“怪物不在乎天亮”；
-  - 新增测试：`TestTreeCanopyCrossesChunkBorder`、`TestUndergroundIsMostlySolid`、
-    `TestRiverBanksAreSmooth`、`TestRecipeBookPlaceCraft`（更新为原版语义）、
+  - 新增测试（历史名称，部分在后续重构中删除）：`TestTreeCanopyCrossesChunkBorder`、
+    `TestUndergroundIsMostlySolid`、`TestRiverBanksAreSmooth`、
+    `TestRecipeBookPlaceCraft`（更新为原版语义）、
     `TestRecipeBookGhostRecipeWhenInsufficient`、`TestCactusDamagesPlayerAndMob`、
     `TestPassiveMobPanicsWhenHurt`、`TestSpectatorMovesThroughBlocks`、
     `TestStuckPlayerIsPushedOut`、`TestSunlightBurnsUndead`、
@@ -1538,18 +1965,26 @@
 
 - **可玩性基线**：登录/配置阶段、区块流送、核心世界与容器、命令、天气、
   战斗、农业、状态效果、床重生、主要生物、服务端地图与配方书均已可用。
-- **世界生成基线**（官方 1.21.11 无界面服务端，种子 4321）：
+- **生产结构放置（2026-12-10 修复）**：`structuresEnabled` 此前默认 false，
+  服务器从未放置结构、`<WorldDir>/structure_starts` 从未创建；现默认 true，
+  新生区块会放置结构与 Beardifier，已有区块不会回溯。单次观测区块 (0,0)
+  种子 4321 生成 1.78s → 2.51s（非 benchmark，见 PERFORMANCE §3.76）。
+- **世界生成基线**（官方 1.21.11 无界面服务端，种子 4321；以下除注明外
+  均为历史记录，最新复跑与证据见 §1.18 和 §2.2.1）：
   - 纯地形 64 区块：**0 / 6,291,456**
   - cave-only / cave+extra 64 区块：**0 / 6,291,456**
   - 远区内部区块基础地形：**0**；forceload 边界仍合计 **1,239 / 1,572,864**
   - 主世界密度探针 8×8：**0 / 6,291,456**；下界基础地形 8×8：
     **0 / 2,097,152**；末地基础地形 8×8：**0 / 2,097,152**
   - 末地完整地物+结构 8×8：**0 / 2,097,152**；下界完整 8×8：
-    **426,635 / 2,097,152**；主世界完整 8×8：**25,935 / 6,291,456**
-  - 森林 4×4 完整地物树方块：**4,399 / 1,572,864**（历史参考，未在本批复跑）
-  - 村庄结构 16 区块：**12,671 / 1,572,864**（历史参考；bell 为位置偏移）
-  - 主世界基础地形（含水层开启）8×8：**5,195 / 6,291,456**，差异为
-    air/water/deepslate 的含水层格点选择，不是密度符号
+    **399,359 / 2,097,152**；主世界完整 8×8：**26,369 / 6,291,456**
+    （2026-12-07 记录；2026-12-08 语义修正后未复跑）
+  - 森林 4×4 完整地物树方块：**7,686 / 1,572,864**（2026-12-09 fancy oak
+    随机流修正后；2026-12-08 为 8,067，历史 7,315/8,216/8,349）
+  - 村庄结构 16 区块：**1,735 / 1,572,864**（2026-12-09 模板空气修复后；
+    历史 9,854/3,221；bell 已对齐官方位置）
+  - 主世界“基础地形 5,195”是含 `-ore-veins=true` 的旧记录，差异来自矿脉
+    而非含水层；按 `-ore-veins=false` 复跑为 **0**（见 `WORLDGEN_AUDIT` 10）。
 - **移动物理**：船/矿车/猪基础骑乘、箱子船库存、船桨动画、矿车基础轨道、
   鞘翅滑翔启动、传送确认跟踪、铁轨自动连接已接入；仍缺完整轨迹与其他坐骑。
 - **最近 Windows 全量测试（2026-12-07）**：`go test ./... -count=1` 通过
@@ -1563,23 +1998,30 @@
 - **明确阻塞**：不允许启动游戏 UI 客户端，因此真实客户端渲染、操作手感与
   长时在线只能通过协议级/服务器级准备和外部人工验证推进。
 - **性能基线**：单玩家 loopback 峰值 RSS 约 341 MB；完整区块生成全局串行，
-  顺序生成约 394 ms/区块。真实客户端流送与资源回归仍未验证。
+  顺序生成约 394 ms/区块。2026-12-09 多人实体跟踪基准中位数
+  **493 → 310 µs/op（−37%）**，详见 PERFORMANCE 3.73。真实客户端流送与
+  资源回归仍未验证。
 
 #### 审计来源与基线
+
+> 下表 10 个 `*_AUDIT.md` 已在 `030efee` 中删除；表内结论只保留为历史
+> 基线，不再作为当前证据。当前世界生成证据以 `WORLDGEN_AUDIT.md`、
+> `worldgen-features-notes.md` 和 §2.2.1 为准；生物/方块结论以
+> §2.2.2/2.2.3 与对应测试为准。
 
 | 审计 | 基线 | 覆盖范围 | 关键结论 |
 | --- | --- | --- | --- |
 | `BIOME_AUDIT.md` | `bc8ba38` | 65 个群系（主世界 55 / 下界 5 / 末地 5） | 参数/地物运行时已覆盖，逐群系/逐方块未完成，全部 `[~]` |
 | `BLOCK_AUDIT.md` | `3b743d8` | 1,166 个方块注册项 | 注册/state/碰撞/基础光照已覆盖；特殊行为按类别部分完成，不能称全部完成 |
 | `DIMENSION_AUDIT.md` | `04b36d1` | 主世界/下界/末地 | 三个维度均 `[~]`；真实客户端/2 小时/100 次重连未验证 |
-| `FEATURE_AUDIT.md` | `3404eb2` | 204 个被群系引用的 placed_feature | `[x]` 172、`[~]` 32、`[ ]` 0；运行时覆盖不等于逐方块对齐 |
+| `FEATURE_AUDIT.md` | `3404eb2` | 204 个被群系引用的 placed_feature | 运行时覆盖 `[x]` 172、`[~]` 32、`[ ]` 0；2026-12-10 严格审计（要求单地物/逐方块参考）为 executed 22 / approximate 48 / unverified 134 |
 | `FILE_AUDIT.md` | `615c0dc` | 502 个 Go 文件 | 42 个文件仍含 TODO/未实现/暂不支持标记 |
 | `FRIENDLY_MOBS_AUDIT.md` | `04b36d1` | 被动/友好/可交互生物 | 基础类型、掉落、部分繁殖/骑乘/剪毛/挤奶完成；完整交互未完成 |
 | `HOSTILE_MOBS_AUDIT.md` | `e180309` | 敌对/危险生物 | 基础类型已补齐；完整目标选择/寻路/特殊 AI 未完成，0 个达到完整逐项验证 |
 | `NEUTRAL_MOBS_AUDIT.md` | `e180309` | 中立生物 | 基础触发已覆盖；完整原版中立 AI 未完成 |
 | `NON_MOB_ENTITIES_AUDIT.md` | `3b743d8` | 投射物/载具/显示实体等 | 主要投射物/载具路径已有；多种实体仍缺失，未完成 |
 | `STRUCTURE_AUDIT.md` | `81d4ef6` | 34 个官方结构 | 34/34 有生成路径；`[x]` 0、`[~]` 34；没有结构通过完整逐方块参考验收 |
-| `WORLDGEN_AUDIT.md` | `2026-12-07` | 地形/雕刻器/地物/结构/参考世界 | 主世界密度、下界/末地基础地形、末地 8×8 完整生成均为 0；下界完整 426,635、主世界完整 25,935、主世界含水层 5,195；森林/村庄/远区边界历史残差仍需复跑 |
+| `WORLDGEN_AUDIT.md` | `2026-12-10` | 地形/雕刻器/地物/结构/参考世界 | 主世界密度、下界/末地基础地形、末地 8×8 完整生成均为 0；下界完整 399,359、主世界完整 26,369、森林 4×4 7,686、村庄 1,735；含水层 5,195 旧记录为矿脉采样差异，`-ore-veins=false` 为 0；远区 forceload 边界仍非 0 |
 
 > 审计基线较旧时，数字必须先按最新代码复跑再引用；本文件保留“历史记录”
 > 与“当前待验证”两种表述，避免把旧数据当成最新结论。
@@ -1635,14 +2077,13 @@ vancmp 参数：
 | cave / cave+extra | 0 / 6,291,456 | 保持 0 |
 | 远区内部基础地形 | 0 | 保持 0 |
 | 远区 forceload 边界 | 1,239 / 1,572,864 | 0 或解释清楚 |
-| 森林 4×4 树方块 | 4,399 / 1,572,864 | 0 |
-| 村庄 16 区块 | 12,671 / 1,572,864 | 0 |
+| 森林 4×4 树方块 | 7,686 / 1,572,864 | 0 |
+| 村庄 16 区块 | 1,735 / 1,572,864 | 0 |
 | Linux 全量/race | `ead950b`：`go test ./...` 通过；`go test -race ./...` 通过（server 1082.7s、vanilla 644.5s） | 后续没有指令不再跑全量 |
 | 三维度压测 | `e728b19`：12 客户端 30s，4,848 ChunkData ≈161.6/s，峰值 RSS 406.7 MiB | >8/s、<500 MiB |
 
-> 注意：`WORLDGEN_AUDIT.md` 的森林参考窗口是 4 区块
-> （**5,394 / 393,216**），与上表 4×4 区块（**4,399 / 1,572,864**）不是
-> 同一组坐标；两者都要保留，不能混用。
+> 注意：上表是 4×4 区块窗口。文档历史中的森林 4 区块窗口
+> （`5,394 / 393,216`）来自已删除的旧参考，当前不再引用，也不与上表混用。
 
 ### 2.1 优先级路线图
 
@@ -1681,13 +2122,28 @@ vancmp 参数：
 
 - [!] 固定测试矩阵：`view_distance=2/6/10/16`，出生、直走、斜走、高速飞行、
       掉线重连、跨维度、死亡重生（需要可运行客户端）
-- [ ] 记录首次进入世界的 7×7 中心区块铺满时间
-- [ ] 记录连续移动时前方区块追平时间与最大空洞数
+- [~] 记录首次进入世界的 7×7 中心区块铺满时间：服务器侧指标已就绪
+      （`ChunkFillSamples/LastNanos/MaxNanos`），可在 `gmcsload`/真实客户端
+      登录后从 `/debug/metrics` 采样；本机尚未记录代表性数值
+- [~] 记录连续移动时前方区块追平时间与最大空洞数：服务器侧指标已就绪
+      （`ChunkStreamHoles*`、`ChunkStreamCatchUp*`），数值记录仍待
 - [ ] 验证区块边界处方块、光照、实体不闪烁、不重复、不丢失
-- [ ] 验证传送/重生/维度切换后旧区块卸载与新中心区块重发
-- [ ] 验证预取队列积压时的降级策略（降低发送速率而不是阻塞 tick）
+- [x] 验证传送/重生/维度切换后旧区块卸载与新中心区块重发（2026-12-10）：
+      同维度 /tp 保留 sentChunks（修复重复 ChunkData 与漏发 Forget），跨维度/
+      重生仍重置；streamChunks 的 generation 校验与入队原子化。测试
+      `TestTeleportChunkResend`/`TestRespawnChunkResend`/
+      `TestDimensionSwitchChunkResend`/`TestChunkStreamStopsAfterGenerationChange`；
+      mi `-race` 通过。真实客户端视觉仍待。
+- [x] 验证预取队列积压时的降级策略（降低发送速率而不是阻塞 tick）（2026-12-10）：
+      `TestPrefetchDegrade*` 与 `TestSessionChunkBacklogDegradesWithoutBlockingTick`；
+      队列满丢弃/回退、tick 前进、rate=1 限速、队列有界并排空。未改生产代码。
 - [x] 验证客户端 Chunk Batch Received 慢时不会无限堆积帧缓存（服务端按回报速率节流 + 有界帧缓存测试）
-- [ ] 把上述观测做成脚本或服务器侧指标，减少对人工截图依赖
+- [x] 把上述观测做成脚本或服务器侧指标，减少对人工截图依赖（2026-12-10）：
+      `MetricsSnapshot` 新增 `ChunkFill*`、`ChunkStreamHoles*`、
+      `ChunkStreamCatchUp*`、`ChunkStreamQueue*`，`/debug/metrics` 输出；
+      测试 `TestChunkStreamWindow*`、`TestChunkStreamMetricsEndToEnd`；
+      说明见 `docs/PERFORMANCE.md` §3.75。仍是服务端发送侧代理指标，
+      不代表客户端渲染/可交互时间。
 
 **验收**：`view_distance=10` 下沿直线移动 512 格无可见空洞；断线重连不出现
 永久空洞；区块队列与内存不持续增长。
@@ -1702,14 +2158,25 @@ vancmp 参数：
 - [~] 自动保存与手动 `/save-all` 并发时的一致性：新增
       `TestSaveAllWorldsConcurrent`（8 个并发保存 + 20 帧 tick）；
       各子系统锁与原子写路径已覆盖，race 检测依赖 Linux CI。
-- [ ] 强杀进程后重启：region sidecar、players.json、entities.json、
-      structures 数据不损坏
-- [ ] 磁盘满/只读/压缩失败时的错误处理与可恢复性
-- [~] 登录/配置阶段超时、半包、恶意压缩比与超大包的上限：协议层已覆盖
-      超长帧、截断帧、声明长度不匹配、压缩炸弹与发送侧超大包
-      （`TestReadPacketRejectsTruncatedFrame`、`...DecompressionBomb`、
-      `TestCompressPacketFrameRejectsOversizedPacket`）；登录/配置 30 秒
-      超时的真实连接测试仍待。
+- [x] 强杀进程后重启：region sidecar、players.json、entities.json、
+      structures 数据不损坏（2026-12-10）：6 类 region journal 崩溃窗口、
+      players/entities 临时文件残留与损坏文件、结构起点 store temp/损坏回退、
+      保存后快照重开端到端；`TestRegionRecovery*`、`TestSaveCrash*`、
+      `TestStructureStartStore*`。修复 `saveEntities` 未 fsync 的原子写缺陷
+      （改用 `writeAtomicFile`）。崩溃现场用文件系统状态模拟，未在 Linux
+      实机做 2 小时 soak。
+- [x] 磁盘满/只读/压缩失败时的错误处理与可恢复性（2026-12-10）：
+      `TestRegionIO*` 覆盖目录不可用、区域文件只读（journal 已落盘 → 恢复可写
+      后重放）、journal 路径被占用、255 扇区超限、zlib 损坏；
+      `TestSaveAllWorlds*`/`TestSavePlayerAndEntityFilesFailure*`/
+      `TestAtomicFileFailure*` 验证 save-all 失败保留内存 dirty、tick 继续、
+      旧文件完整、恢复后可保存。未直接注入 ENOSPC（用超限负载/只读作为等价
+      故障）；Windows 上目录只读用例会 Skip，Linux CI 非 root 会实际执行。
+- [x] 登录/配置阶段超时、半包、恶意压缩比与超大包的上限（2026-12-10）：
+      协议层已覆盖超长帧、截断帧、声明长度不匹配、压缩炸弹与发送侧超大包；
+      新增真实 TCP 用例 `TestLoginTimeoutClosesStalledConnection`（不发/半包）
+      与 `TestConfigurationTimeoutClosesPartialFrame`（配置半包）：连接由读
+      超时关闭、goroutine 回落到基线 +8；生产超时默认仍 30s。
 - [~] 观察 30s/2m/5m/15m 空闲释放阶段是否真正释放内存与句柄：阶段 1 的
       区块/运行时缓存释放与 RSS 回落已用 8 客户端 loopback 观测（约
       252 MiB → 109 MiB）；阶段 2–4 仍以定向测试（`TestIdleReleaseStages`）
@@ -1747,8 +2214,10 @@ vancmp 参数：
 
 ##### P1-1 阶段 5 地物与树木逐方块收敛
 
-当前参考：森林 4×4 树方块 **4,399 / 1,572,864**；`WORLDGEN_AUDIT`
-的另一组 4 区块窗口为 **5,394 / 393,216**。两组坐标/窗口不同，不能混用。
+当前参考：森林 4×4 树方块 **7,686 / 1,572,864**（2026-12-09 fancy oak
+官方树形/树冠修正后；旧近似 7,677，12-08 快照 8,067，`HEAD^` 7,315）。
+历史 4,399/5,394 来自旧参考或
+旧语义，当前不再引用。
 禁止把 `trees_*` 标记为完成，直到同一参考稳定为 0。
 
 - [x] 固定参考世界生成脚本与 `vancmp` 命令：`scripts/gen-reference-world.sh`
@@ -1768,11 +2237,11 @@ vancmp 参数：
       注意：`-feature-filter` 会跳过湖/花等地物，树对比应执行完整群系地物后
       只用 `-only-block` 统计原木（详见 WORLDGEN_AUDIT 10.1）；移除全部树
       装饰器后 (7,36) 原木仍有 32 个差异，说明不是单一装饰器问题。
-- [~] fancy oak 大树冠几何：已修正 FancyFoliagePlacer 对角角点的 Mth.floor
-      规则，并按 1.21.11 `FancyTrunkPlacer` 反编译修正首个树冠挂点为
-      `pos.above(trunkHeight-5)`（此前误用树干顶端）。修复在参考世界复跑后
-      尚未降低总残差，剩余主要是跨区块 feature 合并顺序与树木成功位置；
-      不宣称 fancy oak 已对齐。
+- [x] fancy oak 大树冠几何：已按 1.21.11 `FancyTrunkPlacer` 实现
+      `height+2` 主干、0.618 树枝基准、候选线段、随机流与挂点裁剪；并按
+      `FancyFoliagePlacer` 的绝对半格平方规则修正树冠。强制 fancy-oak
+      count=1 为 0 / 98,304（旧近似 96）。完整森林总残差为 7,686
+      （旧近似 7,677），绝对差异仍由 selector/跨区块合并顺序支配。
 - [ ] 复杂树（dark oak、giant、mega jungle、cherry、bending）单树对拍
 - [ ] 树木成功放置位置与随机数消费顺序对拍：已按反编译修正直树干
       foliageHeight/radius 与 fancy offset 顺序（残差未变，providers 为常量）；
@@ -1791,7 +2260,10 @@ vancmp 参数：
 - [ ] geode、iceberg、dripstone、sculk patch、root system、monster room、
       end spike 建立单地物参考
 - [ ] `OCEAN_FLOOR_WG` 高度门槛导致的矿石/团块残差单独定位
-- [ ] 审计 204 个 placed_feature：区分“已执行”“近似”“未验证”
+- [x] 审计 204 个 placed_feature：区分“已执行”“近似”“未验证”（2026-12-10）：
+      `TestFeatureCoverageAudit` 机器校验 executed 22 / approximate 48 /
+      unverified 134；数据共 258 个地物，54 个未被群系引用；严格口径与旧
+      “有运行时” `[x]172` 分开记录。
 - [x] 为每个地物家族增加 golden/参考测试：`TestFeatureFamilyGolden` 按
       configured_feature type 为每个运行时家族选代表地物，固定地形/种子/
       位置记录写入摘要（`internal/world/vanilla/testdata/feature_family_golden.txt`）；
@@ -1802,12 +2274,16 @@ vancmp 参数：
 
 ##### P1-2 结构、jigsaw 与地形适配
 
-当前参考：村庄 16 区块 **10,044 / 1,572,864**（2026-12-06，4×4 参考区域）。
+当前参考：村庄 16 区块 **1,735 / 1,572,864**（2026-12-06，4×4 参考区域；
+2026-12-09 模板空气修复后）。
 官方 bell `(-2172, 73, 1170)`，修正后 gmcs 也是 `(-2172, 73, 1170)`。
 
 - [x] 修正村庄起点模板选择与旋转：结构随机流按结构集网格单元播种，
       起点 origin 使用区块最小角；参考起点为 `plains_fountain_01` NONE，
       bell 精确对齐。回归测试 `TestVillageStartTemplateAndBellPosition`。
+- [x] 模板空气不再覆盖已有非空气地形；`structure_void` 仍无条件跳过。
+      村庄 16 区块残差从 3,221 降至 1,735 / 1,572,864。
+      回归测试 `TestTemplateAirDoesNotReplaceExistingTerrain`。
 - [~] jigsaw 连接展开顺序、`selection_priority`、池元素权重与失败重试：
       已按原版洗牌算法、目标 jigsaw selection priority、4 个旋转随机顺序
       与 placement priority 队列修正；目标池元素逐个尝试仍为近似。
@@ -1820,8 +2296,14 @@ vancmp 参数：
 - [ ] 对比启用/禁用 Beardifier 的残差，确认每个结构家族都变好
 - [ ] 建立结构家族参考矩阵：村庄、矿洞、要塞、海底神殿、林地府邸、
       远古城市、试炼密室、堡垒遗迹、下界要塞、末地城、折跃门
-- [ ] 验证 processor、模板方块实体、战利品表、刷怪笼与告示牌
-- [ ] 验证结构起点持久化与重启后不重复/不丢失
+- [x] 验证 processor、模板方块实体、战利品表、刷怪笼与告示牌（2026-12-10）：
+      `TestStructureContentCoverage*` 覆盖全部 processor_type、1202 个模板方块
+      实体、刷怪笼/告示牌往返、34 张战利品表；修复 NBT 文本组件告示牌被清空。
+      未支持字段作为已知缺口列出。
+- [x] 验证结构起点持久化与重启后不重复/不丢失（2026-12-10）：
+      `TestStructureStartRestart*` 与 `TestWorldStructureStartCacheSurvivesRestart`；
+      修复 `structuresEnabled` 默认 false 的生产缺口（服务器此前不放置结构），
+      store 改为不可变以消除并发读写；`-race` 通过。
 - [x] `/locate structure`：已支持 `random_spread` 与 `concentric_rings`
       （要塞）结构，按维度选择 noise setting；无 `structure` 注册表条目的
       近似结构在命令中只做有限范围搜索。
@@ -1890,9 +2372,15 @@ vancmp 参数：
 
 - [~] 78 种生物基础类型、简化追击/游荡、部分特殊 AI
 - [~] 生成循环对齐：区块选点、群系/光照/高度已有基础；主世界地表/洞穴
-      敌对池与被动池已拆分，类别上限、模拟距离、结构生成与 despawn 仍待。
+      敌对池与被动池已拆分；官方 `MobCategory`、和平难度清理、距离/随机
+      despawn 已接入。per-chunk 密度、类别独立计时与结构专属刷怪仍待。
 - [~] 敌对/被动/水生/下界/末地生成配额与结构生成：主世界主要群系与五个
-      下界群系的基础池已拆分；类别上限/结构专属/模拟距离仍待。
+      下界群系的基础池已拆分；类别映射与模拟距离已接入，结构专属刷怪与
+      per-category 计时仍待。
+- [x] 官方 `MobCategory` 与反弃用规则：`vanillaMobCategories`、
+      命名/驯服/牵引/载客持久化、128/64 格距离、32 格 no-despawn 区和
+      1/800 随机消失；测试 `TestVanillaMobCategoriesMatch12111`、
+      `TestMobRemoveWhenFarAwayPolicy`、`TestMobDespawnDistanceAndPersistence`。
 - [~] 寻路：地表对角切角 A*、水体/飞行 3D A*、村民木门、路径失败回退
       已接入；地面洞穴三维与完整门前路径覆盖仍待。
 - [~] 特殊 AI 矩阵：监守者、旋风人、唤魔者/恼鬼、劫掠兽、猪灵/疣猪兽、
@@ -1907,8 +2395,13 @@ vancmp 参数：
 - [x] 生物装备槽：马铠、狼铠、羊驼/商队羊驼地毯、猪鞍、快乐恶魂挽具
       （`TestMobBodyEquipmentSlot`/`TestWolfArmorBodySlot`/
       `TestLlamaCarpetBodySlot`）。
-- [ ] 繁殖/成长/求偶/幼年变体完整目标选择
-- [ ] 坐骑/乘客/载具与 AI 的互斥和清理路径
+- [~] 繁殖/成长/求偶/幼年变体目标选择：成年同类求偶、600 tick 求偶、
+      6000 tick 冷却、幼年成长/喂食加速与 8 格同类成年跟随已接入
+      （`TestBreedTwoCowsSpawnsBaby`、`TestFeedBabyCowSpeedsGrowth`、
+      `TestBabyFollowsParent`）；更完整的原版目标优先级和变体筛选仍待。
+- [~] 坐骑/乘客/载具与 AI 的互斥和清理路径：死亡坐骑会在下一 Tick
+      解除乘客、清零 `mountedVehicle` 并同步一次 Set Passengers；
+      测试 `TestPigDeathDismountsRider`。更多载具组合与断线竞态仍待审计。
 
 **验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
 用命令/日志统计；药箭对生物生效。
@@ -1917,7 +2410,11 @@ vancmp 参数：
 
 - [~] 含水方块状态：waterlogged 状态查询/环境判定/桶取放与基础切换、
       桶填充/取出已接入；流体扩散与含水方块联动仍待。
-- [ ] 流体高度/水位/流动衰减完整化
+- [~] 流体高度/水位/流动衰减完整化（2026-12-10 已补大部分）：含水方块按常量
+      水源参与相邻源计数/水位/下落与流向；共享面遮挡改用碰撞形状近似
+      `canPassThroughWall`；`fluidSurfaceHeight` 含水方块为 8/9（上方流体 1.0），
+      找坡不再穿过源。测试 `TestFluid*`/`TestWaterlogged*` 9 个通过。仍缺：
+      流体碰撞顶面/客户端视觉、完整流动衰减矩阵、下雨/细雪等外部更新。
 - [x] 活塞移动动画与 MOVING_PISTON 实体、收回推动实体：`piston_animation.go`
       写入 moving_piston 状态、下发移动方块实体（`progress` 2 tick 动画）并在
       动画期间推动实体；测试 `TestPistonAnimationUsesMovingPiston` 与既有活塞套件。
@@ -1942,10 +2439,15 @@ vancmp 参数：
       蜜蜂授粉/作物交互、骨粉/双格瓶子草已接入；完整农业统计与真实客户端
       随机刻验证仍待。
 - [~] 天气/炼药锅/细雪/粉雪锅/积雪：雨水/雪水炼药锅、粉雪炼药锅、
-      细雪覆盖与天气同步已有实现和测试；完整积雪融化/实体冻结与客户端
-      视觉仍待。
-- [~] 容器审计：马铠/狼铠/羊驼地毯 body 槽、讲台/织布机/制图台
-      主路径和边界测试已接入；更多边界组合与真实客户端验证仍待。
+      细雪覆盖与天气同步已有实现和测试；2026-12-10 补积雪融化（方块光 > 11）
+      与生物粉雪冻结（140 tick、每 40 tick 1 点、免疫标签/皮革护甲）；
+      仍缺玩家冻结（需 session 计数 + Entity Data 索引 7）、融化掉落表
+      （当前仍掉 snow 物品而非原版雪球）、`TicksFrozen` 重载持久化、逐格
+      融化（当前只采样列顶）与客户端视觉。
+- [x] 容器审计：马铠/狼铠/羊驼地毯 body 槽、讲台/织布机/制图台
+      主路径和边界测试已接入；2026-12-10 新增 10 个容器边界用例，并修复
+      讲台破坏时方块实体被 flush 重建的真实 bug（`TestContainerEdge*`）。
+      客户端视觉仍未验证。
 
 **验收**：已知限制中每条“未实现”都有对应任务或明确非目标；方块交互不再
 出现服务器与客户端碰撞形状不一致导致的回拉。
@@ -1954,8 +2456,12 @@ vancmp 参数：
 
 - [~] Play/Configuration 剩余数据包接入 `packetoracle` 与
       `internal/protocol/oracle`
-- [ ] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试
-- [ ] 列出所有“已接收但未完整解析”的 serverbound 包
+- [x] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试（2026-12-10）：
+      116 个编码函数已全部登记（oracle 23 / layout 93 / server 0 / none 0），
+      见 `docs/PACKET_ORACLE.md`；本机无客户端 jar，oracle 未运行
+- [x] 列出所有“已接收但未完整解析”的 serverbound 包（2026-12-10）：
+      43 行覆盖表与 partial/ignored 原因见 `docs/SERVERBOUND_COVERAGE.md`；
+      补齐 4 个包 ID 校验、6 个尾部字节校验与 SwingArm hand 校验
 - [x] 区块批处理按客户端回报速率限流（`Chunk Batch Received` → 50ms 窗口预算）
 - [~] 命令 Brigadier 语法（本批已补：引号/反斜杠转义；`@p/@a/@r/@s` 与
       `@e` 的 `distance/limit/sort/type/name` 过滤；`~`/`^` 坐标；`/execute`
@@ -2007,11 +2513,18 @@ vancmp 参数：
 
 ##### P3-2 性能与内存
 
-- [ ] 区块生成 region worker 与邻域缓存，减少重复 3×3 生成
+- [~] 区块生成 region worker 与邻域缓存，减少重复 3×3 生成（2026-12-10 已完成
+      邻域复用阶段）：plain 基础地形快照可复用，中心区块经
+      `materializeCachedBase` 展开；8 个邻域地物与缺失 5×5 基础地形进同一
+      region worker 池。测试/背景观测见 §1.23；仍缺完整“区块生成 region
+      worker”与冷路径基准的同机 A/B。
 - [~] 区块编码/压缩/发送零拷贝或缓冲复用：区块编码缓冲池、共享压缩帧缓存、
       入站 zlib 解压器池与单次分配的压缩帧已接入（PERFORMANCE 3.70）；
       区块压缩发送仍是“压缩后复制进帧”，未做到真正零拷贝。
-- [ ] 实体 tick 与 AI 的分区/批处理
+- [~] 实体 tick 与 AI 的分区/批处理（2026-12-10 已完成批处理阶段）：玩家目标
+      按维度分桶、模拟距离缓存、trackedAlive 相邻帧比较跳过无变化清理、
+      地面/水体列批量读取。隔离 benchmark 中位 556→204µs（−63%）；仍缺
+      完整 AI 目标/寻路的分区与并行。
 - [~] 保存 IO 异步化与写合并：每个区域保存的 fsync 从 4 次降到 1 次、
       目录同步从 2 次降到 1 次（依赖已持久化的 sidecar 日志，崩溃恢复到
       日志重放）；保存仍在卸载/关服线程同步执行，未做异步队列与写合并。
@@ -2045,27 +2558,32 @@ vancmp 参数：
 
 - [x] 按最新代码复跑纯地形、cave/cave_extra、远区内部与 forceload 边界：
       纯地形 0、cave 0、cave+cave_extra 0；详见 `docs/WORLDGEN_AUDIT.md`。
-- [ ] 远区 forceload 边界 `1,239 / 1,572,864`：2026-12-07 复跑不变
+- [~] 远区 forceload 边界 `1,239 / 1,572,864`：2026-12-07 复跑不变；
+  2026-12-09 已排除 halo、参考窗口边界和 forceload 前 `/tick freeze` 伪差，
+  仍需定位区块角落地下的 aquifer/surface 边界路径。
       （`-ore-veins=false` 也不变）；差异全部是 official water →
       gmcs stone/air，集中在 4×4 窗口最外圈、内部区块为 0。此前
       `-halo` 诊断也排除了缺少邻区块的生成差异；仍需区分官方生成后
       流体 tick/边界后处理与 gmcs 边界生成差异。
 - [x] vancmp 已加入 `-halo N` 诊断开关（预生成邻区块，丢弃结果），
       用于验证边界残差是否受邻区块生成影响。
-- [ ] 森林 4×4 树方块（datapack 无结构参考 `forestclean3`，区块
-      5..8×35..38）当前 `7,315 / 1,572,864`（radius=1 四角规则后，
-      历史 8,216/8,349）
-      收敛到 0；单地物 `trees_birch_and_oak_leaf_litter` 单区块
-      `355 / 98,304`（2026-12-07 复跑一致）。树干原点/树型仍有差异，需继续定位 selector 分支与
-      feature 执行顺序。尝试收紧 `place_on_ground` 为目标 air/vine 后
-      残差升到 494，已回退，不能按单点谓词修改。
+- [~] 森林 4×4 树方块（datapack 无结构参考 `forestclean3`，区块
+      5..8×35..38）2026-12-09 复跑 `7,686 / 1,572,864`（fancy oak 官方
+      树形/树冠修正后；旧近似 7,677，12-08 快照 8,067，`HEAD^` 7,315；
+      历史 8,216/8,349），未收敛到 0；强制 fancy-oak count=1（7,36）
+      当前 `0 / 98,304`，完整 selector/region 目标仍为 `309 / 98,304`。
+      当前包含官方 `OCEAN_FLOOR`/`place_on_ground` 语义修正；在完整谓词
+      组合下单独回退 OCEAN_FLOOR 树叶/place_on_ground 目标/solidRender
+      地面分别为 8,510 / 7,806 / 7,526，说明残差与剩余树型、selector、
+      合并顺序近似耦合，不能按单一残差数字回退官方谓词。树干原点/树型仍
+      有差异，需继续定位 selector 分支与 feature 执行顺序。
 - [x] 修复 vancmp/区域地物的 `featureAllow`/`featureIndexOffset` 继承：
       `NewSession` 未复制过滤器，导致 `-feature-filter` 只过滤中心区块、
       邻域仍写回未过滤地物；修复后单地物官方参考可复现。
-- [ ] 村庄 16 区块（无地物/雕刻器参考 `villageclean2`）2026-12-07 复跑
-      `9,854 / 1,572,864`（`r.-5.2`，区块 -136..-133 × 73..76，
-      `-features=false -carvers=false -structures=true`），结构材料残差
-      仍待复跑（历史 1,490）；bell 已对齐官方 `(-2172,73,1170)`。
+- [ ] 村庄 16 区块（无地物/雕刻器参考 `villageclean2`）2026-12-09 模板空气
+      修复后复跑 `1,735 / 1,572,864`（2026-12-07 旧记录 9,854；`r.-5.2`，
+      区块 -136..-133 × 73..76，`-features=false -carvers=false -structures=true`），
+      结构材料残差仍待复跑（历史 1,490）；bell 已对齐官方 `(-2172,73,1170)`。
       根因：官方 start 有 174 piece，gmcs 仅 20 个街道，住宅被
       `overlapsAny` 拒绝；需复刻原版 jigsaw 碰撞语义。
 - [x] 地物家族 golden：`TestFeatureFamilyGolden` 覆盖 53 个已接入
@@ -2129,17 +2647,29 @@ vancmp 参数：
       `moving_piston` + 2 tick 计划动画（服务端最终状态不变），通过
       `Block Entity Data` 下发 NBT；收回路径推动实体已接入。
       完整逐 tick 进度与真实客户端视觉仍属待验证项。
+- [x] 活板门放置读取目标位置的最近红石信号；供电时直接选择
+      `open=true, powered=true` 状态，并保留 half/facing。
+      回归测试 `TestPoweredTrapdoorPlacementState`、
+      `TestPlacePoweredTrapdoorOpens`。
+- [x] 生物移动落到耕地时按实际下落距离触发 `FarmBlock.fallOn`，
+      回归测试 `TestMobFallingTramplesFarmland`。
+- [x] `nbt={...}` 目标选择器支持嵌套 compound 的子集匹配；
+      回归测试 `TestCommandNBTNestedFilter`。
 - [x] 绊线/绊线钩电源：线路端点检测、实体进入/离开重算、10 tick 释放与
       绊线钩 15 信号已接入；比较器读取物品展示框 `rotation`（0–7）已精确。
-- [~] 音符盒：右键循环 note 0–24 并按当前 instrument 播放
-      `block.note_block.*`；放置时按上下方方块 instrument 设置音色，红石上电沿
-      播放并同步 powered；计划刻/客户端音效验证仍待。
+- [x] 音符盒：右键循环 note 0–24 并按当前 instrument 播放
+      `block.note_block.*`；放置时按上下方方块 instrument 设置音色；2026-12-10
+      改为供电沿复用红石计划刻队列延迟 1 tick 播放（断电到点不播、重复邻居
+      更新不重复调度）；测试 `TestNoteBlock*`。客户端音效未验证。
 - [~] 流体 `level 1/9` 高度：`FlowingFluid.getHeight` 的“上方同种流体返回 1.0”
       已用于实体水流推动（`fluidSurfaceHeight`，测试
       `TestFluidSurfaceHeightAboveWater`）；含水方块已作为水源参与流向/推动/
       海水判定/相邻源计数/岩浆凝固（`fluidInfoForFlow`，测试
       `TestFluidInfoForFlowWaterlogged`/`TestWaterloggedCountsAsSource`），
       但仍不参与流体 tick/水位重算，完整流动衰减与碰撞顶面仍未完成。
+      `block_waterlogged_generated.go` 用全量 bitset 与 dry/wet 配对表识别
+      10,488 个含水状态；水中放置任意 waterloggable 方块保留
+      waterlogged=true，破坏含水方块恢复水源。
 - [~] 计划刻优先级与同 tick 结算顺序：红石已有火把/二极管优先级与稳定
       排序；流体计划刻新增 `fluidOrder/fluidSeq` 并按调度序号稳定结算
       （`TestFluidTickOrderSequence`）；红石/流体跨类型顺序仍待逐项对拍。
@@ -2201,7 +2731,9 @@ vancmp 参数：
 - [~] 雪球/鸡蛋投掷已接入（消耗、视线轨迹、雪球对烈焰人 3 点伤害、
       鸡蛋 1/8 概率孵化幼年鸡；测试 `TestThrowSnowballConsumesAndSpawnsProjectile`、
       `TestSnowballOnlyDamagesBlaze`、`TestHatchEggSpawnsBabyChickens`）；
-      光灵箭仍沿用普通箭实体外观，末影之眼仍是方位提示而非投掷实体。
+      光灵箭使用 `spectral_arrow` 实体/物品，命中生物/玩家施加 200 tick
+      发光（`TestSpectralArrowAppliesGlowing`），发射器也生成光灵箭
+      （`TestDispenserSpectralArrow`）；末影之眼仍是方位提示而非投掷实体。
 - [~] 潜影贝弹射物（`shulker_bullet.go`）、旋风风弹（箭矢 `WindCharge`
       路径）已接入；末影龙火球基础路径已接入（`dragon_fireball` 投射物、
       环绕期向末地玩家发射、命中走现有爆炸结算），但未实现原版龙息区域云、
@@ -2215,46 +2747,78 @@ vancmp 参数：
       100–599 tick 等待、20–80 tick 靠近与 20–40 tick 咬钩窗口、
       鱼/垃圾/宝藏三类战利品（原版 85/10/5 quality 权重）、经验球、
       鱼竿耐久、鱼饵/海之眷顾等级与钩住掉落物/生物/玩家已接入
-      （`fishing.go`，测试 `TestFishing*`）；尚未实现雨量等待修正、
+      （`fishing.go`，测试 `TestFishing*`）；open_water 已按 1.21.11
+      要求检查 5×5×4 水源与空碰撞形状（流动水和 waterlogged 固体不算）；
+      尚未实现雨量等待修正、
       鱼群靠近粒子、宝藏随机附魔与逐项损坏状态。烟花火箭实体已接入（`fireworks.go`，含飞行寿命与
       爆炸粒子），鞘翅推进/爆炸细节仍待。
 - [~] 尖牙实体 `evoker_fangs` 已接入（5 颗等距尖牙、20 tick 预警、
       6 点伤害、玩家/生物与召唤者跳过、测试 `TestEvokerFangs`/
       `TestEvokerFangsDamageMobs`）；不祥物品生成器
       `ominous_item_spawner` 仍未实现。
-- [ ] 显示/交互实体：`display`/`text_display`/`item_display`/`block_display`/
-      `marker`/`interaction`/`mannequin`。
+- [~] 显示/交互实体：`text_display`/`item_display`/`block_display` 已接入
+      官方 1.21.11 元数据索引、完整变换/插值字段、`/summon`、`@e`、
+      `/data get|merge|remove`、`/kill`、实体跟踪与 entities.json 持久化；
+      测试 `TestDisplayMetadataLayout`、`TestDisplaySummonDataAndPersistence`、
+      `TestDisplayEntitySummonDataGetAndKill`、
+      `TestDisplayEntityTrackingLifecycle`、`TestIdleReleaseClearsAndReloadsDisplays`。
+      `marker` 也已接入生成/跟踪/持久化；`interaction` 已接入生成、
+      宽度/高度/response、攻击/交互记录、`/data`、跟踪与持久化；
+      `mannequin` 已接入官方 hidden_layers/main_hand/pose/immovable/
+      description 元数据与 entities.json 持久化，并支持对应的 `/data` 字段；
+      攻击动作按非 LivingEntity 处理，不进入生命/掉落路径；profile 皮肤
+      name/UUID/properties 列表或 map、`/data` 和 entities.json 持久化已接入
+      （属性最多 16 项并按官方字符串长度上限校验），真实客户端视觉仍待验证。
 - [~] 区域效果云仍不是独立网络实体（服务端效果云）；船/矿车攻击移除已接入
       （`tryAttackVehicle` 会卸下乘客、掉落载具与库存）；完整载具物理仍待。
 
 #### 2.2.5 协议、命令、网络与代码标记
 
-- [ ] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试。
-- [ ] 列出所有“已接收但未完整解析”的 serverbound 包。
-- [x] `/execute if|unless block|entity|score|data` 条件已接入；`data` 支持
+- [x] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试（2026-12-10）：
+      116 个编码函数全部有字节级布局测试或 oracle 覆盖，见
+      `docs/PACKET_ORACLE.md` 的验证级别表；oracle 本轮未运行（本机无 jar）。
+- [x] 列出所有“已接收但未完整解析”的 serverbound 包（2026-12-10）：
+      见 `docs/SERVERBOUND_COVERAGE.md`；ignored/partial 行均写明原因与缺口。
+- [x] `/execute if|unless block|blocks|entity|items|score|data|dimension|loaded|biome`
+      条件已接入；`data` 支持
       `entity <目标> <路径>` 与 `block <x> <y> <z> <路径>`，完整 Brigadier
       参数类型仍待。
 - [~] `/tellraw <目标> <JSON>`：支持常用 text/translate/color/格式布尔/
-      extra/with 文本组件（`tellraw.go`，`TestTellrawCommand`）；clickEvent、
-      hoverEvent、font 等复杂组件与 `/execute run tellraw` 的引号保留仍待。
+      extra/with 文本组件（`tellraw.go`，`TestTellrawCommand`）；`font`、
+      `click_event` 常见 action + custom 与 `hover_event`
+      show_text/show_item/show_entity 已支持；更深层的 NBT 类型仍待。
 - [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation/
       Pos/Rotation 与方块容器 `Items`/`LootTable` 基础路径已接入
       （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；任意 NBT
-      路径与物品组件仍未覆盖。
-- [ ] 命令参数不是完整 Brigadier：引号、目标选择器、部分参数类型、结构定位仍待补；
+      路径与物品组件仍未覆盖；`/data get` 已支持嵌套 Compound 和数组下标
+      （如 `profile.properties[0].value`）；`/summon` 已支持常用复合 NBT
+      （含引号/逗号与显示实体/Mannequin 字段），更完整的任意路径仍待。
+- [~] 命令参数不是完整 Brigadier：引号、目标选择器、部分参数类型、结构定位仍待补；
+      玩家/`@e` 选择器已支持 `tag`（含 `!`）、`team`（含 `!`）与
+      `scores={objective=范围}`、`x/y/z` 与 `dx/dy/dz` 空间过滤
+      （`TestTargetSelectorTeamFilter` / `TestTagCommandAndSelector`）；
+      `name` 按实体自定义名或玩家名匹配并支持 `!`，不再把实体类型名当作
+      未命名实体名称（`TestTargetSelectorNameMatchesCustomName`）；
+       `nbt={字段:值}` 已支持顶层实体数据过滤
+      （`TestTargetSelectorNameMatchesCustomName`）；`nbt={...}` 的嵌套
+      compound 子集匹配已接入并由 `TestCommandNBTNestedFilter` 覆盖。
       记分板 health/food/air/armor/xp/level 与 deathCount/playerKillCount 自动计分已接入，
       totalKillCount 覆盖玩家近战/横扫/箭矢与 PvP 击杀。
 - [x] 权限节点/OP 等级与命令树过滤保持一致（见 4.2 节与 `TestNodePermissions`/`TestOpLevels`）。
 - [ ] 正版聊天会话公钥签名与在线客户端对测；命令参数签名未校验。
 - [x] 版本升级清单：`docs/UPGRADE.md`（协议号、注册表、数据生成器、
       资源包格式、参考世界与存档迁移检查）。
-- [~] `FILE_AUDIT` 旧基线为 42/502 个仍含 TODO/未实现/暂不支持标记的 Go 文件；
-      当前（2026-12-05）全仓为 42/552（其中非测试文件 29 个），仍需逐项判断
-      “真缺口/过期注释/已知近似”。
+- [~] `FILE_AUDIT` 旧基线为 42/502；2026-12-10 在 HEAD `78ff64a` 复跑
+      （`git grep -l -E 'TODO|未实现|暂不支持' HEAD -- '*.go'`）为 **51/701**
+      （其中非测试 44 个）；新增测试文件里的“未实现/暂不支持”字样也会计入，
+      仍需逐项判断“真缺口/过期注释/已知近似”。下表仍是 2026-12-05 的
+      文件级基线，不代表当前全量清单。
 
 ##### 文件级未完成标记（FILE_AUDIT，42 个文件）
 
 > `FILE_AUDIT` 只统计仍含标记的 Go 文件；无标记不代表完成。
+> 下表是 2026-12-05 基线；2026-12-10 复核为 51/701（非测试 44），
+> 新增审计测试中的“未实现”字样属于覆盖表说明，不等于功能缺口。
 
 | 文件 | 标记行 | 当前判断 |
 | --- | ---: | --- |
@@ -2325,14 +2889,23 @@ vancmp 参数：
 
 1. [x] 等 `5288f2f` Linux `-race` 全量转绿；`030efee` 已全量通过一次
    （2026-12-05）。剩余：同一提交连续两次通过。
-2. [ ] 定位村庄 bell 位置偏移：起点模板选择、旋转、jigsaw 连接三选一先证伪。
-3. [ ] 单棵 fancy oak 树冠逐层对拍，降低森林 4×4 残差。
-4. [ ] 实现 `Beardifier.ground_level_delta`，用村庄参考验证残差方向。
+2. [x] 定位村庄 bell 位置偏移：已确认是起点模板位置偏移而非完全缺失；
+   回归测试 `TestVillageStartTemplateAndBellPosition`，官方与 gmcs 均为
+   `(-2172,73,1170)`。
+3. [x] 单棵 fancy oak 树干/树冠逐方块对拍；强制 count=1 已为 0/98,304。
+   完整森林仍需处理 selector 与跨区块 feature 合并顺序。
+4. [x] 实现 `Beardifier.ground_level_delta`，用村庄参考验证残差方向；
+   `bounds` 先并集后外扩 24 格，核函数按官方 `float[]` 舍入；
+   全局/仅道路 +1 实验均变差并已回退，村庄基准仍为
+   `1,735 / 1,572,864`。
 5. [ ] 整理 forceload 边界 1,239 差异，排除参考生成/tick 伪差。
 6. [x] 骑马最小闭环：鞍、乘客、移动、下马、持久化。
    `TestHorseRiding` 与 `entities.json` 装备/乘客路径已覆盖。
-7. [ ] 鞘翅完整滑翔第一阶段：视线方向与俯仰加速。
-8. [ ] 完整 `RailState` 第一阶段：多段直轨/坡道连接传播。
+7. [x] 鞘翅完整滑翔第一阶段：视线方向与俯仰加速（2026-12-10，服务端近似）。
+   `physics_elytra_test.go` 覆盖视线/俯仰/速度上限；客户端仍是位置权威，
+   完整原版轨迹与真实客户端验证仍待。
+8. [x] 完整 `RailState` 第一阶段：多段直轨/坡道连接传播；
+   回归测试 `TestRailStateMultiSegmentPropagation`。
 9. [ ] 真实客户端流送矩阵脚本化，至少覆盖 view_distance 10 直走。
 10. [ ] 2 小时 soak 测试并记录 RSS/goroutine/fd 曲线。
 
@@ -2615,7 +3188,8 @@ vancmp 参数：
       `TEMPERATURE_NOISE` / `FROZEN_TEMPERATURE_NOISE` / `BIOME_INFO_NOISE`；
       实现 `Biome.getHeightAdjustedTemperature` 的 FROZEN 修正与海平面 +17
       高度修正。新增 `TestBiomeSimplexNoiseDeterministic` 与
-      `TestBiomeTemperatureModifierFrozen`。
+      旧 `TestBiomeTemperatureModifierFrozen`；该测试已随重构删除，当前温度
+      修饰由群系参数测试覆盖，仍待补逐群系断言。
     - [~] **区块 (0,0) 之外验证**：官方参考世界远区区块 (100..103,100..103)
       的内部区块基础地形为 0 差异；forceload 边界少数区块仍有约 1,239 个
       方块差异（stone/water→air 等），尚未逐项定位，因此暂不宣称全图 0 残差。
@@ -2793,13 +3367,18 @@ vancmp 参数：
       已加入悬挂根/根柱但未逐方块对拍；折跃门已接入
         ExitPortal 方块实体与 v10 存储持久化；龙死后中心出口传送门/龙蛋/
         折跃门方块已生成，但折跃门外岛结构联动与逐方块对拍仍未完成；
-      - **树木近期对拍与修复（2026-12-04）**：改为官方完整地物参考，实现在
-        当前维度 `possibleBiomes()` 上构建 FeatureSorter、`BiomeFilter`、
-        `OCEAN_FLOOR` 排除树叶/花草、Blob 树冠半径方向、`PlaceOnGroundDecorator`
-        的最低树干包围盒/随机采样、当前树 log 上下文与树冠覆盖其他树叶。
-        森林 4×4 树方块残差 **4,399 / 1,572,864**；此前的 17,674 来自改变
-        feature index 的过滤数据包，已作废。剩余主要差异是 fancy oak 大树冠、
-        部分树木成功位置和 region features 合并顺序。
+      - **树木近期对拍与修复（2026-12-04；2026-12-08 修订）**：改为官方
+        完整地物参考，实现在当前维度 `possibleBiomes()` 上构建
+        FeatureSorter、`BiomeFilter`、`OCEAN_FLOOR` 使用
+        `BlockStateBase.blocksMotion()`（树叶计入；花草/流体不计入，
+        与官方 `euq$a`/`eog$a::d` 一致）、Blob 树冠半径方向、
+        `PlaceOnGroundDecorator` 的最低树干包围盒/随机采样、地面使用官方
+        `isSolidRender()`、当前树 log 上下文与树冠覆盖其他树叶。森林 4×4
+        树方块 2026-12-09 fancy oak 修正后为 **7,686 / 1,572,864**
+        （2026-12-08 为 8,067，`HEAD^` 7,315；历史 4,399/8,216/8,349
+        均为旧参考或旧语义）；此前的 17,674 来自改变 feature index 的
+        过滤数据包，已作废。剩余主要差异是 fancy oak 大树冠、部分树木
+        成功位置和 region features 合并顺序。
       - **已对拍：ore_tuff 单地物**（数据包只保留该地物、carvers 为空、
         ore_veins 关闭）。种子 4321 / 12345 / 987654321，区块 -4..3：
         tuff 残差分别为 136 / 20 / 26，且全部是“官方 tuff / gmcs air”，
@@ -2839,12 +3418,15 @@ vancmp 参数：
       树冠/树木成功位置/region 合并顺序、结构起点模板与 bell 位置、
       Beardifier 密度阶段精确偏移、地下结构覆盖面。carver 多类交互残差
       尚未收敛；真实客户端渲染与数小时级运行验证未做。
-      2026-12-03：Beardifier 的纯计算核心（`beardifier.go`）已按 1.21.11
+      2026-12-09：Beardifier 的纯计算核心（`beardifier.go`）已按 1.21.11
       `eud` 复刻并加入单元测试；已接入 `ChunkSampler`，并在结构片段算出后
-      重新生成基础地形（`structure_beard.go`）。目前 `ground_level_delta`
-      仍按 0、结构片段子盒尚未完整展开；已取得官方村庄参考并逐方块对拍，
-      残差 `12,671 / 1,572,864`，bell 位置与起点模板/连接布局仍未对齐；
-      `adaptStructureTerrain` 仍在无 Beardifier 的路径保留。
+      重新生成基础地形（`structure_beard.go`）。`groundLevelDelta`、rigid
+      piece 和 junction 子盒均参与计算；本次又修正了 bounds 的“先并集后
+      外扩 24 格”语义与核函数 float32 舍入。官方村庄 NBT 的 174 个片段与
+      gmcs 的位置、模板、旋转和地面高度差已对齐，但逐方块残差仍为
+      `1,735 / 1,572,864`，不能标记为完成。模板材料、跨区块 FeaturePool
+      写入和部分街道层仍然是剩余差异；`adaptStructureTerrain` 仍在无
+      Beardifier 的路径保留。
 
 - [x] 实际测试中的悬空 sculk/滴水石/草花已修复：sculk 增加 `canSpreadFrom`
   与支撑检查、滴水石增加洞穴支撑搜索、`simple_block` 增加地表支撑检查、
@@ -3047,14 +3629,14 @@ vancmp 参数：
 | --- | --- |
 | 世界生成 | 基础地形/cave 历史为 0；森林、村庄、远区 forceload 边界仍有残差；128×128 参考未完成；不能标记为全部完成 |
 | 群系 | 65/65 有参数/地物运行时，但全部 `[~]`；逐群系地表/气候/生成表/客户端视觉未完成 |
-| 地物 | 204/204 有运行时（`[x]` 172、`[~]` 32、`[ ]` 0）；32 个近似项未逐方块对齐 |
-| 结构 | 34/34 有生成路径（`[x]` 0、`[~]` 34）；没有结构通过完整逐方块参考验收 |
+| 地物 | 204/204 有运行时（旧口径 `[x]` 172、`[~]` 32、`[ ]` 0）；2026-12-10 严格审计 executed 22 / approximate 48 / unverified 134；32 个近似项未逐方块对齐 |
+| 结构 | 34/34 有生成路径；2026-12-10 起生产默认放置（此前 `structuresEnabled` 默认 false）；仍无逐方块参考验收 |
 | 方块 | 1,166 个注册项/state/碰撞已覆盖；特殊行为按类别部分实现，不能称全部完成 |
 | 生物 | 基础类型覆盖较全；完整原版 AI/目标选择/生成配额/装备槽/客户端验证均未完成；0 个敌对生物达到完整逐项验证 |
 | 非生物实体 | 主要投射物/载具路径已有；钓鱼浮标基础路径已接入；末影龙火球基础路径已接入；显示实体、鱼钩/鱼群细节、龙息云等仍缺失 |
 | 维度 | 主世界/下界/末地全部 `[~]`；没有维度达到完整原版完成标准 |
 | 测试/验证 | 审计基线记录 Linux 全量/`-race`/模拟 12 客户端通过；真实客户端视觉、2 小时稳定性、100 次重连未验证 |
-| 代码标记 | 42/552 个 Go 文件仍含 TODO/未实现/暂不支持标记（非测试 29 个），需逐项甄别 |
+| 代码标记 | 2026-12-10 HEAD `78ff64a` 复核：51/701 个 Go 文件含 TODO/未实现/暂不支持标记（非测试 44）；下表仍是 2026-12-05 基线 |
 
 ### C1 数据、存储与协议
 
@@ -3078,17 +3660,19 @@ vancmp 参数：
 
 - 2026-12-07 复跑：主世界密度探针 8×8 `0 / 6,291,456`；下界基础地形
   8×8 `0 / 2,097,152`；末地基础地形与完整地物+结构 8×8
-  `0 / 2,097,152`。主世界基础地形（含水层开启）仍有
-  `5,195 / 6,291,456`，集中在 air/water/deepslate 的含水层格点。
-- 下界完整地物+结构 8×8 仍为 `426,635 / 2,097,152`（仅结构
-  `69,188`、仅地物 `342,311`、仅雕刻器 `44,393`）；主世界完整 8×8 为
-  `25,935 / 6,291,456`。这些不能标记为完成。
-- 阶段 5 尚未完全对齐（历史参考）：森林 4×4 树方块 **4,399 / 1,572,864**，
-  村庄 16 区块 **12,671 / 1,572,864**，远区 forceload 边界
+  `0 / 2,097,152`。主世界“基础地形 5,195”是含 `-ore-veins=true` 的旧
+  记录，按 `-ore-veins=false` 复跑为 0，差异不是含水层。
+- 下界完整地物+结构 8×8 为 `399,359 / 2,097,152`；主世界完整 8×8 为
+  `26,369 / 6,291,456`（2026-12-07 记录；2026-12-08 语义修正后未复跑）。
+  这些不能标记为完成。
+  阶段 5 尚未完全对齐：森林 4×4 树方块 2026-12-09 复跑
+  **7,686 / 1,572,864**（fancy oak 官方树形/树冠修正后），村庄 16 区块当前
+  **1,735 / 1,572,864**，远区 forceload 边界
   **1,239 / 1,572,864**。这些数字不能标记为完成。
-- `WORLDGEN_AUDIT` 另记森林 4 区块窗口 **5,394 / 393,216**；该参考与 4×4
-  窗口不同，需分别复现。
-- 树木剩余主要来自 fancy oak 大树冠、部分成功位置、跨区块 feature 合并顺序；
+- 文档历史中的森林 4 区块窗口 **5,394 / 393,216** 来自已删除的旧参考，
+  当前不再引用。
+- 树木剩余主要来自 selector 分支、树木成功位置与跨区块 feature 合并顺序；
+  fancy oak 单树已按官方树干/树冠对齐，但不能据此宣称整片森林完成。
   geode/iceberg/dripstone/sculk/root system/monster room 等尚未全部单地物
   对拍。末地黑曜石柱的种子布局/柱顶已按官方修正，但完整 128×128 未复跑。
 - 结构剩余主要来自起点模板/旋转、jigsaw 连接展开、bell 位置偏移、
@@ -3142,12 +3726,13 @@ vancmp 参数：
 
 - 生物寻路仍是地表 4 邻接模型：不处理头顶净空、水中路径、对角移动和门；
   失败时回退直线/随机侧移。
-- 生成循环不是完整原版：按列/洞穴候选近似，未完整实现区块随机选点、
-  类别上限、模拟距离和结构生成；海豚已接入自然生成（权重按海洋近似），
-  守卫者/村民等仍未实现。下界已加入僵尸猪灵/恶魂/烈焰人/岩浆怪/猪灵/
-  疣猪兽/僵尸疣猪兽/猪灵蛮兵/凋灵骷髅与炽足兽；下界要塞新增程序化主桥/
-  房间/刷怪笼/下界疣/战利品箱生成器，下界化石使用官方模板；堡垒遗迹依赖
-  通用 jigsaw，尚未逐结构验证。
+- 生成循环不是完整原版：按列/洞穴候选近似，尚未完整实现 per-chunk 密度、
+  类别独立刷怪计时、结构专属刷怪与真实客户端生成配额验证。官方
+  `MobCategory`、和平难度清理、模拟距离和距离/随机反弃用已接入；海豚、
+  守卫者、村民等仍有生成权重或结构来源近似。下界已加入僵尸猪灵/恶魂/
+  烈焰人/岩浆怪/猪灵/疣猪兽/僵尸疣猪兽/猪灵蛮兵/凋灵骷髅与炽足兽；
+  下界要塞新增程序化主桥/房间/刷怪笼/下界疣/战利品箱生成器，下界化石使用
+  官方模板；堡垒遗迹依赖通用 jigsaw，尚未逐结构验证。
 - 多数特殊 AI 仍是简化版（监守者、旋风人、唤魔者、劫掠兽、猪灵、凋灵、
   末影龙等）；生物效果中的跳跃提升/水下呼吸对 AI 的影响仍不完整。
 - 生物专用装备槽（马铠/狼铠/挽具）已接入；玩家实体同步范围 64/80 格的
@@ -3162,8 +3747,9 @@ vancmp 参数：
   弓未建模客户端拉弓动作与移动减速；盾牌方向只按水平视线判定。
 - 下界/末地传送门为简化实现：下界回程按 16 格搜索、末地出口平台固定、
   框架部分破坏不逐块熄灭。
-- 友好/敌对/中立生物的完整交互/AI 明细见 `2.2.3` 与各 `*_MOBS_AUDIT.md`；
-  非生物实体缺失明细见 `2.2.4` 与 `NON_MOB_ENTITIES_AUDIT.md`。
+- 友好/敌对/中立生物的完整交互/AI 明细见 `2.2.3`；非生物实体缺失明细
+  见 `2.2.4`。原 `*_MOBS_AUDIT.md`/`NON_MOB_ENTITIES_AUDIT.md` 基线已在
+  `030efee` 删除，当前以 TODO 条目和测试为准。
 
 ### C5 环境、农业与性能
 
@@ -3181,3 +3767,17 @@ vancmp 参数：
   合并。i5-10210U 历史约 394 ms/区块；i7-12700F 实测连续相邻区块
   96–97 ms/区块（见 PERFORMANCE 3.67）。真实客户端流送、2 小时以上 soak、
   内存/句柄回落仍待验证。
+
+## 2026-12-09 Village Jigsaw and FeaturePool Progress
+
+- [x] Match all 174 official plains-village Jigsaw pieces.
+- [x] Align Beardifier rigid/junction boxes, union-then-expand bounds, and
+  float32-squared kernels.
+- [x] Execute structure feature_pool_element with the structure random stream.
+- [x] Align RandomPatch, state-provider, and BlockPile random consumption.
+- [~] Village 16 chunks: 1,735 / 1,572,864; not complete.
+- [ ] Align adjusted template material and add cross-chunk FeaturePool region
+  results before expecting zero residual.
+
+- [x] Defer rule processors to world placement and honor location_predicate.
+- [~] Village 16 chunks: 1,735 / 1,572,864; still non-zero.

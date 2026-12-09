@@ -129,22 +129,101 @@ const (
 	mobCategoryCount
 )
 
-// mobCategoryOf 按原版 MobCategory 的近似归类；飞行生物单独限流，
-// 避免恼鬼/蝙蝠占满怪物配额。
+// vanillaMobCategory 对应 1.21.11 MobCategory，顺序与官方枚举一致。
+// 它与 mobStats.passive 不同：passive 只描述当前 AI 是否主动敌对，
+// MobCategory 决定和平难度清理、生成配额与反弃用规则。
+type vanillaMobCategory uint8
+
+const (
+	vanillaMobMonster vanillaMobCategory = iota
+	vanillaMobCreature
+	vanillaMobAmbient
+	vanillaMobAxolotls
+	vanillaMobUndergroundWaterCreature
+	vanillaMobWaterCreature
+	vanillaMobWaterAmbient
+	vanillaMobMisc
+)
+
+// mobVanillaCategories 来自官方 1.21.11 EntityType 注册表。零值保持
+// MONSTER，因此列表只展开非怪物类别。
+var mobVanillaCategories = [mobKindCount]vanillaMobCategory{
+	mobCow:             vanillaMobCreature,
+	mobPig:             vanillaMobCreature,
+	mobSheep:           vanillaMobCreature,
+	mobCod:             vanillaMobWaterAmbient,
+	mobSalmon:          vanillaMobWaterAmbient,
+	mobTropicalFish:    vanillaMobWaterAmbient,
+	mobSquid:           vanillaMobWaterCreature,
+	mobChicken:         vanillaMobCreature,
+	mobRabbit:          vanillaMobCreature,
+	mobIronGolem:       vanillaMobMisc,
+	mobSnowGolem:       vanillaMobMisc,
+	mobBee:             vanillaMobCreature,
+	mobFox:             vanillaMobCreature,
+	mobGoat:            vanillaMobCreature,
+	mobLlama:           vanillaMobCreature,
+	mobDolphin:         vanillaMobWaterCreature,
+	mobPanda:           vanillaMobCreature,
+	mobPolarBear:       vanillaMobCreature,
+	mobWolf:            vanillaMobCreature,
+	mobVillager:        vanillaMobMisc,
+	mobWanderingTrader: vanillaMobCreature,
+	mobCat:             vanillaMobCreature,
+	mobOcelot:          vanillaMobCreature,
+	mobParrot:          vanillaMobCreature,
+	mobBat:             vanillaMobAmbient,
+	mobHorse:           vanillaMobCreature,
+	mobDonkey:          vanillaMobCreature,
+	mobMule:            vanillaMobCreature,
+	mobSkeletonHorse:   vanillaMobCreature,
+	mobCamel:           vanillaMobCreature,
+	mobAllay:           vanillaMobCreature,
+	mobAxolotl:         vanillaMobAxolotls,
+	mobFrog:            vanillaMobCreature,
+	mobTadpole:         vanillaMobCreature,
+	mobTurtle:          vanillaMobCreature,
+	mobPufferfish:      vanillaMobWaterAmbient,
+	mobMooshroom:       vanillaMobCreature,
+	mobSniffer:         vanillaMobCreature,
+	mobArmadillo:       vanillaMobCreature,
+	mobTraderLlama:     vanillaMobCreature,
+	mobArmorStand:      vanillaMobMisc,
+	mobStrider:         vanillaMobCreature,
+	mobGlowSquid:       vanillaMobUndergroundWaterCreature,
+	mobHappyGhast:      vanillaMobCreature,
+	mobCopperGolem:     vanillaMobMisc,
+	mobNautilus:        vanillaMobWaterCreature,
+	mobMannequin:       vanillaMobMisc,
+}
+
+func mobVanillaCategoryOf(kind mobKind) vanillaMobCategory {
+	if kind >= mobKindCount {
+		return vanillaMobMonster
+	}
+	return mobVanillaCategories[kind]
+}
+
+// mobCategoryOf 把官方 MobCategory 映射到当前实现的生成配额桶。
 func mobCategoryOf(kind mobKind) mobCategoryClass {
 	if kind >= mobKindCount {
 		return mobCategoryMonster
 	}
-	stats := mobKinds[kind]
-	switch {
-	case stats.aquatic:
-		return mobCategoryWater
-	case stats.flying:
+	// 飞行生物继续使用独立配额桶，这是 gmcs 的自定义限流策略，
+	// 不改变官方 MobCategory 与和平难度/反弃用判定。
+	if mobKinds[kind].flying {
 		return mobCategoryFlying
-	case stats.passive:
-		return mobCategoryCreature
-	default:
+	}
+	switch mobVanillaCategoryOf(kind) {
+	case vanillaMobMonster:
 		return mobCategoryMonster
+	case vanillaMobWaterAmbient, vanillaMobWaterCreature,
+		vanillaMobUndergroundWaterCreature, vanillaMobAxolotls:
+		return mobCategoryWater
+	case vanillaMobAmbient:
+		return mobCategoryFlying
+	default:
+		return mobCategoryCreature
 	}
 }
 

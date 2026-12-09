@@ -74,7 +74,7 @@ v13 把 section 从旧的 4096 × u16 改为调色板 + 连续位流。真实主
 | `BenchmarkEncodeAddEntity` | protocol | ≈53.7 ns/op | 80 B/op | 1 allocs/op |
 | `BenchmarkWritePacketWithCompression`（60 KB） | protocol | ≈70–75 µs/op | 17–250 B/op | 1 allocs/op |
 | `BenchmarkServerTick`（32 生物） | server | ≈14.2 µs/op | 97 B/op | 1 alloc |
-| `BenchmarkServerTickManyPlayers`（32 生物 + 100 玩家） | server | ≈299 µs/op | ≈5.1 KB/op | 26 allocs |
+| `BenchmarkServerTickManyPlayers`（32 静止盔甲架 + 100 玩家） | server | ≈310 µs/op | ≈1.2 KB/op | 10 allocs |
 | `BenchmarkItemTick`（128 掉落物） | server | ≈27.5 µs/op | 28 B/op | 1 alloc |
 | `BenchmarkItemMergeScan`（256 掉落物） | server | ≈62.3 µs/op | 46 B/op | 1 alloc |
 | `BenchmarkEntityInsideBlocks`（32 包围盒） | server | ≈1.35 µs/op | 0 B/op | 0 allocs/op |
@@ -92,7 +92,10 @@ v13 把 section 从旧的 4096 × u16 改为调色板 + 连续位流。真实主
 | `BenchmarkNoiseRegistryLookup`（缓存命中） | vanilla | ≈10.5 ns/op | 0 B/op | 0 allocs/op |
 | `BenchmarkBlendedNoiseValue`（old_blended_noise，24 个八度） | vanilla | ≈1.15 µs/op | 0 B/op | 0 allocs/op |
 
-注：区块类基准的数据量随地形批次增长（洞穴/矿物/24 群系使单个区块从 ≈9.4 KB
+注：`BenchmarkServerTickManyPlayers` 自 2026-12-09 起使用 32 个静止盔甲架，
+避免旧蜘蛛场景中玩家死亡和移动广播导致长时间口径漂移；历史蜘蛛数据不可直接
+与当前行混作 A/B。区块类基准的数据量随地形批次增长（洞穴/矿物/24 群系
+使单个区块从 ≈9.4 KB
 增至 ≈22.6 KB，编码输出从 ≈66 KB 增至 ≈160 KB），耗时上升主要是内容量而非算法退化；
 实体包与压缩路径与上一批持平。server 包多行为 2026-10-17 复测（见 3.25/3.26）：
 其中 `ItemMergeScan` 的扫描节奏在 3.24 随掉落物物理对齐调整（见 3.24 的
@@ -409,7 +412,7 @@ zlib 使用标准库默认级别，复用 writer/buffer 对象池，优先稳定
    section 等长的中间索引数组（4096 × uint16）；新实现用栈上局部数组（≤256 条目）
    做线性查找，典型调色板 ≤16 种方块时查找开销远低于 map。
 2. **内联紧密位流打包**：新增 `packIndirect` 直接把方块写进 long 数组，省掉中间索引
-   数组；原 `packBits` 保留为测试参考实现，并由 `TestPackIndirectMatchesPackBits`
+   数组；原 `packBits` 保留为测试参考实现，并由 `TestPackBitsRoundTrip`
    验证两者输出逐字节一致。
 3. **包缓冲一次预分配**：`Chunk Data` 包当前按 128 KiB 预分配（区块数据 + 最多
    26 个 section 的天空光/方块光数组），消除 append 增长造成的反复拷贝。
@@ -1193,7 +1196,7 @@ IO 会阻塞所有实体 Tick 与世界查询；缓存命中路径原先也取�
 命中只取读锁；缺失时注册请求（与 `Prefetch` 共用去重表）并在锁外完成
 `LoadChunk`/`GenerateChunk`，经 `publishChunkLoad` 统一发布（与预生成
 worker 共用），并发请求同一区块共享同一结果。行为保留：关闭时解决
-悬挂请求并返回错误（`TestPrefetchAfterClose`）。
+悬挂请求并返回错误（`TestCloseWaitsForInFlightPrefetch`）。
 
 **5. 安全性**
 
@@ -1230,8 +1233,7 @@ worker 共用），并发请求同一区块共享同一结果。行为保留：�
 峰值以上表为准。）
 
 正确性验证：`go test ./...`、`go test -race ./...` 全绿；新增
-`TestChunkConcurrentSingleLoad`（32 goroutine 并发请求同一区块只生成
-一次、同一实例）、`TestChunkMixedPrefetchRace`（Prefetch 与同步请求
+`TestWorldConcurrentChunkAccess`（并发访问/缓存一致性）、`TestCloseWaitsForInFlightPrefetch`（Prefetch 与关闭/同步请求
 并发去重）；本批后重新生成 `cmd/gmcs/default.pgo` 并复测基准。
 尚未验证：真实网络与真实客户端的多玩家负载（loopback 不覆盖网络栈
 差异）；`writeDrainLoop` 仅在测试模式（后台 Tick 禁用）运行，生产
@@ -2084,9 +2086,12 @@ BenchmarkEncodeChunkDataPacket-20        约 0.65 ms/op   # 60+ allocs，含真�
 RSS 峰值约 464 MB（测试机，含初始视距区块与光照数组）
 ```
 
-已知限制：光照属性表不是官方逐状态数据（特殊形状/树叶/水生植物仍需校准）；
-光照数组未持久化，重载时重新计算；Light Update 目前同步执行，超大范围红石/
-爆炸更新尚未与 tick 预算解耦；真实客户端视觉与长时间跨维度跑图仍需验证。
+当时的已知限制：光照属性表不是官方逐状态数据（特殊形状/树叶/水生植物
+仍需校准）；光照数组未持久化，重载时重新计算；Light Update 同步执行。
+其中前两项已在后续批次解决：2026-12-10 前后已用官方 BlockLight/BlockMotion
+快照替换并逐状态对拍，光照 nibble 数组随区块负载 v14 持久化；Light Update
+的超大范围红石/爆炸更新与 tick 预算仍未完全解耦，真实客户端视觉与长时间
+跨维度跑图仍需验证。
 
 ### 3.53 配方、生物、移动与结构处理器补全（2026-11-20）
 
@@ -2651,6 +2656,9 @@ GOMEMLIMIT=400MiB go test ./internal/world -run '^$' \
 直接复用预计算 lattice，避免逐方块再次经过求值器节点分派；结果仍与
 `K` 点采样一致（`TestChunkSamplerMatchesPointwise`）。
 
+> 说明：3.68–3.70 记录位于文件末尾，编号沿用历史；内容属于第 3 节
+> “优化记录（历史）”。后续整理时再统一搬家，当前保留原编号避免链接失效。
+
 ## 3.68 世界生成 legacy/模糊群系修正的基准代价（2026-12-07）
 
 本批为兼容性修正了 legacy 维度随机流、MultiNoise 平方 fitness、SurfaceSystem
@@ -2824,3 +2832,205 @@ goroutine 与进程内存能回落到基线，但未单独统计 fd、实体表�
 正常在目标上累加 50 ms，慢帧后立即开始下一帧追回；落后超过 2 s 时像
 原版 `MinecraftServer` 一样重置到当前时刻，避免连续补帧雪崩。该改动
 不改变单帧内容，只改变调度；空世界/测试仍通过显式 `tick()` 驱动。
+
+## 3.71 2026-12-08 世界生成递归实验回退（历史）
+
+`7a78585` 的 depth-12 前序邻居递归把单个中心区块扩展为 247 个不同区块的
+地物计算（4 个前序邻居逐层递归；feature 缓存 32/96 与基础地形缓存 160
+均小于工作集），单区块 `TestRegionFeatureCacheDeterministic` 超过 10 分钟
+未完成，`TestOreFeaturesGenerated` 等真实区块测试同样超时。已回退
+`feature_region.go` 到 `sync.Once` 路径，并修复并发生成同一区块时中心
+地物丢失的问题（`applyRegionFeatures` 在非 prepared 的 center 结果为空
+时重放 `ensureFeatureResult` 的返回结果）。
+
+同机 Windows、Go 1.27.4、`BenchmarkGenerateChunkSequential`、
+`-benchmem -benchtime=5x -count=1`：
+
+```text
+HEAD^（回退前，3 次中位数）： 387.7 ms/op  60.1 MB/op  219,465 allocs/op
+回退后（3 次中位数）：          385.7 ms/op  60.1 MB/op  219,463 allocs/op
+```
+
+两者使用同一 workload；回退解除病态路径后时间略低，分配基本不变。
+该记录只证明没有性能回退，不把单次 5x 样本当作稳定吞吐承诺。完整测试与
+`-race` 由 Linux CI 覆盖；本机无 CGO。
+
+## 3.72 实体跟踪会员判定位图（2026-12-09）
+
+`trackedIDSet.has` 是 `tickEntityTracking` 的最热路径之一（每实体×每玩家一次）。
+原实现只查 `map[int32]int32`；本轮为 ID < 65536 增加精确位图，
+高 ID 仍回退到 map，切片顺序遍历与删除交换逻辑不变。位图首次 add 时按需
+分配 8 KiB，维度切换/clear 复用同一块内存。
+
+同机 Windows、Go 1.27.4、`BenchmarkServerTickManyPlayers`、
+`-benchmem -benchtime=1s -count=1` 连续 3 次：
+
+```text
+HEAD^（map）：      693.1 / 638.5 / 766.1 µs/op
+                  5.34–6.38 KB/op, 32–36 allocs/op
+仅位图：            574.3 / 604.1 / 505.1 µs/op
+                  5.05–5.16 KB/op, 29 allocs/op
+位图 + 平方范围：   510.8 / 581.2 / 471.4 µs/op
+                  4.57–4.90 KB/op, 27–28 allocs/op
+```
+
+3 次中位数约 **693 → 511 µs/op（约 −26%）**；分配也下降。`inTrackingRange`
+改为调用方预计算 `range*range` 的平方比较，去掉了每次的盒式粗筛与 limit 乘法。
+该结果只代表本机基准，不作为稳定吞吐承诺。额外常驻内存约 8 KiB/玩家
+（首次低 ID add 后分配）；100 名玩家约 800 KiB。
+`TestTrackedIDSetMaintainsIndex` 覆盖低 ID、高 ID 回退与 clear 复用。
+
+## 3.73 实体存活直接索引、平方距离与稳定多人基准（2026-12-09）
+
+本轮先用 CPU profile 确认热点，再修改数据结构。原
+`BenchmarkServerTickManyPlayers` 的 profile 中
+`tickEntityTracking` 约占 58% 样本，`runtime.mapaccess2_fast32` 约占 22%；
+清理阶段会对每个“玩家 × 已跟踪实体”查询一次按维度的存活 map。
+
+改动：
+
+- `tickScratch.trackAlive` 的低 ID 路径改为直接索引；ID < 65536 使用
+  存在位图和紧凑位置槽，高 ID 仍回退按维度 map。切片跨 tick 复用，不产生
+  逐帧分配。位置槽从 1024 项几何扩容，小服务器约 24 KiB；最大
+  65536 项时约 1.5 MiB，另加 8 KiB 存在位图。
+- `tickMobs` 玩家目标选择先使用平方距离，选出最近目标后再开方；避免每只
+  生物对内层每个玩家重复调用 `math.Hypot`。
+- 多人基准从蜘蛛改为静止盔甲架：保留 100 玩家 × 32 实体的跟踪/环境扫描，
+  但避免长时间运行时玩家死亡、生物移动广播和攻击状态改变口径。
+
+同一 workload、同机 A/B（Windows，i5-10210U，Go 1.27.4，未启用 PGO，
+`-benchmem -benchtime=3s -count=3`）：
+
+```text
+修改前：
+  716.5 / 747.4 / 585.9 µs/op
+  4.1–4.7 KB/op，47–49 allocs/op
+
+修改后：
+  344.9 / 309.9 / 277.1 µs/op
+  1.2–1.4 KB/op，10–11 allocs/op
+```
+
+三次中位数约 **493 → 310 µs/op（约 −37%）**，分配约 **12 → 10 allocs/op**。
+修改后的 profile 中 map 哈希已不再进入主要热点；常驻内存代价是每服务器约
+24 KiB 到 1.5 MiB（随最高低实体 ID 扩容）。
+
+按需扩容版本复测（同条件）：
+
+```text
+基线：    481.8 / 460.6 / 419.8 µs/op
+修改后：  309.5 / 292.2 / 272.2 µs/op
+```
+
+中位数约 **461 → 292 µs/op（约 −37%）**。
+
+单玩家静态场景 `BenchmarkEntityTracking`（1 玩家 + 128 掉落物 + 16 生物）
+同机 `-benchtime=2s -count=3` 为 **4.385 / 4.370 / 3.959 µs/op**，
+中位数约 4.37 µs、0 B/op、0 allocs/op，与历史 4.7–4.9 µs 同量级且没有
+分配回退。
+
+该数据只代表本机短时间微基准，不替代真实客户端、长时间 soak 或 CI
+`-race`。对应行为测试为 `TestTrackedAliveIndexLowHighAndReset`、
+现有实体进入/离开范围、重生重发与维度切换测试。
+
+## 3.74 空闲帧缓存清理（2026-12-09）
+
+`unloadAllChunks` 原先只驱逐 `UnloadAllExcept` 本次返回的区块位置；如果有
+区块已由其他卸载路径提前释放，其帧缓存条目仍会留在 LRU 中。空闲服务器
+因此可能在 `ChunkCount()==0` 后继续持有 26 条左右的旧 `Chunk` 指针。
+
+修复后在无玩家阶段统一清空帧缓存 `entries/order`；在途编码仍通过
+`chunkCacheGeneration` 与 `chunkCacheIdle` 拒绝迟到帧。若卸载期间有新玩家
+加入，则保留活跃缓存。该修复不增加热路径工作，回归测试
+`TestIdleServerReleasesChunks` 已验证空闲后缓存为 0。
+
+实体跟踪的 `trackAddOp` 保留 3 个主包槽位，溢出部分只保存指向已构造
+元数据切片的 slice header，不为每个跟踪项复制/分配新包；用于 Mannequin
+的多元数据与 item frame 的 item/direction/rotation 四包，常规实体保持
+主槽位路径。
+`TestMannequinLateTrackingSendsAllMetadata` 与
+`TestFrameTrackingSendsAllMetadata` 覆盖该路径。
+## 3.75 区块流送服务端指标（P0-2，2026-12-09）
+
+区块流送的三个关键现象——首次进入世界 7×7 中心区块铺满时间、连续移动时前方
+区块的追平时间与最大空洞数、预取/流送积压规模——此前只能靠人工截图与客户端
+目视观察。本次把它们做成服务端侧可查询指标：`Server.MetricsSnapshot()` 新增
+字段，`pprof_address` 启用后由既有 `/debug/metrics` 直接以 JSON 返回，无需改动
+协议或发送策略。
+
+新增字段与口径：
+
+- `ChunkFillSamples` / `ChunkFillLastNanos` / `ChunkFillMaxNanos`：进入世界
+  （含重生、维度切换）到“中心窗口铺满”的耗时样本（纳秒）。起点为
+  `resetChunkTracking` 时刻；首次登录不经过 `resetChunkTracking`，退化为首次
+  `syncChunks` 的开始时刻。终点为中心窗口（半径 `min(3, viewDistance)` 的
+  `(2r+1)²` 个区块）全部写入该会话发送队列的时刻。
+- `ChunkStreamHolesLast` / `ChunkStreamHolesMax`：玩家区块中心变化那一刻
+  （`syncChunks` 入口、尚未发送新区块前）中心窗口内尚未发送的区块数及历史最大
+  值。窗口补满后该值不会回写为 0：它衡量“这次跨区块需要同步补发多少区块”，
+  不是当前剩余空洞。
+- `ChunkStreamCatchUpSamples` / `ChunkStreamCatchUpLastNanos` /
+  `ChunkStreamCatchUpMaxNanos`：中心变化 → 新中心窗口补满的耗时样本（纳秒），
+  起点是中心变化的 `syncChunks` 入口。
+- `ChunkStreamQueueLast` / `ChunkStreamQueueMax`：每次中心变化后交给后台流
+  worker 的待发送区块数（该会话 `chunkQueue` 长度）及历史最大值，用于观测
+  预取/流送积压规模（不代表发送速率）。
+
+采集方式：
+
+```bash
+curl -s http://127.0.0.1:6060/debug/metrics
+```
+
+端口取配置中的 `pprof_address`（该监听只绑定回环地址）。每次进入世界或跨区块
+移动后采样一次即可；`ChunkFillSamples` / `ChunkStreamCatchUpSamples` 是跨全部
+玩家累计的样本数，`Last`/`Max` 是最近一次与历史最大值，单位均为纳秒。
+
+实现与开销：窗口空洞只在每次中心变化时统计一次（最多 `(2·min(3, viewDistance)+1)²`
+次 map 查表，视距 ≥3 时为 49 次）；补满检测在每个区块首次标记已发送时做一次
+O(1) 计数递减；样本写入只用 `atomic.Int64` 与 CAS 最大值更新。因此不新增锁，
+也不在每区块热路径上分配内存。会话侧窗口状态（中心、起点、剩余空洞、完成标志）
+由既有 `chunkMu` 保护；`resetChunkTracking`（重生/维度切换）会作废旧窗口，
+旧 generation 的流 worker 仍由既有 `markChunkSentIf` 的 generation 校验挡住，
+不会推进新窗口。
+
+口径边界（重要）：这些是**服务端发送侧代理指标**。终点是“写入会话发送队列”，
+不含网络传输、客户端解码与渲染时间，也不等于客户端实际可交互/画面补全时间。
+真实客户端视觉验证仍然待做，不能据此声称与原版一致，也不要把这些数字当作
+客户端帧时间或“玩家感知延迟”。
+
+测试：`TestChunkStreamWindowHoles`（窗口边界与视距裁剪）、
+`TestChunkStreamWindowFillSample`（进入世界铺满 + 跨区块追平样本）、
+`TestChunkStreamWindowStaleGeneration`（重置/generation 切换不污染新窗口）、
+`TestChunkStreamWindowSessionsIndependent`（多玩家窗口互不推进）、
+`TestChunkStreamMetricsEndToEnd`（真实登录 → 轮询 ≤5s 等到 fill 样本 →
+跨区块移动 → `ChunkStreamHoles*` / `ChunkStreamCatchUp*` 更新）。
+以上均为断言“样本出现且 Max ≥ Last”，不断言精确耗时数值。
+
+已知限制：Windows 上 `time.Now()` 粒度约 50µs，纯内存模拟路径（单测里 25 次
+标记发送）会得到 0 耗时，因此单测用人为提前 5ms 的起点验证“确实从起点计时”；
+真实登录/移动路径的区块生成耗时远大于该粒度。本节不记录未经实测的性能数字。
+
+## 3.76 结构默认开启的生成代价（2026-12-10，单次观测）
+
+`structuresEnabled` 此前默认 false，生产服务器不展开结构；修复后默认开启
+（含 Beardifier）。本机单次、非 benchmark 观测（种子 4321、区块 (0,0)）：
+结构关闭 1.78s → 开启 2.51s（约 +41%）；`newServer`（出生点搜索会生成多个
+区块）10.6s。该数字只用于说明“结构不是零成本”，不能作为稳定基准；
+正式结论需在固定环境用 `BenchmarkGenerateChunk` /
+`BenchmarkVanillaGeneratorChunk` 复跑。结构启用属于原版兼容修复：此前
+生产服务器不放置村庄等结构，`<WorldDir>/structure_starts` 也从未创建。
+
+## 3.77 第三批遗留的 region 复用与 tick 批处理（2026-12-10，短测）
+
+- R2（entity tick 批处理）：在 `78ff64a` 与改动分支上分别跑
+  `BenchmarkServerTickManyPlayers -benchtime=10000x -count=1` 各 3 次
+  （本机 8 核 Windows，Go 1.27.4）。基线中位约 **556µs/op**，改动后约
+  **204µs/op**（约 −63%），allocs/op 均为 10。只是短 benchmark，不是长时间
+  soak，也不代表真实客户端负载。
+- R1（worldgen plain base 复用）：mi 上的背景观测 `BenchmarkGenerateChunkWarm`
+  约 **58ms → 2.7ms**；冷路径与完整同机前后 A/B 尚未完成，不能把该数字
+  当成稳定基线。正确性由 `TestMaterializeCachedBase*`、
+  `TestGenerateChunkWithWarmBaseMatchesCold`、density/feature golden 覆盖。
+- 两项都未在真实客户端/长时间运行下验证；结构默认开启后的冷路径成本仍以
+  §3.76 的单次观测为准，需要正式 benchmark。

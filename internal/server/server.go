@@ -86,6 +86,32 @@ type Server struct {
 	preAuthMu sync.Mutex
 	preAuth   map[string]int
 	players   map[[16]byte]*session
+	// whitelistMu 保护白名单状态；文件为世界目录下的 whitelist.json。
+	whitelistMu        sync.Mutex
+	whitelistSaveMu    sync.Mutex
+	whitelistCommandMu sync.Mutex
+	whitelistEnabled   bool
+	whitelistPlayers   map[string]struct{}
+	// banMu 保护 banned-players.json 的内存名单。
+	banMu           sync.Mutex
+	banSaveMu       sync.Mutex
+	banCommandMu    sync.Mutex
+	bannedPlayers   map[string]string
+	opsMu           sync.Mutex
+	opsSaveMu       sync.Mutex
+	opsCommandMu    sync.Mutex
+	forceLoadMu     sync.Mutex
+	forceLoadSaveMu sync.Mutex
+	forceLoaded     map[world.Dimension]map[world.ChunkPos]struct{}
+	banIPMu         sync.Mutex
+	bannedIPs       map[string]string
+	// customBossMu 保护 /bossbar 创建的自定义 Boss 条；自定义条使用负数
+	// 协议 id，避免与实体（Wither/末影龙）的正数 id 冲突。
+	customBossMu   sync.Mutex
+	customBossBars map[string]*customBossBar
+	customBossSeq  atomic.Int32
+	// bossSyncMu 线性化 tick 与 /bossbar 命令的 Boss 条快照/发送。
+	bossSyncMu sync.Mutex
 	// 命令标签（/tag）、记分板与队伍按实体 UUID / 名称保存，并随 command_state.json 持久化。
 	tagMu             sync.Mutex
 	entityTags        map[[16]byte][]string
@@ -99,6 +125,11 @@ type Server struct {
 	playersSnap atomic.Pointer[[]*session]
 	wg          sync.WaitGroup
 	closing     bool
+	// stopOnce/stopCh 允许 /stop 请求 Serve 优雅关闭。
+	stopOnce sync.Once
+	stopCh   chan struct{}
+	// savesOff 是 /save-off 的运行时开关；显式 /save-all 与关闭仍会保存。
+	savesOff atomic.Bool
 
 	entityIDs         atomic.Int32
 	keepAliveInterval time.Duration
@@ -117,6 +148,10 @@ type Server struct {
 
 	// tickInterval 是实体 Tick 间隔；<= 0 时禁用后台 Tick（测试手动驱动）。
 	tickInterval time.Duration
+	// /tick 运行时控制：冻结、待执行步数、覆盖的 tick 间隔（纳秒）。
+	tickFrozen    atomic.Bool
+	tickSteps     atomic.Int32
+	tickRateNanos atomic.Int64
 
 	// chunkUnloadInterval 是区块内存卸载扫描的周期；<= 0 时禁用后台周期卸载
 	// （测试通过显式调用 unloadFarChunks 驱动，保证断言不被周期卸载干扰）。
@@ -256,6 +291,12 @@ type Server struct {
 	paintingTypeID       int32
 	frames               map[int32]*frameEntity
 	paintings            map[int32]*paintingEntity
+	textDisplayTypeID    int32
+	itemDisplayTypeID    int32
+	blockDisplayTypeID   int32
+	markerTypeID         int32
+	interactionTypeID    int32
+	displays             map[int32]*displayEntity
 	fallingBlocks        map[int32]*fallingBlock
 	fallingTypeID        int32
 	fireworkRocketTypeID int32
@@ -400,6 +441,18 @@ type Server struct {
 	cookKinds          map[int32]registry.CookingKind
 	furnaceScanCounter int
 
+	// 营火系统：campfires 是已注册的营火运行时状态（按维度 + 方块坐标索引），
+	// 受 campfireMu 保护（见 campfire.go）。
+	campfireMu          sync.Mutex
+	campfires           map[containerKey]*campfireState
+	campfireScanCounter int
+
+	// 信标系统：beacons 是已激活信标的位置（按维度 + 方块坐标索引），受
+	// beaconMu 保护（见 blocks.go 的信标实现）。激活状态只存内存：重启后
+	// 需要重新放入支付物品（world.BlockEntity 没有原版的效数字段）。
+	beaconMu sync.Mutex
+	beacons  map[containerKey]struct{}
+
 	// 酿造台系统：brewings 是已注册的酿造台运行时状态（按维度 + 方块坐标索引），
 	// 受 brewingMu 保护。
 	brewingMu          sync.Mutex
@@ -418,6 +471,12 @@ type Server struct {
 
 	// chunkPackets 是跨玩家共享的区块数据包缓存（见 chunkPacket）。
 	chunkPackets chunkPacketCache
+	// chunkCacheGeneration 在空闲全量卸载时递增，丢弃此前开始编码、
+	// 卸载后才完成的迟到帧，避免它们重新填充已清空的帧缓存。
+	chunkCacheGeneration atomic.Uint64
+	// chunkCacheIdle 在空闲全量卸载期间/之后为 true；新玩家注册后清除。
+	// 它阻止在途区块流在无玩家时重新填充帧缓存。
+	chunkCacheIdle atomic.Bool
 	// chunkSendMu 串行化“区块帧入队”和“方块更新入队”，保证迟到的
 	// 旧区块帧不会覆盖已经发送的 TNT/方块变化。
 	chunkSendMu sync.Mutex
@@ -612,6 +671,9 @@ func (s *Server) autosaveLoop(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if s.savesOff.Load() {
+				continue
+			}
 			s.worldMu.Lock()
 			worlds := make([]*world.World, 0, len(s.worlds))
 			for _, gameWorld := range s.worlds {
@@ -688,9 +750,11 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		conns:                  make(map[net.Conn]struct{}),
 		preAuth:                make(map[string]int),
 		players:                make(map[[16]byte]*session),
+		stopCh:                 make(chan struct{}),
 		keepAliveInterval:      defaultKeepAliveInterval,
 		mobs:                   make(map[int32]*mob),
 		frames:                 make(map[int32]*frameEntity),
+		displays:               make(map[int32]*displayEntity),
 		fallingBlocks:          make(map[int32]*fallingBlock),
 		items:                  make(map[int32]*itemEntity),
 		xpOrbs:                 make(map[int32]*xpOrb),
@@ -747,6 +811,8 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	server.buildRecipeBook()
 	server.furnaces = make(map[containerKey]*furnaceState)
 	server.brewings = make(map[containerKey]*brewingState)
+	server.campfires = make(map[containerKey]*campfireState)
+	server.beacons = make(map[containerKey]struct{})
 	server.initBrewingItems()
 	bucketItemID, bucketLavaItemID = initFurnaceItems()
 	if server.registryPackets, server.tagsPacket, err = buildRegistryPackets(); err != nil {
@@ -777,6 +843,22 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	if err := server.loadCommandState(); err != nil {
 		slog.Error("加载命令状态失败", "error", err)
 	}
+	// 管理名单损坏时必须 fail-fast，不能静默当成“空名单/白名单关闭”启动。
+	if err := server.loadWhitelist(); err != nil {
+		return nil, fmt.Errorf("加载白名单失败：%w", err)
+	}
+	if err := server.loadBanList(); err != nil {
+		return nil, fmt.Errorf("加载封禁名单失败：%w", err)
+	}
+	if err := server.loadOps(); err != nil {
+		return nil, fmt.Errorf("加载管理员名单失败：%w", err)
+	}
+	if err := server.loadForceload(); err != nil {
+		return nil, fmt.Errorf("加载 forceload 失败：%w", err)
+	}
+	if err := server.loadBanIPs(); err != nil {
+		return nil, fmt.Errorf("加载 IP 封禁名单失败：%w", err)
+	}
 	if err := server.loadMaps(); err != nil {
 		slog.Error("加载地图数据失败", "error", err)
 	}
@@ -799,6 +881,15 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 }
 
 // auditLog 写一条审计日志（event 为事件类型：chat/command/join/leave/kick 等）。
+// requestStop 请求当前 Serve 优雅关闭；可重复调用。
+func (s *Server) requestStop() {
+	s.stopOnce.Do(func() {
+		if s.stopCh != nil {
+			close(s.stopCh)
+		}
+	})
+}
+
 func (s *Server) auditLog(event string, attrs ...any) {
 	if s.audit == nil {
 		return
@@ -833,10 +924,16 @@ func (s *Server) insideBorder(x, z float64) bool {
 }
 
 func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
+	// 后台循环使用独立的 runCtx：/stop 关闭 stopCh 后也必须停止这些循环，
+	// 否则 Serve 可能在 closeWorlds 后仍让它们访问已关闭的 World。调用方
+	// 的 ctx 取消时同样通过 shutdown -> cancelRun 传播。
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
 	var shutdownOnce sync.Once
 	shutdownDone := make(chan struct{})
 	shutdown := func() {
 		shutdownOnce.Do(func() {
+			cancelRun()
 			_ = listener.Close()
 			s.mu.Lock()
 			s.closing = true
@@ -848,34 +945,50 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 		})
 	}
 	stopShutdown := context.AfterFunc(ctx, shutdown)
+	serveDone := make(chan struct{})
+	defer close(serveDone)
+	go func() {
+		select {
+		case <-s.stopCh:
+			shutdown()
+		case <-ctx.Done():
+		case <-serveDone:
+		}
+	}()
 
-	// 自动保存循环：ctx 取消（服务器关闭）时退出；最终的保存由 Serve 结尾执行。
-	if interval := s.config.AutosaveSeconds; interval > 0 {
-		go s.autosaveLoop(ctx, time.Duration(interval)*time.Second)
+	var loops sync.WaitGroup
+	startLoop := func(loop func(context.Context)) {
+		loops.Add(1)
+		go func() {
+			defer loops.Done()
+			loop(runCtx)
+		}()
 	}
-
+	// 自动保存循环：runCtx 取消（服务器关闭）时退出；最终保存由 Serve 结尾执行。
+	if interval := s.config.AutosaveSeconds; interval > 0 {
+		startLoop(func(loopCtx context.Context) {
+			s.autosaveLoop(loopCtx, time.Duration(interval)*time.Second)
+		})
+	}
 	// 实体 Tick 循环：推进生物 AI 并提供确定性测试入口（tickInterval <= 0 时禁用）。
-	go s.tickLoop(ctx)
-
+	startLoop(s.tickLoop)
 	// 后台 Tick 被禁用时（测试手动驱动 tick），启动低频写缓冲刷写循环：
 	// 直接调用内部 API 产生的广播（不经读循环）也能在有限时间内到达
 	// 客户端，不依赖调用方恰好触发其它 flush 时机。生产模式（tick > 0）
 	// 由 Tick 结尾的 drain 覆盖，无需该循环。
-	go s.writeDrainLoop(ctx)
-
-	// 实体数据周期保存：ctx 取消（服务器关闭）时退出。
+	startLoop(s.writeDrainLoop)
+	// 实体数据周期保存：runCtx 取消（服务器关闭）时退出。
 	if s.mobsEnabled || s.itemsEnabled {
-		go s.entityAutosaveLoop(ctx)
+		startLoop(s.entityAutosaveLoop)
 	}
-
-	// 玩家数据周期保存：ctx 取消（服务器关闭）时退出。
+	// 玩家数据周期保存：runCtx 取消（服务器关闭）时退出。
 	if s.playerAutosaveInterval > 0 {
-		go s.playerAutosaveLoop(ctx)
+		startLoop(s.playerAutosaveLoop)
 	}
-
 	// 区块卸载循环：周期性把远离所有玩家的区块移出内存缓存，
 	// 避免长时间跑图导致内存占用持续增长。
-	go s.chunkUnloadLoop(ctx)
+	startLoop(s.chunkUnloadLoop)
+	startLoop(s.forceloadLoop)
 
 	var serveErr error
 	for {
@@ -914,7 +1027,8 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	}
 	<-shutdownDone
 	s.wg.Wait()
-	// 全部会话结束：保存全部已加载维度世界。
+	loops.Wait()
+	// 全部会话结束、后台循环停止：保存全部已加载维度世界。
 	if err := s.closeWorlds(); err != nil {
 		slog.Error("failed to save the world", "error", err)
 		if serveErr == nil {
@@ -951,6 +1065,7 @@ func (s *Server) registerPlayer(player *session) []*session {
 		}
 	}
 	s.players[player.uuid] = player
+	s.chunkCacheIdle.Store(false)
 	s.publishPlayersSnapshotLocked()
 	s.mu.Unlock()
 	if old != nil && old != player {

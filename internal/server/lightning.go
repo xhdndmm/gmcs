@@ -37,6 +37,9 @@ const (
 	lightningFireTicks = 8 * 20
 	// lightningThunderVolume 是雷声音量（原版 2.0，可听到更远距离）。
 	lightningThunderVolume = 2
+	// lightningRodPoweredTicks 是避雷针被雷击后 powered=true 的持续 tick 数
+	// （原版 LightningRodBlock.onLightningStrike 的 scheduleTick(pos, this, 8)）。
+	lightningRodPoweredTicks = 8
 )
 
 // lightningBolt 是一个正在显示的闪电实体（受 entityMu 保护）。
@@ -154,12 +157,18 @@ func (s *Server) strikeLightning(x, z int) {
 		return
 	}
 	redirected := false
+	rodPos := [3]int{}
 	if rodX, rodY, rodZ, ok := s.findLightningRod(world.DimensionOverworld, x, y, z); ok {
 		x, y, z = rodX, rodY+1, rodZ
+		rodPos = [3]int{rodX, rodY, rodZ}
 		redirected = true
 	}
 	if !s.isRainingAt(world.DimensionOverworld, x, y, z) {
 		return
+	}
+	if redirected {
+		// 雷击被避雷针引导：按原版 LightningRod.onLightningStrike 输出红石脉冲。
+		s.powerLightningRod(w, rodPos)
 	}
 	bolt := &lightningBolt{
 		ID:    s.entityIDs.Add(1),
@@ -170,13 +179,12 @@ func (s *Server) strikeLightning(x, z int) {
 		Z:     float64(z) + 0.5,
 		Ticks: lightningLifetime,
 	}
+	add := protocol.EncodeAddEntity(bolt.ID, bolt.UUID, s.lightningTypeID, bolt.X, bolt.Y, bolt.Z, 0, 0, 0, 0, 0)
 	s.entityMu.Lock()
 	s.lightningBolts[bolt.ID] = bolt
 	s.entityMu.Unlock()
 	// 闪电实体只对 64 格内的玩家广播（原版实体跟踪范围一致）。
-	s.writeToNearbyPlayers(
-		protocol.EncodeAddEntity(bolt.ID, bolt.UUID, s.lightningTypeID, bolt.X, bolt.Y, bolt.Z, 0, 0, 0, 0, 0),
-		bolt.Dim, bolt.X, bolt.Z, nil)
+	s.writeToNearbyPlayers(add, bolt.Dim, bolt.X, bolt.Z, nil)
 	// 雷声（音量 2，可听到更远；仍按 64 格广播范围发送）。
 	s.writeToNearbyPlayers(
 		protocol.EncodeSoundEffect(s.soundLightningThunder, protocol.SoundCategoryWeather, bolt.X, bolt.Y, bolt.Z, lightningThunderVolume, 0.8+float32(s.nextInt(5))/10, 0),
@@ -198,16 +206,29 @@ func (s *Server) strikeLightning(x, z int) {
 	slog.Debug("lightning struck", "x", x, "y", y, "z", z)
 }
 
+// lightningRodBlockNames 是避雷针方块家族的全部名字：未氧化与三级氧化各含
+// 打蜡变体，共 8 个方块（每个 24 个状态 = facing × powered × waterlogged）。
+var lightningRodBlockNames = map[string]struct{}{
+	"minecraft:lightning_rod":                 {},
+	"minecraft:exposed_lightning_rod":         {},
+	"minecraft:weathered_lightning_rod":       {},
+	"minecraft:oxidized_lightning_rod":        {},
+	"minecraft:waxed_lightning_rod":           {},
+	"minecraft:waxed_exposed_lightning_rod":   {},
+	"minecraft:waxed_weathered_lightning_rod": {},
+	"minecraft:waxed_oxidized_lightning_rod":  {},
+}
+
+// isLightningRodName 报告方块名是否属于避雷针家族。
+func isLightningRodName(name string) bool {
+	_, ok := lightningRodBlockNames[name]
+	return ok
+}
+
 // lightningRodStateRanges 是全部避雷针方块的状态区间（含氧化/打蜡变体）。
 var lightningRodStateRanges = sync.OnceValue(func() []registry.BlockStateRange {
-	names := []string{
-		"minecraft:lightning_rod", "minecraft:exposed_lightning_rod",
-		"minecraft:weathered_lightning_rod", "minecraft:oxidized_lightning_rod",
-		"minecraft:waxed_lightning_rod", "minecraft:waxed_exposed_lightning_rod",
-		"minecraft:waxed_weathered_lightning_rod", "minecraft:waxed_oxidized_lightning_rod",
-	}
-	ranges := make([]registry.BlockStateRange, 0, len(names))
-	for _, name := range names {
+	ranges := make([]registry.BlockStateRange, 0, len(lightningRodBlockNames))
+	for name := range lightningRodBlockNames {
 		state, ok := registry.BlockStateIDs[name]
 		if !ok {
 			continue
@@ -226,6 +247,38 @@ func isLightningRodState(state uint16) bool {
 		}
 	}
 	return false
+}
+
+// powerLightningRod 结算“雷击落在避雷针上”的红石输出（原版
+// LightningRod.onLightningStrike）：把避雷针置为 powered=true（保留 facing/
+// waterlogged），通知周边红石，并安排 8 tick 后的计划刻复位。
+// 已处于 powered 的避雷针再次被雷击时只刷新计时，方块状态不变。
+func (s *Server) powerLightningRod(w *world.World, pos [3]int) {
+	name, props, ok := registry.StateProps(w.BlockAt(pos[0], pos[1], pos[2]))
+	if !ok || !isLightningRodName(name) {
+		return
+	}
+	if props["powered"] != "true" {
+		next := cloneProps(props)
+		next["powered"] = "true"
+		if !s.setRedstoneBlock(w, pos[0], pos[1], pos[2], name, next) {
+			return
+		}
+	}
+	s.refreshRedstoneTick(w.Dimension(), pos, lightningRodPoweredTicks)
+}
+
+// tickLightningRod 处理避雷针计划刻到期：powered 复位为 false 并重算周边红石
+// （原版 LightningRodBlock.tick）。按方块家族的当前状态复位，因此氧化成
+// exposed/weathered/oxidized 变体不会打断计时。
+func (s *Server) tickLightningRod(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	name, props, ok := registry.StateProps(state)
+	if !ok || !isLightningRodName(name) || props["powered"] != "true" {
+		return
+	}
+	next := cloneProps(props)
+	next["powered"] = "false"
+	s.setRedstoneBlock(w, pos[0], pos[1], pos[2], name, next)
 }
 
 // trackLightningRod 在方块更新时维护避雷针索引；非避雷针状态会移除同位置条目。
@@ -386,12 +439,11 @@ func (s *Server) strikeLightningAtPoint(dim world.Dimension, x, y, z float64) {
 		Z:     z,
 		Ticks: lightningLifetime,
 	}
+	add := protocol.EncodeAddEntity(bolt.ID, bolt.UUID, s.lightningTypeID, x, y, z, 0, 0, 0, 0, 0)
 	s.entityMu.Lock()
 	s.lightningBolts[bolt.ID] = bolt
 	s.entityMu.Unlock()
-	s.writeToNearbyPlayers(
-		protocol.EncodeAddEntity(bolt.ID, bolt.UUID, s.lightningTypeID, bolt.X, bolt.Y, bolt.Z, 0, 0, 0, 0, 0),
-		bolt.Dim, bolt.X, bolt.Z, nil)
+	s.writeToNearbyPlayers(add, bolt.Dim, bolt.X, bolt.Z, nil)
 	s.writeToNearbyPlayers(
 		protocol.EncodeSoundEffect(s.soundLightningThunder, protocol.SoundCategoryWeather, bolt.X, bolt.Y, bolt.Z,
 			lightningThunderVolume, 0.8+float32(s.nextInt(5))/10, 0),

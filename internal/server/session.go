@@ -20,10 +20,15 @@ import (
 	"gmcs/internal/world"
 )
 
-const (
-	// 各阶段的读超时：超时未收到任何数据即断开连接。
+// 登录/配置阶段的单次读超时：超时未收到任何数据即断开连接。
+// 声明为包级变量而非常量，唯一目的是让测试把等待缩短到毫秒级
+// （见 session_login_timeout_test.go）；生产默认值仍是 30 秒。
+var (
 	loginTimeout         = 30 * time.Second
 	configurationTimeout = 30 * time.Second
+)
+
+const (
 	// configurationStageTimeout 是配置阶段不可续期的绝对总时限：
 	// 只重置单次读超时会让客户端用低频包无限占用预认证连接槽。
 	configurationStageTimeout = 60 * time.Second
@@ -114,6 +119,15 @@ type session struct {
 	// goroutine 访问。
 	chunkMu    sync.Mutex
 	sentChunks map[world.ChunkPos]struct{}
+	// chunkWindow / chunkFillStart / chunkFillDone 是区块流送服务端指标的
+	// 观测状态，均由 chunkMu 保护（不新增锁），只用于 metrics.go 的诊断
+	// 指标，不参与发送决策。chunkWindow 是当前中心窗口的计时/空洞状态；
+	// chunkFillStart 是“进入世界铺满”的计时起点（0 = 首次登录未经过
+	// resetChunkTracking，取首次 syncChunks 开始时刻）；chunkFillDone
+	// 表示本次进入世界的铺满样本已记录（之后中心变化按追平窗口统计）。
+	chunkWindow    chunkStreamWindow
+	chunkFillStart int64
+	chunkFillDone  bool
 	// pendingBlockUpdates 暂存尚未发送区块的方块更新；区块帧入队后再补发，
 	// 避免客户端在未加载区块时丢弃 Block Update。
 	pendingBlockUpdates map[world.ChunkPos][][]byte
@@ -180,6 +194,10 @@ type session struct {
 	// 1 秒 = 20 tick）：读循环检查/设置，Tick 线程递减。原版 ItemCooldowns
 	// 不写入玩家数据，重连会清空，因此这里也不持久化。
 	enderPearlCooldown atomic.Int32
+	// goatHornCooldown 是山羊角物品冷却剩余 tick（原版 instrument 的
+	// use_duration = 7 秒 = 140 tick）：读循环检查/设置，Tick 线程递减，
+	// 与 enderPearlCooldown 同一模式，同样不写入玩家数据。
+	goatHornCooldown atomic.Int32
 	// fishingBobberID 是玩家当前放出的钓鱼浮标实体 ID（0 = 未放出）。
 	// 读循环负责收杆，Tick 线程在浮标过期/玩家离开时清理；使用原子值
 	// 避免两条路径竞争。
@@ -307,6 +325,11 @@ type session struct {
 	// airRise 是本次腾空累计上升（方块）：悬空上升限制（防飞行）用，
 	// 落地/入水时清零。
 	airRise float64
+	// slimeBounceRise 是黏液块反弹剩余的允许上升量（方块，0 表示无反弹）：
+	// 客户端落在黏液块上会自行反弹，服务端把这次落差记为上升预算，
+	// acceptRise 在预算内不判飞行。仅由会话读循环访问（与 airRise 相同）；
+	// 传送/重生后由下一次落地或下降的移动包清零。
+	slimeBounceRise float64
 
 	// 挖掘状态（原版 ServerPlayerGameMode，受 stateMu 保护：读循环处理
 	// START/STOP/ABORT，服务器 Tick 线程推进进度）：
@@ -344,6 +367,13 @@ type session struct {
 	air           atomic.Int32
 	envFireSynced bool
 	envAirSynced  int32
+	// ticksFrozen 是玩家的累计冻结 tick（原版 Entity.ticksFrozen，0–140），
+	// freezeHurtCooldown 是完全冻结后下一次冻结伤害的倒计时，envFreezeSynced
+	// 是最近同步给客户端的冻结 tick（Entity Data 索引 7）。三者都只由服务器
+	// Tick goroutine 访问（不随玩家数据持久化）。
+	ticksFrozen        int
+	freezeHurtCooldown int
+	envFreezeSynced    int32
 
 	// 高频包限流（令牌桶，仅读循环访问）：聊天/命令与移动都会转发给
 	// 其他玩家，防止单客户端包洪泛放大广播成本。
@@ -632,7 +662,12 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	s.lastMoveTime = now
 	s.setPlayerPosition(x, y, z, yaw, pitch)
 	s.recordPhysicsMove(prevY, y, now)
+	wasAirborne := s.airborne.Load()
 	s.updateFallState(w, x, y, z)
+	if wasAirborne {
+		// 本次移动包落地：落在黏液块上时记下反弹允许的上升量。
+		s.noteSlimeBlockLanding(w, x, y, z)
+	}
 	s.addMovementExhaustion(math.Hypot(x-prevX, z-prevZ), y > prevY+0.5)
 	s.server.broadcastPlayerMove(s)
 	s.server.refreshPlayerPose(s)
@@ -690,6 +725,7 @@ const (
 
 // acceptRise 校验悬空状态下的上升（简易飞行检测）：一次腾空累计上升
 // 不得超过 maxJumpRise。创造/旁观豁免；落地或入水时清零（游泳/跳跃合法）。
+// 黏液块落地后的反弹上升先用 slimeBounceRise 预算抵扣，不算作飞行。
 // 注意：被回拉（resync）不清零——否则作弊者可“分段上升”绕过限制。
 func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool {
 	switch s.gameModeID() {
@@ -698,27 +734,42 @@ func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool
 	}
 	if feetInWater(w, x, y, z) || feetInWater(w, prevX, prevY, z) || feetInBubbleColumn(w, x, y, z) {
 		s.airRise = 0
+		s.slimeBounceRise = 0
 		return true
 	}
 	if feetOnClimbable(w, x, y, z) {
 		// 梯子/藤蔓/脚手架：客户端持续上升是合法的，不能按飞行回拉。
 		s.airRise = 0
+		s.slimeBounceRise = 0
 		return true
 	}
 	if s.effectLevel(registry.MobEffectLevitation) > 0 {
 		// 漂浮效果会让客户端持续上升；服务端不再按普通跳跃高度回拉。
 		s.airRise = 0
+		s.slimeBounceRise = 0
 		return true
 	}
 	if supportedAt(w, x, y, z) {
 		// 落到支撑面（落地/走上台阶）：本次腾空结束。
 		s.airRise = 0
+		s.slimeBounceRise = 0
 		return true
 	}
 	if y <= prevY {
-		return true // 悬空中的下降或水平移动
+		// 悬空中的下降或水平移动：黏液块反弹的上升段已结束。
+		s.slimeBounceRise = 0
+		return true
 	}
-	s.airRise += y - prevY
+	rise := y - prevY
+	// 黏液块反弹（原版 SlimeBlock.bounceUp）：先用落地时按落差记下的预算
+	// 抵扣反弹上升，不把原版高弹当飞行；预算用完后再按普通跳跃上限校验。
+	if s.slimeBounceRise > 0 {
+		if used := math.Min(rise, s.slimeBounceRise); used > 0 {
+			s.slimeBounceRise -= used
+			rise -= used
+		}
+	}
+	s.airRise += rise
 	return s.airRise <= s.jumpRiseLimit()
 }
 
@@ -905,6 +956,7 @@ const fallDamageThreshold = 3.0
 // updateFallState 以服务器端支撑面检测（脚底碰撞形状顶面）跟踪下落并结算
 // 摔落伤害，不依赖客户端上报的着地标志。落点是水时不受伤害；
 // 减伤按提供支撑面的方块计算（干草堆/床/粘液块/蜂蜜块/细雪）。
+// 贴着蜂蜜块侧面下滑期间不累计下落距离（见 honeySlide）。
 // 创造/旁观模式由 applyDamage 直接忽略。仅由会话读循环调用。
 func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	if s.elytraGliding.Load() {
@@ -956,6 +1008,14 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 			s.fallStartY = y
 			return
 		}
+		if s.honeySlide(w, x, y, z) {
+			// 蜂蜜块侧面下滑：原版 HoneyBlock.doSlideMovement 会
+			// resetFallDistance，因此下滑期间下落起点始终贴在当前高度，
+			// 滑到地面不掉血；离开蜂蜜块后从当时高度重新累计。
+			s.airborne.Store(true)
+			s.fallStartY = y
+			return
+		}
 		if !s.airborne.Load() {
 			s.airborne.Store(true)
 			s.fallStartY = y
@@ -982,6 +1042,66 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	if damage > 0 {
 		s.server.damagePlayer(s, damage, "a fall", 0, s.server.fallDamageTypeID, nil)
 	}
+}
+
+// 蜂蜜块侧面下滑的判定常量：取自 1.21.11 jar 的 HoneyBlock
+// （反编译类 edr 的 isSlidingDown/doSlideMovement）。
+const (
+	// honeySlideMinFall 是触发下滑的最小下落速度（格/tick）。原版要求
+	// deltaMovement.y/0.98+0.08 < -0.08，即下一 tick 的竖直位移快于
+	// 0.08 格；verticalVelocity 记录的就是每 tick 实测位移，因此直接比 -0.08。
+	honeySlideMinFall = 0.08
+	// honeySlideBlockTopLead 是脚底相对方块顶面的余量：原版要求
+	// entity.y <= pos.y + 0.9375 - 1e-7（脚底最多低于顶面 0.0625）。
+	honeySlideBlockTopLead = 0.9375
+	// honeySlideSideOffset 是“贴着侧面”的判定基准：原版要求
+	// |方块中心 - 实体中心| > 0.4375 + 实体宽度/2。
+	honeySlideSideOffset = 0.4375
+	// honeySlideReach 近似原版 Entity.checkInsideBlocks 对碰撞盒的 1e-5 膨胀
+	// （用膨胀后的盒子收集相交方块）。gmcs 的碰撞盒贴墙时不会真正进入方块格，
+	// 这里取与 moveClearance 同量级的 1e-3 覆盖浮点误差。
+	honeySlideReach = 1e-3
+)
+
+// honeySlide 报告玩家是否正在蜂蜜块侧面下滑（原版 HoneyBlock 贴墙下滑）。
+// 条件：下落快于 0.08 格/tick、脚底不高于某蜂蜜块顶面 0.0625、且碰撞盒偏在
+// 该蜂蜜块一侧（贴墙而不是踩在顶上）。原版下滑时重置 fallDistance；这里的
+// 调用方（updateFallState）据此把下落起点贴到当前高度。
+// 仅由会话读循环调用（与 updateFallState 同 goroutine）。
+func (s *session) honeySlide(w *world.World, x, y, z float64) bool {
+	s.physicsMu.Lock()
+	falling := s.verticalVelocity < -honeySlideMinFall
+	s.physicsMu.Unlock()
+	if !falling {
+		return false
+	}
+	honey, ok := registry.BlockStateIDs["minecraft:honey_block"]
+	if !ok {
+		return false
+	}
+	box := playerBox(x, y, z)
+	// 原版用实体宽度算侧面偏移，玩家碰撞盒宽 0.6。
+	offset := honeySlideSideOffset + (box.MaxX-box.MinX)/2
+	x1, x2 := int(math.Floor(box.MinX-honeySlideReach)), int(math.Floor(box.MaxX+honeySlideReach))
+	z1, z2 := int(math.Floor(box.MinZ-honeySlideReach)), int(math.Floor(box.MaxZ+honeySlideReach))
+	// 只扫描与碰撞盒竖直相交的方块格（原版同样由 inside-blocks 集合限制）。
+	y1, y2 := int(math.Floor(box.MinY)), int(math.Ceil(box.MaxY))-1
+	for by := y1; by <= y2; by++ {
+		if y > float64(by)+honeySlideBlockTopLead {
+			continue
+		}
+		for bx := x1; bx <= x2; bx++ {
+			for bz := z1; bz <= z2; bz++ {
+				if w.BlockAt(bx, by, bz) != honey {
+					continue
+				}
+				if math.Abs(float64(bx)+0.5-x) > offset || math.Abs(float64(bz)+0.5-z) > offset {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // resetMovementState 清除传送/骑乘切换附近的移动预测状态，避免旧速度或
@@ -1024,8 +1144,8 @@ func (s *session) addMovementExhaustion(distance float64, jumped bool) {
 	}
 }
 
-// fallDamageMultiplier 返回落点方块对摔落伤害的倍率（默认 1；干草堆 0.2，
-// 床 0.5，粘液块/蜂蜜块/细雪完全免疫）。
+// fallDamageMultiplier 返回落点方块对摔落伤害的倍率（默认 1；干草堆/蜂蜜块
+// 0.2，床 0.5，粘液块/细雪完全免疫）。
 func (s *Server) fallDamageMultiplier(landed uint16) float32 {
 	if factor, ok := s.fallDamageMultipliers[landed]; ok {
 		return factor
@@ -1038,11 +1158,14 @@ func (s *Server) fallDamageMultiplier(landed uint16) float32 {
 // （旋转过的干草堆等状态的减免效果暂未覆盖，见 docs/TODO.md）。
 func (s *Server) resolveFallDamageBlocks() {
 	multipliers := make(map[uint16]float32)
+	// 蜂蜜块 0.2 与干草堆同级：1.21.11 jar 的 HoneyBlock.fallOn 直接把
+	// fallDistance 与 0.2F 传给 causeFallDamage（减免 80%），而不是像
+	// 粘液块那样完全免疫。
 	for name, factor := range map[string]float32{
 		"minecraft:hay_block":   0.2,
 		"minecraft:red_bed":     0.5,
 		"minecraft:slime_block": 0,
-		"minecraft:honey_block": 0,
+		"minecraft:honey_block": 0.2,
 		"minecraft:powder_snow": 0,
 	} {
 		if state, ok := registry.BlockStateIDs[name]; ok {
