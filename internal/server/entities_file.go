@@ -324,6 +324,9 @@ type mobRecord struct {
 	// FireTicks 是剩余着火 tick（原版实体存档的 Fire 字段；0 时省略字段，
 	// 旧存档不含该字段时按 0 恢复）。
 	FireTicks int `json:"fire_ticks,omitempty"`
+	// TicksFrozen 是累计细雪冻结 tick（原版实体存档的 TicksFrozen 字段，
+	// 范围 0–mobFreezeTicksRequired；0 时省略字段，旧存档不含该字段时按 0 恢复）。
+	TicksFrozen int `json:"ticks_frozen,omitempty"`
 	// Charged 是闪电充能苦力怕标记（只对 creeper 生效）。
 	Charged bool `json:"charged,omitempty"`
 	// Baby/AgeTicks 是幼年标记与剩余成长 tick（原版 AgeableMob 的 Age 字段
@@ -523,6 +526,7 @@ func (s *Server) saveEntities() error {
 			Pitch:                      m.Pitch,
 			Health:                     m.Health,
 			FireTicks:                  m.FireTicks,
+			TicksFrozen:                m.TicksFrozen,
 			Charged:                    m.Charged,
 			Baby:                       m.Baby,
 			AgeTicks:                   m.AgeTicks,
@@ -870,6 +874,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		// 着火时长限幅（异常存档不会让生物永久燃烧）。
 		m.FireTicks = clampStoredInt(record.FireTicks, 0, maxStoredFireTicks)
+		// 冻结 tick 限幅到原版 getTicksRequiredToFreeze（0–140），越界存档
+		// 不会让生物一载入就处于“完全冻结”的伤害结算状态。
+		m.TicksFrozen = clampStoredInt(record.TicksFrozen, 0, mobFreezeTicksRequired)
 		if kind == mobCreeper {
 			m.Charged = record.Charged
 		}
