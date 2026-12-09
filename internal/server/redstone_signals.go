@@ -179,6 +179,12 @@ func wireConnectionConnected(props map[string]string, dir string) bool {
 // blockOwnSignal 返回方块自身沿 direction 发射的信号强度
 // （原版 getSignal 中“方块行为”的部分，不含导体强充能重定向）。
 func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir string) int {
+	// 标靶（minecraft:target）：power 属性不区分方向发射（对照原版
+	// TargetBlock.getSignal 直接返回 power）。标靶不在属性状态表中，
+	// 状态反解由 target_block.go 完成；映射自校验失败时按 0 处理。
+	if power, ok := targetBlockPowerOfState(state); ok {
+		return power
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
 		return 0

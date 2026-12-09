@@ -407,6 +407,7 @@ func (s *Server) tickArrows(players []*session) {
 		returns    []loyaltyReturn
 		strikes    []lightningStrike
 		eggHatches []eggHatch
+		targetHits []targetBlockHit
 	)
 
 	s.entityMu.Lock()
@@ -571,6 +572,14 @@ func (s *Server) tickArrows(players []*session) {
 				})
 			}
 			continue
+		}
+
+		// 标靶：只在此处（非喷溅/滞留药水路径）结算弹射物对方块的命中，
+		// 实际方块与计划刻写入在解锁后执行（避免持 entityMu 时广播包）。
+		if hitBlock {
+			if hit, ok := projectileTargetHit(w, startX, startY, startZ, a.X, a.Y, a.Z); ok {
+				targetHits = append(targetHits, hit)
+			}
 		}
 
 		// 生物命中（在玩家之前检查；跳过死亡生物）。
@@ -796,6 +805,9 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	for _, hatch := range eggHatches {
 		s.hatchEgg(hatch.dim, hatch.x, hatch.y, hatch.z)
+	}
+	for _, hit := range targetHits {
+		s.applyTargetHit(hit)
 	}
 	for _, drop := range drops {
 		var stack item.Stack

@@ -1,0 +1,269 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"math"
+	"sync"
+
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+const (
+	// targetBlockName 是标靶方块名。
+	targetBlockName = "minecraft:target"
+	// targetBlockPowerValues 是标靶 power 属性的取值个数（0–15）。
+	targetBlockPowerValues = 16
+	// targetBlockPowerTicks 是命中后输出保持的 tick 数（原版 20 tick）。
+	targetBlockPowerTicks = 20
+	// targetBlockHitMargin 是投射物命中搜索时沿运动方向的延长量，
+	// 与箭矢自身碰撞盒半宽一致。
+	targetBlockHitMargin = 0.15
+)
+
+// targetBlockStateTable 把 power 0–15 映射为方块状态 ID。
+//
+// 注册表当前没有收录 minecraft:target 的属性状态（不在
+// internal/registry/block_states_generated.go 的 BlockPropertyStates 中），
+// 只有 block_state_names_generated.go 给出的连续状态区间 21550–21565。
+// 因此这里按“区间起始状态 = power 0、单整型属性按值升序排列”推断映射：
+// 该顺序与本仓库中同类单整型属性方块一致（composter level 0–8 为
+// 21541–21549、light_weighted_pressure_plate power 0–15 为 11029–11044），
+// **但没有从 reports/blocks.json 验证过，也未与原版状态表逐项核对**。
+//
+// 推断结果只在自校验通过后才启用：区间内 16 个状态名必须全部是
+// minecraft:target，且紧随区间之后的那个状态不能属于标靶（保证数量正好 16）。
+// 任一条不满足时返回 ok=false，标靶既不写状态也不发射信号（fail-closed，
+// 不降级成别的猜测顺序）。
+var targetBlockStateTable = sync.OnceValue(func() targetBlockStateMapping {
+	var mapping targetBlockStateMapping
+	base, ok := registry.BlockStateIDs[targetBlockName]
+	if !ok {
+		return mapping
+	}
+	for power := 0; power < targetBlockPowerValues; power++ {
+		state := base + uint16(power)
+		if name, ok := registry.BlockNameByState(state); !ok || name != targetBlockName {
+			return mapping
+		}
+		mapping.table[power] = state
+	}
+	if name, ok := registry.BlockNameByState(base + targetBlockPowerValues); ok && name == targetBlockName {
+		return mapping
+	}
+	mapping.ok = true
+	return mapping
+})
+
+// targetBlockStateMapping 是 targetBlockStateTable 的自校验结果。
+type targetBlockStateMapping struct {
+	table [targetBlockPowerValues]uint16
+	ok    bool
+}
+
+// targetBlockStates 返回自校验通过的 power→状态表。
+func targetBlockStates() (targetBlockStateMapping, bool) {
+	mapping := targetBlockStateTable()
+	return mapping, mapping.ok
+}
+
+// targetBlockStateForPower 返回 power 对应的标靶状态 ID；
+// power 越界或映射自校验失败时返回 false。
+func targetBlockStateForPower(power int) (uint16, bool) {
+	if power < 0 || power >= targetBlockPowerValues {
+		return 0, false
+	}
+	mapping, ok := targetBlockStates()
+	if !ok {
+		return 0, false
+	}
+	return mapping.table[power], true
+}
+
+// targetBlockPowerOfState 是 targetBlockStateForPower 的反解：返回状态 ID
+// 对应的 power；不是标靶状态或映射自校验失败时返回 false。
+func targetBlockPowerOfState(state uint16) (int, bool) {
+	mapping, ok := targetBlockStates()
+	if !ok {
+		return 0, false
+	}
+	for power, candidate := range mapping.table {
+		if candidate == state {
+			return power, true
+		}
+	}
+	return 0, false
+}
+
+// targetSignalStrength 返回命中点对应的红石强度（1–15）。
+//
+// 只有命中面（相对方块中心偏移最大的轴，即检测到碰撞的那一面）以外的两个
+// 分量参与计算：命中面中心 → 15，面内偏移线性衰减，面内最远点
+// （方块角，0.5*sqrt2）→ 1。此处是按“命中点越接近面中心信号越强”的几何
+// 规则实现，未与原版 TargetBlock.getRedstoneStrength 的归一化公式核对。
+func targetSignalStrength(hitX, hitY, hitZ float64, pos [3]int) int {
+	dx := hitX - (float64(pos[0]) + 0.5)
+	dy := hitY - (float64(pos[1]) + 0.5)
+	dz := hitZ - (float64(pos[2]) + 0.5)
+	ax, ay, az := math.Abs(dx), math.Abs(dy), math.Abs(dz)
+	var u, v float64
+	switch {
+	case ax >= ay && ax >= az:
+		u, v = dy, dz
+	case ay >= az:
+		u, v = dx, dz
+	default:
+		u, v = dx, dy
+	}
+	const faceMaxDistance = 0.5 * math.Sqrt2
+	distance := math.Sqrt(u*u + v*v)
+	if distance >= faceMaxDistance {
+		return 1
+	}
+	power := int(math.Ceil(15 * (1 - distance/faceMaxDistance)))
+	switch {
+	case power < 1:
+		return 1
+	case power > 15:
+		return 15
+	}
+	return power
+}
+
+// targetBlockHit 是一次待结算的标靶命中：所在维度、方块坐标与命中点世界坐标。
+type targetBlockHit struct {
+	dim     world.Dimension
+	pos     [3]int
+	x, y, z float64
+}
+
+// projectileTargetHit 返回投射物移动线段 (x0,y0,z0)→(x1,y1,z1) 命中的方块
+// 是标靶时，该方块坐标与命中点。
+//
+// 箭矢碰撞按自身 0.3 格碰撞盒裁剪，中心停在方块面前 targetBlockHitMargin
+// 处，因此先把线段沿运动方向延长该距离，再取“第一个命中的碰撞形状”作为
+// 命中方块：这样相邻的其它方块不会被误判成标靶，非完整方块（台阶/栅栏等）
+// 的遮挡顺序也与碰撞一致。
+func projectileTargetHit(w *world.World, x0, y0, z0, x1, y1, z1 float64) (targetBlockHit, bool) {
+	dx, dy, dz := x1-x0, y1-y0, z1-z0
+	length := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	if length < 1e-9 {
+		return targetBlockHit{}, false
+	}
+	// 沿运动方向延长“到命中平面还差的距离”：箭矢中心停在方块面前 0.15 格处，
+	// 而该距离沿运动方向被主轴分量放大（斜射时可到 0.15*sqrt2），
+	// 因此用 0.15 * length / maxComponent 作为延长量。
+	maxComponent := math.Max(math.Abs(dx), math.Max(math.Abs(dy), math.Abs(dz)))
+	extension := targetBlockHitMargin*length/maxComponent + 1e-9
+	scale := (length + extension) / length
+	x1, y1, z1 = x0+dx*scale, y0+dy*scale, z0+dz*scale
+
+	minX := int(math.Floor(math.Min(x0, x1)))
+	maxX := int(math.Floor(math.Max(x0, x1)))
+	minY := int(math.Floor(math.Min(y0, y1)))
+	maxY := int(math.Floor(math.Max(y0, y1)))
+	minZ := int(math.Floor(math.Min(z0, z1)))
+	maxZ := int(math.Floor(math.Max(z0, z1)))
+
+	var (
+		bestT     = math.Inf(1)
+		bestPos   [3]int
+		bestState uint16
+		found     bool
+	)
+	for x := minX; x <= maxX; x++ {
+		for y := minY; y <= maxY; y++ {
+			if _, ok := world.SectionIndex(y); !ok {
+				continue
+			}
+			for z := minZ; z <= maxZ; z++ {
+				state := w.BlockAt(x, y, z)
+				for _, shape := range registry.BlockStateShape(state) {
+					box := world.Box{
+						MinX: float64(x) + float64(shape.X1)/16, MinY: float64(y) + float64(shape.Y1)/16,
+						MinZ: float64(z) + float64(shape.Z1)/16, MaxX: float64(x) + float64(shape.X2)/16,
+						MaxY: float64(y) + float64(shape.Y2)/16, MaxZ: float64(z) + float64(shape.Z2)/16,
+					}
+					t, ok := segmentBoxEntry(x0, y0, z0, x1, y1, z1, box)
+					if !ok || t >= bestT {
+						continue
+					}
+					bestT, bestPos, bestState, found = t, [3]int{x, y, z}, state, true
+				}
+			}
+		}
+	}
+	if !found {
+		return targetBlockHit{}, false
+	}
+	if _, ok := targetBlockPowerOfState(bestState); !ok {
+		return targetBlockHit{}, false
+	}
+	return targetBlockHit{
+		dim: w.Dimension(),
+		pos: bestPos,
+		x:   x0 + (x1-x0)*bestT,
+		y:   y0 + (y1-y0)*bestT,
+		z:   z0 + (z1-z0)*bestT,
+	}, true
+}
+
+// segmentBoxEntry 返回线段进入轴对齐盒的参数 t（0–1）；不相交时返回 false。
+func segmentBoxEntry(x0, y0, z0, x1, y1, z1 float64, box world.Box) (float64, bool) {
+	tmin, tmax := 0.0, 1.0
+	if !clipSlab(x1-x0, x0, box.MinX, box.MaxX, &tmin, &tmax) {
+		return 0, false
+	}
+	if !clipSlab(y1-y0, y0, box.MinY, box.MaxY, &tmin, &tmax) {
+		return 0, false
+	}
+	if !clipSlab(z1-z0, z0, box.MinZ, box.MaxZ, &tmin, &tmax) {
+		return 0, false
+	}
+	return tmin, true
+}
+
+// setTargetPower 把标靶方块状态写为指定 power，并通知周边红石。
+// 映射自校验失败（fail-closed）或状态未变化时返回 false。
+func (s *Server) setTargetPower(w *world.World, dim world.Dimension, pos [3]int, power int) bool {
+	state, ok := targetBlockStateForPower(power)
+	if !ok {
+		return false
+	}
+	if w.BlockAt(pos[0], pos[1], pos[2]) == state {
+		return false
+	}
+	if !w.SetBlock(pos[0], pos[1], pos[2], state) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(state))
+	s.updateRedstoneAround(dim, pos[0], pos[1], pos[2])
+	return true
+}
+
+// applyTargetHit 结算一次投射物对标靶的命中：按命中点写入 power，并把复位
+// 计划刻刷新为 20 tick（重复命中同时刷新强度与计时）。
+func (s *Server) applyTargetHit(hit targetBlockHit) {
+	w := s.worldFor(hit.dim)
+	if w == nil {
+		return
+	}
+	if _, ok := targetBlockPowerOfState(w.BlockAt(hit.pos[0], hit.pos[1], hit.pos[2])); !ok {
+		return
+	}
+	power := targetSignalStrength(hit.x, hit.y, hit.z, hit.pos)
+	s.setTargetPower(w, hit.dim, hit.pos, power)
+	s.refreshRedstoneTick(hit.dim, hit.pos, targetBlockPowerTicks)
+}
+
+// tickTargetBlock 处理标靶复位计划刻：power>0 时把输出清零。
+func (s *Server) tickTargetBlock(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	power, ok := targetBlockPowerOfState(state)
+	if !ok || power == 0 {
+		return
+	}
+	s.setTargetPower(w, dim, pos, 0)
+}

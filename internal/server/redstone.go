@@ -325,6 +325,10 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 	state := w.BlockAt(pos[0], pos[1], pos[2])
 	name, _, ok := registry.StateProps(state)
 	if !ok {
+		// 标靶不在属性状态表中，先用状态反解识别再单独分派。
+		if _, isTarget := targetBlockPowerOfState(state); isTarget {
+			s.tickTargetBlock(w, key.dim, pos, state)
+		}
 		return
 	}
 	switch {
