@@ -76,6 +76,7 @@ var growableCropBlocks = []string{
 	"minecraft:pitcher_crop",
 	"minecraft:chorus_flower",
 	"minecraft:sugar_cane",
+	"minecraft:sweet_berry_bush",
 }
 
 // cocoaBlockName 是可可豆方块名。
@@ -300,6 +301,8 @@ func (s *Server) tickCropAt(key containerKey) {
 		return
 	}
 	switch {
+	case hasName && name == sweetBerryBushName:
+		next, grew = s.sweetBerryRandomTick(w, key.x, key.y, key.z, state)
 	case hasName && name == netherWartBlockName:
 		next, grew = s.netherWartRandomTick(state)
 	case hasName && name == cocoaBlockName:
@@ -930,6 +933,9 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	if name == sugarCaneBlockName {
 		return s.applySugarCaneBoneMeal(w, dim, pos, state)
 	}
+	if name == sweetBerryBushName {
+		return s.applySweetBerryBoneMeal(w, dim, pos, state)
+	}
 	age, ok := registry.BlockStateAge(state)
 	if !ok {
 		return false
@@ -1067,4 +1073,289 @@ func (s *Server) revertAttachedStems(dim world.Dimension, x, y, z int) {
 		}
 		s.broadcastBlockUpdate(dim, cx, y, cz, int32(stem))
 	}
+}
+
+// ---------------------------------------------------------------------------
+// 甜浆果丛（minecraft:sweet_berry_bush）
+// ---------------------------------------------------------------------------
+
+// 甜浆果丛交互：成熟采摘、随机刻生长、骨粉催熟与丛内实体效果。
+//
+// 原版对照（1.21.11 服务端 SweetBerryBushBlock）：
+//   - useWithoutItem：age == 3 时掉落 1 + nextInt(2) + 1 = 2–3 个甜浆果、
+//     播放 block.sweet_berry_bush.pick_berries，并把方块年龄改回 1；age 1/2
+//     的丛不响应右键；
+//   - randomTick：age < 3、rawBrightness(pos.above()) >= 9 时以
+//     nextInt(5) == 0 的概率长一级；performBonemeal：age < 3 时年龄 +1；
+//   - entityInside：玩家与生物（狐狸/蜜蜂除外）在丛中按
+//     makeStuckInBlock(new Vec3(0.8, 0.75, 0.8)) 减速；age > 0 且水平位移的
+//     任一轴 >= 0.003 时受到 1 点 minecraft:sweet_berry_bush 伤害。
+//
+// 已知近似：
+//   - 玩家的水平移动由客户端权威：原版同样只在 Entity.move 本地应用
+//     stuckSpeedMultiplier（该值不通过网络同步），因此减速只作用于服务端
+//     驱动的生物移动，玩家侧只结算伤害；
+//   - 玩家位移用最近两个位置包采样之差近似原版 getKnownMovement，生物用
+//     上一 tick 的位置差近似原版 Entity.oldPosition；
+//   - 伤害节奏由玩家 0.5 秒无敌帧与生物 HurtCooldown 提供（与原版一致）。
+const (
+	// sweetBerryBushName 是甜浆果丛方块名。
+	sweetBerryBushName = "minecraft:sweet_berry_bush"
+	// sweetBerryRipeAge 是可采摘的成熟年龄（原版 AGE == 3）。
+	sweetBerryRipeAge = 3
+	// sweetBerryPickedAge 是采摘后的年龄（原版 setValue(AGE, 1)）。
+	sweetBerryPickedAge = 1
+	// sweetBerryDamage 是丛内移动的伤害（原版 hurtServer(..., 1.0F)）。
+	sweetBerryDamage = 1
+	// sweetBerryMoveThreshold 是触发伤害的最小水平位移（原版 0.003F）。
+	sweetBerryMoveThreshold = 0.003
+	// sweetBerryStuckHorizontal/sweetBerryStuckVertical 是原版
+	// makeStuckInBlock(new Vec3(0.8, 0.75, 0.8)) 的水平/垂直速度乘数。
+	sweetBerryStuckHorizontal = 0.8
+	sweetBerryStuckVertical   = 0.75
+	// sweetBerryGrowLight 是随机刻生长的最低光照（原版
+	// getRawBrightness(pos.above(), 0) >= 9）。
+	sweetBerryGrowLight = 9
+	// sweetBerryGrowChance 是随机刻生长的概率分母（原版 nextInt(5) == 0）。
+	sweetBerryGrowChance = 5
+)
+
+// sweetBerryStateFast 是按方块状态 ID 索引的“甜浆果丛”位表：丛内实体判定
+// 每 tick 逐方块查询，用 O(1) 数组代替方块名二分查找。
+var sweetBerryStateFast = sync.OnceValue(func() []bool {
+	defaultState, ok := registry.BlockStateIDs[sweetBerryBushName]
+	if !ok {
+		return nil
+	}
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok {
+		return nil
+	}
+	table := make([]bool, int(r.End)+1)
+	for state := int(r.Start); state <= int(r.End); state++ {
+		table[state] = true
+	}
+	return table
+})
+
+// isSweetBerryBushState 报告方块状态是否为甜浆果丛（任意年龄）。
+func isSweetBerryBushState(state uint16) bool {
+	table := sweetBerryStateFast()
+	return int(state) < len(table) && table[state]
+}
+
+// sweetBerryDamageTypeID 返回 minecraft:sweet_berry_bush 的伤害类型 ID；
+// 同步注册表缺项时返回 -1，调用方跳过伤害而不是发送错误 ID。
+var sweetBerryDamageTypeID = sync.OnceValue(func() int32 {
+	if id, ok := registry.SyncEntryID("minecraft:damage_type", "minecraft:sweet_berry_bush"); ok {
+		return id
+	}
+	return -1
+})
+
+// sweetBerryPickSound 返回采摘音效 ID（原版
+// block.sweet_berry_bush.pick_berries）；缺项时返回 0，playFarmSound 静默跳过。
+var sweetBerryPickSound = sync.OnceValue(func() int32 {
+	if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.sweet_berry_bush.pick_berries"); ok {
+		return id
+	}
+	return 0
+})
+
+// tryPickSweetBerries 处理右键采摘甜浆果丛（原版
+// SweetBerryBushBlock.useWithoutItem）：只有成熟（age == 3）的丛可以被采摘，
+// 掉落 2–3 个甜浆果、播放采摘音效并把年龄改回 1；age 1/2 与其他方块返回
+// false，交给后续交互处理。仅由会话读循环调用。
+func (s *Server) tryPickSweetBerries(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if !isSweetBerryBushState(current) {
+		return false
+	}
+	age, ok := registry.BlockStateAge(current)
+	if !ok || age < sweetBerryRipeAge {
+		return false
+	}
+	next, ok := registry.BlockStateWithAge(current, sweetBerryPickedAge)
+	if !ok {
+		return false
+	}
+	dim := player.dimensionID()
+	if !w.SetBlock(use.X, use.Y, use.Z, next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	// 掉落数量：原版 popResource(1 + nextInt(2) + (成熟 ? 1 : 0))；这里只处理
+	// 成熟丛，因此恒为 2–3 个。
+	if s.rules.doTileDrops.Load() {
+		if stack, err := item.FromName("minecraft:sweet_berries", int32(2+s.nextInt(2))); err == nil {
+			vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+			vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+			s.spawnItem(dim, stack, float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5,
+				vx, 0.2, vz, itemPickupDelayMining)
+		}
+	}
+	// 音高：原版 0.8F + random.nextFloat() * 0.4F。
+	s.playFarmSound(dim, use.X, use.Y, use.Z, sweetBerryPickSound(), 1, float32(0.8+randUnit(s)*0.4))
+	return true
+}
+
+// sweetBerryRandomTick 是原版 SweetBerryBushBlock.randomTick：未成熟、
+// 上方方块 rawBrightness >= 9 时，每个随机刻以 1/5 概率长一级。
+func (s *Server) sweetBerryRandomTick(w *world.World, x, y, z int, state uint16) (uint16, bool) {
+	age, ok := registry.BlockStateAge(state)
+	if !ok || age >= sweetBerryRipeAge {
+		return 0, false
+	}
+	if s.nextInt(sweetBerryGrowChance) != 0 {
+		return 0, false
+	}
+	if cropLightLevel(w, x, y+1, z) < sweetBerryGrowLight {
+		return 0, false
+	}
+	return registry.BlockStateWithAge(state, age+1)
+}
+
+// applySweetBerryBoneMeal 是原版 SweetBerryBushBlock.performBonemeal：
+// 未成熟时年龄 +1（一次骨粉只长一级，与 CropBlock 的 2–5 级不同）。
+func (s *Server) applySweetBerryBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
+	age, ok := registry.BlockStateAge(state)
+	if !ok || age >= sweetBerryRipeAge {
+		return false
+	}
+	next, ok := registry.BlockStateWithAge(state, age+1)
+	if !ok {
+		return false
+	}
+	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+	s.broadcastWorldEvent(dim, pos, boneMealGrowthEvent, 15)
+	s.playFarmSound(dim, pos[0], pos[1], pos[2], s.soundBoneMealUse, 1, 1)
+	return true
+}
+
+// sweetBerryBushInBox 报告实体盒覆盖的方块中是否有甜浆果丛，并返回其中最高
+// 的年龄。原版 Entity.checkInsideBlocks 对每个重叠方块调用一次 entityInside，
+// 因此减速对任意年龄生效、伤害只在 age > 0 时生效，这里取最高年龄即可。
+// 每 (x,z) 列做一次按列批量读取（实体盒最多覆盖 2×2 列、每列 1–3 层）。
+func sweetBerryBushInBox(w *world.World, box world.Box) (inBush bool, maxAge int) {
+	if w == nil {
+		return false, 0
+	}
+	x0, y0, z0, x1, y1, z1 := entityBlockSpan(box)
+	var buf [8]uint16
+	for x := x0; x <= x1; x++ {
+		for z := z0; z <= z1; z++ {
+			for y := y0; y <= y1; y += len(buf) {
+				to := min(y+len(buf)-1, y1)
+				n := w.LoadedColumn(x, y, to, z, buf[:to-y+1])
+				for i := 0; i < n; i++ {
+					if !isSweetBerryBushState(buf[i]) {
+						continue
+					}
+					inBush = true
+					if age, ok := registry.BlockStateAge(buf[i]); ok && age > maxAge {
+						maxAge = age
+					}
+				}
+			}
+		}
+	}
+	return inBush, maxAge
+}
+
+// sweetBerryStuckSpeed 返回在甜浆果丛中移动时的水平/垂直速度乘数（原版
+// makeStuckInBlock(new Vec3(0.8, 0.75, 0.8))）；不在丛中时都是 1。
+func sweetBerryStuckSpeed(inBush bool) (horizontal, vertical float64) {
+	if !inBush {
+		return 1, 1
+	}
+	return sweetBerryStuckHorizontal, sweetBerryStuckVertical
+}
+
+// knownMovement 返回玩家最近一次移动数据包的水平/垂直位移，等价于原版
+// ServerPlayer.getKnownMovement：取最近两个位置采样之差（采样由
+// setPlayerPosition 在 stateMu 内写入）。采样不足两个时返回 0。
+func (s *session) knownMovement() (dx, dy, dz float64) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	n := min(s.positionHistoryN, len(s.positionHistory))
+	if n < 2 {
+		return 0, 0, 0
+	}
+	last := (s.positionHistoryI - 1 + len(s.positionHistory)) % len(s.positionHistory)
+	prev := (s.positionHistoryI - 2 + len(s.positionHistory)) % len(s.positionHistory)
+	current, before := s.positionHistory[last], s.positionHistory[prev]
+	return current.x - before.x, current.y - before.y, current.z - before.z
+}
+
+// tickSweetBerryBushPlayers 结算玩家与甜浆果丛的交互（原版
+// SweetBerryBushBlock.entityInside）：在 age > 0 的丛中水平移动时受到 1 点
+// 甜浆果丛伤害。创造/旁观免疫与 0.5 秒受伤无敌帧由 applyDamage 提供。
+func (s *Server) tickSweetBerryBushPlayers(players []*session) {
+	for _, player := range players {
+		if player == nil || !player.isJoined() || player.isDead() {
+			continue
+		}
+		w := player.playerWorld()
+		if w == nil {
+			continue
+		}
+		x, y, z, _, _ := player.playerPosition()
+		inBush, age := sweetBerryBushInBox(w, playerBox(x, y, z))
+		if !inBush || age <= 0 {
+			continue
+		}
+		dx, _, dz := player.knownMovement()
+		if math.Abs(dx) < sweetBerryMoveThreshold && math.Abs(dz) < sweetBerryMoveThreshold {
+			continue
+		}
+		damageTypeID := sweetBerryDamageTypeID()
+		if damageTypeID < 0 {
+			// 伤害类型缺失：不发送错误的 ID（该服务器的注册表不完整）。
+			return
+		}
+		s.damagePlayerWithMessage(player, sweetBerryDamage, "sweet berry bush", 0, damageTypeID, nil,
+			"%s was poked to death by a sweet berry bush")
+	}
+}
+
+// sweetBerryBushImmune 报告该生物是否免疫甜浆果丛（原版 entityInside 排除
+// EntityType.FOX 与 EntityType.BEE）。
+func sweetBerryBushImmune(kind mobKind) bool {
+	return kind == mobFox || kind == mobBee
+}
+
+// tickMobSweetBerry 结算单个生物与甜浆果丛的交互（原版
+// SweetBerryBushBlock.entityInside）。调用方必须持有 entityMu；
+// slowed 为 true 表示生物在丛中，调用方应把移动速度乘以
+// sweetBerryStuckHorizontal；ok 为 true 表示产生了需要广播的伤害包。
+func (s *Server) tickMobSweetBerry(w *world.World, m *mob) (env mobEnvironment, slowed, ok bool) {
+	if w == nil || m.Dead || sweetBerryBushImmune(m.Kind) {
+		return mobEnvironment{}, false, false
+	}
+	// 每 tick 都推进基准位置（无论是否在丛中），否则进入丛的第一帧会把
+	// 整段历史位移当作一次移动结算。
+	movedX, movedZ := m.X-m.PrevX, m.Z-m.PrevZ
+	if m.PrevX == 0 && m.PrevZ == 0 {
+		// (0,0) 是“基准位置未初始化”的哨兵：entities.json 恢复的生物不经过
+		// addMobSpawn，本 tick 只建立基准、不结算位移。
+		movedX, movedZ = 0, 0
+	}
+	m.PrevX, m.PrevZ = m.X, m.Z
+	inBush, age := sweetBerryBushInBox(w, mobBox(m.X, m.Y, m.Z))
+	if !inBush {
+		return mobEnvironment{}, false, false
+	}
+	slowed = true
+	if age <= 0 || (math.Abs(movedX) < sweetBerryMoveThreshold && math.Abs(movedZ) < sweetBerryMoveThreshold) {
+		return mobEnvironment{}, slowed, false
+	}
+	damageTypeID := sweetBerryDamageTypeID()
+	if damageTypeID < 0 {
+		return mobEnvironment{}, slowed, false
+	}
+	env = mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+	s.damageMob(m, sweetBerryDamage, damageTypeID, &env)
+	return env, slowed, len(env.packets) > 0
 }

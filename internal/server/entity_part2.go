@@ -1290,6 +1290,9 @@ func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64,
 		Y:      y,
 		Z:      z,
 		Health: stats.health,
+		// 方块内移动判定（甜浆果丛）以上一 tick 位置为基准，生成时先写入。
+		PrevX: x,
+		PrevZ: z,
 	}
 	if kind == mobMagmaCube {
 		if size <= 0 {

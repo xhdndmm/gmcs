@@ -498,6 +498,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if s.tryFarmUse(player, w, use, current) {
 		return
 	}
+	// 甜浆果丛：成熟时右键采摘（原版 SweetBerryBushBlock.useWithoutItem）。
+	if s.tryPickSweetBerries(player, w, use, current) {
+		return
+	}
 	if s.tryUseCopper(player, w, dim, use, current) {
 		return
 	}

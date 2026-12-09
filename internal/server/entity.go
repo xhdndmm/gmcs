@@ -946,6 +946,10 @@ type mob struct {
 	FreezeHurtCooldown int
 	// FireSynced 是最近一次同步给客户端的着火标志（变化时才发包）。
 	FireSynced bool
+	// PrevX/PrevZ 是上一 tick 的水平位置（原版 Entity.oldPosition），
+	// 供甜浆果丛等“方块内移动”判定使用；不持久化，
+	// (0,0) 表示基准位置尚未初始化。
+	PrevX, PrevZ float64
 	// LookTarget/LookTicks 是“看向玩家”的当前目标与剩余注视 tick
 	// （原版 LookAtPlayerGoal，不持久化）。
 	LookTarget *session
@@ -1168,6 +1172,9 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	s.tickPlayerGravity(players)
 	s.tickHunger(players)
 	s.tickPlayerEnvironment(players)
+	// 甜浆果丛：丛内水平移动的玩家受到 1 点伤害（原版
+	// SweetBerryBushBlock.entityInside）。
+	s.tickSweetBerryBushPlayers(players)
 	s.tickScoreboardCriteria(players)
 	s.tickPlayerEquipment(players)
 	s.tickSleep(players)
@@ -1788,6 +1795,19 @@ func (s *Server) tickMobs(players []*session) {
 		// NoAI 生物同样会冻结，因此放在 NoAI 分支之前。
 		if env, ok := s.tickMobFreeze(mobWorld, m); ok {
 			envs = append(envs, env)
+			if m.Dead {
+				continue
+			}
+		}
+		// 甜浆果丛：丛内水平移动的生物受到 1 点伤害，丛中移动减速（原版
+		// SweetBerryBushBlock.entityInside）。减速乘数只作用于服务端驱动的
+		// 移动速度（玩家的减速由原版客户端本地应用）。
+		berryEnv, berrySlow, berryHit := s.tickMobSweetBerry(mobWorld, m)
+		if berrySlow {
+			stats.walkSpeed *= sweetBerryStuckHorizontal
+		}
+		if berryHit {
+			envs = append(envs, berryEnv)
 			if m.Dead {
 				continue
 			}
