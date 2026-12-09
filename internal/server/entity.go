@@ -162,6 +162,10 @@ const (
 	// 鸡下蛋倒计时范围（原版 Chicken：nextInt(6000)+6000）。
 	mobChickenEggMinTicks = 6000
 	mobChickenEggMaxTicks = 12000
+	// 僵尸村民治愈倒计时范围（原版 ZombieVillager.startConverting：
+	// nextInt(2400) + 3600 tick，即 180–300 秒）。
+	mobZombieVillagerCureMinTicks  = 3600
+	mobZombieVillagerCureSpanTicks = 2400
 )
 
 // playerEntityInteractionRange 返回当前玩家的实体交互距离。原版基础值为
@@ -813,6 +817,9 @@ type mob struct {
 	BreedCooldown int
 	// EggTicks 是鸡下一次下蛋的倒计时（原版 Chicken.eggTime，6000–12000 tick）。
 	EggTicks int
+	// CureTicks 是僵尸村民用金苹果开始治愈后的剩余转化 tick（原版
+	// ZombieVillager.villagerConversionTime，3600–5999）；0 表示未在治愈。
+	CureTicks int
 	// Size 是岩浆怪/史莱姆体型（原版 Slime.getSize）；其他生物为 0。
 	// Split 防止死亡动画期间重复分裂。
 	Size  int
@@ -1503,6 +1510,11 @@ func mobRemoveWhenFarAway(m *mob) bool {
 	if m.Kind == mobAxolotl && m.Baby {
 		return false
 	}
+	// 正在治愈的僵尸村民不按距离反弃用：治愈倒计时会在远离玩家时继续走完，
+	// 不应因玩家走远而丢掉转化结果。
+	if m.Kind == mobZombieVillager && m.CureTicks > 0 {
+		return false
+	}
 	switch m.Kind {
 	case mobAllay, mobIronGolem, mobSnowGolem, mobCopperGolem,
 		mobShulker, mobVillager, mobWanderingTrader, mobWither, mobWarden, mobElderGuardian:
@@ -1574,6 +1586,9 @@ func (s *Server) tickMobs(players []*session) {
 	// 嗅探兽挖掘掉落需要 spawnItem（会再次加 entityMu），因此锁内只排队，
 	// 解锁后结算；没有嗅探兽挖掘的帧不分配切片。
 	var snifferDigs []pendingSnifferDig
+	// 治愈到期的僵尸村民同样要在锁外生成村民（addMob 需要再次加 entityMu）；
+	// 没有到期治愈的帧不分配切片。
+	var cures []pendingZombieVillagerCure
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -1677,6 +1692,20 @@ func (s *Server) tickMobs(players []*session) {
 			if m.LifeTicks == 0 {
 				delete(s.mobs, id)
 				removals = append(removals, id)
+				continue
+			}
+		}
+		// 僵尸村民治愈倒计时：存活期间每 tick 递减，与 AI/NoAI 无关；
+		// 归零后移除旧实体并排队在原位置生成村民。
+		if m.CureTicks > 0 {
+			m.CureTicks--
+			if m.CureTicks == 0 {
+				delete(s.mobs, id)
+				removals = append(removals, id)
+				cures = append(cures, pendingZombieVillagerCure{
+					dim: m.Dim, x: m.X, y: m.Y, z: m.Z, baby: m.Baby,
+					trades: m.TradeOffers, tradeXP: m.TradeXP, tradeLevel: m.TradeLevel,
+				})
 				continue
 			}
 		}
@@ -2726,6 +2755,11 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	if len(removals) > 0 {
 		s.broadcastPacket(protocol.EncodeEntityDestroy(removals))
+	}
+	// 治愈完成的僵尸村民在移除包之后生成村民：客户端先销毁旧实体，再收到
+	// 村民的 Add Entity，与原版转化（旧实体移除 + 新实体生成）一致。
+	for _, cure := range cures {
+		s.finishZombieVillagerCure(cure)
 	}
 	// 移动过的生物通知压力板（原版 Entity.checkInsideBlocks 在移动后调用）。
 	for _, inside := range insides {

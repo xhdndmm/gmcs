@@ -12,6 +12,7 @@ import (
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
+	"gmcs/internal/world"
 )
 
 // 生物交互：喂食、求偶、繁殖与挤奶。
@@ -193,6 +194,10 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	if s.tryOpenMerchant(player, details.TargetID) {
 		return
 	}
+	// 僵尸村民：带虚弱效果时用金苹果开始治愈（原版 ZombieVillager.mobInteract）。
+	if s.tryCureZombieVillager(player, details) {
+		return
+	}
 	px, py, pz, _, _ := player.playerPosition()
 	handSlot := player.selectedHotbarSlot()
 	if details.Hand == 1 {
@@ -322,6 +327,106 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 func mobAcceptsFood(kind mobKind, stack item.Stack) bool {
 	tag := mobFoodTag(kind)
 	return tag != "" && registry.ItemInTag(tag, stack.ItemID)
+}
+
+// pendingZombieVillagerCure 是倒计时到期的僵尸村民治愈结果。
+// 治愈在 tickMobs 的实体锁外结算（addMob 需要再次加 entityMu），
+// 因此这里只携带原位置与要沿用到村民上的年龄/交易状态。
+type pendingZombieVillagerCure struct {
+	dim world.Dimension
+	x   float64
+	y   float64
+	z   float64
+	// baby 是僵尸村民的幼年标记；治愈后的村民沿用该年龄状态。
+	baby bool
+	// trades/tradeXP/tradeLevel 是僵尸村民身上的村民交易状态。
+	trades     []merchantOffer
+	tradeXP    int32
+	tradeLevel int32
+}
+
+// tryCureZombieVillager 处理对带虚弱效果的僵尸村民使用金苹果，开始治愈
+// 倒计时。
+//
+// 对照 1.21.11 的 ZombieVillager.mobInteract：手持普通金苹果（附魔金苹果是
+// 另一个物品）且目标带有虚弱效果、尚未在治愈中时，把转化倒计时设为
+// nextInt(2400) + 3600 tick（180–300 秒）、播放 entity.zombie_villager.cure
+// 并消耗一个金苹果。虚弱效果需要由玩家先用虚弱药水/药箭施加，此处不负责。
+// 返回 true 表示本次交互已被消费。
+func (s *Server) tryCureZombieVillager(player *session, details protocol.InteractDetails) bool {
+	handSlot := player.selectedHotbarSlot()
+	if details.Hand == 1 {
+		handSlot = item.SlotOffhand
+	}
+	if !isItem(player.inventory.Get(handSlot), "minecraft:golden_apple") {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	s.entityMu.Lock()
+	m := s.mobs[details.TargetID]
+	if m == nil || m.Dead || m.Dim != player.dimensionID() || m.Kind != mobZombieVillager ||
+		m.CureTicks > 0 || !m.Effects[registry.MobEffectWeakness].active ||
+		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		s.entityMu.Unlock()
+		return false
+	}
+	m.CureTicks = mobZombieVillagerCureMinTicks + s.nextInt(mobZombieVillagerCureSpanTicks)
+	id, dim, x, z := m.ID, m.Dim, m.X, m.Z
+	s.entityMu.Unlock()
+
+	// 原版 ItemStack.consume：生存模式消耗一个金苹果，创造模式不消耗。
+	if player.gameModeID() != uint8(config.GameModeCreative) {
+		held := player.inventory.Get(handSlot)
+		held.Count--
+		if held.Count <= 0 {
+			held = item.Empty()
+		}
+		player.inventory.Set(handSlot, held)
+		player.syncInventorySlot(handSlot)
+	}
+	// 治愈开始播放 entity.zombie_villager.cure（原版由实体事件 16 在客户端
+	// 播放）：音量 1–2、音高 0.3–1.0，与客户端取随机范围的近似一致。
+	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.zombie_villager.cure"); ok {
+		volume := 1 + float32(s.nextRandom()%1000)/1000
+		pitch := 0.3 + float32(s.nextRandom()%1000)/1000*0.7
+		s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
+			sound, protocol.SoundCategoryHostile, id, volume, pitch, 0), x, z, s.playerSnapshot())
+	}
+	return true
+}
+
+// finishZombieVillagerCure 把治愈到期的僵尸村民替换成村民。
+//
+// 原版 ZombieVillager.finishConversion 通过 convertTo 新建一只村民实体（新的
+// 实体 ID，因此客户端先收到旧实体移除、再收到村民的 Add Entity）并保留
+// VillagerData 里的职业、交易与经验。gmcs 没有独立的 VillagerData/职业字段，
+// 职业在服务器侧等价为交易报价、交易经验与交易等级，因此这里搬运这三项；
+// 报价为空时仍由 tryOpenMerchant 按村民报价表懒生成。
+func (s *Server) finishZombieVillagerCure(cure pendingZombieVillagerCure) {
+	villager := s.addMob(cure.dim, mobVillager, cure.x, cure.y, cure.z)
+	if villager == nil {
+		return
+	}
+	s.entityMu.Lock()
+	villager.TradeOffers = cure.trades
+	villager.TradeXP = cure.tradeXP
+	villager.TradeLevel = cure.tradeLevel
+	// addMob 有 5% 的随机幼年判定，这里按僵尸村民的年龄状态覆盖。
+	becameBaby := cure.baby && !villager.Baby
+	if becameBaby {
+		villager.Baby = true
+		villager.AgeTicks = mobBabyGrowTicks
+	}
+	id, dim, x, z := villager.ID, villager.Dim, villager.X, villager.Z
+	s.entityMu.Unlock()
+	if becameBaby {
+		s.broadcastToNearby(dim, protocol.EncodeEntityMetadataBool(
+			id, protocol.EntityMetadataAgeableBabyIndex, true), x, z, s.playerSnapshot())
+	}
+	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.zombie_villager.converted"); ok {
+		s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
+			sound, protocol.SoundCategoryHostile, id, 1, 1, 0), x, z, s.playerSnapshot())
+	}
 }
 
 // isItem 报告堆栈是否为指定物品。
