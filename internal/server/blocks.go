@@ -7,6 +7,7 @@ package server
 import (
 	"log/slog"
 	"math"
+	"strings"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -122,6 +123,11 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 			s.destroyContainer(dim, player, x, y, z, def)
 		}
 	}
+	// 破坏唱片机：掉出唱片并删除方块实体（原版 JukeboxBlock.onRemove 的
+	// Containers.dropContents）。不清理方块实体时唱片会留在已破坏的位置。
+	if name, ok := s.blockNameOf(current); ok && name == jukeboxBlockName {
+		s.dropJukeboxRecord(dim, w, x, y, z)
+	}
 	// 破坏铁砧：关闭破坏者正在使用的铁砧窗口（其他玩家的窗口在下次交互时
 	// 通过 stillValid 校验关闭；破坏位置与窗口不符时不影响）。
 	if isAnvilState(current) {
@@ -198,6 +204,226 @@ var itemBlockOverrides = map[string]string{
 	"minecraft:redstone": "minecraft:redstone_wire",
 }
 
+// 唱片机（minecraft:jukebox）。
+//
+// 交互（原版 JukeboxBlock.useItemOn / useWithoutItem）：
+//   - 空唱片机 + 手持音乐唱片：放入 1 张唱片，has_record=true，唱片保存在
+//     方块实体里（随区块持久化），并向附近玩家发送世界事件 1010（data 是
+//     minecraft:jukebox_song 注册表 ID，客户端据此播放对应的 sound_event）；
+//   - 已有唱片：右键弹出唱片（无论手持什么物品，原版 useItemOn 直接返回
+//     TRY_WITH_EMPTY_HAND），has_record=false，世界事件 1011 停止播放，
+//     唱片作为掉落物弹出。
+//
+// 比较器：原版 JukeboxBlockEntity.getComparatorOutput 返回唱片对应
+// jukebox_song 的 comparator_output（与播放进度无关），无唱片时为 0
+// （见 jukeboxAnalogSignal）。
+
+const (
+	// jukeboxBlockName 是唱片机方块名。
+	jukeboxBlockName = "minecraft:jukebox"
+	// levelEventPlayJukeboxSong 与 levelEventStopJukeboxSong 是唱片机开始/停止
+	// 播放的世界事件（原版 LevelEvent.SOUND_PLAY_JUKEBOX_SONG /
+	// SOUND_STOP_JUKEBOX_SONG）；开始事件的 data 是 jukebox_song 注册表 ID。
+	levelEventPlayJukeboxSong = 1010
+	levelEventStopJukeboxSong = 1011
+	// jukeboxDropPickupDelay 是弹出唱片的拾取延迟（原版
+	// ItemEntity.setDefaultPickUpDelay）。
+	jukeboxDropPickupDelay = 10
+)
+
+// jukeboxSongComparatorOutput 是 jukebox_song 注册名 → 比较器输出强度。
+// 数据取自 1.21.11 官方数据包 data/minecraft/jukebox_song/*.json 的
+// comparator_output 字段（即原版 JukeboxSong.comparatorOutput）：
+// 13→1、cat→2、blocks→3、chirp→4、far→5、mall→6、mellohi→7、stal→8、
+// lava_chicken/strad→9、tears/ward→10、11/creator_music_box→11、
+// creator/wait→12、pigstep/precipice→13、otherside/relic→14、5→15。
+var jukeboxSongComparatorOutput = map[string]int{
+	"minecraft:11":                11,
+	"minecraft:13":                1,
+	"minecraft:5":                 15,
+	"minecraft:blocks":            3,
+	"minecraft:cat":               2,
+	"minecraft:chirp":             4,
+	"minecraft:creator":           12,
+	"minecraft:creator_music_box": 11,
+	"minecraft:far":               5,
+	"minecraft:lava_chicken":      9,
+	"minecraft:mall":              6,
+	"minecraft:mellohi":           7,
+	"minecraft:otherside":         14,
+	"minecraft:pigstep":           13,
+	"minecraft:precipice":         13,
+	"minecraft:relic":             14,
+	"minecraft:stal":              8,
+	"minecraft:strad":             9,
+	"minecraft:tears":             10,
+	"minecraft:wait":              12,
+	"minecraft:ward":              10,
+}
+
+// jukeboxSongName 返回音乐唱片物品对应的 jukebox_song 注册名。
+// 1.21.11 的 21 张音乐唱片与 21 个 jukebox_song 一一对应，歌曲名是物品名
+// 去掉 "minecraft:music_disc_" 前缀；非音乐唱片物品返回 false。
+func jukeboxSongName(itemName string) (string, bool) {
+	const prefix = "minecraft:music_disc_"
+	if !strings.HasPrefix(itemName, prefix) {
+		return "", false
+	}
+	return "minecraft:" + itemName[len(prefix):], true
+}
+
+// jukeboxState 返回 has_record 取指定值的唱片机方块状态。
+// 唱片机没有登记在 registry.BlockPropertyStates 中（生成器只收录需要按属性
+// 查询的方块），因此按状态区间派生：唱片机只有 has_record 一个布尔属性、
+// 共两个连续状态，默认状态（registry.BlockStateIDs）是 has_record=false。
+func jukeboxState(hasRecord bool) (uint16, bool) {
+	defaultState, ok := registry.BlockStateIDs[jukeboxBlockName]
+	if !ok {
+		return 0, false
+	}
+	stateRange, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok || stateRange.End-stateRange.Start != 1 {
+		return 0, false
+	}
+	if !hasRecord {
+		return defaultState, true
+	}
+	if defaultState == stateRange.Start {
+		return stateRange.End, true
+	}
+	return stateRange.Start, true
+}
+
+// tryUseJukebox 处理唱片机右键（语义见本段开头的说明）。返回 true 表示交互
+// 已被处理，调用方不再进入物品使用/方块放置流程。
+func (s *Server) tryUseJukebox(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, state uint16) bool {
+	withRecord, ok := jukeboxState(true)
+	if !ok {
+		return false
+	}
+	if state == withRecord {
+		s.ejectJukeboxRecord(dim, w, use.X, use.Y, use.Z)
+		return true
+	}
+	held := player.inventory.Get(player.selectedHotbarSlot())
+	if held.IsEmpty() {
+		return false
+	}
+	itemName, ok := registry.ItemName(held.ItemID)
+	if !ok {
+		return false
+	}
+	song, ok := jukeboxSongName(itemName)
+	if !ok {
+		return false
+	}
+	// 歌曲必须在 jukebox_song 同步注册表中（世界事件 1010 的 data 用该 ID）。
+	songID, ok := registry.SyncEntryID("minecraft:jukebox_song", song)
+	if !ok {
+		return false
+	}
+	typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", jukeboxBlockName)
+	if !ok {
+		// 方块实体类型缺失时无法安全持久化唱片（区块数据会带错误类型 ID），
+		// 按“不支持”处理而不是写入伪造 ID。
+		slog.Warn("唱片机不可用：缺少方块实体类型注册表项", "block", jukeboxBlockName)
+		return false
+	}
+	disc := held
+	disc.Count = 1
+	entity := world.BlockEntity{
+		TypeID: typeID,
+		Items:  []world.ContainerItem{containerItemFromStack(disc)},
+	}
+	if err := w.SetBlockEntity(use.X, use.Y, use.Z, entity); err != nil {
+		return false
+	}
+	if !w.SetBlock(use.X, use.Y, use.Z, withRecord) {
+		// 方块写入失败时回滚方块实体，避免留下无人使用的唱片记录。
+		_ = w.RemoveBlockEntity(use.X, use.Y, use.Z)
+		return false
+	}
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(withRecord))
+	s.broadcastWorldEvent(dim, [3]int{use.X, use.Y, use.Z}, levelEventPlayJukeboxSong, songID)
+	// 原版 JukeboxSongPlayer.play 在开始播放后 updateNeighborsAt(pos, block)，
+	// 使相邻比较器重新计算模拟输出。
+	s.updateRedstoneAround(dim, use.X, use.Y, use.Z)
+	s.consumeHeldItem(player)
+	return true
+}
+
+// ejectJukeboxRecord 弹出唱片机中的唱片（原版
+// JukeboxBlockEntity.popOutTheItem）：清空方块实体、has_record=false、
+// 世界事件 1011 停止播放，并把唱片作为掉落物弹出到方块中心上方。
+func (s *Server) ejectJukeboxRecord(dim world.Dimension, w *world.World, x, y, z int) {
+	withoutRecord, ok := jukeboxState(false)
+	if !ok {
+		return
+	}
+	disc := s.jukeboxRecordAt(w, x, y, z)
+	if !w.SetBlock(x, y, z, withoutRecord) {
+		return
+	}
+	if err := w.RemoveBlockEntity(x, y, z); err != nil {
+		return
+	}
+	s.broadcastBlockUpdate(dim, x, y, z, int32(withoutRecord))
+	s.broadcastWorldEvent(dim, [3]int{x, y, z}, levelEventStopJukeboxSong, 0)
+	s.updateRedstoneAround(dim, x, y, z)
+	s.popJukeboxDisc(dim, x, y, z, disc)
+}
+
+// dropJukeboxRecord 在唱片机被破坏时掉出唱片并删除方块实体
+// （原版 JukeboxBlock.onRemove → Containers.dropContents）。
+func (s *Server) dropJukeboxRecord(dim world.Dimension, w *world.World, x, y, z int) {
+	disc := s.jukeboxRecordAt(w, x, y, z)
+	if err := w.RemoveBlockEntity(x, y, z); err != nil {
+		return
+	}
+	s.popJukeboxDisc(dim, x, y, z, disc)
+}
+
+// jukeboxRecordAt 返回唱片机方块实体中保存的唱片；无唱片时返回空堆栈。
+func (s *Server) jukeboxRecordAt(w *world.World, x, y, z int) item.Stack {
+	entity, err := w.BlockEntityAt(x, y, z)
+	if err != nil || len(entity.Items) == 0 {
+		return item.Empty()
+	}
+	return stackFromContainer(entity.Items[0])
+}
+
+// popJukeboxDisc 把唱片作为掉落物弹出到方块中心上方（原版
+// popOutTheItem：atLowerCornerWithOffset(0.5, 1.01, 0.5) + offsetRandom(0.7)）。
+func (s *Server) popJukeboxDisc(dim world.Dimension, x, y, z int, disc item.Stack) {
+	if disc.IsEmpty() {
+		return
+	}
+	s.spawnItem(dim, disc,
+		float64(x)+0.5+(randUnit(s)-0.5)*0.7,
+		float64(y)+1.01,
+		float64(z)+0.5+(randUnit(s)-0.5)*0.7,
+		0, 0, 0, jukeboxDropPickupDelay)
+}
+
+// jukeboxAnalogSignal 返回唱片机的比较器输出（原版
+// JukeboxBlockEntity.getComparatorOutput）：唱片对应 jukebox_song 的
+// comparator_output；无唱片或该歌曲没有 comparator_output 数据时为 0。
+func (s *Server) jukeboxAnalogSignal(w *world.World, pos [3]int) int {
+	disc := s.jukeboxRecordAt(w, pos[0], pos[1], pos[2])
+	if disc.IsEmpty() {
+		return 0
+	}
+	itemName, ok := registry.ItemName(disc.ItemID)
+	if !ok {
+		return 0
+	}
+	song, ok := jukeboxSongName(itemName)
+	if !ok {
+		return 0
+	}
+	return jukeboxSongComparatorOutput[song]
+}
+
 // handleUseItemOn 处理 Use Item On（block_place）包：打开容器或放置方块。
 func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	// 原版在 Use Item On 后确认方块预测序号；不确认会让客户端一直保留
@@ -237,6 +463,12 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 					return
 				}
 			}
+		}
+	}
+	// 唱片机：插入/弹出唱片（原版 JukeboxBlock.useItemOn/useWithoutItem）。
+	if name, ok := s.blockNameOf(current); ok && name == jukeboxBlockName {
+		if s.tryUseJukebox(player, w, dim, use, current) {
+			return
 		}
 	}
 	// 右键堆肥桶：填入可堆肥物品 / 取出骨粉（原版 ComposterBlock.useItemOn 与

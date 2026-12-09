@@ -422,6 +422,10 @@ func (s *Server) hasAnalogOutputSignal(state uint16) bool {
 	if name == "minecraft:lectern" {
 		return true
 	}
+	if name == jukeboxBlockName {
+		// 唱片机向比较器提供模拟输出（原版 JukeboxBlock.getAnalogOutputSignal）。
+		return true
+	}
 	_, ok = s.containerDefs[name]
 	return ok
 }
@@ -439,6 +443,11 @@ func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
 			return signal
 		}
 		return 0
+	}
+	if name == jukeboxBlockName {
+		// 唱片机不按填充度计算：直接返回唱片对照 jukebox_song 的
+		// comparator_output（原版 JukeboxBlockEntity.getComparatorOutput）。
+		return s.jukeboxAnalogSignal(w, pos)
 	}
 	def := s.containerDefs[name]
 	if def == nil {
