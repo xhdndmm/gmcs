@@ -30,6 +30,7 @@ type Router struct {
 	carverReplaceables       map[string]struct{}
 	netherCarverReplaceables map[string]struct{}
 	features                 *featureRegistry
+	biomeFeaturesEnabled     bool
 	biomeSetCache            map[chunkCoord]map[string]struct{}
 	configuredCache          map[string]placedFeature
 	structureTerrain         map[chunkCoord]map[string]*[256]int
@@ -92,6 +93,7 @@ func NewRouterWithPerformance(data *Data, settingName string, seed int64, profil
 		biomeSetCache:        make(map[chunkCoord]map[string]struct{}),
 		configuredCache:      make(map[string]placedFeature),
 		structureTerrain:     make(map[chunkCoord]map[string]*[256]int),
+		biomeFeaturesEnabled: true,
 		regionsEnabled:       true,
 		featureCache:         newFeatureResultCacheWithLimits(profile.FeatureResultCacheLimit, profile.PreparedChunkCacheLimit),
 		baseChunkCache:       newBaseChunkCache(profile.BaseChunkCacheLimit),
@@ -211,6 +213,7 @@ func (r *Router) NewSession() *Router {
 		carverReplaceables:       r.carverReplaceables,
 		netherCarverReplaceables: r.netherCarverReplaceables,
 		features:                 r.features,
+		biomeFeaturesEnabled:     r.biomeFeaturesEnabled,
 		biomeSetCache:            make(map[chunkCoord]map[string]struct{}),
 		configuredCache:          make(map[string]placedFeature),
 		structureTerrain:         make(map[chunkCoord]map[string]*[256]int),
@@ -290,7 +293,10 @@ func (r *Router) SetRegionFeaturesEnabled(enabled bool) {
 }
 
 // SetFeaturesEnabled 控制是否执行群系地物（诊断/对拍用）。
+// 结构内 feature_pool_element 属于结构本身，即使关闭群系地物也必须继续执行；
+// 因此这里保留已解析的 feature registry，只切换群系地物执行开关。
 func (r *Router) SetFeaturesEnabled(enabled bool) {
+	r.biomeFeaturesEnabled = enabled
 	if enabled {
 		if r.features == nil {
 			features, err := parseFeatureRegistry(r.data)
@@ -298,9 +304,7 @@ func (r *Router) SetFeaturesEnabled(enabled bool) {
 				r.features = features
 			}
 		}
-		return
 	}
-	r.features = nil
 }
 
 // SetFeatureIndexOffset 仅用于诊断：在 setFeatureSeed 时给 feature index 加偏移。

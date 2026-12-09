@@ -26,7 +26,8 @@ type structureStartStore struct {
 
 // diskStructureStart 是 structureStart 的可持久化表示。
 type diskStructureStart struct {
-	Pieces []diskStructurePiece `json:"pieces"`
+	Pieces    []diskStructurePiece    `json:"pieces"`
+	Junctions []diskStructureJunction `json:"junctions,omitempty"`
 }
 
 type diskStructurePiece struct {
@@ -36,10 +37,17 @@ type diskStructurePiece struct {
 	Rotation          int                  `json:"rotation"`
 	Mirror            bool                 `json:"mirror,omitempty"`
 	Materialized      bool                 `json:"materialized,omitempty"`
+	Projection        string               `json:"projection,omitempty"`
+	Feature           string               `json:"feature,omitempty"`
 	TerrainAdaptation string               `json:"terrain_adaptation,omitempty"`
 	GroundLevelDelta  int                  `json:"ground_level_delta,omitempty"`
 	Size              [3]int               `json:"size,omitempty"`
 	Blocks            []diskStructureBlock `json:"blocks,omitempty"`
+}
+
+type diskStructureJunction struct {
+	Point [3]int `json:"point"`
+	Owner [6]int `json:"owner"`
 }
 
 type diskStructureBlock struct {
@@ -71,13 +79,30 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 	if err := json.Unmarshal(raw, &disk); err != nil {
 		return nil, false
 	}
-	start := &structureStart{pieces: make([]structurePiece, 0, len(disk.Pieces))}
+	start := &structureStart{
+		pieces:    make([]structurePiece, 0, len(disk.Pieces)),
+		junctions: make([]structureJunction, 0, len(disk.Junctions)),
+	}
+	for _, item := range disk.Junctions {
+		start.junctions = append(start.junctions, structureJunction{
+			point: beardBox{
+				MinX: item.Point[0], MinY: item.Point[1], MinZ: item.Point[2],
+				MaxX: item.Point[0], MaxY: item.Point[1], MaxZ: item.Point[2],
+			},
+			owner: beardBox{
+				MinX: item.Owner[0], MinY: item.Owner[1], MinZ: item.Owner[2],
+				MaxX: item.Owner[3], MaxY: item.Owner[4], MaxZ: item.Owner[5],
+			},
+		})
+	}
 	for _, item := range disk.Pieces {
 		piece := structurePiece{
 			name:              item.Name,
 			origin:            item.Origin,
 			rotation:          templateRotation(item.Rotation),
 			mirror:            item.Mirror,
+			projection:        item.Projection,
+			feature:           item.Feature,
 			terrainAdaptation: item.TerrainAdaptation,
 			groundLevelDelta:  item.GroundLevelDelta,
 			size:              item.Size,
@@ -107,13 +132,27 @@ func (s *structureStartStore) save(key structureStartKey, start *structureStart)
 	if s == nil || s.dir == "" || start == nil {
 		return
 	}
-	disk := diskStructureStart{Pieces: make([]diskStructurePiece, 0, len(start.pieces))}
+	disk := diskStructureStart{
+		Pieces:    make([]diskStructurePiece, 0, len(start.pieces)),
+		Junctions: make([]diskStructureJunction, 0, len(start.junctions)),
+	}
+	for _, junction := range start.junctions {
+		disk.Junctions = append(disk.Junctions, diskStructureJunction{
+			Point: [3]int{junction.point.MinX, junction.point.MinY, junction.point.MinZ},
+			Owner: [6]int{
+				junction.owner.MinX, junction.owner.MinY, junction.owner.MinZ,
+				junction.owner.MaxX, junction.owner.MaxY, junction.owner.MaxZ,
+			},
+		})
+	}
 	for _, piece := range start.pieces {
 		item := diskStructurePiece{
 			Name:              piece.name,
 			Origin:            piece.origin,
 			Rotation:          int(piece.rotation),
 			Mirror:            piece.mirror,
+			Projection:        piece.projection,
+			Feature:           piece.feature,
 			TerrainAdaptation: piece.terrainAdaptation,
 			GroundLevelDelta:  piece.groundLevelDelta,
 			Size:              piece.size,

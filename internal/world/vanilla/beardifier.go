@@ -20,6 +20,10 @@ type beardBox struct {
 	MaxX, MaxY, MaxZ int
 }
 
+func pointBeardBox(x, y, z int) beardBox {
+	return beardBox{MinX: x, MinY: y, MinZ: z, MaxX: x, MaxY: y, MaxZ: z}
+}
+
 func (b beardBox) empty() bool {
 	return b.MaxX < b.MinX || b.MaxY < b.MinY || b.MaxZ < b.MinZ
 }
@@ -160,7 +164,7 @@ func beardKernelOffset(dx, dy, dz, height int) float64 {
 	// 核函数查表的 +0.5 落在 dy 轴上（eud.h 的初始化把 0.5 加在查表
 	// 索引最内层的坐标上），不是 height 轴；beard_box 中两者不同。
 	kernelY := float64(dy) + 0.5
-	kernel := math.Exp(-math.Sqrt(float64(dx*dx)+kernelY*kernelY+float64(dz*dz)) / 16)
+	kernel := math.Exp(-(float64(dx*dx) + kernelY*kernelY + float64(dz*dz)) / 16)
 	factor := -d * invSqrtApprox((float64(dx*dx)+d*d+float64(dz*dz))/2) / 2
 	return factor * kernel
 }

@@ -29,9 +29,19 @@ func TestInvSqrtApproxMatchesMth(t *testing.T) {
 
 func TestBeardKernelZeroOffset(t *testing.T) {
 	// beardKernelOffset(0,0,0,0) = -0.5*invsqrt(0.125)/2 * exp(-0.5/16)。
-	want := -0.5 * 2.8277186031818555 / 2 * math.Exp(-0.5/16)
+	want := -0.5 * 2.8277186031818555 / 2 * math.Exp(-0.25/16)
 	if got := beardKernelOffset(0, 0, 0, 0); math.Abs(got-want) > 1e-15 {
 		t.Fatalf("beardKernelOffset(0,0,0,0)=%.17g, want %.17g", got, want)
+	}
+}
+
+func TestBeardKernelUsesSquaredDistance(t *testing.T) {
+	// 官方 eud.a(int,int,int,int) 使用 bgj.f(x,y,z) 的平方距离，
+	// 而不是 sqrt 后距离。
+	invSqrt := invSqrtApprox((64.0 + 0.25) / 2)
+	want := -0.5 * invSqrt / 2 * math.Exp(-(64.0+0.25)/16)
+	if got := beardKernelOffset(8, 0, 0, 0); math.Abs(got-want) > 1e-6 {
+		t.Fatalf("beardKernelOffset(8,0,0,0)=%.17g, want %.17g", got, want)
 	}
 }
 

@@ -169,7 +169,7 @@ func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, b
 			chunk = cached.materialize()
 			biomes, _ = r.Biomes()
 		}
-		if chunk == nil || biomes == nil || r.features == nil {
+		if chunk == nil || biomes == nil || r.features == nil || !r.biomeFeaturesEnabled {
 			return
 		}
 		// 在应用地物前保存基础地形快照，供其他区块的地物 WorldGenRegion
@@ -205,7 +205,7 @@ func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, b
 // 的写入合并进来。结果按 3×3 缓存，连续生成相邻区块时每个区块的地物只
 // 执行一次。
 func (r *Router) applyRegionFeatures(chunk *GeneratedChunk, biomes *BiomeSource, prepared bool) {
-	if r.features == nil {
+	if !r.biomeFeaturesEnabled || r.features == nil {
 		return
 	}
 	if r.featureCache == nil || !r.regionsEnabled {

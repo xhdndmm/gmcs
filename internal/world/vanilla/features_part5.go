@@ -508,10 +508,8 @@ func (r *Router) placeBlobFoliage(chunk *GeneratedChunk, world *featureWorld, ra
 			// BlobFoliagePlacer.shouldSkipLocation 的正方向角点规则。
 			// 该分支来自单树/计数级对拍：radius=1 四角规则把森林 4×4
 			// 原木+树叶残差从 8,216 降到 7,315，叶落从 1,529 降到 1,494。
-			if rowRadius == 1 {
-				return absInt(dx) == rowRadius && absInt(dz) == rowRadius &&
-					(random.nextIntBounded(2) == 0 || dy == 0)
-			}
+			// radius=1 的历史实验说明已废弃；当前行为严格对应
+			// BlobFoliagePlacer.shouldSkipLocation，顶层也按 Java 顺序消费随机数。
 			return dx == rowRadius && dz == rowRadius && (random.nextIntBounded(2) == 0 || dy == 0)
 		})
 	}

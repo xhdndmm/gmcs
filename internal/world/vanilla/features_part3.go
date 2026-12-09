@@ -61,7 +61,7 @@ func (r *Router) featureAllowedAt(feature string, biomes *BiomeSource, position 
 }
 
 func (r *Router) applyFeatures(chunk *GeneratedChunk, biomes *BiomeSource) {
-	if r.features == nil {
+	if !r.biomeFeaturesEnabled || r.features == nil {
 		return
 	}
 	if len(r.features.featureSteps) == 0 {
@@ -364,6 +364,12 @@ func (w *featureWorld) OceanFloorHeight(x, z int) int {
 // 随机数消耗与地物自身的随机数消耗是交错进行的；先算完所有位置再放置会从
 // 第二个位置起把随机流错位。
 func (r *Router) applyPlacedFeature(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, placed placedFeature, biomes *BiomeSource) {
+	r.applyPlacedFeatureFrom(chunk, world, random, placed, biomes,
+		featurePosition{x: chunk.MinX, y: 0, z: chunk.MinZ})
+}
+
+func (r *Router) applyPlacedFeatureFrom(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom,
+	placed placedFeature, biomes *BiomeSource, origin featurePosition) {
 	var apply func(index int, position featurePosition)
 	apply = func(index int, position featurePosition) {
 		if index >= len(placed.placements) {
@@ -496,7 +502,7 @@ func (r *Router) applyPlacedFeature(chunk *GeneratedChunk, world *featureWorld, 
 			return
 		}
 	}
-	apply(0, featurePosition{x: chunk.MinX, y: 0, z: chunk.MinZ})
+	apply(0, origin)
 }
 
 func (r *Router) placePlacedFeatureAt(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, placed placedFeature, position featurePosition) {
@@ -520,7 +526,7 @@ func (r *Router) placePlacedFeatureAt(chunk *GeneratedChunk, world *featureWorld
 	case placed.vegetation != nil:
 		r.placeVegetationPatch(chunk, random, *placed.vegetation, position.x, position.y, position.z)
 	case placed.pile != nil:
-		r.placeBlockPile(chunk, random, *placed.pile, position.x, position.y, position.z)
+		r.placeBlockPile(chunk, world, random, *placed.pile, position.x, position.y, position.z)
 	case placed.disk != nil:
 		r.placeDisk(chunk, random, *placed.disk, position.x, position.y, position.z)
 	case placed.bamboo != nil:
@@ -957,24 +963,37 @@ func (r *Router) placeDisk(chunk *GeneratedChunk, random *legacyRandom, configur
 	}
 }
 
-func (r *Router) placeBlockPile(chunk *GeneratedChunk, random *legacyRandom, configuration pileConfiguration, x, y, z int) {
+func (r *Router) placeBlockPile(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom,
+	configuration pileConfiguration, x, y, z int) {
+	if world == nil {
+		world = r.newFeatureWorld(chunk)
+	}
+	if y < chunk.MinY+5 {
+		return
+	}
 	radiusX := random.nextIntBounded(2) + 2
 	radiusZ := random.nextIntBounded(2) + 2
-	for dx := -radiusX; dx <= radiusX; dx++ {
-		for dz := -radiusZ; dz <= radiusZ; dz++ {
-			for dy := 0; dy <= 1; dy++ {
+	// BlockPos.betweenClosed 的顺序是 x 最快、随后 y、最后 z。该顺序直接
+	// 决定 BlockPileFeature 仍在条件内的随机数消费，不能交换循环层级。
+	for dz := -radiusZ; dz <= radiusZ; dz++ {
+		for dy := 0; dy <= 1; dy++ {
+			for dx := -radiusX; dx <= radiusX; dx++ {
 				if float32(dx*dx+dz*dz) > random.nextFloat()*10-random.nextFloat()*6 && random.nextFloat() >= 0.031 {
 					continue
 				}
 				posX, posY, posZ := x+dx, y+dy, z+dz
-				if !chunk.InRange(posX, posY, posZ) || !chunk.BlockAt(posX, posY, posZ).IsAir() {
+				if !world.InRange(posX, posY, posZ) || !world.BlockAt(posX, posY, posZ).IsAir() {
 					continue
 				}
-				below := chunk.BlockAt(posX, posY-1, posZ)
-				if below.IsAir() || below.HasFluid() {
+				below := world.BlockAt(posX, posY-1, posZ)
+				if below.Name == "minecraft:dirt_path" {
+					if !random.nextBoolean() {
+						continue
+					}
+				} else if !solidRenderBlock(below) {
 					continue
 				}
-				chunk.SetBlock(posX, posY, posZ, configuration.provider.sample(random))
+				world.SetBlock(posX, posY, posZ, configuration.provider.sample(random))
 			}
 		}
 	}

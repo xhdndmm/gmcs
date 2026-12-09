@@ -14,7 +14,7 @@ vancmp 参数基准：
 
 | 家族 | 参考世界/区域 | 区块范围 | 残差 | 状态 |
 | --- | --- | --- | ---: | --- |
-| 村庄 plains | `refstruct/region/r.-5.2.mca` | (-136..-133, 73..76) | 10,044 / 1,572,864 | 部分；bell 已精确对齐 |
+| 村庄 plains | `refstruct/region/r.-5.2.mca` | (-136..-133, 73..76) | 3,493 / 1,572,864 | 部分；bell 已精确对齐 |
 | 矿洞 mineshaft | `refdefault/region/r.0.1.mca` | (8..11, 31..34) | 62,938 / 884,736 | 不可采信：参考世界含其他结构/地物，需专门结构参考 |
 | 试炼密室 trial_chambers | `refstruct/region/r.-5.2.mca` | (-130..-127, 69..72) | 0 / 0 | blocked：参考区块 status=structure_starts，不是 full |
 | 下界要塞 fortress | `refcurrent/world/DIM-1/region/r.-1.0.mca` | (-10..-7, 0..3) | 0 / 0 | blocked：参考区块未到 full |
@@ -31,7 +31,7 @@ vancmp 参数基准：
 村庄参考：
 
 ```text
--beard=true   10,044 / 1,572,864
+-beard=true   3,493 / 1,572,864
 -beard=false   9,960 / 1,572,864
 ```
 

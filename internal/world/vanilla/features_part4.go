@@ -165,9 +165,12 @@ func (s springConfiguration) matches(block SurfaceBlock) bool {
 
 func (r *Router) placePatch(chunk *GeneratedChunk, random *legacyRandom, patch patchConfiguration, x, y, z int) {
 	for attempt := 0; attempt < patch.tries; attempt++ {
-		offsetX := x + random.nextIntBounded(patch.xzSpread*2+1) - patch.xzSpread
-		offsetY := y + random.nextIntBounded(patch.yzSpread*2+1) - patch.yzSpread
-		offsetZ := z + random.nextIntBounded(patch.xzSpread*2+1) - patch.xzSpread
+		// RandomPatchFeature 对每个轴调用两次 nextInt(spread+1) 并相减；
+		// 不是一次 nextInt(2*spread+1) 再减 spread。两者范围相同，但随机流
+		// 消费和分布不同，会从结构中的下一个 feature piece 开始整体错位。
+		offsetX := x + random.nextIntBounded(patch.xzSpread+1) - random.nextIntBounded(patch.xzSpread+1)
+		offsetY := y + random.nextIntBounded(patch.yzSpread+1) - random.nextIntBounded(patch.yzSpread+1)
+		offsetZ := z + random.nextIntBounded(patch.xzSpread+1) - random.nextIntBounded(patch.xzSpread+1)
 		r.applyFeatureRef(chunk, random, patch.feature, offsetX, offsetY, offsetZ)
 	}
 }
@@ -512,7 +515,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, random *legacyRandom, re
 		case placed.vegetation != nil:
 			r.placeVegetationPatch(chunk, random, *placed.vegetation, x, y, z)
 		case placed.pile != nil:
-			r.placeBlockPile(chunk, random, *placed.pile, x, y, z)
+			r.placeBlockPile(chunk, world, random, *placed.pile, x, y, z)
 		case placed.disk != nil:
 			r.placeDisk(chunk, random, *placed.disk, x, y, z)
 		case placed.bamboo != nil:
@@ -660,7 +663,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, random *legacyRandom, re
 		case placed.vegetation != nil:
 			r.placeVegetationPatch(chunk, random, *placed.vegetation, position.x, position.y, position.z)
 		case placed.pile != nil:
-			r.placeBlockPile(chunk, random, *placed.pile, position.x, position.y, position.z)
+			r.placeBlockPile(chunk, world, random, *placed.pile, position.x, position.y, position.z)
 		case placed.disk != nil:
 			r.placeDisk(chunk, random, *placed.disk, position.x, position.y, position.z)
 		case placed.bamboo != nil:

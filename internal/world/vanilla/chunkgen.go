@@ -336,7 +336,7 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 	var chunk *GeneratedChunk
 	var biomes *BiomeSource
 	prepared := false
-	if r.features != nil && r.featureCache != nil {
+	if r.biomeFeaturesEnabled && r.features != nil && r.featureCache != nil {
 		chunk = r.featureCache.takePrepared(chunkCoord{x: chunkX, z: chunkZ})
 		if chunk != nil {
 			prepared = true
@@ -365,7 +365,7 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 			beardApplied = true
 		}
 	}
-	if r.features != nil {
+	if r.biomeFeaturesEnabled && r.features != nil {
 		// 即使中心区块是 prepared 结果，邻域地物仍可能读取基础地形快照；
 		// 预先填充 5×5 邻域，避免在地物执行时串行生成缺失的 base chunk。
 		r.prefetchBaseNeighborhood(chunk)

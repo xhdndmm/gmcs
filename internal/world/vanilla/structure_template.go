@@ -7,6 +7,7 @@ package vanilla
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -33,6 +34,7 @@ type jigsawBlock struct {
 	FinalState        string
 	Joint             string
 	Direction         string
+	TopDirection      string
 	SelectionPriority int
 	PlacementPriority int
 }
@@ -51,6 +53,7 @@ type templatePoolElement struct {
 type templatePoolElementDef struct {
 	Type       string
 	Location   string
+	Feature    string
 	Projection string
 	Processors string
 	Elements   []templatePoolElement
@@ -141,17 +144,49 @@ func (t *structureTemplate) jigsawBlocks() []jigsawBlock {
 			orientation := t.Palette[block.State].Properties["orientation"]
 			if fields := strings.Split(orientation, "_"); len(fields) > 0 {
 				jigsaw.Direction = fields[0]
+				if len(fields) > 1 {
+					jigsaw.TopDirection = fields[1]
+				}
 			}
 		}
-		jigsaw.Name, _ = nbtStringValue(block.NBT["name"])
-		jigsaw.Target, _ = nbtStringValue(block.NBT["target"])
-		jigsaw.Pool, _ = nbtStringValue(block.NBT["pool"])
+		name, _ := nbtStringValue(block.NBT["name"])
+		target, _ := nbtStringValue(block.NBT["target"])
+		pool, _ := nbtStringValue(block.NBT["pool"])
+		jigsaw.Name = qualify(name)
+		jigsaw.Target = qualify(target)
+		jigsaw.Pool = qualify(pool)
+		if jigsaw.Name == "" {
+			jigsaw.Name = "minecraft:empty"
+		}
+		if jigsaw.Target == "" {
+			jigsaw.Target = "minecraft:empty"
+		}
+		if jigsaw.Pool == "" {
+			jigsaw.Pool = "minecraft:empty"
+		}
 		jigsaw.FinalState, _ = nbtStringValue(block.NBT["final_state"])
 		jigsaw.Joint, _ = nbtStringValue(block.NBT["joint"])
+		if jigsaw.Joint == "" {
+			if jigsaw.Direction == "up" || jigsaw.Direction == "down" {
+				jigsaw.Joint = "rollable"
+			} else {
+				jigsaw.Joint = "aligned"
+			}
+		}
 		jigsaw.SelectionPriority = nbtIntValue(block.NBT["selection_priority"])
 		jigsaw.PlacementPriority = nbtIntValue(block.NBT["placement_priority"])
 		result = append(result, jigsaw)
 	}
+	sort.SliceStable(result, func(i, j int) bool {
+		left, right := result[i].Pos, result[j].Pos
+		if left[1] != right[1] {
+			return left[1] < right[1]
+		}
+		if left[0] != right[0] {
+			return left[0] < right[0]
+		}
+		return left[2] < right[2]
+	})
 	return result
 }
 
@@ -187,7 +222,11 @@ func parseTemplatePool(raw []byte) (*templatePool, error) {
 		if err != nil {
 			return nil, fmt.Errorf("elements[%d]：%w", index, err)
 		}
-		pool.Elements = append(pool.Elements, templatePoolElement{Weight: entry.Weight, Element: element})
+		weight := entry.Weight
+		if weight == 0 {
+			weight = 1
+		}
+		pool.Elements = append(pool.Elements, templatePoolElement{Weight: weight, Element: element})
 	}
 	return pool, nil
 }
@@ -197,6 +236,7 @@ func parsePoolElement(raw json.RawMessage) (templatePoolElementDef, error) {
 		Type        string          `json:"type"`
 		ElementType string          `json:"element_type"`
 		Location    string          `json:"location"`
+		Feature     string          `json:"feature"`
 		Projection  string          `json:"projection"`
 		Processors  json.RawMessage `json:"processors"`
 		Elements    []struct {
@@ -214,6 +254,7 @@ func parsePoolElement(raw json.RawMessage) (templatePoolElementDef, error) {
 	def := templatePoolElementDef{
 		Type:       qualify(elementType),
 		Location:   qualify(encoded.Location),
+		Feature:    qualify(encoded.Feature),
 		Projection: encoded.Projection,
 	}
 	if len(encoded.Processors) != 0 {
@@ -227,7 +268,11 @@ func parsePoolElement(raw json.RawMessage) (templatePoolElementDef, error) {
 		if err != nil {
 			return templatePoolElementDef{}, err
 		}
-		def.Elements = append(def.Elements, templatePoolElement{Weight: entry.Weight, Element: element})
+		weight := entry.Weight
+		if weight == 0 {
+			weight = 1
+		}
+		def.Elements = append(def.Elements, templatePoolElement{Weight: weight, Element: element})
 	}
 	return def, nil
 }

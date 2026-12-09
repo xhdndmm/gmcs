@@ -5,7 +5,7 @@
 参考世界位于 `C:\Users\ziyua\tmp-mcref\server`。旧数字只作为历史对照。
 
 > **2026-12-09 当前值（canonical）**：主世界 8×8 完整 **26,369**；下界 8×8
-> 完整 **399,359**；森林 4×4 **7,400**；村庄 16 区块 **10,288**；
+> 完整 **399,359**；森林 4×4 **7,400**；村庄 16 区块 **3,493**；
 > 远区边界 **1,239**；末地 8×8 完整 **0**。除森林和村庄外
 > 语义修正外，其余为 12-07 记录，未在 12-08 复跑。下文 §1–§15 是历史
 > 记录；§10–§13 曾出现重复编号，已把后一组改为 §16–§21，引用时以标题为准。
@@ -1030,3 +1030,35 @@ HEAD^：  526.7 ms/op  90.4 MB/op  381,975 allocs/op
 ```
 
 差异在噪声内；修复解除了单区块 >10 分钟的病态路径，没有引入分配回退。
+
+### 22.6 2026-12-09 Village Jigsaw, Beardifier, and FeaturePool
+
+The 16-chunk village comparison is now 3,493 / 1,572,864, down from the
+previous 3,536 baseline.
+
+Confirmed in this pass:
+
+- the plains village at chunk (-136,73), seed 4321, matches the official 174
+  pieces for type, position, rotation, size, and ground_level_delta;
+- WORLD_SURFACE_WG uses the NOISE density surface;
+- Beardifier rigid/junction boxes, strict 12-block bounds, and squared-distance
+  kernels match the official implementation;
+- feature_pool_element uses the structure generation-step index and official
+  random stream, including with -features=false;
+- RandomPatch, SimpleStateProvider, RotatedBlockProvider, and BlockPile random
+  consumption now follow 1.21.11 behavior.
+
+The remaining village mismatch is concentrated in adjusted template material
+and cross-chunk FeaturePool writes. The village is therefore not complete.
+
+Regression tests:
+
+- TestVillageJigsawMatchesVanilla
+- TestVillageFeaturePoolExecutesVanillaFeatures
+- TestFeatureFamilyGolden
+
+Run:
+
+    vancmp -mca villageclean2/world/region/r.-5.2.mca -seed 4321 -limit 100 \
+      -cx-min -136 -cx-max -133 -cz-min 73 -cz-max 76 \
+      -features=false -carvers=false -ore-veins=false -structures=true
