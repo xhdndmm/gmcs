@@ -1068,10 +1068,7 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 				break
 			}
 		}
-		interval := s.tickInterval
-		if interval <= 0 {
-			interval = defaultTickInterval
-		}
+		interval := s.currentTickInterval()
 		if elapsed > interval {
 			s.metrics.tickOverruns.Add(1)
 		}

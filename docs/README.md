@@ -138,6 +138,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/kill [目标]` | 击杀玩家或 `@e` 匹配的生物/掉落物；玩家走正常死亡流程（等级 3） |
 | `/damage <目标> <伤害> [伤害类型] [at <x y z>|by <实体>]` | 对玩家/生物造成伤害；默认 `minecraft:generic`，支持位置与来源实体（等级 2） |
 | `/ride <目标> mount <载具>` / `/ride <目标> dismount` | 强制玩家骑乘可骑乘生物/载具或下坐骑；不要求鞍和距离（等级 2） |
+| `/tick freeze|unfreeze|step [次数]|rate <1-10000>|query` | 冻结/恢复/单步/调整 Tick 速率并查询状态（等级 3） |
 | `/execute as\|at\|positioned\|rotated ... run <命令>` | 改变命令执行者/位置/朝向/维度后执行；`as` 支持玩家，`at` 支持玩家/生物/掉落物/箭矢/经验球/载具/TNT（等级 2） |
 | `/data get\|merge\|modify\|remove entity\|block ...` | 读取或修改实体/方块实体数据；实体常用字段（Tags/Health/Pos/Rotation 等）与容器 `Items`/`LootTable` 已接入，支持简化 NBT 路径（等级 2） |
 | `/locate biome <群系>` | 在附近有限范围内查找群系（等级 2） |
@@ -157,7 +158,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 
 `ops` 名单项支持 `name`（等价 4 级）或 `name:level`（1–4 级），命令树按玩家等级过滤并在执行时再次校验
 （`/say`、`/gamemode`、`/setblock`、`/fill`、`/clone`、`/title`、`/bossbar`、`/particle`、`/stopsound`、`/summon`、`/effect`、`/enchant`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear`、`/damage`、`/ride`、`/execute`、`/data`、`/locate`、`/tag`、`/scoreboard`、`/team` 需 2 级，
-`/kick`、`/kill`、`/dimension`、`/save-all`、`/whitelist`、`/ban`、`/pardon`、`/banlist`、`/op`、`/deop` 需 3 级；`/stop`、`/save-off`、`/save-on` 需 4 级；`/help`、`/list`、`/spawn` 所有玩家可用）。
+`/kick`、`/kill`、`/dimension`、`/tick`、`/save-all`、`/whitelist`、`/ban`、`/pardon`、`/banlist`、`/op`、`/deop` 需 3 级；`/stop`、`/save-off`、`/save-on` 需 4 级；`/help`、`/list`、`/spawn` 所有玩家可用）。
 也可以不改 `ops`，而在 `permissions` 中按玩家授予权限节点（如
 `"permissions": {"Alice": "gmcs.command.gamemode", "*": "gmcs.command.spawn"}`）：
 拥有节点即可使用对应命令，节点形式为 `gmcs.command.<命令名>`。

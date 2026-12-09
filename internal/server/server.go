@@ -143,6 +143,10 @@ type Server struct {
 
 	// tickInterval 是实体 Tick 间隔；<= 0 时禁用后台 Tick（测试手动驱动）。
 	tickInterval time.Duration
+	// /tick 运行时控制：冻结、待执行步数、覆盖的 tick 间隔（纳秒）。
+	tickFrozen    atomic.Bool
+	tickSteps     atomic.Int32
+	tickRateNanos atomic.Int64
 
 	// chunkUnloadInterval 是区块内存卸载扫描的周期；<= 0 时禁用后台周期卸载
 	// （测试通过显式调用 unloadFarChunks 驱动，保证断言不被周期卸载干扰）。
