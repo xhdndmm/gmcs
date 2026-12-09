@@ -196,8 +196,19 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	woolDrop := int32(0)
 	sheared := false
 
-	// 命名牌：使用命名牌物品自身的 custom_name 组件；空名称不消耗。
-	if isItem(held, "minecraft:name_tag") && held.CustomName != "" {
+	// 牵引绳：再次使用解除；否则绑定到玩家。物品消耗由下方统一处理。
+	if isItem(held, "minecraft:lead") {
+		if m.LeashHolder == player.uuid {
+			m.LeashHolder = [16]byte{}
+			m.LeashHolderID = 0
+			packets = append(packets, protocol.EncodeSetEntityLink(m.ID, 0))
+		} else {
+			m.LeashHolder = player.uuid
+			m.LeashHolderID = player.entityID
+			packets = append(packets, protocol.EncodeSetEntityLink(m.ID, player.entityID))
+			consumed = true
+		}
+	} else if isItem(held, "minecraft:name_tag") && held.CustomName != "" {
 		m.CustomName = held.CustomName
 		m.CustomNameVisible = true
 		packets = append(packets,

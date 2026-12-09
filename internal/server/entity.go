@@ -789,6 +789,10 @@ type mob struct {
 	// CustomName/CustomNameVisible 是命名牌设置的自定义名称。
 	CustomName        string
 	CustomNameVisible bool
+	// LeashHolder 是牵引到玩家的 UUID；LeashHolderID 是本 tick 解析出的
+	// 运行时实体 ID（0 表示未解析/无牵引）。
+	LeashHolder   [16]byte
+	LeashHolderID int32
 	// Tamed/Sitting 是可驯服生物（猫/狼/鹦鹉/豹猫）的 TamableAnimal 状态；
 	// Owner 是最近一次驯服它的玩家名（用于简单归属持久化）。
 	Tamed   bool
@@ -1094,6 +1098,7 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	if simulateEntities {
 		s.tickPhantomSpawns(players)
 		s.tickMobs(players)
+		s.tickLeashes(players)
 		s.tickEvokerFangs(players)
 		s.tickVehicles(players)
 		s.tickDragon(players)

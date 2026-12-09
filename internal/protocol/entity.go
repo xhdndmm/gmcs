@@ -579,3 +579,13 @@ func EncodeEntityMetadataOptionalText(id int32, index uint8, componentNBT []byte
 	}
 	return append(packet, 0xFF)
 }
+
+// PlayPacketIDSetEntityLink 是 Set Entity Link（客户端 0x62）包 ID。
+const PlayPacketIDSetEntityLink = 0x62
+
+// EncodeSetEntityLink 编码实体牵引链接；destID=0 表示解除。
+func EncodeSetEntityLink(sourceID, destID int32) []byte {
+	packet := AppendVarInt(nil, PlayPacketIDSetEntityLink)
+	packet = AppendVarInt(packet, sourceID)
+	return AppendVarInt(packet, destID)
+}

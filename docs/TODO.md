@@ -294,6 +294,9 @@
   `TestFishingJunkDamage`。
 - 钓鱼天气修正：靠近阶段按原版 `FishingHook.catchingFish` 的 step
   （雨天 +1、上方遮挡 -1）递减；等待阶段保持不变。`TestFishing*` 通过。
+- 牵引绳：右键生物使用 lead 绑定到玩家，Set Entity Link 同步；超过 6 格
+  向持有者拉近；再次使用解除；UUID 随 entities.json 持久化。当前只支持
+  玩家牵引，不支持栅栏绳结/掉落返还。`TestLeadAttachPullDetach`。
 - 命名牌：右键生物使用物品自身的 `custom_name`，同步 Optional<Component>
   与 visible 元数据；空名称不消耗，名称随 entities.json 持久化。
   `TestNameTagNamesMob`/协议布局测试。

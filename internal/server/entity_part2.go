@@ -1081,6 +1081,9 @@ func striderSaddleMetadata(id int32, saddled bool) []byte {
 // mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志、幼年标记与猪鞍）。
 func mobMetadataPackets(m *mob) [][]byte {
 	var packets [][]byte
+	if m.LeashHolderID != 0 {
+		packets = append(packets, protocol.EncodeSetEntityLink(m.ID, m.LeashHolderID))
+	}
 	if m.CustomName != "" {
 		packets = append(packets,
 			protocol.EncodeEntityMetadataOptionalText(m.ID, protocol.EntityMetadataCustomNameIndex,

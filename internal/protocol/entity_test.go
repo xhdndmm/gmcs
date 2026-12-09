@@ -742,3 +742,22 @@ func TestEncodeEntityMetadataOptionalText(t *testing.T) {
 		t.Fatal("metadata terminator missing")
 	}
 }
+
+func TestEncodeSetEntityLink(t *testing.T) {
+	packet := EncodeSetEntityLink(12, 34)
+	offset := 0
+	id, n, err := DecodeVarInt(packet)
+	if err != nil || id != PlayPacketIDSetEntityLink {
+		t.Fatalf("packet id = %d, err=%v", id, err)
+	}
+	offset += n
+	source, n, err := DecodeVarInt(packet[offset:])
+	if err != nil || source != 12 {
+		t.Fatalf("source = %d, err=%v", source, err)
+	}
+	offset += n
+	dest, _, err := DecodeVarInt(packet[offset:])
+	if err != nil || dest != 34 {
+		t.Fatalf("dest = %d, err=%v", dest, err)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gmcs/internal/item"
@@ -259,6 +260,8 @@ type mobRecord struct {
 	// CustomName 是命名牌名称；空表示未命名。
 	CustomName        string `json:"custom_name,omitempty"`
 	CustomNameVisible bool   `json:"custom_name_visible,omitempty"`
+	// LeashHolder 是牵引到的玩家 UUID（hex）。
+	LeashHolder string `json:"leash_holder,omitempty"`
 	// Tamed/Sitting/Owner 是可驯服生物的持久化状态。
 	Tamed   bool   `json:"tamed,omitempty"`
 	Sitting bool   `json:"sitting,omitempty"`
@@ -366,6 +369,13 @@ func loadMerchantOffers(records []merchantOfferRecord) []merchantOffer {
 	return result
 }
 
+func leashHolderHex(uuid [16]byte) string {
+	if uuid == [16]byte{} {
+		return ""
+	}
+	return hex.EncodeToString(uuid[:])
+}
+
 // saveEntities 把全部维度中的生物、掉落物与箭矢写入各自目录（原子写入）。
 func (s *Server) saveEntities() error {
 	s.entitySaveMu.Lock()
@@ -420,6 +430,7 @@ func (s *Server) saveEntities() error {
 			LifeTicks:         m.LifeTicks,
 			CustomName:        m.CustomName,
 			CustomNameVisible: m.CustomNameVisible,
+			LeashHolder:       leashHolderHex(m.LeashHolder),
 			Tamed:             m.Tamed,
 			Sitting:           m.Sitting,
 			Owner:             m.Owner,
@@ -678,6 +689,11 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			Size:              size,
 			CustomName:        record.CustomName,
 			CustomNameVisible: record.CustomNameVisible,
+		}
+		if raw := strings.TrimSpace(record.LeashHolder); raw != "" {
+			if decoded, err := hex.DecodeString(raw); err == nil && len(decoded) == 16 {
+				copy(m.LeashHolder[:], decoded)
+			}
 		}
 		// 着火时长限幅（异常存档不会让生物永久燃烧）。
 		m.FireTicks = clampStoredInt(record.FireTicks, 0, maxStoredFireTicks)
