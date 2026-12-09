@@ -763,17 +763,12 @@ func (s *Server) saveEntities() error {
 		}
 		content = append(content, '\n')
 		path := s.entityFilePath(file.dim)
-		temp := path + ".tmp"
-		if err := os.WriteFile(temp, content, 0o644); err != nil {
+		// 与 players.json 一致走 writeAtomicFile：临时文件先 fsync 再 rename。
+		// 直接 os.WriteFile + rename 只保证名字替换的原子性，掉电/强制终止后
+		// 可能出现“entities.json 存在但为空或被截断”的损坏存档。
+		if err := writeAtomicFile(path, content, 0o644); err != nil {
 			if firstErr == nil {
-				firstErr = fmt.Errorf("写入 %s：%w", temp, err)
-			}
-			continue
-		}
-		if err := os.Rename(temp, path); err != nil {
-			_ = os.Remove(temp)
-			if firstErr == nil {
-				firstErr = fmt.Errorf("重命名 %s：%w", path, err)
+				firstErr = fmt.Errorf("写入 %s：%w", path, err)
 			}
 		}
 	}
