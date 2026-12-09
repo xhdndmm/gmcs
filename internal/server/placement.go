@@ -32,8 +32,7 @@ import (
 //
 // 台阶邻居形状更新见 placement_extra.go（StairsBlock.getStairsShape）。
 // 含水由 blocks.go 的通用放置逻辑通过 WaterloggedStateForPlacement 保留；
-// 已知近似（见 docs/TODO.md）：活板门放置时不检查红石供电
-// （原版供电时直接以打开状态放置）。
+// 活板门放置时会在 blocks.go 中检查目标位置的红石信号并直接选择打开状态。
 
 // torchWallVariants 是地面火把 → 墙式火把的映射。
 var torchWallVariants = map[string]string{
@@ -186,6 +185,28 @@ func orientPlacement(name string, state uint16, yaw, pitch float32, use protocol
 		return table[axisIndexFromFace(use.Direction)], name, true
 	}
 	return state, name, true
+}
+
+// poweredTrapdoorState 把关闭活板门状态映射为 open=true、powered=true 的
+// 放置状态。原版 TrapDoorBlock.getStateForPlacement 在目标位置有红石信号
+// 时直接使用该状态；half 与 facing 由普通放置规则决定。
+func poweredTrapdoorState(name string, closed uint16) (uint16, bool) {
+	closedTable, ok := registry.PlacementTrapdoors[name]
+	if !ok {
+		return 0, false
+	}
+	openTable, ok := registry.PlacementTrapdoorsPowered[name]
+	if !ok {
+		return 0, false
+	}
+	for half := 0; half < 2; half++ {
+		for facing := 0; facing < 4; facing++ {
+			if closedTable[half][facing] == closed {
+				return openTable[half][facing], true
+			}
+		}
+	}
+	return 0, false
 }
 
 // tryMergeSlab 处理“点击单半砖时叠成双半砖”（原版 SlabBlock.canBeReplaced：

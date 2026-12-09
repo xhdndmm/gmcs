@@ -2424,6 +2424,10 @@ vancmp 参数：
       `moving_piston` + 2 tick 计划动画（服务端最终状态不变），通过
       `Block Entity Data` 下发 NBT；收回路径推动实体已接入。
       完整逐 tick 进度与真实客户端视觉仍属待验证项。
+- [x] 活板门放置读取目标位置的最近红石信号；供电时直接选择
+      `open=true, powered=true` 状态，并保留 half/facing。
+      回归测试 `TestPoweredTrapdoorPlacementState`、
+      `TestPlacePoweredTrapdoorOpens`。
 - [x] 绊线/绊线钩电源：线路端点检测、实体进入/离开重算、10 tick 释放与
       绊线钩 15 信号已接入；比较器读取物品展示框 `rotation`（0–7）已精确。
 - [~] 音符盒：右键循环 note 0–24 并按当前 instrument 播放

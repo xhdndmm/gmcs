@@ -145,6 +145,22 @@ func TestOrientPlacementTrapdoor(t *testing.T) {
 	}
 }
 
+// TestPoweredTrapdoorPlacementState 验证红石供电的活板门使用 open+powered 状态。
+func TestPoweredTrapdoorPlacementState(t *testing.T) {
+	name := "minecraft:oak_trapdoor"
+	closed := registry.PlacementTrapdoors[name][0][2]
+	got, ok := poweredTrapdoorState(name, closed)
+	if !ok {
+		t.Fatal("缺少通电活板门状态")
+	}
+	if want := registry.PlacementTrapdoorsPowered[name][0][2]; got != want {
+		t.Fatalf("通电活板门状态 = %d, want %d", got, want)
+	}
+	if _, ok := poweredTrapdoorState("minecraft:oak_door", closed); ok {
+		t.Fatal("门不应被当作活板门")
+	}
+}
+
 // TestOrientPlacementLadder 验证梯子只能贴在水平面。
 func TestOrientPlacementLadder(t *testing.T) {
 	name := "minecraft:ladder"
@@ -214,6 +230,36 @@ func TestPlaceChestFacing(t *testing.T) {
 	if count := player.inventory.Get(item.SlotHotbarStart).Count; count != 0 {
 		t.Fatalf("放置应消耗 1 个箱子：count=%d", count)
 	}
+}
+
+// TestPlacePoweredTrapdoorOpens 验证放置到红石信号旁时活板门直接打开。
+func TestPlacePoweredTrapdoorOpens(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "PlacerTrapdoor")
+	defer conn.Close()
+
+	x, groundY, z := farmTestSpot(t, instance)
+	player := activeSession(t, instance, "PlacerTrapdoor")
+	w := instance.testWorld()
+	if !w.SetBlock(x+1, groundY+1, z, registry.BlockStateIDs["minecraft:redstone_block"]) {
+		t.Fatal("设置红石信号源失败")
+	}
+	player.inventory.Set(item.SlotHotbarStart, testStack(t, "minecraft:oak_trapdoor", 1))
+	_, _, _, yaw, pitch := player.playerPosition()
+	closed, _, ok := orientPlacement("minecraft:oak_trapdoor",
+		registry.BlockStateIDs["minecraft:oak_trapdoor"], yaw, pitch, useAt(x, groundY, z, 1, 0.5))
+	if !ok {
+		t.Fatal("计算活板门关闭状态失败")
+	}
+	want, ok := poweredTrapdoorState("minecraft:oak_trapdoor", closed)
+	if !ok {
+		t.Fatal("计算活板门通电状态失败")
+	}
+	sendUseItemOn(t, conn, x, groundY, z, 1)
+	waitFor(t, func() bool { return w.BlockAt(x, groundY+1, z) == want },
+		"通电位置应直接放置打开的活板门")
 }
 
 // TestPlaceLogAxis 验证 e2e 木头按点击面决定轴向。

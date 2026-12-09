@@ -431,6 +431,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	} else {
 		return
 	}
+	if powered, ok := poweredTrapdoorState(name, state); ok &&
+		s.bestNeighborSignal(w, [3]int{placeX, placeY, placeZ}) > 0 {
+		state = powered
+	}
 	if name == noteBlockName {
 		if noteState, ok := s.noteBlockPlacementState(w, placeX, placeY, placeZ); ok {
 			state = noteState
