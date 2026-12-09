@@ -619,14 +619,14 @@ func TestStructureContentCoverageSpawnerRoundTrip(t *testing.T) {
 	input := nbtCompound{
 		"id": "minecraft:mob_spawner",
 		"SpawnData": nbtCompound{"entity": nbtCompound{
-			"id": "minecraft:silverfish",
+			"id":  "minecraft:silverfish",
 			"Pos": []any{float64(0), float64(0), float64(0)},
 		}},
-		"Delay":           int16(0),
-		"MinSpawnDelay":   int32(200),
-		"MaxSpawnDelay":   int32(800),
-		"SpawnCount":      int32(4),
-		"SpawnRange":      int32(4),
+		"Delay":               int16(0),
+		"MinSpawnDelay":       int32(200),
+		"MaxSpawnDelay":       int32(800),
+		"SpawnCount":          int32(4),
+		"SpawnRange":          int32(4),
 		"RequiredPlayerRange": int32(16),
 		"SpawnPotentials": []any{nbtCompound{"weight": int32(1), "data": nbtCompound{
 			"entity": nbtCompound{"id": "minecraft:silverfish"},
@@ -767,15 +767,15 @@ var lootEntryTypeSupport = lootSupport{
 // lootFunctionSupport 是 loot.go 支持的物品函数；false 表示求值器忽略该函数
 // （物品名/数量保留，但附魔、伤害、药水等组件不会生效）。
 var lootFunctionSupport = lootSupport{
-	"minecraft:set_count":                      true,
-	"minecraft:limit_count":                    true,
-	"minecraft:enchant_randomly":               false,
-	"minecraft:enchant_with_levels":            false,
-	"minecraft:set_enchantments":               false,
-	"minecraft:set_damage":                     false,
-	"minecraft:set_potion":                     false,
-	"minecraft:set_stew_effect":                false,
-	"minecraft:set_ominous_bottle_amplifier":   false,
+	"minecraft:set_count":                    true,
+	"minecraft:limit_count":                  true,
+	"minecraft:enchant_randomly":             false,
+	"minecraft:enchant_with_levels":          false,
+	"minecraft:set_enchantments":             false,
+	"minecraft:set_damage":                   false,
+	"minecraft:set_potion":                   false,
+	"minecraft:set_stew_effect":              false,
+	"minecraft:set_ominous_bottle_amplifier": false,
 }
 
 // lootConditionSupport 是 loot.go 支持的条件；random_chance 只在条目级生效，

@@ -82,17 +82,17 @@ func NewRouterWithPerformance(data *Data, settingName string, seed int64, profil
 	}
 	registry := NewNoiseRegistryWithSetting(data, seed, setting.LegacyRandomSource)
 	router := &Router{
-		data:                 data,
-		registry:             registry,
-		setting:              setting,
-		seed:                 seed,
-		evaluator:            NewEvaluatorWithCells(registry, setting.CellWidth, setting.CellHeight),
-		beardEnabled:         true,
-		nodes:                make(map[string]*Node, len(setting.Router)),
-		named:                make(map[string]*Node),
-		biomeSetCache:        make(map[chunkCoord]map[string]struct{}),
-		configuredCache:      make(map[string]placedFeature),
-		structureTerrain:     make(map[chunkCoord]map[string]*[256]int),
+		data:             data,
+		registry:         registry,
+		setting:          setting,
+		seed:             seed,
+		evaluator:        NewEvaluatorWithCells(registry, setting.CellWidth, setting.CellHeight),
+		beardEnabled:     true,
+		nodes:            make(map[string]*Node, len(setting.Router)),
+		named:            make(map[string]*Node),
+		biomeSetCache:    make(map[chunkCoord]map[string]struct{}),
+		configuredCache:  make(map[string]placedFeature),
+		structureTerrain: make(map[chunkCoord]map[string]*[256]int),
 		// 结构放置是生产生成的默认行为：结构起点同时参与 Beardifier 与
 		// 区块末尾的方块放置。诊断/对拍可用 SetStructuresEnabled(false) 关闭。
 		structuresEnabled:    true,
