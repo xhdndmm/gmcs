@@ -925,6 +925,9 @@ type mob struct {
 	BeeTargetX  float64
 	BeeTargetY  float64
 	BeeTargetZ  float64
+	// BeeStung/BeeStingTicks 记录蜜蜂已蜇刺（失去螫针）与距死亡的剩余 tick。
+	BeeStung      bool
+	BeeStingTicks int
 	// Angry 标记末影人是否已被激怒（被注视或受击后敌视玩家）。
 	Angry bool
 	// HurtByName/HurtByTicks 记录最近一次近战攻击者的玩家名与仇恨剩余
@@ -1606,6 +1609,13 @@ func (s *Server) tickMobs(players []*session) {
 				continue
 			}
 		}
+		// 蜇刺后的蜜蜂失去螫针，并在约 20 tick 后死亡（原版）。
+		if m.Kind == mobBee {
+			if env, ok := s.tickBeeStinger(m); ok {
+				envs = append(envs, env)
+				continue
+			}
+		}
 		// 被玩家骑乘的生物冻结 AI；位置由 Move Vehicle 包驱动。
 		if m.Passenger != nil {
 			continue
@@ -2188,13 +2198,19 @@ func (s *Server) tickMobs(players []*session) {
 				}
 				fallthrough
 			case mobPhantom, mobVex, mobBee:
-				inRange := nearestDistance <= 2.2 && math.Abs(py-m.Y) <= 2
+				// 已失去螫针的蜜蜂不再攻击（蜇刺后约 1 秒内死亡）。
+				inRange := nearestDistance <= 2.2 && math.Abs(py-m.Y) <= 2 &&
+					!(m.Kind == mobBee && m.BeeStung)
 				if inRange && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
 					m.AttackCooldown = mobAttackWindupTicks
 				}
 				m.WasInRange = inRange
 				if inRange && m.AttackCooldown <= 0 {
 					m.AttackCooldown = mobAttackCooldown
+					if m.Kind == mobBee {
+						// 蜇刺后失去螫针，倒计时由 tickBeeStinger 推进。
+						m.beeSting()
+					}
 					attacks = append(attacks, pendingAttack{
 						mobID: m.ID, dim: m.Dim, player: nearest, damage: stats.damage,
 						name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
@@ -2728,6 +2744,10 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 	damage := attack.damage
 	if attack.source != nil {
 		damage = mobAttackDamage(attack.source, damage)
+	}
+	if attack.kind == mobBee {
+		// 蜇刺固定造成 1 点伤害（见 beeStingDamage）。
+		damage = beeStingDamage
 	}
 	s.damagePlayer(attack.player, damage, attack.name, attack.mobID, s.mobAttackDamageTypeID, &position)
 	if effect, ok := mobAttackEffectFor(attack.kind, s.difficultyID()); ok {
