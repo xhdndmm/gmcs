@@ -316,6 +316,14 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 				offset += size
 				entity.CampfireCookTotal[index] = int32(uint32(value))
 			}
+			if version >= 20 {
+				value, size := binary.Uvarint(payload[offset:])
+				if size <= 0 {
+					return 0, fmt.Errorf("雕纹书架最后交互槽位字段无效")
+				}
+				offset += size
+				entity.ChiseledBookshelfLastSlot = int32(uint32(value))
+			}
 		}
 		if chunk.blockEntities == nil {
 			chunk.blockEntities = make(map[int]BlockEntity)

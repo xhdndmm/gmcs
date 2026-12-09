@@ -1082,3 +1082,322 @@ type slotPlacer interface {
 type slotLimiter interface {
 	SlotLimit(slot int) int32
 }
+
+// ---------- 雕纹书架 ----------
+//
+// 雕纹书架（minecraft:chiseled_bookshelf）没有窗口：右键直接放入/取出书。
+// 内容保存在方块实体的 6 个槽位里（随区块持久化），最后交互的槽位决定比较器
+// 输出（槽位 0–5 → 1–6）。权威状态是方块实体本身，服务器不保留运行时副本；
+// 读改写事务用 containerTransferMu 与“打开窗口/漏斗搬运”串行化。
+//
+// 已知限制（见 docs/TODO.md）：
+//   - registry.BlockPropertyStates 没有 chiseled_bookshelf 的属性状态表，因此
+//     无法写入 slot_occupied_0..5、也无法从方块状态读 facing：客户端不会显示
+//     书，命中槽位的横向映射改用“被点击的水平面 = 正面”近似，点击上/下面时
+//     退回默认放置朝向 north；
+//   - /fill 等命令路径不清理方块实体（与箱子类容器一致，由容器路径负责）。
+
+const (
+	// chiseledBookshelfName 是雕纹书架的方块名。
+	chiseledBookshelfName = "minecraft:chiseled_bookshelf"
+	// chiseledBookshelfSlots 是雕纹书架的槽位数
+	// （原版 ChiseledBookShelfBlockEntity.SLOT_COUNT = 6）。
+	chiseledBookshelfSlots = 6
+	// chiseledBookshelfColumns 是正面每排的槽位数（原版 3 列 × 2 排 = 6 槽）。
+	chiseledBookshelfColumns = 3
+	// bookshelfBooksTag 是能放入雕纹书架的物品标签（原版 ItemTags.BOOKSHELF_BOOKS：
+	// 书/成书/书与笔/附魔书/知识之书）。
+	bookshelfBooksTag = "minecraft:bookshelf_books"
+)
+
+// chiseledBookshelfBlockEntity 返回雕纹书架的方块实体类型 ID。注册表是全局静态
+// 数据，因此包级缓存一次；缺失时返回 false，雕纹书架交互整体禁用
+// （宁可不支持，也不写错误的协议数据）。
+var chiseledBookshelfBlockEntity = sync.OnceValue(func() chiseledBookshelfEntity {
+	typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", chiseledBookshelfName)
+	return chiseledBookshelfEntity{typeID: typeID, ok: ok}
+})
+
+// chiseledBookshelfEntity 是雕纹书架方块实体类型 ID 的解析结果。
+type chiseledBookshelfEntity struct {
+	typeID int32
+	ok     bool
+}
+
+// isBookshelfBook 报告物品能否放入雕纹书架
+// （原版 ChiseledBookShelfBlockEntity.canPlaceItem → ItemTags.BOOKSHELF_BOOKS）。
+func isBookshelfBook(stack item.Stack) bool {
+	return !stack.IsEmpty() && registry.ItemInTag(bookshelfBooksTag, stack.ItemID)
+}
+
+// bookshelfContents 读取雕纹书架的 6 个槽位与最后交互槽位（1 基：0 表示从未
+// 交互，1–6 对应槽位 0–5）。方块实体读取失败时返回 false。
+func (s *Server) bookshelfContents(w *world.World, pos [3]int) ([chiseledBookshelfSlots]item.Stack, int32, bool) {
+	var slots [chiseledBookshelfSlots]item.Stack
+	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
+	if err != nil {
+		return slots, 0, false
+	}
+	for i := range slots {
+		if i < len(entity.Items) {
+			slots[i] = stackFromContainer(entity.Items[i])
+		}
+	}
+	return slots, entity.ChiseledBookshelfLastSlot, true
+}
+
+// saveChiseledBookshelf 把 6 个槽位与最后交互槽位写回方块实体。
+// 调用方必须持有 containerTransferMu（或独自拥有该方块实体）。
+func (s *Server) saveChiseledBookshelf(dim world.Dimension, pos [3]int, slots *[chiseledBookshelfSlots]item.Stack, lastSlot int32) bool {
+	blockEntity := chiseledBookshelfBlockEntity()
+	if !blockEntity.ok {
+		return false
+	}
+	w := s.worldFor(dim)
+	if w == nil {
+		return false
+	}
+	items := make([]world.ContainerItem, chiseledBookshelfSlots)
+	for i := range slots {
+		items[i] = containerItemFromStack(slots[i])
+	}
+	err := w.SetBlockEntity(pos[0], pos[1], pos[2], world.BlockEntity{
+		TypeID:                    blockEntity.typeID,
+		Items:                     items,
+		ChiseledBookshelfLastSlot: lastSlot,
+	})
+	if err != nil {
+		slog.Error("保存雕纹书架内容失败", "dimension", dim, "x", pos[0], "y", pos[1], "z", pos[2], "error", err)
+		return false
+	}
+	return true
+}
+
+// mutateChiseledBookshelf 在 containerTransferMu 下对雕纹书架执行一次
+// “读 → 改写 → 写回”事务（与原版对 BlockEntity 的同步修改等价）。
+// mutate 修改槽位数组并返回（最后交互的槽位，内容是否变更）；返回 -1 表示
+// 不更新最后交互槽位。返回 false 表示方块实体不可读/写（调用方应放弃交互）。
+func (s *Server) mutateChiseledBookshelf(dim world.Dimension, pos [3]int, mutate func(*[chiseledBookshelfSlots]item.Stack) (int, bool)) bool {
+	w := s.worldFor(dim)
+	if w == nil {
+		return false
+	}
+	if !chiseledBookshelfBlockEntity().ok {
+		return false
+	}
+	s.containerTransferMu.Lock()
+	defer s.containerTransferMu.Unlock()
+	slots, lastSlot, ok := s.bookshelfContents(w, pos)
+	if !ok {
+		return false
+	}
+	slot, changed := mutate(&slots)
+	if !changed {
+		return true
+	}
+	if slot >= 0 && slot < chiseledBookshelfSlots {
+		lastSlot = int32(slot + 1)
+	}
+	return s.saveChiseledBookshelf(dim, pos, &slots, lastSlot)
+}
+
+// bookshelfHitSlot 返回右键命中的槽位（0–5）。
+//
+// 原版 ChiseledBookShelfBlock.getHitSlot 按方块 facing 的局部横轴把正面三等分、
+// 纵向两等分：y < 0.5 为下排（槽位 0–2），y ≥ 0.5 为上排（槽位 3–5），列按
+// “观察者站在正面时的从左到右”编号。gmcs 的注册表没有 chiseled_bookshelf 的
+// 属性状态表（无法读 facing），这里用“被点击的水平面即正面”近似；点击上/下面
+// 时退回默认放置朝向 north。该近似未与原版逐像素比对。
+func bookshelfHitSlot(use protocol.UseItemOn) (int, bool) {
+	if use.CursorY < 0 || use.CursorY >= 1 {
+		return 0, false
+	}
+	// blockFaceOffsets 的顺序：0 down、1 up、2 north、3 south、4 west、5 east。
+	var (
+		columnPos float64
+		valid     bool
+	)
+	switch use.Direction {
+	case 2: // 点击北面：正面朝北，观察者看向 +Z，右手边为 -X。
+		columnPos, valid = 1-float64(use.CursorX), true
+	case 3: // 点击南面：观察者看向 -Z，右手边为 +X。
+		columnPos, valid = float64(use.CursorX), true
+	case 4: // 点击西面：观察者看向 +X，右手边为 +Z。
+		columnPos, valid = float64(use.CursorZ), true
+	case 5: // 点击东面：观察者看向 -X，右手边为 -Z。
+		columnPos, valid = 1-float64(use.CursorZ), true
+	default: // 上/下面：无法从状态读取 facing，按默认放置朝向 north。
+		columnPos, valid = 1-float64(use.CursorX), use.CursorX >= 0 && use.CursorX < 1
+	}
+	if !valid || columnPos < 0 || columnPos >= 1 {
+		return 0, false
+	}
+	column := int(columnPos * chiseledBookshelfColumns)
+	row := 0
+	if use.CursorY >= 0.5 {
+		row = 1
+	}
+	return row*chiseledBookshelfColumns + column, true
+}
+
+// tryUseChiseledBookshelf 实现雕纹书架的右键放入/取出（原版
+// ChiseledBookShelfBlock 的 useItemOn/useWithoutItem）：命中槽位有书则取出，
+// 空槽且手持书架书则放入 1 本；空槽 + 非书不改变内容但仍视为已处理
+// （原版返回 CONSUME，抑制方块放置）。返回 true 表示交互已被处理。
+func (s *Server) tryUseChiseledBookshelf(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if name, ok := s.blockNameOf(current); !ok || name != chiseledBookshelfName {
+		return false
+	}
+	slot, ok := bookshelfHitSlot(use)
+	if !ok {
+		return false // 未命中槽位：交给后续方块放置流程（原版 getHitSlot 为空）
+	}
+	pos := [3]int{use.X, use.Y, use.Z}
+	held := player.inventory.Get(player.selectedHotbarSlot())
+	var (
+		taken    item.Stack
+		inserted bool
+	)
+	if !s.mutateChiseledBookshelf(player.dimensionID(), pos, func(slots *[chiseledBookshelfSlots]item.Stack) (int, bool) {
+		if stack := slots[slot]; !stack.IsEmpty() {
+			taken = stack
+			slots[slot] = item.Empty()
+			return slot, true
+		}
+		if !isBookshelfBook(held) {
+			return -1, false
+		}
+		book := held
+		book.Count = 1
+		slots[slot] = book
+		inserted = true
+		return slot, true
+	}) {
+		return false
+	}
+	switch {
+	case !taken.IsEmpty():
+		s.giveBookshelfBook(player, taken)
+	case inserted:
+		// 放入 1 本（原版 itemStack.consumeAndReturn(1, player)）。
+		remaining := held
+		remaining.Count--
+		if remaining.Count <= 0 {
+			remaining = item.Empty()
+		}
+		player.inventory.Set(player.selectedHotbarSlot(), remaining)
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(player.selectedHotbarSlot()), remaining.AppendSlot(nil)))
+		player.cancelUseItem()
+	}
+	return true
+}
+
+// giveBookshelfBook 把取出的书放入玩家背包，放不下则掉落到玩家脚下
+// （原版 ChiseledBookShelfBlock.takeBook 的 inventory.placeItemBackInInventory）。
+func (s *Server) giveBookshelfBook(player *session, stack item.Stack) {
+	remaining, changed := player.inventory.Add(stack)
+	for _, index := range changed {
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(index), player.inventory.Get(index).AppendSlot(nil)))
+	}
+	if remaining > 0 {
+		left := stack
+		left.Count = remaining
+		s.dropFromContainer(player, left)
+	}
+}
+
+// dropChiseledBookshelfContents 把雕纹书架 6 个槽位的书掉落到世界并删除方块实体
+// （原版 ChiseledBookShelfBlock 移除时 Containers.dropContents）。
+func (s *Server) dropChiseledBookshelfContents(dim world.Dimension, x, y, z int) {
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	entity, err := w.BlockEntityAt(x, y, z)
+	if err != nil {
+		return
+	}
+	for _, slot := range entity.Items {
+		if slot.IsEmpty() {
+			continue
+		}
+		stack := stackFromContainer(slot)
+		vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+		vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+		s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, vx, 0.2, vz, itemPickupDelayPlayer)
+	}
+	if err := w.RemoveBlockEntity(x, y, z); err != nil {
+		slog.Error("清除雕纹书架方块实体失败", "x", x, "y", y, "z", z, "error", err)
+	}
+}
+
+// bookshelfAnalogSignal 返回雕纹书架的比较器输出强度（原版
+// ChiseledBookShelfBlock.getAnalogOutputSignal：BlockEntity 的最后交互槽位 + 1，
+// 从未交互为 0）。注意原版即使该槽位已空也保持该值。
+func (s *Server) bookshelfAnalogSignal(w *world.World, pos [3]int) int {
+	_, lastSlot, ok := s.bookshelfContents(w, pos)
+	if !ok || lastSlot <= 0 || lastSlot > chiseledBookshelfSlots {
+		return 0
+	}
+	return int(lastSlot)
+}
+
+// acquireChiseledBookshelfTarget 以事务方式获取雕纹书架的 6 个槽位（供漏斗/
+// 投掷器搬运）：与交互/窗口路径共用 containerTransferMu，槽位在提交时写回
+// 方块实体。locked 为 true 时调用方已持有 containerTransferMu。
+func (s *Server) acquireChiseledBookshelfTarget(dim world.Dimension, pos [3]int, locked bool) *transferTarget {
+	if !chiseledBookshelfBlockEntity().ok {
+		return nil
+	}
+	w := s.worldFor(dim)
+	if w == nil {
+		return nil
+	}
+	if !locked {
+		s.containerTransferMu.Lock()
+	}
+	slots, lastSlot, ok := s.bookshelfContents(w, pos)
+	if !ok {
+		if !locked {
+			s.containerTransferMu.Unlock()
+		}
+		return nil
+	}
+	items := make([]item.Stack, chiseledBookshelfSlots)
+	copy(items, slots[:])
+	return &transferTarget{
+		kind:  transferChiseledBookshelf,
+		items: items,
+		inner: &bookshelfTransferCommit{server: s, dim: dim, pos: pos, locked: locked, lastSlot: lastSlot},
+	}
+}
+
+// bookshelfTransferCommit 提交对雕纹书架的搬运事务。
+type bookshelfTransferCommit struct {
+	server *Server
+	dim    world.Dimension
+	pos    [3]int
+	// locked 为 true 时 containerTransferMu 由外层持有，close 不解锁。
+	locked   bool
+	lastSlot int32
+}
+
+func (c *bookshelfTransferCommit) apply(target *transferTarget) {
+	// 原版槽位的 setItem/removeItem 都会把最后交互槽位更新为被改动的槽位；
+	// 一次搬运只改动一个槽位，取最后一个改动槽位即可。
+	lastSlot := c.lastSlot
+	if n := len(target.touched); n > 0 {
+		lastSlot = int32(target.touched[n-1] + 1)
+	}
+	var slots [chiseledBookshelfSlots]item.Stack
+	copy(slots[:], target.items)
+	c.server.saveChiseledBookshelf(c.dim, c.pos, &slots, lastSlot)
+}
+
+func (c *bookshelfTransferCommit) setHopperCooldown(int64) {}
+
+func (c *bookshelfTransferCommit) close() {
+	if !c.locked {
+		c.server.containerTransferMu.Unlock()
+	}
+}

@@ -82,6 +82,8 @@ func (s *Server) acquireTransferTargetInternal(dim world.Dimension, pos [3]int, 
 		return target
 	case name == composterBlockName:
 		return s.acquireComposterTarget(dim, pos, state)
+	case name == chiseledBookshelfName:
+		return s.acquireChiseledBookshelfTarget(dim, pos, locked)
 	default:
 		def, known := s.containerDefs[name]
 		if !known || def.IsFurnace {

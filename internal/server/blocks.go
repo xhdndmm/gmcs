@@ -132,6 +132,10 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 	if name, ok := s.blockNameOf(current); ok && name == jukeboxBlockName {
 		s.dropJukeboxRecord(dim, w, x, y, z)
 	}
+	// 雕纹书架：掉出 6 个槽位的书并清理方块实体。
+	if name, ok := s.blockNameOf(current); ok && name == chiseledBookshelfName {
+		s.dropChiseledBookshelfContents(dim, x, y, z)
+	}
 	// 破坏铁砧：关闭破坏者正在使用的铁砧窗口（其他玩家的窗口在下次交互时
 	// 通过 stillValid 校验关闭；破坏位置与窗口不符时不影响）。
 	if isAnvilState(current) {
@@ -519,6 +523,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		}
 	}
 	if !player.sneaking {
+		// 雕纹书架：右键放入/取出书（原版 ChiseledBookShelfBlock.useItemOn/useWithoutItem）。
+		if s.tryUseChiseledBookshelf(player, w, use, current) {
+			return
+		}
 		// 拉杆/按钮：切换红石状态。
 		if s.handleRedstoneUse(w, use.X, use.Y, use.Z, current) {
 			return

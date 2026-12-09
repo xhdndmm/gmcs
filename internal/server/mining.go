@@ -694,7 +694,8 @@ func (s *Server) completeDelayedDestroy(player *session, held item.Stack, dim wo
 }
 
 // breakHasWindowHooks 报告破坏该方块是否会触碰破坏者会话的窗口状态
-// （容器内容物、铁砧/砂轮机/附魔台窗口关闭、活塞联动）：这类方块的延迟破坏
+// （容器内容物、铁砧/砂轮机/附魔台窗口关闭、活塞联动），或需要在读循环完成
+// 内容物掉落与方块实体清理（雕纹书架）：这类方块的延迟破坏
 // 由读循环完成，避免 Tick 线程并发访问读循环独占的字段。
 func (s *Server) breakHasWindowHooks(state uint16) bool {
 	if _, _, ok := s.containerForState(state); ok {
@@ -707,5 +708,5 @@ func (s *Server) breakHasWindowHooks(state uint16) bool {
 	if !ok {
 		return true // 未知识别的状态按需要钩子处理（保守）
 	}
-	return name == grindstoneBlockName || name == enchantingTableName
+	return name == grindstoneBlockName || name == enchantingTableName || name == chiseledBookshelfName
 }

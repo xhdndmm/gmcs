@@ -419,7 +419,7 @@ func (s *Server) hasAnalogOutputSignal(state uint16) bool {
 	if !ok {
 		return false
 	}
-	if name == "minecraft:lectern" {
+	if name == "minecraft:lectern" || name == chiseledBookshelfName {
 		return true
 	}
 	if name == jukeboxBlockName {
@@ -432,7 +432,8 @@ func (s *Server) hasAnalogOutputSignal(state uint16) bool {
 
 // containerAnalogSignal 返回容器的比较器输出强度（原版
 // getRedstoneSignalFromContainer：fill = Σ(数量/堆叠上限)/槽位总数，
-// 信号 = floor(fill×14) + (非空 ? 1 : 0)）。
+// 信号 = floor(fill×14) + (非空 ? 1 : 0)）。雕纹书架例外：原版读的是最后
+// 交互槽位 + 1（见 bookshelfAnalogSignal）。
 func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
 	name, ok := s.blockNameOf(s.blockIfLoaded(w, pos))
 	if !ok {
@@ -448,6 +449,9 @@ func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
 		// 唱片机不按填充度计算：直接返回唱片对照 jukebox_song 的
 		// comparator_output（原版 JukeboxBlockEntity.getComparatorOutput）。
 		return s.jukeboxAnalogSignal(w, pos)
+	}
+	if name == chiseledBookshelfName {
+		return s.bookshelfAnalogSignal(w, pos)
 	}
 	def := s.containerDefs[name]
 	if def == nil {

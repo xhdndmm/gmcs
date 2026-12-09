@@ -660,6 +660,10 @@ const (
 	// transferComposterOutput 是堆肥桶产出容器（level == 8）：只有下方可抽出
 	// 骨粉（原版 ComposterBlock.OutputContainer）。
 	transferComposterOutput
+	// transferChiseledBookshelf 是雕纹书架（原版 ChiseledBookShelfBlockEntity）：
+	// 只接受 bookshelf_books 标签物品、每槽 1 本；任意面可插入/抽出
+	// （原版未重写 getSlotsForFace，使用 Container 的默认全槽位规则）。
+	transferChiseledBookshelf
 )
 
 // transferSlotIndices 是槽位下标表（供箱子类/漏斗返回全部槽位）。
@@ -732,11 +736,20 @@ func (t *transferTarget) markTouched(index int) {
 func (t *transferTarget) full(dir string) bool {
 	for _, index := range t.slotsForFace(dir) {
 		stack := t.items[index]
-		if stack.IsEmpty() || stack.Count < stack.MaxStack() {
+		if stack.IsEmpty() || stack.Count < t.slotStackLimit(index) {
 			return false
 		}
 	}
 	return true
+}
+
+// slotStackLimit 返回目标槽位的堆叠上限（原版 Container.getMaxStackSize）：
+// 雕纹书架每槽 1 本，其余容器按物品自身上限。
+func (t *transferTarget) slotStackLimit(index int) int32 {
+	if t.kind == transferChiseledBookshelf {
+		return 1
+	}
+	return t.items[index].MaxStack()
 }
 
 // slotsForFace 返回沿方向 dir 允许插入/抽取的槽位（原版 getSlotsForFace）。
@@ -811,6 +824,10 @@ func (t *transferTarget) canPlace(index int, stack item.Stack) bool {
 	case transferComposterOutput:
 		// 原版 OutputContainer.canPlaceItem：恒 false（只能抽取）。
 		return false
+	case transferChiseledBookshelf:
+		// 原版 ChiseledBookShelfBlockEntity.canPlaceItem：只接受 bookshelf_books
+		// 标签物品（槽位堆叠上限 1 由 slotStackLimit 负责）。
+		return registry.ItemInTag(bookshelfBooksTag, stack.ItemID)
 	}
 	return true
 }
@@ -872,7 +889,7 @@ func (t *transferTarget) insert(stack item.Stack, dir string) item.Stack {
 		if !existing.SameKind(stack) || !t.canPlace(index, stack) {
 			continue
 		}
-		limit := existing.MaxStack()
+		limit := t.slotStackLimit(index)
 		if existing.Count >= limit {
 			continue
 		}
