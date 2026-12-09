@@ -124,7 +124,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/setblock <x> <y> <z> <方块状态> [replace|keep|destroy]` | 设置单个方块；坐标支持 `~` 与 `^`，方块状态支持 `axis`、树叶、台阶/半砖、门/活板门/栅栏门、告示牌/梯子、栅栏/玻璃板/墙等完整放置属性；`destroy` 掉落旧方块，等级 2 |
 | `/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace [过滤方块]|destroy|hollow|outline]` | 填充区域（最大 32768 格）；坐标支持 `~` 与 `^`，支持 `replace` 过滤、`destroy` 掉落、`hollow` 外壳+内部空气与 `outline` 仅外壳，等级 2 |
 | `/clone <x1> <y1> <z1> <x2> <y2> <z2> <destX> <destY> <destZ> [replace|masked|filtered <方块>]` | 复制区域（最大 32768 格），包含方块状态与方块实体数据；坐标支持 `~`/`^`，等级 2 |
-| `/summon <实体> [x y z]` | 生成已支持的生物，坐标支持 `~` 与 `^`（等级 2） |
+| `/summon <实体> [x y z] [NBT]` | 生成已支持的生物或 `text_display`/`item_display`/`block_display`/`marker`/`interaction`/`mannequin`；坐标支持 `~`/`^`，支持引号/复合 NBT 的常用字段（等级 2） |
 | `/effect give|clear <目标> <效果> [秒|infinite] [等级] [隐藏粒子]` | 给予或清除玩家状态效果；`infinite` 使用 -1 时长，隐藏粒子设置 visible flag；目标支持玩家名与 `@p/@a/@r/@s`（等级 2） |
 | `/enchant [<目标>] <附魔> [等级]` | 给主手物品附加附魔；目标支持玩家名与选择器（等级 2） |
 | `/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]]` | 传送自己/指定玩家到坐标或玩家；目标支持选择器，坐标支持 `~`/`^`，等级 2 |
@@ -143,7 +143,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/random value <最小值> <最大值>` / `/random roll <最大值>` | 使用服务器确定性随机源生成随机数（等级 2） |
 | `/forceload add|remove|query` | 强制加载/释放/查询区块；状态保存到 `forceload.json`，最多 256 区块（等级 2） |
 | `/execute as\|at\|positioned\|rotated ... run <命令>` | 改变命令执行者/位置/朝向/维度后执行；`as` 支持玩家，`at` 支持玩家/生物/掉落物/箭矢/经验球/载具/TNT（等级 2） |
-| `/data get\|merge\|modify\|remove entity\|block ...` | 读取或修改实体/方块实体数据；实体常用字段（Tags/Health/Pos/Rotation 等）与容器 `Items`/`LootTable` 已接入，支持简化 NBT 路径（等级 2） |
+| `/data get\|merge\|modify\|remove entity\|block ...` | 读取或修改实体/方块实体数据；支持常用实体字段、显示实体变换/文本/物品/方块状态，以及容器 `Items`/`LootTable` 的简化 NBT 路径（等级 2） |
 | `/locate biome <群系>` | 在附近有限范围内查找群系（等级 2） |
 | `/tag <目标> add\|remove\|list [标签]` | 管理实体标签；标签可用于 `@e[tag=...]`（等级 2） |
 | `/scoreboard objectives add\|remove\|modify\|list\|setdisplay ...` / `/scoreboard players set\|add\|remove\|operation\|get\|reset\|list ...` | 记分板管理（`command_state.json` 持久化，等级 2）；`modify` 支持 displayname/rendertype，显示槽含 `sidebar.team.<color>`；`health/food/air/armor/xp/level` 自动计分，死亡/击杀计数；`operation` 支持 `= += -= *= /= %= < > ><` |
@@ -157,7 +157,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/stop` | 请求优雅关闭服务器；保存世界后退出（等级 4） |
 | `/save-off` / `/save-on` | 关闭/开启自动保存；显式 `/save-all` 与关闭流程仍会保存（等级 4） |
 
->命令补全（Tab）覆盖命令名、`/gamemode`/`/time`/`/weather`/`/dimension` 参数与玩家目标（在线玩家名及 `@p`/`@a`/`@r`/`@s`；`@e` 用于 `/execute at`、`/kill`、`/tp` 的实体目标（玩家/生物/掉落物/箭矢/经验球/载具/TNT）），聊天输入时还会补全在线玩家名；
+>命令补全（Tab）覆盖命令名、`/gamemode`/`/time`/`/weather`/`/dimension` 参数与玩家目标（在线玩家名及 `@p`/`@a`/`@r`/`@s`；`@e` 用于 `/execute at`、`/kill`、`/tp` 的实体目标（玩家/生物/掉落物/箭矢/经验球/载具/TNT/显示实体）），聊天输入时还会补全在线玩家名；目标选择器支持 `tag`、`team`、`scores={objective=范围}` 与 `x/y/z`、`dx/dy/dz` 空间过滤，`tag`/`team` 支持 `!` 取反；
 > 管理名单说明：`whitelist.json`、`banned-players.json`、`ops.json` 是 gmcs 自有 JSON 格式（按玩家名，不含 UUID），不等同于原版同名文件，不能直接互换；`ops.json` 存在时覆盖 `gmcs.json` 的 `ops`。
 
 `ops` 名单项支持 `name`（等价 4 级）或 `name:level`（1–4 级），命令树按玩家等级过滤并在执行时再次校验
@@ -697,9 +697,22 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   基础约束、自动连接、船桨动画、猪坐骑、鞘翅跳跃启动和传送确认跟踪；
   其他坐骑仍未实现。
 - **实体跟踪**：每名玩家维护“客户端当前持有的实体集合”（生物/掉落物/箭矢/TNT/
-  经验球/其他玩家），实体进入 64 格时补发 Add Entity、离开 80 格时补发
+  经验球/展示框/画/载具/显示实体/其他玩家），实体进入 64 格时补发
+  Add Entity、离开 80 格时补发
   Remove Entities；维度切换与死亡重生后（客户端清空世界）自动重新下发范围内实体。
-  加入时只发送 64 格内的既有实体。
+  加入时只发送 64 格内的既有实体。存活索引对低实体 ID 使用直接寻址、高 ID
+  回退 map；反弃用按官方 MobCategory 使用 128 格（WATER_AMBIENT 64 格），
+  命名/驯服/牵引/载客生物不按距离消失。
+- **显示实体**：`text_display`、`item_display`、`block_display` 使用官方
+  1.21.11 元数据索引 8–27，支持变换、插值、文本、物品、方块状态、
+  `/data`、`@e`、实体跟踪和 `entities.json` 持久化；`marker` 支持生成、
+  跟踪与持久化；`interaction` 支持官方宽度/高度/response 元数据、
+  attack/interaction 玩家动作记录、`/data`、跟踪与持久化。
+  `mannequin` 已支持官方模型层列表、主手、姿态、immovable 与描述元数据；
+  profile 支持 name/UUID/properties 列表或 map、`/data` 与持久化（属性最多
+  16 项并按官方字符串长度上限校验），真实皮肤视觉仍待客户端验证。
+- 玩家实体攻击/交互距离对齐 `entity_interaction_range`：生存 3.0 格，
+  创造模式按 `creative_mode_entity_range` 增加 2.0 格。
 - 可攻击其他玩家：伤害/受伤动画/生命同步与生物战斗一致；挥空也播放挥手动画。
 
 ### 诊断与压测
@@ -852,6 +865,7 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 | [WORLDGEN_AUDIT.md](WORLDGEN_AUDIT.md) | 世界生成逐项复跑与残差记录 |
 | [STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md) | 结构覆盖矩阵 |
 | [REVIEW_2026-12-08.md](REVIEW_2026-12-08.md) | 2026-12-08 review 的发现、修复与验证记录 |
+| [REVIEW_2026-12-09.md](REVIEW_2026-12-09.md) | 2026-12-09 review：实体跟踪性能、MobCategory 与反弃用修复 |
 
 ## 许可证
 [MIT License](../LICENSE)

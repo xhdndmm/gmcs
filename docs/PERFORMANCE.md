@@ -74,7 +74,7 @@ v13 把 section 从旧的 4096 × u16 改为调色板 + 连续位流。真实主
 | `BenchmarkEncodeAddEntity` | protocol | ≈53.7 ns/op | 80 B/op | 1 allocs/op |
 | `BenchmarkWritePacketWithCompression`（60 KB） | protocol | ≈70–75 µs/op | 17–250 B/op | 1 allocs/op |
 | `BenchmarkServerTick`（32 生物） | server | ≈14.2 µs/op | 97 B/op | 1 alloc |
-| `BenchmarkServerTickManyPlayers`（32 生物 + 100 玩家） | server | ≈299 µs/op | ≈5.1 KB/op | 26 allocs |
+| `BenchmarkServerTickManyPlayers`（32 静止盔甲架 + 100 玩家） | server | ≈310 µs/op | ≈1.2 KB/op | 10 allocs |
 | `BenchmarkItemTick`（128 掉落物） | server | ≈27.5 µs/op | 28 B/op | 1 alloc |
 | `BenchmarkItemMergeScan`（256 掉落物） | server | ≈62.3 µs/op | 46 B/op | 1 alloc |
 | `BenchmarkEntityInsideBlocks`（32 包围盒） | server | ≈1.35 µs/op | 0 B/op | 0 allocs/op |
@@ -92,7 +92,10 @@ v13 把 section 从旧的 4096 × u16 改为调色板 + 连续位流。真实主
 | `BenchmarkNoiseRegistryLookup`（缓存命中） | vanilla | ≈10.5 ns/op | 0 B/op | 0 allocs/op |
 | `BenchmarkBlendedNoiseValue`（old_blended_noise，24 个八度） | vanilla | ≈1.15 µs/op | 0 B/op | 0 allocs/op |
 
-注：区块类基准的数据量随地形批次增长（洞穴/矿物/24 群系使单个区块从 ≈9.4 KB
+注：`BenchmarkServerTickManyPlayers` 自 2026-12-09 起使用 32 个静止盔甲架，
+避免旧蜘蛛场景中玩家死亡和移动广播导致长时间口径漂移；历史蜘蛛数据不可直接
+与当前行混作 A/B。区块类基准的数据量随地形批次增长（洞穴/矿物/24 群系
+使单个区块从 ≈9.4 KB
 增至 ≈22.6 KB，编码输出从 ≈66 KB 增至 ≈160 KB），耗时上升主要是内容量而非算法退化；
 实体包与压缩路径与上一批持平。server 包多行为 2026-10-17 复测（见 3.25/3.26）：
 其中 `ItemMergeScan` 的扫描节奏在 3.24 随掉落物物理对齐调整（见 3.24 的
@@ -2873,3 +2876,74 @@ HEAD^（map）：      693.1 / 638.5 / 766.1 µs/op
 该结果只代表本机基准，不作为稳定吞吐承诺。额外常驻内存约 8 KiB/玩家
 （首次低 ID add 后分配）；100 名玩家约 800 KiB。
 `TestTrackedIDSetMaintainsIndex` 覆盖低 ID、高 ID 回退与 clear 复用。
+
+## 3.73 实体存活直接索引、平方距离与稳定多人基准（2026-12-09）
+
+本轮先用 CPU profile 确认热点，再修改数据结构。原
+`BenchmarkServerTickManyPlayers` 的 profile 中
+`tickEntityTracking` 约占 58% 样本，`runtime.mapaccess2_fast32` 约占 22%；
+清理阶段会对每个“玩家 × 已跟踪实体”查询一次按维度的存活 map。
+
+改动：
+
+- `tickScratch.trackAlive` 的低 ID 路径改为直接索引；ID < 65536 使用
+  存在位图和紧凑位置槽，高 ID 仍回退按维度 map。切片跨 tick 复用，不产生
+  逐帧分配。位置槽从 1024 项几何扩容，小服务器约 24 KiB；最大
+  65536 项时约 1.5 MiB，另加 8 KiB 存在位图。
+- `tickMobs` 玩家目标选择先使用平方距离，选出最近目标后再开方；避免每只
+  生物对内层每个玩家重复调用 `math.Hypot`。
+- 多人基准从蜘蛛改为静止盔甲架：保留 100 玩家 × 32 实体的跟踪/环境扫描，
+  但避免长时间运行时玩家死亡、生物移动广播和攻击状态改变口径。
+
+同一 workload、同机 A/B（Windows，i5-10210U，Go 1.27.4，未启用 PGO，
+`-benchmem -benchtime=3s -count=3`）：
+
+```text
+修改前：
+  716.5 / 747.4 / 585.9 µs/op
+  4.1–4.7 KB/op，47–49 allocs/op
+
+修改后：
+  344.9 / 309.9 / 277.1 µs/op
+  1.2–1.4 KB/op，10–11 allocs/op
+```
+
+三次中位数约 **493 → 310 µs/op（约 −37%）**，分配约 **12 → 10 allocs/op**。
+修改后的 profile 中 map 哈希已不再进入主要热点；常驻内存代价是每服务器约
+24 KiB 到 1.5 MiB（随最高低实体 ID 扩容）。
+
+按需扩容版本复测（同条件）：
+
+```text
+基线：    481.8 / 460.6 / 419.8 µs/op
+修改后：  309.5 / 292.2 / 272.2 µs/op
+```
+
+中位数约 **461 → 292 µs/op（约 −37%）**。
+
+单玩家静态场景 `BenchmarkEntityTracking`（1 玩家 + 128 掉落物 + 16 生物）
+同机 `-benchtime=2s -count=3` 为 **4.385 / 4.370 / 3.959 µs/op**，
+中位数约 4.37 µs、0 B/op、0 allocs/op，与历史 4.7–4.9 µs 同量级且没有
+分配回退。
+
+该数据只代表本机短时间微基准，不替代真实客户端、长时间 soak 或 CI
+`-race`。对应行为测试为 `TestTrackedAliveIndexLowHighAndReset`、
+现有实体进入/离开范围、重生重发与维度切换测试。
+
+## 3.74 空闲帧缓存清理（2026-12-09）
+
+`unloadAllChunks` 原先只驱逐 `UnloadAllExcept` 本次返回的区块位置；如果有
+区块已由其他卸载路径提前释放，其帧缓存条目仍会留在 LRU 中。空闲服务器
+因此可能在 `ChunkCount()==0` 后继续持有 26 条左右的旧 `Chunk` 指针。
+
+修复后在无玩家阶段统一清空帧缓存 `entries/order`；在途编码仍通过
+`chunkCacheGeneration` 与 `chunkCacheIdle` 拒绝迟到帧。若卸载期间有新玩家
+加入，则保留活跃缓存。该修复不增加热路径工作，回归测试
+`TestIdleServerReleasesChunks` 已验证空闲后缓存为 0。
+
+实体跟踪的 `trackAddOp` 保留 3 个主包槽位，溢出部分只保存指向已构造
+元数据切片的 slice header，不为每个跟踪项复制/分配新包；用于 Mannequin
+的多元数据与 item frame 的 item/direction/rotation 四包，常规实体保持
+主槽位路径。
+`TestMannequinLateTrackingSendsAllMetadata` 与
+`TestFrameTrackingSendsAllMetadata` 覆盖该路径。

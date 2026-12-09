@@ -146,7 +146,7 @@ func (s *Server) handlePlayerAttack(attacker *session, targetID int32, px, py, p
 		return
 	}
 	tx, ty, tz, _, _ := target.playerPosition()
-	if math.Hypot(px-tx, pz-tz) > playerAttackRange || math.Abs(py-ty) > 3 {
+	if math.Hypot(px-tx, pz-tz) > playerEntityInteractionRange(attacker) || math.Abs(py-ty) > 3 {
 		return
 	}
 	if !attackPathClear(s.worldFor(attacker.dimensionID()), px, py+mobEyeHeight, pz, tx, ty+mobEyeHeight, tz) {

@@ -42,3 +42,65 @@ func TestSummonCommand(t *testing.T) {
 		t.Fatal("未知实体应有错误输出")
 	}
 }
+
+func TestSummonNBTAppliesToDisplayAndMannequin(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.Ops = []string{"Admin"}
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	var buffer bytes.Buffer
+	player := &session{server: instance, writer: &buffer, name: "Admin"}
+
+	instance.handleCommand(player,
+		`/summon mannequin 0 70 0 {CustomName:"Test Dummy, One",hidden_layers:0b,main_hand:left,pose:5b,immovable:1b}`)
+	instance.entityMu.Lock()
+	var mannequin *mob
+	for _, candidate := range instance.mobs {
+		if candidate.Kind == mobMannequin {
+			mannequin = candidate
+			break
+		}
+	}
+	instance.entityMu.Unlock()
+	if mannequin == nil || mannequin.CustomName != "Test Dummy, One" ||
+		mannequin.MannequinHiddenLayers != 0 || mannequin.MannequinMainHand != 0 ||
+		mannequin.MannequinPose != 5 || !mannequin.MannequinImmovable {
+		t.Fatalf("summoned mannequin = %+v", mannequin)
+	}
+
+	instance.handleCommand(player,
+		`/summon text_display 1 70 0 {text:'{"text":"Hello"}',line_width:123b,see_through:1b}`)
+	instance.entityMu.Lock()
+	var display *displayEntity
+	for _, candidate := range instance.displays {
+		if candidate.Kind == displayText {
+			display = candidate
+			break
+		}
+	}
+	instance.entityMu.Unlock()
+	if display == nil || display.TextJSON != `{"text":"Hello"}` ||
+		display.TextLineWidth != 123 || display.TextSeeThrough != 1 {
+		t.Fatalf("summoned display = %+v", display)
+	}
+
+	instance.handleCommand(player,
+		`/execute run summon text_display 2 70 0 {text:'{"text":"Via Execute"}'}`)
+	instance.entityMu.Lock()
+	foundExecute := false
+	for _, candidate := range instance.displays {
+		if candidate.TextJSON == `{"text":"Via Execute"}` {
+			foundExecute = true
+			break
+		}
+	}
+	instance.entityMu.Unlock()
+	if !foundExecute {
+		t.Fatal("execute run summon did not preserve NBT quoting")
+	}
+}

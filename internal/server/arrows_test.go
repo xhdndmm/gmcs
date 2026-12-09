@@ -138,9 +138,13 @@ func TestSpectralArrowAppliesGlowing(t *testing.T) {
 	instance.tick()
 	instance.entityMu.Lock()
 	effect := zombie.Effects[registry.MobEffectGlowing]
+	glowing := zombie.Glowing
 	instance.entityMu.Unlock()
 	if !effect.active || effect.duration < 190 {
 		t.Fatalf("光灵箭未施加发光：active=%v duration=%d", effect.active, effect.duration)
+	}
+	if !glowing {
+		t.Fatal("光灵箭未同步实体 Glowing flags")
 	}
 }
 
@@ -159,16 +163,24 @@ func TestDispenserSpectralArrow(t *testing.T) {
 		t.Fatal("发射器未生成光灵箭")
 	}
 	instance.entityMu.Lock()
-	var arrow *arrowEntity
+	var (
+		spectral bool
+		typeID   int32
+		itemID   int32
+		found    bool
+	)
 	for _, candidate := range instance.arrows {
-		arrow = candidate
+		spectral = candidate.Spectral
+		typeID = candidate.TypeID
+		itemID = candidate.ItemID
+		found = true
 		break
 	}
 	instance.entityMu.Unlock()
-	if arrow == nil || !arrow.Spectral || arrow.TypeID != instance.spectralArrowTypeID {
-		t.Fatalf("发射器光灵箭状态错误：%+v", arrow)
+	if !found || !spectral || typeID != instance.spectralArrowTypeID {
+		t.Fatalf("发射器光灵箭状态错误：found=%v spectral=%v type=%d", found, spectral, typeID)
 	}
-	if name, _ := registry.ItemName(arrow.ItemID); name != "minecraft:spectral_arrow" {
+	if name, _ := registry.ItemName(itemID); name != "minecraft:spectral_arrow" {
 		t.Fatalf("发射器光灵箭物品 = %q", name)
 	}
 }

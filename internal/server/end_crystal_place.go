@@ -32,10 +32,10 @@ func (s *Server) placeEndCrystal(player *session, w *world.World, dim world.Dime
 		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: dim,
 		X: x, Y: y, Z: z,
 	}
+	packet := protocol.EncodeAddEntity(crystal.ID, crystal.UUID, s.endCrystalTypeID, x, y, z, 0, 0, 0, 0, 0)
 	s.entityMu.Lock()
 	s.dragonCrystals = append(s.dragonCrystals, crystal)
 	s.entityMu.Unlock()
-	packet := protocol.EncodeAddEntity(crystal.ID, crystal.UUID, s.endCrystalTypeID, x, y, z, 0, 0, 0, 0, 0)
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	if player.gameModeID() != uint8(config.GameModeCreative) {
 		s.consumeSelectedItem(player, "minecraft:end_crystal")

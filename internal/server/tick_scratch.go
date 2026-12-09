@@ -66,13 +66,14 @@ type tickScratch struct {
 	trackTnts      []*primedTnt
 	trackOrbs      []*xpOrb
 	trackFrames    []*frameEntity
+	trackDisplays  []*displayEntity
 	trackDragons   []*dragonEntity
 	trackCrystals  []*endCrystal
 	trackVehicles  []*vehicle
 	trackFalling   []*fallingBlock
 	vehicleUpdates []vehicleUpdate
-	// trackAlive 是各维度的存活实体索引（id → 水平位置），跨帧复用。
-	trackAlive [3]map[int32]trackPos
+	// trackAlive 是存活实体索引（id → 维度与水平位置），跨帧复用。
+	trackAlive trackedAliveIndex
 }
 
 // pendingMove 是一次实体位置/朝向同步（生物移动与头部转向）。

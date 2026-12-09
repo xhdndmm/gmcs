@@ -190,6 +190,12 @@ func (s *Server) releaseIdleEntities() error {
 	clear(s.tnts)
 	clear(s.xpOrbs)
 	clear(s.lightningBolts)
+	clear(s.frames)
+	clear(s.paintings)
+	clear(s.fallingBlocks)
+	clear(s.vehicles)
+	clear(s.displays)
+	clear(s.shulkerBullets)
 	// 末影龙不是 entities.json 的持久化对象；保留它，避免重新进入末地时
 	// 丢失 Boss 状态。展示框已持久化，可随维度卸载重新读档。
 	s.entityMu.Unlock()

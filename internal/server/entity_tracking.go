@@ -60,6 +60,83 @@ type trackedIDSet struct {
 
 const trackedIDBitsetSize = 1 << 16
 
+// trackedAliveEntry 是直接索引槽中的存活实体快照。实体 ID 在服务器内
+// 全局唯一，因此维度也保存在此处，查询时同时校验维度。
+type trackedAliveEntry struct {
+	x, z float64
+	dim  world.Dimension
+}
+
+// trackedAliveIndex 为常见实体 ID 提供直接索引，高 ID 回退到 map。
+// 跟踪清理阶段会对每个“玩家 × 已跟踪实体”查询一次存活位置，
+// 直接索引可避免该热路径上的 map 哈希与探测。
+type trackedAliveIndex struct {
+	present []uint64
+	low     []trackedAliveEntry
+	high    [3]map[int32]trackPos
+}
+
+const trackedAliveInitialSlots = 1024
+
+func (a *trackedAliveIndex) ensureLowSlot(id int32) {
+	if a.low == nil {
+		a.low = make([]trackedAliveEntry, trackedAliveInitialSlots)
+		a.present = make([]uint64, trackedIDBitsetSize/64)
+	}
+	if int(id) < len(a.low) {
+		return
+	}
+	capacity := len(a.low) * 2
+	for capacity <= int(id) {
+		capacity *= 2
+	}
+	if capacity > trackedIDBitsetSize {
+		capacity = trackedIDBitsetSize
+	}
+	grown := make([]trackedAliveEntry, capacity)
+	copy(grown, a.low)
+	a.low = grown
+}
+
+func (a *trackedAliveIndex) reset() {
+	if a.present != nil {
+		clear(a.present)
+	}
+	for i := range a.high {
+		if a.high[i] != nil {
+			clear(a.high[i])
+		}
+	}
+}
+
+func (a *trackedAliveIndex) set(dim world.Dimension, id int32, x, z float64) {
+	if id >= 0 && id < trackedIDBitsetSize {
+		a.ensureLowSlot(id)
+		a.low[id] = trackedAliveEntry{x: x, z: z, dim: dim}
+		a.present[id>>6] |= uint64(1) << uint(id&63)
+		return
+	}
+	if a.high[dim] == nil {
+		a.high[dim] = make(map[int32]trackPos)
+	}
+	a.high[dim][id] = trackPos{x: x, z: z}
+}
+
+func (a *trackedAliveIndex) get(dim world.Dimension, id int32) (trackPos, bool) {
+	if id >= 0 && id < trackedIDBitsetSize {
+		if a.present == nil || a.present[id>>6]&(uint64(1)<<uint(id&63)) == 0 {
+			return trackPos{}, false
+		}
+		entry := a.low[id]
+		if entry.dim != dim {
+			return trackPos{}, false
+		}
+		return trackPos{x: entry.x, z: entry.z}, true
+	}
+	pos, ok := a.high[dim][id]
+	return pos, ok
+}
+
 func newTrackedIDSet() *trackedIDSet {
 	return &trackedIDSet{index: make(map[int32]int32)}
 }
@@ -164,7 +241,9 @@ type sessionTracker struct {
 type trackAddOp struct {
 	player  *session
 	packets [3][]byte
-	count   int
+	// extra 只指向已经构造好的共享元数据切片，不复制包；常规实体保持 nil。
+	extra [][]byte
+	count int
 }
 
 // trackRemoveOp 是一条待发送的实体移除通知（已按玩家批量编码）。
@@ -345,6 +424,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 	tnts := scratch.trackTnts[:0]
 	orbs := scratch.trackOrbs[:0]
 	frames := scratch.trackFrames[:0]
+	displays := scratch.trackDisplays[:0]
 	dragons := scratch.trackDragons[:0]
 	crystals := scratch.trackCrystals[:0]
 	vehicles := scratch.trackVehicles[:0]
@@ -359,6 +439,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		scratch.trackTnts = tnts
 		scratch.trackOrbs = orbs
 		scratch.trackFrames = frames
+		scratch.trackDisplays = displays
 		scratch.trackDragons = dragons
 		scratch.trackCrystals = crystals
 		scratch.trackVehicles = vehicles
@@ -369,66 +450,64 @@ func (s *Server) tickEntityTracking(players []*session) {
 	// 存活索引（按维度分桶）：id → 水平位置。用于“离开范围”判定与
 	// “已不存在”的清理（清理时同样补发一次移除，见文件头说明）。
 	alive := &scratch.trackAlive
-	for i := range alive {
-		if alive[i] == nil {
-			alive[i] = make(map[int32]trackPos)
-		} else {
-			clear(alive[i])
-		}
-	}
+	alive.reset()
 	for _, m := range s.mobs {
 		mobs = append(mobs, m)
-		alive[m.Dim][m.ID] = trackPos{x: m.X, z: m.Z}
+		alive.set(m.Dim, m.ID, m.X, m.Z)
 	}
 	for _, e := range s.items {
 		items = append(items, e)
-		alive[e.Dim][e.ID] = trackPos{x: e.X, z: e.Z}
+		alive.set(e.Dim, e.ID, e.X, e.Z)
 	}
 	if s.arrowsEnabled {
 		for _, a := range s.arrows {
 			arrows = append(arrows, a)
-			alive[a.Dim][a.ID] = trackPos{x: a.X, z: a.Z}
+			alive.set(a.Dim, a.ID, a.X, a.Z)
 		}
 	}
 	if s.tntsEnabled {
 		for _, t := range s.tnts {
 			tnts = append(tnts, t)
-			alive[t.Dim][t.ID] = trackPos{x: t.X, z: t.Z}
+			alive.set(t.Dim, t.ID, t.X, t.Z)
 		}
 	}
 	if s.xpOrbsEnabled {
 		for _, o := range s.xpOrbs {
 			orbs = append(orbs, o)
-			alive[o.Dim][o.ID] = trackPos{x: o.X, z: o.Z}
+			alive.set(o.Dim, o.ID, o.X, o.Z)
 		}
 	}
 	for _, frame := range s.frames {
 		frames = append(frames, frame)
-		alive[frame.Dim][frame.ID] = trackPos{x: frame.X, z: frame.Z}
+		alive.set(frame.Dim, frame.ID, frame.X, frame.Z)
+	}
+	for _, display := range s.displays {
+		displays = append(displays, display)
+		alive.set(display.Dim, display.ID, display.X, display.Z)
 	}
 	paintings := make([]*paintingEntity, 0, len(s.paintings))
 	for _, painting := range s.paintings {
 		paintings = append(paintings, painting)
-		alive[painting.Dim][painting.ID] = trackPos{x: painting.X, z: painting.Z}
+		alive.set(painting.Dim, painting.ID, painting.X, painting.Z)
 	}
 	if s.dragon != nil && !s.dragon.Dead {
 		dragons = append(dragons, s.dragon)
-		alive[s.dragon.Dim][s.dragon.ID] = trackPos{x: s.dragon.X, z: s.dragon.Z}
+		alive.set(s.dragon.Dim, s.dragon.ID, s.dragon.X, s.dragon.Z)
 	}
 	for _, crystal := range s.dragonCrystals {
 		if crystal.Dead {
 			continue
 		}
 		crystals = append(crystals, crystal)
-		alive[crystal.Dim][crystal.ID] = trackPos{x: crystal.X, z: crystal.Z}
+		alive.set(crystal.Dim, crystal.ID, crystal.X, crystal.Z)
 	}
 	for _, v := range s.vehicles {
 		vehicles = append(vehicles, v)
-		alive[v.Dim][v.ID] = trackPos{x: v.X, z: v.Z}
+		alive.set(v.Dim, v.ID, v.X, v.Z)
 	}
 	for _, f := range s.fallingBlocks {
 		falling = append(falling, f)
-		alive[f.Dim][f.ID] = trackPos{x: f.X, z: f.Z}
+		alive.set(f.Dim, f.ID, f.X, f.Z)
 	}
 
 	// 玩家快照（既是跟踪集的归属者，也是彼此可见性的“实体”来源）：
@@ -446,7 +525,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			tr.ids.clear()
 			tr.dim = dim
 		}
-		alive[dim][player.entityID] = trackPos{x: x, z: z}
+		alive.set(dim, player.entityID, x, z)
 		if tr.suspended {
 			continue
 		}
@@ -478,13 +557,14 @@ func (s *Server) tickEntityTracking(players []*session) {
 			tp.tr.ids.add(m.ID)
 			op := trackAddOp{player: tp.player, count: 1}
 			op.packets[0] = p1
-			for i, packet := range metadata {
-				if i+1 >= len(op.packets) {
-					break
-				}
-				op.packets[1+i] = packet
-				op.count = 2 + i
+			mainMetadata := min(len(metadata), len(op.packets)-1)
+			for i := 0; i < mainMetadata; i++ {
+				op.packets[1+i] = metadata[i]
 			}
+			if len(metadata) > mainMetadata {
+				op.extra = metadata[mainMetadata:]
+			}
+			op.count = 1 + len(metadata)
 			adds = append(adds, op)
 		}
 	}
@@ -494,11 +574,13 @@ func (s *Server) tickEntityTracking(players []*session) {
 			continue
 		}
 		var op trackAddOp
-		op.count = len(packets)
-		for i, packet := range packets {
-			if i < len(op.packets) {
-				op.packets[i] = packet
-			}
+		op.count = min(len(packets), len(op.packets)+len(op.extra))
+		mainPackets := min(len(packets), len(op.packets))
+		for i := 0; i < mainPackets; i++ {
+			op.packets[i] = packets[i]
+		}
+		if len(packets) > mainPackets {
+			op.extra = packets[mainPackets:]
 		}
 		built := false
 		for i := range tracked {
@@ -582,10 +664,12 @@ func (s *Server) tickEntityTracking(players []*session) {
 		}
 		var op trackAddOp
 		op.count = len(packets)
-		for i, packet := range packets {
-			if i < len(op.packets) {
-				op.packets[i] = packet
-			}
+		mainPackets := min(len(packets), len(op.packets))
+		for i := 0; i < mainPackets; i++ {
+			op.packets[i] = packets[i]
+		}
+		if len(packets) > mainPackets {
+			op.extra = packets[mainPackets:]
 		}
 		built := false
 		for i := range tracked {
@@ -601,6 +685,28 @@ func (s *Server) tickEntityTracking(players []*session) {
 				built = true
 			}
 			tp.tr.ids.add(frame.ID)
+			adds = append(adds, op)
+		}
+	}
+	for _, display := range displays {
+		packets := s.displayPackets(display)
+		if len(packets) == 0 {
+			continue
+		}
+		var op trackAddOp
+		op.count = min(len(packets), len(op.packets))
+		for i := 0; i < op.count; i++ {
+			op.packets[i] = packets[i]
+		}
+		for i := range tracked {
+			tp := &tracked[i]
+			if tp.dim != display.Dim ||
+				!inTrackingRangeSq(tp.x, tp.z, display.X, display.Z, entityTrackingRangeSq) ||
+				tp.tr.ids.has(display.ID) {
+				continue
+			}
+			tp.tr.ids.add(display.ID)
+			op.player = tp.player
 			adds = append(adds, op)
 		}
 	}
@@ -742,7 +848,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		ids := tp.tr.ids.list
 		for j := 0; j < len(ids); {
 			id := ids[j]
-			pos, ok := alive[tp.dim][id]
+			pos, ok := alive.get(tp.dim, id)
 			if !ok {
 				// 实体已销毁/已离开该维度：其销毁路径已向所有玩家广播
 				// Remove Entities，这里补发一次幂等移除并清理跟踪集
@@ -768,7 +874,11 @@ func (s *Server) tickEntityTracking(players []*session) {
 	// 发送阶段在锁外完成，不阻塞其他实体处理。
 	for _, op := range adds {
 		for i := 0; i < op.count; i++ {
-			op.player.tryWrite(op.packets[i])
+			if i < len(op.packets) {
+				op.player.tryWrite(op.packets[i])
+			} else {
+				op.player.tryWrite(op.extra[i-len(op.packets)])
+			}
 		}
 	}
 	for _, op := range removes {

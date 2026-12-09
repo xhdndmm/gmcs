@@ -7,6 +7,27 @@
 本表已于 2026-12-08 按 HEAD `7a78585` + 本地修复核对；发送路径存在但尚未
 接入 packet oracle 的包仍需逐个补布局测试。
 
+显示实体 `Set Entity Data`（Play 0x61）的字段索引由
+`tools/vgoracle/DisplayEntityData.java` 从官方 1.21.11 服务端 jar 反射导出：
+Display 基类 8–22，TextDisplay 23–27，ItemDisplay 23–24，BlockDisplay 23。
+Interaction 独立使用 8（width，float）、9（height，float）、10（response，
+boolean）；该布局由 `TestInteractionMetadataLayout` 回归。
+Mannequin 使用 6（pose，POSE=20）、15（main hand，HUMANOID_ARM=38）、
+16（hidden_layers，byte）、18（immovable，boolean）、19（description，
+optional component）元数据；对应 `TestEncodeEntityMetadataPose` 与
+`TestMannequinMetadataDefaultsAndMutations`。
+索引 17 是 ResolvableProfile（serializer=37），编码 name/UUID 与
+properties 列表；`TestEncodeEntityMetadataProfile` 与
+`TestMannequinProfilePayload` 覆盖布局和属性列表。
+玩家/睡眠姿态也使用同一 POSE=20 序列化器；`TestPlayerPoseMetadataPacket`
+防止回退成 byte 类型。
+HangingEntity/Painting 的朝向使用 DIRECTION=12，Painting variant 使用
+registry-holder serializer 30（线上索引为 registry index + 1）；
+`TestEncodeEntityMetadataDirectionAndPaintingVariant`
+覆盖两个包的索引与负载。
+`internal/server/display_entities_test.go` 逐字段校验序列化器类型；
+由于本机没有 1.21.11 客户端 jar，该路径尚未接入 ClientOracle。
+
 ## Configuration（20 个）
 
 | ID | 官方包名 | gmcs 编码函数 |

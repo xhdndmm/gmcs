@@ -74,15 +74,15 @@ func (s *Server) spawnEvokerFangLine(p pendingEvokerFang) {
 			OwnerMobID: p.ownerID,
 			OwnerName:  p.ownerName,
 		}
+		packet := protocol.EncodeAddEntity(fang.ID, fang.UUID, s.evokerFangTypeID,
+			x, y, z, 0, 0, 0, fang.Yaw, 0)
 		s.entityMu.Lock()
 		if s.evokerFangs == nil {
 			s.evokerFangs = make(map[int32]*evokerFang)
 		}
 		s.evokerFangs[fang.ID] = fang
 		s.entityMu.Unlock()
-		packet := protocol.EncodeAddEntity(fang.ID, fang.UUID, s.evokerFangTypeID,
-			fang.X, fang.Y, fang.Z, 0, 0, 0, fang.Yaw, 0)
-		s.broadcastToNearby(p.dim, packet, fang.X, fang.Z, s.playerSnapshot())
+		s.broadcastToNearby(p.dim, packet, x, z, s.playerSnapshot())
 	}
 }
 

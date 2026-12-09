@@ -333,6 +333,71 @@ func (s *Server) scoreboardScore(target, objective string) int32 {
 	return 0
 }
 
+// commandScoresMatch 实现目标选择器 scores={objective=分数范围,...}。
+// 分数不存在时按原版谓词视为不匹配；支持 n、n..m、..m 与 n..。
+func (s *Server) commandScoresMatch(target, expression string) bool {
+	fields, ok := parseCommandScoresFilter(expression)
+	return ok && s.commandScoresMatchParsed(target, fields)
+}
+
+func parseCommandScoresFilter(expression string) (map[string]string, bool) {
+	expression = strings.TrimSpace(expression)
+	if len(expression) < 2 || expression[0] != '{' || expression[len(expression)-1] != '}' {
+		return nil, false
+	}
+	fields := make(map[string]string)
+	body := strings.TrimSpace(expression[1 : len(expression)-1])
+	if body != "" {
+		for _, field := range splitTopLevel(body, ',') {
+			objective, rawRange, ok := strings.Cut(field, "=")
+			if !ok || strings.TrimSpace(objective) == "" {
+				return nil, false
+			}
+			fields[strings.TrimSpace(objective)] = strings.TrimSpace(rawRange)
+		}
+	}
+	return fields, true
+}
+
+func (s *Server) commandScoresMatchParsed(target string, fields map[string]string) bool {
+	if len(fields) == 0 {
+		return true
+	}
+	s.scoreboardMu.Lock()
+	defer s.scoreboardMu.Unlock()
+	for objective, rawRange := range fields {
+		score, ok := s.scores[objective][target]
+		if !ok || !scoreboardRangeContains(rawRange, score) {
+			return false
+		}
+	}
+	return true
+}
+
+func scoreboardRangeContains(raw string, score int32) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	if lowerText, upperText, rangeSyntax := strings.Cut(raw, ".."); rangeSyntax {
+		if lowerText != "" {
+			lower, err := strconv.ParseInt(lowerText, 10, 32)
+			if err != nil || score < int32(lower) {
+				return false
+			}
+		}
+		if upperText != "" {
+			upper, err := strconv.ParseInt(upperText, 10, 32)
+			if err != nil || score > int32(upper) {
+				return false
+			}
+		}
+		return true
+	}
+	value, err := strconv.ParseInt(raw, 10, 32)
+	return err == nil && score == int32(value)
+}
+
 func compareScore(left int32, op string, right int32) bool {
 	switch op {
 	case "=", "==":

@@ -37,7 +37,7 @@ import (
 //
 // 已知限制（见 docs/TODO.md）：
 //   - 急迫/挖掘疲劳已接入，导管之力（Conduit Power）未实现；
-//   - 无出生点保护（mayInteract）与冒险模式 mayBuild 检查；
+//   - 出生点保护已接入；冒险模式 mayBuild 的完整物品组件语义仍待补；
 //   - 延迟破坏的耐久损耗由读循环在下一个数据包处补发（Tick 线程不访问物品栏）。
 
 const (

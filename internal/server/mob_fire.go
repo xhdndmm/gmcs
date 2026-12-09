@@ -123,7 +123,10 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 		m.FireSynced = onFire
 		var flags byte
 		if onFire {
-			flags = 1
+			flags |= 1
+		}
+		if m.Glowing {
+			flags |= 0x40
 		}
 		env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, flags))
 	}
@@ -140,7 +143,7 @@ func (s *Server) damageMob(m *mob, damage float32, damageTypeID int32, env *mobE
 // damageMobFrom 与 damageMob 相同，并记录攻击的生物实体（source 为 nil
 // 表示环境伤害）。调用方必须持有 entityMu。
 func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int32, env *mobEnvironment) bool {
-	if m.HurtCooldown > 0 || m.Dead {
+	if m == nil || m.Kind == mobMannequin || m.Invulnerable || m.HurtCooldown > 0 || m.Dead {
 		return false
 	}
 	if source != nil && source != m {
@@ -176,7 +179,11 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 		if m.FireSynced || m.FireTicks != 0 {
 			m.FireTicks = 0
 			m.FireSynced = false
-			env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, 0))
+			var flags byte
+			if m.Glowing {
+				flags |= 0x40
+			}
+			env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, flags))
 		}
 	}
 	return true

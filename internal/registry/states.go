@@ -222,6 +222,23 @@ func BlockStateWithProps(name string, props map[string]string) (uint16, bool) {
 	return found, ok
 }
 
+// StateWithProps 在通用属性表和楼梯/台阶/门等专用放置表中查找状态。
+// 专用表接受部分属性，并对未给出的属性使用默认值。
+func StateWithProps(name string, props map[string]string) (uint16, bool) {
+	if state, ok := BlockStateWithProps(name, props); ok {
+		return state, true
+	}
+	for _, lookup := range []func(string, map[string]string) (uint16, bool){
+		StairState, SlabState, DoorState, TrapdoorState, FenceGateState,
+		LadderState, SignState, FenceState, PaneState, WallState,
+	} {
+		if state, ok := lookup(name, props); ok {
+			return state, true
+		}
+	}
+	return 0, false
+}
+
 type stateCacheEntry struct {
 	id uint16
 	ok bool

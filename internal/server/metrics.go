@@ -45,6 +45,7 @@ type MetricsSnapshot struct {
 	Items          int
 	XPOrbs         int
 	Vehicles       int
+	Displays       int
 	Hoppers        int
 	ChunkCacheSize int
 	// ChunkQueue 是所有会话待发送区块队列之和（客户端流送积压）。
@@ -110,6 +111,7 @@ func (s *Server) MetricsSnapshot() MetricsSnapshot {
 	snapshot.Items = len(s.items)
 	snapshot.XPOrbs = len(s.xpOrbs)
 	snapshot.Vehicles = len(s.vehicles)
+	snapshot.Displays = len(s.displays)
 	s.entityMu.Unlock()
 	s.hopperMu.Lock()
 	snapshot.Hoppers = len(s.hoppers)

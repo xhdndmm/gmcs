@@ -79,9 +79,18 @@
 ## 生成
 
 - `MaxMobs` 总上限 + 怪物/被动/水生/飞行类别上限（按比例近似）。
+- 官方 `MobCategory` 已与 AI 行为字段 `passive` 分离：蜜蜂、山羊、熊猫、
+  北极熊、狼、傀儡、村民等不会被当作 MONSTER；和平难度只清理官方 MONSTER。
+  `TestVanillaMobCategoriesMatch12111` 与
+  `TestPeacefulRemovesOnlyMonsterCategory` 覆盖类别和和平难度行为。
 - 模拟距离：视距换算、最低 32 格；超出模拟距离的生物跳过移动 AI，
   仍保留基础效果结算。
+- 反弃用：多数类别 128 格、WATER_AMBIENT 64 格；命名、驯服、牵引、载客和
+  官方 `removeWhenFarAway=false` 的生物不会被距离清理。远离 32 格超过 600 tick
+  后按原版 1/800 概率随机消失。
 - 仍缺 per-chunk 密度、类别独立刷怪计时与真实客户端生成配额验证。
+- 反弃用细项仍有已知边界：猫/豹猫年龄阈值、巡逻队例外、Piglin/僵尸村民的
+  持久化条件尚未逐实体对拍。
 
 ## 验证
 
@@ -96,6 +105,8 @@ TestBeePollinatesCrop / TestVillagerOpensWoodDoor
 TestEvokerSummonCooldown / TestWitherSummonsSkeletonsAtHalfHealth
 TestRavagerRoar / TestPandaVariantMetadataAndMovement
 TestMobCategoryCaps / TestMobSimulationDistanceMinimum
+TestVanillaMobCategoriesMatch12111 / TestPeacefulRemovesOnlyMonsterCategory
+TestMobRemoveWhenFarAwayPolicy / TestMobDespawnDistanceAndPersistence
 TestMobJumpBoostAllowsHigherStep / TestMobAttackDamageEffects
 go test ./...
 go test -race ./...（2026-12-06）

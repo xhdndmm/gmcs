@@ -5,6 +5,7 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
 	"testing"
@@ -540,6 +541,44 @@ func TestEncodeEntityMetadataItem(t *testing.T) {
 	}
 }
 
+func TestDisplayEntityMetadataIndices(t *testing.T) {
+	component := AppendNBTString(nil, "hello")
+	packet := EncodeEntityMetadataComponent(42, 23, component)
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayPacketIDEntityMetadata {
+		t.Fatalf("component packet id = %#x (err=%v)", packetID, err)
+	}
+	entityID, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || entityID != 42 {
+		t.Fatalf("component entity id = %d (err=%v)", entityID, err)
+	}
+	if packet[offset] != 23 {
+		t.Fatalf("component metadata index = %d, want 23", packet[offset])
+	}
+	offset++
+	metaType, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || metaType != EntityMetadataComponentType {
+		t.Fatalf("component metadata type = %d (err=%v)", metaType, err)
+	}
+	if !bytes.Equal(packet[offset:len(packet)-1], component) || packet[len(packet)-1] != 0xFF {
+		t.Fatal("component payload/terminator mismatch")
+	}
+
+	slot := AppendVarInt(nil, 1)
+	slot = AppendVarInt(slot, 1)
+	slot = AppendVarInt(slot, 0)
+	slot = AppendVarInt(slot, 0)
+	packet = EncodeEntityMetadataItemAt(42, 23, slot)
+	_, offset, err = DecodeVarInt(packet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, offset, err = decodeVarIntAt(packet, offset)
+	if err != nil || packet[offset] != 23 {
+		t.Fatalf("item-display metadata index = %d (err=%v), want 23", packet[offset], err)
+	}
+}
+
 func TestEncodeEntityMetadataSkinParts(t *testing.T) {
 	packet := EncodeEntityMetadataSkinParts(7, 0x7F)
 	// 解析：包 ID、实体 ID、元数据索引、类型、值、终止符。
@@ -677,6 +716,109 @@ func TestEncodeEntityMetadataHumanoidArm(t *testing.T) {
 	}
 	if offset >= len(packet) || packet[offset] != 0xFF {
 		t.Fatalf("terminator missing")
+	}
+}
+
+func TestEncodeEntityMetadataPose(t *testing.T) {
+	packet := EncodeEntityMetadataPose(7, EntityMetadataPoseIndex, 5)
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayPacketIDEntityMetadata {
+		t.Fatalf("metadata id = %#x (err=%v)", packetID, err)
+	}
+	_, offset, err = decodeVarIntAt(packet, offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if packet[offset] != EntityMetadataPoseIndex {
+		t.Fatalf("metadata index = %d, want %d", packet[offset], EntityMetadataPoseIndex)
+	}
+	offset++
+	metaType, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || metaType != EntityMetadataPoseType {
+		t.Fatalf("metadata type = %d (err=%v), want %d", metaType, err, EntityMetadataPoseType)
+	}
+	pose, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || pose != 5 {
+		t.Fatalf("pose = %d (err=%v), want 5", pose, err)
+	}
+	if offset >= len(packet) || packet[offset] != 0xFF {
+		t.Fatal("terminator missing")
+	}
+}
+
+func TestEncodeEntityMetadataDirectionAndPaintingVariant(t *testing.T) {
+	tests := []struct {
+		name     string
+		packet   []byte
+		index    uint8
+		dataType int32
+		value    int32
+	}{
+		{
+			name:     "direction",
+			packet:   EncodeEntityMetadataDirection(7, EntityMetadataHangingDirectionIndex, 5),
+			index:    EntityMetadataHangingDirectionIndex,
+			dataType: EntityMetadataDirectionType,
+			value:    5,
+		},
+		{
+			name:     "painting variant",
+			packet:   EncodeEntityMetadataPaintingVariant(7, EntityMetadataPaintingVariantIndex, 42),
+			index:    EntityMetadataPaintingVariantIndex,
+			dataType: EntityMetadataPaintingVariantType,
+			value:    43,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			packetID, offset, err := DecodeVarInt(test.packet)
+			if err != nil || packetID != PlayPacketIDEntityMetadata {
+				t.Fatalf("packet id = %#x (err=%v)", packetID, err)
+			}
+			_, offset, err = decodeVarIntAt(test.packet, offset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.packet[offset] != test.index {
+				t.Fatalf("index = %d, want %d", test.packet[offset], test.index)
+			}
+			offset++
+			dataType, offset, err := decodeVarIntAt(test.packet, offset)
+			if err != nil || dataType != test.dataType {
+				t.Fatalf("data type = %d (err=%v), want %d", dataType, err, test.dataType)
+			}
+			value, offset, err := decodeVarIntAt(test.packet, offset)
+			if err != nil || value != test.value {
+				t.Fatalf("value = %d (err=%v), want %d", value, err, test.value)
+			}
+			if offset >= len(test.packet) || test.packet[offset] != 0xFF {
+				t.Fatal("terminator missing")
+			}
+		})
+	}
+}
+
+func TestEncodeEntityMetadataProfile(t *testing.T) {
+	profile := []byte{0, 0, 0}
+	packet := EncodeEntityMetadataProfile(7, 17, profile)
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayPacketIDEntityMetadata {
+		t.Fatalf("packet id = %#x (err=%v)", packetID, err)
+	}
+	_, offset, err = decodeVarIntAt(packet, offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if packet[offset] != 17 {
+		t.Fatalf("metadata index = %d, want 17", packet[offset])
+	}
+	offset++
+	dataType, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || dataType != EntityMetadataProfileType {
+		t.Fatalf("metadata type = %d (err=%v), want %d", dataType, err, EntityMetadataProfileType)
+	}
+	if string(packet[offset:offset+len(profile)]) != string(profile) {
+		t.Fatalf("profile payload = %x, want %x", packet[offset:], profile)
 	}
 }
 

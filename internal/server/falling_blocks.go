@@ -72,17 +72,18 @@ func (s *Server) tryStartFallingAt(w *world.World, dim world.Dimension, x, y, z 
 		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: dim,
 		X: float64(x) + 0.5, Y: float64(y), Z: float64(z) + 0.5, State: state,
 	}
+	snapshot := *f
 	s.entityMu.Lock()
 	if s.fallingBlocks == nil {
 		s.fallingBlocks = make(map[int32]*fallingBlock)
 	}
 	s.fallingBlocks[f.ID] = f
 	s.entityMu.Unlock()
-	s.broadcastFallingAdd(f)
+	s.broadcastFallingAdd(snapshot)
 	return true
 }
 
-func (s *Server) broadcastFallingAdd(f *fallingBlock) {
+func (s *Server) broadcastFallingAdd(f fallingBlock) {
 	if s.fallingTypeID == 0 {
 		return
 	}
@@ -97,13 +98,35 @@ func (s *Server) broadcastFallingAdd(f *fallingBlock) {
 
 // tickFallingBlocks 推进掉落物理；落地/落水/超时后结算。
 func (s *Server) tickFallingBlocks() {
-	s.entityMu.Lock()
-	entities := make([]*fallingBlock, 0, len(s.fallingBlocks))
-	for _, f := range s.fallingBlocks {
-		entities = append(entities, f)
+	type fallingMove struct {
+		dim    world.Dimension
+		packet []byte
+		x, z   float64
 	}
-	s.entityMu.Unlock()
-	for _, f := range entities {
+	type fallingBlockUpdate struct {
+		dim     world.Dimension
+		x, y, z int
+		state   uint16
+	}
+	type fallingRemoval struct {
+		dim  world.Dimension
+		id   int32
+		x, z float64
+	}
+	type fallingDrop struct {
+		dim     world.Dimension
+		state   uint16
+		x, y, z float64
+	}
+	var (
+		moves   []fallingMove
+		updates []fallingBlockUpdate
+		removes []fallingRemoval
+		drops   []fallingDrop
+	)
+
+	s.entityMu.Lock()
+	for id, f := range s.fallingBlocks {
 		w := s.worldFor(f.Dim)
 		if w == nil {
 			continue
@@ -120,32 +143,48 @@ func (s *Server) tickFallingBlocks() {
 		if by-1 >= world.WorldMinY && !s.isAirState(below) {
 			// 落点被占用：优先落地为方块；水/岩浆等流体中直接掉落物品。
 			if isWaterState(below) || isLavaState(below) {
-				s.dropFallingItem(f)
+				drops = append(drops, fallingDrop{
+					dim: f.Dim, state: f.State, x: f.X, y: f.Y, z: f.Z,
+				})
 			} else if w.SetBlock(bx, by, bz, f.State) {
-				s.broadcastBlockUpdate(f.Dim, bx, by, bz, int32(f.State))
+				updates = append(updates, fallingBlockUpdate{
+					dim: f.Dim, x: bx, y: by, z: bz, state: f.State,
+				})
 			}
-			s.removeFalling(f)
+			delete(s.fallingBlocks, id)
+			removes = append(removes, fallingRemoval{dim: f.Dim, id: id, x: f.X, z: f.Z})
 			continue
 		}
 		if by <= world.WorldMinY || f.Age > 600 {
-			s.dropFallingItem(f)
-			s.removeFalling(f)
+			drops = append(drops, fallingDrop{
+				dim: f.Dim, state: f.State, x: f.X, y: f.Y, z: f.Z,
+			})
+			delete(s.fallingBlocks, id)
+			removes = append(removes, fallingRemoval{dim: f.Dim, id: id, x: f.X, z: f.Z})
 			continue
 		}
 		f.Y = newY
 		packet := protocol.EncodeEntityPositionSync(f.ID, f.X, f.Y, f.Z, 0, 0, 0, 0, 0, true)
-		s.writeToNearbyPlayers(packet, f.Dim, f.X, f.Z, nil)
+		moves = append(moves, fallingMove{dim: f.Dim, packet: packet, x: f.X, z: f.Z})
+	}
+	s.entityMu.Unlock()
+
+	for _, update := range updates {
+		s.broadcastBlockUpdate(update.dim, update.x, update.y, update.z, int32(update.state))
+	}
+	for _, drop := range drops {
+		s.dropFallingItem(fallingBlock{Dim: drop.dim, State: drop.state, X: drop.x, Y: drop.y, Z: drop.z})
+	}
+	for _, removal := range removes {
+		s.writeToNearbyPlayers(protocol.EncodeRemoveEntities([]int32{removal.id}),
+			removal.dim, removal.x, removal.z, nil)
+	}
+	for _, move := range moves {
+		s.writeToNearbyPlayers(move.packet, move.dim, move.x, move.z, nil)
 	}
 }
 
-func (s *Server) removeFalling(f *fallingBlock) {
-	s.entityMu.Lock()
-	delete(s.fallingBlocks, f.ID)
-	s.entityMu.Unlock()
-	s.broadcastToNearby(f.Dim, protocol.EncodeRemoveEntities([]int32{f.ID}), f.X, f.Z, s.playerSnapshot())
-}
-
-func (s *Server) dropFallingItem(f *fallingBlock) {
+func (s *Server) dropFallingItem(f fallingBlock) {
 	name, ok := s.blockNameOf(f.State)
 	if !ok {
 		return

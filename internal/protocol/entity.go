@@ -198,9 +198,15 @@ const EntityMetadataXPValueIndex = 8
 // EncodeEntityMetadataItem 编码 Set Entity Data 包，设置物品实体的
 // Item 字段（槽位数据由 item.Stack.AppendSlot 编码；元数据类型 7 = item_stack）。
 func EncodeEntityMetadataItem(id int32, slotData []byte) []byte {
+	return EncodeEntityMetadataItemAt(id, EntityMetadataItemStackIndex, slotData)
+}
+
+// EncodeEntityMetadataItemAt 编码指定索引的 item_stack 元数据。
+// 展示实体（item_display）使用索引 23。
+func EncodeEntityMetadataItemAt(id int32, index uint8, slotData []byte) []byte {
 	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
 	packet = AppendVarInt(packet, id)
-	packet = append(packet, EntityMetadataItemStackIndex)
+	packet = append(packet, index)
 	packet = AppendVarInt(packet, 7) // 元数据类型：item_stack
 	packet = append(packet, slotData...)
 	return append(packet, 0xFF) // 元数据数组结束标记
@@ -228,8 +234,8 @@ const (
 	EntityMetadataBoatPaddleRightIndex = 9
 )
 
-// EntityMetadataPoseIndex 是 Entity Pose 字段（索引 6，byte；0=standing、
-// 2=sleeping 等，对应 1.21.11 Pose 枚举的协议序号）。
+// EntityMetadataPoseIndex 是 Entity Pose 字段（索引 6，POSE 枚举；
+// 0=standing、1=fall_flying、2=sleeping 等，对应 1.21.11 Pose 枚举序号）。
 const EntityMetadataPoseIndex = 6
 
 // EntityMetadataTamableFlagsIndex 是 TamableAnimal 的 flags 元数据索引
@@ -250,6 +256,65 @@ func EncodeEntityMetadataHumanoidArm(id int32, index uint8, arm int32) []byte {
 	packet = append(packet, index)
 	packet = AppendVarInt(packet, EntityMetadataHumanoidArmType)
 	packet = AppendVarInt(packet, arm)
+	return append(packet, 0xFF)
+}
+
+// EntityMetadataPoseType 是 EntityDataSerializers.POSE 的协议 ID。
+const EntityMetadataPoseType = 20
+
+// EncodeEntityMetadataPose 编码 Pose 枚举元数据；payload 使用枚举序号。
+func EncodeEntityMetadataPose(id int32, index uint8, pose int32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, EntityMetadataPoseType)
+	packet = AppendVarInt(packet, pose)
+	return append(packet, 0xFF)
+}
+
+// EntityMetadataDirectionType 是 EntityDataSerializers.DIRECTION 的协议 ID。
+const EntityMetadataDirectionType = 12
+
+// EncodeEntityMetadataDirection 编码 Direction 枚举元数据。
+func EncodeEntityMetadataDirection(id int32, index uint8, direction int32) []byte {
+	return encodeEntityMetadataVarIntType(id, index, EntityMetadataDirectionType, direction)
+}
+
+// EntityMetadataPaintingVariantType 是 1.21.11 painting_variant registry
+// holder 序列化器的协议 ID。
+const EntityMetadataPaintingVariantType = 30
+
+// EncodeEntityMetadataPaintingVariant 编码 painting_variant registry holder；
+// 注册表 holder 的线上值是同步注册表索引 + 1（0 表示直接值）。
+func EncodeEntityMetadataPaintingVariant(id int32, index uint8, variant int32) []byte {
+	return encodeEntityMetadataVarIntType(id, index, EntityMetadataPaintingVariantType, variant+1)
+}
+
+// EntityMetadataProfileType 是 1.21.11 ResolvableProfile 的协议 ID。
+const EntityMetadataProfileType = 37
+
+// EncodeEntityMetadataProfile 编码 ResolvableProfile 元数据负载。
+func EncodeEntityMetadataProfile(id int32, index uint8, profile []byte) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, EntityMetadataProfileType)
+	packet = append(packet, profile...)
+	return append(packet, 0xFF)
+}
+
+// AppendString 追加一个带 VarInt 长度的协议字符串。
+func AppendString(dst []byte, value string) []byte {
+	dst = AppendVarInt(dst, int32(len(value)))
+	return append(dst, value...)
+}
+
+func encodeEntityMetadataVarIntType(id int32, index uint8, dataType, value int32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, dataType)
+	packet = AppendVarInt(packet, value)
 	return append(packet, 0xFF)
 }
 
@@ -544,7 +609,8 @@ func EncodeEntityMetadataBool(id int32, index uint8, value bool) []byte {
 }
 
 // EntityMetadataHangingDirectionIndex / EntityMetadataPaintingVariantIndex
-// 是 HangingEntity/Painting 的朝向与画变体字段（1.21.11）。
+// 是 HangingEntity/Painting 的朝向（DIRECTION=12）与画变体
+// （painting_variant holder=30）字段。
 const (
 	EntityMetadataHangingDirectionIndex = 8
 	EntityMetadataPaintingVariantIndex  = 9
@@ -563,6 +629,19 @@ const (
 // EntityMetadataOptionalComponentType 是 EntityDataSerializers.OPTIONAL_COMPONENT
 // 的协议 ID。
 const EntityMetadataOptionalComponentType = 6
+
+// EntityMetadataComponentType 是 EntityDataSerializers.COMPONENT 的协议 ID。
+const EntityMetadataComponentType = 5
+
+// EncodeEntityMetadataComponent 编码一个必选文本组件元数据。
+func EncodeEntityMetadataComponent(id int32, index uint8, componentNBT []byte) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, EntityMetadataComponentType)
+	packet = append(packet, componentNBT...)
+	return append(packet, 0xFF)
+}
 
 // EncodeEntityMetadataOptionalText 编码 Optional<Component> 元数据；
 // componentNBT 为空表示 absent（清除自定义名称）。

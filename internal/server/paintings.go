@@ -31,8 +31,8 @@ func (s *Server) paintingPackets(p *paintingEntity) [][]byte {
 	}
 	return [][]byte{
 		protocol.EncodeAddEntity(p.ID, p.UUID, s.paintingTypeID, p.X, p.Y, p.Z, 0, 0, 0, 0, 0),
-		protocol.EncodeEntityMetadataByte(p.ID, protocol.EntityMetadataHangingDirectionIndex, p.Direction),
-		protocol.EncodeEntityMetadataVarInt(p.ID, protocol.EntityMetadataPaintingVariantIndex, p.Variant),
+		protocol.EncodeEntityMetadataDirection(p.ID, protocol.EntityMetadataHangingDirectionIndex, int32(p.Direction)),
+		protocol.EncodeEntityMetadataPaintingVariant(p.ID, protocol.EntityMetadataPaintingVariantIndex, p.Variant),
 	}
 }
 
@@ -138,6 +138,8 @@ func (s *Server) tryPlacePainting(player *session, w *world.World, dim world.Dim
 		X: float64(x) + 0.5, Y: float64(y) + 0.5, Z: float64(z) + 0.5,
 		Direction: byte(use.Direction), Variant: variant,
 	}
+	packets := s.paintingPackets(p)
+	soundX, soundY, soundZ := p.X, p.Y, p.Z
 	s.entityMu.Lock()
 	if s.paintings == nil {
 		s.paintings = make(map[int32]*paintingEntity)
@@ -145,7 +147,7 @@ func (s *Server) tryPlacePainting(player *session, w *world.World, dim world.Dim
 	s.paintings[p.ID] = p
 	targets := s.markTrackedNearbyLocked(dim, p.X, p.Z, player, p.ID)
 	s.entityMu.Unlock()
-	for _, packet := range s.paintingPackets(p) {
+	for _, packet := range packets {
 		player.tryWrite(packet)
 		for _, target := range targets {
 			target.tryWrite(packet)
@@ -156,7 +158,7 @@ func (s *Server) tryPlacePainting(player *session, w *world.World, dim world.Dim
 	}
 	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.painting.place"); ok {
 		s.broadcastToNearby(dim, protocol.EncodeSoundEffect(sound, protocol.SoundCategoryNeutral,
-			p.X, p.Y, p.Z, 1, 1, 0), p.X, p.Z, s.playerSnapshot())
+			soundX, soundY, soundZ, 1, 1, 0), soundX, soundZ, s.playerSnapshot())
 	}
 	return true
 }
@@ -167,7 +169,7 @@ func (s *Server) tryAttackPainting(player *session, targetID int32) bool {
 	s.entityMu.Lock()
 	p := s.paintings[targetID]
 	if p == nil || p.Dim != player.dimensionID() ||
-		math.Hypot(px-p.X, pz-p.Z) > playerAttackRange || math.Abs(py-p.Y) > 3 {
+		math.Hypot(px-p.X, pz-p.Z) > playerEntityInteractionRange(player) || math.Abs(py-p.Y) > 3 {
 		s.entityMu.Unlock()
 		return false
 	}

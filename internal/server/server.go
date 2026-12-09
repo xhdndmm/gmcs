@@ -291,6 +291,12 @@ type Server struct {
 	paintingTypeID       int32
 	frames               map[int32]*frameEntity
 	paintings            map[int32]*paintingEntity
+	textDisplayTypeID    int32
+	itemDisplayTypeID    int32
+	blockDisplayTypeID   int32
+	markerTypeID         int32
+	interactionTypeID    int32
+	displays             map[int32]*displayEntity
 	fallingBlocks        map[int32]*fallingBlock
 	fallingTypeID        int32
 	fireworkRocketTypeID int32
@@ -736,6 +742,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		keepAliveInterval:      defaultKeepAliveInterval,
 		mobs:                   make(map[int32]*mob),
 		frames:                 make(map[int32]*frameEntity),
+		displays:               make(map[int32]*displayEntity),
 		fallingBlocks:          make(map[int32]*fallingBlock),
 		items:                  make(map[int32]*itemEntity),
 		xpOrbs:                 make(map[int32]*xpOrb),

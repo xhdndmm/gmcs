@@ -9,6 +9,7 @@ import (
 	"math"
 	"time"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -18,10 +19,15 @@ import (
 // 生物与战斗参数。数值以“简单、可验证”为先，不追求与原版数值完全一致。
 const (
 	// zombieTypeName 是僵尸的类型名（兼容旧测试与持久化）。
-	zombieTypeName  = "minecraft:zombie"
-	mobWanderSpeed  = 0.03
-	mobDespawnRange = 64 // 存在玩家时，距离所有玩家都超过该距离的生物会被移除
-	mobAttackRange  = 1.9
+	zombieTypeName        = "minecraft:zombie"
+	mobWanderSpeed        = 0.03
+	mobDespawnRange       = 128 // 原版多数 MobCategory 的 removeWhenFarAway 距离
+	mobWaterAmbientRange  = 64  // MobCategory.WATER_AMBIENT
+	mobNoDespawnRange     = 32  // MobCategory.getNoDespawnDistance
+	mobNoActionDespawnAge = 600
+	// 未驯服猫/未信任豹猫从出生起累计 2400 tick 后才允许按距离反弃用。
+	mobFelineDespawnAge = 2400
+	mobAttackRange      = 1.9
 	// mobAttackVerticalRange 是攻击允许的高度差（超出则打不到）。
 	mobAttackVerticalRange = 2.0
 	// mobAttackWindupTicks 是进入攻击距离后的抬手时间（0.5 秒），
@@ -63,8 +69,11 @@ const (
 	arrowHitRadius      = 0.5
 
 	playerAttackDamage = 4
-	playerAttackRange  = 3.5
-	playerHurtCooldown = 500 * time.Millisecond
+	// playerAttackRange 对应原版 entity_interaction_range 基础值 3.0。
+	playerAttackRange = 3.0
+	// creativeEntityRangeBonus 对应原版创造模式实体交互属性修正 +2.0。
+	creativeEntityRangeBonus = 2.0
+	playerHurtCooldown       = 500 * time.Millisecond
 	// playerCritMultiplier 是跳跃暴击的伤害倍率（原版 1.5 倍）。
 	playerCritMultiplier = 1.5
 
@@ -141,6 +150,15 @@ const (
 	mobChickenEggMinTicks = 6000
 	mobChickenEggMaxTicks = 12000
 )
+
+// playerEntityInteractionRange 返回当前玩家的实体交互距离。原版基础值为
+// 3.0，创造模式通过 creative_mode_entity_range 属性修正增加 2.0。
+func playerEntityInteractionRange(player *session) float64 {
+	if player != nil && player.gameModeID() == uint8(config.GameModeCreative) {
+		return playerAttackRange + creativeEntityRangeBonus
+	}
+	return playerAttackRange
+}
 
 // mobKind 是服务器支持的生物种类。
 type mobKind uint8
@@ -271,7 +289,8 @@ type mobStats struct {
 	deathSound string
 	// spawnWeight 是生成权重（0 表示不参与自然生成）。
 	spawnWeight int
-	// passive 为 true 表示被动生物（不索敌，仅游荡；白天生成）。
+	// passive 仅表示当前 AI 不主动索敌（例如生物盟友与中立动物可能为
+	// false）。官方 MobCategory 由 mobVanillaCategories 单独维护。
 	passive bool
 	// aquatic 为 true 表示水生生物（只在水中生成、在水里游动、不会走上陆地）。
 	aquatic bool
@@ -772,6 +791,9 @@ type mob struct {
 	// tick，到 0 时转为成年（原版 BABY_START_AGE = -24000）。
 	Baby     bool
 	AgeTicks int
+	// TicksLived 只用于猫/豹猫的 removeWhenFarAway 成年门槛，饱和在
+	// 2401，避免为所有生物增加更大的计时字段。
+	TicksLived uint16
 	// LoveTicks 是求偶剩余 tick（原版 Animal.inLove，600 tick）；BreedCooldown
 	// 是繁殖后的冷却（原版 ageUp(6000) 前不能再求偶）。
 	LoveTicks     int
@@ -804,8 +826,34 @@ type mob struct {
 	Equipment [protocol.EquipmentSlotCount]item.Stack
 	// EquipmentDropped 防止死亡后重复掉落装备。
 	EquipmentDropped bool
+	// MannequinHiddenLayers/MainHand/Pose 对应 1.21.11 Mannequin 的
+	// hidden_layers、main_hand、pose；默认隐藏全部模型层并使用右手。
+	MannequinHiddenLayers byte
+	MannequinMainHand     byte
+	MannequinPose         byte
+	MannequinImmovable    bool
+	MannequinDescription  string
+	MannequinHideDesc     bool
+	MannequinProfileName  string
+	MannequinProfileUUID  [16]byte
+	// MannequinProfileProperties 是 profile.properties 的顺序列表。
+	// 使用指针让非 Mannequin 生物不承担 slice header 的常驻缓存成本。
+	MannequinProfileProperties *profileProperties
 
 	AttackCooldown int
+	// NoActionTime 对应原版 Mob.noActionTime：远离玩家且长期未进入
+	// 32 格范围时，每 tick 有 1/800 概率触发随机消失。
+	NoActionTime int
+	// PersistenceRequired 对应原版 PersistenceRequired；显式标记后不按距离
+	// despawn（命令/NBT 生成常用于固定刷怪点）。
+	PersistenceRequired bool
+	// NoAI 对应原版 NoAI；停止寻路、游荡和主动攻击，但基础环境/生命
+	// 结算仍会继续。
+	NoAI bool
+	// Invulnerable 对应原版 Invulnerable；普通伤害不生效，/kill 仍可移除。
+	Invulnerable bool
+	// Glowing 对应实体共享 flags 的发光位（bit 6）。
+	Glowing bool
 	// WasInRange 记录上一帧是否处于可攻击状态（用于进入攻击距离时的抬手）。
 	WasInRange bool
 	// HurtCooldown 是受击无敌帧剩余 tick。
@@ -909,6 +957,34 @@ type mob struct {
 	TradeXP        int32
 	TradeLevel     int32
 	TradeRestockAt int64
+}
+
+// profileProperty 是 Mannequin ResolvableProfile 的一个皮肤属性。
+type profileProperty struct {
+	Name      string `json:"name"`
+	Value     string `json:"value"`
+	Signature string `json:"signature,omitempty"`
+}
+
+type profileProperties []profileProperty
+
+func (m *mob) mannequinProfileProperties() []profileProperty {
+	if m == nil || m.MannequinProfileProperties == nil {
+		return nil
+	}
+	return []profileProperty(*m.MannequinProfileProperties)
+}
+
+func (m *mob) setMannequinProfileProperties(properties []profileProperty) {
+	if m == nil {
+		return
+	}
+	if len(properties) == 0 {
+		m.MannequinProfileProperties = nil
+		return
+	}
+	value := append(profileProperties(nil), properties...)
+	m.MannequinProfileProperties = &value
 }
 
 // mobSplit 是一次岩浆怪死亡分裂（在解锁后生成子个体，避免 addMob 重入 entityMu）。
@@ -1232,7 +1308,7 @@ func (s *Server) skyDarken() int {
 type mobTargetPlayer struct {
 	player     *session
 	dim        world.Dimension
-	x, z       float64
+	x, y, z    float64
 	attackable bool
 	invisible  bool
 	goldState  int8
@@ -1287,6 +1363,59 @@ func sourceFollowRange(m *mob) float64 {
 		return 0
 	}
 	return mobKinds[m.Kind].followRange
+}
+
+// mobPersistenceRequired 对应原版 Mob.isPersistenceRequired 与常见的
+// requiresCustomPersistence 路径：命名、驯服、牵引或载客生物不按距离消失。
+func mobPersistenceRequired(m *mob) bool {
+	if m == nil {
+		return false
+	}
+	return m.PersistenceRequired || m.CustomName != "" || m.Tamed ||
+		m.LeashHolder != ([16]byte{}) || m.Passenger != nil
+}
+
+// mobRemoveWhenFarAway 对应 1.21.11 Mob.removeWhenFarAway 的主要继承规则。
+// Animal、AbstractGolem、Allay、Villager、WanderingTrader、Warden、Wither 与
+// ElderGuardian 返回 false；MONSTER、AMBIENT、鱼、蝾螈、僵尸马与鹦鹉螺
+// 返回 true。
+func mobRemoveWhenFarAway(m *mob) bool {
+	if m == nil || mobPersistenceRequired(m) {
+		return false
+	}
+	if m.Kind == mobCat || m.Kind == mobOcelot {
+		return !m.Tamed && int(m.TicksLived) > mobFelineDespawnAge
+	}
+	if m.Kind == mobAxolotl && m.Baby {
+		return false
+	}
+	switch m.Kind {
+	case mobAllay, mobIronGolem, mobSnowGolem, mobCopperGolem,
+		mobShulker, mobVillager, mobWanderingTrader, mobWither, mobWarden, mobElderGuardian:
+		return false
+	}
+	switch mobVanillaCategoryOf(m.Kind) {
+	case vanillaMobMonster, vanillaMobAmbient, vanillaMobAxolotls, vanillaMobWaterAmbient:
+		return true
+	case vanillaMobWaterCreature:
+		return m.Kind == mobNautilus
+	default:
+		return false
+	}
+}
+
+// mobDespawnDistance 对应 MobCategory.getDespawnDistance；WATER_AMBIENT
+// 使用 64 格，其余类别使用 128 格。
+func mobDespawnDistance(m *mob) float64 {
+	if m == nil {
+		return mobDespawnRange
+	}
+	switch m.Kind {
+	case mobCod, mobSalmon, mobTropicalFish, mobPufferfish:
+		return mobWaterAmbientRange
+	default:
+		return mobDespawnRange
+	}
 }
 
 // appendMobMove 把特殊 AI 分支内完成的一次移动写入本 tick 的实体同步
@@ -1363,11 +1492,12 @@ func (s *Server) tickMobs(players []*session) {
 	// 玩家快照只构建一次：后续每只生物的内层循环复用。隐身状态在 tick
 	// 期间不会变化（玩家效果在本函数之前推进），因此无需逐生物加锁读取。
 	for _, player := range players {
-		x, _, z, _, _ := player.playerPosition()
+		x, y, z, _, _ := player.playerPosition()
 		targets = append(targets, mobTargetPlayer{
 			player:     player,
 			dim:        player.dimensionID(),
 			x:          x,
+			y:          y,
 			z:          z,
 			attackable: player.canBeAttacked(),
 			invisible:  player.hasEffect(registry.MobEffectInvisibility),
@@ -1389,6 +1519,9 @@ func (s *Server) tickMobs(players []*session) {
 				removals = append(removals, id)
 			}
 			continue
+		}
+		if (m.Kind == mobCat || m.Kind == mobOcelot) && m.TicksLived <= mobFelineDespawnAge {
+			m.TicksLived++
 		}
 
 		if m.LifeTicks > 0 {
@@ -1424,29 +1557,43 @@ func (s *Server) tickMobs(players []*session) {
 		// 寻找最近的玩家（含旁观者，用于反弃用检查）与最近的可攻击玩家（AI 目标）。
 		// 只有同维度的玩家可见/可攻击该生物。
 		var (
-			nearest          *session
-			nearestDistance  = math.MaxFloat64
-			nearestPlayer    *session
-			ownerPlayer      *session
-			ownerAttacker    *session
-			ownerAttackDist  = math.MaxFloat64
-			ownerTarget      *session
-			ownerTargetDist  = math.MaxFloat64
-			attackerPlayer   *session
-			attackerDistance = math.MaxFloat64
-			retained         *session
-			retainedDistance = math.MaxFloat64
-			playerDistance   = math.MaxFloat64
+			nearest                 *session
+			nearestDistance         = math.MaxFloat64
+			nearestDistanceSq       = math.MaxFloat64
+			nearestPlayer           *session
+			nearestPlayerDistanceSq = math.MaxFloat64
+			ownerPlayer             *session
+			ownerAttacker           *session
+			ownerAttackDist         = math.MaxFloat64
+			ownerAttackDistSq       = math.MaxFloat64
+			ownerTarget             *session
+			ownerTargetDist         = math.MaxFloat64
+			ownerTargetDistSq       = math.MaxFloat64
+			attackerPlayer          *session
+			attackerDistance        = math.MaxFloat64
+			attackerDistanceSq      = math.MaxFloat64
+			retained                *session
+			retainedDistance        = math.MaxFloat64
+			retainedDistanceSq      = math.MaxFloat64
+			playerDistance          = math.MaxFloat64
+			playerDistanceSq        = math.MaxFloat64
 		)
 		for i := range targets {
 			target := &targets[i]
 			if target.dim != m.Dim {
 				continue
 			}
-			distance := math.Hypot(target.x-m.X, target.z-m.Z)
-			if distance < playerDistance {
-				playerDistance = distance
+			dx := target.x - m.X
+			dy := target.y - m.Y
+			dz := target.z - m.Z
+			horizontalDistanceSq := dx*dx + dz*dz
+			distanceSq := horizontalDistanceSq + dy*dy
+			if horizontalDistanceSq < playerDistanceSq {
+				playerDistanceSq = horizontalDistanceSq
 				nearestPlayer = target.player
+			}
+			if distanceSq < nearestPlayerDistanceSq {
+				nearestPlayerDistanceSq = distanceSq
 			}
 			if m.Tamed && m.Owner != "" && target.player.name == m.Owner {
 				ownerPlayer = target.player
@@ -1456,38 +1603,75 @@ func (s *Server) tickMobs(players []*session) {
 				target.player.entityID == ownerPlayer.lastHurtEntityID.Load() &&
 				s.worldAge.Load()-ownerPlayer.lastHurtAt.Load() <= 200 {
 				ownerAttacker = target.player
-				ownerAttackDist = distance
+				ownerAttackDistSq = horizontalDistanceSq
 			}
 			if m.Kind == mobWolf && m.Tamed && ownerPlayer != nil && target.attackable &&
 				target.player.entityID == ownerPlayer.lastAttackEntityID.Load() &&
 				s.worldAge.Load()-ownerPlayer.lastAttackAt.Load() <= 200 {
 				ownerTarget = target.player
-				ownerTargetDist = distance
+				ownerTargetDistSq = horizontalDistanceSq
 			}
 			if m.HurtByName != "" && target.player.name == m.HurtByName && target.attackable &&
-				!(distance > 2 && target.invisible) {
+				!(horizontalDistanceSq > 4 && target.invisible) {
 				attackerPlayer = target.player
-				attackerDistance = distance
+				attackerDistanceSq = horizontalDistanceSq
 			}
 			if m.TargetName != "" && target.player.name == m.TargetName && target.attackable &&
-				!(distance > 2 && target.invisible) {
+				!(horizontalDistanceSq > 4 && target.invisible) {
 				retained = target.player
-				retainedDistance = distance
+				retainedDistanceSq = horizontalDistanceSq
 			}
 			// 距离先判：大多数玩家都比当前最近目标远，能跳过效果/装备查询。
-			if distance < nearestDistance && target.attackable &&
+			if horizontalDistanceSq < nearestDistanceSq && target.attackable &&
 				!(m.Kind == mobPiglin && !m.Angry && target.wearsGoldArmor()) &&
-				!(distance > 2 && target.invisible) {
-				nearestDistance = distance
+				!(horizontalDistanceSq > 4 && target.invisible) {
+				nearestDistanceSq = horizontalDistanceSq
 				nearest = target.player
 			}
 		}
-		// 反弃用（despawn）：与原版一致，只有在服务器存在玩家时才按距离删除生物；
-		// 完全没有玩家时保留生物，保证持久化的生物不会在空闲服务器上被清空。
-		if nearestPlayer != nil && playerDistance > mobDespawnRange {
-			delete(s.mobs, id)
-			removals = append(removals, id)
-			continue
+		if nearest != nil {
+			nearestDistance = math.Sqrt(nearestDistanceSq)
+		}
+		if ownerAttacker != nil {
+			ownerAttackDist = math.Sqrt(ownerAttackDistSq)
+		}
+		if ownerTarget != nil {
+			ownerTargetDist = math.Sqrt(ownerTargetDistSq)
+		}
+		if attackerPlayer != nil {
+			attackerDistance = math.Sqrt(attackerDistanceSq)
+		}
+		if retained != nil {
+			retainedDistance = math.Sqrt(retainedDistanceSq)
+		}
+		if nearestPlayer != nil {
+			playerDistance = math.Sqrt(playerDistanceSq)
+		}
+		// 反弃用（despawn）：严格区分 Mob.removeWhenFarAway、MobCategory
+		// 距离与 noActionTime；没有玩家、命名/驯服/牵引/载客生物不会被清空。
+		if nearestPlayer != nil {
+			if !mobRemoveWhenFarAway(m) {
+				m.NoActionTime = 0
+			} else {
+				despawnRange := mobDespawnDistance(m)
+				if nearestPlayerDistanceSq > despawnRange*despawnRange {
+					delete(s.mobs, id)
+					removals = append(removals, id)
+					continue
+				}
+				noDespawnRange := float64(mobNoDespawnRange * mobNoDespawnRange)
+				if m.NoActionTime > mobNoActionDespawnAge &&
+					nearestPlayerDistanceSq > noDespawnRange &&
+					s.nextRandom()%800 == 0 {
+					delete(s.mobs, id)
+					removals = append(removals, id)
+					continue
+				}
+				if nearestPlayerDistanceSq < noDespawnRange {
+					m.NoActionTime = 0
+				}
+				m.NoActionTime++
+			}
 		}
 
 		stats := mobKinds[m.Kind]
@@ -1520,8 +1704,8 @@ func (s *Server) tickMobs(players []*session) {
 				})
 			}
 		}
-		// 和平难度：已存在的敌对生物立即移除（原版会清除敌对生物）。
-		if s.peaceful() && !stats.passive {
+		// 和平难度：只清除官方 Monster 类别，中立生物与生物盟友保留。
+		if s.peaceful() && mobVanillaCategoryOf(m.Kind) == vanillaMobMonster {
 			delete(s.mobs, id)
 			removals = append(removals, id)
 			continue
@@ -1547,7 +1731,7 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		mobWorld := s.worldFor(m.Dim)
 		fluidMoved := false
-		if !stats.stationary {
+		if !stats.stationary && !m.NoAI {
 			fluidMoved = s.mobFluidPush(mobWorld, m)
 		}
 		var airEnv mobEnvironment
@@ -1565,6 +1749,13 @@ func (s *Server) tickMobs(players []*session) {
 			if m.Dead {
 				continue
 			}
+		}
+		if m.NoAI {
+			// 原版 NoAI 停止 Goal/移动，但保留生命、环境与受击冷却。
+			if m.HurtCooldown > 0 {
+				m.HurtCooldown--
+			}
+			continue
 		}
 		// 求偶与繁殖：喂食后的成年动物会靠近同类求偶个体，接触后生成幼年
 		// 个体（原版 BreedGoal + Animal.spawnChildFromBreeding）。

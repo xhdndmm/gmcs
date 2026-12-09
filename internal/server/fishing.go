@@ -21,7 +21,8 @@ import (
 //
 // 实现边界：浮标不作为独立实体表管理，而是复用 arrows 投射物表（同样需要
 // 实体跟踪、Add/Remove 与位置同步）；已实现钩住掉落物/生物/玩家的基础跟随
-// 与收杆拉力，但未实现雨中等待、鱼群靠近粒子、宝藏随机附魔与逐项损坏状态。
+// 与收杆拉力、天气等待修正、靠近粒子、垃圾耐久和宝藏随机附魔。仍未与原版
+// 逐项对拍流体源/开阔水域体积、实体钩住的全部边界以及粒子/音效节奏。
 // 这些差异记录在 docs/TODO.md，不能把本实现描述为“与原版完全一致”。
 
 const (
@@ -335,12 +336,13 @@ func (s *Server) castFishingBobber(player *session, slot int, stack item.Stack) 
 	bobber.Fishing = true
 	bobber.NoDrop = true
 	bobber.FishingLure = lure
+	soundX, soundY, soundZ := bobber.X, bobber.Y, bobber.Z
 	s.entityMu.Unlock()
 	player.fishingBobberID.Store(bobber.ID)
 	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.fishing_bobber.throw"); ok {
 		s.broadcastToNearby(player.dimensionID(),
-			protocol.EncodeSoundEffect(sound, protocol.SoundCategoryPlayer, bobber.X, bobber.Y, bobber.Z, 0.5, 0.4, 0),
-			bobber.X, bobber.Z, s.playerSnapshot())
+			protocol.EncodeSoundEffect(sound, protocol.SoundCategoryPlayer, soundX, soundY, soundZ, 0.5, 0.4, 0),
+			soundX, soundZ, s.playerSnapshot())
 	}
 }
 

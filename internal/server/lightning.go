@@ -170,13 +170,12 @@ func (s *Server) strikeLightning(x, z int) {
 		Z:     float64(z) + 0.5,
 		Ticks: lightningLifetime,
 	}
+	add := protocol.EncodeAddEntity(bolt.ID, bolt.UUID, s.lightningTypeID, bolt.X, bolt.Y, bolt.Z, 0, 0, 0, 0, 0)
 	s.entityMu.Lock()
 	s.lightningBolts[bolt.ID] = bolt
 	s.entityMu.Unlock()
 	// 闪电实体只对 64 格内的玩家广播（原版实体跟踪范围一致）。
-	s.writeToNearbyPlayers(
-		protocol.EncodeAddEntity(bolt.ID, bolt.UUID, s.lightningTypeID, bolt.X, bolt.Y, bolt.Z, 0, 0, 0, 0, 0),
-		bolt.Dim, bolt.X, bolt.Z, nil)
+	s.writeToNearbyPlayers(add, bolt.Dim, bolt.X, bolt.Z, nil)
 	// 雷声（音量 2，可听到更远；仍按 64 格广播范围发送）。
 	s.writeToNearbyPlayers(
 		protocol.EncodeSoundEffect(s.soundLightningThunder, protocol.SoundCategoryWeather, bolt.X, bolt.Y, bolt.Z, lightningThunderVolume, 0.8+float32(s.nextInt(5))/10, 0),
@@ -386,12 +385,11 @@ func (s *Server) strikeLightningAtPoint(dim world.Dimension, x, y, z float64) {
 		Z:     z,
 		Ticks: lightningLifetime,
 	}
+	add := protocol.EncodeAddEntity(bolt.ID, bolt.UUID, s.lightningTypeID, x, y, z, 0, 0, 0, 0, 0)
 	s.entityMu.Lock()
 	s.lightningBolts[bolt.ID] = bolt
 	s.entityMu.Unlock()
-	s.writeToNearbyPlayers(
-		protocol.EncodeAddEntity(bolt.ID, bolt.UUID, s.lightningTypeID, bolt.X, bolt.Y, bolt.Z, 0, 0, 0, 0, 0),
-		bolt.Dim, bolt.X, bolt.Z, nil)
+	s.writeToNearbyPlayers(add, bolt.Dim, bolt.X, bolt.Z, nil)
 	s.writeToNearbyPlayers(
 		protocol.EncodeSoundEffect(s.soundLightningThunder, protocol.SoundCategoryWeather, bolt.X, bolt.Y, bolt.Z,
 			lightningThunderVolume, 0.8+float32(s.nextInt(5))/10, 0),

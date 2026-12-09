@@ -919,6 +919,17 @@ func (s *Server) unloadAllChunks() error {
 		time.Sleep(10 * time.Millisecond)
 	}
 	s.chunkCacheGeneration.Add(1)
+	if !s.hasJoinedIdlePlayers() {
+		// UnloadAllExcept 只返回本次实际卸载的位置；此前已由其他路径卸载的
+		// 区块可能仍留给 LRU 条目。空闲全量卸载没有接收者，因此统一清空
+		// entries/order，避免已不可见的帧继续持有 Chunk 指针。inflight 不在这里
+		// 删除：等待者仍需要完成信号，编码结束后的 generation/idle 检查会阻止
+		// 迟到帧重新入缓存。期间有新玩家加入时保留缓存，避免误清活跃数据。
+		s.chunkPackets.mu.Lock()
+		s.chunkPackets.entries = nil
+		s.chunkPackets.order = nil
+		s.chunkPackets.mu.Unlock()
+	}
 	// 空闲服务器不再持有区域文件句柄（fd 交给 GC 回收）。
 	world.ReleaseRegionHandles()
 	return firstErr

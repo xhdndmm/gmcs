@@ -195,6 +195,8 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 	if slots := vehicleTransferSlots(name); slots > 0 {
 		v.Storage = make([]item.Stack, slots)
 	}
+	// 入表前构造生成包；入表后载具物理可能并发修改坐标。
+	add := s.vehicleAddPacket(v)
 	s.entityMu.Lock()
 	// 同一位置已有载具时不再叠加（原版实体放置会先检查碰撞体积）。
 	for _, other := range s.vehicles {
@@ -209,7 +211,6 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 	s.vehicles[v.ID] = v
 	targets := s.markTrackedNearbyLocked(dim, x, z, player, v.ID)
 	s.entityMu.Unlock()
-	add := s.vehicleAddPacket(v)
 	for _, target := range targets {
 		target.tryWrite(add)
 	}
@@ -451,7 +452,7 @@ func (s *Server) tryAttackVehicle(player *session, targetID int32) bool {
 	s.entityMu.Lock()
 	v := s.vehicles[targetID]
 	if v == nil || v.Dim != player.dimensionID() ||
-		math.Hypot(px-v.X, pz-v.Z) > playerAttackRange || math.Abs(py-v.Y) > 3 {
+		math.Hypot(px-v.X, pz-v.Z) > playerEntityInteractionRange(player) || math.Abs(py-v.Y) > 3 {
 		s.entityMu.Unlock()
 		return false
 	}

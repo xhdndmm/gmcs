@@ -33,6 +33,8 @@ func (s *Server) tryPlaceItemFrame(player *session, w *world.World, dim world.Di
 		Direction: byte(use.Direction),
 		Glow:      heldName == "minecraft:glow_item_frame",
 	}
+	// 入表前生成包；展示框随后可能被其他玩家旋转或放入物品。
+	packets := s.framePackets(frame)
 	s.entityMu.Lock()
 	if s.frames == nil {
 		s.frames = make(map[int32]*frameEntity)
@@ -40,7 +42,7 @@ func (s *Server) tryPlaceItemFrame(player *session, w *world.World, dim world.Di
 	s.frames[frame.ID] = frame
 	targets := s.markTrackedNearbyLocked(dim, frame.X, frame.Z, player, frame.ID)
 	s.entityMu.Unlock()
-	for _, packet := range s.framePackets(frame) {
+	for _, packet := range packets {
 		player.tryWrite(packet)
 		for _, target := range targets {
 			target.tryWrite(packet)
@@ -105,7 +107,7 @@ func (s *Server) tryAttackItemFrame(player *session, targetID int32) bool {
 	s.entityMu.Lock()
 	frame := s.frames[targetID]
 	if frame == nil || frame.Dim != player.dimensionID() ||
-		math.Hypot(px-frame.X, pz-frame.Z) > playerAttackRange || math.Abs(py-frame.Y) > 3 {
+		math.Hypot(px-frame.X, pz-frame.Z) > playerEntityInteractionRange(player) || math.Abs(py-frame.Y) > 3 {
 		s.entityMu.Unlock()
 		return false
 	}

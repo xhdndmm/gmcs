@@ -168,10 +168,12 @@ func (s *Server) spawnProjectile(dim world.Dimension, x, y, z, vx, vy, vz float6
 	s.entityMu.Lock()
 	s.arrows[arrow.ID] = arrow
 	targets := s.markTrackedNearbyLocked(dim, arrow.X, arrow.Z, nil, arrow.ID)
-	s.entityMu.Unlock()
-
+	// 包体必须在同一把锁内构造：tickArrows 会在锁内推进 X/Y/Z/Vel，
+	// 解锁后再读 arrow 字段会与后台 tick 形成数据竞争。
 	add := s.arrowAddEntityPacket(arrow)
 	metadata := arrowMetadataPackets(arrow)
+	s.entityMu.Unlock()
+
 	for _, player := range targets {
 		player.tryWrite(add)
 		for _, packet := range metadata {
@@ -228,10 +230,11 @@ func (s *Server) fireArrow(p pendingArrow) {
 	arrow.Explode = p.explode
 	arrow.WindCharge = p.windCharge
 	arrow.WitherSkull = p.witherSkull
+	soundX, soundZ := arrow.X, arrow.Z
 	s.entityMu.Unlock()
 	s.broadcastToNearby(p.dim,
 		protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryHostile, p.mobID, 1, 1.2, 0),
-		arrow.X, arrow.Z, s.playerSnapshot())
+		soundX, soundZ, s.playerSnapshot())
 }
 
 // segmentIntersectsBox 报告线段 (x0,y0,z0)-(x1,y1,z1) 是否与轴对齐盒相交
@@ -632,6 +635,8 @@ func (s *Server) tickArrows(players []*session) {
 					applyMobEffectInstance(&m.Effects, registry.MobEffectGlowing, 200, 0)
 					instance := m.Effects[registry.MobEffectGlowing]
 					env.packets = append(env.packets, mobEffectPacket(m.ID, registry.MobEffectGlowing, instance))
+					m.Glowing = true
+					env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, mobSharedFlags(m)))
 				}
 				// 被动生物中箭后逃跑（原版 PanicGoal 由 hurt 设置 hurtBy）。
 				if mobKinds[m.Kind].passive && !m.Dead {

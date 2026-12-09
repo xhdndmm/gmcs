@@ -23,8 +23,10 @@ func TestTickCommandFreezeAndQuery(t *testing.T) {
 		cancel()
 		<-done
 	}()
-	time.Sleep(40 * time.Millisecond)
+	// 等待后台循环至少执行一帧，并让冻结命令前已在执行的一帧结算完。
+	waitForTicks(t, instance, 0, time.Second)
 	instance.handleCommand(player, "/tick freeze")
+	time.Sleep(100 * time.Millisecond)
 	before := instance.metrics.ticks.Load()
 	time.Sleep(60 * time.Millisecond)
 	if after := instance.metrics.ticks.Load(); after != before {
@@ -36,9 +38,23 @@ func TestTickCommandFreezeAndQuery(t *testing.T) {
 		t.Fatal("tick query produced no output")
 	}
 	instance.handleCommand(player, "/tick unfreeze")
-	time.Sleep(40 * time.Millisecond)
-	if after := instance.metrics.ticks.Load(); after <= before {
-		t.Fatalf("unfreeze did not resume ticks: %d -> %d", before, after)
+	// CI race runner 上后台帧可能被调度延迟，不能用固定 40ms 断言。
+	waitForTicks(t, instance, before, 3*time.Second)
+}
+
+// waitForTicks 等待服务器 tick 计数超过 above；超时则测试失败。
+func waitForTicks(t *testing.T, instance *Server, above int64, timeout time.Duration) int64 {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		ticks := instance.metrics.ticks.Load()
+		if ticks > above {
+			return ticks
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("tick loop did not advance above %d within %v (current %d)", above, timeout, ticks)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

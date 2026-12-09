@@ -371,6 +371,20 @@ func (s *Server) resolveMobRegistryIDs() {
 	} else {
 		slog.Warn("缺少画实体类型，画物品将无法放置")
 	}
+	for _, entry := range []struct {
+		name   string
+		target *int32
+	}{
+		{"minecraft:text_display", &s.textDisplayTypeID},
+		{"minecraft:item_display", &s.itemDisplayTypeID},
+		{"minecraft:block_display", &s.blockDisplayTypeID},
+		{"minecraft:marker", &s.markerTypeID},
+		{"minecraft:interaction", &s.interactionTypeID},
+	} {
+		if id, ok := staticLookup("minecraft:entity_type", entry.name); ok {
+			*entry.target = id
+		}
+	}
 	for _, item := range []struct {
 		entry  string
 		target *int32

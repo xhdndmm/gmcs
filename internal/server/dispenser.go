@@ -410,7 +410,7 @@ func (s *Server) dispenserSpawnEgg(w *world.World, dim world.Dimension, pos [3]i
 
 // shootDispenserArrow 按 facing 发射一支箭（原版 ProjectileDispenseBehavior +
 // DispenseConfig 默认值：速度 1.1、散布 6°）；返回是否成功。
-// 光灵箭在当前实现中使用普通箭实体的外观与伤害（差异见 docs/TODO.md）。
+// 光灵箭使用 spectral_arrow 实体类型与物品元数据，命中后施加发光。
 func (s *Server) shootDispenserArrow(dim world.Dimension, pos [3]int, facing string, spectral bool) bool {
 	if !s.arrowsEnabled {
 		return false
@@ -454,11 +454,15 @@ func (s *Server) shootDispenserArrow(dim world.Dimension, pos [3]int, facing str
 	s.entityMu.Lock()
 	s.arrows[arrow.ID] = arrow
 	targets := s.markTrackedNearbyLocked(dim, x, z, nil, arrow.ID)
-	s.entityMu.Unlock()
 	add := protocol.EncodeAddEntity(arrow.ID, arrow.UUID, s.arrowTypeIDFor(arrow),
 		arrow.X, arrow.Y, arrow.Z, arrow.VelX, arrow.VelY, arrow.VelZ, 0, 0)
+	metadata := arrowMetadataPackets(arrow)
+	s.entityMu.Unlock()
 	for _, player := range targets {
 		player.tryWrite(add)
+		for _, packet := range metadata {
+			player.tryWrite(packet)
+		}
 	}
 	return true
 }

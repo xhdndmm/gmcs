@@ -398,7 +398,7 @@ func (s *Server) tryAttackDragonCrystal(player *session, targetID int32) bool {
 	}
 	px, py, pz, _, _ := player.playerPosition()
 	if crystal.Dim != player.dimensionID() ||
-		math.Hypot(px-crystal.X, pz-crystal.Z) > playerAttackRange || math.Abs(py-crystal.Y) > 4 {
+		math.Hypot(px-crystal.X, pz-crystal.Z) > playerEntityInteractionRange(player) || math.Abs(py-crystal.Y) > 4 {
 		s.entityMu.Unlock()
 		return true
 	}

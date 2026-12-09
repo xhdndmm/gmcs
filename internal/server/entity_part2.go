@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strings"
 	"time"
 
 	"gmcs/internal/config"
@@ -604,8 +605,8 @@ func (s *Server) trySpawnMob(players []*session) {
 		categories[category] >= mobCategoryCap(s.config.MaxMobs, category) {
 		return
 	}
-	// 被动生物只在主世界的草方块上生成（近似原版）。
-	if mobKinds[kind].passive && dim != world.DimensionNether {
+	// CREATURE 类别仅在适合的地表生成；中立动物也属于该类别。
+	if mobVanillaCategoryOf(kind) == vanillaMobCreature && dim != world.DimensionNether {
 		allowed := false
 		switch column.TopState {
 		case world.GrassBlock, world.RedSandBlock, world.SandBlock, world.SnowBlock:
@@ -630,7 +631,8 @@ func (s *Server) trySpawnMob(players []*session) {
 		}
 		spawnY = int(ground)
 	}
-	if !s.spawnLightAllowed(w, dim, blockX, spawnY, blockZ, mobKinds[kind].passive) {
+	if !s.spawnLightAllowed(w, dim, blockX, spawnY, blockZ,
+		mobVanillaCategoryOf(kind) != vanillaMobMonster) {
 		return
 	}
 	s.addMob(dim, kind, float64(blockX)+0.5, float64(spawnY), float64(blockZ)+0.5)
@@ -1090,8 +1092,15 @@ func mobMetadataPackets(m *mob) [][]byte {
 				protocol.AppendNBTString(nil, m.CustomName)),
 			protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCustomNameVisibleIndex, m.CustomNameVisible))
 	}
+	var sharedFlags byte
 	if m.FireTicks > 0 {
-		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 0, 1))
+		sharedFlags |= 1
+	}
+	if m.Glowing {
+		sharedFlags |= 0x40
+	}
+	if sharedFlags != 0 {
+		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 0, sharedFlags))
 	}
 	if mobKinds[m.Kind].ageable {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, m.Baby))
@@ -1128,7 +1137,95 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaMainGeneIndex, m.PandaVariant))
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaFlagsIndex, m.PandaFlags))
 	}
+	if m.Kind == mobMannequin {
+		packets = append(packets,
+			protocol.EncodeEntityMetadataHumanoidArm(m.ID, protocol.EntityMetadataPlayerMainHandIndex, int32(m.MannequinMainHand)),
+			protocol.EncodeEntityMetadataByte(m.ID, 16, m.MannequinHiddenLayers),
+			protocol.EncodeEntityMetadataBool(m.ID, 18, m.MannequinImmovable),
+			protocol.EncodeEntityMetadataPose(m.ID, protocol.EntityMetadataPoseIndex, int32(m.MannequinPose)),
+			protocol.EncodeEntityMetadataProfile(m.ID, 17, mannequinProfilePayload(m)),
+		)
+		var description []byte
+		if !m.MannequinHideDesc && m.MannequinDescription != "" {
+			rawDescription := strings.TrimSpace(m.MannequinDescription)
+			if rawDescription == "entity.minecraft.mannequin.label" {
+				description = protocol.AppendNBTTranslatable(nil, rawDescription)
+			} else if strings.HasPrefix(rawDescription, "{") {
+				if component, err := encodeTellrawComponent(m.MannequinDescription); err == nil {
+					description = component
+				}
+			} else {
+				description = protocol.AppendNBTString(nil, m.MannequinDescription)
+			}
+		}
+		packets = append(packets, protocol.EncodeEntityMetadataOptionalText(m.ID, 19, description))
+	}
 	return packets
+}
+
+// mannequinProfilePayload 编码 ResolvableProfile 的 name/id/properties
+// 三个字段。属性列表的顺序与 entries 中保存的保持一致。
+func mannequinProfilePayload(m *mob) []byte {
+	var payload []byte
+	hasName := m != nil && m.MannequinProfileName != "" && len(m.MannequinProfileName) <= 16
+	payload = protocol.AppendBool(payload, hasName)
+	if hasName {
+		payload = protocol.AppendString(payload, m.MannequinProfileName)
+	}
+	hasUUID := m != nil && m.MannequinProfileUUID != ([16]byte{})
+	payload = protocol.AppendBool(payload, hasUUID)
+	if hasUUID {
+		payload = append(payload, m.MannequinProfileUUID[:]...)
+	}
+	properties := []profileProperty(nil)
+	if m != nil {
+		properties = sanitizeProfileProperties(m.mannequinProfileProperties())
+	}
+	payload = protocol.AppendVarInt(payload, int32(len(properties)))
+	for _, property := range properties {
+		payload = protocol.AppendString(payload, property.Name)
+		payload = protocol.AppendString(payload, property.Value)
+		hasSignature := property.Signature != ""
+		payload = protocol.AppendBool(payload, hasSignature)
+		if hasSignature {
+			payload = protocol.AppendString(payload, property.Signature)
+		}
+	}
+	return payload
+}
+
+// sanitizeProfileProperties 应用原版 ResolvableProfile 的列表和字符串上限。
+// 无效或超限项会被截断/跳过，避免坏存档造成巨大客户端数据包。
+func sanitizeProfileProperties(properties []profileProperty) []profileProperty {
+	if len(properties) == 0 {
+		return nil
+	}
+	limit := len(properties)
+	if limit > 16 {
+		limit = 16
+	}
+	valid := true
+	for _, property := range properties[:limit] {
+		if property.Name == "" || property.Value == "" ||
+			len(property.Name) > 64 || len(property.Value) > 32767 ||
+			len(property.Signature) > 1024 {
+			valid = false
+			break
+		}
+	}
+	if valid && limit == len(properties) {
+		return properties
+	}
+	out := make([]profileProperty, 0, limit)
+	for _, property := range properties[:limit] {
+		if property.Name == "" || property.Value == "" ||
+			len(property.Name) > 64 || len(property.Value) > 32767 ||
+			len(property.Signature) > 1024 {
+			continue
+		}
+		out = append(out, property)
+	}
+	return out
 }
 
 // addMob 生成一只指定种类的生物并把 Add Entity 广播给同维度的附近玩家。
@@ -1180,6 +1277,12 @@ func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64,
 	if kind == mobPanda {
 		m.PandaVariant = uint8(s.nextRandom() % 7)
 	}
+	if kind == mobMannequin {
+		// Mannequin.defineSynchedData 默认隐藏所有模型层、右手与描述组件。
+		m.MannequinHiddenLayers = 0x7F
+		m.MannequinMainHand = 1
+		m.MannequinDescription = "entity.minecraft.mannequin.label"
+	}
 	if kind == mobVex {
 		m.LifeTicks = 1200 // 原版 Vex 召唤后约 60 秒消失
 	}
@@ -1192,22 +1295,23 @@ func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64,
 		m.Baby = true
 		m.AgeTicks = mobBabyGrowTicks
 	}
+	// 生成包在发布到 s.mobs 前构造；发布后 tick goroutine 可能同时修改字段。
+	if m.FireTicks > 0 {
+		m.FireSynced = true
+	}
+	packets := [][]byte{protocol.EncodeAddEntity(m.ID, m.UUID, m.TypeID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch)}
+	packets = append(packets, mobMetadataPackets(m)...)
+	logID, logX, logY, logZ := m.ID, m.X, m.Y, m.Z
 	s.entityMu.Lock()
 	s.mobs[m.ID] = m
 	targets := s.markTrackedNearbyLocked(dim, x, z, nil, m.ID)
 	s.entityMu.Unlock()
-	packets := [][]byte{protocol.EncodeAddEntity(m.ID, m.UUID, m.TypeID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch)}
-	// 生成的生物可能已着火（读档恢复）或为幼年：把对应元数据一并下发。
-	if m.FireTicks > 0 {
-		m.FireSynced = true
-	}
-	packets = append(packets, mobMetadataPackets(m)...)
 	for _, player := range targets {
 		for _, packet := range packets {
 			player.tryWrite(packet)
 		}
 	}
-	slog.Debug("mob spawned", "id", m.ID, "kind", stats.name, "x", m.X, "y", m.Y, "z", m.Z)
+	slog.Debug("mob spawned", "id", logID, "kind", stats.name, "x", logX, "y", logY, "z", logZ)
 	return m
 }
 
@@ -1245,6 +1349,13 @@ func (s *Server) sendExistingEntities(player *session) error {
 		}
 		tr.ids.add(frame.ID)
 		packets = append(packets, s.framePackets(frame)...)
+	}
+	for _, display := range s.displays {
+		if display.Dim != dim || !inRange(display.X, display.Z) {
+			continue
+		}
+		tr.ids.add(display.ID)
+		packets = append(packets, s.displayPackets(display)...)
 	}
 	for _, e := range s.items {
 		if e.Dim != dim || !inRange(e.X, e.Z) {
@@ -1310,6 +1421,12 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	px, py, pz, _, _ := player.playerPosition()
 
+	if s.tryAttackInteraction(player, targetID) {
+		return
+	}
+	if s.tryAttackMannequin(player, targetID) {
+		return
+	}
 	if s.tryAttackItemFrame(player, targetID) {
 		return
 	}
@@ -1344,7 +1461,7 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		s.entityMu.Unlock()
 		return // 不同维度：忽略。
 	}
-	if math.Hypot(px-m.X, pz-m.Z) > playerAttackRange || math.Abs(py-m.Y) > 3 {
+	if math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 3 {
 		s.entityMu.Unlock()
 		return // 超出攻击距离：忽略（简单的服务端校验）。
 	}
@@ -1355,6 +1472,10 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if m.HurtCooldown > 0 {
 		s.entityMu.Unlock()
 		return // 受击无敌帧内：忽略。
+	}
+	if m.Invulnerable {
+		s.entityMu.Unlock()
+		return
 	}
 	player.lastAttackEntityID.Store(m.ID)
 	player.lastAttackAt.Store(s.worldAge.Load())
@@ -1456,6 +1577,24 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		// 与原版一致：击杀经验以经验球形式掉落（玩家靠近后拾取）。
 		s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
 	}
+}
+
+// tryAttackMannequin 消耗对 Mannequin 的攻击动作。Mannequin 是装饰性
+// Entity，不是 LivingEntity；不能进入生物生命/死亡/掉落路径。
+func (s *Server) tryAttackMannequin(player *session, targetID int32) bool {
+	if player == nil || player.isDead() {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	dim := player.dimensionID()
+	s.entityMu.Lock()
+	defer s.entityMu.Unlock()
+	m := s.mobs[targetID]
+	if m == nil || m.Kind != mobMannequin || m.Dim != dim ||
+		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 3 {
+		return false
+	}
+	return true
 }
 
 // applySweepAttack 实现横扫之刃：对主目标周围 1×0.25×1 范围内的其他生物
@@ -1591,8 +1730,8 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 	spawn := func(name string, count int32) {
 		s.spawnMobLootItem(dim, x, y, z, name, count)
 	}
-	// 原版动物战利品表带 is_baby 条件：幼年个体不掉落物品。
-	if baby && mobKinds[kind].passive {
+	// 原版动物战利品表带 is_baby 条件：幼年 Animal 不掉落物品。
+	if baby && mobVanillaCategoryOf(kind) == vanillaMobCreature {
 		return
 	}
 	switch kind {

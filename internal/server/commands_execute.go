@@ -50,7 +50,10 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 			command := strings.Join(tokens[i+1:], " ")
 			// tellraw 的 JSON 在引号内会被通用词法去掉引号；这里用 run 之后
 			// 的原始子串重建命令，让 handleCommandWithSource 看到原始 JSON。
-			if i+1 < len(tokens) && strings.EqualFold(tokens[i+1], "tellraw") {
+			if i+1 < len(tokens) &&
+				(strings.EqualFold(tokens[i+1], "tellraw") ||
+					strings.EqualFold(tokens[i+1], "summon") ||
+					strings.EqualFold(tokens[i+1], "data")) {
 				command = strings.TrimSpace(argument[spans[i].end:])
 			}
 			if command == "" {

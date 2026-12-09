@@ -61,6 +61,36 @@ func (t *scoreboardTeam) memberNames() []string {
 	return names
 }
 
+// commandEntityTeam 返回实体名当前所在队伍；selectors 的 team 选项使用
+// 与 /team 相同的成员表，空字符串表示无队伍。
+func (s *Server) commandEntityTeam(name string) string {
+	s.scoreboardMu.Lock()
+	defer s.scoreboardMu.Unlock()
+	for teamName, team := range s.teams {
+		if team == nil {
+			continue
+		}
+		if _, ok := team.members[name]; ok {
+			return teamName
+		}
+	}
+	return ""
+}
+
+// commandTeamMatches 支持 team=red 与 team=!red。
+func commandTeamMatches(actual, wanted string) bool {
+	wanted = strings.TrimSpace(wanted)
+	negate := strings.HasPrefix(wanted, "!")
+	if negate {
+		wanted = strings.TrimPrefix(wanted, "!")
+	}
+	match := strings.EqualFold(actual, wanted)
+	if negate {
+		return !match
+	}
+	return match
+}
+
 // handleTeamCommand 实现 /team 的命令子集：
 //
 //	/team add <队伍> [显示名]

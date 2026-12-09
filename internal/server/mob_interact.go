@@ -151,6 +151,9 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	if player.gameModeID() == uint8(config.GameModeSpectator) {
 		return
 	}
+	if s.tryUseInteraction(player, details) {
+		return
+	}
 	// 已驯服猫/狼/鹦鹉：空手右键切换坐下/站起（原版 TamableAnimal）。
 	if s.tryToggleTamedSitting(player, details) {
 		return

@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-10（HEAD ceb220f + 本地 review 修复）
+> 最后整理：2026-12-09（HEAD 0112339 + 本地 review 修复）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -245,6 +245,10 @@
 - 性能：实体跟踪 `trackedIDSet` 对 ID < 65536 使用精确位图、高 ID 回退 map；
   `BenchmarkServerTickManyPlayers` 3 次中位数约 693 → 511 µs/op（−26%），
   约 +8 KiB/玩家；范围判定改为预计算平方（见 PERFORMANCE 3.72）。
+- 性能（2026-12-09）：实体存活索引同样改为低 ID 直接索引、高 ID map 回退，
+  多人基准改用静止盔甲架稳定口径；同 workload 中位数约 493 → 310 µs/op
+  （−37%），按需扩容复测约 461 → 292 µs/op，分配约 12 → 10；
+  位置槽常用约 24 KiB、最大约 1.5 MiB（见 PERFORMANCE 3.73）。
 - 性能（Windows 同机 `BenchmarkGenerateChunkSequential`，
   `-benchtime=5x -count=3` 中位数）：修复前 `HEAD^` 387.7 ms/op、
   60.1 MB/op、219,465 allocs/op；修复后 385.7 ms/op、60.1 MB/op、
@@ -371,6 +375,74 @@
   （无 CGO），由 CI 覆盖。按操作者要求未运行 `go test ./...`。
 - 已知限制：前序邻居可见性仍未实现为稳定的 region 调度；森林/村庄/
   下界残差仍非 0；真实客户端视觉未验证。
+
+### 1.19 实体跟踪与生物类别/反弃用修正（2026-12-09）
+
+- 新增官方 1.21.11 `MobCategory` 独立映射，不再用 `mobStats.passive` 代替
+  生成类别。和平难度只清理 MONSTER；蜜蜂、山羊、熊猫、北极熊、狼、傀儡、
+  村民等中立/生物盟友保留。自然生成地表光照与幼年动物战利品条件同步使用
+  官方类别。测试：`TestVanillaMobCategoriesMatch12111`、
+  `TestPeacefulRemovesOnlyMonsterCategory`。
+- 反弃用改为官方主要规则：多数类别 128 格、WATER_AMBIENT 64 格、
+  32 格内重置 `noActionTime`，超过 600 tick 且仍在 32 格外时按 1/800 概率
+  随机消失；命名、驯服、牵引、载客及官方 `removeWhenFarAway=false` 的生物
+  不按距离清理。测试：`TestMobRemoveWhenFarAwayPolicy`、
+  `TestMobDespawnDistanceAndPersistence`。
+- 补齐未驯服猫/未信任豹猫的 2400 tick 成年门槛；已驯服/已信任个体
+  始终保留。`TicksLived` 只在猫科实体累计并饱和，避免扩大所有生物的
+  计时状态。
+- 实体跟踪存活索引改为低 ID 直接索引 + 高 ID map 回退；`tickMobs` 的玩家
+  距离选择先用平方距离，避免每只生物对每个玩家重复开方。
+  多人基准改用静止盔甲架，消除玩家死亡与移动广播造成的口径漂移。
+- 修复“实体发布后解锁再构造生成包”的并发读：生物、载具、展示框、画、
+  水晶、尖牙、潜影贝弹射物、闪电、药水/发射器投射物的 Add/Metadata 在
+  发布前构造；掉落方块物理字段更新收回 `entityMu`，广播/掉落/Remove
+  延后到解锁后。
+- 新增 `TestProjectileSpawnAndTickConcurrent` 与
+  `TestFallingBlockSpawnAndTickConcurrent` 并发回归；本机 `-count=10` 通过，
+  完整 `-race` 仍由 CI 执行。
+- 新增显示实体运行时 `text_display`/`item_display`/`block_display`：
+  官方元数据索引 8–27（`tools/vgoracle/DisplayEntityData.java` 反射导出）、
+  变换/插值/文本/物品/方块状态、`/summon`、`@e`、`/data`、`/kill`、
+  实体跟踪和 entities.json 持久化。修复空闲释放未清空画/展示框/载具/
+  落方块表导致重载重复的问题。
+- `interaction` 已按官方 1.21.11 `Interaction` 类实现：宽度/高度/响应
+  元数据索引 8/9/10、攻击/交互的玩家 UUID 与 worldAge 记录、
+  `/data` 路径、`/kill`、`@e`、实体跟踪和 entities.json 持久化；
+  回归测试见 `TestInteraction*`。
+- `/data` 选择器定位字段在 `entityMu` 内冻结；真正读取实体数据时再次
+  进入 `entityMu`，命令线程不再在锁外读取已发布生物/掉落物/箭矢等可变
+  指针，且无需为每个候选实体预先生成 SNBT；覆盖
+  `TestCommandEntityDataReadsCurrentMobState`。
+- 旧 Display JSON 缺少 `display_configured` 时按字段实际存在性恢复，
+  避免把显式零值误判为缺省；覆盖
+  `TestLegacyDisplayPersistencePreservesDefaultsAndExplicitZeros`。
+- 玩家实体交互距离改为官方 `entity_interaction_range` 基础值 3.0；
+  创造模式按官方 `creative_mode_entity_range` 修正增加 2.0。回归测试见
+  `TestPlayerEntityInteractionRangeMatchesVanillaAttribute`。
+- 生物 `PersistenceRequired` 已可通过 `/data`/`/summon NBT` 设置并随
+  entities.json 持久化；反弃用逻辑会保留显式持久化的生物。
+- `NoAI` 已支持 `/data`/`/summon NBT`，停止寻路、游荡和主动攻击，同时
+  保留生命/环境结算；与 `PersistenceRequired` 一起持久化。
+- `Invulnerable` 已支持 `/data`/`/summon NBT` 与持久化，普通近战/环境
+  伤害被忽略，`/kill` 仍可移除；回归测试
+  `TestInvulnerableMobIgnoresAttackButKillCommandWorks`。
+- `Glowing` 已支持 `/data`/NBT 与实体共享 flags 同步；与 `NoAI`、
+  `Invulnerable`、`PersistenceRequired` 一起持久化。
+- 修复无玩家空闲全量卸载的帧缓存残留：`unloadAllChunks` 统一清空 LRU
+  `entries/order`，不依赖本次 `UnloadAllExcept` 返回的位置；回归测试
+  `TestIdleServerReleasesChunks`。
+- 修正 1.21.11 实体元数据序列化器类型：Pose 使用 POSE=20、
+  HangingEntity 朝向使用 DIRECTION=12、Painting variant 使用
+  registry-holder=30；回归测试
+  `TestEncodeEntityMetadataPose` 与
+  `TestEncodeEntityMetadataDirectionAndPaintingVariant`。
+- Windows i5-10210U、Go 1.27.4、同一 workload、`-benchtime=3s -count=3`
+  中位数约 **493 → 310 µs/op（−37%）**，分配约 12 → 10 allocs/op；
+  低 ID 索引首次启用增加约 1.5 MiB 常驻内存。详见 PERFORMANCE 3.73。
+- 验证：`go build ./...`、`go vet ./...`、本轮文件 gofmt、文档链接检查、
+  生物/生成/维度/实体跟踪定向测试、协议 20s fuzz 均通过。按要求未运行全量
+  测试；真实客户端与 `-race` 仍由 CI/外部验证。
 
 ### 1.17 /tellraw 富文本命令（2026-12-08）
 
@@ -1752,7 +1824,9 @@
 - **明确阻塞**：不允许启动游戏 UI 客户端，因此真实客户端渲染、操作手感与
   长时在线只能通过协议级/服务器级准备和外部人工验证推进。
 - **性能基线**：单玩家 loopback 峰值 RSS 约 341 MB；完整区块生成全局串行，
-  顺序生成约 394 ms/区块。真实客户端流送与资源回归仍未验证。
+  顺序生成约 394 ms/区块。2026-12-09 多人实体跟踪基准中位数
+  **493 → 310 µs/op（−37%）**，详见 PERFORMANCE 3.73。真实客户端流送与
+  资源回归仍未验证。
 
 #### 审计来源与基线
 
@@ -2083,9 +2157,15 @@ vancmp 参数：
 
 - [~] 78 种生物基础类型、简化追击/游荡、部分特殊 AI
 - [~] 生成循环对齐：区块选点、群系/光照/高度已有基础；主世界地表/洞穴
-      敌对池与被动池已拆分，类别上限、模拟距离、结构生成与 despawn 仍待。
+      敌对池与被动池已拆分；官方 `MobCategory`、和平难度清理、距离/随机
+      despawn 已接入。per-chunk 密度、类别独立计时与结构专属刷怪仍待。
 - [~] 敌对/被动/水生/下界/末地生成配额与结构生成：主世界主要群系与五个
-      下界群系的基础池已拆分；类别上限/结构专属/模拟距离仍待。
+      下界群系的基础池已拆分；类别映射与模拟距离已接入，结构专属刷怪与
+      per-category 计时仍待。
+- [x] 官方 `MobCategory` 与反弃用规则：`vanillaMobCategories`、
+      命名/驯服/牵引/载客持久化、128/64 格距离、32 格 no-despawn 区和
+      1/800 随机消失；测试 `TestVanillaMobCategoriesMatch12111`、
+      `TestMobRemoveWhenFarAwayPolicy`、`TestMobDespawnDistanceAndPersistence`。
 - [~] 寻路：地表对角切角 A*、水体/飞行 3D A*、村民木门、路径失败回退
       已接入；地面洞穴三维与完整门前路径覆盖仍待。
 - [~] 特殊 AI 矩阵：监守者、旋风人、唤魔者/恼鬼、劫掠兽、猪灵/疣猪兽、
@@ -2422,8 +2502,19 @@ vancmp 参数：
       6 点伤害、玩家/生物与召唤者跳过、测试 `TestEvokerFangs`/
       `TestEvokerFangsDamageMobs`）；不祥物品生成器
       `ominous_item_spawner` 仍未实现。
-- [ ] 显示/交互实体：`display`/`text_display`/`item_display`/`block_display`/
-      `marker`/`interaction`/`mannequin`。
+- [~] 显示/交互实体：`text_display`/`item_display`/`block_display` 已接入
+      官方 1.21.11 元数据索引、完整变换/插值字段、`/summon`、`@e`、
+      `/data get|merge|remove`、`/kill`、实体跟踪与 entities.json 持久化；
+      测试 `TestDisplayMetadataLayout`、`TestDisplaySummonDataAndPersistence`、
+      `TestDisplayEntitySummonDataGetAndKill`、
+      `TestDisplayEntityTrackingLifecycle`、`TestIdleReleaseClearsAndReloadsDisplays`。
+      `marker` 也已接入生成/跟踪/持久化；`interaction` 已接入生成、
+      宽度/高度/response、攻击/交互记录、`/data`、跟踪与持久化；
+      `mannequin` 已接入官方 hidden_layers/main_hand/pose/immovable/
+      description 元数据与 entities.json 持久化，并支持对应的 `/data` 字段；
+      攻击动作按非 LivingEntity 处理，不进入生命/掉落路径；profile 皮肤
+      name/UUID/properties 列表或 map、`/data` 和 entities.json 持久化已接入
+      （属性最多 16 项并按官方字符串长度上限校验），真实客户端视觉仍待验证。
 - [~] 区域效果云仍不是独立网络实体（服务端效果云）；船/矿车攻击移除已接入
       （`tryAttackVehicle` 会卸下乘客、掉落载具与库存）；完整载具物理仍待。
 
@@ -2442,8 +2533,13 @@ vancmp 参数：
 - [~] `/data merge|modify|remove`：实体 Tags/Health/FoodLevel/Saturation/
       Pos/Rotation 与方块容器 `Items`/`LootTable` 基础路径已接入
       （`TestDataMutationTagsAndHealth`、`TestDataBlockMutation`）；任意 NBT
-      路径与物品组件仍未覆盖。
-- [ ] 命令参数不是完整 Brigadier：引号、目标选择器、部分参数类型、结构定位仍待补；
+      路径与物品组件仍未覆盖；`/data get` 已支持嵌套 Compound 和数组下标
+      （如 `profile.properties[0].value`）；`/summon` 已支持常用复合 NBT
+      （含引号/逗号与显示实体/Mannequin 字段），更完整的任意路径仍待。
+- [~] 命令参数不是完整 Brigadier：引号、目标选择器、部分参数类型、结构定位仍待补；
+      玩家/`@e` 选择器已支持 `tag`（含 `!`）、`team`（含 `!`）与
+      `scores={objective=范围}`、`x/y/z` 与 `dx/dy/dz` 空间过滤
+      （`TestTargetSelectorTeamFilter` / `TestTagCommandAndSelector`）；
       记分板 health/food/air/armor/xp/level 与 deathCount/playerKillCount 自动计分已接入，
       totalKillCount 覆盖玩家近战/横扫/箭矢与 PvP 击杀。
 - [x] 权限节点/OP 等级与命令树过滤保持一致（见 4.2 节与 `TestNodePermissions`/`TestOpLevels`）。
@@ -3353,12 +3449,13 @@ vancmp 参数：
 
 - 生物寻路仍是地表 4 邻接模型：不处理头顶净空、水中路径、对角移动和门；
   失败时回退直线/随机侧移。
-- 生成循环不是完整原版：按列/洞穴候选近似，未完整实现区块随机选点、
-  类别上限、模拟距离和结构生成；海豚已接入自然生成（权重按海洋近似），
-  守卫者/村民等仍未实现。下界已加入僵尸猪灵/恶魂/烈焰人/岩浆怪/猪灵/
-  疣猪兽/僵尸疣猪兽/猪灵蛮兵/凋灵骷髅与炽足兽；下界要塞新增程序化主桥/
-  房间/刷怪笼/下界疣/战利品箱生成器，下界化石使用官方模板；堡垒遗迹依赖
-  通用 jigsaw，尚未逐结构验证。
+- 生成循环不是完整原版：按列/洞穴候选近似，尚未完整实现 per-chunk 密度、
+  类别独立刷怪计时、结构专属刷怪与真实客户端生成配额验证。官方
+  `MobCategory`、和平难度清理、模拟距离和距离/随机反弃用已接入；海豚、
+  守卫者、村民等仍有生成权重或结构来源近似。下界已加入僵尸猪灵/恶魂/
+  烈焰人/岩浆怪/猪灵/疣猪兽/僵尸疣猪兽/猪灵蛮兵/凋灵骷髅与炽足兽；
+  下界要塞新增程序化主桥/房间/刷怪笼/下界疣/战利品箱生成器，下界化石使用
+  官方模板；堡垒遗迹依赖通用 jigsaw，尚未逐结构验证。
 - 多数特殊 AI 仍是简化版（监守者、旋风人、唤魔者、劫掠兽、猪灵、凋灵、
   末影龙等）；生物效果中的跳跃提升/水下呼吸对 AI 的影响仍不完整。
 - 生物专用装备槽（马铠/狼铠/挽具）已接入；玩家实体同步范围 64/80 格的

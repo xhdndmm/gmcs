@@ -372,7 +372,9 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 	case "clone":
 		s.handleCloneCommand(player, source, rawCommandArgument(commandLine))
 	case "summon":
-		s.handleSummonCommand(player, source, argument)
+		// NBT 字符串中的引号可能包含逗号/空格；必须传回原始参数，
+		// 不能使用已被 splitCommandTokens 去掉引号的 fields。
+		s.handleSummonCommand(player, source, rawCommandArgument(commandLine))
 	case "effect":
 		s.handleEffectCommand(player, source, argument)
 	case "enchant":
@@ -416,7 +418,7 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		// fields；handleExecuteCommand 自己按 Brigadier 词法切分。
 		s.handleExecuteCommand(executor, player, source, rawCommandArgument(commandLine))
 	case "data":
-		s.handleDataCommand(player, source, argument)
+		s.handleDataCommand(player, source, rawCommandArgument(commandLine))
 	case "locate":
 		s.handleLocateCommand(player, source, argument)
 	case "tag":
@@ -1310,7 +1312,7 @@ var commandDescriptions = map[string]string{
 	"setblock":    "/setblock <x> <y> <z> <方块状态> [replace|keep|destroy] — 设置单个方块（支持 ~/^）",
 	"fill":        "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace [过滤方块]|destroy|hollow|outline] — 填充区域（支持 ~/^）",
 	"clone":       "/clone <x1> <y1> <z1> <x2> <y2> <z2> <destX> <destY> <destZ> [replace|masked|filtered <方块>] — 复制区域（支持 ~/^）",
-	"summon":      "/summon <实体> [x y z] — 生成已支持的生物（坐标支持 ~/^）",
+	"summon":      "/summon <实体> [x y z] [NBT] — 生成生物或显示实体（坐标支持 ~/^）",
 	"effect":      "/effect give|clear <目标> <效果> [秒] [等级] — 状态效果（目标支持选择器）",
 	"enchant":     "/enchant [<目标>] <附魔> [等级] — 给主手物品附加附魔（目标支持选择器）",
 	"tp":          "/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]] — 传送（支持 ~/^ 与选择器）",
@@ -1568,9 +1570,24 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		}
 	case "summon":
 		if current == 0 {
-			names := make([]string, 0, mobKindCount)
+			names := make([]string, 0, mobKindCount+5)
 			for i := mobKind(0); i < mobKindCount; i++ {
 				names = append(names, strings.TrimPrefix(mobKinds[i].name, "minecraft:"))
+			}
+			if s.textDisplayTypeID != 0 {
+				names = append(names, "text_display")
+			}
+			if s.itemDisplayTypeID != 0 {
+				names = append(names, "item_display")
+			}
+			if s.blockDisplayTypeID != 0 {
+				names = append(names, "block_display")
+			}
+			if s.markerTypeID != 0 {
+				names = append(names, "marker")
+			}
+			if s.interactionTypeID != 0 {
+				names = append(names, "interaction")
 			}
 			return names
 		}

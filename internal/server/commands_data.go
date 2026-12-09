@@ -23,7 +23,11 @@ import (
 // 输出为简化的 SNBT 文本。支持直接字段名以及 Pos/Items 的数字下标；
 // 实体与方块实体的常用字段子集见 commands_data_mutate.go。
 func (s *Server) handleDataCommand(player *session, source commandSource, argument string) {
-	fields := strings.Fields(argument)
+	fields, parseErr := splitSummonFields(argument)
+	if parseErr != nil {
+		player.tryWrite(protocol.EncodeSystemChat("命令语法错误：" + parseErr.Error()))
+		return
+	}
 	if len(fields) >= 1 && s.handleDataMutation(player, source, fields) {
 		return
 	}
@@ -58,7 +62,7 @@ func (s *Server) handleDataCommand(player *session, source commandSource, argume
 		}
 		player.tryWrite(protocol.EncodeSystemChat(entities[0].name + " has the following entity data: " + formatDataResult(label, value)))
 	case "block":
-		if len(fields) < 6 || len(fields) > 7 {
+		if len(fields) < 5 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/data get block <x> <y> <z> [路径]"))
 			return
 		}
@@ -79,8 +83,8 @@ func (s *Server) handleDataCommand(player *session, source commandSource, argume
 		}
 		data := blockEntityData(entity)
 		path := ""
-		if len(fields) == 7 {
-			path = fields[6]
+		if len(fields) >= 6 {
+			path = strings.Join(fields[5:], " ")
 		}
 		value, label, err := selectCommandData(data, path)
 		if err != nil {
@@ -127,22 +131,123 @@ func selectCommandData(data commandData, path string) (string, string, error) {
 	if strings.TrimSpace(path) == "" {
 		return data.full(), "", nil
 	}
-	key, index, err := parseDataPath(path)
+	value, ok, err := commandDataLookupPath(data, path)
 	if err != nil {
 		return "", "", err
 	}
-	value, ok := data.get(key)
 	if !ok {
 		return "", "", fmt.Errorf("路径不存在：%s", path)
+	}
+	return value, commandDataPathLabel(path), nil
+}
+
+func commandDataPathLabel(path string) string {
+	key, index, rest, err := parseDataPathSegment(path)
+	if err == nil && index >= 0 && rest == "" {
+		return key
+	}
+	return path
+}
+
+// commandDataLookup 支持 Compound 路径的逐级点访问；数组下标仍由
+// selectCommandData 在最终值上处理。未知/非 Compound 路径返回 false，
+// 不把解析失败伪装成空值。
+func commandDataLookup(data commandData, path string) (string, bool) {
+	if value, ok := data.get(path); ok {
+		return value, true
+	}
+	parent, child, nested := strings.Cut(path, ".")
+	if !nested {
+		return "", false
+	}
+	raw, ok := data.get(parent)
+	if !ok {
+		return "", false
+	}
+	fields, err := parseSimpleSNBT(raw)
+	if err != nil {
+		return "", false
+	}
+	return commandDataLookup(commandData{fields: commandDataMapFields(fields)}, child)
+}
+
+// commandDataLookupPath 支持复合值逐级点访问和任意层级的数组下标，
+// 例如 profile.properties[0].value、Items[0].id、Pos[0]。
+func commandDataLookupPath(data commandData, path string) (string, bool, error) {
+	if value, ok := data.get(path); ok {
+		return value, true, nil
+	}
+	key, index, rest, err := parseDataPathSegment(path)
+	if err != nil {
+		return "", false, err
+	}
+	value, ok := data.get(key)
+	if !ok {
+		return "", false, nil
 	}
 	if index >= 0 {
 		part, ok := dataArrayElement(value, index)
 		if !ok {
-			return "", "", fmt.Errorf("路径下标超出范围：%s", path)
+			return "", false, fmt.Errorf("路径下标超出范围：%s", path)
 		}
 		value = part
 	}
-	return value, key, nil
+	if rest == "" {
+		return value, true, nil
+	}
+	fields, err := parseSimpleSNBT(value)
+	if err != nil {
+		return "", false, nil
+	}
+	return commandDataLookupPath(commandData{fields: commandDataMapFields(fields)}, rest)
+}
+
+func parseDataPathSegment(path string) (key string, index int, rest string, err error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "", -1, "", fmt.Errorf("空路径")
+	}
+	index = -1
+	open := strings.IndexByte(path, '[')
+	dot := strings.IndexByte(path, '.')
+	switch {
+	case open >= 0 && (dot < 0 || open < dot):
+		key = strings.TrimSpace(path[:open])
+		if key == "" {
+			return "", -1, "", fmt.Errorf("路径无效：%s", path)
+		}
+		close := strings.IndexByte(path[open+1:], ']')
+		if close < 0 {
+			return "", -1, "", fmt.Errorf("路径下标缺少 ]：%s", path)
+		}
+		rawIndex := strings.TrimSpace(path[open+1 : open+1+close])
+		index, err = strconv.Atoi(rawIndex)
+		if err != nil || index < 0 {
+			return "", -1, "", fmt.Errorf("路径下标无效：%s", path)
+		}
+		rest = strings.TrimSpace(path[open+1+close+1:])
+		if rest != "" && !strings.HasPrefix(rest, ".") {
+			return "", -1, "", fmt.Errorf("路径无效：%s", path)
+		}
+		rest = strings.TrimPrefix(rest, ".")
+	case dot >= 0:
+		key = strings.TrimSpace(path[:dot])
+		rest = strings.TrimSpace(path[dot+1:])
+		if key == "" || rest == "" {
+			return "", -1, "", fmt.Errorf("路径无效：%s", path)
+		}
+	default:
+		key = path
+	}
+	return key, index, rest, nil
+}
+
+func commandDataMapFields(fields map[string]string) []commandDataField {
+	out := make([]commandDataField, 0, len(fields))
+	for key, value := range fields {
+		out = append(out, commandDataField{key: key, value: value})
+	}
+	return out
 }
 
 func parseDataPath(path string) (string, int, error) {
@@ -187,24 +292,7 @@ func dataArrayElement(value string, index int) (string, bool) {
 }
 
 func splitDataArray(body string) []string {
-	parts := make([]string, 0, 4)
-	depth := 0
-	start := 0
-	for i := 0; i < len(body); i++ {
-		switch body[i] {
-		case '{', '[':
-			depth++
-		case '}', ']':
-			depth--
-		case ',':
-			if depth == 0 {
-				parts = append(parts, strings.TrimSpace(body[start:i]))
-				start = i + 1
-			}
-		}
-	}
-	parts = append(parts, strings.TrimSpace(body[start:]))
-	return parts
+	return splitTopLevel(body, ',')
 }
 
 func formatDataResult(label, value string) string {
@@ -215,20 +303,43 @@ func formatDataResult(label, value string) string {
 }
 
 func commandEntityData(entity commandEntity) commandData {
+	if entity.server != nil {
+		return entity.server.commandEntityData(entity)
+	}
+	return appendCommandEntityTags(commandEntityDataBase(entity), entity.tags)
+}
+
+// commandEntityData 在真正读取 /data 时重新进入 entityMu，确保命令线程
+// 不会与 Tick/AI 并发读取已发布实体。定位阶段不预先格式化 SNBT。
+func (s *Server) commandEntityData(entity commandEntity) commandData {
+	if entity.kind != commandEntityPlayer {
+		s.entityMu.Lock()
+		defer s.entityMu.Unlock()
+	}
+	data := commandEntityDataBase(entity)
+	return appendCommandEntityTags(data, entity.tags)
+}
+
+func appendCommandEntityTags(data commandData, entityTags []string) commandData {
+	if len(entityTags) == 0 {
+		return data
+	}
+	tags := append([]string(nil), entityTags...)
+	sort.Strings(tags)
+	quoted := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		quoted = append(quoted, strconv.Quote(tag))
+	}
+	data.fields = append(data.fields, commandDataField{"Tags", "[" + strings.Join(quoted, ",") + "]"})
+	return data
+}
+
+func commandEntityDataBase(entity commandEntity) commandData {
 	fields := []commandDataField{
 		{"id", strconv.Quote(entity.typeName)},
 		{"UUID", uuidSNBT(entity.uuid)},
 		{"Pos", fmt.Sprintf("[%.3f,%.3f,%.3f]", entity.x, entity.y, entity.z)},
 		{"Dimension", strconv.Quote(dimensionName(entity.dim))},
-	}
-	if len(entity.tags) > 0 {
-		tags := append([]string(nil), entity.tags...)
-		sort.Strings(tags)
-		quoted := make([]string, 0, len(tags))
-		for _, tag := range tags {
-			quoted = append(quoted, strconv.Quote(tag))
-		}
-		fields = append(fields, commandDataField{"Tags", "[" + strings.Join(quoted, ",") + "]"})
 	}
 	switch entity.kind {
 	case commandEntityPlayer:
@@ -242,14 +353,33 @@ func commandEntityData(entity commandEntity) commandData {
 		}
 	case commandEntityMob:
 		if entity.mob != nil {
+			if entity.mob.Kind != mobMannequin {
+				fields = append(fields,
+					commandDataField{"Health", formatDataFloat(entity.mob.Health)},
+					commandDataField{"Dead", fmt.Sprintf("%db", boolByte(entity.mob.Dead))},
+				)
+			}
 			fields = append(fields,
-				commandDataField{"Health", formatDataFloat(entity.mob.Health)},
-				commandDataField{"Dead", fmt.Sprintf("%db", boolByte(entity.mob.Dead))},
+				commandDataField{"PersistenceRequired", fmt.Sprintf("%db", boolByte(entity.mob.PersistenceRequired))},
+				commandDataField{"NoAI", fmt.Sprintf("%db", boolByte(entity.mob.NoAI))},
+				commandDataField{"Invulnerable", fmt.Sprintf("%db", boolByte(entity.mob.Invulnerable))},
+				commandDataField{"Glowing", fmt.Sprintf("%db", boolByte(entity.mob.Glowing))},
 			)
 			if entity.mob.CustomName != "" {
 				fields = append(fields, commandDataField{"CustomName", strconv.Quote(entity.mob.CustomName)})
 			}
 			fields = append(fields, commandDataField{"CustomNameVisible", fmt.Sprintf("%db", boolByte(entity.mob.CustomNameVisible))})
+			if entity.mob.Kind == mobMannequin {
+				fields = append(fields,
+					commandDataField{"hidden_layers", formatMannequinHiddenLayers(entity.mob.MannequinHiddenLayers)},
+					commandDataField{"main_hand", strconv.Itoa(int(entity.mob.MannequinMainHand))},
+					commandDataField{"pose", strconv.Itoa(int(entity.mob.MannequinPose))},
+					commandDataField{"immovable", fmt.Sprintf("%db", boolByte(entity.mob.MannequinImmovable))},
+					commandDataField{"description", strconv.Quote(entity.mob.MannequinDescription)},
+					commandDataField{"hide_description", fmt.Sprintf("%db", boolByte(entity.mob.MannequinHideDesc))},
+					commandDataField{"profile", formatMannequinProfile(entity.mob.MannequinProfileName, entity.mob.MannequinProfileUUID, entity.mob.mannequinProfileProperties())},
+				)
+			}
 		}
 	case commandEntityItem:
 		if entity.item != nil {
@@ -287,8 +417,153 @@ func commandEntityData(entity commandEntity) commandData {
 		if entity.dragon != nil {
 			fields = append(fields, commandDataField{"Health", formatDataFloat(entity.dragon.Health)})
 		}
+	case commandEntityDisplay:
+		if entity.display != nil {
+			d := entity.display
+			if d.Kind == displayMarker {
+				break
+			}
+			if d.Kind == displayInteraction {
+				fields = append(fields,
+					commandDataField{"width", formatDataFloat(d.Width)},
+					commandDataField{"height", formatDataFloat(d.Height)},
+					commandDataField{"response", fmt.Sprintf("%db", boolByte(d.InteractionResponse))},
+				)
+				if d.Attack != nil {
+					fields = append(fields, commandDataField{"attack", formatInteractionAction(d.Attack)})
+				}
+				if d.Interaction != nil {
+					fields = append(fields, commandDataField{"interaction", formatInteractionAction(d.Interaction)})
+				}
+				break
+			}
+			fields = append(fields,
+				commandDataField{"teleport_duration", strconv.Itoa(int(d.TeleportDuration))},
+				commandDataField{"interpolation_duration", strconv.Itoa(int(d.InterpolationDuration))},
+				commandDataField{"start_interpolation", strconv.Itoa(int(d.StartInterpolation))},
+				commandDataField{"translation", formatDisplayFloatArray(d.Translation[:])},
+				commandDataField{"scale", formatDisplayFloatArray(d.Scale[:])},
+				commandDataField{"left_rotation", formatDisplayFloatArray(d.LeftRotation[:])},
+				commandDataField{"right_rotation", formatDisplayFloatArray(d.RightRotation[:])},
+				commandDataField{"billboard", fmt.Sprintf("%db", d.Billboard)},
+				commandDataField{"brightness", strconv.Itoa(int(d.Brightness))},
+				commandDataField{"view_range", formatDataFloat(d.ViewRange)},
+				commandDataField{"shadow_radius", formatDataFloat(d.ShadowRadius)},
+				commandDataField{"shadow_strength", formatDataFloat(d.ShadowStrength)},
+				commandDataField{"width", formatDataFloat(d.Width)},
+				commandDataField{"height", formatDataFloat(d.Height)},
+				commandDataField{"glow_color_override", strconv.Itoa(int(d.GlowColorOverride))},
+			)
+			switch d.Kind {
+			case displayText:
+				fields = append(fields,
+					commandDataField{"text", strconv.Quote(d.TextJSON)},
+					commandDataField{"line_width", strconv.Itoa(int(d.TextLineWidth))},
+					commandDataField{"background", strconv.Itoa(int(d.TextBackground))},
+					commandDataField{"text_opacity", fmt.Sprintf("%db", d.TextOpacity)},
+					commandDataField{"see_through", fmt.Sprintf("%db", d.TextSeeThrough)},
+				)
+			case displayItem:
+				name, _ := registry.ItemName(d.Item.ItemID)
+				count := d.Item.Count
+				if d.Item.IsEmpty() {
+					name = "minecraft:air"
+					count = 0
+				}
+				fields = append(fields,
+					commandDataField{"item", fmt.Sprintf("{id:%s,count:%d}", strconv.Quote(name), count)},
+					commandDataField{"item_display", fmt.Sprintf("%db", d.ItemDisplay)},
+				)
+			case displayBlock:
+				name, props, ok := registry.StateProps(d.BlockState)
+				if !ok {
+					name, ok = registry.BlockNameByState(d.BlockState)
+					if !ok {
+						name = "minecraft:air"
+					}
+					props = nil
+				}
+				fields = append(fields,
+					commandDataField{"block_state", strconv.Quote(name)},
+					commandDataField{"block_state_properties", formatDataStringMap(props)},
+				)
+			}
+		}
 	}
 	return commandData{fields: fields}
+}
+
+func formatDisplayFloatArray(values []float32) string {
+	parts := make([]string, 0, len(values))
+	for _, value := range values {
+		parts = append(parts, formatDataFloat(value))
+	}
+	return "[" + strings.Join(parts, ",") + "]"
+}
+
+func formatInteractionAction(action *interactionAction) string {
+	if action == nil {
+		return "{}"
+	}
+	return "{player:" + uuidSNBT(action.PlayerUUID) +
+		",timestamp:" + strconv.FormatInt(action.Timestamp, 10) + "L}"
+}
+
+func formatMannequinHiddenLayers(mask byte) string {
+	names := []string{"cape", "jacket", "left_sleeve", "right_sleeve",
+		"left_pants_leg", "right_pants_leg", "hat"}
+	parts := make([]string, 0, len(names))
+	for bit, name := range names {
+		if mask&(1<<uint(bit)) != 0 {
+			parts = append(parts, strconv.Quote(name))
+		}
+	}
+	return "[" + strings.Join(parts, ",") + "]"
+}
+
+func formatMannequinProfile(name string, uuid [16]byte, propertyLists ...[]profileProperty) string {
+	var properties []profileProperty
+	if len(propertyLists) > 0 {
+		properties = propertyLists[0]
+	}
+	parts := make([]string, 0, 3)
+	if name != "" {
+		parts = append(parts, "name:"+strconv.Quote(name))
+	}
+	if uuid != ([16]byte{}) {
+		parts = append(parts, "id:"+uuidSNBT(uuid))
+	}
+	if len(properties) > 0 {
+		entries := make([]string, 0, len(properties))
+		for _, property := range properties {
+			fields := []string{
+				"name:" + strconv.Quote(property.Name),
+				"value:" + strconv.Quote(property.Value),
+			}
+			if property.Signature != "" {
+				fields = append(fields, "signature:"+strconv.Quote(property.Signature))
+			}
+			entries = append(entries, "{"+strings.Join(fields, ",")+"}")
+		}
+		parts = append(parts, "properties:["+strings.Join(entries, ",")+"]")
+	}
+	return "{" + strings.Join(parts, ",") + "}"
+}
+
+func formatDataStringMap(values map[string]string) string {
+	if len(values) == 0 {
+		return "{}"
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		parts = append(parts, key+":"+strconv.Quote(values[key]))
+	}
+	return "{" + strings.Join(parts, ",") + "}"
 }
 
 func blockEntityData(entity world.BlockEntity) commandData {
