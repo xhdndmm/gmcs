@@ -315,6 +315,21 @@ func (s *session) chunkSendRate() float32 {
 // 服务器把整个队列倾泻到连接上。
 func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 	gameWorld := s.server.worldFor(dim)
+	if s.output == nil {
+		// 后台流只在 Play 阶段由 syncChunks 启动；Play 阶段的 writeFrame 是
+		// 有界队列的非阻塞入队（满则失败关闭连接）。未进入 Play 的轻量会话
+		// （测试）没有队列，同步写可能阻塞，因此不在持有 chunkMu 时发送。
+		return
+	}
+	// 批次包固定不变：预先压缩，循环内只做非阻塞入队（不在 chunkMu 内压缩）。
+	batchStartFrame, err := compressForOutput(protocol.EncodeChunkBatchStart())
+	if err != nil {
+		return
+	}
+	batchFinishedFrame, err := compressForOutput(protocol.EncodeChunkBatchFinished(1))
+	if err != nil {
+		return
+	}
 	windowStart := time.Now()
 	sentInWindow := 0
 	for {
@@ -351,27 +366,42 @@ func (s *session) streamChunks(gen uint64, dim world.Dimension) {
 			return
 		default:
 		}
-		// 加载期间可能发生维度切换/重生；旧 generation 不再发送或标记，
-		// 否则新维度的同名区块坐标会被误认为已发送。
+		// 编码在 chunkMu 之外完成；chunkSendMu 内的 revision 复核是既有行为
+		// （保证迟到的旧帧不会覆盖已入队的方块更新）。
+		rev := chunk.Revision()
+		frame := s.server.chunkPacket(dim, pos, chunk)
+		s.server.chunkSendMu.Lock()
+		if chunk.Revision() != rev {
+			frame = s.server.chunkPacket(dim, pos, chunk)
+		}
+		// generation 校验与帧入队必须在同一把 chunkMu 内完成：否则旧维度/
+		// 旧中心的区块帧可能排到 Respawn 或新中心控制包之后，客户端会把
+		// 旧内容写进新维度同名坐标的区块。帧已在锁外编码，这里只做非阻塞
+		// 入队，因此不会在锁内做阻塞网络写；chunkSendMu -> chunkMu 与
+		// broadcastBlockUpdate -> queueBlockUpdate 的既有加锁顺序一致。
 		s.chunkMu.Lock()
-		current := gen == s.chunkStreamGen
+		if gen != s.chunkStreamGen {
+			s.chunkMu.Unlock()
+			s.server.chunkSendMu.Unlock()
+			return
+		}
+		sendErr := s.writeFrame(batchStartFrame)
+		if sendErr == nil {
+			sendErr = s.writeFrame(frame)
+		}
+		if sendErr == nil {
+			sendErr = s.writeFrame(batchFinishedFrame)
+		}
+		if sendErr != nil {
+			s.chunkMu.Unlock()
+			s.server.chunkSendMu.Unlock()
+			_ = s.conn.Close()
+			return
+		}
+		s.markChunkSentLocked(pos)
 		s.chunkMu.Unlock()
-		if !current {
-			return
-		}
-		if err := s.writePacket(protocol.EncodeChunkBatchStart()); err != nil {
-			_ = s.conn.Close()
-			return
-		}
-		if err := s.writeChunkFrame(dim, pos, chunk); err != nil {
-			_ = s.conn.Close()
-			return
-		}
-		if err := s.writePacket(protocol.EncodeChunkBatchFinished(1)); err != nil {
-			_ = s.conn.Close()
-			return
-		}
-		s.markChunkSentIf(gen, pos)
+		s.server.chunkSendMu.Unlock()
+		s.server.metrics.chunksSent.Add(1)
 		sentInWindow++
 		rate := s.chunkSendRate()
 		perWindow := 0
