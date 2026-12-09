@@ -31,6 +31,9 @@ const (
 	ComponentBaseColor            = 71
 	// ComponentContainer 是容器类物品（潜影盒/收纳袋）的嵌套物品列表。
 	ComponentContainer = 73
+	// ComponentLodestoneTracker 是磁石指南针的 lodestone_tracker 组件
+	// （GlobalPos 目标 + tracked）。
+	ComponentLodestoneTracker = 65
 )
 
 // BannerLayer 是一层旗帜图案（图案注册名 + 染料颜色 ID 0–15）。
@@ -274,6 +277,76 @@ func (s Stack) WithMapPostProcessing(flag int32) Stack {
 		return s.WithoutComponent(ComponentMapPostProcessing)
 	}
 	return s.WithComponent(ComponentMapPostProcessing, protocol.AppendVarInt(nil, flag))
+}
+
+// LodestoneTarget 是磁石指南针的目标（原版 GlobalPos：维度名 + 方块坐标）。
+type LodestoneTarget struct {
+	Dimension string
+	X, Y, Z   int
+}
+
+// LodestoneTracker 是 minecraft:lodestone_tracker 组件的内容
+// （原版 LodestoneTracker：Optional<GlobalPos> target + tracked 标记）。
+// Target 为 nil 表示没有目标（指南针随机旋转）；Tracked 为 true 时目标位置的
+// 磁石被移除后清空目标。
+type LodestoneTracker struct {
+	Target  *LodestoneTarget
+	Tracked bool
+}
+
+// LodestoneTrackerComponent 解析磁石指南针组件。组件缺失时返回零值
+// （无目标、tracked=false，与未锁定过的指南针等价）与 ok=true：两者在协议上
+// 的差别等价于原版“没有组件”与 Optional.empty，客户端都按无目标处理；
+// 负载损坏时 ok=false。
+func (s Stack) LodestoneTrackerComponent() (LodestoneTracker, bool) {
+	payload, present := s.Component(ComponentLodestoneTracker)
+	if !present {
+		return LodestoneTracker{}, true
+	}
+	// optional(GlobalPos)：present 布尔 +（为 true 时）维度 Identifier
+	// （VarInt 长度 + UTF-8）+ 打包的 BlockPos long；随后是 tracked 布尔。
+	if len(payload) < 2 || payload[0] > 1 {
+		return LodestoneTracker{}, false
+	}
+	tracker := LodestoneTracker{}
+	offset := 1
+	if payload[0] == 1 {
+		dimension, next, err := readString(payload, offset)
+		if err != nil {
+			return LodestoneTracker{}, false
+		}
+		packed, next, err := protocol.DecodeInt64(payload, next)
+		if err != nil {
+			return LodestoneTracker{}, false
+		}
+		x, y, z := protocol.UnpackPosition(packed)
+		tracker.Target = &LodestoneTarget{Dimension: dimension, X: x, Y: y, Z: z}
+		offset = next
+	}
+	if offset+1 != len(payload) || payload[offset] > 1 {
+		return LodestoneTracker{}, false
+	}
+	tracker.Tracked = payload[offset] == 1
+	return tracker, true
+}
+
+// WithLodestoneTracker 返回带指定磁石指南针组件的副本（Target 为 nil 时写出
+// Optional.empty，与原版 LodestoneTracker.tick 清空目标的结果一致）。
+func (s Stack) WithLodestoneTracker(tracker LodestoneTracker) Stack {
+	payload := make([]byte, 0, 24)
+	if tracker.Target == nil {
+		payload = append(payload, 0)
+	} else {
+		payload = append(payload, 1)
+		payload = protocol.AppendString(payload, tracker.Target.Dimension)
+		payload = protocol.AppendInt64(payload, protocol.PackPosition(tracker.Target.X, tracker.Target.Y, tracker.Target.Z))
+	}
+	if tracker.Tracked {
+		payload = append(payload, 1)
+	} else {
+		payload = append(payload, 0)
+	}
+	return s.WithComponent(ComponentLodestoneTracker, payload)
 }
 
 // DyedColor 返回皮革护甲染色（RGB）。

@@ -115,6 +115,10 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 	if name, ok := s.blockNameOf(current); ok && name == campfireBlockName {
 		s.destroyCampfire(dim, x, y, z)
 	}
+	// 破坏磁石：所有指向该位置的指南针清空目标（见 clearLodestoneTrackers）。
+	if name, ok := s.blockNameOf(current); ok && name == lodestoneBlockName {
+		s.clearLodestoneTrackers(dim, x, y, z)
+	}
 	// 破坏容器方块：先关闭观察窗口，再把内容物掉落到世界中（与原版一致）。
 	if def, _, ok := s.containerForState(current); ok {
 		switch {
@@ -469,6 +473,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 				}
 			case "minecraft:end_crystal":
 				if s.placeEndCrystal(player, w, dim, use, current) {
+					return
+				}
+			case lodestoneCompassItemName:
+				if s.tryUseLodestoneCompass(player, dim, use.X, use.Y, use.Z, current) {
 					return
 				}
 			}
@@ -2023,6 +2031,121 @@ func (s *Server) huntConduitMobs(dim world.Dimension, pos [3]int, players []*ses
 		}
 		if env.drop {
 			s.dropMobLoot(env.kind, dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 磁石指南针（minecraft:lodestone_tracker）
+// ---------------------------------------------------------------------------
+
+const (
+	// lodestoneBlockName 是磁石方块（原版 Blocks.LODESTONE）。
+	lodestoneBlockName = "minecraft:lodestone"
+	// lodestoneCompassItemName 是能被磁石锁定的指南针物品（原版 CompassItem
+	// 对应的 minecraft:compass；恢复指南针不属于本功能）。
+	lodestoneCompassItemName = "minecraft:compass"
+	// lodestoneCompassLockSound 是锁定磁石时播放的音效（原版
+	// SoundEvents.LODESTONE_COMPASS_LOCK，SoundSource.PLAYERS，音量/音高 1.0）。
+	lodestoneCompassLockSound = "minecraft:item.lodestone_compass.lock"
+)
+
+// tryUseLodestoneCompass 处理“手持指南针右键磁石”。
+//
+// 对照 1.21.11 反编译的 CompassItem.useOn：目标方块不是磁石时不做处理（继续
+// 后续方块/物品交互），否则在方块位置播放 LODESTONE_COMPASS_LOCK（PLAYERS 分类）,
+// 并把 GlobalPos（维度 + 方块坐标）与 tracked=true 写入 minecraft:lodestone_tracker
+// （new LodestoneTracker(Optional.of(GlobalPos.of(dimension, pos)), true)）。
+// 生存模式且手中只有 1 个时直接改写该堆栈；否则复制一个保留其余组件的指南针
+// 写入目标、消耗 1 个（创造模式不消耗）、放入背包，放不下时掉落。
+//
+// 目标所在维度与玩家当前维度不一致时组件保持不变，客户端按“没有目标”随机
+// 旋转（原版 CompassItemPropertyFunction 先比较维度）。
+// 返回 true 表示本次交互已被处理。
+func (s *Server) tryUseLodestoneCompass(player *session, dim world.Dimension, x, y, z int, current uint16) bool {
+	if name, ok := s.blockNameOf(current); !ok || name != lodestoneBlockName {
+		return false
+	}
+	slot := player.selectedHotbarSlot()
+	stack := player.inventory.Get(slot)
+	if stack.IsEmpty() {
+		return false
+	}
+	if name, ok := registry.ItemName(stack.ItemID); !ok || name != lodestoneCompassItemName {
+		return false
+	}
+	s.playLodestoneCompassLockSound(dim, x, y, z)
+	tracker := item.LodestoneTracker{
+		Target:  &item.LodestoneTarget{Dimension: dim.Name(), X: x, Y: y, Z: z},
+		Tracked: true,
+	}
+	infinite := player.gameModeID() == uint8(config.GameModeCreative)
+	if !infinite && stack.Count == 1 {
+		locked := stack.WithLodestoneTracker(tracker)
+		player.inventory.Set(slot, locked)
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), locked.AppendSlot(nil)))
+		return true
+	}
+	// 多数量或创造模式：复制 1 个指南针（保留其余组件）写入目标后放回背包。
+	locked := stack
+	locked.Count = 1
+	locked = locked.WithLodestoneTracker(tracker)
+	if !infinite {
+		stack.Count--
+		player.inventory.Set(slot, stack)
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+	}
+	remaining, changed := player.inventory.Add(locked)
+	for _, changedSlot := range changed {
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(changedSlot), player.inventory.Get(changedSlot).AppendSlot(nil)))
+	}
+	if remaining > 0 {
+		locked.Count = remaining
+		s.dropItemFromPlayerStack(player, locked)
+	}
+	return true
+}
+
+// playLodestoneCompassLockSound 播放磁石锁定音效（原版音量/音高 1.0，
+// SoundSource.PLAYERS：附近玩家都能听到）。
+func (s *Server) playLodestoneCompassLockSound(dim world.Dimension, x, y, z int) {
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", lodestoneCompassLockSound)
+	if !ok {
+		return
+	}
+	packet := protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryPlayer,
+		float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 1, 1, 0)
+	s.writeToNearbyPlayers(packet, dim, float64(x), float64(z), nil)
+}
+
+// clearLodestoneTrackers 清空所有指向 (dim, x, y, z) 的指南针目标，保留
+// tracked 标记。
+//
+// 对照 1.21.11 反编译的 LodestoneTracker.tick：tracked 为 true 且目标存在时，
+// 目标维度与物品所在维度不同则原样返回（跨维度保留目标），否则目标位置超出
+// 世界边界或不再是磁石 POI 时返回 new LodestoneTracker(Optional.empty(), true)。
+// 原版由 CompassItem.inventoryTick 逐 tick 调用；服务器没有 POI 索引与物品
+// tick，因此在磁石被玩家破坏的钩子里对所有在线玩家的物品栏扫描一次
+// （破坏是低频事件），只清空目标维度/坐标与本次破坏一致的指南针。
+func (s *Server) clearLodestoneTrackers(dim world.Dimension, x, y, z int) {
+	dimension := dim.Name()
+	for _, player := range s.playerSnapshot() {
+		for slot := 0; slot < item.InventorySlots; slot++ {
+			stack := player.inventory.Get(slot)
+			if _, present := stack.Component(item.ComponentLodestoneTracker); !present {
+				continue
+			}
+			tracker, ok := stack.LodestoneTrackerComponent()
+			if !ok || tracker.Target == nil {
+				continue
+			}
+			target := tracker.Target
+			if target.Dimension != dimension || target.X != x || target.Y != y || target.Z != z {
+				continue
+			}
+			cleared := stack.WithLodestoneTracker(item.LodestoneTracker{Tracked: tracker.Tracked})
+			player.inventory.Set(slot, cleared)
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), cleared.AppendSlot(nil)))
 		}
 	}
 }
