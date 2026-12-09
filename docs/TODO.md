@@ -287,7 +287,8 @@
   设置 visible flag（图标仍显示）；`TestEffectCommand` 覆盖无限时长与隐藏粒子。
 - 新增 `/whitelist on|off|add|remove|list|reload`，状态保存在世界目录
   `whitelist.json`；登录阶段拒绝未列入名单的玩家。测试
-  `TestWhitelistCommandAndPersistence`（未覆盖网络层拒绝包）。
+  `TestWhitelistCommandAndPersistence`/`TestWhitelistLoginRejected`（登录阶段
+  Login Disconnect 已覆盖）。
 - `/playsound` 扩展为官方参数顺序：`sound [source] [targets] [x y z] [volume] [pitch] [min_volume]`；
   复用 `soundSourceByName` 与 `parseCommandPositionFrom`，新增
   `TestPlaySoundSourcePosition`。`min_volume` 因 1.21.11 Sound Effect 包没有该字段
