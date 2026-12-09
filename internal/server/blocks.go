@@ -1778,3 +1778,251 @@ func (s *Server) tickBeacons(players []*session) {
 		s.applyBeaconEffects(players, key.dim, [3]int{key.x, key.y, key.z}, levels)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// 潮涌核心（conduit）
+// ---------------------------------------------------------------------------
+
+// 潮涌核心（minecraft:conduit）的激活、给玩家上效果与攻击敌对生物。
+//
+// 行为范围（与原版 ConduitBlock / ConduitBlockEntity 对应的部分）：
+//   - 框架：导管所在 3×3×3 外壳中的海晶石家族方块（prismarine、
+//     prismarine_bricks、dark_prismarine、sea_lantern，即原版
+//     minecraft:conduit_frame 方块标签的成员），外壳共 26 格；
+//   - 激活：导管方块处于水中（waterlogged）且框架至少 16 格；
+//   - 框架档位：16–22 格为第 1 档，23 格起为第 2 档（每 7 格升一档）；
+//     效果半径第 1 档 32 格，每升一档 +16 格；
+//   - 效果：每 conduitTickInterval 为半径内的玩家刷新潮涌能量
+//     （水下呼吸 / 夜视 / 挖掘加速，见 effects.go 的 applyConduitPower）；
+//   - 攻击：框架填满时每 conduitTickInterval 攻击 8 格内的敌对生物，
+//     每次 4 点魔法伤害。
+//
+// 与原版/本功能规格的已知差异（均在对应位置标注）：
+//   - 原版完整框架为 42 格，比一个 3×3×3 外壳的 26 格更大；本实现只覆盖外壳，
+//     因此“外壳填满（26 格）”即视为完整框架、也是攻击阈值。原版框架的精确
+//     格数、外壳之外多出的位置，以及各档位半径的官方常量均未在本机与官方
+//     源码核对（数值按公开资料取近似）。
+//   - 原版只下发潮涌能量一个效果，它的水下呼吸/夜视/挖掘加速由客户端派生；
+//     gmcs 这三项在服务端各自按独立效果 ID 结算，因此这里同时下发三个子效果
+//     （已知差异：客户端会多显示 3 个效果图标）。
+//   - 攻击目标只按“敌对生物 + 距离”筛选；原版是否额外要求目标接触水未核对。
+//   - 客户端表现（方块激活粒子、音效、攻击射线）不实现，也不验证。
+
+const (
+	// conduitBlockName 是潮涌核心的方块名（方块实体类型同名）。
+	conduitBlockName = "minecraft:conduit"
+	// conduitTickInterval 是效果刷新与攻击结算的间隔（tick，2 秒）。
+	conduitTickInterval = 40
+	// conduitPowerDuration 是每次下发的效果持续时间（tick）：每 40 tick 刷新
+	// 260 tick，留出余量后才自然消失（原版刷新节奏相同）。
+	conduitPowerDuration = 260
+	// conduitFrameMinBlocks 是激活所需的最少框架方块数。
+	conduitFrameMinBlocks = 16
+	// conduitFrameFullBlocks 是 3×3×3 外壳的格数，也是攻击所需的最少框架方块数。
+	conduitFrameFullBlocks = 26
+	// conduitBlocksPerRangeStep 是效果半径每提升一档所需的额外框架方块数。
+	conduitBlocksPerRangeStep = 7
+	// conduitMinEffectRange 是第 1 档框架的效果半径（方块）。
+	conduitMinEffectRange = 32
+	// conduitEffectRangeStep 是每升一档增加的效果半径（方块）。
+	conduitEffectRangeStep = 16
+	// conduitAttackRange 是满框架时的攻击半径（方块）。
+	conduitAttackRange = 8
+	// conduitAttackDamage 是每次攻击的伤害（4 点 = 2 颗心）。
+	conduitAttackDamage = 4
+)
+
+// conduitFrameNames 是原版 minecraft:conduit_frame 方块标签的成员。
+// registry 目前没有收录方块标签数据（BlockTagContains 对该标签返回 false），
+// 因此在此按方块名列出。
+var conduitFrameNames = [...]string{
+	"minecraft:prismarine",
+	"minecraft:prismarine_bricks",
+	"minecraft:dark_prismarine",
+	"minecraft:sea_lantern",
+}
+
+// conduitFrameOffsets 是 3×3×3 外壳的 26 个偏移：除导管自身外的全部位置
+// （含与导管正交相邻的 6 个面位，均按原版视为框架位）。
+var conduitFrameOffsets = func() [conduitFrameFullBlocks][3]int {
+	var offsets [conduitFrameFullBlocks][3]int
+	index := 0
+	for dx := -1; dx <= 1; dx++ {
+		for dy := -1; dy <= 1; dy++ {
+			for dz := -1; dz <= 1; dz++ {
+				if dx == 0 && dy == 0 && dz == 0 {
+					continue
+				}
+				offsets[index] = [3]int{dx, dy, dz}
+				index++
+			}
+		}
+	}
+	return offsets
+}()
+
+// conduitStates 是潮涌核心的全部方块状态（干燥与浸水）。潮涌核心只有
+// waterlogged 一个属性，因此状态恰好两个，且登记在 dry/wet 配对表而不在
+// BlockPropertyStates 中（registry.IsPropertyBlockState 对它返回 false）。
+// 这里预先解析成两个状态 ID：40 tick 的扫描路径用 O(1) 相等判定，
+// 避免对每个方块状态做方块名二分查找。
+var conduitStates = sync.OnceValue(func() [2]uint16 {
+	defaultState, ok := registry.BlockStateIDs[conduitBlockName]
+	if !ok {
+		return [2]uint16{}
+	}
+	states := [2]uint16{defaultState, defaultState}
+	for index, wet := range []bool{false, true} {
+		if state, ok := registry.WaterloggedState(defaultState, wet); ok {
+			states[index] = state
+		}
+	}
+	return states
+})
+
+// isConduitState 报告方块状态是否为潮涌核心。
+func isConduitState(state uint16) bool {
+	states := conduitStates()
+	return state == states[0] || state == states[1]
+}
+
+// isConduitFrameState 报告方块状态是否为合法的潮涌核心框架方块。
+func isConduitFrameState(state uint16) bool {
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return false
+	}
+	for _, frame := range conduitFrameNames {
+		if name == frame {
+			return true
+		}
+	}
+	return false
+}
+
+// conduitFrameBlocks 返回 (x, y, z) 处导管周围的框架方块数（0..26）。
+// 只读取已加载区块（未加载的邻居按空气处理，不会触发区块加载）。
+func (s *Server) conduitFrameBlocks(w *world.World, x, y, z int) int {
+	count := 0
+	for _, offset := range conduitFrameOffsets {
+		if isConduitFrameState(w.BlockAt(x+offset[0], y+offset[1], z+offset[2])) {
+			count++
+		}
+	}
+	return count
+}
+
+// conduitFrameLevel 返回框架档位：0 表示未激活（框架不足 16 格）；1 表示刚
+// 激活（16–20 格），此后每 conduitBlocksPerRangeStep 格升一档。
+func conduitFrameLevel(count int) int {
+	if count < conduitFrameMinBlocks {
+		return 0
+	}
+	return (count-conduitFrameMinBlocks)/conduitBlocksPerRangeStep + 1
+}
+
+// conduitEffectRange 返回框架档位对应的效果半径（方块）；未激活返回 0。
+func conduitEffectRange(level int) int {
+	if level <= 0 {
+		return 0
+	}
+	return conduitMinEffectRange + (level-1)*conduitEffectRangeStep
+}
+
+// conduitInRange 报告坐标 (px, py, pz) 是否在以 (x, y, z) 处方块为中心、
+// 半径 radius 的立方盒内：原版用 AABB.inflate(range) 的方形判定，因此三个轴
+// 的容差都是 radius+0.5。
+func conduitInRange(x, y, z, radius int, px, py, pz float64) bool {
+	limit := float64(radius) + 0.5
+	return math.Abs(px-(float64(x)+0.5)) <= limit &&
+		math.Abs(py-(float64(y)+0.5)) <= limit &&
+		math.Abs(pz-(float64(z)+0.5)) <= limit
+}
+
+// tickConduits 按 conduitTickInterval 的相位结算已加载区块中的全部潮涌核心。
+// 由 Tick 帧调用；没有已加入玩家时直接返回（与原版“只有 ticking chunk 的方块
+// 实体才 tick”一致）。
+//
+// 潮涌核心的方块实体没有可持久化数据，激活状态完全由周围方块推导，因此这里
+// 不建立运行时注册表：每 40 tick 扫描一次已加载区块的方块状态（调色板可快速
+// 排除不含导管的 section，代价与营火/堆肥桶的周期扫描同级），区块卸载后自然
+// 不再参与。
+func (s *Server) tickConduits(players []*session) {
+	joined := false
+	for _, player := range players {
+		if player != nil && player.isJoined() {
+			joined = true
+			break
+		}
+	}
+	if !joined || s.gameTicks.Load()%conduitTickInterval != 0 {
+		return
+	}
+	for _, loaded := range s.knownWorlds() {
+		for _, pos := range loaded.world.BlockStatePositions(isConduitState) {
+			s.tickConduitAt(loaded.world, loaded.dim, pos, players)
+		}
+	}
+}
+
+// tickConduitAt 结算单个潮涌核心的一次周期：校验浸水与框架 → 给范围内玩家
+// 刷新效果 → 满框架时攻击敌对生物。
+func (s *Server) tickConduitAt(w *world.World, dim world.Dimension, pos [3]int, players []*session) {
+	// 未浸水的导管不激活：原版要求导管处于水中，gmcs 用方块状态的
+	// waterlogged 属性表达同一条件。
+	if !registry.BlockStateWaterlogged(w.BlockAt(pos[0], pos[1], pos[2])) {
+		return
+	}
+	count := s.conduitFrameBlocks(w, pos[0], pos[1], pos[2])
+	level := conduitFrameLevel(count)
+	if level == 0 {
+		return
+	}
+	radius := conduitEffectRange(level)
+	for _, player := range players {
+		if player == nil || !player.isJoined() || player.isDead() || player.dimensionID() != dim {
+			continue
+		}
+		px, py, pz, _, _ := player.playerPosition()
+		if !conduitInRange(pos[0], pos[1], pos[2], radius, px, py, pz) {
+			continue
+		}
+		for _, packet := range player.applyConduitPower(conduitPowerDuration) {
+			player.tryWrite(packet)
+		}
+	}
+	if count < conduitFrameFullBlocks {
+		return
+	}
+	s.huntConduitMobs(dim, pos, players)
+}
+
+// huntConduitMobs 让满框架的潮涌核心攻击 conduitAttackRange 内的敌对生物。
+// 伤害走生物通用结算（受击动画/音效/无敌帧/掉落），因此需要在解锁后再广播
+// 数据包并生成掉落物。
+func (s *Server) huntConduitMobs(dim world.Dimension, pos [3]int, players []*session) {
+	var envs []mobEnvironment
+	s.entityMu.Lock()
+	for _, m := range s.mobs {
+		if m.Dead || m.Dim != dim || mobVanillaCategoryOf(m.Kind) != vanillaMobMonster {
+			continue
+		}
+		if !conduitInRange(pos[0], pos[1], pos[2], conduitAttackRange, m.X, m.Y, m.Z) {
+			continue
+		}
+		env := mobEnvironment{dim: dim, kind: m.Kind, x: m.X, z: m.Z}
+		if !s.damageMob(m, conduitAttackDamage, s.magicDamageTypeID, &env) {
+			continue
+		}
+		envs = append(envs, env)
+	}
+	s.entityMu.Unlock()
+	for _, env := range envs {
+		for _, packet := range env.packets {
+			s.broadcastToNearby(dim, packet, env.x, env.z, players)
+		}
+		if env.drop {
+			s.dropMobLoot(env.kind, dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
+		}
+	}
+}

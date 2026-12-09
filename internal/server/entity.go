@@ -1308,6 +1308,9 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	s.tickPlayerGravity(players)
 	s.tickHunger(players)
 	s.tickPlayerEnvironment(players)
+	// 潮涌核心：每 conduitTickInterval 为范围内玩家刷新潮涌能量，满框架时
+	// 攻击附近敌对生物（见 blocks.go）。
+	s.tickConduits(players)
 	// 踩踏海龟蛋（原版 TurtleEggBlock.stepOn）：玩家脚下是蛋块时按概率破坏。
 	s.tickPlayerTurtleEgg(players)
 	// 甜浆果丛：丛内水平移动的玩家受到 1 点伤害（原版

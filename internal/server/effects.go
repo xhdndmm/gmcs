@@ -138,6 +138,33 @@ func (s *session) applyEffectWithVisibility(id, duration, amplifier int32, ambie
 	return packet
 }
 
+// conduitPowerEffects 是潮涌核心下发的效果 ID：潮涌能量本身，加上 gmcs 按
+// 独立效果 ID 结算的三项收益。
+//
+// 原版只下发潮涌能量一个效果，水下呼吸/夜视/挖掘加速由客户端与实体逻辑从
+// 该效果派生；gmcs 的水下呼吸（environment.go 的氧气结算）、挖掘加速
+// （mining.go 的挖掘速度）与夜视都按各自效果 ID 生效，因此这里同时下发三者
+// 才能得到与原版一致的游戏性。已知差异：客户端会多显示三个效果图标。
+var conduitPowerEffects = [...]int32{
+	registry.MobEffectConduitPower,
+	registry.MobEffectWaterBreathing,
+	registry.MobEffectNightVision,
+	registry.MobEffectHaste,
+}
+
+// applyConduitPower 用 duration 刷新潮涌能量及其收益效果（等级均为 I 级），
+// 返回需要发送的 Update Mob Effect 包。由潮涌核心的周期结算调用（见
+// blocks.go 的 tickConduitAt）。
+func (s *session) applyConduitPower(duration int32) [][]byte {
+	packets := make([][]byte, 0, len(conduitPowerEffects))
+	for _, id := range conduitPowerEffects {
+		if packet := s.applyEffect(id, duration, 0, false); packet != nil {
+			packets = append(packets, packet)
+		}
+	}
+	return packets
+}
+
 // maxHealthLocked 返回当前最大生命值：基础 20，生命提升每级 +4。
 // 调用方持有 stateMu。
 func (s *session) maxHealthLocked() float32 {
