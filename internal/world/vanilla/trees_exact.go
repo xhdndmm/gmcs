@@ -89,65 +89,54 @@ func (r *Router) placeFancyTree(chunk *GeneratedChunk, world *featureWorld, rand
 		return
 	}
 	r.setTreeDirt(chunk, world, x, y-1, z)
-	trunkHeight := height + 2
-	top := y + int(math.Floor(float64(trunkHeight)*0.618))
-	clusterCount := int(math.Min(1, math.Floor(1.382+math.Pow(float64(trunkHeight)/13.0, 2.0))))
-	if clusterCount < 1 {
-		clusterCount = 1
-	}
-	// 原版 FancyTrunkPlacer 的首个树冠挂点是 pos.above(trunkHeight-5)，
-	// branchBase 才是树干顶端 y+floor(trunkHeight*0.618)。此前把挂点也
-	// 写成 trunk top，fancy oak 的主树冠整体上移了 2–5 格。
-	coords := make([]treeFoliageCoords, 0, 16)
-	coords = append(coords, treeFoliageCoords{
-		attachment: treeAttachment{x: x, y: y + trunkHeight - 5, z: z},
-		branchBase: top,
-	})
-	for current := trunkHeight - 5; current >= 0; current-- {
-		shape := fancyTreeShape(trunkHeight, current)
-		if shape < 0 {
-			continue
+	// FancyTrunkPlacer.placeTrunk 的随机流顺序：方向、树干高度偏移、
+	// 侧枝步数，再在第二个方向不同时采样第二组偏移。这里不再用
+	// 树叶采样反推枝干，否则每个 fancy oak 之后的树位置都会漂移。
+	direction := randomHorizontalDirection(random)
+	branchHeight := height - random.nextIntBounded(4) - 1
+	branchSteps := 3 - random.nextIntBounded(3)
+	bx, bz := x, z
+	top := -1
+	for step := 0; step < height; step++ {
+		if step >= branchHeight && branchSteps > 0 {
+			bx += direction[0]
+			bz += direction[1]
+			branchSteps--
 		}
-		for attempt := 0; attempt < clusterCount; attempt++ {
-			spread := 1.0 * shape * (float64(random.nextFloat()) + 0.328)
-			angle := float64(random.nextFloat()*2) * math.Pi
-			px := x + int(math.Floor(spread*math.Sin(angle)+0.5))
-			pz := z + int(math.Floor(spread*math.Cos(angle)+0.5))
-			py := y + current - 1
-			destination := [3]int{px, py + 5, pz}
-			if !r.fancyLimb(chunk, world, configuration, random, [3]int{px, py, pz}, destination, false) {
-				continue
-			}
-			dx := x - px
-			dz := z - pz
-			branchY := float64(py) - math.Sqrt(float64(dx*dx+dz*dz))*0.381
-			baseY := int(branchY)
-			if branchY > float64(top) {
-				baseY = top
-			}
-			if !r.fancyLimb(chunk, world, configuration, random, [3]int{x, baseY, z}, [3]int{px, py, pz}, false) {
-				continue
-			}
-			coords = append(coords, treeFoliageCoords{attachment: treeAttachment{x: px, y: py, z: pz}, branchBase: baseY})
+		if r.placeTreeLog(chunk, world, configuration, bx, y+step, bz) {
+			top = y + step + 1
 		}
 	}
-	_ = r.fancyLimb(chunk, world, configuration, random, [3]int{x, y, z}, [3]int{x, top, z}, true)
-	for _, coordinate := range coords {
-		// 原版跳过 branchBase 与挂点完全相同的坐标（初始挂点通常不同）。
-		if coordinate.branchBase == coordinate.attachment.y && x == coordinate.attachment.x && z == coordinate.attachment.z {
-			continue
+	attachments := make([]treeAttachment, 0, 2)
+	if top >= 0 {
+		attachments = append(attachments, treeAttachment{x: bx, y: top, z: bz, radiusOffset: 1})
+	}
+	bx, bz = x, z
+	secondDirection := randomHorizontalDirection(random)
+	if secondDirection != direction {
+		secondHeight := branchHeight - random.nextIntBounded(2) - 1
+		secondSteps := 1 + random.nextIntBounded(3)
+		top = -1
+		for step := secondHeight; step < height && secondSteps > 0; step++ {
+			if step >= 1 {
+				bx += secondDirection[0]
+				bz += secondDirection[1]
+				if r.placeTreeLog(chunk, world, configuration, bx, y+step, bz) {
+					top = y + step + 1
+				}
+			}
+			secondSteps--
 		}
-		if !fancyTrimBranches(trunkHeight, coordinate.branchBase-y) {
-			continue
+		if top >= 0 {
+			attachments = append(attachments, treeAttachment{x: bx, y: top, z: bz})
 		}
-		_ = r.fancyLimb(chunk, world, configuration, random, [3]int{x, coordinate.branchBase, z}, [3]int{coordinate.attachment.x, coordinate.attachment.y, coordinate.attachment.z}, true)
+	}
+	if len(attachments) == 0 {
+		return
 	}
 	leaves := make([]featurePosition, 0, 96)
-	for _, coordinate := range coords {
-		if !fancyTrimBranches(trunkHeight, coordinate.branchBase-y) {
-			continue
-		}
-		r.placeFancyFoliage(chunk, world, random, configuration, coordinate.attachment, foliageHeight, radius, &leaves)
+	for _, attachment := range attachments {
+		r.placeFancyFoliage(chunk, world, random, configuration, attachment, foliageHeight, radius, &leaves)
 	}
 	r.applyTreeDecorators(chunk, world, random, configuration, x, y, z, height, leaves)
 }
