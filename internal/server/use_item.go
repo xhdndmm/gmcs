@@ -154,6 +154,12 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 	// 切换到其它物品：取消所有使用状态。
 	player.cancelUseItem()
 
+	// 收纳袋：主手右键把副手物品按容量存入 / 副手空时取出最后存入的一件。
+	if hand == 0 && item.IsBundleName(name) {
+		s.useBundle(player, slot, stack)
+		return
+	}
+
 	if s.useMapItem(player, slot, stack) {
 		return
 	}

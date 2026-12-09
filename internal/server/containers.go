@@ -582,6 +582,42 @@ func (s *Server) restoreShulkerBoxContents(w *world.World, dim world.Dimension, 
 	}
 }
 
+// 收纳袋（minecraft:bundle）：内容保存在物品的 minecraft:bundle_contents 组件
+// （ID 48），不是潜影盒使用的 minecraft:container（ID 73）。
+//
+// 本服务器实现的右键交互（客户端界面不实现）：
+//   - 主手收纳袋 + 副手非空且不是收纳袋 → 按容量把副手物品尽量存入；
+//   - 主手收纳袋 + 副手空 → 取出最后存入的一件，优先放回背包，背包满则掉落到
+//     玩家脚下；
+//   - 副手收纳袋不响应右键（方向只定义主手收纳袋）。
+//
+// 与原版 1.21.11（反编译 BundleItem）的差异：原版右键是“按住使用、每 2 tick
+// 丢出一件、最长 200 tick”，存入只能通过容器的叠加点击；本实现按功能规格改为
+// 一次存入副手、一次取出一件，并拒绝嵌套收纳袋（原版允许嵌套，权重 1/16 +
+// 内容权重）。音效与物品冷却不实现。
+func (s *Server) useBundle(player *session, slot int, stack item.Stack) {
+	const other = item.SlotOffhand
+	source := player.inventory.Get(other)
+	if source.IsEmpty() {
+		bundle, taken, ok := stack.BundleTake()
+		if !ok {
+			return
+		}
+		player.inventory.Set(slot, bundle)
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), bundle.AppendSlot(nil)))
+		s.givePlayerItem(player, taken)
+		return
+	}
+	bundle, rest, moved, ok := stack.BundleInsert(source)
+	if !ok || moved <= 0 {
+		return
+	}
+	player.inventory.Set(slot, bundle)
+	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), bundle.AppendSlot(nil)))
+	player.inventory.Set(other, rest)
+	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(other), rest.AppendSlot(nil)))
+}
+
 // broadcastContainerAction 向附近玩家广播箱子开合动画（Block Action）。
 // 原版中参数 B 是观察者数量，这里取当前窗口观察者数。
 func (s *Server) broadcastContainerAction(container *containerState, open bool, except *session) {
@@ -1318,7 +1354,7 @@ func (s *Server) tryUseChiseledBookshelf(player *session, w *world.World, use pr
 	}
 	switch {
 	case !taken.IsEmpty():
-		s.giveBookshelfBook(player, taken)
+		s.givePlayerItem(player, taken)
 	case inserted:
 		// 放入 1 本（原版 itemStack.consumeAndReturn(1, player)）。
 		remaining := held
@@ -1333,9 +1369,10 @@ func (s *Server) tryUseChiseledBookshelf(player *session, w *world.World, use pr
 	return true
 }
 
-// giveBookshelfBook 把取出的书放入玩家背包，放不下则掉落到玩家脚下
-// （原版 ChiseledBookShelfBlock.takeBook 的 inventory.placeItemBackInInventory）。
-func (s *Server) giveBookshelfBook(player *session, stack item.Stack) {
+// givePlayerItem 把物品放入玩家背包（先并入同类未满堆叠、再放空槽位），放不下
+// 的部分掉落到玩家脚下（原版 Inventory.placeItemBackInInventory）。
+// 调用方：雕纹书架取书（ChiseledBookShelfBlock.takeBook）与收纳袋取物。
+func (s *Server) givePlayerItem(player *session, stack item.Stack) {
 	remaining, changed := player.inventory.Add(stack)
 	for _, index := range changed {
 		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(index), player.inventory.Get(index).AppendSlot(nil)))

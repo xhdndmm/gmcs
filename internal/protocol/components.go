@@ -25,6 +25,9 @@ const (
 	componentBannerPatterns       = 70
 	componentBaseColor            = 71
 	componentContainer            = 73
+	// componentBundleContents 是收纳袋内容组件（BundleContents）。
+	// 注意：收纳袋不使用 minecraft:container（73），两者负载结构相同但语义不同。
+	componentBundleContents = 48
 	// componentInstrument 是山羊角的 instrument 组件（Holder<Instrument>）。
 	componentInstrument = 59
 	// componentLodestoneTracker 是指南针目标组件（可选 GlobalPos + tracked），
@@ -177,6 +180,24 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 		}
 		if count < 0 || count > 256 {
 			return offset, fmt.Errorf("invalid container item count %d", count)
+		}
+		for i := int32(0); i < count; i++ {
+			offset, err = skipItemStackPayload(packet, offset)
+			if err != nil {
+				return offset, err
+			}
+		}
+		return offset, nil
+	case componentBundleContents:
+		// 收纳袋内容（BundleContents 的 list codec）：VarInt 条目数 + 该数量个
+		// 嵌套 ItemStack，与 container 组件的嵌套结构相同。条目上限 64 来自原版
+		// 权重上限（最轻的单件权重为 1/64）。
+		count, offset, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		if count < 0 || count > 64 {
+			return offset, fmt.Errorf("invalid bundle item count %d", count)
 		}
 		for i := int32(0); i < count; i++ {
 			offset, err = skipItemStackPayload(packet, offset)

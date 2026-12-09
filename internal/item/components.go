@@ -6,6 +6,9 @@ package item
 
 import (
 	"fmt"
+	"math"
+	"slices"
+	"strings"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -15,8 +18,8 @@ import (
 //
 // 这些组件不设专用 Stack 字段，而是以原始网络负载保存在 Stack.Components 中；
 // 本文件按 1.21.11 的 StreamCodec 定义解析/重建需要修改的字段（旗帜图案、
-// 成书内容、地图、染色、烟花、可疑炖菜、容器内容）。解析失败一律返回 ok=false，
-// 调用方不得把损坏组件当成空组件覆盖。
+// 成书内容、地图、染色、烟花、可疑炖菜、容器内容、收纳袋内容）。解析失败一律
+// 返回 ok=false，调用方不得把损坏组件当成空组件覆盖。
 
 // 数据组件类型 ID（reports/registries.json，1.21.11）。
 const (
@@ -29,11 +32,14 @@ const (
 	ComponentFireworks            = 67
 	ComponentBannerPatterns       = 70
 	ComponentBaseColor            = 71
-	// ComponentContainer 是容器类物品（潜影盒/收纳袋）的嵌套物品列表。
+	// ComponentContainer 是容器类物品（潜影盒）的嵌套物品列表。
 	ComponentContainer = 73
 	// ComponentLodestoneTracker 是指南针的目标（minecraft:lodestone_tracker：
 	// 可选 GlobalPos + tracked），回溯指南针靠它指向死亡点。
 	ComponentLodestoneTracker = 65
+	// ComponentBundleContents 是收纳袋的嵌套物品列表（原版 BundleContents）。
+	// 收纳袋不使用 ComponentContainer：两者负载结构相同，但是不同的组件。
+	ComponentBundleContents = 48
 )
 
 // BannerLayer 是一层旗帜图案（图案注册名 + 染料颜色 ID 0–15）。
@@ -605,11 +611,15 @@ func readFilterableString(data []byte, offset int) (string, int, error) {
 // maxContainerSlots 是 container 组件的槽位上限（原版 ItemContainerContents.MAX_SIZE）。
 const maxContainerSlots = 256
 
+// maxBundleEntries 是收纳袋内容的条目上限：原版权重上限为 1，最轻的单件
+// （可堆叠 64 的物品）权重为 1/64，因此最多 64 条。
+const maxBundleEntries = 64
+
 // maxContainerDepth 限制嵌套 container（潜影盒里放潜影盒）的解析深度，
 // 避免恶意负载造成无界递归。
 const maxContainerDepth = 8
 
-// ContainerContents 解析 container 组件（潜影盒/收纳袋的嵌套物品列表）。
+// ContainerContents 解析 container 组件（潜影盒的嵌套物品列表）。
 // 列表位置即容器槽位（空槽为 count=0 的空堆栈）；组件缺失时返回 nil 与
 // ok=true，负载损坏或超出上限时 ok=false（调用方不得当成空容器覆盖）。
 func (s Stack) ContainerContents() ([]Stack, bool) {
@@ -959,4 +969,270 @@ func skipFilterableComponent(data []byte, offset int) (int, error) {
 		return protocol.SkipNBT(data, offset)
 	}
 	return offset, nil
+}
+
+// 收纳袋（minecraft:bundle_contents，组件 ID 48）。
+//
+// 与原版 1.21.11（反编译 BundleContents/BundleItem）的对应关系：
+//   - 网络负载 = VarInt 条目数 + 该数量个嵌套 ItemStack，与 minecraft:container
+//     共用嵌套结构；重量与“选中条目”不参与网络传输；
+//   - 内容列表首项是最后存入的条目（原版 Mutable.add 把新条目插到列表首项）；
+//   - 容量按“权重和 ≤ 1”计，单件权重 = 1 / max_stack_size：64 个可堆叠 64 的
+//     物品刚好装满，不可堆叠物品只能放 1 件；
+//   - 与原版差异：原版允许收纳袋嵌套收纳袋（权重 = 1/16 + 内容权重），本实现
+//     按功能规格拒绝嵌套。
+//
+// 音效、物品冷却、选中条目（ServerboundSelectBundleItemPacket）与客户端界面
+// 不在本实现的范围内。
+
+// IsBundleName 报告物品注册名是否为收纳袋（minecraft:bundle 与 16 种染色变体）。
+func IsBundleName(name string) bool {
+	return name == "minecraft:bundle" || strings.HasSuffix(name, "_bundle")
+}
+
+// IsBundle 报告堆栈是否为收纳袋物品（空堆栈返回 false）。
+func (s Stack) IsBundle() bool {
+	if s.IsEmpty() {
+		return false
+	}
+	name, ok := registry.ItemName(s.ItemID)
+	return ok && IsBundleName(name)
+}
+
+// BundleContents 解析收纳袋内容组件；组件缺失时返回 nil 与 ok=true，
+// 负载损坏或超出条目上限时 ok=false（调用方不得当成空收纳袋覆盖）。
+func (s Stack) BundleContents() ([]Stack, bool) {
+	payload, present := s.Component(ComponentBundleContents)
+	if !present {
+		return nil, true
+	}
+	return readBundleContents(payload, 0)
+}
+
+// WithBundleContents 返回带收纳袋内容组件的副本：条目按参数顺序写出
+// （首项即“最后存入”的条目）；没有非空条目时移除组件（空收纳袋不写组件）。
+// 嵌套物品用 Stack.AppendSlot 的原版字段顺序写出（见 readBundleItemStack）。
+func (s Stack) WithBundleContents(items []Stack) Stack {
+	filled := false
+	for _, stack := range items {
+		if !stack.IsEmpty() {
+			filled = true
+			break
+		}
+	}
+	if !filled {
+		return s.WithoutComponent(ComponentBundleContents)
+	}
+	dst := protocol.AppendVarInt(nil, int32(len(items)))
+	for _, stack := range items {
+		dst = stack.normalizeTypedComponents().AppendSlot(dst)
+	}
+	return s.WithComponent(ComponentBundleContents, dst)
+}
+
+// readBundleContents 解析 bundle_contents 负载：VarInt 条目数 + 该数量个嵌套
+// ItemStack（空条目为 count=0）。
+func readBundleContents(payload []byte, depth int) ([]Stack, bool) {
+	if depth >= maxContainerDepth {
+		return nil, false
+	}
+	count, offset, err := readVarInt(payload, 0)
+	if err != nil || count < 0 || count > maxBundleEntries {
+		return nil, false
+	}
+	items := make([]Stack, count)
+	for i := range items {
+		stack, next, ok := readBundleItemStack(payload, offset, depth)
+		if !ok {
+			return nil, false
+		}
+		items[i] = stack
+		offset = next
+	}
+	if offset != len(payload) {
+		return nil, false
+	}
+	return items, true
+}
+
+// readBundleItemStack 解析一个嵌套 ItemStack，字段顺序与原版
+// ItemStack.STREAM_CODEC 一致：count、itemId、DataComponentPatch（added
+// 数量、removed 数量、added 组件数据、removed 组件 ID）。
+//
+// 不能复用 readNestedStack：minecraft:container 的嵌套编码在本仓库沿用
+// “added 数量、added 数据、removed 数量”的顺序（见 WithContainerContents），
+// 与客户端使用的组件补丁顺序不同；bundle_contents 必须与客户端一致。
+func readBundleItemStack(payload []byte, offset, depth int) (Stack, int, bool) {
+	count, offset, err := readVarInt(payload, offset)
+	if err != nil {
+		return Stack{}, offset, false
+	}
+	if count <= 0 {
+		return Stack{}, offset, true // 空条目
+	}
+	itemID, offset, err := readVarInt(payload, offset)
+	if err != nil {
+		return Stack{}, offset, false
+	}
+	added, offset, err := readVarInt(payload, offset)
+	if err != nil || added < 0 || added > maxContainerSlots {
+		return Stack{}, offset, false
+	}
+	removed, offset, err := readVarInt(payload, offset)
+	if err != nil || removed < 0 || removed > maxContainerSlots {
+		return Stack{}, offset, false
+	}
+	// 本服务器从不写出移除列表；出现时拒绝而不是忽略（否则组件语义会悄悄改变）。
+	if removed != 0 {
+		return Stack{}, offset, false
+	}
+	stack := Stack{ItemID: itemID, Count: count}
+	for i := int32(0); i < added; i++ {
+		id, next, err := readVarInt(payload, offset)
+		if err != nil {
+			return Stack{}, offset, false
+		}
+		offset = next
+		start := offset
+		end, err := protocol.DecodeComponentPayload(payload, offset, id)
+		if err != nil || end <= start || end > len(payload) {
+			return Stack{}, offset, false
+		}
+		offset = end
+		if id == ComponentBundleContents {
+			// 本服务器拒绝嵌套收纳袋，但客户端负载仍可能携带：递归校验限制深度。
+			if _, ok := readBundleContents(payload[start:end], depth+1); !ok {
+				return Stack{}, offset, false
+			}
+		}
+		if converted, ok := stack.withTypedComponent(id, payload[start:end]); ok {
+			stack = converted
+			continue
+		}
+		stack = stack.WithComponent(id, payload[start:end])
+	}
+	return stack, offset, true
+}
+
+// bundleWeight 是收纳袋内容的累计权重（原版 BundleContents 的 Fraction）。
+type bundleWeight struct {
+	num int64 // 分子（>= 0）
+	den int64 // 分母（> 0）
+}
+
+// newBundleWeight 返回约分后的权重分数；非法分母按“满”（1/1）处理。
+func newBundleWeight(num, den int64) bundleWeight {
+	if den <= 0 || num < 0 {
+		return bundleWeight{num: 1, den: 1}
+	}
+	g := gcd64(num, den)
+	return bundleWeight{num: num / g, den: den / g}
+}
+
+// gcd64 返回 a、b 的最大公因数（a、b >= 0）。
+func gcd64(a, b int64) int64 {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
+}
+
+// add 返回两个权重之和（约分后）。
+func (w bundleWeight) add(other bundleWeight) bundleWeight {
+	return newBundleWeight(w.num*other.den+other.num*w.den, w.den*other.den)
+}
+
+// roomFor 返回在剩余空间里还能放入多少件权重为 unit 的物品：
+// floor((1 - w) / unit)。已满、越界或单位权重非法时返回 0。
+//
+// 单件权重为 1/max_stack_size（max_stack_size 取值 1/16/64），因此分子分母
+// 始终很小，int64 足够精确表示（不会溢出）。
+func (w bundleWeight) roomFor(unit bundleWeight) int32 {
+	if unit.num <= 0 || unit.den <= 0 || w.num >= w.den {
+		return 0
+	}
+	room := (w.den - w.num) * unit.den / (w.den * unit.num)
+	if room <= 0 {
+		return 0
+	}
+	if room > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int32(room)
+}
+
+// bundleItemWeight 返回单件物品在收纳袋中的权重（= 1 / max_stack_size）。
+func bundleItemWeight(stack Stack) bundleWeight {
+	return newBundleWeight(1, int64(stack.MaxStack()))
+}
+
+// bundleContentsWeight 返回内容列表的累计权重。
+func bundleContentsWeight(items []Stack) bundleWeight {
+	weight := bundleWeight{den: 1}
+	for _, stack := range items {
+		if stack.IsEmpty() {
+			continue
+		}
+		weight = weight.add(newBundleWeight(int64(stack.Count), int64(stack.MaxStack())))
+	}
+	return weight
+}
+
+// BundleInsert 把 source 中尽量多的物品存入收纳袋：与同类条目合并后放到内容
+// 列表首项（原版 Mutable.add 的语义），返回更新后的收纳袋、剩余的 source 与
+// 存入数量。
+//
+// source 为空、是收纳袋（拒绝嵌套）或收纳袋内容负载损坏时 ok=false 且不做修改。
+// 容量已满时返回 moved=0 与 ok=true（调用方据此区分“放不下”与“无法存放”）。
+func (s Stack) BundleInsert(source Stack) (bundle, rest Stack, moved int32, ok bool) {
+	if source.IsEmpty() || source.IsBundle() {
+		return s, source, 0, false
+	}
+	items, valid := s.BundleContents()
+	if !valid {
+		return s, source, 0, false
+	}
+	count := min(bundleContentsWeight(items).roomFor(bundleItemWeight(source)), source.Count)
+	if count <= 0 {
+		return s, source, 0, true
+	}
+	rest = source
+	rest.Count -= count
+	if rest.Count <= 0 {
+		rest = Empty()
+	}
+	stored := source
+	stored.Count = count
+	for i, existing := range items {
+		if !existing.SameKind(stored) {
+			continue
+		}
+		stored.Count += existing.Count
+		items = slices.Delete(items, i, i+1)
+		break
+	}
+	items = append([]Stack{stored}, items...)
+	return s.WithBundleContents(items), rest, count, true
+}
+
+// BundleTake 取出收纳袋中“最后存入”的一件物品（内容列表首项的一件）。
+// 收纳袋为空或内容负载损坏时 ok=false 且不做修改。
+func (s Stack) BundleTake() (bundle, taken Stack, ok bool) {
+	items, valid := s.BundleContents()
+	if !valid || len(items) == 0 {
+		return s, Empty(), false
+	}
+	last := items[0]
+	if last.IsEmpty() {
+		return s, Empty(), false
+	}
+	taken = last
+	taken.Count = 1
+	if last.Count > 1 {
+		last.Count--
+		items[0] = last
+	} else {
+		items = items[1:]
+	}
+	return s.WithBundleContents(items), taken, true
 }
