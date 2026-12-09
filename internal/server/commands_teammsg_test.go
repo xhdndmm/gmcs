@@ -12,7 +12,7 @@ import (
 func TestTeamMsgOnlyTeamMembers(t *testing.T) {
 	instance := &Server{teams: make(map[string]*scoreboardTeam), players: make(map[[16]byte]*session)}
 	team := newScoreboardTeam("red")
-	team.prefix = "[R] "
+	team.display = "Red"
 	team.members["Alice"] = struct{}{}
 	team.members["Bob"] = struct{}{}
 	instance.teams["red"] = team
@@ -28,7 +28,7 @@ func TestTeamMsgOnlyTeamMembers(t *testing.T) {
 	instance.players[[16]byte{3}] = guest
 	instance.handleTeamMsgCommand(alice, "hello")
 	for _, buffer := range []*bytes.Buffer{&aliceBuf, &bobBuf} {
-		if !bytes.Contains(buffer.Bytes(), []byte("[R] Alice: hello")) {
+		if !bytes.Contains(buffer.Bytes(), []byte("Red Alice: hello")) {
 			t.Fatalf("team message missing: %q", buffer.Bytes())
 		}
 	}

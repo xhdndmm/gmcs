@@ -89,6 +89,8 @@ var commands = []commandSpec{
 	{Name: "tick", ArgName: "action", Level: 3, Node: "gmcs.command.tick"},
 	{Name: "random", ArgName: "value|roll", Level: 2, Node: "gmcs.command.random"},
 	{Name: "forceload", ArgName: "action", Level: 2, Node: "gmcs.command.forceload"},
+	{Name: "ban-ip", ArgName: "ip [reason]", Level: 3, Node: "gmcs.command.ban"},
+	{Name: "pardon-ip", ArgName: "ip", Level: 3, Node: "gmcs.command.ban"},
 	{Name: "dimension", ArgName: "name", Level: 3, Node: "gmcs.command.dimension"},
 	{Name: "execute", ArgName: "command", Level: 2, Node: "gmcs.command.execute"},
 	{Name: "data", ArgName: "action", Level: 2, Node: "gmcs.command.data"},
@@ -405,6 +407,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleRandomCommand(player, argument)
 	case "forceload":
 		s.handleForceloadCommand(player, source, argument)
+	case "ban-ip", "pardon-ip":
+		s.handleBanIPCommand(player, name, argument)
 	case "dimension":
 		s.handleDimensionCommand(player, argument)
 	case "execute":
@@ -1311,6 +1315,8 @@ var commandDescriptions = map[string]string{
 	"tick":        "/tick freeze|unfreeze|step|rate|query — 控制服务器 Tick",
 	"random":      "/random value <最小值> <最大值> | roll <最大值> — 生成随机数",
 	"forceload":   "/forceload add|remove|query — 强制加载区块",
+	"ban-ip":      "/ban-ip <IP|玩家> [原因] — 封禁 IP",
+	"pardon-ip":   "/pardon-ip <IP> — 解除 IP 封禁",
 	"dimension":   "/dimension <overworld|the_nether|the_end> — 切换维度",
 	"execute":     "/execute as|at|positioned|rotated ... run <命令> — 改变命令来源后执行",
 	"data":        "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",

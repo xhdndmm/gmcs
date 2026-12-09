@@ -498,6 +498,16 @@ func (s *session) runLogin() bool {
 			return false
 		}
 	}
+	if s.server.isIPBanned(remoteIP(s.conn)) {
+		reason := s.server.ipBanReason(remoteIP(s.conn))
+		message := "Your IP is banned from this server!"
+		if reason != "" {
+			message += " Reason: " + reason
+		}
+		slog.Info("player rejected by IP ban", "name", s.name, "remote", s.conn.RemoteAddr(), "reason", reason)
+		_ = s.writeRawPacket(protocol.EncodeLoginDisconnect(message))
+		return false
+	}
 	if s.server.isBanned(s.name) {
 		reason := s.server.banReason(s.name)
 		message := "You are banned from this server!"

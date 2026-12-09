@@ -6,6 +6,7 @@ package server
 
 import (
 	"testing"
+	"time"
 
 	"gmcs/internal/world"
 )
@@ -54,5 +55,22 @@ func TestForceloadCommandAndPersistence(t *testing.T) {
 	defer third.closeWorlds()
 	if third.forceLoadedChunk(world.DimensionOverworld, world.ChunkPos{}) {
 		t.Fatal("forceload 移除后持久化仍保留")
+	}
+}
+
+// TestForceloadSurvivesIdleDimensionRelease 验证无玩家维度的空闲释放
+// 不会卸载 forceload 区块。
+func TestForceloadSurvivesIdleDimensionRelease(t *testing.T) {
+	instance, player, _ := newBossBarCommandTest(t)
+	instance.handleCommand(player, "/forceload add 0 0 0")
+	if !instance.testWorld().ChunkLoaded(0, 0) {
+		t.Fatal("前置：区块未加载")
+	}
+	instance.dimensionIdleGrace = time.Millisecond
+	instance.releaseIdleDimensions(nil)
+	time.Sleep(2 * time.Millisecond)
+	instance.releaseIdleDimensions(nil)
+	if !instance.testWorld().ChunkLoaded(0, 0) {
+		t.Fatal("空闲维度释放卸载了 forceload 区块")
 	}
 }

@@ -606,9 +606,10 @@ func (s *Server) unloadFarChunks() error {
 	// 有玩家在线：取消尚未完成的空闲释放进度。
 	s.resetIdleRelease()
 	var firstErr error
+	forcedByDimension := s.forceLoadSnapshot()
 	for dim, dimCenters := range centers {
 		gameWorld := s.worldFor(dim)
-		forced := s.forceLoadSnapshot()[dim]
+		forced := forcedByDimension[dim]
 		unloaded, err := gameWorld.UnloadFarExcept(dimCenters, s.config.ViewDistance+chunkUnloadMargin, s.chunkUnloadGrace, func(pos world.ChunkPos) bool {
 			_, ok := forced[pos]
 			return ok
@@ -821,7 +822,11 @@ func (s *Server) releaseIdleDimensions(active map[world.Dimension][]world.ChunkP
 	s.dimIdleMu.Unlock()
 
 	for _, target := range releases {
-		unloaded, err := target.gameWorld.UnloadAll()
+		forced := s.forceLoadSnapshot()[target.dim]
+		unloaded, err := target.gameWorld.UnloadAllExcept(func(pos world.ChunkPos) bool {
+			_, ok := forced[pos]
+			return ok
+		})
 		if err != nil {
 			slog.Error("空闲维度区块释放失败", "dimension", target.dim, "error", err)
 			continue
@@ -877,8 +882,9 @@ func (s *Server) unloadAllChunks() error {
 	}
 	for attempt := 0; attempt < 100; attempt++ {
 		remaining := 0
+		forcedByDimension := s.forceLoadSnapshot()
 		for dim, gameWorld := range worlds {
-			forced := s.forceLoadSnapshot()[dim]
+			forced := forcedByDimension[dim]
 			forcedLoaded := 0
 			for pos := range forced {
 				if gameWorld.ChunkLoaded(pos.X, pos.Z) {

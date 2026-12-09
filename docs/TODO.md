@@ -285,6 +285,9 @@
   与原版 level.dat 的自定义条不互通。
 - `/effect give` 增加可选 `隐藏粒子` 参数与 `infinite` 时长（-1），
   设置 visible flag（图标仍显示）；`TestEffectCommand` 覆盖无限时长与隐藏粒子。
+- 新增 `/ban-ip <IP|玩家> [原因]` 与 `/pardon-ip <IP>`：`banned-ips.json`
+  持久化，登录阶段优先拒绝；支持在线玩家名解析远端 IP。
+  `TestBanIPCommandAndPersistence`/`TestBanIPLoginRejected`。
 - 新增 `/forceload add|remove|query`：世界目录 `forceload.json` 持久化，
   最多 256 区块；卸载循环用 keep 谓词保留，Serve 每秒确保加载。
   `TestForceloadCommandAndPersistence`。

@@ -27,7 +27,6 @@ func (s *Server) handleTickCommand(player *session, argument string) {
 			return
 		}
 		s.tickFrozen.Store(true)
-		s.tickSteps.Store(0)
 		player.tryWrite(protocol.EncodeSystemChat("服务器 Tick 已冻结"))
 	case "unfreeze":
 		if len(fields) != 1 {

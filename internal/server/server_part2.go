@@ -189,6 +189,9 @@ func (s *Server) secureProfileEnforced() bool {
 
 // remoteIP 提取连接的远端 IP（用于预认证连接配额）。
 func remoteIP(conn net.Conn) string {
+	if conn == nil {
+		return ""
+	}
 	if host, _, err := net.SplitHostPort(conn.RemoteAddr().String()); err == nil {
 		return host
 	}

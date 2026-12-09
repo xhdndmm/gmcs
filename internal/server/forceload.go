@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"gmcs/internal/protocol"
@@ -21,8 +20,6 @@ import (
 )
 
 const forceloadFileName = "forceload.json"
-
-var forceloadSaveMu sync.Mutex
 
 type diskForceloadChunk struct {
 	Dimension string `json:"dimension"`
@@ -71,8 +68,8 @@ func (s *Server) loadForceload() error {
 }
 
 func (s *Server) saveForceload() error {
-	forceloadSaveMu.Lock()
-	defer forceloadSaveMu.Unlock()
+	s.forceLoadSaveMu.Lock()
+	defer s.forceLoadSaveMu.Unlock()
 	s.forceLoadMu.Lock()
 	entries := make([]diskForceloadChunk, 0)
 	for dim, chunks := range s.forceLoaded {
@@ -238,6 +235,10 @@ func (s *Server) handleForceloadCommand(player *session, source commandSource, a
 		}
 		if action == "add" {
 			w := s.worldFor(source.dim)
+			if w == nil {
+				player.tryWrite(protocol.EncodeSystemChat("目标维度不可用"))
+				return
+			}
 			for cx := cx1; cx <= cx2; cx++ {
 				for cz := cz1; cz <= cz2; cz++ {
 					if _, err := w.Chunk(cx, cz); err != nil {
@@ -249,6 +250,10 @@ func (s *Server) handleForceloadCommand(player *session, source commandSource, a
 		}
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("forceload %s 完成：%d 个区块", action, (cx2-cx1+1)*(cz2-cz1+1))))
 	case "query":
+		if len(fields) != 1 && len(fields) != 4 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/forceload query [<x> <y> <z>]"))
+			return
+		}
 		if len(fields) == 4 {
 			x, _, z, err := commandBlockPositionFrom(source, fields[1], fields[2], fields[3])
 			if err != nil {

@@ -154,11 +154,15 @@ func commandArguments(name string) []protocol.CommandArg {
 		return []protocol.CommandArg{entity(false, true, str("item", true, intArg("count", 0, 1000000, true)))}
 	case "kill":
 		return []protocol.CommandArg{entityAny(false, true)}
+	case "ban-ip":
+		return []protocol.CommandArg{str("ip", false, str("reason", true))}
+	case "pardon-ip":
+		return []protocol.CommandArg{str("ip", true)}
 	case "forceload":
 		return []protocol.CommandArg{
 			lit("add", false, arg("from", protocol.BlockPosParser, false, arg("to", protocol.BlockPosParser, true))),
 			lit("remove", false, arg("from", protocol.BlockPosParser, true)),
-			lit("query", true),
+			lit("query", true, arg("pos", protocol.BlockPosParser, true)),
 		}
 	case "random":
 		return []protocol.CommandArg{
@@ -168,7 +172,7 @@ func commandArguments(name string) []protocol.CommandArg {
 	case "tick":
 		return []protocol.CommandArg{
 			lit("freeze", true), lit("unfreeze", true),
-			lit("step", false, intArg("steps", 1, 1000000, true)),
+			lit("step", true, intArg("steps", 1, 1000000, true)),
 			lit("rate", false, intArg("rate", 1, 10000, true)),
 			lit("query", true),
 		}

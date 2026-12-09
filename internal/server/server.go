@@ -93,15 +93,18 @@ type Server struct {
 	whitelistEnabled   bool
 	whitelistPlayers   map[string]struct{}
 	// banMu 保护 banned-players.json 的内存名单。
-	banMu         sync.Mutex
-	banSaveMu     sync.Mutex
-	banCommandMu  sync.Mutex
-	bannedPlayers map[string]string
-	opsMu         sync.Mutex
-	opsSaveMu     sync.Mutex
-	opsCommandMu  sync.Mutex
-	forceLoadMu   sync.Mutex
-	forceLoaded   map[world.Dimension]map[world.ChunkPos]struct{}
+	banMu           sync.Mutex
+	banSaveMu       sync.Mutex
+	banCommandMu    sync.Mutex
+	bannedPlayers   map[string]string
+	opsMu           sync.Mutex
+	opsSaveMu       sync.Mutex
+	opsCommandMu    sync.Mutex
+	forceLoadMu     sync.Mutex
+	forceLoadSaveMu sync.Mutex
+	forceLoaded     map[world.Dimension]map[world.ChunkPos]struct{}
+	banIPMu         sync.Mutex
+	bannedIPs       map[string]string
 	// customBossMu 保护 /bossbar 创建的自定义 Boss 条；自定义条使用负数
 	// 协议 id，避免与实体（Wither/末影龙）的正数 id 冲突。
 	customBossMu   sync.Mutex
@@ -831,6 +834,9 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	}
 	if err := server.loadForceload(); err != nil {
 		return nil, fmt.Errorf("加载 forceload 失败：%w", err)
+	}
+	if err := server.loadBanIPs(); err != nil {
+		return nil, fmt.Errorf("加载 IP 封禁名单失败：%w", err)
 	}
 	if err := server.loadMaps(); err != nil {
 		slog.Error("加载地图数据失败", "error", err)

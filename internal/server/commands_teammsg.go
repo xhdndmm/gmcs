@@ -30,9 +30,12 @@ func (s *Server) handleTeamMsgCommand(player *session, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat("你不在任何队伍中"))
 		return
 	}
-	prefix := team.prefix
+	display := team.display
+	if display == "" {
+		display = team.name
+	}
 	s.scoreboardMu.Unlock()
-	line := prefix + player.name + ": " + message
+	line := display + " " + player.name + ": " + message
 	packet := protocol.EncodeSystemChat(line)
 	for _, target := range s.playerSnapshot() {
 		if target == nil || !target.isJoined() {
