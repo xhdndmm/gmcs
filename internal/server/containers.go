@@ -832,6 +832,17 @@ func playerInvForMenuSlot(index int) (int, bool) {
 	return 0, false
 }
 
+// loomResultSlotClick 报告这次点击是否为织布机窗口的结果槽点击。
+// 织布机结果槽下标与锻造台相同（3），因此只看下标无法区分两者：
+// 必须同时判定窗口类型，否则点击会被锻造台分支先匹配。
+func loomResultSlotClick(backing slotBacking, click protocol.ContainerClick) bool {
+	if click.Slot != loomResultSlot {
+		return false
+	}
+	_, ok := backing.(loomSlotBacking)
+	return ok
+}
+
 // handleContainerClick 处理窗口点击（Container Click 包）。
 // 由会话读循环调用。
 func (s *Server) handleContainerClick(player *session, click protocol.ContainerClick) {
@@ -985,15 +996,14 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 			break
 		}
 		cursor = s.applyContainerClick(player, backing, working, cursor, click)
+	// 织布机结果槽与锻造台结果槽下标相同（3）：该分支必须同时判定窗口类型
+	// 并排在锻造台分支之前，否则锻造台分支会先匹配，把织布机的结果槽点击落到
+	// 通用路径（结果槽不可放入，点击被整体丢弃）。
+	case loomResultSlotClick(backing, click):
+		cursor = s.loomResultClick(player, backing.(loomSlotBacking), working, cursor, click)
 	case click.Slot == smithingResultSlot:
 		if smithing, ok := backing.(smithingSlotBacking); ok {
 			cursor = s.smithingResultClick(player, smithing, working, cursor, click)
-			break
-		}
-		cursor = s.applyContainerClick(player, backing, working, cursor, click)
-	case click.Slot == loomResultSlot:
-		if loom, ok := backing.(loomSlotBacking); ok {
-			cursor = s.loomResultClick(player, loom, working, cursor, click)
 			break
 		}
 		cursor = s.applyContainerClick(player, backing, working, cursor, click)
