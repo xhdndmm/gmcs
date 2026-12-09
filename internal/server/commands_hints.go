@@ -190,6 +190,8 @@ func commandArguments(name string) []protocol.CommandArg {
 		return []protocol.CommandArg{str("player", true)}
 	case "banlist":
 		return []protocol.CommandArg{}
+	case "stop":
+		return []protocol.CommandArg{}
 	case "whitelist":
 		return []protocol.CommandArg{
 			lit("on", true), lit("off", true),

@@ -114,6 +114,9 @@ type Server struct {
 	playersSnap atomic.Pointer[[]*session]
 	wg          sync.WaitGroup
 	closing     bool
+	// stopOnce/stopCh 允许 /stop 请求 Serve 优雅关闭。
+	stopOnce sync.Once
+	stopCh   chan struct{}
 
 	entityIDs         atomic.Int32
 	keepAliveInterval time.Duration
@@ -703,6 +706,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		conns:                  make(map[net.Conn]struct{}),
 		preAuth:                make(map[string]int),
 		players:                make(map[[16]byte]*session),
+		stopCh:                 make(chan struct{}),
 		keepAliveInterval:      defaultKeepAliveInterval,
 		mobs:                   make(map[int32]*mob),
 		frames:                 make(map[int32]*frameEntity),
@@ -823,6 +827,15 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 }
 
 // auditLog 写一条审计日志（event 为事件类型：chat/command/join/leave/kick 等）。
+// requestStop 请求当前 Serve 优雅关闭；可重复调用。
+func (s *Server) requestStop() {
+	s.stopOnce.Do(func() {
+		if s.stopCh != nil {
+			close(s.stopCh)
+		}
+	})
+}
+
 func (s *Server) auditLog(event string, attrs ...any) {
 	if s.audit == nil {
 		return
@@ -872,6 +885,16 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 		})
 	}
 	stopShutdown := context.AfterFunc(ctx, shutdown)
+	serveDone := make(chan struct{})
+	defer close(serveDone)
+	go func() {
+		select {
+		case <-s.stopCh:
+			shutdown()
+		case <-ctx.Done():
+		case <-serveDone:
+		}
+	}()
 
 	// 自动保存循环：ctx 取消（服务器关闭）时退出；最终的保存由 Serve 结尾执行。
 	if interval := s.config.AutosaveSeconds; interval > 0 {

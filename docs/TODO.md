@@ -285,6 +285,8 @@
   与原版 level.dat 的自定义条不互通。
 - `/effect give` 增加可选 `隐藏粒子` 参数与 `infinite` 时长（-1），
   设置 visible flag（图标仍显示）；`TestEffectCommand` 覆盖无限时长与隐藏粒子。
+- 新增 `/stop`：通过服务器级 stop channel 触发 `Serve` 优雅关闭，
+  由原有 shutdown 路径关闭连接并保存世界；`TestStopCommandSignalsServe`。
 - 新增 `/op <玩家> [等级]`、`/deop <玩家>`，名单保存到世界目录 `ops.json`；
   存在时优先于 `gmcs.json` 的 `ops`，避免 `/deop` 后重启恢复权限。测试
   `TestOpCommandAndPersistence`。
