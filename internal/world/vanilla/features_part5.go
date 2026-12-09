@@ -503,13 +503,9 @@ func (r *Router) placeBlobFoliage(chunk *GeneratedChunk, world *featureWorld, ra
 			rowRadius = 0
 		}
 		r.placeTreeLeavesRow(chunk, world, random, configuration, attachment, x, baseY-layer, z, rowRadius, leaves, func(dx, dz int) bool {
-			// 半径 1 的顶层：官方隔离单树表现为四个角都可能被随机跳过
-			// （顶层常见十字），这里对四角分别消费随机数；半径 2 层仍按
-			// BlobFoliagePlacer.shouldSkipLocation 的正方向角点规则。
-			// 该分支来自单树/计数级对拍：radius=1 四角规则把森林 4×4
-			// 原木+树叶残差从 8,216 降到 7,315，叶落从 1,529 降到 1,494。
-			// radius=1 的历史实验说明已废弃；当前行为严格对应
-			// BlobFoliagePlacer.shouldSkipLocation，顶层也按 Java 顺序消费随机数。
+			// 1.21.11 BlobFoliagePlacer.shouldSkipLocation 只检查正方向
+			// 角点；顶层 dy==0 时固定跳过，其余层先消费一次 nextInt(2)。
+			// 负方向及混合方向角点不调用随机数。
 			return dx == rowRadius && dz == rowRadius && (random.nextIntBounded(2) == 0 || dy == 0)
 		})
 	}
