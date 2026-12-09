@@ -285,6 +285,8 @@
   与原版 level.dat 的自定义条不互通。
 - `/effect give` 增加可选 `隐藏粒子` 参数与 `infinite` 时长（-1），
   设置 visible flag（图标仍显示）；`TestEffectCommand` 覆盖无限时长与隐藏粒子。
+- 新增 `/ride <目标> mount <载具>|dismount`：玩家强制骑乘可骑乘生物或载具，
+  不要求鞍/交互距离；目标/载具已有乘客时拒绝。`TestRideCommandMountDismount`。
 - `/execute if|unless loaded <x y z>`、`biome <x y z> <群系>` 与
   `blocks <起点> <终点> <目标起点> [all|masked]` 已接入；
   `TestExecuteIfUnlessConditions` 覆盖加载/未加载区块、群系与区域比较。

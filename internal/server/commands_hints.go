@@ -154,6 +154,10 @@ func commandArguments(name string) []protocol.CommandArg {
 		return []protocol.CommandArg{entity(false, true, str("item", true, intArg("count", 0, 1000000, true)))}
 	case "kill":
 		return []protocol.CommandArg{entityAny(false, true)}
+	case "ride":
+		return []protocol.CommandArg{entity(false, false,
+			lit("mount", false, entityAny(true, true)),
+			lit("dismount", true))}
 	case "damage":
 		return []protocol.CommandArg{entityAny(false, false,
 			str("amount", true, str("damageType", true,

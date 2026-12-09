@@ -83,6 +83,7 @@ var commands = []commandSpec{
 	{Name: "kick", ArgName: "player", Level: 3, Node: "gmcs.command.kick"},
 	{Name: "kill", ArgName: "target", Level: 3, Node: "gmcs.command.kill"},
 	{Name: "damage", ArgName: "target amount [type] [at|by]", Level: 2, Node: "gmcs.command.damage"},
+	{Name: "ride", ArgName: "target mount|dismount", Level: 2, Node: "gmcs.command.ride"},
 	{Name: "dimension", ArgName: "name", Level: 3, Node: "gmcs.command.dimension"},
 	{Name: "execute", ArgName: "command", Level: 2, Node: "gmcs.command.execute"},
 	{Name: "data", ArgName: "action", Level: 2, Node: "gmcs.command.data"},
@@ -389,6 +390,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleKillCommand(player, source, argument)
 	case "damage":
 		s.handleDamageCommand(player, source, argument)
+	case "ride":
+		s.handleRideCommand(player, source, argument)
 	case "dimension":
 		s.handleDimensionCommand(player, argument)
 	case "execute":
@@ -1291,6 +1294,7 @@ var commandDescriptions = map[string]string{
 	"kick":        "/kick <目标> [原因] — 踢出玩家（支持选择器）",
 	"kill":        "/kill [目标] — 击杀玩家/实体（支持 @e 选择器）",
 	"damage":      "/damage <目标> <伤害> [伤害类型] [at <x y z>|by <实体>] — 造成伤害",
+	"ride":        "/ride <目标> mount <载具> | dismount — 强制骑乘/下坐骑",
 	"dimension":   "/dimension <overworld|the_nether|the_end> — 切换维度",
 	"execute":     "/execute as|at|positioned|rotated ... run <命令> — 改变命令来源后执行",
 	"data":        "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",
