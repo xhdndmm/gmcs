@@ -15,7 +15,10 @@ import (
 	"gmcs/internal/world"
 )
 
-// 营火（minecraft:campfire）基础烹饪。
+// 营火（minecraft:campfire）与灵魂营火（minecraft:soul_campfire）基础烹饪。
+//
+// 两者在原版共用 CampfireBlockEntity 与方块实体类型 minecraft:campfire，
+// 只有方块属性与火焰表现不同：这里对两种方块走同一套烹饪/熄灭/掉落逻辑。
 //
 // 行为对齐原版 CampfireBlockEntity / CampfireBlock 中被本次功能覆盖的部分：
 //   - 4 个食物槽，右键手持可烤食物放入 1 个（原版 CampfireBlock.useItemOn →
@@ -33,13 +36,31 @@ import (
 //     并回退烹饪进度，内容物在方块被破坏时才掉落；因此不实现原版熄火时的
 //     “进度每 tick 回退 2”逻辑（熄灭后槽位已空）；
 //   - 熄灭用水桶会留下空桶（近似原版），用铲子熄灭的原版行为未经核对；
-//   - 灵魂营火（minecraft:soul_campfire）未纳入本次功能范围；
-//   - 未发送 Block Entity Data 包：客户端不会显示营火上的食物，也不播放
-//     粒子/音效（本次功能不验证客户端表现）。
+//   - 站到营火上受到火焰伤害在两种营火上均未实现（原版 CampfireBlock.entityInside：
+//     campfire 1 点、soul_campfire 2 点，两者使用同一伤害类型
+//     minecraft:campfire；1.21.11 的 damage_type 注册表里没有单独的
+//     soul_campfire，所以“伤害类型不同”实际是“伤害数值与粒子不同”）；
+//   - 粒子/音效同样未实现：原版两种营火播放同一个 block.campfire.crackle，
+//     粒子则分别是 campfire_cosy_smoke / campfire_signal_smoke 与
+//     soul_fire_flame + soul（本次功能不验证客户端表现）；
+//   - 用打火石点燃熄灭的营火（原版 FlintAndSteelItem 的 CampfireBlock.canLight
+//     分支）在两种营火上同样未实现；
+//   - 未发送 Block Entity Data 包：客户端不会显示营火上的食物（本次功能
+//     不验证客户端表现）。
 
 const (
-	// campfireBlockName 是营火方块名（方块实体类型同名）。
+	// campfireBlockName 是营火方块名（方块实体类型同名）。灵魂营火与营火
+	// 共用该方块实体类型，见 campfireBlockEntityTypeID。
 	campfireBlockName = "minecraft:campfire"
+	// soulCampfireBlockName 是灵魂营火方块名。
+	soulCampfireBlockName = "minecraft:soul_campfire"
+	// campfireStatesPerBlock 是每营火方块的状态总数（facing 4 × lit 2 ×
+	// signal_fire 2 × waterlogged 2）。
+	campfireStatesPerBlock = 32
+	// campfireFacingStates 是营火每个朝向的状态数；campfireLitStates 是其中
+	// lit=true 的状态数。见 campfireStateRange 的排列说明。
+	campfireFacingStates = 8
+	campfireLitStates    = 4
 	// campfireFoodSlots 是营火的食物槽数量（原版 CampfireBlockEntity 的 4 槽）。
 	campfireFoodSlots = 4
 	// campfireFallbackCookTicks 是营火配方的烹饪时间（tick）：原版
@@ -65,6 +86,8 @@ type campfireState struct {
 }
 
 // campfireBlockEntityTypeID 返回营火方块实体类型 ID（注册表缺失时为 0）。
+// 原版营火与灵魂营火注册为同一个方块实体类型 minecraft:campfire，因此两种
+// 方块（含已加载区块中的方块实体扫描）共用该 ID。
 var campfireBlockEntityTypeID = sync.OnceValue(func() int32 {
 	id, ok := registry.StaticEntryID("minecraft:block_entity_type", campfireBlockName)
 	if !ok {
@@ -73,18 +96,60 @@ var campfireBlockEntityTypeID = sync.OnceValue(func() int32 {
 	return id
 })
 
-// campfireLitOf 报告方块状态是否为点燃的营火。
-func campfireLitOf(state uint16) bool {
-	name, props, ok := registry.StateProps(state)
-	if !ok || name != campfireBlockName {
-		return false
-	}
-	return props["lit"] == "true"
+// isCampfireBlockName 报告方块名是否为营火或灵魂营火（两种方块共用烹饪逻辑）。
+func isCampfireBlockName(name string) bool {
+	return name == campfireBlockName || name == soulCampfireBlockName
 }
 
-// isCampfireState 报告方块状态是否为营火。
+// campfireStateRange 返回营火状态的方块状态区间起点与区间内偏移；
+// 不是营火状态（或状态区间长度不是预期的状态数）时返回 false。
+//
+// 属性状态表 BlockPropertyStates 只收录了 minecraft:campfire，灵魂营火只在
+// 全量区间表里，因此 lit 统一按状态区间布局推导：原版 blocks.json 的枚举顺序是
+// facing × lit × signal_fire × waterlogged，每朝向 8 个状态、前 4 个为
+// lit=true。该布局已用 minecraft:campfire 的属性状态表逐条核对
+// （20675..20678 为 lit=true、20679..20682 为 lit=false），区间长度不匹配时
+// 返回 false 而不猜测。
+func campfireStateRange(state uint16) (base, offset uint16, ok bool) {
+	name, ok := registry.BlockNameByState(state)
+	if !ok || !isCampfireBlockName(name) {
+		return 0, 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || int(r.End-r.Start)+1 != campfireStatesPerBlock {
+		return 0, 0, false
+	}
+	return r.Start, state - r.Start, true
+}
+
+// campfireLitOf 报告方块状态是否为点燃的营火（含灵魂营火）。
+func campfireLitOf(state uint16) bool {
+	_, offset, ok := campfireStateRange(state)
+	if !ok {
+		return false
+	}
+	return offset%campfireFacingStates < campfireLitStates
+}
+
+// campfireLitState 返回同一营火切换 lit 后的方块状态（facing/signal_fire/
+// waterlogged 保持不变）。
+func campfireLitState(state uint16, lit bool) (uint16, bool) {
+	base, offset, ok := campfireStateRange(state)
+	if !ok {
+		return 0, false
+	}
+	litGroup := uint16(0)
+	if !lit {
+		litGroup = 1
+	}
+	facingBase := offset - offset%campfireFacingStates
+	return base + facingBase + litGroup*campfireLitStates + offset%campfireLitStates, true
+}
+
+// isCampfireState 报告方块状态是否为营火（含灵魂营火）。
 func isCampfireState(state uint16) bool {
-	return registry.IsPropertyBlockState(campfireBlockName, state)
+	name, ok := registry.BlockNameByState(state)
+	return ok && isCampfireBlockName(name)
 }
 
 // registerCampfire 注册（或返回已有的）营火运行时状态。
@@ -185,7 +250,8 @@ func (s *Server) tickCampfires() {
 	}
 }
 
-// scanCampfires 把已加载区块中的营火注册到运行时表。
+// scanCampfires 把已加载区块中的营火（含灵魂营火，两者共用方块实体类型）
+// 注册到运行时表。
 // 只扫描存在方块实体记录的营火：空营火没有可烹饪内容，交互时会即时注册。
 func (s *Server) scanCampfires() {
 	typeIDs := map[int32]bool{campfireBlockEntityTypeID(): true}
@@ -351,27 +417,15 @@ func extinguishCampfireState(state *campfireState) []item.Stack {
 	return drops
 }
 
-// setCampfireLit 把营火方块状态的 lit 属性设为指定值并广播方块更新。
+// setCampfireLit 把营火（含灵魂营火）方块状态的 lit 属性设为指定值并广播
+// 方块更新。
 func (s *Server) setCampfireLit(dim world.Dimension, pos [3]int, lit bool) bool {
 	w := s.worldFor(dim)
 	if w == nil {
 		return false
 	}
 	current := w.BlockAt(pos[0], pos[1], pos[2])
-	name, props, ok := registry.StateProps(current)
-	if !ok || name != campfireBlockName {
-		return false
-	}
-	next := make(map[string]string, len(props))
-	for key, value := range props {
-		next[key] = value
-	}
-	if lit {
-		next["lit"] = "true"
-	} else {
-		next["lit"] = "false"
-	}
-	state, ok := registry.BlockStateWithProps(campfireBlockName, next)
+	state, ok := campfireLitState(current, lit)
 	if !ok {
 		return false
 	}

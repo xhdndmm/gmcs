@@ -111,8 +111,9 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 	if s.handlePistonBreak(dim, player, w, x, y, z, current) {
 		return true
 	}
-	// 破坏营火：内容物掉落到世界中（原版 CampfireBlock.onRemove → dropAllItems）。
-	if name, ok := s.blockNameOf(current); ok && name == campfireBlockName {
+	// 破坏营火/灵魂营火：内容物掉落到世界中（原版 CampfireBlock.onRemove →
+	// dropAllItems；两种方块共用该逻辑）。
+	if name, ok := s.blockNameOf(current); ok && isCampfireBlockName(name) {
 		s.destroyCampfire(dim, x, y, z)
 	}
 	// 破坏磁石：所有指向该位置的指南针清空目标（见 clearLodestoneTrackers）。
