@@ -155,25 +155,7 @@ func (s *Server) saveCommandState() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(s.config.WorldDir, 0o755); err != nil {
-		return err
-	}
-	path := s.commandStatePath()
-	temp, err := os.CreateTemp(s.config.WorldDir, commandStateFileName+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tempName := temp.Name()
-	if _, err := temp.Write(raw); err != nil {
-		_ = temp.Close()
-		_ = os.Remove(tempName)
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		_ = os.Remove(tempName)
-		return err
-	}
-	return os.Rename(tempName, path)
+	return writeAtomicFile(s.commandStatePath(), raw, 0o644)
 }
 
 // loadCommandState 恢复标签、记分板、队伍与 Boss 条；文件不存在/损坏时忽略并保留空状态。
