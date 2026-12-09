@@ -25,8 +25,13 @@ var (
 	banCommandMu sync.Mutex
 )
 
+type diskBannedPlayer struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason,omitempty"`
+}
+
 type diskBannedPlayers struct {
-	Players []string `json:"players,omitempty"`
+	Players []diskBannedPlayer `json:"players,omitempty"`
 }
 
 func (s *Server) bannedPlayersPath() string {
@@ -44,15 +49,27 @@ func (s *Server) loadBanList() error {
 		}
 		return err
 	}
-	var disk diskBannedPlayers
+	// 兼容旧版 {"players":["name",...]} 与新格式
+	// {"players":[{"name":"name","reason":"..."}]}。
+	var disk struct {
+		Players []json.RawMessage `json:"players"`
+	}
 	if err := json.Unmarshal(raw, &disk); err != nil {
 		return fmt.Errorf("解析 %s：%w", bannedPlayersFileName, err)
 	}
-	players := make(map[string]struct{}, len(disk.Players))
-	for _, name := range disk.Players {
+	players := make(map[string]string, len(disk.Players))
+	for _, entry := range disk.Players {
+		var name, reason string
+		if err := json.Unmarshal(entry, &name); err != nil {
+			var record diskBannedPlayer
+			if err := json.Unmarshal(entry, &record); err != nil {
+				continue
+			}
+			name, reason = record.Name, record.Reason
+		}
 		name = strings.ToLower(strings.TrimSpace(name))
 		if name != "" {
-			players[name] = struct{}{}
+			players[name] = reason
 		}
 	}
 	s.banMu.Lock()
@@ -65,12 +82,12 @@ func (s *Server) saveBanList() error {
 	s.banSaveMu.Lock()
 	defer s.banSaveMu.Unlock()
 	s.banMu.Lock()
-	players := make([]string, 0, len(s.bannedPlayers))
-	for name := range s.bannedPlayers {
-		players = append(players, name)
+	players := make([]diskBannedPlayer, 0, len(s.bannedPlayers))
+	for name, reason := range s.bannedPlayers {
+		players = append(players, diskBannedPlayer{Name: name, Reason: reason})
 	}
 	s.banMu.Unlock()
-	sort.Strings(players)
+	sort.Slice(players, func(i, j int) bool { return players[i].Name < players[j].Name })
 	if len(players) == 0 {
 		if err := os.Remove(s.bannedPlayersPath()); err != nil && !os.IsNotExist(err) {
 			return err
@@ -92,11 +109,22 @@ func (s *Server) isBanned(name string) bool {
 	return ok
 }
 
+// banReason 返回封禁原因；未封禁返回空串。
+func (s *Server) banReason(name string) string {
+	s.banMu.Lock()
+	defer s.banMu.Unlock()
+	return s.bannedPlayers[strings.ToLower(strings.TrimSpace(name))]
+}
+
 func (s *Server) banList() []string {
 	s.banMu.Lock()
 	names := make([]string, 0, len(s.bannedPlayers))
-	for name := range s.bannedPlayers {
-		names = append(names, name)
+	for name, reason := range s.bannedPlayers {
+		if reason != "" {
+			names = append(names, name+" ("+reason+")")
+		} else {
+			names = append(names, name)
+		}
 	}
 	s.banMu.Unlock()
 	sort.Strings(names)
@@ -126,19 +154,24 @@ func (s *Server) handleBanCommand(player *session, action, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat("玩家名不能为空"))
 		return
 	}
+	reason := strings.TrimSpace(strings.Join(fields[1:], " "))
 	switch strings.ToLower(action) {
 	case "ban":
 		s.banMu.Lock()
 		if s.bannedPlayers == nil {
-			s.bannedPlayers = make(map[string]struct{})
+			s.bannedPlayers = make(map[string]string)
 		}
-		s.bannedPlayers[name] = struct{}{}
+		s.bannedPlayers[name] = reason
 		s.banMu.Unlock()
 		if err := s.saveBanList(); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("封禁已应用，但保存失败：" + err.Error()))
 			return
 		}
-		player.tryWrite(protocol.EncodeSystemChat("已封禁 " + name))
+		message := "已封禁 " + name
+		if reason != "" {
+			message += "（原因：" + reason + "）"
+		}
+		player.tryWrite(protocol.EncodeSystemChat(message))
 		// 在线目标立即断开，避免只拦截下一次登录。
 		if target := s.findJoinedPlayer(name); target != nil {
 			target.kickWithMessage("You are banned from this server!")

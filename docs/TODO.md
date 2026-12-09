@@ -290,7 +290,7 @@
   管理名单损坏时启动 fail-fast；白名单/封禁/管理员/玩家数据写入使用
   fsync+rename；`/save-on` 独立权限节点；`/kick`/`/ban` 命令树可执行；
   `/help` 补齐管理员命令并加缺失说明回退；命令锁改为 per-server。
-  已知：封禁 reason 仍未持久化/展示。
+  已知：白名单仍按玩家名，不保存 UUID。
 - 新增 `/save-off`/`/save-on`：关闭/开启周期自动保存（区块、实体、玩家、
   命令状态），显式 `/save-all` 与关闭流程仍保存；`TestSaveOffOnCommands`。
 - 新增 `/stop`：通过服务器级 stop channel 触发 `Serve` 优雅关闭，
@@ -299,8 +299,9 @@
   存在时优先于 `gmcs.json` 的 `ops`，避免 `/deop` 后重启恢复权限。测试
   `TestOpCommandAndPersistence`。
 - 新增 `/ban <玩家> [原因]`、`/pardon <玩家>`、`/banlist`，名单保存到
-  世界目录 `banned-players.json`；登录阶段优先于白名单拒绝封禁玩家。
-  测试 `TestBanCommandAndPersistence`/`TestBanLoginRejected`。
+  世界目录 `banned-players.json`（name + reason）；登录阶段优先于白名单拒绝
+  封禁玩家并展示原因。测试 `TestBanCommandAndPersistence`/
+  `TestBanLoginRejected`。
 - 新增 `/whitelist on|off|add|remove|list|reload`，状态保存在世界目录
   `whitelist.json`；登录阶段拒绝未列入名单的玩家。测试
   `TestWhitelistCommandAndPersistence`/`TestWhitelistLoginRejected`（登录阶段

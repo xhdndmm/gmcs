@@ -499,8 +499,13 @@ func (s *session) runLogin() bool {
 		}
 	}
 	if s.server.isBanned(s.name) {
-		slog.Info("player rejected by ban", "name", s.name, "remote", s.conn.RemoteAddr())
-		_ = s.writeRawPacket(protocol.EncodeLoginDisconnect("You are banned from this server!"))
+		reason := s.server.banReason(s.name)
+		message := "You are banned from this server!"
+		if reason != "" {
+			message += " Reason: " + reason
+		}
+		slog.Info("player rejected by ban", "name", s.name, "remote", s.conn.RemoteAddr(), "reason", reason)
+		_ = s.writeRawPacket(protocol.EncodeLoginDisconnect(message))
 		return false
 	}
 	if !s.server.isWhitelisted(s.name) {

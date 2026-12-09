@@ -53,7 +53,7 @@ func TestBanLoginRejected(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = instance.closeWorlds() })
 	instance.banMu.Lock()
-	instance.bannedPlayers = map[string]struct{}{"banned": {}}
+	instance.bannedPlayers = map[string]string{"banned": "test reason"}
 	instance.banMu.Unlock()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -107,7 +107,7 @@ func TestBanLoginRejected(t *testing.T) {
 	if _, err := protocol.SkipNBT(packet, offset); err != nil {
 		t.Fatalf("disconnect reason NBT: %v", err)
 	}
-	if !bytes.Contains(packet[offset:], []byte("banned")) {
+	if !bytes.Contains(packet[offset:], []byte("banned")) || !bytes.Contains(packet[offset:], []byte("test reason")) {
 		t.Fatalf("disconnect reason = %x", packet[offset:])
 	}
 }

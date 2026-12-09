@@ -96,7 +96,7 @@ type Server struct {
 	banMu         sync.Mutex
 	banSaveMu     sync.Mutex
 	banCommandMu  sync.Mutex
-	bannedPlayers map[string]struct{}
+	bannedPlayers map[string]string
 	opsMu         sync.Mutex
 	opsSaveMu     sync.Mutex
 	opsCommandMu  sync.Mutex
