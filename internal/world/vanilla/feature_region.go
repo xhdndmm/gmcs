@@ -201,6 +201,102 @@ func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, b
 	return r.featureCache.resultFor(entry)
 }
 
+// neighborFeatureResult 是一个邻域区块的地物结果，附带它相对中心区块的
+// 偏移；合并时必须按固定 dx/dz 顺序进行。
+type neighborFeatureResult struct {
+	dx, dz int
+	result *featureResult
+}
+
+// regionNeighborhood 是一次 3×3 邻域工作的句柄。
+type regionNeighborhood struct {
+	results chan neighborFeatureResult
+}
+
+// startRegionNeighborhood 启动一个有界 region worker 池，同时执行中心区块
+// 8 个邻域的地物，并把 5×5 邻域里还没有快照的基础地形一起生成。
+//
+// 这两类工作面向同一批区块：邻域地物执行时通过 baseChunkCache 单飞按需
+// 读取 3×3 基础地形，和预取拿到的是同一次生成。串行的“先预取 5×5，再
+// 执行邻域地物”会让预取（内存带宽受限）与地物执行（CPU 受限）互相空转
+// 核心；放进同一个池里以后，邻域地物不必等整个 5×5 预热完成，缺失的基础
+// 地形也会被正在执行的邻域会话顺手生成。
+//
+// 调度顺序不影响方块结果：基础地形与地物都由种子和坐标唯一决定，
+// baseChunkCache 的单飞保证每个区块只生成一次。地物结果只在 wait 里按
+// 固定顺序合并。
+func (r *Router) startRegionNeighborhood(chunk *GeneratedChunk) *regionNeighborhood {
+	type regionJob struct {
+		feature bool
+		dx, dz  int
+		key     chunkCoord
+	}
+	neighborhood := &regionNeighborhood{results: make(chan neighborFeatureResult, 8)}
+	jobs := make([]regionJob, 0, 8+25)
+	for dz := -1; dz <= 1; dz++ {
+		for dx := -1; dx <= 1; dx++ {
+			if dx == 0 && dz == 0 {
+				continue
+			}
+			jobs = append(jobs, regionJob{feature: true, dx: dx, dz: dz})
+		}
+	}
+	for _, key := range r.neighborhoodBaseKeys(chunk.ChunkX, chunk.ChunkZ) {
+		jobs = append(jobs, regionJob{key: key})
+	}
+	queue := make(chan regionJob, len(jobs))
+	for _, job := range jobs {
+		queue <- job
+	}
+	close(queue)
+	workers := min(r.featureRegionWorkers+r.basePrefetchWorkers, runtime.GOMAXPROCS(0))
+	if workers > len(jobs) {
+		workers = len(jobs)
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			session := r.NewSession()
+			for job := range queue {
+				if job.feature {
+					neighborhood.results <- neighborFeatureResult{
+						dx:     job.dx,
+						dz:     job.dz,
+						result: session.ensureFeatureResult(chunk.ChunkX+job.dx, chunk.ChunkZ+job.dz, nil, nil),
+					}
+					continue
+				}
+				session.baseChunkCache.getOrGenerateCompact(job.key, func() *GeneratedChunk {
+					generated, _, err := session.generateBaseChunk(job.key.x, job.key.z)
+					if err != nil {
+						return nil
+					}
+					return generated
+				})
+			}
+		}()
+	}
+	go func() {
+		wg.Wait()
+		close(neighborhood.results)
+	}()
+	return neighborhood
+}
+
+// wait 等待全部邻域工作结束，并按固定 dx/dz 顺序返回地物结果。
+func (n *regionNeighborhood) wait() [3][3]*featureResult {
+	var ordered [3][3]*featureResult
+	for item := range n.results {
+		ordered[item.dx+1][item.dz+1] = item.result
+	}
+	return ordered
+}
+
 // applyRegionFeatures 执行中心区块及 3×3 邻域的地物，并把所有落在当前区块
 // 的写入合并进来。结果按 3×3 缓存，连续生成相邻区块时每个区块的地物只
 // 执行一次。
@@ -209,6 +305,7 @@ func (r *Router) applyRegionFeatures(chunk *GeneratedChunk, biomes *BiomeSource,
 		return
 	}
 	if r.featureCache == nil || !r.regionsEnabled {
+		r.prefetchBaseNeighborhood(chunk)
 		r.applyFeatures(chunk, biomes)
 		return
 	}
@@ -235,7 +332,17 @@ func (r *Router) applyRegionFeatures(chunk *GeneratedChunk, biomes *BiomeSource,
 	if entry != nil {
 		centerResult = r.featureCache.resultFor(entry)
 	}
+	// prepared=true 表示 chunk 是从 featureCache 取出的、已经执行过自身
+	// 地物的完整区块；即使 entry 在 peek 前被淘汰（centerResult==nil），
+	// 也不能再对它执行或重放中心地物，否则会叠加两次。
+	//
+	// 未 prepared 时必须先执行中心地物：ensureFeatureResult 会把中心区块的
+	// 基础地形快照（带 Beardifier）写进 baseChunkCache，邻域会话读到的就是
+	// 这份快照；若让邻域会话先开始，它可能先生成一份不带 Beardifier 的
+	// 地形，改变邻域地物读取结果。中心地物执行前同样要先预热 5×5 基础
+	// 地形，否则它会按需串行生成 3×3 邻域。
 	if !prepared {
+		r.prefetchBaseNeighborhood(chunk)
 		if centerResult != nil {
 			apply(centerResult)
 		} else {
@@ -246,71 +353,45 @@ func (r *Router) applyRegionFeatures(chunk *GeneratedChunk, biomes *BiomeSource,
 			apply(r.ensureFeatureResult(chunk.ChunkX, chunk.ChunkZ, chunk, biomes))
 		}
 	}
-	// prepared=true 表示 chunk 是从 featureCache 取出的、已经执行过自身
-	// 地物的完整区块；即使 entry 在 peek 前被淘汰（centerResult==nil），
-	// 也不能再对它执行或重放中心地物，否则会叠加两次。
-	// 8 个邻域区块的 base chunk + 地物互相独立，使用各自求值会话并行生成。
-	// 共享 featureCache/baseChunkCache（内部有锁），降低冷启动延迟。
+	// prepared 中心没有自己的地物要执行，邻域地物与 5×5 基础地形直接交给
+	// 同一个有界 region worker 池并行：邻域地物读取的正是这 25 块基础地形，
+	// 两者用 baseChunkCache 单飞共享同一次生成，不必先等 5×5 预热完成。
+	var neighborhood *regionNeighborhood
 	if _, err := r.Biomes(); err == nil {
-		type neighborResult struct {
-			dx, dz int
-			result *featureResult
-		}
-		jobs := make(chan [2]int, 8)
-		results := make(chan neighborResult, 8)
+		neighborhood = r.startRegionNeighborhood(chunk)
+	}
+	if neighborhood == nil {
+		// 群系源不可用：退回 “串行预取 + 串行邻域”。
+		r.prefetchBaseNeighborhood(chunk)
 		for dz := -1; dz <= 1; dz++ {
 			for dx := -1; dx <= 1; dx++ {
 				if dx == 0 && dz == 0 {
 					continue
 				}
-				jobs <- [2]int{dx, dz}
-			}
-		}
-		close(jobs)
-		workers := min(r.featureRegionWorkers, runtime.GOMAXPROCS(0))
-		if workers < 1 {
-			workers = 1
-		}
-		for i := 0; i < workers; i++ {
-			go func() {
-				session := r.NewSession()
-				for delta := range jobs {
-					results <- neighborResult{dx: delta[0], dz: delta[1], result: session.ensureFeatureResult(chunk.ChunkX+delta[0], chunk.ChunkZ+delta[1], nil, nil)}
-				}
-			}()
-		}
-		var ordered [3][3]*featureResult
-		for i := 0; i < 8; i++ {
-			result := <-results
-			ordered[result.dx+1][result.dz+1] = result.result
-		}
-		// 按固定 dx/dz 顺序合并，保证重叠写入的覆盖顺序与串行实现一致。
-		for dz := -1; dz <= 1; dz++ {
-			for dx := -1; dx <= 1; dx++ {
-				if dx == 0 && dz == 0 {
-					continue
-				}
-				apply(ordered[dx+1][dz+1])
+				apply(r.ensureFeatureResult(chunk.ChunkX+dx, chunk.ChunkZ+dz, nil, biomes))
 			}
 		}
 		chunk.featuresApplied = true
 		return
 	}
+	ordered := neighborhood.wait()
+	// 按固定 dx/dz 顺序合并，保证重叠写入的覆盖顺序与串行实现一致。
 	for dz := -1; dz <= 1; dz++ {
 		for dx := -1; dx <= 1; dx++ {
 			if dx == 0 && dz == 0 {
 				continue
 			}
-			apply(r.ensureFeatureResult(chunk.ChunkX+dx, chunk.ChunkZ+dz, nil, biomes))
+			apply(ordered[dx+1][dz+1])
 		}
 	}
 	chunk.featuresApplied = true
 }
 
-// prefetchBaseNeighborhood 在中心区块执行地物前，并行准备 3×3 邻域的
+// prefetchBaseNeighborhood 在中心区块执行地物前，并行准备 5×5 邻域的
 // 基础地形快照。地物的 WorldGenRegion 会按需读取这些区块；提前生成并
 // 通过 baseChunkCache 单飞去重，可避免 8 个邻域地物会话同时为同一区块
-// 重复运行密度函数。
+// 重复运行密度函数。串行/回退路径使用它；region 路径把同一批区块交给
+// startRegionNeighborhood 与邻域地物一起生成。
 func (r *Router) prefetchBaseNeighborhood(chunk *GeneratedChunk) {
 	if chunk == nil {
 		return
@@ -318,44 +399,56 @@ func (r *Router) prefetchBaseNeighborhood(chunk *GeneratedChunk) {
 	r.prefetchBaseNeighborhoodAt(chunk.ChunkX, chunk.ChunkZ)
 }
 
-func (r *Router) prefetchBaseNeighborhoodAt(chunkX, chunkZ int) {
+// neighborhoodBaseKeys 返回中心区块 5×5 邻域里还没有基础地形快照的坐标。
+// 中心区块本身由调用方生成或复用，不在此列。
+// 每个邻域区块执行自身地物时还会读取它的 3×3，因此中心 3×3 实际会扩散
+// 到 5×5；这 25 块就是邻域地物可能读取的全部基础地形。
+func (r *Router) neighborhoodBaseKeys(chunkX, chunkZ int) []chunkCoord {
 	if r.baseChunkCache == nil {
+		return nil
+	}
+	keys := make([]chunkCoord, 0, 24)
+	for dz := -2; dz <= 2; dz++ {
+		for dx := -2; dx <= 2; dx++ {
+			if dx == 0 && dz == 0 {
+				continue
+			}
+			key := chunkCoord{x: chunkX + dx, z: chunkZ + dz}
+			if r.baseChunkCache.getCompact(key) != nil {
+				continue
+			}
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+func (r *Router) prefetchBaseNeighborhoodAt(chunkX, chunkZ int) {
+	keys := r.neighborhoodBaseKeys(chunkX, chunkZ)
+	if len(keys) == 0 {
 		return
 	}
-	type job struct{ key chunkCoord }
-	jobs := make(chan job)
-	var wg sync.WaitGroup
-	// 每个邻域区块执行自身地物时还会读取它的 3×3，因此中心 3×3 实际
-	// 会扩散到 5×5；预先并行准备这 25 块的基础地形，避免 8 个邻域
-	// 会话在各自临界路径上重复生成边缘区块。
-	go func() {
-		defer close(jobs)
-		for dz := -2; dz <= 2; dz++ {
-			for dx := -2; dx <= 2; dx++ {
-				if dx == 0 && dz == 0 {
-					continue
-				}
-				key := chunkCoord{x: chunkX + dx, z: chunkZ + dz}
-				if r.baseChunkCache.getCompact(key) != nil {
-					continue
-				}
-				jobs <- job{key: key}
-			}
-		}
-	}()
+	jobs := make(chan chunkCoord, len(keys))
+	for _, key := range keys {
+		jobs <- key
+	}
+	close(jobs)
 	// 复用固定数量的求值会话；5×5 预取如果每块新建 Router，会重复分配
 	// 求值器/密度网格，反而增加 GC 峰值。
 	workers := min(r.basePrefetchWorkers, runtime.GOMAXPROCS(0))
+	if workers > len(keys) {
+		workers = len(keys)
+	}
 	if workers < 1 {
 		workers = 1
 	}
+	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			session := r.NewSession()
-			for item := range jobs {
-				key := item.key
+			for key := range jobs {
 				session.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
 					generated, _, err := session.generateBaseChunk(key.x, key.z)
 					if err != nil {

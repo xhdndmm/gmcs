@@ -58,6 +58,19 @@ func (c *baseChunkCache) getCompact(key chunkCoord) *baseChunk {
 	return nil
 }
 
+// getPlainCompact 返回可作为中心区块基础地形复用的 plain 快照；生成中或
+// 叠加过 Beardifier 的条目返回 nil。
+func (c *baseChunkCache) getPlainCompact(key chunkCoord) *baseChunk {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok || entry.chunk == nil || !entry.chunk.plain {
+		return nil
+	}
+	c.touchLocked(entry)
+	return entry.chunk
+}
+
 // get 返回展开后的快照，供测试/旧调用方使用。
 // 生产热路径应使用 getCompact，避免为只读查询展开整块地形。
 func (c *baseChunkCache) get(key chunkCoord) *GeneratedChunk {
