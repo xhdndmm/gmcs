@@ -928,6 +928,12 @@ type mob struct {
 	// BeeStung/BeeStingTicks 记录蜜蜂已蜇刺（失去螫针）与距死亡的剩余 tick。
 	BeeStung      bool
 	BeeStingTicks int
+	// SnifferState/SnifferTicks/SnifferCooldown 是嗅探兽的挖掘循环状态
+	// （原版 Sniffer.State：空闲/嗅探/挖掘）。SnifferTicks 是当前状态的
+	// 剩余 tick，SnifferCooldown 是距离下一次可挖掘的剩余 tick。
+	SnifferState    snifferState
+	SnifferTicks    int
+	SnifferCooldown int
 	// Angry 标记末影人是否已被激怒（被注视或受击后敌视玩家）。
 	Angry bool
 	// HurtByName/HurtByTicks 记录最近一次近战攻击者的玩家名与仇恨剩余
@@ -1010,6 +1016,14 @@ type mobSplit struct {
 	kind    mobKind
 	x, y, z float64
 	size    int
+}
+
+// pendingSnifferDig 是一次嗅探兽挖掘的待生成掉落物（entityMu 解锁后
+// 调用 spawnItem，避免在实体锁内重入 entityMu）。
+type pendingSnifferDig struct {
+	dim     world.Dimension
+	x, y, z float64
+	item    string
 }
 
 // mobEquipmentDrop 是死亡生物装备的待掉落快照（entityMu 解锁后生成）。
@@ -1485,6 +1499,9 @@ func (s *Server) tickMobs(players []*session) {
 	splits := scratch.splits[:0]
 	equipmentDrops := scratch.equipmentDrops[:0]
 	riderDismounts := scratch.riderDismounts[:0]
+	// 嗅探兽挖掘掉落需要 spawnItem（会再次加 entityMu），因此锁内只排队，
+	// 解锁后结算；没有嗅探兽挖掘的帧不分配切片。
+	var snifferDigs []pendingSnifferDig
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -2495,6 +2512,9 @@ func (s *Server) tickMobs(players []*session) {
 				}
 				attemptedMove = true
 				moved = s.swimMob(mobWorld, m, swimSpeed)
+			case m.Kind == mobSniffer && s.tickSniffer(mobWorld, m, &snifferDigs):
+				// 嗅探/挖掘动画期间原地不动（原版 Sniffer 在这些状态停止移动）；
+				// 返回 false 时交给下面的受击逃跑/游荡分支。
 			case stats.passive && m.PanicTicks > 0:
 				// 受击逃跑（原版 PanicGoal）：受伤后 100 tick 内远离攻击者。
 				m.PanicTicks--
@@ -2594,6 +2614,9 @@ func (s *Server) tickMobs(players []*session) {
 		s.broadcastToNearby(head.dim, packet, head.x, head.z, players)
 	}
 	packetBufferPool.Put(buf)
+	for _, dig := range snifferDigs {
+		s.spawnMobLootItem(dig.dim, dig.x, dig.y, dig.z, dig.item, 1)
+	}
 	for _, drop := range equipmentDrops {
 		for _, stack := range drop.equipment {
 			if stack.IsEmpty() {

@@ -1691,6 +1691,108 @@ func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Di
 	}
 }
 
+// snifferState 对应原版 Sniffer.State 中 gmcs 实际实现的三个状态。
+// 原版还会经过 SEARCHING 与 FEELING_HAPPY；gmcs 把 SEARCHING 并入
+// 嗅探（原地不动）并把 FEELING_HAPPY 并入空闲，只保留可验证的
+// “空闲 → 嗅探 → 挖掘 → 掉落 → 冷却”循环。
+type snifferState uint8
+
+const (
+	// snifferIdling 是等待下一次嗅探的游荡状态，也是新建嗅探兽的初始状态。
+	snifferIdling snifferState = iota
+	// snifferSniffing 是嗅探动画状态，生物原地不动。
+	snifferSniffing
+	// snifferDigging 是挖掘动画状态，动画结束时掉落一次战利品。
+	snifferDigging
+)
+
+// 嗅探兽（Sniffer）挖掘循环的时长。gmcs 没有本地原版数据 dump，以下
+// 数值按公开资料近似取值（嗅探/挖掘动画约 3 秒、挖掘冷却约 8 分钟），
+// 未与官方 1.21.11 逐 tick 核对；掉落语义与冷却门槛不依赖精确时长。
+const (
+	// snifferSniffTicks 是嗅探动画时长（近似：3 秒）。
+	snifferSniffTicks = 60
+	// snifferDigTicks 是挖掘动画时长（近似：3 秒），挖掘完成时掉落。
+	snifferDigTicks = 60
+	// snifferDigCooldownTicks 是挖掘后的冷却（近似：9600 tick / 8 分钟）。
+	snifferDigCooldownTicks = 9600
+	// snifferDiggableTag 是挖掘所需的方块标签：草方块/泥土/砂土/灰化土/
+	// 缠根泥土/苔藓块/泥巴/红树林根泥/苍白苔藓块。
+	snifferDiggableTag = "minecraft:sniffer_diggable_block"
+)
+
+// snifferCanDig 报告嗅探兽脚下的方块是否属于原版 sniffer_diggable_block
+// 标签（原版 Sniffer.canDig 的方块条件）。
+func snifferCanDig(w *world.World, m *mob) bool {
+	if w == nil {
+		return false
+	}
+	below := w.BlockAt(int(math.Floor(m.X)), int(math.Floor(m.Y))-1, int(math.Floor(m.Z)))
+	return registry.BlockTagContains(snifferDiggableTag, below)
+}
+
+// snifferDigLootItem 掷一次挖掘战利品。原版 gameplay/sniffer_digging
+// 战利品表只有 torchflower_seeds 与 pitcher_pod 两条条目、权重同为 1，
+// 因此这里等价于等概率二选一。
+func (s *Server) snifferDigLootItem() string {
+	if s.nextRandom()%2 == 0 {
+		return "minecraft:torchflower_seeds"
+	}
+	return "minecraft:pitcher_pod"
+}
+
+// tickSniffer 推进嗅探兽的嗅探/挖掘循环，返回 true 表示本 tick 原地不动
+// （嗅探或挖掘动画中）。返回 false 时调用方按普通被动生物继续游荡/逃跑。
+// 调用方必须持有 entityMu；掉落物只排队到 digs，由解锁后结算。
+// gmcs 没有发送 Sniffer 的状态元数据与挖掘音效，客户端看不到挖掘动画；
+// 这里只保证服务端行为（停步、动画时长、掉落与冷却）。
+func (s *Server) tickSniffer(w *world.World, m *mob, digs *[]pendingSnifferDig) bool {
+	if m.PanicTicks > 0 {
+		// 受击逃跑会打断当前嗅探/挖掘（原版 Sniffer 受伤后停止当前动画）。
+		m.SnifferState = snifferIdling
+		m.SnifferTicks = 0
+		return false
+	}
+	switch m.SnifferState {
+	case snifferSniffing:
+		if m.SnifferTicks > 0 {
+			m.SnifferTicks--
+			return true
+		}
+		if !snifferCanDig(w, m) {
+			// 嗅探结束时脚下已不是可挖掘方块：放弃本次挖掘，不消耗冷却。
+			m.SnifferState = snifferIdling
+			return false
+		}
+		m.SnifferState = snifferDigging
+		m.SnifferTicks = snifferDigTicks
+		return true
+	case snifferDigging:
+		if m.SnifferTicks > 0 {
+			m.SnifferTicks--
+			return true
+		}
+		*digs = append(*digs, pendingSnifferDig{
+			dim: m.Dim, x: m.X, y: m.Y, z: m.Z, item: s.snifferDigLootItem(),
+		})
+		m.SnifferState = snifferIdling
+		m.SnifferTicks = 0
+		m.SnifferCooldown = snifferDigCooldownTicks
+		return true
+	default: // snifferIdling
+		if m.SnifferCooldown > 0 {
+			m.SnifferCooldown--
+			return false
+		}
+		if !snifferCanDig(w, m) {
+			return false
+		}
+		m.SnifferState = snifferSniffing
+		m.SnifferTicks = snifferSniffTicks
+		return true
+	}
+}
+
 // mobHurtSound/mobDeathSound 返回受击/死亡音效 ID（缺失时回退到僵尸音效）。
 func (s *Server) mobHurtSound(kind mobKind) int32 {
 	if id, ok := s.mobHurtSounds[kind]; ok {
