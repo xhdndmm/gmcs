@@ -88,6 +88,7 @@ var commands = []commandSpec{
 	{Name: "ride", ArgName: "target mount|dismount", Level: 2, Node: "gmcs.command.ride"},
 	{Name: "tick", ArgName: "action", Level: 3, Node: "gmcs.command.tick"},
 	{Name: "random", ArgName: "value|roll", Level: 2, Node: "gmcs.command.random"},
+	{Name: "forceload", ArgName: "action", Level: 2, Node: "gmcs.command.forceload"},
 	{Name: "dimension", ArgName: "name", Level: 3, Node: "gmcs.command.dimension"},
 	{Name: "execute", ArgName: "command", Level: 2, Node: "gmcs.command.execute"},
 	{Name: "data", ArgName: "action", Level: 2, Node: "gmcs.command.data"},
@@ -402,6 +403,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleTickCommand(player, argument)
 	case "random":
 		s.handleRandomCommand(player, argument)
+	case "forceload":
+		s.handleForceloadCommand(player, source, argument)
 	case "dimension":
 		s.handleDimensionCommand(player, argument)
 	case "execute":
@@ -1307,6 +1310,7 @@ var commandDescriptions = map[string]string{
 	"ride":        "/ride <目标> mount <载具> | dismount — 强制骑乘/下坐骑",
 	"tick":        "/tick freeze|unfreeze|step|rate|query — 控制服务器 Tick",
 	"random":      "/random value <最小值> <最大值> | roll <最大值> — 生成随机数",
+	"forceload":   "/forceload add|remove|query — 强制加载区块",
 	"dimension":   "/dimension <overworld|the_nether|the_end> — 切换维度",
 	"execute":     "/execute as|at|positioned|rotated ... run <命令> — 改变命令来源后执行",
 	"data":        "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",

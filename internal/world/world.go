@@ -992,11 +992,21 @@ func (w *World) Flush() error {
 // 已由调用方持有的 *Chunk 指针仍然有效，后续访问同一位置会从磁盘或
 // 生成器重新加载。没有中心点时不做任何事（UnloadAll 用于释放全部区块）。
 func (w *World) UnloadFar(centers []ChunkPos, radius int, grace time.Duration) ([]ChunkPos, error) {
+	return w.UnloadFarExcept(centers, radius, grace, nil)
+}
+
+// UnloadFarExcept 与 UnloadFar 相同，但 keep 返回 true 的区块永远不会因
+// 远离玩家而卸载（/forceload）。keep 在持有世界锁时调用。
+func (w *World) UnloadFarExcept(centers []ChunkPos, radius int, grace time.Duration, keep func(ChunkPos) bool) ([]ChunkPos, error) {
 	if len(centers) == 0 {
 		return nil, nil
 	}
 	now := time.Now()
 	return w.unloadChunks(func(pos ChunkPos, chunk *Chunk) bool {
+		if keep != nil && keep(pos) {
+			chunk.farSince.Store(0)
+			return true
+		}
 		if withinAny(pos, centers, radius) {
 			chunk.farSince.Store(0)
 			return true
@@ -1018,6 +1028,15 @@ func (w *World) UnloadFar(centers []ChunkPos, radius int, grace time.Duration) (
 // 或由生成器重新生成。
 func (w *World) UnloadAll() ([]ChunkPos, error) {
 	return w.unloadChunks(nil)
+}
+
+// UnloadAllExcept 与 UnloadAll 相同，但保留 keep 返回 true 的区块
+// （用于 /forceload；调用方负责后续释放不再需要的缓存）。
+func (w *World) UnloadAllExcept(keep func(ChunkPos) bool) ([]ChunkPos, error) {
+	if keep == nil {
+		return w.unloadChunks(nil)
+	}
+	return w.unloadChunks(func(pos ChunkPos, _ *Chunk) bool { return keep(pos) })
 }
 
 // unloadChunks 卸载 keep 返回 false 的全部区块；keep 为 nil 时卸载全部。

@@ -285,6 +285,9 @@
   与原版 level.dat 的自定义条不互通。
 - `/effect give` 增加可选 `隐藏粒子` 参数与 `infinite` 时长（-1），
   设置 visible flag（图标仍显示）；`TestEffectCommand` 覆盖无限时长与隐藏粒子。
+- 新增 `/forceload add|remove|query`：世界目录 `forceload.json` 持久化，
+  最多 256 区块；卸载循环用 keep 谓词保留，Serve 每秒确保加载。
+  `TestForceloadCommandAndPersistence`。
 - 新增 `/random value|roll`，使用服务器确定性随机源；不支持命名随机序列。
   `TestRandomCommand`。
 - 新增 `/teammsg <消息>` 与 `/tm` 别名，只向同队在线玩家发送聊天；

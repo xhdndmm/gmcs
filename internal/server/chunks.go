@@ -608,7 +608,11 @@ func (s *Server) unloadFarChunks() error {
 	var firstErr error
 	for dim, dimCenters := range centers {
 		gameWorld := s.worldFor(dim)
-		unloaded, err := gameWorld.UnloadFar(dimCenters, s.config.ViewDistance+chunkUnloadMargin, s.chunkUnloadGrace)
+		forced := s.forceLoadSnapshot()[dim]
+		unloaded, err := gameWorld.UnloadFarExcept(dimCenters, s.config.ViewDistance+chunkUnloadMargin, s.chunkUnloadGrace, func(pos world.ChunkPos) bool {
+			_, ok := forced[pos]
+			return ok
+		})
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -874,7 +878,17 @@ func (s *Server) unloadAllChunks() error {
 	for attempt := 0; attempt < 100; attempt++ {
 		remaining := 0
 		for dim, gameWorld := range worlds {
-			unloaded, err := gameWorld.UnloadAll()
+			forced := s.forceLoadSnapshot()[dim]
+			forcedLoaded := 0
+			for pos := range forced {
+				if gameWorld.ChunkLoaded(pos.X, pos.Z) {
+					forcedLoaded++
+				}
+			}
+			unloaded, err := gameWorld.UnloadAllExcept(func(pos world.ChunkPos) bool {
+				_, ok := forced[pos]
+				return ok
+			})
 			if err != nil {
 				if firstErr == nil {
 					firstErr = err
@@ -885,7 +899,12 @@ func (s *Server) unloadAllChunks() error {
 			if len(unloaded) > 0 {
 				slog.Info("空闲服务器释放区块", "dimension", dim, "count", len(unloaded))
 			}
-			remaining += gameWorld.ChunkCount() + gameWorld.PendingCount()
+			worldRemaining := gameWorld.ChunkCount() + gameWorld.PendingCount()
+			// forcedLoaded 是在卸载前统计的；forceload 区块不会被卸载，
+			// 因此剩余的 forced 数不应让空闲释放循环空转 1 秒。
+			if worldRemaining > forcedLoaded {
+				remaining += worldRemaining - forcedLoaded
+			}
 			gameWorld.ReleaseCaches()
 		}
 		if remaining == 0 {
