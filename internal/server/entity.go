@@ -1328,6 +1328,9 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	s.tickGeneratedEntities()
 	if simulateEntities {
 		s.tickPhantomSpawns(players)
+		// 铁傀儡搭建：玩家附近的南瓜 + 铁块结构在原版中放下南瓜即生成铁傀儡，
+		// gmcs 没有方块放置回调，改为生物 tick 前按区块扫描检测（见 spawners.go）。
+		s.tickIronGolemBuilds(players)
 		s.tickMobs(players)
 		s.tickLeashes(players)
 		s.tickEvokerFangs(players)
@@ -1524,6 +1527,67 @@ func sourceFollowRange(m *mob) float64 {
 		return 0
 	}
 	return mobKinds[m.Kind].followRange
+}
+
+// ironGolemVillageThreatRange 是“敌对生物威胁村民”的判定距离（格）。
+// 原版 DefendVillageTargetGoal 通过村民 600 tick 内的 getLastHurtByMob 记忆
+// 定位攻击者；gmcs 还没有敌对生物攻击村民的行为，因此用“敌对生物贴近村民”
+// 作为近似判据。
+const ironGolemVillageThreatRange = 8.0
+
+// ironGolemTargetLocked 选择铁傀儡的攻击目标（调用方持有 entityMu）：优先正在
+// 威胁村民的敌对生物（原版 DefendVillageTargetGoal），否则选择最近的敌对生物
+// （原版 ActiveTargetGoal）。
+func (s *Server) ironGolemTargetLocked(source *mob) *mob {
+	if threat := s.nearestVillageThreatLocked(source); threat != nil {
+		return threat
+	}
+	return s.nearestHostileMobLocked(source)
+}
+
+// nearestVillageThreatLocked 返回铁傀儡跟随范围内、距任意村民不超过
+// ironGolemVillageThreatRange 的最近敌对生物。调用方持有 entityMu。
+// 排除规则与 nearestHostileMobLocked 一致（苦力怕与傀儡不在攻击列表）。
+func (s *Server) nearestVillageThreatLocked(source *mob) *mob {
+	if source == nil {
+		return nil
+	}
+	var villagers []*mob
+	for _, candidate := range s.mobs {
+		if candidate != nil && !candidate.Dead && candidate.Kind == mobVillager &&
+			candidate.Dim == source.Dim {
+			villagers = append(villagers, candidate)
+		}
+	}
+	if len(villagers) == 0 {
+		return nil
+	}
+	followRange := sourceFollowRange(source)
+	var best *mob
+	bestDistance := math.MaxFloat64
+	for _, candidate := range s.mobs {
+		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != source.Dim {
+			continue
+		}
+		if mobKinds[candidate.Kind].passive {
+			continue
+		}
+		switch candidate.Kind {
+		case mobCreeper, mobIronGolem, mobSnowGolem:
+			continue
+		}
+		distance := math.Hypot(candidate.X-source.X, candidate.Z-source.Z)
+		if distance > followRange || distance >= bestDistance {
+			continue
+		}
+		for _, villager := range villagers {
+			if math.Hypot(candidate.X-villager.X, candidate.Z-villager.Z) <= ironGolemVillageThreatRange {
+				best, bestDistance = candidate, distance
+				break
+			}
+		}
+	}
+	return best
 }
 
 // mobPersistenceRequired 对应原版 Mob.isPersistenceRequired 与常见的
@@ -2100,9 +2164,10 @@ func (s *Server) tickMobs(players []*session) {
 			continue
 		}
 		// 铁傀儡主动寻找敌对生物（原版 IronGolem 的 ActiveTargetGoal：
-		// 排除苦力怕/其他傀儡）。该目标优先于玩家，且不需要先被激怒。
+		// 排除苦力怕/其他傀儡，且不需要先被激怒）；正在威胁村民的敌对生物
+		// 优先（原版 DefendVillageTargetGoal，见 ironGolemTargetLocked）。
 		if m.Kind == mobIronGolem {
-			if target := s.nearestHostileMobLocked(m); target != nil {
+			if target := s.ironGolemTargetLocked(m); target != nil {
 				tx, ty, tz := target.X, target.Y, target.Z
 				distance := math.Hypot(tx-m.X, tz-m.Z)
 				if distance <= 2.2 && math.Abs(ty-m.Y) <= 2 {
