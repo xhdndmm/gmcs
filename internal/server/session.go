@@ -20,10 +20,15 @@ import (
 	"gmcs/internal/world"
 )
 
-const (
-	// 各阶段的读超时：超时未收到任何数据即断开连接。
+// 登录/配置阶段的单次读超时：超时未收到任何数据即断开连接。
+// 声明为包级变量而非常量，唯一目的是让测试把等待缩短到毫秒级
+// （见 session_login_timeout_test.go）；生产默认值仍是 30 秒。
+var (
 	loginTimeout         = 30 * time.Second
 	configurationTimeout = 30 * time.Second
+)
+
+const (
 	// configurationStageTimeout 是配置阶段不可续期的绝对总时限：
 	// 只重置单次读超时会让客户端用低频包无限占用预认证连接槽。
 	configurationStageTimeout = 60 * time.Second
