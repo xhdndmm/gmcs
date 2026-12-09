@@ -158,8 +158,23 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 					a.FishingWait = s.fishingWaitTicks(a.FishingLure)
 				}
 			} else if a.FishingApproach > 0 {
-				a.FishingApproach--
-				if a.FishingApproach == 0 {
+				// 原版 FishingHook.catchingFish：靠近计时器按 weather 修正
+				// step（雨天 +1、上方被遮挡 -1）。两个 nextFloat 判定在
+				// 每 tick 都消耗，保持随机流顺序。
+				step := 1
+				if s.fxNextFloat() < 0.25 && s.isRainingAt(a.Dim, int(math.Floor(a.X)), int(math.Floor(a.Y+1)), int(math.Floor(a.Z))) {
+					step++
+				}
+				if s.fxNextFloat() < 0.5 {
+					if w := s.worldFor(a.Dim); w != nil && !skyExposedAt(w, int(math.Floor(a.X)), int(math.Floor(a.Y+1)), int(math.Floor(a.Z))) {
+						step--
+					}
+				}
+				if step < 0 {
+					step = 0
+				}
+				a.FishingApproach -= step
+				if a.FishingApproach <= 0 {
 					a.FishingBite = fishingBiteMin + s.nextInt(fishingBiteRange)
 					if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.fishing_bobber.splash"); ok {
 						*sounds = append(*sounds, fishingSound{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, id: sound, volume: 1, pitch: 1})
@@ -211,7 +226,7 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 	}
 
 	// 浮标中心进入水方块即开始钓鱼；把高度贴到水面附近，避免客户端看到
-	// 浮标沉入水底。原版还会根据水体类型/雨量修正等待时间，此处未实现。
+	// 浮标沉入水底。等待阶段固定每 tick -1；靠近阶段的天气修正见上方。
 	if fishingWaterAt(w, a.X, a.Y, a.Z) {
 		a.FishingInWater = true
 		a.VelX, a.VelY, a.VelZ = 0, 0, 0

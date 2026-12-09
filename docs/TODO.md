@@ -288,6 +288,8 @@
 - 审计修复：World 卸载在快照内清除 dirty 并在写盘前复核 chunk revision，
   避免卸载期间方块修改丢失；空闲维度释放保留 forceload；修正 forceload/tick
   命令树、query 参数与 nil 世界、teammsg 使用队伍显示名。
+- 钓鱼天气修正：靠近阶段按原版 `FishingHook.catchingFish` 的 step
+  （雨天 +1、上方遮挡 -1）递减；等待阶段保持不变。`TestFishing*` 通过。
 - 新增 `/ban-ip <IP|玩家> [原因]` 与 `/pardon-ip <IP>`：`banned-ips.json`
   持久化，登录阶段优先拒绝；支持在线玩家名解析远端 IP。
   `TestBanIPCommandAndPersistence`/`TestBanIPLoginRejected`。
