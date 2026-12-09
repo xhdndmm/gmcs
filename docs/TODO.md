@@ -509,7 +509,8 @@
   `TestFishingCategoryWeights`、`TestFishingOpenWaterVolume`。
 - 未验证/已知限制：真实客户端抛竿/收杆视觉与音效、钩住生物/玩家的完整
   物理/客户端验证、雨量等待修正、原版逐项战利品附魔/损坏状态、鱼群靠近
-  粒子；宝藏使用 5×5×4 全水近似 open_water，未区分流动水与碰撞形状。
+  粒子；宝藏的 open_water 已改为 5×5×4 水源且要求空碰撞形状，流动水和
+  waterlogged 固体不再计入，真实客户端视觉仍待验证。
 
 ### 1.10 本批交付（2026-12-05）
 
@@ -2663,7 +2664,8 @@ vancmp 参数：
 6. [x] 骑马最小闭环：鞍、乘客、移动、下马、持久化。
    `TestHorseRiding` 与 `entities.json` 装备/乘客路径已覆盖。
 7. [ ] 鞘翅完整滑翔第一阶段：视线方向与俯仰加速。
-8. [ ] 完整 `RailState` 第一阶段：多段直轨/坡道连接传播。
+8. [x] 完整 `RailState` 第一阶段：多段直轨/坡道连接传播；
+   回归测试 `TestRailStateMultiSegmentPropagation`。
 9. [ ] 真实客户端流送矩阵脚本化，至少覆盖 view_distance 10 直走。
 10. [ ] 2 小时 soak 测试并记录 RSS/goroutine/fd 曲线。
 
