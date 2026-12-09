@@ -108,6 +108,9 @@ func main() {
 	baseMCA := flag.String("base-mca", "", "纯地形参考区域文件；只统计基础地形与 gmcs 一致的位置（用于隔离地物残差）")
 	onlyBlock := flag.String("only-block", "", "只比较指定方块名（逗号分隔，如 minecraft:tuff），用于隔离单个地物")
 	featureIndexOffset := flag.Int("feature-index-offset", 0, "诊断：给 setFeatureSeed 的 feature index 加偏移")
+	overrideFeature := flag.String("override-feature", "", "诊断：覆盖指定的 placed_feature")
+	overrideCount := flag.Int("override-count", -1, "诊断：把 override-feature 的第一个 count modifier 改为该值")
+	overrideConfigured := flag.String("override-configured", "", "诊断：用该 JSON 文件覆盖 override-feature 的 configured_feature")
 	halo := flag.Int("halo", 0, "生成目标区块前预生成多少圈邻区块（模拟官方 WorldGenRegion 边界）")
 	biomeAt := flag.String("biome-at", "", "诊断：比较指定方块坐标 x,y,z 的官方/gmcs 群系")
 	blockOut := flag.String("block-out", "", "把 -only-block 选中方块的全部坐标写入该文件（official/gmcs 前缀）")
@@ -295,6 +298,22 @@ func main() {
 			if encoded, err := json.Marshal(raw); err == nil {
 				data.NoiseSettings[dimensionSetting(*dimension)] = encoded
 			}
+		}
+	}
+	if *overrideFeature != "" {
+		if *overrideCount >= 0 {
+			if err := overridePlacedFeatureCount(data, *overrideFeature, *overrideCount); err != nil {
+				fmt.Fprintf(os.Stderr, "覆盖 placed_feature count 失败: %v\n", err)
+				os.Exit(1)
+			}
+		}
+		if *overrideConfigured != "" {
+			raw, err := os.ReadFile(*overrideConfigured)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "读取 configured_feature 覆盖文件失败: %v\n", err)
+				os.Exit(1)
+			}
+			data.ConfiguredFeatures[qualifyFeatureName(*overrideFeature)] = raw
 		}
 	}
 	router, err := vanilla.NewRouter(data, dimensionSetting(*dimension), *seed)
@@ -777,6 +796,40 @@ func qualifyBlock(name string) string {
 }
 
 // floorDiv16 是把方块坐标对齐到区块坐标（Mth.sectionToChunk 的语义）。
+func qualifyFeatureName(name string) string {
+	if strings.Contains(name, ":") {
+		return name
+	}
+	return "minecraft:" + name
+}
+
+func overridePlacedFeatureCount(data *vanilla.Data, name string, count int) error {
+	name = qualifyFeatureName(name)
+	raw, ok := data.PlacedFeatures[name]
+	if !ok {
+		return fmt.Errorf("placed_feature %s 不存在", name)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return err
+	}
+	placements, ok := decoded["placement"].([]any)
+	if !ok || len(placements) == 0 {
+		return fmt.Errorf("placed_feature %s 没有 placement", name)
+	}
+	first, ok := placements[0].(map[string]any)
+	if !ok {
+		return fmt.Errorf("placed_feature %s 的首个 placement 不是对象", name)
+	}
+	first["count"] = count
+	encoded, err := json.Marshal(decoded)
+	if err != nil {
+		return err
+	}
+	data.PlacedFeatures[name] = encoded
+	return nil
+}
+
 func floorDiv16(v int) int {
 	if v >= 0 {
 		return v >> 4
