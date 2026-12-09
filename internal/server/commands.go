@@ -94,6 +94,8 @@ var commands = []commandSpec{
 	{Name: "ban", ArgName: "player [reason]", Level: 3, Node: "gmcs.command.ban"},
 	{Name: "pardon", ArgName: "player", Level: 3, Node: "gmcs.command.ban"},
 	{Name: "banlist", Executable: true, Level: 3, Node: "gmcs.command.ban"},
+	{Name: "op", ArgName: "player [level]", Level: 3, Node: "gmcs.command.op"},
+	{Name: "deop", ArgName: "player", Level: 3, Node: "gmcs.command.op"},
 }
 
 // commandByName 按名查找命令。
@@ -190,6 +192,8 @@ func buildPermissionIndex(cfg config.Config) map[string][]string {
 // opLevel 返回玩家在 ops 名单中的权限等级（0 = 非管理员）。
 // 名单项支持 "name"（等价 name:4，同原版 /op）与 "name:level"（1–4）。
 func (s *Server) opLevel(name string) int {
+	s.opsMu.Lock()
+	defer s.opsMu.Unlock()
 	for _, entry := range s.config.Ops {
 		entryName, level := splitOpEntry(entry)
 		if entryName != "" && strings.EqualFold(entryName, name) {
@@ -395,6 +399,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleWhitelistCommand(player, argument)
 	case "ban", "pardon", "banlist":
 		s.handleBanCommand(player, name, argument)
+	case "op", "deop":
+		s.handleOpCommand(player, name, argument)
 	case "save-all":
 		if err := s.saveAllWorlds(); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("保存失败：" + err.Error()))

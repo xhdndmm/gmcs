@@ -180,6 +180,10 @@ func commandArguments(name string) []protocol.CommandArg {
 			lit("add", false, str("tag", true)),
 			lit("remove", false, str("tag", true)),
 			lit("list", true))}
+	case "op":
+		return []protocol.CommandArg{str("player", true, intArg("level", 1, 4, true))}
+	case "deop":
+		return []protocol.CommandArg{str("player", true)}
 	case "ban":
 		return []protocol.CommandArg{str("player", false, greedy("reason"))}
 	case "pardon":
