@@ -162,6 +162,10 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	if s.tryPigInteraction(player, details.TargetID) {
 		return
 	}
+	// 美西螈：水桶右键收起为美西螈桶（原版 Bucketable）。
+	if s.tryBucketAxolotl(player, details) {
+		return
+	}
 	if s.tryUseItemFrame(player, details.TargetID, details.Hand) {
 		return
 	}

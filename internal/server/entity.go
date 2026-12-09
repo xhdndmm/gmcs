@@ -912,6 +912,11 @@ type mob struct {
 	// 剩余 tick；当前实现 playful 熊猫的翻滚视觉。
 	PandaFlags     uint8
 	PandaRollTicks int
+	// AxolotlVariant 是美西螈变体（0 lucy、1 wild、2 gold、3 cyan、4 blue）。
+	// 原版在 Axolotl.finalizeSpawn 的生成组数据里从 5 种变体随机选取；
+	// 当前生成路径还没随机（自然生成固定为 0 lucy），只由美西螈桶
+	// 收起/释放往返这个值。
+	AxolotlVariant uint8
 	// BeeNectar/BeeStay/BeeCooldown/BeeTarget* 是蜜蜂授粉与归巢状态。
 	// BeeTarget 为花朵或蜂巢坐标；BeeStay 表示在蜂巢内停留的剩余 tick。
 	BeeNectar   bool
