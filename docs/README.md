@@ -142,13 +142,14 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/tag <目标> add\|remove\|list [标签]` | 管理实体标签；标签可用于 `@e[tag=...]`（等级 2） |
 | `/scoreboard objectives add\|remove\|modify\|list\|setdisplay ...` / `/scoreboard players set\|add\|remove\|operation\|get\|reset\|list ...` | 记分板管理（`command_state.json` 持久化，等级 2）；`modify` 支持 displayname/rendertype，显示槽含 `sidebar.team.<color>`；`health/food/air/armor/xp/level` 自动计分，死亡/击杀计数；`operation` 支持 `= += -= *= /= %= < > ><` |
 | `/team add\|remove\|empty\|join\|leave\|list\|modify ...` | 队伍管理（`command_state.json` 持久化，等级 2）；支持颜色、前后缀、友伤、隐身可见性、名牌可见性与碰撞规则，Set Player Team 0x6B 下发 |
+| `/whitelist on|off|add|remove|list|reload` | 管理世界目录下的 `whitelist.json`；开启后只允许名单内玩家登录（等级 3） |
 | `/dimension <overworld\|the_nether\|the_end>` | 传送到目标维度出生点（等级 3） |
 | `/save-all` | 立即保存世界、玩家、实体、地图、level/命令状态（等级 3） |
 
 >命令补全（Tab）覆盖命令名、`/gamemode`/`/time`/`/weather`/`/dimension` 参数与玩家目标（在线玩家名及 `@p`/`@a`/`@r`/`@s`；`@e` 用于 `/execute at`、`/kill`、`/tp` 的实体目标（玩家/生物/掉落物/箭矢/经验球/载具/TNT）），聊天输入时还会补全在线玩家名；
 `ops` 名单项支持 `name`（等价 4 级）或 `name:level`（1–4 级），命令树按玩家等级过滤并在执行时再次校验
 （`/say`、`/gamemode`、`/setblock`、`/fill`、`/clone`、`/title`、`/bossbar`、`/particle`、`/stopsound`、`/summon`、`/effect`、`/enchant`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear`、`/execute`、`/data`、`/locate`、`/tag`、`/scoreboard`、`/team` 需 2 级，
-`/kick`、`/kill`、`/dimension`、`/save-all` 需 3 级；`/help`、`/list`、`/spawn` 所有玩家可用）。
+`/kick`、`/kill`、`/dimension`、`/save-all`、`/whitelist` 需 3 级；`/help`、`/list`、`/spawn` 所有玩家可用）。
 也可以不改 `ops`，而在 `permissions` 中按玩家授予权限节点（如
 `"permissions": {"Alice": "gmcs.command.gamemode", "*": "gmcs.command.spawn"}`）：
 拥有节点即可使用对应命令，节点形式为 `gmcs.command.<命令名>`。

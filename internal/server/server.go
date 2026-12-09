@@ -86,6 +86,10 @@ type Server struct {
 	preAuthMu sync.Mutex
 	preAuth   map[string]int
 	players   map[[16]byte]*session
+	// whitelistMu 保护白名单状态；文件为世界目录下的 whitelist.json。
+	whitelistMu      sync.Mutex
+	whitelistEnabled bool
+	whitelistPlayers map[string]struct{}
 	// customBossMu 保护 /bossbar 创建的自定义 Boss 条；自定义条使用负数
 	// 协议 id，避免与实体（Wither/末影龙）的正数 id 冲突。
 	customBossMu   sync.Mutex
@@ -783,6 +787,9 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	// 恢复 /tag 与 /scoreboard 状态（command_state.json）。
 	if err := server.loadCommandState(); err != nil {
 		slog.Error("加载命令状态失败", "error", err)
+	}
+	if err := server.loadWhitelist(); err != nil {
+		slog.Error("加载白名单失败", "error", err)
 	}
 	if err := server.loadMaps(); err != nil {
 		slog.Error("加载地图数据失败", "error", err)

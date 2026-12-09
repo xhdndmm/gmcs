@@ -498,6 +498,11 @@ func (s *session) runLogin() bool {
 			return false
 		}
 	}
+	if !s.server.isWhitelisted(s.name) {
+		slog.Info("player rejected by whitelist", "name", s.name, "remote", s.conn.RemoteAddr())
+		_ = s.writeRawPacket(protocol.EncodeLoginDisconnect("You are not white-listed on this server!"))
+		return false
+	}
 	s.entityID = s.server.entityIDs.Add(1)
 
 	if err := s.writeRawPacket(protocol.EncodeSetCompression(compressionThreshold)); err != nil {

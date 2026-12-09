@@ -180,6 +180,13 @@ func commandArguments(name string) []protocol.CommandArg {
 			lit("add", false, str("tag", true)),
 			lit("remove", false, str("tag", true)),
 			lit("list", true))}
+	case "whitelist":
+		return []protocol.CommandArg{
+			lit("on", true), lit("off", true),
+			lit("add", false, str("player", true)),
+			lit("remove", false, str("player", true)),
+			lit("list", true), lit("reload", true),
+		}
 	case "team":
 		return []protocol.CommandArg{
 			lit("add", false, str("team", true, str("display_name", true))),
