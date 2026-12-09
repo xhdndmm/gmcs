@@ -4,9 +4,10 @@
 覆盖 **Configuration（20）** 与 **Play（139）** 阶段的全部 clientbound 包。
 “编码函数”列列出 gmcs 当前实际用于该包的函数；`—` 表示尚未实现发包路径，
 不代表客户端不能接收该包。`world.*` 表示编码函数位于 `internal/world`。
-本表已于 2026-12-08 按 HEAD `7a78585` + 本地修复核对；发送路径存在但未接入
-packet oracle 的包已逐个补上字节级布局测试，级别与测试名见下文
-“验证级别与测试覆盖”。
+本表已于 2026-12-08 按 HEAD `7a78585` + 本地修复核对；2026-12-10
+按 HEAD `2ea57f8` 补全验证级别表（oracle 23 / layout 93 / none 0），
+发送路径存在但未接入 packet oracle 的包已逐个补上字节级布局测试，
+级别与测试名见下文“验证级别与测试覆盖”。
 
 显示实体 `Set Entity Data`（Play 0x61）的字段索引由
 `tools/vgoracle/DisplayEntityData.java` 从官方 1.21.11 服务端 jar 反射导出：

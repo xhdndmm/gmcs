@@ -14,7 +14,8 @@
 - `carvers` 设为 `[]`；
 - 覆盖 `data/minecraft/worldgen/noise_settings/overworld.json`，设置
   `"ore_veins_enabled": false`；
-- `pack.mcmeta` 使用 `pack_format: 94`。
+- `pack.mcmeta` 使用 `pack_format: 81`（1.21.11 服务端只接受 81；
+  写成 94 会被拒绝，导致所谓“隔离参考世界”实际仍运行原版全部数据）。
 
 服务器启动参数/世界属性：
 
@@ -124,7 +125,7 @@ go test ./internal/world/vanilla -run TestOreTuffMatchesOfficialSnapshot -count=
 ## 6. 基础地形对拍补充（2026-11-29）
 
 用官方 1.21.11 服务端生成两类参考世界（数据包 `pack.mcmeta` 包含
-`pack_format/min_format/max_format=94`）：
+`pack_format/min_format/max_format=81`）：
 
 - 密度探针：`default_block=stone`、`default_fluid=air`、`sea_level=-65`、
   关闭含水层/矿脉、表面规则恒为石头；
