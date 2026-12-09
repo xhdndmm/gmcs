@@ -496,7 +496,7 @@ func (s *Server) chunkPacket(dim world.Dimension, pos world.ChunkPos, chunk *wor
 		}
 		// 编码期间发生空闲全量卸载：不要把这个迟到帧写回缓存，否则
 		// 空闲测试/退出后帧缓存会重新出现少量条目。
-		if cacheGeneration != s.chunkCacheGeneration.Load() {
+		if cacheGeneration != s.chunkCacheGeneration.Load() || s.chunkCacheIdle.Load() {
 			delete(s.chunkPackets.inflight, key)
 			close(done)
 			s.chunkPackets.mu.Unlock()
@@ -849,8 +849,9 @@ func (s *Server) evictChunkPacket(dim world.Dimension, pos world.ChunkPos) {
 // unloadAllChunks 卸载所有已打开维度的全部区块并驱逐区块帧缓存；
 // 服务器没有玩家时由卸载循环调用（释放内存资源）。
 func (s *Server) unloadAllChunks() error {
-	// 先让所有正在编码的区块帧失效；卸载完成后再次递增，覆盖卸载窗口内
-	// 才启动的编码。
+	// 先让所有正在编码的区块帧失效；空闲期间禁止任何区块帧重新入缓存，
+	// 直到新玩家注册（registerPlayer 清除该标志）。
+	s.chunkCacheIdle.Store(true)
 	s.chunkCacheGeneration.Add(1)
 	s.worldMu.Lock()
 	worlds := make(map[world.Dimension]*world.World, len(s.worlds))

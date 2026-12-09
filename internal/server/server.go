@@ -447,6 +447,9 @@ type Server struct {
 	// chunkCacheGeneration 在空闲全量卸载时递增，丢弃此前开始编码、
 	// 卸载后才完成的迟到帧，避免它们重新填充已清空的帧缓存。
 	chunkCacheGeneration atomic.Uint64
+	// chunkCacheIdle 在空闲全量卸载期间/之后为 true；新玩家注册后清除。
+	// 它阻止在途区块流在无玩家时重新填充帧缓存。
+	chunkCacheIdle atomic.Bool
 	// chunkSendMu 串行化“区块帧入队”和“方块更新入队”，保证迟到的
 	// 旧区块帧不会覆盖已经发送的 TNT/方块变化。
 	chunkSendMu sync.Mutex
@@ -1025,6 +1028,7 @@ func (s *Server) registerPlayer(player *session) []*session {
 		}
 	}
 	s.players[player.uuid] = player
+	s.chunkCacheIdle.Store(false)
 	s.publishPlayersSnapshotLocked()
 	s.mu.Unlock()
 	if old != nil && old != player {
