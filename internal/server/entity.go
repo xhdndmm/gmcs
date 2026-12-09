@@ -1046,6 +1046,61 @@ type mobEquipmentDrop struct {
 	equipment [protocol.EquipmentSlotCount]item.Stack
 }
 
+// wolfArmorItemName 是狼铠的物品名（1.21.11 Items.WOLF_ARMOR）。
+const wolfArmorItemName = "minecraft:wolf_armor"
+
+// wolfArmorAbsorbs 报告狼铠是否吸收本次伤害。对照 1.21.11 的
+// Wolf.canArmorAbsorb：body 槽是狼铠，且伤害类型不在
+// #minecraft:bypasses_wolf_armor 标签内（摔落、火焰、虚空、魔法、
+// 饥饿、仙人掌等穿透狼铠，标签内容取自 jar 的
+// data/minecraft/tags/damage_type/bypasses_wolf_armor.json）。
+func wolfArmorAbsorbs(m *mob, damageTypeID int32) bool {
+	if m == nil || m.Kind != mobWolf || !isItem(m.Equipment[protocol.EquipmentBody], wolfArmorItemName) {
+		return false
+	}
+	return !registry.DamageTypeInTag("minecraft:bypasses_wolf_armor", damageTypeID)
+}
+
+// absorbWolfArmorDamage 按原版 Wolf.actuallyHurt 结算被狼铠吸收的伤害：
+// 生命值保持不变，耐久按 ceil(伤害) 消耗（原版
+// armor.hurtAndBreak(Mth.ceil(amount), this, EquipmentSlot.BODY)），
+// 耐久耗尽的铠甲直接损坏消失（不掉落物品）。吸收时会追加
+// item.wolf_armor.damage（损坏时为 item.wolf_armor.break）的实体音效，
+// 调用方不应再发送生物自身的受击音效。
+//
+// 返回 true 表示伤害已被吸收：调用方不得再扣血。
+// 调用方必须持有 entityMu。
+func (s *Server) absorbWolfArmorDamage(m *mob, damage float32, damageTypeID int32, packets *[][]byte) bool {
+	if damage <= 0 || !wolfArmorAbsorbs(m, damageTypeID) {
+		return false
+	}
+	armor := m.Equipment[protocol.EquipmentBody]
+	limit, ok := registry.MaxDamage(armor.ItemID)
+	if !ok || limit <= 0 {
+		return false
+	}
+	// 不灭附魔按原版“非护甲”公式（L/(L+1)）概率免除本次损耗：
+	// 原版 wolf armor 的 Unbreaking 按工具处理（100%/200%/300% 有效耐久）。
+	if !unbreakingSavesDurability(s, armor, false) {
+		armor.Damage += int32(math.Ceil(float64(damage)))
+	}
+	if armor.Damage >= limit {
+		m.Equipment[protocol.EquipmentBody] = item.Empty()
+		*packets = append(*packets, encodeEquipmentPacket(m.ID, &m.Equipment))
+		if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.wolf_armor.break"); ok {
+			*packets = append(*packets, protocol.EncodeEntitySoundEffect(
+				sound, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
+		}
+		return true
+	}
+	m.Equipment[protocol.EquipmentBody] = armor
+	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.wolf_armor.damage"); ok {
+		*packets = append(*packets, protocol.EncodeEntitySoundEffect(
+			sound, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
+	}
+	return true
+}
+
 // pendingAttack 是一次待结算的生物攻击（位置为判定时的快照）。
 type pendingAttack struct {
 	mobID   int32

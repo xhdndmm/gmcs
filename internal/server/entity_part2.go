@@ -1517,6 +1517,12 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	// 锋利/亡灵杀手/节肢杀手（数值展开自 1.21.11 附魔数据）。
 	damage += s.meleeEnchantDamage(held, m)
+	var packets [][]byte
+	// 狼铠：原版 Wolf.actuallyHurt 完全吸收伤害（生命值不变），改为消耗铠甲耐久。
+	armorAbsorbed := s.absorbWolfArmorDamage(m, damage, s.playerAttackDamageTypeID, &packets)
+	if armorAbsorbed {
+		damage = 0
+	}
 	// Wither 半血后的护甲阶段按倍率减伤。
 	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
@@ -1532,10 +1538,15 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
 	position := [3]float64{m.X, m.Y + 1, m.Z}
-	packets := [][]byte{
+	packets = append(packets,
 		protocol.EncodeHurtAnimation(m.ID, m.Yaw),
 		protocol.EncodeDamageEvent(m.ID, s.playerAttackDamageTypeID, player.entityID, player.entityID, &position),
-		protocol.EncodeEntitySoundEffect(s.mobHurtSound(kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0),
+	)
+	// 被狼铠吸收时原版不发出生物受击音效（改用 wolf armor 音效，由
+	// absorbWolfArmorDamage 追加）。
+	if !armorAbsorbed {
+		packets = append(packets, protocol.EncodeEntitySoundEffect(
+			s.mobHurtSound(kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0))
 	}
 	died := m.Health <= 0
 	// 猪灵受击后激怒（原版猪灵未被激怒时保持中立）。

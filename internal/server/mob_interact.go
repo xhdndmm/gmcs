@@ -69,11 +69,21 @@ func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
 	case mobHorse, mobDonkey, mobMule, mobCamel:
 		return strings.HasSuffix(name, "_horse_armor")
 	case mobWolf:
-		return name == "minecraft:wolf_armor"
+		return name == wolfArmorItemName
 	case mobLlama, mobTraderLlama:
 		return strings.HasSuffix(name, "_carpet")
 	}
 	return false
+}
+
+// mobAcceptsBodyEquipment 报告生物当前是否接受这件 body 装备。
+// 对照 1.21.11 的 Wolf.mobInteract：狼铠要求已剔服、属于该玩家且 body 槽为空
+// （成年由调用方保证）；马/羊驼等沿用既有的“可反复覆盖”简化。
+func mobAcceptsBodyEquipment(m *mob, player *session) bool {
+	if m.Kind != mobWolf {
+		return true
+	}
+	return m.Tamed && m.Owner == player.name && m.Equipment[protocol.EquipmentBody].IsEmpty()
 }
 
 // tryPigInteraction 处理给可骑乘生物上鞍或骑乘。// tryPigInteraction 处理给可骑乘生物上鞍或骑乘。猪有专门的 Saddle 元数据；
@@ -152,6 +162,10 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		return
 	}
 	if s.tryUseInteraction(player, details) {
+		return
+	}
+	// 已驯服的狼：主人手持剪刀右键取下狼铠（原版 Entity.attemptToShearEquipment）。
+	if s.tryShearWolfArmor(player, details) {
 		return
 	}
 	// 已驯服猫/狼/鹦鹉：空手右键切换坐下/站起（原版 TamableAnimal）。
@@ -249,7 +263,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	} else if consumed || sheared {
 
 		// 驯服食物/剪毛已处理，跳过后续食物/繁殖分支。
-	} else if !m.Baby && mobBodyEquipmentAllowed(m.Kind, held) {
+	} else if !m.Baby && mobBodyEquipmentAllowed(m.Kind, held) && mobAcceptsBodyEquipment(m, player) {
 		m.Equipment[protocol.EquipmentBody] = held
 		packets = append(packets, mobEquipmentPacket(m))
 		consumed = true
@@ -351,5 +365,59 @@ func (s *Server) tryToggleTamedSitting(player *session, details protocol.Interac
 		flags |= 1
 	}
 	player.tryWrite(protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataTamableFlagsIndex, byte(flags)))
+	return true
+}
+
+// tryShearWolfArmor 处理主人手持剪刀右键取下狼铠。
+//
+// 对照 1.21.11 的 Entity.attemptToShearEquipment（由 Entity.interact 在
+// mobInteract 之前调用）：手持剪刀、未潜行、玩家拥有该狼且 body 槽为狼铠时，
+// 剪刀消耗 1 点耐久，铠甲被取下并掉落在狼所在位置（spawnAtLocation），
+// 同时播放 item.shears.snip（Equippable 组件的默认剪取音效）。带绑定诅咒的
+// 铠甲仅创造模式玩家可取下。
+func (s *Server) tryShearWolfArmor(player *session, details protocol.InteractDetails) bool {
+	if player.sneaking {
+		return false
+	}
+	handSlot := player.selectedHotbarSlot()
+	if details.Hand == 1 {
+		handSlot = item.SlotOffhand
+	}
+	if !isItem(player.inventory.Get(handSlot), "minecraft:shears") {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	s.entityMu.Lock()
+	m := s.mobs[details.TargetID]
+	if m == nil || m.Dead || m.Dim != player.dimensionID() || m.Kind != mobWolf ||
+		!m.Tamed || m.Owner != player.name ||
+		!isItem(m.Equipment[protocol.EquipmentBody], wolfArmorItemName) ||
+		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		s.entityMu.Unlock()
+		return false
+	}
+	armor := m.Equipment[protocol.EquipmentBody]
+	creative := player.gameModeID() == uint8(config.GameModeCreative)
+	// 原版：带绑定诅咒的装备不能被生存模式玩家剪下。
+	if !creative && enchantLevel(armor, enchants().bindingCurse) > 0 {
+		s.entityMu.Unlock()
+		return false
+	}
+	m.Equipment[protocol.EquipmentBody] = item.Empty()
+	id, dim, x, y, z := m.ID, m.Dim, m.X, m.Y, m.Z
+	packet := encodeEquipmentPacket(id, &m.Equipment)
+	s.entityMu.Unlock()
+
+	// 剪刀消耗 1 点耐久（原版 shears.hurtAndBreak(1, player, hand)）。
+	if !creative {
+		player.damageInventoryItem(handSlot, 1)
+	}
+	// 取下的铠甲掉落在狼脚下（原版 spawnAtLocation）。
+	s.spawnItem(dim, armor, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.shears.snip"); ok {
+		s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
+			sound, protocol.SoundCategoryNeutral, id, 1, 1, 0), x, z, s.playerSnapshot())
+	}
+	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	return true
 }

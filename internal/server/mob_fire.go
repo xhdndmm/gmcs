@@ -156,14 +156,24 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 		return false
 	}
 	m.HurtCooldown = mobHurtCooldownTicks
+	// 狼铠：原版 Wolf.actuallyHurt 完全吸收伤害（生命值不变），改为消耗铠甲耐久。
+	armorAbsorbed := s.absorbWolfArmorDamage(m, damage, damageTypeID, &env.packets)
+	if armorAbsorbed {
+		damage = 0
+	}
 	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
 	position := [3]float64{m.X, m.Y + 1, m.Z}
 	env.packets = append(env.packets,
 		protocol.EncodeHurtAnimation(m.ID, m.Yaw),
 		protocol.EncodeDamageEvent(m.ID, damageTypeID, 0, 0, &position),
-		protocol.EncodeEntitySoundEffect(s.mobHurtSound(m.Kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0),
 	)
+	// 被狼铠吸收时原版不发出生物受击音效（改用 wolf armor 音效，由
+	// absorbWolfArmorDamage 追加）。
+	if !armorAbsorbed {
+		env.packets = append(env.packets, protocol.EncodeEntitySoundEffect(
+			s.mobHurtSound(m.Kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0))
+	}
 	if m.Health <= 0 {
 		m.Health = 0
 		m.Dead = true

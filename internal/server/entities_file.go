@@ -922,6 +922,13 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		m.NoAI = record.NoAI
 		m.Invulnerable = record.Invulnerable
 		m.Glowing = record.Glowing
+		// 可剔服生物（狼/猫/鹦鹉）的剔服归属：狼铠等 body 装备只能由主人
+		// 取下，因此必须随存档恢复。
+		if isTamableMob(kind) {
+			m.Tamed = record.Tamed
+			m.Sitting = record.Sitting
+			m.Owner = record.Owner
+		}
 		if kind == mobPig {
 			m.Saddle = record.Saddle
 		}
