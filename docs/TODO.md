@@ -292,6 +292,9 @@
   `TestFishingJunkDamage`。
 - 钓鱼天气修正：靠近阶段按原版 `FishingHook.catchingFish` 的 step
   （雨天 +1、上方遮挡 -1）递减；等待阶段保持不变。`TestFishing*` 通过。
+- 命名牌：右键生物使用物品自身的 `custom_name`，同步 Optional<Component>
+  与 visible 元数据；空名称不消耗，名称随 entities.json 持久化。
+  `TestNameTagNamesMob`/协议布局测试。
 - 新增 `/ban-ip <IP|玩家> [原因]` 与 `/pardon-ip <IP>`：`banned-ips.json`
   持久化，登录阶段优先拒绝；支持在线玩家名解析远端 IP。
   `TestBanIPCommandAndPersistence`/`TestBanIPLoginRejected`。

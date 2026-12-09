@@ -196,8 +196,16 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	woolDrop := int32(0)
 	sheared := false
 
-	// 可驯服生物：喂食对应标签物品，1/3 概率驯服并同步 flags。
-	if !m.Tamed && isTamableMob(m.Kind) {
+	// 命名牌：使用命名牌物品自身的 custom_name 组件；空名称不消耗。
+	if isItem(held, "minecraft:name_tag") && held.CustomName != "" {
+		m.CustomName = held.CustomName
+		m.CustomNameVisible = true
+		packets = append(packets,
+			protocol.EncodeEntityMetadataOptionalText(m.ID, protocol.EntityMetadataCustomNameIndex,
+				protocol.AppendNBTString(nil, m.CustomName)),
+			protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCustomNameVisibleIndex, true))
+		consumed = true
+	} else if !m.Tamed && isTamableMob(m.Kind) {
 		tag := mobTameFoodTag(m.Kind)
 		if tag != "" && registry.ItemInTag(tag, held.ItemID) {
 			if s.nextRandom()%3 == 0 {

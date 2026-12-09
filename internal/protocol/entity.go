@@ -552,3 +552,30 @@ const (
 
 // EntityMetadataItemFrameRotationIndex 是 ItemFrame 的物品旋转（0–7，VarInt）。
 const EntityMetadataItemFrameRotationIndex = 9
+
+// EntityMetadataCustomNameIndex / EntityMetadataCustomNameVisibleIndex 是
+// 所有实体基类的自定义名称字段（组件可选值与可见布尔）。
+const (
+	EntityMetadataCustomNameIndex        = 2
+	EntityMetadataCustomNameVisibleIndex = 3
+)
+
+// EntityMetadataOptionalComponentType 是 EntityDataSerializers.OPTIONAL_COMPONENT
+// 的协议 ID。
+const EntityMetadataOptionalComponentType = 6
+
+// EncodeEntityMetadataOptionalText 编码 Optional<Component> 元数据；
+// componentNBT 为空表示 absent（清除自定义名称）。
+func EncodeEntityMetadataOptionalText(id int32, index uint8, componentNBT []byte) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, EntityMetadataOptionalComponentType)
+	if len(componentNBT) == 0 {
+		packet = append(packet, 0)
+	} else {
+		packet = append(packet, 1)
+		packet = append(packet, componentNBT...)
+	}
+	return append(packet, 0xFF)
+}

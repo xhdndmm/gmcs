@@ -786,6 +786,9 @@ type mob struct {
 	Saddle bool
 	// Sheared 表示羊已被剪毛（原版 Sheep.getSheared）。
 	Sheared bool
+	// CustomName/CustomNameVisible 是命名牌设置的自定义名称。
+	CustomName        string
+	CustomNameVisible bool
 	// Tamed/Sitting 是可驯服生物（猫/狼/鹦鹉/豹猫）的 TamableAnimal 状态；
 	// Owner 是最近一次驯服它的玩家名（用于简单归属持久化）。
 	Tamed   bool

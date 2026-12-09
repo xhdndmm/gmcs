@@ -705,3 +705,40 @@ func TestEncodeEntityMetadataOptionalBlockPos(t *testing.T) {
 		t.Fatal("optional block pos missing present flag")
 	}
 }
+
+// TestEncodeEntityMetadataOptionalText 验证自定义名称的 optional component
+// 布局：index、类型 6、present 字节、网络 NBT 组件。
+func TestEncodeEntityMetadataOptionalText(t *testing.T) {
+	component := AppendNBTString(nil, "Bessie")
+	packet := EncodeEntityMetadataOptionalText(7, EntityMetadataCustomNameIndex, component)
+	offset := 0
+	id, n, err := DecodeVarInt(packet)
+	if err != nil || id != PlayPacketIDEntityMetadata {
+		t.Fatalf("packet id = %d, err=%v", id, err)
+	}
+	offset += n
+	entity, n, err := DecodeVarInt(packet[offset:])
+	if err != nil || entity != 7 {
+		t.Fatalf("entity id = %d, err=%v", entity, err)
+	}
+	offset += n
+	if packet[offset] != EntityMetadataCustomNameIndex {
+		t.Fatalf("index = %d", packet[offset])
+	}
+	offset++
+	typ, n, err := DecodeVarInt(packet[offset:])
+	if err != nil || typ != EntityMetadataOptionalComponentType {
+		t.Fatalf("type = %d, err=%v", typ, err)
+	}
+	offset += n
+	if packet[offset] != 1 {
+		t.Fatal("present = false")
+	}
+	offset++
+	if _, err := SkipNBT(packet, offset); err != nil {
+		t.Fatalf("component NBT: %v", err)
+	}
+	if packet[len(packet)-1] != 0xFF {
+		t.Fatal("metadata terminator missing")
+	}
+}

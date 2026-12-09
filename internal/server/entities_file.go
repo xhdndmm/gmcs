@@ -256,6 +256,9 @@ type mobRecord struct {
 	PandaVariant uint8 `json:"panda_variant,omitempty"`
 	// LifeTicks 是恼鬼等临时召唤生物的剩余寿命。
 	LifeTicks int `json:"life_ticks,omitempty"`
+	// CustomName 是命名牌名称；空表示未命名。
+	CustomName        string `json:"custom_name,omitempty"`
+	CustomNameVisible bool   `json:"custom_name_visible,omitempty"`
 	// Tamed/Sitting/Owner 是可驯服生物的持久化状态。
 	Tamed   bool   `json:"tamed,omitempty"`
 	Sitting bool   `json:"sitting,omitempty"`
@@ -395,34 +398,36 @@ func (s *Server) saveEntities() error {
 		}
 		file := get(m.Dim)
 		file.mobs = append(file.mobs, mobRecord{
-			Type:           mobKinds[m.Kind].name,
-			UUID:           hex.EncodeToString(m.UUID[:]),
-			X:              m.X,
-			Y:              m.Y,
-			Z:              m.Z,
-			Yaw:            m.Yaw,
-			Pitch:          m.Pitch,
-			Health:         m.Health,
-			FireTicks:      m.FireTicks,
-			Charged:        m.Charged,
-			Baby:           m.Baby,
-			AgeTicks:       m.AgeTicks,
-			LoveTicks:      m.LoveTicks,
-			BreedCooldown:  m.BreedCooldown,
-			EggTicks:       m.EggTicks,
-			Size:           m.Size,
-			Saddle:         m.Saddle,
-			Sheared:        m.Sheared,
-			PandaVariant:   m.PandaVariant,
-			LifeTicks:      m.LifeTicks,
-			Tamed:          m.Tamed,
-			Sitting:        m.Sitting,
-			Owner:          m.Owner,
-			Equipment:      storedMobEquipment(m),
-			Trades:         storedMerchantOffers(m.TradeOffers),
-			TradeXP:        m.TradeXP,
-			TradeLevel:     m.TradeLevel,
-			TradeRestockAt: m.TradeRestockAt,
+			Type:              mobKinds[m.Kind].name,
+			UUID:              hex.EncodeToString(m.UUID[:]),
+			X:                 m.X,
+			Y:                 m.Y,
+			Z:                 m.Z,
+			Yaw:               m.Yaw,
+			Pitch:             m.Pitch,
+			Health:            m.Health,
+			FireTicks:         m.FireTicks,
+			Charged:           m.Charged,
+			Baby:              m.Baby,
+			AgeTicks:          m.AgeTicks,
+			LoveTicks:         m.LoveTicks,
+			BreedCooldown:     m.BreedCooldown,
+			EggTicks:          m.EggTicks,
+			Size:              m.Size,
+			Saddle:            m.Saddle,
+			Sheared:           m.Sheared,
+			PandaVariant:      m.PandaVariant,
+			LifeTicks:         m.LifeTicks,
+			CustomName:        m.CustomName,
+			CustomNameVisible: m.CustomNameVisible,
+			Tamed:             m.Tamed,
+			Sitting:           m.Sitting,
+			Owner:             m.Owner,
+			Equipment:         storedMobEquipment(m),
+			Trades:            storedMerchantOffers(m.TradeOffers),
+			TradeXP:           m.TradeXP,
+			TradeLevel:        m.TradeLevel,
+			TradeRestockAt:    m.TradeRestockAt,
 		})
 	}
 	for _, e := range s.items {
@@ -659,18 +664,20 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			pitch = 0
 		}
 		m := &mob{
-			ID:     s.entityIDs.Add(1),
-			UUID:   uuid,
-			TypeID: typeID,
-			Kind:   kind,
-			Dim:    dim,
-			X:      record.X,
-			Y:      record.Y,
-			Z:      record.Z,
-			Yaw:    yaw,
-			Pitch:  pitch,
-			Health: health,
-			Size:   size,
+			ID:                s.entityIDs.Add(1),
+			UUID:              uuid,
+			TypeID:            typeID,
+			Kind:              kind,
+			Dim:               dim,
+			X:                 record.X,
+			Y:                 record.Y,
+			Z:                 record.Z,
+			Yaw:               yaw,
+			Pitch:             pitch,
+			Health:            health,
+			Size:              size,
+			CustomName:        record.CustomName,
+			CustomNameVisible: record.CustomNameVisible,
 		}
 		// 着火时长限幅（异常存档不会让生物永久燃烧）。
 		m.FireTicks = clampStoredInt(record.FireTicks, 0, maxStoredFireTicks)
