@@ -437,9 +437,9 @@ func (s *Server) damageFishingRod(player *session, slot int, stack item.Stack) {
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), updated.AppendSlot(nil)))
 }
 
-// fishingOpenWater 近似原版 FishingHook.isOpenWater：以浮标所在方块为基准，
-// 检查 x/z ±2、y−1..+2 的 5×5×4 体积是否全部为水（含水方块也计入）。
-// 原版还要求流体源与空碰撞形状；本实现未区分流动水，已在 TODO 记录。
+// fishingOpenWater 复刻原版 FishingHook.isOpenWater 的方块谓词：以浮标
+// 所在方块为基准，检查 x/z ±2、y−1..+2 的 5×5×4 体积是否全部为水源
+// 且碰撞形状为空。流动水和 stair/slab 等 waterlogged 固体都不算 open water。
 func fishingOpenWater(w *world.World, x, y, z float64) bool {
 	if w == nil {
 		return false
@@ -452,7 +452,9 @@ func fishingOpenWater(w *world.World, x, y, z float64) bool {
 		for dx := -2; dx <= 2; dx++ {
 			for dz := -2; dz <= 2; dz++ {
 				state := w.BlockAt(bx+dx, by+dy, bz+dz)
-				if !isWaterState(state) && !registry.IsWaterloggedState(state) {
+				info, ok := fluidInfoForFlow(state)
+				if !ok || info.name != waterBlockName || !info.source ||
+					len(registry.BlockStateShape(state)) != 0 {
 					return false
 				}
 			}

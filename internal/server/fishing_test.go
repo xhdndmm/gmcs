@@ -363,8 +363,8 @@ func TestFishingCategoryWeights(t *testing.T) {
 	}
 }
 
-// TestFishingOpenWaterVolume 验证 open_water 的 5×5×4 水体判定：完整水体
-// 返回 true，缺少任意一层水返回 false。
+// TestFishingOpenWaterVolume 验证 open_water 的 5×5×4 水体判定：完整水源
+// 返回 true；缺少任意一层、流动水或带碰撞形状的含水方块返回 false。
 func TestFishingOpenWaterVolume(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
@@ -385,6 +385,24 @@ func TestFishingOpenWaterVolume(t *testing.T) {
 	}
 	if !fishingOpenWater(w, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5) {
 		t.Fatal("完整 5×5×4 水体应判定为 open water")
+	}
+	flowing, ok := fluidFlowingState(waterBlockName, 7)
+	if !ok {
+		t.Fatal("缺少流动水状态")
+	}
+	w.SetBlock(x+2, y+2, z+2, flowing)
+	if fishingOpenWater(w, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5) {
+		t.Fatal("流动水不应判定为 open water")
+	}
+	w.SetBlock(x+2, y+2, z+2, source)
+	waterlogged := registry.PlacementSlabsWaterlogged["minecraft:oak_slab"][0]
+	w.SetBlock(x+2, y+2, z+2, waterlogged)
+	if fishingOpenWater(w, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5) {
+		t.Fatal("带碰撞形状的含水方块不应判定为 open water")
+	}
+	w.SetBlock(x+2, y+2, z+2, source)
+	if !fishingOpenWater(w, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5) {
+		t.Fatal("恢复完整水源后应重新判定为 open water")
 	}
 	w.SetBlock(x+2, y+2, z+2, world.AirBlock)
 	if fishingOpenWater(w, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5) {
