@@ -24,8 +24,11 @@ func TestBanCommandAndPersistence(t *testing.T) {
 	}
 	buf.Reset()
 	instance.handleCommand(player, "/banlist")
-	if text := sessionOutputText(t, buf.Bytes()); !strings.Contains(text, "alice") {
+	if text := sessionOutputText(t, buf.Bytes()); !strings.Contains(text, "alice") || !strings.Contains(text, "cheating") {
 		t.Fatalf("banlist 输出 = %q", text)
+	}
+	if reason := instance.banReason("ALICE"); reason != "cheating" {
+		t.Fatalf("ban reason = %q, want cheating", reason)
 	}
 	cfg := instance.config
 	second, err := newServer(cfg, testGenerator{})
@@ -33,8 +36,8 @@ func TestBanCommandAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer second.closeWorlds()
-	if !second.isBanned("ALICE") {
-		t.Fatal("封禁名单未持久化")
+	if !second.isBanned("ALICE") || second.banReason("ALICE") != "cheating" {
+		t.Fatal("封禁名单/原因未持久化")
 	}
 	instance.handleCommand(player, "/pardon Alice")
 	if instance.isBanned("alice") {
