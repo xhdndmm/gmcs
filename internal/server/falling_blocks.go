@@ -22,6 +22,9 @@ type fallingBlock struct {
 	State   uint16
 	VelY    float64
 	Age     int
+	// FallDistance 是累计下落距离（格），供铁砧落地伤害使用。
+	// 它不写入 entities.json：服务器重启后从 0 重新累计。
+	FallDistance float64
 }
 
 var fallingBlockNames = map[string]bool{
@@ -48,6 +51,65 @@ var fallingBlockNames = map[string]bool{
 	"minecraft:chipped_anvil":              true,
 	"minecraft:damaged_anvil":              true,
 	"minecraft:dragon_egg":                 true,
+}
+
+// fallingAnvilNames 是落地会伤害实体的落方块。原版只在
+// FallingBlockEntity 打开 hurtEntities 的方块上伤害实体，当前实现中
+// 只有铁砧三种损坏状态属于这一类；沙/砂砾/混凝土粉末/龙蛋不伤害实体。
+var fallingAnvilNames = map[string]bool{
+	"minecraft:anvil":         true,
+	"minecraft:chipped_anvil": true,
+	"minecraft:damaged_anvil": true,
+}
+
+// 原版 FallingBlockEntity 的落地伤害参数（fallDamageAmount/fallDamageMax，
+// 铁砧沿用默认值）：每级下落 2 点，单次命中上限 40 点。
+const (
+	fallingAnvilDamagePerBlock = 2.0
+	fallingAnvilDamageMax      = 40.0
+)
+
+// fallingAnvilDamage 按原版 FallingBlockEntity 的落地结算计算铁砧对单个
+// 实体的伤害：i = ceil(fallDistance - 1)，i <= 0 无伤害；否则
+// damage = min(floor(i × 2), 40)。
+//
+// 近似点（未与原版反编译源码逐行核对）：原版使用落方块实体自身的
+// fallDistance（包含落地当 tick 的位移、被流体/方块提前截断的部分），
+// 这里使用本实现累计的垂直下落距离。
+func fallingAnvilDamage(fallDistance float64) float32 {
+	steps := math.Ceil(fallDistance - 1)
+	if steps <= 0 {
+		return 0
+	}
+	return float32(math.Min(math.Floor(steps*fallingAnvilDamagePerBlock), fallingAnvilDamageMax))
+}
+
+// fallingBlockImpactDamage 返回落方块落地时对落点实体的伤害：普通落方块
+// 返回 0，铁砧按 fallingAnvilDamage 结算。
+func (s *Server) fallingBlockImpactDamage(state uint16, fallDistance float64) float32 {
+	name, ok := s.blockNameOf(state)
+	if !ok || !fallingAnvilNames[name] {
+		return 0
+	}
+	return fallingAnvilDamage(fallDistance)
+}
+
+// fallingBlockHitsBox 报告实体碰撞盒是否与落点方块格相交。原版用落方块
+// 实体 0.98³ 的碰撞盒判定，这里用整格方块近似（相触不算）。
+func fallingBlockHitsBox(box world.Box, bx, by, bz int) bool {
+	return box.MaxX > float64(bx) && box.MinX < float64(bx+1) &&
+		box.MaxY > float64(by) && box.MinY < float64(by+1) &&
+		box.MaxZ > float64(bz) && box.MinZ < float64(bz+1)
+}
+
+// fallingAnvilDamageTypeID 返回原版 falling_anvil 伤害类型的同步 ID。
+// 注册表条目缺失时退化为摔落伤害类型（护甲/附魔交互与 falling_anvil
+// 不同，属降级路径，正常构建不会触发）。
+func (s *Server) fallingAnvilDamageTypeID() int32 {
+	if id, ok := registry.SyncEntryID("minecraft:damage_type", "minecraft:falling_anvil"); ok {
+		return id
+	}
+	return s.fallDamageTypeID
 }
 
 // tryStartFallingAt 在方块失去支撑或放置到空中时，把该位置的落方块
@@ -96,6 +158,16 @@ func (s *Server) broadcastFallingAdd(f fallingBlock) {
 	}
 }
 
+// fallingAnvilImpact 是一次铁砧落地命中的落点：用来在 unlock 后给玩家
+// 结算伤害（生物部分在 entityMu 内已结算）。
+type fallingAnvilImpact struct {
+	dim        world.Dimension
+	id         int32
+	bx, by, bz int
+	damage     float32
+	x, z       float64
+}
+
 // tickFallingBlocks 推进掉落物理；落地/落水/超时后结算。
 func (s *Server) tickFallingBlocks() {
 	type fallingMove struct {
@@ -118,11 +190,21 @@ func (s *Server) tickFallingBlocks() {
 		state   uint16
 		x, y, z float64
 	}
+	type fallingMobHit struct {
+		dim     world.Dimension
+		kind    mobKind
+		x, y, z float64
+		packets [][]byte
+		drop    bool
+		baby    bool
+	}
 	var (
 		moves   []fallingMove
 		updates []fallingBlockUpdate
 		removes []fallingRemoval
 		drops   []fallingDrop
+		impacts []fallingAnvilImpact
+		mobHits []fallingMobHit
 	)
 
 	s.entityMu.Lock()
@@ -136,6 +218,9 @@ func (s *Server) tickFallingBlocks() {
 		if f.VelY < -1.2 {
 			f.VelY = -1.2
 		}
+		// 与位置推进一致地下落距离累加：用本 tick 的标称位移，
+		// 使落地当 tick 的位移也计入（与实体 fallDistance 的口径近似）。
+		f.FallDistance += -f.VelY
 		newY := f.Y + f.VelY
 		bx, bz := int(math.Floor(f.X)), int(math.Floor(f.Z))
 		by := int(math.Floor(newY))
@@ -150,6 +235,12 @@ func (s *Server) tickFallingBlocks() {
 				updates = append(updates, fallingBlockUpdate{
 					dim: f.Dim, x: bx, y: by, z: bz, state: f.State,
 				})
+				if damage := s.fallingBlockImpactDamage(f.State, f.FallDistance); damage > 0 {
+					impacts = append(impacts, fallingAnvilImpact{
+						dim: f.Dim, id: f.ID, bx: bx, by: by, bz: bz,
+						damage: damage, x: f.X, z: f.Z,
+					})
+				}
 			}
 			delete(s.fallingBlocks, id)
 			removes = append(removes, fallingRemoval{dim: f.Dim, id: id, x: f.X, z: f.Z})
@@ -167,10 +258,38 @@ func (s *Server) tickFallingBlocks() {
 		packet := protocol.EncodeEntityPositionSync(f.ID, f.X, f.Y, f.Z, 0, 0, 0, 0, 0, true)
 		moves = append(moves, fallingMove{dim: f.Dim, packet: packet, x: f.X, z: f.Z})
 	}
+	// 铁砧落地伤害的生物部分需要在 entityMu 内结算（与闪电伤害一致），
+	// 受击/死亡包与掉落留到解锁后处理。
+	for _, impact := range impacts {
+		for _, m := range s.mobs {
+			if m.Dead || m.Dim != impact.dim || !fallingBlockHitsBox(mobBox(m.X, m.Y, m.Z), impact.bx, impact.by, impact.bz) {
+				continue
+			}
+			env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+			if !s.damageMob(m, impact.damage, s.fallingAnvilDamageTypeID(), &env) {
+				continue
+			}
+			mobHits = append(mobHits, fallingMobHit{
+				dim: m.Dim, kind: m.Kind, x: m.X, y: m.Y, z: m.Z,
+				packets: env.packets, drop: env.drop, baby: env.baby,
+			})
+		}
+	}
 	s.entityMu.Unlock()
 
 	for _, update := range updates {
 		s.broadcastBlockUpdate(update.dim, update.x, update.y, update.z, int32(update.state))
+	}
+	for _, hit := range mobHits {
+		for _, packet := range hit.packets {
+			s.broadcastToNearby(hit.dim, packet, hit.x, hit.z, s.playerSnapshot())
+		}
+		if hit.drop {
+			s.dropMobLoot(hit.kind, hit.dim, hit.x, hit.y, hit.z, 0, hit.baby, false)
+		}
+	}
+	for _, impact := range impacts {
+		s.damageFallingAnvilPlayers(impact)
 	}
 	for _, drop := range drops {
 		s.dropFallingItem(fallingBlock{Dim: drop.dim, State: drop.state, X: drop.x, Y: drop.y, Z: drop.z})
@@ -181,6 +300,25 @@ func (s *Server) tickFallingBlocks() {
 	}
 	for _, move := range moves {
 		s.writeToNearbyPlayers(move.packet, move.dim, move.x, move.z, nil)
+	}
+}
+
+// damageFallingAnvilPlayers 对与铁砧落点相交的玩家结算伤害。原版
+// FallingBlockEntity 以落方块实体为伤害来源，死亡消息为
+// “was squashed by a falling anvil”。调用方不得持有 entityMu。
+func (s *Server) damageFallingAnvilPlayers(impact fallingAnvilImpact) {
+	damageTypeID := s.fallingAnvilDamageTypeID()
+	position := [3]float64{impact.x, float64(impact.by), impact.z}
+	for _, player := range s.playerSnapshot() {
+		if !player.isJoined() || player.dimensionID() != impact.dim || player.isDead() {
+			continue
+		}
+		px, py, pz, _, _ := player.playerPosition()
+		if !fallingBlockHitsBox(playerBox(px, py, pz), impact.bx, impact.by, impact.bz) {
+			continue
+		}
+		s.damagePlayerWithMessage(player, impact.damage, "a falling anvil", impact.id, damageTypeID, &position,
+			"%s was squashed by a falling anvil")
 	}
 }
 
