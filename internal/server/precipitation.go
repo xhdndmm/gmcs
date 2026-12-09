@@ -8,17 +8,18 @@ import (
 	"math"
 	"strconv"
 
+	"gmcs/internal/item"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
 // 群系降水（原版 ServerLevel.tickChunk → tickPrecipitation + Biome.shouldSnow /
-// shouldFreeze）。
+// shouldFreeze）与雪层融化（原版 SnowLayerBlock.randomTick）。
 //
 // 原版对每个可 tick 区块每 tick 抽一个随机方块列（视距 10 时约 441 列/tick），
-// 按群系降水类型落雪/结冰。gmcs 没有区块 tick 网格，改为“每 tick 固定预算、
-// 跨玩家轮转”的抽样：抽样总量与在线人数无关，积雪/结冰因此比原版慢，
-// 但降雪位置与类型规则与原版一致。
+// 按群系降水类型落雪/结冰；雪层融化则由方块随机刻驱动。gmcs 没有区块 tick
+// 网格，两者都改为“每 tick 固定预算、跨玩家轮转”的抽样：抽样总量与在线人数
+// 无关，积雪/结冰/融化因此比原版慢，但方块判定规则与原版一致。
 const (
 	// precipitationSampleBudget 是每 tick 的抽样列数上限（跨玩家轮转）。
 	// 原版视距 10 时约 441 列/tick，这里约为其 1/7。
@@ -27,6 +28,12 @@ const (
 	precipitationRadiusChunks = 8
 	// snowMaxLayers 是雪层的最大层数（原版 SnowLayerBlock.MAX_LAYERS）。
 	snowMaxLayers = 8
+	// snowMeltSampleBudget 是每 tick 检查融化的列数上限（与降雪同一抽样方案）。
+	snowMeltSampleBudget = 64
+	// snowMeltBlockLight 是雪层融化的方块光门槛：原版 1.21.11
+	// SnowLayerBlock.randomTick 判断 getBrightness(LightLayer.BLOCK, pos) > 11，
+	// 只看方块光（日光不会融雪），因此这里比较的是方块光而非 raw brightness。
+	snowMeltBlockLight = 11
 )
 
 // snowLayerState 返回雪层方块在给定层数下的状态 ID。
@@ -55,10 +62,14 @@ func snowLayerCount(state uint16) (int, bool) {
 	return layers, true
 }
 
-// tickPrecipitation 在视距范围内抽样方块列并执行一次原版 tickPrecipitation。
-// 只在降雨（含降雪）时工作；抽样预算固定，按玩家轮转分配。
+// tickPrecipitation 在视距范围内抽样方块列：先执行雪层融化（任何天气都生效），
+// 降雨（含降雪）时再执行一次原版 tickPrecipitation。抽样预算固定，按玩家轮转分配。
 func (s *Server) tickPrecipitation(players []*session) {
-	if !s.isRaining() || len(players) == 0 {
+	if len(players) == 0 {
+		return
+	}
+	s.tickSnowMelt(players)
+	if !s.isRaining() {
 		return
 	}
 	w := s.worldFor(world.DimensionOverworld)
@@ -80,6 +91,59 @@ func (s *Server) tickPrecipitation(players []*session) {
 		z := cz<<4 + s.nextInt(16)
 		s.tryPrecipitation(w, x, z)
 	}
+}
+
+// tickSnowMelt 在视距范围内抽样方块列并执行一次原版 SnowLayerBlock.randomTick。
+// 雪层方块的随机刻与天气无关，因此该抽样每 tick 都运行（不要求降雨）；与降雪
+// 一致，只在有玩家时抽样（原版随机刻只发生在 ticking chunk 里）。
+func (s *Server) tickSnowMelt(players []*session) {
+	w := s.worldFor(world.DimensionOverworld)
+	if w == nil {
+		return
+	}
+	s.precipitationCursor++
+	for i := 0; i < snowMeltSampleBudget; i++ {
+		player := players[(s.precipitationCursor+i)%len(players)]
+		if !player.isJoined() || player.dimensionID() != world.DimensionOverworld {
+			continue
+		}
+		px, _, pz, _, _ := player.playerPosition()
+		centerX := int(math.Floor(px)) >> 4
+		centerZ := int(math.Floor(pz)) >> 4
+		cx := centerX + s.nextInt(2*precipitationRadiusChunks+1) - precipitationRadiusChunks
+		cz := centerZ + s.nextInt(2*precipitationRadiusChunks+1) - precipitationRadiusChunks
+		x := cx<<4 + s.nextInt(16)
+		z := cz<<4 + s.nextInt(16)
+		s.trySnowMelt(w, x, z)
+	}
+}
+
+// trySnowMelt 对一个方块列执行一次原版 SnowLayerBlock.randomTick：列顶是雪层
+// 且该位置的方块光 > 11 时，按原版 dropResources + removeBlock 掉落战利品并
+// 移除整个雪层方块（一次移除全部层数）。
+//
+// 近似：抽样只看列顶方块，因此「被其他方块遮住、不在列顶」的雪层不会被融化
+// （原版每格随机刻都会判定）；掉落物沿用本仓库既有的雪层破坏掉落表。
+func (s *Server) trySnowMelt(w *world.World, x, z int) bool {
+	column, ok := w.ColumnAt(x, z)
+	if !ok || !column.HasTop {
+		return false
+	}
+	// 只有雪层（minecraft:snow，layers 1–8）有该随机刻；雪块 snow_block 不受影响。
+	if _, isSnowLayer := snowLayerCount(column.TopState); !isSnowLayer {
+		return false
+	}
+	if w.LightAt(x, column.TopY, z, false) <= snowMeltBlockLight {
+		return false
+	}
+	if !w.SetBlock(x, column.TopY, z, world.AirBlock) {
+		return false
+	}
+	// 原版先 dropResources 再 removeBlock；这里先移除再掉落，避免方块设置
+	// 失败时重复产生掉落物。
+	s.dropBlockItem(world.DimensionOverworld, column.TopState, x, column.TopY, z, item.Empty())
+	s.broadcastBlockUpdate(world.DimensionOverworld, x, column.TopY, z, int32(world.AirBlock))
+	return true
 }
 
 // fillCauldronFromRain 在降雨列的最高方块为炼药锅时填充一级水。

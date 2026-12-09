@@ -939,6 +939,11 @@ type mob struct {
 	// FireTicks 是剩余着火 tick（原版 Entity.remainingFireTicks）：> 0 时每秒
 	// 受 1 点火焰伤害、入水清零，并通过实体共享标志 bit0 同步给客户端。
 	FireTicks int
+	// TicksFrozen 是累计冻结 tick（原版 Entity.ticksFrozen，0–140）：处于细雪
+	// 时按重叠的细雪方块数累加，离开后每 tick 降 2，火/岩浆清零；
+	// FreezeHurtCooldown 是完全冻结后下一次冻结伤害的倒计时。
+	TicksFrozen        int
+	FreezeHurtCooldown int
 	// FireSynced 是最近一次同步给客户端的着火标志（变化时才发包）。
 	FireSynced bool
 	// LookTarget/LookTicks 是“看向玩家”的当前目标与剩余注视 tick
@@ -1763,6 +1768,15 @@ func (s *Server) tickMobs(players []*session) {
 		// 环境燃烧：接触火/岩浆的点燃、着火伤害与入水熄灭（原版 Entity.baseTick
 		// 与 BaseFireBlock 的方块内效果）。
 		if env, ok := s.tickMobEnvironment(mobWorld, m); ok {
+			envs = append(envs, env)
+			if m.Dead {
+				continue
+			}
+		}
+		// 细雪冻结：累计冻结 tick，完全冻结后周期受到冻结伤害（原版
+		// InsideBlockEffectType.FREEZE 与 LivingEntity.tick 的 freezing 段）。
+		// NoAI 生物同样会冻结，因此放在 NoAI 分支之前。
+		if env, ok := s.tickMobFreeze(mobWorld, m); ok {
 			envs = append(envs, env)
 			if m.Dead {
 				continue
