@@ -141,6 +141,8 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 		}
 	}
 	filtered := joined[:0]
+	minDistSq := minDist * minDist
+	maxDistSq := maxDist * maxDist
 	for _, candidate := range joined {
 		if nameOnly != "" && !commandNameMatches(candidate.name, nameOnly) {
 			continue
@@ -159,13 +161,14 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 		if !spatial.contains(cx, cy, cz) {
 			continue
 		}
-		distance := math.Hypot(math.Hypot(cx-sx, cy-sy), cz-sz)
+		dx, dy, dz := cx-sx, cy-sy, cz-sz
+		distanceSq := dx*dx + dy*dy + dz*dz
 		if kind == 'p' || kind == 'r' || !math.IsInf(maxDist, 1) || minDist > 0 {
 			if candidate.dimensionID() != source.dim {
 				continue
 			}
 		}
-		if distance < minDist || distance > maxDist {
+		if distanceSq < minDistSq || distanceSq > maxDistSq {
 			continue
 		}
 		filtered = append(filtered, candidate)
@@ -175,7 +178,9 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 	nearest := func(a, b *session) bool {
 		ax, ay, az, _, _ := a.playerPosition()
 		bx, by, bz, _, _ := b.playerPosition()
-		return math.Hypot(math.Hypot(ax-source.x, ay-source.y), az-source.z) < math.Hypot(math.Hypot(bx-source.x, by-source.y), bz-source.z)
+		adx, ady, adz := ax-source.x, ay-source.y, az-source.z
+		bdx, bdy, bdz := bx-source.x, by-source.y, bz-source.z
+		return adx*adx+ady*ady+adz*adz < bdx*bdx+bdy*bdy+bdz*bdz
 	}
 	if sortMode == "" {
 		switch kind {

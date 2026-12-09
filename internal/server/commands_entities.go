@@ -234,6 +234,8 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 	}
 	entities := s.snapshotCommandEntities()
 	filtered := make([]commandEntity, 0, len(entities))
+	minDistSq := minDist * minDist
+	maxDistSq := maxDist * maxDist
 	for _, entity := range entities {
 		if entity.dim != source.dim {
 			continue
@@ -263,22 +265,24 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 			continue
 		}
 		sx, sy, sz := source.x, source.y, source.z
-		distance := math.Hypot(math.Hypot(entity.x-sx, entity.y-sy), entity.z-sz)
-		if distance < minDist || distance > maxDist {
+		dx, dy, dz := entity.x-sx, entity.y-sy, entity.z-sz
+		distanceSq := dx*dx + dy*dy + dz*dz
+		if distanceSq < minDistSq || distanceSq > maxDistSq {
 			continue
 		}
 		filtered = append(filtered, entity)
 	}
 	entities = filtered
 	sx, sy, sz := source.x, source.y, source.z
-	distance := func(entity commandEntity) float64 {
-		return math.Hypot(math.Hypot(entity.x-sx, entity.y-sy), entity.z-sz)
+	distanceSq := func(entity commandEntity) float64 {
+		dx, dy, dz := entity.x-sx, entity.y-sy, entity.z-sz
+		return dx*dx + dy*dy + dz*dz
 	}
 	switch sortMode {
 	case "nearest":
-		sort.SliceStable(entities, func(i, j int) bool { return distance(entities[i]) < distance(entities[j]) })
+		sort.SliceStable(entities, func(i, j int) bool { return distanceSq(entities[i]) < distanceSq(entities[j]) })
 	case "furthest":
-		sort.SliceStable(entities, func(i, j int) bool { return distance(entities[i]) > distance(entities[j]) })
+		sort.SliceStable(entities, func(i, j int) bool { return distanceSq(entities[i]) > distanceSq(entities[j]) })
 	case "random":
 		s.shuffleCommandEntities(entities)
 	}
