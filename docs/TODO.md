@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-10（HEAD 929f314 + 本轮 5 个 TODO：协议审计、崩溃/IO 恢复、区块流送指标）
+> 最后整理：2026-12-10（第一批 `2ea57f8..afbff4c`，第二批同日提交；结构默认启用与鞘翅第一阶段已记录）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -61,6 +61,51 @@
 - 验证：`go build ./...`、`go vet ./...`、`internal/protocol` 整包、上述
   定向测试、`test-groups.py --verify`、文档链接与 gofmt 检查均通过。
   按要求未运行全量测试；真实客户端视觉与 `-race` 仍由 CI/外部验证。
+
+### 1.21 区块流送回归、结构生产开关与鞘翅第一阶段（2026-12-10，第二批）
+
+- **传送/重生/维度切换区块重发**：新增 `internal/server/dimension_chunk_resend_test.go`
+  4 个协议级测试（同维度近距/远距 `/tp`、死亡重生、跨维度切换、旧 generation
+  帧隔离）。修复两个真实缺陷：
+  - `teleportTo` 此前同维度 `/tp` 也清空 `sentChunks`，导致窗口内区块重复
+    ChunkData、视距外旧区块永远收不到 Forget；改为仅跨维度重置（原版
+    ChunkMap 语义）。
+  - `streamChunks` 的“generation 校验→帧入队”不是原子的，旧维度帧可能排到
+    Respawn/新中心之后；改为先编码/预压缩，再持 `chunkSendMu → chunkMu`
+    （与既有 `broadcastBlockUpdate → queueBlockUpdate` 同序）做非阻塞入队，
+    锁内不做阻塞网络写。
+  回归：34 个既有 chunk/teleport/dimension/portal/respawn 测试通过；mi 上
+  `-race` 通过。
+- **预取队列积压降级**：新增 `internal/world/prefetch_degrade_test.go`
+  （队列满不阻塞/撤销 pending、优先级回退、双队列满 future 失败、排空后恢复）
+  与 `internal/server/session_chunk_backlog_test.go`（视距 10 积压、tick 持续
+  前进、`/list` 不被阻塞、rate=1 限速、队列有界并最终排空）。未改生产代码
+  （审计确认 `Prefetch`/`PrefetchPriority` 已是非阻塞降级）。
+- **结构起点持久化重启**：新增
+  `internal/world/vanilla/structure_store_restart_test.go`（7 个测试：重启后
+  pieces/方块/方块实体/junction 一致、缓存驱逐后读盘、读盘而非重建、重复
+  save 幂等、不可用目录、Router 接线）与 `internal/server/world_structure_test.go`
+  （真实 server 的 `<WorldDir>/structure_starts` 跨重启一致）。
+- **修复生产缺口：结构从未放置**：`router.go` 的 `structuresEnabled` 自引入
+  以来默认 false，`applyStructures`/`BeardifierForChunk` 全被挡住，服务器与
+  `structure_starts` 持久化从未生效。现默认开启，`SetStructuresEnabled(false)`
+  保留给 vancmp/诊断。**可观察行为变化**：新生区块开始放置结构；已有区块不会
+  回溯。单次观测区块 (0,0) 种子 4321 生成 1.78s → 2.51s（非 benchmark）。
+- **结构内容覆盖**：新增
+  `internal/world/vanilla/structure_content_coverage_test.go`（processor_type
+  数据↔运行时双向校验、1202 个模板方块实体分类、刷怪笼/告示牌往返、34 张
+  战利品表引用）。修复告示牌 `front_text.messages` 为 NBT compound 时文本被
+  静默清空的缺陷（`block_entity.go`）。
+- **鞘翅滑翔第一阶段**：`player_physics.go` 增加视线向量与俯仰加速的
+  服务端补算（俯冲加下落/前向速度、抬头减速/上升，带上限与逐轴 ClipMove），
+  明确是服务端近似；客户端仍是位置权威。新增 `physics_elytra_test.go` 5 个测试，
+  既有 `TestElytra*` 保持通过。
+- **并发修复**：启用结构后暴露 `structureStartStore.dir` 的并发读写（prefetch
+  worker 与 `SetStructureCacheDir`）。store 改为不可变 + 指针原子替换；
+  mi 上 `-race` 覆盖 server/vanilla 结构路径通过。
+- 验证：`go build ./...`、`go vet ./...`、`test-groups.py --verify`、文档链接、
+  gofmt、上述定向测试；C 的全组回归（vanilla structures/terrain/features/data、
+  world core/storage、server world）通过，未改既有测试；未跑全量/本机 race。
 
 ### 1.1 可玩性基线
 
@@ -1847,6 +1892,10 @@
 
 - **可玩性基线**：登录/配置阶段、区块流送、核心世界与容器、命令、天气、
   战斗、农业、状态效果、床重生、主要生物、服务端地图与配方书均已可用。
+- **生产结构放置（2026-12-10 修复）**：`structuresEnabled` 此前默认 false，
+  服务器从未放置结构、`<WorldDir>/structure_starts` 从未创建；现默认 true，
+  新生区块会放置结构与 Beardifier，已有区块不会回溯。单次观测区块 (0,0)
+  种子 4321 生成 1.78s → 2.51s（非 benchmark，见 PERFORMANCE §3.76）。
 - **世界生成基线**（官方 1.21.11 无界面服务端，种子 4321；以下除注明外
   均为历史记录，最新复跑与证据见 §1.18 和 §2.2.1）：
   - 纯地形 64 区块：**0 / 6,291,456**
@@ -2006,8 +2055,15 @@ vancmp 参数：
 - [~] 记录连续移动时前方区块追平时间与最大空洞数：服务器侧指标已就绪
       （`ChunkStreamHoles*`、`ChunkStreamCatchUp*`），数值记录仍待
 - [ ] 验证区块边界处方块、光照、实体不闪烁、不重复、不丢失
-- [ ] 验证传送/重生/维度切换后旧区块卸载与新中心区块重发
-- [ ] 验证预取队列积压时的降级策略（降低发送速率而不是阻塞 tick）
+- [x] 验证传送/重生/维度切换后旧区块卸载与新中心区块重发（2026-12-10）：
+      同维度 /tp 保留 sentChunks（修复重复 ChunkData 与漏发 Forget），跨维度/
+      重生仍重置；streamChunks 的 generation 校验与入队原子化。测试
+      `TestTeleportChunkResend`/`TestRespawnChunkResend`/
+      `TestDimensionSwitchChunkResend`/`TestChunkStreamStopsAfterGenerationChange`；
+      mi `-race` 通过。真实客户端视觉仍待。
+- [x] 验证预取队列积压时的降级策略（降低发送速率而不是阻塞 tick）（2026-12-10）：
+      `TestPrefetchDegrade*` 与 `TestSessionChunkBacklogDegradesWithoutBlockingTick`；
+      队列满丢弃/回退、tick 前进、rate=1 限速、队列有界并排空。未改生产代码。
 - [x] 验证客户端 Chunk Batch Received 慢时不会无限堆积帧缓存（服务端按回报速率节流 + 有界帧缓存测试）
 - [x] 把上述观测做成脚本或服务器侧指标，减少对人工截图依赖（2026-12-10）：
       `MetricsSnapshot` 新增 `ChunkFill*`、`ChunkStreamHoles*`、
@@ -2164,8 +2220,14 @@ vancmp 参数：
 - [ ] 对比启用/禁用 Beardifier 的残差，确认每个结构家族都变好
 - [ ] 建立结构家族参考矩阵：村庄、矿洞、要塞、海底神殿、林地府邸、
       远古城市、试炼密室、堡垒遗迹、下界要塞、末地城、折跃门
-- [ ] 验证 processor、模板方块实体、战利品表、刷怪笼与告示牌
-- [ ] 验证结构起点持久化与重启后不重复/不丢失
+- [x] 验证 processor、模板方块实体、战利品表、刷怪笼与告示牌（2026-12-10）：
+      `TestStructureContentCoverage*` 覆盖全部 processor_type、1202 个模板方块
+      实体、刷怪笼/告示牌往返、34 张战利品表；修复 NBT 文本组件告示牌被清空。
+      未支持字段作为已知缺口列出。
+- [x] 验证结构起点持久化与重启后不重复/不丢失（2026-12-10）：
+      `TestStructureStartRestart*` 与 `TestWorldStructureStartCacheSurvivesRestart`；
+      修复 `structuresEnabled` 默认 false 的生产缺口（服务器此前不放置结构），
+      store 改为不可变以消除并发读写；`-race` 通过。
 - [x] `/locate structure`：已支持 `random_spread` 与 `concentric_rings`
       （要塞）结构，按维度选择 noise setting；无 `structure` 注册表条目的
       近似结构在命令中只做有限范围搜索。
@@ -2742,7 +2804,9 @@ vancmp 参数：
 5. [ ] 整理 forceload 边界 1,239 差异，排除参考生成/tick 伪差。
 6. [x] 骑马最小闭环：鞍、乘客、移动、下马、持久化。
    `TestHorseRiding` 与 `entities.json` 装备/乘客路径已覆盖。
-7. [ ] 鞘翅完整滑翔第一阶段：视线方向与俯仰加速。
+7. [x] 鞘翅完整滑翔第一阶段：视线方向与俯仰加速（2026-12-10，服务端近似）。
+   `physics_elytra_test.go` 覆盖视线/俯仰/速度上限；客户端仍是位置权威，
+   完整原版轨迹与真实客户端验证仍待。
 8. [x] 完整 `RailState` 第一阶段：多段直轨/坡道连接传播；
    回归测试 `TestRailStateMultiSegmentPropagation`。
 9. [ ] 真实客户端流送矩阵脚本化，至少覆盖 view_distance 10 直走。
@@ -3469,7 +3533,7 @@ vancmp 参数：
 | 世界生成 | 基础地形/cave 历史为 0；森林、村庄、远区 forceload 边界仍有残差；128×128 参考未完成；不能标记为全部完成 |
 | 群系 | 65/65 有参数/地物运行时，但全部 `[~]`；逐群系地表/气候/生成表/客户端视觉未完成 |
 | 地物 | 204/204 有运行时（`[x]` 172、`[~]` 32、`[ ]` 0）；32 个近似项未逐方块对齐 |
-| 结构 | 34/34 有生成路径（`[x]` 0、`[~]` 34）；没有结构通过完整逐方块参考验收 |
+| 结构 | 34/34 有生成路径；2026-12-10 起生产默认放置（此前 `structuresEnabled` 默认 false）；仍无逐方块参考验收 |
 | 方块 | 1,166 个注册项/state/碰撞已覆盖；特殊行为按类别部分实现，不能称全部完成 |
 | 生物 | 基础类型覆盖较全；完整原版 AI/目标选择/生成配额/装备槽/客户端验证均未完成；0 个敌对生物达到完整逐项验证 |
 | 非生物实体 | 主要投射物/载具路径已有；钓鱼浮标基础路径已接入；末影龙火球基础路径已接入；显示实体、鱼钩/鱼群细节、龙息云等仍缺失 |
