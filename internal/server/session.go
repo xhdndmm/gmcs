@@ -775,12 +775,18 @@ func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool
 	return s.airRise <= s.jumpRiseLimit()
 }
 
-// movementSpeedMultiplier 返回速度/缓慢效果对移动速度的乘数。
+// movementSpeedMultiplier 返回速度/缓慢效果与潜行速度对移动速度的乘数。
 // 原版属性修饰：速度每级 +20%，缓慢每级 -15%，合计后下限 1%。
+// 潜行且站在地面上时再乘潜行速度（0.3 + 0.15×迅捷潜行等级）；腾空时
+// （下落/击退/跳跃弧）客户端本就可能快于地面潜行速度，不参与该乘数，
+// 否则逐 tick 速度校验会把合法移动误判成作弊并回拉。
 func (s *session) movementSpeedMultiplier() float64 {
 	speed := float64(s.effectLevel(registry.MobEffectSpeed))
 	slowness := float64(s.effectLevel(registry.MobEffectSlowness))
 	multiplier := 1 + 0.2*speed - 0.15*slowness
+	if s.sneaking && !s.airborne.Load() {
+		multiplier *= sneakSpeedMultiplier(s.swiftSneakLevel())
+	}
 	if multiplier < 0.01 {
 		return 0.01
 	}

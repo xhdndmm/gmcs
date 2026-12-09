@@ -26,6 +26,26 @@ const (
 	playerPhysicsSnap        = 0.5
 )
 
+// 潜行地面移动速度（原版 1.21.2+ 的 minecraft:player.sneaking_speed 属性）：
+// 基础值 0.3 乘到移动速度上，迅捷潜行每级 +0.15。gmcs 没有属性系统
+// （registry 不含 attribute 数据），这两项是按原版数值取的常量近似；
+// 等级由附魔数据限定为 III，见 session.swiftSneakLevel。
+const (
+	playerSneakSpeed         = 0.3
+	playerSwiftSneakPerLevel = 0.15
+)
+
+// sneakSpeedMultiplier 返回潜行时的地面移动速度乘数：
+// 0.3 + 0.15×等级（无附魔 0.3、III 0.75）。
+// 只用于潜行状态：原版迅捷潜行修改的是 player.sneaking_speed，
+// 而不是 movement_speed，正常行走不受影响。
+func sneakSpeedMultiplier(level int32) float64 {
+	if level <= 0 {
+		return playerSneakSpeed
+	}
+	return playerSneakSpeed + playerSwiftSneakPerLevel*float64(level)
+}
+
 // 鞘翅滑翔第一阶段近似（尚未复刻原版完整 travelFallFlying 迭代）：
 // 垂直项沿用与普通下落相同的 0.08 重力/0.98 阻尼量级，并叠加由视线
 // 俯仰角线性化的升力；水平速度随俯冲角增加，使服务器在客户端超过

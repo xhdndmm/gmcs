@@ -38,8 +38,10 @@ import (
 //     session.soulSpeedMovementMultiplierAt），并按走过的距离消耗靴子耐久；
 //   - 经验修补：拾取经验时修复装备/物品栏中带 mending 的受损物品（每点经验 2 点耐久）；
 //   - 绑定诅咒：生存模式不能从盔甲槽取出；消失诅咒：死亡时不掉落。
+//   - 迅捷潜行：潜行地面移动速度 0.3 + 0.15×等级（见 player_physics.go 的
+//     sneakSpeedMultiplier，只修改潜行速度，不修改正常移动）。
 //
-// 未覆盖（docs/TODO.md 已记录）：深海探索者/迅捷潜行等移动属性
+// 未覆盖（docs/TODO.md 已记录）：深海探索者等其他移动属性
 // （玩家移动由客户端负责）、经验修补在铁砧/砂轮之外的统计行为、
 // 附魔对生物装备的效果（gmcs 生物不穿戴装备）。
 
@@ -80,6 +82,7 @@ type enchantIDs struct {
 	luckOfTheSea         int32
 	lure                 int32
 	soulSpeed            int32
+	swiftSneak           int32
 }
 
 // enchants 返回附魔 ID 表；缺失条目返回 -1（调用方按“无此附魔”处理）。
@@ -127,6 +130,7 @@ var enchants = sync.OnceValue(func() enchantIDs {
 		luckOfTheSea:         lookup("minecraft:luck_of_the_sea"),
 		lure:                 lookup("minecraft:lure"),
 		soulSpeed:            lookup("minecraft:soul_speed"),
+		swiftSneak:           lookup("minecraft:swift_sneak"),
 	}
 })
 
@@ -317,6 +321,28 @@ func (s *session) damageInventoryItem(slot int, amount int32) {
 		return
 	}
 	s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+}
+
+// swiftSneakLevel 返回装备提供的迅捷潜行等级（0 表示无附魔）。
+// 原版把迅捷潜行的效果作为属性修饰符施加在装备上（目标
+// minecraft:player.sneaking_speed），因此取四件护甲槽的最高等级，
+// 并按附魔数据的最大等级（III）截断。
+// 仅由会话读循环调用（与 handleMove 同 goroutine）。
+func (s *session) swiftSneakLevel() int32 {
+	id := enchants().swiftSneak
+	if id < 0 {
+		return 0
+	}
+	best := int32(0)
+	for _, slot := range [...]int{item.SlotFeet, item.SlotLegs, item.SlotChest, item.SlotHead} {
+		if level := enchantLevel(s.inventory.Get(slot), id); level > best {
+			best = level
+		}
+	}
+	if limit, ok := registry.EnchantmentMaxLevel(id); ok && best > limit {
+		best = limit
+	}
+	return best
 }
 
 // airCapacityValue 返回缓存的氧气上限（原版
