@@ -246,6 +246,10 @@ func commandEntityData(entity commandEntity) commandData {
 				commandDataField{"Health", formatDataFloat(entity.mob.Health)},
 				commandDataField{"Dead", fmt.Sprintf("%db", boolByte(entity.mob.Dead))},
 			)
+			if entity.mob.CustomName != "" {
+				fields = append(fields, commandDataField{"CustomName", strconv.Quote(entity.mob.CustomName)})
+			}
+			fields = append(fields, commandDataField{"CustomNameVisible", fmt.Sprintf("%db", boolByte(entity.mob.CustomNameVisible))})
 		}
 	case commandEntityItem:
 		if entity.item != nil {

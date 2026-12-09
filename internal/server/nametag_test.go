@@ -5,6 +5,7 @@
 package server
 
 import (
+	"strings"
 	"testing"
 
 	"gmcs/internal/config"
@@ -42,5 +43,15 @@ func TestNameTagNamesMob(t *testing.T) {
 	}
 	if !player.inventory.Get(slot).IsEmpty() {
 		t.Fatal("name tag was not consumed")
+	}
+	data := commandEntityData(commandEntity{kind: commandEntityMob, mob: pig})
+	found := false
+	for _, field := range data.fields {
+		if field.key == "CustomName" && strings.Contains(field.value, "Bessie") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("entity data 缺少 CustomName: %+v", data.fields)
 	}
 }

@@ -300,6 +300,7 @@
   玩家牵引，不支持栅栏绳结/掉落返还。`TestLeadAttachPullDetach`。
 - 命名牌：右键生物使用物品自身的 `custom_name`，同步 Optional<Component>
   与 visible 元数据；空名称不消耗，名称随 entities.json 持久化。
+  `/data get entity <目标> CustomName` / `CustomNameVisible` 可读取；
   `TestNameTagNamesMob`/协议布局测试。
 - 新增 `/ban-ip <IP|玩家> [原因]` 与 `/pardon-ip <IP>`：`banned-ips.json`
   持久化，登录阶段优先拒绝；支持在线玩家名解析远端 IP。
