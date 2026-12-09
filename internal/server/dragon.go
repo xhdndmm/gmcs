@@ -16,8 +16,10 @@ import (
 //
 // 原版 EnderDragon 的完整路径点 AI（盘旋/俯冲/栖息/龙息）非常复杂；本实现
 // 在原有“固定环绕 + 近战受伤”的基础上补齐了可玩的 Boss 循环：
-//   - 10 颗末地水晶生成在末地黑曜石柱环上；水晶存活时每 10 tick 为 32 格内
-//     的龙恢复 1 点生命；
+//   - 10 颗末地水晶生成在末地黑曜石柱环上；存活且与龙相连（同维度、水平与
+//     垂直距离都在 32 格内）的水晶每 10 tick 为龙恢复 1 点生命，上限 200；
+//     水晶被摧毁后治疗立即停止；
+//     （周期/半径按资料近似，未逐个 jar 逐行校验）
 //   - 龙每 600 tick 进入一次 200 tick 的栖息阶段，落在 (0, 70, 0)，每 20 tick
 //     对 12 格内玩家造成 2 点龙息伤害；
 //   - 攻击水晶会销毁它并产生爆炸；龙死亡后移除 Boss 血条。
@@ -111,7 +113,8 @@ func (s *Server) tickDragon(players []*session) {
 		s.entityMu.Unlock()
 		return
 	}
-	// 水晶治疗：每 10 tick 由每颗存活且在 32 格内的水晶恢复 1 点生命。
+	// 水晶治疗：每 10 tick 由每颗存活且相连的末地水晶恢复 1 点生命（见
+	// tickDragonHealLocked）。
 	s.tickDragonHealLocked(dragon)
 
 	breath := false
@@ -284,7 +287,13 @@ func (s *Server) endExitPortalPresent() bool {
 }
 
 // tickDragonHealLocked 推进一次水晶治疗周期；调用方必须持有 entityMu。
+// 治疗只作用于存活的末影龙：已击败（Dead 或生命归零）的龙不会被水晶复活。
+// 与龙相连的水晶必须存活且位于末地（玩家在非末地放置的水晶只是实体），
+// 并且水平/垂直距离都在 dragonCrystalHealRange 内。
 func (s *Server) tickDragonHealLocked(dragon *dragonEntity) {
+	if dragon == nil || dragon.Dead || dragon.Health <= 0 {
+		return
+	}
 	dragon.HealTicks++
 	if dragon.HealTicks < dragonCrystalHealInterval {
 		return
@@ -294,7 +303,7 @@ func (s *Server) tickDragonHealLocked(dragon *dragonEntity) {
 		return
 	}
 	for _, crystal := range s.dragonCrystals {
-		if crystal.Dead {
+		if crystal.Dead || crystal.Dim != world.DimensionEnd {
 			continue
 		}
 		if math.Hypot(crystal.X-dragon.X, crystal.Z-dragon.Z) > dragonCrystalHealRange ||
