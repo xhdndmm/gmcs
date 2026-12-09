@@ -1626,10 +1626,11 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 			}
 		}
 	}
-	// 潜影贝受击后会尝试短距离传送（原版 Shulker 的 teleport 行为）。
+	// 潜影贝受击后会尝试传送到附近的可站立位置（原版 Shulker#teleportSomewhere）；
+	// 冷却与尝试次数见 shulker.go。
 	if kind == mobShulker && !died {
-		if movePacket := s.teleportShulker(m); movePacket != nil {
-			packets = append(packets, movePacket)
+		if s.tryShulkerTeleport(m) {
+			packets = append(packets, protocol.EncodeEntityPositionSync(m.ID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch, true))
 		}
 	}
 	if died {

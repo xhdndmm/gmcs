@@ -924,6 +924,9 @@ type mob struct {
 	// 召唤恼鬼的独立冷却，避免每 tick 重复召唤。
 	ShootCooldown  int
 	SummonCooldown int
+	// ShulkerTeleportCooldown 是潜影贝距离下一次可尝试传送的剩余 tick
+	// （受击传送与失支撑传送共用，见 shulker.go）。
+	ShulkerTeleportCooldown int
 	// RoarCooldown 是劫掠兽咆哮的剩余冷却。
 	RoarCooldown int
 	// LeapCooldown 是旋风人跳跃规避的剩余冷却。
@@ -2059,19 +2062,25 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		if stats.stationary {
 			// 固定结构实体（潜影贝等）不执行寻路/游荡；潜影贝仍会开壳射击。
-			if m.Kind == mobShulker && nearest != nil && nearestDistance <= 16 {
-				px, py, pz, _, _ := nearest.playerPosition()
-				if attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
-					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
-						shulkerShots = append(shulkerShots, pendingShulkerShot{
-							dim: m.Dim, x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-							target: nearest,
-						})
+			if m.Kind == mobShulker {
+				// 失去支撑（附着方块被破坏）时周期性尝试传送到可站立位置。
+				if s.tickShulkerTeleport(mobWorld, m) {
+					appendMobMove(m, mobWorld, &moves, &insides, &heads)
+				}
+				if nearest != nil && nearestDistance <= 16 {
+					px, py, pz, _, _ := nearest.playerPosition()
+					if attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
+						m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+						if m.ShootCooldown > 0 {
+							m.ShootCooldown--
+						}
+						if m.ShootCooldown <= 0 {
+							m.ShootCooldown = skeletonShootCooldown
+							shulkerShots = append(shulkerShots, pendingShulkerShot{
+								dim: m.Dim, x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+								target: nearest,
+							})
+						}
 					}
 				}
 			}
