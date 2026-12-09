@@ -82,6 +82,7 @@ var commands = []commandSpec{
 	{Name: "clear", ArgName: "target", Level: 2, Node: "gmcs.command.clear"},
 	{Name: "kick", ArgName: "player", Level: 3, Node: "gmcs.command.kick"},
 	{Name: "kill", ArgName: "target", Level: 3, Node: "gmcs.command.kill"},
+	{Name: "damage", ArgName: "target amount [type] [at|by]", Level: 2, Node: "gmcs.command.damage"},
 	{Name: "dimension", ArgName: "name", Level: 3, Node: "gmcs.command.dimension"},
 	{Name: "execute", ArgName: "command", Level: 2, Node: "gmcs.command.execute"},
 	{Name: "data", ArgName: "action", Level: 2, Node: "gmcs.command.data"},
@@ -386,6 +387,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleClearCommand(player, source, argument)
 	case "kill":
 		s.handleKillCommand(player, source, argument)
+	case "damage":
+		s.handleDamageCommand(player, source, argument)
 	case "dimension":
 		s.handleDimensionCommand(player, argument)
 	case "execute":
@@ -1287,6 +1290,7 @@ var commandDescriptions = map[string]string{
 	"experience":  "/experience add|set|query [数量] [目标] — /xp 的别名（支持选择器）",
 	"kick":        "/kick <目标> [原因] — 踢出玩家（支持选择器）",
 	"kill":        "/kill [目标] — 击杀玩家/实体（支持 @e 选择器）",
+	"damage":      "/damage <目标> <伤害> [伤害类型] [at <x y z>|by <实体>] — 造成伤害",
 	"dimension":   "/dimension <overworld|the_nether|the_end> — 切换维度",
 	"execute":     "/execute as|at|positioned|rotated ... run <命令> — 改变命令来源后执行",
 	"data":        "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",
@@ -1488,6 +1492,13 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 	case "kick", "kill":
 		if current == 0 {
 			return targetNames()
+		}
+	case "damage":
+		if current == 0 {
+			return targetNames()
+		}
+		if current == 2 {
+			return append(word("at", "by", "from"), strip(registry.SyncEntryNames("minecraft:damage_type"))...)
 		}
 	case "clear":
 		if current == 0 {

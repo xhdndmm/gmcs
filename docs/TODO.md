@@ -285,6 +285,9 @@
   与原版 level.dat 的自定义条不互通。
 - `/effect give` 增加可选 `隐藏粒子` 参数与 `infinite` 时长（-1），
   设置 visible flag（图标仍显示）；`TestEffectCommand` 覆盖无限时长与隐藏粒子。
+- 新增 `/damage <目标> <伤害> [伤害类型] [at <x y z>|by <实体>]`：
+  玩家/生物伤害，默认 `minecraft:generic`，支持来源位置/实体；测试
+  `TestDamageCommandPlayer`。无 `by` 时沿用普通 hurt 流程，不额外绕过无敌帧。
 - `/kick` 增加可选 `原因`，写入断开提示与广播；目标选择器仍可用。
 - 控制台新增 `op <玩家> [等级]`/`deop <玩家>`，用于恢复被误删的
   `ops.json` 管理员（`TestConsoleOpDeopRecovery`）。
