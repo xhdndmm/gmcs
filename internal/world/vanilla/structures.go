@@ -493,6 +493,9 @@ func (r *structureRuntime) cachedStart(seed int64, setIndex, originX, originZ in
 	return start
 }
 
+// startStore 返回当前的 structure start 磁盘缓存 store。
+// store 不可变（dir 只在创建时设置），目录变化时整体替换指针，因此这个返回值
+// 可以被多个生成 worker 同时使用。
 func (r *structureRuntime) startStore() *structureStartStore {
 	r.storeMu.Lock()
 	defer r.storeMu.Unlock()
@@ -503,11 +506,17 @@ func (r *structureRuntime) startStore() *structureStartStore {
 }
 
 // SetStructureCacheDir 配置结构 start 的磁盘缓存目录；空字符串关闭持久化。
+//
+// applyStructures 与 BeardifierForChunk 每个区块都会调用一次，因此目录未变化时
+// 必须直接返回：store 是不可变的，改目录要替换指针，不能去写并发读取的
+// store.dir（那会是数据竞争）；同时避免每区块替换实例造成分配。
 func (r *structureRuntime) SetStructureCacheDir(dir string) {
-	store := r.startStore()
-	store.mu.Lock()
-	store.dir = dir
-	store.mu.Unlock()
+	r.storeMu.Lock()
+	defer r.storeMu.Unlock()
+	if r.store != nil && r.store.dir == dir {
+		return
+	}
+	r.store = &structureStartStore{dir: dir}
 }
 
 func (r *structureRuntime) selectStartStructure(seed int64, setIndex, originX, originZ int,

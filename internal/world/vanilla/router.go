@@ -93,6 +93,9 @@ func NewRouterWithPerformance(data *Data, settingName string, seed int64, profil
 		biomeSetCache:        make(map[chunkCoord]map[string]struct{}),
 		configuredCache:      make(map[string]placedFeature),
 		structureTerrain:     make(map[chunkCoord]map[string]*[256]int),
+		// 结构放置是生产生成的默认行为：结构起点同时参与 Beardifier 与
+		// 区块末尾的方块放置。诊断/对拍可用 SetStructuresEnabled(false) 关闭。
+		structuresEnabled:    true,
 		biomeFeaturesEnabled: true,
 		regionsEnabled:       true,
 		featureCache:         newFeatureResultCacheWithLimits(profile.FeatureResultCacheLimit, profile.PreparedChunkCacheLimit),

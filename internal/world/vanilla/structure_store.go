@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 )
 
 // structureStartStore 把已经生成的结构 start 持久化到磁盘，避免服务器重启后
@@ -19,8 +18,14 @@ import (
 //
 // 这不是 Anvil 兼容格式，也不替代结构引用/区块状态；它只解决 gmcs 自身
 // 重启后结构展开确定性的问题。
+//
+// store 是不可变的：dir 只在创建时设置，之后只能由 structureRuntime
+// 整体替换（见 structureRuntime.SetStructureCacheDir）。因此 path/load/save
+// 读 dir 不需要锁——多个 prefetch worker 并发展开区块时会共用同一个 store
+// 实例，锁共享可变 dir 才是数据竞争。并发 save 各自写独立的
+// <seed>_<set>_<x>_<z>.json（CreateTemp + Rename），同一 key 的并发写结果
+// 也是某一次完整写入的内容，不需要额外串行化。
 type structureStartStore struct {
-	mu  sync.Mutex
 	dir string
 }
 
@@ -69,10 +74,7 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 	if s == nil || s.dir == "" {
 		return nil, false
 	}
-	s.mu.Lock()
-	path := s.path(key)
-	s.mu.Unlock()
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(s.path(key))
 	if err != nil {
 		return nil, false
 	}
@@ -186,8 +188,6 @@ func (s *structureStartStore) save(key structureStartKey, start *structureStart)
 	if err != nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return
 	}
