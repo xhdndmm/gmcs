@@ -798,6 +798,8 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		player.inventory.Set(slot, stack)
 		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
 	}
+	// 雕刻南瓜/南瓜灯放在两块雪块上会生成雪傀儡（原版 CarvedPumpkinBlock.onPlace）。
+	s.trySpawnSnowGolemOnPumpkin(w, dim, placeX, placeY, placeZ, state)
 }
 
 // ---------------------------------------------------------------------------

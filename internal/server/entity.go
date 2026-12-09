@@ -1046,6 +1046,13 @@ type pendingSnifferDig struct {
 	item    string
 }
 
+// pendingSnowTrail 是雪傀儡走过时留下的一处雪迹（entityMu 解锁后写方块并
+// 广播，避免在实体锁内做区块写入与方块更新）。
+type pendingSnowTrail struct {
+	dim     world.Dimension
+	x, y, z int
+}
+
 // mobEquipmentDrop 是死亡生物装备的待掉落快照（entityMu 解锁后生成）。
 type mobEquipmentDrop struct {
 	dim       world.Dimension
@@ -1589,6 +1596,8 @@ func (s *Server) tickMobs(players []*session) {
 	// 治愈到期的僵尸村民同样要在锁外生成村民（addMob 需要再次加 entityMu）；
 	// 没有到期治愈的帧不分配切片。
 	var cures []pendingZombieVillagerCure
+	// 雪傀儡雪迹同理：锁内只记录位置，解锁后再写方块并广播。
+	var snowTrails []pendingSnowTrail
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -1995,6 +2004,13 @@ func (s *Server) tickMobs(players []*session) {
 						)
 					}
 				}
+			}
+		}
+		// 雪傀儡走过留下雪层（原版 SnowGolem.aiStep）：脚下格是空气而下方
+		// 是可站立方块时记录一处雪迹，解锁后放置 layers=1 的雪。
+		if m.Kind == mobSnowGolem {
+			if trail, ok := s.snowTrailAt(mobWorld, m); ok {
+				snowTrails = append(snowTrails, trail)
 			}
 		}
 		// 成年鸡下蛋：原版 Chicken.aiStep 每 6000–12000 tick 在脚下生成鸡蛋。
@@ -2738,6 +2754,9 @@ func (s *Server) tickMobs(players []*session) {
 	for _, dig := range snifferDigs {
 		s.spawnMobLootItem(dig.dim, dig.x, dig.y, dig.z, dig.item, 1)
 	}
+	for _, trail := range snowTrails {
+		s.placeSnowTrail(trail)
+	}
 	for _, drop := range equipmentDrops {
 		for _, stack := range drop.equipment {
 			if stack.IsEmpty() {
@@ -2993,4 +3012,106 @@ func (s *Server) moveMobToward(w *world.World, m *mob, targetX, targetZ, speed f
 	}
 	// 被挡住时尝试沿单轴滑动。
 	return move(stepX, 0) || move(0, stepZ)
+}
+
+// ---------------------------------------------------------------------------
+// 雪傀儡：南瓜结构生成与雪迹
+// ---------------------------------------------------------------------------
+
+const (
+	// snowGolemBodyBlocks 是雪傀儡结构里头部下方的雪块层数：原版
+	// CarvedPumpkinBlock 要求雕刻南瓜正下方竖直堆叠两块雪块。
+	snowGolemBodyBlocks = 2
+	// snowGolemBodyBlock 是雪傀儡身体的方块名。
+	snowGolemBodyBlock = "minecraft:snow_block"
+)
+
+// snowGolemHeadNames 是能拼成雪傀儡的头部方块：原版 CarvedPumpkinBlock 及其
+// 子类 jack_o_lantern 放置时都会尝试生成傀儡。
+var snowGolemHeadNames = map[string]bool{
+	"minecraft:carved_pumpkin": true,
+	"minecraft:jack_o_lantern": true,
+}
+
+// isSnowBlockState 报告方块状态是否为雪块（雪傀儡身体）。
+func isSnowBlockState(state uint16) bool {
+	name, ok := registry.BlockNameByState(state)
+	return ok && name == snowGolemBodyBlock
+}
+
+// trySpawnSnowGolemOnPumpkin 复刻原版 CarvedPumpkinBlock.onPlace → trySpawnGolem：
+// 头部方块（雕刻南瓜或南瓜灯）正下方是竖直堆叠的两个雪块时，清空这三个方块并在
+// 最下方雪块的位置生成一只雪傀儡（自带南瓜头）。其他摆放方式——普通南瓜、雪块
+// 数量不足、雪块之间夹了别的方块——都不生成实体，方块保持原样。
+//
+// 原版生成后不设置朝向，这里同样保持默认朝向 0。原版剪雪傀儡会掉落雕刻南瓜，
+// 本仓库暂无该交互，故不涉及。调用点只有玩家放置方块（handleUseItemOn）；
+// /setblock 与发射器放置路径尚未接线，因此也不会触发。
+func (s *Server) trySpawnSnowGolemOnPumpkin(w *world.World, dim world.Dimension, x, y, z int, headState uint16) bool {
+	headName, ok := s.blockNameOf(headState)
+	if !ok || !snowGolemHeadNames[headName] {
+		return false
+	}
+	feetY := y - snowGolemBodyBlocks
+	if _, ok := world.SectionIndex(feetY); !ok {
+		return false
+	}
+	if !isSnowBlockState(w.BlockAt(x, y-1, z)) || !isSnowBlockState(w.BlockAt(x, feetY, z)) {
+		return false
+	}
+	// 生物未注册（addMob 会返回 nil）时不要吞掉玩家的方块。
+	if _, ok := s.mobTypeIDs[mobSnowGolem]; !ok {
+		return false
+	}
+	// 原版按 setBlock(..., 2) 依次清空头部、上层雪块、下层雪块。
+	for bodyY := y; bodyY >= feetY; bodyY-- {
+		if !w.SetBlock(x, bodyY, z, world.AirBlock) {
+			return false
+		}
+		s.broadcastBlockUpdate(dim, x, bodyY, z, int32(world.AirBlock))
+	}
+	return s.addMob(dim, mobSnowGolem, float64(x)+0.5, float64(feetY), float64(z)+0.5) != nil
+}
+
+// snowTrailAt 返回雪傀儡这一 tick 应留下雪迹的位置（脚下那一格的方块坐标）。
+//
+// 原版 SnowGolem.aiStep 在自己的脚下格是空气、且 SnowLayerBlock.canSurvive 成立
+// 时放置一层雪。gmcs 用整格方块模型近似 canSurvive：下方格必须是可站立的实心
+// 方块，而且不能已经是一层雪——雪傀儡踩在已有雪层上时原版脚下格不是空气、同样
+// 不会放置；这条同时避免 gmcs 把雪层当整格地面时把雪迹叠成雪柱（叠加会让生物
+// 逐层升高）。
+func (s *Server) snowTrailAt(w *world.World, m *mob) (pendingSnowTrail, bool) {
+	var trail pendingSnowTrail
+	if w == nil {
+		return trail, false
+	}
+	x, y, z := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
+	if _, ok := world.SectionIndex(y); !ok {
+		return trail, false
+	}
+	if !s.isAirState(w.BlockAt(x, y, z)) {
+		return trail, false
+	}
+	below := w.BlockAt(x, y-1, z)
+	if below == world.AirBlock || isWaterState(below) || isLavaState(below) {
+		return trail, false
+	}
+	if _, snowLayer := snowLayerCount(below); snowLayer {
+		return trail, false
+	}
+	return pendingSnowTrail{dim: m.Dim, x: x, y: y, z: z}, true
+}
+
+// placeSnowTrail 在记录的位置放置一层雪并广播（entityMu 解锁后调用：方块写入与
+// 方块更新广播不能在实体锁内进行）。重新读取世界，维度已不存在时跳过。
+func (s *Server) placeSnowTrail(trail pendingSnowTrail) {
+	w := s.worldFor(trail.dim)
+	if w == nil {
+		return
+	}
+	state, ok := snowLayerState(1)
+	if !ok || !w.SetBlock(trail.x, trail.y, trail.z, state) {
+		return
+	}
+	s.broadcastBlockUpdate(trail.dim, trail.x, trail.y, trail.z, int32(state))
 }
