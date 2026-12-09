@@ -1484,3 +1484,20 @@ func (c *bookshelfTransferCommit) close() {
 		c.server.containerTransferMu.Unlock()
 	}
 }
+
+// trappedChestOpen 报告指定位置的陷阱箱是否有玩家打开窗口。原版
+// TrappedChestBlock.getSignal 在打开人数 > 0 时返回 15；容器窗口的 viewers
+// 是服务端权威状态。调用方不得持有 containerMu/container.mu。
+func (s *Server) trappedChestOpen(dim world.Dimension, pos [3]int) bool {
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.containerMu.Lock()
+	container := s.containers[key]
+	s.containerMu.Unlock()
+	if container == nil {
+		return false
+	}
+	container.mu.Lock()
+	open := len(container.viewers) > 0
+	container.mu.Unlock()
+	return open
+}

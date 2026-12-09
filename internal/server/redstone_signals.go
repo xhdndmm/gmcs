@@ -185,6 +185,14 @@ func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir st
 	if power, ok := targetBlockPowerOfState(state); ok {
 		return power
 	}
+	// 陷阱箱只有 waterlogged 属性，不在 StateProps 表中；先按状态名处理
+	// 打开供电，再进入属性表的通用路径。
+	if name, ok := registry.BlockNameByState(state); ok && name == "minecraft:trapped_chest" {
+		if s.trappedChestOpen(w.Dimension(), pos) {
+			return 15
+		}
+		return 0
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
 		return 0
