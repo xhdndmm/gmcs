@@ -1057,6 +1057,7 @@ type pendingArrow struct {
 	targetZ     float64
 	damage      float32
 	potionID    int32
+	poisonTicks int32
 	typeID      int32
 	itemID      int32
 	speed       float64
@@ -2106,7 +2107,8 @@ func (s *Server) tickMobs(players []*session) {
 							mobID: m.ID, dim: m.Dim, player: nearest,
 							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
 							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
-							potionID: strayArrowPotion(m.Kind), typeID: typeID, itemID: itemID,
+							potionID: strayArrowPotion(m.Kind), poisonTicks: strayArrowPoisonTicks(m.Kind),
+							typeID: typeID, itemID: itemID,
 							speed: speed, name: damageName,
 						})
 					}

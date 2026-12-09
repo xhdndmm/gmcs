@@ -48,6 +48,10 @@ type arrowEntity struct {
 	// PotionID 是药箭/药水投射物携带的药水内容（0 = 普通箭/水瓶）；
 	// N > 0 表示药水 ID N-1。
 	PotionID int32
+	// PoisonTicks 大于 0 时表示箭矢命中后施加 Poison I（等级 0）该 tick 数，
+	// 取代 PotionID 的药水效果（PotionID 仍用于箭矢物品与元数据）。
+	// 目前只有沼骸毒箭使用（见 boggedPoisonTicks）。
+	PoisonTicks int32
 	// TypeID 非 0 时覆盖箭矢实体类型（喷溅/滞留药水投射物）。
 	TypeID int32
 	// Spectral 标记光灵箭：命中生物/玩家时施加 200 tick Glowing。
@@ -226,6 +230,7 @@ func (s *Server) fireArrow(p pendingArrow) {
 	}
 	s.entityMu.Lock()
 	arrow.ShooterMobID = p.mobID
+	arrow.PoisonTicks = p.poisonTicks
 	arrow.NoDrop = p.noDrop
 	arrow.Explode = p.explode
 	arrow.WindCharge = p.windCharge
@@ -283,6 +288,7 @@ type arrowHit struct {
 	srcX, srcY, srcZ float64
 	flame            bool
 	potionID         int32
+	poisonTicks      int32
 	name             string
 	wind             bool
 	wither           bool
@@ -305,6 +311,21 @@ var creeperMusicDiscs = [...]string{
 	"minecraft:music_disc_chirp", "minecraft:music_disc_far", "minecraft:music_disc_mall",
 	"minecraft:music_disc_mellohi", "minecraft:music_disc_stal", "minecraft:music_disc_strad",
 	"minecraft:music_disc_ward", "minecraft:music_disc_11", "minecraft:music_disc_wait",
+}
+
+// boggedPoisonTicks 是沼骸毒箭施加的中毒时长（tick）。
+// 原版沼骸在箭矢实体上附加 Poison I 4 秒（Minecraft Wiki・Bogged：
+// "Poison for 4 seconds, dealing 3 damage total"），与毒药水本身
+// 45 秒（PotionPoison 注册表时长）不同。
+const boggedPoisonTicks = 4 * 20
+
+// strayArrowPoisonTicks 返回怪物箭矢命中时附加中毒的时长（0 = 不施加中毒）。
+// 只有沼骸的箭附带中毒，普通骷髅/流浪者的箭不受影响。
+func strayArrowPoisonTicks(kind mobKind) int32 {
+	if kind == mobBogged {
+		return boggedPoisonTicks
+	}
+	return 0
 }
 
 // skeletonKind 报告生物是否属于 entity_type 标签 minecraft:skeletons
@@ -637,7 +658,12 @@ func (s *Server) tickArrows(players []*session) {
 						m.HurtByMobTicks = 200
 					}
 				}
-				if a.PotionID > 0 {
+				if a.PoisonTicks > 0 && !m.Dead {
+					// 沼骸毒箭：固定 4 秒中毒 I，不套用毒药水的 45 秒。
+					applyMobEffectInstance(&m.Effects, registry.MobEffectPoison, a.PoisonTicks, 0)
+					env.packets = append(env.packets,
+						mobEffectPacket(m.ID, registry.MobEffectPoison, m.Effects[registry.MobEffectPoison]))
+				} else if a.PotionID > 0 {
 					s.applyPotionToMobLocked(m, a.PotionID, &env)
 				}
 				if a.Spectral && !m.Dead {
@@ -721,7 +747,8 @@ func (s *Server) tickArrows(players []*session) {
 				hits = append(hits, arrowHit{
 					player: player, ownerID: a.OwnerID, damage: damage, x: a.X, y: a.Y, z: a.Z,
 					srcX: a.X - a.VelX, srcY: a.Y - a.VelY, srcZ: a.Z - a.VelZ,
-					flame: a.Flame, potionID: a.PotionID, name: a.DamageName, wind: a.WindCharge, wither: a.WitherSkull,
+					flame: a.Flame, potionID: a.PotionID, poisonTicks: a.PoisonTicks,
+					name: a.DamageName, wind: a.WindCharge, wither: a.WitherSkull,
 					spectral: a.Spectral,
 				})
 				hitPlayer = true
@@ -893,7 +920,12 @@ func (s *Server) tickArrows(players []*session) {
 			if hit.flame && hit.player.fireTicks.Load() < arrowFlameTicks {
 				hit.player.fireTicks.Store(arrowFlameTicks)
 			}
-			if hit.potionID > 0 {
+			if hit.poisonTicks > 0 {
+				// 沼骸毒箭：固定 4 秒中毒 I，不套用毒药水的 45 秒。
+				if packet := hit.player.applyEffect(registry.MobEffectPoison, hit.poisonTicks, 0, false); packet != nil {
+					hit.player.tryWrite(packet)
+				}
+			} else if hit.potionID > 0 {
 				for _, packet := range s.applyPotionEffects(hit.player, registry.PotionEffectList(hit.potionID-1)) {
 					hit.player.tryWrite(packet)
 				}
