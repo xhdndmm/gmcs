@@ -72,6 +72,9 @@ type containerState struct {
 	hopper *hopperState
 	// brewing 非空时表示酿造台：槽位与进度由 brewingState 权威持有（与酿造 Tick 共享）。
 	brewing *brewingState
+	// crafter 非空时表示合成器：合成器不是可打开的容器，这里只承载运行时状态
+	// （禁用槽位与上电沿锁存），槽位内容保存在区块方块实体中（见 crafting.go）。
+	crafter *crafterState
 	slots   []item.Stack
 	// vehicle 非空时表示箱子船库存（内容不写入区块方块实体）。
 	vehicle *vehicle
@@ -298,7 +301,9 @@ func (s *Server) registerViewer(dim world.Dimension, x, y, z int, def *container
 	key := containerKey{dim: dim, x: x, y: y, z: z}
 	s.containerMu.Lock()
 	container := s.containers[key]
-	if container == nil {
+	if container == nil || container.crafter != nil {
+		// 该坐标可能残留合成器的运行时状态（合成器不是可打开的容器）：
+		// 新的容器窗口必须使用全新的窗口状态。
 		container = &containerState{dim: dim, pos: [3]int{x, y, z}, def: def, slots: items, viewers: make(map[*session]struct{})}
 		s.containers[key] = container
 	}

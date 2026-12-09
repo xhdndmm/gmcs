@@ -331,9 +331,13 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 	}
 	name, _, ok := registry.StateProps(state)
 	if !ok {
-		// 标靶不在属性状态表中，先用状态反解识别再单独分派。
+		// 标靶/合成器不在属性状态表中，先用状态反解识别再单独分派。
 		if _, isTarget := targetBlockPowerOfState(state); isTarget {
 			s.tickTargetBlock(w, key.dim, pos, state)
+			return
+		}
+		if isCrafterState(state) {
+			s.tickCrafter(w, key.dim, pos)
 		}
 		return
 	}
@@ -811,6 +815,9 @@ func (s *Server) refreshRedstoneConsumers(w *world.World, dim world.Dimension, p
 			s.refreshHopperEnabled(w, candidate, state)
 		case isRailState(state):
 			s.refreshRail(w, candidate, state)
+		case isCrafterState(state):
+			// 合成器：上电沿安排合成计划刻（原版 CrafterBlock.neighborChanged）。
+			s.refreshCrafter(w, dim, candidate)
 		}
 		if name, _, ok := registry.StateProps(state); ok && isDispenserBlockName(name) {
 			s.refreshDispenser(w, candidate, state)
