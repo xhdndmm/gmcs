@@ -176,8 +176,10 @@ func (s *Server) tryAttackPainting(player *session, targetID int32) bool {
 	s.entityMu.Unlock()
 	destroy := protocol.EncodeEntityDestroy([]int32{targetID})
 	s.broadcastToNearby(dim, destroy, x, z, s.playerSnapshot())
-	if stack, err := item.FromName("minecraft:painting", 1); err == nil {
-		s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
+	if s.rules.doEntityDrops.Load() {
+		if stack, err := item.FromName("minecraft:painting", 1); err == nil {
+			s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
+		}
 	}
 	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.painting.break"); ok {
 		s.broadcastToNearby(dim, protocol.EncodeSoundEffect(sound, protocol.SoundCategoryNeutral,

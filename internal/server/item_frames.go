@@ -113,15 +113,17 @@ func (s *Server) tryAttackItemFrame(player *session, targetID int32) bool {
 	dim, x, y, z, itemID := frame.Dim, frame.X, frame.Y, frame.Z, frame.ItemID
 	s.entityMu.Unlock()
 	s.broadcastToNearby(dim, protocol.EncodeEntityDestroy([]int32{targetID}), x, z, s.playerSnapshot())
-	if itemID != 0 {
-		s.spawnItem(dim, item.Stack{ItemID: itemID, Count: 1}, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
-	}
-	dropName := "minecraft:item_frame"
-	if frame.Glow {
-		dropName = "minecraft:glow_item_frame"
-	}
-	if stack, err := item.FromName(dropName, 1); err == nil {
-		s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
+	if s.rules.doEntityDrops.Load() {
+		if itemID != 0 {
+			s.spawnItem(dim, item.Stack{ItemID: itemID, Count: 1}, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
+		}
+		dropName := "minecraft:item_frame"
+		if frame.Glow {
+			dropName = "minecraft:glow_item_frame"
+		}
+		if stack, err := item.FromName(dropName, 1); err == nil {
+			s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
+		}
 	}
 	return true
 }

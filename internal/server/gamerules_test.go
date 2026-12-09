@@ -263,3 +263,52 @@ func TestDoTileDropsSuppressesCommandDestroy(t *testing.T) {
 		t.Fatalf("/fill destroy with doTileDrops=false spawned %d drops", after-before)
 	}
 }
+
+// TestDoEntityDropsSuppressesItemFrameDrops 验证 doEntityDrops=false 时展示框
+// 内容物和框本体都不掉落。
+func TestDoEntityDropsSuppressesItemFrameDrops(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "NoFrameDrops")
+	defer conn.Close()
+	player := findSession(t, instance, "NoFrameDrops")
+	px, py, pz, _, _ := player.playerPosition()
+	stoneID, err := registry.ItemID("minecraft:stone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeFrame := func(id int32) {
+		instance.entityMu.Lock()
+		if instance.frames == nil {
+			instance.frames = make(map[int32]*frameEntity)
+		}
+		instance.frames[id] = &frameEntity{
+			ID: id, Dim: player.dimensionID(), X: px + 1, Y: py, Z: pz, ItemID: stoneID,
+		}
+		instance.entityMu.Unlock()
+	}
+	countItems := func() int {
+		instance.entityMu.Lock()
+		defer instance.entityMu.Unlock()
+		return len(instance.items)
+	}
+	instance.rules.doEntityDrops.Store(false)
+	makeFrame(1)
+	before := countItems()
+	if !instance.tryAttackItemFrame(player, 1) {
+		t.Fatal("攻击展示框失败")
+	}
+	if after := countItems(); after != before {
+		t.Fatalf("doEntityDrops=false spawned %d item frame drops", after-before)
+	}
+	instance.rules.doEntityDrops.Store(true)
+	makeFrame(2)
+	before = countItems()
+	if !instance.tryAttackItemFrame(player, 2) {
+		t.Fatal("攻击展示框失败")
+	}
+	if after := countItems(); after != before+2 {
+		t.Fatalf("doEntityDrops=true spawned %d drops, want 2", after-before)
+	}
+}

@@ -472,15 +472,17 @@ func (s *Server) tryAttackVehicle(player *session, targetID int32) bool {
 	}
 	remove := protocol.EncodeRemoveEntities([]int32{targetID})
 	s.broadcastToNearby(dim, remove, x, z, s.playerSnapshot())
-	base, err := item.FromName(itemName, 1)
-	if err == nil {
-		s.spawnItem(dim, base, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
-	}
-	for _, stack := range storage {
-		if stack.IsEmpty() {
-			continue
+	if s.rules.doEntityDrops.Load() {
+		base, err := item.FromName(itemName, 1)
+		if err == nil {
+			s.spawnItem(dim, base, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
 		}
-		s.spawnItem(dim, stack, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+		for _, stack := range storage {
+			if stack.IsEmpty() {
+				continue
+			}
+			s.spawnItem(dim, stack, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+		}
 	}
 	return true
 }
