@@ -504,8 +504,8 @@ func fishingCategoryWeights(luck int32, openWater bool) (fish, junk, treasure in
 }
 
 // rollFishingLoot 按海之眷顾等级抽取钓鱼战利品。
-// 使用原版根表的 quality 权重；不模拟 open_water、天气和每项战利品的
-// 独立随机附魔/损坏状态。
+// 使用原版根表的 quality 权重；junk 皮革靴/鱼竿模拟 set_damage，
+// 仍不模拟每项战利品的独立随机附魔。
 func (s *Server) rollFishingLoot(luck int32, openWater bool) item.Stack {
 	fishWeight, junkWeight, treasureWeight := fishingCategoryWeights(luck, openWater)
 	if fishWeight+junkWeight+treasureWeight <= 0 {
@@ -513,11 +513,13 @@ func (s *Server) rollFishingLoot(luck int32, openWater bool) item.Stack {
 	}
 	roll := s.nextInt(fishWeight + junkWeight + treasureWeight)
 	var table []fishingLootEntry
+	junkCategory := false
 	switch {
 	case roll < fishWeight:
 		table = fishingFishLoot
 	case roll < fishWeight+junkWeight:
 		table = fishingJunkLoot
+		junkCategory = true
 	default:
 		table = fishingTreasureLoot
 	}
@@ -541,6 +543,12 @@ func (s *Server) rollFishingLoot(luck int32, openWater bool) item.Stack {
 	stack, err := item.FromName(name, count)
 	if err != nil {
 		return item.Empty()
+	}
+	// 原版 junk 表中的皮革靴/鱼竿带 set_damage；不生成已损坏物品。
+	if junkCategory && (name == "minecraft:leather_boots" || name == "minecraft:fishing_rod") {
+		if maxDamage, ok := registry.MaxDamage(stack.ItemID); ok && maxDamage > 1 {
+			stack.Damage = 1 + int32(s.nextInt(int(maxDamage-1)))
+		}
 	}
 	return stack
 }

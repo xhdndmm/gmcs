@@ -440,3 +440,24 @@ func TestFishingBobberHooksMob(t *testing.T) {
 		t.Fatalf("鱼竿耐久损耗 = %d, want 1", rod.Damage)
 	}
 }
+
+// TestFishingJunkDamage 验证垃圾表中的皮革靴带合法耐久损耗。
+func TestFishingJunkDamage(t *testing.T) {
+	instance, _, _ := newBossBarCommandTest(t)
+	for i := 0; i < 20000; i++ {
+		stack := instance.rollFishingLoot(0, false)
+		name, _ := registry.ItemName(stack.ItemID)
+		if name != "minecraft:leather_boots" {
+			continue
+		}
+		maxDamage, ok := registry.MaxDamage(stack.ItemID)
+		if !ok || maxDamage <= 1 {
+			t.Fatal("leather_boots 不可损坏")
+		}
+		if stack.Damage <= 0 || stack.Damage >= maxDamage {
+			t.Fatalf("junk 皮革靴 Damage = %d, max = %d", stack.Damage, maxDamage)
+		}
+		return
+	}
+	t.Fatal("未抽到 junk 皮革靴")
+}
