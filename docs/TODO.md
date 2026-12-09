@@ -291,6 +291,9 @@
 - `/kick` 增加可选 `原因`，写入断开提示与广播；目标选择器仍可用。
 - 控制台新增 `op <玩家> [等级]`/`deop <玩家>`，用于恢复被误删的
   `ops.json` 管理员（`TestConsoleOpDeopRecovery`）。
+- CI 修复：空闲 `unloadAllChunks` 递增 chunk cache generation，丢弃卸载窗口内
+  完成的迟到区块帧，避免帧缓存残留；`showDeathMessages` 测试不再裸写
+  players map，改为验证受害者连接没有死亡聊天，消除 race。
 - Review 收口：`/stop` 现在取消并等待全部后台循环后才 `closeWorlds`；
   管理名单损坏时启动 fail-fast；白名单/封禁/管理员/玩家数据写入使用
   fsync+rename；`/save-on` 独立权限节点；`/kick`/`/ban` 命令树可执行；
