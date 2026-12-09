@@ -358,6 +358,13 @@ type session struct {
 	air           atomic.Int32
 	envFireSynced bool
 	envAirSynced  int32
+	// ticksFrozen 是玩家的累计冻结 tick（原版 Entity.ticksFrozen，0–140），
+	// freezeHurtCooldown 是完全冻结后下一次冻结伤害的倒计时，envFreezeSynced
+	// 是最近同步给客户端的冻结 tick（Entity Data 索引 7）。三者都只由服务器
+	// Tick goroutine 访问（不随玩家数据持久化）。
+	ticksFrozen        int
+	freezeHurtCooldown int
+	envFreezeSynced    int32
 
 	// 高频包限流（令牌桶，仅读循环访问）：聊天/命令与移动都会转发给
 	// 其他玩家，防止单客户端包洪泛放大广播成本。

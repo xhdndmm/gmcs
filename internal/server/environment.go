@@ -8,12 +8,13 @@ import (
 	"math"
 	"sync"
 
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
-// 环境效果：玩家环境（岩浆/着火/溺水/岩浆块/仙人掌）与生物细雪冻结。
+// 环境效果：玩家环境（岩浆/着火/溺水/岩浆块/仙人掌）与玩家/生物的细雪冻结。
 // 玩家部分的数值与判定对齐原版 Entity.baseTick / lavaHurt / lavaIgnite 与
 // LivingEntity 的氧气结算：
 //
@@ -46,7 +47,7 @@ const (
 	envCactusDamage = 1
 )
 
-// 细雪冻结（生物）：对照官方 1.21.11 反编译（server_mappings：Entity = cgk、
+// 细雪冻结（玩家与生物）：对照官方 1.21.11 反编译（server_mappings：Entity = cgk、
 // LivingEntity = chl、PowderSnowBlock = eft）：
 //
 //   - PowderSnowBlock 注册的 InsideBlockEffectType.FREEZE 在
@@ -64,11 +65,10 @@ const (
 //     （皮革靴子等）。
 //
 // 已知近似：
-//   - 伤害节奏用每只生物独立的 40 tick 倒计时，而原版用 tickCount % 40
+//   - 伤害节奏用实体独立的 40 tick 倒计时，而原版用 tickCount % 40
 //     （相位取决于实体年龄，服务端无法从本仓库状态观测）；
-//   - 冻结的客户端蓝色叠加（Entity Data 索引 7 DATA_TICKS_FROZEN）未同步，
-//     需逐 tick 同步该字段，客户端视觉本批不验证；
-//   - 玩家冻结需要 per-session 的计数（session*.go），本批只覆盖生物实体。
+//   - 冻结 tick 通过 Entity Data 索引 7（DATA_TICKS_FROZEN）同步到客户端，
+//     但客户端蓝色叠加与伤害动画本批没有真实客户端验证。
 const (
 	// mobFreezeTicksRequired 是开始受到冻结伤害的冻结 tick 阈值
 	// （原版 Entity.BASE_TICKS_REQUIRED_TO_FREEZE / getTicksRequiredToFreeze = 140）。
@@ -84,6 +84,10 @@ const (
 	// mobFreezeExtraDamageMultiplier 是 freeze_hurts_extra_types 实体（烈焰人/
 	// 岩浆怪/炝足兽）的冻结伤害倍率（原版 LivingEntity.hurt：×5）。
 	mobFreezeExtraDamageMultiplier = 5
+	// playerTicksFrozenMetadataIndex 是 Entity Data 中 DATA_TICKS_FROZEN 的索引
+	// （原版 Entity.defineSynchedData 的第 7 项，类型 VarInt）；protocol 包未
+	// 导出该索引，这里按原版定义本地声明。
+	playerTicksFrozenMetadataIndex uint8 = 7
 )
 
 // freezeDamageType 返回 minecraft:freeze 的伤害类型 ID（原版 damageSources().freeze()）。
@@ -96,22 +100,38 @@ var freezeDamageType = sync.OnceValue(func() int32 {
 	return -1
 })
 
+// equipmentPreventsFreeze 报告穿戴的护甲是否命中原版 freeze_immune_wearables
+// 标签（皮革头盔/胸甲/护腿/靴子等，任一件即免疫）。
+// LivingEntity.canFreeze 对穿戴物品的检查只有这一项，生物与玩家共用。
+func equipmentPreventsFreeze(stacks *[protocol.EquipmentSlotCount]item.Stack) bool {
+	for _, slot := range []byte{
+		protocol.EquipmentHead, protocol.EquipmentChest, protocol.EquipmentLegs,
+		protocol.EquipmentFeet, protocol.EquipmentBody,
+	} {
+		stack := stacks[slot]
+		if stack.ItemID != 0 && registry.ItemInTag("minecraft:freeze_immune_wearables", stack.ItemID) {
+			return true
+		}
+	}
+	return false
+}
+
 // mobCanFreeze 对应原版 Entity.canFreeze / LivingEntity.canFreeze：实体类型不在
 // freeze_immune_entity_types 标签，且已穿戴的护甲不在 freeze_immune_wearables 标签。
 func (s *Server) mobCanFreeze(m *mob) bool {
 	if registry.EntityTypeInTag("minecraft:freeze_immune_entity_types", m.TypeID) {
 		return false
 	}
-	for _, slot := range []byte{
-		protocol.EquipmentHead, protocol.EquipmentChest, protocol.EquipmentLegs,
-		protocol.EquipmentFeet, protocol.EquipmentBody,
-	} {
-		stack := m.Equipment[slot]
-		if stack.ItemID != 0 && registry.ItemInTag("minecraft:freeze_immune_wearables", stack.ItemID) {
-			return false
-		}
-	}
-	return true
+	return !equipmentPreventsFreeze(&m.Equipment)
+}
+
+// canFreeze 是玩家侧的 LivingEntity.canFreeze：玩家类型不在
+// freeze_immune_entity_types 标签里，唯一的豁免是穿戴的
+// freeze_immune_wearables（皮革护甲任一件）。装备快照由会话读循环维护，
+// 这里读同一份快照，不在 Tick 中直接访问物品栏。
+func (s *session) canFreeze() bool {
+	snapshot := s.equipmentSnapshot()
+	return !equipmentPreventsFreeze(&snapshot)
 }
 
 // tickMobFreeze 推进生物一帧的细雪冻结，返回需要广播的环境结果（受击动画/
@@ -159,6 +179,50 @@ func (s *Server) tickMobFreeze(w *world.World, m *mob) (mobEnvironment, bool) {
 		return mobEnvironment{}, false
 	}
 	return env, len(env.packets) > 0 || env.drop
+}
+
+// tickPlayerFreeze 推进玩家一帧的细雪冻结，并在完全冻结时结算冻结伤害。
+// 与 tickMobFreeze 共用同一套阈值/衰减/伤害常数与原版判定顺序（原版
+// LivingEntity.tick 的 freezing 段对玩家与生物走同一条代码路径）：火/岩浆的
+// CLEAR_FREEZE 优先，其次进雪按重叠细雪方块数累加，其余情况每 tick 衰减 2；
+// 达到 140 后每 40 tick 结算 1 点 minecraft:freeze 伤害。
+// 玩家没有 freeze_hurts_extra_types 的伤害倍率。
+// 仅由服务器 Tick goroutine 调用。
+func (s *session) tickPlayerFreeze(server *Server, blocks environmentBlocks) {
+	// 常见情况：既不在火/岩浆/细雪里，也没有待衰减的冻结 tick。直接返回，
+	// 避免每 tick 为每个玩家取装备快照（canFreeze 会拿 stateMu）。
+	if !blocks.fire && !blocks.lava && !blocks.powderSnow && s.ticksFrozen == 0 {
+		return
+	}
+	canFreeze := s.canFreeze()
+	switch {
+	// 火方块/岩浆的 CLEAR_FREEZE 优先于进雪累加（原版两者都是方块内效果）。
+	case blocks.fire || blocks.lava:
+		s.ticksFrozen = 0
+	case blocks.powderSnow && canFreeze:
+		s.ticksFrozen = min(s.ticksFrozen+blocks.powderSnowBlocks, mobFreezeTicksRequired)
+	default:
+		s.ticksFrozen = max(s.ticksFrozen-mobFreezeDecayPerTick, 0)
+	}
+	if s.ticksFrozen < mobFreezeTicksRequired || !canFreeze {
+		s.freezeHurtCooldown = 0
+		return
+	}
+	// 完全冻结：每 mobFreezeHurtFrequency tick 结算一次冻结伤害。
+	if s.freezeHurtCooldown > 0 {
+		s.freezeHurtCooldown--
+		if s.freezeHurtCooldown > 0 {
+			return
+		}
+	}
+	s.freezeHurtCooldown = mobFreezeHurtFrequency
+	damageTypeID := freezeDamageType()
+	if damageTypeID < 0 {
+		// 伤害类型表缺失时跳过伤害，而不是发送错误的 ID（与 tickMobFreeze 一致）。
+		return
+	}
+	server.damagePlayerWithMessage(s, mobFreezeDamage, "freeze", 0, damageTypeID, nil,
+		"%s froze to death")
 }
 
 // tickPlayerEnvironment 推进所有在线玩家的环境效果（由服务器 Tick 调用）。
@@ -237,6 +301,9 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 		server.damagePlayerWithMessage(s, envMagmaDamage, "magma", 0, server.hotFloorDamageTypeID, nil,
 			"%s discovered the floor was lava")
 	}
+	// 细雪冻结：复用上面这次方块盒扫描的结果；玩家冻结 tick 存在会话里
+	// （生物走 tickMobFreeze）。
+	s.tickPlayerFreeze(server, blocks)
 	// 溺水：仅当眼睛（头部）浸水时氧气下降。
 	// 呼吸附魔按原版 oxygen_bonus 属性把上限提高到 300 + 等级×20
 	// （LivingEntity.getMaxAirSupply）；上限缓存在 airCapacity。
@@ -271,6 +338,13 @@ func (s *session) syncEnvironmentMetadata(server *Server, players []*session, x,
 			flags = 1 // 实体共享标志 bit0：着火。
 		}
 		packet := protocol.EncodeEntityMetadataByte(s.entityID, 0, flags)
+		server.broadcastToNearby(s.dimensionID(), packet, x, z, players)
+	}
+	// 冻结 tick（Entity Data 索引 7，DATA_TICKS_FROZEN）：取值范围只有 0–140，
+	// 按值变化同步即可（进雪时每 tick 变化，到上限与离雪归零后不再发包）。
+	if frozen := int32(s.ticksFrozen); frozen != s.envFreezeSynced {
+		s.envFreezeSynced = frozen
+		packet := protocol.EncodeEntityMetadataVarInt(s.entityID, playerTicksFrozenMetadataIndex, frozen)
 		server.broadcastToNearby(s.dimensionID(), packet, x, z, players)
 	}
 	// 氧气：跨过 20 的整数倍、重置或耗尽时同步（降低包量；客户端气泡
