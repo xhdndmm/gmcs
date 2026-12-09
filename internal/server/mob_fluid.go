@@ -22,18 +22,36 @@ import (
 
 // mobBoxHasWater 报告碰撞盒覆盖的方块中是否有水（与 itemWaterFlowPush
 // 的流体筛选一致）。
+//
+// 按列批量读取：同一 (x, z) 列的连续 y 用一次 LoadedColumn（区块锁只取
+// 一次、连续区块存储读取）完成，避免逐格 BlockAt 的锁与 map 查找。
+// 区块未加载（LoadedColumn 返回 0）时回退逐格 BlockAt，保持“按需加载
+// 区块”的原有语义。
 func mobBoxHasWater(w *world.World, box world.Box) bool {
 	x0, x1 := int(math.Floor(box.MinX)), int(math.Floor(box.MaxX))
 	z0, z1 := int(math.Floor(box.MinZ)), int(math.Floor(box.MaxZ))
 	y0, y1 := int(math.Floor(box.MinY)), int(math.Floor(box.MaxY))
-	for y := y0; y <= y1; y++ {
-		if _, ok := world.SectionIndex(y); !ok {
-			continue
-		}
-		for x := x0; x <= x1; x++ {
-			for z := z0; z <= z1; z++ {
-				if state := w.BlockAt(x, y, z); isWaterState(state) || registry.IsWaterloggedState(state) {
-					return true
+	var buf [8]uint16
+	for x := x0; x <= x1; x++ {
+		for z := z0; z <= z1; z++ {
+			for y := y0; y <= y1; y += len(buf) {
+				to := y + len(buf) - 1
+				if to > y1 {
+					to = y1
+				}
+				n := w.LoadedColumn(x, y, to, z, buf[:to-y+1])
+				if n == 0 {
+					for yy := y; yy <= to; yy++ {
+						if state := w.BlockAt(x, yy, z); isWaterState(state) || registry.IsWaterloggedState(state) {
+							return true
+						}
+					}
+					continue
+				}
+				for i := 0; i < n; i++ {
+					if state := buf[i]; isWaterState(state) || registry.IsWaterloggedState(state) {
+						return true
+					}
 				}
 			}
 		}

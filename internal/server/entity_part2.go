@@ -171,26 +171,41 @@ func (s *Server) followMobPath(w *world.World, m *mob, speed float64) bool {
 
 // mobGroundY 从 fromY 附近向下寻找可站立地面，避免把下界基岩顶/洞穴
 // 上方的方块误当成目标列地面。炽足兽把岩浆表面视为可站立地面。
+//
+// 空气/水/岩浆先判并携带“上方方块是空气”的结果：常见落地路径只需 2 次
+// 列读取，且不再对空气逐格做方块名二分查找（门判定只在非流体候选上做）。
 func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (float64, bool) {
 	start := int(math.Floor(fromY)) + 1
 	if maxY := world.WorldMinY + world.WorldHeight - 2; start > maxY {
 		start = maxY
 	}
+	aboveAir := false
+	aboveKnown := false
 	for y := start; y >= world.WorldMinY; y-- {
 		state := w.BlockAt(x, y, z)
-		if name, ok := s.blockNameOf(state); ok && isDoorState(state) && doorIsOpenState(name, state) {
-			// 打开的门没有碰撞，不能当作可站立地面。
+		water, lava := isWaterState(state), isLavaState(state)
+		if state == world.AirBlock || water || lava {
+			if m.Kind == mobStrider && lava {
+				return float64(y) + 1, true
+			}
+			aboveAir, aboveKnown = state == world.AirBlock, true
 			continue
 		}
-		if m.Kind == mobStrider && isLavaState(state) {
-			return float64(y) + 1, true
+		// 非空气/水/岩浆的方块才可能是门：只在候选上解析方块名（二分）。
+		if name, ok := s.blockNameOf(state); ok {
+			if _, door := registry.PlacementDoors[name]; door && doorIsOpenState(name, state) {
+				// 打开的门没有碰撞，不能当作可站立地面。
+				aboveAir, aboveKnown = false, true
+				continue
+			}
 		}
-		if state == world.AirBlock || isWaterState(state) || isLavaState(state) {
-			continue
+		if !aboveKnown {
+			aboveAir = y+1 <= world.WorldMinY+world.WorldHeight-1 && s.isAirState(w.BlockAt(x, y+1, z))
 		}
-		if y+1 <= world.WorldMinY+world.WorldHeight-1 && s.isAirState(w.BlockAt(x, y+1, z)) {
+		if aboveAir {
 			return float64(y + 1), true
 		}
+		aboveAir, aboveKnown = s.isAirState(state), true
 	}
 	return 0, false
 }

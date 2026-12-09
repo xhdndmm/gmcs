@@ -1454,7 +1454,6 @@ func (s *Server) tickMobs(players []*session) {
 	moves := scratch.moves[:0]
 	heads := scratch.heads[:0]
 	removals := scratch.removals[:0]
-	targets := scratch.mobTargets[:0]
 	insides := scratch.insides[:0]
 	envs := scratch.envs[:0]
 	ageUps := scratch.ageUps[:0]
@@ -1476,7 +1475,6 @@ func (s *Server) tickMobs(players []*session) {
 		scratch.moves = moves
 		scratch.heads = heads
 		scratch.removals = removals
-		scratch.mobTargets = targets
 		scratch.insides = insides
 		scratch.envs = envs
 		scratch.ageUps = ageUps
@@ -1498,11 +1496,21 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	// 玩家快照只构建一次：后续每只生物的内层循环复用。隐身状态在 tick
 	// 期间不会变化（玩家效果在本函数之前推进），因此无需逐生物加锁读取。
+	// 快照按维度分桶：生物只扫描同维度玩家，内层循环不再比较维度。
+	targetsByDim := &scratch.mobTargetsByDim
+	for i := range targetsByDim {
+		targetsByDim[i] = targetsByDim[i][:0]
+	}
 	for _, player := range players {
 		x, y, z, _, _ := player.playerPosition()
-		targets = append(targets, mobTargetPlayer{
+		dim := player.dimensionID()
+		if int(dim) >= len(targetsByDim) {
+			// 未知维度：原逻辑下它也不会匹配任何生物的有效维度。
+			continue
+		}
+		targetsByDim[dim] = append(targetsByDim[dim], mobTargetPlayer{
 			player:     player,
-			dim:        player.dimensionID(),
+			dim:        dim,
 			x:          x,
 			y:          y,
 			z:          z,
@@ -1510,7 +1518,12 @@ func (s *Server) tickMobs(players []*session) {
 			invisible:  player.hasEffect(registry.MobEffectInvisibility),
 		})
 	}
+	simulationDistance := s.mobSimulationDistance()
 	for id, m := range s.mobs {
+		var targets []mobTargetPlayer
+		if int(m.Dim) < len(targetsByDim) {
+			targets = targetsByDim[m.Dim]
+		}
 		if m.Dead {
 			if passenger := m.Passenger; passenger != nil {
 				// 死亡坐骑必须解除座位；否则玩家会继续保留 mountedVehicle ID，
@@ -1603,9 +1616,6 @@ func (s *Server) tickMobs(players []*session) {
 		)
 		for i := range targets {
 			target := &targets[i]
-			if target.dim != m.Dim {
-				continue
-			}
 			dx := target.x - m.X
 			dy := target.y - m.Y
 			dz := target.z - m.Z
@@ -1700,7 +1710,7 @@ func (s *Server) tickMobs(players []*session) {
 		stats := mobKinds[m.Kind]
 		// 超出模拟距离的生物不推进 AI/移动（原版未加载区块中的生物不 tick）；
 		// 仍保留效果/燃烧等前面的基础结算，并由玩家靠近后恢复。
-		if nearestPlayer != nil && playerDistance > s.mobSimulationDistance() {
+		if nearestPlayer != nil && playerDistance > simulationDistance {
 			continue
 		}
 		// 保留上一 tick 仍有效的玩家目标；攻击者/主人保护目标在下面覆盖。
