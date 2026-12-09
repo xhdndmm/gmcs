@@ -58,7 +58,10 @@ type Beardifier struct {
 }
 
 // NewBeardifier 按原版 eud.a 的输入构造 Beardifier。bounds 为所有片段
-// 包围盒外扩 24 格后的并集；没有片段时返回 nil，等价原版 EMPTY。
+// 包围盒先取并集、再外扩 24 格；没有片段时返回 nil，等价原版 EMPTY。
+//
+// 注意不能逐个外扩后取并集：对于彼此相隔较远的片段，这样做会丢失外层
+// 公共边界，导致区块边缘的 Beardifier 偏移被提前裁剪。
 func NewBeardifier(rigids []beardRigid, pieces []beardBox) *Beardifier {
 	b := &Beardifier{rigids: rigids, pieces: pieces}
 	first := true
@@ -66,7 +69,7 @@ func NewBeardifier(rigids []beardRigid, pieces []beardBox) *Beardifier {
 		if rigid.box.empty() {
 			continue
 		}
-		box := rigid.box.expand(beardKernelRadius)
+		box := rigid.box
 		if first {
 			b.bounds, first = box, false
 		} else {
@@ -77,7 +80,6 @@ func NewBeardifier(rigids []beardRigid, pieces []beardBox) *Beardifier {
 		if box.empty() {
 			continue
 		}
-		box = box.expand(beardKernelRadius)
 		if first {
 			b.bounds, first = box, false
 		} else {
@@ -87,6 +89,7 @@ func NewBeardifier(rigids []beardRigid, pieces []beardBox) *Beardifier {
 	if first {
 		return nil
 	}
+	b.bounds = b.bounds.expand(beardKernelRadius * 2)
 	return b
 }
 
@@ -164,7 +167,9 @@ func beardKernelOffset(dx, dy, dz, height int) float64 {
 	// 核函数查表的 +0.5 落在 dy 轴上（eud.h 的初始化把 0.5 加在查表
 	// 索引最内层的坐标上），不是 height 轴；beard_box 中两者不同。
 	kernelY := float64(dy) + 0.5
-	kernel := math.Exp(-(float64(dx*dx) + kernelY*kernelY + float64(dz*dz)) / 16)
+	// 原版把核函数表初始化为 float[]，因此这里也要先截断到 float32，
+	// 否则在密度符号附近会出现与官方不同的舍入结果。
+	kernel := float64(float32(math.Exp(-(float64(dx*dx) + kernelY*kernelY + float64(dz*dz)) / 16)))
 	factor := -d * invSqrtApprox((float64(dx*dx)+d*d+float64(dz*dz))/2) / 2
 	return factor * kernel
 }
