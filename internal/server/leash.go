@@ -13,6 +13,19 @@ import (
 // tickLeashes 推进玩家牵引绳：解析持有者、同步链接，并在超过 6 格时把
 // 生物拉向持有者。当前只实现玩家牵引，尚未实现栅栏绳结实体。
 func (s *Server) tickLeashes(players []*session) {
+	// 没有牵引时不要每 tick 为玩家构建 UUID map（空服务器热路径）。
+	s.entityMu.Lock()
+	hasLeash := false
+	for _, m := range s.mobs {
+		if m.LeashHolder != [16]byte{} {
+			hasLeash = true
+			break
+		}
+	}
+	s.entityMu.Unlock()
+	if !hasLeash {
+		return
+	}
 	byUUID := make(map[[16]byte]*session, len(players))
 	for _, player := range players {
 		if player != nil && player.isJoined() {
