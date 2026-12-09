@@ -25,6 +25,8 @@ const (
 	componentBannerPatterns       = 70
 	componentBaseColor            = 71
 	componentContainer            = 73
+	// componentInstrument 是山羊角的 instrument 组件（Holder<Instrument>）。
+	componentInstrument = 59
 )
 
 // RawComponent 是一个数据组件的原始网络负载（不含组件 ID）。
@@ -180,6 +182,19 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 			}
 		}
 		return offset, nil
+	case componentInstrument:
+		// Holder<Instrument>：VarInt 1（引用）+ VarInt（同步注册表 ID + 1）。
+		// 首值 0 表示内联值（客户端不会发送内联 instrument），与
+		// banner_patterns 的处理一致：拒绝而不是误解析。
+		kind, offset, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			return offset, err
+		}
+		if kind != 1 {
+			return offset, errUnsupportedComponents
+		}
+		_, next, err := decodeVarIntAt(packet, offset)
+		return next, err
 	}
 	return offset, errUnsupportedComponents
 }

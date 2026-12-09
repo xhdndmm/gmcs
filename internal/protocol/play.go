@@ -725,13 +725,14 @@ const potionContentsComponentID = 49
 // 而 ParseSetCreativeSlot 只填 PotionID：保留原始负载会让 Slot 编码回写 0/空值
 // （附魔、耐久被静默清零）。因此这些 ID 整包拒绝，与 errUnsupportedComponents
 // 的既有约定一致：宁可拒绝，不静默降级。potion_contents 例外：它解析成
-// CreativeSlot.PotionID，能原样回写。
+// CreativeSlot.PotionID，能原样回写。山羊角的 instrument（59）由 item.Stack 以
+// 原始负载保存并原样写回，因此也允许。
 func creativeSlotComponentAllowed(id int32) bool {
 	switch id {
 	case potionContentsComponentID, componentDyedColor, componentMapID, componentMapPostProcessing,
 		componentSuspiciousStewEffect, componentWrittenBookContent, componentFireworkExplosion,
 		componentFireworks, componentBannerPatterns, componentBaseColor, componentPotDecorations,
-		componentContainer:
+		componentContainer, componentInstrument:
 		return true
 	}
 	return false
@@ -767,7 +768,7 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 		return result, fmt.Errorf("invalid creative slot component count %d", added)
 	}
 	// 1.21.11 的 DataComponentPatch 顺序为：添加数量、移除数量、添加的组件、
-	// 移除的组件 ID。仓库的 item.Stack.AppendSlot 与官方抓包负载均按该顺序。
+	// 移除的组件 ID（与 item.Stack.AppendSlot 及官方抓包负载一致）。
 	removed, offset, err := decodeVarIntAt(packet, offset)
 	if err != nil {
 		return result, err

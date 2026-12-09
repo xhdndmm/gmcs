@@ -26,8 +26,92 @@ import (
 // eatDuration 是进食时长（原版 1.6 秒）。
 const eatDuration = 1600 * time.Millisecond
 
-// handleUseItem 处理使用物品请求：开始或继续进食、弓蓄力或盾牌格挡。
-// 由会话读循环调用。
+// 山羊角（原版 GoatHornItem）：右键时播放 instrument 对应的音效事件并施加
+// use_duration 冷却（7 秒 = 140 tick），山羊角不消耗、无耐久，冷却期间不能再吹。
+// 冷却在创造模式同样生效（原版 use() 不区分游戏模式）。
+const (
+	// goatHornCooldownTicks 是山羊角使用后的物品冷却 tick
+	// （原版 instrument 的 use_duration = 7.0 秒）。
+	goatHornCooldownTicks = 140
+	// goatHornCooldownGroup 是 Set Cooldown 的冷却组：山羊角没有 use_cooldown
+	// 组件，原版 ItemCooldowns 因此按物品本身作为冷却组。
+	goatHornCooldownGroup = "minecraft:goat_horn"
+	// instrumentComponentID 是 minecraft:instrument 数据组件的 ID
+	// （1.21.11 reports/registries.json 的 minecraft:data_component_type）。
+	instrumentComponentID = 59
+	// goatHornDefaultInstrument 是物品定义里山羊角的默认 instrument
+	// （1.21.11 reports/items.json）：未携带 instrument 组件的角等效于该值。
+	goatHornDefaultInstrument = "minecraft:ponder_goat_horn"
+)
+
+// goatHornSoundEvents 把 instrument 同步注册表条目映射到音效事件
+// （1.21.11 官方服务端 jar 的 data/minecraft/instrument/*.json 的 sound_event）。
+// instrument 是同步注册表，Registry Data 不携带条目 NBT（由客户端 Known Packs
+// 提供定义），因此服务器需要自带这份对应关系才能广播音效。
+var goatHornSoundEvents = map[string]string{
+	"minecraft:admire_goat_horn": "minecraft:item.goat_horn.sound.4",
+	"minecraft:call_goat_horn":   "minecraft:item.goat_horn.sound.5",
+	"minecraft:dream_goat_horn":  "minecraft:item.goat_horn.sound.7",
+	"minecraft:feel_goat_horn":   "minecraft:item.goat_horn.sound.3",
+	"minecraft:ponder_goat_horn": "minecraft:item.goat_horn.sound.0",
+	"minecraft:seek_goat_horn":   "minecraft:item.goat_horn.sound.2",
+	"minecraft:sing_goat_horn":   "minecraft:item.goat_horn.sound.1",
+	"minecraft:yearn_goat_horn":  "minecraft:item.goat_horn.sound.6",
+}
+
+// goatHornInstrument 返回山羊角堆栈的 instrument 注册表条目名。
+// instrument 组件负载（1.21.11 官方服务端实测）：VarInt 1（引用）+
+// VarInt（instrument 同步注册表 ID + 1）；首值 0 表示内联值，客户端不会发送，
+// 服务器也不产生，按损坏组件处理（不播放音效，而不是退回默认值）。
+// 缺少组件时返回物品定义里的默认 instrument。
+func goatHornInstrument(stack item.Stack) (string, bool) {
+	payload, present := stack.Component(instrumentComponentID)
+	if !present {
+		return goatHornDefaultInstrument, true
+	}
+	kind, offset, err := protocol.DecodeVarInt(payload)
+	if err != nil || kind != 1 {
+		return "", false
+	}
+	encoded, _, err := protocol.DecodeVarInt(payload[offset:])
+	if err != nil || encoded <= 0 {
+		return "", false
+	}
+	names := registry.SyncEntryNames("minecraft:instrument")
+	if int(encoded-1) >= len(names) {
+		return "", false
+	}
+	return names[encoded-1], true
+}
+
+// useGoatHorn 播放山羊角对应 instrument 的音效并向附近玩家广播。
+// 冷却期间直接忽略（原版 GoatHornItem 在冷却外才播放）；山羊角不消耗。
+// 音效分类为 records（原版 SoundSource.RECORDS），位置取玩家当前位置。
+func (s *Server) useGoatHorn(player *session, stack item.Stack) {
+	if player.goatHornCooldown.Load() > 0 {
+		return
+	}
+	instrument, ok := goatHornInstrument(stack)
+	if !ok {
+		return
+	}
+	sound, ok := goatHornSoundEvents[instrument]
+	if !ok {
+		return
+	}
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", sound)
+	if !ok {
+		return
+	}
+	x, y, z, _, _ := player.playerPosition()
+	s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryRecord, x, y, z, 1, 1, 0),
+		player.dimensionID(), x, z, nil)
+	player.goatHornCooldown.Store(goatHornCooldownTicks)
+	player.tryWrite(protocol.EncodeSetCooldown(goatHornCooldownGroup, goatHornCooldownTicks))
+}
+
+// handleUseItem 处理使用物品请求：开始或继续进食、弓蓄力、盾牌格挡，
+// 或吹山羊角。由会话读循环调用。
 func (s *Server) handleUseItem(player *session, hand int32) {
 	if player.isDead() {
 		return
@@ -121,6 +205,9 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 		player.blocking.Store(true)
 		player.blockSlot.Store(int32(slot))
 		player.blockItemID.Store(stack.ItemID)
+		return
+	case "minecraft:goat_horn":
+		s.useGoatHorn(player, stack)
 		return
 	}
 
