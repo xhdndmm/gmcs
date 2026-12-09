@@ -1071,14 +1071,19 @@ func (s *Server) handleClearCommand(player *session, source commandSource, argum
 	anyItem := true
 	itemID := int32(0)
 	itemName := ""
+	itemTag := ""
 	if index < len(fields) {
 		anyItem = false
 		predicate := fields[index]
 		if predicate == "*" {
 			anyItem = true
 		} else if strings.HasPrefix(predicate, "#") {
-			player.tryWrite(protocol.EncodeSystemChat("暂不支持物品标签过滤：" + predicate))
-			return
+			itemTag = qualifyEntityName(strings.TrimPrefix(predicate, "#"))
+			if len(registry.SyncTagEntries("minecraft:item", itemTag)) == 0 {
+				player.tryWrite(protocol.EncodeSystemChat("未知物品标签：" + predicate))
+				return
+			}
+			itemName = predicate
 		} else {
 			id, name, ok := resolveItemName(predicate)
 			if !ok {
@@ -1101,7 +1106,16 @@ func (s *Server) handleClearCommand(player *session, source commandSource, argum
 		}
 	}
 	matches := func(stack item.Stack) bool {
-		return !stack.IsEmpty() && (anyItem || stack.ItemID == itemID)
+		if stack.IsEmpty() {
+			return false
+		}
+		if anyItem {
+			return true
+		}
+		if itemTag != "" {
+			return registry.ItemInTag(itemTag, stack.ItemID)
+		}
+		return stack.ItemID == itemID
 	}
 	for _, target := range targets {
 		remaining := limit

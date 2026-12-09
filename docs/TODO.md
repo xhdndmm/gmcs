@@ -309,6 +309,8 @@
   最多 256 区块；卸载循环用 keep 谓词保留，Serve 每秒确保加载。
   `TestForceloadCommandAndPersistence`。
 - 新增 `/random value|roll`，使用服务器确定性随机源；不支持命名随机序列。
+- `/clear` 支持 `#minecraft:*` 物品标签过滤；`TestClearCommandItemTag`
+  验证标签匹配与数量限制。
   `TestRandomCommand`。
 - 新增 `/teammsg <消息>` 与 `/tm` 别名，只向同队在线玩家发送聊天；
   `TestTeamMsgOnlyTeamMembers`。

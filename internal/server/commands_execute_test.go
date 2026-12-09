@@ -161,6 +161,21 @@ func TestClearCommandItemFilterAndLimit(t *testing.T) {
 	}
 }
 
+func TestClearCommandItemTag(t *testing.T) {
+	instance, player, _ := newExecuteTestServer(t)
+	planks, _ := item.FromName("minecraft:oak_planks", 3)
+	stone, _ := item.FromName("minecraft:stone", 2)
+	player.inventory.Set(0, planks)
+	player.inventory.Set(1, stone)
+	instance.handleCommand(player, "/clear #minecraft:planks")
+	if got := player.inventory.Get(0); !got.IsEmpty() {
+		t.Fatalf("planks = %+v, want empty", got)
+	}
+	if got := player.inventory.Get(1).Count; got != 2 {
+		t.Fatalf("stone count = %d, want 2", got)
+	}
+}
+
 func TestResolveCommandEntitiesExtendedKinds(t *testing.T) {
 	instance, player, _ := newExecuteTestServer(t)
 	instance.entityMu.Lock()
