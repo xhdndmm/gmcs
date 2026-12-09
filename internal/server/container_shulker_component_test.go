@@ -480,9 +480,9 @@ func TestShulkerComponentPayloadMatchesProtocol(t *testing.T) {
 	packet = protocol.AppendVarInt(packet, 1)
 	packet = protocol.AppendVarInt(packet, boxID)
 	packet = protocol.AppendVarInt(packet, 1) // 一个组件
+	packet = protocol.AppendVarInt(packet, 0) // 移除的组件数
 	packet = protocol.AppendVarInt(packet, item.ComponentContainer)
 	packet = append(packet, payload...)
-	packet = protocol.AppendVarInt(packet, 0) // 移除的组件数
 	creativeSlot, err := protocol.ParseSetCreativeSlot(packet)
 	if err != nil {
 		t.Fatalf("ParseSetCreativeSlot 拒绝 container 负载: %v", err)

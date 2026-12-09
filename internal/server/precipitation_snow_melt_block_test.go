@@ -60,7 +60,7 @@ func TestTrySnowMeltColumnTopSnowMelts(t *testing.T) {
 		t.Fatalf("融化后方块 = %d, want 空气", got)
 	}
 
-	snowItem, err := registry.ItemID("minecraft:snow")
+	snowItem, err := registry.ItemID("minecraft:snowball")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestTrySnowMeltColumnTopSnowMelts(t *testing.T) {
 		t.Fatalf("融化掉落物数量 = %d, want 1", len(drops))
 	}
 	if drops[0].Stack.ItemID != snowItem || drops[0].Stack.Count != 1 {
-		t.Fatalf("融化掉落物 = {%d, %d}, want {minecraft:snow, 1}",
+		t.Fatalf("融化掉落物 = {%d, %d}, want {minecraft:snowball, 1}",
 			drops[0].Stack.ItemID, drops[0].Stack.Count)
 	}
 }

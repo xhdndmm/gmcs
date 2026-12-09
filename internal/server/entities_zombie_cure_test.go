@@ -240,7 +240,7 @@ func TestZombieVillagerCureKeepsBabyAge(t *testing.T) {
 // 反弃用（否则玩家走远会丢掉 3–5 分钟的转化结果）。
 func TestZombieVillagerCureSuppressesDespawn(t *testing.T) {
 	instance, _, target := newZombieCureFixture(t, "Despawn", mobZombieVillager)
-	if mobRemoveWhenFarAway(target) {
+	if !mobRemoveWhenFarAway(target) {
 		t.Fatal("未在治愈的僵尸村民应该可以反弃用")
 	}
 	instance.entityMu.Lock()

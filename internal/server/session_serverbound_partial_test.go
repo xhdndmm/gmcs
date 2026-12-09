@@ -182,7 +182,6 @@ func sendSetCreativeSlotComponents(t *testing.T, conn net.Conn, menuSlot int16, 
 	if count > 0 {
 		packet = protocol.AppendVarInt(packet, itemID)
 		packet = append(packet, added...)
-		packet = protocol.AppendVarInt(packet, 0) // removed components
 	}
 	if err := protocol.WritePacketWithCompression(conn, packet, compressionThreshold); err != nil {
 		t.Fatal(err)
@@ -192,6 +191,7 @@ func sendSetCreativeSlotComponents(t *testing.T, conn net.Conn, menuSlot int16, 
 // encodeCreativeComponents 编码 added components 列表（数量 + 每个组件 ID 与负载）。
 func encodeCreativeComponents(componentIDs []int32, payloads [][]byte) []byte {
 	buf := protocol.AppendVarInt(nil, int32(len(componentIDs)))
+	buf = protocol.AppendVarInt(buf, 0) // removed components
 	for i, id := range componentIDs {
 		buf = protocol.AppendVarInt(buf, id)
 		buf = append(buf, payloads[i]...)
@@ -221,7 +221,6 @@ func TestSetCreativeSlotComponentWhitelist(t *testing.T) {
 		packet = protocol.AppendVarInt(packet, 1) // count
 		packet = protocol.AppendVarInt(packet, 1) // item id（解析不校验注册表）
 		packet = append(packet, encodeCreativeComponents([]int32{componentID}, [][]byte{{0x00}})...)
-		packet = protocol.AppendVarInt(packet, 0) // removed components
 		if _, err := protocol.ParseSetCreativeSlot(packet); err == nil {
 			t.Fatalf("组件 %d 带专用字段、无法原样往返，应被拒绝", componentID)
 		}
@@ -257,7 +256,6 @@ func TestSetCreativeSlotComponentWhitelist(t *testing.T) {
 	accepted = protocol.AppendVarInt(accepted, 1)
 	accepted = protocol.AppendVarInt(accepted, bannerID)
 	accepted = append(accepted, acceptedComponents...)
-	accepted = protocol.AppendVarInt(accepted, 0) // removed components
 	slot, err := protocol.ParseSetCreativeSlot(accepted)
 	if err != nil {
 		t.Fatalf("白名单组件应被接受：%v", err)

@@ -1323,8 +1323,6 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	s.tickSleep(players)
 	// 挖掘进度推进与 Block Changed Ack（原版 ServerPlayerGameMode.tick）。
 	s.tickMining(players)
-	// 大滴水叶：实体脚部站在叶面格内时启动 20 tick 倾斜计时（见 blocks.go）。
-	s.tickBigDripleaf(players)
 	// 生成阶段产生的实体（地物展示框等）必须被接管，否则 pendingEntities
 	// 会一直积累；该路径只读取世界列表，不加载区块。
 	s.tickGeneratedEntities()
@@ -1333,6 +1331,9 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 		// 铁傀儡搭建：玩家附近的南瓜 + 铁块结构在原版中放下南瓜即生成铁傀儡，
 		// gmcs 没有方块放置回调，改为生物 tick 前按区块扫描检测（见 spawners.go）。
 		s.tickIronGolemBuilds(players)
+		// 大滴水叶：实体脚部站在叶面格内时启动 20 tick 倾斜计时（见 blocks.go）。
+		// 无玩家时没有 ticking entity，不能因 mob 坐标查询反向加载已卸载区块。
+		s.tickBigDripleaf(players)
 		s.tickMobs(players)
 		s.tickLeashes(players)
 		s.tickEvokerFangs(players)

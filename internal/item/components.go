@@ -669,11 +669,11 @@ func appendNestedStack(dst []byte, s Stack) []byte {
 	dst = protocol.AppendVarInt(dst, s.ItemID)
 	ids := s.componentIDs()
 	dst = protocol.AppendVarInt(dst, int32(len(ids)))
+	dst = protocol.AppendVarInt(dst, 0) // 移除的组件数
 	for _, id := range ids {
 		dst = s.appendComponent(dst, id)
 	}
-	// 本服务器不写移除列表（与 AppendSlot 一致）。
-	return protocol.AppendVarInt(dst, 0)
+	return dst
 }
 
 // normalizeTypedComponents 返回把原始负载形式、但能用专用字段表达的组件
@@ -915,6 +915,10 @@ func readNestedStack(payload []byte, offset, depth int) (Stack, int, error) {
 	if err != nil || added < 0 || added > maxContainerSlots {
 		return Stack{}, offset, fmt.Errorf("invalid nested component count")
 	}
+	removed, offset, err := readVarInt(payload, offset)
+	if err != nil || removed < 0 || removed > maxContainerSlots {
+		return Stack{}, offset, fmt.Errorf("invalid nested removed component count")
+	}
 	stack := Stack{ItemID: itemID, Count: count}
 	for i := int32(0); i < added; i++ {
 		id, next, err := readVarInt(payload, offset)
@@ -938,10 +942,6 @@ func readNestedStack(payload []byte, offset, depth int) (Stack, int, error) {
 			continue
 		}
 		stack = stack.WithComponent(id, payload[start:end])
-	}
-	removed, offset, err := readVarInt(payload, offset)
-	if err != nil {
-		return Stack{}, offset, err
 	}
 	// 本服务器从不写出移除列表；出现时拒绝而不是忽略（否则组件语义会悄悄改变）。
 	if removed != 0 {
