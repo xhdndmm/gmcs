@@ -128,6 +128,9 @@ func TestTellrawClickAndHoverEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("show_entity 编码失败: %v", err)
 	}
+	if _, err := protocol.SkipNBT(component, 0); err != nil {
+		t.Fatalf("show_entity NBT 无效: %v", err)
+	}
 	for _, want := range []string{"show_entity", "minecraft:pig", "Pig"} {
 		if !bytes.Contains(component, []byte(want)) {
 			t.Fatalf("show_entity 缺少 %q", want)
@@ -137,6 +140,9 @@ func TestTellrawClickAndHoverEvents(t *testing.T) {
 	component, err = encodeTellrawComponent(`{"text":"Hi","click_event":{"action":"custom","id":"example:test","payload":{"foo":"bar","n":3,"ok":true}}}`)
 	if err != nil {
 		t.Fatalf("custom 编码失败: %v", err)
+	}
+	if _, err := protocol.SkipNBT(component, 0); err != nil {
+		t.Fatalf("custom NBT 无效: %v", err)
 	}
 	for _, want := range []string{"custom", "example:test", "payload", "foo", "bar"} {
 		if !bytes.Contains(component, []byte(want)) {
