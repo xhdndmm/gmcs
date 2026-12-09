@@ -32,6 +32,8 @@ import (
 //     摔落保护每级 3 EPF，EPF 上限 20，最终伤害 ×(1 - EPF/25)；
 //   - 近战：锋利 +1+0.5×(等级-1)、亡灵杀手/节肢杀手对对应标签 +2.5×等级、
 //     击退 +0.5×等级、火焰附加 4 秒×等级、抢夺增加掉落；
+//   - 荆棘：玩家/生物被近战攻击时按护甲荆棘等级概率反弹伤害
+//     （15%×等级）并消耗护甲耐久；
 //   - 挖掘：效率 +等级²+1（仅在工具速度 > 1 时）、水下挖掘 ÷5（水下速掘无效化）、
 //     精准采集、时运（矿石/红石/青金石/西瓜/燧石/树苗掉落）、剪刀采集树叶；
 //   - 灵魂疾行：在灵魂沙/灵魂土上每级 +10.5% 移动速度（见
@@ -75,6 +77,7 @@ type enchantIDs struct {
 	respiration          int32
 	aquaAffinity         int32
 	depthStrider         int32
+	thorns               int32
 	bindingCurse         int32
 	vanishingCurse       int32
 	frostWalker          int32
@@ -125,6 +128,7 @@ var enchants = sync.OnceValue(func() enchantIDs {
 		respiration:          lookup("minecraft:respiration"),
 		aquaAffinity:         lookup("minecraft:aqua_affinity"),
 		depthStrider:         lookup("minecraft:depth_strider"),
+		thorns:               lookup("minecraft:thorns"),
 		bindingCurse:         lookup("minecraft:binding_curse"),
 		vanishingCurse:       lookup("minecraft:vanishing_curse"),
 		frostWalker:          lookup("minecraft:frost_walker"),
@@ -291,6 +295,151 @@ func (s *Server) damagePlayerArmor(player *session, amount float32) {
 		if !unbreakingSavesDurability(player.server, stack, true) {
 			player.damageInventoryItem(slot, damage)
 		}
+	}
+}
+
+// 荆棘：玩家/生物被近战攻击时按护甲上的荆棘等级概率把伤害反弹给攻击者。
+//
+// 触发概率 0.15×等级（I/II/III = 15%/30%/45%，多件护甲的等级按原版
+// EnchantmentHelper 逐槽累加，上限 100%）；每次触发时每件护甲各损耗 1 点
+// 耐久，走与普通受伤相同的 damagePlayerArmor（不灭附魔按概率免除）。
+//
+// 近似与未覆盖：
+//   - 反弹伤害取附魔等级（1/2/3）：原版金额由附魔数据包 effects 段的
+//     damage_entity 数值决定，本项目未逐字节核对，标为近似；
+//   - 只对近战伤害类型（mob_attack / player_attack）触发，箭矢等远程伤害、
+//     爆炸、魔法与环境伤害都不触发；gmcs 里龙息以外的接触伤害（末影龙俯冲、
+//     唤魔者尖牙）也复用 mob_attack，因此同样会触发；
+//   - 完全被盾牌挡下的攻击不触发（damagePlayer 在结算伤害前就已返回）；
+//   - 生物护甲的耐久损耗未建模（gmcs 生物盔甲没有耐久系统）；生物之间的
+//     近战（mob_ai 的 damageMobFrom）未接入荆棘。
+
+// thornsChancePercent 返回荆棘等级的触发概率百分比（15%×等级，上限 100%）。
+func thornsChancePercent(level int32) int {
+	if level <= 0 {
+		return 0
+	}
+	return int(min(level*15, 100))
+}
+
+// thornsRollHits 判定 0–99 的均匀随机数 roll 是否命中荆棘触发概率。
+func thornsRollHits(level int32, roll uint64) bool {
+	chance := thornsChancePercent(level)
+	return chance > 0 && int(roll%100) < chance
+}
+
+// thornsReflectDamage 返回荆棘反弹伤害（近似：取附魔等级，见上文说明）。
+func thornsReflectDamage(level int32) float32 {
+	if level <= 0 {
+		return 0
+	}
+	return float32(level)
+}
+
+// thornsDamageTypeID 返回 minecraft:thorns 伤害类型的注册表同步 ID
+// （缺失时为 0，此时反弹伤害不生效）。反弹使用独立伤害类型，因此不会再次
+// 触发荆棘，避免近战反弹互相递归。
+var thornsDamageTypeID = sync.OnceValue(func() int32 {
+	if id, ok := registry.SyncEntryID("minecraft:damage_type", "minecraft:thorns"); ok {
+		return id
+	}
+	return 0
+})
+
+// playerThornsLevel 汇总玩家四件护甲上的荆棘等级。
+func playerThornsLevel(player *session) int32 {
+	id := enchants().thorns
+	if id < 0 {
+		return 0
+	}
+	level := int32(0)
+	for _, slot := range [...]int{item.SlotFeet, item.SlotLegs, item.SlotChest, item.SlotHead} {
+		level += enchantLevel(player.inventory.Get(slot), id)
+	}
+	return level
+}
+
+// mobThornsLevel 汇总生物四件护甲上的荆棘等级；调用方必须持有 entityMu。
+func mobThornsLevel(m *mob) int32 {
+	id := enchants().thorns
+	if id < 0 {
+		return 0
+	}
+	level := int32(0)
+	for _, slot := range [...]int{protocol.EquipmentHead, protocol.EquipmentChest, protocol.EquipmentLegs, protocol.EquipmentFeet} {
+		level += enchantLevel(m.Equipment[slot], id)
+	}
+	return level
+}
+
+// rollThorns 按护甲荆棘等级掷一次触发判定；命中时返回反弹伤害，未触发返回 0。
+func (s *Server) rollThorns(level int32) float32 {
+	if !thornsRollHits(level, s.nextRandom()%100) {
+		return 0
+	}
+	return thornsReflectDamage(level)
+}
+
+// thornsMeleeDamage 报告伤害类型是否属于近战攻击（荆棘只对近战触发）。
+func (s *Server) thornsMeleeDamage(damageTypeID int32) bool {
+	return damageTypeID != 0 &&
+		(damageTypeID == s.mobAttackDamageTypeID || damageTypeID == s.playerAttackDamageTypeID)
+}
+
+// playerThornsReflect 结算玩家被近战攻击后的荆棘反弹：按护甲荆棘等级掷骰，
+// 命中时消耗护甲耐久并返回反弹伤害（0 表示未触发）。attackerID 是攻击者
+// 实体 ID（0 表示没有实体来源）。
+func (s *Server) playerThornsReflect(player *session, damageTypeID, attackerID int32) float32 {
+	if attackerID == 0 || attackerID == player.entityID || !s.thornsMeleeDamage(damageTypeID) {
+		return 0
+	}
+	reflect := s.rollThorns(playerThornsLevel(player))
+	if reflect <= 0 {
+		return 0
+	}
+	s.damagePlayerArmor(player, 1)
+	return reflect
+}
+
+// mobThornsReflect 结算生物被近战攻击后的荆棘反弹；调用方必须持有 entityMu
+// （读取 m.Equipment）。
+func (s *Server) mobThornsReflect(m *mob) float32 {
+	if m == nil {
+		return 0
+	}
+	return s.rollThorns(mobThornsLevel(m))
+}
+
+// applyThornsReflect 把荆棘反弹伤害结算给攻击者：玩家走正常受伤流程，生物按
+// damageMobFrom 结算并广播/掉落。必须在 entityMu 之外调用。
+func (s *Server) applyThornsReflect(victim *session, attackerID int32, damage float32) {
+	damageType := thornsDamageTypeID()
+	if damage <= 0 || damageType == 0 || attackerID == 0 || attackerID == victim.entityID {
+		return
+	}
+	vx, vy, vz, _, _ := victim.playerPosition()
+	position := [3]float64{vx, vy, vz}
+	if attacker := s.playerByEntityID(attackerID); attacker != nil && attacker != victim {
+		s.damagePlayer(attacker, damage, victim.name, victim.entityID, damageType, &position)
+		return
+	}
+	s.entityMu.Lock()
+	m := s.mobs[attackerID]
+	if m == nil || m.Dead {
+		s.entityMu.Unlock()
+		return
+	}
+	env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+	applied := s.damageMobFrom(nil, m, damage, damageType, &env)
+	s.entityMu.Unlock()
+	if !applied {
+		return
+	}
+	for _, packet := range env.packets {
+		s.broadcastToNearby(env.dim, packet, env.x, env.z, s.playerSnapshot())
+	}
+	if env.drop {
+		s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
 	}
 }
 

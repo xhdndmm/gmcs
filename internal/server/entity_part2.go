@@ -1570,6 +1570,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	// Wither 半血后的护甲阶段按倍率减伤。
 	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
+	// 荆棘：被近战攻击的生物按护甲上的荆棘等级概率把伤害反弹给攻击者
+	// （原版 post_attack；反弹在解锁后结算，用 minecraft:thorns 伤害类型）。
+	thornsReflect := s.mobThornsReflect(m)
 	kind := m.Kind
 	m.HurtByName = player.name
 	m.HurtByTicks = 200 // 10 秒仇恨窗口；原版 HurtByTargetGoal 持续到目标失效。
@@ -1660,6 +1663,11 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 
 	for _, packet := range packets {
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	}
+	// 荆棘反弹：伤害类型是 minecraft:thorns，因此不会再次触发荆棘。
+	if thornsReflect > 0 {
+		position := [3]float64{x, y, z}
+		s.damagePlayer(player, thornsReflect, mobKinds[kind].name, m.ID, thornsDamageTypeID(), &position)
 	}
 	// 重锤下落攻击命中后重置下落起点（原版把 fallDistance 归零）：命中前
 	// 累计的摔落伤害不再结算，之后继续下落从当前高度重新累计。
@@ -2244,6 +2252,11 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 			}
 			s.spawnXPOrbs(player.dimensionID(), px, py+0.5, pz, dropped)
 		}
+	}
+	// 荆棘：被近战攻击时按护甲上的荆棘等级概率把伤害反弹给攻击者
+	// （原版 post_attack；箭矢等远程伤害不触发，见 playerThornsReflect）。
+	if reflect := s.playerThornsReflect(player, damageTypeID, sourceMobID); reflect > 0 {
+		s.applyThornsReflect(player, sourceMobID, reflect)
 	}
 	return true
 }
