@@ -214,6 +214,34 @@ func (s *Server) scheduleRedstoneTickPriority(dim world.Dimension, pos [3]int, t
 	s.redstoneMu.Unlock()
 }
 
+// refreshRedstoneTick 重新计时位置上的计划刻：把剩余 tick 重置为 ticks，
+// 已有计划刻时保留原调度序号与优先级，没有则新建。用于“重复触发刷新计时”
+// 的方块（避雷针的重复雷击）。
+func (s *Server) refreshRedstoneTick(dim world.Dimension, pos [3]int, ticks int) {
+	if ticks < 1 {
+		ticks = 1
+	}
+	priority := s.redstoneBlockPriority(dim, pos)
+	s.redstoneMu.Lock()
+	if s.redstoneTicks == nil {
+		s.redstoneTicks = make(map[containerKey]int)
+	}
+	if s.redstoneOrder == nil {
+		s.redstoneOrder = make(map[containerKey]int64)
+	}
+	if s.redstonePriority == nil {
+		s.redstonePriority = make(map[containerKey]int)
+	}
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	if _, exists := s.redstoneTicks[key]; !exists {
+		s.redstoneSeq++
+		s.redstoneOrder[key] = s.redstoneSeq
+		s.redstonePriority[key] = priority
+	}
+	s.redstoneTicks[key] = ticks
+	s.redstoneMu.Unlock()
+}
+
 // hasRedstoneTick 报告位置是否已有挂起的红石计划刻。
 func (s *Server) hasRedstoneTick(dim world.Dimension, pos [3]int) bool {
 	s.redstoneMu.Lock()
@@ -326,6 +354,8 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 		s.tickLamp(w, key.dim, pos, state)
 	case isNoteBlockState(state):
 		s.tickNoteBlock(w, key.dim, pos, state)
+	case isLightningRodState(state):
+		s.tickLightningRod(w, key.dim, pos, state)
 	default:
 		if _, ok := plateStateTable[state]; ok {
 			s.tickPressurePlate(w, key.dim, pos, state)

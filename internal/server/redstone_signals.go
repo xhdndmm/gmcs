@@ -245,6 +245,12 @@ func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir st
 			return 15
 		}
 		return 0
+	case isLightningRodName(name):
+		// 原版 LightningRodBlock.getSignal：powered 时不区分方向发射 15。
+		if props["powered"] == "true" {
+			return 15
+		}
+		return 0
 	}
 	// 压力板：向所有方向发射自身信号（原版 BasePressurePlateBlock.getSignal：
 	// 轻型 powered ? 15 : 0；加权 power 属性值）。
