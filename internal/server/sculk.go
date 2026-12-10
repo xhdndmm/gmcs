@@ -30,9 +30,10 @@ import (
 //	→ sculk_shrieker 累计警告等级 → 第 4 级且 can_summon=true 时生成监守者
 //
 // 已知近似（未与原版逐项对拍，见 docs/TODO.md）：
-//   - 振动频率只覆盖 step/放置/破坏三种来源，取值本身也未与官方 GameEvent
-//     对拍（见 vibrationFrequency）；calibrated_sculk_sensor 的频率过滤（紫水晶
-//     共振）仍未建模，它和普通传感器一样只把频率写给比较器；
+//   - 振动频率只覆盖 step/放置/破坏三种来源，取值来自公开的 1.21 振动频率表
+//     （见 vibrationFrequency），本仓库未直接对官方源码逐项验证；
+//     calibrated_sculk_sensor 的频率过滤（紫水晶共振）仍未建模，它和普通传感器
+//     一样只把频率写给比较器；
 //   - 传感器给比较器的频率只保留到它回到 inactive 为止（此时运行时表项被丢弃，
 //     比较器读回 0）；原版把频率存在方块实体里是否长期保留未对拍；
 //   - 传感器/尖啸者的方块状态（sculk_sensor_phase、shrieking）不写回世界，
@@ -83,12 +84,11 @@ const (
 	// 的模拟输出、calibrated_sculk_sensor 的频率过滤读这个值；向红石网络发射的
 	// 强度恒为 sculkSensorSignalStrength（15），两者是不同通道。
 	//
-	// 已知近似：本仓库没有与官方 GameEvent 源码/数据逐项对拍。step=1（玩家行走）
-	// 在公开资料中一致；block_place=2、block_destroy=3 只是取相邻的低频档位让三者
-	// 可区分，不是已核实的原版频率。要改这些数值，先做对拍。
+	// 取值按公开的 1.21 振动频率表：step=1、block_destroy=12、block_place=13。
+	// 本仓库没有直接对官方源码逐项验证；calibrated_sculk_sensor 的频谱过滤仍未建模。
 	vibrationFrequencyStep         = 1
-	vibrationFrequencyBlockPlace   = 2
-	vibrationFrequencyBlockDestroy = 3
+	vibrationFrequencyBlockDestroy = 12
+	vibrationFrequencyBlockPlace   = 13
 
 	// sculkStepVibrationDistance 是玩家累计水平位移达到该距离时发出一次
 	// step 振动（近似原版按 Entity.walkDist 节拍发出 GameEvent.STEP）。
