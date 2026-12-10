@@ -23,6 +23,8 @@ import (
 //     无敌帧限制，即每秒约 8 点）；
 //   - 着火：每 20 tick（1 秒）受到 1 点火焰伤害；在岩浆中不结算
 //     （由岩浆伤害取代）；身体入水立即熄灭；
+//   - 水炼药锅：站在任意水位（1–3）的水炼药锅中熄灭火并清除细雪冻结
+//     tick，不造成伤害（岩浆锅的点燃/伤害路径不变）；
 //   - 溺水：头部浸水时氧气每 tick 下降，耗尽（-20）后归零并立即受到
 //     2 点溺水伤害，之后约每秒一次；
 //   - 岩浆块：站在其顶面时每 0.5 秒 1 点伤害（潜行不免疫）；
@@ -148,10 +150,12 @@ func (s *Server) tickMobFreeze(w *world.World, m *mob) (mobEnvironment, bool) {
 		return mobEnvironment{}, false
 	}
 	blocks := environmentInBox(w, mobBox(m.X, m.Y, m.Z))
+	inWaterCauldron := standingWaterCauldron(w, m.X, m.Y, m.Z)
 	canFreeze := s.mobCanFreeze(m)
 	switch {
-	// 火方块/岩浆的 CLEAR_FREEZE 优先于进雪累加（原版两者都是方块内效果）。
-	case blocks.fire || blocks.lava:
+	// 火方块/岩浆/水炼药锅的 CLEAR_FREEZE 优先于进雪累加
+	// （原版这些效果都是方块内效果）。
+	case blocks.fire || blocks.lava || inWaterCauldron:
 		m.TicksFrozen = 0
 	case blocks.powderSnow && canFreeze:
 		m.TicksFrozen = min(m.TicksFrozen+blocks.powderSnowBlocks, mobFreezeTicksRequired)
@@ -222,21 +226,22 @@ func (s *Server) tickMobMagma(w *world.World, m *mob) (mobEnvironment, bool) {
 
 // tickPlayerFreeze 推进玩家一帧的细雪冻结，并在完全冻结时结算冻结伤害。
 // 与 tickMobFreeze 共用同一套阈值/衰减/伤害常数与原版判定顺序（原版
-// LivingEntity.tick 的 freezing 段对玩家与生物走同一条代码路径）：火/岩浆的
-// CLEAR_FREEZE 优先，其次进雪按重叠细雪方块数累加，其余情况每 tick 衰减 2；
-// 达到 140 后每 40 tick 结算 1 点 minecraft:freeze 伤害。
+// LivingEntity.tick 的 freezing 段对玩家与生物走同一条代码路径）：火/岩浆/
+// 水炼药锅的 CLEAR_FREEZE 优先，其次进雪按重叠细雪方块数累加，其余情况
+// 每 tick 衰减 2；达到 140 后每 40 tick 结算 1 点 minecraft:freeze 伤害。
 // 玩家没有 freeze_hurts_extra_types 的伤害倍率。
 // 仅由服务器 Tick goroutine 调用。
-func (s *session) tickPlayerFreeze(server *Server, blocks environmentBlocks) {
-	// 常见情况：既不在火/岩浆/细雪里，也没有待衰减的冻结 tick。直接返回，
-	// 避免每 tick 为每个玩家取装备快照（canFreeze 会拿 stateMu）。
-	if !blocks.fire && !blocks.lava && !blocks.powderSnow && s.ticksFrozen == 0 {
+func (s *session) tickPlayerFreeze(server *Server, blocks environmentBlocks, waterCauldron bool) {
+	// 常见情况：既不在火/岩浆/细雪/水炼药锅里，也没有待衰减的冻结 tick。
+	// 直接返回，避免每 tick 为每个玩家取装备快照（canFreeze 会拿 stateMu）。
+	if !blocks.fire && !blocks.lava && !blocks.powderSnow && !waterCauldron && s.ticksFrozen == 0 {
 		return
 	}
 	canFreeze := s.canFreeze()
 	switch {
-	// 火方块/岩浆的 CLEAR_FREEZE 优先于进雪累加（原版两者都是方块内效果）。
-	case blocks.fire || blocks.lava:
+	// 火方块/岩浆/水炼药锅的 CLEAR_FREEZE 优先于进雪累加（原版这些效果
+	// 都是方块内效果）。
+	case blocks.fire || blocks.lava || waterCauldron:
 		s.ticksFrozen = 0
 	case blocks.powderSnow && canFreeze:
 		s.ticksFrozen = min(s.ticksFrozen+blocks.powderSnowBlocks, mobFreezeTicksRequired)
@@ -290,6 +295,7 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 	blocks := environmentInBox(w, playerBox(x, y, z))
 	inFire, inWater, inLava := blocks.fire, blocks.water, blocks.lava
 	inLavaCauldron := standingLavaCauldron(w, x, y, z)
+	inWaterCauldron := standingWaterCauldron(w, x, y, z)
 
 	// 岩浆：点燃 15 秒 + 结算岩浆伤害（无敌帧限制频率）。
 	if inLava {
@@ -327,9 +333,11 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 			s.tryWrite(protocol.EncodeEntityVelocity(s.entityID, pushX, 0, pushZ))
 		}
 	}
-	// 入水/细雪/降雨熄灭（原版 Entity.baseTick：入水、细雪、雨中或气泡柱
-	// 时 clearFire；雨中判定为脚部方块与包围盒顶部方块各一次，见 entityInRain）。
-	if inWater || blocks.powderSnow || server.entityInRain(s.dimensionID(), x, y, z, playerBox(x, y, z).MaxY) {
+	// 入水/水炼药锅/细雪/降雨熄灭（原版 Entity.baseTick：入水、细雪、雨中或
+	// 气泡柱时 clearFire；水炼药锅的方块内效果同样熄灭着火。雨中判定为脚部
+	// 方块与包围盒顶部方块各一次，见 entityInRain）。
+	if inWater || inWaterCauldron || blocks.powderSnow ||
+		server.entityInRain(s.dimensionID(), x, y, z, playerBox(x, y, z).MaxY) {
 		s.fireTicks.Store(0)
 	}
 	// 着火：每秒 1 点火焰伤害并递减；岩浆中由岩浆伤害取代。
@@ -357,8 +365,8 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 			"%s discovered the floor was lava")
 	}
 	// 细雪冻结：复用上面这次方块盒扫描的结果；玩家冻结 tick 存在会话里
-	// （生物走 tickMobFreeze）。
-	s.tickPlayerFreeze(server, blocks)
+	// （生物走 tickMobFreeze）。水炼药锅会清除冻结 tick。
+	s.tickPlayerFreeze(server, blocks, inWaterCauldron)
 	// 溺水：仅当眼睛（头部）浸水时氧气下降。
 	// 呼吸附魔按原版 oxygen_bonus 属性把上限提高到 300 + 等级×20
 	// （LivingEntity.getMaxAirSupply）；上限缓存在 airCapacity。
@@ -500,6 +508,18 @@ func environmentInBox(w *world.World, box world.Box) environmentBlocks {
 		blocks.water = boxInWater(w, box)
 	}
 	return blocks
+}
+
+// standingWaterCauldron 报告实体脚部所在方块是否为水炼药锅（任意水位 1–3；
+// 空锅是 minecraft:cauldron，不计入）。水炼药锅不是水方块状态，
+// environmentInBox 不会把它算进 water，因此与 standingLavaCauldron 一样按
+// 脚部方块单独判定。
+func standingWaterCauldron(w *world.World, x, y, z float64) bool {
+	if w == nil {
+		return false
+	}
+	name, ok := registry.BlockNameByState(w.BlockAt(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
+	return ok && name == "minecraft:water_cauldron"
 }
 
 // headInWater 报告玩家眼睛位置浸水（原版溺水判定按眼睛；任意等级的水）。

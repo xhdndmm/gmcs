@@ -12,7 +12,7 @@ import (
 	"gmcs/internal/world"
 )
 
-// 生物的环境燃烧：接触火/灵魂火方块与岩浆的点燃、着火伤害与入水熄灭。
+// 生物的环境燃烧：接触火/灵魂火方块与岩浆的点燃、着火伤害与入水/水炼药锅熄灭。
 //
 // 对照来源：官方 1.21.11 服务端反汇编——BaseFireBlock 的方块内效果
 // （dzd.a(Entity)：非火免实体在火中被点燃 8 秒）、Entity.baseTick 的岩浆/着火结算
@@ -88,13 +88,14 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 	blocks := environmentInBox(w, box)
 	inFire, inWater, inLava := blocks.fire, blocks.water, blocks.lava
 	inLavaCauldron := standingLavaCauldron(w, m.X, m.Y, m.Z)
+	inWaterCauldron := standingWaterCauldron(w, m.X, m.Y, m.Z)
 	inRain := s.entityInRain(m.Dim, m.X, m.Y, m.Z, box.MaxY)
 
 	env = mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
 
-	// 入水/细雪/降雨熄灭（原版 Entity.baseTick：入水、细雪、雨中或气泡柱时
-	// clearFire）。
-	if inWater || blocks.powderSnow || inRain {
+	// 入水/水炼药锅/细雪/降雨熄灭（原版 Entity.baseTick：入水、细雪、雨中或
+	// 气泡柱时 clearFire；水炼药锅的方块内效果同样熄灭着火）。
+	if inWater || inWaterCauldron || blocks.powderSnow || inRain {
 		m.FireTicks = 0
 	}
 	// 岩浆：结算岩浆伤害（原版 lavaHurt；点燃在下方，只有伤害生效才点燃）。
