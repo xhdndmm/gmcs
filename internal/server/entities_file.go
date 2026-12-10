@@ -394,6 +394,10 @@ type mobRecord struct {
 	TradeXP        int32                 `json:"trade_xp,omitempty"`
 	TradeLevel     int32                 `json:"trade_level,omitempty"`
 	TradeRestockAt int64                 `json:"trade_restock_at,omitempty"`
+	// Profession/JobSite 是村民职业（0 = 无业）与认领的工作站坐标；
+	// 旧存档缺少字段时按无业/无工作站恢复。
+	Profession uint8 `json:"profession,omitempty"`
+	JobSite    []int `json:"job_site,omitempty"`
 }
 
 // merchantOfferRecord 是交易报价的 JSON 形式（物品名 + 数量，避免存档依赖 ID）。
@@ -432,6 +436,15 @@ func storedMobEquipment(m *mob) []playerItem {
 		})
 	}
 	return items
+}
+
+// storedMobJobSite 返回村民认领的工作站坐标；没有工作站时返回 nil
+// （JSON 中省略 job_site 字段）。
+func storedMobJobSite(m *mob) []int {
+	if !m.HasJobSite {
+		return nil
+	}
+	return []int{m.JobSite[0], m.JobSite[1], m.JobSite[2]}
 }
 
 // storedMerchantOffers 把报价转换为名称记录；未知物品的报价被跳过。
@@ -630,6 +643,8 @@ func (s *Server) saveEntities() error {
 			TradeXP:                    m.TradeXP,
 			TradeLevel:                 m.TradeLevel,
 			TradeRestockAt:             m.TradeRestockAt,
+			Profession:                 m.Profession,
+			JobSite:                    storedMobJobSite(m),
 		})
 	}
 	for _, e := range s.items {
@@ -1030,8 +1045,22 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			m.TradeXP = max(0, record.TradeXP)
 			m.TradeLevel = max(0, record.TradeLevel)
 			m.TradeRestockAt = record.TradeRestockAt
+			if kind == mobVillager {
+				// 未知职业编号（新版本存档/损坏数据）回退为无业。
+				m.Profession = record.Profession
+				if m.Profession > villagerProfessionNitwit {
+					m.Profession = villagerProfessionUnemployed
+				}
+				if len(record.JobSite) == 3 {
+					jobSite := [3]int{record.JobSite[0], record.JobSite[1], record.JobSite[2]}
+					if validStoredPosition(float64(jobSite[0]), float64(jobSite[1]), float64(jobSite[2])) {
+						m.JobSite = jobSite
+						m.HasJobSite = true
+					}
+				}
+			}
 			if len(m.TradeOffers) == 0 {
-				m.TradeOffers = generateMerchantOffers(kind)
+				m.TradeOffers = generateMerchantOffers(kind, m.Profession)
 			}
 		}
 		m.HeadYaw = m.Yaw

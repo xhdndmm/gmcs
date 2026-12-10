@@ -864,6 +864,27 @@ var mobKinds = [mobKindCount]mobStats{
 		spawnWeight: 0, passive: true, stationary: true,
 	}}
 
+// 村民职业的固定编号；0 = 无业。gmcs 不把该编号写入实体元数据
+// （客户端仍按无业外观渲染），因此编号不要求与原版 villager_profession
+// 注册表 ID 对齐，只用于服务端交易表选择与 entities.json 持久化。
+const (
+	villagerProfessionUnemployed uint8 = iota
+	villagerProfessionFarmer
+	villagerProfessionFisherman
+	villagerProfessionShepherd
+	villagerProfessionFletcher
+	villagerProfessionLibrarian
+	villagerProfessionCartographer
+	villagerProfessionCleric
+	villagerProfessionArmorer
+	villagerProfessionWeaponsmith
+	villagerProfessionToolsmith
+	villagerProfessionButcher
+	villagerProfessionLeatherworker
+	villagerProfessionStoneMason
+	villagerProfessionNitwit
+)
+
 // mob 是一只服务器控制的生物。字段由 Server.entityMu 保护，
 // 只在 Tick 与攻击处理中修改。
 type mob struct {
@@ -1216,6 +1237,13 @@ type mob struct {
 	TradeXP        int32
 	TradeLevel     int32
 	TradeRestockAt int64
+	// Profession 是村民职业（villagerProfession* 常量，0 = 无业）；
+	// JobSite 是被认领的工作站方块坐标，HasJobSite 为 false 时无意义。
+	// 放置工作站方块时转职（见 merchant.go 的 claimVillagerJobSite），
+	// 工作站被移除时清除坐标但保留职业；由 entityMu 保护。
+	Profession uint8
+	JobSite    [3]int
+	HasJobSite bool
 }
 
 // armadilloState 是 1.21.11 Armadillo.State 的枚举序号，同时作为

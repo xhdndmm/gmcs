@@ -816,6 +816,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		s.registerCrop(dim, placeX, placeY, placeZ)
 	}
 	s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(state))
+	// 工作站方块：附近的无业村民会认领它并转职（原版 POI 认领的
+	// 服务端近似，见 merchant.go 的 claimVillagerJobSite）。
+	s.claimVillagerJobSite(dim, placeX, placeY, placeZ, name)
 	// 幽匿传感器：玩家放置方块发出 block_place 振动（原版
 	// GameEvent.BLOCK_PLACE）。
 	s.emitVibration(dim, float64(placeX)+0.5, float64(placeY)+0.5, float64(placeZ)+0.5, vibrationBlockPlace)

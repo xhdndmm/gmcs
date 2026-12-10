@@ -293,9 +293,15 @@ func (s *Server) removeBlockAndBroadcast(dim world.Dimension, w *world.World, x,
 	// 台阶：邻居变化后重算形状（原版 StairsBlock.updateShape）。
 	s.updateStairsAround(dim, w, x, y, z)
 	// 鸣骇者心脏：心脏方块被移除后绑定的鸣骇者随之死亡（见
-	// creaking_heart.go）。
-	if name, ok := s.blockNameOf(current); ok && name == creakingHeartBlockName {
-		s.releaseCreakingHeart(dim, [3]int{x, y, z})
+	// creaking_heart.go）；工作站方块被移除后清除村民的认领（职业保留，
+	// 见 merchant.go 的 releaseVillagerJobSite）。
+	if name, ok := s.blockNameOf(current); ok {
+		if name == creakingHeartBlockName {
+			s.releaseCreakingHeart(dim, [3]int{x, y, z})
+		}
+		if _, isJobSite := jobSiteProfession(name); isJobSite {
+			s.releaseVillagerJobSite(dim, x, y, z)
+		}
 	}
 	s.updateRailsAround(dim, w, x, y, z)
 	s.updateLeafLitterAbove(dim, w, x, y, z)
