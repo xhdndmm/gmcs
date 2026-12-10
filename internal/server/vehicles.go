@@ -1446,6 +1446,7 @@ func (s *Server) tickVehicles(players []*session) {
 	}
 	var tntBlasts []tntBlast
 	var destroyed []destroyedVehicle
+	var detectorRails []detectorRailPress
 	defer func() { s.tickScratch.vehicleUpdates = updates }()
 	for _, v := range s.vehicles {
 		w := s.worldFor(v.Dim)
@@ -1529,7 +1530,8 @@ func (s *Server) tickVehicles(players []*session) {
 				v.Y = float64(rail.baseY) + minecartRailHeight
 				v.VelY = 0
 				v.OnGround = true
-				if rail.powered {
+				if rail.name == "minecraft:powered_rail" && rail.powered {
+					// 只有通电的动力铁轨加速；探测/激活铁轨不参与牵引。
 					v.VelX *= 1.04
 					v.VelZ *= 1.04
 				} else {
@@ -1539,17 +1541,11 @@ func (s *Server) tickVehicles(players []*session) {
 				// 轨道形状约束：直轨吸到中心轴，坡道按进入位置抬升，
 				// 弯轨把速度转到另一轴，避免沿对角线漂出轨道。
 				applyRailVelocity(v, rail)
-				if rail.name == "minecraft:detector_rail" && !rail.powered {
-					if state := w.BlockAt(int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z))); isRailState(state) {
-						if name, props, ok := registry.StateProps(state); ok {
-							next := cloneProps(props)
-							next["powered"] = "true"
-							if updated, ok := registry.BlockStateWithProps(name, next); ok && w.SetBlock(int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z)), updated) {
-								s.broadcastBlockUpdate(v.Dim, int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z)), int32(updated))
-								s.scheduleRedstoneTick(v.Dim, [3]int{int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z))}, 20)
-							}
-						}
-					}
+				if rail.name == "minecraft:detector_rail" {
+					detectorRails = append(detectorRails, detectorRailPress{
+						dim: v.Dim,
+						pos: [3]int{int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z))},
+					})
 				}
 				if v.ItemName == "minecraft:tnt_minecart" && rail.name == "minecraft:activator_rail" && rail.powered {
 					var passenger *session
@@ -1631,6 +1627,11 @@ func (s *Server) tickVehicles(players []*session) {
 		}
 	}
 	s.entityMu.Unlock()
+	for _, press := range detectorRails {
+		if w := s.worldFor(press.dim); w != nil {
+			s.updateDetectorRail(w, press)
+		}
+	}
 	for _, gone := range destroyed {
 		s.closeEntityContainer(gone.dim, gone.id)
 		if gone.passenger != nil {

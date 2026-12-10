@@ -13,9 +13,37 @@ import (
 // updateRailNeighbors 中递归重算；动力/激活铁轨响应红石，探测铁轨由
 // tickVehicles 的矿车脉冲驱动。
 
+const detectorRailPulseTicks = 20
+
 func isRailBlockName(name string) bool {
 	return name == "minecraft:rail" || name == "minecraft:powered_rail" ||
 		name == "minecraft:detector_rail" || name == "minecraft:activator_rail"
+}
+
+// detectorRailPress 是矿车压住探测铁轨后待结算的供电更新。矿车物理在
+// entityMu 内推进，供电/红石传播放到锁外统一执行。
+type detectorRailPress struct {
+	dim world.Dimension
+	pos [3]int
+}
+
+// updateDetectorRail 把被矿车压住的探测铁轨置为 powered，并在占用期间每
+// tick 刷新卸压计划刻：矿车持续在轨时保持 15，矿车离开后由
+// tickDetectorRail 在最后的计划刻到点（20 tick）时清零。
+func (s *Server) updateDetectorRail(w *world.World, press detectorRailPress) {
+	state := w.BlockAt(press.pos[0], press.pos[1], press.pos[2])
+	name, props, ok := registry.StateProps(state)
+	if !ok || name != "minecraft:detector_rail" {
+		return
+	}
+	if props["powered"] != "true" {
+		next := cloneProps(props)
+		next["powered"] = "true"
+		if !s.setRedstoneBlock(w, press.pos[0], press.pos[1], press.pos[2], name, next) {
+			return
+		}
+	}
+	s.rescheduleRedstoneTick(press.dim, press.pos, detectorRailPulseTicks)
 }
 
 // isRailState 报告方块状态是否为任意铁轨（供红石消费者分派）。
