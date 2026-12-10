@@ -96,3 +96,200 @@ func TestAllayCarriesAndDropsItem(t *testing.T) {
 		t.Fatal("Allay 投递后没有生成掉落物")
 	}
 }
+
+// allayTestGroundCount 返回地面上指定物品的总数量（累加所有掉落物的堆叠数）。
+func allayTestGroundCount(instance *Server, name string) int32 {
+	instance.entityMu.Lock()
+	defer instance.entityMu.Unlock()
+	total := int32(0)
+	for _, entity := range instance.items {
+		if itemName, _ := registry.ItemName(entity.Stack.ItemID); itemName == name {
+			total += entity.Stack.Count
+		}
+	}
+	return total
+}
+
+// allayTestHeld 返回 Allay 当前携带物品的副本。
+func allayTestHeld(instance *Server, allay *mob) item.Stack {
+	instance.entityMu.Lock()
+	defer instance.entityMu.Unlock()
+	return allay.AllayHeld
+}
+
+// TestAllayPicksUpNearbyItem 验证空手 Allay 主动拾取范围内最近的掉落物：
+// 掉落物从 s.items 移除（不复制物品），整堆转入携带字段。
+func TestAllayPicksUpNearbyItem(t *testing.T) {
+	instance := newHopperTestServer(t)
+	groundY := hopperTestPad(t, instance, 8, 8, 6)
+	allay := instance.addMob(world.DimensionOverworld, mobAllay, 8.5, float64(groundY+1), 8.5)
+	if allay == nil {
+		t.Fatal("生成 Allay 失败")
+	}
+	stick, err := item.FromName("minecraft:stick", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instance.spawnItem(world.DimensionOverworld, stick, 10.5, float64(groundY+1), 8.5, 0, 0, 0, 0) == nil {
+		t.Fatal("生成掉落物失败")
+	}
+	instance.tick()
+	held := allayTestHeld(instance, allay)
+	if name, _ := registry.ItemName(held.ItemID); held.IsEmpty() || name != "minecraft:stick" {
+		t.Fatalf("Allay 没有拾取木棍：%+v", held)
+	}
+	if held.Count != 3 {
+		t.Fatalf("携带数量 = %d, want 3", held.Count)
+	}
+	if ground := allayTestGroundCount(instance, "minecraft:stick"); ground != 0 {
+		t.Fatalf("地面木棍 = %d, want 0（拾取后必须删除掉落物实体）", ground)
+	}
+}
+
+// TestAllayDeliversPickedUpItem 验证拾取的物品走同一 40 tick 投递路径：
+// 投递后地面恢复原数量，且量不变（不复制、不丢失）。
+func TestAllayDeliversPickedUpItem(t *testing.T) {
+	instance := newHopperTestServer(t)
+	groundY := hopperTestPad(t, instance, 8, 8, 6)
+	allay := instance.addMob(world.DimensionOverworld, mobAllay, 8.5, float64(groundY+1), 8.5)
+	if allay == nil {
+		t.Fatal("生成 Allay 失败")
+	}
+	stick, err := item.FromName("minecraft:stick", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instance.spawnItem(world.DimensionOverworld, stick, 10.5, float64(groundY+1), 8.5, 0, 0, 0, 0) == nil {
+		t.Fatal("生成掉落物失败")
+	}
+	instance.tick()
+	if held := allayTestHeld(instance, allay); held.Count != 3 {
+		t.Fatalf("携带数量 = %d, want 3", held.Count)
+	}
+	// 拾取后 40 tick 投递（第 1 tick 已用于拾取，再推进 40 tick）。
+	for i := 0; i < 40; i++ {
+		instance.tick()
+	}
+	if held := allayTestHeld(instance, allay); !held.IsEmpty() {
+		t.Fatalf("投递后仍在携带：%+v", held)
+	}
+	if ground := allayTestGroundCount(instance, "minecraft:stick"); ground != 3 {
+		t.Fatalf("投递后地面木棍 = %d, want 3", ground)
+	}
+}
+
+// TestAllayKeepsSingleHeldStack 验证携带期间不再拾取第二份掉落物。
+func TestAllayKeepsSingleHeldStack(t *testing.T) {
+	instance := newHopperTestServer(t)
+	groundY := hopperTestPad(t, instance, 8, 8, 6)
+	allay := instance.addMob(world.DimensionOverworld, mobAllay, 8.5, float64(groundY+1), 8.5)
+	if allay == nil {
+		t.Fatal("生成 Allay 失败")
+	}
+	near, err := item.FromName("minecraft:stick", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	far, err := item.FromName("minecraft:dirt", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instance.spawnItem(world.DimensionOverworld, near, 9.5, float64(groundY+1), 8.5, 0, 0, 0, 0) == nil {
+		t.Fatal("生成近处掉落物失败")
+	}
+	if instance.spawnItem(world.DimensionOverworld, far, 10.5, float64(groundY+1), 8.5, 0, 0, 0, 0) == nil {
+		t.Fatal("生成远处掉落物失败")
+	}
+	instance.tick()
+	held := allayTestHeld(instance, allay)
+	if name, _ := registry.ItemName(held.ItemID); name != "minecraft:stick" || held.Count != 1 {
+		t.Fatalf("携带 = %+v, want 1 个木棍（最近的掉落物）", held)
+	}
+	// 再推进若干 tick：携带中的 Allay 不得拾取泥土。
+	for i := 0; i < 5; i++ {
+		instance.tick()
+	}
+	if held := allayTestHeld(instance, allay); held.Count != 1 {
+		t.Fatalf("携带数量 = %d, want 1（携带期间不得再拾取）", held.Count)
+	}
+	if ground := allayTestGroundCount(instance, "minecraft:dirt"); ground != 2 {
+		t.Fatalf("地面泥土 = %d, want 2", ground)
+	}
+}
+
+// TestAllayDoesNotRepickDeliveredItem 验证投递后的拾取冷却：Allay 不会立刻
+// 把自己刚投递的物品又捡起来。
+func TestAllayDoesNotRepickDeliveredItem(t *testing.T) {
+	instance := newHopperTestServer(t)
+	groundY := hopperTestPad(t, instance, 8, 8, 6)
+	allay := instance.addMob(world.DimensionOverworld, mobAllay, 8.5, float64(groundY+1), 8.5)
+	if allay == nil {
+		t.Fatal("生成 Allay 失败")
+	}
+	stick, err := item.FromName("minecraft:stick", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instance.spawnItem(world.DimensionOverworld, stick, 10.5, float64(groundY+1), 8.5, 0, 0, 0, 0) == nil {
+		t.Fatal("生成掉落物失败")
+	}
+	instance.tick()
+	if held := allayTestHeld(instance, allay); held.IsEmpty() {
+		t.Fatal("Allay 没有拾取掉落物")
+	}
+	// 拾取后 40 tick 投递。
+	for i := 0; i < 40; i++ {
+		instance.tick()
+	}
+	if held := allayTestHeld(instance, allay); !held.IsEmpty() {
+		t.Fatalf("投递后仍在携带：%+v", held)
+	}
+	// 投递后 20 tick（冷却期内）：不得重新拾取。
+	for i := 0; i < 20; i++ {
+		instance.tick()
+	}
+	if held := allayTestHeld(instance, allay); !held.IsEmpty() {
+		t.Fatalf("投递后立刻重新拾取：%+v", held)
+	}
+	if ground := allayTestGroundCount(instance, "minecraft:stick"); ground != 1 {
+		t.Fatalf("地面木棍 = %d, want 1", ground)
+	}
+	// 冷却本身确实生效（不只是掉落物的拾取延迟在挡）。
+	instance.entityMu.Lock()
+	cooldown := allay.AllayPickupCooldown
+	instance.entityMu.Unlock()
+	if cooldown <= 0 {
+		t.Fatalf("投递后拾取冷却 = %d, want > 0", cooldown)
+	}
+}
+
+// TestAllayDropsHeldItemOnDeath 验证携带中的 Allay 死亡时物品掉回地面。
+func TestAllayDropsHeldItemOnDeath(t *testing.T) {
+	instance := newHopperTestServer(t)
+	groundY := hopperTestPad(t, instance, 8, 8, 6)
+	allay := instance.addMob(world.DimensionOverworld, mobAllay, 8.5, float64(groundY+1), 8.5)
+	if allay == nil {
+		t.Fatal("生成 Allay 失败")
+	}
+	stick, err := item.FromName("minecraft:stick", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instance.spawnItem(world.DimensionOverworld, stick, 10.5, float64(groundY+1), 8.5, 0, 0, 0, 0) == nil {
+		t.Fatal("生成掉落物失败")
+	}
+	instance.tick()
+	if held := allayTestHeld(instance, allay); held.Count != 2 {
+		t.Fatalf("携带数量 = %d, want 2", held.Count)
+	}
+	instance.entityMu.Lock()
+	allay.Dead = true
+	instance.entityMu.Unlock()
+	instance.tick()
+	if held := allayTestHeld(instance, allay); !held.IsEmpty() {
+		t.Fatalf("死亡后仍携带：%+v", held)
+	}
+	if ground := allayTestGroundCount(instance, "minecraft:stick"); ground != 2 {
+		t.Fatalf("死亡掉落后地面木棍 = %d, want 2", ground)
+	}
+}

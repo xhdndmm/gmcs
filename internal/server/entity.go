@@ -880,9 +880,13 @@ type mob struct {
 	FrogEatCooldown int
 	// DuplicationCooldown 是 Allay 复制后的冷却 tick（见 allay.go）。
 	DuplicationCooldown int
-	// AllayHeld/AllayHeldTicks 是 Allay 被给予物品后的携带与投递倒计时。
+	// AllayHeld/AllayHeldTicks 是 Allay 携带的物品与投递倒计时（拾取或
+	// 玩家给予时设置，见 allay_delivery.go）。
 	AllayHeld      item.Stack
 	AllayHeldTicks int
+	// AllayPickupCooldown 是 Allay 投递物品后的拾取冷却 tick（避免它立刻
+	// 捡回自己刚放下的物品）。
+	AllayPickupCooldown int
 	// HasHeart 与 HeartDim/HeartX/HeartY/HeartZ 记录鸣骇者绑定的
 	// minecraft:creaking_heart 方块（见 creaking_heart.go）。
 	HasHeart               bool
@@ -1789,6 +1793,7 @@ func (s *Server) tickMobs(players []*session) {
 	var sheepGrassEats []pendingSheepGrass
 	var turtleScutes []pendingTurtleScute
 	var allayDrops []pendingAllayDrop
+	var allayPickups []pendingAllayPickup
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -1871,6 +1876,14 @@ func (s *Server) tickMobs(players []*session) {
 			if !m.EquipmentDropped && mobHasEquipment(m) {
 				m.EquipmentDropped = true
 				equipmentDrops = append(equipmentDrops, mobEquipmentDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, equipment: m.Equipment})
+			}
+			if !m.AllayHeld.IsEmpty() && s.itemsEnabled {
+				// 携带中的 Allay 死亡时把物品放回地面（清空 AllayHeld 保证
+				// 死亡动画期间只掉一次）。
+				allayDrops = append(allayDrops, pendingAllayDrop{
+					dim: m.Dim, x: m.X, y: m.Y + 0.5, z: m.Z, stack: m.AllayHeld,
+				})
+				m.AllayHeld = item.Empty()
 			}
 			if (m.Kind == mobMagmaCube || m.Kind == mobSlime) && !m.Split && m.Size > 1 {
 				m.Split = true
@@ -2102,6 +2115,7 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		if m.Kind == mobAllay {
 			s.tickAllayDelivery(m, &allayDrops)
+			s.tickAllayPickup(m, &allayPickups)
 		}
 		if m.Kind == mobTraderLlama {
 			s.tickTraderLlamaFollow(s.worldFor(m.Dim), m, &moves)
@@ -3011,6 +3025,12 @@ func (s *Server) tickMobs(players []*session) {
 
 	for _, drop := range allayDrops {
 		s.spawnItem(drop.dim, drop.stack, drop.x, drop.y, drop.z, 0, 0.15, 0, itemPickupDelayPlayer)
+	}
+	// Allay 拾取的掉落物已在锁内从 s.items 删除：先广播拾取动画（引用尚未
+	// 移除的物品实体），再把实体 ID 并入下面的 Destroy 广播。
+	for _, pickup := range allayPickups {
+		s.writeToNearbyPlayers(protocol.EncodeCollect(pickup.itemID, pickup.allayID, pickup.count), pickup.dim, pickup.x, pickup.z, nil)
+		removals = append(removals, pickup.itemID)
 	}
 	for _, scute := range turtleScutes {
 		if stack, err := item.FromName("minecraft:turtle_scute", 1); err == nil {

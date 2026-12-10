@@ -286,10 +286,10 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		// 碎片在生成成功后才消耗，避免注册表缺数据时白白吃讲物品。
 		allayDuplicate = true
 	} else if m.Kind == mobAllay && !held.IsEmpty() && m.AllayHeld.IsEmpty() {
-		// Allay 携带玩家给予的物品，40 tick 后投递（简化，见 allay_delivery.go）。
+		// Allay 携带玩家给予的物品，40 tick 后投递（见 allay_delivery.go）。
 		m.AllayHeld = held
 		m.AllayHeld.Count = 1
-		m.AllayHeldTicks = 40
+		m.AllayHeldTicks = allayDeliveryTicks
 		consumed = true
 	} else if !m.Baby && mobBodyEquipmentAllowed(m.Kind, held) && mobAcceptsBodyEquipment(m, player) {
 		m.Equipment[protocol.EquipmentBody] = held
