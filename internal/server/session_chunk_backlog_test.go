@@ -314,6 +314,12 @@ func waitForChunkSendRate(t *testing.T, s *session, rate float32) {
 //  5. 积压最终排空：整列区块全部到达客户端，服务端队列清空，当前视距
 //     窗口没有空洞。
 func TestSessionChunkBacklogDegradesWithoutBlockingTick(t *testing.T) {
+	if raceInstrumentation {
+		// 该用例断言 50ms 区块限速窗口与三帧 tick 的相对时序；-race 会把
+		// 单帧 tick 放大到数百毫秒，后台队列在断言前就被发完，时序假设失效。
+		// 非 race CI 仍执行本用例；阻塞回归另有 tickBlockedBudget 门禁。
+		t.Skip("chunk backlog 50ms timing assertions are not meaningful under -race")
+	}
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false

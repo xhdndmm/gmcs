@@ -5,9 +5,12 @@
 package server
 
 import (
+	"encoding/binary"
+	"fmt"
 	"math"
 	"net"
 	"testing"
+	"time"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -372,11 +375,56 @@ func TestDimensionChangeResyncsEntities(t *testing.T) {
 	// UpdateHealth 在 resume 之后发送：作为“已离开暂停窗口”的屏障。
 	expectPlayPacket(t, conn, protocol.PlayPacketIDUpdateHealth)
 
+	// 跨维度后服务端会持续发送区块/实体包；用一个后台读取器边 drain 边等待
+	// AddEntity，避免假客户端在 -race/慢速 CI 下不读包导致发送队列撑满、
+	// 会话在 30 秒超时关闭（之后 AddEntity 永远不会到达）。
+	added := make(chan int32, 1)
+	readErr := make(chan error, 1)
+	go func() {
+		deadline := time.Now().Add(playPacketTimeout)
+		for time.Now().Before(deadline) {
+			_ = conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+			packet, err := protocol.ReadPacketWithCompression(conn, compressionThreshold)
+			if err != nil {
+				if ne, ok := err.(net.Error); ok && ne.Timeout() {
+					continue
+				}
+				readErr <- err
+				return
+			}
+			packetID, offset, err := protocol.DecodeVarInt(packet)
+			if err != nil {
+				readErr <- err
+				return
+			}
+			if packetID == 0x2B && len(packet) >= offset+8 {
+				reply := protocol.AppendVarInt(nil, 0x1B)
+				reply = protocol.AppendInt64(reply, int64(binary.BigEndian.Uint64(packet[offset:])))
+				_ = protocol.WritePacketWithCompression(conn, reply, compressionThreshold)
+				continue
+			}
+			if packetID == protocol.PlayPacketIDAddEntity {
+				id, _, err := protocol.DecodeVarInt(packet[offset:])
+				if err != nil {
+					readErr <- err
+					return
+				}
+				added <- id
+				return
+			}
+		}
+		readErr <- fmt.Errorf("timed out waiting for AddEntity")
+	}()
 	runTicks(instance, 1)
-	payload := expectPlayPacket(t, conn, protocol.PlayPacketIDAddEntity)
-	if got := parseAddEntityID(t, payload); got != mob.ID {
-		t.Fatalf("AddEntity in nether = %d, want mob %d", got, mob.ID)
+	select {
+	case got := <-added:
+		if got != mob.ID {
+			t.Fatalf("AddEntity in nether = %d, want mob %d", got, mob.ID)
+		}
+	case err := <-readErr:
+		t.Fatal(err)
 	}
+	_ = conn.SetReadDeadline(time.Now().Add(playPacketTimeout))
 	if id := player.dimensionID(); id != world.DimensionNether {
 		t.Fatalf("player dimension = %v, want nether", id)
 	}
