@@ -1769,6 +1769,7 @@ func (s *Server) tickMobs(players []*session) {
 	var pufferPoisonTargets []*session
 	var froglightDrops []pendingFroglight
 	var sheepGrassEats []pendingSheepGrass
+	var turtleScutes []pendingTurtleScute
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -2063,6 +2064,9 @@ func (s *Server) tickMobs(players []*session) {
 					packet: protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, false),
 					x:      m.X, z: m.Z,
 				})
+				if m.Kind == mobTurtle {
+					turtleScutes = append(turtleScutes, pendingTurtleScute{dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
+				}
 			}
 		}
 		// 和平难度：只清除官方 Monster 类别，中立生物与生物盟友保留。
@@ -2965,6 +2969,11 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	s.entityMu.Unlock()
 
+	for _, scute := range turtleScutes {
+		if stack, err := item.FromName("minecraft:turtle_scute", 1); err == nil {
+			s.spawnItem(scute.dim, stack, scute.x, scute.y+0.5, scute.z, 0, 0.2, 0, itemPickupDelayPlayer)
+		}
+	}
 	for _, eat := range sheepGrassEats {
 		w := s.worldFor(eat.dim)
 		if w == nil {
