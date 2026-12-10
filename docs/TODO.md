@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-10（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 116 个功能已完成，见 §1.25–§1.28）
+> 最后整理：2026-12-10（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 121 个功能已完成，见 §1.25–§1.29）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -19,29 +19,46 @@
 
 ## 已完成
 
-### 1.29 山羊冲撞（Ram）（2026-12-10）
+### 1.29 营火/蛙明灯/幽匿频率/山羊冲撞 5 项（2026-12-10）
 
-在既有「追击速度 ×1.8」的基础上补完整、可测试的山羊冲撞，不重写 AI。
+在 §1.28 的累计 116 项之后继续完成 5 项，累计 **121** 项；均有回归测试。
 
-- 冲刺条件：目标在 3–8 格、视线畅通、山羊站在可站立地面且不在水中，
-  且不在冲撞冷却中；进入冲刺后移动速度 ×1.8，蓄力 10 tick 后命中按冲撞结算。
-- 冲撞命中：伤害为普通近战（2）的 2 倍 = 4，并下发强击退
-  （水平 1.2–1.7、垂直 0.4–0.6，约为普通近战击退的两倍以上）；命中后进入
-  100 tick 冷却（约 5 秒），冷却内或已经贴身（<3 格）时回到普通近战。
-- 加入 `mob.*` 的 `RamCooldown`/`Ramming`/`RamChargeTicks`（只存内存，不随
-  `entities.json` 持久化）、`pendingAttack.ram` 与 `goatRamKnockback`；新增
-  `mobOnStandableGround`（脚下实心、脚部/头部非水）。
+- 营火（2）：玩家与生物站在点燃的营火/灵魂营火上分别受到 1/2 点
+  `minecraft:campfire` 伤害，频率由 0.5 秒受击无敌帧限制；打火石可把
+  `lit=false` 的普通/灵魂营火重新点亮，并保留 facing/signal_fire/
+  waterlogged 等其余属性。
+- 伙伴（1）：青蛙生成时按 `spawns_warm_variant_frogs` /
+  `spawns_cold_variant_frogs` 群系标签记录变体；吞食 Size==1 的史莱姆/
+  岩浆怪后分别生成 pearlescent（warm）/verdant（cold）/ochre（temperate）
+  蛙明灯，变体随 entities.json 持久化，旧存档缺字段回退 temperate。
+- 幽匿（1）：比较器读取 sculk_sensor 最近一次振动频率，与向红石网络发出的
+  15 分成两个通道；频率取公开 1.21 振动表 step=1、block_destroy=12、
+  block_place=13，频率随传感器 active/cooldown 相位保留，回到 inactive
+  时归零并刷新相邻用电器。
+- 中立（1）：山羊在目标 3–8 格、视线畅通、站在可站立地面且不在水中时进入
+  冲撞冲刺（速度 ×1.8），蓄力 10 tick 后命中造成 2 倍近战伤害（4）与强
+  击退（水平 1.2–1.7、垂直 0.4–0.6），随后进入 100 tick 冷却；冷却内或
+  贴身时走普通近战。
 
 已知限制（保留）：
-- 原版 `RamAttackGoal` 状态机、低头动画与冲撞音效未建模；3–8 格、2 倍伤害、
-  100 tick 冷却与击退强度都是近似值，未与官方源码逐 tick 对拍；
-- 冷却与冲刺状态不持久化，`entities.json` 重载后会重置；
-- 冲撞只对玩家目标生效（山羊不冲撞其他生物目标）。
+- 营火伤害没有粒子；打火石重新点燃不建模耐久消耗；点燃已点燃的营火仍走
+  常规火焰放置逻辑；
+- 青蛙变体没有接入客户端元数据同步；群系标签之外的未知群系回退
+  temperate，越界存档值夹到 cold；
+- 幽匿只覆盖 step/放置/破坏三种振动来源，频率值未直接对官方源码逐项验证；
+  频率只保留到传感器 inactive，calibrated_sculk_sensor 的频谱过滤与精确
+  遮挡仍未建模；
+- 山羊没有原版 `RamAttackGoal` 状态机、低头动画与冲撞音效，3–8 格、2 倍
+  伤害、100 tick 冷却与击退强度均为近似值；冲撞只对玩家目标生效，冷却/
+  冲刺状态不持久化；
+- 真实客户端视觉/音效、2h soak、Linux `-race` 仍未验证。
 
-本批验证（本机）：`go test ./internal/server/ -run 'TestGoat...'`（新增 5 个用例）
-与 `-run 'Mob|Zombie|Spider|Ravager|Panda|Wolf|Goat|Llama|Bee|Hoglin|Attack|Melee'`
-全部通过；`gofmt` stdin 检查、`go vet ./internal/server/` 通过；`-race` 与
-真实客户端表现未验证。
+本批验证（本机）：targeted 测试；server 分组 gameplay 516 / entities 431 /
+blocks 228 / world 192 / commands 127 全部通过（gameplay 首次
+`TestCakePlacementAndFirstSlice` flaky，复跑通过）；
+`scripts/test-groups.py --verify` 退出 0（1494 个测试全部归组）；
+`gofmt` stdin 检查（仅 CRLF 警告）、`go build ./...`、`go vet ./...` 通过；
+`-race` 未运行（Windows 本机 cgo 未启用）。
 
 ### 1.28 密室/幽匿/流体/伙伴 6 项（2026-12-10）
 
