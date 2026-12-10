@@ -33,8 +33,8 @@ import (
 //     其它类型明确报错；
 //   - 条件/函数：保留原始 json.RawMessage 与对应的 condition/function 名称；
 //     抽取时仅求值 minecraft:random_chance、minecraft:killed_by_player、
-//     minecraft:entity_properties、minecraft:set_count 与 minecraft:set_damage，
-//     其它条件/函数按保守策略处理（见后文注释）。
+//     minecraft:entity_properties、minecraft:set_count、minecraft:set_damage
+//     与 minecraft:enchant_randomly，其它条件/函数按保守策略处理（见后文注释）。
 //
 // weight/quality 遵循原版默认语义：weight 缺省为 1、quality 缺省为 0，
 // 抽取时条目权重为 max(1, weight + quality*luck)。
@@ -56,8 +56,9 @@ const (
 	lootNumberProviderConstant = "minecraft:constant"
 	lootNumberProviderUniform  = "minecraft:uniform"
 
-	lootFunctionSetCount  = "minecraft:set_count"
-	lootFunctionSetDamage = "minecraft:set_damage"
+	lootFunctionSetCount        = "minecraft:set_count"
+	lootFunctionSetDamage       = "minecraft:set_damage"
+	lootFunctionEnchantRandomly = "minecraft:enchant_randomly"
 
 	lootConditionRandomChance     = "minecraft:random_chance"
 	lootConditionKilledByPlayer   = "minecraft:killed_by_player"
@@ -779,6 +780,13 @@ type lootSetDamageJSON struct {
 	Damage json.RawMessage `json:"damage"`
 }
 
+// lootEnchantRandomlyJSON 是 minecraft:enchant_randomly 的字段子集。
+// Options 缺省（或为 null）表示从全部附魔中选择；OnlyCompatible 缺省为 true。
+type lootEnchantRandomlyJSON struct {
+	Options        json.RawMessage `json:"options"`
+	OnlyCompatible *bool           `json:"only_compatible"`
+}
+
 // applyLootFunctions 依次应用函数；未实现的函数保持堆栈不变。
 func applyLootFunctions(server *Server, functions []lootFunction, stack item.Stack) item.Stack {
 	for i := range functions {
@@ -789,15 +797,18 @@ func applyLootFunctions(server *Server, functions []lootFunction, stack item.Sta
 
 // applyLootFunction 应用单个函数。
 //
-// 当前实现 minecraft:set_count 与 minecraft:set_damage（constant/uniform
-// 数值提供器）；set_name、enchant_randomly、looting_enchant 等其它函数在
-// 解析时保留，抽取时忽略，即不修改堆栈。set_count 的 count<=0 时返回空堆栈。
+// 当前实现 minecraft:set_count、minecraft:set_damage（constant/uniform
+// 数值提供器）与 minecraft:enchant_randomly；set_name、looting_enchant 等
+// 其它函数在解析时保留，抽取时忽略，即不修改堆栈。set_count 的 count<=0 时
+// 返回空堆栈。
 func applyLootFunction(server *Server, function lootFunction, stack item.Stack) item.Stack {
 	switch function.Type {
 	case lootFunctionSetCount:
 		return applyLootSetCount(server, function.Raw, stack)
 	case lootFunctionSetDamage:
 		return applyLootSetDamage(server, function.Raw, stack)
+	case lootFunctionEnchantRandomly:
+		return applyLootEnchantRandomly(server, function.Raw, stack)
 	default:
 		return stack
 	}
@@ -853,6 +864,126 @@ func applyLootSetDamage(server *Server, raw json.RawMessage, stack item.Stack) i
 	}
 	stack.Damage = damage
 	return stack
+}
+
+// applyLootEnchantRandomly 应用 minecraft:enchant_randomly。
+//
+// options 缺省时从全部附魔中选；提供时只考虑列表内的附魔（未知名称跳过；
+// 列表形状非法或没有任何可用成员时不修改堆栈）。only_compatible 缺省为
+// true，此时只保留 supported_items 含该物品的附魔（原版 Enchantment.canEnchant）；
+// 为 false 时跳过该过滤。等级在 [1, max_level] 内均匀取值（原版
+// EnchantRandomlyFunction 语义；options 本身不携带等级区间）。
+//
+// 普通书与原版一致先转换为附魔书，附魔书（stored_enchantments）接受任意
+// 附魔；其它物品没有候选附魔时返回原堆栈。
+func applyLootEnchantRandomly(server *Server, raw json.RawMessage, stack item.Stack) item.Stack {
+	if stack.IsEmpty() {
+		return stack
+	}
+	var wire lootEnchantRandomlyJSON
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return stack
+	}
+	// 原版 EnchantRandomlyFunction：普通书先转换为附魔书，否则附魔会以
+	// minecraft:enchantments 组件编码到普通书上（正确组件是 stored_enchantments）。
+	if stack.ItemID == enchantingBookItemID() {
+		if book, err := item.FromName("minecraft:enchanted_book", stack.Count); err == nil {
+			stack = book
+		}
+	}
+	onlyCompatible := true
+	if wire.OnlyCompatible != nil {
+		onlyCompatible = *wire.OnlyCompatible
+	}
+	options, restricted := lootEnchantOptions(wire.Options)
+	candidates := lootEnchantCandidates(options, restricted, stack.ItemID, onlyCompatible)
+	if len(candidates) == 0 {
+		return stack
+	}
+	enchantID := candidates[server.nextInt(len(candidates))]
+	maxLevel, ok := registry.EnchantmentMaxLevel(enchantID)
+	if !ok || maxLevel < 1 {
+		return stack
+	}
+	// 原版：Mth.nextInt(random, 1, max_level)，即使 max_level 为 1 也消耗一次随机数。
+	return stack.WithEnchantment(enchantID, 1+int32(server.nextInt(int(maxLevel))))
+}
+
+// lootEnchantOptions 解析 options 字段：返回附魔 ID 列表与「是否限制了候选
+// 集合」。缺省或 null 返回 (nil, false)，表示从全部附魔中选择；形状非法
+// （例如 1.21 数据包的附魔标签字符串 #minecraft:xxx，本实现尚未展开标签）
+// 返回 (nil, true)，调用方据此不发放附魔，遵循本文件「宁可少给」的策略。
+func lootEnchantOptions(raw json.RawMessage) ([]int32, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, false
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal(trimmed, &entries); err != nil {
+		return nil, true
+	}
+	ids := make([]int32, 0, len(entries))
+	for _, entry := range entries {
+		if id, ok := lootEnchantOptionID(entry); ok {
+			ids = append(ids, id)
+		}
+	}
+	return ids, true
+}
+
+// lootEnchantOptionID 解析单个选项：附魔 ID 字符串或 {"id": "..."} 形式的
+// Holder（1.21 数据包接受这两种写法）。其它形状与未知附魔返回 false。
+func lootEnchantOptionID(raw json.RawMessage) (int32, bool) {
+	var name string
+	if err := json.Unmarshal(raw, &name); err != nil {
+		var holder struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &holder); err != nil {
+			return 0, false
+		}
+		name = holder.ID
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return 0, false
+	}
+	if !strings.Contains(name, ":") {
+		name = "minecraft:" + name
+	}
+	return registry.EnchantmentID(name)
+}
+
+// lootEnchantCandidates 返回可施加到物品的候选附魔：restricted 为 false 时
+// 枚举全部附魔注册表 ID，再按 only_compatible 过滤 supported_items；附魔书
+// 接受任意附魔（原版附魔书特例）。注册表中不存在的 ID 一律跳过。
+func lootEnchantCandidates(options []int32, restricted bool, itemID int32, onlyCompatible bool) []int32 {
+	if !restricted {
+		options = make([]int32, 0, registry.EnchantmentCount)
+		for id := int32(0); id < registry.EnchantmentCount; id++ {
+			options = append(options, id)
+		}
+	}
+	candidates := make([]int32, 0, len(options))
+	for _, id := range options {
+		if _, ok := registry.EnchantmentMaxLevel(id); !ok {
+			continue
+		}
+		if onlyCompatible && !lootEnchantCompatible(id, itemID) {
+			continue
+		}
+		candidates = append(candidates, id)
+	}
+	return candidates
+}
+
+// lootEnchantCompatible 报告附魔能否作用于物品。附魔书携带
+// stored_enchantments 组件，与原版附魔书特例一致接受任意附魔。
+func lootEnchantCompatible(enchantID, itemID int32) bool {
+	if registry.HasStoredEnchantments(itemID) {
+		return true
+	}
+	return registry.EnchantmentSupported(enchantID, itemID)
 }
 
 // splitLootStack 把超过物品最大堆叠数的堆栈拆成多个堆栈。
