@@ -293,6 +293,12 @@ var serverboundPackets = []serverboundPacket{
 		verifiedBy: []string{"TestServerboundLayoutSelectTrade"},
 	},
 	{
+		constName: "PlayServerboundPacketIDSetBeacon", id: 0x33, stage: "play",
+		parse: "ParseSetBeaconEffect", handler: "server.handleSetBeaconEffect", completeness: "full",
+		note:       "主/副效果各为 Prefixed Optional VarInt；两个 Optional 与尾部字节均校验，效果 ID/基座等级由信标逻辑复核。",
+		verifiedBy: []string{"TestParseSetBeaconEffect", "TestBeaconButtonClickPacketSelectsEffect"},
+	},
+	{
 		constName: "PlayServerboundPacketIDSetCarriedItem", id: 0x34, stage: "play",
 		parse: "ParseSetCarriedItem", handler: "server.handleSetCarriedItem", completeness: "full",
 		note:       "快捷栏槽位 0–8，越界拒绝。",
@@ -368,6 +374,7 @@ var serverboundConstantIDs = map[string]int32{
 	"PlayServerboundPacketIDRecipeBookSeenRecipe":     PlayServerboundPacketIDRecipeBookSeenRecipe,
 	"PlayServerboundPacketIDRenameItem":               PlayServerboundPacketIDRenameItem,
 	"PlayServerboundPacketIDSelectTrade":              PlayServerboundPacketIDSelectTrade,
+	"PlayServerboundPacketIDSetBeacon":                PlayServerboundPacketIDSetBeacon,
 	"PlayServerboundPacketIDSetCarriedItem":           PlayServerboundPacketIDSetCarriedItem,
 	"PlayServerboundPacketIDSetCreativeSlot":          PlayServerboundPacketIDSetCreativeSlot,
 	"PlayServerboundPacketIDSwingArm":                 PlayServerboundPacketIDSwingArm,
