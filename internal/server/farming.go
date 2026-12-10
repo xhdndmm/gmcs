@@ -70,10 +70,11 @@ var plantableCrops = map[string]string{
 	"minecraft:pitcher_pod":       "minecraft:pitcher_crop",
 }
 
-// growableCropBlocks 是登记进随机刻表的方块（均受 registry.BlockStateAge
+// growableCropBlocks 是登记进随机刻表的方块（作物由 registry.BlockStateAge
 // 支持；nether_wart 使用独立的 1/10 增长规则，其余使用 CropBlock 生长公式）。
-// 紫水晶母岩没有 age 属性，是唯一“随机刻推进相邻方块”的条目：它把相邻的
-// 紫水晶芽/簇推进一级（见 tickBuddingAmethystAt）。
+// 紫水晶母岩没有 age 属性，随机刻推进相邻的紫水晶芽/簇（见
+// tickBuddingAmethystAt）；滴水石锥同样没有 age 属性，随机刻执行水滴转移
+// （见 tickPointedDripstoneAt）。
 var growableCropBlocks = []string{
 	"minecraft:wheat",
 	"minecraft:beetroots",
@@ -93,6 +94,9 @@ var growableCropBlocks = []string{
 	"minecraft:cave_vines",
 	"minecraft:cave_vines_plant",
 	"minecraft:budding_amethyst",
+	// 滴水石锥不是作物，但复用同一张随机刻登记表执行水滴转移
+	// （tickPointedDripstoneAt）；只有锥体起点会实际生效。
+	"minecraft:pointed_dripstone",
 }
 
 // cocoaBlockName 是可可豆方块名。
@@ -356,6 +360,10 @@ func (s *Server) tickCropAt(key containerKey) {
 	}
 	if hasName && name == buddingAmethystName {
 		s.tickBuddingAmethystAt(w, key)
+		return
+	}
+	if hasName && name == pointedDripstoneBlockName {
+		s.tickPointedDripstoneAt(w, key, state)
 		return
 	}
 	switch {
