@@ -339,7 +339,11 @@ func TestDimensionChangeResyncsEntities(t *testing.T) {
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
 	cfg.Ops = []string{"Traveler"}
+	// 该用例使用假客户端，跨维度时不会完整消费区块流；缩小视距避免
+	// -race/慢速 CI 下发送队列积压导致会话被关闭，使 AddEntity 永远等不到。
+	cfg.ViewDistance = 2
 	instance, conn := joinServer(t, cfg, "Traveler")
+	processBarrier(t, conn)
 	player := findSession(t, instance, "Traveler")
 
 	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionNether)

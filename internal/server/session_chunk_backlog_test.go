@@ -379,7 +379,12 @@ func TestSessionChunkBacklogDegradesWithoutBlockingTick(t *testing.T) {
 	// 区块生成/网络写”这类阻塞级回归；性能判定由 benchmark 负责。
 	// 3 帧 tick 远短于积压存活时间（column 个区块 × 50ms 窗口 ≈ 1s），
 	// 即使 -race 下变慢也不会把积压跑完。
-	const tickBlockedBudget = 500 * time.Millisecond
+	tickBlockedBudget := 500 * time.Millisecond
+	if raceInstrumentation {
+		// -race 下区块序列化/调度显著变慢；保留 2s 上限只捕捉真正的
+		// 阻塞级回归，避免把 race 插桩耗时误判为 tick 阻塞。
+		tickBlockedBudget = 2 * time.Second
+	}
 	const tickCount = 3
 	tickStart := instance.gameTicks.Load()
 	var worstTick time.Duration
