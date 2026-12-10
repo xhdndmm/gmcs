@@ -29,8 +29,8 @@ func mustParseEnchantRandomlyTable(t *testing.T, itemName, functionsJSON string)
 	}`, itemName, functionsJSON))
 }
 
-// mustEnchantmentID 返回附魔注册表 ID（附魔不存在时终止测试）。
-func mustEnchantmentID(t *testing.T, name string) int32 {
+// mustLootEnchantmentID 返回附魔注册表 ID（附魔不存在时终止测试）。
+func mustLootEnchantmentID(t *testing.T, name string) int32 {
 	t.Helper()
 	id, ok := registry.EnchantmentID(name)
 	if !ok {
@@ -55,7 +55,7 @@ func checkLootEnchantRandomlyLevel(t *testing.T, enchantID, level int32) {
 // 选项中的附魔，等级在最大等级内，且物品与数量保持不变。
 func TestRollLootTableEnchantRandomlyAppliesEnchantment(t *testing.T) {
 	sword := mustRollItem(t, "minecraft:diamond_sword", 1)
-	sharpness := mustEnchantmentID(t, "minecraft:sharpness")
+	sharpness := mustLootEnchantmentID(t, "minecraft:sharpness")
 	table := mustParseEnchantRandomlyTable(t, "minecraft:diamond_sword", `[{
 		"function": "minecraft:enchant_randomly",
 		"options": ["minecraft:sharpness"]
@@ -81,8 +81,8 @@ func TestRollLootTableEnchantRandomlyAppliesEnchantment(t *testing.T) {
 // TestRollLootTableEnchantRandomlyKeepsEnchantmentsSorted 验证多次附加附魔后
 // item.Stack.Enchantments 仍按附魔 ID 升序（sharpness 33 < unbreaking 40）。
 func TestRollLootTableEnchantRandomlyKeepsEnchantmentsSorted(t *testing.T) {
-	sharpness := mustEnchantmentID(t, "minecraft:sharpness")
-	unbreaking := mustEnchantmentID(t, "minecraft:unbreaking")
+	sharpness := mustLootEnchantmentID(t, "minecraft:sharpness")
+	unbreaking := mustLootEnchantmentID(t, "minecraft:unbreaking")
 	if sharpness >= unbreaking {
 		t.Fatalf("测试前提不成立：sharpness(%d) 应小于 unbreaking(%d)", sharpness, unbreaking)
 	}
@@ -109,7 +109,7 @@ func TestRollLootTableEnchantRandomlyKeepsEnchantmentsSorted(t *testing.T) {
 // 恰好是该附魔，不能从全部附魔中随机。
 func TestRollLootTableEnchantRandomlyOptionsRestricted(t *testing.T) {
 	sword := mustRollItem(t, "minecraft:diamond_sword", 1)
-	aquaAffinity := mustEnchantmentID(t, "minecraft:aqua_affinity")
+	aquaAffinity := mustLootEnchantmentID(t, "minecraft:aqua_affinity")
 	table := mustParseEnchantRandomlyTable(t, "minecraft:diamond_sword", `[{
 		"function": "minecraft:enchant_randomly",
 		"options": ["minecraft:aqua_affinity"],
@@ -130,8 +130,8 @@ func TestRollLootTableEnchantRandomlyOptionsRestricted(t *testing.T) {
 
 	// 多选项中与剑不兼容的 aqua_affinity 会被默认的 only_compatible 过滤，
 	// 结果只能落在 sharpness/unbreaking 上。
-	sharpness := mustEnchantmentID(t, "minecraft:sharpness")
-	unbreaking := mustEnchantmentID(t, "minecraft:unbreaking")
+	sharpness := mustLootEnchantmentID(t, "minecraft:sharpness")
+	unbreaking := mustLootEnchantmentID(t, "minecraft:unbreaking")
 	mixed := mustParseEnchantRandomlyTable(t, "minecraft:diamond_sword", `[{
 		"function": "minecraft:enchant_randomly",
 		"options": ["minecraft:sharpness", "minecraft:aqua_affinity", "minecraft:unbreaking"]
@@ -154,7 +154,7 @@ func TestRollLootTableEnchantRandomlyOptionsRestricted(t *testing.T) {
 // 两种取值：默认 true 过滤掉物品不支持（supported_items 不含该物品）的
 // 附魔；false 时跳过过滤并施加该附魔。
 func TestRollLootTableEnchantRandomlyOnlyCompatible(t *testing.T) {
-	aquaAffinity := mustEnchantmentID(t, "minecraft:aqua_affinity")
+	aquaAffinity := mustLootEnchantmentID(t, "minecraft:aqua_affinity")
 	sword := mustRollItem(t, "minecraft:diamond_sword", 1)
 
 	t.Run("default true leaves incompatible item unchanged", func(t *testing.T) {
@@ -185,7 +185,7 @@ func TestRollLootTableEnchantRandomlyOnlyCompatible(t *testing.T) {
 	})
 
 	t.Run("true keeps compatible enchantment", func(t *testing.T) {
-		sharpness := mustEnchantmentID(t, "minecraft:sharpness")
+		sharpness := mustLootEnchantmentID(t, "minecraft:sharpness")
 		table := mustParseEnchantRandomlyTable(t, "minecraft:diamond_sword", `[{
 			"function": "minecraft:enchant_randomly",
 			"options": ["minecraft:sharpness"],
@@ -204,7 +204,7 @@ func TestRollLootTableEnchantRandomlyOnlyCompatible(t *testing.T) {
 // 而不是导致 panic 或整表失败；全部选项未知/形状不受支持时不修改堆栈。
 func TestRollLootTableEnchantRandomlySkipsUnknownOptions(t *testing.T) {
 	sword := mustRollItem(t, "minecraft:diamond_sword", 1)
-	sharpness := mustEnchantmentID(t, "minecraft:sharpness")
+	sharpness := mustLootEnchantmentID(t, "minecraft:sharpness")
 
 	t.Run("all unknown leaves item unchanged", func(t *testing.T) {
 		table := mustParseEnchantRandomlyTable(t, "minecraft:diamond_sword", `[{
@@ -264,7 +264,7 @@ func TestRollLootTableEnchantRandomlyLeavesNonEnchantableItem(t *testing.T) {
 // （mending，max 1）恒为 1。
 func TestRollLootTableEnchantRandomlyLevelWithinBounds(t *testing.T) {
 	t.Run("multi-level enchantment", func(t *testing.T) {
-		efficiency := mustEnchantmentID(t, "minecraft:efficiency")
+		efficiency := mustLootEnchantmentID(t, "minecraft:efficiency")
 		maxLevel, ok := registry.EnchantmentMaxLevel(efficiency)
 		if !ok || maxLevel < 2 {
 			t.Fatalf("efficiency 最大等级 = %d (ok=%v), want >= 2", maxLevel, ok)
@@ -285,7 +285,7 @@ func TestRollLootTableEnchantRandomlyLevelWithinBounds(t *testing.T) {
 	})
 
 	t.Run("single-level enchantment", func(t *testing.T) {
-		mending := mustEnchantmentID(t, "minecraft:mending")
+		mending := mustLootEnchantmentID(t, "minecraft:mending")
 		maxLevel, ok := registry.EnchantmentMaxLevel(mending)
 		if !ok || maxLevel != 1 {
 			t.Fatalf("mending 最大等级 = %d (ok=%v), want 1", maxLevel, ok)
@@ -312,7 +312,7 @@ func TestRollLootTableEnchantRandomlyLevelWithinBounds(t *testing.T) {
 // 为附魔书（使用 stored_enchantments 组件），再附加任意附魔。
 func TestRollLootTableEnchantRandomlyTransmutesBook(t *testing.T) {
 	enchantedBook := mustRollItem(t, "minecraft:enchanted_book", 1)
-	sharpness := mustEnchantmentID(t, "minecraft:sharpness")
+	sharpness := mustLootEnchantmentID(t, "minecraft:sharpness")
 	table := mustParseEnchantRandomlyTable(t, "minecraft:book", `[{
 		"function": "minecraft:enchant_randomly",
 		"options": ["minecraft:sharpness"]

@@ -37,11 +37,16 @@ func behaviorSoundID(t *testing.T, name string) int32 {
 // behaviorSoundFromPacket 读取 Entity Sound Effect 包开头的音效 ID。
 func behaviorSoundFromPacket(t *testing.T, packet []byte) int32 {
 	t.Helper()
-	id, _, err := protocol.DecodeVarInt(packet)
+	_, offset, err := protocol.DecodeVarInt(packet) // 跳过 packet ID（0x72）
 	if err != nil {
 		t.Fatalf("解析音效包失败: %v", err)
 	}
-	return id
+	id, _, err := protocol.DecodeVarInt(packet[offset:])
+	if err != nil {
+		t.Fatalf("解析音效 ID 失败: %v", err)
+	}
+	// 协议中的 Holder 编码为注册表 ID+1（0 表示内联数据）。
+	return id - 1
 }
 
 // spawnBehaviorOcelot 在玩家旁生成一只强制成年的豹猫，避免 addMob 的 5%
