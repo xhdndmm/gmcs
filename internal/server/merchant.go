@@ -407,6 +407,7 @@ func jobSiteProfession(blockName string) (uint8, bool) {
 //     同职业的新工作站（只有无业村民会转职），这是与原版的已知差异；
 //   - 不修改已有报价：转职前已生成的报价保持不变，未生成的报价在下次
 //     打开交易窗口时按新职业生成。
+//
 // 本函数不广播任何数据包，也不要求调用方持有 entityMu。
 func (s *Server) claimVillagerJobSite(dim world.Dimension, x, y, z int, blockName string) {
 	profession, ok := jobSiteProfession(blockName)
