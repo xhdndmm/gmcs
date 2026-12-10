@@ -118,6 +118,31 @@ func (s *Server) tickWolfDefense(w *world.World, m *mob, owner *session, stats m
 	return true, false
 }
 
+// goatRamStep 更新山羊这一 tick 的冲撞（Ram）状态。
+//
+// 原版 Goat 用 RamAttackGoal 状态机在目标靠近后低头加速撞向目标；gmcs 不
+// 建模该状态机与低头动画，只保留可观察的两段：目标在 3–8 格、视线畅通、
+// 山羊站在可站立地面且不在水中时进入冲刺（移动速度 ×goatRamSpeedMultiplier，
+// 见 tickMobs 的山羊分支）；冲刺保持到命中或条件失效，命中后由调用方写入
+// goatRamCooldownTicks 冷却。条件不成立时清空冲刺/蓄力状态，下次重新从
+// 3–8 格开始。
+func goatRamStep(w *world.World, m *mob, distance, targetY float64, clear bool) {
+	if m.RamCooldown > 0 || !clear || distance > goatRamMaxRange ||
+		math.Abs(targetY-m.Y) >= mobAttackVerticalRange || !mobOnStandableGround(w, m) {
+		m.Ramming = false
+		m.RamChargeTicks = 0
+		return
+	}
+	if !m.Ramming {
+		if distance < goatRamMinRange {
+			// 已经贴身：交给普通近战，不启动新的冲撞。
+			return
+		}
+		m.Ramming = true
+	}
+	m.RamChargeTicks++
+}
+
 // mobCategoryClass 是自然生成的类别配额；数值稳定用于测试/日志。
 type mobCategoryClass uint8
 

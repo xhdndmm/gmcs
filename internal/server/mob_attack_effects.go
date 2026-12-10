@@ -71,6 +71,14 @@ func hoglinKnockback(randomHorizontal, randomVertical float64) (horizontal, vert
 	return randomHorizontal*0.5 + 0.2, randomVertical * 0.5
 }
 
+// goatRamKnockback 返回山羊冲撞命中时的水平/垂直击退强度。
+// 原版山羊冲撞会把目标推开得比普通近战更远；这里取普通近战
+// （hoglinKnockback：水平 0.2–0.7、垂直 0–0.5）的两倍以上：水平 1.2–1.7、
+// 垂直 0.4–0.6，与旋风人风弹击退（1.2/0.5）同量级，属近似值。
+func goatRamKnockback(randomHorizontal, randomVertical float64) (horizontal, vertical float64) {
+	return 1.2 + randomHorizontal*0.5, 0.4 + randomVertical*0.2
+}
+
 // mobNeutralUntilProvoked 报告生物是否在被激怒前保持中立。
 // 当前实现猪灵：未被玩家攻击时不主动索敌（未模拟金装/以物易物）。
 var mobNeutralKinds = [mobKindCount]bool{

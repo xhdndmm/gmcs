@@ -415,6 +415,22 @@ func (s *Server) waterBodyAt(w *world.World, x, y, z float64) bool {
 		isWaterState(w.BlockAt(bx, int(math.Floor(y+0.5)), bz))
 }
 
+// mobOnStandableGround 报告生物是否站在可站立的地面上且身体不在水中。
+// 山羊冲撞需要地面支撑：脚下方块必须是实心非流体方块，且脚部与头部
+// 所在方块都不是水（浅水池也算水中）。
+func mobOnStandableGround(w *world.World, m *mob) bool {
+	if w == nil {
+		return false
+	}
+	x, z := int(math.Floor(m.X)), int(math.Floor(m.Z))
+	y := int(math.Floor(m.Y))
+	below := w.BlockAt(x, y-1, z)
+	if below == world.AirBlock || isWaterState(below) || isLavaState(below) {
+		return false
+	}
+	return !isWaterState(w.BlockAt(x, y, z)) && !isWaterState(w.BlockAt(x, y+1, z))
+}
+
 // attackPathClear 粗略检查两点（眼睛高度）之间是否被方块挡住：
 // 采样 35% 与 70% 处的方块，空气与水视为可穿过。
 // 用于避免隔墙攻击（生物打玩家与玩家打生物共用）。

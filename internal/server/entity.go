@@ -75,6 +75,21 @@ const (
 	// creeperKnockback 是爆炸对玩家的水平击退速度。
 	creeperKnockback = 0.8
 
+	// 山羊冲撞（Ram）。原版 Goat 由 RamAttackGoal 状态机在近距离低头加速
+	// 撞向目标；gmcs 不建模该状态机与低头动画，只保留可观察的部分：目标在
+	// 3–8 格且视线畅通、山羊站在可站立地面且不在水中时进入冲刺（移动速度
+	// ×goatRamSpeedMultiplier），冲刺命中造成 goatRamDamageMultiplier 倍
+	// 伤害并施加强击退，随后进入 goatRamCooldownTicks 冷却。
+	// 以上数值都是近似值，未与原版逐 tick 对齐。
+	goatRamMinRange         = 3.0
+	goatRamMaxRange         = 8.0
+	goatRamSpeedMultiplier  = 1.8
+	goatRamDamageMultiplier = 2.0
+	// goatRamChargeTicks 是冲刺命中前的蓄力 tick（0.5 秒，与近战抬手同量级）。
+	goatRamChargeTicks = 10
+	// goatRamCooldownTicks 是冲撞命中后的冷却（约 5 秒），冷却内只做普通近战。
+	goatRamCooldownTicks = 100
+
 	// 箭矢物理。
 	arrowGravityPerTick = 0.05
 	arrowDrag           = 0.99
@@ -960,6 +975,12 @@ type mob struct {
 	ShulkerTeleportCooldown int
 	// RoarCooldown 是劫掠兽咆哮的剩余冷却。
 	RoarCooldown int
+	// RamCooldown 是山羊冲撞后的剩余冷却（命中后写入，每 tick 递减）；
+	// Ramming 表示本 tick 处于冲撞冲刺中；RamChargeTicks 是本次冲刺已
+	// 持续的 tick 数（蓄力判定，见 goatRamStep）。
+	RamCooldown    int
+	Ramming        bool
+	RamChargeTicks int
 	// LeapCooldown 是旋风人跳跃规避的剩余冷却。
 	LeapCooldown int
 	// WitherBreakTicks 是凋灵下一次破坏周围方块的倒计时。
@@ -1180,6 +1201,8 @@ type pendingAttack struct {
 	x, y, z float64
 	// source 是攻击者快照，用于力量/虚弱效果结算；为 nil 时按原 damage。
 	source *mob
+	// ram 表示这次命中是山羊冲撞：performMobAttack 对它使用更强的击退。
+	ram bool
 }
 
 // pendingArrow 是一次待发射的骷髅箭矢（位置/目标为判定时的快照）。
@@ -1936,6 +1959,11 @@ func (s *Server) tickMobs(players []*session) {
 			if m.HurtByTicks == 0 {
 				m.HurtByName = ""
 			}
+		}
+		// 山羊冲撞冷却：命中后写入，按 tick 独立倒计时（与是否有目标无关）。
+		// 冲刺/蓄力状态由 goatRamStep 在攻击分支里维护。
+		if m.Kind == mobGoat && m.RamCooldown > 0 {
+			m.RamCooldown--
 		}
 		if m.HurtByMobTicks > 0 {
 			m.HurtByMobTicks--
@@ -2899,11 +2927,22 @@ func (s *Server) tickMobs(players []*session) {
 				}
 				fallthrough
 			default:
-				// 山羊在进入近战范围前会加速冲撞；原版 Goat 的 ram 速度
-				// 明显高于普通步行，命中后的击退由 performMobAttack 处理。
 				moveSpeed := stats.walkSpeed
-				if m.Kind == mobGoat && nearestDistance > mobAttackRange {
-					moveSpeed *= 1.8
+				damage := stats.damage
+				ramHit := false
+				if m.Kind == mobGoat {
+					// 山羊冲撞（Ram）：3–8 格外、视线畅通、站在可站立地面且
+					// 不在水中时低头加速冲刺；冲刺命中按冲撞结算并进入冷却，
+					// 冷却期间或已经贴身时走下面的普通近战。
+					ramClear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+					goatRamStep(mobWorld, m, nearestDistance, py, ramClear)
+					if m.Ramming {
+						moveSpeed *= goatRamSpeedMultiplier
+						if m.RamChargeTicks >= goatRamChargeTicks {
+							damage *= goatRamDamageMultiplier
+							ramHit = true
+						}
+					}
 				}
 				// 僵尸/蜘蛛：抬手近战。
 				inAttack := nearestDistance <= mobAttackRange && math.Abs(py-m.Y) < mobAttackVerticalRange
@@ -2915,8 +2954,14 @@ func (s *Server) tickMobs(players []*session) {
 				m.WasInRange = clear
 				if clear && m.AttackCooldown <= 0 {
 					m.AttackCooldown = mobAttackCooldown
+					if ramHit {
+						// 冲撞命中：进入冷却并结束本次冲刺，避免每 tick 反复击退。
+						m.RamCooldown = goatRamCooldownTicks
+						m.Ramming = false
+						m.RamChargeTicks = 0
+					}
 					attacks = append(attacks, pendingAttack{
-						mobID: m.ID, dim: m.Dim, player: nearest, damage: stats.damage,
+						mobID: m.ID, dim: m.Dim, player: nearest, damage: damage, ram: ramHit,
 						name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
 					})
 				} else if !clear {
@@ -2925,6 +2970,12 @@ func (s *Server) tickMobs(players []*session) {
 				}
 			}
 		} else {
+			// 没有可攻击目标（或目标超出索敌范围）：结束山羊的冲刺/蓄力，
+			// 冲撞冷却仍每 tick 独立倒数。
+			if m.Kind == mobGoat {
+				m.Ramming = false
+				m.RamChargeTicks = 0
+			}
 			switch {
 			case m.Kind == mobSilverfish && s.nextRandom()%100 == 0 && s.silverfishCanHide(mobWorld, m):
 				// 蠹虫空闲时钻进附近的 infested 方块（原版 MergeWithStoneGoal）。
@@ -3276,8 +3327,13 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 		px, _, pz, _, _ := attack.player.playerPosition()
 		dx, dz := px-attack.x, pz-attack.z
 		if distance := math.Hypot(dx, dz); distance > 1e-3 {
-			horizontal, vertical := hoglinKnockback(
-				float64(s.nextInt(101))/100, float64(s.nextInt(101))/100)
+			randomHorizontal := float64(s.nextInt(101)) / 100
+			randomVertical := float64(s.nextInt(101)) / 100
+			horizontal, vertical := hoglinKnockback(randomHorizontal, randomVertical)
+			if attack.ram {
+				// 山羊冲撞把目标推得比普通近战（以及疣猪兽/劫掠兽）明显更远。
+				horizontal, vertical = goatRamKnockback(randomHorizontal, randomVertical)
+			}
 			attack.player.tryWrite(protocol.EncodeEntityVelocity(attack.player.entityID,
 				dx/distance*horizontal, vertical, dz/distance*horizontal))
 		}
