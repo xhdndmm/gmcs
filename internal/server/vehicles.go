@@ -134,6 +134,23 @@ func vehicleBox(v *vehicle) world.Box {
 	return world.Box{MinX: v.X - half, MinY: v.Y, MinZ: v.Z - half, MaxX: v.X + half, MaxY: v.Y + height, MaxZ: v.Z + half}
 }
 
+// boatForwardInput 返回乘客划桨输入的前进分量：bit0 前进、bit1 后退；
+// 没有乘客或未按键时为 0。
+func boatForwardInput(v *vehicle) float64 {
+	if v.Passenger == nil {
+		return 0
+	}
+	input := v.Passenger.vehicleInput.Load()
+	forward := float64(0)
+	if input&1 != 0 {
+		forward++
+	}
+	if input&2 != 0 {
+		forward--
+	}
+	return forward
+}
+
 func (s *Server) vehicleAddPacket(v *vehicle) []byte {
 	return protocol.EncodeAddEntity(v.ID, v.UUID, v.TypeID, v.X, v.Y, v.Z, v.VelX, v.VelY, v.VelZ, v.Yaw, v.Pitch)
 }
@@ -759,6 +776,19 @@ const (
 	minecartRailHeight       = 0.0625
 	maxBoatSpeed             = 0.4
 	mountedMobSeatHeight     = 0.6
+)
+
+// 船在不同支撑面上的水平摩擦与速度上限。水沿用既有的 0.9/0.4；
+// 陆地按原版默认方块摩擦 0.6；冰面按原版方块 slipperiness
+// （冰/浮冰 0.98、蓝冰 0.989），冰面上的划桨速度上限也更高。
+const (
+	boatPaddleAcceleration = 0.04
+	boatWaterFriction      = 0.9
+	boatLandFriction       = 0.6
+	boatIceFriction        = 0.98
+	boatBlueIceFriction    = 0.989
+	maxBoatIceSpeed        = 0.6
+	maxBoatBlueIceSpeed    = 0.8
 )
 
 // mountedMobSeatHeightFor 返回不同可骑乘生物的乘客座位高度；快乐恶魂的
@@ -1466,27 +1496,24 @@ func (s *Server) tickVehicles(players []*session) {
 		inBubble := waterName == "minecraft:bubble_column"
 		onIce := strings.Contains(belowName, "ice")
 		if v.Kind == vehicleBoat && (inWater || inBubble || onIce) {
+			boatFriction, boatSpeedCap := boatWaterFriction, maxBoatSpeed
+			if onIce {
+				boatFriction, boatSpeedCap = boatIceFriction, maxBoatIceSpeed
+				if belowName == "minecraft:blue_ice" {
+					boatFriction, boatSpeedCap = boatBlueIceFriction, maxBoatBlueIceSpeed
+				}
+			}
 			v.VelY = 0
 			// Player Input：bit0 前进、bit1 后退；划桨方向同时用于转向。
-			input := uint32(0)
-			if v.Passenger != nil {
-				input = v.Passenger.vehicleInput.Load()
-			}
-			forward := float64(0)
-			if input&1 != 0 {
-				forward += 1
-			}
-			if input&2 != 0 {
-				forward -= 1
-			}
+			forward := boatForwardInput(v)
 			angle := float64(v.Yaw) * math.Pi / 180
-			v.VelX += math.Sin(angle) * forward * 0.04
-			v.VelZ += math.Cos(angle) * forward * 0.04
+			v.VelX += math.Sin(angle) * forward * boatPaddleAcceleration
+			v.VelZ += math.Cos(angle) * forward * boatPaddleAcceleration
 			if v.VelX == 0 && v.VelZ == 0 {
 				v.VelX = float64(s.nextRandom()%3-1) * 0.001
 			}
-			if speed := math.Hypot(v.VelX, v.VelZ); speed > maxBoatSpeed {
-				scale := maxBoatSpeed / speed
+			if speed := math.Hypot(v.VelX, v.VelZ); speed > boatSpeedCap {
+				scale := boatSpeedCap / speed
 				v.VelX *= scale
 				v.VelZ *= scale
 			}
@@ -1507,12 +1534,8 @@ func (s *Server) tickVehicles(players []*session) {
 			if dz != v.VelZ {
 				v.VelZ = 0
 			}
-			friction := 0.9
-			if onIce {
-				friction = 0.98
-			}
-			v.VelX *= friction
-			v.VelZ *= friction
+			v.VelX *= boatFriction
+			v.VelZ *= boatFriction
 			v.OnGround = true
 		} else if v.Kind == vehicleMinecart {
 			if v.Fuel > 0 {
@@ -1622,9 +1645,19 @@ func (s *Server) tickVehicles(players []*session) {
 				v.OnGround = v.VelY == 0
 			}
 		} else {
+			// 陆地船：船底方块摩擦远高于水面（原版默认 0.6），乘客划桨
+			// 仍可推动船，但推进与滑行都明显更慢；腾空时保留原有空气阻尼。
+			friction := vehicleDrag
+			if v.Kind == vehicleBoat && v.OnGround {
+				friction = boatLandFriction
+				forward := boatForwardInput(v)
+				angle := float64(v.Yaw) * math.Pi / 180
+				v.VelX += math.Sin(angle) * forward * boatPaddleAcceleration
+				v.VelZ += math.Cos(angle) * forward * boatPaddleAcceleration
+			}
 			v.VelY -= vehicleGravity
-			v.VelX *= vehicleDrag
-			v.VelZ *= vehicleDrag
+			v.VelX *= friction
+			v.VelZ *= friction
 			dx := w.ClipMove(vehicleBox(v), 0, v.VelX)
 			v.X += dx
 			if dx != v.VelX {
