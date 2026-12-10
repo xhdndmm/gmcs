@@ -933,6 +933,12 @@ type mob struct {
 	// FrogVariant 是青蛙变体（0 temperate、1 warm、2 cold，见 froglight.go）；
 	// 生成时按群系判定，只决定吞食后生成的蛙明灯，并随 entities.json 持久化。
 	FrogVariant uint8
+	// FrogTongueState/FrogTongueTicks/FrogTongueTargetID 是 ShootTongue
+	// 的舌头攻击状态：目标为 minecraft:frog_food 且 Size==1 的史莱姆/
+	// 岩浆怪；FrogTongueTargetID 同步到 DATA_TONGUE_TARGET_ID（索引 18）。
+	FrogTongueState    frogTongueState
+	FrogTongueTicks    int
+	FrogTongueTargetID int32
 	// DuplicationCooldown 是 Allay 复制后的冷却 tick（见 allay.go）。
 	DuplicationCooldown int
 	// AllayDancing 是最近一次同步给客户端的 Allay 跳舞元数据状态（原版
@@ -1072,6 +1078,12 @@ type mob struct {
 	ArmadilloStateTicks  int
 	ArmadilloDangerTicks int
 	ArmadilloPeekTicks   int
+	// AxolotlPlayingDead 是 Axolotl.DATA_PLAYING_DEAD（索引 18）的服务端
+	// 状态；AxolotlPlayDeadTicks 是剩余 200 tick 的倒计时。受击时由
+	// Axolotl.hurtServer 的 1/3 概率与水中/非致命条件触发，装死期间停止
+	// 移动与攻击，结束后自动恢复。
+	AxolotlPlayingDead   bool
+	AxolotlPlayDeadTicks int
 	// AxolotlVariant 是美西螈变体（0 lucy、1 wild、2 gold、3 cyan、4 blue）。
 	// 原版在 Axolotl.finalizeSpawn 的生成组数据里从 5 种变体随机选取；
 	// 当前生成路径还没随机（自然生成固定为 0 lucy），只由美西螈桶
@@ -2400,6 +2412,9 @@ func (s *Server) tickMobs(players []*session) {
 		}
 
 		stats := mobKinds[m.Kind]
+		if m.Kind == mobAxolotl {
+			s.tickAxolotlPlayDead(m, &ageUps)
+		}
 		// 超出模拟距离的生物不推进 AI/移动（原版未加载区块中的生物不 tick）；
 		// 仍保留效果/燃烧等前面的基础结算，并由玩家靠近后恢复。
 		if nearestPlayer != nil && playerDistance > simulationDistance {
@@ -2437,9 +2452,6 @@ func (s *Server) tickMobs(players []*session) {
 			delete(s.mobs, id)
 			removals = append(removals, id)
 			continue
-		}
-		if m.Kind == mobFrog {
-			s.tickFrogEat(m, &froglightDrops, &removals)
 		}
 		if m.Kind == mobFox {
 			s.tickFoxPounce(s.worldFor(m.Dim), m, &moves, &envs)
@@ -2603,7 +2615,7 @@ func (s *Server) tickMobs(players []*session) {
 			}
 		}
 		fluidMoved := false
-		if !stats.stationary && !m.NoAI {
+		if !stats.stationary && !m.NoAI && !(m.Kind == mobAxolotl && m.AxolotlPlayingDead) {
 			fluidMoved = s.mobFluidPush(mobWorld, m)
 		}
 		var airEnv mobEnvironment
@@ -2654,10 +2666,40 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		if m.NoAI {
 			// 原版 NoAI 停止 Goal/移动，但保留生命、环境与受击冷却。
+			if m.Kind == mobFrog {
+				// 保留既有 NoAI 青蛙的即时吞食行为（舌头 Goal 不会运行）。
+				s.tickFrogEat(m, &froglightDrops, &removals)
+			}
 			if m.HurtCooldown > 0 {
 				m.HurtCooldown--
 			}
 			continue
+		}
+		// 原版 Axolotl 装死时 AxolotlMoveControl/AxolotlLookControl 不 tick：
+		// 停止游荡、逃跑、寻路与看向目标，保留环境/受击结算。
+		if m.Kind == mobAxolotl && m.AxolotlPlayingDead {
+			m.PanicTicks = 0
+			m.WanderTicks = 0
+			m.Path = nil
+			m.PathStep = 0
+			if m.HurtCooldown > 0 {
+				m.HurtCooldown--
+			}
+			if m.AttackCooldown > 0 {
+				m.AttackCooldown--
+			}
+			continue
+		}
+		if m.Kind == mobFrog {
+			if s.tickFrogTongue(m, mobWorld, stats, &froglightDrops, &removals, &ageUps, &moves, &insides, &heads) {
+				if m.HurtCooldown > 0 {
+					m.HurtCooldown--
+				}
+				if m.AttackCooldown > 0 {
+					m.AttackCooldown--
+				}
+				continue
+			}
 		}
 		// 求偶与繁殖：喂食后的成年动物会靠近同类求偶个体，接触后生成幼年
 		// 个体（原版 BreedGoal + Animal.spawnChildFromBreeding）。

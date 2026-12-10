@@ -1211,6 +1211,19 @@ func mobMetadataPackets(m *mob) [][]byte {
 		if packet := frogVariantMetadata(m.ID, m.FrogVariant); packet != nil {
 			packets = append(packets, packet)
 		}
+		if m.FrogTongueTargetID != 0 {
+			targetID := m.FrogTongueTargetID
+			packets = append(packets, protocol.EncodeEntityMetadataOptionalInt(
+				m.ID, protocol.EntityMetadataFrogTongueTargetIndex, &targetID))
+		}
+		if m.FrogTongueState == frogTongueCatch || m.FrogTongueState == frogTongueEat {
+			packets = append(packets, protocol.EncodeEntityMetadataPose(
+				m.ID, protocol.EntityMetadataPoseIndex, frogTonguePoseUsing))
+		}
+	}
+	if m.Kind == mobAxolotl && m.AxolotlPlayingDead {
+		packets = append(packets, protocol.EncodeEntityMetadataBool(
+			m.ID, protocol.EntityMetadataAxolotlPlayingDeadIndex, true))
 	}
 	if m.Kind == mobMagmaCube && m.Size > 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))
@@ -1887,6 +1900,13 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 			s.mobHurtSound(kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0))
 	}
 	died := m.Health <= 0
+	if !died && damage > 0 {
+		// 玩家近战在伤害结算点直接触发 Axolotl.hurtServer 的装死判定；
+		// 其他伤害源由 tickAxolotlPlayDead 的生命值下降检测覆盖。
+		if packet := s.tryEnterAxolotlPlayDead(m, damage, m.Health+damage); packet != nil {
+			packets = append(packets, packet)
+		}
+	}
 	// 犰狳被生物/玩家近战击中时刷新危险记忆并进入 rolling（原版
 	// Armadillo.actuallyHurt 的 gT 调用）；死亡时不再广播状态变化。
 	if !died {

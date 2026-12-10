@@ -659,6 +659,18 @@ const EntityMetadataCreeperPoweredIndex = 17
 // Mob 15 之后为 16）。
 const EntityMetadataAllayDancingIndex = 16
 
+// EntityMetadataAxolotlPlayingDeadIndex 是 1.21.11 Axolotl.DATA_PLAYING_DEAD
+// 的元数据索引。Axolotl.defineSynchedData 在 Entity 0–7、LivingEntity 8–14、
+// Mob 15、AgeableMob 16 之后依次注册 DATA_VARIANT(17)、DATA_PLAYING_DEAD(18)、
+// FROM_BUCKET(19)；字段类型为 BOOLEAN（序列化器 8）。
+const EntityMetadataAxolotlPlayingDeadIndex = 18
+
+// EntityMetadataFrogTongueTargetIndex 是 1.21.11 Frog.DATA_TONGUE_TARGET_ID
+// 的元数据索引：Frog 在 AgeableMob 的 16 之后先注册 DATA_VARIANT_ID(17)，
+// 再注册 DATA_TONGUE_TARGET_ID(18)。类型是 OPTIONAL_UNSIGNED_INT（序列化器
+// 19），负载为实体 ID + 1，0 表示没有舌头目标。
+const EntityMetadataFrogTongueTargetIndex = 18
+
 // EntityMetadataArmadilloStateIndex 是 1.21.11 Armadillo.DATA_STATE 的
 // 元数据索引：Entity 0–7、LivingEntity 8–14、Mob 15、AgeableMob 16，
 // Armadillo 的第一个字段为 17（server-1.21.11.jar 的 cto.defineSynchedData

@@ -7,6 +7,8 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -400,4 +402,247 @@ func (s *Server) mobNodeClear(w *world.World, x, y, z int, kind mobKind) bool {
 		}
 	}
 	return true
+}
+
+// 原版 Axolotl.TOTAL_PLAYDEAD_TIME（1.21.11 Axolotl.cv = 200）。
+const axolotlPlayDeadDurationTicks = 200
+
+// Axolotl.hurtServer 的装死触发：仅成年、在水中、伤害非致命、伤害源带
+// 实体，并且 1/3 概率命中；第二次 1/3 抽样小于伤害量或受伤前生命值已
+// 低于最大值一半。gmcs 在 tickMobs 中用生命值下降还原这次结算。
+func (s *Server) axolotlShouldPlayDead(m *mob, damage, healthBefore float32) bool {
+	if m == nil || m.Kind != mobAxolotl || m.Baby || m.AxolotlPlayingDead || healthBefore <= 0 {
+		return false
+	}
+	if m.HurtByName == "" && m.HurtByMobID == 0 {
+		return false
+	}
+	w := s.worldFor(m.Dim)
+	if w == nil || !mobBoxHasWater(w, mobBox(m.X, m.Y, m.Z)) {
+		return false
+	}
+	stats := mobKinds[mobAxolotl]
+	if damage >= healthBefore {
+		return false
+	}
+	if s.nextRandom()%3 != 0 {
+		return false
+	}
+	lowHealth := healthBefore/stats.health < 0.5
+	if float32(s.nextRandom()%3) >= damage && !lowHealth {
+		return false
+	}
+	return true
+}
+
+// tryEnterAxolotlPlayDead 在满足 Axolotl.hurtServer 条件时进入装死，并返回
+// 需要广播的 DATA_PLAYING_DEAD=true 包；未进入时返回 nil。
+func (s *Server) tryEnterAxolotlPlayDead(m *mob, damage, healthBefore float32) []byte {
+	if !s.axolotlShouldPlayDead(m, damage, healthBefore) {
+		return nil
+	}
+	m.AxolotlPlayingDead = true
+	m.AxolotlPlayDeadTicks = axolotlPlayDeadDurationTicks
+	m.PanicTicks = 0
+	m.WanderTicks = 0
+	m.Path = nil
+	m.PathStep = 0
+	m.TargetName = ""
+	return protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAxolotlPlayingDeadIndex, true)
+}
+
+// tickAxolotlPlayDead 推进装死状态。进入/恢复只在状态变化时发送
+// DATA_PLAYING_DEAD（索引 18，BOOLEAN），不逐 tick 广播。
+//
+// 调用方必须持有 entityMu。
+func (s *Server) tickAxolotlPlayDead(m *mob, packets *[]pendingPacket) {
+	if m == nil || m.Kind != mobAxolotl {
+		return
+	}
+	if m.PrevHealth <= 0 {
+		m.PrevHealth = m.Health
+		return
+	}
+	entered := false
+	if !m.Dead && m.Health < m.PrevHealth {
+		if packet := s.tryEnterAxolotlPlayDead(m, m.PrevHealth-m.Health, m.PrevHealth); packet != nil {
+			*packets = append(*packets, pendingPacket{dim: m.Dim, x: m.X, z: m.Z, packet: packet})
+			entered = true
+		}
+	}
+	m.PrevHealth = m.Health
+	if entered || !m.AxolotlPlayingDead {
+		return
+	}
+	if m.AxolotlPlayDeadTicks > 0 {
+		m.AxolotlPlayDeadTicks--
+	}
+	if m.AxolotlPlayDeadTicks == 0 {
+		m.AxolotlPlayingDead = false
+		*packets = append(*packets, pendingPacket{
+			dim: m.Dim, x: m.X, z: m.Z,
+			packet: protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAxolotlPlayingDeadIndex, false),
+		})
+	}
+}
+
+// 原版 ShootTongue 常量（1.21.11 ShootTongue）：目标索敌 10 格、舌头
+// 命中判定 1.75 格、捕捉动画 6 tick、整套动画 10 tick、目标选择超时 100 tick。
+const (
+	frogTongueTargetRange  = 10.0
+	frogTongueHitRange     = 1.75
+	frogTongueCatchTicks   = 6
+	frogTongueTotalTicks   = 10
+	frogTongueGoalTimeout  = 100
+	frogTongueEatCooldown  = 100
+	frogTongueTargetSpeed  = 2.0
+	frogTongueSoundName    = "minecraft:entity.frog.tongue"
+	frogEatSoundName       = "minecraft:entity.frog.eat"
+	frogTonguePoseUsing    = 9 // Pose.USING_TONGUE
+	frogTonguePoseStanding = 0 // Pose.STANDING
+)
+
+type frogTongueState uint8
+
+const (
+	frogTongueIdle frogTongueState = iota
+	frogTongueApproach
+	frogTongueCatch
+	frogTongueEat
+)
+
+// tickFrogTongue 推进青蛙舌头攻击。返回 true 表示它接管了本 tick 的移动，
+// 调用方应跳过普通 AI。空闲时先走原有 tickFrogEat（保留 3 格内即时吞食
+// 与蛙明灯逻辑）；没有即时吞食时，按 ShootTongue 的 10 格索敌与 1.75 格
+// 舌头命中范围锁定 Size==1 的史莱姆/岩浆怪。
+//
+// 调用方必须持有 entityMu。
+func (s *Server) tickFrogTongue(m *mob, w *world.World, stats mobStats,
+	drops *[]pendingFroglight, removals *[]int32, packets *[]pendingPacket,
+	moves *[]pendingMove, insides *[]insideCheck, heads *[]pendingMove) bool {
+	if m == nil || m.Kind != mobFrog {
+		return false
+	}
+	if m.FrogTongueState == frogTongueIdle {
+		s.tickFrogEat(m, drops, removals)
+		if m.FrogEatCooldown > 0 {
+			return false
+		}
+		return s.startFrogTongue(m, w, packets)
+	}
+	target := s.mobs[m.FrogTongueTargetID]
+	if target == nil || target.Dead || target.Dim != m.Dim {
+		s.stopFrogTongue(m, packets)
+		return true
+	}
+	dx, dy, dz := target.X-m.X, target.Y-m.Y, target.Z-m.Z
+	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	switch m.FrogTongueState {
+	case frogTongueApproach:
+		if m.FrogTongueTicks >= frogTongueGoalTimeout || distance > frogTongueTargetRange {
+			s.stopFrogTongue(m, packets)
+			m.FrogEatCooldown = frogTongueEatCooldown
+			return true
+		}
+		if distance < frogTongueHitRange {
+			m.FrogTongueState = frogTongueCatch
+			m.FrogTongueTicks = 0
+			s.playFrogTongueSound(m, frogTongueSoundName, packets)
+			*packets = append(*packets, pendingPacket{
+				dim: m.Dim, x: m.X, z: m.Z,
+				packet: protocol.EncodeEntityMetadataPose(m.ID, protocol.EntityMetadataPoseIndex, frogTonguePoseUsing),
+			})
+			return true
+		}
+		m.FrogTongueTicks++
+		if s.navigateMob(w, m, target.X, target.Y, target.Z, stats.walkSpeed*frogTongueTargetSpeed) {
+			appendMobMove(m, w, moves, insides, heads)
+		}
+	case frogTongueCatch:
+		m.FrogTongueTicks++
+		if m.FrogTongueTicks >= frogTongueCatchTicks {
+			m.FrogTongueState = frogTongueEat
+			s.playFrogTongueSound(m, frogEatSoundName, packets)
+			// 原有 froglight.go 的吞食/蛙明灯逻辑保持不变，只在舌头命中后调用。
+			s.tickFrogEat(m, drops, removals)
+		}
+	case frogTongueEat:
+		m.FrogTongueTicks++
+		if m.FrogTongueTicks >= frogTongueTotalTicks {
+			s.stopFrogTongue(m, packets)
+		}
+	}
+	return true
+}
+
+// startFrogTongue 按 FrogAttackablesSensor/ShootTongue 的条件选取目标：
+// minecraft:frog_food 标签中的史莱姆/岩浆怪（Frog.canEat 额外排除 Size!=1），
+// 10 格内、视线可达。
+//
+// 调用方必须持有 entityMu。
+func (s *Server) startFrogTongue(m *mob, w *world.World, packets *[]pendingPacket) bool {
+	if w == nil {
+		return false
+	}
+	var target *mob
+	best := frogTongueTargetRange
+	for _, other := range s.mobs {
+		if other == nil || other == m || other.Dead || other.Dim != m.Dim || other.Size != 1 ||
+			(other.Kind != mobSlime && other.Kind != mobMagmaCube) {
+			continue
+		}
+		dx, dy, dz := other.X-m.X, other.Y-m.Y, other.Z-m.Z
+		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if distance > best {
+			continue
+		}
+		if !attackPathClear(w, m.X, m.Y+mobEyeHeight, m.Z, other.X, other.Y+0.5, other.Z) {
+			continue
+		}
+		best, target = distance, other
+	}
+	if target == nil {
+		return false
+	}
+	m.FrogTongueState = frogTongueApproach
+	m.FrogTongueTicks = 0
+	m.FrogTongueTargetID = target.ID
+	targetID := target.ID
+	*packets = append(*packets, pendingPacket{
+		dim: m.Dim, x: m.X, z: m.Z,
+		packet: protocol.EncodeEntityMetadataOptionalInt(m.ID, protocol.EntityMetadataFrogTongueTargetIndex, &targetID),
+	})
+	return true
+}
+
+// stopFrogTongue 清除舌头目标并恢复站立姿态；只在实际有目标/姿态时发包。
+// 调用方必须持有 entityMu。
+func (s *Server) stopFrogTongue(m *mob, packets *[]pendingPacket) {
+	if m.FrogTongueTargetID != 0 {
+		m.FrogTongueTargetID = 0
+		*packets = append(*packets, pendingPacket{
+			dim: m.Dim, x: m.X, z: m.Z,
+			packet: protocol.EncodeEntityMetadataOptionalInt(m.ID, protocol.EntityMetadataFrogTongueTargetIndex, nil),
+		})
+	}
+	if m.FrogTongueState == frogTongueCatch || m.FrogTongueState == frogTongueEat {
+		*packets = append(*packets, pendingPacket{
+			dim: m.Dim, x: m.X, z: m.Z,
+			packet: protocol.EncodeEntityMetadataPose(m.ID, protocol.EntityMetadataPoseIndex, frogTonguePoseStanding),
+		})
+	}
+	m.FrogTongueState = frogTongueIdle
+	m.FrogTongueTicks = 0
+}
+
+// playFrogTongueSound 播放 ShootTongue 验证过的 neutral 音效（音量 2、音调 1）。
+func (s *Server) playFrogTongueSound(m *mob, name string, packets *[]pendingPacket) {
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", name)
+	if !ok {
+		return
+	}
+	*packets = append(*packets, pendingPacket{
+		dim: m.Dim, x: m.X, z: m.Z,
+		packet: protocol.EncodeEntitySoundEffect(soundID, protocol.SoundCategoryNeutral, m.ID, 2, 1, 0),
+	})
 }
