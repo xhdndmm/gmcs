@@ -1172,6 +1172,15 @@ func striderSaddleMetadata(id int32, saddled bool) []byte {
 	return protocol.EncodeEntityMetadataBool(id, 18, saddled)
 }
 
+// camelDashMetadataIndex 是 1.21.11 Camel.DASH 的同步元数据索引；
+// 由官方服务端 jar 反射导出（cty.cz = 18，serializer = boolean）。
+const camelDashMetadataIndex = 18
+
+// camelDashMetadata 返回骆驼冲刺动画状态（Camel.DASH）的 Set Entity Data 包。
+func camelDashMetadata(id int32, dashing bool) []byte {
+	return protocol.EncodeEntityMetadataBool(id, camelDashMetadataIndex, dashing)
+}
+
 // mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志、幼年标记、
 // 种类特有状态与猪鞍）。
 func mobMetadataPackets(m *mob) [][]byte {
@@ -1214,6 +1223,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if m.Kind == mobStrider && m.Saddle {
 		packets = append(packets, striderSaddleMetadata(m.ID, true))
+	}
+	if m.Kind == mobCamel && m.CamelDashing {
+		packets = append(packets, camelDashMetadata(m.ID, true))
 	}
 	if isTamableMob(m.Kind) {
 		var flags byte

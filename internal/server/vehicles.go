@@ -5,6 +5,7 @@
 package server
 
 import (
+	"fmt"
 	"math"
 	"strings"
 
@@ -622,6 +623,250 @@ func mountedMobSeatHeightFor(kind mobKind) float64 {
 	default:
 		return mountedMobSeatHeight
 	}
+}
+
+// 1.21.11 Camel 冲刺常量（反编译 Camel.java 核对）：
+// DASH_COOLDOWN_TICKS=55、DASH_MINIMUM_DURATION_TICKS=5、
+// DASH_HORIZONTAL_MOMENTUM=22.2222、DASH_VERTICAL_MOMENTUM=1.4285，
+// movement_speed 属性为 0.09、jump_strength 属性为 0.42。
+const (
+	camelDashCooldownTicks        = 55
+	camelDashMinimumDurationTicks = 5
+	camelDashHorizontalMomentum   = 22.2222
+	camelDashVerticalMomentum     = 1.4285
+	camelBaseMovementSpeed        = 0.09
+	camelBaseJumpStrength         = 0.42
+	camelJumpBoostPerLevel        = 0.1
+)
+
+// Serverbound Player Command（0x29）的 START_RIDING_JUMP 动作。
+// 包体为 VarInt 实体 ID、VarInt 动作序号、VarInt 跳跃力度（0–100）；
+// 动作序号按 1.21.11 Action 枚举顺序：STOP_SLEEPING=0、START_SPRINTING=1、
+// STOP_SPRINTING=2、START_RIDING_JUMP=3。
+const (
+	playServerboundPacketIDPlayerCommand = 0x29
+	playerCommandActionStartRidingJump   = 3
+)
+
+// parseServerboundPlayerCommand 解析 Serverbound Player Command 包。
+func parseServerboundPlayerCommand(packet []byte) (entityID, action, data int32, err error) {
+	packetID, offset, err := protocol.DecodeVarInt(packet)
+	if err != nil || packetID != playServerboundPacketIDPlayerCommand {
+		return 0, 0, 0, fmt.Errorf("invalid player command packet")
+	}
+	if entityID, offset, err = decodePlayerCommandVarInt(packet, offset); err != nil {
+		return 0, 0, 0, err
+	}
+	if action, offset, err = decodePlayerCommandVarInt(packet, offset); err != nil {
+		return 0, 0, 0, err
+	}
+	if data, offset, err = decodePlayerCommandVarInt(packet, offset); err != nil {
+		return 0, 0, 0, err
+	}
+	if offset != len(packet) {
+		return 0, 0, 0, fmt.Errorf("player command packet has %d trailing bytes", len(packet)-offset)
+	}
+	return entityID, action, data, nil
+}
+
+func decodePlayerCommandVarInt(packet []byte, offset int) (int32, int, error) {
+	if offset > len(packet) {
+		return 0, 0, fmt.Errorf("player command packet truncated")
+	}
+	value, used, err := protocol.DecodeVarInt(packet[offset:])
+	if err != nil {
+		return 0, 0, err
+	}
+	return value, offset + used, nil
+}
+
+// handlePlayerCommand 处理 Serverbound Player Command。当前只接入骆驼冲刺；
+// 其他动作（开始/停止疾跑等）由 Player Input 路径处理或保持忽略。
+func (s *Server) handlePlayerCommand(player *session, entityID, action, data int32) {
+	if action != playerCommandActionStartRidingJump {
+		return
+	}
+	s.handleStartRidingJump(player, entityID, data)
+}
+
+// handleStartRidingJump 处理骑乘跳跃释放：原版 ServerGamePacketListenerImpl
+// 对 START_RIDING_JUMP 调用 PlayerRideableJumping.handleStartJump。对骆驼而言
+// 客户端在蓄力释放后发送该包，服务端据此进入冲刺（DASH 元数据 + 冲刺音效）。
+// 包内实体 ID 是骑手自身（LocalPlayer.sendRidingJump），原版服务端改用受控载具，
+// 因此这里忽略该字段；额外校验鞍、冷却和着地，避免伪造包在空中/冷却中触发。
+func (s *Server) handleStartRidingJump(player *session, _ int32, rawScale int32) {
+	if player == nil || rawScale <= 0 {
+		return
+	}
+	id := player.mountedVehicle.Load()
+	if id == 0 {
+		return
+	}
+	w := s.worldFor(player.dimensionID())
+
+	s.entityMu.Lock()
+	m := s.mobs[id]
+	if m == nil || m.Passenger != player || m.Kind != mobCamel || m.Dead || !m.Saddle ||
+		m.Dim != player.dimensionID() || m.CamelDashCooldown > 0 || !camelOnGround(w, m) {
+		s.entityMu.Unlock()
+		return
+	}
+	scale := camelJumpPendingScale(rawScale)
+	blockSpeed, blockJump := camelBlockFactors(w, m)
+	yaw := float64(m.Yaw) * math.Pi / 180
+	cosPitch := math.Cos(float64(m.Pitch) * math.Pi / 180)
+	lookX, lookZ := -math.Sin(yaw)*cosPitch, math.Cos(yaw)*cosPitch
+	if length := math.Hypot(lookX, lookZ); length > 1e-7 {
+		lookX, lookZ = lookX/length, lookZ/length
+	} else {
+		lookX, lookZ = 0, 0
+	}
+	horizontalSpeed := camelDashHorizontalMomentum * scale * camelBaseMovementSpeed * blockSpeed
+	m.CamelDashVelX = lookX * horizontalSpeed
+	m.CamelDashVelZ = lookZ * horizontalSpeed
+	m.CamelDashVelY = camelDashVerticalMomentum * scale * camelJumpPower(m) * blockJump
+	m.CamelDashCooldown = camelDashCooldownTicks
+	m.CamelDashing = true
+	dim, x, y, z := m.Dim, m.X, m.Y, m.Z
+	s.entityMu.Unlock()
+
+	// Entity.playSound(getDashingSound()) 使用 volume/pitch 1.0、NEUTRAL 音效类别。
+	if packet := s.camelDashSoundPacket("minecraft:entity.camel.dash", x, y, z); packet != nil {
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	}
+	s.broadcastToNearby(dim, camelDashMetadata(id, true), x, z, s.playerSnapshot())
+}
+
+// camelJumpPendingScale 对应 PlayerRideableJumping.getPlayerJumpPendingScale：
+// 客户端上报 0–100 的蓄力值，>=90 视为满蓄力。
+func camelJumpPendingScale(raw int32) float64 {
+	if raw >= 90 {
+		return 1
+	}
+	return 0.4 + 0.4*float64(raw)/90
+}
+
+// camelJumpPower 对应 LivingEntity.getJumpPower：基础 jump_strength 0.42，
+// 跳跃提升每级额外 +0.1。
+func camelJumpPower(m *mob) float64 {
+	return camelBaseJumpStrength + camelJumpBoostPerLevel*float64(mobJumpBoostLevel(m))
+}
+
+// camelBlockFactors 返回原版 Entity.getBlockSpeedFactor / getBlockJumpFactor
+// 的子集：灵魂沙与蜂蜜块速度因子 0.4，蜂蜜块跳跃因子 0.5，其余为 1.0。
+func camelBlockFactors(w *world.World, m *mob) (speedFactor, jumpFactor float64) {
+	if w == nil || m == nil {
+		return 1, 1
+	}
+	state := w.BlockAt(int(math.Floor(m.X)), int(math.Floor(m.Y))-1, int(math.Floor(m.Z)))
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return 1, 1
+	}
+	switch name {
+	case "minecraft:soul_sand":
+		return 0.4, 1
+	case "minecraft:honey_block":
+		return 0.4, 0.5
+	default:
+		return 1, 1
+	}
+}
+
+// camelOnGround 判定骆驼脚底是否贴着支撑面（原版 onGround 的服务器端近似）。
+func camelOnGround(w *world.World, m *mob) bool {
+	if w == nil || m == nil {
+		return false
+	}
+	top, _, ok := w.SurfaceBelow(mobBox(m.X, m.Y, m.Z), 0.1)
+	return ok && m.Y <= top+1e-6
+}
+
+// camelDashSoundPacket 编码骆驼冲刺音效包。
+func (s *Server) camelDashSoundPacket(name string, x, y, z float64) []byte {
+	id, ok := registry.StaticEntryID("minecraft:sound_event", name)
+	if !ok {
+		return nil
+	}
+	return protocol.EncodeSoundEffect(id, protocol.SoundCategoryNeutral, x, y, z, 1, 1, int64(s.nextRandom()))
+}
+
+// camelRiderUpdate 是一次服务端骆驼冲刺后需要同步给骑手的座位位置。
+// 在 entityMu 解锁后应用，避免持实体锁获取玩家 stateMu。
+type camelRiderUpdate struct {
+	player  *session
+	dim     world.Dimension
+	x, y, z float64
+	yaw     float32
+	pitch   float32
+}
+
+// queueCamelPacket 追加一个解锁后广播的骆驼事件；packets 为 nil 时忽略（测试可直接调用 tick）。
+func queueCamelPacket(packets *[]pendingPacket, dim world.Dimension, packet []byte, x, z float64) {
+	if packets == nil || packet == nil {
+		return
+	}
+	*packets = append(*packets, pendingPacket{dim: dim, packet: packet, x: x, z: z})
+}
+
+// tickCamelDash 推进骆驼冲刺冷却、DASH 状态与服务器端冲刺物理。
+// 调用方必须持有 entityMu。packets 收集需要在解锁后广播的元数据/音效包。
+// 返回值表示本 tick 骆驼位置是否改变。
+func (s *Server) tickCamelDash(m *mob, w *world.World, packets *[]pendingPacket) bool {
+	if m == nil || m.Kind != mobCamel {
+		return false
+	}
+	if m.CamelDashCooldown == 0 && !m.CamelDashing {
+		return false
+	}
+	// 原版 tick 顺序：先按 dashCooldown < 50（即至少持续 5 tick）且着地/
+	// 接触液体结束冲刺，再递减冷却，冷却归零时播放 dash_ready。
+	if m.CamelDashing && m.CamelDashCooldown < camelDashCooldownTicks-camelDashMinimumDurationTicks {
+		inLiquid := w != nil && mobBoxHasWater(w, mobBox(m.X, m.Y, m.Z))
+		if camelOnGround(w, m) || inLiquid {
+			m.CamelDashing = false
+			queueCamelPacket(packets, m.Dim, camelDashMetadata(m.ID, false), m.X, m.Z)
+		}
+	}
+	if m.CamelDashCooldown > 0 {
+		m.CamelDashCooldown--
+		if m.CamelDashCooldown == 0 {
+			queueCamelPacket(packets, m.Dim,
+				s.camelDashSoundPacket("minecraft:entity.camel.dash_ready", m.X, m.Y, m.Z), m.X, m.Z)
+		}
+	}
+	if !m.CamelDashing || m.Passenger == nil || w == nil {
+		return false
+	}
+
+	// 原版 travel：地面水平摩擦 0.6×0.91，空中 0.91；重力 0.08、竖直
+	// 阻尼 0.98。冲量已在 handleStartRidingJump 写入。
+	onGround := camelOnGround(w, m)
+	friction := 0.91
+	if onGround {
+		friction = 0.6 * 0.91
+	}
+	m.CamelDashVelX *= friction
+	m.CamelDashVelZ *= friction
+	m.CamelDashVelY = (m.CamelDashVelY - 0.08) * 0.98
+
+	box := mobBox(m.X, m.Y, m.Z)
+	dy := w.ClipMove(box, 1, m.CamelDashVelY)
+	m.Y += dy
+	if dy != m.CamelDashVelY {
+		m.CamelDashVelY = 0
+	}
+	dx := w.ClipMove(mobBox(m.X, m.Y, m.Z), 0, m.CamelDashVelX)
+	m.X += dx
+	if dx != m.CamelDashVelX {
+		m.CamelDashVelX = 0
+	}
+	dz := w.ClipMove(mobBox(m.X, m.Y, m.Z), 2, m.CamelDashVelZ)
+	m.Z += dz
+	if dz != m.CamelDashVelZ {
+		m.CamelDashVelZ = 0
+	}
+	return math.Abs(dx)+math.Abs(dy)+math.Abs(dz) > 1e-9
 }
 
 // railShapeAxes 解析直轨/坡道的运动轴与坡道朝向。

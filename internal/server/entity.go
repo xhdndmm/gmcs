@@ -988,6 +988,14 @@ type mob struct {
 	RamCooldown    int
 	Ramming        bool
 	RamChargeTicks int
+	// CamelDashCooldown 是骆驼冲刺剩余冷却（原版 Camel.dashCooldown，
+	// 触发后为 55 tick）；CamelDashing 对应同步字段 Camel.DASH（元数据
+	// 索引 18，驱动冲刺动画）。
+	CamelDashCooldown int
+	CamelDashing      bool
+	// CamelDashVelX/Y/Z 是服务端推进冲刺时的速度（方块/tick），仅冲刺
+	// 期间使用；原版客户端用同一冲量移动，服务端按相同的重力/摩擦推进。
+	CamelDashVelX, CamelDashVelY, CamelDashVelZ float64
 	// LeapCooldown 是旋风人跳跃规避的剩余冷却。
 	LeapCooldown int
 	// WitherBreakTicks 是凋灵下一次破坏周围方块的倒计时。
@@ -1894,6 +1902,10 @@ func (s *Server) tickMobs(players []*session) {
 	var allayDrops []pendingAllayDrop
 	var allayPickups []pendingAllayPickup
 	var allayDances []pendingPacket
+	// 骆驼冲刺的 DASH 元数据/音效事件在锁内排队，解锁后广播（与 allayDances 相同）；
+	// 骑手座位位置同理，解锁后写入避免持 entityMu 获取玩家 stateMu。
+	var camelPackets []pendingPacket
+	var camelRiders []camelRiderUpdate
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -2050,6 +2062,23 @@ func (s *Server) tickMobs(players []*session) {
 			if env, ok := s.tickBeeStinger(m); ok {
 				envs = append(envs, env)
 				continue
+			}
+		}
+		// 骆驼冲刺由服务端推进：原版客户端在跳跃释放时发送 START_RIDING_JUMP，
+		// 服务端只需维护 DASH 元数据、冷却与音效；这里同时按原版冲量推进位置，
+		// 让没有发送 Move Vehicle 的骑手/观测者也能看到冲刺结果。
+		if m.Kind == mobCamel && (m.CamelDashCooldown > 0 || m.CamelDashing) {
+			camelWorld := s.worldFor(m.Dim)
+			if s.tickCamelDash(m, camelWorld, &camelPackets) {
+				moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
+				insides = append(insides, insideCheck{dim: m.Dim, box: mobBox(m.X, m.Y, m.Z), w: camelWorld})
+				if m.Passenger != nil {
+					camelRiders = append(camelRiders, camelRiderUpdate{
+						player: m.Passenger, dim: m.Dim,
+						x: m.X, y: m.Y + mountedMobSeatHeightFor(m.Kind), z: m.Z,
+						yaw: m.Yaw, pitch: m.Pitch,
+					})
+				}
 			}
 		}
 		// 被玩家骑乘的生物冻结 AI；位置由 Move Vehicle 包驱动。
@@ -3222,6 +3251,18 @@ func (s *Server) tickMobs(players []*session) {
 		dismount.player.resyncPosition()
 		packet := protocol.EncodeSetPassengers(dismount.id, nil)
 		s.broadcastToNearby(dismount.dim, packet, dismount.x, dismount.z, players)
+	}
+
+	// 骆驼冲刺的 DASH 状态与冲刺/就绪音效（锁外广播，避免持锁写网络）。
+	for _, event := range camelPackets {
+		s.broadcastToNearby(event.dim, event.packet, event.x, event.z, players)
+	}
+	for _, rider := range camelRiders {
+		rider.player.setPlayerPosition(rider.x, rider.y, rider.z, rider.yaw, rider.pitch)
+		// 骑手实体也随座位同步给其他观测者；骑手自己的客户端已按座位预测。
+		s.writeToNearbyPlayers(
+			protocol.EncodeEntityPositionSync(rider.player.entityID, rider.x, rider.y, rider.z, 0, 0, 0, rider.yaw, rider.pitch, true),
+			rider.dim, rider.x, rider.z, rider.player)
 	}
 
 	// 池缓冲构造移动包：同一缓冲顺序复用，广播是同步写，完成即归还。

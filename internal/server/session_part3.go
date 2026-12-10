@@ -615,6 +615,10 @@ func (s *session) playReadLoop() {
 					s.server.dismountVehicle(s)
 				}
 			}
+		case playServerboundPacketIDPlayerCommand:
+			if entityID, action, data, err := parseServerboundPlayerCommand(packet); err == nil {
+				s.server.handlePlayerCommand(s, entityID, action, data)
+			}
 		case protocol.PlayServerboundPacketIDMoveVehicle:
 			if move, err := protocol.ParseMoveVehicle(packet); err == nil {
 				s.server.handleMoveVehicle(s, move)
