@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-11（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 163 个功能已完成，见 §1.25–§1.37）
+> 最后整理：2026-12-11（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 168 个功能已完成，见 §1.25–§1.38）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -18,6 +18,51 @@
 见本文“待完成”与“已知限制”。
 
 ## 已完成
+
+### 1.38 夜间第二批 5 个功能块（2026-12-11）
+
+在 §1.37 的累计 163 项之后继续完成 5 个功能块，累计 **168** 个功能块。
+本批开始转向系统级/多行为功能，块内子项均有独立测试（子项计数见桌面
+进度文件，不计入本节功能块数）。
+
+- 村民职业与工作站：新增 13 个职业常量、14 种工作站方块映射；放置工作站
+  时在 8 格内认领最近的成年无业村民（3D 距离/ID 决定），破坏时释放
+  `JobSite` 但保留职业；按职业生成 3 条交易报价；`entities.json` 持久化
+  `profession`/`job_site`，缺失或越界回退无业。局限：无原版 POI/村民 AI
+  重寻工作站，认领半径 8（原版约 48），职业不写实体元数据（客户端外观仍
+  为无业），失去工作站的村民不会重新认领；傻瓜村民回退无业报价。
+- 战利品表加载器：新增 `loot.go`，解析 `pools/rolls/entries`，支持常量与
+  `minecraft:uniform` 数值提供器、`item/empty/alternatives/group` 条目、
+  `weight/quality`、原始 conditions/functions；按 id 注册并支持重复覆盖。
+  局限：只加载不求值；`minecraft:tag` 条目和 `bonus_rolls` 暂不支持；
+  未接入数据包扫描、方块/实体掉落。
+- 数据包函数：新增 `functions.go`，扫描
+  `<world>/datapacks/<pack>/data/<ns>/function/**/*.mcfunction`，解析 BOM/
+  CRLF/注释/空行/前导 `/`；加载 `tags/function/*.json` 并展开嵌套标签，
+  循环回边跳过但保留环外命令；新增 `/function <id>` 与
+  `/function #tag`（Level 2，递归上限 8）。局限：只支持未压缩目录数据包，
+  标签只扫描 `tags/function` 直接子目录，没有宏、`#tick/#load` 自动执行、
+  `/reload` 或 `/schedule`。
+- 玩家属性：新增 `attributes.go`，提供 max_health/movement_speed/
+  attack_damage/armor/armor_toughness 的惰性存储、三种原版修饰符运算
+  （ADD、MULTIPLY_BASE、MULTIPLY_TOTAL）、同 ID 替换/移除与最终值夹取；
+  `maxHealthLocked` 改用 max_health 属性，生命提升效果仍在其上叠加，
+  降低上限会夹当前生命。局限：只覆盖玩家，未接入 Update Attributes 包、
+  `/attribute` 命令、装备修饰符与持久化；movement/attack 尚未使用属性值。
+- 水生敏感生物：末影人/烈焰人/雪傀儡在水、雨或气泡柱中每 tick 受 1 点
+  drown 伤害（受击无敌帧生效）；末影人受伤后随机传送并同步声音/位置；
+  雪傀儡在无降水群系（沙漠/恶地/下界/末地）每 tick 受 1 点 on_fire 伤害。
+  局限：伤害节奏依赖现有 HurtCooldown，未逐 tick 对拍；粉末雪不触发；
+  未实现完整 `isSensitiveToWater` 标签覆盖。
+
+验证状态：
+- `go build ./...`、`go vet ./...` 通过
+- 新增定向测试通过：Villager 职业/工作站/持久化、LootTable 解析与注册、
+  Function 解析/标签/命令/递归、PlayerAttribute 运算与 max_health、
+  WaterSensitive/雪傀儡干群系
+- `test-groups.py --verify`：server 1676，misc=0
+- 已推送 `fork/main` 至 `5848411`（作者已统一为 ziyuan77）
+- 远端 `mi` 分组测试与真实客户端验证尚未执行
 
 ### 1.37 夜间第一批 5 项（2026-12-11）
 
