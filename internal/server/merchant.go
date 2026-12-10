@@ -248,15 +248,17 @@ func (b merchantSlotBacking) CanPlace(slot int, stack item.Stack) bool {
 	return offer.BuyB != nil && stack.ItemID == offer.BuyB.ItemID
 }
 
-// merchantOfferBytes 按原版 MerchantOffer 的流格式编码一份报价。
-func appendMerchantOffer(dst []byte, offer merchantOffer) []byte {
-	dst = appendMerchantItemCost(dst, offer.Buy)
+// appendMerchantOffer 按原版 MerchantOffer 的流格式编码一份报价。第一个
+// 购买项使用 heroLevel 对应的调整后数量（与 merchantAdjustedBuy 的结算
+// 一致），其余字段保持存储值；传入的报价不会被修改。
+func appendMerchantOffer(dst []byte, offer merchantOffer, heroLevel int32) []byte {
+	dst = appendMerchantItemCost(dst, merchantPacketCost(merchantAdjustedBuy(offer, heroLevel)))
 	dst = offer.Sell.AppendSlot(dst)
 	if offer.BuyB == nil {
 		dst = protocol.AppendBool(dst, false)
 	} else {
 		dst = protocol.AppendBool(dst, true)
-		dst = appendMerchantItemCost(dst, *offer.BuyB)
+		dst = appendMerchantItemCost(dst, merchantPacketCost(*offer.BuyB))
 	}
 	dst = protocol.AppendBool(dst, offer.Uses >= offer.MaxUses)
 	dst = protocol.AppendInt32(dst, offer.Uses)
@@ -268,6 +270,15 @@ func appendMerchantOffer(dst []byte, offer merchantOffer) []byte {
 	return dst
 }
 
+// merchantPacketCost 保证报价包里的 ItemCost 数量至少为 1：调整后的数量
+// 在极端 SpecialPrice 下可能为 0，客户端不接受数量为 0 的购买项。
+func merchantPacketCost(cost item.Stack) item.Stack {
+	if cost.Count < 1 {
+		cost.Count = 1
+	}
+	return cost
+}
+
 // appendMerchantItemCost 编码 ItemCost：物品 ID、数量、数据组件补丁（空）。
 func appendMerchantItemCost(dst []byte, stack item.Stack) []byte {
 	dst = protocol.AppendVarInt(dst, stack.ItemID)
@@ -276,16 +287,34 @@ func appendMerchantItemCost(dst []byte, stack item.Stack) []byte {
 	return protocol.AppendVarInt(dst, 0) // 移除的组件数
 }
 
+// sendMerchantOffers 把窗口报价按玩家当前的村庄英雄等级调整后发给客户端。
+// 交易结算使用同一套 merchantAdjustedBuy，因此客户端显示的数量与实际
+// 扣除一致；同时把当前等级写回窗口状态，供变化检测使用。
 func (s *Server) sendMerchantOffers(player *session, state *merchantState) {
+	heroLevel := player.effectLevel(registry.MobEffectHeroOfTheVillage)
 	state.mu.Lock()
+	state.heroLevel = heroLevel
 	offers := cloneMerchantOffers(state.offers)
 	level, xp := state.level, state.xp
 	state.mu.Unlock()
 	encoded := make([][]byte, 0, len(offers))
 	for _, offer := range offers {
-		encoded = append(encoded, appendMerchantOffer(nil, offer))
+		encoded = append(encoded, appendMerchantOffer(nil, offer, heroLevel))
 	}
 	player.tryWrite(protocol.EncodeMerchantOffers(player.windowID, encoded, level, xp, false, true))
+}
+
+// merchantSyncPrices 在玩家村庄英雄等级与窗口记录不一致时重发报价包，
+// 让客户端显示的购买数量跟随当前等级（结算始终按当前等级计算）。
+func (s *Server) merchantSyncPrices(player *session, state *merchantState) {
+	heroLevel := player.effectLevel(registry.MobEffectHeroOfTheVillage)
+	state.mu.Lock()
+	changed := state.heroLevel != heroLevel
+	state.mu.Unlock()
+	if !changed {
+		return
+	}
+	s.sendMerchantOffers(player, state)
 }
 
 // restockMerchantIfDue 在补货到期时重置全部报价使用次数（调用方持有 entityMu）。
@@ -615,9 +644,8 @@ func (s *Server) handleSelectTrade(player *session, index int32) {
 		return
 	}
 	state := container.merchant
-	heroLevel := player.effectLevel(registry.MobEffectHeroOfTheVillage)
+	s.merchantSyncPrices(player, state)
 	state.mu.Lock()
-	state.heroLevel = heroLevel
 	if index < 0 || int(index) >= len(state.offers) {
 		state.mu.Unlock()
 		return
@@ -721,9 +749,16 @@ func (s *Server) merchantStillValid(player *session, state *merchantState) bool 
 		return false
 	}
 	s.entityMu.Lock()
-	defer s.entityMu.Unlock()
 	m := s.mobs[mobID]
-	return m != nil && !m.Dead && m.Dim == dim && m.Dim == player.dimensionID()
+	valid := m != nil && !m.Dead && m.Dim == dim && m.Dim == player.dimensionID()
+	s.entityMu.Unlock()
+	if !valid {
+		return false
+	}
+	// 村庄英雄效果可能在窗口打开期间获得或失效：等级变化时重发报价包，
+	// 让客户端显示的购买数量与结算一致。
+	s.merchantSyncPrices(player, state)
+	return true
 }
 
 // storeMerchantState 把当前窗口报价写回 mob（使用次数/补货时间）。
