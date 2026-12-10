@@ -17,7 +17,7 @@
 - [ ] 1. 青蛙变体 `DATA_VARIANT_ID` 元数据同步与持久化。
 - [ ] 2. Allay 在唱片机附近跳舞的元数据状态与停止条件。
 - [ ] 3. 水炼药锅：水桶填满/空桶取水，水位 1–3 与音效。
-- [ ] 4. `/attribute` 命令：get/set/base get/base set。
+- [ ] 4. Swing Arm 副手动画广播。
 - [ ] 5. 客户端信息 `main_hand` 广播到玩家主手元数据。
 
 ## 2. 生物状态与动画
@@ -86,7 +86,7 @@
 
 ## 10. 协议补全
 
-- [ ] 46. Swing Arm 副手动画广播。
+- [ ] 46. `/attribute` 命令：get/set/base get/base set。
 - [ ] 47. Use Item 的 yaw/pitch 参与物品使用判定。
 - [ ] 48. Container Click 的 `state_id`/光标物品处理。
 - [ ] 49. Set Creative Slot 完整数据组件解析与保留。
