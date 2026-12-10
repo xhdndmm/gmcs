@@ -4,7 +4,10 @@
 
 package server
 
-import "fmt"
+import (
+	"fmt"
+	"sort"
+)
 
 // attributeID 标识玩家属性。属性 ID 是稳定的内部编号，后续的 /attribute
 // 命令与 Update Attributes 包需要在协议层把这些编号映射到注册表名称。
@@ -37,6 +40,19 @@ type attributeModifier struct {
 	Operation attributeOperation
 }
 
+// validate 校验修饰符能否被结算：ID 非空且结算方式已知。
+func (m attributeModifier) validate() error {
+	if m.ID == "" {
+		return fmt.Errorf("属性修饰符 ID 不能为空")
+	}
+	switch m.Operation {
+	case attributeAdd, attributeMultiplyBase, attributeMultiplyTotal:
+		return nil
+	default:
+		return fmt.Errorf("属性修饰符 %q 的结算方式无效：%d", m.ID, m.Operation)
+	}
+}
+
 // attributeInstance 是一个属性的基础值与修饰符列表。
 type attributeInstance struct {
 	Base      float64
@@ -46,6 +62,94 @@ type attributeInstance struct {
 // attributeSet 是玩家的属性表。惰性创建：只访问 attributeInstanceLocked
 // 涉及的属性才会分配，零值 session 也能直接使用默认值。
 type attributeSet map[attributeID]*attributeInstance
+
+// storedAttribute 是玩家属性的持久化格式（players.json 的可选字段）：
+//
+//	{"id": "max_health", "base": 20, "modifiers": [
+//	  {"id": "boost", "name": "示例", "amount": 2, "operation": "add"}]}
+//
+// id 使用不带命名空间的稳定名称；operation 为 "add"、"multiply_base"
+// 或 "multiply_total"。读取规则（保守）：未知属性名、未知 operation、
+// 空修饰符 ID 与非有限数值（NaN/Inf）都会被忽略，其余条目照常恢复；
+// 整个字段缺失表示全部使用默认值。JSON 类型不匹配仍按文件损坏返回
+// 解析错误（与其他字段一致）。
+type storedAttribute struct {
+	ID        string                    `json:"id"`
+	Base      float64                   `json:"base"`
+	Modifiers []storedAttributeModifier `json:"modifiers,omitempty"`
+}
+
+// storedAttributeModifier 是持久化的一个属性修饰符。
+type storedAttributeModifier struct {
+	ID        string  `json:"id"`
+	Name      string  `json:"name,omitempty"`
+	Amount    float64 `json:"amount"`
+	Operation string  `json:"operation"`
+}
+
+// attributeName 返回属性在 players.json 中的稳定名称。
+func attributeName(id attributeID) string {
+	switch id {
+	case attrMaxHealth:
+		return "max_health"
+	case attrMovementSpeed:
+		return "movement_speed"
+	case attrAttackDamage:
+		return "attack_damage"
+	case attrArmor:
+		return "armor"
+	case attrArmorToughness:
+		return "armor_toughness"
+	default:
+		return ""
+	}
+}
+
+// attributeIDFromName 把持久化名称解析为属性 ID；未知名返回 false。
+func attributeIDFromName(name string) (attributeID, bool) {
+	switch name {
+	case "max_health":
+		return attrMaxHealth, true
+	case "movement_speed":
+		return attrMovementSpeed, true
+	case "attack_damage":
+		return attrAttackDamage, true
+	case "armor":
+		return attrArmor, true
+	case "armor_toughness":
+		return attrArmorToughness, true
+	default:
+		return 0, false
+	}
+}
+
+// attributeOperationName 返回修饰符结算方式的持久化名称。
+func attributeOperationName(operation attributeOperation) string {
+	switch operation {
+	case attributeAdd:
+		return "add"
+	case attributeMultiplyBase:
+		return "multiply_base"
+	case attributeMultiplyTotal:
+		return "multiply_total"
+	default:
+		return ""
+	}
+}
+
+// attributeOperationFromName 解析持久化结算方式；未知值返回 false。
+func attributeOperationFromName(name string) (attributeOperation, bool) {
+	switch name {
+	case "add":
+		return attributeAdd, true
+	case "multiply_base":
+		return attributeMultiplyBase, true
+	case "multiply_total":
+		return attributeMultiplyTotal, true
+	default:
+		return 0, false
+	}
+}
 
 // attributeDefaultBase 返回属性的原版基础值。未知属性按 0 处理。
 func attributeDefaultBase(id attributeID) float64 {
@@ -116,6 +220,125 @@ func (s *session) attributeValue(id attributeID) float64 {
 	return value
 }
 
+// storedAttributesLocked 返回属性表的持久化副本（按属性 ID 排序，保证
+// players.json 输出稳定）。调用方必须持有 stateMu。未知属性不会写入。
+func (s *session) storedAttributesLocked() []storedAttribute {
+	if len(s.attributes) == 0 {
+		return nil
+	}
+	ids := make([]attributeID, 0, len(s.attributes))
+	for id := range s.attributes {
+		if attributeName(id) != "" {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	out := make([]storedAttribute, 0, len(ids))
+	for _, id := range ids {
+		instance := s.attributes[id]
+		if instance == nil {
+			continue
+		}
+		stored := storedAttribute{ID: attributeName(id), Base: instance.Base}
+		for _, modifier := range instance.Modifiers {
+			operation := attributeOperationName(modifier.Operation)
+			if operation == "" {
+				continue
+			}
+			stored.Modifiers = append(stored.Modifiers, storedAttributeModifier{
+				ID: modifier.ID, Name: modifier.Name, Amount: modifier.Amount, Operation: operation,
+			})
+		}
+		out = append(out, stored)
+	}
+	return out
+}
+
+// restoreAttributesLocked 用持久化数据替换属性表。未知属性名、未知
+// 结算方式、空修饰符 ID 与非有限数值被忽略；字段为空表示全部使用
+// 默认值。同 ID 修饰符按最后一条生效（与 addAttributeModifier 的替换
+// 语义一致）。调用方必须持有 stateMu。
+func (s *session) restoreAttributesLocked(entries []storedAttribute) {
+	if len(entries) == 0 {
+		s.attributes = nil
+		return
+	}
+	restored := make(attributeSet, len(entries))
+	for _, entry := range entries {
+		id, ok := attributeIDFromName(entry.ID)
+		if !ok || !finiteFloat64(entry.Base) {
+			continue
+		}
+		instance := &attributeInstance{Base: entry.Base}
+		for _, stored := range entry.Modifiers {
+			if stored.ID == "" || !finiteFloat64(stored.Amount) {
+				continue
+			}
+			operation, ok := attributeOperationFromName(stored.Operation)
+			if !ok {
+				continue
+			}
+			modifier := attributeModifier{ID: stored.ID, Name: stored.Name, Amount: stored.Amount, Operation: operation}
+			replaced := false
+			for i := range instance.Modifiers {
+				if instance.Modifiers[i].ID == modifier.ID {
+					instance.Modifiers[i] = modifier
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				instance.Modifiers = append(instance.Modifiers, modifier)
+			}
+		}
+		restored[id] = instance
+	}
+	if len(restored) == 0 {
+		s.attributes = nil
+		return
+	}
+	s.attributes = restored
+}
+
+// sanitizeStoredAttributes 丢弃无法安全写入 players.json 的属性条目：
+// 未知属性、非有限基础值、空修饰符 ID、非有限修饰符数值与未知结算
+// 方式。返回是否发生了修改（供调用方记录日志）。
+func sanitizeStoredAttributes(entries []storedAttribute) ([]storedAttribute, bool) {
+	if len(entries) == 0 {
+		return nil, false
+	}
+	changed := false
+	out := make([]storedAttribute, 0, len(entries))
+	for _, entry := range entries {
+		id, ok := attributeIDFromName(entry.ID)
+		if !ok || !finiteFloat64(entry.Base) {
+			changed = true
+			continue
+		}
+		stored := storedAttribute{ID: attributeName(id), Base: entry.Base}
+		for _, modifier := range entry.Modifiers {
+			if modifier.ID == "" || !finiteFloat64(modifier.Amount) {
+				changed = true
+				continue
+			}
+			operation, ok := attributeOperationFromName(modifier.Operation)
+			if !ok {
+				changed = true
+				continue
+			}
+			stored.Modifiers = append(stored.Modifiers, storedAttributeModifier{
+				ID: modifier.ID, Name: modifier.Name, Amount: modifier.Amount,
+				Operation: attributeOperationName(operation),
+			})
+		}
+		out = append(out, stored)
+	}
+	if len(out) == 0 {
+		return nil, changed
+	}
+	return out, changed
+}
+
 // setAttributeBase 设置属性的基础值，并在最大生命下降时把当前生命夹到
 // 新上限（提高上限不会自动治疗，与原版一致）。
 func (s *session) setAttributeBase(id attributeID, base float64) {
@@ -129,13 +352,8 @@ func (s *session) setAttributeBase(id attributeID, base float64) {
 
 // addAttributeModifier 添加属性修饰符；同 ID 的修饰符会被替换而不是叠加。
 func (s *session) addAttributeModifier(id attributeID, modifier attributeModifier) error {
-	if modifier.ID == "" {
-		return fmt.Errorf("属性修饰符 ID 不能为空")
-	}
-	switch modifier.Operation {
-	case attributeAdd, attributeMultiplyBase, attributeMultiplyTotal:
-	default:
-		return fmt.Errorf("属性修饰符 %q 的结算方式无效：%d", modifier.ID, modifier.Operation)
+	if err := modifier.validate(); err != nil {
+		return err
 	}
 	s.stateMu.Lock()
 	instance := s.attributeInstanceLocked(id)

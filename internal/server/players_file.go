@@ -26,8 +26,9 @@ import (
 // 玩家数据持久化：世界目录下的 players.json。
 //
 // 与 entities.json 一样是 gmcs 自定义格式（不是原版的 playerdata/<uuid>.dat）：
-// 保存位置/朝向、生命/饥饿/饱和、游戏模式与物品栏（物品按命名空间 ID 存储，
-// 跨 Minecraft 版本仍可读）。写入为“临时文件 + 重命名”的原子替换。
+// 保存位置/朝向、生命/饥饿/饱和、游戏模式、物品栏与玩家属性（物品按
+// 命名空间 ID 存储，跨 Minecraft 版本仍可读）。写入为“临时文件 + 重命名”
+// 的原子替换。
 //
 // 保存时机：玩家退出（会话结束时）、服务器关闭（会话关闭同样走退出路径）
 // 与周期自动保存（defaultPlayerAutosaveInterval）；死亡状态一并保存，
@@ -89,6 +90,9 @@ type playerRecord struct {
 	Effects []effectRecord `json:"effects,omitempty"`
 	// Spawn 是床设置的重生点；旧记录缺省表示使用世界出生点。
 	Spawn *spawnRecord `json:"spawn,omitempty"`
+	// Attributes 是玩家属性的基础值与修饰符（见 attributes.go 的
+	// storedAttribute）；旧记录缺省表示全部使用默认值。
+	Attributes []storedAttribute `json:"attributes,omitempty"`
 }
 
 // spawnRecord 是持久化的床重生点。
@@ -325,9 +329,10 @@ func (s *Server) writePlayerFileLocked() error {
 	return writeAtomicFile(filepath.Join(s.config.WorldDir, playerFileName), content, 0o644)
 }
 
-// sanitizePlayerRecord 隔离持久化记录中的非有限数值。协议解析已经拒绝
-// NaN/Inf 朝向，但旧存档、插件/测试直接构造的记录仍可能污染整个 players.json；
-// 序列化前做最后一道防线，避免单条记录让所有玩家保存失败。
+// sanitizePlayerRecord 隔离持久化记录中的非有限数值与非法属性条目。
+// 协议解析已经拒绝 NaN/Inf 朝向，但旧存档、插件/测试直接构造的记录仍可能
+// 污染整个 players.json；序列化前做最后一道防线，避免单条记录让所有玩家
+// 保存失败。
 func sanitizePlayerRecord(record *playerRecord) {
 	if record == nil {
 		return
@@ -357,8 +362,12 @@ func sanitizePlayerRecord(record *playerRecord) {
 		record.Absorption = nil
 		invalid = true
 	}
+	if sanitized, changed := sanitizeStoredAttributes(record.Attributes); changed {
+		record.Attributes = sanitized
+		invalid = true
+	}
 	if invalid {
-		slog.Warn("玩家记录包含非有限数值，已重置非法字段", "uuid", record.UUID, "name", record.Name)
+		slog.Warn("玩家记录包含非法字段，已重置或清理", "uuid", record.UUID, "name", record.Name)
 	}
 }
 
@@ -378,6 +387,7 @@ func playerRecordFromSession(player *session) playerRecord {
 	exhaustion := player.exhaustion
 	foodTimer := player.foodTimer
 	bedSpawn := player.bedSpawn
+	attributes := player.storedAttributesLocked()
 	player.stateMu.Unlock()
 	dead := player.dead.Load()
 	gameMode := player.gameModeID()
@@ -428,6 +438,7 @@ func playerRecordFromSession(player *session) playerRecord {
 		FoodTimer:    int32(foodTimer),
 		Effects:      storedEffects(player.activeEffects()),
 		Spawn:        storedBedSpawn(bedSpawn),
+		Attributes:   attributes,
 	}
 }
 
@@ -511,15 +522,20 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 	}
 	s.setPlayerPosition(x, y, z, yaw, pitch)
 
-	// 生命提升会提高最大生命，读取健康值前先按记录中的效果计算上限。
+	// 属性（尤其是 max_health）必须在读取生命值前恢复：存档中的生命值
+	// 要按恢复后的上限夹取。生命提升效果随后在属性值之上叠加。
+	s.stateMu.Lock()
+	s.restoreAttributesLocked(record.Attributes)
 	maxHealth := float32(maxPlayerHealth)
+	if instance := s.attributes[attrMaxHealth]; instance != nil {
+		maxHealth = float32(s.attributeValueLocked(attrMaxHealth))
+	}
 	for _, effect := range record.Effects {
 		if effect.ID == registry.MobEffectHealthBoost && effect.Duration > 0 {
-			maxHealth = maxPlayerHealth + 4*float32(max(effect.Amplifier, 0)+1)
+			maxHealth += 4 * float32(max(effect.Amplifier, 0)+1)
 			break
 		}
 	}
-	s.stateMu.Lock()
 	switch {
 	case record.Dead:
 		// 上次退出时处于死亡状态：保持死亡（发送重生请求后才会复活）。
