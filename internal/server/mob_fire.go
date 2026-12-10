@@ -163,6 +163,18 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 	}
 	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
+	if damage > 0 && (m.Kind == mobSquid || m.Kind == mobGlowSquid) {
+		// 鱿鱼受击喷墨：原版由客户端生成 InkParticle；服务器发送粒子事件，
+		// 让附近客户端看到墨云（不施加失明，Java 版没有该效果）。
+		if particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:squid_ink"); ok {
+			env.packets = append(env.packets, protocol.EncodeLevelParticles(
+				m.X, m.Y+0.5, m.Z, 0.3, 0.3, 0.3, 0.0, 30, particleID, false))
+		}
+		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.squid.squirt"); ok {
+			env.packets = append(env.packets, protocol.EncodeEntitySoundEffect(
+				soundID, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
+		}
+	}
 	position := [3]float64{m.X, m.Y + 1, m.Z}
 	env.packets = append(env.packets,
 		protocol.EncodeHurtAnimation(m.ID, m.Yaw),
