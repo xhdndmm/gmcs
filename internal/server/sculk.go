@@ -36,8 +36,9 @@ import (
 //     相位与尖啸计时保存在服务器运行时表中，客户端看不到相位动画；
 //   - 遮挡判定沿振动路径按固定步长采样 #occludes_vibration_signals 方块，
 //     没有按原版 VibrationSystem 的精确射线规则；
-//   - 尖啸警告等级按服务器单份计数（原版按玩家/警告管理器分别计数），
-//     第 3 级不施加 Darkness 效果；
+//   - 尖啸警告等级按服务器单份计数（原版按玩家/警告管理器分别计数）；
+//   - 第 3 级警告施加的 Darkness 只按半径筛选玩家（原版精确筛选范围未核对），
+//     持续时间 260 tick 取自公开资料（见 sculkShriekerDarknessTicks）；
 //   - 监守者直接生成在尖啸者方块上方，没有钻出地表的动画状态。
 
 const (
@@ -61,6 +62,15 @@ const (
 	sculkShriekerShriekingTicks = 90
 	// 警告等级上限：达到该等级时召唤监守者并把等级清零。
 	sculkShriekerMaxWarningLevel = 4
+	// 施加 Darkness 的警告等级：原版第 3 次尖啸（警告等级 3）时对附近玩家
+	// 施加 Darkness，第 4 级才召唤监守者。
+	sculkShriekerDarknessWarningLevel = 3
+	// Darkness 持续时间（tick）。原版公开资料给出 260 tick（13 秒），本仓库
+	// 没有与官方源码逐项核对，按该值实现；重复触发只刷新时长。
+	sculkShriekerDarknessTicks = 260
+	// Darkness 作用半径（格）。原版对“尖啸者附近的玩家”施加该效果，精确
+	// 筛选半径未在本仓库核对，这里取 40 格的球形近似。
+	sculkShriekerDarknessRadius = 40
 	// 警告等级在连续这么多 tick 没有新的尖啸后下降 1 级。
 	sculkWarningIdleDecayTicks = 12000
 	// 传感器激活期间发出的红石信号强度（原版 getSignal 固定 15）。
@@ -535,7 +545,8 @@ func (s *Server) startSculkShrieker(dim world.Dimension, pos [3]int) bool {
 }
 
 // respondToShrieker 结算一次尖啸：播放尖啸音效、警告等级 +1；等级达到上限且
-// 方块 can_summon=true 时把等级清零并生成监守者。
+// 方块 can_summon=true 时把等级清零并生成监守者。警告等级升到第 3 级时
+// 对附近玩家施加 Darkness（见 applySculkShriekerDarkness）。
 func (s *Server) respondToShrieker(dim world.Dimension, pos [3]int, state uint16) {
 	x, y, z := float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5
 	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.sculk_shrieker.shriek"); ok {
@@ -546,14 +557,47 @@ func (s *Server) respondToShrieker(dim world.Dimension, pos [3]int, state uint16
 	if s.sculkWarning < sculkShriekerMaxWarningLevel {
 		s.sculkWarning++
 	}
+	darken := s.sculkWarning == sculkShriekerDarknessWarningLevel
 	summon := false
 	if s.sculkWarning >= sculkShriekerMaxWarningLevel && sculkShriekerCanSummon(state) {
 		s.sculkWarning = 0
 		summon = true
 	}
 	s.sculkMu.Unlock()
+	if darken {
+		s.applySculkShriekerDarkness(dim, pos)
+	}
 	if summon {
 		s.summonWarden(dim, pos)
+	}
+}
+
+// applySculkShriekerDarkness 给尖啸者周围 sculkShriekerDarknessRadius 格内的
+// 玩家施加 Darkness。
+//
+// 原版依据：尖啸者的警告等级升到第 3 级时，尖啸会对附近玩家施加 Darkness，
+// 第 4 级才召唤监守者（公开资料：260 tick = 13 秒）。本仓库未与官方源码核对
+// 精确半径与时长，按上述近似实现。
+//
+// 效果通过 session.applyEffect 施加：同等级重复施加取较长时长，因此反复触发
+// 只会把时长刷新回 sculkShriekerDarknessTicks，不会无限累积。创造/旁观者
+// 与死亡玩家按 canBeAttacked 的同一套筛选跳过。
+func (s *Server) applySculkShriekerDarkness(dim world.Dimension, pos [3]int) {
+	x, z := float64(pos[0])+0.5, float64(pos[2])+0.5
+	maxDistanceSquared := float64(sculkShriekerDarknessRadius * sculkShriekerDarknessRadius)
+	for _, player := range s.playerSnapshot() {
+		if player == nil || player.dimensionID() != dim || !player.canBeAttacked() {
+			continue
+		}
+		px, py, pz, _, _ := player.playerPosition()
+		dx, dy, dz := px-x, py-float64(pos[1]), pz-z
+		if dx*dx+dy*dy+dz*dz > maxDistanceSquared {
+			continue
+		}
+		// 每个玩家的效果包携带自己的实体 ID，不能复用同一个包。
+		if packet := player.applyEffect(registry.MobEffectDarkness, sculkShriekerDarknessTicks, 0, false); packet != nil {
+			player.tryWrite(packet)
+		}
 	}
 }
 
