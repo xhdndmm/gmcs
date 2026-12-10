@@ -784,6 +784,14 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		s.registerCrop(dim, placeX, placeY, placeZ)
 	}
 	s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(state))
+	if name == "minecraft:sponge" {
+		if absorbed := s.absorbSpongeWater(dim, w, placeX, placeY, placeZ); absorbed > 0 {
+			if wet, ok := registry.BlockStateIDs["minecraft:wet_sponge"]; ok && w.SetBlock(placeX, placeY, placeZ, wet) {
+				state = wet
+				s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(wet))
+			}
+		}
+	}
 	if scaffoldingPlaced {
 		s.propagateScaffoldingDistances(dim, w, [3]int{placeX, placeY, placeZ})
 	}
