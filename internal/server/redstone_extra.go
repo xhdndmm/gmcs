@@ -288,10 +288,11 @@ func (s *Server) tickDaylightDetector(w *world.World, dim world.Dimension, pos [
 	s.scheduleRedstoneTick(dim, pos, daylightSensorInterval)
 }
 
-// comparatorInputSignal 返回比较器的背面输入// comparatorInputSignal 返回比较器的背面输入// comparatorInputSignal 返回比较器的背面输入（原版 ComparatorBlock.getInputSignal）：
+// comparatorInputSignal 返回比较器的背面输入（原版 ComparatorBlock.getInputSignal）：
 // 基础值来自 DiodeBlock.getInputSignal（facing 侧方块的发射值 + 线 power）；
-// 若 facing 侧是容器则改为读取其填充度；若 facing 侧是导体方块，则再读取
-// 其后方一格的容器/展示框信号。
+// 若 facing 侧是幽匿传感器，则改为读它的模拟输出（最近一次振动频率）——这是
+// 与传感器红石强度（15）不同的通道；若 facing 侧是容器则改为读取其填充度；
+// 若 facing 侧是导体方块，则再读取其后方一格的容器信号。
 func (s *Server) comparatorInputSignal(w *world.World, pos [3]int, state uint16) int {
 	_, props, ok := registry.StateProps(state)
 	if !ok {
@@ -301,6 +302,9 @@ func (s *Server) comparatorInputSignal(w *world.World, pos [3]int, state uint16)
 	signal := s.diodeInputPower(w, pos, facing)
 	back := offsetDir(pos, facing)
 	backState := s.blockIfLoaded(w, back)
+	if isSculkSensorKind(sculkBlockKindOf(backState)) {
+		return s.sculkSensorAnalogSignal(w.Dimension(), back)
+	}
 	if signal < 15 {
 		if frame := s.itemFrameAnalogSignal(w.Dimension(), back); frame > signal {
 			signal = frame

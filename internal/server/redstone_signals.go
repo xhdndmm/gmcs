@@ -182,6 +182,8 @@ func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir st
 	// 幽匿传感器（sculk_sensor / calibrated_sculk_sensor）：激活期向所有方向
 	// 发射 15（原版 SculkSensorBlock.getSignal）。相位在 sculk.go 的运行时
 	// 表中维护，方块状态不参与判定（这两个方块不在 BlockPropertyStates 中）。
+	// 比较器读的是另一个通道（最近一次振动频率，见 comparatorInputSignal /
+	// sculkSensorAnalogSignal），不在这里。
 	if isSculkSensorKind(sculkBlockKindOf(state)) {
 		return s.sculkSensorSignal(w.Dimension(), pos)
 	}

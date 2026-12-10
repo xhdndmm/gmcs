@@ -30,8 +30,11 @@ import (
 //	→ sculk_shrieker 累计警告等级 → 第 4 级且 can_summon=true 时生成监守者
 //
 // 已知近似（未与原版逐项对拍，见 docs/TODO.md）：
-//   - 振动频率（传感器比较器输出、calibrated_sculk_sensor 的频率过滤）未建模，
-//     传感器只输出红石强度 15；
+//   - 振动频率只覆盖 step/放置/破坏三种来源，取值本身也未与官方 GameEvent
+//     对拍（见 vibrationFrequency）；calibrated_sculk_sensor 的频率过滤（紫水晶
+//     共振）仍未建模，它和普通传感器一样只把频率写给比较器；
+//   - 传感器给比较器的频率只保留到它回到 inactive 为止（此时运行时表项被丢弃，
+//     比较器读回 0）；原版把频率存在方块实体里是否长期保留未对拍；
 //   - 传感器/尖啸者的方块状态（sculk_sensor_phase、shrieking）不写回世界，
 //     相位与尖啸计时保存在服务器运行时表中，客户端看不到相位动画；
 //   - 遮挡判定沿振动路径按固定步长采样 #occludes_vibration_signals 方块，
@@ -76,6 +79,17 @@ const (
 	// 传感器激活期间发出的红石信号强度（原版 getSignal 固定 15）。
 	sculkSensorSignalStrength = 15
 
+	// 振动频率（原版 GameEvent 的 frequency，范围 1–15）：sculk_sensor 给比较器
+	// 的模拟输出、calibrated_sculk_sensor 的频率过滤读这个值；向红石网络发射的
+	// 强度恒为 sculkSensorSignalStrength（15），两者是不同通道。
+	//
+	// 已知近似：本仓库没有与官方 GameEvent 源码/数据逐项对拍。step=1（玩家行走）
+	// 在公开资料中一致；block_place=2、block_destroy=3 只是取相邻的低频档位让三者
+	// 可区分，不是已核实的原版频率。要改这些数值，先做对拍。
+	vibrationFrequencyStep         = 1
+	vibrationFrequencyBlockPlace   = 2
+	vibrationFrequencyBlockDestroy = 3
+
 	// sculkStepVibrationDistance 是玩家累计水平位移达到该距离时发出一次
 	// step 振动（近似原版按 Entity.walkDist 节拍发出 GameEvent.STEP）。
 	sculkStepVibrationDistance = 1.0
@@ -117,10 +131,12 @@ const (
 	sculkSensorCooldown
 )
 
-// sculkSensorState 是一个传感器的运行时相位与剩余 tick。
+// sculkSensorState 是一个传感器的运行时相位、剩余 tick 与最近一次被接收
+// 振动的频率（比较器模拟输出，0 表示还没有接收到振动）。
 type sculkSensorState struct {
-	phase sculkSensorPhase
-	ticks int
+	phase     sculkSensorPhase
+	ticks     int
+	frequency int
 }
 
 // sculkBlockRange 是一个方块的全部连续状态 ID 区间。
@@ -331,6 +347,23 @@ func sculkShriekerRange() (sculkBlockRange, bool) {
 	return sculkBlockRange{}, false
 }
 
+// vibrationFrequency 返回一种振动在比较器模拟输出里使用的频率。
+//
+// 尖啸返回 0：game_event 的 vibrations 标签不含 shriek（尖啸只投递给尖啸者），
+// 传感器不会把它当成振动接收，因此没有频率可言。未知来源同样返回 0，而不是
+// 猜一个档位。
+func vibrationFrequency(kind vibrationKind) int {
+	switch kind {
+	case vibrationStep:
+		return vibrationFrequencyStep
+	case vibrationBlockPlace:
+		return vibrationFrequencyBlockPlace
+	case vibrationBlockDestroy:
+		return vibrationFrequencyBlockDestroy
+	}
+	return 0
+}
+
 // emitVibration 广播一次振动。传感器监听 step/放置/破坏振动，尖啸者只监听
 // 传感器发出的尖啸（见文件头的标签依据）。
 func (s *Server) emitVibration(dim world.Dimension, x, y, z float64, kind vibrationKind) {
@@ -338,7 +371,7 @@ func (s *Server) emitVibration(dim world.Dimension, x, y, z float64, kind vibrat
 		s.deliverShrieks(dim, x, y, z)
 		return
 	}
-	s.deliverSculkVibrations(dim, x, y, z)
+	s.deliverSculkVibrations(dim, x, y, z, kind)
 }
 
 // notePlayerStep 累计玩家水平位移，每 sculkStepVibrationDistance 发出一次
@@ -429,12 +462,14 @@ func (s *Server) scanSculkBlocks(dim world.Dimension, x, y, z float64, radius in
 }
 
 // deliverSculkVibrations 把一次振动投递给半径内的幽匿传感器；被激活的传感器
-// 随后向周围发出尖啸事件并刷新红石网络。
-func (s *Server) deliverSculkVibrations(dim world.Dimension, x, y, z float64) {
+// 随后向周围发出尖啸事件并刷新红石网络。激活的传感器把该振动的频率记为
+// 最近一次频率，供比较器读取（见 sculkSensorAnalogSignal）。
+func (s *Server) deliverSculkVibrations(dim world.Dimension, x, y, z float64, kind vibrationKind) {
 	w := s.worldFor(dim)
 	if w == nil {
 		return
 	}
+	frequency := vibrationFrequency(kind)
 	var activated [][3]int
 	s.scanSculkBlocks(dim, x, y, z, sculkMaxListenerRadius, func(pos [3]int, kind sculkBlockKind, _ uint16) {
 		radius := sculkSensorListenerRadius
@@ -453,7 +488,7 @@ func (s *Server) deliverSculkVibrations(dim world.Dimension, x, y, z float64) {
 		if s.sculkVibrationOccluded(w, x, y, z, sensorX, sensorY, sensorZ) {
 			return
 		}
-		if s.activateSculkSensor(dim, pos) {
+		if s.activateSculkSensor(dim, pos, frequency) {
 			activated = append(activated, pos)
 		}
 	})
@@ -465,9 +500,10 @@ func (s *Server) deliverSculkVibrations(dim world.Dimension, x, y, z float64) {
 	}
 }
 
-// activateSculkSensor 让传感器进入 active 相位。已在 active/cooldown 相位时
-// 忽略（原版 SculkSensorBlock.canActivate 只在 inactive 时返回 true）。
-func (s *Server) activateSculkSensor(dim world.Dimension, pos [3]int) bool {
+// activateSculkSensor 让传感器进入 active 相位并记下这次振动的频率。已在
+// active/cooldown 相位时忽略（原版 SculkSensorBlock.canActivate 只在 inactive
+// 时返回 true），频率也不更新。
+func (s *Server) activateSculkSensor(dim world.Dimension, pos [3]int, frequency int) bool {
 	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	s.sculkMu.Lock()
 	if s.sculkSensors == nil {
@@ -477,7 +513,7 @@ func (s *Server) activateSculkSensor(dim world.Dimension, pos [3]int) bool {
 		s.sculkMu.Unlock()
 		return false
 	}
-	s.sculkSensors[key] = sculkSensorState{phase: sculkSensorActive, ticks: sculkSensorActiveTicks}
+	s.sculkSensors[key] = sculkSensorState{phase: sculkSensorActive, ticks: sculkSensorActiveTicks, frequency: frequency}
 	s.sculkMu.Unlock()
 	s.setSculkSensorPhase(dim, pos, sculkSensorActive)
 	return true
@@ -493,6 +529,20 @@ func (s *Server) sculkSensorSignal(dim world.Dimension, pos [3]int) int {
 		return 0
 	}
 	return sculkSensorSignalStrength
+}
+
+// sculkSensorAnalogSignal 返回传感器写给比较器的模拟输出：最近一次被接收振动的
+// 频率（原版 SculkSensorBlock.getAnalogOutputSignal 读方块实体里的 last
+// vibration frequency），与 sculkSensorSignal 返回的红石强度是不同通道。
+func (s *Server) sculkSensorAnalogSignal(dim world.Dimension, pos [3]int) int {
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.sculkMu.Lock()
+	state, ok := s.sculkSensors[key]
+	s.sculkMu.Unlock()
+	if !ok {
+		return 0
+	}
+	return state.frequency
 }
 
 // deliverShrieks 把一次尖啸事件投递给半径内的尖啸者。
@@ -654,10 +704,13 @@ func (s *Server) tickSculk() {
 			s.sculkMu.Lock()
 			redstoneUpdates = append(redstoneUpdates, key)
 		default:
+			// cooldown → inactive：运行时表项（包括比较器读的频率）被丢弃，
+			// 比较器模拟输出也会走到 0，因此同样要重算相邻用电器。
 			delete(s.sculkSensors, key)
 			s.sculkMu.Unlock()
 			s.setSculkSensorPhase(key.dim, [3]int{key.x, key.y, key.z}, sculkSensorInactive)
 			s.sculkMu.Lock()
+			redstoneUpdates = append(redstoneUpdates, key)
 		}
 	}
 	for key, ticks := range s.sculkShriekers {

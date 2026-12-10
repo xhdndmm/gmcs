@@ -69,7 +69,7 @@ func TestSculkSensorPhaseExpires(t *testing.T) {
 	if !ok || !instance.testWorld().SetBlock(4, groundY+1, 4, sensorState) {
 		t.Fatal("无法放置 sculk_sensor")
 	}
-	instance.activateSculkSensor(world.DimensionOverworld, [3]int{4, groundY + 1, 4})
+	instance.activateSculkSensor(world.DimensionOverworld, [3]int{4, groundY + 1, 4}, vibrationFrequencyStep)
 	if got := instance.sculkSensorSignal(world.DimensionOverworld, [3]int{4, groundY + 1, 4}); got == 0 {
 		t.Fatal("激活期传感器没有输出")
 	}
