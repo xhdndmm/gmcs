@@ -60,6 +60,8 @@ type vehicle struct {
 	PaddleRight bool
 	// Storage 是箱子船/箱子矿车的 27 格库存（其他载具为 nil）。
 	Storage []item.Stack
+	// TransferCooldown 是漏斗矿车的剩余传送冷却（原版 MOVE_ITEM_SPEED = 8 tick）。
+	TransferCooldown int
 }
 
 // vehicleHasStorage 判断载具是否带 27 格容器。
@@ -1434,7 +1436,7 @@ func (s *Server) tickVehicles(players []*session) {
 	}
 	updates := s.tickScratch.vehicleUpdates[:0]
 	var activatorEjects []*session
-	type tntBlast struct {
+	type tntPrime struct {
 		dim     world.Dimension
 		x, y, z float64
 	}
@@ -1444,7 +1446,8 @@ func (s *Server) tickVehicles(players []*session) {
 		x, y, z   float64
 		passenger *session
 	}
-	var tntBlasts []tntBlast
+	var tntPrimes []tntPrime
+	var hopperCarts []hopperMinecartTransfer
 	var destroyed []destroyedVehicle
 	var detectorRails []detectorRailPress
 	defer func() { s.tickScratch.vehicleUpdates = updates }()
@@ -1558,9 +1561,33 @@ func (s *Server) tickVehicles(players []*session) {
 					destroyed = append(destroyed, destroyedVehicle{
 						dim: v.Dim, id: v.ID, x: v.X, y: v.Y, z: v.Z, passenger: passenger,
 					})
-					tntBlasts = append(tntBlasts, tntBlast{dim: v.Dim, x: v.X, y: v.Y, z: v.Z})
+					// 点燃后矿车实体移除，改为一只引信 80 tick 的 TNT 实体，
+					// 由 tickTnts 推进并沿既有爆炸路径结算。
+					tntPrimes = append(tntPrimes, tntPrime{dim: v.Dim, x: v.X, y: v.Y, z: v.Z})
 					delete(s.vehicles, v.ID)
 					continue
+				}
+				// 漏斗矿车在铁轨上按 8 tick 冷却搬运：向下方容器推出，再从上方
+				// 容器/掉落物吸入。通电激活铁轨按原版禁用漏斗矿车（与 TNT
+				// 矿车在通电激活铁轨上点燃的条件相反）。
+				if v.ItemName == "minecraft:hopper_minecart" {
+					disabled := rail.name == "minecraft:activator_rail" && rail.powered
+					if !disabled {
+						if v.TransferCooldown > 0 {
+							v.TransferCooldown--
+						}
+						if v.TransferCooldown <= 0 && len(v.Storage) == hopperSlots {
+							v.TransferCooldown = 0
+							cart := hopperMinecartTransfer{
+								id:       v.ID,
+								dim:      v.Dim,
+								pos:      [3]int{int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z))},
+								gameTick: s.gameTicks.Load(),
+							}
+							copy(cart.slots[:], v.Storage)
+							hopperCarts = append(hopperCarts, cart)
+						}
+					}
 				}
 				if v.Passenger != nil {
 					if speed := math.Hypot(v.VelX, v.VelZ); speed > minecartMaxRiderSpeed {
@@ -1627,6 +1654,7 @@ func (s *Server) tickVehicles(players []*session) {
 		}
 	}
 	s.entityMu.Unlock()
+	s.tickHopperMinecartTransfers(hopperCarts)
 	for _, press := range detectorRails {
 		if w := s.worldFor(press.dim); w != nil {
 			s.updateDetectorRail(w, press)
@@ -1642,8 +1670,13 @@ func (s *Server) tickVehicles(players []*session) {
 		}
 		s.broadcastToNearby(gone.dim, protocol.EncodeRemoveEntities([]int32{gone.id}), gone.x, gone.z, s.playerSnapshot())
 	}
-	for _, blast := range tntBlasts {
-		s.explode(blast.dim, blast.x, blast.y, blast.z, 4, 32, "TNT Minecart", false)
+	for _, prime := range tntPrimes {
+		if s.tntsEnabled {
+			s.spawnPrimedTnt(prime.dim, prime.x, prime.y, prime.z, false)
+		} else {
+			// 注册表缺少 TNT 实体类型时退化为立即爆炸，保持原有行为。
+			s.explode(prime.dim, prime.x, prime.y, prime.z, tntExplosionRadius, tntExplosionPower, "TNT Minecart", false)
+		}
 	}
 	for _, player := range activatorEjects {
 		s.dismountVehicle(player)
