@@ -41,6 +41,8 @@ jobs:
   # 单元测试与 race 按包分组并行：保留全部覆盖，同时把 PR 反馈时间从
   # “全仓顺序执行”降到最慢分组。server/vanilla 等大包再按源码职责拆分，
   # 每个测试只进入一个分组；分组不完整会由 checks 立即拒绝。
+  # 大组再用 --shard N/2 做确定性二分（按排序测试名交错），避免单个
+  # 25 分钟以上的 job；两个 shard 的测试集合并集仍等于原组。
   unit:
     name: Unit (${{ matrix.group }})
     needs: checks
@@ -52,24 +54,38 @@ jobs:
         include:
           - group: server-commands
             command: python3 scripts/test-groups.py --suite server --group commands
-          - group: server-entities
-            command: python3 scripts/test-groups.py --suite server --group entities
-          - group: server-gameplay
-            command: python3 scripts/test-groups.py --suite server --group gameplay
-          - group: server-blocks
-            command: python3 scripts/test-groups.py --suite server --group blocks
-          - group: server-world
-            command: python3 scripts/test-groups.py --suite server --group world
+          - group: server-entities-1
+            command: python3 scripts/test-groups.py --suite server --group entities --shard 1/2
+          - group: server-entities-2
+            command: python3 scripts/test-groups.py --suite server --group entities --shard 2/2
+          - group: server-gameplay-1
+            command: python3 scripts/test-groups.py --suite server --group gameplay --shard 1/2
+          - group: server-gameplay-2
+            command: python3 scripts/test-groups.py --suite server --group gameplay --shard 2/2
+          - group: server-blocks-1
+            command: python3 scripts/test-groups.py --suite server --group blocks --shard 1/2
+          - group: server-blocks-2
+            command: python3 scripts/test-groups.py --suite server --group blocks --shard 2/2
+          - group: server-world-1
+            command: python3 scripts/test-groups.py --suite server --group world --shard 1/2
+          - group: server-world-2
+            command: python3 scripts/test-groups.py --suite server --group world --shard 2/2
           - group: world-storage
             command: python3 scripts/test-groups.py --suite world --group storage
           - group: world-core
             command: python3 scripts/test-groups.py --suite world --group core
-          - group: vanilla-structures
-            command: python3 scripts/test-groups.py --suite vanilla --group structures
-          - group: vanilla-features
-            command: python3 scripts/test-groups.py --suite vanilla --group features
-          - group: vanilla-terrain
-            command: python3 scripts/test-groups.py --suite vanilla --group terrain
+          - group: vanilla-structures-1
+            command: python3 scripts/test-groups.py --suite vanilla --group structures --shard 1/2
+          - group: vanilla-structures-2
+            command: python3 scripts/test-groups.py --suite vanilla --group structures --shard 2/2
+          - group: vanilla-features-1
+            command: python3 scripts/test-groups.py --suite vanilla --group features --shard 1/2
+          - group: vanilla-features-2
+            command: python3 scripts/test-groups.py --suite vanilla --group features --shard 2/2
+          - group: vanilla-terrain-1
+            command: python3 scripts/test-groups.py --suite vanilla --group terrain --shard 1/2
+          - group: vanilla-terrain-2
+            command: python3 scripts/test-groups.py --suite vanilla --group terrain --shard 2/2
           - group: vanilla-data
             command: python3 scripts/test-groups.py --suite vanilla --group data
           - group: protocol
@@ -92,6 +108,7 @@ jobs:
           TEST_TIMEOUT: 20m
         run: ${{ matrix.command }}
 
+  # race 使用与 unit 相同的 shard 划分，保证同一功能在两种模式下覆盖面一致。
   race:
     name: Race (${{ matrix.group }})
     needs: checks
@@ -103,24 +120,38 @@ jobs:
         include:
           - group: server-commands
             command: python3 scripts/test-groups.py --suite server --group commands
-          - group: server-entities
-            command: python3 scripts/test-groups.py --suite server --group entities
-          - group: server-gameplay
-            command: python3 scripts/test-groups.py --suite server --group gameplay
-          - group: server-blocks
-            command: python3 scripts/test-groups.py --suite server --group blocks
-          - group: server-world
-            command: python3 scripts/test-groups.py --suite server --group world
+          - group: server-entities-1
+            command: python3 scripts/test-groups.py --suite server --group entities --shard 1/2
+          - group: server-entities-2
+            command: python3 scripts/test-groups.py --suite server --group entities --shard 2/2
+          - group: server-gameplay-1
+            command: python3 scripts/test-groups.py --suite server --group gameplay --shard 1/2
+          - group: server-gameplay-2
+            command: python3 scripts/test-groups.py --suite server --group gameplay --shard 2/2
+          - group: server-blocks-1
+            command: python3 scripts/test-groups.py --suite server --group blocks --shard 1/2
+          - group: server-blocks-2
+            command: python3 scripts/test-groups.py --suite server --group blocks --shard 2/2
+          - group: server-world-1
+            command: python3 scripts/test-groups.py --suite server --group world --shard 1/2
+          - group: server-world-2
+            command: python3 scripts/test-groups.py --suite server --group world --shard 2/2
           - group: world-storage
             command: python3 scripts/test-groups.py --suite world --group storage
           - group: world-core
             command: python3 scripts/test-groups.py --suite world --group core
-          - group: vanilla-structures
-            command: python3 scripts/test-groups.py --suite vanilla --group structures
-          - group: vanilla-features
-            command: python3 scripts/test-groups.py --suite vanilla --group features
-          - group: vanilla-terrain
-            command: python3 scripts/test-groups.py --suite vanilla --group terrain
+          - group: vanilla-structures-1
+            command: python3 scripts/test-groups.py --suite vanilla --group structures --shard 1/2
+          - group: vanilla-structures-2
+            command: python3 scripts/test-groups.py --suite vanilla --group structures --shard 2/2
+          - group: vanilla-features-1
+            command: python3 scripts/test-groups.py --suite vanilla --group features --shard 1/2
+          - group: vanilla-features-2
+            command: python3 scripts/test-groups.py --suite vanilla --group features --shard 2/2
+          - group: vanilla-terrain-1
+            command: python3 scripts/test-groups.py --suite vanilla --group terrain --shard 1/2
+          - group: vanilla-terrain-2
+            command: python3 scripts/test-groups.py --suite vanilla --group terrain --shard 2/2
           - group: vanilla-data
             command: python3 scripts/test-groups.py --suite vanilla --group data
           - group: protocol

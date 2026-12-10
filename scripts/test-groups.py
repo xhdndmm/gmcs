@@ -327,7 +327,18 @@ def list_groups(suite_name: str, group: str | None = None) -> int:
     return 0
 
 
-def run_group(suite_name: str, group: str) -> int:
+def parse_shard(value: str) -> tuple[int, int]:
+    try:
+        index_text, total_text = value.split("/", 1)
+        index, total = int(index_text), int(total_text)
+    except (ValueError, AttributeError) as exc:
+        raise argparse.ArgumentTypeError("--shard 需要 INDEX/TOTAL，例如 1/2") from exc
+    if total < 1 or index < 1 or index > total:
+        raise argparse.ArgumentTypeError("--shard 需要 1 <= INDEX <= TOTAL")
+    return index, total
+
+
+def run_group(suite_name: str, group: str, shard: tuple[int, int]) -> int:
     suite = SUITES[suite_name]
     tests, _ = discover(suite_name)
     if group not in tests:
@@ -335,12 +346,19 @@ def run_group(suite_name: str, group: str) -> int:
         print(f"未知测试组 {suite_name}/{group}；可用：{available}", file=sys.stderr)
         return 2
     names = sorted(tests[group])
+    total_names = len(names)
+    shard_index, shard_total = shard
+    if shard_total > 1:
+        # 按排序后的测试名交错分配，保证新增测试仍确定地落到某个 shard；
+        # 不依赖 map 顺序，也不改变测试集合。
+        names = names[shard_index - 1 :: shard_total]
     if not names:
         print(f"测试组 {suite_name}/{group} 没有顶层测试")
         return 0
     pattern = "^(?:" + "|".join(re.escape(name) for name in names) + ")$"
+    shard_label = f" shard {shard_index}/{shard_total}" if shard_total > 1 else ""
     print(
-        f"测试组 {suite_name}/{group}: {len(names)} 个测试，"
+        f"测试组 {suite_name}/{group}{shard_label}: {len(names)}/{total_names} 个测试，"
         f"包 {suite['package']}"
     )
     return subprocess.call(
@@ -360,12 +378,14 @@ def main() -> int:
     parser.add_argument("--verify", action="store_true", help="检查分组覆盖，不运行测试")
     parser.add_argument("--suite", choices=sorted(SUITES), help="测试套件")
     parser.add_argument("--group", help="测试组名")
+    parser.add_argument("--shard", type=parse_shard, default=(1, 1), metavar="INDEX/TOTAL",
+                        help="只运行该组的第 INDEX 个 shard（按排序测试名交错分配）")
     parser.add_argument("--list", action="store_true", help="列出测试组和测试名")
     args = parser.parse_args()
 
     if args.verify:
-        if args.suite or args.group or args.list:
-            parser.error("--verify 不能与 --suite/--group/--list 同时使用")
+        if args.suite or args.group or args.list or args.shard != (1, 1):
+            parser.error("--verify 不能与 --suite/--group/--list/--shard 同时使用")
         return verify()
     if not args.suite:
         parser.error("必须指定 --suite，或使用 --verify")
@@ -374,7 +394,7 @@ def main() -> int:
         return list_groups(args.suite, args.group)
     if not args.group:
         parser.error(f"必须指定 --group；可用：{', '.join(tests)}")
-    return run_group(args.suite, args.group)
+    return run_group(args.suite, args.group, args.shard)
 
 
 if __name__ == "__main__":
