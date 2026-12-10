@@ -119,6 +119,26 @@ func (s *Server) loadFunctionDatapack(root string) error {
 	return nil
 }
 
+// reloadFunctionDatapack 重新扫描 root/datapacks 并原子替换函数与标签
+// 注册表。读取失败时保留旧注册表并返回错误，使已经可用的 /function
+// 不受失败的 /reload 影响。成功后重置 #minecraft:load 的执行占位，
+// 下一次 tick 会重新执行该标签（#minecraft:tick 不会被追溯执行）。
+// 已排期的 /schedule 条目保留；目标在重载后不存在时会在执行时报错。
+func (s *Server) reloadFunctionDatapack(root string) error {
+	functions, tags, err := readFunctionDatapack(root)
+	if err != nil {
+		return err
+	}
+	s.functionMu.Lock()
+	defer s.functionMu.Unlock()
+	s.functions = functions
+	s.functionTags = tags
+	s.functionsLoaded = true
+	s.functionLoadErr = nil
+	s.functionLoadTagDone = false
+	return nil
+}
+
 // ensureFunctionsLoaded 在首次执行 /function 时惰性加载注册表；
 // 加载失败会缓存错误，避免每个命令都重新扫描磁盘。
 func (s *Server) ensureFunctionsLoaded() error {

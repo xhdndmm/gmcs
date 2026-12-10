@@ -106,6 +106,7 @@ var commands = []commandSpec{
 	{Name: "team", ArgName: "action", Level: 2, Node: "gmcs.command.team"},
 	{Name: "whitelist", ArgName: "action", Level: 3, Node: "gmcs.command.whitelist"},
 	{Name: "save-all", Level: 3, Node: "gmcs.command.save-all"},
+	{Name: "reload", Level: 2, Node: "gmcs.command.reload"},
 	{Name: "stop", Level: 4, Node: "gmcs.command.stop"},
 	{Name: "save-off", Level: 4, Node: "gmcs.command.save-off"},
 	{Name: "save-on", Level: 4, Node: "gmcs.command.save-on"},
@@ -473,6 +474,13 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		}
 		player.tryWrite(protocol.EncodeSystemChat("已保存全部世界。"))
 		slog.Info("worlds saved", "by", player.name)
+	case "reload":
+		if err := s.reloadFunctionDatapack(s.config.WorldDir); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("重新加载数据包失败：" + err.Error()))
+			return
+		}
+		player.tryWrite(protocol.EncodeSystemChat("Reloaded data packs"))
+		slog.Info("data packs reloaded", "by", player.name)
 	case "kick":
 		fields := strings.Fields(argument)
 		if len(fields) == 0 {
@@ -1372,6 +1380,7 @@ var commandDescriptions = map[string]string{
 	"clear":         "/clear [目标] [物品|*] [最大数量] — 清空物品栏或指定物品（支持选择器）",
 	"recipe":        "/recipe give|take <目标> <配方> — 解锁/移除目标玩家的配方（支持选择器，配方名为注册名）",
 	"save-all":      "/save-all — 立即保存世界、玩家、实体、地图与命令状态",
+	"reload":        "/reload — 重新加载数据包中的函数与函数标签",
 	"whitelist":     "/whitelist on|off|add|remove|list|reload — 管理白名单",
 	"ban":           "/ban <玩家> [原因] — 封禁玩家",
 	"pardon":        "/pardon <玩家> — 解除封禁",
