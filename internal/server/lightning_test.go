@@ -425,3 +425,46 @@ func TestLightningTransformsPig(t *testing.T) {
 		t.Fatal("闪电没有把猪转化为僵尸猪灵")
 	}
 }
+
+// TestLightningTransformsVillager 验证闪电把村民转化为女巫。
+func TestLightningTransformsVillager(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+	w := instance.testWorld()
+	instance.setWeatherParameters(0, 6000, true, true)
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	x, z := int(math.Floor(spawnX)), int(math.Floor(spawnZ))
+	y := int(math.Floor(spawnY))
+	for dx := -3; dx <= 3; dx++ {
+		for dz := -3; dz <= 3; dz++ {
+			w.SetBlock(x+dx, y, z+dz, world.AirBlock)
+		}
+	}
+	villager := instance.addMob(world.DimensionOverworld, mobVillager, float64(x), float64(y), float64(z))
+	if villager == nil {
+		t.Fatal("无法生成村民")
+	}
+	instance.strikeLightning(x, z)
+
+	instance.entityMu.Lock()
+	_, oldExists := instance.mobs[villager.ID]
+	found := false
+	for _, m := range instance.mobs {
+		if m.Kind == mobWitch {
+			found = true
+		}
+	}
+	instance.entityMu.Unlock()
+	if oldExists {
+		t.Fatal("转化后村民仍存在")
+	}
+	if !found {
+		t.Fatal("闪电没有把村民转化为女巫")
+	}
+}
