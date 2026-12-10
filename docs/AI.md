@@ -48,6 +48,7 @@
 | 远古守卫者 | 光束伤害与挖掘疲劳 | `TestElderGuardianBeam` |
 | 幻翼 | 三维飞行接近与攻击 | `TestPhantomFlyingAttack` |
 | 铁傀儡/雪傀儡 | 敌对生物索敌、雪球 | `TestIronGolemAttacksHostileMob`、`TestSnowGolemAttacksHostileMob` |
+| 山羊 | 3–8 格冲刺冲撞、冲撞伤害/强击退、约 100 tick 冷却、贴身普通近战 | `TestGoatRamHitsHarderAndKnocksBack`、`TestGoatRamCooldownBlocksSecondRam`、`TestGoatMeleeWhenClose`、`TestGoatDoesNotRamInWater`、`TestGoatRamStepConditions` |
 
 ## 特殊 AI 摘要
 
@@ -58,7 +59,11 @@
 - 驯服狼：主人保护、主人攻击目标、玩家/生物攻击者、跟随/坐下。
 - 蜜蜂：花朵扫描、作物授粉、蜂巢归巢与停留、归巢后 honey_level=5。
 - 北极熊：幼崽受击时成年个体同步仇恨。
-- 山羊：接近玩家时加速冲撞，命中击退。
+- 山羊：目标在 3–8 格且视线畅通、站在可站立地面且不在水中时低头加速
+  冲刺（移动速度 ×1.8）；冲刺命中造成 2 倍近战伤害并施加强击退（水平
+  1.2–1.7、垂直 0.4–0.6，约为普通近战击退的两倍），随后进入约 100 tick
+  冷却；冷却内或已经贴身时走普通近战。原版 RamAttackGoal 状态机、低头动画
+  与冲撞音效未建模，距离/伤害/冷却均为近似值。
 - 熊猫：主基因元数据（20）、metadata 22 翻滚标志、lazy/playful 速度、
   weak 伤害、aggressive 主动索敌；隐藏基因/坐下/打喷嚏仍待。
 - 旋风人：风弹远程、玩家贴脸时跳跃后撤。
