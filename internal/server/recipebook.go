@@ -6,6 +6,7 @@ package server
 
 import (
 	"log/slog"
+	"strings"
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
@@ -53,8 +54,13 @@ type recipeBook struct {
 	// updateRecipes / addPacket 是预编码的共享数据包（只读，可跨玩家复用）。
 	updateRecipes []byte
 	addPacket     []byte
+	// addItems 与 addPacket 内容一致，供 /recipe give 按配方名单独下发条目。
+	addItems []protocol.RecipeBookAddItem
 	// entries[displayId] = 配方引用（仅合成配方参与放置流程）。
 	entries []bookRecipe
+	// recipeIDs 把配方注册名（如 minecraft:oak_planks）映射到显示编号。
+	// 特殊配方（crafting_special_*）没有注册名，因此不在表中。
+	recipeIDs map[string][]int32
 	// specialEntryCount 是追加在普通配方之后的特殊配方显示条目数。
 	specialEntryCount int
 	// specialTargets[bookSpecial index] 是 Place Recipe 的合成格目标。
@@ -75,18 +81,24 @@ func (s *Server) buildRecipeBook() {
 	stonecutterItem := itemID("minecraft:stonecutter")
 
 	var (
-		addList []protocol.RecipeBookAddItem
-		entries []bookRecipe
+		addList   []protocol.RecipeBookAddItem
+		entries   []bookRecipe
+		recipeIDs = make(map[string][]int32, len(registry.ShapedRecipes)+len(registry.ShapelessRecipes))
 	)
-	appendAdd := func(display protocol.RecipeDisplay, category int32, ref bookRecipe, requirements [][]int32) {
+	// appendAdd 追加一条显示条目；name 是配方注册名（空表示没有注册名）。
+	appendAdd := func(display protocol.RecipeDisplay, category int32, ref bookRecipe, requirements [][]int32, name string) {
+		displayID := int32(len(entries))
 		addList = append(addList, protocol.RecipeBookAddItem{
-			DisplayID:       int32(len(entries)),
+			DisplayID:       displayID,
 			Category:        category,
 			HasRequirements: len(requirements) > 0,
 			Requirements:    requirements,
 			Display:         display,
 		})
 		entries = append(entries, ref)
+		if name != "" {
+			recipeIDs[name] = append(recipeIDs[name], displayID)
+		}
 	}
 	copyIngredients := func(ingredients []registry.Ingredient) [][]int32 {
 		out := make([][]int32, len(ingredients))
@@ -139,7 +151,7 @@ func (s *Server) buildRecipeBook() {
 			ResultItem:      recipe.Result,
 			ResultCount:     recipe.ResultCount,
 			CraftingStation: craftingTable,
-		}, protocol.RecipeCategoryCraftingMisc, bookRecipe{kind: bookShaped, index: int32(i)}, shapedRequirements(recipe))
+		}, protocol.RecipeCategoryCraftingMisc, bookRecipe{kind: bookShaped, index: int32(i)}, shapedRequirements(recipe), recipe.Name)
 	}
 	for i, recipe := range registry.ShapelessRecipes {
 		appendAdd(protocol.RecipeDisplay{
@@ -148,7 +160,7 @@ func (s *Server) buildRecipeBook() {
 			ResultItem:      recipe.Result,
 			ResultCount:     recipe.ResultCount,
 			CraftingStation: craftingTable,
-		}, protocol.RecipeCategoryCraftingMisc, bookRecipe{kind: bookShapeless, index: int32(i)}, copyIngredients(recipe.Ingredients))
+		}, protocol.RecipeCategoryCraftingMisc, bookRecipe{kind: bookShapeless, index: int32(i)}, copyIngredients(recipe.Ingredients), recipe.Name)
 	}
 	cookingKinds := map[registry.CookingKind]struct {
 		kind      bookRecipeKind
@@ -173,7 +185,7 @@ func (s *Server) buildRecipeBook() {
 			CraftingStation: meta.stationID,
 			Duration:        recipe.CookTime,
 			Experience:      float32(recipe.Experience),
-		}, meta.category, bookRecipe{kind: meta.kind, index: int32(i)}, [][]int32{append([]int32(nil), recipe.Ingredient...)})
+		}, meta.category, bookRecipe{kind: meta.kind, index: int32(i)}, [][]int32{append([]int32(nil), recipe.Ingredient...)}, recipe.Name)
 	}
 	for i, recipe := range registry.SmithingTransformRecipes {
 		appendAdd(protocol.RecipeDisplay{
@@ -184,7 +196,7 @@ func (s *Server) buildRecipeBook() {
 			ResultItem:      recipe.Result,
 			ResultCount:     recipe.ResultCount,
 			CraftingStation: smithingTable,
-		}, protocol.RecipeCategorySmithing, bookRecipe{kind: bookSmithing, index: int32(i)}, smithingRequirements(recipe))
+		}, protocol.RecipeCategorySmithing, bookRecipe{kind: bookSmithing, index: int32(i)}, smithingRequirements(recipe), recipe.Name)
 	}
 
 	// 切石机配方也进入配方书；Place Recipe 会放入输入并选中对应配方。
@@ -196,7 +208,7 @@ func (s *Server) buildRecipeBook() {
 			ResultCount:     recipe.ResultCount,
 			CraftingStation: stonecutterItem,
 		}, protocol.RecipeCategoryStonecutter, bookRecipe{kind: bookStonecutter, index: int32(i)},
-			[][]int32{append([]int32(nil), recipe.Ingredient...)})
+			[][]int32{append([]int32(nil), recipe.Ingredient...)}, recipe.Name)
 	}
 	// 锻造纹饰：模板/基底/添加物→基底副本；显示产物使用基底集合的第一个物品。
 	for i, recipe := range registry.SmithingTrimRecipes {
@@ -216,13 +228,13 @@ func (s *Server) buildRecipeBook() {
 			ResultCount:     1,
 			CraftingStation: smithingTable,
 		}, protocol.RecipeCategorySmithing, bookRecipe{kind: bookSmithingTrim, index: int32(i)},
-			[][]int32{append([]int32(nil), recipe.Template...), append([]int32(nil), recipe.Base...), append([]int32(nil), recipe.Addition...)})
+			[][]int32{append([]int32(nil), recipe.Template...), append([]int32(nil), recipe.Base...), append([]int32(nil), recipe.Addition...)}, recipe.Name)
 	}
 
 	// 特殊配方（护甲染色/地图复制等）没有 recipe JSON 条目，单独追加显示。
 	specialDisplays := specialBookDisplays(itemID)
 	for i, entry := range specialDisplays {
-		appendAdd(entry.Display, entry.Category, bookRecipe{kind: bookSpecial, index: int32(i)}, entry.Requirements)
+		appendAdd(entry.Display, entry.Category, bookRecipe{kind: bookSpecial, index: int32(i)}, entry.Requirements, "")
 	}
 
 	stonecutter := make([]protocol.StonecutterRecipeEntry, 0, len(registry.StonecuttingRecipes))
@@ -242,7 +254,9 @@ func (s *Server) buildRecipeBook() {
 	s.recipeBook = &recipeBook{
 		updateRecipes:     protocol.EncodeUpdateRecipes(propertySets, stonecutter),
 		addPacket:         protocol.EncodeRecipeBookAdd(addList, true),
+		addItems:          addList,
 		entries:           entries,
+		recipeIDs:         recipeIDs,
 		specialEntryCount: len(specialDisplays),
 		specialTargets:    make([][][]int32, len(specialDisplays)),
 	}
@@ -251,6 +265,23 @@ func (s *Server) buildRecipeBook() {
 	}
 	slog.Info("配方书已构建",
 		"propertySets", len(propertySets), "stonecutter", len(stonecutter), "bookEntries", len(addList), "specialEntries", len(specialDisplays))
+}
+
+// lookupRecipe 解析 /recipe 的配方名：缺省命名空间补 minecraft，
+// 返回规范化后的注册名与全部匹配的显示编号（同名配方可能有多条显示）。
+func (b *recipeBook) lookupRecipe(name string) (string, []int32) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" {
+		return "", nil
+	}
+	if !strings.Contains(name, ":") {
+		name = "minecraft:" + name
+	}
+	ids := b.recipeIDs[name]
+	if len(ids) == 0 {
+		return "", nil
+	}
+	return name, ids
 }
 
 // handlePlaceRecipe 处理 Place Recipe（配方书点击）。

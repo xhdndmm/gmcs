@@ -82,6 +82,7 @@ var commands = []commandSpec{
 	{Name: "xp", ArgName: "amount", Level: 2, Node: "gmcs.command.xp"},
 	{Name: "experience", ArgName: "amount", Level: 2, Node: "gmcs.command.xp"},
 	{Name: "clear", ArgName: "target", Level: 2, Node: "gmcs.command.clear"},
+	{Name: "recipe", ArgName: "give|take <targets> <recipe>", Level: 2, Node: "gmcs.command.recipe"},
 	{Name: "kick", ArgName: "player", Level: 3, Node: "gmcs.command.kick"},
 	{Name: "kill", ArgName: "target", Level: 3, Node: "gmcs.command.kill"},
 	{Name: "damage", ArgName: "target amount [type] [at|by]", Level: 2, Node: "gmcs.command.damage"},
@@ -397,6 +398,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleXPCommand(player, source, argument)
 	case "clear":
 		s.handleClearCommand(player, source, argument)
+	case "recipe":
+		s.handleRecipeCommand(player, source, argument)
 	case "kill":
 		s.handleKillCommand(player, source, argument)
 	case "damage":
@@ -1341,6 +1344,7 @@ var commandDescriptions = map[string]string{
 	"scoreboard":  "/scoreboard objectives add|remove|modify|list|setdisplay ... 或 /scoreboard players ... — 管理记分项、显示槽与分数",
 	"team":        "/team add|remove|empty|join|leave|list|modify ... — 管理队伍、名字颜色与友伤",
 	"clear":       "/clear [目标] [物品|*] [最大数量] — 清空物品栏或指定物品（支持选择器）",
+	"recipe":      "/recipe give|take <目标> <配方> — 解锁/移除目标玩家的配方（支持选择器，配方名为注册名）",
 	"save-all":    "/save-all — 立即保存世界、玩家、实体、地图与命令状态",
 	"whitelist":   "/whitelist on|off|add|remove|list|reload — 管理白名单",
 	"ban":         "/ban <玩家> [原因] — 封禁玩家",
