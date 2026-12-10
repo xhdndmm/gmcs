@@ -1765,7 +1765,9 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		m.ShootCooldown = wardenSonicBoomChargeTicks
 	}
 	m.AirTicks = 300 // 原版 Mob 默认 300 tick 氧气
-	if kind == mobChicken {
+	if kind == mobChicken || kind == mobTurtle {
+		// 鸡与海龟共用 EggTicks（原版两者都是 6000–12000 tick 的下蛋
+		// 倒计时）；两者由 Kind 分流，互不影响。
 		m.EggTicks = mobChickenEggMinTicks + s.nextInt(mobChickenEggMaxTicks-mobChickenEggMinTicks+1)
 	}
 	// 原版 AgeableMob.finalizeSpawn：nextFloat() < 0.05 生成幼年个体。

@@ -5,6 +5,8 @@
 package server
 
 import (
+	"math"
+
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -15,6 +17,61 @@ import (
 //
 // 近似：原版还受夜晚/沙地/玩家踩踏等条件影响；gmcs 复用农作物的 3/4096 随机刻，
 // 并且孵化只在蛋被放置时登记，区块重载不会恢复已登记位置（不持久化）。
+
+const (
+	// turtleEggSandTag 是海龟产卵时脚下必需的方块标签（原版 TurtleEggBlock
+	// 的 canSurvive 同样检查 BlockTags.SAND，含沙子/红沙）。
+	turtleEggSandTag = "minecraft:sand"
+	// turtleEggMaxClusterEggs 是单个蛋块的最大蛋数（原版 1 + nextInt(4)）。
+	turtleEggMaxClusterEggs = 4
+)
+
+// pendingTurtleEggLay 是一次海龟产卵。锁内只记录坐标与方块状态，解锁后
+// 写方块、广播并登记随机刻（避免持 entityMu 广播方块更新/获取 farmMu）。
+type pendingTurtleEggLay struct {
+	dim     world.Dimension
+	x, y, z int
+	state   uint16
+}
+
+// turtleEggLayFor 结算一次海龟产卵尝试并返回要放置的蛋块；ok=false 表示
+// 脚下不是沙子、目标格已被占用或该个体不能产卵（非海龟/幼年）。
+//
+// 近似：原版 Turtle 的 LayEggGoal 会先爬回出生沙滩并在附近寻找空沙格；
+// gmcs 没有归巢/沙滩记忆，只检查脚下是否为沙子标签方块、目标格是否为
+// 空气，并且每个周期只尝试脚下这一格。
+func (s *Server) turtleEggLayFor(w *world.World, m *mob) (pendingTurtleEggLay, bool) {
+	if w == nil || m == nil || m.Kind != mobTurtle || m.Baby {
+		return pendingTurtleEggLay{}, false
+	}
+	bx, by, bz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
+	if w.BlockAt(bx, by, bz) != world.AirBlock {
+		return pendingTurtleEggLay{}, false
+	}
+	if !registry.BlockTagContains(turtleEggSandTag, w.BlockAt(bx, by-1, bz)) {
+		return pendingTurtleEggLay{}, false
+	}
+	state, ok := turtleEggState(1+s.nextInt(turtleEggMaxClusterEggs), 0)
+	if !ok {
+		return pendingTurtleEggLay{}, false
+	}
+	return pendingTurtleEggLay{dim: m.Dim, x: bx, y: by, z: bz, state: state}, true
+}
+
+// applyTurtleEggLay 放置一次产卵的蛋块并广播/登记随机刻。目标格在锁外
+// 已被其它方块占用时静默放弃，避免覆盖并发写入的方块。
+func (s *Server) applyTurtleEggLay(lay pendingTurtleEggLay) bool {
+	w := s.worldFor(lay.dim)
+	if w == nil || w.BlockAt(lay.x, lay.y, lay.z) != world.AirBlock {
+		return false
+	}
+	if !w.SetBlock(lay.x, lay.y, lay.z, lay.state) {
+		return false
+	}
+	s.broadcastBlockUpdate(lay.dim, lay.x, lay.y, lay.z, int32(lay.state))
+	s.registerCrop(lay.dim, lay.x, lay.y, lay.z)
+	return true
+}
 
 // turtleEggStateInfo 返回 eggs（1–4）与 hatch（0–2）。
 func turtleEggStateInfo(state uint16) (eggs, hatch int, ok bool) {

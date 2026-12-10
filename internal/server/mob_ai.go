@@ -794,3 +794,45 @@ func (s *Server) tickWitchDrinking(w *world.World, m *mob, packets *[]pendingPac
 		})
 	}
 }
+
+// rabbitHopChance 是兔子在着地移动状态下开始一次跳跃的每 tick 概率倒数。
+// 原版兔子由客户端 HopGoal/跳跃控制驱动，服务端用“移动中约每 10 tick
+// 一跳”近似，产生可见的连续小跳。
+const rabbitHopChance = 10
+
+// tickMobHop 推进一次跳跃的垂直运动（原版 LivingEntity 跳跃初速 + travel
+// 重力/阻力）。熊猫的喷嚏惊吓跳跃与兔子跳跃共用。返回 true 表示 Y 已变化。
+// 调用方必须持有 entityMu。
+func (s *Server) tickMobHop(m *mob) bool {
+	if m.PandaHopVelocity == 0 {
+		return false
+	}
+	m.Y += m.PandaHopVelocity
+	m.PandaHopVelocity = (m.PandaHopVelocity - mobJumpGravity) * mobJumpDrag
+	if m.PandaHopVelocity <= 0 && m.Y <= m.PandaHopGroundY {
+		m.Y = m.PandaHopGroundY
+		m.PandaHopVelocity = 0
+	}
+	return true
+}
+
+// startRabbitHop 让兔子从当前高度起跳。调用方必须持有 entityMu。
+func startRabbitHop(m *mob) {
+	m.PandaHopGroundY = m.Y
+	m.PandaHopVelocity = mobJumpVelocity
+}
+
+// tickRabbitHop 推进兔子跳跃：空中继续弹道；PandaHopVelocity==0 视为着地
+// （gmcs 生物没有通用重力/落地判定，与熊猫跳跃一致），此时若本 tick 在移动
+// 则按 rabbitHopChance 概率起跳。返回 true 表示本 tick 的 Y 需要同步给
+// 客户端。调用方必须持有 entityMu。
+func (s *Server) tickRabbitHop(m *mob, moving bool) bool {
+	if m.PandaHopVelocity != 0 {
+		return s.tickMobHop(m)
+	}
+	if !moving || s.nextInt(rabbitHopChance) != 0 {
+		return false
+	}
+	startRabbitHop(m)
+	return s.tickMobHop(m)
+}

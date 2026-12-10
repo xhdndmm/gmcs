@@ -210,10 +210,11 @@ const (
 	// 原版打喷嚏惊吓范围（AABB.inflate(10.0)）与熊猫碰撞箱宽度 1.3。
 	pandaSneezeReactionRange = 10.0
 	pandaWidth               = 1.3
-	// 原版 LivingEntity.jumpFromGround / travel 的垂直运动常量。
-	pandaJumpVelocity = 0.42
-	pandaJumpGravity  = 0.08
-	pandaJumpDrag     = 0.98
+	// 原版 LivingEntity.jumpFromGround / travel 的垂直运动常量（熊猫惊吓
+	// 跳跃与兔子跳跃共用，见 mob_ai.go 的 tickMobHop）。
+	mobJumpVelocity = 0.42
+	mobJumpGravity  = 0.08
+	mobJumpDrag     = 0.98
 	// 原版 gameplay/panda_sneeze 礼物表：slime_ball(1) 权重 1、
 	// empty 权重 699。
 	pandaSneezeSlimeRolls = 700
@@ -915,7 +916,8 @@ type mob struct {
 	// 是繁殖后的冷却（原版 ageUp(6000) 前不能再求偶）。
 	LoveTicks     int
 	BreedCooldown int
-	// EggTicks 是鸡下一次下蛋的倒计时（原版 Chicken.eggTime，6000–12000 tick）。
+	// EggTicks 是鸡/海龟下一次下蛋（产卵）的倒计时（原版 Chicken.eggTime
+	// 与海龟产卵计时都是 6000–12000 tick；两者按 Kind 分流，共用该字段）。
 	EggTicks int
 	// CureTicks 是僵尸村民用金苹果开始治愈后的剩余转化 tick（原版
 	// ZombieVillager.villagerConversionTime，3600–5999）；0 表示未在治愈。
@@ -1149,9 +1151,9 @@ type mob struct {
 	PandaEatTicks    int
 	// PandaOnBackCooldown 是仰卧结束后的再次仰卧冷却（原版 200 tick）。
 	PandaOnBackCooldown int
-	// PandaHopVelocity/PandaHopGroundY 是打喷嚏惊吓跳跃的垂直速度与
-	// 起跳地面高度；gmcs 生物没有通用垂直速度，这里用原版跳跃初速
-	// 0.42、重力 0.08、阻力 0.98 驱动一次有界跳跃。
+	// PandaHopVelocity/PandaHopGroundY 是跳跃的垂直速度与起跳地面高度。
+	// 熊猫打喷嚏惊吓跳跃与兔子平地跳跃共用同一套原版跳跃初速 0.42、
+	// 重力 0.08、阻力 0.98 驱动的有界跳跃（字段名沿用熊猫的历史命名）。
 	PandaHopVelocity float64
 	PandaHopGroundY  float64
 	// ArmadilloState 是犰狳 DATA_STATE（1.21.11 Armadillo.State 枚举序号：
@@ -2248,7 +2250,7 @@ func (s *Server) pandaSneezeLocked(m *mob, w *world.World, ageUps *[]pendingPack
 		}
 		// 原版 jumpFromGround：nearby 熊猫获得一次垂直跳跃速度。
 		other.PandaHopGroundY = other.Y
-		other.PandaHopVelocity = pandaJumpVelocity
+		other.PandaHopVelocity = mobJumpVelocity
 	}
 	if pandaSneezeDropsSlime(s.nextRandom()) {
 		*drops = append(*drops, pendingPandaDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
@@ -2305,6 +2307,9 @@ func (s *Server) tickMobs(players []*session) {
 	var froglightDrops []pendingFroglight
 	var sheepGrassEats []pendingSheepGrass
 	var turtleScutes []pendingTurtleScute
+	// 海龟产卵要在锁外写方块并登记随机刻（广播/registerCrop 会获取其它锁），
+	// 锁内只排队；事件稀少，无产卵的帧不分配切片。
+	var turtleEggLays []pendingTurtleEggLay
 	var allayDrops []pendingAllayDrop
 	var allayPickups []pendingAllayPickup
 	var allayDances []pendingPacket
@@ -2813,14 +2818,8 @@ func (s *Server) tickMobs(players []*session) {
 			pandaWorld := s.worldFor(m.Dim)
 			pandaInWater := pandaWorld != nil && mobBoxHasWater(pandaWorld, mobBox(m.X, m.Y, m.Z))
 			// 打喷嚏惊吓跳跃：用原版跳跃初速/重力/阻力推进高度，逐 tick
-			// 位置同步；落地后精确回到起跳高度。
-			if m.PandaHopVelocity != 0 {
-				m.Y += m.PandaHopVelocity
-				m.PandaHopVelocity = (m.PandaHopVelocity - pandaJumpGravity) * pandaJumpDrag
-				if m.PandaHopVelocity <= 0 && m.Y <= m.PandaHopGroundY {
-					m.Y = m.PandaHopGroundY
-					m.PandaHopVelocity = 0
-				}
+			// 位置同步；落地后精确回到起跳高度（物理见 tickMobHop）。
+			if s.tickMobHop(m) {
 				moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
 			}
 			// 担心基因的熊猫在雷雨中坐下（原版 Panda.aiStep）。
@@ -3067,6 +3066,22 @@ func (s *Server) tickMobs(players []*session) {
 			if m.EggTicks <= 0 {
 				m.EggTicks = mobChickenEggMinTicks + s.nextInt(mobChickenEggMaxTicks-mobChickenEggMinTicks+1)
 				eggs = append(eggs, pendingEgg{dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
+			}
+		}
+		// 成年海龟在沙地上产卵（原版 Turtle 的 LayEggGoal 近似）：每
+		// 6000–12000 tick 尝试在脚下放置一个 1–4 枚蛋的蛋块。原版会先
+		// 回到出生沙滩并寻找空沙格；gmcs 无归巢/沙滩记忆，只检查脚下
+		// 是否为沙子标签方块、目标格是否为空，并且每周期只尝试一次。
+		if m.Kind == mobTurtle && !m.Baby {
+			if m.EggTicks <= 0 {
+				m.EggTicks = mobChickenEggMinTicks
+			}
+			m.EggTicks--
+			if m.EggTicks <= 0 {
+				m.EggTicks = mobChickenEggMinTicks + s.nextInt(mobChickenEggMaxTicks-mobChickenEggMinTicks+1)
+				if lay, ok := s.turtleEggLayFor(mobWorld, m); ok {
+					turtleEggLays = append(turtleEggLays, lay)
+				}
 			}
 		}
 		// 已驯服猫的礼物：累计到一个游戏日后，若主人在附近就在猫脚下
@@ -3804,10 +3819,11 @@ func (s *Server) tickMobs(players []*session) {
 				attemptedMove = true
 				moved = s.fleeMob(mobWorld, m, stats.walkSpeed*mobPanicSpeed)
 			default:
-				if m.Sitting || (m.Kind == mobPanda &&
-					(m.PandaFlags&(pandaFlagSitting|pandaFlagOnBack) != 0 || m.PandaHopVelocity != 0)) {
-					// 坐下/仰卧时停止游荡/跟随；喷嚏惊吓跳跃期间也不驱动
-					// AI 水平移动，避免与垂直位置同步互相覆盖。
+				if m.Sitting || (m.Kind == mobRabbit && m.PandaHopVelocity != 0) ||
+					(m.Kind == mobPanda &&
+						(m.PandaFlags&(pandaFlagSitting|pandaFlagOnBack) != 0 || m.PandaHopVelocity != 0)) {
+					// 坐下/仰卧时停止游荡/跟随；熊猫喷嚏跳跃与兔子跳跃期间也
+					// 不驱动 AI 水平移动，避免与垂直位置同步互相覆盖。
 					m.WanderTicks = 0
 					break
 				}
@@ -3844,6 +3860,11 @@ func (s *Server) tickMobs(players []*session) {
 		// AI 之后，空手且 mobGriefing 开启时按 1/20 概率尝试。
 		if env, picked := s.tickEndermanCarry(mobWorld, m, &endermanCarryChanges); picked {
 			envs = append(envs, env)
+		}
+		// 兔子跳跃：着地且本 tick 在移动时按概率起跳，空中按弹道推进高度。
+		// 与熊猫共用垂直跳跃字段与物理（见 mob_ai.go 的 tickRabbitHop）。
+		if m.Kind == mobRabbit && s.tickRabbitHop(m, moved) {
+			moved = true
 		}
 		if moved || fluidMoved {
 			m.StuckTicks = 0
@@ -3975,6 +3996,9 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, trail := range snowTrails {
 		s.placeSnowTrail(trail)
+	}
+	for _, lay := range turtleEggLays {
+		s.applyTurtleEggLay(lay)
 	}
 	// 蠹虫唤醒同伴：按 mobGriefing 移除 infested 方块并生成蠹虫，或还原宿主方块。
 	for _, wake := range silverfishWakes {
