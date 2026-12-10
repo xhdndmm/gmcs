@@ -74,9 +74,7 @@ func TestEatChorusFruitWhileFullConsumesAndCooldowns(t *testing.T) {
 	player.inventory.Set(0, fruit)
 	player.food = maxPlayerFood
 	player.saturation = 5
-	player.eating = true
-	player.eatingSlot = 0
-	player.eatingItemID = fruit.ItemID
+	player.beginEating(0, fruit.ItemID)
 
 	player.completeEating()
 
@@ -102,12 +100,12 @@ func TestChorusFruitCooldownBlocksUse(t *testing.T) {
 	player.inventory.Set(player.selectedHotbarSlot(), fruit)
 	player.chorusFruitCooldown.Store(5)
 	instance.handleUseItem(player, 0)
-	if player.eating {
+	if player.isEating() {
 		t.Fatal("冷却期间仍开始了食用")
 	}
 	player.chorusFruitCooldown.Store(0)
 	instance.handleUseItem(player, 0)
-	if !player.eating {
+	if !player.isEating() {
 		t.Fatal("冷却结束后未开始食用")
 	}
 	player.cancelEating()

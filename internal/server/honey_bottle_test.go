@@ -33,10 +33,7 @@ func TestHoneyBottleClearsPoisonAndReturnsBottle(t *testing.T) {
 	player.stateMu.Unlock()
 	player.applyEffect(registry.MobEffectPoison, 200, 0, false)
 
-	player.eating = true
-	player.eatingSlot = 0
-	player.eatingItemID = mustItemID(t, "minecraft:honey_bottle")
-	player.eatDeadline = time.Now().Add(-time.Second)
+	player.beginEatingAt(0, mustItemID(t, "minecraft:honey_bottle"), time.Now().Add(-time.Second))
 	player.completeEating()
 
 	_, food, _ := player.healthStatus()

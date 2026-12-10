@@ -40,9 +40,7 @@ func drinkOminousBottle(t *testing.T, stack item.Stack) (*session, item.Stack) {
 	t.Helper()
 	player := &session{writer: &bytes.Buffer{}}
 	player.inventory.Set(0, stack)
-	player.eating = true
-	player.eatingSlot = 0
-	player.eatingItemID = stack.ItemID
+	player.beginEating(0, stack.ItemID)
 	player.completeEating()
 	return player, player.inventory.Get(0)
 }
@@ -79,9 +77,7 @@ func TestOminousBottleNotFoodDoesNotChangeHunger(t *testing.T) {
 	player := &session{writer: &bytes.Buffer{}, food: maxPlayerFood - 3, saturation: 1}
 	stack := ominousBottleStack(t, 1)
 	player.inventory.Set(0, stack)
-	player.eating = true
-	player.eatingSlot = 0
-	player.eatingItemID = stack.ItemID
+	player.beginEating(0, stack.ItemID)
 	player.completeEating()
 	if player.food != maxPlayerFood-3 || player.saturation != 1 {
 		t.Fatalf("饥饿/饱和度 = %d/%v, want %d/1", player.food, player.saturation, maxPlayerFood-3)

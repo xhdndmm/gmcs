@@ -136,7 +136,10 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 	}
 
 	// 已在使用同类物品：保持状态（弓蓄力不重置开始时刻）。
-	if player.eating && slot == player.eatingSlot && stack.ItemID == player.eatingItemID {
+	player.useMu.Lock()
+	sameEating := player.eating && slot == player.eatingSlot && stack.ItemID == player.eatingItemID
+	player.useMu.Unlock()
+	if sameEating {
 		return
 	}
 	if player.bowCharging && slot == player.bowSlot && stack.ItemID == player.bowItemID {
@@ -242,10 +245,29 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 			return // 饥饿值与生命均满时不开始进食（近似原版）
 		}
 	}
-	player.eating = true
-	player.eatingSlot = slot
-	player.eatingItemID = stack.ItemID
-	player.eatDeadline = time.Now().Add(eatDuration)
+	player.beginEating(slot, stack.ItemID)
+}
+
+// beginEating 开始一次进食；deadline 为完成时刻。字段受 useMu 保护。
+func (s *session) beginEating(slot int, itemID int32) {
+	s.beginEatingAt(slot, itemID, time.Now().Add(eatDuration))
+}
+
+// beginEatingAt 以指定完成时刻开始进食（测试可绕过 1.6 秒等待）。
+func (s *session) beginEatingAt(slot int, itemID int32, deadline time.Time) {
+	s.useMu.Lock()
+	s.eating = true
+	s.eatingSlot = slot
+	s.eatingItemID = itemID
+	s.eatDeadline = deadline
+	s.useMu.Unlock()
+}
+
+// isEating 返回是否正在进行进食（并发安全）。
+func (s *session) isEating() bool {
+	s.useMu.Lock()
+	defer s.useMu.Unlock()
+	return s.eating
 }
 
 // replaceGlassBottleWith 把手中的玻璃瓶换成 itemName（龙之吐息/蜂蜜瓶）：
@@ -289,10 +311,10 @@ func (s *session) replaceConsumedWith(slot int, name string) {
 
 // updateEating 由读循环在每个数据包后调用：到时完成进食。
 func (s *session) updateEating() {
-	if !s.eating {
-		return
-	}
-	if time.Now().Before(s.eatDeadline) {
+	s.useMu.Lock()
+	due := s.eating && !time.Now().Before(s.eatDeadline)
+	s.useMu.Unlock()
+	if !due {
 		return
 	}
 	s.completeEating()
@@ -300,13 +322,20 @@ func (s *session) updateEating() {
 
 // completeEating 结算进食：消耗物品并应用饥饿/生命恢复，同步物品槽与状态。
 func (s *session) completeEating() {
-	s.eating = false
+	s.useMu.Lock()
+	if !s.eating {
+		s.useMu.Unlock()
+		return
+	}
 	slot := s.eatingSlot
+	itemID := s.eatingItemID
+	s.eating = false
+	s.useMu.Unlock()
 	stack := s.inventory.Get(slot)
-	if stack.IsEmpty() || stack.ItemID != s.eatingItemID {
+	if stack.IsEmpty() || stack.ItemID != itemID {
 		return // 物品已被移动/替换
 	}
-	name, _ := registry.ItemName(s.eatingItemID)
+	name, _ := registry.ItemName(itemID)
 	switch name {
 	case "minecraft:potion":
 		potionID := stack.PotionID
@@ -393,13 +422,17 @@ func (s *session) completeEating() {
 
 // cancelEating 取消进行中的进食（释放动作/切换物品/死亡等）。
 func (s *session) cancelEating() {
+	s.useMu.Lock()
 	s.eating = false
+	s.useMu.Unlock()
 }
 
 // cancelUseItem 取消全部使用状态（进食/弓蓄力/盾牌格挡）。
 // 由读循环调用。
 func (s *session) cancelUseItem() {
+	s.useMu.Lock()
 	s.eating = false
+	s.useMu.Unlock()
 	s.bowCharging = false
 	s.crossbowCharging = false
 	s.tridentCharging = false

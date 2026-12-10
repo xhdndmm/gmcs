@@ -144,8 +144,11 @@ type session struct {
 	// 装备快照刷新时更新，Tick 线程只读，避免每 tick 读取物品栏。
 	airCapacity atomic.Int32
 
-	// 进食状态（1.6 秒过程，仅由读循环访问）：eating 为进行中标志，
-	// eatDeadline 是完成时刻，eatingSlot/eatingItemID 用于校验物品未变。
+	// 进食状态（1.6 秒过程）：eating 为进行中标志，eatDeadline 是完成时刻，
+	// eatingSlot/eatingItemID 用于校验物品未变。字段受 useMu 保护：测试会
+	// 直接在会话 goroutine 之外调用 handleUseItem/completeEating，而读循环
+	// 同时可能执行 updateEating。
+	useMu        sync.Mutex
 	eating       bool
 	eatingSlot   int
 	eatingItemID int32
