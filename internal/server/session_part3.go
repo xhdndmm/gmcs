@@ -127,6 +127,8 @@ func (s *session) runPlay() {
 		packets = append(packets, s.server.playerSpawnPacket(other))
 		packets = append(packets, s.server.playerSkinPacket(other))
 		packets = append(packets, s.server.playerEquipmentPacket(other))
+		packets = append(packets, protocol.EncodeEntityMetadataHumanoidArm(other.entityID,
+			protocol.EntityMetadataPlayerMainHandIndex, other.mainHandArm()))
 	}
 	packets = append(packets, protocol.EncodeSystemChat("Welcome to "+s.server.config.VersionName+"!"))
 	// 记分板显示槽/分数在进入世界时同步。
@@ -152,12 +154,9 @@ func (s *session) runPlay() {
 	packets = append(packets, protocol.EncodeSetHeldSlot(int32(s.selectedHotbarSlot())))
 	health, food, saturation := s.healthStatus()
 	packets = append(packets, protocol.EncodeUpdateHealth(health, food, saturation))
-	// 玩家实体基础元数据：主手（当前只有右手）、吸收生命值与分数。
-	packets = append(packets,
-		protocol.EncodeEntityMetadataHumanoidArm(s.entityID, protocol.EntityMetadataPlayerMainHandIndex, 1),
-		protocol.EncodeEntityMetadataFloat(s.entityID, protocol.EntityMetadataPlayerAbsorptionIndex, s.absorptionStatus()),
-		protocol.EncodeEntityMetadataVarInt(s.entityID, protocol.EntityMetadataPlayerScoreIndex, 0),
-	)
+	// 玩家实体基础元数据：主手（来自 Client Information 的 main_hand）、
+	// 吸收生命值与分数。
+	packets = append(packets, s.playerBaseMetadataPackets()...)
 	packets = append(packets, s.effectPackets()...)
 	// 世界时间（下界/末地为固定时间，不发送时间更新包）与经验条。
 	if dim == world.DimensionOverworld {
@@ -180,6 +179,9 @@ func (s *session) runPlay() {
 	// 通知其他玩家：新玩家加入（档案属性 + 实体）。
 	s.server.broadcastPacketExcluding(protocol.EncodePlayerInfoAddPlayer(s.uuid, s.name, s.profileProperties), s)
 	s.server.sendPlayerEntityAdd(s, dim, x, z)
+	// 其他玩家的 Add Entity 配对数据不含主手；进入世界后补发一次，
+	// 否则左撇子玩家在观察者客户端上仍显示为右手。
+	s.broadcastMainHand(s.mainHandArm())
 	s.server.broadcastPacketExcluding(protocol.EncodeSystemChat(s.name+" joined the game"), s)
 	s.server.auditLog("join", "player", s.name, "uuid", uuidString(s.uuid), "dimension", dim.Name())
 	slog.Info("player joined the world", "name", s.name, "entityId", s.entityID)
@@ -885,12 +887,18 @@ func (s *session) clearCursor() {
 }
 
 // setClientInfo 更新客户端信息并返回旧值（线程安全：
-// 皮肤掩码会被其他会话的生成路径读取）。
+// 皮肤掩码与主手会被其他会话的生成/广播路径读取）。
+// 主手变化时广播 HumanoidArm 元数据；配置阶段尚未进入世界，
+// broadcastMainHand 会跳过（初始值由进入世界的数据包下发），
+// 只有已进入世界的变更才产生广播，且相同值不重复发送。
 func (s *session) setClientInfo(info protocol.ClientInformation) protocol.ClientInformation {
 	s.stateMu.Lock()
 	old := s.clientInfo
 	s.clientInfo = info
 	s.stateMu.Unlock()
+	if oldArm, newArm := playerMainHandArm(old), playerMainHandArm(info); oldArm != newArm {
+		s.broadcastMainHand(newArm)
+	}
 	return old
 }
 

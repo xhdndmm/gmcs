@@ -450,6 +450,9 @@ func newSession(server *Server, conn net.Conn, protocolVersion int32) *session {
 		// 破坏进度缓存与原版一致初始为 -1（下一次发送不跳过 0）。
 		miningLastProgress: -1,
 		miningAckSequence:  -1,
+		// Client Information 到达前使用原版玩家实体的默认主手（右手）；
+		// 配置阶段的 Client Information 会在进入世界前覆盖它。
+		clientInfo: protocol.ClientInformation{MainHand: humanoidArmRight},
 	}
 	sess.airCapacity.Store(maxPlayerAir)
 	sess.buffered = bufio.NewWriterSize(conn, sessionWriteBufferSize)
