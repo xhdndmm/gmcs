@@ -1007,6 +1007,15 @@ type mob struct {
 	// 剩余 tick；当前实现 playful 熊猫的翻滚视觉。
 	PandaFlags     uint8
 	PandaRollTicks int
+	// ArmadilloState 是犰狳 DATA_STATE（1.21.11 Armadillo.State 枚举序号：
+	// idle=0、rolling=1、scared=2、unrolling=3）。ArmadilloStateTicks 是
+	// 当前状态已持续的 tick；ArmadilloDangerTicks 是 danger_detected_recently
+	// 记忆的剩余 TTL（0–80，威胁存在时每 tick 重置为 80）；
+	// ArmadilloPeekTicks 是 scared 状态下下一次 peek 的倒计时。
+	ArmadilloState       armadilloState
+	ArmadilloStateTicks  int
+	ArmadilloDangerTicks int
+	ArmadilloPeekTicks   int
 	// AxolotlVariant 是美西螈变体（0 lucy、1 wild、2 gold、3 cyan、4 blue）。
 	// 原版在 Axolotl.finalizeSpawn 的生成组数据里从 5 种变体随机选取；
 	// 当前生成路径还没随机（自然生成固定为 0 lucy），只由美西螈桶
@@ -1075,6 +1084,57 @@ type mob struct {
 	TradeXP        int32
 	TradeLevel     int32
 	TradeRestockAt int64
+}
+
+// armadilloState 是 1.21.11 Armadillo.State 的枚举序号，同时作为
+// DATA_STATE 元数据的 VarInt 负载。
+type armadilloState uint8
+
+const (
+	armadilloIdle armadilloState = iota
+	armadilloRolling
+	armadilloScared
+	armadilloUnrolling
+)
+
+const (
+	// armadilloDangerMemoryTicks 是 ArmadilloScareDetectedSensor 写入
+	// danger_detected_recently 记忆的 TTL（反编译 cse.k / crt：80 tick）。
+	armadilloDangerMemoryTicks = 80
+	// armadilloRollingTicks 是 rolling 状态持续时间（cto$a.b = 10）。
+	armadilloRollingTicks = 10
+	// armadilloScaredUnrollTicks 是 scared 开始转为 unrolling 的剩余威胁
+	// TTL 阈值（cto.a.d.b() = 30）。
+	armadilloScaredUnrollTicks = 30
+	// armadilloUnrollingTicks 是 unrolling 状态持续时间（cto$a.d = 30）。
+	armadilloUnrollingTicks = 30
+	// armadilloPeekRefreshTicks 是威胁记忆刚刷新（TTL > 75）时允许 peeking
+	// 的阈值（ctp.a 的 75L）。
+	armadilloPeekRefreshTicks = 75
+	// armadilloPeekBaseTicks 是 scared 状态 peek 的基础间隔（scared.b()=50
+	// 加上原版 nextInt(100,400) 的 100 最小偏移）。
+	armadilloPeekBaseTicks = 150
+	// armadilloPeekRandomTicks 是 nextInt(100,400) 的 300 个取值。
+	armadilloPeekRandomTicks = 300
+	// armadilloThreatRange/Height 是 ArmadilloScareDetectedSensor 的
+	// AABB 扩张（7 × 2 × 7，反编译 cto.i）。
+	armadilloThreatRange  = 7.0
+	armadilloThreatHeight = 2.0
+)
+
+// armadilloReducedDamage 按 1.21.11 Armadillo.hurt 结算蜷缩减伤：状态不为
+// idle 时伤害变为 (amount - 1) / 2（整数截断），结果小于 0 时按 0 处理。
+// 调用方负责在结果为 0 时跳过受击结算（原版 LivingEntity.hurt 对 <=0 的
+// 伤害直接返回 false）。
+func armadilloReducedDamage(m *mob, damage float32) float32 {
+	if m == nil || m.Kind != mobArmadillo || m.ArmadilloState == armadilloIdle {
+		return damage
+	}
+	damage = (damage - 1) / 2
+	if damage < 0 {
+		return 0
+	}
+	return damage
 }
 
 // profileProperty 是 Mannequin ResolvableProfile 的一个皮肤属性。
@@ -2167,6 +2227,9 @@ func (s *Server) tickMobs(players []*session) {
 				})
 			}
 		}
+		if m.Kind == mobArmadillo {
+			ageUps = append(ageUps, s.tickArmadillo(m, targets)...)
+		}
 		if m.Kind == mobTraderLlama {
 			s.tickTraderLlamaFollow(s.worldFor(m.Dim), m, &moves)
 		}
@@ -3021,6 +3084,14 @@ func (s *Server) tickMobs(players []*session) {
 			case m.Kind == mobSniffer && s.tickSniffer(mobWorld, m, &snifferDigs):
 				// 嗅探/挖掘动画期间原地不动（原版 Sniffer 在这些状态停止移动）；
 				// 返回 false 时交给下面的受击逃跑/游荡分支。
+			case m.Kind == mobArmadillo && m.ArmadilloState != armadilloIdle:
+				// 蜷缩/窥视/展开动画期间停止游荡与逃跑（原版状态机由
+				// Armadillo AI 接管移动）；PanicTicks 仍递减，避免解除蜷缩后
+				// 一直保留逃跑计时。
+				if m.PanicTicks > 0 {
+					m.PanicTicks--
+				}
+				m.WanderTicks = 0
 			case stats.passive && m.PanicTicks > 0:
 				// 受击逃跑（原版 PanicGoal）：受伤后 100 tick 内远离攻击者。
 				m.PanicTicks--

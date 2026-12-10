@@ -54,6 +54,9 @@ const (
 	EntityEventDeath = 3
 	// EntityEventLove 是动物求偶的爱心粒子事件。
 	EntityEventLove = 18
+	// EntityEventArmadilloPeek 是犰狳在 scared 状态下的窥视动画事件
+	// （1.21.11 Armadillo.handleEntityEvent 的 byte 64）。
+	EntityEventArmadilloPeek = 64
 )
 
 // Interact 动作（Interact 包的第二个 varint）。
@@ -614,6 +617,22 @@ const EntityMetadataCreeperPoweredIndex = 17
 // （1.21.11 Allay.cB，BOOLEAN serializer 类型 8；Entity 0–7、LivingEntity 8–14、
 // Mob 15 之后为 16）。
 const EntityMetadataAllayDancingIndex = 16
+
+// EntityMetadataArmadilloStateIndex 是 1.21.11 Armadillo.DATA_STATE 的
+// 元数据索引：Entity 0–7、LivingEntity 8–14、Mob 15、AgeableMob 16，
+// Armadillo 的第一个字段为 17（server-1.21.11.jar 的 cto.defineSynchedData
+// 与父类访问器计数核对）。
+const EntityMetadataArmadilloStateIndex = 17
+
+// EntityMetadataArmadilloStateType 是 EntityDataSerializers.ARMADILLO_STATE
+// 的协议 ID；server-1.21.11.jar 的 aly.<clinit> 注册顺序为 32（0-based）。
+const EntityMetadataArmadilloStateType = 32
+
+// EncodeEntityMetadataArmadilloState 编码 Armadillo DATA_STATE 枚举元数据；
+// 负载为枚举序号（0 idle、1 rolling、2 scared、3 unrolling），VarInt 编码。
+func EncodeEntityMetadataArmadilloState(id int32, state int32) []byte {
+	return encodeEntityMetadataVarIntType(id, EntityMetadataArmadilloStateIndex, EntityMetadataArmadilloStateType, state)
+}
 
 // EncodeEntityMetadataBool 编码 Set Entity Data 包，设置单个布尔元数据字段
 // （元数据类型 8 = boolean，负载 1 字节）。

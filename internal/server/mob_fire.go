@@ -181,6 +181,14 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 			damageTypeID == s.campfireDamageTypeID) {
 		return false
 	}
+	// 蜷缩中的犰狳按原版 Armadillo.hurt 把伤害变为 (amount-1)/2；
+	// 减到 0 时 LivingEntity.hurt 直接返回 false，不进入受击结算。
+	if m.Kind == mobArmadillo && m.ArmadilloState != armadilloIdle {
+		damage = armadilloReducedDamage(m, damage)
+		if damage <= 0 {
+			return false
+		}
+	}
 	m.HurtCooldown = mobHurtCooldownTicks
 	// 狼铠：原版 Wolf.actuallyHurt 完全吸收伤害（生命值不变），改为消耗铠甲耐久。
 	armorAbsorbed := s.absorbWolfArmorDamage(m, damage, damageTypeID, &env.packets)
@@ -189,6 +197,23 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 	}
 	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
+	// 犰狳受击后的状态迁移（原版 Armadillo.actuallyHurt）：生物攻击者刷新
+	// 危险记忆并让 idle 进入 rolling；panic_environmental_causes 则强制展开。
+	// damageMob 不携带实体来源时，mob_attack/player_attack 伤害类型仍表示
+	// 攻击者为活体生物。
+	if m.Kind == mobArmadillo && m.Health > 0 {
+		livingAttack := (source != nil && source != m) ||
+			damageTypeID == s.mobAttackDamageTypeID || damageTypeID == s.playerAttackDamageTypeID
+		if livingAttack {
+			if packet := s.armadilloAlarmLocked(m); packet != nil {
+				env.packets = append(env.packets, packet)
+			}
+		} else if registry.DamageTypeInTag("minecraft:panic_environmental_causes", damageTypeID) {
+			if packet := s.armadilloCalmLocked(m); packet != nil {
+				env.packets = append(env.packets, packet)
+			}
+		}
+	}
 	if damage > 0 && (m.Kind == mobSquid || m.Kind == mobGlowSquid) {
 		// 鱿鱼受击喷墨：原版由客户端生成 InkParticle；服务器发送粒子事件，
 		// 让附近客户端看到墨云（不施加失明，Java 版没有该效果）。

@@ -1172,7 +1172,8 @@ func striderSaddleMetadata(id int32, saddled bool) []byte {
 	return protocol.EncodeEntityMetadataBool(id, 18, saddled)
 }
 
-// mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志、幼年标记与猪鞍）。
+// mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志、幼年标记、
+// 种类特有状态与猪鞍）。
 func mobMetadataPackets(m *mob) [][]byte {
 	var packets [][]byte
 	if m.LeashHolderID != 0 {
@@ -1233,6 +1234,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Kind == mobAllay && m.AllayDancing {
 		packets = append(packets, allayDancingMetadata(m.ID, true))
 	}
+	if m.Kind == mobArmadillo {
+		packets = append(packets, armadilloStateMetadata(m.ID, m.ArmadilloState))
+	}
 	if m.Kind == mobPanda {
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaMainGeneIndex, m.PandaVariant))
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaFlagsIndex, m.PandaFlags))
@@ -1259,6 +1263,163 @@ func mobMetadataPackets(m *mob) [][]byte {
 			}
 		}
 		packets = append(packets, protocol.EncodeEntityMetadataOptionalText(m.ID, 19, description))
+	}
+	return packets
+}
+
+// armadilloStateMetadata 返回犰狳 DATA_STATE 的 Set Entity Data 包。
+func armadilloStateMetadata(id int32, state armadilloState) []byte {
+	return protocol.EncodeEntityMetadataArmadilloState(id, int32(state))
+}
+
+// armadilloSetStateLocked 切换犰狳状态并重置状态计时；返回需要广播的
+// DATA_STATE 元数据包（状态未变化时为 nil）。调用方必须持有 entityMu。
+func (s *Server) armadilloSetStateLocked(m *mob, state armadilloState) []byte {
+	if m == nil || m.Kind != mobArmadillo || m.ArmadilloState == state {
+		return nil
+	}
+	m.ArmadilloState = state
+	m.ArmadilloStateTicks = 0
+	switch state {
+	case armadilloScared:
+		// 原版 scared 状态在威胁持续时每 150–449 tick 窥视一次
+		// （scared.b()=50 + nextInt(100,400)）。
+		m.ArmadilloPeekTicks = armadilloPeekBaseTicks + s.nextInt(armadilloPeekRandomTicks)
+	case armadilloIdle:
+		m.ArmadilloDangerTicks = 0
+		m.ArmadilloPeekTicks = 0
+	}
+	return armadilloStateMetadata(m.ID, state)
+}
+
+// armadilloAlarmLocked 刷新犰狳的 danger_detected_recently 记忆；处于 idle
+// 时进入 rolling（原版 Armadillo.gT）。返回需要广播的 DATA_STATE 包。
+// 调用方必须持有 entityMu。
+func (s *Server) armadilloAlarmLocked(m *mob) []byte {
+	if m == nil || m.Kind != mobArmadillo {
+		return nil
+	}
+	m.ArmadilloDangerTicks = armadilloDangerMemoryTicks
+	if m.ArmadilloState != armadilloIdle {
+		return nil
+	}
+	return s.armadilloSetStateLocked(m, armadilloRolling)
+}
+
+// armadilloCalmLocked 立即解除蜷缩（原版 Armadillo.gU）：panicked 环境伤害
+// 会强制展开，以便逃跑。返回需要广播的 DATA_STATE 包。
+// 调用方必须持有 entityMu。
+func (s *Server) armadilloCalmLocked(m *mob) []byte {
+	if m == nil || m.Kind != mobArmadillo || m.ArmadilloState == armadilloIdle {
+		return nil
+	}
+	m.ArmadilloDangerTicks = 0
+	return s.armadilloSetStateLocked(m, armadilloIdle)
+}
+
+// armadilloWithinThreatRange 复刻 ArmadilloScareDetectedSensor 的 7×2×7
+// 碰撞盒扩张（cto.i 的 dj().c(7.0, 2.0, 7.0)）。
+func armadilloWithinThreatRange(m *mob, x, y, z float64) bool {
+	return math.Abs(x-m.X) <= armadilloThreatRange &&
+		math.Abs(y-m.Y) <= armadilloThreatHeight &&
+		math.Abs(z-m.Z) <= armadilloThreatRange
+}
+
+// armadilloThreatenedLocked 判断犰狳附近是否有威胁：疾跑/乘坐载具的玩家、
+// #minecraft:undead 生物，或最近攻击它且仍在 7×2×7 范围内的生物
+// （1.21.11 Armadillo.i(chl) 与 ArmadilloScareDetectedSensor）。
+// 调用方必须持有 entityMu。
+func (s *Server) armadilloThreatenedLocked(m *mob, targets []mobTargetPlayer) bool {
+	for i := range targets {
+		t := &targets[i]
+		if t.player == nil || t.player.gameModeID() == uint8(config.GameModeSpectator) {
+			continue
+		}
+		if !armadilloWithinThreatRange(m, t.x, t.y, t.z) {
+			continue
+		}
+		if t.player.sprintingStatus() || t.player.mountedVehicle.Load() != 0 {
+			return true
+		}
+	}
+	if m.HurtByMobTicks > 0 && m.HurtByMobID != 0 {
+		if attacker := s.mobs[m.HurtByMobID]; attacker != nil && !attacker.Dead &&
+			attacker.Dim == m.Dim && armadilloWithinThreatRange(m, attacker.X, attacker.Y, attacker.Z) {
+			return true
+		}
+	}
+	for _, other := range s.mobs {
+		if other == nil || other == m || other.Dead || other.Dim != m.Dim {
+			continue
+		}
+		if !registry.EntityTypeInTag("minecraft:undead", other.TypeID) {
+			continue
+		}
+		if armadilloWithinThreatRange(m, other.X, other.Y, other.Z) {
+			return true
+		}
+	}
+	return false
+}
+
+// tickArmadillo 推进 1.21.11 Armadillo 的状态机：危险记忆 TTL 为 80 tick；
+// rolling 持续 10 tick 后进入 scared；scared 在记忆剩余 <30 tick 时开始
+// unrolling（unroll_start）；unrolling 在威胁重新出现（TTL >30）时回到
+// scared，否则按 30 tick 动画结束回到 idle。scared 期间每 150–449 tick
+// 发送一次 peek 实体事件（事件 64）。只在状态改变时返回 DATA_STATE 包，
+// 避免每 tick 重复广播。调用方必须持有 entityMu。
+func (s *Server) tickArmadillo(m *mob, targets []mobTargetPlayer) []pendingPacket {
+	if m == nil || m.Kind != mobArmadillo {
+		return nil
+	}
+	if m.ArmadilloState != armadilloIdle && m.ArmadilloStateTicks < 1<<30 {
+		m.ArmadilloStateTicks++
+	}
+	if m.ArmadilloDangerTicks > 0 {
+		m.ArmadilloDangerTicks--
+	}
+	if s.armadilloThreatenedLocked(m, targets) {
+		m.ArmadilloDangerTicks = armadilloDangerMemoryTicks
+	}
+	var packets []pendingPacket
+	appendState := func(state armadilloState) {
+		if packet := s.armadilloSetStateLocked(m, state); packet != nil {
+			packets = append(packets, pendingPacket{dim: m.Dim, packet: packet, x: m.X, z: m.Z})
+		}
+	}
+	switch m.ArmadilloState {
+	case armadilloIdle:
+		if m.ArmadilloDangerTicks > 0 {
+			appendState(armadilloRolling)
+		}
+	case armadilloRolling:
+		if m.ArmadilloStateTicks > armadilloRollingTicks {
+			appendState(armadilloScared)
+		}
+	case armadilloScared:
+		if m.ArmadilloDangerTicks < armadilloScaredUnrollTicks {
+			appendState(armadilloUnrolling)
+			break
+		}
+		if m.ArmadilloDangerTicks > armadilloPeekRefreshTicks {
+			if m.ArmadilloPeekTicks > 0 {
+				m.ArmadilloPeekTicks--
+			}
+			if m.ArmadilloPeekTicks == 0 {
+				packets = append(packets, pendingPacket{
+					dim:    m.Dim,
+					packet: protocol.EncodeEntityEvent(m.ID, protocol.EntityEventArmadilloPeek),
+					x:      m.X, z: m.Z,
+				})
+				m.ArmadilloPeekTicks = armadilloPeekBaseTicks + s.nextInt(armadilloPeekRandomTicks)
+			}
+		}
+	case armadilloUnrolling:
+		if m.ArmadilloDangerTicks > armadilloScaredUnrollTicks {
+			appendState(armadilloScared)
+		} else if m.ArmadilloStateTicks >= armadilloUnrollingTicks {
+			appendState(armadilloIdle)
+		}
 	}
 	return packets
 }
@@ -1612,7 +1773,6 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	player.lastAttackEntityID.Store(m.ID)
 	player.lastAttackAt.Store(s.worldAge.Load())
-	m.HurtCooldown = mobHurtCooldownTicks
 	held := player.inventory.Get(player.selectedHotbarSlot())
 	damage := playerMeleeDamage(player)
 	// 重锤下落攻击：按落距追加额外伤害；暴击随后把基础伤害与下落加成一起
@@ -1627,6 +1787,16 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	// 锋利/亡灵杀手/节肢杀手（数值展开自 1.21.11 附魔数据）。
 	damage += s.meleeEnchantDamage(held, m)
+	// 蜷缩中的犰狳按原版 Armadillo.hurt 把伤害变为 (amount-1)/2；
+	// 减到 0 时不再进入受击结算（LivingEntity.hurt 对 <=0 返回 false）。
+	if m.Kind == mobArmadillo && m.ArmadilloState != armadilloIdle {
+		damage = armadilloReducedDamage(m, damage)
+		if damage <= 0 {
+			s.entityMu.Unlock()
+			return
+		}
+	}
+	m.HurtCooldown = mobHurtCooldownTicks
 	var packets [][]byte
 	// 狼铠：原版 Wolf.actuallyHurt 完全吸收伤害（生命值不变），改为消耗铠甲耐久。
 	armorAbsorbed := s.absorbWolfArmorDamage(m, damage, s.playerAttackDamageTypeID, &packets)
@@ -1662,6 +1832,13 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 			s.mobHurtSound(kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0))
 	}
 	died := m.Health <= 0
+	// 犰狳被生物/玩家近战击中时刷新危险记忆并进入 rolling（原版
+	// Armadillo.actuallyHurt 的 gT 调用）；死亡时不再广播状态变化。
+	if !died {
+		if packet := s.armadilloAlarmLocked(m); packet != nil {
+			packets = append(packets, packet)
+		}
+	}
 	// 猪灵受击后激怒（原版猪灵未被激怒时保持中立）。
 	if mobNeutralUntilProvoked(kind) || kind == mobSpider {
 		m.Angry = true
