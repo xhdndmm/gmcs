@@ -212,40 +212,31 @@ func readFunctionTagDirectory(namespaceDir, namespace string, tags map[string][]
 // 循环的子标签会被缓存，避免循环内的部分结果污染其他根的展开。
 func flattenFunctionTags(functions, rawTags map[string][]string) map[string][]string {
 	flattened := make(map[string][]string, len(rawTags))
-	var resolve func(id string, stack map[string]struct{}) ([]string, bool)
-	resolve = func(id string, stack map[string]struct{}) ([]string, bool) {
-		if lines, ok := flattened[id]; ok {
-			return lines, true
-		}
+	// 每个根标签独立展开，用当前递归栈跳过回边（循环引用），但继续处理
+	// 同一标签中的其它引用；这样循环标签仍会包含环外的函数引用。
+	var expand func(id string, stack map[string]struct{}) []string
+	expand = func(id string, stack map[string]struct{}) []string {
 		if _, ok := stack[id]; ok {
-			return nil, false
+			return nil
 		}
 		stack[id] = struct{}{}
 		defer delete(stack, id)
 		lines := make([]string, 0, 4)
-		clean := true
 		for _, value := range rawTags[id] {
 			value = strings.TrimSpace(value)
 			if value == "" {
 				continue
 			}
 			if strings.HasPrefix(value, "#") {
-				nestedLines, nestedClean := resolve(normalizeFunctionID(strings.TrimPrefix(value, "#")), stack)
-				lines = append(lines, nestedLines...)
-				if !nestedClean {
-					clean = false
-				}
+				lines = append(lines, expand(normalizeFunctionID(strings.TrimPrefix(value, "#")), stack)...)
 				continue
 			}
 			lines = append(lines, functions[normalizeFunctionID(value)]...)
 		}
-		if clean {
-			flattened[id] = lines
-		}
-		return lines, clean
+		return lines
 	}
 	for id := range rawTags {
-		resolve(id, make(map[string]struct{}))
+		flattened[id] = expand(id, make(map[string]struct{}))
 	}
 	return flattened
 }
