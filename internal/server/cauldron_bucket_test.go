@@ -165,3 +165,65 @@ func TestLavaCauldronBurnsPlayerAndMob(t *testing.T) {
 		t.Fatal("生物进入岩浆锅后未着火")
 	}
 }
+
+// TestCauldronComparatorOutput 验证比较器读取炼药锅：空锅 0、水/细雪按水位
+// 1–3、岩浆锅固定 3。
+func TestCauldronComparatorOutput(t *testing.T) {
+	instance, _ := cakeTestServer(t)
+	w := instance.testWorld()
+	x, y, z := 5, 100, 5
+	placeState(t, instance, x-1, y, z, comparatorName,
+		map[string]string{"facing": "east", "mode": "compare", "powered": "false"})
+	pos := [3]int{x - 1, y, z}
+	empty, ok := registry.BlockStateIDs["minecraft:cauldron"]
+	if !ok {
+		t.Fatal("缺少空炼药锅状态")
+	}
+	cases := []struct {
+		name  string
+		state uint16
+		want  int
+	}{
+		{name: "empty", state: empty, want: 0},
+		{name: "water1", state: mustWaterCauldron(t, 1), want: 1},
+		{name: "water3", state: mustWaterCauldron(t, 3), want: 3},
+		{name: "lava", state: mustBlockState(t, "minecraft:lava_cauldron"), want: 3},
+		{name: "powder1", state: mustSnowCauldron(t, 1), want: 1},
+		{name: "powder3", state: mustSnowCauldron(t, 3), want: 3},
+	}
+	for _, tc := range cases {
+		if !w.SetBlock(x, y, z, tc.state) {
+			t.Fatalf("放置 %s 失败", tc.name)
+		}
+		if got := comparatorSignalAt(t, instance, pos); got != tc.want {
+			t.Fatalf("%s 比较器输出 = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+func mustBlockState(t *testing.T, name string) uint16 {
+	t.Helper()
+	state, ok := registry.BlockStateIDs[name]
+	if !ok {
+		t.Fatalf("缺少方块状态 %s", name)
+	}
+	return state
+}
+
+func mustWaterCauldron(t *testing.T, level int) uint16 {
+	t.Helper()
+	state, ok := cauldronWaterState(level)
+	if !ok {
+		t.Fatalf("缺少水炼药锅 level=%d", level)
+	}
+	return state
+}
+
+func mustSnowCauldron(t *testing.T, level int) uint16 {
+	t.Helper()
+	state, ok := snowCauldronState(level)
+	if !ok {
+		t.Fatalf("缺少细雪炼药锅 level=%d", level)
+	}
+	return state
+}
