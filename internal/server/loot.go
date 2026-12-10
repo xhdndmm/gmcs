@@ -7,8 +7,12 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"gmcs/internal/item"
@@ -662,4 +666,81 @@ func (s *Server) loadLootTableJSON(id string, data []byte) error {
 	}
 	s.lootTables[normalized] = table
 	return nil
+}
+
+// loadLootTableDatapack 扫描 root/datapacks/<pack>/data/<namespace>/loot_table/
+// 下的全部 .json 战利品表，并以 <namespace>:<相对路径去掉 .json> 注册。
+// 仅支持未压缩的数据包目录；缺失 datapacks 目录视为空注册表。
+// 某个文件解析失败时返回错误且该表不会注册，已有注册表保持不变。
+func (s *Server) loadLootTableDatapack(root string) error {
+	datapacksDir := filepath.Join(root, "datapacks")
+	packs, err := os.ReadDir(datapacksDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	for _, pack := range packs {
+		// 仅支持未压缩数据包目录；.zip/.jar 形式的数据包被忽略。
+		if !pack.IsDir() {
+			continue
+		}
+		if err := s.readLootTablePack(filepath.Join(datapacksDir, pack.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readLootTablePack 读取单个数据包的 data/<namespace> 目录。
+func (s *Server) readLootTablePack(packDir string) error {
+	dataDir := filepath.Join(packDir, "data")
+	namespaces, err := os.ReadDir(dataDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	for _, namespace := range namespaces {
+		if !namespace.IsDir() {
+			continue
+		}
+		if err := s.readLootTableNamespace(filepath.Join(dataDir, namespace.Name()), namespace.Name()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readLootTableNamespace 递归读取 <namespace>/loot_table 下的 .json 文件。
+// 同一 ID 出现在多个数据包时，后扫描的数据包覆盖先扫描的；os.ReadDir 按
+// 名称排序，因此字典序靠后的数据包优先。
+func (s *Server) readLootTableNamespace(namespaceDir, namespace string) error {
+	lootDir := filepath.Join(namespaceDir, "loot_table")
+	return filepath.WalkDir(lootDir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			if path == lootDir && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(lootDir, path)
+		if err != nil {
+			return err
+		}
+		id := namespace + ":" + strings.TrimSuffix(filepath.ToSlash(rel), ".json")
+		if err := s.loadLootTableJSON(id, data); err != nil {
+			return fmt.Errorf("解析战利品表 %s：%w", path, err)
+		}
+		return nil
+	})
 }
