@@ -811,11 +811,17 @@ func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool
 	return s.airRise <= s.jumpRiseLimit()
 }
 
-// movementSpeedMultiplier 返回速度/缓慢效果与潜行速度对移动速度的乘数。
-// 原版属性修饰：速度每级 +20%，缓慢每级 -15%，合计后下限 1%。
-// 潜行且站在地面上时再乘潜行速度（0.3 + 0.15×迅捷潜行等级）；腾空时
-// （下落/击退/跳跃弧）客户端本就可能快于地面潜行速度，不参与该乘数，
-// 否则逐 tick 速度校验会把合法移动误判成作弊并回拉。
+// movementSpeedMultiplierFloor 是移动速度乘数的下限（1%）。
+// movement_speed 属性、速度效果与潜行速度叠乘后都不会低于它。
+const movementSpeedMultiplierFloor = 0.01
+
+// movementSpeedMultiplier 返回 movement_speed 属性、速度/缓慢效果与潜行
+// 速度对移动速度的乘数。属性按 最终值 / 0.1 换算（默认 0.1 -> 1 倍）；
+// 速度每级 +20%，缓慢每级 -15%。潜行且站在地面上时再乘潜行速度
+// （0.3 + 0.15×迅捷潜行等级）；腾空时（下落/击退/跳跃弧）客户端本就
+// 可能快于地面潜行速度，不参与该乘数，否则逐 tick 速度校验会把合法
+// 移动误判成作弊并回拉。属性值 <= 0 时直接取 1% 下限：原版允许 0 速度
+// （无法移动），这里不给出零/负乘数，避免零预算回拉或乘数符号翻转。
 func (s *session) movementSpeedMultiplier() float64 {
 	speed := float64(s.effectLevel(registry.MobEffectSpeed))
 	slowness := float64(s.effectLevel(registry.MobEffectSlowness))
@@ -823,8 +829,13 @@ func (s *session) movementSpeedMultiplier() float64 {
 	if s.sneaking && !s.airborne.Load() {
 		multiplier *= sneakSpeedMultiplier(s.swiftSneakLevel())
 	}
-	if multiplier < 0.01 {
-		return 0.01
+	attribute := s.attributeValue(attrMovementSpeed)
+	if attribute <= 0 {
+		return movementSpeedMultiplierFloor
+	}
+	multiplier *= attribute / movementSpeedAttributeBaseline
+	if multiplier < movementSpeedMultiplierFloor {
+		return movementSpeedMultiplierFloor
 	}
 	return multiplier
 }

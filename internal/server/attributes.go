@@ -151,13 +151,18 @@ func attributeOperationFromName(name string) (attributeOperation, bool) {
 	}
 }
 
+// movementSpeedAttributeBaseline 是 movement_speed 属性的原版基础值，
+// 同时是移动速度乘数的换算基准：属性最终值 / 基准值 = 属性乘数
+// （默认 0.1 / 0.1 = 1 倍，保持原有行为）。
+const movementSpeedAttributeBaseline = 0.1
+
 // attributeDefaultBase 返回属性的原版基础值。未知属性按 0 处理。
 func attributeDefaultBase(id attributeID) float64 {
 	switch id {
 	case attrMaxHealth:
 		return float64(maxPlayerHealth)
 	case attrMovementSpeed:
-		return 0.1
+		return movementSpeedAttributeBaseline
 	case attrAttackDamage:
 		return 1
 	default:
