@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-11（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 173 个功能已完成，见 §1.25–§1.39）
+> 最后整理：2026-12-11（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 181 个功能已完成，见 §1.25–§1.40）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -18,6 +18,41 @@
 见本文“待完成”与“已知限制”。
 
 ## 已完成
+
+### 1.40 夜间第四批 8 个功能块（2026-12-11）
+
+在 §1.39 的累计 173 项之后继续完成 8 个功能块，累计 **181** 个功能块。
+
+- `/advancement grant|revoke`：支持目标选择器、全量/单 criteria、未知目标与
+  条件错误；仍无客户端 Update Advancements 包、奖励发放或持久化。
+- 数据包方块战利品：扫描 `<world>/datapacks/*/data/*/loot_table/**`，存在
+  `minecraft:blocks/<block>` 表时用 `rollLootTable` 生成掉落，否则完全保留
+  硬编码掉落；只支持目录包，复杂条件/函数仍按保守 false/忽略。
+- 函数宏：`/function <id> {json}`，`$` 行中的 `$(name)` 替换；缺失参数整体
+  中止，非法 JSON/非对象参数报错；#tag 不接受宏参数。非宏函数忽略参数
+  （已记录保守选择）。
+- movement_speed 属性：移动校验预算按 `attribute/0.1` 缩放，0/负值落到
+  0.01 下限；速度/缓慢/潜行乘数仍叠加。未改跳跃/客户端位置接受逻辑。
+- 海龟产卵：成年海龟在沙上按 6000–12000 tick 周期产 1–4 枚海龟蛋；无
+  原版 home beach 记忆，每周期只尝试脚下格。兔子跳跃：地面移动时 1/10
+  概率起跳并走服务端弹道。蜜蜂授粉检查后发现已存在，未重复实现。
+- 水炼药锅：玩家/生物在水中锅（1–3 层）熄灭着火、清除细雪冻结且不受伤；
+  空锅/岩浆锅行为不变。
+- 容器 state_id：非零 StateID 与当前 windowState 不匹配时丢弃点击并重发
+  完整窗口内容+光标；StateID=0 作为初始/兼容状态始终接受（已记录限制：
+  未应用首个槽位更新的客户端不会被纠正）；仅在真正写槽位时推进 state。
+- 探测/动力铁轨：探测铁轨被矿车占用时保持 15 信号并刷新 20 tick 释放，
+  移除后断电；只有 `minecraft:powered_rail && powered` 提供加速，其它铁轨
+  （探测/激活/普通/未供电动力）制动。激活铁轨/TNT 分支未改。
+
+验证状态：
+- LF 模拟 gofmt（archive + 去 CRLF 后 `gofmt -l`）通过
+- `go build ./...`、`go vet ./...` 通过
+- 定向测试：AdvancementCommand、BlockLootTable、FunctionMacro、
+  MovementSpeedAttribute、Turtle/Rabbit、CauldronWater、ContainersStateID、
+  Detector/PoweredRail 全部通过
+- `test-groups.py --verify`：server 1752，misc=0
+- 远端 `mi` 全量 server/protocol：319.1s / 0.6s，通过
 
 ### 1.39 夜间第三批 5 个功能块（2026-12-11）
 
