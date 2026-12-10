@@ -523,6 +523,20 @@ func (s *Server) tryCampfireUse(player *session, w *world.World, use protocol.Us
 				player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), emptyBucket.AppendSlot(nil)))
 			}
 		}
+		// 水瓶/喷溅水瓶也能熄灭营火；水瓶留下玻璃瓶，喷溅水瓶直接消耗。
+		if held.ItemID != 0 && held.PotionID == 0 {
+			if heldName, _ := registry.ItemName(held.ItemID); heldName == "minecraft:potion" {
+				extinguish = true
+				if player.gameModeID() != uint8(config.GameModeCreative) {
+					player.replaceConsumedWith(player.selectedHotbarSlot(), "minecraft:glass_bottle")
+				}
+			} else if heldName == "minecraft:splash_potion" {
+				extinguish = true
+				if player.gameModeID() != uint8(config.GameModeCreative) {
+					s.consumeHeldItem(player)
+				}
+			}
+		}
 		if extinguish {
 			state := s.registerCampfire(dim, pos[0], pos[1], pos[2])
 			if state == nil {
