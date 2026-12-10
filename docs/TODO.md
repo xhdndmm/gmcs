@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-11（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 189 个功能已完成，见 §1.25–§1.41）
+> 最后整理：2026-12-11（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 197 个功能已完成，见 §1.25–§1.42）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -18,6 +18,38 @@
 见本文“待完成”与“已知限制”。
 
 ## 已完成
+
+### 1.42 夜间第六批 8 个功能块（2026-12-11）
+
+在 §1.41 的累计 189 项之后继续完成 8 个功能块，累计 **197** 个功能块。
+
+- 进度持久化与战利品奖励：`players.json` 新增可选 `advancements`（id +
+  已完成 criteria），读取时丢弃未知进度；新完成进度按 `rewards.loot` 抽取
+  并放入背包/溢出掉落，经验奖励仍只发一次。奖励未覆盖 recipe/function。
+- 战利品 bonus_rolls/标签条目：`bonus_rolls` 按 `rolls + floor(bonus*luck)`
+  计入总抽取数；`minecraft:tag` 条目从内置物品标签随机选成员并应用
+  weight/quality/functions/conditions。数据包新增标签不参与解析。
+- `/reload`：原子重扫 data pack 函数/标签，成功后下一次 tick 重跑
+  `#minecraft:load`，失败保留旧注册表；计划函数保留，目标缺失时执行报错。
+- 装备属性：按 registry.ArmorStats 为护甲槽生成 armor/armor_toughness 修饰
+  符，按槽位稳定 ID 替换/移除，并从玩家属性持久化中排除；物品攻击力数据
+  不存在，未伪造攻击力表（直接属性修饰符仍可测试）。
+- 生物：烈焰/雪傀儡等既有；本批补 Strider 岩浆伤害免疫、Hoglin 避开诡异
+  菌并在下界外 15 秒转 Zoglin、Zoglin 攻击附近生物、狐狸白天睡眠/受击唤醒。
+- 滴水石锥：按 1.21.11 `PointedDripstoneBlock.fallOn`，朝上 tip 落地使用
+  `floor((fall+2.5-3)*2)` 伤害，并补虚拟支撑面避免客户端落点检测不到。
+- 村民价格同步：Merchant Offers 包按查看者的村庄英雄等级、SpecialPrice、
+  Demand/PriceMultiplier 编码折后首价，服务端结算与显示一致；存储报价不变。
+- 船冰面摩擦：冰/浮冰/蓝冰使用更低摩擦与更高速度上限，陆地高摩擦，水面
+  行为不变；乘客/碰撞路径未改。
+
+验证状态：
+- LF 模拟 gofmt、`go build ./...`、`go vet ./...` 通过
+- 定向测试：AdvancementPersistence/LootReward、LootBonus/Tag、Reload、
+  EquipmentAttributes、Strider/Hoglin/Fox、PointedDripstone、MerchantOffers、
+  BoatIce 全部通过
+- `test-groups.py --verify`：server 1830，misc=0
+- 远端 `mi` r6full 待最终结果；r5full3（round 5+修复）355.7s 通过
 
 ### 1.41 夜间第五批 8 个功能块（2026-12-11）
 
