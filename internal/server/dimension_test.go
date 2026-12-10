@@ -5,7 +5,7 @@
 package server
 
 import (
-	"fmt"
+	"io"
 	"math"
 	"testing"
 
@@ -28,6 +28,9 @@ func TestDimensionCommandNetworkFlow(t *testing.T) {
 	// 主世界 → 下界。
 	sendChatCommand(t, conn, "/dimension the_nether")
 	expectPlayPacket(t, conn, protocol.PlayPacketIDRespawn)
+	instance.mu.Lock()
+	t.Logf("DEBUG after respawn playersMap=%d", len(instance.players))
+	instance.mu.Unlock()
 	expectPlayPacket(t, conn, protocol.PlayPacketIDGameEvent)
 	expectPlayPacket(t, conn, protocol.PlayPacketIDSetCenterChunk)
 	expectPlayPacket(t, conn, protocol.PlayPacketIDSynchronizePlayerPos)
@@ -126,17 +129,21 @@ func TestDimensionMobsIsolated(t *testing.T) {
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
 	cfg.Ops = []string{"Isolated"}
-	instance, conn := joinServer(t, cfg, "Isolated")
+	// 该用例不消费区块流；缩小视距，避免跨维度时大量 ChunkData 撑满
+	// 假客户端的发送队列导致会话被关闭。
+	cfg.ViewDistance = 2
+	instance, _ := joinServer(t, cfg, "Isolated")
 	player := findSession(t, instance, "Isolated")
 
-	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
-	baseX, baseZ := int(math.Floor(spawnX)), int(math.Floor(spawnZ))
-	floorY := int(math.Floor(spawnY)) - 1
-	// 两个维度中同一坐标处都铺平通道，保证视线/行走判定一致。
-	clearCorridor(instance, baseX, floorY, baseZ, 1, 4)
+	// 在下界出生点附近布置通道与僵尸；/dimension 会把玩家送到同一个
+	// 出生点，避免再 /tp 到远处触发大量同步区块生成（假客户端不消费区块，
+	// 生成过慢会让 Keep Alive 超时并关闭会话）。
+	netherX, netherY, netherZ := instance.spawnPositionFor(world.DimensionNether)
+	baseX, baseZ := int(math.Floor(netherX)), int(math.Floor(netherZ))
+	floorY := int(math.Floor(netherY)) - 1
+	nether := instance.worldFor(world.DimensionNether)
 	for dx := -1; dx <= 1; dx++ {
 		for dz := -1; dz <= 4; dz++ {
-			nether := instance.worldFor(world.DimensionNether)
 			nether.SetBlock(baseX+dx, floorY, baseZ+dz, world.NetherrackBlock)
 			for dy := 1; dy <= 4; dy++ {
 				nether.SetBlock(baseX+dx, floorY+dy, baseZ+dz, world.AirBlock)
@@ -144,7 +151,7 @@ func TestDimensionMobsIsolated(t *testing.T) {
 		}
 	}
 
-	mob := instance.addMob(world.DimensionNether, mobZombie, spawnX, spawnY, spawnZ+1)
+	mob := instance.addMob(world.DimensionNether, mobZombie, netherX, netherY, netherZ+1)
 	if mob == nil {
 		t.Fatal("addMob(nether zombie) returned nil")
 	}
@@ -162,23 +169,20 @@ func TestDimensionMobsIsolated(t *testing.T) {
 		t.Fatal("nether mob was despawned while no player was in its dimension")
 	}
 
-	// 玩家传入下界（经由命令，由读循环串行处理，避免与读循环
-	// 并发访问会话状态）：传送到同一坐标后同一只僵尸可以攻击。
-	sendChatCommand(t, conn, "/dimension the_nether")
-	expectPlayPacket(t, conn, protocol.PlayPacketIDRespawn)
-	// /dimension 的完整流程（Respawn → 区块 → 同步位置）必须先全部消费：
-	// 否则下面 /tp 的同步位置断言会先匹配到这个残留包，而读循环可能尚未
-	// 处理 /tp，此时手动 tick 会以旧位置（下界出生点，距生物约 197 格）
-	// 触发“距离过远”的生物弃用。
-	expectPlayPacket(t, conn, protocol.PlayPacketIDSynchronizePlayerPos)
-	sendChatCommand(t, conn, fmt.Sprintf("/tp %.2f %.2f %.2f", spawnX, spawnY, spawnZ))
-	expectPlayPacket(t, conn, protocol.PlayPacketIDSynchronizePlayerPos)
+	// 直接注册一个位于下界的合成会话（该用例手动 tick，没有并发读循环），
+	// 避免假客户端不消费区块流导致真实会话被服务端超时关闭；命令网络流程
+	// 由 TestDimensionCommandNetworkFlow 单独覆盖。合成会话与下界僵尸同点，
+	// 用于验证 AI 只索敌同维度玩家。
+	netherPlayer := &session{server: instance, name: "IsoNether", uuid: [16]byte{0x42}, health: maxPlayerHealth, writer: io.Discard}
+	netherPlayer.pose.Store(&playerPose{dim: world.DimensionNether, x: netherX, y: netherY, z: netherZ})
+	netherPlayer.markJoined()
+	instance.registerPlayer(netherPlayer)
+	defer instance.unregisterPlayer(netherPlayer)
 	for i := 0; i < mobAttackWindupTicks+4; i++ {
 		instance.tick()
 	}
-	health, _, _ := player.healthStatus()
-	if want := float32(maxPlayerHealth - mobKinds[mobZombie].damage); health != want {
-		t.Fatalf("player health in nether = %v, want %v", health, want)
+	if want := float32(maxPlayerHealth - mobKinds[mobZombie].damage); netherPlayer.health != want {
+		t.Fatalf("player health in nether = %v, want %v", netherPlayer.health, want)
 	}
 }
 
