@@ -1477,6 +1477,7 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	}()
 	s.gameTicks.Add(1)
 	s.tickPlayerEffects(players)
+	s.tickPlayerShoulders(players)
 	s.tickPlayerGravity(players)
 	s.tickHunger(players)
 	// 回溯指南针：死亡后把指南针目标写到死亡点（见 tickRecoveryCompasses）。

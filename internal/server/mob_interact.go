@@ -169,6 +169,12 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	if s.tryShearWolfArmor(player, details) {
 		return
 	}
+	// 已驯服的鹦鹉：主人空手右键放到左/右肩（FEATURE_PLAN_50 第 6 项）。
+	// 原版 1.21.11 的肩乘由 LandOnOwnersShoulderGoal 自动触发，右键只会
+	// 切换坐下；gmcs 按本批需求提供右键上肩，潜行右键仍走坐下切换。
+	if s.tryMountParrot(player, details) {
+		return
+	}
 	// 已驯服猫/狼/鹦鹉：空手右键切换坐下/站起（原版 TamableAnimal）。
 	if s.tryToggleTamedSitting(player, details) {
 		return
@@ -485,6 +491,64 @@ func (s *session) syncInventorySlot(slot int) {
 	s.tryWrite(protocol.EncodeSetContainerSlot(
 		protocol.PlayerInventoryWindowID, s.windowState, int16(slot),
 		s.inventory.Get(slot).AppendSlot(nil)))
+}
+
+// tryMountParrot 把主人右键的已驯服鹦鹉放到肩上。成功时鹦鹉实体从世界
+// 移除，玩家收到/广播 Player.DATA_SHOULDER_PARROT_LEFT/RIGHT 元数据。
+//
+// 1.21.11 证据：ShoulderRidingEntity.setEntityOnShoulder 保存鹦鹉 NBT 后
+// 调用 ServerPlayer.setEntityOnShoulder：左肩优先、右肩其次；玩家在乘坐
+// 载具、离地、水中或细雪中时拒绝。原版该路径由 LandOnOwnersShoulderGoal
+// 在鹦鹉贴到主人身上时自动调用，右键本身只切换坐下；本函数按
+// FEATURE_PLAN_50 的需求把同一套服务端肩乘状态接到空手右键上。
+func (s *Server) tryMountParrot(player *session, details protocol.InteractDetails) bool {
+	if player.sneaking || player.mountedVehicle.Load() != 0 || player.airborne.Load() {
+		return false
+	}
+	handSlot := player.selectedHotbarSlot()
+	if details.Hand == 1 {
+		handSlot = item.SlotOffhand
+	}
+	if !player.inventory.Get(handSlot).IsEmpty() {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	if playerInWaterOrPowderSnow(player) {
+		return false
+	}
+	s.entityMu.Lock()
+	m := s.mobs[details.TargetID]
+	if m == nil || m.Dead || m.Kind != mobParrot || !m.Tamed || m.Owner != player.name ||
+		m.Dim != player.dimensionID() || m.Passenger != nil || m.LeashHolder != ([16]byte{}) ||
+		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		s.entityMu.Unlock()
+		return false
+	}
+	snapshot := shoulderParrotSnapshot{
+		uuid:              m.UUID,
+		health:            m.Health,
+		yaw:               m.Yaw,
+		pitch:             m.Pitch,
+		sitting:           m.Sitting,
+		customName:        m.CustomName,
+		customNameVisible: m.CustomNameVisible,
+		equipment:         m.Equipment,
+	}
+	if !storeShoulderParrot(player, snapshot) {
+		s.entityMu.Unlock()
+		return false
+	}
+	id, dim, x, z := m.ID, m.Dim, m.X, m.Z
+	delete(s.mobs, id)
+	s.entityMu.Unlock()
+
+	// 已下发的鹦鹉实体必须从所有观察者处移除；肩乘状态改用玩家元数据同步。
+	s.untrackEntityEverywhere(id)
+	remove := protocol.EncodeRemoveEntities([]int32{id})
+	player.tryWrite(remove)
+	s.writeToNearbyPlayers(remove, dim, x, z, player)
+	s.broadcastShoulderParrots(player)
+	return true
 }
 
 // tryToggleTamedSitting 处理已驯服宠物空手右键坐下/站起，并同步 TamableAnimal

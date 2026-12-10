@@ -1526,19 +1526,27 @@ func (s *Server) addBabyMob(dim world.Dimension, kind mobKind, x, y, z float64) 
 
 // addMobSpawn 是 addMob/addMobSized/addBabyMob 的共同实现。
 func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64, size int, forceBaby bool) *mob {
-	return s.addMobSpawnWithPandaGenes(dim, kind, x, y, z, size, forceBaby, -1, -1)
+	return s.addMobSpawnConfigured(dim, kind, x, y, z, size, forceBaby, nil)
+}
+
+// addMobSpawnConfigured 与 addMobSpawn 相同，但在构建 Add Entity 与元数据包
+// 之前调用 configure。肩乘鹦鹉下肩时用它恢复被移除实体的生命、朝向、主人、
+// 坐下与自定义名，确保首次同步就是最终状态。
+func (s *Server) addMobSpawnConfigured(dim world.Dimension, kind mobKind, x, y, z float64, size int, forceBaby bool, configure func(*mob)) *mob {
+	return s.addMobSpawnWithPandaGenes(dim, kind, x, y, z, size, forceBaby, -1, -1, configure)
 }
 
 // addPandaOffspringMob 生成一只继承父母基因的幼年熊猫。基因在 Add Entity
 // 与元数据包构造前写入，避免先发随机基因再补发的中间态。
 func (s *Server) addPandaOffspringMob(dim world.Dimension, x, y, z float64, main, hidden uint8) *mob {
-	return s.addMobSpawnWithPandaGenes(dim, mobPanda, x, y, z, 0, true, int(main), int(hidden))
+	return s.addMobSpawnWithPandaGenes(dim, mobPanda, x, y, z, 0, true, int(main), int(hidden), nil)
 }
 
 // addMobSpawnWithPandaGenes 是 addMobSpawn 的实现；mainGene/hiddenGene 为
 // 负数时按原版生成规则随机（主基因沿用既有 0–6 均匀分布，隐藏基因使用
-// Panda.Gene.getRandom 的 1/16 权重表）。
-func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x, y, z float64, size int, forceBaby bool, mainGene, hiddenGene int) *mob {
+// Panda.Gene.getRandom 的 1/16 权重表）。configure 在 Add Entity/元数据包
+// 构造前执行，用于恢复肩乘鹦鹉等预配置状态。
+func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x, y, z float64, size int, forceBaby bool, mainGene, hiddenGene int, configure func(*mob)) *mob {
 	if kind >= mobKindCount {
 		return nil
 	}
@@ -1614,6 +1622,12 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 	if forceBaby || (stats.ageable && s.nextRandom()%20 == 0) {
 		m.Baby = true
 		m.AgeTicks = mobBabyGrowTicks
+	}
+	// 特殊状态必须在构建生成包之前写入；同时刷新受伤传送基准，
+	// 避免恢复后的第一帧被误判为“上一帧之后受伤”。
+	if configure != nil {
+		configure(m)
+		m.PrevHealth = m.Health
 	}
 	// 生成包在发布到 s.mobs 前构造；发布后 tick goroutine 可能同时修改字段。
 	if m.FireTicks > 0 {
@@ -2480,6 +2494,9 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 	if !applied {
 		return false
 	}
+	// 本批功能要求受伤时肩乘鹦鹉下肩（原版只在死亡/落水/下落/飞行/睡眠/
+	// 细雪时下肩；伤害路径的额外触发见 docs/FEATURE_PLAN_50.md 第 6 项）。
+	s.dismountShoulderParrots(player)
 	// 记录伤害来源供驯服狼/盟友 AI 保护主人；环境伤害的 sourceMobID 为 0。
 	if sourceMobID != 0 && sourceMobID != player.entityID {
 		player.lastHurtEntityID.Store(sourceMobID)

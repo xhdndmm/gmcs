@@ -344,6 +344,35 @@ const EntityMetadataPlayerAbsorptionIndex = 17
 // EntityMetadataPlayerScoreIndex 是玩家分数字段（索引 18，VarInt）。
 const EntityMetadataPlayerScoreIndex = 18
 
+// 玩家肩乘鹦鹉字段（1.21.11 Player.DATA_SHOULDER_PARROT_LEFT/RIGHT）。
+// 索引 19/20：Entity 0–7、LivingEntity 8–14、Avatar 主手 15/皮肤层 16、
+// Player 吸收 17/分数 18 之后依次注册。字段类型是
+// EntityDataSerializers.OPTIONAL_UNSIGNED_INT（协议 ID 19），负载为鹦鹉
+// Parrot.Variant 的序号；缺席表示该肩没有鹦鹉。
+const (
+	EntityMetadataPlayerShoulderParrotLeftIndex  = 19
+	EntityMetadataPlayerShoulderParrotRightIndex = 20
+)
+
+// EntityMetadataOptionalIntType 是 EntityDataSerializers.OPTIONAL_UNSIGNED_INT
+// 的协议 ID（1.21.11 EntityDataSerializers.<clinit> 的注册顺序 19）。
+const EntityMetadataOptionalIntType = 19
+
+// EncodeEntityMetadataOptionalInt 编码 OptionalInt 元数据：缺席写 0，
+// 存在写 value+1（与官方 OptionalInt 序列化器一致）。
+func EncodeEntityMetadataOptionalInt(id int32, index uint8, value *int32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, EntityMetadataOptionalIntType)
+	if value == nil {
+		packet = AppendVarInt(packet, 0)
+	} else {
+		packet = AppendVarInt(packet, *value+1)
+	}
+	return append(packet, 0xFF)
+}
+
 // EntityMetadataSlimeSizeIndex 是史莱姆/岩浆怪 Size 字段（索引 16，VarInt）。
 const EntityMetadataSlimeSizeIndex = 16
 

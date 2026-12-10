@@ -385,7 +385,10 @@ func (s *Server) clearMobPassenger(player *session, id int32) bool {
 
 // clearVehiclePassenger 在玩家死亡/断开时清理座位，但不向已断开的客户端
 // 发送回拉包；载具本身保留，其他玩家会收到空的 Set Passengers。
+// 肩乘鹦鹉同样在死亡/断线时放回世界（原版 ServerPlayer.die 与退出存档
+// 都会处理肩部实体），因此这里一并清理。
 func (s *Server) clearVehiclePassenger(player *session) {
+	s.dismountShoulderParrots(player)
 	id := player.mountedVehicle.Swap(0)
 	if id == 0 {
 		return
