@@ -1376,6 +1376,11 @@ func mobMetadataPackets(m *mob) [][]byte {
 			packets = append(packets, protocol.EncodeEntityMetadataVarInt(
 				m.ID, protocol.EntityMetadataPandaSneezeTimeIndex, int32(m.PandaSneezeTicks)))
 		}
+		if m.PandaEatTicks > 0 {
+			// 迟到跟踪的玩家需要当前的进食计数（metadata 19）。
+			packets = append(packets, protocol.EncodeEntityMetadataVarInt(
+				m.ID, protocol.EntityMetadataPandaEatCounterIndex, int32(m.PandaEatTicks)))
+		}
 	}
 	if m.Kind == mobMannequin {
 		packets = append(packets,

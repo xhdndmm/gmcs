@@ -120,29 +120,74 @@ func (s *Server) tickWolfDefense(w *world.World, m *mob, owner *session, stats m
 	return true, false
 }
 
-// goatRamStep 更新山羊这一 tick 的冲撞（Ram）状态。
+// goatRamTransition 描述一次 goatRamStep 引起的冲撞状态迁移，供调用方广播
+// 低头动画（原版实体事件 58 开始 / 59 结束）。
+//   - started：本 tick 从“未冲撞”进入冲撞（客户端应开始低头动画）；
+//   - stopped：本 tick 从“冲撞中”退出（条件失效，客户端应结束动画）。
 //
-// 原版 Goat 用 RamAttackGoal 状态机在目标靠近后低头加速撞向目标；gmcs 不
-// 建模该状态机与低头动画，只保留可观察的两段：目标在 3–8 格、视线畅通、
-// 山羊站在可站立地面且不在水中时进入冲刺（移动速度 ×goatRamSpeedMultiplier，
-// 见 tickMobs 的山羊分支）；冲刺保持到命中或条件失效，命中后由调用方写入
-// goatRamCooldownTicks 冷却。条件不成立时清空冲刺/蓄力状态，下次重新从
-// 3–8 格开始。
-func goatRamStep(w *world.World, m *mob, distance, targetY float64, clear bool) {
+// 命中结束的迁移由调用方在结算伤害时自行广播，因为那时冷却才被写入。
+type goatRamTransition struct {
+	started bool
+	stopped bool
+}
+
+// goatRamStep 更新山羊这一 tick 的冲撞（Ram）状态，并返回本次的状态迁移。
+//
+// 1.21.11 的山羊用 brain 任务 PrepareRamTask + RamImpactTask 驱动：先走到选定
+// 的起冲点，到达后广播实体事件 58 开始低头动画，蓄力 goatRamPrepareTicks
+// （原版 20 tick）后按固定方向以 goatRamSpeedMultiplier 冲刺，命中后广播
+// 实体事件 59 并写入随机冷却。gmcs 不建模起冲点寻路，只保留可观察的两段：
+// 目标在 3–8 格、视线畅通、山羊站在可站立地面且不在水中时进入冲撞（蓄力
+// 阶段 goatRamPrepareSpeedMultiplier、冲刺阶段 goatRamSpeedMultiplier，见
+// tickMobs 的山羊分支），命中后由调用方写入冷却。条件失效时退出冲撞，
+// 下次重新从 3–8 格开始。
+func goatRamStep(w *world.World, m *mob, distance, targetY float64, clear bool) goatRamTransition {
+	var transition goatRamTransition
 	if m.RamCooldown > 0 || !clear || distance > goatRamMaxRange ||
 		math.Abs(targetY-m.Y) >= mobAttackVerticalRange || !mobOnStandableGround(w, m) {
+		transition.stopped = m.Ramming
 		m.Ramming = false
 		m.RamChargeTicks = 0
-		return
+		return transition
 	}
 	if !m.Ramming {
 		if distance < goatRamMinRange {
 			// 已经贴身：交给普通近战，不启动新的冲撞。
-			return
+			return transition
 		}
 		m.Ramming = true
+		transition.started = true
 	}
 	m.RamChargeTicks++
+	return transition
+}
+
+// goatRamEvent 生成一次山羊冲撞动画的 Entity Event 包（58 开始低头 /
+// 59 结束）。
+func goatRamEvent(m *mob, status uint8) pendingPacket {
+	return pendingPacket{dim: m.Dim, x: m.X, z: m.Z, packet: protocol.EncodeEntityEvent(m.ID, status)}
+}
+
+// goatRamSound 生成一次山羊冲撞音效包（实体音效，音量与音高为 1）；
+// 注册表缺失该音效时返回 false。
+func goatRamSound(m *mob, name string) (pendingPacket, bool) {
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", name)
+	if !ok {
+		return pendingPacket{}, false
+	}
+	return pendingPacket{
+		dim: m.Dim, x: m.X, z: m.Z,
+		packet: protocol.EncodeEntitySoundEffect(soundID, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0),
+	}, true
+}
+
+// goatRamCooldownTicks 返回一次冲撞命中后的冷却 tick 数。原版 GoatAi 用
+// UniformInt(600, 6000)（10 秒–5 分钟）随机决定；gmcs 的 mob 未建模
+// “screaming” 山羊（原版另用 UniformInt(100, 300)），因此只取普通区间。
+// 调用方必须持有 entityMu（s.nextRandom 依赖该锁的串行性）。
+func (s *Server) goatRamCooldownTicks() int {
+	span := uint64(goatRamCooldownTicks - goatRamCooldownMinTicks + 1)
+	return goatRamCooldownMinTicks + int(s.nextRandom()%span)
 }
 
 // mobCategoryClass 是自然生成的类别配额；数值稳定用于测试/日志。

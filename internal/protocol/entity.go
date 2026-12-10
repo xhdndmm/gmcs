@@ -54,6 +54,12 @@ const (
 	EntityEventDeath = 3
 	// EntityEventLove 是动物求偶的爱心粒子事件。
 	EntityEventLove = 18
+	// EntityEventGoatRamStart 是山羊进入低头冲撞（Ram）动画的事件：1.21.11
+	// Goat.handleEntityEvent 收到 58 后开始播放低头动画。
+	EntityEventGoatRamStart = 58
+	// EntityEventGoatRamEnd 是山羊结束冲撞动画的事件（Goat 收到 59 后恢复
+	// 平时姿态）。
+	EntityEventGoatRamEnd = 59
 	// EntityEventArmadilloPeek 是犰狳在 scared 状态下的窥视动画事件
 	// （1.21.11 Armadillo.handleEntityEvent 的 byte 64）。
 	EntityEventArmadilloPeek = 64
@@ -650,6 +656,11 @@ const EntityMetadataPandaFlagsIndex = 22
 // EntityMetadataPandaSneezeTimeIndex 是 Panda 打喷嚏计时（VarInt，cz）的
 // 元数据索引；客户端熊猫模型用该值驱动喷嚏动画。
 const EntityMetadataPandaSneezeTimeIndex = 18
+
+// EntityMetadataPandaEatCounterIndex 是 Panda 进食计数（VarInt，cA）的元数据
+// 索引；0 表示没有进食，>0 表示正在进食且每 tick 递增。客户端用该值驱动
+// 进食动画，服务端在计数归零时消耗主手物品。
+const EntityMetadataPandaEatCounterIndex = 19
 
 // EntityMetadataCreeperPoweredIndex 是苦力怕 Powered 布尔字段的元数据索引。
 const EntityMetadataCreeperPoweredIndex = 17

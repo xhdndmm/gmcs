@@ -75,20 +75,26 @@ const (
 	// creeperKnockback 是爆炸对玩家的水平击退速度。
 	creeperKnockback = 0.8
 
-	// 山羊冲撞（Ram）。原版 Goat 由 RamAttackGoal 状态机在近距离低头加速
-	// 撞向目标；gmcs 不建模该状态机与低头动画，只保留可观察的部分：目标在
-	// 3–8 格且视线畅通、山羊站在可站立地面且不在水中时进入冲刺（移动速度
-	// ×goatRamSpeedMultiplier），冲刺命中造成 goatRamDamageMultiplier 倍
-	// 伤害并施加强击退，随后进入 goatRamCooldownTicks 冷却。
-	// 以上数值都是近似值，未与原版逐 tick 对齐。
-	goatRamMinRange         = 3.0
-	goatRamMaxRange         = 8.0
-	goatRamSpeedMultiplier  = 1.8
-	goatRamDamageMultiplier = 2.0
-	// goatRamChargeTicks 是冲刺命中前的蓄力 tick（0.5 秒，与近战抬手同量级）。
-	goatRamChargeTicks = 10
-	// goatRamCooldownTicks 是冲撞命中后的冷却（约 5 秒），冷却内只做普通近战。
-	goatRamCooldownTicks = 100
+	// 山羊冲撞（Ram）。1.21.11 的山羊用 brain 任务 PrepareRamTask /
+	// RamImpactTask 驱动：先走向选定的起冲点，到达后播放低头动画（实体事件
+	// 58）并蓄力 20 tick，然后以 3.0 倍基础速度沿固定方向冲撞；命中后广播
+	// 结束动画（实体事件 59）并进入随机冷却。gmcs 不建模寻路选点，只保留
+	// 3–8 格距离条件与可观察的蓄力/冲刺/冷却三个阶段。
+	goatRamMinRange = 3.0
+	goatRamMaxRange = 8.0
+	// goatRamPrepareSpeedMultiplier 是蓄力阶段的移动速度倍率（原版
+	// PrepareRamTask 的 1.25f）；goatRamSpeedMultiplier 是冲刺阶段的倍率
+	// （原版 RamImpactTask 的 3.0f）。
+	goatRamPrepareSpeedMultiplier = 1.25
+	goatRamSpeedMultiplier        = 3.0
+	goatRamDamageMultiplier       = 2.0
+	// goatRamPrepareTicks 是低头蓄力到开始冲刺的 tick 数（原版 PrepareRamTask
+	// 的 20 tick）。
+	goatRamPrepareTicks = 20
+	// goatRamCooldownTicks 是冲撞后的最大冷却（原版 GoatAi 的
+	// UniformInt(600, 6000)：10 秒–5 分钟）；goatRamCooldownMinTicks 是最小值。
+	goatRamCooldownTicks    = 6000
+	goatRamCooldownMinTicks = 600
 
 	// 箭矢物理。
 	arrowGravityPerTick = 0.05
@@ -211,6 +217,18 @@ const (
 	// 原版 gameplay/panda_sneeze 礼物表：slime_ball(1) 权重 1、
 	// empty 权重 699。
 	pandaSneezeSlimeRolls = 700
+	// 熊猫进食（原版 Panda.aiStep → handleEating）：坐着且主手拿着物品时
+	// 每 tick 1/80 开始进食，进食计数每 tick 递增；计数 > 80 后每 tick
+	// 1/20 结束，其中 > 100 且主手物品属于 panda_eats_from_ground 标签时
+	// 该物品被吃掉（清空主手、站起）。进食期间每 5 tick 播放进食音效。
+	pandaEatStartChance  = 80
+	pandaEatStopTicks    = 80
+	pandaEatStopChance   = 20
+	pandaEatConsumeTicks = 100
+	pandaEatSoundPeriod  = 5
+	// pandaEatsFromGroundTag 是进食消耗判定用的物品标签（原版
+	// ItemTags.PANDA_EATS_FROM_GROUND，内容为 bamboo 与 cake）。
+	pandaEatsFromGroundTag = "minecraft:panda_eats_from_ground"
 	// 鸡下蛋倒计时范围（原版 Chicken：nextInt(6000)+6000）。
 	mobChickenEggMinTicks = 6000
 	mobChickenEggMaxTicks = 12000
@@ -1097,10 +1115,12 @@ type mob struct {
 	PandaHiddenVariant uint8
 	// PandaFlags 是 metadata 22 的标志位（bit2 打喷嚏、bit4 翻滚、
 	// bit8 坐下、bit16 仰卧）。PandaRollTicks 是翻滚剩余 tick；
-	// PandaSneezeTicks 是当前喷嚏已持续的 tick（原版 sneezeTime）。
+	// PandaSneezeTicks 是当前喷嚏已持续的 tick（原版 sneezeTime）；
+	// PandaEatTicks 是进食计数（原版 eatCounter，metadata 19，0 表示未进食）。
 	PandaFlags       uint8
 	PandaRollTicks   int
 	PandaSneezeTicks int
+	PandaEatTicks    int
 	// PandaOnBackCooldown 是仰卧结束后的再次仰卧冷却（原版 200 tick）。
 	PandaOnBackCooldown int
 	// PandaHopVelocity/PandaHopGroundY 是打喷嚏惊吓跳跃的垂直速度与
@@ -2053,10 +2073,11 @@ func (s *Server) pandaOffspringGenes(mother, father *mob) (main, hidden uint8) {
 	return main, hidden
 }
 
-// pandaCanAct 对应原版 Panda.canPerformAction：坐下、仰卧、进食、翻滚、
-// 打喷嚏时不能开始其他动作。gmcs 未实现进食，因此只检查标志与翻滚。
+// pandaCanAct 对应原版 Panda.canPerformAction（cww.hn）：坐下、仰卧、
+// 进食、翻滚时不能开始其他动作。gmcs 同时检查喷嚏标志（原版只靠目标
+// 选择阻止，这里保留既有行为），并保留 PandaRollTicks 作为翻滚剩余 tick。
 func pandaCanAct(m *mob) bool {
-	return m.PandaRollTicks == 0 &&
+	return m.PandaRollTicks == 0 && m.PandaEatTicks == 0 &&
 		m.PandaFlags&(pandaFlagSneezing|pandaFlagRolling|pandaFlagSitting|pandaFlagOnBack) == 0
 }
 
@@ -2066,6 +2087,81 @@ func pandaFlagsUpdate(m *mob) pendingPacket {
 		dim: m.Dim, x: m.X, z: m.Z,
 		packet: protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaFlagsIndex, m.PandaFlags),
 	}
+}
+
+// pandaEatCounterUpdate 生成一次 metadata 19（进食计数）同步包。
+func pandaEatCounterUpdate(m *mob) pendingPacket {
+	return pendingPacket{
+		dim: m.Dim, x: m.X, z: m.Z,
+		packet: protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataPandaEatCounterIndex, int32(m.PandaEatTicks)),
+	}
+}
+
+// mobSlotEquipmentPacket 生成只包含一个装备槽的 Set Equipment 包。
+// mobEquipmentPacket 在所有槽位为空时返回 nil，无法通知客户端“手里的竹子
+// 已被吃掉”，因此清空主手时需要单独下发该槽（空堆栈编码为数量 0）。
+func mobSlotEquipmentPacket(m *mob, slot int) pendingPacket {
+	return pendingPacket{
+		dim: m.Dim, x: m.X, z: m.Z,
+		packet: protocol.EncodeSetEquipment(m.ID, []protocol.EquipmentSlotEntry{
+			{Slot: byte(slot), Data: m.Equipment[slot].AppendSlot(nil)},
+		}),
+	}
+}
+
+// tickPandaEating 推进一 tick 的熊猫进食状态（原版 Panda.aiStep →
+// handleEating，服务端部分），并把需要广播的元数据、音效与装备包追加到
+// packets。调用方必须持有 entityMu（s.nextRandom 与 mob 状态都在锁内）。
+//
+// 原版语义：只有坐着、主手拿着物品、且没有被雷雨惊吓（worried + thundering）
+// 时才可能开始进食（每 tick 1/80）；主手为空或站起时立即停止。进食计数从 1
+// 开始每 tick 递增，计数 > 80 后每 tick 1/20 结束；结束时若计数 > 100 且主手
+// 物品属于 panda_eats_from_ground 标签，则整叠物品被吃掉并站起。进食期间
+// 每 5 tick 播放一次进食音效（原版同时生成物品粒子，gmcs 的粒子编码不支持
+// 物品数据，故未实现）。
+func (s *Server) tickPandaEating(m *mob, packets *[]pendingPacket) {
+	sitting := m.PandaFlags&pandaFlagSitting != 0
+	held := m.Equipment[protocol.EquipmentMainHand]
+	scared := pandaVariant(m) == pandaGeneWorried && s.weather.thundering
+	if m.PandaEatTicks == 0 && sitting && !scared && !held.IsEmpty() &&
+		s.nextRandom()%pandaEatStartChance == 0 {
+		m.PandaEatTicks = 1
+		*packets = append(*packets, pandaEatCounterUpdate(m))
+	} else if held.IsEmpty() || !sitting {
+		if m.PandaEatTicks != 0 {
+			m.PandaEatTicks = 0
+			*packets = append(*packets, pandaEatCounterUpdate(m))
+		}
+	}
+	if m.PandaEatTicks == 0 {
+		return
+	}
+	if m.PandaEatTicks%pandaEatSoundPeriod == 0 {
+		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.panda.eat"); ok {
+			// 原版音量 0.5+0.5×nextInt(2)，音高约 1.0。
+			*packets = append(*packets, pendingPacket{
+				dim: m.Dim, x: m.X, z: m.Z,
+				packet: protocol.EncodeEntitySoundEffect(soundID, protocol.SoundCategoryNeutral, m.ID,
+					0.5+0.5*float32(s.nextRandom()&1), 1, 0),
+			})
+		}
+	}
+	if m.PandaEatTicks > pandaEatStopTicks && s.nextRandom()%pandaEatStopChance == 0 {
+		if m.PandaEatTicks > pandaEatConsumeTicks &&
+			registry.ItemInTag(pandaEatsFromGroundTag, held.ItemID) {
+			// 原版同时触发 GameEvent.EAT（潜影/监守者振动），gmcs 未实现
+			// GameEvent 广播，因此只保留清空主手与站起。
+			m.Equipment[protocol.EquipmentMainHand] = item.Empty()
+			*packets = append(*packets, mobSlotEquipmentPacket(m, protocol.EquipmentMainHand))
+			m.PandaFlags &^= pandaFlagSitting
+			*packets = append(*packets, pandaFlagsUpdate(m))
+		}
+		m.PandaEatTicks = 0
+		*packets = append(*packets, pandaEatCounterUpdate(m))
+		return
+	}
+	m.PandaEatTicks++
+	*packets = append(*packets, pandaEatCounterUpdate(m))
 }
 
 // pandaSneezeDropsSlime 对应 gameplay/panda_sneeze 礼物表：1/700 掉落
@@ -2749,6 +2845,8 @@ func (s *Server) tickMobs(players []*session) {
 				m.PandaRollTicks = 40
 				ageUps = append(ageUps, pandaFlagsUpdate(m))
 			}
+			// 进食状态机见 tickPandaEating（原版 Panda.aiStep → handleEating）。
+			s.tickPandaEating(m, &ageUps)
 		}
 		mobWorld := s.worldFor(m.Dim)
 		if m.Kind == mobSheep && m.Sheared && mobWorld != nil {
@@ -3507,21 +3605,39 @@ func (s *Server) tickMobs(players []*session) {
 				ramHit := false
 				if m.Kind == mobGoat {
 					// 山羊冲撞（Ram）：3–8 格外、视线畅通、站在可站立地面且
-					// 不在水中时低头加速冲刺；冲刺命中按冲撞结算并进入冷却，
-					// 冷却期间或已经贴身时走下面的普通近战。
+					// 不在水中时低头蓄力，蓄力结束后加速冲刺；冲刺命中按冲撞
+					// 结算并进入冷却，冷却期间或已经贴身时走普通近战。
 					ramClear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-					goatRamStep(mobWorld, m, nearestDistance, py, ramClear)
+					ram := goatRamStep(mobWorld, m, nearestDistance, py, ramClear)
+					if ram.started {
+						ageUps = append(ageUps, goatRamEvent(m, protocol.EntityEventGoatRamStart))
+					} else if ram.stopped {
+						ageUps = append(ageUps, goatRamEvent(m, protocol.EntityEventGoatRamEnd))
+					}
 					if m.Ramming {
-						moveSpeed *= goatRamSpeedMultiplier
-						if m.RamChargeTicks >= goatRamChargeTicks {
+						if m.RamChargeTicks >= goatRamPrepareTicks {
+							if m.RamChargeTicks == goatRamPrepareTicks {
+								// 蓄力结束的一瞬：原版在此刻播放 prepare_ram。
+								if packet, ok := goatRamSound(m, "minecraft:entity.goat.prepare_ram"); ok {
+									ageUps = append(ageUps, packet)
+								}
+							}
+							moveSpeed *= goatRamSpeedMultiplier
 							damage *= goatRamDamageMultiplier
 							ramHit = true
+						} else {
+							moveSpeed *= goatRamPrepareSpeedMultiplier
 						}
 					}
 				}
 				// 僵尸/蜘蛛：抬手近战。
 				inAttack := nearestDistance <= mobAttackRange && math.Abs(py-m.Y) < mobAttackVerticalRange
 				clear := inAttack && attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+				if m.Ramming && m.RamChargeTicks < goatRamPrepareTicks {
+					// 低头蓄力阶段不做普通近战（原版此时只有 PrepareRamTask，
+					// 伤害只由蓄力结束后的 RamImpactTask 结算）。
+					clear = false
+				}
 				if clear && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
 					// 刚进入攻击距离：先抬手 0.5 秒再出手。
 					m.AttackCooldown = mobAttackWindupTicks
@@ -3530,10 +3646,15 @@ func (s *Server) tickMobs(players []*session) {
 				if clear && m.AttackCooldown <= 0 {
 					m.AttackCooldown = mobAttackCooldown
 					if ramHit {
-						// 冲撞命中：进入冷却并结束本次冲刺，避免每 tick 反复击退。
-						m.RamCooldown = goatRamCooldownTicks
+						// 冲撞命中：广播结束低头动画、播放撞击音效并写入随机
+						// 冷却，结束本次冲刺，避免每 tick 反复击退。
+						m.RamCooldown = s.goatRamCooldownTicks()
 						m.Ramming = false
 						m.RamChargeTicks = 0
+						ageUps = append(ageUps, goatRamEvent(m, protocol.EntityEventGoatRamEnd))
+						if packet, ok := goatRamSound(m, "minecraft:entity.goat.ram_impact"); ok {
+							ageUps = append(ageUps, packet)
+						}
 					}
 					attacks = append(attacks, pendingAttack{
 						mobID: m.ID, dim: m.Dim, player: nearest, damage: damage, ram: ramHit,
@@ -3548,6 +3669,9 @@ func (s *Server) tickMobs(players []*session) {
 			// 没有可攻击目标（或目标超出索敌范围）：结束山羊的冲刺/蓄力，
 			// 冲撞冷却仍每 tick 独立倒数。
 			if m.Kind == mobGoat {
+				if m.Ramming {
+					ageUps = append(ageUps, goatRamEvent(m, protocol.EntityEventGoatRamEnd))
+				}
 				m.Ramming = false
 				m.RamChargeTicks = 0
 			}
