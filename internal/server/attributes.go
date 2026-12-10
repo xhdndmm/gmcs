@@ -7,6 +7,7 @@ package server
 import (
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // attributeID 标识玩家属性。属性 ID 是稳定的内部编号，后续的 /attribute
@@ -50,6 +51,54 @@ func (m attributeModifier) validate() error {
 		return nil
 	default:
 		return fmt.Errorf("属性修饰符 %q 的结算方式无效：%d", m.ID, m.Operation)
+	}
+}
+
+// equipmentAttributeModifierPrefix 是装备派生修饰符的保留 ID 前缀。
+// 装备修饰符是运行时状态：装备刷新时整体替换，不写入 players.json。
+const equipmentAttributeModifierPrefix = "gmcs:equipment/"
+
+// equipmentAttributeModifier 是某个装备槽派生的一条属性修饰符。
+type equipmentAttributeModifier struct {
+	Attribute attributeID
+	Modifier  attributeModifier
+}
+
+// equipmentAttributeModifierID 返回装备修饰符的稳定 ID（按槽位与属性区分），
+// 使重复的装备刷新替换同一条修饰符而不是不断累积。
+func equipmentAttributeModifierID(slot string, id attributeID) string {
+	return equipmentAttributeModifierPrefix + slot + "/" + attributeName(id)
+}
+
+// isEquipmentAttributeModifier 报告修饰符 ID 是否由装备派生的。
+func isEquipmentAttributeModifier(modifierID string) bool {
+	return strings.HasPrefix(modifierID, equipmentAttributeModifierPrefix)
+}
+
+// replaceEquipmentAttributeModifiersLocked 用 modifiers 替换全部装备派生的
+// 修饰符，其他来源的修饰符保持不变。装备刷新是幂等的：同 ID 的旧修饰符
+// 会先被清除，因此重复调用不会产生重复条目。调用方必须持有 stateMu。
+func (s *session) replaceEquipmentAttributeModifiersLocked(modifiers []equipmentAttributeModifier) {
+	for id, instance := range s.attributes {
+		if instance == nil || len(instance.Modifiers) == 0 {
+			continue
+		}
+		kept := instance.Modifiers[:0]
+		for _, modifier := range instance.Modifiers {
+			if !isEquipmentAttributeModifier(modifier.ID) {
+				kept = append(kept, modifier)
+			}
+		}
+		instance.Modifiers = kept
+		// 空的装备属性恢复惰性状态，避免 players.json 出现无修饰符的
+		// armor/armor_toughness 条目（基础值仍为默认值时语义不变）。
+		if len(kept) == 0 && instance.Base == attributeDefaultBase(id) {
+			delete(s.attributes, id)
+		}
+	}
+	for _, entry := range modifiers {
+		instance := s.attributeInstanceLocked(entry.Attribute)
+		instance.Modifiers = append(instance.Modifiers, entry.Modifier)
 	}
 }
 
@@ -282,6 +331,10 @@ func (s *session) storedAttributesLocked() []storedAttribute {
 		}
 		stored := storedAttribute{ID: attributeName(id), Base: instance.Base}
 		for _, modifier := range instance.Modifiers {
+			// 装备修饰符由装备快照重建，不进入玩家存档。
+			if isEquipmentAttributeModifier(modifier.ID) {
+				continue
+			}
 			operation := attributeOperationName(modifier.Operation)
 			if operation == "" {
 				continue
@@ -289,6 +342,11 @@ func (s *session) storedAttributesLocked() []storedAttribute {
 			stored.Modifiers = append(stored.Modifiers, storedAttributeModifier{
 				ID: modifier.ID, Name: modifier.Name, Amount: modifier.Amount, Operation: operation,
 			})
+		}
+		// 只有装备修饰符的属性在存档里等价于属性不存在，跳过以免写
+		// 出没有实际内容的条目。
+		if len(stored.Modifiers) == 0 && instance.Base == attributeDefaultBase(id) {
+			continue
 		}
 		out = append(out, stored)
 	}
@@ -312,7 +370,7 @@ func (s *session) restoreAttributesLocked(entries []storedAttribute) {
 		}
 		instance := &attributeInstance{Base: entry.Base}
 		for _, stored := range entry.Modifiers {
-			if stored.ID == "" || !finiteFloat64(stored.Amount) {
+			if stored.ID == "" || isEquipmentAttributeModifier(stored.ID) || !finiteFloat64(stored.Amount) {
 				continue
 			}
 			operation, ok := attributeOperationFromName(stored.Operation)
@@ -358,7 +416,7 @@ func sanitizeStoredAttributes(entries []storedAttribute) ([]storedAttribute, boo
 		}
 		stored := storedAttribute{ID: attributeName(id), Base: entry.Base}
 		for _, modifier := range entry.Modifiers {
-			if modifier.ID == "" || !finiteFloat64(modifier.Amount) {
+			if modifier.ID == "" || isEquipmentAttributeModifier(modifier.ID) || !finiteFloat64(modifier.Amount) {
 				changed = true
 				continue
 			}
