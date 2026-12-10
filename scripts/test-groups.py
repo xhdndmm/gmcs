@@ -106,6 +106,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "quickmove",
                     "recipebook",
                     "scoreboard",
+                    "sculk",
                     "smithing",
                     "teams",
                     "tellraw",
