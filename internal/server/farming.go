@@ -97,6 +97,12 @@ var growableCropBlocks = []string{
 	// 滴水石锥不是作物，但复用同一张随机刻登记表执行水滴转移
 	// （tickPointedDripstoneAt）；只有锥体起点会实际生效。
 	"minecraft:pointed_dripstone",
+	// 草方块/菌丝体/菌岩没有 age 属性，随机刻执行扩散或退化
+	// （见 block_spread.go）；同样复用随机刻登记表。
+	"minecraft:grass_block",
+	"minecraft:mycelium",
+	"minecraft:crimson_nylium",
+	"minecraft:warped_nylium",
 }
 
 // cocoaBlockName 是可可豆方块名。
@@ -342,6 +348,14 @@ func (s *Server) tickCropAt(key containerKey) {
 		grew bool
 	)
 	name, hasName := s.blockNameOf(state)
+	if hasName && (name == grassBlockName || name == myceliumBlockName) {
+		s.spreadingDirtTick(w, key.dim, key.x, key.y, key.z, state)
+		return
+	}
+	if hasName && (name == crimsonNyliumBlockName || name == warpedNyliumBlockName) {
+		s.nyliumRandomTick(w, key.dim, key.x, key.y, key.z)
+		return
+	}
 	if hasName && name == pitcherCropName {
 		s.tickPitcherAt(w, key, state)
 		return
