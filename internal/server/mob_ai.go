@@ -190,6 +190,141 @@ func (s *Server) goatRamCooldownTicks() int {
 	return goatRamCooldownMinTicks + int(s.nextRandom()%span)
 }
 
+// 鹦鹉模仿的近似参数（原版 Parrot 的模仿音效由附近敌对生物触发，并对
+// 同一只鹦鹉限频）。mobParrotImitateRange 是参与挑选的敌对生物最大水平
+// 距离；mobParrotImitateCooldownTicks 是成功模仿后的冷却；
+// mobParrotImitateRetryTicks 是附近没有可模仿生物时的重试间隔，避免每 tick
+// 扫描全部生物。
+const (
+	mobParrotImitateRange         = 20.0
+	mobParrotImitateCooldownTicks = 100
+	mobParrotImitateRetryTicks    = 20
+)
+
+// parrotImitationSoundLocked 挑选距离鹦鹉最近的、拥有对应
+// entity.parrot.imitate.<mob> 音效的敌对生物，并返回音效注册表 ID。
+// 调用方必须持有 entityMu（遍历 s.mobs）。
+func (s *Server) parrotImitationSoundLocked(m *mob) (int32, bool) {
+	bestDistance := mobParrotImitateRange
+	bestID := int32(0)
+	const namePrefix = "minecraft:"
+	for _, candidate := range s.mobs {
+		if candidate == nil || candidate == m || candidate.Dead || candidate.Dim != m.Dim {
+			continue
+		}
+		stats := mobKinds[candidate.Kind]
+		if stats.passive {
+			continue
+		}
+		distance := math.Hypot(candidate.X-m.X, candidate.Z-m.Z)
+		if distance > bestDistance {
+			continue
+		}
+		// 豹猫等没有模仿音效的生物会因注册表查找失败而自然跳过（例如
+		// cave_spider 的原版模仿音效名是 imitate.spider）。
+		name := stats.name
+		if len(name) <= len(namePrefix) || name[:len(namePrefix)] != namePrefix {
+			continue
+		}
+		soundID, ok := registry.StaticEntryID("minecraft:sound_event",
+			"minecraft:entity.parrot.imitate."+name[len(namePrefix):])
+		if !ok {
+			continue
+		}
+		bestDistance, bestID = distance, soundID
+	}
+	return bestID, bestID != 0
+}
+
+// tickParrotImitationLocked 推进鹦鹉的模仿行为：坐下的鹦鹉不模仿
+// （上肩时鹦鹉实体已从世界移除，无需额外判断）；成功触发后写入冷却。
+// 调用方必须持有 entityMu。
+func (s *Server) tickParrotImitationLocked(m *mob) (mobEnvironment, bool) {
+	if m == nil || m.Kind != mobParrot {
+		return mobEnvironment{}, false
+	}
+	if m.ParrotImitateCooldown > 0 {
+		m.ParrotImitateCooldown--
+		return mobEnvironment{}, false
+	}
+	if m.Sitting {
+		return mobEnvironment{}, false
+	}
+	soundID, ok := s.parrotImitationSoundLocked(m)
+	if !ok {
+		m.ParrotImitateCooldown = mobParrotImitateRetryTicks
+		return mobEnvironment{}, false
+	}
+	m.ParrotImitateCooldown = mobParrotImitateCooldownTicks
+	return mobEnvironment{
+		dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+		packets: [][]byte{protocol.EncodeEntitySoundEffect(
+			soundID, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0)},
+	}, true
+}
+
+// mobWolfShakeCooldownTicks 是一次抖水后的冷却 tick（原版狼抖水后不会
+// 立刻重复播放）。
+const mobWolfShakeCooldownTicks = 40
+
+// tickWolfShakeLocked 推进狼的湿身/抖水状态：进入水体时标记为湿身，
+// 离开水体并站在陆地后播放 entity.wolf.shake 并清除湿身状态。抖水不改动
+// 战斗/移动路径。调用方必须持有 entityMu。
+func (s *Server) tickWolfShakeLocked(w *world.World, m *mob) (mobEnvironment, bool) {
+	if m == nil || w == nil || m.Kind != mobWolf {
+		return mobEnvironment{}, false
+	}
+	if m.WolfShakeCooldown > 0 {
+		m.WolfShakeCooldown--
+		return mobEnvironment{}, false
+	}
+	if mobBoxHasWater(w, mobBox(m.X, m.Y, m.Z)) {
+		m.WolfWet = true
+		return mobEnvironment{}, false
+	}
+	if !m.WolfWet || !mobOnStandableGround(w, m) {
+		return mobEnvironment{}, false
+	}
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.wolf.shake")
+	if !ok {
+		return mobEnvironment{}, false
+	}
+	m.WolfWet = false
+	m.WolfShakeCooldown = mobWolfShakeCooldownTicks
+	return mobEnvironment{
+		dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+		packets: [][]byte{protocol.EncodeEntitySoundEffect(
+			soundID, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0)},
+	}, true
+}
+
+// mobOcelotAvoidRange 是未信任豹猫开始躲避玩家的水平距离（原版
+// AvoidEntityGoal 的 8 格近似）。
+const mobOcelotAvoidRange = 8.0
+
+// tickOcelotAvoid 让未信任的豹猫远离最近的玩家；返回 moved 表示本 tick
+// 实际移动过，handled 表示该生物本 tick 的 AI 已由本函数接管。信任状态
+// 由喂食建立（见 handleInteract），信任后返回 handled=false，回到普通游荡。
+// 调用方必须持有 entityMu。
+func (s *Server) tickOcelotAvoid(w *world.World, m *mob, targets []mobTargetPlayer, stats mobStats) (moved, handled bool) {
+	if m == nil || m.Kind != mobOcelot || m.Tamed || m.Trusting || m.Sitting {
+		return false, false
+	}
+	bestDistance := mobOcelotAvoidRange
+	var threat *mobTargetPlayer
+	for i := range targets {
+		target := &targets[i]
+		distance := math.Hypot(target.x-m.X, target.z-m.Z)
+		if distance <= bestDistance {
+			bestDistance, threat = distance, target
+		}
+	}
+	if threat == nil {
+		return false, false
+	}
+	return s.moveMobAway(w, m, threat.x, threat.z, stats.walkSpeed*mobPanicSpeed), true
+}
+
 // mobCategoryClass 是自然生成的类别配额；数值稳定用于测试/日志。
 type mobCategoryClass uint8
 

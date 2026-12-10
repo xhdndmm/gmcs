@@ -1066,7 +1066,9 @@ func isHorseJumpMob(kind mobKind) bool {
 // 的绝对值：24000 tick = 20 分钟）。
 const mobBabyGrowTicks = 24000
 
-// isTamableMob 报告生物是否使用 TamableAnimal flags（猫/狼/鹦鹉/豹猫）。
+// isTamableMob 报告生物是否使用 TamableAnimal flags（猫/狼/鹦鹉）。
+// 豹猫也列入其中以保持既有的元数据同步布局，但它不可驯服：信任状态由
+// mob.Trusting 单独记录（见 handleInteract 的喂食分支）。
 func isTamableMob(kind mobKind) bool {
 	switch kind {
 	case mobWolf, mobCat, mobOcelot, mobParrot:

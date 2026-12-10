@@ -941,11 +941,17 @@ type mob struct {
 	// 运行时实体 ID（0 表示未解析/无牵引）。
 	LeashHolder   [16]byte
 	LeashHolderID int32
-	// Tamed/Sitting 是可驯服生物（猫/狼/鹦鹉/豹猫）的 TamableAnimal 状态；
-	// Owner 是最近一次驯服它的玩家名（用于简单归属持久化）。
+	// Tamed/Sitting 是可驯服生物（猫/狼/鹦鹉）的 TamableAnimal 状态；
+	// 豹猫不可驯服，只使用 Trusting（见下）。Owner 是最近一次驯服它的
+	// 玩家名（用于简单归属持久化）。
 	Tamed   bool
 	Sitting bool
 	Owner   string
+	// Trusting 是豹猫的信任状态（原版 Ocelot.DATA_TRUSTING）：喂食猫食
+	// （生鳕鱼/生鲑鱼）后按原版 1/3 概率建立信任。信任不是驯服，不设置
+	// Tamed/Owner，只让豹猫停止躲避玩家。entities_file.go 没有对应字段，
+	// 因此该状态不随 entities.json 持久化，存档重载后会丢失。
+	Trusting bool
 	// Passenger 是坐在该生物上的主骑手（控制 Move Vehicle/跳跃的玩家）；
 	// Passenger2 是骆驼后座的第二名乘客（1.21.11 Camel 最多 2 名乘客），
 	// 其他生物恒为 nil。
@@ -1018,6 +1024,13 @@ type mob struct {
 	HeartHealth            float32
 	// SheepEatCooldown 是剪毛后的羊吃草重新长毛的冷却 tick。
 	SheepEatCooldown int
+	// ParrotImitateCooldown 是鹦鹉模仿附近敌对生物音效的冷却 tick
+	// （原版 Parrot 的模仿行为；见 tickParrotImitationLocked）。
+	ParrotImitateCooldown int
+	// WolfWet 记录狼离开水体后仍处于湿身状态；WolfShakeCooldown 是抖水
+	// 音效的冷却 tick。两者都是瞬时状态，不写入 entities.json。
+	WolfWet           bool
+	WolfShakeCooldown int
 	// NoActionTime 对应原版 Mob.noActionTime：远离玩家且长期未进入
 	// 32 格范围时，每 tick 有 1/800 概率触发随机消失。
 	NoActionTime int
@@ -1978,12 +1991,13 @@ func (s *Server) nearestVillageThreatLocked(source *mob) *mob {
 }
 
 // mobPersistenceRequired 对应原版 Mob.isPersistenceRequired 与常见的
-// requiresCustomPersistence 路径：命名、驯服、牵引或载客生物不按距离消失。
+// requiresCustomPersistence 路径：命名、驯服、豹猫信任、牵引或载客生物
+// 不按距离消失。
 func mobPersistenceRequired(m *mob) bool {
 	if m == nil {
 		return false
 	}
-	return m.PersistenceRequired || m.CustomName != "" || m.Tamed ||
+	return m.PersistenceRequired || m.CustomName != "" || m.Tamed || m.Trusting ||
 		m.LeashHolder != ([16]byte{}) || m.Passenger != nil
 }
 
@@ -1996,7 +2010,7 @@ func mobRemoveWhenFarAway(m *mob) bool {
 		return false
 	}
 	if m.Kind == mobCat || m.Kind == mobOcelot {
-		return !m.Tamed && int(m.TicksLived) > mobFelineDespawnAge
+		return !m.Tamed && !m.Trusting && int(m.TicksLived) > mobFelineDespawnAge
 	}
 	if m.Kind == mobAxolotl && m.Baby {
 		return false
@@ -2828,6 +2842,18 @@ func (s *Server) tickMobs(players []*session) {
 				envs = append(envs, env)
 			}
 		}
+		// 鹦鹉模仿附近敌对生物（原版 Parrot 的模仿音效）与狼离开水体后
+		// 抖水（原版 WolfShakeGoal）：都是与索敌无关的周期性表现事件。
+		if m.Kind == mobParrot {
+			if env, ok := s.tickParrotImitationLocked(m); ok {
+				envs = append(envs, env)
+			}
+		}
+		if m.Kind == mobWolf {
+			if env, ok := s.tickWolfShakeLocked(s.worldFor(m.Dim), m); ok {
+				envs = append(envs, env)
+			}
+		}
 		if m.Kind == mobTraderLlama {
 			s.tickTraderLlamaFollow(s.worldFor(m.Dim), m, &moves)
 		}
@@ -3321,6 +3347,20 @@ func (s *Server) tickMobs(players []*session) {
 				attemptedMove = true
 				moved = s.navigateMob(mobWorld, m, ox, m.Y, oz, stats.walkSpeed)
 			}
+		}
+		// 未信任的豹猫躲避附近玩家（原版 Ocelot 的 AvoidEntityGoal 简化）；
+		// 信任后的豹猫不再躲避，见 handleInteract 的喂食分支。
+		if handled, moved := s.tickOcelotAvoid(mobWorld, m, targets, stats); handled {
+			if moved {
+				appendMobMove(m, mobWorld, &moves, &insides, &heads)
+			}
+			if m.HurtCooldown > 0 {
+				m.HurtCooldown--
+			}
+			if m.AttackCooldown > 0 {
+				m.AttackCooldown--
+			}
+			continue
 		}
 		// 僵尸家族会主动攻击村民/傀儡（原版 Zombie 的 NearestAttackableTargetGoal）。
 		if handled, moved := s.tickZombiePrey(mobWorld, m, stats, targets, &envs); handled {

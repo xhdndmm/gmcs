@@ -285,7 +285,17 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 				protocol.AppendNBTString(nil, m.CustomName)),
 			protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCustomNameVisibleIndex, true))
 		consumed = true
-	} else if !m.Tamed && isTamableMob(m.Kind) {
+	} else if m.Kind == mobOcelot && !m.Baby && !m.Tamed && !m.Trusting &&
+		registry.ItemInTag(mobTameFoodTag(m.Kind), held.ItemID) {
+		// 原版 Ocelot.mobInteract：未被信任的豹猫吃下猫食（生鳕鱼/生鲑鱼）后
+		// 按 1/3 概率 setTrusting(true) 并生成爱心粒子。信任不是驯服：不设置
+		// Tamed/Owner，豹猫不会坐下或跟随，只会停止躲避玩家。
+		if s.nextRandom()%3 == 0 {
+			m.Trusting = true
+			packets = append(packets, protocol.EncodeEntityEvent(m.ID, protocol.EntityEventLove))
+		}
+		consumed = true
+	} else if m.Kind != mobOcelot && !m.Tamed && isTamableMob(m.Kind) {
 		tag := mobTameFoodTag(m.Kind)
 		if tag != "" && registry.ItemInTag(tag, held.ItemID) {
 			if s.nextRandom()%3 == 0 {
