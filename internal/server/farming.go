@@ -1071,6 +1071,9 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	if name == caveVinesBlockName || name == caveVinesPlantBlockName {
 		return s.applyCaveVinesBoneMeal(w, dim, pos, state)
 	}
+	if name == "minecraft:glow_lichen" {
+		return s.applyGlowLichenBoneMeal(w, dim, pos)
+	}
 	if name == netherWartBlockName || !isGrowableCropState(state) {
 		return false
 	}
