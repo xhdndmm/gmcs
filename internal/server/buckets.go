@@ -473,7 +473,11 @@ func (s *Server) dispenserFillBucket(w *world.World, dim world.Dimension, pos [3
 	return remaining, filled, true
 }
 
-// tryUseCauldronBucket 处理岩浆锅/细雪锅的桶交互：
+// tryUseCauldronBucket 处理炼药锅的桶交互：
+//   - 空桶从满水（level=3）water_cauldron 取出水桶，锅变回空 cauldron；
+//   - 水桶倒入空 cauldron 或已有水的 water_cauldron，水位直接变为 3；
+//     原版 1.21.11 CauldronInteraction 对水桶没有满层判断，满水锅同样会
+//     播放倒水音效并在生存模式把水桶换成空桶；
 //   - 空桶从 lava_cauldron 取出岩浆桶，锅变回空 cauldron；
 //   - 岩浆桶倒入空 cauldron，锅变为 lava_cauldron，桶变回空桶；
 //   - 空桶从满层（level=3）powder_snow_cauldron 取出细雪桶，锅变空；
@@ -499,6 +503,37 @@ func (s *Server) tryUseCauldronBucket(player *session, w *world.World, use proto
 		s.playBucketSound(dim, use.X, use.Y, use.Z, sound)
 	}
 	switch {
+	case heldName == bucketItemName && currentName == "minecraft:water_cauldron":
+		// 原版 WATER 交互表只允许空桶从 level=3 的水锅取水。
+		level, ok := cauldronLevel(current)
+		if !ok || level != 3 {
+			return false
+		}
+		setCauldron(emptyCauldron, "minecraft:item.bucket.fill")
+		if player.gameModeID() != 1 {
+			filled, err := registry.ItemID(waterBucketItemName)
+			if err != nil {
+				return true
+			}
+			s.replaceHeldItemWithRemainder(player, filled)
+		}
+		return true
+	case heldName == waterBucketItemName && (currentName == "minecraft:cauldron" || currentName == "minecraft:water_cauldron"):
+		// 原版水桶倒入炼药锅：无论空锅还是已有水位，都直接设为 level=3；
+		// 满水锅也走同一交互（音效与桶的 remainder 处理）。
+		full, ok := cauldronWaterState(3)
+		if !ok {
+			return false
+		}
+		setCauldron(full, "minecraft:item.bucket.empty")
+		if player.gameModeID() != 1 {
+			empty, err := registry.ItemID(bucketItemName)
+			if err != nil {
+				return true
+			}
+			s.replaceHeldItemWithRemainder(player, empty)
+		}
+		return true
 	case heldName == bucketItemName && currentName == "minecraft:lava_cauldron":
 		setCauldron(emptyCauldron, "minecraft:item.bucket.fill_lava")
 		if player.gameModeID() != 1 {
