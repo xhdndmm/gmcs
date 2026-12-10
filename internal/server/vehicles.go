@@ -64,7 +64,8 @@ type vehicle struct {
 // vehicleHasStorage 判断载具是否带 27 格容器。
 func vehicleHasStorage(itemName string) bool {
 	name := strings.TrimPrefix(itemName, "minecraft:")
-	return name == "chest_minecart" || strings.HasSuffix(name, "_chest_boat")
+	return name == "chest_minecart" || strings.HasSuffix(name, "_chest_boat") ||
+		strings.HasSuffix(name, "_chest_raft")
 }
 
 // vehicleTransferSlots 返回漏斗可搬运的载具槽位数；普通船/矿车返回 0。
@@ -83,7 +84,8 @@ func vehicleTransferSlots(itemName string) int {
 func vehicleSpec(itemName string) (vehicleKind, bool) {
 	name := strings.TrimPrefix(itemName, "minecraft:")
 	switch {
-	case strings.HasSuffix(name, "_boat"), strings.HasSuffix(name, "_chest_boat"):
+	case strings.HasSuffix(name, "_boat"), strings.HasSuffix(name, "_chest_boat"),
+		strings.HasSuffix(name, "_raft"), strings.HasSuffix(name, "_chest_raft"):
 		return vehicleBoat, true
 	case name == "minecart" || strings.HasSuffix(name, "_minecart"):
 		return vehicleMinecart, true
