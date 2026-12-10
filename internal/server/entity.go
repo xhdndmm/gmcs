@@ -1406,6 +1406,9 @@ func (s *Server) tickPortals(players []*session) {
 		if cooldown := player.goatHornCooldown.Load(); cooldown > 0 {
 			player.goatHornCooldown.Add(-1)
 		}
+		if cooldown := player.chorusFruitCooldown.Load(); cooldown > 0 {
+			player.chorusFruitCooldown.Add(-1)
+		}
 	}
 }
 

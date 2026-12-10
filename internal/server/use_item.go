@@ -215,11 +215,16 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 	case "minecraft:goat_horn":
 		s.useGoatHorn(player, stack)
 		return
+	case "minecraft:chorus_fruit":
+		if player.chorusFruitCooldown.Load() > 0 {
+			return
+		}
 	}
 
 	// 药水、牛奶与金苹果也复用 1.6 秒使用过程；药水即使饥饿/生命已满也可饮用。
 	consumable := name == "minecraft:potion" || name == "minecraft:milk_bucket" ||
 		name == "minecraft:honey_bottle" || name == "minecraft:ominous_bottle" ||
+		name == "minecraft:chorus_fruit" ||
 		name == "minecraft:golden_apple" || name == "minecraft:enchanted_golden_apple"
 	if _, isFood := registry.Food(stack.ItemID); !isFood && !consumable {
 		return
@@ -289,6 +294,17 @@ func (s *session) completeEating() {
 		s.eatFoodAllowFull(stack.ItemID, true)
 		s.replaceConsumedWith(slot, "minecraft:glass_bottle")
 		return
+	case "minecraft:chorus_fruit":
+		// 原版紫颂果：食用后随机传送（最多 16 次尝试，16 格内），即使饥饿值
+		// 已满也可食用，并施加 1 秒物品冷却。
+		if !s.eatFoodAllowFull(stack.ItemID, true) {
+			return
+		}
+		if s.server != nil {
+			s.server.teleportChorusFruit(s)
+		}
+		s.chorusFruitCooldown.Store(chorusFruitCooldownTicks)
+		s.tryWrite(protocol.EncodeSetCooldown("minecraft:chorus_fruit", chorusFruitCooldownTicks))
 	case "minecraft:ominous_bottle":
 		// 原版不祥之瓶：不祥之兆持续 120000 tick，等级来自
 		// ominous_bottle_amplifier（0–4）；组件损坏时按 0 级处理。

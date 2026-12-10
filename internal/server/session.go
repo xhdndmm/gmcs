@@ -198,6 +198,9 @@ type session struct {
 	// use_duration = 7 秒 = 140 tick）：读循环检查/设置，Tick 线程递减，
 	// 与 enderPearlCooldown 同一模式，同样不写入玩家数据。
 	goatHornCooldown atomic.Int32
+	// chorusFruitCooldown 是紫颂果 1 秒物品冷却（use_cooldown）；与末影珍珠/
+	// 山羊角相同，不持久化，重连清空。
+	chorusFruitCooldown atomic.Int32
 	// fishingBobberID 是玩家当前放出的钓鱼浮标实体 ID（0 = 未放出）。
 	// 读循环负责收杆，Tick 线程在浮标过期/玩家离开时清理；使用原子值
 	// 避免两条路径竞争。
