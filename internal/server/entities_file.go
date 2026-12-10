@@ -356,6 +356,10 @@ type mobRecord struct {
 	// 旧存档缺少隐藏基因时按 normal(0) 恢复。
 	PandaVariant       uint8 `json:"panda_variant,omitempty"`
 	PandaHiddenVariant uint8 `json:"panda_hidden_variant,omitempty"`
+	// CarriedBlockStateID 是末影人 DATA_CARRY_STATE 的方块状态全局 ID
+	// （0=空手）；CarriedBlockState 保存方块名作为跨注册表版本的回退。
+	CarriedBlockStateID uint16 `json:"carried_block_state_id,omitempty"`
+	CarriedBlockState   string `json:"carried_block_state,omitempty"`
 	// LifeTicks 是恼鬼等临时召唤生物的剩余寿命。
 	LifeTicks int `json:"life_ticks,omitempty"`
 	// PersistenceRequired 禁止按距离反弃用。
@@ -598,6 +602,8 @@ func (s *Server) saveEntities() error {
 			FrogVariant:                m.FrogVariant,
 			PandaVariant:               m.PandaVariant,
 			PandaHiddenVariant:         m.PandaHiddenVariant,
+			CarriedBlockStateID:        m.CarriedBlock,
+			CarriedBlockState:          endermanCarriedBlockName(m.CarriedBlock),
 			LifeTicks:                  m.LifeTicks,
 			PersistenceRequired:        m.PersistenceRequired,
 			NoAI:                       m.NoAI,
@@ -940,6 +946,18 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		if kind == mobPanda {
 			m.PandaVariant = min(record.PandaVariant, 6)
 			m.PandaHiddenVariant = min(record.PandaHiddenVariant, 6)
+		}
+		if kind == mobEnderman {
+			if record.CarriedBlockStateID != 0 {
+				if _, ok := registry.BlockNameByState(record.CarriedBlockStateID); ok {
+					m.CarriedBlock = record.CarriedBlockStateID
+				}
+			}
+			if m.CarriedBlock == 0 && record.CarriedBlockState != "" {
+				if state, ok := registry.BlockStateIDs[record.CarriedBlockState]; ok {
+					m.CarriedBlock = state
+				}
+			}
 		}
 		if kind == mobMannequin {
 			// 旧存档没有 mannequin_configured，保持官方默认值；新存档

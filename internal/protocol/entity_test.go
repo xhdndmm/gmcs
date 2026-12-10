@@ -792,6 +792,33 @@ func TestEncodeEntityMetadataArmadilloState(t *testing.T) {
 	}
 }
 
+func TestEncodeEntityMetadataOptionalBlockState(t *testing.T) {
+	packet := EncodeEntityMetadataOptionalBlockState(7, 16, 1234)
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayPacketIDEntityMetadata {
+		t.Fatalf("metadata id = %#x (err=%v)", packetID, err)
+	}
+	_, offset, err = decodeVarIntAt(packet, offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if packet[offset] != 16 {
+		t.Fatalf("metadata index = %d, want 16", packet[offset])
+	}
+	offset++
+	metaType, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || metaType != EntityMetadataOptionalBlockStateType {
+		t.Fatalf("metadata type = %d (err=%v), want %d", metaType, err, EntityMetadataOptionalBlockStateType)
+	}
+	state, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || state != 1234 {
+		t.Fatalf("carried block state = %d (err=%v), want 1234", state, err)
+	}
+	if offset >= len(packet) || packet[offset] != 0xFF {
+		t.Fatal("terminator missing")
+	}
+}
+
 func TestEncodeEntityMetadataOptionalInt(t *testing.T) {
 	absent := EncodeEntityMetadataOptionalInt(7, 19, nil)
 	value := int32(7)

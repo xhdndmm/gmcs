@@ -1319,6 +1319,10 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(
 			m.ID, protocol.EntityMetadataAxolotlPlayingDeadIndex, true))
 	}
+	if m.Kind == mobEnderman && m.CarriedBlock != 0 {
+		// 迟到跟踪的玩家需要当前 DATA_CARRY_STATE（索引 16）。
+		packets = append(packets, endermanCarriedMetadata(m.ID, m.CarriedBlock))
+	}
 	if m.Kind == mobMagmaCube && m.Size > 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))
 	}

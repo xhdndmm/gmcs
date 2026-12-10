@@ -351,6 +351,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestEncodeEntityMetadataOptionalBlockPos"},
 	},
 	{
+		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataOptionalBlockState",
+		sample: func() []byte {
+			return EncodeEntityMetadataOptionalBlockState(42, 16, 1234)
+		},
+		verifiedBy: []string{"TestEncodeEntityMetadataOptionalBlockState"},
+	},
+	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataOptionalInt",
 		sample: func() []byte {
 			value := int32(7)

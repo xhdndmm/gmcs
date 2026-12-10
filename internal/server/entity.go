@@ -1017,6 +1017,11 @@ type mob struct {
 	// （见 tickEndermanTeleport）。由 entities.json 恢复的生物为 0，
 	// 首次 tickMobs 只同步基准、不会误判受伤。
 	PrevHealth float32
+	// CarriedBlock 是末影人 DATA_CARRY_STATE（元数据索引 16，
+	// OPTIONAL_BLOCK_STATE）的服务端状态：0 表示空手，否则为方块状态
+	// 全局 ID。拾取只接受 #minecraft:enderman_holdable 标签内的方块
+	// （见 enderman.go），随 entities.json 持久化。
+	CarriedBlock uint16
 	// StuckTicks 记录被挡住而无法移动的 tick 数（触发侧移避障）。
 	StuckTicks int
 	// Path/PathStep/PathGoalX/PathGoalZ 是 A* 寻路状态：路径跟随到完成为止；
@@ -2125,8 +2130,9 @@ func (s *Server) tickPandaEating(m *mob, packets *[]pendingPacket) {
 	scared := pandaVariant(m) == pandaGeneWorried && s.weather.thundering
 	if m.PandaEatTicks == 0 && sitting && !scared && !held.IsEmpty() &&
 		s.nextRandom()%pandaEatStartChance == 0 {
+		// 起始 tick 置 1 后同 tick 递增到 2；只在递增后同步一次，避免先发
+		// 一个马上被覆盖的 metadata 19=1。
 		m.PandaEatTicks = 1
-		*packets = append(*packets, pandaEatCounterUpdate(m))
 	} else if held.IsEmpty() || !sitting {
 		if m.PandaEatTicks != 0 {
 			m.PandaEatTicks = 0
@@ -2264,6 +2270,9 @@ func (s *Server) tickMobs(players []*session) {
 	var allayDrops []pendingAllayDrop
 	var allayPickups []pendingAllayPickup
 	var allayDances []pendingPacket
+	// 末影人拿取方块/死亡掉落同样在锁内排队，解锁后广播/生成掉落物。
+	var endermanCarryChanges []pendingEndermanBlockChange
+	var endermanCarriedDrops []pendingEndermanCarriedDrop
 	// 箱子驴/骡/羊驼死亡时掉落箱子与库存，并关闭可能打开的骑乘容器窗口。
 	// 这些事件很少发生，无事件的帧不分配切片。
 	var storageDrops []mobStorageDrop
@@ -2387,6 +2396,14 @@ func (s *Server) tickMobs(players []*session) {
 					dim: m.Dim, x: m.X, y: m.Y + 0.5, z: m.Z, stack: m.AllayHeld,
 				})
 				m.AllayHeld = item.Empty()
+			}
+			if m.Kind == mobEnderman && m.CarriedBlock != 0 {
+				// 原版 Enderman.dropCustomDeathLoot：携带方块按方块战利品表
+				// 掉落（不是放回世界）；清空状态避免死亡动画期间重复掉落。
+				endermanCarriedDrops = append(endermanCarriedDrops, pendingEndermanCarriedDrop{
+					dim: m.Dim, x: m.X, y: m.Y, z: m.Z, state: m.CarriedBlock,
+				})
+				m.CarriedBlock = 0
 			}
 			if (m.Kind == mobMagmaCube || m.Kind == mobSlime) && !m.Split && m.Size > 1 {
 				m.Split = true
@@ -3776,6 +3793,11 @@ func (s *Server) tickMobs(players []*session) {
 			envs = append(envs, env)
 			moved = true
 		}
+		// 末影人拾取方块（原版 EnderManPickUpBlockGoal）：与传送一样放在
+		// AI 之后，空手且 mobGriefing 开启时按 1/20 概率尝试。
+		if env, picked := s.tickEndermanCarry(mobWorld, m, &endermanCarryChanges); picked {
+			envs = append(envs, env)
+		}
 		if moved || fluidMoved {
 			m.StuckTicks = 0
 		} else if attemptedMove && !stats.aquatic {
@@ -3922,6 +3944,18 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, ref := range closedEntityContainers {
 		s.closeEntityContainer(ref.dim, ref.id)
+	}
+	for _, change := range endermanCarryChanges {
+		// 末影人拾取等同于原版 Level.destroyBlock(pos, false)：方块更新 +
+		// 2001 破坏粒子/音效，并发出 block_destroy 振动。
+		s.broadcastBlockUpdate(change.dim, change.x, change.y, change.z, int32(world.AirBlock))
+		s.broadcastWorldEvent(change.dim, [3]int{change.x, change.y, change.z}, worldEventBlockBreak, int32(change.previous))
+		s.emitVibration(change.dim, float64(change.x)+0.5, float64(change.y)+0.5, float64(change.z)+0.5, vibrationBlockDestroy)
+	}
+	for _, drop := range endermanCarriedDrops {
+		if s.rules.doMobLoot.Load() {
+			s.dropEndermanCarriedBlock(drop)
+		}
 	}
 	for _, drop := range storageDrops {
 		for _, stack := range drop.stacks {

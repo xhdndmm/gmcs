@@ -419,6 +419,26 @@ func EncodeEntityMetadataBlockState(id int32, index uint8, state int32) []byte {
 	return append(packet, 0xFF)
 }
 
+// EntityMetadataOptionalBlockStateType 是 EntityDataSerializers.OPTIONAL_BLOCK_STATE
+// 的协议 ID（1.21.11 aly.<clinit> 按注册顺序为 15）。
+const EntityMetadataOptionalBlockStateType = 15
+
+// EntityMetadataEndermanCarriedBlockIndex 是 1.21.11 Enderman.DATA_CARRY_STATE
+// 的元数据索引：Entity 0–7、LivingEntity 8–14、Mob 15 之后，Enderman 第一个
+// 访问器为 16（server-1.21.11.jar 的 czs.cw）。
+const EntityMetadataEndermanCarriedBlockIndex = 16
+
+// EncodeEntityMetadataOptionalBlockState 编码 Optional<BlockState> 元数据。
+// 缺席（空气）写 0；存在时写方块状态全局 ID（官方序列化器不做 +1）。
+func EncodeEntityMetadataOptionalBlockState(id int32, index uint8, state int32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, EntityMetadataOptionalBlockStateType)
+	packet = AppendVarInt(packet, state)
+	return append(packet, 0xFF)
+}
+
 // EntityMetadataEndCrystalBeamTargetIndex 是末地水晶 BeamTarget 字段
 // （EndCrystal 基类 Entity 的 0–7 之后第一个字段，索引 8）。
 const EntityMetadataEndCrystalBeamTargetIndex = 8
