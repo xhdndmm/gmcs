@@ -173,6 +173,76 @@ func sculkBlockKindOf(state uint16) sculkBlockKind {
 	return sculkBlockNone
 }
 
+// sculkSensorStateWithPhase 返回保留 power/waterlogged、只改 phase 的传感器
+// 状态（reports/blocks.json：power 外层、phase 中层、waterlogged 内层）。
+func sculkSensorStateWithPhase(state uint16, phase sculkSensorPhase) (uint16, bool) {
+	name, ok := registry.BlockNameByState(state)
+	if !ok || (name != sculkSensorBlockName && name != calibratedSculkSensorBlockName) {
+		return 0, false
+	}
+	base, ok := registry.BlockStateIDs[name]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != name {
+		return 0, false
+	}
+	// Calibrated sensor has facing outer (4) × power (16) × phase (3) ×
+	// waterlogged (2) = 384 states; normal sensor has power (16) × phase (3) ×
+	// waterlogged (2) = 96. We only need preserve the low 6-bit power/phase/wl
+	// suffix; the offset within the range gives it directly.
+	offset := int(state - r.Start)
+	suffix := offset % 96
+	power := suffix / 6
+	waterlogged := suffix%2 == 0
+	next := r.Start + uint16((offset/96)*96+power*6+int(phase)*2)
+	if !waterlogged {
+		next++
+	}
+	if next < r.Start || next > r.End {
+		return 0, false
+	}
+	return next, true
+}
+
+// sculkSensorPhaseOf 返回传感器状态中的 phase。
+func sculkSensorPhaseOf(state uint16) (sculkSensorPhase, bool) {
+	name, ok := registry.BlockNameByState(state)
+	if !ok || (name != sculkSensorBlockName && name != calibratedSculkSensorBlockName) {
+		return sculkSensorInactive, false
+	}
+	base, ok := registry.BlockStateIDs[name]
+	if !ok {
+		return sculkSensorInactive, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != name || state < r.Start || state > r.End {
+		return sculkSensorInactive, false
+	}
+	offset := int(state-r.Start) % 96
+	phase := offset % 6 / 2
+	return sculkSensorPhase(phase), true
+}
+
+// setSculkSensorPhase 写回传感器的 sculk_sensor_phase 方块状态。
+func (s *Server) setSculkSensorPhase(dim world.Dimension, pos [3]int, phase sculkSensorPhase) bool {
+	w := s.worldFor(dim)
+	if w == nil {
+		return false
+	}
+	current := w.BlockAt(pos[0], pos[1], pos[2])
+	next, ok := sculkSensorStateWithPhase(current, phase)
+	if !ok || next == current {
+		return false
+	}
+	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+	return true
+}
+
 // sculkShriekerStateFor 返回 can_summon / shrieking 取指定值的尖啸者方块状态，
 // 保留 waterlogged。
 //
@@ -209,6 +279,36 @@ func sculkShriekerCanSummon(state uint16) bool {
 		return false
 	}
 	return state-blockRange.start < 4
+}
+
+// sculkShriekerFlags 返回 (can_summon, shrieking, waterlogged)。
+func sculkShriekerFlags(state uint16) (canSummon, shrieking, waterlogged, ok bool) {
+	blockRange, found := sculkShriekerRange()
+	if !found || state < blockRange.start || state > blockRange.end {
+		return false, false, false, false
+	}
+	offset := int(state - blockRange.start)
+	return offset < 4, (offset % 4) < 2, offset%2 == 0, true
+}
+
+// setSculkShriekerShrieking 写回尖啸者的 shrieking 方块属性，保留
+// can_summon/waterlogged；返回是否发生变化。
+func (s *Server) setSculkShriekerShrieking(dim world.Dimension, pos [3]int, shrieking bool) bool {
+	w := s.worldFor(dim)
+	if w == nil {
+		return false
+	}
+	state := w.BlockAt(pos[0], pos[1], pos[2])
+	canSummon, current, waterlogged, ok := sculkShriekerFlags(state)
+	if !ok || current == shrieking {
+		return false
+	}
+	next, ok := sculkShriekerStateFor(canSummon, shrieking, waterlogged)
+	if !ok || !w.SetBlock(pos[0], pos[1], pos[2], next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+	return true
 }
 
 // sculkShriekerRange 返回自校验通过的尖啸者状态区间。
@@ -360,14 +460,16 @@ func (s *Server) deliverSculkVibrations(dim world.Dimension, x, y, z float64) {
 func (s *Server) activateSculkSensor(dim world.Dimension, pos [3]int) bool {
 	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	s.sculkMu.Lock()
-	defer s.sculkMu.Unlock()
 	if s.sculkSensors == nil {
 		s.sculkSensors = make(map[containerKey]sculkSensorState)
 	}
 	if state, ok := s.sculkSensors[key]; ok && state.phase != sculkSensorInactive {
+		s.sculkMu.Unlock()
 		return false
 	}
 	s.sculkSensors[key] = sculkSensorState{phase: sculkSensorActive, ticks: sculkSensorActiveTicks}
+	s.sculkMu.Unlock()
+	s.setSculkSensorPhase(dim, pos, sculkSensorActive)
 	return true
 }
 
@@ -419,14 +521,16 @@ func (s *Server) deliverShrieks(dim world.Dimension, x, y, z float64) {
 func (s *Server) startSculkShrieker(dim world.Dimension, pos [3]int) bool {
 	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	s.sculkMu.Lock()
-	defer s.sculkMu.Unlock()
 	if s.sculkShriekers == nil {
 		s.sculkShriekers = make(map[containerKey]int)
 	}
 	if _, busy := s.sculkShriekers[key]; busy {
+		s.sculkMu.Unlock()
 		return false
 	}
 	s.sculkShriekers[key] = sculkShriekerShriekingTicks
+	s.sculkMu.Unlock()
+	s.setSculkShriekerShrieking(dim, pos, true)
 	return true
 }
 
@@ -501,15 +605,22 @@ func (s *Server) tickSculk() {
 			state.phase = sculkSensorCooldown
 			state.ticks = sculkSensorCooldownTicks
 			s.sculkSensors[key] = state
+			s.sculkMu.Unlock()
+			s.setSculkSensorPhase(key.dim, [3]int{key.x, key.y, key.z}, sculkSensorCooldown)
+			s.sculkMu.Lock()
 			redstoneUpdates = append(redstoneUpdates, key)
 		default:
 			delete(s.sculkSensors, key)
+			s.sculkMu.Unlock()
+			s.setSculkSensorPhase(key.dim, [3]int{key.x, key.y, key.z}, sculkSensorInactive)
+			s.sculkMu.Lock()
 		}
 	}
 	for key, ticks := range s.sculkShriekers {
 		ticks--
 		if ticks <= 0 {
 			delete(s.sculkShriekers, key)
+			s.setSculkShriekerShrieking(key.dim, [3]int{key.x, key.y, key.z}, false)
 			continue
 		}
 		s.sculkShriekers[key] = ticks

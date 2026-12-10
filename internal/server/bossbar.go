@@ -126,6 +126,7 @@ func (s *Server) bossBarSnapshot() []bossBarView {
 	}
 	s.entityMu.Unlock()
 	bars = append(bars, s.customBossBarSnapshot()...)
+	bars = append(bars, s.raidBossBarViews()...)
 	return bars
 }
 

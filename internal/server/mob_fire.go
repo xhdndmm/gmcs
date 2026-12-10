@@ -146,6 +146,10 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 	if m == nil || m.Kind == mobMannequin || m.Invulnerable || m.HurtCooldown > 0 || m.Dead {
 		return false
 	}
+	// 鸣骇者在 Creaking Heart 存活时不可被伤害（原版伤害由心脏吸收）。
+	if m.Kind == mobCreaking && m.HasHeart {
+		return false
+	}
 	if source != nil && source != m {
 		m.HurtByMobID = source.ID
 		m.HurtByMobTicks = 200

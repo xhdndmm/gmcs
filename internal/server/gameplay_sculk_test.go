@@ -39,6 +39,18 @@ func TestSculkSensorTriggersShriekerAndWarden(t *testing.T) {
 	if got := instance.sculkSensorSignal(world.DimensionOverworld, [3]int{8, groundY + 1, 8}); got != sculkSensorSignalStrength {
 		t.Fatalf("传感器红石输出 = %d, want %d", got, sculkSensorSignalStrength)
 	}
+	if phase, ok := sculkSensorPhaseOf(w.BlockAt(8, groundY+1, 8)); !ok || phase != sculkSensorActive {
+		t.Fatalf("传感器方块相位 = %v ok=%v, want active", phase, ok)
+	}
+	if _, shrieking, _, ok := sculkShriekerFlags(w.BlockAt(10, groundY+1, 8)); !ok || !shrieking {
+		t.Fatal("尖啸者方块状态没有写入 shrieking=true")
+	}
+	for i := 0; i < sculkShriekerShriekingTicks; i++ {
+		instance.tickSculk()
+	}
+	if _, shrieking, _, ok := sculkShriekerFlags(w.BlockAt(10, groundY+1, 8)); !ok || shrieking {
+		t.Fatal("尖啸结束后 shrieking 没有清除")
+	}
 
 	// 完成剩余 3 次尖啸（前 3 次累计警告，第 4 次召唤）。
 	for i := 0; i < sculkShriekerMaxWarningLevel-1; i++ {

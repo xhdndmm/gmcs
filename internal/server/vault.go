@@ -64,6 +64,56 @@ type vaultRuntime struct {
 	Depleted bool
 }
 
+// vaultStateWith 返回保留 facing 并设置 ominous/vault_state 的方块状态。
+// reports/blocks.json：facing(4) × ominous(2) × vault_state(4)。
+func vaultStateWith(state uint16, ominous bool, phase int) (uint16, bool) {
+	if phase < 0 || phase > 3 {
+		return 0, false
+	}
+	base, ok := registry.BlockStateIDs[vaultBlockName]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != vaultBlockName || r.End-r.Start != 31 || state < r.Start || state > r.End {
+		return 0, false
+	}
+	offset := int(state - r.Start)
+	facing := offset / 8
+	next := r.Start + uint16(facing*8+phase)
+	if !ominous {
+		next += 4
+	}
+	return next, true
+}
+
+// vaultStateOf 返回 (ominous, phase)。
+func vaultStateOf(state uint16) (bool, int, bool) {
+	base, ok := registry.BlockStateIDs[vaultBlockName]
+	if !ok {
+		return false, 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != vaultBlockName || r.End-r.Start != 31 || state < r.Start || state > r.End {
+		return false, 0, false
+	}
+	offset := int(state-r.Start) % 8
+	return offset < 4, offset % 4, true
+}
+
+// setVaultBlockState 写回宝库方块状态（客户端开启动画）。
+func (s *Server) setVaultBlockState(dim world.Dimension, pos [3]int, ominous bool, phase int) {
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	next, ok := vaultStateWith(w.BlockAt(pos[0], pos[1], pos[2]), ominous, phase)
+	if !ok || !w.SetBlock(pos[0], pos[1], pos[2], next) {
+		return
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+}
+
 // tryUseVault 处理右键宝库：校验并消耗钥匙、开始解锁。不是宝库时返回
 // false；是宝库时总是返回 true。调用方必须位于会话读循环（会访问物品栏）。
 func (s *Server) tryUseVault(player *session, w *world.World, dim world.Dimension, x, y, z int, current uint16) bool {
@@ -103,6 +153,7 @@ func (s *Server) tryUseVault(player *session, w *world.World, dim world.Dimensio
 	runtime.Ominous = ominousKey
 	runtime.UnlockTicks = vaultUnlockTicks
 	s.vaultMu.Unlock()
+	s.setVaultBlockState(dim, [3]int{x, y, z}, ominousKey, 2) // unlocking
 	// 钥匙消耗与网络同步在锁外完成（consumeHeldItem 会写会话）。
 	s.consumeHeldItem(player)
 	return true
@@ -125,6 +176,7 @@ func (s *Server) tickVaults() {
 			continue
 		}
 		runtime.Depleted = true
+		s.setVaultBlockState(key.dim, [3]int{key.x, key.y, key.z}, runtime.Ominous, 3) // ejecting
 		ejects = append(ejects, vaultEject{key: key, ominous: runtime.Ominous})
 	}
 	s.vaultMu.Unlock()

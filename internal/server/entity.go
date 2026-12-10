@@ -880,6 +880,9 @@ type mob struct {
 	FrogEatCooldown int
 	// DuplicationCooldown 是 Allay 复制后的冷却 tick（见 allay.go）。
 	DuplicationCooldown int
+	// AllayHeld/AllayHeldTicks 是 Allay 被给予物品后的携带与投递倒计时。
+	AllayHeld      item.Stack
+	AllayHeldTicks int
 	// HasHeart 与 HeartDim/HeartX/HeartY/HeartZ 记录鸣骇者绑定的
 	// minecraft:creaking_heart 方块（见 creaking_heart.go）。
 	HasHeart               bool
@@ -1785,6 +1788,7 @@ func (s *Server) tickMobs(players []*session) {
 	var froglightDrops []pendingFroglight
 	var sheepGrassEats []pendingSheepGrass
 	var turtleScutes []pendingTurtleScute
+	var allayDrops []pendingAllayDrop
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -2093,6 +2097,15 @@ func (s *Server) tickMobs(players []*session) {
 		if m.Kind == mobFrog {
 			s.tickFrogEat(m, &froglightDrops, &removals)
 		}
+		if m.Kind == mobFox {
+			s.tickFoxPounce(s.worldFor(m.Dim), m, &moves, &envs)
+		}
+		if m.Kind == mobAllay {
+			s.tickAllayDelivery(m, &allayDrops)
+		}
+		if m.Kind == mobTraderLlama {
+			s.tickTraderLlamaFollow(s.worldFor(m.Dim), m, &moves)
+		}
 		m.tickAllayDuplicationCooldown()
 		if m.Kind == mobCreaking {
 			// 原版 Creaking 被玩家注视时停止移动/攻击（freeze when looked at）。
@@ -2125,6 +2138,16 @@ func (s *Server) tickMobs(players []*session) {
 		if m.Kind == mobPanda {
 			if m.PandaRollTicks > 0 {
 				m.PandaRollTicks--
+				// 翻滚期间实际向前移动；原版 PandaRollGoal 也会推动实体。
+				// 直接调用 tryMoveMob 并排队位置同步，不等待 AI。
+				if m.PandaRollTicks%2 == 0 {
+					yaw := float64(m.Yaw) * math.Pi / 180
+					nx := m.X - math.Sin(yaw)*0.18
+					nz := m.Z + math.Cos(yaw)*0.18
+					if w := s.worldFor(m.Dim); w != nil && s.tryMoveMob(w, m, nx, nz) {
+						moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
+					}
+				}
 				if m.PandaRollTicks == 0 {
 					m.PandaFlags &^= 4
 					ageUps = append(ageUps, pendingPacket{
@@ -2986,6 +3009,9 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	s.entityMu.Unlock()
 
+	for _, drop := range allayDrops {
+		s.spawnItem(drop.dim, drop.stack, drop.x, drop.y, drop.z, 0, 0.15, 0, itemPickupDelayPlayer)
+	}
 	for _, scute := range turtleScutes {
 		if stack, err := item.FromName("minecraft:turtle_scute", 1); err == nil {
 			s.spawnItem(scute.dim, stack, scute.x, scute.y+0.5, scute.z, 0, 0.2, 0, itemPickupDelayPlayer)

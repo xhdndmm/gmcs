@@ -74,6 +74,9 @@ func TestTrialSpawnerActivatesSpawnsAndCoolsDown(t *testing.T) {
 	if len(runtime.MobIDs) != 1 {
 		t.Fatalf("单玩家生成的生物数 = %d, want 1", len(runtime.MobIDs))
 	}
+	if _, phase, ok := trialSpawnerStateOf(instance.testWorld().BlockAt(x, y, z)); !ok || phase != 2 {
+		t.Fatalf("激活期方块状态 phase = %d ok=%v, want active(2)", phase, ok)
+	}
 
 	// 重复右键在激活期间不应生成第二波。
 	before := len(instance.mobs)
@@ -89,6 +92,9 @@ func TestTrialSpawnerActivatesSpawnsAndCoolsDown(t *testing.T) {
 	runtime, ok = trialChamberTestState(t, instance, key)
 	if !ok || runtime.Active || runtime.Cooldown != trialSpawnerCooldownTicks {
 		t.Fatalf("清空后未进入冷却：%+v", runtime)
+	}
+	if _, phase, ok := trialSpawnerStateOf(instance.testWorld().BlockAt(x, y, z)); !ok || phase != 5 {
+		t.Fatalf("冷却方块状态 phase = %d ok=%v, want cooldown(5)", phase, ok)
 	}
 	for i := 0; i < trialSpawnerCooldownTicks; i++ {
 		instance.tickTrialSpawners()

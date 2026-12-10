@@ -143,3 +143,41 @@ func TestRaidRequiresBadOmen(t *testing.T) {
 		t.Fatal("没有不祥之兆却创建了袭击状态")
 	}
 }
+
+// TestRaidBossBarTracksRaidLifecycle 验证袭击拥有 Boss 血条，并在胜利后移除。
+func TestRaidBossBarTracksRaidLifecycle(t *testing.T) {
+	instance := newHopperTestServer(t)
+	groundY := hopperTestPad(t, instance, 8, 8, 6)
+	x, y, z := 8, groundY+1, 8
+	player := trialChamberTestPlayer(t, instance, float64(x)+0.5, float64(y), float64(z)+0.5)
+	player.applyEffect(registry.MobEffectBadOmen, 120000, 0, false)
+	if !instance.tryStartRaidFromBell(player, world.DimensionOverworld, x, y, z) {
+		t.Fatal("未触发袭击")
+	}
+	findRaidBar := func() bool {
+		for _, bar := range instance.bossBarSnapshot() {
+			if bar.titleKey == "event.minecraft.raid" {
+				return true
+			}
+		}
+		return false
+	}
+	if !findRaidBar() {
+		t.Fatal("袭击没有 Boss 血条")
+	}
+	// 清空全部波次后血条消失。
+	for wave := 0; wave < len(raidWaves); wave++ {
+		raid, ok := raidTestRaid(t, instance)
+		if !ok {
+			break
+		}
+		killTrialChamberMobs(instance, raid.MobIDs)
+		tickRaidOnce(instance, []*session{player})
+		if wave < len(raidWaves)-1 {
+			advanceRaidDelay(t, instance, player)
+		}
+	}
+	if findRaidBar() {
+		t.Fatal("袭击结束后 Boss 血条仍存在")
+	}
+}

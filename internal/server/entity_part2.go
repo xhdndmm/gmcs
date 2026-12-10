@@ -1548,6 +1548,10 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		s.entityMu.Unlock()
 		return
 	}
+	if m.Kind == mobCreaking && m.HasHeart {
+		s.entityMu.Unlock()
+		return
+	}
 	player.lastAttackEntityID.Store(m.ID)
 	player.lastAttackAt.Store(s.worldAge.Load())
 	m.HurtCooldown = mobHurtCooldownTicks

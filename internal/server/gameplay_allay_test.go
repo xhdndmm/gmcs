@@ -55,3 +55,44 @@ func TestAllayDuplicatesWithAmethyst(t *testing.T) {
 		t.Fatalf("唱片机 = %s, want jukebox", name)
 	}
 }
+
+// TestAllayCarriesAndDropsItem 验证给予物品后 40 tick 投递。
+func TestAllayCarriesAndDropsItem(t *testing.T) {
+	instance := newHopperTestServer(t)
+	groundY := hopperTestPad(t, instance, 8, 8, 6)
+	allay := instance.addMob(world.DimensionOverworld, mobAllay, 8.5, float64(groundY+1), 8.5)
+	if allay == nil {
+		t.Fatal("生成 Allay 失败")
+	}
+	player := trialChamberTestPlayer(t, instance, 9.5, float64(groundY+1), 8.5)
+	stick, err := item.FromName("minecraft:stick", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(player.selectedHotbarSlot(), stick)
+	instance.handleInteract(player, protocol.InteractDetails{
+		TargetID: allay.ID, Action: protocol.InteractActionInteract, Hand: 0,
+	})
+	instance.entityMu.Lock()
+	held := !allay.AllayHeld.IsEmpty()
+	instance.entityMu.Unlock()
+	if !held {
+		t.Fatal("Allay 没有接过物品")
+	}
+	// 玩家移开，避免投递后被立刻捡起。
+	player.setPlayerPosition(40.5, float64(groundY+1), 40.5, 0, 0)
+	for i := 0; i < 45; i++ {
+		instance.tick()
+	}
+	instance.entityMu.Lock()
+	dropped := int32(0)
+	for _, entity := range instance.items {
+		if name, _ := registry.ItemName(entity.Stack.ItemID); name == "minecraft:stick" {
+			dropped += entity.Stack.Count
+		}
+	}
+	instance.entityMu.Unlock()
+	if dropped == 0 {
+		t.Fatal("Allay 投递后没有生成掉落物")
+	}
+}

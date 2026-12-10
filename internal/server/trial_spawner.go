@@ -73,6 +73,54 @@ type trialSpawnerRuntime struct {
 	Cooldown int
 }
 
+// trialSpawnerStateWith 返回保留 ominous 并设置 trial_spawner_state 的方块状态。
+// reports/blocks.json：12 个状态按 ominous(2) × state(6) 排列。
+func trialSpawnerStateWith(state uint16, ominous bool, phase int) (uint16, bool) {
+	if phase < 0 || phase > 5 {
+		return 0, false
+	}
+	base, ok := registry.BlockStateIDs[trialSpawnerBlockName]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != trialSpawnerBlockName || r.End-r.Start != 11 || state < r.Start || state > r.End {
+		return 0, false
+	}
+	offset := phase
+	if !ominous {
+		offset += 6
+	}
+	return r.Start + uint16(offset), true
+}
+
+// trialSpawnerStateOf 返回 (ominous, phase)。
+func trialSpawnerStateOf(state uint16) (bool, int, bool) {
+	base, ok := registry.BlockStateIDs[trialSpawnerBlockName]
+	if !ok {
+		return false, 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != trialSpawnerBlockName || r.End-r.Start != 11 || state < r.Start || state > r.End {
+		return false, 0, false
+	}
+	offset := int(state - r.Start)
+	return offset < 6, offset % 6, true
+}
+
+// setTrialSpawnerBlockState 把运行时相位写回方块状态（客户端动画/外观）。
+func (s *Server) setTrialSpawnerBlockState(dim world.Dimension, pos [3]int, ominous bool, phase int) {
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	next, ok := trialSpawnerStateWith(w.BlockAt(pos[0], pos[1], pos[2]), ominous, phase)
+	if !ok || !w.SetBlock(pos[0], pos[1], pos[2], next) {
+		return
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+}
+
 // tryUseTrialSpawner 处理空手右键试炼刷怪笼：激活并生成一波生物。不是试炼
 // 刷怪笼或手持物品时返回 false（交回物品使用/方块放置流程）；其余情况
 // 返回 true，表示交互已被方块消费。
@@ -143,6 +191,7 @@ func (s *Server) tryUseTrialSpawner(player *session, w *world.World, dim world.D
 		runtime.MobIDs[id] = struct{}{}
 	}
 	s.trialMu.Unlock()
+	s.setTrialSpawnerBlockState(dim, [3]int{x, y, z}, ominous, 2) // active
 	return true
 }
 
@@ -199,6 +248,7 @@ func (s *Server) tickTrialSpawners() {
 			runtime.Cooldown--
 			if runtime.Cooldown == 0 {
 				delete(s.trialSpawners, key)
+				s.setTrialSpawnerBlockState(key.dim, [3]int{key.x, key.y, key.z}, false, 0) // inactive
 			}
 			continue
 		}
@@ -218,6 +268,7 @@ func (s *Server) tickTrialSpawners() {
 		runtime.Active = false
 		runtime.MobIDs = nil
 		runtime.Cooldown = trialSpawnerCooldownTicks
+		s.setTrialSpawnerBlockState(key.dim, [3]int{key.x, key.y, key.z}, false, 5) // cooldown
 		if runtime.Ominous {
 			rewards = append(rewards, trialSpawnerReward{dim: key.dim, x: key.x, y: key.y, z: key.z})
 		}

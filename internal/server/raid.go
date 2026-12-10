@@ -54,6 +54,7 @@ var raidWaves = [][]mobKind{
 // raidState 是一场进行中的袭击；字段由 Server.raidMu 保护。
 type raidState struct {
 	ID               int32
+	UUID             [16]byte
 	Dim              world.Dimension
 	CenterX, CenterY float64
 	CenterZ          float64
@@ -109,6 +110,7 @@ func (s *Server) tryStartRaidFromBell(player *session, dim world.Dimension, x, y
 	}
 	raid := &raidState{
 		ID:           s.raidSeq,
+		UUID:         newEntityUUID(),
 		Dim:          dim,
 		CenterX:      cx,
 		CenterY:      cy,
@@ -309,4 +311,37 @@ func (s *Server) broadcastRaidTitle(dim world.Dimension, x, z float64, text stri
 	players := s.playerSnapshot()
 	s.broadcastToNearby(dim, protocol.EncodeSetTitleText(protocol.AppendNBTString(nil, text)), x, z, players)
 	s.broadcastToNearby(dim, protocol.EncodeSystemChat(text), x, z, players)
+}
+
+// raidBossBarViews 返回进行中袭击的 Boss 血条快照。血条进度按“当前波次
+// 剩余数量”近似；未逐只统计存活实体，避免在血条同步路径额外加锁。
+func (s *Server) raidBossBarViews() []bossBarView {
+	s.raidMu.Lock()
+	if len(s.raids) == 0 {
+		s.raidMu.Unlock()
+		return nil
+	}
+	bars := make([]bossBarView, 0, len(s.raids))
+	for _, raid := range s.raids {
+		total := 0
+		if raid.Wave >= 0 && raid.Wave < len(raidWaves) {
+			total = len(raidWaves[raid.Wave])
+		}
+		health := float32(1)
+		if total > 0 {
+			health = float32(len(raid.MobIDs)) / float32(total)
+		}
+		if health < 0 {
+			health = 0
+		} else if health > 1 {
+			health = 1
+		}
+		bars = append(bars, bossBarView{
+			id: raid.ID, uuid: raid.UUID, dim: raid.Dim, health: health,
+			titleKey: "event.minecraft.raid", color: protocol.BossBarColorRed,
+			overlay: protocol.BossBarOverlayProgress,
+		})
+	}
+	s.raidMu.Unlock()
+	return bars
 }
