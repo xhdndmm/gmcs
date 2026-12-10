@@ -361,6 +361,32 @@ func cauldronAnalogSignal(state uint16) (int, bool) {
 	return 0, false
 }
 
+const (
+	// beehiveBlockName / beeNestBlockName 是蜂箱与蜂巢方块名；比较器读取它们的
+	// honey_level 方块状态作为模拟输出（见 beehiveAnalogSignal）。
+	beehiveBlockName = "minecraft:beehive"
+	beeNestBlockName = "minecraft:bee_nest"
+)
+
+// beehiveAnalogSignal 返回蜂箱/蜂巢的比较器模拟输出（原版 1.21.11
+// BeehiveBlock.getAnalogOutputSignal，即 BeehiveBlockEntity.getAnalogOutput）：
+// 直接取 honey_level 方块状态值 0–5，与蜜蜂数量、蜂蜜存量无关。非蜂箱/蜂巢
+// 或状态缺少合法 honey_level 时 ok=false。
+func beehiveAnalogSignal(state uint16) (int, bool) {
+	name, props, ok := registry.StateProps(state)
+	if !ok {
+		return 0, false
+	}
+	if name != beehiveBlockName && name != beeNestBlockName {
+		return 0, false
+	}
+	level, err := strconv.Atoi(props["honey_level"])
+	if err != nil || level < 0 || level > 5 {
+		return 0, false
+	}
+	return level, true
+}
+
 // comparatorSideSignal 返回比较器左右两侧的控制输入最大值
 // （原版 getAlternateSignal，非仅二极管）。
 func (s *Server) comparatorSideSignal(w *world.World, pos [3]int, facing string) int {
@@ -461,6 +487,11 @@ func (s *Server) hasAnalogOutputSignal(state uint16) bool {
 	if name == "minecraft:lectern" || name == chiseledBookshelfName {
 		return true
 	}
+	if name == beehiveBlockName || name == beeNestBlockName {
+		// 蜂箱/蜂巢的模拟输出来自 honey_level 方块状态，而非容器填充度
+		// （原版 BeehiveBlock.hasAnalogOutputSignal / getAnalogOutputSignal）。
+		return true
+	}
 	if name == jukeboxBlockName {
 		// 唱片机向比较器提供模拟输出（原版 JukeboxBlock.getAnalogOutputSignal）。
 		return true
@@ -488,6 +519,12 @@ func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
 		// 唱片机不按填充度计算：直接返回唱片对照 jukebox_song 的
 		// comparator_output（原版 JukeboxBlockEntity.getComparatorOutput）。
 		return s.jukeboxAnalogSignal(w, pos)
+	}
+	if name == beehiveBlockName || name == beeNestBlockName {
+		if signal, ok := beehiveAnalogSignal(s.blockIfLoaded(w, pos)); ok {
+			return signal
+		}
+		return 0
 	}
 	if name == chiseledBookshelfName {
 		return s.bookshelfAnalogSignal(w, pos)

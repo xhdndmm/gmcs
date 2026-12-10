@@ -268,6 +268,9 @@ func (s *Server) tryUseBeeHive(player *session, w *world.World, dim world.Dimens
 			return false
 		}
 		s.broadcastBlockUpdate(dim, x, y, z, int32(next))
+		// honey_level 变化会改变比较器模拟输出（见 beehiveAnalogSignal），
+		// 按原版方块状态变化的邻居更新重算周边红石。
+		s.updateRedstoneAround(dim, x, y, z)
 		if player.gameModeID() != uint8(config.GameModeCreative) {
 			player.damageInventoryItem(player.selectedHotbarSlot(), 1)
 		}
@@ -282,6 +285,7 @@ func (s *Server) tryUseBeeHive(player *session, w *world.World, dim world.Dimens
 			return false
 		}
 		s.broadcastBlockUpdate(dim, x, y, z, int32(next))
+		s.updateRedstoneAround(dim, x, y, z)
 		player.replaceGlassBottleWith(player.selectedHotbarSlot(), "minecraft:honey_bottle")
 		s.playBeeHiveSound(dim, x, y, z, "minecraft:item.bottle.fill")
 		return true
