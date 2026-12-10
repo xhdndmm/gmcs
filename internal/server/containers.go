@@ -7,6 +7,7 @@ package server
 import (
 	"log/slog"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -1171,13 +1172,13 @@ type slotLimiter interface {
 // 雕纹书架（minecraft:chiseled_bookshelf）没有窗口：右键直接放入/取出书。
 // 内容保存在方块实体的 6 个槽位里（随区块持久化），最后交互的槽位决定比较器
 // 输出（槽位 0–5 → 1–6）。权威状态是方块实体本身，服务器不保留运行时副本；
-// 读改写事务用 containerTransferMu 与“打开窗口/漏斗搬运”串行化。
+// 读改写事务用 containerTransferMu 与“打开窗口/漏斗搬运”串行化。方块状态的
+// facing 与 slot_0_occupied…slot_5_occupied 是方块实体的可视投影：每次写回
+// 方块实体后由 saveChiseledBookshelf 同步并广播，客户端据此显示书。
 //
-// 已知限制（见 docs/TODO.md）：
-//   - registry.BlockPropertyStates 没有 chiseled_bookshelf 的属性状态表，因此
-//     无法写入 slot_occupied_0..5、也无法从方块状态读 facing：客户端不会显示
-//     书，命中槽位的横向映射改用“被点击的水平面 = 正面”近似，点击上/下面时
-//     退回默认放置朝向 north；
+// 已知限制：
+//   - 命中槽位的横向映射在点击面与 facing 不同时仍使用“被点击的水平面即
+//     正面”的近似（原版 getHitSlot 对非正面点击返回空）；
 //   - /fill 等命令路径不清理方块实体（与箱子类容器一致，由容器路径负责）。
 
 const (
@@ -1192,6 +1193,17 @@ const (
 	// 书/成书/书与笔/附魔书/知识之书）。
 	bookshelfBooksTag = "minecraft:bookshelf_books"
 )
+
+// chiseledBookshelfSlotProps 是方块状态中的 6 个槽位占用属性名
+// （1.21.11 reports/blocks.json：slot_0_occupied … slot_5_occupied）。
+var chiseledBookshelfSlotProps = [chiseledBookshelfSlots]string{
+	"slot_0_occupied",
+	"slot_1_occupied",
+	"slot_2_occupied",
+	"slot_3_occupied",
+	"slot_4_occupied",
+	"slot_5_occupied",
+}
 
 // chiseledBookshelfBlockEntity 返回雕纹书架的方块实体类型 ID。注册表是全局静态
 // 数据，因此包级缓存一次；缺失时返回 false，雕纹书架交互整体禁用
@@ -1229,7 +1241,8 @@ func (s *Server) bookshelfContents(w *world.World, pos [3]int) ([chiseledBookshe
 	return slots, entity.ChiseledBookshelfLastSlot, true
 }
 
-// saveChiseledBookshelf 把 6 个槽位与最后交互槽位写回方块实体。
+// saveChiseledBookshelf 把 6 个槽位与最后交互槽位写回方块实体，并把方块状态
+// 的占用位同步为实体内容（facing 保持不变）。
 // 调用方必须持有 containerTransferMu（或独自拥有该方块实体）。
 func (s *Server) saveChiseledBookshelf(dim world.Dimension, pos [3]int, slots *[chiseledBookshelfSlots]item.Stack, lastSlot int32) bool {
 	blockEntity := chiseledBookshelfBlockEntity()
@@ -1253,6 +1266,48 @@ func (s *Server) saveChiseledBookshelf(dim world.Dimension, pos [3]int, slots *[
 		slog.Error("保存雕纹书架内容失败", "dimension", dim, "x", pos[0], "y", pos[1], "z", pos[2], "error", err)
 		return false
 	}
+	s.syncChiseledBookshelfState(dim, w, pos, slots)
+	return true
+}
+
+// chiseledBookshelfState 返回保留 current 的 facing、按 slots 占用情况设置
+// slot_0_occupied…slot_5_occupied 的状态 ID。current 必须是雕纹书架的属性
+// 状态；返回值 ok=false 表示状态表缺少雕纹书架或 facing 属性。
+func chiseledBookshelfState(current uint16, slots *[chiseledBookshelfSlots]item.Stack) (uint16, bool) {
+	name, props, ok := registry.StateProps(current)
+	if !ok || name != chiseledBookshelfName {
+		return 0, false
+	}
+	facing, ok := props["facing"]
+	if !ok {
+		return 0, false
+	}
+	next := make(map[string]string, chiseledBookshelfSlots+1)
+	next["facing"] = facing
+	for i, slotProp := range chiseledBookshelfSlotProps {
+		next[slotProp] = strconv.FormatBool(!slots[i].IsEmpty())
+	}
+	return registry.BlockStateWithProps(chiseledBookshelfName, next)
+}
+
+// syncChiseledBookshelfState 把方块状态的占用位同步为方块实体内容并广播
+// 方块更新，让客户端显示/隐藏书。方块实体是内容权威来源；状态同步失败只
+// 记录日志，不回滚已经保存的实体内容。
+func (s *Server) syncChiseledBookshelfState(dim world.Dimension, w *world.World, pos [3]int, slots *[chiseledBookshelfSlots]item.Stack) bool {
+	current := w.BlockAt(pos[0], pos[1], pos[2])
+	next, ok := chiseledBookshelfState(current, slots)
+	if !ok {
+		slog.Error("雕纹书架方块状态无法同步", "x", pos[0], "y", pos[1], "z", pos[2], "state", current)
+		return false
+	}
+	if next == current {
+		return true
+	}
+	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
+		slog.Error("保存雕纹书架方块状态失败", "dimension", dim, "x", pos[0], "y", pos[1], "z", pos[2], "state", next)
+		return false
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 	return true
 }
 
@@ -1284,35 +1339,40 @@ func (s *Server) mutateChiseledBookshelf(dim world.Dimension, pos [3]int, mutate
 	return s.saveChiseledBookshelf(dim, pos, &slots, lastSlot)
 }
 
-// bookshelfHitSlot 返回右键命中的槽位（0–5）。
+// bookshelfHitSlotForFacing 返回在正面朝向 front 的雕纹书架上点击某面命中的
+// 槽位（0–5）。
 //
-// 原版 ChiseledBookShelfBlock.getHitSlot 按方块 facing 的局部横轴把正面三等分、
-// 纵向两等分：y < 0.5 为下排（槽位 0–2），y ≥ 0.5 为上排（槽位 3–5），列按
-// “观察者站在正面时的从左到右”编号。gmcs 的注册表没有 chiseled_bookshelf 的
-// 属性状态表（无法读 facing），这里用“被点击的水平面即正面”近似；点击上/下面
-// 时退回默认放置朝向 north。该近似未与原版逐像素比对。
-func bookshelfHitSlot(use protocol.UseItemOn) (int, bool) {
+// 原版 ChiseledBookShelfBlock.getHitSlot 要求点击面等于方块 facing，并按该面的
+// 局部横轴三等分、纵向两等分：y < 0.5 为下排（槽位 0–2），y ≥ 0.5 为上排
+// （槽位 3–5），列按“观察者站在正面时的从左到右”编号。这里在点击水平面与
+// front 一致时使用该映射；不一致时保留原有“被点击水平面即正面”的近似，
+// 避免改变现有交互。front 为空或非水平时退回 north。
+func bookshelfHitSlotForFacing(front string, use protocol.UseItemOn) (int, bool) {
 	if use.CursorY < 0 || use.CursorY >= 1 {
 		return 0, false
 	}
 	// blockFaceOffsets 的顺序：0 down、1 up、2 north、3 south、4 west、5 east。
-	var (
-		columnPos float64
-		valid     bool
-	)
-	switch use.Direction {
-	case 2: // 点击北面：正面朝北，观察者看向 +Z，右手边为 -X。
-		columnPos, valid = 1-float64(use.CursorX), true
-	case 3: // 点击南面：观察者看向 -Z，右手边为 +X。
-		columnPos, valid = float64(use.CursorX), true
-	case 4: // 点击西面：观察者看向 +X，右手边为 +Z。
-		columnPos, valid = float64(use.CursorZ), true
-	case 5: // 点击东面：观察者看向 -X，右手边为 -Z。
-		columnPos, valid = 1-float64(use.CursorZ), true
-	default: // 上/下面：无法从状态读取 facing，按默认放置朝向 north。
-		columnPos, valid = 1-float64(use.CursorX), use.CursorX >= 0 && use.CursorX < 1
+	if use.Direction >= 2 && use.Direction <= 5 {
+		face := faceNames[use.Direction]
+		if front == "" || face != front {
+			front = face
+		}
 	}
-	if !valid || columnPos < 0 || columnPos >= 1 {
+	if front != "north" && front != "south" && front != "west" && front != "east" {
+		front = "north"
+	}
+	var columnPos float64
+	switch front {
+	case "north": // 正面朝北，观察者看向 +Z，右手边为 -X。
+		columnPos = 1 - float64(use.CursorX)
+	case "south": // 观察者看向 -Z，右手边为 +X。
+		columnPos = float64(use.CursorX)
+	case "west": // 观察者看向 +X，右手边为 +Z。
+		columnPos = float64(use.CursorZ)
+	case "east": // 观察者看向 -X，右手边为 -Z。
+		columnPos = 1 - float64(use.CursorZ)
+	}
+	if columnPos < 0 || columnPos >= 1 {
 		return 0, false
 	}
 	column := int(columnPos * chiseledBookshelfColumns)
@@ -1323,6 +1383,16 @@ func bookshelfHitSlot(use protocol.UseItemOn) (int, bool) {
 	return row*chiseledBookshelfColumns + column, true
 }
 
+// bookshelfHitSlot 是 bookshelfHitSlotForFacing 的点击面近似版本：把被点击的
+// 水平面当作正面；点击上/下面时退回 north。
+func bookshelfHitSlot(use protocol.UseItemOn) (int, bool) {
+	front := ""
+	if use.Direction >= 2 && use.Direction <= 5 {
+		front = faceNames[use.Direction]
+	}
+	return bookshelfHitSlotForFacing(front, use)
+}
+
 // tryUseChiseledBookshelf 实现雕纹书架的右键放入/取出（原版
 // ChiseledBookShelfBlock 的 useItemOn/useWithoutItem）：命中槽位有书则取出，
 // 空槽且手持书架书则放入 1 本；空槽 + 非书不改变内容但仍视为已处理
@@ -1331,7 +1401,12 @@ func (s *Server) tryUseChiseledBookshelf(player *session, w *world.World, use pr
 	if name, ok := s.blockNameOf(current); !ok || name != chiseledBookshelfName {
 		return false
 	}
-	slot, ok := bookshelfHitSlot(use)
+	// 从方块状态读取 facing；状态表缺失时退回点击面近似（bookshelfHitSlot）。
+	front := ""
+	if stateName, props, ok := registry.StateProps(current); ok && stateName == chiseledBookshelfName {
+		front = props["facing"]
+	}
+	slot, ok := bookshelfHitSlotForFacing(front, use)
 	if !ok {
 		return false // 未命中槽位：交给后续方块放置流程（原版 getHitSlot 为空）
 	}

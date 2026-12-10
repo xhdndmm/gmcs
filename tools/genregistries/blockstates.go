@@ -39,6 +39,7 @@ var propStateBlocks = []string{
 	"minecraft:brewing_stand",
 	"minecraft:cherry_button",
 	"minecraft:cherry_pressure_plate",
+	"minecraft:chiseled_bookshelf",
 	"minecraft:chipped_anvil",
 	"minecraft:comparator",
 	"minecraft:campfire",
