@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-11（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 181 个功能已完成，见 §1.25–§1.40）
+> 最后整理：2026-12-11（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 189 个功能已完成，见 §1.25–§1.41）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -18,6 +18,47 @@
 见本文“待完成”与“已知限制”。
 
 ## 已完成
+
+### 1.41 夜间第五批 8 个功能块（2026-12-11）
+
+在 §1.40 的累计 181 项之后继续完成 8 个功能块，累计 **189** 个功能块。
+
+- 进度击杀触发：`player_killed_entity`/`kill_entity` criteria 在玩家近战击杀
+  后触发；支持简单 entity type/tag 条件；新完成进度发放一次经验奖励。
+  局限：未接投射物/横扫击杀、NBT/位置条件、loot/recipe/function 奖励或
+  客户端包/持久化。
+- 战利品函数/条件：新增 `set_damage`（常量/uniform，按最大耐久夹取）与
+  `entity_properties`（type/type_specific/flags.is_on_fire）；未知 predicate
+  保守 false。仍未覆盖全部 loot function/condition。
+- 函数链上限：新增 `maxCommandChainLength` gamerule（默认 65536，最小 1），
+  `/function`、标签、load/tick、schedule 共用每次执行预算，嵌套调用共享；
+  超限停止并提示。计数按函数行近似，可能与原版内部记账略有差异。
+- `/attribute`：支持 get、base get/set、modifier add/remove/value get，
+  名称可带/不带 minecraft:，目标选择器；max_health 修改被明确拒绝，等待
+  Update Attributes 包，避免客户端最大生命不同步。未接装备修饰符/持久化
+  之外的同步。
+- 村民交易：成功交易增加 TradeXP，10/70/150/250 XP 升级；按 SpecialPrice、
+  PriceMultiplier、Demand 与村庄英雄折扣计算实际买入价，服务端结算使用
+  折后价。局限：Merchant Offers 包仍显示基础价，固定交易表不因升级解锁
+  新报价，无升级粒子/音效。
+- 草/菌丝/菌岩：按 1.21.11 `SpreadingSnowyDirtBlock` 随机刻扩散草与菌丝
+  到泥土（光照 ≥9、上方不完整遮光、snowy 变体），菌岩在上方完全遮光时
+  退化为下界岩；新增方块立即登记随机刻。原“炼药锅药水”经确认不是 Java
+  版功能，已取消，不伪造方块。
+- 熔炉/酿酒窗口属性：打开时发送初始 data slots（熔炉 4 项、酿酒 2 项），
+  之后仅变化时发送，关闭/重开重置；避免每 tick 重复属性包。
+- 漏斗矿车/TNT 矿车：漏斗矿车在铁轨上按冷却向下方容器传输/从上方吸取；
+  TNT 矿车在通电激活铁轨上移除矿车并生成 80 tick 引信 TNT，不再立即爆炸。
+  局限：传输为快照事务，并发直接改槽位可能被覆盖；TNT 爆炸位置继承现有
+  引信实体初速度，可能略偏离矿车位置。
+
+验证状态：
+- LF 模拟 gofmt、`go build ./...`、`go vet ./...` 通过
+- 定向测试：AdvancementKillTrigger、LootSetDamage/EntityProperties、
+  FunctionChainLimit、AttributeCommand、MerchantXP/Price、BlockSpread、
+  Furnace/BrewingProperties、Hopper/TNT Minecart 全部通过
+- `test-groups.py --verify`：server 1790，misc=0
+- 远端 `mi` 全量 r5full 待执行结果
 
 ### 1.40 夜间第四批 8 个功能块（2026-12-11）
 
