@@ -95,6 +95,7 @@ var commands = []commandSpec{
 	{Name: "pardon-ip", ArgName: "ip", Level: 3, Node: "gmcs.command.ban"},
 	{Name: "dimension", ArgName: "name", Level: 3, Node: "gmcs.command.dimension"},
 	{Name: "execute", ArgName: "command", Level: 2, Node: "gmcs.command.execute"},
+	{Name: "function", ArgName: "name", Level: 2, Node: "gmcs.command.function"},
 	{Name: "data", ArgName: "action", Level: 2, Node: "gmcs.command.data"},
 	{Name: "locate", ArgName: "type", Level: 2, Node: "gmcs.command.locate"},
 	{Name: "tag", ArgName: "targets", Level: 2, Node: "gmcs.command.tag"},
@@ -423,6 +424,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		// execute run 需要保留 tellraw JSON 的原始引号，不能传已拼接的
 		// fields；handleExecuteCommand 自己按 Brigadier 词法切分。
 		s.handleExecuteCommand(executor, player, source, rawCommandArgument(commandLine))
+	case "function":
+		s.handleFunctionCommand(executor, player, source, argument, 0)
 	case "data":
 		s.handleDataCommand(player, source, rawCommandArgument(commandLine))
 	case "locate":
@@ -1342,6 +1345,7 @@ var commandDescriptions = map[string]string{
 	"pardon-ip":     "/pardon-ip <IP> — 解除 IP 封禁",
 	"dimension":     "/dimension <overworld|the_nether|the_end> — 切换维度",
 	"execute":       "/execute as|at|positioned|rotated|store ... run <命令> — 改变命令来源后执行，store 可把结果写入记分板",
+	"function":      "/function <命名空间:路径>|#<命名空间:标签> — 执行数据包函数或函数标签",
 	"data":          "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",
 	"locate":        "/locate biome <群系> — 查找附近群系",
 	"tag":           "/tag <目标> add|remove|list [标签] — 管理实体标签",

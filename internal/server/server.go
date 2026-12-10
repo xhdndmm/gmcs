@@ -123,6 +123,13 @@ type Server struct {
 	scores            map[string]map[string]int32
 	scoreboardDisplay map[string]string
 	teams             map[string]*scoreboardTeam
+	// /function 的数据包函数与函数标签，首次执行 /function 时从
+	// WorldDir/datapacks 惰性加载；受 functionMu 保护。
+	functionMu      sync.Mutex
+	functions       map[string][]string
+	functionTags    map[string][]string
+	functionsLoaded bool
+	functionLoadErr error
 	// playersSnap 是在线玩家列表的无锁快照（每次进出时重建）：
 	// 写缓冲 drain 在读循环每个包后遍历它（零分配零锁）。
 	playersSnap atomic.Pointer[[]*session]
