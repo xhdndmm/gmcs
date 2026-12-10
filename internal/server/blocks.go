@@ -1490,16 +1490,20 @@ func (s *Server) dropEntitiesIntoBigDripleaf(dim world.Dimension, pos [3]int) {
 // ---------------------------------------------------------------------------
 //
 // 已实现：铁/金/钻石/绿宝石/下界合金块基座（1–4 层）、天空可见判定、支付物品
-// （铁锭/金锭/钻石/绿宝石/下界合金锭）扣除与激活、每 80 tick 向范围内玩家施加
-// 该基座等级解锁的效果。
+// （铁锭/金锭/钻石/绿宝石/下界合金锭）扣除与激活、窗口效果选择（主效果按基座
+// 层数解锁，4 层可选副效果含再生，见 beaconPacketSelection）、每 80 tick 向范围
+// 内玩家施加所选效果。
 //
 // 近似与已知限制（在当前的代码约束内无法与原版一致）：
-//   - 原版由信标 GUI 的“确认”按钮（Container Button Click）触发扣款与生效，并
-//     允许玩家在 GUI 里选择主/副效果；按钮包的分派在会话读循环，不经过方块交互
-//     代码，因此本实现改以“支付物品进入支付槽”作为生效时机，并按基座等级直接
-//     施加全部解锁效果（L1 速度+急迫，L2 再加速度… 见 beaconEffectLevels）。
-//   - 激活状态只保存在内存（world.BlockEntity 没有原版的 primary_effect /
-//     secondary_effect 字段），重启后需要重新放入支付物品。
+//   - 原版只在 GUI 的“确认”按钮时扣除支付物品并写入效果；本实现保留“支付
+//     物品进入支付槽即扣 1 并激活”的既有近似（该路径的效果为未选择状态）。
+//     效果选择走 1.21.11 的 Set Beacon Effect（0x33，主/副效果各为 Prefixed
+//     Optional VarInt，见 handleSetBeaconEffect）：支付槽内仍有支付物品时扣 1，
+//     支付槽为空时只有该信标已激活（支付物品已在放入时扣除）才接受本次选择。
+//     1.21.11 客户端不再发送 Container Button Click，因此不使用按钮包。
+//   - 效果选择不随区块持久化：激活状态与选择只保存在内存（world.BlockEntity
+//     没有原版的 primary_effect / secondary_effect 字段），重启后需要重新放入
+//     支付物品。
 //   - 天空可见判定用 TopBlock（该列最高非空气方块）近似原版 canSeeSky 的
 //     MOTION_BLOCKING 高度图：火把/草等不阻挡运动的方块会被判为遮挡。
 //   - 信标登记进容器定义表以复用窗口/持久化/破坏掉落路径，副作用是漏斗可以向
@@ -1539,17 +1543,76 @@ var beaconPaymentItemNames = [...]string{
 	"minecraft:netherite_ingot",
 }
 
-// beaconEffectLevels 按基座等级（下标 = 层数 - 1）保存激活后施加的效果。
-//
-// 近似：原版由玩家选择 1 个主效果 + 1 个副效果（4 级时副效果可与主效果相同以
-// 提升等级，副效果还可选再生）；本实现没有 GUI 按钮包的处理路径，因此按原版 GUI
-// 的等级解锁规则直接施加全部可用效果：L1 速度/急迫、L2 增加抗性/跳跃提升、
-// L3 增加力量、L4 与 L3 相同（不含再生与副效果）。
-var beaconEffectLevels = [beaconMaxLevel][]int32{
-	{registry.MobEffectSpeed, registry.MobEffectHaste},
-	{registry.MobEffectSpeed, registry.MobEffectHaste, registry.MobEffectResistance, registry.MobEffectJumpBoost},
-	{registry.MobEffectSpeed, registry.MobEffectHaste, registry.MobEffectResistance, registry.MobEffectJumpBoost, registry.MobEffectStrength},
-	{registry.MobEffectSpeed, registry.MobEffectHaste, registry.MobEffectResistance, registry.MobEffectJumpBoost, registry.MobEffectStrength},
+// beaconEffect 是一个要施加的效果及其等级（amplifier 0 = I 级）。
+type beaconEffect struct {
+	id        int32
+	amplifier int32
+}
+
+// beaconSelection 是信标窗口选择的效果：primary 为主效果，secondary 为副效果
+// （仅 4 层基座可选）。hasPrimary/hasSecondary 为 false 时表示尚未选择——注册表
+// 中 minecraft:speed 的同步 ID 就是 0，不能用 0 作“未选择”的哨兵值。零值等于
+// “未选择”，此时按 beaconEffectLevels 施加默认集合。
+type beaconSelection struct {
+	primary      int32
+	secondary    int32
+	hasPrimary   bool
+	hasSecondary bool
+}
+
+// effects 返回该选择实际施加的效果；未选择主效果时返回 nil（调用方回退到
+// beaconEffectLevels 的默认集合）。主/副效果相同时按原版提升主效果等级。
+func (sel beaconSelection) effects() []beaconEffect {
+	if !sel.hasPrimary {
+		return nil
+	}
+	primaryAmplifier := int32(0)
+	if sel.hasSecondary && sel.secondary == sel.primary {
+		primaryAmplifier = 1
+	}
+	effects := []beaconEffect{{id: sel.primary, amplifier: primaryAmplifier}}
+	if sel.hasSecondary && sel.secondary != sel.primary {
+		effects = append(effects, beaconEffect{id: sel.secondary})
+	}
+	return effects
+}
+
+// beaconEffectOption 是一个可选效果及其所需基座层数。
+type beaconEffectOption struct {
+	effect int32
+	// tier 是解锁该效果所需的最低基座层数（原版 GUI 按层数解锁）。
+	tier int
+}
+
+// beaconPrimaryOptions 是主效果按钮（ID 0..4）对应的效果，顺序即按钮 ID 顺序。
+// 等级解锁规则对应原版 GUI：速度/急迫 1 层，抗性/跳跃提升 2 层，力量 3 层。
+var beaconPrimaryOptions = [...]beaconEffectOption{
+	{registry.MobEffectSpeed, 1},
+	{registry.MobEffectHaste, 1},
+	{registry.MobEffectResistance, 2},
+	{registry.MobEffectJumpBoost, 2},
+	{registry.MobEffectStrength, 3},
+}
+
+// beaconSecondaryOptions 是副效果可选列表：原版副效果只在 4 层基座解锁，
+// 且额外可选再生。
+var beaconSecondaryOptions = [...]beaconEffectOption{
+	{registry.MobEffectSpeed, beaconMaxLevel},
+	{registry.MobEffectHaste, beaconMaxLevel},
+	{registry.MobEffectResistance, beaconMaxLevel},
+	{registry.MobEffectJumpBoost, beaconMaxLevel},
+	{registry.MobEffectStrength, beaconMaxLevel},
+	{registry.MobEffectRegeneration, beaconMaxLevel},
+}
+
+// beaconEffectLevels 按基座等级（下标 = 层数 - 1）保存未选择效果时施加的默认
+// 效果集合：L1 速度/急迫、L2 增加抗性/跳跃提升、L3 增加力量、L4 与 L3 相同
+// （原版只有玩家选择后才会施加再生与副效果，见 beaconSelection）。
+var beaconEffectLevels = [beaconMaxLevel][]beaconEffect{
+	{{id: registry.MobEffectSpeed}, {id: registry.MobEffectHaste}},
+	{{id: registry.MobEffectSpeed}, {id: registry.MobEffectHaste}, {id: registry.MobEffectResistance}, {id: registry.MobEffectJumpBoost}},
+	{{id: registry.MobEffectSpeed}, {id: registry.MobEffectHaste}, {id: registry.MobEffectResistance}, {id: registry.MobEffectJumpBoost}, {id: registry.MobEffectStrength}},
+	{{id: registry.MobEffectSpeed}, {id: registry.MobEffectHaste}, {id: registry.MobEffectResistance}, {id: registry.MobEffectJumpBoost}, {id: registry.MobEffectStrength}},
 }
 
 // beaconBaseStateTable 是按方块状态 ID 索引的“信标基座方块”查找表
@@ -1674,18 +1737,43 @@ func beaconEffectDuration(levels int) int32 {
 	return int32((9 + levels*2) * 20)
 }
 
-// registerBeacon 把 (x, y, z) 处的信标记为已激活（支付物品已生效）。
-// 该位置当前不是信标方块时返回 false。
+// registerBeacon 把 (x, y, z) 处的信标登记为已激活（未选择效果：按基座等级
+// 施加 beaconEffectLevels 的全部解锁效果）。该位置当前不是信标方块时返回 false。
 func (s *Server) registerBeacon(dim world.Dimension, x, y, z int) bool {
+	return s.storeBeacon(dim, x, y, z, beaconSelection{})
+}
+
+// storeBeacon 记录信标的效果选择并登记为已激活。该位置当前不是信标方块时
+// 返回 false。
+func (s *Server) storeBeacon(dim world.Dimension, x, y, z int, selection beaconSelection) bool {
 	w := s.worldFor(dim)
 	if w == nil || !w.ChunkLoaded(x, z) || !isBeaconState(w.BlockAt(x, y, z)) {
 		return false
 	}
 	key := containerKey{dim: dim, x: x, y: y, z: z}
 	s.beaconMu.Lock()
-	s.beacons[key] = struct{}{}
+	s.beacons[key] = selection
 	s.beaconMu.Unlock()
 	return true
+}
+
+// beaconSelectionAt 返回已激活信标的效果选择；第二个返回值报告该信标是否已激活。
+func (s *Server) beaconSelectionAt(key containerKey) (beaconSelection, bool) {
+	s.beaconMu.Lock()
+	selection, ok := s.beacons[key]
+	s.beaconMu.Unlock()
+	return selection, ok
+}
+
+// beaconSnapshot 复制已激活信标及其效果选择，供 tick 在锁外处理。
+func (s *Server) beaconSnapshot() map[containerKey]beaconSelection {
+	s.beaconMu.Lock()
+	snapshot := make(map[containerKey]beaconSelection, len(s.beacons))
+	for key, selection := range s.beacons {
+		snapshot[key] = selection
+	}
+	s.beaconMu.Unlock()
+	return snapshot
 }
 
 // unregisterBeacon 移除已激活信标（方块被破坏/替换时）。
@@ -1695,16 +1783,22 @@ func (s *Server) unregisterBeacon(key containerKey) {
 	s.beaconMu.Unlock()
 }
 
-// applyBeaconEffects 向信标范围内的玩家施加该基座等级的效果。范围对应原版
-// applyEffects 的 AABB：水平与向下各 10+10×层数 格，向上不限制（原版向上扩展到
-// 建筑高度）。ambient=true 对应原版信标效果的环境标记。
+// applyBeaconEffects 向信标范围内的玩家施加该基座等级解锁的全部效果（未选择
+// 效果时的默认行为）。范围对应原版 applyEffects 的 AABB：水平与向下各
+// 10+10×层数 格，向上不限制（原版向上扩展到建筑高度）。ambient=true 对应原版
+// 信标效果的环境标记。
 func (s *Server) applyBeaconEffects(players []*session, dim world.Dimension, pos [3]int, levels int) {
 	if levels <= 0 || levels > beaconMaxLevel {
 		return
 	}
+	s.applyBeaconEffectList(players, dim, pos, levels, beaconEffectLevels[levels-1])
+}
+
+// applyBeaconEffectList 向信标范围内的玩家施加 effects（范围与时长同
+// applyBeaconEffects）。调用方保证 levels 在 1–beaconMaxLevel 之间。
+func (s *Server) applyBeaconEffectList(players []*session, dim world.Dimension, pos [3]int, levels int, effects []beaconEffect) {
 	radius := beaconEffectRange(levels)
 	duration := beaconEffectDuration(levels)
-	effects := beaconEffectLevels[levels-1]
 	for _, player := range players {
 		if player == nil || !player.isJoined() || player.dimensionID() != dim {
 			continue
@@ -1717,7 +1811,7 @@ func (s *Server) applyBeaconEffects(players []*session, dim world.Dimension, pos
 			continue
 		}
 		for _, effect := range effects {
-			if packet := player.applyEffect(effect, duration, 0, true); packet != nil {
+			if packet := player.applyEffect(effect.id, duration, effect.amplifier, true); packet != nil {
 				player.tryWrite(packet)
 			}
 		}
@@ -1727,15 +1821,10 @@ func (s *Server) applyBeaconEffects(players []*session, dim world.Dimension, pos
 // activateBeaconFromSlot 处理“支付物品进入信标支付槽”：扣除 1 个支付物品并注册
 // 激活状态（近似原版 GUI 确认按钮，见文件段首说明）。效果由 80 tick 周期施加，
 // 与原版一样最多等 4 秒生效。基座无效或天空被遮挡时不扣除也不激活（原版的确认
-// 按钮同样只在基座有效时可用）。由会话读循环在窗口点击后调用。
+// 按钮同样只在基座有效时可用）。此路径写入的是“未选择效果”的激活状态，效果选择
+// 由 handleSetBeaconEffect 负责。由会话读循环在窗口点击后调用。
 func (s *Server) activateBeaconFromSlot(player *session, container *containerState) {
 	if player == nil || container == nil || !container.def.IsBeacon {
-		return
-	}
-	container.mu.Lock()
-	slot := container.slots[beaconPaymentSlot]
-	container.mu.Unlock()
-	if !isBeaconPaymentItem(slot) {
 		return
 	}
 	dim, pos := container.dim, container.pos
@@ -1743,35 +1832,113 @@ func (s *Server) activateBeaconFromSlot(player *session, container *containerSta
 	if _, ok := beaconActiveLevels(w, pos[0], pos[1], pos[2]); !ok {
 		return
 	}
+	if !s.consumeBeaconPayment(player, container) {
+		return
+	}
+	s.registerBeacon(dim, pos[0], pos[1], pos[2])
+}
+
+// consumeBeaconPayment 从支付槽扣除 1 个支付物品并同步给窗口观察者；槽内不是
+// 支付物品时返回 false 且不做任何修改。
+func (s *Server) consumeBeaconPayment(player *session, container *containerState) bool {
+	container.mu.Lock()
+	slot := container.slots[beaconPaymentSlot]
+	if !isBeaconPaymentItem(slot) {
+		container.mu.Unlock()
+		return false
+	}
 	remaining := slot
 	remaining.Count--
 	if remaining.Count <= 0 {
 		remaining = item.Empty()
 	}
-	container.mu.Lock()
 	container.slots[beaconPaymentSlot] = remaining
 	container.mu.Unlock()
 	s.flushContainer(container)
 	player.windowState++
 	player.tryWrite(protocol.EncodeSetContainerSlot(player.windowID, player.windowState, int16(beaconPaymentSlot), remaining.AppendSlot(nil)))
 	s.broadcastContainerSlot(container, beaconPaymentSlot, remaining, player)
-	s.registerBeacon(dim, pos[0], pos[1], pos[2])
+	return true
+}
+
+// handleSetBeaconEffect 处理 Set Beacon Effect（0x33）包：校验窗口、基座与
+// 效果组合后写入选择并扣除支付物品。由会话读循环调用。
+//
+// 规则（原版 BeaconMenu 确认按钮的语义，结合本实现的支付近似——见文件段首
+// 说明）：
+//   - 只在信标窗口打开、方块仍是信标且在交互距离内、基座有效（1–4 层 + 天空
+//     可见）时生效；
+//   - 主效果必须非空且在该基座层数解锁；副效果需要 4 层，可选主效果之一或再生；
+//   - 支付槽内仍有支付物品时扣 1 个；支付槽为空时只有该信标已激活（支付物品
+//     已在放入时扣除）才接受本次选择，否则拒绝。
+func (s *Server) handleSetBeaconEffect(player *session, primary int32, hasPrimary bool, secondary int32, hasSecondary bool) {
+	if player == nil {
+		return
+	}
+	container := player.connContainer()
+	if container == nil || !container.def.IsBeacon {
+		return
+	}
+	if !s.containerStillValid(player, container) {
+		return
+	}
+	dim, pos := container.dim, container.pos
+	levels, ok := beaconActiveLevels(s.worldFor(dim), pos[0], pos[1], pos[2])
+	if !ok {
+		return
+	}
+	selection, ok := beaconPacketSelection(primary, hasPrimary, secondary, hasSecondary, levels)
+	if !ok {
+		return
+	}
+	// 包内容合法后才扣物品，不得因为无效效果消耗支付物品。
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	_, activated := s.beaconSelectionAt(key)
+	consumed := s.consumeBeaconPayment(player, container)
+	if !consumed && !activated {
+		return
+	}
+	s.storeBeacon(dim, pos[0], pos[1], pos[2], selection)
+}
+
+// beaconPacketSelection 按基座层数校验 Set Beacon Effect 包里的效果并转换为
+// 内部选择。主效果为空、效果未解锁、副效果未解锁或副效果不在允许列表时返回
+// false 且不改变已有选择。
+func beaconPacketSelection(primary int32, hasPrimary bool, secondary int32, hasSecondary bool, levels int) (beaconSelection, bool) {
+	if !hasPrimary || !beaconEffectUnlocked(beaconPrimaryOptions[:], primary, levels) {
+		return beaconSelection{}, false
+	}
+	selection := beaconSelection{primary: primary, hasPrimary: true}
+	if !hasSecondary {
+		return selection, true
+	}
+	if levels < beaconMaxLevel || !beaconEffectUnlocked(beaconSecondaryOptions[:], secondary, levels) {
+		return beaconSelection{}, false
+	}
+	selection.secondary = secondary
+	selection.hasSecondary = true
+	return selection, true
+}
+
+// beaconEffectUnlocked 报告 effect 是否在 options 中且基座层数满足其解锁条件。
+func beaconEffectUnlocked(options []beaconEffectOption, effect int32, levels int) bool {
+	for _, option := range options {
+		if option.effect == effect {
+			return levels >= option.tier
+		}
+	}
+	return false
 }
 
 // tickBeacons 每 beaconEffectInterval tick 向已激活信标范围内的玩家重新施加效果
-// （原版 BeaconBlockEntity.tick 的 80 tick 周期）。区块未加载时保留激活状态并
-// 跳过；方块已被破坏/替换时移除激活状态。
+// （原版 BeaconBlockEntity.tick 的 80 tick 周期）：有选择时只施加所选效果，未选择
+// 时施加该等级的默认效果集合。区块未加载时保留激活状态并跳过；方块已被破坏/
+// 替换时移除激活状态。
 func (s *Server) tickBeacons(players []*session) {
 	if len(players) == 0 || s.gameTicks.Load()%beaconEffectInterval != 0 {
 		return
 	}
-	s.beaconMu.Lock()
-	keys := make([]containerKey, 0, len(s.beacons))
-	for key := range s.beacons {
-		keys = append(keys, key)
-	}
-	s.beaconMu.Unlock()
-	for _, key := range keys {
+	for key, selection := range s.beaconSnapshot() {
 		w := s.worldFor(key.dim)
 		if w == nil || !w.ChunkLoaded(key.x, key.z) {
 			continue
@@ -1784,7 +1951,12 @@ func (s *Server) tickBeacons(players []*session) {
 		if !ok {
 			continue
 		}
-		s.applyBeaconEffects(players, key.dim, [3]int{key.x, key.y, key.z}, levels)
+		pos := [3]int{key.x, key.y, key.z}
+		if effects := selection.effects(); effects != nil {
+			s.applyBeaconEffectList(players, key.dim, pos, levels, effects)
+			continue
+		}
+		s.applyBeaconEffects(players, key.dim, pos, levels)
 	}
 }
 

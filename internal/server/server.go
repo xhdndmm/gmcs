@@ -447,11 +447,11 @@ type Server struct {
 	campfires           map[containerKey]*campfireState
 	campfireScanCounter int
 
-	// 信标系统：beacons 是已激活信标的位置（按维度 + 方块坐标索引），受
-	// beaconMu 保护（见 blocks.go 的信标实现）。激活状态只存内存：重启后
-	// 需要重新放入支付物品（world.BlockEntity 没有原版的效数字段）。
+	// 信标系统：beacons 是已激活信标的位置（按维度 + 方块坐标索引）及其效果
+	// 选择，受 beaconMu 保护（见 blocks.go 的信标实现）。激活状态与选择只存
+	// 内存：重启后需要重新放入支付物品（world.BlockEntity 没有原版的效数字段）。
 	beaconMu sync.Mutex
-	beacons  map[containerKey]struct{}
+	beacons  map[containerKey]beaconSelection
 
 	// 酿造台系统：brewings 是已注册的酿造台运行时状态（按维度 + 方块坐标索引），
 	// 受 brewingMu 保护。
@@ -812,7 +812,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	server.furnaces = make(map[containerKey]*furnaceState)
 	server.brewings = make(map[containerKey]*brewingState)
 	server.campfires = make(map[containerKey]*campfireState)
-	server.beacons = make(map[containerKey]struct{})
+	server.beacons = make(map[containerKey]beaconSelection)
 	server.initBrewingItems()
 	bucketItemID, bucketLavaItemID = initFurnaceItems()
 	if server.registryPackets, server.tagsPacket, err = buildRegistryPackets(); err != nil {

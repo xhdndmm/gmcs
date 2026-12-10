@@ -50,7 +50,8 @@ type containerDef struct {
 	// minecraft:container 组件转移（见 block_drops.go 的 dropBlockItem）。
 	IsShulkerBox bool
 	// IsBeacon 标记信标窗口：唯一的支付槽只接受原版 BEACON_PAYMENT_ITEMS 且堆叠
-	// 上限 1，支付物品进入槽位即扣除并激活（见 blocks.go 的信标说明）。
+	// 上限 1；支付物品进入槽位即扣除并激活，效果选择由窗口按钮包负责（见
+	// blocks.go 的信标说明）。
 	IsBeacon bool
 }
 
@@ -156,8 +157,8 @@ func (s *Server) resolveContainerDefs() {
 	} else {
 		slog.Warn("容器类型不可用：注册表数据缺失", "block", "minecraft:brewing_stand")
 	}
-	// 信标：只有 1 个支付槽（原版 BeaconMenu 的支付槽 + 效果按钮，按钮包不在本
-	// 实现的分派路径内，见 blocks.go 的信标说明）。
+	// 信标：只有 1 个支付槽；Set Beacon Effect 包用于选择主/副效果（见 blocks.go 的
+	// handleSetBeaconEffect）。
 	if def, ok := resolveContainerDef(beaconBlockName, "minecraft:beacon", "minecraft:beacon", "Beacon", 1); ok {
 		def.IsBeacon = true
 		defs[beaconBlockName] = def

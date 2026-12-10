@@ -542,6 +542,12 @@ func (s *session) playReadLoop() {
 			if s.getLectern() != nil && windowID == s.windowID {
 				s.server.handleLecternButton(s, buttonID)
 			}
+		case protocol.PlayServerboundPacketIDSetBeacon:
+			primary, hasPrimary, secondary, hasSecondary, err := protocol.ParseSetBeaconEffect(packet)
+			if err != nil {
+				continue
+			}
+			s.server.handleSetBeaconEffect(s, primary, hasPrimary, secondary, hasSecondary)
 		case protocol.PlayServerboundPacketIDPlaceRecipe:
 			windowID, displayID, makeAll, err := protocol.ParsePlaceRecipe(packet)
 			if err != nil {
