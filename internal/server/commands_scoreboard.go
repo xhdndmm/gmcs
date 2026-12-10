@@ -487,3 +487,41 @@ func scoreboardPositiveModulo(a, b int32) int32 {
 	}
 	return r
 }
+
+// validateExecuteStoreScore 在 /execute store 执行 run 之前校验目标记分项，
+// 避免命令已经产生副作用后才发现无法写入。
+func (s *Server) validateExecuteStoreScore(objective string) error {
+	s.scoreboardMu.Lock()
+	defer s.scoreboardMu.Unlock()
+	target, ok := s.objectives[objective]
+	if !ok {
+		return fmt.Errorf("未知记分项：%s", objective)
+	}
+	if autoScoreboardCriteria(target.criteria) {
+		return fmt.Errorf("该记分项由服务器自动更新，不能通过 execute store 修改。")
+	}
+	return nil
+}
+
+// setExecuteStoreScore 写入 /execute store 的结果。目标应已通过
+// validateExecuteStoreScore；这里再次检查以防御并发删除。
+func (s *Server) setExecuteStoreScore(holder, objective string, score int32) {
+	if holder == "" {
+		return
+	}
+	s.scoreboardMu.Lock()
+	target, ok := s.objectives[objective]
+	if !ok || autoScoreboardCriteria(target.criteria) {
+		s.scoreboardMu.Unlock()
+		return
+	}
+	if s.scores == nil {
+		s.scores = make(map[string]map[string]int32)
+	}
+	if s.scores[objective] == nil {
+		s.scores[objective] = make(map[string]int32)
+	}
+	s.scores[objective][holder] = score
+	s.scoreboardMu.Unlock()
+	s.broadcastScoreboard(protocol.EncodeSetScore(holder, objective, score))
+}

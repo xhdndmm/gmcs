@@ -1337,7 +1337,7 @@ var commandDescriptions = map[string]string{
 	"ban-ip":      "/ban-ip <IP|玩家> [原因] — 封禁 IP",
 	"pardon-ip":   "/pardon-ip <IP> — 解除 IP 封禁",
 	"dimension":   "/dimension <overworld|the_nether|the_end> — 切换维度",
-	"execute":     "/execute as|at|positioned|rotated ... run <命令> — 改变命令来源后执行",
+	"execute":     "/execute as|at|positioned|rotated|store ... run <命令> — 改变命令来源后执行，store 可把结果写入记分板",
 	"data":        "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",
 	"locate":      "/locate biome <群系> — 查找附近群系",
 	"tag":         "/tag <目标> add|remove|list [标签] — 管理实体标签",
