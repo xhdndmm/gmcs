@@ -2065,6 +2065,22 @@ func (s *Server) tickMobs(players []*session) {
 			removals = append(removals, id)
 			continue
 		}
+		if m.Kind == mobCreaking {
+			// 原版 Creaking 被玩家注视时停止移动/攻击（freeze when looked at）。
+			watched := false
+			for _, p := range players {
+				if p == nil || !p.isJoined() || p.dimensionID() != m.Dim {
+					continue
+				}
+				if playerLooksAtMob(p, m) {
+					watched = true
+					break
+				}
+			}
+			if watched {
+				continue
+			}
+		}
 		if m.Kind == mobPufferfish {
 			// 河豚膨胀时使附近玩家中毒；原版在接触时施加，gmcs 用 2.5 格
 			// 邻近 + 100 tick 冷却近似（客户端膨胀动画未实现）。
