@@ -278,13 +278,14 @@ func sortInts(values []int) {
 }
 
 // appendBlockEntityNBT 把客户端需要的初始方块实体 NBT 追加到 dst。
-// 普通容器仍发送空 compound；刷怪笼/告示牌/蜂箱发送原版字段名。
+// 1.20.2+ 网络 NBT 根 Compound 无名（0x0A 后直接跟子标签或 0x00 结束）。
+// 普通容器仍发送空 compound（0x0A 0x00）；刷怪笼/告示牌/蜂箱发送原版字段名。
 func appendBlockEntityNBT(dst []byte, entity BlockEntity) []byte {
 	hasSign := entity.FrontText != [4]string{} || entity.BackText != [4]string{}
 	if entity.SpawnerEntity == "" && !hasSign && len(entity.Bees) == 0 {
-		return append(dst, 0x0A, 0x00, 0x00)
+		return append(dst, 0x0A, 0x00)
 	}
-	dst = append(dst, 0x0A, 0x00, 0x00) // TAG_Compound + 空名
+	dst = append(dst, 0x0A) // 网络 NBT 根 TAG_Compound（无名）
 	if name, ok := registry.StaticEntryName("minecraft:block_entity_type", entity.TypeID); ok {
 		dst = appendNBTString(dst, "id", name)
 	}
@@ -321,9 +322,8 @@ func appendBeeList(dst []byte, bees []BeeEntry) []byte {
 	dst = append(dst, 0x0A) // 元素类型 TAG_Compound
 	dst = binary.BigEndian.AppendUint32(dst, uint32(len(bees)))
 	for _, bee := range bees {
-		dst = append(dst, 0x0A) // entity_data 开始
+		dst = append(dst, 0x0A) // entity_data TAG_Compound 开始
 		dst = appendNBTName(dst, "entity_data")
-		dst = append(dst, 0x0A) // entity_data 复合体
 		dst = appendNBTString(dst, "id", "minecraft:bee")
 		dst = append(dst, 0x00) // entity_data 结束
 		dst = appendNBTInt(dst, "ticks_in_hive", bee.TicksInHive)
