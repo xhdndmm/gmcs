@@ -26,9 +26,9 @@ import (
 // 玩家数据持久化：世界目录下的 players.json。
 //
 // 与 entities.json 一样是 gmcs 自定义格式（不是原版的 playerdata/<uuid>.dat）：
-// 保存位置/朝向、生命/饥饿/饱和、游戏模式、物品栏与玩家属性（物品按
-// 命名空间 ID 存储，跨 Minecraft 版本仍可读）。写入为“临时文件 + 重命名”
-// 的原子替换。
+// 保存位置/朝向、生命/饥饿/饱和、游戏模式、物品栏、玩家属性与进度
+// 条件（物品按命名空间 ID 存储，跨 Minecraft 版本仍可读）。写入为“临时
+// 文件 + 重命名”的原子替换。
 //
 // 保存时机：玩家退出（会话结束时）、服务器关闭（会话关闭同样走退出路径）
 // 与周期自动保存（defaultPlayerAutosaveInterval）；死亡状态一并保存，
@@ -93,6 +93,8 @@ type playerRecord struct {
 	// Attributes 是玩家属性的基础值与修饰符（见 attributes.go 的
 	// storedAttribute）；旧记录缺省表示全部使用默认值。
 	Attributes []storedAttribute `json:"attributes,omitempty"`
+	// Advancements 是已完成的进度条件；旧记录缺省表示没有进度。
+	Advancements []advancementProgressRecord `json:"advancements,omitempty"`
 }
 
 // spawnRecord 是持久化的床重生点。
@@ -388,6 +390,7 @@ func playerRecordFromSession(player *session) playerRecord {
 	foodTimer := player.foodTimer
 	bedSpawn := player.bedSpawn
 	attributes := player.storedAttributesLocked()
+	advancements := storedAdvancementProgressLocked(player)
 	player.stateMu.Unlock()
 	dead := player.dead.Load()
 	gameMode := player.gameModeID()
@@ -439,6 +442,7 @@ func playerRecordFromSession(player *session) playerRecord {
 		Effects:      storedEffects(player.activeEffects()),
 		Spawn:        storedBedSpawn(bedSpawn),
 		Attributes:   attributes,
+		Advancements: advancements,
 	}
 }
 
@@ -503,7 +507,8 @@ func enderItemsOf(player *session) []playerItem {
 // applyPlayerRecord 把持久化的玩家状态应用到会话（进入世界前调用）。
 // 位置非法（NaN/Inf）时回退到出生点；死亡状态保持死亡（客户端显示死亡界面，
 // 等待重生请求）；非死亡记录的非法生命值按满生命处理；
-// 未知物品（例如来自其他版本的记录）会被跳过。
+// 未知物品（例如来自其他版本的记录）会被跳过；进度条件只恢复数据包中
+// 仍存在的进度与条件，其余丢弃。
 func (s *session) applyPlayerRecord(record playerRecord) {
 	// 先恢复维度（位置回退需要知道所在维度的出生点）。
 	if dim, ok := world.ParseDimension(record.Dimension); ok {
@@ -648,6 +653,9 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 
 	// 选中的快捷栏槽位（越界值由 setter 忽略，保持默认 0）。
 	s.setSelectedHotbarSlot(int(record.SelectedSlot))
+
+	// 进度条件（旧记录缺省表示没有进度；数据包中已不存在的进度/条件丢弃）。
+	restoreAdvancementProgress(s.server, s, record.Advancements)
 
 	for _, stored := range record.EnderItems {
 		if stored.Slot < 0 || stored.Slot >= enderChestSlots || stored.Count <= 0 {

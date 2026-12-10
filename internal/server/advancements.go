@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 
+	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
 
@@ -23,9 +25,10 @@ import (
 //
 // 本文件提供数据与进度基础：解析数据包中的进度定义、按 Server 惰性
 // 加载注册表，并在会话上记录条件完成状态。玩家击杀生物时，击杀触发器
-// （player_killed_entity/kill_entity）授予匹配条件并发放 experience 奖励；
-// 本阶段不发送进度或经验数据包、不发放战利品/配方奖励、不持久化玩家
-// 进度；/advancement grant|revoke 命令见 commands_advancement.go。
+// （player_killed_entity/kill_entity）授予匹配条件并发放 experience、loot
+// 奖励；玩家进度写入 players.json 并在进入世界时恢复（见 players_file.go）。
+// 本阶段不发送进度或经验数据包、不发放配方/函数奖励；/advancement
+// grant|revoke 命令见 commands_advancement.go。
 //
 // 支持的目录布局：
 //
@@ -91,8 +94,8 @@ type advancementRequirements struct {
 }
 
 // advancementRewards 是进度奖励；Experience 在进度新完成时由击杀触发器
-// 发放，Recipes/Loot/Function 本阶段只保留数据。Function 为单个函数 ID
-// （不支持新版本的多函数列表形式）。
+// 发放，Loot 中的战利品表会给玩家抽取物品。Recipes/Function 本阶段只保留
+// 数据。Function 为单个函数 ID（不支持新版本的多函数列表形式）。
 type advancementRewards struct {
 	Experience int32
 	Recipes    []string
@@ -106,6 +109,13 @@ type advancementRegistry struct {
 	entries map[string]*advancement
 	loaded  bool
 	loadErr error
+}
+
+// advancementProgressRecord 是玩家进度在 players.json 中的持久化条目：
+// 只保存已完成的条件；未完成或未知条件不写入。
+type advancementProgressRecord struct {
+	ID       string   `json:"id"`
+	Criteria []string `json:"criteria"`
 }
 
 // advancementJSON 是进度文件的解码中间结构（未知字段被忽略）。
@@ -626,6 +636,114 @@ func (s *Server) advancementCompleted(player *session, advancementID string) boo
 	return completed
 }
 
+// storedAdvancementProgressLocked 把玩家进度转为 players.json 条目：
+// 只保留已完成的条件，按 id/条件名排序保证输出确定。调用方必须持有
+// player.stateMu。
+func storedAdvancementProgressLocked(player *session) []advancementProgressRecord {
+	if player == nil || len(player.advancementProgress) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(player.advancementProgress))
+	for id := range player.advancementProgress {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]advancementProgressRecord, 0, len(ids))
+	for _, id := range ids {
+		progress := player.advancementProgress[id]
+		criteria := make([]string, 0, len(progress))
+		for name, completed := range progress {
+			if completed {
+				criteria = append(criteria, name)
+			}
+		}
+		if len(criteria) == 0 {
+			continue
+		}
+		sort.Strings(criteria)
+		out = append(out, advancementProgressRecord{ID: id, Criteria: criteria})
+	}
+	return out
+}
+
+// restoreAdvancementProgress 从 players.json 条目恢复已完成的进度条件。
+// 数据包可能已删除或改名：未知进度 ID 与未知条件直接丢弃，重复条件
+// 合并；旧记录没有该字段时 entries 为空，保持无进度。
+func restoreAdvancementProgress(server *Server, player *session, entries []advancementProgressRecord) {
+	if server == nil || player == nil || len(entries) == 0 {
+		return
+	}
+	restored := make(map[string]map[string]bool)
+	for _, entry := range entries {
+		adv, ok := server.advancementByID(entry.ID)
+		if !ok {
+			continue
+		}
+		for _, name := range entry.Criteria {
+			name = strings.TrimSpace(name)
+			if _, ok := adv.Criteria[name]; !ok {
+				continue
+			}
+			progress := restored[adv.ID]
+			if progress == nil {
+				progress = make(map[string]bool)
+				restored[adv.ID] = progress
+			}
+			progress[name] = true
+		}
+	}
+	if len(restored) == 0 {
+		return
+	}
+	player.stateMu.Lock()
+	if player.advancementProgress == nil {
+		player.advancementProgress = make(map[string]map[string]bool, len(restored))
+	}
+	for id, progress := range restored {
+		player.advancementProgress[id] = progress
+	}
+	player.stateMu.Unlock()
+}
+
+// awardAdvancementRewards 发放进度新完成时的奖励：经验与 rewards.loot。
+// 战利品表按 rollLootTable 抽取（原版 ADVANCEMENT_REWARD 上下文没有额外
+// 实体/方块参数），未注册的战利品表静默跳过（数据包可能引用本阶段尚未
+// 支持的原版战利品表）；recipe/function 奖励本阶段不发放。
+func (s *Server) awardAdvancementRewards(player *session, adv *advancement) {
+	if s == nil || player == nil || adv == nil {
+		return
+	}
+	if experience := adv.Rewards.Experience; experience > 0 {
+		player.addExperience(experience)
+	}
+	for _, tableID := range adv.Rewards.Loot {
+		table, ok := s.lootTableByID(tableID)
+		if !ok {
+			continue
+		}
+		for _, stack := range rollLootTable(s, table, lootRollContext{}) {
+			s.giveAdvancementLoot(player, stack)
+		}
+	}
+}
+
+// giveAdvancementLoot 把一件奖励物品放入玩家物品栏并同步变更槽位；
+// 放不下的部分掉落在玩家脚边。
+func (s *Server) giveAdvancementLoot(player *session, stack item.Stack) {
+	if s == nil || player == nil || stack.IsEmpty() {
+		return
+	}
+	remaining, changed := player.inventory.Add(stack)
+	for _, slot := range changed {
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), player.inventory.Get(slot).AppendSlot(nil)))
+	}
+	if remaining <= 0 {
+		return
+	}
+	stack.Count = remaining
+	s.dropItemFromPlayerStack(player, stack)
+}
+
 // 击杀类触发器名称。原版 player_killed_entity 在玩家击杀生物时触发；
 // kill_entity 的 conditions 形状与之相同，一并支持。
 const (
@@ -634,8 +752,8 @@ const (
 )
 
 // advancementTriggerKillEntity 扫描已加载进度中触发类型为击杀触发器的条件，
-// 把匹配 entityName 的条件授予玩家。新完成的进度按 rewards.experience 增加
-// 玩家经验（只更新服务端状态，不发送客户端数据包）。
+// 把匹配 entityName 的条件授予玩家。新完成的进度按 rewards 发放经验与
+// 战利品奖励（只更新服务端状态与物品栏，不发送进度数据包）。
 //
 // conditions 只支持可静态判定的简单形状：缺省/空对象匹配任意击杀；entity
 // 为实体类型字符串、{"type":...}、{"tag":...} 或带 # 前缀的标签，以及
@@ -684,9 +802,7 @@ func advancementTriggerKillEntity(server *Server, player *session, entityName st
 	}
 	for _, match := range matches {
 		if server.grantAdvancementCriterion(player, match.advancement.ID, match.name) {
-			if experience := match.advancement.Rewards.Experience; experience > 0 {
-				player.addExperience(experience)
-			}
+			server.awardAdvancementRewards(player, match.advancement)
 		}
 	}
 }
