@@ -174,6 +174,43 @@ const (
 	mobLoveTicks = 600
 	// mobBreedCooldownTicks 是繁殖后/幼年出生后的成长冷却（原版 6000 tick）。
 	mobBreedCooldownTicks = 6000
+
+	// 熊猫基因取值（原版 Panda.Gene）。
+	pandaGeneNormal     = 0
+	pandaGeneLazy       = 1
+	pandaGeneWorried    = 2
+	pandaGenePlayful    = 3
+	pandaGeneBrown      = 4
+	pandaGeneWeak       = 5
+	pandaGeneAggressive = 6
+
+	// 熊猫 metadata 22 的标志位（原版 Panda 的 getFlag/setFlag）。
+	pandaFlagSneezing = 2
+	pandaFlagRolling  = 4
+	pandaFlagSitting  = 8
+	pandaFlagOnBack   = 16
+
+	// 熊猫喷嚏状态：原版每 tick 递增 sneezeTime，大于 20 时结束并触发
+	// 喷嚏效果；喷嚏计时本身同步到 metadata 18 供客户端模型播放动画。
+	pandaSneezeTicks = 20
+	// 原版 PandaSneezeGoal：幼年熊猫 1/6000，weak 基因 1/500。
+	pandaSneezeChance     = 6000
+	pandaWeakSneezeChance = 500
+	// 原版 PandaLieOnBackGoal：lazy 熊猫每 tick 1/400 开始仰卧，
+	// 仰卧中每 tick 1/2000 结束，结束后冷却 200 tick。
+	pandaOnBackChance        = 400
+	pandaOnBackStopChance    = 2000
+	pandaOnBackCooldownTicks = 200
+	// 原版打喷嚏惊吓范围（AABB.inflate(10.0)）与熊猫碰撞箱宽度 1.3。
+	pandaSneezeReactionRange = 10.0
+	pandaWidth               = 1.3
+	// 原版 LivingEntity.jumpFromGround / travel 的垂直运动常量。
+	pandaJumpVelocity = 0.42
+	pandaJumpGravity  = 0.08
+	pandaJumpDrag     = 0.98
+	// 原版 gameplay/panda_sneeze 礼物表：slime_ball(1) 权重 1、
+	// empty 权重 699。
+	pandaSneezeSlimeRolls = 700
 	// 鸡下蛋倒计时范围（原版 Chicken：nextInt(6000)+6000）。
 	mobChickenEggMinTicks = 6000
 	mobChickenEggMaxTicks = 12000
@@ -1008,13 +1045,24 @@ type mob struct {
 	WardenDarknessCooldown int
 	// WitherSummoned 标记凋灵是否已经在半血阶段召唤过凋灵骷髅。
 	WitherSummoned bool
-	// PandaVariant 是熊猫主基因（0 normal、1 lazy、2 worried、3 playful、
-	// 4 brown、5 weak、6 aggressive）。
-	PandaVariant uint8
-	// PandaFlags/PandaRollTicks 是熊猫 metadata 22 的翻滚/坐下标志与翻滚
-	// 剩余 tick；当前实现 playful 熊猫的翻滚视觉。
-	PandaFlags     uint8
-	PandaRollTicks int
+	// PandaVariant/PandaHiddenVariant 是熊猫主基因与隐藏基因（0 normal、
+	// 1 lazy、2 worried、3 playful、4 brown、5 weak、6 aggressive）。
+	// 隐藏基因参与繁殖时的子代基因选择；主基因同步到客户端。
+	PandaVariant       uint8
+	PandaHiddenVariant uint8
+	// PandaFlags 是 metadata 22 的标志位（bit2 打喷嚏、bit4 翻滚、
+	// bit8 坐下、bit16 仰卧）。PandaRollTicks 是翻滚剩余 tick；
+	// PandaSneezeTicks 是当前喷嚏已持续的 tick（原版 sneezeTime）。
+	PandaFlags       uint8
+	PandaRollTicks   int
+	PandaSneezeTicks int
+	// PandaOnBackCooldown 是仰卧结束后的再次仰卧冷却（原版 200 tick）。
+	PandaOnBackCooldown int
+	// PandaHopVelocity/PandaHopGroundY 是打喷嚏惊吓跳跃的垂直速度与
+	// 起跳地面高度；gmcs 生物没有通用垂直速度，这里用原版跳跃初速
+	// 0.42、重力 0.08、阻力 0.98 驱动一次有界跳跃。
+	PandaHopVelocity float64
+	PandaHopGroundY  float64
 	// ArmadilloState 是犰狳 DATA_STATE（1.21.11 Armadillo.State 枚举序号：
 	// idle=0、rolling=1、scared=2、unrolling=3）。ArmadilloStateTicks 是
 	// 当前状态已持续的 tick；ArmadilloDangerTicks 是 danger_detected_recently
@@ -1859,6 +1907,150 @@ func appendMobMove(m *mob, w *world.World, moves *[]pendingMove, insides *[]insi
 	}
 }
 
+// pendingPandaBirth 是一次熊猫繁殖的幼年个体与其继承的基因。熊猫基因
+// 必须在 Add Entity 元数据发出前写入，因此单独于通用 pendingBirth 处理。
+type pendingPandaBirth struct {
+	dim          world.Dimension
+	x, y, z      float64
+	main, hidden uint8
+}
+
+// pendingPandaDrop 是熊猫打喷嚏产生的礼物掉落（slime_ball）。
+type pendingPandaDrop struct {
+	dim     world.Dimension
+	x, y, z float64
+}
+
+// pandaGeneFromRoll 复刻原版 Panda.Gene.getRandom：先 nextInt(16)，
+// 再按 1 lazy、2 worried、3 playful、4 aggressive、5–8 weak、9–10 brown、
+// 其余 normal 映射。
+func pandaGeneFromRoll(roll uint64) uint8 {
+	n := roll % 16
+	switch {
+	case n == 0:
+		return pandaGeneLazy
+	case n == 1:
+		return pandaGeneWorried
+	case n == 2:
+		return pandaGenePlayful
+	case n == 4:
+		return pandaGeneAggressive
+	case n < 9:
+		return pandaGeneWeak
+	case n < 11:
+		return pandaGeneBrown
+	default:
+		return pandaGeneNormal
+	}
+}
+
+// pandaVariant 对应原版 Panda.getVariant：recessive 基因（brown/weak）只在
+// 主基因与隐藏基因相同时表现，否则表现为 normal；显性基因由主基因决定。
+// 客户端使用同一规则计算外观变体。
+func pandaVariant(m *mob) uint8 {
+	main := m.PandaVariant
+	if main == pandaGeneBrown || main == pandaGeneWeak {
+		if main == m.PandaHiddenVariant {
+			return main
+		}
+		return pandaGeneNormal
+	}
+	return main
+}
+
+// pandaOneOfGenes 对应原版 Panda.getOneOfGenes：随机返回主基因或隐藏基因。
+func pandaOneOfGenes(m *mob, roll uint64) uint8 {
+	if roll&1 == 0 {
+		return m.PandaVariant
+	}
+	return m.PandaHiddenVariant
+}
+
+// pandaOffspringGenes 复刻原版 Panda.setGenesFromParents：先按 50% 决定
+// 哪个亲代提供主基因、哪个提供隐藏基因，再各自有 1/32 概率重掷为
+// Gene.getRandom 的随机基因。调用方必须持有 entityMu（s.nextRandom 可重入）。
+func (s *Server) pandaOffspringGenes(mother, father *mob) (main, hidden uint8) {
+	if s.nextRandom()&1 == 0 {
+		main = pandaOneOfGenes(mother, s.nextRandom())
+		hidden = pandaOneOfGenes(father, s.nextRandom())
+	} else {
+		main = pandaOneOfGenes(father, s.nextRandom())
+		hidden = pandaOneOfGenes(mother, s.nextRandom())
+	}
+	if s.nextRandom()%32 == 0 {
+		main = pandaGeneFromRoll(s.nextRandom())
+	}
+	if s.nextRandom()%32 == 0 {
+		hidden = pandaGeneFromRoll(s.nextRandom())
+	}
+	return main, hidden
+}
+
+// pandaCanAct 对应原版 Panda.canPerformAction：坐下、仰卧、进食、翻滚、
+// 打喷嚏时不能开始其他动作。gmcs 未实现进食，因此只检查标志与翻滚。
+func pandaCanAct(m *mob) bool {
+	return m.PandaRollTicks == 0 &&
+		m.PandaFlags&(pandaFlagSneezing|pandaFlagRolling|pandaFlagSitting|pandaFlagOnBack) == 0
+}
+
+// pandaFlagsUpdate 生成一次 metadata 22 同步包（标志变化时使用）。
+func pandaFlagsUpdate(m *mob) pendingPacket {
+	return pendingPacket{
+		dim: m.Dim, x: m.X, z: m.Z,
+		packet: protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaFlagsIndex, m.PandaFlags),
+	}
+}
+
+// pandaSneezeDropsSlime 对应 gameplay/panda_sneeze 礼物表：1/700 掉落
+// 1 个 slime_ball，其余 699 权重为空。
+func pandaSneezeDropsSlime(roll uint64) bool {
+	return roll%pandaSneezeSlimeRolls == 0
+}
+
+// pandaSneezeLocked 触发一次喷嚏：粒子、音效、附近成年熊猫惊吓跳跃，
+// 以及 1/700 的 slime_ball 礼物掉落。调用方必须持有 entityMu；
+// 掉落延后到解锁后生成（spawnItem 会再次加 entityMu）。
+func (s *Server) pandaSneezeLocked(m *mob, w *world.World, ageUps *[]pendingPacket, drops *[]pendingPandaDrop) {
+	yaw := float64(m.Yaw) * math.Pi / 180
+	x := m.X - (pandaWidth+1)*0.5*math.Sin(yaw)
+	y := m.Y - 0.1
+	z := m.Z + (pandaWidth+1)*0.5*math.Cos(yaw)
+	if particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:sneeze"); ok {
+		*ageUps = append(*ageUps, pendingPacket{
+			dim: m.Dim, x: m.X, z: m.Z,
+			packet: protocol.EncodeLevelParticles(x, y, z, 0, 0, 0, 0, 1, particleID, false),
+		})
+	}
+	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.panda.sneeze"); ok {
+		*ageUps = append(*ageUps, pendingPacket{
+			dim: m.Dim, x: m.X, z: m.Z,
+			packet: protocol.EncodeEntitySoundEffect(soundID, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0),
+		})
+	}
+	for _, other := range s.mobs {
+		if other == m || other.Dead || other.Kind != mobPanda || other.Dim != m.Dim {
+			continue
+		}
+		if other.Baby || other.PandaHopVelocity != 0 || !pandaCanAct(other) {
+			continue
+		}
+		if math.Abs(other.X-m.X) > pandaSneezeReactionRange ||
+			math.Abs(other.Y-m.Y) > pandaSneezeReactionRange ||
+			math.Abs(other.Z-m.Z) > pandaSneezeReactionRange {
+			continue
+		}
+		if w != nil && mobBoxHasWater(w, mobBox(other.X, other.Y, other.Z)) {
+			continue
+		}
+		// 原版 jumpFromGround：nearby 熊猫获得一次垂直跳跃速度。
+		other.PandaHopGroundY = other.Y
+		other.PandaHopVelocity = pandaJumpVelocity
+	}
+	if pandaSneezeDropsSlime(s.nextRandom()) {
+		*drops = append(*drops, pendingPandaDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
+	}
+}
+
 // tickMobs 更新全部生物：追击/游荡、攻击玩家、清理死亡与远离的生物。
 func (s *Server) tickMobs(players []*session) {
 	if !s.mobsEnabled {
@@ -1895,6 +2087,10 @@ func (s *Server) tickMobs(players []*session) {
 	// 雪傀儡雪迹同理：锁内只记录位置，解锁后再写方块并广播。
 	var snowTrails []pendingSnowTrail
 	var catGifts []pendingCatGift
+	// 熊猫繁殖需要把继承的基因带到解锁后的生成阶段；喷嚏礼物掉落同样
+	// 要等解锁后调用 spawnItem。事件稀少，无事件帧不分配切片。
+	var pandaBirths []pendingPandaBirth
+	var pandaDrops []pendingPandaDrop
 	var pufferPoisonTargets []*session
 	var froglightDrops []pendingFroglight
 	var sheepGrassEats []pendingSheepGrass
@@ -2292,6 +2488,84 @@ func (s *Server) tickMobs(players []*session) {
 			}
 		}
 		if m.Kind == mobPanda {
+			pandaWorld := s.worldFor(m.Dim)
+			pandaInWater := pandaWorld != nil && mobBoxHasWater(pandaWorld, mobBox(m.X, m.Y, m.Z))
+			// 打喷嚏惊吓跳跃：用原版跳跃初速/重力/阻力推进高度，逐 tick
+			// 位置同步；落地后精确回到起跳高度。
+			if m.PandaHopVelocity != 0 {
+				m.Y += m.PandaHopVelocity
+				m.PandaHopVelocity = (m.PandaHopVelocity - pandaJumpGravity) * pandaJumpDrag
+				if m.PandaHopVelocity <= 0 && m.Y <= m.PandaHopGroundY {
+					m.Y = m.PandaHopGroundY
+					m.PandaHopVelocity = 0
+				}
+				moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
+			}
+			// 担心基因的熊猫在雷雨中坐下（原版 Panda.aiStep）。
+			sitting := m.PandaFlags&pandaFlagSitting != 0
+			wantSitting := pandaVariant(m) == pandaGeneWorried && s.weather.thundering && !pandaInWater
+			if sitting != wantSitting {
+				if wantSitting {
+					m.PandaFlags |= pandaFlagSitting
+				} else {
+					m.PandaFlags &^= pandaFlagSitting
+				}
+				ageUps = append(ageUps, pandaFlagsUpdate(m))
+			}
+			// 喷嚏状态机：原版 PandaSneezeGoal 只由幼年熊猫触发（weak
+			// 基因概率更高）；sneezeTime > 20 时结算一次喷嚏。
+			if m.PandaFlags&pandaFlagSneezing != 0 {
+				m.PandaSneezeTicks++
+				if m.PandaSneezeTicks > pandaSneezeTicks {
+					m.PandaFlags &^= pandaFlagSneezing
+					m.PandaSneezeTicks = 0
+					ageUps = append(ageUps, pandaFlagsUpdate(m), pendingPacket{
+						dim: m.Dim, x: m.X, z: m.Z,
+						packet: protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataPandaSneezeTimeIndex, 0),
+					})
+					s.pandaSneezeLocked(m, pandaWorld, &ageUps, &pandaDrops)
+				} else {
+					// 客户端熊猫模型用 metadata 18 的计时播放喷嚏动画；
+					// 原版每 tick 同步 SynchedEntityData 的变化。
+					ageUps = append(ageUps, pendingPacket{
+						dim: m.Dim, x: m.X, z: m.Z,
+						packet: protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataPandaSneezeTimeIndex, int32(m.PandaSneezeTicks)),
+					})
+					if m.PandaSneezeTicks == 1 {
+						if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.panda.pre_sneeze"); ok {
+							ageUps = append(ageUps, pendingPacket{
+								dim: m.Dim, x: m.X, z: m.Z,
+								packet: protocol.EncodeEntitySoundEffect(soundID, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0),
+							})
+						}
+					}
+				}
+			} else if m.Baby && pandaCanAct(m) {
+				chance := uint64(pandaSneezeChance)
+				if pandaVariant(m) == pandaGeneWeak {
+					chance = pandaWeakSneezeChance
+				}
+				if s.nextRandom()%chance == 0 {
+					m.PandaFlags |= pandaFlagSneezing
+					ageUps = append(ageUps, pandaFlagsUpdate(m))
+				}
+			}
+			// lazy 熊猫随机仰卧；水中或 1/2000 概率结束，结束后冷却
+			// 200 tick（原版 PandaLieOnBackGoal）。
+			if m.PandaOnBackCooldown > 0 {
+				m.PandaOnBackCooldown--
+			}
+			if m.PandaFlags&pandaFlagOnBack != 0 {
+				if pandaInWater || s.nextRandom()%pandaOnBackStopChance == 0 {
+					m.PandaFlags &^= pandaFlagOnBack
+					m.PandaOnBackCooldown = pandaOnBackCooldownTicks
+					ageUps = append(ageUps, pandaFlagsUpdate(m))
+				}
+			} else if pandaVariant(m) == pandaGeneLazy && m.PandaOnBackCooldown == 0 && pandaCanAct(m) &&
+				s.nextRandom()%pandaOnBackChance == 0 {
+				m.PandaFlags |= pandaFlagOnBack
+				ageUps = append(ageUps, pandaFlagsUpdate(m))
+			}
 			if m.PandaRollTicks > 0 {
 				m.PandaRollTicks--
 				// 翻滚期间实际向前移动；原版 PandaRollGoal 也会推动实体。
@@ -2305,19 +2579,13 @@ func (s *Server) tickMobs(players []*session) {
 					}
 				}
 				if m.PandaRollTicks == 0 {
-					m.PandaFlags &^= 4
-					ageUps = append(ageUps, pendingPacket{
-						dim: m.Dim, x: m.X, z: m.Z,
-						packet: protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaFlagsIndex, m.PandaFlags),
-					})
+					m.PandaFlags &^= pandaFlagRolling
+					ageUps = append(ageUps, pandaFlagsUpdate(m))
 				}
-			} else if m.PandaVariant == 3 && s.nextRandom()%800 == 0 {
-				m.PandaFlags |= 4
+			} else if pandaVariant(m) == pandaGenePlayful && pandaCanAct(m) && s.nextRandom()%800 == 0 {
+				m.PandaFlags |= pandaFlagRolling
 				m.PandaRollTicks = 40
-				ageUps = append(ageUps, pendingPacket{
-					dim: m.Dim, x: m.X, z: m.Z,
-					packet: protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaFlagsIndex, m.PandaFlags),
-				})
+				ageUps = append(ageUps, pandaFlagsUpdate(m))
 			}
 		}
 		mobWorld := s.worldFor(m.Dim)
@@ -2407,10 +2675,20 @@ func (s *Server) tickMobs(players []*session) {
 						partner.LoveTicks = 0
 						m.BreedCooldown = mobBreedCooldownTicks
 						partner.BreedCooldown = mobBreedCooldownTicks
-						births = append(births, pendingBirth{
-							dim: m.Dim, kind: m.Kind,
-							x: (m.X + partner.X) / 2, y: m.Y, z: (m.Z + partner.Z) / 2,
-						})
+						birthX := (m.X + partner.X) / 2
+						birthZ := (m.Z + partner.Z) / 2
+						if m.Kind == mobPanda {
+							// 熊猫基因在生成包发出前按原版规则继承。
+							main, hidden := s.pandaOffspringGenes(m, partner)
+							pandaBirths = append(pandaBirths, pendingPandaBirth{
+								dim: m.Dim, x: birthX, y: m.Y, z: birthZ, main: main, hidden: hidden,
+							})
+						} else {
+							births = append(births, pendingBirth{
+								dim: m.Dim, kind: m.Kind,
+								x: birthX, y: m.Y, z: birthZ,
+							})
+						}
 						ageUps = append(ageUps,
 							pendingPacket{dim: m.Dim, packet: protocol.EncodeEntityEvent(m.ID, protocol.EntityEventLove), x: m.X, z: m.Z},
 							pendingPacket{dim: partner.Dim, packet: protocol.EncodeEntityEvent(partner.ID, protocol.EntityEventLove), x: partner.X, z: partner.Z},
@@ -2558,8 +2836,8 @@ func (s *Server) tickMobs(players []*session) {
 		// 被动生物只游荡；猪灵未被激怒时保持中立；末影人未被激怒
 		// （被注视/受击）时同样不索敌。
 		neutral := mobNeutralUntilProvoked(m.Kind) && !m.Angry
-		if m.Kind == mobPanda && m.PandaVariant == 6 {
-			neutral = false // aggressive 主基因的熊猫主动攻击玩家
+		if m.Kind == mobPanda && pandaVariant(m) == pandaGeneAggressive {
+			neutral = false // aggressive 变体的熊猫主动攻击玩家
 		}
 		if stats.passive || neutral {
 			nearest = nil
@@ -3127,8 +3405,10 @@ func (s *Server) tickMobs(players []*session) {
 				attemptedMove = true
 				moved = s.fleeMob(mobWorld, m, stats.walkSpeed*mobPanicSpeed)
 			default:
-				if m.Sitting {
-					// 坐下时停止游荡/跟随，但仍保留计时与受击逻辑。
+				if m.Sitting || (m.Kind == mobPanda &&
+					(m.PandaFlags&(pandaFlagSitting|pandaFlagOnBack) != 0 || m.PandaHopVelocity != 0)) {
+					// 坐下/仰卧时停止游荡/跟随；喷嚏惊吓跳跃期间也不驱动
+					// AI 水平移动，避免与垂直位置同步互相覆盖。
 					m.WanderTicks = 0
 					break
 				}
@@ -3288,6 +3568,9 @@ func (s *Server) tickMobs(players []*session) {
 	for _, gift := range catGifts {
 		s.spawnMobLootItem(gift.dim, gift.x, gift.y, gift.z, s.catGiftItem(), 1)
 	}
+	for _, drop := range pandaDrops {
+		s.spawnMobLootItem(drop.dim, drop.x, drop.y, drop.z, "minecraft:slime_ball", 1)
+	}
 	for _, drop := range equipmentDrops {
 		for _, stack := range drop.equipment {
 			if stack.IsEmpty() {
@@ -3384,6 +3667,13 @@ func (s *Server) tickMobs(players []*session) {
 			s.broadcastToNearby(dim, packet, x, z, players)
 		}
 		s.spawnXPOrbs(birth.dim, birth.x, birth.y+0.5, birth.z, 1+int32(s.nextInt(7)))
+	}
+	for _, birth := range pandaBirths {
+		// addPandaOffspringMob 直接以幼年形态生成，基因在 Add Entity
+		// 元数据包发出前已确定，不会出现随机基因的中间态。
+		if child := s.addPandaOffspringMob(birth.dim, birth.x, birth.y, birth.z, birth.main, birth.hidden); child != nil {
+			s.spawnXPOrbs(birth.dim, birth.x, birth.y+0.5, birth.z, 1+int32(s.nextInt(7)))
+		}
 	}
 	for _, egg := range eggs {
 		stack, err := item.FromName("minecraft:egg", 1)

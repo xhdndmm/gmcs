@@ -1250,8 +1250,15 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, armadilloStateMetadata(m.ID, m.ArmadilloState))
 	}
 	if m.Kind == mobPanda {
-		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaMainGeneIndex, m.PandaVariant))
-		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaFlagsIndex, m.PandaFlags))
+		packets = append(packets,
+			protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaMainGeneIndex, m.PandaVariant),
+			protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaHiddenGeneIndex, m.PandaHiddenVariant),
+			protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaFlagsIndex, m.PandaFlags))
+		if m.PandaSneezeTicks > 0 {
+			// 迟到跟踪的玩家需要当前的喷嚏动画计时（metadata 18）。
+			packets = append(packets, protocol.EncodeEntityMetadataVarInt(
+				m.ID, protocol.EntityMetadataPandaSneezeTimeIndex, int32(m.PandaSneezeTicks)))
+		}
 	}
 	if m.Kind == mobMannequin {
 		packets = append(packets,
@@ -1519,6 +1526,19 @@ func (s *Server) addBabyMob(dim world.Dimension, kind mobKind, x, y, z float64) 
 
 // addMobSpawn 是 addMob/addMobSized/addBabyMob 的共同实现。
 func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64, size int, forceBaby bool) *mob {
+	return s.addMobSpawnWithPandaGenes(dim, kind, x, y, z, size, forceBaby, -1, -1)
+}
+
+// addPandaOffspringMob 生成一只继承父母基因的幼年熊猫。基因在 Add Entity
+// 与元数据包构造前写入，避免先发随机基因再补发的中间态。
+func (s *Server) addPandaOffspringMob(dim world.Dimension, x, y, z float64, main, hidden uint8) *mob {
+	return s.addMobSpawnWithPandaGenes(dim, mobPanda, x, y, z, 0, true, int(main), int(hidden))
+}
+
+// addMobSpawnWithPandaGenes 是 addMobSpawn 的实现；mainGene/hiddenGene 为
+// 负数时按原版生成规则随机（主基因沿用既有 0–6 均匀分布，隐藏基因使用
+// Panda.Gene.getRandom 的 1/16 权重表）。
+func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x, y, z float64, size int, forceBaby bool, mainGene, hiddenGene int) *mob {
 	if kind >= mobKindCount {
 		return nil
 	}
@@ -1557,7 +1577,16 @@ func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64,
 		m.FrogVariant = s.frogVariantAt(dim, x, z)
 	}
 	if kind == mobPanda {
-		m.PandaVariant = uint8(s.nextRandom() % 7)
+		if mainGene >= 0 {
+			m.PandaVariant = uint8(mainGene)
+		} else {
+			m.PandaVariant = uint8(s.nextRandom() % 7)
+		}
+		if hiddenGene >= 0 {
+			m.PandaHiddenVariant = uint8(hiddenGene)
+		} else {
+			m.PandaHiddenVariant = pandaGeneFromRoll(s.nextRandom())
+		}
 	}
 	if kind == mobMannequin {
 		// Mannequin.defineSynchedData 默认隐藏所有模型层、右手与描述组件。

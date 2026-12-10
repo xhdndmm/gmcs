@@ -347,8 +347,10 @@ type mobRecord struct {
 	Sheared bool `json:"sheared,omitempty"`
 	// FrogVariant 是青蛙变体（0 temperate、1 warm、2 cold）。
 	FrogVariant uint8 `json:"frog_variant,omitempty"`
-	// PandaVariant 是熊猫主基因（0–6）。
-	PandaVariant uint8 `json:"panda_variant,omitempty"`
+	// PandaVariant/PandaHiddenVariant 是熊猫主基因与隐藏基因（0–6）。
+	// 旧存档缺少隐藏基因时按 normal(0) 恢复。
+	PandaVariant       uint8 `json:"panda_variant,omitempty"`
+	PandaHiddenVariant uint8 `json:"panda_hidden_variant,omitempty"`
 	// LifeTicks 是恼鬼等临时召唤生物的剩余寿命。
 	LifeTicks int `json:"life_ticks,omitempty"`
 	// PersistenceRequired 禁止按距离反弃用。
@@ -540,6 +542,7 @@ func (s *Server) saveEntities() error {
 			Sheared:                    m.Sheared,
 			FrogVariant:                m.FrogVariant,
 			PandaVariant:               m.PandaVariant,
+			PandaHiddenVariant:         m.PandaHiddenVariant,
 			LifeTicks:                  m.LifeTicks,
 			PersistenceRequired:        m.PersistenceRequired,
 			NoAI:                       m.NoAI,
@@ -897,6 +900,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		if kind == mobPanda {
 			m.PandaVariant = min(record.PandaVariant, 6)
+			m.PandaHiddenVariant = min(record.PandaHiddenVariant, 6)
 		}
 		if kind == mobMannequin {
 			// 旧存档没有 mannequin_configured，保持官方默认值；新存档

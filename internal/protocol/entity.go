@@ -602,13 +602,25 @@ func EncodeInitializeWorldBorder(x, z, oldDiameter, newDiameter float64, speed, 
 // 元数据索引（0–7 基类、8–15 生物、16 类型特有）。
 const EntityMetadataAgeableBabyIndex = 16
 
+// Panda 的 SynchedEntityData 访问器按字段声明顺序分配索引（1.21.11
+// Panda.cx/cz/cA/cB/cC/cD）：Entity 0–7、LivingEntity 8–14、Mob 15、
+// AgeableMob 16 之后，cx 17、cz 18、cA 19、cB 20、cC 21、cD 22。
+
 // EntityMetadataPandaMainGeneIndex 是 Panda 主基因（Byte，0 normal、1 lazy、
-// 2 worried、3 playful、4 brown、5 weak、6 aggressive）的元数据索引。
+// 2 worried、3 playful、4 brown、5 weak、6 aggressive）的元数据索引（cB）。
 const EntityMetadataPandaMainGeneIndex = 20
 
+// EntityMetadataPandaHiddenGeneIndex 是 Panda 隐藏基因（Byte，取值同主基因）
+// 的元数据索引（cC）；客户端用主基因 + 隐藏基因计算实际变体。
+const EntityMetadataPandaHiddenGeneIndex = 21
+
 // EntityMetadataPandaFlagsIndex 是 Panda 的 Byte 标志（bit2 打喷嚏、
-// bit4 翻滚、bit8 坐下、bit16 仰卧）。
+// bit4 翻滚、bit8 坐下、bit16 仰卧）的元数据索引（cD）。
 const EntityMetadataPandaFlagsIndex = 22
+
+// EntityMetadataPandaSneezeTimeIndex 是 Panda 打喷嚏计时（VarInt，cz）的
+// 元数据索引；客户端熊猫模型用该值驱动喷嚏动画。
+const EntityMetadataPandaSneezeTimeIndex = 18
 
 // EntityMetadataCreeperPoweredIndex 是苦力怕 Powered 布尔字段的元数据索引。
 const EntityMetadataCreeperPoweredIndex = 17
