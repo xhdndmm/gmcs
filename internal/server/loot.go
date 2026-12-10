@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"gmcs/internal/item"
+	"gmcs/internal/registry"
 )
 
 // 战利品表加载与抽取（S3.21、S3.22-25）。
@@ -29,8 +30,9 @@ import (
 //     minecraft:alternatives / minecraft:group（递归 children，最多 16 层）；
 //     minecraft:tag 及其它类型明确报错；
 //   - 条件/函数：保留原始 json.RawMessage 与对应的 condition/function 名称；
-//     抽取时仅求值 minecraft:random_chance、minecraft:killed_by_player 与
-//     minecraft:set_count，其它条件/函数按保守策略处理（见后文注释）。
+//     抽取时仅求值 minecraft:random_chance、minecraft:killed_by_player、
+//     minecraft:entity_properties、minecraft:set_count 与 minecraft:set_damage，
+//     其它条件/函数按保守策略处理（见后文注释）。
 //
 // weight/quality 遵循原版默认语义：weight 缺省为 1、quality 缺省为 0，
 // 抽取时条目权重为 max(1, weight + quality*luck)。
@@ -45,10 +47,12 @@ const (
 	lootNumberProviderConstant = "minecraft:constant"
 	lootNumberProviderUniform  = "minecraft:uniform"
 
-	lootFunctionSetCount = "minecraft:set_count"
+	lootFunctionSetCount  = "minecraft:set_count"
+	lootFunctionSetDamage = "minecraft:set_damage"
 
-	lootConditionRandomChance   = "minecraft:random_chance"
-	lootConditionKilledByPlayer = "minecraft:killed_by_player"
+	lootConditionRandomChance     = "minecraft:random_chance"
+	lootConditionKilledByPlayer   = "minecraft:killed_by_player"
+	lootConditionEntityProperties = "minecraft:entity_properties"
 
 	// maxLootEntryDepth 限制 children 递归深度，避免恶意 JSON 造成过深递归。
 	maxLootEntryDepth = 16
@@ -335,12 +339,13 @@ func parseLootPayload(raw json.RawMessage, kind string) (string, json.RawMessage
 
 // lootRollContext 是抽取战利品表的上下文。
 //
-// EntityProperties 预留给 minecraft:entity_properties 条件；当前没有任何
-// 已实现的条件读取该字段。
+// OnFire 与 EntityType 供 minecraft:entity_properties 条件判定；EntityType
+// 为空表示实体类型未知。
 type lootRollContext struct {
-	KilledByPlayer   bool
-	Luck             int32
-	EntityProperties map[string]string
+	KilledByPlayer bool
+	Luck           int32
+	OnFire         bool
+	EntityType     string
 }
 
 // rollLootTable 抽取一张战利品表并返回生成的物品堆栈。
@@ -398,6 +403,33 @@ func rollLootNumber(server *Server, provider lootNumberProvider) int32 {
 	}
 }
 
+// rollLootFloat 求值浮点数值提供器：constant 直接返回，uniform 按
+// nextRandomFloat24 在 [min,max) 内均匀取值。解析器已拒绝 min>max，这里
+// 仍做防御性交换；NaN 视为 0。
+func rollLootFloat(server *Server, provider lootNumberProvider) float64 {
+	switch provider.Type {
+	case lootNumberProviderConstant:
+		return lootNumberFloatValue(provider.Value)
+	case lootNumberProviderUniform:
+		low, high := provider.Min, provider.Max
+		if low > high {
+			low, high = high, low
+		}
+		return lootNumberFloatValue(low + (high-low)*server.nextRandomFloat24())
+	default:
+		return 0
+	}
+}
+
+// lootNumberFloatValue 把 NaN 归一为 0，其余值（含负数）原样返回，交由
+// 调用方按各自语义裁剪。
+func lootNumberFloatValue(value float64) float64 {
+	if math.IsNaN(value) {
+		return 0
+	}
+	return value
+}
+
 // lootNumberValue 将浮点数值限制到 [0, MaxInt32] 并向下取整；NaN 视为 0。
 func lootNumberValue(value float64) int32 {
 	if !(value > 0) {
@@ -450,6 +482,11 @@ type lootConditionJSON struct {
 	Chance float64 `json:"chance"`
 }
 
+// lootEntityPropertiesJSON 是 minecraft:entity_properties 的字段子集。
+type lootEntityPropertiesJSON struct {
+	Predicate json.RawMessage `json:"predicate"`
+}
+
 // lootConditionsPass 依次判定条件列表，全部满足才通过。
 func lootConditionsPass(server *Server, conditions []lootCondition, ctx lootRollContext) bool {
 	for i := range conditions {
@@ -481,9 +518,114 @@ func lootConditionPass(server *Server, condition lootCondition, ctx lootRollCont
 		return server.nextRandomFloat24() < wire.Chance
 	case lootConditionKilledByPlayer:
 		return ctx.KilledByPlayer
+	case lootConditionEntityProperties:
+		return lootEntityPropertiesPass(condition.Raw, ctx)
 	default:
 		return false
 	}
+}
+
+// lootEntityPropertiesPass 判定 minecraft:entity_properties 的谓词子集：
+// predicate.type、predicate.flags.is_on_fire 与 predicate.type_specific.type。
+// 任一可识别字段不匹配即失败；谓词中出现未知键时同样返回 false，避免把
+// 尚未理解的约束当成满足（宁可少给，也不错误多发）。
+func lootEntityPropertiesPass(raw json.RawMessage, ctx lootRollContext) bool {
+	var wire lootEntityPropertiesJSON
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return false
+	}
+	predicate, ok := parseLootJSONObject(wire.Predicate)
+	if !ok {
+		return false
+	}
+	for key := range predicate {
+		switch key {
+		case "type", "flags", "type_specific":
+		default:
+			return false
+		}
+	}
+	if value, ok := predicate["type"]; ok {
+		if !lootEntityTypeMatches(value, ctx.EntityType) {
+			return false
+		}
+	}
+	if value, ok := predicate["flags"]; ok {
+		if !lootEntityFlagsMatch(value, ctx.OnFire) {
+			return false
+		}
+	}
+	if value, ok := predicate["type_specific"]; ok {
+		if !lootEntityTypeSpecificMatch(value, ctx.EntityType) {
+			return false
+		}
+	}
+	return true
+}
+
+// parseLootJSONObject 把 raw 解析为 JSON 对象；缺失、null、数组等非对象
+// 形状返回 false。
+func parseLootJSONObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, false
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &object); err != nil {
+		return nil, false
+	}
+	return object, true
+}
+
+// lootEntityTypeMatches 要求谓词中的 type 与上下文实体类型完全一致；
+// 数组、空字符串等尚未支持的形状按保守策略返回 false。
+func lootEntityTypeMatches(raw json.RawMessage, entityType string) bool {
+	var want string
+	if err := json.Unmarshal(raw, &want); err != nil || want == "" {
+		return false
+	}
+	return entityType == want
+}
+
+// lootEntityFlagsMatch 只识别 flags.is_on_fire；未知 flags 键返回 false。
+func lootEntityFlagsMatch(raw json.RawMessage, onFire bool) bool {
+	flags, ok := parseLootJSONObject(raw)
+	if !ok {
+		return false
+	}
+	for key := range flags {
+		if key != "is_on_fire" {
+			return false
+		}
+	}
+	value, ok := flags["is_on_fire"]
+	if !ok {
+		return true
+	}
+	var want bool
+	if err := json.Unmarshal(value, &want); err != nil {
+		return false
+	}
+	return onFire == want
+}
+
+// lootEntityTypeSpecificMatch 只识别 type_specific.type；其它变体字段
+// （如 player 的游戏模式）尚未建模，出现时返回 false。
+func lootEntityTypeSpecificMatch(raw json.RawMessage, entityType string) bool {
+	specific, ok := parseLootJSONObject(raw)
+	if !ok {
+		return false
+	}
+	for key := range specific {
+		if key != "type" {
+			return false
+		}
+	}
+	value, ok := specific["type"]
+	if !ok {
+		return true
+	}
+	return lootEntityTypeMatches(value, entityType)
 }
 
 // lootEntryStacks 生成一个条目的物品堆栈；先判定条目自身条件。
@@ -542,6 +684,11 @@ type lootSetCountJSON struct {
 	Count json.RawMessage `json:"count"`
 }
 
+// lootSetDamageJSON 是 minecraft:set_damage 的字段子集。
+type lootSetDamageJSON struct {
+	Damage json.RawMessage `json:"damage"`
+}
+
 // applyLootFunctions 依次应用函数；未实现的函数保持堆栈不变。
 func applyLootFunctions(server *Server, functions []lootFunction, stack item.Stack) item.Stack {
 	for i := range functions {
@@ -552,15 +699,24 @@ func applyLootFunctions(server *Server, functions []lootFunction, stack item.Sta
 
 // applyLootFunction 应用单个函数。
 //
-// 当前只实现 minecraft:set_count（constant/uniform 数值提供器）；set_name、
-// enchant_randomly、looting_enchant 等其它函数在解析时保留，抽取时忽略，
-// 即不修改堆栈。count<=0 时返回空堆栈。
+// 当前实现 minecraft:set_count 与 minecraft:set_damage（constant/uniform
+// 数值提供器）；set_name、enchant_randomly、looting_enchant 等其它函数在
+// 解析时保留，抽取时忽略，即不修改堆栈。set_count 的 count<=0 时返回空堆栈。
 func applyLootFunction(server *Server, function lootFunction, stack item.Stack) item.Stack {
-	if function.Type != lootFunctionSetCount {
+	switch function.Type {
+	case lootFunctionSetCount:
+		return applyLootSetCount(server, function.Raw, stack)
+	case lootFunctionSetDamage:
+		return applyLootSetDamage(server, function.Raw, stack)
+	default:
 		return stack
 	}
+}
+
+// applyLootSetCount 应用 minecraft:set_count。
+func applyLootSetCount(server *Server, raw json.RawMessage, stack item.Stack) item.Stack {
 	var wire lootSetCountJSON
-	if err := json.Unmarshal(function.Raw, &wire); err != nil || len(wire.Count) == 0 {
+	if err := json.Unmarshal(raw, &wire); err != nil || len(wire.Count) == 0 {
 		return stack
 	}
 	provider, err := parseLootNumberProvider(wire.Count, "count")
@@ -572,6 +728,40 @@ func applyLootFunction(server *Server, function lootFunction, stack item.Stack) 
 		return item.Empty()
 	}
 	stack.Count = count
+	return stack
+}
+
+// applyLootSetDamage 应用 minecraft:set_damage。damage 是 0..1 的损失比例：
+// 0 表示不损失，1 表示达到最大有效损耗 maxDamage-1。物品不可损坏（注册表
+// 无耐久上限）时保持堆栈不变。
+func applyLootSetDamage(server *Server, raw json.RawMessage, stack item.Stack) item.Stack {
+	var wire lootSetDamageJSON
+	if err := json.Unmarshal(raw, &wire); err != nil || len(wire.Damage) == 0 {
+		return stack
+	}
+	provider, err := parseLootNumberProvider(wire.Damage, "damage")
+	if err != nil {
+		return stack
+	}
+	maxDamage, ok := registry.MaxDamage(stack.ItemID)
+	if !ok || maxDamage <= 0 {
+		return stack
+	}
+	fraction := rollLootFloat(server, provider)
+	if fraction < 0 {
+		fraction = 0
+	}
+	if fraction > 1 {
+		fraction = 1
+	}
+	damage := int32(math.Floor(fraction * float64(maxDamage-1)))
+	if damage < 0 {
+		damage = 0
+	}
+	if damage > maxDamage-1 {
+		damage = maxDamage - 1
+	}
+	stack.Damage = damage
 	return stack
 }
 
