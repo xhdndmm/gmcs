@@ -221,6 +221,8 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	var barter *item.Stack
 	woolDrop := int32(0)
 	sheared := false
+	snowPumpkinDrop := false
+	shearDamaged := false
 
 	// 牵引绳：再次使用解除；否则绑定到玩家。物品消耗由下方统一处理。
 	if isItem(held, "minecraft:lead") {
@@ -258,6 +260,14 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	if !m.Baby && m.Kind == mobSheep && !m.Sheared && isItem(held, "minecraft:shears") {
 		m.Sheared = true
 		woolDrop = 1 + int32(s.nextRandom()%3)
+		sheared = true
+	} else if m.Kind == mobSnowGolem && isItem(held, "minecraft:shears") &&
+		!m.Equipment[protocol.EquipmentHead].IsEmpty() {
+		// 雪傀儡剪南瓜：取下头部装备并掉出雕刻南瓜，剪刀损耗 1 点。
+		m.Equipment[protocol.EquipmentHead] = item.Empty()
+		packets = append(packets, mobEquipmentPacket(m))
+		snowPumpkinDrop = true
+		shearDamaged = true
 		sheared = true
 	} else if !m.Baby && m.Kind == mobMooshroom && isItem(held, "minecraft:bowl") {
 		// 对哞菇使用碗获得蘑菇煲；碗被替换而不是消耗。
@@ -314,6 +324,12 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 
 	if woolDrop > 0 {
 		s.spawnMobLootItem(dim, x, y, z, "minecraft:white_wool", woolDrop)
+	}
+	if snowPumpkinDrop {
+		s.spawnMobLootItem(dim, x, y, z, "minecraft:carved_pumpkin", 1)
+	}
+	if shearDamaged && player.gameModeID() != uint8(config.GameModeCreative) {
+		player.damageInventoryItem(handSlot, 1)
 	}
 	if barter != nil {
 		s.spawnItem(dim, *barter, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
