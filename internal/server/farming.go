@@ -30,6 +30,9 @@ import (
 //   - 洞穴藤蔓：cave_vines 是带 age 的生长尖端、cave_vines_plant 是本体，
 //     随机刻向下生长（GrowingPlantHeadBlock，age 上限 25）、浆果再生，
 //     右键采摘浆果（CaveVines.use，掉落发光浆果并清除 berries）。
+//   - 普通藤蔓/垂泪藤/缠怨藤：vine 随机刻沿实心面扩散（VineBlock.randomTick
+//     的近似）；weeping_vines/twisting_vines 按 GrowingPlantHeadBlock 的 age
+//     上限 25 向下/向上生长（见 vines.go）。
 //   - BuddingAmethystBlock.randomTick：紫水晶母岩的随机刻推进相邻的紫水晶
 //     芽/簇（母岩本身不变，芽/簇没有随机刻）。
 //
@@ -93,6 +96,12 @@ var growableCropBlocks = []string{
 	// （本体不生长，但随机刻会再生浆果），两者都参与随机刻。
 	"minecraft:cave_vines",
 	"minecraft:cave_vines_plant",
+	// 藤蔓：vine 随机刻沿实心面扩散/补面；weeping_vines（向下）与
+	// twisting_vines（向上）是带 age 的生长尖端。对应的 *_vines_plant 本体
+	// 没有随机刻行为，不登记。
+	"minecraft:vine",
+	"minecraft:weeping_vines",
+	"minecraft:twisting_vines",
 	"minecraft:budding_amethyst",
 	// 滴水石锥不是作物，但复用同一张随机刻登记表执行水滴转移
 	// （tickPointedDripstoneAt）；只有锥体起点会实际生效。
@@ -370,6 +379,18 @@ func (s *Server) tickCropAt(key containerKey) {
 	}
 	if hasName && (name == caveVinesBlockName || name == caveVinesPlantBlockName) {
 		s.tickCaveVinesAt(w, key, state, name)
+		return
+	}
+	if hasName && name == vineBlockName {
+		s.tickVineAt(w, key, state)
+		return
+	}
+	if hasName && name == weepingVinesBlockName {
+		s.tickWeepingVinesAt(w, key, state)
+		return
+	}
+	if hasName && name == twistingVinesBlockName {
+		s.tickTwistingVinesAt(w, key, state)
 		return
 	}
 	if hasName && name == buddingAmethystName {
