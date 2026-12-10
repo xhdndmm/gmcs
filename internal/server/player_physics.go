@@ -126,6 +126,71 @@ func (s *session) noteSlimeBlockLanding(w *world.World, x, y, z float64) {
 	}
 }
 
+// 石笋（stalagmite）摔落伤害。原版 1.21.11 PointedDripstoneBlock.fallOn
+// （反编译类 efq 的 a(Level, BlockState, BlockPos, Entity, double)）只在
+// vertical_direction=up 且 thickness=tip 时改用
+//
+//	entity.causeFallDamage(fallDistance + 2.5, 2.0F, stalagmite)
+//
+// 其他 pointed_dripstone 状态调用 super.fallOn 走普通摔落。2.5 是
+// STALAGMITE_FALL_DISTANCE_OFFSET，2.0 是 STALAGMITE_FALL_DAMAGE_MODIFIER。
+// 1.21.11 LivingEntity.calculateFallDamage（反编译类 chl）用 Mth.floor：
+// floor((fallDistance + 1e-6 - safeFallDistance) × multiplier × fallDamageMultiplier)。
+// 石笋尖因此从 1 格完整落差开始造成 1 点伤害；gmcs 的普通摔落路径仍是对
+// 碎格落差取 ceil 的近似（与上述 floor 仅在碎格上可能相差 1 点）。
+const (
+	stalagmiteFallDistanceOffset = 2.5
+	stalagmiteFallDamageModifier = 2.0
+	// fallDamageEpsilon 是原版 calculateFallDamage 的浮点容差，保证整格
+	// 落差按整格结算。
+	fallDamageEpsilon = 1e-6
+	// stalagmiteTipHeight 是朝上 tip 状态的碰撞形状顶面高度
+	// （原版 PointedDripstoneBlock.SHAPE_TIP_UP 的 y 范围为 0–11，即 11/16）。
+	stalagmiteTipHeight = 11.0 / 16.0
+	// stalagmiteTipSupportGap 与 updateFallState 调用 SurfaceBelow 时的
+	// 着地容差一致；stalagmiteTipTouchEpsilon 对应碰撞检测的贴面容差。
+	stalagmiteTipSupportGap   = 0.1
+	stalagmiteTipTouchEpsilon = 1e-3
+)
+
+// isStalagmiteTip 报告方块状态是否为会加成摔落伤害的石笋尖：
+// pointed_dripstone、vertical_direction=up、thickness=tip。
+func isStalagmiteTip(state uint16) bool {
+	p, ok := pointedDripstonePropertiesOf(state)
+	return ok && !p.stalactite && p.thickness == pointedDripstoneThicknessTip
+}
+
+// stalagmiteTipBelow 返回玩家脚底容差内的石笋尖顶面高度与方块状态。
+// gmcs 的方块形状表把 pointed_dripstone 当无碰撞装饰方块，普通 SurfaceBelow
+// 看不到石笋尖；这里按原版 SHAPE_TIP_UP 的顶面（11/16）把它当作虚拟支撑面，
+// 使客户端落在石笋尖上时服务端能报到与客户端一致的落地高度。方块列按玩家
+// 中心所在列近似（石笋尖的水平形状比整方块窄，此处不复刻）。
+func stalagmiteTipBelow(w *world.World, x, y, z float64) (float64, uint16, bool) {
+	blockX, blockZ := int(math.Floor(x)), int(math.Floor(z))
+	topBlockY := int(math.Floor(y))
+	for blockY := topBlockY - 1; blockY <= topBlockY; blockY++ {
+		state := w.BlockAt(blockX, blockY, blockZ)
+		if !isStalagmiteTip(state) {
+			continue
+		}
+		tipTop := float64(blockY) + stalagmiteTipHeight
+		if tipTop >= y-stalagmiteTipSupportGap && tipTop <= y+stalagmiteTipTouchEpsilon {
+			return tipTop, state, true
+		}
+	}
+	return 0, 0, false
+}
+
+// stalagmiteFallDamage 返回原版石笋摔落伤害：
+// floor((fallDistance + 2.5 + 1e-6 - 3.0) × 2.0)。
+func stalagmiteFallDamage(fall float64) float32 {
+	damage := math.Floor((fall + stalagmiteFallDistanceOffset + fallDamageEpsilon - fallDamageThreshold) * stalagmiteFallDamageModifier)
+	if damage < 0 {
+		return 0
+	}
+	return float32(damage)
+}
+
 // 灵魂疾行（minecraft:soul_speed）：玩家站在灵魂沙/灵魂土上时按附魔等级
 // 获得移动速度加成，并按走过的水平距离消耗靴子耐久。生效条件对照原版
 // LivingEntity.tryAddSoulSpeed：脚下方块属于 minecraft:soul_speed_blocks

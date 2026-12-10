@@ -1051,6 +1051,8 @@ const fallDamageThreshold = 3.0
 // updateFallState 以服务器端支撑面检测（脚底碰撞形状顶面）跟踪下落并结算
 // 摔落伤害，不依赖客户端上报的着地标志。落点是水时不受伤害；
 // 减伤按提供支撑面的方块计算（干草堆/床/粘液块/蜂蜜块/细雪）。
+// 落在石笋尖（朝上 tip 的 pointed_dripstone）时改用原版石笋伤害公式
+// （见 stalagmiteFallDamage）。
 // 贴着蜂蜜块侧面下滑期间不累计下落距离（见 honeySlide）。
 // 创造/旁观模式由 applyDamage 直接忽略。仅由会话读循环调用。
 func (s *session) updateFallState(w *world.World, x, y, z float64) {
@@ -1111,6 +1113,13 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 			s.fallStartY = y
 			return
 		}
+		// pointed_dripstone 在方块形状表中没有碰撞盒，SurfaceBelow 看不到
+		// 石笋尖；这里按原版 SHAPE_TIP_UP 顶面把它当作虚拟支撑面。
+		if tipTop, tipState, ok := stalagmiteTipBelow(w, x, y, z); ok {
+			top, surface, supported = tipTop, tipState, true
+		}
+	}
+	if !supported {
 		if !s.airborne.Load() {
 			s.airborne.Store(true)
 			s.fallStartY = y
@@ -1129,11 +1138,16 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	if fall > 0.5 {
 		s.server.tryTrampleFarmland(s.dimensionID(), w, surface, top, x, z, fall)
 	}
-	if fall <= fallDamageThreshold {
-		return
+	damage := float32(0)
+	if fall > fallDamageThreshold {
+		damage = float32(math.Ceil(fall - fallDamageThreshold))
+		damage *= s.server.fallDamageMultiplier(surface)
 	}
-	damage := float32(math.Ceil(fall - fallDamageThreshold))
-	damage *= s.server.fallDamageMultiplier(surface)
+	// 石笋尖（原版 PointedDripstoneBlock.fallOn）：落点是朝上 tip 的
+	// pointed_dripstone 时，用尖顶高度已算好的落差套用石笋伤害公式。
+	if isStalagmiteTip(surface) {
+		damage = stalagmiteFallDamage(fall)
+	}
 	if damage > 0 {
 		s.server.damagePlayer(s, damage, "a fall", 0, s.server.fallDamageTypeID, nil)
 	}
