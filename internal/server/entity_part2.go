@@ -1345,6 +1345,10 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Kind == mobBat && m.BatResting {
 		packets = append(packets, batRestingMetadata(m.ID, true))
 	}
+	if m.Kind == mobFox && m.FoxSleeping {
+		// 迟到跟踪的玩家需要当前 Pose.SLEEPING（索引 6）。
+		packets = append(packets, foxSleepPosePacket(m.ID, true))
+	}
 	if isHorseJumpMob(m.Kind) && m.HorseStanding {
 		packets = append(packets, horseStandingMetadata(m.ID, true))
 	}

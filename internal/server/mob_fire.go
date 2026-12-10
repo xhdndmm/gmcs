@@ -98,13 +98,16 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 	if inWater || inWaterCauldron || blocks.powderSnow || inRain {
 		m.FireTicks = 0
 	}
-	// 岩浆：结算岩浆伤害（原版 lavaHurt；点燃在下方，只有伤害生效才点燃）。
+	// 岩浆：结算岩浆伤害（原版 Entity.lavaHurt；点燃在下方，只有伤害生效才
+	// 点燃）。fireImmune 生物（炽足兽/僵尸疣猪兽/岩浆怪/凋灵等）不受岩浆
+	// 伤害，原版 lavaHurt 对它们直接返回。
 	fireResistant := m.Effects[registry.MobEffectFireResistance].active
-	if inLava && !fireResistant {
+	fireImmune := mobKinds[m.Kind].fireImmune || fireResistant
+	if inLava && !fireImmune {
 		s.damageMob(m, envLavaDamage, s.lavaDamageTypeID, &env)
 	}
-	// 岩浆锅：非抗火生物站在里面受到岩浆伤害并被点燃。
-	if inLavaCauldron && !fireResistant {
+	// 岩浆锅：非火免生物站在里面受到岩浆伤害并被点燃。
+	if inLavaCauldron && !fireImmune {
 		s.damageMob(m, envLavaCauldronDamage, s.lavaDamageTypeID, &env)
 		if m.FireTicks < lavaFireTicks {
 			m.FireTicks = lavaFireTicks
@@ -120,8 +123,7 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 	if damage, ok := standingCampfireDamage(w, m.X, m.Y, m.Z); ok {
 		s.damageMob(m, damage, s.campfireDamageTypeID, &env)
 	}
-	// 火免生物（凋灵骷髅等）不会被点燃，也不受火焰伤害；岩浆伤害仍生效。
-	fireImmune := mobKinds[m.Kind].fireImmune || fireResistant
+	// 火免生物不会被点燃，也不受火焰/岩浆伤害（岩浆伤害已在上方跳过）。
 	if fireImmune {
 		m.FireTicks = 0
 	}
@@ -206,6 +208,12 @@ func (s *Server) damageMob(m *mob, damage float32, damageTypeID int32, env *mobE
 func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int32, env *mobEnvironment) bool {
 	if m == nil || m.Kind == mobMannequin || m.Invulnerable || m.HurtCooldown > 0 || m.Dead {
 		return false
+	}
+	// 睡觉中的狐狸被伤害唤醒（原版 Fox 受击后结束睡觉姿态）。
+	if m.Kind == mobFox && m.FoxSleeping {
+		m.FoxSleeping = false
+		m.FoxIdleTicks = 0
+		env.packets = append(env.packets, foxSleepPosePacket(m.ID, false))
 	}
 	// 鸣骇者在 Creaking Heart 存活时把伤害转嫁给心脏：本体不掉血；心脏生命
 	// 归零时在 tick 末尾于锁外移除心脏方块并杀死鸣骇者（见 creaking_heart.go）。

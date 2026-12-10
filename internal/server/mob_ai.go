@@ -414,6 +414,163 @@ func (s *Server) tickZombiePrey(w *world.World, m *mob, stats mobStats, targets 
 	return true, false
 }
 
+// 疣猪兽 / 僵尸疣猪兽 / 狐狸行为常量。
+const (
+	// hoglinZoglinConversionTicks 是疣猪兽在主世界停留多久后转化为僵尸
+	// 疣猪兽（原版 Hoglin 的 15 秒 = 300 tick）。
+	hoglinZoglinConversionTicks = 15 * 20
+	// hoglinRepellentRadius 是疣猪兽探测 #minecraft:hoglin_repellents
+	// 方块（诡异菌）的水平半径，垂直范围为脚部上下各 1 格。
+	hoglinRepellentRadius = 4
+	// foxPoseStanding/foxPoseSleeping 是 Entity Pose 元数据（索引 6）的
+	// 枚举序号：Pose.STANDING = 0、Pose.SLEEPING = 2。
+	foxPoseStanding = 0
+	foxPoseSleeping = 2
+	// foxSleepIdleTicks 是狐狸连续静止多久后进入睡眠。原版狐狸白天会在
+	// 阴凉处睡觉；gmcs 用“白天 + 站在地面 + 连续静止”近似，阈值取 2 秒。
+	foxSleepIdleTicks = 40
+	// foxSleepWakeRadius 是玩家靠近唤醒狐狸的水平半径。
+	foxSleepWakeRadius = 8.0
+)
+
+// hoglinRepellentAt 报告 (x,y,z) 是否是疣猪兽排斥方块。原版
+// #minecraft:hoglin_repellents 包含诡异菌及其盆栽变体。
+func (s *Server) hoglinRepellentAt(w *world.World, x, y, z int) bool {
+	state := w.BlockAt(x, y, z)
+	if state == world.AirBlock {
+		return false
+	}
+	name, ok := s.blockNameOf(state)
+	if !ok {
+		return false
+	}
+	return name == "minecraft:warped_fungus" || name == "minecraft:potted_warped_fungus"
+}
+
+// tickHoglinRepellent 让疣猪兽远离附近的诡异菌（原版 Hoglin 对
+// #minecraft:hoglin_repellents 的 AvoidBlockGoal 近似：不做寻路，直接朝
+// 排斥方块的反方向走一步）。返回是否移动。调用方必须持有 entityMu。
+func (s *Server) tickHoglinRepellent(w *world.World, m *mob, stats mobStats) bool {
+	if w == nil || m.Kind != mobHoglin {
+		return false
+	}
+	blockX, blockY, blockZ := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
+	for dy := -1; dy <= 1; dy++ {
+		for dx := -hoglinRepellentRadius; dx <= hoglinRepellentRadius; dx++ {
+			for dz := -hoglinRepellentRadius; dz <= hoglinRepellentRadius; dz++ {
+				if !s.hoglinRepellentAt(w, blockX+dx, blockY+dy, blockZ+dz) {
+					continue
+				}
+				return s.moveMobAway(w, m, float64(blockX+dx)+0.5, float64(blockZ+dz)+0.5, stats.walkSpeed)
+			}
+		}
+	}
+	return false
+}
+
+// zoglinPreyLocked 查找僵尸疣猪兽附近最近的活体生物。原版 Zoglin 的
+// NearestAttackableTargetGoal 会攻击除苦力怕与同类之外的活体生物；玩家
+// 目标由 tickMobs 的通用近战分支处理。调用方必须持有 entityMu。
+func (s *Server) zoglinPreyLocked(source *mob) *mob {
+	if source == nil {
+		return nil
+	}
+	var best *mob
+	bestDistance := sourceFollowRange(source)
+	for _, candidate := range s.mobs {
+		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != source.Dim {
+			continue
+		}
+		switch candidate.Kind {
+		case mobZoglin, mobCreeper:
+			continue
+		}
+		distance := math.Hypot(candidate.X-source.X, candidate.Z-source.Z)
+		if distance <= bestDistance {
+			best, bestDistance = candidate, distance
+		}
+	}
+	return best
+}
+
+// tickZoglinPrey 结算僵尸疣猪兽对生物目标的一次近战追击，复用与驯服狼
+// 相同的近战路径：2.2 格内攻击（受攻击冷却与视线限制），否则寻路接近。
+// 返回 handled/moved。调用方必须持有 entityMu。
+func (s *Server) tickZoglinPrey(w *world.World, m *mob, prey *mob, stats mobStats, envs *[]mobEnvironment) (handled, moved bool) {
+	if prey == nil {
+		return false, false
+	}
+	tx, ty, tz := prey.X, prey.Y, prey.Z
+	distance := math.Hypot(tx-m.X, tz-m.Z)
+	if distance <= 2.2 && math.Abs(ty-m.Y) <= 2 {
+		if m.AttackCooldown > 0 {
+			m.AttackCooldown--
+		}
+		if m.AttackCooldown <= 0 && attackPathClear(w, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
+			m.AttackCooldown = mobAttackCooldown
+			m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
+			var env mobEnvironment
+			s.damageMobFrom(m, prey, stats.damage, s.mobAttackDamageTypeID, &env)
+			*envs = append(*envs, env)
+		}
+		return true, false
+	}
+	return true, s.navigateMob(w, m, tx, ty, tz, stats.walkSpeed)
+}
+
+// foxSleepPosePacket 返回狐狸睡觉姿态的 Set Entity Data 包（Pose.SLEEPING
+// 或回到 Pose.STANDING）。
+func foxSleepPosePacket(id int32, sleeping bool) []byte {
+	pose := int32(foxPoseStanding)
+	if sleeping {
+		pose = foxPoseSleeping
+	}
+	return protocol.EncodeEntityMetadataPose(id, protocol.EntityMetadataPoseIndex, pose)
+}
+
+// tickFoxSleep 近似原版狐狸白天睡觉（Fox 的睡觉目标）：白天、站在地面、
+// 连续静止 foxSleepIdleTicks 且附近没有玩家时进入 Pose.SLEEPING；夜晚、
+// 玩家靠近、离开地面或受伤（见 damageMobFrom）时醒来。姿态变化只在切换
+// 时广播，迟到观察者由 mobMetadataPackets 补发。调用方必须持有 entityMu。
+func (s *Server) tickFoxSleep(w *world.World, m *mob, playerNear bool, envs *[]mobEnvironment) {
+	if m == nil || m.Kind != mobFox || m.Dead {
+		return
+	}
+	if m.FoxSleeping {
+		if s.isNight() || playerNear || !mobOnStandableGround(w, m) {
+			m.FoxSleeping = false
+			m.FoxIdleTicks = 0
+			*envs = append(*envs, mobEnvironment{
+				dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+				packets: [][]byte{foxSleepPosePacket(m.ID, false)},
+			})
+		}
+		return
+	}
+	if w == nil || s.isNight() || playerNear || !mobOnStandableGround(w, m) {
+		m.FoxIdleTicks = 0
+		m.FoxRestX, m.FoxRestZ = m.X, m.Z
+		return
+	}
+	// 与上次采样位置比较判断是否静止（阈值 0.05 格，与 moveMobToward 的
+	// 最小步长一致）。navigateMob 直接写 m.X/m.Z，因此能观察到上一 tick 的
+	// 实际位移。
+	if math.Hypot(m.X-m.FoxRestX, m.Z-m.FoxRestZ) > 0.05 {
+		m.FoxIdleTicks = 0
+	} else {
+		m.FoxIdleTicks++
+	}
+	m.FoxRestX, m.FoxRestZ = m.X, m.Z
+	if m.FoxIdleTicks < foxSleepIdleTicks {
+		return
+	}
+	m.FoxSleeping = true
+	*envs = append(*envs, mobEnvironment{
+		dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+		packets: [][]byte{foxSleepPosePacket(m.ID, true)},
+	})
+}
+
 // mobBodyHeight 返回寻路所需的近似身体高度（脚部往上占用的方块数）。
 func mobBodyHeight(kind mobKind) int {
 	switch kind {

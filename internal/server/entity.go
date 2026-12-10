@@ -1112,6 +1112,17 @@ type mob struct {
 	// 服务端把蝙蝠贴到上方实心方块下并停止移动；附近玩家、受击或头顶
 	// 方块消失时唤醒。该状态是瞬时状态，不写入 entities.json。
 	BatResting bool
+	// FoxSleeping/FoxIdleTicks/FoxRestX/FoxRestZ 是狐狸白天睡觉状态（见
+	// tickFoxSleep）：连续静止达到 foxSleepIdleTicks 后进入 Pose.SLEEPING，
+	// 受击/玩家靠近/夜晚唤醒。睡觉姿态是瞬时状态，不写入 entities.json。
+	FoxSleeping  bool
+	FoxIdleTicks int
+	FoxRestX     float64
+	FoxRestZ     float64
+	// HoglinOverworldTicks 是疣猪兽在主世界连续停留的 tick 数；达到
+	// hoglinZoglinConversionTicks（原版 15 秒）后转化为僵尸疣猪兽，回到
+	// 下界清零。该计时是瞬时状态，不写入 entities.json。
+	HoglinOverworldTicks int
 	// HorseJumpStrength 是 AbstractHorse 的 jump_strength 属性（原版
 	// Horse/SkeletonHorse 生成时为 0.4–1.0、Donkey/Mule 为 0.5、
 	// ZombieHorse 为 0.5–0.7），由 addMob 写入；entities.json 未持久化该
@@ -2036,6 +2047,14 @@ func appendMobMove(m *mob, w *world.World, moves *[]pendingMove, insides *[]insi
 	}
 }
 
+// pendingHoglinConversion 是一次疣猪兽在主世界停留过久后的转化。与僵尸
+// 村民治愈相同：旧实体在 entityMu 内移除，锁外再生成僵尸疣猪兽（addMob
+// 需要重新获取 entityMu）。
+type pendingHoglinConversion struct {
+	dim     world.Dimension
+	x, y, z float64
+}
+
 // pendingPandaBirth 是一次熊猫繁殖的幼年个体与其继承的基因。熊猫基因
 // 必须在 Add Entity 元数据发出前写入，因此单独于通用 pendingBirth 处理。
 type pendingPandaBirth struct {
@@ -2290,6 +2309,9 @@ func (s *Server) tickMobs(players []*session) {
 	// 治愈到期的僵尸村民同样要在锁外生成村民（addMob 需要再次加 entityMu）；
 	// 没有到期治愈的帧不分配切片。
 	var cures []pendingZombieVillagerCure
+	// 疣猪兽在主世界停留过久后转化为僵尸疣猪兽：锁内只排队，解锁后
+	// 再生成新实体；事件稀少，无转化的帧不分配切片。
+	var hoglinConversions []pendingHoglinConversion
 	// 雪傀儡雪迹同理：锁内只记录位置，解锁后再写方块并广播。
 	var snowTrails []pendingSnowTrail
 	var catGifts []pendingCatGift
@@ -2754,8 +2776,32 @@ func (s *Server) tickMobs(players []*session) {
 			removals = append(removals, id)
 			continue
 		}
+		if m.Kind == mobHoglin {
+			// 疣猪兽在主世界停留 15 秒后转化为僵尸疣猪兽（原版 Hoglin
+			// aiStep 的 timeInOverworld 计数，回到下界时清零）。旧实体
+			// 在锁内移除，僵尸疣猪兽在锁外生成（addMob 需要 entityMu）。
+			if m.Dim == world.DimensionOverworld {
+				m.HoglinOverworldTicks++
+				if m.HoglinOverworldTicks >= hoglinZoglinConversionTicks {
+					delete(s.mobs, id)
+					removals = append(removals, id)
+					hoglinConversions = append(hoglinConversions, pendingHoglinConversion{
+						dim: m.Dim, x: m.X, y: m.Y, z: m.Z,
+					})
+					continue
+				}
+			} else if m.HoglinOverworldTicks != 0 {
+				m.HoglinOverworldTicks = 0
+			}
+		}
 		if m.Kind == mobFox {
-			s.tickFoxPounce(s.worldFor(m.Dim), m, &moves, &envs)
+			if !m.FoxSleeping {
+				s.tickFoxPounce(s.worldFor(m.Dim), m, &moves, &envs)
+			}
+			// 白天在 8 格内没有玩家时开始睡觉（见 tickFoxSleep）。
+			playerNear := nearestPlayer != nil &&
+				nearestPlayerDistanceSq <= foxSleepWakeRadius*foxSleepWakeRadius
+			s.tickFoxSleep(s.worldFor(m.Dim), m, playerNear, &envs)
 		}
 		if m.Kind == mobAllay {
 			s.tickAllayDelivery(m, &allayDrops)
@@ -2985,6 +3031,19 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			continue
 		}
+		// 疣猪兽躲避诡异菌（原版 #minecraft:hoglin_repellents 的
+		// AvoidBlockGoal 近似）：附近有排斥方块时放弃当前目标，先朝反方向
+		// 走一步；环境/燃烧/氧气结算已在上面完成，不受影响。
+		if m.Kind == mobHoglin && s.tickHoglinRepellent(mobWorld, m, stats) {
+			appendMobMove(m, mobWorld, &moves, &insides, &heads)
+			if m.HurtCooldown > 0 {
+				m.HurtCooldown--
+			}
+			if m.AttackCooldown > 0 {
+				m.AttackCooldown--
+			}
+			continue
+		}
 		// 原版 Axolotl 装死时 AxolotlMoveControl/AxolotlLookControl 不 tick：
 		// 停止游荡、逃跑、寻路与看向目标，保留环境/受击结算。
 		if m.Kind == mobAxolotl && m.AxolotlPlayingDead {
@@ -3195,6 +3254,25 @@ func (s *Server) tickMobs(players []*session) {
 					m.HurtCooldown--
 				}
 				continue
+			}
+		}
+		// 僵尸疣猪兽攻击附近的活体生物（原版 Zoglin 的
+		// NearestAttackableTargetGoal：除苦力怕与同类外的生物）；玩家目标
+		// 仍走下面的通用近战分支，只在生物目标更近时才优先攻击生物。
+		if m.Kind == mobZoglin {
+			if prey := s.zoglinPreyLocked(m); prey != nil {
+				preyDistance := math.Hypot(prey.X-m.X, prey.Z-m.Z)
+				if nearest == nil || preyDistance <= nearestDistance {
+					if handled, moved := s.tickZoglinPrey(mobWorld, m, prey, stats, &envs); handled {
+						if moved {
+							appendMobMove(m, mobWorld, &moves, &insides, &heads)
+						}
+						if m.HurtCooldown > 0 {
+							m.HurtCooldown--
+						}
+						continue
+					}
+				}
 			}
 		}
 		// 蜘蛛在白天（非夜晚）且未被激怒时保持中立；夜间或受击后敌对。
@@ -3813,6 +3891,10 @@ func (s *Server) tickMobs(players []*session) {
 					m.PanicTicks--
 				}
 				m.WanderTicks = 0
+			case m.Kind == mobFox && m.FoxSleeping:
+				// 睡觉中的狐狸不游荡（原版 Fox 睡觉时停止移动），直到
+				// tickFoxSleep 因受伤/玩家靠近/夜晚将其唤醒。
+				m.WanderTicks = 0
 			case stats.passive && m.PanicTicks > 0:
 				// 受击逃跑（原版 PanicGoal）：受伤后 100 tick 内远离攻击者。
 				m.PanicTicks--
@@ -4054,6 +4136,11 @@ func (s *Server) tickMobs(players []*session) {
 	// 村民的 Add Entity，与原版转化（旧实体移除 + 新实体生成）一致。
 	for _, cure := range cures {
 		s.finishZombieVillagerCure(cure)
+	}
+	// 疣猪兽转化：旧实体的移除包已经广播，这里在原位置生成僵尸疣猪兽，
+	// 客户端看到的行为与原版转化（旧实体移除 + 新实体生成）一致。
+	for _, conversion := range hoglinConversions {
+		s.addMob(conversion.dim, mobZoglin, conversion.x, conversion.y, conversion.z)
 	}
 	// 移动过的生物通知压力板（原版 Entity.checkInsideBlocks 在移动后调用）。
 	for _, inside := range insides {
