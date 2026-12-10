@@ -46,6 +46,9 @@ const (
 	// envCactusDamage 是接触仙人掌每次结算的伤害（原版 CactusBlock.entityInside
 	// 造成 1 点，频率由 0.5 秒受伤无敌帧限制）。
 	envCactusDamage = 1
+	// envLavaCauldronDamage 是站在岩浆锅里每次结算的伤害（近似原版
+	// LavaCauldronBlock.entityInside 的岩浆伤害；频率由 0.5 秒无敌帧限制）。
+	envLavaCauldronDamage = 1
 )
 
 // 细雪冻结（玩家与生物）：对照官方 1.21.11 反编译（server_mappings：Entity = cgk、
@@ -286,6 +289,7 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 	// 而不是只看脚部与上方一格。
 	blocks := environmentInBox(w, playerBox(x, y, z))
 	inFire, inWater, inLava := blocks.fire, blocks.water, blocks.lava
+	inLavaCauldron := standingLavaCauldron(w, x, y, z)
 
 	// 岩浆：点燃 15 秒 + 结算岩浆伤害（无敌帧限制频率）。
 	if inLava {
@@ -300,6 +304,14 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 	if blocks.cactus {
 		server.damagePlayerWithMessage(s, envCactusDamage, "cactus", 0, server.cactusDamageTypeID, nil,
 			"%s was pricked to death")
+	}
+	// 岩浆锅：非抗火玩家站在里面受到岩浆伤害并被点燃。
+	if inLavaCauldron && !s.hasEffect(registry.MobEffectFireResistance) {
+		if s.fireTicks.Load() < lavaFireTicks {
+			s.fireTicks.Store(lavaFireTicks)
+		}
+		server.damagePlayerWithMessage(s, envLavaCauldronDamage, "lava", 0, server.lavaDamageTypeID, nil,
+			"%s tried to swim in lava")
 	}
 	// 营火/灵魂营火：站在点燃的营火上受到火焰伤害（原版 CampfireBlock 的
 	// entityInside；1 点/2 点，伤害频率由 0.5 秒受击无敌帧限制）。
@@ -322,7 +334,7 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 	}
 	// 着火：每秒 1 点火焰伤害并递减；岩浆中由岩浆伤害取代。
 	if ticks := s.fireTicks.Load(); ticks > 0 {
-		if ticks%20 == 0 && !inLava {
+		if ticks%20 == 0 && !inLava && !inLavaCauldron {
 			server.damagePlayerWithMessage(s, envFireDamage, "fire", 0, server.fireDamageTypeID, nil,
 				"%s burned to death")
 		}

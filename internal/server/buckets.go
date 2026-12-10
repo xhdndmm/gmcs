@@ -130,6 +130,11 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 	}
 	dim := w.Dimension()
 	offset := blockFaceOffsets[use.Direction]
+	// 炼药锅：岩浆/细雪锅的桶装入与取出（原版 Cauldron 的
+	// LayeredCauldronBlock / LavaCauldronBlock 交互）。
+	if s.tryUseCauldronBucket(player, w, use, name) {
+		return true
+	}
 	// 空桶：收集点击位置的源流体（原版 SOURCE_ONLY 射线检测）。
 	if name == bucketItemName {
 		targetState := w.BlockAt(use.X, use.Y, use.Z)
@@ -466,6 +471,105 @@ func (s *Server) dispenserFillBucket(w *world.World, dim world.Dimension, pos [3
 		return filled, item.Empty(), true
 	}
 	return remaining, filled, true
+}
+
+// tryUseCauldronBucket 处理岩浆锅/细雪锅的桶交互：
+//   - 空桶从 lava_cauldron 取出岩浆桶，锅变回空 cauldron；
+//   - 岩浆桶倒入空 cauldron，锅变为 lava_cauldron，桶变回空桶；
+//   - 空桶从满层（level=3）powder_snow_cauldron 取出细雪桶，锅变空；
+//   - 细雪桶倒入空 cauldron，直接填满 3 层。
+//
+// 返回 true 表示交互已被处理。创造模式保留手持桶（与原版一致）。
+func (s *Server) tryUseCauldronBucket(player *session, w *world.World, use protocol.UseItemOn, heldName string) bool {
+	dim := w.Dimension()
+	current := w.BlockAt(use.X, use.Y, use.Z)
+	currentName, ok := registry.BlockNameByState(current)
+	if !ok {
+		return false
+	}
+	emptyCauldron, ok := registry.BlockStateIDs["minecraft:cauldron"]
+	if !ok {
+		return false
+	}
+	setCauldron := func(next uint16, sound string) {
+		if !w.SetBlock(use.X, use.Y, use.Z, next) {
+			return
+		}
+		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+		s.playBucketSound(dim, use.X, use.Y, use.Z, sound)
+	}
+	switch {
+	case heldName == bucketItemName && currentName == "minecraft:lava_cauldron":
+		setCauldron(emptyCauldron, "minecraft:item.bucket.fill_lava")
+		if player.gameModeID() != 1 {
+			filled, err := registry.ItemID(lavaBucketItemName)
+			if err != nil {
+				return true
+			}
+			s.replaceHeldItemWithRemainder(player, filled)
+		}
+		return true
+	case heldName == lavaBucketItemName && currentName == "minecraft:cauldron":
+		lavaCauldron, ok := registry.BlockStateIDs["minecraft:lava_cauldron"]
+		if !ok {
+			return false
+		}
+		setCauldron(lavaCauldron, "minecraft:item.bucket.empty_lava")
+		if player.gameModeID() != 1 {
+			empty, err := registry.ItemID(bucketItemName)
+			if err != nil {
+				return true
+			}
+			s.replaceHeldItemWithRemainder(player, empty)
+		}
+		return true
+	case heldName == bucketItemName && currentName == "minecraft:powder_snow_cauldron":
+		level, ok := powderSnowCauldronLevel(current)
+		if !ok || level != 3 {
+			return false
+		}
+		setCauldron(emptyCauldron, "minecraft:item.bucket.fill_powder_snow")
+		if player.gameModeID() != 1 {
+			filled, err := registry.ItemID(powderSnowBucketItemName)
+			if err != nil {
+				return true
+			}
+			s.replaceHeldItemWithRemainder(player, filled)
+		}
+		return true
+	case heldName == powderSnowBucketItemName && currentName == "minecraft:cauldron":
+		full, ok := snowCauldronState(3)
+		if !ok {
+			return false
+		}
+		setCauldron(full, "minecraft:item.bucket.empty_powder_snow")
+		if player.gameModeID() != 1 {
+			empty, err := registry.ItemID(bucketItemName)
+			if err != nil {
+				return true
+			}
+			s.replaceHeldItemWithRemainder(player, empty)
+		}
+		return true
+	}
+	return false
+}
+
+// powderSnowCauldronLevel 返回细雪锅的层数（1–3）；非细雪锅返回 false。
+func powderSnowCauldronLevel(state uint16) (int, bool) {
+	name, ok := registry.BlockNameByState(state)
+	if !ok || name != "minecraft:powder_snow_cauldron" {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || r.Name != "minecraft:powder_snow_cauldron" {
+		return 0, false
+	}
+	level := int(state-r.Start) + 1
+	if level < 1 || level > 3 {
+		return 0, false
+	}
+	return level, true
 }
 
 // tryUseCauldronBottle 处理玻璃瓶从水炼药锅取水：水位 -1，玻璃瓶变为水瓶；

@@ -63,6 +63,7 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 	// 扫描碰撞盒覆盖的方块（按列批量读取；盒最多 2×2 列、每列 1–3 层）。
 	blocks := environmentInBox(w, mobBox(m.X, m.Y, m.Z))
 	inFire, inWater, inLava := blocks.fire, blocks.water, blocks.lava
+	inLavaCauldron := standingLavaCauldron(w, m.X, m.Y, m.Z)
 
 	env = mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
 
@@ -75,6 +76,13 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 	fireResistant := m.Effects[registry.MobEffectFireResistance].active
 	if inLava && !fireResistant {
 		s.damageMob(m, envLavaDamage, s.lavaDamageTypeID, &env)
+	}
+	// 岩浆锅：非抗火生物站在里面受到岩浆伤害并被点燃。
+	if inLavaCauldron && !fireResistant {
+		s.damageMob(m, envLavaCauldronDamage, s.lavaDamageTypeID, &env)
+		if m.FireTicks < lavaFireTicks {
+			m.FireTicks = lavaFireTicks
+		}
 	}
 	// 仙人掌：接触时受到 1 点伤害（原版 CactusBlock.entityInside；
 	// 0.5 秒受击无敌帧由 damageMob 的 HurtCooldown 提供）。
@@ -93,7 +101,7 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 	}
 	// 着火：每秒 1 点火焰伤害并递减；岩浆中由岩浆伤害取代（与玩家环境效果一致）。
 	if m.FireTicks > 0 && !fireImmune {
-		if m.FireTicks%mobFireDamageInterval == 0 && !inLava {
+		if m.FireTicks%mobFireDamageInterval == 0 && !inLava && !inLavaCauldron {
 			s.damageMob(m, envFireDamage, s.fireDamageTypeID, &env)
 		}
 		// 死亡时 damageMob 已把着火清零（原版死亡实体不再燃烧）。

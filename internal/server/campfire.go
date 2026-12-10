@@ -179,6 +179,15 @@ func standingCampfireDamage(w *world.World, x, y, z float64) (float32, bool) {
 	return campfireStandingDamage, true
 }
 
+// standingLavaCauldron 报告实体脚部所在方块是否为岩浆锅。
+func standingLavaCauldron(w *world.World, x, y, z float64) bool {
+	if w == nil {
+		return false
+	}
+	name, ok := registry.BlockNameByState(w.BlockAt(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
+	return ok && name == "minecraft:lava_cauldron"
+}
+
 // registerCampfire 注册（或返回已有的）营火运行时状态。
 // 方块实体中已有的槽位与烹饪进度会被载入。由会话 goroutine 与 Tick 调用。
 func (s *Server) registerCampfire(dim world.Dimension, x, y, z int) *campfireState {
