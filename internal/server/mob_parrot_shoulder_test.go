@@ -109,7 +109,7 @@ func TestParrotShoulderMountMetadataAndDismount(t *testing.T) {
 	player := findSession(t, instance, "Owner")
 	processBarrier(t, conn)
 	observerConn := joinAt(t, cfg, conn.RemoteAddr().String(), "Observer")
-	observer := findSession(t, instance, "Observer")
+	findSession(t, instance, "Observer")
 	processBarrier(t, observerConn)
 
 	x, y, z, _, _ := player.playerPosition()
