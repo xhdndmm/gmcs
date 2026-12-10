@@ -30,7 +30,17 @@ const (
 	// merchantRestockTicks 是两轮补货之间的世界时间（与原版一天两次
 	// 交易的量级一致；此处采用 1 天 = 24000 tick 的一半）。
 	merchantRestockTicks = 12000
+
+	// merchantHeroBaseDiscountPercent / merchantHeroDiscountStepPercent
+	// 是村庄英雄效果对购买价格的折扣（文档化近似）：I 级 -30%，每多
+	// 一级额外 -20%，最多 100%。
+	merchantHeroBaseDiscountPercent = int32(30)
+	merchantHeroDiscountStepPercent = int32(20)
 )
+
+// merchantLevelXPThresholds 是村民交易经验升到下一级所需的总经验（原版
+// 1..5 级：0 经验为 1 级，10/70/150/250 依次升到 2..5 级）。
+var merchantLevelXPThresholds = [...]int32{10, 70, 150, 250}
 
 // merchantOffer 是一份村民报价。BuyB 为 nil 表示只需要一种购买物。
 type merchantOffer struct {
@@ -68,6 +78,7 @@ type merchantState struct {
 	selected  int32
 	level     int32
 	xp        int32
+	heroLevel int32
 	restockAt int64
 	title     string
 }
@@ -93,7 +104,11 @@ func (m *merchantState) selectedOfferLocked() *merchantOffer {
 // outputLocked 返回当前输入匹配时的出售结果；调用方持有 m.mu。
 func (m *merchantState) outputLocked(slots []item.Stack) item.Stack {
 	offer := m.selectedOfferLocked()
-	if offer == nil || !merchantInputsMatch(*offer, slots) {
+	if offer == nil {
+		return item.Empty()
+	}
+	buy := merchantAdjustedBuy(*offer, m.heroLevel)
+	if !merchantInputsMatch(*offer, buy, slots) {
 		return item.Empty()
 	}
 	return offer.Sell
@@ -107,8 +122,9 @@ func (m *merchantState) OutputFor(slots []item.Stack) item.Stack {
 }
 
 // merchantInputsMatch 检查槽位 0/1 是否满足报价购买项（只看物品与数量）。
-func merchantInputsMatch(offer merchantOffer, slots []item.Stack) bool {
-	if len(slots) < merchantSlotCount || !merchantCostMatches(offer.Buy, slots[merchantInputSlotA]) {
+// buy 是已按 Demand/SpecialPrice/村庄英雄调整后的实际购买项。
+func merchantInputsMatch(offer merchantOffer, buy item.Stack, slots []item.Stack) bool {
+	if len(slots) < merchantSlotCount || !merchantCostMatches(buy, slots[merchantInputSlotA]) {
 		return false
 	}
 	if offer.BuyB == nil {
@@ -119,6 +135,50 @@ func merchantInputsMatch(offer merchantOffer, slots []item.Stack) bool {
 
 func merchantCostMatches(cost, stack item.Stack) bool {
 	return !cost.IsEmpty() && stack.ItemID == cost.ItemID && stack.Count >= cost.Count
+}
+
+// merchantLevelForXP 返回交易经验对应的村民等级（1..5）。
+func merchantLevelForXP(xp int32) int32 {
+	level := int32(1)
+	for _, threshold := range merchantLevelXPThresholds {
+		if xp < threshold {
+			break
+		}
+		level++
+	}
+	return level
+}
+
+// merchantAdjustedBuy 返回本次交易实际需要的购买项：在报价基础数量上叠加
+// Demand/PriceMultiplier、SpecialPrice 与村庄英雄折扣，且不修改存储的报价。
+// 这是原版 MerchantOffer.getModifiedCostA 的近似：
+//  1. 需求加成：floor(Demand * PriceMultiplier)（原版 demand 的具体累积
+//     方式未逐版本验证）；
+//  2. 特殊价格：+ SpecialPrice（负数为折扣，原版的基础价上限未实现）；
+//  3. 村庄英雄：I 级 -30%，每多一级额外 -20%（文档化近似）；
+//  4. 最终数量至少为 1。
+func merchantAdjustedBuy(offer merchantOffer, heroLevel int32) item.Stack {
+	buy := offer.Buy
+	if buy.Count <= 0 {
+		return buy
+	}
+	cost := buy.Count
+	if offer.Demand != 0 && offer.PriceMultiplier != 0 {
+		cost += int32(math.Floor(float64(offer.Demand) * float64(offer.PriceMultiplier)))
+	}
+	cost += offer.SpecialPrice
+	if heroLevel > 0 {
+		discount := merchantHeroBaseDiscountPercent + merchantHeroDiscountStepPercent*(heroLevel-1)
+		if discount > 100 {
+			discount = 100
+		}
+		cost -= cost * discount / 100
+	}
+	if cost < 1 {
+		cost = 1
+	}
+	buy.Count = cost
+	return buy
 }
 
 // merchantSlotBacking 是交易窗口的槽位访问层。结果槽由报价动态计算，
@@ -460,6 +520,7 @@ func (s *Server) releaseVillagerJobSite(dim world.Dimension, x, y, z int) {
 // tryOpenMerchant 在实体交互时打开交易窗口，返回 true 表示已处理。
 func (s *Server) tryOpenMerchant(player *session, targetID int32) bool {
 	px, py, pz, _, _ := player.playerPosition()
+	heroLevel := player.effectLevel(registry.MobEffectHeroOfTheVillage)
 	s.entityMu.Lock()
 	m := s.mobs[targetID]
 	if m == nil || m.Dead || m.Dim != player.dimensionID() ||
@@ -474,6 +535,9 @@ func (s *Server) tryOpenMerchant(player *session, targetID int32) bool {
 	s.restockMerchantIfDue(m)
 	offers := cloneMerchantOffers(m.TradeOffers)
 	level, xp := m.TradeLevel, m.TradeXP
+	if level < 1 {
+		level = 1
+	}
 	restockAt := m.TradeRestockAt
 	title := "Villager"
 	if m.Kind == mobWanderingTrader {
@@ -523,7 +587,7 @@ func (s *Server) tryOpenMerchant(player *session, targetID int32) bool {
 
 	state := &merchantState{
 		mobID: targetID, dim: player.dimensionID(), x: mobX, y: mobY, z: mobZ,
-		offers: offers, level: level, xp: xp, restockAt: restockAt, title: title,
+		offers: offers, level: level, xp: xp, heroLevel: heroLevel, restockAt: restockAt, title: title,
 	}
 	def := &containerDef{MenuType: menuType, Slots: merchantSlotCount, Title: title}
 	container := &containerState{
@@ -551,7 +615,9 @@ func (s *Server) handleSelectTrade(player *session, index int32) {
 		return
 	}
 	state := container.merchant
+	heroLevel := player.effectLevel(registry.MobEffectHeroOfTheVillage)
 	state.mu.Lock()
+	state.heroLevel = heroLevel
 	if index < 0 || int(index) >= len(state.offers) {
 		state.mu.Unlock()
 		return
@@ -574,9 +640,16 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 		return cursor
 	}
 	state := backing.container.merchant
+	heroLevel := player.effectLevel(registry.MobEffectHeroOfTheVillage)
 	state.mu.Lock()
+	state.heroLevel = heroLevel
 	offer := state.selectedOfferLocked()
-	if offer == nil || !merchantInputsMatch(*offer, working) {
+	if offer == nil {
+		state.mu.Unlock()
+		return cursor
+	}
+	buy := merchantAdjustedBuy(*offer, heroLevel)
+	if !merchantInputsMatch(*offer, buy, working) {
 		state.mu.Unlock()
 		return cursor
 	}
@@ -598,7 +671,7 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 		}
 		return true
 	}
-	if !consume(merchantInputSlotA, offer.Buy) {
+	if !consume(merchantInputSlotA, buy) {
 		state.mu.Unlock()
 		return cursor
 	}
@@ -608,6 +681,9 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 	}
 	offer.Uses++
 	state.xp += offer.XP
+	if level := merchantLevelForXP(state.xp); level > state.level {
+		state.level = level
+	}
 	if offer.Uses >= offer.MaxUses && state.restockAt == 0 {
 		state.restockAt = s.worldAge.Load() + merchantRestockTicks
 	}
