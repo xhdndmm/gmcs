@@ -1230,6 +1230,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Kind == mobCreeper && m.Charged {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCreeperPoweredIndex, true))
 	}
+	if m.Kind == mobAllay && m.AllayDancing {
+		packets = append(packets, allayDancingMetadata(m.ID, true))
+	}
 	if m.Kind == mobPanda {
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaMainGeneIndex, m.PandaVariant))
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaFlagsIndex, m.PandaFlags))
@@ -1391,6 +1394,10 @@ func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64,
 	}
 	if kind == mobVex {
 		m.LifeTicks = 1200 // 原版 Vex 召唤后约 60 秒消失
+	}
+	if kind == mobAllay {
+		// 生成元数据直接带上当前跳舞状态；之后由 tickMobs 在状态变化时同步。
+		m.AllayDancing = s.allayDancing(m)
 	}
 	if kind == mobWarden {
 		// 声波在射程内需要先蓄力 34 tick（原版 SonicBoom 的

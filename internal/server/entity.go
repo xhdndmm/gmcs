@@ -898,6 +898,9 @@ type mob struct {
 	FrogVariant uint8
 	// DuplicationCooldown 是 Allay 复制后的冷却 tick（见 allay.go）。
 	DuplicationCooldown int
+	// AllayDancing 是最近一次同步给客户端的 Allay 跳舞元数据状态（原版
+	// DATA_DANCING，索引 16）。只在状态变化时广播，不持久化。
+	AllayDancing bool
 	// AllayHeld/AllayHeldTicks 是 Allay 携带的物品与投递倒计时（拾取或
 	// 玩家给予时设置，见 allay_delivery.go）。
 	AllayHeld      item.Stack
@@ -1830,6 +1833,7 @@ func (s *Server) tickMobs(players []*session) {
 	var turtleScutes []pendingTurtleScute
 	var allayDrops []pendingAllayDrop
 	var allayPickups []pendingAllayPickup
+	var allayDances []pendingPacket
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -2157,6 +2161,11 @@ func (s *Server) tickMobs(players []*session) {
 		if m.Kind == mobAllay {
 			s.tickAllayDelivery(m, &allayDrops)
 			s.tickAllayTarget(m)
+			if packet := s.allayDancingUpdate(m); packet != nil {
+				allayDances = append(allayDances, pendingPacket{
+					dim: m.Dim, packet: packet, x: m.X, z: m.Z,
+				})
+			}
 		}
 		if m.Kind == mobTraderLlama {
 			s.tickTraderLlamaFollow(s.worldFor(m.Dim), m, &moves)
@@ -3272,6 +3281,9 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, packet := range ageUps {
 		s.broadcastToNearby(packet.dim, packet.packet, packet.x, packet.z, players)
+	}
+	for _, dance := range allayDances {
+		s.broadcastToNearby(dance.dim, dance.packet, dance.x, dance.z, players)
 	}
 	for _, env := range envs {
 		for _, packet := range env.packets {

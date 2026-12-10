@@ -610,6 +610,11 @@ const EntityMetadataPandaFlagsIndex = 22
 // EntityMetadataCreeperPoweredIndex 是苦力怕 Powered 布尔字段的元数据索引。
 const EntityMetadataCreeperPoweredIndex = 17
 
+// EntityMetadataAllayDancingIndex 是 Allay DATA_DANCING 布尔字段的元数据索引
+// （1.21.11 Allay.cB，BOOLEAN serializer 类型 8；Entity 0–7、LivingEntity 8–14、
+// Mob 15 之后为 16）。
+const EntityMetadataAllayDancingIndex = 16
+
 // EncodeEntityMetadataBool 编码 Set Entity Data 包，设置单个布尔元数据字段
 // （元数据类型 8 = boolean，负载 1 字节）。
 func EncodeEntityMetadataBool(id int32, index uint8, value bool) []byte {

@@ -16,8 +16,8 @@ import (
 // 对应原版 Allay.mobInteract 的紫水晶碎片分支。
 //
 // 已知近似（见 docs/TODO.md）：
-//   - “跳舞”只按 3 格内的唱片机 has_record=true 判定，不建模歌曲播放结束、
-//     音符盒音乐与 Allay 的舞蹈动画元数据；
+//   - “跳舞”只按 3 格内的唱片机 has_record=true 判定，不建模歌曲播放结束与
+//     音符盒音乐；DATA_DANCING 元数据在状态变化时同步（allayDancingUpdate）；
 //   - 复制冷却取 3000 tick（约 2.5 分钟），未与反编译常量逐项对拍；
 //   - 复制时只广播爱心粒子，不发送专属音效（注册表没有 allay 复制音效条目）；
 //   - 取物/投递见 allay_delivery.go：空手时选择附近最近的掉落物作为目标，
@@ -56,6 +56,26 @@ func (s *Server) allayDancing(m *mob) bool {
 		}
 	}
 	return false
+}
+
+// allayDancingMetadata 返回 Allay DATA_DANCING 的 Set Entity Data 包。
+func allayDancingMetadata(id int32, dancing bool) []byte {
+	return protocol.EncodeEntityMetadataBool(id, protocol.EntityMetadataAllayDancingIndex, dancing)
+}
+
+// allayDancingUpdate 比较 Allay 当前跳舞状态与最近一次同步给客户端的状态；
+// 变化时更新 m.AllayDancing 并返回待广播的元数据包，否则返回 nil。
+// 调用方必须持有 entityMu。
+func (s *Server) allayDancingUpdate(m *mob) []byte {
+	if m == nil || m.Kind != mobAllay {
+		return nil
+	}
+	dancing := s.allayDancing(m)
+	if dancing == m.AllayDancing {
+		return nil
+	}
+	m.AllayDancing = dancing
+	return allayDancingMetadata(m.ID, dancing)
 }
 
 // duplicateAllay 在源 Allay 旁生成一只新的 Allay，并给两只都设置复制冷却。
