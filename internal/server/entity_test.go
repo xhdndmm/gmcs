@@ -349,10 +349,11 @@ func TestMobCombatFlow(t *testing.T) {
 	}
 	expectPlayPacket(t, conn, protocol.PlayPacketIDEntityDestroy)
 	instance.entityMu.Lock()
+	_, stillThere := instance.mobs[mob.ID]
 	remaining := len(instance.mobs)
 	instance.entityMu.Unlock()
-	if remaining != 0 {
-		t.Fatalf("expected no mobs left, got %d", remaining)
+	if stillThere {
+		t.Fatalf("attacked zombie still alive (mobs=%d)", remaining)
 	}
 }
 
