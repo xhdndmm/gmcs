@@ -642,6 +642,13 @@ const (
 	camelJumpBoostPerLevel        = 0.1
 )
 
+// 1.21.11 AbstractHorse 跳跃常量（反编译 cup.java / chv.java 核对）：
+// handleStartJump 调用 v(20) 使 DATA_ID_FLAGS bit5 保持 20 tick；
+// 竖直初速度对应 LivingEntity.getJumpPower：jump_strength × scale ×
+// blockJumpFactor + jump_boost（跳跃提升每级 +0.1）。AbstractHorse 未覆盖
+// PlayerRideableJumping.getJumpCooldown（默认 0），所以马没有原版冷却。
+const horseStandingTicks = 20
+
 // Serverbound Player Command（0x29）的 START_RIDING_JUMP 动作。
 // 包体为 VarInt 实体 ID、VarInt 动作序号、VarInt 跳跃力度（0–100）；
 // 动作序号按 1.21.11 Action 枚举顺序：STOP_SLEEPING=0、START_SPRINTING=1、
@@ -683,8 +690,9 @@ func decodePlayerCommandVarInt(packet []byte, offset int) (int32, int, error) {
 	return value, offset + used, nil
 }
 
-// handlePlayerCommand 处理 Serverbound Player Command。当前只接入骆驼冲刺；
-// 其他动作（开始/停止疾跑等）由 Player Input 路径处理或保持忽略。
+// handlePlayerCommand 处理 Serverbound Player Command。当前接入骑乘跳跃
+// （骆驼冲刺与 AbstractHorse 跳跃）；其他动作（开始/停止疾跑等）由
+// Player Input 路径处理或保持忽略。
 func (s *Server) handlePlayerCommand(player *session, entityID, action, data int32) {
 	if action != playerCommandActionStartRidingJump {
 		return
@@ -693,10 +701,16 @@ func (s *Server) handlePlayerCommand(player *session, entityID, action, data int
 }
 
 // handleStartRidingJump 处理骑乘跳跃释放：原版 ServerGamePacketListenerImpl
-// 对 START_RIDING_JUMP 调用 PlayerRideableJumping.handleStartJump。对骆驼而言
-// 客户端在蓄力释放后发送该包，服务端据此进入冲刺（DASH 元数据 + 冲刺音效）。
-// 包内实体 ID 是骑手自身（LocalPlayer.sendRidingJump），原版服务端改用受控载具，
-// 因此这里忽略该字段；额外校验鞍、冷却和着地，避免伪造包在空中/冷却中触发。
+// 对 START_RIDING_JUMP 先校验 PlayerRideableJumping.canJump 与 data > 0，再调用
+// handleStartJump。包内实体 ID 是骑手自身（LocalPlayer.sendRidingJump），
+// 原版服务端改用受控载具，因此这里忽略该字段。
+//
+// 骆驼：客户端在蓄力释放后发送该包，服务端进入冲刺（DASH 元数据 + 冲刺音效），
+// 并保留原有的鞍/冷却/着地校验。
+// 马/驴/骡/骷髅马/僵尸马：原版 AbstractHorse.handleStartJump 播放对应跳跃
+// 音效并调用 setStanding(20)（DATA_ID_FLAGS bit5）；原版没有跳跃冷却
+// （chv.getJumpCooldown 默认 0），这里同样不额外加冷却。服务端额外按
+// LivingEntity.getJumpPower 推进竖直速度，水平位置仍以客户端 Move Vehicle 为准。
 func (s *Server) handleStartRidingJump(player *session, _ int32, rawScale int32) {
 	if player == nil || rawScale <= 0 {
 		return
@@ -709,39 +723,67 @@ func (s *Server) handleStartRidingJump(player *session, _ int32, rawScale int32)
 
 	s.entityMu.Lock()
 	m := s.mobs[id]
-	if m == nil || m.Passenger != player || m.Kind != mobCamel || m.Dead || !m.Saddle ||
-		m.Dim != player.dimensionID() || m.CamelDashCooldown > 0 || !camelOnGround(w, m) {
+	if m == nil || m.Passenger != player || m.Dead || !m.Saddle ||
+		m.Dim != player.dimensionID() {
 		s.entityMu.Unlock()
 		return
 	}
-	scale := camelJumpPendingScale(rawScale)
-	blockSpeed, blockJump := camelBlockFactors(w, m)
-	yaw := float64(m.Yaw) * math.Pi / 180
-	cosPitch := math.Cos(float64(m.Pitch) * math.Pi / 180)
-	lookX, lookZ := -math.Sin(yaw)*cosPitch, math.Cos(yaw)*cosPitch
-	if length := math.Hypot(lookX, lookZ); length > 1e-7 {
-		lookX, lookZ = lookX/length, lookZ/length
-	} else {
-		lookX, lookZ = 0, 0
-	}
-	horizontalSpeed := camelDashHorizontalMomentum * scale * camelBaseMovementSpeed * blockSpeed
-	m.CamelDashVelX = lookX * horizontalSpeed
-	m.CamelDashVelZ = lookZ * horizontalSpeed
-	m.CamelDashVelY = camelDashVerticalMomentum * scale * camelJumpPower(m) * blockJump
-	m.CamelDashCooldown = camelDashCooldownTicks
-	m.CamelDashing = true
-	dim, x, y, z := m.Dim, m.X, m.Y, m.Z
-	s.entityMu.Unlock()
+	switch {
+	case m.Kind == mobCamel:
+		if m.CamelDashCooldown > 0 || !camelOnGround(w, m) {
+			s.entityMu.Unlock()
+			return
+		}
+		scale := camelJumpPendingScale(rawScale)
+		blockSpeed, blockJump := camelBlockFactors(w, m)
+		yaw := float64(m.Yaw) * math.Pi / 180
+		cosPitch := math.Cos(float64(m.Pitch) * math.Pi / 180)
+		lookX, lookZ := -math.Sin(yaw)*cosPitch, math.Cos(yaw)*cosPitch
+		if length := math.Hypot(lookX, lookZ); length > 1e-7 {
+			lookX, lookZ = lookX/length, lookZ/length
+		} else {
+			lookX, lookZ = 0, 0
+		}
+		horizontalSpeed := camelDashHorizontalMomentum * scale * camelBaseMovementSpeed * blockSpeed
+		m.CamelDashVelX = lookX * horizontalSpeed
+		m.CamelDashVelZ = lookZ * horizontalSpeed
+		m.CamelDashVelY = camelDashVerticalMomentum * scale * camelJumpPower(m) * blockJump
+		m.CamelDashCooldown = camelDashCooldownTicks
+		m.CamelDashing = true
+		dim, x, y, z := m.Dim, m.X, m.Y, m.Z
+		s.entityMu.Unlock()
 
-	// Entity.playSound(getDashingSound()) 使用 volume/pitch 1.0、NEUTRAL 音效类别。
-	if packet := s.camelDashSoundPacket("minecraft:entity.camel.dash", x, y, z); packet != nil {
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		// Entity.playSound(getDashingSound()) 使用 volume/pitch 1.0、NEUTRAL 音效类别。
+		if packet := s.camelDashSoundPacket("minecraft:entity.camel.dash", x, y, z); packet != nil {
+			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		}
+		s.broadcastToNearby(dim, camelDashMetadata(id, true), x, z, s.playerSnapshot())
+		return
+	case isHorseJumpMob(m.Kind):
+		scale := camelJumpPendingScale(rawScale)
+		_, blockJump := camelBlockFactors(w, m)
+		m.HorseJumping = true
+		m.HorseJumpVelY = horseJumpStrength(m)*scale*blockJump + horseJumpBoostPower(m)
+		m.HorseStanding = true
+		m.HorseStandingTicks = horseStandingTicks
+		kind, dim, x, y, z := m.Kind, m.Dim, m.X, m.Y, m.Z
+		s.entityMu.Unlock()
+
+		// AbstractHorse.playJumpSound：对应子类的 entity.<horse>.jump，
+		// volume 0.4、pitch 1.0、NEUTRAL 类别。
+		if packet := s.horseJumpSoundPacket(kind, w, x, y, z); packet != nil {
+			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		}
+		s.broadcastToNearby(dim, horseStandingMetadata(id, true), x, z, s.playerSnapshot())
+		return
+	default:
+		s.entityMu.Unlock()
+		return
 	}
-	s.broadcastToNearby(dim, camelDashMetadata(id, true), x, z, s.playerSnapshot())
 }
 
 // camelJumpPendingScale 对应 PlayerRideableJumping.getPlayerJumpPendingScale：
-// 客户端上报 0–100 的蓄力值，>=90 视为满蓄力。
+// 客户端上报 0–100 的蓄力值，>=90 视为满蓄力；骆驼与 AbstractHorse 共用。
 func camelJumpPendingScale(raw int32) float64 {
 	if raw >= 90 {
 		return 1
@@ -753,6 +795,72 @@ func camelJumpPendingScale(raw int32) float64 {
 // 跳跃提升每级额外 +0.1。
 func camelJumpPower(m *mob) float64 {
 	return camelBaseJumpStrength + camelJumpBoostPerLevel*float64(mobJumpBoostLevel(m))
+}
+
+// horseJumpBoostPower 对应 LivingEntity.getJumpBoostPower：跳跃提升每级
+// 额外 +0.1，不参与蓄力 scale 与方块跳跃因子乘法。
+func horseJumpBoostPower(m *mob) float64 {
+	return camelJumpBoostPerLevel * float64(mobJumpBoostLevel(m))
+}
+
+// horseJumpStrength 返回马的 jump_strength；手动构造或 entities.json 读档
+// （该属性未持久化）后未经 addMob 初始化的马回退到 AbstractHorse 基础属性
+// （Donkey/Mule 0.5，其余 0.7）。
+func horseJumpStrength(m *mob) float64 {
+	if m != nil && m.HorseJumpStrength > 0 {
+		return m.HorseJumpStrength
+	}
+	if m != nil && (m.Kind == mobDonkey || m.Kind == mobMule) {
+		return 0.5
+	}
+	return 0.7
+}
+
+// horseJumpSoundPacket 编码 AbstractHorse.handleStartJump 的跳跃音效包：
+// volume 0.4、pitch 1.0、NEUTRAL 类别。子类分别使用 horse/donkey/mule
+// 跳跃音效；骷髅马在水下使用 jump_water（反编译 cuv.hE）。
+func (s *Server) horseJumpSoundPacket(kind mobKind, w *world.World, x, y, z float64) []byte {
+	name := "minecraft:entity.horse.jump"
+	switch kind {
+	case mobDonkey:
+		name = "minecraft:entity.donkey.jump"
+	case mobMule:
+		name = "minecraft:entity.mule.jump"
+	case mobSkeletonHorse:
+		if w != nil && mobBoxHasWater(w, mobBox(x, y, z)) {
+			name = "minecraft:entity.skeleton_horse.jump_water"
+		}
+	}
+	id, ok := registry.StaticEntryID("minecraft:sound_event", name)
+	if !ok {
+		return nil
+	}
+	return protocol.EncodeSoundEffect(id, protocol.SoundCategoryNeutral, x, y, z, 0.4, 1, int64(s.nextRandom()))
+}
+
+// tickHorseJump 推进马的竖直跳跃：初速度已在 handleStartRidingJump 按
+// jump_strength × scale × blockJumpFactor + jump_boost 写入；之后按原版
+// LivingEntity.travel 的重力 0.08、竖直阻力 0.98 逐 tick 推进并做碰撞。
+// 水平位置不在这里推进，保持客户端的 Move Vehicle 权威。
+// 返回 true 表示位置改变（调用方需要同步骑手座位）。调用方必须持有 entityMu。
+func (s *Server) tickHorseJump(m *mob, w *world.World) bool {
+	if m == nil || !m.HorseJumping || w == nil {
+		return false
+	}
+	if camelOnGround(w, m) && m.HorseJumpVelY <= 0 {
+		m.HorseJumping = false
+		m.HorseJumpVelY = 0
+		return false
+	}
+	m.HorseJumpVelY = (m.HorseJumpVelY - 0.08) * 0.98
+	dy := w.ClipMove(mobBox(m.X, m.Y, m.Z), 1, m.HorseJumpVelY)
+	m.Y += dy
+	if dy != m.HorseJumpVelY {
+		// 撞到地面/方块：当前 tick 的竖直速度已抵消；下一 tick 若已着地
+		// 会在函数开头结束跳跃，撞到天花板则继续受重力下落。
+		m.HorseJumpVelY = 0
+	}
+	return math.Abs(dy) > 1e-9
 }
 
 // camelBlockFactors 返回原版 Entity.getBlockSpeedFactor / getBlockJumpFactor
@@ -794,8 +902,8 @@ func (s *Server) camelDashSoundPacket(name string, x, y, z float64) []byte {
 	return protocol.EncodeSoundEffect(id, protocol.SoundCategoryNeutral, x, y, z, 1, 1, int64(s.nextRandom()))
 }
 
-// camelRiderUpdate 是一次服务端骆驼冲刺后需要同步给骑手的座位位置。
-// 在 entityMu 解锁后应用，避免持实体锁获取玩家 stateMu。
+// camelRiderUpdate 是一次服务端推进（骆驼冲刺或马跳跃）后需要同步给
+// 骑手的座位位置。在 entityMu 解锁后应用，避免持实体锁获取玩家 stateMu。
 type camelRiderUpdate struct {
 	player  *session
 	dim     world.Dimension

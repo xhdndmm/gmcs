@@ -1039,6 +1039,22 @@ type mob struct {
 	// CamelDashVelX/Y/Z 是服务端推进冲刺时的速度（方块/tick），仅冲刺
 	// 期间使用；原版客户端用同一冲量移动，服务端按相同的重力/摩擦推进。
 	CamelDashVelX, CamelDashVelY, CamelDashVelZ float64
+	// BatResting 是蝙蝠倒挂休息状态（原版 Bat.DATA_IDLE bit0）。休息时
+	// 服务端把蝙蝠贴到上方实心方块下并停止移动；附近玩家、受击或头顶
+	// 方块消失时唤醒。该状态是瞬时状态，不写入 entities.json。
+	BatResting bool
+	// HorseJumpStrength 是 AbstractHorse 的 jump_strength 属性（原版
+	// Horse/SkeletonHorse 生成时为 0.4–1.0、Donkey/Mule 为 0.5、
+	// ZombieHorse 为 0.5–0.7），由 addMob 写入；entities.json 未持久化该
+	// 属性，读档后由 horseJumpStrength 回退到基础值。HorseJumping/HorseJumpVelY
+	// 是服务端推进的跳跃竖直速度（水平移动仍以客户端 Move Vehicle 为准）。
+	HorseJumpStrength float64
+	HorseJumping      bool
+	HorseJumpVelY     float64
+	// HorseStanding/HorseStandingTicks 对应 AbstractHorse.DATA_ID_FLAGS
+	// bit5（0x20）：handleStartJump 后保持 20 tick，用于客户端跳跃抬身动画。
+	HorseStanding      bool
+	HorseStandingTicks int
 	// LeapCooldown 是旋风人跳跃规避的剩余冷却。
 	LeapCooldown int
 	// WitherBreakTicks 是凋灵下一次破坏周围方块的倒计时。
@@ -2254,6 +2270,18 @@ func (s *Server) tickMobs(players []*session) {
 		if m.Kind == mobGoat && m.RamCooldown > 0 {
 			m.RamCooldown--
 		}
+		// 马跳跃抬身状态（AbstractHorse.DATA_ID_FLAGS bit5）维持 20 tick；
+		// 到期时广播清除，迟到的观察者由 mobMetadataPackets 补发当前值。
+		if isHorseJumpMob(m.Kind) && m.HorseStandingTicks > 0 {
+			m.HorseStandingTicks--
+			if m.HorseStandingTicks == 0 && m.HorseStanding {
+				m.HorseStanding = false
+				envs = append(envs, mobEnvironment{
+					dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+					packets: [][]byte{horseStandingMetadata(m.ID, false)},
+				})
+			}
+		}
 		if m.HurtByMobTicks > 0 {
 			m.HurtByMobTicks--
 			if m.HurtByMobTicks == 0 {
@@ -2288,6 +2316,21 @@ func (s *Server) tickMobs(players []*session) {
 						yaw: m.Yaw, pitch: m.Pitch,
 					})
 				}
+			}
+		}
+		// 马/驴/骡等 AbstractHorse 的跳跃竖直速度由服务端推进（原版客户端
+		// 只在本地 travel 应用跳跃，gmcs 为没有 Move Vehicle 的观测者补上
+		// 相同的重力/阻力轨迹）；水平位置仍由骑手的 Move Vehicle 提供。
+		if isHorseJumpMob(m.Kind) && m.HorseJumping && m.Passenger != nil {
+			horseWorld := s.worldFor(m.Dim)
+			if s.tickHorseJump(m, horseWorld) {
+				moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
+				insides = append(insides, insideCheck{dim: m.Dim, box: mobBox(m.X, m.Y, m.Z), w: horseWorld})
+				camelRiders = append(camelRiders, camelRiderUpdate{
+					player: m.Passenger, dim: m.Dim,
+					x: m.X, y: m.Y + mountedMobSeatHeightFor(m.Kind), z: m.Z,
+					yaw: m.Yaw, pitch: m.Pitch,
+				})
 			}
 		}
 		// 被玩家骑乘的生物冻结 AI；位置由 Move Vehicle 包驱动。
@@ -3409,6 +3452,25 @@ func (s *Server) tickMobs(players []*session) {
 				removals = append(removals, id)
 				continue
 			case stats.flying:
+				// 蝙蝠有独立的倒挂/唤醒状态；休息时保持身体朝向不动，
+				// 位置与元数据由 tickBat 处理，清醒时保留原有的盘旋转向。
+				if m.Kind == mobBat {
+					var batPackets [][]byte
+					if s.tickBat(m, mobWorld, nearestPlayerDistanceSq, &batPackets) {
+						appendMobMove(m, mobWorld, &moves, &insides, &heads)
+					}
+					if len(batPackets) > 0 {
+						envs = append(envs, mobEnvironment{
+							dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z, packets: batPackets,
+						})
+					}
+					if m.BatResting {
+						break
+					}
+					// 清醒时保留原有的缓慢盘旋转向。
+					m.Yaw += 2
+					break
+				}
 				// 蜜蜂有独立的授粉/归巢目标；其他飞行生物无目标时缓慢盘旋。
 				if m.Kind == mobBee && s.tickBee(mobWorld, m) {
 					attemptedMove = true
@@ -3505,7 +3567,7 @@ func (s *Server) tickMobs(players []*session) {
 		// 避免与行走朝向互相覆盖（原版由 LookControl 与 tickHeadTurn 细分，
 		// gmcs 用同一角度近似）。
 		rotated := false
-		if !moved && !fluidMoved {
+		if !moved && !fluidMoved && !(m.Kind == mobBat && m.BatResting) {
 			rotated = s.tickMobLook(m, nearestPlayer, playerDistance)
 		}
 		if moved || fluidMoved {

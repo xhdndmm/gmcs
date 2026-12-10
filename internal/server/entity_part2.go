@@ -1050,6 +1050,18 @@ func isRideableMob(kind mobKind) bool {
 	}
 }
 
+// isHorseJumpMob 报告该生物是否使用 AbstractHorse 的
+// PlayerRideableJumping 实现（Horse/Donkey/Mule/SkeletonHorse/ZombieHorse）。
+// Camel 的跳跃是独立的冲刺路径，不在此列。
+func isHorseJumpMob(kind mobKind) bool {
+	switch kind {
+	case mobHorse, mobDonkey, mobMule, mobSkeletonHorse, mobZombieHorse:
+		return true
+	default:
+		return false
+	}
+}
+
 // mobBabyGrowTicks 是幼年生物成长为成年所需 tick（原版 BABY_START_AGE// mobBabyGrowTicks 是幼年生物成长为成年所需 tick（原版 BABY_START_AGE
 // 的绝对值：24000 tick = 20 分钟）。
 const mobBabyGrowTicks = 24000
@@ -1181,6 +1193,88 @@ func camelDashMetadata(id int32, dashing bool) []byte {
 	return protocol.EncodeEntityMetadataBool(id, camelDashMetadataIndex, dashing)
 }
 
+// batRestingMetadata 返回蝙蝠倒挂状态（Bat.DATA_IDLE bit0）的 Set Entity
+// Data 包；Bat 只使用这一个标志位，因此直接写 0 或 resting 位。
+func batRestingMetadata(id int32, resting bool) []byte {
+	var flags byte
+	if resting {
+		flags = protocol.EntityMetadataBatFlagResting
+	}
+	return protocol.EncodeEntityMetadataByte(id, protocol.EntityMetadataBatFlagsIndex, flags)
+}
+
+// horseStandingMetadata 返回 AbstractHorse 跳跃抬身标志（DATA_ID_FLAGS
+// bit5）的 Set Entity Data 包。gmcs 尚未同步其他 AbstractHorse 标志位，
+// 因此未置位时写 0。
+func horseStandingMetadata(id int32, standing bool) []byte {
+	var flags byte
+	if standing {
+		flags = protocol.EntityMetadataAbstractHorseFlagStanding
+	}
+	return protocol.EncodeEntityMetadataByte(id, protocol.EntityMetadataAbstractHorseFlagsIndex, flags)
+}
+
+// 1.21.11 Bat 的碰撞箱高度（cgu.m = 0.5 x 0.9）。休息时原版 aiStep 把
+// 蝙蝠 Y 吸附到 floor(Y) + 1 - height，使头顶贴住上方方块下表面。
+const batHeight = 0.9
+
+// batWakeRange 是 Bat.BAT_RESTING_TARGETING 的距离（反编译 cte.cu 的
+// TargetingConditions.forNonCombat().range(4.0)）。
+const batWakeRange = 4.0
+
+// batWakeWorldEvent 是原版 LevelEvent 1025：客户端在指定方块位置播放
+// entity.bat.takeoff（Bat 唤醒后由 levelEvent 触发）。
+const batWakeWorldEvent = 1025
+
+// tickBat 推进蝙蝠的倒挂/唤醒状态。awake 时每 tick 以 1/100 概率在头顶
+// 为实心方块时开始休息；休息时停止移动并把 Y 吸附到方块下表面，附近 4 格
+// 内有玩家、受到伤害（生命值相对上一 tick 下降）或头顶方块消失时唤醒。
+// 返回 true 表示本 tick 吸附改变了位置，调用方需要广播位置同步。
+// 调用方必须持有 entityMu。
+func (s *Server) tickBat(m *mob, w *world.World, nearestPlayerDistanceSq float64, packets *[][]byte) (moved bool) {
+	if m == nil || m.Kind != mobBat || w == nil {
+		return false
+	}
+	bx, by, bz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
+	if m.BatResting {
+		restY := float64(by) + 1 - batHeight
+		if math.Abs(restY-m.Y) > 1e-9 {
+			m.Y = restY
+			moved = true
+		}
+		hurt := m.Health < m.PrevHealth
+		m.PrevHealth = m.Health
+		// 玩家靠近与头顶方块消失由 customServerAiStep 唤醒并播放
+		// LevelEvent 1025；受击唤醒（Bat.hurt 覆写）只清除倒挂标志。
+		wakeByAI := nearestPlayerDistanceSq <= batWakeRange*batWakeRange ||
+			!registry.BlockStateSolidRender(w.BlockAt(bx, by+1, bz))
+		if m.Dead || hurt || wakeByAI {
+			m.BatResting = false
+			if packets != nil {
+				*packets = append(*packets, batRestingMetadata(m.ID, false))
+				if wakeByAI && !hurt {
+					*packets = append(*packets, protocol.EncodeWorldEvent(batWakeWorldEvent, bx, by, bz, 0, false))
+				}
+			}
+		}
+		return moved
+	}
+	m.PrevHealth = m.Health
+	// 原版 awake 分支：nextInt(100) == 0 且上方方块 isSolidRender 时开始休息。
+	if s.nextRandom()%100 != 0 || !registry.BlockStateSolidRender(w.BlockAt(bx, by+1, bz)) {
+		return false
+	}
+	m.BatResting = true
+	if packets != nil {
+		*packets = append(*packets, batRestingMetadata(m.ID, true))
+	}
+	if restY := float64(by) + 1 - batHeight; math.Abs(restY-m.Y) > 1e-9 {
+		m.Y = restY
+		moved = true
+	}
+	return moved
+}
+
 // mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志、幼年标记、
 // 种类特有状态与猪鞍）。
 func mobMetadataPackets(m *mob) [][]byte {
@@ -1239,6 +1333,12 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if m.Kind == mobCamel && m.CamelDashing {
 		packets = append(packets, camelDashMetadata(m.ID, true))
+	}
+	if m.Kind == mobBat && m.BatResting {
+		packets = append(packets, batRestingMetadata(m.ID, true))
+	}
+	if isHorseJumpMob(m.Kind) && m.HorseStanding {
+		packets = append(packets, horseStandingMetadata(m.ID, true))
 	}
 	if isTamableMob(m.Kind) {
 		var flags byte
@@ -1521,6 +1621,24 @@ func sanitizeProfileProperties(properties []profileProperty) []profileProperty {
 	return out
 }
 
+// rollHorseJumpStrength 按 1.21.11 AbstractHorse 子类的生成属性初始化
+// jump_strength：Horse/SkeletonHorse 为 0.4 + 3 个 uniform(0,0.2)，
+// Donkey/Mule 为 0.5，ZombieHorse 为 0.5 + 3 个 uniform(0,1/15)。
+// 非马类返回 0，不消耗随机数。
+func (s *Server) rollHorseJumpStrength(kind mobKind) float64 {
+	unit := func() float64 { return float64(s.nextRandom()%1_000_000) / 1_000_000 }
+	switch kind {
+	case mobHorse, mobSkeletonHorse:
+		return 0.4 + unit()*0.2 + unit()*0.2 + unit()*0.2
+	case mobDonkey, mobMule:
+		return 0.5
+	case mobZombieHorse:
+		return 0.5 + (unit()+unit()+unit())/15
+	default:
+		return 0
+	}
+}
+
 // addMob 生成一只指定种类的生物并把 Add Entity 广播给同维度的附近玩家。
 func (s *Server) addMob(dim world.Dimension, kind mobKind, x, y, z float64) *mob {
 	return s.addMobSpawn(dim, kind, x, y, z, 0, false)
@@ -1585,6 +1703,7 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		PrevX: x,
 		PrevZ: z,
 	}
+	m.HorseJumpStrength = s.rollHorseJumpStrength(kind)
 	if kind == mobMagmaCube {
 		if size <= 0 {
 			size = 2

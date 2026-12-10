@@ -687,6 +687,24 @@ func EncodeEntityMetadataArmadilloState(id int32, state int32) []byte {
 	return encodeEntityMetadataVarIntType(id, EntityMetadataArmadilloStateIndex, EntityMetadataArmadilloStateType, state)
 }
 
+// EntityMetadataBatFlagsIndex 是 1.21.11 Bat.DATA_IDLE 的 Byte 元数据索引：
+// Entity 0–7、LivingEntity 8–14、Mob 15 之后，Bat 的第一个字段为 16
+// （server-1.21.11.jar 的 cte.defineSynchedData 与父类访问器计数核对）。
+const EntityMetadataBatFlagsIndex = 16
+
+// EntityMetadataBatFlagResting 是 Bat.DATA_IDLE 的 bit0（反编译 cte 的
+// DATA_IDLE_RESTING=1）；置位表示蝙蝠倒挂休息。
+const EntityMetadataBatFlagResting = 1
+
+// EntityMetadataAbstractHorseFlagsIndex 是 1.21.11 AbstractHorse.DATA_ID_FLAGS
+// 的 Byte 元数据索引：Entity 0–7、LivingEntity 8–14、Mob 15、AgeableMob 16
+// 之后，AbstractHorse 的第一个字段为 17（cup.defineSynchedData）。
+const EntityMetadataAbstractHorseFlagsIndex = 17
+
+// EntityMetadataAbstractHorseFlagStanding 是 AbstractHorse.DATA_ID_FLAGS 的
+// bit5（0x20）：handleStartJump 调用 setStanding(20) 后客户端播放跳跃抬身。
+const EntityMetadataAbstractHorseFlagStanding = 0x20
+
 // EncodeEntityMetadataBool 编码 Set Entity Data 包，设置单个布尔元数据字段
 // （元数据类型 8 = boolean，负载 1 字节）。
 func EncodeEntityMetadataBool(id int32, index uint8, value bool) []byte {
