@@ -1068,8 +1068,9 @@ func loomResultSlotClick(backing slotBacking, click protocol.ContainerClick) boo
 // 由会话读循环调用。
 func (s *Server) handleContainerClick(player *session, click protocol.ContainerClick) {
 	var (
-		backing  slotBacking
-		windowID int32
+		backing       slotBacking
+		windowID      int32
+		openContainer *containerState
 	)
 	switch {
 	case click.WindowID == protocol.PlayerInventoryWindowID:
@@ -1139,7 +1140,8 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		backing = lecternSlotBacking{state: state}
 		windowID = player.windowID
 	case player.connContainer() != nil && click.WindowID == player.windowID:
-		container := player.connContainer()
+		openContainer = player.connContainer()
+		container := openContainer
 		// 容器方块已被破坏：清理窗口状态（内容已掉落）。
 		container.mu.Lock()
 		closed := container.closed
@@ -1170,6 +1172,17 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		}
 		windowID = player.windowID
 	default:
+		return
+	}
+
+	// 用 StateID 检测客户端槽位状态是否与服务器同步：失步时客户端会按过期的
+	// 窗口内容继续点击，放大差异。这里不应用失步的点击，而是重发整个窗口内容
+	// （全部槽位 + 光标）让客户端回到服务端状态。StateID 0 是每个窗口的初始
+	// 状态，也是未跟踪状态号的旧客户端（以及本仓库既有集成测试）发送的值，
+	// 因此始终接受；已知限制：从未应用过首次槽位更新的客户端不会被重同步。
+	// 槽位 -999（窗口外）走同一校验。未知窗口在上面的 default 已直接返回。
+	if click.StateID != 0 && click.StateID != player.windowState {
+		s.resyncWindowContents(player, windowID, backing, openContainer)
 		return
 	}
 
@@ -1289,9 +1302,15 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		working[merchantResultSlot] = merchant.OutputFor(working)
 	}
 
-	player.windowState++
+	// 只有真正下发槽位更新时才推进状态号：windowState 必须等于最后发给
+	// 客户端的槽位状态号，否则下一次合法点击会被误判为失步（例如空点击）。
+	stateSent := false
 	for i := range working {
 		if !working[i].Equal(before[i]) {
+			if !stateSent {
+				player.windowState++
+				stateSent = true
+			}
 			backing.Set(i, working[i])
 			player.tryWrite(protocol.EncodeSetContainerSlot(windowID, player.windowState, int16(i), working[i].AppendSlot(nil)))
 		}
@@ -1304,6 +1323,56 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 	if simple, ok := backing.(containerSlotBacking); ok {
 		s.activateBeaconFromSlot(player, simple.container)
 	}
+}
+
+// resyncWindowContents 重发整个窗口内容（全部槽位 + 光标），用于客户端槽位
+// 状态号与服务端不一致时把客户端拉回服务端状态。各窗口的发送函数先在对应
+// 状态锁内拷贝槽位、释放锁后再写包；本函数不持任何容器锁（避免与容器 Tick/
+// 关闭路径互等）。container 非空表示容器窗口（箱子/漏斗/熔炉/酿造台/商人）。
+func (s *Server) resyncWindowContents(player *session, windowID int32, backing slotBacking, container *containerState) {
+	if container != nil {
+		s.sendContainerContent(player, container)
+		return
+	}
+	switch b := backing.(type) {
+	case craftSlotBacking:
+		if b.windowZero {
+			player.tryWrite(player.inventoryContentPacket())
+			return
+		}
+		s.sendCraftContent(player, b)
+	case enderSlotBacking:
+		s.sendWindowSlots(player, windowID, b)
+	case stonecutterSlotBacking:
+		s.sendStonecutterContent(player)
+	case smithingSlotBacking:
+		s.sendSmithingContent(player)
+	case anvilSlotBacking:
+		s.sendAnvilContent(player)
+	case grindstoneSlotBacking:
+		s.sendGrindstoneContent(player)
+	case enchantingSlotBacking:
+		s.sendEnchantingContent(player)
+	case loomSlotBacking:
+		s.sendLoomContent(player)
+	case cartographySlotBacking:
+		s.sendCartographyContent(player)
+	case lecternSlotBacking:
+		s.sendLecternContent(player)
+	default:
+		s.sendWindowSlots(player, windowID, backing)
+	}
+}
+
+// sendWindowSlots 按当前槽位快照发送整个窗口内容（末影箱等没有专用发送函数
+// 的窗口）。槽位与光标均由会话串行访问，调用点不持容器锁。
+func (s *Server) sendWindowSlots(player *session, windowID int32, backing slotBacking) {
+	slots := make([][]byte, 0, backing.SlotCount())
+	for i := 0; i < backing.SlotCount(); i++ {
+		slots = append(slots, backing.Get(i).AppendSlot(nil))
+	}
+	player.tryWrite(protocol.EncodeContainerSetContent(
+		windowID, player.windowState, slots, player.getCursor().AppendSlot(nil)))
 }
 
 // slotPlacer 是可选接口：窗口 backing 可限制可放入槽位的物品
