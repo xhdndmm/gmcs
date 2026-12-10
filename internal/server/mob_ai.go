@@ -646,3 +646,106 @@ func (s *Server) playFrogTongueSound(m *mob, name string, packets *[]pendingPack
 		packet: protocol.EncodeEntitySoundEffect(soundID, protocol.SoundCategoryNeutral, m.ID, 2, 1, 0),
 	})
 }
+
+// 原版 daj.d_()（Witch.aiStep）自饮药水的常量（1.21.11）：
+// 药水的 use duration 为 32 tick，daj 用 `if (this.f-- <= 0)` 结算，因此从
+// 开始饮用算起第 33 个 aiStep 生效；getLastDamageSource() 只在最近 40 tick
+// 内有效（chl.fb()：`gameTime - lastDamageStamp > 40` 返回 null）。
+const (
+	witchDrinkTicks            = 33
+	witchFireDamageMemoryTicks = 40
+	// daj.DATA_USING_ITEM 的元数据索引：ckg 8 + chl 7 + chn 1 + dfi 1 之后
+	// 为 17（protocol 包暂无该常量）。
+	witchUsingItemMetadataIndex  = 17
+	witchWaterBreathingChancePct = 15 // daj：nextFloat() < 0.15
+	witchFireResistanceChancePct = 15 // daj：nextFloat() < 0.15
+	witchHealingChancePct        = 5  // daj：nextFloat() < 0.05
+	witchDrinkSoundName          = "minecraft:entity.witch.drink"
+)
+
+// witchEyeInWater 对应原版 Entity.isEyeInFluid(FluidTags.WATER)：要求眼位
+// 所在方块的流体覆盖到眼睛高度（不是“身体在水中”），gmcs 用眼位方块是水近似。
+func witchEyeInWater(w *world.World, m *mob) bool {
+	if w == nil || m == nil {
+		return false
+	}
+	return isWaterState(w.BlockAt(
+		int(math.Floor(m.X)), int(math.Floor(m.Y+mobEyeHeight)), int(math.Floor(m.Z))))
+}
+
+// witchSelfPotionChoiceLocked 按原版 daj.d_() 的分支顺序选择要自饮的药水；
+// 返回 0 表示本 tick 不饮用。随机数消耗顺序也与原版一致：每个分支先掷一次
+// nextFloat()，未命中阈值才用 && 短路继续掷下一分支。
+//
+// 分支 4（有目标且距离平方 >121 时喝迅捷）不属于本实现范围：gmcs 女巫没有
+// 该分支，因此也不会消耗对应的 nextFloat()。
+// 调用方必须持有 entityMu。
+func (s *Server) witchSelfPotionChoiceLocked(m *mob, w *world.World) int32 {
+	if s.nextInt(100) < witchWaterBreathingChancePct && witchEyeInWater(w, m) &&
+		!m.Effects[registry.MobEffectWaterBreathing].active {
+		return registry.PotionWaterBreathing + 1
+	}
+	if s.nextInt(100) < witchFireResistanceChancePct &&
+		(m.FireTicks > 0 || m.WitchFireHurtTicks > 0) &&
+		!m.Effects[registry.MobEffectFireResistance].active {
+		return registry.PotionFireResistance + 1
+	}
+	if s.nextInt(100) < witchHealingChancePct && m.Health < mobKinds[m.Kind].health {
+		return registry.PotionHealing + 1
+	}
+	return 0
+}
+
+// tickWitchDrinking 推进女巫自饮药水（原版 daj.d_() 的饮用部分）。
+// 饮用期间不再选择新药水；倒计时归零时把药水效果施加到自己身上（瞬间治疗
+// 立即结算，持续效果经 Update Mob Effect 广播），并清除 drinking 元数据。
+// 原版同时给主手换上药水物品、并在饮用期间施加 -0.25 攻击力修正；gmcs 女巫
+// 没有近战路径，故只同步 DATA_USING_ITEM（元数据 17）与饮用音效。
+// 调用方必须持有 entityMu。
+func (s *Server) tickWitchDrinking(w *world.World, m *mob, packets *[]pendingPacket) {
+	if m == nil || m.Kind != mobWitch || m.Dead {
+		return
+	}
+	if m.WitchFireHurtTicks > 0 {
+		m.WitchFireHurtTicks--
+	}
+	if m.WitchDrinkTicks > 0 {
+		m.WitchDrinkTicks--
+		if m.WitchDrinkTicks > 0 {
+			return
+		}
+		potionID := m.WitchPotionID
+		m.WitchPotionID = 0
+		if potionID > 0 {
+			var env mobEnvironment
+			s.applyPotionToMobLocked(m, potionID, &env)
+			for _, packet := range env.packets {
+				*packets = append(*packets, pendingPacket{dim: m.Dim, x: m.X, z: m.Z, packet: packet})
+			}
+		}
+		*packets = append(*packets, pendingPacket{
+			dim: m.Dim, x: m.X, z: m.Z,
+			packet: protocol.EncodeEntityMetadataBool(m.ID, witchUsingItemMetadataIndex, false),
+		})
+		return
+	}
+	potionID := s.witchSelfPotionChoiceLocked(m, w)
+	if potionID == 0 {
+		return
+	}
+	m.WitchPotionID = potionID
+	m.WitchDrinkTicks = witchDrinkTicks
+	*packets = append(*packets, pendingPacket{
+		dim: m.Dim, x: m.X, z: m.Z,
+		packet: protocol.EncodeEntityMetadataBool(m.ID, witchUsingItemMetadataIndex, true),
+	})
+	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", witchDrinkSoundName); ok {
+		// 原版音量 1、音高 0.8 + random.nextFloat() * 0.4，声源 HOSTILE。
+		pitch := 0.8 + float32(s.nextInt(1000))/2500
+		*packets = append(*packets, pendingPacket{
+			dim: m.Dim, x: m.X, z: m.Z,
+			packet: protocol.EncodeEntitySoundEffect(soundID, protocol.SoundCategoryHostile,
+				m.ID, 1, pitch, 0),
+		})
+	}
+}

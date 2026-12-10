@@ -190,6 +190,15 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 		}
 	}
 	m.HurtCooldown = mobHurtCooldownTicks
+	// 女巫自饮药水的“最近一次伤害源”记忆（原版 daj.d_() 的
+	// getLastDamageSource().is(bdq.i)）：任何新伤害都会覆盖它，火焰类伤害
+	// （minecraft:is_fire）在 40 tick 内保持为真。
+	if m.Kind == mobWitch {
+		m.WitchFireHurtTicks = 0
+		if registry.DamageTypeInTag("minecraft:is_fire", damageTypeID) {
+			m.WitchFireHurtTicks = witchFireDamageMemoryTicks
+		}
+	}
 	// 狼铠：原版 Wolf.actuallyHurt 完全吸收伤害（生命值不变），改为消耗铠甲耐久。
 	armorAbsorbed := s.absorbWolfArmorDamage(m, damage, damageTypeID, &env.packets)
 	if armorAbsorbed {

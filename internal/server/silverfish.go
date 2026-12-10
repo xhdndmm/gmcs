@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -43,4 +44,158 @@ func (s *Server) spawnSilverfishFromInfested(dim world.Dimension, state uint16, 
 		return
 	}
 	s.addMob(dim, mobSilverfish, float64(x)+0.5, float64(y), float64(z)+0.5)
+}
+
+// 原版 daf$b（SilverfishWakeUpFriendsGoal）的常量（1.21.11）：受击后 h()
+// 把倒计时设为 adjustedTickDelay(20)；倒计时归零时以蠹虫所在方块位置为中心
+// 扫描 y ±5、x/z ±10（11×21×21）的 infested 方块。
+const (
+	silverfishWakeDelayTicks = 20
+	silverfishWakeRangeY     = 5
+	silverfishWakeRangeXZ    = 10
+)
+
+// silverfishWakeScanOrder 返回原版扫描顺序 0、1、-1、2、-2…（daf$b.a() 里
+// `i = (i <= 0 ? 1 : 0) - i` 的展开），即从蠹虫所在位置向外扩散。
+func silverfishWakeScanOrder(limit int) []int {
+	order := make([]int, 0, limit*2+1)
+	for value := 0; value <= limit && value >= -limit; {
+		order = append(order, value)
+		if value <= 0 {
+			value = 1 - value
+		} else {
+			value = -value
+		}
+	}
+	return order
+}
+
+// silverfishWakeOrderY/XZ 预先展开扫描顺序，避免每次唤醒重新生成。
+var (
+	silverfishWakeOrderY  = silverfishWakeScanOrder(silverfishWakeRangeY)
+	silverfishWakeOrderXZ = silverfishWakeScanOrder(silverfishWakeRangeXZ)
+)
+
+// pendingSilverfishWake 是一次唤醒扫描命中的 infested 方块；写方块与生成
+// 蠹虫都要重入 entityMu，因此锁内只排队，解锁后由 applySilverfishWake 结算。
+type pendingSilverfishWake struct {
+	dim     world.Dimension
+	x, y, z int
+	// current 是被命中的 infested 方块状态，host 是还原后的宿主方块状态。
+	current uint16
+	host    uint16
+	// griefing 记录扫描瞬间的 mobGriefing 规则值（原版 daf$b.a() 在扫描时
+	// 读取 GameRules.RULE_MOBGRIEFING）。
+	griefing bool
+}
+
+// alertSilverfishWakeLocked 对应原版 daf.a(axf, cex, float) 里调用的
+// daf$b.h()：受击时在倒计时为 0 的前提下重新计时 20 tick（连续受击不会
+// 延后已经开始的唤醒）。调用方必须持有 entityMu。
+func (s *Server) alertSilverfishWakeLocked(m *mob) {
+	if m == nil || m.Kind != mobSilverfish || m.SilverfishWakeTicks > 0 {
+		return
+	}
+	m.SilverfishWakeTicks = silverfishWakeDelayTicks
+}
+
+// tickSilverfishWake 推进蠹虫的唤醒倒计时。原版在 hurtServer 里按“伤害源
+// 带 attacking entity 或属于 minecraft:always_triggers_silverfish（1.21.11
+// 只有 minecraft:magic）”通知 goal；gmcs 的 tick 钩子只能观察生命值下降
+// （与 tickAxolotlPlayDead/tickEndermanTeleport 相同），因此任何伤害都会
+// 唤醒——这是与原版的已知差异。命中结果写入 wakes，由调用方在解锁后结算。
+// 调用方必须持有 entityMu。
+func (s *Server) tickSilverfishWake(w *world.World, m *mob, wakes *[]pendingSilverfishWake) {
+	if m == nil || m.Kind != mobSilverfish {
+		return
+	}
+	if m.PrevHealth <= 0 {
+		// entities.json 恢复的生物没有伤害基准：首次 tick 只同步，不误判。
+		m.PrevHealth = m.Health
+		return
+	}
+	if !m.Dead && m.Health < m.PrevHealth {
+		s.alertSilverfishWakeLocked(m)
+	}
+	m.PrevHealth = m.Health
+	if m.Dead || w == nil || m.SilverfishWakeTicks <= 0 {
+		return
+	}
+	m.SilverfishWakeTicks--
+	if m.SilverfishWakeTicks == 0 {
+		s.silverfishWakeScan(m, w, wakes)
+	}
+}
+
+// silverfishWakeScan 对应原版 daf$b.a()：按由内向外的顺序扫描
+// y ±5、x/z ±10 内的 infested 方块；每命中一个方块后以 50% 概率结束本次
+// 扫描（原版 `if (random.nextBoolean()) break`），因此单次唤醒转换的方块数
+// 有界（期望 ≈2，上限为体积 11×21×21）。
+// 调用方必须持有 entityMu。
+func (s *Server) silverfishWakeScan(m *mob, w *world.World, wakes *[]pendingSilverfishWake) {
+	x, y, z := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
+	griefing := s.rules.mobGriefing.Load()
+	for _, dy := range silverfishWakeOrderY {
+		if _, ok := world.SectionIndex(y + dy); !ok {
+			continue
+		}
+		for _, dx := range silverfishWakeOrderXZ {
+			for _, dz := range silverfishWakeOrderXZ {
+				state := w.BlockAt(x+dx, y+dy, z+dz)
+				name, ok := s.blockNameOf(state)
+				if !ok || !isInfestedBlockName(name) {
+					continue
+				}
+				host, ok := infestedHostState(state, name)
+				if !ok {
+					continue
+				}
+				*wakes = append(*wakes, pendingSilverfishWake{
+					dim: m.Dim, x: x + dx, y: y + dy, z: z + dz,
+					current: state, host: host, griefing: griefing,
+				})
+				if s.nextInt(2) != 0 {
+					return
+				}
+			}
+		}
+	}
+}
+
+// infestedHostState 返回 infested 方块对应的宿主方块状态（原版
+// edw.r(state)/hostStateByInfested）：infested_<host> 去掉前缀即宿主名，
+// 柱状方块（infested_deepslate）保留 axis 属性。
+func infestedHostState(state uint16, name string) (uint16, bool) {
+	hostName := "minecraft:" + strings.TrimPrefix(name, "minecraft:infested_")
+	if table, ok := registry.PlacementAxis[name]; ok {
+		hostTable, ok := registry.PlacementAxis[hostName]
+		if ok {
+			for i, candidate := range table {
+				if candidate == state {
+					return hostTable[i], true
+				}
+			}
+		}
+	}
+	host, ok := registry.BlockStateIDs[hostName]
+	return host, ok
+}
+
+// applySilverfishWake 在 entityMu 解锁后结算一次唤醒。mobGriefing 为 true 时
+// 按原版 destroyBlock(pos, true, silverfish) 移除 infested 方块并生成蠹虫
+// （与玩家挖掉 infested 方块共用 removeBlockAndBroadcast）；为 false 时把
+// 方块还原成宿主方块（原版 setBlock(hostState, 3)），不生成蠹虫。
+func (s *Server) applySilverfishWake(wake pendingSilverfishWake) {
+	w := s.worldFor(wake.dim)
+	if w == nil {
+		return
+	}
+	if wake.griefing {
+		s.removeBlockAndBroadcast(wake.dim, w, wake.x, wake.y, wake.z, wake.current)
+		return
+	}
+	if !w.SetBlock(wake.x, wake.y, wake.z, wake.host) {
+		return
+	}
+	s.broadcastBlockUpdate(wake.dim, wake.x, wake.y, wake.z, int32(wake.host))
 }

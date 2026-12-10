@@ -1037,6 +1037,17 @@ type mob struct {
 	ShulkerTeleportCooldown int
 	// RoarCooldown 是劫掠兽咆哮的剩余冷却。
 	RoarCooldown int
+	// SilverfishWakeTicks 是蠹虫“唤醒同伴”的剩余倒计时（原版 daf$b /
+	// SilverfishWakeUpFriendsGoal）：受击时置为 20，归零时扫描附近的
+	// infested 方块并生成蠹虫（见 silverfish.go）。
+	SilverfishWakeTicks int
+	// WitchDrinkTicks/WitchPotionID 是女巫自饮药水（原版 daj.d_()）的剩余
+	// tick 与正在饮用的药水（1-based potion_contents id）；WitchFireHurtTicks
+	// 是最近一次火焰伤害的记忆窗口（原版 getLastDamageSource 的 40 tick
+	// 有效期，见 mob_ai.go 的 tickWitchDrinking）。
+	WitchDrinkTicks    int
+	WitchPotionID      int32
+	WitchFireHurtTicks int
 	// RamCooldown 是山羊冲撞后的剩余冷却（命中后写入，每 tick 递减）；
 	// Ramming 表示本 tick 处于冲撞冲刺中；RamChargeTicks 是本次冲刺已
 	// 持续的 tick 数（蓄力判定，见 goatRamStep）。
@@ -2148,6 +2159,9 @@ func (s *Server) tickMobs(players []*session) {
 	var pandaBirths []pendingPandaBirth
 	var pandaDrops []pendingPandaDrop
 	var pufferPoisonTargets []*session
+	// 蠹虫受击唤醒要写方块/生成蠹虫（两者都会重入 entityMu），锁内只排队；
+	// 没有唤醒的帧不分配切片。
+	var silverfishWakes []pendingSilverfishWake
 	var froglightDrops []pendingFroglight
 	var sheepGrassEats []pendingSheepGrass
 	var turtleScutes []pendingTurtleScute
@@ -2532,6 +2546,11 @@ func (s *Server) tickMobs(players []*session) {
 		if m.Kind == mobAxolotl {
 			s.tickAxolotlPlayDead(m, &ageUps)
 		}
+		// 蠹虫受击后 20 tick 扫描附近的 infested 方块并生成蠹虫
+		// （原版 daf$b SilverfishWakeUpFriendsGoal，见 silverfish.go）。
+		if m.Kind == mobSilverfish {
+			s.tickSilverfishWake(s.worldFor(m.Dim), m, &silverfishWakes)
+		}
 		// 超出模拟距离的生物不推进 AI/移动（原版未加载区块中的生物不 tick）；
 		// 仍保留效果/燃烧等前面的基础结算，并由玩家靠近后恢复。
 		if nearestPlayer != nil && playerDistance > simulationDistance {
@@ -2584,6 +2603,19 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		if m.Kind == mobArmadillo {
 			ageUps = append(ageUps, s.tickArmadillo(m, targets)...)
+		}
+		// 女巫自饮药水（原版 daj.d_()）：与是否有玩家目标无关，因此放在 AI
+		// 分派之前；饮用完成的药水效果经 pendingPacket 广播。
+		if m.Kind == mobWitch {
+			var witchPackets []pendingPacket
+			s.tickWitchDrinking(s.worldFor(m.Dim), m, &witchPackets)
+			if len(witchPackets) > 0 {
+				env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+				for _, packet := range witchPackets {
+					env.packets = append(env.packets, packet.packet)
+				}
+				envs = append(envs, env)
+			}
 		}
 		if m.Kind == mobTraderLlama {
 			s.tickTraderLlamaFollow(s.worldFor(m.Dim), m, &moves)
@@ -3743,6 +3775,10 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, trail := range snowTrails {
 		s.placeSnowTrail(trail)
+	}
+	// 蠹虫唤醒同伴：按 mobGriefing 移除 infested 方块并生成蠹虫，或还原宿主方块。
+	for _, wake := range silverfishWakes {
+		s.applySilverfishWake(wake)
 	}
 	for _, gift := range catGifts {
 		s.spawnMobLootItem(gift.dim, gift.x, gift.y, gift.z, s.catGiftItem(), 1)
