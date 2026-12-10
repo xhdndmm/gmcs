@@ -792,6 +792,7 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		s.registerCrop(dim, placeX, placeY, placeZ)
 	}
 	s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(state))
+	s.scheduleCoralDeathIfNeeded(dim, w, placeX, placeY, placeZ, state)
 	if name == "minecraft:wet_sponge" && dim == world.DimensionNether {
 		// 原版 WetSpongeBlock.onPlace：超热维度（下界）里湿海绵放下即变干，
 		// 播放熄火音效（不产生水）。

@@ -329,6 +329,11 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 		s.tickBigDripleafAt(w, key.dim, pos, state)
 		return
 	}
+	// 珊瑚不在属性状态表中，按方块名识别后走脱水死亡计划刻。
+	if _, isCoral := coralNameOfState(state); isCoral {
+		s.tickCoral(w, key.dim, pos[0], pos[1], pos[2], state)
+		return
+	}
 	name, _, ok := registry.StateProps(state)
 	if !ok {
 		// 标靶/合成器不在属性状态表中，先用状态反解识别再单独分派。
