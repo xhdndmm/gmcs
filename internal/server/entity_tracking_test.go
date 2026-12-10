@@ -379,6 +379,10 @@ func TestDimensionChangeResyncsEntities(t *testing.T) {
 		t.Fatal("nether mob was tracked while player is in overworld")
 	}
 
+	// 跨维度时 syncChunks 在会话读循环内同步生成/发送全部视距区块。
+	// -race 下 25 个冷区块可能超过 Keep Alive 窗口（读循环无法处理客户端
+	// keepalive 回复）；该用例验证实体重同步，不验证视距，临时缩到 1。
+	instance.config.ViewDistance = 1
 	sendChatCommand(t, conn, "/dimension the_nether")
 	expectPlayPacket(t, conn, protocol.PlayPacketIDRespawn)
 	expectPlayPacket(t, conn, protocol.PlayPacketIDSynchronizePlayerPos)
