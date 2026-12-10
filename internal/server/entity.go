@@ -1346,6 +1346,8 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 		}
 		s.tickArrows(players)
 		s.tickPotionClouds(players)
+		// 龙火球命中后留下的龙息区域云（必须在 tickArrows 之后结算命中）。
+		s.tickDragonBreath(players)
 		s.tickItems(players)
 		s.tickXPOrbs(players)
 	}

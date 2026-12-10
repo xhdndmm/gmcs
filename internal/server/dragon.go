@@ -22,6 +22,8 @@ import (
 //     （周期/半径按资料近似，未逐个 jar 逐行校验）
 //   - 龙每 600 tick 进入一次 200 tick 的栖息阶段，落在 (0, 70, 0)，每 20 tick
 //     对 12 格内玩家造成 2 点龙息伤害；
+//   - 环绕阶段周期性向末地玩家发射龙火球；火球命中后留下持续造成龙息伤害并
+//     随时间缩小的区域云（见 dragon_breath.go）；
 //   - 攻击水晶会销毁它并产生爆炸；龙死亡后移除 Boss 血条。
 //
 // 这不是逐字节移植的 EnderDragon 路径点 AI；栖息/龙息是明确记录的近似实现。
@@ -58,6 +60,11 @@ type dragonEntity struct {
 	DiveZ        float64
 	// FireballCooldown 是下一次末影龙火球的剩余 tick。
 	FireballCooldown int
+	// Fireballs 是仍在飞行、尚未结算的龙火球跟踪项；BreathClouds 是火球
+	// 命中后留下的龙息区域云（见 dragon_breath.go）。二者都受
+	// Server.entityMu 保护，且随龙的生命周期存在。
+	Fireballs    []*dragonFireballTrack
+	BreathClouds []*dragonBreathCloud
 }
 
 const (
@@ -265,6 +272,12 @@ func (s *Server) spawnDragonFireball(ownerID int32, x, y, z, targetX, targetY, t
 	arrow.Flame = true
 	arrow.NoDrop = true
 	arrow.ShooterMobID = ownerID
+	// 登记到射手龙名下：命中后由 tickDragonBreath 在命中点生成龙息云。
+	if dragon := s.dragon; dragon != nil && dragon.ID == ownerID {
+		dragon.Fireballs = append(dragon.Fireballs, &dragonFireballTrack{
+			id: arrow.ID, arrow: arrow, lastSeen: s.gameTicks.Load(),
+		})
+	}
 	s.entityMu.Unlock()
 	return arrow
 }
