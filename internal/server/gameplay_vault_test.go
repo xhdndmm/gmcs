@@ -13,7 +13,7 @@ import (
 )
 
 // 宝库（minecraft:vault）测试：钥匙消耗、延迟弹出战利品、普通/不祥区分、
-// 一次性与破坏清理。
+// 每玩家一次与破坏清理。
 
 // vaultTestState 读取宝库运行时状态副本（测试专用）。
 func vaultTestState(instance *Server, key trialChamberBlockKey) (vaultRuntime, bool) {
@@ -45,7 +45,7 @@ func TestVaultConsumesTrialKeyAndEjectsLoot(t *testing.T) {
 		t.Fatalf("钥匙消耗错误：%+v", got)
 	}
 	runtime, ok := vaultTestState(instance, key)
-	if !ok || runtime.Depleted || runtime.UnlockTicks != vaultUnlockTicks || runtime.Ominous {
+	if !ok || runtime.UnlockTicks != vaultUnlockTicks || runtime.Ominous {
 		t.Fatalf("解锁状态错误：%+v", runtime)
 	}
 	itemBefore := len(instance.items)
@@ -53,24 +53,42 @@ func TestVaultConsumesTrialKeyAndEjectsLoot(t *testing.T) {
 		instance.tickVaults()
 	}
 	runtime, ok = vaultTestState(instance, key)
-	if !ok || !runtime.Depleted {
-		t.Fatalf("战利品弹出后未标记耗尽：%+v", runtime)
+	if _, rewarded := runtime.Rewarded[player.uuid]; !ok || !rewarded || runtime.UnlockTicks != 0 {
+		t.Fatalf("战利品弹出后未记录玩家领取：%+v", runtime)
 	}
 	if len(instance.items) != itemBefore+1 {
 		t.Fatalf("战利品未弹出：before=%d after=%d", itemBefore, len(instance.items))
 	}
 
-	// 一次性：再次手持钥匙右键不会重新解锁，也不会再弹出战利品。
+	// 同一玩家只能领取一次：再次手持钥匙右键不会重新解锁，也不会再弹出战利品。
 	player.inventory.Set(slot, item.Stack{ItemID: mustItemID(t, vaultTrialKeyName), Count: 2})
 	instance.tryUseVault(player, instance.testWorld(), world.DimensionOverworld, x, y, z, state)
 	for i := 0; i < vaultUnlockTicks; i++ {
 		instance.tickVaults()
 	}
 	if got := player.inventory.Get(slot).Count; got != 2 {
-		t.Fatalf("已耗尽的宝库仍消耗了钥匙：count=%d", got)
+		t.Fatalf("已领取的宝库仍消耗了钥匙：count=%d", got)
 	}
 	if len(instance.items) != itemBefore+1 {
-		t.Fatalf("已耗尽的宝库仍弹出战利品：%d", len(instance.items))
+		t.Fatalf("已领取的宝库仍弹出战利品：%d", len(instance.items))
+	}
+
+	// 另一名玩家仍可领取一次。
+	other := trialChamberTestPlayer(t, instance, float64(x)+0.5, float64(y), float64(z)+0.5)
+	other.uuid = [16]byte{0x42}
+	otherSlot := other.selectedHotbarSlot()
+	other.inventory.Set(otherSlot, item.Stack{ItemID: mustItemID(t, vaultTrialKeyName), Count: 1})
+	if !instance.tryUseVault(other, instance.testWorld(), world.DimensionOverworld, x, y, z, state) {
+		t.Fatal("第二名玩家无法开启宝库")
+	}
+	if got := other.inventory.Get(otherSlot).Count; got != 0 {
+		t.Fatalf("第二名玩家钥匙未消耗：count=%d", got)
+	}
+	for i := 0; i < vaultUnlockTicks; i++ {
+		instance.tickVaults()
+	}
+	if len(instance.items) != itemBefore+2 {
+		t.Fatalf("第二名玩家未获得战利品：%d", len(instance.items))
 	}
 }
 

@@ -60,8 +60,9 @@ type vaultRuntime struct {
 	Ominous bool
 	// UnlockTicks 是距离弹出战利品的剩余 tick；0 表示没有进行中的开启。
 	UnlockTicks int
-	// Depleted 表示战利品已弹出（一次性宝库）。
-	Depleted bool
+	// PlayerUUID 是本次开启者；Rewarded 记录已经领取过该宝库的玩家。
+	PlayerUUID [16]byte
+	Rewarded   map[[16]byte]struct{}
 }
 
 // vaultStateWith 返回保留 facing 并设置 ominous/vault_state 的方块状态。
@@ -134,22 +135,28 @@ func (s *Server) tryUseVault(player *session, w *world.World, dim world.Dimensio
 	key := trialChamberBlockKey{dim: dim, x: x, y: y, z: z}
 	s.vaultMu.Lock()
 	runtime := s.vaults[key]
-	if runtime != nil && (runtime.Depleted || runtime.UnlockTicks > 0) {
-		s.vaultMu.Unlock()
-		// 已开启/已耗尽的宝库只对钥匙消费交互；其余物品交回放置流程。
-		return trialKey || ominousKey
+	if runtime != nil {
+		if _, rewarded := runtime.Rewarded[player.uuid]; rewarded {
+			s.vaultMu.Unlock()
+			return true // 已领取：不消耗钥匙，也不重新开启
+		}
+		if runtime.UnlockTicks > 0 {
+			s.vaultMu.Unlock()
+			return true // 其他玩家正在开启：不消耗钥匙
+		}
 	}
 	if !trialKey && !ominousKey {
 		s.vaultMu.Unlock()
 		return false
 	}
 	if runtime == nil {
-		runtime = &vaultRuntime{}
+		runtime = &vaultRuntime{Rewarded: make(map[[16]byte]struct{})}
 		if s.vaults == nil {
 			s.vaults = make(map[trialChamberBlockKey]*vaultRuntime)
 		}
 		s.vaults[key] = runtime
 	}
+	runtime.PlayerUUID = player.uuid
 	runtime.Ominous = ominousKey
 	runtime.UnlockTicks = vaultUnlockTicks
 	s.vaultMu.Unlock()
@@ -168,16 +175,22 @@ func (s *Server) tickVaults() {
 	var ejects []vaultEject
 	s.vaultMu.Lock()
 	for key, runtime := range s.vaults {
-		if runtime.Depleted || runtime.UnlockTicks <= 0 {
+		if runtime.UnlockTicks <= 0 {
 			continue
 		}
 		runtime.UnlockTicks--
 		if runtime.UnlockTicks > 0 {
 			continue
 		}
-		runtime.Depleted = true
-		s.setVaultBlockState(key.dim, [3]int{key.x, key.y, key.z}, runtime.Ominous, 3) // ejecting
-		ejects = append(ejects, vaultEject{key: key, ominous: runtime.Ominous})
+		ominous := runtime.Ominous
+		runtime.Ominous = false
+		runtime.UnlockTicks = 0
+		if runtime.Rewarded == nil {
+			runtime.Rewarded = make(map[[16]byte]struct{})
+		}
+		runtime.Rewarded[runtime.PlayerUUID] = struct{}{}
+		s.setVaultBlockState(key.dim, [3]int{key.x, key.y, key.z}, ominous, 3) // ejecting
+		ejects = append(ejects, vaultEject{key: key, ominous: ominous})
 	}
 	s.vaultMu.Unlock()
 	for _, eject := range ejects {
