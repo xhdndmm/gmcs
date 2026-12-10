@@ -49,7 +49,8 @@
 - Allay 复制要求附近唱片机播放；投递简化为 40 tick 后在 Allay 位置掉落；
 - Fox 扑击是单次水平跃迁近似；Panda 翻滚每 2 tick 前进 0.18 格；
 - 弩未建模 charged_projectiles，直接使用栏内烟花；firework 投射物不做伤害；
-- 流体修复只覆盖掉落物的顶面浮力/重力，玩家/生物/方块碰撞仍是旧逻辑；
+- 流体顶面判定已覆盖掉落物浮力/重力与玩家/生物入水/浮力/减速
+  （`fluidHeightForBox`/`boxInWater`），方块碰撞仍是旧逻辑；
 - 世界生成残差（森林/村庄/forceload/结构逐方块）本批未收敛；
 - 真实客户端、2h soak、当前提交的 Linux race 仍未验证。
 
@@ -2775,7 +2776,10 @@ vancmp 参数：
       `TestFluidSurfaceHeightAboveWater`）；含水方块已作为水源参与流向/推动/
       海水判定/相邻源计数/岩浆凝固（`fluidInfoForFlow`，测试
       `TestFluidInfoForFlowWaterlogged`/`TestWaterloggedCountsAsSource`），
-      但仍不参与流体 tick/水位重算，完整流动衰减与碰撞顶面仍未完成。
+      但仍不参与流体 tick/水位重算，完整流动衰减仍未完成；实体入水判定
+      （掉落物/玩家/生物/环境盒）已按碰撞盒与流体顶面相交
+      （`fluidHeightForBox`/`boxInWater`，测试 `TestFeetInWater*` 等），
+      方块碰撞仍按方块重叠。
       `block_waterlogged_generated.go` 用全量 bitset 与 dry/wet 配对表识别
       10,488 个含水状态；水中放置任意 waterloggable 方块保留
       waterlogged=true，破坏含水方块恢复水源。
