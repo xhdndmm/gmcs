@@ -18,8 +18,8 @@ import (
 // （#minecraft:raiders）则共鸣，给 48 格内的袭击者施加 3 秒发光；同时播放
 // block.bell.use / block.bell.resonate 并让客户端播放摆动动画。本实现直接
 // 广播 Block Action（事件 ID 1）与音效，并在服务端给袭击者施加 60 tick 发光。
-// 未实现钟的“村民回家/袭击提示”等袭击系统联动（gmcs 没有袭击系统），也不
-// 限制连点频率（原版摆动动画可以重复触发）。
+// 未实现钟的“村民回家/袭击提示”等更完整的袭击联动（gmcs 的袭击系统是
+// 最小垂直切片，见 raid.go），也不限制连点频率（原版摆动动画可以重复触发）。
 const (
 	bellRingRadius     = 48.0
 	bellResonateRadius = 32.0
@@ -102,5 +102,7 @@ func (s *Server) tryUseBell(player *session, w *world.World, dim world.Dimension
 		s.broadcastToNearby(dim, target.effect, float64(x)+0.5, float64(z)+0.5, s.playerSnapshot())
 		s.broadcastToNearby(dim, target.metadata, float64(x)+0.5, float64(z)+0.5, s.playerSnapshot())
 	}
+	// 带不祥之兆的玩家敲钟时在钟的位置触发最小袭击（原版由村庄判定触发）。
+	s.tryStartRaidFromBell(player, dim, x, y, z)
 	return true
 }

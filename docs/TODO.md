@@ -2824,7 +2824,15 @@ vancmp 参数：
 - [~] 尖牙实体 `evoker_fangs` 已接入（5 颗等距尖牙、20 tick 预警、
       6 点伤害、玩家/生物与召唤者跳过、测试 `TestEvokerFangs`/
       `TestEvokerFangsDamageMobs`）；不祥物品生成器
-      `ominous_item_spawner` 仍未实现。
+      `ominous_item_spawner` 已接入（倒计时后掉落物品，由试炼刷怪笼/宝库的
+      不祥路径生成，测试 `TestOminousItemSpawner*`）。
+- [~] 试炼密室垂直切片：`trial_spawner`（右键激活、1–3 只生物、清空冷却、
+      不祥模式奖励、破坏清理，测试 `TestTrialSpawner*`）、`vault`（试炼钥匙
+      消耗、延迟弹出一份战利品、普通/不祥区分、一次性、破坏清理，测试
+      `TestVault*`）与最小袭击系统（钟+不祥之兆触发、3 波 pillager/
+      vindicator/ravager、清波胜利、离场/死亡失败，测试 `TestRaid*`）已接入。
+      已知近似：运行时状态只在内存（不持久化），方块状态属性不随运行态同步，
+      宝库简化为一次性而非按玩家记录，袭击无 Boss 血条与袭击者专属行为。
 - [~] 显示/交互实体：`text_display`/`item_display`/`block_display` 已接入
       官方 1.21.11 元数据索引、完整变换/插值字段、`/summon`、`@e`、
       `/data get|merge|remove`、`/kill`、实体跟踪与 entities.json 持久化；

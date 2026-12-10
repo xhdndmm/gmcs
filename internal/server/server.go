@@ -307,6 +307,19 @@ type Server struct {
 	// evokerFangs 是唤魔者尖牙（20 tick 预警后伤害周围实体；不持久化）。
 	evokerFangs      map[int32]*evokerFang
 	evokerFangTypeID int32
+	// ominousItemSpawners 是不祥物品生成器（倒计时后掉落物品；受 entityMu
+	// 保护，不持久化）。
+	ominousItemSpawners      map[int32]*ominousItemSpawner
+	ominousItemSpawnerTypeID int32
+	// 试炼密室运行时状态（试炼刷怪笼/宝库，内存态；不写区块或 entities.json）。
+	trialMu       sync.Mutex
+	trialSpawners map[trialChamberBlockKey]*trialSpawnerRuntime
+	vaultMu       sync.Mutex
+	vaults        map[trialChamberBlockKey]*vaultRuntime
+	// raids 是进行中的袭击（受 raidMu 保护；内存态，不持久化）。
+	raidMu  sync.Mutex
+	raids   map[int32]*raidState
+	raidSeq int32
 	// 结构刷怪笼扫描计数（每 20 tick 一次）。
 	spawnerTicks int
 	// 末影龙与末地水晶（受 entityMu 保护）。
@@ -803,6 +816,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	server.resolveFallingRegistryID()
 	server.resolveFireworkIDs()
 	server.resolveShulkerBulletID()
+	server.resolveOminousItemSpawnerID()
 	server.resolveLightningIDs()
 	server.resolvePlateSounds()
 	server.resolveOpenableSounds()

@@ -106,6 +106,16 @@ func (s *Server) swapItemWithOffhand(player *session) {
 // 破坏者打开的窗口关闭），返回 true 表示活塞联动已自行处理破坏。
 // 仅由读循环调用（延迟破坏经 applyDeferredMiningEffects 在读循环补发）。
 func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world.World, x, y, z int, current uint16) bool {
+	// 试炼刷怪笼/宝库：方块被破坏时清除内存运行时状态（见 trial_spawner.go /
+	// vault.go）。
+	if name, ok := s.blockNameOf(current); ok {
+		switch name {
+		case trialSpawnerBlockName:
+			s.removeTrialSpawner(dim, x, y, z)
+		case vaultBlockName:
+			s.removeVault(dim, x, y, z)
+		}
+	}
 	// 活塞基座/活塞头联动：破坏基座时头部消失；破坏头部时基座被移除
 	// （原版 PistonHeadBlock 与 PistonBaseBlock 的行为）。
 	if s.handlePistonBreak(dim, player, w, x, y, z, current) {
@@ -496,6 +506,14 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	}
 	// 钟：右键敲响并让附近袭击者发光（原版 BellBlockEntity）。
 	if s.tryUseBell(player, w, dim, use.X, use.Y, use.Z, current) {
+		return
+	}
+	// 试炼刷怪笼：右键激活并生成一波生物（见 trial_spawner.go）。
+	if s.tryUseTrialSpawner(player, w, dim, use.X, use.Y, use.Z, current) {
+		return
+	}
+	// 宝库：消耗试炼钥匙并解锁战利品（见 vault.go）。
+	if s.tryUseVault(player, w, dim, use.X, use.Y, use.Z, current) {
 		return
 	}
 	// 蜂箱/蜂巢：满蜜时用玻璃瓶取蜂蜜瓶、用剪刀取蜜脾（原版

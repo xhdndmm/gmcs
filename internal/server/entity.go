@@ -1343,6 +1343,12 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 		s.tickMobs(players)
 		s.tickLeashes(players)
 		s.tickEvokerFangs(players)
+		// 试炼密室：刷怪笼清空冷却、宝库解锁与不祥物品生成器倒计时。
+		s.tickTrialSpawners()
+		s.tickVaults()
+		s.tickOminousItemSpawners(players)
+		// 最小袭击系统：波次切换、离场失败与清空胜利判定。
+		s.tickRaids(players)
 		s.tickVehicles(players)
 		s.tickDragon(players)
 		s.spawnerTicks++
