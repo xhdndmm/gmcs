@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-10（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 90 个功能已完成，见 §1.25/§1.26）
+> 最后整理：2026-12-10（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 110 个功能已完成，见 §1.25–§1.27）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -18,6 +18,44 @@
 见本文“待完成”与“已知限制”。
 
 ## 已完成
+
+### 1.27 试炼/幽匿/袭击与伙伴生物批次（2026-12-10）
+
+在 §1.26 的累计 90 项之后继续完成 20 项，累计 **110** 项。前 9 项来自
+试炼密室/幽匿垂直切片与流体修复，后 11 项补齐这些系统的可见行为：
+
+- 试炼/袭击（10）：trial_spawner 激活/波次/冷却/不祥模式、vault 钥匙/延迟
+  战利品/不祥奖励、ominous_item_spawner 倒计时掉落、Bad Omen 敲钟触发三波
+  袭击与胜利/失败、袭击 Boss 血条、trial_spawner/vault 方块状态同步。
+- 幽匿/鸣骇者（5）：sculk_sensor 振动→红石输出、sculk_shrieker 累计警告并
+  召唤监守者、传感器 phase/尖啸者 shrieking 方块状态同步、Creaking Heart
+  绑定与破坏死亡、心脏存活时鸣骇者免疫伤害、心脏 awake 状态。
+- 伙伴/战斗/流体（5）：Allay 紫水晶复制、Allay 携带/投递物品、Panda 翻滚
+  实际位移、Fox 扑击鸡/兔、Trader Llama 跟随流浪商人、弩发射烟花火箭、
+  掉落物按流体顶面判定浮力/重力。
+
+验证工具（不计入 20 项）：新增 `scripts/soak.sh`、`scripts/reconnect-stress.sh`、
+`scripts/linux-race.sh` 与 `scripts/lib/metrics.sh`；已做 `bash -n` 与 `--help`
+烟测，尚未在 Linux 上跑完整 2h/race。
+
+已知限制（均需保留）：
+- 试炼密室/宝库/袭击状态只存内存；宝库为一次性而非按玩家记录；袭击由钟
+  触发而非完整村庄判定，无袭击者专属增援/劫掠兽破坏/村庄英雄经济；
+- 幽匿传感器只覆盖 step/放置/破坏，未建模频率/比较器输出、精确遮挡与
+  calibrated 频谱；警告等级是服务器全局而非按玩家；第 3 级不施加 Darkness；
+- Creaking Heart 不把伤害转嫁给心脏，只让鸣骇者免伤；心脏状态绑定不持久化；
+- Allay 复制要求附近唱片机播放；投递简化为 40 tick 后在 Allay 位置掉落；
+- Fox 扑击是单次水平跃迁近似；Panda 翻滚每 2 tick 前进 0.18 格；
+- 弩未建模 charged_projectiles，直接使用栏内烟花；firework 投射物不做伤害；
+- 流体修复只覆盖掉落物的顶面浮力/重力，玩家/生物/方块碰撞仍是旧逻辑；
+- 世界生成残差（森林/村庄/forceload/结构逐方块）本批未收敛；
+- 真实客户端、2h soak、当前提交的 Linux race 仍未验证。
+
+本批验证（本机）：targeted 测试、server 分组 gameplay 501 / entities 413 /
+blocks 228 / world 192 / commands 127 全部通过（gameplay 首次
+`TestCakePlacementAndFirstSlice` flaky，复跑通过）；`gofmt` stdin 检查（仅
+CRLF 警告）、`go build ./...`、`go vet ./internal/server ./internal/protocol
+./internal/item` 通过；`-race` 未运行（Windows 本机 cgo 未启用）。
 
 ### 1.26 第三批续作 20 个功能（2026-12-10）
 
