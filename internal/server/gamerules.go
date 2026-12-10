@@ -35,6 +35,9 @@ type gameRuleSpec struct {
 	maxInt      int32
 }
 
+// defaultMaxCommandChainLength 是 maxCommandChainLength 的默认值（原版 65536）。
+const defaultMaxCommandChainLength = 65536
+
 var gameRuleSpecs = []gameRuleSpec{
 	{name: "doWeatherCycle", kind: gameRuleBool, defaultBool: true},
 	{name: "doDaylightCycle", kind: gameRuleBool, defaultBool: true},
@@ -48,6 +51,7 @@ var gameRuleSpecs = []gameRuleSpec{
 	{name: "doMobLoot", kind: gameRuleBool, defaultBool: true},
 	{name: "doInsomnia", kind: gameRuleBool, defaultBool: true},
 	{name: "doEntityDrops", kind: gameRuleBool, defaultBool: true},
+	{name: "maxCommandChainLength", kind: gameRuleInt, defaultInt: defaultMaxCommandChainLength, minInt: 1, maxInt: 1<<31 - 1},
 }
 
 func gameRuleSpecByName(name string) (gameRuleSpec, bool) {
@@ -72,6 +76,7 @@ type gameRuleState struct {
 	doInsomnia                   atomic.Bool
 	doEntityDrops                atomic.Bool
 	fireSpreadRadiusAroundPlayer atomic.Int32
+	maxCommandChainLength        atomic.Int32
 }
 
 func (r *gameRuleState) reset() {
@@ -87,6 +92,7 @@ func (r *gameRuleState) reset() {
 	r.doInsomnia.Store(true)
 	r.doEntityDrops.Store(true)
 	r.fireSpreadRadiusAroundPlayer.Store(128)
+	r.maxCommandChainLength.Store(defaultMaxCommandChainLength)
 }
 
 // get 返回规则的字符串值。
@@ -120,6 +126,8 @@ func (r *gameRuleState) get(name string) (string, bool) {
 		return strconv.FormatBool(r.doEntityDrops.Load()), true
 	case "fire_spread_radius_around_player":
 		return strconv.FormatInt(int64(r.fireSpreadRadiusAroundPlayer.Load()), 10), true
+	case "maxCommandChainLength":
+		return strconv.FormatInt(int64(r.maxCommandChainLength.Load()), 10), true
 	default:
 		_ = spec
 		return "", false
@@ -169,8 +177,24 @@ func (r *gameRuleState) set(name, value string) error {
 	if err != nil || int32(parsed) < spec.minInt || int32(parsed) > spec.maxInt {
 		return fmt.Errorf("规则 %s 需要 %d..%d 的整数", name, spec.minInt, spec.maxInt)
 	}
-	r.fireSpreadRadiusAroundPlayer.Store(int32(parsed))
+	switch name {
+	case "fire_spread_radius_around_player":
+		r.fireSpreadRadiusAroundPlayer.Store(int32(parsed))
+	case "maxCommandChainLength":
+		r.maxCommandChainLength.Store(int32(parsed))
+	default:
+		return fmt.Errorf("规则 %s 不是整数规则", name)
+	}
 	return nil
+}
+
+// maxCommandChainLengthLimit 返回函数命令链上限。未调用 reset 的零值状态
+// （测试中直接构造的 Server）按默认值处理；规则最小值 1 保证持久化值合法。
+func (r *gameRuleState) maxCommandChainLengthLimit() int {
+	if limit := r.maxCommandChainLength.Load(); limit > 0 {
+		return int(limit)
+	}
+	return defaultMaxCommandChainLength
 }
 
 // raw 返回用于 level.json 的规则值。

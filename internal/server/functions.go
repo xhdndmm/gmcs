@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -36,6 +37,38 @@ import (
 // maxFunctionRecursionDepth 限制函数嵌套调用的深度，避免自递归导致
 // 命令执行永不结束。
 const maxFunctionRecursionDepth = 8
+
+// functionExecution 是一次顶层 /function 命令链的共享执行状态。
+// 每条函数命令行（包括嵌套的 /function 行）消耗 1 个预算；嵌套函数
+// 共享同一计数，对应原版 maxCommandChainLength 游戏规则。
+type functionExecution struct {
+	limit    int
+	executed int
+	reported bool
+}
+
+func newFunctionExecution(limit int) *functionExecution {
+	return &functionExecution{limit: limit}
+}
+
+// allow 为下一行命令计入预算；超出限制时只报告一次并返回 false。
+// 服务器来源（#minecraft:load/tick）没有可读输出，改为写日志。
+func (e *functionExecution) allow(player *session) bool {
+	if e.executed < e.limit {
+		e.executed++
+		return true
+	}
+	if !e.reported {
+		e.reported = true
+		if player.system {
+			slog.Warn("function command chain length exceeded", "limit", e.limit)
+		} else {
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+				"命令链长度超过限制（%d），已停止执行后续命令", e.limit)))
+		}
+	}
+	return false
+}
 
 // parseFunctionFile 解析 .mcfunction 文本：去掉 UTF-8 BOM、CRLF 行尾、
 // 空行与首个非空白字符为 '#' 的注释行；每个保留行去掉一个前导 '/' 并
@@ -245,10 +278,17 @@ func flattenFunctionTags(functions, rawTags map[string][]string) map[string][]st
 }
 
 // handleFunctionCommand 执行 /function <ID> [JSON 宏参数] 或
-// /function #<标签>。depth 为当前嵌套深度，顶层为 0。
+// /function #<标签>。depth 为当前嵌套深度，顶层为 0。每次顶层调用
+// 开始一条新的命令链，按 maxCommandChainLength 限制执行行数。
+func (s *Server) handleFunctionCommand(executor, player *session, source commandSource, argument string, depth int) {
+	s.handleFunctionCommandWithExecution(executor, player, source, argument, depth,
+		newFunctionExecution(s.rules.maxCommandChainLengthLimit()))
+}
+
+// handleFunctionCommandWithExecution 在给定命令链预算内执行函数。
 // 非宏函数收到参数对象时忽略参数（保守选择：不报错，避免破坏已有调用方）；
 // 函数标签不接受宏参数。
-func (s *Server) handleFunctionCommand(executor, player *session, source commandSource, argument string, depth int) {
+func (s *Server) handleFunctionCommandWithExecution(executor, player *session, source commandSource, argument string, depth int, execution *functionExecution) {
 	if depth >= maxFunctionRecursionDepth {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 			"函数递归深度超过限制（%d），已停止执行", maxFunctionRecursionDepth)))
@@ -312,7 +352,10 @@ func (s *Server) handleFunctionCommand(executor, player *session, source command
 		}
 	}
 	for _, line := range lines {
-		s.executeFunctionLine(executor, player, source, line, depth+1)
+		if !execution.allow(player) {
+			return
+		}
+		s.executeFunctionLine(executor, player, source, line, depth+1, execution)
 	}
 }
 
@@ -430,8 +473,9 @@ func (s *Server) functionTagLines(tag string) ([]string, bool) {
 }
 
 // executeFunctionLine 执行函数中的一行命令。普通命令走
-// handleCommandWithSource；嵌套的 /function 直接递归以传递深度计数。
-func (s *Server) executeFunctionLine(executor, player *session, source commandSource, line string, depth int) {
+// handleCommandWithSource；嵌套的 /function 直接递归以传递深度计数
+// 与共享的命令链预算。
+func (s *Server) executeFunctionLine(executor, player *session, source commandSource, line string, depth int, execution *functionExecution) {
 	line = strings.TrimSpace(line)
 	if line == "" {
 		return
@@ -451,7 +495,7 @@ func (s *Server) executeFunctionLine(executor, player *session, source commandSo
 		player.tryWrite(protocol.EncodeSystemChat(permissionDeniedMessage(command)))
 		return
 	}
-	s.handleFunctionCommand(executor, player, source, strings.TrimSpace(line[len(name):]), depth)
+	s.handleFunctionCommandWithExecution(executor, player, source, strings.TrimSpace(line[len(name):]), depth, execution)
 }
 
 // 计划函数（/schedule）与函数标签生命周期（#minecraft:load / #minecraft:tick）。
