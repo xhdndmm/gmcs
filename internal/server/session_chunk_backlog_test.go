@@ -350,11 +350,19 @@ func TestSessionChunkBacklogDegradesWithoutBlockingTick(t *testing.T) {
 	// 跨一个区块边界：新中心窗口多出一整列 column 个区块，全部进入后台队列。
 	startX, _, startZ, _, _ := player.playerPosition()
 	walkTo(t, conn, instance, startX+16, startZ)
+	wantCenter := world.ChunkPos{X: centerBefore.X + 1, Z: centerBefore.Z}
+	// syncChunks 先填队列并启动流 worker，最后才更新 centerChunk；只等队列
+	// 非空会在中心更新前通过，导致测试在跨边界包尚未完全处理时断言失败。
+	deadline := time.Now().Add(20 * time.Second)
+	for player.chunkCenter() != wantCenter {
+		if time.Now().After(deadline) {
+			t.Fatalf("区块中心 = %+v, want %+v：玩家应正好跨过一个区块边界",
+				player.chunkCenter(), wantCenter)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 	waitForChunkStream(t, player, 20*time.Second, "中心变化后的后台积压",
 		func(queued, _ int) bool { return queued > 0 })
-	if got, want := player.chunkCenter(), (world.ChunkPos{X: centerBefore.X + 1, Z: centerBefore.Z}); got != want {
-		t.Fatalf("区块中心 = %+v, want %+v：玩家应正好跨过一个区块边界", got, want)
-	}
 	queued, sent := chunkStreamSnapshot(player)
 	// 流 worker 会先把队首区块出队、生成并发送后才标记已发送，因此“排队 +
 	// 本次新增已发送”可能比整列少 1（恰好一个区块在途）。
