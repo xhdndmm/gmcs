@@ -1,0 +1,385 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// 战利品表 JSON 加载器（S3.21）。
+//
+// 本文件只负责把数据包 loot_table/*.json 解析为内存表示，并提供按 id 的
+// 注册表；抽取（rolls/权重/条件/函数求值）由后续任务实现。当前支持的
+// 架构子集：
+//   - 表：type（可选，原样保留）与 pools（至少一个），未知字段忽略；
+//   - 池：rolls（必填）、entries（必填，允许空列表）、conditions/functions；
+//   - 数值提供器：JSON 数字常量、minecraft:constant、minecraft:uniform；
+//   - 条目：minecraft:item（name 必填）、minecraft:empty、
+//     minecraft:alternatives / minecraft:group（递归 children，最多 16 层）；
+//     minecraft:tag 及其它类型明确报错；
+//   - 条件/函数：保留原始 json.RawMessage 与对应的 condition/function 名称，
+//     暂不求值。
+//
+// weight/quality 遵循原版默认语义：weight 缺省为 1，显式 0 保持 0
+//（权重为 0 的条目不会被选中）；quality 缺省为 0。
+
+const (
+	lootEntryItem         = "minecraft:item"
+	lootEntryEmpty        = "minecraft:empty"
+	lootEntryTag          = "minecraft:tag"
+	lootEntryAlternatives = "minecraft:alternatives"
+	lootEntryGroup        = "minecraft:group"
+
+	lootNumberProviderConstant = "minecraft:constant"
+	lootNumberProviderUniform  = "minecraft:uniform"
+
+	// maxLootEntryDepth 限制 children 递归深度，避免恶意 JSON 造成过深递归。
+	maxLootEntryDepth = 16
+)
+
+// lootTable 是解析后的战利品表。
+type lootTable struct {
+	Type  string
+	Pools []lootPool
+}
+
+// lootPool 是战利品池；Rolls 决定抽取次数。
+type lootPool struct {
+	Rolls      lootNumberProvider
+	Entries    []lootEntry
+	Conditions []lootCondition
+	Functions  []lootFunction
+}
+
+// lootEntry 是池中的一个条目；Children 仅用于 alternatives/group。
+type lootEntry struct {
+	Type       string
+	Name       string
+	Weight     int32
+	Quality    int32
+	Children   []lootEntry
+	Functions  []lootFunction
+	Conditions []lootCondition
+}
+
+// lootFunction 是尚未解释的战利品函数，Raw 保留原始 JSON 对象。
+type lootFunction struct {
+	Type string
+	Raw  json.RawMessage
+}
+
+// lootCondition 是尚未解释的战利品条件，Raw 保留原始 JSON 对象。
+type lootCondition struct {
+	Type string
+	Raw  json.RawMessage
+}
+
+// lootNumberProvider 是抽取次数/数量的数值提供器。
+//
+// Type 为 minecraft:constant 时使用 Value；为 minecraft:uniform 时在
+// [Min, Max] 区间内取值（Min <= Max）。
+type lootNumberProvider struct {
+	Type  string
+	Value float64
+	Min   float64
+	Max   float64
+}
+
+// lootTableJSON 是 JSON 解码的中间结构（未知字段由 encoding/json 忽略）。
+type lootTableJSON struct {
+	Type  string         `json:"type"`
+	Pools []lootPoolJSON `json:"pools"`
+}
+
+// lootPoolJSON 中 Entries 使用指针以区分“缺少 entries 字段”和空列表。
+type lootPoolJSON struct {
+	Rolls      json.RawMessage   `json:"rolls"`
+	Entries    *[]lootEntryJSON  `json:"entries"`
+	Conditions []json.RawMessage `json:"conditions"`
+	Functions  []json.RawMessage `json:"functions"`
+}
+
+type lootEntryJSON struct {
+	Type       string            `json:"type"`
+	Name       string            `json:"name"`
+	Weight     *int32            `json:"weight"`
+	Quality    *int32            `json:"quality"`
+	Children   []lootEntryJSON   `json:"children"`
+	Functions  []json.RawMessage `json:"functions"`
+	Conditions []json.RawMessage `json:"conditions"`
+}
+
+type lootNumberProviderJSON struct {
+	Type  string   `json:"type"`
+	Value *float64 `json:"value"`
+	Min   *float64 `json:"min"`
+	Max   *float64 `json:"max"`
+}
+
+// parseLootTable 解析并校验一张战利品表。未知字段被忽略以容忍数据包演进，
+// 但结构错误、未知条目/数值提供器类型与非法区间会返回错误。
+func parseLootTable(data []byte) (lootTable, error) {
+	var wire lootTableJSON
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return lootTable{}, fmt.Errorf("解析战利品表 JSON：%w", err)
+	}
+	if len(wire.Pools) == 0 {
+		return lootTable{}, fmt.Errorf("战利品表缺少 pools")
+	}
+	table := lootTable{Type: wire.Type, Pools: make([]lootPool, 0, len(wire.Pools))}
+	for i := range wire.Pools {
+		pool, err := parseLootPool(wire.Pools[i])
+		if err != nil {
+			return lootTable{}, fmt.Errorf("第 %d 个战利品池：%w", i, err)
+		}
+		table.Pools = append(table.Pools, pool)
+	}
+	return table, nil
+}
+
+func parseLootPool(wire lootPoolJSON) (lootPool, error) {
+	if len(wire.Rolls) == 0 {
+		return lootPool{}, fmt.Errorf("缺少 rolls")
+	}
+	rolls, err := parseLootNumberProvider(wire.Rolls, "rolls")
+	if err != nil {
+		return lootPool{}, err
+	}
+	if wire.Entries == nil {
+		return lootPool{}, fmt.Errorf("缺少 entries")
+	}
+	pool := lootPool{
+		Rolls:   rolls,
+		Entries: make([]lootEntry, 0, len(*wire.Entries)),
+	}
+	for i := range *wire.Entries {
+		entry, err := parseLootEntry((*wire.Entries)[i], 0)
+		if err != nil {
+			return lootPool{}, fmt.Errorf("第 %d 个条目：%w", i, err)
+		}
+		pool.Entries = append(pool.Entries, entry)
+	}
+	if pool.Conditions, err = parseLootConditions(wire.Conditions); err != nil {
+		return lootPool{}, err
+	}
+	if pool.Functions, err = parseLootFunctions(wire.Functions); err != nil {
+		return lootPool{}, err
+	}
+	return pool, nil
+}
+
+func parseLootEntry(wire lootEntryJSON, depth int) (lootEntry, error) {
+	if depth > maxLootEntryDepth {
+		return lootEntry{}, fmt.Errorf("children 嵌套超过 %d 层", maxLootEntryDepth)
+	}
+	entry := lootEntry{
+		Type:    wire.Type,
+		Name:    wire.Name,
+		Weight:  1,
+		Quality: 0,
+	}
+	switch wire.Type {
+	case lootEntryItem:
+		if wire.Name == "" {
+			return lootEntry{}, fmt.Errorf("minecraft:item 条目缺少 name")
+		}
+	case lootEntryEmpty:
+	case lootEntryTag:
+		return lootEntry{}, fmt.Errorf("暂不支持条目类型 %q", lootEntryTag)
+	case lootEntryAlternatives, lootEntryGroup:
+		if len(wire.Children) == 0 {
+			return lootEntry{}, fmt.Errorf("%s 条目缺少 children", wire.Type)
+		}
+		entry.Children = make([]lootEntry, 0, len(wire.Children))
+		for i := range wire.Children {
+			child, err := parseLootEntry(wire.Children[i], depth+1)
+			if err != nil {
+				return lootEntry{}, fmt.Errorf("第 %d 个 child：%w", i, err)
+			}
+			entry.Children = append(entry.Children, child)
+		}
+	case "":
+		return lootEntry{}, fmt.Errorf("条目缺少 type")
+	default:
+		return lootEntry{}, fmt.Errorf("不支持的条目类型 %q", wire.Type)
+	}
+	if wire.Weight != nil {
+		if *wire.Weight < 0 {
+			return lootEntry{}, fmt.Errorf("条目权重不能为负数：%d", *wire.Weight)
+		}
+		entry.Weight = *wire.Weight
+	}
+	if wire.Quality != nil {
+		entry.Quality = *wire.Quality
+	}
+	var err error
+	if entry.Conditions, err = parseLootConditions(wire.Conditions); err != nil {
+		return lootEntry{}, err
+	}
+	if entry.Functions, err = parseLootFunctions(wire.Functions); err != nil {
+		return lootEntry{}, err
+	}
+	return entry, nil
+}
+
+// parseLootNumberProvider 接受 JSON 数字常量或 {"type": ...} 对象。
+func parseLootNumberProvider(raw json.RawMessage, field string) (lootNumberProvider, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return lootNumberProvider{}, fmt.Errorf("%s 缺少数值", field)
+	}
+	if raw[0] != '{' {
+		if bytes.Equal(raw, []byte("null")) {
+			return lootNumberProvider{}, fmt.Errorf("%s 不能为 null", field)
+		}
+		var value float64
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return lootNumberProvider{}, fmt.Errorf("%s 必须是数字或数值提供器对象：%w", field, err)
+		}
+		return lootNumberProvider{Type: lootNumberProviderConstant, Value: value}, nil
+	}
+	var wire lootNumberProviderJSON
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return lootNumberProvider{}, fmt.Errorf("解析 %s 数值提供器：%w", field, err)
+	}
+	switch wire.Type {
+	case lootNumberProviderConstant:
+		if wire.Value == nil {
+			return lootNumberProvider{}, fmt.Errorf("%s 的 minecraft:constant 缺少 value", field)
+		}
+		return lootNumberProvider{Type: lootNumberProviderConstant, Value: *wire.Value}, nil
+	case lootNumberProviderUniform:
+		if wire.Min == nil || wire.Max == nil {
+			return lootNumberProvider{}, fmt.Errorf("%s 的 minecraft:uniform 缺少 min 或 max", field)
+		}
+		if *wire.Min > *wire.Max {
+			return lootNumberProvider{}, fmt.Errorf("%s 的 minecraft:uniform 区间非法：min %v 大于 max %v", field, *wire.Min, *wire.Max)
+		}
+		return lootNumberProvider{Type: lootNumberProviderUniform, Min: *wire.Min, Max: *wire.Max}, nil
+	case "":
+		return lootNumberProvider{}, fmt.Errorf("%s 的数值提供器缺少 type", field)
+	default:
+		return lootNumberProvider{}, fmt.Errorf("%s 使用不支持的数值提供器 %q", field, wire.Type)
+	}
+}
+
+func parseLootConditions(raws []json.RawMessage) ([]lootCondition, error) {
+	if len(raws) == 0 {
+		return nil, nil
+	}
+	conditions := make([]lootCondition, 0, len(raws))
+	for i, raw := range raws {
+		name, preserved, err := parseLootPayload(raw, "condition")
+		if err != nil {
+			return nil, fmt.Errorf("第 %d 个 condition：%w", i, err)
+		}
+		conditions = append(conditions, lootCondition{Type: name, Raw: preserved})
+	}
+	return conditions, nil
+}
+
+func parseLootFunctions(raws []json.RawMessage) ([]lootFunction, error) {
+	if len(raws) == 0 {
+		return nil, nil
+	}
+	functions := make([]lootFunction, 0, len(raws))
+	for i, raw := range raws {
+		name, preserved, err := parseLootPayload(raw, "function")
+		if err != nil {
+			return nil, fmt.Errorf("第 %d 个 function：%w", i, err)
+		}
+		functions = append(functions, lootFunction{Type: name, Raw: preserved})
+	}
+	return functions, nil
+}
+
+// parseLootPayload 校验条件/函数是带名称的 JSON 对象，并原样保留其字节。
+// 原版条件使用 "condition" 键、函数使用 "function" 键。
+func parseLootPayload(raw json.RawMessage, kind string) (string, json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", nil, fmt.Errorf("%s 必须是 JSON 对象", kind)
+	}
+	var header map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &header); err != nil {
+		return "", nil, fmt.Errorf("解析 %s：%w", kind, err)
+	}
+	var name string
+	if value, ok := header[kind]; !ok || json.Unmarshal(value, &name) != nil || name == "" {
+		return "", nil, fmt.Errorf("%s 缺少 %q", kind, kind)
+	}
+	preserved := make(json.RawMessage, len(trimmed))
+	copy(preserved, trimmed)
+	return name, preserved, nil
+}
+
+// normalizeLootTableID 去除首尾空白；没有命名空间时补上 minecraft:。
+func normalizeLootTableID(id string) (string, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return "", fmt.Errorf("战利品表 id 不能为空")
+	}
+	if !strings.Contains(id, ":") {
+		id = "minecraft:" + id
+	}
+	return id, nil
+}
+
+// registerLootTable 注册一张战利品表；重复注册返回错误。
+func (s *Server) registerLootTable(id string, table lootTable) error {
+	normalized, err := normalizeLootTableID(id)
+	if err != nil {
+		return err
+	}
+	if len(table.Pools) == 0 {
+		return fmt.Errorf("战利品表 %q 缺少 pools", normalized)
+	}
+	s.lootMu.Lock()
+	defer s.lootMu.Unlock()
+	if s.lootTables == nil {
+		s.lootTables = make(map[string]lootTable)
+	}
+	if _, exists := s.lootTables[normalized]; exists {
+		return fmt.Errorf("战利品表 %q 已注册", normalized)
+	}
+	s.lootTables[normalized] = table
+	return nil
+}
+
+// lootTableByID 按 id 查找战利品表；id 同样会被规范化。
+func (s *Server) lootTableByID(id string) (lootTable, bool) {
+	normalized, err := normalizeLootTableID(id)
+	if err != nil {
+		return lootTable{}, false
+	}
+	s.lootMu.Lock()
+	defer s.lootMu.Unlock()
+	table, ok := s.lootTables[normalized]
+	return table, ok
+}
+
+// loadLootTableJSON 解析并注册一张战利品表。与 registerLootTable 不同，
+// 同一 id 的再次加载会覆盖旧表（对应数据包重载/高优先级包覆盖语义）；
+// 解析失败时注册表保持不变。
+func (s *Server) loadLootTableJSON(id string, data []byte) error {
+	table, err := parseLootTable(data)
+	if err != nil {
+		return fmt.Errorf("加载战利品表 %q：%w", id, err)
+	}
+	normalized, err := normalizeLootTableID(id)
+	if err != nil {
+		return err
+	}
+	s.lootMu.Lock()
+	defer s.lootMu.Unlock()
+	if s.lootTables == nil {
+		s.lootTables = make(map[string]lootTable)
+	}
+	s.lootTables[normalized] = table
+	return nil
+}
