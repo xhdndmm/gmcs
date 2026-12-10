@@ -159,38 +159,40 @@ func TestGrassAndNyliumDegradeUnderOpaqueBlock(t *testing.T) {
 	}
 }
 
-// TestSpreadingDirtRequiresLight 验证封闭暗室中（上方光照 < 9）草方块
-// 不会扩散到相邻泥土。
+// TestSpreadingDirtRequiresLight 验证光照 < 9 时草方块不会扩散。使用下界
+// 世界（天空光固定 0）避免测试世界封闭暗室的光照引擎更新时序干扰；只验证
+// 光照门槛本身，不依赖人工屋顶的遮光传播。
 func TestSpreadingDirtRequiresLight(t *testing.T) {
 	instance := newHopperTestServer(t)
-	w := instance.testWorld()
-	dim := world.DimensionOverworld
-	const px, pz = 8, 8
-	groundY := hopperTestPad(t, instance, px, pz, 6)
-	y := groundY + 1
-	// 建一个 3x3x2 的封闭暗室：地面 groundY、四壁 y..y+1、屋顶 y+2。
-	for dx := -2; dx <= 2; dx++ {
-		for dz := -2; dz <= 2; dz++ {
-			if !w.SetBlock(px+dx, y+2, pz+dz, world.StoneBlock) {
-				t.Fatal("无法放置暗室屋顶")
-			}
-			if dx == -2 || dx == 2 || dz == -2 || dz == 2 {
-				w.SetBlock(px+dx, y, pz+dz, world.StoneBlock)
-				w.SetBlock(px+dx, y+1, pz+dz, world.StoneBlock)
-			}
+	w := instance.worldFor(world.DimensionNether)
+	if w == nil {
+		t.Fatal("无法创建下界世界")
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	dim := world.DimensionNether
+	const x, y, z = 0, 64, 0
+	stone := registry.BlockStateIDs["minecraft:stone"]
+	grass := registry.BlockStateIDs[grassBlockName]
+	dirt := registry.BlockStateIDs[dirtBlockName]
+	for _, pos := range [][3]int{{x, y - 1, z}, {x + 1, y - 1, z}} {
+		if !w.SetBlock(pos[0], pos[1], pos[2], stone) {
+			t.Fatalf("无法放置地基 (%d,%d,%d)", pos[0], pos[1], pos[2])
 		}
 	}
-	grassState := placeBlockAt(t, instance, px, y, pz, grassBlockName)
-	w.SetBlock(px, y+1, pz, world.AirBlock)
-	spreadTestOpenDirt(t, instance, px+1, y, pz)
-	if light := localRawBrightness(w, px, y+1, pz, 0); light >= spreadingDirtLight {
-		t.Fatalf("暗室光照 = %d, want < %d", light, spreadingDirtLight)
+	if !w.SetBlock(x, y, z, grass) || !w.SetBlock(x+1, y, z, dirt) {
+		t.Fatal("无法放置草方块/泥土")
+	}
+	if !w.SetBlock(x, y+1, z, world.AirBlock) || !w.SetBlock(x+1, y+1, z, world.AirBlock) {
+		t.Fatal("无法清空方块上方")
+	}
+	if light := localRawBrightness(w, x, y+1, z, 0); light >= spreadingDirtLight {
+		t.Fatalf("下界光照 = %d, want < %d", light, spreadingDirtLight)
 	}
 	for i := 0; i < 16; i++ {
-		instance.spreadingDirtTick(w, dim, px, y, pz, grassState)
+		instance.spreadingDirtTick(w, dim, x, y, z, grass)
 	}
-	if name, _ := registry.BlockNameByState(w.BlockAt(px+1, y, pz)); name != dirtBlockName {
-		t.Fatalf("暗室泥土被扩散为 %q", name)
+	if got := w.BlockAt(x+1, y, z); got != dirt {
+		t.Fatalf("暗处泥土被扩散为 %d, want %d", got, dirt)
 	}
 }
 
