@@ -905,6 +905,10 @@ type mob struct {
 	// AllayPickupCooldown 是 Allay 投递物品后的拾取冷却 tick（避免它立刻
 	// 捡回自己刚放下的物品）。
 	AllayPickupCooldown int
+	// AllayTargetID 是 Allay 当前飞向的拾取目标（掉落物实体 ID，0 表示没有
+	// 目标）。只记实体 ID：位置每 tick 按 s.items 里的当前坐标重新读取，
+	// 目标消失/走远时按 ID 立即失效（见 allay_delivery.go）。
+	AllayTargetID int32
 	// HasHeart 与 HeartDim/HeartX/HeartY/HeartZ 记录鸣骇者绑定的
 	// minecraft:creaking_heart 方块；HeartHealth 是心脏剩余生命，鸣骇者本体
 	// 受到的伤害先扣这里，归零后破坏心脏并杀死鸣骇者（见 creaking_heart.go）。
@@ -2152,7 +2156,7 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		if m.Kind == mobAllay {
 			s.tickAllayDelivery(m, &allayDrops)
-			s.tickAllayPickup(m, &allayPickups)
+			s.tickAllayTarget(m)
 		}
 		if m.Kind == mobTraderLlama {
 			s.tickTraderLlamaFollow(s.worldFor(m.Dim), m, &moves)
@@ -2986,6 +2990,12 @@ func (s *Server) tickMobs(players []*session) {
 				// 蜜蜂有独立的授粉/归巢目标；其他飞行生物无目标时缓慢盘旋。
 				if m.Kind == mobBee && s.tickBee(mobWorld, m) {
 					attemptedMove = true
+					moved = true
+					break
+				}
+				// Allay 有掉落物目标时向它飞行（位置经本函数末尾的移动同步
+				// 广播给客户端）；没有目标时保持原来的缓慢盘旋，不与之打架。
+				if m.Kind == mobAllay && s.tickAllayChase(m, &allayPickups) {
 					moved = true
 					break
 				}

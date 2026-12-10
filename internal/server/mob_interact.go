@@ -287,9 +287,11 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		allayDuplicate = true
 	} else if m.Kind == mobAllay && !held.IsEmpty() && m.AllayHeld.IsEmpty() {
 		// Allay 携带玩家给予的物品，40 tick 后投递（见 allay_delivery.go）。
+		// 已拿到手上的物品优先：清除正在飞向的掉落物目标。
 		m.AllayHeld = held
 		m.AllayHeld.Count = 1
 		m.AllayHeldTicks = allayDeliveryTicks
+		m.AllayTargetID = 0
 		consumed = true
 	} else if !m.Baby && mobBodyEquipmentAllowed(m.Kind, held) && mobAcceptsBodyEquipment(m, player) {
 		m.Equipment[protocol.EquipmentBody] = held
