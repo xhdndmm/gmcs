@@ -362,6 +362,9 @@ type mobRecord struct {
 	CarriedBlockState   string `json:"carried_block_state,omitempty"`
 	// LifeTicks 是恼鬼等临时召唤生物的剩余寿命。
 	LifeTicks int `json:"life_ticks,omitempty"`
+	// RaidCaptain 是袭击队长标记；false 时省略字段，旧存档缺少该字段时
+	// 按非队长恢复。
+	RaidCaptain bool `json:"raid_captain,omitempty"`
 	// PersistenceRequired 禁止按距离反弃用。
 	PersistenceRequired bool `json:"persistence_required,omitempty"`
 	NoAI                bool `json:"no_ai,omitempty"`
@@ -618,6 +621,7 @@ func (s *Server) saveEntities() error {
 			CarriedBlockStateID:        m.CarriedBlock,
 			CarriedBlockState:          endermanCarriedBlockName(m.CarriedBlock),
 			LifeTicks:                  m.LifeTicks,
+			RaidCaptain:                m.RaidCaptain,
 			PersistenceRequired:        m.PersistenceRequired,
 			NoAI:                       m.NoAI,
 			Invulnerable:               m.Invulnerable,
@@ -997,6 +1001,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		if kind == mobVex {
 			m.LifeTicks = clampStoredInt(record.LifeTicks, 1, 1200)
 		}
+		m.RaidCaptain = record.RaidCaptain
 		m.PersistenceRequired = record.PersistenceRequired
 		m.NoAI = record.NoAI
 		m.Invulnerable = record.Invulnerable

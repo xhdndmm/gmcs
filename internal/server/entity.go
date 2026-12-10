@@ -1207,6 +1207,10 @@ type mob struct {
 	TargetName string
 	// LifeTicks 是唤魔者召唤的恼鬼剩余寿命（原版 Vex 约 60 秒）。
 	LifeTicks int
+	// RaidCaptain 标记该生物是袭击波次生成的袭击队长（原版 Raider 的
+	// isCaptain）：每个袭击波次只标记一只劫掠者，死亡时给击杀玩家施加
+	// 不祥之兆。不发送队长旗帜元数据（客户端没有队长外观）。
+	RaidCaptain bool
 	// FireTicks 是剩余着火 tick（原版 Entity.remainingFireTicks）：> 0 时每秒
 	// 受 1 点火焰伤害、入水清零，并通过实体共享标志 bit0 同步给客户端。
 	FireTicks int
@@ -2289,6 +2293,9 @@ func (s *Server) tickMobs(players []*session) {
 	var pandaBirths []pendingPandaBirth
 	var pandaDrops []pendingPandaDrop
 	var pufferPoisonTargets []*session
+	// 袭击队长死亡的击杀玩家：不祥之兆在锁外施加（applyEffect/tryWrite
+	// 会获取玩家 stateMu/写锁）；事件稀少，无事件的帧不分配切片。
+	var raidCaptainKills []*session
 	// 蠹虫受击唤醒要写方块/生成蠹虫（两者都会重入 entityMu），锁内只排队；
 	// 没有唤醒的帧不分配切片。
 	var silverfishWakes []pendingSilverfishWake
@@ -2436,6 +2443,15 @@ func (s *Server) tickMobs(players []*session) {
 			if (m.Kind == mobMagmaCube || m.Kind == mobSlime) && !m.Split && m.Size > 1 {
 				m.Split = true
 				splits = append(splits, mobSplit{dim: m.Dim, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, size: m.Size})
+			}
+			// 袭击队长死亡：在死亡后的第一个 tick 结算一次，记录击杀的在线
+			// 玩家（HurtByName）；击杀者不在线时不补发。结算后清除标记，
+			// 死亡实体不再需要该字段。
+			if m.RaidCaptain && m.DeadTicks == 0 {
+				if killer := raidCaptainKillerLocked(m, players); killer != nil {
+					raidCaptainKills = append(raidCaptainKills, killer)
+				}
+				m.RaidCaptain = false
 			}
 			m.DeadTicks++
 			if m.DeadTicks >= mobDeathTicks {
@@ -3904,6 +3920,13 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		if packet := target.applyEffect(registry.MobEffectPoison, 60, 0, false); packet != nil {
 			target.tryWrite(packet)
+		}
+	}
+	// 袭击队长击杀奖励：不祥之兆 I，120000 tick（原版 Raid 队长机制；
+	// ambient=false 与不祥旗帜/命令施加的不祥之兆保持一致）。
+	for _, player := range raidCaptainKills {
+		if packet := player.applyEffect(registry.MobEffectBadOmen, raidCaptainBadOmenTicks, 0, false); packet != nil {
+			player.tryWrite(packet)
 		}
 	}
 

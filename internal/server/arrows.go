@@ -662,10 +662,14 @@ func (s *Server) tickArrows(players []*session) {
 			}
 			env := mobEnvironment{dim: a.Dim, kind: m.Kind, x: m.X, z: m.Z}
 			if s.damageMob(m, damage, s.arrowDamageTypeID, &env) {
-				if a.OwnerName != "" && !m.Dead {
+				if a.OwnerName != "" {
+					// 死亡时也保留射手名：袭击队长击杀奖励读取 HurtByName
+					// （原版 getKillCredit 同样保留玩家伤害来源）。
 					m.HurtByName = a.OwnerName
 					m.HurtByTicks = 200
-					s.alertZombieGroupLocked(m, a.OwnerName)
+					if !m.Dead {
+						s.alertZombieGroupLocked(m, a.OwnerName)
+					}
 				}
 				if a.ShooterMobID != 0 && !m.Dead {
 					if shooter := s.mobs[a.ShooterMobID]; shooter != nil {

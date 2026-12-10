@@ -24,8 +24,12 @@ import (
 //     被移除；
 //   - 袭击者沿用现有生物 AI/掉落路径，不做袭击者专属增援、劫掠兽破坏方块、
 //     唤魔者召唤等原版行为；
-//   - 不发送 Boss 血条（原版 ServerBossEvent）；波次/胜利/失败只发送标题与
-//     系统消息，且文本为固定英文、未接入语言文件。
+//   - 每波的第一名劫掠者是袭击队长（mob.RaidCaptain）；队长死亡时给击杀
+//     玩家施加不祥之兆 I（120000 tick），非队长/非玩家击杀不结算；
+//   - 进行中的袭击有 Boss 血条（event.minecraft.raid），进度按当前波次剩余
+//     数量近似；不统计队长数量与血量，袭击队长也没有旗帜元数据（客户端
+//     不会显示队长旗帜）。波次/胜利/失败同时发送标题与系统消息，文本为固定
+//     英文、未接入语言文件。
 //
 // 袭击状态只存在于内存：服务器重启后进行中的袭击消失，未结算的袭击者按
 // 普通生物持久化（entities.json），不重新绑定到袭击。
@@ -42,6 +46,9 @@ const (
 	raidDuplicateRadius = 96.0
 	// raidHeroTicks 是胜利后村庄英雄效果的持续时间（40 分钟）。
 	raidHeroTicks = 48000
+	// raidCaptainBadOmenTicks 是击杀袭击队长后施加的不祥之兆时长（原版
+	// Raid 的 120000 tick = 100 分钟）。
+	raidCaptainBadOmenTicks = 120000
 )
 
 // raidWaves 是 3 波袭击者的组成：每波固定名单，保证可测试。
@@ -49,6 +56,17 @@ var raidWaves = [][]mobKind{
 	{mobPillager, mobPillager, mobVindicator},
 	{mobPillager, mobVindicator, mobRavager},
 	{mobVindicator, mobPillager, mobPillager, mobRavager},
+}
+
+// raidWaveCaptainIndex 返回波次中第一名劫掠者的下标（-1 表示该波没有
+// 劫掠者，此时不生成袭击队长）。
+func raidWaveCaptainIndex(kinds []mobKind) int {
+	for i, kind := range kinds {
+		if kind == mobPillager {
+			return i
+		}
+	}
+	return -1
 }
 
 // raidState 是一场进行中的袭击；字段由 Server.raidMu 保护。
@@ -141,6 +159,7 @@ func (s *Server) spawnRaidWave(raid *raidState, wave int) {
 		return
 	}
 	kinds := raidWaves[wave]
+	captainIndex := raidWaveCaptainIndex(kinds)
 	w := s.worldFor(raid.Dim)
 	ids := make([]int32, 0, len(kinds))
 	for i, kind := range kinds {
@@ -153,7 +172,13 @@ func (s *Server) spawnRaidWave(raid *raidState, wave int) {
 				y = ground
 			}
 		}
-		if m := s.addMob(raid.Dim, kind, x, y, z); m != nil {
+		// 队长标记在生成包发布前通过 configure 写入，避免生成后单独加锁
+		// 设置时被同一帧的玩家击杀抢先。
+		var configure func(*mob)
+		if i == captainIndex {
+			configure = func(m *mob) { m.RaidCaptain = true }
+		}
+		if m := s.addMobSpawnConfigured(raid.Dim, kind, x, y, z, 0, false, configure); m != nil {
 			ids = append(ids, m.ID)
 		}
 	}
@@ -166,6 +191,22 @@ func (s *Server) spawnRaidWave(raid *raidState, wave int) {
 		}
 	}
 	s.raidMu.Unlock()
+}
+
+// raidCaptainKillerLocked 返回击杀袭击队长的在线玩家，供 tickMobs 在解锁
+// 后施加不祥之兆。只有玩家伤害会写入 HurtByName；生物击杀（只有
+// HurtByMobID）与环境死亡（两个字段都没有）不返回玩家。调用方必须持有
+// entityMu。
+func raidCaptainKillerLocked(m *mob, players []*session) *session {
+	if m == nil || !m.RaidCaptain || m.HurtByName == "" {
+		return nil
+	}
+	for _, player := range players {
+		if player != nil && player.name == m.HurtByName && player.isJoined() {
+			return player
+		}
+	}
+	return nil
 }
 
 // tickRaids 推进全部袭击：波次切换、无玩家失败与清空胜利。
