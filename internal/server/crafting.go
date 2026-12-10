@@ -755,3 +755,51 @@ func (s *Server) tickCrafter(w *world.World, dim world.Dimension, pos [3]int) {
 		slog.Error("保存合成器内容失败", "x", pos[0], "y", pos[1], "z", pos[2], "error", err)
 	}
 }
+
+// dropCrafterContents 把合成器的 9 个输入槽与输出槽内容掉落到世界并清除方块
+// 实体（合成器被破坏时由 blocks.go 的 playerBreakHooks 调用）。
+//
+// 原版 BaseContainerBlockEntity.preRemoveSideEffects → Containers.dropContents
+// 在方块被移除时把方块实体的全部槽位（CrafterBlockEntity 共 10 个：9 输入 +
+// 输出）掉落到方块中心，且不区分游戏模式（创造模式破坏容器同样掉出内容），
+// 因此这里不做游戏模式/doTileDrops 门控——与 containers.go 的
+// dropContainerContents 一致。空合成器（方块实体不存在或全部槽位为空）不掉出
+// 任何物品。槽位先读出再删除方块实体，掉落只发生一次，不复制也不丢失内容。
+func (s *Server) dropCrafterContents(dim world.Dimension, x, y, z int) {
+	// 运行时状态（禁用槽位/上电沿锁存）属于被破坏的方块，一并清除：同坐标
+	// 重新放置的合成器不得继承旧锁存（否则可能漏判上电沿）。
+	s.clearCrafterRuntimeState(dim, [3]int{x, y, z})
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	entity, err := w.BlockEntityAt(x, y, z)
+	if err != nil {
+		slog.Error("读取合成器内容失败", "x", x, "y", y, "z", z, "error", err)
+		return
+	}
+	for _, slot := range entity.Items {
+		if slot.IsEmpty() {
+			continue
+		}
+		stack := stackFromContainer(slot)
+		vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+		vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+		s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, vx, 0.2, vz, itemPickupDelayPlayer)
+	}
+	if err := w.RemoveBlockEntity(x, y, z); err != nil {
+		slog.Error("清除合成器方块实体失败", "x", x, "y", y, "z", z, "error", err)
+	}
+}
+
+// clearCrafterRuntimeState 删除坐标处的合成器运行时状态（禁用槽位/上电沿锁存）。
+// 只删除承载合成器状态的那条记录；容器窗口状态（container.crafter 为 nil）
+// 不受影响。
+func (s *Server) clearCrafterRuntimeState(dim world.Dimension, pos [3]int) {
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.containerMu.Lock()
+	if container := s.containers[key]; container != nil && container.crafter != nil {
+		delete(s.containers, key)
+	}
+	s.containerMu.Unlock()
+}

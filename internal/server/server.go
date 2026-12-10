@@ -105,6 +105,9 @@ type Server struct {
 	forceLoaded     map[world.Dimension]map[world.ChunkPos]struct{}
 	banIPMu         sync.Mutex
 	bannedIPs       map[string]string
+	// lootMu 保护战利品表注册表（见 loot.go）；lootTables 惰性创建，按规范化 id 索引。
+	lootMu     sync.Mutex
+	lootTables map[string]lootTable
 	// customBossMu 保护 /bossbar 创建的自定义 Boss 条；自定义条使用负数
 	// 协议 id，避免与实体（Wither/末影龙）的正数 id 冲突。
 	customBossMu   sync.Mutex
@@ -120,6 +123,21 @@ type Server struct {
 	scores            map[string]map[string]int32
 	scoreboardDisplay map[string]string
 	teams             map[string]*scoreboardTeam
+	// /function 的数据包函数与函数标签，首次执行 /function 时从
+	// WorldDir/datapacks 惰性加载；受 functionMu 保护。
+	functionMu      sync.Mutex
+	functions       map[string][]string
+	functionTags    map[string][]string
+	functionsLoaded bool
+	functionLoadErr error
+	// advancements 是进度定义的惰性注册表（见 advancements.go）。
+	advancements advancementRegistry
+	// functionLoadTagDone 表示 #minecraft:load 已在本生命周期执行；
+	// 受 functionMu 保护。
+	functionLoadTagDone bool
+	// scheduledMu 保护 /schedule 注册的计划函数（见 functions.go）。
+	scheduledMu        sync.Mutex
+	scheduledFunctions []scheduledFunction
 	// playersSnap 是在线玩家列表的无锁快照（每次进出时重建）：
 	// 写缓冲 drain 在读循环每个包后遍历它（零分配零锁）。
 	playersSnap atomic.Pointer[[]*session]
@@ -240,6 +258,7 @@ type Server struct {
 	drownDamageTypeID    int32
 	hotFloorDamageTypeID int32
 	cactusDamageTypeID   int32
+	campfireDamageTypeID int32
 	starveDamageTypeID   int32
 	soundMobHurt         int32
 	soundMobDeath        int32
@@ -255,6 +274,7 @@ type Server struct {
 	witherSkullTypeID      int32
 	snowballTypeID         int32
 	eggTypeID              int32
+	experienceBottleTypeID int32
 	llamaSpitTypeID        int32
 	smallFireballTypeID    int32
 	largeFireballTypeID    int32
@@ -306,6 +326,19 @@ type Server struct {
 	// evokerFangs 是唤魔者尖牙（20 tick 预警后伤害周围实体；不持久化）。
 	evokerFangs      map[int32]*evokerFang
 	evokerFangTypeID int32
+	// ominousItemSpawners 是不祥物品生成器（倒计时后掉落物品；受 entityMu
+	// 保护，不持久化）。
+	ominousItemSpawners      map[int32]*ominousItemSpawner
+	ominousItemSpawnerTypeID int32
+	// 试炼密室运行时状态（试炼刷怪笼/宝库，内存态；不写区块或 entities.json）。
+	trialMu       sync.Mutex
+	trialSpawners map[trialChamberBlockKey]*trialSpawnerRuntime
+	vaultMu       sync.Mutex
+	vaults        map[trialChamberBlockKey]*vaultRuntime
+	// raids 是进行中的袭击（受 raidMu 保护；内存态，不持久化）。
+	raidMu  sync.Mutex
+	raids   map[int32]*raidState
+	raidSeq int32
 	// 结构刷怪笼扫描计数（每 20 tick 一次）。
 	spawnerTicks int
 	// 末影龙与末地水晶（受 entityMu 保护）。
@@ -416,6 +449,21 @@ type Server struct {
 	// movingPistons 是进行中的活塞移动动画（目标格 → 最终方块）；受 redstoneMu 保护。
 	movingPistons map[containerKey]*movingPistonBlock
 
+	// 幽匿（sculk）：传感器相位、尖啸者尖啸计时与尖啸警告等级，受
+	// sculkMu 保护（见 sculk.go）。
+	sculkMu          sync.Mutex
+	sculkSensors     map[containerKey]sculkSensorState
+	sculkShriekers   map[containerKey]int
+	sculkWarning     int
+	sculkWarningIdle int
+	// creakingHearts 是鸣骇者心脏方块 → 绑定的鸣骇者实体 ID（受 entityMu
+	// 保护，见 creaking_heart.go）。
+	creakingHearts map[containerKey]int32
+	// pendingCreakingHeartBreaks 是伤害转嫁耗尽生命、待移除的心脏方块
+	// （受 entityMu 保护；在持有 entityMu 的伤害路径登记，tick 末尾在锁外
+	// 移除，见 creaking_heart.go）。
+	pendingCreakingHeartBreaks []containerKey
+
 	// 流体（水/岩浆）计划刻表（受 fluidMu 保护，见 fluids.go）。
 	fluidMu    sync.Mutex
 	fluidTicks map[containerKey]int
@@ -447,11 +495,11 @@ type Server struct {
 	campfires           map[containerKey]*campfireState
 	campfireScanCounter int
 
-	// 信标系统：beacons 是已激活信标的位置（按维度 + 方块坐标索引），受
-	// beaconMu 保护（见 blocks.go 的信标实现）。激活状态只存内存：重启后
-	// 需要重新放入支付物品（world.BlockEntity 没有原版的效数字段）。
+	// 信标系统：beacons 是已激活信标的位置（按维度 + 方块坐标索引）及其效果
+	// 选择，受 beaconMu 保护（见 blocks.go 的信标实现）。激活状态与选择只存
+	// 内存：重启后需要重新放入支付物品（world.BlockEntity 没有原版的效数字段）。
 	beaconMu sync.Mutex
-	beacons  map[containerKey]struct{}
+	beacons  map[containerKey]beaconSelection
 
 	// 酿造台系统：brewings 是已注册的酿造台运行时状态（按维度 + 方块坐标索引），
 	// 受 brewingMu 保护。
@@ -802,6 +850,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	server.resolveFallingRegistryID()
 	server.resolveFireworkIDs()
 	server.resolveShulkerBulletID()
+	server.resolveOminousItemSpawnerID()
 	server.resolveLightningIDs()
 	server.resolvePlateSounds()
 	server.resolveOpenableSounds()
@@ -812,7 +861,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	server.furnaces = make(map[containerKey]*furnaceState)
 	server.brewings = make(map[containerKey]*brewingState)
 	server.campfires = make(map[containerKey]*campfireState)
-	server.beacons = make(map[containerKey]struct{})
+	server.beacons = make(map[containerKey]beaconSelection)
 	server.initBrewingItems()
 	bucketItemID, bucketLavaItemID = initFurnaceItems()
 	if server.registryPackets, server.tagsPacket, err = buildRegistryPackets(); err != nil {

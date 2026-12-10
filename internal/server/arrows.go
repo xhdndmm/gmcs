@@ -75,8 +75,9 @@ type arrowEntity struct {
 	WitherSkull bool
 	// Snowball/Egg 标记玩家投掷的雪球/鸡蛋：命中不造成常规伤害
 	// （雪球仅对烈焰人造成 3 点），鸡蛋有 1/8 概率生成幼年鸡。
-	Snowball bool
-	Egg      bool
+	Snowball         bool
+	Egg              bool
+	ExperienceBottle bool
 	// Firework 标记烟花火箭；寿命结束时播放爆炸粒子。
 	Firework           bool
 	FireworkLife       int
@@ -403,6 +404,18 @@ type eggHatch struct {
 	x, y, z float64
 }
 
+// experienceBottleBreak 是附魔之瓶命中后待结算的碎裂位置。
+type experienceBottleBreak struct {
+	dim     world.Dimension
+	x, y, z float64
+}
+
+// tntArrowIgnite 是带火焰箭命中 TNT 方块后待点燃的坐标。
+type tntArrowIgnite struct {
+	dim     world.Dimension
+	x, y, z int
+}
+
 // arrowMove 是一条待广播的投射物位置同步包。
 type arrowMove struct {
 	dim    world.Dimension
@@ -417,18 +430,20 @@ func (s *Server) tickArrows(players []*session) {
 		return
 	}
 	var (
-		moves      []arrowMove
-		removals   []arrowRemoval
-		hits       []arrowHit
-		mobHits    []arrowMobHit
-		shatters   []potionShatter
-		drops      []arrowDrop
-		explosions []fireballExplosion
-		pearls     []pearlTeleport
-		returns    []loyaltyReturn
-		strikes    []lightningStrike
-		eggHatches []eggHatch
-		targetHits []targetBlockHit
+		moves                  []arrowMove
+		removals               []arrowRemoval
+		hits                   []arrowHit
+		mobHits                []arrowMobHit
+		shatters               []potionShatter
+		drops                  []arrowDrop
+		explosions             []fireballExplosion
+		pearls                 []pearlTeleport
+		returns                []loyaltyReturn
+		strikes                []lightningStrike
+		eggHatches             []eggHatch
+		experienceBottleBreaks []experienceBottleBreak
+		tntArrowIgnites        []tntArrowIgnite
+		targetHits             []targetBlockHit
 	)
 
 	s.entityMu.Lock()
@@ -636,7 +651,7 @@ func (s *Server) tickArrows(players []*session) {
 				if m.Kind == mobBlaze {
 					damage = 3
 				}
-			} else if a.Egg {
+			} else if a.Egg || a.ExperienceBottle {
 				damage = 0
 			}
 			if a.Impaling > 0 {
@@ -647,10 +662,14 @@ func (s *Server) tickArrows(players []*session) {
 			}
 			env := mobEnvironment{dim: a.Dim, kind: m.Kind, x: m.X, z: m.Z}
 			if s.damageMob(m, damage, s.arrowDamageTypeID, &env) {
-				if a.OwnerName != "" && !m.Dead {
+				if a.OwnerName != "" {
+					// 死亡时也保留射手名：袭击队长击杀奖励读取 HurtByName
+					// （原版 getKillCredit 同样保留玩家伤害来源）。
 					m.HurtByName = a.OwnerName
 					m.HurtByTicks = 200
-					s.alertZombieGroupLocked(m, a.OwnerName)
+					if !m.Dead {
+						s.alertZombieGroupLocked(m, a.OwnerName)
+					}
 				}
 				if a.ShooterMobID != 0 && !m.Dead {
 					if shooter := s.mobs[a.ShooterMobID]; shooter != nil {
@@ -741,7 +760,7 @@ func (s *Server) tickArrows(players []*session) {
 				}
 				a.DealtDamage = true
 				damage := a.Damage
-				if a.Snowball || a.Egg {
+				if a.Snowball || a.Egg || a.ExperienceBottle {
 					damage = 0
 				}
 				hits = append(hits, arrowHit{
@@ -760,6 +779,17 @@ func (s *Server) tickArrows(players []*session) {
 			a.DealtDamage = true
 			if a.Egg {
 				eggHatches = append(eggHatches, eggHatch{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
+			}
+			if a.ExperienceBottle {
+				experienceBottleBreaks = append(experienceBottleBreaks,
+					experienceBottleBreak{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
+			}
+			if hitBlock && !hitMob && !hitPlayer && a.Flame {
+				if hit, ok := projectileFirstBlockHit(w, startX, startY, startZ, a.X, a.Y, a.Z); ok {
+					tntArrowIgnites = append(tntArrowIgnites, tntArrowIgnite{
+						dim: a.Dim, x: hit.pos[0], y: hit.pos[1], z: hit.pos[2],
+					})
+				}
 			}
 			if a.Channeling && (hitMob || hitPlayer || hitBlock) {
 				strikes = append(strikes, lightningStrike{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
@@ -832,6 +862,19 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	for _, hatch := range eggHatches {
 		s.hatchEgg(hatch.dim, hatch.x, hatch.y, hatch.z)
+	}
+	for _, bottle := range experienceBottleBreaks {
+		s.breakExperienceBottle(bottle)
+	}
+	for _, ignite := range tntArrowIgnites {
+		w := s.worldFor(ignite.dim)
+		if w == nil {
+			continue
+		}
+		if name, ok := s.blockNameOf(w.BlockAt(ignite.x, ignite.y, ignite.z)); !ok || name != "minecraft:tnt" {
+			continue
+		}
+		s.primeTntBlock(ignite.dim, w, ignite.x, ignite.y, ignite.z)
 	}
 	for _, hit := range targetHits {
 		s.applyTargetHit(hit)

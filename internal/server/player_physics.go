@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -24,6 +25,26 @@ const (
 	playerPhysicsIdle        = 100 * time.Millisecond
 	playerPhysicsSnap        = 0.5
 )
+
+// 潜行地面移动速度（原版 1.21.2+ 的 minecraft:player.sneaking_speed 属性）：
+// 基础值 0.3 乘到移动速度上，迅捷潜行每级 +0.15。gmcs 没有属性系统
+// （registry 不含 attribute 数据），这两项是按原版数值取的常量近似；
+// 等级由附魔数据限定为 III，见 session.swiftSneakLevel。
+const (
+	playerSneakSpeed         = 0.3
+	playerSwiftSneakPerLevel = 0.15
+)
+
+// sneakSpeedMultiplier 返回潜行时的地面移动速度乘数：
+// 0.3 + 0.15×等级（无附魔 0.3、III 0.75）。
+// 只用于潜行状态：原版迅捷潜行修改的是 player.sneaking_speed，
+// 而不是 movement_speed，正常行走不受影响。
+func sneakSpeedMultiplier(level int32) float64 {
+	if level <= 0 {
+		return playerSneakSpeed
+	}
+	return playerSneakSpeed + playerSwiftSneakPerLevel*float64(level)
+}
 
 // 鞘翅滑翔第一阶段近似（尚未复刻原版完整 travelFallFlying 迭代）：
 // 垂直项沿用与普通下落相同的 0.08 重力/0.98 阻尼量级，并叠加由视线
@@ -105,6 +126,119 @@ func (s *session) noteSlimeBlockLanding(w *world.World, x, y, z float64) {
 	}
 }
 
+// 石笋（stalagmite）摔落伤害。原版 1.21.11 PointedDripstoneBlock.fallOn
+// （反编译类 efq 的 a(Level, BlockState, BlockPos, Entity, double)）只在
+// vertical_direction=up 且 thickness=tip 时改用
+//
+//	entity.causeFallDamage(fallDistance + 2.5, 2.0F, stalagmite)
+//
+// 其他 pointed_dripstone 状态调用 super.fallOn 走普通摔落。2.5 是
+// STALAGMITE_FALL_DISTANCE_OFFSET，2.0 是 STALAGMITE_FALL_DAMAGE_MODIFIER。
+// 1.21.11 LivingEntity.calculateFallDamage（反编译类 chl）用 Mth.floor：
+// floor((fallDistance + 1e-6 - safeFallDistance) × multiplier × fallDamageMultiplier)。
+// 石笋尖因此从 1 格完整落差开始造成 1 点伤害；gmcs 的普通摔落路径仍是对
+// 碎格落差取 ceil 的近似（与上述 floor 仅在碎格上可能相差 1 点）。
+const (
+	stalagmiteFallDistanceOffset = 2.5
+	stalagmiteFallDamageModifier = 2.0
+	// fallDamageEpsilon 是原版 calculateFallDamage 的浮点容差，保证整格
+	// 落差按整格结算。
+	fallDamageEpsilon = 1e-6
+	// stalagmiteTipHeight 是朝上 tip 状态的碰撞形状顶面高度
+	// （原版 PointedDripstoneBlock.SHAPE_TIP_UP 的 y 范围为 0–11，即 11/16）。
+	stalagmiteTipHeight = 11.0 / 16.0
+	// stalagmiteTipSupportGap 与 updateFallState 调用 SurfaceBelow 时的
+	// 着地容差一致；stalagmiteTipTouchEpsilon 对应碰撞检测的贴面容差。
+	stalagmiteTipSupportGap   = 0.1
+	stalagmiteTipTouchEpsilon = 1e-3
+)
+
+// isStalagmiteTip 报告方块状态是否为会加成摔落伤害的石笋尖：
+// pointed_dripstone、vertical_direction=up、thickness=tip。
+func isStalagmiteTip(state uint16) bool {
+	p, ok := pointedDripstonePropertiesOf(state)
+	return ok && !p.stalactite && p.thickness == pointedDripstoneThicknessTip
+}
+
+// stalagmiteTipBelow 返回玩家脚底容差内的石笋尖顶面高度与方块状态。
+// gmcs 的方块形状表把 pointed_dripstone 当无碰撞装饰方块，普通 SurfaceBelow
+// 看不到石笋尖；这里按原版 SHAPE_TIP_UP 的顶面（11/16）把它当作虚拟支撑面，
+// 使客户端落在石笋尖上时服务端能报到与客户端一致的落地高度。方块列按玩家
+// 中心所在列近似（石笋尖的水平形状比整方块窄，此处不复刻）。
+func stalagmiteTipBelow(w *world.World, x, y, z float64) (float64, uint16, bool) {
+	blockX, blockZ := int(math.Floor(x)), int(math.Floor(z))
+	topBlockY := int(math.Floor(y))
+	for blockY := topBlockY - 1; blockY <= topBlockY; blockY++ {
+		state := w.BlockAt(blockX, blockY, blockZ)
+		if !isStalagmiteTip(state) {
+			continue
+		}
+		tipTop := float64(blockY) + stalagmiteTipHeight
+		if tipTop >= y-stalagmiteTipSupportGap && tipTop <= y+stalagmiteTipTouchEpsilon {
+			return tipTop, state, true
+		}
+	}
+	return 0, 0, false
+}
+
+// stalagmiteFallDamage 返回原版石笋摔落伤害：
+// floor((fallDistance + 2.5 + 1e-6 - 3.0) × 2.0)。
+func stalagmiteFallDamage(fall float64) float32 {
+	damage := math.Floor((fall + stalagmiteFallDistanceOffset + fallDamageEpsilon - fallDamageThreshold) * stalagmiteFallDamageModifier)
+	if damage < 0 {
+		return 0
+	}
+	return float32(damage)
+}
+
+// 灵魂疾行（minecraft:soul_speed）：玩家站在灵魂沙/灵魂土上时按附魔等级
+// 获得移动速度加成，并按走过的水平距离消耗靴子耐久。生效条件对照原版
+// LivingEntity.tryAddSoulSpeed：脚下方块属于 minecraft:soul_speed_blocks
+// 标签（1.21.11 数据包：soul_sand、soul_soil）且靴子带该附魔；数值与
+// 耐久消耗的近似说明见 enchants.go 的 soulSpeedSpeedBoostPerLevel。
+
+// soulSpeedLevelOn 返回玩家在 (x, y, z) 处生效的灵魂疾行等级：
+// 脚下支撑面是灵魂沙/灵魂土且靴子带该附魔时返回钳制后的等级，否则 0。
+// 只读方块与物品栏（物品栏由会话读循环串行访问，调用方须在同一 goroutine）。
+func (s *session) soulSpeedLevelOn(w *world.World, x, y, z float64) int32 {
+	if w == nil {
+		return 0
+	}
+	// 原版 getBlockStateOn：取脚底支撑面方块（脚底 0.1 格以内的碰撞面）。
+	_, surface, ok := w.SurfaceBelow(playerBox(x, y, z), 0.1)
+	if !ok || !registry.BlockTagContains("minecraft:soul_speed_blocks", surface) {
+		return 0
+	}
+	return soulSpeedLevel(s.inventory.Get(item.SlotFeet))
+}
+
+// soulSpeedMovementMultiplierAt 返回灵魂疾行在 (x, y, z) 处提供的移动速度
+// 乘数（生效时为 1 + 0.105×等级，否则 1）。
+func (s *session) soulSpeedMovementMultiplierAt(w *world.World, x, y, z float64) float64 {
+	return soulSpeedMovementMultiplier(s.soulSpeedLevelOn(w, x, y, z))
+}
+
+// applySoulSpeedWear 按本次移动的水平位移在灵魂沙/灵魂土上消耗靴子耐久。
+// 创造/旁观不消耗（与弓、三叉戟等耐久路径一致）；不灭附魔按原版概率免除。
+// 仅由会话读循环调用。
+func (s *session) applySoulSpeedWear(w *world.World, dx, dz, x, y, z float64) {
+	switch s.gameModeID() {
+	case uint8(config.GameModeCreative), uint8(config.GameModeSpectator):
+		return
+	}
+	if s.soulSpeedLevelOn(w, x, y, z) <= 0 {
+		return
+	}
+	distance := math.Hypot(dx, dz)
+	if !soulSpeedWearsDurability(s.server, distance) {
+		return
+	}
+	if unbreakingSavesDurability(s.server, s.inventory.Get(item.SlotFeet), true) {
+		return
+	}
+	s.damageInventoryItem(item.SlotFeet, 1)
+}
+
 // playerGravity 返回当前服务端补算重力；缓降把 0.08 降到 0.01。
 func (s *session) playerGravity() float64 {
 	if s.effectLevel(registry.MobEffectSlowFalling) > 0 {
@@ -180,6 +314,10 @@ func elytraGlideStep(vy float64, yaw, pitch float32) (dx, dy, dz float64) {
 // tickPlayerGravity 在没有新位置包时推进玩家下落，并在明显偏离客户端
 // 预测时发送位置回拉。由服务器 Tick goroutine 调用。
 func (s *Server) tickPlayerGravity(players []*session) {
+	// 冰霜行者霜冰的老化与融化：Tick 帧没有可用的方块计划刻分派点
+	// （fireRedstoneTick 在 redstone.go，不处理霜冰），由本函数的每帧玩家
+	// 遍历入口推进（见本文件“冰霜行者”段）。
+	s.tickFrostWalkerIce(players)
 	now := time.Now()
 	for _, player := range players {
 		if !player.isJoined() || player.isDead() {
@@ -306,4 +444,360 @@ func (s *Server) tickElytraGlide(player *session, w *world.World, x, y, z float6
 		player.resyncPosition()
 	}
 	player.updateFallState(w, newX, newY, newZ)
+}
+
+// 水中水平移动与深海探索者（depth_strider）。原版 1.21.11
+// LivingEntity.travelInWater（字节码 chl.a(ftm,D,Z,D)）：
+//
+//	friction = isSprinting() ? 0.9 : getWaterSlowDown()（=0.8）
+//	accel    = 0.02
+//	eff      = water_movement_efficiency 属性（0…1）
+//	不在支撑面上时 eff ×0.5
+//	eff > 0 时 friction += (0.54600006 - friction) × eff
+//	            accel    += (getSpeed() - 0.02) × eff
+//	本次位移的垂直分量仍 ×0.8（与附魔无关），水平分量 ×friction
+//
+// 深海探索者附魔数据（server.jar data/minecraft/enchantment/depth_strider.json）：
+// 以 linear base = per_level_above_first = 0.33333334 修改
+// water_movement_efficiency，max_level = 3，因此每级把水中水平阻尼降低 1/3，
+// III 级把 0.8 完全换成 0.54600006。
+const (
+	waterSlowDown                 = 0.8
+	waterSprintSlowDown           = 0.9
+	waterFrictionAtFullEfficiency = 0.54600006
+	waterBaseAcceleration         = 0.02
+	waterEfficiencyPerLevel       = 0.33333334
+	maxWaterMovementEfficiency    = 1
+	maxDepthStriderLevel          = 3
+	// playerBaseMovementSpeed 是原版玩家 movement_speed 属性基值；疾跑通过
+	// ×1.3 的属性修饰提高它。
+	playerBaseMovementSpeed     = 0.1
+	playerSprintSpeedMultiplier = 1.3
+	// landWalkSpeedPerTick 是陆地步行的终端水平速度：约 4.317 格/秒
+	// ≈ 0.21585 格/tick（原版移动属性 0.1 + 0.91 阻尼的稳态值，近似）。
+	landWalkSpeedPerTick = 0.21585
+)
+
+// depthStriderEfficiency 返回深海探索者等级对应的 water_movement_efficiency：
+// 每级 0.33333334，等级上限 III（附魔 max_level），属性上限 1.0。
+func depthStriderEfficiency(level int32) float64 {
+	if level <= 0 {
+		return 0
+	}
+	level = min(level, maxDepthStriderLevel)
+	return min(float64(level)*waterEfficiencyPerLevel, maxWaterMovementEfficiency)
+}
+
+// waterFriction 返回水中水平阻尼（每 tick 的速度乘数）：疾跑 0.9、其余
+// getWaterSlowDown() 的 0.8；深海探索者按 eff 插值到 0.54600006。
+func waterFriction(sprinting bool, efficiency float64) float64 {
+	friction := waterSlowDown
+	if sprinting {
+		friction = waterSprintSlowDown
+	}
+	efficiency = min(max(efficiency, 0), maxWaterMovementEfficiency)
+	return friction + (waterFrictionAtFullEfficiency-friction)*efficiency
+}
+
+// waterHorizontalSpeedPerTick 返回水中水平终端速度（格/tick）：
+// accel / (1 - friction)。onGround 对应原版 travelInWater 对不在支撑面上的
+// 实体把 water_movement_efficiency 减半（游泳时附魔收益减半）。movementSpeed
+// 是 movement_speed 属性值（疾跑修饰在函数内叠加）。
+// 垂直速度不经过这里：原版水中垂直仍按 0.8 阻尼，不受附魔影响。
+func waterHorizontalSpeedPerTick(level int32, movementSpeed float64, sprinting, onGround bool) float64 {
+	efficiency := depthStriderEfficiency(level)
+	if !onGround {
+		efficiency *= 0.5
+	}
+	if sprinting {
+		movementSpeed *= playerSprintSpeedMultiplier
+	}
+	acceleration := waterBaseAcceleration +
+		(movementSpeed-waterBaseAcceleration)*min(efficiency, maxWaterMovementEfficiency)
+	return acceleration / (1 - waterFriction(sprinting, efficiency))
+}
+
+// landHorizontalSpeedPerTick 返回陆地步行的终端水平速度（格/tick）：
+// 4.317 格/秒的近似值按移动速度属性缩放（疾跑 ×1.3）。深海探索者只改
+// 水中阻尼，不参与陆地速度。
+func landHorizontalSpeedPerTick(movementSpeed float64, sprinting bool) float64 {
+	if sprinting {
+		movementSpeed *= playerSprintSpeedMultiplier
+	}
+	return landWalkSpeedPerTick * movementSpeed / playerBaseMovementSpeed
+}
+
+// playerHorizontalSpeedPerTick 按介质返回每 tick 的水平速度上界：陆上走步行
+// 速度模型（与深海探索者无关），水中走 travelInWater 模型，并取“站在支撑面上/
+// 游泳”两种状态的较大值作为校验容差上界。
+func playerHorizontalSpeedPerTick(inWater bool, level int32, movementSpeed float64, sprinting bool) float64 {
+	if !inWater {
+		return landHorizontalSpeedPerTick(movementSpeed, sprinting)
+	}
+	return max(
+		waterHorizontalSpeedPerTick(level, movementSpeed, sprinting, true),
+		waterHorizontalSpeedPerTick(level, movementSpeed, sprinting, false),
+	)
+}
+
+// ---------------------------------------------------------------------------
+// 冰霜行者（minecraft:frost_walker）
+// ---------------------------------------------------------------------------
+//
+// 原版对照（1.21.11 服务端：FrostWalkerEnchantment.onEntityMoved 与
+// FrostedIceBlock）：
+//   - 只在实体 onGround 时触发；冻结半径 f = min(16, 2 + 等级)（I 级 3 格、
+//     II 级 4 格）；候选格是脚部方块下方一层（冰面所在层）、水平 ±f 的闭区间；
+//   - 候选格中心到实体脚部位置的 3D 距离必须 < f（BlockPos.closerToCenterThan）；
+//   - 只有“上方是空气、且该格是水源（level=0）”的水会被冻成 age=0 的霜冰；
+//     流动水、岩浆、上方被方块或流体遮挡的水都不受影响；
+//   - 霜冰按方块光老化：方块光 > 11 - age 时立即融回水源；否则按计划刻
+//     老化 age 0→3（每级 20–40 tick），age=3 融回水源；初始老化延迟 60–120 tick。
+//
+// 近似与限制（未与原版逐 tick 对齐，数值按原版常量换算，不声称完全一致）：
+//   - 原版计划刻由区块的方块 tick 表驱动，gmcs 没有可用的方块计划刻分派点，
+//     改为每个会话记录自己冻出的霜冰格、由 tickPlayerGravity 的每帧玩家遍历
+//     入口推进（见 tickFrostWalkerIce）；玩家退出后其霜冰不再推进老化；
+//   - 原版的光照融化走 randomTick（每方块每 tick 1/4096 概率），gmcs 没有
+//     随机刻，改为在计划刻到期时按同一光照门槛立即融化（因此比原版慢半个
+//     老化周期）；
+//   - 原版 tick 里还有 nextInt(3) 与 meltNearby（相邻霜冰加速）分支，这里
+//     简化为“到期即老化一级”；
+//   - 冻结只在收到移动包时进行（原版每个 onGround tick 都会调用
+//     onEntityMoved），因此站立不动不会重冻已融化的水面。
+const (
+	// frostWalkerMaxRadius 是冻结半径上限（原版 Math.min(16, 2 + 等级)）。
+	frostWalkerMaxRadius = 16
+	// frostWalkerIceMaxAge 是霜冰的最高老化等级（FrostedIceBlock.MAX_AGE）。
+	frostWalkerIceMaxAge = 3
+	// frostWalkerIceInitialDelayMin/Max 是新冻出霜冰的首次老化延迟
+	// （原版 scheduleTick(pos, FROSTED_ICE, nextInt(60, 120))）。
+	frostWalkerIceInitialDelayMin = 60
+	frostWalkerIceInitialDelayMax = 120
+	// frostWalkerIceStepMin/Max 是每级老化的延迟
+	// （原版 slightlyMelt 的 scheduleTick(..., nextInt(20, 40))）。
+	frostWalkerIceStepMin = 20
+	frostWalkerIceStepMax = 40
+	// frostWalkerIceLightBase 是霜冰融化的方块光基数（原版 11 - age）。
+	frostWalkerIceLightBase = 11
+	// frostWalkerIceTrackCapacity 是会话霜冰登记表的初始容量。
+	frostWalkerIceTrackCapacity = 64
+)
+
+// frostWalkerRadius 返回冰霜行者等级的冻结半径；无附魔返回 0。
+func frostWalkerRadius(level int32) int {
+	if level <= 0 {
+		return 0
+	}
+	return min(frostWalkerMaxRadius, 2+int(level))
+}
+
+// frostWalkerCell 是候选冻结格的方块坐标。
+type frostWalkerCell [3]int
+
+// frostWalkerCandidateCells 按原版 BlockPos.betweenClosed 的遍历顺序
+// （x 外层、y 中层、z 内层；y 只有脚部方块下方一层）返回格中心到脚部位置
+// 3D 距离 < 冻结半径的候选格。level <= 0 时返回 nil。
+func frostWalkerCandidateCells(level int32, x, y, z float64) []frostWalkerCell {
+	radius := frostWalkerRadius(level)
+	if radius <= 0 {
+		return nil
+	}
+	iceY := int(math.Floor(y)) - 1
+	baseX, baseZ := int(math.Floor(x)), int(math.Floor(z))
+	limit := float64(radius) * float64(radius)
+	cells := make([]frostWalkerCell, 0, (2*radius+1)*(2*radius+1))
+	for dx := -radius; dx <= radius; dx++ {
+		for dz := -radius; dz <= radius; dz++ {
+			cellX, cellZ := baseX+dx, baseZ+dz
+			dx3 := float64(cellX) + 0.5 - x
+			dy3 := float64(iceY) + 0.5 - y
+			dz3 := float64(cellZ) + 0.5 - z
+			if dx3*dx3+dy3*dy3+dz3*dz3 >= limit {
+				continue
+			}
+			cells = append(cells, frostWalkerCell{cellX, iceY, cellZ})
+		}
+	}
+	return cells
+}
+
+// frostedIceBlockName 是霜冰的方块名。
+const frostedIceBlockName = "minecraft:frosted_ice"
+
+// frostedIceRangeOf 返回霜冰状态所属的连续区间，并校验派生 age 所需的布局前提：
+// 区间正好 4 个状态（age 0–3）、默认状态是区间起点（age 0）。
+// 霜冰不在 registry.BlockPropertyStates 中，没有属性匹配表可用，只能按
+// “状态 − 区间起点”派生；前提不成立时返回 false（不猜测布局）。
+func frostedIceRangeOf(state uint16) (registry.BlockStateRange, bool) {
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || r.Name != frostedIceBlockName || int(r.End-r.Start) != frostWalkerIceMaxAge {
+		return registry.BlockStateRange{}, false
+	}
+	base, ok := registry.BlockStateIDs[frostedIceBlockName]
+	if !ok || base != r.Start {
+		return registry.BlockStateRange{}, false
+	}
+	return r, true
+}
+
+// frostedIceAgeOf 返回霜冰状态的老化等级（0–3）；非霜冰返回 false。
+func frostedIceAgeOf(state uint16) (int, bool) {
+	r, ok := frostedIceRangeOf(state)
+	if !ok {
+		return 0, false
+	}
+	return int(state - r.Start), true
+}
+
+// frostedIceStateOfAge 返回指定老化等级的霜冰状态。
+func frostedIceStateOfAge(age int) (uint16, bool) {
+	state, ok := registry.BlockStateIDs[frostedIceBlockName]
+	if !ok {
+		return 0, false
+	}
+	r, ok := frostedIceRangeOf(state)
+	if !ok || age < 0 || age > frostWalkerIceMaxAge {
+		return 0, false
+	}
+	return r.Start + uint16(age), true
+}
+
+// frostWalkerFreezableAt 报告该位置能否被冰霜行者冻结：该格是水源（level=0）、
+// 上方是空气且不含流体（原版 onEntityMoved 的 blocksWater 判定；含水方块
+// waterlogged=true 视为上方有流体）。
+func (s *Server) frostWalkerFreezableAt(w *world.World, x, y, z int) bool {
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
+	info, ok := fluidInfoOf(w.BlockAt(x, y, z))
+	if !ok || info.name != waterBlockName || !info.source {
+		return false
+	}
+	above := w.BlockAt(x, y+1, z)
+	return above == world.AirBlock && !registry.IsWaterloggedState(above)
+}
+
+// freezeFrostWalkerWater 把玩家周围的可冻结水源冻成 age=0 的霜冰并登记老化，
+// 返回冻结的格数。onGround 是本次移动前的腾空状态（原版 onEntityMoved 只在
+// onGround 时触发）。仅由会话读循环（移动包路径）调用。
+func (s *Server) freezeFrostWalkerWater(player *session, w *world.World, x, y, z float64, onGround bool) int {
+	if w == nil || !onGround || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) {
+		return 0
+	}
+	level := frostWalkerLevel(player.inventory.Get(item.SlotFeet))
+	ice, ok := frostedIceStateOfAge(0)
+	if level <= 0 || !ok {
+		return 0
+	}
+	dim := player.dimensionID()
+	frozen := 0
+	for _, cell := range frostWalkerCandidateCells(level, x, y, z) {
+		if !s.frostWalkerFreezableAt(w, cell[0], cell[1], cell[2]) {
+			continue
+		}
+		if !w.SetBlock(cell[0], cell[1], cell[2], ice) {
+			continue
+		}
+		s.broadcastBlockUpdate(dim, cell[0], cell[1], cell[2], int32(ice))
+		player.trackFrostWalkerIce(containerKey{dim: dim, x: cell[0], y: cell[1], z: cell[2]},
+			s.randIntBetween(frostWalkerIceInitialDelayMin, frostWalkerIceInitialDelayMax))
+		frozen++
+	}
+	return frozen
+}
+
+// trackFrostWalkerIce 登记一个刚冻出的霜冰格及其下一次老化检查的延迟。
+// 读循环（移动包）与 Tick 线程通过 frostWalkerMu 串行访问登记表。
+func (s *session) trackFrostWalkerIce(key containerKey, delay int32) {
+	s.frostWalkerMu.Lock()
+	if s.frostWalkerIce == nil {
+		s.frostWalkerIce = make(map[containerKey]int32, frostWalkerIceTrackCapacity)
+	}
+	s.frostWalkerIce[key] = delay
+	s.frostWalkerMu.Unlock()
+}
+
+// trackFrostWalkerIceCount 返回当前登记（仍在老化）的霜冰格数；测试与诊断用。
+func (s *session) trackFrostWalkerIceCount() int {
+	s.frostWalkerMu.Lock()
+	count := len(s.frostWalkerIce)
+	s.frostWalkerMu.Unlock()
+	return count
+}
+
+// tickFrostWalkerIce 推进全部玩家登记的霜冰老化（原版 FrostedIceBlock 计划刻）。
+// 由 tickPlayerGravity 在每帧玩家遍历入口调用一次。
+func (s *Server) tickFrostWalkerIce(players []*session) {
+	for _, player := range players {
+		if player == nil {
+			continue
+		}
+		player.advanceFrostWalkerIce(s)
+	}
+}
+
+// advanceFrostWalkerIce 递减该玩家登记表里每个霜冰格的延迟，到期格逐个结算。
+// 到期格在锁外结算（结算会写方块/广播/刷新光照，不应持有会话锁）。
+func (s *session) advanceFrostWalkerIce(server *Server) {
+	s.frostWalkerMu.Lock()
+	if len(s.frostWalkerIce) == 0 {
+		s.frostWalkerMu.Unlock()
+		return
+	}
+	var due []containerKey
+	for key, remaining := range s.frostWalkerIce {
+		remaining--
+		if remaining > 0 {
+			s.frostWalkerIce[key] = remaining
+			continue
+		}
+		due = append(due, key)
+	}
+	s.frostWalkerMu.Unlock()
+	for _, key := range due {
+		next := server.ageFrostWalkerIce(key)
+		s.frostWalkerMu.Lock()
+		if next > 0 {
+			s.frostWalkerIce[key] = next
+		} else {
+			delete(s.frostWalkerIce, key)
+		}
+		s.frostWalkerMu.Unlock()
+	}
+}
+
+// ageFrostWalkerIce 结算一个到期霜冰格，返回下一次检查的延迟（0 表示不再跟踪：
+// 方块已不是霜冰，或已融回水源）。
+//
+// 方块光 > 11 - age 时老化一级；age 3 融回水源（原版 FrostedIceBlock.tick 的
+// slightlyMelt / melt）；光照不足时按 frostWalkerIceRetryMin–Max 重试。
+func (s *Server) ageFrostWalkerIce(key containerKey) int32 {
+	w := s.worldFor(key.dim)
+	if w == nil {
+		return 0
+	}
+	state := w.BlockAt(key.x, key.y, key.z)
+	age, ok := frostedIceAgeOf(state)
+	if !ok {
+		return 0
+	}
+	if int(w.LightAt(key.x, key.y, key.z, false)) <= frostWalkerIceLightBase-age {
+		return s.randIntBetween(frostWalkerIceStepMin, frostWalkerIceStepMax)
+	}
+	if age >= frostWalkerIceMaxAge {
+		water, ok := fluidSourceState(waterBlockName)
+		if !ok || !w.SetBlock(key.x, key.y, key.z, water) {
+			return 0
+		}
+		s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(water))
+		return 0
+	}
+	next, ok := frostedIceStateOfAge(age + 1)
+	if !ok || !w.SetBlock(key.x, key.y, key.z, next) {
+		return 0
+	}
+	s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(next))
+	return s.randIntBetween(frostWalkerIceStepMin, frostWalkerIceStepMax)
 }

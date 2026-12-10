@@ -426,3 +426,64 @@ func (c *vehicleTransferCommit) apply(target *transferTarget) {
 
 func (c *vehicleTransferCommit) setHopperCooldown(int64) {}
 func (c *vehicleTransferCommit) close()                  {}
+
+// hopperMinecartTransfer 是一只漏斗矿车在某一 tick 的搬运快照。
+// 载具库存由 entityMu 保护，而搬运目标解析可能再次获取 entityMu，
+// 因此在 tickVehicles 内复制快照，解锁后再执行搬运。
+type hopperMinecartTransfer struct {
+	id       int32
+	dim      world.Dimension
+	pos      [3]int
+	slots    [hopperSlots]item.Stack
+	gameTick int64
+}
+
+// tickHopperMinecartTransfers 推进漏斗矿车的搬运：向下方容器推出 1 个物品，
+// 再从上方容器/掉落物吸入（复用方块漏斗的 8 tick 冷却与错峰规则）。
+// 搬运在 entityMu 之外执行，避免 acquireVehicleTransfer 重入死锁；完成后
+// 按快照差异写回矿车库存与冷却。
+func (s *Server) tickHopperMinecartTransfers(carts []hopperMinecartTransfer) {
+	for _, cart := range carts {
+		w := s.worldFor(cart.dim)
+		if w == nil {
+			continue
+		}
+		state := &hopperState{
+			dim:      cart.dim,
+			pos:      cart.pos,
+			slots:    cart.slots,
+			lastTick: cart.gameTick,
+		}
+		// 快照状态只在本 goroutine 内可见；加锁只是为了满足搬运辅助函数
+		// “调用方持有 state.mu”的约定。
+		state.mu.Lock()
+		moved := false
+		if !hopperEmpty(state) {
+			moved = s.hopperPush(state, "down")
+		}
+		if !hopperFull(state) {
+			moved = s.hopperSuck(state, w) || moved
+		}
+		state.mu.Unlock()
+		cooldown := 0
+		if moved {
+			cooldown = hopperMoveItemSpeed
+		}
+		s.entityMu.Lock()
+		v := s.vehicles[cart.id]
+		if v != nil && v.Dim == cart.dim && v.ItemName == "minecraft:hopper_minecart" {
+			if len(v.Storage) != hopperSlots {
+				storage := make([]item.Stack, hopperSlots)
+				copy(storage, v.Storage)
+				v.Storage = storage
+			}
+			for i := range state.slots {
+				if state.slots[i].ItemID != cart.slots[i].ItemID || state.slots[i].Count != cart.slots[i].Count {
+					v.Storage[i] = state.slots[i]
+				}
+			}
+			v.TransferCooldown = cooldown
+		}
+		s.entityMu.Unlock()
+	}
+}

@@ -814,8 +814,10 @@ func (s *session) teleportTo(dim world.Dimension, x, y, z float64, yaw, pitch fl
 		}
 		// 跟踪集切换到新维度并恢复；随后一帧统一补发范围内的实体。
 		s.server.resumeEntityTracking(s, dim)
-		// 新维度的玩家实体注册给附近玩家（含装备）。
+		// 新维度的玩家实体注册给附近玩家（含装备）。Add Entity 配对数据
+		// 不含主手，补发 HumanoidArm 元数据，避免跨维度后显示为默认右手。
 		s.server.sendPlayerEntityAdd(s, dim, x, z)
+		s.broadcastMainHand(s.mainHandArm())
 	}
 	s.server.broadcastPlayerMove(s)
 	health, food, saturation := s.healthStatus()

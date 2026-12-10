@@ -32,12 +32,22 @@ import (
 //     摔落保护每级 3 EPF，EPF 上限 20，最终伤害 ×(1 - EPF/25)；
 //   - 近战：锋利 +1+0.5×(等级-1)、亡灵杀手/节肢杀手对对应标签 +2.5×等级、
 //     击退 +0.5×等级、火焰附加 4 秒×等级、抢夺增加掉落；
+//   - 荆棘：玩家/生物被近战攻击时按护甲荆棘等级概率反弹伤害
+//     （15%×等级）并消耗护甲耐久；
 //   - 挖掘：效率 +等级²+1（仅在工具速度 > 1 时）、水下挖掘 ÷5（水下速掘无效化）、
 //     精准采集、时运（矿石/红石/青金石/西瓜/燧石/树苗掉落）、剪刀采集树叶；
+//   - 灵魂疾行：在灵魂沙/灵魂土上每级 +10.5% 移动速度（见
+//     session.soulSpeedMovementMultiplierAt），并按走过的距离消耗靴子耐久；
+//   - 深海探索者：每级把水中水平阻尼降低 1/3（water_movement_efficiency，
+//     上限 III），只影响水平速度、不影响垂直游泳（模型见 player_physics.go）；
 //   - 经验修补：拾取经验时修复装备/物品栏中带 mending 的受损物品（每点经验 2 点耐久）；
-//   - 绑定诅咒：生存模式不能从盔甲槽取出；消失诅咒：死亡时不掉落。
+//   - 绑定诅咒：生存模式不能从盔甲槽取出；消失诅咒：死亡时不掉落；
+//   - 迅捷潜行：潜行地面移动速度 0.3 + 0.15×等级（见 player_physics.go 的
+//     sneakSpeedMultiplier，只修改潜行速度，不修改正常移动）；
+//   - 冰霜行者：站立移动时把周围水源冻成霜冰、霜冰按方块光老化并融回水源
+//     （见 player_physics.go 的冰霜行者段）。
 //
-// 未覆盖（docs/TODO.md 已记录）：深海探索者/迅捷潜行等移动属性
+// 未覆盖（docs/TODO.md 已记录）：其余移动属性
 // （玩家移动由客户端负责）、经验修补在铁砧/砂轮之外的统计行为、
 // 附魔对生物装备的效果（gmcs 生物不穿戴装备）。
 
@@ -66,8 +76,11 @@ type enchantIDs struct {
 	featherFalling       int32
 	respiration          int32
 	aquaAffinity         int32
+	depthStrider         int32
+	thorns               int32
 	bindingCurse         int32
 	vanishingCurse       int32
+	frostWalker          int32
 	quickCharge          int32
 	multishot            int32
 	piercing             int32
@@ -77,6 +90,8 @@ type enchantIDs struct {
 	riptide              int32
 	luckOfTheSea         int32
 	lure                 int32
+	soulSpeed            int32
+	swiftSneak           int32
 }
 
 // enchants 返回附魔 ID 表；缺失条目返回 -1（调用方按“无此附魔”处理）。
@@ -112,8 +127,11 @@ var enchants = sync.OnceValue(func() enchantIDs {
 		featherFalling:       lookup("minecraft:feather_falling"),
 		respiration:          lookup("minecraft:respiration"),
 		aquaAffinity:         lookup("minecraft:aqua_affinity"),
+		depthStrider:         lookup("minecraft:depth_strider"),
+		thorns:               lookup("minecraft:thorns"),
 		bindingCurse:         lookup("minecraft:binding_curse"),
 		vanishingCurse:       lookup("minecraft:vanishing_curse"),
+		frostWalker:          lookup("minecraft:frost_walker"),
 		quickCharge:          lookup("minecraft:quick_charge"),
 		multishot:            lookup("minecraft:multishot"),
 		piercing:             lookup("minecraft:piercing"),
@@ -123,6 +141,8 @@ var enchants = sync.OnceValue(func() enchantIDs {
 		riptide:              lookup("minecraft:riptide"),
 		luckOfTheSea:         lookup("minecraft:luck_of_the_sea"),
 		lure:                 lookup("minecraft:lure"),
+		soulSpeed:            lookup("minecraft:soul_speed"),
+		swiftSneak:           lookup("minecraft:swift_sneak"),
 	}
 })
 
@@ -132,6 +152,11 @@ func enchantLevel(stack item.Stack, id int32) int32 {
 		return 0
 	}
 	return stack.EnchantmentLevel(id)
+}
+
+// depthStriderLevel 返回物品上的深海探索者等级（0 表示无附魔）。
+func depthStriderLevel(stack item.Stack) int32 {
+	return enchantLevel(stack, enchants().depthStrider)
 }
 
 // linearEnchantValue 展开附魔 JSON 中的 linear 数值：
@@ -273,6 +298,151 @@ func (s *Server) damagePlayerArmor(player *session, amount float32) {
 	}
 }
 
+// 荆棘：玩家/生物被近战攻击时按护甲上的荆棘等级概率把伤害反弹给攻击者。
+//
+// 触发概率 0.15×等级（I/II/III = 15%/30%/45%，多件护甲的等级按原版
+// EnchantmentHelper 逐槽累加，上限 100%）；每次触发时每件护甲各损耗 1 点
+// 耐久，走与普通受伤相同的 damagePlayerArmor（不灭附魔按概率免除）。
+//
+// 近似与未覆盖：
+//   - 反弹伤害取附魔等级（1/2/3）：原版金额由附魔数据包 effects 段的
+//     damage_entity 数值决定，本项目未逐字节核对，标为近似；
+//   - 只对近战伤害类型（mob_attack / player_attack）触发，箭矢等远程伤害、
+//     爆炸、魔法与环境伤害都不触发；gmcs 里龙息以外的接触伤害（末影龙俯冲、
+//     唤魔者尖牙）也复用 mob_attack，因此同样会触发；
+//   - 完全被盾牌挡下的攻击不触发（damagePlayer 在结算伤害前就已返回）；
+//   - 生物护甲的耐久损耗未建模（gmcs 生物盔甲没有耐久系统）；生物之间的
+//     近战（mob_ai 的 damageMobFrom）未接入荆棘。
+
+// thornsChancePercent 返回荆棘等级的触发概率百分比（15%×等级，上限 100%）。
+func thornsChancePercent(level int32) int {
+	if level <= 0 {
+		return 0
+	}
+	return int(min(level*15, 100))
+}
+
+// thornsRollHits 判定 0–99 的均匀随机数 roll 是否命中荆棘触发概率。
+func thornsRollHits(level int32, roll uint64) bool {
+	chance := thornsChancePercent(level)
+	return chance > 0 && int(roll%100) < chance
+}
+
+// thornsReflectDamage 返回荆棘反弹伤害（近似：取附魔等级，见上文说明）。
+func thornsReflectDamage(level int32) float32 {
+	if level <= 0 {
+		return 0
+	}
+	return float32(level)
+}
+
+// thornsDamageTypeID 返回 minecraft:thorns 伤害类型的注册表同步 ID
+// （缺失时为 0，此时反弹伤害不生效）。反弹使用独立伤害类型，因此不会再次
+// 触发荆棘，避免近战反弹互相递归。
+var thornsDamageTypeID = sync.OnceValue(func() int32 {
+	if id, ok := registry.SyncEntryID("minecraft:damage_type", "minecraft:thorns"); ok {
+		return id
+	}
+	return 0
+})
+
+// playerThornsLevel 汇总玩家四件护甲上的荆棘等级。
+func playerThornsLevel(player *session) int32 {
+	id := enchants().thorns
+	if id < 0 {
+		return 0
+	}
+	level := int32(0)
+	for _, slot := range [...]int{item.SlotFeet, item.SlotLegs, item.SlotChest, item.SlotHead} {
+		level += enchantLevel(player.inventory.Get(slot), id)
+	}
+	return level
+}
+
+// mobThornsLevel 汇总生物四件护甲上的荆棘等级；调用方必须持有 entityMu。
+func mobThornsLevel(m *mob) int32 {
+	id := enchants().thorns
+	if id < 0 {
+		return 0
+	}
+	level := int32(0)
+	for _, slot := range [...]int{protocol.EquipmentHead, protocol.EquipmentChest, protocol.EquipmentLegs, protocol.EquipmentFeet} {
+		level += enchantLevel(m.Equipment[slot], id)
+	}
+	return level
+}
+
+// rollThorns 按护甲荆棘等级掷一次触发判定；命中时返回反弹伤害，未触发返回 0。
+func (s *Server) rollThorns(level int32) float32 {
+	if !thornsRollHits(level, s.nextRandom()%100) {
+		return 0
+	}
+	return thornsReflectDamage(level)
+}
+
+// thornsMeleeDamage 报告伤害类型是否属于近战攻击（荆棘只对近战触发）。
+func (s *Server) thornsMeleeDamage(damageTypeID int32) bool {
+	return damageTypeID != 0 &&
+		(damageTypeID == s.mobAttackDamageTypeID || damageTypeID == s.playerAttackDamageTypeID)
+}
+
+// playerThornsReflect 结算玩家被近战攻击后的荆棘反弹：按护甲荆棘等级掷骰，
+// 命中时消耗护甲耐久并返回反弹伤害（0 表示未触发）。attackerID 是攻击者
+// 实体 ID（0 表示没有实体来源）。
+func (s *Server) playerThornsReflect(player *session, damageTypeID, attackerID int32) float32 {
+	if attackerID == 0 || attackerID == player.entityID || !s.thornsMeleeDamage(damageTypeID) {
+		return 0
+	}
+	reflect := s.rollThorns(playerThornsLevel(player))
+	if reflect <= 0 {
+		return 0
+	}
+	s.damagePlayerArmor(player, 1)
+	return reflect
+}
+
+// mobThornsReflect 结算生物被近战攻击后的荆棘反弹；调用方必须持有 entityMu
+// （读取 m.Equipment）。
+func (s *Server) mobThornsReflect(m *mob) float32 {
+	if m == nil {
+		return 0
+	}
+	return s.rollThorns(mobThornsLevel(m))
+}
+
+// applyThornsReflect 把荆棘反弹伤害结算给攻击者：玩家走正常受伤流程，生物按
+// damageMobFrom 结算并广播/掉落。必须在 entityMu 之外调用。
+func (s *Server) applyThornsReflect(victim *session, attackerID int32, damage float32) {
+	damageType := thornsDamageTypeID()
+	if damage <= 0 || damageType == 0 || attackerID == 0 || attackerID == victim.entityID {
+		return
+	}
+	vx, vy, vz, _, _ := victim.playerPosition()
+	position := [3]float64{vx, vy, vz}
+	if attacker := s.playerByEntityID(attackerID); attacker != nil && attacker != victim {
+		s.damagePlayer(attacker, damage, victim.name, victim.entityID, damageType, &position)
+		return
+	}
+	s.entityMu.Lock()
+	m := s.mobs[attackerID]
+	if m == nil || m.Dead {
+		s.entityMu.Unlock()
+		return
+	}
+	env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+	applied := s.damageMobFrom(nil, m, damage, damageType, &env)
+	s.entityMu.Unlock()
+	if !applied {
+		return
+	}
+	for _, packet := range env.packets {
+		s.broadcastToNearby(env.dim, packet, env.x, env.z, s.playerSnapshot())
+	}
+	if env.drop {
+		s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)
+	}
+}
+
 // unbreakingSaveChance 返回不灭附魔免除本次耐久损耗的概率。
 // 护甲：(2L)/(10+5(L-1))；非护甲：L/(L+1)
 // （数值展开自 1.21.11 的 unbreaking 附魔 JSON）。
@@ -315,6 +485,28 @@ func (s *session) damageInventoryItem(slot int, amount int32) {
 	s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
 }
 
+// swiftSneakLevel 返回装备提供的迅捷潜行等级（0 表示无附魔）。
+// 原版把迅捷潜行的效果作为属性修饰符施加在装备上（目标
+// minecraft:player.sneaking_speed），因此取四件护甲槽的最高等级，
+// 并按附魔数据的最大等级（III）截断。
+// 仅由会话读循环调用（与 handleMove 同 goroutine）。
+func (s *session) swiftSneakLevel() int32 {
+	id := enchants().swiftSneak
+	if id < 0 {
+		return 0
+	}
+	best := int32(0)
+	for _, slot := range [...]int{item.SlotFeet, item.SlotLegs, item.SlotChest, item.SlotHead} {
+		if level := enchantLevel(s.inventory.Get(slot), id); level > best {
+			best = level
+		}
+	}
+	if limit, ok := registry.EnchantmentMaxLevel(id); ok && best > limit {
+		best = limit
+	}
+	return best
+}
+
 // airCapacityValue 返回缓存的氧气上限（原版
 // LivingEntity.getMaxAirSupply = 300 + oxygen_bonus×20）。
 // 上限由 read loop 的 refreshEquipmentSnapshot 更新；未初始化的轻量
@@ -338,6 +530,57 @@ func miningEnchantSpeed(held item.Stack, base float32) float32 {
 		return base
 	}
 	return base + float32(level*level+1)
+}
+
+// 灵魂疾行（soul_speed）的数值：
+//   - 移动速度每级 +10.5%（原版 SoulSpeedEnchantment.SPEED_BOOST_PER_LEVEL，
+//     以 1 + 0.105×等级 的形式乘到 movement_speed 属性上）；
+//   - 在灵魂沙/灵魂土上移动时消耗靴子耐久（1 点/次，是否发生按位移折算）。
+//     原版逐 tick 的耐久触发概率常量无法在本环境对照反编译字节码确认，
+//     这里取“每 4 格 1 点”的近似：单次移动的触发概率 = 位移×0.25（上限 1）；
+//   - 最大等级 3 取自附魔注册表的 max_level（registry.EnchantmentMaxLevel）。
+const (
+	soulSpeedSpeedBoostPerLevel = 0.105
+	soulSpeedDurabilityPerBlock = 0.25
+)
+
+// soulSpeedLevel 返回靴子上生效的灵魂疾行等级：按原版 max_level
+// （注册表 max_level，1.21.11 为 3）钳制，异常组件无法把速度抬到上限以上。
+func soulSpeedLevel(boots item.Stack) int32 {
+	id := enchants().soulSpeed
+	level := enchantLevel(boots, id)
+	if maxLevel, ok := registry.EnchantmentMaxLevel(id); ok && level > maxLevel {
+		return maxLevel
+	}
+	return level
+}
+
+// soulSpeedMovementMultiplier 返回灵魂疾行等级对应的移动速度乘数
+// （1 + 0.105×等级；等级 <= 0 时为 1）。
+func soulSpeedMovementMultiplier(level int32) float64 {
+	if level <= 0 {
+		return 1
+	}
+	return 1 + soulSpeedSpeedBoostPerLevel*float64(level)
+}
+
+// soulSpeedWearChance 返回一次水平位移因灵魂疾行消耗 1 点靴子耐久的概率
+// （近似模型：每 4 格 1 点，位移为 0 时不消耗）。
+func soulSpeedWearChance(distance float64) float64 {
+	if distance <= 0 {
+		return 0
+	}
+	return math.Min(distance*soulSpeedDurabilityPerBlock, 1)
+}
+
+// soulSpeedWearsDurability 按 soulSpeedWearChance 的概率判定本次移动是否
+// 消耗 1 点靴子耐久。
+func soulSpeedWearsDurability(server *Server, distance float64) bool {
+	chance := soulSpeedWearChance(distance)
+	if chance <= 0 {
+		return false
+	}
+	return float64(server.nextRandom()%10000) < chance*10000
 }
 
 // hasSilkTouch/hasFortune 返回附魔等级（0 表示无）。
@@ -399,6 +642,11 @@ func (s *session) repairWithExperience(points int32) int32 {
 		remaining -= used
 	}
 	return points - remaining
+}
+
+// frostWalkerLevel 返回靴子上的冰霜行者等级（0 表示无）。
+func frostWalkerLevel(stack item.Stack) int32 {
+	return enchantLevel(stack, enchants().frostWalker)
 }
 
 // hasBindingCurse 报告物品是否带绑定诅咒。

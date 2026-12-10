@@ -350,12 +350,13 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
 		baby    bool
 	}
 	var results []mobResult
-	type pigTransform struct {
+	type lightningTransform struct {
 		id      int32
+		kind    mobKind
 		dim     world.Dimension
 		x, y, z float64
 	}
-	var transforms []pigTransform
+	var transforms []lightningTransform
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
 		if m.Dead || m.Dim != bolt.Dim {
@@ -368,9 +369,16 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
 		if m.Y < bolt.Y-lightningVerticalRadius || m.Y > bolt.Y+lightningVerticalRadius {
 			continue
 		}
-		if m.Kind == mobPig {
+		if m.Kind == mobPig || m.Kind == mobVillager {
+			// 原版 LightningBolt.hitEntities：猪→僵尸猪灵、村民→女巫。
+			target := mobZombifiedPiglin
+			if m.Kind == mobVillager {
+				target = mobWitch
+			}
 			delete(s.mobs, m.ID)
-			transforms = append(transforms, pigTransform{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
+			transforms = append(transforms, lightningTransform{
+				id: m.ID, kind: target, dim: m.Dim, x: m.X, y: m.Y, z: m.Z,
+			})
 			continue
 		}
 		m.FireTicks = lightningFireTicks
@@ -389,7 +397,7 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
 	s.entityMu.Unlock()
 	for _, transform := range transforms {
 		s.broadcastPacket(protocol.EncodeEntityDestroy([]int32{transform.id}))
-		s.addMob(transform.dim, mobZombifiedPiglin, transform.x, transform.y, transform.z)
+		s.addMob(transform.dim, transform.kind, transform.x, transform.y, transform.z)
 	}
 	for _, entry := range results {
 		for _, packet := range entry.packets {

@@ -165,13 +165,14 @@ func (s *session) applyConduitPower(duration int32) [][]byte {
 	return packets
 }
 
-// maxHealthLocked 返回当前最大生命值：基础 20，生命提升每级 +4。
-// 调用方持有 stateMu。
+// maxHealthLocked 返回当前最大生命值：max_health 属性值（默认 20），
+// 生命提升效果在此之上每级 +4。调用方持有 stateMu。
 func (s *session) maxHealthLocked() float32 {
+	base := float32(s.attributeValueLocked(attrMaxHealth))
 	if s.effects[registry.MobEffectHealthBoost].active {
-		return maxPlayerHealth + 4*float32(max(s.effects[registry.MobEffectHealthBoost].amplifier, 0)+1)
+		return base + 4*float32(max(s.effects[registry.MobEffectHealthBoost].amplifier, 0)+1)
 	}
-	return maxPlayerHealth
+	return base
 }
 
 // maxHealth 返回当前最大生命值（会加 stateMu）。

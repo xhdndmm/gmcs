@@ -7,6 +7,7 @@ package server
 import (
 	"log/slog"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -50,7 +51,8 @@ type containerDef struct {
 	// minecraft:container 组件转移（见 block_drops.go 的 dropBlockItem）。
 	IsShulkerBox bool
 	// IsBeacon 标记信标窗口：唯一的支付槽只接受原版 BEACON_PAYMENT_ITEMS 且堆叠
-	// 上限 1，支付物品进入槽位即扣除并激活（见 blocks.go 的信标说明）。
+	// 上限 1；支付物品进入槽位即扣除并激活，效果选择由窗口按钮包负责（见
+	// blocks.go 的信标说明）。
 	IsBeacon bool
 }
 
@@ -58,6 +60,17 @@ type containerDef struct {
 type containerKey struct {
 	dim     world.Dimension
 	x, y, z int
+}
+
+// entityContainerPos 是实体容器在 containerKey 中使用的越界哨兵坐标。
+// 方块坐标永远不会达到 int 最大值，因此 (id, sentinel, sentinel) 不会与
+// 方块容器冲突；这样避免为 redstone/fluid/crop 等热路径共享的
+// containerKey 增加字段（每个 map 键都会变大）。
+const entityContainerPos = int(^uint(0) >> 1)
+
+// entityContainerKey 返回实体容器（箱子船/箱子矿车/箱子驴等）的 map 键。
+func entityContainerKey(dim world.Dimension, entityID int32) containerKey {
+	return containerKey{dim: dim, x: int(entityID), y: entityContainerPos, z: entityContainerPos}
 }
 
 // containerState 是一个已打开的容器内容；服务器侧权威状态。
@@ -78,10 +91,18 @@ type containerState struct {
 	slots   []item.Stack
 	// vehicle 非空时表示箱子船库存（内容不写入区块方块实体）。
 	vehicle *vehicle
+	// mob 非空时表示箱子驴/骡/羊驼的骑乘容器窗口（槽位为
+	// [鞍, body 装备, 库存...]，关闭时写回 mob 字段）。
+	mob *mob
 	// merchant 非空时表示村民/流浪商人交易窗口（3 个槽位 + 玩家背包）。
 	merchant *merchantState
 	// viewers 是当前打开该容器的玩家会话。
 	viewers map[*session]struct{}
+	// windowProperties 记录每个观察者已下发的窗口属性（熔炉 4 项、酿造台
+	// 2 项，切片下标即客户端属性编号）。属性只在值变化时下发，避免每 tick
+	// 重发相同进度；观察者关闭窗口或重新登记时删除记录，因此关闭再打开会
+	// 重新下发全部属性。
+	windowProperties map[*session][]int16
 	// closed 表示容器方块已被破坏（窗口数据不再有效）。
 	closed bool
 }
@@ -156,8 +177,8 @@ func (s *Server) resolveContainerDefs() {
 	} else {
 		slog.Warn("容器类型不可用：注册表数据缺失", "block", "minecraft:brewing_stand")
 	}
-	// 信标：只有 1 个支付槽（原版 BeaconMenu 的支付槽 + 效果按钮，按钮包不在本
-	// 实现的分派路径内，见 blocks.go 的信标说明）。
+	// 信标：只有 1 个支付槽；Set Beacon Effect 包用于选择主/副效果（见 blocks.go 的
+	// handleSetBeaconEffect）。
 	if def, ok := resolveContainerDef(beaconBlockName, "minecraft:beacon", "minecraft:beacon", "Beacon", 1); ok {
 		def.IsBeacon = true
 		defs[beaconBlockName] = def
@@ -270,7 +291,11 @@ func (s *Server) openContainer(player *session, x, y, z int, def *containerDef, 
 	s.sendContainerContent(player, container)
 	if container.brewing != nil {
 		// 打开窗口时下发初始酿造进度与燃料次数。
-		s.sendBrewingProperties(player, container.brewing)
+		s.sendBrewingProperties(player, container)
+	}
+	if container.furnace != nil {
+		// 打开窗口时下发初始燃烧剩余/总量与烹饪进度/总时长。
+		s.sendFurnaceProperties(player, container)
 	}
 	// 开合动画广播给附近所有玩家（包括打开者本人）。
 	s.broadcastContainerAction(container, true, nil)
@@ -311,8 +336,63 @@ func (s *Server) registerViewer(dim world.Dimension, x, y, z int, def *container
 
 	container.mu.Lock()
 	container.viewers[player] = struct{}{}
+	// 重新登记观察者时丢弃旧属性记录：新窗口必须重新收到全部属性。
+	delete(container.windowProperties, player)
 	container.mu.Unlock()
 	return container
+}
+
+// registerEntityViewer 把玩家加入实体容器（箱子船/箱子矿车/箱子驴等）的
+// 观察者集合。实体容器以 (维度, 实体 ID) 为键，同一实体的多个观察者共享
+// 同一份槽位，避免各自持有一份副本造成复制/丢失物品。
+func (s *Server) registerEntityViewer(dim world.Dimension, entityID int32, def *containerDef, items []item.Stack, m *mob, v *vehicle, player *session) *containerState {
+	key := entityContainerKey(dim, entityID)
+	s.containerMu.Lock()
+	container := s.containers[key]
+	if container == nil {
+		container = &containerState{
+			dim: dim, def: def, slots: items, viewers: make(map[*session]struct{}),
+			mob: m, vehicle: v,
+		}
+		s.containers[key] = container
+	}
+	s.containerMu.Unlock()
+
+	container.mu.Lock()
+	container.viewers[player] = struct{}{}
+	container.mu.Unlock()
+	return container
+}
+
+// containerMapKey 返回当前容器在 s.containers 中的键。
+func containerMapKey(container *containerState) containerKey {
+	if container.mob != nil {
+		return entityContainerKey(container.dim, container.mob.ID)
+	}
+	if container.vehicle != nil {
+		return entityContainerKey(container.dim, container.vehicle.ID)
+	}
+	return containerKey{
+		dim: container.dim, x: container.pos[0], y: container.pos[1], z: container.pos[2],
+	}
+}
+
+// closeEntityContainer 标记实体容器已失效（实体被移除/死亡）。已在窗口内的
+// 玩家在仍有效检查时收到关闭包；这里不写回内容，避免把已掉落/已删除的
+// 库存重新创建。
+func (s *Server) closeEntityContainer(dim world.Dimension, entityID int32) {
+	if entityID == 0 {
+		return
+	}
+	s.containerMu.Lock()
+	container := s.containers[entityContainerKey(dim, entityID)]
+	s.containerMu.Unlock()
+	if container == nil {
+		return
+	}
+	container.mu.Lock()
+	container.closed = true
+	container.mu.Unlock()
 }
 
 // closeWindowOutOfReach 在玩家离开窗口方块的交互距离时关闭窗口
@@ -324,7 +404,11 @@ func (s *Server) closeWindowOutOfReach(player *session) {
 	switch {
 	case player.connContainer() != nil:
 		container := player.connContainer()
-		if container.merchant != nil {
+		if container.vehicle != nil || container.mob != nil {
+			if !s.entityContainerStillValid(player, container) {
+				s.closeContainer(player, true)
+			}
+		} else if container.merchant != nil {
 			if !s.merchantStillValid(player, container.merchant) {
 				s.closeContainer(player, true)
 			}
@@ -383,6 +467,43 @@ func (s *Server) closeWindowOutOfReach(player *session) {
 	}
 }
 
+// entityContainerStillValid 报告实体容器（箱子船/箱子矿车/箱子驴等）是否仍
+// 有效：实体仍存在、未死亡、同维度且在交互距离内。
+func (s *Server) entityContainerStillValid(player *session, container *containerState) bool {
+	container.mu.Lock()
+	closed := container.closed
+	m, v := container.mob, container.vehicle
+	container.mu.Unlock()
+	if closed || player == nil {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	dim := player.dimensionID()
+	if m != nil {
+		s.entityMu.Lock()
+		current := s.mobs[m.ID]
+		if current != m || m.Dead || m.Dim != dim || !m.Chest {
+			s.entityMu.Unlock()
+			return false
+		}
+		x, y, z := m.X, m.Y, m.Z
+		s.entityMu.Unlock()
+		return math.Hypot(px-x, pz-z) <= playerEntityInteractionRange(player) && math.Abs(py-y) <= 3
+	}
+	if v != nil {
+		s.entityMu.Lock()
+		current := s.vehicles[v.ID]
+		if current != v || v.Dim != dim {
+			s.entityMu.Unlock()
+			return false
+		}
+		x, y, z := v.X, v.Y, v.Z
+		s.entityMu.Unlock()
+		return math.Hypot(px-x, pz-z) <= playerEntityInteractionRange(player) && math.Abs(py-y) <= 3
+	}
+	return false
+}
+
 // setConnContainer 设置当前打开的原版容器窗口（受 windowMu 保护）。
 func (s *session) setConnContainer(container *containerState) {
 	s.windowMu.Lock()
@@ -406,6 +527,7 @@ func (s *Server) closeContainer(player *session, sendClose bool) {
 
 	container.mu.Lock()
 	delete(container.viewers, player)
+	delete(container.windowProperties, player)
 	empty := len(container.viewers) == 0
 	closed := container.closed
 	container.mu.Unlock()
@@ -424,7 +546,7 @@ func (s *Server) closeContainer(player *session, sendClose bool) {
 		}
 	}
 	if empty {
-		key := containerKey{dim: container.dim, x: container.pos[0], y: container.pos[1], z: container.pos[2]}
+		key := containerMapKey(container)
 		s.containerMu.Lock()
 		// 仅当映射仍指向同一状态时删除（避免与重新打开竞态）。
 		if s.containers[key] == container {
@@ -435,7 +557,7 @@ func (s *Server) closeContainer(player *session, sendClose bool) {
 	if sendClose {
 		player.tryWrite(protocol.EncodeContainerClose(windowID))
 	}
-	if !closed && container.vehicle == nil && container.merchant == nil {
+	if !closed && container.vehicle == nil && container.mob == nil && container.merchant == nil {
 		s.broadcastContainerAction(container, false, nil)
 	}
 }
@@ -669,6 +791,42 @@ func (s *Server) blockNameForContainer(container *containerState) (string, bool)
 	return "", false
 }
 
+// sendWindowProperties 把窗口属性同步给单个观察者：props 按客户端属性编号
+// 排列，只下发与上次不同的项（首次下发全部）。记录按观察者保存，关闭窗口或
+// 重新登记观察者时清除，因此关闭再打开会重新下发全部属性。
+func (s *Server) sendWindowProperties(container *containerState, viewer *session, props []int16) {
+	windowID := viewer.windowID
+	container.mu.Lock()
+	if container.windowProperties == nil {
+		container.windowProperties = make(map[*session][]int16)
+	}
+	last := container.windowProperties[viewer]
+	next := make([]int16, len(props))
+	copy(next, props)
+	container.windowProperties[viewer] = next
+	container.mu.Unlock()
+	for index, value := range props {
+		if index < len(last) && last[index] == value {
+			continue
+		}
+		viewer.tryWrite(protocol.EncodeSetContainerProperty(windowID, int16(index), value))
+	}
+}
+
+// broadcastWindowProperties 把窗口属性同步给容器的全部观察者（逐个比较，
+// 只下发变化项）。
+func (s *Server) broadcastWindowProperties(container *containerState, props []int16) {
+	container.mu.Lock()
+	viewers := make([]*session, 0, len(container.viewers))
+	for viewer := range container.viewers {
+		viewers = append(viewers, viewer)
+	}
+	container.mu.Unlock()
+	for _, viewer := range viewers {
+		s.sendWindowProperties(container, viewer, props)
+	}
+}
+
 // sendContainerContent 把容器窗口的全部槽位内容发送给玩家（打开时调用）。
 func (s *Server) sendContainerContent(player *session, container *containerState) {
 	container.mu.Lock()
@@ -756,6 +914,33 @@ func (s *Server) flushContainer(container *containerState) {
 		s.entityMu.Lock()
 		vehicle.Storage = storage
 		s.entityMu.Unlock()
+		return
+	}
+	if container.mob != nil {
+		m := container.mob
+		slots := append([]item.Stack(nil), container.slots...)
+		container.mu.Unlock()
+		// 骑乘容器槽位布局：[0] 鞍、[1] body 装备、[2..] 库存。
+		// 库存与装备由 entityMu 保护；实体已被移除/死亡时不再写回。
+		s.entityMu.Lock()
+		if s.mobs[m.ID] != m || m.Dead {
+			s.entityMu.Unlock()
+			return
+		}
+		if len(slots) >= 2 {
+			m.Saddle = isItem(slots[0], "minecraft:saddle")
+			m.Equipment[protocol.EquipmentBody] = slots[1]
+			storageSlots := mobChestStorageSlots(m)
+			storage := make([]item.Stack, storageSlots)
+			copy(storage, slots[2:])
+			m.Storage = storage
+		}
+		equipment := encodeEquipmentPacket(m.ID, &m.Equipment)
+		dim, x, z := m.Dim, m.X, m.Z
+		s.entityMu.Unlock()
+		if equipment != nil {
+			s.broadcastToNearby(dim, equipment, x, z, s.playerSnapshot())
+		}
 		return
 	}
 	items := make([]world.ContainerItem, len(container.slots))
@@ -848,8 +1033,20 @@ func (b containerSlotBacking) Set(index int, stack item.Stack) {
 // Supported 报告槽位是否可交互。
 func (b containerSlotBacking) Supported(int) bool { return true }
 
-// CanPlace 限制信标支付槽只能放入支付物品（原版 BeaconMenu 支付槽 mayPlace）。
+// CanPlace 限制信标支付槽只能放入支付物品（原版 BeaconMenu 支付槽 mayPlace），
+// 并限制骑乘容器前两格：鞍槽只接受鞍，body 槽只接受该生物可装备的
+// 马铠/羊驼地毯。
 func (b containerSlotBacking) CanPlace(slot int, stack item.Stack) bool {
+	if b.container.mob != nil {
+		switch slot {
+		case 0:
+			return mobChestSaddleAllowed(b.container.mob.Kind) && isItem(stack, "minecraft:saddle")
+		case 1:
+			return mobChestBodyAllowed(b.container.mob.Kind, stack)
+		default:
+			return true
+		}
+	}
 	if !b.container.def.IsBeacon || slot != beaconPaymentSlot {
 		return true
 	}
@@ -857,7 +1054,11 @@ func (b containerSlotBacking) CanPlace(slot int, stack item.Stack) bool {
 }
 
 // SlotLimit 限制信标支付槽的堆叠上限为 1（原版 BeaconMenu 支付槽 getMaxStackSize）。
+// 骑乘容器的鞍/body 装备槽同样是单物品装备槽。
 func (b containerSlotBacking) SlotLimit(slot int) int32 {
+	if b.container.mob != nil && (slot == 0 || slot == 1) {
+		return 1
+	}
 	if b.container.def.IsBeacon && slot == beaconPaymentSlot {
 		return beaconSlotLimit
 	}
@@ -915,8 +1116,9 @@ func loomResultSlotClick(backing slotBacking, click protocol.ContainerClick) boo
 // 由会话读循环调用。
 func (s *Server) handleContainerClick(player *session, click protocol.ContainerClick) {
 	var (
-		backing  slotBacking
-		windowID int32
+		backing       slotBacking
+		windowID      int32
+		openContainer *containerState
 	)
 	switch {
 	case click.WindowID == protocol.PlayerInventoryWindowID:
@@ -986,7 +1188,8 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		backing = lecternSlotBacking{state: state}
 		windowID = player.windowID
 	case player.connContainer() != nil && click.WindowID == player.windowID:
-		container := player.connContainer()
+		openContainer = player.connContainer()
+		container := openContainer
 		// 容器方块已被破坏：清理窗口状态（内容已掉落）。
 		container.mu.Lock()
 		closed := container.closed
@@ -995,8 +1198,9 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 			s.closeContainer(player, true)
 			return
 		}
-		// 箱子船没有方块；窗口只要求载具仍存在。方块容器继续做距离校验。
-		if container.vehicle == nil && container.merchant == nil &&
+		// 箱子船/箱子矿车/箱子驴没有方块；窗口只要求实体仍存在。方块容器
+		// 继续做距离校验。
+		if container.vehicle == nil && container.mob == nil && container.merchant == nil &&
 			!player.withinContainerReach(container.pos[0], container.pos[1], container.pos[2]) {
 			s.closeContainer(player, true)
 			return
@@ -1016,6 +1220,17 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		}
 		windowID = player.windowID
 	default:
+		return
+	}
+
+	// 用 StateID 检测客户端槽位状态是否与服务器同步：失步时客户端会按过期的
+	// 窗口内容继续点击，放大差异。这里不应用失步的点击，而是重发整个窗口内容
+	// （全部槽位 + 光标）让客户端回到服务端状态。StateID 0 是每个窗口的初始
+	// 状态，也是未跟踪状态号的旧客户端（以及本仓库既有集成测试）发送的值，
+	// 因此始终接受；已知限制：从未应用过首次槽位更新的客户端不会被重同步。
+	// 槽位 -999（窗口外）走同一校验。未知窗口在上面的 default 已直接返回。
+	if click.StateID != 0 && click.StateID != player.windowState {
+		s.resyncWindowContents(player, windowID, backing, openContainer)
 		return
 	}
 
@@ -1135,9 +1350,15 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		working[merchantResultSlot] = merchant.OutputFor(working)
 	}
 
-	player.windowState++
+	// 只有真正下发槽位更新时才推进状态号：windowState 必须等于最后发给
+	// 客户端的槽位状态号，否则下一次合法点击会被误判为失步（例如空点击）。
+	stateSent := false
 	for i := range working {
 		if !working[i].Equal(before[i]) {
+			if !stateSent {
+				player.windowState++
+				stateSent = true
+			}
 			backing.Set(i, working[i])
 			player.tryWrite(protocol.EncodeSetContainerSlot(windowID, player.windowState, int16(i), working[i].AppendSlot(nil)))
 		}
@@ -1150,6 +1371,56 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 	if simple, ok := backing.(containerSlotBacking); ok {
 		s.activateBeaconFromSlot(player, simple.container)
 	}
+}
+
+// resyncWindowContents 重发整个窗口内容（全部槽位 + 光标），用于客户端槽位
+// 状态号与服务端不一致时把客户端拉回服务端状态。各窗口的发送函数先在对应
+// 状态锁内拷贝槽位、释放锁后再写包；本函数不持任何容器锁（避免与容器 Tick/
+// 关闭路径互等）。container 非空表示容器窗口（箱子/漏斗/熔炉/酿造台/商人）。
+func (s *Server) resyncWindowContents(player *session, windowID int32, backing slotBacking, container *containerState) {
+	if container != nil {
+		s.sendContainerContent(player, container)
+		return
+	}
+	switch b := backing.(type) {
+	case craftSlotBacking:
+		if b.windowZero {
+			player.tryWrite(player.inventoryContentPacket())
+			return
+		}
+		s.sendCraftContent(player, b)
+	case enderSlotBacking:
+		s.sendWindowSlots(player, windowID, b)
+	case stonecutterSlotBacking:
+		s.sendStonecutterContent(player)
+	case smithingSlotBacking:
+		s.sendSmithingContent(player)
+	case anvilSlotBacking:
+		s.sendAnvilContent(player)
+	case grindstoneSlotBacking:
+		s.sendGrindstoneContent(player)
+	case enchantingSlotBacking:
+		s.sendEnchantingContent(player)
+	case loomSlotBacking:
+		s.sendLoomContent(player)
+	case cartographySlotBacking:
+		s.sendCartographyContent(player)
+	case lecternSlotBacking:
+		s.sendLecternContent(player)
+	default:
+		s.sendWindowSlots(player, windowID, backing)
+	}
+}
+
+// sendWindowSlots 按当前槽位快照发送整个窗口内容（末影箱等没有专用发送函数
+// 的窗口）。槽位与光标均由会话串行访问，调用点不持容器锁。
+func (s *Server) sendWindowSlots(player *session, windowID int32, backing slotBacking) {
+	slots := make([][]byte, 0, backing.SlotCount())
+	for i := 0; i < backing.SlotCount(); i++ {
+		slots = append(slots, backing.Get(i).AppendSlot(nil))
+	}
+	player.tryWrite(protocol.EncodeContainerSetContent(
+		windowID, player.windowState, slots, player.getCursor().AppendSlot(nil)))
 }
 
 // slotPlacer 是可选接口：窗口 backing 可限制可放入槽位的物品
@@ -1170,13 +1441,13 @@ type slotLimiter interface {
 // 雕纹书架（minecraft:chiseled_bookshelf）没有窗口：右键直接放入/取出书。
 // 内容保存在方块实体的 6 个槽位里（随区块持久化），最后交互的槽位决定比较器
 // 输出（槽位 0–5 → 1–6）。权威状态是方块实体本身，服务器不保留运行时副本；
-// 读改写事务用 containerTransferMu 与“打开窗口/漏斗搬运”串行化。
+// 读改写事务用 containerTransferMu 与“打开窗口/漏斗搬运”串行化。方块状态的
+// facing 与 slot_0_occupied…slot_5_occupied 是方块实体的可视投影：每次写回
+// 方块实体后由 saveChiseledBookshelf 同步并广播，客户端据此显示书。
 //
-// 已知限制（见 docs/TODO.md）：
-//   - registry.BlockPropertyStates 没有 chiseled_bookshelf 的属性状态表，因此
-//     无法写入 slot_occupied_0..5、也无法从方块状态读 facing：客户端不会显示
-//     书，命中槽位的横向映射改用“被点击的水平面 = 正面”近似，点击上/下面时
-//     退回默认放置朝向 north；
+// 已知限制：
+//   - 命中槽位的横向映射在点击面与 facing 不同时仍使用“被点击的水平面即
+//     正面”的近似（原版 getHitSlot 对非正面点击返回空）；
 //   - /fill 等命令路径不清理方块实体（与箱子类容器一致，由容器路径负责）。
 
 const (
@@ -1191,6 +1462,17 @@ const (
 	// 书/成书/书与笔/附魔书/知识之书）。
 	bookshelfBooksTag = "minecraft:bookshelf_books"
 )
+
+// chiseledBookshelfSlotProps 是方块状态中的 6 个槽位占用属性名
+// （1.21.11 reports/blocks.json：slot_0_occupied … slot_5_occupied）。
+var chiseledBookshelfSlotProps = [chiseledBookshelfSlots]string{
+	"slot_0_occupied",
+	"slot_1_occupied",
+	"slot_2_occupied",
+	"slot_3_occupied",
+	"slot_4_occupied",
+	"slot_5_occupied",
+}
 
 // chiseledBookshelfBlockEntity 返回雕纹书架的方块实体类型 ID。注册表是全局静态
 // 数据，因此包级缓存一次；缺失时返回 false，雕纹书架交互整体禁用
@@ -1228,7 +1510,8 @@ func (s *Server) bookshelfContents(w *world.World, pos [3]int) ([chiseledBookshe
 	return slots, entity.ChiseledBookshelfLastSlot, true
 }
 
-// saveChiseledBookshelf 把 6 个槽位与最后交互槽位写回方块实体。
+// saveChiseledBookshelf 把 6 个槽位与最后交互槽位写回方块实体，并把方块状态
+// 的占用位同步为实体内容（facing 保持不变）。
 // 调用方必须持有 containerTransferMu（或独自拥有该方块实体）。
 func (s *Server) saveChiseledBookshelf(dim world.Dimension, pos [3]int, slots *[chiseledBookshelfSlots]item.Stack, lastSlot int32) bool {
 	blockEntity := chiseledBookshelfBlockEntity()
@@ -1252,6 +1535,48 @@ func (s *Server) saveChiseledBookshelf(dim world.Dimension, pos [3]int, slots *[
 		slog.Error("保存雕纹书架内容失败", "dimension", dim, "x", pos[0], "y", pos[1], "z", pos[2], "error", err)
 		return false
 	}
+	s.syncChiseledBookshelfState(dim, w, pos, slots)
+	return true
+}
+
+// chiseledBookshelfState 返回保留 current 的 facing、按 slots 占用情况设置
+// slot_0_occupied…slot_5_occupied 的状态 ID。current 必须是雕纹书架的属性
+// 状态；返回值 ok=false 表示状态表缺少雕纹书架或 facing 属性。
+func chiseledBookshelfState(current uint16, slots *[chiseledBookshelfSlots]item.Stack) (uint16, bool) {
+	name, props, ok := registry.StateProps(current)
+	if !ok || name != chiseledBookshelfName {
+		return 0, false
+	}
+	facing, ok := props["facing"]
+	if !ok {
+		return 0, false
+	}
+	next := make(map[string]string, chiseledBookshelfSlots+1)
+	next["facing"] = facing
+	for i, slotProp := range chiseledBookshelfSlotProps {
+		next[slotProp] = strconv.FormatBool(!slots[i].IsEmpty())
+	}
+	return registry.BlockStateWithProps(chiseledBookshelfName, next)
+}
+
+// syncChiseledBookshelfState 把方块状态的占用位同步为方块实体内容并广播
+// 方块更新，让客户端显示/隐藏书。方块实体是内容权威来源；状态同步失败只
+// 记录日志，不回滚已经保存的实体内容。
+func (s *Server) syncChiseledBookshelfState(dim world.Dimension, w *world.World, pos [3]int, slots *[chiseledBookshelfSlots]item.Stack) bool {
+	current := w.BlockAt(pos[0], pos[1], pos[2])
+	next, ok := chiseledBookshelfState(current, slots)
+	if !ok {
+		slog.Error("雕纹书架方块状态无法同步", "x", pos[0], "y", pos[1], "z", pos[2], "state", current)
+		return false
+	}
+	if next == current {
+		return true
+	}
+	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
+		slog.Error("保存雕纹书架方块状态失败", "dimension", dim, "x", pos[0], "y", pos[1], "z", pos[2], "state", next)
+		return false
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 	return true
 }
 
@@ -1283,35 +1608,40 @@ func (s *Server) mutateChiseledBookshelf(dim world.Dimension, pos [3]int, mutate
 	return s.saveChiseledBookshelf(dim, pos, &slots, lastSlot)
 }
 
-// bookshelfHitSlot 返回右键命中的槽位（0–5）。
+// bookshelfHitSlotForFacing 返回在正面朝向 front 的雕纹书架上点击某面命中的
+// 槽位（0–5）。
 //
-// 原版 ChiseledBookShelfBlock.getHitSlot 按方块 facing 的局部横轴把正面三等分、
-// 纵向两等分：y < 0.5 为下排（槽位 0–2），y ≥ 0.5 为上排（槽位 3–5），列按
-// “观察者站在正面时的从左到右”编号。gmcs 的注册表没有 chiseled_bookshelf 的
-// 属性状态表（无法读 facing），这里用“被点击的水平面即正面”近似；点击上/下面
-// 时退回默认放置朝向 north。该近似未与原版逐像素比对。
-func bookshelfHitSlot(use protocol.UseItemOn) (int, bool) {
+// 原版 ChiseledBookShelfBlock.getHitSlot 要求点击面等于方块 facing，并按该面的
+// 局部横轴三等分、纵向两等分：y < 0.5 为下排（槽位 0–2），y ≥ 0.5 为上排
+// （槽位 3–5），列按“观察者站在正面时的从左到右”编号。这里在点击水平面与
+// front 一致时使用该映射；不一致时保留原有“被点击水平面即正面”的近似，
+// 避免改变现有交互。front 为空或非水平时退回 north。
+func bookshelfHitSlotForFacing(front string, use protocol.UseItemOn) (int, bool) {
 	if use.CursorY < 0 || use.CursorY >= 1 {
 		return 0, false
 	}
 	// blockFaceOffsets 的顺序：0 down、1 up、2 north、3 south、4 west、5 east。
-	var (
-		columnPos float64
-		valid     bool
-	)
-	switch use.Direction {
-	case 2: // 点击北面：正面朝北，观察者看向 +Z，右手边为 -X。
-		columnPos, valid = 1-float64(use.CursorX), true
-	case 3: // 点击南面：观察者看向 -Z，右手边为 +X。
-		columnPos, valid = float64(use.CursorX), true
-	case 4: // 点击西面：观察者看向 +X，右手边为 +Z。
-		columnPos, valid = float64(use.CursorZ), true
-	case 5: // 点击东面：观察者看向 -X，右手边为 -Z。
-		columnPos, valid = 1-float64(use.CursorZ), true
-	default: // 上/下面：无法从状态读取 facing，按默认放置朝向 north。
-		columnPos, valid = 1-float64(use.CursorX), use.CursorX >= 0 && use.CursorX < 1
+	if use.Direction >= 2 && use.Direction <= 5 {
+		face := faceNames[use.Direction]
+		if front == "" || face != front {
+			front = face
+		}
 	}
-	if !valid || columnPos < 0 || columnPos >= 1 {
+	if front != "north" && front != "south" && front != "west" && front != "east" {
+		front = "north"
+	}
+	var columnPos float64
+	switch front {
+	case "north": // 正面朝北，观察者看向 +Z，右手边为 -X。
+		columnPos = 1 - float64(use.CursorX)
+	case "south": // 观察者看向 -Z，右手边为 +X。
+		columnPos = float64(use.CursorX)
+	case "west": // 观察者看向 +X，右手边为 +Z。
+		columnPos = float64(use.CursorZ)
+	case "east": // 观察者看向 -X，右手边为 -Z。
+		columnPos = 1 - float64(use.CursorZ)
+	}
+	if columnPos < 0 || columnPos >= 1 {
 		return 0, false
 	}
 	column := int(columnPos * chiseledBookshelfColumns)
@@ -1322,6 +1652,16 @@ func bookshelfHitSlot(use protocol.UseItemOn) (int, bool) {
 	return row*chiseledBookshelfColumns + column, true
 }
 
+// bookshelfHitSlot 是 bookshelfHitSlotForFacing 的点击面近似版本：把被点击的
+// 水平面当作正面；点击上/下面时退回 north。
+func bookshelfHitSlot(use protocol.UseItemOn) (int, bool) {
+	front := ""
+	if use.Direction >= 2 && use.Direction <= 5 {
+		front = faceNames[use.Direction]
+	}
+	return bookshelfHitSlotForFacing(front, use)
+}
+
 // tryUseChiseledBookshelf 实现雕纹书架的右键放入/取出（原版
 // ChiseledBookShelfBlock 的 useItemOn/useWithoutItem）：命中槽位有书则取出，
 // 空槽且手持书架书则放入 1 本；空槽 + 非书不改变内容但仍视为已处理
@@ -1330,7 +1670,12 @@ func (s *Server) tryUseChiseledBookshelf(player *session, w *world.World, use pr
 	if name, ok := s.blockNameOf(current); !ok || name != chiseledBookshelfName {
 		return false
 	}
-	slot, ok := bookshelfHitSlot(use)
+	// 从方块状态读取 facing；状态表缺失时退回点击面近似（bookshelfHitSlot）。
+	front := ""
+	if stateName, props, ok := registry.StateProps(current); ok && stateName == chiseledBookshelfName {
+		front = props["facing"]
+	}
+	slot, ok := bookshelfHitSlotForFacing(front, use)
 	if !ok {
 		return false // 未命中槽位：交给后续方块放置流程（原版 getHitSlot 为空）
 	}

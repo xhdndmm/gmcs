@@ -5,6 +5,7 @@
 package server
 
 import (
+	"fmt"
 	"math"
 	"strings"
 
@@ -59,12 +60,15 @@ type vehicle struct {
 	PaddleRight bool
 	// Storage 是箱子船/箱子矿车的 27 格库存（其他载具为 nil）。
 	Storage []item.Stack
+	// TransferCooldown 是漏斗矿车的剩余传送冷却（原版 MOVE_ITEM_SPEED = 8 tick）。
+	TransferCooldown int
 }
 
 // vehicleHasStorage 判断载具是否带 27 格容器。
 func vehicleHasStorage(itemName string) bool {
 	name := strings.TrimPrefix(itemName, "minecraft:")
-	return name == "chest_minecart" || strings.HasSuffix(name, "_chest_boat")
+	return name == "chest_minecart" || strings.HasSuffix(name, "_chest_boat") ||
+		strings.HasSuffix(name, "_chest_raft")
 }
 
 // vehicleTransferSlots 返回漏斗可搬运的载具槽位数；普通船/矿车返回 0。
@@ -83,7 +87,8 @@ func vehicleTransferSlots(itemName string) int {
 func vehicleSpec(itemName string) (vehicleKind, bool) {
 	name := strings.TrimPrefix(itemName, "minecraft:")
 	switch {
-	case strings.HasSuffix(name, "_boat"), strings.HasSuffix(name, "_chest_boat"):
+	case strings.HasSuffix(name, "_boat"), strings.HasSuffix(name, "_chest_boat"),
+		strings.HasSuffix(name, "_raft"), strings.HasSuffix(name, "_chest_raft"):
 		return vehicleBoat, true
 	case name == "minecart" || strings.HasSuffix(name, "_minecart"):
 		return vehicleMinecart, true
@@ -129,6 +134,23 @@ func vehicleBox(v *vehicle) world.Box {
 	return world.Box{MinX: v.X - half, MinY: v.Y, MinZ: v.Z - half, MaxX: v.X + half, MaxY: v.Y + height, MaxZ: v.Z + half}
 }
 
+// boatForwardInput 返回乘客划桨输入的前进分量：bit0 前进、bit1 后退；
+// 没有乘客或未按键时为 0。
+func boatForwardInput(v *vehicle) float64 {
+	if v.Passenger == nil {
+		return 0
+	}
+	input := v.Passenger.vehicleInput.Load()
+	forward := float64(0)
+	if input&1 != 0 {
+		forward++
+	}
+	if input&2 != 0 {
+		forward--
+	}
+	return forward
+}
+
 func (s *Server) vehicleAddPacket(v *vehicle) []byte {
 	return protocol.EncodeAddEntity(v.ID, v.UUID, v.TypeID, v.X, v.Y, v.Z, v.VelX, v.VelY, v.VelZ, v.Yaw, v.Pitch)
 }
@@ -158,14 +180,49 @@ func (s *Server) broadcastPaddles(dim world.Dimension, id int32, x, z float64, l
 	}
 }
 
+// spawnVehicleEntity 创建载具实体并广播 Add Entity；同一位置已有载具或
+// 注册表缺少实体类型时返回 nil。owner 非 nil 时也会直接收到生成包
+// （玩家自身不在附近跟踪结果里）。玩家放置与发射器共用该路径。
+func (s *Server) spawnVehicleEntity(dim world.Dimension, name string, kind vehicleKind, x, y, z float64, yaw float32, owner *session) *vehicle {
+	typeID, ok := s.vehicleTypeID(vehicleEntityName(name))
+	if !ok {
+		return nil
+	}
+	v := &vehicle{
+		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), TypeID: typeID,
+		Kind: kind, ItemName: name, Dim: dim, X: x, Y: y, Z: z, Yaw: yaw,
+	}
+	if slots := vehicleTransferSlots(name); slots > 0 {
+		v.Storage = make([]item.Stack, slots)
+	}
+	// 入表前构造生成包；入表后载具物理可能并发修改坐标。
+	add := s.vehicleAddPacket(v)
+	s.entityMu.Lock()
+	// 同一位置已有载具时不再叠加（原版实体放置会先检查碰撞体积）。
+	for _, other := range s.vehicles {
+		if other.Dim == dim && math.Hypot(other.X-x, other.Z-z) < 0.75 && math.Abs(other.Y-y) < 0.75 {
+			s.entityMu.Unlock()
+			return nil
+		}
+	}
+	if s.vehicles == nil {
+		s.vehicles = make(map[int32]*vehicle)
+	}
+	s.vehicles[v.ID] = v
+	targets := s.markTrackedNearbyLocked(dim, x, z, owner, v.ID)
+	s.entityMu.Unlock()
+	for _, target := range targets {
+		target.tryWrite(add)
+	}
+	if owner != nil {
+		owner.tryWrite(add)
+	}
+	return v
+}
+
 // tryPlaceVehicleItem 处理船/矿车物品右键。成功时消耗物品并返回 true。
 func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.Dimension, name string, use protocol.UseItemOn) bool {
 	kind, ok := vehicleSpec(name)
-	if !ok {
-		return false
-	}
-	entityName := vehicleEntityName(name)
-	typeID, ok := s.vehicleTypeID(entityName)
 	if !ok {
 		return false
 	}
@@ -188,33 +245,9 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 		}
 		y = float64(use.Y) + 0.0625
 	}
-	v := &vehicle{
-		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), TypeID: typeID,
-		Kind: kind, ItemName: name, Dim: dim, X: x, Y: y, Z: z,
+	if s.spawnVehicleEntity(dim, name, kind, x, y, z, 0, player) == nil {
+		return false
 	}
-	if slots := vehicleTransferSlots(name); slots > 0 {
-		v.Storage = make([]item.Stack, slots)
-	}
-	// 入表前构造生成包；入表后载具物理可能并发修改坐标。
-	add := s.vehicleAddPacket(v)
-	s.entityMu.Lock()
-	// 同一位置已有载具时不再叠加（原版实体放置会先检查碰撞体积）。
-	for _, other := range s.vehicles {
-		if other.Dim == dim && math.Hypot(other.X-x, other.Z-z) < 0.75 && math.Abs(other.Y-y) < 0.75 {
-			s.entityMu.Unlock()
-			return false
-		}
-	}
-	if s.vehicles == nil {
-		s.vehicles = make(map[int32]*vehicle)
-	}
-	s.vehicles[v.ID] = v
-	targets := s.markTrackedNearbyLocked(dim, x, z, player, v.ID)
-	s.entityMu.Unlock()
-	for _, target := range targets {
-		target.tryWrite(add)
-	}
-	player.tryWrite(add)
 	// 生存模式消耗一个物品。
 	if player.gameModeID() != uint8(config.GameModeCreative) {
 		slot := player.selectedHotbarSlot()
@@ -245,27 +278,131 @@ func (s *Server) tryOpenVehicleContainer(player *session, vehicleID int32) bool 
 		s.entityMu.Unlock()
 		return false
 	}
-	container := &containerState{
-		dim: v.Dim, pos: [3]int{int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z))},
-		slots: append([]item.Stack(nil), v.Storage...), viewers: make(map[*session]struct{}), vehicle: v,
-	}
 	title := "Chest Boat"
 	if strings.Contains(v.ItemName, "chest_minecart") {
 		title = "Chest Minecart"
 	}
+	dim := v.Dim
+	storage := append([]item.Stack(nil), v.Storage...)
+	s.entityMu.Unlock()
+
+	def := &containerDef{Slots: len(storage), Title: title}
 	if menu, ok := registry.StaticEntryID("minecraft:menu", "minecraft:generic_9x3"); ok {
-		container.def = &containerDef{MenuType: menu, Slots: len(container.slots), Title: title}
+		def.MenuType = menu
 	}
-	container.viewers[player] = struct{}{}
+	container := s.registerEntityViewer(dim, vehicleID, def, storage, nil, v, player)
+	if container.def == nil || container.def.MenuType == 0 {
+		container.mu.Lock()
+		delete(container.viewers, player)
+		container.mu.Unlock()
+		return false
+	}
 	player.setConnContainer(container)
 	player.windowID = player.nextWindowID()
 	player.windowState = 0
-	s.entityMu.Unlock()
-	if container.def == nil {
-		player.setConnContainer(nil)
+	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, container.def.MenuType, container.def.Title)); err != nil {
+		return true
+	}
+	s.sendContainerContent(player, container)
+	return true
+}
+
+// tryChestedMobInteraction 处理箱子驴/骡/羊驼的箱子交互：潜行右键已装备
+// 箱子时打开骑乘容器窗口；未潜行时手持箱子可装备箱子。非潜行右键由
+// tryPigInteraction 走骑乘路径。
+// 对照 1.21.11 AbstractChestedHorse.mobInteract / AbstractHorse.mobInteract：
+// 潜行(tamed + isSecondaryUseActive)时 openCustomInventoryScreen；否则食物
+// 优先，再处理箱子物品并最终 doPlayerRide。此处按需求只对已装备箱子的
+// 驴/骡/羊驼打开窗口。
+func (s *Server) tryChestedMobInteraction(player *session, targetID int32, hand int32) bool {
+	if player == nil || player.isDead() {
 		return false
 	}
-	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, container.def.MenuType, container.def.Title)); err != nil {
+	handSlot := player.selectedHotbarSlot()
+	if hand == 1 {
+		handSlot = item.SlotOffhand
+	}
+	held := player.inventory.Get(handSlot)
+	px, py, pz, _, _ := player.playerPosition()
+
+	s.entityMu.Lock()
+	m := s.mobs[targetID]
+	if m == nil || m.Dead || !mobHasChestKind(m.Kind) || m.Baby || !m.Tamed ||
+		m.Dim != player.dimensionID() ||
+		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 3 {
+		s.entityMu.Unlock()
+		return false
+	}
+	if player.sneaking {
+		if !m.Chest {
+			s.entityMu.Unlock()
+			return false
+		}
+		id := m.ID
+		s.entityMu.Unlock()
+		return s.openChestedMobContainer(player, id)
+	}
+	if m.Chest || !isItem(held, "minecraft:chest") {
+		s.entityMu.Unlock()
+		return false
+	}
+	m.Chest = true
+	m.Storage = make([]item.Stack, mobChestStorageSlots(m))
+	id, dim, x, z := m.ID, m.Dim, m.X, m.Z
+	s.entityMu.Unlock()
+
+	// 原版 ItemStack.consume：生存模式消耗一个箱子，创造模式不消耗。
+	s.consumeItemAt(player, handSlot)
+	s.broadcastToNearby(dim, protocol.EncodeEntityMetadataBool(
+		id, protocol.EntityMetadataChestedHorseChestIndex, true), x, z, s.playerSnapshot())
+	return true
+}
+
+// openChestedMobContainer 打开箱子驴/骡/羊驼的 HorseInventoryMenu。
+// 菜单槽位为 [鞍, body 装备, 3 × columns 库存, 36 玩家物品栏]；
+// 1.21.11 使用 Mount Screen Open（0x28）而不是通用 Open Screen。
+func (s *Server) openChestedMobContainer(player *session, mobID int32) bool {
+	if player == nil || player.connContainer() != nil || player.getOpenCraft() != nil {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	s.entityMu.Lock()
+	m := s.mobs[mobID]
+	if m == nil || m.Dead || !mobHasChestKind(m.Kind) || !m.Tamed || m.Baby || !m.Chest ||
+		m.Dim != player.dimensionID() ||
+		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 3 {
+		s.entityMu.Unlock()
+		return false
+	}
+	columns := mobChestColumns(m)
+	if columns <= 0 {
+		s.entityMu.Unlock()
+		return false
+	}
+	storageSlots := columns * 3
+	storage := make([]item.Stack, storageSlots)
+	copy(storage, m.Storage)
+	body := m.Equipment[protocol.EquipmentBody]
+	saddle := item.Empty()
+	if m.Saddle {
+		if stack, err := item.FromName("minecraft:saddle", 1); err == nil {
+			saddle = stack
+		}
+	}
+	dim := m.Dim
+	s.entityMu.Unlock()
+
+	// HorseInventoryMenu：2 个装备槽 + 库存 + 玩家物品栏。
+	slots := make([]item.Stack, 0, 2+storageSlots)
+	slots = append(slots, saddle, body)
+	slots = append(slots, storage...)
+	def := &containerDef{Slots: storageSlots}
+	container := s.registerEntityViewer(dim, mobID, def, slots, m, nil, player)
+	player.setConnContainer(container)
+	player.windowID = player.nextWindowID()
+	player.windowState = 0
+	if err := player.writePacket(protocol.EncodeMountScreenOpen(
+		player.windowID, int32(columns), mobID)); err != nil {
 		return true
 	}
 	s.sendContainerContent(player, container)
@@ -343,46 +480,68 @@ func (s *session) pitchOrZero() float32 {
 	return pitch
 }
 
-// dismountMob 让玩家离开可骑乘生物（当前为猪）；不是该生物的乘客时返回 false。
+// dismountMob 让玩家离开可骑乘生物；不是该生物的乘客时返回 false。
+// 主骑手下马时若后座还有乘客，则把后座提升为主骑手并广播新的
+// Set Passengers 顺序（原版乘客列表前移）。
 func (s *Server) dismountMob(player *session, id int32) bool {
 	s.entityMu.Lock()
 	m := s.mobs[id]
-	var dim world.Dimension
-	var x, y, z float64
-	var yaw float32
-	if m == nil || m.Passenger != player {
+	if m == nil || !m.removePassenger(player) {
 		s.entityMu.Unlock()
 		return false
 	}
-	m.Passenger = nil
-	dim, x, y, z, yaw = m.Dim, m.X, m.Y, m.Z, m.Yaw
+	dim, x, y, z, yaw := m.Dim, m.X, m.Y, m.Z, m.Yaw
+	var promoted *session
+	var promotedX, promotedY, promotedZ float64
+	if m.Passenger != nil && m.Passenger != player {
+		promoted = m.Passenger
+		promotedX, promotedY, promotedZ = mobSeatPosition(m, 0)
+	}
+	ids := mobPassengerIDs(m)
 	s.entityMu.Unlock()
+
 	player.setPlayerPosition(x, y+0.7, z, yaw, 0)
 	player.resyncPosition()
-	packet := protocol.EncodeSetPassengers(id, nil)
+	if promoted != nil {
+		promoted.setPlayerPosition(promotedX, promotedY, promotedZ, yaw, 0)
+	}
+	packet := protocol.EncodeSetPassengers(id, ids)
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	return true
 }
 
-// clearMobPassenger 在玩家死亡/断线时清理猪的座位。
+// clearMobPassenger 在玩家死亡/断线时清理可骑乘生物的座位；主骑手离开时
+// 同样把后座提升为主骑手。
 func (s *Server) clearMobPassenger(player *session, id int32) bool {
 	s.entityMu.Lock()
 	m := s.mobs[id]
-	if m == nil || m.Passenger != player {
+	if m == nil || !m.removePassenger(player) {
 		s.entityMu.Unlock()
 		return false
 	}
-	m.Passenger = nil
-	dim, x, z := m.Dim, m.X, m.Z
+	dim, x, z, yaw := m.Dim, m.X, m.Z, m.Yaw
+	var promoted *session
+	var promotedX, promotedY, promotedZ float64
+	if m.Passenger != nil && m.Passenger != player {
+		promoted = m.Passenger
+		promotedX, promotedY, promotedZ = mobSeatPosition(m, 0)
+	}
+	ids := mobPassengerIDs(m)
 	s.entityMu.Unlock()
-	packet := protocol.EncodeSetPassengers(id, nil)
+	if promoted != nil {
+		promoted.setPlayerPosition(promotedX, promotedY, promotedZ, yaw, 0)
+	}
+	packet := protocol.EncodeSetPassengers(id, ids)
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	return true
 }
 
 // clearVehiclePassenger 在玩家死亡/断开时清理座位，但不向已断开的客户端
 // 发送回拉包；载具本身保留，其他玩家会收到空的 Set Passengers。
+// 肩乘鹦鹉同样在死亡/断线时放回世界（原版 ServerPlayer.die 与退出存档
+// 都会处理肩部实体），因此这里一并清理。
 func (s *Server) clearVehiclePassenger(player *session) {
+	s.dismountShoulderParrots(player)
 	id := player.mountedVehicle.Swap(0)
 	if id == 0 {
 		return
@@ -459,6 +618,7 @@ func (s *Server) tryAttackVehicle(player *session, targetID int32) bool {
 	passenger := v.Passenger
 	if passenger != nil {
 		passenger.mountedVehicle.Store(0)
+		passenger.vehicleInput.Store(0)
 		v.Passenger = nil
 	}
 	dim, x, y, z := v.Dim, v.X, v.Y, v.Z
@@ -467,9 +627,14 @@ func (s *Server) tryAttackVehicle(player *session, targetID int32) bool {
 	delete(s.vehicles, targetID)
 	s.entityMu.Unlock()
 
+	// 载具被移除后必须先解除乘客关系，再广播 Remove Entities；否则客户端
+	// 会继续把玩家渲染在已删除的载具上。
+	s.closeEntityContainer(dim, targetID)
 	if passenger != nil {
 		passenger.setPlayerPosition(x, y+0.7, z, passenger.pitchOrZero(), 0)
+		passenger.resetMovementState()
 		passenger.resyncPosition()
+		s.broadcastToNearby(dim, protocol.EncodeSetPassengers(targetID, nil), x, z, s.playerSnapshot())
 	}
 	remove := protocol.EncodeRemoveEntities([]int32{targetID})
 	s.broadcastToNearby(dim, remove, x, z, s.playerSnapshot())
@@ -498,10 +663,10 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 	s.entityMu.Lock()
 	v := s.vehicles[id]
 	if v == nil {
-		// 猪等可骑乘生物：客户端同样用 Move Vehicle 包控制。
+		// 猪/马/骆驼等可骑乘生物：客户端同样用 Move Vehicle 包控制。
 		m := s.mobs[id]
-		if m == nil || m.Passenger != player || !isRideableMob(m.Kind) || !m.Saddle ||
-			m.Dim != player.dimensionID() {
+		if m == nil || m.Passenger != player || !isRideableMob(m.Kind) ||
+			(mobRequiresSaddle(m.Kind) && !m.Saddle) || m.Dim != player.dimensionID() {
 			s.entityMu.Unlock()
 			return
 		}
@@ -512,8 +677,18 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 		}
 		m.X, m.Y, m.Z, m.Yaw, m.Pitch = move.X, move.Y, move.Z, move.Yaw, move.Pitch
 		dim, x, z := m.Dim, m.X, m.Z
+		seatX, seatY, seatZ := mobSeatPosition(m, 0)
+		var second *session
+		var secondX, secondY, secondZ float64
+		if m.Passenger2 != nil {
+			second = m.Passenger2
+			secondX, secondY, secondZ = mobSeatPosition(m, 1)
+		}
 		s.entityMu.Unlock()
-		player.setPlayerPosition(move.X, move.Y+mountedMobSeatHeightFor(m.Kind), move.Z, move.Yaw, move.Pitch)
+		player.setPlayerPosition(seatX, seatY, seatZ, move.Yaw, move.Pitch)
+		if second != nil {
+			second.setPlayerPosition(secondX, secondY, secondZ, move.Yaw, move.Pitch)
+		}
 		s.broadcastToNearby(dim, protocol.EncodeMoveVehicle(move.X, move.Y, move.Z, move.Yaw, move.Pitch, move.OnGround), x, z, s.playerSnapshot())
 		return
 	}
@@ -603,8 +778,23 @@ const (
 	mountedMobSeatHeight     = 0.6
 )
 
+// 船在不同支撑面上的水平摩擦与速度上限。水沿用既有的 0.9/0.4；
+// 陆地按原版默认方块摩擦 0.6；冰面按原版方块 slipperiness
+// （冰/浮冰 0.98、蓝冰 0.989），冰面上的划桨速度上限也更高。
+const (
+	boatPaddleAcceleration = 0.04
+	boatWaterFriction      = 0.9
+	boatLandFriction       = 0.6
+	boatIceFriction        = 0.98
+	boatBlueIceFriction    = 0.989
+	maxBoatIceSpeed        = 0.6
+	maxBoatBlueIceSpeed    = 0.8
+)
+
 // mountedMobSeatHeightFor 返回不同可骑乘生物的乘客座位高度；快乐恶魂的
 // 挽具座位明显高于猪/马。
+// 注意：骆驼/羊驼的返回值是历史近似值（既有测试依赖）；新的乘客座位
+// 定位使用 mobSeatPosition 中的 1.21.11 附着点常量。
 func mountedMobSeatHeightFor(kind mobKind) float64 {
 	switch kind {
 	case mobHappyGhast:
@@ -620,6 +810,550 @@ func mountedMobSeatHeightFor(kind mobKind) float64 {
 	default:
 		return mountedMobSeatHeight
 	}
+}
+
+// 1.21.11 骆驼/羊驼乘客座位（反编译 cty.java / cus.java、cgu.java 校验）：
+//   - Camel.getAgeScale() 幼年比例为 0.45；EntityType 尺寸 1.7 × 2.375。
+//   - Camel.getPassengerAttachmentPoint：Y = height - 0.375 × scale
+//     （成年 2.0），第一乘客 Z = 0.5 × scale，第二乘客 Z = -0.7 × scale
+//     （玩家不是 Animal，不加 +0.2）。
+//   - Llama.getPassengerAttachmentPoint 使用 EntityType 的默认附着点
+//     (0, 1.37, -0.3) 并按年龄缩放；羊驼只有 1 个乘客位（CanAddPassenger
+//     继承 Entity 的“无乘客”限制）。
+const (
+	camelBabyScale       = 0.45
+	camelSeatHeight      = 2.0
+	camelFirstSeatZ      = 0.5
+	camelSecondSeatZ     = -0.7
+	llamaPassengerHeight = 1.37
+	llamaPassengerZ      = -0.3
+)
+
+// mobSeatScale 返回座位随年龄缩放的系数（反编译 LivingEntity.
+// getPassengerRidingPosition 传入 getScale × getAgeScale；gmcs 只实现年龄缩放）。
+// 默认幼年比例为 0.5；Camel 覆盖 getAgeScale 为 0.45。
+func mobSeatScale(m *mob) float64 {
+	if m != nil && m.Baby {
+		if m.Kind == mobCamel {
+			return camelBabyScale
+		}
+		return 0.5
+	}
+	return 1
+}
+
+// mobSeatOffset 返回第 index 个乘客相对于生物脚底中心的本地座位偏移
+// （未按朝向旋转）。
+func mobSeatOffset(m *mob, index int) (dy, dz float64) {
+	if m == nil {
+		return 0, 0
+	}
+	scale := mobSeatScale(m)
+	switch m.Kind {
+	case mobCamel:
+		if index == 0 {
+			return camelSeatHeight * scale, camelFirstSeatZ * scale
+		}
+		return camelSeatHeight * scale, camelSecondSeatZ * scale
+	case mobLlama, mobTraderLlama:
+		return llamaPassengerHeight * scale, llamaPassengerZ * scale
+	default:
+		return mountedMobSeatHeightFor(m.Kind) * scale, 0
+	}
+}
+
+// mobSeatPosition 返回第 index 个乘客的世界坐标。原版 Vec3.yRot(-yaw)
+// 把本地 +Z 旋转到 (-sin(yaw), cos(yaw))。
+func mobSeatPosition(m *mob, index int) (x, y, z float64) {
+	if m == nil {
+		return 0, 0, 0
+	}
+	dy, dz := mobSeatOffset(m, index)
+	angle := float64(m.Yaw) * math.Pi / 180
+	return m.X - math.Sin(angle)*dz, m.Y + dy, m.Z + math.Cos(angle)*dz
+}
+
+// mobMaxPassengers 返回原版可容纳的乘客数量：Camel 为 2（mobInteract 的
+// passengers.size() < 2 限制），其余可骑乘生物单乘客。
+func mobMaxPassengers(kind mobKind) int {
+	if kind == mobCamel {
+		return 2
+	}
+	return 1
+}
+
+// mobRequiresSaddle 报告控制该生物是否要求鞍。羊驼/商队羊驼没有鞍槽，
+// 驯服后可直接骑乘（反编译 Llama 继承 AbstractHorse 的骑乘路径）。
+func mobRequiresSaddle(kind mobKind) bool {
+	return kind != mobLlama && kind != mobTraderLlama
+}
+
+// passengerCount 返回主/后座乘客总数；调用方必须持有 entityMu。
+func (m *mob) passengerCount() int {
+	count := 0
+	if m.Passenger != nil {
+		count++
+	}
+	if m.Passenger2 != nil {
+		count++
+	}
+	return count
+}
+
+// addPassenger 把玩家放入第一个空座；满座或已在本生物上时返回 false。
+// 调用方必须持有 entityMu。
+func (m *mob) addPassenger(player *session) bool {
+	if player == nil || m.Passenger == player || m.Passenger2 == player {
+		return false
+	}
+	if m.Passenger == nil {
+		m.Passenger = player
+		return true
+	}
+	if m.Passenger2 == nil && mobMaxPassengers(m.Kind) >= 2 {
+		m.Passenger2 = player
+		return true
+	}
+	return false
+}
+
+// removePassenger 移除玩家；若移除的是主骑手且后座有人，则把后座提升为
+// 主骑手（原版乘客列表顺序随之前移）。调用方必须持有 entityMu。
+func (m *mob) removePassenger(player *session) bool {
+	switch {
+	case m.Passenger == player:
+		m.Passenger = m.Passenger2
+		m.Passenger2 = nil
+		return true
+	case m.Passenger2 == player:
+		m.Passenger2 = nil
+		return true
+	default:
+		return false
+	}
+}
+
+// mobPassengerIDs 返回 Set Passengers 的乘客顺序；调用方必须持有 entityMu
+// 或独占访问 mob。
+func mobPassengerIDs(m *mob) []int32 {
+	if m == nil {
+		return nil
+	}
+	ids := make([]int32, 0, 2)
+	if m.Passenger != nil {
+		ids = append(ids, m.Passenger.entityID)
+	}
+	if m.Passenger2 != nil {
+		ids = append(ids, m.Passenger2.entityID)
+	}
+	return ids
+}
+
+// mobHasChestKind 报告该生物是否能装备箱子（1.21.11 ChestedHorse 家族：
+// 驴/骡/羊驼/商队羊驼）。马、骆驼等没有箱子库存。
+func mobHasChestKind(kind mobKind) bool {
+	switch kind {
+	case mobDonkey, mobMule, mobLlama, mobTraderLlama:
+		return true
+	default:
+		return false
+	}
+}
+
+// mobChestColumns 返回骑乘容器的库存列数：驴/骡 5 列；羊驼 3 × strength
+// 格即 strength 列（AbstractChestedHorse.getInventoryColumns，Llama 覆盖
+// 为 strength）。没有箱子返回 0。
+func mobChestColumns(m *mob) int {
+	if m == nil || !m.Chest || !mobHasChestKind(m.Kind) {
+		return 0
+	}
+	switch m.Kind {
+	case mobDonkey, mobMule:
+		return 5
+	case mobLlama, mobTraderLlama:
+		strength := m.LlamaStrength
+		if strength < 1 || strength > 5 {
+			strength = 1
+		}
+		return strength
+	default:
+		return 0
+	}
+}
+
+// mobChestStorageSlots 返回箱子库存格数（列数 × 3）。
+func mobChestStorageSlots(m *mob) int {
+	return mobChestColumns(m) * 3
+}
+
+// mobChestSaddleAllowed 报告骑乘容器 UI 是否允许把鞍放入鞍槽；羊驼没有
+// 鞍槽（容器里第一格仍存在但不可装备鞍）。
+func mobChestSaddleAllowed(kind mobKind) bool {
+	return kind == mobDonkey || kind == mobMule
+}
+
+// mobChestBodyAllowed 报告骑乘容器 body 槽可放入的物品。驴/骡不能穿马铠，
+// 只有羊驼/商队羊驼能放入地毯（1.21.11 HorseInventoryMenu 的 body 槽
+// mayPlace 使用马的 isEquippable(BODY)）。
+func mobChestBodyAllowed(kind mobKind, stack item.Stack) bool {
+	switch kind {
+	case mobLlama, mobTraderLlama:
+		return stack.IsEmpty() || mobBodyEquipmentAllowed(kind, stack)
+	default:
+		return stack.IsEmpty()
+	}
+}
+
+// 1.21.11 Camel 冲刺常量（反编译 Camel.java 核对）：
+// DASH_COOLDOWN_TICKS=55、DASH_MINIMUM_DURATION_TICKS=5、
+// DASH_HORIZONTAL_MOMENTUM=22.2222、DASH_VERTICAL_MOMENTUM=1.4285，
+// movement_speed 属性为 0.09、jump_strength 属性为 0.42。
+const (
+	camelDashCooldownTicks        = 55
+	camelDashMinimumDurationTicks = 5
+	camelDashHorizontalMomentum   = 22.2222
+	camelDashVerticalMomentum     = 1.4285
+	camelBaseMovementSpeed        = 0.09
+	camelBaseJumpStrength         = 0.42
+	camelJumpBoostPerLevel        = 0.1
+)
+
+// 1.21.11 AbstractHorse 跳跃常量（反编译 cup.java / chv.java 核对）：
+// handleStartJump 调用 v(20) 使 DATA_ID_FLAGS bit5 保持 20 tick；
+// 竖直初速度对应 LivingEntity.getJumpPower：jump_strength × scale ×
+// blockJumpFactor + jump_boost（跳跃提升每级 +0.1）。AbstractHorse 未覆盖
+// PlayerRideableJumping.getJumpCooldown（默认 0），所以马没有原版冷却。
+const horseStandingTicks = 20
+
+// Serverbound Player Command（0x29）的 START_RIDING_JUMP 动作。
+// 包体为 VarInt 实体 ID、VarInt 动作序号、VarInt 跳跃力度（0–100）；
+// 动作序号按 1.21.11 Action 枚举顺序：STOP_SLEEPING=0、START_SPRINTING=1、
+// STOP_SPRINTING=2、START_RIDING_JUMP=3。
+const (
+	playServerboundPacketIDPlayerCommand = 0x29
+	playerCommandActionStartRidingJump   = 3
+)
+
+// parseServerboundPlayerCommand 解析 Serverbound Player Command 包。
+func parseServerboundPlayerCommand(packet []byte) (entityID, action, data int32, err error) {
+	packetID, offset, err := protocol.DecodeVarInt(packet)
+	if err != nil || packetID != playServerboundPacketIDPlayerCommand {
+		return 0, 0, 0, fmt.Errorf("invalid player command packet")
+	}
+	if entityID, offset, err = decodePlayerCommandVarInt(packet, offset); err != nil {
+		return 0, 0, 0, err
+	}
+	if action, offset, err = decodePlayerCommandVarInt(packet, offset); err != nil {
+		return 0, 0, 0, err
+	}
+	if data, offset, err = decodePlayerCommandVarInt(packet, offset); err != nil {
+		return 0, 0, 0, err
+	}
+	if offset != len(packet) {
+		return 0, 0, 0, fmt.Errorf("player command packet has %d trailing bytes", len(packet)-offset)
+	}
+	return entityID, action, data, nil
+}
+
+func decodePlayerCommandVarInt(packet []byte, offset int) (int32, int, error) {
+	if offset > len(packet) {
+		return 0, 0, fmt.Errorf("player command packet truncated")
+	}
+	value, used, err := protocol.DecodeVarInt(packet[offset:])
+	if err != nil {
+		return 0, 0, err
+	}
+	return value, offset + used, nil
+}
+
+// handlePlayerCommand 处理 Serverbound Player Command。当前接入骑乘跳跃
+// （骆驼冲刺与 AbstractHorse 跳跃）；其他动作（开始/停止疾跑等）由
+// Player Input 路径处理或保持忽略。
+func (s *Server) handlePlayerCommand(player *session, entityID, action, data int32) {
+	if action != playerCommandActionStartRidingJump {
+		return
+	}
+	s.handleStartRidingJump(player, entityID, data)
+}
+
+// handleStartRidingJump 处理骑乘跳跃释放：原版 ServerGamePacketListenerImpl
+// 对 START_RIDING_JUMP 先校验 PlayerRideableJumping.canJump 与 data > 0，再调用
+// handleStartJump。包内实体 ID 是骑手自身（LocalPlayer.sendRidingJump），
+// 原版服务端改用受控载具，因此这里忽略该字段。
+//
+// 骆驼：客户端在蓄力释放后发送该包，服务端进入冲刺（DASH 元数据 + 冲刺音效），
+// 并保留原有的鞍/冷却/着地校验。
+// 马/驴/骡/骷髅马/僵尸马：原版 AbstractHorse.handleStartJump 播放对应跳跃
+// 音效并调用 setStanding(20)（DATA_ID_FLAGS bit5）；原版没有跳跃冷却
+// （chv.getJumpCooldown 默认 0），这里同样不额外加冷却。服务端额外按
+// LivingEntity.getJumpPower 推进竖直速度，水平位置仍以客户端 Move Vehicle 为准。
+func (s *Server) handleStartRidingJump(player *session, _ int32, rawScale int32) {
+	if player == nil || rawScale <= 0 {
+		return
+	}
+	id := player.mountedVehicle.Load()
+	if id == 0 {
+		return
+	}
+	w := s.worldFor(player.dimensionID())
+
+	s.entityMu.Lock()
+	m := s.mobs[id]
+	if m == nil || m.Passenger != player || m.Dead || !m.Saddle ||
+		m.Dim != player.dimensionID() {
+		s.entityMu.Unlock()
+		return
+	}
+	switch {
+	case m.Kind == mobCamel:
+		if m.CamelDashCooldown > 0 || !camelOnGround(w, m) {
+			s.entityMu.Unlock()
+			return
+		}
+		scale := camelJumpPendingScale(rawScale)
+		blockSpeed, blockJump := camelBlockFactors(w, m)
+		yaw := float64(m.Yaw) * math.Pi / 180
+		cosPitch := math.Cos(float64(m.Pitch) * math.Pi / 180)
+		lookX, lookZ := -math.Sin(yaw)*cosPitch, math.Cos(yaw)*cosPitch
+		if length := math.Hypot(lookX, lookZ); length > 1e-7 {
+			lookX, lookZ = lookX/length, lookZ/length
+		} else {
+			lookX, lookZ = 0, 0
+		}
+		horizontalSpeed := camelDashHorizontalMomentum * scale * camelBaseMovementSpeed * blockSpeed
+		m.CamelDashVelX = lookX * horizontalSpeed
+		m.CamelDashVelZ = lookZ * horizontalSpeed
+		m.CamelDashVelY = camelDashVerticalMomentum * scale * camelJumpPower(m) * blockJump
+		m.CamelDashCooldown = camelDashCooldownTicks
+		m.CamelDashing = true
+		dim, x, y, z := m.Dim, m.X, m.Y, m.Z
+		s.entityMu.Unlock()
+
+		// Entity.playSound(getDashingSound()) 使用 volume/pitch 1.0、NEUTRAL 音效类别。
+		if packet := s.camelDashSoundPacket("minecraft:entity.camel.dash", x, y, z); packet != nil {
+			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		}
+		s.broadcastToNearby(dim, camelDashMetadata(id, true), x, z, s.playerSnapshot())
+		return
+	case isHorseJumpMob(m.Kind):
+		scale := camelJumpPendingScale(rawScale)
+		_, blockJump := camelBlockFactors(w, m)
+		m.HorseJumping = true
+		m.HorseJumpVelY = horseJumpStrength(m)*scale*blockJump + horseJumpBoostPower(m)
+		m.HorseStanding = true
+		m.HorseStandingTicks = horseStandingTicks
+		kind, dim, x, y, z := m.Kind, m.Dim, m.X, m.Y, m.Z
+		s.entityMu.Unlock()
+
+		// AbstractHorse.playJumpSound：对应子类的 entity.<horse>.jump，
+		// volume 0.4、pitch 1.0、NEUTRAL 类别。
+		if packet := s.horseJumpSoundPacket(kind, w, x, y, z); packet != nil {
+			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		}
+		s.broadcastToNearby(dim, horseStandingMetadata(id, true), x, z, s.playerSnapshot())
+		return
+	default:
+		s.entityMu.Unlock()
+		return
+	}
+}
+
+// camelJumpPendingScale 对应 PlayerRideableJumping.getPlayerJumpPendingScale：
+// 客户端上报 0–100 的蓄力值，>=90 视为满蓄力；骆驼与 AbstractHorse 共用。
+func camelJumpPendingScale(raw int32) float64 {
+	if raw >= 90 {
+		return 1
+	}
+	return 0.4 + 0.4*float64(raw)/90
+}
+
+// camelJumpPower 对应 LivingEntity.getJumpPower：基础 jump_strength 0.42，
+// 跳跃提升每级额外 +0.1。
+func camelJumpPower(m *mob) float64 {
+	return camelBaseJumpStrength + camelJumpBoostPerLevel*float64(mobJumpBoostLevel(m))
+}
+
+// horseJumpBoostPower 对应 LivingEntity.getJumpBoostPower：跳跃提升每级
+// 额外 +0.1，不参与蓄力 scale 与方块跳跃因子乘法。
+func horseJumpBoostPower(m *mob) float64 {
+	return camelJumpBoostPerLevel * float64(mobJumpBoostLevel(m))
+}
+
+// horseJumpStrength 返回马的 jump_strength；手动构造或 entities.json 读档
+// （该属性未持久化）后未经 addMob 初始化的马回退到 AbstractHorse 基础属性
+// （Donkey/Mule 0.5，其余 0.7）。
+func horseJumpStrength(m *mob) float64 {
+	if m != nil && m.HorseJumpStrength > 0 {
+		return m.HorseJumpStrength
+	}
+	if m != nil && (m.Kind == mobDonkey || m.Kind == mobMule) {
+		return 0.5
+	}
+	return 0.7
+}
+
+// horseJumpSoundPacket 编码 AbstractHorse.handleStartJump 的跳跃音效包：
+// volume 0.4、pitch 1.0、NEUTRAL 类别。子类分别使用 horse/donkey/mule
+// 跳跃音效；骷髅马在水下使用 jump_water（反编译 cuv.hE）。
+func (s *Server) horseJumpSoundPacket(kind mobKind, w *world.World, x, y, z float64) []byte {
+	name := "minecraft:entity.horse.jump"
+	switch kind {
+	case mobDonkey:
+		name = "minecraft:entity.donkey.jump"
+	case mobMule:
+		name = "minecraft:entity.mule.jump"
+	case mobSkeletonHorse:
+		if w != nil && mobBoxHasWater(w, mobBox(x, y, z)) {
+			name = "minecraft:entity.skeleton_horse.jump_water"
+		}
+	}
+	id, ok := registry.StaticEntryID("minecraft:sound_event", name)
+	if !ok {
+		return nil
+	}
+	return protocol.EncodeSoundEffect(id, protocol.SoundCategoryNeutral, x, y, z, 0.4, 1, int64(s.nextRandom()))
+}
+
+// tickHorseJump 推进马的竖直跳跃：初速度已在 handleStartRidingJump 按
+// jump_strength × scale × blockJumpFactor + jump_boost 写入；之后按原版
+// LivingEntity.travel 的重力 0.08、竖直阻力 0.98 逐 tick 推进并做碰撞。
+// 水平位置不在这里推进，保持客户端的 Move Vehicle 权威。
+// 返回 true 表示位置改变（调用方需要同步骑手座位）。调用方必须持有 entityMu。
+func (s *Server) tickHorseJump(m *mob, w *world.World) bool {
+	if m == nil || !m.HorseJumping || w == nil {
+		return false
+	}
+	if camelOnGround(w, m) && m.HorseJumpVelY <= 0 {
+		m.HorseJumping = false
+		m.HorseJumpVelY = 0
+		return false
+	}
+	m.HorseJumpVelY = (m.HorseJumpVelY - 0.08) * 0.98
+	dy := w.ClipMove(mobBox(m.X, m.Y, m.Z), 1, m.HorseJumpVelY)
+	m.Y += dy
+	if dy != m.HorseJumpVelY {
+		// 撞到地面/方块：当前 tick 的竖直速度已抵消；下一 tick 若已着地
+		// 会在函数开头结束跳跃，撞到天花板则继续受重力下落。
+		m.HorseJumpVelY = 0
+	}
+	return math.Abs(dy) > 1e-9
+}
+
+// camelBlockFactors 返回原版 Entity.getBlockSpeedFactor / getBlockJumpFactor
+// 的子集：灵魂沙与蜂蜜块速度因子 0.4，蜂蜜块跳跃因子 0.5，其余为 1.0。
+func camelBlockFactors(w *world.World, m *mob) (speedFactor, jumpFactor float64) {
+	if w == nil || m == nil {
+		return 1, 1
+	}
+	state := w.BlockAt(int(math.Floor(m.X)), int(math.Floor(m.Y))-1, int(math.Floor(m.Z)))
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return 1, 1
+	}
+	switch name {
+	case "minecraft:soul_sand":
+		return 0.4, 1
+	case "minecraft:honey_block":
+		return 0.4, 0.5
+	default:
+		return 1, 1
+	}
+}
+
+// camelOnGround 判定骆驼脚底是否贴着支撑面（原版 onGround 的服务器端近似）。
+func camelOnGround(w *world.World, m *mob) bool {
+	if w == nil || m == nil {
+		return false
+	}
+	top, _, ok := w.SurfaceBelow(mobBox(m.X, m.Y, m.Z), 0.1)
+	return ok && m.Y <= top+1e-6
+}
+
+// camelDashSoundPacket 编码骆驼冲刺音效包。
+func (s *Server) camelDashSoundPacket(name string, x, y, z float64) []byte {
+	id, ok := registry.StaticEntryID("minecraft:sound_event", name)
+	if !ok {
+		return nil
+	}
+	return protocol.EncodeSoundEffect(id, protocol.SoundCategoryNeutral, x, y, z, 1, 1, int64(s.nextRandom()))
+}
+
+// camelRiderUpdate 是一次服务端推进（骆驼冲刺或马跳跃）后需要同步给
+// 骑手的座位位置。在 entityMu 解锁后应用，避免持实体锁获取玩家 stateMu。
+type camelRiderUpdate struct {
+	player  *session
+	dim     world.Dimension
+	x, y, z float64
+	yaw     float32
+	pitch   float32
+}
+
+// queueCamelPacket 追加一个解锁后广播的骆驼事件；packets 为 nil 时忽略（测试可直接调用 tick）。
+func queueCamelPacket(packets *[]pendingPacket, dim world.Dimension, packet []byte, x, z float64) {
+	if packets == nil || packet == nil {
+		return
+	}
+	*packets = append(*packets, pendingPacket{dim: dim, packet: packet, x: x, z: z})
+}
+
+// tickCamelDash 推进骆驼冲刺冷却、DASH 状态与服务器端冲刺物理。
+// 调用方必须持有 entityMu。packets 收集需要在解锁后广播的元数据/音效包。
+// 返回值表示本 tick 骆驼位置是否改变。
+func (s *Server) tickCamelDash(m *mob, w *world.World, packets *[]pendingPacket) bool {
+	if m == nil || m.Kind != mobCamel {
+		return false
+	}
+	if m.CamelDashCooldown == 0 && !m.CamelDashing {
+		return false
+	}
+	// 原版 tick 顺序：先按 dashCooldown < 50（即至少持续 5 tick）且着地/
+	// 接触液体结束冲刺，再递减冷却，冷却归零时播放 dash_ready。
+	if m.CamelDashing && m.CamelDashCooldown < camelDashCooldownTicks-camelDashMinimumDurationTicks {
+		inLiquid := w != nil && mobBoxHasWater(w, mobBox(m.X, m.Y, m.Z))
+		if camelOnGround(w, m) || inLiquid {
+			m.CamelDashing = false
+			queueCamelPacket(packets, m.Dim, camelDashMetadata(m.ID, false), m.X, m.Z)
+		}
+	}
+	if m.CamelDashCooldown > 0 {
+		m.CamelDashCooldown--
+		if m.CamelDashCooldown == 0 {
+			queueCamelPacket(packets, m.Dim,
+				s.camelDashSoundPacket("minecraft:entity.camel.dash_ready", m.X, m.Y, m.Z), m.X, m.Z)
+		}
+	}
+	if !m.CamelDashing || m.Passenger == nil || w == nil {
+		return false
+	}
+
+	// 原版 travel：地面水平摩擦 0.6×0.91，空中 0.91；重力 0.08、竖直
+	// 阻尼 0.98。冲量已在 handleStartRidingJump 写入。
+	onGround := camelOnGround(w, m)
+	friction := 0.91
+	if onGround {
+		friction = 0.6 * 0.91
+	}
+	m.CamelDashVelX *= friction
+	m.CamelDashVelZ *= friction
+	m.CamelDashVelY = (m.CamelDashVelY - 0.08) * 0.98
+
+	box := mobBox(m.X, m.Y, m.Z)
+	dy := w.ClipMove(box, 1, m.CamelDashVelY)
+	m.Y += dy
+	if dy != m.CamelDashVelY {
+		m.CamelDashVelY = 0
+	}
+	dx := w.ClipMove(mobBox(m.X, m.Y, m.Z), 0, m.CamelDashVelX)
+	m.X += dx
+	if dx != m.CamelDashVelX {
+		m.CamelDashVelX = 0
+	}
+	dz := w.ClipMove(mobBox(m.X, m.Y, m.Z), 2, m.CamelDashVelZ)
+	m.Z += dz
+	if dz != m.CamelDashVelZ {
+		m.CamelDashVelZ = 0
+	}
+	return math.Abs(dx)+math.Abs(dy)+math.Abs(dz) > 1e-9
 }
 
 // railShapeAxes 解析直轨/坡道的运动轴与坡道朝向。
@@ -732,11 +1466,20 @@ func (s *Server) tickVehicles(players []*session) {
 	}
 	updates := s.tickScratch.vehicleUpdates[:0]
 	var activatorEjects []*session
-	type tntBlast struct {
+	type tntPrime struct {
 		dim     world.Dimension
 		x, y, z float64
 	}
-	var tntBlasts []tntBlast
+	type destroyedVehicle struct {
+		dim       world.Dimension
+		id        int32
+		x, y, z   float64
+		passenger *session
+	}
+	var tntPrimes []tntPrime
+	var hopperCarts []hopperMinecartTransfer
+	var destroyed []destroyedVehicle
+	var detectorRails []detectorRailPress
 	defer func() { s.tickScratch.vehicleUpdates = updates }()
 	for _, v := range s.vehicles {
 		w := s.worldFor(v.Dim)
@@ -753,27 +1496,24 @@ func (s *Server) tickVehicles(players []*session) {
 		inBubble := waterName == "minecraft:bubble_column"
 		onIce := strings.Contains(belowName, "ice")
 		if v.Kind == vehicleBoat && (inWater || inBubble || onIce) {
+			boatFriction, boatSpeedCap := boatWaterFriction, maxBoatSpeed
+			if onIce {
+				boatFriction, boatSpeedCap = boatIceFriction, maxBoatIceSpeed
+				if belowName == "minecraft:blue_ice" {
+					boatFriction, boatSpeedCap = boatBlueIceFriction, maxBoatBlueIceSpeed
+				}
+			}
 			v.VelY = 0
 			// Player Input：bit0 前进、bit1 后退；划桨方向同时用于转向。
-			input := uint32(0)
-			if v.Passenger != nil {
-				input = v.Passenger.vehicleInput.Load()
-			}
-			forward := float64(0)
-			if input&1 != 0 {
-				forward += 1
-			}
-			if input&2 != 0 {
-				forward -= 1
-			}
+			forward := boatForwardInput(v)
 			angle := float64(v.Yaw) * math.Pi / 180
-			v.VelX += math.Sin(angle) * forward * 0.04
-			v.VelZ += math.Cos(angle) * forward * 0.04
+			v.VelX += math.Sin(angle) * forward * boatPaddleAcceleration
+			v.VelZ += math.Cos(angle) * forward * boatPaddleAcceleration
 			if v.VelX == 0 && v.VelZ == 0 {
 				v.VelX = float64(s.nextRandom()%3-1) * 0.001
 			}
-			if speed := math.Hypot(v.VelX, v.VelZ); speed > maxBoatSpeed {
-				scale := maxBoatSpeed / speed
+			if speed := math.Hypot(v.VelX, v.VelZ); speed > boatSpeedCap {
+				scale := boatSpeedCap / speed
 				v.VelX *= scale
 				v.VelZ *= scale
 			}
@@ -794,12 +1534,8 @@ func (s *Server) tickVehicles(players []*session) {
 			if dz != v.VelZ {
 				v.VelZ = 0
 			}
-			friction := 0.9
-			if onIce {
-				friction = 0.98
-			}
-			v.VelX *= friction
-			v.VelZ *= friction
+			v.VelX *= boatFriction
+			v.VelZ *= boatFriction
 			v.OnGround = true
 		} else if v.Kind == vehicleMinecart {
 			if v.Fuel > 0 {
@@ -820,7 +1556,8 @@ func (s *Server) tickVehicles(players []*session) {
 				v.Y = float64(rail.baseY) + minecartRailHeight
 				v.VelY = 0
 				v.OnGround = true
-				if rail.powered {
+				if rail.name == "minecraft:powered_rail" && rail.powered {
+					// 只有通电的动力铁轨加速；探测/激活铁轨不参与牵引。
 					v.VelX *= 1.04
 					v.VelZ *= 1.04
 				} else {
@@ -830,22 +1567,50 @@ func (s *Server) tickVehicles(players []*session) {
 				// 轨道形状约束：直轨吸到中心轴，坡道按进入位置抬升，
 				// 弯轨把速度转到另一轴，避免沿对角线漂出轨道。
 				applyRailVelocity(v, rail)
-				if rail.name == "minecraft:detector_rail" && !rail.powered {
-					if state := w.BlockAt(int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z))); isRailState(state) {
-						if name, props, ok := registry.StateProps(state); ok {
-							next := cloneProps(props)
-							next["powered"] = "true"
-							if updated, ok := registry.BlockStateWithProps(name, next); ok && w.SetBlock(int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z)), updated) {
-								s.broadcastBlockUpdate(v.Dim, int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z)), int32(updated))
-								s.scheduleRedstoneTick(v.Dim, [3]int{int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z))}, 20)
-							}
-						}
-					}
+				if rail.name == "minecraft:detector_rail" {
+					detectorRails = append(detectorRails, detectorRailPress{
+						dim: v.Dim,
+						pos: [3]int{int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z))},
+					})
 				}
 				if v.ItemName == "minecraft:tnt_minecart" && rail.name == "minecraft:activator_rail" && rail.powered {
-					tntBlasts = append(tntBlasts, tntBlast{dim: v.Dim, x: v.X, y: v.Y, z: v.Z})
+					var passenger *session
+					if v.Passenger != nil {
+						passenger = v.Passenger
+						passenger.mountedVehicle.Store(0)
+						passenger.vehicleInput.Store(0)
+						v.Passenger = nil
+					}
+					destroyed = append(destroyed, destroyedVehicle{
+						dim: v.Dim, id: v.ID, x: v.X, y: v.Y, z: v.Z, passenger: passenger,
+					})
+					// 点燃后矿车实体移除，改为一只引信 80 tick 的 TNT 实体，
+					// 由 tickTnts 推进并沿既有爆炸路径结算。
+					tntPrimes = append(tntPrimes, tntPrime{dim: v.Dim, x: v.X, y: v.Y, z: v.Z})
 					delete(s.vehicles, v.ID)
 					continue
+				}
+				// 漏斗矿车在铁轨上按 8 tick 冷却搬运：向下方容器推出，再从上方
+				// 容器/掉落物吸入。通电激活铁轨按原版禁用漏斗矿车（与 TNT
+				// 矿车在通电激活铁轨上点燃的条件相反）。
+				if v.ItemName == "minecraft:hopper_minecart" {
+					disabled := rail.name == "minecraft:activator_rail" && rail.powered
+					if !disabled {
+						if v.TransferCooldown > 0 {
+							v.TransferCooldown--
+						}
+						if v.TransferCooldown <= 0 && len(v.Storage) == hopperSlots {
+							v.TransferCooldown = 0
+							cart := hopperMinecartTransfer{
+								id:       v.ID,
+								dim:      v.Dim,
+								pos:      [3]int{int(math.Floor(v.X)), rail.baseY, int(math.Floor(v.Z))},
+								gameTick: s.gameTicks.Load(),
+							}
+							copy(cart.slots[:], v.Storage)
+							hopperCarts = append(hopperCarts, cart)
+						}
+					}
 				}
 				if v.Passenger != nil {
 					if speed := math.Hypot(v.VelX, v.VelZ); speed > minecartMaxRiderSpeed {
@@ -880,9 +1645,19 @@ func (s *Server) tickVehicles(players []*session) {
 				v.OnGround = v.VelY == 0
 			}
 		} else {
+			// 陆地船：船底方块摩擦远高于水面（原版默认 0.6），乘客划桨
+			// 仍可推动船，但推进与滑行都明显更慢；腾空时保留原有空气阻尼。
+			friction := vehicleDrag
+			if v.Kind == vehicleBoat && v.OnGround {
+				friction = boatLandFriction
+				forward := boatForwardInput(v)
+				angle := float64(v.Yaw) * math.Pi / 180
+				v.VelX += math.Sin(angle) * forward * boatPaddleAcceleration
+				v.VelZ += math.Cos(angle) * forward * boatPaddleAcceleration
+			}
 			v.VelY -= vehicleGravity
-			v.VelX *= vehicleDrag
-			v.VelZ *= vehicleDrag
+			v.VelX *= friction
+			v.VelZ *= friction
 			dx := w.ClipMove(vehicleBox(v), 0, v.VelX)
 			v.X += dx
 			if dx != v.VelX {
@@ -912,8 +1687,29 @@ func (s *Server) tickVehicles(players []*session) {
 		}
 	}
 	s.entityMu.Unlock()
-	for _, blast := range tntBlasts {
-		s.explode(blast.dim, blast.x, blast.y, blast.z, 4, 32, "TNT Minecart", false)
+	s.tickHopperMinecartTransfers(hopperCarts)
+	for _, press := range detectorRails {
+		if w := s.worldFor(press.dim); w != nil {
+			s.updateDetectorRail(w, press)
+		}
+	}
+	for _, gone := range destroyed {
+		s.closeEntityContainer(gone.dim, gone.id)
+		if gone.passenger != nil {
+			gone.passenger.setPlayerPosition(gone.x, gone.y+0.7, gone.z, gone.passenger.pitchOrZero(), 0)
+			gone.passenger.resetMovementState()
+			gone.passenger.resyncPosition()
+			s.broadcastToNearby(gone.dim, protocol.EncodeSetPassengers(gone.id, nil), gone.x, gone.z, s.playerSnapshot())
+		}
+		s.broadcastToNearby(gone.dim, protocol.EncodeRemoveEntities([]int32{gone.id}), gone.x, gone.z, s.playerSnapshot())
+	}
+	for _, prime := range tntPrimes {
+		if s.tntsEnabled {
+			s.spawnPrimedTnt(prime.dim, prime.x, prime.y, prime.z, false)
+		} else {
+			// 注册表缺少 TNT 实体类型时退化为立即爆炸，保持原有行为。
+			s.explode(prime.dim, prime.x, prime.y, prime.z, tntExplosionRadius, tntExplosionPower, "TNT Minecart", false)
+		}
 	}
 	for _, player := range activatorEjects {
 		s.dismountVehicle(player)

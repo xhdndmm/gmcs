@@ -395,7 +395,8 @@ func initFurnaceItems() (int32, int32) {
 }
 
 // broadcastFurnaceUpdate 把熔炉进度与槽位变化同步给正在查看窗口的玩家
-// （Set Container Property 进度条 + Set Container Slot 槽位）。
+// （Set Container Property 进度条 + Set Container Slot 槽位）。窗口属性只在
+// 值变化时下发（见 sendWindowProperties），避免每 tick 重发相同进度。
 func (s *Server) broadcastFurnaceUpdate(container *containerState) {
 	state := container.furnace
 	if state == nil {
@@ -411,26 +412,42 @@ func (s *Server) broadcastFurnaceUpdate(container *containerState) {
 		return
 	}
 	state.mu.Lock()
-	properties := [4]int16{
+	slots := make([]item.Stack, 3)
+	copy(slots, state.slots[:])
+	state.mu.Unlock()
+	properties := furnaceWindowProperties(state)
+
+	for _, viewer := range viewers {
+		s.sendWindowProperties(container, viewer, properties[:])
+		windowID := viewer.windowID
+		stateID := viewer.windowState
+		for i, stack := range slots {
+			viewer.tryWrite(protocol.EncodeSetContainerSlot(windowID, stateID, int16(i), stack.AppendSlot(nil)))
+		}
+	}
+}
+
+// furnaceWindowProperties 返回熔炉窗口属性，下标与原版 AbstractFurnaceMenu 的
+// DataSlot 一致：0 燃烧剩余、1 燃料总时长、2 烹饪进度、3 烹饪总时长。
+func furnaceWindowProperties(state *furnaceState) [4]int16 {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return [4]int16{
 		int16(clampI32(state.burnRemaining, 32767)),
 		int16(clampI32(state.burnTotal, 32767)),
 		int16(clampI32(state.cookProgress, 32767)),
 		int16(clampI32(state.cookTotal, 32767)),
 	}
-	slots := make([]item.Stack, 3)
-	copy(slots, state.slots[:])
-	state.mu.Unlock()
+}
 
-	for _, viewer := range viewers {
-		windowID := viewer.windowID
-		stateID := viewer.windowState
-		for i, value := range properties {
-			viewer.tryWrite(protocol.EncodeSetContainerProperty(windowID, int16(i), value))
-		}
-		for i, stack := range slots {
-			viewer.tryWrite(protocol.EncodeSetContainerSlot(windowID, stateID, int16(i), stack.AppendSlot(nil)))
-		}
+// sendFurnaceProperties 把熔炉窗口属性同步给单个观察者（打开窗口时调用；
+// 只下发与已下发值不同的项）。
+func (s *Server) sendFurnaceProperties(player *session, container *containerState) {
+	if container.furnace == nil {
+		return
 	}
+	properties := furnaceWindowProperties(container.furnace)
+	s.sendWindowProperties(container, player, properties[:])
 }
 
 // clampI32 把值限制在 [0, max]。

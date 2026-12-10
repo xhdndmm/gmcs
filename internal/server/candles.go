@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -25,6 +26,12 @@ var candleBlockNames = map[string]struct{}{
 // tryUseCandle 实现 CandleBlock 的叠加与点燃。蜡烛的 candles/lit/
 // waterlogged 都在方块状态里；这里保留现有 waterlogged，只修改前两者。
 func (s *Server) tryUseCandle(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	if s.tryPlaceCandleOnCake(player, w, use, current) {
+		return true
+	}
+	if s.tryUseCandleCake(player, w, use, current) {
+		return true
+	}
 	name, cachedProps, ok := registry.StateProps(current)
 	if !ok {
 		return false
@@ -83,4 +90,155 @@ func candleItemName(blockName string) string {
 		return strings.TrimSpace(blockName)
 	}
 	return ""
+}
+
+// isCandleCakeBlockName 报告方块名是否为蛋糕插蜡烛（含 16 种颜色）。
+func isCandleCakeBlockName(name string) bool {
+	return name == "minecraft:candle_cake" ||
+		(strings.HasSuffix(name, "_candle_cake") && strings.HasPrefix(name, "minecraft:"))
+}
+
+// candleCakeCandleName 返回蜡烛蛋糕对应的蜡烛物品名：
+// minecraft:red_candle_cake → minecraft:red_candle。
+func candleCakeCandleName(blockName string) (string, bool) {
+	if !isCandleCakeBlockName(blockName) {
+		return "", false
+	}
+	return strings.TrimSuffix(blockName, "_cake"), true
+}
+
+// candleCakeStateWithLit 返回蜡烛蛋糕的 lit 状态。蜡烛蛋糕没有属性匹配表，
+// 无法用 BlockStateWithProps；其 2 个状态在 reports/blocks.json 中按
+// lit=true、lit=false（默认）连续排列，因此用区间起点/默认状态派生。
+func candleCakeStateWithLit(name string, lit bool) (uint16, bool) {
+	base, ok := registry.BlockStateIDs[name]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != name || r.End-r.Start != 1 || base != r.End {
+		return 0, false
+	}
+	if lit {
+		return r.Start, true
+	}
+	return base, true
+}
+
+// tryPlaceCandleOnCake 把蜡烛放到完整蛋糕上，生成未点燃的蜡烛蛋糕并消耗蜡烛
+// （原版 CandleBlock/CakeBlock 交互；蛋糕有 bites=0 时才允许）。
+func (s *Server) tryPlaceCandleOnCake(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	name, ok := s.blockNameOf(current)
+	if !ok || name != cakeBlockName {
+		return false
+	}
+	bites, ok := cakeBitesOf(current)
+	if !ok || bites != 0 {
+		return false
+	}
+	held := player.inventory.Get(player.selectedHotbarSlot())
+	heldName, ok := registry.ItemName(held.ItemID)
+	if !ok || !(heldName == "minecraft:candle" || strings.HasSuffix(heldName, "_candle")) ||
+		strings.HasSuffix(heldName, "_candle_cake") {
+		return false
+	}
+	cakeName := heldName + "_cake"
+	next, ok := candleCakeStateWithLit(cakeName, false)
+	if !ok || !w.SetBlock(use.X, use.Y, use.Z, next) {
+		return false
+	}
+	s.consumeItemAt(player, player.selectedHotbarSlot())
+	s.broadcastBlockUpdate(player.dimensionID(), use.X, use.Y, use.Z, int32(next))
+	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.cake.add_candle"); ok {
+		s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
+			float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5, 1, 1, 0),
+			player.dimensionID(), float64(use.X)+0.5, float64(use.Z)+0.5, nil)
+	}
+	return true
+}
+
+// candleCakeLitOf 返回蜡烛蛋糕状态是否点燃；无法确认布局时返回 false,false。
+func candleCakeLitOf(state uint16) (bool, bool) {
+	name, ok := registry.BlockNameByState(state)
+	if !ok || !isCandleCakeBlockName(name) {
+		return false, false
+	}
+	base, ok := registry.BlockStateIDs[name]
+	if !ok {
+		return false, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != name || r.End-r.Start != 1 || base != r.End {
+		return false, false
+	}
+	return state == r.Start, true
+}
+
+// tryUseCandleCake 处理蜡烛蛋糕：打火石/火焰弹点燃；空手吃一片时蜡烛掉落，
+// 方块变回 bites=1 的普通蛋糕（原版 CandleCakeBlock.useWithoutItem）。
+func (s *Server) tryUseCandleCake(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	name, ok := registry.BlockNameByState(current)
+	if !ok || !isCandleCakeBlockName(name) {
+		return false
+	}
+	lit, ok := candleCakeLitOf(current)
+	if !ok {
+		return false
+	}
+	held := player.inventory.Get(player.selectedHotbarSlot())
+	heldName, _ := registry.ItemName(held.ItemID)
+	if heldName == flintAndSteelName || heldName == "minecraft:fire_charge" {
+		if lit {
+			return true
+		}
+		state, ok := candleCakeStateWithLit(name, true)
+		if !ok || !w.SetBlock(use.X, use.Y, use.Z, state) {
+			return false
+		}
+		s.broadcastBlockUpdate(player.dimensionID(), use.X, use.Y, use.Z, int32(state))
+		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.flintandsteel.use"); ok {
+			s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
+				float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5, 1, 1, 0),
+				player.dimensionID(), float64(use.X)+0.5, float64(use.Z)+0.5, nil)
+		}
+		return true
+	}
+	if !held.IsEmpty() {
+		return false
+	}
+	if !player.eatCakeSlice() {
+		return true
+	}
+	next, ok := cakeStateWithBites(1)
+	if !ok || !w.SetBlock(use.X, use.Y, use.Z, next) {
+		return true
+	}
+	if candleName, ok := candleCakeCandleName(name); ok {
+		if candle, err := item.FromName(candleName, 1); err == nil {
+			s.spawnItem(player.dimensionID(), candle, float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5,
+				0, 0.2, 0, itemPickupDelayPlayer)
+		}
+	}
+	dim := player.dimensionID()
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	s.updateRedstoneAround(dim, use.X, use.Y, use.Z)
+	health, food, saturation := player.healthStatus()
+	player.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
+	return true
+}
+
+// dropCandleCakeCandle 在蜡烛蛋糕被破坏时只掉出对应的蜡烛（蛋糕本体不返还）。
+func (s *Server) dropCandleCakeCandle(dim world.Dimension, w *world.World, x, y, z int, state uint16) {
+	name, ok := s.blockNameOf(state)
+	if !ok || !isCandleCakeBlockName(name) {
+		return
+	}
+	candleName, ok := candleCakeCandleName(name)
+	if !ok {
+		return
+	}
+	if candle, err := item.FromName(candleName, 1); err == nil {
+		s.spawnItem(dim, candle, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5,
+			0, 0.2, 0, itemPickupDelayPlayer)
+	}
 }

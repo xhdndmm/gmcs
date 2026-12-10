@@ -85,6 +85,27 @@ func findArrowSlot(player *session) int {
 	return -1
 }
 
+// findFireworkRocketSlot 返回物品栏中第一组烟花火箭的槽位（-1 表示没有）。
+// 弩的 charged_projectiles 组件未建模；作为近似，无箭时直接使用栏内烟花。
+func findFireworkRocketSlot(player *session) int {
+	for slot := item.SlotHotbarStart; slot <= item.SlotMainEnd; slot++ {
+		stack := player.inventory.Get(slot)
+		if stack.IsEmpty() {
+			continue
+		}
+		if name, ok := registry.ItemName(stack.ItemID); ok && name == "minecraft:firework_rocket" {
+			return slot
+		}
+	}
+	stack := player.inventory.Get(item.SlotOffhand)
+	if !stack.IsEmpty() {
+		if name, ok := registry.ItemName(stack.ItemID); ok && name == "minecraft:firework_rocket" {
+			return item.SlotOffhand
+		}
+	}
+	return -1
+}
+
 // consumeArrow 从指定槽位消耗 1 支箭并同步客户端。
 func consumeArrow(player *session, slot int) {
 	stack := player.inventory.Get(slot)
@@ -279,6 +300,41 @@ func (s *Server) firePlayerCrossbow(player *session) {
 
 	creative := player.gameModeID() == uint8(config.GameModeCreative)
 	arrowSlot := findArrowSlot(player)
+	fireworkSlot := findFireworkRocketSlot(player)
+	if arrowSlot < 0 && fireworkSlot >= 0 {
+		// 近似原版“装填烟花火箭的弩”：无箭时使用栏内烟花，发射一个带
+		// Firework 标记的投射物，寿命结束后爆炸；不套用多重射击的 3 发扇形。
+		stack := player.inventory.Get(fireworkSlot)
+		rocket, _ := stack.Fireworks()
+		life := 10 * (int(rocket.Flight) + 1)
+		if !creative {
+			consumeArrow(player, fireworkSlot)
+		}
+		x, y, z, yaw, pitch := player.playerPosition()
+		yawRad := float64(yaw) * math.Pi / 180
+		pitchRad := float64(pitch) * math.Pi / 180
+		projectile := s.spawnProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
+			-math.Cos(pitchRad)*math.Sin(yawRad)*crossbowArrowSpeed,
+			-math.Sin(pitchRad)*crossbowArrowSpeed,
+			math.Cos(pitchRad)*math.Cos(yawRad)*crossbowArrowSpeed,
+			0, player.entityID, 0, false, 0,
+			s.fireworkRocketTypeID, s.fireworkRocketItemID, "a firework rocket")
+		if projectile != nil {
+			s.entityMu.Lock()
+			projectile.Firework = true
+			projectile.FireworkLife = life
+			projectile.FireworkExplosions = rocket.Explosions
+			projectile.NoDrop = true
+			s.entityMu.Unlock()
+			s.broadcastToNearby(player.dimensionID(),
+				protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryPlayer, player.entityID, 1, 1, 0),
+				x, z, s.playerSnapshot())
+			if !creative && !unbreakingSavesDurability(s, crossbow, false) {
+				player.damageInventoryItem(slot, 1)
+			}
+		}
+		return
+	}
 	if !creative && arrowSlot < 0 {
 		return
 	}

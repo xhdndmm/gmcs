@@ -44,26 +44,36 @@ var placementFixedProps = map[string]map[string]string{
 	"minecraft:lectern":       {"has_book": "false", "powered": "false"},
 	"minecraft:beehive":       {"honey_level": "0"},
 	"minecraft:bee_nest":      {"honey_level": "0"},
+	// 雕纹书架放置时 6 个槽位均为空；facing 由放置逻辑单独覆盖。
+	"minecraft:chiseled_bookshelf": {
+		"slot_0_occupied": "false",
+		"slot_1_occupied": "false",
+		"slot_2_occupied": "false",
+		"slot_3_occupied": "false",
+		"slot_4_occupied": "false",
+		"slot_5_occupied": "false",
+	},
 }
 
 // placementHorizontalBlocks 是使用水平四向 facing 的方块
 // （原版 HorizontalDirectionalBlock 系）。
 var placementHorizontalBlocks = map[string]bool{
-	"minecraft:furnace":        true,
-	"minecraft:blast_furnace":  true,
-	"minecraft:smoker":         true,
-	"minecraft:chest":          true,
-	"minecraft:trapped_chest":  true,
-	"minecraft:ender_chest":    true,
-	"minecraft:carved_pumpkin": true,
-	"minecraft:jack_o_lantern": true,
-	"minecraft:stonecutter":    true,
-	"minecraft:loom":           true,
-	"minecraft:beehive":        true,
-	"minecraft:bee_nest":       true,
-	"minecraft:campfire":       true,
-	"minecraft:soul_campfire":  true,
-	"minecraft:lectern":        true,
+	"minecraft:furnace":            true,
+	"minecraft:blast_furnace":      true,
+	"minecraft:smoker":             true,
+	"minecraft:chest":              true,
+	"minecraft:trapped_chest":      true,
+	"minecraft:ender_chest":        true,
+	"minecraft:carved_pumpkin":     true,
+	"minecraft:jack_o_lantern":     true,
+	"minecraft:stonecutter":        true,
+	"minecraft:loom":               true,
+	"minecraft:beehive":            true,
+	"minecraft:bee_nest":           true,
+	"minecraft:campfire":           true,
+	"minecraft:chiseled_bookshelf": true,
+	"minecraft:soul_campfire":      true,
+	"minecraft:lectern":            true,
 }
 
 // placementVerticalFacingBlocks 是使用全向六向 facing 的方块。

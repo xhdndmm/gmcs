@@ -415,6 +415,22 @@ func (s *Server) waterBodyAt(w *world.World, x, y, z float64) bool {
 		isWaterState(w.BlockAt(bx, int(math.Floor(y+0.5)), bz))
 }
 
+// mobOnStandableGround 报告生物是否站在可站立的地面上且身体不在水中。
+// 山羊冲撞需要地面支撑：脚下方块必须是实心非流体方块，且脚部与头部
+// 所在方块都不是水（浅水池也算水中）。
+func mobOnStandableGround(w *world.World, m *mob) bool {
+	if w == nil {
+		return false
+	}
+	x, z := int(math.Floor(m.X)), int(math.Floor(m.Z))
+	y := int(math.Floor(m.Y))
+	below := w.BlockAt(x, y-1, z)
+	if below == world.AirBlock || isWaterState(below) || isLavaState(below) {
+		return false
+	}
+	return !isWaterState(w.BlockAt(x, y, z)) && !isWaterState(w.BlockAt(x, y+1, z))
+}
+
 // attackPathClear 粗略检查两点（眼睛高度）之间是否被方块挡住：
 // 采样 35% 与 70% 处的方块，空气与水视为可穿过。
 // 用于避免隔墙攻击（生物打玩家与玩家打生物共用）。
@@ -1024,10 +1040,22 @@ func (s *Server) pickAquaticKind() (mobKind, bool) {
 }
 
 // isRideableMob 报告该生物是否支持鞍/骑乘。当前用统一的简化骑乘路径：
-// 猪、马、驴、骡、骆驼、骷髅马与僵尸马。
+// 猪、马、驴、骡、羊驼、商队羊驼、骆驼、骷髅马、僵尸马、炽足兽与快乐恶魂。
 func isRideableMob(kind mobKind) bool {
 	switch kind {
-	case mobPig, mobHorse, mobDonkey, mobMule, mobCamel, mobSkeletonHorse, mobZombieHorse, mobStrider, mobHappyGhast:
+	case mobPig, mobHorse, mobDonkey, mobMule, mobLlama, mobTraderLlama, mobCamel, mobSkeletonHorse, mobZombieHorse, mobStrider, mobHappyGhast:
+		return true
+	default:
+		return false
+	}
+}
+
+// isHorseJumpMob 报告该生物是否使用 AbstractHorse 的
+// PlayerRideableJumping 实现（Horse/Donkey/Mule/SkeletonHorse/ZombieHorse）。
+// Camel 的跳跃是独立的冲刺路径，不在此列。
+func isHorseJumpMob(kind mobKind) bool {
+	switch kind {
+	case mobHorse, mobDonkey, mobMule, mobSkeletonHorse, mobZombieHorse:
 		return true
 	default:
 		return false
@@ -1038,7 +1066,9 @@ func isRideableMob(kind mobKind) bool {
 // 的绝对值：24000 tick = 20 分钟）。
 const mobBabyGrowTicks = 24000
 
-// isTamableMob 报告生物是否使用 TamableAnimal flags（猫/狼/鹦鹉/豹猫）。
+// isTamableMob 报告生物是否使用 TamableAnimal flags（猫/狼/鹦鹉）。
+// 豹猫也列入其中以保持既有的元数据同步布局，但它不可驯服：信任状态由
+// mob.Trusting 单独记录（见 handleInteract 的喂食分支）。
 func isTamableMob(kind mobKind) bool {
 	switch kind {
 	case mobWolf, mobCat, mobOcelot, mobParrot:
@@ -1115,6 +1145,26 @@ func catGiftReady(m *mob, owner *session) bool {
 	return math.Hypot(ownerX-m.X, ownerZ-m.Z) <= mobCatGiftOwnerRange
 }
 
+// frogVariantMetadata 返回青蛙 DATA_VARIANT_ID 的 Set Entity Data 包。
+// 1.21.11 的 Frog.DATA_VARIANT_ID 是 Holder<FrogVariant>（serializer 25），
+// 线上值为同步注册表 ID + 1。minecraft:frog_variant 的同步顺序是
+// cold=0、temperate=1、warm=2，而 mob.FrogVariant 使用服务端枚举
+// temperate=0、warm=1、cold=2，因此这里做显式映射。
+func frogVariantMetadata(id int32, variant uint8) []byte {
+	name := "minecraft:temperate"
+	switch variant {
+	case frogVariantWarm:
+		name = "minecraft:warm"
+	case frogVariantCold:
+		name = "minecraft:cold"
+	}
+	registryID, ok := registry.SyncEntryID("minecraft:frog_variant", name)
+	if !ok {
+		return nil
+	}
+	return protocol.EncodeEntityMetadataFrogVariant(id, protocol.EntityMetadataFrogVariantIndex, registryID)
+}
+
 // pigSaddleMetadata 返回猪鞍的 Set Entity Data 包（Saddle 为 VarInt 0/1）。
 func pigSaddleMetadata(id int32, saddled bool) []byte {
 	value := int32(0)
@@ -1136,7 +1186,99 @@ func striderSaddleMetadata(id int32, saddled bool) []byte {
 	return protocol.EncodeEntityMetadataBool(id, 18, saddled)
 }
 
-// mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志、幼年标记与猪鞍）。
+// camelDashMetadataIndex 是 1.21.11 Camel.DASH 的同步元数据索引；
+// 由官方服务端 jar 反射导出（cty.cz = 18，serializer = boolean）。
+const camelDashMetadataIndex = 18
+
+// camelDashMetadata 返回骆驼冲刺动画状态（Camel.DASH）的 Set Entity Data 包。
+func camelDashMetadata(id int32, dashing bool) []byte {
+	return protocol.EncodeEntityMetadataBool(id, camelDashMetadataIndex, dashing)
+}
+
+// batRestingMetadata 返回蝙蝠倒挂状态（Bat.DATA_IDLE bit0）的 Set Entity
+// Data 包；Bat 只使用这一个标志位，因此直接写 0 或 resting 位。
+func batRestingMetadata(id int32, resting bool) []byte {
+	var flags byte
+	if resting {
+		flags = protocol.EntityMetadataBatFlagResting
+	}
+	return protocol.EncodeEntityMetadataByte(id, protocol.EntityMetadataBatFlagsIndex, flags)
+}
+
+// horseStandingMetadata 返回 AbstractHorse 跳跃抬身标志（DATA_ID_FLAGS
+// bit5）的 Set Entity Data 包。gmcs 尚未同步其他 AbstractHorse 标志位，
+// 因此未置位时写 0。
+func horseStandingMetadata(id int32, standing bool) []byte {
+	var flags byte
+	if standing {
+		flags = protocol.EntityMetadataAbstractHorseFlagStanding
+	}
+	return protocol.EncodeEntityMetadataByte(id, protocol.EntityMetadataAbstractHorseFlagsIndex, flags)
+}
+
+// 1.21.11 Bat 的碰撞箱高度（cgu.m = 0.5 x 0.9）。休息时原版 aiStep 把
+// 蝙蝠 Y 吸附到 floor(Y) + 1 - height，使头顶贴住上方方块下表面。
+const batHeight = 0.9
+
+// batWakeRange 是 Bat.BAT_RESTING_TARGETING 的距离（反编译 cte.cu 的
+// TargetingConditions.forNonCombat().range(4.0)）。
+const batWakeRange = 4.0
+
+// batWakeWorldEvent 是原版 LevelEvent 1025：客户端在指定方块位置播放
+// entity.bat.takeoff（Bat 唤醒后由 levelEvent 触发）。
+const batWakeWorldEvent = 1025
+
+// tickBat 推进蝙蝠的倒挂/唤醒状态。awake 时每 tick 以 1/100 概率在头顶
+// 为实心方块时开始休息；休息时停止移动并把 Y 吸附到方块下表面，附近 4 格
+// 内有玩家、受到伤害（生命值相对上一 tick 下降）或头顶方块消失时唤醒。
+// 返回 true 表示本 tick 吸附改变了位置，调用方需要广播位置同步。
+// 调用方必须持有 entityMu。
+func (s *Server) tickBat(m *mob, w *world.World, nearestPlayerDistanceSq float64, packets *[][]byte) (moved bool) {
+	if m == nil || m.Kind != mobBat || w == nil {
+		return false
+	}
+	bx, by, bz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
+	if m.BatResting {
+		restY := float64(by) + 1 - batHeight
+		if math.Abs(restY-m.Y) > 1e-9 {
+			m.Y = restY
+			moved = true
+		}
+		hurt := m.Health < m.PrevHealth
+		m.PrevHealth = m.Health
+		// 玩家靠近与头顶方块消失由 customServerAiStep 唤醒并播放
+		// LevelEvent 1025；受击唤醒（Bat.hurt 覆写）只清除倒挂标志。
+		wakeByAI := nearestPlayerDistanceSq <= batWakeRange*batWakeRange ||
+			!registry.BlockStateSolidRender(w.BlockAt(bx, by+1, bz))
+		if m.Dead || hurt || wakeByAI {
+			m.BatResting = false
+			if packets != nil {
+				*packets = append(*packets, batRestingMetadata(m.ID, false))
+				if wakeByAI && !hurt {
+					*packets = append(*packets, protocol.EncodeWorldEvent(batWakeWorldEvent, bx, by, bz, 0, false))
+				}
+			}
+		}
+		return moved
+	}
+	m.PrevHealth = m.Health
+	// 原版 awake 分支：nextInt(100) == 0 且上方方块 isSolidRender 时开始休息。
+	if s.nextRandom()%100 != 0 || !registry.BlockStateSolidRender(w.BlockAt(bx, by+1, bz)) {
+		return false
+	}
+	m.BatResting = true
+	if packets != nil {
+		*packets = append(*packets, batRestingMetadata(m.ID, true))
+	}
+	if restY := float64(by) + 1 - batHeight; math.Abs(restY-m.Y) > 1e-9 {
+		m.Y = restY
+		moved = true
+	}
+	return moved
+}
+
+// mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志、幼年标记、
+// 种类特有状态与猪鞍）。
 func mobMetadataPackets(m *mob) [][]byte {
 	var packets [][]byte
 	if m.LeashHolderID != 0 {
@@ -1161,6 +1303,28 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if mobKinds[m.Kind].ageable {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, m.Baby))
 	}
+	if m.Kind == mobFrog {
+		if packet := frogVariantMetadata(m.ID, m.FrogVariant); packet != nil {
+			packets = append(packets, packet)
+		}
+		if m.FrogTongueTargetID != 0 {
+			targetID := m.FrogTongueTargetID
+			packets = append(packets, protocol.EncodeEntityMetadataOptionalInt(
+				m.ID, protocol.EntityMetadataFrogTongueTargetIndex, &targetID))
+		}
+		if m.FrogTongueState == frogTongueCatch || m.FrogTongueState == frogTongueEat {
+			packets = append(packets, protocol.EncodeEntityMetadataPose(
+				m.ID, protocol.EntityMetadataPoseIndex, frogTonguePoseUsing))
+		}
+	}
+	if m.Kind == mobAxolotl && m.AxolotlPlayingDead {
+		packets = append(packets, protocol.EncodeEntityMetadataBool(
+			m.ID, protocol.EntityMetadataAxolotlPlayingDeadIndex, true))
+	}
+	if m.Kind == mobEnderman && m.CarriedBlock != 0 {
+		// 迟到跟踪的玩家需要当前 DATA_CARRY_STATE（索引 16）。
+		packets = append(packets, endermanCarriedMetadata(m.ID, m.CarriedBlock))
+	}
 	if m.Kind == mobMagmaCube && m.Size > 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))
 	}
@@ -1172,6 +1336,23 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if m.Kind == mobStrider && m.Saddle {
 		packets = append(packets, striderSaddleMetadata(m.ID, true))
+	}
+	if mobHasChestKind(m.Kind) && m.Chest {
+		packets = append(packets, protocol.EncodeEntityMetadataBool(
+			m.ID, protocol.EntityMetadataChestedHorseChestIndex, true))
+	}
+	if m.Kind == mobCamel && m.CamelDashing {
+		packets = append(packets, camelDashMetadata(m.ID, true))
+	}
+	if m.Kind == mobBat && m.BatResting {
+		packets = append(packets, batRestingMetadata(m.ID, true))
+	}
+	if m.Kind == mobFox && m.FoxSleeping {
+		// 迟到跟踪的玩家需要当前 Pose.SLEEPING（索引 6）。
+		packets = append(packets, foxSleepPosePacket(m.ID, true))
+	}
+	if isHorseJumpMob(m.Kind) && m.HorseStanding {
+		packets = append(packets, horseStandingMetadata(m.ID, true))
 	}
 	if isTamableMob(m.Kind) {
 		var flags byte
@@ -1189,9 +1370,27 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Kind == mobCreeper && m.Charged {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCreeperPoweredIndex, true))
 	}
+	if m.Kind == mobAllay && m.AllayDancing {
+		packets = append(packets, allayDancingMetadata(m.ID, true))
+	}
+	if m.Kind == mobArmadillo {
+		packets = append(packets, armadilloStateMetadata(m.ID, m.ArmadilloState))
+	}
 	if m.Kind == mobPanda {
-		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaMainGeneIndex, m.PandaVariant))
-		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaFlagsIndex, m.PandaFlags))
+		packets = append(packets,
+			protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaMainGeneIndex, m.PandaVariant),
+			protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaHiddenGeneIndex, m.PandaHiddenVariant),
+			protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataPandaFlagsIndex, m.PandaFlags))
+		if m.PandaSneezeTicks > 0 {
+			// 迟到跟踪的玩家需要当前的喷嚏动画计时（metadata 18）。
+			packets = append(packets, protocol.EncodeEntityMetadataVarInt(
+				m.ID, protocol.EntityMetadataPandaSneezeTimeIndex, int32(m.PandaSneezeTicks)))
+		}
+		if m.PandaEatTicks > 0 {
+			// 迟到跟踪的玩家需要当前的进食计数（metadata 19）。
+			packets = append(packets, protocol.EncodeEntityMetadataVarInt(
+				m.ID, protocol.EntityMetadataPandaEatCounterIndex, int32(m.PandaEatTicks)))
+		}
 	}
 	if m.Kind == mobMannequin {
 		packets = append(packets,
@@ -1215,6 +1414,163 @@ func mobMetadataPackets(m *mob) [][]byte {
 			}
 		}
 		packets = append(packets, protocol.EncodeEntityMetadataOptionalText(m.ID, 19, description))
+	}
+	return packets
+}
+
+// armadilloStateMetadata 返回犰狳 DATA_STATE 的 Set Entity Data 包。
+func armadilloStateMetadata(id int32, state armadilloState) []byte {
+	return protocol.EncodeEntityMetadataArmadilloState(id, int32(state))
+}
+
+// armadilloSetStateLocked 切换犰狳状态并重置状态计时；返回需要广播的
+// DATA_STATE 元数据包（状态未变化时为 nil）。调用方必须持有 entityMu。
+func (s *Server) armadilloSetStateLocked(m *mob, state armadilloState) []byte {
+	if m == nil || m.Kind != mobArmadillo || m.ArmadilloState == state {
+		return nil
+	}
+	m.ArmadilloState = state
+	m.ArmadilloStateTicks = 0
+	switch state {
+	case armadilloScared:
+		// 原版 scared 状态在威胁持续时每 150–449 tick 窥视一次
+		// （scared.b()=50 + nextInt(100,400)）。
+		m.ArmadilloPeekTicks = armadilloPeekBaseTicks + s.nextInt(armadilloPeekRandomTicks)
+	case armadilloIdle:
+		m.ArmadilloDangerTicks = 0
+		m.ArmadilloPeekTicks = 0
+	}
+	return armadilloStateMetadata(m.ID, state)
+}
+
+// armadilloAlarmLocked 刷新犰狳的 danger_detected_recently 记忆；处于 idle
+// 时进入 rolling（原版 Armadillo.gT）。返回需要广播的 DATA_STATE 包。
+// 调用方必须持有 entityMu。
+func (s *Server) armadilloAlarmLocked(m *mob) []byte {
+	if m == nil || m.Kind != mobArmadillo {
+		return nil
+	}
+	m.ArmadilloDangerTicks = armadilloDangerMemoryTicks
+	if m.ArmadilloState != armadilloIdle {
+		return nil
+	}
+	return s.armadilloSetStateLocked(m, armadilloRolling)
+}
+
+// armadilloCalmLocked 立即解除蜷缩（原版 Armadillo.gU）：panicked 环境伤害
+// 会强制展开，以便逃跑。返回需要广播的 DATA_STATE 包。
+// 调用方必须持有 entityMu。
+func (s *Server) armadilloCalmLocked(m *mob) []byte {
+	if m == nil || m.Kind != mobArmadillo || m.ArmadilloState == armadilloIdle {
+		return nil
+	}
+	m.ArmadilloDangerTicks = 0
+	return s.armadilloSetStateLocked(m, armadilloIdle)
+}
+
+// armadilloWithinThreatRange 复刻 ArmadilloScareDetectedSensor 的 7×2×7
+// 碰撞盒扩张（cto.i 的 dj().c(7.0, 2.0, 7.0)）。
+func armadilloWithinThreatRange(m *mob, x, y, z float64) bool {
+	return math.Abs(x-m.X) <= armadilloThreatRange &&
+		math.Abs(y-m.Y) <= armadilloThreatHeight &&
+		math.Abs(z-m.Z) <= armadilloThreatRange
+}
+
+// armadilloThreatenedLocked 判断犰狳附近是否有威胁：疾跑/乘坐载具的玩家、
+// #minecraft:undead 生物，或最近攻击它且仍在 7×2×7 范围内的生物
+// （1.21.11 Armadillo.i(chl) 与 ArmadilloScareDetectedSensor）。
+// 调用方必须持有 entityMu。
+func (s *Server) armadilloThreatenedLocked(m *mob, targets []mobTargetPlayer) bool {
+	for i := range targets {
+		t := &targets[i]
+		if t.player == nil || t.player.gameModeID() == uint8(config.GameModeSpectator) {
+			continue
+		}
+		if !armadilloWithinThreatRange(m, t.x, t.y, t.z) {
+			continue
+		}
+		if t.player.sprintingStatus() || t.player.mountedVehicle.Load() != 0 {
+			return true
+		}
+	}
+	if m.HurtByMobTicks > 0 && m.HurtByMobID != 0 {
+		if attacker := s.mobs[m.HurtByMobID]; attacker != nil && !attacker.Dead &&
+			attacker.Dim == m.Dim && armadilloWithinThreatRange(m, attacker.X, attacker.Y, attacker.Z) {
+			return true
+		}
+	}
+	for _, other := range s.mobs {
+		if other == nil || other == m || other.Dead || other.Dim != m.Dim {
+			continue
+		}
+		if !registry.EntityTypeInTag("minecraft:undead", other.TypeID) {
+			continue
+		}
+		if armadilloWithinThreatRange(m, other.X, other.Y, other.Z) {
+			return true
+		}
+	}
+	return false
+}
+
+// tickArmadillo 推进 1.21.11 Armadillo 的状态机：危险记忆 TTL 为 80 tick；
+// rolling 持续 10 tick 后进入 scared；scared 在记忆剩余 <30 tick 时开始
+// unrolling（unroll_start）；unrolling 在威胁重新出现（TTL >30）时回到
+// scared，否则按 30 tick 动画结束回到 idle。scared 期间每 150–449 tick
+// 发送一次 peek 实体事件（事件 64）。只在状态改变时返回 DATA_STATE 包，
+// 避免每 tick 重复广播。调用方必须持有 entityMu。
+func (s *Server) tickArmadillo(m *mob, targets []mobTargetPlayer) []pendingPacket {
+	if m == nil || m.Kind != mobArmadillo {
+		return nil
+	}
+	if m.ArmadilloState != armadilloIdle && m.ArmadilloStateTicks < 1<<30 {
+		m.ArmadilloStateTicks++
+	}
+	if m.ArmadilloDangerTicks > 0 {
+		m.ArmadilloDangerTicks--
+	}
+	if s.armadilloThreatenedLocked(m, targets) {
+		m.ArmadilloDangerTicks = armadilloDangerMemoryTicks
+	}
+	var packets []pendingPacket
+	appendState := func(state armadilloState) {
+		if packet := s.armadilloSetStateLocked(m, state); packet != nil {
+			packets = append(packets, pendingPacket{dim: m.Dim, packet: packet, x: m.X, z: m.Z})
+		}
+	}
+	switch m.ArmadilloState {
+	case armadilloIdle:
+		if m.ArmadilloDangerTicks > 0 {
+			appendState(armadilloRolling)
+		}
+	case armadilloRolling:
+		if m.ArmadilloStateTicks > armadilloRollingTicks {
+			appendState(armadilloScared)
+		}
+	case armadilloScared:
+		if m.ArmadilloDangerTicks < armadilloScaredUnrollTicks {
+			appendState(armadilloUnrolling)
+			break
+		}
+		if m.ArmadilloDangerTicks > armadilloPeekRefreshTicks {
+			if m.ArmadilloPeekTicks > 0 {
+				m.ArmadilloPeekTicks--
+			}
+			if m.ArmadilloPeekTicks == 0 {
+				packets = append(packets, pendingPacket{
+					dim:    m.Dim,
+					packet: protocol.EncodeEntityEvent(m.ID, protocol.EntityEventArmadilloPeek),
+					x:      m.X, z: m.Z,
+				})
+				m.ArmadilloPeekTicks = armadilloPeekBaseTicks + s.nextInt(armadilloPeekRandomTicks)
+			}
+		}
+	case armadilloUnrolling:
+		if m.ArmadilloDangerTicks > armadilloScaredUnrollTicks {
+			appendState(armadilloScared)
+		} else if m.ArmadilloStateTicks >= armadilloUnrollingTicks {
+			appendState(armadilloIdle)
+		}
 	}
 	return packets
 }
@@ -1284,6 +1640,24 @@ func sanitizeProfileProperties(properties []profileProperty) []profileProperty {
 	return out
 }
 
+// rollHorseJumpStrength 按 1.21.11 AbstractHorse 子类的生成属性初始化
+// jump_strength：Horse/SkeletonHorse 为 0.4 + 3 个 uniform(0,0.2)，
+// Donkey/Mule 为 0.5，ZombieHorse 为 0.5 + 3 个 uniform(0,1/15)。
+// 非马类返回 0，不消耗随机数。
+func (s *Server) rollHorseJumpStrength(kind mobKind) float64 {
+	unit := func() float64 { return float64(s.nextRandom()%1_000_000) / 1_000_000 }
+	switch kind {
+	case mobHorse, mobSkeletonHorse:
+		return 0.4 + unit()*0.2 + unit()*0.2 + unit()*0.2
+	case mobDonkey, mobMule:
+		return 0.5
+	case mobZombieHorse:
+		return 0.5 + (unit()+unit()+unit())/15
+	default:
+		return 0
+	}
+}
+
 // addMob 生成一只指定种类的生物并把 Add Entity 广播给同维度的附近玩家。
 func (s *Server) addMob(dim world.Dimension, kind mobKind, x, y, z float64) *mob {
 	return s.addMobSpawn(dim, kind, x, y, z, 0, false)
@@ -1302,6 +1676,27 @@ func (s *Server) addBabyMob(dim world.Dimension, kind mobKind, x, y, z float64) 
 
 // addMobSpawn 是 addMob/addMobSized/addBabyMob 的共同实现。
 func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64, size int, forceBaby bool) *mob {
+	return s.addMobSpawnConfigured(dim, kind, x, y, z, size, forceBaby, nil)
+}
+
+// addMobSpawnConfigured 与 addMobSpawn 相同，但在构建 Add Entity 与元数据包
+// 之前调用 configure。肩乘鹦鹉下肩时用它恢复被移除实体的生命、朝向、主人、
+// 坐下与自定义名，确保首次同步就是最终状态。
+func (s *Server) addMobSpawnConfigured(dim world.Dimension, kind mobKind, x, y, z float64, size int, forceBaby bool, configure func(*mob)) *mob {
+	return s.addMobSpawnWithPandaGenes(dim, kind, x, y, z, size, forceBaby, -1, -1, configure)
+}
+
+// addPandaOffspringMob 生成一只继承父母基因的幼年熊猫。基因在 Add Entity
+// 与元数据包构造前写入，避免先发随机基因再补发的中间态。
+func (s *Server) addPandaOffspringMob(dim world.Dimension, x, y, z float64, main, hidden uint8) *mob {
+	return s.addMobSpawnWithPandaGenes(dim, mobPanda, x, y, z, 0, true, int(main), int(hidden), nil)
+}
+
+// addMobSpawnWithPandaGenes 是 addMobSpawn 的实现；mainGene/hiddenGene 为
+// 负数时按原版生成规则随机（主基因沿用既有 0–6 均匀分布，隐藏基因使用
+// Panda.Gene.getRandom 的 1/16 权重表）。configure 在 Add Entity/元数据包
+// 构造前执行，用于恢复肩乘鹦鹉等预配置状态。
+func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x, y, z float64, size int, forceBaby bool, mainGene, hiddenGene int, configure func(*mob)) *mob {
 	if kind >= mobKindCount {
 		return nil
 	}
@@ -1327,6 +1722,7 @@ func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64,
 		PrevX: x,
 		PrevZ: z,
 	}
+	m.HorseJumpStrength = s.rollHorseJumpStrength(kind)
 	if kind == mobMagmaCube {
 		if size <= 0 {
 			size = 2
@@ -1336,8 +1732,20 @@ func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64,
 		m.Health = float32(size * size * 4)
 	}
 	s.rollMobEquipment(m)
+	if kind == mobFrog {
+		m.FrogVariant = s.frogVariantAt(dim, x, z)
+	}
 	if kind == mobPanda {
-		m.PandaVariant = uint8(s.nextRandom() % 7)
+		if mainGene >= 0 {
+			m.PandaVariant = uint8(mainGene)
+		} else {
+			m.PandaVariant = uint8(s.nextRandom() % 7)
+		}
+		if hiddenGene >= 0 {
+			m.PandaHiddenVariant = uint8(hiddenGene)
+		} else {
+			m.PandaHiddenVariant = pandaGeneFromRoll(s.nextRandom())
+		}
 	}
 	if kind == mobMannequin {
 		// Mannequin.defineSynchedData 默认隐藏所有模型层、右手与描述组件。
@@ -1348,19 +1756,36 @@ func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64,
 	if kind == mobVex {
 		m.LifeTicks = 1200 // 原版 Vex 召唤后约 60 秒消失
 	}
+	if kind == mobLlama || kind == mobTraderLlama {
+		// 原版 Llama.finalizeSpawn 在生成时随机强度 1–5，库存列数
+		// （getInventoryColumns）与箱子格数（3 × strength）都由它决定。
+		m.LlamaStrength = 1 + int(s.nextRandom()%5)
+	}
+	if kind == mobAllay {
+		// 生成元数据直接带上当前跳舞状态；之后由 tickMobs 在状态变化时同步。
+		m.AllayDancing = s.allayDancing(m)
+	}
 	if kind == mobWarden {
 		// 声波在射程内需要先蓄力 34 tick（原版 SonicBoom 的
 		// TICKS_BEFORE_PLAYING_SOUND），因此生成后首枚声波同样从蓄力开始。
 		m.ShootCooldown = wardenSonicBoomChargeTicks
 	}
 	m.AirTicks = 300 // 原版 Mob 默认 300 tick 氧气
-	if kind == mobChicken {
+	if kind == mobChicken || kind == mobTurtle {
+		// 鸡与海龟共用 EggTicks（原版两者都是 6000–12000 tick 的下蛋
+		// 倒计时）；两者由 Kind 分流，互不影响。
 		m.EggTicks = mobChickenEggMinTicks + s.nextInt(mobChickenEggMaxTicks-mobChickenEggMinTicks+1)
 	}
 	// 原版 AgeableMob.finalizeSpawn：nextFloat() < 0.05 生成幼年个体。
 	if forceBaby || (stats.ageable && s.nextRandom()%20 == 0) {
 		m.Baby = true
 		m.AgeTicks = mobBabyGrowTicks
+	}
+	// 特殊状态必须在构建生成包之前写入；同时刷新受伤传送基准，
+	// 避免恢复后的第一帧被误判为“上一帧之后受伤”。
+	if configure != nil {
+		configure(m)
+		m.PrevHealth = m.Health
 	}
 	// 生成包在发布到 s.mobs 前构造；发布后 tick goroutine 可能同时修改字段。
 	if m.FireTicks > 0 {
@@ -1377,6 +1802,10 @@ func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64,
 		for _, packet := range packets {
 			player.tryWrite(packet)
 		}
+	}
+	if kind == mobCreaking {
+		// 鸣骇者与附近的 Creaking Heart 绑定（见 creaking_heart.go）。
+		s.bindCreakingHeart(m)
 	}
 	slog.Debug("mob spawned", "id", logID, "kind", stats.name, "x", logX, "y", logY, "z", logZ)
 	return m
@@ -1544,9 +1973,19 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		s.entityMu.Unlock()
 		return
 	}
+	if m.Kind == mobCreaking && m.HasHeart {
+		// 鸣骇者本体不掉血，伤害转嫁给心脏（创造模式不转嫁，保留原有的
+		// “创造模式下鸣骇者免伤”可观察行为）；旁观模式已在函数开头拦截。
+		creakingID := m.ID
+		creative := player.gameModeID() == uint8(config.GameModeCreative)
+		s.entityMu.Unlock()
+		if !creative {
+			s.damageCreakingViaHeart(creakingID, playerMeleeDamage(player))
+		}
+		return
+	}
 	player.lastAttackEntityID.Store(m.ID)
 	player.lastAttackAt.Store(s.worldAge.Load())
-	m.HurtCooldown = mobHurtCooldownTicks
 	held := player.inventory.Get(player.selectedHotbarSlot())
 	damage := playerMeleeDamage(player)
 	// 重锤下落攻击：按落距追加额外伤害；暴击随后把基础伤害与下落加成一起
@@ -1561,6 +2000,16 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	// 锋利/亡灵杀手/节肢杀手（数值展开自 1.21.11 附魔数据）。
 	damage += s.meleeEnchantDamage(held, m)
+	// 蜷缩中的犰狳按原版 Armadillo.hurt 把伤害变为 (amount-1)/2；
+	// 减到 0 时不再进入受击结算（LivingEntity.hurt 对 <=0 返回 false）。
+	if m.Kind == mobArmadillo && m.ArmadilloState != armadilloIdle {
+		damage = armadilloReducedDamage(m, damage)
+		if damage <= 0 {
+			s.entityMu.Unlock()
+			return
+		}
+	}
+	m.HurtCooldown = mobHurtCooldownTicks
 	var packets [][]byte
 	// 狼铠：原版 Wolf.actuallyHurt 完全吸收伤害（生命值不变），改为消耗铠甲耐久。
 	armorAbsorbed := s.absorbWolfArmorDamage(m, damage, s.playerAttackDamageTypeID, &packets)
@@ -1570,6 +2019,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	// Wither 半血后的护甲阶段按倍率减伤。
 	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
+	// 荆棘：被近战攻击的生物按护甲上的荆棘等级概率把伤害反弹给攻击者
+	// （原版 post_attack；反弹在解锁后结算，用 minecraft:thorns 伤害类型）。
+	thornsReflect := s.mobThornsReflect(m)
 	kind := m.Kind
 	m.HurtByName = player.name
 	m.HurtByTicks = 200 // 10 秒仇恨窗口；原版 HurtByTargetGoal 持续到目标失效。
@@ -1593,6 +2045,20 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 			s.mobHurtSound(kind), protocol.SoundCategoryHostile, m.ID, 1, 1, 0))
 	}
 	died := m.Health <= 0
+	if !died && damage > 0 {
+		// 玩家近战在伤害结算点直接触发 Axolotl.hurtServer 的装死判定；
+		// 其他伤害源由 tickAxolotlPlayDead 的生命值下降检测覆盖。
+		if packet := s.tryEnterAxolotlPlayDead(m, damage, m.Health+damage); packet != nil {
+			packets = append(packets, packet)
+		}
+	}
+	// 犰狳被生物/玩家近战击中时刷新危险记忆并进入 rolling（原版
+	// Armadillo.actuallyHurt 的 gT 调用）；死亡时不再广播状态变化。
+	if !died {
+		if packet := s.armadilloAlarmLocked(m); packet != nil {
+			packets = append(packets, packet)
+		}
+	}
 	// 猪灵受击后激怒（原版猪灵未被激怒时保持中立）。
 	if mobNeutralUntilProvoked(kind) || kind == mobSpider {
 		m.Angry = true
@@ -1656,10 +2122,19 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	x, y, z := m.X, m.Y, m.Z
 	dim := m.Dim
+	reinforce := !died && isZombieReinforcementKind(kind) && s.nextRandom()%100 < 5
 	s.entityMu.Unlock()
 
+	if reinforce {
+		s.spawnZombieReinforcement(dim, x, y, z)
+	}
 	for _, packet := range packets {
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	}
+	// 荆棘反弹：伤害类型是 minecraft:thorns，因此不会再次触发荆棘。
+	if thornsReflect > 0 {
+		position := [3]float64{x, y, z}
+		s.damagePlayer(player, thornsReflect, mobKinds[kind].name, m.ID, thornsDamageTypeID(), &position)
 	}
 	// 重锤下落攻击命中后重置下落起点（原版把 fallDistance 归零）：命中前
 	// 累计的摔落伤害不再结算，之后继续下落从当前高度重新累计。
@@ -1673,10 +2148,16 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if died {
 		slog.Info("mob killed", "id", m.ID, "player", player.name)
 		s.incrementScoreboardCriteria(player.name, "totalKillCount", 1)
+		// 直接近战击杀：在 entityMu 之外授予击杀进度条件（环境伤害与
+		// 投射物致死不走这里）。
+		advancementTriggerKillEntity(s, player, mobKinds[kind].name)
 		baby := m.Baby
-		s.dropMobLoot(kind, dim, x, y, z, lootingLevel(held), baby, true)
-		// 与原版一致：击杀经验以经验球形式掉落（玩家靠近后拾取）。
-		s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
+		sculkConsumed := s.dropMobLoot(kind, dim, x, y, z, lootingLevel(held), baby, true)
+		// 与原版一致：击杀经验以经验球形式掉落（玩家靠近后拾取）。幽匿
+		// 催化剂 bloom 已把经验转换成 sculk charge 时不再掉落经验球。
+		if !sculkConsumed {
+			s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
+		}
 	}
 }
 
@@ -1926,16 +2407,21 @@ func chargedCreeperHead(kind mobKind) string {
 // 蜘蛛 1/3 掉落蜘蛛眼）。抢夺等级附加在原版掉落表上：
 // 常规掉落 + uniform(0..等级)，蜘蛛眼同样附加。playerKill 用于原版
 // “killed_by_player”条件的掉落（湿海绵、金锭、潮汐纹饰模板）。
-func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64, looting int32, baby bool, playerKill bool) {
+//
+// 返回值报告死亡位置 8 格内是否存在幽匿催化剂：存在时死亡经验已转换为
+// sculk charge（原版 SculkCatalystBlockEntity 监听 ENTITY_DIE 后调用
+// LivingEntity.skipDropExperience），调用方不应再生成经验球。
+func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64, looting int32, baby bool, playerKill bool) bool {
+	sculkConsumed := s.bloomSculkCatalyst(dim, x, y, z, sculkCatalystChargeForMob(kind, baby))
 	if !s.rules.doMobLoot.Load() {
-		return
+		return sculkConsumed
 	}
 	spawn := func(name string, count int32) {
 		s.spawnMobLootItem(dim, x, y, z, name, count)
 	}
 	// 原版动物战利品表带 is_baby 条件：幼年 Animal 不掉落物品。
 	if baby && mobVanillaCategoryOf(kind) == vanillaMobCreature {
-		return
+		return sculkConsumed
 	}
 	switch kind {
 	case mobDrowned:
@@ -2155,6 +2641,7 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 	case mobGlowSquid:
 		spawn("minecraft:glow_ink_sac", 1+int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	}
+	return sculkConsumed
 }
 
 // damagePlayer 对玩家应用伤害：扣血、发送受伤动画与事件、播放音效，
@@ -2184,6 +2671,9 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 	if !applied {
 		return false
 	}
+	// 本批功能要求受伤时肩乘鹦鹉下肩（原版只在死亡/落水/下落/飞行/睡眠/
+	// 细雪时下肩；伤害路径的额外触发见 docs/FEATURE_PLAN_50.md 第 6 项）。
+	s.dismountShoulderParrots(player)
 	// 记录伤害来源供驯服狼/盟友 AI 保护主人；环境伤害的 sourceMobID 为 0。
 	if sourceMobID != 0 && sourceMobID != player.entityID {
 		player.lastHurtEntityID.Store(sourceMobID)
@@ -2244,6 +2734,11 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 			}
 			s.spawnXPOrbs(player.dimensionID(), px, py+0.5, pz, dropped)
 		}
+	}
+	// 荆棘：被近战攻击时按护甲上的荆棘等级概率把伤害反弹给攻击者
+	// （原版 post_attack；箭矢等远程伤害不触发，见 playerThornsReflect）。
+	if reflect := s.playerThornsReflect(player, damageTypeID, sourceMobID); reflect > 0 {
+		s.applyThornsReflect(player, sourceMobID, reflect)
 	}
 	return true
 }

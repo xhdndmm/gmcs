@@ -30,6 +30,9 @@ import (
 //   - 洞穴藤蔓：cave_vines 是带 age 的生长尖端、cave_vines_plant 是本体，
 //     随机刻向下生长（GrowingPlantHeadBlock，age 上限 25）、浆果再生，
 //     右键采摘浆果（CaveVines.use，掉落发光浆果并清除 berries）。
+//   - 普通藤蔓/垂泪藤/缠怨藤：vine 随机刻沿实心面扩散（VineBlock.randomTick
+//     的近似）；weeping_vines/twisting_vines 按 GrowingPlantHeadBlock 的 age
+//     上限 25 向下/向上生长（见 vines.go）。
 //   - BuddingAmethystBlock.randomTick：紫水晶母岩的随机刻推进相邻的紫水晶
 //     芽/簇（母岩本身不变，芽/簇没有随机刻）。
 //
@@ -70,10 +73,11 @@ var plantableCrops = map[string]string{
 	"minecraft:pitcher_pod":       "minecraft:pitcher_crop",
 }
 
-// growableCropBlocks 是登记进随机刻表的方块（均受 registry.BlockStateAge
+// growableCropBlocks 是登记进随机刻表的方块（作物由 registry.BlockStateAge
 // 支持；nether_wart 使用独立的 1/10 增长规则，其余使用 CropBlock 生长公式）。
-// 紫水晶母岩没有 age 属性，是唯一“随机刻推进相邻方块”的条目：它把相邻的
-// 紫水晶芽/簇推进一级（见 tickBuddingAmethystAt）。
+// 紫水晶母岩没有 age 属性，随机刻推进相邻的紫水晶芽/簇（见
+// tickBuddingAmethystAt）；滴水石锥同样没有 age 属性，随机刻执行水滴转移
+// （见 tickPointedDripstoneAt）。
 var growableCropBlocks = []string{
 	"minecraft:wheat",
 	"minecraft:beetroots",
@@ -92,7 +96,22 @@ var growableCropBlocks = []string{
 	// （本体不生长，但随机刻会再生浆果），两者都参与随机刻。
 	"minecraft:cave_vines",
 	"minecraft:cave_vines_plant",
+	// 藤蔓：vine 随机刻沿实心面扩散/补面；weeping_vines（向下）与
+	// twisting_vines（向上）是带 age 的生长尖端。对应的 *_vines_plant 本体
+	// 没有随机刻行为，不登记。
+	"minecraft:vine",
+	"minecraft:weeping_vines",
+	"minecraft:twisting_vines",
 	"minecraft:budding_amethyst",
+	// 滴水石锥不是作物，但复用同一张随机刻登记表执行水滴转移
+	// （tickPointedDripstoneAt）；只有锥体起点会实际生效。
+	"minecraft:pointed_dripstone",
+	// 草方块/菌丝体/菌岩没有 age 属性，随机刻执行扩散或退化
+	// （见 block_spread.go）；同样复用随机刻登记表。
+	"minecraft:grass_block",
+	"minecraft:mycelium",
+	"minecraft:crimson_nylium",
+	"minecraft:warped_nylium",
 }
 
 // cocoaBlockName 是可可豆方块名。
@@ -311,6 +330,23 @@ func (s *Server) tickCropAt(key containerKey) {
 		return
 	}
 	state := w.BlockAt(key.x, key.y, key.z)
+	// 海龟蛋不是作物，但复用同一张随机刻登记表推进孵化。
+	if name, ok := s.blockNameOf(state); ok && name == turtleEggBlockName {
+		s.turtleEggRandomTick(w, key.dim, key.x, key.y, key.z, state)
+		return
+	}
+	if name, ok := s.blockNameOf(state); ok && name == cactusBlockName {
+		s.cactusRandomTick(w, key.dim, key.x, key.y, key.z, state)
+		return
+	}
+	if name, ok := s.blockNameOf(state); ok && name == bambooBlockName {
+		s.bambooRandomTick(w, key.dim, key.x, key.y, key.z, state)
+		return
+	}
+	if name, ok := s.blockNameOf(state); ok && name == kelpBlockName {
+		s.kelpRandomTick(w, key.dim, key.x, key.y, key.z, state)
+		return
+	}
 	if !isGrowableCropState(state) {
 		// 已被破坏或替换（玩家收割、活塞推动、流体冲走等）。
 		s.unregisterCrop(key.dim, key.x, key.y, key.z)
@@ -321,6 +357,14 @@ func (s *Server) tickCropAt(key containerKey) {
 		grew bool
 	)
 	name, hasName := s.blockNameOf(state)
+	if hasName && (name == grassBlockName || name == myceliumBlockName) {
+		s.spreadingDirtTick(w, key.dim, key.x, key.y, key.z, state)
+		return
+	}
+	if hasName && (name == crimsonNyliumBlockName || name == warpedNyliumBlockName) {
+		s.nyliumRandomTick(w, key.dim, key.x, key.y, key.z)
+		return
+	}
 	if hasName && name == pitcherCropName {
 		s.tickPitcherAt(w, key, state)
 		return
@@ -337,8 +381,24 @@ func (s *Server) tickCropAt(key containerKey) {
 		s.tickCaveVinesAt(w, key, state, name)
 		return
 	}
+	if hasName && name == vineBlockName {
+		s.tickVineAt(w, key, state)
+		return
+	}
+	if hasName && name == weepingVinesBlockName {
+		s.tickWeepingVinesAt(w, key, state)
+		return
+	}
+	if hasName && name == twistingVinesBlockName {
+		s.tickTwistingVinesAt(w, key, state)
+		return
+	}
 	if hasName && name == buddingAmethystName {
 		s.tickBuddingAmethystAt(w, key)
+		return
+	}
+	if hasName && name == pointedDripstoneBlockName {
+		s.tickPointedDripstoneAt(w, key, state)
 		return
 	}
 	switch {
@@ -1070,6 +1130,15 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	// 洞穴藤蔓的 age 只在 cave_vines 上，不在作物表里，单独处理。
 	if name == caveVinesBlockName || name == caveVinesPlantBlockName {
 		return s.applyCaveVinesBoneMeal(w, dim, pos, state)
+	}
+	if name == "minecraft:glow_lichen" {
+		return s.applyGlowLichenBoneMeal(w, dim, pos)
+	}
+	if name == seaPickleBlockName {
+		return s.applySeaPickleBoneMeal(w, dim, pos, state)
+	}
+	if name == "minecraft:moss_block" {
+		return s.applyMossBoneMeal(w, dim, pos)
 	}
 	if name == netherWartBlockName || !isGrowableCropState(state) {
 		return false

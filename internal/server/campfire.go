@@ -6,6 +6,7 @@ package server
 
 import (
 	"log/slog"
+	"math"
 	"sync"
 
 	"gmcs/internal/config"
@@ -36,15 +37,14 @@ import (
 //     并回退烹饪进度，内容物在方块被破坏时才掉落；因此不实现原版熄火时的
 //     “进度每 tick 回退 2”逻辑（熄灭后槽位已空）；
 //   - 熄灭用水桶会留下空桶（近似原版），用铲子熄灭的原版行为未经核对；
-//   - 站到营火上受到火焰伤害在两种营火上均未实现（原版 CampfireBlock.entityInside：
+//   - 站到营火上受到火焰伤害按原版 CampfireBlock.entityInside 实现：
 //     campfire 1 点、soul_campfire 2 点，两者使用同一伤害类型
-//     minecraft:campfire；1.21.11 的 damage_type 注册表里没有单独的
-//     soul_campfire，所以“伤害类型不同”实际是“伤害数值与粒子不同”）；
+//     minecraft:campfire；伤害频率由 0.5 秒受击无敌帧限制；粒子仍未实现；
 //   - 粒子/音效同样未实现：原版两种营火播放同一个 block.campfire.crackle，
 //     粒子则分别是 campfire_cosy_smoke / campfire_signal_smoke 与
 //     soul_fire_flame + soul（本次功能不验证客户端表现）；
-//   - 用打火石点燃熄灭的营火（原版 FlintAndSteelItem 的 CampfireBlock.canLight
-//     分支）在两种营火上同样未实现；
+//   - 用打火石重新点燃熄灭的营火已实现（原版 FlintAndSteelItem 的
+//     CampfireBlock.canLight 分支）；点燃已点燃的营火仍走常规火焰放置逻辑；
 //   - 未发送 Block Entity Data 包：客户端不会显示营火上的食物（本次功能
 //     不验证客户端表现）。
 
@@ -69,6 +69,10 @@ const (
 	campfireFallbackCookTicks = 600
 	// campfireScanInterval 是扫描已加载区块补充注册营火的间隔（tick）。
 	campfireScanInterval = 20
+	// campfireStandingDamage / soulCampfireStandingDamage 是实体站在点燃的
+	// 普通/灵魂营火上每次结算的伤害（原版 CampfireBlock.entityInside）。
+	campfireStandingDamage     = 1
+	soulCampfireStandingDamage = 2
 )
 
 // campfireState 是一个营火的运行时状态：4 个食物槽与各自的烹饪进度。
@@ -150,6 +154,38 @@ func campfireLitState(state uint16, lit bool) (uint16, bool) {
 func isCampfireState(state uint16) bool {
 	name, ok := registry.BlockNameByState(state)
 	return ok && isCampfireBlockName(name)
+}
+
+// standingCampfireDamage 返回实体脚部所在方块为点燃营火时的每次伤害：
+// 普通营火 1 点、灵魂营火 2 点。调用方按每 tick 尝试结算，实际频率由
+// 0.5 秒受击无敌帧限制。脚部高度取 floor(y)，与玩家/生物站在营火顶面
+// （约 y+0.4375）时的方块坐标一致。
+func standingCampfireDamage(w *world.World, x, y, z float64) (float32, bool) {
+	if w == nil {
+		return 0, false
+	}
+	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	state := w.BlockAt(bx, by, bz)
+	if !campfireLitOf(state) {
+		return 0, false
+	}
+	name, ok := registry.BlockNameByState(state)
+	if !ok || !isCampfireBlockName(name) {
+		return 0, false
+	}
+	if name == soulCampfireBlockName {
+		return soulCampfireStandingDamage, true
+	}
+	return campfireStandingDamage, true
+}
+
+// standingLavaCauldron 报告实体脚部所在方块是否为岩浆锅。
+func standingLavaCauldron(w *world.World, x, y, z float64) bool {
+	if w == nil {
+		return false
+	}
+	name, ok := registry.BlockNameByState(w.BlockAt(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
+	return ok && name == "minecraft:lava_cauldron"
 }
 
 // registerCampfire 注册（或返回已有的）营火运行时状态。
@@ -521,6 +557,20 @@ func (s *Server) tryCampfireUse(player *session, w *world.World, use protocol.Us
 				slot := player.selectedHotbarSlot()
 				player.inventory.Set(slot, emptyBucket)
 				player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), emptyBucket.AppendSlot(nil)))
+			}
+		}
+		// 水瓶/喷溅水瓶也能熄灭营火；水瓶留下玻璃瓶，喷溅水瓶直接消耗。
+		if held.ItemID != 0 && held.PotionID == 0 {
+			if heldName, _ := registry.ItemName(held.ItemID); heldName == "minecraft:potion" {
+				extinguish = true
+				if player.gameModeID() != uint8(config.GameModeCreative) {
+					player.replaceConsumedWith(player.selectedHotbarSlot(), "minecraft:glass_bottle")
+				}
+			} else if heldName == "minecraft:splash_potion" {
+				extinguish = true
+				if player.gameModeID() != uint8(config.GameModeCreative) {
+					s.consumeHeldItem(player)
+				}
 			}
 		}
 		if extinguish {

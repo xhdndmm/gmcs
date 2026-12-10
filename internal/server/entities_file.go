@@ -343,12 +343,28 @@ type mobRecord struct {
 	Size int `json:"size,omitempty"`
 	// Saddle 是猪是否已装备鞍。
 	Saddle bool `json:"saddle,omitempty"`
+	// Chest/LlamaStrength/Storage 是箱子驴/骡/羊驼的箱子状态、羊驼强度
+	// 与库存（与载具库存相同的 playerItem 槽位格式）。
+	Chest         bool         `json:"chest,omitempty"`
+	LlamaStrength int          `json:"llama_strength,omitempty"`
+	Storage       []playerItem `json:"storage,omitempty"`
 	// Sheared 是羊是否已被剪毛。
 	Sheared bool `json:"sheared,omitempty"`
-	// PandaVariant 是熊猫主基因（0–6）。
-	PandaVariant uint8 `json:"panda_variant,omitempty"`
+	// FrogVariant 是青蛙变体（0 temperate、1 warm、2 cold）。
+	FrogVariant uint8 `json:"frog_variant,omitempty"`
+	// PandaVariant/PandaHiddenVariant 是熊猫主基因与隐藏基因（0–6）。
+	// 旧存档缺少隐藏基因时按 normal(0) 恢复。
+	PandaVariant       uint8 `json:"panda_variant,omitempty"`
+	PandaHiddenVariant uint8 `json:"panda_hidden_variant,omitempty"`
+	// CarriedBlockStateID 是末影人 DATA_CARRY_STATE 的方块状态全局 ID
+	// （0=空手）；CarriedBlockState 保存方块名作为跨注册表版本的回退。
+	CarriedBlockStateID uint16 `json:"carried_block_state_id,omitempty"`
+	CarriedBlockState   string `json:"carried_block_state,omitempty"`
 	// LifeTicks 是恼鬼等临时召唤生物的剩余寿命。
 	LifeTicks int `json:"life_ticks,omitempty"`
+	// RaidCaptain 是袭击队长标记；false 时省略字段，旧存档缺少该字段时
+	// 按非队长恢复。
+	RaidCaptain bool `json:"raid_captain,omitempty"`
 	// PersistenceRequired 禁止按距离反弃用。
 	PersistenceRequired bool `json:"persistence_required,omitempty"`
 	NoAI                bool `json:"no_ai,omitempty"`
@@ -381,6 +397,10 @@ type mobRecord struct {
 	TradeXP        int32                 `json:"trade_xp,omitempty"`
 	TradeLevel     int32                 `json:"trade_level,omitempty"`
 	TradeRestockAt int64                 `json:"trade_restock_at,omitempty"`
+	// Profession/JobSite 是村民职业（0 = 无业）与认领的工作站坐标；
+	// 旧存档缺少字段时按无业/无工作站恢复。
+	Profession uint8 `json:"profession,omitempty"`
+	JobSite    []int `json:"job_site,omitempty"`
 }
 
 // merchantOfferRecord 是交易报价的 JSON 形式（物品名 + 数量，避免存档依赖 ID）。
@@ -419,6 +439,15 @@ func storedMobEquipment(m *mob) []playerItem {
 		})
 	}
 	return items
+}
+
+// storedMobJobSite 返回村民认领的工作站坐标；没有工作站时返回 nil
+// （JSON 中省略 job_site 字段）。
+func storedMobJobSite(m *mob) []int {
+	if !m.HasJobSite {
+		return nil
+	}
+	return []int{m.JobSite[0], m.JobSite[1], m.JobSite[2]}
 }
 
 // storedMerchantOffers 把报价转换为名称记录；未知物品的报价被跳过。
@@ -484,6 +513,53 @@ func leashHolderHex(uuid [16]byte) string {
 	return hex.EncodeToString(uuid[:])
 }
 
+// storedStackSlots 把容器库存转换为带槽位下标的持久化记录（空槽省略）。
+// 箱子船/箱子矿车与箱子驴/骡/羊驼共用同一套组件序列化。
+func storedStackSlots(stacks []item.Stack) []playerItem {
+	var items []playerItem
+	for slot, stack := range stacks {
+		if stack.IsEmpty() {
+			continue
+		}
+		name, ok := registry.ItemName(stack.ItemID)
+		if !ok {
+			continue
+		}
+		items = append(items, playerItem{
+			Slot: slot, Item: name, Count: stack.Count, Potion: stack.PotionID,
+			Damage: stack.Damage, RepairCost: stack.RepairCost, CustomName: stack.CustomName,
+			Enchantments: storedEnchantments(stack.Enchantments),
+			TrimPattern:  stack.TrimPattern, TrimMaterial: stack.TrimMaterial,
+			Components: storedComponents(stack.Components),
+		})
+	}
+	return items
+}
+
+// loadStackSlots 把持久化槽位记录恢复到指定格数的库存；越界槽位与无效
+// 物品被跳过，保留 potion/伤害/附魔/纹饰/组件。
+func loadStackSlots(records []playerItem, slots int) []item.Stack {
+	stacks := make([]item.Stack, slots)
+	for _, stored := range records {
+		if stored.Slot < 0 || stored.Slot >= len(stacks) || stored.Count <= 0 {
+			continue
+		}
+		stack, err := item.FromName(stored.Item, stored.Count)
+		if err != nil {
+			continue
+		}
+		stack.PotionID = stored.Potion
+		stack.Damage = stored.Damage
+		stack.RepairCost = stored.RepairCost
+		stack.CustomName = stored.CustomName
+		stack.Enchantments = itemEnchantments(stored.Enchantments)
+		applyStoredTrim(&stack, stored)
+		applyStoredComponents(&stack, stored.Components)
+		stacks[stored.Slot] = sanitizeStoredStack(stack)
+	}
+	return stacks
+}
+
 // saveEntities 把全部维度中的生物、掉落物与箭矢写入各自目录（原子写入）。
 func (s *Server) saveEntities() error {
 	s.entitySaveMu.Lock()
@@ -535,9 +611,17 @@ func (s *Server) saveEntities() error {
 			EggTicks:                   m.EggTicks,
 			Size:                       m.Size,
 			Saddle:                     m.Saddle,
+			Chest:                      m.Chest,
+			LlamaStrength:              m.LlamaStrength,
+			Storage:                    storedStackSlots(m.Storage),
 			Sheared:                    m.Sheared,
+			FrogVariant:                m.FrogVariant,
 			PandaVariant:               m.PandaVariant,
+			PandaHiddenVariant:         m.PandaHiddenVariant,
+			CarriedBlockStateID:        m.CarriedBlock,
+			CarriedBlockState:          endermanCarriedBlockName(m.CarriedBlock),
 			LifeTicks:                  m.LifeTicks,
+			RaidCaptain:                m.RaidCaptain,
 			PersistenceRequired:        m.PersistenceRequired,
 			NoAI:                       m.NoAI,
 			Invulnerable:               m.Invulnerable,
@@ -563,6 +647,8 @@ func (s *Server) saveEntities() error {
 			TradeXP:                    m.TradeXP,
 			TradeLevel:                 m.TradeLevel,
 			TradeRestockAt:             m.TradeRestockAt,
+			Profession:                 m.Profession,
+			JobSite:                    storedMobJobSite(m),
 		})
 	}
 	for _, e := range s.items {
@@ -643,23 +729,7 @@ func (s *Server) saveEntities() error {
 			Fuel: v.Fuel, PushX: v.PushX, PushZ: v.PushZ,
 		}
 		if len(v.Storage) > 0 {
-			record.Storage = make([]playerItem, 0, len(v.Storage))
-			for slot, stack := range v.Storage {
-				if stack.IsEmpty() {
-					continue
-				}
-				name, ok := registry.ItemName(stack.ItemID)
-				if !ok {
-					continue
-				}
-				record.Storage = append(record.Storage, playerItem{
-					Slot: slot, Item: name, Count: stack.Count, Potion: stack.PotionID,
-					Damage: stack.Damage, RepairCost: stack.RepairCost, CustomName: stack.CustomName,
-					Enchantments: storedEnchantments(stack.Enchantments),
-					TrimPattern:  stack.TrimPattern, TrimMaterial: stack.TrimMaterial,
-					Components: storedComponents(stack.Components),
-				})
-			}
+			record.Storage = storedStackSlots(v.Storage)
 		}
 		file.vehicles = append(file.vehicles, record)
 	}
@@ -894,6 +964,19 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		if kind == mobPanda {
 			m.PandaVariant = min(record.PandaVariant, 6)
+			m.PandaHiddenVariant = min(record.PandaHiddenVariant, 6)
+		}
+		if kind == mobEnderman {
+			if record.CarriedBlockStateID != 0 {
+				if _, ok := registry.BlockNameByState(record.CarriedBlockStateID); ok {
+					m.CarriedBlock = record.CarriedBlockStateID
+				}
+			}
+			if m.CarriedBlock == 0 && record.CarriedBlockState != "" {
+				if state, ok := registry.BlockStateIDs[record.CarriedBlockState]; ok {
+					m.CarriedBlock = state
+				}
+			}
 		}
 		if kind == mobMannequin {
 			// 旧存档没有 mannequin_configured，保持官方默认值；新存档
@@ -918,13 +1001,15 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		if kind == mobVex {
 			m.LifeTicks = clampStoredInt(record.LifeTicks, 1, 1200)
 		}
+		m.RaidCaptain = record.RaidCaptain
 		m.PersistenceRequired = record.PersistenceRequired
 		m.NoAI = record.NoAI
 		m.Invulnerable = record.Invulnerable
 		m.Glowing = record.Glowing
 		// 可剔服生物（狼/猫/鹦鹉）的剔服归属：狼铠等 body 装备只能由主人
-		// 取下，因此必须随存档恢复。
-		if isTamableMob(kind) {
+		// 取下，因此必须随存档恢复。箱子驴/骡/羊驼的 Tamed 也决定箱子窗口
+		// 是否可打开（gmcs 用上鞍/首次骑乘近似驯服），同样需要恢复。
+		if isTamableMob(kind) || mobHasChestKind(kind) {
 			m.Tamed = record.Tamed
 			m.Sitting = record.Sitting
 			m.Owner = record.Owner
@@ -932,8 +1017,20 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		if kind == mobPig {
 			m.Saddle = record.Saddle
 		}
+		if mobHasChestKind(kind) {
+			m.Chest = record.Chest
+			if kind == mobLlama || kind == mobTraderLlama {
+				m.LlamaStrength = clampStoredInt(record.LlamaStrength, 1, 5)
+			}
+			if m.Chest {
+				m.Storage = loadStackSlots(record.Storage, mobChestStorageSlots(m))
+			}
+		}
 		if kind == mobSheep {
 			m.Sheared = record.Sheared
+		}
+		if kind == mobFrog {
+			m.FrogVariant = min(record.FrogVariant, frogVariantCold)
 		}
 		for _, stored := range record.Equipment {
 			if stored.Slot < 0 || stored.Slot >= protocol.EquipmentSlotCount || stored.Count <= 0 {
@@ -953,8 +1050,22 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			m.TradeXP = max(0, record.TradeXP)
 			m.TradeLevel = max(0, record.TradeLevel)
 			m.TradeRestockAt = record.TradeRestockAt
+			if kind == mobVillager {
+				// 未知职业编号（新版本存档/损坏数据）回退为无业。
+				m.Profession = record.Profession
+				if m.Profession > villagerProfessionNitwit {
+					m.Profession = villagerProfessionUnemployed
+				}
+				if len(record.JobSite) == 3 {
+					jobSite := [3]int{record.JobSite[0], record.JobSite[1], record.JobSite[2]}
+					if validStoredPosition(float64(jobSite[0]), float64(jobSite[1]), float64(jobSite[2])) {
+						m.JobSite = jobSite
+						m.HasJobSite = true
+					}
+				}
+			}
 			if len(m.TradeOffers) == 0 {
-				m.TradeOffers = generateMerchantOffers(kind)
+				m.TradeOffers = generateMerchantOffers(kind, m.Profession)
 			}
 		}
 		m.HeadYaw = m.Yaw

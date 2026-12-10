@@ -1,0 +1,80 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+// 火焰弹（minecraft:fire_charge）的方块交互：点燃 TNT、未点燃的营火/灵魂营火、
+// 蜡烛与蜡烛蛋糕。原版火焰弹是消耗品；创造模式由 consumeItemAt 处理。
+// 火焰弹也可作为发射器弹药，发射器路径独立实现。
+func (s *Server) tryUseFireCharge(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16) bool {
+	name, ok := registry.BlockNameByState(current)
+	if !ok {
+		return false
+	}
+	pos := [3]int{use.X, use.Y, use.Z}
+	switch {
+	case name == "minecraft:tnt":
+		if !s.primeTntBlock(dim, w, use.X, use.Y, use.Z) {
+			return false
+		}
+	case isCampfireBlockName(name):
+		if campfireLitOf(current) {
+			return false
+		}
+		if !s.setCampfireLit(dim, pos, true) {
+			return false
+		}
+	case isCandleCakeBlockName(name):
+		if lit, ok := candleCakeLitOf(current); !ok || lit {
+			return false
+		}
+		next, ok := candleCakeStateWithLit(name, true)
+		if !ok || !w.SetBlock(use.X, use.Y, use.Z, next) {
+			return false
+		}
+		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	case candleBlockNameOf(current) != "":
+		blockName, props, ok := registry.StateProps(current)
+		if !ok || props["lit"] == "true" {
+			return false
+		}
+		nextProps := make(map[string]string, len(props))
+		for key, value := range props {
+			nextProps[key] = value
+		}
+		nextProps["lit"] = "true"
+		next, ok := registry.BlockStateWithProps(blockName, nextProps)
+		if !ok || !w.SetBlock(use.X, use.Y, use.Z, next) {
+			return false
+		}
+		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	default:
+		return false
+	}
+	s.consumeItemAt(player, player.selectedHotbarSlot())
+	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.firecharge.use"); ok {
+		s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
+			float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5, 1, 1, 0),
+			dim, float64(use.X)+0.5, float64(use.Z)+0.5, nil)
+	}
+	return true
+}
+
+// candleBlockNameOf 返回蜡烛方块名；非蜡烛返回空串。
+func candleBlockNameOf(state uint16) string {
+	name, _, ok := registry.StateProps(state)
+	if !ok {
+		return ""
+	}
+	if _, isCandle := candleBlockNames[name]; isCandle {
+		return name
+	}
+	return ""
+}

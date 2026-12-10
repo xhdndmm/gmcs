@@ -17,12 +17,22 @@ type executeContext struct {
 	actor  *session
 }
 
+// executeStoreScore 是 /execute store result|success score 的写入目标。
+//
+// gmcs 的命令处理函数不返回数值结果，因此 result 与 success 目前都只能
+// 区分“命令成功派发（1）”与“命令不存在/无权限/条件不成立（0）”。
+type executeStoreScore struct {
+	holder    string
+	objective string
+}
+
 // handleExecuteCommand 实现 /execute 的核心子命令：
 //
 //	/execute as <targets> ...
 //	/execute at <entities> ...
 //	/execute positioned <x> <y> <z> ...
 //	/execute rotated <yaw> <pitch> ...
+//	/execute store <result|success> score <目标> <记分项> ...
 //	/execute run <command>
 //
 // 子命令可链式组合；as 目前只接受玩家目标（生物不能执行玩家命令），
@@ -39,12 +49,15 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 		tokens[i] = span.text
 	}
 	if len(tokens) == 0 {
-		actor.tryWrite(protocol.EncodeSystemChat("用法：/execute <as|at|positioned|rotated> ... run <命令>"))
+		actor.tryWrite(protocol.EncodeSystemChat("用法：/execute <as|at|positioned|rotated|store> ... run <命令>"))
 		return
 	}
 	contexts := []executeContext{{source: source, actor: actor}}
+	var store *executeStoreScore
+	lastWasCondition := false
 	for i := 0; i < len(tokens); {
 		clause := strings.ToLower(tokens[i])
+		lastWasCondition = false
 		switch clause {
 		case "run":
 			command := strings.Join(tokens[i+1:], " ")
@@ -64,7 +77,11 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				if ctx.actor == nil {
 					continue
 				}
+				succeeded := s.executeCommandSucceeds(executor, command)
 				s.handleCommandWithSource(executor, ctx.actor, ctx.source, command)
+				if store != nil {
+					s.setExecuteStoreScore(store.holder, store.objective, executeStoreValue(succeeded))
+				}
 			}
 			return
 		case "if", "unless":
@@ -84,13 +101,51 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				}
 				if matched {
 					next = append(next, ctx)
+				} else if store != nil {
+					// 条件失败的上下文也属于这次 execute 的结果，
+					// 写入 0 让 store success 能观察到失败。
+					s.setExecuteStoreScore(store.holder, store.objective, executeStoreValue(false))
 				}
 			}
+			lastWasCondition = true
 			if len(next) == 0 {
 				return
 			}
 			contexts = next
 			i += consumed
+		case "store":
+			if store != nil {
+				actor.tryWrite(protocol.EncodeSystemChat("execute store 只能指定一个目标"))
+				return
+			}
+			if i+2 >= len(tokens) {
+				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> score <目标> <记分项> ..."))
+				return
+			}
+			mode := strings.ToLower(tokens[i+1])
+			if mode != "result" && mode != "success" {
+				actor.tryWrite(protocol.EncodeSystemChat("execute store 模式必须是 result 或 success"))
+				return
+			}
+			if !strings.EqualFold(tokens[i+2], "score") {
+				actor.tryWrite(protocol.EncodeSystemChat("execute store 暂只支持 score 目标：" + tokens[i+2]))
+				return
+			}
+			if i+4 >= len(tokens) {
+				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> score <目标> <记分项> ..."))
+				return
+			}
+			holder, objective := tokens[i+3], tokens[i+4]
+			if holder == "" || strings.HasPrefix(holder, "@") {
+				actor.tryWrite(protocol.EncodeSystemChat("execute store score 目标目前只支持字面量记分持有者"))
+				return
+			}
+			if err := s.validateExecuteStoreScore(objective); err != nil {
+				actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
+				return
+			}
+			store = &executeStoreScore{holder: holder, objective: objective}
+			i += 5
 		case "as":
 			if i+1 >= len(tokens) {
 				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute as <目标> ..."))
@@ -248,5 +303,33 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 			return
 		}
 	}
+	if store != nil && lastWasCondition {
+		// /execute store ... if|unless ... 可以不带 run 结束，条件成立时
+		// 结果为 1；条件失败的分支已经在过滤时写入 0。
+		for range contexts {
+			s.setExecuteStoreScore(store.holder, store.objective, executeStoreValue(true))
+		}
+		return
+	}
 	actor.tryWrite(protocol.EncodeSystemChat("用法：/execute ... run <命令>"))
+}
+
+// executeStoreValue 把当前可观测的命令结果转换为 store 数值。
+func executeStoreValue(succeeded bool) int32 {
+	if succeeded {
+		return 1
+	}
+	return 0
+}
+
+// executeCommandSucceeds 判断 run 后的命令能否派发（命令存在且执行者有权使用）。
+// 具体命令处理函数没有返回值，因此这里只能给出派发层面的成功与否。
+func (s *Server) executeCommandSucceeds(executor *session, commandLine string) bool {
+	fields, err := splitCommandTokens(commandLine)
+	if err != nil || len(fields) == 0 {
+		return false
+	}
+	name := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
+	command, ok := commandByName(name)
+	return ok && s.canUseCommand(executor, command)
 }

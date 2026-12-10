@@ -201,7 +201,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 
 ## 验证级别与测试覆盖
 
-本节逐项列出 `internal/protocol` 全部 **116** 个导出 `Encode*` 编码函数的验证
+本节逐项列出 `internal/protocol` 全部 **121** 个导出 `Encode*` 编码函数的验证
 级别与测试依据。唯一数据来源是 `internal/protocol/packet_audit_test.go` 的
 `clientboundPackets` 表：
 
@@ -272,16 +272,20 @@ int16/int32/int64 定长大端、optional 缺失/存在、UUID 16 字节二进�
 | `EncodeEntityDestroy` | play | 0x4B | layout | `TestEncodeEntityDestroy` |
 | `EncodeEntityEvent` | play | 0x22 | oracle | `TestEncodeEntityEventAndHurtAnimation`、`TestClientboundOracleExplosionPackets` |
 | `EncodeEntityHeadRotation` | play | 0x51 | layout | `TestClientboundLayoutEntityHeadRotation` |
+| `EncodeEntityMetadataArmadilloState` | play | 0x61 | layout | `TestEncodeEntityMetadataArmadilloState` |
 | `EncodeEntityMetadataBlockState` | play | 0x61 | oracle | `TestEncodeEntityMetadataBlockState`、`TestClientboundOracleExplosionPackets` |
 | `EncodeEntityMetadataBool` | play | 0x61 | layout | `TestClientboundLayoutEntityMetadataBool` |
 | `EncodeEntityMetadataByte` | play | 0x61 | layout | `TestClientboundLayoutEntityMetadataByte` |
 | `EncodeEntityMetadataComponent` | play | 0x61 | layout | `TestDisplayEntityMetadataIndices` |
 | `EncodeEntityMetadataDirection` | play | 0x61 | layout | `TestEncodeEntityMetadataDirectionAndPaintingVariant` |
 | `EncodeEntityMetadataFloat` | play | 0x61 | layout | `TestClientboundLayoutEntityMetadataFloat` |
+| `EncodeEntityMetadataFrogVariant` | play | 0x61 | layout | `TestEncodeEntityMetadataFrogVariant` |
 | `EncodeEntityMetadataHumanoidArm` | play | 0x61 | layout | `TestEncodeEntityMetadataHumanoidArm` |
 | `EncodeEntityMetadataItem` | play | 0x61 | layout | `TestEncodeEntityMetadataItem` |
 | `EncodeEntityMetadataItemAt` | play | 0x61 | layout | `TestDisplayEntityMetadataIndices` |
 | `EncodeEntityMetadataOptionalBlockPos` | play | 0x61 | layout | `TestEncodeEntityMetadataOptionalBlockPos` |
+| `EncodeEntityMetadataOptionalBlockState` | play | 0x61 | layout | `TestEncodeEntityMetadataOptionalBlockState` |
+| `EncodeEntityMetadataOptionalInt` | play | 0x61 | layout | `TestEncodeEntityMetadataOptionalInt` |
 | `EncodeEntityMetadataOptionalText` | play | 0x61 | layout | `TestEncodeEntityMetadataOptionalText` |
 | `EncodeEntityMetadataPaintingVariant` | play | 0x61 | layout | `TestEncodeEntityMetadataDirectionAndPaintingVariant` |
 | `EncodeEntityMetadataPose` | play | 0x61 | layout | `TestEncodeEntityMetadataPose` |
@@ -309,6 +313,7 @@ int16/int32/int64 定长大端、optional 缺失/存在、UUID 16 字节二进�
 | `EncodeMerchantOffers` | play | 0x32 | layout | `TestClientboundLayoutMerchantOffers` |
 | `EncodeMoveVehicle` | play | 0x37 | layout | `TestClientboundLayoutMoveVehicle` |
 | `EncodeMovingPistonBlockEntity` | play | 0x06 | layout | `TestEncodeMovingPistonBlockEntity` |
+| `EncodeMountScreenOpen` | play | 0x28 | layout | `TestEncodeMountScreenOpen` |
 | `EncodeOpenScreen` | play | 0x39 | layout | `TestClientboundLayoutOpenScreen` |
 | `EncodePlaceGhostRecipe` | play | 0x3D | layout | `TestClientboundLayoutPlaceGhostRecipe` |
 | `EncodePlayDisconnect` | play | 0x20 | layout | `TestClientboundLayoutPlayDisconnect` |

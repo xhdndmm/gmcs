@@ -82,17 +82,23 @@ var commands = []commandSpec{
 	{Name: "xp", ArgName: "amount", Level: 2, Node: "gmcs.command.xp"},
 	{Name: "experience", ArgName: "amount", Level: 2, Node: "gmcs.command.xp"},
 	{Name: "clear", ArgName: "target", Level: 2, Node: "gmcs.command.clear"},
+	{Name: "recipe", ArgName: "give|take <targets> <recipe>", Level: 2, Node: "gmcs.command.recipe"},
 	{Name: "kick", ArgName: "player", Level: 3, Node: "gmcs.command.kick"},
 	{Name: "kill", ArgName: "target", Level: 3, Node: "gmcs.command.kill"},
 	{Name: "damage", ArgName: "target amount [type] [at|by]", Level: 2, Node: "gmcs.command.damage"},
 	{Name: "ride", ArgName: "target mount|dismount", Level: 2, Node: "gmcs.command.ride"},
 	{Name: "tick", ArgName: "action", Level: 3, Node: "gmcs.command.tick"},
 	{Name: "random", ArgName: "value|roll", Level: 2, Node: "gmcs.command.random"},
+	{Name: "spreadplayers", ArgName: "center spreadDistance maxRange respectTeams targets", Level: 2, Node: "gmcs.command.spreadplayers"},
 	{Name: "forceload", ArgName: "action", Level: 2, Node: "gmcs.command.forceload"},
 	{Name: "ban-ip", ArgName: "ip [reason]", Level: 3, Node: "gmcs.command.ban"},
 	{Name: "pardon-ip", ArgName: "ip", Level: 3, Node: "gmcs.command.ban"},
 	{Name: "dimension", ArgName: "name", Level: 3, Node: "gmcs.command.dimension"},
 	{Name: "execute", ArgName: "command", Level: 2, Node: "gmcs.command.execute"},
+	{Name: "function", ArgName: "name", Level: 2, Node: "gmcs.command.function"},
+	{Name: "schedule", ArgName: "function|clear", Level: 2, Node: "gmcs.command.schedule"},
+	{Name: "advancement", ArgName: "grant|revoke <targets> <advancement> [only <criterion>]", Level: 2, Node: "gmcs.command.advancement"},
+	{Name: "attribute", ArgName: "targets attribute action", Level: 2, Node: "gmcs.command.attribute"},
 	{Name: "data", ArgName: "action", Level: 2, Node: "gmcs.command.data"},
 	{Name: "locate", ArgName: "type", Level: 2, Node: "gmcs.command.locate"},
 	{Name: "tag", ArgName: "targets", Level: 2, Node: "gmcs.command.tag"},
@@ -100,6 +106,7 @@ var commands = []commandSpec{
 	{Name: "team", ArgName: "action", Level: 2, Node: "gmcs.command.team"},
 	{Name: "whitelist", ArgName: "action", Level: 3, Node: "gmcs.command.whitelist"},
 	{Name: "save-all", Level: 3, Node: "gmcs.command.save-all"},
+	{Name: "reload", Level: 2, Node: "gmcs.command.reload"},
 	{Name: "stop", Level: 4, Node: "gmcs.command.stop"},
 	{Name: "save-off", Level: 4, Node: "gmcs.command.save-off"},
 	{Name: "save-on", Level: 4, Node: "gmcs.command.save-on"},
@@ -145,6 +152,11 @@ func (s *Server) serverCommands(player *session) []protocol.CommandDef {
 
 // canUseCommand 报告玩家是否可以使用该命令（等级或权限节点任一满足）。
 func (s *Server) canUseCommand(player *session, command commandSpec) bool {
+	// 服务器自身的函数执行来源（#minecraft:load / tick 与 /schedule）
+	// 与原版控制台一样不受玩家权限限制。
+	if player.system {
+		return true
+	}
 	if s.opLevel(player.name) >= command.Level {
 		return true
 	}
@@ -397,6 +409,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleXPCommand(player, source, argument)
 	case "clear":
 		s.handleClearCommand(player, source, argument)
+	case "recipe":
+		s.handleRecipeCommand(player, source, argument)
 	case "kill":
 		s.handleKillCommand(player, source, argument)
 	case "damage":
@@ -407,6 +421,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleTickCommand(player, argument)
 	case "random":
 		s.handleRandomCommand(player, argument)
+	case "spreadplayers":
+		s.handleSpreadPlayersCommand(player, source, argument)
 	case "forceload":
 		s.handleForceloadCommand(player, source, argument)
 	case "ban-ip", "pardon-ip":
@@ -417,8 +433,17 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		// execute run 需要保留 tellraw JSON 的原始引号，不能传已拼接的
 		// fields；handleExecuteCommand 自己按 Brigadier 词法切分。
 		s.handleExecuteCommand(executor, player, source, rawCommandArgument(commandLine))
+	case "function":
+		// 宏参数是 JSON 对象，含引号；必须传原始参数而不是已去掉引号的 fields。
+		s.handleFunctionCommand(executor, player, source, rawCommandArgument(commandLine), 0)
+	case "schedule":
+		s.handleScheduleCommand(player, argument)
 	case "data":
 		s.handleDataCommand(player, source, rawCommandArgument(commandLine))
+	case "advancement":
+		s.handleAdvancementCommand(player, source, argument)
+	case "attribute":
+		s.handleAttributeCommand(player, source, argument)
 	case "locate":
 		s.handleLocateCommand(player, source, argument)
 	case "tag":
@@ -449,6 +474,13 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		}
 		player.tryWrite(protocol.EncodeSystemChat("已保存全部世界。"))
 		slog.Info("worlds saved", "by", player.name)
+	case "reload":
+		if err := s.reloadFunctionDatapack(s.config.WorldDir); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("重新加载数据包失败：" + err.Error()))
+			return
+		}
+		player.tryWrite(protocol.EncodeSystemChat("Reloaded data packs"))
+		slog.Info("data packs reloaded", "by", player.name)
 	case "kick":
 		fields := strings.Fields(argument)
 		if len(fields) == 0 {
@@ -1301,56 +1333,63 @@ func permissionDeniedMessage(command commandSpec) string {
 
 // commandDescriptions 是 /help 的命令用法/说明（不带权限过滤）。
 var commandDescriptions = map[string]string{
-	"help":        "/help [命令] — 显示帮助或命令用法",
-	"list":        "/list — 列出在线玩家",
-	"spawn":       "/spawn — 传送到出生点",
-	"seed":        "/seed — 显示世界种子",
-	"say":         "/say <消息> — 向所有玩家广播消息",
-	"tellraw":     "/tellraw <目标> <JSON 文本组件> — 向目标发送富文本（text/translate/color/格式/extra）",
-	"title":       "/title <目标> title|subtitle|actionbar <JSON> | times <淡入> <停留> <淡出> | clear|reset",
-	"gamemode":    "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
-	"setblock":    "/setblock <x> <y> <z> <方块状态> [replace|keep|destroy] — 设置单个方块（支持 ~/^）",
-	"fill":        "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace [过滤方块]|destroy|hollow|outline] — 填充区域（支持 ~/^）",
-	"clone":       "/clone <x1> <y1> <z1> <x2> <y2> <z2> <destX> <destY> <destZ> [replace|masked|filtered <方块>] — 复制区域（支持 ~/^）",
-	"summon":      "/summon <实体> [x y z] [NBT] — 生成生物或显示实体（坐标支持 ~/^）",
-	"effect":      "/effect give|clear <目标> <效果> [秒] [等级] — 状态效果（目标支持选择器）",
-	"enchant":     "/enchant [<目标>] <附魔> [等级] — 给主手物品附加附魔（目标支持选择器）",
-	"tp":          "/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]] — 传送（支持 ~/^ 与选择器）",
-	"give":        "/give <物品> [数量] [目标] — 给予自己或目标物品（支持选择器）",
-	"time":        "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
-	"weather":     "/weather <clear|rain|thunder> [秒] — 设置天气",
-	"difficulty":  "/difficulty [peaceful|easy|normal|hard] — 查看/设置世界难度",
-	"worldborder": "/worldborder get|set|add|center|damage|warning — 查看/修改世界边界",
-	"gamerule":    "/gamerule [规则] [值] — 查看/设置游戏规则",
-	"xp":          "/xp add|set|query [数量] [目标] — 修改或查询经验值（支持选择器）",
-	"experience":  "/experience add|set|query [数量] [目标] — /xp 的别名（支持选择器）",
-	"kick":        "/kick <目标> [原因] — 踢出玩家（支持选择器）",
-	"kill":        "/kill [目标] — 击杀玩家/实体（支持 @e 选择器）",
-	"damage":      "/damage <目标> <伤害> [伤害类型] [at <x y z>|by <实体>] — 造成伤害",
-	"ride":        "/ride <目标> mount <载具> | dismount — 强制骑乘/下坐骑",
-	"tick":        "/tick freeze|unfreeze|step|rate|query — 控制服务器 Tick",
-	"random":      "/random value <最小值> <最大值> | roll <最大值> — 生成随机数",
-	"forceload":   "/forceload add|remove|query — 强制加载区块",
-	"ban-ip":      "/ban-ip <IP|玩家> [原因] — 封禁 IP",
-	"pardon-ip":   "/pardon-ip <IP> — 解除 IP 封禁",
-	"dimension":   "/dimension <overworld|the_nether|the_end> — 切换维度",
-	"execute":     "/execute as|at|positioned|rotated ... run <命令> — 改变命令来源后执行",
-	"data":        "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",
-	"locate":      "/locate biome <群系> — 查找附近群系",
-	"tag":         "/tag <目标> add|remove|list [标签] — 管理实体标签",
-	"scoreboard":  "/scoreboard objectives add|remove|modify|list|setdisplay ... 或 /scoreboard players ... — 管理记分项、显示槽与分数",
-	"team":        "/team add|remove|empty|join|leave|list|modify ... — 管理队伍、名字颜色与友伤",
-	"clear":       "/clear [目标] [物品|*] [最大数量] — 清空物品栏或指定物品（支持选择器）",
-	"save-all":    "/save-all — 立即保存世界、玩家、实体、地图与命令状态",
-	"whitelist":   "/whitelist on|off|add|remove|list|reload — 管理白名单",
-	"ban":         "/ban <玩家> [原因] — 封禁玩家",
-	"pardon":      "/pardon <玩家> — 解除封禁",
-	"banlist":     "/banlist — 查看封禁名单",
-	"op":          "/op <玩家> [等级] — 授予管理员权限",
-	"deop":        "/deop <玩家> — 移除管理员权限",
-	"stop":        "/stop — 优雅关闭服务器",
-	"save-off":    "/save-off — 关闭自动保存",
-	"save-on":     "/save-on — 开启自动保存",
+	"help":          "/help [命令] — 显示帮助或命令用法",
+	"list":          "/list — 列出在线玩家",
+	"spawn":         "/spawn — 传送到出生点",
+	"seed":          "/seed — 显示世界种子",
+	"say":           "/say <消息> — 向所有玩家广播消息",
+	"tellraw":       "/tellraw <目标> <JSON 文本组件> — 向目标发送富文本（text/translate/color/格式/extra）",
+	"title":         "/title <目标> title|subtitle|actionbar <JSON> | times <淡入> <停留> <淡出> | clear|reset",
+	"gamemode":      "/gamemode <模式> [玩家] — 切换游戏模式（survival/creative/adventure/spectator）",
+	"setblock":      "/setblock <x> <y> <z> <方块状态> [replace|keep|destroy] — 设置单个方块（支持 ~/^）",
+	"fill":          "/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep|replace [过滤方块]|destroy|hollow|outline] — 填充区域（支持 ~/^）",
+	"clone":         "/clone <x1> <y1> <z1> <x2> <y2> <z2> <destX> <destY> <destZ> [replace|masked|filtered <方块>] — 复制区域（支持 ~/^）",
+	"summon":        "/summon <实体> [x y z] [NBT] — 生成生物或显示实体（坐标支持 ~/^）",
+	"effect":        "/effect give|clear <目标> <效果> [秒] [等级] — 状态效果（目标支持选择器）",
+	"enchant":       "/enchant [<目标>] <附魔> [等级] — 给主手物品附加附魔（目标支持选择器）",
+	"tp":            "/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]] — 传送（支持 ~/^ 与选择器）",
+	"give":          "/give <物品> [数量] [目标] — 给予自己或目标物品（支持选择器）",
+	"time":          "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
+	"weather":       "/weather <clear|rain|thunder> [秒] — 设置天气",
+	"difficulty":    "/difficulty [peaceful|easy|normal|hard] — 查看/设置世界难度",
+	"worldborder":   "/worldborder get|set|add|center|damage|warning — 查看/修改世界边界",
+	"gamerule":      "/gamerule [规则] [值] — 查看/设置游戏规则",
+	"xp":            "/xp add|set|query [数量] [目标] — 修改或查询经验值（支持选择器）",
+	"experience":    "/experience add|set|query [数量] [目标] — /xp 的别名（支持选择器）",
+	"kick":          "/kick <目标> [原因] — 踢出玩家（支持选择器）",
+	"kill":          "/kill [目标] — 击杀玩家/实体（支持 @e 选择器）",
+	"damage":        "/damage <目标> <伤害> [伤害类型] [at <x y z>|by <实体>] — 造成伤害",
+	"ride":          "/ride <目标> mount <载具> | dismount — 强制骑乘/下坐骑",
+	"tick":          "/tick freeze|unfreeze|step|rate|query — 控制服务器 Tick",
+	"random":        "/random value <最小值> <最大值> | roll <最大值> — 生成随机数",
+	"spreadplayers": "/spreadplayers <x> <z> <spreadDistance> <maxRange> <respectTeams> <targets> — 分散玩家（同队共享落点）",
+	"forceload":     "/forceload add|remove|query — 强制加载区块",
+	"ban-ip":        "/ban-ip <IP|玩家> [原因] — 封禁 IP",
+	"pardon-ip":     "/pardon-ip <IP> — 解除 IP 封禁",
+	"dimension":     "/dimension <overworld|the_nether|the_end> — 切换维度",
+	"execute":       "/execute as|at|positioned|rotated|store ... run <命令> — 改变命令来源后执行，store 可把结果写入记分板",
+	"function":      "/function <命名空间:路径>|#<命名空间:标签> — 执行数据包函数或函数标签",
+	"schedule":      "/schedule function <命名空间:路径>|#<命名空间:标签> <时间> | /schedule clear <目标> — 安排/清除延迟执行的函数（时间支持 t/s/d）",
+	"advancement":   "/advancement grant|revoke <目标> <进度> [only <条件>] — 授予/清除进度（仅服务端进度，暂不下发进度数据包）",
+	"attribute":     "/attribute <目标> <属性> get | base get|set <值> | modifier add|remove|value get ... — 查看/修改玩家属性（max_health 仅支持查看：客户端 Update Attributes 尚未实现）",
+	"data":          "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",
+	"locate":        "/locate biome <群系> — 查找附近群系",
+	"tag":           "/tag <目标> add|remove|list [标签] — 管理实体标签",
+	"scoreboard":    "/scoreboard objectives add|remove|modify|list|setdisplay ... 或 /scoreboard players ... — 管理记分项、显示槽与分数",
+	"team":          "/team add|remove|empty|join|leave|list|modify ... — 管理队伍、名字颜色与友伤",
+	"clear":         "/clear [目标] [物品|*] [最大数量] — 清空物品栏或指定物品（支持选择器）",
+	"recipe":        "/recipe give|take <目标> <配方> — 解锁/移除目标玩家的配方（支持选择器，配方名为注册名）",
+	"save-all":      "/save-all — 立即保存世界、玩家、实体、地图与命令状态",
+	"reload":        "/reload — 重新加载数据包中的函数与函数标签",
+	"whitelist":     "/whitelist on|off|add|remove|list|reload — 管理白名单",
+	"ban":           "/ban <玩家> [原因] — 封禁玩家",
+	"pardon":        "/pardon <玩家> — 解除封禁",
+	"banlist":       "/banlist — 查看封禁名单",
+	"op":            "/op <玩家> [等级] — 授予管理员权限",
+	"deop":          "/deop <玩家> — 移除管理员权限",
+	"stop":          "/stop — 优雅关闭服务器",
+	"save-off":      "/save-off — 关闭自动保存",
+	"save-on":       "/save-on — 开启自动保存",
 }
 
 // helpText 生成 /help 的帮助文本（只列出玩家有权限使用的命令）。
@@ -1530,6 +1569,32 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		}
 		if current == 1 {
 			return targetNames()
+		}
+	case "attribute":
+		switch current {
+		case 0:
+			return targetNames()
+		case 1:
+			return attributeCommandNames()
+		case 2:
+			return word("get", "base", "modifier")
+		}
+		if strings.EqualFold(args[2], "base") && current == 3 {
+			return word("get", "set")
+		}
+		if strings.EqualFold(args[2], "modifier") {
+			switch current {
+			case 3:
+				return word("add", "remove", "value")
+			case 4:
+				if strings.EqualFold(args[3], "value") {
+					return word("get")
+				}
+			case 7:
+				if strings.EqualFold(args[3], "add") {
+					return word("add", "multiply_base", "multiply_total")
+				}
+			}
 		}
 	case "kick", "kill":
 		if current == 0 {

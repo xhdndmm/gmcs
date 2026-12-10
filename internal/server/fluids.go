@@ -348,6 +348,15 @@ func (s *Server) updateFluidsAround(dim world.Dimension, x, y, z int) {
 		}
 		s.scheduleFluidTick(dim, candidate, fluidTickDelay(info.name, dim))
 	}
+	// 水被移除/更新后，六个邻接的珊瑚需要重新检查是否脱水（原版
+	// CoralBlock.updateShape 的邻居通知路径）。
+	for _, neighbor := range neighborsOf(pos) {
+		if _, ok := world.SectionIndex(neighbor[1]); !ok {
+			continue
+		}
+		state := w.BlockAt(neighbor[0], neighbor[1], neighbor[2])
+		s.scheduleCoralDeathIfNeeded(dim, w, neighbor[0], neighbor[1], neighbor[2], state)
+	}
 }
 
 // fluidShouldSpread 对应原版 LiquidBlock.shouldSpreadLiquid：岩浆遇到上方或

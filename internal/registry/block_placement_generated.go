@@ -532,6 +532,7 @@ var PlacementFacing = map[string][6]uint16{
 	"minecraft:campfire":                     {0, 0, 20678, 20686, 20694, 20702},
 	"minecraft:carved_pumpkin":               {0, 0, 6818, 6819, 6820, 6821},
 	"minecraft:chest":                        {0, 0, 3787, 3793, 3799, 3805},
+	"minecraft:chiseled_bookshelf":           {0, 0, 2206, 2270, 2334, 2398},
 	"minecraft:cyan_glazed_terracotta":       {0, 0, 14800, 14801, 14802, 14803},
 	"minecraft:cyan_shulker_box":             {14727, 14726, 14722, 14724, 14725, 14723},
 	"minecraft:ender_chest":                  {0, 0, 9375, 9377, 9379, 9381},

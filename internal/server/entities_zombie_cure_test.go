@@ -167,7 +167,7 @@ func TestZombieVillagerCureConvertsToVillagerKeepingTrades(t *testing.T) {
 	cureInteract(instance, player, target)
 
 	instance.entityMu.Lock()
-	target.TradeOffers = generateMerchantOffers(mobVillager)
+	target.TradeOffers = generateMerchantOffers(mobVillager, villagerProfessionUnemployed)
 	target.TradeXP = 7
 	target.TradeLevel = 2
 	wantOffers := len(target.TradeOffers)
@@ -260,7 +260,7 @@ func TestZombieVillagerCureSavesVillager(t *testing.T) {
 	cureInteract(instance, player, target)
 
 	instance.entityMu.Lock()
-	target.TradeOffers = generateMerchantOffers(mobVillager)
+	target.TradeOffers = generateMerchantOffers(mobVillager, villagerProfessionUnemployed)
 	target.CureTicks = 1
 	instance.entityMu.Unlock()
 

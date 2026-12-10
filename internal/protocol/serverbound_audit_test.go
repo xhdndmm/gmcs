@@ -293,6 +293,12 @@ var serverboundPackets = []serverboundPacket{
 		verifiedBy: []string{"TestServerboundLayoutSelectTrade"},
 	},
 	{
+		constName: "PlayServerboundPacketIDSetBeacon", id: 0x33, stage: "play",
+		parse: "ParseSetBeaconEffect", handler: "server.handleSetBeaconEffect", completeness: "full",
+		note:       "主/副效果各为 Prefixed Optional VarInt；两个 Optional 与尾部字节均校验，效果 ID/基座等级由信标逻辑复核。",
+		verifiedBy: []string{"TestParseSetBeaconEffect", "TestBeaconButtonClickPacketSelectsEffect"},
+	},
+	{
 		constName: "PlayServerboundPacketIDSetCarriedItem", id: 0x34, stage: "play",
 		parse: "ParseSetCarriedItem", handler: "server.handleSetCarriedItem", completeness: "full",
 		note:       "快捷栏槽位 0–8，越界拒绝。",
@@ -308,10 +314,10 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDSwingArm", id: 0x3C, stage: "play",
-		parse: "ParseSwingArm", handler: "server.broadcastSwing", completeness: "partial",
-		note: "hand 字段解析并校验 0/1，但广播始终使用主动画（server.broadcastSwing 不带手参数，" +
-			"修复需要改 internal/server/player_entities.go 的接口），副手挥臂对其他玩家显示为主手。",
-		verifiedBy: []string{"TestParseSwingArm", "TestServerboundLayoutSwingArmHand"},
+		parse: "ParseSwingArm", handler: "server.broadcastSwing", completeness: "full",
+		note: "hand 字段解析并校验 0/1；广播按 hand 保留手臂：主手 → Animate 动画 0，" +
+			"副手 → Animate 动画 3（server.broadcastSwing 与测试均覆盖两种 hand）。",
+		verifiedBy: []string{"TestParseSwingArm", "TestServerboundLayoutSwingArmHand", "TestSwingArmOffHandBroadcastsOffhandAnimation"},
 	},
 	{
 		constName: "PlayServerboundPacketIDUseItemOn", id: 0x3F, stage: "play",
@@ -368,6 +374,7 @@ var serverboundConstantIDs = map[string]int32{
 	"PlayServerboundPacketIDRecipeBookSeenRecipe":     PlayServerboundPacketIDRecipeBookSeenRecipe,
 	"PlayServerboundPacketIDRenameItem":               PlayServerboundPacketIDRenameItem,
 	"PlayServerboundPacketIDSelectTrade":              PlayServerboundPacketIDSelectTrade,
+	"PlayServerboundPacketIDSetBeacon":                PlayServerboundPacketIDSetBeacon,
 	"PlayServerboundPacketIDSetCarriedItem":           PlayServerboundPacketIDSetCarriedItem,
 	"PlayServerboundPacketIDSetCreativeSlot":          PlayServerboundPacketIDSetCreativeSlot,
 	"PlayServerboundPacketIDSwingArm":                 PlayServerboundPacketIDSwingArm,

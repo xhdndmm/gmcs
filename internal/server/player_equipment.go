@@ -7,6 +7,7 @@ package server
 import (
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 )
 
 // 玩家装备同步（Set Equipment，0x64）：让其他玩家看到手持物品与盔甲。
@@ -43,6 +44,63 @@ func encodeEquipmentPacket(entityID int32, stacks *[protocol.EquipmentSlotCount]
 	return protocol.EncodeSetEquipment(entityID, entries)
 }
 
+// playerArmorEquipmentSlots 把玩家盔甲槽映射到固定修饰符 ID 前缀与显示名。
+// 盔甲值/韧性只来自 registry.ArmorStats（原版 minecraft:attribute_modifiers
+// 的 minecraft:armor / minecraft:armor_toughness）。
+var playerArmorEquipmentSlots = [...]struct {
+	slot        byte
+	name        string
+	displayName string
+}{
+	{protocol.EquipmentHead, "head", "Helmet"},
+	{protocol.EquipmentChest, "chest", "Chestplate"},
+	{protocol.EquipmentLegs, "legs", "Leggings"},
+	{protocol.EquipmentFeet, "feet", "Boots"},
+}
+
+// equipmentAttributeModifiers 汇总当前装备派生的属性修饰符。
+//
+// 已知限制：registry 只提供护甲值与韧性，没有逐物品攻击力数据（
+// combat_items.go 的既知近似也说明重锤等武器暂时沿用 playerAttackDamage），
+// 因此主手暂不提供 attack_damage 装备修饰符；这里不硬编码未经注册表
+// 数据验证的武器数值。每个槽位使用固定修饰符 ID，装备刷新时替换而不是累积。
+func equipmentAttributeModifiers(stacks *[protocol.EquipmentSlotCount]item.Stack) []equipmentAttributeModifier {
+	modifiers := make([]equipmentAttributeModifier, 0, len(playerArmorEquipmentSlots)*2)
+	for _, armorSlot := range playerArmorEquipmentSlots {
+		stack := stacks[armorSlot.slot]
+		if stack.IsEmpty() {
+			continue
+		}
+		stats, ok := registry.ArmorStats(stack.ItemID)
+		if !ok {
+			continue
+		}
+		if stats.Armor != 0 {
+			modifiers = append(modifiers, equipmentAttributeModifier{
+				Attribute: attrArmor,
+				Modifier: attributeModifier{
+					ID:        equipmentAttributeModifierID(armorSlot.name, attrArmor),
+					Name:      armorSlot.displayName + " armor",
+					Amount:    float64(stats.Armor),
+					Operation: attributeAdd,
+				},
+			})
+		}
+		if stats.Toughness != 0 {
+			modifiers = append(modifiers, equipmentAttributeModifier{
+				Attribute: attrArmorToughness,
+				Modifier: attributeModifier{
+					ID:        equipmentAttributeModifierID(armorSlot.name, attrArmorToughness),
+					Name:      armorSlot.displayName + " armor toughness",
+					Amount:    float64(stats.Toughness),
+					Operation: attributeAdd,
+				},
+			})
+		}
+	}
+	return modifiers
+}
+
 // refreshEquipmentSnapshot 重算装备快照并在有变化时标记待广播。
 // 必须在会话读循环（会话 goroutine）内调用：物品栏由会话串行访问。
 func (s *session) refreshEquipmentSnapshot() {
@@ -59,6 +117,8 @@ func (s *session) refreshEquipmentSnapshot() {
 	if changed {
 		s.equipSnapshot = current
 		s.equipPending = true
+		// 装备变化同时重建护甲/韧性属性修饰符；固定 ID 保证替换而非累积。
+		s.replaceEquipmentAttributeModifiersLocked(equipmentAttributeModifiers(&current))
 	}
 	// 呼吸附魔影响氧气上限：与装备快照一起更新（Tick 线程只读）。
 	if level := enchantLevel(current[protocol.EquipmentHead], enchants().respiration); level > 0 {

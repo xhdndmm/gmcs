@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-10（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批已提交 3A–3D `40ded35..2c6876d`，3E/R1–R3 进行中）
+> 最后整理：2026-12-11（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 201 个功能已完成，见 §1.25–§1.43）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -18,6 +18,688 @@
 见本文“待完成”与“已知限制”。
 
 ## 已完成
+
+### 1.43 夜间第七批 4 个功能块（2026-12-11）
+
+在 §1.42 的累计 197 项之后继续完成 4 个功能块，累计 **201** 个功能块。
+本批另确认“铁砧成本窗口属性”已由既有实现覆盖，未重复计为新增。
+
+- 进度配方奖励：新完成进度按 `rewards.recipes` 逐条调用既有 Recipe Book
+  Add 路径解锁（与 `/recipe give` 同语义）；未知配方忽略。当前玩家模型没有
+  独立的已解锁集合，重进仍发送全部配方。
+- 战利品 `enchant_randomly`：支持 options/only_compatible，默认从全部附魔
+  随机选一个并按等级上限均匀附魔；普通书转为附魔书；未知/不兼容/不可附魔
+  物品保守跳过。数据包标签选项形状暂不支持。
+- 豹猫信任/鹦鹉模仿/狼抖水：喂生鳕鱼/鲑鱼按 1/3 建立非驯服信任并停止躲避；
+  鹦鹉在 20 格敌对生物附近按 100 tick 冷却播放 imitate 音效，坐下不播放；
+  湿狼上岸播放 `entity.wolf.shake` 并清湿身（40 tick 冷却）。豹猫信任尚未
+  写入 entities.json，狼湿身只建模水体不含雨。
+- 藤蔓生长：`minecraft:vine` 随机刻按面向掩码向相邻实心面扩散/向上生长；
+  `weeping_vines`/`twisting_vines` 按 age 上限 25 向下/向上生长，只进入空气；
+  新藤蔓立即登记随机刻并广播。原版逐分支概率未反编译对拍，已按近似记录。
+
+验证状态：
+- LF 模拟 gofmt、`go build ./...`、`go vet ./...` 通过
+- 定向测试：AdvancementRecipeReward、LootEnchantRandomly、Ocelot/Parrot/
+  WolfShake、Vine/Weeping/Twisting 全部通过
+- `test-groups.py --verify`：server 1856，misc=0
+- 远端 `mi` r7full 待最终结果；r6full（round 6）358.8s 通过
+
+### 1.42 夜间第六批 8 个功能块（2026-12-11）
+
+在 §1.41 的累计 189 项之后继续完成 8 个功能块，累计 **197** 个功能块。
+
+- 进度持久化与战利品奖励：`players.json` 新增可选 `advancements`（id +
+  已完成 criteria），读取时丢弃未知进度；新完成进度按 `rewards.loot` 抽取
+  并放入背包/溢出掉落，经验奖励仍只发一次。奖励未覆盖 recipe/function。
+- 战利品 bonus_rolls/标签条目：`bonus_rolls` 按 `rolls + floor(bonus*luck)`
+  计入总抽取数；`minecraft:tag` 条目从内置物品标签随机选成员并应用
+  weight/quality/functions/conditions。数据包新增标签不参与解析。
+- `/reload`：原子重扫 data pack 函数/标签，成功后下一次 tick 重跑
+  `#minecraft:load`，失败保留旧注册表；计划函数保留，目标缺失时执行报错。
+- 装备属性：按 registry.ArmorStats 为护甲槽生成 armor/armor_toughness 修饰
+  符，按槽位稳定 ID 替换/移除，并从玩家属性持久化中排除；物品攻击力数据
+  不存在，未伪造攻击力表（直接属性修饰符仍可测试）。
+- 生物：烈焰/雪傀儡等既有；本批补 Strider 岩浆伤害免疫、Hoglin 避开诡异
+  菌并在下界外 15 秒转 Zoglin、Zoglin 攻击附近生物、狐狸白天睡眠/受击唤醒。
+- 滴水石锥：按 1.21.11 `PointedDripstoneBlock.fallOn`，朝上 tip 落地使用
+  `floor((fall+2.5-3)*2)` 伤害，并补虚拟支撑面避免客户端落点检测不到。
+- 村民价格同步：Merchant Offers 包按查看者的村庄英雄等级、SpecialPrice、
+  Demand/PriceMultiplier 编码折后首价，服务端结算与显示一致；存储报价不变。
+- 船冰面摩擦：冰/浮冰/蓝冰使用更低摩擦与更高速度上限，陆地高摩擦，水面
+  行为不变；乘客/碰撞路径未改。
+
+验证状态：
+- LF 模拟 gofmt、`go build ./...`、`go vet ./...` 通过
+- 定向测试：AdvancementPersistence/LootReward、LootBonus/Tag、Reload、
+  EquipmentAttributes、Strider/Hoglin/Fox、PointedDripstone、MerchantOffers、
+  BoatIce 全部通过
+- `test-groups.py --verify`：server 1830，misc=0
+- 远端 `mi` r6full 待最终结果；r5full3（round 5+修复）355.7s 通过
+
+### 1.41 夜间第五批 8 个功能块（2026-12-11）
+
+在 §1.40 的累计 181 项之后继续完成 8 个功能块，累计 **189** 个功能块。
+
+- 进度击杀触发：`player_killed_entity`/`kill_entity` criteria 在玩家近战击杀
+  后触发；支持简单 entity type/tag 条件；新完成进度发放一次经验奖励。
+  局限：未接投射物/横扫击杀、NBT/位置条件、loot/recipe/function 奖励或
+  客户端包/持久化。
+- 战利品函数/条件：新增 `set_damage`（常量/uniform，按最大耐久夹取）与
+  `entity_properties`（type/type_specific/flags.is_on_fire）；未知 predicate
+  保守 false。仍未覆盖全部 loot function/condition。
+- 函数链上限：新增 `maxCommandChainLength` gamerule（默认 65536，最小 1），
+  `/function`、标签、load/tick、schedule 共用每次执行预算，嵌套调用共享；
+  超限停止并提示。计数按函数行近似，可能与原版内部记账略有差异。
+- `/attribute`：支持 get、base get/set、modifier add/remove/value get，
+  名称可带/不带 minecraft:，目标选择器；max_health 修改被明确拒绝，等待
+  Update Attributes 包，避免客户端最大生命不同步。未接装备修饰符/持久化
+  之外的同步。
+- 村民交易：成功交易增加 TradeXP，10/70/150/250 XP 升级；按 SpecialPrice、
+  PriceMultiplier、Demand 与村庄英雄折扣计算实际买入价，服务端结算使用
+  折后价。局限：Merchant Offers 包仍显示基础价，固定交易表不因升级解锁
+  新报价，无升级粒子/音效。
+- 草/菌丝/菌岩：按 1.21.11 `SpreadingSnowyDirtBlock` 随机刻扩散草与菌丝
+  到泥土（光照 ≥9、上方不完整遮光、snowy 变体），菌岩在上方完全遮光时
+  退化为下界岩；新增方块立即登记随机刻。原“炼药锅药水”经确认不是 Java
+  版功能，已取消，不伪造方块。
+- 熔炉/酿酒窗口属性：打开时发送初始 data slots（熔炉 4 项、酿酒 2 项），
+  之后仅变化时发送，关闭/重开重置；避免每 tick 重复属性包。
+- 漏斗矿车/TNT 矿车：漏斗矿车在铁轨上按冷却向下方容器传输/从上方吸取；
+  TNT 矿车在通电激活铁轨上移除矿车并生成 80 tick 引信 TNT，不再立即爆炸。
+  局限：传输为快照事务，并发直接改槽位可能被覆盖；TNT 爆炸位置继承现有
+  引信实体初速度，可能略偏离矿车位置。
+
+验证状态：
+- LF 模拟 gofmt、`go build ./...`、`go vet ./...` 通过
+- 定向测试：AdvancementKillTrigger、LootSetDamage/EntityProperties、
+  FunctionChainLimit、AttributeCommand、MerchantXP/Price、BlockSpread、
+  Furnace/BrewingProperties、Hopper/TNT Minecart 全部通过
+- `test-groups.py --verify`：server 1790，misc=0
+- 远端 `mi` 全量 r5full 待执行结果
+
+### 1.40 夜间第四批 8 个功能块（2026-12-11）
+
+在 §1.39 的累计 173 项之后继续完成 8 个功能块，累计 **181** 个功能块。
+
+- `/advancement grant|revoke`：支持目标选择器、全量/单 criteria、未知目标与
+  条件错误；仍无客户端 Update Advancements 包、奖励发放或持久化。
+- 数据包方块战利品：扫描 `<world>/datapacks/*/data/*/loot_table/**`，存在
+  `minecraft:blocks/<block>` 表时用 `rollLootTable` 生成掉落，否则完全保留
+  硬编码掉落；只支持目录包，复杂条件/函数仍按保守 false/忽略。
+- 函数宏：`/function <id> {json}`，`$` 行中的 `$(name)` 替换；缺失参数整体
+  中止，非法 JSON/非对象参数报错；#tag 不接受宏参数。非宏函数忽略参数
+  （已记录保守选择）。
+- movement_speed 属性：移动校验预算按 `attribute/0.1` 缩放，0/负值落到
+  0.01 下限；速度/缓慢/潜行乘数仍叠加。未改跳跃/客户端位置接受逻辑。
+- 海龟产卵：成年海龟在沙上按 6000–12000 tick 周期产 1–4 枚海龟蛋；无
+  原版 home beach 记忆，每周期只尝试脚下格。兔子跳跃：地面移动时 1/10
+  概率起跳并走服务端弹道。蜜蜂授粉检查后发现已存在，未重复实现。
+- 水炼药锅：玩家/生物在水中锅（1–3 层）熄灭着火、清除细雪冻结且不受伤；
+  空锅/岩浆锅行为不变。
+- 容器 state_id：非零 StateID 与当前 windowState 不匹配时丢弃点击并重发
+  完整窗口内容+光标；StateID=0 作为初始/兼容状态始终接受（已记录限制：
+  未应用首个槽位更新的客户端不会被纠正）；仅在真正写槽位时推进 state。
+- 探测/动力铁轨：探测铁轨被矿车占用时保持 15 信号并刷新 20 tick 释放，
+  移除后断电；只有 `minecraft:powered_rail && powered` 提供加速，其它铁轨
+  （探测/激活/普通/未供电动力）制动。激活铁轨/TNT 分支未改。
+
+验证状态：
+- LF 模拟 gofmt（archive + 去 CRLF 后 `gofmt -l`）通过
+- `go build ./...`、`go vet ./...` 通过
+- 定向测试：AdvancementCommand、BlockLootTable、FunctionMacro、
+  MovementSpeedAttribute、Turtle/Rabbit、CauldronWater、ContainersStateID、
+  Detector/PoweredRail 全部通过
+- `test-groups.py --verify`：server 1752，misc=0
+- 远端 `mi` 全量 server/protocol：319.1s / 0.6s，通过
+
+### 1.39 夜间第三批 5 个功能块（2026-12-11）
+
+在 §1.38 的累计 168 项之后继续完成 5 个功能块，累计 **173** 个功能块。
+
+- 进度（advancements）基础：新增 `advancements.go`，扫描
+  `<world>/datapacks/<pack>/data/<ns>/advancement/**/*.json`，解析
+  display/parent/criteria/requirements/rewards；校验父链缺失与循环；为玩家
+  增加按 criteria 的进度表，支持 AND 与 OR-of-AND requirements、
+  grant/revoke/completion。局限：未发送 Update Advancements 包，未接
+  `/advancement` 命令、事件触发条件、奖励发放或持久化；只支持目录数据包。
+- 战利品抽取：`loot.go` 新增确定性 roll，支持池条件、constant/uniform
+  rolls、weight+quality×luck 的加权条目、item/empty/alternatives/group、
+  `set_count`、`random_chance`、`killed_by_player`、按最大堆叠拆分；未知
+  物品跳过。局限：只解释上述函数/条件，`bonus_rolls`、tag 条目、其它
+  loot function 仍未求值；尚未接 `/loot` 或方块/实体掉落。
+- 计划函数：新增 `/schedule function|clear`（t/s/d 后缀、到期刻溢出检查），
+  每 tick 执行到期函数；函数标签 `#minecraft:load` 在首次 tick 执行一次，
+  `#minecraft:tick` 每 tick 执行。局限：计划队列只在内存，重启丢失；没有
+  `/reload`；`#tick` 每 tick 执行可能放大数据包函数成本。
+- 玩家属性持久化：`players.json` 新增可选 `attributes`（id/base/modifiers），
+  读取时忽略未知名称、非法 operation、空 modifier ID 与 NaN/Inf；旧记录
+  无字段时使用默认值且读取默认值不再分配属性表；max_health 恢复后夹当前
+  生命。局限：未同步 Update Attributes 包，客户端最大生命显示仍可能不同；
+  未接 `/attribute` 命令或装备修饰符。
+- 袭击队长：每波第一个掠夺者标记为队长并随 entities.json 持久化；队长
+  被玩家杀死时给予 Bad Omen I 120000 tick（非队长/环境死亡/无玩家击杀不
+  给）；弓/弩/三叉戟致死现在记录击杀者。局限：无队长旗帜视觉/元数据；
+  袭击状态本身仍不持久化；Boss 血条进度仍按当前波实体数近似。
+
+验证状态：
+- LF 模拟 gofmt（git archive + 去 CRLF 后 `gofmt -l`）通过
+- `go build ./...`、`go vet ./...` 通过
+- 新增定向测试通过：Advancement 加载/requirements/进度、Loot roll 各分支、
+  Schedule/load/tick 标签、Attribute 持久化、Raid captain/Bad Omen
+- `test-groups.py --verify` 待本批最终执行
+- 远端 `mi` 全量 server/protocol 测试待本批最终执行
+
+### 1.38 夜间第二批 5 个功能块（2026-12-11）
+
+在 §1.37 的累计 163 项之后继续完成 5 个功能块，累计 **168** 个功能块。
+本批开始转向系统级/多行为功能，块内子项均有独立测试（子项计数见桌面
+进度文件，不计入本节功能块数）。
+
+- 村民职业与工作站：新增 13 个职业常量、14 种工作站方块映射；放置工作站
+  时在 8 格内认领最近的成年无业村民（3D 距离/ID 决定），破坏时释放
+  `JobSite` 但保留职业；按职业生成 3 条交易报价；`entities.json` 持久化
+  `profession`/`job_site`，缺失或越界回退无业。局限：无原版 POI/村民 AI
+  重寻工作站，认领半径 8（原版约 48），职业不写实体元数据（客户端外观仍
+  为无业），失去工作站的村民不会重新认领；傻瓜村民回退无业报价。
+- 战利品表加载器：新增 `loot.go`，解析 `pools/rolls/entries`，支持常量与
+  `minecraft:uniform` 数值提供器、`item/empty/alternatives/group` 条目、
+  `weight/quality`、原始 conditions/functions；按 id 注册并支持重复覆盖。
+  局限：只加载不求值；`minecraft:tag` 条目和 `bonus_rolls` 暂不支持；
+  未接入数据包扫描、方块/实体掉落。
+- 数据包函数：新增 `functions.go`，扫描
+  `<world>/datapacks/<pack>/data/<ns>/function/**/*.mcfunction`，解析 BOM/
+  CRLF/注释/空行/前导 `/`；加载 `tags/function/*.json` 并展开嵌套标签，
+  循环回边跳过但保留环外命令；新增 `/function <id>` 与
+  `/function #tag`（Level 2，递归上限 8）。局限：只支持未压缩目录数据包，
+  标签只扫描 `tags/function` 直接子目录，没有宏、`#tick/#load` 自动执行、
+  `/reload` 或 `/schedule`。
+- 玩家属性：新增 `attributes.go`，提供 max_health/movement_speed/
+  attack_damage/armor/armor_toughness 的惰性存储、三种原版修饰符运算
+  （ADD、MULTIPLY_BASE、MULTIPLY_TOTAL）、同 ID 替换/移除与最终值夹取；
+  `maxHealthLocked` 改用 max_health 属性，生命提升效果仍在其上叠加，
+  降低上限会夹当前生命。局限：只覆盖玩家，未接入 Update Attributes 包、
+  `/attribute` 命令、装备修饰符与持久化；movement/attack 尚未使用属性值。
+- 水生敏感生物：末影人/烈焰人/雪傀儡在水、雨或气泡柱中每 tick 受 1 点
+  drown 伤害（受击无敌帧生效）；末影人受伤后随机传送并同步声音/位置；
+  雪傀儡在无降水群系（沙漠/恶地/下界/末地）每 tick 受 1 点 on_fire 伤害。
+  局限：伤害节奏依赖现有 HurtCooldown，未逐 tick 对拍；粉末雪不触发；
+  未实现完整 `isSensitiveToWater` 标签覆盖。
+
+验证状态：
+- `go build ./...`、`go vet ./...` 通过
+- 新增定向测试通过：Villager 职业/工作站/持久化、LootTable 解析与注册、
+  Function 解析/标签/命令/递归、PlayerAttribute 运算与 max_health、
+  WaterSensitive/雪傀儡干群系
+- `test-groups.py --verify`：server 1676，misc=0
+- 已推送 `fork/main` 至 `5848411`（作者已统一为 ziyuan77）
+- 远端 `mi` 分组测试与真实客户端验证尚未执行
+
+### 1.37 夜间第一批 5 项（2026-12-11）
+
+在 §1.36 的累计 158 项之后继续完成 5 项，累计 **163** 项。
+
+- 蜂箱/蜂巢比较器：`hasAnalogOutputSignal` 与 `containerAnalogSignal` 读取
+  `honey_level` 0–5；采集（剪刀/玻璃瓶）后重算周边红石。蜜蜂归巢采蜜
+  （`fillBeeHive`）在持有 `entityMu` 时改变状态，未额外触发邻居更新，比较器
+  要等下一次方块更新才刷新。
+- 哞菇剪取：成年哞菇 + 剪刀掉落 5 个红蘑菇、损耗 1 点耐久、播放剪取音效，
+  并在原位置生成牛（保留自定义名/可见标记/朝向）后移除哞菇。仅建模红色
+  哞菇；音效在 RemoveEntities 前发送，包序与原版不完全逐字节一致。
+- 可疑炖菜：食用时按 `minecraft:suspicious_stew_effects` 组件逐条施加效果
+  （I 级、非环境效果）；组件缺失/损坏时仍正常食用。未实现碗返还（原版也
+  不返还）。
+- `/spreadplayers`：玩家目标、1000 次尝试、落点间距与 `maxRange` 校验、
+  `respectTeams` 按队伍共享落点；先算完所有落点再统一传送。仅玩家；
+  落点高度用 `GroundY`（未跑完整 `spawn_safety`），Tab 补全未扩展。
+- 冰融化：`IceBlock.randomTick` 等价逻辑接入雪层融化的有界抽样；方块光
+  > 11 才融化；有降水群系留下水源并调度流体刻，下界/末地/无降水群系直接
+  移除；`packed_ice`/`blue_ice`/`frosted_ice` 不融化。融化与降雪共用
+  64 次/ tick 抽样预算，速率低于原版随机刻。
+
+验证状态：
+- `go build ./...`、`go vet ./...` 通过
+- 新增定向测试通过：BeehiveComparator、ShearMooshroom、SuspiciousStew、
+  SpreadPlayers、TryIceMelt/TryMeltSample
+- `commands_test.go` 的命令清单补充 `recipe`（前一批遗漏）与
+  `spreadplayers`
+- 远端 `mi` 分组测试与真实客户端验证尚未执行
+
+### 1.36 发射器/命令 7 项（2026-12-10）
+
+在 §1.35 的累计 151 项之后继续完成 7 项，累计 **158** 项。
+
+- 发射器剪刀：剪前方成年羊/哞菇，掉落羊毛/蘑菇并播放剪取音效；哞菇
+  转换为牛；按任务约定无目标时回退弹出。
+- 发射器载具：按水/铁轨条件放置船/矿车，成功才消耗，失败回退弹出。
+- 发射器烟花：按已验证的位置/速度/寿命生成烟花火箭，播放 1004 事件。
+- 发射器盔甲：给发射口前方玩家/盔甲架的空装备槽装备 1 件，占用槽位
+  或没有目标时回退弹出。
+- 发射器药水：喷溅/滞留药水按投掷配置发射并消耗 1 件；普通药水回退。
+- `/recipe give|take`：按配方名向目标玩家发送 Recipe Book Add/Remove；
+  支持无命名空间名称与目标选择器。
+- `/execute store result|success`：支持 score 目标存储；result/success
+  当前按命令 dispatch 成功/失败计 1/0。
+
+已知限制：
+- 剪刀失败弹出是任务指定行为，与 1.21.11 原版“失败保留在槽位”不同。
+- 哞菇剪取转换为牛时保留自定义名但不保留旋转/生命；无爆炸粒子。
+- 发射器烟花随机序列使用 gmcs 的确定性 RNG，值域与原版一致但序列不同。
+- 发射器盔甲只扫描玩家/盔甲架，不含副手；药水只覆盖喷溅/滞留。
+- `/recipe` 解锁状态不持久化，重复 give 可能重复显示；特殊配方
+  `crafting_special_*` 没有可寻址的注册名。
+- `/execute store` 只支持 score，且仅按 dispatch 计 1/0；bossbar/block/
+  entity 目标被拒绝；holder 只支持字面名称。
+- 完整 runner 分组尚未运行，定向测试已通过。
+
+验证状态：
+- gofmt、`go build ./...`、`go vet ./...`、协议审计、`test-groups.py --verify`
+  通过（misc=0）
+- 新增定向测试通过：Recipe、ExecuteStore、Dispenser
+
+### 1.35 蠹虫/女巫/熊猫/山羊/末影人 5 项（2026-12-10）
+
+在 §1.34 的累计 146 项之后继续完成 5 项，累计 **151** 项。
+
+- 蠹虫增援：受有来源伤害后 20 tick 唤醒，按 y±5、x/z±10 扫描
+  感染方块；`mobGriefing` 时破坏并生成蠹虫，否则恢复宿主方块；
+  每破坏/恢复一个方块以 50% 概率提前结束。
+- 女巫自饮：按原版顺序检查水下呼吸（<0.15）、抗火（<0.15）、
+  治疗（<0.05），使用 32 tick 饮用并在第 33 个 aiStep 应用药水效果。
+- 熊猫进食：`PandaEatTicks` 同步 metadata 19；坐着且主手有食物时
+  1/80 开始，每 5 tick 吃音效，>80 后按 1/20 停止，>100 且
+  `panda_eats_from_ground` 清空主手并站起。
+- 山羊冲撞：补全 20 tick 低头准备（事件 58/59）、1.25× 准备速度、
+  3.0× 冲刺速度、prepare/impact 音效与 600–6000 tick 冷却
+  （screaming 100–300）。
+- 末影人搬方块：`DATA_CARRY_STATE`（可选方块状态，索引 16）同步；
+  只拾取 `enderman_holdable` 方块，遵守 `mobGriefing`；死亡掉落
+  携带方块；`entities.json` 持久化方块状态与名称回退。
+
+已知限制：
+- 蠹虫扫描在 `entityMu` 内读方块，范围有界但未做跨区块异步。
+- 女巫未实现完整 Witch AI；只补自饮分支。
+- 熊猫进食的 GameEvent.EAT 振动未广播；进食停止条件按反编译近似。
+- 山羊冲撞状态机为服务端近似，未做真实客户端低头动画对拍。
+- 末影人未实现自发放置（需要完整的 placement/canSurvive/实体碰撞
+  规则）；拾取视线为两点近似；死亡掉落使用现有 blockDrops 表。
+- 以上测试未由本机执行完整分组，runner 仍需验证。
+
+验证状态：
+- `go build ./...`、`go vet ./...` 通过
+- 协议审计通过（新增 OptionalBlockState 编码器已入表）
+- 新增 20 个定向测试通过（panda/goat/enderman/silverfish/witch）
+- `test-groups.py --verify`：misc=0
+
+### 1.34 箱子坐骑/书架/幽匿频率 5 项（2026-12-10）
+
+在 §1.33 的累计 141 项之后继续完成 5 项，累计 **146** 项。
+
+- 箱子坐骑：驴/骡/羊驼/商队羊驼装备箱子后可打开骑乘容器窗口，
+  15/27 格库存随 `entities.json` 持久化；`Mount Screen Open`（0x28）
+  使用已验证的窗口 ID/库存列数/实体 ID 布局。
+- 多乘客：骆驼使用已验证的两个座位偏移（Y=2.0，Z=+0.5/-0.7）；
+  羊驼按原版只允许 1 名乘客，不虚构多乘客。
+- 载具破坏下客：船/矿车/坐骑被移除或死亡时清理 `mountedVehicle`、
+  安全下客并广播实体状态；避免留下幽灵乘客。
+- 雕纹书架：方块状态加入 `facing` 与 `slot_0_occupied`…`slot_5_occupied`
+  （256 状态）；放入/取出/漏斗/发射器变更同步状态位，比较器与
+  6 槽方块实体保持权威。
+- Calibrated Sculk：补全 1.21.11 `VibrationSystem` 频率表（40 个
+  GameEvent + resonate_1..15），calibrated 传感器按 facing 侧输入过滤，
+  0 输入接受全部；普通传感器行为不变。
+
+已知限制：
+- 羊驼只支持 1 名乘客（与原版一致），不实现骆驼式双座；命令删除实体
+  路径（`commands_entities.go`）和 `/ride` 座位放置仍未覆盖。
+- 箱子 GUI 通过潜行右键打开（原版 secondary-use 路径）；鞍的客户端
+  渲染仍依赖既有逻辑，没有新增专用装备槽。
+- 雕纹书架 `BlockPropertyStates` 计数从 108 增至 109；生成文件由
+  `tools/genregistries` 重建，未做真实客户端视觉对拍。
+- Sculk 频率表只接入当前已发出的 step/block_place/block_destroy/shriek
+  等 vibration kind；未新增振动源；calibrated 过滤为精确频率匹配。
+- 本批未运行完整 server/world 分组；已做 build/vet、协议审计和新增
+  定向测试。
+
+验证状态：
+- `go build ./...`、`go vet ./...` 通过
+- `test-groups.py --verify`：server 1590 个测试，`misc=0`（新增测试已归组）
+- 协议审计 `TestClientboundPacketAuditCoversAllEncoders` 通过
+- 新增箱子/书架/幽匿频率测试已编写，runner 仍需执行完整分组
+
+### 1.33 水生/蝙蝠/马/幽匿 5 项（2026-12-10）
+
+在 §1.32 的累计 136 项之后继续完成 5 项，累计 **141** 项；测试已写入，
+尚未由本机执行（runner 负责验证）。
+
+- 美西螈装死：非幼年、在水中、受到有实体来源的非致命伤害时按原版
+  概率/生命阈值进入 200 tick 装死，移动/索敌停止并同步
+  `DATA_PLAYING_DEAD`，结束后恢复。
+- 青蛙舌头：成年青蛙对 10 格内、体型为 1 的史莱姆/岩浆怪执行
+  6 tick 捕捉 + 10 tick 动画，命中后播放舌头/进食音效并保留原有蛙明灯
+  掉落逻辑。
+- 蝙蝠倒挂：头顶可渲染实体方块时按 1/100 尝试倒挂，玩家靠近 4 格、
+  头顶方块移除或失去生命时唤醒；同步 `Bat.DATA_IDLE` 与起飞事件。
+- 马跳跃：马/驴/骡/骷髅马/僵尸马通过 `START_RIDING_JUMP` 进入
+  `DATA_ID_FLAGS` bit5 站立状态，按已核实的跳跃力度与服务端垂直弹道
+  结算，播放对应跳跃音效；水平位置继续由客户端 `Move Vehicle` 权威。
+- Sculk Catalyst：生物死亡时按 8 格监听范围把自然经验转为 catalyst
+  charge；按 10 生长成本、4 格禁生长半径、10/5 衰减、1/11 尖啸者概率
+  转化/生长 sculk 方块与脉络，并在 melee 击杀路径抑制被消耗的经验球。
+
+已知限制：
+- 美西螈装死由玩家近战路径立即触发；其他伤害仍依赖下一 tick 的生命差
+  检测，完全被无敌帧吸收的伤害不会触发。
+- 青蛙舌头只覆盖体型 1 的史莱姆/岩浆怪，未实现完整 `ShootTongue` 目标
+  选择器/客户端动画对拍。
+- 蝙蝠倒挂状态不写入 `entities.json`，重启后丢失；伤害唤醒依赖生命差。
+- 马跳跃力度只在生成时初始化，不持久化；水平冲量仍由客户端负责。
+- Sculk Catalyst 的 cursor 不持久化，采用同步有界模拟（512 步/512 方块
+  写入上限）；玩家/盔甲架死亡、箭矢/爆炸经验抑制、bloom 方块状态动画、
+  灵魂粒子与进度未覆盖；vein 多面传播为近似。
+- 以上功能均未做真实客户端视觉/音效对拍。
+
+验证状态：`gofmt` 已执行；以下测试已编写但未运行：
+`TestAxolotlPlayDead*`、`TestFrogTongue*`、`TestBat*`、`TestHorseJump*`、
+`TestSculkCatalyst*`。等待 runner 执行 server 分组。
+
+### 1.32 生物状态/骑乘/滴水 5 项（2026-12-10）
+
+在 §1.31 的累计 131 项之后继续完成 5 项，累计 **136** 项；测试已写入，
+尚未由本机执行（runner 负责验证）。
+
+- 鹦鹉肩乘：右键已驯服且属于该玩家的鹦鹉可放到左/右肩；潜行或受伤触发
+  下肩；玩家实体通过 `DATA_SHOULDER_PARROT_LEFT/RIGHT`（OptionalInt，
+  索引 19/20）同步；死亡/断线/切换旁观时清理并尽可能恢复实体。
+- 犰狳：`DATA_STATE`（索引 17，类型 32）idle/rolling/scared/unrolling，
+  受威胁进入蜷缩，威胁消失后窥视/展开；蜷缩时通用伤害按
+  `(amount-1)/2` 减免，0 伤害不进入受击结算。
+- 骆驼冲刺：`START_RIDING_JUMP` 触发 55 tick 冷却、至少 5 tick 冲刺，
+  `Camel.DASH` 元数据（索引 18）、dash/dash_ready 音效与服务端位移。
+- 熊猫：隐藏基因持久化/繁殖继承、主/隐藏基因元数据（20/21）、喷嚏
+  状态机（婴儿 1/6000，weak 1/500）、喷嚏 Slime Ball 礼物与附近熊猫
+  跳跃反应、坐下/仰卧标志。
+- 滴水石锥：水源经滴水石锥向下方炼药锅滴水，概率 45/256，每次 +1 水位，
+  满锅不变，细雪锅/岩浆锅不接收；只处理静止水源与有效锥尖范围。
+
+已知限制：
+- 鹦鹉右键上肩、潜行/受伤下肩是任务指定的扩展行为，不是原版 1.21.11
+  `LandOnOwnersShoulderGoal` 的自然落肩；肩乘状态只存在内存，崩溃会丢失；
+  20 tick/100 tick 冷却和肩部环境音未实现。
+- 犰狳状态机/伤害减免按反编译核对，但测试尚未运行；蜷缩移动完全停止是
+  服务端近似。
+- 骆驼冲刺物理用服务端 ClipMove/摩擦近似，真实客户端同时发送 Move Vehicle
+  时可能与服务端位移交错。
+- 熊猫未实现进食元数据与单亲繁殖路径；喷嚏礼物不受 `mob_drops` 规则控制
+  （gmcs 尚无该规则）；附近熊猫跳跃只是有界动画，不模拟碰撞/伤害。
+- 滴水石锥只处理随机刻路径，未做真实客户端粒子/音效对拍。
+
+验证状态：`gofmt` 已执行；以下测试已编写但未运行：
+`TestParrotShoulder*`、`TestArmadillo*`、`TestCamelDash*`、
+`TestPanda*`、`TestCauldronDripstone*`。等待 runner 执行 server 分组。
+
+### 1.31 生物可见状态/桶交互 5 项（2026-12-10）
+
+在 §1.30 的累计 126 项之后继续完成 5 项，累计 **131** 项；测试已写入，
+尚未由本机执行（runner 负责验证）。
+
+- 青蛙变体：`DATA_VARIANT_ID`（索引 17、`FROG_VARIANT` 序列化器 25）
+  在生成、持久化恢复后再次可见和新玩家跟踪补发时同步；线上值是
+  `minecraft:frog_variant` 同步注册表 ID + 1（cold/temperate/warm =
+  1/2/3 的 holder 编码）。
+- Allay 舞蹈：`DATA_DANCING`（索引 16、BOOLEAN）按 3 格内正在播放的
+  唱片机计算，状态变化时只广播一次；生成/跟踪补发当前值。
+- 水炼药锅：水桶把空锅或任意水位水锅设为 level=3（满锅也走原版交互并
+  消耗桶）；空桶只从 level=3 水锅取水并清空；生存/创造 remainder 与
+  音效沿用现有桶路径。
+- 玩家主手：Client Information 的 `main_hand` 映射到玩家元数据索引 15
+  （HumanoidArm，0=左、1=右）；进入世界、跨维度重加实体和值变化时广播，
+  非法值回退右手。
+- 闪电转化：村民被闪电命中后替换为女巫；既有猪→僵尸猪灵与苦力怕充能
+  保持不变。
+
+本批另修正 Swing Arm 审计表：生产代码早已按 hand 0/3 广播主动画/副手动
+画，旧 `partial` 标记删除；这是审计清理，不计入 5 项新增功能。
+
+已知限制：
+- 青蛙 Holder 编码依赖同步注册表 ID + 1；未做真实客户端视觉对拍。
+- Allay 每 tick 对每只 Allay 扫描 7×7×7 方块，未做性能基准；恢复存档的
+  Allay 可能有一 tick 的旧舞蹈状态。
+- 主手的后加入观察者路径只覆盖进入世界/跨维度/值变化；实体跟踪晚加入
+  的观察者仍需后续统一补发。
+- 水炼药锅满锅重复倒水会消耗水桶的行为来自 1.21.11 本地服务器 jar 的
+  `CauldronInteraction` 反编译；未做真实客户端交互对拍。
+- 闪电村民→女巫只做物种替换，不保留村民交易/职业数据（原版女巫也不保留）。
+
+验证状态：`gofmt` 已执行；以下测试已编写但未运行：
+`TestFrogVariantMetadataOnSpawnAndJoin`、`TestAllayDancingMetadata`、
+`TestWaterCauldronBucket*`、`TestPlayerMainHand*`、`TestLightningTransformsVillager`。
+等待 runner 执行 server 相关分组。
+
+### 1.30 炼药锅/幽匿距离/Allay 飞行 5 项（2026-12-10）
+
+在 §1.29 的累计 121 项之后继续完成 5 项，累计 **126** 项；均有回归测试。
+
+- 炼药锅（3）：岩浆桶倒入空炼药锅、空桶从岩浆锅取出岩浆桶；
+  细雪桶把空锅填满 3 层、空桶从满层细雪锅取出细雪桶（非满层不取出）；
+  玩家/生物站在岩浆锅内受到 1 点岩浆伤害并被点燃，抗火效果免疫；
+  比较器读取炼药锅：空锅 0、水/细雪按水位 1–3、岩浆锅固定 3。
+- 幽匿（1）：sculk_sensor / calibrated_sculk_sensor 的红石强度改为按振动源
+  到传感器中心的距离衰减：`max(1, 15 - floor(15/detectionRange*distance))`，
+  普通传感器范围 8、calibrated 16；比较器频率通道保持不变。
+- 伙伴（1）：空手 Allay 选择 8 格内最近、已过拾取延迟的掉落物作为目标，
+  每 tick 以约 0.25 格/tick 直线飞向目标，靠近到 1.25 格才拾取；位置经
+  `tickMobs` 常规移动同步广播，目标消失/超距/携带物品时清除目标。
+
+已知限制（保留）：
+- 炼药锅桶交互未覆盖水锅/药水锅/染色水等其余分支；岩浆锅伤害数值与点燃
+  时长为近似，未建模粒子；比较器只覆盖直接/穿过导体读取；
+- 幽匿距离公式来自公开近似，未与官方字节码逐项对拍；calibrated 的频谱
+  过滤、精确遮挡与客户端相位动画仍未建模；
+- Allay 飞行不检查方块碰撞、不做 Brain 寻路；0.25 格/tick 与 1.25 格拾取
+  距离均为近似值；投递仍在 Allay 位置掉落，不是玩家物品栏投递；
+- 本批另修复区块方块实体网络 NBT 匿名根/蜂箱重复 0x0A、雪层与无碰撞方块
+  形状、进食状态并发访问、蛋糕放置测试时序与监守者声波测试无敌帧时序
+  （这些是 bugfix，不计入功能数）；
+- 真实客户端视觉/音效、2h soak、Linux `-race` 全量矩阵仍未全部完成。
+
+本批验证（本机/远端）：server 分组 gameplay 524（Linux `-race` 分组全通过）、
+entities 431、blocks 232、world 193、commands 127；`scripts/test-groups.py
+--verify` 退出 0（1507 个测试全部归组）；`gofmt` stdin 检查（仅 CRLF 警告）、
+`go build ./...`、`go vet ./...` 通过；监守者声波用例本机 `-count=20` 通过。
+
+### 1.29 营火/蛙明灯/幽匿频率/山羊冲撞 5 项（2026-12-10）
+
+在 §1.28 的累计 116 项之后继续完成 5 项，累计 **121** 项；均有回归测试。
+
+- 营火（2）：玩家与生物站在点燃的营火/灵魂营火上分别受到 1/2 点
+  `minecraft:campfire` 伤害，频率由 0.5 秒受击无敌帧限制；打火石可把
+  `lit=false` 的普通/灵魂营火重新点亮，并保留 facing/signal_fire/
+  waterlogged 等其余属性。
+- 伙伴（1）：青蛙生成时按 `spawns_warm_variant_frogs` /
+  `spawns_cold_variant_frogs` 群系标签记录变体；吞食 Size==1 的史莱姆/
+  岩浆怪后分别生成 pearlescent（warm）/verdant（cold）/ochre（temperate）
+  蛙明灯，变体随 entities.json 持久化，旧存档缺字段回退 temperate。
+- 幽匿（1）：比较器读取 sculk_sensor 最近一次振动频率，与向红石网络发出的
+  15 分成两个通道；频率取公开 1.21 振动表 step=1、block_destroy=12、
+  block_place=13，频率随传感器 active/cooldown 相位保留，回到 inactive
+  时归零并刷新相邻用电器。
+- 中立（1）：山羊在目标 3–8 格、视线畅通、站在可站立地面且不在水中时进入
+  冲撞冲刺（速度 ×1.8），蓄力 10 tick 后命中造成 2 倍近战伤害（4）与强
+  击退（水平 1.2–1.7、垂直 0.4–0.6），随后进入 100 tick 冷却；冷却内或
+  贴身时走普通近战。
+
+已知限制（保留）：
+- 营火伤害没有粒子；打火石重新点燃不建模耐久消耗；点燃已点燃的营火仍走
+  常规火焰放置逻辑；
+- 青蛙变体没有接入客户端元数据同步；群系标签之外的未知群系回退
+  temperate，越界存档值夹到 cold；
+- 幽匿只覆盖 step/放置/破坏三种振动来源，频率值未直接对官方源码逐项验证；
+  频率只保留到传感器 inactive，calibrated_sculk_sensor 的频谱过滤与精确
+  遮挡仍未建模；
+- 山羊没有原版 `RamAttackGoal` 状态机、低头动画与冲撞音效，3–8 格、2 倍
+  伤害、100 tick 冷却与击退强度均为近似值；冲撞只对玩家目标生效，冷却/
+  冲刺状态不持久化；
+- 真实客户端视觉/音效、2h soak、Linux `-race` 仍未验证。
+
+本批验证（本机）：targeted 测试；server 分组 gameplay 516 / entities 431 /
+blocks 228 / world 192 / commands 127 全部通过（gameplay 首次
+`TestCakePlacementAndFirstSlice` flaky，复跑通过）；
+`scripts/test-groups.py --verify` 退出 0（1494 个测试全部归组）；
+`gofmt` stdin 检查（仅 CRLF 警告）、`go build ./...`、`go vet ./...` 通过；
+`-race` 未运行（Windows 本机 cgo 未启用）。
+
+### 1.28 密室/幽匿/流体/伙伴 6 项（2026-12-10）
+
+在 §1.27 的累计 110 项之后继续完成 6 项，累计 **116** 项；均有回归测试。
+
+- 密室（2）：vault 按玩家 UUID 记录 `Rewarded`，同一玩家每个宝库只领取
+  一次，其他玩家仍可领取；trial_spawner 清空后进入
+  `waiting_for_reward_ejection`（20 tick）→ `ejecting_reward`（20 tick）→
+  `cooldown`，普通奖励弹出一次战利品，不祥奖励额外生成不祥物品生成器。
+- 幽匿（1）：sculk_shrieker 警告升到第 3 级时，对 40 格球形半径内同维度、
+  非创造/旁观玩家施加 260 tick Darkness；第 4 级仍召唤监守者，重复触发
+  只刷新时长。
+- 流体（1）：玩家碰撞盒、生物碰撞盒与实体环境盒改用
+  `fluidHeightForBox`/`boxInWater` 判定水相交；悬在 1/9 高流动水上方或站在
+  水面顶面不再算浸入，掉落物顶面判定沿用 §1.27。
+- 伙伴（1）：空手 Allay 拾取 8 格内最近掉落物并携带，40 tick 后在自身位置
+  投递；投递后 40 tick 拾取冷却，携带中死亡会把物品掉回地面。
+- 鸣骇者（1）：鸣骇者伤害转嫁给绑定心脏的 `HeartHealth`（近似 20），耗尽后
+  移除心脏方块并由 `releaseCreakingHeart` 杀死鸣骇者；近战与通用伤害路径
+  都走转嫁，绑定缺失时回退普通伤害。
+
+已知限制（保留）：
+- vault/trial_spawner 的领取记录、奖励相位与心脏生命仍只存内存，重启不恢复；
+  试炼普通奖励复用宝库战利品随机池，不是逐结构战利品表；
+- Darkness 的 40 格半径与 260 tick 时长未与官方源码逐项核对；警告等级仍是
+  服务器单份计数，创造模式也不施加；
+- 流体方块碰撞、岩浆/气泡柱等其余流体分支仍是旧逻辑；
+- Allay 不做寻路/飞到物品旁，投递目标不是玩家物品栏；拾取冷却数值未对拍；
+- HeartHealth=20、无受击无敌帧、近战只转嫁基础伤害，心脏绑定/生命不持久化；
+- 真实客户端视觉/音效、2h soak、Linux `-race` 仍未验证。
+
+本批验证（本机）：targeted 测试；server 分组 gameplay 508 / entities 422 /
+blocks 228 / world 192 / commands 127 全部通过（commands 首次
+`TestKickReason` flaky，单独复跑通过）；`scripts/test-groups.py --verify`
+退出 0；`gofmt` stdin 检查（仅 CRLF 警告）、`go build ./...`、`go vet ./...`
+通过；`-race` 未运行（Windows 本机 cgo 未启用）。
+
+### 1.27 试炼/幽匿/袭击与伙伴生物批次（2026-12-10）
+
+在 §1.26 的累计 90 项之后继续完成 20 项，累计 **110** 项。前 9 项来自
+试炼密室/幽匿垂直切片与流体修复，后 11 项补齐这些系统的可见行为：
+
+- 试炼/袭击（10）：trial_spawner 激活/波次/冷却/不祥模式、vault 钥匙/延迟
+  战利品/不祥奖励、ominous_item_spawner 倒计时掉落、Bad Omen 敲钟触发三波
+  袭击与胜利/失败、袭击 Boss 血条、trial_spawner/vault 方块状态同步。
+- 幽匿/鸣骇者（5）：sculk_sensor 振动→红石输出、sculk_shrieker 累计警告并
+  召唤监守者、传感器 phase/尖啸者 shrieking 方块状态同步、Creaking Heart
+  绑定与破坏死亡、心脏存活时鸣骇者免疫伤害、心脏 awake 状态。
+- 伙伴/战斗/流体（5）：Allay 紫水晶复制、Allay 携带/投递物品、Panda 翻滚
+  实际位移、Fox 扑击鸡/兔、Trader Llama 跟随流浪商人、弩发射烟花火箭、
+  掉落物按流体顶面判定浮力/重力。
+
+验证工具（不计入 20 项）：新增 `scripts/soak.sh`、`scripts/reconnect-stress.sh`、
+`scripts/linux-race.sh` 与 `scripts/lib/metrics.sh`；已做 `bash -n` 与 `--help`
+烟测，尚未在 Linux 上跑完整 2h/race。
+
+已知限制（均需保留）：
+- 试炼密室/宝库/袭击状态只存内存；宝库已按玩家记录领取（§1.28），但没有
+  持久化；袭击由钟触发而非完整村庄判定，无袭击者专属增援/劫掠兽破坏/
+  村庄英雄经济；
+- 幽匿传感器只覆盖 step/放置/破坏，比较器已能读“最近一次振动频率”（step=1、
+  block_destroy=12、block_place=13，按公开的 1.21 振动频率表；与红石输出 15
+  分开）；频率只保留到传感器回到 inactive；仍未建模精确遮挡与 calibrated
+  频谱；警告等级是服务器全局而非按玩家；第 3 级警告的 Darkness 只按 40 格
+  球形半径近似筛选玩家，持续时间取公开资料的 260 tick（均未与官方源码逐项
+  核对）；
+- Creaking Heart 现在把鸣骇者伤害转嫁给心脏并扣 HeartHealth，但 HeartHealth
+  数值/受击无敌帧是近似、未与原版对拍，近战只转嫁基础伤害（不叠加暴击/
+  附魔）；心脏状态与生命绑定都不持久化；
+- Allay 复制要求附近唱片机播放；主动拾取/投递简化为 8 格直接拾取、40 tick
+  后原地掉落，不飞到物品旁，也不进玩家物品栏；
+- Fox 扑击是单次水平跃迁近似；Panda 翻滚每 2 tick 前进 0.18 格；
+- 弩未建模 charged_projectiles，直接使用栏内烟花；firework 投射物不做伤害；
+- 流体顶面判定已覆盖掉落物浮力/重力与玩家/生物入水/浮力/减速
+  （`fluidHeightForBox`/`boxInWater`），方块碰撞仍是旧逻辑；
+- 世界生成残差（森林/村庄/forceload/结构逐方块）本批未收敛；
+- 真实客户端、2h soak、当前提交的 Linux race 仍未验证。
+
+本批验证（本机）：targeted 测试、server 分组 gameplay 501 / entities 413 /
+blocks 228 / world 192 / commands 127 全部通过（gameplay 首次
+`TestCakePlacementAndFirstSlice` flaky，复跑通过）；`gofmt` stdin 检查（仅
+CRLF 警告）、`go build ./...`、`go vet ./internal/server ./internal/protocol
+./internal/item` 通过；`-race` 未运行（Windows 本机 cgo 未启用）。
+
+### 1.26 第三批续作 20 个功能（2026-12-10）
+
+在 §1.25 的累计 70 项之后继续完成 20 项可观察功能，累计 **90** 项；
+全部有回归测试。按类别：
+
+- 方块/物品（9）：蛋糕插蜡烛（放置/点燃/吃片掉蜡烛/破坏掉蜡烛）、
+  混凝土粉末遇水凝固（直接放入/相邻水/下落接触水）、无水珊瑚变 dead_
+  珊瑚、火焰弹点燃 TNT/营火/蜡烛/蜡烛蛋糕、发光地衣骨粉扩散、
+  苔藓块骨粉替换石头类方块、海泡菜骨粉增殖、水瓶/喷溅水瓶熄灭营火、
+  竹筏/带箱竹筏。
+- 植物生长（6）：海龟蛋 hatch 0→2 并孵化幼年海龟、仙人掌 age/三格
+  上限、竹子 age/12 格上限、海带 age/25 格并在水中向上生长、海龟成年
+  掉鳞甲、剪毛后的羊吃草重新长毛。
+- 生物行为（5）：河豚使附近玩家中毒、僵尸受击 5% 增援、鸣骇者被注视
+  冻结、青蛙吞食小史莱姆生成 ochre 蛙明灯、鱿鱼受击喷墨粒子/音效。
+
+已知近似/限制：
+- 蜡烛蛋糕未实现“单独点蜡烛部分熄灭”，且破坏/吃片掉蜡烛是简化战利品；
+- 珊瑚死亡计划刻不写入区块存档；dead 珊瑚默认状态不保留 waterlogged 面；
+- 发光地衣只新增单面，不合并已有面；苔藓只替换石头类，不生成植被；
+- 海龟蛋孵化未按昼夜/沙地细化，随机刻登记仅放置时建立；
+- 竹子取 12 格上限（原版可更高），无 leaves/stage 外观变化；
+- 海带不检查水面高度；海泡菜只支持 waterlogged 状态；
+- 河豚用 2.5 格邻近 + 100 tick 冷却近似接触；僵尸增援固定 5% 且无
+  难度/空间检查；鸣骇者仅跳过 AI，不含 Creaking Heart 联动；
+- 青蛙固定 ochre 蛙明灯，未按青蛙变体映射 pearlescent/verdant；
+- 羊吃草不发送 sheared 元数据/动画/音效；
+- 鱿鱼墨云只发粒子/音效，不施加 Java 版没有的失明效果；
+- 竹筏客户端渲染与实体尺寸未验证。
+
+最终验证（本机）：`gofmt` 经 `scripts/check_gofmt.py`（仅 CRLF 警告）、
+`go build ./...`、`go vet ./internal/server ./internal/protocol ./internal/item`
+通过；server 分组 gameplay 489 / entities 403 / blocks 225 / world 192 /
+commands 127 通过（commands 首次 flaky `TestKickReason`，单独复跑通过），
+`scripts/test-groups.py --verify` 退出 0。`-race` 仍未运行（本机 cgo 未启用）。
+
+### 1.25 续作 20 个功能批次（2026-12-10）
+
+在 §1.24 的 50 项之后继续完成 20 项可观察功能，累计 **70** 项；每项都有
+回归测试。按行为拆分：
+
+- 附魔/移动（5）：灵魂疾行、迅捷潜行、深海探索者、冰霜行者、荆棘。
+  - 深海探索者接在 `acceptMove` 的水中分支，按 `water_movement_efficiency`
+    缩放水平允许位移；这是 anti-cheat 近似，不是服务端权威游泳模拟。
+  - 冰霜行者由会话登记霜冰格并在每帧玩家遍历中老化，不是区块方块计划刻；
+    玩家退出后其霜冰停止推进（代码注释已标注）。
+  - 荆棘反弹伤害取附魔等级（近似），生物护甲耐久未建模。
+- 物品/实体（5）：末影之眼投掷、不祥之瓶不祥之兆、附魔之瓶、龙息云、
+  玻璃瓶收集龙息。末影之眼是沿视线直线投射，不做要塞寻路；龙息云只有
+  服务端伤害，无客户端粒子。
+- 方块/交互（6）：合成器破坏掉落、信标主/副效果选择、蜂箱/蜂巢采蜜、
+  钟敲响与袭击者发光、海绵吸水、下界湿海绵变干。信标改用 1.21.11 的
+  Set Beacon Effect（0x33）而非已不再发送的 Container Button Click；
+  激活/支付仍是“放入支付槽即扣 1”的近似。蜂箱采集不建模蜜蜂激怒。
+- 其余（4）：雨天钓鱼等待加速、火焰箭点燃 TNT、紫颂果随机传送、雪傀儡
+  剪切雕刻南瓜。雨天等待、紫颂果落点、TNT 点火与雪傀儡装备均为可复现
+  服务端行为，数值/顺序按原版资料近似并在代码注释标注。
+
+未完成/未验证仍按原条目保留：真实 1.21.11 客户端视觉/音效、2h soak、
+完整流体碰撞、试炼刷怪笼与不祥物品生成器、袭击系统、蝙蝠/粒子细节、
+结构逐方块参考、目标方块状态布局的官方 reports 核对等。
+
+最终验证（本机）：`gofmt` 经 `scripts/check_gofmt.py` 检查（仅 CRLF 警告）、
+`go build ./...`、`go vet ./internal/server ./internal/protocol ./internal/item`
+通过；server 分组 gameplay 464 / entities 392 / blocks 225 / world 192 /
+commands 127 全部通过，`scripts/test-groups.py --verify` 退出 0。`-race`
+未在本机运行（Windows 本机 cgo 未启用，`go test -race` 报
+`-race requires cgo`）；因此本批不能声称已通过 race 门禁。
 
 ### 1.24 50 个功能批次（2026-12-10）
 
@@ -252,7 +934,8 @@
   旋风人/凋灵/守卫者/远古守卫者/幻翼/潜影贝/史莱姆/末影龙/骆驼尸壳/
   鸣骇者/干枯者/僵尸鹦鹉螺/幻术师/巨人等已有基础类型与部分特殊行为。
 - 中立：末影人/猪灵/僵尸猪灵/狼/羊驼/商队羊驼/熊猫/北极熊/山羊/蜜蜂/
-  铁傀儡/雪傀儡等已有受击/注视/条件触发路径与部分群体仇恨。
+  铁傀儡/雪傀儡等已有受击/注视/条件触发路径与部分群体仇恨（山羊冲撞见
+  §1.29）。
 - 幼年变体、喂食繁殖、求偶冷却、挤奶、鸡蛋、剪羊毛、部分驯服 flags 与
   body 装备槽已接入。
 
@@ -2666,7 +3349,10 @@ vancmp 参数：
       `TestFluidSurfaceHeightAboveWater`）；含水方块已作为水源参与流向/推动/
       海水判定/相邻源计数/岩浆凝固（`fluidInfoForFlow`，测试
       `TestFluidInfoForFlowWaterlogged`/`TestWaterloggedCountsAsSource`），
-      但仍不参与流体 tick/水位重算，完整流动衰减与碰撞顶面仍未完成。
+      但仍不参与流体 tick/水位重算，完整流动衰减仍未完成；实体入水判定
+      （掉落物/玩家/生物/环境盒）已按碰撞盒与流体顶面相交
+      （`fluidHeightForBox`/`boxInWater`，测试 `TestFeetInWater*` 等），
+      方块碰撞仍按方块重叠。
       `block_waterlogged_generated.go` 用全量 bitset 与 dry/wet 配对表识别
       10,488 个含水状态；水中放置任意 waterloggable 方块保留
       waterlogged=true，破坏含水方块恢复水源。
@@ -2755,7 +3441,15 @@ vancmp 参数：
 - [~] 尖牙实体 `evoker_fangs` 已接入（5 颗等距尖牙、20 tick 预警、
       6 点伤害、玩家/生物与召唤者跳过、测试 `TestEvokerFangs`/
       `TestEvokerFangsDamageMobs`）；不祥物品生成器
-      `ominous_item_spawner` 仍未实现。
+      `ominous_item_spawner` 已接入（倒计时后掉落物品，由试炼刷怪笼/宝库的
+      不祥路径生成，测试 `TestOminousItemSpawner*`）。
+- [~] 试炼密室垂直切片：`trial_spawner`（右键激活、1–3 只生物、清空冷却、
+      不祥模式奖励、破坏清理，测试 `TestTrialSpawner*`）、`vault`（试炼钥匙
+      消耗、延迟弹出一份战利品、普通/不祥区分、一次性、破坏清理，测试
+      `TestVault*`）与最小袭击系统（钟+不祥之兆触发、3 波 pillager/
+      vindicator/ravager、清波胜利、离场/死亡失败，测试 `TestRaid*`）已接入。
+      已知近似：运行时状态只在内存（不持久化），方块状态属性不随运行态同步，
+      宝库简化为一次性而非按玩家记录，袭击无 Boss 血条与袭击者专属行为。
 - [~] 显示/交互实体：`text_display`/`item_display`/`block_display` 已接入
       官方 1.21.11 元数据索引、完整变换/插值字段、`/summon`、`@e`、
       `/data get|merge|remove`、`/kill`、实体跟踪与 entities.json 持久化；

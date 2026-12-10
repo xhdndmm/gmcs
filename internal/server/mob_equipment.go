@@ -60,6 +60,11 @@ func (s *Server) rollMobEquipment(m *mob) {
 		if stack, err := item.FromName("minecraft:bow", 1); err == nil {
 			m.Equipment[protocol.EquipmentMainHand] = stack
 		}
+	case mobSnowGolem:
+		// 原版雪傀儡默认戴雕刻南瓜；右键剪刀可取下并掉落南瓜。
+		if stack, err := item.FromName("minecraft:carved_pumpkin", 1); err == nil {
+			m.Equipment[protocol.EquipmentHead] = stack
+		}
 	}
 }
 

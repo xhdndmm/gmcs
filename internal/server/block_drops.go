@@ -625,6 +625,41 @@ func (s *Server) blockDrop(state uint16) (string, int32) {
 	return drops[0].Item, drops[0].Count
 }
 
+// blockLootTableID 返回方块对应的战利品表 id：minecraft:stone ->
+// minecraft:blocks/stone；无命名空间的方块名按 minecraft 处理。
+func blockLootTableID(blockName string) string {
+	if namespace, path, ok := strings.Cut(blockName, ":"); ok {
+		return namespace + ":blocks/" + path
+	}
+	return "minecraft:blocks/" + blockName
+}
+
+// blockLootStacks 返回破坏方块应生成的全部掉落堆栈。
+//
+// 数据包为 <namespace>:blocks/<path> 注册了战利品表时，用它抽取的结果完全
+// 替代硬编码掉落；没有表时保持 blockDrops 的原有行为。
+func (s *Server) blockLootStacks(state uint16, held item.Stack) []item.Stack {
+	if name, ok := s.blockNameOf(state); ok {
+		if table, found := s.lootTableByID(blockLootTableID(name)); found {
+			return rollLootTable(s, table, lootRollContext{})
+		}
+	}
+	specs := s.blockDrops(state, held)
+	stacks := make([]item.Stack, 0, len(specs))
+	for _, spec := range specs {
+		if spec.Item == "" || spec.Count <= 0 {
+			continue
+		}
+		stack, err := item.FromName(spec.Item, spec.Count)
+		if err != nil {
+			slog.Warn("无法生成方块掉落物", "item", spec.Item, "error", err)
+			continue
+		}
+		stacks = append(stacks, stack)
+	}
+	return stacks
+}
+
 // dropBlockItem 在方块中心生成挖掘掉落物（仅生存模式调用）。
 // 掉落物带原版风格的小幅随机水平速度与 0.2 的向上速度。
 //
@@ -636,13 +671,8 @@ func (s *Server) dropBlockItem(dim world.Dimension, state uint16, x, y, z int, h
 	if !s.rules.doTileDrops.Load() {
 		return
 	}
-	for _, spec := range s.blockDrops(state, held) {
-		if spec.Item == "" || spec.Count <= 0 {
-			continue
-		}
-		stack, err := item.FromName(spec.Item, spec.Count)
-		if err != nil {
-			slog.Warn("无法生成方块掉落物", "item", spec.Item, "error", err)
+	for _, stack := range s.blockLootStacks(state, held) {
+		if stack.IsEmpty() {
 			continue
 		}
 		if shulkerBox {

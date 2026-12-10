@@ -226,11 +226,19 @@ func (s *Server) tickFallingBlocks() {
 		by := int(math.Floor(newY))
 		below := w.BlockAt(bx, by-1, bz)
 		if by-1 >= world.WorldMinY && !s.isAirState(below) {
-			// 落点被占用：优先落地为方块；水/岩浆等流体中直接掉落物品。
+			// 落点被占用：优先落地为方块；水/岩浆等流体中通常掉落物品，
+			// 但混凝土粉末会凝固成混凝土方块（原版 ConcretePowderBlock）。
 			if isWaterState(below) || isLavaState(below) {
-				drops = append(drops, fallingDrop{
-					dim: f.Dim, state: f.State, x: f.X, y: f.Y, z: f.Z,
-				})
+				concrete, concreteOK := concreteStateForPowderState(f.State)
+				if concreteOK && w.SetBlock(bx, by, bz, concrete) {
+					updates = append(updates, fallingBlockUpdate{
+						dim: f.Dim, x: bx, y: by, z: bz, state: concrete,
+					})
+				} else {
+					drops = append(drops, fallingDrop{
+						dim: f.Dim, state: f.State, x: f.X, y: f.Y, z: f.Z,
+					})
+				}
 			} else if w.SetBlock(bx, by, bz, f.State) {
 				updates = append(updates, fallingBlockUpdate{
 					dim: f.Dim, x: bx, y: by, z: bz, state: f.State,

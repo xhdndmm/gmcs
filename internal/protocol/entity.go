@@ -54,6 +54,15 @@ const (
 	EntityEventDeath = 3
 	// EntityEventLove 是动物求偶的爱心粒子事件。
 	EntityEventLove = 18
+	// EntityEventGoatRamStart 是山羊进入低头冲撞（Ram）动画的事件：1.21.11
+	// Goat.handleEntityEvent 收到 58 后开始播放低头动画。
+	EntityEventGoatRamStart = 58
+	// EntityEventGoatRamEnd 是山羊结束冲撞动画的事件（Goat 收到 59 后恢复
+	// 平时姿态）。
+	EntityEventGoatRamEnd = 59
+	// EntityEventArmadilloPeek 是犰狳在 scared 状态下的窥视动画事件
+	// （1.21.11 Armadillo.handleEntityEvent 的 byte 64）。
+	EntityEventArmadilloPeek = 64
 )
 
 // Interact 动作（Interact 包的第二个 varint）。
@@ -290,6 +299,23 @@ func EncodeEntityMetadataPaintingVariant(id int32, index uint8, variant int32) [
 	return encodeEntityMetadataVarIntType(id, index, EntityMetadataPaintingVariantType, variant+1)
 }
 
+// EntityMetadataFrogVariantIndex 是 1.21.11 Frog.DATA_VARIANT_ID 的索引：
+// Entity 0–7、LivingEntity 8–14、Mob 15、AgeableMob 16，Frog 的第一个
+// 字段为 17（官方 server-1.21.11.jar 的 Frog.defineSynchedData 与
+// SynchedEntityData 的父类访问器计数核对）。
+const EntityMetadataFrogVariantIndex = 17
+
+// EntityMetadataFrogVariantType 是 EntityDataSerializers.FROG_VARIANT
+// （Holder<FrogVariant>）的协议 ID；官方 EntityDataSerializers.<clinit>
+// 的注册顺序为 25。
+const EntityMetadataFrogVariantType = 25
+
+// EncodeEntityMetadataFrogVariant 编码 Frog DATA_VARIANT_ID 的
+// Holder<FrogVariant> 负载；线上值是同步注册表 ID + 1（0 表示直接值）。
+func EncodeEntityMetadataFrogVariant(id int32, index uint8, registryID int32) []byte {
+	return encodeEntityMetadataVarIntType(id, index, EntityMetadataFrogVariantType, registryID+1)
+}
+
 // EntityMetadataProfileType 是 1.21.11 ResolvableProfile 的协议 ID。
 const EntityMetadataProfileType = 37
 
@@ -323,6 +349,35 @@ const EntityMetadataPlayerAbsorptionIndex = 17
 
 // EntityMetadataPlayerScoreIndex 是玩家分数字段（索引 18，VarInt）。
 const EntityMetadataPlayerScoreIndex = 18
+
+// 玩家肩乘鹦鹉字段（1.21.11 Player.DATA_SHOULDER_PARROT_LEFT/RIGHT）。
+// 索引 19/20：Entity 0–7、LivingEntity 8–14、Avatar 主手 15/皮肤层 16、
+// Player 吸收 17/分数 18 之后依次注册。字段类型是
+// EntityDataSerializers.OPTIONAL_UNSIGNED_INT（协议 ID 19），负载为鹦鹉
+// Parrot.Variant 的序号；缺席表示该肩没有鹦鹉。
+const (
+	EntityMetadataPlayerShoulderParrotLeftIndex  = 19
+	EntityMetadataPlayerShoulderParrotRightIndex = 20
+)
+
+// EntityMetadataOptionalIntType 是 EntityDataSerializers.OPTIONAL_UNSIGNED_INT
+// 的协议 ID（1.21.11 EntityDataSerializers.<clinit> 的注册顺序 19）。
+const EntityMetadataOptionalIntType = 19
+
+// EncodeEntityMetadataOptionalInt 编码 OptionalInt 元数据：缺席写 0，
+// 存在写 value+1（与官方 OptionalInt 序列化器一致）。
+func EncodeEntityMetadataOptionalInt(id int32, index uint8, value *int32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, EntityMetadataOptionalIntType)
+	if value == nil {
+		packet = AppendVarInt(packet, 0)
+	} else {
+		packet = AppendVarInt(packet, *value+1)
+	}
+	return append(packet, 0xFF)
+}
 
 // EntityMetadataSlimeSizeIndex 是史莱姆/岩浆怪 Size 字段（索引 16，VarInt）。
 const EntityMetadataSlimeSizeIndex = 16
@@ -360,6 +415,26 @@ func EncodeEntityMetadataBlockState(id int32, index uint8, state int32) []byte {
 	packet = AppendVarInt(packet, id)
 	packet = append(packet, index)
 	packet = AppendVarInt(packet, 14) // 元数据类型：block_state
+	packet = AppendVarInt(packet, state)
+	return append(packet, 0xFF)
+}
+
+// EntityMetadataOptionalBlockStateType 是 EntityDataSerializers.OPTIONAL_BLOCK_STATE
+// 的协议 ID（1.21.11 aly.<clinit> 按注册顺序为 15）。
+const EntityMetadataOptionalBlockStateType = 15
+
+// EntityMetadataEndermanCarriedBlockIndex 是 1.21.11 Enderman.DATA_CARRY_STATE
+// 的元数据索引：Entity 0–7、LivingEntity 8–14、Mob 15 之后，Enderman 第一个
+// 访问器为 16（server-1.21.11.jar 的 czs.cw）。
+const EntityMetadataEndermanCarriedBlockIndex = 16
+
+// EncodeEntityMetadataOptionalBlockState 编码 Optional<BlockState> 元数据。
+// 缺席（空气）写 0；存在时写方块状态全局 ID（官方序列化器不做 +1）。
+func EncodeEntityMetadataOptionalBlockState(id int32, index uint8, state int32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, EntityMetadataOptionalBlockStateType)
 	packet = AppendVarInt(packet, state)
 	return append(packet, 0xFF)
 }
@@ -582,16 +657,91 @@ func EncodeInitializeWorldBorder(x, z, oldDiameter, newDiameter float64, speed, 
 // 元数据索引（0–7 基类、8–15 生物、16 类型特有）。
 const EntityMetadataAgeableBabyIndex = 16
 
+// Panda 的 SynchedEntityData 访问器按字段声明顺序分配索引（1.21.11
+// Panda.cx/cz/cA/cB/cC/cD）：Entity 0–7、LivingEntity 8–14、Mob 15、
+// AgeableMob 16 之后，cx 17、cz 18、cA 19、cB 20、cC 21、cD 22。
+
 // EntityMetadataPandaMainGeneIndex 是 Panda 主基因（Byte，0 normal、1 lazy、
-// 2 worried、3 playful、4 brown、5 weak、6 aggressive）的元数据索引。
+// 2 worried、3 playful、4 brown、5 weak、6 aggressive）的元数据索引（cB）。
 const EntityMetadataPandaMainGeneIndex = 20
 
+// EntityMetadataPandaHiddenGeneIndex 是 Panda 隐藏基因（Byte，取值同主基因）
+// 的元数据索引（cC）；客户端用主基因 + 隐藏基因计算实际变体。
+const EntityMetadataPandaHiddenGeneIndex = 21
+
 // EntityMetadataPandaFlagsIndex 是 Panda 的 Byte 标志（bit2 打喷嚏、
-// bit4 翻滚、bit8 坐下、bit16 仰卧）。
+// bit4 翻滚、bit8 坐下、bit16 仰卧）的元数据索引（cD）。
 const EntityMetadataPandaFlagsIndex = 22
+
+// EntityMetadataPandaSneezeTimeIndex 是 Panda 打喷嚏计时（VarInt，cz）的
+// 元数据索引；客户端熊猫模型用该值驱动喷嚏动画。
+const EntityMetadataPandaSneezeTimeIndex = 18
+
+// EntityMetadataPandaEatCounterIndex 是 Panda 进食计数（VarInt，cA）的元数据
+// 索引；0 表示没有进食，>0 表示正在进食且每 tick 递增。客户端用该值驱动
+// 进食动画，服务端在计数归零时消耗主手物品。
+const EntityMetadataPandaEatCounterIndex = 19
 
 // EntityMetadataCreeperPoweredIndex 是苦力怕 Powered 布尔字段的元数据索引。
 const EntityMetadataCreeperPoweredIndex = 17
+
+// EntityMetadataAllayDancingIndex 是 Allay DATA_DANCING 布尔字段的元数据索引
+// （1.21.11 Allay.cB，BOOLEAN serializer 类型 8；Entity 0–7、LivingEntity 8–14、
+// Mob 15 之后为 16）。
+const EntityMetadataAllayDancingIndex = 16
+
+// EntityMetadataAxolotlPlayingDeadIndex 是 1.21.11 Axolotl.DATA_PLAYING_DEAD
+// 的元数据索引。Axolotl.defineSynchedData 在 Entity 0–7、LivingEntity 8–14、
+// Mob 15、AgeableMob 16 之后依次注册 DATA_VARIANT(17)、DATA_PLAYING_DEAD(18)、
+// FROM_BUCKET(19)；字段类型为 BOOLEAN（序列化器 8）。
+const EntityMetadataAxolotlPlayingDeadIndex = 18
+
+// EntityMetadataFrogTongueTargetIndex 是 1.21.11 Frog.DATA_TONGUE_TARGET_ID
+// 的元数据索引：Frog 在 AgeableMob 的 16 之后先注册 DATA_VARIANT_ID(17)，
+// 再注册 DATA_TONGUE_TARGET_ID(18)。类型是 OPTIONAL_UNSIGNED_INT（序列化器
+// 19），负载为实体 ID + 1，0 表示没有舌头目标。
+const EntityMetadataFrogTongueTargetIndex = 18
+
+// EntityMetadataArmadilloStateIndex 是 1.21.11 Armadillo.DATA_STATE 的
+// 元数据索引：Entity 0–7、LivingEntity 8–14、Mob 15、AgeableMob 16，
+// Armadillo 的第一个字段为 17（server-1.21.11.jar 的 cto.defineSynchedData
+// 与父类访问器计数核对）。
+const EntityMetadataArmadilloStateIndex = 17
+
+// EntityMetadataArmadilloStateType 是 EntityDataSerializers.ARMADILLO_STATE
+// 的协议 ID；server-1.21.11.jar 的 aly.<clinit> 注册顺序为 32（0-based）。
+const EntityMetadataArmadilloStateType = 32
+
+// EncodeEntityMetadataArmadilloState 编码 Armadillo DATA_STATE 枚举元数据；
+// 负载为枚举序号（0 idle、1 rolling、2 scared、3 unrolling），VarInt 编码。
+func EncodeEntityMetadataArmadilloState(id int32, state int32) []byte {
+	return encodeEntityMetadataVarIntType(id, EntityMetadataArmadilloStateIndex, EntityMetadataArmadilloStateType, state)
+}
+
+// EntityMetadataBatFlagsIndex 是 1.21.11 Bat.DATA_IDLE 的 Byte 元数据索引：
+// Entity 0–7、LivingEntity 8–14、Mob 15 之后，Bat 的第一个字段为 16
+// （server-1.21.11.jar 的 cte.defineSynchedData 与父类访问器计数核对）。
+const EntityMetadataBatFlagsIndex = 16
+
+// EntityMetadataBatFlagResting 是 Bat.DATA_IDLE 的 bit0（反编译 cte 的
+// DATA_IDLE_RESTING=1）；置位表示蝙蝠倒挂休息。
+const EntityMetadataBatFlagResting = 1
+
+// EntityMetadataAbstractHorseFlagsIndex 是 1.21.11 AbstractHorse.DATA_ID_FLAGS
+// 的 Byte 元数据索引：Entity 0–7、LivingEntity 8–14、Mob 15、AgeableMob 16
+// 之后，AbstractHorse 的第一个字段为 17（cup.defineSynchedData）。
+const EntityMetadataAbstractHorseFlagsIndex = 17
+
+// EntityMetadataChestedHorseChestIndex 是 1.21.11
+// AbstractChestedHorse.DATA_ID_CHEST 的 Boolean 元数据索引：
+// AbstractHorse 的第一个字段占 17，AbstractChestedHorse 紧接着定义为 18
+// （cuo.defineSynchedData -> ama.a(cuo.class, aly.k)）。箱子驴/骡/羊驼
+// 装备箱子后客户端据此渲染箱子；Llama 的 strength/variant 分别为 19/20。
+const EntityMetadataChestedHorseChestIndex = 18
+
+// EntityMetadataAbstractHorseFlagStanding 是 AbstractHorse.DATA_ID_FLAGS 的
+// bit5（0x20）：handleStartJump 调用 setStanding(20) 后客户端播放跳跃抬身。
+const EntityMetadataAbstractHorseFlagStanding = 0x20
 
 // EncodeEntityMetadataBool 编码 Set Entity Data 包，设置单个布尔元数据字段
 // （元数据类型 8 = boolean，负载 1 字节）。

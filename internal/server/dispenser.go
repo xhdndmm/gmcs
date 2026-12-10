@@ -6,7 +6,9 @@ package server
 
 import (
 	"math"
+	"strings"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -38,7 +40,19 @@ import (
 //   - TNT：生成点燃的 TNT 实体（80 tick 引信）；
 //   - 生成蛋：在主世界/下界/末地生成对应生物（不支持的种类回退为弹出）；
 //   - 潜影盒：在发射位置放置潜影盒方块；
-//   - 水桶/岩浆桶/空桶：放置/收集流体（见 fluids.go）。
+//   - 水桶/岩浆桶/空桶：放置/收集流体（见 fluids.go）；
+//   - 可装备物品（PlayerEquippableSlot 命中头/胸/腿/脚）：装备到发射口
+//     前方方块内的玩家或盔甲架对应空槽（原版 EquipmentDispenseItemBehavior）；
+//     没有可装备目标或槽位非空时回退为弹出；
+//   - 喷溅/滞留药水：按 ProjectileDispenseBehavior/ThrowablePotionItem 的
+//     投掷配置发射药水投射物（位置 +0.1、速度 1.375、散布 3）；普通药水
+//     没有注册发射行为，仍回退为弹出；
+//   - 剪刀：剪前方方块内的成年羊/哞菇（掉落羊毛/蘑菇并播放剪取音效，
+//     羊保留在原实体上，哞菇按原版转换为牛）；
+//   - 船/矿车：按原版 BoatDispenseItemBehavior/MinecartDispenseItemBehavior
+//     检查前方水/铁轨并放置载具；条件不满足时回退为弹出；
+//   - 烟花火箭：按原版 ProjectileDispenseBehavior 的发射位置、速度与
+//     寿命（10×(flight+1)+nextInt(6)+nextInt(7)）生成火箭。
 
 const (
 	dispenserBlockName = "minecraft:dispenser"
@@ -311,10 +325,24 @@ func (s *Server) dispenserBehavior(w *world.World, dim world.Dimension, pos [3]i
 	if !ok || stack.IsEmpty() {
 		return stack, item.Empty()
 	}
-	succeed := func() (item.Stack, item.Stack) {
-		s.broadcastWorldEvent(dim, pos, 1000, 0)
+	succeedWithEvent := func(eventID int32) (item.Stack, item.Stack) {
+		s.broadcastWorldEvent(dim, pos, eventID, 0)
 		s.broadcastWorldEvent(dim, pos, 2000, dispenserFacingOrdinal(facing))
 		return consumeOne(stack), item.Empty()
+	}
+	succeed := func() (item.Stack, item.Stack) {
+		return succeedWithEvent(1000)
+	}
+	if kind, ok := vehicleSpec(name); ok {
+		invalid, placed := s.dispenserPlaceVehicle(w, dim, pos, facing, name, kind)
+		if placed {
+			return succeed()
+		}
+		if !invalid {
+			// 目标位置有效但实体生成失败（如已有载具占位）：不消耗物品。
+			return stack, item.Empty()
+		}
+		return s.dispenseEject(dim, pos, facing, stack), item.Empty()
 	}
 	switch name {
 	case "minecraft:arrow", "minecraft:spectral_arrow":
@@ -347,14 +375,130 @@ func (s *Server) dispenserBehavior(w *world.World, dim world.Dimension, pos [3]i
 		if s.dispenserBoneMeal(w, dim, pos, facing) {
 			return succeed()
 		}
+	case "minecraft:splash_potion", "minecraft:lingering_potion":
+		// 原版 ProjectileDispenseBehavior 的 playSound 覆盖为世界事件 1002。
+		if s.dispensePotion(dim, pos, facing, stack, name == "minecraft:lingering_potion") {
+			return succeedWithEvent(1002)
+		}
+		return s.dispenseEject(dim, pos, facing, stack), item.Empty()
+	case "minecraft:shears":
+		if s.dispenserShear(dim, pos, facing) {
+			// 原版 OptionalDispenseItemBehavior：成功播放 1000 与朝向粒子。
+			s.broadcastWorldEvent(dim, pos, 1000, 0)
+			s.broadcastWorldEvent(dim, pos, 2000, dispenserFacingOrdinal(facing))
+			return s.damageDispenserItem(stack), item.Empty()
+		}
+		// 原版 ShearsDispenseItemBehavior 失败时把剪刀留在槽位；本实现按
+		// 任务约定回退到默认弹出行为。
+	case "minecraft:firework_rocket":
+		if s.dispenserLaunchFirework(dim, pos, facing, stack) {
+			// 原版 ProjectileDispenseBehavior 的烟花发射音效是 1004。
+			s.broadcastWorldEvent(dim, pos, 1004, 0)
+			s.broadcastWorldEvent(dim, pos, 2000, dispenserFacingOrdinal(facing))
+			return consumeOne(stack), item.Empty()
+		}
 	default:
 		if kind, ok := spawnEggMobs[name]; ok {
 			if s.dispenserSpawnEgg(w, dim, pos, facing, kind) {
 				return succeed()
 			}
 		}
+		if s.dispenseArmor(dim, pos, facing, stack) {
+			return succeed()
+		}
 	}
 	return s.dispenseEject(dim, pos, facing, stack), item.Empty()
+}
+
+// dispenseArmor 尝试把 stack 的一件装备到发射口前方方块内的玩家或盔甲架。
+// 对照 1.21.11 EquipmentDispenseItemBehavior.dispenseEquipment：目标方块
+// AABB 内的 LivingEntity 按 canEquipWithDispenser 过滤（存活、非旁观、
+// 物品可装备、对应槽位为空），取第一个合格实体装备 1 件。
+// 这里只覆盖已验证的玩家与盔甲架；其他生物即使有相同装备槽也不参与。
+// 返回是否成功（成功时调用方消耗 1 件并播放 1000/2000 事件）。
+func (s *Server) dispenseArmor(dim world.Dimension, pos [3]int, facing string, stack item.Stack) bool {
+	equipmentSlot, inventorySlot, ok := dispenserArmorSlots(registry.PlayerEquippableSlot(stack.ItemID))
+	if !ok {
+		return false
+	}
+	offset := dispenserFacingOffset(facing)
+	box := world.Box{
+		MinX: float64(pos[0] + offset[0]), MinY: float64(pos[1] + offset[1]), MinZ: float64(pos[2] + offset[2]),
+		MaxX: float64(pos[0]+offset[0]) + 1, MaxY: float64(pos[1]+offset[1]) + 1, MaxZ: float64(pos[2]+offset[2]) + 1,
+	}
+	for _, player := range s.playerSnapshot() {
+		if !player.isJoined() || player.isDead() || player.dimensionID() != dim ||
+			player.gameModeID() == uint8(config.GameModeSpectator) {
+			continue
+		}
+		x, y, z, _, _ := player.playerPosition()
+		if !boxesOverlap(box, playerBox(x, y, z)) {
+			continue
+		}
+		if !player.inventory.Get(inventorySlot).IsEmpty() {
+			continue
+		}
+		armor := stack
+		armor.Count = 1
+		player.inventory.Set(inventorySlot, armor)
+		player.syncInventorySlot(inventorySlot)
+		return true
+	}
+	s.entityMu.Lock()
+	for _, m := range s.mobs {
+		if m == nil || m.Dim != dim || m.Dead || m.Kind != mobArmorStand {
+			continue
+		}
+		if !boxesOverlap(box, mobBox(m.X, m.Y, m.Z)) || !m.Equipment[equipmentSlot].IsEmpty() {
+			continue
+		}
+		armor := stack
+		armor.Count = 1
+		m.Equipment[equipmentSlot] = armor
+		packet := mobEquipmentPacket(m)
+		x, z := m.X, m.Z
+		s.entityMu.Unlock()
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return true
+	}
+	s.entityMu.Unlock()
+	return false
+}
+
+// dispenserArmorSlots 把原版装备槽名映射为实体装备槽与玩家物品栏槽位。
+// 只接受四个盔甲槽；offhand（盾牌）不属于本行为的目标槽位。
+func dispenserArmorSlots(part string) (equipmentSlot, inventorySlot int, ok bool) {
+	switch part {
+	case "head":
+		return protocol.EquipmentHead, item.SlotHead, true
+	case "chest":
+		return protocol.EquipmentChest, item.SlotChest, true
+	case "legs":
+		return protocol.EquipmentLegs, item.SlotLegs, true
+	case "feet":
+		return protocol.EquipmentFeet, item.SlotFeet, true
+	}
+	return 0, 0, false
+}
+
+// dispensePotion 按原版 ThrowablePotionItem 的发射配置投出喷溅/滞留药水：
+// 发射位置 = 方块中心 + 0.7×朝向 + (0, 0.1, 0)，速度 1.375，散布 3。
+// Projectile.shoot 每轴加入 triangle(0, 0.0172275×散布) 后乘速度；
+// dispenseTriangle 与 RandomSource.triangle 语义一致。
+func (s *Server) dispensePotion(dim world.Dimension, pos [3]int, facing string, stack item.Stack, lingering bool) bool {
+	offset := dispenserFacingOffset(facing)
+	const power = 1.375
+	const uncertainty = 3.0
+	x := float64(pos[0]) + 0.5 + float64(offset[0])*0.7
+	y := float64(pos[1]) + 0.5 + float64(offset[1])*0.7 + 0.1
+	z := float64(pos[2]) + 0.5 + float64(offset[2])*0.7
+	jitter := func() float64 {
+		return s.dispenseTriangle(0, 0.0172275*uncertainty) * power
+	}
+	vx := float64(offset[0])*power + jitter()
+	vy := float64(offset[1])*power + jitter()
+	vz := float64(offset[2])*power + jitter()
+	return s.spawnPotionProjectile(dim, x, y, z, vx, vy, vz, stack.PotionID, stack.ItemID, 0, lingering)
 }
 
 // succeedWith 在成功音效后返回槽位与副产物。
@@ -406,6 +550,250 @@ func (s *Server) dispenserSpawnEgg(w *world.World, dim world.Dimension, pos [3]i
 		return false
 	}
 	return s.addMob(dim, kind, x, y, z) != nil
+}
+
+// damageDispenserItem 对发射器槽位物品施加 1 点耐久损耗；耐久达到上限时
+// 物品损坏（原版 ShearsDispenseItemBehavior 的 hurtAndBreak(1)）。
+func (s *Server) damageDispenserItem(stack item.Stack) item.Stack {
+	limit, ok := registry.MaxDamage(stack.ItemID)
+	if !ok {
+		return stack
+	}
+	stack.Damage++
+	if stack.Damage >= limit {
+		return item.Empty()
+	}
+	return stack
+}
+
+// dispenserShear 剪发射位置方块内的成年羊/哞菇（原版
+// ShearsDispenseItemBehavior.tryShearLivingEntity 的已验证子集）：羊设置
+// Sheared 并掉落 1–3 个羊毛；哞菇按原版转换为牛并掉落 5 个蘑菇。
+// 项目没有实体空间索引，目标选择遍历 s.mobs；命中第一个相交实体即退出，
+// 不做区块/方块级全局扫描。
+func (s *Server) dispenserShear(dim world.Dimension, pos [3]int, facing string) bool {
+	offset := dispenserFacingOffset(facing)
+	tx, ty, tz := pos[0]+offset[0], pos[1]+offset[1], pos[2]+offset[2]
+	if _, ok := world.SectionIndex(ty); !ok {
+		return false
+	}
+	box := world.Box{
+		MinX: float64(tx), MinY: float64(ty), MinZ: float64(tz),
+		MaxX: float64(tx) + 1, MaxY: float64(ty) + 1, MaxZ: float64(tz) + 1,
+	}
+	var (
+		target            *mob
+		kind              mobKind
+		id                int32
+		x, y, z           float64
+		customName        string
+		customNameVisible bool
+	)
+	s.entityMu.Lock()
+	for _, m := range s.mobs {
+		if m == nil || m.Dead || m.Dim != dim || m.Baby {
+			continue
+		}
+		if m.Kind != mobSheep && m.Kind != mobMooshroom {
+			continue
+		}
+		if m.Kind == mobSheep && m.Sheared {
+			continue
+		}
+		if !boxesOverlap(box, mobBox(m.X, m.Y, m.Z)) {
+			continue
+		}
+		target = m
+		kind = m.Kind
+		id, x, y, z = m.ID, m.X, m.Y, m.Z
+		customName, customNameVisible = m.CustomName, m.CustomNameVisible
+		break
+	}
+	if target == nil {
+		s.entityMu.Unlock()
+		return false
+	}
+	woolDrop := int32(0)
+	if kind == mobSheep {
+		target.Sheared = true
+		woolDrop = 1 + int32(s.nextInt(3))
+	} else {
+		// 原版 convertTo 先丢弃旧实体；Dead 防止并发 tick 继续处理哞菇。
+		target.Dead = true
+		delete(s.mobs, id)
+	}
+	s.entityMu.Unlock()
+
+	if kind == mobSheep {
+		s.broadcastDispenserMobSound(dim, id, x, z, "minecraft:entity.sheep.shear")
+		s.spawnMobLootItem(dim, x, y, z, "minecraft:white_wool", woolDrop)
+		return true
+	}
+	s.broadcastDispenserMobSound(dim, id, x, z, "minecraft:entity.mooshroom.shear")
+	s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{id}), x, z, s.playerSnapshot())
+	// gmcs 没有哞菇变体字段，按自然生成最常见的红色变体转换并掉落红蘑菇。
+	s.addMobSpawnConfigured(dim, mobCow, x, y, z, 0, false, func(m *mob) {
+		m.Baby = false
+		m.AgeTicks = 0
+		m.CustomName = customName
+		m.CustomNameVisible = customNameVisible
+	})
+	for i := 0; i < 5; i++ {
+		s.spawnMobLootItem(dim, x, y, z, "minecraft:red_mushroom", 1)
+	}
+	return true
+}
+
+// broadcastDispenserMobSound 在生物位置播放剪取音效（原版 shear 传入
+// SoundSource.BLOCKS，因此使用方块声音频道）。
+func (s *Server) broadcastDispenserMobSound(dim world.Dimension, id int32, x, z float64, name string) {
+	sound, ok := registry.StaticEntryID("minecraft:sound_event", name)
+	if !ok {
+		return
+	}
+	s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
+		sound, protocol.SoundCategoryBlock, id, 1, 1, 0), x, z, s.playerSnapshot())
+}
+
+// dispenserPlaceVehicle 按原版 BoatDispenseItemBehavior/MinecartDispenseItemBehavior
+// 在发射位置放置船或矿车。invalid 表示目标方块不满足原版条件，调用方应回退
+// 到默认弹出；placed 表示载具已生成，调用方消耗一个物品。目标有效但载具
+// 生成失败（例如同位置已有载具）时 invalid=false、placed=false，不消耗物品。
+func (s *Server) dispenserPlaceVehicle(w *world.World, dim world.Dimension, pos [3]int, facing, name string, kind vehicleKind) (invalid, placed bool) {
+	offset := dispenserFacingOffset(facing)
+	tx, ty, tz := pos[0]+offset[0], pos[1]+offset[1], pos[2]+offset[2]
+	if _, ok := world.SectionIndex(ty); !ok {
+		return true, false
+	}
+	cx := float64(pos[0]) + 0.5
+	cy := float64(pos[1]) + 0.5
+	cz := float64(pos[2]) + 0.5
+	var x, y, z float64
+	var yaw float32
+	switch kind {
+	case vehicleBoat:
+		boatTarget := w.BlockAt(tx, ty, tz)
+		// 原版检查目标位置的流体状态；含水方块（waterlogged）同样含水。
+		if !isWaterState(boatTarget) && !registry.IsWaterloggedState(boatTarget) {
+			return true, false
+		}
+		// 原版：0.5625 + 船宽/2；目标为水时 y 加 1.0。
+		const boatOffset = 0.5625 + 1.375/2
+		x = cx + float64(offset[0])*boatOffset
+		y = cy + float64(offset[1])*1.125 + 1.0
+		z = cz + float64(offset[2])*boatOffset
+		yaw = dispenserFacingYaw(facing)
+	case vehicleMinecart:
+		state := w.BlockAt(tx, ty, tz)
+		blockName, props, known := registry.StateProps(state)
+		var yOffset float64
+		switch {
+		case known && strings.Contains(blockName, "rail"):
+			if _, _, sloped, ok := railShapeAxes(props["shape"]); ok && sloped {
+				yOffset = 0.6
+			} else {
+				yOffset = 0.1
+			}
+		case state == world.AirBlock:
+			if _, ok := world.SectionIndex(ty - 1); !ok {
+				return true, false
+			}
+			belowName, belowProps, belowKnown := registry.StateProps(w.BlockAt(tx, ty-1, tz))
+			if !belowKnown || !strings.Contains(belowName, "rail") {
+				return true, false
+			}
+			_, _, sloped, _ := railShapeAxes(belowProps["shape"])
+			if facing == "down" || !sloped {
+				yOffset = -0.9
+			} else {
+				yOffset = -0.4
+			}
+		default:
+			return true, false
+		}
+		x = cx + float64(offset[0])*1.125
+		y = math.Floor(cy) + float64(offset[1]) + yOffset
+		z = cz + float64(offset[2])*1.125
+	}
+	if s.spawnVehicleEntity(dim, name, kind, x, y, z, yaw, nil) == nil {
+		return false, false
+	}
+	return false, true
+}
+
+// dispenserFacingYaw 返回 Direction.toYRot() 的朝向角（南 0、西 90、北 180、东 270）。
+func dispenserFacingYaw(facing string) float32 {
+	switch facing {
+	case "south":
+		return 0
+	case "west":
+		return 90
+	case "north":
+		return 180
+	case "east":
+		return 270
+	}
+	return 0
+}
+
+// dispenserLaunchFirework 按原版 FireworkRocketItem 的发射配置生成烟花火箭：
+// 位置为方块中心沿朝向 0.5000099999997474，速度 = (朝向 + triangle(0,
+// 0.0172275)) × 0.5，寿命 = 10×(flight+1) + nextInt(6) + nextInt(7)。
+func (s *Server) dispenserLaunchFirework(dim world.Dimension, pos [3]int, facing string, stack item.Stack) bool {
+	if !s.arrowsEnabled || s.fireworkRocketTypeID == 0 || s.fireworkRocketItemID == 0 {
+		return false
+	}
+	offset := dispenserFacingOffset(facing)
+	const placementOffset = 0.5000099999997474
+	x := float64(pos[0]) + 0.5 + float64(offset[0])*placementOffset
+	y := float64(pos[1]) + 0.5 + float64(offset[1])*placementOffset
+	z := float64(pos[2]) + 0.5 + float64(offset[2])*placementOffset
+	rocket, ok := stack.Fireworks()
+	flight := int32(0)
+	var explosions []item.FireworkExplosion
+	if ok {
+		flight = rocket.Flight
+		explosions = rocket.Explosions
+	}
+	life := 10*(int(flight)+1) + s.nextInt(6) + s.nextInt(7)
+	const power = 0.5
+	const uncertainty = 1.0
+	vx := (float64(offset[0]) + s.dispenseTriangle(0, 0.0172275*uncertainty)) * power
+	vy := (float64(offset[1]) + s.dispenseTriangle(0, 0.0172275*uncertainty)) * power
+	vz := (float64(offset[2]) + s.dispenseTriangle(0, 0.0172275*uncertainty)) * power
+	// 入表前写入 Firework 字段：后台 tickArrows 可能在入表后立即处理该投射物。
+	shown := stack
+	shown.Count = 1
+	projectile := &arrowEntity{
+		ID:                 s.entityIDs.Add(1),
+		UUID:               newEntityUUID(),
+		Dim:                dim,
+		X:                  x,
+		Y:                  y,
+		Z:                  z,
+		VelX:               vx,
+		VelY:               vy,
+		VelZ:               vz,
+		TypeID:             s.fireworkRocketTypeID,
+		ItemID:             s.fireworkRocketItemID,
+		ItemStack:          shown,
+		Firework:           true,
+		FireworkLife:       life,
+		FireworkExplosions: explosions,
+	}
+	s.entityMu.Lock()
+	s.arrows[projectile.ID] = projectile
+	targets := s.markTrackedNearbyLocked(dim, x, z, nil, projectile.ID)
+	add := s.arrowAddEntityPacket(projectile)
+	// 烟花实体需要完整的 fireworks 组件才能渲染爆炸配置；
+	// arrowMetadataPackets 只发送 ItemID/Count，因此这里直接编码完整堆栈。
+	metadata := protocol.EncodeEntityMetadataItem(projectile.ID, shown.AppendSlot(nil))
+	s.entityMu.Unlock()
+	for _, player := range targets {
+		player.tryWrite(add)
+		player.tryWrite(metadata)
+	}
+	return true
 }
 
 // shootDispenserArrow 按 facing 发射一支箭（原版 ProjectileDispenseBehavior +

@@ -113,10 +113,13 @@ func TestWardenSonicBoomCooldown(t *testing.T) {
 	if health, _, _ := player.healthStatus(); health != maxPlayerHealth-wardenSonicBoomDamage {
 		t.Fatalf("冷却期间受到额外伤害: health=%v", health)
 	}
-	// 回满生命，验证周期结束后的第二枚声波。
+	// 回满生命并清除墙钟受击无敌帧：测试用手动 tick 快速推进 100 tick，
+	// 实际耗时可能仍小于 playerHurtCooldown（0.5 秒），不清除会让第二枚
+	// 声波被误判为无敌帧内而静默丢失。
 	player.stateMu.Lock()
 	player.health = maxPlayerHealth
 	player.stateMu.Unlock()
+	clearHurtCooldown(player)
 	instance.tick()
 	if cooldown := wardenShootCooldown(instance, warden); cooldown != wardenSonicBoomCycleTicks {
 		t.Fatalf("周期结束后倒计时 = %d, 期望重新开始 %d", cooldown, wardenSonicBoomCycleTicks)

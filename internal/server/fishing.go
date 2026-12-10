@@ -194,7 +194,14 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 					}
 				}
 			} else if a.FishingWait > 0 {
-				a.FishingWait--
+				// 原版雨天会缩短等待时间（FishingHook 在雨中额外推进 wait）。
+				// gmcs 用"雨中每 tick 扣 2、晴天扣 1"近似；只影响等待阶段，
+				// 不改变靠近/咬钩窗口与随机数消费顺序。
+				decrease := 1
+				if s.isRainingAt(a.Dim, int(math.Floor(a.X)), int(math.Floor(a.Y+1)), int(math.Floor(a.Z))) {
+					decrease = 2
+				}
+				a.FishingWait -= decrease
 				if a.FishingWait <= 0 {
 					a.FishingApproach = fishingApproachMin + s.nextInt(fishingApproachRange)
 				}

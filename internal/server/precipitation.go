@@ -29,12 +29,16 @@ const (
 	// snowMaxLayers 是雪层的最大层数（原版 SnowLayerBlock.MAX_LAYERS）。
 	snowMaxLayers = 8
 	// snowMeltSampleBudget 是每 tick 检查融化的方块位置数上限（与降雪同一抽样
-	// 方案，但抽样单位是单个方块位置而不是方块列）。
+	// 方案，但抽样单位是单个方块位置而不是方块列；雪层融化与冰融化共用这份预算）。
 	snowMeltSampleBudget = 64
 	// snowMeltBlockLight 是雪层融化的方块光门槛：原版 1.21.11
 	// SnowLayerBlock.randomTick 判断 getBrightness(LightLayer.BLOCK, pos) > 11，
 	// 只看方块光（日光不会融雪），因此这里比较的是方块光而非 raw brightness。
 	snowMeltBlockLight = 11
+	// iceMeltBlockLight 是冰融化的方块光门槛：原版 1.21.11 IceBlock.randomTick
+	// 判断 getBrightness(LightLayer.BLOCK, pos) > 11 - state.getLightBlock()，
+	// 冰块的 lightBlock 为 0，门槛因此是 11（同样只看方块光，日光不融冰）。
+	iceMeltBlockLight = 11
 )
 
 // snowLayerState 返回雪层方块在给定层数下的状态 ID。
@@ -63,13 +67,13 @@ func snowLayerCount(state uint16) (int, bool) {
 	return layers, true
 }
 
-// tickPrecipitation 在视距范围内抽样方块列：先执行雪层融化（任何天气都生效），
+// tickPrecipitation 在视距范围内抽样方块列：先执行雪层/冰的融化（任何天气都生效），
 // 降雨（含降雪）时再执行一次原版 tickPrecipitation。抽样预算固定，按玩家轮转分配。
 func (s *Server) tickPrecipitation(players []*session) {
 	if len(players) == 0 {
 		return
 	}
-	s.tickSnowMelt(players)
+	s.tickMeltSampling(players)
 	if !s.isRaining() {
 		return
 	}
@@ -94,21 +98,24 @@ func (s *Server) tickPrecipitation(players []*session) {
 	}
 }
 
-// tickSnowMelt 在视距范围内抽样 3D 方块位置并执行一次原版
-// SnowLayerBlock.randomTick。水平范围与降水抽样一致（区块半径
-// precipitationRadiusChunks），竖直方向在整个世界高度内均匀取值（原版随机刻
-// 覆盖 ticking chunk 的所有 section），因此被其他方块遮住、不在列顶的雪层同样
-// 有机会被判定。雪层方块的随机刻与天气无关，因此该抽样每 tick 都运行（不要求
-// 降雨）；与降雪一致，只在有玩家时抽样（原版随机刻只发生在 ticking chunk 里）。
-func (s *Server) tickSnowMelt(players []*session) {
-	w := s.worldFor(world.DimensionOverworld)
-	if w == nil {
-		return
-	}
+// tickMeltSampling 在视距范围内抽样 3D 方块位置，对每个位置执行一次原版
+// SnowLayerBlock.randomTick（雪层融化）与 IceBlock.randomTick（冰融化）。抽样
+// 位置取被抽样玩家所在维度的世界，因此下界玩家附近的冰同样会因超热而融化。
+// 水平范围与降水抽样一致（区块半径 precipitationRadiusChunks），竖直方向在
+// 整个世界高度内均匀取值（原版随机刻覆盖 ticking chunk 的所有 section），因此
+// 被其他方块遮住、不在列顶的雪层/冰块同样有机会被判定。两者的随机刻都与天气
+// 无关，因此该抽样每 tick 都运行（不要求降雨）；与降雪一致，只在有玩家时抽样
+// （原版随机刻只发生在 ticking chunk 里）。
+func (s *Server) tickMeltSampling(players []*session) {
 	s.precipitationCursor++
 	for i := 0; i < snowMeltSampleBudget; i++ {
 		player := players[(s.precipitationCursor+i)%len(players)]
-		if !player.isJoined() || player.dimensionID() != world.DimensionOverworld {
+		if !player.isJoined() {
+			continue
+		}
+		dim := player.dimensionID()
+		w := s.worldFor(dim)
+		if w == nil {
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
@@ -119,12 +126,22 @@ func (s *Server) tickSnowMelt(players []*session) {
 		x := cx<<4 + s.nextInt(16)
 		z := cz<<4 + s.nextInt(16)
 		y := world.WorldMinY + s.nextInt(world.WorldHeight)
-		s.trySnowMeltAt(w, x, y, z)
+		s.tryMeltSample(dim, w, x, y, z)
 	}
 }
 
+// tryMeltSample 对一次抽样位置依次执行雪层融化与冰融化随机刻。雪层融化（含
+// 掉落与广播）目前只实现主世界，因此只在主世界判定；冰融化按被抽样玩家的维度
+// 判定（下界超热时无条件融化）。
+func (s *Server) tryMeltSample(dim world.Dimension, w *world.World, x, y, z int) {
+	if dim == world.DimensionOverworld {
+		s.trySnowMeltAt(w, x, y, z)
+	}
+	s.tryIceMeltAt(w, dim, x, y, z)
+}
+
 // trySnowMelt 对 (x, z) 列的列顶方块执行一次融化判定（“只看列顶”的便捷
-// 入口，内部委托给 trySnowMeltAt）。逐格抽样的 tickSnowMelt 直接调用
+// 入口，内部委托给 trySnowMeltAt）。逐格抽样的 tickMeltSampling 直接调用
 // trySnowMeltAt，因此不在列顶的雪层也能被判定。
 func (s *Server) trySnowMelt(w *world.World, x, z int) bool {
 	column, ok := w.ColumnAt(x, z)
@@ -155,6 +172,46 @@ func (s *Server) trySnowMeltAt(w *world.World, x, y, z int) bool {
 	// 失败时重复产生掉落物。
 	s.dropBlockItem(world.DimensionOverworld, state, x, y, z, item.Empty())
 	s.broadcastBlockUpdate(world.DimensionOverworld, x, y, z, int32(world.AirBlock))
+	return true
+}
+
+// tryIceMeltAt 对单个方块位置执行一次原版 IceBlock.randomTick：该位置是冰块
+// （minecraft:ice）且方块光 > 11 时融化。原版 IceBlock.melt 在无降水群系
+// （群系降水类型 NONE，例如下界/末地）直接移除冰块且不掉落；其余群系替换成
+// 水源（minecraft:water，level 0）并调度流体刻。packed_ice / blue_ice /
+// frosted_ice 没有该随机刻，不受影响。
+func (s *Server) tryIceMeltAt(w *world.World, dim world.Dimension, x, y, z int) bool {
+	name, ok := registry.BlockNameByState(w.BlockAt(x, y, z))
+	if !ok || name != "minecraft:ice" {
+		return false
+	}
+	// 只看方块光：日光/天空光不会让冰融化（原版 LightLayer.BLOCK）。
+	if w.LightAt(x, y, z, false) <= iceMeltBlockLight {
+		return false
+	}
+	// 原版 IceBlock.melt：无降水群系移除冰块，不产生水也不掉落。下界/末地
+	// 整体无降水；主世界按群系的 has_precipitation 判断（沙漠/恶地等）。
+	noPrecipitation := ultraWarm(dim) || dim == world.DimensionEnd
+	if !noPrecipitation {
+		if biome, biomeOK := w.BiomeAt(x, z); biomeOK &&
+			world.PrecipitationAt(biome) == world.PrecipitationNone {
+			noPrecipitation = true
+		}
+	}
+	if noPrecipitation {
+		if !w.SetBlock(x, y, z, world.AirBlock) {
+			return false
+		}
+		s.broadcastBlockUpdate(dim, x, y, z, int32(world.AirBlock))
+		return true
+	}
+	water, ok := registry.BlockStateIDs["minecraft:water"]
+	if !ok || !w.SetBlock(x, y, z, water) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, x, y, z, int32(water))
+	s.updateFluidsAround(dim, x, y, z)
+	s.scheduleFluidTick(dim, [3]int{x, y, z}, fluidTickDelay(waterBlockName, dim))
 	return true
 }
 
@@ -348,4 +405,281 @@ func cauldronLevel(state uint16) (int, bool) {
 		return int(state-r.Start) + 1, true
 	}
 	return 0, false
+}
+
+// ---------------------------------------------------------------------------
+// 滴水石锥（minecraft:pointed_dripstone）向炼药锅滴水
+// ---------------------------------------------------------------------------
+//
+// 原版对照（1.21.11 PointedDripstoneBlock / AbstractCauldronBlock /
+// LayeredCauldronBlock / CauldronBlock 字节码）：
+//   - randomTick 对锥体起点调用 maybeTransferFluid(state, level, pos,
+//     random.nextFloat())；水的转移概率为 WATER_TRANSFER_PROBABILITY_PER_RANDOM_TICK
+//     = 0.17578125F（45/256），随机值 >= 该阈值时不转移；
+//   - 只有“锥体起点”参与：vertical_direction=down 且上方不是 pointed_dripstone；
+//   - 水源位于锥体根部方块上方一格。根部是从起点沿锥体向上穿过同朝向的
+//     pointed_dripstone 后遇到的第一个非 pointed_dripstone（原版 findRootBlock），
+//     getFluidAboveStalactite 取 rootPos.above() 的流体。水源必须是静止水
+//     （Fluid == Fluids.WATER）；流动水、岩浆与其他流体不在本项范围；
+//   - 从起点向下最多 10 格找到 thickness=tip 的锥尖，再从锥尖向下最多 10 格
+//     穿过可滴水方块寻找可接收滴水的炼药锅；
+//   - 空锅与 level 1–2 的 water_cauldron 每次水位 +1，满锅（level 3）不变；
+//     powder_snow_cauldron 与 lava_cauldron 不接收水滴；
+//   - 填充时播放世界事件 1047（水滴入锅音效），找到锅时在锥尖播放 1504
+//     （滴水粒子/音效）。
+//
+// 已知近似：原版在找到锅后 scheduleTick(pos, cauldron, 50 + tipY - cauldronY)，
+// 由 AbstractCauldronBlock.tick 再次验证后填充。gmcs 没有通用方块计划刻队列，
+// 因此在触发的随机刻内直接填充；随机刻本身沿用本仓库每方块每 tick 3/4096 的
+// 抽样节奏，长期平均填充间隔与“先调度、再延迟 50+distance tick”一致
+// （约 4096/3/(45/256) ≈ 7767 tick/次），只是少了 50+distance tick 的固定延迟。
+
+const (
+	pointedDripstoneBlockName = "minecraft:pointed_dripstone"
+	// pointedDripstoneWaterTransferChance 是原版水的随机刻转移概率
+	// （PointedDripstoneBlock.WATER_TRANSFER_PROBABILITY_PER_RANDOM_TICK）。
+	pointedDripstoneWaterTransferChance = 45.0 / 256.0
+	// pointedDripstoneSearchLength 是原版 findBlockVertical 的 maxSteps：
+	// 搜索长度 11，从 1 开始循环，因此最多移动 10 格。
+	pointedDripstoneSearchLength = 11
+	// 1.21.11 blocks.json 中 pointed_dripstone 的 20 个状态按
+	// thickness(5) × vertical_direction(up/down) × waterlogged(true/false)
+	// 排列；状态 ID 连续，因此可由区间起点和偏移量推导属性。
+	pointedDripstoneStateStride = 4
+	pointedDripstoneStateCount  = 20
+	// pointedDripstoneThicknessTip 是 thickness 枚举中的 tip 序号
+	// （0=tip_merge、1=tip、2=frustum、3=middle、4=base）。
+	pointedDripstoneThicknessTip = 1
+	// cauldronDripWorldEvent 是原版 LevelEvent 1047：水滴入炼药锅
+	// （block.pointed_dripstone.drip_water_into_cauldron）。
+	cauldronDripWorldEvent = 1047
+	// pointedDripstoneDripEvent 是原版 LevelEvent 1504：从锥尖滴落的粒子/音效。
+	pointedDripstoneDripEvent = 1504
+)
+
+// pointedDripstoneProperties 是由方块状态 ID 推导出的 pointed_dripstone 属性。
+type pointedDripstoneProperties struct {
+	// thickness 是 DripstoneThickness 序号（tip_merge 0 … base 4）。
+	thickness int
+	// stalactite 报告 vertical_direction 是否为 down（锥体朝下）。
+	stalactite bool
+	// waterlogged 报告方块是否含水；含水锥尖不滴水（原版 canDrip）。
+	waterlogged bool
+}
+
+// pointedDripstonePropertiesOf 解析 pointed_dripstone 状态属性。
+// 状态区间布局与 1.21.11 blocks.json 一致；不是该方块或区间形状不符时返回
+// false，而不是猜测。
+func pointedDripstonePropertiesOf(state uint16) (pointedDripstoneProperties, bool) {
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || r.Name != pointedDripstoneBlockName ||
+		int(r.End-r.Start) != pointedDripstoneStateCount-1 {
+		return pointedDripstoneProperties{}, false
+	}
+	offset := int(state - r.Start)
+	return pointedDripstoneProperties{
+		thickness:   offset / pointedDripstoneStateStride,
+		stalactite:  (offset/2)%2 == 1,
+		waterlogged: offset%2 == 0,
+	}, true
+}
+
+// canDripFromPointedDripstone 对应原版 canDrip：stalactite、thickness=tip 且
+// 不含水。只有这个状态的锥尖会滴水。
+func canDripFromPointedDripstone(state uint16) bool {
+	p, ok := pointedDripstonePropertiesOf(state)
+	return ok && p.stalactite && p.thickness == pointedDripstoneThicknessTip && !p.waterlogged
+}
+
+// isPointedDripstoneStart 对应原版 isStalactiteStartPos：锥体朝下且上方不是
+// pointed_dripstone。随机刻的流体转移只从锥体起点尝试。
+func isPointedDripstoneStart(w *world.World, x, y, z int, state uint16) bool {
+	p, ok := pointedDripstonePropertiesOf(state)
+	if !ok || !p.stalactite {
+		return false
+	}
+	above := w.BlockAt(x, y+1, z)
+	name, ok := registry.BlockNameByState(above)
+	return !ok || name != pointedDripstoneBlockName
+}
+
+// pointedDripstoneRoot 对应原版 findRootBlock：从锥体起点向上穿过同朝向的
+// pointed_dripstone，返回第一个非 pointed_dripstone 方块（根部方块）。
+// 原版 getFluidAboveStalactite 取 rootPos.above() 的流体作为滴液来源。
+func pointedDripstoneRoot(w *world.World, x, y, z int, state uint16) (int, bool) {
+	p, ok := pointedDripstonePropertiesOf(state)
+	if !ok || !p.stalactite {
+		return 0, false
+	}
+	for i := 1; i < pointedDripstoneSearchLength; i++ {
+		rootY := y + i
+		if _, ok := world.SectionIndex(rootY); !ok {
+			return 0, false
+		}
+		next := w.BlockAt(x, rootY, z)
+		nextProps, isDripstone := pointedDripstonePropertiesOf(next)
+		if !isDripstone {
+			return rootY, true
+		}
+		if !nextProps.stalactite {
+			return 0, false
+		}
+	}
+	return 0, false
+}
+
+// pointedDripstoneTip 对应原版 findTip：从锥体起点向下穿过同朝向的
+// pointed_dripstone，返回 thickness=tip 的锥尖（最多移动 10 格）。
+func pointedDripstoneTip(w *world.World, x, y, z int, state uint16) ([3]int, bool) {
+	p, ok := pointedDripstonePropertiesOf(state)
+	if !ok || !p.stalactite {
+		return [3]int{}, false
+	}
+	if p.thickness == pointedDripstoneThicknessTip {
+		return [3]int{x, y, z}, true
+	}
+	for i := 1; i < pointedDripstoneSearchLength; i++ {
+		tipY := y - i
+		if _, ok := world.SectionIndex(tipY); !ok {
+			return [3]int{}, false
+		}
+		next := w.BlockAt(x, tipY, z)
+		nextProps, isDripstone := pointedDripstonePropertiesOf(next)
+		if !isDripstone || !nextProps.stalactite {
+			return [3]int{}, false
+		}
+		if nextProps.thickness == pointedDripstoneThicknessTip {
+			return [3]int{x, tipY, z}, true
+		}
+	}
+	return [3]int{}, false
+}
+
+// waterSourceAt 报告该位置是否为静止水源（含 waterlogged 方块）。原版
+// maybeTransferFluid 只接受 Fluid == Fluids.WATER，流动水（FLOWING_WATER）
+// 不参与滴水填锅。
+func waterSourceAt(w *world.World, x, y, z int) bool {
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
+	info, ok := fluidInfoForFlow(w.BlockAt(x, y, z))
+	return ok && info.name == waterBlockName && info.source
+}
+
+// canDripThroughState 对应原版 canDripThrough：空气可穿过；完整实心方块、
+// 含流体/含水的方块、以及与中心 4×4 竖直通道相交的碰撞盒均不可穿过。
+func canDripThroughState(state uint16) bool {
+	if state == world.AirBlock {
+		return true
+	}
+	if fullCubeState(state) {
+		return false
+	}
+	if _, ok := fluidInfoForFlow(state); ok {
+		return false
+	}
+	// REQUIRED_SPACE_TO_DRIP_THROUGH_NON_SOLID_BLOCK = (6,0,6)-(10,16,10)。
+	for _, box := range registry.BlockStateShape(state) {
+		if box.X1 < 10 && box.X2 > 6 && box.Z1 < 10 && box.Z2 > 6 &&
+			box.Y1 < 16 && box.Y2 > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// waterCauldronStateInfo 返回炼药锅的水位和能否接收水滴。空锅可接收水滴；
+// water_cauldron 任意水位都“可接收”（满锅由调用方跳过填充）；细雪锅与岩浆锅
+// 不接收水滴；其他方块返回 isCauldron=false。
+func waterCauldronStateInfo(state uint16) (level int, canReceive, isCauldron bool) {
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return 0, false, false
+	}
+	switch name {
+	case "minecraft:cauldron":
+		return 0, true, true
+	case "minecraft:water_cauldron":
+		level, ok := cauldronLevel(state)
+		return level, ok, true
+	case "minecraft:powder_snow_cauldron", "minecraft:lava_cauldron":
+		return 0, false, true
+	}
+	return 0, false, false
+}
+
+// fillableWaterCauldronBelow 对应原版 findFillableCauldronBelowStalactiteTip：
+// 从锥尖向下最多 10 格，穿过可滴水方块寻找可接收水滴的炼药锅。
+func fillableWaterCauldronBelow(w *world.World, x, y, z int) ([3]int, int, bool) {
+	for i := 1; i < pointedDripstoneSearchLength; i++ {
+		cauldronY := y - i
+		if _, ok := world.SectionIndex(cauldronY); !ok {
+			return [3]int{}, 0, false
+		}
+		state := w.BlockAt(x, cauldronY, z)
+		level, canReceive, isCauldron := waterCauldronStateInfo(state)
+		if isCauldron && canReceive {
+			return [3]int{x, cauldronY, z}, level, true
+		}
+		// 不接收该流体的炼药锅（细雪锅/岩浆锅）不是目标；原版 canDripThrough
+		// 对炼药锅外壳的中心通道返回 true，因此搜索会继续向下。
+		if !canDripThroughState(state) {
+			return [3]int{}, 0, false
+		}
+	}
+	return [3]int{}, 0, false
+}
+
+// tickPointedDripstoneAt 执行 pointed_dripstone 随机刻的滴水填锅部分。
+// 原版 randomTick 先以 45/256 的概率调用 maybeTransferFluid；生长部分不在本项
+// 范围内，因此这里只处理水滴转移。
+func (s *Server) tickPointedDripstoneAt(w *world.World, key containerKey, state uint16) {
+	s.tryPointedDripstoneWaterTransfer(w, key, state, s.nextRandomFloat24())
+}
+
+// tryPointedDripstoneWaterTransfer 应用原版水的随机刻概率门槛。roll 是
+// random.nextFloat() 的等价随机值（[0,1)）：roll >= 45/256 时不转移。
+func (s *Server) tryPointedDripstoneWaterTransfer(w *world.World, key containerKey, state uint16, roll float64) bool {
+	if roll >= pointedDripstoneWaterTransferChance {
+		return false
+	}
+	return s.fillCauldronFromDripstone(w, key.dim, key.x, key.y, key.z, state)
+}
+
+// fillCauldronFromDripstone 是原版 maybeTransferFluid + 炼药锅计划刻的可观察
+// 结果：验证锥体起点、根部水源、锥尖与下方炼药锅后，把水位提高一级并广播
+// 方块更新与滴入音效事件。返回是否真的改变了炼药锅。
+func (s *Server) fillCauldronFromDripstone(w *world.World, dim world.Dimension, x, y, z int, state uint16) bool {
+	if !isPointedDripstoneStart(w, x, y, z, state) {
+		return false
+	}
+	rootY, ok := pointedDripstoneRoot(w, x, y, z, state)
+	if !ok || !waterSourceAt(w, x, rootY+1, z) {
+		return false
+	}
+	tip, ok := pointedDripstoneTip(w, x, y, z, state)
+	if !ok {
+		return false
+	}
+	tipState := w.BlockAt(tip[0], tip[1], tip[2])
+	if !canDripFromPointedDripstone(tipState) {
+		return false
+	}
+	cauldron, level, ok := fillableWaterCauldronBelow(w, tip[0], tip[1], tip[2])
+	if !ok {
+		return false
+	}
+	// 原版找到锅后先播放锥尖的滴水粒子/音效；满锅随后由炼药锅计划刻
+	// 判定 isFull 而不再改变方块，所以 1504 仍会触发。
+	s.broadcastWorldEvent(dim, tip, pointedDripstoneDripEvent, 0)
+	if level >= 3 {
+		return false
+	}
+	next, ok := cauldronWaterState(level + 1)
+	if !ok || !w.SetBlock(cauldron[0], cauldron[1], cauldron[2], next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, cauldron[0], cauldron[1], cauldron[2], int32(next))
+	s.broadcastWorldEvent(dim, cauldron, cauldronDripWorldEvent, 0)
+	return true
 }

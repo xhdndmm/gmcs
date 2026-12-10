@@ -107,9 +107,11 @@ func TestCakePlacementAndFirstSlice(t *testing.T) {
 	if bites, ok := cakeBitesOf(w.BlockAt(x, groundY+1, z)); !ok || bites != 0 {
 		t.Fatalf("放置后 bites = %d(ok=%v), want 0", bites, ok)
 	}
-	if stack := player.inventory.Get(player.selectedHotbarSlot()); !stack.IsEmpty() {
-		t.Fatalf("生存模式放置应消耗蛋糕，剩余 %+v", stack)
-	}
+	// 方块更新可能先于读循环完成 consumeHeldItem 被测试观察到；等待物品栏
+	// 同步消耗，避免把“还没处理完”误判为未消耗。
+	waitFor(t, func() bool {
+		return player.inventory.Get(player.selectedHotbarSlot()).IsEmpty()
+	}, "生存模式放置应消耗蛋糕")
 
 	// 饥饿值未满时空手右键吃一片。
 	player.stateMu.Lock()

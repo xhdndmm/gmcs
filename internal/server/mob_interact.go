@@ -103,7 +103,13 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 		s.entityMu.Unlock()
 		return false
 	}
-	if !m.Saddle {
+	// 食物优先于骑乘（原版 Animal/AbstractHorse.mobInteract 先处理喂食）；
+	// 返回 false 交给 handleInteract 的食物/繁殖分支。
+	if mobAcceptsFood(m.Kind, player.inventory.Get(slot)) {
+		s.entityMu.Unlock()
+		return false
+	}
+	if !m.Saddle && mobRequiresSaddle(m.Kind) {
 		held := player.inventory.Get(slot)
 		heldName, _ := registry.ItemName(held.ItemID)
 		if m.Kind == mobHappyGhast {
@@ -116,6 +122,12 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 			return false
 		}
 		m.Saddle = true
+		// gmcs 没有独立的马驯服小游戏；给可骑乘的 AbstractHorse 上鞍即视为
+		// 已驯服，使箱子驴/骡与羊驼的箱子交互可达（原版由驯服流程设置）。
+		switch m.Kind {
+		case mobHorse, mobDonkey, mobMule, mobCamel:
+			m.Tamed = true
+		}
 		id, dim, x, z := m.ID, m.Dim, m.X, m.Z
 		s.entityMu.Unlock()
 		if player.gameModeID() != uint8(config.GameModeCreative) {
@@ -137,18 +149,30 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 		}
 		return true
 	}
-	if m.Passenger != nil {
+	// 羊驼/商队羊驼没有鞍槽：驯服后可直接骑乘；其他生物必须已上鞍。
+	if !mobRequiresSaddle(m.Kind) {
+		if !m.Tamed {
+			// 原版羊驼通过反复骑乘驯服；gmcs 简化为首次骑乘即驯服。
+			m.Tamed = true
+		}
+	} else if !m.Saddle {
 		s.entityMu.Unlock()
 		return false
 	}
-	m.Passenger = player
+	seatIndex := m.passengerCount()
+	if seatIndex >= mobMaxPassengers(m.Kind) || !m.addPassenger(player) {
+		s.entityMu.Unlock()
+		return false
+	}
 	player.mountedVehicle.Store(m.ID)
 	player.vehicleInput.Store(0)
 	player.resetMovementState()
-	id, dim, x, y, z, yaw := m.ID, m.Dim, m.X, m.Y, m.Z, m.Yaw
+	id, dim := m.ID, m.Dim
+	x, y, z := mobSeatPosition(m, seatIndex)
+	yaw := m.Yaw
+	packet := protocol.EncodeSetPassengers(id, mobPassengerIDs(m))
 	s.entityMu.Unlock()
-	player.setPlayerPosition(x, y+mountedMobSeatHeightFor(m.Kind), z, yaw, player.pitchOrZero())
-	packet := protocol.EncodeSetPassengers(id, []int32{player.entityID})
+	player.setPlayerPosition(x, y, z, yaw, player.pitchOrZero())
 	player.tryWrite(packet)
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	return true
@@ -169,8 +193,19 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	if s.tryShearWolfArmor(player, details) {
 		return
 	}
+	// 已驯服的鹦鹉：主人空手右键放到左/右肩（FEATURE_PLAN_50 第 6 项）。
+	// 原版 1.21.11 的肩乘由 LandOnOwnersShoulderGoal 自动触发，右键只会
+	// 切换坐下；gmcs 按本批需求提供右键上肩，潜行右键仍走坐下切换。
+	if s.tryMountParrot(player, details) {
+		return
+	}
 	// 已驯服猫/狼/鹦鹉：空手右键切换坐下/站起（原版 TamableAnimal）。
 	if s.tryToggleTamedSitting(player, details) {
+		return
+	}
+	// 箱子驴/骡/羊驼：已装备箱子时打开骑乘容器窗口；未装备时手持箱子
+	// 可装备。必须在骑乘路径之前处理，否则右键会被当作上马。
+	if s.tryChestedMobInteraction(player, details.TargetID, details.Hand) {
 		return
 	}
 	// 猪：空手骑乘已上鞍的猪；手持鞍时先上鞍。
@@ -218,9 +253,17 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	stats := mobKinds[m.Kind]
 	var packets [][]byte
 	consumed := false
+	allayDuplicate := false
 	var barter *item.Stack
 	woolDrop := int32(0)
 	sheared := false
+	snowPumpkinDrop := false
+	shearDamaged := false
+	mooshroomSheared := false
+	var mooshroomID int32
+	var mooshroomName string
+	var mooshroomNameVisible bool
+	var mooshroomYaw, mooshroomPitch float32
 
 	// 牵引绳：再次使用解除；否则绑定到玩家。物品消耗由下方统一处理。
 	if isItem(held, "minecraft:lead") {
@@ -242,7 +285,17 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 				protocol.AppendNBTString(nil, m.CustomName)),
 			protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCustomNameVisibleIndex, true))
 		consumed = true
-	} else if !m.Tamed && isTamableMob(m.Kind) {
+	} else if m.Kind == mobOcelot && !m.Baby && !m.Tamed && !m.Trusting &&
+		registry.ItemInTag(mobTameFoodTag(m.Kind), held.ItemID) {
+		// 原版 Ocelot.mobInteract：未被信任的豹猫吃下猫食（生鳕鱼/生鲑鱼）后
+		// 按 1/3 概率 setTrusting(true) 并生成爱心粒子。信任不是驯服：不设置
+		// Tamed/Owner，豹猫不会坐下或跟随，只会停止躲避玩家。
+		if s.nextRandom()%3 == 0 {
+			m.Trusting = true
+			packets = append(packets, protocol.EncodeEntityEvent(m.ID, protocol.EntityEventLove))
+		}
+		consumed = true
+	} else if m.Kind != mobOcelot && !m.Tamed && isTamableMob(m.Kind) {
 		tag := mobTameFoodTag(m.Kind)
 		if tag != "" && registry.ItemInTag(tag, held.ItemID) {
 			if s.nextRandom()%3 == 0 {
@@ -259,6 +312,26 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		m.Sheared = true
 		woolDrop = 1 + int32(s.nextRandom()%3)
 		sheared = true
+	} else if m.Kind == mobSnowGolem && isItem(held, "minecraft:shears") &&
+		!m.Equipment[protocol.EquipmentHead].IsEmpty() {
+		// 雪傀儡剪南瓜：取下头部装备并掉出雕刻南瓜，剪刀损耗 1 点。
+		m.Equipment[protocol.EquipmentHead] = item.Empty()
+		packets = append(packets, mobEquipmentPacket(m))
+		snowPumpkinDrop = true
+		shearDamaged = true
+		sheared = true
+	} else if !m.Baby && m.Kind == mobMooshroom && isItem(held, "minecraft:shears") {
+		// 哞菇剪取（原版 Mooshroom.shear）：掉落 5 个红蘑菇、播放剪取音效，
+		// 并在原位置转换成牛。原版 convertTo 无法原地改实体类型，因此新建
+		// 一只牛并移除哞菇；自定义名沿用（与发射器剪取路径一致）。
+		m.Dead = true
+		delete(s.mobs, m.ID)
+		mooshroomSheared = true
+		mooshroomID = m.ID
+		mooshroomName, mooshroomNameVisible = m.CustomName, m.CustomNameVisible
+		mooshroomYaw, mooshroomPitch = m.Yaw, m.Pitch
+		shearDamaged = true
+		sheared = true
 	} else if !m.Baby && m.Kind == mobMooshroom && isItem(held, "minecraft:bowl") {
 		// 对哞菇使用碗获得蘑菇煲；碗被替换而不是消耗。
 		if stewStack, err := item.FromName("minecraft:mushroom_stew", 1); err == nil {
@@ -268,6 +341,20 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	} else if consumed || sheared {
 
 		// 驯服食物/剪毛已处理，跳过后续食物/繁殖分支。
+	} else if m.Kind == mobAllay && isItem(held, "minecraft:amethyst_shard") &&
+		m.DuplicationCooldown == 0 && s.allayDancing(m) {
+		// Allay 复制（原版 Allay.mobInteract 的紫水晶碎片分支）：跳舞中且
+		// 未在冷却时消耗 1 个碎片，解锁后生成新的 Allay（见 allay.go）。
+		// 碎片在生成成功后才消耗，避免注册表缺数据时白白吃讲物品。
+		allayDuplicate = true
+	} else if m.Kind == mobAllay && !held.IsEmpty() && m.AllayHeld.IsEmpty() {
+		// Allay 携带玩家给予的物品，40 tick 后投递（见 allay_delivery.go）。
+		// 已拿到手上的物品优先：清除正在飞向的掉落物目标。
+		m.AllayHeld = held
+		m.AllayHeld.Count = 1
+		m.AllayHeldTicks = allayDeliveryTicks
+		m.AllayTargetID = 0
+		consumed = true
 	} else if !m.Baby && mobBodyEquipmentAllowed(m.Kind, held) && mobAcceptsBodyEquipment(m, player) {
 		m.Equipment[protocol.EquipmentBody] = held
 		packets = append(packets, mobEquipmentPacket(m))
@@ -315,8 +402,45 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	if woolDrop > 0 {
 		s.spawnMobLootItem(dim, x, y, z, "minecraft:white_wool", woolDrop)
 	}
+	if snowPumpkinDrop {
+		s.spawnMobLootItem(dim, x, y, z, "minecraft:carved_pumpkin", 1)
+	}
+	if mooshroomSheared {
+		// 音效先于移除包发出，客户端才能把音效定位到哞菇实体。
+		if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.mooshroom.shear"); ok {
+			s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
+				sound, protocol.SoundCategoryNeutral, mooshroomID, 1, 1, 0), x, z, s.playerSnapshot())
+		}
+		s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{mooshroomID}), x, z, s.playerSnapshot())
+		s.untrackEntityEverywhere(mooshroomID)
+		s.addMobSpawnConfigured(dim, mobCow, x, y, z, 0, false, func(cow *mob) {
+			cow.Baby = false
+			cow.AgeTicks = 0
+			cow.CustomName = mooshroomName
+			cow.CustomNameVisible = mooshroomNameVisible
+			cow.Yaw = mooshroomYaw
+			cow.Pitch = mooshroomPitch
+		})
+		// 原版哞菇固定掉落 5 个红蘑菇（gmcs 只建模红色变体）。
+		for i := 0; i < 5; i++ {
+			s.spawnMobLootItem(dim, x, y, z, "minecraft:red_mushroom", 1)
+		}
+	}
+	if shearDamaged && player.gameModeID() != uint8(config.GameModeCreative) {
+		player.damageInventoryItem(handSlot, 1)
+	}
 	if barter != nil {
 		s.spawnItem(dim, *barter, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+	}
+	if allayDuplicate && s.duplicateAllay(m) != nil &&
+		player.gameModeID() != uint8(config.GameModeCreative) {
+		// 复制成功后才消耗紫水晶碎片。
+		held.Count--
+		if held.Count <= 0 {
+			held = item.Empty()
+		}
+		player.inventory.Set(handSlot, held)
+		player.syncInventorySlot(handSlot)
 	}
 	for _, packet := range packets {
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
@@ -444,6 +568,64 @@ func (s *session) syncInventorySlot(slot int) {
 	s.tryWrite(protocol.EncodeSetContainerSlot(
 		protocol.PlayerInventoryWindowID, s.windowState, int16(slot),
 		s.inventory.Get(slot).AppendSlot(nil)))
+}
+
+// tryMountParrot 把主人右键的已驯服鹦鹉放到肩上。成功时鹦鹉实体从世界
+// 移除，玩家收到/广播 Player.DATA_SHOULDER_PARROT_LEFT/RIGHT 元数据。
+//
+// 1.21.11 证据：ShoulderRidingEntity.setEntityOnShoulder 保存鹦鹉 NBT 后
+// 调用 ServerPlayer.setEntityOnShoulder：左肩优先、右肩其次；玩家在乘坐
+// 载具、离地、水中或细雪中时拒绝。原版该路径由 LandOnOwnersShoulderGoal
+// 在鹦鹉贴到主人身上时自动调用，右键本身只切换坐下；本函数按
+// FEATURE_PLAN_50 的需求把同一套服务端肩乘状态接到空手右键上。
+func (s *Server) tryMountParrot(player *session, details protocol.InteractDetails) bool {
+	if player.sneaking || player.mountedVehicle.Load() != 0 || player.airborne.Load() {
+		return false
+	}
+	handSlot := player.selectedHotbarSlot()
+	if details.Hand == 1 {
+		handSlot = item.SlotOffhand
+	}
+	if !player.inventory.Get(handSlot).IsEmpty() {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	if playerInWaterOrPowderSnow(player) {
+		return false
+	}
+	s.entityMu.Lock()
+	m := s.mobs[details.TargetID]
+	if m == nil || m.Dead || m.Kind != mobParrot || !m.Tamed || m.Owner != player.name ||
+		m.Dim != player.dimensionID() || m.Passenger != nil || m.LeashHolder != ([16]byte{}) ||
+		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		s.entityMu.Unlock()
+		return false
+	}
+	snapshot := shoulderParrotSnapshot{
+		uuid:              m.UUID,
+		health:            m.Health,
+		yaw:               m.Yaw,
+		pitch:             m.Pitch,
+		sitting:           m.Sitting,
+		customName:        m.CustomName,
+		customNameVisible: m.CustomNameVisible,
+		equipment:         m.Equipment,
+	}
+	if !storeShoulderParrot(player, snapshot) {
+		s.entityMu.Unlock()
+		return false
+	}
+	id, dim, x, z := m.ID, m.Dim, m.X, m.Z
+	delete(s.mobs, id)
+	s.entityMu.Unlock()
+
+	// 已下发的鹦鹉实体必须从所有观察者处移除；肩乘状态改用玩家元数据同步。
+	s.untrackEntityEverywhere(id)
+	remove := protocol.EncodeRemoveEntities([]int32{id})
+	player.tryWrite(remove)
+	s.writeToNearbyPlayers(remove, dim, x, z, player)
+	s.broadcastShoulderParrots(player)
+	return true
 }
 
 // tryToggleTamedSitting 处理已驯服宠物空手右键坐下/站起，并同步 TamableAnimal

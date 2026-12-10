@@ -288,10 +288,11 @@ func (s *Server) tickDaylightDetector(w *world.World, dim world.Dimension, pos [
 	s.scheduleRedstoneTick(dim, pos, daylightSensorInterval)
 }
 
-// comparatorInputSignal 返回比较器的背面输入// comparatorInputSignal 返回比较器的背面输入// comparatorInputSignal 返回比较器的背面输入（原版 ComparatorBlock.getInputSignal）：
+// comparatorInputSignal 返回比较器的背面输入（原版 ComparatorBlock.getInputSignal）：
 // 基础值来自 DiodeBlock.getInputSignal（facing 侧方块的发射值 + 线 power）；
-// 若 facing 侧是容器则改为读取其填充度；若 facing 侧是导体方块，则再读取
-// 其后方一格的容器/展示框信号。
+// 若 facing 侧是幽匿传感器，则改为读它的模拟输出（最近一次振动频率）——这是
+// 与传感器红石强度（按距离 1–15）不同的通道；若 facing 侧是容器则改为读取其填充度；
+// 若 facing 侧是导体方块，则再读取其后方一格的容器信号。
 func (s *Server) comparatorInputSignal(w *world.World, pos [3]int, state uint16) int {
 	_, props, ok := registry.StateProps(state)
 	if !ok {
@@ -301,6 +302,12 @@ func (s *Server) comparatorInputSignal(w *world.World, pos [3]int, state uint16)
 	signal := s.diodeInputPower(w, pos, facing)
 	back := offsetDir(pos, facing)
 	backState := s.blockIfLoaded(w, back)
+	if isSculkSensorKind(sculkBlockKindOf(backState)) {
+		return s.sculkSensorAnalogSignal(w.Dimension(), back)
+	}
+	if cauldronSignal, ok := cauldronAnalogSignal(backState); ok {
+		return cauldronSignal
+	}
 	if signal < 15 {
 		if frame := s.itemFrameAnalogSignal(w.Dimension(), back); frame > signal {
 			signal = frame
@@ -318,8 +325,66 @@ func (s *Server) comparatorInputSignal(w *world.World, pos [3]int, state uint16)
 		if s.hasAnalogOutputSignal(furtherState) {
 			signal = s.containerAnalogSignal(w, further)
 		}
+		if cauldronSignal, ok := cauldronAnalogSignal(furtherState); ok {
+			signal = cauldronSignal
+		}
 	}
 	return signal
+}
+
+// cauldronAnalogSignal 返回炼药锅的比较器模拟输出（原版 CauldronBlock 的
+// getAnalogOutputSignal）：空锅 0；水/细雪按 level 1–3；岩浆锅固定 3。
+// 非炼药锅返回 ok=false。
+func cauldronAnalogSignal(state uint16) (int, bool) {
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return 0, false
+	}
+	switch name {
+	case "minecraft:cauldron":
+		return 0, true
+	case "minecraft:lava_cauldron":
+		return 3, true
+	case "minecraft:water_cauldron":
+		level, ok := cauldronLevel(state)
+		if !ok {
+			return 0, false
+		}
+		return level, true
+	case "minecraft:powder_snow_cauldron":
+		level, ok := powderSnowCauldronLevel(state)
+		if !ok {
+			return 0, false
+		}
+		return level, true
+	}
+	return 0, false
+}
+
+const (
+	// beehiveBlockName / beeNestBlockName 是蜂箱与蜂巢方块名；比较器读取它们的
+	// honey_level 方块状态作为模拟输出（见 beehiveAnalogSignal）。
+	beehiveBlockName = "minecraft:beehive"
+	beeNestBlockName = "minecraft:bee_nest"
+)
+
+// beehiveAnalogSignal 返回蜂箱/蜂巢的比较器模拟输出（原版 1.21.11
+// BeehiveBlock.getAnalogOutputSignal，即 BeehiveBlockEntity.getAnalogOutput）：
+// 直接取 honey_level 方块状态值 0–5，与蜜蜂数量、蜂蜜存量无关。非蜂箱/蜂巢
+// 或状态缺少合法 honey_level 时 ok=false。
+func beehiveAnalogSignal(state uint16) (int, bool) {
+	name, props, ok := registry.StateProps(state)
+	if !ok {
+		return 0, false
+	}
+	if name != beehiveBlockName && name != beeNestBlockName {
+		return 0, false
+	}
+	level, err := strconv.Atoi(props["honey_level"])
+	if err != nil || level < 0 || level > 5 {
+		return 0, false
+	}
+	return level, true
 }
 
 // comparatorSideSignal 返回比较器左右两侧的控制输入最大值
@@ -422,6 +487,11 @@ func (s *Server) hasAnalogOutputSignal(state uint16) bool {
 	if name == "minecraft:lectern" || name == chiseledBookshelfName {
 		return true
 	}
+	if name == beehiveBlockName || name == beeNestBlockName {
+		// 蜂箱/蜂巢的模拟输出来自 honey_level 方块状态，而非容器填充度
+		// （原版 BeehiveBlock.hasAnalogOutputSignal / getAnalogOutputSignal）。
+		return true
+	}
 	if name == jukeboxBlockName {
 		// 唱片机向比较器提供模拟输出（原版 JukeboxBlock.getAnalogOutputSignal）。
 		return true
@@ -449,6 +519,12 @@ func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
 		// 唱片机不按填充度计算：直接返回唱片对照 jukebox_song 的
 		// comparator_output（原版 JukeboxBlockEntity.getComparatorOutput）。
 		return s.jukeboxAnalogSignal(w, pos)
+	}
+	if name == beehiveBlockName || name == beeNestBlockName {
+		if signal, ok := beehiveAnalogSignal(s.blockIfLoaded(w, pos)); ok {
+			return signal
+		}
+		return 0
 	}
 	if name == chiseledBookshelfName {
 		return s.bookshelfAnalogSignal(w, pos)

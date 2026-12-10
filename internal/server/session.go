@@ -79,9 +79,12 @@ type session struct {
 	// MaxConnections 限制。
 	preAuth *preAuthLease
 
-	name       string
-	uuid       [16]byte
-	entityID   int32
+	name     string
+	uuid     [16]byte
+	entityID int32
+	// system 标记服务器自身构造的虚拟会话（函数标签与计划函数的服务器
+	// 执行来源）：没有真实连接，权限校验按控制台放行。
+	system     bool
 	teleportID atomic.Int32
 	// teleportPending 是已发送但尚未收到 Confirm Teleportation 的 ID；
 	// 用于客户端预测回滚的确认与陈旧确认包过滤。
@@ -144,8 +147,11 @@ type session struct {
 	// 装备快照刷新时更新，Tick 线程只读，避免每 tick 读取物品栏。
 	airCapacity atomic.Int32
 
-	// 进食状态（1.6 秒过程，仅由读循环访问）：eating 为进行中标志，
-	// eatDeadline 是完成时刻，eatingSlot/eatingItemID 用于校验物品未变。
+	// 进食状态（1.6 秒过程）：eating 为进行中标志，eatDeadline 是完成时刻，
+	// eatingSlot/eatingItemID 用于校验物品未变。字段受 useMu 保护：测试会
+	// 直接在会话 goroutine 之外调用 handleUseItem/completeEating，而读循环
+	// 同时可能执行 updateEating。
+	useMu        sync.Mutex
 	eating       bool
 	eatingSlot   int
 	eatingItemID int32
@@ -198,6 +204,9 @@ type session struct {
 	// use_duration = 7 秒 = 140 tick）：读循环检查/设置，Tick 线程递减，
 	// 与 enderPearlCooldown 同一模式，同样不写入玩家数据。
 	goatHornCooldown atomic.Int32
+	// chorusFruitCooldown 是紫颂果 1 秒物品冷却（use_cooldown）；与末影珍珠/
+	// 山羊角相同，不持久化，重连清空。
+	chorusFruitCooldown atomic.Int32
 	// fishingBobberID 是玩家当前放出的钓鱼浮标实体 ID（0 = 未放出）。
 	// 读循环负责收杆，Tick 线程在浮标过期/玩家离开时清理；使用原子值
 	// 避免两条路径竞争。
@@ -298,6 +307,9 @@ type session struct {
 	lastHurt      time.Time
 	// effects 是 0..39 号静态效果槽；由 stateMu 保护。
 	effects [mobEffectCount]mobEffectInstance
+	// attributes 是玩家属性表（见 attributes.go）；惰性分配，与生命/效果
+	// 共用 stateMu，保证最大生命结算与效果加成读到一致状态。
+	attributes attributeSet
 	// bossBars 是玩家当前显示的 Boss 血条（id -> 已发送状态）；
 	// 由 bossMu 保护，避免与实体 tick/网络写锁互相等待。
 	bossMu   sync.Mutex
@@ -311,6 +323,9 @@ type session struct {
 	sleepBed   *bedSpawnPoint
 	// restTicks 是连续未睡觉的 tick 数（原版 Phantom 失眠）；由 stateMu 保护。
 	restTicks int
+	// advancementProgress 是玩家已完成的进度条件（advancement id ->
+	// criterion -> 已完成）；由 stateMu 保护。见 advancements.go。
+	advancementProgress map[string]map[string]bool
 
 	// 服务端重力状态：读循环从被接受的位置包估算垂直速度，服务器 Tick
 	// 在没有新位置包时继续推进下落（客户端与服务器双重模拟，超过阈值
@@ -330,6 +345,13 @@ type session struct {
 	// acceptRise 在预算内不判飞行。仅由会话读循环访问（与 airRise 相同）；
 	// 传送/重生后由下一次落地或下降的移动包清零。
 	slimeBounceRise float64
+
+	// 冰霜行者霜冰：frostWalkerIce 记录本会话冻出的霜冰格与下一次老化检查的
+	// 剩余 tick（原版 FrostedIceBlock 的方块计划刻，见 player_physics.go）。
+	// 生成在读循环的移动包路径（写），老化由 Tick 线程推进（读-改-写），
+	// 因此由 frostWalkerMu 保护；没有方块计划刻分派点时这是唯一的驱动途径。
+	frostWalkerMu  sync.Mutex
+	frostWalkerIce map[containerKey]int32
 
 	// 挖掘状态（原版 ServerPlayerGameMode，受 stateMu 保护：读循环处理
 	// START/STOP/ABORT，服务器 Tick 线程推进进度）：
@@ -385,6 +407,9 @@ type session struct {
 
 	// lastMoveTime 是上一个被接受的移动包时间（逐 tick 速度上限用）。
 	lastMoveTime time.Time
+	// stepVibrationDistance 是步行累计水平位移（幽匿 step 振动的节拍，
+	// 见 sculk.go）；仅由会话读循环访问。
+	stepVibrationDistance float64
 
 	// joined 在初始数据包全部发送后置位；在此之前生物不会索敌该玩家。
 	joined atomic.Bool
@@ -434,6 +459,9 @@ func newSession(server *Server, conn net.Conn, protocolVersion int32) *session {
 		// 破坏进度缓存与原版一致初始为 -1（下一次发送不跳过 0）。
 		miningLastProgress: -1,
 		miningAckSequence:  -1,
+		// Client Information 到达前使用原版玩家实体的默认主手（右手）；
+		// 配置阶段的 Client Information 会在进入世界前覆盖它。
+		clientInfo: protocol.ClientInformation{MainHand: humanoidArmRight},
 	}
 	sess.airCapacity.Store(maxPlayerAir)
 	sess.buffered = bufio.NewWriterSize(conn, sessionWriteBufferSize)
@@ -664,11 +692,21 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	s.recordPhysicsMove(prevY, y, now)
 	wasAirborne := s.airborne.Load()
 	s.updateFallState(w, x, y, z)
+	// 幽匿传感器：贴地步行（未潜行、非旁观）发出 step 振动（原版
+	// Entity.checkMovementStatistics 的 GameEvent.STEP）。
+	if !s.sneaking && !spectator && !wasAirborne && !s.airborne.Load() {
+		s.server.notePlayerStep(s, x, y, z, prevX, prevZ)
+	}
+	// 冰霜行者：上一位置站立（未腾空）时把脚下水源冻成霜冰（原版
+	// FrostWalkerEnchantment.onEntityMoved 只在 onGround 时触发）。
+	s.server.freezeFrostWalkerWater(s, w, x, y, z, !wasAirborne)
 	if wasAirborne {
 		// 本次移动包落地：落在黏液块上时记下反弹允许的上升量。
 		s.noteSlimeBlockLanding(w, x, y, z)
 	}
 	s.addMovementExhaustion(math.Hypot(x-prevX, z-prevZ), y > prevY+0.5)
+	// 灵魂疾行：在灵魂沙/灵魂土上移动时按位移消耗靴子耐久。
+	s.applySoulSpeedWear(w, x-prevX, z-prevZ, x, y, z)
 	s.server.broadcastPlayerMove(s)
 	s.server.refreshPlayerPose(s)
 	s.updateChunks(x, z)
@@ -773,14 +811,31 @@ func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool
 	return s.airRise <= s.jumpRiseLimit()
 }
 
-// movementSpeedMultiplier 返回速度/缓慢效果对移动速度的乘数。
-// 原版属性修饰：速度每级 +20%，缓慢每级 -15%，合计后下限 1%。
+// movementSpeedMultiplierFloor 是移动速度乘数的下限（1%）。
+// movement_speed 属性、速度效果与潜行速度叠乘后都不会低于它。
+const movementSpeedMultiplierFloor = 0.01
+
+// movementSpeedMultiplier 返回 movement_speed 属性、速度/缓慢效果与潜行
+// 速度对移动速度的乘数。属性按 最终值 / 0.1 换算（默认 0.1 -> 1 倍）；
+// 速度每级 +20%，缓慢每级 -15%。潜行且站在地面上时再乘潜行速度
+// （0.3 + 0.15×迅捷潜行等级）；腾空时（下落/击退/跳跃弧）客户端本就
+// 可能快于地面潜行速度，不参与该乘数，否则逐 tick 速度校验会把合法
+// 移动误判成作弊并回拉。属性值 <= 0 时直接取 1% 下限：原版允许 0 速度
+// （无法移动），这里不给出零/负乘数，避免零预算回拉或乘数符号翻转。
 func (s *session) movementSpeedMultiplier() float64 {
 	speed := float64(s.effectLevel(registry.MobEffectSpeed))
 	slowness := float64(s.effectLevel(registry.MobEffectSlowness))
 	multiplier := 1 + 0.2*speed - 0.15*slowness
-	if multiplier < 0.01 {
-		return 0.01
+	if s.sneaking && !s.airborne.Load() {
+		multiplier *= sneakSpeedMultiplier(s.swiftSneakLevel())
+	}
+	attribute := s.attributeValue(attrMovementSpeed)
+	if attribute <= 0 {
+		return movementSpeedMultiplierFloor
+	}
+	multiplier *= attribute / movementSpeedAttributeBaseline
+	if multiplier < movementSpeedMultiplierFloor {
+		return movementSpeedMultiplierFloor
 	}
 	return multiplier
 }
@@ -834,8 +889,46 @@ func (s *session) acceptMove(x, y, z float64, now time.Time) bool {
 			elapsedTicks = 1
 		}
 	}
-	allowed := moveSpeedPerTick * s.movementSpeedMultiplier() * math.Sqrt(elapsedTicks)
+	// 灵魂疾行在灵魂沙/灵魂土上提高移动速度（原版 movement_speed 修饰），
+	// 不把合法的高速移动误判为超速。
+	speed := s.movementSpeedMultiplier()
+	if s.server != nil {
+		if w := s.playerWorld(); w != nil {
+			speed *= s.soulSpeedMovementMultiplierAt(w, x, y, z)
+		}
+	}
+	allowed := moveSpeedPerTick * speed * math.Sqrt(elapsedTicks)
+	if factor, ok := s.waterSpeedFactorAt(x, y, z); ok {
+		// 水中：水平允许位移按原版 travelInWater 模型缩放（深海探索者每级
+		// 降低 1/3 水中阻尼），垂直分量保持原上限——附魔只改水平阻尼，
+		// 原版水中垂直速度仍是 ×0.8。
+		return math.Hypot(dx, dz) <= allowed*factor && math.Abs(dy) <= allowed
+	}
 	return math.Sqrt(distanceSq) <= allowed
+}
+
+// waterSpeedFactorAt 报告目标位置（或当前位置，覆盖进出水的那个位置包）
+// 是否在水中，并返回水中水平速度相对陆地步行速度的比值：无附魔步行约
+// 0.46、III 级步行约 1.02、III 级疾跑约 1.33（模型见 player_physics.go）。
+// 这是服务端 anti-cheat 对原版客户端游泳效果的近似接入，不是服务端权威
+// 游泳模拟——原版服务端（ServerGamePacketListenerImpl）不做这层缩放。
+// 仅由会话读循环调用（读取 s.sprinting 与物品栏）。
+func (s *session) waterSpeedFactorAt(x, y, z float64) (float64, bool) {
+	if s.server == nil {
+		return 0, false
+	}
+	w := s.playerWorld()
+	if w == nil {
+		return 0, false
+	}
+	px, py, pz, _, _ := s.playerPosition()
+	if !feetInWater(w, x, y, z) && !feetInWater(w, px, py, pz) {
+		return 0, false
+	}
+	speed := playerBaseMovementSpeed * s.movementSpeedMultiplier()
+	level := depthStriderLevel(s.inventory.Get(item.SlotFeet))
+	water := playerHorizontalSpeedPerTick(true, level, speed, s.sprinting)
+	return water / landHorizontalSpeedPerTick(speed, s.sprinting), true
 }
 
 // playerBox 返回玩家站立碰撞盒（宽 0.6、高 1.8，脚底在 y）。
@@ -905,9 +998,11 @@ func supportedAt(w *world.World, x, y, z float64) bool {
 	return ok
 }
 
-// feetInWater 报告玩家脚部是否位于水中（任何等级；落水重置下落高度）。
+// feetInWater 报告玩家碰撞盒是否与水相交（任何等级；落水重置下落高度）。
+// 按流体顶面判定（fluidHeightForBox/boxInWater）：脚底高于水面时不算在水中，
+// 因此悬在 1/9 高流动水上方或站在水面顶面上不会进入游泳/水中减速分支。
 func feetInWater(w *world.World, x, y, z float64) bool {
-	return isWaterState(w.BlockAt(int(math.Floor(x)), int(math.Floor(y+0.1)), int(math.Floor(z))))
+	return boxInWater(w, playerBox(x, y, z))
 }
 
 // feetInBubbleColumn 报告脚部是否位于气泡柱中；气泡柱可让玩家持续上升，
@@ -956,6 +1051,8 @@ const fallDamageThreshold = 3.0
 // updateFallState 以服务器端支撑面检测（脚底碰撞形状顶面）跟踪下落并结算
 // 摔落伤害，不依赖客户端上报的着地标志。落点是水时不受伤害；
 // 减伤按提供支撑面的方块计算（干草堆/床/粘液块/蜂蜜块/细雪）。
+// 落在石笋尖（朝上 tip 的 pointed_dripstone）时改用原版石笋伤害公式
+// （见 stalagmiteFallDamage）。
 // 贴着蜂蜜块侧面下滑期间不累计下落距离（见 honeySlide）。
 // 创造/旁观模式由 applyDamage 直接忽略。仅由会话读循环调用。
 func (s *session) updateFallState(w *world.World, x, y, z float64) {
@@ -1016,6 +1113,13 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 			s.fallStartY = y
 			return
 		}
+		// pointed_dripstone 在方块形状表中没有碰撞盒，SurfaceBelow 看不到
+		// 石笋尖；这里按原版 SHAPE_TIP_UP 顶面把它当作虚拟支撑面。
+		if tipTop, tipState, ok := stalagmiteTipBelow(w, x, y, z); ok {
+			top, surface, supported = tipTop, tipState, true
+		}
+	}
+	if !supported {
 		if !s.airborne.Load() {
 			s.airborne.Store(true)
 			s.fallStartY = y
@@ -1034,11 +1138,16 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	if fall > 0.5 {
 		s.server.tryTrampleFarmland(s.dimensionID(), w, surface, top, x, z, fall)
 	}
-	if fall <= fallDamageThreshold {
-		return
+	damage := float32(0)
+	if fall > fallDamageThreshold {
+		damage = float32(math.Ceil(fall - fallDamageThreshold))
+		damage *= s.server.fallDamageMultiplier(surface)
 	}
-	damage := float32(math.Ceil(fall - fallDamageThreshold))
-	damage *= s.server.fallDamageMultiplier(surface)
+	// 石笋尖（原版 PointedDripstoneBlock.fallOn）：落点是朝上 tip 的
+	// pointed_dripstone 时，用尖顶高度已算好的落差套用石笋伤害公式。
+	if isStalagmiteTip(surface) {
+		damage = stalagmiteFallDamage(fall)
+	}
 	if damage > 0 {
 		s.server.damagePlayer(s, damage, "a fall", 0, s.server.fallDamageTypeID, nil)
 	}
@@ -1207,7 +1316,8 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 	// 火焰抗性完全免疫火焰/岩浆/岩浆块伤害（原版 LivingEntity.hurt 的
 	// isDamageSourceFire 分支）。
 	if s.hasEffect(registry.MobEffectFireResistance) &&
-		(damageTypeID == server.fireDamageTypeID || damageTypeID == server.lavaDamageTypeID || damageTypeID == server.hotFloorDamageTypeID) {
+		(damageTypeID == server.fireDamageTypeID || damageTypeID == server.lavaDamageTypeID ||
+			damageTypeID == server.hotFloorDamageTypeID || damageTypeID == server.campfireDamageTypeID) {
 		return s.health, s.food, s.saturation, false, false, -1
 	}
 	s.stateMu.Lock()

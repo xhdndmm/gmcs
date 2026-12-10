@@ -21,6 +21,9 @@ const (
 	PlayPacketIDContainerSetContent = 0x12 // clientbound
 	// PlayPacketIDOpenScreen 是 Open Screen（clientbound，打开窗口）。
 	PlayPacketIDOpenScreen = 0x39 // clientbound
+	// PlayPacketIDMountScreenOpen 是 Mount Screen Open（clientbound，
+	// 1.21.11 的骑乘生物容器窗口；船/矿车仍使用 Open Screen）。
+	PlayPacketIDMountScreenOpen = 0x28 // clientbound
 
 	// PlayServerboundPacketIDContainerClick 是 Container Click（serverbound）。
 	PlayServerboundPacketIDContainerClick = 0x11
@@ -28,6 +31,9 @@ const (
 	PlayServerboundPacketIDContainerClose = 0x12
 	// PlayServerboundPacketIDRenameItem 是 Rename Item（serverbound，铁砧窗口的重命名输入）。
 	PlayServerboundPacketIDRenameItem = 0x2F
+	// PlayServerboundPacketIDSetBeacon 是 Set Beacon Effect（serverbound，
+	// 信标 GUI 确认时提交主/副效果；1.21.11 客户端不再发送 Container Button Click）。
+	PlayServerboundPacketIDSetBeacon = 0x33
 )
 
 // ParseRenameItem 解析 Rename Item 包：单个字符串（窗口内输入的新名称）。
@@ -46,6 +52,48 @@ func ParseRenameItem(packet []byte) (string, error) {
 		return "", fmt.Errorf("rename item packet has %d trailing bytes", len(packet)-offset)
 	}
 	return name, nil
+}
+
+// ParseSetBeaconEffect 解析 Set Beacon Effect 包：主效果与副效果都是
+// Prefixed Optional VarInt（布尔存在标志 + mob effect 注册表 ID）。
+// 未选择的效果返回 present=false。尾部出现多余字节即视为格式错误。
+func ParseSetBeaconEffect(packet []byte) (primary int32, hasPrimary bool, secondary int32, hasSecondary bool, err error) {
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayServerboundPacketIDSetBeacon {
+		return 0, false, 0, false, fmt.Errorf("invalid set beacon effect packet")
+	}
+	primary, hasPrimary, offset, err = readOptionalEffectAt(packet, offset)
+	if err != nil {
+		return 0, false, 0, false, fmt.Errorf("set beacon primary effect: %w", err)
+	}
+	secondary, hasSecondary, offset, err = readOptionalEffectAt(packet, offset)
+	if err != nil {
+		return 0, false, 0, false, fmt.Errorf("set beacon secondary effect: %w", err)
+	}
+	if offset != len(packet) {
+		return 0, false, 0, false, fmt.Errorf("set beacon packet has %d trailing bytes", len(packet)-offset)
+	}
+	return primary, hasPrimary, secondary, hasSecondary, nil
+}
+
+// readOptionalEffectAt 读取 Prefixed Optional VarInt：0 表示不存在，1 表示
+// 后跟一个 VarInt；其它布尔编码按格式错误拒绝。
+func readOptionalEffectAt(packet []byte, offset int) (int32, bool, int, error) {
+	if offset >= len(packet) {
+		return 0, false, 0, fmt.Errorf("missing optional presence flag")
+	}
+	switch packet[offset] {
+	case 0:
+		return 0, false, offset + 1, nil
+	case 1:
+		value, n, err := DecodeVarInt(packet[offset+1:])
+		if err != nil {
+			return 0, false, 0, err
+		}
+		return value, true, offset + 1 + n, nil
+	default:
+		return 0, false, 0, fmt.Errorf("invalid optional presence flag %#x", packet[offset])
+	}
 }
 
 // 原版菜单类型 ID（静态注册表 minecraft:menu 的 protocol_id；
@@ -67,6 +115,18 @@ func EncodeOpenScreen(windowID, menuType int32, title string) []byte {
 	packet = AppendVarInt(packet, windowID)
 	packet = AppendVarInt(packet, menuType)
 	return AppendNBTString(packet, title)
+}
+
+// EncodeMountScreenOpen 编码 Mount Screen Open 包（clientbound 0x28）：
+// 打开箱子驴/骡/羊驼的骑乘生物容器窗口。字段依次为 VarInt 窗口 ID、
+// VarInt 库存列数（1–5，客户端据此创建 3 × columns 格库存）与 int32 实体 ID
+// （反编译 ClientboundMountScreenOpenPacket：writeContainerId、writeVarInt、
+// writeInt）。
+func EncodeMountScreenOpen(windowID, inventoryColumns, entityID int32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDMountScreenOpen))
+	packet = AppendVarInt(packet, windowID)
+	packet = AppendVarInt(packet, inventoryColumns)
+	return AppendInt32(packet, entityID)
 }
 
 // EncodeContainerSetContent 编码 Container Set Content 包：窗口内全部槽位的内容。

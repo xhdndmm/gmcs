@@ -133,6 +133,18 @@ func fireTickDelay(s *Server) int {
 // 返回 true 表示已处理（调用方跳过后续流程）。
 func (s *Server) tryUseFlintAndSteelFire(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
 	dim := w.Dimension()
+	if name, ok := s.blockNameOf(current); ok && isCampfireBlockName(name) && !campfireLitOf(current) {
+		next, ok := campfireLitState(current, true)
+		if !ok || !w.SetBlock(use.X, use.Y, use.Z, next) {
+			return false
+		}
+		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+		s.broadcastToNearby(dim,
+			protocol.EncodeSoundEffect(s.soundFlintUse, protocol.SoundCategoryBlock,
+				float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5, 1, 1, 0),
+			float64(use.X), float64(use.Z), s.playerSnapshot())
+		return true
+	}
 	if name, ok := s.blockNameOf(current); ok && name == "minecraft:tnt" {
 		if !s.primeTntBlock(dim, w, use.X, use.Y, use.Z) {
 			return false

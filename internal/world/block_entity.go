@@ -282,9 +282,12 @@ func sortInts(values []int) {
 func appendBlockEntityNBT(dst []byte, entity BlockEntity) []byte {
 	hasSign := entity.FrontText != [4]string{} || entity.BackText != [4]string{}
 	if entity.SpawnerEntity == "" && !hasSign && len(entity.Bees) == 0 {
-		return append(dst, 0x0A, 0x00, 0x00)
+		// 1.20.2+ 网络 NBT 的根 TAG_Compound 没有名字：类型字节后直接是
+		// 子标签；空复合体因此是 0x0A 0x00（不是含空名的 0x0A 0x00 0x00）。
+		return append(dst, 0x0A, 0x00)
 	}
-	dst = append(dst, 0x0A, 0x00, 0x00) // TAG_Compound + 空名
+	// 网络 NBT 根 TAG_Compound 匿名：0x0A 后直接跟子标签，不能写名字长度。
+	dst = append(dst, 0x0A)
 	if name, ok := registry.StaticEntryName("minecraft:block_entity_type", entity.TypeID); ok {
 		dst = appendNBTString(dst, "id", name)
 	}
@@ -321,9 +324,10 @@ func appendBeeList(dst []byte, bees []BeeEntry) []byte {
 	dst = append(dst, 0x0A) // 元素类型 TAG_Compound
 	dst = binary.BigEndian.AppendUint32(dst, uint32(len(bees)))
 	for _, bee := range bees {
-		dst = append(dst, 0x0A) // entity_data 开始
+		// 列表已声明元素类型为 TAG_Compound；每个元素直接写 compound 负载。
+		dst = append(dst, 0x0A) // entity_data 字段类型 TAG_Compound
 		dst = appendNBTName(dst, "entity_data")
-		dst = append(dst, 0x0A) // entity_data 复合体
+		// 这里不能再写 0x0A：entity_data 的 compound 负载直接以 id 子标签开始。
 		dst = appendNBTString(dst, "id", "minecraft:bee")
 		dst = append(dst, 0x00) // entity_data 结束
 		dst = appendNBTInt(dst, "ticks_in_hive", bee.TicksInHive)

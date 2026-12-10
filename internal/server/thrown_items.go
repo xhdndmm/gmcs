@@ -72,3 +72,38 @@ func (s *Server) hatchEgg(dim world.Dimension, x, y, z float64) {
 		s.addBabyMob(dim, mobChicken, x, y, z)
 	}
 }
+
+// throwExperienceBottle 投掷附魔之瓶：沿视线生成 experience_bottle 投射物，
+// 命中方块/实体后碎裂并产生 3–11 点经验（原版 ThrownExperienceBottle 的
+// 3 + nextInt(9)），不留下可拾取物品。由使用物品路径调用。
+func (s *Server) throwExperienceBottle(player *session, slot int) {
+	if !s.arrowsEnabled || s.experienceBottleTypeID == 0 {
+		return
+	}
+	itemID, err := registry.ItemID("minecraft:experience_bottle")
+	if err != nil {
+		return
+	}
+	x, y, z, yaw, pitch := player.playerPosition()
+	yawRad := float64(yaw) * math.Pi / 180
+	pitchRad := float64(pitch) * math.Pi / 180
+	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
+	dirY := -math.Sin(pitchRad)
+	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
+	projectile := s.spawnProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
+		dirX*thrownItemSpeed, dirY*thrownItemSpeed, dirZ*thrownItemSpeed,
+		0, player.entityID, 0, false, 0, s.experienceBottleTypeID, itemID, "an experience bottle")
+	if projectile == nil {
+		return
+	}
+	s.entityMu.Lock()
+	projectile.NoDrop = true
+	projectile.ExperienceBottle = true
+	s.entityMu.Unlock()
+	s.consumeItemAt(player, slot)
+}
+
+// breakExperienceBottle 结算附魔之瓶碎裂：在原位生成 3–11 点经验球。
+func (s *Server) breakExperienceBottle(bottle experienceBottleBreak) {
+	s.spawnXPOrbs(bottle.dim, bottle.x, bottle.y+0.5, bottle.z, 3+int32(s.nextInt(9)))
+}

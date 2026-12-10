@@ -65,9 +65,7 @@ func TestDrinkPotionAppliesEffects(t *testing.T) {
 	}
 	stack := item.Stack{ItemID: potionID, Count: 1, PotionID: registry.PotionRegeneration + 1}
 	player.inventory.Set(0, stack)
-	player.eating = true
-	player.eatingSlot = 0
-	player.eatingItemID = potionID
+	player.beginEating(0, potionID)
 	player.completeEating()
 	if !player.hasEffect(registry.MobEffectRegeneration) {
 		t.Fatal("drinking regeneration potion did not apply effect")
@@ -189,9 +187,7 @@ func TestGoldenAppleAppliesEffectsAtFullHunger(t *testing.T) {
 	player.food = maxPlayerFood
 	player.saturation = maxPlayerFood
 	player.stateMu.Unlock()
-	player.eating = true
-	player.eatingSlot = 0
-	player.eatingItemID = appleID
+	player.beginEating(0, appleID)
 	player.completeEating()
 	if !player.hasEffect(registry.MobEffectAbsorption) || !player.hasEffect(registry.MobEffectRegeneration) {
 		t.Fatal("满饥饿时金苹果仍应施加吸收与再生效果")

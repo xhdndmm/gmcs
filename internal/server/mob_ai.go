@@ -7,6 +7,8 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -116,6 +118,211 @@ func (s *Server) tickWolfDefense(w *world.World, m *mob, owner *session, stats m
 		return true, true
 	}
 	return true, false
+}
+
+// goatRamTransition 描述一次 goatRamStep 引起的冲撞状态迁移，供调用方广播
+// 低头动画（原版实体事件 58 开始 / 59 结束）。
+//   - started：本 tick 从“未冲撞”进入冲撞（客户端应开始低头动画）；
+//   - stopped：本 tick 从“冲撞中”退出（条件失效，客户端应结束动画）。
+//
+// 命中结束的迁移由调用方在结算伤害时自行广播，因为那时冷却才被写入。
+type goatRamTransition struct {
+	started bool
+	stopped bool
+}
+
+// goatRamStep 更新山羊这一 tick 的冲撞（Ram）状态，并返回本次的状态迁移。
+//
+// 1.21.11 的山羊用 brain 任务 PrepareRamTask + RamImpactTask 驱动：先走到选定
+// 的起冲点，到达后广播实体事件 58 开始低头动画，蓄力 goatRamPrepareTicks
+// （原版 20 tick）后按固定方向以 goatRamSpeedMultiplier 冲刺，命中后广播
+// 实体事件 59 并写入随机冷却。gmcs 不建模起冲点寻路，只保留可观察的两段：
+// 目标在 3–8 格、视线畅通、山羊站在可站立地面且不在水中时进入冲撞（蓄力
+// 阶段 goatRamPrepareSpeedMultiplier、冲刺阶段 goatRamSpeedMultiplier，见
+// tickMobs 的山羊分支），命中后由调用方写入冷却。条件失效时退出冲撞，
+// 下次重新从 3–8 格开始。
+func goatRamStep(w *world.World, m *mob, distance, targetY float64, clear bool) goatRamTransition {
+	var transition goatRamTransition
+	if m.RamCooldown > 0 || !clear || distance > goatRamMaxRange ||
+		math.Abs(targetY-m.Y) >= mobAttackVerticalRange || !mobOnStandableGround(w, m) {
+		transition.stopped = m.Ramming
+		m.Ramming = false
+		m.RamChargeTicks = 0
+		return transition
+	}
+	if !m.Ramming {
+		if distance < goatRamMinRange {
+			// 已经贴身：交给普通近战，不启动新的冲撞。
+			return transition
+		}
+		m.Ramming = true
+		transition.started = true
+	}
+	m.RamChargeTicks++
+	return transition
+}
+
+// goatRamEvent 生成一次山羊冲撞动画的 Entity Event 包（58 开始低头 /
+// 59 结束）。
+func goatRamEvent(m *mob, status uint8) pendingPacket {
+	return pendingPacket{dim: m.Dim, x: m.X, z: m.Z, packet: protocol.EncodeEntityEvent(m.ID, status)}
+}
+
+// goatRamSound 生成一次山羊冲撞音效包（实体音效，音量与音高为 1）；
+// 注册表缺失该音效时返回 false。
+func goatRamSound(m *mob, name string) (pendingPacket, bool) {
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", name)
+	if !ok {
+		return pendingPacket{}, false
+	}
+	return pendingPacket{
+		dim: m.Dim, x: m.X, z: m.Z,
+		packet: protocol.EncodeEntitySoundEffect(soundID, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0),
+	}, true
+}
+
+// goatRamCooldownTicks 返回一次冲撞命中后的冷却 tick 数。原版 GoatAi 用
+// UniformInt(600, 6000)（10 秒–5 分钟）随机决定；gmcs 的 mob 未建模
+// “screaming” 山羊（原版另用 UniformInt(100, 300)），因此只取普通区间。
+// 调用方必须持有 entityMu（s.nextRandom 依赖该锁的串行性）。
+func (s *Server) goatRamCooldownTicks() int {
+	span := uint64(goatRamCooldownTicks - goatRamCooldownMinTicks + 1)
+	return goatRamCooldownMinTicks + int(s.nextRandom()%span)
+}
+
+// 鹦鹉模仿的近似参数（原版 Parrot 的模仿音效由附近敌对生物触发，并对
+// 同一只鹦鹉限频）。mobParrotImitateRange 是参与挑选的敌对生物最大水平
+// 距离；mobParrotImitateCooldownTicks 是成功模仿后的冷却；
+// mobParrotImitateRetryTicks 是附近没有可模仿生物时的重试间隔，避免每 tick
+// 扫描全部生物。
+const (
+	mobParrotImitateRange         = 20.0
+	mobParrotImitateCooldownTicks = 100
+	mobParrotImitateRetryTicks    = 20
+)
+
+// parrotImitationSoundLocked 挑选距离鹦鹉最近的、拥有对应
+// entity.parrot.imitate.<mob> 音效的敌对生物，并返回音效注册表 ID。
+// 调用方必须持有 entityMu（遍历 s.mobs）。
+func (s *Server) parrotImitationSoundLocked(m *mob) (int32, bool) {
+	bestDistance := mobParrotImitateRange
+	bestID := int32(0)
+	const namePrefix = "minecraft:"
+	for _, candidate := range s.mobs {
+		if candidate == nil || candidate == m || candidate.Dead || candidate.Dim != m.Dim {
+			continue
+		}
+		stats := mobKinds[candidate.Kind]
+		if stats.passive {
+			continue
+		}
+		distance := math.Hypot(candidate.X-m.X, candidate.Z-m.Z)
+		if distance > bestDistance {
+			continue
+		}
+		// 豹猫等没有模仿音效的生物会因注册表查找失败而自然跳过（例如
+		// cave_spider 的原版模仿音效名是 imitate.spider）。
+		name := stats.name
+		if len(name) <= len(namePrefix) || name[:len(namePrefix)] != namePrefix {
+			continue
+		}
+		soundID, ok := registry.StaticEntryID("minecraft:sound_event",
+			"minecraft:entity.parrot.imitate."+name[len(namePrefix):])
+		if !ok {
+			continue
+		}
+		bestDistance, bestID = distance, soundID
+	}
+	return bestID, bestID != 0
+}
+
+// tickParrotImitationLocked 推进鹦鹉的模仿行为：坐下的鹦鹉不模仿
+// （上肩时鹦鹉实体已从世界移除，无需额外判断）；成功触发后写入冷却。
+// 调用方必须持有 entityMu。
+func (s *Server) tickParrotImitationLocked(m *mob) (mobEnvironment, bool) {
+	if m == nil || m.Kind != mobParrot {
+		return mobEnvironment{}, false
+	}
+	if m.ParrotImitateCooldown > 0 {
+		m.ParrotImitateCooldown--
+		return mobEnvironment{}, false
+	}
+	if m.Sitting {
+		return mobEnvironment{}, false
+	}
+	soundID, ok := s.parrotImitationSoundLocked(m)
+	if !ok {
+		m.ParrotImitateCooldown = mobParrotImitateRetryTicks
+		return mobEnvironment{}, false
+	}
+	m.ParrotImitateCooldown = mobParrotImitateCooldownTicks
+	return mobEnvironment{
+		dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+		packets: [][]byte{protocol.EncodeEntitySoundEffect(
+			soundID, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0)},
+	}, true
+}
+
+// mobWolfShakeCooldownTicks 是一次抖水后的冷却 tick（原版狼抖水后不会
+// 立刻重复播放）。
+const mobWolfShakeCooldownTicks = 40
+
+// tickWolfShakeLocked 推进狼的湿身/抖水状态：进入水体时标记为湿身，
+// 离开水体并站在陆地后播放 entity.wolf.shake 并清除湿身状态。抖水不改动
+// 战斗/移动路径。调用方必须持有 entityMu。
+func (s *Server) tickWolfShakeLocked(w *world.World, m *mob) (mobEnvironment, bool) {
+	if m == nil || w == nil || m.Kind != mobWolf {
+		return mobEnvironment{}, false
+	}
+	if m.WolfShakeCooldown > 0 {
+		m.WolfShakeCooldown--
+		return mobEnvironment{}, false
+	}
+	if mobBoxHasWater(w, mobBox(m.X, m.Y, m.Z)) {
+		m.WolfWet = true
+		return mobEnvironment{}, false
+	}
+	if !m.WolfWet || !mobOnStandableGround(w, m) {
+		return mobEnvironment{}, false
+	}
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.wolf.shake")
+	if !ok {
+		return mobEnvironment{}, false
+	}
+	m.WolfWet = false
+	m.WolfShakeCooldown = mobWolfShakeCooldownTicks
+	return mobEnvironment{
+		dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+		packets: [][]byte{protocol.EncodeEntitySoundEffect(
+			soundID, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0)},
+	}, true
+}
+
+// mobOcelotAvoidRange 是未信任豹猫开始躲避玩家的水平距离（原版
+// AvoidEntityGoal 的 8 格近似）。
+const mobOcelotAvoidRange = 8.0
+
+// tickOcelotAvoid 让未信任的豹猫远离最近的玩家；返回 moved 表示本 tick
+// 实际移动过，handled 表示该生物本 tick 的 AI 已由本函数接管。信任状态
+// 由喂食建立（见 handleInteract），信任后返回 handled=false，回到普通游荡。
+// 调用方必须持有 entityMu。
+func (s *Server) tickOcelotAvoid(w *world.World, m *mob, targets []mobTargetPlayer, stats mobStats) (moved, handled bool) {
+	if m == nil || m.Kind != mobOcelot || m.Tamed || m.Trusting || m.Sitting {
+		return false, false
+	}
+	bestDistance := mobOcelotAvoidRange
+	var threat *mobTargetPlayer
+	for i := range targets {
+		target := &targets[i]
+		distance := math.Hypot(target.x-m.X, target.z-m.Z)
+		if distance <= bestDistance {
+			bestDistance, threat = distance, target
+		}
+	}
+	if threat == nil {
+		return false, false
+	}
+	return s.moveMobAway(w, m, threat.x, threat.z, stats.walkSpeed*mobPanicSpeed), true
 }
 
 // mobCategoryClass 是自然生成的类别配额；数值稳定用于测试/日志。
@@ -342,6 +549,163 @@ func (s *Server) tickZombiePrey(w *world.World, m *mob, stats mobStats, targets 
 	return true, false
 }
 
+// 疣猪兽 / 僵尸疣猪兽 / 狐狸行为常量。
+const (
+	// hoglinZoglinConversionTicks 是疣猪兽在主世界停留多久后转化为僵尸
+	// 疣猪兽（原版 Hoglin 的 15 秒 = 300 tick）。
+	hoglinZoglinConversionTicks = 15 * 20
+	// hoglinRepellentRadius 是疣猪兽探测 #minecraft:hoglin_repellents
+	// 方块（诡异菌）的水平半径，垂直范围为脚部上下各 1 格。
+	hoglinRepellentRadius = 4
+	// foxPoseStanding/foxPoseSleeping 是 Entity Pose 元数据（索引 6）的
+	// 枚举序号：Pose.STANDING = 0、Pose.SLEEPING = 2。
+	foxPoseStanding = 0
+	foxPoseSleeping = 2
+	// foxSleepIdleTicks 是狐狸连续静止多久后进入睡眠。原版狐狸白天会在
+	// 阴凉处睡觉；gmcs 用“白天 + 站在地面 + 连续静止”近似，阈值取 2 秒。
+	foxSleepIdleTicks = 40
+	// foxSleepWakeRadius 是玩家靠近唤醒狐狸的水平半径。
+	foxSleepWakeRadius = 8.0
+)
+
+// hoglinRepellentAt 报告 (x,y,z) 是否是疣猪兽排斥方块。原版
+// #minecraft:hoglin_repellents 包含诡异菌及其盆栽变体。
+func (s *Server) hoglinRepellentAt(w *world.World, x, y, z int) bool {
+	state := w.BlockAt(x, y, z)
+	if state == world.AirBlock {
+		return false
+	}
+	name, ok := s.blockNameOf(state)
+	if !ok {
+		return false
+	}
+	return name == "minecraft:warped_fungus" || name == "minecraft:potted_warped_fungus"
+}
+
+// tickHoglinRepellent 让疣猪兽远离附近的诡异菌（原版 Hoglin 对
+// #minecraft:hoglin_repellents 的 AvoidBlockGoal 近似：不做寻路，直接朝
+// 排斥方块的反方向走一步）。返回是否移动。调用方必须持有 entityMu。
+func (s *Server) tickHoglinRepellent(w *world.World, m *mob, stats mobStats) bool {
+	if w == nil || m.Kind != mobHoglin {
+		return false
+	}
+	blockX, blockY, blockZ := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
+	for dy := -1; dy <= 1; dy++ {
+		for dx := -hoglinRepellentRadius; dx <= hoglinRepellentRadius; dx++ {
+			for dz := -hoglinRepellentRadius; dz <= hoglinRepellentRadius; dz++ {
+				if !s.hoglinRepellentAt(w, blockX+dx, blockY+dy, blockZ+dz) {
+					continue
+				}
+				return s.moveMobAway(w, m, float64(blockX+dx)+0.5, float64(blockZ+dz)+0.5, stats.walkSpeed)
+			}
+		}
+	}
+	return false
+}
+
+// zoglinPreyLocked 查找僵尸疣猪兽附近最近的活体生物。原版 Zoglin 的
+// NearestAttackableTargetGoal 会攻击除苦力怕与同类之外的活体生物；玩家
+// 目标由 tickMobs 的通用近战分支处理。调用方必须持有 entityMu。
+func (s *Server) zoglinPreyLocked(source *mob) *mob {
+	if source == nil {
+		return nil
+	}
+	var best *mob
+	bestDistance := sourceFollowRange(source)
+	for _, candidate := range s.mobs {
+		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != source.Dim {
+			continue
+		}
+		switch candidate.Kind {
+		case mobZoglin, mobCreeper:
+			continue
+		}
+		distance := math.Hypot(candidate.X-source.X, candidate.Z-source.Z)
+		if distance <= bestDistance {
+			best, bestDistance = candidate, distance
+		}
+	}
+	return best
+}
+
+// tickZoglinPrey 结算僵尸疣猪兽对生物目标的一次近战追击，复用与驯服狼
+// 相同的近战路径：2.2 格内攻击（受攻击冷却与视线限制），否则寻路接近。
+// 返回 handled/moved。调用方必须持有 entityMu。
+func (s *Server) tickZoglinPrey(w *world.World, m *mob, prey *mob, stats mobStats, envs *[]mobEnvironment) (handled, moved bool) {
+	if prey == nil {
+		return false, false
+	}
+	tx, ty, tz := prey.X, prey.Y, prey.Z
+	distance := math.Hypot(tx-m.X, tz-m.Z)
+	if distance <= 2.2 && math.Abs(ty-m.Y) <= 2 {
+		if m.AttackCooldown > 0 {
+			m.AttackCooldown--
+		}
+		if m.AttackCooldown <= 0 && attackPathClear(w, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
+			m.AttackCooldown = mobAttackCooldown
+			m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
+			var env mobEnvironment
+			s.damageMobFrom(m, prey, stats.damage, s.mobAttackDamageTypeID, &env)
+			*envs = append(*envs, env)
+		}
+		return true, false
+	}
+	return true, s.navigateMob(w, m, tx, ty, tz, stats.walkSpeed)
+}
+
+// foxSleepPosePacket 返回狐狸睡觉姿态的 Set Entity Data 包（Pose.SLEEPING
+// 或回到 Pose.STANDING）。
+func foxSleepPosePacket(id int32, sleeping bool) []byte {
+	pose := int32(foxPoseStanding)
+	if sleeping {
+		pose = foxPoseSleeping
+	}
+	return protocol.EncodeEntityMetadataPose(id, protocol.EntityMetadataPoseIndex, pose)
+}
+
+// tickFoxSleep 近似原版狐狸白天睡觉（Fox 的睡觉目标）：白天、站在地面、
+// 连续静止 foxSleepIdleTicks 且附近没有玩家时进入 Pose.SLEEPING；夜晚、
+// 玩家靠近、离开地面或受伤（见 damageMobFrom）时醒来。姿态变化只在切换
+// 时广播，迟到观察者由 mobMetadataPackets 补发。调用方必须持有 entityMu。
+func (s *Server) tickFoxSleep(w *world.World, m *mob, playerNear bool, envs *[]mobEnvironment) {
+	if m == nil || m.Kind != mobFox || m.Dead {
+		return
+	}
+	if m.FoxSleeping {
+		if s.isNight() || playerNear || !mobOnStandableGround(w, m) {
+			m.FoxSleeping = false
+			m.FoxIdleTicks = 0
+			*envs = append(*envs, mobEnvironment{
+				dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+				packets: [][]byte{foxSleepPosePacket(m.ID, false)},
+			})
+		}
+		return
+	}
+	if w == nil || s.isNight() || playerNear || !mobOnStandableGround(w, m) {
+		m.FoxIdleTicks = 0
+		m.FoxRestX, m.FoxRestZ = m.X, m.Z
+		return
+	}
+	// 与上次采样位置比较判断是否静止（阈值 0.05 格，与 moveMobToward 的
+	// 最小步长一致）。navigateMob 直接写 m.X/m.Z，因此能观察到上一 tick 的
+	// 实际位移。
+	if math.Hypot(m.X-m.FoxRestX, m.Z-m.FoxRestZ) > 0.05 {
+		m.FoxIdleTicks = 0
+	} else {
+		m.FoxIdleTicks++
+	}
+	m.FoxRestX, m.FoxRestZ = m.X, m.Z
+	if m.FoxIdleTicks < foxSleepIdleTicks {
+		return
+	}
+	m.FoxSleeping = true
+	*envs = append(*envs, mobEnvironment{
+		dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+		packets: [][]byte{foxSleepPosePacket(m.ID, true)},
+	})
+}
+
 // mobBodyHeight 返回寻路所需的近似身体高度（脚部往上占用的方块数）。
 func mobBodyHeight(kind mobKind) int {
 	switch kind {
@@ -375,4 +739,392 @@ func (s *Server) mobNodeClear(w *world.World, x, y, z int, kind mobKind) bool {
 		}
 	}
 	return true
+}
+
+// 原版 Axolotl.TOTAL_PLAYDEAD_TIME（1.21.11 Axolotl.cv = 200）。
+const axolotlPlayDeadDurationTicks = 200
+
+// Axolotl.hurtServer 的装死触发：仅成年、在水中、伤害非致命、伤害源带
+// 实体，并且 1/3 概率命中；第二次 1/3 抽样小于伤害量或受伤前生命值已
+// 低于最大值一半。gmcs 在 tickMobs 中用生命值下降还原这次结算。
+func (s *Server) axolotlShouldPlayDead(m *mob, damage, healthBefore float32) bool {
+	if m == nil || m.Kind != mobAxolotl || m.Baby || m.AxolotlPlayingDead || healthBefore <= 0 {
+		return false
+	}
+	if m.HurtByName == "" && m.HurtByMobID == 0 {
+		return false
+	}
+	w := s.worldFor(m.Dim)
+	if w == nil || !mobBoxHasWater(w, mobBox(m.X, m.Y, m.Z)) {
+		return false
+	}
+	stats := mobKinds[mobAxolotl]
+	if damage >= healthBefore {
+		return false
+	}
+	if s.nextRandom()%3 != 0 {
+		return false
+	}
+	lowHealth := healthBefore/stats.health < 0.5
+	if float32(s.nextRandom()%3) >= damage && !lowHealth {
+		return false
+	}
+	return true
+}
+
+// tryEnterAxolotlPlayDead 在满足 Axolotl.hurtServer 条件时进入装死，并返回
+// 需要广播的 DATA_PLAYING_DEAD=true 包；未进入时返回 nil。
+func (s *Server) tryEnterAxolotlPlayDead(m *mob, damage, healthBefore float32) []byte {
+	if !s.axolotlShouldPlayDead(m, damage, healthBefore) {
+		return nil
+	}
+	m.AxolotlPlayingDead = true
+	m.AxolotlPlayDeadTicks = axolotlPlayDeadDurationTicks
+	m.PanicTicks = 0
+	m.WanderTicks = 0
+	m.Path = nil
+	m.PathStep = 0
+	m.TargetName = ""
+	return protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAxolotlPlayingDeadIndex, true)
+}
+
+// tickAxolotlPlayDead 推进装死状态。进入/恢复只在状态变化时发送
+// DATA_PLAYING_DEAD（索引 18，BOOLEAN），不逐 tick 广播。
+//
+// 调用方必须持有 entityMu。
+func (s *Server) tickAxolotlPlayDead(m *mob, packets *[]pendingPacket) {
+	if m == nil || m.Kind != mobAxolotl {
+		return
+	}
+	if m.PrevHealth <= 0 {
+		m.PrevHealth = m.Health
+		return
+	}
+	entered := false
+	if !m.Dead && m.Health < m.PrevHealth {
+		if packet := s.tryEnterAxolotlPlayDead(m, m.PrevHealth-m.Health, m.PrevHealth); packet != nil {
+			*packets = append(*packets, pendingPacket{dim: m.Dim, x: m.X, z: m.Z, packet: packet})
+			entered = true
+		}
+	}
+	m.PrevHealth = m.Health
+	if entered || !m.AxolotlPlayingDead {
+		return
+	}
+	if m.AxolotlPlayDeadTicks > 0 {
+		m.AxolotlPlayDeadTicks--
+	}
+	if m.AxolotlPlayDeadTicks == 0 {
+		m.AxolotlPlayingDead = false
+		*packets = append(*packets, pendingPacket{
+			dim: m.Dim, x: m.X, z: m.Z,
+			packet: protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAxolotlPlayingDeadIndex, false),
+		})
+	}
+}
+
+// 原版 ShootTongue 常量（1.21.11 ShootTongue）：目标索敌 10 格、舌头
+// 命中判定 1.75 格、捕捉动画 6 tick、整套动画 10 tick、目标选择超时 100 tick。
+const (
+	frogTongueTargetRange  = 10.0
+	frogTongueHitRange     = 1.75
+	frogTongueCatchTicks   = 6
+	frogTongueTotalTicks   = 10
+	frogTongueGoalTimeout  = 100
+	frogTongueEatCooldown  = 100
+	frogTongueTargetSpeed  = 2.0
+	frogTongueSoundName    = "minecraft:entity.frog.tongue"
+	frogEatSoundName       = "minecraft:entity.frog.eat"
+	frogTonguePoseUsing    = 9 // Pose.USING_TONGUE
+	frogTonguePoseStanding = 0 // Pose.STANDING
+)
+
+type frogTongueState uint8
+
+const (
+	frogTongueIdle frogTongueState = iota
+	frogTongueApproach
+	frogTongueCatch
+	frogTongueEat
+)
+
+// tickFrogTongue 推进青蛙舌头攻击。返回 true 表示它接管了本 tick 的移动，
+// 调用方应跳过普通 AI。空闲时先走原有 tickFrogEat（保留 3 格内即时吞食
+// 与蛙明灯逻辑）；没有即时吞食时，按 ShootTongue 的 10 格索敌与 1.75 格
+// 舌头命中范围锁定 Size==1 的史莱姆/岩浆怪。
+//
+// 调用方必须持有 entityMu。
+func (s *Server) tickFrogTongue(m *mob, w *world.World, stats mobStats,
+	drops *[]pendingFroglight, removals *[]int32, packets *[]pendingPacket,
+	moves *[]pendingMove, insides *[]insideCheck, heads *[]pendingMove) bool {
+	if m == nil || m.Kind != mobFrog {
+		return false
+	}
+	if m.FrogTongueState == frogTongueIdle {
+		s.tickFrogEat(m, drops, removals)
+		if m.FrogEatCooldown > 0 {
+			return false
+		}
+		return s.startFrogTongue(m, w, packets)
+	}
+	target := s.mobs[m.FrogTongueTargetID]
+	if target == nil || target.Dead || target.Dim != m.Dim {
+		s.stopFrogTongue(m, packets)
+		return true
+	}
+	dx, dy, dz := target.X-m.X, target.Y-m.Y, target.Z-m.Z
+	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	switch m.FrogTongueState {
+	case frogTongueApproach:
+		if m.FrogTongueTicks >= frogTongueGoalTimeout || distance > frogTongueTargetRange {
+			s.stopFrogTongue(m, packets)
+			m.FrogEatCooldown = frogTongueEatCooldown
+			return true
+		}
+		if distance < frogTongueHitRange {
+			m.FrogTongueState = frogTongueCatch
+			m.FrogTongueTicks = 0
+			s.playFrogTongueSound(m, frogTongueSoundName, packets)
+			*packets = append(*packets, pendingPacket{
+				dim: m.Dim, x: m.X, z: m.Z,
+				packet: protocol.EncodeEntityMetadataPose(m.ID, protocol.EntityMetadataPoseIndex, frogTonguePoseUsing),
+			})
+			return true
+		}
+		m.FrogTongueTicks++
+		if s.navigateMob(w, m, target.X, target.Y, target.Z, stats.walkSpeed*frogTongueTargetSpeed) {
+			appendMobMove(m, w, moves, insides, heads)
+		}
+	case frogTongueCatch:
+		m.FrogTongueTicks++
+		if m.FrogTongueTicks >= frogTongueCatchTicks {
+			m.FrogTongueState = frogTongueEat
+			s.playFrogTongueSound(m, frogEatSoundName, packets)
+			// 原有 froglight.go 的吞食/蛙明灯逻辑保持不变，只在舌头命中后调用。
+			s.tickFrogEat(m, drops, removals)
+		}
+	case frogTongueEat:
+		m.FrogTongueTicks++
+		if m.FrogTongueTicks >= frogTongueTotalTicks {
+			s.stopFrogTongue(m, packets)
+		}
+	}
+	return true
+}
+
+// startFrogTongue 按 FrogAttackablesSensor/ShootTongue 的条件选取目标：
+// minecraft:frog_food 标签中的史莱姆/岩浆怪（Frog.canEat 额外排除 Size!=1），
+// 10 格内、视线可达。
+//
+// 调用方必须持有 entityMu。
+func (s *Server) startFrogTongue(m *mob, w *world.World, packets *[]pendingPacket) bool {
+	if w == nil {
+		return false
+	}
+	var target *mob
+	best := frogTongueTargetRange
+	for _, other := range s.mobs {
+		if other == nil || other == m || other.Dead || other.Dim != m.Dim || other.Size != 1 ||
+			(other.Kind != mobSlime && other.Kind != mobMagmaCube) {
+			continue
+		}
+		dx, dy, dz := other.X-m.X, other.Y-m.Y, other.Z-m.Z
+		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if distance > best {
+			continue
+		}
+		if !attackPathClear(w, m.X, m.Y+mobEyeHeight, m.Z, other.X, other.Y+0.5, other.Z) {
+			continue
+		}
+		best, target = distance, other
+	}
+	if target == nil {
+		return false
+	}
+	m.FrogTongueState = frogTongueApproach
+	m.FrogTongueTicks = 0
+	m.FrogTongueTargetID = target.ID
+	targetID := target.ID
+	*packets = append(*packets, pendingPacket{
+		dim: m.Dim, x: m.X, z: m.Z,
+		packet: protocol.EncodeEntityMetadataOptionalInt(m.ID, protocol.EntityMetadataFrogTongueTargetIndex, &targetID),
+	})
+	return true
+}
+
+// stopFrogTongue 清除舌头目标并恢复站立姿态；只在实际有目标/姿态时发包。
+// 调用方必须持有 entityMu。
+func (s *Server) stopFrogTongue(m *mob, packets *[]pendingPacket) {
+	if m.FrogTongueTargetID != 0 {
+		m.FrogTongueTargetID = 0
+		*packets = append(*packets, pendingPacket{
+			dim: m.Dim, x: m.X, z: m.Z,
+			packet: protocol.EncodeEntityMetadataOptionalInt(m.ID, protocol.EntityMetadataFrogTongueTargetIndex, nil),
+		})
+	}
+	if m.FrogTongueState == frogTongueCatch || m.FrogTongueState == frogTongueEat {
+		*packets = append(*packets, pendingPacket{
+			dim: m.Dim, x: m.X, z: m.Z,
+			packet: protocol.EncodeEntityMetadataPose(m.ID, protocol.EntityMetadataPoseIndex, frogTonguePoseStanding),
+		})
+	}
+	m.FrogTongueState = frogTongueIdle
+	m.FrogTongueTicks = 0
+}
+
+// playFrogTongueSound 播放 ShootTongue 验证过的 neutral 音效（音量 2、音调 1）。
+func (s *Server) playFrogTongueSound(m *mob, name string, packets *[]pendingPacket) {
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", name)
+	if !ok {
+		return
+	}
+	*packets = append(*packets, pendingPacket{
+		dim: m.Dim, x: m.X, z: m.Z,
+		packet: protocol.EncodeEntitySoundEffect(soundID, protocol.SoundCategoryNeutral, m.ID, 2, 1, 0),
+	})
+}
+
+// 原版 daj.d_()（Witch.aiStep）自饮药水的常量（1.21.11）：
+// 药水的 use duration 为 32 tick，daj 用 `if (this.f-- <= 0)` 结算，因此从
+// 开始饮用算起第 33 个 aiStep 生效；getLastDamageSource() 只在最近 40 tick
+// 内有效（chl.fb()：`gameTime - lastDamageStamp > 40` 返回 null）。
+const (
+	witchDrinkTicks            = 33
+	witchFireDamageMemoryTicks = 40
+	// daj.DATA_USING_ITEM 的元数据索引：ckg 8 + chl 7 + chn 1 + dfi 1 之后
+	// 为 17（protocol 包暂无该常量）。
+	witchUsingItemMetadataIndex  = 17
+	witchWaterBreathingChancePct = 15 // daj：nextFloat() < 0.15
+	witchFireResistanceChancePct = 15 // daj：nextFloat() < 0.15
+	witchHealingChancePct        = 5  // daj：nextFloat() < 0.05
+	witchDrinkSoundName          = "minecraft:entity.witch.drink"
+)
+
+// witchEyeInWater 对应原版 Entity.isEyeInFluid(FluidTags.WATER)：要求眼位
+// 所在方块的流体覆盖到眼睛高度（不是“身体在水中”），gmcs 用眼位方块是水近似。
+func witchEyeInWater(w *world.World, m *mob) bool {
+	if w == nil || m == nil {
+		return false
+	}
+	return isWaterState(w.BlockAt(
+		int(math.Floor(m.X)), int(math.Floor(m.Y+mobEyeHeight)), int(math.Floor(m.Z))))
+}
+
+// witchSelfPotionChoiceLocked 按原版 daj.d_() 的分支顺序选择要自饮的药水；
+// 返回 0 表示本 tick 不饮用。随机数消耗顺序也与原版一致：每个分支先掷一次
+// nextFloat()，未命中阈值才用 && 短路继续掷下一分支。
+//
+// 分支 4（有目标且距离平方 >121 时喝迅捷）不属于本实现范围：gmcs 女巫没有
+// 该分支，因此也不会消耗对应的 nextFloat()。
+// 调用方必须持有 entityMu。
+func (s *Server) witchSelfPotionChoiceLocked(m *mob, w *world.World) int32 {
+	if s.nextInt(100) < witchWaterBreathingChancePct && witchEyeInWater(w, m) &&
+		!m.Effects[registry.MobEffectWaterBreathing].active {
+		return registry.PotionWaterBreathing + 1
+	}
+	if s.nextInt(100) < witchFireResistanceChancePct &&
+		(m.FireTicks > 0 || m.WitchFireHurtTicks > 0) &&
+		!m.Effects[registry.MobEffectFireResistance].active {
+		return registry.PotionFireResistance + 1
+	}
+	if s.nextInt(100) < witchHealingChancePct && m.Health < mobKinds[m.Kind].health {
+		return registry.PotionHealing + 1
+	}
+	return 0
+}
+
+// tickWitchDrinking 推进女巫自饮药水（原版 daj.d_() 的饮用部分）。
+// 饮用期间不再选择新药水；倒计时归零时把药水效果施加到自己身上（瞬间治疗
+// 立即结算，持续效果经 Update Mob Effect 广播），并清除 drinking 元数据。
+// 原版同时给主手换上药水物品、并在饮用期间施加 -0.25 攻击力修正；gmcs 女巫
+// 没有近战路径，故只同步 DATA_USING_ITEM（元数据 17）与饮用音效。
+// 调用方必须持有 entityMu。
+func (s *Server) tickWitchDrinking(w *world.World, m *mob, packets *[]pendingPacket) {
+	if m == nil || m.Kind != mobWitch || m.Dead {
+		return
+	}
+	if m.WitchFireHurtTicks > 0 {
+		m.WitchFireHurtTicks--
+	}
+	if m.WitchDrinkTicks > 0 {
+		m.WitchDrinkTicks--
+		if m.WitchDrinkTicks > 0 {
+			return
+		}
+		potionID := m.WitchPotionID
+		m.WitchPotionID = 0
+		if potionID > 0 {
+			var env mobEnvironment
+			s.applyPotionToMobLocked(m, potionID, &env)
+			for _, packet := range env.packets {
+				*packets = append(*packets, pendingPacket{dim: m.Dim, x: m.X, z: m.Z, packet: packet})
+			}
+		}
+		*packets = append(*packets, pendingPacket{
+			dim: m.Dim, x: m.X, z: m.Z,
+			packet: protocol.EncodeEntityMetadataBool(m.ID, witchUsingItemMetadataIndex, false),
+		})
+		return
+	}
+	potionID := s.witchSelfPotionChoiceLocked(m, w)
+	if potionID == 0 {
+		return
+	}
+	m.WitchPotionID = potionID
+	m.WitchDrinkTicks = witchDrinkTicks
+	*packets = append(*packets, pendingPacket{
+		dim: m.Dim, x: m.X, z: m.Z,
+		packet: protocol.EncodeEntityMetadataBool(m.ID, witchUsingItemMetadataIndex, true),
+	})
+	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", witchDrinkSoundName); ok {
+		// 原版音量 1、音高 0.8 + random.nextFloat() * 0.4，声源 HOSTILE。
+		pitch := 0.8 + float32(s.nextInt(1000))/2500
+		*packets = append(*packets, pendingPacket{
+			dim: m.Dim, x: m.X, z: m.Z,
+			packet: protocol.EncodeEntitySoundEffect(soundID, protocol.SoundCategoryHostile,
+				m.ID, 1, pitch, 0),
+		})
+	}
+}
+
+// rabbitHopChance 是兔子在着地移动状态下开始一次跳跃的每 tick 概率倒数。
+// 原版兔子由客户端 HopGoal/跳跃控制驱动，服务端用“移动中约每 10 tick
+// 一跳”近似，产生可见的连续小跳。
+const rabbitHopChance = 10
+
+// tickMobHop 推进一次跳跃的垂直运动（原版 LivingEntity 跳跃初速 + travel
+// 重力/阻力）。熊猫的喷嚏惊吓跳跃与兔子跳跃共用。返回 true 表示 Y 已变化。
+// 调用方必须持有 entityMu。
+func (s *Server) tickMobHop(m *mob) bool {
+	if m.PandaHopVelocity == 0 {
+		return false
+	}
+	m.Y += m.PandaHopVelocity
+	m.PandaHopVelocity = (m.PandaHopVelocity - mobJumpGravity) * mobJumpDrag
+	if m.PandaHopVelocity <= 0 && m.Y <= m.PandaHopGroundY {
+		m.Y = m.PandaHopGroundY
+		m.PandaHopVelocity = 0
+	}
+	return true
+}
+
+// startRabbitHop 让兔子从当前高度起跳。调用方必须持有 entityMu。
+func startRabbitHop(m *mob) {
+	m.PandaHopGroundY = m.Y
+	m.PandaHopVelocity = mobJumpVelocity
+}
+
+// tickRabbitHop 推进兔子跳跃：空中继续弹道；PandaHopVelocity==0 视为着地
+// （gmcs 生物没有通用重力/落地判定，与熊猫跳跃一致），此时若本 tick 在移动
+// 则按 rabbitHopChance 概率起跳。返回 true 表示本 tick 的 Y 需要同步给
+// 客户端。调用方必须持有 entityMu。
+func (s *Server) tickRabbitHop(m *mob, moving bool) bool {
+	if m.PandaHopVelocity != 0 {
+		return s.tickMobHop(m)
+	}
+	if !moving || s.nextInt(rabbitHopChance) != 0 {
+		return false
+	}
+	startRabbitHop(m)
+	return s.tickMobHop(m)
 }
