@@ -1,0 +1,98 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+// 海带生长（原版 KelpBlock.randomTick 的简化）：
+//   - age < 25 时递增 age；
+//   - age = 25 且上方是水时，在上方生成 age=0 的海带（替换水）；
+//   - 不模拟水面高度/海带顶部 leaves 细节。
+const (
+	kelpBlockName = "minecraft:kelp"
+	kelpMaxAge    = 25
+)
+
+// kelpAge 返回海带 age（0–25）。海带不在属性状态表中，状态区间 26 个。
+func kelpAge(state uint16) (int, bool) {
+	base, ok := registry.BlockStateIDs[kelpBlockName]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != kelpBlockName || r.End-r.Start != kelpMaxAge || base != r.Start {
+		return 0, false
+	}
+	if state < r.Start || state > r.End {
+		return 0, false
+	}
+	return int(state - r.Start), true
+}
+
+// kelpStateWithAge 返回指定 age 的海带状态。
+func kelpStateWithAge(age int) (uint16, bool) {
+	if age < 0 || age > kelpMaxAge {
+		return 0, false
+	}
+	base, ok := registry.BlockStateIDs[kelpBlockName]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != kelpBlockName || r.End-r.Start != kelpMaxAge || base != r.Start {
+		return 0, false
+	}
+	return r.Start + uint16(age), true
+}
+
+// kelpColumnHeight 返回海带列总高度。
+func kelpColumnHeight(w *world.World, x, y, z int) int {
+	height := 0
+	for yy := y; yy >= world.WorldMinY; yy-- {
+		if name, ok := registry.BlockNameByState(w.BlockAt(x, yy, z)); !ok || name != kelpBlockName {
+			break
+		}
+		height++
+	}
+	for yy := y + 1; yy < world.WorldMinY+world.WorldHeight; yy++ {
+		if name, ok := registry.BlockNameByState(w.BlockAt(x, yy, z)); !ok || name != kelpBlockName {
+			break
+		}
+		height++
+	}
+	return height
+}
+
+// kelpRandomTick 推进一次海带随机刻。
+func (s *Server) kelpRandomTick(w *world.World, dim world.Dimension, x, y, z int, state uint16) bool {
+	age, ok := kelpAge(state)
+	if !ok {
+		return false
+	}
+	if age < kelpMaxAge {
+		next, ok := kelpStateWithAge(age + 1)
+		if !ok || !w.SetBlock(x, y, z, next) {
+			return false
+		}
+		s.broadcastBlockUpdate(dim, x, y, z, int32(next))
+		return true
+	}
+	if kelpColumnHeight(w, x, y, z) >= kelpMaxAge {
+		return false
+	}
+	if !isWaterState(w.BlockAt(x, y+1, z)) {
+		return false
+	}
+	base, ok := kelpStateWithAge(0)
+	if !ok || !w.SetBlock(x, y+1, z, base) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, x, y+1, z, int32(base))
+	s.registerCrop(dim, x, y+1, z)
+	return true
+}
