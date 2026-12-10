@@ -90,8 +90,25 @@ func TestTrialSpawnerActivatesSpawnsAndCoolsDown(t *testing.T) {
 	killTrialChamberMobs(instance, runtime.MobIDs)
 	instance.tickTrialSpawners()
 	runtime, ok = trialChamberTestState(t, instance, key)
-	if !ok || runtime.Active || runtime.Cooldown != trialSpawnerCooldownTicks {
-		t.Fatalf("清空后未进入冷却：%+v", runtime)
+	if !ok || runtime.Active || runtime.RewardTicks != 20 {
+		t.Fatalf("清空后未进入奖励等待：%+v", runtime)
+	}
+	if _, phase, ok := trialSpawnerStateOf(instance.testWorld().BlockAt(x, y, z)); !ok || phase != 3 {
+		t.Fatalf("奖励等待方块状态 phase = %d ok=%v, want 3", phase, ok)
+	}
+	for i := 0; i < 20; i++ {
+		instance.tickTrialSpawners()
+	}
+	runtime, ok = trialChamberTestState(t, instance, key)
+	if !ok || runtime.EjectTicks != 20 {
+		t.Fatalf("奖励弹出相位错误：%+v", runtime)
+	}
+	for i := 0; i < 20; i++ {
+		instance.tickTrialSpawners()
+	}
+	runtime, ok = trialChamberTestState(t, instance, key)
+	if !ok || runtime.Cooldown != trialSpawnerCooldownTicks {
+		t.Fatalf("奖励弹出后未进入冷却：%+v", runtime)
 	}
 	if _, phase, ok := trialSpawnerStateOf(instance.testWorld().BlockAt(x, y, z)); !ok || phase != 5 {
 		t.Fatalf("冷却方块状态 phase = %d ok=%v, want cooldown(5)", phase, ok)
@@ -137,6 +154,9 @@ func TestTrialSpawnerOminousRewardCreatesItemSpawner(t *testing.T) {
 
 	killTrialChamberMobs(instance, runtime.MobIDs)
 	instance.tickTrialSpawners()
+	for i := 0; i < 20; i++ {
+		instance.tickTrialSpawners()
+	}
 	instance.entityMu.Lock()
 	spawnerCount := len(instance.ominousItemSpawners)
 	var carrierStack = ""
