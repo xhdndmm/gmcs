@@ -33,6 +33,8 @@ const (
 	mobFireDamageInterval = 20
 	// maxStoredFireTicks 是读取 entities.json 时着火时长的上限（按最长点燃值限幅）。
 	maxStoredFireTicks = lavaFireTicks
+	// mobDrownDamage 是水敏感生物在水/雨/气泡柱中每次结算的溺水伤害（1 点）。
+	mobDrownDamage = 1
 )
 
 // mobEnvironment 是一次生物环境燃烧结算产生的广播与掉落（持锁时收集，解锁后处理）。
@@ -54,6 +56,27 @@ func burnsInDaylight(kind mobKind) bool {
 	return kind == mobZombie || kind == mobSkeleton || kind == mobStray || kind == mobDrowned
 }
 
+// mobSensitiveToWater 报告该生物是否水敏感（原版 Entity.isSensitiveToWater：
+// 末影人、烈焰人、雪傀儡）。水敏感生物在水中、雨中或气泡柱中受到溺水伤害，
+// 雪傀儡还会在无降水群系中融化。
+func mobSensitiveToWater(kind mobKind) bool {
+	return kind == mobEnderman || kind == mobBlaze || kind == mobSnowGolem
+}
+
+// snowGolemMeltsAt 报告雪傀儡所在位置是否属于无降水群系（原版
+// SnowGolem.aiStep 的 Biome.Precipitation.NONE 判定）：下界/末地恒为无降水，
+// 主世界按群系降水类型判定；区块未加载时按有降水处理，避免误伤。
+func snowGolemMeltsAt(w *world.World, m *mob) bool {
+	if m.Dim != world.DimensionOverworld {
+		return true
+	}
+	biome, ok := w.BiomeAt(int(math.Floor(m.X)), int(math.Floor(m.Z)))
+	if !ok {
+		return false
+	}
+	return world.PrecipitationAt(biome) == world.PrecipitationNone
+}
+
 // tickMobEnvironment 结算单个生物一帧的环境燃烧。调用方必须持有 entityMu；
 // ok 为 false 时无需广播（不分配结果结构）。
 func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment, ok bool) {
@@ -61,15 +84,17 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 		return mobEnvironment{}, false
 	}
 	// 扫描碰撞盒覆盖的方块（按列批量读取；盒最多 2×2 列、每列 1–3 层）。
-	blocks := environmentInBox(w, mobBox(m.X, m.Y, m.Z))
+	box := mobBox(m.X, m.Y, m.Z)
+	blocks := environmentInBox(w, box)
 	inFire, inWater, inLava := blocks.fire, blocks.water, blocks.lava
 	inLavaCauldron := standingLavaCauldron(w, m.X, m.Y, m.Z)
+	inRain := s.entityInRain(m.Dim, m.X, m.Y, m.Z, box.MaxY)
 
 	env = mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
 
 	// 入水/细雪/降雨熄灭（原版 Entity.baseTick：入水、细雪、雨中或气泡柱时
 	// clearFire）。
-	if inWater || blocks.powderSnow || s.entityInRain(m.Dim, m.X, m.Y, m.Z, mobBox(m.X, m.Y, m.Z).MaxY) {
+	if inWater || blocks.powderSnow || inRain {
 		m.FireTicks = 0
 	}
 	// 岩浆：结算岩浆伤害（原版 lavaHurt；点燃在下方，只有伤害生效才点燃）。
@@ -109,6 +134,29 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 			m.FireTicks--
 		}
 	}
+	// 水敏感生物（原版 Entity.baseTick 的 isSensitiveToWater 分支）：在水中、
+	// 雨中或气泡柱中受到 1 点溺水伤害；受击无敌帧内不重复结算。
+	if mobSensitiveToWater(m.Kind) {
+		wet := inWater || inRain || feetInBubbleColumn(w, m.X, m.Y, m.Z)
+		if wet && s.damageMob(m, mobDrownDamage, s.drownDamageTypeID, &env) &&
+			m.Kind == mobEnderman && !m.Dead {
+			// 环境伤害不写伤害来源；同步 PrevHealth，避免本帧稍后的
+			// tickEndermanTeleport 把同一笔伤害当作投射物命中再次处理。
+			m.PrevHealth = m.Health
+			if s.teleportEnderman(m) {
+				env.x, env.z = m.X, m.Z
+				if s.soundEndermanTeleport != 0 {
+					env.packets = append(env.packets, protocol.EncodeEntitySoundEffect(
+						s.soundEndermanTeleport, protocol.SoundCategoryHostile, m.ID, 1, 1, 0))
+				}
+			}
+		}
+		// 雪傀儡在无降水群系（沙漠/恶地、下界、末地）中融化：每 tick 1 点
+		// on_fire 伤害（原版 SnowGolem.aiStep；受击无敌帧限制实际频率）。
+		if m.Kind == mobSnowGolem && !wet && !m.Dead && snowGolemMeltsAt(w, m) {
+			s.damageMob(m, envFireDamage, s.fireDamageTypeID, &env)
+		}
+	}
 	// 点燃（原版顺序：baseTick 先结算，方块内效果在移动后应用，因此入火当帧
 	// 结束时着火时长就是完整值）：火/灵魂火方块 8 秒，岩浆 15 秒（取较大值）。
 	if !m.Dead && !fireImmune {
@@ -123,8 +171,7 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 	// igniteForSeconds(8)）：只有僵尸与骷髅属于 burn_in_daylight 的亡灵；
 	// 需要主世界、白天、头顶可见天空，且不在水/雨中。
 	if !m.Dead && burnsInDaylight(m.Kind) && m.Dim == world.DimensionOverworld &&
-		!inWater && !s.isNight() &&
-		!s.entityInRain(m.Dim, m.X, m.Y, m.Z, mobBox(m.X, m.Y, m.Z).MaxY) &&
+		!inWater && !s.isNight() && !inRain &&
 		canSeeSky(w, int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))) {
 		if m.FireTicks < mobFireBlockTicks {
 			m.FireTicks = mobFireBlockTicks
