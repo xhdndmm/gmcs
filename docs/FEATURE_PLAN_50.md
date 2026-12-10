@@ -71,14 +71,14 @@
 ## 8. 命令 II
 
 - [ ] 36. `/advancement grant|revoke`。
-- [ ] 37. `/recipe give|take`。
+- [x] 37. `/recipe give|take`。（实现完成，待 runner；解锁不持久化）
 - [ ] 38. `/schedule` 延迟命令。
 - [ ] 39. `/function` 数据包函数加载与执行。
 - [ ] 40. `/execute if biome|block|entity|dimension`。
 
 ## 9. 命令与数据 III
 
-- [ ] 41. `/execute store result|success`。
+- [x] 41. `/execute store result|success`。（实现完成，待 runner；仅 score/dispatch 计数）
 - [ ] 42. `/data` 嵌套 NBT 路径（compound/list 索引）。
 - [ ] 43. `/loot give|insert|spawn|replace`。
 - [ ] 44. `/item replace|modify`。
