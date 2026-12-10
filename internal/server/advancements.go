@@ -19,9 +19,10 @@ import (
 
 // 进度（advancement）数据加载与玩家进度（S2.11-13）。
 //
-// 本文件只提供数据与进度基础：解析数据包中的进度定义、按 Server 惰性
+// 本文件提供数据与进度基础：解析数据包中的进度定义、按 Server 惰性
 // 加载注册表，并在会话上记录条件完成状态。本阶段不发送进度数据包、
-// 不实现 /advancement 命令、不持久化玩家进度，也没有事件触发钩子。
+// 不发放奖励、不持久化玩家进度，也没有事件触发钩子；/advancement
+// grant|revoke 命令见 commands_advancement.go。
 //
 // 支持的目录布局：
 //
@@ -564,6 +565,32 @@ func (s *Server) grantAdvancement(player *session, advancementID string) {
 		player.advancementProgress = make(map[string]map[string]bool)
 	}
 	player.advancementProgress[adv.ID] = progress
+}
+
+// revokeAdvancementCriterion 清除玩家在该进度上单个条件的完成状态；
+// 该进度已无任何完成条件时移除其进度条目。
+func (s *Server) revokeAdvancementCriterion(player *session, advancementID, criterion string) {
+	if player == nil {
+		return
+	}
+	adv, ok := s.advancementByID(advancementID)
+	if !ok {
+		return
+	}
+	criterion = strings.TrimSpace(criterion)
+	if _, ok := adv.Criteria[criterion]; !ok {
+		return
+	}
+	player.stateMu.Lock()
+	defer player.stateMu.Unlock()
+	progress := player.advancementProgress[adv.ID]
+	if progress == nil {
+		return
+	}
+	delete(progress, criterion)
+	if len(progress) == 0 {
+		delete(player.advancementProgress, adv.ID)
+	}
 }
 
 // revokeAdvancement 清除玩家在该进度上的全部条件完成状态。

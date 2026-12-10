@@ -97,6 +97,7 @@ var commands = []commandSpec{
 	{Name: "execute", ArgName: "command", Level: 2, Node: "gmcs.command.execute"},
 	{Name: "function", ArgName: "name", Level: 2, Node: "gmcs.command.function"},
 	{Name: "schedule", ArgName: "function|clear", Level: 2, Node: "gmcs.command.schedule"},
+	{Name: "advancement", ArgName: "grant|revoke <targets> <advancement> [only <criterion>]", Level: 2, Node: "gmcs.command.advancement"},
 	{Name: "data", ArgName: "action", Level: 2, Node: "gmcs.command.data"},
 	{Name: "locate", ArgName: "type", Level: 2, Node: "gmcs.command.locate"},
 	{Name: "tag", ArgName: "targets", Level: 2, Node: "gmcs.command.tag"},
@@ -436,6 +437,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleScheduleCommand(player, argument)
 	case "data":
 		s.handleDataCommand(player, source, rawCommandArgument(commandLine))
+	case "advancement":
+		s.handleAdvancementCommand(player, source, argument)
 	case "locate":
 		s.handleLocateCommand(player, source, argument)
 	case "tag":
@@ -1355,6 +1358,7 @@ var commandDescriptions = map[string]string{
 	"execute":       "/execute as|at|positioned|rotated|store ... run <命令> — 改变命令来源后执行，store 可把结果写入记分板",
 	"function":      "/function <命名空间:路径>|#<命名空间:标签> — 执行数据包函数或函数标签",
 	"schedule":      "/schedule function <命名空间:路径>|#<命名空间:标签> <时间> | /schedule clear <目标> — 安排/清除延迟执行的函数（时间支持 t/s/d）",
+	"advancement":   "/advancement grant|revoke <目标> <进度> [only <条件>] — 授予/清除进度（仅服务端进度，暂不下发进度数据包）",
 	"data":          "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",
 	"locate":        "/locate biome <群系> — 查找附近群系",
 	"tag":           "/tag <目标> add|remove|list [标签] — 管理实体标签",
