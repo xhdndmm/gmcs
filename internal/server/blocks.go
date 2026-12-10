@@ -479,6 +479,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 				if s.tryPlaceEnderEye(player, w, use.X, use.Y, use.Z, current) {
 					return
 				}
+			case "minecraft:fire_charge":
+				if s.tryUseFireCharge(player, w, dim, use, current) {
+					return
+				}
 			case "minecraft:end_crystal":
 				if s.placeEndCrystal(player, w, dim, use, current) {
 					return
