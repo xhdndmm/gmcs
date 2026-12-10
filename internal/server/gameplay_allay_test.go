@@ -493,3 +493,28 @@ func TestAllayDropsHeldItemOnDeath(t *testing.T) {
 		t.Fatalf("死亡掉落后地面木棍 = %d, want 2", ground)
 	}
 }
+
+// TestAllayIgnoresOtherDimensionItem 验证 Allay 不会把另一个维度的掉落物
+// 选作目标（实体坐标相同也不行）。
+func TestAllayIgnoresOtherDimensionItem(t *testing.T) {
+	instance := newHopperTestServer(t)
+	groundY := hopperTestPad(t, instance, 8, 8, 6)
+	allay := instance.addMob(world.DimensionOverworld, mobAllay, 8.5, float64(groundY+1), 8.5)
+	if allay == nil {
+		t.Fatal("生成 Allay 失败")
+	}
+	stick, err := item.FromName("minecraft:stick", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instance.spawnItem(world.DimensionNether, stick, 9.5, float64(groundY+1), 8.5, 0, 0, 0, 0) == nil {
+		t.Fatal("生成掉落物失败")
+	}
+	instance.tickMobs(nil)
+	if got := allayTestTargetID(instance, allay); got != 0 {
+		t.Fatalf("Allay 选中了另一个维度的掉落物：target=%d", got)
+	}
+	if held := allayTestHeld(instance, allay); !held.IsEmpty() {
+		t.Fatalf("Allay 拾取了另一个维度的掉落物：%+v", held)
+	}
+}

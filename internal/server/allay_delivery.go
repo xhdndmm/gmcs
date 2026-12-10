@@ -111,7 +111,7 @@ func (s *Server) tickAllayTarget(m *mob) {
 	var nearest *itemEntity
 	nearestDistanceSq := allayPickupRadius * allayPickupRadius
 	for _, e := range s.items {
-		if e.Stack.IsEmpty() || e.PickupDelayTicks > 0 {
+		if e.Dim != m.Dim || e.Stack.IsEmpty() || e.PickupDelayTicks > 0 {
 			continue
 		}
 		dx, dy, dz := e.X-m.X, e.Y-m.Y, e.Z-m.Z
