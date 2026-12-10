@@ -878,6 +878,8 @@ type mob struct {
 	PufferPoisonCooldown int
 	// FrogEatCooldown 是青蛙吞食小史莱姆/岩浆怪后的冷却 tick。
 	FrogEatCooldown int
+	// SheepEatCooldown 是剪毛后的羊吃草重新长毛的冷却 tick。
+	SheepEatCooldown int
 	// NoActionTime 对应原版 Mob.noActionTime：远离玩家且长期未进入
 	// 32 格范围时，每 tick 有 1/800 概率触发随机消失。
 	NoActionTime int
@@ -1766,6 +1768,7 @@ func (s *Server) tickMobs(players []*session) {
 	var catGifts []pendingCatGift
 	var pufferPoisonTargets []*session
 	var froglightDrops []pendingFroglight
+	var sheepGrassEats []pendingSheepGrass
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -2118,6 +2121,18 @@ func (s *Server) tickMobs(players []*session) {
 			}
 		}
 		mobWorld := s.worldFor(m.Dim)
+		if m.Kind == mobSheep && m.Sheared && mobWorld != nil {
+			if m.SheepEatCooldown > 0 {
+				m.SheepEatCooldown--
+			} else {
+				bx, by, bz := int(math.Floor(m.X)), int(math.Floor(m.Y))-1, int(math.Floor(m.Z))
+				if name, ok := registry.BlockNameByState(mobWorld.BlockAt(bx, by, bz)); ok && name == "minecraft:grass_block" {
+					m.Sheared = false
+					m.SheepEatCooldown = 1000
+					sheepGrassEats = append(sheepGrassEats, pendingSheepGrass{dim: m.Dim, x: bx, y: by, z: bz})
+				}
+			}
+		}
 		fluidMoved := false
 		if !stats.stationary && !m.NoAI {
 			fluidMoved = s.mobFluidPush(mobWorld, m)
@@ -2950,6 +2965,16 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	s.entityMu.Unlock()
 
+	for _, eat := range sheepGrassEats {
+		w := s.worldFor(eat.dim)
+		if w == nil {
+			continue
+		}
+		dirt, ok := registry.BlockStateIDs["minecraft:dirt"]
+		if ok && w.SetBlock(eat.x, eat.y, eat.z, dirt) {
+			s.broadcastBlockUpdate(eat.dim, eat.x, eat.y, eat.z, int32(dirt))
+		}
+	}
 	for _, drop := range froglightDrops {
 		w := s.worldFor(drop.dim)
 		if w == nil || !w.SetBlock(drop.x, drop.y, drop.z, drop.state) {
