@@ -1131,6 +1131,26 @@ func catGiftReady(m *mob, owner *session) bool {
 	return math.Hypot(ownerX-m.X, ownerZ-m.Z) <= mobCatGiftOwnerRange
 }
 
+// frogVariantMetadata 返回青蛙 DATA_VARIANT_ID 的 Set Entity Data 包。
+// 1.21.11 的 Frog.DATA_VARIANT_ID 是 Holder<FrogVariant>（serializer 25），
+// 线上值为同步注册表 ID + 1。minecraft:frog_variant 的同步顺序是
+// cold=0、temperate=1、warm=2，而 mob.FrogVariant 使用服务端枚举
+// temperate=0、warm=1、cold=2，因此这里做显式映射。
+func frogVariantMetadata(id int32, variant uint8) []byte {
+	name := "minecraft:temperate"
+	switch variant {
+	case frogVariantWarm:
+		name = "minecraft:warm"
+	case frogVariantCold:
+		name = "minecraft:cold"
+	}
+	registryID, ok := registry.SyncEntryID("minecraft:frog_variant", name)
+	if !ok {
+		return nil
+	}
+	return protocol.EncodeEntityMetadataFrogVariant(id, protocol.EntityMetadataFrogVariantIndex, registryID)
+}
+
 // pigSaddleMetadata 返回猪鞍的 Set Entity Data 包（Saddle 为 VarInt 0/1）。
 func pigSaddleMetadata(id int32, saddled bool) []byte {
 	value := int32(0)
@@ -1176,6 +1196,11 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if mobKinds[m.Kind].ageable {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, m.Baby))
+	}
+	if m.Kind == mobFrog {
+		if packet := frogVariantMetadata(m.ID, m.FrogVariant); packet != nil {
+			packets = append(packets, packet)
+		}
 	}
 	if m.Kind == mobMagmaCube && m.Size > 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))

@@ -290,6 +290,23 @@ func EncodeEntityMetadataPaintingVariant(id int32, index uint8, variant int32) [
 	return encodeEntityMetadataVarIntType(id, index, EntityMetadataPaintingVariantType, variant+1)
 }
 
+// EntityMetadataFrogVariantIndex 是 1.21.11 Frog.DATA_VARIANT_ID 的索引：
+// Entity 0–7、LivingEntity 8–14、Mob 15、AgeableMob 16，Frog 的第一个
+// 字段为 17（官方 server-1.21.11.jar 的 Frog.defineSynchedData 与
+// SynchedEntityData 的父类访问器计数核对）。
+const EntityMetadataFrogVariantIndex = 17
+
+// EntityMetadataFrogVariantType 是 EntityDataSerializers.FROG_VARIANT
+// （Holder<FrogVariant>）的协议 ID；官方 EntityDataSerializers.<clinit>
+// 的注册顺序为 25。
+const EntityMetadataFrogVariantType = 25
+
+// EncodeEntityMetadataFrogVariant 编码 Frog DATA_VARIANT_ID 的
+// Holder<FrogVariant> 负载；线上值是同步注册表 ID + 1（0 表示直接值）。
+func EncodeEntityMetadataFrogVariant(id int32, index uint8, registryID int32) []byte {
+	return encodeEntityMetadataVarIntType(id, index, EntityMetadataFrogVariantType, registryID+1)
+}
+
 // EntityMetadataProfileType 是 1.21.11 ResolvableProfile 的协议 ID。
 const EntityMetadataProfileType = 37
 
