@@ -29,12 +29,16 @@ const (
 	// snowMaxLayers 是雪层的最大层数（原版 SnowLayerBlock.MAX_LAYERS）。
 	snowMaxLayers = 8
 	// snowMeltSampleBudget 是每 tick 检查融化的方块位置数上限（与降雪同一抽样
-	// 方案，但抽样单位是单个方块位置而不是方块列）。
+	// 方案，但抽样单位是单个方块位置而不是方块列；雪层融化与冰融化共用这份预算）。
 	snowMeltSampleBudget = 64
 	// snowMeltBlockLight 是雪层融化的方块光门槛：原版 1.21.11
 	// SnowLayerBlock.randomTick 判断 getBrightness(LightLayer.BLOCK, pos) > 11，
 	// 只看方块光（日光不会融雪），因此这里比较的是方块光而非 raw brightness。
 	snowMeltBlockLight = 11
+	// iceMeltBlockLight 是冰融化的方块光门槛：原版 1.21.11 IceBlock.randomTick
+	// 判断 getBrightness(LightLayer.BLOCK, pos) > 11 - state.getLightBlock()，
+	// 冰块的 lightBlock 为 0，门槛因此是 11（同样只看方块光，日光不融冰）。
+	iceMeltBlockLight = 11
 )
 
 // snowLayerState 返回雪层方块在给定层数下的状态 ID。
@@ -63,13 +67,13 @@ func snowLayerCount(state uint16) (int, bool) {
 	return layers, true
 }
 
-// tickPrecipitation 在视距范围内抽样方块列：先执行雪层融化（任何天气都生效），
+// tickPrecipitation 在视距范围内抽样方块列：先执行雪层/冰的融化（任何天气都生效），
 // 降雨（含降雪）时再执行一次原版 tickPrecipitation。抽样预算固定，按玩家轮转分配。
 func (s *Server) tickPrecipitation(players []*session) {
 	if len(players) == 0 {
 		return
 	}
-	s.tickSnowMelt(players)
+	s.tickMeltSampling(players)
 	if !s.isRaining() {
 		return
 	}
@@ -94,21 +98,24 @@ func (s *Server) tickPrecipitation(players []*session) {
 	}
 }
 
-// tickSnowMelt 在视距范围内抽样 3D 方块位置并执行一次原版
-// SnowLayerBlock.randomTick。水平范围与降水抽样一致（区块半径
-// precipitationRadiusChunks），竖直方向在整个世界高度内均匀取值（原版随机刻
-// 覆盖 ticking chunk 的所有 section），因此被其他方块遮住、不在列顶的雪层同样
-// 有机会被判定。雪层方块的随机刻与天气无关，因此该抽样每 tick 都运行（不要求
-// 降雨）；与降雪一致，只在有玩家时抽样（原版随机刻只发生在 ticking chunk 里）。
-func (s *Server) tickSnowMelt(players []*session) {
-	w := s.worldFor(world.DimensionOverworld)
-	if w == nil {
-		return
-	}
+// tickMeltSampling 在视距范围内抽样 3D 方块位置，对每个位置执行一次原版
+// SnowLayerBlock.randomTick（雪层融化）与 IceBlock.randomTick（冰融化）。抽样
+// 位置取被抽样玩家所在维度的世界，因此下界玩家附近的冰同样会因超热而融化。
+// 水平范围与降水抽样一致（区块半径 precipitationRadiusChunks），竖直方向在
+// 整个世界高度内均匀取值（原版随机刻覆盖 ticking chunk 的所有 section），因此
+// 被其他方块遮住、不在列顶的雪层/冰块同样有机会被判定。两者的随机刻都与天气
+// 无关，因此该抽样每 tick 都运行（不要求降雨）；与降雪一致，只在有玩家时抽样
+// （原版随机刻只发生在 ticking chunk 里）。
+func (s *Server) tickMeltSampling(players []*session) {
 	s.precipitationCursor++
 	for i := 0; i < snowMeltSampleBudget; i++ {
 		player := players[(s.precipitationCursor+i)%len(players)]
-		if !player.isJoined() || player.dimensionID() != world.DimensionOverworld {
+		if !player.isJoined() {
+			continue
+		}
+		dim := player.dimensionID()
+		w := s.worldFor(dim)
+		if w == nil {
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
@@ -119,12 +126,22 @@ func (s *Server) tickSnowMelt(players []*session) {
 		x := cx<<4 + s.nextInt(16)
 		z := cz<<4 + s.nextInt(16)
 		y := world.WorldMinY + s.nextInt(world.WorldHeight)
-		s.trySnowMeltAt(w, x, y, z)
+		s.tryMeltSample(dim, w, x, y, z)
 	}
 }
 
+// tryMeltSample 对一次抽样位置依次执行雪层融化与冰融化随机刻。雪层融化（含
+// 掉落与广播）目前只实现主世界，因此只在主世界判定；冰融化按被抽样玩家的维度
+// 判定（下界超热时无条件融化）。
+func (s *Server) tryMeltSample(dim world.Dimension, w *world.World, x, y, z int) {
+	if dim == world.DimensionOverworld {
+		s.trySnowMeltAt(w, x, y, z)
+	}
+	s.tryIceMeltAt(w, dim, x, y, z)
+}
+
 // trySnowMelt 对 (x, z) 列的列顶方块执行一次融化判定（“只看列顶”的便捷
-// 入口，内部委托给 trySnowMeltAt）。逐格抽样的 tickSnowMelt 直接调用
+// 入口，内部委托给 trySnowMeltAt）。逐格抽样的 tickMeltSampling 直接调用
 // trySnowMeltAt，因此不在列顶的雪层也能被判定。
 func (s *Server) trySnowMelt(w *world.World, x, z int) bool {
 	column, ok := w.ColumnAt(x, z)
@@ -155,6 +172,46 @@ func (s *Server) trySnowMeltAt(w *world.World, x, y, z int) bool {
 	// 失败时重复产生掉落物。
 	s.dropBlockItem(world.DimensionOverworld, state, x, y, z, item.Empty())
 	s.broadcastBlockUpdate(world.DimensionOverworld, x, y, z, int32(world.AirBlock))
+	return true
+}
+
+// tryIceMeltAt 对单个方块位置执行一次原版 IceBlock.randomTick：该位置是冰块
+// （minecraft:ice）且方块光 > 11 时融化。原版 IceBlock.melt 在无降水群系
+// （群系降水类型 NONE，例如下界/末地）直接移除冰块且不掉落；其余群系替换成
+// 水源（minecraft:water，level 0）并调度流体刻。packed_ice / blue_ice /
+// frosted_ice 没有该随机刻，不受影响。
+func (s *Server) tryIceMeltAt(w *world.World, dim world.Dimension, x, y, z int) bool {
+	name, ok := registry.BlockNameByState(w.BlockAt(x, y, z))
+	if !ok || name != "minecraft:ice" {
+		return false
+	}
+	// 只看方块光：日光/天空光不会让冰融化（原版 LightLayer.BLOCK）。
+	if w.LightAt(x, y, z, false) <= iceMeltBlockLight {
+		return false
+	}
+	// 原版 IceBlock.melt：无降水群系移除冰块，不产生水也不掉落。下界/末地
+	// 整体无降水；主世界按群系的 has_precipitation 判断（沙漠/恶地等）。
+	noPrecipitation := ultraWarm(dim) || dim == world.DimensionEnd
+	if !noPrecipitation {
+		if biome, biomeOK := w.BiomeAt(x, z); biomeOK &&
+			world.PrecipitationAt(biome) == world.PrecipitationNone {
+			noPrecipitation = true
+		}
+	}
+	if noPrecipitation {
+		if !w.SetBlock(x, y, z, world.AirBlock) {
+			return false
+		}
+		s.broadcastBlockUpdate(dim, x, y, z, int32(world.AirBlock))
+		return true
+	}
+	water, ok := registry.BlockStateIDs["minecraft:water"]
+	if !ok || !w.SetBlock(x, y, z, water) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, x, y, z, int32(water))
+	s.updateFluidsAround(dim, x, y, z)
+	s.scheduleFluidTick(dim, [3]int{x, y, z}, fluidTickDelay(waterBlockName, dim))
 	return true
 }
 
