@@ -311,6 +311,11 @@ func (s *Server) tickCropAt(key containerKey) {
 		return
 	}
 	state := w.BlockAt(key.x, key.y, key.z)
+	// 海龟蛋不是作物，但复用同一张随机刻登记表推进孵化。
+	if name, ok := s.blockNameOf(state); ok && name == turtleEggBlockName {
+		s.turtleEggRandomTick(w, key.dim, key.x, key.y, key.z, state)
+		return
+	}
 	if !isGrowableCropState(state) {
 		// 已被破坏或替换（玩家收割、活塞推动、流体冲走等）。
 		s.unregisterCrop(key.dim, key.x, key.y, key.z)
