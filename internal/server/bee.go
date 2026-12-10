@@ -7,6 +7,8 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -238,4 +240,62 @@ func (s *Server) fillBeeHive(w *world.World, dim world.Dimension, x, y, z float6
 	if w.SetBlock(bx, by, bz, next) {
 		s.broadcastBlockUpdate(dim, bx, by, bz, int32(next))
 	}
+}
+
+// tryUseBeeHive 处理满蜜蜂箱/蜂巢的采集（原版 BeehiveBlock.useItemOn）：
+// 剪刀优先，掉落 3 个蜜脾并损耗 1 点耐久；否则玻璃瓶取 1 个蜂蜜瓶。两者都
+// 把 honey_level 重置为 0 并广播方块更新/音效。蜂蜜未满返回 false，让调用方
+// 继续其它交互。服务端不建模蜜蜂被激怒，这是已知限制。
+func (s *Server) tryUseBeeHive(player *session, w *world.World, dim world.Dimension, x, y, z int, current uint16) bool {
+	name, props, ok := registry.StateProps(current)
+	if !ok || (name != "minecraft:bee_nest" && name != "minecraft:beehive") || props["honey_level"] != "5" {
+		return false
+	}
+	held := player.inventory.Get(player.selectedHotbarSlot())
+	heldName, _ := registry.ItemName(held.ItemID)
+	nextProps := make(map[string]string, len(props))
+	for key, value := range props {
+		nextProps[key] = value
+	}
+	nextProps["honey_level"] = "0"
+	next, ok := registry.BlockStateWithProps(name, nextProps)
+	if !ok {
+		return false
+	}
+	switch heldName {
+	case "minecraft:shears":
+		if !w.SetBlock(x, y, z, next) {
+			return false
+		}
+		s.broadcastBlockUpdate(dim, x, y, z, int32(next))
+		if player.gameModeID() != uint8(config.GameModeCreative) {
+			player.damageInventoryItem(player.selectedHotbarSlot(), 1)
+		}
+		if honeycomb, err := item.FromName("minecraft:honeycomb", 3); err == nil {
+			s.spawnItem(dim, honeycomb, float64(x)+0.5, float64(y)+1, float64(z)+0.5,
+				0, 0.2, 0, itemPickupDelayPlayer)
+		}
+		s.playBeeHiveSound(dim, x, y, z, "minecraft:block.beehive.shear")
+		return true
+	case "minecraft:glass_bottle":
+		if !w.SetBlock(x, y, z, next) {
+			return false
+		}
+		s.broadcastBlockUpdate(dim, x, y, z, int32(next))
+		player.replaceGlassBottleWith(player.selectedHotbarSlot(), "minecraft:honey_bottle")
+		s.playBeeHiveSound(dim, x, y, z, "minecraft:item.bottle.fill")
+		return true
+	}
+	return false
+}
+
+// playBeeHiveSound 在蜂巢位置广播采集音效；静态注册表缺项时静默跳过。
+func (s *Server) playBeeHiveSound(dim world.Dimension, x, y, z int, soundName string) {
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", soundName)
+	if !ok {
+		return
+	}
+	s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
+		float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 1, 1, 0),
+		dim, float64(x)+0.5, float64(z)+0.5, nil)
 }

@@ -220,7 +220,7 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 		return
 	case "minecraft:glass_bottle":
 		if s.collectDragonBreath(player) {
-			player.giveDragonBreath(slot)
+			player.replaceGlassBottleWith(slot, "minecraft:dragon_breath")
 			return
 		}
 	case "minecraft:chorus_fruit":
@@ -248,30 +248,31 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 	player.eatDeadline = time.Now().Add(eatDuration)
 }
 
-// giveDragonBreath 把手中的玻璃瓶换成龙之吐息：只剩 1 个时直接替换槽位，
-// 多个时减少 1 个并尝试放入物品栏。由龙息云采集路径调用，仅由会话读循环使用。
-func (s *session) giveDragonBreath(slot int) {
-	breath, err := item.FromName("minecraft:dragon_breath", 1)
+// replaceGlassBottleWith 把手中的玻璃瓶换成 itemName（龙之吐息/蜂蜜瓶）：
+// 只剩 1 个时直接替换槽位，多个时减少 1 个并把产物放入物品栏，物品栏满时
+// 掉落到玩家脚下。仅由会话读循环使用。
+func (s *session) replaceGlassBottleWith(slot int, itemName string) {
+	product, err := item.FromName(itemName, 1)
 	if err != nil {
 		return
 	}
 	stack := s.inventory.Get(slot)
 	if stack.Count <= 1 {
-		s.inventory.Set(slot, breath)
-		s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), breath.AppendSlot(nil)))
+		s.inventory.Set(slot, product)
+		s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), product.AppendSlot(nil)))
 		return
 	}
 	stack.Count--
 	s.inventory.Set(slot, stack)
 	s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
-	remaining, changed := s.inventory.Add(breath)
+	remaining, changed := s.inventory.Add(product)
 	for _, changedSlot := range changed {
 		s.syncInventorySlot(changedSlot)
 	}
 	if remaining > 0 && s.server != nil {
-		breath.Count = remaining
+		product.Count = remaining
 		x, y, z, _, _ := s.playerPosition()
-		s.server.spawnItem(s.dimensionID(), breath, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+		s.server.spawnItem(s.dimensionID(), product, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
 	}
 }
 
