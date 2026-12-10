@@ -370,6 +370,19 @@ func (s *session) completeEating() {
 		}
 		s.chorusFruitCooldown.Store(chorusFruitCooldownTicks)
 		s.tryWrite(protocol.EncodeSetCooldown("minecraft:chorus_fruit", chorusFruitCooldownTicks))
+	case "minecraft:suspicious_stew":
+		// 原版可疑炖菜：食用后按 suspicious_stew_effects 组件逐条施加效果
+		//（等级 0、非环境效果）。组件缺失或损坏时仅正常食用。
+		if !s.eatFood(stack.ItemID) {
+			return
+		}
+		if stewEffects, ok := stack.SuspiciousStewEffects(); ok {
+			for _, effect := range stewEffects {
+				if packet := s.applyEffect(effect.Effect, effect.Duration, 0, false); packet != nil {
+					s.tryWrite(packet)
+				}
+			}
+		}
 	case "minecraft:ominous_bottle":
 		// 原版不祥之瓶：不祥之兆持续 120000 tick，等级来自
 		// ominous_bottle_amplifier（0–4）；组件损坏时按 0 级处理。
