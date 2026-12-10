@@ -376,8 +376,7 @@ func (s *Server) tickItems(players []*session) {
 		if !w.ChunkLoaded(int(math.Floor(e.X)), int(math.Floor(e.Z))) {
 			continue
 		}
-		// 破坏性方块（岩浆/火/仙人掌）销毁掉落物；同一次读取也用于判断
-		// 是否在水中（两者坐标一致，合并后每帧每物品少一次区块读取）。
+		// 破坏性方块（岩浆/火/仙人掌）销毁掉落物。
 		state := w.BlockAt(int(math.Floor(e.X)), int(math.Floor(e.Y+0.1)), int(math.Floor(e.Z)))
 		if s.itemHazardState(state) {
 			delete(s.items, id)
@@ -385,7 +384,10 @@ func (s *Server) tickItems(players []*session) {
 			continue
 		}
 		startX, startY, startZ := e.X, e.Y, e.Z
-		inWater := isWaterState(state)
+		// 是否浸在水中按原版 Entity.updateFluidHeightAndDoFluidPushing 的流体
+		// 顶面规则判定（fluidHeightForBox，含含水方块）：盒底高于水面时不算在
+		// 水中，否则悬在 1/9 高流动水上方的掉落物会一直保持浮力、不下落。
+		inWater := fluidHeightForBox(w, itemBoxAt(e.X, e.Y, e.Z), waterBlockName) > 0
 		if inWater {
 			// 水流推动（原版 Entity.updateFluidHeightAndDoFluidPushing + FlowingFluid.getFlow）。
 			flowX, flowY, flowZ := s.itemWaterFlowPush(w, itemBoxAt(e.X, e.Y, e.Z), e.VelX, e.VelZ)

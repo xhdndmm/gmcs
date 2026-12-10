@@ -24,7 +24,8 @@ import (
 //
 // gmcs 把同一套流向/高度计算用于掉落物、生物漂流与玩家速度包；水面高度
 // 用 fluidSurfaceHeight 对齐 getHeight（amount/9，上方同种流体 1.0），
-// 含水方块按水源（amount 8）参与。
+// 含水方块按水源（amount 8）参与。实体是否“在水中”同样按流体顶面判定
+// （fluidHeightForBox，对应同一方法里的 fluidHeight），不是“盒所在方块是水”。
 const (
 	// fluidFlowMotionScale 是水中每 tick 的流向推动比例（原版 0.014）。
 	fluidFlowMotionScale = 0.014
@@ -165,6 +166,47 @@ func fluidSurfaceHeight(w *world.World, x, y, z int) float64 {
 	return float64(info.amount) / 9.0
 }
 
+// fluidTopAboveBox 返回方块 (bx, by, bz) 处指定流体的顶面高出 minY 的高度
+// （原版 FlowingFluid.getHeight 的 y + height）。方块不是该流体、或流体顶面
+// 低于 minY（与碰撞盒不相交）时 ok=false。含水方块按水-源（amount 8）参与，
+// 与原版 getFluidState/getHeight 一致。
+func fluidTopAboveBox(w *world.World, bx, by, bz int, minY float64, name string) (float64, bool) {
+	info, ok := fluidInfoForFlow(w.BlockAt(bx, by, bz))
+	if !ok || info.name != name {
+		return 0, false
+	}
+	height := float64(by) + fluidSurfaceHeight(w, bx, by, bz) - minY
+	if height < 0 {
+		return 0, false
+	}
+	return height, true
+}
+
+// fluidHeightForBox 返回碰撞盒与指定流体的相交高度（原版
+// Entity.updateFluidHeightAndDoFluidPushing 的 fluidHeight：遍历碰撞盒覆盖的
+// 方块，取流体顶面高出盒底的最大值）。返回 0 表示盒底没有接触该流体——
+// 盒底高于水面（例如只有 1/9 高的流动水）时不算“在水中”。这是与“盒所在的
+// 方块是流体”单点近似的关键差别：后者会让悬在浅水面上方的实体保持浮力。
+func fluidHeightForBox(w *world.World, box world.Box, name string) float64 {
+	maxHeight := 0.0
+	x1 := int(math.Floor(box.MaxX))
+	y1 := int(math.Floor(box.MaxY))
+	z1 := int(math.Floor(box.MaxZ))
+	for by := int(math.Floor(box.MinY)); by <= y1; by++ {
+		if _, ok := world.SectionIndex(by); !ok {
+			continue
+		}
+		for bx := int(math.Floor(box.MinX)); bx <= x1; bx++ {
+			for bz := int(math.Floor(box.MinZ)); bz <= z1; bz++ {
+				if height, ok := fluidTopAboveBox(w, bx, by, bz, box.MinY, name); ok && height > maxHeight {
+					maxHeight = height
+				}
+			}
+		}
+	}
+	return maxHeight
+}
+
 // itemWaterFlowPush 返回掉落物一帧内受到的水流推动速度增量
 // （原版 Entity.updateFluidHeightAndDoFluidPushing 的水分支）：
 // 遍历碰撞盒覆盖的方块，取水中流向的平均值（流体高度低于 0.4 时按高度缩放），
@@ -184,14 +226,10 @@ func (s *Server) itemWaterFlowPush(w *world.World, box world.Box, velX, velZ flo
 				continue
 			}
 			for bz := z0; bz <= z1; bz++ {
-				info, ok := fluidInfoForFlow(w.BlockAt(bx, by, bz))
-				if !ok || info.name != waterBlockName {
-					continue
-				}
 				// 原版：流体顶面（y + getHeight）低于实体盒底部时不参与推动。
 				// getHeight 在上方仍是同种流体时返回 1.0，否则返回 amount/9。
-				height := float64(by) + fluidSurfaceHeight(w, bx, by, bz) - box.MinY
-				if height < 0 {
+				height, ok := fluidTopAboveBox(w, bx, by, bz, box.MinY, waterBlockName)
+				if !ok {
 					continue
 				}
 				vx, vy, vz := s.fluidFlowVector(w, [3]int{bx, by, bz})
