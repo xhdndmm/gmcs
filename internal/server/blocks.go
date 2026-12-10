@@ -795,7 +795,7 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if isGrowableCropState(state) {
 		s.registerCrop(dim, placeX, placeY, placeZ)
 	}
-	if name == turtleEggBlockName {
+	if name == turtleEggBlockName || name == cactusBlockName {
 		s.registerCrop(dim, placeX, placeY, placeZ)
 	}
 	s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(state))
