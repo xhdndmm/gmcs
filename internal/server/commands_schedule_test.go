@@ -90,7 +90,7 @@ func TestScheduleTimeParsing(t *testing.T) {
 		{"1.5s", 0, true},
 		{"1x", 0, true},
 		{"9223372036854775808", 0, true},
-		{"9223372036854775807t", 0, true},
+		{"9223372036854775807s", 0, true},
 	}
 	for _, c := range cases {
 		got, err := parseScheduleTime(c.text)
@@ -112,7 +112,7 @@ func TestScheduleTimeParsing(t *testing.T) {
 	for _, command := range []string{
 		"/schedule function test:hello 0",
 		"/schedule function test:hello 1.5s",
-		"/schedule function test:hello 9223372036854775807t",
+		"/schedule function test:hello 9223372036854775807s",
 	} {
 		if output := runScheduleCommand(t, instance, player, buffer, command); !strings.Contains(output, "时间无效") {
 			t.Fatalf("%s output = %q, want 时间无效", command, output)

@@ -188,11 +188,18 @@ func (s *session) attributeInstanceLocked(id attributeID) *attributeInstance {
 // 状态。movement_speed 只夹到 0，不额外给正的下限：原版允许 0 速度，
 // 那是合法的“无法移动”，这里不做静默修正。
 func (s *session) attributeValueLocked(id attributeID) float64 {
-	instance := s.attributeInstanceLocked(id)
+	// 读取默认值时不创建属性实例：旧 players.json / 零值 session 只读属性
+	// 不应产生额外分配（写入路径仍通过 attributeInstanceLocked 惰性创建）。
+	base := attributeDefaultBase(id)
+	modifiers := []attributeModifier(nil)
+	if instance := s.attributes[id]; instance != nil {
+		base = instance.Base
+		modifiers = instance.Modifiers
+	}
 	add := 0.0
 	multiplyBase := 0.0
 	multiplyTotal := 0.0
-	for _, modifier := range instance.Modifiers {
+	for _, modifier := range modifiers {
 		switch modifier.Operation {
 		case attributeAdd:
 			add += modifier.Amount
@@ -202,7 +209,7 @@ func (s *session) attributeValueLocked(id attributeID) float64 {
 			multiplyTotal += modifier.Amount
 		}
 	}
-	value := (instance.Base + add) * (1 + multiplyBase) * (1 + multiplyTotal)
+	value := (base + add) * (1 + multiplyBase) * (1 + multiplyTotal)
 	if id == attrMaxHealth && value < 1 {
 		return 1
 	}
