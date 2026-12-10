@@ -310,6 +310,11 @@ func (s *Server) resolveMobRegistryIDs() {
 	} else {
 		slog.Warn("缺少鸡蛋实体类型，玩家将无法投掷鸡蛋")
 	}
+	if id, ok := staticLookup("minecraft:entity_type", "minecraft:experience_bottle"); ok {
+		s.experienceBottleTypeID = id
+	} else {
+		slog.Warn("缺少附魔之瓶实体类型，玩家将无法投掷附魔之瓶")
+	}
 	if id, ok := staticLookup("minecraft:entity_type", "minecraft:wither_skull"); ok {
 		s.witherSkullTypeID = id
 	} else {

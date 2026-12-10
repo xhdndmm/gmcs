@@ -75,8 +75,9 @@ type arrowEntity struct {
 	WitherSkull bool
 	// Snowball/Egg 标记玩家投掷的雪球/鸡蛋：命中不造成常规伤害
 	// （雪球仅对烈焰人造成 3 点），鸡蛋有 1/8 概率生成幼年鸡。
-	Snowball bool
-	Egg      bool
+	Snowball         bool
+	Egg              bool
+	ExperienceBottle bool
 	// Firework 标记烟花火箭；寿命结束时播放爆炸粒子。
 	Firework           bool
 	FireworkLife       int
@@ -403,6 +404,12 @@ type eggHatch struct {
 	x, y, z float64
 }
 
+// experienceBottleBreak 是附魔之瓶命中后待结算的碎裂位置。
+type experienceBottleBreak struct {
+	dim     world.Dimension
+	x, y, z float64
+}
+
 // arrowMove 是一条待广播的投射物位置同步包。
 type arrowMove struct {
 	dim    world.Dimension
@@ -417,18 +424,19 @@ func (s *Server) tickArrows(players []*session) {
 		return
 	}
 	var (
-		moves      []arrowMove
-		removals   []arrowRemoval
-		hits       []arrowHit
-		mobHits    []arrowMobHit
-		shatters   []potionShatter
-		drops      []arrowDrop
-		explosions []fireballExplosion
-		pearls     []pearlTeleport
-		returns    []loyaltyReturn
-		strikes    []lightningStrike
-		eggHatches []eggHatch
-		targetHits []targetBlockHit
+		moves                  []arrowMove
+		removals               []arrowRemoval
+		hits                   []arrowHit
+		mobHits                []arrowMobHit
+		shatters               []potionShatter
+		drops                  []arrowDrop
+		explosions             []fireballExplosion
+		pearls                 []pearlTeleport
+		returns                []loyaltyReturn
+		strikes                []lightningStrike
+		eggHatches             []eggHatch
+		experienceBottleBreaks []experienceBottleBreak
+		targetHits             []targetBlockHit
 	)
 
 	s.entityMu.Lock()
@@ -636,7 +644,7 @@ func (s *Server) tickArrows(players []*session) {
 				if m.Kind == mobBlaze {
 					damage = 3
 				}
-			} else if a.Egg {
+			} else if a.Egg || a.ExperienceBottle {
 				damage = 0
 			}
 			if a.Impaling > 0 {
@@ -741,7 +749,7 @@ func (s *Server) tickArrows(players []*session) {
 				}
 				a.DealtDamage = true
 				damage := a.Damage
-				if a.Snowball || a.Egg {
+				if a.Snowball || a.Egg || a.ExperienceBottle {
 					damage = 0
 				}
 				hits = append(hits, arrowHit{
@@ -760,6 +768,10 @@ func (s *Server) tickArrows(players []*session) {
 			a.DealtDamage = true
 			if a.Egg {
 				eggHatches = append(eggHatches, eggHatch{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
+			}
+			if a.ExperienceBottle {
+				experienceBottleBreaks = append(experienceBottleBreaks,
+					experienceBottleBreak{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
 			}
 			if a.Channeling && (hitMob || hitPlayer || hitBlock) {
 				strikes = append(strikes, lightningStrike{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
@@ -832,6 +844,9 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	for _, hatch := range eggHatches {
 		s.hatchEgg(hatch.dim, hatch.x, hatch.y, hatch.z)
+	}
+	for _, bottle := range experienceBottleBreaks {
+		s.breakExperienceBottle(bottle)
 	}
 	for _, hit := range targetHits {
 		s.applyTargetHit(hit)

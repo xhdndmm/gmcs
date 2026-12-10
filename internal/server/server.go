@@ -255,6 +255,7 @@ type Server struct {
 	witherSkullTypeID      int32
 	snowballTypeID         int32
 	eggTypeID              int32
+	experienceBottleTypeID int32
 	llamaSpitTypeID        int32
 	smallFireballTypeID    int32
 	largeFireballTypeID    int32

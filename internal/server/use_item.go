@@ -215,6 +215,9 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 	case "minecraft:goat_horn":
 		s.useGoatHorn(player, stack)
 		return
+	case "minecraft:experience_bottle":
+		s.throwExperienceBottle(player, slot)
+		return
 	case "minecraft:chorus_fruit":
 		if player.chorusFruitCooldown.Load() > 0 {
 			return
