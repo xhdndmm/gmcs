@@ -49,7 +49,30 @@ const (
 	sculkSensorBlockName           = "minecraft:sculk_sensor"
 	calibratedSculkSensorBlockName = "minecraft:calibrated_sculk_sensor"
 	sculkShriekerBlockName         = "minecraft:sculk_shrieker"
+	sculkCatalystBlockName         = "minecraft:sculk_catalyst"
+	sculkBlockName                 = "minecraft:sculk"
+	sculkVeinBlockName             = "minecraft:sculk_vein"
 	creakingHeartBlockName         = "minecraft:creaking_heart"
+
+	// 幽匿催化剂（1.21.11 SculkSpreader.createLevelSpreader）：
+	// new SculkSpreader(false, #sculk_replaceable, 10, 4, 10, 5)，参数依次为
+	// growthSpawnCost / noGrowthRadius / chargeDecayRate / additionalDecayRate。
+	// 监听半径 8（SculkCatalystBlockEntity.CatalystListener#getListenerRadius），
+	// 单个方块最多 1000 charge、最多 32 个 cursor（本源仅产生一个）。
+	sculkCatalystBloomRadius           = 8.0
+	sculkCatalystMaxCharge             = 1000
+	sculkCatalystGrowthSpawnCost       = 10
+	sculkCatalystNoGrowthRadius        = 4.0
+	sculkCatalystChargeDecayRate       = 10
+	sculkCatalystAdditionalDecayRate   = 5
+	sculkCatalystShriekerPlacementRate = 11
+	// SculkBlock.canPlaceGrowth 在 cursor 周围 9×3×9 内统计传感器/尖啸者，
+	// 数量超过 2 时不再生长。
+	sculkCatalystMaxGrowthNeighbours = 2
+	// 每次死亡同步模拟的 cursor 步数与方块写入上限：防止一次异常死亡
+	// 在 tick 内做无界工作（本源不把 cursor 持久化到方块实体）。
+	sculkBloomMaxSteps  = 512
+	sculkBloomMaxWrites = 512
 
 	// 监听半径（原版：sculk_sensor 8 格、calibrated_sculk_sensor 16 格、
 	// sculk_shrieker 8 格）。
@@ -123,6 +146,9 @@ const (
 	sculkBlockCalibratedSensor
 	sculkBlockShrieker
 	sculkBlockCreakingHeart
+	sculkBlockCatalyst
+	sculkBlockSculk
+	sculkBlockVein
 )
 
 // sculkSensorPhase 是幽匿传感器的运行时相位。
@@ -167,6 +193,9 @@ var sculkBlockRanges = sync.OnceValue(func() []sculkBlockRange {
 		{sculkBlockCalibratedSensor, calibratedSculkSensorBlockName},
 		{sculkBlockShrieker, sculkShriekerBlockName},
 		{sculkBlockCreakingHeart, creakingHeartBlockName},
+		{sculkBlockCatalyst, sculkCatalystBlockName},
+		{sculkBlockSculk, sculkBlockName},
+		{sculkBlockVein, sculkVeinBlockName},
 	}
 	ranges := make([]sculkBlockRange, 0, len(names))
 	for _, entry := range names {
@@ -771,4 +800,733 @@ func (s *Server) tickSculk() {
 // isSculkSensorKind 报告方块类别是否幽匿传感器（两种）。
 func isSculkSensorKind(kind sculkBlockKind) bool {
 	return kind == sculkBlockSensor || kind == sculkBlockCalibratedSensor
+}
+
+// ---------------------------------------------------------------------------
+// Sculk catalyst bloom（1.21.11）
+//
+// 原版依据（server.jar 1.21.11 反编译 + Mojang server mappings）：
+//   - SculkCatalystBlockEntity.CatalystListener 监听 ENTITY_DIE：经验奖励 > 0
+//     且 shouldDropExperience()（非幼年）时，把死亡位置向上 0.5 格所在方块
+//     加入 cursor，随后 LivingEntity.skipDropExperience() 阻止经验球掉落；
+//   - 每次死亡在 8 格 Euclidean 距离内只让最近的催化剂 bloom；
+//   - SculkSpreader 每 tick 推进 cursor：先尝试铺幽匿脉络，再按当前方块的
+//     SculkBehaviour 消耗/衰减 charge；
+//   - SculkBlock：10% 概率结算一次；距催化剂中心 <4 格时 1/5 概率只衰减
+//     1，否则按距离衰减；可生长时 random(10) < charge 就在上方生长，
+//     1/11 为 can_summon=false 的 sculk_shrieker，其余为 sculk_sensor，
+//     每次消耗 10 charge；
+//   - SculkVeinBlock：铺到一个 #sculk_replaceable 方块时消耗 1 charge，
+//     否则 1/10 概率把 charge 减半；
+//   - 非幽匿方块使用默认行为：attemptUseCharge 只在 decayDelay>0 时返回
+//     原 charge，decayDelay 每 tick 递减，因此无支撑的死亡位置不会蔓延。
+//
+// 已知近似（本仓库未持久化 catalyst 方块实体）：这里在死亡当次 tick 内
+// 同步推进最多 sculkBloomMaxSteps 步，不保存 cursor、不播放方块 bloom
+// 状态动画（bloom 属性）。多 tick 传播、catalyst NBT 持久化与粒子动画
+// 未实现。
+
+// sculkDirection 是 1.21.11 Direction.values() 的顺序（down、up、north、
+// south、west、east）。幽匿脉络的 7 个布尔属性按 blocks.json 排列：
+// down(64) east(32) north(16) south(8) up(4) waterlogged(2) west(1)，
+// 每个属性 true 排在 false 之前，因此状态偏移 = 127 - true 位之和。
+type sculkDirection struct {
+	dx, dy, dz int
+}
+
+var sculkDirections = [6]sculkDirection{
+	{0, -1, 0}, // down
+	{0, 1, 0},  // up
+	{0, 0, -1}, // north
+	{0, 0, 1},  // south
+	{-1, 0, 0}, // west
+	{1, 0, 0},  // east
+}
+
+var sculkVeinFaceBits = [6]uint16{64, 4, 16, 8, 1, 32}
+
+// sculkOpposite 返回相反方向的下标（本数组顺序下 down/up、north/south、
+// west/east 的下标异或 1 即为相反方向）。
+func sculkOpposite(dir int) int {
+	return dir ^ 1
+}
+
+// sculkVeinStateFor 按 faces（sculkDirections 下标）与 waterlogged 构造
+// sculk_vein 状态；区间自校验失败时返回 false。
+func sculkVeinStateFor(faces [6]bool, waterlogged bool) (uint16, bool) {
+	defaultState, ok := registry.BlockStateIDs[sculkVeinBlockName]
+	if !ok {
+		return 0, false
+	}
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok || r.End-r.Start != 127 {
+		return 0, false
+	}
+	offset := uint16(125)
+	for i, face := range faces {
+		if face {
+			offset -= sculkVeinFaceBits[i]
+		}
+	}
+	if !waterlogged {
+		offset += 2
+	}
+	state := r.Start + offset
+	name, ok := registry.BlockNameByState(state)
+	if !ok || name != sculkVeinBlockName {
+		return 0, false
+	}
+	return state, true
+}
+
+// sculkVeinFaces 返回 sculk_vein 状态的面与 waterlogged。
+func sculkVeinFaces(state uint16) ([6]bool, bool, bool) {
+	var faces [6]bool
+	name, ok := registry.BlockNameByState(state)
+	if !ok || name != sculkVeinBlockName {
+		return faces, false, false
+	}
+	defaultState, ok := registry.BlockStateIDs[sculkVeinBlockName]
+	if !ok {
+		return faces, false, false
+	}
+	r, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok || state < r.Start || state > r.End {
+		return faces, false, false
+	}
+	offset := state - r.Start
+	for i := range faces {
+		faces[i] = offset&sculkVeinFaceBits[i] == 0
+	}
+	return faces, offset&2 == 0, true
+}
+
+// sculkGrowthStateFor 返回一次生长的方块状态：roll 为 random.nextInt(11)，
+// roll==0 时生长 can_summon=false 的尖啸者，其余生长传感器。两种方块都
+// 保留 waterlogged=true 的可能（生长位置是水时）。
+func sculkGrowthStateFor(roll int, waterlogged bool) (uint16, bool) {
+	if roll == 0 {
+		return sculkShriekerStateFor(false, false, waterlogged)
+	}
+	defaultState, ok := registry.BlockStateIDs[sculkSensorBlockName]
+	if !ok {
+		return 0, false
+	}
+	state, ok := sculkSensorStateWithPhase(defaultState, sculkSensorInactive)
+	if !ok {
+		return 0, false
+	}
+	if waterlogged {
+		// blocks.json：每个 power 内 inactive 的 waterlogged=true 状态
+		// 紧跟在 false 之前。
+		state--
+	}
+	return state, true
+}
+
+// sculkCatalystDecayPenalty 对应 SculkBlock.getDecayPenalty：
+// max(1, charge × min(1, (distance-noGrowthRadius)² / (24-noGrowthRadius)²) / 2)。
+func sculkCatalystDecayPenalty(charge int, distance float64) int {
+	if charge <= 0 {
+		return 0
+	}
+	delta := distance - sculkCatalystNoGrowthRadius
+	if delta < 0 {
+		delta = 0
+	}
+	factor := delta * delta / ((24 - sculkCatalystNoGrowthRadius) * (24 - sculkCatalystNoGrowthRadius))
+	if factor > 1 {
+		factor = 1
+	}
+	penalty := int(float64(charge) * factor * 0.5)
+	if penalty < 1 {
+		return 1
+	}
+	return penalty
+}
+
+// sculkBloom 是一次催化剂 bloom 的同步 cursor 状态。
+type sculkBloom struct {
+	s        *Server
+	dim      world.Dimension
+	w        *world.World
+	catalyst [3]int
+	pos      [3]int
+	charge   int
+	update   int
+	decay    int
+	nilFaces bool
+	writes   int
+}
+
+// nearestSculkCatalyst 返回 8 格内距死亡位置最近的催化剂；没有时 ok=false。
+func (s *Server) nearestSculkCatalyst(dim world.Dimension, x, y, z float64) ([3]int, bool) {
+	var (
+		best     [3]int
+		bestDist = sculkCatalystBloomRadius * sculkCatalystBloomRadius
+		found    bool
+	)
+	s.scanSculkBlocks(dim, x, y, z, int(sculkCatalystBloomRadius), func(pos [3]int, kind sculkBlockKind, _ uint16) {
+		if kind != sculkBlockCatalyst {
+			return
+		}
+		dx := float64(pos[0]) + 0.5 - x
+		dy := float64(pos[1]) + 0.5 - y
+		dz := float64(pos[2]) + 0.5 - z
+		dist := dx*dx + dy*dy + dz*dz
+		if dist > sculkCatalystBloomRadius*sculkCatalystBloomRadius {
+			return
+		}
+		if !found || dist < bestDist {
+			best, bestDist, found = pos, dist, true
+		}
+	})
+	return best, found
+}
+
+// bloomSculkCatalyst 把一次死亡的经验转换成最近催化剂的 sculk charge，并在
+// 当前 tick 内同步推进有界数量的 cursor 步。返回 true 表示 8 格内存在催化剂
+// （原版此时会调用 skipDropExperience，调用方不应再生成经验球）。
+func (s *Server) bloomSculkCatalyst(dim world.Dimension, x, y, z float64, charge int) bool {
+	catalyst, ok := s.nearestSculkCatalyst(dim, x, y, z)
+	if !ok {
+		return false
+	}
+	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.sculk_catalyst.bloom"); ok {
+		pitch := 0.6 + float64(s.nextRandom()%1000)/1000*0.4
+		packet := protocol.EncodeSoundEffect(sound, protocol.SoundCategoryBlock,
+			float64(catalyst[0])+0.5, float64(catalyst[1])+0.5, float64(catalyst[2])+0.5, 2, float32(pitch), 0)
+		s.writeToNearbyPlayers(packet, dim, float64(catalyst[0])+0.5, float64(catalyst[2])+0.5, nil)
+	}
+	if charge <= 0 {
+		return true
+	}
+	if charge > sculkCatalystMaxCharge {
+		charge = sculkCatalystMaxCharge
+	}
+	w := s.worldFor(dim)
+	if w == nil {
+		return true
+	}
+	b := &sculkBloom{
+		s: s, dim: dim, w: w, catalyst: catalyst, charge: charge, decay: 1, nilFaces: true,
+		pos: [3]int{int(math.Floor(x)), int(math.Floor(y + 0.5)), int(math.Floor(z))},
+	}
+	b.run()
+	return true
+}
+
+func (b *sculkBloom) block(pos [3]int) (uint16, bool) {
+	if !b.w.ChunkLoaded(pos[0], pos[2]) {
+		return world.AirBlock, false
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return world.AirBlock, false
+	}
+	return b.w.BlockAt(pos[0], pos[1], pos[2]), true
+}
+
+func (b *sculkBloom) setBlock(pos [3]int, state uint16) bool {
+	if b.writes >= sculkBloomMaxWrites || !b.w.ChunkLoaded(pos[0], pos[2]) {
+		return false
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
+	if b.w.BlockAt(pos[0], pos[1], pos[2]) == state {
+		return false
+	}
+	if !b.w.SetBlock(pos[0], pos[1], pos[2], state) {
+		return false
+	}
+	b.writes++
+	b.s.broadcastBlockUpdate(b.dim, pos[0], pos[1], pos[2], int32(state))
+	return true
+}
+
+func sculkBlockNameOf(state uint16) string {
+	name, _ := registry.BlockNameByState(state)
+	return name
+}
+
+func isSculkWater(state uint16) bool {
+	return sculkBlockNameOf(state) == "minecraft:water"
+}
+
+// veinFacesAt 返回在 target 单元格放置幽匿脉络时可用的朝向：邻居在朝向
+// target 的面上必须是完整面（MultifaceBlock.canAttachTo）。
+func (b *sculkBloom) veinFacesAt(target [3]int) ([6]bool, bool) {
+	var faces [6]bool
+	any := false
+	for i, d := range sculkDirections {
+		n := [3]int{target[0] + d.dx, target[1] + d.dy, target[2] + d.dz}
+		state, ok := b.block(n)
+		if !ok {
+			continue
+		}
+		if b.s.faceSturdy(state, sculkDirectionName(sculkOpposite(i))) {
+			faces[i] = true
+			any = true
+		}
+	}
+	return faces, any
+}
+
+// sculkDirectionName 返回方向对应的 faceSturdy 名称（调用方传入的是
+// 邻居朝向 target 的方向，即该方向的反向）。
+func sculkDirectionName(dir int) string {
+	switch dir {
+	case 0:
+		return "down"
+	case 1:
+		return "up"
+	case 2:
+		return "north"
+	case 3:
+		return "south"
+	case 4:
+		return "west"
+	default:
+		return "east"
+	}
+}
+
+// putVein 在 target 放置/合并幽匿脉络。
+func (b *sculkBloom) putVein(target [3]int, faces [6]bool) bool {
+	current, ok := b.block(target)
+	if !ok {
+		return false
+	}
+	waterlogged := false
+	switch sculkBlockNameOf(current) {
+	case "minecraft:air":
+	case "minecraft:water":
+		waterlogged = true
+	case sculkVeinBlockName:
+		existing, wl, ok := sculkVeinFaces(current)
+		if !ok {
+			return false
+		}
+		waterlogged = wl
+		for i := range faces {
+			faces[i] = faces[i] || existing[i]
+		}
+	default:
+		return false
+	}
+	state, ok := sculkVeinStateFor(faces, waterlogged)
+	if !ok {
+		return false
+	}
+	return b.setBlock(target, state)
+}
+
+// spreadVeinsAround 近似 MultifaceSpreader.spreadAll：在新的 sculk 方块周围
+// 的 18 个非角落邻格（原版 cursor 的 NON_CORNER_NEIGHBOURS）尝试铺脉络。
+func (b *sculkBloom) spreadVeinsAround(center [3]int) {
+	for _, d1 := range sculkDirections {
+		for _, d2 := range sculkDirections {
+			if d1 == d2 {
+				continue
+			}
+			target := [3]int{center[0] + d1.dx + d2.dx, center[1] + d1.dy + d2.dy, center[2] + d1.dz + d2.dz}
+			if target == center {
+				continue
+			}
+			state, ok := b.block(target)
+			if !ok {
+				continue
+			}
+			name := sculkBlockNameOf(state)
+			if name != "minecraft:air" && name != "minecraft:water" && name != sculkVeinBlockName {
+				continue
+			}
+			faces, any := b.veinFacesAt(target)
+			if !any {
+				continue
+			}
+			b.putVein(target, faces)
+		}
+	}
+}
+
+func (b *sculkBloom) convertToSculk(pos [3]int) bool {
+	sculk, ok := registry.BlockStateIDs[sculkBlockName]
+	if !ok {
+		return false
+	}
+	if !b.setBlock(pos, sculk) {
+		return false
+	}
+	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.sculk.spread"); ok {
+		pitch := 1.0
+		packet := protocol.EncodeSoundEffect(sound, protocol.SoundCategoryBlock,
+			float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5, 1, float32(pitch), 0)
+		b.s.writeToNearbyPlayers(packet, b.dim, float64(pos[0])+0.5, float64(pos[2])+0.5, nil)
+	}
+	b.spreadVeinsAround(pos)
+	return true
+}
+
+// attemptPlaceSculk 对应 SculkVeinBlock.attemptPlaceSculk：遍历脉络的朝向，
+// 把该方向上的 #sculk_replaceable 方块转换成 sculk（消耗 1 charge），并递归
+// 处理新 sculk 方块周围相邻的脉络。
+func (b *sculkBloom) attemptPlaceSculk(start [3]int) bool {
+	queue := [][3]int{start}
+	converted := false
+	for len(queue) > 0 && b.writes < sculkBloomMaxWrites {
+		pos := queue[0]
+		queue = queue[1:]
+		state, ok := b.block(pos)
+		if !ok {
+			continue
+		}
+		faces, _, ok := sculkVeinFaces(state)
+		if !ok {
+			continue
+		}
+		order := b.shuffledDirections()
+		for _, dir := range order {
+			if !faces[dir] {
+				continue
+			}
+			d := sculkDirections[dir]
+			n := [3]int{pos[0] + d.dx, pos[1] + d.dy, pos[2] + d.dz}
+			neighbor, loaded := b.block(n)
+			if !loaded || !registry.BlockTagContains("minecraft:sculk_replaceable", neighbor) {
+				continue
+			}
+			if !b.convertToSculk(n) {
+				continue
+			}
+			converted = true
+			for i, d2 := range sculkDirections {
+				if i == sculkOpposite(dir) {
+					continue
+				}
+				vp := [3]int{n[0] + d2.dx, n[1] + d2.dy, n[2] + d2.dz}
+				vs, loaded := b.block(vp)
+				if loaded && sculkBlockKindOf(vs) == sculkBlockVein {
+					queue = append(queue, vp)
+				}
+			}
+			break
+		}
+	}
+	return converted
+}
+
+func (b *sculkBloom) shuffledDirections() [6]int {
+	var order [6]int
+	for i := range order {
+		order[i] = i
+	}
+	for i := len(order) - 1; i > 0; i-- {
+		j := b.s.nextInt(i + 1)
+		order[i], order[j] = order[j], order[i]
+	}
+	return order
+}
+
+func (b *sculkBloom) canPlaceGrowth(pos [3]int) bool {
+	above := [3]int{pos[0], pos[1] + 1, pos[2]}
+	state, ok := b.block(above)
+	if !ok {
+		return false
+	}
+	name := sculkBlockNameOf(state)
+	if name != "minecraft:air" && name != "minecraft:water" {
+		return false
+	}
+	count := 0
+	for dx := -4; dx <= 4; dx++ {
+		for dy := 0; dy <= 2; dy++ {
+			for dz := -4; dz <= 4; dz++ {
+				p := [3]int{pos[0] + dx, pos[1] + dy, pos[2] + dz}
+				s, loaded := b.block(p)
+				if !loaded {
+					continue
+				}
+				kind := sculkBlockKindOf(s)
+				if kind == sculkBlockSensor || kind == sculkBlockCalibratedSensor || kind == sculkBlockShrieker {
+					count++
+					if count > sculkCatalystMaxGrowthNeighbours {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return true
+}
+
+func (b *sculkBloom) distanceToCatalyst(pos [3]int) float64 {
+	dx := float64(pos[0] - b.catalyst[0])
+	dy := float64(pos[1] - b.catalyst[1])
+	dz := float64(pos[2] - b.catalyst[2])
+	return math.Sqrt(dx*dx + dy*dy + dz*dz)
+}
+
+// sculkBlockCharge 对应 SculkBlock.attemptUseCharge。
+func (b *sculkBloom) sculkBlockCharge(pos [3]int, charge int) int {
+	if charge == 0 || b.s.nextInt(sculkCatalystChargeDecayRate) != 0 {
+		return charge
+	}
+	distance := b.distanceToCatalyst(pos)
+	within := distance < sculkCatalystNoGrowthRadius
+	if within || !b.canPlaceGrowth(pos) {
+		if b.s.nextInt(sculkCatalystAdditionalDecayRate) != 0 {
+			return charge
+		}
+		if within {
+			return charge - 1
+		}
+		decayed := charge - sculkCatalystDecayPenalty(charge, distance)
+		if decayed < 0 {
+			return 0
+		}
+		return decayed
+	}
+	if b.s.nextInt(sculkCatalystGrowthSpawnCost) < charge {
+		growthPos := [3]int{pos[0], pos[1] + 1, pos[2]}
+		waterlogged := false
+		if state, ok := b.block(growthPos); ok {
+			waterlogged = isSculkWater(state)
+		}
+		if state, ok := sculkGrowthStateFor(b.s.nextInt(sculkCatalystShriekerPlacementRate), waterlogged); ok {
+			b.setBlock(growthPos, state)
+		}
+	}
+	charge -= sculkCatalystGrowthSpawnCost
+	if charge < 0 {
+		return 0
+	}
+	return charge
+}
+
+// movementPos 对应 ChargeCursor.getValidMovementPos：在 18 个非角落邻格中
+// 随机选择一个 sculk/sculk_vein，且移动路径不被完整面阻挡；目标脉络必须有
+// #sculk_replaceable 基底。
+func (b *sculkBloom) movementPos(pos [3]int) ([3]int, bool) {
+	order := b.shuffledDirections()
+	for _, d1 := range order {
+		for d2, dir2 := range sculkDirections {
+			if d1 == d2 {
+				continue
+			}
+			target := [3]int{pos[0] + sculkDirections[d1].dx + dir2.dx, pos[1] + sculkDirections[d1].dy + dir2.dy, pos[2] + sculkDirections[d1].dz + dir2.dz}
+			if target == pos {
+				continue
+			}
+			state, ok := b.block(target)
+			if !ok {
+				continue
+			}
+			kind := sculkBlockKindOf(state)
+			if kind != sculkBlockSculk && kind != sculkBlockVein {
+				continue
+			}
+			if !b.movementUnobstructed(pos, target) {
+				continue
+			}
+			if kind == sculkBlockVein && !b.hasSubstrateAccess(target, state) {
+				continue
+			}
+			return target, true
+		}
+	}
+	return [3]int{}, false
+}
+
+func (b *sculkBloom) movementUnobstructed(from, to [3]int) bool {
+	dx, dy, dz := to[0]-from[0], to[1]-from[1], to[2]-from[2]
+	if absInt(dx)+absInt(dy)+absInt(dz) == 1 {
+		return true
+	}
+	var dirs []int
+	if dx != 0 {
+		dirs = append(dirs, 4+boolInt(dx > 0)) // west/east
+	}
+	if dy != 0 {
+		dirs = append(dirs, boolInt(dy > 0)) // down/up
+	}
+	if dz != 0 {
+		dirs = append(dirs, 2+boolInt(dz > 0)) // north/south
+	}
+	for _, dir := range dirs {
+		d := sculkDirections[dir]
+		n := [3]int{from[0] + d.dx, from[1] + d.dy, from[2] + d.dz}
+		state, ok := b.block(n)
+		if ok && b.s.faceSturdy(state, sculkDirectionName(sculkOpposite(dir))) {
+			return false
+		}
+	}
+	return true
+}
+
+func (b *sculkBloom) hasSubstrateAccess(pos [3]int, state uint16) bool {
+	faces, _, ok := sculkVeinFaces(state)
+	if !ok {
+		return false
+	}
+	for i, d := range sculkDirections {
+		if !faces[i] {
+			continue
+		}
+		n := [3]int{pos[0] + d.dx, pos[1] + d.dy, pos[2] + d.dz}
+		neighbor, ok := b.block(n)
+		if ok && registry.BlockTagContains("minecraft:sculk_replaceable", neighbor) {
+			return true
+		}
+	}
+	return false
+}
+
+// attemptSpreadVein 近似 SculkBehaviour 的三条分支：未移动过（facings=nil）
+// 时在同一格铺脉络；已有朝向但非空（在脉络上）时不重复铺；在 sculk 方块上
+// 时向周围铺脉络。
+func (b *sculkBloom) attemptSpreadVein(pos [3]int, state *uint16, kind *sculkBlockKind) {
+	if b.nilFaces {
+		name := sculkBlockNameOf(*state)
+		if name != "minecraft:air" && name != "minecraft:water" {
+			return
+		}
+		faces, any := b.veinFacesAt(pos)
+		if !any || !b.putVein(pos, faces) {
+			return
+		}
+		if updated, ok := b.block(pos); ok {
+			*state = updated
+			*kind = sculkBlockKindOf(updated)
+		}
+		return
+	}
+	if *kind == sculkBlockSculk {
+		b.spreadVeinsAround(pos)
+	}
+}
+
+// onDischarged 对应 SculkVeinBlock.onDischarged：脉络失去 charge 时移除朝向
+// sculk 方块的面；没有剩余面时恢复为空气/水。
+func (b *sculkBloom) onDischarged(pos [3]int, state uint16) {
+	if sculkBlockKindOf(state) != sculkBlockVein {
+		return
+	}
+	faces, waterlogged, ok := sculkVeinFaces(state)
+	if !ok {
+		return
+	}
+	changed := false
+	for i, d := range sculkDirections {
+		if !faces[i] {
+			continue
+		}
+		n := [3]int{pos[0] + d.dx, pos[1] + d.dy, pos[2] + d.dz}
+		neighbor, loaded := b.block(n)
+		if loaded && sculkBlockKindOf(neighbor) == sculkBlockSculk {
+			faces[i] = false
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	any := false
+	for _, face := range faces {
+		any = any || face
+	}
+	if !any {
+		if waterlogged {
+			if water, ok := fluidSourceState(waterBlockName); ok {
+				b.setBlock(pos, water)
+			}
+			return
+		}
+		b.setBlock(pos, world.AirBlock)
+		return
+	}
+	if updated, ok := sculkVeinStateFor(faces, waterlogged); ok {
+		b.setBlock(pos, updated)
+	}
+}
+
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+// run 推进一次 bloom。原版 cursor 每 tick 至多一步；这里同步执行，步数与
+// 方块写入都受上限约束。
+func (b *sculkBloom) run() {
+	for step := 0; step < sculkBloomMaxSteps && b.charge > 0 && b.writes < sculkBloomMaxWrites; step++ {
+		if b.update > 0 {
+			b.update--
+			continue
+		}
+		state, ok := b.block(b.pos)
+		if !ok {
+			break
+		}
+		kind := sculkBlockKindOf(state)
+		b.attemptSpreadVein(b.pos, &state, &kind)
+		switch kind {
+		case sculkBlockVein:
+			if b.attemptPlaceSculk(b.pos) {
+				b.charge--
+			} else if b.s.nextInt(sculkCatalystChargeDecayRate) == 0 {
+				b.charge /= 2
+			}
+		case sculkBlockSculk:
+			b.charge = b.sculkBlockCharge(b.pos, b.charge)
+		default:
+			// SculkBehaviour.DEFAULT.attemptUseCharge：decayDelay>0 时保留 charge。
+			if b.decay <= 0 {
+				b.charge = 0
+			}
+		}
+		oldKind := kind
+		if b.charge <= 0 {
+			b.onDischarged(b.pos, state)
+			break
+		}
+		if next, moved := b.movementPos(b.pos); moved {
+			b.onDischarged(b.pos, state)
+			b.pos = next
+			state, _ = b.block(next)
+			kind = sculkBlockKindOf(state)
+		}
+		b.nilFaces = false
+		b.decay = sculkUpdateDecayDelay(oldKind, b.decay)
+		b.update = 1
+	}
+}
+
+// sculkUpdateDecayDelay 对应 SculkBehaviour.updateDecayDelay：只有默认行为
+// 递减，sculk 方块与脉络重置为 1。
+func sculkUpdateDecayDelay(kind sculkBlockKind, delay int) int {
+	if kind == sculkBlockSculk || kind == sculkBlockVein {
+		return 1
+	}
+	if delay > 0 {
+		return delay - 1
+	}
+	return 0
+}
+
+// sculkCatalystChargeForMob 返回一次死亡转换的 sculk charge：原版经验奖励
+// 的整数值（幼年生物 shouldDropExperience=false，不产生 charge）。
+func sculkCatalystChargeForMob(kind mobKind, baby bool) int {
+	if baby {
+		return 0
+	}
+	xp := mobKinds[kind].experience
+	if xp <= 0 {
+		return 0
+	}
+	if xp > sculkCatalystMaxCharge {
+		return sculkCatalystMaxCharge
+	}
+	return int(xp)
 }

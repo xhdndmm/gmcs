@@ -2123,9 +2123,12 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		slog.Info("mob killed", "id", m.ID, "player", player.name)
 		s.incrementScoreboardCriteria(player.name, "totalKillCount", 1)
 		baby := m.Baby
-		s.dropMobLoot(kind, dim, x, y, z, lootingLevel(held), baby, true)
-		// 与原版一致：击杀经验以经验球形式掉落（玩家靠近后拾取）。
-		s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
+		sculkConsumed := s.dropMobLoot(kind, dim, x, y, z, lootingLevel(held), baby, true)
+		// 与原版一致：击杀经验以经验球形式掉落（玩家靠近后拾取）。幽匿
+		// 催化剂 bloom 已把经验转换成 sculk charge 时不再掉落经验球。
+		if !sculkConsumed {
+			s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
+		}
 	}
 }
 
@@ -2375,16 +2378,21 @@ func chargedCreeperHead(kind mobKind) string {
 // 蜘蛛 1/3 掉落蜘蛛眼）。抢夺等级附加在原版掉落表上：
 // 常规掉落 + uniform(0..等级)，蜘蛛眼同样附加。playerKill 用于原版
 // “killed_by_player”条件的掉落（湿海绵、金锭、潮汐纹饰模板）。
-func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64, looting int32, baby bool, playerKill bool) {
+//
+// 返回值报告死亡位置 8 格内是否存在幽匿催化剂：存在时死亡经验已转换为
+// sculk charge（原版 SculkCatalystBlockEntity 监听 ENTITY_DIE 后调用
+// LivingEntity.skipDropExperience），调用方不应再生成经验球。
+func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64, looting int32, baby bool, playerKill bool) bool {
+	sculkConsumed := s.bloomSculkCatalyst(dim, x, y, z, sculkCatalystChargeForMob(kind, baby))
 	if !s.rules.doMobLoot.Load() {
-		return
+		return sculkConsumed
 	}
 	spawn := func(name string, count int32) {
 		s.spawnMobLootItem(dim, x, y, z, name, count)
 	}
 	// 原版动物战利品表带 is_baby 条件：幼年 Animal 不掉落物品。
 	if baby && mobVanillaCategoryOf(kind) == vanillaMobCreature {
-		return
+		return sculkConsumed
 	}
 	switch kind {
 	case mobDrowned:
@@ -2604,6 +2612,7 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 	case mobGlowSquid:
 		spawn("minecraft:glow_ink_sac", 1+int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	}
+	return sculkConsumed
 }
 
 // damagePlayer 对玩家应用伤害：扣血、发送受伤动画与事件、播放音效，
