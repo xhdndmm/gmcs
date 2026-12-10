@@ -304,6 +304,9 @@ type session struct {
 	lastHurt      time.Time
 	// effects 是 0..39 号静态效果槽；由 stateMu 保护。
 	effects [mobEffectCount]mobEffectInstance
+	// attributes 是玩家属性表（见 attributes.go）；惰性分配，与生命/效果
+	// 共用 stateMu，保证最大生命结算与效果加成读到一致状态。
+	attributes attributeSet
 	// bossBars 是玩家当前显示的 Boss 血条（id -> 已发送状态）；
 	// 由 bossMu 保护，避免与实体 tick/网络写锁互相等待。
 	bossMu   sync.Mutex
