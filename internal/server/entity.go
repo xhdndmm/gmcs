@@ -876,6 +876,8 @@ type mob struct {
 	AttackCooldown int
 	// PufferPoisonCooldown 是河豚下一次给附近玩家施加中毒的冷却 tick。
 	PufferPoisonCooldown int
+	// FrogEatCooldown 是青蛙吞食小史莱姆/岩浆怪后的冷却 tick。
+	FrogEatCooldown int
 	// NoActionTime 对应原版 Mob.noActionTime：远离玩家且长期未进入
 	// 32 格范围时，每 tick 有 1/800 概率触发随机消失。
 	NoActionTime int
@@ -1763,6 +1765,7 @@ func (s *Server) tickMobs(players []*session) {
 	var snowTrails []pendingSnowTrail
 	var catGifts []pendingCatGift
 	var pufferPoisonTargets []*session
+	var froglightDrops []pendingFroglight
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -2064,6 +2067,9 @@ func (s *Server) tickMobs(players []*session) {
 			delete(s.mobs, id)
 			removals = append(removals, id)
 			continue
+		}
+		if m.Kind == mobFrog {
+			s.tickFrogEat(m, &froglightDrops, &removals)
 		}
 		if m.Kind == mobCreaking {
 			// 原版 Creaking 被玩家注视时停止移动/攻击（freeze when looked at）。
@@ -2944,6 +2950,13 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	s.entityMu.Unlock()
 
+	for _, drop := range froglightDrops {
+		w := s.worldFor(drop.dim)
+		if w == nil || !w.SetBlock(drop.x, drop.y, drop.z, drop.state) {
+			continue
+		}
+		s.broadcastBlockUpdate(drop.dim, drop.x, drop.y, drop.z, int32(drop.state))
+	}
 	for _, target := range pufferPoisonTargets {
 		if target == nil || target.isDead() {
 			continue
