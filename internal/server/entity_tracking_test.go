@@ -361,6 +361,16 @@ func TestDimensionChangeResyncsEntities(t *testing.T) {
 			}
 		}
 	}
+	// 预生成下界出生点 5×5 区块：-race/慢速 CI 下同步生成 25 个区块可能
+	// 超过 Keep Alive 窗口，导致 /dimension 的 chunk 流尚未结束就断线。
+	centerCX, centerCZ := int(math.Floor(spawnX))>>4, int(math.Floor(spawnZ))>>4
+	for dx := -2; dx <= 2; dx++ {
+		for dz := -2; dz <= 2; dz++ {
+			if _, err := nether.Chunk(centerCX+dx, centerCZ+dz); err != nil {
+				t.Fatalf("preload nether chunk (%d,%d): %v", centerCX+dx, centerCZ+dz, err)
+			}
+		}
+	}
 	mob := instance.addMob(world.DimensionNether, mobZombie, spawnX, spawnY, spawnZ+2)
 	if mob == nil {
 		t.Fatal("addMob(nether) returned nil")
