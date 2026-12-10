@@ -244,8 +244,10 @@ func flattenFunctionTags(functions, rawTags map[string][]string) map[string][]st
 	return flattened
 }
 
-// handleFunctionCommand 执行 /function <ID> 或 /function #<标签>。
-// depth 为当前嵌套深度，顶层为 0。
+// handleFunctionCommand 执行 /function <ID> [JSON 宏参数] 或
+// /function #<标签>。depth 为当前嵌套深度，顶层为 0。
+// 非宏函数收到参数对象时忽略参数（保守选择：不报错，避免破坏已有调用方）；
+// 函数标签不接受宏参数。
 func (s *Server) handleFunctionCommand(executor, player *session, source commandSource, argument string, depth int) {
 	if depth >= maxFunctionRecursionDepth {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
@@ -258,27 +260,155 @@ func (s *Server) handleFunctionCommand(executor, player *session, source command
 	}
 	raw := strings.TrimSpace(argument)
 	if raw == "" {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/function <命名空间:路径> 或 /function #<命名空间:标签>"))
+		player.tryWrite(protocol.EncodeSystemChat("用法：/function <命名空间:路径> [JSON 宏参数] 或 /function #<命名空间:标签>"))
+		return
+	}
+	target, macroArgs, hasMacroArgs, err := parseFunctionMacroCall(raw)
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		return
+	}
+	if target == "" {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/function <命名空间:路径> [JSON 宏参数] 或 /function #<命名空间:标签>"))
 		return
 	}
 	var lines []string
 	var ok bool
-	if strings.HasPrefix(raw, "#") {
-		lines, ok = s.functionTagLines(strings.TrimPrefix(raw, "#"))
+	if strings.HasPrefix(target, "#") {
+		if hasMacroArgs {
+			player.tryWrite(protocol.EncodeSystemChat("函数标签不支持宏参数：" + target))
+			return
+		}
+		lines, ok = s.functionTagLines(strings.TrimPrefix(target, "#"))
 		if !ok {
-			player.tryWrite(protocol.EncodeSystemChat("未知函数标签：" + raw))
+			player.tryWrite(protocol.EncodeSystemChat("未知函数标签：" + target))
 			return
 		}
 	} else {
-		lines, ok = s.functionLines(raw)
+		lines, ok = s.functionLines(target)
 		if !ok {
-			player.tryWrite(protocol.EncodeSystemChat("未知函数：" + raw))
+			player.tryWrite(protocol.EncodeSystemChat("未知函数：" + target))
 			return
+		}
+		if isMacroFunction(lines) {
+			// 宏函数中不以 '$' 开头的行按原版视为注释；先替换全部行再执行，
+			// 保证缺少参数时函数不会执行任何一行。
+			expanded := make([]string, 0, len(lines))
+			for _, line := range lines {
+				line = strings.TrimSpace(line)
+				if !strings.HasPrefix(line, "$") {
+					continue
+				}
+				line, err = expandFunctionMacroLine(line, macroArgs)
+				if err != nil {
+					player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("函数 %s 宏替换失败：%v", target, err)))
+					return
+				}
+				if line = strings.TrimSpace(line); line != "" {
+					expanded = append(expanded, line)
+				}
+			}
+			lines = expanded
 		}
 	}
 	for _, line := range lines {
 		s.executeFunctionLine(executor, player, source, line, depth+1)
 	}
+}
+
+// parseFunctionMacroCall 拆分 /function 的参数：函数/标签 ID 与可选的
+// 结尾 JSON 对象。参数值转换为字符串（字符串原样，数字/布尔值按 JSON
+// 文本），嵌套对象、数组与 null 会被拒绝。hasArgs 表示是否提供了对象。
+func parseFunctionMacroCall(argument string) (string, map[string]string, bool, error) {
+	raw := strings.TrimSpace(argument)
+	if raw == "" {
+		return "", nil, false, nil
+	}
+	index := strings.IndexByte(raw, '{')
+	if index < 0 {
+		if strings.ContainsAny(raw, " \t") {
+			return "", nil, false, fmt.Errorf("宏参数必须是 JSON 对象")
+		}
+		return raw, nil, false, nil
+	}
+	target := strings.TrimSpace(raw[:index])
+	decoder := json.NewDecoder(strings.NewReader(raw[index:]))
+	decoder.UseNumber()
+	var values map[string]any
+	if err := decoder.Decode(&values); err != nil {
+		return "", nil, false, fmt.Errorf("宏参数必须是合法的 JSON 对象：%v", err)
+	}
+	var trailing json.RawMessage
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return "", nil, false, fmt.Errorf("宏参数必须是合法的 JSON 对象：对象后存在多余内容")
+	}
+	converted, err := convertFunctionMacroValues(values)
+	if err != nil {
+		return "", nil, false, err
+	}
+	return target, converted, true, nil
+}
+
+// convertFunctionMacroValues 把 JSON 值转换为宏参数字符串。
+func convertFunctionMacroValues(values map[string]any) (map[string]string, error) {
+	converted := make(map[string]string, len(values))
+	for name, value := range values {
+		switch typed := value.(type) {
+		case string:
+			converted[name] = typed
+		case json.Number:
+			converted[name] = typed.String()
+		case bool:
+			converted[name] = strconv.FormatBool(typed)
+		case nil:
+			return nil, fmt.Errorf("宏参数 %q 不支持 null", name)
+		default:
+			return nil, fmt.Errorf("宏参数 %q 不支持嵌套值（仅支持字符串、数字与布尔值）", name)
+		}
+	}
+	return converted, nil
+}
+
+// isMacroFunction 报告函数是否包含以 '$' 开头的行；只要存在一行，
+// 整个函数就是宏函数。
+func isMacroFunction(lines []string) bool {
+	for _, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "$") {
+			return true
+		}
+	}
+	return false
+}
+
+// expandFunctionMacroLine 去掉宏行的 '$' 并把 $(name) 占位符替换为参数值。
+// 缺少参数或占位符语法不完整时返回错误。
+func expandFunctionMacroLine(line string, args map[string]string) (string, error) {
+	line = strings.TrimPrefix(strings.TrimSpace(line), "$")
+	var expanded strings.Builder
+	for {
+		start := strings.Index(line, "$(")
+		if start < 0 {
+			expanded.WriteString(line)
+			break
+		}
+		expanded.WriteString(line[:start])
+		rest := line[start+2:]
+		end := strings.IndexByte(rest, ')')
+		if end < 0 {
+			return "", fmt.Errorf("占位符 $(%s 缺少右括号", rest)
+		}
+		name := rest[:end]
+		if name == "" {
+			return "", fmt.Errorf("宏占位符名称不能为空")
+		}
+		value, ok := args[name]
+		if !ok {
+			return "", fmt.Errorf("缺少宏参数：%s", name)
+		}
+		expanded.WriteString(value)
+		line = rest[end+1:]
+	}
+	return expanded.String(), nil
 }
 
 // functionLines 返回函数的命令行副本。

@@ -432,7 +432,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		// fields；handleExecuteCommand 自己按 Brigadier 词法切分。
 		s.handleExecuteCommand(executor, player, source, rawCommandArgument(commandLine))
 	case "function":
-		s.handleFunctionCommand(executor, player, source, argument, 0)
+		// 宏参数是 JSON 对象，含引号；必须传原始参数而不是已去掉引号的 fields。
+		s.handleFunctionCommand(executor, player, source, rawCommandArgument(commandLine), 0)
 	case "schedule":
 		s.handleScheduleCommand(player, argument)
 	case "data":
