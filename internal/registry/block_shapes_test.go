@@ -96,11 +96,23 @@ func TestShapeFence(t *testing.T) {
 	}
 }
 
-// TestShapeSnowCactusFarm 验证雪层/仙人掌/耕地高度。
+// TestShapeSnowCactusFarm 验证雪层/仙人掌/耕地碰撞高度。
+// 原版 SnowLayerBlock.getCollisionShape 使用 SHAPE_BY_LAYER[layers-1]：
+// layers=1 无碰撞，layers=2..8 碰撞高度为 2*(layers-1)/16。
 func TestShapeSnowCactusFarm(t *testing.T) {
-	if boxes := shapeOf(t, "minecraft:snow"); len(boxes) != 1 ||
-		!boxEqual(boxes[0], ShapeBox{0, 0, 0, 16, 2, 16}) {
-		t.Fatalf("雪层形状 = %v, want 2/16 高", boxes)
+	if boxes := shapeOf(t, "minecraft:snow"); len(boxes) != 0 {
+		t.Fatalf("1 层雪碰撞形状 = %v, want 无碰撞", boxes)
+	}
+	base, err := BlockStateID("minecraft:snow")
+	if err != nil {
+		t.Fatalf("BlockStateID(minecraft:snow): %v", err)
+	}
+	for layers := 2; layers <= 8; layers++ {
+		wantY2 := uint8(2 * (layers - 1))
+		boxes := BlockStateShape(base + uint16(layers-1))
+		if len(boxes) != 1 || !boxEqual(boxes[0], ShapeBox{0, 0, 0, 16, wantY2, 16}) {
+			t.Fatalf("%d 层雪碰撞形状 = %v, want Y2=%d/16", layers, boxes, wantY2)
+		}
 	}
 	if boxes := shapeOf(t, "minecraft:cactus"); len(boxes) != 1 ||
 		!boxEqual(boxes[0], ShapeBox{1, 0, 1, 15, 15, 15}) {
@@ -112,7 +124,7 @@ func TestShapeSnowCactusFarm(t *testing.T) {
 	}
 }
 
-// TestShapeBedAndPlate 验证床（床垫 3–9）与压力板。
+// TestShapeBedAndPlate 验证床（床垫 3–9）以及压力板/按钮/甜浆果丛无碰撞。
 func TestShapeBedAndPlate(t *testing.T) {
 	boxes := shapeOf(t, "minecraft:red_bed")
 	found := false
@@ -124,9 +136,26 @@ func TestShapeBedAndPlate(t *testing.T) {
 	if !found {
 		t.Fatalf("床形状 %v 缺少床垫盒", boxes)
 	}
-	if boxes := shapeOf(t, "minecraft:stone_pressure_plate"); len(boxes) != 1 ||
-		!boxEqual(boxes[0], ShapeBox{1, 0, 1, 15, 1, 15}) {
-		t.Fatalf("压力板形状 = %v", boxes)
+	for _, name := range []string{
+		"minecraft:stone_pressure_plate",
+		"minecraft:light_weighted_pressure_plate",
+		"minecraft:stone_button",
+		"minecraft:oak_button",
+		"minecraft:sweet_berry_bush",
+	} {
+		if got := shapeOf(t, name); len(got) != 0 {
+			t.Fatalf("%s 碰撞形状 = %v, want 无碰撞", name, got)
+		}
+	}
+	// 成熟甜浆果丛（age=2/3）在原版同样无碰撞（只减速不阻挡）。
+	berryBase, err := BlockStateID("minecraft:sweet_berry_bush")
+	if err != nil {
+		t.Fatalf("BlockStateID(minecraft:sweet_berry_bush): %v", err)
+	}
+	for age := uint16(0); age < 4; age++ {
+		if got := BlockStateShape(berryBase + age); len(got) != 0 {
+			t.Fatalf("sweet_berry_bush[age=%d] 碰撞形状 = %v, want 无碰撞", age, got)
+		}
 	}
 }
 

@@ -340,3 +340,52 @@ func TestStepUpOntoSlab(t *testing.T) {
 		t.Fatalf("走上半砖后位置 = (%.3f, %.3f), want (%.3f, %.3f)", gotX, gotY, x+1, float64(by)+0.5)
 	}
 }
+
+// TestMoveOnOneLayerSnowAndNoCollisionBlocks 回归测试：1 层雪（layers=1）、
+// 压力板、成熟甜浆果丛在原版均无碰撞盒，玩家脚底位于方块底部 y=by 时
+// 行走与跳跃不应触发穿墙回拉。
+func TestMoveOnOneLayerSnowAndNoCollisionBlocks(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "SnowWalker")
+	player := findSession(t, instance, "SnowWalker")
+
+	x, y, z, _, _ := player.playerPosition()
+	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	clearPlayerArea(instance, bx, by-1, bz, 3, 4)
+
+	snow1, err := registry.BlockStateID("minecraft:snow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plate, err := registry.BlockStateID("minecraft:stone_pressure_plate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	berryBase, err := registry.BlockStateID("minecraft:sweet_berry_bush")
+	if err != nil {
+		t.Fatal(err)
+	}
+	berryMature := berryBase + 3 // age=3
+
+	w := instance.testWorld()
+	w.SetBlock(bx, by, bz, snow1)
+	w.SetBlock(bx+1, by, bz, plate)
+	w.SetBlock(bx+2, by, bz, berryMature)
+
+	// 在 1 层雪上以脚底 y=by 站立、跳跃并依次走过压力板和成熟甜浆果丛。
+	sendPlayerPosition(t, conn, x, float64(by), z, true)
+	sendPlayerPosition(t, conn, x, float64(by)+0.42, z, false)
+	sendPlayerPosition(t, conn, x, float64(by), z, true)
+	sendPlayerPosition(t, conn, x+1, float64(by), z, true)
+	sendPlayerPosition(t, conn, x+2, float64(by), z, true)
+	sendChatCommand(t, conn, "/list")
+	expectSystemChat(t, conn, "当前有")
+
+	gotX, gotY, _, _, _ := player.playerPosition()
+	if math.Abs(gotX-(x+2)) > 1e-9 || math.Abs(gotY-float64(by)) > 1e-9 {
+		t.Fatalf("穿过 1 层雪/压力板/甜浆果丛后位置 = (%.3f, %.3f), want (%.3f, %.3f)",
+			gotX, gotY, x+2, float64(by))
+	}
+}
