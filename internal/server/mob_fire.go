@@ -146,9 +146,17 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 	if m == nil || m.Kind == mobMannequin || m.Invulnerable || m.HurtCooldown > 0 || m.Dead {
 		return false
 	}
-	// 鸣骇者在 Creaking Heart 存活时不可被伤害（原版伤害由心脏吸收）。
+	// 鸣骇者在 Creaking Heart 存活时把伤害转嫁给心脏：本体不掉血；心脏生命
+	// 归零时在 tick 末尾于锁外移除心脏方块并杀死鸣骇者（见 creaking_heart.go）。
 	if m.Kind == mobCreaking && m.HasHeart {
-		return false
+		absorbed, breakNow, key := s.absorbCreakingHeartDamageLocked(m, damage)
+		if absorbed {
+			if breakNow {
+				s.queueCreakingHeartBreak(key)
+			}
+			return false
+		}
+		// 绑定表缺失：伤害按普通流程继续。
 	}
 	if source != nil && source != m {
 		m.HurtByMobID = source.ID

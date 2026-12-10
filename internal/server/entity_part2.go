@@ -1549,7 +1549,14 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		return
 	}
 	if m.Kind == mobCreaking && m.HasHeart {
+		// 鸣骇者本体不掉血，伤害转嫁给心脏（创造模式不转嫁，保留原有的
+		// “创造模式下鸣骇者免伤”可观察行为）；旁观模式已在函数开头拦截。
+		creakingID := m.ID
+		creative := player.gameModeID() == uint8(config.GameModeCreative)
 		s.entityMu.Unlock()
+		if !creative {
+			s.damageCreakingViaHeart(creakingID, playerMeleeDamage(player))
+		}
 		return
 	}
 	player.lastAttackEntityID.Store(m.ID)

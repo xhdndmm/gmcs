@@ -45,7 +45,9 @@
   calibrated 频谱；警告等级是服务器全局而非按玩家；第 3 级警告的 Darkness
   只按 40 格球形半径近似筛选玩家，持续时间取公开资料的 260 tick（均未与
   官方源码逐项核对）；
-- Creaking Heart 不把伤害转嫁给心脏，只让鸣骇者免伤；心脏状态绑定不持久化；
+- Creaking Heart 现在把鸣骇者伤害转嫁给心脏并扣 HeartHealth，但 HeartHealth
+  数值/受击无敌帧是近似、未与原版对拍，近战只转嫁基础伤害（不叠加暴击/
+  附魔）；心脏状态与生命绑定都不持久化；
 - Allay 复制要求附近唱片机播放；投递简化为 40 tick 后在 Allay 位置掉落；
 - Fox 扑击是单次水平跃迁近似；Panda 翻滚每 2 tick 前进 0.18 格；
 - 弩未建模 charged_projectiles，直接使用栏内烟花；firework 投射物不做伤害；

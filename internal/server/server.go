@@ -440,6 +440,10 @@ type Server struct {
 	// creakingHearts 是鸣骇者心脏方块 → 绑定的鸣骇者实体 ID（受 entityMu
 	// 保护，见 creaking_heart.go）。
 	creakingHearts map[containerKey]int32
+	// pendingCreakingHeartBreaks 是伤害转嫁耗尽生命、待移除的心脏方块
+	// （受 entityMu 保护；在持有 entityMu 的伤害路径登记，tick 末尾在锁外
+	// 移除，见 creaking_heart.go）。
+	pendingCreakingHeartBreaks []containerKey
 
 	// 流体（水/岩浆）计划刻表（受 fluidMu 保护，见 fluids.go）。
 	fluidMu    sync.Mutex

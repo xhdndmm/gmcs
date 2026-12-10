@@ -888,10 +888,13 @@ type mob struct {
 	// 捡回自己刚放下的物品）。
 	AllayPickupCooldown int
 	// HasHeart 与 HeartDim/HeartX/HeartY/HeartZ 记录鸣骇者绑定的
-	// minecraft:creaking_heart 方块（见 creaking_heart.go）。
+	// minecraft:creaking_heart 方块；HeartHealth 是心脏剩余生命，鸣骇者本体
+	// 受到的伤害先扣这里，归零后破坏心脏并杀死鸣骇者（见 creaking_heart.go）。
+	// HeartHealth 只存内存，不随 entities.json 持久化。
 	HasHeart               bool
 	HeartDim               world.Dimension
 	HeartX, HeartY, HeartZ int
+	HeartHealth            float32
 	// SheepEatCooldown 是剪毛后的羊吃草重新长毛的冷却 tick。
 	SheepEatCooldown int
 	// NoActionTime 对应原版 Mob.noActionTime：远离玩家且长期未进入
@@ -1414,6 +1417,9 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 			s.trySpawnMob(players)
 		}
 	}
+	// 伤害转嫁耗尽生命的心脏方块在收集阶段只登记、不能持 entityMu 破坏；
+	// 在刷新会话写缓冲前统一移除（见 creaking_heart.go）。
+	s.drainCreakingHeartBreaks()
 	// 把本帧全部广播写入会话写缓冲的数据刷出：动画/伤害/移动等广播
 	// （tryWrite）聚合成更少的系统调用；没有写入的会话无锁直接跳过。
 	s.drainPlayerWrites()
