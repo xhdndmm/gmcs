@@ -24,11 +24,13 @@ import (
 // 本文件把数据包 loot_table/*.json 解析为内存表示，提供按 id 的注册表，
 // 并实现确定性抽取（rollLootTable）。当前支持的架构子集：
 //   - 表：type（可选，原样保留）与 pools（至少一个），未知字段忽略；
-//   - 池：rolls（必填）、entries（必填，允许空列表）、conditions/functions；
+//   - 池：rolls（必填）、bonus_rolls（可选，缺省恒为 0）、entries（必填，
+//     允许空列表）、conditions/functions；
 //   - 数值提供器：JSON 数字常量、minecraft:constant、minecraft:uniform；
-//   - 条目：minecraft:item（name 必填）、minecraft:empty、
+//   - 条目：minecraft:item（name 必填）、minecraft:empty、minecraft:tag
+//     （name 必填，从物品标签中随机选一个成员）、
 //     minecraft:alternatives / minecraft:group（递归 children，最多 16 层）；
-//     minecraft:tag 及其它类型明确报错；
+//     其它类型明确报错；
 //   - 条件/函数：保留原始 json.RawMessage 与对应的 condition/function 名称；
 //     抽取时仅求值 minecraft:random_chance、minecraft:killed_by_player、
 //     minecraft:entity_properties、minecraft:set_count 与 minecraft:set_damage，
@@ -36,6 +38,13 @@ import (
 //
 // weight/quality 遵循原版默认语义：weight 缺省为 1、quality 缺省为 0，
 // 抽取时条目权重为 max(1, weight + quality*luck)。
+//
+// bonus_rolls 按原版 LootPool 语义换算为额外抽取次数：
+// floor(bonus_rolls.getFloat(context) * luck)，因此只有 luck 非零时才生效，
+// 负 luck 可能减少抽取次数，最终总次数不小于 0。物品标签来自客户端内置
+// 静态标签表（registry.SyncTagEntries）；标签不存在或没有任何成员时不产出
+// 掉落。tag 条目固定按原版 expand=false 语义随机选一个成员，expand 字段
+// 未建模。
 
 const (
 	lootEntryItem         = "minecraft:item"
@@ -67,9 +76,11 @@ type lootTable struct {
 	Pools []lootPool
 }
 
-// lootPool 是战利品池；Rolls 决定抽取次数。
+// lootPool 是战利品池；Rolls 是基础抽取次数，BonusRolls 按 luck 追加或
+// 削减抽取次数（见 rollLootBonusRolls）。
 type lootPool struct {
 	Rolls      lootNumberProvider
+	BonusRolls lootNumberProvider
 	Entries    []lootEntry
 	Conditions []lootCondition
 	Functions  []lootFunction
@@ -118,6 +129,7 @@ type lootTableJSON struct {
 // lootPoolJSON 中 Entries 使用指针以区分“缺少 entries 字段”和空列表。
 type lootPoolJSON struct {
 	Rolls      json.RawMessage   `json:"rolls"`
+	BonusRolls json.RawMessage   `json:"bonus_rolls"`
 	Entries    *[]lootEntryJSON  `json:"entries"`
 	Conditions []json.RawMessage `json:"conditions"`
 	Functions  []json.RawMessage `json:"functions"`
@@ -172,9 +184,17 @@ func parseLootPool(wire lootPoolJSON) (lootPool, error) {
 	if wire.Entries == nil {
 		return lootPool{}, fmt.Errorf("缺少 entries")
 	}
+	// bonus_rolls 与原版一致是可选项，缺省为恒定 0（不追加抽取次数）。
+	bonusRolls := lootNumberProvider{Type: lootNumberProviderConstant, Value: 0}
+	if len(bytes.TrimSpace(wire.BonusRolls)) > 0 {
+		if bonusRolls, err = parseLootNumberProvider(wire.BonusRolls, "bonus_rolls"); err != nil {
+			return lootPool{}, err
+		}
+	}
 	pool := lootPool{
-		Rolls:   rolls,
-		Entries: make([]lootEntry, 0, len(*wire.Entries)),
+		Rolls:      rolls,
+		BonusRolls: bonusRolls,
+		Entries:    make([]lootEntry, 0, len(*wire.Entries)),
 	}
 	for i := range *wire.Entries {
 		entry, err := parseLootEntry((*wire.Entries)[i], 0)
@@ -209,7 +229,10 @@ func parseLootEntry(wire lootEntryJSON, depth int) (lootEntry, error) {
 		}
 	case lootEntryEmpty:
 	case lootEntryTag:
-		return lootEntry{}, fmt.Errorf("暂不支持条目类型 %q", lootEntryTag)
+		entry.Name = normalizeLootItemTag(wire.Name)
+		if entry.Name == "" {
+			return lootEntry{}, fmt.Errorf("minecraft:tag 条目缺少 name")
+		}
 	case lootEntryAlternatives, lootEntryGroup:
 		if len(wire.Children) == 0 {
 			return lootEntry{}, fmt.Errorf("%s 条目缺少 children", wire.Type)
@@ -340,7 +363,8 @@ func parseLootPayload(raw json.RawMessage, kind string) (string, json.RawMessage
 // lootRollContext 是抽取战利品表的上下文。
 //
 // OnFire 与 EntityType 供 minecraft:entity_properties 条件判定；EntityType
-// 为空表示实体类型未知。
+// 为空表示实体类型未知。Luck 同时影响条目权重（quality*luck）与
+// bonus_rolls 的额外抽取次数。
 type lootRollContext struct {
 	KilledByPlayer bool
 	Luck           int32
@@ -350,10 +374,10 @@ type lootRollContext struct {
 
 // rollLootTable 抽取一张战利品表并返回生成的物品堆栈。
 //
-// 顺序与原版一致：先判定池条件，再按 rolls（数值提供器求值）重复"按权重
-// 选条目 -> 展开条目"；条目条件在选中后判定，因此条件不满足的条目仍可能
-// 消耗一次权重抽取。条目函数在生成堆栈时应用，池函数对每个产出的堆栈应用，
-// 最后按物品最大堆叠数拆分。
+// 顺序与原版一致：先判定池条件，再按 rolls + bonus_rolls 求值的总次数重复
+// "按权重选条目 -> 展开条目"；条目条件在选中后判定，因此条件不满足的条目
+// 仍可能消耗一次权重抽取。条目函数在生成堆栈时应用，池函数对每个产出的
+// 堆栈应用，最后按物品最大堆叠数拆分。
 //
 // 抽取使用 Server 的确定性随机源：相同的 randState/表/上下文产生相同结果。
 func rollLootTable(server *Server, table lootTable, ctx lootRollContext) []item.Stack {
@@ -363,8 +387,15 @@ func rollLootTable(server *Server, table lootTable, ctx lootRollContext) []item.
 		if !lootConditionsPass(server, pool.Conditions, ctx) {
 			continue
 		}
-		rolls := rollLootNumber(server, pool.Rolls)
-		for roll := int32(0); roll < rolls; roll++ {
+		rolls := int64(rollLootNumber(server, pool.Rolls)) +
+			int64(rollLootBonusRolls(server, pool.BonusRolls, ctx.Luck))
+		if rolls < 0 {
+			rolls = 0
+		}
+		if rolls > int64(lootMaxInt32) {
+			rolls = lootMaxInt32
+		}
+		for roll := int32(0); roll < int32(rolls); roll++ {
 			entry, ok := selectLootEntry(server, pool.Entries, ctx)
 			if !ok {
 				continue
@@ -419,6 +450,28 @@ func rollLootFloat(server *Server, provider lootNumberProvider) float64 {
 	default:
 		return 0
 	}
+}
+
+// rollLootBonusRolls 求值 pool.bonus_rolls 带来的额外抽取次数。
+//
+// 原版 LootPool 的总抽取次数为
+//
+//	rolls + floor(bonus_rolls.getFloat(context) * luck)
+//
+// 因此 bonus_rolls 只在 luck 非零时生效，负 luck 可能减少抽取次数。浮点
+// 提供器总是求值（即使 luck 为 0），以保持与原版一致的随机数消耗顺序。
+func rollLootBonusRolls(server *Server, provider lootNumberProvider, luck int32) int32 {
+	extra := math.Floor(rollLootFloat(server, provider) * float64(luck))
+	if math.IsNaN(extra) {
+		return 0
+	}
+	if extra >= float64(lootMaxInt32) {
+		return lootMaxInt32
+	}
+	if extra <= -float64(lootMaxInt32) {
+		return -lootMaxInt32
+	}
+	return int32(extra)
 }
 
 // lootNumberFloatValue 把 NaN 归一为 0，其余值（含负数）原样返回，交由
@@ -651,6 +704,12 @@ func lootEntryStacksAfterConditions(server *Server, entry lootEntry, ctx lootRol
 		stacks = []item.Stack{stack}
 	case lootEntryEmpty:
 		return nil
+	case lootEntryTag:
+		stack, ok := randomLootTagStack(server, entry.Name)
+		if !ok {
+			return nil
+		}
+		stacks = []item.Stack{stack}
 	case lootEntryAlternatives:
 		for i := range entry.Children {
 			child := entry.Children[i]
@@ -677,6 +736,37 @@ func lootEntryStacksAfterConditions(server *Server, entry lootEntry, ctx lootRol
 		stacks[i] = applyLootFunctions(server, entry.Functions, stacks[i])
 	}
 	return stacks
+}
+
+// normalizeLootItemTag 规范化物品标签名：去除首尾空白，缺少命名空间时补
+// minecraft:。静态标签表以 "minecraft:xxx" 为键。
+func normalizeLootItemTag(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	if !strings.Contains(name, ":") {
+		name = "minecraft:" + name
+	}
+	return name
+}
+
+// randomLootTagStack 从物品标签中随机选一个成员，生成数量为 1 的堆栈。
+// 标签不存在或没有任何成员时返回 false（不产出掉落）；成员 ID 不是有效
+// 物品或为 air 时同样跳过，避免生成无效堆栈。
+func randomLootTagStack(server *Server, tagName string) (item.Stack, bool) {
+	members := registry.SyncTagEntries("minecraft:item", tagName)
+	if len(members) == 0 {
+		return item.Stack{}, false
+	}
+	id := members[server.nextInt(len(members))]
+	if id <= 0 {
+		return item.Stack{}, false
+	}
+	if _, ok := registry.ItemName(id); !ok {
+		return item.Stack{}, false
+	}
+	return item.Stack{ItemID: id, Count: 1}, true
 }
 
 // lootSetCountJSON 是 minecraft:set_count 的字段子集。

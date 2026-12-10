@@ -144,7 +144,7 @@ func TestParseLootTableRejectsInvalidSchema(t *testing.T) {
 		{"missing rolls", `{"pools": [{"entries": []}]}`},
 		{"missing entries", `{"pools": [{"rolls": 1}]}`},
 		{"item without name", `{"pools": [{"rolls": 1, "entries": [{"type": "minecraft:item"}]}]}`},
-		{"tag entry", `{"pools": [{"rolls": 1, "entries": [{"type": "minecraft:tag", "name": "minecraft:logs"}]}]}`},
+		{"tag without name", `{"pools": [{"rolls": 1, "entries": [{"type": "minecraft:tag"}]}]}`},
 		{"unknown entry type", `{"pools": [{"rolls": 1, "entries": [{"type": "minecraft:loot_table", "value": "minecraft:empty"}]}]}`},
 		{"negative weight", `{"pools": [{"rolls": 1, "entries": [{"type": "minecraft:empty", "weight": -1}]}]}`},
 		{"unknown number provider", `{"pools": [{"rolls": {"type": "minecraft:score", "target": "this"}, "entries": []}]}`},
