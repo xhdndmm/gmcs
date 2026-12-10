@@ -1,0 +1,596 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+)
+
+// 进度（advancement）数据加载与玩家进度（S2.11-13）。
+//
+// 本文件只提供数据与进度基础：解析数据包中的进度定义、按 Server 惰性
+// 加载注册表，并在会话上记录条件完成状态。本阶段不发送进度数据包、
+// 不实现 /advancement 命令、不持久化玩家进度，也没有事件触发钩子。
+//
+// 支持的目录布局：
+//
+//	<world>/datapacks/<pack>/data/<namespace>/advancement/**/*.json
+//
+// 进度 ID 为 <namespace>:<相对 advancement 目录的路径去 .json>。
+// 已知限制：与 functions.go 相同，只读取未压缩的数据包目录，.zip/.jar
+// 形式的数据包被忽略；父进度必须由同一批已加载的数据包提供，本阶段
+// 没有内置原版进度数据，引用 minecraft:story/root 等原版父进度会报错。
+
+const (
+	advancementFrameTask      = "task"
+	advancementFrameGoal      = "goal"
+	advancementFrameChallenge = "challenge"
+)
+
+// advancement 是解析后的进度定义；加载完成后不再修改。
+type advancement struct {
+	ID           string
+	Parent       string
+	Display      *advancementDisplay
+	Criteria     map[string]advancementCriterion
+	Requirements advancementRequirements
+	Rewards      advancementRewards
+}
+
+// advancementDisplay 是进度的展示信息。Title/Description 保留原始 JSON
+// 文本组件，本阶段不做文本求值。
+type advancementDisplay struct {
+	Title          json.RawMessage
+	Description    json.RawMessage
+	Icon           advancementIcon
+	Frame          string
+	Background     string
+	ShowToast      bool
+	AnnounceToChat bool
+	Hidden         bool
+}
+
+// advancementIcon 是展示图标；Count 缺省（或非正）时为 1。
+type advancementIcon struct {
+	Item  string
+	Count int32
+}
+
+// advancementCriterion 是一个条件定义；Conditions 保留原始 JSON，本阶段
+// 不做条件求值。
+type advancementCriterion struct {
+	Trigger    string
+	Conditions json.RawMessage
+}
+
+// advancementRequirements 是进度完成条件：
+//   - All 对应扁平 []string：列出的条件必须全部完成（AND）；
+//   - Groups 对应 [][]string：组内条件全部完成（AND），任一组满足即可
+//     （OR-of-AND）。
+//
+// 二者互斥。JSON 缺少 requirements 或给出空数组时按“全部条件都完成”
+// 处理，此时 All 在解析阶段被填充为全部条件名。
+type advancementRequirements struct {
+	All    []string
+	Groups [][]string
+}
+
+// advancementRewards 是进度奖励；本阶段只保留数据，不发放奖励。
+// Function 为单个函数 ID（不支持新版本的多函数列表形式）。
+type advancementRewards struct {
+	Experience int32
+	Recipes    []string
+	Loot       []string
+	Function   string
+}
+
+// advancementRegistry 是按 Server 惰性加载的进度注册表；零值可用。
+type advancementRegistry struct {
+	mu      sync.Mutex
+	entries map[string]*advancement
+	loaded  bool
+	loadErr error
+}
+
+// advancementJSON 是进度文件的解码中间结构（未知字段被忽略）。
+type advancementJSON struct {
+	Display      *advancementDisplayJSON             `json:"display"`
+	Parent       string                              `json:"parent"`
+	Criteria     map[string]advancementCriterionJSON `json:"criteria"`
+	Requirements json.RawMessage                     `json:"requirements"`
+	Rewards      advancementRewardsJSON              `json:"rewards"`
+}
+
+type advancementDisplayJSON struct {
+	Title          json.RawMessage      `json:"title"`
+	Description    json.RawMessage      `json:"description"`
+	Icon           *advancementIconJSON `json:"icon"`
+	Frame          string               `json:"frame"`
+	Background     string               `json:"background"`
+	ShowToast      *bool                `json:"show_toast"`
+	AnnounceToChat *bool                `json:"announce_to_chat"`
+	Hidden         bool                 `json:"hidden"`
+}
+
+type advancementIconJSON struct {
+	Item  string `json:"item"`
+	Count int32  `json:"count"`
+}
+
+type advancementCriterionJSON struct {
+	Trigger    string          `json:"trigger"`
+	Conditions json.RawMessage `json:"conditions"`
+}
+
+type advancementRewardsJSON struct {
+	Experience int32    `json:"experience"`
+	Recipes    []string `json:"recipes"`
+	Loot       []string `json:"loot"`
+	Function   string   `json:"function"`
+}
+
+// normalizeAdvancementID 规范化进度 ID：去除空白、转小写；缺少命名空间
+// 时补 minecraft:。空字符串保持空（表示没有 parent）。
+func normalizeAdvancementID(id string) string {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if id == "" || strings.Contains(id, ":") {
+		return id
+	}
+	return "minecraft:" + id
+}
+
+// parseAdvancement 解析单个进度文件。criteria 必填；display 存在时要求
+// title/description/icon.item 齐全；requirements 引用的条件必须存在。
+func parseAdvancement(id string, data []byte) (*advancement, error) {
+	var wire advancementJSON
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return nil, err
+	}
+	if len(wire.Criteria) == 0 {
+		return nil, fmt.Errorf("缺少 criteria")
+	}
+	adv := &advancement{
+		ID:     id,
+		Parent: normalizeAdvancementID(wire.Parent),
+		Rewards: advancementRewards{
+			Experience: wire.Rewards.Experience,
+			Recipes:    wire.Rewards.Recipes,
+			Loot:       wire.Rewards.Loot,
+			Function:   wire.Rewards.Function,
+		},
+	}
+	adv.Criteria = make(map[string]advancementCriterion, len(wire.Criteria))
+	names := make([]string, 0, len(wire.Criteria))
+	for name, criterion := range wire.Criteria {
+		name = strings.TrimSpace(name)
+		trigger := strings.TrimSpace(criterion.Trigger)
+		if name == "" {
+			return nil, fmt.Errorf("criteria 含空条件名")
+		}
+		if trigger == "" {
+			return nil, fmt.Errorf("条件 %q 缺少 trigger", name)
+		}
+		if _, exists := adv.Criteria[name]; exists {
+			return nil, fmt.Errorf("条件 %q 重复", name)
+		}
+		adv.Criteria[name] = advancementCriterion{Trigger: trigger, Conditions: criterion.Conditions}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if wire.Display != nil {
+		display, err := parseAdvancementDisplay(wire.Display)
+		if err != nil {
+			return nil, err
+		}
+		adv.Display = display
+	}
+	requirements, err := parseAdvancementRequirements(wire.Requirements, adv.Criteria, names)
+	if err != nil {
+		return nil, err
+	}
+	adv.Requirements = requirements
+	return adv, nil
+}
+
+// parseAdvancementDisplay 解析展示信息并应用原版默认值：frame 缺省为
+// task，show_toast/announce_to_chat 缺省为 true，icon.count 缺省为 1。
+func parseAdvancementDisplay(wire *advancementDisplayJSON) (*advancementDisplay, error) {
+	if wire.Icon == nil || strings.TrimSpace(wire.Icon.Item) == "" {
+		return nil, fmt.Errorf("display.icon.item 不能为空")
+	}
+	if !advancementTextPresent(wire.Title) {
+		return nil, fmt.Errorf("display.title 不能为空")
+	}
+	if !advancementTextPresent(wire.Description) {
+		return nil, fmt.Errorf("display.description 不能为空")
+	}
+	frame := strings.TrimSpace(wire.Frame)
+	if frame == "" {
+		frame = advancementFrameTask
+	}
+	switch frame {
+	case advancementFrameTask, advancementFrameGoal, advancementFrameChallenge:
+	default:
+		return nil, fmt.Errorf("display.frame %q 无效", wire.Frame)
+	}
+	count := wire.Icon.Count
+	if count <= 0 {
+		count = 1
+	}
+	display := &advancementDisplay{
+		Title:          wire.Title,
+		Description:    wire.Description,
+		Icon:           advancementIcon{Item: strings.TrimSpace(wire.Icon.Item), Count: count},
+		Frame:          frame,
+		Background:     strings.TrimSpace(wire.Background),
+		ShowToast:      true,
+		AnnounceToChat: true,
+		Hidden:         wire.Hidden,
+	}
+	if wire.ShowToast != nil {
+		display.ShowToast = *wire.ShowToast
+	}
+	if wire.AnnounceToChat != nil {
+		display.AnnounceToChat = *wire.AnnounceToChat
+	}
+	return display, nil
+}
+
+// advancementTextPresent 报告原始 JSON 文本组件是否存在（null 视为缺失）。
+func advancementTextPresent(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
+// parseAdvancementRequirements 解析 requirements 的两种形状。默认值
+// defaultNames 为全部条件名（按名称排序，保证确定性）。
+func parseAdvancementRequirements(raw json.RawMessage, criteria map[string]advancementCriterion, defaultNames []string) (advancementRequirements, error) {
+	var requirements advancementRequirements
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		requirements.All = append([]string(nil), defaultNames...)
+		return requirements, nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(trimmed, &items); err != nil {
+		return advancementRequirements{}, fmt.Errorf("requirements 必须是字符串数组或字符串数组的数组: %w", err)
+	}
+	if len(items) == 0 {
+		requirements.All = append([]string(nil), defaultNames...)
+		return requirements, nil
+	}
+	if bytes.HasPrefix(bytes.TrimSpace(items[0]), []byte{'"'}) {
+		requirements.All = make([]string, 0, len(items))
+		for _, item := range items {
+			var name string
+			if err := json.Unmarshal(item, &name); err != nil {
+				return advancementRequirements{}, fmt.Errorf("requirements 不能混用字符串与数组")
+			}
+			name = strings.TrimSpace(name)
+			if err := validateAdvancementCriterionName(name, criteria); err != nil {
+				return advancementRequirements{}, err
+			}
+			requirements.All = append(requirements.All, name)
+		}
+		return requirements, nil
+	}
+	requirements.Groups = make([][]string, 0, len(items))
+	for _, item := range items {
+		var group []string
+		if err := json.Unmarshal(item, &group); err != nil {
+			return advancementRequirements{}, fmt.Errorf("requirements 不能混用字符串与数组")
+		}
+		if len(group) == 0 {
+			return advancementRequirements{}, fmt.Errorf("requirements 包含空分组")
+		}
+		for i, name := range group {
+			name = strings.TrimSpace(name)
+			if err := validateAdvancementCriterionName(name, criteria); err != nil {
+				return advancementRequirements{}, err
+			}
+			group[i] = name
+		}
+		requirements.Groups = append(requirements.Groups, group)
+	}
+	return requirements, nil
+}
+
+// validateAdvancementCriterionName 校验 requirements 引用的条件名。
+func validateAdvancementCriterionName(name string, criteria map[string]advancementCriterion) error {
+	if name == "" {
+		return fmt.Errorf("requirements 含空条件名")
+	}
+	if _, ok := criteria[name]; !ok {
+		return fmt.Errorf("requirements 引用了不存在的条件 %q", name)
+	}
+	return nil
+}
+
+// requirementsMet 报告给定已完成条件下进度是否完成。Groups 非空时按
+// OR-of-AND 求值；否则按 All 的 AND 列表求值。
+func (a *advancement) requirementsMet(progress map[string]bool) bool {
+	if len(a.Requirements.Groups) > 0 {
+		for _, group := range a.Requirements.Groups {
+			if advancementGroupMet(group, progress) {
+				return true
+			}
+		}
+		return false
+	}
+	return advancementGroupMet(a.Requirements.All, progress)
+}
+
+// advancementGroupMet 报告一个 AND 分组是否全部完成；空分组不满足。
+func advancementGroupMet(group []string, progress map[string]bool) bool {
+	if len(group) == 0 {
+		return false
+	}
+	for _, name := range group {
+		if !progress[name] {
+			return false
+		}
+	}
+	return true
+}
+
+// readAdvancementDatapack 扫描 root/datapacks 下的全部进度定义并解析
+// parent 引用。缺失 datapacks 目录视为空注册表。
+func readAdvancementDatapack(root string) (map[string]*advancement, error) {
+	advancements := make(map[string]*advancement)
+	datapacksDir := filepath.Join(root, "datapacks")
+	packs, err := os.ReadDir(datapacksDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return advancements, nil
+		}
+		return nil, err
+	}
+	for _, pack := range packs {
+		// 仅支持未压缩数据包目录；.zip/.jar 形式的数据包被忽略。
+		if !pack.IsDir() {
+			continue
+		}
+		if err := readAdvancementPack(filepath.Join(datapacksDir, pack.Name()), advancements); err != nil {
+			return nil, err
+		}
+	}
+	if err := validateAdvancementParents(advancements); err != nil {
+		return nil, err
+	}
+	return advancements, nil
+}
+
+// readAdvancementPack 读取单个数据包的 data/<namespace> 目录。
+func readAdvancementPack(packDir string, advancements map[string]*advancement) error {
+	dataDir := filepath.Join(packDir, "data")
+	namespaces, err := os.ReadDir(dataDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	for _, namespace := range namespaces {
+		if !namespace.IsDir() {
+			continue
+		}
+		if err := readAdvancementNamespace(filepath.Join(dataDir, namespace.Name()), namespace.Name(), advancements); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readAdvancementNamespace 递归读取 <namespace>/advancement 下的 .json 文件。
+// 同一 ID 出现在多个数据包时，后扫描的数据包覆盖先扫描的；os.ReadDir 按
+// 名称排序，因此字典序靠后的数据包优先。
+func readAdvancementNamespace(namespaceDir, namespace string, advancements map[string]*advancement) error {
+	advancementDir := filepath.Join(namespaceDir, "advancement")
+	return filepath.WalkDir(advancementDir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			if path == advancementDir && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(advancementDir, path)
+		if err != nil {
+			return err
+		}
+		id := normalizeAdvancementID(namespace + ":" + strings.TrimSuffix(filepath.ToSlash(rel), ".json"))
+		adv, err := parseAdvancement(id, data)
+		if err != nil {
+			return fmt.Errorf("解析进度 %s: %w", path, err)
+		}
+		advancements[id] = adv
+		return nil
+	})
+}
+
+// validateAdvancementParents 校验 parent 引用存在且没有循环。按 ID 排序
+// 遍历，保证错误信息确定。
+func validateAdvancementParents(advancements map[string]*advancement) error {
+	const (
+		advancementVisiting = 1
+		advancementVisited  = 2
+	)
+	state := make(map[string]uint8, len(advancements))
+	var visit func(id string) error
+	visit = func(id string) error {
+		switch state[id] {
+		case advancementVisiting:
+			return fmt.Errorf("进度 %q 的 parent 链存在循环引用", id)
+		case advancementVisited:
+			return nil
+		}
+		state[id] = advancementVisiting
+		adv := advancements[id]
+		if adv.Parent != "" {
+			if _, ok := advancements[adv.Parent]; !ok {
+				return fmt.Errorf("进度 %q 的 parent %q 不存在", adv.ID, adv.Parent)
+			}
+			if err := visit(adv.Parent); err != nil {
+				return err
+			}
+		}
+		state[id] = advancementVisited
+		return nil
+	}
+	ids := make([]string, 0, len(advancements))
+	for id := range advancements {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if err := visit(id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// loadAdvancementDatapack 读取 root/datapacks 下的全部进度并替换当前
+// 注册表；加载失败时保留旧注册表并缓存错误。
+func (s *Server) loadAdvancementDatapack(root string) error {
+	entries, err := readAdvancementDatapack(root)
+	registry := &s.advancements
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	registry.loaded = true
+	registry.loadErr = err
+	if err != nil {
+		return err
+	}
+	registry.entries = entries
+	return nil
+}
+
+// ensureAdvancementsLoaded 在首次访问进度时惰性加载注册表；加载失败会
+// 缓存错误，避免每次调用都重新扫描磁盘。
+func (s *Server) ensureAdvancementsLoaded() error {
+	registry := &s.advancements
+	registry.mu.Lock()
+	loaded, loadErr := registry.loaded, registry.loadErr
+	registry.mu.Unlock()
+	if loaded {
+		return loadErr
+	}
+	return s.loadAdvancementDatapack(s.config.WorldDir)
+}
+
+// advancementByID 按 ID 查找进度；ID 会被规范化。
+func (s *Server) advancementByID(id string) (*advancement, bool) {
+	normalized := normalizeAdvancementID(id)
+	if normalized == "" {
+		return nil, false
+	}
+	if err := s.ensureAdvancementsLoaded(); err != nil {
+		return nil, false
+	}
+	registry := &s.advancements
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	adv, ok := registry.entries[normalized]
+	return adv, ok
+}
+
+// grantAdvancementCriterion 将一个条件标记为已完成。返回 true 表示本次
+// 调用使进度从未完成变为完成（newly completed）；未知进度/条件、重复
+// 授予或仍未满足 requirements 时返回 false。
+func (s *Server) grantAdvancementCriterion(player *session, advancementID, criterion string) bool {
+	if player == nil {
+		return false
+	}
+	adv, ok := s.advancementByID(advancementID)
+	if !ok {
+		return false
+	}
+	criterion = strings.TrimSpace(criterion)
+	if _, ok := adv.Criteria[criterion]; !ok {
+		return false
+	}
+	player.stateMu.Lock()
+	defer player.stateMu.Unlock()
+	if player.advancementProgress == nil {
+		player.advancementProgress = make(map[string]map[string]bool)
+	}
+	progress := player.advancementProgress[adv.ID]
+	if progress == nil {
+		progress = make(map[string]bool)
+		player.advancementProgress[adv.ID] = progress
+	}
+	if progress[criterion] {
+		return false
+	}
+	wasCompleted := adv.requirementsMet(progress)
+	progress[criterion] = true
+	return !wasCompleted && adv.requirementsMet(progress)
+}
+
+// grantAdvancement 将进度的全部条件标记为已完成。
+func (s *Server) grantAdvancement(player *session, advancementID string) {
+	if player == nil {
+		return
+	}
+	adv, ok := s.advancementByID(advancementID)
+	if !ok {
+		return
+	}
+	progress := make(map[string]bool, len(adv.Criteria))
+	for name := range adv.Criteria {
+		progress[name] = true
+	}
+	player.stateMu.Lock()
+	defer player.stateMu.Unlock()
+	if player.advancementProgress == nil {
+		player.advancementProgress = make(map[string]map[string]bool)
+	}
+	player.advancementProgress[adv.ID] = progress
+}
+
+// revokeAdvancement 清除玩家在该进度上的全部条件完成状态。
+func (s *Server) revokeAdvancement(player *session, advancementID string) {
+	if player == nil {
+		return
+	}
+	adv, ok := s.advancementByID(advancementID)
+	if !ok {
+		return
+	}
+	player.stateMu.Lock()
+	delete(player.advancementProgress, adv.ID)
+	player.stateMu.Unlock()
+}
+
+// advancementCompleted 报告玩家是否已满足该进度的全部完成条件。
+func (s *Server) advancementCompleted(player *session, advancementID string) bool {
+	if player == nil {
+		return false
+	}
+	adv, ok := s.advancementByID(advancementID)
+	if !ok {
+		return false
+	}
+	player.stateMu.Lock()
+	completed := adv.requirementsMet(player.advancementProgress[adv.ID])
+	player.stateMu.Unlock()
+	return completed
+}

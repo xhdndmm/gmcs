@@ -130,6 +130,8 @@ type Server struct {
 	functionTags    map[string][]string
 	functionsLoaded bool
 	functionLoadErr error
+	// advancements 是进度定义的惰性注册表（见 advancements.go）。
+	advancements advancementRegistry
 	// playersSnap 是在线玩家列表的无锁快照（每次进出时重建）：
 	// 写缓冲 drain 在读循环每个包后遍历它（零分配零锁）。
 	playersSnap atomic.Pointer[[]*session]
