@@ -259,6 +259,11 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	sheared := false
 	snowPumpkinDrop := false
 	shearDamaged := false
+	mooshroomSheared := false
+	var mooshroomID int32
+	var mooshroomName string
+	var mooshroomNameVisible bool
+	var mooshroomYaw, mooshroomPitch float32
 
 	// 牵引绳：再次使用解除；否则绑定到玩家。物品消耗由下方统一处理。
 	if isItem(held, "minecraft:lead") {
@@ -303,6 +308,18 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		m.Equipment[protocol.EquipmentHead] = item.Empty()
 		packets = append(packets, mobEquipmentPacket(m))
 		snowPumpkinDrop = true
+		shearDamaged = true
+		sheared = true
+	} else if !m.Baby && m.Kind == mobMooshroom && isItem(held, "minecraft:shears") {
+		// 哞菇剪取（原版 Mooshroom.shear）：掉落 5 个红蘑菇、播放剪取音效，
+		// 并在原位置转换成牛。原版 convertTo 无法原地改实体类型，因此新建
+		// 一只牛并移除哞菇；自定义名沿用（与发射器剪取路径一致）。
+		m.Dead = true
+		delete(s.mobs, m.ID)
+		mooshroomSheared = true
+		mooshroomID = m.ID
+		mooshroomName, mooshroomNameVisible = m.CustomName, m.CustomNameVisible
+		mooshroomYaw, mooshroomPitch = m.Yaw, m.Pitch
 		shearDamaged = true
 		sheared = true
 	} else if !m.Baby && m.Kind == mobMooshroom && isItem(held, "minecraft:bowl") {
@@ -377,6 +394,27 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	}
 	if snowPumpkinDrop {
 		s.spawnMobLootItem(dim, x, y, z, "minecraft:carved_pumpkin", 1)
+	}
+	if mooshroomSheared {
+		// 音效先于移除包发出，客户端才能把音效定位到哞菇实体。
+		if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.mooshroom.shear"); ok {
+			s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
+				sound, protocol.SoundCategoryNeutral, mooshroomID, 1, 1, 0), x, z, s.playerSnapshot())
+		}
+		s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{mooshroomID}), x, z, s.playerSnapshot())
+		s.untrackEntityEverywhere(mooshroomID)
+		s.addMobSpawnConfigured(dim, mobCow, x, y, z, 0, false, func(cow *mob) {
+			cow.Baby = false
+			cow.AgeTicks = 0
+			cow.CustomName = mooshroomName
+			cow.CustomNameVisible = mooshroomNameVisible
+			cow.Yaw = mooshroomYaw
+			cow.Pitch = mooshroomPitch
+		})
+		// 原版哞菇固定掉落 5 个红蘑菇（gmcs 只建模红色变体）。
+		for i := 0; i < 5; i++ {
+			s.spawnMobLootItem(dim, x, y, z, "minecraft:red_mushroom", 1)
+		}
 	}
 	if shearDamaged && player.gameModeID() != uint8(config.GameModeCreative) {
 		player.damageInventoryItem(handSlot, 1)
