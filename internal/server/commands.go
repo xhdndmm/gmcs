@@ -96,6 +96,7 @@ var commands = []commandSpec{
 	{Name: "dimension", ArgName: "name", Level: 3, Node: "gmcs.command.dimension"},
 	{Name: "execute", ArgName: "command", Level: 2, Node: "gmcs.command.execute"},
 	{Name: "function", ArgName: "name", Level: 2, Node: "gmcs.command.function"},
+	{Name: "schedule", ArgName: "function|clear", Level: 2, Node: "gmcs.command.schedule"},
 	{Name: "data", ArgName: "action", Level: 2, Node: "gmcs.command.data"},
 	{Name: "locate", ArgName: "type", Level: 2, Node: "gmcs.command.locate"},
 	{Name: "tag", ArgName: "targets", Level: 2, Node: "gmcs.command.tag"},
@@ -148,6 +149,11 @@ func (s *Server) serverCommands(player *session) []protocol.CommandDef {
 
 // canUseCommand 报告玩家是否可以使用该命令（等级或权限节点任一满足）。
 func (s *Server) canUseCommand(player *session, command commandSpec) bool {
+	// 服务器自身的函数执行来源（#minecraft:load / tick 与 /schedule）
+	// 与原版控制台一样不受玩家权限限制。
+	if player.system {
+		return true
+	}
 	if s.opLevel(player.name) >= command.Level {
 		return true
 	}
@@ -426,6 +432,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleExecuteCommand(executor, player, source, rawCommandArgument(commandLine))
 	case "function":
 		s.handleFunctionCommand(executor, player, source, argument, 0)
+	case "schedule":
+		s.handleScheduleCommand(player, argument)
 	case "data":
 		s.handleDataCommand(player, source, rawCommandArgument(commandLine))
 	case "locate":
@@ -1346,6 +1354,7 @@ var commandDescriptions = map[string]string{
 	"dimension":     "/dimension <overworld|the_nether|the_end> — 切换维度",
 	"execute":       "/execute as|at|positioned|rotated|store ... run <命令> — 改变命令来源后执行，store 可把结果写入记分板",
 	"function":      "/function <命名空间:路径>|#<命名空间:标签> — 执行数据包函数或函数标签",
+	"schedule":      "/schedule function <命名空间:路径>|#<命名空间:标签> <时间> | /schedule clear <目标> — 安排/清除延迟执行的函数（时间支持 t/s/d）",
 	"data":          "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",
 	"locate":        "/locate biome <群系> — 查找附近群系",
 	"tag":           "/tag <目标> add|remove|list [标签] — 管理实体标签",

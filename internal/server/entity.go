@@ -1656,6 +1656,9 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	s.tickMaps(players)
 	s.tickWorldBorder()
 	s.tickWorldTime(players)
+	// 函数生命周期：#minecraft:load 首次、#minecraft:tick 每帧，以及
+	// 到期的 /schedule 计划函数（使用已推进的 worldAge 判断到期）。
+	s.tickFunctions()
 	s.tickWeather(players)
 	s.tickLightning(players)
 	s.tickPrecipitation(players)

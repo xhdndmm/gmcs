@@ -9,9 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -319,4 +322,237 @@ func (s *Server) executeFunctionLine(executor, player *session, source commandSo
 		return
 	}
 	s.handleFunctionCommand(executor, player, source, strings.TrimSpace(line[len(name):]), depth)
+}
+
+// 计划函数（/schedule）与函数标签生命周期（#minecraft:load / #minecraft:tick）。
+//
+// 到期刻使用 server.worldAge（原版 game time）。调度表由 scheduledMu
+// 保护，但函数执行不持锁：函数内容可以继续调用 /schedule 或发送网络包。
+
+const (
+	loadFunctionTag = "minecraft:load"
+	tickFunctionTag = "minecraft:tick"
+
+	scheduleTicksPerSecond = 20
+	scheduleTicksPerDay    = 24000
+
+	scheduleUsage = "用法：/schedule function <命名空间:路径>|#<命名空间:标签> <时间> | /schedule clear <目标>（时间支持 t/s/d 后缀，1s=20t，1d=24000t）"
+)
+
+// scheduledFunction 是一条待执行的计划函数。target 为规范化后的
+// "ns:path" 或 "#ns:tag"；executor 为空表示服务器来源（函数标签）。
+type scheduledFunction struct {
+	dueTick  int64
+	target   string
+	executor string
+}
+
+// handleScheduleCommand 执行 /schedule function|clear。
+func (s *Server) handleScheduleCommand(player *session, argument string) {
+	fields := strings.Fields(argument)
+	if len(fields) == 0 {
+		player.tryWrite(protocol.EncodeSystemChat(scheduleUsage))
+		return
+	}
+	switch strings.ToLower(fields[0]) {
+	case "function":
+		if len(fields) != 3 {
+			player.tryWrite(protocol.EncodeSystemChat(scheduleUsage))
+			return
+		}
+		target, ok := normalizeScheduleTarget(fields[1])
+		if !ok {
+			player.tryWrite(protocol.EncodeSystemChat("目标无效：需要 <命名空间:路径> 或 #<命名空间:标签>"))
+			return
+		}
+		if err := s.ensureFunctionsLoaded(); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("加载数据包函数失败：" + err.Error()))
+			return
+		}
+		if !s.scheduleTargetExists(target) {
+			player.tryWrite(protocol.EncodeSystemChat(scheduleTargetError(target)))
+			return
+		}
+		delay, err := parseScheduleTime(fields[2])
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("时间无效：" + err.Error()))
+			return
+		}
+		now := s.worldAge.Load()
+		if delay > math.MaxInt64-now {
+			player.tryWrite(protocol.EncodeSystemChat("时间无效：到期刻超出范围"))
+			return
+		}
+		s.scheduledMu.Lock()
+		s.scheduledFunctions = append(s.scheduledFunctions, scheduledFunction{
+			dueTick:  now + delay,
+			target:   target,
+			executor: player.name,
+		})
+		s.scheduledMu.Unlock()
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已安排函数 %s 在 %d tick 后执行", target, delay)))
+	case "clear":
+		if len(fields) != 2 {
+			player.tryWrite(protocol.EncodeSystemChat(scheduleUsage))
+			return
+		}
+		target, ok := normalizeScheduleTarget(fields[1])
+		if !ok {
+			player.tryWrite(protocol.EncodeSystemChat("目标无效：需要 <命名空间:路径> 或 #<命名空间:标签>"))
+			return
+		}
+		s.scheduledMu.Lock()
+		removed := 0
+		kept := s.scheduledFunctions[:0]
+		for _, scheduled := range s.scheduledFunctions {
+			if scheduled.target == target {
+				removed++
+				continue
+			}
+			kept = append(kept, scheduled)
+		}
+		s.scheduledFunctions = kept
+		s.scheduledMu.Unlock()
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已清除 %d 个计划中的 %s", removed, target)))
+	default:
+		player.tryWrite(protocol.EncodeSystemChat(scheduleUsage))
+	}
+}
+
+// normalizeScheduleTarget 规范化 /schedule 的目标并校验基本形状。
+func normalizeScheduleTarget(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	tag := strings.HasPrefix(raw, "#")
+	if tag {
+		raw = strings.TrimSpace(strings.TrimPrefix(raw, "#"))
+	}
+	id := normalizeFunctionID(raw)
+	namespace, path, ok := strings.Cut(id, ":")
+	if !ok || namespace == "" || path == "" || strings.Contains(path, ":") || strings.ContainsAny(id, " \t") {
+		return "", false
+	}
+	if tag {
+		return "#" + id, true
+	}
+	return id, true
+}
+
+// scheduleTargetExists 报告函数或函数标签是否已注册。
+func (s *Server) scheduleTargetExists(target string) bool {
+	if strings.HasPrefix(target, "#") {
+		_, ok := s.functionTagLines(strings.TrimPrefix(target, "#"))
+		return ok
+	}
+	_, ok := s.functionLines(target)
+	return ok
+}
+
+// scheduleTargetError 生成未注册目标的错误文本。
+func scheduleTargetError(target string) string {
+	if strings.HasPrefix(target, "#") {
+		return "未知函数标签：" + target
+	}
+	return "未知函数：" + target
+}
+
+// parseScheduleTime 解析 /schedule 的时间：整数 tick，或带 t/s/d 后缀的
+// 整数（1s=20t，1d=24000t）。拒绝非正数与溢出。
+func parseScheduleTime(text string) (int64, error) {
+	text = strings.ToLower(strings.TrimSpace(text))
+	if text == "" {
+		return 0, fmt.Errorf("缺少时间")
+	}
+	multiplier := int64(1)
+	switch text[len(text)-1] {
+	case 't':
+		text = text[:len(text)-1]
+	case 's':
+		text = text[:len(text)-1]
+		multiplier = scheduleTicksPerSecond
+	case 'd':
+		text = text[:len(text)-1]
+		multiplier = scheduleTicksPerDay
+	}
+	if text == "" {
+		return 0, fmt.Errorf("缺少时间数值")
+	}
+	value, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("不是有效的整数 tick 数")
+	}
+	if value <= 0 {
+		return 0, fmt.Errorf("时间必须大于 0")
+	}
+	if value > math.MaxInt64/multiplier {
+		return 0, fmt.Errorf("时间过大")
+	}
+	return value * multiplier, nil
+}
+
+// tickFunctions 推进函数生命周期：首次执行 #minecraft:load，每帧执行
+// #minecraft:tick，然后执行到期的计划函数。调用方已推进 worldAge。
+func (s *Server) tickFunctions() {
+	if err := s.ensureFunctionsLoaded(); err != nil {
+		return
+	}
+	if s.claimLoadFunctionTag() {
+		s.runFunctionTag(loadFunctionTag)
+	}
+	s.runFunctionTag(tickFunctionTag)
+	s.runDueScheduledFunctions()
+}
+
+// claimLoadFunctionTag 占位 #minecraft:load，保证它只执行一次。
+func (s *Server) claimLoadFunctionTag() bool {
+	s.functionMu.Lock()
+	defer s.functionMu.Unlock()
+	if s.functionLoadTagDone {
+		return false
+	}
+	s.functionLoadTagDone = true
+	return true
+}
+
+// runFunctionTag 在标签存在且非空时以服务器来源执行它。
+func (s *Server) runFunctionTag(tag string) {
+	if lines, ok := s.functionTagLines(tag); !ok || len(lines) == 0 {
+		return
+	}
+	executor, source := s.functionExecutionSource("")
+	s.handleFunctionCommand(executor, executor, source, "#"+tag, 0)
+}
+
+// runDueScheduledFunctions 取出并执行本帧到期的计划函数；执行在锁外进行。
+func (s *Server) runDueScheduledFunctions() {
+	now := s.worldAge.Load()
+	s.scheduledMu.Lock()
+	due := make([]scheduledFunction, 0, 4)
+	kept := s.scheduledFunctions[:0]
+	for _, scheduled := range s.scheduledFunctions {
+		if scheduled.dueTick <= now {
+			due = append(due, scheduled)
+			continue
+		}
+		kept = append(kept, scheduled)
+	}
+	s.scheduledFunctions = kept
+	s.scheduledMu.Unlock()
+	for _, scheduled := range due {
+		executor, source := s.functionExecutionSource(scheduled.executor)
+		s.handleFunctionCommand(executor, executor, source, scheduled.target, 0)
+	}
+}
+
+// functionExecutionSource 解析计划/标签函数的执行会话与命令来源：优先
+// 复用同名在线玩家（保留位置与输出），否则构造不联网的虚拟会话。
+// 空名称表示服务器来源，权限按控制台放行（见 canUseCommand）。
+func (s *Server) functionExecutionSource(name string) (*session, commandSource) {
+	if name != "" {
+		for _, player := range s.playerSnapshot() {
+			if player != nil && strings.EqualFold(player.name, name) {
+				return player, commandSourceForSession(player)
+			}
+		}
+	}
+	return &session{server: s, name: name, writer: io.Discard, system: name == ""}, commandSource{}
 }

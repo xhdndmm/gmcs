@@ -132,6 +132,12 @@ type Server struct {
 	functionLoadErr error
 	// advancements 是进度定义的惰性注册表（见 advancements.go）。
 	advancements advancementRegistry
+	// functionLoadTagDone 表示 #minecraft:load 已在本生命周期执行；
+	// 受 functionMu 保护。
+	functionLoadTagDone bool
+	// scheduledMu 保护 /schedule 注册的计划函数（见 functions.go）。
+	scheduledMu        sync.Mutex
+	scheduledFunctions []scheduledFunction
 	// playersSnap 是在线玩家列表的无锁快照（每次进出时重建）：
 	// 写缓冲 drain 在读循环每个包后遍历它（零分配零锁）。
 	playersSnap atomic.Pointer[[]*session]

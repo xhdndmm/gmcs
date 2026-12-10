@@ -79,9 +79,12 @@ type session struct {
 	// MaxConnections 限制。
 	preAuth *preAuthLease
 
-	name       string
-	uuid       [16]byte
-	entityID   int32
+	name     string
+	uuid     [16]byte
+	entityID int32
+	// system 标记服务器自身构造的虚拟会话（函数标签与计划函数的服务器
+	// 执行来源）：没有真实连接，权限校验按控制台放行。
+	system     bool
 	teleportID atomic.Int32
 	// teleportPending 是已发送但尚未收到 Confirm Teleportation 的 ID；
 	// 用于客户端预测回滚的确认与陈旧确认包过滤。
