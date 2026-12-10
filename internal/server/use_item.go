@@ -219,7 +219,7 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 
 	// 药水、牛奶与金苹果也复用 1.6 秒使用过程；药水即使饥饿/生命已满也可饮用。
 	consumable := name == "minecraft:potion" || name == "minecraft:milk_bucket" ||
-		name == "minecraft:honey_bottle" ||
+		name == "minecraft:honey_bottle" || name == "minecraft:ominous_bottle" ||
 		name == "minecraft:golden_apple" || name == "minecraft:enchanted_golden_apple"
 	if _, isFood := registry.Food(stack.ItemID); !isFood && !consumable {
 		return
@@ -287,6 +287,18 @@ func (s *session) completeEating() {
 			s.tryWrite(packet)
 		}
 		s.eatFoodAllowFull(stack.ItemID, true)
+		s.replaceConsumedWith(slot, "minecraft:glass_bottle")
+		return
+	case "minecraft:ominous_bottle":
+		// 原版不祥之瓶：不祥之兆持续 120000 tick，等级来自
+		// ominous_bottle_amplifier（0–4）；组件损坏时按 0 级处理。
+		amplifier, ok := stack.OminousBottleAmplifier()
+		if !ok {
+			amplifier = 0
+		}
+		if packet := s.applyEffect(registry.MobEffectBadOmen, 120000, amplifier, false); packet != nil {
+			s.tryWrite(packet)
+		}
 		s.replaceConsumedWith(slot, "minecraft:glass_bottle")
 		return
 	default:

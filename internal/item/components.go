@@ -40,6 +40,9 @@ const (
 	// ComponentBundleContents 是收纳袋的嵌套物品列表（原版 BundleContents）。
 	// 收纳袋不使用 ComponentContainer：两者负载结构相同，但是不同的组件。
 	ComponentBundleContents = 48
+	// ComponentOminousBottleAmplifier 是不祥之瓶饮用后不祥之兆的等级
+	// （minecraft:ominous_bottle_amplifier，VarInt 0–4）。
+	ComponentOminousBottleAmplifier = 61
 )
 
 // BannerLayer 是一层旗帜图案（图案注册名 + 染料颜色 ID 0–15）。
@@ -1235,4 +1238,19 @@ func (s Stack) BundleTake() (bundle, taken Stack, ok bool) {
 		items = items[1:]
 	}
 	return s.WithBundleContents(items), taken, true
+}
+
+// OminousBottleAmplifier 返回不祥之瓶的不祥之兆等级。组件缺失时按 0 处理
+// （对应不祥之兆 I）；组件负载损坏时返回 ok=false，调用方应回退到 0，而不是
+// 把任意字节当成有效等级。
+func (s Stack) OminousBottleAmplifier() (int32, bool) {
+	payload, present := s.Component(ComponentOminousBottleAmplifier)
+	if !present {
+		return 0, true
+	}
+	value, n, err := protocol.DecodeVarInt(payload)
+	if err != nil || n != len(payload) || value < 0 || value > 4 {
+		return 0, false
+	}
+	return value, true
 }
