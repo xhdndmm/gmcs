@@ -1091,6 +1091,9 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	if name == "minecraft:glow_lichen" {
 		return s.applyGlowLichenBoneMeal(w, dim, pos)
 	}
+	if name == seaPickleBlockName {
+		return s.applySeaPickleBoneMeal(w, dim, pos, state)
+	}
 	if name == netherWartBlockName || !isGrowableCropState(state) {
 		return false
 	}
