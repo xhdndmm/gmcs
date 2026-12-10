@@ -41,8 +41,8 @@ jobs:
   # 单元测试与 race 按包分组并行：保留全部覆盖，同时把 PR 反馈时间从
   # “全仓顺序执行”降到最慢分组。server/vanilla 等大包再按源码职责拆分，
   # 每个测试只进入一个分组；分组不完整会由 checks 立即拒绝。
-  # 大组再用 --shard N/2 做确定性二分（按排序测试名交错），避免单个
-  # 25 分钟以上的 job；两个 shard 的测试集合并集仍等于原组。
+  # 大组再用 --shard N/M 做确定性分片（按排序测试名交错），避免单个
+  # 25 分钟以上的 job；所有 shard 的测试集合并集仍等于原组。
   unit:
     name: Unit (${{ matrix.group }})
     needs: checks
@@ -55,13 +55,21 @@ jobs:
           - group: server-commands
             command: python3 scripts/test-groups.py --suite server --group commands
           - group: server-entities-1
-            command: python3 scripts/test-groups.py --suite server --group entities --shard 1/2
+            command: python3 scripts/test-groups.py --suite server --group entities --shard 1/4
           - group: server-entities-2
-            command: python3 scripts/test-groups.py --suite server --group entities --shard 2/2
+            command: python3 scripts/test-groups.py --suite server --group entities --shard 2/4
+          - group: server-entities-3
+            command: python3 scripts/test-groups.py --suite server --group entities --shard 3/4
+          - group: server-entities-4
+            command: python3 scripts/test-groups.py --suite server --group entities --shard 4/4
           - group: server-gameplay-1
-            command: python3 scripts/test-groups.py --suite server --group gameplay --shard 1/2
+            command: python3 scripts/test-groups.py --suite server --group gameplay --shard 1/4
           - group: server-gameplay-2
-            command: python3 scripts/test-groups.py --suite server --group gameplay --shard 2/2
+            command: python3 scripts/test-groups.py --suite server --group gameplay --shard 2/4
+          - group: server-gameplay-3
+            command: python3 scripts/test-groups.py --suite server --group gameplay --shard 3/4
+          - group: server-gameplay-4
+            command: python3 scripts/test-groups.py --suite server --group gameplay --shard 4/4
           - group: server-blocks-1
             command: python3 scripts/test-groups.py --suite server --group blocks --shard 1/2
           - group: server-blocks-2
@@ -121,13 +129,21 @@ jobs:
           - group: server-commands
             command: python3 scripts/test-groups.py --suite server --group commands
           - group: server-entities-1
-            command: python3 scripts/test-groups.py --suite server --group entities --shard 1/2
+            command: python3 scripts/test-groups.py --suite server --group entities --shard 1/4
           - group: server-entities-2
-            command: python3 scripts/test-groups.py --suite server --group entities --shard 2/2
+            command: python3 scripts/test-groups.py --suite server --group entities --shard 2/4
+          - group: server-entities-3
+            command: python3 scripts/test-groups.py --suite server --group entities --shard 3/4
+          - group: server-entities-4
+            command: python3 scripts/test-groups.py --suite server --group entities --shard 4/4
           - group: server-gameplay-1
-            command: python3 scripts/test-groups.py --suite server --group gameplay --shard 1/2
+            command: python3 scripts/test-groups.py --suite server --group gameplay --shard 1/4
           - group: server-gameplay-2
-            command: python3 scripts/test-groups.py --suite server --group gameplay --shard 2/2
+            command: python3 scripts/test-groups.py --suite server --group gameplay --shard 2/4
+          - group: server-gameplay-3
+            command: python3 scripts/test-groups.py --suite server --group gameplay --shard 3/4
+          - group: server-gameplay-4
+            command: python3 scripts/test-groups.py --suite server --group gameplay --shard 4/4
           - group: server-blocks-1
             command: python3 scripts/test-groups.py --suite server --group blocks --shard 1/2
           - group: server-blocks-2
