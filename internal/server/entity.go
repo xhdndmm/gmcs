@@ -874,6 +874,8 @@ type mob struct {
 	MannequinProfileProperties *profileProperties
 
 	AttackCooldown int
+	// PufferPoisonCooldown 是河豚下一次给附近玩家施加中毒的冷却 tick。
+	PufferPoisonCooldown int
 	// NoActionTime 对应原版 Mob.noActionTime：远离玩家且长期未进入
 	// 32 格范围时，每 tick 有 1/800 概率触发随机消失。
 	NoActionTime int
@@ -1760,6 +1762,7 @@ func (s *Server) tickMobs(players []*session) {
 	// 雪傀儡雪迹同理：锁内只记录位置，解锁后再写方块并广播。
 	var snowTrails []pendingSnowTrail
 	var catGifts []pendingCatGift
+	var pufferPoisonTargets []*session
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -2061,6 +2064,17 @@ func (s *Server) tickMobs(players []*session) {
 			delete(s.mobs, id)
 			removals = append(removals, id)
 			continue
+		}
+		if m.Kind == mobPufferfish {
+			// 河豚膨胀时使附近玩家中毒；原版在接触时施加，gmcs 用 2.5 格
+			// 邻近 + 100 tick 冷却近似（客户端膨胀动画未实现）。
+			if m.PufferPoisonCooldown > 0 {
+				m.PufferPoisonCooldown--
+			}
+			if nearestPlayer != nil && playerDistance <= 2.5 && m.PufferPoisonCooldown <= 0 {
+				m.PufferPoisonCooldown = 100
+				pufferPoisonTargets = append(pufferPoisonTargets, nearestPlayer)
+			}
 		}
 		if m.Kind == mobPanda {
 			if m.PandaRollTicks > 0 {
@@ -2913,6 +2927,15 @@ func (s *Server) tickMobs(players []*session) {
 		}
 	}
 	s.entityMu.Unlock()
+
+	for _, target := range pufferPoisonTargets {
+		if target == nil || target.isDead() {
+			continue
+		}
+		if packet := target.applyEffect(registry.MobEffectPoison, 60, 0, false); packet != nil {
+			target.tryWrite(packet)
+		}
+	}
 
 	// Wither 血条按维度同步（死亡/移除后自动 remove）。
 	s.syncBossBars(players)
