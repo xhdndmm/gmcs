@@ -784,6 +784,19 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		s.registerCrop(dim, placeX, placeY, placeZ)
 	}
 	s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(state))
+	if name == "minecraft:wet_sponge" && dim == world.DimensionNether {
+		// 原版 WetSpongeBlock.onPlace：超热维度（下界）里湿海绵放下即变干，
+		// 播放熄火音效（不产生水）。
+		if dry, ok := registry.BlockStateIDs["minecraft:sponge"]; ok && w.SetBlock(placeX, placeY, placeZ, dry) {
+			state = dry
+			s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(dry))
+			if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.fire.extinguish"); ok {
+				s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
+					float64(placeX)+0.5, float64(placeY)+0.5, float64(placeZ)+0.5, 1, 1, 0),
+					dim, float64(placeX)+0.5, float64(placeZ)+0.5, nil)
+			}
+		}
+	}
 	if name == "minecraft:sponge" {
 		if absorbed := s.absorbSpongeWater(dim, w, placeX, placeY, placeZ); absorbed > 0 {
 			if wet, ok := registry.BlockStateIDs["minecraft:wet_sponge"]; ok && w.SetBlock(placeX, placeY, placeZ, wet) {
