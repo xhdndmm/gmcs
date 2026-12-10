@@ -240,6 +240,7 @@ type Server struct {
 	drownDamageTypeID    int32
 	hotFloorDamageTypeID int32
 	cactusDamageTypeID   int32
+	campfireDamageTypeID int32
 	starveDamageTypeID   int32
 	soundMobHurt         int32
 	soundMobDeath        int32

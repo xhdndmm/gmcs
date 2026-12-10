@@ -81,6 +81,11 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 	if blocks.cactus {
 		s.damageMob(m, envCactusDamage, s.cactusDamageTypeID, &env)
 	}
+	// 营火/灵魂营火：站在点燃的营火上受到火焰伤害（原版 CampfireBlock 的
+	// entityInside，1 点/2 点；伤害频率由 0.5 秒受击无敌帧限制）。
+	if damage, ok := standingCampfireDamage(w, m.X, m.Y, m.Z); ok {
+		s.damageMob(m, damage, s.campfireDamageTypeID, &env)
+	}
 	// 火免生物（凋灵骷髅等）不会被点燃，也不受火焰伤害；岩浆伤害仍生效。
 	fireImmune := mobKinds[m.Kind].fireImmune || fireResistant
 	if fireImmune {
@@ -164,7 +169,8 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 	}
 	// 抗火效果免疫火焰/岩浆伤害（与原版 MobEffectInstance Fire Resistance 一致）。
 	if m.Effects[registry.MobEffectFireResistance].active &&
-		(damageTypeID == s.fireDamageTypeID || damageTypeID == s.lavaDamageTypeID) {
+		(damageTypeID == s.fireDamageTypeID || damageTypeID == s.lavaDamageTypeID ||
+			damageTypeID == s.campfireDamageTypeID) {
 		return false
 	}
 	m.HurtCooldown = mobHurtCooldownTicks

@@ -1276,7 +1276,8 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 	// 火焰抗性完全免疫火焰/岩浆/岩浆块伤害（原版 LivingEntity.hurt 的
 	// isDamageSourceFire 分支）。
 	if s.hasEffect(registry.MobEffectFireResistance) &&
-		(damageTypeID == server.fireDamageTypeID || damageTypeID == server.lavaDamageTypeID || damageTypeID == server.hotFloorDamageTypeID) {
+		(damageTypeID == server.fireDamageTypeID || damageTypeID == server.lavaDamageTypeID ||
+			damageTypeID == server.hotFloorDamageTypeID || damageTypeID == server.campfireDamageTypeID) {
 		return s.health, s.food, s.saturation, false, false, -1
 	}
 	s.stateMu.Lock()

@@ -301,6 +301,12 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 		server.damagePlayerWithMessage(s, envCactusDamage, "cactus", 0, server.cactusDamageTypeID, nil,
 			"%s was pricked to death")
 	}
+	// 营火/灵魂营火：站在点燃的营火上受到火焰伤害（原版 CampfireBlock 的
+	// entityInside；1 点/2 点，伤害频率由 0.5 秒受击无敌帧限制）。
+	if damage, ok := standingCampfireDamage(w, x, y, z); ok {
+		server.damagePlayerWithMessage(s, damage, "campfire", 0, server.campfireDamageTypeID, nil,
+			"%s walked into a campfire")
+	}
 	// 流体推动：原版玩家在水中同样受水流/岩浆流推动。客户端负责位移，
 	// 服务端发送实体速度包；骑乘载具时由载具物理处理，避免双重推动。
 	if (inWater || inLava) && s.mountedVehicle.Load() == 0 {
