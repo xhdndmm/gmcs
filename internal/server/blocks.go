@@ -133,6 +133,11 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 			s.destroyContainer(dim, player, x, y, z, def)
 		}
 	}
+	// 破坏合成器：9 个输入槽与输出槽的内容掉落到世界并清除方块实体
+	// （原版 BaseContainerBlockEntity.preRemoveSideEffects 的容器内容掉落）。
+	if name, ok := s.blockNameOf(current); ok && name == crafterBlockName {
+		s.dropCrafterContents(dim, x, y, z)
+	}
 	// 破坏唱片机：掉出唱片并删除方块实体（原版 JukeboxBlock.onRemove 的
 	// Containers.dropContents）。不清理方块实体时唱片会留在已破坏的位置。
 	if name, ok := s.blockNameOf(current); ok && name == jukeboxBlockName {
