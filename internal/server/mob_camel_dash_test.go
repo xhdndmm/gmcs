@@ -106,7 +106,7 @@ func TestCamelDashStartRidingJump(t *testing.T) {
 // TestCamelDashCooldownBlocksRetrigger 验证冷却期间重复 START_RIDING_JUMP
 // 不会重置速度/冷却；冷却结束后 dash_ready 音效发出。
 func TestCamelDashCooldownBlocksRetrigger(t *testing.T) {
-	instance, player, camel, conn := camelDashTestServer(t, "CamelDashCooldown")
+	instance, player, camel, conn := camelDashTestServer(t, "CamelDashCool")
 	defer conn.Close()
 	instance.handlePlayerCommand(player, player.entityID, playerCommandActionStartRidingJump, 100)
 	instance.entityMu.Lock()

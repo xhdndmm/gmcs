@@ -56,8 +56,16 @@ func batMetadataValue(t *testing.T, packets [][]byte, entityID int32, index, val
 func batWorldEvent(t *testing.T, packets [][]byte, effectID int32) bool {
 	t.Helper()
 	for _, packet := range packets {
-		if packetField(t, packet, 1) == protocol.PlayPacketIDWorldEvent &&
-			packetField(t, packet, 2) == effectID {
+		packetID, offset, err := protocol.DecodeVarInt(packet)
+		if err != nil || packetID != protocol.PlayPacketIDWorldEvent {
+			continue
+		}
+		// World Event 的 effectID 是固定 4 字节 int32，不是 VarInt。
+		got, _, err := protocol.DecodeInt32(packet, offset)
+		if err != nil {
+			t.Fatalf("解码 World Event effectID: %v", err)
+		}
+		if got == effectID {
 			return true
 		}
 	}
@@ -269,7 +277,7 @@ func TestHorseJumpStartRidingJump(t *testing.T) {
 // （PlayerRideableJumping.getJumpCooldown 默认 0）：抬身窗口内再次接收
 // START_RIDING_JUMP 会按新的蓄力值重置竖直速度与抬身计时。
 func TestHorseJumpNoCooldownRetrigger(t *testing.T) {
-	instance, player, horse, conn := horseJumpTestServer(t, "HorseJumpRetrigger")
+	instance, player, horse, conn := horseJumpTestServer(t, "HorseRetrig")
 	defer conn.Close()
 
 	instance.handlePlayerCommand(player, player.entityID, playerCommandActionStartRidingJump, 30)
@@ -297,7 +305,7 @@ func TestHorseJumpNoCooldownRetrigger(t *testing.T) {
 // TestHorseJumpRequiresSaddleAndRider 验证未上鞍的马不会响应
 // START_RIDING_JUMP（原版 PlayerRideableJumping.canJump 要求已装备鞍）。
 func TestHorseJumpRequiresSaddleAndRider(t *testing.T) {
-	instance, player, horse, conn := horseJumpTestServer(t, "HorseJumpNoSaddle")
+	instance, player, horse, conn := horseJumpTestServer(t, "HorseNoSaddle")
 	defer conn.Close()
 
 	instance.entityMu.Lock()

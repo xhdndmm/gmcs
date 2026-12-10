@@ -266,6 +266,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestClientboundLayoutEntityHeadRotation"},
 	},
 	{
+		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataArmadilloState",
+		sample: func() []byte {
+			return EncodeEntityMetadataArmadilloState(42, 1)
+		},
+		verifiedBy: []string{"TestEncodeEntityMetadataArmadilloState"},
+	},
+	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataBlockState",
 		sample: func() []byte {
 			return EncodeEntityMetadataBlockState(42, 9, 1234)
@@ -342,6 +349,14 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeEntityMetadataOptionalBlockPos(42, 8, &[3]int{10, 64, -3})
 		},
 		verifiedBy: []string{"TestEncodeEntityMetadataOptionalBlockPos"},
+	},
+	{
+		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataOptionalInt",
+		sample: func() []byte {
+			value := int32(7)
+			return EncodeEntityMetadataOptionalInt(42, 19, &value)
+		},
+		verifiedBy: []string{"TestEncodeEntityMetadataOptionalInt"},
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataOptionalText",

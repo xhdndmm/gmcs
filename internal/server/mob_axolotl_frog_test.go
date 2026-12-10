@@ -242,7 +242,7 @@ func TestFrogTongueHonorsEatCooldown(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
-	instance, _ := joinServer(t, cfg, "FrogTongueCooldown")
+	instance, _ := joinServer(t, cfg, "FrogTongueCool")
 	x, y, z := instance.spawnPositionFor(world.DimensionOverworld)
 	frog := instance.addMob(world.DimensionOverworld, mobFrog, x, y, z)
 	if frog == nil {

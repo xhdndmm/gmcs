@@ -765,6 +765,71 @@ func TestEncodeEntityMetadataFrogVariant(t *testing.T) {
 	}
 }
 
+func TestEncodeEntityMetadataArmadilloState(t *testing.T) {
+	packet := EncodeEntityMetadataArmadilloState(7, 2)
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayPacketIDEntityMetadata {
+		t.Fatalf("metadata id = %#x (err=%v)", packetID, err)
+	}
+	_, offset, err = decodeVarIntAt(packet, offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if packet[offset] != EntityMetadataArmadilloStateIndex {
+		t.Fatalf("metadata index = %d, want %d", packet[offset], EntityMetadataArmadilloStateIndex)
+	}
+	offset++
+	metaType, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || metaType != EntityMetadataArmadilloStateType {
+		t.Fatalf("metadata type = %d (err=%v), want %d", metaType, err, EntityMetadataArmadilloStateType)
+	}
+	state, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || state != 2 {
+		t.Fatalf("armadillo state = %d (err=%v), want 2", state, err)
+	}
+	if offset >= len(packet) || packet[offset] != 0xFF {
+		t.Fatal("terminator missing")
+	}
+}
+
+func TestEncodeEntityMetadataOptionalInt(t *testing.T) {
+	absent := EncodeEntityMetadataOptionalInt(7, 19, nil)
+	value := int32(7)
+	present := EncodeEntityMetadataOptionalInt(7, 19, &value)
+	for name, packet := range map[string][]byte{"absent": absent, "present": present} {
+		packetID, offset, err := DecodeVarInt(packet)
+		if err != nil || packetID != PlayPacketIDEntityMetadata {
+			t.Fatalf("%s: metadata id = %#x (err=%v)", name, packetID, err)
+		}
+		_, offset, err = decodeVarIntAt(packet, offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if packet[offset] != 19 {
+			t.Fatalf("%s: metadata index = %d, want 19", name, packet[offset])
+		}
+		offset++
+		metaType, offset, err := decodeVarIntAt(packet, offset)
+		if err != nil || metaType != EntityMetadataOptionalIntType {
+			t.Fatalf("%s: metadata type = %d (err=%v), want %d", name, metaType, err, EntityMetadataOptionalIntType)
+		}
+		got, offset, err := decodeVarIntAt(packet, offset)
+		if err != nil {
+			t.Fatalf("%s: decode value: %v", name, err)
+		}
+		want := int32(0)
+		if name == "present" {
+			want = 8
+		}
+		if got != want {
+			t.Fatalf("%s: optional value = %d, want %d", name, got, want)
+		}
+		if offset >= len(packet) || packet[offset] != 0xFF {
+			t.Fatalf("%s: terminator missing", name)
+		}
+	}
+}
+
 func TestEncodeEntityMetadataPose(t *testing.T) {
 	packet := EncodeEntityMetadataPose(7, EntityMetadataPoseIndex, 5)
 	packetID, offset, err := DecodeVarInt(packet)
