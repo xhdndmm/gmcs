@@ -201,7 +201,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 
 ## 验证级别与测试覆盖
 
-本节逐项列出 `internal/protocol` 全部 **119** 个导出 `Encode*` 编码函数的验证
+本节逐项列出 `internal/protocol` 全部 **120** 个导出 `Encode*` 编码函数的验证
 级别与测试依据。唯一数据来源是 `internal/protocol/packet_audit_test.go` 的
 `clientboundPackets` 表：
 
@@ -312,6 +312,7 @@ int16/int32/int64 定长大端、optional 缺失/存在、UUID 16 字节二进�
 | `EncodeMerchantOffers` | play | 0x32 | layout | `TestClientboundLayoutMerchantOffers` |
 | `EncodeMoveVehicle` | play | 0x37 | layout | `TestClientboundLayoutMoveVehicle` |
 | `EncodeMovingPistonBlockEntity` | play | 0x06 | layout | `TestEncodeMovingPistonBlockEntity` |
+| `EncodeMountScreenOpen` | play | 0x28 | layout | `TestEncodeMountScreenOpen` |
 | `EncodeOpenScreen` | play | 0x39 | layout | `TestClientboundLayoutOpenScreen` |
 | `EncodePlaceGhostRecipe` | play | 0x3D | layout | `TestClientboundLayoutPlaceGhostRecipe` |
 | `EncodePlayDisconnect` | play | 0x20 | layout | `TestClientboundLayoutPlayDisconnect` |

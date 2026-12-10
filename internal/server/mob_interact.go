@@ -103,7 +103,13 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 		s.entityMu.Unlock()
 		return false
 	}
-	if !m.Saddle {
+	// 食物优先于骑乘（原版 Animal/AbstractHorse.mobInteract 先处理喂食）；
+	// 返回 false 交给 handleInteract 的食物/繁殖分支。
+	if mobAcceptsFood(m.Kind, player.inventory.Get(slot)) {
+		s.entityMu.Unlock()
+		return false
+	}
+	if !m.Saddle && mobRequiresSaddle(m.Kind) {
 		held := player.inventory.Get(slot)
 		heldName, _ := registry.ItemName(held.ItemID)
 		if m.Kind == mobHappyGhast {
@@ -116,6 +122,12 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 			return false
 		}
 		m.Saddle = true
+		// gmcs 没有独立的马驯服小游戏；给可骑乘的 AbstractHorse 上鞍即视为
+		// 已驯服，使箱子驴/骡与羊驼的箱子交互可达（原版由驯服流程设置）。
+		switch m.Kind {
+		case mobHorse, mobDonkey, mobMule, mobCamel:
+			m.Tamed = true
+		}
 		id, dim, x, z := m.ID, m.Dim, m.X, m.Z
 		s.entityMu.Unlock()
 		if player.gameModeID() != uint8(config.GameModeCreative) {
@@ -137,18 +149,30 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 		}
 		return true
 	}
-	if m.Passenger != nil {
+	// 羊驼/商队羊驼没有鞍槽：驯服后可直接骑乘；其他生物必须已上鞍。
+	if !mobRequiresSaddle(m.Kind) {
+		if !m.Tamed {
+			// 原版羊驼通过反复骑乘驯服；gmcs 简化为首次骑乘即驯服。
+			m.Tamed = true
+		}
+	} else if !m.Saddle {
 		s.entityMu.Unlock()
 		return false
 	}
-	m.Passenger = player
+	seatIndex := m.passengerCount()
+	if seatIndex >= mobMaxPassengers(m.Kind) || !m.addPassenger(player) {
+		s.entityMu.Unlock()
+		return false
+	}
 	player.mountedVehicle.Store(m.ID)
 	player.vehicleInput.Store(0)
 	player.resetMovementState()
-	id, dim, x, y, z, yaw := m.ID, m.Dim, m.X, m.Y, m.Z, m.Yaw
+	id, dim := m.ID, m.Dim
+	x, y, z := mobSeatPosition(m, seatIndex)
+	yaw := m.Yaw
+	packet := protocol.EncodeSetPassengers(id, mobPassengerIDs(m))
 	s.entityMu.Unlock()
-	player.setPlayerPosition(x, y+mountedMobSeatHeightFor(m.Kind), z, yaw, player.pitchOrZero())
-	packet := protocol.EncodeSetPassengers(id, []int32{player.entityID})
+	player.setPlayerPosition(x, y, z, yaw, player.pitchOrZero())
 	player.tryWrite(packet)
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	return true
@@ -177,6 +201,11 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	}
 	// 已驯服猫/狼/鹦鹉：空手右键切换坐下/站起（原版 TamableAnimal）。
 	if s.tryToggleTamedSitting(player, details) {
+		return
+	}
+	// 箱子驴/骡/羊驼：已装备箱子时打开骑乘容器窗口；未装备时手持箱子
+	// 可装备。必须在骑乘路径之前处理，否则右键会被当作上马。
+	if s.tryChestedMobInteraction(player, details.TargetID, details.Hand) {
 		return
 	}
 	// 猪：空手骑乘已上鞍的猪；手持鞍时先上鞍。

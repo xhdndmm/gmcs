@@ -652,7 +652,15 @@ func (s *session) playReadLoop() {
 		// Client Tick End，因此实际接近逐 tick 检查）。
 		s.updateEating()
 		// 打开的窗口是否仍然有效（原版 stillValid 每 tick 检查）。
-		s.validateOpenWindow()
+		// 实体容器（箱子船/箱子矿车/箱子驴等）没有方块，改查实体是否
+		// 仍存在并在交互距离内；containerStillValid 只适用于方块容器。
+		if container := s.connContainer(); container != nil && (container.mob != nil || container.vehicle != nil) {
+			if !s.server.entityContainerStillValid(s, container) {
+				s.server.closeContainer(s, true)
+			}
+		} else {
+			s.validateOpenWindow()
+		}
 		// 装备快照（活动栏/盔甲变化随 Set Equipment 广播给其他玩家）。
 		s.refreshEquipmentSnapshot()
 		// 本包产生的响应写入（tryWrite 等）合并在循环底一次性写出；

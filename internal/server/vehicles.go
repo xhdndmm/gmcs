@@ -248,27 +248,131 @@ func (s *Server) tryOpenVehicleContainer(player *session, vehicleID int32) bool 
 		s.entityMu.Unlock()
 		return false
 	}
-	container := &containerState{
-		dim: v.Dim, pos: [3]int{int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z))},
-		slots: append([]item.Stack(nil), v.Storage...), viewers: make(map[*session]struct{}), vehicle: v,
-	}
 	title := "Chest Boat"
 	if strings.Contains(v.ItemName, "chest_minecart") {
 		title = "Chest Minecart"
 	}
+	dim := v.Dim
+	storage := append([]item.Stack(nil), v.Storage...)
+	s.entityMu.Unlock()
+
+	def := &containerDef{Slots: len(storage), Title: title}
 	if menu, ok := registry.StaticEntryID("minecraft:menu", "minecraft:generic_9x3"); ok {
-		container.def = &containerDef{MenuType: menu, Slots: len(container.slots), Title: title}
+		def.MenuType = menu
 	}
-	container.viewers[player] = struct{}{}
+	container := s.registerEntityViewer(dim, vehicleID, def, storage, nil, v, player)
+	if container.def == nil || container.def.MenuType == 0 {
+		container.mu.Lock()
+		delete(container.viewers, player)
+		container.mu.Unlock()
+		return false
+	}
 	player.setConnContainer(container)
 	player.windowID = player.nextWindowID()
 	player.windowState = 0
-	s.entityMu.Unlock()
-	if container.def == nil {
-		player.setConnContainer(nil)
+	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, container.def.MenuType, container.def.Title)); err != nil {
+		return true
+	}
+	s.sendContainerContent(player, container)
+	return true
+}
+
+// tryChestedMobInteraction 处理箱子驴/骡/羊驼的箱子交互：潜行右键已装备
+// 箱子时打开骑乘容器窗口；未潜行时手持箱子可装备箱子。非潜行右键由
+// tryPigInteraction 走骑乘路径。
+// 对照 1.21.11 AbstractChestedHorse.mobInteract / AbstractHorse.mobInteract：
+// 潜行(tamed + isSecondaryUseActive)时 openCustomInventoryScreen；否则食物
+// 优先，再处理箱子物品并最终 doPlayerRide。此处按需求只对已装备箱子的
+// 驴/骡/羊驼打开窗口。
+func (s *Server) tryChestedMobInteraction(player *session, targetID int32, hand int32) bool {
+	if player == nil || player.isDead() {
 		return false
 	}
-	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, container.def.MenuType, container.def.Title)); err != nil {
+	handSlot := player.selectedHotbarSlot()
+	if hand == 1 {
+		handSlot = item.SlotOffhand
+	}
+	held := player.inventory.Get(handSlot)
+	px, py, pz, _, _ := player.playerPosition()
+
+	s.entityMu.Lock()
+	m := s.mobs[targetID]
+	if m == nil || m.Dead || !mobHasChestKind(m.Kind) || m.Baby || !m.Tamed ||
+		m.Dim != player.dimensionID() ||
+		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 3 {
+		s.entityMu.Unlock()
+		return false
+	}
+	if player.sneaking {
+		if !m.Chest {
+			s.entityMu.Unlock()
+			return false
+		}
+		id := m.ID
+		s.entityMu.Unlock()
+		return s.openChestedMobContainer(player, id)
+	}
+	if m.Chest || !isItem(held, "minecraft:chest") {
+		s.entityMu.Unlock()
+		return false
+	}
+	m.Chest = true
+	m.Storage = make([]item.Stack, mobChestStorageSlots(m))
+	id, dim, x, z := m.ID, m.Dim, m.X, m.Z
+	s.entityMu.Unlock()
+
+	// 原版 ItemStack.consume：生存模式消耗一个箱子，创造模式不消耗。
+	s.consumeItemAt(player, handSlot)
+	s.broadcastToNearby(dim, protocol.EncodeEntityMetadataBool(
+		id, protocol.EntityMetadataChestedHorseChestIndex, true), x, z, s.playerSnapshot())
+	return true
+}
+
+// openChestedMobContainer 打开箱子驴/骡/羊驼的 HorseInventoryMenu。
+// 菜单槽位为 [鞍, body 装备, 3 × columns 库存, 36 玩家物品栏]；
+// 1.21.11 使用 Mount Screen Open（0x28）而不是通用 Open Screen。
+func (s *Server) openChestedMobContainer(player *session, mobID int32) bool {
+	if player == nil || player.connContainer() != nil || player.getOpenCraft() != nil {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	s.entityMu.Lock()
+	m := s.mobs[mobID]
+	if m == nil || m.Dead || !mobHasChestKind(m.Kind) || !m.Tamed || m.Baby || !m.Chest ||
+		m.Dim != player.dimensionID() ||
+		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 3 {
+		s.entityMu.Unlock()
+		return false
+	}
+	columns := mobChestColumns(m)
+	if columns <= 0 {
+		s.entityMu.Unlock()
+		return false
+	}
+	storageSlots := columns * 3
+	storage := make([]item.Stack, storageSlots)
+	copy(storage, m.Storage)
+	body := m.Equipment[protocol.EquipmentBody]
+	saddle := item.Empty()
+	if m.Saddle {
+		if stack, err := item.FromName("minecraft:saddle", 1); err == nil {
+			saddle = stack
+		}
+	}
+	dim := m.Dim
+	s.entityMu.Unlock()
+
+	// HorseInventoryMenu：2 个装备槽 + 库存 + 玩家物品栏。
+	slots := make([]item.Stack, 0, 2+storageSlots)
+	slots = append(slots, saddle, body)
+	slots = append(slots, storage...)
+	def := &containerDef{Slots: storageSlots}
+	container := s.registerEntityViewer(dim, mobID, def, slots, m, nil, player)
+	player.setConnContainer(container)
+	player.windowID = player.nextWindowID()
+	player.windowState = 0
+	if err := player.writePacket(protocol.EncodeMountScreenOpen(
+		player.windowID, int32(columns), mobID)); err != nil {
 		return true
 	}
 	s.sendContainerContent(player, container)
@@ -346,39 +450,58 @@ func (s *session) pitchOrZero() float32 {
 	return pitch
 }
 
-// dismountMob 让玩家离开可骑乘生物（当前为猪）；不是该生物的乘客时返回 false。
+// dismountMob 让玩家离开可骑乘生物；不是该生物的乘客时返回 false。
+// 主骑手下马时若后座还有乘客，则把后座提升为主骑手并广播新的
+// Set Passengers 顺序（原版乘客列表前移）。
 func (s *Server) dismountMob(player *session, id int32) bool {
 	s.entityMu.Lock()
 	m := s.mobs[id]
-	var dim world.Dimension
-	var x, y, z float64
-	var yaw float32
-	if m == nil || m.Passenger != player {
+	if m == nil || !m.removePassenger(player) {
 		s.entityMu.Unlock()
 		return false
 	}
-	m.Passenger = nil
-	dim, x, y, z, yaw = m.Dim, m.X, m.Y, m.Z, m.Yaw
+	dim, x, y, z, yaw := m.Dim, m.X, m.Y, m.Z, m.Yaw
+	var promoted *session
+	var promotedX, promotedY, promotedZ float64
+	if m.Passenger != nil && m.Passenger != player {
+		promoted = m.Passenger
+		promotedX, promotedY, promotedZ = mobSeatPosition(m, 0)
+	}
+	ids := mobPassengerIDs(m)
 	s.entityMu.Unlock()
+
 	player.setPlayerPosition(x, y+0.7, z, yaw, 0)
 	player.resyncPosition()
-	packet := protocol.EncodeSetPassengers(id, nil)
+	if promoted != nil {
+		promoted.setPlayerPosition(promotedX, promotedY, promotedZ, yaw, 0)
+	}
+	packet := protocol.EncodeSetPassengers(id, ids)
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	return true
 }
 
-// clearMobPassenger 在玩家死亡/断线时清理猪的座位。
+// clearMobPassenger 在玩家死亡/断线时清理可骑乘生物的座位；主骑手离开时
+// 同样把后座提升为主骑手。
 func (s *Server) clearMobPassenger(player *session, id int32) bool {
 	s.entityMu.Lock()
 	m := s.mobs[id]
-	if m == nil || m.Passenger != player {
+	if m == nil || !m.removePassenger(player) {
 		s.entityMu.Unlock()
 		return false
 	}
-	m.Passenger = nil
-	dim, x, z := m.Dim, m.X, m.Z
+	dim, x, z, yaw := m.Dim, m.X, m.Z, m.Yaw
+	var promoted *session
+	var promotedX, promotedY, promotedZ float64
+	if m.Passenger != nil && m.Passenger != player {
+		promoted = m.Passenger
+		promotedX, promotedY, promotedZ = mobSeatPosition(m, 0)
+	}
+	ids := mobPassengerIDs(m)
 	s.entityMu.Unlock()
-	packet := protocol.EncodeSetPassengers(id, nil)
+	if promoted != nil {
+		promoted.setPlayerPosition(promotedX, promotedY, promotedZ, yaw, 0)
+	}
+	packet := protocol.EncodeSetPassengers(id, ids)
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	return true
 }
@@ -465,6 +588,7 @@ func (s *Server) tryAttackVehicle(player *session, targetID int32) bool {
 	passenger := v.Passenger
 	if passenger != nil {
 		passenger.mountedVehicle.Store(0)
+		passenger.vehicleInput.Store(0)
 		v.Passenger = nil
 	}
 	dim, x, y, z := v.Dim, v.X, v.Y, v.Z
@@ -473,9 +597,14 @@ func (s *Server) tryAttackVehicle(player *session, targetID int32) bool {
 	delete(s.vehicles, targetID)
 	s.entityMu.Unlock()
 
+	// 载具被移除后必须先解除乘客关系，再广播 Remove Entities；否则客户端
+	// 会继续把玩家渲染在已删除的载具上。
+	s.closeEntityContainer(dim, targetID)
 	if passenger != nil {
 		passenger.setPlayerPosition(x, y+0.7, z, passenger.pitchOrZero(), 0)
+		passenger.resetMovementState()
 		passenger.resyncPosition()
+		s.broadcastToNearby(dim, protocol.EncodeSetPassengers(targetID, nil), x, z, s.playerSnapshot())
 	}
 	remove := protocol.EncodeRemoveEntities([]int32{targetID})
 	s.broadcastToNearby(dim, remove, x, z, s.playerSnapshot())
@@ -504,10 +633,10 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 	s.entityMu.Lock()
 	v := s.vehicles[id]
 	if v == nil {
-		// 猪等可骑乘生物：客户端同样用 Move Vehicle 包控制。
+		// 猪/马/骆驼等可骑乘生物：客户端同样用 Move Vehicle 包控制。
 		m := s.mobs[id]
-		if m == nil || m.Passenger != player || !isRideableMob(m.Kind) || !m.Saddle ||
-			m.Dim != player.dimensionID() {
+		if m == nil || m.Passenger != player || !isRideableMob(m.Kind) ||
+			(mobRequiresSaddle(m.Kind) && !m.Saddle) || m.Dim != player.dimensionID() {
 			s.entityMu.Unlock()
 			return
 		}
@@ -518,8 +647,18 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 		}
 		m.X, m.Y, m.Z, m.Yaw, m.Pitch = move.X, move.Y, move.Z, move.Yaw, move.Pitch
 		dim, x, z := m.Dim, m.X, m.Z
+		seatX, seatY, seatZ := mobSeatPosition(m, 0)
+		var second *session
+		var secondX, secondY, secondZ float64
+		if m.Passenger2 != nil {
+			second = m.Passenger2
+			secondX, secondY, secondZ = mobSeatPosition(m, 1)
+		}
 		s.entityMu.Unlock()
-		player.setPlayerPosition(move.X, move.Y+mountedMobSeatHeightFor(m.Kind), move.Z, move.Yaw, move.Pitch)
+		player.setPlayerPosition(seatX, seatY, seatZ, move.Yaw, move.Pitch)
+		if second != nil {
+			second.setPlayerPosition(secondX, secondY, secondZ, move.Yaw, move.Pitch)
+		}
 		s.broadcastToNearby(dim, protocol.EncodeMoveVehicle(move.X, move.Y, move.Z, move.Yaw, move.Pitch, move.OnGround), x, z, s.playerSnapshot())
 		return
 	}
@@ -611,6 +750,8 @@ const (
 
 // mountedMobSeatHeightFor 返回不同可骑乘生物的乘客座位高度；快乐恶魂的
 // 挽具座位明显高于猪/马。
+// 注意：骆驼/羊驼的返回值是历史近似值（既有测试依赖）；新的乘客座位
+// 定位使用 mobSeatPosition 中的 1.21.11 附着点常量。
 func mountedMobSeatHeightFor(kind mobKind) float64 {
 	switch kind {
 	case mobHappyGhast:
@@ -625,6 +766,198 @@ func mountedMobSeatHeightFor(kind mobKind) float64 {
 		return 1.2
 	default:
 		return mountedMobSeatHeight
+	}
+}
+
+// 1.21.11 骆驼/羊驼乘客座位（反编译 cty.java / cus.java、cgu.java 校验）：
+//   - Camel.getAgeScale() 幼年比例为 0.45；EntityType 尺寸 1.7 × 2.375。
+//   - Camel.getPassengerAttachmentPoint：Y = height - 0.375 × scale
+//     （成年 2.0），第一乘客 Z = 0.5 × scale，第二乘客 Z = -0.7 × scale
+//     （玩家不是 Animal，不加 +0.2）。
+//   - Llama.getPassengerAttachmentPoint 使用 EntityType 的默认附着点
+//     (0, 1.37, -0.3) 并按年龄缩放；羊驼只有 1 个乘客位（CanAddPassenger
+//     继承 Entity 的“无乘客”限制）。
+const (
+	camelBabyScale       = 0.45
+	camelSeatHeight      = 2.0
+	camelFirstSeatZ      = 0.5
+	camelSecondSeatZ     = -0.7
+	llamaPassengerHeight = 1.37
+	llamaPassengerZ      = -0.3
+)
+
+// mobSeatScale 返回座位随年龄缩放的系数（反编译 LivingEntity.
+// getPassengerRidingPosition 传入 getScale × getAgeScale；gmcs 只实现年龄缩放）。
+// 默认幼年比例为 0.5；Camel 覆盖 getAgeScale 为 0.45。
+func mobSeatScale(m *mob) float64 {
+	if m != nil && m.Baby {
+		if m.Kind == mobCamel {
+			return camelBabyScale
+		}
+		return 0.5
+	}
+	return 1
+}
+
+// mobSeatOffset 返回第 index 个乘客相对于生物脚底中心的本地座位偏移
+// （未按朝向旋转）。
+func mobSeatOffset(m *mob, index int) (dy, dz float64) {
+	if m == nil {
+		return 0, 0
+	}
+	scale := mobSeatScale(m)
+	switch m.Kind {
+	case mobCamel:
+		if index == 0 {
+			return camelSeatHeight * scale, camelFirstSeatZ * scale
+		}
+		return camelSeatHeight * scale, camelSecondSeatZ * scale
+	case mobLlama, mobTraderLlama:
+		return llamaPassengerHeight * scale, llamaPassengerZ * scale
+	default:
+		return mountedMobSeatHeightFor(m.Kind) * scale, 0
+	}
+}
+
+// mobSeatPosition 返回第 index 个乘客的世界坐标。原版 Vec3.yRot(-yaw)
+// 把本地 +Z 旋转到 (-sin(yaw), cos(yaw))。
+func mobSeatPosition(m *mob, index int) (x, y, z float64) {
+	if m == nil {
+		return 0, 0, 0
+	}
+	dy, dz := mobSeatOffset(m, index)
+	angle := float64(m.Yaw) * math.Pi / 180
+	return m.X - math.Sin(angle)*dz, m.Y + dy, m.Z + math.Cos(angle)*dz
+}
+
+// mobMaxPassengers 返回原版可容纳的乘客数量：Camel 为 2（mobInteract 的
+// passengers.size() < 2 限制），其余可骑乘生物单乘客。
+func mobMaxPassengers(kind mobKind) int {
+	if kind == mobCamel {
+		return 2
+	}
+	return 1
+}
+
+// mobRequiresSaddle 报告控制该生物是否要求鞍。羊驼/商队羊驼没有鞍槽，
+// 驯服后可直接骑乘（反编译 Llama 继承 AbstractHorse 的骑乘路径）。
+func mobRequiresSaddle(kind mobKind) bool {
+	return kind != mobLlama && kind != mobTraderLlama
+}
+
+// passengerCount 返回主/后座乘客总数；调用方必须持有 entityMu。
+func (m *mob) passengerCount() int {
+	count := 0
+	if m.Passenger != nil {
+		count++
+	}
+	if m.Passenger2 != nil {
+		count++
+	}
+	return count
+}
+
+// addPassenger 把玩家放入第一个空座；满座或已在本生物上时返回 false。
+// 调用方必须持有 entityMu。
+func (m *mob) addPassenger(player *session) bool {
+	if player == nil || m.Passenger == player || m.Passenger2 == player {
+		return false
+	}
+	if m.Passenger == nil {
+		m.Passenger = player
+		return true
+	}
+	if m.Passenger2 == nil && mobMaxPassengers(m.Kind) >= 2 {
+		m.Passenger2 = player
+		return true
+	}
+	return false
+}
+
+// removePassenger 移除玩家；若移除的是主骑手且后座有人，则把后座提升为
+// 主骑手（原版乘客列表顺序随之前移）。调用方必须持有 entityMu。
+func (m *mob) removePassenger(player *session) bool {
+	switch {
+	case m.Passenger == player:
+		m.Passenger = m.Passenger2
+		m.Passenger2 = nil
+		return true
+	case m.Passenger2 == player:
+		m.Passenger2 = nil
+		return true
+	default:
+		return false
+	}
+}
+
+// mobPassengerIDs 返回 Set Passengers 的乘客顺序；调用方必须持有 entityMu
+// 或独占访问 mob。
+func mobPassengerIDs(m *mob) []int32 {
+	if m == nil {
+		return nil
+	}
+	ids := make([]int32, 0, 2)
+	if m.Passenger != nil {
+		ids = append(ids, m.Passenger.entityID)
+	}
+	if m.Passenger2 != nil {
+		ids = append(ids, m.Passenger2.entityID)
+	}
+	return ids
+}
+
+// mobHasChestKind 报告该生物是否能装备箱子（1.21.11 ChestedHorse 家族：
+// 驴/骡/羊驼/商队羊驼）。马、骆驼等没有箱子库存。
+func mobHasChestKind(kind mobKind) bool {
+	switch kind {
+	case mobDonkey, mobMule, mobLlama, mobTraderLlama:
+		return true
+	default:
+		return false
+	}
+}
+
+// mobChestColumns 返回骑乘容器的库存列数：驴/骡 5 列；羊驼 3 × strength
+// 格即 strength 列（AbstractChestedHorse.getInventoryColumns，Llama 覆盖
+// 为 strength）。没有箱子返回 0。
+func mobChestColumns(m *mob) int {
+	if m == nil || !m.Chest || !mobHasChestKind(m.Kind) {
+		return 0
+	}
+	switch m.Kind {
+	case mobDonkey, mobMule:
+		return 5
+	case mobLlama, mobTraderLlama:
+		strength := m.LlamaStrength
+		if strength < 1 || strength > 5 {
+			strength = 1
+		}
+		return strength
+	default:
+		return 0
+	}
+}
+
+// mobChestStorageSlots 返回箱子库存格数（列数 × 3）。
+func mobChestStorageSlots(m *mob) int {
+	return mobChestColumns(m) * 3
+}
+
+// mobChestSaddleAllowed 报告骑乘容器 UI 是否允许把鞍放入鞍槽；羊驼没有
+// 鞍槽（容器里第一格仍存在但不可装备鞍）。
+func mobChestSaddleAllowed(kind mobKind) bool {
+	return kind == mobDonkey || kind == mobMule
+}
+
+// mobChestBodyAllowed 报告骑乘容器 body 槽可放入的物品。驴/骡不能穿马铠，
+// 只有羊驼/商队羊驼能放入地毯（1.21.11 HorseInventoryMenu 的 body 槽
+// mayPlace 使用马的 isEquippable(BODY)）。
+func mobChestBodyAllowed(kind mobKind, stack item.Stack) bool {
+	switch kind {
+	case mobLlama, mobTraderLlama:
+		return stack.IsEmpty() || mobBodyEquipmentAllowed(kind, stack)
+	default:
+		return stack.IsEmpty()
 	}
 }
 
@@ -1094,7 +1427,14 @@ func (s *Server) tickVehicles(players []*session) {
 		dim     world.Dimension
 		x, y, z float64
 	}
+	type destroyedVehicle struct {
+		dim       world.Dimension
+		id        int32
+		x, y, z   float64
+		passenger *session
+	}
 	var tntBlasts []tntBlast
+	var destroyed []destroyedVehicle
 	defer func() { s.tickScratch.vehicleUpdates = updates }()
 	for _, v := range s.vehicles {
 		w := s.worldFor(v.Dim)
@@ -1201,6 +1541,16 @@ func (s *Server) tickVehicles(players []*session) {
 					}
 				}
 				if v.ItemName == "minecraft:tnt_minecart" && rail.name == "minecraft:activator_rail" && rail.powered {
+					var passenger *session
+					if v.Passenger != nil {
+						passenger = v.Passenger
+						passenger.mountedVehicle.Store(0)
+						passenger.vehicleInput.Store(0)
+						v.Passenger = nil
+					}
+					destroyed = append(destroyed, destroyedVehicle{
+						dim: v.Dim, id: v.ID, x: v.X, y: v.Y, z: v.Z, passenger: passenger,
+					})
 					tntBlasts = append(tntBlasts, tntBlast{dim: v.Dim, x: v.X, y: v.Y, z: v.Z})
 					delete(s.vehicles, v.ID)
 					continue
@@ -1270,6 +1620,16 @@ func (s *Server) tickVehicles(players []*session) {
 		}
 	}
 	s.entityMu.Unlock()
+	for _, gone := range destroyed {
+		s.closeEntityContainer(gone.dim, gone.id)
+		if gone.passenger != nil {
+			gone.passenger.setPlayerPosition(gone.x, gone.y+0.7, gone.z, gone.passenger.pitchOrZero(), 0)
+			gone.passenger.resetMovementState()
+			gone.passenger.resyncPosition()
+			s.broadcastToNearby(gone.dim, protocol.EncodeSetPassengers(gone.id, nil), gone.x, gone.z, s.playerSnapshot())
+		}
+		s.broadcastToNearby(gone.dim, protocol.EncodeRemoveEntities([]int32{gone.id}), gone.x, gone.z, s.playerSnapshot())
+	}
 	for _, blast := range tntBlasts {
 		s.explode(blast.dim, blast.x, blast.y, blast.z, 4, 32, "TNT Minecart", false)
 	}

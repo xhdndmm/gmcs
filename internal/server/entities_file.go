@@ -343,6 +343,11 @@ type mobRecord struct {
 	Size int `json:"size,omitempty"`
 	// Saddle 是猪是否已装备鞍。
 	Saddle bool `json:"saddle,omitempty"`
+	// Chest/LlamaStrength/Storage 是箱子驴/骡/羊驼的箱子状态、羊驼强度
+	// 与库存（与载具库存相同的 playerItem 槽位格式）。
+	Chest         bool         `json:"chest,omitempty"`
+	LlamaStrength int          `json:"llama_strength,omitempty"`
+	Storage       []playerItem `json:"storage,omitempty"`
 	// Sheared 是羊是否已被剪毛。
 	Sheared bool `json:"sheared,omitempty"`
 	// FrogVariant 是青蛙变体（0 temperate、1 warm、2 cold）。
@@ -488,6 +493,53 @@ func leashHolderHex(uuid [16]byte) string {
 	return hex.EncodeToString(uuid[:])
 }
 
+// storedStackSlots 把容器库存转换为带槽位下标的持久化记录（空槽省略）。
+// 箱子船/箱子矿车与箱子驴/骡/羊驼共用同一套组件序列化。
+func storedStackSlots(stacks []item.Stack) []playerItem {
+	var items []playerItem
+	for slot, stack := range stacks {
+		if stack.IsEmpty() {
+			continue
+		}
+		name, ok := registry.ItemName(stack.ItemID)
+		if !ok {
+			continue
+		}
+		items = append(items, playerItem{
+			Slot: slot, Item: name, Count: stack.Count, Potion: stack.PotionID,
+			Damage: stack.Damage, RepairCost: stack.RepairCost, CustomName: stack.CustomName,
+			Enchantments: storedEnchantments(stack.Enchantments),
+			TrimPattern:  stack.TrimPattern, TrimMaterial: stack.TrimMaterial,
+			Components: storedComponents(stack.Components),
+		})
+	}
+	return items
+}
+
+// loadStackSlots 把持久化槽位记录恢复到指定格数的库存；越界槽位与无效
+// 物品被跳过，保留 potion/伤害/附魔/纹饰/组件。
+func loadStackSlots(records []playerItem, slots int) []item.Stack {
+	stacks := make([]item.Stack, slots)
+	for _, stored := range records {
+		if stored.Slot < 0 || stored.Slot >= len(stacks) || stored.Count <= 0 {
+			continue
+		}
+		stack, err := item.FromName(stored.Item, stored.Count)
+		if err != nil {
+			continue
+		}
+		stack.PotionID = stored.Potion
+		stack.Damage = stored.Damage
+		stack.RepairCost = stored.RepairCost
+		stack.CustomName = stored.CustomName
+		stack.Enchantments = itemEnchantments(stored.Enchantments)
+		applyStoredTrim(&stack, stored)
+		applyStoredComponents(&stack, stored.Components)
+		stacks[stored.Slot] = sanitizeStoredStack(stack)
+	}
+	return stacks
+}
+
 // saveEntities 把全部维度中的生物、掉落物与箭矢写入各自目录（原子写入）。
 func (s *Server) saveEntities() error {
 	s.entitySaveMu.Lock()
@@ -539,6 +591,9 @@ func (s *Server) saveEntities() error {
 			EggTicks:                   m.EggTicks,
 			Size:                       m.Size,
 			Saddle:                     m.Saddle,
+			Chest:                      m.Chest,
+			LlamaStrength:              m.LlamaStrength,
+			Storage:                    storedStackSlots(m.Storage),
 			Sheared:                    m.Sheared,
 			FrogVariant:                m.FrogVariant,
 			PandaVariant:               m.PandaVariant,
@@ -649,23 +704,7 @@ func (s *Server) saveEntities() error {
 			Fuel: v.Fuel, PushX: v.PushX, PushZ: v.PushZ,
 		}
 		if len(v.Storage) > 0 {
-			record.Storage = make([]playerItem, 0, len(v.Storage))
-			for slot, stack := range v.Storage {
-				if stack.IsEmpty() {
-					continue
-				}
-				name, ok := registry.ItemName(stack.ItemID)
-				if !ok {
-					continue
-				}
-				record.Storage = append(record.Storage, playerItem{
-					Slot: slot, Item: name, Count: stack.Count, Potion: stack.PotionID,
-					Damage: stack.Damage, RepairCost: stack.RepairCost, CustomName: stack.CustomName,
-					Enchantments: storedEnchantments(stack.Enchantments),
-					TrimPattern:  stack.TrimPattern, TrimMaterial: stack.TrimMaterial,
-					Components: storedComponents(stack.Components),
-				})
-			}
+			record.Storage = storedStackSlots(v.Storage)
 		}
 		file.vehicles = append(file.vehicles, record)
 	}
@@ -930,14 +969,24 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		m.Invulnerable = record.Invulnerable
 		m.Glowing = record.Glowing
 		// 可剔服生物（狼/猫/鹦鹉）的剔服归属：狼铠等 body 装备只能由主人
-		// 取下，因此必须随存档恢复。
-		if isTamableMob(kind) {
+		// 取下，因此必须随存档恢复。箱子驴/骡/羊驼的 Tamed 也决定箱子窗口
+		// 是否可打开（gmcs 用上鞍/首次骑乘近似驯服），同样需要恢复。
+		if isTamableMob(kind) || mobHasChestKind(kind) {
 			m.Tamed = record.Tamed
 			m.Sitting = record.Sitting
 			m.Owner = record.Owner
 		}
 		if kind == mobPig {
 			m.Saddle = record.Saddle
+		}
+		if mobHasChestKind(kind) {
+			m.Chest = record.Chest
+			if kind == mobLlama || kind == mobTraderLlama {
+				m.LlamaStrength = clampStoredInt(record.LlamaStrength, 1, 5)
+			}
+			if m.Chest {
+				m.Storage = loadStackSlots(record.Storage, mobChestStorageSlots(m))
+			}
 		}
 		if kind == mobSheep {
 			m.Sheared = record.Sheared

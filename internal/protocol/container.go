@@ -21,6 +21,9 @@ const (
 	PlayPacketIDContainerSetContent = 0x12 // clientbound
 	// PlayPacketIDOpenScreen 是 Open Screen（clientbound，打开窗口）。
 	PlayPacketIDOpenScreen = 0x39 // clientbound
+	// PlayPacketIDMountScreenOpen 是 Mount Screen Open（clientbound，
+	// 1.21.11 的骑乘生物容器窗口；船/矿车仍使用 Open Screen）。
+	PlayPacketIDMountScreenOpen = 0x28 // clientbound
 
 	// PlayServerboundPacketIDContainerClick 是 Container Click（serverbound）。
 	PlayServerboundPacketIDContainerClick = 0x11
@@ -112,6 +115,18 @@ func EncodeOpenScreen(windowID, menuType int32, title string) []byte {
 	packet = AppendVarInt(packet, windowID)
 	packet = AppendVarInt(packet, menuType)
 	return AppendNBTString(packet, title)
+}
+
+// EncodeMountScreenOpen 编码 Mount Screen Open 包（clientbound 0x28）：
+// 打开箱子驴/骡/羊驼的骑乘生物容器窗口。字段依次为 VarInt 窗口 ID、
+// VarInt 库存列数（1–5，客户端据此创建 3 × columns 格库存）与 int32 实体 ID
+// （反编译 ClientboundMountScreenOpenPacket：writeContainerId、writeVarInt、
+// writeInt）。
+func EncodeMountScreenOpen(windowID, inventoryColumns, entityID int32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDMountScreenOpen))
+	packet = AppendVarInt(packet, windowID)
+	packet = AppendVarInt(packet, inventoryColumns)
+	return AppendInt32(packet, entityID)
 }
 
 // EncodeContainerSetContent 编码 Container Set Content 包：窗口内全部槽位的内容。

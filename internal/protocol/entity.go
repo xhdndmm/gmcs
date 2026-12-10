@@ -701,6 +701,13 @@ const EntityMetadataBatFlagResting = 1
 // 之后，AbstractHorse 的第一个字段为 17（cup.defineSynchedData）。
 const EntityMetadataAbstractHorseFlagsIndex = 17
 
+// EntityMetadataChestedHorseChestIndex 是 1.21.11
+// AbstractChestedHorse.DATA_ID_CHEST 的 Boolean 元数据索引：
+// AbstractHorse 的第一个字段占 17，AbstractChestedHorse 紧接着定义为 18
+// （cuo.defineSynchedData -> ama.a(cuo.class, aly.k)）。箱子驴/骡/羊驼
+// 装备箱子后客户端据此渲染箱子；Llama 的 strength/variant 分别为 19/20。
+const EntityMetadataChestedHorseChestIndex = 18
+
 // EntityMetadataAbstractHorseFlagStanding 是 AbstractHorse.DATA_ID_FLAGS 的
 // bit5（0x20）：handleStartJump 调用 setStanding(20) 后客户端播放跳跃抬身。
 const EntityMetadataAbstractHorseFlagStanding = 0x20

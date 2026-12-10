@@ -569,6 +569,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestEncodeMovingPistonBlockEntity"},
 	},
 	{
+		name: "minecraft:mount_screen_open", id: 0x28, stage: packetStagePlay, encode: "EncodeMountScreenOpen",
+		sample: func() []byte {
+			return EncodeMountScreenOpen(7, 5, 9001)
+		},
+		verifiedBy: []string{"TestEncodeMountScreenOpen"},
+	},
+	{
 		name: "minecraft:open_screen", id: 0x39, stage: packetStagePlay, encode: "EncodeOpenScreen",
 		sample: func() []byte {
 			return EncodeOpenScreen(3, MenuTypeGeneric9x3, "Chest")

@@ -905,8 +905,20 @@ type mob struct {
 	Tamed   bool
 	Sitting bool
 	Owner   string
-	// Passenger 是坐在该生物上的玩家（当前用于可骑乘的猪）。
-	Passenger *session
+	// Passenger 是坐在该生物上的主骑手（控制 Move Vehicle/跳跃的玩家）；
+	// Passenger2 是骆驼后座的第二名乘客（1.21.11 Camel 最多 2 名乘客），
+	// 其他生物恒为 nil。
+	Passenger  *session
+	Passenger2 *session
+	// Chest 表示箱子驴/骡/羊驼已装备箱子（AbstractChestedHorse.DATA_ID_CHEST，
+	// 元数据索引 18）。LlamaStrength 是羊驼强度 1–5，与 Chest 一起决定
+	// 箱子库存格数（3 × strength）；其他生物忽略该字段。
+	Chest         bool
+	LlamaStrength int
+	// Storage 是箱子驴/骡/羊驼的库存（驴/骡 15 格，羊驼 3 × strength 格）；
+	// nil 表示没有箱子。由 entityMu 与容器窗口共同保护，随 entities.json
+	// 持久化。
+	Storage []item.Stack
 	// Equipment 是生物的 6 个装备槽（协议顺序；自然生成时随机装备）。
 	Equipment [protocol.EquipmentSlotCount]item.Stack
 	// EquipmentDropped 防止死亡后重复掉落装备。
@@ -1284,6 +1296,21 @@ type mobEquipmentDrop struct {
 	dim       world.Dimension
 	x, y, z   float64
 	equipment [protocol.EquipmentSlotCount]item.Stack
+}
+
+// mobStorageDrop 是箱子驴/骡/羊驼死亡时需要掉落的箱子物品与库存内容。
+// 只有在死亡帧才创建，避免每 tick 为普通生物分配切片。
+type mobStorageDrop struct {
+	dim     world.Dimension
+	x, y, z float64
+	stacks  []item.Stack
+}
+
+// entityContainerRef 是待关闭的实体容器（死亡生物），在解锁后再调用
+// closeEntityContainer，避免持 entityMu 获取容器锁。
+type entityContainerRef struct {
+	dim world.Dimension
+	id  int32
 }
 
 // wolfArmorItemName 是狼铠的物品名（1.21.11 Items.WOLF_ARMOR）。
@@ -2127,6 +2154,10 @@ func (s *Server) tickMobs(players []*session) {
 	var allayDrops []pendingAllayDrop
 	var allayPickups []pendingAllayPickup
 	var allayDances []pendingPacket
+	// 箱子驴/骡/羊驼死亡时掉落箱子与库存，并关闭可能打开的骑乘容器窗口。
+	// 这些事件很少发生，无事件的帧不分配切片。
+	var storageDrops []mobStorageDrop
+	var closedEntityContainers []entityContainerRef
 	// 骆驼冲刺的 DASH 元数据/音效事件在锁内排队，解锁后广播（与 allayDances 相同）；
 	// 骑手座位位置同理，解锁后写入避免持 entityMu 获取玩家 stateMu。
 	var camelPackets []pendingPacket
@@ -2194,10 +2225,12 @@ func (s *Server) tickMobs(players []*session) {
 			targets = targetsByDim[m.Dim]
 		}
 		if m.Dead {
-			if passenger := m.Passenger; passenger != nil {
+			for _, passenger := range []*session{m.Passenger, m.Passenger2} {
+				if passenger == nil {
+					continue
+				}
 				// 死亡坐骑必须解除座位；否则玩家会继续保留 mountedVehicle ID，
 				// 在坐骑移除后反复发送无效 Move Vehicle 包。
-				m.Passenger = nil
 				passenger.mountedVehicle.Store(0)
 				passenger.vehicleInput.Store(0)
 				riderDismounts = append(riderDismounts, pendingRiderDismount{
@@ -2209,6 +2242,29 @@ func (s *Server) tickMobs(players []*session) {
 					z:      m.Z,
 					yaw:    m.Yaw,
 				})
+			}
+			m.Passenger, m.Passenger2 = nil, nil
+			if m.Chest || len(m.Storage) > 0 {
+				stacks := make([]item.Stack, 0, len(m.Storage)+1)
+				if m.Chest {
+					if chest, err := item.FromName("minecraft:chest", 1); err == nil {
+						stacks = append(stacks, chest)
+					}
+				}
+				for _, stack := range m.Storage {
+					if !stack.IsEmpty() {
+						stacks = append(stacks, stack)
+					}
+				}
+				if len(stacks) > 0 {
+					storageDrops = append(storageDrops, mobStorageDrop{
+						dim: m.Dim, x: m.X, y: m.Y, z: m.Z, stacks: stacks,
+					})
+				}
+				// 清空库存，避免死亡动画期间重复掉落。
+				m.Chest = false
+				m.Storage = nil
+				closedEntityContainers = append(closedEntityContainers, entityContainerRef{dim: m.Dim, id: id})
 			}
 			if !m.EquipmentDropped && mobHasEquipment(m) {
 				m.EquipmentDropped = true
@@ -2310,9 +2366,26 @@ func (s *Server) tickMobs(players []*session) {
 				moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
 				insides = append(insides, insideCheck{dim: m.Dim, box: mobBox(m.X, m.Y, m.Z), w: camelWorld})
 				if m.Passenger != nil {
+					if m.Passenger2 != nil {
+						seatX, seatY, seatZ := mobSeatPosition(m, 0)
+						camelRiders = append(camelRiders, camelRiderUpdate{
+							player: m.Passenger, dim: m.Dim,
+							x: seatX, y: seatY, z: seatZ,
+							yaw: m.Yaw, pitch: m.Pitch,
+						})
+					} else {
+						camelRiders = append(camelRiders, camelRiderUpdate{
+							player: m.Passenger, dim: m.Dim,
+							x: m.X, y: m.Y + mountedMobSeatHeightFor(m.Kind), z: m.Z,
+							yaw: m.Yaw, pitch: m.Pitch,
+						})
+					}
+				}
+				if m.Passenger2 != nil {
+					seatX, seatY, seatZ := mobSeatPosition(m, 1)
 					camelRiders = append(camelRiders, camelRiderUpdate{
-						player: m.Passenger, dim: m.Dim,
-						x: m.X, y: m.Y + mountedMobSeatHeightFor(m.Kind), z: m.Z,
+						player: m.Passenger2, dim: m.Dim,
+						x: seatX, y: seatY, z: seatZ,
 						yaw: m.Yaw, pitch: m.Pitch,
 					})
 				}
@@ -2326,9 +2399,10 @@ func (s *Server) tickMobs(players []*session) {
 			if s.tickHorseJump(m, horseWorld) {
 				moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
 				insides = append(insides, insideCheck{dim: m.Dim, box: mobBox(m.X, m.Y, m.Z), w: horseWorld})
+				seatX, seatY, seatZ := mobSeatPosition(m, 0)
 				camelRiders = append(camelRiders, camelRiderUpdate{
 					player: m.Passenger, dim: m.Dim,
-					x: m.X, y: m.Y + mountedMobSeatHeightFor(m.Kind), z: m.Z,
+					x: seatX, y: seatY, z: seatZ,
 					yaw: m.Yaw, pitch: m.Pitch,
 				})
 			}
@@ -3681,6 +3755,16 @@ func (s *Server) tickMobs(players []*session) {
 			if stack.IsEmpty() {
 				continue
 			}
+			vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+			vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+			s.spawnItem(drop.dim, stack, drop.x, drop.y+0.5, drop.z, vx, 0.2, vz, itemPickupDelayPlayer)
+		}
+	}
+	for _, ref := range closedEntityContainers {
+		s.closeEntityContainer(ref.dim, ref.id)
+	}
+	for _, drop := range storageDrops {
+		for _, stack := range drop.stacks {
 			vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
 			vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
 			s.spawnItem(drop.dim, stack, drop.x, drop.y+0.5, drop.z, vx, 0.2, vz, itemPickupDelayPlayer)

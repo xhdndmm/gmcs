@@ -1040,10 +1040,10 @@ func (s *Server) pickAquaticKind() (mobKind, bool) {
 }
 
 // isRideableMob 报告该生物是否支持鞍/骑乘。当前用统一的简化骑乘路径：
-// 猪、马、驴、骡、骆驼、骷髅马与僵尸马。
+// 猪、马、驴、骡、羊驼、商队羊驼、骆驼、骷髅马、僵尸马、炽足兽与快乐恶魂。
 func isRideableMob(kind mobKind) bool {
 	switch kind {
-	case mobPig, mobHorse, mobDonkey, mobMule, mobCamel, mobSkeletonHorse, mobZombieHorse, mobStrider, mobHappyGhast:
+	case mobPig, mobHorse, mobDonkey, mobMule, mobLlama, mobTraderLlama, mobCamel, mobSkeletonHorse, mobZombieHorse, mobStrider, mobHappyGhast:
 		return true
 	default:
 		return false
@@ -1330,6 +1330,10 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if m.Kind == mobStrider && m.Saddle {
 		packets = append(packets, striderSaddleMetadata(m.ID, true))
+	}
+	if mobHasChestKind(m.Kind) && m.Chest {
+		packets = append(packets, protocol.EncodeEntityMetadataBool(
+			m.ID, protocol.EntityMetadataChestedHorseChestIndex, true))
 	}
 	if m.Kind == mobCamel && m.CamelDashing {
 		packets = append(packets, camelDashMetadata(m.ID, true))
@@ -1736,6 +1740,11 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 	}
 	if kind == mobVex {
 		m.LifeTicks = 1200 // 原版 Vex 召唤后约 60 秒消失
+	}
+	if kind == mobLlama || kind == mobTraderLlama {
+		// 原版 Llama.finalizeSpawn 在生成时随机强度 1–5，库存列数
+		// （getInventoryColumns）与箱子格数（3 × strength）都由它决定。
+		m.LlamaStrength = 1 + int(s.nextRandom()%5)
 	}
 	if kind == mobAllay {
 		// 生成元数据直接带上当前跳舞状态；之后由 tickMobs 在状态变化时同步。

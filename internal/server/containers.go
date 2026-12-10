@@ -62,6 +62,17 @@ type containerKey struct {
 	x, y, z int
 }
 
+// entityContainerPos 是实体容器在 containerKey 中使用的越界哨兵坐标。
+// 方块坐标永远不会达到 int 最大值，因此 (id, sentinel, sentinel) 不会与
+// 方块容器冲突；这样避免为 redstone/fluid/crop 等热路径共享的
+// containerKey 增加字段（每个 map 键都会变大）。
+const entityContainerPos = int(^uint(0) >> 1)
+
+// entityContainerKey 返回实体容器（箱子船/箱子矿车/箱子驴等）的 map 键。
+func entityContainerKey(dim world.Dimension, entityID int32) containerKey {
+	return containerKey{dim: dim, x: int(entityID), y: entityContainerPos, z: entityContainerPos}
+}
+
 // containerState 是一个已打开的容器内容；服务器侧权威状态。
 type containerState struct {
 	mu  sync.Mutex
@@ -80,6 +91,9 @@ type containerState struct {
 	slots   []item.Stack
 	// vehicle 非空时表示箱子船库存（内容不写入区块方块实体）。
 	vehicle *vehicle
+	// mob 非空时表示箱子驴/骡/羊驼的骑乘容器窗口（槽位为
+	// [鞍, body 装备, 库存...]，关闭时写回 mob 字段）。
+	mob *mob
 	// merchant 非空时表示村民/流浪商人交易窗口（3 个槽位 + 玩家背包）。
 	merchant *merchantState
 	// viewers 是当前打开该容器的玩家会话。
@@ -317,6 +331,59 @@ func (s *Server) registerViewer(dim world.Dimension, x, y, z int, def *container
 	return container
 }
 
+// registerEntityViewer 把玩家加入实体容器（箱子船/箱子矿车/箱子驴等）的
+// 观察者集合。实体容器以 (维度, 实体 ID) 为键，同一实体的多个观察者共享
+// 同一份槽位，避免各自持有一份副本造成复制/丢失物品。
+func (s *Server) registerEntityViewer(dim world.Dimension, entityID int32, def *containerDef, items []item.Stack, m *mob, v *vehicle, player *session) *containerState {
+	key := entityContainerKey(dim, entityID)
+	s.containerMu.Lock()
+	container := s.containers[key]
+	if container == nil {
+		container = &containerState{
+			dim: dim, def: def, slots: items, viewers: make(map[*session]struct{}),
+			mob: m, vehicle: v,
+		}
+		s.containers[key] = container
+	}
+	s.containerMu.Unlock()
+
+	container.mu.Lock()
+	container.viewers[player] = struct{}{}
+	container.mu.Unlock()
+	return container
+}
+
+// containerMapKey 返回当前容器在 s.containers 中的键。
+func containerMapKey(container *containerState) containerKey {
+	if container.mob != nil {
+		return entityContainerKey(container.dim, container.mob.ID)
+	}
+	if container.vehicle != nil {
+		return entityContainerKey(container.dim, container.vehicle.ID)
+	}
+	return containerKey{
+		dim: container.dim, x: container.pos[0], y: container.pos[1], z: container.pos[2],
+	}
+}
+
+// closeEntityContainer 标记实体容器已失效（实体被移除/死亡）。已在窗口内的
+// 玩家在仍有效检查时收到关闭包；这里不写回内容，避免把已掉落/已删除的
+// 库存重新创建。
+func (s *Server) closeEntityContainer(dim world.Dimension, entityID int32) {
+	if entityID == 0 {
+		return
+	}
+	s.containerMu.Lock()
+	container := s.containers[entityContainerKey(dim, entityID)]
+	s.containerMu.Unlock()
+	if container == nil {
+		return
+	}
+	container.mu.Lock()
+	container.closed = true
+	container.mu.Unlock()
+}
+
 // closeWindowOutOfReach 在玩家离开窗口方块的交互距离时关闭窗口
 // （原版 ServerPlayer#tick 中 `if (containerMenu != inventoryMenu &&
 // !containerMenu.stillValid(this)) closeContainer()`）。由会话读循环在每个
@@ -326,7 +393,11 @@ func (s *Server) closeWindowOutOfReach(player *session) {
 	switch {
 	case player.connContainer() != nil:
 		container := player.connContainer()
-		if container.merchant != nil {
+		if container.vehicle != nil || container.mob != nil {
+			if !s.entityContainerStillValid(player, container) {
+				s.closeContainer(player, true)
+			}
+		} else if container.merchant != nil {
 			if !s.merchantStillValid(player, container.merchant) {
 				s.closeContainer(player, true)
 			}
@@ -385,6 +456,43 @@ func (s *Server) closeWindowOutOfReach(player *session) {
 	}
 }
 
+// entityContainerStillValid 报告实体容器（箱子船/箱子矿车/箱子驴等）是否仍
+// 有效：实体仍存在、未死亡、同维度且在交互距离内。
+func (s *Server) entityContainerStillValid(player *session, container *containerState) bool {
+	container.mu.Lock()
+	closed := container.closed
+	m, v := container.mob, container.vehicle
+	container.mu.Unlock()
+	if closed || player == nil {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	dim := player.dimensionID()
+	if m != nil {
+		s.entityMu.Lock()
+		current := s.mobs[m.ID]
+		if current != m || m.Dead || m.Dim != dim || !m.Chest {
+			s.entityMu.Unlock()
+			return false
+		}
+		x, y, z := m.X, m.Y, m.Z
+		s.entityMu.Unlock()
+		return math.Hypot(px-x, pz-z) <= playerEntityInteractionRange(player) && math.Abs(py-y) <= 3
+	}
+	if v != nil {
+		s.entityMu.Lock()
+		current := s.vehicles[v.ID]
+		if current != v || v.Dim != dim {
+			s.entityMu.Unlock()
+			return false
+		}
+		x, y, z := v.X, v.Y, v.Z
+		s.entityMu.Unlock()
+		return math.Hypot(px-x, pz-z) <= playerEntityInteractionRange(player) && math.Abs(py-y) <= 3
+	}
+	return false
+}
+
 // setConnContainer 设置当前打开的原版容器窗口（受 windowMu 保护）。
 func (s *session) setConnContainer(container *containerState) {
 	s.windowMu.Lock()
@@ -426,7 +534,7 @@ func (s *Server) closeContainer(player *session, sendClose bool) {
 		}
 	}
 	if empty {
-		key := containerKey{dim: container.dim, x: container.pos[0], y: container.pos[1], z: container.pos[2]}
+		key := containerMapKey(container)
 		s.containerMu.Lock()
 		// 仅当映射仍指向同一状态时删除（避免与重新打开竞态）。
 		if s.containers[key] == container {
@@ -437,7 +545,7 @@ func (s *Server) closeContainer(player *session, sendClose bool) {
 	if sendClose {
 		player.tryWrite(protocol.EncodeContainerClose(windowID))
 	}
-	if !closed && container.vehicle == nil && container.merchant == nil {
+	if !closed && container.vehicle == nil && container.mob == nil && container.merchant == nil {
 		s.broadcastContainerAction(container, false, nil)
 	}
 }
@@ -760,6 +868,33 @@ func (s *Server) flushContainer(container *containerState) {
 		s.entityMu.Unlock()
 		return
 	}
+	if container.mob != nil {
+		m := container.mob
+		slots := append([]item.Stack(nil), container.slots...)
+		container.mu.Unlock()
+		// 骑乘容器槽位布局：[0] 鞍、[1] body 装备、[2..] 库存。
+		// 库存与装备由 entityMu 保护；实体已被移除/死亡时不再写回。
+		s.entityMu.Lock()
+		if s.mobs[m.ID] != m || m.Dead {
+			s.entityMu.Unlock()
+			return
+		}
+		if len(slots) >= 2 {
+			m.Saddle = isItem(slots[0], "minecraft:saddle")
+			m.Equipment[protocol.EquipmentBody] = slots[1]
+			storageSlots := mobChestStorageSlots(m)
+			storage := make([]item.Stack, storageSlots)
+			copy(storage, slots[2:])
+			m.Storage = storage
+		}
+		equipment := encodeEquipmentPacket(m.ID, &m.Equipment)
+		dim, x, z := m.Dim, m.X, m.Z
+		s.entityMu.Unlock()
+		if equipment != nil {
+			s.broadcastToNearby(dim, equipment, x, z, s.playerSnapshot())
+		}
+		return
+	}
 	items := make([]world.ContainerItem, len(container.slots))
 	for i, stack := range container.slots {
 		items[i] = containerItemFromStack(stack)
@@ -850,8 +985,20 @@ func (b containerSlotBacking) Set(index int, stack item.Stack) {
 // Supported 报告槽位是否可交互。
 func (b containerSlotBacking) Supported(int) bool { return true }
 
-// CanPlace 限制信标支付槽只能放入支付物品（原版 BeaconMenu 支付槽 mayPlace）。
+// CanPlace 限制信标支付槽只能放入支付物品（原版 BeaconMenu 支付槽 mayPlace），
+// 并限制骑乘容器前两格：鞍槽只接受鞍，body 槽只接受该生物可装备的
+// 马铠/羊驼地毯。
 func (b containerSlotBacking) CanPlace(slot int, stack item.Stack) bool {
+	if b.container.mob != nil {
+		switch slot {
+		case 0:
+			return mobChestSaddleAllowed(b.container.mob.Kind) && isItem(stack, "minecraft:saddle")
+		case 1:
+			return mobChestBodyAllowed(b.container.mob.Kind, stack)
+		default:
+			return true
+		}
+	}
 	if !b.container.def.IsBeacon || slot != beaconPaymentSlot {
 		return true
 	}
@@ -859,7 +1006,11 @@ func (b containerSlotBacking) CanPlace(slot int, stack item.Stack) bool {
 }
 
 // SlotLimit 限制信标支付槽的堆叠上限为 1（原版 BeaconMenu 支付槽 getMaxStackSize）。
+// 骑乘容器的鞍/body 装备槽同样是单物品装备槽。
 func (b containerSlotBacking) SlotLimit(slot int) int32 {
+	if b.container.mob != nil && (slot == 0 || slot == 1) {
+		return 1
+	}
 	if b.container.def.IsBeacon && slot == beaconPaymentSlot {
 		return beaconSlotLimit
 	}
@@ -997,8 +1148,9 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 			s.closeContainer(player, true)
 			return
 		}
-		// 箱子船没有方块；窗口只要求载具仍存在。方块容器继续做距离校验。
-		if container.vehicle == nil && container.merchant == nil &&
+		// 箱子船/箱子矿车/箱子驴没有方块；窗口只要求实体仍存在。方块容器
+		// 继续做距离校验。
+		if container.vehicle == nil && container.mob == nil && container.merchant == nil &&
 			!player.withinContainerReach(container.pos[0], container.pos[1], container.pos[2]) {
 			s.closeContainer(player, true)
 			return
