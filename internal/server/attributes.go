@@ -232,6 +232,35 @@ func (s *session) attributeValue(id attributeID) float64 {
 	return value
 }
 
+// attributeBase 返回属性的基础值（会加 stateMu）。没有属性实例时返回
+// 该属性的原版默认基础值。
+func (s *session) attributeBase(id attributeID) float64 {
+	s.stateMu.Lock()
+	base := attributeDefaultBase(id)
+	if instance := s.attributes[id]; instance != nil {
+		base = instance.Base
+	}
+	s.stateMu.Unlock()
+	return base
+}
+
+// attributeModifierValue 返回指定 ID 修饰符的数值（会加 stateMu）。
+// 属性实例或修饰符不存在时返回 false。
+func (s *session) attributeModifierValue(id attributeID, modifierID string) (float64, bool) {
+	s.stateMu.Lock()
+	value, found := 0.0, false
+	if instance := s.attributes[id]; instance != nil {
+		for _, modifier := range instance.Modifiers {
+			if modifier.ID == modifierID {
+				value, found = modifier.Amount, true
+				break
+			}
+		}
+	}
+	s.stateMu.Unlock()
+	return value, found
+}
+
 // storedAttributesLocked 返回属性表的持久化副本（按属性 ID 排序，保证
 // players.json 输出稳定）。调用方必须持有 stateMu。未知属性不会写入。
 func (s *session) storedAttributesLocked() []storedAttribute {
