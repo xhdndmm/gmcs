@@ -395,6 +395,9 @@ type session struct {
 
 	// lastMoveTime 是上一个被接受的移动包时间（逐 tick 速度上限用）。
 	lastMoveTime time.Time
+	// stepVibrationDistance 是步行累计水平位移（幽匿 step 振动的节拍，
+	// 见 sculk.go）；仅由会话读循环访问。
+	stepVibrationDistance float64
 
 	// joined 在初始数据包全部发送后置位；在此之前生物不会索敌该玩家。
 	joined atomic.Bool
@@ -674,6 +677,11 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	s.recordPhysicsMove(prevY, y, now)
 	wasAirborne := s.airborne.Load()
 	s.updateFallState(w, x, y, z)
+	// 幽匿传感器：贴地步行（未潜行、非旁观）发出 step 振动（原版
+	// Entity.checkMovementStatistics 的 GameEvent.STEP）。
+	if !s.sneaking && !spectator && !wasAirborne && !s.airborne.Load() {
+		s.server.notePlayerStep(s, x, y, z, prevX, prevZ)
+	}
 	// 冰霜行者：上一位置站立（未腾空）时把脚下水源冻成霜冰（原版
 	// FrostWalkerEnchantment.onEntityMoved 只在 onGround 时触发）。
 	s.server.freezeFrostWalkerWater(s, w, x, y, z, !wasAirborne)

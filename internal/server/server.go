@@ -430,6 +430,17 @@ type Server struct {
 	// movingPistons 是进行中的活塞移动动画（目标格 → 最终方块）；受 redstoneMu 保护。
 	movingPistons map[containerKey]*movingPistonBlock
 
+	// 幽匿（sculk）：传感器相位、尖啸者尖啸计时与尖啸警告等级，受
+	// sculkMu 保护（见 sculk.go）。
+	sculkMu          sync.Mutex
+	sculkSensors     map[containerKey]sculkSensorState
+	sculkShriekers   map[containerKey]int
+	sculkWarning     int
+	sculkWarningIdle int
+	// creakingHearts 是鸣骇者心脏方块 → 绑定的鸣骇者实体 ID（受 entityMu
+	// 保护，见 creaking_heart.go）。
+	creakingHearts map[containerKey]int32
+
 	// 流体（水/岩浆）计划刻表（受 fluidMu 保护，见 fluids.go）。
 	fluidMu    sync.Mutex
 	fluidTicks map[containerKey]int

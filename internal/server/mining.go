@@ -292,6 +292,11 @@ func (s *Server) removeBlockAndBroadcast(dim world.Dimension, w *world.World, x,
 	s.updateFluidsAround(dim, x, y, z)
 	// 台阶：邻居变化后重算形状（原版 StairsBlock.updateShape）。
 	s.updateStairsAround(dim, w, x, y, z)
+	// 鸣骇者心脏：心脏方块被移除后绑定的鸣骇者随之死亡（见
+	// creaking_heart.go）。
+	if name, ok := s.blockNameOf(current); ok && name == creakingHeartBlockName {
+		s.releaseCreakingHeart(dim, [3]int{x, y, z})
+	}
 	s.updateRailsAround(dim, w, x, y, z)
 	s.updateLeafLitterAbove(dim, w, x, y, z)
 	// 脚手架：移除支撑后检查相邻网络，失去距离 0..6 的脚手架掉落。
@@ -327,6 +332,9 @@ func (s *Server) finishBreakBlock(player *session, held item.Stack, dim world.Di
 	if !s.removeBlockAndBroadcast(dim, w, x, y, z, state) {
 		return false, false
 	}
+	// 幽匿传感器：玩家破坏方块发出 block_destroy 振动（原版
+	// GameEvent.BLOCK_DESTROY）。
+	s.emitVibration(dim, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, vibrationBlockDestroy)
 	// 双格植物：同步移除另一半（不掉落，与 DoublePlantBlock 的邻居更新等价）。
 	s.removeDoublePlantPair(w, dim, x, y, z, state)
 	// 门：同步移除另一半（掉落由被破坏格的战利品表结算）。

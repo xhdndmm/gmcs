@@ -1,0 +1,91 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"math"
+
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+)
+
+// Allay 复制：玩家在 Allay 跳舞（3 格内有正在播放的唱片机）且它不在复制冷却
+// 中时，给它紫水晶碎片会让它复制出一只新的 Allay，两者都进入复制冷却。
+// 对应原版 Allay.mobInteract 的紫水晶碎片分支。
+//
+// 已知近似（见 docs/TODO.md）：
+//   - “跳舞”只按 3 格内的唱片机 has_record=true 判定，不建模歌曲播放结束、
+//     音符盒音乐与 Allay 的舞蹈动画元数据；
+//   - 复制冷却取 3000 tick（约 2.5 分钟），未与反编译常量逐项对拍；
+//   - 复制时只广播爱心粒子，不发送专属音效（注册表没有 allay 复制音效条目）；
+//   - 未实现 Allay 取物/送物（物品栏与投递行为）。
+
+const (
+	// allayMusicRadius 是 Allay 检测唱片机音乐的水平/垂直半径。
+	allayMusicRadius = 3
+	// allayDuplicationCooldownTicks 是复制后的冷却 tick（约 2.5 分钟）。
+	allayDuplicationCooldownTicks = 3000
+	// allayDuplicationHeartParticles 是复制时广播的爱心粒子数量。
+	allayDuplicationHeartParticles = 8
+)
+
+// allayDancing 报告 Allay 是否正在跳舞：周围 allayMusicRadius 格内有正在播放
+// 的唱片机（has_record=true）。
+func (s *Server) allayDancing(m *mob) bool {
+	w := s.worldFor(m.Dim)
+	if w == nil {
+		return false
+	}
+	playing, ok := jukeboxState(true)
+	if !ok {
+		return false
+	}
+	centerX, centerY, centerZ := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
+	for dx := -allayMusicRadius; dx <= allayMusicRadius; dx++ {
+		for dy := -allayMusicRadius; dy <= allayMusicRadius; dy++ {
+			for dz := -allayMusicRadius; dz <= allayMusicRadius; dz++ {
+				state := w.BlockAt(centerX+dx, centerY+dy, centerZ+dz)
+				if state == playing {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// duplicateAllay 在源 Allay 旁生成一只新的 Allay，并给两只都设置复制冷却。
+// 返回新生成的 Allay；生成失败时返回 nil（调用方不应消耗紫水晶碎片）。
+func (s *Server) duplicateAllay(source *mob) *mob {
+	if source == nil {
+		return nil
+	}
+	s.entityMu.Lock()
+	dim, x, y, z := source.Dim, source.X, source.Y, source.Z
+	s.entityMu.Unlock()
+	duplicate := s.addMob(dim, mobAllay, x+0.6, y, z+0.6)
+	if duplicate == nil {
+		return nil
+	}
+	s.entityMu.Lock()
+	source.DuplicationCooldown = allayDuplicationCooldownTicks
+	duplicate.DuplicationCooldown = allayDuplicationCooldownTicks
+	s.entityMu.Unlock()
+	if particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:heart"); ok {
+		s.broadcastToNearby(dim,
+			protocol.EncodeLevelParticles(x, y+1, z, 0.5, 0.5, 0.5, 0,
+				allayDuplicationHeartParticles, particleID, false),
+			x, z, s.playerSnapshot())
+	}
+	return duplicate
+}
+
+// tickAllayDuplicationCooldown 递减 Allay 的复制冷却（由 tickMobs 每 tick 调用，
+// 调用方必须持有 entityMu）。
+func (m *mob) tickAllayDuplicationCooldown() {
+	if m.Kind == mobAllay && m.DuplicationCooldown > 0 {
+		m.DuplicationCooldown--
+	}
+}

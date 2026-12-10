@@ -1378,6 +1378,10 @@ func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64,
 			player.tryWrite(packet)
 		}
 	}
+	if kind == mobCreaking {
+		// 鸣骇者与附近的 Creaking Heart 绑定（见 creaking_heart.go）。
+		s.bindCreakingHeart(m)
+	}
 	slog.Debug("mob spawned", "id", logID, "kind", stats.name, "x", logX, "y", logY, "z", logZ)
 	return m
 }

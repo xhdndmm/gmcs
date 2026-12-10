@@ -816,6 +816,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		s.registerCrop(dim, placeX, placeY, placeZ)
 	}
 	s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(state))
+	// 幽匿传感器：玩家放置方块发出 block_place 振动（原版
+	// GameEvent.BLOCK_PLACE）。
+	s.emitVibration(dim, float64(placeX)+0.5, float64(placeY)+0.5, float64(placeZ)+0.5, vibrationBlockPlace)
 	s.scheduleCoralDeathIfNeeded(dim, w, placeX, placeY, placeZ, state)
 	if name == "minecraft:wet_sponge" && dim == world.DimensionNether {
 		// 原版 WetSpongeBlock.onPlace：超热维度（下界）里湿海绵放下即变干，

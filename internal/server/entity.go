@@ -878,6 +878,13 @@ type mob struct {
 	PufferPoisonCooldown int
 	// FrogEatCooldown 是青蛙吞食小史莱姆/岩浆怪后的冷却 tick。
 	FrogEatCooldown int
+	// DuplicationCooldown 是 Allay 复制后的冷却 tick（见 allay.go）。
+	DuplicationCooldown int
+	// HasHeart 与 HeartDim/HeartX/HeartY/HeartZ 记录鸣骇者绑定的
+	// minecraft:creaking_heart 方块（见 creaking_heart.go）。
+	HasHeart               bool
+	HeartDim               world.Dimension
+	HeartX, HeartY, HeartZ int
 	// SheepEatCooldown 是剪毛后的羊吃草重新长毛的冷却 tick。
 	SheepEatCooldown int
 	// NoActionTime 对应原版 Mob.noActionTime：远离玩家且长期未进入
@@ -1381,6 +1388,8 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 		s.tickCampfires()
 		// 信标：每 80 tick 向已激活信标范围内的玩家重新施加效果（见 blocks.go）。
 		s.tickBeacons(players)
+		// 幽匿传感器/尖啸者相位与尖啸警告等级（见 sculk.go）。
+		s.tickSculk()
 		s.tickRedstoneOnce()
 		s.tickMovingPistons()
 		s.tickFluids()
@@ -2084,6 +2093,7 @@ func (s *Server) tickMobs(players []*session) {
 		if m.Kind == mobFrog {
 			s.tickFrogEat(m, &froglightDrops, &removals)
 		}
+		m.tickAllayDuplicationCooldown()
 		if m.Kind == mobCreaking {
 			// 原版 Creaking 被玩家注视时停止移动/攻击（freeze when looked at）。
 			watched := false

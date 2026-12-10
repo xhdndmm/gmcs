@@ -1,0 +1,535 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"math"
+	"sort"
+	"sync"
+
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
+)
+
+// 幽匿（sculk）振动系统：sculk_sensor / calibrated_sculk_sensor 监听振动并
+// 输出红石，sculk_shrieker 监听传感器发出的尖啸、累计警告等级并在第 4 级
+// 召唤监守者。
+//
+// 原版依据（本仓库可核对的部分）：
+//   - minecraft:game_event 标签 shrieker_can_listen 只含 shriek，说明尖啸者
+//     只听传感器发出的 SHRIEK 事件，而不是直接听玩家的 step 振动；
+//   - 同一标签集里的 vibrations 不含 shriek，说明传感器不会把尖啸当成新的
+//     振动再转发（否则会自激）。
+//
+// 因此本文件实现的可达链路是：
+//
+//	玩家 step 振动 → sculk_sensor 激活（红石 15）→ 传感器发出 SHRIEK
+//	→ sculk_shrieker 累计警告等级 → 第 4 级且 can_summon=true 时生成监守者
+//
+// 已知近似（未与原版逐项对拍，见 docs/TODO.md）：
+//   - 振动频率（传感器比较器输出、calibrated_sculk_sensor 的频率过滤）未建模，
+//     传感器只输出红石强度 15；
+//   - 传感器/尖啸者的方块状态（sculk_sensor_phase、shrieking）不写回世界，
+//     相位与尖啸计时保存在服务器运行时表中，客户端看不到相位动画；
+//   - 遮挡判定沿振动路径按固定步长采样 #occludes_vibration_signals 方块，
+//     没有按原版 VibrationSystem 的精确射线规则；
+//   - 尖啸警告等级按服务器单份计数（原版按玩家/警告管理器分别计数），
+//     第 3 级不施加 Darkness 效果；
+//   - 监守者直接生成在尖啸者方块上方，没有钻出地表的动画状态。
+
+const (
+	sculkSensorBlockName           = "minecraft:sculk_sensor"
+	calibratedSculkSensorBlockName = "minecraft:calibrated_sculk_sensor"
+	sculkShriekerBlockName         = "minecraft:sculk_shrieker"
+	creakingHeartBlockName         = "minecraft:creaking_heart"
+
+	// 监听半径（原版：sculk_sensor 8 格、calibrated_sculk_sensor 16 格、
+	// sculk_shrieker 8 格）。
+	sculkSensorListenerRadius           = 8
+	calibratedSculkSensorListenerRadius = 16
+	sculkShriekerListenerRadius         = 8
+	sculkMaxListenerRadius              = calibratedSculkSensorListenerRadius
+
+	// 传感器相位计时（原版 SculkSensorBlock 的 ACTIVE_TICKS=30、
+	// COOLDOWN_TICKS=10：激活 30 tick 后进入 10 tick 冷却，冷却期间不再响应）。
+	sculkSensorActiveTicks   = 30
+	sculkSensorCooldownTicks = 10
+	// 尖啸者的尖啸持续 90 tick，期间忽略新的尖啸。
+	sculkShriekerShriekingTicks = 90
+	// 警告等级上限：达到该等级时召唤监守者并把等级清零。
+	sculkShriekerMaxWarningLevel = 4
+	// 警告等级在连续这么多 tick 没有新的尖啸后下降 1 级。
+	sculkWarningIdleDecayTicks = 12000
+	// 传感器激活期间发出的红石信号强度（原版 getSignal 固定 15）。
+	sculkSensorSignalStrength = 15
+
+	// sculkStepVibrationDistance 是玩家累计水平位移达到该距离时发出一次
+	// step 振动（近似原版按 Entity.walkDist 节拍发出 GameEvent.STEP）。
+	sculkStepVibrationDistance = 1.0
+	// sculkOcclusionSampleStep 是遮挡判定沿振动路径的采样步长（方块）。
+	sculkOcclusionSampleStep = 0.5
+)
+
+// vibrationKind 是 gmcs 建模的振动来源。
+type vibrationKind uint8
+
+const (
+	// vibrationStep 是玩家步行发出的振动（原版 GameEvent.STEP）。
+	vibrationStep vibrationKind = iota
+	// vibrationBlockPlace 是玩家放置方块发出的振动（原版 GameEvent.BLOCK_PLACE）。
+	vibrationBlockPlace
+	// vibrationBlockDestroy 是玩家破坏方块发出的振动（原版 GameEvent.BLOCK_DESTROY）。
+	vibrationBlockDestroy
+	// vibrationShriek 是传感器响应振动后发出的尖啸事件（原版 GameEvent.SHRIEK）。
+	vibrationShriek
+)
+
+// sculkBlockKind 是本文件需要按状态区间识别的方块类别。
+type sculkBlockKind uint8
+
+const (
+	sculkBlockNone sculkBlockKind = iota
+	sculkBlockSensor
+	sculkBlockCalibratedSensor
+	sculkBlockShrieker
+	sculkBlockCreakingHeart
+)
+
+// sculkSensorPhase 是幽匿传感器的运行时相位。
+type sculkSensorPhase uint8
+
+const (
+	sculkSensorInactive sculkSensorPhase = iota
+	sculkSensorActive
+	sculkSensorCooldown
+)
+
+// sculkSensorState 是一个传感器的运行时相位与剩余 tick。
+type sculkSensorState struct {
+	phase sculkSensorPhase
+	ticks int
+}
+
+// sculkBlockRange 是一个方块的全部连续状态 ID 区间。
+type sculkBlockRange struct {
+	kind       sculkBlockKind
+	name       string
+	start, end uint16
+}
+
+// sculkBlockRanges 是 sculk 系列方块（含鸣骇者心脏）的状态区间。
+//
+// 这些方块不在 registry.BlockPropertyStates 中（生成器只收录需要按属性查询的
+// 方块），因此按 block_state_names_generated.go 的连续区间做 O(1) 识别。
+// 区间在启用前自校验：区间内每个状态都必须属于同名方块；任一区间不满足时
+// 整张表 fail-closed（禁用所有 sculk 行为，而不是退化成猜错的状态）。
+var sculkBlockRanges = sync.OnceValue(func() []sculkBlockRange {
+	names := []struct {
+		kind sculkBlockKind
+		name string
+	}{
+		{sculkBlockSensor, sculkSensorBlockName},
+		{sculkBlockCalibratedSensor, calibratedSculkSensorBlockName},
+		{sculkBlockShrieker, sculkShriekerBlockName},
+		{sculkBlockCreakingHeart, creakingHeartBlockName},
+	}
+	ranges := make([]sculkBlockRange, 0, len(names))
+	for _, entry := range names {
+		defaultState, ok := registry.BlockStateIDs[entry.name]
+		if !ok {
+			return nil
+		}
+		blockRange, ok := registry.BlockStateRangeOf(defaultState)
+		if !ok || blockRange.End < blockRange.Start {
+			return nil
+		}
+		for state := blockRange.Start; ; state++ {
+			if name, ok := registry.BlockNameByState(state); !ok || name != entry.name {
+				return nil
+			}
+			if state == blockRange.End {
+				break
+			}
+		}
+		ranges = append(ranges, sculkBlockRange{
+			kind: entry.kind, name: entry.name, start: blockRange.Start, end: blockRange.End,
+		})
+	}
+	sort.Slice(ranges, func(i, j int) bool { return ranges[i].start < ranges[j].start })
+	return ranges
+})
+
+// sculkBlockKindOf 返回方块状态所属的 sculk 类别；非 sculk 方块返回 sculkBlockNone。
+// 区间表自校验失败时恒返回 sculkBlockNone。
+func sculkBlockKindOf(state uint16) sculkBlockKind {
+	for _, blockRange := range sculkBlockRanges() {
+		if state >= blockRange.start && state <= blockRange.end {
+			return blockRange.kind
+		}
+	}
+	return sculkBlockNone
+}
+
+// sculkShriekerStateFor 返回 can_summon / shrieking 取指定值的尖啸者方块状态，
+// 保留 waterlogged。
+//
+// 尖啸者共有 8 个连续状态（can_summon × shrieking × waterlogged）。生成状态表
+// 的属性顺序按 registry/block_states_generated.go 中其它方块的排列规律推断：
+// 属性名按字母序（can_summon → shrieking → waterlogged）、布尔值 true 先于
+// false。该顺序与本仓库数据一致：默认状态（registry.BlockStateIDs，三个属性
+// 均为 false/upright 的方块默认值）正好落在区间的最后一个状态。映射在
+// 自校验（区间长度必须是 8）通过后才使用，否则返回 false。
+func sculkShriekerStateFor(canSummon, shrieking, waterlogged bool) (uint16, bool) {
+	defaultState, ok := registry.BlockStateIDs[sculkShriekerBlockName]
+	if !ok {
+		return 0, false
+	}
+	blockRange, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok || blockRange.End-blockRange.Start != 7 {
+		return 0, false
+	}
+	index := 0
+	for _, flag := range []bool{canSummon, shrieking, waterlogged} {
+		index <<= 1
+		if !flag {
+			index |= 1
+		}
+	}
+	return blockRange.Start + uint16(index), true
+}
+
+// sculkShriekerCanSummon 报告尖啸者方块是否允许召唤监守者（原版 can_summon
+// 属性：自然生成的尖啸者为 true，玩家放置的为 false）。
+func sculkShriekerCanSummon(state uint16) bool {
+	blockRange, ok := sculkShriekerRange()
+	if !ok || state < blockRange.start || state > blockRange.end {
+		return false
+	}
+	return state-blockRange.start < 4
+}
+
+// sculkShriekerRange 返回自校验通过的尖啸者状态区间。
+func sculkShriekerRange() (sculkBlockRange, bool) {
+	for _, blockRange := range sculkBlockRanges() {
+		if blockRange.kind == sculkBlockShrieker {
+			return blockRange, true
+		}
+	}
+	return sculkBlockRange{}, false
+}
+
+// emitVibration 广播一次振动。传感器监听 step/放置/破坏振动，尖啸者只监听
+// 传感器发出的尖啸（见文件头的标签依据）。
+func (s *Server) emitVibration(dim world.Dimension, x, y, z float64, kind vibrationKind) {
+	if kind == vibrationShriek {
+		s.deliverShrieks(dim, x, y, z)
+		return
+	}
+	s.deliverSculkVibrations(dim, x, y, z)
+}
+
+// notePlayerStep 累计玩家水平位移，每 sculkStepVibrationDistance 发出一次
+// step 振动；余量不累积（近似按节拍整块重置）。
+func (s *Server) notePlayerStep(sess *session, x, y, z, prevX, prevZ float64) {
+	sess.stepVibrationDistance += math.Hypot(x-prevX, z-prevZ)
+	if sess.stepVibrationDistance < sculkStepVibrationDistance {
+		return
+	}
+	sess.stepVibrationDistance = 0
+	s.emitVibration(sess.dimensionID(), x, y, z, vibrationStep)
+}
+
+// sculkVibrationOccluded 报告振动路径是否被 #occludes_vibration_signals 方块
+// 遮挡（原版 VibrationSystem 的遮挡判定；gmcs 沿直线按 sculkOcclusionSampleStep
+// 采样近似）。
+func (s *Server) sculkVibrationOccluded(w *world.World, fromX, fromY, fromZ, toX, toY, toZ float64) bool {
+	dx, dy, dz := toX-fromX, toY-fromY, toZ-fromZ
+	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	if distance <= sculkOcclusionSampleStep {
+		return false
+	}
+	steps := int(distance/sculkOcclusionSampleStep) + 1
+	for i := 1; i < steps; i++ {
+		t := float64(i) / float64(steps)
+		pos := [3]int{
+			int(math.Floor(fromX + dx*t)),
+			int(math.Floor(fromY + dy*t)),
+			int(math.Floor(fromZ + dz*t)),
+		}
+		state := s.blockIfLoaded(w, pos)
+		if state == world.AirBlock {
+			continue
+		}
+		if registry.BlockTagContains("minecraft:occludes_vibration_signals", state) {
+			return true
+		}
+	}
+	return false
+}
+
+// scanSculkBlocks 遍历以 (x, y, z) 为中心、半径 radius 的球形范围内的已加载
+// 方块，对 sculk 系列方块调用 visit。按列读取（World.LoadedColumn）避免逐格
+// 加锁，且不触发区块加载或地形生成。
+func (s *Server) scanSculkBlocks(dim world.Dimension, x, y, z float64, radius int, visit func(pos [3]int, kind sculkBlockKind, state uint16)) {
+	if len(sculkBlockRanges()) == 0 {
+		return
+	}
+	if radius <= 0 || radius > sculkMaxListenerRadius {
+		return
+	}
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	centerX, centerY, centerZ := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	var column [2*sculkMaxListenerRadius + 1]uint16
+	maxDistanceSquared := float64(radius * radius)
+	for dx := -radius; dx <= radius; dx++ {
+		for dz := -radius; dz <= radius; dz++ {
+			if float64(dx*dx+dz*dz) > maxDistanceSquared {
+				continue
+			}
+			blockX, blockZ := centerX+dx, centerZ+dz
+			if !w.ChunkLoaded(blockX, blockZ) {
+				continue
+			}
+			lowY, highY := centerY-radius, centerY+radius
+			count := w.LoadedColumn(blockX, lowY, highY, blockZ, column[:])
+			for i := 0; i < count; i++ {
+				state := column[i]
+				if state == world.AirBlock {
+					continue
+				}
+				kind := sculkBlockKindOf(state)
+				if kind == sculkBlockNone {
+					continue
+				}
+				blockY := lowY + i
+				dy := float64(blockY) - y
+				if float64(dx*dx+dz*dz)+dy*dy > maxDistanceSquared {
+					continue
+				}
+				visit([3]int{blockX, blockY, blockZ}, kind, state)
+			}
+		}
+	}
+}
+
+// deliverSculkVibrations 把一次振动投递给半径内的幽匿传感器；被激活的传感器
+// 随后向周围发出尖啸事件并刷新红石网络。
+func (s *Server) deliverSculkVibrations(dim world.Dimension, x, y, z float64) {
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	var activated [][3]int
+	s.scanSculkBlocks(dim, x, y, z, sculkMaxListenerRadius, func(pos [3]int, kind sculkBlockKind, _ uint16) {
+		radius := sculkSensorListenerRadius
+		switch kind {
+		case sculkBlockSensor:
+		case sculkBlockCalibratedSensor:
+			radius = calibratedSculkSensorListenerRadius
+		default:
+			return
+		}
+		sensorX, sensorY, sensorZ := float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5
+		dx, dy, dz := sensorX-x, sensorY-y, sensorZ-z
+		if dx*dx+dy*dy+dz*dz > float64(radius*radius) {
+			return
+		}
+		if s.sculkVibrationOccluded(w, x, y, z, sensorX, sensorY, sensorZ) {
+			return
+		}
+		if s.activateSculkSensor(dim, pos) {
+			activated = append(activated, pos)
+		}
+	})
+	for _, pos := range activated {
+		// 传感器响应后向周围发出尖啸事件（原版 shrieker_can_listen 标签只含
+		// shriek），再刷新自身红石输出。
+		s.emitVibration(dim, float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5, vibrationShriek)
+		s.updateRedstoneAround(dim, pos[0], pos[1], pos[2])
+	}
+}
+
+// activateSculkSensor 让传感器进入 active 相位。已在 active/cooldown 相位时
+// 忽略（原版 SculkSensorBlock.canActivate 只在 inactive 时返回 true）。
+func (s *Server) activateSculkSensor(dim world.Dimension, pos [3]int) bool {
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.sculkMu.Lock()
+	defer s.sculkMu.Unlock()
+	if s.sculkSensors == nil {
+		s.sculkSensors = make(map[containerKey]sculkSensorState)
+	}
+	if state, ok := s.sculkSensors[key]; ok && state.phase != sculkSensorInactive {
+		return false
+	}
+	s.sculkSensors[key] = sculkSensorState{phase: sculkSensorActive, ticks: sculkSensorActiveTicks}
+	return true
+}
+
+// sculkSensorSignal 返回传感器当前的自身红石输出（激活期 15，其余 0）。
+func (s *Server) sculkSensorSignal(dim world.Dimension, pos [3]int) int {
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.sculkMu.Lock()
+	state, ok := s.sculkSensors[key]
+	s.sculkMu.Unlock()
+	if !ok || state.phase != sculkSensorActive {
+		return 0
+	}
+	return sculkSensorSignalStrength
+}
+
+// deliverShrieks 把一次尖啸事件投递给半径内的尖啸者。
+func (s *Server) deliverShrieks(dim world.Dimension, x, y, z float64) {
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	type shriekerHit struct {
+		pos   [3]int
+		state uint16
+	}
+	var hits []shriekerHit
+	s.scanSculkBlocks(dim, x, y, z, sculkShriekerListenerRadius, func(pos [3]int, kind sculkBlockKind, state uint16) {
+		if kind != sculkBlockShrieker {
+			return
+		}
+		shriekerX, shriekerY, shriekerZ := float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5
+		dx, dy, dz := shriekerX-x, shriekerY-y, shriekerZ-z
+		if dx*dx+dy*dy+dz*dz > float64(sculkShriekerListenerRadius*sculkShriekerListenerRadius) {
+			return
+		}
+		if s.sculkVibrationOccluded(w, x, y, z, shriekerX, shriekerY, shriekerZ) {
+			return
+		}
+		if s.startSculkShrieker(dim, pos) {
+			hits = append(hits, shriekerHit{pos: pos, state: state})
+		}
+	})
+	for _, hit := range hits {
+		s.respondToShrieker(dim, hit.pos, hit.state)
+	}
+}
+
+// startSculkShrieker 让尖啸者进入尖啸状态；尖啸期间忽略新的尖啸。
+func (s *Server) startSculkShrieker(dim world.Dimension, pos [3]int) bool {
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.sculkMu.Lock()
+	defer s.sculkMu.Unlock()
+	if s.sculkShriekers == nil {
+		s.sculkShriekers = make(map[containerKey]int)
+	}
+	if _, busy := s.sculkShriekers[key]; busy {
+		return false
+	}
+	s.sculkShriekers[key] = sculkShriekerShriekingTicks
+	return true
+}
+
+// respondToShrieker 结算一次尖啸：播放尖啸音效、警告等级 +1；等级达到上限且
+// 方块 can_summon=true 时把等级清零并生成监守者。
+func (s *Server) respondToShrieker(dim world.Dimension, pos [3]int, state uint16) {
+	x, y, z := float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5
+	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.sculk_shrieker.shriek"); ok {
+		s.playSculkSound(dim, x, y, z, sound, protocol.SoundCategoryBlock)
+	}
+	s.sculkMu.Lock()
+	s.sculkWarningIdle = 0
+	if s.sculkWarning < sculkShriekerMaxWarningLevel {
+		s.sculkWarning++
+	}
+	summon := false
+	if s.sculkWarning >= sculkShriekerMaxWarningLevel && sculkShriekerCanSummon(state) {
+		s.sculkWarning = 0
+		summon = true
+	}
+	s.sculkMu.Unlock()
+	if summon {
+		s.summonWarden(dim, pos)
+	}
+}
+
+// summonWarden 在尖啸者方块上方生成监守者（原版由尖啸者召唤）。位置被占用时
+// 仍按原版“站上方块顶面”的近似处理，不做安全落点搜索。
+func (s *Server) summonWarden(dim world.Dimension, pos [3]int) {
+	x, y, z := float64(pos[0])+0.5, float64(pos[1])+1, float64(pos[2])+0.5
+	if s.addMob(dim, mobWarden, x, y, z) == nil {
+		return
+	}
+	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.warden.emerge"); ok {
+		s.playSculkSound(dim, x, y, z, sound, protocol.SoundCategoryHostile)
+	}
+}
+
+// playSculkSound 在坐标处向附近玩家播放一次音效。
+func (s *Server) playSculkSound(dim world.Dimension, x, y, z float64, sound, category int32) {
+	packet := protocol.EncodeSoundEffect(sound, category, x, y, z, 1, 1, 0)
+	s.writeToNearbyPlayers(packet, dim, x, z, nil)
+}
+
+// tickSculk 推进传感器相位、尖啸者尖啸计时与警告等级衰减。相位结束时刷新
+// 红石网络，使相邻用电器跟随传感器输出变化。
+func (s *Server) tickSculk() {
+	var redstoneUpdates []containerKey
+	s.sculkMu.Lock()
+	for key, state := range s.sculkSensors {
+		w := s.worldFor(key.dim)
+		kind := sculkBlockNone
+		if w != nil {
+			kind = sculkBlockKindOf(w.BlockAt(key.x, key.y, key.z))
+		}
+		if !isSculkSensorKind(kind) {
+			// 方块已被替换/破坏：丢弃运行时状态并刷新残留的红石输出。
+			delete(s.sculkSensors, key)
+			if state.phase == sculkSensorActive {
+				redstoneUpdates = append(redstoneUpdates, key)
+			}
+			continue
+		}
+		if state.ticks > 0 {
+			state.ticks--
+		}
+		switch {
+		case state.ticks > 0:
+			s.sculkSensors[key] = state
+		case state.phase == sculkSensorActive:
+			// active → cooldown：红石输出归零，需要重算相邻用电器。
+			state.phase = sculkSensorCooldown
+			state.ticks = sculkSensorCooldownTicks
+			s.sculkSensors[key] = state
+			redstoneUpdates = append(redstoneUpdates, key)
+		default:
+			delete(s.sculkSensors, key)
+		}
+	}
+	for key, ticks := range s.sculkShriekers {
+		ticks--
+		if ticks <= 0 {
+			delete(s.sculkShriekers, key)
+			continue
+		}
+		s.sculkShriekers[key] = ticks
+	}
+	if s.sculkWarning > 0 {
+		s.sculkWarningIdle++
+		if s.sculkWarningIdle >= sculkWarningIdleDecayTicks {
+			s.sculkWarningIdle = 0
+			s.sculkWarning--
+		}
+	} else {
+		s.sculkWarningIdle = 0
+	}
+	s.sculkMu.Unlock()
+	for _, key := range redstoneUpdates {
+		s.updateRedstoneAround(key.dim, key.x, key.y, key.z)
+	}
+}
+
+// isSculkSensorKind 报告方块类别是否幽匿传感器（两种）。
+func isSculkSensorKind(kind sculkBlockKind) bool {
+	return kind == sculkBlockSensor || kind == sculkBlockCalibratedSensor
+}

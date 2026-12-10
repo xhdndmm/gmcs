@@ -179,6 +179,12 @@ func wireConnectionConnected(props map[string]string, dir string) bool {
 // blockOwnSignal 返回方块自身沿 direction 发射的信号强度
 // （原版 getSignal 中“方块行为”的部分，不含导体强充能重定向）。
 func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir string) int {
+	// 幽匿传感器（sculk_sensor / calibrated_sculk_sensor）：激活期向所有方向
+	// 发射 15（原版 SculkSensorBlock.getSignal）。相位在 sculk.go 的运行时
+	// 表中维护，方块状态不参与判定（这两个方块不在 BlockPropertyStates 中）。
+	if isSculkSensorKind(sculkBlockKindOf(state)) {
+		return s.sculkSensorSignal(w.Dimension(), pos)
+	}
 	// 标靶（minecraft:target）：power 属性不区分方向发射（对照原版
 	// TargetBlock.getSignal 直接返回 power）。标靶不在属性状态表中，
 	// 状态反解由 target_block.go 完成；映射自校验失败时按 0 处理。

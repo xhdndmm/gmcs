@@ -218,6 +218,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	stats := mobKinds[m.Kind]
 	var packets [][]byte
 	consumed := false
+	allayDuplicate := false
 	var barter *item.Stack
 	woolDrop := int32(0)
 	sheared := false
@@ -278,6 +279,12 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	} else if consumed || sheared {
 
 		// 驯服食物/剪毛已处理，跳过后续食物/繁殖分支。
+	} else if m.Kind == mobAllay && isItem(held, "minecraft:amethyst_shard") &&
+		m.DuplicationCooldown == 0 && s.allayDancing(m) {
+		// Allay 复制（原版 Allay.mobInteract 的紫水晶碎片分支）：跳舞中且
+		// 未在冷却时消耗 1 个碎片，解锁后生成新的 Allay（见 allay.go）。
+		// 碎片在生成成功后才消耗，避免注册表缺数据时白白吃讲物品。
+		allayDuplicate = true
 	} else if !m.Baby && mobBodyEquipmentAllowed(m.Kind, held) && mobAcceptsBodyEquipment(m, player) {
 		m.Equipment[protocol.EquipmentBody] = held
 		packets = append(packets, mobEquipmentPacket(m))
@@ -333,6 +340,16 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	}
 	if barter != nil {
 		s.spawnItem(dim, *barter, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+	}
+	if allayDuplicate && s.duplicateAllay(m) != nil &&
+		player.gameModeID() != uint8(config.GameModeCreative) {
+		// 复制成功后才消耗紫水晶碎片。
+		held.Count--
+		if held.Count <= 0 {
+			held = item.Empty()
+		}
+		player.inventory.Set(handSlot, held)
+		player.syncInventorySlot(handSlot)
 	}
 	for _, packet := range packets {
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
