@@ -1659,8 +1659,12 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	x, y, z := m.X, m.Y, m.Z
 	dim := m.Dim
+	reinforce := !died && isZombieReinforcementKind(kind) && s.nextRandom()%100 < 5
 	s.entityMu.Unlock()
 
+	if reinforce {
+		s.spawnZombieReinforcement(dim, x, y, z)
+	}
 	for _, packet := range packets {
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	}
