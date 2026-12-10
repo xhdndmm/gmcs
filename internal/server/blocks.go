@@ -781,10 +781,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		}
 	}
 	// 混凝土粉末放入水中立即凝固（原版 ConcretePowderBlock.onPlace）。
-	if isWaterState(existing) {
-		if concrete, ok := concreteStateForPowderState(state); ok {
-			state = concrete
-		}
+	if concrete, ok := concreteStateForPowderState(state); ok &&
+		(isWaterState(existing) || concreteAdjacentWater(w, placeX, placeY, placeZ)) {
+		state = concrete
 	}
 	if !w.SetBlock(placeX, placeY, placeZ, state) {
 		return

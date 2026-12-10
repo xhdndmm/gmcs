@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"gmcs/internal/registry"
+	"gmcs/internal/world"
 )
 
 // 混凝土粉末遇水凝固（原版 ConcretePowderBlock）：
@@ -39,4 +40,19 @@ func concreteStateForPowderState(state uint16) (uint16, bool) {
 	}
 	next, ok := registry.BlockStateIDs[concrete]
 	return next, ok
+}
+
+// concreteAdjacentWater 报告 6 邻接是否有水/waterlogged 方块。原版混凝土
+// 粉末放在水旁也会凝固；这里不细分 waterlogged 方块可流水方向。
+func concreteAdjacentWater(w *world.World, x, y, z int) bool {
+	if w == nil {
+		return false
+	}
+	for _, d := range neighborOffsets6 {
+		state := w.BlockAt(x+d[0], y+d[1], z+d[2])
+		if isWaterState(state) || registry.IsWaterloggedState(state) {
+			return true
+		}
+	}
+	return false
 }

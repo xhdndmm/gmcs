@@ -87,3 +87,21 @@ func TestFallingConcretePowderHardensOnWater(t *testing.T) {
 		t.Fatalf("凝固后仍掉落 %d 个粉末物品", dropped)
 	}
 }
+
+// TestConcretePowderHardensNextToWater 验证放在水旁也会凝固。
+func TestConcretePowderHardensNextToWater(t *testing.T) {
+	instance, player, x, y, z := concreteArena(t, "ConcreteNext")
+	w := instance.testWorld()
+	w.SetBlock(x, y, z, world.AirBlock)
+	water, _ := fluidSourceState(waterBlockName)
+	w.SetBlock(x+1, y, z, water)
+	powder := mustItemID(t, "minecraft:lime_concrete_powder")
+	player.inventory.Set(player.selectedHotbarSlot(), itemStackFor(powder, 1))
+	instance.handleUseItemOn(player, protocol.UseItemOn{
+		Hand: 0, X: x, Y: y - 1, Z: z, Direction: 1,
+	})
+	name, ok := registry.BlockNameByState(w.BlockAt(x, y, z))
+	if !ok || name != "minecraft:lime_concrete" {
+		t.Fatalf("水旁粉末 = %s (ok=%v), want lime_concrete", name, ok)
+	}
+}
