@@ -2100,7 +2100,8 @@ func (s *Server) tickMobs(players []*session) {
 			if m.PufferPoisonCooldown > 0 {
 				m.PufferPoisonCooldown--
 			}
-			if nearestPlayer != nil && playerDistance <= 2.5 && m.PufferPoisonCooldown <= 0 {
+			if nearestPlayer != nil && playerDistance <= 2.5 && m.PufferPoisonCooldown <= 0 &&
+				nearestPlayer.gameModeID() != uint8(config.GameModeSpectator) {
 				m.PufferPoisonCooldown = 100
 				pufferPoisonTargets = append(pufferPoisonTargets, nearestPlayer)
 			}
