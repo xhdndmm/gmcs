@@ -81,7 +81,7 @@ func TestBeehiveComparatorOutputHoneyLevel(t *testing.T) {
 // TestBeehiveComparatorReadsThroughConductor 验证比较器像读容器那样穿透一格
 // 导体方块读取后方的蜂巢。
 func TestBeehiveComparatorReadsThroughConductor(t *testing.T) {
-	instance, _, comparatorPos := beehiveComparatorRig(t, "BeehiveCmpThrough")
+	instance, _, comparatorPos := beehiveComparatorRig(t, "BeehiveThru")
 	w := instance.testWorld()
 	comparator := placeComparatorFacingEast(t, instance, comparatorPos)
 	placeBlockAt(t, instance, comparatorPos[0]+1, comparatorPos[1], comparatorPos[2], "minecraft:stone")
@@ -98,7 +98,7 @@ func TestBeehiveComparatorReadsThroughConductor(t *testing.T) {
 // TestBeehiveComparatorUpdatesAfterHarvest 验证采集把 honey_level 从 5 重置为
 // 0 后比较器经计划刻断电（原版方块状态变化触发邻居更新）。
 func TestBeehiveComparatorUpdatesAfterHarvest(t *testing.T) {
-	instance, player, comparatorPos := beehiveComparatorRig(t, "BeehiveCmpHarvest")
+	instance, player, comparatorPos := beehiveComparatorRig(t, "BeehiveHarv")
 	w := instance.testWorld()
 	placeComparatorFacingEast(t, instance, comparatorPos)
 	sourcePos := [3]int{comparatorPos[0] + 1, comparatorPos[1], comparatorPos[2]}
