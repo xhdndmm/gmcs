@@ -30,10 +30,14 @@ import (
 //	→ sculk_shrieker 累计警告等级 → 第 4 级且 can_summon=true 时生成监守者
 //
 // 已知近似（未与原版逐项对拍，见 docs/TODO.md）：
-//   - 振动频率只覆盖 step/放置/破坏三种来源，取值来自公开的 1.21 振动频率表
-//     （见 vibrationFrequency），本仓库未直接对官方源码逐项验证；
-//     calibrated_sculk_sensor 的频率过滤（紫水晶共振）仍未建模，它和普通传感器
-//     一样只把频率写给比较器；
+//   - 振动频率表取自 1.21.11 server.jar 反编译的 VibrationSystem
+//     （VIBRATION_FREQUENCY_FOR_EVENT，见 vibrationFrequencies），覆盖全部
+//     GameEvent；但 gmcs 目前只在玩家 step、放置方块、破坏方块处发出振动，
+//     表中的 swim/flap/projectile/item_interact/entity_* 等来源尚无调用点，
+//     所以暂时不会被传感器收到；
+//   - calibrated_sculk_sensor 的校准输入已按原版
+//     CalibratedSculkSensorBlockEntity.VibrationListener 建模：facing 侧红石
+//     输入非 0 时只接收频率等于输入的振动，输入为 0 时接收全部频率；
 //   - 传感器给比较器的频率只保留到它回到 inactive 为止（此时运行时表项被丢弃，
 //     比较器读回 0）；原版把频率存在方块实体里是否长期保留未对拍；
 //   - 传感器/尖啸者的方块状态（sculk_sensor_phase、shrieking）不写回世界，
@@ -110,11 +114,41 @@ const (
 	// 强度按距离衰减到 1–15（sculkSensorSignalStrengthFor），两者是不同通道，
 	// 频率不随距离改变。
 	//
-	// 取值按公开的 1.21 振动频率表：step=1、block_destroy=12、block_place=13。
-	// 本仓库没有直接对官方源码逐项验证；calibrated_sculk_sensor 的频谱过滤仍未建模。
-	vibrationFrequencyStep         = 1
+	// 频率档位来自 1.21.11 server.jar 反编译的 VibrationSystem
+	// （VIBRATION_FREQUENCY_FOR_EVENT，见 vibrationFrequencies）。多个 GameEvent
+	// 共用一档；常量按档位命名，括号内是该档的 GameEvent。
+	//
+	// 1：step / swim / flap
+	vibrationFrequencyStep = 1
+	// 2：projectile_land / hit_ground / splash
+	vibrationFrequencyProjectile = 2
+	// 3：item_interact_finish / projectile_shoot / instrument_play
+	vibrationFrequencyItemInteract = 3
+	// 4：entity_action / elytra_glide / unequip
+	vibrationFrequencyEntityAction = 4
+	// 5：entity_dismount / equip
+	vibrationFrequencyEntityDismount = 5
+	// 6：entity_interact / shear / entity_mount
+	vibrationFrequencyEntityInteract = 6
+	// 7：entity_damage
+	vibrationFrequencyEntityDamage = 7
+	// 8：drink / eat
+	vibrationFrequencyDrink = 8
+	// 9：container_close / block_close / block_deactivate / block_detach
+	vibrationFrequencyContainerClose = 9
+	// 10：container_open / block_open / block_activate / block_attach /
+	// prime_fuse / note_block_play
+	vibrationFrequencyContainerOpen = 10
+	// 11：block_change
+	vibrationFrequencyBlockChange = 11
+	// 12：block_destroy / fluid_pickup
 	vibrationFrequencyBlockDestroy = 12
-	vibrationFrequencyBlockPlace   = 13
+	// 13：block_place / fluid_place
+	vibrationFrequencyBlockPlace = 13
+	// 14：entity_place / lightning_strike / teleport
+	vibrationFrequencyEntityPlace = 14
+	// 15：entity_die / explode
+	vibrationFrequencyEntityDie = 15
 
 	// sculkStepVibrationDistance 是玩家累计水平位移达到该距离时发出一次
 	// step 振动（近似原版按 Entity.walkDist 节拍发出 GameEvent.STEP）。
@@ -123,18 +157,20 @@ const (
 	sculkOcclusionSampleStep = 0.5
 )
 
-// vibrationKind 是 gmcs 建模的振动来源。
-type vibrationKind uint8
+// vibrationKind 是振动来源，取值为原版 GameEvent 的注册名（1.21.11
+// GameEvent 注册表，server.jar 反编译 etk）。只有 gmcs 已经会发出的来源才
+// 定义为常量；其余已验证的名称仍可通过 vibrationFrequencies 查询频率。
+type vibrationKind string
 
 const (
 	// vibrationStep 是玩家步行发出的振动（原版 GameEvent.STEP）。
-	vibrationStep vibrationKind = iota
+	vibrationStep vibrationKind = "step"
 	// vibrationBlockPlace 是玩家放置方块发出的振动（原版 GameEvent.BLOCK_PLACE）。
-	vibrationBlockPlace
+	vibrationBlockPlace vibrationKind = "block_place"
 	// vibrationBlockDestroy 是玩家破坏方块发出的振动（原版 GameEvent.BLOCK_DESTROY）。
-	vibrationBlockDestroy
+	vibrationBlockDestroy vibrationKind = "block_destroy"
 	// vibrationShriek 是传感器响应振动后发出的尖啸事件（原版 GameEvent.SHRIEK）。
-	vibrationShriek
+	vibrationShriek vibrationKind = "shriek"
 )
 
 // sculkBlockKind 是本文件需要按状态区间识别的方块类别。
@@ -286,6 +322,60 @@ func sculkSensorPhaseOf(state uint16) (sculkSensorPhase, bool) {
 	return sculkSensorPhase(phase), true
 }
 
+// calibratedSculkSensorFacings 是 calibrated_sculk_sensor 的 facing 取值顺序。
+// 原版该属性是 EnumProperty（eox.T，谓词 Direction.Plane.HORIZONTAL），
+// 取值按 Direction 枚举顺序过滤：NORTH、SOUTH、WEST、EAST；
+// blocks.json 的属性值顺序与之一致（对照 furnace 等同一属性）。
+// facing 是状态布局的最外层属性。
+var calibratedSculkSensorFacings = [...]string{"north", "south", "west", "east"}
+
+// calibratedSculkSensorFacingOf 返回 calibrated_sculk_sensor 状态的 facing。
+// 状态布局：facing(4) × power(16) × phase(3) × waterlogged(2) = 384，
+// 每 facing 占 96 个状态（offset/96）。区间长度与下标越界时返回 false，
+// 不猜测布局。
+func calibratedSculkSensorFacingOf(state uint16) (string, bool) {
+	name, ok := registry.BlockNameByState(state)
+	if !ok || name != calibratedSculkSensorBlockName {
+		return "", false
+	}
+	base, ok := registry.BlockStateIDs[name]
+	if !ok {
+		return "", false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != name || r.End-r.Start != 383 {
+		return "", false
+	}
+	if state < r.Start || state > r.End {
+		return "", false
+	}
+	index := int(state-r.Start) / 96
+	if index < 0 || index >= len(calibratedSculkSensorFacings) {
+		return "", false
+	}
+	return calibratedSculkSensorFacings[index], true
+}
+
+// calibratedSculkSensorAcceptsFrequency 对应原版
+// CalibratedSculkSensorBlockEntity.VibrationListener#canReceiveVibration：
+// 校准输入为 0 时不过滤（接收所有频率），非 0 时只接收频率恰好等于输入的振动。
+func calibratedSculkSensorAcceptsFrequency(frequency, calibrationSignal int) bool {
+	return calibrationSignal == 0 || frequency == calibrationSignal
+}
+
+// calibratedSculkSensorCalibrationSignal 读取校准输入强度：原版
+// CalibratedSculkSensorBlockEntity#getInputSignal 读取 facing 方向相邻方块
+// 沿 facing 的 getSignal（facing 是传感器的输入面；原版
+// CalibratedSculkSensorBlock.getSignal 不向该方向发射红石）。gmcs 对应
+// emittedSignal。无法解析 facing 时返回 0（不过滤）。
+func (s *Server) calibratedSculkSensorCalibrationSignal(w *world.World, pos [3]int, state uint16) int {
+	facing, ok := calibratedSculkSensorFacingOf(state)
+	if !ok {
+		return 0
+	}
+	return s.emittedSignal(w, offsetDir(pos, facing), facing)
+}
+
 // setSculkSensorPhase 写回传感器的 sculk_sensor_phase 方块状态。
 func (s *Server) setSculkSensorPhase(dim world.Dimension, pos [3]int, phase sculkSensorPhase) bool {
 	w := s.worldFor(dim)
@@ -382,21 +472,81 @@ func sculkShriekerRange() (sculkBlockRange, bool) {
 	return sculkBlockRange{}, false
 }
 
+// vibrationFrequencies 是 1.21.11 的 GameEvent 振幅频率表，直接对应 server.jar
+// 反编译的 VibrationSystem.VIBRATION_FREQUENCY_FOR_EVENT（etk.f_）：键是
+// GameEvent 注册名，值是 sculk_sensor 写入比较器的频率，也是
+// calibrated_sculk_sensor 过滤用的频率。
+//
+// 原版表中没有频率的 GameEvent（item_interact_start、jukebox_play、
+// jukebox_stop_play、sculk_sensor_tendrils_clicking、shriek）保持缺省：
+// vibrationFrequency 返回 0，普通传感器按原版拒收（emo.a 中
+// getGameEventFrequency == 0 时返回 false）。
+var vibrationFrequencies = map[vibrationKind]int{
+	"block_activate":       vibrationFrequencyContainerOpen,
+	"block_attach":         vibrationFrequencyContainerOpen,
+	"block_change":         vibrationFrequencyBlockChange,
+	"block_close":          vibrationFrequencyContainerClose,
+	"block_deactivate":     vibrationFrequencyContainerClose,
+	"block_destroy":        vibrationFrequencyBlockDestroy,
+	"block_detach":         vibrationFrequencyContainerClose,
+	"block_open":           vibrationFrequencyContainerOpen,
+	"block_place":          vibrationFrequencyBlockPlace,
+	"container_close":      vibrationFrequencyContainerClose,
+	"container_open":       vibrationFrequencyContainerOpen,
+	"drink":                vibrationFrequencyDrink,
+	"eat":                  vibrationFrequencyDrink,
+	"elytra_glide":         vibrationFrequencyEntityAction,
+	"entity_damage":        vibrationFrequencyEntityDamage,
+	"entity_die":           vibrationFrequencyEntityDie,
+	"entity_dismount":      vibrationFrequencyEntityDismount,
+	"entity_interact":      vibrationFrequencyEntityInteract,
+	"entity_mount":         vibrationFrequencyEntityInteract,
+	"entity_place":         vibrationFrequencyEntityPlace,
+	"entity_action":        vibrationFrequencyEntityAction,
+	"equip":                vibrationFrequencyEntityDismount,
+	"explode":              vibrationFrequencyEntityDie,
+	"flap":                 vibrationFrequencyStep,
+	"fluid_pickup":         vibrationFrequencyBlockDestroy,
+	"fluid_place":          vibrationFrequencyBlockPlace,
+	"hit_ground":           vibrationFrequencyProjectile,
+	"instrument_play":      vibrationFrequencyItemInteract,
+	"item_interact_finish": vibrationFrequencyItemInteract,
+	"lightning_strike":     vibrationFrequencyEntityPlace,
+	"note_block_play":      vibrationFrequencyContainerOpen,
+	"prime_fuse":           vibrationFrequencyContainerOpen,
+	"projectile_land":      vibrationFrequencyProjectile,
+	"projectile_shoot":     vibrationFrequencyItemInteract,
+	"shear":                vibrationFrequencyEntityInteract,
+	"splash":               vibrationFrequencyProjectile,
+	"step":                 vibrationFrequencyStep,
+	"swim":                 vibrationFrequencyStep,
+	"teleport":             vibrationFrequencyEntityPlace,
+	"unequip":              vibrationFrequencyEntityAction,
+	// resonate_1..resonate_15：原版循环把编号直接作为频率。
+	"resonate_1":  1,
+	"resonate_2":  2,
+	"resonate_3":  3,
+	"resonate_4":  4,
+	"resonate_5":  5,
+	"resonate_6":  6,
+	"resonate_7":  7,
+	"resonate_8":  8,
+	"resonate_9":  9,
+	"resonate_10": 10,
+	"resonate_11": 11,
+	"resonate_12": 12,
+	"resonate_13": 13,
+	"resonate_14": 14,
+	"resonate_15": 15,
+}
+
 // vibrationFrequency 返回一种振动在比较器模拟输出里使用的频率。
 //
-// 尖啸返回 0：game_event 的 vibrations 标签不含 shriek（尖啸只投递给尖啸者），
-// 传感器不会把它当成振动接收，因此没有频率可言。未知来源同样返回 0，而不是
-// 猜一个档位。
+// 尖啸与其它不在原版频率表里的来源返回 0：game_event 的 vibrations 标签不含
+// shriek（尖啸只投递给尖啸者），传感器不会把它当成振动接收，因此没有频率可言。
+// 未知来源同样返回 0，而不是猜一个档位。
 func vibrationFrequency(kind vibrationKind) int {
-	switch kind {
-	case vibrationStep:
-		return vibrationFrequencyStep
-	case vibrationBlockPlace:
-		return vibrationFrequencyBlockPlace
-	case vibrationBlockDestroy:
-		return vibrationFrequencyBlockDestroy
-	}
-	return 0
+	return vibrationFrequencies[kind]
 }
 
 // emitVibration 广播一次振动。传感器监听 step/放置/破坏振动，尖啸者只监听
@@ -500,19 +650,31 @@ func (s *Server) scanSculkBlocks(dim world.Dimension, x, y, z float64, radius in
 // 随后向周围发出尖啸事件并刷新红石网络。激活的传感器把该振动的频率记为
 // 最近一次频率，供比较器读取（见 sculkSensorAnalogSignal），并把振动源到
 // 传感器中心的距离记为红石强度依据（见 sculkSensorSignalStrengthFor）。
+//
+// 过滤：普通传感器接收频率表中所有非零频率；calibrated_sculk_sensor 额外
+// 读取 facing 侧的校准输入，输入非 0 时只接收频率等于输入的振动（原版
+// CalibratedSculkSensorBlockEntity.VibrationListener#canReceiveVibration）。
+// 没有频率的事件（如 shriek）普通传感器也会拒收（原版 emo.a 中
+// getGameEventFrequency == 0 时返回 false）。
 func (s *Server) deliverSculkVibrations(dim world.Dimension, x, y, z float64, kind vibrationKind) {
 	w := s.worldFor(dim)
 	if w == nil {
 		return
 	}
 	frequency := vibrationFrequency(kind)
+	if frequency == 0 {
+		return
+	}
 	var activated [][3]int
-	s.scanSculkBlocks(dim, x, y, z, sculkMaxListenerRadius, func(pos [3]int, kind sculkBlockKind, _ uint16) {
+	s.scanSculkBlocks(dim, x, y, z, sculkMaxListenerRadius, func(pos [3]int, sensorKind sculkBlockKind, state uint16) {
 		radius := sculkSensorListenerRadius
-		switch kind {
+		switch sensorKind {
 		case sculkBlockSensor:
 		case sculkBlockCalibratedSensor:
 			radius = calibratedSculkSensorListenerRadius
+			if !calibratedSculkSensorAcceptsFrequency(frequency, s.calibratedSculkSensorCalibrationSignal(w, pos, state)) {
+				return
+			}
 		default:
 			return
 		}
