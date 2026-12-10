@@ -98,6 +98,11 @@ type containerState struct {
 	merchant *merchantState
 	// viewers 是当前打开该容器的玩家会话。
 	viewers map[*session]struct{}
+	// windowProperties 记录每个观察者已下发的窗口属性（熔炉 4 项、酿造台
+	// 2 项，切片下标即客户端属性编号）。属性只在值变化时下发，避免每 tick
+	// 重发相同进度；观察者关闭窗口或重新登记时删除记录，因此关闭再打开会
+	// 重新下发全部属性。
+	windowProperties map[*session][]int16
 	// closed 表示容器方块已被破坏（窗口数据不再有效）。
 	closed bool
 }
@@ -286,7 +291,11 @@ func (s *Server) openContainer(player *session, x, y, z int, def *containerDef, 
 	s.sendContainerContent(player, container)
 	if container.brewing != nil {
 		// 打开窗口时下发初始酿造进度与燃料次数。
-		s.sendBrewingProperties(player, container.brewing)
+		s.sendBrewingProperties(player, container)
+	}
+	if container.furnace != nil {
+		// 打开窗口时下发初始燃烧剩余/总量与烹饪进度/总时长。
+		s.sendFurnaceProperties(player, container)
 	}
 	// 开合动画广播给附近所有玩家（包括打开者本人）。
 	s.broadcastContainerAction(container, true, nil)
@@ -327,6 +336,8 @@ func (s *Server) registerViewer(dim world.Dimension, x, y, z int, def *container
 
 	container.mu.Lock()
 	container.viewers[player] = struct{}{}
+	// 重新登记观察者时丢弃旧属性记录：新窗口必须重新收到全部属性。
+	delete(container.windowProperties, player)
 	container.mu.Unlock()
 	return container
 }
@@ -516,6 +527,7 @@ func (s *Server) closeContainer(player *session, sendClose bool) {
 
 	container.mu.Lock()
 	delete(container.viewers, player)
+	delete(container.windowProperties, player)
 	empty := len(container.viewers) == 0
 	closed := container.closed
 	container.mu.Unlock()
@@ -777,6 +789,42 @@ func (s *Server) blockNameForContainer(container *containerState) (string, bool)
 		}
 	}
 	return "", false
+}
+
+// sendWindowProperties 把窗口属性同步给单个观察者：props 按客户端属性编号
+// 排列，只下发与上次不同的项（首次下发全部）。记录按观察者保存，关闭窗口或
+// 重新登记观察者时清除，因此关闭再打开会重新下发全部属性。
+func (s *Server) sendWindowProperties(container *containerState, viewer *session, props []int16) {
+	windowID := viewer.windowID
+	container.mu.Lock()
+	if container.windowProperties == nil {
+		container.windowProperties = make(map[*session][]int16)
+	}
+	last := container.windowProperties[viewer]
+	next := make([]int16, len(props))
+	copy(next, props)
+	container.windowProperties[viewer] = next
+	container.mu.Unlock()
+	for index, value := range props {
+		if index < len(last) && last[index] == value {
+			continue
+		}
+		viewer.tryWrite(protocol.EncodeSetContainerProperty(windowID, int16(index), value))
+	}
+}
+
+// broadcastWindowProperties 把窗口属性同步给容器的全部观察者（逐个比较，
+// 只下发变化项）。
+func (s *Server) broadcastWindowProperties(container *containerState, props []int16) {
+	container.mu.Lock()
+	viewers := make([]*session, 0, len(container.viewers))
+	for viewer := range container.viewers {
+		viewers = append(viewers, viewer)
+	}
+	container.mu.Unlock()
+	for _, viewer := range viewers {
+		s.sendWindowProperties(container, viewer, props)
+	}
 }
 
 // sendContainerContent 把容器窗口的全部槽位内容发送给玩家（打开时调用）。

@@ -433,33 +433,30 @@ func (s *Server) refreshBrewingWindow(state *brewingState) {
 	s.broadcastBrewingProperties(container, properties)
 }
 
-// sendBrewingProperties 把酿造台窗口属性发送给单个玩家（打开窗口时）。
-func (s *Server) sendBrewingProperties(player *session, state *brewingState) {
+// sendBrewingProperties 把酿造台窗口属性同步给单个观察者（打开窗口时调用；
+// 只下发与已下发值不同的项）。
+func (s *Server) sendBrewingProperties(player *session, container *containerState) {
+	if container.brewing == nil {
+		return
+	}
+	properties := brewingWindowProperties(container.brewing)
+	s.sendWindowProperties(container, player, properties[:])
+}
+
+// brewingWindowProperties 返回酿造台窗口属性，下标与原版 BrewingStandMenu 的
+// DataSlot 一致：0 酿造进度（400 → 0）、1 剩余燃料次数。
+func brewingWindowProperties(state *brewingState) [2]int16 {
 	state.mu.Lock()
-	properties := [2]int16{
+	defer state.mu.Unlock()
+	return [2]int16{
 		int16(clampI32(state.brewTime, 32767)),
 		int16(clampI32(state.fuel, 32767)),
-	}
-	state.mu.Unlock()
-	for index, value := range properties {
-		player.tryWrite(protocol.EncodeSetContainerProperty(player.windowID, int16(index), value))
 	}
 }
 
 // broadcastBrewingProperties 把窗口属性同步给容器的全部观察者。
 func (s *Server) broadcastBrewingProperties(container *containerState, properties [2]int16) {
-	container.mu.Lock()
-	viewers := make([]*session, 0, len(container.viewers))
-	for viewer := range container.viewers {
-		viewers = append(viewers, viewer)
-	}
-	container.mu.Unlock()
-	for _, viewer := range viewers {
-		windowID := viewer.windowID
-		for index, value := range properties {
-			viewer.tryWrite(protocol.EncodeSetContainerProperty(windowID, int16(index), value))
-		}
-	}
+	s.broadcastWindowProperties(container, properties[:])
 }
 
 // brewingSlotBacking 是酿造台窗口的槽位访问层：
