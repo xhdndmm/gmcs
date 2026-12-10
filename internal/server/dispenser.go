@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -38,7 +39,13 @@ import (
 //   - TNT：生成点燃的 TNT 实体（80 tick 引信）；
 //   - 生成蛋：在主世界/下界/末地生成对应生物（不支持的种类回退为弹出）；
 //   - 潜影盒：在发射位置放置潜影盒方块；
-//   - 水桶/岩浆桶/空桶：放置/收集流体（见 fluids.go）。
+//   - 水桶/岩浆桶/空桶：放置/收集流体（见 fluids.go）；
+//   - 可装备物品（PlayerEquippableSlot 命中头/胸/腿/脚）：装备到发射口
+//     前方方块内的玩家或盔甲架对应空槽（原版 EquipmentDispenseItemBehavior）；
+//     没有可装备目标或槽位非空时回退为弹出；
+//   - 喷溅/滞留药水：按 ProjectileDispenseBehavior/ThrowablePotionItem 的
+//     投掷配置发射药水投射物（位置 +0.1、速度 1.375、散布 3）；普通药水
+//     没有注册发射行为，仍回退为弹出。
 
 const (
 	dispenserBlockName = "minecraft:dispenser"
@@ -311,10 +318,13 @@ func (s *Server) dispenserBehavior(w *world.World, dim world.Dimension, pos [3]i
 	if !ok || stack.IsEmpty() {
 		return stack, item.Empty()
 	}
-	succeed := func() (item.Stack, item.Stack) {
-		s.broadcastWorldEvent(dim, pos, 1000, 0)
+	succeedWithEvent := func(eventID int32) (item.Stack, item.Stack) {
+		s.broadcastWorldEvent(dim, pos, eventID, 0)
 		s.broadcastWorldEvent(dim, pos, 2000, dispenserFacingOrdinal(facing))
 		return consumeOne(stack), item.Empty()
+	}
+	succeed := func() (item.Stack, item.Stack) {
+		return succeedWithEvent(1000)
 	}
 	switch name {
 	case "minecraft:arrow", "minecraft:spectral_arrow":
@@ -347,14 +357,114 @@ func (s *Server) dispenserBehavior(w *world.World, dim world.Dimension, pos [3]i
 		if s.dispenserBoneMeal(w, dim, pos, facing) {
 			return succeed()
 		}
+	case "minecraft:splash_potion", "minecraft:lingering_potion":
+		// 原版 ProjectileDispenseBehavior 的 playSound 覆盖为世界事件 1002。
+		if s.dispensePotion(dim, pos, facing, stack, name == "minecraft:lingering_potion") {
+			return succeedWithEvent(1002)
+		}
+		return s.dispenseEject(dim, pos, facing, stack), item.Empty()
 	default:
 		if kind, ok := spawnEggMobs[name]; ok {
 			if s.dispenserSpawnEgg(w, dim, pos, facing, kind) {
 				return succeed()
 			}
 		}
+		if s.dispenseArmor(dim, pos, facing, stack) {
+			return succeed()
+		}
 	}
 	return s.dispenseEject(dim, pos, facing, stack), item.Empty()
+}
+
+// dispenseArmor 尝试把 stack 的一件装备到发射口前方方块内的玩家或盔甲架。
+// 对照 1.21.11 EquipmentDispenseItemBehavior.dispenseEquipment：目标方块
+// AABB 内的 LivingEntity 按 canEquipWithDispenser 过滤（存活、非旁观、
+// 物品可装备、对应槽位为空），取第一个合格实体装备 1 件。
+// 这里只覆盖已验证的玩家与盔甲架；其他生物即使有相同装备槽也不参与。
+// 返回是否成功（成功时调用方消耗 1 件并播放 1000/2000 事件）。
+func (s *Server) dispenseArmor(dim world.Dimension, pos [3]int, facing string, stack item.Stack) bool {
+	equipmentSlot, inventorySlot, ok := dispenserArmorSlots(registry.PlayerEquippableSlot(stack.ItemID))
+	if !ok {
+		return false
+	}
+	offset := dispenserFacingOffset(facing)
+	box := world.Box{
+		MinX: float64(pos[0] + offset[0]), MinY: float64(pos[1] + offset[1]), MinZ: float64(pos[2] + offset[2]),
+		MaxX: float64(pos[0]+offset[0]) + 1, MaxY: float64(pos[1]+offset[1]) + 1, MaxZ: float64(pos[2]+offset[2]) + 1,
+	}
+	for _, player := range s.playerSnapshot() {
+		if !player.isJoined() || player.isDead() || player.dimensionID() != dim ||
+			player.gameModeID() == uint8(config.GameModeSpectator) {
+			continue
+		}
+		x, y, z, _, _ := player.playerPosition()
+		if !boxesOverlap(box, playerBox(x, y, z)) {
+			continue
+		}
+		if !player.inventory.Get(inventorySlot).IsEmpty() {
+			continue
+		}
+		armor := stack
+		armor.Count = 1
+		player.inventory.Set(inventorySlot, armor)
+		player.syncInventorySlot(inventorySlot)
+		return true
+	}
+	s.entityMu.Lock()
+	for _, m := range s.mobs {
+		if m == nil || m.Dim != dim || m.Dead || m.Kind != mobArmorStand {
+			continue
+		}
+		if !boxesOverlap(box, mobBox(m.X, m.Y, m.Z)) || !m.Equipment[equipmentSlot].IsEmpty() {
+			continue
+		}
+		armor := stack
+		armor.Count = 1
+		m.Equipment[equipmentSlot] = armor
+		packet := mobEquipmentPacket(m)
+		x, z := m.X, m.Z
+		s.entityMu.Unlock()
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		return true
+	}
+	s.entityMu.Unlock()
+	return false
+}
+
+// dispenserArmorSlots 把原版装备槽名映射为实体装备槽与玩家物品栏槽位。
+// 只接受四个盔甲槽；offhand（盾牌）不属于本行为的目标槽位。
+func dispenserArmorSlots(part string) (equipmentSlot, inventorySlot int, ok bool) {
+	switch part {
+	case "head":
+		return protocol.EquipmentHead, item.SlotHead, true
+	case "chest":
+		return protocol.EquipmentChest, item.SlotChest, true
+	case "legs":
+		return protocol.EquipmentLegs, item.SlotLegs, true
+	case "feet":
+		return protocol.EquipmentFeet, item.SlotFeet, true
+	}
+	return 0, 0, false
+}
+
+// dispensePotion 按原版 ThrowablePotionItem 的发射配置投出喷溅/滞留药水：
+// 发射位置 = 方块中心 + 0.7×朝向 + (0, 0.1, 0)，速度 1.375，散布 3。
+// Projectile.shoot 每轴加入 triangle(0, 0.0172275×散布) 后乘速度；
+// dispenseTriangle 与 RandomSource.triangle 语义一致。
+func (s *Server) dispensePotion(dim world.Dimension, pos [3]int, facing string, stack item.Stack, lingering bool) bool {
+	offset := dispenserFacingOffset(facing)
+	const power = 1.375
+	const uncertainty = 3.0
+	x := float64(pos[0]) + 0.5 + float64(offset[0])*0.7
+	y := float64(pos[1]) + 0.5 + float64(offset[1])*0.7 + 0.1
+	z := float64(pos[2]) + 0.5 + float64(offset[2])*0.7
+	jitter := func() float64 {
+		return s.dispenseTriangle(0, 0.0172275*uncertainty) * power
+	}
+	vx := float64(offset[0])*power + jitter()
+	vy := float64(offset[1])*power + jitter()
+	vz := float64(offset[2])*power + jitter()
+	return s.spawnPotionProjectile(dim, x, y, z, vx, vy, vz, stack.PotionID, stack.ItemID, 0, lingering)
 }
 
 // succeedWith 在成功音效后返回槽位与副产物。
