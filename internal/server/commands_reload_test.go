@@ -77,8 +77,8 @@ func TestReloadRunsLoadTagAgain(t *testing.T) {
 	writeFunctionFiles(t, instance.config.WorldDir, map[string]string{
 		"pack/data/test/function/load_mark.mcfunction": "say load mark\n",
 		"pack/data/test/function/tick_mark.mcfunction": "say tick mark\n",
-		"pack/data/test/tags/function/load.json":       `{"values":["test:load_mark"]}`,
-		"pack/data/test/tags/function/tick.json":       `{"values":["test:tick_mark"]}`,
+		"pack/data/minecraft/tags/function/load.json":  `{"values":["test:load_mark"]}`,
+		"pack/data/minecraft/tags/function/tick.json":  `{"values":["test:tick_mark"]}`,
 	})
 	if output := advanceScheduleTick(t, instance, buffer); !strings.Contains(output, "[Server] load mark") || !strings.Contains(output, "[Server] tick mark") {
 		t.Fatalf("first tick output = %q", output)

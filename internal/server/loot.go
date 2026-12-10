@@ -393,7 +393,7 @@ func rollLootTable(server *Server, table lootTable, ctx lootRollContext) []item.
 			rolls = 0
 		}
 		if rolls > int64(lootMaxInt32) {
-			rolls = lootMaxInt32
+			rolls = int64(lootMaxInt32)
 		}
 		for roll := int32(0); roll < int32(rolls); roll++ {
 			entry, ok := selectLootEntry(server, pool.Entries, ctx)
