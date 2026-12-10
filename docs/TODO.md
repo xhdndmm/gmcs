@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-11（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 168 个功能已完成，见 §1.25–§1.38）
+> 最后整理：2026-12-11（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 173 个功能已完成，见 §1.25–§1.39）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -18,6 +18,43 @@
 见本文“待完成”与“已知限制”。
 
 ## 已完成
+
+### 1.39 夜间第三批 5 个功能块（2026-12-11）
+
+在 §1.38 的累计 168 项之后继续完成 5 个功能块，累计 **173** 个功能块。
+
+- 进度（advancements）基础：新增 `advancements.go`，扫描
+  `<world>/datapacks/<pack>/data/<ns>/advancement/**/*.json`，解析
+  display/parent/criteria/requirements/rewards；校验父链缺失与循环；为玩家
+  增加按 criteria 的进度表，支持 AND 与 OR-of-AND requirements、
+  grant/revoke/completion。局限：未发送 Update Advancements 包，未接
+  `/advancement` 命令、事件触发条件、奖励发放或持久化；只支持目录数据包。
+- 战利品抽取：`loot.go` 新增确定性 roll，支持池条件、constant/uniform
+  rolls、weight+quality×luck 的加权条目、item/empty/alternatives/group、
+  `set_count`、`random_chance`、`killed_by_player`、按最大堆叠拆分；未知
+  物品跳过。局限：只解释上述函数/条件，`bonus_rolls`、tag 条目、其它
+  loot function 仍未求值；尚未接 `/loot` 或方块/实体掉落。
+- 计划函数：新增 `/schedule function|clear`（t/s/d 后缀、到期刻溢出检查），
+  每 tick 执行到期函数；函数标签 `#minecraft:load` 在首次 tick 执行一次，
+  `#minecraft:tick` 每 tick 执行。局限：计划队列只在内存，重启丢失；没有
+  `/reload`；`#tick` 每 tick 执行可能放大数据包函数成本。
+- 玩家属性持久化：`players.json` 新增可选 `attributes`（id/base/modifiers），
+  读取时忽略未知名称、非法 operation、空 modifier ID 与 NaN/Inf；旧记录
+  无字段时使用默认值且读取默认值不再分配属性表；max_health 恢复后夹当前
+  生命。局限：未同步 Update Attributes 包，客户端最大生命显示仍可能不同；
+  未接 `/attribute` 命令或装备修饰符。
+- 袭击队长：每波第一个掠夺者标记为队长并随 entities.json 持久化；队长
+  被玩家杀死时给予 Bad Omen I 120000 tick（非队长/环境死亡/无玩家击杀不
+  给）；弓/弩/三叉戟致死现在记录击杀者。局限：无队长旗帜视觉/元数据；
+  袭击状态本身仍不持久化；Boss 血条进度仍按当前波实体数近似。
+
+验证状态：
+- LF 模拟 gofmt（git archive + 去 CRLF 后 `gofmt -l`）通过
+- `go build ./...`、`go vet ./...` 通过
+- 新增定向测试通过：Advancement 加载/requirements/进度、Loot roll 各分支、
+  Schedule/load/tick 标签、Attribute 持久化、Raid captain/Bad Omen
+- `test-groups.py --verify` 待本批最终执行
+- 远端 `mi` 全量 server/protocol 测试待本批最终执行
 
 ### 1.38 夜间第二批 5 个功能块（2026-12-11）
 
