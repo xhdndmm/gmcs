@@ -206,7 +206,7 @@ func TestTurtleEggLayingTickResetsTimer(t *testing.T) {
 func TestBeePollinatesNearbyCropStages(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
-	instance, _ := joinServer(t, cfg, "BeePollinateStages")
+	instance, _ := joinServer(t, cfg, "BeePollinate")
 	x, y, z := spawnAreaBlock(t, instance, 6, 6)
 	w := instance.testWorld()
 	wheat := cropStateForTest(t, "minecraft:wheat", 0)

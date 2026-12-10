@@ -100,7 +100,7 @@ func TestDetectorRailDoesNotTractionMinecart(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
-	instance, conn := joinServer(t, cfg, "DetectorRailTraction")
+	instance, conn := joinServer(t, cfg, "RailTraction")
 	defer conn.Close()
 	w := instance.testWorld()
 	x, y, z := 10, 64, 10
