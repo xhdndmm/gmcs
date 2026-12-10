@@ -26,7 +26,7 @@ import (
 //
 // 因此本文件实现的可达链路是：
 //
-//	玩家 step 振动 → sculk_sensor 激活（红石 15）→ 传感器发出 SHRIEK
+//	玩家 step 振动 → sculk_sensor 激活（红石强度按距离 1–15）→ 传感器发出 SHRIEK
 //	→ sculk_shrieker 累计警告等级 → 第 4 级且 can_summon=true 时生成监守者
 //
 // 已知近似（未与原版逐项对拍，见 docs/TODO.md）：
@@ -77,12 +77,15 @@ const (
 	sculkShriekerDarknessRadius = 40
 	// 警告等级在连续这么多 tick 没有新的尖啸后下降 1 级。
 	sculkWarningIdleDecayTicks = 12000
-	// 传感器激活期间发出的红石信号强度（原版 getSignal 固定 15）。
+	// 传感器激活期间向红石网络发射的强度上限。原版 getSignal 输出 1–15（按振动
+	// 源到传感器的距离衰减），上限即 sculkSensorSignalStrength（见
+	// sculkSensorSignalStrengthFor）。
 	sculkSensorSignalStrength = 15
 
 	// 振动频率（原版 GameEvent 的 frequency，范围 1–15）：sculk_sensor 给比较器
 	// 的模拟输出、calibrated_sculk_sensor 的频率过滤读这个值；向红石网络发射的
-	// 强度恒为 sculkSensorSignalStrength（15），两者是不同通道。
+	// 强度按距离衰减到 1–15（sculkSensorSignalStrengthFor），两者是不同通道，
+	// 频率不随距离改变。
 	//
 	// 取值按公开的 1.21 振动频率表：step=1、block_destroy=12、block_place=13。
 	// 本仓库没有直接对官方源码逐项验证；calibrated_sculk_sensor 的频谱过滤仍未建模。
@@ -132,11 +135,14 @@ const (
 )
 
 // sculkSensorState 是一个传感器的运行时相位、剩余 tick 与最近一次被接收
-// 振动的频率（比较器模拟输出，0 表示还没有接收到振动）。
+// 振动的频率（比较器模拟输出，0 表示还没有接收到振动），以及本次振动的
+// 振动源到传感器中心的距离与传感器监听半径（红石强度按距离衰减）。
 type sculkSensorState struct {
 	phase     sculkSensorPhase
 	ticks     int
 	frequency int
+	distance  float64
+	radius    int
 }
 
 // sculkBlockRange 是一个方块的全部连续状态 ID 区间。
@@ -463,7 +469,8 @@ func (s *Server) scanSculkBlocks(dim world.Dimension, x, y, z float64, radius in
 
 // deliverSculkVibrations 把一次振动投递给半径内的幽匿传感器；被激活的传感器
 // 随后向周围发出尖啸事件并刷新红石网络。激活的传感器把该振动的频率记为
-// 最近一次频率，供比较器读取（见 sculkSensorAnalogSignal）。
+// 最近一次频率，供比较器读取（见 sculkSensorAnalogSignal），并把振动源到
+// 传感器中心的距离记为红石强度依据（见 sculkSensorSignalStrengthFor）。
 func (s *Server) deliverSculkVibrations(dim world.Dimension, x, y, z float64, kind vibrationKind) {
 	w := s.worldFor(dim)
 	if w == nil {
@@ -482,13 +489,14 @@ func (s *Server) deliverSculkVibrations(dim world.Dimension, x, y, z float64, ki
 		}
 		sensorX, sensorY, sensorZ := float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5
 		dx, dy, dz := sensorX-x, sensorY-y, sensorZ-z
-		if dx*dx+dy*dy+dz*dz > float64(radius*radius) {
+		distanceSquared := dx*dx + dy*dy + dz*dz
+		if distanceSquared > float64(radius*radius) {
 			return
 		}
 		if s.sculkVibrationOccluded(w, x, y, z, sensorX, sensorY, sensorZ) {
 			return
 		}
-		if s.activateSculkSensor(dim, pos, frequency) {
+		if s.activateSculkSensor(dim, pos, math.Sqrt(distanceSquared), radius, frequency) {
 			activated = append(activated, pos)
 		}
 	})
@@ -500,10 +508,10 @@ func (s *Server) deliverSculkVibrations(dim world.Dimension, x, y, z float64, ki
 	}
 }
 
-// activateSculkSensor 让传感器进入 active 相位并记下这次振动的频率。已在
-// active/cooldown 相位时忽略（原版 SculkSensorBlock.canActivate 只在 inactive
-// 时返回 true），频率也不更新。
-func (s *Server) activateSculkSensor(dim world.Dimension, pos [3]int, frequency int) bool {
+// activateSculkSensor 让传感器进入 active 相位并记下这次振动的频率、振动源
+// 到传感器中心的距离与监听半径。已在 active/cooldown 相位时忽略（原版
+// SculkSensorBlock.canActivate 只在 inactive 时返回 true），频率与距离也不更新。
+func (s *Server) activateSculkSensor(dim world.Dimension, pos [3]int, distance float64, radius, frequency int) bool {
 	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	s.sculkMu.Lock()
 	if s.sculkSensors == nil {
@@ -513,13 +521,17 @@ func (s *Server) activateSculkSensor(dim world.Dimension, pos [3]int, frequency 
 		s.sculkMu.Unlock()
 		return false
 	}
-	s.sculkSensors[key] = sculkSensorState{phase: sculkSensorActive, ticks: sculkSensorActiveTicks, frequency: frequency}
+	s.sculkSensors[key] = sculkSensorState{
+		phase: sculkSensorActive, ticks: sculkSensorActiveTicks, frequency: frequency,
+		distance: distance, radius: radius,
+	}
 	s.sculkMu.Unlock()
 	s.setSculkSensorPhase(dim, pos, sculkSensorActive)
 	return true
 }
 
-// sculkSensorSignal 返回传感器当前的自身红石输出（激活期 15，其余 0）。
+// sculkSensorSignal 返回传感器当前的自身红石输出：激活期按最近一次振动的
+// 距离计算 1–15，其余相位为 0。
 func (s *Server) sculkSensorSignal(dim world.Dimension, pos [3]int) int {
 	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	s.sculkMu.Lock()
@@ -528,7 +540,26 @@ func (s *Server) sculkSensorSignal(dim world.Dimension, pos [3]int) int {
 	if !ok || state.phase != sculkSensorActive {
 		return 0
 	}
-	return sculkSensorSignalStrength
+	return sculkSensorSignalStrengthFor(state.distance, state.radius)
+}
+
+// sculkSensorSignalStrengthFor 按振动源到传感器中心的距离计算红石强度。
+//
+// 公式取公开资料常见的近似：max(1, 15 - floor(15 / detectionRange * distance))，
+// 其中 detectionRange 是传感器监听半径（普通 8、calibrated 16）。结果限制在
+// 1..sculkSensorSignalStrength（15）：距离 0 为 15，距离达到监听半径时为 1。
+func sculkSensorSignalStrengthFor(distance float64, detectionRange int) int {
+	if detectionRange <= 0 {
+		return sculkSensorSignalStrength
+	}
+	strength := sculkSensorSignalStrength - int(math.Floor(float64(sculkSensorSignalStrength)/float64(detectionRange)*distance))
+	if strength < 1 {
+		return 1
+	}
+	if strength > sculkSensorSignalStrength {
+		return sculkSensorSignalStrength
+	}
+	return strength
 }
 
 // sculkSensorAnalogSignal 返回传感器写给比较器的模拟输出：最近一次被接收振动的
