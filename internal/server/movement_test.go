@@ -340,3 +340,74 @@ func TestStepUpOntoSlab(t *testing.T) {
 		t.Fatalf("走上半砖后位置 = (%.3f, %.3f), want (%.3f, %.3f)", gotX, gotY, x+1, float64(by)+0.5)
 	}
 }
+
+// TestMoveOnOneLayerSnowAndNoCollisionBlocks 验证 1 层雪无碰撞时玩家仍能站在
+// 地面、正常跳跃，并能直接穿过压力板与成熟甜浆果丛而不触发穿墙回拉。
+func TestMoveOnOneLayerSnowAndNoCollisionBlocks(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "SnowWalker")
+	player := findSession(t, instance, "SnowWalker")
+
+	x, y, z, _, _ := player.playerPosition()
+	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	// 出生点附近铺石地板并清空上方，避免树木/装饰干扰移动校验。
+	clearPlayerArea(instance, bx, by-1, bz, 3, 5)
+	snow1, ok := registry.BlockStateWithProps("minecraft:snow", map[string]string{"layers": "1"})
+	if !ok {
+		t.Fatal("缺少 1 层雪状态")
+	}
+	plate, ok := registry.BlockStateIDs["minecraft:stone_pressure_plate"]
+	if !ok {
+		t.Fatal("缺少石压力板状态")
+	}
+	berryBase, ok := registry.BlockStateIDs["minecraft:sweet_berry_bush"]
+	if !ok {
+		t.Fatal("缺少甜浆果丛状态")
+	}
+	w := instance.testWorld()
+	// 雪/压力板/甜浆果丛都放在玩家脚部所在层：无碰撞时应能直接站在其方块内。
+	if !w.SetBlock(bx+1, by, bz, snow1) ||
+		!w.SetBlock(bx+2, by, bz, plate) ||
+		!w.SetBlock(bx+3, by, bz, berryBase+3) {
+		t.Fatal("无法放置测试方块")
+	}
+
+	baseX, baseY, baseZ := float64(bx)+0.5, float64(by), float64(bz)+0.5
+	assertAt := func(wantX, wantY, wantZ float64, label string) {
+		t.Helper()
+		processBarrier(t, conn)
+		gotX, gotY, gotZ, _, _ := player.playerPosition()
+		if math.Abs(gotX-wantX) > 1e-9 || math.Abs(gotY-wantY) > 1e-9 || math.Abs(gotZ-wantZ) > 1e-9 {
+			t.Fatalf("%s 后位置 = (%.3f, %.3f, %.3f), want (%.3f, %.3f, %.3f)",
+				label, gotX, gotY, gotZ, wantX, wantY, wantZ)
+		}
+	}
+
+	sendPlayerPosition(t, conn, baseX, baseY, baseZ, true)
+	assertAt(baseX, baseY, baseZ, "回到地面")
+
+	// 进入 1 层雪：雪无碰撞，脚底仍由下方石头支撑。
+	snowX := float64(bx+1) + 0.5
+	sendPlayerPosition(t, conn, snowX, baseY, baseZ, true)
+	assertAt(snowX, baseY, baseZ, "走进 1 层雪")
+
+	// 原版跳跃弧的前两个位置（仍在无碰撞雪的方块内），不能因雪层触发回拉。
+	jumpY := baseY + 0.7532
+	sendPlayerPosition(t, conn, snowX, baseY+0.42, baseZ, false)
+	sendPlayerPosition(t, conn, snowX, jumpY, baseZ, false)
+	assertAt(snowX, jumpY, baseZ, "在 1 层雪上跳跃")
+	sendPlayerPosition(t, conn, snowX, baseY, baseZ, true)
+	assertAt(snowX, baseY, baseZ, "落回 1 层雪地面")
+
+	// 穿过压力板：压力板无碰撞。
+	plateX := float64(bx+2) + 0.5
+	sendPlayerPosition(t, conn, plateX, baseY, baseZ, true)
+	assertAt(plateX, baseY, baseZ, "穿过压力板")
+
+	// 穿过成熟甜浆果丛：全部 age 均无碰撞。
+	berryX := float64(bx+3) + 0.5
+	sendPlayerPosition(t, conn, berryX, baseY, baseZ, true)
+	assertAt(berryX, baseY, baseZ, "穿过成熟甜浆果丛")
+}

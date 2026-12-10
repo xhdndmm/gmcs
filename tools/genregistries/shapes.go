@@ -130,6 +130,9 @@ var (
 		"minecraft:tripwire": true, "minecraft:trip_wire_hook": true,
 		"minecraft:lever": true, "minecraft:comparator": true,
 		"minecraft:repeater": true,
+		// 原版 noCollission()：压力板/按钮/甜浆果丛不参与碰撞。
+		"minecraft:pressure_plate": true, "minecraft:weighted_pressure_plate": true,
+		"minecraft:button": true, "minecraft:sweet_berry_bush": true,
 		// 其它无碰撞
 		"minecraft:web": true, "minecraft:powder_snow": true,
 		"minecraft:scaffolding": true, "minecraft:ladder": true,
@@ -216,7 +219,16 @@ func stateShape(defType, name string, props map[string]string) ([]shapeBox, erro
 	case "minecraft:trapdoor", "minecraft:weathering_copper_trap_door":
 		return trapdoorBoxes(props), nil
 	case "minecraft:snow_layer":
-		return []shapeBox{{0, 0, 0, 16, uint8(2 * atoi(props["layers"])), 16}}, nil
+		// 原版 SnowLayerBlock.getCollisionShape：SHAPE_BY_LAYER[layers-1]，
+		// layers=1 无碰撞，layers=2..8 高度为 2*(layers-1)/16。
+		layers := atoi(props["layers"])
+		if layers < 1 || layers > 8 {
+			return nil, fmt.Errorf("雪层 %s 的 layers=%d 超出 1..8", name, layers)
+		}
+		if layers == 1 {
+			return nil, nil
+		}
+		return []shapeBox{{0, 0, 0, 16, uint8(2 * (layers - 1)), 16}}, nil
 	case "minecraft:cake":
 		return cakeBoxes(atoi(props["bites"])), nil
 	case "minecraft:candle_cake":
@@ -227,24 +239,11 @@ func stateShape(defType, name string, props map[string]string) ([]shapeBox, erro
 		return []shapeBox{{0, 0, 0, 16, 15, 16}}, nil
 	case "minecraft:carpet", "minecraft:wool_carpet", "minecraft:mossy_carpet":
 		return []shapeBox{{0, 0, 0, 16, 1, 16}}, nil
-	case "minecraft:pressure_plate", "minecraft:weighted_pressure_plate":
-		return []shapeBox{{1, 0, 1, 15, 1, 15}}, nil
-	case "minecraft:button":
-		return buttonBoxes(props), nil
 	case "minecraft:bed":
 		return bedBoxes(props), nil
 	case "minecraft:chest", "minecraft:trapped_chest", "minecraft:ender_chest",
 		"minecraft:copper_chest", "minecraft:weathering_copper_chest":
 		return []shapeBox{{1, 0, 1, 15, 14, 15}}, nil
-	case "minecraft:sweet_berry_bush":
-		switch atoi(props["age"]) {
-		case 0, 1:
-			return nil, nil
-		case 2:
-			return []shapeBox{{1, 0, 1, 15, 8, 15}}, nil
-		default:
-			return []shapeBox{{1, 0, 1, 15, 14, 15}}, nil
-		}
 	case "minecraft:iron_bars", "minecraft:stained_glass_pane", "minecraft:weathering_copper_bar":
 		return paneBoxes(props), nil
 	case "minecraft:campfire":
@@ -487,18 +486,6 @@ func trapdoorBoxes(props map[string]string) []shapeBox {
 func cakeBoxes(bites int) []shapeBox {
 	x1 := uint8(1 + 2*bites)
 	return []shapeBox{{x1, 0, 1, 15, 8, 15}}
-}
-
-// buttonBoxes 计算按钮碰撞盒（近似值，与原版可能有 1–2 像素差异）。
-func buttonBoxes(props map[string]string) []shapeBox {
-	switch props["face"] {
-	case "floor":
-		return []shapeBox{{6, 0, 5, 10, 4, 11}}
-	case "ceiling":
-		return []shapeBox{{6, 12, 5, 10, 16, 11}}
-	default: // wall
-		return []shapeBox{rotateY(shapeBox{6, 5, 14, 10, 11, 16}, dirRot(props["facing"]))}
-	}
 }
 
 // bedBoxes 计算床碰撞盒：床垫 3–9 高 + 两条对角腿（朝向旋转）。

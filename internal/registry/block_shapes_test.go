@@ -4,7 +4,10 @@
 
 package registry
 
-import "testing"
+import (
+	"strconv"
+	"testing"
+)
 
 // 形状断言辅助。
 func shapeOf(t *testing.T, name string) []ShapeBox {
@@ -98,9 +101,26 @@ func TestShapeFence(t *testing.T) {
 
 // TestShapeSnowCactusFarm 验证雪层/仙人掌/耕地高度。
 func TestShapeSnowCactusFarm(t *testing.T) {
-	if boxes := shapeOf(t, "minecraft:snow"); len(boxes) != 1 ||
-		!boxEqual(boxes[0], ShapeBox{0, 0, 0, 16, 2, 16}) {
-		t.Fatalf("雪层形状 = %v, want 2/16 高", boxes)
+	// 原版 SnowLayerBlock.getCollisionShape：layers=1 无碰撞，
+	// layers=2..8 的高度为 2*(layers-1)/16。
+	for layers := 1; layers <= 8; layers++ {
+		state, ok := BlockStateWithProps("minecraft:snow", map[string]string{
+			"layers": strconv.Itoa(layers),
+		})
+		if !ok {
+			t.Fatalf("缺少 snow layers=%d 的状态", layers)
+		}
+		boxes := BlockStateShape(state)
+		if layers == 1 {
+			if len(boxes) != 0 {
+				t.Fatalf("1 层雪不应有碰撞盒：%v", boxes)
+			}
+			continue
+		}
+		wantHeight := uint8(2 * (layers - 1))
+		if len(boxes) != 1 || !boxEqual(boxes[0], ShapeBox{0, 0, 0, 16, wantHeight, 16}) {
+			t.Fatalf("%d 层雪形状 = %v, want 高度 %d/16", layers, boxes, wantHeight)
+		}
 	}
 	if boxes := shapeOf(t, "minecraft:cactus"); len(boxes) != 1 ||
 		!boxEqual(boxes[0], ShapeBox{1, 0, 1, 15, 15, 15}) {
@@ -124,9 +144,34 @@ func TestShapeBedAndPlate(t *testing.T) {
 	if !found {
 		t.Fatalf("床形状 %v 缺少床垫盒", boxes)
 	}
-	if boxes := shapeOf(t, "minecraft:stone_pressure_plate"); len(boxes) != 1 ||
-		!boxEqual(boxes[0], ShapeBox{1, 0, 1, 15, 1, 15}) {
-		t.Fatalf("压力板形状 = %v", boxes)
+	if boxes := shapeOf(t, "minecraft:stone_pressure_plate"); len(boxes) != 0 {
+		t.Fatalf("压力板应无碰撞：%v", boxes)
+	}
+}
+
+// TestShapeNoCollisionElements 验证原版 noCollission() 的压力板、按钮与
+// 甜浆果丛（全部 age）都不产生碰撞盒。
+func TestShapeNoCollisionElements(t *testing.T) {
+	for _, name := range []string{
+		"minecraft:stone_pressure_plate",
+		"minecraft:heavy_weighted_pressure_plate",
+		"minecraft:oak_button",
+		"minecraft:stone_button",
+		"minecraft:sweet_berry_bush",
+	} {
+		if boxes := shapeOf(t, name); len(boxes) != 0 {
+			t.Fatalf("%s 应无碰撞：%v", name, boxes)
+		}
+	}
+	base, ok := BlockStateIDs["minecraft:sweet_berry_bush"]
+	if !ok {
+		t.Fatal("缺少甜浆果丛默认状态")
+	}
+	// blocks.json 中 age=0..3 连续排列（20739..20742）。
+	for age := 0; age <= 3; age++ {
+		if boxes := BlockStateShape(base + uint16(age)); len(boxes) != 0 {
+			t.Fatalf("甜浆果丛 age=%d 应无碰撞：%v", age, boxes)
+		}
 	}
 }
 
