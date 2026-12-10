@@ -127,7 +127,13 @@ func (r *gameRuleState) get(name string) (string, bool) {
 	case "fire_spread_radius_around_player":
 		return strconv.FormatInt(int64(r.fireSpreadRadiusAroundPlayer.Load()), 10), true
 	case "maxCommandChainLength":
-		return strconv.FormatInt(int64(r.maxCommandChainLength.Load()), 10), true
+		value := r.maxCommandChainLength.Load()
+		if value == 0 {
+			// 零值 gameRuleState（测试中直接构造的 Server）按默认值持久化，
+			// 避免把 0 写进 level.json 后被 load 的最小值校验拒绝。
+			value = defaultMaxCommandChainLength
+		}
+		return strconv.FormatInt(int64(value), 10), true
 	default:
 		_ = spec
 		return "", false

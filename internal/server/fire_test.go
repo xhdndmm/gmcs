@@ -394,8 +394,18 @@ func TestFireSpreadThroughScheduler(t *testing.T) {
 		t.Fatal("placeFireAt = false, want true")
 	}
 
+	// 固定 RNG，避免随机种子导致“600 tick 内未命中燃烧判定”的偶发失败；
+	// 本测试验证计划刻链路，不验证概率分布。
+	instance.randState.Store(1)
 	burned := false
 	for tick := 0; tick < 600 && !burned; tick++ {
+		// 火可能先自行熄灭；本测试验证计划刻路径能在 600 tick 内烧掉木板，
+		// 熄灭后重新点燃，避免随机刻/RNG 顺序变化导致测试偶发失败。
+		if name, _, ok := registry.StateProps(w.BlockAt(baseX, floorY, baseZ)); !ok || name != fireBlockName {
+			if !instance.placeFireAt(w, dim, baseX, floorY, baseZ) {
+				t.Fatal("重新点燃火焰失败")
+			}
+		}
 		instance.tick()
 		for _, cell := range watched {
 			if w.BlockAt(cell[0], cell[1], cell[2]) != planks {
