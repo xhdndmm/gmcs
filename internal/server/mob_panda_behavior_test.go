@@ -219,14 +219,19 @@ func TestPandaBreedingInheritsGenes(t *testing.T) {
 	if baby == nil {
 		t.Fatal("繁殖没有生成幼年熊猫")
 	}
-	if !baby.Baby || baby.PandaVariant != pandaGeneBrown || baby.PandaHiddenVariant != pandaGeneWorried {
-		t.Fatalf("幼年熊猫 = baby:%v 主:%d 隐藏:%d, want true/%d/%d",
-			baby.Baby, baby.PandaVariant, baby.PandaHiddenVariant, pandaGeneBrown, pandaGeneWorried)
+	// tickMobs 遍历 map 选择求偶对象，父母作为 pandaOffspringGenes 的
+	// mother/father 参数顺序可能与测试预计算时相反；原版本身也有 50%
+	// 交换亲代提供主/隐藏基因，因此两种有序组合都合法。
+	inherited := (baby.PandaVariant == pandaGeneBrown && baby.PandaHiddenVariant == pandaGeneWorried) ||
+		(baby.PandaVariant == pandaGeneWorried && baby.PandaHiddenVariant == pandaGeneBrown)
+	if !baby.Baby || !inherited {
+		t.Fatalf("幼年熊猫 = baby:%v 主:%d 隐藏:%d, want true 且基因为 brown/worried 或 worried/brown",
+			baby.Baby, baby.PandaVariant, baby.PandaHiddenVariant)
 	}
 	if packets := mobMetadataPackets(baby); len(packets) == 0 {
 		t.Fatal("幼年熊猫没有元数据包")
-	} else if got, ok := pandaMetadataByte(t, packets, protocol.EntityMetadataPandaHiddenGeneIndex); !ok || got != pandaGeneWorried {
-		t.Fatalf("幼年熊猫隐藏基因元数据 = %d (present=%v), want %d", got, ok, pandaGeneWorried)
+	} else if got, ok := pandaMetadataByte(t, packets, protocol.EntityMetadataPandaHiddenGeneIndex); !ok || got != baby.PandaHiddenVariant {
+		t.Fatalf("幼年熊猫隐藏基因元数据 = %d (present=%v), want %d", got, ok, baby.PandaHiddenVariant)
 	}
 }
 
