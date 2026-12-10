@@ -488,6 +488,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			}
 		}
 	}
+	// 钟：右键敲响并让附近袭击者发光（原版 BellBlockEntity）。
+	if s.tryUseBell(player, w, dim, use.X, use.Y, use.Z, current) {
+		return
+	}
 	// 蜂箱/蜂巢：满蜜时用玻璃瓶取蜂蜜瓶、用剪刀取蜜脾（原版
 	// BeehiveBlock.useItemOn）。
 	if s.tryUseBeeHive(player, w, dim, use.X, use.Y, use.Z, current) {
