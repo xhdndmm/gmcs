@@ -161,14 +161,49 @@ func (s *Server) broadcastPaddles(dim world.Dimension, id int32, x, z float64, l
 	}
 }
 
+// spawnVehicleEntity 创建载具实体并广播 Add Entity；同一位置已有载具或
+// 注册表缺少实体类型时返回 nil。owner 非 nil 时也会直接收到生成包
+// （玩家自身不在附近跟踪结果里）。玩家放置与发射器共用该路径。
+func (s *Server) spawnVehicleEntity(dim world.Dimension, name string, kind vehicleKind, x, y, z float64, yaw float32, owner *session) *vehicle {
+	typeID, ok := s.vehicleTypeID(vehicleEntityName(name))
+	if !ok {
+		return nil
+	}
+	v := &vehicle{
+		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), TypeID: typeID,
+		Kind: kind, ItemName: name, Dim: dim, X: x, Y: y, Z: z, Yaw: yaw,
+	}
+	if slots := vehicleTransferSlots(name); slots > 0 {
+		v.Storage = make([]item.Stack, slots)
+	}
+	// 入表前构造生成包；入表后载具物理可能并发修改坐标。
+	add := s.vehicleAddPacket(v)
+	s.entityMu.Lock()
+	// 同一位置已有载具时不再叠加（原版实体放置会先检查碰撞体积）。
+	for _, other := range s.vehicles {
+		if other.Dim == dim && math.Hypot(other.X-x, other.Z-z) < 0.75 && math.Abs(other.Y-y) < 0.75 {
+			s.entityMu.Unlock()
+			return nil
+		}
+	}
+	if s.vehicles == nil {
+		s.vehicles = make(map[int32]*vehicle)
+	}
+	s.vehicles[v.ID] = v
+	targets := s.markTrackedNearbyLocked(dim, x, z, owner, v.ID)
+	s.entityMu.Unlock()
+	for _, target := range targets {
+		target.tryWrite(add)
+	}
+	if owner != nil {
+		owner.tryWrite(add)
+	}
+	return v
+}
+
 // tryPlaceVehicleItem 处理船/矿车物品右键。成功时消耗物品并返回 true。
 func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.Dimension, name string, use protocol.UseItemOn) bool {
 	kind, ok := vehicleSpec(name)
-	if !ok {
-		return false
-	}
-	entityName := vehicleEntityName(name)
-	typeID, ok := s.vehicleTypeID(entityName)
 	if !ok {
 		return false
 	}
@@ -191,33 +226,9 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 		}
 		y = float64(use.Y) + 0.0625
 	}
-	v := &vehicle{
-		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), TypeID: typeID,
-		Kind: kind, ItemName: name, Dim: dim, X: x, Y: y, Z: z,
+	if s.spawnVehicleEntity(dim, name, kind, x, y, z, 0, player) == nil {
+		return false
 	}
-	if slots := vehicleTransferSlots(name); slots > 0 {
-		v.Storage = make([]item.Stack, slots)
-	}
-	// 入表前构造生成包；入表后载具物理可能并发修改坐标。
-	add := s.vehicleAddPacket(v)
-	s.entityMu.Lock()
-	// 同一位置已有载具时不再叠加（原版实体放置会先检查碰撞体积）。
-	for _, other := range s.vehicles {
-		if other.Dim == dim && math.Hypot(other.X-x, other.Z-z) < 0.75 && math.Abs(other.Y-y) < 0.75 {
-			s.entityMu.Unlock()
-			return false
-		}
-	}
-	if s.vehicles == nil {
-		s.vehicles = make(map[int32]*vehicle)
-	}
-	s.vehicles[v.ID] = v
-	targets := s.markTrackedNearbyLocked(dim, x, z, player, v.ID)
-	s.entityMu.Unlock()
-	for _, target := range targets {
-		target.tryWrite(add)
-	}
-	player.tryWrite(add)
 	// 生存模式消耗一个物品。
 	if player.gameModeID() != uint8(config.GameModeCreative) {
 		slot := player.selectedHotbarSlot()
