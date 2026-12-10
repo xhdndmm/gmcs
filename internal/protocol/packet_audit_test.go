@@ -309,6 +309,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestClientboundLayoutEntityMetadataFloat"},
 	},
 	{
+		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataFrogVariant",
+		sample: func() []byte {
+			return EncodeEntityMetadataFrogVariant(42, EntityMetadataFrogVariantIndex, 2)
+		},
+		verifiedBy: []string{"TestEncodeEntityMetadataFrogVariant"},
+	},
+	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataHumanoidArm",
 		sample: func() []byte {
 			return EncodeEntityMetadataHumanoidArm(42, 15, 1)

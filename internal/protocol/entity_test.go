@@ -738,6 +738,33 @@ func TestEncodeEntityMetadataHumanoidArm(t *testing.T) {
 	}
 }
 
+func TestEncodeEntityMetadataFrogVariant(t *testing.T) {
+	packet := EncodeEntityMetadataFrogVariant(7, EntityMetadataFrogVariantIndex, 2)
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayPacketIDEntityMetadata {
+		t.Fatalf("metadata id = %#x (err=%v)", packetID, err)
+	}
+	_, offset, err = decodeVarIntAt(packet, offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if packet[offset] != EntityMetadataFrogVariantIndex {
+		t.Fatalf("metadata index = %d, want %d", packet[offset], EntityMetadataFrogVariantIndex)
+	}
+	offset++
+	metaType, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || metaType != EntityMetadataFrogVariantType {
+		t.Fatalf("metadata type = %d (err=%v), want %d", metaType, err, EntityMetadataFrogVariantType)
+	}
+	value, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || value != 3 {
+		t.Fatalf("frog variant = %d (err=%v), want 3", value, err)
+	}
+	if offset >= len(packet) || packet[offset] != 0xFF {
+		t.Fatalf("terminator missing")
+	}
+}
+
 func TestEncodeEntityMetadataPose(t *testing.T) {
 	packet := EncodeEntityMetadataPose(7, EntityMetadataPoseIndex, 5)
 	packetID, offset, err := DecodeVarInt(packet)
