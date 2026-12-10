@@ -2142,6 +2142,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if died {
 		slog.Info("mob killed", "id", m.ID, "player", player.name)
 		s.incrementScoreboardCriteria(player.name, "totalKillCount", 1)
+		// 直接近战击杀：在 entityMu 之外授予击杀进度条件（环境伤害与
+		// 投射物致死不走这里）。
+		advancementTriggerKillEntity(s, player, mobKinds[kind].name)
 		baby := m.Baby
 		sculkConsumed := s.dropMobLoot(kind, dim, x, y, z, lootingLevel(held), baby, true)
 		// 与原版一致：击杀经验以经验球形式掉落（玩家靠近后拾取）。幽匿

@@ -15,14 +15,17 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"gmcs/internal/registry"
 )
 
-// 进度（advancement）数据加载与玩家进度（S2.11-13）。
+// 进度（advancement）数据加载与玩家进度（S2.11-14/19）。
 //
 // 本文件提供数据与进度基础：解析数据包中的进度定义、按 Server 惰性
-// 加载注册表，并在会话上记录条件完成状态。本阶段不发送进度数据包、
-// 不发放奖励、不持久化玩家进度，也没有事件触发钩子；/advancement
-// grant|revoke 命令见 commands_advancement.go。
+// 加载注册表，并在会话上记录条件完成状态。玩家击杀生物时，击杀触发器
+// （player_killed_entity/kill_entity）授予匹配条件并发放 experience 奖励；
+// 本阶段不发送进度或经验数据包、不发放战利品/配方奖励、不持久化玩家
+// 进度；/advancement grant|revoke 命令见 commands_advancement.go。
 //
 // 支持的目录布局：
 //
@@ -87,8 +90,9 @@ type advancementRequirements struct {
 	Groups [][]string
 }
 
-// advancementRewards 是进度奖励；本阶段只保留数据，不发放奖励。
-// Function 为单个函数 ID（不支持新版本的多函数列表形式）。
+// advancementRewards 是进度奖励；Experience 在进度新完成时由击杀触发器
+// 发放，Recipes/Loot/Function 本阶段只保留数据。Function 为单个函数 ID
+// （不支持新版本的多函数列表形式）。
 type advancementRewards struct {
 	Experience int32
 	Recipes    []string
@@ -620,4 +624,221 @@ func (s *Server) advancementCompleted(player *session, advancementID string) boo
 	completed := adv.requirementsMet(player.advancementProgress[adv.ID])
 	player.stateMu.Unlock()
 	return completed
+}
+
+// 击杀类触发器名称。原版 player_killed_entity 在玩家击杀生物时触发；
+// kill_entity 的 conditions 形状与之相同，一并支持。
+const (
+	advancementTriggerPlayerKilledEntityName = "minecraft:player_killed_entity"
+	advancementTriggerKillEntityName         = "minecraft:kill_entity"
+)
+
+// advancementTriggerKillEntity 扫描已加载进度中触发类型为击杀触发器的条件，
+// 把匹配 entityName 的条件授予玩家。新完成的进度按 rewards.experience 增加
+// 玩家经验（只更新服务端状态，不发送客户端数据包）。
+//
+// conditions 只支持可静态判定的简单形状：缺省/空对象匹配任意击杀；entity
+// 为实体类型字符串、{"type":...}、{"tag":...} 或带 # 前缀的标签，以及
+// entity_properties 谓词的单元素数组。其余形状（NBT、位置、多个战利品条件
+// 等）保守地视为不匹配，避免错误授予。已授予的条件不会重复授予或重复发奖。
+func advancementTriggerKillEntity(server *Server, player *session, entityName string) {
+	if server == nil || player == nil {
+		return
+	}
+	entityName = normalizeAdvancementID(entityName)
+	if entityName == "" {
+		return
+	}
+	if err := server.ensureAdvancementsLoaded(); err != nil {
+		return
+	}
+	type killCriterion struct {
+		advancement *advancement
+		name        string
+	}
+	var matches []killCriterion
+	registryState := &server.advancements
+	registryState.mu.Lock()
+	entries := make([]*advancement, 0, len(registryState.entries))
+	for _, adv := range registryState.entries {
+		entries = append(entries, adv)
+	}
+	registryState.mu.Unlock()
+	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
+	for _, adv := range entries {
+		names := make([]string, 0, len(adv.Criteria))
+		for name := range adv.Criteria {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			criterion := adv.Criteria[name]
+			if !advancementIsKillTrigger(criterion.Trigger) {
+				continue
+			}
+			if !advancementKillConditionsMatchEntity(criterion.Conditions, entityName) {
+				continue
+			}
+			matches = append(matches, killCriterion{advancement: adv, name: name})
+		}
+	}
+	for _, match := range matches {
+		if server.grantAdvancementCriterion(player, match.advancement.ID, match.name) {
+			if experience := match.advancement.Rewards.Experience; experience > 0 {
+				player.addExperience(experience)
+			}
+		}
+	}
+}
+
+// advancementIsKillTrigger 报告触发器是否为支持的击杀触发器。
+func advancementIsKillTrigger(trigger string) bool {
+	switch normalizeAdvancementID(trigger) {
+	case advancementTriggerPlayerKilledEntityName, advancementTriggerKillEntityName:
+		return true
+	default:
+		return false
+	}
+}
+
+// advancementKillConditionsMatchEntity 报告击杀触发器的 conditions 是否匹配
+// 被击杀的实体类型。未知条件形状返回 false。
+func advancementKillConditionsMatchEntity(raw json.RawMessage, entityName string) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	var conditions map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &conditions); err != nil {
+		return false
+	}
+	if len(conditions) == 0 {
+		return true
+	}
+	entityRaw, ok := conditions["entity"]
+	if !ok || len(conditions) != 1 {
+		return false
+	}
+	return advancementEntityPredicateMatches(entityRaw, entityName)
+}
+
+// advancementEntityPredicateMatches 解析 conditions.entity 支持的简单谓词
+// 形状；无法静态判定的字段一律返回 false。
+func advancementEntityPredicateMatches(raw json.RawMessage, entityName string) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	switch trimmed[0] {
+	case '"':
+		var value string
+		if err := json.Unmarshal(trimmed, &value); err != nil {
+			return false
+		}
+		return advancementEntityTypeMatches(value, entityName)
+	case '[':
+		var list []json.RawMessage
+		if err := json.Unmarshal(trimmed, &list); err != nil || len(list) != 1 {
+			return false
+		}
+		return advancementEntityPredicateMatches(list[0], entityName)
+	case '{':
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &object); err != nil {
+			return false
+		}
+		if len(object) == 0 {
+			return true
+		}
+		if conditionRaw, ok := object["condition"]; ok {
+			for key := range object {
+				switch key {
+				case "condition", "entity", "predicate":
+				default:
+					return false
+				}
+			}
+			var condition string
+			if err := json.Unmarshal(conditionRaw, &condition); err != nil ||
+				normalizeAdvancementID(condition) != "minecraft:entity_properties" {
+				return false
+			}
+			if entityRaw, ok := object["entity"]; ok {
+				var target string
+				if err := json.Unmarshal(entityRaw, &target); err != nil {
+					return false
+				}
+				switch strings.TrimSpace(target) {
+				case "", "this":
+				default:
+					return false
+				}
+			}
+			predicateRaw, ok := object["predicate"]
+			if !ok {
+				return true
+			}
+			return advancementEntityPredicateFieldsMatch(predicateRaw, entityName)
+		}
+		return advancementEntityPredicateFieldsMatch(trimmed, entityName)
+	default:
+		return false
+	}
+}
+
+// advancementEntityPredicateFieldsMatch 匹配实体谓词中的 type/tag 字段；
+// 其他字段（NBT、位置、装备等）本阶段无法求值，视为不匹配。
+func advancementEntityPredicateFieldsMatch(raw json.RawMessage, entityName string) bool {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return false
+	}
+	for key, value := range fields {
+		switch key {
+		case "type":
+			var typeName string
+			if err := json.Unmarshal(value, &typeName); err != nil {
+				return false
+			}
+			if !advancementEntityTypeMatches(typeName, entityName) {
+				return false
+			}
+		case "tag":
+			var tag string
+			if err := json.Unmarshal(value, &tag); err != nil {
+				return false
+			}
+			if !advancementEntityTagMatches(tag, entityName) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// advancementEntityTypeMatches 匹配实体类型字符串；# 前缀表示实体标签。
+func advancementEntityTypeMatches(typeName, entityName string) bool {
+	typeName = strings.TrimSpace(typeName)
+	if typeName == "" {
+		return true
+	}
+	if strings.HasPrefix(typeName, "#") {
+		return advancementEntityTagMatches(strings.TrimPrefix(typeName, "#"), entityName)
+	}
+	return normalizeAdvancementID(typeName) == entityName
+}
+
+// advancementEntityTagMatches 匹配实体类型标签；空标签视为任意实体。
+func advancementEntityTagMatches(tag, entityName string) bool {
+	tag = normalizeAdvancementID(strings.TrimPrefix(strings.TrimSpace(tag), "#"))
+	if tag == "" {
+		return true
+	}
+	entityTypeID, ok := registry.StaticEntryID("minecraft:entity_type", entityName)
+	if !ok {
+		return false
+	}
+	return registry.EntityTypeInTag(tag, entityTypeID)
 }
