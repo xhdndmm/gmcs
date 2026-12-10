@@ -410,6 +410,12 @@ type experienceBottleBreak struct {
 	x, y, z float64
 }
 
+// tntArrowIgnite 是带火焰箭命中 TNT 方块后待点燃的坐标。
+type tntArrowIgnite struct {
+	dim     world.Dimension
+	x, y, z int
+}
+
 // arrowMove 是一条待广播的投射物位置同步包。
 type arrowMove struct {
 	dim    world.Dimension
@@ -436,6 +442,7 @@ func (s *Server) tickArrows(players []*session) {
 		strikes                []lightningStrike
 		eggHatches             []eggHatch
 		experienceBottleBreaks []experienceBottleBreak
+		tntArrowIgnites        []tntArrowIgnite
 		targetHits             []targetBlockHit
 	)
 
@@ -773,6 +780,13 @@ func (s *Server) tickArrows(players []*session) {
 				experienceBottleBreaks = append(experienceBottleBreaks,
 					experienceBottleBreak{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
 			}
+			if hitBlock && !hitMob && !hitPlayer && a.Flame {
+				if hit, ok := projectileFirstBlockHit(w, startX, startY, startZ, a.X, a.Y, a.Z); ok {
+					tntArrowIgnites = append(tntArrowIgnites, tntArrowIgnite{
+						dim: a.Dim, x: hit.pos[0], y: hit.pos[1], z: hit.pos[2],
+					})
+				}
+			}
 			if a.Channeling && (hitMob || hitPlayer || hitBlock) {
 				strikes = append(strikes, lightningStrike{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
 			}
@@ -847,6 +861,16 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	for _, bottle := range experienceBottleBreaks {
 		s.breakExperienceBottle(bottle)
+	}
+	for _, ignite := range tntArrowIgnites {
+		w := s.worldFor(ignite.dim)
+		if w == nil {
+			continue
+		}
+		if name, ok := s.blockNameOf(w.BlockAt(ignite.x, ignite.y, ignite.z)); !ok || name != "minecraft:tnt" {
+			continue
+		}
+		s.primeTntBlock(ignite.dim, w, ignite.x, ignite.y, ignite.z)
 	}
 	for _, hit := range targetHits {
 		s.applyTargetHit(hit)

@@ -148,14 +148,39 @@ type targetBlockHit struct {
 // 命中方块：这样相邻的其它方块不会被误判成标靶，非完整方块（台阶/栅栏等）
 // 的遮挡顺序也与碰撞一致。
 func projectileTargetHit(w *world.World, x0, y0, z0, x1, y1, z1 float64) (targetBlockHit, bool) {
+	hit, ok := projectileFirstBlockHit(w, x0, y0, z0, x1, y1, z1)
+	if !ok {
+		return targetBlockHit{}, false
+	}
+	if _, ok := targetBlockPowerOfState(hit.state); !ok {
+		return targetBlockHit{}, false
+	}
+	return targetBlockHit{
+		dim: w.Dimension(),
+		pos: hit.pos,
+		x:   hit.x,
+		y:   hit.y,
+		z:   hit.z,
+	}, true
+}
+
+// projectileBlockHit 是投射物线段命中的第一个有碰撞形状的方块。
+type projectileBlockHit struct {
+	pos     [3]int
+	state   uint16
+	x, y, z float64
+}
+
+// projectileFirstBlockHit 返回投射物移动线段 (x0,y0,z0)→(x1,y1,z1) 命中的
+// 第一个有碰撞形状的方块。箭矢碰撞按自身 0.3 格碰撞盒裁剪，中心停在方块
+// 面前 0.15 格处，因此先把线段沿运动方向延长该距离，再取“第一个命中的碰撞
+// 形状”；非完整方块（台阶/栅栏等）的遮挡顺序与碰撞一致。
+func projectileFirstBlockHit(w *world.World, x0, y0, z0, x1, y1, z1 float64) (projectileBlockHit, bool) {
 	dx, dy, dz := x1-x0, y1-y0, z1-z0
 	length := math.Sqrt(dx*dx + dy*dy + dz*dz)
 	if length < 1e-9 {
-		return targetBlockHit{}, false
+		return projectileBlockHit{}, false
 	}
-	// 沿运动方向延长“到命中平面还差的距离”：箭矢中心停在方块面前 0.15 格处，
-	// 而该距离沿运动方向被主轴分量放大（斜射时可到 0.15*sqrt2），
-	// 因此用 0.15 * length / maxComponent 作为延长量。
 	maxComponent := math.Max(math.Abs(dx), math.Max(math.Abs(dy), math.Abs(dz)))
 	extension := targetBlockHitMargin*length/maxComponent + 1e-9
 	scale := (length + extension) / length
@@ -197,17 +222,14 @@ func projectileTargetHit(w *world.World, x0, y0, z0, x1, y1, z1 float64) (target
 		}
 	}
 	if !found {
-		return targetBlockHit{}, false
+		return projectileBlockHit{}, false
 	}
-	if _, ok := targetBlockPowerOfState(bestState); !ok {
-		return targetBlockHit{}, false
-	}
-	return targetBlockHit{
-		dim: w.Dimension(),
-		pos: bestPos,
-		x:   x0 + (x1-x0)*bestT,
-		y:   y0 + (y1-y0)*bestT,
-		z:   z0 + (z1-z0)*bestT,
+	return projectileBlockHit{
+		pos:   bestPos,
+		state: bestState,
+		x:     x0 + (x1-x0)*bestT,
+		y:     y0 + (y1-y0)*bestT,
+		z:     z0 + (z1-z0)*bestT,
 	}, true
 }
 
