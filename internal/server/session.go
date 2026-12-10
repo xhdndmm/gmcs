@@ -855,8 +855,10 @@ func (s *session) acceptMove(x, y, z float64, now time.Time) bool {
 	// 灵魂疾行在灵魂沙/灵魂土上提高移动速度（原版 movement_speed 修饰），
 	// 不把合法的高速移动误判为超速。
 	speed := s.movementSpeedMultiplier()
-	if w := s.playerWorld(); w != nil {
-		speed *= s.soulSpeedMovementMultiplierAt(w, x, y, z)
+	if s.server != nil {
+		if w := s.playerWorld(); w != nil {
+			speed *= s.soulSpeedMovementMultiplierAt(w, x, y, z)
+		}
 	}
 	allowed := moveSpeedPerTick * speed * math.Sqrt(elapsedTicks)
 	if factor, ok := s.waterSpeedFactorAt(x, y, z); ok {
@@ -875,6 +877,9 @@ func (s *session) acceptMove(x, y, z float64, now time.Time) bool {
 // 游泳模拟——原版服务端（ServerGamePacketListenerImpl）不做这层缩放。
 // 仅由会话读循环调用（读取 s.sprinting 与物品栏）。
 func (s *session) waterSpeedFactorAt(x, y, z float64) (float64, bool) {
+	if s.server == nil {
+		return 0, false
+	}
 	w := s.playerWorld()
 	if w == nil {
 		return 0, false
