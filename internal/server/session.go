@@ -972,9 +972,11 @@ func supportedAt(w *world.World, x, y, z float64) bool {
 	return ok
 }
 
-// feetInWater 报告玩家脚部是否位于水中（任何等级；落水重置下落高度）。
+// feetInWater 报告玩家碰撞盒是否与水相交（任何等级；落水重置下落高度）。
+// 按流体顶面判定（fluidHeightForBox/boxInWater）：脚底高于水面时不算在水中，
+// 因此悬在 1/9 高流动水上方或站在水面顶面上不会进入游泳/水中减速分支。
 func feetInWater(w *world.World, x, y, z float64) bool {
-	return isWaterState(w.BlockAt(int(math.Floor(x)), int(math.Floor(y+0.1)), int(math.Floor(z))))
+	return boxInWater(w, playerBox(x, y, z))
 }
 
 // feetInBubbleColumn 报告脚部是否位于气泡柱中；气泡柱可让玩家持续上升，

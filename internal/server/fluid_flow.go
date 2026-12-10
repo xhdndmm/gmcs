@@ -207,6 +207,13 @@ func fluidHeightForBox(w *world.World, box world.Box, name string) float64 {
 	return maxHeight
 }
 
+// boxInWater 报告碰撞盒是否与水体相交（原版 Entity.isInWater 的 fluidHeight
+// 判定：盒内任一水方块的顶面高于盒底）。盒底高于水面时返回 false——例如悬在
+// 1/9 高流动水上方、或站在水面顶面（相交高度恰为 0）的实体不算在水中。
+func boxInWater(w *world.World, box world.Box) bool {
+	return fluidHeightForBox(w, box, waterBlockName) > 0
+}
+
 // itemWaterFlowPush 返回掉落物一帧内受到的水流推动速度增量
 // （原版 Entity.updateFluidHeightAndDoFluidPushing 的水分支）：
 // 遍历碰撞盒覆盖的方块，取水中流向的平均值（流体高度低于 0.4 时按高度缩放），

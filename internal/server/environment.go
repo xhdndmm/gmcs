@@ -435,13 +435,15 @@ type environmentBlocks struct {
 }
 
 // environmentInBox 扫描实体盒覆盖的方块，报告是否包含火/灵魂火、
-// 水、岩浆（任意等级）或仙人掌。每 (x,z) 列做一次按列批量读取
+// 与水相交（按流体顶面判定，见 boxInWater）、岩浆（任意等级）或仙人掌。
+// 每 (x,z) 列做一次按列批量读取
 // （玩家/生物盒最多覆盖 2×2 列、每列 1–3 层）。
 func environmentInBox(w *world.World, box world.Box) environmentBlocks {
 	var blocks environmentBlocks
 	if w == nil {
 		return blocks
 	}
+	waterSeen := false
 	x0, y0, z0, x1, y1, z1 := entityBlockSpan(box)
 	var buf [8]uint16
 	for x := x0; x <= x1; x++ {
@@ -459,9 +461,9 @@ func environmentInBox(w *world.World, box world.Box) environmentBlocks {
 					case kind&registry.StateKindFire != 0:
 						blocks.fire = true
 					case kind&registry.StateKindWater != 0:
-						blocks.water = true
+						waterSeen = true
 					case kind&registry.StateKindWaterlogged != 0:
-						blocks.water = true
+						waterSeen = true
 					case kind&registry.StateKindLava != 0:
 						blocks.lava = true
 					case kind&registry.StateKindCactus != 0:
@@ -473,6 +475,11 @@ func environmentInBox(w *world.World, box world.Box) environmentBlocks {
 				}
 			}
 		}
+	}
+	// 水按流体顶面判定：盒内存在水方块但盒底高于水面（悬在 1/9 高流动水上方、
+	// 站在水面顶面）时不算在水中，避免湿盒把火熄灭/施加水中推动。
+	if waterSeen {
+		blocks.water = boxInWater(w, box)
 	}
 	return blocks
 }
