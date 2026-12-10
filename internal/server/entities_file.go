@@ -345,6 +345,8 @@ type mobRecord struct {
 	Saddle bool `json:"saddle,omitempty"`
 	// Sheared 是羊是否已被剪毛。
 	Sheared bool `json:"sheared,omitempty"`
+	// FrogVariant 是青蛙变体（0 temperate、1 warm、2 cold）。
+	FrogVariant uint8 `json:"frog_variant,omitempty"`
 	// PandaVariant 是熊猫主基因（0–6）。
 	PandaVariant uint8 `json:"panda_variant,omitempty"`
 	// LifeTicks 是恼鬼等临时召唤生物的剩余寿命。
@@ -536,6 +538,7 @@ func (s *Server) saveEntities() error {
 			Size:                       m.Size,
 			Saddle:                     m.Saddle,
 			Sheared:                    m.Sheared,
+			FrogVariant:                m.FrogVariant,
 			PandaVariant:               m.PandaVariant,
 			LifeTicks:                  m.LifeTicks,
 			PersistenceRequired:        m.PersistenceRequired,
@@ -934,6 +937,9 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		if kind == mobSheep {
 			m.Sheared = record.Sheared
+		}
+		if kind == mobFrog {
+			m.FrogVariant = min(record.FrogVariant, frogVariantCold)
 		}
 		for _, stored := range record.Equipment {
 			if stored.Slot < 0 || stored.Slot >= protocol.EquipmentSlotCount || stored.Count <= 0 {

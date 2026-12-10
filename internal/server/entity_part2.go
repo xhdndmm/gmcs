@@ -1336,6 +1336,9 @@ func (s *Server) addMobSpawn(dim world.Dimension, kind mobKind, x, y, z float64,
 		m.Health = float32(size * size * 4)
 	}
 	s.rollMobEquipment(m)
+	if kind == mobFrog {
+		m.FrogVariant = s.frogVariantAt(dim, x, z)
+	}
 	if kind == mobPanda {
 		m.PandaVariant = uint8(s.nextRandom() % 7)
 	}

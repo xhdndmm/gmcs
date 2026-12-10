@@ -878,6 +878,9 @@ type mob struct {
 	PufferPoisonCooldown int
 	// FrogEatCooldown 是青蛙吞食小史莱姆/岩浆怪后的冷却 tick。
 	FrogEatCooldown int
+	// FrogVariant 是青蛙变体（0 temperate、1 warm、2 cold，见 froglight.go）；
+	// 生成时按群系判定，只决定吞食后生成的蛙明灯，并随 entities.json 持久化。
+	FrogVariant uint8
 	// DuplicationCooldown 是 Allay 复制后的冷却 tick（见 allay.go）。
 	DuplicationCooldown int
 	// AllayHeld/AllayHeldTicks 是 Allay 携带的物品与投递倒计时（拾取或
