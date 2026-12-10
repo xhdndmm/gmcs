@@ -133,6 +133,8 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 			s.destroyContainer(dim, player, x, y, z, def)
 		}
 	}
+	// 蜡烛蛋糕：破坏时只掉出蜡烛，蛋糕本体不返还（原版战利品表）。
+	s.dropCandleCakeCandle(dim, w, x, y, z, current)
 	// 破坏合成器：9 个输入槽与输出槽的内容掉落到世界并清除方块实体
 	// （原版 BaseContainerBlockEntity.preRemoveSideEffects 的容器内容掉落）。
 	if name, ok := s.blockNameOf(current); ok && name == crafterBlockName {
