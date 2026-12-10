@@ -284,6 +284,36 @@ func (b *recipeBook) lookupRecipe(name string) (string, []int32) {
 	return name, ids
 }
 
+// unlockRecipeForPlayer 向玩家发送一条配方的 Recipe Book Add（replace=false），
+// 与 /recipe give 的解锁路径一致；配方名缺省命名空间补 minecraft，同名配方
+// 的全部显示条目一次性下发。未注册的配方名返回 false，由调用方静默忽略
+// （数据包可能引用本阶段尚未支持的配方），不会 panic。
+//
+// 已知限制：玩家数据模型没有配方解锁集合，进入世界时仍会一次性下发全部
+// 配方（见 buildRecipeBook），因此这里只对当前会话做增量解锁。
+func (s *Server) unlockRecipeForPlayer(player *session, recipeName string) bool {
+	if s == nil || player == nil || s.recipeBook == nil {
+		return false
+	}
+	book := s.recipeBook
+	_, displayIDs := book.lookupRecipe(recipeName)
+	if len(displayIDs) == 0 {
+		return false
+	}
+	entries := make([]protocol.RecipeBookAddItem, 0, len(displayIDs))
+	for _, displayID := range displayIDs {
+		if displayID < 0 || int(displayID) >= len(book.addItems) {
+			continue
+		}
+		entries = append(entries, book.addItems[displayID])
+	}
+	if len(entries) == 0 {
+		return false
+	}
+	player.tryWrite(protocol.EncodeRecipeBookAdd(entries, false))
+	return true
+}
+
 // handlePlaceRecipe 处理 Place Recipe（配方书点击）。
 //
 // 对齐原版 1.21.2+ 语义（1.21.11 ServerPlaceRecipe / AbstractCraftingMenu 字节码）；

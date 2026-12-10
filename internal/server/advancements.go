@@ -93,9 +93,9 @@ type advancementRequirements struct {
 	Groups [][]string
 }
 
-// advancementRewards 是进度奖励；Experience 在进度新完成时由击杀触发器
-// 发放，Loot 中的战利品表会给玩家抽取物品。Recipes/Function 本阶段只保留
-// 数据。Function 为单个函数 ID（不支持新版本的多函数列表形式）。
+// advancementRewards 是进度奖励；Experience 与 Loot 在进度新完成时由击杀
+// 触发器发放，Recipes 会解锁玩家的配方书条目。Function 本阶段只保留数据；
+// Function 为单个函数 ID（不支持新版本的多函数列表形式）。
 type advancementRewards struct {
 	Experience int32
 	Recipes    []string
@@ -705,16 +705,21 @@ func restoreAdvancementProgress(server *Server, player *session, entries []advan
 	player.stateMu.Unlock()
 }
 
-// awardAdvancementRewards 发放进度新完成时的奖励：经验与 rewards.loot。
-// 战利品表按 rollLootTable 抽取（原版 ADVANCEMENT_REWARD 上下文没有额外
-// 实体/方块参数），未注册的战利品表静默跳过（数据包可能引用本阶段尚未
-// 支持的原版战利品表）；recipe/function 奖励本阶段不发放。
+// awardAdvancementRewards 发放进度新完成时的奖励：经验、配方解锁与
+// rewards.loot，顺序与原版 AdvancementRewards.grant 一致。战利品表按
+// rollLootTable 抽取（原版 ADVANCEMENT_REWARD 上下文没有额外实体/方块
+// 参数），未注册的战利品表静默跳过（数据包可能引用本阶段尚未支持的原版
+// 战利品表）；未注册的配方同样静默跳过（见 unlockRecipeForPlayer）；
+// function 奖励本阶段不发放。
 func (s *Server) awardAdvancementRewards(player *session, adv *advancement) {
 	if s == nil || player == nil || adv == nil {
 		return
 	}
 	if experience := adv.Rewards.Experience; experience > 0 {
 		player.addExperience(experience)
+	}
+	for _, recipeID := range adv.Rewards.Recipes {
+		s.unlockRecipeForPlayer(player, recipeID)
 	}
 	for _, tableID := range adv.Rewards.Loot {
 		table, ok := s.lootTableByID(tableID)
