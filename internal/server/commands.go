@@ -1379,7 +1379,7 @@ var commandDescriptions = map[string]string{
 	"function":      "/function <命名空间:路径>|#<命名空间:标签> — 执行数据包函数或函数标签",
 	"schedule":      "/schedule function <命名空间:路径>|#<命名空间:标签> <时间> | /schedule clear <目标> — 安排/清除延迟执行的函数（时间支持 t/s/d）",
 	"advancement":   "/advancement grant|revoke <目标> <进度> [only <条件>] — 授予/清除进度（仅服务端进度，暂不下发进度数据包）",
-	"attribute":     "/attribute <目标> <属性> get | base get|set <值> | modifier add|remove|value get ... — 查看/修改玩家属性（max_health 仅支持查看：客户端 Update Attributes 尚未实现）",
+	"attribute":     "/attribute <目标> <属性> get | base get|set <值> | modifier add|remove|value get ... — 查看/修改玩家属性（修改会通过 Update Attributes 同步给客户端）",
 	"data":          "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",
 	"locate":        "/locate biome <群系> — 查找附近群系",
 	"tag":           "/tag <目标> add|remove|list [标签] — 管理实体标签",

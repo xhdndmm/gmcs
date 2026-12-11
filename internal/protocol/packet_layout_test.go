@@ -641,6 +641,44 @@ func TestClientboundLayoutUpdateTime(t *testing.T) {
 	c.end()
 }
 
+func TestClientboundLayoutUpdateAttributes(t *testing.T) {
+	firstUUID := [16]byte{0x12, 0x3e, 0x45, 0x67, 0xe8, 0x9b, 0x12, 0xd3, 0xa4, 0x56, 0x42, 0x66, 0x14, 0x17, 0x40, 0x00}
+	secondUUID := [16]byte{0x12, 0x3e, 0x45, 0x67, 0xe8, 0x9b, 0x12, 0xd3, 0xa4, 0x56, 0x42, 0x66, 0x14, 0x17, 0x40, 0x01}
+	c := newPacketLayout(t, "update_attributes", EncodeUpdateAttributes(42, []AttributeSnapshot{
+		{
+			AttributeID: AttributeRegistryMaxHealth,
+			Base:        30.5,
+			Modifiers: []AttributeModifierSnapshot{
+				{UUID: firstUUID, Amount: 4, Operation: AttributeOperationAddValue},
+				{UUID: secondUUID, Amount: 0.5, Operation: AttributeOperationAddMultipliedBase},
+			},
+		},
+		{AttributeID: AttributeRegistryMovementSpeed, Base: 0.1},
+	}))
+	c.varInt("packet id", PlayPacketIDUpdateAttributes)
+	c.varInt("entity ID", 42)
+	c.varInt("attribute count", 2)
+	c.varInt("max_health registry ID", AttributeRegistryMaxHealth)
+	c.float64("max_health base", 30.5)
+	c.varInt("max_health modifier count", 2)
+	c.uuid("first modifier UUID", firstUUID)
+	c.float64("first modifier amount", 4)
+	c.varInt("first modifier operation", AttributeOperationAddValue)
+	c.uuid("second modifier UUID", secondUUID)
+	c.float64("second modifier amount", 0.5)
+	c.varInt("second modifier operation", AttributeOperationAddMultipliedBase)
+	c.varInt("movement_speed registry ID", AttributeRegistryMovementSpeed)
+	c.float64("movement_speed base", 0.1)
+	c.varInt("movement_speed modifier count", 0)
+	c.end()
+
+	empty := newPacketLayout(t, "update_attributes", EncodeUpdateAttributes(7, nil))
+	empty.varInt("packet id", PlayPacketIDUpdateAttributes)
+	empty.varInt("entity ID", 7)
+	empty.varInt("attribute count", 0)
+	empty.end()
+}
+
 func TestClientboundLayoutKeepAlivePlay(t *testing.T) {
 	packet := EncodeKeepAlivePlay(1234567890123)
 	if len(packet) != 1+8 {

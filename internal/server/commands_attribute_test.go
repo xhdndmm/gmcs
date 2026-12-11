@@ -175,35 +175,39 @@ func TestAttributeCommandModifier(t *testing.T) {
 	}
 }
 
-// TestAttributeCommandMaxHealthRejected 验证 max_health 只读：get/base get
-// 可用，base set 与 modifier add/remove 被明确拒绝且不改动属性。
-func TestAttributeCommandMaxHealthRejected(t *testing.T) {
+// TestAttributeCommandMaxHealthMutable 验证 max_health 可以修改：base set、
+// modifier add/remove 都会改变服务端结算值（下发给客户端的 Update Attributes
+// 由 gameplay_attribute_packet_test.go 覆盖）。
+func TestAttributeCommandMaxHealthMutable(t *testing.T) {
 	instance, admin, buffer := newAttributeCommandTestServer(t)
 	const modifierID = "123e4567-e89b-12d3-a456-426614174010"
 
 	if output := runAttributeCommand(t, instance, admin, buffer, "/attribute Admin max_health get"); !strings.Contains(output, "当前值") || !strings.Contains(output, "max_health") {
 		t.Fatalf("max_health get 输出 = %q", output)
 	}
-	if output := runAttributeCommand(t, instance, admin, buffer, "/attribute Admin max_health base get"); !strings.Contains(output, "基础值") || strings.Contains(output, "暂不支持修改") {
+	if output := runAttributeCommand(t, instance, admin, buffer, "/attribute Admin max_health base get"); !strings.Contains(output, "基础值") {
 		t.Fatalf("max_health base get 输出 = %q", output)
 	}
 
-	if output := runAttributeCommand(t, instance, admin, buffer, "/attribute Admin max_health base set 30"); !strings.Contains(output, "Update Attributes") || !strings.Contains(output, "不同步") {
-		t.Fatalf("max_health base set 应被拒绝，输出 = %q", output)
+	if output := runAttributeCommand(t, instance, admin, buffer, "/attribute Admin max_health base set 30"); !strings.Contains(output, "已将") || strings.Contains(output, "暂不支持修改") {
+		t.Fatalf("max_health base set 输出 = %q", output)
 	}
-	if got := admin.attributeBase(attrMaxHealth); got != float64(maxPlayerHealth) {
-		t.Fatalf("max_health 基础值 = %v, want %v", got, float64(maxPlayerHealth))
-	}
-	if output := runAttributeCommand(t, instance, admin, buffer,
-		fmt.Sprintf("/attribute Admin max_health modifier add %s Boost 4 add", modifierID)); !strings.Contains(output, "Update Attributes") {
-		t.Fatalf("max_health modifier add 应被拒绝，输出 = %q", output)
-	}
-	if _, found := admin.attributeModifierValue(attrMaxHealth, modifierID); found {
-		t.Fatal("被拒绝的 max_health 修饰符不应写入")
+	if got := admin.attributeBase(attrMaxHealth); got != 30 {
+		t.Fatalf("max_health 基础值 = %v, want 30", got)
 	}
 	if output := runAttributeCommand(t, instance, admin, buffer,
-		fmt.Sprintf("/attribute Admin max_health modifier remove %s", modifierID)); !strings.Contains(output, "Update Attributes") {
-		t.Fatalf("max_health modifier remove 应被拒绝，输出 = %q", output)
+		fmt.Sprintf("/attribute Admin max_health modifier add %s Boost 4 add", modifierID)); !strings.Contains(output, "添加修饰符 Boost") {
+		t.Fatalf("max_health modifier add 输出 = %q", output)
+	}
+	if got := admin.attributeValue(attrMaxHealth); got != 34 {
+		t.Fatalf("添加修饰符后 max_health = %v, want 34", got)
+	}
+	if output := runAttributeCommand(t, instance, admin, buffer,
+		fmt.Sprintf("/attribute Admin max_health modifier remove %s", modifierID)); !strings.Contains(output, "已移除") {
+		t.Fatalf("max_health modifier remove 输出 = %q", output)
+	}
+	if got := admin.attributeValue(attrMaxHealth); got != 30 {
+		t.Fatalf("移除修饰符后 max_health = %v, want 30", got)
 	}
 }
 

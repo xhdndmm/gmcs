@@ -45,6 +45,8 @@ const (
 	PlayPacketIDSetHeldSlot = 0x67 // clientbound
 	// PlayPacketIDUpdateTime 是 Update Time（世界时间）。
 	PlayPacketIDUpdateTime = 0x6F // clientbound
+	// PlayPacketIDUpdateAttributes 是 Update Attributes（实体属性基础值与修饰符）。
+	PlayPacketIDUpdateAttributes = 0x81 // clientbound
 	// PlayPacketIDSetExperience 是 Set Experience（经验条）。
 	PlayPacketIDSetExperience = 0x65 // clientbound
 	PlayPacketIDSystemChat    = 0x77 // clientbound

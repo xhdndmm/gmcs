@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"gmcs/internal/protocol"
 )
 
 // attributeID 标识玩家属性。属性 ID 是稳定的内部编号，后续的 /attribute
@@ -438,15 +440,94 @@ func sanitizeStoredAttributes(entries []storedAttribute) ([]storedAttribute, boo
 	return out, changed
 }
 
+// attributeProtocolID 返回属性在 1.21.11 minecraft:attribute 注册表中的 ID。
+// 该注册表是客户端内置的静态注册表，取值依据见 internal/protocol/attributes.go
+// 中记录的注册顺序。未知属性返回 false。
+func attributeProtocolID(id attributeID) (int32, bool) {
+	switch id {
+	case attrMaxHealth:
+		return protocol.AttributeRegistryMaxHealth, true
+	case attrMovementSpeed:
+		return protocol.AttributeRegistryMovementSpeed, true
+	case attrAttackDamage:
+		return protocol.AttributeRegistryAttackDamage, true
+	case attrArmor:
+		return protocol.AttributeRegistryArmor, true
+	case attrArmorToughness:
+		return protocol.AttributeRegistryArmorToughness, true
+	default:
+		return 0, false
+	}
+}
+
+// attributeUpdatePacketLocked 构造只包含 id 一个条目的 Update Attributes 包。
+// 包内携带基础值与全部可编码修饰符（客户端按原版顺序自行结算最终值）。
+// 装备派生修饰符的 ID 不是 UUID（gmcs:equipment/...），协议的修饰符 UUID
+// 字段无法表达，因此这类修饰符不写入包中。调用方必须持有 stateMu。
+func (s *session) attributeUpdatePacketLocked(id attributeID) []byte {
+	registryID, ok := attributeProtocolID(id)
+	if !ok {
+		return nil
+	}
+	base := attributeDefaultBase(id)
+	var modifiers []protocol.AttributeModifierSnapshot
+	if instance := s.attributes[id]; instance != nil {
+		base = instance.Base
+		for _, modifier := range instance.Modifiers {
+			uuid, err := parseUndashedUUID(modifier.ID)
+			if err != nil {
+				continue
+			}
+			modifiers = append(modifiers, protocol.AttributeModifierSnapshot{
+				UUID:      uuid,
+				Amount:    modifier.Amount,
+				Operation: int32(modifier.Operation),
+			})
+		}
+	}
+	return protocol.EncodeUpdateAttributes(s.entityID, []protocol.AttributeSnapshot{{
+		AttributeID: registryID,
+		Base:        base,
+		Modifiers:   modifiers,
+	}})
+}
+
+// attributeSyncPacketsLocked 返回属性变更后需要发给该玩家的包：Update
+// Attributes，以及 max_health 下降导致当前生命被夹低时的 Set Health。
+// 调用方必须持有 stateMu。
+func (s *session) attributeSyncPacketsLocked(id attributeID, healthChanged bool) [][]byte {
+	packets := make([][]byte, 0, 2)
+	if update := s.attributeUpdatePacketLocked(id); update != nil {
+		packets = append(packets, update)
+	}
+	if healthChanged {
+		packets = append(packets, protocol.EncodeUpdateHealth(s.health, s.food, s.saturation))
+	}
+	return packets
+}
+
+// sendAttributePackets 尽力发送属性同步包；没有连接的轻量测试会话
+// （以及没有真实客户端的内部会话）直接跳过。调用方不得持有 stateMu。
+func (s *session) sendAttributePackets(packets ...[]byte) {
+	if s.conn == nil {
+		return
+	}
+	for _, packet := range packets {
+		if packet != nil {
+			s.tryWrite(packet)
+		}
+	}
+}
+
 // setAttributeBase 设置属性的基础值，并在最大生命下降时把当前生命夹到
-// 新上限（提高上限不会自动治疗，与原版一致）。
+// 新上限（提高上限不会自动治疗，与原版一致），随后把新属性同步给该玩家。
 func (s *session) setAttributeBase(id attributeID, base float64) {
 	s.stateMu.Lock()
 	s.attributeInstanceLocked(id).Base = base
-	if id == attrMaxHealth {
-		s.clampHealthLocked()
-	}
+	healthChanged := id == attrMaxHealth && s.clampHealthLocked()
+	packets := s.attributeSyncPacketsLocked(id, healthChanged)
 	s.stateMu.Unlock()
+	s.sendAttributePackets(packets...)
 }
 
 // addAttributeModifier 添加属性修饰符；同 ID 的修饰符会被替换而不是叠加。
@@ -467,10 +548,10 @@ func (s *session) addAttributeModifier(id attributeID, modifier attributeModifie
 	if !replaced {
 		instance.Modifiers = append(instance.Modifiers, modifier)
 	}
-	if id == attrMaxHealth {
-		s.clampHealthLocked()
-	}
+	healthChanged := id == attrMaxHealth && s.clampHealthLocked()
+	packets := s.attributeSyncPacketsLocked(id, healthChanged)
 	s.stateMu.Unlock()
+	s.sendAttributePackets(packets...)
 	return nil
 }
 
@@ -488,9 +569,13 @@ func (s *session) removeAttributeModifier(id attributeID, modifierID string) boo
 			}
 		}
 	}
-	if removed && id == attrMaxHealth {
-		s.clampHealthLocked()
+	if !removed {
+		s.stateMu.Unlock()
+		return false
 	}
+	healthChanged := id == attrMaxHealth && s.clampHealthLocked()
+	packets := s.attributeSyncPacketsLocked(id, healthChanged)
 	s.stateMu.Unlock()
-	return removed
+	s.sendAttributePackets(packets...)
+	return true
 }

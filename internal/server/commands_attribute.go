@@ -21,15 +21,11 @@ import (
 //	/attribute <目标> <属性> modifier remove <uuid>
 //	/attribute <目标> <属性> modifier value get <uuid>
 //
-// 已知限制：客户端 Update Attributes 数据包尚未实现。max_health 的变化
-// 必须同步到客户端（生命条与伤害计算都依赖它），否则客户端与服务端会
-// 不同步，因此本命令只允许读取 max_health，拒绝修改它的基础值或修饰符。
-// 其余属性目前只参与服务端逻辑，修改不会造成客户端不同步。
+// 已知限制：装备派生的修饰符使用非 UUID 的稳定 ID，无法写入 Update
+// Attributes 包的 UUID 字段，因此不会出现在属性同步包中；指令添加的 UUID
+// 修饰符会完整同步。
 
 const attributeCommandUsage = "用法：/attribute <目标> <属性> get | base get|set <值> | modifier add <uuid> <名称> <值> <add|multiply_base|multiply_total> | modifier remove <uuid> | modifier value get <uuid>"
-
-// attributeMaxHealthReadOnlyMessage 说明 max_health 修改被拒绝的原因。
-const attributeMaxHealthReadOnlyMessage = "暂不支持修改 max_health：客户端 Update Attributes 数据包尚未实现，修改会导致客户端与服务端生命值不同步（get 仍可用）"
 
 // attributeCommandNames 返回 /attribute 支持的属性名（不带命名空间）。
 // 属性 ID 在 attributes.go 中连续编号，补全候选按 ID 顺序给出。
@@ -103,10 +99,6 @@ func (s *Server) handleAttributeBaseCommand(player *session, targets []*session,
 			player.tryWrite(protocol.EncodeSystemChat(attributeCommandUsage))
 			return
 		}
-		if id == attrMaxHealth {
-			player.tryWrite(protocol.EncodeSystemChat(attributeMaxHealthReadOnlyMessage))
-			return
-		}
 		value, err := parseAttributeCommandValue(fields[1])
 		if err != nil {
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
@@ -132,10 +124,6 @@ func (s *Server) handleAttributeModifierCommand(player *session, targets []*sess
 	case "add":
 		if len(fields) != 5 {
 			player.tryWrite(protocol.EncodeSystemChat(attributeCommandUsage))
-			return
-		}
-		if id == attrMaxHealth {
-			player.tryWrite(protocol.EncodeSystemChat(attributeMaxHealthReadOnlyMessage))
 			return
 		}
 		modifierID, err := parseAttributeModifierID(fields[1])
@@ -172,10 +160,6 @@ func (s *Server) handleAttributeModifierCommand(player *session, targets []*sess
 	case "remove":
 		if len(fields) != 2 {
 			player.tryWrite(protocol.EncodeSystemChat(attributeCommandUsage))
-			return
-		}
-		if id == attrMaxHealth {
-			player.tryWrite(protocol.EncodeSystemChat(attributeMaxHealthReadOnlyMessage))
 			return
 		}
 		modifierID, err := parseAttributeModifierID(fields[1])

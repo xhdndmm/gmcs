@@ -943,6 +943,19 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestEncodeTabCompleteResponse"},
 	},
 	{
+		name: "minecraft:update_attributes", id: 0x81, stage: packetStagePlay, encode: "EncodeUpdateAttributes",
+		sample: func() []byte {
+			return EncodeUpdateAttributes(42, []AttributeSnapshot{{
+				AttributeID: AttributeRegistryMaxHealth,
+				Base:        30.5,
+				Modifiers: []AttributeModifierSnapshot{
+					{UUID: packetAuditUUID, Amount: 4, Operation: AttributeOperationAddValue},
+				},
+			}})
+		},
+		verifiedBy: []string{"TestClientboundLayoutUpdateAttributes"},
+	},
+	{
 		name: "minecraft:set_health", id: 0x66, stage: packetStagePlay, encode: "EncodeUpdateHealth",
 		sample: func() []byte {
 			return EncodeUpdateHealth(19.5, 20, 5)
