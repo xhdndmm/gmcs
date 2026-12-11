@@ -96,6 +96,10 @@ func (c *baseChunkCache) getOrGenerateCompact(key chunkCoord, generate func() *G
 		generated := generate()
 		c.mu.Lock()
 		entry.chunk = newBaseChunk(generated)
+		if generated != nil {
+			releaseGeneratedBlocks(generated.blocks, generated.Height*16*16)
+			generated.blocks = nil
+		}
 		entry.expanded = nil
 		if current, exists := c.entries[key]; exists && current == entry && entry.elem != nil {
 			c.order.MoveToFront(entry.elem)
@@ -202,6 +206,12 @@ func (c *baseChunkCache) clear() {
 		return
 	}
 	c.mu.Lock()
+	for _, entry := range c.entries {
+		if entry.expanded != nil {
+			releaseGeneratedChunkBlocks(entry.expanded)
+			entry.expanded = nil
+		}
+	}
 	c.entries = make(map[chunkCoord]*baseChunkEntry)
 	c.order = list.New()
 	c.mu.Unlock()

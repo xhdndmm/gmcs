@@ -163,7 +163,7 @@ func (s springConfiguration) matches(block SurfaceBlock) bool {
 	return false
 }
 
-func (r *Router) placePatch(chunk *GeneratedChunk, random *legacyRandom, patch patchConfiguration, x, y, z int) {
+func (r *Router) placePatch(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, patch patchConfiguration, x, y, z int) {
 	for attempt := 0; attempt < patch.tries; attempt++ {
 		// RandomPatchFeature 对每个轴调用两次 nextInt(spread+1) 并相减；
 		// 不是一次 nextInt(2*spread+1) 再减 spread。两者范围相同，但随机流
@@ -171,7 +171,7 @@ func (r *Router) placePatch(chunk *GeneratedChunk, random *legacyRandom, patch p
 		offsetX := x + random.nextIntBounded(patch.xzSpread+1) - random.nextIntBounded(patch.xzSpread+1)
 		offsetY := y + random.nextIntBounded(patch.yzSpread+1) - random.nextIntBounded(patch.yzSpread+1)
 		offsetZ := z + random.nextIntBounded(patch.xzSpread+1) - random.nextIntBounded(patch.xzSpread+1)
-		r.applyFeatureRef(chunk, random, patch.feature, offsetX, offsetY, offsetZ)
+		r.applyFeatureRef(chunk, world, random, patch.feature, offsetX, offsetY, offsetZ)
 	}
 }
 
@@ -258,7 +258,7 @@ func leafLitterCanSurviveName(name string) bool {
 	return false
 }
 
-func (r *Router) placeSelector(chunk *GeneratedChunk, random *legacyRandom, selector selectorConfiguration, x, y, z int) {
+func (r *Router) placeSelector(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, selector selectorConfiguration, x, y, z int) {
 	// 原版 RandomSelectorFeature：nextFloat() 与每个 entry 的 chance
 	// 比较，未命中任何 entry 时选 default。官方 worldtrace 第二棵树
 	// 的随机流（31,31,24,24,24,24）证明比较消费 31 位 + 命中后
@@ -276,7 +276,7 @@ func (r *Router) placeSelector(chunk *GeneratedChunk, random *legacyRandom, sele
 	if chosen == nil {
 		return
 	}
-	r.applyFeatureRef(chunk, random, chosen, x, y, z)
+	r.applyFeatureRef(chunk, world, random, chosen, x, y, z)
 }
 
 func (r *Router) placePlacedAt(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, placed placedFeature, position featurePosition) {
@@ -289,9 +289,9 @@ func (r *Router) placePlacedAt(chunk *GeneratedChunk, world *featureWorld, rando
 	case placed.tree != nil:
 		r.placeTree(chunk, world, random, *placed.tree, position.x, position.y, position.z)
 	case placed.selector != nil:
-		r.placeSelector(chunk, random, *placed.selector, position.x, position.y, position.z)
+		r.placeSelector(chunk, world, random, *placed.selector, position.x, position.y, position.z)
 	case placed.patch != nil:
-		r.placePatch(chunk, random, *placed.patch, position.x, position.y, position.z)
+		r.placePatch(chunk, world, random, *placed.patch, position.x, position.y, position.z)
 	case placed.simple != nil:
 		r.placeSimple(chunk, random, *placed.simple, position.x, position.y, position.z)
 	case placed.spring != nil:
@@ -421,8 +421,10 @@ func (r *Router) cachedFeatureRef(raw json.RawMessage) (*featureRef, error) {
 	return ref, nil
 }
 
-func (r *Router) applyFeatureRef(chunk *GeneratedChunk, random *legacyRandom, ref *featureRef, x, y, z int) {
-	world := r.newFeatureWorld(chunk)
+func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, ref *featureRef, x, y, z int) {
+	if world == nil {
+		world = r.newFeatureWorld(chunk)
+	}
 	if len(ref.inline) == 0 {
 		if nested, ok := r.features.placed[ref.name]; ok {
 			positions := []featurePosition{{x: x, y: y, z: z}}
@@ -501,9 +503,9 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, random *legacyRandom, re
 		case placed.tree != nil:
 			r.placeTree(chunk, world, random, *placed.tree, x, y, z)
 		case placed.selector != nil:
-			r.placeSelector(chunk, random, *placed.selector, x, y, z)
+			r.placeSelector(chunk, world, random, *placed.selector, x, y, z)
 		case placed.patch != nil:
-			r.placePatch(chunk, random, *placed.patch, x, y, z)
+			r.placePatch(chunk, world, random, *placed.patch, x, y, z)
 		case placed.simple != nil:
 			r.placeSimple(chunk, random, *placed.simple, x, y, z)
 		case placed.spring != nil:
@@ -513,7 +515,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, random *legacyRandom, re
 		case placed.lake != nil:
 			r.placeLake(chunk, random, *placed.lake, x, y, z)
 		case placed.vegetation != nil:
-			r.placeVegetationPatch(chunk, random, *placed.vegetation, x, y, z)
+			r.placeVegetationPatch(chunk, world, random, *placed.vegetation, x, y, z)
 		case placed.pile != nil:
 			r.placeBlockPile(chunk, world, random, *placed.pile, x, y, z)
 		case placed.disk != nil:
@@ -531,7 +533,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, random *legacyRandom, re
 		case placed.geode != nil:
 			r.placeGeodeExact(chunk, random, *placed.geode, x, y, z)
 		case placed.extra != nil:
-			r.placeExtra(chunk, random, *placed.extra, x, y, z)
+			r.placeExtra(chunk, world, random, *placed.extra, x, y, z)
 		}
 		return
 	}
@@ -649,9 +651,9 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, random *legacyRandom, re
 		case placed.tree != nil:
 			r.placeTree(chunk, world, random, *placed.tree, position.x, position.y, position.z)
 		case placed.selector != nil:
-			r.placeSelector(chunk, random, *placed.selector, position.x, position.y, position.z)
+			r.placeSelector(chunk, world, random, *placed.selector, position.x, position.y, position.z)
 		case placed.patch != nil:
-			r.placePatch(chunk, random, *placed.patch, position.x, position.y, position.z)
+			r.placePatch(chunk, world, random, *placed.patch, position.x, position.y, position.z)
 		case placed.simple != nil:
 			r.placeSimple(chunk, random, *placed.simple, position.x, position.y, position.z)
 		case placed.spring != nil:
@@ -661,7 +663,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, random *legacyRandom, re
 		case placed.lake != nil:
 			r.placeLake(chunk, random, *placed.lake, position.x, position.y, position.z)
 		case placed.vegetation != nil:
-			r.placeVegetationPatch(chunk, random, *placed.vegetation, position.x, position.y, position.z)
+			r.placeVegetationPatch(chunk, world, random, *placed.vegetation, position.x, position.y, position.z)
 		case placed.pile != nil:
 			r.placeBlockPile(chunk, world, random, *placed.pile, position.x, position.y, position.z)
 		case placed.disk != nil:
@@ -679,7 +681,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, random *legacyRandom, re
 		case placed.geode != nil:
 			r.placeGeodeExact(chunk, random, *placed.geode, position.x, position.y, position.z)
 		case placed.extra != nil:
-			r.placeExtra(chunk, random, *placed.extra, position.x, position.y, position.z)
+			r.placeExtra(chunk, world, random, *placed.extra, position.x, position.y, position.z)
 		}
 	}
 }

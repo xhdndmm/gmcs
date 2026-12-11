@@ -66,12 +66,12 @@ func parseExtraFeature(kind string, config json.RawMessage) (*extraFeature, bool
 	}
 }
 
-func (r *Router) placeExtra(chunk *GeneratedChunk, random *legacyRandom, feature extraFeature, x, y, z int) {
+func (r *Router) placeExtra(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, feature extraFeature, x, y, z int) {
 	switch feature.kind {
 	case "minecraft:simple_random_selector":
-		r.placeSimpleRandomSelector(chunk, random, feature.config, x, y, z)
+		r.placeSimpleRandomSelector(chunk, world, random, feature.config, x, y, z)
 	case "minecraft:random_boolean_selector":
-		r.placeRandomBooleanSelector(chunk, random, feature.config, x, y, z)
+		r.placeRandomBooleanSelector(chunk, world, random, feature.config, x, y, z)
 	case "minecraft:vines":
 		r.placeVines(chunk, random, x, y, z)
 	case "minecraft:glowstone_blob":
@@ -153,7 +153,7 @@ func featureReplaceable(block SurfaceBlock) bool {
 		block.Name == "minecraft:fern" || block.Name == "minecraft:large_fern"
 }
 
-func (r *Router) placeSimpleRandomSelector(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
+func (r *Router) placeSimpleRandomSelector(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	key := string(raw)
 	refs, ok := r.features.simpleSelectorCache.Load(key)
 	if !ok {
@@ -179,10 +179,10 @@ func (r *Router) placeSimpleRandomSelector(chunk *GeneratedChunk, random *legacy
 		return
 	}
 	ref := choices[random.nextIntBounded(len(choices))]
-	r.applyFeatureRef(chunk, random, ref, x, y, z)
+	r.applyFeatureRef(chunk, world, random, ref, x, y, z)
 }
 
-func (r *Router) placeRandomBooleanSelector(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
+func (r *Router) placeRandomBooleanSelector(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	key := string(raw)
 	refs, ok := r.features.booleanSelectorCache.Load(key)
 	if !ok {
@@ -210,7 +210,7 @@ func (r *Router) placeRandomBooleanSelector(chunk *GeneratedChunk, random *legac
 	if random.nextIntBounded(2) == 0 {
 		ref = pair[1]
 	}
-	r.applyFeatureRef(chunk, random, ref, x, y, z)
+	r.applyFeatureRef(chunk, world, random, ref, x, y, z)
 }
 
 // placeVines 对应 VinesFeature：在空气方块上按方向随机选择一个可附着面。

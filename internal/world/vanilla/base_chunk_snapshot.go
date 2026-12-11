@@ -64,7 +64,7 @@ func (b *baseChunk) materialize() *GeneratedChunk {
 		ChunkX: b.chunkX, ChunkZ: b.chunkZ,
 		MinX: b.minX, MinZ: b.minZ, MinY: b.minY, Height: b.height,
 		heights: b.heights, oceanHeights: b.ocean,
-		blocks: make([]SurfaceBlock, len(b.blocks)),
+		blocks: acquireGeneratedBlocks(len(b.blocks)),
 	}
 	for i, id := range b.blocks {
 		chunk.blocks[i] = b.palette[id]

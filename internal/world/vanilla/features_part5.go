@@ -225,7 +225,7 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 					}
 				}
 				if raw := r.features.configured["minecraft:pale_moss_patch"]; len(raw) > 0 {
-					r.applyFeatureRef(chunk, random, &featureRef{
+					r.applyFeatureRef(chunk, world, random, &featureRef{
 						name:   "minecraft:pale_moss_patch",
 						inline: raw,
 					}, lowest.x, lowest.y+1, lowest.z)

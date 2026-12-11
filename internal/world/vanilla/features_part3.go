@@ -512,9 +512,9 @@ func (r *Router) placePlacedFeatureAt(chunk *GeneratedChunk, world *featureWorld
 	case placed.tree != nil:
 		r.placeTree(chunk, world, random, *placed.tree, position.x, position.y, position.z)
 	case placed.selector != nil:
-		r.placeSelector(chunk, random, *placed.selector, position.x, position.y, position.z)
+		r.placeSelector(chunk, world, random, *placed.selector, position.x, position.y, position.z)
 	case placed.patch != nil:
-		r.placePatch(chunk, random, *placed.patch, position.x, position.y, position.z)
+		r.placePatch(chunk, world, random, *placed.patch, position.x, position.y, position.z)
 	case placed.simple != nil:
 		r.placeSimple(chunk, random, *placed.simple, position.x, position.y, position.z)
 	case placed.spring != nil:
@@ -524,7 +524,7 @@ func (r *Router) placePlacedFeatureAt(chunk *GeneratedChunk, world *featureWorld
 	case placed.lake != nil:
 		r.placeLake(chunk, random, *placed.lake, position.x, position.y, position.z)
 	case placed.vegetation != nil:
-		r.placeVegetationPatch(chunk, random, *placed.vegetation, position.x, position.y, position.z)
+		r.placeVegetationPatch(chunk, world, random, *placed.vegetation, position.x, position.y, position.z)
 	case placed.pile != nil:
 		r.placeBlockPile(chunk, world, random, *placed.pile, position.x, position.y, position.z)
 	case placed.disk != nil:
@@ -542,7 +542,7 @@ func (r *Router) placePlacedFeatureAt(chunk *GeneratedChunk, world *featureWorld
 	case placed.geode != nil:
 		r.placeGeodeExact(chunk, random, *placed.geode, position.x, position.y, position.z)
 	case placed.extra != nil:
-		r.placeExtra(chunk, random, *placed.extra, position.x, position.y, position.z)
+		r.placeExtra(chunk, world, random, *placed.extra, position.x, position.y, position.z)
 	}
 }
 func randomIntInclusive(random *legacyRandom, minimum, maximum int) int {
@@ -1144,7 +1144,7 @@ func (r *Router) placeBlockPile(chunk *GeneratedChunk, world *featureWorld, rand
 	}
 }
 
-func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, random *legacyRandom, configuration vegetationPatchConfiguration, x, y, z int) {
+func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration vegetationPatchConfiguration, x, y, z int) {
 	radiusX := configuration.radius.sample(random) + 1
 	radiusZ := configuration.radius.sample(random) + 1
 	// CaveSurface 的 direction：floor=DOWN、ceiling=UP（原版 fei）。
@@ -1198,7 +1198,7 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, random *legacyRando
 		}
 	}
 	for _, column := range columns {
-		r.applyFeatureRef(chunk, random, configuration.vegetation, column.x, column.y, column.z)
+		r.applyFeatureRef(chunk, world, random, configuration.vegetation, column.x, column.y, column.z)
 	}
 }
 

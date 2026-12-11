@@ -59,6 +59,12 @@ type jigsawShapeBox struct {
 
 type jigsawFreeSpace struct {
 	boxes []jigsawShapeBox
+	// 复用 contains/remove 的临时切片：结构候选会反复做自由空间差集，
+	// 每次 make 会制造大量短命分配。两个缓冲在每次调用后交换，避免
+	// 目标切片与源切片别名。
+	containsFragments []jigsawShapeBox
+	containsNext      []jigsawShapeBox
+	removeScratch     []jigsawShapeBox
 }
 
 func jigsawShapeFromRect(rect jigsawRect) jigsawShapeBox {
@@ -86,11 +92,13 @@ func jigsawShapeIntersects(left, right jigsawShapeBox) bool {
 		left.minZ < right.maxZ && left.maxZ > right.minZ
 }
 
-func subtractJigsawShape(source, hole jigsawShapeBox) []jigsawShapeBox {
+// appendSubtractJigsawShape 是 subtractJigsawShape 的复用目标切片版本；
+// 结果按同样的顺序追加到 dst，调用方可使用池化/对象内缓冲。
+func appendSubtractJigsawShape(dst []jigsawShapeBox, source, hole jigsawShapeBox) []jigsawShapeBox {
 	if !jigsawShapeIntersects(source, hole) {
-		return []jigsawShapeBox{source}
+		return append(dst, source)
 	}
-	result := make([]jigsawShapeBox, 0, 6)
+	result := dst
 	if source.minX < hole.minX {
 		part := source
 		part.maxX = hole.minX
@@ -146,11 +154,16 @@ func (s *jigsawFreeSpace) remove(hole jigsawShapeBox) {
 	if s == nil {
 		return
 	}
-	next := make([]jigsawShapeBox, 0, len(s.boxes)+4)
-	for _, box := range s.boxes {
-		next = append(next, subtractJigsawShape(box, hole)...)
+	if cap(s.removeScratch) < len(s.boxes) {
+		s.removeScratch = make([]jigsawShapeBox, 0, len(s.boxes)+4)
 	}
+	next := s.removeScratch[:0]
+	for _, box := range s.boxes {
+		next = appendSubtractJigsawShape(next, box, hole)
+	}
+	old := s.boxes
 	s.boxes = next
+	s.removeScratch = old[:0]
 }
 
 func (s *jigsawFreeSpace) contains(shape jigsawShapeBox) bool {
@@ -160,21 +173,26 @@ func (s *jigsawFreeSpace) contains(shape jigsawShapeBox) bool {
 	if shape.minX >= shape.maxX || shape.minY >= shape.maxY || shape.minZ >= shape.maxZ {
 		return true
 	}
-	fragments := []jigsawShapeBox{shape}
+	fragments := append(s.containsFragments[:0], shape)
 	for _, freeBox := range s.boxes {
 		if len(fragments) == 0 {
+			s.containsFragments = fragments
 			return true
 		}
-		next := make([]jigsawShapeBox, 0, len(fragments)+4)
+		if cap(s.containsNext) < len(fragments) {
+			s.containsNext = make([]jigsawShapeBox, 0, len(fragments)+4)
+		}
+		next := s.containsNext[:0]
 		for _, fragment := range fragments {
 			if !jigsawShapeIntersects(fragment, freeBox) {
 				next = append(next, fragment)
 				continue
 			}
-			next = append(next, subtractJigsawShape(fragment, freeBox)...)
+			next = appendSubtractJigsawShape(next, fragment, freeBox)
 		}
-		fragments = next
+		fragments, s.containsNext = next, fragments
 	}
+	s.containsFragments = fragments
 	return len(fragments) == 0
 }
 

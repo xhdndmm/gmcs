@@ -1089,14 +1089,14 @@ func TestVegetationPatchFloorAndCeilingOrientation(t *testing.T) {
 
 	floorChunk := NewGeneratedChunk(0, 0, -64, 384)
 	floorChunk.SetBlock(8, 63, 8, SurfaceBlock{Name: "minecraft:grass_block"})
-	router.placeVegetationPatch(floorChunk, newLegacyRandom(1), configuration("floor"), 8, 64, 8)
+	router.placeVegetationPatch(floorChunk, nil, newLegacyRandom(1), configuration("floor"), 8, 64, 8)
 	if got := floorChunk.BlockAt(8, 63, 8).Name; got != "minecraft:moss_block" {
 		t.Fatalf("floor patch 目标 = %q, want moss_block", got)
 	}
 
 	ceilingChunk := NewGeneratedChunk(0, 0, -64, 384)
 	ceilingChunk.SetBlock(8, 65, 8, SurfaceBlock{Name: "minecraft:stone"})
-	router.placeVegetationPatch(ceilingChunk, newLegacyRandom(1), configuration("ceiling"), 8, 64, 8)
+	router.placeVegetationPatch(ceilingChunk, nil, newLegacyRandom(1), configuration("ceiling"), 8, 64, 8)
 	if got := ceilingChunk.BlockAt(8, 65, 8).Name; got != "minecraft:moss_block" {
 		t.Fatalf("ceiling patch 目标 = %q, want moss_block", got)
 	}
@@ -1225,7 +1225,7 @@ func TestHugeMushroomAndCoralNestedFeatures(t *testing.T) {
 	if err := json.Unmarshal(brown, &brownEncoded); err != nil {
 		t.Fatal(err)
 	}
-	router.placeExtra(chunk, random, extraFeature{kind: "minecraft:huge_brown_mushroom", config: brownEncoded.Config}, 8, 64, 8)
+	router.placeExtra(chunk, nil, random, extraFeature{kind: "minecraft:huge_brown_mushroom", config: brownEncoded.Config}, 8, 64, 8)
 	capCount, stemCount := 0, 0
 	chunk.ForEachBlock(func(_, _, _ int, block SurfaceBlock) {
 		if block.Name == "minecraft:brown_mushroom_block" {
@@ -1249,7 +1249,7 @@ func TestHugeMushroomAndCoralNestedFeatures(t *testing.T) {
 		}
 	}
 	for _, kind := range []string{"minecraft:coral_tree", "minecraft:coral_claw", "minecraft:coral_mushroom"} {
-		router.placeExtra(coralChunk, random, extraFeature{kind: kind}, 8, 61, 8)
+		router.placeExtra(coralChunk, nil, random, extraFeature{kind: kind}, 8, 61, 8)
 	}
 	coralBlocks, fans := 0, 0
 	coralChunk.ForEachBlock(func(_, _, _ int, block SurfaceBlock) {

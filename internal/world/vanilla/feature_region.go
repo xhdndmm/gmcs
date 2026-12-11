@@ -90,7 +90,10 @@ func (c *featureResultCache) setPrepared(key chunkCoord, result *featureResult, 
 		if !ok || old.result == nil || old.result.prepared == nil {
 			continue
 		}
-		old.result.prepared = nil
+		if old.result.prepared != nil {
+			releaseGeneratedChunkBlocks(old.result.prepared)
+			old.result.prepared = nil
+		}
 	}
 	c.mu.Unlock()
 }
@@ -110,6 +113,12 @@ func (c *featureResultCache) takePrepared(key chunkCoord) *GeneratedChunk {
 
 func (c *featureResultCache) clear() {
 	c.mu.Lock()
+	for _, entry := range c.entries {
+		if entry.result != nil && entry.result.prepared != nil {
+			releaseGeneratedChunkBlocks(entry.result.prepared)
+			entry.result.prepared = nil
+		}
+	}
 	c.entries = make(map[chunkCoord]*featureResultEntry)
 	c.order = nil
 	c.preparedOrder = nil
@@ -144,6 +153,10 @@ func (c *featureResultCache) get(key chunkCoord) *featureResultEntry {
 		oldest := c.order[0]
 		c.order = c.order[1:]
 		if old, ok := c.entries[oldest]; ok && old != entry {
+			if old.result != nil && old.result.prepared != nil {
+				releaseGeneratedChunkBlocks(old.result.prepared)
+				old.result.prepared = nil
+			}
 			delete(c.entries, oldest)
 		}
 	}

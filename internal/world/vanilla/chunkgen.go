@@ -7,12 +7,15 @@ package vanilla
 import (
 	"fmt"
 	"math"
+	"sync"
 )
 
 // GeneratedChunk 是按原版算法生成出来的区块：每个方块保存注册名与方块状态属性。
 //
 // 它只是"生成结果"，不是服务器的区块存储格式；接线层负责把它转换成
 // internal/world 需要的方块 id。
+var generatedBlockPool sync.Pool
+
 type GeneratedChunk struct {
 	ChunkX int
 	ChunkZ int
@@ -98,7 +101,7 @@ func NewGeneratedChunk(chunkX, chunkZ, minY, height int) *GeneratedChunk {
 		MinZ:   chunkZ * 16,
 		MinY:   minY,
 		Height: height,
-		blocks: make([]SurfaceBlock, blockCount),
+		blocks: acquireGeneratedBlocks(blockCount),
 	}
 	for i := range chunk.blocks {
 		chunk.blocks[i] = SurfaceBlock{Name: "minecraft:air"}
@@ -111,6 +114,46 @@ func NewGeneratedChunk(chunkX, chunkZ, minY, height int) *GeneratedChunk {
 }
 
 // index 返回方块在内部数组中的下标（y 层优先，其次 z，最后 x）。
+// acquireGeneratedBlocks 复用基础地形生成期间的 SurfaceBlock 数组。
+// 只有通过 baseChunkCache 压缩后丢弃的临时区块会归还；仍被调用方或
+// prepared 缓存持有的区块不会进入这里。
+func acquireGeneratedBlocks(blockCount int) []SurfaceBlock {
+	if value := generatedBlockPool.Get(); value != nil {
+		blocks := value.([]SurfaceBlock)
+		if cap(blocks) >= blockCount {
+			blocks = blocks[:blockCount]
+			for i := range blocks {
+				blocks[i] = SurfaceBlock{Name: "minecraft:air"}
+			}
+			return blocks
+		}
+	}
+	blocks := make([]SurfaceBlock, blockCount)
+	for i := range blocks {
+		blocks[i] = SurfaceBlock{Name: "minecraft:air"}
+	}
+	return blocks
+}
+
+func releaseGeneratedChunkBlocks(chunk *GeneratedChunk) {
+	if chunk == nil {
+		return
+	}
+	releaseGeneratedBlocks(chunk.blocks, chunk.Height*16*16)
+	chunk.blocks = nil
+}
+
+func releaseGeneratedBlocks(blocks []SurfaceBlock, blockCount int) {
+	if blocks == nil || cap(blocks) < blockCount {
+		return
+	}
+	blocks = blocks[:blockCount]
+	for i := range blocks {
+		blocks[i] = SurfaceBlock{}
+	}
+	generatedBlockPool.Put(blocks)
+}
+
 func (c *GeneratedChunk) index(x, y, z int) int {
 	return ((y - c.MinY) * 16 * 16) + ((z - c.MinZ) * 16) + (x - c.MinX)
 }

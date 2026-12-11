@@ -56,7 +56,7 @@ go test -run=^$ -bench=. -benchmem ./...
 | Tick P99（负载期间） | 约 **30–32 ms** |
 | 单帧最大 Tick | **37–52 ms**（两次全新世界样本） |
 | Tick 超时（>50 ms） | **0–1 次 / 40 s** |
-| 峰值 RSS | 约 **1.28–1.31 GiB** |
+| 峰值 RSS | 约 **1.28–1.40 GiB** |
 | 进程 CPU | 峰值约 **600%**（20 逻辑核的 **30%**） |
 | 2 秒以上 Tick 停顿 | 无（修复前冷启动实测曾达 24 s） |
 
@@ -66,10 +66,10 @@ go test -run=^$ -bench=. -benchmem ./...
 | 指标 | 结果 |
 | --- | ---: |
 | 成功进入世界 | **10 / 10**，0 个客户端错误 |
-| Tick P99（负载期间） | 约 **0.3–1.2 ms** |
-| 单帧最大 Tick | **18.7–55.0 ms**（两次样本；55 ms 为单次异常帧） |
+| Tick P99（负载期间） | 约 **0.3–4.2 ms**（含启动阶段样本） |
+| 单帧最大 Tick | **18.7–55.0 ms**（多次样本；55 ms 为单次异常帧） |
 | Tick 超时 | **0–1 次 / 60 s** |
-| 峰值 RSS | 约 **392–410 MiB**（最高采样 419,432 KiB） |
+| 峰值 RSS | 约 **392–430 MiB**（最高采样 429,680 KiB） |
 | 进程 CPU | 峰值约 **121%**（2 逻辑核的 60.5%） |
 
 限制：没有真实 2 核/1 GiB 虚拟机，低配数据来自 `GOMAXPROCS=2` + Go 内存
@@ -3206,6 +3206,27 @@ curl -s http://127.0.0.1:6060/debug/metrics
    每会话批次上限 64→256，写缓冲 8 KiB→32 KiB；writer 的
    `[]outboundMessage` 批次切片跨循环复用。减少系统调用与每批次分配，
    不改变帧顺序、压缩或超时语义。
+5. **嵌套 feature 复用同一个 featureWorld**：随机 selector/patch/
+   vegetation 嵌套地物此前每次 `applyFeatureRef` 都调用
+   `newFeatureWorld`，并为 256 列复制 OCEAN_FLOOR 快照。现在把父级
+   `featureWorld` 传入 selector/patch/vegetation/extra 链，嵌套地物共享
+   同一个 WorldGenRegion 视图；越界写入继续进入同一 overlay，读取语义与
+   原先逐 feature 新建世界一致（测试通过）。
+6. **基础地形块数组池**：`GeneratedChunk` 的 `[]SurfaceBlock`（每块
+   ~2.36 MiB）在 `baseChunkCache` 压缩后归还 `sync.Pool`；prepared
+   feature 区块淘汰/清理时也归还。只回收已无引用的区块，仍被调用方或
+   prepared 缓存持有的区块不受影响。
+7. **结构自由空间 scratch**：`jigsawFreeSpace.contains/remove` 的
+   fragment/next 切片改为对象内复用缓冲，`subtractJigsawShape` 改为追加到
+  目标切片；避免每个结构候选的短命分配。
+
+### 分配剖面（300 玩家，40 秒，alloc_space）
+
+同一压测路径下，总分配量从 **43.04 GB** 降到 **22.28 GB（约 −48%）**；
+`newFeatureWorld`、`baseChunk.materialize` 已从 top 分配列表消失。
+`jigsawFreeSpace.contains`、`NewGeneratedChunk` 的分配量也明显下降。
+这不是 RSS 的等比例下降（Go 堆水位与缓存仍占 RSS），但直接减少了 GC
+标记/清扫压力。
 
 ### 同机 A/B
 
@@ -3216,9 +3237,9 @@ HEAD `d5e2e39` vs 本工作树，同一台 i7-12700F、Go 1.27.5：
 | `BenchmarkBiomeTreeQuery` | 7.65 µs/op | 2.90 µs/op | **−62%** |
 | `BenchmarkGenerateChunkWarm` | 1.25 ms/op | 0.65 ms/op | **约 −48%** |
 | 同上 allocs/op | 512 | 389 | **−24%** |
-| `BenchmarkGenerateChunkSequential` | 120.9 ms/op | 111.2 ms/op | 约 −8% |
-| 同上 B/op | 73.7 MB/op | 69.1 MB/op | 约 −6% |
-| `BenchmarkGenerateBaseChunk` | 21.6 ms/op | 20.7 ms/op | 约 −4% |
+| `BenchmarkGenerateChunkSequential` | 120.9 ms/op | 约 110 ms/op | 约 −9% |
+| 同上 B/op | 73.7 MB/op | 约 42 MB/op | **约 −43%** |
+| `BenchmarkGenerateBaseChunk` | 21.6 ms/op | 20.1–20.7 ms/op | 约 −5% |
 
 `GenerateChunkWarm` 的耗时受 prepared/feature cache 命中影响，单次样本波动
 较大；上表取同机同轮中位数，不能替代真实客户端生成吞吐。`BiomeTreeQuery`
