@@ -257,7 +257,18 @@ func TestWitchDrinksFireResistanceWhenBurning(t *testing.T) {
 	instance.entityMu.Lock()
 	witch.FireTicks = 400
 	instance.entityMu.Unlock()
-	tickUntilWitchDrinks(t, instance, witch, 400)
+	// 着火伤害会在等待随机选择期间降低生命，触发 5% 的治疗药水分支，
+	// 使“抗火优先”变成随机断言。保持满血直到开始饮用，只验证着火时的
+	// 药水选择本身。
+	for i := 0; i < 400; i++ {
+		instance.tick()
+		instance.entityMu.Lock()
+		witch.Health = mobKinds[mobWitch].health
+		instance.entityMu.Unlock()
+		if drinkTicks, _, _ := witchState(instance, witch); drinkTicks > 0 {
+			break
+		}
+	}
 	_, potionID, _ := witchState(instance, witch)
 	if want := int32(registry.PotionFireResistance + 1); potionID != want {
 		t.Fatalf("drinking potion = %d, want fire resistance %d", potionID, want)
