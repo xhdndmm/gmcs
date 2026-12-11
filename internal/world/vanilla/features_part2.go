@@ -335,7 +335,9 @@ func parseFallenTreeConfiguration(raw json.RawMessage) (*fallenTreeConfiguration
 				Data json.RawMessage `json:"data"`
 			} `json:"entries"`
 		} `json:"trunk_provider"`
-		LogLength json.RawMessage `json:"log_length"`
+		LogLength       json.RawMessage   `json:"log_length"`
+		StumpDecorators []json.RawMessage `json:"stump_decorators"`
+		LogDecorators   []json.RawMessage `json:"log_decorators"`
 	}
 	if err := json.Unmarshal(raw, &encoded); err != nil {
 		return nil, err
@@ -348,7 +350,58 @@ func parseFallenTreeConfiguration(raw json.RawMessage) (*fallenTreeConfiguration
 	if err != nil {
 		return nil, err
 	}
-	return &fallenTreeConfiguration{trunk: trunk, length: length}, nil
+	return &fallenTreeConfiguration{
+		trunk:           trunk,
+		length:          length,
+		stumpDecorators: parseTreeDecoratorList(encoded.StumpDecorators),
+		logDecorators:   parseTreeDecoratorList(encoded.LogDecorators),
+	}, nil
+}
+
+// parseTreeDecoratorList 解析倒木/树的装饰器列表。字段与树配置的
+// decorators 相同；遇到未知/损坏条目时忽略该条，不影响倒木主体。
+func parseTreeDecoratorList(raws []json.RawMessage) []treeDecorator {
+	out := make([]treeDecorator, 0, len(raws))
+	for _, raw := range raws {
+		var encoded struct {
+			Type               string          `json:"type"`
+			Probability        float32         `json:"probability"`
+			Tries              int             `json:"tries"`
+			Radius             int             `json:"radius"`
+			Height             int             `json:"height"`
+			GroundProbability  float32         `json:"ground_probability"`
+			LeavesProbability  float32         `json:"leaves_probability"`
+			TrunkProbability   float32         `json:"trunk_probability"`
+			BlockStateProvider json.RawMessage `json:"block_state_provider"`
+			Provider           json.RawMessage `json:"provider"`
+			Directions         []string        `json:"directions"`
+		}
+		if json.Unmarshal(raw, &encoded) != nil || encoded.Type == "" {
+			continue
+		}
+		decorator := treeDecorator{
+			kind:              qualify(encoded.Type),
+			probability:       encoded.Probability,
+			tries:             encoded.Tries,
+			radius:            encoded.Radius,
+			height:            encoded.Height,
+			groundProbability: encoded.GroundProbability,
+			leavesProbability: encoded.LeavesProbability,
+			trunkProbability:  encoded.TrunkProbability,
+			directions:        encoded.Directions,
+		}
+		providerRaw := encoded.BlockStateProvider
+		if len(providerRaw) == 0 {
+			providerRaw = encoded.Provider
+		}
+		if len(providerRaw) != 0 {
+			if provider, err := parseStateProvider(providerRaw); err == nil {
+				decorator.provider = &provider
+			}
+		}
+		out = append(out, decorator)
+	}
+	return out
 }
 
 func parseFossilConfiguration(raw json.RawMessage) (*fossilConfiguration, error) {

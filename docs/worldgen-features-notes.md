@@ -336,3 +336,12 @@ map。现复制 map 后再写，并新增
   不能宣称树木/森林已完成。
 - 下一步应优先实现区域级 feature 执行（同一 WorldGenRegion 上按 step/index
   实时写入），再复跑本窗口；单棵树的树冠 golden 需要独立的 Java oracle。
+
+## 12. 2026-12-11 差异复核
+
+完整测量、FallenTree 修正与未收敛原因见
+[VANILLA_DIFF.md](VANILLA_DIFF.md)。当前森林/丛林 4×4 参考
+（seed 4321，区块 7..10 × 36..39，官方默认 features/carvers、
+`-structures=false`）总残差 **21,505 / 1,572,864**，其中树木方块
+**8,921**；仍未达到 ≤500 / 全量目标。残差主体已定位为区域级 feature
+执行/合并顺序，而非单棵树冠几何。

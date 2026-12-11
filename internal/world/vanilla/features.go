@@ -110,8 +110,10 @@ type simpleBlockConfiguration struct {
 }
 
 type fallenTreeConfiguration struct {
-	trunk  SurfaceBlock
-	length intProvider
+	trunk           SurfaceBlock
+	length          intProvider
+	stumpDecorators []treeDecorator
+	logDecorators   []treeDecorator
 }
 
 type fossilConfiguration struct {

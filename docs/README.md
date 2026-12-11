@@ -876,6 +876,7 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 | [MAP_CONVERT.md](MAP_CONVERT.md) | gmcs 与原版 Anvil 区域地图转换工具 |
 | [worldgen-features-notes.md](worldgen-features-notes.md) | 地物逐方块对拍记录 |
 | [PACKET_ORACLE.md](PACKET_ORACLE.md) | Clientbound 包覆盖清单、验证级别表与 oracle 运行方式 |
+| [VANILLA_DIFF.md](VANILLA_DIFF.md) | 与原版 1.21.11 的协议/世界生成差异复核与未收敛项 |
 | [SERVERBOUND_COVERAGE.md](SERVERBOUND_COVERAGE.md) | Serverbound 包解析覆盖、明确忽略项与 partial 缺口 |
 | [DOCS_CHECKLIST.md](DOCS_CHECKLIST.md) | 发布/PR 前的文档一致性检查清单 |
 | [UPGRADE.md](UPGRADE.md) | 升级 Minecraft 版本时的协议/数据/存档检查清单 |

@@ -10,7 +10,7 @@ import (
 )
 
 // TestEncodeLevelParticles 验证 Level Particles 的官方字段顺序：
-// 两个 boolean、三个 double、四个 float、count VarInt、particle VarInt。
+// 两个 boolean、三个 double、四个 float、count 定长 int、particle VarInt。
 func TestEncodeLevelParticles(t *testing.T) {
 	packet := EncodeLevelParticles(1.25, 64.5, -3.75, 0.1, 0.2, 0.3, 0.05, 17, 32, true)
 	offset := 0
@@ -37,11 +37,11 @@ func TestEncodeLevelParticles(t *testing.T) {
 		}
 		offset = next
 	}
-	count, size, err := DecodeVarInt(packet[offset:])
+	count, next, err := DecodeInt32(packet, offset)
 	if err != nil || count != 17 {
 		t.Fatalf("count = %d, err=%v", count, err)
 	}
-	offset += size
+	offset = next
 	particle, _, err := DecodeVarInt(packet[offset:])
 	if err != nil || particle != 32 {
 		t.Fatalf("particle = %d, err=%v", particle, err)

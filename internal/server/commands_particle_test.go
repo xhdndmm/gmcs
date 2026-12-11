@@ -46,11 +46,11 @@ func TestParticleCommandPacket(t *testing.T) {
 		}
 		offset = next
 	}
-	count, size, err := protocol.DecodeVarInt(packet[offset:])
+	count, next, err := protocol.DecodeInt32(packet, offset)
 	if err != nil || count != 3 {
 		t.Fatalf("count = %d, err=%v", count, err)
 	}
-	offset += size
+	offset = next
 	particle, _, err := protocol.DecodeVarInt(packet[offset:])
 	wantID, _ := registry.StaticEntryID("minecraft:particle_type", "minecraft:flame")
 	if err != nil || particle != wantID {

@@ -771,33 +771,178 @@ func (r *Router) blockPredicateMatches(chunk *GeneratedChunk, predicate *blockPr
 }
 
 func (r *Router) placeFallenTree(chunk *GeneratedChunk, random *legacyRandom, configuration fallenTreeConfiguration, x, y, z int) {
-	length := configuration.length.sample(random)
-	if length <= 0 {
+	// 1.21.11 FallenTreeFeature.placeFallenTree 的顺序：
+	//    stump -> direction -> log_length.sample - 2 -> start offset -> ground。
+	// 旧实现先采样长度、只用 2 个轴方向且把 length 当作原木总数，导致
+	// 随机流与几何都偏离官方，进而使同一地物后续树木整体错位。
+	trunk := configuration.trunk
+	stump := trunk
+	if stump.Properties == nil {
+		stump.Properties = map[string]string{"axis": "y"}
+	} else {
+		stump.Properties = cloneStringMap(stump.Properties)
+		stump.Properties["axis"] = "y"
+	}
+	if chunk.InRange(x, y, z) {
+		chunk.SetBlock(x, y, z, stump)
+	}
+	if len(configuration.stumpDecorators) > 0 {
+		r.applyFallenTreeDecorators(chunk, nil, random, configuration.stumpDecorators, []featurePosition{{x: x, y: y, z: z}})
+	}
+
+	// HORIZONTAL 顺序：north, east, south, west。
+	directions := [4][2]int{{0, -1}, {1, 0}, {0, 1}, {-1, 0}}
+	direction := directions[random.nextIntBounded(4)]
+	length := configuration.length.sample(random) - 2
+	startX := x + direction[0]*(2+random.nextIntBounded(2))
+	startZ := z + direction[1]*(2+random.nextIntBounded(2))
+	startY := y + 1
+	// setGroundHeightForFallenLogStartPos：先上移一格，再向下最多 6 格
+	// 找到“可替换且下方有完整支撑面”的起点。
+	for i := 0; i < 6; i++ {
+		if fallenTreeValidPos(treeViewBlockAt(chunk, nil, startX, startY, startZ)) &&
+			fallenTreeSupported(chunk, nil, startX, startY, startZ) {
+			break
+		}
+		startY--
+	}
+	if length < 0 {
 		return
 	}
-	direction := random.nextIntBounded(2)
-	trunk := configuration.trunk
-	if direction == 0 {
-		trunk.Properties = map[string]string{"axis": "x"}
-	} else {
-		trunk.Properties = map[string]string{"axis": "z"}
-	}
-	// 树桩。
-	chunk.SetBlock(x, y, z, trunk)
-	for offset := 1; offset < length; offset++ {
-		posX, posZ := x, z
-		if direction == 0 {
-			posX += offset
+	// canPlaceEntireFallenLog：检查 length 个位置，允许最多 2 格无支撑。
+	gaps := 0
+	checkX, checkY, checkZ := startX, startY, startZ
+	ok := true
+	for i := 0; i < length; i++ {
+		if !fallenTreeValidPos(treeViewBlockAt(chunk, nil, checkX, checkY, checkZ)) {
+			ok = false
+			break
+		}
+		if fallenTreeSupported(chunk, nil, checkX, checkY, checkZ) {
+			gaps = 0
 		} else {
-			posZ += offset
+			gaps++
+			if gaps > 2 {
+				ok = false
+				break
+			}
 		}
-		if !chunk.InRange(posX, y, posZ) {
-			break
+		checkX += direction[0]
+		checkZ += direction[1]
+	}
+	if !ok {
+		return
+	}
+
+	axis := "x"
+	if direction[1] != 0 {
+		axis = "z"
+	}
+	logBlock := trunk
+	logBlock.Properties = cloneStringMap(trunk.Properties)
+	if logBlock.Properties == nil {
+		logBlock.Properties = map[string]string{}
+	}
+	logBlock.Properties["axis"] = axis
+	logs := make([]featurePosition, 0, length)
+	for i := 0; i < length; i++ {
+		if chunk.InRange(startX, startY, startZ) {
+			chunk.SetBlock(startX, startY, startZ, logBlock)
+			logs = append(logs, featurePosition{x: startX, y: startY, z: startZ})
 		}
-		if block := chunk.BlockAt(posX, y, posZ); !block.IsAir() && !strings.Contains(block.Name, "grass") {
-			break
+		startX += direction[0]
+		startZ += direction[1]
+	}
+	if len(configuration.logDecorators) > 0 && len(logs) > 0 {
+		r.applyFallenTreeDecorators(chunk, nil, random, configuration.logDecorators, logs)
+	}
+}
+
+func cloneStringMap(source map[string]string) map[string]string {
+	if source == nil {
+		return nil
+	}
+	out := make(map[string]string, len(source))
+	for key, value := range source {
+		out[key] = value
+	}
+	return out
+}
+
+// fallenTreeValidPos 对应 TreeFeature.validTreePos：空气、树叶或藤蔓。
+func fallenTreeValidPos(block SurfaceBlock) bool {
+	return block.IsAir() || isLeafBlock(block.Name) || block.Name == "minecraft:vine"
+}
+
+// fallenTreeSupported 对应 FallenTreeFeature.isOverSolidGround：下方方块
+// 顶面有完整支撑。
+func fallenTreeSupported(chunk *GeneratedChunk, world *featureWorld, x, y, z int) bool {
+	return solidRenderBlock(treeViewBlockAt(chunk, world, x, y-1, z))
+}
+
+// applyFallenTreeDecorators 复刻倒木的 trunk_vine / attached_to_logs 装饰器。
+// 这两个装饰器会消耗随机数；旧实现完全跳过，导致后续树木随机流错位。
+func (r *Router) applyFallenTreeDecorators(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, decorators []treeDecorator, positions []featurePosition) {
+	for _, decorator := range decorators {
+		switch decorator.kind {
+		case "minecraft:trunk_vine":
+			for _, position := range positions {
+				for _, direction := range [][3]int{{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}} {
+					if random.nextIntBounded(3) == 0 {
+						continue
+					}
+					px, pz := position.x+direction[0], position.z+direction[2]
+					if chunk.InRange(px, position.y, pz) && treeViewBlockAt(chunk, world, px, position.y, pz).IsAir() {
+						properties := map[string]string{"north": "false", "south": "false", "east": "false", "west": "false", "up": "false", "down": "false"}
+						switch direction {
+						case [3]int{0, 0, -1}:
+							properties["north"] = "true"
+						case [3]int{0, 0, 1}:
+							properties["south"] = "true"
+						case [3]int{-1, 0, 0}:
+							properties["west"] = "true"
+						case [3]int{1, 0, 0}:
+							properties["east"] = "true"
+						}
+						chunk.SetBlock(px, position.y, pz, SurfaceBlock{Name: "minecraft:vine", Properties: properties})
+					}
+				}
+			}
+		case "minecraft:attached_to_logs":
+			if decorator.provider == nil || len(decorator.directions) == 0 {
+				continue
+			}
+			shuffled := append([]featurePosition(nil), positions...)
+			shuffleFeaturePositions(random, shuffled)
+			for _, position := range shuffled {
+				direction := decorator.directions[random.nextIntBounded(len(decorator.directions))]
+				dx, dy, dz := 0, 0, 0
+				switch direction {
+				case "down":
+					dy = -1
+				case "up":
+					dy = 1
+				case "north":
+					dz = -1
+				case "south":
+					dz = 1
+				case "west":
+					dx = -1
+				case "east":
+					dx = 1
+				default:
+					continue
+				}
+				tx, ty, tz := position.x+dx, position.y+dy, position.z+dz
+				if random.nextFloat() >= decorator.probability || !chunk.InRange(tx, ty, tz) {
+					continue
+				}
+				if !treeViewBlockAt(chunk, world, tx, ty, tz).IsAir() {
+					continue
+				}
+				chunk.SetBlock(tx, ty, tz, decorator.provider.sample(random))
+			}
 		}
-		chunk.SetBlock(posX, y, posZ, trunk)
 	}
 }
 

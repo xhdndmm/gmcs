@@ -28,7 +28,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 `TestEncodeEntityMetadataDirectionAndPaintingVariant`
 覆盖两个包的索引与负载。
 `internal/server/display_entities_test.go` 逐字段校验序列化器类型；
-由于本机没有 1.21.11 客户端 jar，该路径尚未接入 ClientOracle。
+该路径尚未接入 ClientOracle（客户端 jar 已可提供，但对应 oracle 用例尚未补）。
 
 ## Configuration（20 个）
 
@@ -216,8 +216,8 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 ### 级别定义
 
 - **oracle**：已接入 `internal/protocol/oracle_test.go`，由 1.21.11 官方客户端
-  `StreamCodec` 解码并校验“无剩余字节”。需要客户端 jar，
-  **本机没有 jar，本轮没有运行 oracle**（相关测试会 Skip）。
+  `StreamCodec` 解码并校验“无剩余字节”。2026-12-11 已用官方客户端 jar 运行
+  并通过；未提供 jar 时测试会 Skip。
 - **layout**：没有官方 codec 校验，但有字节级布局测试：逐字段断言顺序/类型/
   宽度/可选标志，并断言包尾没有剩余字节。**本轮已实际运行。**
 - **server**：只有经服务端行为间接验证，没有直接字节断言。本轮没有函数处于该级别。
@@ -233,7 +233,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | --- | --- | --- |
 | 布局测试与审计表 | `go test ./internal/protocol -run 'TestClientbound|TestPacketLayout' -count=1` | 通过 |
 | 协议包全部测试 | `go test ./internal/protocol -count=1` | 通过 |
-| 官方 oracle | `GMCS_ORACLE=1 go test ./internal/protocol -run TestClientboundOracleExplosionPackets` | **未运行**：本机没有 1.21.11 客户端 jar，测试会 Skip |
+| 官方 oracle | `GMCS_ORACLE=1 GMCS_CLIENT_JAR=<1.21.11 client.jar> GMCS_MINECRAFT_LIBS=<官方依赖目录> go test ./internal/protocol -run TestClientboundOracle -count=1` | **通过**（2026-12-11，24 个用例逐包无剩余字节） |
 
 本轮新增的 55 个 `TestClientboundLayout<Packet>` 用例集中覆盖了此前只有包 ID
 前缀断言或完全没有字节断言的包，边界包括：VarInt 多字节编码（≥128）、
@@ -304,7 +304,7 @@ int16/int32/int64 定长大端、optional 缺失/存在、UUID 16 字节二进�
 | `EncodeInitializeWorldBorder` | play | 0x2A | layout | `TestEncodeInitializeWorldBorder` |
 | `EncodeKeepAlivePlay` | play | 0x2B | layout | `TestClientboundLayoutKeepAlivePlay` |
 | `EncodeKnownPacks` | configuration | 0x0E | layout | `TestEncodeKnownPacks` |
-| `EncodeLevelParticles` | play | 0x2E | oracle | `TestEncodeLevelParticles`、`TestClientboundOracleExplosionPackets` |
+| `EncodeLevelParticles` | play | 0x2E | oracle | `TestEncodeLevelParticles`、`TestClientboundOracleExplosionPackets`；count 为定长 int32（2026-12-11 修正） |
 | `EncodeLoginDisconnect` | login | 0x00 | layout | `TestClientboundLayoutLoginDisconnect` |
 | `EncodeLoginPlay` | play | 0x30 | layout | `TestEncodeLoginPlay`、`TestClientboundLayoutLoginPlay` |
 | `EncodeLoginSuccess` | login | 0x02 | layout | `TestEncodeLoginSuccess` |
@@ -374,15 +374,13 @@ int16/int32/int64 定长大端、optional 缺失/存在、UUID 16 字节二进�
   函数编码”映射；Play 阶段的 `update_tags`（0x84）目前没有独立的编码函数。
 - `EncodeEntityDestroy` 与 `EncodeRemoveEntities` 编码出的字节完全相同（0x4B），
   两个函数各自保留调用点。
-- 以下两项**无法在本机确认**（本机没有客户端 jar，不是本轮改动引入），已由布局
-  测试锁定当前字节布局，等 oracle 复核：
-  - `EncodeMerchantOffers` 的 `villagerLevel` / `villagerXP` 使用定长 int32；
-    官方 codec 疑似使用 VarInt，数值较小时线上宽度不同（1 字节 vs 4 字节）。
+- 以下两项仍只有布局测试（尚未加入 oracle 用例）：
+  - `EncodeMerchantOffers` 的 `villagerLevel` / `villagerXP` 使用定长 int32。
   - `EncodeForgetLevelChunk` 的 Z、X 使用定长 int32 且顺序为 Z、X。
 
 ## Oracle 覆盖情况
 
-`internal/protocol/oracle_test.go`（`TestClientboundOracleExplosionPackets`）当前用官方客户端 `StreamCodec` 校验以下 **23** 个编码函数：
+`internal/protocol/oracle_test.go`（`TestClientboundOracleExplosionPackets`）当前用官方客户端 `StreamCodec` 校验以下 **23** 个编码函数（2026-12-11 使用真实 1.21.11 客户端 jar 全量通过）：
 
 - `EncodeAddEntity`
 - `EncodeBlockUpdate`

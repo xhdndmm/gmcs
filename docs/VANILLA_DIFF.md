@@ -1,0 +1,125 @@
+# 与原版 1.21.11 的差异复核（2026-12-11）
+
+本文记录本轮实际执行的原版对拍、发现的差异、修正与仍未收敛的项目。
+所有“通过/残差”均注明参考世界、种子与命令；没有运行的项目明确标为未验证。
+
+## 1. 协议：官方客户端 oracle
+
+**环境**：官方 Mojang 1.21.11 client jar + 官方依赖 jar，`GMCS_ORACLE=1`。
+
+```bash
+GMCS_ORACLE=1 \
+GMCS_CLIENT_JAR=<client.jar> \
+GMCS_MINECRAFT_LIBS=<官方 libraries 目录> \
+go test ./internal/protocol -run 'TestClientboundOracle' -count=1
+```
+
+结果：**通过**，24 个用例（Add Entity、Explode、Level Particles、Boss Bar、
+Map Patch、Configuration 等）由客户端真实 `StreamCodec` 解码且无剩余字节。
+
+### 1.1 已修正：Level Particles 的 count 宽度
+
+`ClientboundLevelParticlesPacket` 的 `count` 是 **定长 int32**，不是 VarInt：
+
+```text
+count: int (4 bytes)
+```
+
+旧实现写 VarInt，数值为 3 时少写 3 字节，客户端解析后续粒子 ID 错位。
+已改为 `AppendInt32`，`TestEncodeLevelParticles` 与
+`TestParticleCommandPacket` 同步改为按 int32 解码。
+
+## 2. 世界生成：森林/丛林 4×4 参考
+
+**参考世界**：官方 1.21.11 server jar，seed 4321，区块
+`(7..10, 36..39)`，`generate-structures=false`，官方默认 features/carvers/
+ore veins；gmcs 使用 `tools/vancmp -structures=false`。
+
+```bash
+go run ./tools/vancmp \
+  -mca <reference>/world/region/r.0.1.mca \
+  -seed 4321 -limit 100 \
+  -cx-min 7 -cx-max 10 -cz-min 36 -cz-max 39 \
+  -structures=false -diff-out /tmp/full.diff
+```
+
+### 2.1 当前总残差
+
+| 范围 | 差异 |
+| --- | ---: |
+| 全部方块 | **21,505 / 1,572,864**（约 1.37%） |
+| 仅橡木/白桦原木与树叶 | **8,921 / 1,572,864** |
+
+按方块类型的前几项（官方 → gmcs / 反向）：
+
+| 差异类别 | 数量 |
+| --- | ---: |
+| oak_leaves ↔ air | 6,830 |
+| jungle_leaves ↔ air | 3,264 |
+| vine ↔ air | 2,651 |
+| water → air | 701 |
+| leaf_litter ↔ air | 761 |
+| jungle_log ↔ air | 414 |
+| diorite/granite/andesite 互换 | 约 1,200 |
+| ore/stone 互换（coal 等） | 约 500 |
+
+**未达到 ≤500 / 全量的目标。** 这些数字是当前参考世界的一次实测，不是
+稳定 SLO；更换种子、区域或数据包后不能直接比较。
+
+### 2.2 已修正：FallenTreeFeature 语义
+
+用官方客户端 jar 的 ProGuard mappings 定位 `FallenTreeFeature`（`exw`）并用
+Vineflower 反编译后，发现旧实现有三处差异：
+
+1. 官方先采样 **direction（HORIZONTAL 的 4 个方向）**，再采样
+   `log_length - 2`，最后采样 `2 + nextInt(2)` 的起点偏移；旧实现先采样
+   长度、只取 2 个轴方向。
+2. 官方把树桩放在原始位置，再把倒木起点沿方向移动 `2 + nextInt(2)` 并做
+   “上移 1、向下最多 6 格”的贴地调整；旧实现没有贴地调整。
+3. 官方倒木原木数量是 `1(stump) + (log_length - 2)`，并执行
+   `stump_decorators` / `log_decorators`（`trunk_vine`、
+   `attached_to_logs`）；旧实现原木数量多 2 根且完全跳过装饰器随机流。
+
+已按反编译实现 `placeFallenTree`，并同步更新
+`internal/world/vanilla/testdata/feature_family_golden.txt` 的 fallen_tree
+基准（4 个方块）。该修正没有使本森林窗口总残差下降；它修正的是倒木
+本身的可观察形状与后续随机流，不能据此宣称森林残差已收敛。
+
+### 2.3 仍未收敛的主因
+
+残差主体是树木/藤蔓的**位置与覆盖顺序**，而不是单棵树几何：
+同一区块内第一棵树可以匹配，但多棵树/跨区块树冠合并后位置出现偏移。
+现有生成器对 3×3 邻域分别执行地物再合并写入；官方在同一个
+`WorldGenRegion` 上按 generation step + feature index 实时执行，邻区已完成
+的地物会影响中心区块的 `heightmap`/空间检查。
+
+下一步应实现区域级（同一 3×3/5×5 WorldGenRegion）按官方顺序执行与写入，
+再用同一参考复跑；这不是调整单个树冠参数能解决的问题。单棵树 `count=1`
+的树冠 golden 目前接近匹配，但仍不能替代整片森林验收。
+
+## 3. 资源完整性
+
+用官方 1.21.11 server jar 重新生成：
+
+```bash
+go run ./tools/genworldgen -jar <server-1.21.11.jar> -out /tmp/worldgen_new.json.gz
+go run ./tools/genstructures -jar <server-1.21.11.jar> -out /tmp/structures_new.tar.gz
+```
+
+- `structures.tar.gz` 与仓库内文件 **SHA-256 完全一致**（2808 个文件）。
+- `worldgen.json.gz` 的条目数量与仓库一致：
+  3 noise settings、35 density functions、60 noises、2 biome parameter lists、
+  4 configured carvers、65 biome carvers、224 configured features、
+  258 placed features、65 biome features、65 biome climates；逐 map key
+  无缺失/多余。差异仅为生成器的 `version` 元数据字段（旧文件为
+  `1.21.11`，新生成器留空）。
+- 未发现需要补录的重要世界生成资源；本轮未新增方块/物品/群系数据。
+
+## 4. 验证
+
+- `go test -count=1 ./...`：通过。
+- 官方客户端 oracle：通过（见 §1）。
+- `go vet ./...`、`gofmt`、文档链接检查：通过。
+
+未验证：真实客户端视觉/网络、真实长时间 soak、完整 128×128 世界参考；
+世界生成残差仍未达到 ≤500 / 全量目标。
