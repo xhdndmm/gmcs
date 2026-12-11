@@ -17,7 +17,8 @@ import (
 
 const lootCommandUsage = "用法：/loot give <目标> loot <战利品表> | /loot spawn <x> <y> <z> loot <战利品表> | " +
 	"/loot insert <x> <y> <z> loot <战利品表> | " +
-	"/loot replace block <x> <y> <z> <槽位> loot <战利品表>"
+	"/loot replace block <x> <y> <z> <槽位> loot <战利品表> | " +
+	"/loot replace entity <目标> <槽位> loot <战利品表>"
 
 // handleLootCommand 实现 /loot 的战利品表来源：
 //
@@ -25,6 +26,7 @@ const lootCommandUsage = "用法：/loot give <目标> loot <战利品表> | /lo
 //	/loot spawn <x> <y> <z> loot <table-id>
 //	/loot insert <x> <y> <z> loot <table-id>
 //	/loot replace block <x> <y> <z> <slot> loot <table-id>
+//	/loot replace entity <targets> <slot> loot <table-id>
 //
 // 表 id 支持命名空间与原版简写（无命名空间时补 minecraft:）；注册表中不
 // 存在的表会先尝试从世界 datapacks 惰性加载。
@@ -72,25 +74,40 @@ func (s *Server) handleLootCommand(player *session, source commandSource, argume
 		}
 		s.executeLootInsert(player, source.dim, x, y, z, fields[5])
 	case "replace":
-		if len(fields) != 8 || !strings.EqualFold(fields[1], "block") || !strings.EqualFold(fields[6], "loot") {
+		if len(fields) < 2 {
 			player.tryWrite(protocol.EncodeSystemChat(lootCommandUsage))
 			return
 		}
-		x, y, z, err := commandBlockPositionFrom(source, fields[2], fields[3], fields[4])
-		if err != nil {
-			player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
-			return
+		switch strings.ToLower(fields[1]) {
+		case "block":
+			if len(fields) != 8 || !strings.EqualFold(fields[6], "loot") {
+				player.tryWrite(protocol.EncodeSystemChat(lootCommandUsage))
+				return
+			}
+			x, y, z, err := commandBlockPositionFrom(source, fields[2], fields[3], fields[4])
+			if err != nil {
+				player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+				return
+			}
+			if _, ok := world.SectionIndex(y); !ok {
+				player.tryWrite(protocol.EncodeSystemChat("Y 坐标超出世界范围。"))
+				return
+			}
+			slot, err := strconv.Atoi(fields[5])
+			if err != nil || slot < 0 {
+				player.tryWrite(protocol.EncodeSystemChat("无效槽位：" + fields[5] + "（方块容器只接受非负整数槽位）"))
+				return
+			}
+			s.executeLootReplaceBlock(player, source.dim, x, y, z, slot, fields[7])
+		case "entity":
+			if len(fields) != 6 || !strings.EqualFold(fields[4], "loot") {
+				player.tryWrite(protocol.EncodeSystemChat(lootCommandUsage))
+				return
+			}
+			s.executeLootReplaceEntity(player, source, fields[2], fields[3], fields[5])
+		default:
+			player.tryWrite(protocol.EncodeSystemChat(lootCommandUsage))
 		}
-		if _, ok := world.SectionIndex(y); !ok {
-			player.tryWrite(protocol.EncodeSystemChat("Y 坐标超出世界范围。"))
-			return
-		}
-		slot, err := strconv.Atoi(fields[5])
-		if err != nil || slot < 0 {
-			player.tryWrite(protocol.EncodeSystemChat("无效槽位：" + fields[5] + "（方块容器只接受非负整数槽位）"))
-			return
-		}
-		s.executeLootReplaceBlock(player, source.dim, x, y, z, slot, fields[7])
 	default:
 		player.tryWrite(protocol.EncodeSystemChat(lootCommandUsage))
 	}
@@ -215,6 +232,56 @@ func (s *Server) executeLootReplaceBlock(player *session, dim world.Dimension, x
 	}
 	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 		"已将容器 %s 的槽位 %d 替换为 %s ×%d", blockName, slot, itemName, replaced.Count)))
+}
+
+// executeLootReplaceEntity 抽取一次战利品表，并用第一个掉落替换每个目标
+// 玩家指定槽位；表中没有掉落时清空槽位。槽位名由 /item replace entity 的
+// 解析器处理（hotbar.N、inventory.N、weapon.*、armor.* 或原始槽位编号）。
+func (s *Server) executeLootReplaceEntity(executor *session, source commandSource, targetText, slotText, tableID string) {
+	targets, err := s.resolveCommandTargetsFrom(executor, source, targetText)
+	if err != nil {
+		executor.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		return
+	}
+	table, err := s.lootCommandTable(tableID)
+	if err != nil {
+		executor.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		return
+	}
+	slotText = strings.ToLower(slotText)
+	slots := make([]int, len(targets))
+	for i, target := range targets {
+		slot, ok := itemReplaceEntitySlot(target, slotText)
+		if !ok {
+			executor.tryWrite(protocol.EncodeSystemChat("未知槽位：" + slotText + "（" + itemReplaceSlotHint + "）"))
+			return
+		}
+		slots[i] = slot
+	}
+	var replaced item.Stack
+	if stacks := rollLootTable(s, table, lootRollContext{}); len(stacks) > 0 {
+		replaced = stacks[0]
+	}
+	itemName := ""
+	if !replaced.IsEmpty() {
+		name, ok := registry.ItemName(replaced.ItemID)
+		if !ok {
+			name = fmt.Sprintf("#%d", replaced.ItemID)
+		}
+		itemName = name
+	}
+	for i, target := range targets {
+		slot := slots[i]
+		target.inventory.Set(slot, replaced)
+		target.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), replaced.AppendSlot(nil)))
+		if replaced.IsEmpty() {
+			executor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+				"已清空 %s 的槽位 %s", target.name, slotText)))
+			continue
+		}
+		executor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+			"已将 %s 的槽位 %s 替换为 %s ×%d", target.name, slotText, itemName, replaced.Count)))
+	}
 }
 
 // lootBlockContainer 取得方块位置处容器的槽位事务：非容器、维度不可用或
