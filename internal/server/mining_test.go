@@ -260,7 +260,9 @@ func TestMiningStopWithoutStartDoesNothing(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		instance.tick()
 	}
-	if got := w.BlockAt(x, y, z); got != world.DirtBlock {
+	// 只断言方块没有被破坏：草方块随机刻可能把测试用泥土变成草方块，
+	// 这与“无 START 的 STOP”无关。
+	if got := w.BlockAt(x, y, z); got == world.AirBlock {
 		t.Fatalf("无 START 的 STOP 引发延迟破坏（= %d）", got)
 	}
 }
