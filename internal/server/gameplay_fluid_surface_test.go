@@ -82,7 +82,7 @@ func fluidSurfacePackAround(got, want float64) bool {
 // 完整方块形状（双层半砖）的水面都是水源的 8/9，与方块碰撞形状无关；盒底
 // 在方块表面上（0.5）时相交高度 = 8/9 − 0.5，水面齐平盒底时不再算浸水。
 func TestFluidSurfaceWaterloggedShapes(t *testing.T) {
-	_, w, baseX, floorY, baseZ := fluidSurfaceTestServer(t, "FluidSurfaceWetShapes")
+	_, w, baseX, floorY, baseZ := fluidSurfaceTestServer(t, "FluidWetShapes")
 
 	cases := []struct {
 		name  string
@@ -130,7 +130,7 @@ func TestFluidSurfaceWaterloggedShapes(t *testing.T) {
 // （amount 5）顶面是 5/9 而不是整格 1.0：站在方块表面（0.5）的盒按
 // 1 + 5/9 − 0.5 相交，盒底落在 6/9（高于真实水面）时不算在水中。
 func TestFluidSurfaceFlowingLevelAboveSlab(t *testing.T) {
-	_, w, baseX, floorY, baseZ := fluidSurfaceTestServer(t, "FluidSurfaceFlowingSlab")
+	_, w, baseX, floorY, baseZ := fluidSurfaceTestServer(t, "FluidFlowSlab")
 
 	flowing, ok := fluidFlowingState(waterBlockName, 5)
 	if !ok {
@@ -184,7 +184,7 @@ func TestFluidSurfaceFlowingLevelAboveSlab(t *testing.T) {
 // 不会把下方水源顶面抬到 1.0；含水半砖（上方仍是同种流体）会把顶面抬到
 // 1.0，与原版 FlowingFluid.getHeight 的“上方同种流体 → 1.0”一致。
 func TestFluidSurfaceBlockAboveWater(t *testing.T) {
-	_, w, baseX, floorY, baseZ := fluidSurfaceTestServer(t, "FluidSurfaceAboveWater")
+	_, w, baseX, floorY, baseZ := fluidSurfaceTestServer(t, "FluidAbove")
 
 	source, ok := fluidSourceState(waterBlockName)
 	if !ok {
@@ -237,10 +237,10 @@ func TestFluidSurfaceBlockAboveWater(t *testing.T) {
 	}
 }
 
-// TestFluidSurfaceSourceRegression 是水源无回归对照：顶面 8/9、盒底与方块
+// TestFluidSourceRegression 是水源无回归对照：顶面 8/9、盒底与方块
 // 底面重合时相交高度 8/9、齐平水面不算浸水、上方下落水把顶面抬到 1.0。
-func TestFluidSurfaceSourceRegression(t *testing.T) {
-	_, w, baseX, floorY, baseZ := fluidSurfaceTestServer(t, "FluidSurfaceSource")
+func TestFluidSourceRegression(t *testing.T) {
+	_, w, baseX, floorY, baseZ := fluidSurfaceTestServer(t, "FluidSource")
 
 	source, ok := fluidSourceState(waterBlockName)
 	if !ok {
@@ -274,11 +274,11 @@ func TestFluidSurfaceSourceRegression(t *testing.T) {
 	}
 }
 
-// TestFluidSurfaceFlushTopNotIntersecting 校验顶面齐平边界：流体顶面恰好等于
+// TestFluidFlushTopNotIntersecting 校验顶面齐平边界：流体顶面恰好等于
 // 盒底时 fluidTopAboveBox 不报告相交（原版用 deflate(0.001) 的碰撞盒比较，
 // 齐平时顶面低于盒底），盒底低 0.001 时相交高度 0.001。
-func TestFluidSurfaceFlushTopNotIntersecting(t *testing.T) {
-	_, w, baseX, floorY, baseZ := fluidSurfaceTestServer(t, "FluidSurfaceFlush")
+func TestFluidFlushTopNotIntersecting(t *testing.T) {
+	_, w, baseX, floorY, baseZ := fluidSurfaceTestServer(t, "FluidFlush")
 
 	source, ok := fluidSourceState(waterBlockName)
 	if !ok {
@@ -304,7 +304,7 @@ func TestFluidSurfaceFlushTopNotIntersecting(t *testing.T) {
 // 东侧是流动水 level 3 时，盒内推动为 +0.014（原版 fluidFlowMotionScale 的
 // 归一化流向），同位置换成干半砖则没有推动。
 func TestFluidSurfaceWaterloggedFlowPush(t *testing.T) {
-	instance, w, baseX, floorY, baseZ := fluidSurfaceTestServer(t, "FluidSurfaceWetFlow")
+	instance, w, baseX, floorY, baseZ := fluidSurfaceTestServer(t, "FluidWetFlow")
 
 	flowing, ok := fluidFlowingState(waterBlockName, 5)
 	if !ok {

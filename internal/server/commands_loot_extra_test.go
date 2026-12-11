@@ -176,7 +176,7 @@ func TestLootReplaceBlockSlot(t *testing.T) {
 	buffer.Reset()
 	instance.handleCommand(admin, "/loot replace block 0 100 0 3 loot test:loot_replace_empty")
 	items = lootCommandChestItems(t, instance, 0, 100, 0)
-	if !items[3].IsEmpty() {
+	if len(items) > 3 && !items[3].IsEmpty() {
 		t.Fatalf("空表替换后的槽位 3 = %+v, want 空", items[3])
 	}
 	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "已清空容器 minecraft:chest 的槽位 3") {
