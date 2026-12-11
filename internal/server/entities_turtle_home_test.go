@@ -138,7 +138,7 @@ func TestTurtleEggLayRequiresHomeProximity(t *testing.T) {
 // TestTurtleEggLayRejectsNonSandAtHome 验证即使还在出生沙滩范围内，脚下不是
 // 沙子也不会产卵，并且不会改写出生沙滩。
 func TestTurtleEggLayRejectsNonSandAtHome(t *testing.T) {
-	instance, w, turtle, x, y, z := turtleHomeArena(t, "TurtleHomeNonSand", 10, 0)
+	instance, w, turtle, x, y, z := turtleHomeArena(t, "TurtleNonSand", 10, 0)
 	if !instance.ensureTurtleHome(w, turtle) {
 		t.Fatal("沙地上的海龟没有记录出生沙滩")
 	}

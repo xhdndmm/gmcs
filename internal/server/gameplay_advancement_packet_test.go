@@ -36,7 +36,7 @@ const advancementPacketPairJSON = `{
     "zombie": {"trigger": "minecraft:tick"},
     "skeleton": {"trigger": "minecraft:tick"}
   },
-  "requirements": [["zombie"], ["skeleton"]]
+  "requirements": [["zombie", "skeleton"]]
 }`
 
 // newAdvancementPacketTest 构造带进度数据包与写缓冲的最小服务器。
@@ -321,13 +321,13 @@ func TestAdvancementCriterionGrantSendsProgressUpdate(t *testing.T) {
 	if r.boolean("has display") {
 		t.Fatal("无 display 的进度不应携带 display")
 	}
-	if got := r.varInt("requirements count"); got != 2 {
-		t.Fatalf("requirements count = %d, want 2", got)
+	if got := r.varInt("requirements count"); got != 1 {
+		t.Fatalf("requirements count = %d, want 1", got)
+	}
+	if got := r.varInt("group count"); got != 2 {
+		t.Fatalf("group count = %d, want 2", got)
 	}
 	for index, want := range []string{"zombie", "skeleton"} {
-		if got := r.varInt("group count"); got != 1 {
-			t.Fatalf("group %d count = %d, want 1", index, got)
-		}
 		if got := r.text("group criterion"); got != want {
 			t.Fatalf("group %d criterion = %q, want %q", index, got, want)
 		}

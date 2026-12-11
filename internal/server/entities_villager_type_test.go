@@ -67,7 +67,7 @@ func TestVillagerTypeMetadataCarriesBiomeType(t *testing.T) {
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
 	cfg.ViewDistance = 2
-	instance, conn := joinServer(t, cfg, "VillagerTypeDesert")
+	instance, conn := joinServer(t, cfg, "VillageDesert")
 	x, y, z := instance.spawnPositionFor(world.DimensionOverworld)
 	setTestBiome(t, instance.testWorld(), int(math.Floor(x)), int(math.Floor(z)),
 		uint16(testVillagerBiomeID(t, "minecraft:desert")))
