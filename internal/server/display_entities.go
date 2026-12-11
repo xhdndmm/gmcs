@@ -689,8 +689,10 @@ func (s *Server) setDisplayCommandField(entity commandEntity, key, value, action
 }
 
 func parseCommandInt32(value string) (int32, error) {
-	parsed, err := parseCommandInt(value)
-	if err != nil || parsed < -1<<31 || parsed > 1<<31-1 {
+	value = strings.TrimSpace(value)
+	value = strings.TrimSuffix(strings.TrimSuffix(value, "b"), "s")
+	parsed, err := strconv.ParseInt(value, 10, 32)
+	if err != nil {
 		return 0, fmt.Errorf("整数无效：%s", value)
 	}
 	return int32(parsed), nil

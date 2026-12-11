@@ -297,16 +297,17 @@ func parseCommandContainerItems(value string) ([]commandContainerItem, error) {
 		if err != nil {
 			return nil, fmt.Errorf("items 物品无效：%s", idText)
 		}
-		count := 1
+		count := int32(1)
 		if raw, ok := fields["count"]; ok {
-			count, err = parseCommandInt(raw)
-			if err != nil || count < 0 || count > math.MaxInt32 {
+			parsed, parseErr := parseCommandInt32(raw)
+			if parseErr != nil || parsed < 0 {
 				return nil, fmt.Errorf("items 数量无效：%s", raw)
 			}
+			count = parsed
 		}
 		items = append(items, commandContainerItem{
 			Slot: slot,
-			Item: world.ContainerItem{ItemID: itemID, Count: int32(count)},
+			Item: world.ContainerItem{ItemID: itemID, Count: count},
 		})
 	}
 	return items, nil

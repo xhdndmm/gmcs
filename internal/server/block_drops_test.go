@@ -5,6 +5,8 @@
 package server
 
 import (
+	"maps"
+	"strconv"
 	"testing"
 
 	"gmcs/internal/config"
@@ -529,5 +531,37 @@ func TestRemoveDoublePlantPair(t *testing.T) {
 	instance.removeDoublePlantPair(w, world.DimensionOverworld, x, y+1, z, upper)
 	if got := w.BlockAt(x, y, z); got != stone {
 		t.Fatalf("单格方块被误删：%d", got)
+	}
+}
+
+func TestCandleDropCount(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.testWorld().Close()
+
+	for candles := 1; candles <= 4; candles++ {
+		base, err := registry.BlockStateID("minecraft:candle")
+		if err != nil {
+			t.Fatalf("缺少 minecraft:candle 状态：%v", err)
+		}
+		_, props, ok := registry.StateProps(base)
+		if !ok {
+			t.Fatal("无法读取蜡烛状态属性")
+		}
+		props = maps.Clone(props)
+		props["candles"] = strconv.Itoa(candles)
+		state, ok := registry.BlockStateWithProps("minecraft:candle", props)
+		if !ok {
+			t.Fatalf("无法构造 %d 支蜡烛的状态", candles)
+		}
+		drops := instance.blockDrops(state, item.Empty())
+		if len(drops) != 1 || drops[0].Item != "minecraft:candle" || drops[0].Count != int32(candles) {
+			t.Fatalf("蜡烛 candles=%d 掉落 = %+v，want candle×%d", candles, drops, candles)
+		}
 	}
 }

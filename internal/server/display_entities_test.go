@@ -636,3 +636,22 @@ func TestIdleReleaseClearsAndReloadsDisplays(t *testing.T) {
 		t.Fatalf("restored displays after idle release = %d, want 1", restored)
 	}
 }
+
+func TestParseCommandInt32Bounds(t *testing.T) {
+	for _, text := range []string{"2147483648", "-2147483649", "1.5", ""} {
+		if _, err := parseCommandInt32(text); err == nil {
+			t.Fatalf("parseCommandInt32(%q) 应拒绝溢出/非整数", text)
+		}
+	}
+	for text, want := range map[string]int32{
+		"2147483647":  2147483647,
+		"-2147483648": -2147483648,
+		"12s":         12,
+		"7b":          7,
+	} {
+		got, err := parseCommandInt32(text)
+		if err != nil || got != want {
+			t.Fatalf("parseCommandInt32(%q) = %d, %v; want %d", text, got, err, want)
+		}
+	}
+}

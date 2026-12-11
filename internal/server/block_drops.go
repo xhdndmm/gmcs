@@ -6,7 +6,6 @@ package server
 
 import (
 	"log/slog"
-	"strconv"
 	"strings"
 
 	"gmcs/internal/item"
@@ -289,12 +288,12 @@ func (s *Server) tableBonus(fortune int32, chances []uint32) bool {
 	if len(chances) == 0 {
 		return false
 	}
-	index := fortune
+	index := int(fortune)
 	if index < 0 {
 		index = 0
 	}
-	if int(index) >= len(chances) {
-		index = int32(len(chances) - 1)
+	if index >= len(chances) {
+		index = len(chances) - 1
 	}
 	return s.nextRandom()%10000 < uint64(chances[index])
 }
@@ -392,14 +391,20 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 	fortune := fortuneLevel(held)
 	shears := isShearsItem(held.ItemID)
 
-	// 蜡烛：掉落数量等于 candles 属性（1–4）。
+	// 蜡烛：掉落数量等于 candles 属性（1–4）。状态属性是可信的离散值，
+	// 直接映射到 int32，避免 Atoi 的 int 到 int32 窄化。
 	if _, isCandle := candleBlockNames[name]; isCandle {
 		if _, props, ok := registry.StateProps(state); ok {
-			count, _ := strconv.Atoi(props["candles"])
-			if count < 1 || count > 4 {
-				count = 1
+			count := int32(1)
+			switch props["candles"] {
+			case "2":
+				count = 2
+			case "3":
+				count = 3
+			case "4":
+				count = 4
 			}
-			return []blockDropSpec{{Item: name, Count: int32(count)}}
+			return []blockDropSpec{{Item: name, Count: count}}
 		}
 	}
 	// 花盆：掉落花盆本身与盆内植物；potted_azalea_bush 的物品名与状态后缀
@@ -439,7 +444,16 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 	// 海泡菜：掉落数量等于 pickles 属性（1–4），不受精准采集/时运影响。
 	if name == "minecraft:sea_pickle" {
 		if count, ok := registry.BlockStatePickleCount(state); ok {
-			return []blockDropSpec{{Item: name, Count: int32(count)}}
+			switch count {
+			case 2:
+				return []blockDropSpec{{Item: name, Count: 2}}
+			case 3:
+				return []blockDropSpec{{Item: name, Count: 3}}
+			case 4:
+				return []blockDropSpec{{Item: name, Count: 4}}
+			default:
+				return []blockDropSpec{{Item: name, Count: 1}}
+			}
 		}
 	}
 
@@ -589,10 +603,12 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 
 	// 雪层：无精准采集时按层数掉 1 个/层的雪球（时运不影响）；精准采集
 	// 在上方分支已经掉落雪层方块本身。破坏与融化（SnowLayerBlock.randomTick
-	// 的 dropResources）都走本表，因此两条路径的掉落一致。
+	// 的 dropResources）都走本表，因此两条路径的掉落一致。使用定长查找表
+	// 避免 int -> int32 转换，同时把异常状态限制在 1–8 层。
 	if name == "minecraft:snow" && !silk {
-		if layers, ok := snowLayerCount(state); ok {
-			return []blockDropSpec{{Item: "minecraft:snowball", Count: int32(layers)}}
+		if layers, ok := snowLayerCount(state); ok && layers >= 1 && layers <= 8 {
+			snowballs := [9]int32{0, 1, 2, 3, 4, 5, 6, 7, 8}
+			return []blockDropSpec{{Item: "minecraft:snowball", Count: snowballs[layers]}}
 		}
 	}
 
