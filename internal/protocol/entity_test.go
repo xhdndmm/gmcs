@@ -765,6 +765,41 @@ func TestEncodeEntityMetadataFrogVariant(t *testing.T) {
 	}
 }
 
+func TestEncodeEntityMetadataVillagerData(t *testing.T) {
+	packet := EncodeEntityMetadataVillagerData(7, EntityMetadataVillagerDataIndex, 2, 5, 3)
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayPacketIDEntityMetadata {
+		t.Fatalf("metadata id = %#x (err=%v)", packetID, err)
+	}
+	entityID, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || entityID != 7 {
+		t.Fatalf("metadata entity id = %d (err=%v), want 7", entityID, err)
+	}
+	if offset >= len(packet) || packet[offset] != EntityMetadataVillagerDataIndex {
+		t.Fatalf("metadata index = %d, want %d", packet[offset], EntityMetadataVillagerDataIndex)
+	}
+	offset++
+	metaType, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || metaType != EntityMetadataVillagerDataType {
+		t.Fatalf("metadata type = %d (err=%v), want %d", metaType, err, EntityMetadataVillagerDataType)
+	}
+	villagerType, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || villagerType != 3 {
+		t.Fatalf("villager type wire value = %d (err=%v), want registry ID 2 + 1", villagerType, err)
+	}
+	profession, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || profession != 6 {
+		t.Fatalf("profession wire value = %d (err=%v), want registry ID 5 + 1", profession, err)
+	}
+	level, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || level != 3 {
+		t.Fatalf("villager level = %d (err=%v), want 3", level, err)
+	}
+	if offset >= len(packet) || packet[offset] != 0xFF {
+		t.Fatalf("terminator missing")
+	}
+}
+
 func TestEncodeEntityMetadataArmadilloState(t *testing.T) {
 	packet := EncodeEntityMetadataArmadilloState(7, 2)
 	packetID, offset, err := DecodeVarInt(packet)

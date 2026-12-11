@@ -26,6 +26,20 @@ const (
 	playerPhysicsSnap        = 0.5
 )
 
+// 气泡柱服务端补算（仅在客户端静默时生效）。原版 BubbleColumnBlock 每 tick
+// 给实体叠加一个小竖直速度增量并限制上限；下列数值是量级近似，未与原版
+// 反编译源码逐值对拍。
+const (
+	// playerBubbleRiseAccel 是灵魂沙柱每 tick 的向上加速度（格/tick）。
+	playerBubbleRiseAccel = 0.05
+	// playerBubbleSinkAccel 是岩浆柱每 tick 的向下加速度（格/tick）。
+	playerBubbleSinkAccel = 0.06
+	// playerBubbleRiseMax / playerBubbleSinkMax 是柱内竖直速度上限
+	// （格/tick），保证服务端单 tick 位移有界。
+	playerBubbleRiseMax = 0.4
+	playerBubbleSinkMax = 0.6
+)
+
 // 潜行地面移动速度（原版 1.21.2+ 的 minecraft:player.sneaking_speed 属性）：
 // 基础值 0.3 乘到移动速度上，迅捷潜行每级 +0.15。gmcs 没有属性系统
 // （registry 不含 attribute 数据），这两项是按原版数值取的常量近似；
@@ -354,8 +368,14 @@ func (s *Server) tickPlayerGravity(players []*session) {
 			continue // 客户端持续上报位置，服务器不插值抢占
 		}
 		x, y, z, yaw, pitch := player.playerPosition()
+		// 气泡柱：正常游玩时原版客户端在本机按 BubbleColumnBlock 推动玩家
+		// （灵魂沙上升、岩浆块下拽），服务端不重复施力；本函数只在客户端超过
+		// playerPhysicsIdle 没有上报位置后才会走到这里，此时才由服务端补算。
+		if inColumn, upward := bubbleColumnAt(w, x, y, z); inColumn {
+			s.tickPlayerBubbleColumn(player, w, x, y, z, yaw, pitch, upward)
+			continue
+		}
 		if feetInWater(w, x, y, z) || feetOnClimbable(w, x, y, z) ||
-			feetInBubbleColumn(w, x, y, z) ||
 			player.effectLevel(registry.MobEffectLevitation) > 0 {
 			continue
 		}
@@ -412,6 +432,43 @@ func (s *Server) tickPlayerGravity(players []*session) {
 			player.airborne.Store(true)
 			player.tryWrite(protocol.EncodeEntityVelocity(player.entityID, 0, bounce, 0))
 		}
+	}
+}
+
+// tickPlayerBubbleColumn 在客户端长时间没有上报位置时由服务端补算气泡柱对
+// 玩家的推动：灵魂沙柱向上加速、岩浆柱向下加速，垂直速度限制在
+// playerBubbleRiseMax / playerBubbleSinkMax。竖直位移用 ClipMove 裁剪，
+// 撞到柱底岩浆块或头顶方块时速度清零。
+//
+// 气泡柱内不推进 updateFallState：原版气泡柱方块是水方块，落水会清零下落
+// 距离，因此服务端补算也不累计摔落伤害（进入柱体前的下落状态仍由正常路径
+// 结算）。
+func (s *Server) tickPlayerBubbleColumn(player *session, w *world.World, x, y, z float64, yaw, pitch float32, upward bool) {
+	player.physicsMu.Lock()
+	vy := player.verticalVelocity
+	player.physicsMu.Unlock()
+	if upward {
+		vy = math.Min(playerBubbleRiseMax, vy+playerBubbleRiseAccel)
+	} else {
+		vy = math.Max(-playerBubbleSinkMax, vy-playerBubbleSinkAccel)
+	}
+	dy := w.ClipMove(playerBox(x, y, z), 1, vy)
+	if dy != vy {
+		// 撞到方块：速度清零，避免贴住后每 tick 反复累积。
+		vy = 0
+	}
+	player.physicsMu.Lock()
+	player.verticalVelocity = vy
+	player.physicsMu.Unlock()
+	if dy == 0 {
+		return
+	}
+	newY := y + dy
+	player.setPlayerPosition(x, newY, z, yaw, pitch)
+	player.server.refreshPlayerPose(player)
+	player.server.broadcastPlayerMove(player)
+	if math.Abs(dy) > playerPhysicsSnap {
+		player.resyncPosition()
 	}
 }
 

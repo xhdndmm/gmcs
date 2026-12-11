@@ -409,6 +409,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		oracle:     true,
 	},
 	{
+		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataVillagerData",
+		sample: func() []byte {
+			return EncodeEntityMetadataVillagerData(42, EntityMetadataVillagerDataIndex, 2, 5, 3)
+		},
+		verifiedBy: []string{"TestEncodeEntityMetadataVillagerData"},
+	},
+	{
 		name: "minecraft:entity_position_sync", id: 0x23, stage: packetStagePlay, encode: "EncodeEntityPositionSync",
 		sample: func() []byte {
 			return EncodeEntityPositionSync(42, 1.5, 64, -3.25, 0.1, 0.2, 0.3, 90, -45, true)
@@ -934,6 +941,19 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeTabCompleteResponse(9, 0, 4, []string{"/help"})
 		},
 		verifiedBy: []string{"TestEncodeTabCompleteResponse"},
+	},
+	{
+		name: "minecraft:update_attributes", id: 0x81, stage: packetStagePlay, encode: "EncodeUpdateAttributes",
+		sample: func() []byte {
+			return EncodeUpdateAttributes(42, []AttributeSnapshot{{
+				AttributeID: AttributeRegistryMaxHealth,
+				Base:        30.5,
+				Modifiers: []AttributeModifierSnapshot{
+					{UUID: packetAuditUUID, Amount: 4, Operation: AttributeOperationAddValue},
+				},
+			}})
+		},
+		verifiedBy: []string{"TestClientboundLayoutUpdateAttributes"},
 	},
 	{
 		name: "minecraft:set_health", id: 0x66, stage: packetStagePlay, encode: "EncodeUpdateHealth",

@@ -62,6 +62,14 @@ const (
 	itemWaterBuoyancy = 5.0e-4
 	// itemWaterBuoyancyThreshold 是水中浮力提速的速度阈值（原版 0.06）。
 	itemWaterBuoyancyThreshold = 0.06
+	// itemBubbleRiseAccel / itemBubbleSinkAccel 是气泡柱每 tick 的竖直加速度
+	// （方块/tick），itemBubbleRiseMax / itemBubbleSinkMax 是柱内竖直速度上限。
+	// 对应原版 ItemEntity.onInsideBubbleColumn 的量级近似（灵魂沙上推、
+	// 岩浆块下拽），未与原版反编译源码逐值对拍。
+	itemBubbleRiseAccel = 0.05
+	itemBubbleSinkAccel = 0.06
+	itemBubbleRiseMax   = 0.4
+	itemBubbleSinkMax   = 0.6
 	// 掉落物碰撞盒（与原版 ItemEntity 一致：0.25 见方）。
 	itemHalfWidth = 0.125
 	itemHeight    = 0.25
@@ -72,7 +80,7 @@ type itemEntity struct {
 	ID    int32
 	UUID  [16]byte
 	Stack item.Stack
-	// Dim 是该掉落物所在维度（生成后不变）。
+	// Dim 是该掉落物所在维度（下界传送门跨维度传送时更新）。
 	Dim world.Dimension
 
 	X, Y, Z          float64
@@ -82,6 +90,11 @@ type itemEntity struct {
 	AgeTicks int
 	// PickupDelayTicks 是剩余不可拾取时间。
 	PickupDelayTicks int
+	// PortalCooldown 是跨维度传送后的冷却剩余 tick；PortalTicks 是在下界
+	// 传送门方块内连续停留的 tick，达到 entityPortalDelayTicks 后传送
+	// （非玩家实体的近似实现，见 portals.go）。
+	PortalCooldown int
+	PortalTicks    int
 }
 
 // resolveItemRegistryIDs 解析掉落物需要的注册表 ID；缺项时禁用掉落物系统
@@ -359,6 +372,9 @@ func (s *Server) tickItems(players []*session) {
 		scratch.itemInsides = insides
 	}()
 	mergeIndexBuilt := false
+	// 传送门：锁内只累计进入时间并排队，解锁后再解析/构建目标门并移动
+	// 实体；无掉落物进入传送门的帧不分配切片。
+	var portalMoves []pendingEntityPortal
 
 	s.entityMu.Lock()
 	for id, e := range s.items {
@@ -378,17 +394,44 @@ func (s *Server) tickItems(players []*session) {
 		}
 		// 破坏性方块（岩浆/火/仙人掌）销毁掉落物。
 		state := w.BlockAt(int(math.Floor(e.X)), int(math.Floor(e.Y+0.1)), int(math.Floor(e.Z)))
+		// 下界传送门：掉落物在传送门方块内停留达到 entityPortalDelayTicks
+		// 后传送到目标维度（冷却防止立即回传）。
+		if e.PortalCooldown > 0 {
+			e.PortalCooldown--
+		}
+		if e.PortalCooldown == 0 && isNetherPortalState(state) &&
+			(e.Dim == world.DimensionOverworld || e.Dim == world.DimensionNether) {
+			e.PortalTicks++
+			if e.PortalTicks >= entityPortalDelayTicks {
+				e.PortalTicks = 0
+				portalMoves = append(portalMoves, pendingEntityPortal{
+					id: id, item: true, from: e.Dim, x: e.X, y: e.Y, z: e.Z,
+				})
+				continue
+			}
+		} else {
+			e.PortalTicks = 0
+		}
 		if s.itemHazardState(state) {
 			delete(s.items, id)
 			removals = append(removals, id)
 			continue
 		}
 		startX, startY, startZ := e.X, e.Y, e.Z
+		// 气泡柱推动（原版 ItemEntity 覆写 Entity.onInsideBubbleColumn）：灵魂沙
+		// 柱向上、岩浆柱向下，竖直速度按柱体加速并限制上限。气泡柱分支优先于
+		// 普通水中浮力，避免两个竖直修正互相抵消。
+		inColumn, upward := bubbleColumnAt(w, e.X, e.Y, e.Z)
 		// 是否浸在水中按原版 Entity.updateFluidHeightAndDoFluidPushing 的流体
 		// 顶面规则判定（fluidHeightForBox，含含水方块）：盒底高于水面时不算在
 		// 水中，否则悬在 1/9 高流动水上方的掉落物会一直保持浮力、不下落。
-		inWater := fluidHeightForBox(w, itemBoxAt(e.X, e.Y, e.Z), waterBlockName) > 0
-		if inWater {
+		inWater := !inColumn && fluidHeightForBox(w, itemBoxAt(e.X, e.Y, e.Z), waterBlockName) > 0
+		switch {
+		case inColumn && upward:
+			e.VelY = math.Min(itemBubbleRiseMax, e.VelY+itemBubbleRiseAccel)
+		case inColumn:
+			e.VelY = math.Max(-itemBubbleSinkMax, e.VelY-itemBubbleSinkAccel)
+		case inWater:
 			// 水流推动（原版 Entity.updateFluidHeightAndDoFluidPushing + FlowingFluid.getFlow）。
 			flowX, flowY, flowZ := s.itemWaterFlowPush(w, itemBoxAt(e.X, e.Y, e.Z), e.VelX, e.VelZ)
 			e.VelX += flowX
@@ -401,7 +444,7 @@ func (s *Server) tickItems(players []*session) {
 			if e.VelY < itemWaterBuoyancyThreshold {
 				e.VelY += itemWaterBuoyancy
 			}
-		} else {
+		default:
 			e.VelY -= itemGravityPerTick
 		}
 		// 逐轴移动（Y → X → Z，与原版一致）：速度取碰撞裁剪后的实际位移
@@ -519,6 +562,11 @@ func (s *Server) tickItems(players []*session) {
 		}
 	}
 	s.entityMu.Unlock()
+
+	// 传送门：锁外解析/构建目标门并移动掉落物（旧维度广播移除）。
+	for _, travel := range portalMoves {
+		s.applyEntityNetherPortalTravel(travel)
+	}
 
 	for _, move := range moves {
 		s.broadcastToNearby(move.dim, move.packet, move.x, move.z, players)

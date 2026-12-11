@@ -32,6 +32,25 @@ const (
 	frogVariantCold      uint8 = 2
 )
 
+// mobTadpoleGrowTicks 是蝌蚪长成青蛙所需的成长 tick（原版 Tadpole.age
+// 从 0 累计到 24000、约 20 分钟后 ageUp）。mob.TadpoleAge 使用同样的
+// “已成长 tick”语义，测试可直接改写该字段而不必真的推进 24000 tick。
+const mobTadpoleGrowTicks = 24000
+
+// pendingTadpoleGrowth 是一只成长完成的蝌蚪。与疣猪兽/僵尸村民转化相同：
+// 旧实体在 entityMu 内移除并排队，锁外广播 Destroy 后再生成青蛙。
+// 自定义名与朝向随转化保留；青蛙变体由生成时的群系判定（frogVariantAt）。
+type pendingTadpoleGrowth struct {
+	id      int32
+	dim     world.Dimension
+	x, y, z float64
+	yaw     float32
+	pitch   float32
+	name    string
+	// nameVisible 对应 CustomNameVisible（原版自定义名可见性）。
+	nameVisible bool
+}
+
 // frogVariantForBiome 按原版群系标签判定青蛙变体：命中
 // minecraft:spawns_warm_variant_frogs → warm，命中
 // minecraft:spawns_cold_variant_frogs → cold，其余群系回退 temperate。
@@ -109,4 +128,20 @@ func (s *Server) tickFrogEat(frog *mob, drops *[]pendingFroglight, removals *[]i
 		state: state,
 	})
 	frog.FrogEatCooldown = 100
+}
+
+// applyTadpoleGrowth 把成长完成的蝌蚪替换成青蛙：调用方已广播旧蝌蚪的
+// Destroy 包。青蛙在蝌蚪原位置生成，addMobSpawn 会按该位置的群系写入
+// FrogVariant（见 frogVariantAt）；原版 Tadpole.ageUp 生成的青蛙固定为
+// 成年，因此 configure 覆盖掉 addMob 的随机幼年判定，并恢复朝向与自定义名。
+func (s *Server) applyTadpoleGrowth(growth pendingTadpoleGrowth) {
+	s.untrackEntityEverywhere(growth.id)
+	s.addMobSpawnConfigured(growth.dim, mobFrog, growth.x, growth.y, growth.z, 0, false, func(frog *mob) {
+		frog.Yaw = growth.yaw
+		frog.Pitch = growth.pitch
+		frog.Baby = false
+		frog.AgeTicks = 0
+		frog.CustomName = growth.name
+		frog.CustomNameVisible = growth.nameVisible
+	})
 }

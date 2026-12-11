@@ -209,8 +209,10 @@ func raidCaptainKillerLocked(m *mob, players []*session) *session {
 	return nil
 }
 
-// tickRaids 推进全部袭击：波次切换、无玩家失败与清空胜利。
+// tickRaids 推进全部袭击：波次切换、无玩家失败与清空胜利。巡逻队没有
+// 独立的 tick 入口，随袭击系统一起在实体模拟阶段推进（见 patrol.go）。
 func (s *Server) tickRaids(players []*session) {
+	s.tickPatrols(players)
 	if !s.mobsEnabled {
 		return
 	}

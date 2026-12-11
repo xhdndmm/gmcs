@@ -237,6 +237,11 @@ func (s *Server) openContainer(player *session, x, y, z int, def *containerDef, 
 	if player.getEnchanting() != nil {
 		s.closeEnchanting(player, false)
 	}
+	if player.getLectern() != nil {
+		// 讲台窗口同样独占：不关闭会让旧讲台状态继续接收新窗口编号的按钮包
+		// （翻页被误触发），书与页码也不会写回方块实体。
+		s.closeLectern(player, false)
+	}
 
 	dim := player.dimensionID()
 	// 与进行中的漏斗搬运事务串行化：载入内容与登记视图期间不允许搬运写回，

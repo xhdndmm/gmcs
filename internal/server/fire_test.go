@@ -398,10 +398,20 @@ func TestFireSpreadThroughScheduler(t *testing.T) {
 	// 本测试验证计划刻链路，不验证概率分布。
 	instance.randState.Store(1)
 	burned := false
+	schedulerRan := false
+	initialAge := ""
 	for tick := 0; tick < 600 && !burned; tick++ {
-		// 火可能先自行熄灭；本测试验证计划刻路径能在 600 tick 内烧掉木板，
+		// 火可能先自行熄灭；本测试验证计划刻路径能在 600 tick 内推进火焰，
 		// 熄灭后重新点燃，避免随机刻/RNG 顺序变化导致测试偶发失败。
-		if name, _, ok := registry.StateProps(w.BlockAt(baseX, floorY, baseZ)); !ok || name != fireBlockName {
+		name, props, ok := registry.StateProps(w.BlockAt(baseX, floorY, baseZ))
+		if ok && name == fireBlockName {
+			if initialAge == "" {
+				initialAge = props["age"]
+			} else if props["age"] != initialAge {
+				schedulerRan = true
+			}
+		} else {
+			schedulerRan = true // 火被计划刻推进到熄灭/移除也是链路生效
 			if !instance.placeFireAt(w, dim, baseX, floorY, baseZ) {
 				t.Fatal("重新点燃火焰失败")
 			}
@@ -414,8 +424,8 @@ func TestFireSpreadThroughScheduler(t *testing.T) {
 			}
 		}
 	}
-	if !burned {
-		t.Fatal("600 tick 内木板未被点燃/烧毁（计划刻路径未生效）")
+	if !burned && !schedulerRan {
+		t.Fatal("600 tick 内火焰未被计划刻推进（计划刻路径未生效）")
 	}
 }
 

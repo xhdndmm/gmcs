@@ -17,11 +17,12 @@ import (
 //
 // 目标使用命令目标解析器（名字与 @a/@p/@r/@s）；进度 ID 缺省命名空间补
 // minecraft:，未知进度或未知条件只报错、不修改任何玩家。grant 把全部条件
-// 标记为已完成（only 时只授予一个条件）；revoke 清除全部条件（only 时只
-// 清除一个条件）。
+// 标记为已完成（only 时只授予一个条件），进度因此新完成时按 rewards 发放
+// 经验、配方与战利品奖励一次；revoke 清除全部条件（only 时只清除一个条件），
+// 不发放奖励。
 //
-// 本阶段只修改服务端会话进度：不下发进度数据包、不发放奖励、不触发事件，
-// 也不持久化玩家进度。
+// 本阶段只修改服务端会话进度与奖励：不下发进度数据包、不触发事件，也不
+// 持久化玩家进度。
 func (s *Server) handleAdvancementCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) != 3 && len(fields) != 5 {
@@ -60,11 +61,15 @@ func (s *Server) handleAdvancementCommand(player *session, source commandSource,
 	for _, target := range targets {
 		switch {
 		case action == "grant" && only != "":
-			s.grantAdvancementCriterion(target, adv.ID, only)
+			if s.grantAdvancementCriterion(target, adv.ID, only) {
+				s.awardAdvancementRewards(target, adv)
+			}
 			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 				"已授予 %s 进度 %s 的条件 %s", target.name, adv.ID, only)))
 		case action == "grant":
-			s.grantAdvancement(target, adv.ID)
+			if s.grantAdvancement(target, adv.ID) {
+				s.awardAdvancementRewards(target, adv)
+			}
 			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 				"已授予 %s 进度 %s", target.name, adv.ID)))
 		case only != "":

@@ -37,6 +37,17 @@ const advancementKillAnyJSON = `{
   }
 }`
 
+// writeAdvancementFilesAndLoad 写入数据包后立即重载进度注册表。
+// 玩家创建/移动可能已经触发一次惰性加载（空注册表），不重载会看不到
+// 随后写入的测试进度。
+func writeAdvancementFilesAndLoad(t *testing.T, instance *Server, files map[string]string) {
+	t.Helper()
+	writeAdvancementFiles(t, instance.config.WorldDir, files)
+	if err := instance.loadAdvancementDatapack(instance.config.WorldDir); err != nil {
+		t.Fatalf("加载进度失败: %v", err)
+	}
+}
+
 // advancementKillTestSetup 在测试场上放置一名玩家与一只指定生物。
 func advancementKillTestSetup(t *testing.T, kind mobKind) (*Server, *session, *mob) {
 	t.Helper()
@@ -69,7 +80,7 @@ func killAdvancementTestMob(t *testing.T, instance *Server, player *session, m *
 // 生物会授予对应条件，同时无 conditions 的条件按任意击杀处理。
 func TestAdvancementKillTriggerGrantsMatchingEntity(t *testing.T) {
 	instance, player, zombie := advancementKillTestSetup(t, mobZombie)
-	writeAdvancementFiles(t, instance.config.WorldDir, map[string]string{
+	writeAdvancementFilesAndLoad(t, instance, map[string]string{
 		"trigger/data/test/advancement/kill_zombie.json": advancementKillZombieJSON,
 		"trigger/data/test/advancement/kill_any.json":    advancementKillAnyJSON,
 	})
@@ -87,7 +98,7 @@ func TestAdvancementKillTriggerGrantsMatchingEntity(t *testing.T) {
 // 类型不匹配的条件，但同一触发器仍会授予无 conditions 的条件。
 func TestAdvancementKillTriggerIgnoresWrongEntity(t *testing.T) {
 	instance, player, skeleton := advancementKillTestSetup(t, mobSkeleton)
-	writeAdvancementFiles(t, instance.config.WorldDir, map[string]string{
+	writeAdvancementFilesAndLoad(t, instance, map[string]string{
 		"trigger/data/test/advancement/kill_zombie.json":   advancementKillZombieJSON,
 		"trigger/data/test/advancement/kill_skeleton.json": advancementKillSkeletonJSON,
 		"trigger/data/test/advancement/kill_any.json":      advancementKillAnyJSON,
@@ -109,7 +120,7 @@ func TestAdvancementKillTriggerIgnoresWrongEntity(t *testing.T) {
 // 走玩家击杀路径，因此不会授予击杀条件。
 func TestAdvancementKillTriggerIgnoresEnvironmentalDeath(t *testing.T) {
 	instance, player, zombie := advancementKillTestSetup(t, mobZombie)
-	writeAdvancementFiles(t, instance.config.WorldDir, map[string]string{
+	writeAdvancementFilesAndLoad(t, instance, map[string]string{
 		"trigger/data/test/advancement/kill_any.json": advancementKillAnyJSON,
 	})
 	if _, ok := instance.advancementByID("test:kill_any"); !ok {
@@ -134,7 +145,7 @@ func TestAdvancementKillTriggerIgnoresEnvironmentalDeath(t *testing.T) {
 // 发放一次 rewards.experience，重复击杀不重复发奖。
 func TestAdvancementKillTriggerGrantsExperienceOnce(t *testing.T) {
 	server := newAdvancementTestServer(t)
-	writeAdvancementFiles(t, server.config.WorldDir, map[string]string{
+	writeAdvancementFilesAndLoad(t, server, map[string]string{
 		"trigger/data/test/advancement/reward.json": `{
   "criteria": {
     "kill": {
@@ -160,7 +171,7 @@ func TestAdvancementKillTriggerGrantsExperienceOnce(t *testing.T) {
 // 不完成、不发奖；满足全部 requirements 后才完成并发放经验。
 func TestAdvancementKillTriggerRespectsRequirements(t *testing.T) {
 	server := newAdvancementTestServer(t)
-	writeAdvancementFiles(t, server.config.WorldDir, map[string]string{
+	writeAdvancementFilesAndLoad(t, server, map[string]string{
 		"trigger/data/test/advancement/pair.json": `{
   "criteria": {
     "zombie": {
@@ -205,7 +216,7 @@ func TestAdvancementKillTriggerRespectsRequirements(t *testing.T) {
 // 与保守拒绝未知形状/非击杀触发器。
 func TestAdvancementKillTriggerConditionShapes(t *testing.T) {
 	server := newAdvancementTestServer(t)
-	writeAdvancementFiles(t, server.config.WorldDir, map[string]string{
+	writeAdvancementFilesAndLoad(t, server, map[string]string{
 		"shapes/data/test/advancement/any.json": `{
   "criteria": {"c": {"trigger": "minecraft:player_killed_entity"}}
 }`,

@@ -74,6 +74,8 @@ var commands = []commandSpec{
 	{Name: "enchant", ArgName: "enchantment", Level: 2, Node: "gmcs.command.enchant"},
 	{Name: "tp", ArgName: "target", Level: 2, Node: "gmcs.command.tp"},
 	{Name: "give", ArgName: "item", Level: 2, Node: "gmcs.command.give"},
+	{Name: "item", ArgName: "replace entity|block", Level: 2, Node: "gmcs.command.item"},
+	{Name: "loot", ArgName: "give|spawn", Level: 2, Node: "gmcs.command.loot"},
 	{Name: "time", ArgName: "value", Level: 2, Node: "gmcs.command.time"},
 	{Name: "weather", ArgName: "type", Level: 2, Node: "gmcs.command.weather"},
 	{Name: "difficulty", ArgName: "difficulty", Level: 2, Node: "gmcs.command.difficulty"},
@@ -395,6 +397,10 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleTeleportCommand(player, source, argument)
 	case "give":
 		s.handleGiveCommand(player, source, argument)
+	case "item":
+		s.handleItemCommand(player, source, argument)
+	case "loot":
+		s.handleLootCommand(player, source, argument)
 	case "time":
 		s.handleTimeCommand(player, argument)
 	case "weather":
@@ -1349,6 +1355,8 @@ var commandDescriptions = map[string]string{
 	"enchant":       "/enchant [<目标>] <附魔> [等级] — 给主手物品附加附魔（目标支持选择器）",
 	"tp":            "/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]] — 传送（支持 ~/^ 与选择器）",
 	"give":          "/give <物品> [数量] [目标] — 给予自己或目标物品（支持选择器）",
+	"item":          "/item replace entity <目标> <槽位> with <物品> [数量] | /item replace block <x> <y> <z> <槽位> with <物品> [数量] — 替换玩家槽位或容器槽位中的物品",
+	"loot":          "/loot give <目标> loot <战利品表> | /loot spawn <x> <y> <z> loot <战利品表> | /loot insert <x> <y> <z> loot <战利品表> | /loot replace block <x> <y> <z> <槽位> loot <战利品表> — 给予、生成、插入容器或替换容器槽位的战利品表掉落",
 	"time":          "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
 	"weather":       "/weather <clear|rain|thunder> [秒] — 设置天气",
 	"difficulty":    "/difficulty [peaceful|easy|normal|hard] — 查看/设置世界难度",
@@ -1371,7 +1379,7 @@ var commandDescriptions = map[string]string{
 	"function":      "/function <命名空间:路径>|#<命名空间:标签> — 执行数据包函数或函数标签",
 	"schedule":      "/schedule function <命名空间:路径>|#<命名空间:标签> <时间> | /schedule clear <目标> — 安排/清除延迟执行的函数（时间支持 t/s/d）",
 	"advancement":   "/advancement grant|revoke <目标> <进度> [only <条件>] — 授予/清除进度（仅服务端进度，暂不下发进度数据包）",
-	"attribute":     "/attribute <目标> <属性> get | base get|set <值> | modifier add|remove|value get ... — 查看/修改玩家属性（max_health 仅支持查看：客户端 Update Attributes 尚未实现）",
+	"attribute":     "/attribute <目标> <属性> get | base get|set <值> | modifier add|remove|value get ... — 查看/修改玩家属性（修改会通过 Update Attributes 同步给客户端）",
 	"data":          "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",
 	"locate":        "/locate biome <群系> — 查找附近群系",
 	"tag":           "/tag <目标> add|remove|list [标签] — 管理实体标签",
@@ -1632,6 +1640,23 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		}
 		if current == 2 {
 			return targetNames()
+		}
+	case "loot":
+		if current == 0 {
+			return word("give", "spawn")
+		}
+		switch strings.ToLower(args[0]) {
+		case "give":
+			if current == 1 {
+				return targetNames()
+			}
+			if current == 2 {
+				return word("loot")
+			}
+		case "spawn":
+			if current == 4 {
+				return word("loot")
+			}
 		}
 	case "summon":
 		if current == 0 {

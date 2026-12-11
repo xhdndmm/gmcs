@@ -865,9 +865,10 @@ var mobKinds = [mobKindCount]mobStats{
 		spawnWeight: 0, passive: true, stationary: true,
 	}}
 
-// 村民职业的固定编号；0 = 无业。gmcs 不把该编号写入实体元数据
-// （客户端仍按无业外观渲染），因此编号不要求与原版 villager_profession
-// 注册表 ID 对齐，只用于服务端交易表选择与 entities.json 持久化。
+// 村民职业的固定编号；0 = 无业。编号只用于服务端交易表选择与
+// entities.json 持久化，不要求与原版 villager_profession 注册表 ID 对齐；
+// 同步 DATA_VILLAGER_DATA 时由 villagerProfessionRegistryID 映射为原版
+// 注册表 ID（见 entity_part2.go）。
 const (
 	villagerProfessionUnemployed uint8 = iota
 	villagerProfessionFarmer
@@ -893,7 +894,7 @@ type mob struct {
 	UUID   [16]byte
 	TypeID int32
 	Kind   mobKind
-	// Dim 是该生物所在维度（生成后不变）。
+	// Dim 是该生物所在维度（下界传送门跨维度传送时更新）。
 	Dim world.Dimension
 
 	X, Y, Z    float64
@@ -909,6 +910,11 @@ type mob struct {
 	// tick，到 0 时转为成年（原版 BABY_START_AGE = -24000）。
 	Baby     bool
 	AgeTicks int
+	// TadpoleAge 是蝌蚪的成长计时（原版 Tadpole.age：每 tick +1，达到
+	// mobTadpoleGrowTicks 后长成青蛙，见 froglight.go）。entities_file.go
+	// 没有对应字段，因此不随 entities.json 持久化；重载后的蝌蚪从 0 重新
+	// 计时（不会立即成长）。
+	TadpoleAge int
 	// TicksLived 只用于猫/豹猫的 removeWhenFarAway 成年门槛，饱和在
 	// 2401，避免为所有生物增加更大的计时字段。
 	TicksLived uint16
@@ -1027,6 +1033,11 @@ type mob struct {
 	// ParrotImitateCooldown 是鹦鹉模仿附近敌对生物音效的冷却 tick
 	// （原版 Parrot 的模仿行为；见 tickParrotImitationLocked）。
 	ParrotImitateCooldown int
+	// PortalCooldown 是跨维度传送后的冷却剩余 tick；PortalTicks 是在下界
+	// 传送门方块内连续停留的 tick，达到 entityPortalDelayTicks 后传送
+	// （非玩家实体的近似实现，见 portals.go）。两者都不随存档持久化。
+	PortalCooldown int
+	PortalTicks    int
 	// WolfWet 记录狼离开水体后仍处于湿身状态；WolfShakeCooldown 是抖水
 	// 音效的冷却 tick。两者都是瞬时状态，不写入 entities.json。
 	WolfWet           bool
@@ -1155,6 +1166,10 @@ type mob struct {
 	// AirTicks/DrownCooldown 是生物水下氧气与溺水伤害间隔。
 	AirTicks      int
 	DrownCooldown int
+	// BubbleColumnVelY 是气泡柱对生物的每 tick 垂直速度（方块/tick）。
+	// 灵魂沙柱持续向上加速、岩浆柱向下加速，离开柱体后按阻力衰减到 0
+	// （见 mobBubbleColumnStep）。瞬时状态，不写入 entities.json。
+	BubbleColumnVelY float64
 	// WardenAnger/WardenDarknessCooldown 是监守者的愤怒值与黑暗脉冲冷却。
 	WardenAnger            int
 	WardenDarknessCooldown int
@@ -1274,6 +1289,12 @@ type mob struct {
 	Profession uint8
 	JobSite    [3]int
 	HasJobSite bool
+	// VillagerProfessionSynced/VillagerLevelSynced 是最近一次通过
+	// DATA_VILLAGER_DATA 元数据发给客户端的职业与等级（等级已按原版
+	// VillagerData 规则钳制到至少 1）；tickMobs 用它们检测变化并避免
+	// 重复广播。由 entityMu 保护。
+	VillagerProfessionSynced uint8
+	VillagerLevelSynced      int32
 }
 
 // armadilloState 是 1.21.11 Armadillo.State 的枚举序号，同时作为
@@ -1656,6 +1677,8 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 		// 大滴水叶：实体脚部站在叶面格内时启动 20 tick 倾斜计时（见 blocks.go）。
 		// 无玩家时没有 ticking entity，不能因 mob 坐标查询反向加载已卸载区块。
 		s.tickBigDripleaf(players)
+		// 流浪商人：冷却到期后在玩家附近生成一只，并处理寿命/远离消失。
+		s.tickWanderingTrader(players)
 		s.tickMobs(players)
 		s.tickLeashes(players)
 		s.tickEvokerFangs(players)
@@ -2049,6 +2072,61 @@ func mobDespawnDistance(m *mob) float64 {
 	}
 }
 
+// 气泡柱对生物的垂直推动。
+//
+// 原版 BubbleColumnBlock.entityInside → Entity.onInsideBubbleColumn 每 tick 给
+// 竖直速度叠加一个小增量（灵魂沙向上、岩浆块向下）并由柱体限制上限。gmcs 的
+// 生物没有连续重力弹道（高度由 mobGroundY 的离散网格吸附决定），因此这里用
+// 一个有界速度场补充垂直位移：柱内加速到上限、离开柱体后按阻力衰减到零。
+// 下列数值是量级近似，未与原版反编译源码逐值对拍。
+const (
+	// mobBubbleRiseAccel 是气泡柱每 tick 的向上加速度（方块/tick）。
+	mobBubbleRiseAccel = 0.05
+	// mobBubbleSinkAccel 是气泡柱每 tick 的向下加速度（方块/tick）。
+	mobBubbleSinkAccel = 0.06
+	// mobBubbleRiseMax / mobBubbleSinkMax 是柱内垂直速度上限（方块/tick），
+	// 保证单 tick 位移有界。
+	mobBubbleRiseMax = 0.4
+	mobBubbleSinkMax = 0.6
+	// mobBubbleDrag 是离开柱体后每 tick 的垂直速度衰减系数。
+	mobBubbleDrag = 0.8
+	// mobBubbleRest 是垂直速度归零阈值（方块/tick）：低于该值即终止推力。
+	mobBubbleRest = 0.02
+)
+
+// mobBubbleColumnStep 推进一次气泡柱对生物的垂直推动，返回是否改变了位置。
+// 灵魂沙柱向上加速、岩浆柱向下加速（均以 mobBubbleRiseMax/mobBubbleSinkMax
+// 为上限），离开柱体后保留惯性但按 mobBubbleDrag 衰减，低于 mobBubbleRest
+// 时归零（推力终止）；被方块挡住时速度清零，避免贴顶/贴底反复累积。
+// 调用方必须持有 entityMu（由 tickMobs 保证）。
+func mobBubbleColumnStep(w *world.World, m *mob) bool {
+	if w == nil || m == nil || m.Dead {
+		return false
+	}
+	inColumn, upward := bubbleColumnAt(w, m.X, m.Y, m.Z)
+	switch {
+	case inColumn && upward:
+		m.BubbleColumnVelY = math.Min(mobBubbleRiseMax, m.BubbleColumnVelY+mobBubbleRiseAccel)
+	case inColumn:
+		m.BubbleColumnVelY = math.Max(-mobBubbleSinkMax, m.BubbleColumnVelY-mobBubbleSinkAccel)
+	default:
+		m.BubbleColumnVelY *= mobBubbleDrag
+		if math.Abs(m.BubbleColumnVelY) < mobBubbleRest {
+			m.BubbleColumnVelY = 0
+			return false
+		}
+	}
+	dy := w.ClipMove(mobBox(m.X, m.Y, m.Z), 1, m.BubbleColumnVelY)
+	if dy != m.BubbleColumnVelY {
+		m.BubbleColumnVelY = 0
+	}
+	if dy == 0 {
+		return false
+	}
+	m.Y += dy
+	return true
+}
+
 // appendMobMove 把特殊 AI 分支内完成的一次移动写入本 tick 的实体同步
 // 列表；否则这些分支在主循环的公共移动同步之前 continue，客户端会看到
 // 生物停在原地。
@@ -2326,6 +2404,8 @@ func (s *Server) tickMobs(players []*session) {
 	// 疣猪兽在主世界停留过久后转化为僵尸疣猪兽：锁内只排队，解锁后
 	// 再生成新实体；事件稀少，无转化的帧不分配切片。
 	var hoglinConversions []pendingHoglinConversion
+	// 蝌蚪成长同样在锁内移除旧实体、锁外生成青蛙（见 froglight.go）。
+	var tadpoleGrowths []pendingTadpoleGrowth
 	// 雪傀儡雪迹同理：锁内只记录位置，解锁后再写方块并广播。
 	var snowTrails []pendingSnowTrail
 	var catGifts []pendingCatGift
@@ -2334,6 +2414,9 @@ func (s *Server) tickMobs(players []*session) {
 	var pandaBirths []pendingPandaBirth
 	var pandaDrops []pendingPandaDrop
 	var pufferPoisonTargets []*session
+	// 传送门：锁内只累计进入时间并排队，解锁后再解析/构建目标门并移动
+	// 实体（建门会广播方块更新）；无实体进入传送门的帧不分配切片。
+	var portalMoves []pendingEntityPortal
 	// 袭击队长死亡的击杀玩家：不祥之兆在锁外施加（applyEffect/tryWrite
 	// 会获取玩家 stateMu/写锁）；事件稀少，无事件的帧不分配切片。
 	var raidCaptainKills []*session
@@ -2503,6 +2586,37 @@ func (s *Server) tickMobs(players []*session) {
 				removals = append(removals, id)
 			}
 			continue
+		}
+		// 职业由工作站认领（merchant.go）或交易升级（storeMerchantState）
+		// 在锁外路径修改；这里比较已同步快照，只在变化时补发一次
+		// DATA_VILLAGER_DATA。
+		if m.Kind == mobVillager {
+			if packet := villagerDataUpdatePacketLocked(m); packet != nil {
+				envs = append(envs, mobEnvironment{
+					dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+					packets: [][]byte{packet},
+				})
+			}
+		}
+		// 下界传送门：非玩家实体在门内停留达到 entityPortalDelayTicks 后
+		// 排队传送；目标维度解析与建门在锁外结算。骑乘玩家的生物不在此
+		// 处理（玩家维度切换走既有的 checkPortalTravel）。
+		if m.PortalCooldown > 0 {
+			m.PortalCooldown--
+		}
+		if m.Passenger == nil && m.Passenger2 == nil {
+			if m.PortalCooldown == 0 && s.entityInNetherPortal(m.Dim, m.X, m.Y, m.Z) {
+				m.PortalTicks++
+				if m.PortalTicks >= entityPortalDelayTicks {
+					m.PortalTicks = 0
+					portalMoves = append(portalMoves, pendingEntityPortal{
+						id: m.ID, from: m.Dim, x: m.X, y: m.Y, z: m.Z,
+					})
+					continue
+				}
+			} else {
+				m.PortalTicks = 0
+			}
 		}
 		if (m.Kind == mobCat || m.Kind == mobOcelot) && m.TicksLived <= mobFelineDespawnAge {
 			m.TicksLived++
@@ -2784,6 +2898,23 @@ func (s *Server) tickMobs(players []*session) {
 				}
 			}
 		}
+		// 蝌蚪成长：计时每 tick +1，达到 mobTadpoleGrowTicks 后替换为青蛙
+		// （原版 Tadpole 的 age 累计与 ageUp）。旧实体在锁内移除，青蛙在
+		// 锁外生成：addMobSpawn 需要重新获取 entityMu，且变体要按蝌蚪所在
+		// 位置的群系判定。
+		if m.Kind == mobTadpole {
+			m.TadpoleAge++
+			if m.TadpoleAge >= mobTadpoleGrowTicks {
+				delete(s.mobs, id)
+				removals = append(removals, id)
+				tadpoleGrowths = append(tadpoleGrowths, pendingTadpoleGrowth{
+					id: id, dim: m.Dim, x: m.X, y: m.Y, z: m.Z,
+					yaw: m.Yaw, pitch: m.Pitch,
+					name: m.CustomName, nameVisible: m.CustomNameVisible,
+				})
+				continue
+			}
+		}
 		// 和平难度：只清除官方 Monster 类别，中立生物与生物盟友保留。
 		if s.peaceful() && mobVanillaCategoryOf(m.Kind) == vanillaMobMonster {
 			delete(s.mobs, id)
@@ -3000,6 +3131,14 @@ func (s *Server) tickMobs(players []*session) {
 		if !stats.stationary && !m.NoAI && !(m.Kind == mobAxolotl && m.AxolotlPlayingDead) {
 			fluidMoved = s.mobFluidPush(mobWorld, m)
 		}
+		// 气泡柱垂直推动：灵魂沙柱把生物向上推、岩浆柱向下拽。与原版
+		// BubbleColumnBlock.entityInside 一样不区分 NoAI，因此放在上面的流体
+		// 漂流条件之外；垂直位移由本函数直接写入 m.Y，AI 的地面吸附在柱内
+		// 不再改高度（见 mobGroundY）。
+		bubbleMoved := mobBubbleColumnStep(mobWorld, m)
+		if bubbleMoved {
+			fluidMoved = true
+		}
 		var airEnv mobEnvironment
 		s.tickMobAir(mobWorld, m, &airEnv)
 		if len(airEnv.packets) > 0 || airEnv.drop {
@@ -3054,6 +3193,10 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			if m.HurtCooldown > 0 {
 				m.HurtCooldown--
+			}
+			if bubbleMoved {
+				// NoAI 生物没有 AI 移动，但气泡柱推动仍要广播给客户端。
+				appendMobMove(m, mobWorld, &moves, &insides, &heads)
 			}
 			continue
 		}
@@ -4029,6 +4172,12 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	s.entityMu.Unlock()
 
+	// 传送门：锁外解析目标维度（可能建门/广播方块更新）并移动实体；
+	// 旧维度观察者的跟踪记录与实体一并清理。
+	for _, travel := range portalMoves {
+		s.applyEntityNetherPortalTravel(travel)
+	}
+
 	for _, drop := range allayDrops {
 		s.spawnItem(drop.dim, drop.stack, drop.x, drop.y, drop.z, 0, 0.15, 0, itemPickupDelayPlayer)
 	}
@@ -4181,6 +4330,10 @@ func (s *Server) tickMobs(players []*session) {
 	// 客户端看到的行为与原版转化（旧实体移除 + 新实体生成）一致。
 	for _, conversion := range hoglinConversions {
 		s.addMob(conversion.dim, mobZoglin, conversion.x, conversion.y, conversion.z)
+	}
+	// 蝌蚪成长：旧实体的 Destroy 包已在上方广播，这里在原位置生成青蛙。
+	for _, growth := range tadpoleGrowths {
+		s.applyTadpoleGrowth(growth)
 	}
 	// 移动过的生物通知压力板（原版 Entity.checkInsideBlocks 在移动后调用）。
 	for _, inside := range insides {

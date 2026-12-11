@@ -718,6 +718,31 @@ func EncodeEntityMetadataArmadilloState(id int32, state int32) []byte {
 	return encodeEntityMetadataVarIntType(id, EntityMetadataArmadilloStateIndex, EntityMetadataArmadilloStateType, state)
 }
 
+// EntityMetadataVillagerDataIndex 是 1.21.11 Villager.DATA_VILLAGER_DATA 的
+// 元数据索引：Entity 0–7、LivingEntity 8–14、Mob 15、AgeableMob 16、
+// AbstractVillager 的 DATA_UNHAPPY_COUNTER 17，Villager 的第一个字段为 18
+// （server-1.21.11.jar 的 dcx.cC 与父类访问器计数核对）。
+const EntityMetadataVillagerDataIndex = 18
+
+// EntityMetadataVillagerDataType 是 EntityDataSerializers.VILLAGER_DATA 的
+// 协议 ID；server-1.21.11.jar 的 aly.<clinit> 注册顺序为 18（0-based）。
+const EntityMetadataVillagerDataType = 18
+
+// EncodeEntityMetadataVillagerData 编码 VillagerData 元数据。type 与 profession
+// 都是 Holder 序列化器（VillagerData.STREAM_CODEC 使用 holderRegistry）：线上值
+// 为注册表 ID + 1，0 表示后面紧跟直接值，因此这里不追加直接值。level 是 VarInt
+// （原版 VillagerData 构造函数钳制为至少 1）。
+func EncodeEntityMetadataVillagerData(id int32, index uint8, villagerTypeID, professionID, level int32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDEntityMetadata))
+	packet = AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = AppendVarInt(packet, EntityMetadataVillagerDataType)
+	packet = AppendVarInt(packet, villagerTypeID+1)
+	packet = AppendVarInt(packet, professionID+1)
+	packet = AppendVarInt(packet, level)
+	return append(packet, 0xFF) // 元数据数组结束标记
+}
+
 // EntityMetadataBatFlagsIndex 是 1.21.11 Bat.DATA_IDLE 的 Byte 元数据索引：
 // Entity 0–7、LivingEntity 8–14、Mob 15 之后，Bat 的第一个字段为 16
 // （server-1.21.11.jar 的 cte.defineSynchedData 与父类访问器计数核对）。

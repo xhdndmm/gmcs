@@ -232,6 +232,8 @@ type Server struct {
 	rules gameRuleState
 	// mobsEnabled 为 false 时禁用全部生物逻辑（注册表数据缺失时）。
 	mobsEnabled bool
+	// wanderingTrader 是流浪商人生成/消失生命周期状态（仅 tick goroutine 读写）。
+	wanderingTrader wanderingTraderSpawner
 	// 命令聊天使用的 chat_type 注册表 ID（emote / msg incoming/outgoing）。
 	chatTypeEmoteID       int32
 	chatTypeMsgIncomingID int32
@@ -339,6 +341,11 @@ type Server struct {
 	raidMu  sync.Mutex
 	raids   map[int32]*raidState
 	raidSeq int32
+	// patrols 是活动巡逻队与巡逻生成冷却（受 patrolMu 保护；内存态，
+	// 不持久化，见 patrol.go）。
+	patrolMu       sync.Mutex
+	patrols        map[int32]*patrolState
+	patrolCooldown int
 	// 结构刷怪笼扫描计数（每 20 tick 一次）。
 	spawnerTicks int
 	// 末影龙与末地水晶（受 entityMu 保护）。

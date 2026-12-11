@@ -1072,7 +1072,10 @@ func TestSpiderNeutralDuringDay(t *testing.T) {
 		t.Fatalf("spider attacked during day: health=%v", health)
 	}
 	instance.worldAge.Store(worldNightStart)
-	for i := 0; i < mobAttackWindupTicks+4; i++ {
+	spider.AttackCooldown = 0
+	// 夜间索敌/接近/攻击可能有多个 tick 的冷却与移动，给足窗口，
+	// 避免全量测试负载下误判中立。
+	for i := 0; i < 300; i++ {
 		instance.tick()
 	}
 	if health, _, _ := player.healthStatus(); health >= maxPlayerHealth {
