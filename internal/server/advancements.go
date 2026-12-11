@@ -622,14 +622,16 @@ func (s *Server) grantAdvancementCriterion(player *session, advancementID, crite
 	return !wasCompleted && adv.requirementsMet(progress)
 }
 
-// grantAdvancement 将进度的全部条件标记为已完成。
-func (s *Server) grantAdvancement(player *session, advancementID string) {
+// grantAdvancement 将进度的全部条件标记为已完成。返回 true 表示本次调用
+// 使进度从未完成变为完成（newly completed）；未知进度或原先已完成时返回
+// false。
+func (s *Server) grantAdvancement(player *session, advancementID string) bool {
 	if player == nil {
-		return
+		return false
 	}
 	adv, ok := s.advancementByID(advancementID)
 	if !ok {
-		return
+		return false
 	}
 	progress := make(map[string]bool, len(adv.Criteria))
 	for name := range adv.Criteria {
@@ -640,7 +642,9 @@ func (s *Server) grantAdvancement(player *session, advancementID string) {
 	if player.advancementProgress == nil {
 		player.advancementProgress = make(map[string]map[string]bool)
 	}
+	wasCompleted := adv.requirementsMet(player.advancementProgress[adv.ID])
 	player.advancementProgress[adv.ID] = progress
+	return !wasCompleted && adv.requirementsMet(progress)
 }
 
 // revokeAdvancementCriterion 清除玩家在该进度上单个条件的完成状态；
