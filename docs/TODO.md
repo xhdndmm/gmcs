@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-11（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 216 个功能已完成，见 §1.25–§1.46）
+> 最后整理：2026-12-11（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 221 个功能已完成，见 §1.25–§1.47）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -18,6 +18,31 @@
 见本文“待完成”与“已知限制”。
 
 ## 已完成
+
+### 1.47 夜间第十一批 5 个功能块（2026-12-11）
+
+在 §1.46 的累计 216 项之后继续完成 5 个功能块，累计 **221** 个功能块。
+
+- `/execute positioned over <heightmap> <x> <z>`：支持 world_surface/
+  motion_blocking/motion_blocking_no_leaves/ocean_floor，可链式组合；水平
+  坐标按方块列取整，Y 取该列高度图；不支持的名字明确报错。
+- 村民类型：按村民所在群系选择 desert/jungle/plains/savanna/snow/swamp/
+  taiga，未知回退 plains；跨方块列时检测并重新广播 DATA_VILLAGER_DATA。
+  群系到类型使用 1.21.11 `VillagerType.byBiome` 映射（含变体群系）。
+- Update Advancements（0x80）：新增完整 holder/display/requirements/progress
+  编码，grant/revoke/单条件授予会向玩家发送进度包，客户端进度 UI 可得
+  到数据；包布局按 aht.java 与协议表 128 行核对。
+- 海龟归巢：首次在沙地记录 home beach，产卵周期仅在 16 格内且脚下仍是
+  沙子时执行；离巢只重置计时器，不做寻路归巢；home 字段写入 entities.json。
+- `/loot replace entity`：按目标玩家槽位替换战利品表首个产物（空表清空），
+  复用 `/item replace` 槽位解析；未知表/槽位报错。
+
+验证状态：
+- LF 模拟 gofmt、`go build ./...`、`go vet ./...` 通过
+- 协议审计/布局、execute over、村民类型、进度包、海龟、loot entity 定向
+  测试通过
+- `test-groups.py --verify`：server 1961，misc=0
+- 远端 `mi` 全量 r11full 与定向 `-race` 待执行
 
 ### 1.46 夜间第十批 5 个功能块（2026-12-11）
 

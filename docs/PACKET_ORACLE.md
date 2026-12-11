@@ -187,7 +187,7 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 | 125 | `minecraft:ticking_state` | — |
 | 126 | `minecraft:ticking_step` | — |
 | 127 | `minecraft:transfer` | — |
-| 128 | `minecraft:update_advancements` | — |
+| 128 | `minecraft:update_advancements` | `EncodeUpdateAdvancements` |
 | 129 | `minecraft:update_attributes` | `EncodeUpdateAttributes` |
 | 130 | `minecraft:update_mob_effect` | `EncodeUpdateMobEffect` |
 | 131 | `minecraft:update_recipes` | `EncodeUpdateRecipes` |
