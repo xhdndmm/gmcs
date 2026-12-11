@@ -6,9 +6,12 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+	"gmcs/internal/world"
 )
 
 // executeContext 是 /execute 链中的一个执行分支。
@@ -31,6 +34,7 @@ type executeStoreScore struct {
 //	/execute as <targets> ...
 //	/execute at <entities> ...
 //	/execute positioned <x> <y> <z> ...
+//	/execute positioned over <heightmap> <x> <z> ...
 //	/execute rotated <yaw> <pitch> ...
 //	/execute store <result|success> score <目标> <记分项> ...
 //	/execute run <command>
@@ -206,6 +210,39 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute positioned <x> <y> <z> ..."))
 				return
 			}
+			if strings.EqualFold(tokens[i+1], "over") {
+				if i+4 >= len(tokens) {
+					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute positioned over <heightmap> <x> <z> ..."))
+					return
+				}
+				heightmap, err := parseExecuteHeightmap(tokens[i+2])
+				if err != nil {
+					actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
+					return
+				}
+				for n := range contexts {
+					ctx := &contexts[n]
+					// 水平坐标沿用通用坐标解析（支持 ~ 相对当前上下文）；
+					// Y 由高度图决定，因此该分量只占位、解析结果被丢弃。
+					x, _, z, err := parseCommandPositionFrom(ctx.source, tokens[i+3], "~", tokens[i+4])
+					if err != nil {
+						actor.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+						return
+					}
+					blockX, blockZ := int(math.Floor(x)), int(math.Floor(z))
+					y, err := s.executeHeightmapY(ctx.source.dim, heightmap, blockX, blockZ)
+					if err != nil {
+						actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
+						return
+					}
+					// 与原版 Vec3.atBottomCenterOf 一致：落在列中心。
+					ctx.source.x = float64(blockX) + 0.5
+					ctx.source.y = y
+					ctx.source.z = float64(blockZ) + 0.5
+				}
+				i += 5
+				continue
+			}
 			if strings.EqualFold(tokens[i+1], "as") {
 				if i+2 >= len(tokens) {
 					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute positioned as <实体> ..."))
@@ -312,6 +349,89 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 		return
 	}
 	actor.tryWrite(protocol.EncodeSystemChat("用法：/execute ... run <命令>"))
+}
+
+// executeHeightmap 是 /execute positioned over 支持的高度图类型。
+type executeHeightmap uint8
+
+const (
+	executeHeightmapWorldSurface executeHeightmap = iota
+	executeHeightmapMotionBlocking
+	executeHeightmapMotionBlockingNoLeaves
+	executeHeightmapOceanFloor
+)
+
+// parseExecuteHeightmap 解析高度图名称（大小写不敏感）。
+func parseExecuteHeightmap(name string) (executeHeightmap, error) {
+	switch strings.ToLower(name) {
+	case "world_surface":
+		return executeHeightmapWorldSurface, nil
+	case "motion_blocking":
+		return executeHeightmapMotionBlocking, nil
+	case "motion_blocking_no_leaves":
+		return executeHeightmapMotionBlockingNoLeaves, nil
+	case "ocean_floor":
+		return executeHeightmapOceanFloor, nil
+	default:
+		return 0, fmt.Errorf("不支持的 heightmap：%s（支持 world_surface、motion_blocking、motion_blocking_no_leaves、ocean_floor）", name)
+	}
+}
+
+// executeHeightmapY 返回列 (x, z) 在高度图上的首个可用 Y，即原版
+// Heightmap.getFirstAvailable()：最高匹配方块的上一格；没有匹配方块时为
+// 维度最低 Y。列所在区块按需加载/生成。
+func (s *Server) executeHeightmapY(dim world.Dimension, heightmap executeHeightmap, x, z int) (float64, error) {
+	gameWorld := s.worldFor(dim)
+	if gameWorld == nil {
+		return 0, fmt.Errorf("execute positioned over：维度 %d 的世界不可用", dim)
+	}
+	column, ok := gameWorld.ColumnAt(x, z)
+	if !ok {
+		return 0, fmt.Errorf("execute positioned over：(%d, %d) 所在区块不可用", x, z)
+	}
+	minY, maxY := dim.MinY(), dim.MinY()+dim.Height()-1
+	topY := minY - 1
+	if column.HasTop {
+		topY = column.TopY
+		if topY > maxY {
+			topY = maxY
+		}
+	}
+	for y := topY; y >= minY; y-- {
+		if executeHeightmapMatches(heightmap, gameWorld.BlockAt(x, y, z)) {
+			return float64(y + 1), nil
+		}
+	}
+	return float64(minY), nil
+}
+
+// executeHeightmapMatches 实现原版 Heightmap.Types 的逐状态谓词：
+//
+//   - world_surface：任何非空气方块（水/岩浆也算）；
+//   - ocean_floor：BlockStateBase.blocksMotion()；
+//   - motion_blocking：blocksMotion() 或含流体；
+//   - motion_blocking_no_leaves：motion_blocking 再排除 minecraft:leaves 标签。
+func executeHeightmapMatches(heightmap executeHeightmap, state uint16) bool {
+	switch heightmap {
+	case executeHeightmapWorldSurface:
+		return state != world.AirBlock
+	case executeHeightmapOceanFloor:
+		return registry.BlockStateBlocksMotion(state)
+	case executeHeightmapMotionBlocking:
+		return executeHeightmapBlocksMotionOrFluid(state)
+	case executeHeightmapMotionBlockingNoLeaves:
+		return executeHeightmapBlocksMotionOrFluid(state) && !registry.BlockTagContains("minecraft:leaves", state)
+	default:
+		return false
+	}
+}
+
+// executeHeightmapBlocksMotionOrFluid 对应原版 MOTION_BLOCKING 谓词：
+// blocksMotion() || !blockState.getFluidState().isEmpty()。
+// 含水方块（waterlogged）同样持有水源 FluidState。
+func executeHeightmapBlocksMotionOrFluid(state uint16) bool {
+	return registry.BlockStateBlocksMotion(state) ||
+		isWaterState(state) || isLavaState(state) || registry.IsWaterloggedState(state)
 }
 
 // executeStoreValue 把当前可观测的命令结果转换为 store 数值。
