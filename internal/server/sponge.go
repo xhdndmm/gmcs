@@ -39,7 +39,7 @@ func (s *Server) absorbSpongeWater(dim world.Dimension, w *world.World, x, y, z 
 				if _, ok := world.SectionIndex(by); !ok {
 					continue
 				}
-				state := w.BlockAt(bx, by, bz)
+				state := w.BlockAtNoLoad(bx, by, bz)
 				next := world.AirBlock
 				switch {
 				case isWaterState(state):
@@ -76,6 +76,6 @@ func spongeIsWaterloggedAt(w *world.World, x, y, z int) bool {
 	if w == nil {
 		return false
 	}
-	state := w.BlockAt(x, y, z)
+	state := w.BlockAtNoLoad(x, y, z)
 	return isWaterState(state) || registry.IsWaterloggedState(state)
 }

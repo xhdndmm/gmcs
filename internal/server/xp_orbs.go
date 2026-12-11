@@ -234,7 +234,7 @@ func moveXPOrbAxis(w *world.World, orb *xpOrb, axis int, delta float64) bool {
 
 // xpOrbFluidAt 返回经验球所在位置的流体方块状态。
 func xpOrbFluidAt(w *world.World, x, y, z float64) uint16 {
-	return w.BlockAt(int(math.Floor(x)), int(math.Floor(y+0.1)), int(math.Floor(z)))
+	return w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y+0.1)), int(math.Floor(z)))
 }
 
 // xpOrbPickup 记录一次经验球拾取（锁外结算经验与发送数据包）。

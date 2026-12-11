@@ -49,7 +49,7 @@ func concreteAdjacentWater(w *world.World, x, y, z int) bool {
 		return false
 	}
 	for _, d := range neighborOffsets6 {
-		state := w.BlockAt(x+d[0], y+d[1], z+d[2])
+		state := w.BlockAtNoLoad(x+d[0], y+d[1], z+d[2])
 		if isWaterState(state) || registry.IsWaterloggedState(state) {
 			return true
 		}

@@ -108,7 +108,7 @@ func (s *Server) setVaultBlockState(dim world.Dimension, pos [3]int, ominous boo
 	if w == nil {
 		return
 	}
-	next, ok := vaultStateWith(w.BlockAt(pos[0], pos[1], pos[2]), ominous, phase)
+	next, ok := vaultStateWith(w.BlockAtNoLoad(pos[0], pos[1], pos[2]), ominous, phase)
 	if !ok || !w.SetBlock(pos[0], pos[1], pos[2], next) {
 		return
 	}

@@ -46,12 +46,12 @@ func (s *Server) applyGlowLichenBoneMeal(w *world.World, dim world.Dimension, po
 		x := pos[0] + int(s.nextInt(7)) - 3
 		y := pos[1] + int(s.nextInt(7)) - 3
 		z := pos[2] + int(s.nextInt(7)) - 3
-		if w.BlockAt(x, y, z) != world.AirBlock {
+		if w.BlockAtNoLoad(x, y, z) != world.AirBlock {
 			continue
 		}
 		faceIndex := int(s.nextInt(len(faces)))
 		offset := blockFaceOffsets[faceIndex]
-		support := w.BlockAt(x+offset[0], y+offset[1], z+offset[2])
+		support := w.BlockAtNoLoad(x+offset[0], y+offset[1], z+offset[2])
 		if len(registry.BlockStateShape(support)) == 0 {
 			continue
 		}

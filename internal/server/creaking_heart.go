@@ -118,7 +118,7 @@ func (s *Server) bindCreakingHeart(m *mob) {
 	s.creakingHearts[bestKey] = m.ID
 	s.entityMu.Unlock()
 	if w := s.worldFor(bestKey.dim); w != nil {
-		if next, ok := creakingHeartStateWith(w.BlockAt(bestKey.x, bestKey.y, bestKey.z), 2); ok &&
+		if next, ok := creakingHeartStateWith(w.BlockAtNoLoad(bestKey.x, bestKey.y, bestKey.z), 2); ok &&
 			w.SetBlock(bestKey.x, bestKey.y, bestKey.z, next) {
 			s.broadcastBlockUpdate(bestKey.dim, bestKey.x, bestKey.y, bestKey.z, int32(next))
 		}
@@ -204,7 +204,7 @@ func (s *Server) damageCreakingViaHeart(creakingID int32, damage float32) bool {
 // 或无法移除时仍直接结算绑定，避免鸣骇者悬空存活。
 func (s *Server) breakCreakingHeart(key containerKey) {
 	if w := s.worldFor(key.dim); w != nil {
-		current := w.BlockAt(key.x, key.y, key.z)
+		current := w.BlockAtNoLoad(key.x, key.y, key.z)
 		if name, ok := s.blockNameOf(current); ok && name == creakingHeartBlockName {
 			if s.removeBlockAndBroadcast(key.dim, w, key.x, key.y, key.z, current) {
 				return

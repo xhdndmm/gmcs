@@ -665,7 +665,7 @@ func (s *Server) pistonFinish(dim world.Dimension, changed [][3]int) {
 			continue
 		}
 		seen[cell] = true
-		state := w.BlockAt(cell[0], cell[1], cell[2])
+		state := w.BlockAtNoLoad(cell[0], cell[1], cell[2])
 		s.broadcastBlockUpdate(dim, cell[0], cell[1], cell[2], int32(state))
 		s.updateRedstoneAround(dim, cell[0], cell[1], cell[2])
 	}

@@ -290,7 +290,7 @@ func fishingWaterAt(w *world.World, x, y, z float64) bool {
 	if w == nil {
 		return false
 	}
-	return isWaterState(w.BlockAt(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
+	return isWaterState(w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
 }
 
 // fishingWaitTicks 返回下一次咬钩的等待 tick（原版 100–599，鱼饵每级 −100）。
@@ -458,7 +458,7 @@ func fishingOpenWater(w *world.World, x, y, z float64) bool {
 		}
 		for dx := -2; dx <= 2; dx++ {
 			for dz := -2; dz <= 2; dz++ {
-				state := w.BlockAt(bx+dx, by+dy, bz+dz)
+				state := w.BlockAtNoLoad(bx+dx, by+dy, bz+dz)
 				info, ok := fluidInfoForFlow(state)
 				if !ok || info.name != waterBlockName || !info.source ||
 					len(registry.BlockStateShape(state)) != 0 {

@@ -284,7 +284,7 @@ func (s *Server) toggleTrapdoor(player *session, w *world.World, use protocol.Us
 // doorLowerAt 报告该位置是否为门的下半格（原版 DoorBlock.getHinge 中的
 // `state.getBlock() instanceof DoorBlock && HALF == LOWER`）。
 func (s *Server) doorLowerAt(w *world.World, pos [3]int) bool {
-	state := w.BlockAt(pos[0], pos[1], pos[2])
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	name, ok := s.blockNameOf(state)
 	if !ok {
 		return false
@@ -313,16 +313,16 @@ func (s *Server) doorHingeIndex(w *world.World, use protocol.UseItemOn, x, y, z 
 	cwAbove := offsetDir(above, cw)
 
 	i := 0
-	if s.faceSturdy(w.BlockAt(ccwPos[0], ccwPos[1], ccwPos[2]), face) {
+	if s.faceSturdy(w.BlockAtNoLoad(ccwPos[0], ccwPos[1], ccwPos[2]), face) {
 		i--
 	}
-	if s.faceSturdy(w.BlockAt(ccwAbove[0], ccwAbove[1], ccwAbove[2]), face) {
+	if s.faceSturdy(w.BlockAtNoLoad(ccwAbove[0], ccwAbove[1], ccwAbove[2]), face) {
 		i--
 	}
-	if s.faceSturdy(w.BlockAt(cwPos[0], cwPos[1], cwPos[2]), face) {
+	if s.faceSturdy(w.BlockAtNoLoad(cwPos[0], cwPos[1], cwPos[2]), face) {
 		i++
 	}
-	if s.faceSturdy(w.BlockAt(cwAbove[0], cwAbove[1], cwAbove[2]), face) {
+	if s.faceSturdy(w.BlockAtNoLoad(cwAbove[0], cwAbove[1], cwAbove[2]), face) {
 		i++
 	}
 	ccwDoorLower := s.doorLowerAt(w, ccwPos)
@@ -400,7 +400,7 @@ func (s *Server) placeDoor(player *session, w *world.World, dim world.Dimension,
 	if _, ok := world.SectionIndex(y + 1); !ok {
 		return false
 	}
-	if !replaceableForPlacement(w.BlockAt(x, y, z)) || !replaceableForPlacement(w.BlockAt(x, y+1, z)) {
+	if !replaceableForPlacement(w.BlockAtNoLoad(x, y, z)) || !replaceableForPlacement(w.BlockAtNoLoad(x, y+1, z)) {
 		return false
 	}
 	_, _, _, yaw, _ := player.playerPosition()
@@ -498,7 +498,7 @@ func (s *Server) setDoorOpen(w *world.World, dim world.Dimension, pos [3]int, cu
 	if half == 1 {
 		siblingY = pos[1] - 1
 	}
-	if siblingName, ok := s.blockNameOf(w.BlockAt(pos[0], siblingY, pos[2])); ok && siblingName == name {
+	if siblingName, ok := s.blockNameOf(w.BlockAtNoLoad(pos[0], siblingY, pos[2])); ok && siblingName == name {
 		if w.SetBlock(pos[0], siblingY, pos[2], sibling) {
 			s.broadcastBlockUpdate(dim, pos[0], siblingY, pos[2], int32(sibling))
 		}
@@ -561,7 +561,7 @@ func (s *Server) toggleDoor(player *session, w *world.World, use protocol.UseIte
 	if half == 1 {
 		siblingY = use.Y - 1
 	}
-	if siblingName, ok := s.blockNameOf(w.BlockAt(use.X, siblingY, use.Z)); ok && siblingName == name {
+	if siblingName, ok := s.blockNameOf(w.BlockAtNoLoad(use.X, siblingY, use.Z)); ok && siblingName == name {
 		if w.SetBlock(use.X, siblingY, use.Z, sibling) {
 			s.broadcastBlockUpdate(dim, use.X, siblingY, use.Z, int32(sibling))
 		}
@@ -591,7 +591,7 @@ func (s *Server) removeDoorPair(w *world.World, dim world.Dimension, x, y, z int
 	if half == 1 {
 		siblingY = y - 1
 	}
-	other := w.BlockAt(x, siblingY, z)
+	other := w.BlockAtNoLoad(x, siblingY, z)
 	if otherName, ok := s.blockNameOf(other); !ok || otherName != name {
 		return
 	}

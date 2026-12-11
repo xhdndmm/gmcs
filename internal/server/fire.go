@@ -62,7 +62,7 @@ const (
 // 取 true，只影响客户端渲染。
 func (s *Server) firePlacementState(w *world.World, x, y, z, age int) (uint16, string, bool) {
 	if _, ok := world.SectionIndex(y - 1); ok {
-		if registry.BlockTagContains("minecraft:soul_fire_base_blocks", w.BlockAt(x, y-1, z)) {
+		if registry.BlockTagContains("minecraft:soul_fire_base_blocks", w.BlockAtNoLoad(x, y-1, z)) {
 			state, ok := registry.BlockStateWithProps(soulFireBlockName, nil)
 			return state, soulFireBlockName, ok
 		}
@@ -90,7 +90,7 @@ func (s *Server) fireCanSurvive(w *world.World, name string, pos [3]int) bool {
 	if _, ok := world.SectionIndex(pos[1] - 1); !ok {
 		return false
 	}
-	below := w.BlockAt(pos[0], pos[1]-1, pos[2])
+	below := w.BlockAtNoLoad(pos[0], pos[1]-1, pos[2])
 	if name == soulFireBlockName {
 		return registry.BlockTagContains("minecraft:soul_fire_base_blocks", below)
 	}
@@ -104,7 +104,7 @@ func (s *Server) placeFireAt(w *world.World, dim world.Dimension, x, y, z int) b
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
-	if w.BlockAt(x, y, z) != world.AirBlock {
+	if w.BlockAtNoLoad(x, y, z) != world.AirBlock {
 		return false
 	}
 	state, name, ok := s.firePlacementState(w, x, y, z, 0)
@@ -187,7 +187,7 @@ func (s *Server) fireNearFuel(w *world.World, pos [3]int) bool {
 		if _, ok := world.SectionIndex(y); !ok {
 			continue
 		}
-		if s.fireIsFuel(w.BlockAt(pos[0]+offset[0], y, pos[2]+offset[2])) {
+		if s.fireIsFuel(w.BlockAtNoLoad(pos[0]+offset[0], y, pos[2]+offset[2])) {
 			return true
 		}
 	}
@@ -197,7 +197,7 @@ func (s *Server) fireNearFuel(w *world.World, pos [3]int) bool {
 // fireIgniteOdds 返回目标位置的引燃值（原版 FireBlock.getIgniteOdds）：
 // 目标不是空气时为 0，否则取六邻域可燃度的最大值。
 func (s *Server) fireIgniteOdds(w *world.World, x, y, z int) int {
-	if w.BlockAt(x, y, z) != world.AirBlock {
+	if w.BlockAtNoLoad(x, y, z) != world.AirBlock {
 		return 0
 	}
 	odds := 0
@@ -206,7 +206,7 @@ func (s *Server) fireIgniteOdds(w *world.World, x, y, z int) int {
 		if _, ok := world.SectionIndex(ny); !ok {
 			continue
 		}
-		encouragement, _ := registry.FireFlammability(w.BlockAt(x+offset[0], ny, z+offset[2]))
+		encouragement, _ := registry.FireFlammability(w.BlockAtNoLoad(x+offset[0], ny, z+offset[2]))
 		if encouragement > odds {
 			odds = encouragement
 		}
@@ -288,12 +288,12 @@ func (s *Server) fireCheckBurnOut(w *world.World, dim world.Dimension, pos [3]in
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return
 	}
-	_, flammability := registry.FireFlammability(w.BlockAt(pos[0], pos[1], pos[2]))
+	_, flammability := registry.FireFlammability(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
 	// 原版无论可燃度是否为 0 都会消耗一次随机数，这里保持一致。
 	if s.nextInt(chance) >= flammability {
 		return
 	}
-	target := w.BlockAt(pos[0], pos[1], pos[2])
+	target := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	// 原版：随机判定通过后，若目标位置正在下雨（看不到天空）则不点燃，
 	// 直接进入“烧毁该方块”分支（FireBlock.checkBurnOut）。
 	if s.nextInt(age+10) < 5 && !s.isRainingAt(dim, pos[0], pos[1], pos[2]) {
@@ -353,7 +353,7 @@ func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, p
 	}
 	var belowID uint16
 	if _, ok := world.SectionIndex(pos[1] - 1); ok {
-		belowID = w.BlockAt(pos[0], pos[1]-1, pos[2])
+		belowID = w.BlockAtNoLoad(pos[0], pos[1]-1, pos[2])
 	}
 	infiniburn := registry.BlockTagContains(fireInfiniburnTag(dim), belowID)
 	age, err := strconv.Atoi(props["age"])
@@ -452,7 +452,7 @@ func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, p
 
 // removeFire 移除火方块并广播（水流灌入、燃料耗尽或失去支撑时）。
 func (s *Server) removeFire(w *world.World, dim world.Dimension, pos [3]int) {
-	current := w.BlockAt(pos[0], pos[1], pos[2])
+	current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	name, _, ok := registry.StateProps(current)
 	if !ok || (name != fireBlockName && name != soulFireBlockName) {
 		return

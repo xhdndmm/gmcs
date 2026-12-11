@@ -94,7 +94,7 @@ func (s *Server) tryUseBed(player *session, w *world.World, dim world.Dimension,
 	}
 	// 头格必须仍是同一张床，避免只破坏一半时留下失效重生点。
 	headX, headZ := footX+offset[0], footZ+offset[2]
-	head := w.BlockAt(headX, use.Y, headZ)
+	head := w.BlockAtNoLoad(headX, use.Y, headZ)
 	headName, headOK := s.blockNameOf(head)
 	if !headOK || headName != name {
 		return false
@@ -147,7 +147,7 @@ func (s *Server) setBedOccupied(point bedSpawnPoint, occupied bool) bool {
 	}
 	footX, footZ := int(math.Floor(point.X)), int(math.Floor(point.Z))
 	y := int(math.Floor(point.Y)) - 1
-	foot := w.BlockAt(footX, y, footZ)
+	foot := w.BlockAtNoLoad(footX, y, footZ)
 	name, ok := s.blockNameOf(foot)
 	if !ok {
 		return false
@@ -162,7 +162,7 @@ func (s *Server) setBedOccupied(point bedSpawnPoint, occupied bool) bool {
 	}
 	offset := stairsFacingOffsets[facing]
 	headX, headZ := footX+offset[0], footZ+offset[2]
-	head := w.BlockAt(headX, y, headZ)
+	head := w.BlockAtNoLoad(headX, y, headZ)
 	headName, ok := s.blockNameOf(head)
 	if !ok || headName != name {
 		return false
@@ -213,7 +213,7 @@ func (s *Server) validBedSpawn(point bedSpawnPoint) bool {
 		}
 		x, z := int(math.Floor(point.X)), int(math.Floor(point.Z))
 		y := int(math.Floor(point.Y)) - 1
-		name, _, ok := registry.StateProps(w.BlockAt(x, y, z))
+		name, _, ok := registry.StateProps(w.BlockAtNoLoad(x, y, z))
 		return ok && name == respawnAnchorName
 	}
 	if point.Dim != world.DimensionOverworld {
@@ -224,7 +224,7 @@ func (s *Server) validBedSpawn(point bedSpawnPoint) bool {
 	}
 	x, z := int(math.Floor(point.X)), int(math.Floor(point.Z))
 	y := int(math.Floor(point.Y)) - 1
-	state := w.BlockAt(x, y, z)
+	state := w.BlockAtNoLoad(x, y, z)
 	name, ok := s.blockNameOf(state)
 	if !ok {
 		return false
@@ -238,7 +238,7 @@ func (s *Server) validBedSpawn(point bedSpawnPoint) bool {
 		return false
 	}
 	offset := stairsFacingOffsets[facing]
-	head := w.BlockAt(x+offset[0], y, z+offset[2])
+	head := w.BlockAtNoLoad(x+offset[0], y, z+offset[2])
 	headName, headOK := s.blockNameOf(head)
 	return headOK && headName == name
 }

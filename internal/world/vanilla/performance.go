@@ -45,6 +45,20 @@ func HighPerformancePerformanceProfile() PerformanceProfile {
 	}
 }
 
+// ScaleForCPU 根据可用逻辑 CPU 缩放区块生成内部并行度。低核数机器上
+// 3×3 邻域/5×5 预取继续使用多 worker 会与 Tick、GC 争抢 CPU，表现为
+// 10 人 2 核场景的 tick 延迟升高；输出不依赖 worker 数，缩放不改变方块结果。
+func (p PerformanceProfile) ScaleForCPU(procs int) PerformanceProfile {
+	if procs <= 2 {
+		p.FeatureRegionWorkers = 1
+		p.BasePrefetchWorkers = 1
+	} else if procs <= 4 {
+		p.FeatureRegionWorkers = 2
+		p.BasePrefetchWorkers = 2
+	}
+	return p
+}
+
 // normalize 把缺省或非法的 profile 字段补回默认值，避免外部调用方传入
 // 零值时关闭缓存/并行。
 func (p PerformanceProfile) normalize() PerformanceProfile {

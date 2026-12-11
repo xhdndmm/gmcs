@@ -67,7 +67,7 @@ func (s *Server) pollinateNearbyCrops(w *world.World, dim world.Dimension, x, y,
 	for dx := -2; dx <= 2; dx++ {
 		for dy := -1; dy <= 1; dy++ {
 			for dz := -2; dz <= 2; dz++ {
-				state := w.BlockAt(bx+dx, by+dy, bz+dz)
+				state := w.BlockAtNoLoad(bx+dx, by+dy, bz+dz)
 				name, ok := registry.BlockNameByState(state)
 				if !ok || !beePollinates(name) {
 					continue
@@ -93,7 +93,7 @@ func (s *Server) findBeeFlower(w *world.World, x, y, z float64) (float64, float6
 	for dx := -8; dx <= 8; dx++ {
 		for dz := -8; dz <= 8; dz++ {
 			for dy := -3; dy <= 3; dy++ {
-				name, ok := registry.BlockNameByState(w.BlockAt(bx+dx, by+dy, bz+dz))
+				name, ok := registry.BlockNameByState(w.BlockAtNoLoad(bx+dx, by+dy, bz+dz))
 				if !ok || !beeFlowerBlocks[name] {
 					continue
 				}
@@ -118,7 +118,7 @@ func (s *Server) findBeeHive(w *world.World, x, y, z float64) (float64, float64,
 	for dx := -16; dx <= 16; dx++ {
 		for dz := -16; dz <= 16; dz++ {
 			for dy := -6; dy <= 6; dy++ {
-				name, ok := registry.BlockNameByState(w.BlockAt(bx+dx, by+dy, bz+dz))
+				name, ok := registry.BlockNameByState(w.BlockAtNoLoad(bx+dx, by+dy, bz+dz))
 				if !ok || (name != "minecraft:bee_nest" && name != "minecraft:beehive") {
 					continue
 				}
@@ -223,7 +223,7 @@ func (s *Server) tickBeeStinger(m *mob) (env mobEnvironment, ok bool) {
 // fillBeeHive 把蜂箱/蜂巢的 honey_level 设为 5，保留 facing；供蜜蜂归巢。
 func (s *Server) fillBeeHive(w *world.World, dim world.Dimension, x, y, z float64) {
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
-	state := w.BlockAt(bx, by, bz)
+	state := w.BlockAtNoLoad(bx, by, bz)
 	name, props, ok := registry.StateProps(state)
 	if !ok || (name != "minecraft:bee_nest" && name != "minecraft:beehive") {
 		return

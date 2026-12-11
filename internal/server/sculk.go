@@ -382,7 +382,7 @@ func (s *Server) setSculkSensorPhase(dim world.Dimension, pos [3]int, phase scul
 	if w == nil {
 		return false
 	}
-	current := w.BlockAt(pos[0], pos[1], pos[2])
+	current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	next, ok := sculkSensorStateWithPhase(current, phase)
 	if !ok || next == current {
 		return false
@@ -449,7 +449,7 @@ func (s *Server) setSculkShriekerShrieking(dim world.Dimension, pos [3]int, shri
 	if w == nil {
 		return false
 	}
-	state := w.BlockAt(pos[0], pos[1], pos[2])
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	canSummon, current, waterlogged, ok := sculkShriekerFlags(state)
 	if !ok || current == shrieking {
 		return false
@@ -900,7 +900,7 @@ func (s *Server) tickSculk() {
 		w := s.worldFor(key.dim)
 		kind := sculkBlockNone
 		if w != nil {
-			kind = sculkBlockKindOf(w.BlockAt(key.x, key.y, key.z))
+			kind = sculkBlockKindOf(w.BlockAtNoLoad(key.x, key.y, key.z))
 		}
 		if !isSculkSensorKind(kind) {
 			// 方块已被替换/破坏：丢弃运行时状态并刷新残留的红石输出。
@@ -1185,7 +1185,7 @@ func (b *sculkBloom) block(pos [3]int) (uint16, bool) {
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return world.AirBlock, false
 	}
-	return b.w.BlockAt(pos[0], pos[1], pos[2]), true
+	return b.w.BlockAtNoLoad(pos[0], pos[1], pos[2]), true
 }
 
 func (b *sculkBloom) setBlock(pos [3]int, state uint16) bool {
@@ -1195,7 +1195,7 @@ func (b *sculkBloom) setBlock(pos [3]int, state uint16) bool {
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return false
 	}
-	if b.w.BlockAt(pos[0], pos[1], pos[2]) == state {
+	if b.w.BlockAtNoLoad(pos[0], pos[1], pos[2]) == state {
 		return false
 	}
 	if !b.w.SetBlock(pos[0], pos[1], pos[2], state) {

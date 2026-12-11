@@ -31,7 +31,7 @@ func (s *Server) acquireTransferTargetInternal(dim world.Dimension, pos [3]int, 
 	if w == nil {
 		return nil
 	}
-	state := w.BlockAt(pos[0], pos[1], pos[2])
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	name, ok := s.blockNameOf(state)
 	if !ok {
 		return nil

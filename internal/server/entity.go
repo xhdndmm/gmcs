@@ -4626,7 +4626,7 @@ func (s *Server) trySpawnSnowGolemOnPumpkin(w *world.World, dim world.Dimension,
 	if _, ok := world.SectionIndex(feetY); !ok {
 		return false
 	}
-	if !isSnowBlockState(w.BlockAt(x, y-1, z)) || !isSnowBlockState(w.BlockAt(x, feetY, z)) {
+	if !isSnowBlockState(w.BlockAtNoLoad(x, y-1, z)) || !isSnowBlockState(w.BlockAtNoLoad(x, feetY, z)) {
 		return false
 	}
 	// 生物未注册（addMob 会返回 nil）时不要吞掉玩家的方块。
@@ -4659,10 +4659,10 @@ func (s *Server) snowTrailAt(w *world.World, m *mob) (pendingSnowTrail, bool) {
 	if _, ok := world.SectionIndex(y); !ok {
 		return trail, false
 	}
-	if !s.isAirState(w.BlockAt(x, y, z)) {
+	if !s.isAirState(w.BlockAtNoLoad(x, y, z)) {
 		return trail, false
 	}
-	below := w.BlockAt(x, y-1, z)
+	below := w.BlockAtNoLoad(x, y-1, z)
 	if below == world.AirBlock || isWaterState(below) || isLavaState(below) {
 		return trail, false
 	}

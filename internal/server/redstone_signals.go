@@ -332,7 +332,7 @@ func (s *Server) directSignalTo(w *world.World, pos [3]int) int {
 		if !ok {
 			continue
 		}
-		state := w.BlockAt(neighbor[0], neighbor[1], neighbor[2])
+		state := w.BlockAtNoLoad(neighbor[0], neighbor[1], neighbor[2])
 		if signal := s.blockDirectSignal(w, neighbor, state, dir); signal > best {
 			best = signal
 		}
@@ -346,7 +346,7 @@ func (s *Server) emittedSignal(w *world.World, pos [3]int, dir string) int {
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return 0
 	}
-	state := w.BlockAt(pos[0], pos[1], pos[2])
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	own := s.blockOwnSignal(w, pos, state, dir)
 	if s.conductorState(state) {
 		if redirect := s.directSignalTo(w, pos); redirect > own {
@@ -381,7 +381,7 @@ func (s *Server) wirePowerAt(w *world.World, pos [3]int) int {
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return 0
 	}
-	return wirePowerOf(w.BlockAt(pos[0], pos[1], pos[2]))
+	return wirePowerOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
 }
 
 // diodeInputPower 返回中继器/比较器的“背面输入”强度（原版 DiodeBlock.getInputSignal）：
@@ -424,7 +424,7 @@ func (s *Server) blockIfLoaded(w *world.World, pos [3]int) uint16 {
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return world.AirBlock
 	}
-	return w.BlockAt(pos[0], pos[1], pos[2])
+	return w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 }
 
 // controlInputSignal 对应原版 SignalGetter.getControlInputSignal：

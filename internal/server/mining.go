@@ -448,7 +448,7 @@ func (s *session) applyDeferredMiningEffects() {
 	}
 	dim := s.dimensionID()
 	w := s.playerWorld()
-	state := w.BlockAt(pos[0], pos[1], pos[2])
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	if state == world.AirBlock {
 		return
 	}
@@ -480,7 +480,7 @@ func (s *Server) handleBlockBreakAction(player *session, action protocol.PlayerA
 func (s *Server) startDestroyBlock(player *session, action protocol.PlayerAction) {
 	dim := player.dimensionID()
 	w := s.worldFor(dim)
-	state := w.BlockAt(action.X, action.Y, action.Z)
+	state := w.BlockAtNoLoad(action.X, action.Y, action.Z)
 	held := player.inventory.Get(player.selectedHotbarSlot()) // 读循环：可直接访问物品栏
 	if name, ok := s.blockNameOf(state); ok && name == "minecraft:dragon_egg" {
 		s.teleportDragonEgg(w, dim, action.X, action.Y, action.Z)
@@ -526,7 +526,7 @@ func (s *Server) stopDestroyBlock(player *session, action protocol.PlayerAction)
 	}
 	dim := player.dimensionID()
 	w := s.worldFor(dim)
-	state := w.BlockAt(action.X, action.Y, action.Z)
+	state := w.BlockAtNoLoad(action.X, action.Y, action.Z)
 	if state != world.AirBlock {
 		held := player.inventory.Get(player.selectedHotbarSlot())
 		progress := s.destroyProgressFor(player, held, state) * float32(s.gameTicks.Load()-start+1)
@@ -640,7 +640,7 @@ func (s *Server) advanceMining(player *session) {
 	held := player.equipmentSnapshot()[protocol.EquipmentMainHand]
 	tick := s.gameTicks.Load()
 	if delayed {
-		state := w.BlockAt(pos[0], pos[1], pos[2])
+		state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 		if state == world.AirBlock {
 			player.clearDelayedMining()
 			return
@@ -655,7 +655,7 @@ func (s *Server) advanceMining(player *session) {
 		return
 	}
 	// 即时挖掘：跟踪目标的方块消失时清除动画（原版 tick 的 g 分支）。
-	state := w.BlockAt(pos[0], pos[1], pos[2])
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	if state == world.AirBlock {
 		player.clearMiningTrack()
 		s.broadcastBlockDestruction(dim, player.entityID, pos[0], pos[1], pos[2], -1)

@@ -369,7 +369,7 @@ func (s *Server) tryUseJukebox(player *session, w *world.World, dim world.Dimens
 	if err := w.SetBlockEntity(use.X, use.Y, use.Z, entity); err != nil {
 		return false
 	}
-	if !w.SetBlock(use.X, use.Y, use.Z, withRecord) {
+	if !w.SetBlockLoaded(use.X, use.Y, use.Z, withRecord) {
 		// 方块写入失败时回滚方块实体，避免留下无人使用的唱片记录。
 		_ = w.RemoveBlockEntity(use.X, use.Y, use.Z)
 		return false
@@ -392,7 +392,7 @@ func (s *Server) ejectJukeboxRecord(dim world.Dimension, w *world.World, x, y, z
 		return
 	}
 	disc := s.jukeboxRecordAt(w, x, y, z)
-	if !w.SetBlock(x, y, z, withoutRecord) {
+	if !w.SetBlockLoaded(x, y, z, withoutRecord) {
 		return
 	}
 	if err := w.RemoveBlockEntity(x, y, z); err != nil {
@@ -474,7 +474,7 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	dim := player.dimensionID()
 	w := s.worldFor(dim)
 	// 打火石点燃下界传送门 / 末影之眼填充末地传送门框（不受潜行影响）。
-	current := w.BlockAt(use.X, use.Y, use.Z)
+	current := w.BlockAtNoLoad(use.X, use.Y, use.Z)
 	if held := player.inventory.Get(player.selectedHotbarSlot()); !held.IsEmpty() {
 		if heldName, ok := registry.ItemName(held.ItemID); ok {
 			switch heldName {
@@ -707,7 +707,7 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		s.placeBed(player, w, dim, placeX, placeY, placeZ, name, bedYaw)
 		return
 	}
-	existing := w.BlockAt(placeX, placeY, placeZ)
+	existing := w.BlockAtNoLoad(placeX, placeY, placeZ)
 	if existing != world.AirBlock && !isWaterState(existing) && !isLavaState(existing) {
 		return // 目标位置不可替换
 	}
@@ -760,7 +760,7 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	}
 	// 落叶只能贴在完整地面方块上放置（原版 LeafLitterBlock.canSurvive）。
 	if name == "minecraft:leaf_litter" {
-		belowName, ok := registry.BlockNameByState(w.BlockAt(placeX, placeY-1, placeZ))
+		belowName, ok := registry.BlockNameByState(w.BlockAtNoLoad(placeX, placeY-1, placeZ))
 		if !ok || !leafLitterSupportName(belowName) {
 			return
 		}
@@ -803,14 +803,18 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		(isWaterState(existing) || concreteAdjacentWater(w, placeX, placeY, placeZ)) {
 		state = concrete
 	}
-	if !w.SetBlock(placeX, placeY, placeZ, state) {
+	if !w.SetBlockLoaded(placeX, placeY, placeZ, state) {
 		return
 	}
 	if isOxidizableCopperState(state) {
 		s.registerCopperAt(dim, placeX, placeY, placeZ)
 	}
 	if isGrowableCropState(state) {
-		s.registerCrop(dim, placeX, placeY, placeZ)
+		if name == grassBlockName {
+			s.registerGrassAt(dim, placeX, placeY, placeZ)
+		} else {
+			s.registerCrop(dim, placeX, placeY, placeZ)
+		}
 	}
 	if name == turtleEggBlockName || name == cactusBlockName || name == bambooBlockName || name == kelpBlockName {
 		s.registerCrop(dim, placeX, placeY, placeZ)
@@ -826,7 +830,7 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if name == "minecraft:wet_sponge" && dim == world.DimensionNether {
 		// 原版 WetSpongeBlock.onPlace：超热维度（下界）里湿海绵放下即变干，
 		// 播放熄火音效（不产生水）。
-		if dry, ok := registry.BlockStateIDs["minecraft:sponge"]; ok && w.SetBlock(placeX, placeY, placeZ, dry) {
+		if dry, ok := registry.BlockStateIDs["minecraft:sponge"]; ok && w.SetBlockLoaded(placeX, placeY, placeZ, dry) {
 			state = dry
 			s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(dry))
 			if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.fire.extinguish"); ok {
@@ -838,7 +842,7 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	}
 	if name == "minecraft:sponge" {
 		if absorbed := s.absorbSpongeWater(dim, w, placeX, placeY, placeZ); absorbed > 0 {
-			if wet, ok := registry.BlockStateIDs["minecraft:wet_sponge"]; ok && w.SetBlock(placeX, placeY, placeZ, wet) {
+			if wet, ok := registry.BlockStateIDs["minecraft:wet_sponge"]; ok && w.SetBlockLoaded(placeX, placeY, placeZ, wet) {
 				state = wet
 				s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(wet))
 			}
@@ -950,7 +954,7 @@ func (s *Server) tryUseCake(player *session, w *world.World, use protocol.UseIte
 	if bites < cakeMaxBites {
 		nextState, _ = cakeStateWithBites(bites + 1)
 	}
-	if !w.SetBlock(use.X, use.Y, use.Z, nextState) {
+	if !w.SetBlockLoaded(use.X, use.Y, use.Z, nextState) {
 		return true
 	}
 	dim := player.dimensionID()
@@ -1272,7 +1276,7 @@ func (s *Server) turtleEggBlockAt(w *world.World, x, y, z float64) (state uint16
 		return 0, 0, 0, 0, false
 	}
 	bx, by, bz = int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
-	state = w.BlockAt(bx, by, bz)
+	state = w.BlockAtNoLoad(bx, by, bz)
 	name, found := s.blockNameOf(state)
 	if !found || name != turtleEggBlockName {
 		return 0, 0, 0, 0, false
@@ -1296,7 +1300,7 @@ func (s *Server) tryTrampleTurtleEgg(dim world.Dimension, w *world.World, x, y, 
 	if s.nextRandom()%chance != 0 {
 		return false
 	}
-	if !w.SetBlock(bx, by, bz, world.AirBlock) {
+	if !w.SetBlockLoaded(bx, by, bz, world.AirBlock) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, bx, by, bz, int32(world.AirBlock))
@@ -1453,7 +1457,7 @@ func (s *Server) startBigDripleafTimer(dim world.Dimension, cell [3]int) {
 	if w == nil {
 		return
 	}
-	tilt, ok := bigDripleafTiltOf(w.BlockAt(cell[0], cell[1], cell[2]))
+	tilt, ok := bigDripleafTiltOf(w.BlockAtNoLoad(cell[0], cell[1], cell[2]))
 	if !ok || tilt != bigDripleafTiltNone {
 		return
 	}
@@ -1495,7 +1499,7 @@ func (s *Server) tickBigDripleafAt(w *world.World, dim world.Dimension, pos [3]i
 			return
 		}
 		if next, ok := bigDripleafStateWithTilt(state, bigDripleafTiltNone); ok &&
-			w.SetBlock(pos[0], pos[1], pos[2], next) {
+			w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 			s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 		}
 		return
@@ -1505,7 +1509,7 @@ func (s *Server) tickBigDripleafAt(w *world.World, dim world.Dimension, pos [3]i
 		return
 	}
 	next, ok := bigDripleafStateWithTilt(state, bigDripleafTiltFull)
-	if !ok || !w.SetBlock(pos[0], pos[1], pos[2], next) {
+	if !ok || !w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 		return
 	}
 	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
@@ -1763,7 +1767,7 @@ func beaconBaseLevel(w *world.World, x, y, z int) int {
 		complete := true
 		for dx := -k; dx <= k && complete; dx++ {
 			for dz := -k; dz <= k; dz++ {
-				if !isBeaconBaseState(w.BlockAt(x+dx, layerY, z+dz)) {
+				if !isBeaconBaseState(w.BlockAtNoLoad(x+dx, layerY, z+dz)) {
 					complete = false
 					break
 				}
@@ -1821,7 +1825,7 @@ func (s *Server) registerBeacon(dim world.Dimension, x, y, z int) bool {
 // 返回 false。
 func (s *Server) storeBeacon(dim world.Dimension, x, y, z int, selection beaconSelection) bool {
 	w := s.worldFor(dim)
-	if w == nil || !w.ChunkLoaded(x, z) || !isBeaconState(w.BlockAt(x, y, z)) {
+	if w == nil || !w.ChunkLoaded(x, z) || !isBeaconState(w.BlockAtNoLoad(x, y, z)) {
 		return false
 	}
 	key := containerKey{dim: dim, x: x, y: y, z: z}
@@ -2017,7 +2021,7 @@ func (s *Server) tickBeacons(players []*session) {
 		if w == nil || !w.ChunkLoaded(key.x, key.z) {
 			continue
 		}
-		if !isBeaconState(w.BlockAt(key.x, key.y, key.z)) {
+		if !isBeaconState(w.BlockAtNoLoad(key.x, key.y, key.z)) {
 			s.unregisterBeacon(key)
 			continue
 		}
@@ -2160,7 +2164,7 @@ func isConduitFrameState(state uint16) bool {
 func (s *Server) conduitFrameBlocks(w *world.World, x, y, z int) int {
 	count := 0
 	for _, offset := range conduitFrameOffsets {
-		if isConduitFrameState(w.BlockAt(x+offset[0], y+offset[1], z+offset[2])) {
+		if isConduitFrameState(w.BlockAtNoLoad(x+offset[0], y+offset[1], z+offset[2])) {
 			count++
 		}
 	}
@@ -2225,7 +2229,7 @@ func (s *Server) tickConduits(players []*session) {
 func (s *Server) tickConduitAt(w *world.World, dim world.Dimension, pos [3]int, players []*session) {
 	// 未浸水的导管不激活：原版要求导管处于水中，gmcs 用方块状态的
 	// waterlogged 属性表达同一条件。
-	if !registry.BlockStateWaterlogged(w.BlockAt(pos[0], pos[1], pos[2])) {
+	if !registry.BlockStateWaterlogged(w.BlockAtNoLoad(pos[0], pos[1], pos[2])) {
 		return
 	}
 	count := s.conduitFrameBlocks(w, pos[0], pos[1], pos[2])

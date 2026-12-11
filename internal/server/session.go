@@ -863,7 +863,7 @@ func (s *session) jumpRiseLimit() float64 {
 func feetOnClimbable(w *world.World, x, y, z float64) bool {
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
 	for dy := 0; dy < 2; dy++ {
-		if registry.BlockTagContains("minecraft:climbable", w.BlockAt(bx, by+dy, bz)) {
+		if registry.BlockTagContains("minecraft:climbable", w.BlockAtNoLoad(bx, by+dy, bz)) {
 			return true
 		}
 	}
@@ -1019,7 +1019,7 @@ func feetInWater(w *world.World, x, y, z float64) bool {
 // feetInBubbleColumn 报告脚部是否位于气泡柱中；气泡柱可让玩家持续上升，
 // 不能按普通跳跃高度判飞行。
 func feetInBubbleColumn(w *world.World, x, y, z float64) bool {
-	name, ok := registry.BlockNameByState(w.BlockAt(int(math.Floor(x)), int(math.Floor(y+0.1)), int(math.Floor(z))))
+	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y+0.1)), int(math.Floor(z))))
 	return ok && name == "minecraft:bubble_column"
 }
 
@@ -1212,7 +1212,7 @@ func (s *session) honeySlide(w *world.World, x, y, z float64) bool {
 		}
 		for bx := x1; bx <= x2; bx++ {
 			for bz := z1; bz <= z2; bz++ {
-				if w.BlockAt(bx, by, bz) != honey {
+				if w.BlockAtNoLoad(bx, by, bz) != honey {
 					continue
 				}
 				if math.Abs(float64(bx)+0.5-x) > offset || math.Abs(float64(bz)+0.5-z) > offset {

@@ -22,7 +22,7 @@ import (
 func (s *Server) mobDoorAt(w *world.World, x, z int, fromY float64) ([3]int, uint16, string, bool) {
 	start := int(math.Floor(fromY)) + 2
 	for y := start; y >= start-4 && y >= world.WorldMinY; y-- {
-		state := w.BlockAt(x, y, z)
+		state := w.BlockAtNoLoad(x, y, z)
 		name, ok := s.blockNameOf(state)
 		if !ok || !isDoorState(state) {
 			continue
@@ -30,7 +30,7 @@ func (s *Server) mobDoorAt(w *world.World, x, z int, fromY float64) ([3]int, uin
 		half, _ := doorHalfOf(name, state)
 		if half == 1 {
 			y--
-			state = w.BlockAt(x, y, z)
+			state = w.BlockAtNoLoad(x, y, z)
 		}
 		if name, ok = s.blockNameOf(state); !ok || !isDoorState(state) {
 			return [3]int{}, 0, "", false
@@ -76,12 +76,12 @@ func (s *Server) mobGround3DGrid(w *world.World, kind mobKind) world.Path3DGrid 
 		if y <= world.WorldMinY || y >= world.WorldMinY+world.WorldHeight-1 {
 			return false
 		}
-		below := w.BlockAt(x, y-1, z)
+		below := w.BlockAtNoLoad(x, y-1, z)
 		if below == world.AirBlock || isWaterState(below) || isLavaState(below) {
 			return false
 		}
 		for bodyY := y; bodyY < y+mobBodyHeight(kind); bodyY++ {
-			if !s.isAirState(w.BlockAt(x, bodyY, z)) {
+			if !s.isAirState(w.BlockAtNoLoad(x, bodyY, z)) {
 				return false
 			}
 		}
@@ -195,7 +195,7 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 	aboveAir := false
 	aboveKnown := false
 	for y := start; y >= world.WorldMinY; y-- {
-		state := w.BlockAt(x, y, z)
+		state := w.BlockAtNoLoad(x, y, z)
 		water, lava := isWaterState(state), isLavaState(state)
 		if state == world.AirBlock || water || lava {
 			if m.Kind == mobStrider && lava {
@@ -213,7 +213,7 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 			}
 		}
 		if !aboveKnown {
-			aboveAir = y+1 <= world.WorldMinY+world.WorldHeight-1 && s.isAirState(w.BlockAt(x, y+1, z))
+			aboveAir = y+1 <= world.WorldMinY+world.WorldHeight-1 && s.isAirState(w.BlockAtNoLoad(x, y+1, z))
 		}
 		if aboveAir {
 			return float64(y + 1), true
@@ -245,7 +245,7 @@ func (s *Server) tryMoveMob(w *world.World, m *mob, newX, newZ float64) bool {
 	}
 	if delta < -0.5 {
 		supportY := int(math.Floor(groundY)) - 1
-		surface := w.BlockAt(blockX, supportY, blockZ)
+		surface := w.BlockAtNoLoad(blockX, supportY, blockZ)
 		surfaceTop := float64(supportY)
 		for _, box := range registry.BlockStateShape(surface) {
 			if top := float64(supportY) + float64(box.Y2)/16; top > surfaceTop {
@@ -322,7 +322,7 @@ func (s *Server) followMobPath3D(w *world.World, m *mob, speed float64) bool {
 			}
 			m.X, m.Y, m.Z = nx, ny, nz
 		case stats.flying:
-			if !s.isAirState(w.BlockAt(int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz)))) {
+			if !s.isAirState(w.BlockAtNoLoad(int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz)))) {
 				m.Path = nil
 				m.PathStep = 0
 				m.Path3D = false
@@ -370,7 +370,7 @@ func (s *Server) swimMob(w *world.World, m *mob, speed float64) bool {
 		m.WanderZ = m.Z + math.Sin(angle)*distance
 		m.WanderY = m.Y + float64(s.nextRandom()%300)/100 - 1.5
 		// 目标高度夹到水体范围内（原版水生生物不会游出水面或钻进海底）。
-		if column, ok := w.ColumnAt(int(math.Floor(m.WanderX)), int(math.Floor(m.WanderZ))); ok {
+		if column, ok := w.ColumnAtLoaded(int(math.Floor(m.WanderX)), int(math.Floor(m.WanderZ))); ok {
 			if !column.HasTop {
 				return false
 			}
@@ -424,8 +424,8 @@ func (s *Server) waterBodyAt(w *world.World, x, y, z float64) bool {
 		return false
 	}
 	bx, bz := int(math.Floor(x)), int(math.Floor(z))
-	return isWaterState(w.BlockAt(bx, int(math.Floor(y)), bz)) &&
-		isWaterState(w.BlockAt(bx, int(math.Floor(y+0.5)), bz))
+	return isWaterState(w.BlockAtNoLoad(bx, int(math.Floor(y)), bz)) &&
+		isWaterState(w.BlockAtNoLoad(bx, int(math.Floor(y+0.5)), bz))
 }
 
 // mobOnStandableGround 报告生物是否站在可站立的地面上且身体不在水中。
@@ -437,11 +437,11 @@ func mobOnStandableGround(w *world.World, m *mob) bool {
 	}
 	x, z := int(math.Floor(m.X)), int(math.Floor(m.Z))
 	y := int(math.Floor(m.Y))
-	below := w.BlockAt(x, y-1, z)
+	below := w.BlockAtNoLoad(x, y-1, z)
 	if below == world.AirBlock || isWaterState(below) || isLavaState(below) {
 		return false
 	}
-	return !isWaterState(w.BlockAt(x, y, z)) && !isWaterState(w.BlockAt(x, y+1, z))
+	return !isWaterState(w.BlockAtNoLoad(x, y, z)) && !isWaterState(w.BlockAtNoLoad(x, y+1, z))
 }
 
 // attackPathClear 粗略检查两点（眼睛高度）之间是否被方块挡住：
@@ -452,7 +452,7 @@ func attackPathClear(w *world.World, fromX, fromY, fromZ, toX, toY, toZ float64)
 		x := int(math.Floor(fromX + (toX-fromX)*t))
 		y := int(math.Floor(fromY + (toY-fromY)*t))
 		z := int(math.Floor(fromZ + (toZ-fromZ)*t))
-		state := w.BlockAt(x, y, z)
+		state := w.BlockAtNoLoad(x, y, z)
 		if state != world.AirBlock && !isWaterState(state) {
 			return false
 		}
@@ -543,7 +543,7 @@ func (s *Server) trySpawnMob(players []*session) {
 	}
 
 	w := s.worldFor(dim)
-	column, ok := w.ColumnAt(blockX, blockZ)
+	column, ok := w.ColumnAtLoaded(blockX, blockZ)
 	if !ok || !column.HasTop {
 		return
 	}
@@ -676,17 +676,17 @@ func (s *Server) trySpawnMob(players []*session) {
 // 地板非空气/非流体，脚部与头部两格为空气。用蓄水池抽样均匀选择，
 // 避免为每个候选分配切片；只扫描已加载列。
 func (s *Server) caveSpawnFloor(w *world.World, x, z int) (int, bool) {
-	column, ok := w.ColumnAt(x, z)
+	column, ok := w.ColumnAtLoaded(x, z)
 	if !ok || !column.HasSolid {
 		return 0, false
 	}
 	chosen, count := 0, 0
 	for y := column.SolidY - 1; y >= world.WorldMinY+1; y-- {
-		floor := w.BlockAt(x, y-1, z)
+		floor := w.BlockAtNoLoad(x, y-1, z)
 		if floor == world.AirBlock || isWaterState(floor) || isLavaState(floor) {
 			continue
 		}
-		if w.BlockAt(x, y, z) != world.AirBlock || w.BlockAt(x, y+1, z) != world.AirBlock {
+		if w.BlockAtNoLoad(x, y, z) != world.AirBlock || w.BlockAtNoLoad(x, y+1, z) != world.AirBlock {
 			continue
 		}
 		count++
@@ -1367,7 +1367,7 @@ func (s *Server) tickBat(m *mob, w *world.World, nearestPlayerDistanceSq float64
 		// 玩家靠近与头顶方块消失由 customServerAiStep 唤醒并播放
 		// LevelEvent 1025；受击唤醒（Bat.hurt 覆写）只清除倒挂标志。
 		wakeByAI := nearestPlayerDistanceSq <= batWakeRange*batWakeRange ||
-			!registry.BlockStateSolidRender(w.BlockAt(bx, by+1, bz))
+			!registry.BlockStateSolidRender(w.BlockAtNoLoad(bx, by+1, bz))
 		if m.Dead || hurt || wakeByAI {
 			m.BatResting = false
 			if packets != nil {
@@ -1381,7 +1381,7 @@ func (s *Server) tickBat(m *mob, w *world.World, nearestPlayerDistanceSq float64
 	}
 	m.PrevHealth = m.Health
 	// 原版 awake 分支：nextInt(100) == 0 且上方方块 isSolidRender 时开始休息。
-	if s.nextRandom()%100 != 0 || !registry.BlockStateSolidRender(w.BlockAt(bx, by+1, bz)) {
+	if s.nextRandom()%100 != 0 || !registry.BlockStateSolidRender(w.BlockAtNoLoad(bx, by+1, bz)) {
 		return false
 	}
 	m.BatResting = true
@@ -2408,7 +2408,7 @@ func snifferCanDig(w *world.World, m *mob) bool {
 	if w == nil {
 		return false
 	}
-	below := w.BlockAt(int(math.Floor(m.X)), int(math.Floor(m.Y))-1, int(math.Floor(m.Z)))
+	below := w.BlockAtNoLoad(int(math.Floor(m.X)), int(math.Floor(m.Y))-1, int(math.Floor(m.Z)))
 	return registry.BlockTagContains(snifferDiggableTag, below)
 }
 

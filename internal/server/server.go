@@ -403,14 +403,22 @@ type Server struct {
 	composterDue         map[composterKey]int64
 	composterScanCounter int
 	// 农业：crops/farmlands 是已登记的作物与耕地位置（受 farmMu 保护）；
-	// 两个 scratch 切片是 tick 热路径复用的键快照（仅 tick goroutine 使用）。
-	farmMu              sync.Mutex
-	crops               map[containerKey]struct{}
-	farmlands           map[containerKey]struct{}
-	copperBlocks        map[containerKey]struct{}
+	// 三个 scratch 切片是 tick 热路径复用的“本帧被随机刻选中”的键快照
+	// （仅 tick goroutine 使用）。农场表可能包含大量草方块，因此 tick 只
+	// 复制被 3/4096 选中的键，不逐帧复制全表。
+	farmMu       sync.RWMutex
+	crops        map[containerKey]struct{}
+	farmlands    map[containerKey]struct{}
+	copperBlocks map[containerKey]struct{}
+	// grassSections 是含草方块的 section 集合。草方块是最常见的随机刻
+	// 方块，逐方块登记会让 registry 随已加载地表面积线性膨胀；改为每 tick
+	// 对每个 section 抽 3 个随机位置（与原版随机刻选择方式一致），成本只
+	// 取决于 section 数而不是草方块数。
+	grassSections       map[farmSection]struct{}
 	farmCropScratch     []containerKey
 	farmFarmlandScratch []containerKey
 	farmCopperScratch   []containerKey
+	farmSectionScratch  []farmSection
 	// soundHoeTill/soundCropPlant/soundBoneMealUse 是农业音效（缺失时为 0，静默）。
 	soundHoeTill     int32
 	soundCropPlant   int32

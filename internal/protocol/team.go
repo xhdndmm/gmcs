@@ -38,7 +38,7 @@ type TeamParameters struct {
 // add/join/leave 时写出。
 func EncodeSetPlayerTeam(name string, method byte, parameters TeamParameters, players []string) []byte {
 	packet := AppendVarInt(nil, int32(PlayPacketIDSetPlayerTeam))
-	packet = appendProtocolString(packet, name)
+	packet = AppendString(packet, name)
 	packet = append(packet, method)
 	if method == TeamMethodAdd || method == TeamMethodChange {
 		packet = AppendNBTString(packet, parameters.DisplayName)
@@ -52,7 +52,7 @@ func EncodeSetPlayerTeam(name string, method byte, parameters TeamParameters, pl
 	if method == TeamMethodAdd || method == TeamMethodJoin || method == TeamMethodLeave {
 		packet = AppendVarInt(packet, int32(len(players)))
 		for _, player := range players {
-			packet = appendProtocolString(packet, player)
+			packet = AppendString(packet, player)
 		}
 	}
 	return packet

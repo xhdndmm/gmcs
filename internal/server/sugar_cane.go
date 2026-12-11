@@ -12,7 +12,7 @@ import (
 const sugarCaneBlockName = "minecraft:sugar_cane"
 
 func sugarCaneCanSurvive(w *world.World, x, y, z int) bool {
-	below := w.BlockAt(x, y-1, z)
+	below := w.BlockAtNoLoad(x, y-1, z)
 	belowName, ok := registry.BlockNameByState(below)
 	if !ok {
 		return false
@@ -25,7 +25,7 @@ func sugarCaneCanSurvive(w *world.World, x, y, z int) bool {
 		return false
 	}
 	for _, dir := range [][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}} {
-		neighbor := w.BlockAt(x+dir[0], y, z+dir[1])
+		neighbor := w.BlockAtNoLoad(x+dir[0], y, z+dir[1])
 		if isWaterState(neighbor) || registry.IsWaterloggedState(neighbor) {
 			return true
 		}
@@ -42,7 +42,7 @@ func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16)
 	}
 	height := 0
 	for y := key.y - 1; y >= key.y-3; y-- {
-		name, ok := registry.BlockNameByState(w.BlockAt(key.x, y, key.z))
+		name, ok := registry.BlockNameByState(w.BlockAtNoLoad(key.x, y, key.z))
 		if !ok || name != sugarCaneBlockName {
 			break
 		}
@@ -59,7 +59,7 @@ func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16)
 		return
 	}
 	above := [3]int{key.x, key.y + 1, key.z}
-	if w.BlockAt(above[0], above[1], above[2]) != world.AirBlock {
+	if w.BlockAtNoLoad(above[0], above[1], above[2]) != world.AirBlock {
 		return
 	}
 	top, ok := registry.BlockStateWithAge(state, 0)
@@ -81,7 +81,7 @@ func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16)
 func (s *Server) applySugarCaneBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
 	height := 1
 	for y := pos[1] - 1; y >= pos[1]-2; y-- {
-		name, ok := registry.BlockNameByState(w.BlockAt(pos[0], y, pos[2]))
+		name, ok := registry.BlockNameByState(w.BlockAtNoLoad(pos[0], y, pos[2]))
 		if !ok || name != sugarCaneBlockName {
 			break
 		}
@@ -91,7 +91,7 @@ func (s *Server) applySugarCaneBoneMeal(w *world.World, dim world.Dimension, pos
 		return false
 	}
 	above := [3]int{pos[0], pos[1] + 1, pos[2]}
-	if w.BlockAt(above[0], above[1], above[2]) != world.AirBlock {
+	if w.BlockAtNoLoad(above[0], above[1], above[2]) != world.AirBlock {
 		return false
 	}
 	base := registry.BlockStateIDs[sugarCaneBlockName]

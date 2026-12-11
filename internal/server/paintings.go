@@ -70,15 +70,15 @@ func paintingWallSpace(w *world.World, x, y, z int, direction byte) (width, heig
 		if direction == 4 || direction == 5 {
 			bx, bz = x, z+d
 		}
-		if w.BlockAt(bx, by, bz) != world.AirBlock ||
-			len(registry.BlockStateShape(w.BlockAt(bx-normal[0], by-normal[1], bz-normal[2]))) == 0 {
+		if w.BlockAtNoLoad(bx, by, bz) != world.AirBlock ||
+			len(registry.BlockStateShape(w.BlockAtNoLoad(bx-normal[0], by-normal[1], bz-normal[2]))) == 0 {
 			width = d
 			break
 		}
 	}
 	for d := 0; d < 16; d++ {
-		if w.BlockAt(x, y+d, z) != world.AirBlock ||
-			len(registry.BlockStateShape(w.BlockAt(backX, backY+d, backZ))) == 0 {
+		if w.BlockAtNoLoad(x, y+d, z) != world.AirBlock ||
+			len(registry.BlockStateShape(w.BlockAtNoLoad(backX, backY+d, backZ))) == 0 {
 			height = d
 			break
 		}
@@ -126,7 +126,7 @@ func (s *Server) tryPlacePainting(player *session, w *world.World, dim world.Dim
 	}
 	offset := blockFaceOffsets[use.Direction]
 	x, y, z := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
-	if _, ok := world.SectionIndex(y); !ok || !s.isAirState(w.BlockAt(x, y, z)) {
+	if _, ok := world.SectionIndex(y); !ok || !s.isAirState(w.BlockAtNoLoad(x, y, z)) {
 		return false
 	}
 	variant, ok := s.choosePaintingVariant(w, x, y, z, byte(use.Direction))

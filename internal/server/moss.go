@@ -31,7 +31,7 @@ func (s *Server) applyMossBoneMeal(w *world.World, dim world.Dimension, pos [3]i
 					continue
 				}
 				x, y, z := pos[0]+dx, pos[1]+dy, pos[2]+dz
-				name, ok := registry.BlockNameByState(w.BlockAt(x, y, z))
+				name, ok := registry.BlockNameByState(w.BlockAtNoLoad(x, y, z))
 				if !ok || !mossReplaceable[name] {
 					continue
 				}

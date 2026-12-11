@@ -175,21 +175,15 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 		}
 	}
 
-	// 小视距（测试/小服务器）一次性发送全部区块；生产视距只同步中心
-	// 区块，其余由后台流式发送，避免登录时串行生成数十个冷区块。
-	immediateRadius := 3
-	if radius > 3 {
-		immediateRadius = 0
-	}
+	// 小视距（测试/小服务器）一次性发送全部区块；生产视距不在登录时
+	// 同步发送任何区块，全部交给后台流 worker。此前半径 >3 时仍同步
+	// 生成/编码 7×7 个区块，300 人冷启动会把登录阻塞在区块生成上（实测
+	// 有客户端在 20 秒内无法进入世界）。后台流会立即开始发送，客户端
+	// 进入世界不再依赖这 49 个区块全部就绪。
 	const streamPrefetchAhead = 64
 	immediate := len(missing)
-	if radius > immediateRadius {
+	if radius > 3 {
 		immediate = 0
-		for _, pos := range missing {
-			if absInt(pos.X-centerX) <= immediateRadius && absInt(pos.Z-centerZ) <= immediateRadius {
-				immediate++
-			}
-		}
 	}
 	// 预取范围包含视距外多一圈，玩家跨区块时新环带已在后台生成。
 	prefetchPositions := missing

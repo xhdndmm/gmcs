@@ -348,7 +348,7 @@ func (s *Server) removeDoublePlantPair(w *world.World, dim world.Dimension, x, y
 		dy = -1
 	}
 	ny := y + dy
-	other := w.BlockAt(x, ny, z)
+	other := w.BlockAtNoLoad(x, ny, z)
 	if otherName, ok := s.blockNameOf(other); !ok || otherName != name {
 		return
 	}

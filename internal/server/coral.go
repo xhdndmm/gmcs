@@ -72,7 +72,7 @@ func coralHasWater(w *world.World, x, y, z int, state uint16) bool {
 		return true
 	}
 	for _, d := range neighborOffsets6 {
-		neighbor := w.BlockAt(x+d[0], y+d[1], z+d[2])
+		neighbor := w.BlockAtNoLoad(x+d[0], y+d[1], z+d[2])
 		if isWaterState(neighbor) || registry.IsWaterloggedState(neighbor) {
 			return true
 		}
@@ -100,7 +100,7 @@ func (s *Server) tickCoral(w *world.World, dim world.Dimension, x, y, z int, sta
 		return
 	}
 	next, ok := registry.BlockStateIDs[dead]
-	if !ok || !w.SetBlock(x, y, z, next) {
+	if !ok || !w.SetBlockLoaded(x, y, z, next) {
 		return
 	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(next))

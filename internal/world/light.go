@@ -292,6 +292,12 @@ func (c *Chunk) setLight(sky bool, x, y, z int, value uint8) bool {
 		data = make([]byte, lightSectionsStored*lightSectionValues)
 		c.light.block = data
 	}
+	index, _ := lightIndex(x, y, z)
+	if index < 0 || index >= len(data) {
+		// 数据长度与 section 布局不一致时不能假装写入成功：否则光照 BFS
+		// 会反复把同一格当作“已提高”而入队（实测可膨胀到上亿条）。
+		return false
+	}
 	previous := lightAtArray(data, x, y, z, 0)
 	if previous == value {
 		return false
@@ -531,10 +537,10 @@ func (u *lightUpdater) chunkAt(x, z int) *Chunk {
 	u.w.mu.RLock()
 	chunk := u.w.chunks[pos]
 	u.w.mu.RUnlock()
+	// 不在这里调用 EnsureLight：区块可能刚发布、本地光照还在加载 worker
+	// 计算，同步补算会把整个邻域的光照成本拖进 Tick 线程。未就绪区块的
+	// setLight 会安全返回 false，等 seedChunkBoundaryLight 完成后再传播。
 	u.current, u.chunk = pos, chunk
-	if chunk != nil {
-		chunk.EnsureLight()
-	}
 	return chunk
 }
 

@@ -198,6 +198,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "column",
                     "dimension",
                     "light",
+                    "loaded",
                     "memory",
                     "pathfind",
                     "prefetch",

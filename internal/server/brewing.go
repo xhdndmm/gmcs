@@ -90,7 +90,7 @@ func (s *Server) registerBrewing(dim world.Dimension, x, y, z int) *brewingState
 		return nil
 	}
 	// 只接受仍在原位的酿造台方块（方块被替换后不再注册）。
-	blockName, ok := s.blockNameOf(w.BlockAt(x, y, z))
+	blockName, ok := s.blockNameOf(w.BlockAtNoLoad(x, y, z))
 	if !ok || blockName != brewingStandBlockName {
 		return nil
 	}
@@ -386,7 +386,7 @@ func (s *Server) setBrewingBottleState(dim world.Dimension, pos [3]int, bottles 
 	if w == nil {
 		return
 	}
-	current := w.BlockAt(pos[0], pos[1], pos[2])
+	current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	if !registry.IsPropertyBlockState(brewingStandBlockName, current) {
 		return // 方块已被替换或破坏
 	}

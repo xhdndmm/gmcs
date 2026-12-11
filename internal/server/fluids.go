@@ -317,7 +317,7 @@ func (s *Server) fireFluidTick(key containerKey) {
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return
 	}
-	state := w.BlockAt(pos[0], pos[1], pos[2])
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	if _, ok := fluidInfoOf(state); !ok {
 		return
 	}
@@ -338,7 +338,7 @@ func (s *Server) updateFluidsAround(dim world.Dimension, x, y, z int) {
 		if _, ok := world.SectionIndex(candidate[1]); !ok {
 			continue
 		}
-		state := w.BlockAt(candidate[0], candidate[1], candidate[2])
+		state := w.BlockAtNoLoad(candidate[0], candidate[1], candidate[2])
 		info, ok := fluidInfoOf(state)
 		if !ok {
 			continue
@@ -354,7 +354,7 @@ func (s *Server) updateFluidsAround(dim world.Dimension, x, y, z int) {
 		if _, ok := world.SectionIndex(neighbor[1]); !ok {
 			continue
 		}
-		state := w.BlockAt(neighbor[0], neighbor[1], neighbor[2])
+		state := w.BlockAtNoLoad(neighbor[0], neighbor[1], neighbor[2])
 		s.scheduleCoralDeathIfNeeded(dim, w, neighbor[0], neighbor[1], neighbor[2], state)
 	}
 }
@@ -377,7 +377,7 @@ func (s *Server) fluidShouldSpread(w *world.World, dim world.Dimension, pos [3]i
 	}
 	soulSoilBelow := false
 	if _, ok := world.SectionIndex(pos[1] - 1); ok {
-		if name, ok := s.blockNameOf(w.BlockAt(pos[0], pos[1]-1, pos[2])); ok && name == "minecraft:soul_soil" {
+		if name, ok := s.blockNameOf(w.BlockAtNoLoad(pos[0], pos[1]-1, pos[2])); ok && name == "minecraft:soul_soil" {
 			soulSoilBelow = true
 		}
 	}
@@ -385,7 +385,7 @@ func (s *Server) fluidShouldSpread(w *world.World, dim world.Dimension, pos [3]i
 		if _, ok := world.SectionIndex(candidate[1]); !ok {
 			continue
 		}
-		candidateState := w.BlockAt(candidate[0], candidate[1], candidate[2])
+		candidateState := w.BlockAtNoLoad(candidate[0], candidate[1], candidate[2])
 		if candidateInfo, ok := fluidInfoForFlow(candidateState); ok && candidateInfo.name == waterBlockName {
 			target := "minecraft:cobblestone"
 			if info.source {
@@ -496,7 +496,7 @@ func (s *Server) fluidNewLiquid(w *world.World, dim world.Dimension, pos [3]int,
 	if sourceCount >= 2 && name == waterBlockName {
 		below := [3]int{pos[0], pos[1] - 1, pos[2]}
 		if _, ok := world.SectionIndex(below[1]); ok {
-			belowState := w.BlockAt(below[0], below[1], below[2])
+			belowState := w.BlockAtNoLoad(below[0], below[1], below[2])
 			belowInfo, belowIsFluid := fluidInfoForFlow(belowState)
 			if fullCubeState(belowState) || (belowIsFluid && belowInfo.name == name && belowInfo.source) {
 				if source, ok := fluidSourceState(name); ok {
@@ -509,7 +509,7 @@ func (s *Server) fluidNewLiquid(w *world.World, dim world.Dimension, pos [3]int,
 	// pos.relative(UP)）。含水方块按其实体方块形状参与共享面遮挡。
 	above := [3]int{pos[0], pos[1] + 1, pos[2]}
 	if _, ok := world.SectionIndex(above[1]); ok {
-		aboveState := w.BlockAt(above[0], above[1], above[2])
+		aboveState := w.BlockAtNoLoad(above[0], above[1], above[2])
 		if s.fluidCanPassThroughWall(w, pos, above, "up") {
 			if aboveInfo, ok := fluidInfoForFlow(aboveState); ok && aboveInfo.name == name {
 				if falling, ok := fluidFallingState(name); ok {
@@ -552,7 +552,7 @@ func (s *Server) fluidSpread(w *world.World, dim world.Dimension, pos [3]int, st
 	belowState := uint16(0)
 	belowOK := false
 	if _, ok := world.SectionIndex(below[1]); ok {
-		belowState = w.BlockAt(below[0], below[1], below[2])
+		belowState = w.BlockAtNoLoad(below[0], below[1], below[2])
 		belowOK = true
 	}
 	belowInfo, belowIsFluid := fluidInfoOf(belowState)
@@ -745,7 +745,7 @@ func (c *fluidSpreadContext) blockState(pos [3]int) uint16 {
 	if state, ok := c.states[pos]; ok {
 		return state
 	}
-	state := c.w.BlockAt(pos[0], pos[1], pos[2])
+	state := c.w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	c.states[pos] = state
 	return state
 }

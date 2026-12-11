@@ -165,7 +165,7 @@ func standingCampfireDamage(w *world.World, x, y, z float64) (float32, bool) {
 		return 0, false
 	}
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
-	state := w.BlockAt(bx, by, bz)
+	state := w.BlockAtNoLoad(bx, by, bz)
 	if !campfireLitOf(state) {
 		return 0, false
 	}
@@ -184,7 +184,7 @@ func standingLavaCauldron(w *world.World, x, y, z float64) bool {
 	if w == nil {
 		return false
 	}
-	name, ok := registry.BlockNameByState(w.BlockAt(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
+	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
 	return ok && name == "minecraft:lava_cauldron"
 }
 
@@ -207,7 +207,7 @@ func (s *Server) registerCampfire(dim world.Dimension, x, y, z int) *campfireSta
 	if w == nil || !w.ChunkLoaded(x, z) {
 		return nil
 	}
-	blockState := w.BlockAt(x, y, z)
+	blockState := w.BlockAtNoLoad(x, y, z)
 	if !isCampfireState(blockState) {
 		return nil
 	}
@@ -366,7 +366,7 @@ func (s *Server) flushCampfire(state *campfireState) {
 	if w == nil {
 		return
 	}
-	if !isCampfireState(w.BlockAt(pos[0], pos[1], pos[2])) {
+	if !isCampfireState(w.BlockAtNoLoad(pos[0], pos[1], pos[2])) {
 		// 方块已被替换（/setblock、活塞等）：丢弃运行时状态，避免把方块实体
 		// 记录写回一个已经不是营火的位置。
 		s.dropCampfireState(state)
@@ -460,7 +460,7 @@ func (s *Server) setCampfireLit(dim world.Dimension, pos [3]int, lit bool) bool 
 	if w == nil {
 		return false
 	}
-	current := w.BlockAt(pos[0], pos[1], pos[2])
+	current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	state, ok := campfireLitState(current, lit)
 	if !ok {
 		return false

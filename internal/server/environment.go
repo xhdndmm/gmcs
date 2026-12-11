@@ -423,12 +423,12 @@ func (s *session) syncEnvironmentMetadata(server *Server, players []*session, x,
 
 // fluidAt 报告方块坐标处的方块状态是否为指定方块（水/岩浆/岩浆块）。
 func fluidAt(w *world.World, x, y, z float64, state uint16) bool {
-	return w.BlockAt(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))) == state
+	return w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))) == state
 }
 
 // fluidKindAt 返回方块坐标处的流体种类（""=非流体、water、lava；任意等级）。
 func fluidKindAt(w *world.World, x, y, z float64) string {
-	state := w.BlockAt(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)))
+	state := w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)))
 	if isWaterState(state) {
 		return waterBlockName
 	}
@@ -518,7 +518,7 @@ func standingWaterCauldron(w *world.World, x, y, z float64) bool {
 	if w == nil {
 		return false
 	}
-	name, ok := registry.BlockNameByState(w.BlockAt(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
+	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
 	return ok && name == "minecraft:water_cauldron"
 }
 

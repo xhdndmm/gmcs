@@ -334,7 +334,7 @@ func (s *Server) tickMobAir(w *world.World, m *mob, env *mobEnvironment) {
 		return
 	}
 	waterBreathing := m.Effects[registry.MobEffectWaterBreathing].active
-	inWater := w != nil && isWaterState(w.BlockAt(
+	inWater := w != nil && isWaterState(w.BlockAtNoLoad(
 		int(math.Floor(m.X)), int(math.Floor(m.Y+1.0)), int(math.Floor(m.Z))))
 	if waterBreathing || !inWater {
 		m.AirTicks = 300

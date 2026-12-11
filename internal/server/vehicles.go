@@ -226,7 +226,7 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 	if !ok {
 		return false
 	}
-	clicked := w.BlockAt(use.X, use.Y, use.Z)
+	clicked := w.BlockAtNoLoad(use.X, use.Y, use.Z)
 	clickedName, _ := s.blockNameOf(clicked)
 	x, y, z := float64(use.X)+0.5, float64(use.Y)+0.1, float64(use.Z)+0.5
 	switch kind {
@@ -234,7 +234,7 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 		if !isWaterState(clicked) {
 			// 允许对着水面旁边的方块放置，但目标格必须是水。
 			offset := blockFaceOffsets[use.Direction]
-			if !isWaterState(w.BlockAt(use.X+offset[0], use.Y+offset[1], use.Z+offset[2])) {
+			if !isWaterState(w.BlockAtNoLoad(use.X+offset[0], use.Y+offset[1], use.Z+offset[2])) {
 				return false
 			}
 			x, y, z = float64(use.X+offset[0])+0.5, float64(use.Y+offset[1])+0.1, float64(use.Z+offset[2])+0.5
@@ -746,7 +746,7 @@ type railInfo struct {
 
 func (s *Server) minecartRailAt(w *world.World, v *vehicle) (railInfo, bool) {
 	y := int(math.Floor(v.Y))
-	state := w.BlockAt(int(math.Floor(v.X)), y, int(math.Floor(v.Z)))
+	state := w.BlockAtNoLoad(int(math.Floor(v.X)), y, int(math.Floor(v.Z)))
 	name, props, ok := registry.StateProps(state)
 	if !ok || !strings.Contains(name, "rail") {
 		return railInfo{}, false
@@ -1245,7 +1245,7 @@ func camelBlockFactors(w *world.World, m *mob) (speedFactor, jumpFactor float64)
 	if w == nil || m == nil {
 		return 1, 1
 	}
-	state := w.BlockAt(int(math.Floor(m.X)), int(math.Floor(m.Y))-1, int(math.Floor(m.Z)))
+	state := w.BlockAtNoLoad(int(math.Floor(m.X)), int(math.Floor(m.Y))-1, int(math.Floor(m.Z)))
 	name, ok := registry.BlockNameByState(state)
 	if !ok {
 		return 1, 1
@@ -1486,11 +1486,11 @@ func (s *Server) tickVehicles(players []*session) {
 		if w == nil {
 			continue
 		}
-		waterState := w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z)))
+		waterState := w.BlockAtNoLoad(int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z)))
 		inWater := isWaterState(waterState)
 		waterName, _ := registry.BlockNameByState(waterState)
 		belowName := ""
-		if belowState := w.BlockAt(int(math.Floor(v.X)), int(math.Floor(v.Y))-1, int(math.Floor(v.Z))); true {
+		if belowState := w.BlockAtNoLoad(int(math.Floor(v.X)), int(math.Floor(v.Y))-1, int(math.Floor(v.Z))); true {
 			belowName, _ = registry.BlockNameByState(belowState)
 		}
 		inBubble := waterName == "minecraft:bubble_column"

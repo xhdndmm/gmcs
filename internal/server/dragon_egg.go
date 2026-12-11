@@ -30,7 +30,7 @@ func (s *Server) teleportDragonEgg(w *world.World, dim world.Dimension, x, y, z 
 		if _, valid := world.SectionIndex(ny); !valid {
 			continue
 		}
-		if w.BlockAt(nx, ny, nz) != world.AirBlock {
+		if w.BlockAtNoLoad(nx, ny, nz) != world.AirBlock {
 			continue
 		}
 		if !w.SetBlock(nx, ny, nz, egg) {
@@ -59,11 +59,11 @@ func (s *Server) teleportShulker(m *mob) []byte {
 		if !s.insideBorder(nx, nz) {
 			continue
 		}
-		if w.BlockAt(int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz))) != world.AirBlock ||
-			w.BlockAt(int(math.Floor(nx)), int(math.Floor(ny))+1, int(math.Floor(nz))) != world.AirBlock {
+		if w.BlockAtNoLoad(int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz))) != world.AirBlock ||
+			w.BlockAtNoLoad(int(math.Floor(nx)), int(math.Floor(ny))+1, int(math.Floor(nz))) != world.AirBlock {
 			continue
 		}
-		below := w.BlockAt(int(math.Floor(nx)), int(math.Floor(ny))-1, int(math.Floor(nz)))
+		below := w.BlockAtNoLoad(int(math.Floor(nx)), int(math.Floor(ny))-1, int(math.Floor(nz)))
 		if below == world.AirBlock || isWaterState(below) || isLavaState(below) {
 			continue
 		}

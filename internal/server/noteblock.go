@@ -49,13 +49,13 @@ func nonTunableInstrument(instrument string) bool {
 // noteBlockPlacementState 复刻 NoteBlock.getStateForPlacement：优先使用
 // 下方方块乐器；下方为 harp 时使用上方方块乐器，头部/不可调音乐器回退 harp。
 func (s *Server) noteBlockPlacementState(w *world.World, x, y, z int) (uint16, bool) {
-	below := s.noteBlockInstrument(w.BlockAt(x, y-1, z))
+	below := s.noteBlockInstrument(w.BlockAtNoLoad(x, y-1, z))
 	if below != "harp" {
 		return registry.BlockStateWithProps(noteBlockName, map[string]string{
 			"instrument": below, "note": "0", "powered": "false",
 		})
 	}
-	above := s.noteBlockInstrument(w.BlockAt(x, y+1, z))
+	above := s.noteBlockInstrument(w.BlockAtNoLoad(x, y+1, z))
 	if above != "harp" && !nonTunableInstrument(above) {
 		return registry.BlockStateWithProps(noteBlockName, map[string]string{
 			"instrument": above, "note": "0", "powered": "false",

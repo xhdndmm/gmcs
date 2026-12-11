@@ -707,7 +707,7 @@ func (s *Server) tickCrafter(w *world.World, dim world.Dimension, pos [3]int) {
 		return
 	}
 	// 坐标处必须是合成器（方块可能已被替换）。方块实体是槽位内容的唯一权威。
-	if name, ok := s.blockNameOf(w.BlockAt(pos[0], pos[1], pos[2])); !ok || name != crafterBlockName {
+	if name, ok := s.blockNameOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2])); !ok || name != crafterBlockName {
 		return
 	}
 	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])

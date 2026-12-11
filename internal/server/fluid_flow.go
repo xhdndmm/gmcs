@@ -51,7 +51,7 @@ var fluidHorizontalDirs = []struct {
 // fluidFlowVector 返回 (x, y, z) 处流体的流向（原版 FlowingFluid.getFlow）。
 // 非流体位置返回零向量；静态平地水面的流向为零。
 func (s *Server) fluidFlowVector(w *world.World, pos [3]int) (float64, float64, float64) {
-	own, ok := fluidInfoForFlow(w.BlockAt(pos[0], pos[1], pos[2]))
+	own, ok := fluidInfoForFlow(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
 	if !ok {
 		return 0, 0, 0
 	}
@@ -62,7 +62,7 @@ func (s *Server) fluidFlowVector(w *world.World, pos [3]int) (float64, float64, 
 		if _, ok := world.SectionIndex(ny); !ok {
 			continue
 		}
-		neighborState := w.BlockAt(nx, ny, nz)
+		neighborState := w.BlockAtNoLoad(nx, ny, nz)
 		neighbor, neighborIsFluid := fluidInfoForFlow(neighborState)
 		// 原版 affectsFlow：空流体或同种流体才参与水位差计算。
 		if neighborIsFluid && neighbor.name != own.name {
@@ -77,7 +77,7 @@ func (s *Server) fluidFlowVector(w *world.World, pos [3]int) (float64, float64, 
 			if !fluidBlocksMotion(neighborState) {
 				if by := ny - 1; by >= 0 {
 					if _, ok := world.SectionIndex(by); ok {
-						if below, belowOK := fluidInfoForFlow(w.BlockAt(nx, by, nz)); belowOK && below.name == own.name {
+						if below, belowOK := fluidInfoForFlow(w.BlockAtNoLoad(nx, by, nz)); belowOK && below.name == own.name {
 							neighborHeight = float64(below.amount) / 9.0
 							if neighborHeight > 0 {
 								offset = ownHeight - (neighborHeight - 0.8888889)
@@ -130,7 +130,7 @@ func (s *Server) fluidSolidFace(w *world.World, x, y, z int, dir string) bool {
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
-	state := w.BlockAt(x, y, z)
+	state := w.BlockAtNoLoad(x, y, z)
 	if _, ok := fluidInfoForFlow(state); ok {
 		return false
 	}
@@ -146,7 +146,7 @@ func (s *Server) fluidCanPassThroughWall(w *world.World, from, to [3]int, dir st
 	if _, ok := world.SectionIndex(to[1]); !ok {
 		return false
 	}
-	return !s.faceSturdy(w.BlockAt(to[0], to[1], to[2]), oppositeDir(dir))
+	return !s.faceSturdy(w.BlockAtNoLoad(to[0], to[1], to[2]), oppositeDir(dir))
 }
 
 // fluidSurfaceHeight 对应原版 FlowingFluid.getHeight(FluidState, BlockGetter,
@@ -154,12 +154,12 @@ func (s *Server) fluidCanPassThroughWall(w *world.World, from, to [3]int, dir st
 // （amount/9）。含水方块按水-源（amount 8）参与，因此其水面高度与水源一致
 // （8/9，上方同种流体时为 1.0）。用于实体碰撞盒与流体顶面的相交判定。
 func fluidSurfaceHeight(w *world.World, x, y, z int) float64 {
-	info, ok := fluidInfoForFlow(w.BlockAt(x, y, z))
+	info, ok := fluidInfoForFlow(w.BlockAtNoLoad(x, y, z))
 	if !ok {
 		return 0
 	}
 	if _, ok := world.SectionIndex(y + 1); ok {
-		if above, aboveOK := fluidInfoForFlow(w.BlockAt(x, y+1, z)); aboveOK && above.name == info.name {
+		if above, aboveOK := fluidInfoForFlow(w.BlockAtNoLoad(x, y+1, z)); aboveOK && above.name == info.name {
 			return 1.0
 		}
 	}
@@ -175,7 +175,7 @@ func fluidSurfaceHeight(w *world.World, x, y, z int) float64 {
 // getFluidState/getHeight 一致（与方块形状无关：半砖/楼梯的水面同样取
 // amount/9，不按碰撞形状裁剪）。
 func fluidTopAboveBox(w *world.World, bx, by, bz int, minY float64, name string) (float64, bool) {
-	info, ok := fluidInfoForFlow(w.BlockAt(bx, by, bz))
+	info, ok := fluidInfoForFlow(w.BlockAtNoLoad(bx, by, bz))
 	if !ok || info.name != name {
 		return 0, false
 	}
@@ -253,7 +253,7 @@ func bubbleColumnAt(w *world.World, x, y, z float64) (inColumn, upward bool) {
 	if _, ok := world.SectionIndex(by); !ok {
 		return false, false
 	}
-	name, ok := registry.BlockNameByState(w.BlockAt(bx, by, bz))
+	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(bx, by, bz))
 	if !ok || name != bubbleColumnBlockName {
 		return false, false
 	}
@@ -262,7 +262,7 @@ func bubbleColumnAt(w *world.World, x, y, z float64) (inColumn, upward bool) {
 		if _, ok := world.SectionIndex(base); !ok {
 			break
 		}
-		baseName, ok := registry.BlockNameByState(w.BlockAt(bx, base, bz))
+		baseName, ok := registry.BlockNameByState(w.BlockAtNoLoad(bx, base, bz))
 		if !ok {
 			break
 		}

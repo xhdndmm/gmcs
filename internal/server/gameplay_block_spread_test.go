@@ -240,3 +240,50 @@ func TestSpreadingBlocksRandomTickRegistration(t *testing.T) {
 	}
 	t.Fatal("草方块未在 100000 次随机刻内扩散")
 }
+
+// TestGrassUsesSectionRandomTick 验证草方块不再逐方块进入 crops 表，而是
+// 按 section 抽样；tickCrops 仍能推进草方块扩散。
+func TestGrassUsesSectionRandomTick(t *testing.T) {
+	instance := newHopperTestServer(t)
+	w := instance.testWorld()
+	dim := world.DimensionOverworld
+	x, y, z, _ := spreadTestSource(t, instance, grassBlockName)
+	instance.registerGrassAt(dim, x, y, z)
+	key := containerKey{dim: dim, x: x, y: y, z: z}
+	section := sectionOf(dim, x, y, z)
+	instance.farmMu.RLock()
+	_, perBlock := instance.crops[key]
+	_, hasSection := instance.grassSections[section]
+	instance.farmMu.RUnlock()
+	if perBlock {
+		t.Fatal("草方块不应逐方块登记到 crops")
+	}
+	if !hasSection {
+		t.Fatal("草方块所在 section 未登记")
+	}
+	for dx := -1; dx <= 1; dx++ {
+		for dz := -1; dz <= 1; dz++ {
+			if dx == 0 && dz == 0 {
+				continue
+			}
+			spreadTestOpenDirt(t, instance, x+dx, y, z+dz)
+			spreadTestOpenDirt(t, instance, x+dx, y+1, z+dz)
+		}
+	}
+	for i := 0; i < 200000; i++ {
+		instance.tickCrops()
+		for dx := -1; dx <= 1; dx++ {
+			for dz := -1; dz <= 1; dz++ {
+				if dx == 0 && dz == 0 {
+					continue
+				}
+				for _, ty := range []int{y, y + 1} {
+					if name, _ := registry.BlockNameByState(w.BlockAt(x+dx, ty, z+dz)); name == grassBlockName {
+						return
+					}
+				}
+			}
+		}
+	}
+	t.Fatal("section 随机刻未能把泥土扩散为草方块")
+}

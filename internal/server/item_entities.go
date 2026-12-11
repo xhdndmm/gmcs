@@ -219,7 +219,7 @@ func itemBoxAt(x, y, z float64) world.Box {
 // itemBlockFriction 返回掉落物脚下方块的摩擦系数（原版 BlockBehaviour 的
 // slipperiness：冰/浮冰/霜冰 0.98、蓝冰 0.989、粘液块 0.8，其余默认 0.6）。
 func itemBlockFriction(s *Server, w *world.World, e *itemEntity) float64 {
-	state := w.BlockAt(int(math.Floor(e.X)), int(math.Floor(e.Y))-1, int(math.Floor(e.Z)))
+	state := w.BlockAtNoLoad(int(math.Floor(e.X)), int(math.Floor(e.Y))-1, int(math.Floor(e.Z)))
 	name, ok := s.blockNameOf(state)
 	if !ok {
 		return itemGroundFriction
@@ -393,7 +393,7 @@ func (s *Server) tickItems(players []*session) {
 			continue
 		}
 		// 破坏性方块（岩浆/火/仙人掌）销毁掉落物。
-		state := w.BlockAt(int(math.Floor(e.X)), int(math.Floor(e.Y+0.1)), int(math.Floor(e.Z)))
+		state := w.BlockAtNoLoad(int(math.Floor(e.X)), int(math.Floor(e.Y+0.1)), int(math.Floor(e.Z)))
 		// 下界传送门：掉落物在传送门方块内停留达到 entityPortalDelayTicks
 		// 后传送到目标维度（冷却防止立即回传）。
 		if e.PortalCooldown > 0 {

@@ -54,13 +54,13 @@ func kelpStateWithAge(age int) (uint16, bool) {
 func kelpColumnHeight(w *world.World, x, y, z int) int {
 	height := 0
 	for yy := y; yy >= world.WorldMinY; yy-- {
-		if name, ok := registry.BlockNameByState(w.BlockAt(x, yy, z)); !ok || name != kelpBlockName {
+		if name, ok := registry.BlockNameByState(w.BlockAtNoLoad(x, yy, z)); !ok || name != kelpBlockName {
 			break
 		}
 		height++
 	}
 	for yy := y + 1; yy < world.WorldMinY+world.WorldHeight; yy++ {
-		if name, ok := registry.BlockNameByState(w.BlockAt(x, yy, z)); !ok || name != kelpBlockName {
+		if name, ok := registry.BlockNameByState(w.BlockAtNoLoad(x, yy, z)); !ok || name != kelpBlockName {
 			break
 		}
 		height++
@@ -85,7 +85,7 @@ func (s *Server) kelpRandomTick(w *world.World, dim world.Dimension, x, y, z int
 	if kelpColumnHeight(w, x, y, z) >= kelpMaxAge {
 		return false
 	}
-	if !isWaterState(w.BlockAt(x, y+1, z)) {
+	if !isWaterState(w.BlockAtNoLoad(x, y+1, z)) {
 		return false
 	}
 	base, ok := kelpStateWithAge(0)

@@ -134,17 +134,22 @@ func (s *Server) tickMeltSampling(players []*session) {
 // 掉落与广播）目前只实现主世界，因此只在主世界判定；冰融化按被抽样玩家的维度
 // 判定（下界超热时无条件融化）。
 func (s *Server) tryMeltSample(dim world.Dimension, w *world.World, x, y, z int) {
-	if dim == world.DimensionOverworld {
-		s.trySnowMeltAt(w, x, y, z)
+	state, ok := w.BlockAtLoaded(x, y, z)
+	if !ok {
+		// 随机刻只处理已加载区块；抽样命中未加载区块时不得触发载入/生成。
+		return
 	}
-	s.tryIceMeltAt(w, dim, x, y, z)
+	if dim == world.DimensionOverworld {
+		s.trySnowMeltState(w, x, y, z, state)
+	}
+	s.tryIceMeltState(w, dim, x, y, z, state)
 }
 
 // trySnowMelt 对 (x, z) 列的列顶方块执行一次融化判定（“只看列顶”的便捷
 // 入口，内部委托给 trySnowMeltAt）。逐格抽样的 tickMeltSampling 直接调用
 // trySnowMeltAt，因此不在列顶的雪层也能被判定。
 func (s *Server) trySnowMelt(w *world.World, x, z int) bool {
-	column, ok := w.ColumnAt(x, z)
+	column, ok := w.ColumnAtLoaded(x, z)
 	if !ok || !column.HasTop {
 		return false
 	}
@@ -157,7 +162,16 @@ func (s *Server) trySnowMelt(w *world.World, x, z int) bool {
 //
 // 掉落物沿用本仓库既有的雪层破坏掉落表。
 func (s *Server) trySnowMeltAt(w *world.World, x, y, z int) bool {
-	state := w.BlockAt(x, y, z)
+	state, ok := w.BlockAtLoaded(x, y, z)
+	if !ok {
+		return false
+	}
+	return s.trySnowMeltState(w, x, y, z, state)
+}
+
+// trySnowMeltState 是 trySnowMeltAt 的状态已读取版本，供逐格抽样复用同一次
+// 已加载区块查询（抽样同时要判断雪与冰，避免重复加锁）。
+func (s *Server) trySnowMeltState(w *world.World, x, y, z int, state uint16) bool {
 	// 只有雪层（minecraft:snow，layers 1–8）有该随机刻；雪块 snow_block 不受影响。
 	if _, isSnowLayer := snowLayerCount(state); !isSnowLayer {
 		return false
@@ -181,7 +195,16 @@ func (s *Server) trySnowMeltAt(w *world.World, x, y, z int) bool {
 // 水源（minecraft:water，level 0）并调度流体刻。packed_ice / blue_ice /
 // frosted_ice 没有该随机刻，不受影响。
 func (s *Server) tryIceMeltAt(w *world.World, dim world.Dimension, x, y, z int) bool {
-	name, ok := registry.BlockNameByState(w.BlockAt(x, y, z))
+	state, ok := w.BlockAtLoaded(x, y, z)
+	if !ok {
+		return false
+	}
+	return s.tryIceMeltState(w, dim, x, y, z, state)
+}
+
+// tryIceMeltState 是 tryIceMeltAt 的状态已读取版本，见 trySnowMeltState。
+func (s *Server) tryIceMeltState(w *world.World, dim world.Dimension, x, y, z int, state uint16) bool {
+	name, ok := registry.BlockNameByState(state)
 	if !ok || name != "minecraft:ice" {
 		return false
 	}
@@ -217,7 +240,7 @@ func (s *Server) tryIceMeltAt(w *world.World, dim world.Dimension, x, y, z int) 
 
 // fillCauldronFromRain 在降雨列的最高方块为炼药锅时填充一级水。
 func (s *Server) fillCauldronFromRain(w *world.World, x, z int) bool {
-	column, ok := w.ColumnAt(x, z)
+	column, ok := w.ColumnAtLoaded(x, z)
 	if !ok || !column.HasTop {
 		return false
 	}
@@ -288,7 +311,7 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 	if precipitation != world.PrecipitationSnow {
 		return false
 	}
-	column, ok := w.ColumnAt(x, z)
+	column, ok := w.ColumnAtLoaded(x, z)
 	if !ok || !column.HasTop {
 		return false
 	}
@@ -324,7 +347,7 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 	if column.TopY+1 >= world.WorldMinY+world.WorldHeight {
 		return false
 	}
-	above := w.BlockAt(x, column.TopY+1, z)
+	above := w.BlockAtNoLoad(x, column.TopY+1, z)
 	if above != world.AirBlock {
 		return false
 	}
@@ -498,7 +521,7 @@ func isPointedDripstoneStart(w *world.World, x, y, z int, state uint16) bool {
 	if !ok || !p.stalactite {
 		return false
 	}
-	above := w.BlockAt(x, y+1, z)
+	above := w.BlockAtNoLoad(x, y+1, z)
 	name, ok := registry.BlockNameByState(above)
 	return !ok || name != pointedDripstoneBlockName
 }
@@ -516,7 +539,7 @@ func pointedDripstoneRoot(w *world.World, x, y, z int, state uint16) (int, bool)
 		if _, ok := world.SectionIndex(rootY); !ok {
 			return 0, false
 		}
-		next := w.BlockAt(x, rootY, z)
+		next := w.BlockAtNoLoad(x, rootY, z)
 		nextProps, isDripstone := pointedDripstonePropertiesOf(next)
 		if !isDripstone {
 			return rootY, true
@@ -543,7 +566,7 @@ func pointedDripstoneTip(w *world.World, x, y, z int, state uint16) ([3]int, boo
 		if _, ok := world.SectionIndex(tipY); !ok {
 			return [3]int{}, false
 		}
-		next := w.BlockAt(x, tipY, z)
+		next := w.BlockAtNoLoad(x, tipY, z)
 		nextProps, isDripstone := pointedDripstonePropertiesOf(next)
 		if !isDripstone || !nextProps.stalactite {
 			return [3]int{}, false
@@ -562,7 +585,7 @@ func waterSourceAt(w *world.World, x, y, z int) bool {
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
-	info, ok := fluidInfoForFlow(w.BlockAt(x, y, z))
+	info, ok := fluidInfoForFlow(w.BlockAtNoLoad(x, y, z))
 	return ok && info.name == waterBlockName && info.source
 }
 
@@ -616,7 +639,7 @@ func fillableWaterCauldronBelow(w *world.World, x, y, z int) ([3]int, int, bool)
 		if _, ok := world.SectionIndex(cauldronY); !ok {
 			return [3]int{}, 0, false
 		}
-		state := w.BlockAt(x, cauldronY, z)
+		state := w.BlockAtNoLoad(x, cauldronY, z)
 		level, canReceive, isCauldron := waterCauldronStateInfo(state)
 		if isCauldron && canReceive {
 			return [3]int{x, cauldronY, z}, level, true
@@ -661,7 +684,7 @@ func (s *Server) fillCauldronFromDripstone(w *world.World, dim world.Dimension, 
 	if !ok {
 		return false
 	}
-	tipState := w.BlockAt(tip[0], tip[1], tip[2])
+	tipState := w.BlockAtNoLoad(tip[0], tip[1], tip[2])
 	if !canDripFromPointedDripstone(tipState) {
 		return false
 	}

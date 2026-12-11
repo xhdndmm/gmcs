@@ -80,7 +80,7 @@ func tripwireBox(x, y, z int) world.Box {
 // 若方块在交叉点同时属于两条有效线路，会合并两条线路的方块与钩子；
 // 任一条有效线路即可通电。没有完整钩子对时返回 nil。
 func (s *Server) tripwireLineAt(w *world.World, pos [3]int) *tripwireLine {
-	state := w.BlockAt(pos[0], pos[1], pos[2])
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	name, props, ok := registry.StateProps(state)
 	if !ok || name != tripwireName {
 		return nil
@@ -128,11 +128,11 @@ func (s *Server) tripwireAxisAt(w *world.World, pos [3]int, axis tripwireAxis) (
 	// 向 negative 方向扩展。每一步要求当前格与下一格都在对应方向相连。
 	negative := make([][3]int, 0, tripwireMaxLength)
 	cur := pos
-	curState := w.BlockAt(cur[0], cur[1], cur[2])
+	curState := w.BlockAtNoLoad(cur[0], cur[1], cur[2])
 	_, curProps, _ := registry.StateProps(curState)
 	for i := 0; i < tripwireMaxLength; i++ {
 		next := offsetDir(cur, axis.negative)
-		nextState := w.BlockAt(next[0], next[1], next[2])
+		nextState := w.BlockAtNoLoad(next[0], next[1], next[2])
 		name, props, ok := registry.StateProps(nextState)
 		if !ok || name != tripwireName || !tripwireConnected(curProps, axis.negative) ||
 			!tripwireConnected(props, axis.positive) {
@@ -146,10 +146,10 @@ func (s *Server) tripwireAxisAt(w *world.World, pos [3]int, axis tripwireAxis) (
 	// 向 positive 方向扩展。
 	positive := make([][3]int, 0, tripwireMaxLength)
 	cur = pos
-	_, curProps, _ = registry.StateProps(w.BlockAt(cur[0], cur[1], cur[2]))
+	_, curProps, _ = registry.StateProps(w.BlockAtNoLoad(cur[0], cur[1], cur[2]))
 	for i := 0; i < tripwireMaxLength; i++ {
 		next := offsetDir(cur, axis.positive)
-		nextState := w.BlockAt(next[0], next[1], next[2])
+		nextState := w.BlockAtNoLoad(next[0], next[1], next[2])
 		name, props, ok := registry.StateProps(nextState)
 		if !ok || name != tripwireName || !tripwireConnected(curProps, axis.positive) ||
 			!tripwireConnected(props, axis.negative) {
@@ -185,7 +185,7 @@ func (s *Server) tripwireHookFacing(w *world.World, pos [3]int, facing string) (
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return pos, false
 	}
-	name, props, ok := registry.StateProps(w.BlockAt(pos[0], pos[1], pos[2]))
+	name, props, ok := registry.StateProps(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
 	if !ok || name != tripwireHookName || props["facing"] != facing {
 		return pos, false
 	}
@@ -215,7 +215,7 @@ func (s *Server) updateTripwireAt(w *world.World, dim world.Dimension, pos [3]in
 func (s *Server) applyTripwirePower(w *world.World, dim world.Dimension, line *tripwireLine, powered bool) {
 	value := boolString(powered)
 	for _, cell := range line.wires {
-		state := w.BlockAt(cell[0], cell[1], cell[2])
+		state := w.BlockAtNoLoad(cell[0], cell[1], cell[2])
 		name, props, ok := registry.StateProps(state)
 		if !ok || name != tripwireName || props["powered"] == value {
 			continue
@@ -225,7 +225,7 @@ func (s *Server) applyTripwirePower(w *world.World, dim world.Dimension, line *t
 		s.setRedstoneBlock(w, cell[0], cell[1], cell[2], name, next)
 	}
 	for _, cell := range line.hooks {
-		state := w.BlockAt(cell[0], cell[1], cell[2])
+		state := w.BlockAtNoLoad(cell[0], cell[1], cell[2])
 		name, props, ok := registry.StateProps(state)
 		if !ok || name != tripwireHookName {
 			continue
@@ -246,14 +246,14 @@ func (s *Server) updateTripwireConnections(w *world.World, dim world.Dimension, 
 	if w == nil {
 		return
 	}
-	curState := w.BlockAt(pos[0], pos[1], pos[2])
+	curState := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	curName, curProps, curOK := registry.StateProps(curState)
 	if !curOK {
 		return
 	}
 	neighborInfo := func(dir string) (string, map[string]string, bool, [3]int) {
 		cell := offsetDir(pos, dir)
-		name, props, ok := registry.StateProps(w.BlockAt(cell[0], cell[1], cell[2]))
+		name, props, ok := registry.StateProps(w.BlockAtNoLoad(cell[0], cell[1], cell[2]))
 		return name, props, ok, cell
 	}
 	// 先更新本格：绊线按邻居决定连接；钩子按 facing 前方的绊线决定 attached。

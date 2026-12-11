@@ -48,7 +48,7 @@ func (s *Server) allayDancing(m *mob) bool {
 	for dx := -allayMusicRadius; dx <= allayMusicRadius; dx++ {
 		for dy := -allayMusicRadius; dy <= allayMusicRadius; dy++ {
 			for dz := -allayMusicRadius; dz <= allayMusicRadius; dz++ {
-				state := w.BlockAt(centerX+dx, centerY+dy, centerZ+dz)
+				state := w.BlockAtNoLoad(centerX+dx, centerY+dy, centerZ+dz)
 				if state == playing {
 					return true
 				}

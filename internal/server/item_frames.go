@@ -22,7 +22,7 @@ func (s *Server) tryPlaceItemFrame(player *session, w *world.World, dim world.Di
 	}
 	offset := blockFaceOffsets[use.Direction]
 	x, y, z := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
-	if _, ok := world.SectionIndex(y); !ok || w.BlockAt(x, y, z) != world.AirBlock {
+	if _, ok := world.SectionIndex(y); !ok || w.BlockAtNoLoad(x, y, z) != world.AirBlock {
 		return false
 	}
 	held := player.inventory.Get(player.selectedHotbarSlot())

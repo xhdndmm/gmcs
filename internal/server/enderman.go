@@ -70,6 +70,11 @@ func (s *Server) teleportEnderman(m *mob) bool {
 		if !s.insideBorder(newX, newZ) {
 			continue
 		}
+		// 末影人传送是低频事件，目标区块按原版语义加载；mobGroundY 本身
+		// 使用只读查询，不会在随后的地面搜索里反复触发加载。
+		if _, err := w.Chunk(int(math.Floor(newX))>>4, int(math.Floor(newZ))>>4); err != nil {
+			continue
+		}
 		groundY, ok := s.mobGroundY(w, m, int(math.Floor(newX)), int(math.Floor(newZ)),
 			m.Y+endermanTeleportRange)
 		if !ok || math.Abs(groundY-m.Y) > endermanTeleportRange {

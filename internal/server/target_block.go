@@ -205,7 +205,7 @@ func projectileFirstBlockHit(w *world.World, x0, y0, z0, x1, y1, z1 float64) (pr
 				continue
 			}
 			for z := minZ; z <= maxZ; z++ {
-				state := w.BlockAt(x, y, z)
+				state := w.BlockAtNoLoad(x, y, z)
 				for _, shape := range registry.BlockStateShape(state) {
 					box := world.Box{
 						MinX: float64(x) + float64(shape.X1)/16, MinY: float64(y) + float64(shape.Y1)/16,
@@ -255,7 +255,7 @@ func (s *Server) setTargetPower(w *world.World, dim world.Dimension, pos [3]int,
 	if !ok {
 		return false
 	}
-	if w.BlockAt(pos[0], pos[1], pos[2]) == state {
+	if w.BlockAtNoLoad(pos[0], pos[1], pos[2]) == state {
 		return false
 	}
 	if !w.SetBlock(pos[0], pos[1], pos[2], state) {
@@ -273,7 +273,7 @@ func (s *Server) applyTargetHit(hit targetBlockHit) {
 	if w == nil {
 		return
 	}
-	if _, ok := targetBlockPowerOfState(w.BlockAt(hit.pos[0], hit.pos[1], hit.pos[2])); !ok {
+	if _, ok := targetBlockPowerOfState(w.BlockAtNoLoad(hit.pos[0], hit.pos[1], hit.pos[2])); !ok {
 		return
 	}
 	power := targetSignalStrength(hit.x, hit.y, hit.z, hit.pos)

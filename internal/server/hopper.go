@@ -287,7 +287,14 @@ func (s *Server) registerLoadedChunkBlocks() {
 				}
 			}
 			// 农业：登记新加载区块中的作物与耕地，使其立即参与随机刻。
+			// 草方块数量随地表面积线性增长，只登记 section，由
+			// tickGrassSections 每 tick 抽 3 个位置（原版 section 随机刻）。
 			for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isGrowableCropState) {
+				state := loaded.world.BlockAtNoLoad(block[0], block[1], block[2])
+				if name, ok := registry.BlockNameByState(state); ok && name == grassBlockName {
+					s.registerGrassAt(loaded.dim, block[0], block[1], block[2])
+					continue
+				}
 				s.registerCrop(loaded.dim, block[0], block[1], block[2])
 			}
 			for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isFarmlandState) {
@@ -363,7 +370,7 @@ func (s *Server) tickHopper(state *hopperState) hopperTickResult {
 	// 冷却归零后命中失败时仍需写回一次方块实体（值由正变零）。
 	cooldownExpired := previousCooldown > 0
 
-	blockState := w.BlockAt(pos[0], pos[1], pos[2])
+	blockState := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	name, props, ok := registry.StateProps(blockState)
 	if !ok || name != hopperBlockName {
 		if cooldownExpired {
@@ -494,7 +501,7 @@ func (s *Server) hopperSuck(state *hopperState, w *world.World) bool {
 // `isCollisionShapeFullBlock` 即碰撞形状为完整方块，且不在
 // does_not_block_hoppers 标签（1.21.11 = #minecraft:beehives）中）。
 func (s *Server) hopperSuctionBlocked(w *world.World, above [3]int) bool {
-	state := w.BlockAt(above[0], above[1], above[2])
+	state := w.BlockAtNoLoad(above[0], above[1], above[2])
 	name, ok := s.blockNameOf(state)
 	if !ok {
 		return false

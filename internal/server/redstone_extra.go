@@ -699,7 +699,7 @@ func (s *Server) notifyObservers(dim world.Dimension, x, y, z int) {
 		if _, ok := world.SectionIndex(observer[1]); !ok {
 			continue
 		}
-		state := w.BlockAt(observer[0], observer[1], observer[2])
+		state := w.BlockAtNoLoad(observer[0], observer[1], observer[2])
 		name, props, ok := registry.StateProps(state)
 		if !ok || name != observerName {
 			continue

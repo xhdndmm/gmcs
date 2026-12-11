@@ -732,7 +732,7 @@ func (st *anvilState) currentResultLocked() anvilResult {
 // 使用音效（世界事件 1030）。
 func (s *Server) anvilDamageChance(player *session, dim world.Dimension, pos [3]int) {
 	w := s.worldFor(dim)
-	current := w.BlockAt(pos[0], pos[1], pos[2])
+	current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	creative := player.gameModeID() == uint8(config.GameModeCreative)
 	if !creative && isAnvilState(current) && s.nextRandom()%1000 < 120 {
 		if next, ok := registry.AnvilDamageNext(current); ok {

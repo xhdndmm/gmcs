@@ -52,8 +52,8 @@ func fenceGateInWallIndex(w *world.World, x, y, z, facingIndex int) (index int, 
 	if !w.ChunkLoaded(front[0], front[2]) || !w.ChunkLoaded(back[0], back[2]) {
 		return 0, false
 	}
-	if isWallState(w.BlockAt(front[0], front[1], front[2])) ||
-		isWallState(w.BlockAt(back[0], back[1], back[2])) {
+	if isWallState(w.BlockAtNoLoad(front[0], front[1], front[2])) ||
+		isWallState(w.BlockAtNoLoad(back[0], back[1], back[2])) {
 		return 1, true
 	}
 	return 0, true

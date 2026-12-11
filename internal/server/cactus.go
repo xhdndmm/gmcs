@@ -53,14 +53,14 @@ func cactusStateWithAge(age int) (uint16, bool) {
 func cactusColumnHeight(w *world.World, x, y, z int) int {
 	height := 0
 	for yy := y; yy >= world.WorldMinY; yy-- {
-		name, ok := registry.BlockNameByState(w.BlockAt(x, yy, z))
+		name, ok := registry.BlockNameByState(w.BlockAtNoLoad(x, yy, z))
 		if !ok || name != cactusBlockName {
 			break
 		}
 		height++
 	}
 	for yy := y + 1; yy < world.WorldMinY+world.WorldHeight; yy++ {
-		name, ok := registry.BlockNameByState(w.BlockAt(x, yy, z))
+		name, ok := registry.BlockNameByState(w.BlockAtNoLoad(x, yy, z))
 		if !ok || name != cactusBlockName {
 			break
 		}
@@ -77,7 +77,7 @@ func (s *Server) cactusRandomTick(w *world.World, dim world.Dimension, x, y, z i
 	}
 	if age < 15 {
 		next, ok := cactusStateWithAge(age + 1)
-		if !ok || !w.SetBlock(x, y, z, next) {
+		if !ok || !w.SetBlockLoaded(x, y, z, next) {
 			return false
 		}
 		s.broadcastBlockUpdate(dim, x, y, z, int32(next))
@@ -87,10 +87,10 @@ func (s *Server) cactusRandomTick(w *world.World, dim world.Dimension, x, y, z i
 		return false
 	}
 	base, ok := registry.BlockStateIDs[cactusBlockName]
-	if !ok || w.BlockAt(x, y+1, z) != world.AirBlock {
+	if !ok || w.BlockAtNoLoad(x, y+1, z) != world.AirBlock {
 		return false
 	}
-	if !w.SetBlock(x, y+1, z, base) {
+	if !w.SetBlockLoaded(x, y+1, z, base) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, x, y+1, z, int32(base))

@@ -115,12 +115,12 @@ func (s *Server) fallingAnvilDamageTypeID() int32 {
 // tryStartFallingAt 在方块失去支撑或放置到空中时，把该位置的落方块
 // 转成 falling_block 实体。返回 true 表示已消费该方块。
 func (s *Server) tryStartFallingAt(w *world.World, dim world.Dimension, x, y, z int) bool {
-	state := w.BlockAt(x, y, z)
+	state := w.BlockAtNoLoad(x, y, z)
 	name, ok := s.blockNameOf(state)
 	if !ok || !fallingBlockNames[name] {
 		return false
 	}
-	if y <= world.WorldMinY || !s.isAirState(w.BlockAt(x, y-1, z)) {
+	if y <= world.WorldMinY || !s.isAirState(w.BlockAtNoLoad(x, y-1, z)) {
 		return false
 	}
 	if s.fallingTypeID == 0 {
@@ -224,7 +224,7 @@ func (s *Server) tickFallingBlocks() {
 		newY := f.Y + f.VelY
 		bx, bz := int(math.Floor(f.X)), int(math.Floor(f.Z))
 		by := int(math.Floor(newY))
-		below := w.BlockAt(bx, by-1, bz)
+		below := w.BlockAtNoLoad(bx, by-1, bz)
 		if by-1 >= world.WorldMinY && !s.isAirState(below) {
 			// 落点被占用：优先落地为方块；水/岩浆等流体中通常掉落物品，
 			// 但混凝土粉末会凝固成混凝土方块（原版 ConcretePowderBlock）。

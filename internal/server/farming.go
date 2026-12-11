@@ -124,6 +124,45 @@ const cocoaBlockName = "minecraft:cocoa"
 // farmlandBlockName 是耕地方块名（原版 1.20.5+ 类名为 FarmBlock）。
 const farmlandBlockName = "minecraft:farmland"
 
+// farmSection 标识一个 16×16×16 的随机刻 section（y 为 0..23 的 section 序号）。
+// 草方块按 section 抽样，避免在 registry 中保存每个草方块。
+type farmSection struct {
+	dim  world.Dimension
+	x, z int32
+	y    uint8
+}
+
+// sectionOf 返回方块坐标所属的 farmSection。
+func sectionOf(dim world.Dimension, x, y, z int) farmSection {
+	sectionY := floorDiv(y-world.WorldMinY, world.SectionSize)
+	return farmSection{
+		dim: dim,
+		x:   int32(floorDiv(x, world.SectionSize)),
+		z:   int32(floorDiv(z, world.SectionSize)),
+		y:   uint8(sectionY),
+	}
+}
+
+// floorDiv 是负数也向负无穷取整的整数除法（与 world 包内部实现一致）。
+func floorDiv(a, b int) int {
+	q := a / b
+	if a%b != 0 && (a < 0) != (b < 0) {
+		q--
+	}
+	return q
+}
+
+// registerGrassAt 把草方块所在 section 加入随机刻集合（不逐方块登记）。
+func (s *Server) registerGrassAt(dim world.Dimension, x, y, z int) {
+	section := sectionOf(dim, x, y, z)
+	s.farmMu.Lock()
+	if s.grassSections == nil {
+		s.grassSections = make(map[farmSection]struct{})
+	}
+	s.grassSections[section] = struct{}{}
+	s.farmMu.Unlock()
+}
+
 // netherWartBlockName 是下界疣方块名。
 const netherWartBlockName = "minecraft:nether_wart"
 
@@ -264,6 +303,14 @@ func (s *Server) dropFarmBlocksInChunks(dim world.Dimension, unloaded []world.Ch
 			delete(s.copperBlocks, key)
 		}
 	}
+	for section := range s.grassSections {
+		if section.dim != dim {
+			continue
+		}
+		if _, ok := keys[chunkKey{int(section.x), int(section.z)}]; ok {
+			delete(s.grassSections, section)
+		}
+	}
 	s.farmMu.Unlock()
 }
 
@@ -271,11 +318,14 @@ func (s *Server) dropFarmBlocksInChunks(dim world.Dimension, unloaded []world.Ch
 // 每个已登记位置按 3/4096 的概率被选中，与原版“每 section 3 个随机位置”
 // 的期望一致。
 func (s *Server) tickCrops() {
-	s.farmMu.Lock()
-	crops := s.appendFarmKeys(&s.farmCropScratch, s.crops)
-	farmlands := s.appendFarmKeys(&s.farmFarmlandScratch, s.farmlands)
-	copper := s.appendFarmKeys(&s.farmCopperScratch, s.copperBlocks)
-	s.farmMu.Unlock()
+	// 先按每方块 3/4096 的概率筛选本帧需要推进的位置，只把选中的键复制到
+	// scratch。草方块等常见方块会大量登记，旧实现对全表逐键复制并逐键查询
+	// 世界/区块，单 tick 成本随已加载地表面积线性增长。
+	s.farmMu.RLock()
+	crops := s.selectFarmTicks(&s.farmCropScratch, s.crops)
+	farmlands := s.selectFarmTicks(&s.farmFarmlandScratch, s.farmlands)
+	copper := s.selectFarmTicks(&s.farmCopperScratch, s.copperBlocks)
+	s.farmMu.RUnlock()
 	// 随机刻只推进模拟距离内的位置；没有玩家时（测试/控制台预热）保留
 	// 旧的确定性路径，避免离线测试与生成工具被距离过滤。
 	players := s.playerSnapshot()
@@ -310,14 +360,102 @@ func (s *Server) tickCrops() {
 			s.tickCopperAt(key)
 		}
 	}
+	s.tickGrassSections(players)
 }
 
-// appendFarmKeys 把注册表键复制到复用的临时切片（tick 单线程持有，
-// 避免每 tick 重新分配）。
-func (s *Server) appendFarmKeys(dst *[]containerKey, source map[containerKey]struct{}) []containerKey {
+// tickGrassSections 对每个含草方块的 section 抽 3 个随机位置执行随机刻。
+// 原版每 tick 每个 section 选择 3 个随机方块位置；旧实现对每个已登记草方块
+// 独立掷 3/4096，二者期望相同，但旧实现的每 tick 成本与草方块数量成正比。
+// 抽样点若不是草方块（被替换/未加载）直接跳过；section 卸载时由
+// dropFarmBlocksInChunks 清理。
+func (s *Server) tickGrassSections(players []*session) {
+	s.farmMu.RLock()
+	sections := s.farmSectionScratch[:0]
+	for section := range s.grassSections {
+		sections = append(sections, section)
+	}
+	s.farmMu.RUnlock()
+	s.farmSectionScratch = sections[:0]
+	if len(sections) == 0 {
+		return
+	}
+	limit := s.mobSimulationDistance()
+	limitSq := limit * limit
+	for _, section := range sections {
+		w := s.worldFor(section.dim)
+		if w == nil {
+			continue
+		}
+		// 区块中心到玩家的距离快速筛选；精确判定仍按抽样点。
+		baseX := int(section.x) << 4
+		baseZ := int(section.z) << 4
+		baseY := world.WorldMinY + int(section.y)*world.SectionSize
+		near := len(players) == 0
+		if !near {
+			for _, player := range players {
+				if player == nil || player.dimensionID() != section.dim {
+					continue
+				}
+				px, _, pz, _, _ := player.playerPosition()
+				dx, dz := px-float64(baseX+8), pz-float64(baseZ+8)
+				if dx*dx+dz*dz <= (limit+12)*(limit+12) {
+					near = true
+					break
+				}
+			}
+		}
+		if !near {
+			continue
+		}
+		for i := 0; i < 3; i++ {
+			x := baseX + s.nextInt(16)
+			y := baseY + s.nextInt(16)
+			z := baseZ + s.nextInt(16)
+			state, ok := w.BlockAtLoaded(x, y, z)
+			if !ok {
+				continue
+			}
+			name, ok := registry.BlockNameByState(state)
+			if !ok || name != grassBlockName {
+				continue
+			}
+			key := containerKey{dim: section.dim, x: x, y: y, z: z}
+			if !grassInSimulation(players, key, limitSq) {
+				continue
+			}
+			s.tickCropAt(key)
+		}
+	}
+}
+
+// grassInSimulation 与 tickCrops 的距离过滤一致；草方块对每个抽样点做精确
+// 平方距离比较，避免 math.Hypot。
+func grassInSimulation(players []*session, key containerKey, limitSq float64) bool {
+	if len(players) == 0 {
+		return true
+	}
+	for _, player := range players {
+		if player == nil || player.dimensionID() != key.dim {
+			continue
+		}
+		px, _, pz, _, _ := player.playerPosition()
+		dx, dz := px-float64(key.x), pz-float64(key.z)
+		if dx*dx+dz*dz <= limitSq {
+			return true
+		}
+	}
+	return false
+}
+
+// selectFarmTicks 遍历随机刻注册表，按原版“每方块每 tick 3/4096”的概率
+// 选出本帧要推进的位置，并写入复用的临时切片（tick 单线程持有，避免每帧
+// 重新分配）。调用方需持有 farmMu 读锁。
+func (s *Server) selectFarmTicks(dst *[]containerKey, source map[containerKey]struct{}) []containerKey {
 	out := (*dst)[:0]
 	for key := range source {
-		out = append(out, key)
+		if s.nextRandom()%cropRandomTickDenominator < cropRandomTickNumerator {
+			out = append(out, key)
+		}
 	}
 	*dst = out
 	return out
@@ -330,10 +468,11 @@ func (s *Server) tickCropAt(key containerKey) {
 		s.unregisterCrop(key.dim, key.x, key.y, key.z)
 		return
 	}
-	if s.nextRandom()%cropRandomTickDenominator >= cropRandomTickNumerator {
+	state, loaded := w.BlockAtLoaded(key.x, key.y, key.z)
+	if !loaded {
+		s.unregisterCrop(key.dim, key.x, key.y, key.z)
 		return
 	}
-	state := w.BlockAt(key.x, key.y, key.z)
 	// 海龟蛋不是作物，但复用同一张随机刻登记表推进孵化。
 	if name, ok := s.blockNameOf(state); ok && name == turtleEggBlockName {
 		s.turtleEggRandomTick(w, key.dim, key.x, key.y, key.z, state)
@@ -425,7 +564,7 @@ func (s *Server) tickCropAt(key containerKey) {
 	if !grew {
 		return
 	}
-	if w.SetBlock(key.x, key.y, key.z, next) {
+	if w.SetBlockLoaded(key.x, key.y, key.z, next) {
 		s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(next))
 	}
 }
@@ -437,10 +576,11 @@ func (s *Server) tickFarmlandAt(key containerKey) {
 		s.unregisterFarmland(key.dim, key.x, key.y, key.z)
 		return
 	}
-	if s.nextRandom()%cropRandomTickDenominator >= cropRandomTickNumerator {
+	state, loaded := w.BlockAtLoaded(key.x, key.y, key.z)
+	if !loaded {
+		s.unregisterFarmland(key.dim, key.x, key.y, key.z)
 		return
 	}
-	state := w.BlockAt(key.x, key.y, key.z)
 	moisture, ok := registry.FarmlandMoisture(state)
 	if !ok {
 		s.unregisterFarmland(key.dim, key.x, key.y, key.z)
@@ -449,7 +589,7 @@ func (s *Server) tickFarmlandAt(key containerKey) {
 	if farmlandNearWater(w, key.x, key.y, key.z) || s.isRainingAt(key.dim, key.x, key.y+1, key.z) {
 		if moisture < 7 {
 			if next, ok := registry.FarmlandStateWithMoisture(7); ok &&
-				w.SetBlock(key.x, key.y, key.z, next) {
+				w.SetBlockLoaded(key.x, key.y, key.z, next) {
 				s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(next))
 			}
 		}
@@ -457,18 +597,18 @@ func (s *Server) tickFarmlandAt(key containerKey) {
 	}
 	if moisture > 0 {
 		if next, ok := registry.FarmlandStateWithMoisture(moisture - 1); ok &&
-			w.SetBlock(key.x, key.y, key.z, next) {
+			w.SetBlockLoaded(key.x, key.y, key.z, next) {
 			s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(next))
 		}
 		return
 	}
 	// 湿度 0 且上方没有 maintains_farmland 标签方块（作物）时退化为泥土。
-	above := w.BlockAt(key.x, key.y+1, key.z)
+	above := w.BlockAtNoLoad(key.x, key.y+1, key.z)
 	if registry.BlockTagContains("minecraft:maintains_farmland", above) {
 		return
 	}
 	dirt, ok := registry.BlockStateIDs["minecraft:dirt"]
-	if !ok || !w.SetBlock(key.x, key.y, key.z, dirt) {
+	if !ok || !w.SetBlockLoaded(key.x, key.y, key.z, dirt) {
 		return
 	}
 	s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(dirt))
@@ -577,7 +717,7 @@ func (s *Server) loadedBlockAt(w *world.World, x, y, z int) uint16 {
 	if !w.ChunkLoaded(x, z) {
 		return world.AirBlock
 	}
-	return w.BlockAt(x, y, z)
+	return w.BlockAtNoLoad(x, y, z)
 }
 
 // tryFarmUse 处理农业相关的物品使用（锄头/种子/骨粉）。
@@ -626,7 +766,7 @@ func (s *Server) tryTillSoil(player *session, w *world.World, use protocol.UseIt
 	if use.Direction == 0 { // 不能点击方块底面
 		return false
 	}
-	if w.BlockAt(use.X, use.Y+1, use.Z) != world.AirBlock {
+	if w.BlockAtNoLoad(use.X, use.Y+1, use.Z) != world.AirBlock {
 		return false
 	}
 	name, ok := s.blockNameOf(current)
@@ -662,7 +802,7 @@ func (s *Server) tryTillSoil(player *session, w *world.World, use protocol.UseIt
 	default:
 		return false
 	}
-	if !w.SetBlock(use.X, use.Y, use.Z, nextState) {
+	if !w.SetBlockLoaded(use.X, use.Y, use.Z, nextState) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(nextState))
@@ -697,7 +837,7 @@ func (s *Server) tryTrampleFarmland(dim world.Dimension, w *world.World, surface
 		return
 	}
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(topY)), int(math.Floor(z))
-	if !w.SetBlock(bx, by, bz, dirt) {
+	if !w.SetBlockLoaded(bx, by, bz, dirt) {
 		return
 	}
 	s.broadcastBlockUpdate(dim, bx, by, bz, int32(dirt))
@@ -711,10 +851,10 @@ func (s *Server) tryPlantCrop(player *session, w *world.World, use protocol.UseI
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
-	if !cropPlantReplaceable(w.BlockAt(x, y, z)) {
+	if !cropPlantReplaceable(w.BlockAtNoLoad(x, y, z)) {
 		return false
 	}
-	belowName, ok := s.blockNameOf(w.BlockAt(x, y-1, z))
+	belowName, ok := s.blockNameOf(w.BlockAtNoLoad(x, y-1, z))
 	if !ok {
 		return false
 	}
@@ -737,7 +877,7 @@ func (s *Server) tryPlantCrop(player *session, w *world.World, use protocol.UseI
 	if blockName != netherWartBlockName && cropLightLevel(w, x, y, z) < cropPlaceLight {
 		return false
 	}
-	if !w.SetBlock(x, y, z, state) {
+	if !w.SetBlockLoaded(x, y, z, state) {
 		return false
 	}
 	s.broadcastBlockUpdate(player.dimensionID(), x, y, z, int32(state))
@@ -784,10 +924,10 @@ func (s *Server) tryPlantPitcher(player *session, w *world.World, use protocol.U
 	if _, ok := world.SectionIndex(y + 1); !ok {
 		return false
 	}
-	if !doublePlantReplaceable(w.BlockAt(x, y, z)) || !doublePlantReplaceable(w.BlockAt(x, y+1, z)) {
+	if !doublePlantReplaceable(w.BlockAtNoLoad(x, y, z)) || !doublePlantReplaceable(w.BlockAtNoLoad(x, y+1, z)) {
 		return false
 	}
-	belowName, ok := s.blockNameOf(w.BlockAt(x, y-1, z))
+	belowName, ok := s.blockNameOf(w.BlockAtNoLoad(x, y-1, z))
 	if !ok || belowName != farmlandBlockName {
 		return false
 	}
@@ -806,7 +946,7 @@ func (s *Server) tryPlantPitcher(player *session, w *world.World, use protocol.U
 	if cropLightLevel(w, x, y, z) < cropPlaceLight {
 		return false
 	}
-	if !w.SetBlock(x, y, z, lower) || !w.SetBlock(x, y+1, z, upper) {
+	if !w.SetBlockLoaded(x, y, z, lower) || !w.SetBlockLoaded(x, y+1, z, upper) {
 		return false
 	}
 	s.broadcastBlockUpdate(player.dimensionID(), x, y, z, int32(lower))
@@ -828,15 +968,15 @@ func (s *Server) tickPitcherAt(w *world.World, key containerKey, state uint16) {
 	if upper {
 		lowerY--
 	}
-	lower := w.BlockAt(key.x, lowerY, key.z)
+	lower := w.BlockAtNoLoad(key.x, lowerY, key.z)
 	nextLower, nextUpper, grew := s.pitcherRandomTick(w, key.x, lowerY, key.z, lower)
 	if !grew {
 		return
 	}
-	if w.SetBlock(key.x, lowerY, key.z, nextLower) {
+	if w.SetBlockLoaded(key.x, lowerY, key.z, nextLower) {
 		s.broadcastBlockUpdate(key.dim, key.x, lowerY, key.z, int32(nextLower))
 	}
-	if w.SetBlock(key.x, lowerY+1, key.z, nextUpper) {
+	if w.SetBlockLoaded(key.x, lowerY+1, key.z, nextUpper) {
 		s.broadcastBlockUpdate(key.dim, key.x, lowerY+1, key.z, int32(nextUpper))
 	}
 }
@@ -873,16 +1013,16 @@ func (s *Server) tryPlantCocoa(player *session, w *world.World, use protocol.Use
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
-	if !cropPlantReplaceable(w.BlockAt(x, y, z)) {
+	if !cropPlantReplaceable(w.BlockAtNoLoad(x, y, z)) {
 		return false
 	}
-	attached := w.BlockAt(use.X, use.Y, use.Z)
+	attached := w.BlockAtNoLoad(use.X, use.Y, use.Z)
 	if !registry.BlockTagContains("minecraft:jungle_logs", attached) {
 		return false
 	}
 	facing := oppositeDir(faceNames[use.Direction])
 	state, ok := cocoaStateWithFacing(0, horizontalFacingIndex(facing))
-	if !ok || !w.SetBlock(x, y, z, state) {
+	if !ok || !w.SetBlockLoaded(x, y, z, state) {
 		return false
 	}
 	s.broadcastBlockUpdate(player.dimensionID(), x, y, z, int32(state))
@@ -922,14 +1062,14 @@ func (s *Server) tryGrowStemFruit(w *world.World, key containerKey, state uint16
 	direction := [4][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}[directionIndex]
 	x, z := key.x+direction[0], key.z+direction[1]
 	y := key.y
-	if !w.ChunkLoaded(x, z) || w.BlockAt(x, y, z) != world.AirBlock {
+	if !w.ChunkLoaded(x, z) || w.BlockAtNoLoad(x, y, z) != world.AirBlock {
 		return 0, false
 	}
-	if !registry.BlockTagContains("minecraft:dirt", w.BlockAt(x, y-1, z)) {
+	if !registry.BlockTagContains("minecraft:dirt", w.BlockAtNoLoad(x, y-1, z)) {
 		return 0, false
 	}
 	fruit, ok := registry.BlockStateIDs[fruitName]
-	if !ok || !w.SetBlock(x, y, z, fruit) {
+	if !ok || !w.SetBlockLoaded(x, y, z, fruit) {
 		return 0, false
 	}
 	s.broadcastBlockUpdate(key.dim, x, y, z, int32(fruit))
@@ -1120,7 +1260,7 @@ func (s *Server) tryBoneMeal(player *session, w *world.World, use protocol.UseIt
 	if current != world.AirBlock && !isWaterState(current) && !isLavaState(current) {
 		return false
 	}
-	current = w.BlockAt(target[0], target[1], target[2])
+	current = w.BlockAtNoLoad(target[0], target[1], target[2])
 	if s.applyBoneMeal(w, dim, target, current) {
 		s.consumeHeldItem(player)
 		return true
@@ -1188,7 +1328,7 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 			return false
 		}
 	}
-	if w.SetBlock(pos[0], pos[1], pos[2], next) {
+	if w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 	}
 	s.broadcastWorldEvent(dim, pos, boneMealGrowthEvent, 15)
@@ -1206,7 +1346,7 @@ func (s *Server) applyPitcherBoneMeal(w *world.World, dim world.Dimension, pos [
 	if upper {
 		lowerY--
 	}
-	lower := w.BlockAt(pos[0], lowerY, pos[2])
+	lower := w.BlockAtNoLoad(pos[0], lowerY, pos[2])
 	age, ok := registry.BlockStateAge(lower)
 	if !ok || age >= 4 {
 		return false
@@ -1223,7 +1363,7 @@ func (s *Server) applyPitcherBoneMeal(w *world.World, dim world.Dimension, pos [
 	if !ok {
 		return false
 	}
-	if !w.SetBlock(pos[0], lowerY, pos[2], nextLower) || !w.SetBlock(pos[0], lowerY+1, pos[2], nextUpper) {
+	if !w.SetBlockLoaded(pos[0], lowerY, pos[2], nextLower) || !w.SetBlockLoaded(pos[0], lowerY+1, pos[2], nextUpper) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, pos[0], lowerY, pos[2], int32(nextLower))
@@ -1257,7 +1397,7 @@ func (s *Server) tickCaveVinesAt(w *world.World, key containerKey, state uint16,
 	}
 	if !berries && s.nextInt(100) < caveVinesBerryPercent {
 		if next, ok := caveVinesWithBerries(state, true); ok &&
-			w.SetBlock(key.x, key.y, key.z, next) {
+			w.SetBlockLoaded(key.x, key.y, key.z, next) {
 			s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(next))
 			state, berries = next, true
 		}
@@ -1284,7 +1424,7 @@ func (s *Server) growCaveVines(w *world.World, dim world.Dimension, x, y, z, age
 	if _, ok := world.SectionIndex(belowY); !ok {
 		return false
 	}
-	if w.BlockAt(x, belowY, z) != world.AirBlock {
+	if state, loaded := w.BlockAtLoaded(x, belowY, z); !loaded || state != world.AirBlock {
 		return false
 	}
 	head, ok := caveVinesStateWith(age+1, s.nextInt(100) < caveVinesBerryPercent)
@@ -1295,12 +1435,12 @@ func (s *Server) growCaveVines(w *world.World, dim world.Dimension, x, y, z, age
 	if !ok {
 		return false
 	}
-	if !w.SetBlock(x, belowY, z, head) {
+	if !w.SetBlockLoaded(x, belowY, z, head) {
 		return false
 	}
 	s.registerCrop(dim, x, belowY, z)
 	s.broadcastBlockUpdate(dim, x, belowY, z, int32(head))
-	if w.SetBlock(x, y, z, body) {
+	if w.SetBlockLoaded(x, y, z, body) {
 		s.broadcastBlockUpdate(dim, x, y, z, int32(body))
 	}
 	return true
@@ -1321,7 +1461,7 @@ func (s *Server) pickCaveVines(w *world.World, dim world.Dimension, x, y, z int,
 	if err != nil {
 		return false
 	}
-	if !w.SetBlock(x, y, z, next) {
+	if !w.SetBlockLoaded(x, y, z, next) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(next))
@@ -1349,7 +1489,7 @@ func (s *Server) applyCaveVinesBoneMeal(w *world.World, dim world.Dimension, pos
 	changed := false
 	if !berries {
 		if next, ok := caveVinesWithBerries(state, true); ok &&
-			w.SetBlock(pos[0], pos[1], pos[2], next) {
+			w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 			s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 			changed = true
 		}
@@ -1402,7 +1542,7 @@ func (s *Server) revertAttachedStems(dim world.Dimension, x, y, z int) {
 	directions := [4][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}
 	for _, offset := range directions {
 		cx, cz := x+offset[0], z+offset[1]
-		state := w.BlockAt(cx, y, cz)
+		state := w.BlockAtNoLoad(cx, y, cz)
 		name := blockNameOfState(state)
 		stemName := ""
 		switch name {
@@ -1427,7 +1567,7 @@ func (s *Server) revertAttachedStems(dim world.Dimension, x, y, z int) {
 			continue
 		}
 		stem, ok := registry.BlockStateWithAge(stemDefault, 7)
-		if !ok || !w.SetBlock(cx, y, cz, stem) {
+		if !ok || !w.SetBlockLoaded(cx, y, cz, stem) {
 			continue
 		}
 		s.broadcastBlockUpdate(dim, cx, y, cz, int32(stem))
@@ -1538,7 +1678,7 @@ func (s *Server) tryPickSweetBerries(player *session, w *world.World, use protoc
 		return false
 	}
 	dim := player.dimensionID()
-	if !w.SetBlock(use.X, use.Y, use.Z, next) {
+	if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
@@ -1584,7 +1724,7 @@ func (s *Server) applySweetBerryBoneMeal(w *world.World, dim world.Dimension, po
 	if !ok {
 		return false
 	}
-	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
+	if !w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
@@ -1827,7 +1967,7 @@ func (s *Server) tickBuddingAmethystAt(w *world.World, key containerKey) {
 	if _, ok := world.SectionIndex(y); !ok {
 		return
 	}
-	target := w.BlockAt(x, y, z)
+	target := w.BlockAtNoLoad(x, y, z)
 	name, hasName := s.blockNameOf(target)
 	next := ""
 	switch {
@@ -1850,7 +1990,7 @@ func (s *Server) tickBuddingAmethystAt(w *world.World, key containerKey) {
 	// 原版 getStateForPlacement：facing 取生长方向，waterlogged 取目标位置
 	// 的流体是否为水（满水位水 → 含水，空气/芽 → 不含水）。
 	state, ok := amethystState(next, direction.facingIndex, isWaterState(target))
-	if !ok || !w.SetBlock(x, y, z, state) {
+	if !ok || !w.SetBlockLoaded(x, y, z, state) {
 		return
 	}
 	s.broadcastBlockUpdate(key.dim, x, y, z, int32(state))

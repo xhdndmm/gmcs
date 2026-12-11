@@ -316,7 +316,7 @@ func (s *Server) entityInRain(dim world.Dimension, x, y, z, maxY float64) bool {
 // 原版用 Heightmap.MOTION_BLOCKING 与 BlockState.blocksMotion()；
 // gmcs 用“该状态有碰撞形状”近似（水/火/草/花等不阻挡降水）。
 func skyExposedAt(w *world.World, x, y, z int) bool {
-	column, ok := w.ColumnAt(x, z)
+	column, ok := w.ColumnAtLoaded(x, z)
 	if !ok {
 		return false
 	}

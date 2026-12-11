@@ -672,7 +672,7 @@ func (s *Server) dispenserPlaceVehicle(w *world.World, dim world.Dimension, pos 
 	var yaw float32
 	switch kind {
 	case vehicleBoat:
-		boatTarget := w.BlockAt(tx, ty, tz)
+		boatTarget := w.BlockAtNoLoad(tx, ty, tz)
 		// 原版检查目标位置的流体状态；含水方块（waterlogged）同样含水。
 		if !isWaterState(boatTarget) && !registry.IsWaterloggedState(boatTarget) {
 			return true, false
@@ -684,7 +684,7 @@ func (s *Server) dispenserPlaceVehicle(w *world.World, dim world.Dimension, pos 
 		z = cz + float64(offset[2])*boatOffset
 		yaw = dispenserFacingYaw(facing)
 	case vehicleMinecart:
-		state := w.BlockAt(tx, ty, tz)
+		state := w.BlockAtNoLoad(tx, ty, tz)
 		blockName, props, known := registry.StateProps(state)
 		var yOffset float64
 		switch {
@@ -698,7 +698,7 @@ func (s *Server) dispenserPlaceVehicle(w *world.World, dim world.Dimension, pos 
 			if _, ok := world.SectionIndex(ty - 1); !ok {
 				return true, false
 			}
-			belowName, belowProps, belowKnown := registry.StateProps(w.BlockAt(tx, ty-1, tz))
+			belowName, belowProps, belowKnown := registry.StateProps(w.BlockAtNoLoad(tx, ty-1, tz))
 			if !belowKnown || !strings.Contains(belowName, "rail") {
 				return true, false
 			}
@@ -867,7 +867,7 @@ func (s *Server) dispenserIgnite(dim world.Dimension, pos [3]int, facing string)
 	if _, ok := world.SectionIndex(target[1]); !ok {
 		return false
 	}
-	state := w.BlockAt(target[0], target[1], target[2])
+	state := w.BlockAtNoLoad(target[0], target[1], target[2])
 	if name, ok := s.blockNameOf(state); ok && name == "minecraft:tnt" {
 		if s.primeTntBlock(dim, w, target[0], target[1], target[2]) {
 			return true
@@ -888,7 +888,7 @@ func (s *Server) dispenserPlaceBlock(w *world.World, dim world.Dimension, pos [3
 	if !ok {
 		return false
 	}
-	existing := w.BlockAt(x, y, z)
+	existing := w.BlockAtNoLoad(x, y, z)
 	if existing != world.AirBlock && !isWaterState(existing) && !isLavaState(existing) {
 		return false
 	}
@@ -911,7 +911,7 @@ func (s *Server) dispenserBoneMeal(w *world.World, dim world.Dimension, pos [3]i
 	if _, ok := world.SectionIndex(ty); !ok {
 		return false
 	}
-	state := w.BlockAt(tx, ty, tz)
+	state := w.BlockAtNoLoad(tx, ty, tz)
 	if name, ok := s.blockNameOf(state); !ok || name != "minecraft:grass_block" {
 		return false
 	}
@@ -922,11 +922,11 @@ func (s *Server) dispenserBoneMeal(w *world.World, dim world.Dimension, pos [3]i
 			if _, ok := world.SectionIndex(ty + 1); !ok {
 				continue
 			}
-			ground := w.BlockAt(x, ty, z)
+			ground := w.BlockAtNoLoad(x, ty, z)
 			if name, ok := s.blockNameOf(ground); !ok || name != "minecraft:grass_block" {
 				continue
 			}
-			if w.BlockAt(x, ty+1, z) != world.AirBlock {
+			if w.BlockAtNoLoad(x, ty+1, z) != world.AirBlock {
 				continue
 			}
 			roll := s.nextRandom() % 100
