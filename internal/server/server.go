@@ -339,6 +339,11 @@ type Server struct {
 	raidMu  sync.Mutex
 	raids   map[int32]*raidState
 	raidSeq int32
+	// patrols 是活动巡逻队与巡逻生成冷却（受 patrolMu 保护；内存态，
+	// 不持久化，见 patrol.go）。
+	patrolMu       sync.Mutex
+	patrols        map[int32]*patrolState
+	patrolCooldown int
 	// 结构刷怪笼扫描计数（每 20 tick 一次）。
 	spawnerTicks int
 	// 末影龙与末地水晶（受 entityMu 保护）。
