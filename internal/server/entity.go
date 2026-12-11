@@ -1160,6 +1160,10 @@ type mob struct {
 	// AirTicks/DrownCooldown 是生物水下氧气与溺水伤害间隔。
 	AirTicks      int
 	DrownCooldown int
+	// BubbleColumnVelY 是气泡柱对生物的每 tick 垂直速度（方块/tick）。
+	// 灵魂沙柱持续向上加速、岩浆柱向下加速，离开柱体后按阻力衰减到 0
+	// （见 mobBubbleColumnStep）。瞬时状态，不写入 entities.json。
+	BubbleColumnVelY float64
 	// WardenAnger/WardenDarknessCooldown 是监守者的愤怒值与黑暗脉冲冷却。
 	WardenAnger            int
 	WardenDarknessCooldown int
@@ -2052,6 +2056,61 @@ func mobDespawnDistance(m *mob) float64 {
 	default:
 		return mobDespawnRange
 	}
+}
+
+// 气泡柱对生物的垂直推动。
+//
+// 原版 BubbleColumnBlock.entityInside → Entity.onInsideBubbleColumn 每 tick 给
+// 竖直速度叠加一个小增量（灵魂沙向上、岩浆块向下）并由柱体限制上限。gmcs 的
+// 生物没有连续重力弹道（高度由 mobGroundY 的离散网格吸附决定），因此这里用
+// 一个有界速度场补充垂直位移：柱内加速到上限、离开柱体后按阻力衰减到零。
+// 下列数值是量级近似，未与原版反编译源码逐值对拍。
+const (
+	// mobBubbleRiseAccel 是气泡柱每 tick 的向上加速度（方块/tick）。
+	mobBubbleRiseAccel = 0.05
+	// mobBubbleSinkAccel 是气泡柱每 tick 的向下加速度（方块/tick）。
+	mobBubbleSinkAccel = 0.06
+	// mobBubbleRiseMax / mobBubbleSinkMax 是柱内垂直速度上限（方块/tick），
+	// 保证单 tick 位移有界。
+	mobBubbleRiseMax = 0.4
+	mobBubbleSinkMax = 0.6
+	// mobBubbleDrag 是离开柱体后每 tick 的垂直速度衰减系数。
+	mobBubbleDrag = 0.8
+	// mobBubbleRest 是垂直速度归零阈值（方块/tick）：低于该值即终止推力。
+	mobBubbleRest = 0.02
+)
+
+// mobBubbleColumnStep 推进一次气泡柱对生物的垂直推动，返回是否改变了位置。
+// 灵魂沙柱向上加速、岩浆柱向下加速（均以 mobBubbleRiseMax/mobBubbleSinkMax
+// 为上限），离开柱体后保留惯性但按 mobBubbleDrag 衰减，低于 mobBubbleRest
+// 时归零（推力终止）；被方块挡住时速度清零，避免贴顶/贴底反复累积。
+// 调用方必须持有 entityMu（由 tickMobs 保证）。
+func mobBubbleColumnStep(w *world.World, m *mob) bool {
+	if w == nil || m == nil || m.Dead {
+		return false
+	}
+	inColumn, upward := bubbleColumnAt(w, m.X, m.Y, m.Z)
+	switch {
+	case inColumn && upward:
+		m.BubbleColumnVelY = math.Min(mobBubbleRiseMax, m.BubbleColumnVelY+mobBubbleRiseAccel)
+	case inColumn:
+		m.BubbleColumnVelY = math.Max(-mobBubbleSinkMax, m.BubbleColumnVelY-mobBubbleSinkAccel)
+	default:
+		m.BubbleColumnVelY *= mobBubbleDrag
+		if math.Abs(m.BubbleColumnVelY) < mobBubbleRest {
+			m.BubbleColumnVelY = 0
+			return false
+		}
+	}
+	dy := w.ClipMove(mobBox(m.X, m.Y, m.Z), 1, m.BubbleColumnVelY)
+	if dy != m.BubbleColumnVelY {
+		m.BubbleColumnVelY = 0
+	}
+	if dy == 0 {
+		return false
+	}
+	m.Y += dy
+	return true
 }
 
 // appendMobMove 把特殊 AI 分支内完成的一次移动写入本 tick 的实体同步
@@ -3028,6 +3087,14 @@ func (s *Server) tickMobs(players []*session) {
 		if !stats.stationary && !m.NoAI && !(m.Kind == mobAxolotl && m.AxolotlPlayingDead) {
 			fluidMoved = s.mobFluidPush(mobWorld, m)
 		}
+		// 气泡柱垂直推动：灵魂沙柱把生物向上推、岩浆柱向下拽。与原版
+		// BubbleColumnBlock.entityInside 一样不区分 NoAI，因此放在上面的流体
+		// 漂流条件之外；垂直位移由本函数直接写入 m.Y，AI 的地面吸附在柱内
+		// 不再改高度（见 mobGroundY）。
+		bubbleMoved := mobBubbleColumnStep(mobWorld, m)
+		if bubbleMoved {
+			fluidMoved = true
+		}
 		var airEnv mobEnvironment
 		s.tickMobAir(mobWorld, m, &airEnv)
 		if len(airEnv.packets) > 0 || airEnv.drop {
@@ -3082,6 +3149,10 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			if m.HurtCooldown > 0 {
 				m.HurtCooldown--
+			}
+			if bubbleMoved {
+				// NoAI 生物没有 AI 移动，但气泡柱推动仍要广播给客户端。
+				appendMobMove(m, mobWorld, &moves, &insides, &heads)
 			}
 			continue
 		}

@@ -214,6 +214,61 @@ func boxInWater(w *world.World, box world.Box) bool {
 	return fluidHeightForBox(w, box, waterBlockName) > 0
 }
 
+// 气泡柱推动。
+//
+// 气泡柱方块本身不携带可读的物理信息：原版 BubbleColumnBlock 在放置/更新柱体
+// 时按柱底方块写入 drag 属性（灵魂沙 → 向上拖拽、岩浆块 → 向下拖拽）。gmcs
+// 不建模该属性，改为沿柱体向下找到柱底方块来判定方向，方块读取只在实体确实
+// 位于气泡柱内时发生。
+const (
+	// bubbleColumnBlockName 是气泡柱方块名。
+	bubbleColumnBlockName = "minecraft:bubble_column"
+	// bubbleColumnFeetOffset 是脚部判定抬高量：站在柱顶方块上方时
+	// floor(y+0.1) 落在上一格，不会被误判为仍在柱内（与 feetInBubbleColumn
+	// 的判定一致）。
+	bubbleColumnFeetOffset = 0.1
+	// bubbleColumnMaxDepth 是向下寻找柱底源方块的最大深度，避免异常世界里
+	// 的超长循环。
+	bubbleColumnMaxDepth = 64
+	// bubbleColumnUpSourceName 是让柱体向上推的柱底方块（灵魂沙）。
+	bubbleColumnUpSourceName = "minecraft:soul_sand"
+)
+
+// bubbleColumnAt 报告脚部位置 (x, y+0.1, z) 是否位于气泡柱内，并返回推动
+// 方向：upward=true 表示灵魂沙柱上推，false 表示岩浆柱下拽。不在柱内时
+// upward 无意义。柱底无法识别（空气/未知方块）时按下拽处理，与原版
+// drag=false 的默认语义一致。
+func bubbleColumnAt(w *world.World, x, y, z float64) (inColumn, upward bool) {
+	if w == nil {
+		return false, false
+	}
+	bx := int(math.Floor(x))
+	by := int(math.Floor(y + bubbleColumnFeetOffset))
+	bz := int(math.Floor(z))
+	if _, ok := world.SectionIndex(by); !ok {
+		return false, false
+	}
+	name, ok := registry.BlockNameByState(w.BlockAt(bx, by, bz))
+	if !ok || name != bubbleColumnBlockName {
+		return false, false
+	}
+	for depth := 1; depth <= bubbleColumnMaxDepth; depth++ {
+		base := by - depth
+		if _, ok := world.SectionIndex(base); !ok {
+			break
+		}
+		baseName, ok := registry.BlockNameByState(w.BlockAt(bx, base, bz))
+		if !ok {
+			break
+		}
+		if baseName == bubbleColumnBlockName {
+			continue
+		}
+		return true, baseName == bubbleColumnUpSourceName
+	}
+	return true, false
+}
+
 // itemWaterFlowPush 返回掉落物一帧内受到的水流推动速度增量
 // （原版 Entity.updateFluidHeightAndDoFluidPushing 的水分支）：
 // 遍历碰撞盒覆盖的方块，取水中流向的平均值（流体高度低于 0.4 时按高度缩放），

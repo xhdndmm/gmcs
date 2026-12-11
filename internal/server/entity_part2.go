@@ -175,6 +175,19 @@ func (s *Server) followMobPath(w *world.World, m *mob, speed float64) bool {
 // 空气/水/岩浆先判并携带“上方方块是空气”的结果：常见落地路径只需 2 次
 // 列读取，且不再对空气逐格做方块名二分查找（门判定只在非流体候选上做）。
 func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (float64, bool) {
+	// 气泡柱内的生物由柱体垂直推动（mobBubbleColumnStep）决定高度：AI 水平
+	// 移动（fromY 就是生物当前高度）沿用该高度，避免地面吸附把上浮/下拽中的
+	// 生物重新拉回柱底或柱顶而抵消推动。气泡柱方块不阻挡移动，但周围实心
+	// 方块仍不能被穿过：本函数其余路径靠地面搜索隐式拒绝穿墙，这里需要显式
+	// 碰撞校验；探测类调用（fromY 不是生物当前高度）保持原地面搜索。
+	if math.Abs(fromY-m.Y) < 1e-9 {
+		if inColumn, _ := bubbleColumnAt(w, m.X, m.Y, m.Z); inColumn {
+			if w.Collides(mobBox(float64(x)+0.5, fromY, float64(z)+0.5)) {
+				return fromY, false
+			}
+			return fromY, true
+		}
+	}
 	start := int(math.Floor(fromY)) + 1
 	if maxY := world.WorldMinY + world.WorldHeight - 2; start > maxY {
 		start = maxY

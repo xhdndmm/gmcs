@@ -62,6 +62,14 @@ const (
 	itemWaterBuoyancy = 5.0e-4
 	// itemWaterBuoyancyThreshold 是水中浮力提速的速度阈值（原版 0.06）。
 	itemWaterBuoyancyThreshold = 0.06
+	// itemBubbleRiseAccel / itemBubbleSinkAccel 是气泡柱每 tick 的竖直加速度
+	// （方块/tick），itemBubbleRiseMax / itemBubbleSinkMax 是柱内竖直速度上限。
+	// 对应原版 ItemEntity.onInsideBubbleColumn 的量级近似（灵魂沙上推、
+	// 岩浆块下拽），未与原版反编译源码逐值对拍。
+	itemBubbleRiseAccel = 0.05
+	itemBubbleSinkAccel = 0.06
+	itemBubbleRiseMax   = 0.4
+	itemBubbleSinkMax   = 0.6
 	// 掉落物碰撞盒（与原版 ItemEntity 一致：0.25 见方）。
 	itemHalfWidth = 0.125
 	itemHeight    = 0.25
@@ -410,11 +418,20 @@ func (s *Server) tickItems(players []*session) {
 			continue
 		}
 		startX, startY, startZ := e.X, e.Y, e.Z
+		// 气泡柱推动（原版 ItemEntity 覆写 Entity.onInsideBubbleColumn）：灵魂沙
+		// 柱向上、岩浆柱向下，竖直速度按柱体加速并限制上限。气泡柱分支优先于
+		// 普通水中浮力，避免两个竖直修正互相抵消。
+		inColumn, upward := bubbleColumnAt(w, e.X, e.Y, e.Z)
 		// 是否浸在水中按原版 Entity.updateFluidHeightAndDoFluidPushing 的流体
 		// 顶面规则判定（fluidHeightForBox，含含水方块）：盒底高于水面时不算在
 		// 水中，否则悬在 1/9 高流动水上方的掉落物会一直保持浮力、不下落。
-		inWater := fluidHeightForBox(w, itemBoxAt(e.X, e.Y, e.Z), waterBlockName) > 0
-		if inWater {
+		inWater := !inColumn && fluidHeightForBox(w, itemBoxAt(e.X, e.Y, e.Z), waterBlockName) > 0
+		switch {
+		case inColumn && upward:
+			e.VelY = math.Min(itemBubbleRiseMax, e.VelY+itemBubbleRiseAccel)
+		case inColumn:
+			e.VelY = math.Max(-itemBubbleSinkMax, e.VelY-itemBubbleSinkAccel)
+		case inWater:
 			// 水流推动（原版 Entity.updateFluidHeightAndDoFluidPushing + FlowingFluid.getFlow）。
 			flowX, flowY, flowZ := s.itemWaterFlowPush(w, itemBoxAt(e.X, e.Y, e.Z), e.VelX, e.VelZ)
 			e.VelX += flowX
@@ -427,7 +444,7 @@ func (s *Server) tickItems(players []*session) {
 			if e.VelY < itemWaterBuoyancyThreshold {
 				e.VelY += itemWaterBuoyancy
 			}
-		} else {
+		default:
 			e.VelY -= itemGravityPerTick
 		}
 		// 逐轴移动（Y → X → Z，与原版一致）：速度取碰撞裁剪后的实际位移
