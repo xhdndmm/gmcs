@@ -373,7 +373,7 @@ func TestOfflineLoginAndPlayFlow(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Serve() after cancellation: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testShutdownWait()):
 		t.Fatal("Serve() did not stop after context cancellation")
 	}
 
