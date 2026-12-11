@@ -910,6 +910,11 @@ type mob struct {
 	// tick，到 0 时转为成年（原版 BABY_START_AGE = -24000）。
 	Baby     bool
 	AgeTicks int
+	// TadpoleAge 是蝌蚪的成长计时（原版 Tadpole.age：每 tick +1，达到
+	// mobTadpoleGrowTicks 后长成青蛙，见 froglight.go）。entities_file.go
+	// 没有对应字段，因此不随 entities.json 持久化；重载后的蝌蚪从 0 重新
+	// 计时（不会立即成长）。
+	TadpoleAge int
 	// TicksLived 只用于猫/豹猫的 removeWhenFarAway 成年门槛，饱和在
 	// 2401，避免为所有生物增加更大的计时字段。
 	TicksLived uint16
@@ -2399,6 +2404,8 @@ func (s *Server) tickMobs(players []*session) {
 	// 疣猪兽在主世界停留过久后转化为僵尸疣猪兽：锁内只排队，解锁后
 	// 再生成新实体；事件稀少，无转化的帧不分配切片。
 	var hoglinConversions []pendingHoglinConversion
+	// 蝌蚪成长同样在锁内移除旧实体、锁外生成青蛙（见 froglight.go）。
+	var tadpoleGrowths []pendingTadpoleGrowth
 	// 雪傀儡雪迹同理：锁内只记录位置，解锁后再写方块并广播。
 	var snowTrails []pendingSnowTrail
 	var catGifts []pendingCatGift
@@ -2889,6 +2896,23 @@ func (s *Server) tickMobs(players []*session) {
 				if m.Kind == mobTurtle {
 					turtleScutes = append(turtleScutes, pendingTurtleScute{dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
 				}
+			}
+		}
+		// 蝌蚪成长：计时每 tick +1，达到 mobTadpoleGrowTicks 后替换为青蛙
+		// （原版 Tadpole 的 age 累计与 ageUp）。旧实体在锁内移除，青蛙在
+		// 锁外生成：addMobSpawn 需要重新获取 entityMu，且变体要按蝌蚪所在
+		// 位置的群系判定。
+		if m.Kind == mobTadpole {
+			m.TadpoleAge++
+			if m.TadpoleAge >= mobTadpoleGrowTicks {
+				delete(s.mobs, id)
+				removals = append(removals, id)
+				tadpoleGrowths = append(tadpoleGrowths, pendingTadpoleGrowth{
+					id: id, dim: m.Dim, x: m.X, y: m.Y, z: m.Z,
+					yaw: m.Yaw, pitch: m.Pitch,
+					name: m.CustomName, nameVisible: m.CustomNameVisible,
+				})
+				continue
 			}
 		}
 		// 和平难度：只清除官方 Monster 类别，中立生物与生物盟友保留。
@@ -4306,6 +4330,10 @@ func (s *Server) tickMobs(players []*session) {
 	// 客户端看到的行为与原版转化（旧实体移除 + 新实体生成）一致。
 	for _, conversion := range hoglinConversions {
 		s.addMob(conversion.dim, mobZoglin, conversion.x, conversion.y, conversion.z)
+	}
+	// 蝌蚪成长：旧实体的 Destroy 包已在上方广播，这里在原位置生成青蛙。
+	for _, growth := range tadpoleGrowths {
+		s.applyTadpoleGrowth(growth)
 	}
 	// 移动过的生物通知压力板（原版 Entity.checkInsideBlocks 在移动后调用）。
 	for _, inside := range insides {
