@@ -2379,6 +2379,11 @@ func (s *Server) spawnMobLootItem(dim world.Dimension, x, y, z float64, name str
 	if err != nil {
 		return
 	}
+	s.spawnMobLootStack(dim, stack, x, y, z)
+}
+
+// spawnMobLootStack 在生物死亡位置生成一个掉落物堆栈（带随机水平速度）。
+func (s *Server) spawnMobLootStack(dim world.Dimension, stack item.Stack, x, y, z float64) {
 	vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
 	vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
 	s.spawnItem(dim, stack, x, y+0.5, z, vx, 0.2, vz, mobDropPickupDelay)
@@ -2408,6 +2413,9 @@ func chargedCreeperHead(kind mobKind) string {
 // 常规掉落 + uniform(0..等级)，蜘蛛眼同样附加。playerKill 用于原版
 // “killed_by_player”条件的掉落（湿海绵、金锭、潮汐纹饰模板）。
 //
+// 数据包为 minecraft:entities/<mob> 注册了战利品表时，该表完全替代
+// 下方的硬编码掉落；没有表时保持硬编码行为不变。表在首次查询时惰性加载。
+//
 // 返回值报告死亡位置 8 格内是否存在幽匿催化剂：存在时死亡经验已转换为
 // sculk charge（原版 SculkCatalystBlockEntity 监听 ENTITY_DIE 后调用
 // LivingEntity.skipDropExperience），调用方不应再生成经验球。
@@ -2421,6 +2429,18 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 	}
 	// 原版动物战利品表带 is_baby 条件：幼年 Animal 不掉落物品。
 	if baby && mobVanillaCategoryOf(kind) == vanillaMobCreature {
+		return sculkConsumed
+	}
+	// 数据包注册了该生物的实体战利品表时，用它抽取的结果完全替代下方的
+	// 硬编码掉落；没有表时保持 switch 的原有行为。
+	s.ensureLootTablesLoaded()
+	if table, found := s.lootTableByID(mobLootTableID(mobKinds[kind].name)); found {
+		for _, stack := range rollLootTable(s, table, lootRollContext{
+			KilledByPlayer: playerKill,
+			Luck:           looting,
+		}) {
+			s.spawnMobLootStack(dim, stack, x, y, z)
+		}
 		return sculkConsumed
 	}
 	switch kind {

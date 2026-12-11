@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
@@ -1056,6 +1058,55 @@ func (s *Server) lootTableByID(id string) (lootTable, bool) {
 	defer s.lootMu.Unlock()
 	table, ok := s.lootTables[normalized]
 	return table, ok
+}
+
+// lootDatapackLoadedMarker 是 lootTables 中的内部哨兵键，记录世界目录下的
+// 数据包战利品表是否已经惰性加载过。正常 id 经 normalizeLootTableID 规范化
+// 后必含命名空间，不会与该键冲突。
+const lootDatapackLoadedMarker = "\x00loot-datapack-loaded"
+
+// lootDatapackLoadMu 串行化数据包战利品表的首次扫描；后到的并发查询在
+// 取得锁后通过哨兵键确认加载已完成，不再重复扫描。
+var lootDatapackLoadMu sync.Mutex
+
+// mobLootTableID 返回生物对应的实体战利品表 id：minecraft:zombie ->
+// minecraft:entities/zombie；无命名空间的名称按 minecraft 处理。
+func mobLootTableID(mobName string) string {
+	if namespace, path, ok := strings.Cut(mobName, ":"); ok {
+		return namespace + ":entities/" + path
+	}
+	return "minecraft:entities/" + mobName
+}
+
+// ensureLootTablesLoaded 在首次查询实体战利品表时加载世界目录下的数据包
+// 战利品表（每服务器一次），复用 loadLootTableDatapack。加载失败时记录
+// 警告，已成功注册的表保持可用，缺失的表回退到硬编码掉落。
+func (s *Server) ensureLootTablesLoaded() {
+	s.lootMu.Lock()
+	_, loaded := s.lootTables[lootDatapackLoadedMarker]
+	s.lootMu.Unlock()
+	if loaded {
+		return
+	}
+
+	lootDatapackLoadMu.Lock()
+	defer lootDatapackLoadMu.Unlock()
+	s.lootMu.Lock()
+	_, loaded = s.lootTables[lootDatapackLoadedMarker]
+	s.lootMu.Unlock()
+	if loaded {
+		return
+	}
+
+	if err := s.loadLootTableDatapack(s.config.WorldDir); err != nil {
+		slog.Warn("加载战利品表数据包失败", "dir", s.config.WorldDir, "error", err)
+	}
+	s.lootMu.Lock()
+	if s.lootTables == nil {
+		s.lootTables = make(map[string]lootTable)
+	}
+	s.lootTables[lootDatapackLoadedMarker] = lootTable{}
+	s.lootMu.Unlock()
 }
 
 // loadLootTableJSON 解析并注册一张战利品表。与 registerLootTable 不同，
