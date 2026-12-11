@@ -74,6 +74,7 @@ var commands = []commandSpec{
 	{Name: "enchant", ArgName: "enchantment", Level: 2, Node: "gmcs.command.enchant"},
 	{Name: "tp", ArgName: "target", Level: 2, Node: "gmcs.command.tp"},
 	{Name: "give", ArgName: "item", Level: 2, Node: "gmcs.command.give"},
+	{Name: "item", ArgName: "replace entity|block", Level: 2, Node: "gmcs.command.item"},
 	{Name: "loot", ArgName: "give|spawn", Level: 2, Node: "gmcs.command.loot"},
 	{Name: "time", ArgName: "value", Level: 2, Node: "gmcs.command.time"},
 	{Name: "weather", ArgName: "type", Level: 2, Node: "gmcs.command.weather"},
@@ -396,6 +397,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleTeleportCommand(player, source, argument)
 	case "give":
 		s.handleGiveCommand(player, source, argument)
+	case "item":
+		s.handleItemCommand(player, source, argument)
 	case "loot":
 		s.handleLootCommand(player, source, argument)
 	case "time":
@@ -1352,6 +1355,7 @@ var commandDescriptions = map[string]string{
 	"enchant":       "/enchant [<目标>] <附魔> [等级] — 给主手物品附加附魔（目标支持选择器）",
 	"tp":            "/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]] — 传送（支持 ~/^ 与选择器）",
 	"give":          "/give <物品> [数量] [目标] — 给予自己或目标物品（支持选择器）",
+	"item":          "/item replace entity <目标> <槽位> with <物品> [数量] | /item replace block <x> <y> <z> <槽位> with <物品> [数量] — 替换玩家槽位或容器槽位中的物品",
 	"loot":          "/loot give <目标> loot <战利品表> | /loot spawn <x> <y> <z> loot <战利品表> — 给予或生成战利品表掉落",
 	"time":          "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
 	"weather":       "/weather <clear|rain|thunder> [秒] — 设置天气",
