@@ -143,6 +143,8 @@ func saplingTreeBlocks(kind saplingTreeKind, trunkHeight int, log, leaves uint16
 				}
 			}
 		}
+		// 云杉树顶再补一格树叶，保持锥形收尖。
+		blocks = append(blocks, saplingTreeBlock{dy: top + 1, state: leaves})
 	} else {
 		// 团块树冠：树顶下两层 5×5（去掉四角），树干顶端一层十字，
 		// 树顶上方再补一层十字树叶。
