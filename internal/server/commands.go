@@ -1356,7 +1356,7 @@ var commandDescriptions = map[string]string{
 	"tp":            "/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]] — 传送（支持 ~/^ 与选择器）",
 	"give":          "/give <物品> [数量] [目标] — 给予自己或目标物品（支持选择器）",
 	"item":          "/item replace entity <目标> <槽位> with <物品> [数量] | /item replace block <x> <y> <z> <槽位> with <物品> [数量] — 替换玩家槽位或容器槽位中的物品",
-	"loot":          "/loot give <目标> loot <战利品表> | /loot spawn <x> <y> <z> loot <战利品表> — 给予或生成战利品表掉落",
+	"loot":          "/loot give <目标> loot <战利品表> | /loot spawn <x> <y> <z> loot <战利品表> | /loot insert <x> <y> <z> loot <战利品表> | /loot replace block <x> <y> <z> <槽位> loot <战利品表> — 给予、生成、插入容器或替换容器槽位的战利品表掉落",
 	"time":          "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
 	"weather":       "/weather <clear|rain|thunder> [秒] — 设置天气",
 	"difficulty":    "/difficulty [peaceful|easy|normal|hard] — 查看/设置世界难度",
