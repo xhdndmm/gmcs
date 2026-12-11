@@ -79,7 +79,7 @@ func TestBubbleColumnAtDirection(t *testing.T) {
 		t.Fatalf("soul sand column: inColumn=%v upward=%v, want true/true", inColumn, upward)
 	}
 	// 柱体中上部也要能沿柱体找到柱底方向。
-	if inColumn, upward := bubbleColumnAt(w, float64(x)+0.5, float64(base+2.5), float64(z)+0.5); !inColumn || !upward {
+	if inColumn, upward := bubbleColumnAt(w, float64(x)+0.5, float64(base)+2.5, float64(z)+0.5); !inColumn || !upward {
 		t.Fatalf("soul sand column upper part: inColumn=%v upward=%v, want true/true", inColumn, upward)
 	}
 	// 站在柱顶方块上方不算在柱内（脚部判定抬高 0.1）。

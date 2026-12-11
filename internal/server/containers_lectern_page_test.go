@@ -169,7 +169,7 @@ func TestLecternUnchangedPageSendsNoPagePacket(t *testing.T) {
 // TestLecternInvalidButtonIgnored 验证无效按钮编号不改变页码、不下发页码包；
 // 越界跳转按 clamp 落在最后一页，且已在最后一页时不再下发。
 func TestLecternInvalidButtonIgnored(t *testing.T) {
-	s := newLecternPageSetup(t, "LecternPageInvalid")
+	s := newLecternPageSetup(t, "LecternBad")
 	if got := s.readPage(t); got != 0 {
 		t.Fatalf("打开时页码 = %d, want 0", got)
 	}
@@ -200,7 +200,7 @@ func TestLecternInvalidButtonIgnored(t *testing.T) {
 // TestLecternPageButtonIgnoredForOtherWindows 验证错误窗口编号与非讲台窗口的
 // 按钮包都不会改变讲台页码或下发页码包。
 func TestLecternPageButtonIgnoredForOtherWindows(t *testing.T) {
-	s := newLecternPageSetup(t, "LecternPageOtherWindow")
+	s := newLecternPageSetup(t, "LecternOther")
 	if got := s.readPage(t); got != 0 {
 		t.Fatalf("打开时页码 = %d, want 0", got)
 	}
@@ -227,8 +227,12 @@ func TestLecternPageButtonIgnoredForOtherWindows(t *testing.T) {
 	sendContainerButtonClick(t, s.conn, chestWindow, lecternPageJumpStart+3)
 	s.expectNoPagePacket(t, "非讲台窗口的页码按钮")
 
-	// 重新打开讲台：页码应保持之前的页 1（关闭时写回方块实体）。
+	// 重新打开讲台：服务端会分配新的窗口编号；页码应保持之前的页 1
+	// （关闭时写回方块实体）。
 	sendUseItemOn(t, s.conn, s.pos[0], s.pos[1], s.pos[2], 1)
+	reopenedWindow, _ := openScreen(t, s.conn)
+	s.windowID = reopenedWindow
+	expectPlayPacket(t, s.conn, protocol.PlayPacketIDContainerSetContent)
 	reopened := s.readPage(t)
 	if reopened != 1 {
 		t.Fatalf("重新打开讲台后页码 = %d, want 1", reopened)

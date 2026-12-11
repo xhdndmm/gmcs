@@ -85,7 +85,7 @@ func TestAdvancementEnterBlockTriggerMatchesStateProperties(t *testing.T) {
   "criteria": {
     "enter": {
       "trigger": "minecraft:enter_block",
-      "conditions": {"block": "minecraft:oak_log", "state": {"axis": "x"}}
+      "conditions": {"block": "minecraft:furnace", "state": {"facing": "north"}}
     }
   }
 }`,
@@ -94,28 +94,28 @@ func TestAdvancementEnterBlockTriggerMatchesStateProperties(t *testing.T) {
 	player := trialChamberTestPlayer(t, instance, 8.5, float64(feetY), 8.5)
 	gameWorld := instance.testWorld()
 
-	axisY, ok := registry.BlockStateWithProps("minecraft:oak_log", map[string]string{"axis": "y"})
+	facingSouth, ok := registry.BlockStateWithProps("minecraft:furnace", map[string]string{"facing": "south", "lit": "false"})
 	if !ok {
-		t.Fatal("未找到 oak_log[axis=y] 状态")
+		t.Fatal("未找到 furnace[facing=south] 状态")
 	}
-	if !gameWorld.SetBlock(9, feetY, 8, axisY) {
-		t.Fatal("放置 oak_log[axis=y] 失败")
+	if !gameWorld.SetBlock(9, feetY, 8, facingSouth) {
+		t.Fatal("放置 furnace[facing=south] 失败")
 	}
 	player.setPlayerPosition(9.5, float64(feetY), 8.5, 0, 0)
 	if instance.advancementCompleted(player, "test:enter_log_x") {
-		t.Fatal("axis=y 不应完成 axis=x 条件")
+		t.Fatal("facing=south 不应完成 facing=north 条件")
 	}
 
-	axisX, ok := registry.BlockStateWithProps("minecraft:oak_log", map[string]string{"axis": "x"})
+	facingNorth, ok := registry.BlockStateWithProps("minecraft:furnace", map[string]string{"facing": "north", "lit": "false"})
 	if !ok {
-		t.Fatal("未找到 oak_log[axis=x] 状态")
+		t.Fatal("未找到 furnace[facing=north] 状态")
 	}
-	if !gameWorld.SetBlock(10, feetY, 8, axisX) {
-		t.Fatal("放置 oak_log[axis=x] 失败")
+	if !gameWorld.SetBlock(10, feetY, 8, facingNorth) {
+		t.Fatal("放置 furnace[facing=north] 失败")
 	}
 	player.setPlayerPosition(10.5, float64(feetY), 8.5, 0, 0)
 	if !instance.advancementCompleted(player, "test:enter_log_x") {
-		t.Fatal("axis=x 应完成 axis=x 条件")
+		t.Fatal("facing=north 应完成 facing=north 条件")
 	}
 }
 
