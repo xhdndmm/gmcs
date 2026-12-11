@@ -170,6 +170,12 @@ func prefetchWorkerCount(highPerformance bool, procs int) int {
 	if procs < 1 {
 		procs = 1
 	}
+	// 2 核及以下只保留一个预生成 worker：区块生成是 CPU 密集任务，多个
+	// worker 会与 Tick/GC 抢核，低配机器上表现为周期性 tick 超时。吞吐
+	// 让位于可玩性，客户端仍会收到后台流式区块。
+	if procs <= 2 {
+		return 1
+	}
 	if limit > procs {
 		return procs
 	}
@@ -526,6 +532,17 @@ func (w *World) GroundY(x, z int) (float64, bool) {
 	return float64(y + 1), true
 }
 
+// TopBlockLoaded 读取已加载区块列顶，区块不在内存时返回 false；不触发加载。
+func (w *World) TopBlockLoaded(x, z int) (uint16, int, bool) {
+	w.mu.RLock()
+	chunk := w.chunks[ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}]
+	w.mu.RUnlock()
+	if chunk == nil {
+		return 0, 0, false
+	}
+	return chunk.TopBlock(floorMod(x, SectionSize), floorMod(z, SectionSize))
+}
+
 // TopBlock 返回世界坐标 (x, z) 处最高的非空气方块（包括水）。
 func (w *World) TopBlock(x, z int) (uint16, int, bool) {
 	chunk, err := w.Chunk(floorDiv(x, SectionSize), floorDiv(z, SectionSize))
@@ -533,6 +550,18 @@ func (w *World) TopBlock(x, z int) (uint16, int, bool) {
 		return 0, 0, false
 	}
 	return chunk.TopBlock(floorMod(x, SectionSize), floorMod(z, SectionSize))
+}
+
+// ColumnAtLoaded 读取已加载区块的方块列信息，区块不在内存时返回 false；
+// 不触发磁盘加载或地形生成（供随机刻/天气抽样使用）。
+func (w *World) ColumnAtLoaded(x, z int) (Column, bool) {
+	w.mu.RLock()
+	chunk, ok := w.chunks[ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}]
+	w.mu.RUnlock()
+	if !ok {
+		return Column{}, false
+	}
+	return chunk.Column(floorMod(x, SectionSize), floorMod(z, SectionSize)), true
 }
 
 // ColumnAt 返回世界坐标 (x, z) 对应列的高度信息（按列缓存，方块修改后失效）。
@@ -544,6 +573,30 @@ func (w *World) ColumnAt(x, z int) (Column, bool) {
 		return Column{}, false
 	}
 	return chunk.Column(floorMod(x, SectionSize), floorMod(z, SectionSize)), true
+}
+
+// BlockAtLoaded 读取已加载区块上的方块状态，区块不在内存时返回 ok=false。
+// 与 BlockAt 不同，它绝不触发磁盘加载或地形生成，适合随机刻/天气抽样等
+// “只处理已加载区块”的路径（原版随机刻只发生在 ticking chunk 中）。
+func (w *World) BlockAtLoaded(x, y, z int) (uint16, bool) {
+	if _, ok := SectionIndex(y); !ok {
+		return AirBlock, false
+	}
+	w.mu.RLock()
+	chunk, ok := w.chunks[ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}]
+	w.mu.RUnlock()
+	if !ok {
+		return AirBlock, false
+	}
+	return chunk.GetBlockState(floorMod(x, SectionSize), y, floorMod(z, SectionSize)), true
+}
+
+// BlockAtNoLoad 与 BlockAt 相同，但区块不在内存时直接返回空气，绝不触发
+// 磁盘加载或地形生成。Tick 线程上的方块更新级联、随机刻与红石观察者
+// 必须使用它（未加载区块本来就不参与模拟）。
+func (w *World) BlockAtNoLoad(x, y, z int) uint16 {
+	state, _ := w.BlockAtLoaded(x, y, z)
+	return state
 }
 
 // BlockAt 返回世界坐标处方块的方块状态；超出世界高度或区块不可用时返回空气。
@@ -596,12 +649,35 @@ func (w *World) SetBlock(x, y, z int, state uint16) bool {
 	if err != nil {
 		return false
 	}
+	w.setBlockInChunk(chunk, x, y, z, state)
+	return true
+}
+
+// SetBlockLoaded 与 SetBlock 相同，但区块不在内存时返回 false，绝不触发
+// 磁盘加载或地形生成。随机刻/方块更新级联等 Tick 线程路径必须使用它：
+// 旧实现先 ChunkLoaded 再 SetBlock，卸载竞态下会在 Tick 线程同步生成区块
+// （实测可在低配机器造成数秒 tick 停顿）。
+func (w *World) SetBlockLoaded(x, y, z int, state uint16) bool {
+	if _, ok := SectionIndex(y); !ok {
+		return false
+	}
+	w.mu.RLock()
+	chunk := w.chunks[ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}]
+	w.mu.RUnlock()
+	if chunk == nil {
+		return false
+	}
+	w.setBlockInChunk(chunk, x, y, z, state)
+	return true
+}
+
+// setBlockInChunk 在已解析的区块上写入方块并执行增量光照/脏标记。
+func (w *World) setBlockInChunk(chunk *Chunk, x, y, z int, state uint16) {
 	localX, localZ := floorMod(x, SectionSize), floorMod(z, SectionSize)
 	oldState := chunk.GetBlockState(localX, y, localZ)
 	chunk.SetBlockState(localX, y, localZ, state)
 	w.updateLight(x, y, z, oldState, state)
 	w.MarkDirty(chunk)
-	return true
 }
 
 // BlockEntityAt 返回世界坐标处的方块实体数据；不存在时返回空数据。

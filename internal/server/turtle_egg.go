@@ -82,10 +82,10 @@ func (s *Server) turtleEggLayFor(w *world.World, m *mob) (pendingTurtleEggLay, b
 		return pendingTurtleEggLay{}, false
 	}
 	bx, by, bz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
-	if w.BlockAt(bx, by, bz) != world.AirBlock {
+	if w.BlockAtNoLoad(bx, by, bz) != world.AirBlock {
 		return pendingTurtleEggLay{}, false
 	}
-	if !registry.BlockTagContains(turtleEggSandTag, w.BlockAt(bx, by-1, bz)) {
+	if !registry.BlockTagContains(turtleEggSandTag, w.BlockAtNoLoad(bx, by-1, bz)) {
 		return pendingTurtleEggLay{}, false
 	}
 	state, ok := turtleEggState(1+s.nextInt(turtleEggMaxClusterEggs), 0)
@@ -99,7 +99,7 @@ func (s *Server) turtleEggLayFor(w *world.World, m *mob) (pendingTurtleEggLay, b
 // 已被其它方块占用时静默放弃，避免覆盖并发写入的方块。
 func (s *Server) applyTurtleEggLay(lay pendingTurtleEggLay) bool {
 	w := s.worldFor(lay.dim)
-	if w == nil || w.BlockAt(lay.x, lay.y, lay.z) != world.AirBlock {
+	if w == nil || w.BlockAtNoLoad(lay.x, lay.y, lay.z) != world.AirBlock {
 		return false
 	}
 	if !w.SetBlock(lay.x, lay.y, lay.z, lay.state) {

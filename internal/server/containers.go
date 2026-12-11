@@ -1568,7 +1568,7 @@ func chiseledBookshelfState(current uint16, slots *[chiseledBookshelfSlots]item.
 // 方块更新，让客户端显示/隐藏书。方块实体是内容权威来源；状态同步失败只
 // 记录日志，不回滚已经保存的实体内容。
 func (s *Server) syncChiseledBookshelfState(dim world.Dimension, w *world.World, pos [3]int, slots *[chiseledBookshelfSlots]item.Stack) bool {
-	current := w.BlockAt(pos[0], pos[1], pos[2])
+	current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	next, ok := chiseledBookshelfState(current, slots)
 	if !ok {
 		slog.Error("雕纹书架方块状态无法同步", "x", pos[0], "y", pos[1], "z", pos[2], "state", current)

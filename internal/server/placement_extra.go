@@ -84,7 +84,7 @@ func stairsStateParts(name string, state uint16) (half, facing, shape int, wet b
 
 // stairsPartsAt 返回该位置台阶的 (half, facing)，非台阶返回 ok=false。
 func (s *Server) stairsPartsAt(w *world.World, x, y, z int) (half, facing int, ok bool) {
-	state := w.BlockAt(x, y, z)
+	state := w.BlockAtNoLoad(x, y, z)
 	name, hasName := s.blockNameOf(state)
 	if !hasName {
 		return 0, 0, false
@@ -134,7 +134,7 @@ func (s *Server) stairsShapeFor(w *world.World, x, y, z, half, facing int) int {
 
 // refreshStairsShape 重算某格台阶的 shape 并广播结果（非台阶方块直接返回）。
 func (s *Server) refreshStairsShape(dim world.Dimension, w *world.World, x, y, z int) {
-	state := w.BlockAt(x, y, z)
+	state := w.BlockAtNoLoad(x, y, z)
 	name, ok := s.blockNameOf(state)
 	if !ok {
 		return
@@ -192,7 +192,7 @@ func (s *Server) placeBed(player *session, w *world.World, dim world.Dimension, 
 	headX, headZ := x+offset[0], z+offset[2]
 	footState := table[facing][bedPartFoot]
 	headState := table[facing][bedPartHead]
-	if !replaceableForPlacement(w.BlockAt(x, y, z)) || !replaceableForPlacement(w.BlockAt(headX, y, headZ)) {
+	if !replaceableForPlacement(w.BlockAtNoLoad(x, y, z)) || !replaceableForPlacement(w.BlockAtNoLoad(headX, y, headZ)) {
 		return false
 	}
 	if !supportedBelow(w, x, y, z) || !supportedBelow(w, headX, y, headZ) {
@@ -233,7 +233,7 @@ func (s *Server) removeBedPair(w *world.World, dim world.Dimension, x, y, z int,
 	if part == bedPartHead {
 		siblingX, siblingZ = x-offset[0], z-offset[2]
 	}
-	other := w.BlockAt(siblingX, y, siblingZ)
+	other := w.BlockAtNoLoad(siblingX, y, siblingZ)
 	otherName, ok := s.blockNameOf(other)
 	if !ok || otherName != name {
 		return
@@ -302,7 +302,7 @@ func replaceableForPlacement(state uint16) bool {
 
 // supportedBelow 报告 (x, y, z) 下方是否有可支撑的方块（用于床的 canSurvive 近似）。
 func supportedBelow(w *world.World, x, y, z int) bool {
-	below := w.BlockAt(x, y-1, z)
+	below := w.BlockAtNoLoad(x, y-1, z)
 	if below == world.AirBlock || registry.IsWaterState(below) || registry.IsLavaState(below) {
 		return false
 	}
@@ -317,7 +317,7 @@ func scaffoldingDistance(w *world.World, x, y, z int) int {
 	if fullBlockSupportAt(w, x, y-1, z) {
 		return 0
 	}
-	if below := w.BlockAt(x, y-1, z); blockNameOfState(below) == "minecraft:scaffolding" {
+	if below := w.BlockAtNoLoad(x, y-1, z); blockNameOfState(below) == "minecraft:scaffolding" {
 		if _, props, ok := registry.StateProps(below); ok {
 			if d, err := strconv.Atoi(props["distance"]); err == nil && d >= 0 && d <= 7 {
 				distance = d
@@ -325,7 +325,7 @@ func scaffoldingDistance(w *world.World, x, y, z int) int {
 		}
 	}
 	for _, d := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
-		if neighbor := w.BlockAt(x+d[0], y, z+d[1]); blockNameOfState(neighbor) == "minecraft:scaffolding" {
+		if neighbor := w.BlockAtNoLoad(x+d[0], y, z+d[1]); blockNameOfState(neighbor) == "minecraft:scaffolding" {
 			if _, props, ok := registry.StateProps(neighbor); ok {
 				if nd, err := strconv.Atoi(props["distance"]); err == nil && nd+1 < distance {
 					distance = nd + 1
@@ -347,11 +347,11 @@ func scaffoldingCanSurvive(w *world.World, x, y, z int) bool {
 // 下方为水时 bottom=true；目标格本身是水时 waterlogged=true。
 func scaffoldingPlacementState(w *world.World, x, y, z int) (uint16, bool) {
 	distance := scaffoldingDistance(w, x, y, z)
-	bottom := isWaterState(w.BlockAt(x, y-1, z))
-	waterlogged := isWaterState(w.BlockAt(x, y, z))
+	bottom := isWaterState(w.BlockAtNoLoad(x, y-1, z))
+	waterlogged := isWaterState(w.BlockAtNoLoad(x, y, z))
 	// 传播时目标位置已经是脚手架：保留其 waterlogged，不能被“当前方块
 	// 不是水”误清掉；放置时目标格为水才设置 waterlogged=true。
-	if current := w.BlockAt(x, y, z); blockNameOfState(current) == "minecraft:scaffolding" {
+	if current := w.BlockAtNoLoad(x, y, z); blockNameOfState(current) == "minecraft:scaffolding" {
 		if _, props, ok := registry.StateProps(current); ok {
 			waterlogged = props["waterlogged"] == "true"
 		}
@@ -375,7 +375,7 @@ func (s *Server) propagateScaffoldingDistances(dim world.Dimension, w *world.Wor
 		network = append(network, pos)
 		for _, d := range [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}} {
 			next := [3]int{pos[0] + d[0], pos[1] + d[1], pos[2] + d[2]}
-			if seen[next] || blockNameOfState(w.BlockAt(next[0], next[1], next[2])) != "minecraft:scaffolding" {
+			if seen[next] || blockNameOfState(w.BlockAtNoLoad(next[0], next[1], next[2])) != "minecraft:scaffolding" {
 				continue
 			}
 			seen[next] = true
@@ -385,7 +385,7 @@ func (s *Server) propagateScaffoldingDistances(dim world.Dimension, w *world.Wor
 	for pass := 0; pass < 8; pass++ {
 		changed := false
 		for _, pos := range network {
-			current := w.BlockAt(pos[0], pos[1], pos[2])
+			current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 			if blockNameOfState(current) != "minecraft:scaffolding" {
 				continue
 			}
@@ -414,7 +414,7 @@ func (s *Server) updateScaffoldingAfterRemoval(dim world.Dimension, w *world.Wor
 	walk = func(pos [3]int) {
 		for _, d := range [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}} {
 			next := [3]int{pos[0] + d[0], pos[1] + d[1], pos[2] + d[2]}
-			if visited[next] || blockNameOfState(w.BlockAt(next[0], next[1], next[2])) != "minecraft:scaffolding" {
+			if visited[next] || blockNameOfState(w.BlockAtNoLoad(next[0], next[1], next[2])) != "minecraft:scaffolding" {
 				continue
 			}
 			visited[next] = true
@@ -422,7 +422,7 @@ func (s *Server) updateScaffoldingAfterRemoval(dim world.Dimension, w *world.Wor
 				s.propagateScaffoldingDistances(dim, w, next)
 				continue
 			}
-			state := w.BlockAt(next[0], next[1], next[2])
+			state := w.BlockAtNoLoad(next[0], next[1], next[2])
 			if !w.SetBlock(next[0], next[1], next[2], world.AirBlock) {
 				continue
 			}
@@ -461,7 +461,7 @@ func hangingSignPlacement(w *world.World, name string, yaw float32, use protocol
 
 // fullBlockSupportAt 报告该位置是否有完整 1×1×1 碰撞面，可提供中心向下支撑。
 func fullBlockSupportAt(w *world.World, x, y, z int) bool {
-	state := w.BlockAt(x, y, z)
+	state := w.BlockAtNoLoad(x, y, z)
 	if state == world.AirBlock {
 		return false
 	}

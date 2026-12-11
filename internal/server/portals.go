@@ -94,9 +94,9 @@ type portalInterior struct {
 func findPortalInterior(w *world.World, alongX bool, hClick, yClick, fixed int) (portalInterior, bool) {
 	block := func(h, y int) uint16 {
 		if alongX {
-			return w.BlockAt(h, y, fixed)
+			return w.BlockAtNoLoad(h, y, fixed)
 		}
-		return w.BlockAt(fixed, y, h)
+		return w.BlockAtNoLoad(fixed, y, h)
 	}
 	try := func(h1, y1, h2, y2 int) (portalInterior, bool) {
 		if h2-h1+1 < portalMinWidth || h2-h1+1 > portalMaxWidth {
@@ -297,7 +297,7 @@ func (s *Server) tryPlaceEnderEye(player *session, w *world.World, x, y, z int, 
 // 框是否都已填充眼睛。
 func (s *Server) endPortalRingComplete(w *world.World, centerX, y, centerZ int) bool {
 	for _, offset := range endPortalFrameOffsets {
-		name, props, ok := registry.StateProps(w.BlockAt(centerX+offset[0], y, centerZ+offset[1]))
+		name, props, ok := registry.StateProps(w.BlockAtNoLoad(centerX+offset[0], y, centerZ+offset[1]))
 		if !ok || name != "minecraft:end_portal_frame" || props["eye"] != "true" {
 			return false
 		}
@@ -316,7 +316,7 @@ func (s *Server) activateEndPortal(w *world.World, centerX, y, centerZ int) bool
 	for dx := -1; dx <= 1; dx++ {
 		for dz := -1; dz <= 1; dz++ {
 			bx, bz := centerX+dx, centerZ+dz
-			if isEndPortalState(w.BlockAt(bx, y, bz)) {
+			if isEndPortalState(w.BlockAtNoLoad(bx, y, bz)) {
 				continue
 			}
 			if w.SetBlock(bx, y, bz, state) {
@@ -363,8 +363,8 @@ func (s *Server) checkPortalTravel(player *session) {
 	x, y, z, yaw, pitch := player.playerPosition()
 	dim := player.dimensionID()
 	w := s.worldFor(dim)
-	feet := w.BlockAt(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)))
-	head := w.BlockAt(int(math.Floor(x)), int(math.Floor(y+1)), int(math.Floor(z)))
+	feet := w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)))
+	head := w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y+1)), int(math.Floor(z)))
 	switch {
 	case (dim == world.DimensionOverworld || dim == world.DimensionNether) &&
 		(isNetherPortalState(feet) || isNetherPortalState(head)):
@@ -434,8 +434,8 @@ func (s *Server) entityInNetherPortal(dim world.Dimension, x, y, z float64) bool
 	}
 	w := s.worldFor(dim)
 	bx, bz := int(math.Floor(x)), int(math.Floor(z))
-	return isNetherPortalState(w.BlockAt(bx, int(math.Floor(y+0.1)), bz)) ||
-		isNetherPortalState(w.BlockAt(bx, int(math.Floor(y+1)), bz))
+	return isNetherPortalState(w.BlockAtNoLoad(bx, int(math.Floor(y+0.1)), bz)) ||
+		isNetherPortalState(w.BlockAtNoLoad(bx, int(math.Floor(y+1)), bz))
 }
 
 // netherPortalDestination 计算非玩家实体从 from 维度传送的目标坐标：
@@ -478,7 +478,7 @@ func (s *Server) netherPortalDestination(from world.Dimension, x, y, z float64) 
 // 门内走出的落点，避免实体传送后仍站在传送门方块里）。
 func netherPortalExitPosition(w *world.World, x, y, z float64) (float64, float64, float64) {
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
-	name, props, ok := registry.StateProps(w.BlockAt(bx, by, bz))
+	name, props, ok := registry.StateProps(w.BlockAtNoLoad(bx, by, bz))
 	if !ok || name != "minecraft:nether_portal" {
 		return x, y, z
 	}
@@ -488,7 +488,7 @@ func netherPortalExitPosition(w *world.World, x, y, z float64) (float64, float64
 	}
 	for _, dir := range []float64{1, -1} {
 		ox, oz := x+dx*dir, z+dz*dir
-		if w.BlockAt(int(math.Floor(ox)), int(math.Floor(y)), int(math.Floor(oz))) == world.AirBlock {
+		if w.BlockAtNoLoad(int(math.Floor(ox)), int(math.Floor(y)), int(math.Floor(oz))) == world.AirBlock {
 			return ox, y, oz
 		}
 	}
@@ -620,7 +620,7 @@ func (s *Server) travelThroughEndPortal(player *session, x, y, z float64, yaw, p
 // ensureEndPlatform 构建末地到达平台（5×5 黑曜石，上方 3 格空气），
 // 平台已存在时不做任何事。
 func (s *Server) ensureEndPlatform(w *world.World, centerX, centerZ int) {
-	if w.BlockAt(centerX, endPlatformY-1, centerZ) == world.ObsidianBlock {
+	if w.BlockAtNoLoad(centerX, endPlatformY-1, centerZ) == world.ObsidianBlock {
 		return
 	}
 	dim := world.DimensionEnd
@@ -655,7 +655,7 @@ func (s *Server) findExistingNetherPortal(w *world.World, x, y, z int) (float64,
 		}
 		for dx := -searchRadius; dx <= searchRadius; dx++ {
 			for dz := -searchRadius; dz <= searchRadius; dz++ {
-				if !isNetherPortalState(w.BlockAt(x+dx, scanY, z+dz)) {
+				if !isNetherPortalState(w.BlockAtNoLoad(x+dx, scanY, z+dz)) {
 					continue
 				}
 				distance := math.Hypot(float64(dx), float64(dz)) + math.Abs(float64(dy))*0.5
@@ -674,7 +674,7 @@ func (s *Server) findExistingNetherPortal(w *world.World, x, y, z int) (float64,
 		if _, ok := world.SectionIndex(bestY - 1); !ok {
 			break
 		}
-		if !isNetherPortalState(w.BlockAt(bestX, bestY-1, bestZ)) {
+		if !isNetherPortalState(w.BlockAtNoLoad(bestX, bestY-1, bestZ)) {
 			break
 		}
 		bestY--
@@ -734,13 +734,13 @@ func (s *Server) portalFeetY(w *world.World, dim world.Dimension, x, y, z int) i
 			start = 110
 		}
 		for scanY := start; scanY >= 8; scanY-- {
-			below := w.BlockAt(x, scanY-1, z)
+			below := w.BlockAtNoLoad(x, scanY-1, z)
 			if below == world.AirBlock || below == world.LavaBlock || below == world.BedrockBlock {
 				continue
 			}
 			clear := true
 			for dy := 0; dy <= 3; dy++ {
-				state := w.BlockAt(x, scanY+dy, z)
+				state := w.BlockAtNoLoad(x, scanY+dy, z)
 				if state != world.AirBlock && !isNetherPortalState(state) {
 					clear = false
 					break
@@ -752,7 +752,7 @@ func (s *Server) portalFeetY(w *world.World, dim world.Dimension, x, y, z int) i
 		}
 		return 32
 	}
-	column, ok := w.ColumnAt(x, z)
+	column, ok := w.ColumnAtLoaded(x, z)
 	if !ok || !column.HasSolid {
 		fallback := y
 		if fallback < world.SeaLevel+2 {
@@ -805,7 +805,7 @@ func (s *Server) clearPortalsNear(dim world.Dimension, x, y, z int) {
 		if _, ok := world.SectionIndex(pos.y); !ok {
 			continue
 		}
-		if !isNetherPortalState(w.BlockAt(pos.x, pos.y, pos.z)) {
+		if !isNetherPortalState(w.BlockAtNoLoad(pos.x, pos.y, pos.z)) {
 			continue
 		}
 		cleared[pos] = true

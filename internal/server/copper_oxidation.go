@@ -120,14 +120,17 @@ func (s *Server) tickCopperAt(key containerKey) {
 		s.unregisterCopperAt(key.dim, key.x, key.y, key.z)
 		return
 	}
-	state := w.BlockAt(key.x, key.y, key.z)
+	state, loaded := w.BlockAtLoaded(key.x, key.y, key.z)
+	if !loaded {
+		s.unregisterCopperAt(key.dim, key.x, key.y, key.z)
+		return
+	}
 	if !isOxidizableCopperState(state) {
 		s.unregisterCopperAt(key.dim, key.x, key.y, key.z)
 		return
 	}
-	if s.nextRandom()%copperOxidationTickDenominator >= copperOxidationTickNumerator {
-		return
-	}
+	// 3/4096 的随机刻选中判定已由 tickCrops 的统一筛选完成（与作物相同；
+	// 常量保持一致，避免重复消费随机数改变氧化速率）。
 	name, _, _ := registry.StateProps(state)
 	next, ok := s.copperOxidationTarget(w, key, name)
 	if !ok {
@@ -138,13 +141,16 @@ func (s *Server) tickCopperAt(key containerKey) {
 
 // applyCopperOxidation 应用一次已判定成功的氧化转换，保留方块属性。
 func (s *Server) applyCopperOxidation(w *world.World, key containerKey, next string) bool {
-	state := w.BlockAt(key.x, key.y, key.z)
+	state, loaded := w.BlockAtLoaded(key.x, key.y, key.z)
+	if !loaded {
+		return false
+	}
 	_, props, _ := registry.StateProps(state)
 	targetState, ok := registry.BlockStateWithProps(next, props)
 	if !ok {
 		targetState = registry.BlockStateIDs[next]
 	}
-	if !w.SetBlock(key.x, key.y, key.z, targetState) {
+	if !w.SetBlockLoaded(key.x, key.y, key.z, targetState) {
 		return false
 	}
 	s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(targetState))
@@ -168,7 +174,7 @@ func (s *Server) copperOxidationTarget(w *world.World, key containerKey, name st
 				if dx == 0 && dy == 0 && dz == 0 {
 					continue
 				}
-				other := w.BlockAt(key.x+dx, key.y+dy, key.z+dz)
+				other := w.BlockAtNoLoad(key.x+dx, key.y+dy, key.z+dz)
 				otherName, _, ok := registry.StateProps(other)
 				if !ok || copperFamily(otherName) != family {
 					continue

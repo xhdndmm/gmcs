@@ -31,7 +31,7 @@ type detectorRailPress struct {
 // tick 刷新卸压计划刻：矿车持续在轨时保持 15，矿车离开后由
 // tickDetectorRail 在最后的计划刻到点（20 tick）时清零。
 func (s *Server) updateDetectorRail(w *world.World, press detectorRailPress) {
-	state := w.BlockAt(press.pos[0], press.pos[1], press.pos[2])
+	state := w.BlockAtNoLoad(press.pos[0], press.pos[1], press.pos[2])
 	name, props, ok := registry.StateProps(state)
 	if !ok || name != "minecraft:detector_rail" {
 		return
@@ -92,7 +92,7 @@ var railDirections = [...]railDirection{
 
 // railAt 报告从 (x,y,z) 沿方向偏移的方块是否为铁轨。
 func railAt(w *world.World, x, y, z, dx, dz int) (uint16, string, bool) {
-	state := w.BlockAt(x+dx, y, z+dz)
+	state := w.BlockAtNoLoad(x+dx, y, z+dz)
 	name, ok := registry.BlockNameByState(state)
 	if !ok || !isRailBlockName(name) {
 		return 0, "", false
@@ -172,7 +172,7 @@ func (s *Server) railCanSurvive(w *world.World, x, y, z int) bool {
 	if y <= world.WorldMinY {
 		return false
 	}
-	return len(registry.BlockStateShape(w.BlockAt(x, y-1, z))) > 0
+	return len(registry.BlockStateShape(w.BlockAtNoLoad(x, y-1, z))) > 0
 }
 
 // railPlacementState 返回玩家放置铁轨时应使用的状态。
@@ -233,7 +233,7 @@ func (s *Server) updateRailNeighbors(dim world.Dimension, w *world.World, x, y, 
 						continue
 					}
 					nx, ny, nz := current.x+dx, current.y+dy, current.z+dz
-					state := w.BlockAt(nx, ny, nz)
+					state := w.BlockAtNoLoad(nx, ny, nz)
 					name, props, ok := registry.StateProps(state)
 					if !ok || !isRailBlockName(name) {
 						continue
@@ -246,7 +246,7 @@ func (s *Server) updateRailNeighbors(dim world.Dimension, w *world.World, x, y, 
 						}
 					}
 					queue = append(queue, railPos{nx, ny, nz})
-					s.refreshRail(w, [3]int{nx, ny, nz}, w.BlockAt(nx, ny, nz))
+					s.refreshRail(w, [3]int{nx, ny, nz}, w.BlockAtNoLoad(nx, ny, nz))
 				}
 			}
 		}

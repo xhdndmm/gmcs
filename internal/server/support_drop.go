@@ -86,7 +86,7 @@ func (s *Server) dropUnsupportedAttachedBlocks(dim world.Dimension, x, y, z int)
 	var toBreak [][3]int
 	for _, off := range [][3]int{{0, 1, 0}, {0, -1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}} {
 		cx, cy, cz := x+off[0], y+off[1], z+off[2]
-		state := w.BlockAt(cx, cy, cz)
+		state := w.BlockAtNoLoad(cx, cy, cz)
 		name := blockNameOfState(state)
 		if name == "" {
 			continue
@@ -98,7 +98,7 @@ func (s *Server) dropUnsupportedAttachedBlocks(dim world.Dimension, x, y, z int)
 		toBreak = append(toBreak, [3]int{cx, cy, cz})
 	}
 	for _, pos := range toBreak {
-		state := w.BlockAt(pos[0], pos[1], pos[2])
+		state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 		if state == world.AirBlock {
 			continue
 		}
@@ -107,7 +107,7 @@ func (s *Server) dropUnsupportedAttachedBlocks(dim world.Dimension, x, y, z int)
 		if doublePlants[name] || name == "minecraft:pitcher_crop" {
 			s.removeDoublePlantPair(w, dim, pos[0], pos[1], pos[2], state)
 		}
-		if !w.SetBlock(pos[0], pos[1], pos[2], world.AirBlock) {
+		if !w.SetBlockLoaded(pos[0], pos[1], pos[2], world.AirBlock) {
 			continue
 		}
 		s.dropBlockItem(dim, state, pos[0], pos[1], pos[2], item.Empty())
@@ -244,14 +244,14 @@ func (s *Server) dropUnsupportedSugarCane(dim world.Dimension, x, y, z int) {
 	}
 	for _, off := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
 		cx, cz := x+off[0], z+off[1]
-		if blockNameOfState(w.BlockAt(cx, y, cz)) != "minecraft:sugar_cane" {
+		if blockNameOfState(w.BlockAtNoLoad(cx, y, cz)) != "minecraft:sugar_cane" {
 			continue
 		}
 		if sugarCaneHasWater(w, cx, y, cz) {
 			continue
 		}
-		state := w.BlockAt(cx, y, cz)
-		if w.SetBlock(cx, y, cz, world.AirBlock) {
+		state := w.BlockAtNoLoad(cx, y, cz)
+		if w.SetBlockLoaded(cx, y, cz, world.AirBlock) {
 			s.dropBlockItem(dim, state, cx, y, cz, item.Empty())
 			s.broadcastBlockUpdate(dim, cx, y, cz, int32(world.AirBlock))
 		}
@@ -261,7 +261,7 @@ func (s *Server) dropUnsupportedSugarCane(dim world.Dimension, x, y, z int) {
 // sugarCaneHasWater 报告甘蔗同层四邻是否有水（源/流动/waterlogged）。
 func sugarCaneHasWater(w *world.World, x, y, z int) bool {
 	for _, off := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
-		state := w.BlockAt(x+off[0], y, z+off[1])
+		state := w.BlockAtNoLoad(x+off[0], y, z+off[1])
 		if registry.IsWaterState(state) || registry.IsWaterloggedState(state) {
 			return true
 		}
@@ -302,7 +302,7 @@ func (s *Server) updateVinesAround(dim world.Dimension, x, y, z int) {
 	}
 	for _, off := range [][3]int{{0, 1, 0}, {0, -1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}} {
 		cx, cy, cz := x+off[0], y+off[1], z+off[2]
-		state := w.BlockAt(cx, cy, cz)
+		state := w.BlockAtNoLoad(cx, cy, cz)
 		if blockNameOfState(state) != "minecraft:vine" {
 			continue
 		}
@@ -328,7 +328,7 @@ func (s *Server) updateVinesAround(dim world.Dimension, x, y, z int) {
 			if oldMask&face.bit == 0 {
 				continue
 			}
-			if vineSupport(w.BlockAt(cx+face.dx, cy+face.dy, cz+face.dz)) {
+			if vineSupport(w.BlockAtNoLoad(cx+face.dx, cy+face.dy, cz+face.dz)) {
 				newMask |= face.bit
 			}
 		}
@@ -336,14 +336,14 @@ func (s *Server) updateVinesAround(dim world.Dimension, x, y, z int) {
 			continue
 		}
 		if newMask == 0 {
-			if w.SetBlock(cx, cy, cz, world.AirBlock) {
+			if w.SetBlockLoaded(cx, cy, cz, world.AirBlock) {
 				s.dropBlockItem(dim, state, cx, cy, cz, item.Empty())
 				s.broadcastBlockUpdate(dim, cx, cy, cz, int32(world.AirBlock))
 			}
 			continue
 		}
 		next := r.Start + uint16(31-newMask)
-		if w.SetBlock(cx, cy, cz, next) {
+		if w.SetBlockLoaded(cx, cy, cz, next) {
 			s.broadcastBlockUpdate(dim, cx, cy, cz, int32(next))
 		}
 	}

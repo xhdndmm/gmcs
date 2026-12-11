@@ -113,7 +113,7 @@ func vineStateWithMask(mask uint16) (uint16, bool) {
 func vinePlacementMask(w *world.World, x, y, z int) uint16 {
 	var mask uint16
 	for _, face := range vinePlacementFaces {
-		if vineSupport(w.BlockAt(x+face.dx, y+face.dy, z+face.dz)) {
+		if vineSupport(w.BlockAtNoLoad(x+face.dx, y+face.dy, z+face.dz)) {
 			mask |= face.bit
 		}
 	}
@@ -123,7 +123,7 @@ func vinePlacementMask(w *world.World, x, y, z int) uint16 {
 // placeVine 在 (x,y,z) 放置指定面掩码的藤蔓，并登记随机刻、广播方块更新。
 func (s *Server) placeVine(w *world.World, dim world.Dimension, x, y, z int, mask uint16) bool {
 	next, ok := vineStateWithMask(mask)
-	if !ok || !w.SetBlock(x, y, z, next) {
+	if !ok || !w.SetBlockLoaded(x, y, z, next) {
 		return false
 	}
 	s.registerCrop(dim, x, y, z)
@@ -165,14 +165,14 @@ func (s *Server) spreadVineHorizontal(w *world.World, key containerKey, mask uin
 		return // 该面已经存在，原版不会在同一方向重复扩散。
 	}
 	tx, ty, tz := key.x+dir.dx, key.y, key.z+dir.dz
-	target := w.BlockAt(tx, ty, tz)
+	target := w.BlockAtNoLoad(tx, ty, tz)
 	if target != world.AirBlock {
 		if !vineSupport(target) {
 			return
 		}
 		// 目标格是实心方块：给当前藤蔓补上朝它的面。
 		if next, ok := vineStateWithMask(mask | dir.bit); ok &&
-			w.SetBlock(key.x, key.y, key.z, next) {
+			w.SetBlockLoaded(key.x, key.y, key.z, next) {
 			s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(next))
 		}
 		return
@@ -181,12 +181,12 @@ func (s *Server) spreadVineHorizontal(w *world.World, key containerKey, mask uin
 	clockwise := vineHorizontalDirections[dir.clockwise]
 	counterclockwise := vineHorizontalDirections[dir.counterclock]
 	if mask&counterclockwise.bit != 0 &&
-		vineSupport(w.BlockAt(tx+counterclockwise.dx, ty, tz+counterclockwise.dz)) {
+		vineSupport(w.BlockAtNoLoad(tx+counterclockwise.dx, ty, tz+counterclockwise.dz)) {
 		s.placeVine(w, key.dim, tx, ty, tz, counterclockwise.bit)
 		return
 	}
 	if mask&clockwise.bit != 0 &&
-		vineSupport(w.BlockAt(tx+clockwise.dx, ty, tz+clockwise.dz)) {
+		vineSupport(w.BlockAtNoLoad(tx+clockwise.dx, ty, tz+clockwise.dz)) {
 		s.placeVine(w, key.dim, tx, ty, tz, clockwise.bit)
 		return
 	}
@@ -196,7 +196,7 @@ func (s *Server) spreadVineHorizontal(w *world.World, key containerKey, mask uin
 			continue
 		}
 		sx, sz := tx+side.dx, tz+side.dz
-		if w.BlockAt(sx, ty, sz) != world.AirBlock {
+		if w.BlockAtNoLoad(sx, ty, sz) != world.AirBlock {
 			continue
 		}
 		if sideMask := vinePlacementMask(w, sx, ty, sz); sideMask != 0 {
@@ -205,7 +205,7 @@ func (s *Server) spreadVineHorizontal(w *world.World, key containerKey, mask uin
 		}
 	}
 	// 原版兜底：5% 概率在目标格长出贴在顶面的藤蔓。
-	if s.nextInt(100) < 5 && vineSupport(w.BlockAt(tx, ty+1, tz)) {
+	if s.nextInt(100) < 5 && vineSupport(w.BlockAtNoLoad(tx, ty+1, tz)) {
 		s.placeVine(w, key.dim, tx, ty, tz, vineFaceUp)
 	}
 }
@@ -214,7 +214,7 @@ func (s *Server) spreadVineHorizontal(w *world.World, key containerKey, mask uin
 // VineBlock.randomTick 的 UP 分支）。新藤蔓必须有至少一个可依附的面。
 func (s *Server) growVineUpward(w *world.World, key containerKey) {
 	ny := key.y + 1
-	if _, ok := world.SectionIndex(ny); !ok || w.BlockAt(key.x, ny, key.z) != world.AirBlock {
+	if _, ok := world.SectionIndex(ny); !ok || w.BlockAtNoLoad(key.x, ny, key.z) != world.AirBlock {
 		return
 	}
 	if s.nextInt(100) >= 5 {
@@ -273,7 +273,7 @@ func (s *Server) tickGrowingVinesAt(w *world.World, key containerKey, state uint
 	if _, ok := world.SectionIndex(ny); !ok {
 		return
 	}
-	if w.BlockAt(key.x, ny, key.z) != world.AirBlock {
+	if w.BlockAtNoLoad(key.x, ny, key.z) != world.AirBlock {
 		return
 	}
 	head, ok := growingVinesStateWithAge(headName, age+1)
@@ -284,12 +284,12 @@ func (s *Server) tickGrowingVinesAt(w *world.World, key containerKey, state uint
 	if !ok {
 		return
 	}
-	if !w.SetBlock(key.x, ny, key.z, head) {
+	if !w.SetBlockLoaded(key.x, ny, key.z, head) {
 		return
 	}
 	s.registerCrop(key.dim, key.x, ny, key.z)
 	s.broadcastBlockUpdate(key.dim, key.x, ny, key.z, int32(head))
-	if w.SetBlock(key.x, key.y, key.z, body) {
+	if w.SetBlockLoaded(key.x, key.y, key.z, body) {
 		s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(body))
 	}
 }

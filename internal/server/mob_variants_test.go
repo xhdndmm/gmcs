@@ -1058,6 +1058,9 @@ func TestSpiderNeutralDuringDay(t *testing.T) {
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
 	instance, _ := joinServer(t, cfg, "SpiderDay")
+	// 关闭自然回血：本测试只验证“蜘蛛是否攻击”，不回血才能用生命值稳定
+	// 观察一次命中；否则 300 tick 的窗口足够玩家从 18 回满到 20，造成误判。
+	instance.rules.naturalRegeneration.Store(false)
 	instance.worldAge.Store(6000) // 白天
 	player := findSession(t, instance, "SpiderDay")
 	px, py, pz := instance.spawnPositionFor(world.DimensionOverworld)

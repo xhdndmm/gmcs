@@ -62,14 +62,9 @@ const trackedIDBitsetSize = 1 << 16
 
 // trackedAliveEntry 是直接索引槽中的存活实体快照。实体 ID 在服务器内
 // 全局唯一，因此维度也保存在此处，查询时同时校验维度。
-//
-// prevX/prevZ 保留上一帧写入的水平位置：set 覆盖前先比较，用于精确判定
-// “自上一帧以来是否有实体移动”（见 trackedAliveIndex.changed）。
 type trackedAliveEntry struct {
-	x, z  float64
-	prevX float64
-	prevZ float64
-	dim   world.Dimension
+	x, z float64
+	dim  world.Dimension
 }
 
 // trackedAliveIndex 为常见实体 ID 提供直接索引，高 ID 回退到 map。

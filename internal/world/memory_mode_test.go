@@ -14,6 +14,7 @@ func TestPrefetchWorkerCount(t *testing.T) {
 		expect int
 	}{
 		{"low 1 cpu", false, 1, 1},
+		{"low 2 cpu", false, 2, 1},
 		{"low 8 cpu", false, 8, AsyncPrefetchWorkers},
 		{"high 1 cpu", true, 1, 1},
 		{"high 4 cpu", true, 4, 4},

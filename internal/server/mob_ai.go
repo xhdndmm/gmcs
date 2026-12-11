@@ -571,7 +571,7 @@ const (
 // hoglinRepellentAt 报告 (x,y,z) 是否是疣猪兽排斥方块。原版
 // #minecraft:hoglin_repellents 包含诡异菌及其盆栽变体。
 func (s *Server) hoglinRepellentAt(w *world.World, x, y, z int) bool {
-	state := w.BlockAt(x, y, z)
+	state := w.BlockAtNoLoad(x, y, z)
 	if state == world.AirBlock {
 		return false
 	}
@@ -732,7 +732,7 @@ func (s *Server) mobNodeClear(w *world.World, x, y, z int, kind mobKind) bool {
 	for dx := -half; dx <= half; dx++ {
 		for dz := -half; dz <= half; dz++ {
 			for dy := 0; dy < mobBodyHeight(kind); dy++ {
-				if !s.isAirState(w.BlockAt(x+dx, y+dy, z+dz)) {
+				if !s.isAirState(w.BlockAtNoLoad(x+dx, y+dy, z+dz)) {
 					return false
 				}
 			}
@@ -1006,7 +1006,7 @@ func witchEyeInWater(w *world.World, m *mob) bool {
 	if w == nil || m == nil {
 		return false
 	}
-	return isWaterState(w.BlockAt(
+	return isWaterState(w.BlockAtNoLoad(
 		int(math.Floor(m.X)), int(math.Floor(m.Y+mobEyeHeight)), int(math.Floor(m.Z))))
 }
 

@@ -41,11 +41,6 @@ const (
 	ObjectiveMethodChange = 2
 )
 
-func appendProtocolString(dst []byte, value string) []byte {
-	dst = AppendVarInt(dst, int32(len(value)))
-	return append(dst, value...)
-}
-
 // EncodeSetObjective 编码 Set Objective，渲染类型固定为 integer。
 func EncodeSetObjective(name, display string, method byte) []byte {
 	return EncodeSetObjectiveWithRenderType(name, display, method, 0)
@@ -55,7 +50,7 @@ func EncodeSetObjective(name, display string, method byte) []byte {
 // 1=hearts；可选 number format 为首选格式，客户端在缺失时使用默认格式。
 func EncodeSetObjectiveWithRenderType(name, display string, method byte, renderType int32) []byte {
 	packet := AppendVarInt(nil, int32(PlayPacketIDSetObjective))
-	packet = appendProtocolString(packet, name)
+	packet = AppendString(packet, name)
 	packet = append(packet, method)
 	if method == ObjectiveMethodAdd || method == ObjectiveMethodChange {
 		packet = AppendNBTString(packet, display)
@@ -69,14 +64,14 @@ func EncodeSetObjectiveWithRenderType(name, display string, method byte, renderT
 func EncodeSetDisplayObjective(slot int32, objective string) []byte {
 	packet := AppendVarInt(nil, int32(PlayPacketIDSetDisplayObjective))
 	packet = AppendVarInt(packet, slot)
-	return appendProtocolString(packet, objective)
+	return AppendString(packet, objective)
 }
 
 // EncodeSetScore 编码 Set Score；不发送可选显示名与数字格式。
 func EncodeSetScore(owner, objective string, score int32) []byte {
 	packet := AppendVarInt(nil, int32(PlayPacketIDSetScore))
-	packet = appendProtocolString(packet, owner)
-	packet = appendProtocolString(packet, objective)
+	packet = AppendString(packet, owner)
+	packet = AppendString(packet, objective)
 	packet = AppendVarInt(packet, score)
 	packet = AppendBool(packet, false) // Optional display component
 	packet = AppendBool(packet, false) // Optional number format
@@ -87,10 +82,10 @@ func EncodeSetScore(owner, objective string, score int32) []byte {
 // 所有记分项。
 func EncodeResetScore(owner, objective string, hasObjective bool) []byte {
 	packet := AppendVarInt(nil, int32(PlayPacketIDResetScore))
-	packet = appendProtocolString(packet, owner)
+	packet = AppendString(packet, owner)
 	packet = AppendBool(packet, hasObjective)
 	if hasObjective {
-		packet = appendProtocolString(packet, objective)
+		packet = AppendString(packet, objective)
 	}
 	return packet
 }

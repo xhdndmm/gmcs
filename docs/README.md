@@ -880,11 +880,7 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 | [DOCS_CHECKLIST.md](DOCS_CHECKLIST.md) | 发布/PR 前的文档一致性检查清单 |
 | [UPGRADE.md](UPGRADE.md) | 升级 Minecraft 版本时的协议/数据/存档检查清单 |
 | [AI.md](AI.md) | 生物 AI 目标选择、寻路与验证边界 |
-| [WORLDGEN_AUDIT.md](WORLDGEN_AUDIT.md) | 世界生成逐项复跑与残差记录 |
 | [STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md) | 结构覆盖矩阵 |
-| [REVIEW_2026-12-08.md](REVIEW_2026-12-08.md) | 2026-12-08 review 的发现、修复与验证记录 |
-| [REVIEW_2026-12-09.md](REVIEW_2026-12-09.md) | 2026-12-09 review：实体跟踪性能、MobCategory 与反弃用修复 |
-| [REVIEW_2026-12-10.md](REVIEW_2026-12-10.md) | 2026-12-10 review：协议审计、崩溃/IO 恢复、区块流送指标、区块重发/结构默认启用/鞘翅第一阶段 |
 
 ## 许可证
 [MIT License](../LICENSE)

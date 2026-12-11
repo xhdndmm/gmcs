@@ -122,7 +122,7 @@ func (s *Server) convertReadyComposter(key composterKey) {
 	if w == nil || !w.ChunkLoaded(key.x, key.z) {
 		return
 	}
-	state := w.BlockAt(key.x, key.y, key.z)
+	state := w.BlockAtNoLoad(key.x, key.y, key.z)
 	if composterLevelOf(state) != 7 {
 		return
 	}
@@ -205,7 +205,7 @@ func (c *composterTransferCommit) apply(target *transferTarget) {
 	if w == nil || len(target.items) == 0 {
 		return
 	}
-	state := w.BlockAt(c.pos[0], c.pos[1], c.pos[2])
+	state := w.BlockAtNoLoad(c.pos[0], c.pos[1], c.pos[2])
 	if composterLevelOf(state) < 0 {
 		return
 	}

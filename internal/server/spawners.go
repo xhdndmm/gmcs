@@ -116,12 +116,12 @@ func isIronGolemBuildBodyState(state uint16) bool {
 // 铁傀儡生成在结构最底层铁块的位置（脚底 y-2、中心 x+0.5/z+0.5）：原版在原
 // 结构处生成铁傀儡，gmcs 采用同一位置以便复用玩家可见的空间。
 func (s *Server) tryBuildIronGolem(dim world.Dimension, w *world.World, x, y, z int) bool {
-	if w == nil || !isIronGolemBuildPumpkinState(w.BlockAt(x, y, z)) {
+	if w == nil || !isIronGolemBuildPumpkinState(w.BlockAtNoLoad(x, y, z)) {
 		return false
 	}
 	// 中央立柱：南瓜下方的手臂行中心与腿。
-	if !isIronGolemBuildBodyState(w.BlockAt(x, y-1, z)) ||
-		!isIronGolemBuildBodyState(w.BlockAt(x, y-2, z)) {
+	if !isIronGolemBuildBodyState(w.BlockAtNoLoad(x, y-1, z)) ||
+		!isIronGolemBuildBodyState(w.BlockAtNoLoad(x, y-2, z)) {
 		return false
 	}
 	// 手臂行沿 X 或沿 Z 完整（原版 BlockPattern 会尝试 4 个水平朝向）。
@@ -132,8 +132,8 @@ func (s *Server) tryBuildIronGolem(dim world.Dimension, w *world.World, x, y, z 
 	for _, offsets := range arms {
 		left := [3]int{x + offsets[0][0], y - 1, z + offsets[0][1]}
 		right := [3]int{x + offsets[1][0], y - 1, z + offsets[1][1]}
-		if !isIronGolemBuildBodyState(w.BlockAt(left[0], left[1], left[2])) ||
-			!isIronGolemBuildBodyState(w.BlockAt(right[0], right[1], right[2])) {
+		if !isIronGolemBuildBodyState(w.BlockAtNoLoad(left[0], left[1], left[2])) ||
+			!isIronGolemBuildBodyState(w.BlockAtNoLoad(right[0], right[1], right[2])) {
 			continue
 		}
 		// 原版 CarvedPumpkinBlock 在生成铁傀儡前清空结构方块。

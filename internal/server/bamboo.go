@@ -44,13 +44,13 @@ func bambooStateWithAge(state uint16, age int) (uint16, bool) {
 func bambooColumnHeight(w *world.World, x, y, z int) int {
 	height := 0
 	for yy := y; yy >= world.WorldMinY; yy-- {
-		if name, ok := registry.BlockNameByState(w.BlockAt(x, yy, z)); !ok || name != bambooBlockName {
+		if name, ok := registry.BlockNameByState(w.BlockAtNoLoad(x, yy, z)); !ok || name != bambooBlockName {
 			break
 		}
 		height++
 	}
 	for yy := y + 1; yy < world.WorldMinY+world.WorldHeight; yy++ {
-		if name, ok := registry.BlockNameByState(w.BlockAt(x, yy, z)); !ok || name != bambooBlockName {
+		if name, ok := registry.BlockNameByState(w.BlockAtNoLoad(x, yy, z)); !ok || name != bambooBlockName {
 			break
 		}
 		height++
@@ -66,7 +66,7 @@ func (s *Server) bambooRandomTick(w *world.World, dim world.Dimension, x, y, z i
 	}
 	if age == 0 {
 		next, ok := bambooStateWithAge(state, 1)
-		if !ok || !w.SetBlock(x, y, z, next) {
+		if !ok || !w.SetBlockLoaded(x, y, z, next) {
 			return false
 		}
 		s.broadcastBlockUpdate(dim, x, y, z, int32(next))
@@ -76,7 +76,7 @@ func (s *Server) bambooRandomTick(w *world.World, dim world.Dimension, x, y, z i
 		return false
 	}
 	base, ok := registry.BlockStateIDs[bambooBlockName]
-	if !ok || w.BlockAt(x, y+1, z) != world.AirBlock || !w.SetBlock(x, y+1, z, base) {
+	if !ok || w.BlockAtNoLoad(x, y+1, z) != world.AirBlock || !w.SetBlockLoaded(x, y+1, z, base) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, x, y+1, z, int32(base))

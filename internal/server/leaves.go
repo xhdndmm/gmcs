@@ -79,7 +79,7 @@ func (s *Server) decayLeavesAround(dim world.Dimension, w *world.World, x, y, z 
 				if !w.ChunkLoaded(bx, bz) {
 					continue
 				}
-				state := w.BlockAt(bx, by, bz)
+				state := w.BlockAtNoLoad(bx, by, bz)
 				switch {
 				case isLogState(state):
 					logs = append(logs, [3]int{bx, by, bz})
@@ -134,11 +134,11 @@ func (s *Server) updateLeafLitterAbove(dim world.Dimension, w *world.World, x, y
 		return
 	}
 	aboveY := y + 1
-	state := w.BlockAt(x, aboveY, z)
+	state := w.BlockAtNoLoad(x, aboveY, z)
 	if !isLeafLitterState(state) {
 		return
 	}
-	below := w.BlockAt(x, y, z)
+	below := w.BlockAtNoLoad(x, y, z)
 	belowName, ok := registry.BlockNameByState(below)
 	if ok && leafLitterSupportName(belowName) {
 		return
@@ -153,7 +153,7 @@ func (s *Server) updateLeafLitterAbove(dim world.Dimension, w *world.World, x, y
 // decayLeafAt 让单个树叶位置衰减：按方块战利品表掉落并移除。
 // 由 Tick goroutine（爆炸）或读循环（破坏方块）调用。
 func (s *Server) decayLeafAt(dim world.Dimension, w *world.World, x, y, z int) {
-	state := w.BlockAt(x, y, z)
+	state := w.BlockAtNoLoad(x, y, z)
 	if !isNaturalLeafState(state) {
 		return
 	}

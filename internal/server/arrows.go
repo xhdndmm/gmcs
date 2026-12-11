@@ -871,7 +871,7 @@ func (s *Server) tickArrows(players []*session) {
 		if w == nil {
 			continue
 		}
-		if name, ok := s.blockNameOf(w.BlockAt(ignite.x, ignite.y, ignite.z)); !ok || name != "minecraft:tnt" {
+		if name, ok := s.blockNameOf(w.BlockAtNoLoad(ignite.x, ignite.y, ignite.z)); !ok || name != "minecraft:tnt" {
 			continue
 		}
 		s.primeTntBlock(ignite.dim, w, ignite.x, ignite.y, ignite.z)
@@ -1025,7 +1025,7 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 				if _, ok := world.SectionIndex(by); !ok {
 					continue
 				}
-				state := w.BlockAt(bx, by, bz)
+				state := w.BlockAtNoLoad(bx, by, bz)
 				if state == world.AirBlock || isWaterState(state) || isLavaState(state) {
 					continue
 				}

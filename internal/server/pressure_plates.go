@@ -269,7 +269,7 @@ func (s *Server) countEntitiesInPlateBox(dim world.Dimension, box world.Box, liv
 // 从当前位置的方块状态重新读取类型（防止方块已被替换后使用陈旧信息），
 // 信号变化时更新方块状态（含红石传播），仍在按下状态时安排释放计划刻。
 func (s *Server) updatePressurePlate(w *world.World, dim world.Dimension, pos [3]int) {
-	state := w.BlockAt(pos[0], pos[1], pos[2])
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	name, props, ok := registry.StateProps(state)
 	if !ok {
 		return

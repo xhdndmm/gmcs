@@ -82,7 +82,7 @@ func (s *Server) placeFluidSource(w *world.World, dim world.Dimension, x, y, z i
 	if _, ok := world.SectionIndex(y); !ok {
 		return false, false
 	}
-	state := w.BlockAt(x, y, z)
+	state := w.BlockAtNoLoad(x, y, z)
 	if info, ok := fluidInfoOf(state); ok && info.name == name && info.source {
 		return false, false // 原版：不把流体倒入同种源方块
 	}
@@ -137,7 +137,7 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 	}
 	// 空桶：收集点击位置的源流体（原版 SOURCE_ONLY 射线检测）。
 	if name == bucketItemName {
-		targetState := w.BlockAt(use.X, use.Y, use.Z)
+		targetState := w.BlockAtNoLoad(use.X, use.Y, use.Z)
 		info, isFluid := fluidInfoOf(targetState)
 		if !isFluid && registry.IsWaterloggedState(targetState) {
 			next, ok := registry.WaterloggedState(targetState, false)
@@ -250,7 +250,7 @@ func (s *Server) releaseAxolotlBucket(player *session, w *world.World, use proto
 	if _, ok := world.SectionIndex(ty); !ok {
 		return false
 	}
-	if !isWaterBlockState(w.BlockAt(use.X, use.Y, use.Z)) && !isWaterBlockState(w.BlockAt(tx, ty, tz)) {
+	if !isWaterBlockState(w.BlockAtNoLoad(use.X, use.Y, use.Z)) && !isWaterBlockState(w.BlockAtNoLoad(tx, ty, tz)) {
 		return false
 	}
 	held := player.inventory.Get(player.selectedHotbarSlot())
@@ -447,7 +447,7 @@ func (s *Server) dispenserFillBucket(w *world.World, dim world.Dimension, pos [3
 	if _, ok := world.SectionIndex(y); !ok {
 		return stack, item.Empty(), false
 	}
-	state := w.BlockAt(x, y, z)
+	state := w.BlockAtNoLoad(x, y, z)
 	info, isFluid := fluidInfoOf(state)
 	if !isFluid || !info.source {
 		return stack, item.Empty(), false
@@ -486,7 +486,7 @@ func (s *Server) dispenserFillBucket(w *world.World, dim world.Dimension, pos [3
 // 返回 true 表示交互已被处理。创造模式保留手持桶（与原版一致）。
 func (s *Server) tryUseCauldronBucket(player *session, w *world.World, use protocol.UseItemOn, heldName string) bool {
 	dim := w.Dimension()
-	current := w.BlockAt(use.X, use.Y, use.Z)
+	current := w.BlockAtNoLoad(use.X, use.Y, use.Z)
 	currentName, ok := registry.BlockNameByState(current)
 	if !ok {
 		return false
@@ -617,7 +617,7 @@ func (s *Server) tryUseCauldronBottle(player *session, w *world.World, use proto
 	if name, ok := registry.ItemName(held.ItemID); !ok || name != "minecraft:glass_bottle" {
 		return false
 	}
-	state := w.BlockAt(use.X, use.Y, use.Z)
+	state := w.BlockAtNoLoad(use.X, use.Y, use.Z)
 	name, ok := registry.BlockNameByState(state)
 	if !ok || name != "minecraft:water_cauldron" {
 		return false

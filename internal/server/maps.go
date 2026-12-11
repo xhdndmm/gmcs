@@ -293,7 +293,7 @@ func (s *Server) renderMapLocked(state *mapState) {
 		wz := baseZ + z*step + step/2
 		for x := 0; x < mapFilePixels; x++ {
 			wx := baseX + x*step + step/2
-			block, y, ok := w.TopBlock(wx, wz)
+			block, y, ok := w.TopBlockLoaded(wx, wz)
 			if !ok {
 				state.Colors[x+z*mapFilePixels] = 0
 				continue

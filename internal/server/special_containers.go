@@ -344,7 +344,7 @@ func (s *Server) setLecternBlockHasBook(dim world.Dimension, pos [3]int, hasBook
 	if w == nil {
 		return
 	}
-	current := w.BlockAt(pos[0], pos[1], pos[2])
+	current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	name, ok := s.blockNameOf(current)
 	if !ok || name != "minecraft:lectern" {
 		return

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+#[https://github.com/xhdndmm/gmcs]
+#MIT License
+#Copyright (c) 2026 喜欢电脑的猫咪
 """区分真实 gofmt 问题与 Windows CRLF 检出噪声。
 
 从 stdin 读取 `gofmt -l` 输出的文件列表；对每个文件在临时目录写入

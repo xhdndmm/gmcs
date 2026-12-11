@@ -15,8 +15,9 @@
 ## 1. 环境与复现
 
 - 环境：Linux amd64，12th Gen Intel(R) Core(TM) i7-12700F（20 逻辑核心），Go 1.27
-- **更新于 2026-11-15**：第 2.1 节为 v13 地图存储最新实测；第 2.2 节为
-  最近一次关键路径记录（`-count=3` 中位数）。历史记录保留原始测量条件。
+- **更新于 2026-12-11**：第 2.0 节为本次 300/10 玩家 loopback 验收与同机
+  A/B；第 2.1 节为 v13 地图存储；第 2.2 节保留更早的关键路径记录
+  （`-count=3` 中位数）。历史记录保留原始测量条件。
 - internal 包基准未启用 PGO（内置 PGO 配置 `cmd/gmcs/default.pgo` 仅影响
   主程序构建）；PGO 对照见第 3.3 节。
 - 所有 benchmark 均为单进程、单线程逻辑（`-cpu` 未指定），数字随硬件与
@@ -37,6 +38,58 @@ go test -run=^$ -bench=. -benchmem ./...
 本节始终对应最新代码；各次优化的历史过程见第 3 节。旧版 `legacy` 生成器
 已移除，下文历史数据中的“种子地形”基准为旧实现记录；生产主世界区块基准见
 `BenchmarkVanillaGeneratorChunk`（3.45）。
+
+### 2.0 2026-12-11 300 / 10 玩家验收（本次）
+
+环境：Linux amd64，i7-12700F（20 逻辑核），32 GiB 内存，Go 1.27.5；
+压测客户端为 `cmd/gmcsload` loopback（无真实客户端渲染）。世界为全新种子
+（300 玩家 seed 12345，10 玩家 seed 4321），客户端随机移动半径 256 格、
+速度 5.6 格/秒、每 50 ms 一个移动包。**这些是服务端侧/客户端侧 loopback
+观测，不是真实网络、真实客户端 FPS 或长时间 soak 的验收。**
+
+300 玩家（`view_distance=10`，`max_players=400`，high 内存模式 4096 MiB，
+40 秒）：
+
+| 指标 | 结果 |
+| --- | ---: |
+| 成功进入世界 | **300 / 300**，0 个客户端错误 |
+| Tick P99（负载期间） | 约 **33–35 ms** |
+| 单帧最大 Tick | **63.6 ms** |
+| Tick 超时（>50 ms） | 40 秒内 **1 次** |
+| 峰值 RSS | 约 **1.15 GiB**（1,200,956 KiB） |
+| 进程 CPU | 约 **650%**（20 逻辑核） |
+| 2 秒以上 Tick 停顿 | 无（修复前冷启动实测曾达 24 s） |
+
+10 玩家低配模拟（`GOMAXPROCS=2`，`memory_mode=low` 即 400 MiB Go 软上限，
+`view_distance=10`，60 秒）：
+
+| 指标 | 结果 |
+| --- | ---: |
+| 成功进入世界 | **10 / 10**，0 个客户端错误 |
+| Tick P99（负载期间） | 约 **0.4–1.1 ms** |
+| 单帧最大 Tick | **18.9 ms** |
+| Tick 超时 | **0** |
+| 峰值 RSS | 约 **390 MiB**（最高采样 401,864 KiB） |
+| 进程 CPU | 约 **118%**（2 逻辑核） |
+
+限制：没有真实 2 核/1 GiB 虚拟机，低配数据来自 `GOMAXPROCS=2` + Go 内存
+上限的进程内模拟；不能替代真实 1 GiB 机器的内核、网络与磁盘行为。
+
+同机 A/B micro-benchmark（HEAD `00e15ee` 与本次工作树，`-count=3` 中位数；
+两边使用同一台机器、同一命令）：
+
+| Benchmark | 修改前 | 修改后 | 变化 |
+| --- | ---: | ---: | ---: |
+| `BenchmarkServerTick` | 287.7 µs/op | 69.4 µs/op | **−75.9%** |
+| `BenchmarkServerTickManyPlayers` | 15.0 ms/op | 178.3 µs/op | **−98.8%** |
+| 同上 B/op | 895,289 B/op | 83,963 B/op | **−90.6%** |
+| 同上 allocs/op | 781 | 17 | **−97.8%** |
+| `BenchmarkCropTick256` | 28.5 µs/op | 5.14 µs/op | **−82.0%** |
+| `BenchmarkCropTick` | 166 ns/op | 95 ns/op | **−42.8%** |
+| `BenchmarkEntityTracking` | 1.90 µs/op | 1.97 µs/op | 同量级（未优化） |
+
+`ServerTick` 的玩家数为 0（32 只蜘蛛），`ManyPlayers` 为 100 玩家 + 32 个
+静止盔甲架。两者仍是 micro-benchmark，不代表真实客户端负载。
 
 ### 2.1 地图存储 v13（本次）
 
@@ -63,6 +116,9 @@ v13 把 section 从旧的 4096 × u16 改为调色板 + 连续位流。真实主
 | `BenchmarkLoadChunkPayload` | ≈22.5 µs/op | ≈45 KB/op | 23 |
 
 ### 2.2 其他关键路径（最近一次记录）
+
+> 本节是更早的关键路径记录；本轮（2026-12-11）的 `ServerTick` /
+> `ManyPlayers` / `CropTick` 等当前值见 §2.0，二者不要混用。
 
 | Benchmark | 包 | 耗时 | 内存 | 分配次数 |
 | --- | --- | --- | --- | --- |
@@ -3034,3 +3090,87 @@ O(1) 计数递减；样本写入只用 `atomic.Int64` 与 CAS 最大值更新。
   `TestGenerateChunkWithWarmBaseMatchesCold`、density/feature golden 覆盖。
 - 两项都未在真实客户端/长时间运行下验证；结构默认开启后的冷路径成本仍以
   §3.76 的单次观测为准，需要正式 benchmark。
+
+## 3.78 300 玩家冷启动停顿、随机刻与登录突发（2026-12-11，实测）
+
+本批首先用 `go test -bench`、`go tool pprof` 与 Tick 看门狗复现了 300 人
+冷启动时的单帧停顿：一次洞穴藤蔓随机刻把浆果从 0 改为发光值 14，触发的
+方块光 BFS 在旧实现中产生 **103,143,101** 条队列项，单次 `flush` 耗时
+37.4 秒；另有多个 Tick 线程路径通过 `World.BlockAt`/`BlockAt` 回退路径
+同步加载/生成区块（例如 `SurfaceBelow`、`standingLavaCauldron`、藤蔓扩散、
+红石观察者），在 2 核模拟下造成 1–9 秒卡顿。修复后 300 人 40 秒负载
+（`view_distance=10`，全新世界）**300/300 进入，0 客户端错误，P99 33–35 ms，
+最大 63.6 ms，1 次 >50 ms，未再出现 2 秒以上停顿**。
+
+### 改动
+
+1. **草方块随机刻改为 section 抽样**：旧实现把每个草方块放入
+   `crops map[containerKey]struct{}`，每 tick 遍历全表并逐键查询世界/区块。
+   草地表的规模随已加载面积线性增长。现在只登记含草方块的 section
+   （`grassSections`），每 tick 每个 section 抽 3 个随机位置，与原版
+   “每 section 3 个随机位置”的期望一致；其余作物/耕地/铜仍逐位置登记。
+   同时把随机刻的 `w.BlockAt`/`w.SetBlock` 换成
+   `BlockAtLoaded`/`BlockAtNoLoad`/`SetBlockLoaded`，随机刻不会再触发
+   区块加载或地形生成。
+2. **Tick 线程方块查询不再隐性生成区块**：`BlockAtNoLoad` 只在内存区块上
+   读取；`SetBlockLoaded` 只在已加载区块写入。`collision.go` 的碰撞回退、
+   `SurfaceBelow`、玩家/生物环境扫描、藤蔓/树苗/仙人掌/珊瑚/甘蔗/红石/
+   流体/传送门/载具等运行期路径改用只读查询；`ColumnAt`/`TopBlock` 也新增
+   了 `ColumnAtLoaded`/`TopBlockLoaded` 只读版本，地图渲染、天气判定与
+   刷怪选点不再因边界列生成区块。末影人传送例外，它显式加载目标区块
+   （原版传送语义）。
+3. **光照 BFS 不在 Tick 线程补算未就绪区块**：`lightUpdater.chunkAt` 不再
+   调用 `EnsureLight`；`setLight` 在数组长度与 section 布局不一致时返回
+   false，而不是“写入成功”后让 BFS 反复把同一格入队。未就绪区块由加载
+   worker 的 `seedChunkBoundaryLight` 在本地光照算完后继续传播。
+4. **登录突发合并为一次入队**：`session.writePackets` 在 Play 阶段把同一批
+   压缩帧拼成一个缓冲后只入队一次。300 人同点登录时玩家列表/实体/配方书
+   突发可达上千帧，旧实现逐帧写入 1024 项队列会在 `write-join-packets`
+   被判定为慢客户端并断开。生产视距 >3 时登录也不再同步发送 7×7 区块，
+   全部交给后台流 worker；此前同步生成这 49 个冷区块会把登录阻塞在区块
+   生成上。
+5. **低核数生成并行度缩放**：`GOMAXPROCS<=2` 时预生成 worker 降为 1，
+   区块内部 3×3/5×5 worker 降为 1；`<=4` 时降为 2。输出仍由同一套确定性
+   算法产生，只改变并行度。2 核模拟下 Tick P99 从约 35–40 ms 降到
+   **0.4–1.1 ms**，代价是同一时间段的区块生成吞吐下降（冷启动铺区块更慢）。
+6. **冗余清理**：删除 `internal/world/noiseutil.go` 中已无调用的 13 个
+   噪声/哈希辅助函数（保留仍使用的 `abs`），合并
+   `appendProtocolString` 到 `AppendString`，删除实体跟踪快照中未使用的
+   `prevX/prevZ`。没有改变协议字节或游戏随机序列语义。
+
+### 复现
+
+```bash
+# micro-benchmark
+go test -run '^$' -bench 'BenchmarkServerTick$|BenchmarkServerTickManyPlayers' \
+  -benchmem -count=3 ./internal/server
+
+# 300 玩家（需要 gmcs.json 中 max_players>=300、view_distance=10）
+go build -o /tmp/gmcs ./cmd/gmcs
+/tmp/gmcs -config gmcs.json &
+go run ./cmd/gmcsload -addr 127.0.0.1:25565 -players 300 -duration 40s \
+  -ramp 20ms -move-interval 50ms -random-move -move-radius 256 -speed 5.6
+
+# 2 核低配模拟
+GOMAXPROCS=2 /tmp/gmcs -config gmcs-low.json &
+go run ./cmd/gmcsload -addr 127.0.0.1:25565 -players 10 -duration 60s \
+  -ramp 100ms -move-interval 50ms -random-move -move-radius 256 -speed 5.6
+curl -s http://127.0.0.1:6060/debug/metrics
+```
+
+### 验证与限制
+
+- `go test -count=1 ./...` 全部通过；`go vet ./...`、`gofmt`、文档链接检查通过。
+- `go test -race -timeout 30m -count=1 ./internal/server ./internal/world
+  ./internal/world/vanilla ./internal/protocol` 通过（server 699.6 s、
+  world 20.1 s、vanilla 324.3 s、protocol 2.8 s，0 个 data race）。
+- 新增回归：
+  `TestGrassUsesSectionRandomTick`（草方块按 section 抽样且仍能扩散）、
+  `TestBlockAtLoadedAndSetBlockLoadedDoNotGenerate`（只读/只写已加载 API
+  不创建区块）；`TestSpiderNeutralDuringDay` 关闭自然回血后用生命值稳定
+  断言蜘蛛夜间攻击。
+- 300 玩家与 10 玩家数据均为 loopback 短测（40 s/60 s），不是真实客户端
+  渲染、真实网络、长时间 soak 或真实 1 GiB 虚拟机验收。300 人峰值 RSS
+  仍约 1.15 GiB；2 核低配的区块生成吞吐明显低于 20 核，但 Tick 稳定。
+- 300 人测试中仍出现 1 次 63.6 ms 的尖峰（>50 ms），没有定位到具体的
+  GC/调度事件；不能声称“零超时”。

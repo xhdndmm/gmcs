@@ -74,7 +74,7 @@ func spreadingSnowyAbove(w *world.World, x, y, z int) bool {
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
-	layers, ok := snowLayerCount(w.BlockAt(x, y, z))
+	layers, ok := snowLayerCount(w.BlockAtNoLoad(x, y, z))
 	return ok && layers == 1
 }
 
@@ -87,7 +87,7 @@ func spreadingDirtCanSurvive(w *world.World, x, y, z int) bool {
 	if _, ok := world.SectionIndex(y + 1); !ok {
 		return false
 	}
-	above := w.BlockAt(x, y+1, z)
+	above := w.BlockAtNoLoad(x, y+1, z)
 	if layers, ok := snowLayerCount(above); ok && layers == 1 {
 		return true
 	}
@@ -107,14 +107,14 @@ func spreadingDirtCanPropagate(w *world.World, x, y, z int) bool {
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
-	name, ok := registry.BlockNameByState(w.BlockAt(x, y, z))
+	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(x, y, z))
 	if !ok || name != dirtBlockName {
 		return false
 	}
 	if !spreadingDirtCanSurvive(w, x, y, z) {
 		return false
 	}
-	above := w.BlockAt(x, y+1, z)
+	above := w.BlockAtNoLoad(x, y+1, z)
 	return !registry.IsWaterState(above) && !registry.IsWaterloggedState(above)
 }
 
@@ -126,7 +126,7 @@ func (s *Server) spreadingDirtTick(w *world.World, dim world.Dimension, x, y, z 
 	}
 	if !spreadingDirtCanSurvive(w, x, y, z) {
 		dirt, ok := registry.BlockStateIDs[dirtBlockName]
-		if !ok || !w.SetBlock(x, y, z, dirt) {
+		if !ok || !w.SetBlockLoaded(x, y, z, dirt) {
 			return
 		}
 		s.unregisterCrop(dim, x, y, z)
@@ -154,7 +154,7 @@ func (s *Server) spreadDirtTarget(w *world.World, dim world.Dimension, name stri
 		return false
 	}
 	next, ok := spreadingDirtState(name, spreadingSnowyAbove(w, x, y+1, z))
-	if !ok || !w.SetBlock(x, y, z, next) {
+	if !ok || !w.SetBlockLoaded(x, y, z, next) {
 		return false
 	}
 	// 新长出的草方块/菌丝体继续参与后续随机刻（原版每个方块都独立随机刻；
@@ -170,11 +170,11 @@ func (s *Server) nyliumRandomTick(w *world.World, dim world.Dimension, x, y, z i
 	if _, ok := world.SectionIndex(y + 1); !ok {
 		return
 	}
-	if _, lightBlock := registry.BlockLightAttributes(w.BlockAt(x, y+1, z)); lightBlock < 15 {
+	if _, lightBlock := registry.BlockLightAttributes(w.BlockAtNoLoad(x, y+1, z)); lightBlock < 15 {
 		return
 	}
 	netherrack, ok := registry.BlockStateIDs[netherrackBlockName]
-	if !ok || !w.SetBlock(x, y, z, netherrack) {
+	if !ok || !w.SetBlockLoaded(x, y, z, netherrack) {
 		return
 	}
 	s.unregisterCrop(dim, x, y, z)

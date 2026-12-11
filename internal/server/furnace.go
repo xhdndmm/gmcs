@@ -80,7 +80,7 @@ func (s *Server) registerFurnace(dim world.Dimension, x, y, z int) *furnaceState
 		return nil
 	}
 	// 优先按方块名解析类型（空方块实体的 TypeID 零值会与 furnace 的 ID 0 混淆）。
-	blockState := w.BlockAt(x, y, z)
+	blockState := w.BlockAtNoLoad(x, y, z)
 	blockName, nameOK := s.blockNameOf(blockState)
 	var typeID int32
 	if nameOK {
@@ -211,7 +211,7 @@ func (s *Server) applyFurnaceLit(state *furnaceState) {
 	if w == nil {
 		return
 	}
-	current := w.BlockAt(pos[0], pos[1], pos[2])
+	current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	next, ok := furnaceStateWithLit(current, lit)
 	if !ok || next == current {
 		return

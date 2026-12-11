@@ -176,7 +176,7 @@ func (s *Server) redstoneBlockPriority(dim world.Dimension, pos [3]int) int {
 	if w == nil {
 		return 0
 	}
-	name, ok := registry.BlockNameByState(w.BlockAt(pos[0], pos[1], pos[2]))
+	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
 	if !ok {
 		return 0
 	}
@@ -322,7 +322,7 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return
 	}
-	state := w.BlockAt(pos[0], pos[1], pos[2])
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	// 大滴水叶不在 BlockPropertyStates 中，StateProps 查不到，必须先按状态
 	// 区间分派倾斜计划刻。
 	if _, ok := bigDripleafTiltOf(state); ok {
@@ -624,7 +624,7 @@ func (s *Server) wireExternalPower(w *world.World, pos [3]int) int {
 		if _, ok := world.SectionIndex(neighbor[1]); !ok {
 			continue
 		}
-		state := w.BlockAt(neighbor[0], neighbor[1], neighbor[2])
+		state := w.BlockAtNoLoad(neighbor[0], neighbor[1], neighbor[2])
 		if isWireState(state) {
 			continue
 		}
@@ -695,7 +695,7 @@ func (s *Server) wireConnectionTo(w *world.World, pos [3]int, direction struct {
 	if _, ok := world.SectionIndex(neighbor[1]); !ok {
 		return "none"
 	}
-	neighborState := w.BlockAt(neighbor[0], neighbor[1], neighbor[2])
+	neighborState := w.BlockAtNoLoad(neighbor[0], neighbor[1], neighbor[2])
 	if canConnectUp && s.canSurviveWireOn(neighborState) {
 		aboveNeighbor := [3]int{neighbor[0], neighbor[1] + 1, neighbor[2]}
 		aboveState := s.blockIfLoaded(w, aboveNeighbor)

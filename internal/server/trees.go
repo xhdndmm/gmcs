@@ -204,11 +204,11 @@ func (s *Server) growSaplingTree(w *world.World, dim world.Dimension, x, y, z in
 	if !w.ChunkLoaded(x, z) {
 		return false
 	}
-	current, ok := s.blockNameOf(w.BlockAt(x, y, z))
+	current, ok := s.blockNameOf(w.BlockAtNoLoad(x, y, z))
 	if !ok || current != name {
 		return false
 	}
-	if !saplingSoil(w.BlockAt(x, y-1, z)) {
+	if !saplingSoil(w.BlockAtNoLoad(x, y-1, z)) {
 		return false
 	}
 	trunkHeight := s.saplingTrunkHeight(spec.kind)
@@ -230,13 +230,13 @@ func (s *Server) growSaplingTree(w *world.World, dim world.Dimension, x, y, z in
 		if block.dx == 0 && block.dy == 0 && block.dz == 0 {
 			continue // 树干底部即树苗本身
 		}
-		if !saplingTreeReplaceable(w.BlockAt(x+block.dx, by, z+block.dz)) {
+		if !saplingTreeReplaceable(w.BlockAtNoLoad(x+block.dx, by, z+block.dz)) {
 			return false
 		}
 	}
 	for _, block := range blocks {
 		bx, by, bz := x+block.dx, y+block.dy, z+block.dz
-		if w.SetBlock(bx, by, bz, block.state) {
+		if w.SetBlockLoaded(bx, by, bz, block.state) {
 			s.broadcastBlockUpdate(dim, bx, by, bz, int32(block.state))
 		}
 	}

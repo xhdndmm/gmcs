@@ -82,7 +82,7 @@ func (w *World) Collides(b Box) bool {
 			column, ok := w.collisionColumn(stackBuf[:], bx, y1, y2, bz)
 			if !ok {
 				for by := y1; by <= y2; by++ {
-					for _, s := range registry.BlockStateShape(w.BlockAt(bx, by, bz)) {
+					for _, s := range registry.BlockStateShape(w.BlockAtNoLoad(bx, by, bz)) {
 						if b.shapeOverlaps(bx, by, bz, s) {
 							return true
 						}
@@ -137,7 +137,7 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 			column, ok := w.collisionColumn(stackBuf[:], bx, y1, y2, bz)
 			if !ok {
 				for by := y1; by <= y2; by++ {
-					for _, s := range registry.BlockStateShape(w.BlockAt(bx, by, bz)) {
+					for _, s := range registry.BlockStateShape(w.BlockAtNoLoad(bx, by, bz)) {
 						delta = clipAgainst(b, axis, delta, bx, by, bz, s)
 					}
 				}
@@ -240,7 +240,7 @@ func (w *World) SurfaceBelow(b Box, gap float64) (float64, uint16, bool) {
 			column, ok := w.collisionColumn(stackBuf[:], bx, y1, y2, bz)
 			if !ok {
 				for by := y1; by <= y2; by++ {
-					check(bx, by, bz, w.BlockAt(bx, by, bz))
+					check(bx, by, bz, w.BlockAtNoLoad(bx, by, bz))
 				}
 				continue
 			}

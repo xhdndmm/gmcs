@@ -183,7 +183,7 @@ func stalagmiteTipBelow(w *world.World, x, y, z float64) (float64, uint16, bool)
 	blockX, blockZ := int(math.Floor(x)), int(math.Floor(z))
 	topBlockY := int(math.Floor(y))
 	for blockY := topBlockY - 1; blockY <= topBlockY; blockY++ {
-		state := w.BlockAt(blockX, blockY, blockZ)
+		state := w.BlockAtNoLoad(blockX, blockY, blockZ)
 		if !isStalagmiteTip(state) {
 			continue
 		}
@@ -727,11 +727,11 @@ func (s *Server) frostWalkerFreezableAt(w *world.World, x, y, z int) bool {
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
-	info, ok := fluidInfoOf(w.BlockAt(x, y, z))
+	info, ok := fluidInfoOf(w.BlockAtNoLoad(x, y, z))
 	if !ok || info.name != waterBlockName || !info.source {
 		return false
 	}
-	above := w.BlockAt(x, y+1, z)
+	above := w.BlockAtNoLoad(x, y+1, z)
 	return above == world.AirBlock && !registry.IsWaterloggedState(above)
 }
 
@@ -835,7 +835,7 @@ func (s *Server) ageFrostWalkerIce(key containerKey) int32 {
 	if w == nil {
 		return 0
 	}
-	state := w.BlockAt(key.x, key.y, key.z)
+	state := w.BlockAtNoLoad(key.x, key.y, key.z)
 	age, ok := frostedIceAgeOf(state)
 	if !ok {
 		return 0

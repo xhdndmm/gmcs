@@ -360,18 +360,31 @@ func (s *session) writePacket(packet []byte) error {
 }
 
 // writePackets 批量发送多个数据包：一次取锁、一次 Flush。
+// Play 阶段把一帧内的多个压缩帧拼接到一个缓冲后只入队一次：玩家列表、
+// 实体、配方书等进入世界的突发包可达上千帧，逐帧入队会占满 1024 项写队列
+// （300 人同点登录实测会在 write-join-packets 被断开）。拼接后 writer 也
+// 只需一次 Write/Flush。
 func (s *session) writePackets(packets ...[]byte) error {
 	if s.output != nil {
+		if len(packets) == 0 {
+			return nil
+		}
+		if len(packets) == 1 {
+			frame, err := compressForOutput(packets[0])
+			if err != nil {
+				return err
+			}
+			return s.output.enqueue(frame)
+		}
+		batch := make([]byte, 0, 1024)
 		for _, packet := range packets {
 			frame, err := compressForOutput(packet)
 			if err != nil {
 				return err
 			}
-			if err := s.output.enqueue(frame); err != nil {
-				return err
-			}
+			batch = append(batch, frame...)
 		}
-		return nil
+		return s.output.enqueue(batch)
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()

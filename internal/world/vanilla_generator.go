@@ -47,6 +47,7 @@ func NewVanillaDimensionGenerator(dimension Dimension, settingName string, seed 
 	if highPerformanceMode.Load() {
 		profile = vanilla.HighPerformancePerformanceProfile()
 	}
+	profile = profile.ScaleForCPU(runtime.GOMAXPROCS(0))
 	base, err := vanilla.NewRouterWithPerformance(data, settingName, seed, profile)
 	if err != nil {
 		return nil, err

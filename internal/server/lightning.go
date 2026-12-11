@@ -190,8 +190,8 @@ func (s *Server) strikeLightning(x, z int) {
 		protocol.EncodeSoundEffect(s.soundLightningThunder, protocol.SoundCategoryWeather, bolt.X, bolt.Y, bolt.Z, lightningThunderVolume, 0.8+float32(s.nextInt(5))/10, 0),
 		bolt.Dim, bolt.X, bolt.Z, nil)
 	// 雷击点方块若为空气且下方是固体，则点火（原版 LightningBolt 的 fire 判定）。
-	if !redirected && w.BlockAt(x, y, z) == world.AirBlock {
-		if below := w.BlockAt(x, y-1, z); below != world.AirBlock && registry.BlockStateCollides(below) {
+	if !redirected && w.BlockAtNoLoad(x, y, z) == world.AirBlock {
+		if below := w.BlockAtNoLoad(x, y-1, z); below != world.AirBlock && registry.BlockStateCollides(below) {
 			if fireState, ok := registry.BlockStateIDs["minecraft:fire"]; ok {
 				if w.SetBlock(x, y, z, fireState) {
 					s.broadcastBlockUpdate(world.DimensionOverworld, x, y, z, int32(fireState))
@@ -254,7 +254,7 @@ func isLightningRodState(state uint16) bool {
 // waterlogged），通知周边红石，并安排 8 tick 后的计划刻复位。
 // 已处于 powered 的避雷针再次被雷击时只刷新计时，方块状态不变。
 func (s *Server) powerLightningRod(w *world.World, pos [3]int) {
-	name, props, ok := registry.StateProps(w.BlockAt(pos[0], pos[1], pos[2]))
+	name, props, ok := registry.StateProps(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
 	if !ok || !isLightningRodName(name) {
 		return
 	}
@@ -457,8 +457,8 @@ func (s *Server) strikeLightningAtPoint(dim world.Dimension, x, y, z float64) {
 			lightningThunderVolume, 0.8+float32(s.nextInt(5))/10, 0),
 		bolt.Dim, bolt.X, bolt.Z, nil)
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
-	if w.BlockAt(bx, by, bz) == world.AirBlock {
-		if below := w.BlockAt(bx, by-1, bz); below != world.AirBlock && registry.BlockStateCollides(below) {
+	if w.BlockAtNoLoad(bx, by, bz) == world.AirBlock {
+		if below := w.BlockAtNoLoad(bx, by-1, bz); below != world.AirBlock && registry.BlockStateCollides(below) {
 			if fireState, ok := registry.BlockStateIDs["minecraft:fire"]; ok {
 				if w.SetBlock(bx, by, bz, fireState) {
 					s.broadcastBlockUpdate(dim, bx, by, bz, int32(fireState))

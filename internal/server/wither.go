@@ -29,7 +29,7 @@ func (s *Server) witherBreakAround(w *world.World, m *mob) {
 				if y <= world.WorldMinY || y >= world.WorldMinY+world.WorldHeight {
 					continue
 				}
-				state := w.BlockAt(x, y, z)
+				state := w.BlockAtNoLoad(x, y, z)
 				if state == world.AirBlock {
 					continue
 				}

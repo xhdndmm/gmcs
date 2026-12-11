@@ -27,7 +27,7 @@ func (s *Server) silverfishCanHide(w *world.World, m *mob) bool {
 				if _, ok := world.SectionIndex(y + dy); !ok {
 					continue
 				}
-				state := w.BlockAt(x+dx, y+dy, z+dz)
+				state := w.BlockAtNoLoad(x+dx, y+dy, z+dz)
 				if name, ok := s.blockNameOf(state); ok && isInfestedBlockName(name) {
 					return true
 				}
@@ -141,7 +141,7 @@ func (s *Server) silverfishWakeScan(m *mob, w *world.World, wakes *[]pendingSilv
 		}
 		for _, dx := range silverfishWakeOrderXZ {
 			for _, dz := range silverfishWakeOrderXZ {
-				state := w.BlockAt(x+dx, y+dy, z+dz)
+				state := w.BlockAtNoLoad(x+dx, y+dy, z+dz)
 				name, ok := s.blockNameOf(state)
 				if !ok || !isInfestedBlockName(name) {
 					continue

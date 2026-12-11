@@ -292,7 +292,7 @@ func (s *Server) endExitPortalPresent() bool {
 		return false
 	}
 	for y := 0; y < 128; y++ {
-		if isEndPortalState(w.BlockAt(0, y, 0)) {
+		if isEndPortalState(w.BlockAtNoLoad(0, y, 0)) {
 			return true
 		}
 	}

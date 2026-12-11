@@ -119,7 +119,7 @@ func (s *Server) setTrialSpawnerBlockState(dim world.Dimension, pos [3]int, omin
 	if w == nil {
 		return
 	}
-	next, ok := trialSpawnerStateWith(w.BlockAt(pos[0], pos[1], pos[2]), ominous, phase)
+	next, ok := trialSpawnerStateWith(w.BlockAtNoLoad(pos[0], pos[1], pos[2]), ominous, phase)
 	if !ok || !w.SetBlock(pos[0], pos[1], pos[2], next) {
 		return
 	}

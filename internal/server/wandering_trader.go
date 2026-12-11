@@ -172,7 +172,7 @@ func (s *Server) spawnWanderingTraderNearPlayer(players []*session) int32 {
 		if !s.insideBorder(float64(blockX)+0.5, float64(blockZ)+0.5) {
 			continue
 		}
-		column, ok := w.ColumnAt(blockX, blockZ)
+		column, ok := w.ColumnAtLoaded(blockX, blockZ)
 		if !ok || !column.HasSolid || isWaterState(column.TopState) ||
 			isLavaState(column.TopState) || column.TopState == world.MagmaBlock {
 			continue
