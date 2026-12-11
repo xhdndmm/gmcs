@@ -532,7 +532,7 @@ go test -count=3 -run '^$' -bench=BenchmarkWritePacketWithCompression -benchtime
 | --- | --- |
 | `-trimpath -ldflags "-s -w"`（旧链接参数，PGO=off） | 7,794,848 B（7.43 MiB） |
 | `-trimpath -ldflags "-s -w -buildid="`、`PGO=off` | 7,794,812 B |
-| 新参数（含 PGO，`default.pgo` 24,131 B） | 7,852,156 B（7.49 MiB，+0.74%） |
+| 新参数（含 PGO，旧 `default.pgo` 24,131 B） | 7,852,156 B（7.49 MiB，+0.74%） |
 
 说明：剥离符号（`-s -w`）与 `-trimpath` 之前已在使用；`-buildid=` 对体积影响可忽略
 （主要用于可复现构建），PGO 因内联/去虚拟化会小幅增加体积。需要最小体积时用
@@ -541,8 +541,10 @@ go test -count=3 -run '^$' -bench=BenchmarkWritePacketWithCompression -benchtime
 #### PGO 前后 benchmark 对比
 
 `cmd/gmcs/default.pgo` 由 `scripts/genpgo.sh` 从世界生成/编码、实体包、服务器
-Tick 的 benchmark 采样并合并生成（当前约 24 KB，随热路径变化重新生成后复测）。
-当前代码的对照如下（`-count=6` 中位数，Go 1.27，i7-12700F）：
+Tick 的 benchmark 采样并合并生成。2026-12-12 因近期世界生成/区块编码/会话
+写路径变化重新采样，profile 从 86,685 B 增至 167,996 B；旧对照表保留为历史
+数据，未按新 profile 全部重测。当前代码的旧对照如下（`-count=6` 中位数，
+Go 1.27，i7-12700F）：
 
 | Benchmark | `-pgo=off` | PGO | 变化 |
 | --- | --- | --- | --- |
@@ -552,7 +554,13 @@ Tick 的 benchmark 采样并合并生成（当前约 24 KB，随热路径变化�
 | `BenchmarkEncodeAddEntity` | ≈104.3 ns/op | ≈99.0 ns/op | ≈ -5.1% |
 | `BenchmarkServerTick`（32 生物） | ≈8.0 µs/op | ≈7.5 µs/op | ≈ -5.7% |
 
-结论：收益约 0.2%–5.7%；`EncodeEntityPositionSync` 的 -0.2%（约 0.1 ns）在噪声
+本次重新采样后的抽查（`-count=3`，同一台 i7-12700F，非严格 A/B）：
+`BenchmarkEncodeAddEntity` 在 PGO 下约 31 ns/op（off 约 56 ns/op）；
+`BenchmarkVanillaGeneratorChunk` 新 profile 中位数约 54.5 ms/op（旧 profile
+约 56 ms/op，off 约 62 ms/op）；`BenchmarkServerTick` 约 66.1 µs/op
+（旧 profile 约 66.7 µs/op）。世界生成基准的 allocs/op 在新 profile 下
+上升到约 298k，不能据此单独宣称内存优化；300 玩家实际验收仍需重新跑。
+结论：旧表收益约 0.2%–5.7%；`EncodeEntityPositionSync` 的 -0.2%（约 0.1 ns）在噪声
 范围内。注：列高度缓存（3.2）消除了原先占 Tick 大半的整列扫描热点，Tick 的
 PGO 增益从首次引入时的 ≈ -20.5%（当时热点仍在，见提交 502ce61）缩小到
 ≈ -5.7%；本轮 heightmap（3.5）引入后已重新生成 `default.pgo` 并复测；掉落物批次（3.6）
