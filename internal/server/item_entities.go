@@ -72,7 +72,7 @@ type itemEntity struct {
 	ID    int32
 	UUID  [16]byte
 	Stack item.Stack
-	// Dim 是该掉落物所在维度（生成后不变）。
+	// Dim 是该掉落物所在维度（下界传送门跨维度传送时更新）。
 	Dim world.Dimension
 
 	X, Y, Z          float64
@@ -82,6 +82,11 @@ type itemEntity struct {
 	AgeTicks int
 	// PickupDelayTicks 是剩余不可拾取时间。
 	PickupDelayTicks int
+	// PortalCooldown 是跨维度传送后的冷却剩余 tick；PortalTicks 是在下界
+	// 传送门方块内连续停留的 tick，达到 entityPortalDelayTicks 后传送
+	// （非玩家实体的近似实现，见 portals.go）。
+	PortalCooldown int
+	PortalTicks    int
 }
 
 // resolveItemRegistryIDs 解析掉落物需要的注册表 ID；缺项时禁用掉落物系统
@@ -359,6 +364,9 @@ func (s *Server) tickItems(players []*session) {
 		scratch.itemInsides = insides
 	}()
 	mergeIndexBuilt := false
+	// 传送门：锁内只累计进入时间并排队，解锁后再解析/构建目标门并移动
+	// 实体；无掉落物进入传送门的帧不分配切片。
+	var portalMoves []pendingEntityPortal
 
 	s.entityMu.Lock()
 	for id, e := range s.items {
@@ -378,6 +386,24 @@ func (s *Server) tickItems(players []*session) {
 		}
 		// 破坏性方块（岩浆/火/仙人掌）销毁掉落物。
 		state := w.BlockAt(int(math.Floor(e.X)), int(math.Floor(e.Y+0.1)), int(math.Floor(e.Z)))
+		// 下界传送门：掉落物在传送门方块内停留达到 entityPortalDelayTicks
+		// 后传送到目标维度（冷却防止立即回传）。
+		if e.PortalCooldown > 0 {
+			e.PortalCooldown--
+		}
+		if e.PortalCooldown == 0 && isNetherPortalState(state) &&
+			(e.Dim == world.DimensionOverworld || e.Dim == world.DimensionNether) {
+			e.PortalTicks++
+			if e.PortalTicks >= entityPortalDelayTicks {
+				e.PortalTicks = 0
+				portalMoves = append(portalMoves, pendingEntityPortal{
+					id: id, item: true, from: e.Dim, x: e.X, y: e.Y, z: e.Z,
+				})
+				continue
+			}
+		} else {
+			e.PortalTicks = 0
+		}
 		if s.itemHazardState(state) {
 			delete(s.items, id)
 			removals = append(removals, id)
@@ -519,6 +545,11 @@ func (s *Server) tickItems(players []*session) {
 		}
 	}
 	s.entityMu.Unlock()
+
+	// 传送门：锁外解析/构建目标门并移动掉落物（旧维度广播移除）。
+	for _, travel := range portalMoves {
+		s.applyEntityNetherPortalTravel(travel)
+	}
 
 	for _, move := range moves {
 		s.broadcastToNearby(move.dim, move.packet, move.x, move.z, players)

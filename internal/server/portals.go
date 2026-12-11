@@ -23,11 +23,17 @@ import (
 //   - 目标维度没有已存在的传送门时构建 2×3 传送门与黑曜石平台（布局为简化实现）；
 //   - 已存在传送门按维度搜索：下界水平 16 格、主世界水平 128 格，垂直 ±8 格；
 //   - 进入传送门即传送（无原版进入延迟），传送后冷却 300 tick（15 秒）防回环；
+//   - 非玩家实体（生物/掉落物）在传送门方块内停留 entityPortalDelayTicks
+//     （近似值，原版各类实体的等待时间未逐项复刻）后传送，传送后同样冷却
+//     300 tick；落点从目标门面移出一格，避免立刻再次触发；
 //   - 末地出口传送门在主岛中心上方按简化结构生成；末地到达平台固定在 (100, 50, 0)。
 //   - 主世界与下界的坐标缩放为 1:8，与原版一致。
 const (
 	// portalCooldownTicks 是传送后的冷却（近似原版 15 秒）。
 	portalCooldownTicks = 300
+	// entityPortalDelayTicks 是非玩家实体在传送门方块内的进入延迟
+	// （近似值：原版不同实体的传送等待时间未逐项复刻）。
+	entityPortalDelayTicks = 20
 	// 查找已有下界传送门的水平半径：下界 16 格、主世界 128 格（原版）。
 	portalSearchRadiusNether    = 16
 	portalSearchRadiusOverworld = 128
@@ -409,6 +415,122 @@ func (s *Server) travelThroughNetherPortal(player *session, x, y, z float64, yaw
 	}
 	player.portalCooldown.Store(portalCooldownTicks)
 	s.playPortalSound(player, destX, destY, destZ)
+}
+
+// pendingEntityPortal 记录一个在传送门方块内达到进入延迟、等待锁外结算的
+// 非玩家实体。目标维度解析/建门与旧维度观察者的移除都在 entityMu 之外执行。
+type pendingEntityPortal struct {
+	id      int32
+	item    bool
+	from    world.Dimension
+	x, y, z float64
+}
+
+// entityInNetherPortal 报告实体脚部或头部所在方块是否为下界传送门方块。
+// 非玩家实体只在主世界/下界之间传送，末地门不参与。
+func (s *Server) entityInNetherPortal(dim world.Dimension, x, y, z float64) bool {
+	if dim != world.DimensionOverworld && dim != world.DimensionNether {
+		return false
+	}
+	w := s.worldFor(dim)
+	bx, bz := int(math.Floor(x)), int(math.Floor(z))
+	return isNetherPortalState(w.BlockAt(bx, int(math.Floor(y+0.1)), bz)) ||
+		isNetherPortalState(w.BlockAt(bx, int(math.Floor(y+1)), bz))
+}
+
+// netherPortalDestination 计算非玩家实体从 from 维度传送的目标坐标：
+// 与玩家相同的 1:8 缩放、世界边界裁剪、已有门搜索与缺门构建。
+// 返回目标维度与落点（落点已从门面移出）。
+func (s *Server) netherPortalDestination(from world.Dimension, x, y, z float64) (world.Dimension, float64, float64, float64, bool) {
+	var to world.Dimension
+	switch from {
+	case world.DimensionOverworld:
+		to = world.DimensionNether
+	case world.DimensionNether:
+		to = world.DimensionOverworld
+	default:
+		return from, x, y, z, false
+	}
+	targetX, targetZ := x*netherScale, z*netherScale
+	if to == world.DimensionNether {
+		targetX, targetZ = x/netherScale, z/netherScale
+	}
+	w := s.worldFor(to)
+	blockX, blockZ := int(math.Floor(targetX)), int(math.Floor(targetZ))
+	blockY := int(math.Floor(y))
+	if centerX, centerZ, half := s.worldBorderSnapshot(); half > 0 {
+		limit := half - 8
+		blockX = int(math.Max(centerX-limit, math.Min(centerX+limit, float64(blockX))))
+		blockZ = int(math.Max(centerZ-limit, math.Min(centerZ+limit, float64(blockZ))))
+	}
+	var destX, destY, destZ float64
+	if px, py, pz, ok := s.findExistingNetherPortal(w, blockX, blockY, blockZ); ok {
+		destX, destY, destZ = px, py, pz
+	} else {
+		destX, destY, destZ = s.buildNetherPortal(w, to, blockX, blockY, blockZ)
+	}
+	destX, destY, destZ = netherPortalExitPosition(w, destX, destY, destZ)
+	return to, destX, destY, destZ, true
+}
+
+// netherPortalExitPosition 把落点沿门面法线移出一格：axis=x 的门面沿 X 展开、
+// 法线是 Z；axis=z 时法线是 X。两侧都是非空气时退回半格偏移（近似原版从
+// 门内走出的落点，避免实体传送后仍站在传送门方块里）。
+func netherPortalExitPosition(w *world.World, x, y, z float64) (float64, float64, float64) {
+	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	name, props, ok := registry.StateProps(w.BlockAt(bx, by, bz))
+	if !ok || name != "minecraft:nether_portal" {
+		return x, y, z
+	}
+	dx, dz := 1.0, 0.0
+	if props["axis"] == "x" {
+		dx, dz = 0.0, 1.0
+	}
+	for _, dir := range []float64{1, -1} {
+		ox, oz := x+dx*dir, z+dz*dir
+		if w.BlockAt(int(math.Floor(ox)), int(math.Floor(y)), int(math.Floor(oz))) == world.AirBlock {
+			return ox, y, oz
+		}
+	}
+	return x + dx*0.5, y, z + dz*0.5
+}
+
+// applyEntityNetherPortalTravel 在锁外解析目标门（可能构建门并广播方块更新），
+// 再在 entityMu 内把实体移动到目标维度。旧维度观察者的跟踪记录被清除并
+// 广播移除；新维度观察者由同一帧的 tickEntityTracking 补发。
+func (s *Server) applyEntityNetherPortalTravel(travel pendingEntityPortal) {
+	to, destX, destY, destZ, ok := s.netherPortalDestination(travel.from, travel.x, travel.y, travel.z)
+	if !ok {
+		return
+	}
+	s.entityMu.Lock()
+	if travel.item {
+		if e, exists := s.items[travel.id]; exists {
+			e.Dim = to
+			e.X, e.Y, e.Z = destX, destY, destZ
+			e.VelX, e.VelY, e.VelZ = 0, 0, 0
+			e.PortalCooldown = portalCooldownTicks
+			e.PortalTicks = 0
+		} else {
+			ok = false
+		}
+	} else if m, exists := s.mobs[travel.id]; exists && !m.Dead {
+		m.Dim = to
+		m.X, m.Y, m.Z = destX, destY, destZ
+		// 方块内移动判定以上一 tick 位置为基准：跨维度后重置，避免把
+		// 旧维度的坐标当成“本 tick 移动过”。
+		m.PrevX, m.PrevZ = destX, destZ
+		m.PortalCooldown = portalCooldownTicks
+		m.PortalTicks = 0
+	} else {
+		ok = false
+	}
+	s.entityMu.Unlock()
+	if !ok {
+		return
+	}
+	s.untrackEntityEverywhere(travel.id)
+	s.broadcastToNearby(travel.from, protocol.EncodeRemoveEntities([]int32{travel.id}), travel.x, travel.z, s.playerSnapshot())
 }
 
 // travelThroughEndGateway 执行末地折跃门传送。自然折跃门的目标是外岛；

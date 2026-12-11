@@ -893,7 +893,7 @@ type mob struct {
 	UUID   [16]byte
 	TypeID int32
 	Kind   mobKind
-	// Dim 是该生物所在维度（生成后不变）。
+	// Dim 是该生物所在维度（下界传送门跨维度传送时更新）。
 	Dim world.Dimension
 
 	X, Y, Z    float64
@@ -1027,6 +1027,11 @@ type mob struct {
 	// ParrotImitateCooldown 是鹦鹉模仿附近敌对生物音效的冷却 tick
 	// （原版 Parrot 的模仿行为；见 tickParrotImitationLocked）。
 	ParrotImitateCooldown int
+	// PortalCooldown 是跨维度传送后的冷却剩余 tick；PortalTicks 是在下界
+	// 传送门方块内连续停留的 tick，达到 entityPortalDelayTicks 后传送
+	// （非玩家实体的近似实现，见 portals.go）。两者都不随存档持久化。
+	PortalCooldown int
+	PortalTicks    int
 	// WolfWet 记录狼离开水体后仍处于湿身状态；WolfShakeCooldown 是抖水
 	// 音效的冷却 tick。两者都是瞬时状态，不写入 entities.json。
 	WolfWet           bool
@@ -2334,6 +2339,9 @@ func (s *Server) tickMobs(players []*session) {
 	var pandaBirths []pendingPandaBirth
 	var pandaDrops []pendingPandaDrop
 	var pufferPoisonTargets []*session
+	// 传送门：锁内只累计进入时间并排队，解锁后再解析/构建目标门并移动
+	// 实体（建门会广播方块更新）；无实体进入传送门的帧不分配切片。
+	var portalMoves []pendingEntityPortal
 	// 袭击队长死亡的击杀玩家：不祥之兆在锁外施加（applyEffect/tryWrite
 	// 会获取玩家 stateMu/写锁）；事件稀少，无事件的帧不分配切片。
 	var raidCaptainKills []*session
@@ -2503,6 +2511,26 @@ func (s *Server) tickMobs(players []*session) {
 				removals = append(removals, id)
 			}
 			continue
+		}
+		// 下界传送门：非玩家实体在门内停留达到 entityPortalDelayTicks 后
+		// 排队传送；目标维度解析与建门在锁外结算。骑乘玩家的生物不在此
+		// 处理（玩家维度切换走既有的 checkPortalTravel）。
+		if m.PortalCooldown > 0 {
+			m.PortalCooldown--
+		}
+		if m.Passenger == nil && m.Passenger2 == nil {
+			if m.PortalCooldown == 0 && s.entityInNetherPortal(m.Dim, m.X, m.Y, m.Z) {
+				m.PortalTicks++
+				if m.PortalTicks >= entityPortalDelayTicks {
+					m.PortalTicks = 0
+					portalMoves = append(portalMoves, pendingEntityPortal{
+						id: m.ID, from: m.Dim, x: m.X, y: m.Y, z: m.Z,
+					})
+					continue
+				}
+			} else {
+				m.PortalTicks = 0
+			}
 		}
 		if (m.Kind == mobCat || m.Kind == mobOcelot) && m.TicksLived <= mobFelineDespawnAge {
 			m.TicksLived++
@@ -4028,6 +4056,12 @@ func (s *Server) tickMobs(players []*session) {
 		}
 	}
 	s.entityMu.Unlock()
+
+	// 传送门：锁外解析目标维度（可能建门/广播方块更新）并移动实体；
+	// 旧维度观察者的跟踪记录与实体一并清理。
+	for _, travel := range portalMoves {
+		s.applyEntityNetherPortalTravel(travel)
+	}
 
 	for _, drop := range allayDrops {
 		s.spawnItem(drop.dim, drop.stack, drop.x, drop.y, drop.z, 0, 0.15, 0, itemPickupDelayPlayer)
