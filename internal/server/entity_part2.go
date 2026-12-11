@@ -1222,20 +1222,81 @@ var villagerProfessionFallbackIDs = map[uint8]int32{
 	villagerProfessionWeaponsmith:   14,
 }
 
-// villagerTypeRegistryID 返回原版 minecraft:villager_type 注册表中
-// minecraft:plains 的 ID；静态快照缺失时再查同步快照，均不可用时回退 0。
-// gmcs 目前不按群系区分村民类型。
-func villagerTypeRegistryID() int32 {
-	const name = "minecraft:plains"
+// villagerTypeNames 是 1.21.11 minecraft:villager_type 注册表的内置顺序
+// （VillagerType 静态字段顺序）。静态/同步快照缺失时按此顺序回退。
+var villagerTypeNames = [...]string{
+	"minecraft:desert",
+	"minecraft:jungle",
+	"minecraft:plains",
+	"minecraft:savanna",
+	"minecraft:snow",
+	"minecraft:swamp",
+	"minecraft:taiga",
+}
+
+// villagerTypeRegistryIDFor 返回村民类型名对应的 minecraft:villager_type
+// 注册表 ID：先查静态快照，再查同步快照；均缺失时使用内置顺序，未知
+// 类型名回退 minecraft:plains。
+func villagerTypeRegistryIDFor(name string) int32 {
 	if id, ok := registry.StaticEntryID("minecraft:villager_type", name); ok {
 		return id
 	}
 	if id, ok := registry.SyncEntryID("minecraft:villager_type", name); ok {
 		return id
 	}
-	// 1.21.11 VillagerType 内置顺序：desert、jungle、plains、savanna、snow、
-	// swamp、taiga。
-	return 2
+	for id, entry := range villagerTypeNames {
+		if entry == name {
+			return int32(id)
+		}
+	}
+	return 2 // minecraft:plains 的内置顺序
+}
+
+// villagerTypeRegistryID 返回 minecraft:plains 村民类型的注册表 ID。
+func villagerTypeRegistryID() int32 {
+	return villagerTypeRegistryIDFor("minecraft:plains")
+}
+
+// villagerTypeNameForBiome 返回原版 VillagerType.byBiome 的群系映射；
+// 未登记群系（含下界/末地与模组群系）回退 minecraft:plains。
+func villagerTypeNameForBiome(biome string) string {
+	switch biome {
+	case "minecraft:desert":
+		return "minecraft:desert"
+	case "minecraft:jungle", "minecraft:sparse_jungle", "minecraft:bamboo_jungle":
+		return "minecraft:jungle"
+	case "minecraft:savanna", "minecraft:savanna_plateau", "minecraft:windswept_savanna":
+		return "minecraft:savanna"
+	case "minecraft:snowy_plains", "minecraft:ice_spikes":
+		return "minecraft:snow"
+	case "minecraft:swamp", "minecraft:mangrove_swamp":
+		return "minecraft:swamp"
+	case "minecraft:taiga", "minecraft:snowy_taiga",
+		"minecraft:old_growth_pine_taiga", "minecraft:old_growth_spruce_taiga":
+		return "minecraft:taiga"
+	default:
+		return "minecraft:plains"
+	}
+}
+
+// villagerTypeAt 返回方块列 (bx, bz) 所在群系对应的村民类型注册表 ID；
+// 维度未创建、区块未加载或群系 ID 未登记时回退 minecraft:plains。
+// 区块保存的群系 ID 与 Registry Data 的发送顺序一致，因此用同步注册表
+// 条目表解析名字（该注册表没有静态快照）。
+func (s *Server) villagerTypeAt(dim world.Dimension, bx, bz int) int32 {
+	w := s.worldFor(dim)
+	if w == nil {
+		return villagerTypeRegistryID()
+	}
+	biomeID, ok := w.BiomeAt(bx, bz)
+	if !ok {
+		return villagerTypeRegistryID()
+	}
+	biomes := registry.SyncEntryNames("minecraft:worldgen/biome")
+	if int(biomeID) >= len(biomes) {
+		return villagerTypeRegistryID()
+	}
+	return villagerTypeRegistryIDFor(villagerTypeNameForBiome(biomes[biomeID]))
 }
 
 // villagerMetadataLevel 返回 DATA_VILLAGER_DATA 的等级；原版 VillagerData
@@ -1245,22 +1306,36 @@ func villagerMetadataLevel(tradeLevel int32) int32 {
 }
 
 // villagerDataMetadata 返回村民当前 DATA_VILLAGER_DATA 的 Set Entity Data 包。
-func villagerDataMetadata(id int32, profession uint8, tradeLevel int32) []byte {
+func villagerDataMetadata(id int32, villagerTypeID int32, profession uint8, tradeLevel int32) []byte {
 	return protocol.EncodeEntityMetadataVillagerData(id, protocol.EntityMetadataVillagerDataIndex,
-		villagerTypeRegistryID(), villagerProfessionRegistryID(profession), villagerMetadataLevel(tradeLevel))
+		villagerTypeID, villagerProfessionRegistryID(profession), villagerMetadataLevel(tradeLevel))
 }
 
-// villagerDataUpdatePacketLocked 返回职业或等级变化时的 DATA_VILLAGER_DATA
-// 同步包，并把已同步快照更新为当前值；未变化时返回 nil。调用方必须持有
-// entityMu。
+// refreshVillagerTypeLocked 在村民跨过方块边界时按新位置所在群系更新
+// VillagerType；同一方块列内的调用不读取区块群系。调用方必须持有 entityMu。
+func (s *Server) refreshVillagerTypeLocked(m *mob) {
+	bx, bz := int(math.Floor(m.X)), int(math.Floor(m.Z))
+	if m.VillagerTypeChecked && int32(bx) == m.VillagerTypeCheckX && int32(bz) == m.VillagerTypeCheckZ {
+		return
+	}
+	m.VillagerTypeCheckX, m.VillagerTypeCheckZ = int32(bx), int32(bz)
+	m.VillagerTypeChecked = true
+	m.VillagerType = s.villagerTypeAt(m.Dim, bx, bz)
+}
+
+// villagerDataUpdatePacketLocked 返回职业、等级或群系类型变化时的
+// DATA_VILLAGER_DATA 同步包，并把已同步快照更新为当前值；未变化时返回
+// nil。调用方必须持有 entityMu。
 func villagerDataUpdatePacketLocked(m *mob) []byte {
 	level := villagerMetadataLevel(m.TradeLevel)
-	if m.Profession == m.VillagerProfessionSynced && level == m.VillagerLevelSynced {
+	if m.Profession == m.VillagerProfessionSynced && level == m.VillagerLevelSynced &&
+		m.VillagerType == m.VillagerTypeSynced {
 		return nil
 	}
 	m.VillagerProfessionSynced = m.Profession
 	m.VillagerLevelSynced = level
-	return villagerDataMetadata(m.ID, m.Profession, m.TradeLevel)
+	m.VillagerTypeSynced = m.VillagerType
+	return villagerDataMetadata(m.ID, m.VillagerType, m.Profession, m.TradeLevel)
 }
 
 // frogVariantMetadata 返回青蛙 DATA_VARIANT_ID 的 Set Entity Data 包。
@@ -1422,9 +1497,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, m.Baby))
 	}
 	if m.Kind == mobVillager {
-		// 生成与新玩家开始跟踪时都要带上当前职业/等级，否则客户端会按
-		// 默认的无业村民渲染。
-		packets = append(packets, villagerDataMetadata(m.ID, m.Profession, m.TradeLevel))
+		// 生成与新玩家开始跟踪时都要带上当前群系类型/职业/等级，否则
+		// 客户端会按默认的平原无业村民渲染。
+		packets = append(packets, villagerDataMetadata(m.ID, m.VillagerType, m.Profession, m.TradeLevel))
 	}
 	if m.Kind == mobFrog {
 		if packet := frogVariantMetadata(m.ID, m.FrogVariant); packet != nil {
@@ -1911,9 +1986,13 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		m.PrevHealth = m.Health
 	}
 	if m.Kind == mobVillager {
-		// 生成包已经携带当前职业/等级；记录快照避免 tickMobs 重复广播。
+		// 生成包携带按所在群系计算的类型与当前职业/等级；VillagerTypeChecked
+		// 保持 false，让首个 tick 在新位置复核一次群系（生成时区块可能尚未
+		// 加载），并记录快照避免 tickMobs 重复广播。
+		m.VillagerType = s.villagerTypeAt(dim, int(math.Floor(x)), int(math.Floor(z)))
 		m.VillagerProfessionSynced = m.Profession
 		m.VillagerLevelSynced = villagerMetadataLevel(m.TradeLevel)
+		m.VillagerTypeSynced = m.VillagerType
 	}
 	// 生成包在发布到 s.mobs 前构造；发布后 tick goroutine 可能同时修改字段。
 	if m.FireTicks > 0 {

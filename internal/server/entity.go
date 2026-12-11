@@ -1289,12 +1289,22 @@ type mob struct {
 	Profession uint8
 	JobSite    [3]int
 	HasJobSite bool
-	// VillagerProfessionSynced/VillagerLevelSynced 是最近一次通过
-	// DATA_VILLAGER_DATA 元数据发给客户端的职业与等级（等级已按原版
-	// VillagerData 规则钳制到至少 1）；tickMobs 用它们检测变化并避免
-	// 重复广播。由 entityMu 保护。
+	// VillagerProfessionSynced/VillagerLevelSynced/VillagerTypeSynced 是
+	// 最近一次通过 DATA_VILLAGER_DATA 元数据发给客户端的职业、等级与
+	// 类型（等级已按原版 VillagerData 规则钳制到至少 1）；tickMobs 用
+	// 它们检测变化并避免重复广播。由 entityMu 保护。
 	VillagerProfessionSynced uint8
 	VillagerLevelSynced      int32
+	VillagerTypeSynced       int32
+	// VillagerType 是村民按所在群系计算的 minecraft:villager_type
+	// 注册表 ID；VillagerTypeCheckX/Z 是最近一次查询群系的方块坐标，
+	// VillagerTypeChecked 为 false 时下一 tick 强制查询一次（生成/载入
+	// 时区块可能尚未加载）。tickMobs 仅在跨方块时重新查询，避免每帧
+	// 读取区块群系。由 entityMu 保护。
+	VillagerType        int32
+	VillagerTypeCheckX  int32
+	VillagerTypeCheckZ  int32
+	VillagerTypeChecked bool
 }
 
 // armadilloState 是 1.21.11 Armadillo.State 的枚举序号，同时作为
@@ -2588,9 +2598,10 @@ func (s *Server) tickMobs(players []*session) {
 			continue
 		}
 		// 职业由工作站认领（merchant.go）或交易升级（storeMerchantState）
-		// 在锁外路径修改；这里比较已同步快照，只在变化时补发一次
-		// DATA_VILLAGER_DATA。
+		// 在锁外路径修改；群系类型随位置变化。这里先按新方块列复核群系，
+		// 再比较已同步快照，只在变化时补发一次 DATA_VILLAGER_DATA。
 		if m.Kind == mobVillager {
+			s.refreshVillagerTypeLocked(m)
 			if packet := villagerDataUpdatePacketLocked(m); packet != nil {
 				envs = append(envs, mobEnvironment{
 					dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
