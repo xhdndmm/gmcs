@@ -1158,6 +1158,111 @@ func catGiftReady(m *mob, owner *session) bool {
 	return math.Hypot(ownerX-m.X, ownerZ-m.Z) <= mobCatGiftOwnerRange
 }
 
+// villagerProfessionRegistryNames 把 gmcs 的内部职业编号映射到原版
+// minecraft:villager_profession 注册表条目名。内部编号只用于交易表选择与
+// entities.json 持久化，与原版注册表 ID 无关；未列出的编号按
+// minecraft:none 处理。
+var villagerProfessionRegistryNames = map[uint8]string{
+	villagerProfessionUnemployed:    "minecraft:none",
+	villagerProfessionFarmer:        "minecraft:farmer",
+	villagerProfessionFisherman:     "minecraft:fisherman",
+	villagerProfessionShepherd:      "minecraft:shepherd",
+	villagerProfessionFletcher:      "minecraft:fletcher",
+	villagerProfessionLibrarian:     "minecraft:librarian",
+	villagerProfessionCartographer:  "minecraft:cartographer",
+	villagerProfessionCleric:        "minecraft:cleric",
+	villagerProfessionArmorer:       "minecraft:armorer",
+	villagerProfessionWeaponsmith:   "minecraft:weaponsmith",
+	villagerProfessionToolsmith:     "minecraft:toolsmith",
+	villagerProfessionButcher:       "minecraft:butcher",
+	villagerProfessionLeatherworker: "minecraft:leatherworker",
+	villagerProfessionStoneMason:    "minecraft:mason",
+	villagerProfessionNitwit:        "minecraft:nitwit",
+}
+
+// villagerProfessionRegistryID 返回原版 minecraft:villager_profession 注册表
+// ID。registry 的静态注册表快照目前只包含 block/entity_type 等核心注册表，
+// 不包含村民职业，因此查不到时回退 0（minecraft:none）：客户端会按无业
+// 渲染，但不会收到非法的 Holder 索引。注册表补齐后本函数自动生效。
+func villagerProfessionRegistryID(profession uint8) int32 {
+	name, ok := villagerProfessionRegistryNames[profession]
+	if !ok {
+		name = "minecraft:none"
+	}
+	if id, ok := registry.StaticEntryID("minecraft:villager_profession", name); ok {
+		return id
+	}
+	// 静态快照尚未包含 villager_profession 时使用 1.21.11 的注册表顺序
+	// （VillagerProfession 静态字段顺序）。未知编号仍回退 none。
+	if id, ok := villagerProfessionFallbackIDs[profession]; ok {
+		return id
+	}
+	return 0
+}
+
+// villagerProfessionFallbackIDs 是 1.21.11 minecraft:villager_profession
+// 注册表的内置顺序（none、armorer、butcher、cartographer、cleric、farmer、
+// fisherman、fletcher、leatherworker、librarian、mason、nitwit、shepherd、
+// toolsmith、weaponsmith）。仅在静态注册表快照缺失时使用。
+var villagerProfessionFallbackIDs = map[uint8]int32{
+	villagerProfessionUnemployed:    0,
+	villagerProfessionArmorer:       1,
+	villagerProfessionButcher:       2,
+	villagerProfessionCartographer:  3,
+	villagerProfessionCleric:        4,
+	villagerProfessionFarmer:        5,
+	villagerProfessionFisherman:     6,
+	villagerProfessionFletcher:      7,
+	villagerProfessionLeatherworker: 8,
+	villagerProfessionLibrarian:     9,
+	villagerProfessionStoneMason:    10,
+	villagerProfessionNitwit:        11,
+	villagerProfessionShepherd:      12,
+	villagerProfessionToolsmith:     13,
+	villagerProfessionWeaponsmith:   14,
+}
+
+// villagerTypeRegistryID 返回原版 minecraft:villager_type 注册表中
+// minecraft:plains 的 ID；静态快照缺失时再查同步快照，均不可用时回退 0。
+// gmcs 目前不按群系区分村民类型。
+func villagerTypeRegistryID() int32 {
+	const name = "minecraft:plains"
+	if id, ok := registry.StaticEntryID("minecraft:villager_type", name); ok {
+		return id
+	}
+	if id, ok := registry.SyncEntryID("minecraft:villager_type", name); ok {
+		return id
+	}
+	// 1.21.11 VillagerType 内置顺序：desert、jungle、plains、savanna、snow、
+	// swamp、taiga。
+	return 2
+}
+
+// villagerMetadataLevel 返回 DATA_VILLAGER_DATA 的等级；原版 VillagerData
+// 构造函数把等级钳制到至少 1，而 gmcs 未交易村民的 TradeLevel 为 0。
+func villagerMetadataLevel(tradeLevel int32) int32 {
+	return max(1, tradeLevel)
+}
+
+// villagerDataMetadata 返回村民当前 DATA_VILLAGER_DATA 的 Set Entity Data 包。
+func villagerDataMetadata(id int32, profession uint8, tradeLevel int32) []byte {
+	return protocol.EncodeEntityMetadataVillagerData(id, protocol.EntityMetadataVillagerDataIndex,
+		villagerTypeRegistryID(), villagerProfessionRegistryID(profession), villagerMetadataLevel(tradeLevel))
+}
+
+// villagerDataUpdatePacketLocked 返回职业或等级变化时的 DATA_VILLAGER_DATA
+// 同步包，并把已同步快照更新为当前值；未变化时返回 nil。调用方必须持有
+// entityMu。
+func villagerDataUpdatePacketLocked(m *mob) []byte {
+	level := villagerMetadataLevel(m.TradeLevel)
+	if m.Profession == m.VillagerProfessionSynced && level == m.VillagerLevelSynced {
+		return nil
+	}
+	m.VillagerProfessionSynced = m.Profession
+	m.VillagerLevelSynced = level
+	return villagerDataMetadata(m.ID, m.Profession, m.TradeLevel)
+}
+
 // frogVariantMetadata 返回青蛙 DATA_VARIANT_ID 的 Set Entity Data 包。
 // 1.21.11 的 Frog.DATA_VARIANT_ID 是 Holder<FrogVariant>（serializer 25），
 // 线上值为同步注册表 ID + 1。minecraft:frog_variant 的同步顺序是
@@ -1315,6 +1420,11 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if mobKinds[m.Kind].ageable {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, m.Baby))
+	}
+	if m.Kind == mobVillager {
+		// 生成与新玩家开始跟踪时都要带上当前职业/等级，否则客户端会按
+		// 默认的无业村民渲染。
+		packets = append(packets, villagerDataMetadata(m.ID, m.Profession, m.TradeLevel))
 	}
 	if m.Kind == mobFrog {
 		if packet := frogVariantMetadata(m.ID, m.FrogVariant); packet != nil {
@@ -1799,6 +1909,11 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 	if configure != nil {
 		configure(m)
 		m.PrevHealth = m.Health
+	}
+	if m.Kind == mobVillager {
+		// 生成包已经携带当前职业/等级；记录快照避免 tickMobs 重复广播。
+		m.VillagerProfessionSynced = m.Profession
+		m.VillagerLevelSynced = villagerMetadataLevel(m.TradeLevel)
 	}
 	// 生成包在发布到 s.mobs 前构造；发布后 tick goroutine 可能同时修改字段。
 	if m.FireTicks > 0 {

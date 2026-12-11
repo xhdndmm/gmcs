@@ -865,9 +865,10 @@ var mobKinds = [mobKindCount]mobStats{
 		spawnWeight: 0, passive: true, stationary: true,
 	}}
 
-// 村民职业的固定编号；0 = 无业。gmcs 不把该编号写入实体元数据
-// （客户端仍按无业外观渲染），因此编号不要求与原版 villager_profession
-// 注册表 ID 对齐，只用于服务端交易表选择与 entities.json 持久化。
+// 村民职业的固定编号；0 = 无业。编号只用于服务端交易表选择与
+// entities.json 持久化，不要求与原版 villager_profession 注册表 ID 对齐；
+// 同步 DATA_VILLAGER_DATA 时由 villagerProfessionRegistryID 映射为原版
+// 注册表 ID（见 entity_part2.go）。
 const (
 	villagerProfessionUnemployed uint8 = iota
 	villagerProfessionFarmer
@@ -1283,6 +1284,12 @@ type mob struct {
 	Profession uint8
 	JobSite    [3]int
 	HasJobSite bool
+	// VillagerProfessionSynced/VillagerLevelSynced 是最近一次通过
+	// DATA_VILLAGER_DATA 元数据发给客户端的职业与等级（等级已按原版
+	// VillagerData 规则钳制到至少 1）；tickMobs 用它们检测变化并避免
+	// 重复广播。由 entityMu 保护。
+	VillagerProfessionSynced uint8
+	VillagerLevelSynced      int32
 }
 
 // armadilloState 是 1.21.11 Armadillo.State 的枚举序号，同时作为
@@ -2570,6 +2577,17 @@ func (s *Server) tickMobs(players []*session) {
 				removals = append(removals, id)
 			}
 			continue
+		}
+		// 职业由工作站认领（merchant.go）或交易升级（storeMerchantState）
+		// 在锁外路径修改；这里比较已同步快照，只在变化时补发一次
+		// DATA_VILLAGER_DATA。
+		if m.Kind == mobVillager {
+			if packet := villagerDataUpdatePacketLocked(m); packet != nil {
+				envs = append(envs, mobEnvironment{
+					dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+					packets: [][]byte{packet},
+				})
+			}
 		}
 		// 下界传送门：非玩家实体在门内停留达到 entityPortalDelayTicks 后
 		// 排队传送；目标维度解析与建门在锁外结算。骑乘玩家的生物不在此
