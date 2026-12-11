@@ -52,7 +52,8 @@
 - 定向测试：Loot 命令/实体表、Advancement 位置触发、实体传送门、
   树苗、讲台页、气泡柱全部通过
 - `test-groups.py --verify`：server 1898，misc=0
-- 远端 `mi` 全量 r8full 待结果；新增测试定向 `-race` 待执行
+- 远端 `mi` 全量 r8full3：server 368.4s / protocol 0.6s 通过
+- 本批新增测试定向 `-race`：102.7s 通过
 
 ### 1.43 夜间第七批 4 个功能块（2026-12-11）
 
