@@ -173,7 +173,7 @@ func TestPatrolSpawnerGatesAndCooldown(t *testing.T) {
 // TestPatrolCaptainKillGrantsBadOmen 验证巡逻队长被玩家击杀后沿用既有死亡
 // 结算路径获得不祥之兆 I，且不会触发袭击。
 func TestPatrolCaptainKillGrantsBadOmen(t *testing.T) {
-	instance, player := newRaidCaptainTestPlayer(t, "PatrolCaptainSlayer")
+	instance, player := newRaidCaptainTestPlayer(t, "PatrolSlayer")
 	enablePatrolSpawner(instance)
 	instance.tickPatrols([]*session{player})
 	if active := patrolTestActive(instance); active != 1 {
