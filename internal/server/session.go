@@ -326,6 +326,11 @@ type session struct {
 	// advancementProgress 是玩家已完成的进度条件（advancement id ->
 	// criterion -> 已完成）；由 stateMu 保护。见 advancements.go。
 	advancementProgress map[string]map[string]bool
+	// advancementPosition 是上一次求值位置类进度触发器时的脚下方块与
+	// 群系快照；advancementPositionValid 为 false 时下一次位置更新必须
+	// 重新求值（新会话或切换维度）。由 stateMu 保护。见 advancements.go。
+	advancementPosition      advancementPosition
+	advancementPositionValid bool
 
 	// 服务端重力状态：读循环从被接受的位置包估算垂直速度，服务器 Tick
 	// 在没有新位置包时继续推进下落（客户端与服务器双重模拟，超过阈值
@@ -509,6 +514,8 @@ func (s *session) setDimension(dimension world.Dimension) {
 	pose := *s.loadPose()
 	pose.dim = dimension
 	s.pose.Store(&pose)
+	// 维度变化后下一次位置更新必须重新求值位置类进度触发器。
+	s.advancementPositionValid = false
 	s.stateMu.Unlock()
 }
 
@@ -554,7 +561,11 @@ func (s *session) setPlayerPosition(x, y, z float64, yaw, pitch float32) {
 	}
 	// 玩家进入方块（压力板）：与原版实体移动后调用 checkInsideBlocks 一致。
 	if s.server != nil {
-		s.server.entityInsideBlocks(s.playerWorld(), s.dimensionID(), playerBox(x, y, z))
+		dim := s.dimensionID()
+		s.server.entityInsideBlocks(s.server.worldFor(dim), dim, playerBox(x, y, z))
+		// 位置类进度触发器（enter_block/location）只在脚下方块或维度/
+		// 群系变化时求值，见 advancements.go。
+		advancementTriggerPosition(s.server, s, dim, x, y, z)
 	}
 }
 

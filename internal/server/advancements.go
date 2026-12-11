@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,6 +20,7 @@ import (
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
+	"gmcs/internal/world"
 )
 
 // 进度（advancement）数据加载与玩家进度（S2.11-14/19）。
@@ -26,9 +28,10 @@ import (
 // 本文件提供数据与进度基础：解析数据包中的进度定义、按 Server 惰性
 // 加载注册表，并在会话上记录条件完成状态。玩家击杀生物时，击杀触发器
 // （player_killed_entity/kill_entity）授予匹配条件并发放 experience、loot
-// 奖励；玩家进度写入 players.json 并在进入世界时恢复（见 players_file.go）。
-// 本阶段不发送进度或经验数据包、不发放配方/函数奖励；/advancement
-// grant|revoke 命令见 commands_advancement.go。
+// 奖励；玩家移动时，enter_block/location 触发器按脚下方块、维度与群系
+// 授予匹配条件并发放同样的奖励。玩家进度写入 players.json 并在进入世界
+// 时恢复（见 players_file.go）。本阶段不发送进度或经验数据包、不发放
+// 配方/函数奖励；/advancement grant|revoke 命令见 commands_advancement.go。
 //
 // 支持的目录布局：
 //
@@ -74,8 +77,8 @@ type advancementIcon struct {
 	Count int32
 }
 
-// advancementCriterion 是一个条件定义；Conditions 保留原始 JSON，本阶段
-// 不做条件求值。
+// advancementCriterion 是一个条件定义；Conditions 保留原始 JSON，由各
+// 触发器按支持的简单形状求值（未知形状保守地不匹配）。
 type advancementCriterion struct {
 	Trigger    string
 	Conditions json.RawMessage
@@ -93,9 +96,9 @@ type advancementRequirements struct {
 	Groups [][]string
 }
 
-// advancementRewards 是进度奖励；Experience 与 Loot 在进度新完成时由击杀
-// 触发器发放，Recipes 会解锁玩家的配方书条目。Function 本阶段只保留数据；
-// Function 为单个函数 ID（不支持新版本的多函数列表形式）。
+// advancementRewards 是进度奖励；Experience 与 Loot 在进度新完成时由
+// 进度触发器发放，Recipes 会解锁玩家的配方书条目。Function 本阶段只保留
+// 数据；Function 为单个函数 ID（不支持新版本的多函数列表形式）。
 type advancementRewards struct {
 	Experience int32
 	Recipes    []string
@@ -103,12 +106,30 @@ type advancementRewards struct {
 	Function   string
 }
 
+// advancementCriterionRef 指向一个已加载进度的单个条件；进度加载完成后
+// 不再修改，供按触发器建立的索引共享。
+type advancementCriterionRef struct {
+	advancement *advancement
+	name        string
+}
+
+// advancementPosition 是位置类触发器上一次求值时的脚下方块与群系快照。
+type advancementPosition struct {
+	dim     world.Dimension
+	x, y, z int
+	biome   uint16
+	biomeOK bool
+}
+
 // advancementRegistry 是按 Server 惰性加载的进度注册表；零值可用。
+// byTrigger 在加载时按规范化触发器名预索引条件，避免每个触发事件扫描
+// 全部已加载进度。
 type advancementRegistry struct {
-	mu      sync.Mutex
-	entries map[string]*advancement
-	loaded  bool
-	loadErr error
+	mu        sync.Mutex
+	entries   map[string]*advancement
+	byTrigger map[string][]advancementCriterionRef
+	loaded    bool
+	loadErr   error
 }
 
 // advancementProgressRecord 是玩家进度在 players.json 中的持久化条目：
@@ -495,7 +516,48 @@ func (s *Server) loadAdvancementDatapack(root string) error {
 		return err
 	}
 	registry.entries = entries
+	registry.byTrigger = indexAdvancementCriteria(entries)
 	return nil
+}
+
+// indexAdvancementCriteria 按规范化触发器名建立条件索引。遍历顺序按进度
+// ID/条件名排序，保证同一事件中多个条件的授予与发奖顺序确定。
+func indexAdvancementCriteria(entries map[string]*advancement) map[string][]advancementCriterionRef {
+	index := make(map[string][]advancementCriterionRef)
+	ids := make([]string, 0, len(entries))
+	for id := range entries {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		adv := entries[id]
+		names := make([]string, 0, len(adv.Criteria))
+		for name := range adv.Criteria {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			trigger := normalizeAdvancementID(adv.Criteria[name].Trigger)
+			index[trigger] = append(index[trigger], advancementCriterionRef{advancement: adv, name: name})
+		}
+	}
+	return index
+}
+
+// advancementCriteriaForTrigger 返回预索引的某个触发器的条件。注册表加载
+// 失败时返回 nil；返回的切片是副本，元素指向加载后不再修改的进度。
+func (s *Server) advancementCriteriaForTrigger(trigger string) []advancementCriterionRef {
+	if s == nil {
+		return nil
+	}
+	if err := s.ensureAdvancementsLoaded(); err != nil {
+		return nil
+	}
+	registryState := &s.advancements
+	registryState.mu.Lock()
+	refs := append([]advancementCriterionRef(nil), registryState.byTrigger[normalizeAdvancementID(trigger)]...)
+	registryState.mu.Unlock()
+	return refs
 }
 
 // ensureAdvancementsLoaded 在首次访问进度时惰性加载注册表；加载失败会
@@ -962,4 +1024,386 @@ func advancementEntityTagMatches(tag, entityName string) bool {
 		return false
 	}
 	return registry.EntityTypeInTag(tag, entityTypeID)
+}
+
+// 位置类触发器名称。enter_block 在玩家脚下方块变化时触发；location 在
+// 玩家脚下方块或维度/群系变化时触发。
+const (
+	advancementTriggerEnterBlockName = "minecraft:enter_block"
+	advancementTriggerLocationName   = "minecraft:location"
+)
+
+// advancementTriggerPosition 在玩家位置更新后求值位置类触发器。只有脚下
+// 方块、维度或群系实际变化时才读取世界并扫描预索引条件，同一脚下方块内
+// 的细微移动直接返回，避免每个移动包扫描全部进度。
+//
+// 与击杀触发器一致，匹配的条件经 grantAdvancementCriterion 授予，只有
+// 进度新完成时才通过 awardAdvancementRewards 发放奖励一次。
+func advancementTriggerPosition(server *Server, player *session, dim world.Dimension, x, y, z float64) {
+	if server == nil || player == nil {
+		return
+	}
+	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	player.stateMu.Lock()
+	previous, tracked := player.advancementPosition, player.advancementPositionValid
+	player.stateMu.Unlock()
+	changedDimension := !tracked || previous.dim != dim
+	if !changedDimension && previous.x == bx && previous.y == by && previous.z == bz {
+		return
+	}
+	enterRefs := server.advancementCriteriaForTrigger(advancementTriggerEnterBlockName)
+	locationRefs := server.advancementCriteriaForTrigger(advancementTriggerLocationName)
+	if len(enterRefs) == 0 && len(locationRefs) == 0 {
+		// 没有位置类条件时也要记录当前脚下方块，让同一方块内的后续移动
+		// 走上面的快速返回路径。
+		player.stateMu.Lock()
+		player.advancementPosition = advancementPosition{dim: dim, x: bx, y: by, z: bz}
+		player.advancementPositionValid = true
+		player.stateMu.Unlock()
+		return
+	}
+	var (
+		blockState uint16
+		blockOK    bool
+		biomeID    uint16
+		biomeOK    bool
+	)
+	if !changedDimension {
+		// 同一维度内垂直移动不改变群系；水平移动（新的方块列）才需要
+		// 重新查询，区块未加载时不要沿用其他列的旧群系。
+		biomeID, biomeOK = previous.biome, previous.biomeOK
+	}
+	gameWorld := server.worldFor(dim)
+	if gameWorld != nil {
+		if len(enterRefs) > 0 {
+			blockState, blockOK = gameWorld.BlockAt(bx, by, bz), true
+		}
+		if len(locationRefs) > 0 && (changedDimension || !biomeOK || previous.x != bx || previous.z != bz) {
+			biomeID, biomeOK = gameWorld.BiomeAt(bx, bz)
+		}
+	}
+	player.stateMu.Lock()
+	player.advancementPosition = advancementPosition{dim: dim, x: bx, y: by, z: bz, biome: biomeID, biomeOK: biomeOK}
+	player.advancementPositionValid = true
+	player.stateMu.Unlock()
+	for _, ref := range enterRefs {
+		criterion, ok := ref.advancement.Criteria[ref.name]
+		if !ok || !advancementEnterBlockConditionsMatch(criterion.Conditions, blockState, blockOK) {
+			continue
+		}
+		server.grantAdvancementTriggerCriterion(player, ref)
+	}
+	for _, ref := range locationRefs {
+		criterion, ok := ref.advancement.Criteria[ref.name]
+		if !ok || !advancementLocationConditionsMatch(criterion.Conditions, dim, x, y, z, biomeID, biomeOK) {
+			continue
+		}
+		server.grantAdvancementTriggerCriterion(player, ref)
+	}
+}
+
+// grantAdvancementTriggerCriterion 授予匹配条件；条件使进度新完成时发放奖励。
+func (s *Server) grantAdvancementTriggerCriterion(player *session, ref advancementCriterionRef) {
+	if s.grantAdvancementCriterion(player, ref.advancement.ID, ref.name) {
+		s.awardAdvancementRewards(player, ref.advancement)
+	}
+}
+
+// advancementEnterBlockConditionsMatch 报告 enter_block 的 conditions 是否
+// 匹配脚下方块状态。支持 block 谓词（方块 ID / blocks 列表）与 state
+// 属性谓词；无 conditions/空对象匹配任意方块，未知形状保守地不匹配。
+func advancementEnterBlockConditionsMatch(raw json.RawMessage, state uint16, stateKnown bool) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	var conditions map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &conditions); err != nil {
+		return false
+	}
+	if len(conditions) == 0 {
+		return true
+	}
+	if !stateKnown {
+		return false
+	}
+	blockName, named := registry.BlockNameByState(state)
+	if !named {
+		return false
+	}
+	_, props, _ := registry.StateProps(state)
+	for key, value := range conditions {
+		switch key {
+		case "block":
+			if !advancementBlockPredicateMatches(value, blockName) {
+				return false
+			}
+		case "state":
+			if !advancementStatePredicateMatches(value, props) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// advancementBlockPredicateMatches 解析 block 谓词的简单形状：方块 ID
+// 字符串、ID 列表，或 {"blocks": ID 或 ID 列表}。tag 与其他谓词字段
+// （nbt/state 等）本阶段无法静态判定，保守地不匹配。
+func advancementBlockPredicateMatches(raw json.RawMessage, blockName string) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	switch trimmed[0] {
+	case '"':
+		var value string
+		if err := json.Unmarshal(trimmed, &value); err != nil {
+			return false
+		}
+		return advancementBlockIDMatches(value, blockName)
+	case '[':
+		var list []json.RawMessage
+		if err := json.Unmarshal(trimmed, &list); err != nil || len(list) == 0 {
+			return false
+		}
+		for _, item := range list {
+			var value string
+			if err := json.Unmarshal(item, &value); err != nil {
+				return false
+			}
+			if advancementBlockIDMatches(value, blockName) {
+				return true
+			}
+		}
+		return false
+	case '{':
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &object); err != nil {
+			return false
+		}
+		if len(object) == 0 {
+			return true
+		}
+		blocksRaw, ok := object["blocks"]
+		if !ok || len(object) != 1 {
+			return false
+		}
+		return advancementBlockPredicateMatches(blocksRaw, blockName)
+	default:
+		return false
+	}
+}
+
+// advancementBlockIDMatches 匹配方块命名空间 ID；# 前缀的方块标签条件
+// 本阶段不支持，保守地不匹配。
+func advancementBlockIDMatches(id, blockName string) bool {
+	id = strings.TrimSpace(id)
+	if strings.HasPrefix(id, "#") {
+		return false
+	}
+	return normalizeAdvancementID(id) == blockName
+}
+
+// advancementStatePredicateMatches 匹配 state 属性谓词。支持直接属性映射
+// （{"axis":"x"}）与 {"properties": {...}} 包装；空对象匹配任意状态，
+// 未知形状保守地不匹配。
+func advancementStatePredicateMatches(raw json.RawMessage, props map[string]string) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &object); err != nil {
+		return false
+	}
+	if len(object) == 0 {
+		return true
+	}
+	if wrapped, ok := object["properties"]; ok {
+		if len(object) != 1 {
+			return false
+		}
+		return advancementStatePredicateMatches(wrapped, props)
+	}
+	for name, valueRaw := range object {
+		value, ok := advancementStatePropertyValue(valueRaw)
+		if !ok {
+			return false
+		}
+		actual, exists := props[name]
+		if !exists || actual != value {
+			return false
+		}
+	}
+	return true
+}
+
+// advancementStatePropertyValue 把状态属性值规范为字符串：字符串原样
+// 返回，布尔与数字用 JSON 文本表示；数组/对象/空值属于未知形状。
+func advancementStatePropertyValue(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return "", false
+	}
+	if trimmed[0] == '"' {
+		var value string
+		if err := json.Unmarshal(trimmed, &value); err != nil {
+			return "", false
+		}
+		return value, true
+	}
+	switch trimmed[0] {
+	case 't', 'f':
+		var value bool
+		if err := json.Unmarshal(trimmed, &value); err != nil {
+			return "", false
+		}
+		if value {
+			return "true", true
+		}
+		return "false", true
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		var value json.Number
+		if err := json.Unmarshal(trimmed, &value); err != nil {
+			return "", false
+		}
+		return value.String(), true
+	default:
+		return "", false
+	}
+}
+
+// advancementLocationConditionsMatch 报告 location 的 conditions 是否匹配
+// 玩家位置。支持 dimension、biome（ID 或 #标签）与 position（精确值或
+// min/max 闭区间）；无 conditions/空对象匹配任意位置，未知形状保守地
+// 不匹配。position 条件只在脚下方块/维度/群系变化时求值。
+func advancementLocationConditionsMatch(raw json.RawMessage, dim world.Dimension, x, y, z float64, biomeID uint16, biomeOK bool) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	var conditions map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &conditions); err != nil {
+		return false
+	}
+	if len(conditions) == 0 {
+		return true
+	}
+	for key, value := range conditions {
+		switch key {
+		case "dimension":
+			var dimension string
+			if err := json.Unmarshal(value, &dimension); err != nil {
+				return false
+			}
+			if normalizeAdvancementID(dimension) != dim.Name() {
+				return false
+			}
+		case "biome":
+			var biome string
+			if err := json.Unmarshal(value, &biome); err != nil {
+				return false
+			}
+			if !biomeOK || !advancementBiomeMatches(biome, biomeID) {
+				return false
+			}
+		case "position":
+			if !advancementPositionPredicateMatches(value, x, y, z) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// advancementBiomeMatches 匹配群系 ID；# 前缀按原版群系标签查询。
+func advancementBiomeMatches(name string, biomeID uint16) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	if strings.HasPrefix(name, "#") {
+		return registry.WorldgenBiomeInTag(normalizeAdvancementID(strings.TrimPrefix(name, "#")), int32(biomeID))
+	}
+	names := registry.SyncEntryNames("minecraft:worldgen/biome")
+	if int(biomeID) >= len(names) {
+		return false
+	}
+	return names[biomeID] == normalizeAdvancementID(name)
+}
+
+// advancementPositionPredicateMatches 匹配 position 的 x/y/z 边界：数字
+// 表示精确值，{"min":...,"max":...} 表示闭区间；其余字段/形状不匹配。
+func advancementPositionPredicateMatches(raw json.RawMessage, x, y, z float64) bool {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &object); err != nil {
+		return false
+	}
+	if len(object) == 0 {
+		return true
+	}
+	for key := range object {
+		switch key {
+		case "x", "y", "z":
+		default:
+			return false
+		}
+	}
+	for axis, actual := range map[string]float64{"x": x, "y": y, "z": z} {
+		valueRaw, ok := object[axis]
+		if !ok {
+			continue
+		}
+		if !advancementPositionAxisMatches(valueRaw, actual) {
+			return false
+		}
+	}
+	return true
+}
+
+// advancementPositionAxisMatches 匹配单轴位置边界。
+func advancementPositionAxisMatches(raw json.RawMessage, value float64) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return false
+	}
+	if trimmed[0] != '{' {
+		var exact float64
+		if err := json.Unmarshal(trimmed, &exact); err != nil {
+			return false
+		}
+		return value == exact
+	}
+	var bounds map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &bounds); err != nil {
+		return false
+	}
+	if len(bounds) == 0 {
+		return true
+	}
+	for key := range bounds {
+		switch key {
+		case "min", "max":
+		default:
+			return false
+		}
+	}
+	if rawMin, ok := bounds["min"]; ok {
+		var minValue float64
+		if err := json.Unmarshal(rawMin, &minValue); err != nil || value < minValue {
+			return false
+		}
+	}
+	if rawMax, ok := bounds["max"]; ok {
+		var maxValue float64
+		if err := json.Unmarshal(rawMax, &maxValue); err != nil || value > maxValue {
+			return false
+		}
+	}
+	return true
 }
