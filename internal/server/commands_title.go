@@ -62,9 +62,9 @@ func (s *Server) handleTitleCommand(player *session, source commandSource, argum
 		}
 		values := [3]int32{}
 		for i := 0; i < 3; i++ {
-			parsed, err := strconv.Atoi(spans[i+2].text)
-			if err != nil || parsed < 0 {
-				player.tryWrite(protocol.EncodeSystemChat("times 需要三个非负整数 tick"))
+			parsed, err := strconv.ParseInt(spans[i+2].text, 10, 32)
+			if err != nil || parsed < 0 || parsed > 1<<31-1 {
+				player.tryWrite(protocol.EncodeSystemChat("times 需要三个非负整数 tick（0..2147483647）"))
 				return
 			}
 			values[i] = int32(parsed)

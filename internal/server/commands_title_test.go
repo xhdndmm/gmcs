@@ -61,6 +61,10 @@ func TestTitleCommand(t *testing.T) {
 		offset += 4
 	}
 
+	// 超出 int32 的 tick 必须被拒绝，不能发生截断后发送动画包。
+	sendCommandLine(t, conn, "/title @s times 2147483648 0 0")
+	expectPlayPacket(t, conn, protocol.PlayPacketIDSystemChat)
+
 	sendCommandLine(t, conn, "/title @s clear")
 	expectPlayPacket(t, conn, protocol.PlayPacketIDClearTitles)
 }

@@ -83,8 +83,8 @@ func (s *Server) handleItemReplaceEntityCommand(player *session, source commandS
 			return
 		}
 		placed := stack
-		target.inventory.Set(slot, placed)
-		target.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), placed.AppendSlot(nil)))
+		target.inventory.Set(int(slot), placed)
+		target.tryWrite(protocol.EncodeSetPlayerInventory(slot, placed.AppendSlot(nil)))
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 			"已将 %s 的槽位 %s 替换为 %s ×%d", target.name, slotText, itemName, placed.Count)))
 	}
@@ -187,39 +187,43 @@ func parseItemReplaceStack(player *session, itemArg string, count int32) (item.S
 
 // itemReplaceEntitySlot 把槽位名解析为物品栏槽位编号。
 // weapon.mainhand 依赖玩家当前选中的快捷栏槽位，因此按目标玩家解析。
-func itemReplaceEntitySlot(player *session, slotText string) (int, bool) {
+func itemReplaceEntitySlot(player *session, slotText string) (int32, bool) {
 	name := strings.ToLower(strings.TrimSpace(slotText))
 	switch {
 	case strings.HasPrefix(name, "hotbar."):
-		index, err := strconv.Atoi(strings.TrimPrefix(name, "hotbar."))
-		if err != nil || index < 0 || index > item.SlotHotbarEnd-item.SlotHotbarStart {
+		index, err := strconv.ParseInt(strings.TrimPrefix(name, "hotbar."), 10, 32)
+		if err != nil || index < 0 || index > int64(item.SlotHotbarEnd-item.SlotHotbarStart) {
 			return 0, false
 		}
-		return item.SlotHotbarStart + index, true
+		return int32(item.SlotHotbarStart) + int32(index), true
 	case strings.HasPrefix(name, "inventory."):
-		index, err := strconv.Atoi(strings.TrimPrefix(name, "inventory."))
-		if err != nil || index < 0 || index > item.SlotMainEnd-item.SlotMainStart {
+		index, err := strconv.ParseInt(strings.TrimPrefix(name, "inventory."), 10, 32)
+		if err != nil || index < 0 || index > int64(item.SlotMainEnd-item.SlotMainStart) {
 			return 0, false
 		}
-		return item.SlotMainStart + index, true
+		return int32(item.SlotMainStart) + int32(index), true
 	}
 	switch name {
 	case "weapon.mainhand":
-		return player.selectedHotbarSlot(), true
+		slot := player.selectedHotbarSlot()
+		if slot < 0 || slot > item.SlotHotbarEnd-item.SlotHotbarStart {
+			return 0, false
+		}
+		return int32(slot), true
 	case "weapon.offhand":
-		return item.SlotOffhand, true
+		return int32(item.SlotOffhand), true
 	case "armor.head":
-		return item.SlotHead, true
+		return int32(item.SlotHead), true
 	case "armor.chest":
-		return item.SlotChest, true
+		return int32(item.SlotChest), true
 	case "armor.legs":
-		return item.SlotLegs, true
+		return int32(item.SlotLegs), true
 	case "armor.feet":
-		return item.SlotFeet, true
+		return int32(item.SlotFeet), true
 	}
-	slot, err := strconv.Atoi(name)
-	if err != nil || slot < 0 || slot >= item.InventorySlots {
+	slot, err := strconv.ParseInt(name, 10, 32)
+	if err != nil || slot < 0 || slot >= int64(item.InventorySlots) {
 		return 0, false
 	}
-	return slot, true
+	return int32(slot), true
 }
