@@ -972,6 +972,25 @@ var clientboundPackets = []clientboundPacketAudit{
 		oracle:     true,
 	},
 	{
+		name: "minecraft:update_advancements", id: 0x80, stage: packetStagePlay, encode: "EncodeUpdateAdvancements",
+		sample: func() []byte {
+			return EncodeUpdateAdvancements(false, []AdvancementHolderEntry{{
+				ID: "test:child",
+				Display: &AdvancementDisplay{
+					TitleNBT:       AppendNBTString(nil, "Child"),
+					DescriptionNBT: AppendNBTString(nil, "Desc"),
+					IconItemID:     5,
+					IconCount:      1,
+				},
+				Requirements: [][]string{{"done"}},
+			}}, nil, []AdvancementProgressEntry{{
+				AdvancementID: "test:child",
+				Criteria:      []AdvancementCriterionProgress{{Name: "done", Obtained: true, ObtainedAtMillis: 1700000000000}},
+			}}, true)
+		},
+		verifiedBy: []string{"TestClientboundLayoutUpdateAdvancements"},
+	},
+	{
 		name: "minecraft:update_recipes", id: 0x83, stage: packetStagePlay, encode: "EncodeUpdateRecipes",
 		sample: func() []byte {
 			return EncodeUpdateRecipes(nil, []StonecutterRecipeEntry{{Input: []int32{5}, ResultItem: 42, ResultCount: 1}})

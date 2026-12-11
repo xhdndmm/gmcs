@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
@@ -30,8 +31,9 @@ import (
 // （player_killed_entity/kill_entity）授予匹配条件并发放 experience、loot
 // 奖励；玩家移动时，enter_block/location 触发器按脚下方块、维度与群系
 // 授予匹配条件并发放同样的奖励。玩家进度写入 players.json 并在进入世界
-// 时恢复（见 players_file.go）。本阶段不发送进度或经验数据包、不发放
-// 配方/函数奖励；/advancement grant|revoke 命令见 commands_advancement.go。
+// 时恢复（见 players_file.go）。条件或进度变化时下发 Update Advancements
+// （0x80），客户端据此更新进度界面并播放 toast；登录时尚未补发完整进度
+// 快照。/advancement grant|revoke 命令见 commands_advancement.go。
 //
 // 支持的目录布局：
 //
@@ -605,7 +607,6 @@ func (s *Server) grantAdvancementCriterion(player *session, advancementID, crite
 		return false
 	}
 	player.stateMu.Lock()
-	defer player.stateMu.Unlock()
 	if player.advancementProgress == nil {
 		player.advancementProgress = make(map[string]map[string]bool)
 	}
@@ -615,11 +616,16 @@ func (s *Server) grantAdvancementCriterion(player *session, advancementID, crite
 		player.advancementProgress[adv.ID] = progress
 	}
 	if progress[criterion] {
+		player.stateMu.Unlock()
 		return false
 	}
 	wasCompleted := adv.requirementsMet(progress)
 	progress[criterion] = true
-	return !wasCompleted && adv.requirementsMet(progress)
+	completed := !wasCompleted && adv.requirementsMet(progress)
+	snapshot := cloneAdvancementProgress(progress)
+	player.stateMu.Unlock()
+	sendAdvancementPacket(player, s.encodeAdvancementUpdate(adv, snapshot, time.Now().UnixMilli()))
+	return completed
 }
 
 // grantAdvancement 将进度的全部条件标记为已完成。返回 true 表示本次调用
@@ -638,13 +644,16 @@ func (s *Server) grantAdvancement(player *session, advancementID string) bool {
 		progress[name] = true
 	}
 	player.stateMu.Lock()
-	defer player.stateMu.Unlock()
 	if player.advancementProgress == nil {
 		player.advancementProgress = make(map[string]map[string]bool)
 	}
 	wasCompleted := adv.requirementsMet(player.advancementProgress[adv.ID])
 	player.advancementProgress[adv.ID] = progress
-	return !wasCompleted && adv.requirementsMet(progress)
+	completed := !wasCompleted && adv.requirementsMet(progress)
+	snapshot := cloneAdvancementProgress(progress)
+	player.stateMu.Unlock()
+	sendAdvancementPacket(player, s.encodeAdvancementUpdate(adv, snapshot, time.Now().UnixMilli()))
+	return completed
 }
 
 // revokeAdvancementCriterion 清除玩家在该进度上单个条件的完成状态；
@@ -662,15 +671,18 @@ func (s *Server) revokeAdvancementCriterion(player *session, advancementID, crit
 		return
 	}
 	player.stateMu.Lock()
-	defer player.stateMu.Unlock()
 	progress := player.advancementProgress[adv.ID]
-	if progress == nil {
+	if progress == nil || !progress[criterion] {
+		player.stateMu.Unlock()
 		return
 	}
 	delete(progress, criterion)
 	if len(progress) == 0 {
 		delete(player.advancementProgress, adv.ID)
 	}
+	snapshot := cloneAdvancementProgress(progress)
+	player.stateMu.Unlock()
+	sendAdvancementPacket(player, s.encodeAdvancementUpdate(adv, snapshot, time.Now().UnixMilli()))
 }
 
 // revokeAdvancement 清除玩家在该进度上的全部条件完成状态。
@@ -685,6 +697,120 @@ func (s *Server) revokeAdvancement(player *session, advancementID string) {
 	player.stateMu.Lock()
 	delete(player.advancementProgress, adv.ID)
 	player.stateMu.Unlock()
+	sendAdvancementPacket(player, protocol.EncodeUpdateAdvancements(false, nil, []string{adv.ID}, nil, true))
+}
+
+// encodeAdvancementUpdate 构造单个进度的 Update Advancements 包：added 携带
+// 进度定义（parent/display/requirements），progress 携带玩家当前全部条件
+// 完成状态，showAdvancements 保持进度界面可用。客户端依据该包的进度变化
+// 播放 toast 与聊天公告（均为客户端行为）。
+func (s *Server) encodeAdvancementUpdate(adv *advancement, completed map[string]bool, nowMillis int64) []byte {
+	entry := protocol.AdvancementHolderEntry{
+		ID:           adv.ID,
+		Parent:       adv.Parent,
+		Requirements: advancementRequirementGroups(adv),
+	}
+	if display := adv.Display; display != nil {
+		entry.Display = &protocol.AdvancementDisplay{
+			TitleNBT:       advancementComponentNBT(display.Title),
+			DescriptionNBT: advancementComponentNBT(display.Description),
+			IconItemID:     advancementIconItemID(display.Icon.Item),
+			IconCount:      display.Icon.Count,
+			Background:     display.Background,
+			Frame:          advancementFrameID(display.Frame),
+			ShowToast:      display.ShowToast,
+			Hidden:         display.Hidden,
+		}
+	}
+	criteria := make([]protocol.AdvancementCriterionProgress, 0, len(adv.Criteria))
+	for _, name := range sortedAdvancementCriteria(adv) {
+		criterion := protocol.AdvancementCriterionProgress{Name: name, Obtained: completed[name]}
+		if criterion.Obtained {
+			criterion.ObtainedAtMillis = nowMillis
+		}
+		criteria = append(criteria, criterion)
+	}
+	return protocol.EncodeUpdateAdvancements(false,
+		[]protocol.AdvancementHolderEntry{entry}, nil,
+		[]protocol.AdvancementProgressEntry{{AdvancementID: adv.ID, Criteria: criteria}}, true)
+}
+
+// sortedAdvancementCriteria 返回按名称排序的条件名，保证同一状态下编码
+// 出的数据包字节稳定。
+func sortedAdvancementCriteria(adv *advancement) []string {
+	names := make([]string, 0, len(adv.Criteria))
+	for name := range adv.Criteria {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// advancementRequirementGroups 把解析后的完成条件转成网络格式：Groups 直接
+// 使用；扁平的 All 展开为每个条件一组（组内 AND、组间 OR，等价于全部必需）。
+func advancementRequirementGroups(adv *advancement) [][]string {
+	if len(adv.Requirements.Groups) > 0 {
+		return adv.Requirements.Groups
+	}
+	groups := make([][]string, 0, len(adv.Requirements.All))
+	for _, name := range adv.Requirements.All {
+		groups = append(groups, []string{name})
+	}
+	return groups
+}
+
+// advancementFrameID 把 JSON frame 映射为 AdvancementType 枚举序号。
+func advancementFrameID(frame string) int32 {
+	switch frame {
+	case advancementFrameChallenge:
+		return protocol.AdvancementFrameChallenge
+	case advancementFrameGoal:
+		return protocol.AdvancementFrameGoal
+	default:
+		return protocol.AdvancementFrameTask
+	}
+}
+
+// advancementComponentNBT 把进度 JSON 文本组件编码为网络 NBT。tellraw 编码器
+// 覆盖 text/translate 等常用形状；无法编码的形状退化为空文本，保证进度包
+// 仍可解析（原版进度数据只使用这些常见形状）。
+func advancementComponentNBT(raw json.RawMessage) []byte {
+	component, err := encodeTellrawComponent(string(raw))
+	if err != nil {
+		return protocol.AppendNBTString(nil, "")
+	}
+	return component
+}
+
+// advancementIconItemID 查询图标物品的注册表 ID；未知物品使用 0（air），
+// 客户端仍能解析该 ItemStack。
+func advancementIconItemID(name string) int32 {
+	id, err := registry.ItemID(name)
+	if err != nil {
+		return 0
+	}
+	return id
+}
+
+// cloneAdvancementProgress 复制条件完成状态，供释放 stateMu 后编码数据包。
+func cloneAdvancementProgress(progress map[string]bool) map[string]bool {
+	if len(progress) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(progress))
+	for name, done := range progress {
+		out[name] = done
+	}
+	return out
+}
+
+// sendAdvancementPacket 尽力下发进度包；没有写通道的轻量会话（测试中的
+// 无连接 session 或纯逻辑调用）直接跳过。
+func sendAdvancementPacket(player *session, packet []byte) {
+	if player == nil || (player.writer == nil && player.output == nil) {
+		return
+	}
+	player.tryWrite(packet)
 }
 
 // advancementCompleted 报告玩家是否已满足该进度的全部完成条件。

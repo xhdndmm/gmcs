@@ -21,8 +21,9 @@ import (
 // 经验、配方与战利品奖励一次；revoke 清除全部条件（only 时只清除一个条件），
 // 不发放奖励。
 //
-// 本阶段只修改服务端会话进度与奖励：不下发进度数据包、不触发事件，也不
-// 持久化玩家进度。
+// 授予/撤销后由 advancements.go 下发 Update Advancements，客户端据此更新
+// 进度界面并按进度变化播放 toast；命令本身不触发事件，玩家进度随会话
+// 保存持久化。
 func (s *Server) handleAdvancementCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) != 3 && len(fields) != 5 {
