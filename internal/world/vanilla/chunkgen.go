@@ -26,9 +26,11 @@ type GeneratedChunk struct {
 	oceanHeights  [256]int
 	blockEntities map[[3]int]GeneratedBlockEntity
 	entities      []GeneratedEntity
-	// capture 非 nil 时记录所有 SetBlock/SetBlockEntity 调用，包括越界写入，
-	// 用于跨区块地物的 region 级结果缓存。
-	capture         map[[3]int]SurfaceBlock
+	// capture 非 nil 时按执行顺序记录 SetBlock 调用（包括越界写入），
+	// 用于跨区块地物的 region 级结果缓存。使用有序切片而不是 map：
+	// 地物写入通常有大量连续/重复坐标，map 的每项键值开销和扩容抖动
+	// 会让区块生成的分配量成倍增加；重放时后写覆盖先写即可保持最终方块。
+	capture         *[]featureWrite
 	captureEntities map[[3]int]GeneratedBlockEntity
 	// captureOutside 只记录越界写入，用于跨区块地物缓存；区块自身写入不需要
 	// 在邻域重放。
@@ -131,7 +133,7 @@ func (c *GeneratedChunk) BlockAt(x, y, z int) SurfaceBlock {
 // SetBlock 写入方块并同步高度图（WORLD_SURFACE_WG：最高非空气方块）。
 func (c *GeneratedChunk) SetBlock(x, y, z int, block SurfaceBlock) {
 	if c.capture != nil && (!c.captureOutside || !c.InRange(x, y, z)) {
-		c.capture[[3]int{x, y, z}] = block
+		*c.capture = append(*c.capture, featureWrite{x: x, y: y, z: z, block: block})
 	}
 	if !c.InRange(x, y, z) {
 		return

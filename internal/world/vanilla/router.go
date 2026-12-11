@@ -57,6 +57,10 @@ type Router struct {
 	// biomesMu 只保护 biomes 的惰性初始化错误重试；正常路径在 NewRouter
 	// 中已构建并缓存，不再需要锁。
 	biomesMu sync.Mutex
+	// sessionPool 复用 feature region/prefetch 的临时求值会话。每个会话
+	// 的 Evaluator 缓存 map 在首个区块后会稳定；此前每个 3×3 邻域都新建
+	// 会话，导致地物生成时反复分配几十 MB 的密度函数缓存。
+	sessionPool *sync.Pool
 }
 
 type surfaceRuleCache struct {
@@ -103,6 +107,7 @@ func NewRouterWithPerformance(data *Data, settingName string, seed int64, profil
 		featureRegionWorkers: profile.FeatureRegionWorkers,
 		basePrefetchWorkers:  profile.BasePrefetchWorkers,
 		surfaceCache:         &surfaceRuleCache{},
+		sessionPool:          &sync.Pool{},
 	}
 	if setting.LegacyRandomSource {
 		router.legacyOreFactory = registry.legacyFactory.FromHashOf("minecraft:ore").ForkPositional()
@@ -202,7 +207,42 @@ func (r *Router) bindNoiseNodes() {
 // NewSession 创建一个独立的求值会话：复用只读的解析结果与噪声注册表，
 // 但拥有自己的 Evaluator / BiomeSource 缓存，因此可以在不同 goroutine 中
 // 并行生成区块。Router 本身（NewRouter 的返回值）不应跨 goroutine 使用。
+// 会话从 sessionPool 取出时先清理逐区块缓存；不同 worker 不会同时持有
+// 同一个会话。
 func (r *Router) NewSession() *Router {
+	if r.sessionPool != nil {
+		if value := r.sessionPool.Get(); value != nil {
+			session := value.(*Router)
+			session.resetForReuse()
+			return session
+		}
+	}
+	session := r.newSession()
+	session.sessionPool = r.sessionPool
+	return session
+}
+
+// ReleaseSession 把临时会话归还 sessionPool；只应由会话的独占持有者调用。
+func (r *Router) ReleaseSession(session *Router) {
+	if session == nil || session.sessionPool == nil {
+		return
+	}
+	session.resetForReuse()
+	session.sessionPool.Put(session)
+}
+
+func (r *Router) resetForReuse() {
+	if r.evaluator != nil {
+		r.evaluator.ResetInterpolationCache()
+	}
+	if r.biomes != nil {
+		r.biomes.ResetCache()
+	}
+	r.ClearTransientCaches()
+	r.treeLogs = r.treeLogs[:0]
+}
+
+func (r *Router) newSession() *Router {
 	session := &Router{
 		data:                     r.data,
 		registry:                 r.registry,

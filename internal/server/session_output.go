@@ -23,7 +23,7 @@ const (
 	// sessionWriteTimeout 是单次底层写/Flush 的截止时间。大帧可能在
 	// bufio.Writer.Write 内部提前触发网络写，所以截止时间必须在写入前设置。
 	sessionWriteTimeout = 5 * time.Second
-	sessionOutputBatch  = 64
+	sessionOutputBatch  = 256
 )
 
 var errSessionOutputClosed = errors.New("session output closed")
@@ -74,13 +74,17 @@ func (s *session) startOutput() bool {
 
 func (o *sessionOutput) loop() {
 	defer close(o.done)
+	// 复用批次切片，避免每个网络批次分配一次；batch 只在本次循环写入完成
+	// 前持有帧引用，Flush 后即可安全覆盖。
+	batch := make([]outboundMessage, 0, sessionOutputBatch)
 	for {
 		select {
 		case <-o.stop:
 			return
 		case message := <-o.messages:
-			batch := []outboundMessage{message}
-			// 同一批次合并最多 64 帧，减少 Flush 次数；不阻塞在空队列上。
+			batch = append(batch[:0], message)
+			// 同一批次合并最多 sessionOutputBatch 帧，减少 Flush 次数；
+			// 不阻塞在空队列上。
 		drain:
 			for len(batch) < sessionOutputBatch {
 				select {

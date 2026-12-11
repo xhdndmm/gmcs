@@ -53,11 +53,11 @@ go test -run=^$ -bench=. -benchmem ./...
 | 指标 | 结果 |
 | --- | ---: |
 | 成功进入世界 | **300 / 300**，0 个客户端错误 |
-| Tick P99（负载期间） | 约 **33–35 ms** |
-| 单帧最大 Tick | **63.6 ms** |
-| Tick 超时（>50 ms） | 40 秒内 **1 次** |
-| 峰值 RSS | 约 **1.15 GiB**（1,200,956 KiB） |
-| 进程 CPU | 约 **650%**（20 逻辑核） |
+| Tick P99（负载期间） | 约 **30–32 ms** |
+| 单帧最大 Tick | **37–52 ms**（两次全新世界样本） |
+| Tick 超时（>50 ms） | **0–1 次 / 40 s** |
+| 峰值 RSS | 约 **1.28–1.31 GiB** |
+| 进程 CPU | 峰值约 **600%**（20 逻辑核的 **30%**） |
 | 2 秒以上 Tick 停顿 | 无（修复前冷启动实测曾达 24 s） |
 
 10 玩家低配模拟（`GOMAXPROCS=2`，`memory_mode=low` 即 400 MiB Go 软上限，
@@ -66,11 +66,11 @@ go test -run=^$ -bench=. -benchmem ./...
 | 指标 | 结果 |
 | --- | ---: |
 | 成功进入世界 | **10 / 10**，0 个客户端错误 |
-| Tick P99（负载期间） | 约 **0.4–1.1 ms** |
-| 单帧最大 Tick | **18.9 ms** |
-| Tick 超时 | **0** |
-| 峰值 RSS | 约 **390 MiB**（最高采样 401,864 KiB） |
-| 进程 CPU | 约 **118%**（2 逻辑核） |
+| Tick P99（负载期间） | 约 **0.3–1.2 ms** |
+| 单帧最大 Tick | **18.7–55.0 ms**（两次样本；55 ms 为单次异常帧） |
+| Tick 超时 | **0–1 次 / 60 s** |
+| 峰值 RSS | 约 **392–410 MiB**（最高采样 419,432 KiB） |
+| 进程 CPU | 峰值约 **121%**（2 逻辑核的 60.5%） |
 
 限制：没有真实 2 核/1 GiB 虚拟机，低配数据来自 `GOMAXPROCS=2` + Go 内存
 上限的进程内模拟；不能替代真实 1 GiB 机器的内核、网络与磁盘行为。
@@ -3174,3 +3174,66 @@ curl -s http://127.0.0.1:6060/debug/metrics
   仍约 1.15 GiB；2 核低配的区块生成吞吐明显低于 20 核，但 Tick 稳定。
 - 300 人测试中仍出现 1 次 63.6 ms 的尖峰（>50 ms），没有定位到具体的
   GC/调度事件；不能声称“零超时”。
+
+## 3.79 高/低配分离的第二轮算法优化（2026-12-11）
+
+本批针对两套运行配置分别优化，不改变方块、协议或游戏规则：
+
+- **high 模式（300 玩家）**：保留大缓存/4 个预生成 worker，优化世界生成
+  分配与网络写批处理；
+- **low 模式（2 核/10 玩家）**：保留 `GOMAXPROCS<=2` 时 1 个预生成 worker、
+  1 个 region/base worker，并把同样的生成算法优化用于降低 CPU/分配。
+- 没有通过 `debug.SetMemoryLimit`、降低视距、减少实体或限制玩家数量来“达标”。
+
+### 算法改动
+
+1. **生物群系 k-d 树查询去分支**（`internal/world/vanilla/biome.go`）：
+   `biomeParameterSpan.distance` 与 `biomeTree.nodeLower` 改为
+   `max(min-value, value-max, 0)` 的分支消除实现；`offset²`、
+   `minAbsOffset²` 在构建树时预计算。查询结果与旧 switch 实现逐项一致，
+   新增基准 `BenchmarkBiomeTreeQuery`。
+2. **地物写入日志改为有序切片**（`feature_region.go` / `chunkgen.go`）：
+   region feature 的方块写入不再维护 `map[[3]int]SurfaceBlock`，而是按执行
+   顺序追加 `featureWrite`；重放时后写覆盖先写，最终方块与 map 的
+   last-write-wins 相同。减少 map 哈希/扩容，热区块生成基准约减半。
+3. **复用 region/prefetch 求值会话**（`router.go` / `feature_region.go`）：
+   每个 3×3 邻域之前都 `NewSession()`，重复分配 Evaluator 的
+   corners/cells/columns/flatColumns/once 等 map。新增 `sessionPool`，
+   会话独占使用后 `resetForReuse()`：清空逐区块 evaluator/群系/结构高度
+   缓存，保留 map 容量。方块输出不变；`BenchmarkGenerateChunkWarm` 的
+   allocs/op 从 512 降到 389。
+4. **网络写批处理**（`session_output.go` / `session_part2.go`）：
+   每会话批次上限 64→256，写缓冲 8 KiB→32 KiB；writer 的
+   `[]outboundMessage` 批次切片跨循环复用。减少系统调用与每批次分配，
+   不改变帧顺序、压缩或超时语义。
+
+### 同机 A/B
+
+HEAD `d5e2e39` vs 本工作树，同一台 i7-12700F、Go 1.27.5：
+
+| Benchmark | 修改前 | 修改后 | 变化 |
+| --- | ---: | ---: | ---: |
+| `BenchmarkBiomeTreeQuery` | 7.65 µs/op | 2.90 µs/op | **−62%** |
+| `BenchmarkGenerateChunkWarm` | 1.25 ms/op | 0.65 ms/op | **约 −48%** |
+| 同上 allocs/op | 512 | 389 | **−24%** |
+| `BenchmarkGenerateChunkSequential` | 120.9 ms/op | 111.2 ms/op | 约 −8% |
+| 同上 B/op | 73.7 MB/op | 69.1 MB/op | 约 −6% |
+| `BenchmarkGenerateBaseChunk` | 21.6 ms/op | 20.7 ms/op | 约 −4% |
+
+`GenerateChunkWarm` 的耗时受 prepared/feature cache 命中影响，单次样本波动
+较大；上表取同机同轮中位数，不能替代真实客户端生成吞吐。`BiomeTreeQuery`
+为纯查询基准，线性扫描实现约 59 µs/op，说明 k-d 树仍是正确选择。
+
+### 验收快照
+
+- 300 玩家、全新世界、`view_distance=10`、40 秒：**300/300 进入**，
+  P99 **约 30–32 ms**，最大 **37–52 ms**，**0–1** 次 >50 ms，峰值 RSS
+  **约 1.28–1.31 GiB**，CPU 峰值 **约 600% / 2000%（30%）**。
+- 2 核模拟、`memory_mode=low`（400 MiB 软上限）、10 玩家、60 秒：
+  P99 **0.3–1.2 ms**，最大 **18.7–55.0 ms**，0–1 次超时，峰值 RSS
+  **约 392–410 MiB**。
+- `go test -count=1 ./...` 全部通过；`-race` 覆盖 server/vanilla/protocol
+  （见本批验证日志）。
+
+限制：仍为 loopback 短测；没有真实客户端渲染、真实 1 GiB 虚拟机或数小时
+soak。300 人 CPU 百分比按 20 逻辑核计算；真实机器核数不同会改变百分比。

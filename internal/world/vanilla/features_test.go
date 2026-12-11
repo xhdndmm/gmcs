@@ -606,12 +606,12 @@ func TestSculkPatchSpreadsAndCatalyst(t *testing.T) {
 
 func TestFeatureResultCaptureIncludesOutOfChunkWrites(t *testing.T) {
 	chunk := NewGeneratedChunk(0, 0, -64, 384)
-	captured := map[[3]int]SurfaceBlock{}
-	chunk.capture = captured
+	captured := make([]featureWrite, 0, 2)
+	chunk.capture = &captured
 	chunk.SetBlock(15, 64, 15, SurfaceBlock{Name: "minecraft:stone"})
 	chunk.SetBlock(16, 64, 15, SurfaceBlock{Name: "minecraft:oak_leaves"})
-	if got := captured[[3]int{16, 64, 15}]; got.Name != "minecraft:oak_leaves" {
-		t.Fatalf("越界写入没有进入 capture: %+v", got)
+	if len(captured) != 2 || captured[1].x != 16 || captured[1].block.Name != "minecraft:oak_leaves" {
+		t.Fatalf("越界写入没有按顺序进入 capture: %+v", captured)
 	}
 	if chunk.InRange(16, 64, 15) {
 		t.Fatal("越界坐标不应落在区块内")

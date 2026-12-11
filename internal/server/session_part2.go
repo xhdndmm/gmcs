@@ -310,7 +310,7 @@ func (s *session) run() {
 // sessionWriteBufferSize 是会话写缓冲大小：区块帧（压缩后约 0.5–2 KiB）
 // 与实体广播小包共用同一缓冲，8 KiB 能把一次 Tick 的广播与批量区块
 // 聚合成少量系统调用。
-const sessionWriteBufferSize = 8 * 1024
+const sessionWriteBufferSize = 32 * 1024
 
 // writeRawPacket 发送未压缩数据包，仅用于 Set Compression 之前的阶段。
 func (s *session) writeRawPacket(packet []byte) error {

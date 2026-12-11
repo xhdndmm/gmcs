@@ -9,10 +9,17 @@ import (
 	"sync"
 )
 
+// featureWrite 是一次按执行顺序记录的地物方块写入。同一坐标可能被多次
+// 覆盖，重放时保持顺序即可与 SetBlock 的最终状态一致。
+type featureWrite struct {
+	x, y, z int
+	block   SurfaceBlock
+}
+
 // featureResult 是一个区块执行地物后产生的全部方块写入，包含跨出该区块
 // 的部分。结果不保留基础地形，避免为每个缓存区块常驻一份完整区块。
 type featureResult struct {
-	writes   map[[3]int]SurfaceBlock
+	writes   []featureWrite
 	entities map[[3]int]GeneratedBlockEntity
 	// prepared 是已经应用完自身地物的区块，可在地物结果被邻域复用后
 	// 直接作为中心区块使用，避免重新生成基础地形。按 preparedCacheLimit
@@ -178,13 +185,13 @@ func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, b
 			r.baseChunkCache.put(key, chunk)
 		}
 		result := &featureResult{
-			writes:   make(map[[3]int]SurfaceBlock, 512),
+			writes:   make([]featureWrite, 0, 512),
 			entities: make(map[[3]int]GeneratedBlockEntity),
 		}
 		// 记录完整结果（包括当前区块内的写入），这样该区块以后作为
 		// 中心区块生成时可以直接重放结果，而不必再次执行全部地物。
 		// 邻域合并时仍只取落在中心区块内的坐标。
-		chunk.capture = result.writes
+		chunk.capture = &result.writes
 		chunk.captureEntities = result.entities
 		chunk.captureOutside = false
 		r.applyFeatures(chunk, biomes)
@@ -262,6 +269,7 @@ func (r *Router) startRegionNeighborhood(chunk *GeneratedChunk) *regionNeighborh
 		go func() {
 			defer wg.Done()
 			session := r.NewSession()
+			defer r.ReleaseSession(session)
 			for job := range queue {
 				if job.feature {
 					neighborhood.results <- neighborFeatureResult{
@@ -313,9 +321,9 @@ func (r *Router) applyRegionFeatures(chunk *GeneratedChunk, biomes *BiomeSource,
 		if result == nil {
 			return
 		}
-		for pos, block := range result.writes {
-			if chunk.InRange(pos[0], pos[1], pos[2]) {
-				chunk.SetBlock(pos[0], pos[1], pos[2], block)
+		for _, write := range result.writes {
+			if chunk.InRange(write.x, write.y, write.z) {
+				chunk.SetBlock(write.x, write.y, write.z, write.block)
 			}
 		}
 		for pos, entity := range result.entities {
@@ -448,6 +456,7 @@ func (r *Router) prefetchBaseNeighborhoodAt(chunkX, chunkZ int) {
 		go func() {
 			defer wg.Done()
 			session := r.NewSession()
+			defer r.ReleaseSession(session)
 			for key := range jobs {
 				session.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
 					generated, _, err := session.generateBaseChunk(key.x, key.z)

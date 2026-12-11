@@ -45,21 +45,16 @@ type biomeParameterSpan struct {
 // distance 等价原版 ParameterSpan.distance(long)：
 // 落在区间内为 0，否则为到最近端点的距离。
 func (s biomeParameterSpan) distance(value int64) int64 {
-	if value > s.max {
-		return value - s.max
-	}
-	if gap := s.min - value; gap > 0 {
-		return gap
-	}
-	return 0
+	return max(s.min-value, value-s.max, 0)
 }
 
 // biomeParameterPoint 等价原版 Climate.ParameterPoint。
 // 六个维度固定顺序：温度、湿度、大陆性、侵蚀、深度、怪异度。
 type biomeParameterPoint struct {
-	biome  string
-	spans  [6]biomeParameterSpan
-	offset int64
+	biome    string
+	spans    [6]biomeParameterSpan
+	offset   int64
+	offsetSq int64
 }
 
 // distance 等价原版 ParameterPoint.fitness(TargetPoint)：
@@ -137,10 +132,11 @@ type BiomeSource struct {
 }
 
 type biomeTreeNode struct {
-	index        int
-	left, right  int
-	min, max     [6]int64
-	minAbsOffset int64
+	index          int
+	left, right    int
+	min, max       [6]int64
+	minAbsOffset   int64
+	minAbsOffsetSq int64
 }
 
 type biomeTree struct {
@@ -364,6 +360,9 @@ func newBiomeTree(points []biomeParameterPoint) *biomeTree {
 	if len(points) == 0 {
 		return nil
 	}
+	for i := range points {
+		points[i].offsetSq = points[i].offset * points[i].offset
+	}
 	tree := &biomeTree{points: points, nodes: make([]biomeTreeNode, 0, len(points))}
 	indices := make([]int, len(points))
 	for i := range indices {
@@ -407,6 +406,7 @@ func (t *biomeTree) build(indices []int) int {
 	mid := len(indices) / 2
 	pointIndex := indices[mid]
 	entry := biomeTreeNode{index: pointIndex, left: -1, right: -1, minAbsOffset: absInt64(t.points[pointIndex].offset)}
+	entry.minAbsOffsetSq = entry.minAbsOffset * entry.minAbsOffset
 	for d := 0; d < 6; d++ {
 		entry.min[d] = t.points[pointIndex].spans[d].min
 		entry.max[d] = t.points[pointIndex].spans[d].max
@@ -421,6 +421,7 @@ func (t *biomeTree) build(indices []int) int {
 				t.nodes[node].max[d] = max(t.nodes[node].max[d], t.nodes[left].max[d])
 			}
 			t.nodes[node].minAbsOffset = min(t.nodes[node].minAbsOffset, t.nodes[left].minAbsOffset)
+			t.nodes[node].minAbsOffsetSq = t.nodes[node].minAbsOffset * t.nodes[node].minAbsOffset
 		}
 	}
 	if mid+1 < len(indices) {
@@ -432,6 +433,7 @@ func (t *biomeTree) build(indices []int) int {
 				t.nodes[node].max[d] = max(t.nodes[node].max[d], t.nodes[right].max[d])
 			}
 			t.nodes[node].minAbsOffset = min(t.nodes[node].minAbsOffset, t.nodes[right].minAbsOffset)
+			t.nodes[node].minAbsOffsetSq = t.nodes[node].minAbsOffset * t.nodes[node].minAbsOffset
 		}
 	}
 	return node
@@ -479,16 +481,12 @@ func (t *biomeTree) nodeLower(node int, target *climateTarget) int64 {
 	var lower int64
 	for d := 0; d < 6; d++ {
 		value := target.values[d]
-		var gap int64
-		switch {
-		case value < entry.min[d]:
-			gap = entry.min[d] - value
-		case value > entry.max[d]:
-			gap = value - entry.max[d]
-		}
+		// 等价于 switch 的三分支，但用 max 消除逐维分支；数值范围与
+		// 原实现相同（气候量化值约 ±10000，平方不会溢出 int64）。
+		gap := max(entry.min[d]-value, value-entry.max[d], 0)
 		lower += gap * gap
 	}
-	return lower + entry.minAbsOffset*entry.minAbsOffset
+	return lower + entry.minAbsOffsetSq
 }
 
 // fuzzyBiomeSeed 等价 BiomeManager.getFuzzyOffset(seed)：

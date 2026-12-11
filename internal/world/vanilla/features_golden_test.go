@@ -294,23 +294,27 @@ func prepareFeatureFamilyChunk(t *testing.T, r *Router, family string) (*Generat
 }
 
 func runFeatureFamilyGolden(t *testing.T, r *Router, entry featureFamilyCase) featureFamilyResult {
-	var chunk *GeneratedChunk
+	captured := map[[3]int]SurfaceBlock{}
 	// 少数地物（洞穴藤蔓、水下岩浆等）的配置在单个随机种子下可能不写入；
 	// 依次尝试固定种子偏移，取第一个真正产生写入的结果，保证基准不是空操作。
 	for attempt := 0; attempt < 32; attempt++ {
 		candidate, position := prepareFeatureFamilyChunk(t, r, entry.family)
-		candidate.capture = make(map[[3]int]SurfaceBlock)
+		writes := make([]featureWrite, 0, 128)
+		candidate.capture = &writes
 		world := r.newFeatureWorld(candidate)
 		random := newLegacyRandom(int64(0x5EED0000+len(entry.family)) + int64(attempt))
 		r.placePlacedFeatureAt(candidate, world, random, entry.placed, position)
-		chunk = candidate
-		if len(candidate.capture) > 0 {
+		clear(captured)
+		for _, write := range writes {
+			captured[[3]int{write.x, write.y, write.z}] = write.block
+		}
+		if len(captured) > 0 {
 			break
 		}
 	}
 
-	keys := make([][3]int, 0, len(chunk.capture))
-	for pos := range chunk.capture {
+	keys := make([][3]int, 0, len(captured))
+	for pos := range captured {
 		keys = append(keys, pos)
 	}
 	sort.Slice(keys, func(i, j int) bool {
@@ -325,7 +329,7 @@ func runFeatureFamilyGolden(t *testing.T, r *Router, entry featureFamilyCase) fe
 	})
 	hash := sha256.New()
 	for _, pos := range keys {
-		block := chunk.capture[pos]
+		block := captured[pos]
 		props := make([]string, 0, len(block.Properties))
 		for key := range block.Properties {
 			props = append(props, key+"="+block.Properties[key])
