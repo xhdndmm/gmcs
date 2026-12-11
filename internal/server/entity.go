@@ -925,6 +925,12 @@ type mob struct {
 	// EggTicks 是鸡/海龟下一次下蛋（产卵）的倒计时（原版 Chicken.eggTime
 	// 与海龟产卵计时都是 6000–12000 tick；两者按 Kind 分流，共用该字段）。
 	EggTicks int
+	// HomeBeachSet 表示该海龟已记录出生沙滩（原版 Turtle.homePos）；
+	// HomeBeachX/Y/Z 是记录时的方块坐标。海龟第一次在沙地上被 tick 到时
+	// 记录，之后不再改写；产卵要求海龟仍在出生沙滩 16 格内。随
+	// entities.json 持久化。
+	HomeBeachSet                       bool
+	HomeBeachX, HomeBeachY, HomeBeachZ int
 	// CureTicks 是僵尸村民用金苹果开始治愈后的剩余转化 tick（原版
 	// ZombieVillager.villagerConversionTime，3600–5999）；0 表示未在治愈。
 	CureTicks int
@@ -3307,10 +3313,16 @@ func (s *Server) tickMobs(players []*session) {
 				eggs = append(eggs, pendingEgg{dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
 			}
 		}
-		// 成年海龟在沙地上产卵（原版 Turtle 的 LayEggGoal 近似）：每
-		// 6000–12000 tick 尝试在脚下放置一个 1–4 枚蛋的蛋块。原版会先
-		// 回到出生沙滩并寻找空沙格；gmcs 无归巢/沙滩记忆，只检查脚下
-		// 是否为沙子标签方块、目标格是否为空，并且每周期只尝试一次。
+		// 海龟出生沙滩：第一次发现海龟（含幼年个体）站在沙地上时记录
+		// 方块坐标（原版 Turtle.homePos），之后产卵只在出生沙滩 16 格内
+		// 进行。
+		if m.Kind == mobTurtle {
+			s.ensureTurtleHome(mobWorld, m)
+		}
+		// 成年海龟在出生沙滩附近产卵（原版 Turtle 的 LayEggGoal 近似）：
+		// 每 6000–12000 tick 尝试在脚下放置一个 1–4 枚蛋的蛋块。离开出生
+		// 沙滩或脚下不是沙子时只重置计时器、不产卵；gmcs 不做归巢寻路，
+		// 原版会先爬回出生沙滩再寻找空沙格。
 		if m.Kind == mobTurtle && !m.Baby {
 			if m.EggTicks <= 0 {
 				m.EggTicks = mobChickenEggMinTicks

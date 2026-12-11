@@ -24,6 +24,9 @@ const (
 	turtleEggSandTag = "minecraft:sand"
 	// turtleEggMaxClusterEggs 是单个蛋块的最大蛋数（原版 1 + nextInt(4)）。
 	turtleEggMaxClusterEggs = 4
+	// turtleEggHomeBeachRadius 是海龟产卵时允许偏离出生沙滩的最大距离
+	// （原版 Turtle.homePos 与 closerToCenterThan(pos, 16.0)）。
+	turtleEggHomeBeachRadius = 16.0
 )
 
 // pendingTurtleEggLay 是一次海龟产卵。锁内只记录坐标与方块状态，解锁后
@@ -34,14 +37,48 @@ type pendingTurtleEggLay struct {
 	state   uint16
 }
 
+// ensureTurtleHome 在首次观察到海龟站在沙地上时记录出生沙滩坐标（原版
+// Turtle 在沙滩生成时写入 homePos）。返回该海龟是否已有出生沙滩；一旦
+// 记录便不再改写，即使海龟之后离开沙滩。
+func (s *Server) ensureTurtleHome(w *world.World, m *mob) bool {
+	if w == nil || m == nil || m.Kind != mobTurtle {
+		return false
+	}
+	if m.HomeBeachSet {
+		return true
+	}
+	bx, by, bz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
+	if !registry.BlockTagContains(turtleEggSandTag, w.BlockAt(bx, by-1, bz)) {
+		return false
+	}
+	m.HomeBeachSet = true
+	m.HomeBeachX, m.HomeBeachY, m.HomeBeachZ = bx, by, bz
+	return true
+}
+
+// turtleAtHomeBeach 报告海龟是否仍在出生沙滩方块中心 16 格内（与原版
+// closerToCenterThan 一样使用三维距离）。
+func turtleAtHomeBeach(m *mob) bool {
+	if m == nil || !m.HomeBeachSet {
+		return false
+	}
+	dx := m.X - (float64(m.HomeBeachX) + 0.5)
+	dy := m.Y - float64(m.HomeBeachY)
+	dz := m.Z - (float64(m.HomeBeachZ) + 0.5)
+	return dx*dx+dy*dy+dz*dz <= turtleEggHomeBeachRadius*turtleEggHomeBeachRadius
+}
+
 // turtleEggLayFor 结算一次海龟产卵尝试并返回要放置的蛋块；ok=false 表示
-// 脚下不是沙子、目标格已被占用或该个体不能产卵（非海龟/幼年）。
+// 海龟还没有出生沙滩、已离开出生沙滩 16 格、脚下不是沙子、目标格已被占用
+// 或该个体不能产卵（非海龟/幼年）。
 //
 // 近似：原版 Turtle 的 LayEggGoal 会先爬回出生沙滩并在附近寻找空沙格；
-// gmcs 没有归巢/沙滩记忆，只检查脚下是否为沙子标签方块、目标格是否为
-// 空气，并且每个周期只尝试脚下这一格。
+// gmcs 只记录出生沙滩坐标，不做归巢寻路，并且每个周期只尝试脚下这一格。
 func (s *Server) turtleEggLayFor(w *world.World, m *mob) (pendingTurtleEggLay, bool) {
 	if w == nil || m == nil || m.Kind != mobTurtle || m.Baby {
+		return pendingTurtleEggLay{}, false
+	}
+	if !s.ensureTurtleHome(w, m) || !turtleAtHomeBeach(m) {
 		return pendingTurtleEggLay{}, false
 	}
 	bx, by, bz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))

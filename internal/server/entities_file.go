@@ -339,6 +339,12 @@ type mobRecord struct {
 	BreedCooldown int `json:"breed_cooldown,omitempty"`
 	// EggTicks 是鸡的下蛋倒计时（原版 EggLayTime）。
 	EggTicks int `json:"egg_ticks,omitempty"`
+	// HomeBeachSet/HomeBeachX/Y/Z 是海龟出生沙滩坐标（原版 Turtle.homePos）。
+	// 旧存档缺少字段时保持未设置，海龟第一次站上沙地时重新记录。
+	HomeBeachSet bool `json:"home_beach_set,omitempty"`
+	HomeBeachX   int  `json:"home_beach_x,omitempty"`
+	HomeBeachY   int  `json:"home_beach_y,omitempty"`
+	HomeBeachZ   int  `json:"home_beach_z,omitempty"`
 	// Size 是岩浆怪/史莱姆体型（原版 Size）。
 	Size int `json:"size,omitempty"`
 	// Saddle 是猪是否已装备鞍。
@@ -609,6 +615,10 @@ func (s *Server) saveEntities() error {
 			LoveTicks:                  m.LoveTicks,
 			BreedCooldown:              m.BreedCooldown,
 			EggTicks:                   m.EggTicks,
+			HomeBeachSet:               m.HomeBeachSet,
+			HomeBeachX:                 m.HomeBeachX,
+			HomeBeachY:                 m.HomeBeachY,
+			HomeBeachZ:                 m.HomeBeachZ,
 			Size:                       m.Size,
 			Saddle:                     m.Saddle,
 			Chest:                      m.Chest,
@@ -961,6 +971,10 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		if kind == mobChicken {
 			m.EggTicks = clampStoredInt(record.EggTicks, 1, mobChickenEggMaxTicks)
+		}
+		if kind == mobTurtle && record.HomeBeachSet {
+			m.HomeBeachSet = true
+			m.HomeBeachX, m.HomeBeachY, m.HomeBeachZ = record.HomeBeachX, record.HomeBeachY, record.HomeBeachZ
 		}
 		if kind == mobPanda {
 			m.PandaVariant = min(record.PandaVariant, 6)
