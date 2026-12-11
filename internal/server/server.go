@@ -232,6 +232,8 @@ type Server struct {
 	rules gameRuleState
 	// mobsEnabled 为 false 时禁用全部生物逻辑（注册表数据缺失时）。
 	mobsEnabled bool
+	// wanderingTrader 是流浪商人生成/消失生命周期状态（仅 tick goroutine 读写）。
+	wanderingTrader wanderingTraderSpawner
 	// 命令聊天使用的 chat_type 注册表 ID（emote / msg incoming/outgoing）。
 	chatTypeEmoteID       int32
 	chatTypeMsgIncomingID int32

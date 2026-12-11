@@ -1672,6 +1672,8 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 		// 大滴水叶：实体脚部站在叶面格内时启动 20 tick 倾斜计时（见 blocks.go）。
 		// 无玩家时没有 ticking entity，不能因 mob 坐标查询反向加载已卸载区块。
 		s.tickBigDripleaf(players)
+		// 流浪商人：冷却到期后在玩家附近生成一只，并处理寿命/远离消失。
+		s.tickWanderingTrader(players)
 		s.tickMobs(players)
 		s.tickLeashes(players)
 		s.tickEvokerFangs(players)
