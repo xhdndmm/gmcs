@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+#[https://github.com/xhdndmm/gmcs]
+#MIT License
+#Copyright (c) 2026 喜欢电脑的猫咪
 """按源码职责发现并隔离运行大型测试包中的顶层测试。
 
 Go 的 `-run` 只接受测试名正则，不提供“按测试文件运行”的官方参数。

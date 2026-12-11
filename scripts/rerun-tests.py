@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+#[https://github.com/xhdndmm/gmcs]
+#MIT License
+#Copyright (c) 2026 喜欢电脑的猫咪
 """运行 go test -json，汇总耗时/失败用例，并对失败测试做一次定向重跑。
 
 用法：

@@ -1,3 +1,6 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
 // genstructures 从官方 jar 提取结构定义、structure_set、template_pool 与结构模板 NBT，
 // 打包为 internal/world/vanilla/data/structures.tar.gz。
 package main
