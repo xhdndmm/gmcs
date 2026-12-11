@@ -112,6 +112,10 @@ var growableCropBlocks = []string{
 	"minecraft:mycelium",
 	"minecraft:crimson_nylium",
 	"minecraft:warped_nylium",
+	// 树苗没有 age 属性，随机刻按 1/7 概率长成小树（见 trees.go）。
+	"minecraft:oak_sapling",
+	"minecraft:birch_sapling",
+	"minecraft:spruce_sapling",
 }
 
 // cocoaBlockName 是可可豆方块名。
@@ -363,6 +367,10 @@ func (s *Server) tickCropAt(key containerKey) {
 	}
 	if hasName && (name == crimsonNyliumBlockName || name == warpedNyliumBlockName) {
 		s.nyliumRandomTick(w, key.dim, key.x, key.y, key.z)
+		return
+	}
+	if hasName && isSaplingBlockName(name) {
+		s.tickSaplingAt(w, key, name)
 		return
 	}
 	if hasName && name == pitcherCropName {
@@ -1121,7 +1129,8 @@ func (s *Server) tryBoneMeal(player *session, w *world.World, use protocol.UseIt
 }
 
 // applyBoneMeal 对一个方块应用骨粉；返回是否成功（是否消耗骨粉）。
-// 仅实现作物（CropBlock）：原版 NetherWartBlock 不是 BonemealableBlock。
+// 支持作物（CropBlock）与树苗（SaplingBlock，见 trees.go）；
+// 原版 NetherWartBlock 不是 BonemealableBlock。
 func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
 	name, ok := s.blockNameOf(state)
 	if !ok {
@@ -1139,6 +1148,9 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	}
 	if name == "minecraft:moss_block" {
 		return s.applyMossBoneMeal(w, dim, pos)
+	}
+	if isSaplingBlockName(name) {
+		return s.applySaplingBoneMeal(w, dim, pos, name)
 	}
 	if name == netherWartBlockName || !isGrowableCropState(state) {
 		return false
