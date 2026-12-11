@@ -3235,11 +3235,11 @@ HEAD `d5e2e39` vs 本工作树，同一台 i7-12700F、Go 1.27.5：
 | Benchmark | 修改前 | 修改后 | 变化 |
 | --- | ---: | ---: | ---: |
 | `BenchmarkBiomeTreeQuery` | 7.65 µs/op | 2.90 µs/op | **−62%** |
-| `BenchmarkGenerateChunkWarm` | 1.25 ms/op | 0.65 ms/op | **约 −48%** |
-| 同上 allocs/op | 512 | 389 | **−24%** |
-| `BenchmarkGenerateChunkSequential` | 120.9 ms/op | 约 110 ms/op | 约 −9% |
-| 同上 B/op | 73.7 MB/op | 约 42 MB/op | **约 −43%** |
-| `BenchmarkGenerateBaseChunk` | 21.6 ms/op | 20.1–20.7 ms/op | 约 −5% |
+| `BenchmarkGenerateChunkWarm` | 1.25 ms/op | 0.63–0.65 ms/op | **约 −48%** |
+| 同上 allocs/op | 512 | 386–389 | **约 −24%** |
+| `BenchmarkGenerateChunkSequential` | 120.9 ms/op | 约 110–111 ms/op | 约 −8% |
+| 同上 B/op | 73.7 MB/op | 约 42–50 MB/op | **约 −32%～−43%** |
+| `BenchmarkGenerateBaseChunk` | 21.6 ms/op | 18.8–20.7 ms/op | 约 −4%～−13% |
 
 `GenerateChunkWarm` 的耗时受 prepared/feature cache 命中影响，单次样本波动
 较大；上表取同机同轮中位数，不能替代真实客户端生成吞吐。`BiomeTreeQuery`
