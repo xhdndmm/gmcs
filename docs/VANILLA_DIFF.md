@@ -88,6 +88,15 @@ gmcs 对同一窗口的残差为 **22,467 / 1,572,864**，原参考为 **21,505*
 第一棵树结束后到第二棵树开始前的 `next(bits)` 调用序列，定位多/少消费的
 随机数，再实现区域级顺序执行。
 
+2026-12-12 已完成这一步的初步记录：在第一棵树
+`(117,67,578)` 到下一棵树之间，官方与 gmcs 的 `next(bits)` 序列前 **787
+次完全一致**；之后 gmcs 先多出 3 次 31 位调用（`in_square` 的 x/z 以及
+一个额外的装饰器采样），再接 4 次 24 位 selector 随机数。说明第一棵树的
+seed、树干/树冠和大部分装饰器随机流已经对齐，剩余偏差集中在**下一次
+placement/feature 调度的 3 次随机数消费**。最终修复仍需要与官方
+`applyBiomeDecoration` 的 feature index/placement 顺序一致，不能只改树叶
+角点随机数。
+
 ### 2.2 已修正：FallenTreeFeature 语义
 
 用官方客户端 jar 的 ProGuard mappings 定位 `FallenTreeFeature`（`exw`）并用
