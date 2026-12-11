@@ -119,3 +119,26 @@ func TestComplexTreePlacersProduceCanopy(t *testing.T) {
 		})
 	}
 }
+
+func TestTreeLogAndDirtCaptureOutsideChunk(t *testing.T) {
+	chunk := NewGeneratedChunk(0, 0, -64, 384)
+	var writes []featureWrite
+	chunk.capture = &writes
+	router := &Router{}
+	configuration := treeConfiguration{trunk: SurfaceBlock{Name: "minecraft:oak_log"}}
+
+	if !router.placeTreeLog(chunk, nil, configuration, 16, 200, 0) {
+		t.Fatal("越界树干写入被拒绝")
+	}
+	router.setTreeDirt(chunk, nil, 16, 199, 0)
+	if len(writes) != 2 {
+		t.Fatalf("越界写入数 = %d，want 2", len(writes))
+	}
+	if writes[0].x != 16 || writes[0].block.Name != "minecraft:oak_log" {
+		t.Fatalf("树干写入 = %+v", writes[0])
+	}
+	// 越界写入只进入 capture，不能改变源区块。
+	if !chunk.BlockAt(16, 200, 0).IsAir() {
+		t.Fatal("越界树干污染了源区块")
+	}
+}

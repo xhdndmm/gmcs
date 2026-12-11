@@ -236,9 +236,6 @@ func (r *Router) treeFits(chunk *GeneratedChunk, world *featureWorld, configurat
 }
 
 func (r *Router) setTreeDirt(chunk *GeneratedChunk, world *featureWorld, x, y, z int) {
-	if !chunk.InRange(x, y, z) {
-		return
-	}
 	current := chunk.BlockAt(x, y, z)
 	if world != nil {
 		current = world.BlockAt(x, y, z)
@@ -297,9 +294,6 @@ func treeCanReplace(block SurfaceBlock) bool {
 }
 
 func (r *Router) placeTreeLog(chunk *GeneratedChunk, world *featureWorld, configuration treeConfiguration, x, y, z int) bool {
-	if !chunk.InRange(x, y, z) {
-		return false
-	}
 	current := chunk.BlockAt(x, y, z)
 	if world != nil {
 		current = world.BlockAt(x, y, z)
@@ -307,6 +301,8 @@ func (r *Router) placeTreeLog(chunk *GeneratedChunk, world *featureWorld, config
 	if !treeReplaceableByTrees(current) {
 		return false
 	}
+	// 树干/树枝可以跨出源区块。SetBlock 会记录越界写入，合并邻域时
+	// 再落到真正拥有该坐标的区块；直接拒绝越界会让边界树缺失枝干。
 	chunk.SetBlock(x, y, z, configuration.trunk)
 	r.treeLogs = append(r.treeLogs, featurePosition{x: x, y: y, z: z})
 	return true
