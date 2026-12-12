@@ -749,7 +749,7 @@ func (s *Server) loomResultClick(player *session, b loomSlotBacking, working []i
 	case protocol.ClickModeThrow:
 		result := b.state.result()
 		if !result.IsEmpty() {
-			s.applyMapPostProcessing(result)
+			result = s.applyMapPostProcessing(player, result)
 			b.state.consume()
 			syncLoomInputs(working, b.state)
 			s.dropFromContainer(player, result)
@@ -789,15 +789,36 @@ type cartographyState struct {
 	addition item.Stack
 	dim      world.Dimension
 	pos      [3]int
+	server   *Server
+}
+
+// mapDataSnapshot 返回当前地图输入的缩放与锁定状态。调用方必须持有 st.mu；
+// 地图数据不存在或窗口未绑定服务器时 ok=false。
+func (st *cartographyState) mapDataSnapshot() (scale int32, locked, ok bool) {
+	id, hasID := st.mapItem.MapID()
+	if !hasID || st.server == nil {
+		return 0, false, false
+	}
+	st.server.mapMu.Lock()
+	state := st.server.maps[id]
+	if state == nil {
+		st.server.mapMu.Unlock()
+		return 0, false, false
+	}
+	scale = clampMapScale(state.Scale)
+	locked = state.Locked
+	st.server.mapMu.Unlock()
+	return scale, locked, true
 }
 
 // cartographyResult 返回制图台结果（对照 CartographyTableMenu.setupResultSlot）：
-//   - 纸：地图缩放（map_post_processing = SCALE）；
-//   - 玻璃板：地图锁定（map_post_processing = LOCK）；
+//   - 纸：地图缩放（map_post_processing = SCALE），要求地图未锁定且
+//     scale < mapMaxScale；
+//   - 玻璃板：地图锁定（map_post_processing = LOCK），要求地图未锁定；
 //   - 空地图：复制地图（数量 2）。
 //
-// 原版还会检查服务端地图数据的 locked/scale 字段；gmcs 没有地图数据，
-// 因此仅执行物品组件层面的操作。
+// 缩放/锁定必须读取服务端地图数据；地图数据不存在时不产生结果（原版
+// MapItem.getSavedData 为 null）。克隆不修改地图数据，仍保留原有行为。
 func (st *cartographyState) result() item.Stack {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -813,14 +834,23 @@ func (st *cartographyState) result() item.Stack {
 	}
 	switch additionName {
 	case "minecraft:paper":
+		scale, locked, ok := st.mapDataSnapshot()
+		if !ok || locked || scale >= mapMaxScale {
+			return item.Empty()
+		}
 		result := st.mapItem
 		result.Count = 1
 		return result.WithMapPostProcessing(1) // SCALE
 	case "minecraft:glass_pane":
+		_, locked, ok := st.mapDataSnapshot()
+		if !ok || locked {
+			return item.Empty()
+		}
 		result := st.mapItem
 		result.Count = 1
 		return result.WithMapPostProcessing(0) // LOCK
 	case "minecraft:map":
+		// 克隆只复制物品引用（同一 MapID），不创建或复制 MapState。
 		result := st.mapItem
 		result.Count = 2
 		return result
@@ -903,7 +933,7 @@ func (b cartographySlotBacking) CanPlace(slot int, stack item.Stack) bool {
 // openCartography 打开制图台窗口。
 func (s *Server) openCartography(player *session, x, y, z int) {
 	s.closeAllWindows(player)
-	state := &cartographyState{dim: player.dimensionID(), pos: [3]int{x, y, z}}
+	state := &cartographyState{server: s, dim: player.dimensionID(), pos: [3]int{x, y, z}}
 	player.setCartography(state)
 	menuType, ok := registry.StaticEntryID("minecraft:menu", "minecraft:cartography_table")
 	if !ok {
@@ -974,13 +1004,19 @@ func (s *Server) cartographyResultClick(player *session, b cartographySlotBackin
 		if result.IsEmpty() {
 			return false
 		}
+		// 先试排确认背包能容纳结果：取走失败时不能改变地图缩放/锁定。
+		trial := snapshotBacking(b)
+		remaining, _ := quickMoveArea(b, trial, result, cartographyResultSlot+1, cartographySlots, true)
+		if !remaining.IsEmpty() {
+			return false
+		}
+		result = s.applyMapPostProcessing(player, result)
 		working := snapshotBacking(b)
-		remaining, _ := quickMoveArea(b, working, result, cartographyResultSlot+1, cartographySlots, true)
+		remaining, _ = quickMoveArea(b, working, result, cartographyResultSlot+1, cartographySlots, true)
 		if !remaining.IsEmpty() {
 			return false
 		}
 		applyWorking(b, cartographyResultSlot+1, working)
-		s.applyMapPostProcessing(result)
 		b.state.consume()
 		syncCartographyInputs(working, b.state)
 		return true
@@ -993,13 +1029,13 @@ func (s *Server) cartographyResultClick(player *session, b cartographySlotBackin
 		}
 		switch {
 		case cursor.IsEmpty():
-			cursor = result
+			cursor = s.applyMapPostProcessing(player, result)
 		case cursor.ItemID == result.ItemID && cursor.Count+result.Count <= cursor.MaxStack() && cursor.SameKind(result):
+			result = s.applyMapPostProcessing(player, result)
 			cursor.Count += result.Count
 		default:
 			return cursor
 		}
-		s.applyMapPostProcessing(result)
 		b.state.consume()
 		syncCartographyInputs(working, b.state)
 		return cursor
@@ -1013,6 +1049,7 @@ func (s *Server) cartographyResultClick(player *session, b cartographySlotBackin
 	case protocol.ClickModeThrow:
 		result := b.state.result()
 		if !result.IsEmpty() {
+			result = s.applyMapPostProcessing(player, result)
 			b.state.consume()
 			syncCartographyInputs(working, b.state)
 			s.dropFromContainer(player, result)
