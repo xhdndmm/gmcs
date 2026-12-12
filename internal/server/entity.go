@@ -1508,6 +1508,19 @@ type mob struct {
 	// 村庄铁傀儡生成条件。VillageGolemCooldown 防止连续受击反复生成。
 	VillageGolemSpawnPending bool
 	VillageGolemCooldown     int
+	// VillagerSchedulePhase/Target/TargetSet/Cooldown 是简化工作/休息日程的
+	// 运行时状态（见 ai_village.go）：Phase 是当前时段，Target 是工作站或
+	// 床方块坐标，Cooldown 用于限制床扫描重试。均为内存态，不持久化。
+	VillagerSchedulePhase     uint8
+	VillagerScheduleTarget    [3]int
+	VillagerScheduleTargetSet bool
+	VillagerScheduleCooldown  int
+	// IronGolemPatrolX/Z 是铁傀儡首次 tick 时记录的巡逻中心；PatrolSet
+	// 区分未初始化与合法坐标，PatrolWait 是到达巡逻点后的停留倒计时
+	// （见 ai_iron_golem.go）。巡逻目标复用 WanderX/WanderZ/WanderTicks。
+	IronGolemPatrolX, IronGolemPatrolZ float64
+	IronGolemPatrolSet                 bool
+	IronGolemPatrolWait                int
 }
 
 // armadilloState 是 1.21.11 Armadillo.State 的枚举序号，同时作为
@@ -4226,6 +4239,28 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			continue
 		}
+		// 灾厄村民会主动攻击村民/流浪商人/铁傀儡（原版 Raider 的
+		// NearestAttackableTargetGoal；袭击波次同样复用该路径）。
+		if handled, moved := s.tickRaiderPrey(mobWorld, m, stats, targets, &envs); handled {
+			if moved {
+				appendMobMove(m, mobWorld, &moves, &insides, &heads)
+			}
+			if m.HurtCooldown > 0 {
+				m.HurtCooldown--
+			}
+			continue
+		}
+		// 成年猪灵狩猎疣猪兽（原版 PiglinAi 的 HUNTING 活动；猪灵蛮兵
+		// 的目标集合不同，未纳入）。
+		if handled, moved := s.tickPiglinHunt(mobWorld, m, stats, targets, &envs); handled {
+			if moved {
+				appendMobMove(m, mobWorld, &moves, &insides, &heads)
+			}
+			if m.HurtCooldown > 0 {
+				m.HurtCooldown--
+			}
+			continue
+		}
 		if nearest != nil && nearestDistance <= stats.followRange {
 			px, py, pz, _, _ := nearest.playerPosition()
 			switch m.Kind {
@@ -4796,10 +4831,26 @@ func (s *Server) tickMobs(players []*session) {
 				copperHandled, copperMoved = s.tickCopperGolem(mobWorld, m,
 					&copperPickups, &copperSources, &copperDeliveries, &envs)
 			}
+			// 村民工作/休息日程：受击逃跑优先，其余时间走向工作站/床；
+			// 没有可执行目标时交回下面的普通游荡。
+			villagerScheduleHandled, villagerScheduleMoved := false, false
+			if m.Kind == mobVillager && m.PanicTicks == 0 {
+				villagerScheduleHandled, villagerScheduleMoved = s.tickVillagerSchedule(mobWorld, m, stats)
+			}
+			// 铁傀儡没有敌对目标时围绕首次 tick 的位置巡逻（原版
+			// MoveThroughVillageGoal/RandomStrollGoal 的最小近似）。
+			ironGolemPatrolHandled, ironGolemPatrolMoved := false, false
+			if m.Kind == mobIronGolem {
+				ironGolemPatrolHandled, ironGolemPatrolMoved = s.tickIronGolemPatrol(mobWorld, m, stats)
+			}
 			switch {
 			case copperHandled:
 				attemptedMove = true
 				moved = copperMoved
+			case villagerScheduleHandled:
+				moved = villagerScheduleMoved
+			case ironGolemPatrolHandled:
+				moved = ironGolemPatrolMoved
 			case m.Kind == mobSilverfish && s.nextRandom()%100 == 0 && s.silverfishCanHide(mobWorld, m):
 				// 蠹虫空闲时钻进附近的 infested 方块（原版 MergeWithStoneGoal）。
 				delete(s.mobs, id)

@@ -1,0 +1,104 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"math"
+
+	"gmcs/internal/world"
+)
+
+// 袭击者对村民/流浪商人/铁傀儡的主动攻击。
+//
+// 原版依据（1.21.11）：
+//   - Raider 相关实体（Pillager/Vindicator/Evoker/Ravager/Illusioner）的
+//     目标集合包含 AbstractVillager 与 IronGolem；具体 Goal 列表随子类略有
+//     差异，gmcs 统一按近战追击近似；
+//   - Raider 的村庄袭击也会把村民和铁傀儡作为目标，铁傀儡则用
+//     DefendVillageTargetGoal 反击（gmcs 已在 entity.go 实现后者）。
+//
+// gmcs 的通用 tickMobs 原本只让灾厄村民追玩家，村民/铁傀儡不会被袭击者
+// 攻击。这里在玩家目标分支之前补一次近战追击：目标为同维度最近的村民、
+// 流浪商人或铁傀儡，距离在 followRange 内；如果可攻击玩家更近，则交回原有
+// 玩家目标分支。攻击复用 mobAttackRange/攻击冷却与 damageMobFrom，不实现
+// 原版的弩/斧/尖牙等不同攻击方式（近似为统一近战）。
+//
+// Witch 虽然在 #minecraft:raiders 中，但其远程 AI 主要面向玩家；本实现不
+// 扩展 Witch 的村民/铁傀儡目标（具体目标 Goal 未逐条核对）。
+//
+// 该行为对所有灾厄村民生效，不要求处于 raidState；袭击波次中的成员自然
+// 复用同一路径。
+
+// raiderPreyKind 报告该生物是否会被灾厄村民主动攻击。
+func raiderPreyKind(kind mobKind) bool {
+	switch kind {
+	case mobVillager, mobWanderingTrader, mobIronGolem:
+		return true
+	}
+	return false
+}
+
+// nearestRaiderPreyLocked 返回灾厄村民 followRange 内最近的村民/商人/铁傀儡。
+// 调用方必须持有 entityMu。
+func (s *Server) nearestRaiderPreyLocked(source *mob) *mob {
+	if source == nil || source.Dead || !mobRaiderKind(source.Kind) || source.Kind == mobWitch {
+		return nil
+	}
+	bestDistance := sourceFollowRange(source)
+	var best *mob
+	for _, candidate := range s.mobs {
+		if candidate == nil || candidate == source || candidate.Dead ||
+			candidate.Dim != source.Dim || !raiderPreyKind(candidate.Kind) {
+			continue
+		}
+		distance := math.Hypot(candidate.X-source.X, candidate.Z-source.Z)
+		if distance <= bestDistance {
+			best, bestDistance = candidate, distance
+		}
+	}
+	return best
+}
+
+// tickRaiderPrey 结算灾厄村民对村民/商人/铁傀儡的一次追击或近战。返回
+// handled=true 表示本 tick 已消费该生物，调用方应跳过玩家目标分支；
+// moved 表示产生了位移。调用方必须持有 entityMu。
+func (s *Server) tickRaiderPrey(w *world.World, m *mob, stats mobStats,
+	targets []mobTargetPlayer, envs *[]mobEnvironment) (handled, moved bool) {
+	if w == nil || m == nil || m.Dead || m.Baby || !mobRaiderKind(m.Kind) || m.Kind == mobWitch {
+		return false, false
+	}
+	prey := s.nearestRaiderPreyLocked(m)
+	if prey == nil {
+		return false, false
+	}
+	// 玩家更近时保留原有玩家索敌优先级（与原版多目标 Goal 的优先级近似）；
+	// 猪灵的金装例外不适用于 Raider，这里只需比较可攻击玩家距离。
+	preyDistance := math.Hypot(prey.X-m.X, prey.Z-m.Z)
+	for i := range targets {
+		target := &targets[i]
+		if !target.attackable || target.dim != m.Dim {
+			continue
+		}
+		if math.Hypot(target.x-m.X, target.z-m.Z) < preyDistance {
+			return false, false
+		}
+	}
+	tx, ty, tz := prey.X, prey.Y, prey.Z
+	if preyDistance <= mobAttackRange && math.Abs(ty-m.Y) < mobAttackVerticalRange &&
+		attackPathClear(w, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
+		if m.AttackCooldown > 0 {
+			m.AttackCooldown--
+		}
+		if m.AttackCooldown <= 0 {
+			m.AttackCooldown = mobAttackCooldown
+			m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
+			var env mobEnvironment
+			s.damageMobFrom(m, prey, stats.damage, s.mobAttackDamageTypeID, &env)
+			*envs = append(*envs, env)
+		}
+		return true, false
+	}
+	return true, s.navigateMob(w, m, tx, ty, tz, stats.walkSpeed)
+}
