@@ -1655,6 +1655,7 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	s.gameTicks.Add(1)
 	s.tickPlayerEffects(players)
 	s.tickPlayerAttackCharge(players)
+	s.tickPlayerArrowCount(players)
 	s.tickPlayerCorpses(players)
 	s.tickPlayerShoulders(players)
 	s.tickPlayerGravity(players)
