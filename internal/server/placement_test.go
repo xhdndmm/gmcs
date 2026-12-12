@@ -478,7 +478,10 @@ func TestDoorHingeIndex(t *testing.T) {
 	w.SetBlock(x+1, doorY, doorZ, world.AirBlock)
 
 	// 逆时针侧是门的下半格 → right；顺时针侧是门的下半格 → left。
-	lower := registry.PlacementDoors["minecraft:oak_door"][0][0][0]
+	// 邻居门取 facing=east（门板贴西边、不覆盖南面），否则它的碰撞盒会先
+	// 命中 faceSturdy 分支（i>0 → right），与原版 DoorBlock.getHinge 的
+	// 判定顺序一致。
+	lower := registry.PlacementDoors["minecraft:oak_door"][0][horizontalFacingIndex("east")][0]
 	w.SetBlock(x+1, doorY, doorZ, lower)
 	if got := instance.doorHingeIndex(w, southLeft, x, doorY, doorZ); got != 1 {
 		t.Fatalf("逆时针侧有下半格门时铰链 = %d, want right(1)", got)
