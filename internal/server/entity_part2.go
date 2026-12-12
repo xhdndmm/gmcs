@@ -1442,6 +1442,12 @@ func mobMetadataPackets(m *mob) [][]byte {
 		// 迟到跟踪的玩家需要当前 DATA_CARRY_STATE（索引 16）。
 		packets = append(packets, endermanCarriedMetadata(m.ID, m.CarriedBlock))
 	}
+	if m.Kind == mobCopperGolem {
+		// 迟到跟踪的玩家需要当前 DATA_WEATHER_STATE（索引 16）；原版没有
+		// 单独的 waxed 元数据，打蜡只影响服务端氧化计时。
+		packets = append(packets, protocol.EncodeEntityMetadataWeatheringCopperState(
+			m.ID, int32(m.CopperWeatherState)))
+	}
 	if m.Kind == mobMagmaCube && m.Size > 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))
 	}
@@ -1850,6 +1856,11 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		PrevZ: z,
 	}
 	m.HorseJumpStrength = s.rollHorseJumpStrength(kind)
+	if kind == mobCopperGolem {
+		// -1 对应原版 next_weather_age 的未排程哨兵，首次 tick 才写入
+		// 504000–552000 tick 的随机氧化时刻。
+		m.CopperWeatherAt = copperGolemWeatherAtUnset
+	}
 	if kind == mobMagmaCube {
 		if size <= 0 {
 			size = 2

@@ -233,6 +233,10 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	if s.tryCureZombieVillager(player, details) {
 		return
 	}
+	// 铜傀儡：蜜脾打蜡、斧头除蜡/刮削氧化层（原版 CopperGolem.mobInteract）。
+	if s.tryCopperGolemInteraction(player, details) {
+		return
+	}
 	px, py, pz, _, _ := player.playerPosition()
 	handSlot := player.selectedHotbarSlot()
 	if details.Hand == 1 {

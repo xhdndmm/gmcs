@@ -7,8 +7,10 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -24,8 +26,9 @@ import (
 //   - 投递失败（容器已满/方块被移除/路径不可达）时保留携带物品，不销毁；
 //   - 死亡时把携带物品掉回地面。
 //
-// 原版的 3 秒检查动画、开箱动画、氧化/雕像与铜箱子来源均未实现；
-// CopperHeld 等状态只保存在内存中，不写入 entities.json。
+// 原版的 3 秒检查动画、开箱动画与铜箱子来源均未实现；CopperHeld、
+// 氧化阶段与打蜡状态只保存在内存中，不写入 entities.json。氧化/打蜡/
+// 刮削/雕像见本文件后半部分。
 const (
 	// copperGolemPickupRadius 是寻找掉落物的水平半径（格）。
 	copperGolemPickupRadius = 16.0
@@ -334,4 +337,230 @@ func (s *Server) finishCopperDelivery(d pendingCopperDelivery, remaining item.St
 	m.CopperHeld = remaining
 	m.HasCopperContainer = false
 	m.CopperSearchCooldown = copperGolemSearchCooldownTicks
+}
+
+// 铜傀儡氧化/打蜡/刮削/雕像。
+//
+// 对照 server-1.21.11.jar 的 CopperGolem 反编译结果：
+//   - DATA_WEATHER_STATE 是第一个种类访问器，元数据索引 16，序列化器
+//     WEATHERING_COPPER_STATE 的协议 ID 为 34，负载是 WeatherState 序号。
+//   - next_weather_age == -1 表示尚未排程，-2 表示已打蜡；每次氧化间隔为
+//     504000–552000 tick（约 7–7.67 小时）。完全氧化后每 tick 在“脚下
+//     方块是空气”且 nextFloat() <= 0.0058 时转化为 oxidized 铜傀儡雕像。
+//   - 原版没有单独的 waxed 实体元数据，打蜡只用 next_weather_age 的哨兵值
+//     表示；因此这里只同步 weather_state，CopperWaxed 仅作为服务端状态。
+const (
+	copperGolemWeatherUnaffected uint8 = iota
+	copperGolemWeatherExposed
+	copperGolemWeatherWeathered
+	copperGolemWeatherOxidized
+
+	// copperGolemWeatherAtUnset / copperGolemWeatherAtWaxed 复刻原版
+	// next_weather_age 的 -1/-2 哨兵值。
+	copperGolemWeatherAtUnset int64 = -1
+	copperGolemWeatherAtWaxed int64 = -2
+
+	copperGolemWeatheringMinTicks  int64 = 504000
+	copperGolemWeatheringSpanTicks int64 = 48000
+
+	// copperGolemStatueChancePerMillion 是原版 0.0058 的百万分比近似
+	// （nextFloat() <= 0.0058f）。
+	copperGolemStatueChancePerMillion int64 = 5800
+)
+
+const (
+	copperGolemOxidizedStatueBlock = "minecraft:oxidized_copper_golem_statue"
+	copperGolemWaxOnSound          = "minecraft:item.honeycomb.wax_on"
+	copperGolemWaxOffSound         = "minecraft:item.axe.wax_off"
+	copperGolemScrapeSound         = "minecraft:item.axe.scrape"
+	copperGolemBecomeStatueSound   = "minecraft:entity.copper_golem_become_statue"
+)
+
+// pendingCopperGolemStatue 是一次完全氧化后的雕像转化。锁内只记录位置与
+// 朝向，写方块、广播方块更新与实体移除在 tickMobs 解锁后结算。
+type pendingCopperGolemStatue struct {
+	id      int32
+	dim     world.Dimension
+	x, y, z float64
+	yaw     float32
+}
+
+// copperGolemWeatheringDelay 返回一次氧化所需 tick（原版
+// RandomSource.nextInt(504000, 552000)）。
+func (s *Server) copperGolemWeatheringDelay() int64 {
+	return copperGolemWeatheringMinTicks +
+		int64(s.nextRandom()%uint64(copperGolemWeatheringSpanTicks))
+}
+
+// tickCopperGolemWeathering 推进铜傀儡氧化；返回 true 表示本 tick 已转化为
+// 雕像，调用方必须移除实体。调用方必须持有 entityMu。
+//
+// 完全氧化时不要求 next_weather_age 到期：原版在 weather_state == oxidized
+// 的每个 tick 都会尝试转化，转化的前提是脚下方块为空气。
+func (s *Server) tickCopperGolemWeathering(w *world.World, m *mob, now int64,
+	envs *[]mobEnvironment, statues *[]pendingCopperGolemStatue) bool {
+	if s == nil || m == nil || m.Kind != mobCopperGolem || m.Dead || m.CopperWaxed {
+		return false
+	}
+	if m.CopperWeatherAt == copperGolemWeatherAtUnset {
+		m.CopperWeatherAt = now + s.copperGolemWeatheringDelay()
+		return false
+	}
+	if m.CopperWeatherState >= copperGolemWeatherOxidized {
+		return s.tryCopperGolemStatue(w, m, statues)
+	}
+	if now < m.CopperWeatherAt {
+		return false
+	}
+	m.CopperWeatherState++
+	if m.CopperWeatherState >= copperGolemWeatherOxidized {
+		// 与反编译实现一致：刚进入 oxidized 的这一 tick 不转化，下一 tick
+		// 起每 tick 检查雕像概率；next_weather_age 的绝对值不再有意义。
+		m.CopperWeatherAt = 0
+	} else {
+		m.CopperWeatherAt = now + s.copperGolemWeatheringDelay()
+	}
+	if envs != nil {
+		*envs = append(*envs, mobEnvironment{
+			dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+			packets: [][]byte{protocol.EncodeEntityMetadataWeatheringCopperState(
+				m.ID, int32(m.CopperWeatherState))},
+		})
+	}
+	return false
+}
+
+// tryCopperGolemStatue 执行原版 turnToStatue 的空气/概率判定，并把转化
+// 排入锁外结算列表。调用方必须持有 entityMu。
+func (s *Server) tryCopperGolemStatue(w *world.World, m *mob,
+	statues *[]pendingCopperGolemStatue) bool {
+	if w == nil || m == nil {
+		return false
+	}
+	x, y, z := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
+	if !w.ChunkLoaded(x, z) || w.BlockAtNoLoad(x, y, z) != world.AirBlock {
+		return false
+	}
+	if s.nextRandom()%1_000_000 >= uint64(copperGolemStatueChancePerMillion) {
+		return false
+	}
+	if statues == nil {
+		return false
+	}
+	*statues = append(*statues, pendingCopperGolemStatue{
+		id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw,
+	})
+	return true
+}
+
+// copperGolemStatueState 返回 oxidized 铜傀儡雕像的状态 ID。
+//
+// blocks.json 的属性顺序为 copper_golem_pose（standing/sitting/running/star）
+// → facing（north/south/west/east）→ waterlogged（true/false），默认状态是
+// standing/north/waterlogged=false。gmcs 固定使用 standing 姿态，只按实体
+// yaw 保留 facing（原版会随机选择四种姿态，这里不做随机化）。
+func copperGolemStatueState(yaw float32) (uint16, bool) {
+	base, ok := registry.BlockStateIDs[copperGolemOxidizedStatueBlock]
+	if !ok {
+		return 0, false
+	}
+	facing := horizontalFacingIndex(yawToFacing(yaw))
+	return base + uint16(facing*2), true
+}
+
+// applyCopperGolemStatue 在实体锁外放置 oxidized 雕像、移除客户端跟踪并
+// 播放原版 become_statue 音效。实体已在本 tick 的 Destroy 广播中移除。
+func (s *Server) applyCopperGolemStatue(c pendingCopperGolemStatue) {
+	w := s.worldFor(c.dim)
+	if w == nil {
+		return
+	}
+	x, y, z := int(math.Floor(c.x)), int(math.Floor(c.y)), int(math.Floor(c.z))
+	state, ok := copperGolemStatueState(c.yaw)
+	if !ok || !w.SetBlock(x, y, z, state) {
+		return
+	}
+	s.untrackEntityEverywhere(c.id)
+	s.broadcastBlockUpdate(c.dim, x, y, z, int32(state))
+	if sound, ok := registry.StaticEntryID("minecraft:sound_event", copperGolemBecomeStatueSound); ok {
+		s.broadcastToNearby(c.dim, protocol.EncodeSoundEffect(
+			sound, protocol.SoundCategoryBlock,
+			float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 1, 1, 0),
+			float64(x)+0.5, float64(z)+0.5, s.playerSnapshot())
+	}
+}
+
+// tryCopperGolemInteraction 处理手持蜜脾/斧头右键铜傀儡。返回 true 表示
+// 交互已被本函数接管。创造模式不消耗蜜脾、不损耗斧头。
+func (s *Server) tryCopperGolemInteraction(player *session, details protocol.InteractDetails) bool {
+	handSlot := player.selectedHotbarSlot()
+	if details.Hand == 1 {
+		handSlot = item.SlotOffhand
+	}
+	held := player.inventory.Get(handSlot)
+	honeycomb := isItem(held, "minecraft:honeycomb")
+	axe := registry.ItemInTag("minecraft:axes", held.ItemID)
+	if !honeycomb && !axe {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	s.entityMu.Lock()
+	m := s.mobs[details.TargetID]
+	if m == nil || m.Dead || m.Kind != mobCopperGolem || m.Dim != player.dimensionID() ||
+		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		s.entityMu.Unlock()
+		return false
+	}
+	consumed := false
+	damaged := false
+	sound := ""
+	var metadata []byte
+	switch {
+	case honeycomb:
+		if !m.CopperWaxed {
+			m.CopperWaxed = true
+			m.CopperWeatherAt = copperGolemWeatherAtWaxed
+			consumed = true
+			sound = copperGolemWaxOnSound
+		}
+	case m.CopperWaxed:
+		// 原版先除蜡，不降低氧化阶段。
+		m.CopperWaxed = false
+		m.CopperWeatherAt = copperGolemWeatherAtUnset
+		damaged = true
+		sound = copperGolemWaxOffSound
+	case m.CopperWeatherState > copperGolemWeatherUnaffected:
+		m.CopperWeatherState--
+		m.CopperWeatherAt = copperGolemWeatherAtUnset
+		damaged = true
+		sound = copperGolemScrapeSound
+		metadata = protocol.EncodeEntityMetadataWeatheringCopperState(
+			m.ID, int32(m.CopperWeatherState))
+	}
+	id, dim, x, z := m.ID, m.Dim, m.X, m.Z
+	s.entityMu.Unlock()
+
+	if consumed && player.gameModeID() != uint8(config.GameModeCreative) {
+		held.Count--
+		if held.Count <= 0 {
+			held = item.Empty()
+		}
+		player.inventory.Set(handSlot, held)
+		player.syncInventorySlot(handSlot)
+	}
+	if damaged && player.gameModeID() != uint8(config.GameModeCreative) {
+		player.damageInventoryItem(handSlot, 1)
+		player.syncInventorySlot(handSlot)
+	}
+	if metadata != nil {
+		s.broadcastToNearby(dim, metadata, x, z, s.playerSnapshot())
+	}
+	if sound != "" {
+		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", sound); ok {
+			s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
+				soundID, protocol.SoundCategoryNeutral, id, 1, 1, 0),
+				x, z, s.playerSnapshot())
+		}
+	}
+	return true
 }

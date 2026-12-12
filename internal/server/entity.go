@@ -1050,6 +1050,16 @@ type mob struct {
 	HasCopperContainer   bool
 	CopperSearchCooldown int
 	CopperDeliveryQueued bool
+	// CopperWeatherState 对应 1.21.11 CopperGolem.DATA_WEATHER_STATE
+	// （0 unaffected、1 exposed、2 weathered、3 oxidized），随元数据索引 16
+	// 同步；CopperWeatherAt 对应服务端字段 next_weather_age：-1 表示尚未
+	// 排程，-2 表示已打蜡（原版用该哨兵值停止氧化），0 表示已进入 oxidized
+	// 后的“可转化”状态，其余为绝对 worldAge。CopperWaxed 只是服务端的
+	// 可测试镜像，原版没有单独的 "waxed" 实体元数据。三者目前与 CopperHeld
+	// 一样不写入 entities.json。
+	CopperWeatherState uint8
+	CopperWeatherAt    int64
+	CopperWaxed        bool
 	// HasHeart 与 HeartDim/HeartX/HeartY/HeartZ 记录鸣骇者绑定的
 	// minecraft:creaking_heart 方块；HeartHealth 是心脏剩余生命，鸣骇者本体
 	// 受到的伤害先扣这里，归零后破坏心脏并杀死鸣骇者（见 creaking_heart.go）。
@@ -2464,6 +2474,8 @@ func (s *Server) tickMobs(players []*session) {
 	var villageGolemSpawns []pendingVillageGolemSpawn
 	var copperPickups []pendingCopperPickup
 	var copperDeliveries []pendingCopperDelivery
+	// 铜傀儡完全氧化后的雕像转化在锁外写方块/广播，步骤同其它转化事件。
+	var copperStatues []pendingCopperGolemStatue
 	// 疣猪兽在主世界停留过久后转化为僵尸疣猪兽：锁内只排队，解锁后
 	// 再生成新实体；事件稀少，无转化的帧不分配切片。
 	var hoglinConversions []pendingHoglinConversion
@@ -3229,6 +3241,20 @@ func (s *Server) tickMobs(players []*session) {
 			s.tickPandaEating(m, &ageUps)
 		}
 		mobWorld := s.worldFor(m.Dim)
+		if m.Kind == mobCopperGolem && s.tickCopperGolemWeathering(
+			mobWorld, m, s.worldAge.Load(), &envs, &copperStatues) {
+			// 原版 turnToStatue 在移除实体前掉落装备；CopperHeld 是 gmcs 的
+			// 携带物品，转化时同样放回地面，避免雕像化时丢失物品。
+			if !m.CopperHeld.IsEmpty() && s.itemsEnabled {
+				allayDrops = append(allayDrops, pendingAllayDrop{
+					dim: m.Dim, x: m.X, y: m.Y + 0.5, z: m.Z, stack: m.CopperHeld,
+				})
+				m.CopperHeld = item.Empty()
+			}
+			delete(s.mobs, id)
+			removals = append(removals, id)
+			continue
+		}
 		if m.Kind == mobSheep && m.Sheared && mobWorld != nil {
 			if m.SheepEatCooldown > 0 {
 				m.SheepEatCooldown--
@@ -4499,6 +4525,11 @@ func (s *Server) tickMobs(players []*session) {
 	// 蝌蚪成长：旧实体的 Destroy 包已在上方广播，这里在原位置生成青蛙。
 	for _, growth := range tadpoleGrowths {
 		s.applyTadpoleGrowth(growth)
+	}
+	// 铜傀儡氧化雕像：旧实体已在 removals 广播中移除，这里在锁外写方块、
+	// 广播方块更新与 become_statue 音效。
+	for _, statue := range copperStatues {
+		s.applyCopperGolemStatue(statue)
 	}
 	// 移动过的生物通知压力板（原版 Entity.checkInsideBlocks 在移动后调用）。
 	for _, inside := range insides {

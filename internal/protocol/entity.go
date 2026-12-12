@@ -736,6 +736,24 @@ func EncodeEntityMetadataArmadilloState(id int32, state int32) []byte {
 	return encodeEntityMetadataVarIntType(id, EntityMetadataArmadilloStateIndex, EntityMetadataArmadilloStateType, state)
 }
 
+// EntityMetadataCopperGolemWeatherStateIndex 是 1.21.11
+// CopperGolem.DATA_WEATHER_STATE 的元数据索引：Entity 0–7、LivingEntity
+// 8–14、Mob 15 之后，CopperGolem 的第一个访问器为 16（server-1.21.11.jar
+// 的 cwc.<clinit> 与 cgk/chl/chn 的访问器计数核对）。
+const EntityMetadataCopperGolemWeatherStateIndex = 16
+
+// EntityMetadataWeatheringCopperStateType 是
+// EntityDataSerializers.WEATHERING_COPPER_STATE 的协议 ID；
+// server-1.21.11.jar 的 aly.<clinit> 注册顺序为 34（0-based）。负载为
+// WeatheringCopper.WeatherState 序号（0 unaffected … 3 oxidized）的 VarInt。
+const EntityMetadataWeatheringCopperStateType = 34
+
+// EncodeEntityMetadataWeatheringCopperState 编码铜傀儡 DATA_WEATHER_STATE。
+func EncodeEntityMetadataWeatheringCopperState(id int32, state int32) []byte {
+	return encodeEntityMetadataVarIntType(id, EntityMetadataCopperGolemWeatherStateIndex,
+		EntityMetadataWeatheringCopperStateType, state)
+}
+
 // EntityMetadataVillagerDataIndex 是 1.21.11 Villager.DATA_VILLAGER_DATA 的
 // 元数据索引：Entity 0–7、LivingEntity 8–14、Mob 15、AgeableMob 16、
 // AbstractVillager 的 DATA_UNHAPPY_COUNTER 17，Villager 的第一个字段为 18
