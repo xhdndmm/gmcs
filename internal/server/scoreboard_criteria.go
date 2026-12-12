@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 )
 
 // 记分板自动计分：1.21.11 ServerPlayer.tick 会持续把 health/food/air/armor/
@@ -16,10 +17,73 @@ import (
 // playerKillCount 与 totalKillCount。这里实现其中服务器可观察且常用的子集。
 //
 // totalKillCount 覆盖玩家近战、横扫与箭矢击杀；环境/生物击杀不计入。
+//
+// 统计 criteria（原版 Stats）使用 minecraft:<类别>.<注册表名> 形式，例如
+// minecraft:mined.minecraft:stone、minecraft:used.minecraft:cooked_beef、
+// minecraft:crafted.minecraft:stick、minecraft:killed.minecraft:zombie 与
+// minecraft:killed_by.minecraft:zombie。gmcs 不单独维护原版 Stats 表：事件
+// 发生时直接累加匹配准则的分数（与 deathCount/totalKillCount 的既有做法
+// 一致），因此事件发生后才创建的统计记分项不会补算历史统计；这是本实现的
+// 近似点，原版 Stats 会持久化并在创建准则时读取累计值。
+
+// 记分板统计 criteria 的类别（1.21.11 ScoreboardCriterion 的统计准则
+// 命名空间；只实现本轮接入事件源的五类）。
+const (
+	scoreboardStatMined    = "mined"
+	scoreboardStatCrafted  = "crafted"
+	scoreboardStatUsed     = "used"
+	scoreboardStatKilled   = "killed"
+	scoreboardStatKilledBy = "killed_by"
+)
+
+// isScoreboardStatCategory 报告类别是否属于已接入的统计 criteria。
+func isScoreboardStatCategory(category string) bool {
+	switch category {
+	case scoreboardStatMined, scoreboardStatCrafted, scoreboardStatUsed,
+		scoreboardStatKilled, scoreboardStatKilledBy:
+		return true
+	default:
+		return false
+	}
+}
 
 func normalizedScoreboardCriteria(criteria string) string {
 	criteria = strings.ToLower(strings.TrimSpace(criteria))
-	return strings.TrimPrefix(criteria, "minecraft:")
+	criteria = strings.TrimPrefix(criteria, "minecraft:")
+	// 统计准则内层是资源位置；原版资源位置缺省命名空间为 minecraft，
+	// 因此 minecraft:mined.stone 与 minecraft:mined.minecraft:stone 等价。
+	if dot := strings.IndexByte(criteria, '.'); dot > 0 && dot+1 < len(criteria) &&
+		isScoreboardStatCategory(criteria[:dot]) {
+		object := criteria[dot+1:]
+		if !strings.Contains(object, ":") {
+			object = "minecraft:" + object
+		}
+		criteria = criteria[:dot+1] + object
+	}
+	return criteria
+}
+
+// scoreboardStatCriterion 返回统计准则的规范化键（不含外层 minecraft:）。
+// object 是注册表名；缺少命名空间时按原版默认命名空间补全。
+func scoreboardStatCriterion(category, object string) string {
+	object = strings.ToLower(strings.TrimSpace(object))
+	if object == "" {
+		return category
+	}
+	if !strings.Contains(object, ":") {
+		object = "minecraft:" + object
+	}
+	return category + "." + object
+}
+
+// statScoreboardCriteria 报告 criteria 是否为已接入的统计准则。
+func statScoreboardCriteria(criteria string) bool {
+	normalized := normalizedScoreboardCriteria(criteria)
+	dot := strings.IndexByte(normalized, '.')
+	if dot <= 0 || dot+1 >= len(normalized) {
+		return false
+	}
+	return isScoreboardStatCategory(normalized[:dot])
 }
 
 // autoScoreboardCriteria 报告是否为持续写入的只读 criteria。
@@ -30,6 +94,61 @@ func autoScoreboardCriteria(criteria string) bool {
 	default:
 		return false
 	}
+}
+
+// readOnlyScoreboardCriteria 报告是否为服务器维护、禁止命令写入的 criteria：
+// 每 tick 自动写入的 health 等，以及事件驱动的统计准则。
+func readOnlyScoreboardCriteria(criteria string) bool {
+	return autoScoreboardCriteria(criteria) || statScoreboardCriteria(criteria)
+}
+
+// notePlayerItemUseWithScoreboard 在物品使用入口同时发出 sculk 振动近似
+// 并累加 used 统计（minecraft:used.<item>）。原版 ItemStack.use 在 use 返回
+// consume 时累加 ITEM_USED；gmcs 没有统一的 InteractionResult，多数“开始使用”
+// 路径会到达这里，少数立即失败的交互（如冷却中的山羊角）也可能被记一次，
+// 这是已知近似。方块放置（UseItemOn）不经过本入口，由 handleUseItemOn 单独
+// 记分。
+func (s *Server) notePlayerItemUseWithScoreboard(sess *session, itemID int32) {
+	s.notePlayerItemUse(sess)
+	if name, ok := registry.ItemName(itemID); ok {
+		s.awardScoreboardStat(sess.name, scoreboardStatUsed, name, 1)
+	}
+}
+
+// awardScoreboardStat 把一次统计事件累加到所有匹配的统计准则分数上。
+// object 使用注册表名（例如 minecraft:stone / minecraft:zombie）。
+func (s *Server) awardScoreboardStat(owner, category, object string, delta int32) {
+	if owner == "" || strings.TrimSpace(object) == "" || delta == 0 ||
+		!isScoreboardStatCategory(category) {
+		return
+	}
+	s.incrementScoreboardCriteria(owner, scoreboardStatCriterion(category, object), delta)
+}
+
+// scoreboardEntityTypeName 返回实体 ID 对应的原版实体类型注册名，用于
+// killed_by 准则（原版 ServerPlayer.die 按伤害来源实体类型记分）。环境伤害
+// （sourceMobID=0）或已不存在的来源返回 false，不记 killed_by。
+func (s *Server) scoreboardEntityTypeName(entityID int32) (string, bool) {
+	if entityID == 0 {
+		return "", false
+	}
+	if player := s.playerByEntityID(entityID); player != nil {
+		return "minecraft:player", true
+	}
+	s.entityMu.Lock()
+	m := s.mobs[entityID]
+	dragonID := int32(0)
+	if s.dragon != nil {
+		dragonID = s.dragon.ID
+	}
+	s.entityMu.Unlock()
+	if m != nil {
+		return mobKinds[m.Kind].name, true
+	}
+	if dragonID == entityID {
+		return "minecraft:ender_dragon", true
+	}
+	return "", false
 }
 
 // scoreboardAutoObjectives 返回 criteria -> 记分项名 的快照。
@@ -125,8 +244,8 @@ func (s *Server) applyScoreboardCriteriaSnapshot(owner string, values map[string
 	}
 }
 
-// incrementScoreboardCriteria 累加非只读 criteria（deathCount/playerKillCount/
-// totalKillCount），并广播变化。
+// incrementScoreboardCriteria 累加 criteria（deathCount/playerKillCount/
+// totalKillCount 与事件驱动的统计准则），并广播变化。
 func (s *Server) incrementScoreboardCriteria(owner, criteria string, delta int32) {
 	if owner == "" || delta == 0 {
 		return
@@ -136,8 +255,12 @@ func (s *Server) incrementScoreboardCriteria(owner, criteria string, delta int32
 		objective string
 		score     int32
 	}
-	updates := make([]update, 0, 2)
+	var updates []update
 	s.scoreboardMu.Lock()
+	if len(s.objectives) == 0 {
+		s.scoreboardMu.Unlock()
+		return
+	}
 	if s.scores == nil {
 		s.scores = make(map[string]map[string]int32)
 	}

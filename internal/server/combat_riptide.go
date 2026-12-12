@@ -139,6 +139,8 @@ func (s *Server) applyRiptideCollision(player *session, level int32, dirX, dirY,
 		if env.drop {
 			s.dropMobLoot(env.kind, dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, true)
 			s.incrementScoreboardCriteria(player.name, "totalKillCount", 1)
+			// 原版 Player.awardKillScore 按受害者实体类型累加 killed 统计。
+			s.awardScoreboardStat(player.name, scoreboardStatKilled, mobKinds[env.kind].name, 1)
 		}
 	}
 	// 其他玩家：同一胶囊内每人结算一次伤害 + 一次击退，发射者自己跳过。

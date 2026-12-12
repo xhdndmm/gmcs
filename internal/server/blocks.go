@@ -959,6 +959,11 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	// conditions 使用放置前的物品堆栈。先写回物品消耗再求值：奖励物品可能合并
 	// 进当前槽位，提前求值会被下面的 Set 覆盖。
 	placedStack := stack
+	// 原版 ItemStack.useOn 在放置成功后累加 used 统计。这里覆盖普通方块
+	// 放置主路径；门/床/展示框等专用放置路径暂未接入。
+	if itemName, ok := registry.ItemName(stack.ItemID); ok {
+		s.awardScoreboardStat(player.name, scoreboardStatUsed, itemName, 1)
+	}
 	if player.gameModeID() != uint8(config.GameModeCreative) {
 		// 生存模式消耗一个物品并同步槽位（创意模式不消耗）。
 		slot := player.selectedHotbarSlot()

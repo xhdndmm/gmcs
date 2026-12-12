@@ -2865,6 +2865,8 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if died {
 		slog.Info("mob killed", "id", m.ID, "player", player.name)
 		s.incrementScoreboardCriteria(player.name, "totalKillCount", 1)
+		// 原版 Player.awardKillScore 按受害实体类型累加 killed 统计。
+		s.awardScoreboardStat(player.name, scoreboardStatKilled, mobKinds[kind].name, 1)
 		// 直接近战击杀：在 entityMu 之外授予击杀进度条件（环境伤害与
 		// 投射物致死不走这里）。
 		advancementTriggerKillEntity(s, player, mobKinds[kind].name)
@@ -2962,6 +2964,8 @@ func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Di
 		if entry.drop {
 			s.dropMobLoot(entry.kind, dim, targetX, targetY, targetZ, 0, entry.baby, true)
 			s.incrementScoreboardCriteria(player.name, "totalKillCount", 1)
+			// 原版 Player.awardKillScore 按受害者实体类型累加 killed 统计。
+			s.awardScoreboardStat(player.name, scoreboardStatKilled, mobKinds[entry.kind].name, 1)
 		}
 	}
 }
@@ -3492,6 +3496,14 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 		if killer := s.playerByEntityID(sourceMobID); killer != nil && killer != player {
 			s.incrementScoreboardCriteria(killer.name, "playerKillCount", 1)
 			s.incrementScoreboardCriteria(killer.name, "totalKillCount", 1)
+			s.awardScoreboardStat(killer.name, scoreboardStatKilled, "minecraft:player", 1)
+		}
+		// 原版 ServerPlayer.die 的 killed_by 统计：按伤害来源实体类型记录；
+		// 环境伤害（sourceMobID=0）与自身来源不记。
+		if sourceMobID != player.entityID {
+			if entityType, ok := s.scoreboardEntityTypeName(sourceMobID); ok {
+				s.awardScoreboardStat(player.name, scoreboardStatKilledBy, entityType, 1)
+			}
 		}
 		// 与原版 keepInventory 一致：开启时保留物品栏与经验，不生成死亡掉落。
 		if !s.rules.keepInventory.Load() {

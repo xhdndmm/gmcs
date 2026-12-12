@@ -418,6 +418,17 @@ func fitsInArea(working []item.Stack, start, end int, stack item.Stack) bool {
 	return false
 }
 
+// awardCraftScoreboardStats 按原版 ResultSlot.checkTakeAchievements 累加
+// crafted 统计（minecraft:crafted.<item>）：取走 n 个产物增加 n 分。
+func (s *Server) awardCraftScoreboardStats(player *session, result item.Stack) {
+	if player == nil || result.IsEmpty() {
+		return
+	}
+	if name, ok := registry.ItemName(result.ItemID); ok {
+		s.awardScoreboardStat(player.name, scoreboardStatCrafted, name, result.Count)
+	}
+}
+
 // craftResultClick 处理结果槽点击（取走合成产物），返回新的光标。
 func (s *Server) craftResultClick(player *session, b craftSlotBacking, working []item.Stack, cursor item.Stack, click protocol.ContainerClick) item.Stack {
 	switch click.Mode {
@@ -429,9 +440,11 @@ func (s *Server) craftResultClick(player *session, b craftSlotBacking, working [
 		switch {
 		case cursor.IsEmpty():
 			b.consumeGrid(working)
+			s.awardCraftScoreboardStats(player, result)
 			return result
 		case cursor.ItemID == result.ItemID && cursor.SameKind(result) && cursor.Count+result.Count <= cursor.MaxStack():
 			b.consumeGrid(working)
+			s.awardCraftScoreboardStats(player, result)
 			cursor.Count += result.Count
 			return cursor
 		}
@@ -451,12 +464,14 @@ func (s *Server) craftResultClick(player *session, b craftSlotBacking, working [
 			}
 			quickMoveArea(b, working, result, start, end, true)
 			b.consumeGrid(working)
+			s.awardCraftScoreboardStats(player, result)
 		}
 		return cursor
 	case protocol.ClickModeThrow:
 		result := b.resultOf(working)
 		if !result.IsEmpty() {
 			b.consumeGrid(working)
+			s.awardCraftScoreboardStats(player, result)
 			s.dropFromContainer(player, result)
 		}
 		return cursor
