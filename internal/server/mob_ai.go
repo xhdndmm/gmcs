@@ -90,9 +90,13 @@ type zombieReinforcement struct {
 // spawn_reinforcements 属性、50 次 7–40 格随机落点检查。成功时扣减呼叫者
 // 属性并返回一个待生成请求。调用方必须持有 entityMu。
 func (s *Server) zombieReinforcementLocked(source *mob, attacker string) []zombieReinforcement {
-	if source == nil || source.Dead || attacker == "" {
+	if source == nil || attacker == "" {
 		return nil
 	}
+	// 注意：不检查 source.Dead。伤害结算成功（damageMob 返回 true）时
+	// 目标此前必然活着；箭矢可能在本 tick 击杀僵尸，但原版
+	// Zombie.hurtServer 在 super.hurtServer 成功后仍会掷增援，因此不能用
+	// Dead 丢掉致死命中的增援。
 	// Zombie.hurtServer 只在 Difficulty.HARD 触发（1.21.11 反编译确认）。
 	if s.difficultyID() != uint8(config.DifficultyHard) || !s.mobsEnabled ||
 		!s.config.SpawnMonsters || s.config.MaxMobs <= 0 || !s.rules.doMobSpawning.Load() {
@@ -1296,7 +1300,11 @@ const (
 	witchWaterBreathingChancePct = 15 // daj：nextFloat() < 0.15
 	witchFireResistanceChancePct = 15 // daj：nextFloat() < 0.15
 	witchHealingChancePct        = 5  // daj：nextFloat() < 0.05
-	witchDrinkSoundName          = "minecraft:entity.witch.drink"
+	witchSwiftnessChancePct      = 50 // daj：nextFloat() < 0.5
+	// witchSwiftnessMinDistanceSq 对应原版 `target.distanceToSqr(this) > 121.0D`
+	// （11 格）；distanceToSqr 包含 Y 轴。
+	witchSwiftnessMinDistanceSq = 121.0
+	witchDrinkSoundName         = "minecraft:entity.witch.drink"
 )
 
 // 女巫远程攻击（原版 daj.a(chl,float)，Witch.performRangedAttack）使用的
@@ -1362,12 +1370,12 @@ func witchEyeInWater(w *world.World, m *mob) bool {
 // 返回 0 表示本 tick 不饮用。随机数消耗顺序也与原版一致：每个分支先掷一次
 // nextFloat()，未命中阈值才用 && 短路继续掷下一分支。
 //
-// 分支 4（原版 nextFloat()<0.5、有目标、无速度效果且 distanceToSqr>121 时
-// 喝迅捷 dns.n）未实现：tickWitchDrinking 的自饮路径目前不携带目标距离，
-// 补该分支需要扩展调用接口；为避免用错误的距离近似，这里保持未实现，
-// 因此也不会消耗对应的 nextFloat()。
+// 分支 4（原版 nextFloat()<0.5、有目标、无速度效果且
+// target.distanceToSqr(this)>121 时喝迅捷 dns.n）由 targetDistanceSq 传入：
+// <0 表示没有目标。该随机数即使在无目标时也会照原版短路顺序消耗（先掷
+// nextFloat() 再判目标），保证后续随机序列与原版一致。
 // 调用方必须持有 entityMu。
-func (s *Server) witchSelfPotionChoiceLocked(m *mob, w *world.World) int32 {
+func (s *Server) witchSelfPotionChoiceLocked(m *mob, w *world.World, targetDistanceSq float64) int32 {
 	if s.nextInt(100) < witchWaterBreathingChancePct && witchEyeInWater(w, m) &&
 		!m.Effects[registry.MobEffectWaterBreathing].active {
 		return registry.PotionWaterBreathing + 1
@@ -1380,6 +1388,10 @@ func (s *Server) witchSelfPotionChoiceLocked(m *mob, w *world.World) int32 {
 	if s.nextInt(100) < witchHealingChancePct && m.Health < mobKinds[m.Kind].health {
 		return registry.PotionHealing + 1
 	}
+	if s.nextInt(100) < witchSwiftnessChancePct && targetDistanceSq > witchSwiftnessMinDistanceSq &&
+		!m.Effects[registry.MobEffectSpeed].active {
+		return registry.PotionSwiftness + 1
+	}
 	return 0
 }
 
@@ -1388,8 +1400,9 @@ func (s *Server) witchSelfPotionChoiceLocked(m *mob, w *world.World) int32 {
 // 立即结算，持续效果经 Update Mob Effect 广播），并清除 drinking 元数据。
 // 原版同时给主手换上药水物品、并在饮用期间施加 -0.25 攻击力修正；gmcs 女巫
 // 没有近战路径，故只同步 DATA_USING_ITEM（元数据 17）与饮用音效。
-// 调用方必须持有 entityMu。
-func (s *Server) tickWitchDrinking(w *world.World, m *mob, packets *[]pendingPacket) {
+// targetDistanceSq 是本 tick 玩家目标的 distanceToSqr（<0 表示无目标），
+// 供第 4 分支的迅捷药水判定使用。调用方必须持有 entityMu。
+func (s *Server) tickWitchDrinking(w *world.World, m *mob, targetDistanceSq float64, packets *[]pendingPacket) {
 	if m == nil || m.Kind != mobWitch || m.Dead {
 		return
 	}
@@ -1416,7 +1429,7 @@ func (s *Server) tickWitchDrinking(w *world.World, m *mob, packets *[]pendingPac
 		})
 		return
 	}
-	potionID := s.witchSelfPotionChoiceLocked(m, w)
+	potionID := s.witchSelfPotionChoiceLocked(m, w, targetDistanceSq)
 	if potionID == 0 {
 		return
 	}
@@ -1435,6 +1448,57 @@ func (s *Server) tickWitchDrinking(w *world.World, m *mob, packets *[]pendingPac
 				m.ID, 1, pitch, 0),
 		})
 	}
+}
+
+// 猫对幻翼的嘶嘶与躲避常量。
+// 原版依据：Cat 会在附近出现幻翼时播放 entity.cat.hiss，并通过
+// AvoidEntityGoal 远离幻翼；gmcs 没有 Goal 系统，用 16 格检测 +
+// 60 tick 冷却 + 复用受击逃跑（PanicTicks/PanicX/PanicZ）近似。
+// 半径与冷却都是近似值：原版 AvoidEntityGoal 按碰撞盒 inflate(16) 判定，
+// 冷却在 gmcs 中用于避免每 tick 重复播放音效。
+const (
+	catPhantomHissRange         = 16.0
+	catPhantomHissCooldownTicks = 60
+	catPhantomHissSoundName     = "minecraft:entity.cat.hiss"
+)
+
+// tickCatPhantomHiss 让猫对 16 格内最近的幻翼发出嘶嘶声并开始逃跑。
+// 返回的环境只在真正触发时带一个 neutral 音效包；调用方在解锁后广播。
+// 冷却期间不再扫描/发包，但仍递减冷却。调用方必须持有 entityMu。
+func (s *Server) tickCatPhantomHiss(m *mob) (mobEnvironment, bool) {
+	if m == nil || m.Kind != mobCat || m.Dead {
+		return mobEnvironment{}, false
+	}
+	if m.CatHissCooldown > 0 {
+		m.CatHissCooldown--
+		return mobEnvironment{}, false
+	}
+	var nearest *mob
+	best := catPhantomHissRange
+	for _, other := range s.mobs {
+		if other == nil || other == m || other.Dead || other.Dim != m.Dim || other.Kind != mobPhantom {
+			continue
+		}
+		dx, dy, dz := other.X-m.X, other.Y-m.Y, other.Z-m.Z
+		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if distance > best {
+			continue
+		}
+		best, nearest = distance, other
+	}
+	if nearest == nil {
+		return mobEnvironment{}, false
+	}
+	m.CatHissCooldown = catPhantomHissCooldownTicks
+	// 复用受击逃跑：PanicGoal 会让猫沿远离 PanicX/PanicZ 的方向移动。
+	m.PanicTicks = mobPanicTicks
+	m.PanicX, m.PanicZ = nearest.X, nearest.Z
+	env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", catPhantomHissSoundName); ok {
+		env.packets = append(env.packets, protocol.EncodeEntitySoundEffect(
+			soundID, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
+	}
+	return env, len(env.packets) > 0
 }
 
 // rabbitHopChance 是兔子在着地移动状态下开始一次跳跃的每 tick 概率倒数。

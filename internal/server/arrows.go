@@ -450,6 +450,9 @@ func (s *Server) tickArrows(players []*session) {
 		tntArrowIgnites        []tntArrowIgnite
 		targetHits             []targetBlockHit
 		vibrations             []vibrationEvent
+		// zombieReinforcements 是箭矢命中僵尸家族时排队的增援请求；
+		// entityMu 解锁后由 spawnZombieReinforcements 生成（与近战路径同机制）。
+		zombieReinforcements []zombieReinforcement
 	)
 
 	s.entityMu.Lock()
@@ -671,6 +674,12 @@ func (s *Server) tickArrows(players []*session) {
 			}
 			env := mobEnvironment{dim: a.Dim, kind: m.Kind, x: m.X, z: m.Z}
 			if s.damageMob(m, damage, s.arrowDamageTypeID, &env) {
+				// 监守者被玩家投掷物（箭/三叉戟/雪球等）命中：原版
+				// Warden.hurtServer 会把玩家伤害源的愤怒提高到 150（与近战
+				// 路径一致）。OwnerID 非 0 即玩家发射的投射物。
+				if m.Kind == mobWarden && !m.Dead && a.OwnerID != 0 {
+					m.WardenAnger = 150
+				}
 				if a.OwnerName != "" {
 					// 死亡时也保留射手名：袭击队长击杀奖励读取 HurtByName
 					// （原版 getKillCredit 同样保留玩家伤害来源）。
@@ -678,6 +687,13 @@ func (s *Server) tickArrows(players []*session) {
 					m.HurtByTicks = 200
 					if !m.Dead {
 						s.alertZombieGroupLocked(m, a.OwnerName)
+					}
+					// 僵尸被玩家箭矢命中：沿用 Zombie.hurtServer 的困难难度
+					// 增援判定；锁内只排队，解锁后生成（见下方
+					// spawnZombieReinforcements）。
+					if zombieFamily(m.Kind) {
+						zombieReinforcements = append(zombieReinforcements,
+							s.zombieReinforcementLocked(m, a.OwnerName)...)
 					}
 				}
 				if a.ShooterMobID != 0 && !m.Dead {
@@ -839,6 +855,7 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	s.entityMu.Unlock()
 
+	s.spawnZombieReinforcements(zombieReinforcements)
 	for _, vibration := range vibrations {
 		s.emitVibration(vibration.dim, vibration.x, vibration.y, vibration.z, vibration.kind)
 	}

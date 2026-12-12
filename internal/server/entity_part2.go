@@ -1450,6 +1450,21 @@ func (s *Server) tickBat(m *mob, w *world.World, nearestPlayerDistanceSq float64
 	return moved
 }
 
+// entityMetadataRaiderCaptainIndex 是 1.21.11 Raider.DATA_IS_CAPTAIN_ID 的
+// 元数据索引：Entity 字段 0–7、LivingEntity 8–14、Mob flags 15 之后，
+// Raider 的第一个同步字段为 16（Boolean）。巡逻队/袭击波次的队长通过该
+// 字段告知客户端队长状态；迟到跟踪的玩家由 mobMetadataPackets 补发。
+const entityMetadataRaiderCaptainIndex uint8 = 16
+
+// mobRaiderKind 报告该生物是否属于原版 Raider 类（witch 也是 Raider 子类）。
+func mobRaiderKind(kind mobKind) bool {
+	switch kind {
+	case mobPillager, mobVindicator, mobEvoker, mobIllusioner, mobRavager, mobWitch:
+		return true
+	}
+	return false
+}
+
 // mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志、幼年标记、
 // 种类特有状态与猪鞍）。
 func mobMetadataPackets(m *mob) [][]byte {
@@ -1475,6 +1490,10 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if mobKinds[m.Kind].ageable {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, m.Baby))
+	}
+	if m.RaidCaptain && mobRaiderKind(m.Kind) {
+		packets = append(packets, protocol.EncodeEntityMetadataBool(
+			m.ID, entityMetadataRaiderCaptainIndex, true))
 	}
 	if m.Kind == mobVillager {
 		// 生成与新玩家开始跟踪时都要带上当前职业/等级，否则客户端会按

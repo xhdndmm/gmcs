@@ -953,6 +953,9 @@ type mob struct {
 	// mobCatGiftIntervalTicks 后若主人在附近就送出礼物并清零。不持久化，
 	// 生物重新载入后从 0 重新计时。
 	CatGiftTicks int
+	// CatHissCooldown 是猫对幻翼发出嘶嘶声/开始躲避后的剩余冷却（见
+	// mob_ai.go 的 tickCatPhantomHiss）；不持久化，重载后从 0 重新计时。
+	CatHissCooldown int
 	// Size 是岩浆怪/史莱姆体型（原版 Slime.getSize）；其他生物为 0。
 	// Split 防止死亡动画期间重复分裂。
 	Size  int
@@ -1325,9 +1328,10 @@ type mob struct {
 	TargetName string
 	// LifeTicks 是唤魔者召唤的恼鬼剩余寿命（原版 Vex 约 60 秒）。
 	LifeTicks int
-	// RaidCaptain 标记该生物是袭击波次生成的袭击队长（原版 Raider 的
-	// isCaptain）：每个袭击波次只标记一只劫掠者，死亡时给击杀玩家施加
-	// 不祥之兆。不发送队长旗帜元数据（客户端没有队长外观）。
+	// RaidCaptain 标记该生物是袭击波次/巡逻队生成的袭击队长（原版
+	// Raider 的 isCaptain）：每个波次只标记一只劫掠者，死亡时给击杀玩家
+	// 施加不祥之兆。该标记通过 Raider.DATA_IS_CAPTAIN 元数据同步给客户端
+	// （见 entity_part2.go 的 mobMetadataPackets）。
 	RaidCaptain bool
 	// FireTicks 是剩余着火 tick（原版 Entity.remainingFireTicks）：> 0 时每秒
 	// 受 1 点火焰伤害、入水清零，并通过实体共享标志 bit0 同步给客户端。
@@ -3129,16 +3133,32 @@ func (s *Server) tickMobs(players []*session) {
 		if m.Kind == mobArmadillo {
 			ageUps = append(ageUps, s.tickArmadillo(m, targets)...)
 		}
-		// 女巫自饮药水（原版 daj.d_()）：与是否有玩家目标无关，因此放在 AI
-		// 分派之前；饮用完成的药水效果经 pendingPacket 广播。
+		// 女巫自饮药水（原版 daj.d_()）：第 4 分支按 getTarget 与女巫的
+		// distanceToSqr > 121 选择迅捷，因此需要本 tick 已解析出的最近目标；
+		// 饮用完成的药水效果经 pendingPacket 广播。
 		if m.Kind == mobWitch {
+			// 原版 distanceToSqr 含 Y 轴；-1 表示本 tick 没有玩家目标，避免把
+			// 0 距离误当成“目标就在女巫身上”。
+			targetDistanceSq := -1.0
+			if nearest != nil {
+				tx, ty, tz, _, _ := nearest.playerPosition()
+				dx, dy, dz := tx-m.X, ty-m.Y, tz-m.Z
+				targetDistanceSq = dx*dx + dy*dy + dz*dz
+			}
 			var witchPackets []pendingPacket
-			s.tickWitchDrinking(s.worldFor(m.Dim), m, &witchPackets)
+			s.tickWitchDrinking(s.worldFor(m.Dim), m, targetDistanceSq, &witchPackets)
 			if len(witchPackets) > 0 {
 				env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
 				for _, packet := range witchPackets {
 					env.packets = append(env.packets, packet.packet)
 				}
+				envs = append(envs, env)
+			}
+		}
+		// 猫对幻翼的嘶嘶与躲避（原版 Cat 的 hiss/AvoidEntityGoal 近似）：
+		// 与索敌无关的表现事件，音效经 envs 在解锁后广播。
+		if m.Kind == mobCat {
+			if env, ok := s.tickCatPhantomHiss(m); ok {
 				envs = append(envs, env)
 			}
 		}
