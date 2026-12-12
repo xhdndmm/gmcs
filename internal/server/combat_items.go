@@ -41,16 +41,30 @@ const (
 	bowArrowSpeed = 3.0
 	// bowBaseDamage 是箭矢基础伤害系数（伤害 = 箭速 × (2 + 0.5×力量等级)）。
 	bowBaseDamage = 2.0
-	// crossbowChargeTime 是弩完成蓄力的时长（原版 1.25 秒）。
-	crossbowChargeTime = 1250 * time.Millisecond
-	crossbowArrowSpeed = 3.15
-	crossbowDamage     = 6.0
-	tridentChargeTime  = time.Second
-	tridentThrowSpeed  = 2.5
-	tridentThrowDamage = 8.0
+	// crossbowBaseChargeSeconds 是弩的基础蓄力秒数（原版 1.25 秒）。
+	crossbowBaseChargeSeconds = 1.25
+	crossbowArrowSpeed        = 3.15
+	crossbowDamage            = 6.0
+	tridentChargeTime         = time.Second
+	tridentThrowSpeed         = 2.5
+	tridentThrowDamage        = 8.0
 	// shieldBlockFireTicks 是火矢命中后的着火时长（5 秒）。
 	arrowFlameTicks = 5 * 20
+	// crossbowQuickChargeStep 是快速装填每级减少的蓄力秒数。1.21.11 的
+	// quick_charge.json 把 crossbow_charge_time 以 add 方式每级 -0.25。
+	crossbowQuickChargeStep = 0.25
 )
+
+// crossbowChargeDuration 返回弩的蓄力时长。原版 CrossbowItem.getChargeDuration =
+// floor(modifyCrossbowChargeTime(1.25) × 20) tick；快速装填按线性减 0.25 秒/级，
+// 因此 I/II/III 分别是 20/15/10 tick（1.0/0.75/0.5 秒），不是按比例缩放。
+func crossbowChargeDuration(level int32) time.Duration {
+	seconds := crossbowBaseChargeSeconds - crossbowQuickChargeStep*float64(level)
+	if seconds < 0 {
+		seconds = 0
+	}
+	return time.Duration(seconds * float64(time.Second))
+}
 
 // releaseUseItem 处理释放使用键：弓发射箭矢，其余使用状态取消。
 func (s *Server) releaseUseItem(player *session) {
@@ -324,10 +338,7 @@ func (s *Server) firePlayerCrossbow(player *session) {
 	if name, ok := registry.ItemName(crossbow.ItemID); !ok || name != "minecraft:crossbow" {
 		return
 	}
-	chargeTime := crossbowChargeTime
-	if level := enchantLevel(crossbow, enchants().quickCharge); level > 0 {
-		chargeTime = time.Duration(float64(chargeTime) / (1 + 0.25*float64(level)))
-	}
+	chargeTime := crossbowChargeDuration(enchantLevel(crossbow, enchants().quickCharge))
 	if time.Since(player.crossbowStart) < chargeTime {
 		return
 	}
@@ -533,10 +544,11 @@ func (s *session) tryBlockDamage(server *Server, amount float32, damageTypeID in
 // 已知近似：gmcs 没有逐物品攻击力表，重锤基础伤害沿用 playerAttackDamage；
 // 音效按落距选择 item.mace.smash_ground(_heavy)（原版空中目标用
 // item.mace.smash_air，重置入口拿不到目标的着地状态）；粒子类型未从 1.21.11
-// jar 复核，用 explosion/explosion_emitter 近似；Density/Breach/
-// Wind Burst 附魔与击退抗性属性未建模；下落攻击只接入玩家攻击生物的
-// handleAttack 路径（玩家对玩家的攻击见 handlePlayerAttack），命中点
-// 周围的击退也只作用于生物（不对其他玩家施加击退）。
+// jar 复核，用 explosion/explosion_emitter 近似；Density/Breach 附魔与
+// 击退抗性属性未建模；Wind Burst 见下方 applyWindBurst（近似：生物只有
+// 水平位移）；下落攻击只接入玩家攻击生物的 handleAttack 路径（玩家对
+// 玩家的攻击见 handlePlayerAttack），重锤命中的近距击退只作用于生物，
+// Wind Burst 的爆炸击退则同时作用于玩家与生物。
 const (
 	// maceSmashMinFall 是触发下落攻击的最小下落距离（原版 1.5 格，需严格大于）。
 	maceSmashMinFall = 1.5
@@ -591,6 +603,127 @@ func maceSmashKnockbackDistance(fall float64) float64 {
 	return maceSmashKnockback
 }
 
+// Wind Burst（minecraft:wind_burst）的重锤下落攻击后效。1.21.11 的
+// wind_burst.json 在 post_attack 中以 affected=attacker 产生一次 explode：
+// radius=3.5、无 damage_type、knockback_multiplier 对 I/II/III 为
+// 1.2/1.75/2.2（更高等级走 linear fallback 1.5+0.35×(L-1)）。
+//
+// 原版 Explosion.hurtEntities 对半径 radius×2 内的实体按
+// (1 - 距离/(radius×2)) × 击退倍率 × (1 - 击退抗性) 施加 push，方向是
+// “实体眼睛位置 - 爆炸中心”。爆炸中心在攻击者脚部（post_attack 的
+// affected=attacker 使用攻击者 position），因此攻击者自身只获得竖直冲量。
+//
+// 已知近似：不计算 Explosion.getSeenPercent 的视线遮挡；生物只有水平位移
+// （gmcs 生物没有通用竖直速度）；玩家击退抗性属性未建模；不处理
+// block_interaction=trigger 的方块触发；创造模式飞行标记未建模。
+const (
+	windBurstRadius = 3.5
+	windBurstRange  = windBurstRadius * 2
+)
+
+// windBurstKnockbackMultiplier 返回 Wind Burst 等级的击退倍率。
+func windBurstKnockbackMultiplier(level int32) float64 {
+	switch level {
+	case 0:
+		return 0
+	case 1:
+		return 1.2
+	case 2:
+		return 1.75
+	case 3:
+		return 2.2
+	}
+	if level < 0 {
+		return 0
+	}
+	return 1.5 + 0.35*float64(level-1)
+}
+
+// windBurstImpact 返回距离 distance 处的击退位移（格/tick）。
+func windBurstImpact(distance, multiplier, resistance float64) float64 {
+	if multiplier <= 0 || distance > windBurstRange {
+		return 0
+	}
+	impact := (1 - distance/windBurstRange) * multiplier
+	if resistance > 0 {
+		impact *= 1 - resistance
+	}
+	if impact < 0 {
+		return 0
+	}
+	return impact
+}
+
+// applyWindBurst 在重锤下落攻击命中后结算 Wind Burst。仅由会话读循环调用
+// （resetFallForSmash 同 goroutine），读物品栏与玩家位置。
+func (s *session) applyWindBurst() {
+	server := s.server
+	if server == nil {
+		return
+	}
+	held := s.inventory.Get(s.selectedHotbarSlot())
+	multiplier := windBurstKnockbackMultiplier(enchantLevel(held, enchants().windBurst))
+	if multiplier <= 0 {
+		return
+	}
+	x, y, z, _, _ := s.playerPosition()
+	dim := s.dimensionID()
+	// 攻击者自身：中心在脚部，push 方向取眼睛位置，得到纯竖直冲量。
+	s.tryWrite(protocol.EncodeEntityVelocity(s.entityID, 0, multiplier, 0))
+
+	for _, other := range server.playerSnapshot() {
+		if other == nil || other == s || other.entityID == s.entityID || !other.isJoined() || other.dimensionID() != dim {
+			continue
+		}
+		ox, oy, oz, _, _ := other.playerPosition()
+		dx, dy, dz := ox-x, oy+other.eyeHeight()-y, oz-z
+		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		impact := windBurstImpact(distance, multiplier, 0)
+		if impact <= 0 || distance < 1e-6 {
+			continue
+		}
+		other.tryWrite(protocol.EncodeEntityVelocity(other.entityID,
+			dx/distance*impact, dy/distance*impact, dz/distance*impact))
+	}
+
+	var packets [][]byte
+	server.entityMu.Lock()
+	for _, m := range server.mobs {
+		if m == nil || m.Dead || m.Dim != dim {
+			continue
+		}
+		dx, dy, dz := m.X-x, m.Y+mobEyeHeight-y, m.Z-z
+		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		resistance := mobKinds[m.Kind].knockbackResistance
+		impact := windBurstImpact(distance, multiplier, resistance)
+		if impact <= 0 || distance < 1e-6 {
+			continue
+		}
+		horizontal := impact * math.Hypot(dx, dz) / distance
+		if packet := server.knockbackMob(m, x, z, horizontal); packet != nil {
+			packets = append(packets, packet)
+		}
+	}
+	server.entityMu.Unlock()
+
+	for _, packet := range packets {
+		server.broadcastToNearby(dim, packet, x, z, server.playerSnapshot())
+	}
+	if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.wind_charge.wind_burst"); ok {
+		server.writeToNearbyPlayers(protocol.EncodeSoundEffect(id, protocol.SoundCategoryBlock,
+			x, y, z, 1, 1, 0), dim, x, z, nil)
+	}
+	players := server.playerSnapshot()
+	if id, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:gust_emitter_large"); ok {
+		server.broadcastToNearby(dim, protocol.EncodeLevelParticles(x, y, z, 0, 0, 0, 0, 1, id, false),
+			x, z, players)
+	}
+	if id, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:gust_emitter_small"); ok {
+		server.broadcastToNearby(dim, protocol.EncodeLevelParticles(x, y, z, 1, 1, 1, 0.1, 8, id, false),
+			x, z, players)
+	}
+}
+
 // playerFallDistance 返回玩家当前累计的下落距离（格）。原版 fallDistance
 // 的口径是“下落起点高度 - 当前高度”；gmcs 的起点由 updateFallState 维护
 // （腾空期间只在更高处更新），这里用同一口径近似。
@@ -620,13 +753,15 @@ func (s *session) maceSmashFallDistance(held item.Stack, y float64) float64 {
 
 // resetFallForSmash 把下落起点重置到攻击时的高度：原版下落攻击命中后把
 // fallDistance 归零，因此命中前累计的摔落伤害不再结算，之后继续下落从
-// 当前高度重新累计；同时由 playMaceSmashEffects 广播命中音效与粒子。
+// 当前高度重新累计；同时由 playMaceSmashEffects 广播命中音效与粒子，
+// 并按附魔等级结算 Wind Burst 后效（applyWindBurst）。
 // 仅由会话读循环调用（与 updateFallState 同 goroutine）。
 func (s *session) resetFallForSmash(y float64) {
 	fall := s.fallStartY - y
 	s.fallStartY = y
 	if s.server != nil && fall > maceSmashMinFall {
 		s.server.playMaceSmashEffects(s, fall)
+		s.applyWindBurst()
 	}
 }
 

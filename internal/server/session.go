@@ -1442,6 +1442,12 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 			damageTypeID == server.hotFloorDamageTypeID || damageTypeID == server.campfireDamageTypeID) {
 		return s.health, s.food, s.saturation, false, false, -1
 	}
+	// 冰霜行者：burn_from_stepping（campfire / hot_floor）伤害免疫，对应
+	// 附魔数据的 minecraft:damage_immunity effect；免疫时与原版一样不进入
+	// 受伤流程（不广播受击动画、不设置无敌帧、不损耗护甲）。
+	if s.frostWalkerDamageImmune(damageTypeID) {
+		return s.health, s.food, s.saturation, false, false, -1
+	}
 	// bypasses_invulnerability（out_of_world / generic_kill 等）既无视无敌帧，
 	// 也绕过创造/旁观模式的无敌状态（原版 LivingEntity.hurtServer 的
 	// isInvulnerableTo 判定在同一位置检查该标签）。
