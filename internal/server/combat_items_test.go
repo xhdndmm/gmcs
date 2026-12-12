@@ -274,7 +274,8 @@ func TestSweepingEdgeHitsNearbyMob(t *testing.T) {
 	player := &session{server: instance, name: "Sweeper"}
 	player.inventory.Set(item.SlotHotbarStart, sword)
 	instance.applySweepAttack(player, sword, world.DimensionOverworld, mainTarget.ID,
-		mainTarget.X, mainTarget.Y, mainTarget.Z, x-2, z)
+		mainTarget.X, mainTarget.Y, mainTarget.Z, x-2, z,
+		playerMeleeDamage(player), 1.0, false)
 
 	instance.entityMu.Lock()
 	otherHealth := other.Health
