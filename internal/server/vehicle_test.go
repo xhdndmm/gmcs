@@ -281,6 +281,8 @@ func TestAttackVehicleDropsStorage(t *testing.T) {
 	v := &vehicle{
 		ID: 23456, UUID: newEntityUUID(), Kind: vehicleBoat, ItemName: "minecraft:oak_boat",
 		Dim: player.dimensionID(), X: px, Y: py, Z: pz, Storage: []item.Stack{stone},
+		// 预置 40 点伤害，让下一次攻击越过 VehicleEntity 的摧毁阈值。
+		Damage: f26VehicleDestroyDamage,
 	}
 	instance.entityMu.Lock()
 	if instance.vehicles == nil {

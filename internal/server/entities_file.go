@@ -70,18 +70,24 @@ type fallingBlockRecord struct {
 }
 
 // vehicleRecord 是一条持久化的船/矿车。Storage 只对箱子船/箱子矿车有值。
+// VelX/VelY/VelZ 与 OnGround 对应原版实体 NBT 的 Motion/OnGround，
+// 保证矿车载入后继续沿轨道滑行而不是突然停住。
 type vehicleRecord struct {
-	Item    string       `json:"item"`
-	UUID    string       `json:"uuid"`
-	X       float64      `json:"x"`
-	Y       float64      `json:"y"`
-	Z       float64      `json:"z"`
-	Yaw     float32      `json:"yaw"`
-	Pitch   float32      `json:"pitch"`
-	Fuel    int          `json:"fuel,omitempty"`
-	PushX   float64      `json:"push_x,omitempty"`
-	PushZ   float64      `json:"push_z,omitempty"`
-	Storage []playerItem `json:"storage,omitempty"`
+	Item     string       `json:"item"`
+	UUID     string       `json:"uuid"`
+	X        float64      `json:"x"`
+	Y        float64      `json:"y"`
+	Z        float64      `json:"z"`
+	Yaw      float32      `json:"yaw"`
+	Pitch    float32      `json:"pitch"`
+	VelX     float64      `json:"vel_x,omitempty"`
+	VelY     float64      `json:"vel_y,omitempty"`
+	VelZ     float64      `json:"vel_z,omitempty"`
+	OnGround bool         `json:"on_ground,omitempty"`
+	Fuel     int          `json:"fuel,omitempty"`
+	PushX    float64      `json:"push_x,omitempty"`
+	PushZ    float64      `json:"push_z,omitempty"`
+	Storage  []playerItem `json:"storage,omitempty"`
 }
 
 // paintingRecord 是一条持久化的画实体。X/Y/Z 是锚点方块中心，
@@ -873,6 +879,7 @@ func (s *Server) saveEntities() error {
 		record := vehicleRecord{
 			Item: v.ItemName, UUID: hex.EncodeToString(v.UUID[:]),
 			X: v.X, Y: v.Y, Z: v.Z, Yaw: v.Yaw, Pitch: v.Pitch,
+			VelX: v.VelX, VelY: v.VelY, VelZ: v.VelZ, OnGround: v.OnGround,
 			Fuel: v.Fuel, PushX: v.PushX, PushZ: v.PushZ,
 		}
 		if len(v.Storage) > 0 {
@@ -1417,13 +1424,15 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			ID: s.entityIDs.Add(1), UUID: uuid, TypeID: typeID, Kind: kind,
 			ItemName: record.Item, Dim: dim, X: record.X, Y: record.Y, Z: record.Z,
 			Yaw: yaw, Pitch: pitch,
+			VelX: storedVelocity(record.VelX), VelY: storedVelocity(record.VelY),
+			VelZ: storedVelocity(record.VelZ), OnGround: record.OnGround,
 			Fuel: clampStoredInt(record.Fuel, 0, furnaceMinecartMaxFuel),
 		}
 		if finiteFloat(record.PushX) && finiteFloat(record.PushZ) {
 			v.PushX, v.PushZ = record.PushX, record.PushZ
 		}
-		if vehicleHasStorage(record.Item) {
-			v.Storage = make([]item.Stack, 27)
+		if slots := vehicleTransferSlots(record.Item); slots > 0 {
+			v.Storage = make([]item.Stack, slots)
 			for _, stored := range record.Storage {
 				if stored.Slot < 0 || stored.Slot >= len(v.Storage) || stored.Count <= 0 {
 					continue

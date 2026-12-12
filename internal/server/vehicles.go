@@ -19,8 +19,8 @@ import (
 // 简单载具（船/矿车）与骑乘。
 //
 // 这里实现的是服务端可验证的载具生命周期：物品放置、Add Entity、
-// Set Passengers、Move Vehicle/Paddle Boat、下马和基础浮力/重力。
-// 原版的完整矿车铁轨加速、船桨动画和箱子载具库存仍属于后续扩展；
+// Set Passengers、Move Vehicle/Paddle Boat、下马、基础浮力/重力、
+// 受击耐久、双人船座位、坡道/平轨/弯轨衔接，以及载具运动状态持久化。
 // 载具不会替代玩家的客户端移动，而是把玩家座位固定在服务端载具位置。
 type vehicleKind uint8
 
@@ -38,6 +38,7 @@ const (
 type vehicleUpdate struct {
 	v      *vehicle
 	player *session
+	seat   int
 }
 
 type vehicle struct {
@@ -56,8 +57,12 @@ type vehicle struct {
 	PushX       float64
 	PushZ       float64
 	Passenger   *session
+	Passenger2  *session
 	PaddleLeft  bool
 	PaddleRight bool
+	// Damage 是载具累计受击伤害（原版 VehicleEntity.DATA_ID_DAMAGE：
+	// 每次攻击增加伤害值 ×10，超过 40 点摧毁）。
+	Damage float32
 	// Storage 是箱子船/箱子矿车的 27 格库存（其他载具为 nil）。
 	Storage []item.Stack
 	// TransferCooldown 是漏斗矿车的剩余传送冷却（原版 MOVE_ITEM_SPEED = 8 tick）。
@@ -69,6 +74,113 @@ func vehicleHasStorage(itemName string) bool {
 	name := strings.TrimPrefix(itemName, "minecraft:")
 	return name == "chest_minecart" || strings.HasSuffix(name, "_chest_boat") ||
 		strings.HasSuffix(name, "_chest_raft")
+}
+
+// f26VehicleSecondSeatZ 是普通船第二乘客的本地 Z 偏移。反编译 1.21.11
+// AbstractBoat.getPassengerAttachmentPoint：两名乘客时第一名本地 Z=0.2、
+// 第二名本地 Z=-0.6，玩家再 +0.2，因此玩家座位分别为 +0.4/-0.4。
+// gmcs 第一座位沿用历史实现中的船中心座位，第二座位取 -0.4。
+const f26VehicleSecondSeatZ = -0.4
+
+// f26VehicleDestroyDamage 是 VehicleEntity.hurtServer 的 40 点摧毁阈值。
+const f26VehicleDestroyDamage float32 = 40
+
+// f26VehicleMaxPassengers 返回载具座位数：普通船/木筏 2（反编译
+// AbstractBoat.getMaxPassengers），箱子船/箱子筏 1（AbstractChestBoat.
+// getMaxPassengers），矿车 1（Entity.canAddPassenger 的单乘客默认）。
+func f26VehicleMaxPassengers(v *vehicle) int {
+	if v == nil {
+		return 0
+	}
+	if v.Kind == vehicleBoat && !vehicleHasStorage(v.ItemName) {
+		return 2
+	}
+	return 1
+}
+
+// f26VehiclePassengers 返回按座位顺序排列的乘客快照。
+func f26VehiclePassengers(v *vehicle) [2]*session {
+	if v == nil {
+		return [2]*session{}
+	}
+	return [2]*session{v.Passenger, v.Passenger2}
+}
+
+// f26VehicleAddPassenger 把玩家放入第一个空座并返回座位下标；失败返回 -1。
+// 调用方必须持有 entityMu。
+func f26VehicleAddPassenger(v *vehicle, player *session) int {
+	if v == nil || player == nil {
+		return -1
+	}
+	if v.Passenger == player || v.Passenger2 == player {
+		return -1
+	}
+	if v.Passenger == nil {
+		v.Passenger = player
+		return 0
+	}
+	if v.Passenger2 == nil && f26VehicleMaxPassengers(v) >= 2 {
+		v.Passenger2 = player
+		return 1
+	}
+	return -1
+}
+
+// f26VehicleRemovePassenger 移除玩家；原版乘客列表移除后顺序前移，
+// 因此后座玩家成为新的主乘客。调用方必须持有 entityMu。
+func f26VehicleRemovePassenger(v *vehicle, player *session) bool {
+	if v == nil || player == nil {
+		return false
+	}
+	if v.Passenger == player {
+		v.Passenger = v.Passenger2
+		v.Passenger2 = nil
+		return true
+	}
+	if v.Passenger2 == player {
+		v.Passenger2 = nil
+		return true
+	}
+	return false
+}
+
+// f26VehiclePassengerIDs 返回 Set Passengers 的乘客顺序。
+func f26VehiclePassengerIDs(v *vehicle) []int32 {
+	ids := make([]int32, 0, 2)
+	for _, passenger := range f26VehiclePassengers(v) {
+		if passenger != nil {
+			ids = append(ids, passenger.entityID)
+		}
+	}
+	return ids
+}
+
+// f26VehicleSeatPosition 返回第 seat 个乘客的世界坐标；调用方必须持有
+// entityMu 或独占访问载具。
+func f26VehicleSeatPosition(v *vehicle, seat int) (x, y, z float64) {
+	if v == nil {
+		return 0, 0, 0
+	}
+	x, y, z = v.X, v.Y+vehicleSeatHeight, v.Z
+	if seat == 1 {
+		angle := float64(v.Yaw) * math.Pi / 180
+		x -= f26VehicleSecondSeatZ * math.Sin(angle)
+		z += f26VehicleSecondSeatZ * math.Cos(angle)
+	}
+	return x, y, z
+}
+
+// f26VehicleHitDamage 计算一次玩家近战对载具的伤害：与 Player.attack 一样
+// 按攻击蓄力缩放基础攻击力（载具不是生物，不结算锋利等生物附魔加成）。
+func f26VehicleHitDamage(player *session) float32 {
+	if player == nil {
+		return 0
+	}
+	player.refreshEquipmentSnapshot()
+	held := player.inventory.Get(player.selectedHotbarSlot())
+	charge := player.attackStrengthScale(held)
+	player.resetAttackCharge()
+	return playerMeleeDamage(player) * (0.2 + charge*charge*0.8)
 }
 
 // vehicleTransferSlots 返回漏斗可搬运的载具槽位数；普通船/矿车返回 0。
@@ -132,6 +244,30 @@ func vehicleBox(v *vehicle) world.Box {
 	}
 	half := width / 2
 	return world.Box{MinX: v.X - half, MinY: v.Y, MinZ: v.Z - half, MaxX: v.X + half, MaxY: v.Y + height, MaxZ: v.Z + half}
+}
+
+// f26VehicleBoxesOverlap 报告两个轴对齐碰撞盒是否相交（相触不算）。
+func f26VehicleBoxesOverlap(a, b world.Box) bool {
+	return a.MinX < b.MaxX && a.MaxX > b.MinX &&
+		a.MinY < b.MaxY && a.MaxY > b.MinY &&
+		a.MinZ < b.MaxZ && a.MaxZ > b.MinZ
+}
+
+// f26VehiclePushOffset 返回原版 Entity.push 的水平位移：以两个实体中心
+// 差的较大分量开方归一化，单次最多推 0.05 格；中心重合时不推。
+func f26VehiclePushOffset(fromX, fromZ, toX, toZ float64) (dx, dz float64) {
+	dx, dz = toX-fromX, toZ-fromZ
+	distance := math.Max(math.Abs(dx), math.Abs(dz))
+	if distance < 0.01 {
+		return 0, 0
+	}
+	distance = math.Sqrt(distance)
+	dx, dz = dx/distance, dz/distance
+	scale := 1 / distance
+	if scale > 1 {
+		scale = 1
+	}
+	return dx * scale * 0.05, dz * scale * 0.05
 }
 
 // boatForwardInput 返回乘客划桨输入的前进分量：bit0 前进、bit1 后退；
@@ -450,7 +586,8 @@ func (s *Server) tryFuelFurnaceMinecart(player *session, vehicleID int32, hand i
 	return true
 }
 
-// tryMountVehicle 处理右键载具；成功返回 true。
+// tryMountVehicle 处理右键载具；成功返回 true。普通船允许两名玩家
+// （AbstractBoat.getMaxPassengers=2），箱子船与矿车只有一名乘客。
 func (s *Server) tryMountVehicle(player *session, vehicleID int32) bool {
 	if player.mountedVehicle.Load() != 0 {
 		return false
@@ -458,20 +595,26 @@ func (s *Server) tryMountVehicle(player *session, vehicleID int32) bool {
 	px, py, pz, _, _ := player.playerPosition()
 	s.entityMu.Lock()
 	v := s.vehicles[vehicleID]
-	if v == nil || v.Passenger != nil || v.Dim != player.dimensionID() ||
+	if v == nil || v.Dim != player.dimensionID() ||
 		math.Hypot(px-v.X, pz-v.Z) > playerEntityInteractionRange(player) || math.Abs(py-v.Y) > 3 {
 		s.entityMu.Unlock()
 		return false
 	}
-	v.Passenger = player
+	seat := f26VehicleAddPassenger(v, player)
+	if seat < 0 {
+		s.entityMu.Unlock()
+		return false
+	}
 	player.mountedVehicle.Store(v.ID)
 	player.vehicleInput.Store(0)
-	id, dim, x, y, z, yaw := v.ID, v.Dim, v.X, v.Y, v.Z, v.Yaw
+	id, dim, bx, bz, yaw := v.ID, v.Dim, v.X, v.Z, v.Yaw
+	x, y, z := f26VehicleSeatPosition(v, seat)
+	ids := f26VehiclePassengerIDs(v)
 	s.entityMu.Unlock()
-	player.setPlayerPosition(x, y+vehicleSeatHeight, z, yaw, player.pitchOrZero())
-	packet := protocol.EncodeSetPassengers(id, []int32{player.entityID})
+	player.setPlayerPosition(x, y, z, yaw, player.pitchOrZero())
+	packet := protocol.EncodeSetPassengers(id, ids)
 	player.tryWrite(packet)
-	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	s.broadcastToNearby(dim, packet, bx, bz, s.playerSnapshot())
 	return true
 }
 
@@ -552,9 +695,9 @@ func (s *Server) clearMobPassenger(player *session, id int32) bool {
 }
 
 // clearVehiclePassenger 在玩家死亡/断开时清理座位，但不向已断开的客户端
-// 发送回拉包；载具本身保留，其他玩家会收到空的 Set Passengers。
-// 肩乘鹦鹉同样在死亡/断线时放回世界（原版 ServerPlayer.die 与退出存档
-// 都会处理肩部实体），因此这里一并清理。
+// 发送回拉包；载具本身保留，其他乘客与旁观玩家会收到更新后的
+// Set Passengers。肩乘鹦鹉同样在死亡/断线时放回世界（原版
+// ServerPlayer.die 与退出存档都会处理肩部实体），因此这里一并清理。
 func (s *Server) clearVehiclePassenger(player *session) {
 	s.dismountShoulderParrots(player)
 	id := player.mountedVehicle.Swap(0)
@@ -569,23 +712,47 @@ func (s *Server) clearVehiclePassenger(player *session) {
 	v := s.vehicles[id]
 	var dim world.Dimension
 	var x, z float64
+	var yaw, pitch float32
+	var remaining [2]*session
+	var seatPos [2][3]float64
+	var ids []int32
+	wasDriver, removed := false, false
 	if v != nil {
-		dim, x, z = v.Dim, v.X, v.Z
-		if v.Passenger == player {
-			v.Passenger = nil
-			v.PaddleLeft, v.PaddleRight = false, false
+		dim, x, z, yaw, pitch = v.Dim, v.X, v.Z, v.Yaw, v.Pitch
+		wasDriver = v.Passenger == player
+		removed = f26VehicleRemovePassenger(v, player)
+		if removed {
+			for i, passenger := range f26VehiclePassengers(v) {
+				if passenger == nil {
+					continue
+				}
+				remaining[i] = passenger
+				seatPos[i][0], seatPos[i][1], seatPos[i][2] = f26VehicleSeatPosition(v, i)
+			}
+			ids = f26VehiclePassengerIDs(v)
+			if wasDriver {
+				v.PaddleLeft, v.PaddleRight = false, false
+			}
 		}
 	}
 	s.entityMu.Unlock()
-	if v == nil {
+	if v == nil || !removed {
 		return
 	}
-	s.broadcastPaddles(dim, id, x, z, false, false)
-	packet := protocol.EncodeSetPassengers(id, nil)
+	if wasDriver {
+		s.broadcastPaddles(dim, id, x, z, false, false)
+	}
+	for i, passenger := range remaining {
+		if passenger != nil {
+			passenger.setPlayerPosition(seatPos[i][0], seatPos[i][1], seatPos[i][2], yaw, pitch)
+		}
+	}
+	packet := protocol.EncodeSetPassengers(id, ids)
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 }
 
-// dismountVehicle 让玩家离开载具并同步 Set Passengers。
+// dismountVehicle 让玩家离开载具并同步 Set Passengers；主乘客离开后后座
+// 乘客前移并重新定位（原版乘客列表顺序）。
 func (s *Server) dismountVehicle(player *session) {
 	id := player.mountedVehicle.Swap(0)
 	player.resetMovementState()
@@ -601,25 +768,48 @@ func (s *Server) dismountVehicle(player *session) {
 	var dim world.Dimension
 	var x, y, z float64
 	var yaw float32
+	var remaining [2]*session
+	var seatPos [2][3]float64
+	var ids []int32
+	wasDriver, removed := false, false
 	if v != nil {
 		dim, x, y, z, yaw = v.Dim, v.X, v.Y, v.Z, v.Yaw
-		if v.Passenger == player {
-			v.Passenger = nil
-			v.PaddleLeft, v.PaddleRight = false, false
+		wasDriver = v.Passenger == player
+		removed = f26VehicleRemovePassenger(v, player)
+		if removed {
+			for i, passenger := range f26VehiclePassengers(v) {
+				if passenger == nil {
+					continue
+				}
+				remaining[i] = passenger
+				seatPos[i][0], seatPos[i][1], seatPos[i][2] = f26VehicleSeatPosition(v, i)
+			}
+			ids = f26VehiclePassengerIDs(v)
+			if wasDriver {
+				v.PaddleLeft, v.PaddleRight = false, false
+			}
 		}
 	}
 	s.entityMu.Unlock()
-	if v == nil {
+	if v == nil || !removed {
 		return
 	}
-	s.broadcastPaddles(dim, id, x, z, false, false)
+	if wasDriver {
+		s.broadcastPaddles(dim, id, x, z, false, false)
+	}
 	player.setPlayerPosition(x, y+0.7, z, yaw, 0)
 	player.resyncPosition()
-	packet := protocol.EncodeSetPassengers(id, nil)
+	for i, passenger := range remaining {
+		if passenger != nil {
+			passenger.setPlayerPosition(seatPos[i][0], seatPos[i][1], seatPos[i][2], yaw, 0)
+		}
+	}
+	packet := protocol.EncodeSetPassengers(id, ids)
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 }
 
-// tryAttackVehicle 处理攻击载具：移除实体，掉落载具本身与箱子船内容物。
+// tryAttackVehicle 处理攻击载具：按原版 VehicleEntity.hurtServer 累加
+// 伤害（每次攻击 ×10，超过 40 点摧毁）；创造模式攻击直接移除且不掉落。
 // 返回 true 表示目标确实是载具（后续不再按生物/玩家处理）。
 func (s *Server) tryAttackVehicle(player *session, targetID int32) bool {
 	px, py, pz, _, _ := player.playerPosition()
@@ -630,12 +820,23 @@ func (s *Server) tryAttackVehicle(player *session, targetID int32) bool {
 		s.entityMu.Unlock()
 		return false
 	}
-	passenger := v.Passenger
-	if passenger != nil {
-		passenger.mountedVehicle.Store(0)
-		passenger.vehicleInput.Store(0)
-		v.Passenger = nil
+	// 只有确认目标是载具后才消耗攻击蓄力；否则 handleAttack 继续走生物/
+	// 玩家路径时会看到已被清零的蓄力，导致所有近战伤害被削弱。
+	hitDamage := f26VehicleHitDamage(player)
+	v.Damage += hitDamage * 10
+	creative := player.gameModeID() == uint8(config.GameModeCreative)
+	if !creative && v.Damage <= f26VehicleDestroyDamage {
+		s.entityMu.Unlock()
+		return true
 	}
+	passengers := f26VehiclePassengers(v)
+	for _, passenger := range passengers {
+		if passenger != nil {
+			passenger.mountedVehicle.Store(0)
+			passenger.vehicleInput.Store(0)
+		}
+	}
+	v.Passenger, v.Passenger2 = nil, nil
 	dim, x, y, z := v.Dim, v.X, v.Y, v.Z
 	itemName := v.ItemName
 	storage := append([]item.Stack(nil), v.Storage...)
@@ -645,15 +846,23 @@ func (s *Server) tryAttackVehicle(player *session, targetID int32) bool {
 	// 载具被移除后必须先解除乘客关系，再广播 Remove Entities；否则客户端
 	// 会继续把玩家渲染在已删除的载具上。
 	s.closeEntityContainer(dim, targetID)
-	if passenger != nil {
+	hadPassenger := false
+	for _, passenger := range passengers {
+		if passenger == nil {
+			continue
+		}
+		hadPassenger = true
 		passenger.setPlayerPosition(x, y+0.7, z, passenger.pitchOrZero(), 0)
 		passenger.resetMovementState()
 		passenger.resyncPosition()
+	}
+	if hadPassenger {
 		s.broadcastToNearby(dim, protocol.EncodeSetPassengers(targetID, nil), x, z, s.playerSnapshot())
 	}
 	remove := protocol.EncodeRemoveEntities([]int32{targetID})
 	s.broadcastToNearby(dim, remove, x, z, s.playerSnapshot())
-	if s.rules.doEntityDrops.Load() {
+	// 创造模式攻击使用 Entity.discard 语义：移除实体但不掉落载具与库存。
+	if !creative && s.rules.doEntityDrops.Load() {
 		base, err := item.FromName(itemName, 1)
 		if err == nil {
 			s.spawnItem(dim, base, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
@@ -774,18 +983,31 @@ type railInfo struct {
 }
 
 func (s *Server) minecartRailAt(w *world.World, v *vehicle) (railInfo, bool) {
-	y := int(math.Floor(v.Y))
-	state := w.BlockAtNoLoad(int(math.Floor(v.X)), y, int(math.Floor(v.Z)))
-	name, props, ok := registry.StateProps(state)
-	if !ok || !strings.Contains(name, "rail") {
-		return railInfo{}, false
+	x, z := int(math.Floor(v.X)), int(math.Floor(v.Z))
+	baseY := int(math.Floor(v.Y))
+	// 矿车在坡道顶端跨入下一格时，目标平轨位于脚部方块的上方一格；
+	// 从高处平轨进入下坡时，坡道铁轨位于下方一格。仅在 OnGround 时
+	// 向上下各探测一格，避免下落中的矿车被半空铁轨“吸住”。
+	levels := [3]int{baseY, baseY + 1, baseY - 1}
+	count := 1
+	if v.OnGround {
+		count = len(levels)
 	}
-	return railInfo{
-		baseY:   y,
-		shape:   props["shape"],
-		name:    name,
-		powered: props["powered"] == "true",
-	}, true
+	for i := 0; i < count; i++ {
+		y := levels[i]
+		state := w.BlockAtNoLoad(x, y, z)
+		name, props, ok := registry.StateProps(state)
+		if !ok || !isRailBlockName(name) {
+			continue
+		}
+		return railInfo{
+			baseY:   y,
+			shape:   props["shape"],
+			name:    name,
+			powered: props["powered"] == "true",
+		}, true
+	}
+	return railInfo{}, false
 }
 
 // railAxis 表示矿车轨道的运动轴。
@@ -1735,10 +1957,16 @@ func (s *Server) tickVehicles(players []*session) {
 		x, y, z   float64
 		passenger *session
 	}
+	type pushedPlayer struct {
+		player *session
+		dx, dz float64
+	}
 	var tntPrimes []tntPrime
 	var hopperCarts []hopperMinecartTransfer
 	var destroyed []destroyedVehicle
 	var detectorRails []detectorRailPress
+	var mobPushes []pendingPacket
+	var playerPushes []pushedPlayer
 	defer func() { s.tickScratch.vehicleUpdates = updates }()
 	for _, v := range s.vehicles {
 		w := s.worldFor(v.Dim)
@@ -1936,16 +2164,67 @@ func (s *Server) tickVehicles(players []*session) {
 				v.OnGround = false
 			}
 		}
+		if moving := math.Abs(v.VelX)+math.Abs(v.VelZ) > 1e-4; moving {
+			box := vehicleBox(v)
+			for _, m := range s.mobs {
+				if m == nil || m.Dead || m.Dim != v.Dim {
+					continue
+				}
+				if !f26VehicleBoxesOverlap(box, mobBox(m.X, m.Y, m.Z)) {
+					continue
+				}
+				dx, dz := f26VehiclePushOffset(v.X, v.Z, m.X, m.Z)
+				if dx == 0 && dz == 0 {
+					continue
+				}
+				if d := w.ClipMove(mobBox(m.X, m.Y, m.Z), 0, dx); d != 0 {
+					m.X += d
+				}
+				if d := w.ClipMove(mobBox(m.X, m.Y, m.Z), 2, dz); d != 0 {
+					m.Z += d
+				}
+				mobPushes = append(mobPushes, pendingPacket{
+					dim:    v.Dim,
+					packet: protocol.EncodeEntityPositionSync(m.ID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch, true),
+					x:      m.X,
+					z:      m.Z,
+				})
+			}
+			for _, p := range players {
+				if p == nil || p == v.Passenger || p == v.Passenger2 || p.isDead() ||
+					p.mountedVehicle.Load() != 0 || p.dimensionID() != v.Dim ||
+					p.gameModeID() == uint8(config.GameModeSpectator) {
+					continue
+				}
+				px, py, pz, _, _ := p.playerPosition()
+				if !f26VehicleBoxesOverlap(box, playerBox(px, py, pz)) {
+					continue
+				}
+				dx, dz := f26VehiclePushOffset(v.X, v.Z, px, pz)
+				if dx == 0 && dz == 0 {
+					continue
+				}
+				playerPushes = append(playerPushes, pushedPlayer{player: p, dx: dx, dz: dz})
+			}
+		}
 		if v.Kind == vehicleMinecart && v.Passenger != nil {
 			if rail, ok := s.minecartRailAt(w, v); ok && rail.name == "minecraft:activator_rail" && rail.powered {
 				activatorEjects = append(activatorEjects, v.Passenger)
 			}
 		}
-		if v.Passenger != nil {
-			updates = append(updates, vehicleUpdate{v: v, player: v.Passenger})
+		for seat, passenger := range f26VehiclePassengers(v) {
+			if passenger != nil {
+				updates = append(updates, vehicleUpdate{v: v, player: passenger, seat: seat})
+			}
 		}
 	}
 	s.entityMu.Unlock()
+	for _, push := range mobPushes {
+		s.broadcastToNearby(push.dim, push.packet, push.x, push.z, s.playerSnapshot())
+	}
+	for _, push := range playerPushes {
+		push.player.tryWrite(protocol.EncodeEntityVelocity(push.player.entityID, push.dx, 0, push.dz))
+	}
 	s.tickHopperMinecartTransfers(hopperCarts)
 	for _, press := range detectorRails {
 		if w := s.worldFor(press.dim); w != nil {
@@ -1974,7 +2253,8 @@ func (s *Server) tickVehicles(players []*session) {
 		s.dismountVehicle(player)
 	}
 	for _, u := range updates {
-		u.player.setPlayerPosition(u.v.X, u.v.Y+vehicleSeatHeight, u.v.Z, u.v.Yaw, u.v.Pitch)
+		x, y, z := f26VehicleSeatPosition(u.v, u.seat)
+		u.player.setPlayerPosition(x, y, z, u.v.Yaw, u.v.Pitch)
 		s.broadcastToNearby(u.v.Dim, protocol.EncodeEntityPositionSync(u.v.ID, u.v.X, u.v.Y, u.v.Z, u.v.VelX, u.v.VelY, u.v.VelZ, u.v.Yaw, u.v.Pitch, u.v.OnGround), u.v.X, u.v.Z, players)
 	}
 }
