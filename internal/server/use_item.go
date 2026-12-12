@@ -209,34 +209,43 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 	// 收纳袋：主手右键把副手物品按容量存入 / 副手空时取出最后存入的一件。
 	if hand == 0 && item.IsBundleName(name) {
 		s.useBundle(player, slot, stack)
+		s.notePlayerItemUse(player)
 		return
 	}
 
 	if s.useMapItem(player, slot, stack) {
+		s.notePlayerItemUse(player)
 		return
 	}
 
 	switch name {
 	case "minecraft:firework_rocket":
 		s.useFireworkRocket(player, slot, stack)
+		s.notePlayerItemUse(player)
 		return
 	case "minecraft:ender_pearl":
 		s.throwEnderPearl(player, slot, stack)
+		s.notePlayerItemUse(player)
 		return
 	case "minecraft:ender_eye":
 		s.useEnderEye(player)
+		s.notePlayerItemUse(player)
 		return
 	case "minecraft:snowball":
 		s.throwThrownItem(player, slot, stack, false)
+		s.notePlayerItemUse(player)
 		return
 	case "minecraft:egg":
 		s.throwThrownItem(player, slot, stack, true)
+		s.notePlayerItemUse(player)
 		return
 	case "minecraft:splash_potion":
 		s.throwPotion(player, slot, stack, false)
+		s.notePlayerItemUse(player)
 		return
 	case "minecraft:lingering_potion":
 		s.throwPotion(player, slot, stack, true)
+		s.notePlayerItemUse(player)
 		return
 	case "minecraft:bow":
 		player.bowCharging = true
@@ -246,6 +255,7 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		// 拉弓期间置 living flags 的使用中位（原版 LivingEntity 的
 		// USING_ITEM 同步），附近玩家与本人都能看到拉弓动作。
 		s.syncLivingFlags(player)
+		s.notePlayerItemUse(player)
 		return
 	case "minecraft:crossbow":
 		player.crossbowCharging = true
@@ -253,9 +263,11 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		player.crossbowItemID = stack.ItemID
 		player.crossbowStart = time.Now()
 		s.syncLivingFlags(player)
+		s.notePlayerItemUse(player)
 		return
 	case "minecraft:fishing_rod":
 		s.useFishingRod(player, slot, stack)
+		s.notePlayerItemUse(player)
 		return
 	case "minecraft:trident":
 		player.tridentCharging = true
@@ -263,25 +275,31 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		player.tridentItemID = stack.ItemID
 		player.tridentStart = time.Now()
 		s.syncLivingFlags(player)
+		s.notePlayerItemUse(player)
 		return
 	case "minecraft:shield":
 		player.blocking.Store(true)
 		player.blockSlot.Store(int32(slot))
 		player.blockItemID.Store(stack.ItemID)
+		s.notePlayerItemUse(player)
 		return
 	case spyglassItemName:
 		// 望远镜：进入 scoping（使用中）状态并广播 living flags（见 spyglass.go）。
 		s.useSpyglass(player, slot, stack)
+		s.notePlayerItemUse(player)
 		return
 	case "minecraft:goat_horn":
 		s.useGoatHorn(player, stack)
+		s.notePlayerItemUse(player)
 		return
 	case "minecraft:experience_bottle":
 		s.throwExperienceBottle(player, slot)
+		s.notePlayerItemUse(player)
 		return
 	case "minecraft:glass_bottle":
 		if s.collectDragonBreath(player) {
 			player.replaceGlassBottleWith(slot, "minecraft:dragon_breath")
+			s.notePlayerItemUse(player)
 			return
 		}
 	case "minecraft:chorus_fruit":
@@ -304,6 +322,7 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		}
 	}
 	player.beginEating(slot, stack.ItemID)
+	s.notePlayerItemUse(player)
 }
 
 // beginEating 开始一次进食；deadline 为完成时刻。字段受 useMu 保护。

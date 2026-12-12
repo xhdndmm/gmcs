@@ -31,18 +31,18 @@ import (
 //
 // 近似与未验证项：
 //   - 1.21.11 的 shelf 没有整型 power 属性，只有布尔 powered；其原版语义未能
-//     确认（没有可对照的服务端源码），这里按“相邻红石信号 > 0”在放置与内容
-//     变化时更新它。没有红石更新订阅，信号变化后不会立即重新计算。
-//   - side_chain（相邻架子连接）未跟随邻居更新，保持放置时的 unconnected，
-//     客户端据此渲染的相邻连接外观与列表状态可能不一致。
+//     确认（没有可对照的服务端源码），这里按“相邻红石信号 > 0”在放置、内容
+//     变化与红石邻居更新时重新计算它。
+//   - side_chain（相邻架子连接）按 facing 的左右水平邻居重算：左右都连接为
+//     center、仅一侧为 left/right。原版是否要求相邻架子 facing 相同未在仓库
+//     内核对，这里按“同朝向才连接”处理。
 //   - 原版把放入的整组物品显示在架子上，content 也在破坏时写进架子物品的
 //     minecraft:container 组件；gmcs 没有架子方块实体的客户端同步（Block
 //     Entity Data 未建模），因此物品只保存在服务端方块实体里，破坏时直接
 //     生成掉落物而不是写入容器组件。
 //   - 放入/取出按整组堆栈处理（右键一次搬完整组）；原版更细的交互粒度
 //     （例如潜行时的单件搬运）未确认，未实现。
-//   - 放置不校验附着支撑（原版架子是否需要背后支撑未确认），也不做相邻架子的
-//     side_chain 重算。
+//   - 放置不校验附着支撑（原版架子是否需要背后支撑未确认）。
 
 const (
 	// shelfBlockEntityName 是架子方块实体类型名（全部木质变体共用）。
@@ -94,6 +94,12 @@ var shelfNameSet = func() map[string]struct{} {
 // isShelfBlockName 报告方块名是否为架子（任一种木质变体）。
 func isShelfBlockName(name string) bool {
 	_, ok := shelfNameSet[name]
+	return ok
+}
+
+// isShelfState 报告方块状态是否为架子。
+func isShelfState(state uint16) bool {
+	_, ok := shelfStateOf(state)
 	return ok
 }
 
@@ -233,7 +239,58 @@ func (s *Server) saveShelf(dim world.Dimension, pos [3]int, slots *[shelfSlots]i
 	return true
 }
 
-// syncShelfState 按当前红石信号更新 powered（其它属性保持不变）并广播方块更新。
+// shelfConnectsAt 报告某位置是否是与 facing 同朝向的架子。
+// 原版是否要求相邻架子 facing 相同未在仓库内核对；这里按“同朝向才视为
+// 同一条架子链”处理，避免相反朝向的架子共享侧板外观。
+func (s *Server) shelfConnectsAt(w *world.World, pos [3]int, facing string) bool {
+	if w == nil || !w.ChunkLoaded(pos[0], pos[2]) {
+		return false
+	}
+	info, ok := shelfStateOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
+	return ok && info.facing == facing
+}
+
+// shelfSideChainAt 按 facing 的左右水平邻居计算 side_chain：左右都连接为
+// center，仅一侧连接为 left/right，否则 unconnected。
+func (s *Server) shelfSideChainAt(w *world.World, pos [3]int, facing string) string {
+	left := s.shelfConnectsAt(w, offsetDir(pos, counterClockwiseDir(facing)), facing)
+	right := s.shelfConnectsAt(w, offsetDir(pos, clockwiseDir(facing)), facing)
+	switch {
+	case left && right:
+		return "center"
+	case left:
+		return "left"
+	case right:
+		return "right"
+	default:
+		return "unconnected"
+	}
+}
+
+// applyShelfState 按当前红石信号与相邻架子重算 powered/side_chain（facing 与
+// waterlogged 保留），变化时写回并广播。
+func (s *Server) applyShelfState(dim world.Dimension, w *world.World, pos [3]int, info shelfStateInfo) bool {
+	if w == nil {
+		return false
+	}
+	powered := s.bestNeighborSignal(w, pos) > 0
+	sideChain := s.shelfSideChainAt(w, pos, info.facing)
+	if powered == info.powered && sideChain == info.sideChain {
+		return true
+	}
+	next, ok := shelfState(info.name, info.facing, sideChain, powered, info.waterlogged)
+	if !ok {
+		return false
+	}
+	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
+		slog.Error("保存架子方块状态失败", "dimension", dim, "x", pos[0], "y", pos[1], "z", pos[2], "state", next)
+		return false
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+	return true
+}
+
+// syncShelfState 按当前红石信号与相邻架子更新 powered/side_chain 并广播。
 func (s *Server) syncShelfState(dim world.Dimension, w *world.World, pos [3]int) bool {
 	if w == nil {
 		return false
@@ -244,20 +301,33 @@ func (s *Server) syncShelfState(dim world.Dimension, w *world.World, pos [3]int)
 		slog.Error("架子方块状态无法解析", "x", pos[0], "y", pos[1], "z", pos[2], "state", current)
 		return false
 	}
-	powered := s.bestNeighborSignal(w, pos) > 0
-	if powered == info.powered {
-		return true
+	return s.applyShelfState(dim, w, pos, info)
+}
+
+// refreshShelfAt 重算某格架子的 powered/side_chain；非架子方块静默跳过。
+func (s *Server) refreshShelfAt(dim world.Dimension, w *world.World, pos [3]int) {
+	if w == nil || !w.ChunkLoaded(pos[0], pos[2]) {
+		return
 	}
-	next, ok := shelfState(info.name, info.facing, info.sideChain, powered, info.waterlogged)
+	info, ok := shelfStateOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
 	if !ok {
-		return false
+		return
 	}
-	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
-		slog.Error("保存架子方块状态失败", "dimension", dim, "x", pos[0], "y", pos[1], "z", pos[2], "state", next)
-		return false
+	s.applyShelfState(dim, w, pos, info)
+}
+
+// updateShelvesAround 在 (x, y, z) 变化后重算该格与相邻架子的 powered/
+// side_chain（含目标格，便于 /setblock 等直接写入世界后补全属性）。
+func (s *Server) updateShelvesAround(dim world.Dimension, x, y, z int) {
+	w := s.worldFor(dim)
+	if w == nil {
+		return
 	}
-	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
-	return true
+	pos := [3]int{x, y, z}
+	s.refreshShelfAt(dim, w, pos)
+	for _, off := range neighborOffsets6 {
+		s.refreshShelfAt(dim, w, [3]int{pos[0] + off[0], pos[1] + off[1], pos[2] + off[2]})
+	}
 }
 
 // mutateShelf 在 containerTransferMu 下对架子执行一次“读 → 改写 → 写回”事务
@@ -333,8 +403,8 @@ func (s *Server) tryUseShelf(player *session, use protocol.UseItemOn, current ui
 
 // shelfPlacementState 返回放置架子时应使用的方块状态：facing 由点击的水平面
 // 决定（架子朝向点击面外侧），点击上/下面时退化为玩家水平朝向；powered 取
-// 目标位置当前的红石信号；side_chain 保持 unconnected；waterlogged 沿用通用
-// 放置规则算出的值。
+// 目标位置当前的红石信号；side_chain 按相邻同朝向架子计算；waterlogged 沿用
+// 通用放置规则算出的值。
 func (s *Server) shelfPlacementState(blockName string, state uint16, w *world.World, pos [3]int, yaw float32, use protocol.UseItemOn) (uint16, bool) {
 	facing := yawToFacing(yaw)
 	if use.Direction >= 2 && use.Direction <= 5 {
@@ -344,7 +414,8 @@ func (s *Server) shelfPlacementState(blockName string, state uint16, w *world.Wo
 	if w != nil {
 		powered = s.bestNeighborSignal(w, pos) > 0
 	}
-	return shelfState(blockName, facing, "unconnected", powered, registry.IsWaterloggedState(state))
+	sideChain := s.shelfSideChainAt(w, pos, facing)
+	return shelfState(blockName, facing, sideChain, powered, registry.IsWaterloggedState(state))
 }
 
 // dropShelfContents 把架子 3 个槽位的内容掉落到世界并删除方块实体

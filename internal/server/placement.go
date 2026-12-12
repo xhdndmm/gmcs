@@ -36,6 +36,7 @@ import (
 
 // torchWallVariants 是地面火把 → 墙式火把的映射。
 var torchWallVariants = map[string]string{
+	"minecraft:copper_torch":   copperWallTorchName,
 	"minecraft:torch":          "minecraft:wall_torch",
 	"minecraft:soul_torch":     "minecraft:soul_wall_torch",
 	"minecraft:redstone_torch": "minecraft:redstone_wall_torch",
@@ -134,11 +135,19 @@ func orientPlacement(name string, state uint16, yaw, pitch float32, use protocol
 			return state, name, true
 		}
 		facing := oppositeDir(faceNames[use.Direction])
-		table, ok := registry.PlacementWallTorches[wallName]
-		if !ok {
-			return 0, "", false
+		if table, ok := registry.PlacementWallTorches[wallName]; ok {
+			return table[horizontalFacingIndex(facing)], wallName, true
 		}
-		return table[horizontalFacingIndex(facing)], wallName, true
+		// 1.21.11 的铜火把不在生成的 PlacementWallTorches 表中（生成器只
+		// 收录与原版放置表一起导出的变体），按状态区间单独构造。
+		if wallName == copperWallTorchName {
+			state, ok := copperWallTorchStateForFacing(facing)
+			if !ok {
+				return 0, "", false
+			}
+			return state, wallName, true
+		}
+		return 0, "", false
 	}
 	// 梯子：只能贴在水平点击面上。
 	if name == "minecraft:ladder" {

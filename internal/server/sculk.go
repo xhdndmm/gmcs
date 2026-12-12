@@ -32,9 +32,8 @@ import (
 // 已知近似（未与原版逐项对拍，见 docs/TODO.md）：
 //   - 振动频率表取自 1.21.11 server.jar 反编译的 VibrationSystem
 //     （VIBRATION_FREQUENCY_FOR_EVENT，见 vibrationFrequencies），覆盖全部
-//     GameEvent；但 gmcs 目前只在玩家 step、放置方块、破坏方块处发出振动，
-//     表中的 swim/flap/projectile/item_interact/entity_* 等来源尚无调用点，
-//     所以暂时不会被传感器收到；
+//     GameEvent；gmcs 目前会在玩家 step/swim/离开水、放置/破坏方块、投射物
+//     命中、物品拾取与物品使用时发出振动；flap 等其余来源尚无调用点；
 //   - calibrated_sculk_sensor 的校准输入已按原版
 //     CalibratedSculkSensorBlockEntity.VibrationListener 建模：facing 侧红石
 //     输入非 0 时只接收频率等于输入的振动，输入为 0 时接收全部频率；
@@ -153,6 +152,10 @@ const (
 	// sculkStepVibrationDistance 是玩家累计水平位移达到该距离时发出一次
 	// step 振动（近似原版按 Entity.walkDist 节拍发出 GameEvent.STEP）。
 	sculkStepVibrationDistance = 1.0
+	// sculkSwimVibrationDistance 是玩家游泳时累计水平位移的节拍。原版
+	// LivingEntity 的 SWIM 事件触发间隔未在仓库内对拍，这里沿用 step 的
+	// 1.0 格节拍。
+	sculkSwimVibrationDistance = 1.0
 	// sculkOcclusionSampleStep 是遮挡判定沿振动路径的采样步长（方块）。
 	sculkOcclusionSampleStep = 0.5
 )
@@ -169,6 +172,19 @@ const (
 	vibrationBlockPlace vibrationKind = "block_place"
 	// vibrationBlockDestroy 是玩家破坏方块发出的振动（原版 GameEvent.BLOCK_DESTROY）。
 	vibrationBlockDestroy vibrationKind = "block_destroy"
+	// vibrationSwim 是玩家在水中的游泳振动（原版 GameEvent.SWIM）。
+	vibrationSwim vibrationKind = "swim"
+	// vibrationSplash 是玩家离开水面时的溅水振动（原版 GameEvent.SPLASH）。
+	vibrationSplash vibrationKind = "splash"
+	// vibrationProjectileLand 是投射物命中方块/实体的落地振动
+	// （原版 Projectile.onHit 的 GameEvent.PROJECTILE_LAND）。
+	vibrationProjectileLand vibrationKind = "projectile_land"
+	// vibrationEntityInteract 是物品拾取等实体交互振动
+	// （原版 ItemEntity.playerTouch 的 GameEvent.ENTITY_INTERACT）。
+	vibrationEntityInteract vibrationKind = "entity_interact"
+	// vibrationItemInteractFinish 是玩家完成一次物品使用的振动
+	// （原版 GameEvent.ITEM_INTERACT_FINISH）。
+	vibrationItemInteractFinish vibrationKind = "item_interact_finish"
 	// vibrationShriek 是传感器响应振动后发出的尖啸事件（原版 GameEvent.SHRIEK）。
 	vibrationShriek vibrationKind = "shriek"
 )
@@ -549,7 +565,15 @@ func vibrationFrequency(kind vibrationKind) int {
 	return vibrationFrequencies[kind]
 }
 
-// emitVibration 广播一次振动。传感器监听 step/放置/破坏振动，尖啸者只监听
+// vibrationEvent 是一次待派发的振动。tick 热路径在持有实体锁时先收集，
+// 解锁后再调用 emitVibration，避免在实体锁内扫描方块/刷新红石。
+type vibrationEvent struct {
+	dim     world.Dimension
+	x, y, z float64
+	kind    vibrationKind
+}
+
+// emitVibration 广播一次振动。传感器监听频率表中的全部振动，尖啸者只监听
 // 传感器发出的尖啸（见文件头的标签依据）。
 func (s *Server) emitVibration(dim world.Dimension, x, y, z float64, kind vibrationKind) {
 	if kind == vibrationShriek {
@@ -568,6 +592,30 @@ func (s *Server) notePlayerStep(sess *session, x, y, z, prevX, prevZ float64) {
 	}
 	sess.stepVibrationDistance = 0
 	s.emitVibration(sess.dimensionID(), x, y, z, vibrationStep)
+}
+
+// notePlayerSwim 累计玩家水中水平位移，每 sculkSwimVibrationDistance 发出一次
+// swim 振动；余量不累积（与 notePlayerStep 的节拍一致）。
+func (s *Server) notePlayerSwim(sess *session, x, y, z, prevX, prevZ float64) {
+	sess.swimVibrationDistance += math.Hypot(x-prevX, z-prevZ)
+	if sess.swimVibrationDistance < sculkSwimVibrationDistance {
+		return
+	}
+	sess.swimVibrationDistance = 0
+	s.emitVibration(sess.dimensionID(), x, y, z, vibrationSwim)
+}
+
+// notePlayerLeaveWater 在玩家从水中移动到非水位置时发出 splash 振动。
+func (s *Server) notePlayerLeaveWater(sess *session, x, y, z float64) {
+	s.emitVibration(sess.dimensionID(), x, y, z, vibrationSplash)
+}
+
+// notePlayerItemUse 在玩家成功开始一次物品使用时发出 item_interact_finish
+// 振动。原版该事件在物品交互结束时发出；gmcs 的物品使用状态（进食/蓄力）
+// 没有统一的结束回调，因此在开始使用处发一次近似。
+func (s *Server) notePlayerItemUse(sess *session) {
+	x, y, z, _, _ := sess.playerPosition()
+	s.emitVibration(sess.dimensionID(), x, y+1.0, z, vibrationItemInteractFinish)
 }
 
 // sculkVibrationOccluded 报告振动路径是否被 #occludes_vibration_signals 方块

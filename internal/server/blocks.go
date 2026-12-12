@@ -764,6 +764,22 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			state = oriented
 		}
 	}
+	// 铜灯笼：按点击面/支撑设置 hanging；铜栏杆：按目标位置邻居设置连接。
+	// 两者的 waterlogged 由下面的通用水源放置逻辑补上。
+	if isCopperLanternName(name) {
+		oriented, ok := s.copperLanternPlacementState(w, name, [3]int{placeX, placeY, placeZ}, use)
+		if !ok {
+			return
+		}
+		state = oriented
+	}
+	if isCopperBarsName(name) {
+		oriented, ok := s.copperBarsPlacementState(w, name, [3]int{placeX, placeY, placeZ})
+		if !ok {
+			return
+		}
+		state = oriented
+	}
 	if powered, ok := poweredTrapdoorState(name, state); ok &&
 		s.bestNeighborSignal(w, [3]int{placeX, placeY, placeZ}) > 0 {
 		state = powered
@@ -1201,6 +1217,10 @@ func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state in
 	if !registry.IsWaterState(uint16(state)) && !registry.IsWaterloggedState(uint16(state)) {
 		s.dropUnsupportedSugarCane(dim, x, y, z)
 	}
+	// 铜栏杆连接与架子 side_chain/powered 需要跟随邻居方块变化；两者都
+	// 只扫描相邻格，非目标方块会快速返回。
+	s.updateCopperBarsAround(dim, x, y, z)
+	s.updateShelvesAround(dim, x, y, z)
 }
 
 // broadcastBlockUpdateNoLight 发送方块更新但不发送 Light Update；
