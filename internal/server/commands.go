@@ -73,7 +73,7 @@ var commands = []commandSpec{
 	{Name: "effect", ArgName: "effect", Level: 2, Node: "gmcs.command.effect"},
 	{Name: "enchant", ArgName: "enchantment", Level: 2, Node: "gmcs.command.enchant"},
 	{Name: "tp", ArgName: "target", Level: 2, Node: "gmcs.command.tp"},
-	{Name: "give", ArgName: "item", Level: 2, Node: "gmcs.command.give"},
+	{Name: "give", ArgName: "target", Level: 2, Node: "gmcs.command.give"},
 	{Name: "item", ArgName: "replace entity|block", Level: 2, Node: "gmcs.command.item"},
 	{Name: "loot", ArgName: "give|spawn", Level: 2, Node: "gmcs.command.loot"},
 	{Name: "time", ArgName: "value", Level: 2, Node: "gmcs.command.time"},
@@ -761,35 +761,56 @@ func parsePotionContentsComponent(spec string) (int32, error) {
 	return id + 1, nil
 }
 
-// handleGiveCommand 实现 /give <物品> [数量] [目标]：把物品放入物品栏，
-// 放不下的部分掉落在目标脚下；目标支持玩家名与 @p/@a/@r/@s。
+// handleGiveCommand 实现原版 /give <目标> <物品> [数量]：把物品放入目标
+// 物品栏，放不下的部分掉落在目标脚下；目标支持玩家名与 @p/@a/@r/@s。
+//
+// 兼容旧版 gmcs 的参数顺序 /give <物品> [数量] [目标]：当第一个参数是物品名
+// 且第二个参数不是物品名时按旧顺序解析（旧顺序无法表达“目标名恰好是物品名”
+// 的情况，这类输入按原版顺序处理）。
 func (s *Server) handleGiveCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) == 0 || len(fields) > 3 {
-		player.tryWrite(protocol.EncodeSystemChat("用法：/give <物品> [数量] [目标]"))
+		player.tryWrite(protocol.EncodeSystemChat("用法：/give <目标> <物品> [数量]"))
 		return
 	}
 	count := int32(1)
 	targetText := ""
+	itemArg := ""
+	countText := ""
 	switch len(fields) {
-	case 2:
-		if parsed, err := strconv.ParseInt(fields[1], 10, 32); err == nil {
-			if parsed < 1 || parsed > 6400 {
-				player.tryWrite(protocol.EncodeSystemChat("数量无效（1–6400）。"))
-				return
+	case 1:
+		// 旧版兼容：/give <物品> 给予执行者自己。
+		itemArg = fields[0]
+	case 2, 3:
+		_, _, firstIsItem := resolveItemName(fields[0])
+		_, _, secondIsItem := resolveItemName(fields[1])
+		if firstIsItem && !secondIsItem {
+			// 旧顺序：<物品> [数量] [目标]
+			itemArg = fields[0]
+			if len(fields) == 3 {
+				countText = fields[1]
+				targetText = fields[2]
+			} else if _, err := strconv.ParseInt(fields[1], 10, 32); err == nil {
+				countText = fields[1]
+			} else {
+				targetText = fields[1]
 			}
-			count = int32(parsed)
 		} else {
-			targetText = fields[1]
+			// 原版顺序：<目标> <物品> [数量]
+			targetText = fields[0]
+			itemArg = fields[1]
+			if len(fields) == 3 {
+				countText = fields[2]
+			}
 		}
-	case 3:
-		parsed, err := strconv.ParseInt(fields[1], 10, 32)
+	}
+	if countText != "" {
+		parsed, err := strconv.ParseInt(countText, 10, 32)
 		if err != nil || parsed < 1 || parsed > 6400 {
 			player.tryWrite(protocol.EncodeSystemChat("数量无效（1–6400）。"))
 			return
 		}
 		count = int32(parsed)
-		targetText = fields[2]
 	}
 	targets := []*session{player}
 	if targetText != "" {
@@ -800,7 +821,6 @@ func (s *Server) handleGiveCommand(player *session, source commandSource, argume
 		}
 		targets = resolved
 	}
-	itemArg := fields[0]
 	potionID := int32(0)
 	if open := strings.IndexByte(itemArg, '['); open >= 0 {
 		if !strings.HasSuffix(itemArg, "]") {
@@ -838,8 +858,15 @@ func (s *Server) handleGiveCommand(player *session, source commandSource, argume
 		}
 		if target != player {
 			target.tryWrite(protocol.EncodeSystemChat("你获得了 " + name + " ×" + strconv.FormatInt(int64(count-remaining), 10)))
-			player.tryWrite(protocol.EncodeSystemChat("已将 " + name + " ×" + strconv.FormatInt(int64(count-remaining), 10) + " 给予 " + target.name))
 		}
+		// 原版 commands.give.success.single = "Gave %s %s to %s"
+		// （物品显示名按原版 getDisplayName 加上方括号）。
+		display := name
+		if itemDisplay, ok := registry.ItemDisplayName(stack.ItemID); ok {
+			display = itemDisplay
+		}
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Gave %d [%s] to %s",
+			count-remaining, display, target.name)))
 	}
 }
 
@@ -1354,7 +1381,7 @@ var commandDescriptions = map[string]string{
 	"effect":        "/effect give|clear <目标> <效果> [秒] [等级] — 状态效果（目标支持选择器）",
 	"enchant":       "/enchant [<目标>] <附魔> [等级] — 给主手物品附加附魔（目标支持选择器）",
 	"tp":            "/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]] — 传送（支持 ~/^ 与选择器）",
-	"give":          "/give <物品> [数量] [目标] — 给予自己或目标物品（支持选择器）",
+	"give":          "/give <目标> <物品> [数量] — 给予目标物品（支持选择器；兼容旧顺序 /give <物品> [数量] [目标]）",
 	"item":          "/item replace entity <目标> <槽位> with <物品> [数量] | /item replace block <x> <y> <z> <槽位> with <物品> [数量] — 替换玩家槽位或容器槽位中的物品",
 	"loot":          "/loot give <目标> loot <战利品表> | /loot spawn <x> <y> <z> loot <战利品表> | /loot insert <x> <y> <z> loot <战利品表> | /loot replace block <x> <y> <z> <槽位> loot <战利品表> — 给予、生成、插入容器或替换容器槽位的战利品表掉落",
 	"time":          "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
