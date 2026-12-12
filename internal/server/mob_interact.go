@@ -292,7 +292,9 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		// Tamed/Owner，豹猫不会坐下或跟随，只会停止躲避玩家。
 		if s.nextRandom()%3 == 0 {
 			m.Trusting = true
-			packets = append(packets, protocol.EncodeEntityEvent(m.ID, protocol.EntityEventLove))
+			packets = append(packets,
+				protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataOcelotTrustingIndex, true),
+				protocol.EncodeEntityEvent(m.ID, protocol.EntityEventLove))
 		}
 		consumed = true
 	} else if m.Kind != mobOcelot && !m.Tamed && isTamableMob(m.Kind) {

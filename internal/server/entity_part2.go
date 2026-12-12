@@ -1080,11 +1080,12 @@ func isHorseJumpMob(kind mobKind) bool {
 const mobBabyGrowTicks = 24000
 
 // isTamableMob 报告生物是否使用 TamableAnimal flags（猫/狼/鹦鹉）。
-// 豹猫也列入其中以保持既有的元数据同步布局，但它不可驯服：信任状态由
-// mob.Trusting 单独记录（见 handleInteract 的喂食分支）。
+// 豹猫不在其中：1.21.11 的 Ocelot 直接继承 Animal，索引 17 是
+// Ocelot.DATA_TRUSTING（Boolean），与 TamableAnimal 的 Byte flags 类型
+// 冲突（见 mobMetadataPackets 的 mobOcelot 分支）。
 func isTamableMob(kind mobKind) bool {
 	switch kind {
-	case mobWolf, mobCat, mobOcelot, mobParrot:
+	case mobWolf, mobCat, mobParrot:
 		return true
 	default:
 		return false
@@ -1476,6 +1477,12 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if isHorseJumpMob(m.Kind) && m.HorseStanding {
 		packets = append(packets, horseStandingMetadata(m.ID, true))
+	}
+	if m.Kind == mobOcelot {
+		// 豹猫 DATA_TRUSTING（索引 17，Boolean）：迟到跟踪的玩家需要当前值；
+		// 类型必须是布尔而不是 Byte，否则真实客户端解码元数据时断线。
+		packets = append(packets, protocol.EncodeEntityMetadataBool(
+			m.ID, protocol.EntityMetadataOcelotTrustingIndex, m.Trusting))
 	}
 	if isTamableMob(m.Kind) {
 		var flags byte
