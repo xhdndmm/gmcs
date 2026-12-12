@@ -35,7 +35,7 @@ func (s *Server) handleScoreboardCommand(player *session, source commandSource, 
 	}
 	switch strings.ToLower(fields[0]) {
 	case "objectives":
-		s.handleScoreboardObjectives(player, fields[1:])
+		s.handleScoreboardObjectives(player, argument, fields[1:])
 	case "players":
 		s.handleScoreboardPlayers(player, source, fields[1:])
 	default:
@@ -43,22 +43,24 @@ func (s *Server) handleScoreboardCommand(player *session, source commandSource, 
 	}
 }
 
-func (s *Server) handleScoreboardObjectives(player *session, fields []string) {
+func (s *Server) handleScoreboardObjectives(player *session, argument string, fields []string) {
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard objectives add|remove|list"))
 		return
 	}
 	switch strings.ToLower(fields[0]) {
 	case "add":
-		if len(fields) < 3 || len(fields) > 4 {
+		if len(fields) < 3 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard objectives add <名称> <准则> [显示名]"))
 			return
 		}
 		name := fields[1]
 		criteria := fields[2]
+		// [显示名] 取剩余的整段文本（原版接受带空格的字符串或 JSON 文本
+		// 组件），不能按空格拆成多个参数。
 		display := name
-		if len(fields) == 4 {
-			display = fields[3]
+		if rest := commandArgumentRemainder(argument, 4); rest != "" {
+			display = normalizeScoreboardDisplayName(rest)
 		}
 		s.scoreboardMu.Lock()
 		if s.objectives == nil {
@@ -71,7 +73,8 @@ func (s *Server) handleScoreboardObjectives(player *session, fields []string) {
 		}
 		s.objectives[name] = &scoreboardObjective{name: name, criteria: criteria, display: display}
 		s.scoreboardMu.Unlock()
-		s.broadcastScoreboard(protocol.EncodeSetObjectiveWithRenderType(name, display, protocol.ObjectiveMethodAdd, 0))
+		s.broadcastScoreboard(protocol.EncodeSetObjectiveWithRenderTypeComponent(name,
+			scoreboardDisplayComponent(display), protocol.ObjectiveMethodAdd, 0))
 		player.tryWrite(protocol.EncodeSystemChat("已添加记分项 " + name + "（" + criteria + "）"))
 	case "remove":
 		if len(fields) != 2 {
@@ -161,7 +164,7 @@ func (s *Server) handleScoreboardObjectiveModify(player *session, fields []strin
 		return
 	}
 	name, option := fields[0], strings.ToLower(fields[1])
-	value := strings.Trim(strings.Join(fields[2:], " "), `"'`)
+	value := normalizeScoreboardDisplayName(strings.Join(fields[2:], " "))
 	s.scoreboardMu.Lock()
 	objective := s.objectives[name]
 	if objective == nil {
@@ -195,7 +198,8 @@ func (s *Server) handleScoreboardObjectiveModify(player *session, fields []strin
 	}
 	display, renderType := objective.display, objective.renderType
 	s.scoreboardMu.Unlock()
-	s.broadcastScoreboard(protocol.EncodeSetObjectiveWithRenderType(name, display, protocol.ObjectiveMethodChange, renderType))
+	s.broadcastScoreboard(protocol.EncodeSetObjectiveWithRenderTypeComponent(name,
+		scoreboardDisplayComponent(display), protocol.ObjectiveMethodChange, renderType))
 	player.tryWrite(protocol.EncodeSystemChat("已修改记分项 " + name + " 的 " + option))
 }
 
@@ -238,6 +242,11 @@ func (s *Server) handleScoreboardPlayers(player *session, source commandSource, 
 			return
 		}
 		s.scoreboardMu.Lock()
+		if _, exists := s.objectives[fields[2]]; !exists {
+			s.scoreboardMu.Unlock()
+			player.tryWrite(protocol.EncodeSystemChat("未知记分项：" + fields[2]))
+			return
+		}
 		value := s.scores[fields[2]][entities[0].name]
 		s.scoreboardMu.Unlock()
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("%s 的 %s 分数为 %d", entities[0].name, fields[2], value)))
@@ -524,4 +533,31 @@ func (s *Server) setExecuteStoreScore(holder, objective string, score int32) {
 	s.scores[objective][holder] = score
 	s.scoreboardMu.Unlock()
 	s.broadcastScoreboard(protocol.EncodeSetScore(holder, objective, score))
+}
+
+// commandArgumentRemainder 返回命令行原始文本中跳过前 n 个空白分隔 token
+// 之后的剩余文本（已去掉首尾空白）。用于解析必须保留空格的可变长参数
+// （如 /scoreboard objectives add 的显示名）。
+func commandArgumentRemainder(argument string, n int) string {
+	i := 0
+	for ; n > 0; n-- {
+		for i < len(argument) && (argument[i] == ' ' || argument[i] == '\t') {
+			i++
+		}
+		for i < len(argument) && argument[i] != ' ' && argument[i] != '\t' {
+			i++
+		}
+	}
+	return strings.TrimSpace(argument[i:])
+}
+
+// normalizeScoreboardDisplayName 去掉显示名外层成对的引号（原版接受
+// "带空格的字符串" 形式）；JSON 文本组件原样保留。
+func normalizeScoreboardDisplayName(expr string) string {
+	expr = strings.TrimSpace(expr)
+	if len(expr) >= 2 && (expr[0] == '"' && expr[len(expr)-1] == '"' ||
+		expr[0] == '\'' && expr[len(expr)-1] == '\'') {
+		return strings.TrimSpace(expr[1 : len(expr)-1])
+	}
+	return expr
 }
