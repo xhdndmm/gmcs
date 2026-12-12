@@ -1048,7 +1048,17 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 				if !destroyBlocks {
 					continue
 				}
-				if name, ok := s.blockNameOf(state); ok && explosionResistantBlocks[name] {
+				name, hasName := s.blockNameOf(state)
+				if hasName && explosionResistantBlocks[name] {
+					continue
+				}
+				// 原版 TntBlock.onExplosionHit：被爆炸波及的 TNT 不直接消失，
+				// 而是生成 10 + random(20) tick 引信的点燃 TNT（连锁引爆）。
+				if hasName && name == tntBlockName {
+					if s.primeTntBlockFromExplosion(dim, w, bx, by, bz) {
+						destroyed++
+						updates = append(updates, protocol.EncodeBlockUpdate(bx, by, bz, int32(world.AirBlock)))
+					}
 					continue
 				}
 				if !w.SetBlock(bx, by, bz, world.AirBlock) {
