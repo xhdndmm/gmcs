@@ -982,11 +982,16 @@ func positionClearHeight(w *world.World, x, y, z, height float64) bool {
 	return !w.Collides(box)
 }
 
-// movementCollisionHeight 返回目标位置应使用的碰撞盒高度。当前姿态为
-// 爬行时固定 0.6；否则先按站立检测，被低矮空间挡住且 0.6 盒子可通过时
-// 自动进入爬行。这样服务端不会在客户端已经趴下时仍按 1.8 回拉。
+// movementCollisionHeight 返回目标位置应使用的碰撞盒高度。
+//
+// 原版碰撞盒高度只由姿态决定：站立 1.8、潜行 1.5、游泳/爬行/滑翔 0.6。
+// 撞上头顶方块不会让实体自动进入爬行姿态（只有活板门/活塞等原版机制
+// 才把玩家压成爬行），因此这里不能因为“目标位置 1.8 盒子被挡住、0.6
+// 盒子可通过”就把站立玩家的校验高度降级为 0.6：否则普通站立玩家（或
+// 作弊客户端）可以直接穿过 1 格/1.5 格高的通道。
 func (s *session) movementCollisionHeight(w *world.World, x, y, z float64) float64 {
-	if s.poseState.Load() == uint32(playerPoseCrawling+1) {
+	pose := s.poseState.Load()
+	if pose == uint32(playerPoseCrawling+1) || pose == uint32(playerPoseSwimming+1) || pose == uint32(playerPoseFallFlying+1) {
 		return 0.6
 	}
 	if s.sneaking {
@@ -994,9 +999,6 @@ func (s *session) movementCollisionHeight(w *world.World, x, y, z float64) float
 		if positionClearHeight(w, x, y, z, 1.5) {
 			return 1.5
 		}
-	}
-	if !positionClearHeight(w, x, y, z, 1.8) && positionClearHeight(w, x, y, z, 0.6) {
-		return 0.6
 	}
 	return 1.8
 }
