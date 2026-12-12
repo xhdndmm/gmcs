@@ -1170,7 +1170,11 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 		damage = stalagmiteFallDamage(fall)
 	}
 	if damage > 0 {
-		s.server.damagePlayer(s, damage, "a fall", 0, s.server.fallDamageTypeID, nil)
+		// minecraft:fall 的 death_message_type 是 fall_variants：原版死亡消息
+		// 取自 FallLocation（death.fell.accident.generic = "%s fell from a
+		// high place"），而不是近战模板“was slain by”。
+		s.server.damagePlayerWithMessage(s, damage, "a fall", 0, s.server.fallDamageTypeID, nil,
+			"%s fell from a high place")
 	}
 }
 
