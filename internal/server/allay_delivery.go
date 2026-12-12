@@ -5,6 +5,8 @@
 package server
 
 import (
+	"math"
+
 	"gmcs/internal/item"
 	"gmcs/internal/world"
 )
@@ -16,8 +18,15 @@ import (
 // 已知近似（见 allay.go 文件头）：
 //   - 目标选择只看球形半径与拾取延迟，不做原版的振动感知/物品记忆
 //     （Allay 的 Brain 用最近一次振动而非距离选物品）；
-//   - 飞行是每 tick 固定步长的直线三维移动，不做原版 Brain 的 MoveToTarget
-//     寻路、不检查方块碰撞，速度也未与反编译常量逐项对拍；
+//   - 飞行用固定的每 tick 步长沿三维空气 A* 路径靠近目标，近似原版 Brain
+//     的 MoveToTargetSink（Allay 与其它飞行生物共享的移动目标 sink）；路径
+//     按冷却重算，速度、寻路半径/节点上限与 MoveToTargetSink 的重新规划
+//     超时均未与反编译常量逐项对拍；
+//   - 飞行不会穿过实心方块：路径节点与直线步进的落点碰撞盒必须是空气；
+//     没有路径且下一步被挡住时原地等待，而不是原版寻路失败后由其它 Goal
+//     接管。碰撞检查复用通用 mobNodeClear（2 格高、1 格宽），比原版
+//     Allay 的小碰撞盒保守，1 格高缝隙里的物品因此不可达；mobNodeClear
+//     把未加载区块按空气处理，所以只保证已加载区块内不穿墙；
 //   - 拾取用 1.25 格球形距离近似“Allay 碰撞盒与物品相交”，同一 tick 从
 //     掉落物表移除并整堆转给 Allay（不复制物品）；
 //   - 投递仍是 40 tick 后在 Allay 位置掉落，没有原版的玩家物品栏投递路径；
@@ -31,13 +40,23 @@ const (
 	allayPickupRadius = 8.0
 	// allayPickupCooldownTicks 是 Allay 投递物品后的拾取冷却 tick。
 	allayPickupCooldownTicks = 40
-	// allayFlySpeed 是 Allay 朝拾取目标飞行的每 tick 步长（格/tick）。
+	// allayFlySpeed 是 Allay 沿拾取目标飞行的每 tick 步长（格/tick）。
 	// 原版 Allay 的飞行速度由 Brain 的 MoveToTargetSink 与实体属性驱动，这里
-	// 用固定 0.25 格/tick（约 5 格/秒）的直线飞行近似，未与反编译常量对拍。
+	// 用固定 0.25 格/tick（约 5 格/秒）近似，未与反编译常量对拍。
 	allayFlySpeed = 0.25
 	// allayPickupReach 是飞行接近后真正收起掉落物的距离（格，三维欧氏
 	// 距离）。原版在 Allay 碰撞盒与物品相交时拾取，这里用球形近似。
 	allayPickupReach = 1.25
+	// allayPathRefreshTicks 是取得三维路径后的重算间隔（tick）。路径存在
+	// 期间一直沿路径前进，不会每 tick 触发 A*。
+	allayPathRefreshTicks = 20
+	// allayPathFailCooldownTicks 是 A* 找不到路径后的重试间隔（tick），
+	// 避免对不可达目标每 tick 搜索。
+	allayPathFailCooldownTicks = 40
+	// allayPathMaxNodes/allayPathMaxRange 限制单次三维 A* 的规模：Allay 的
+	// 拾取半径只有 8 格，20 格范围与 512 节点足以绕开常见的墙体与门洞。
+	allayPathMaxNodes = 512
+	allayPathMaxRange = 20
 )
 
 // pendingAllayDrop 是 Allay 投递物品时待生成的掉落位置。
@@ -138,9 +157,10 @@ func allayTargetInRange(m *mob, target *itemEntity) bool {
 	return dx*dx+dy*dy+dz*dz <= allayPickupRadius*allayPickupRadius
 }
 
-// tickAllayChase 让 Allay 朝当前目标飞行一步，靠近到 allayPickupReach 后才
-// 把物品收进 AllayHeld；返回是否发生了位移。调用方持有 entityMu，并把返回值
-// 写进本 tick 的移动同步列表（客户端因此能看到 Allay 飞过去的过程）。
+// tickAllayChase 让 Allay 沿三维空气路径朝当前目标飞行一步，靠近到
+// allayPickupReach 后才把物品收进 AllayHeld；返回是否发生了位移。调用方
+// 持有 entityMu，并把返回值写进本 tick 的移动同步列表（客户端因此能看到
+// Allay 飞过去的过程）。飞行路线会绕开实心方块，找不到路径时原地等待。
 func (s *Server) tickAllayChase(m *mob, pickups *[]pendingAllayPickup) bool {
 	if m == nil || m.Kind != mobAllay || !s.itemsEnabled || m.AllayTargetID == 0 {
 		return false
@@ -160,7 +180,92 @@ func (s *Server) tickAllayChase(m *mob, pickups *[]pendingAllayPickup) bool {
 		s.allayCollect(m, target, pickups)
 		return false
 	}
-	return s.moveFlyingMobToward(m, target.X, target.Y, target.Z, allayFlySpeed)
+	return s.moveAllayFlightToward(s.worldFor(m.Dim), m, target.X, target.Y, target.Z, allayFlySpeed)
+}
+
+// moveAllayFlightToward 让 Allay 朝 (x,y,z) 飞一步：优先沿已有三维空气
+// 路径前进；没有路径时按冷却用 world.FindPath3D 规划绕障路线；只有在落点
+// 碰撞盒全部为空气时才允许直线靠近。任何分支都不会把 Allay 移进实心方块。
+//
+// 原版 Allay 通过 Brain 的 MoveToTargetSink 朝掉落物移动，这里用固定步长 +
+// 三维 A* 近似，未与反编译参数逐项对拍。调用方必须持有 entityMu。
+func (s *Server) moveAllayFlightToward(w *world.World, m *mob, x, y, z, speed float64) bool {
+	if w == nil {
+		// 没有世界/方块数据时无法判断碰撞：宁可原地等待，也不穿墙。
+		return false
+	}
+	speed *= mobMovementMultiplier(m)
+	if m.PathCooldown > 0 {
+		m.PathCooldown--
+	}
+	// 1) 沿活动路径前进；目标横向移动超过 2 格时丢弃旧路径（与 navigateMob
+	// 的失效规则一致），避免追着旧目标留下的路线飞。
+	if m.Path3D && len(m.Path) > 0 {
+		if math.Abs(m.PathGoalX-x) > 2 || math.Abs(m.PathGoalZ-z) > 2 {
+			m.Path = nil
+			m.PathStep = 0
+			m.Path3D = false
+		} else if s.followFlyingPath(w, m, speed) {
+			return true
+		} else {
+			m.Path = nil
+			m.PathStep = 0
+			m.Path3D = false
+		}
+	}
+	// 2) 没有路径且冷却结束：规划到目标方块的三维空气路径。A* 只把
+	// mobNodeClear 的节点当作可通行，因此路线会绕开实心方块。
+	if m.PathCooldown == 0 {
+		grid := func(bx, by, bz int) bool {
+			return s.mobNodeClear(w, bx, by, bz, m.Kind)
+		}
+		from := world.PathNode{X: int(math.Floor(m.X)), Y: int(math.Floor(m.Y)), Z: int(math.Floor(m.Z))}
+		goal := world.PathNode{X: int(math.Floor(x)), Y: int(math.Floor(y)), Z: int(math.Floor(z))}
+		limits := world.DefaultPath3DLimits()
+		limits.MaxNodes = allayPathMaxNodes
+		limits.MaxRange = allayPathMaxRange
+		path := world.FindPath3D(grid, from, goal, limits)
+		if len(path) > 0 {
+			m.Path = path
+			m.PathStep = 0
+			m.Path3D = true
+			m.PathGoalX, m.PathGoalZ = x, z
+			m.PathCooldown = allayPathRefreshTicks
+			if s.followFlyingPath(w, m, speed) {
+				return true
+			}
+			// 路径第一步就被方块挡住（地形刚变化）：丢弃路径，等待重算。
+			m.Path = nil
+			m.PathStep = 0
+			m.Path3D = false
+			m.PathCooldown = allayPathFailCooldownTicks
+		} else {
+			// 无路径（或目标已在 A* 到达判定的一格内）：按冷却重试，但
+			// 仍允许下面在落点净空时直线接近目标。
+			m.PathCooldown = allayPathFailCooldownTicks
+		}
+	}
+	// 3) 没有可用路径：仅当下一步落点碰撞盒净空时直线靠近；否则原地
+	// 等待（不走 moveFlyingMobTowardWorld 的“直线穿墙”回退）。
+	return s.moveAllayFlightStep(w, m, x, y, z, speed)
+}
+
+// moveAllayFlightStep 朝目标直线飞一小步；落点碰撞盒必须全部为空气，否则
+// 不移动。调用方必须持有 entityMu。
+func (s *Server) moveAllayFlightStep(w *world.World, m *mob, x, y, z, speed float64) bool {
+	dx, dy, dz := x-m.X, y-m.Y, z-m.Z
+	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	if distance < 0.05 {
+		return false
+	}
+	step := min(speed, distance)
+	nx, ny, nz := m.X+dx/distance*step, m.Y+dy/distance*step, m.Z+dz/distance*step
+	if !s.mobNodeClear(w, int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz)), m.Kind) {
+		return false
+	}
+	m.X, m.Y, m.Z = nx, ny, nz
+	m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+	return true
 }
 
 // allayCollect 把掉落物整堆移入 AllayHeld 并从 s.items 删除；调用方持有
@@ -169,6 +274,10 @@ func (s *Server) allayCollect(m *mob, target *itemEntity, pickups *[]pendingAlla
 	m.AllayHeld = target.Stack
 	m.AllayHeldTicks = allayDeliveryTicks
 	m.AllayTargetID = 0
+	// 丢弃上一目标的残余路径：投递完成后的新目标必须重新规划。
+	m.Path = nil
+	m.PathStep = 0
+	m.Path3D = false
 	delete(s.items, target.ID)
 	*pickups = append(*pickups, pendingAllayPickup{
 		itemID: target.ID, allayID: m.ID, dim: target.Dim,
