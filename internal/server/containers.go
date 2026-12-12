@@ -1081,6 +1081,10 @@ func (s *Server) broadcastContainerSlot(container *containerState, index int, st
 	}
 	container.mu.Unlock()
 	for _, viewer := range viewers {
+		if index < math.MinInt16 || index > math.MaxInt16 {
+			slog.Warn("broadcastContainerSlot: slot index out of int16 range", "index", index)
+			continue
+		}
 		viewer.tryWrite(protocol.EncodeSetContainerSlot(viewer.windowID, viewer.windowState, int16(index), stack.AppendSlot(nil)))
 	}
 }
