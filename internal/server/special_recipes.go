@@ -217,11 +217,11 @@ func bannerDuplicateRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 		return specialCraftRecipe{}, false
 	}
 	layersA, ok := first.BannerLayerCount()
-	if !ok || layersA > 6 {
+	if !ok || layersA > loomMaxBannerLayers {
 		return specialCraftRecipe{}, false
 	}
 	layersB, ok := second.BannerLayerCount()
-	if !ok || layersB > 6 {
+	if !ok || layersB > loomMaxBannerLayers {
 		return specialCraftRecipe{}, false
 	}
 	// 恰好一面有图案、一面无图案。
@@ -239,6 +239,9 @@ func bannerDuplicateRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 
 // shieldDecorationRecipe 实现 crafting_special_shielddecoration：
 // 盾牌 + 带图案旗帜 → 应用图案与底色的盾牌。
+// 层数超过织布机上限（loomMaxBannerLayers）的旗帜不匹配，与旗帜复制配方
+// 保持一致（近似：原版合法路径不可能得到超过 6 层的旗帜，此校验只影响
+// 异常/损坏组件）。
 func shieldDecorationRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 	var shieldIndex, bannerIndex = -1, -1
 	for i, stack := range grid {
@@ -270,7 +273,7 @@ func shieldDecorationRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 	}
 	banner := grid[bannerIndex]
 	layers, ok := banner.BannerLayers()
-	if !ok {
+	if !ok || len(layers) == 0 || len(layers) > loomMaxBannerLayers {
 		return specialCraftRecipe{}, false
 	}
 	color, ok := bannerItemColor(banner)

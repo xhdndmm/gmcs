@@ -55,28 +55,54 @@ type BannerLayer struct {
 	Color   int32
 }
 
-// bannerLayerCount 返回旗帜图案层数；组件缺失时为 0，损坏时 ok=false。
-func (s Stack) BannerLayerCount() (count int32, ok bool) {
-	payload, present := s.Component(ComponentBannerPatterns)
-	if !present {
-		return 0, true
-	}
-	n, offset, err := readVarInt(payload, 0)
-	if err != nil || n < 0 {
+// maxBannerPatternLayers 是 banner_patterns 组件的层数上限。
+//
+// 近似：原版 BannerPatternLayers 的 codec 不限制层数，合法路径最多也只能
+// 通过织布机得到 6 层；服务端需要一个固定上限来拒绝恶意/损坏负载造成的
+// 超大切片分配（协议层只按 65536 限制长度，这里要求更严）。
+const maxBannerPatternLayers = 64
+
+// bannerLayerColorMax 是 DyeColor 的最大 ID（16 种颜色，0–15）。
+const bannerLayerColorMax = 15
+
+// scanBannerLayers 校验 banner_patterns 负载并返回层数；visit 非空时按顺序
+// 回调节省一次解析。BannerLayerCount 与 BannerLayers 共用这一套校验，保证
+// 两个访问器对同一负载给出相同结论（层数上限、Holder 与颜色范围、尾部多余
+// 字节）。负载格式对照 1.21.11：VarInt 层数 + 每层（Holder<BannerPattern>
+// 的 inline 形式 = 注册表 ID + 1，DyeColor 的 VarInt ID）。
+func scanBannerLayers(payload []byte, visit func(pattern string, color int32)) (int32, bool) {
+	count, offset, err := readVarInt(payload, 0)
+	if err != nil || count < 0 || count > maxBannerPatternLayers {
 		return 0, false
 	}
-	for i := int32(0); i < n; i++ {
-		if _, offset, err = readVarInt(payload, offset); err != nil {
+	names := registry.SyncEntryNames("minecraft:banner_pattern")
+	for i := int32(0); i < count; i++ {
+		holder, next, err := readVarInt(payload, offset)
+		if err != nil || holder <= 0 || int(holder-1) >= len(names) {
 			return 0, false
 		}
-		if _, offset, err = readVarInt(payload, offset); err != nil {
+		color, next, err := readVarInt(payload, next)
+		if err != nil || color < 0 || color > bannerLayerColorMax {
 			return 0, false
+		}
+		offset = next
+		if visit != nil {
+			visit(names[holder-1], color)
 		}
 	}
 	if offset != len(payload) {
 		return 0, false
 	}
-	return n, true
+	return count, true
+}
+
+// BannerLayerCount 返回旗帜图案层数；组件缺失时为 0，损坏时 ok=false。
+func (s Stack) BannerLayerCount() (count int32, ok bool) {
+	payload, present := s.Component(ComponentBannerPatterns)
+	if !present {
+		return 0, true
+	}
+	return scanBannerLayers(payload, nil)
 }
 
 // BannerLayers 解析旗帜图案组件；组件缺失时返回空切片与 ok=true。
@@ -85,47 +111,40 @@ func (s Stack) BannerLayers() ([]BannerLayer, bool) {
 	if !present {
 		return nil, true
 	}
-	count, offset, err := readVarInt(payload, 0)
-	if err != nil || count < 0 || count > 64 {
-		return nil, false
-	}
-	names := registry.SyncEntryNames("minecraft:banner_pattern")
-	layers := make([]BannerLayer, 0, count)
-	for i := int32(0); i < count; i++ {
-		holder, next, err := readVarInt(payload, offset)
-		if err != nil || holder <= 0 {
-			return nil, false
-		}
-		offset = next
-		color, next, err := readVarInt(payload, offset)
-		if err != nil || color < 0 || color > 15 {
-			return nil, false
-		}
-		offset = next
-		id := holder - 1
-		if int(id) >= len(names) {
-			return nil, false
-		}
-		layers = append(layers, BannerLayer{Pattern: names[id], Color: color})
-	}
-	if offset != len(payload) {
+	layers := make([]BannerLayer, 0)
+	if _, ok := scanBannerLayers(payload, func(pattern string, color int32) {
+		layers = append(layers, BannerLayer{Pattern: pattern, Color: color})
+	}); !ok {
 		return nil, false
 	}
 	return layers, true
 }
 
 // WithBannerLayers 返回带有指定旗帜图案的副本（空切片移除组件）。
+//
+// 写回前先完整校验：图案名必须存在于 banner_pattern 同步注册表、颜色必须在
+// 0–15、层数不超过 maxBannerPatternLayers。任一层非法时返回原堆栈不变——
+// 绝不写出“层数大于实际条目数”的截断负载：那样的组件无法再被解析，物品在
+// 保存/转发后会永久损坏。原版 banner_patterns 由注册表条目构造，不存在非法
+// 层，因此本校验不改变原版可观察行为（防御性校验）。
 func (s Stack) WithBannerLayers(layers []BannerLayer) Stack {
 	if len(layers) == 0 {
 		return s.WithoutComponent(ComponentBannerPatterns)
 	}
-	dst := protocol.AppendVarInt(nil, int32(len(layers)))
-	for _, layer := range layers {
+	if len(layers) > maxBannerPatternLayers {
+		return s
+	}
+	ids := make([]int32, len(layers))
+	for i, layer := range layers {
 		id, ok := registry.SyncEntryID("minecraft:banner_pattern", layer.Pattern)
-		if !ok || layer.Color < 0 || layer.Color > 15 {
-			return s.WithComponent(ComponentBannerPatterns, dst)
+		if !ok || layer.Color < 0 || layer.Color > bannerLayerColorMax {
+			return s
 		}
-		dst = protocol.AppendVarInt(dst, id+1) // inline Holder：注册表 ID + 1
+		ids[i] = id
+	}
+	dst := protocol.AppendVarInt(nil, int32(len(layers)))
+	for i, layer := range layers {
+		dst = protocol.AppendVarInt(dst, ids[i]+1) // inline Holder：注册表 ID + 1
 		dst = protocol.AppendVarInt(dst, layer.Color)
 	}
 	return s.WithComponent(ComponentBannerPatterns, dst)
@@ -145,9 +164,11 @@ func (s Stack) BaseColor() (int32, bool) {
 }
 
 // WithBaseColor 设置旗帜底色。
+// 颜色越界时返回原堆栈不变（不写出解码阶段会被拒绝的负载，也不删除已有的
+// 合法底色）：原版 DyeColor 的取值由 codec 限定在 0–15。
 func (s Stack) WithBaseColor(color int32) Stack {
-	if color < 0 || color > 15 {
-		return s.WithoutComponent(ComponentBaseColor)
+	if color < 0 || color > bannerLayerColorMax {
+		return s
 	}
 	return s.WithComponent(ComponentBaseColor, protocol.AppendVarInt(nil, color))
 }
@@ -819,14 +840,43 @@ func appendNestedStack(dst []byte, s Stack) []byte {
 // 组件会被提升到专用字段（见 normalizeTypedComponents），其余组件
 // （含无法用专用字段精确表达的负载，如复合文本的 custom_name）保存在
 // Stack.Components 中，由 AppendSlot 按原始字节回发。
+//
+// 服务器会解析的旗帜组件（banner_patterns / base_color）先经
+// rawComponentSafe 校验：无法解码的负载直接丢弃，不落地到物品（原因见
+// rawComponentSafe）。
 func (s Stack) WithRawComponents(entries []RawComponent) Stack {
 	if len(entries) == 0 {
 		return s
 	}
 	for _, entry := range entries {
+		if !rawComponentSafe(entry) {
+			continue
+		}
 		s = s.WithComponent(entry.ID, entry.Data)
 	}
 	return s.normalizeTypedComponents()
+}
+
+// rawComponentSafe 报告一个由客户端提交的组件负载是否可以安全保存与转发。
+//
+// 目前只校验服务器会解析的旗帜组件：banner_patterns 必须能被
+// scanBannerLayers 完整解析（层数 ≤ maxBannerPatternLayers、图案 Holder 在
+// 同步注册表内、颜色 0–15），base_color 必须是 0–15。
+//
+// 原版依据：这些值在原版由组件 codec 在收包阶段校验（DyeColor.byId 对越界
+// ID 返回 null，解码失败），服务端不会保存无法重新编码的组件。近似：服务端
+// 在这里丢弃非法负载，而不是拒绝整个物品（物品本身仍可用，不静默降级其他
+// 组件）。
+func rawComponentSafe(entry RawComponent) bool {
+	switch entry.ID {
+	case ComponentBannerPatterns:
+		_, ok := scanBannerLayers(entry.Data, nil)
+		return ok
+	case ComponentBaseColor:
+		value, offset, err := readVarInt(entry.Data, 0)
+		return err == nil && offset == len(entry.Data) && value >= 0 && value <= bannerLayerColorMax
+	}
+	return true
 }
 
 // normalizeTypedComponents 返回把原始负载形式、但能用专用字段表达的组件

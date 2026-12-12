@@ -437,6 +437,12 @@ const (
 	loomPatternSlot = 2
 	loomResultSlot  = 3
 	loomSlots       = 40
+
+	// loomMaxBannerLayers 是织布机允许的旗帜图案层数上限：已满 6 层的旗帜
+	// 不再产出结果（原版依据：LoomMenu 在旗帜图案层数 ≥ 6 时清空结果槽，
+	// 客户端也不再允许继续织入）。旗帜复制与盾牌装饰沿用同一上限，
+	// 见 special_recipes.go。
+	loomMaxBannerLayers = 6
 )
 
 // loomState 是一个打开的织布机窗口。
@@ -510,7 +516,7 @@ func (st *loomState) refresh() {
 	if st.selected < 0 {
 		return
 	}
-	if layers, ok := st.banner.BannerLayerCount(); !ok || layers >= 6 {
+	if layers, ok := st.banner.BannerLayerCount(); !ok || layers >= loomMaxBannerLayers {
 		st.selected = -1
 	}
 }
@@ -519,7 +525,9 @@ func (st *loomState) refresh() {
 func (st *loomState) result() item.Stack {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.banner.IsEmpty() || st.dye.IsEmpty() || st.selected < 0 {
+	// selected 必须同时满足上下界：状态失步（例如以后的代码遗漏 refresh）时
+	// 宁可返回空结果，也不能因下标越界 panic 掉整个服务器。
+	if st.banner.IsEmpty() || st.dye.IsEmpty() || st.selected < 0 || int(st.selected) >= len(st.patterns) {
 		return item.Empty()
 	}
 	pattern, ok := patternByID(st.patterns[st.selected])
@@ -531,7 +539,7 @@ func (st *loomState) result() item.Stack {
 		return item.Empty()
 	}
 	layers, ok := st.banner.BannerLayers()
-	if !ok || len(layers) >= 6 {
+	if !ok || len(layers) >= loomMaxBannerLayers {
 		return item.Empty()
 	}
 	result := st.banner
