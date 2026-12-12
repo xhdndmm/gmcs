@@ -921,8 +921,11 @@ var mobKinds = [mobKindCount]mobStats{
 		spawnWeight: 0, passive: true, aquatic: true, ageable: true,
 	},
 	mobMannequin: {
+		// Mannequin 继承 Avatar → LivingEntity；没有覆写 getHurtSound/
+		// getDeathSound，因此使用 LivingEntity 默认的 generic 音效，而不是
+		// ArmorStand 的 hit 音效。
 		name: "minecraft:mannequin", health: 20, walkSpeed: 0, followRange: 0, damage: 0,
-		experience: 0, hurtSound: "minecraft:entity.armor_stand.hit", deathSound: "minecraft:entity.armor_stand.hit",
+		experience: 0, hurtSound: "minecraft:entity.generic.hurt", deathSound: "minecraft:entity.generic.death",
 		spawnWeight: 0, passive: true, stationary: true,
 	}}
 
@@ -1047,20 +1050,22 @@ type mob struct {
 	// nil 表示没有箱子。由 entityMu 与容器窗口共同保护，随 entities.json
 	// 持久化。
 	Storage []item.Stack
-	// Equipment 是生物的 6 个装备槽（协议顺序；自然生成时随机装备）。
+	// Equipment 是生物的 7 个协议装备槽（0–6，含 body；自然生成时随机装备）。
 	Equipment [protocol.EquipmentSlotCount]item.Stack
 	// EquipmentDropped 防止死亡后重复掉落装备。
 	EquipmentDropped bool
-	// MannequinHiddenLayers/MainHand/Pose 对应 1.21.11 Mannequin 的
-	// hidden_layers、main_hand、pose；默认隐藏全部模型层并使用右手。
-	MannequinHiddenLayers byte
-	MannequinMainHand     byte
-	MannequinPose         byte
-	MannequinImmovable    bool
-	MannequinDescription  string
-	MannequinHideDesc     bool
-	MannequinProfileName  string
-	MannequinProfileUUID  [16]byte
+	// MannequinLayers 是 1.21.11 Avatar.DATA_PLAYER_MODE_CUSTOMISATION 的
+	// 可见模型层位掩码（bit=1 显示，默认 0x7F 显示全部）；NBT/数据命令中的
+	// hidden_layers 保存它的反码列表。MainHand/Pose 对应 main_hand、pose；
+	// 默认右手、站立姿态。
+	MannequinLayers      byte
+	MannequinMainHand    byte
+	MannequinPose        byte
+	MannequinImmovable   bool
+	MannequinDescription string
+	MannequinHideDesc    bool
+	MannequinProfileName string
+	MannequinProfileUUID [16]byte
 	// MannequinProfileProperties 是 profile.properties 的顺序列表。
 	// 使用指针让非 Mannequin 生物不承担 slice header 的常驻缓存成本。
 	MannequinProfileProperties *profileProperties
@@ -1495,6 +1500,47 @@ func armadilloReducedDamage(m *mob, damage float32) float32 {
 		return 0
 	}
 	return damage
+}
+
+// mannequinPoseValid 报告 Mannequin 允许的 POSE 枚举值。对照 1.21.11
+// Mannequin.VALID_POSES：STANDING(0)、FALL_FLYING(1)、SLEEPING(2)、
+// SWIMMING(3)、CROUCHING(5)；SPIN_ATTACK(4) 等其它姿态不允许。
+func mannequinPoseValid(pose byte) bool {
+	switch pose {
+	case 0, 1, 2, 3, 5:
+		return true
+	}
+	return false
+}
+
+// mannequinVisibleLayersFromHidden 把 NBT/数据命令的 hidden_layers 位掩码
+// 转成同步元数据使用的可见层掩码。hidden_layers 的 bit=1 表示隐藏。
+func mannequinVisibleLayersFromHidden(hidden byte) byte {
+	return ^hidden & 0x7F
+}
+
+// mannequinHiddenLayersFromVisible 是 mannequinVisibleLayersFromHidden 的反向。
+func mannequinHiddenLayersFromVisible(visible byte) byte {
+	return ^visible & 0x7F
+}
+
+// normalizeMannequinState 按原版 ValueInput 读取失败时的默认值修正
+// Mannequin 状态：非法 main_hand 回退右手、非法 pose 回退站立、模型层
+// 只保留 7 个已知位、缺省描述回退官方翻译键。
+func (m *mob) normalizeMannequinState() {
+	if m == nil || m.Kind != mobMannequin {
+		return
+	}
+	m.MannequinLayers &= 0x7F
+	if m.MannequinMainHand > 1 {
+		m.MannequinMainHand = 1
+	}
+	if !mannequinPoseValid(m.MannequinPose) {
+		m.MannequinPose = 0
+	}
+	if m.MannequinDescription == "" {
+		m.MannequinDescription = "entity.minecraft.mannequin.label"
+	}
 }
 
 // profileProperty 是 Mannequin ResolvableProfile 的一个皮肤属性。

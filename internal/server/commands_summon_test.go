@@ -68,7 +68,7 @@ func TestSummonNBTAppliesToDisplayAndMannequin(t *testing.T) {
 	}
 	instance.entityMu.Unlock()
 	if mannequin == nil || mannequin.CustomName != "Test Dummy, One" ||
-		mannequin.MannequinHiddenLayers != 0 || mannequin.MannequinMainHand != 0 ||
+		mannequin.MannequinLayers != 0x7F || mannequin.MannequinMainHand != 0 ||
 		mannequin.MannequinPose != 5 || !mannequin.MannequinImmovable {
 		t.Fatalf("summoned mannequin = %+v", mannequin)
 	}

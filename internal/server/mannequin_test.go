@@ -35,7 +35,7 @@ func TestMannequinMetadataDefaultsAndMutations(t *testing.T) {
 		}
 	}
 	instance.entityMu.Lock()
-	if mannequin.MannequinHiddenLayers != 0x7F || mannequin.MannequinMainHand != 1 ||
+	if mannequin.MannequinLayers != 0x7F || mannequin.MannequinMainHand != 1 ||
 		mannequin.MannequinDescription != "entity.minecraft.mannequin.label" {
 		instance.entityMu.Unlock()
 		t.Fatalf("mannequin defaults = %+v", mannequin)
@@ -49,7 +49,7 @@ func TestMannequinMetadataDefaultsAndMutations(t *testing.T) {
 			`profile:{name:"SkinOne",id:[I;1,2,3,4],properties:[{name:"textures",value:"texture-data",signature:"signed-texture"}]}}`)
 	instance.entityMu.Lock()
 	properties := mannequin.mannequinProfileProperties()
-	if mannequin.MannequinHiddenLayers != 0 || mannequin.MannequinMainHand != 0 ||
+	if mannequin.MannequinLayers != 0x7F || mannequin.MannequinMainHand != 0 ||
 		mannequin.MannequinPose != 5 || !mannequin.MannequinImmovable ||
 		!mannequin.MannequinHideDesc || mannequin.CustomName != "Test, Dummy" ||
 		mannequin.MannequinProfileName != "SkinOne" ||
@@ -60,7 +60,7 @@ func TestMannequinMetadataDefaultsAndMutations(t *testing.T) {
 		}) {
 		instance.entityMu.Unlock()
 		t.Fatalf("mannequin after merge = hidden=%d hand=%d pose=%d immovable=%v hide=%v",
-			mannequin.MannequinHiddenLayers, mannequin.MannequinMainHand,
+			mannequin.MannequinLayers, mannequin.MannequinMainHand,
 			mannequin.MannequinPose, mannequin.MannequinImmovable, mannequin.MannequinHideDesc)
 	}
 	instance.entityMu.Unlock()
@@ -90,15 +90,18 @@ func TestMannequinProfilePayload(t *testing.T) {
 		MannequinProfileUUID:       uuid,
 		MannequinProfileProperties: &properties,
 	})
+	// name 与 id 同时存在时 ResolvableProfile 使用 Either.left(GameProfile)：
+	// bool(true) + UUID + name + properties，随后是空 PlayerSkin.Patch 的
+	// 四个 optional false。
 	want := protocol.AppendBool(nil, true)
-	want = protocol.AppendString(want, "Alex")
-	want = protocol.AppendBool(want, true)
 	want = append(want, uuid[:]...)
+	want = protocol.AppendString(want, "Alex")
 	want = protocol.AppendVarInt(want, 1)
 	want = protocol.AppendString(want, "textures")
 	want = protocol.AppendString(want, "value")
 	want = protocol.AppendBool(want, true)
 	want = protocol.AppendString(want, "sig")
+	want = append(want, 0, 0, 0, 0)
 	if !bytes.Equal(payload, want) {
 		t.Fatalf("profile payload = %x, want %x", payload, want)
 	}
@@ -151,7 +154,7 @@ func TestMannequinPersistence(t *testing.T) {
 		t.Fatal("mannequin entity type unavailable")
 	}
 	first.entityMu.Lock()
-	mannequin.MannequinHiddenLayers = 3
+	mannequin.MannequinLayers = 3
 	mannequin.MannequinMainHand = 0
 	mannequin.MannequinPose = 5
 	mannequin.MannequinImmovable = true
@@ -182,7 +185,7 @@ func TestMannequinPersistence(t *testing.T) {
 			break
 		}
 	}
-	if restored == nil || restored.MannequinHiddenLayers != 3 ||
+	if restored == nil || restored.MannequinLayers != 3 ||
 		restored.MannequinMainHand != 0 || restored.MannequinPose != 5 ||
 		!restored.MannequinImmovable || !restored.MannequinHideDesc ||
 		restored.MannequinProfileName != "Skin" ||
@@ -214,7 +217,7 @@ func TestNoAICommandAndPersistence(t *testing.T) {
 	}
 }
 
-func TestMannequinIsNotDamagedByAttack(t *testing.T) {
+func TestF24MannequinAttackDamagesAndKillCommandRemoves(t *testing.T) {
 	instance, player, _ := newExecuteTestServer(t)
 	x, y, z := instance.spawnPositionFor(world.DimensionOverworld)
 	player.setPlayerPosition(x, y, z, 0, 0)
@@ -226,8 +229,8 @@ func TestMannequinIsNotDamagedByAttack(t *testing.T) {
 	instance.entityMu.Lock()
 	health := mannequin.Health
 	instance.entityMu.Unlock()
-	if health != mobKinds[mobMannequin].health {
-		t.Fatalf("mannequin health = %v, want %v", health, mobKinds[mobMannequin].health)
+	if health >= mobKinds[mobMannequin].health {
+		t.Fatalf("mannequin health = %v, want damaged below %v", health, mobKinds[mobMannequin].health)
 	}
 	instance.handleCommand(player, `/kill @e[type=mannequin,limit=1]`)
 	instance.entityMu.Lock()

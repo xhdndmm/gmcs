@@ -404,6 +404,8 @@ type mobRecord struct {
 	// Equipment 是生物装备槽（协议顺序 0–5）。
 	Equipment []playerItem `json:"equipment,omitempty"`
 	// Mannequin 的装饰状态；旧存档缺省时使用官方默认值。
+	// MannequinHiddenLayers 是 hidden_layers 位掩码（bit=1 隐藏）；运行时
+	// 的 MannequinLayers 保存它的反码（bit=1 显示），与同步元数据一致。
 	MannequinConfigured        bool              `json:"mannequin_configured,omitempty"`
 	MannequinHiddenLayers      byte              `json:"mannequin_hidden_layers,omitempty"`
 	MannequinMainHand          byte              `json:"mannequin_main_hand,omitempty"`
@@ -439,6 +441,25 @@ type merchantOfferRecord struct {
 	SpecialPrice    int32   `json:"special_price,omitempty"`
 	Demand          int32   `json:"demand,omitempty"`
 	PriceMultiplier float32 `json:"price_multiplier,omitempty"`
+}
+
+// storedMannequinHiddenLayers 把运行时的可见模型层掩码转回存档字段的
+// hidden 位掩码；非 Mannequin 生物不写该字段。
+func storedMannequinHiddenLayers(m *mob) byte {
+	if m == nil || m.Kind != mobMannequin {
+		return 0
+	}
+	return mannequinHiddenLayersFromVisible(m.MannequinLayers)
+}
+
+// storedMannequinDescription 按 Mannequin.addAdditionalSaveData 的规则保存
+// 描述：隐藏描述时同步数据为空，只保存 hide_description；默认描述不写入。
+// 读取时空缺会回退 Mannequin.DEFAULT_DESCRIPTION。
+func storedMannequinDescription(m *mob) string {
+	if m == nil || m.MannequinHideDesc || m.MannequinDescription == "entity.minecraft.mannequin.label" {
+		return ""
+	}
+	return m.MannequinDescription
 }
 
 // storedMobEquipment 把生物装备槽转为持久化记录（空槽省略）。
@@ -686,11 +707,11 @@ func (s *Server) saveEntities() error {
 			Owner:                      m.Owner,
 			Equipment:                  storedMobEquipment(m),
 			MannequinConfigured:        true,
-			MannequinHiddenLayers:      m.MannequinHiddenLayers,
+			MannequinHiddenLayers:      storedMannequinHiddenLayers(m),
 			MannequinMainHand:          m.MannequinMainHand,
 			MannequinPose:              m.MannequinPose,
 			MannequinImmovable:         m.MannequinImmovable,
-			MannequinDescription:       m.MannequinDescription,
+			MannequinDescription:       storedMannequinDescription(m),
 			MannequinHideDesc:          m.MannequinHideDesc,
 			MannequinProfileName:       m.MannequinProfileName,
 			MannequinProfileUUID:       hex.EncodeToString(m.MannequinProfileUUID[:]),
@@ -1086,12 +1107,13 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		if kind == mobMannequin {
 			// 旧存档没有 mannequin_configured，保持官方默认值；新存档
-			// 使用完整快照，因此 hidden_layers=0、left hand、隐藏描述也能恢复。
-			m.MannequinHiddenLayers = 0x7F
+			// 使用完整快照，因此全部隐藏、left hand、隐藏描述也能恢复。
+			m.MannequinLayers = 0x7F
 			m.MannequinMainHand = 1
 			m.MannequinDescription = "entity.minecraft.mannequin.label"
 			if record.MannequinConfigured {
-				m.MannequinHiddenLayers = record.MannequinHiddenLayers
+				// 存档字段沿用 hidden_layers 位掩码，读取时取反为可见掩码。
+				m.MannequinLayers = mannequinVisibleLayersFromHidden(record.MannequinHiddenLayers)
 				m.MannequinMainHand = record.MannequinMainHand
 				m.MannequinPose = record.MannequinPose
 				m.MannequinImmovable = record.MannequinImmovable
@@ -1103,6 +1125,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 					m.MannequinProfileUUID = decoded
 				}
 			}
+			m.normalizeMannequinState()
 		}
 		if kind == mobVex {
 			m.LifeTicks = clampStoredInt(record.LifeTicks, 1, 1200)

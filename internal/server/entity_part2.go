@@ -1654,9 +1654,11 @@ func mobMetadataPackets(m *mob) [][]byte {
 		}
 	}
 	if m.Kind == mobMannequin {
+		// 索引 16 是 Avatar.DATA_PLAYER_MODE_CUSTOMISATION 的可见层掩码
+		// （不是 hidden_layers 列表）；0x7F 表示七个模型层全部显示。
 		packets = append(packets,
 			protocol.EncodeEntityMetadataHumanoidArm(m.ID, protocol.EntityMetadataPlayerMainHandIndex, int32(m.MannequinMainHand)),
-			protocol.EncodeEntityMetadataByte(m.ID, 16, m.MannequinHiddenLayers),
+			protocol.EncodeEntityMetadataByte(m.ID, 16, m.MannequinLayers),
 			protocol.EncodeEntityMetadataBool(m.ID, 18, m.MannequinImmovable),
 			protocol.EncodeEntityMetadataPose(m.ID, protocol.EntityMetadataPoseIndex, int32(m.MannequinPose)),
 			protocol.EncodeEntityMetadataProfile(m.ID, 17, mannequinProfilePayload(m)),
@@ -1666,7 +1668,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 			rawDescription := strings.TrimSpace(m.MannequinDescription)
 			if rawDescription == "entity.minecraft.mannequin.label" {
 				description = protocol.AppendNBTTranslatable(nil, rawDescription)
-			} else if strings.HasPrefix(rawDescription, "{") {
+			} else if strings.HasPrefix(rawDescription, "{") || strings.HasPrefix(rawDescription, "[") {
+				// 1.21.11 description 是 Component codec：JSON 对象与 JSON
+				// 数组都是合法组件，数组会编码成 extra 列表。
 				if component, err := encodeTellrawComponent(m.MannequinDescription); err == nil {
 					description = component
 				}
@@ -1836,24 +1840,50 @@ func (s *Server) tickArmadillo(m *mob, targets []mobTargetPlayer) []pendingPacke
 	return packets
 }
 
-// mannequinProfilePayload 编码 ResolvableProfile 的 name/id/properties
-// 三个字段。属性列表的顺序与 entries 中保存的保持一致。
+// mannequinProfilePayload 编码 ResolvableProfile 的 StreamCodec：
+//
+//	either(GAME_PROFILE, Partial.STREAM_CODEC) + PlayerSkin.Patch.STREAM_CODEC
+//
+// name 与 id 同时存在时使用完整 GameProfile（bool=true + UUID + name +
+// properties）；只有 name 或 id、或只有 properties 时使用 Partial
+// （bool=false + optional name + optional UUID + properties）。最后的
+// PlayerSkin.Patch 在本实现中恒为空，四个 optional 字段各写一个 false。
+// 属性列表顺序与 entries 中保存的一致。
 func mannequinProfilePayload(m *mob) []byte {
-	var payload []byte
-	hasName := m != nil && m.MannequinProfileName != "" && len(m.MannequinProfileName) <= 16
-	payload = protocol.AppendBool(payload, hasName)
-	if hasName {
-		payload = protocol.AppendString(payload, m.MannequinProfileName)
-	}
-	hasUUID := m != nil && m.MannequinProfileUUID != ([16]byte{})
-	payload = protocol.AppendBool(payload, hasUUID)
-	if hasUUID {
-		payload = append(payload, m.MannequinProfileUUID[:]...)
-	}
-	properties := []profileProperty(nil)
+	name := ""
+	var uuid [16]byte
+	var properties []profileProperty
 	if m != nil {
+		if len(m.MannequinProfileName) <= 16 {
+			name = m.MannequinProfileName
+		}
+		uuid = m.MannequinProfileUUID
 		properties = sanitizeProfileProperties(m.mannequinProfileProperties())
 	}
+	fullProfile := name != "" && uuid != ([16]byte{})
+	payload := protocol.AppendBool(nil, fullProfile)
+	if fullProfile {
+		payload = append(payload, uuid[:]...)
+		payload = protocol.AppendString(payload, name)
+	} else {
+		payload = protocol.AppendBool(payload, name != "")
+		if name != "" {
+			payload = protocol.AppendString(payload, name)
+		}
+		hasUUID := uuid != ([16]byte{})
+		payload = protocol.AppendBool(payload, hasUUID)
+		if hasUUID {
+			payload = append(payload, uuid[:]...)
+		}
+	}
+	payload = appendMannequinProfileProperties(payload, properties)
+	// PlayerSkin.Patch 的 body/cape/elytra/model 全部 absent。
+	return append(payload, 0, 0, 0, 0)
+}
+
+// appendMannequinProfileProperties 编码 GAME_PROFILE_PROPERTIES：数量 +
+// 每项的 name/value/optional signature。
+func appendMannequinProfileProperties(payload []byte, properties []profileProperty) []byte {
 	payload = protocol.AppendVarInt(payload, int32(len(properties)))
 	for _, property := range properties {
 		payload = protocol.AppendString(payload, property.Name)
@@ -2019,8 +2049,10 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		}
 	}
 	if kind == mobMannequin {
-		// Mannequin.defineSynchedData 默认隐藏所有模型层、右手与描述组件。
-		m.MannequinHiddenLayers = 0x7F
+		// Mannequin.defineSynchedData 把 Avatar.DATA_PLAYER_MODE_CUSTOMISATION
+		// 初始化为 ALL_LAYERS（0x7F，全部可见），主手默认右手，描述默认
+		// 为官方翻译键。
+		m.MannequinLayers = 0x7F
 		m.MannequinMainHand = 1
 		m.MannequinDescription = "entity.minecraft.mannequin.label"
 	}
@@ -2216,9 +2248,8 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if s.tryAttackInteraction(player, targetID) {
 		return
 	}
-	if s.tryAttackMannequin(player, targetID) {
-		return
-	}
+	// Mannequin 继承 Avatar → LivingEntity（不是 ArmorStand），没有覆写
+	// hurtServer；攻击必须进入下面的生命/死亡/掉落路径，而不是被吞掉。
 	if s.tryAttackItemFrame(player, targetID) {
 		return
 	}
@@ -2486,24 +2517,6 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 			s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
 		}
 	}
-}
-
-// tryAttackMannequin 消耗对 Mannequin 的攻击动作。Mannequin 是装饰性
-// Entity，不是 LivingEntity；不能进入生物生命/死亡/掉落路径。
-func (s *Server) tryAttackMannequin(player *session, targetID int32) bool {
-	if player == nil || player.isDead() {
-		return false
-	}
-	px, py, pz, _, _ := player.playerPosition()
-	dim := player.dimensionID()
-	s.entityMu.Lock()
-	defer s.entityMu.Unlock()
-	m := s.mobs[targetID]
-	if m == nil || m.Kind != mobMannequin || m.Dim != dim ||
-		!attackInReach(player, px, py, pz, m.X, m.Y, m.Z) {
-		return false
-	}
-	return true
 }
 
 // applySweepAttack 实现横扫之刃：对主目标周围 1×0.25×1 范围内的其他生物

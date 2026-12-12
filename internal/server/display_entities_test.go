@@ -51,19 +51,77 @@ func decodeDisplayMetadataIndices(t *testing.T, packet []byte) map[byte]int32 {
 			}
 			offset += size
 		case 37:
-			if offset >= len(packet) || packet[offset] != 0 {
-				t.Fatal("test profile unexpectedly has a name")
+			// ResolvableProfile.STREAM_CODEC: either(GAME_PROFILE,
+			// Partial.STREAM_CODEC) + PlayerSkin.Patch.STREAM_CODEC.
+			if offset >= len(packet) {
+				t.Fatal("profile discriminator missing")
 			}
+			fullProfile := packet[offset] != 0
 			offset++
-			if offset >= len(packet) || packet[offset] != 0 {
-				t.Fatal("test profile unexpectedly has a UUID")
+			if fullProfile {
+				offset += 16
+				nameLength, size, err := protocol.DecodeVarInt(packet[offset:])
+				if err != nil || nameLength < 0 {
+					t.Fatalf("profile name length = %d (err=%v)", nameLength, err)
+				}
+				offset += size + int(nameLength)
+			} else {
+				if offset >= len(packet) {
+					t.Fatal("profile name presence missing")
+				}
+				if packet[offset] != 0 {
+					offset++
+					nameLength, size, err := protocol.DecodeVarInt(packet[offset:])
+					if err != nil || nameLength < 0 {
+						t.Fatalf("profile name length = %d (err=%v)", nameLength, err)
+					}
+					offset += size + int(nameLength)
+				} else {
+					offset++
+				}
+				if offset >= len(packet) {
+					t.Fatal("profile UUID presence missing")
+				}
+				if packet[offset] != 0 {
+					offset += 17
+				} else {
+					offset++
+				}
 			}
-			offset++
 			properties, size, err := protocol.DecodeVarInt(packet[offset:])
-			if err != nil || properties != 0 {
-				t.Fatalf("profile properties = %d (err=%v), want 0", properties, err)
+			if err != nil || properties < 0 {
+				t.Fatalf("profile properties = %d (err=%v)", properties, err)
 			}
 			offset += size
+			for i := int32(0); i < properties; i++ {
+				for field := 0; field < 2; field++ { // name, value
+					length, size, err := protocol.DecodeVarInt(packet[offset:])
+					if err != nil || length < 0 {
+						t.Fatalf("profile property string length = %d (err=%v)", length, err)
+					}
+					offset += size + int(length)
+				}
+				if offset >= len(packet) {
+					t.Fatal("profile property signature presence missing")
+				}
+				if packet[offset] != 0 {
+					offset++
+					signatureLength, size, err := protocol.DecodeVarInt(packet[offset:])
+					if err != nil || signatureLength < 0 {
+						t.Fatalf("profile signature length = %d (err=%v)", signatureLength, err)
+					}
+					offset += size + int(signatureLength)
+				} else {
+					offset++
+				}
+			}
+			// body/cape/elytra/model patch optionals.
+			for i := 0; i < 4; i++ {
+				if offset >= len(packet) || packet[offset] != 0 {
+					t.Fatal("test profile unexpectedly has a skin patch")
+				}
+				offset++
+			}
 		case 1:
 			_, size, err = protocol.DecodeVarInt(packet[offset:])
 			if err != nil {
