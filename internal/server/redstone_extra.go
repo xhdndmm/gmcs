@@ -195,6 +195,40 @@ func (s *Server) checkDiodeUpdate(w *world.World, dim world.Dimension, pos [3]in
 	}
 }
 
+// diodeTickPriority 返回中继器/比较器计划刻的原版 TickPriority，对应
+// DiodeBlock.checkTickOnNeighbor（ComparatorBlock 使用同名副本）：
+//   - shouldPrioritize 为真时 EXTREMELY_HIGH；
+//   - 否则当前已 powered（即本次计划刻要把二极管断电）时 VERY_HIGH；
+//   - 其余情况 HIGH。
+//
+// 调用方在写回新状态之前计算优先级，因此 props 是变化前的属性（与原版
+// 读取 state.getValue(POWERED) 一致）。
+func (s *Server) diodeTickPriority(w *world.World, pos [3]int, props map[string]string) int {
+	if s.diodeShouldPrioritize(w, pos, props) {
+		return redstonePriorityExtremelyHigh
+	}
+	if props["powered"] == "true" {
+		return redstonePriorityVeryHigh
+	}
+	return redstonePriorityHigh
+}
+
+// diodeShouldPrioritize 对应原版 DiodeBlock.shouldPrioritize：输出侧
+// （facing 反方向）的方块也是二极管，且它的 facing 不指向输出方向（即
+// “二极管对着二极管输出”的情形），此时本二极管的计划刻提到最高档。
+func (s *Server) diodeShouldPrioritize(w *world.World, pos [3]int, props map[string]string) bool {
+	facing, ok := props["facing"]
+	if !ok {
+		return false
+	}
+	outputDir := oppositeDir(facing)
+	name, frontProps, ok := registry.StateProps(s.blockIfLoaded(w, offsetDir(pos, outputDir)))
+	if !ok || (name != repeaterName && name != comparatorName) {
+		return false
+	}
+	return frontProps["facing"] != outputDir
+}
+
 // repeaterDelay 解析中继器的 delay 属性（1–4，缺省 1）。
 func repeaterDelay(props map[string]string) int {
 	delay, err := strconv.Atoi(props["delay"])

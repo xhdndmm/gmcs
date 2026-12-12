@@ -38,6 +38,15 @@ const (
 	// lampOffDelayTicks 是红石灯从亮到灭的延迟（原版 4 tick）。
 	lampOffDelayTicks = 4
 
+	// 计划刻优先级取原版 TickPriority 的数值（越小越先结算）。火把用
+	// EXTREMELY_HIGH；中继器/比较器按 DiodeBlock.checkTickOnNeighbor 在
+	// EXTREMELY_HIGH / VERY_HIGH / HIGH 三档中选择（见 diodeTickPriority）；
+	// 其余方块为 NORMAL。
+	redstonePriorityExtremelyHigh = -3
+	redstonePriorityVeryHigh      = -2
+	redstonePriorityHigh          = -1
+	redstonePriorityNormal        = 0
+
 	wireName              = "minecraft:redstone_wire"
 	leverName             = "minecraft:lever"
 	lampName              = "minecraft:redstone_lamp"
@@ -49,6 +58,7 @@ const (
 	repeaterName          = "minecraft:repeater"
 	comparatorName        = "minecraft:comparator"
 	observerName          = "minecraft:observer"
+	detectorRailName      = "minecraft:detector_rail"
 )
 
 // isWireState 报告方块状态是否为红石线。
@@ -169,25 +179,30 @@ func (s *Server) scheduleRedstoneTick(dim world.Dimension, pos [3]int, ticks int
 	s.scheduleRedstoneTickPriority(dim, pos, ticks, s.redstoneBlockPriority(dim, pos))
 }
 
-// redstoneBlockPriority 返回原版计划刻优先级近似：火把最高、二极管次高，
-// 其余方块默认 NORMAL。数值越小越先结算。
+// redstoneBlockPriority 返回方块计划刻的原版 TickPriority：火把 EXTREMELY_HIGH；
+// 中继器/比较器按 DiodeBlock.checkTickOnNeighbor 的三档规则（见
+// diodeTickPriority）；其余方块 NORMAL。数值越小越先结算。
 func (s *Server) redstoneBlockPriority(dim world.Dimension, pos [3]int) int {
 	w := s.worldFor(dim)
 	if w == nil {
-		return 0
+		return redstonePriorityNormal
 	}
-	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+	name, props, ok := registry.StateProps(state)
 	if !ok {
-		return 0
+		if fallback, hasName := registry.BlockNameByState(state); hasName {
+			name = fallback
+		} else {
+			return redstonePriorityNormal
+		}
 	}
-	switch {
-	case name == redstoneTorchName || name == redstoneWallTorchName:
-		return -3
-	case name == repeaterName || name == comparatorName:
-		return -1
-	default:
-		return 0
+	switch name {
+	case redstoneTorchName, redstoneWallTorchName:
+		return redstonePriorityExtremelyHigh
+	case repeaterName, comparatorName:
+		return s.diodeTickPriority(w, pos, props)
 	}
+	return redstonePriorityNormal
 }
 
 func (s *Server) scheduleRedstoneTickPriority(dim world.Dimension, pos [3]int, ticks, priority int) {
@@ -361,7 +376,7 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 		s.tickPiston(w, key.dim, pos, state)
 	case name == tripwireName:
 		s.updateTripwireAt(w, key.dim, pos)
-	case name == "minecraft:detector_rail":
+	case name == detectorRailName:
 		s.tickDetectorRail(w, key.dim, pos, state)
 	case isDispenserBlockName(name):
 		s.tickDispenser(w, key.dim, pos, state)
@@ -385,7 +400,7 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 // tickDetectorRail 处理矿车离开后的探测铁轨脉冲结束。
 func (s *Server) tickDetectorRail(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
 	name, props, ok := registry.StateProps(state)
-	if !ok || name != "minecraft:detector_rail" || props["powered"] != "true" {
+	if !ok || name != detectorRailName || props["powered"] != "true" {
 		return
 	}
 	next := cloneProps(props)

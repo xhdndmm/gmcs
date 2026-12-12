@@ -117,11 +117,23 @@ func (s *Server) stateIsNamed(state uint16, name string) bool {
 }
 
 // isSignalSourceName 报告方块类型是否是原版意义上的“信号源”（用于比较器
-// 侧面输入 getControlInputSignal 的判断）。
+// 侧面输入 getControlInputSignal 与红石线连接判断 shouldConnectTo 的
+// state.isSignalSource()）。列表中除拉杆/按钮/压力板等经典电源外，原版
+// isSignalSource 还包含光照传感器、探测铁轨、绊线钩、全部避雷针、标靶与
+// 两种幽匿传感器（这些方块向红石线供电，红石线因此也连接它们）。
+//
+// 注意：光照传感器在本仓库注册表里没有属性状态表（不在 BlockPropertyStates
+// 中），因此它只影响红石线的连接方向，实际发射值与 tickDaylightDetector
+// 一样处于不可达状态（待注册表补齐属性状态）。
 func isSignalSourceName(name string) bool {
 	switch name {
 	case leverName, redstoneBlockName, redstoneTorchName, redstoneWallTorchName,
-		repeaterName, comparatorName, observerName:
+		repeaterName, comparatorName, observerName,
+		daylightDetectorName, detectorRailName, tripwireHookName,
+		targetBlockName, sculkSensorBlockName, calibratedSculkSensorBlockName:
+		return true
+	}
+	if isLightningRodName(name) {
 		return true
 	}
 	if buttonNames[name] {
@@ -180,12 +192,17 @@ func wireConnectionConnected(props map[string]string, dir string) bool {
 // （原版 getSignal 中“方块行为”的部分，不含导体强充能重定向）。
 func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir string) int {
 	// 幽匿传感器（sculk_sensor / calibrated_sculk_sensor）：激活期向所有方向
-	// 发射 1–15（按振动源到传感器的距离衰减，见 sculkSensorSignalStrengthFor）。
+	// 发射 1–15（按振动源到传感器的距离衰减，见 sculkSensorSignalStrengthFor），
+	// 但校准传感器不在校准输入面（facing 侧）输出，见
+	// calibratedSculkSensorBlocksOutput。
 	// 相位在 sculk.go 的运行时表中维护，方块状态不参与判定（这两个方块不在
 	// BlockPropertyStates 中）。
 	// 比较器读的是另一个通道（最近一次振动频率，见 comparatorInputSignal /
 	// sculkSensorAnalogSignal），不在这里。
 	if isSculkSensorKind(sculkBlockKindOf(state)) {
+		if calibratedSculkSensorBlocksOutput(state, dir) {
+			return 0
+		}
 		return s.sculkSensorSignal(w.Dimension(), pos)
 	}
 	// 标靶（minecraft:target）：power 属性不区分方向发射（对照原版
@@ -253,7 +270,7 @@ func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir st
 	case name == daylightDetectorName:
 		power, _ := strconv.Atoi(props["power"])
 		return power
-	case name == "minecraft:detector_rail":
+	case name == detectorRailName:
 		if props["powered"] == "true" {
 			return 15
 		}

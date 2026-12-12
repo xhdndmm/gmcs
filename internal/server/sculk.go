@@ -392,6 +392,22 @@ func (s *Server) calibratedSculkSensorCalibrationSignal(w *world.World, pos [3]i
 	return s.emittedSignal(w, offsetDir(pos, facing), facing)
 }
 
+// calibratedSculkSensorBlocksOutput 报告校准幽匿传感器是否禁止向 dir 方向的
+// 接收者发射红石：原版 CalibratedSculkSensorBlock.getSignal 在 facing 侧
+// （校准输入面，见 calibratedSculkSensorCalibrationSignal）不输出红石，
+// 避免与输入信号互相反馈。dir 沿用本仓库“接收者 → 发射者”的方向约定，
+// 因此接收者在 facing 侧时 dir == oppositeDir(facing)。
+func calibratedSculkSensorBlocksOutput(state uint16, dir string) bool {
+	if sculkBlockKindOf(state) != sculkBlockCalibratedSensor {
+		return false
+	}
+	facing, ok := calibratedSculkSensorFacingOf(state)
+	if !ok {
+		return false
+	}
+	return dir == oppositeDir(facing)
+}
+
 // setSculkSensorPhase 写回传感器的 sculk_sensor_phase 方块状态。
 func (s *Server) setSculkSensorPhase(dim world.Dimension, pos [3]int, phase sculkSensorPhase) bool {
 	w := s.worldFor(dim)

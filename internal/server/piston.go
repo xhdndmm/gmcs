@@ -5,6 +5,8 @@
 package server
 
 import (
+	"strings"
+
 	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
@@ -109,6 +111,14 @@ var pistonBlockEntityNames = map[string]bool{
 	"minecraft:trial_spawner":           true,
 	"minecraft:vault":                   true,
 	"minecraft:white_banner":            true,
+	// 以下为 1.21.11 里带方块实体、推反应又是 NORMAL（不能靠反应表拦住）
+	// 但未在上表列出的方块：告示牌/旗帜的变体按名字后缀识别
+	// （见 pistonBlockEntityName），其余逐个列出。推反应为 DESTROY 的方块
+	// （钟、头颅、装饰罐、可疑的沙子/砂砾等）由反应表直接决定被破坏，
+	// 不需要列在这里。
+	"minecraft:creaking_heart": true,
+	"minecraft:sculk_catalyst": true,
+	"minecraft:sculk_shrieker": true,
 }
 
 // pistonDirectionOrder 是原版 Direction.values() 的顺序（DOWN、UP、NORTH、
@@ -179,13 +189,33 @@ func (s *Server) pistonReaction(state uint16) registry.PushReaction {
 	return registry.PushReactionOf(prefixlessName(name))
 }
 
+// pistonBlockEntitySuffixes 是“带方块实体且推反应为 NORMAL”的方块名后缀：
+// 告示牌、悬挂告示牌、墙上的告示牌（_sign）与旗帜/墙旗（_banner）的变体逐个
+// 列举成本很高，后缀即可完整覆盖。头颅/头（_skull/_head）虽然也带方块实体，
+// 但推反应是 DESTROY，由反应表先行决定被破坏，无需在此识别。
+var pistonBlockEntitySuffixes = [...]string{"_sign", "_banner"}
+
+// pistonBlockEntityName 报告方块名是否带方块实体（原版 state.hasBlockEntity()）。
+func pistonBlockEntityName(name string) bool {
+	if pistonBlockEntityNames[name] {
+		return true
+	}
+	short := prefixlessName(name)
+	for _, suffix := range pistonBlockEntitySuffixes {
+		if strings.HasSuffix(short, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 // pistonHasBlockEntity 报告方块是否带方块实体（原版 state.hasBlockEntity()）。
 func (s *Server) pistonHasBlockEntity(state uint16) bool {
 	name, ok := s.blockNameOf(state)
 	if !ok {
 		return true
 	}
-	if pistonBlockEntityNames[name] {
+	if pistonBlockEntityName(name) {
 		return true
 	}
 	_, container := s.containerDefs[name]
@@ -937,6 +967,10 @@ func (s *Server) pistonPushEntities(w *world.World, dim world.Dimension, pos [3]
 
 	for _, player := range s.playerSnapshot() {
 		if !player.isJoined() || player.dimensionID() != dim {
+			continue
+		}
+		// 旁观者不参与碰撞也不被推动（原版 Entity.isPushable 对旁观者为 false）。
+		if player.gameModeID() == uint8(config.GameModeSpectator) {
 			continue
 		}
 		px, py, pz, yaw, pitch := player.playerPosition()
