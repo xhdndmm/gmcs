@@ -15,43 +15,57 @@ import (
 )
 
 // Allay 取物/投递：空手的 Allay 选择附近最近的一份掉落物作为目标，逐 tick
-// 朝目标飞行，进入拾取距离后才把整堆物品收进 AllayHeld；携带
-// allayDeliveryTicks 后优先交给附近玩家，放不下的部分落到安全地面。
+// 朝目标飞行，进入拾取距离后把物品收进 AllayHeld；携带物品时只寻找同物品、
+// 同 potion_contents 的堆叠并合并（原版 Allay.wantsToPickUp /
+// allayConsidersItemEqual）。携带 allayDeliveryTicks 后优先交给 liked_player，
+// 放不下的部分落到安全地面。
+//
+// 反编译依据（1.21.11 server.jar）：AllayAi.GoToWantedItem（速度 1.75、
+// DISTANCE_TO_WANTED_ITEM=32）、GoAndGiveItemsToTarget（速度 2.25、3 格内投出
+// 物品、投出后 ITEM_PICKUP_COOLDOWN_TICKS=60）、StayCloseToTarget（
+// CLOSE_ENOUGH_TO_TARGET=4、TOO_FAR_FROM_TARGET=16）、AllayAi.getLikedPlayer
+// （LIKED_PLAYER 记忆解析，64 格）与 Allay.wantsToPickUp。
 //
 // 已知近似（见 allay.go 文件头）：
-//   - 目标选择只看球形半径与拾取延迟，不做原版的振动感知/物品记忆
-//     （Allay 的 Brain 用最近一次振动而非距离选物品）；
+//   - 目标选择不做原版的振动感知（NearestItemSensor），空手时接受任意物品并
+//     沿用 gmcs 的 8 格球形半径；携带有物品时按原版规则只接受同类堆叠，
+//     半径取 DISTANCE_TO_WANTED_ITEM=32；
 //   - 飞行用固定的每 tick 步长沿三维空气 A* 路径靠近目标，近似原版 Brain
-//     的 MoveToTargetSink（Allay 与其它飞行生物共享的移动目标 sink）；路径
-//     按冷却重算，速度、寻路半径/节点上限与 MoveToTargetSink 的重新规划
-//     超时均未与反编译常量逐项对拍；
+//     的 MoveToTargetSink；路径按冷却重算，速度、寻路半径/节点上限与
+//     MoveToTargetSink 的重新规划超时均未与反编译常量逐项对拍；
 //   - 飞行不会穿过实心方块：路径节点与直线步进的落点碰撞盒必须是空气；
 //     没有路径且下一步被挡住时原地等待，而不是原版寻路失败后由其它 Goal
 //     接管。碰撞检查复用通用 mobNodeClear（2 格高、1 格宽），比原版
 //     Allay 的小碰撞盒保守，1 格高缝隙里的物品因此不可达；mobNodeClear
 //     把未加载区块按空气处理，所以只保证已加载区块内不穿墙；
-//   - 拾取用 1.25 格球形距离近似“Allay 碰撞盒与物品相交”，同一 tick 从
-//     掉落物表移除并整堆转给 Allay（不复制物品）；
-//   - 投递在 40 tick 到期后优先交给 8 格内最近的、物品栏能放下的玩家
-//     （按玩家物品栏的堆叠规则，先合并同类再占空槽）；放不下的剩余部分
-//     才落到地面。原版 Allay 用 liked_player 与 GiveItemToPlayer 行为投递，
-//     这里没有玩家偏好与 3 格交互距离建模，只用 8 格球形半径近似；
+//   - 拾取用 1.25 格球形距离近似“Allay 碰撞盒与物品相交”；整堆放得下时
+//     整批转移，放不下时只取到堆叠上限并把剩余数量留在掉落物实体上
+//     （InventoryCarrier.pickUpItem 的 addItem 语义）；
+//   - 投递在 40 tick 到期后优先交给 8 格内物品栏能放下的 liked_player，
+//     再按距离尝试其他玩家（原版只把 liked_player/liked_noteblock 当作投递
+//     目标，并在 3 格内把物品扔出去；gmcs 保留直接写入物品栏的近似）；
 //   - 地面落点用现有方块检查选择已加载区块内、下方有支撑的空气格，避免
 //     把物品写进墙里或掉进虚空；找不到安全落点时保留物品到下一 tick，
 //     而不是删除。原版物品直接落在 Allay 位置后受重力影响，没有这层检查；
-//   - 拾取冷却 40 tick 未与反编译常量对拍，只用于避免 Allay 立刻把自己
+//   - 拾取冷却是原版 ITEM_PICKUP_COOLDOWN_TICKS=60，避免 Allay 立刻把自己
 //     刚投递的物品又捡起来（掉落物本身的拾取延迟同样生效）。
 
 const (
-	// allayDeliveryTicks 是 Allay 携带物品到投递的 tick 数。
+	// allayDeliveryTicks 是 gmcs 携带物品到投递的 tick 数（近似；原版
+	// GoAndGiveItemsToTarget 的 GIVE_ITEM_TIMEOUT_DURATION=20 只是单次行为
+	// 尝试时长，物品会保留到目标可达）。
 	allayDeliveryTicks = 40
-	// allayPickupRadius 是 Allay 主动寻找掉落物的半径（格，欧氏距离）。
+	// allayPickupRadius 是空手 Allay 主动寻找掉落物的半径（格，欧氏距离）。
 	allayPickupRadius = 8.0
-	// allayPickupCooldownTicks 是 Allay 投递物品后的拾取冷却 tick。
-	allayPickupCooldownTicks = 40
+	// allayMatchingPickupRadius 是携带物品时寻找同类堆叠的半径；原版
+	// AllayAi.DISTANCE_TO_WANTED_ITEM 与 NearestItemSensor 的 XZ 半径都是 32。
+	allayMatchingPickupRadius = 32.0
+	// allayPickupCooldownTicks 是 Allay 投出物品后的拾取冷却 tick；原版
+	// GoAndGiveItemsToTarget 把 ITEM_PICKUP_COOLDOWN_TICKS 设为 60。
+	allayPickupCooldownTicks = 60
 	// allayGivePlayerRadius 是 Allay 主动把物品交给玩家的半径（格，三维
-	// 欧氏距离）。原版由 GiveItemToPlayer 行为在约 3 格内投递；本实现按
-	// 任务要求取 8 格，未与反编译常量对拍。
+	// 欧氏距离）。原版 GoAndGiveItemsToTarget 在目标 3 格内投出物品；本实现保留
+	// 既有 8 格直接写入物品栏的近似。
 	allayGivePlayerRadius = 8.0
 	// allayFlySpeed 是 Allay 沿拾取目标飞行的每 tick 步长（格/tick）。
 	// 原版 Allay 的飞行速度由 Brain 的 MoveToTargetSink 与实体属性驱动，这里
@@ -66,8 +80,9 @@ const (
 	// allayPathFailCooldownTicks 是 A* 找不到路径后的重试间隔（tick），
 	// 避免对不可达目标每 tick 搜索。
 	allayPathFailCooldownTicks = 40
-	// allayPathMaxNodes/allayPathMaxRange 限制单次三维 A* 的规模：Allay 的
-	// 拾取半径只有 8 格，20 格范围与 512 节点足以绕开常见的墙体与门洞。
+	// allayPathMaxNodes/allayPathMaxRange 限制单次三维 A* 的规模：空手拾取
+	// 半径 8 格、同类合并半径 32 格，20 格 A* 范围与 512 节点足以绕开常见的
+	// 墙体与门洞；更远的同类目标沿已有路径/直线步进接近。
 	allayPathMaxNodes = 512
 	allayPathMaxRange = 20
 )
@@ -84,6 +99,9 @@ type pendingAllayDrop struct {
 type allayGiveCandidate struct {
 	player     *session
 	distanceSq float64
+	// liked 标记该玩家是 Allay 的 liked_player（原版 getLikedPlayer）；
+	// 投递时排在其它候选之前。
+	liked bool
 }
 
 // pendingAllayGive 是一次到期的 Allay 投递。锁内只记录携带物品、玩家候选
@@ -97,21 +115,26 @@ type pendingAllayGive struct {
 }
 
 // pendingAllayPickup 是一次 Allay 拾取，用于在实体锁外广播拾取动画。
-// 物品归属在锁内就已转移（掉落物从 s.items 删除），这里只记录广播所需的
-// 位置与数量。
+// 整堆拾取时物品归属在锁内就已转移（掉落物从 s.items 删除）；部分合并时
+// 掉落物保留剩余堆叠并同步 Item 元数据。这里只记录广播所需的位置与数量。
 type pendingAllayPickup struct {
 	itemID  int32
 	allayID int32
 	dim     world.Dimension
 	x, y, z float64
 	count   int32
+	// removed 表示整堆已被搬空（Destroy 广播）；remaining 非空时是部分
+	// 拾取后仍留在地面的堆叠，需要在 Collect 动画后同步 Item 元数据。
+	removed   bool
+	remaining item.Stack
 }
 
 // tickAllayDelivery 推进 Allay 携带物品的投递倒计时；调用方持有 entityMu。
-// 到期后只清空携带并排队：锁外先尝试把物品交给 8 格内最近的玩家，剩余
-// 部分再找安全地面；没有安全落点时放回 Allay 或原地掉落（见
-// deliverAllayGive）。
-func (s *Server) tickAllayDelivery(m *mob, players []mobTargetPlayer, gives *[]pendingAllayGive) {
+// 到期后只清空携带并排队：锁外优先尝试把物品交给 8 格内的 liked_player，
+// 再按距离尝试其他玩家，剩余部分再找安全地面；没有安全落点时放回 Allay
+// 或原地掉落（见 deliverAllayGive）。equipment 收集主手装备同步包，用于
+// 通知客户端携带物品已被投出。
+func (s *Server) tickAllayDelivery(m *mob, players []mobTargetPlayer, gives *[]pendingAllayGive, equipment *[]pendingPacket) {
 	if m == nil || m.Kind != mobAllay || m.AllayHeld.IsEmpty() {
 		return
 	}
@@ -139,7 +162,11 @@ func (s *Server) tickAllayDelivery(m *mob, players []mobTargetPlayer, gives *[]p
 		if distanceSq > allayGivePlayerRadius*allayGivePlayerRadius {
 			continue
 		}
-		candidates = append(candidates, allayGiveCandidate{player: player, distanceSq: distanceSq})
+		candidates = append(candidates, allayGiveCandidate{
+			player:     player,
+			distanceSq: distanceSq,
+			liked:      allayIsLikedPlayer(m, player),
+		})
 	}
 	*gives = append(*gives, pendingAllayGive{
 		allayID: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z,
@@ -151,6 +178,11 @@ func (s *Server) tickAllayDelivery(m *mob, players []mobTargetPlayer, gives *[]p
 	m.AllayHeldTicks = 0
 	// 投递后短暂停手：否则 Allay 会在下一 tick 立刻把自己刚放下的物品捡回来。
 	m.AllayPickupCooldown = allayPickupCooldownTicks
+	if equipment != nil {
+		*equipment = append(*equipment, pendingPacket{
+			dim: m.Dim, x: m.X, z: m.Z, packet: allayHeldEquipmentMetadata(m),
+		})
+	}
 }
 
 // deliverAllayGive 在实体锁外结算一次 Allay 投递：按距离从近到远尝试玩家
@@ -161,7 +193,12 @@ func (s *Server) deliverAllayGive(give pendingAllayGive) {
 	if stack.IsEmpty() {
 		return
 	}
+	// liked_player 优先（原版 getItemDepositPosition 只把 liked_player /
+	// liked_noteblock 当作投递目标）；其他玩家仍按距离从近到远作为近似回退。
 	sort.SliceStable(give.candidates, func(i, j int) bool {
+		if give.candidates[i].liked != give.candidates[j].liked {
+			return give.candidates[i].liked
+		}
 		return give.candidates[i].distanceSq < give.candidates[j].distanceSq
 	})
 	for _, candidate := range give.candidates {
@@ -193,15 +230,24 @@ func (s *Server) deliverAllayGive(give pendingAllayGive) {
 	m := s.mobs[give.allayID]
 	restored := m != nil && !m.Dead && m.Kind == mobAllay &&
 		m.Dim == give.dim && m.AllayHeld.IsEmpty()
+	var restorePacket []byte
+	var restoreX, restoreZ float64
+	var restoreDim world.Dimension
 	if restored {
 		m.AllayHeld = stack
 		m.AllayHeldTicks = 0
+		// 投递排队时已广播过“空手”装备包；物品放回后必须再同步主手，
+		// 否则客户端会一直渲染空手直到下一次状态变化。
+		restorePacket = allayHeldEquipmentMetadata(m)
+		restoreDim, restoreX, restoreZ = m.Dim, m.X, m.Z
 	}
 	s.entityMu.Unlock()
 	if !restored {
 		s.spawnItem(give.dim, stack, give.x, give.y+0.5, give.z,
 			0, 0.15, 0, itemPickupDelayPlayer)
+		return
 	}
+	s.broadcastToNearby(restoreDim, restorePacket, restoreX, restoreZ, s.playerSnapshot())
 }
 
 // allaySafeDropPosition 返回 Allay 在 (x,y,z) 投递失败时可以安全生成
@@ -281,12 +327,34 @@ func allayDropColumnHasSupport(w *world.World, x, y, z int) bool {
 	return false
 }
 
+// allayConsidersItemEqual 对应原版 Allay.allayConsidersItemEqual：同物品且
+// potion_contents 相同。耐久、附魔、改名等其它组件不参与比较（原版只比较
+// ItemStack.isSameItem 与 POTION_CONTENTS 组件）。
+func allayConsidersItemEqual(a, b item.Stack) bool {
+	return a.ItemID == b.ItemID && a.PotionID == b.PotionID
+}
+
+// allayWantsItem 报告掉落物是否满足 Allay 的拾取条件：同维度、非空堆、
+// 已过拾取延迟；空手时接受任意物品（gmcs 近似），携带物品时只接受同类
+// 堆叠（原版 wantsToPickUp 的 allayConsidersItemEqual 分支）。
+func allayWantsItem(m *mob, target *itemEntity) bool {
+	if m == nil || target == nil || target.Dim != m.Dim ||
+		target.Stack.IsEmpty() || target.PickupDelayTicks > 0 {
+		return false
+	}
+	if m.AllayHeld.IsEmpty() {
+		return true
+	}
+	return allayConsidersItemEqual(m.AllayHeld, target.Stack)
+}
+
 // tickAllayTarget 维护 Allay 的拾取目标（只记实体 ID）；调用方持有 entityMu。
 //
-//   - 拾取冷却每 tick 递减；携带物品或仍在冷却中时没有目标；
-//   - 已有目标仍存在、同维度且未超出 allayPickupRadius 时保留，避免每 tick
-//     重新挑选导致飞行方向抖动；
-//   - 否则选择 allayPickupRadius 格内最近、已过拾取延迟的掉落物。
+//   - 拾取冷却每 tick 递减；冷却中时没有目标；
+//   - 空手时选择 allayPickupRadius 格内最近、已过拾取延迟的掉落物；
+//   - 携带物品时只在 mobGriefing 开启、堆叠还没满且掉落物同类时选目标，
+//     半径取原版 DISTANCE_TO_WANTED_ITEM=32（allayMatchingPickupRadius）；
+//   - 已有目标仍满足当前选择条件时保留，避免每 tick 重新挑选导致飞行方向抖动。
 //
 // 实际飞行与拾取见 tickAllayChase（在 AI 的飞行分支里执行，位置同步走
 // tickMobs 的常规移动广播）。
@@ -297,19 +365,31 @@ func (s *Server) tickAllayTarget(m *mob) {
 	if m.AllayPickupCooldown > 0 {
 		m.AllayPickupCooldown--
 	}
-	// 已经带着物品时不再找第二份；投递冷却中也保持空手。
-	if !m.AllayHeld.IsEmpty() || m.AllayPickupCooldown > 0 {
+	if m.AllayPickupCooldown > 0 {
 		m.AllayTargetID = 0
 		return
 	}
-	if m.AllayTargetID != 0 && allayTargetInRange(m, s.items[m.AllayTargetID]) {
-		return
+	radius := allayPickupRadius
+	if !m.AllayHeld.IsEmpty() {
+		// 原版 wantsToPickUp 要求 mobGriefing 开启且物品栏 canAddItem：
+		// gmcs 的单格携带堆叠已满时不再合并同类掉落物。
+		if !s.rules.mobGriefing.Load() || m.AllayHeld.Count >= m.AllayHeld.MaxStack() {
+			m.AllayTargetID = 0
+			return
+		}
+		radius = allayMatchingPickupRadius
+	}
+	if m.AllayTargetID != 0 {
+		target := s.items[m.AllayTargetID]
+		if allayTargetInRange(m, target, radius) && allayWantsItem(m, target) {
+			return
+		}
 	}
 	m.AllayTargetID = 0
 	var nearest *itemEntity
-	nearestDistanceSq := allayPickupRadius * allayPickupRadius
+	nearestDistanceSq := radius * radius
 	for _, e := range s.items {
-		if e.Dim != m.Dim || e.Stack.IsEmpty() || e.PickupDelayTicks > 0 {
+		if !allayWantsItem(m, e) {
 			continue
 		}
 		dx, dy, dz := e.X-m.X, e.Y-m.Y, e.Z-m.Z
@@ -326,27 +406,32 @@ func (s *Server) tickAllayTarget(m *mob) {
 }
 
 // allayTargetInRange 报告掉落物是否仍是 Allay 的有效拾取目标：仍在本 tick
-// 的掉落物表里（由调用方按 ID 取出）、同维度、非空堆且在 allayPickupRadius
-// 内。目标被其他拾取方拿走或水流冲远时返回 false，调用方据此清除目标。
-func allayTargetInRange(m *mob, target *itemEntity) bool {
+// 的掉落物表里（由调用方按 ID 取出）、同维度、非空堆且在 radius 内。
+// 目标被其他拾取方拿走或水流冲远时返回 false，调用方据此清除目标。
+func allayTargetInRange(m *mob, target *itemEntity, radius float64) bool {
 	if target == nil || m == nil || target.Dim != m.Dim || target.Stack.IsEmpty() {
 		return false
 	}
 	dx, dy, dz := target.X-m.X, target.Y-m.Y, target.Z-m.Z
-	return dx*dx+dy*dy+dz*dz <= allayPickupRadius*allayPickupRadius
+	return dx*dx+dy*dy+dz*dz <= radius*radius
 }
 
 // tickAllayChase 让 Allay 沿三维空气路径朝当前目标飞行一步，靠近到
 // allayPickupReach 后才把物品收进 AllayHeld；返回是否发生了位移。调用方
 // 持有 entityMu，并把返回值写进本 tick 的移动同步列表（客户端因此能看到
 // Allay 飞过去的过程）。飞行路线会绕开实心方块，找不到路径时原地等待。
-func (s *Server) tickAllayChase(m *mob, pickups *[]pendingAllayPickup) bool {
+func (s *Server) tickAllayChase(m *mob, pickups *[]pendingAllayPickup, equipment *[]pendingPacket) bool {
 	if m == nil || m.Kind != mobAllay || !s.itemsEnabled || m.AllayTargetID == 0 {
 		return false
 	}
 	target := s.items[m.AllayTargetID]
-	if !allayTargetInRange(m, target) {
-		// 目标消失或超出半径：放手，下一 tick 由 tickAllayTarget 重新选择。
+	radius := allayPickupRadius
+	if !m.AllayHeld.IsEmpty() {
+		radius = allayMatchingPickupRadius
+	}
+	if !allayTargetInRange(m, target, radius) || !allayWantsItem(m, target) {
+		// 目标消失、超出半径或不再同类：放手，下一 tick 由 tickAllayTarget
+		// 重新选择。
 		m.AllayTargetID = 0
 		return false
 	}
@@ -356,7 +441,7 @@ func (s *Server) tickAllayChase(m *mob, pickups *[]pendingAllayPickup) bool {
 		if target.PickupDelayTicks > 0 {
 			return false
 		}
-		s.allayCollect(m, target, pickups)
+		s.allayCollect(m, target, pickups, equipment)
 		return false
 	}
 	return s.moveAllayFlightToward(s.worldFor(m.Dim), m, target.X, target.Y, target.Z, allayFlySpeed)
@@ -492,19 +577,49 @@ func (s *Server) moveAllayFlightStep(w *world.World, m *mob, x, y, z, speed floa
 	return true
 }
 
-// allayCollect 把掉落物整堆移入 AllayHeld 并从 s.items 删除；调用方持有
-// entityMu。整堆转移因此既不会复制物品，也不会留下看不见的掉落物实体。
-func (s *Server) allayCollect(m *mob, target *itemEntity, pickups *[]pendingAllayPickup) {
-	m.AllayHeld = target.Stack
+// allayCollect 把掉落物按堆叠上限移入 AllayHeld；调用方持有 entityMu。
+// 空手时整堆收下（不超过 MaxStack）；携带同类堆叠时只取到 MaxStack，剩余数量留在掉落物实体上
+// （对应原版 InventoryCarrier.pickUpItem 的 addItem 语义，既不复制物品，
+// 也不会给客户端留下数量错误的 Item 元数据）。
+func (s *Server) allayCollect(m *mob, target *itemEntity, pickups *[]pendingAllayPickup, equipment *[]pendingPacket) {
+	taken := target.Stack.Count
+	if m.AllayHeld.IsEmpty() {
+		m.AllayHeld = target.Stack
+		if maxStack := m.AllayHeld.MaxStack(); taken > maxStack {
+			taken = maxStack
+			m.AllayHeld.Count = taken
+		}
+	} else {
+		room := m.AllayHeld.MaxStack() - m.AllayHeld.Count
+		if room <= 0 {
+			m.AllayTargetID = 0
+			return
+		}
+		taken = min(room, target.Stack.Count)
+		m.AllayHeld.Count += taken
+	}
 	m.AllayHeldTicks = allayDeliveryTicks
 	m.AllayTargetID = 0
 	// 丢弃上一目标的残余路径：投递完成后的新目标必须重新规划。
 	m.Path = nil
 	m.PathStep = 0
 	m.Path3D = false
-	delete(s.items, target.ID)
+	removed := taken >= target.Stack.Count
+	remaining := item.Stack{}
+	if removed {
+		delete(s.items, target.ID)
+	} else {
+		target.Stack.Count -= taken
+		remaining = target.Stack
+	}
 	*pickups = append(*pickups, pendingAllayPickup{
 		itemID: target.ID, allayID: m.ID, dim: target.Dim,
-		x: target.X, y: target.Y, z: target.Z, count: m.AllayHeld.Count,
+		x: target.X, y: target.Y, z: target.Z, count: taken,
+		removed: removed, remaining: remaining,
 	})
+	if equipment != nil {
+		*equipment = append(*equipment, pendingPacket{
+			dim: m.Dim, x: m.X, z: m.Z, packet: allayHeldEquipmentMetadata(m),
+		})
+	}
 }

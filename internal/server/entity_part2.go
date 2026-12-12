@@ -1634,6 +1634,11 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Kind == mobAllay && m.AllayDancing {
 		packets = append(packets, allayDancingMetadata(m.ID, true))
 	}
+	if m.Kind == mobAllay && !m.AllayHeld.IsEmpty() {
+		// 迟到跟踪/生成时让客户端看到 Allay 主手携带的物品（AllayHeld 与
+		// 通用 Equipment 分离，mobEquipmentPacket 不会包含它）。
+		packets = append(packets, allayHeldEquipmentMetadata(m))
+	}
 	if m.Kind == mobParrot && m.ParrotDancing {
 		packets = append(packets, parrotDancingMetadata(m.ID, true))
 	}
@@ -2306,6 +2311,12 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		s.entityMu.Unlock()
 		return
 	}
+	// 原版 Allay.hurtServer 对 liked_player 的伤害直接返回 false：不扣血、
+	// 不触发受击动画/无敌帧。只覆盖玩家近战路径；投掷物路径仍按箭矢结算。
+	if m.Kind == mobAllay && allayIsLikedPlayer(m, player) {
+		s.entityMu.Unlock()
+		return
+	}
 	if m.Kind == mobCreaking && m.HasHeart {
 		// 鸣骇者本体不掉血，伤害转嫁给心脏（创造模式不转嫁，保留原有的
 		// “创造模式下鸣骇者免伤”可观察行为）；旁观模式已在函数开头拦截。
@@ -2591,6 +2602,10 @@ func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Di
 	s.entityMu.Lock()
 	for _, other := range s.mobs {
 		if other.ID == targetID || other.Dead || other.Dim != dim {
+			continue
+		}
+		// liked_player 的 Allay 对该玩家的横扫伤害同样被 hurtServer 拒绝。
+		if other.Kind == mobAllay && allayIsLikedPlayer(other, player) {
 			continue
 		}
 		// 原版以目标碰撞盒 outward 1.0 × 0.25 × 1.0 判定（AABB.inflate 后

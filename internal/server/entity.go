@@ -1095,7 +1095,8 @@ type mob struct {
 	FrogTongueState    frogTongueState
 	FrogTongueTicks    int
 	FrogTongueTargetID int32
-	// DuplicationCooldown 是 Allay 复制后的冷却 tick（见 allay.go）。
+	// DuplicationCooldown 是 Allay 复制后的冷却 tick（见 allay.go）；
+	// 剩余值随 entities.json 的 duplication_cooldown 字段持久化。
 	DuplicationCooldown int
 	// AllayDancing 是最近一次同步给客户端的 Allay 跳舞元数据状态（原版
 	// DATA_DANCING，索引 16）。只在状态变化时广播，不持久化。
@@ -1112,6 +1113,13 @@ type mob struct {
 	// 目标）。只记实体 ID：位置每 tick 按 s.items 里的当前坐标重新读取，
 	// 目标消失/走远时按 ID 立即失效（见 allay_delivery.go）。
 	AllayTargetID int32
+	// AllayLikedPlayer/AllayLikedPlayerSet 是最后一次从玩家手里接过物品时
+	// 记录的 UUID（原版 Brain LIKED_PLAYER 记忆，AllayAi.getLikedPlayer 在
+	// 64 格内解析）。Set 区分“没有记忆”与全零 UUID 的测试会话。原版 Allay
+	// 的 NBT 只保存 listener 与 DuplicationCooldown，不保存 brain 记忆，
+	// 因此这两个字段不随 entities.json 持久化。
+	AllayLikedPlayer    [16]byte
+	AllayLikedPlayerSet bool
 	// CopperHeld 是铜傀儡最多携带的一件物品（见 copper_golem.go）。
 	// CopperTargetID 是旧的掉落物近似路径正在走向的实体 ID；
 	// CopperTargetTicks 用于放弃长时间不可达的掉落物目标。
@@ -2889,6 +2897,10 @@ func (s *Server) tickMobs(players []*session) {
 	var allayDrops []pendingAllayDrop
 	var allayGives []pendingAllayGive
 	var allayPickups []pendingAllayPickup
+	// allayEquipmentPackets 承载 Allay 主手装备（携带物品）变化时的 Set
+	// Equipment 包：AllayHeld 与通用 Equipment 分离，拾取/投递/死亡都只在
+	// 锁内排队，解锁后广播。
+	var allayEquipmentPackets []pendingPacket
 	// dancePackets 承载 Allay 与鹦鹉跳舞元数据的待广播包（两者都是状态变化
 	// 时才发包的表现事件）。
 	var dancePackets []pendingPacket
@@ -3020,11 +3032,15 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			if !m.AllayHeld.IsEmpty() && s.itemsEnabled {
 				// 携带中的 Allay 死亡时把物品放回地面（清空 AllayHeld 保证
-				// 死亡动画期间只掉一次）。
+				// 死亡动画期间只掉一次）。物品不写入通用 Equipment，因此不会
+				// 走 mobHasEquipment 的重复掉落；主手装备包单独清空。
 				allayDrops = append(allayDrops, pendingAllayDrop{
 					dim: m.Dim, x: m.X, y: m.Y + 0.5, z: m.Z, stack: m.AllayHeld,
 				})
 				m.AllayHeld = item.Empty()
+				allayEquipmentPackets = append(allayEquipmentPackets, pendingPacket{
+					dim: m.Dim, x: m.X, z: m.Z, packet: allayHeldEquipmentMetadata(m),
+				})
 			}
 			if m.Kind == mobCopperGolem && !m.CopperHeld.IsEmpty() && s.itemsEnabled {
 				// 铜傀儡死亡时同样把携带的一件物品放回地面，避免物品丢失。
@@ -3493,7 +3509,7 @@ func (s *Server) tickMobs(players []*session) {
 			s.tickFoxSleep(s.worldFor(m.Dim), m, playerNear, &envs)
 		}
 		if m.Kind == mobAllay {
-			s.tickAllayDelivery(m, targets, &allayGives)
+			s.tickAllayDelivery(m, targets, &allayGives, &allayEquipmentPackets)
 			s.tickAllayTarget(m)
 			if packet := s.allayDancingUpdate(m); packet != nil {
 				dancePackets = append(dancePackets, pendingPacket{
@@ -4758,7 +4774,7 @@ func (s *Server) tickMobs(players []*session) {
 				}
 				// Allay 有掉落物目标时向它飞行（位置经本函数末尾的移动同步
 				// 广播给客户端）；没有目标时保持原来的缓慢盘旋，不与之打架。
-				if m.Kind == mobAllay && s.tickAllayChase(m, &allayPickups) {
+				if m.Kind == mobAllay && s.tickAllayChase(m, &allayPickups, &allayEquipmentPackets) {
 					moved = true
 					break
 				}
@@ -4914,7 +4930,13 @@ func (s *Server) tickMobs(players []*session) {
 	// 移除的物品实体），再把实体 ID 并入下面的 Destroy 广播。
 	for _, pickup := range allayPickups {
 		s.writeToNearbyPlayers(protocol.EncodeCollect(pickup.itemID, pickup.allayID, pickup.count), pickup.dim, pickup.x, pickup.z, nil)
-		removals = append(removals, pickup.itemID)
+		if pickup.removed {
+			removals = append(removals, pickup.itemID)
+		} else if !pickup.remaining.IsEmpty() {
+			// 部分拾取：掉落物实体仍在，同步减少后的 Item 元数据。
+			s.writeToNearbyPlayers(protocol.EncodeEntityMetadataItem(
+				pickup.itemID, pickup.remaining.AppendSlot(nil)), pickup.dim, pickup.x, pickup.z, nil)
+		}
 	}
 	// 铜傀儡拾取一件物品：先广播 Collect 动画（引用尚未销毁的物品实体），
 	// 只把真正清空的掉落物并入 Destroy 广播；整堆剩余部分已通过元数据更新。
@@ -5217,6 +5239,9 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, dance := range dancePackets {
 		s.broadcastToNearby(dance.dim, dance.packet, dance.x, dance.z, players)
+	}
+	for _, equipment := range allayEquipmentPackets {
+		s.broadcastToNearby(equipment.dim, equipment.packet, equipment.x, equipment.z, players)
 	}
 	for _, env := range envs {
 		for _, packet := range env.packets {

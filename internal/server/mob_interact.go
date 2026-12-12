@@ -480,11 +480,16 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		allayDuplicate = true
 	} else if m.Kind == mobAllay && !held.IsEmpty() && m.AllayHeld.IsEmpty() {
 		// Allay 携带玩家给予的物品，40 tick 后投递（见 allay_delivery.go）。
+		// 对应原版 Allay.mobInteract 的空手 Allay 分支：setItemInHand 让客户端
+		// 渲染手持物品，并把 LIKED_PLAYER 记忆写成当前玩家 UUID。
 		// 已拿到手上的物品优先：清除正在飞向的掉落物目标。
 		m.AllayHeld = held
 		m.AllayHeld.Count = 1
 		m.AllayHeldTicks = allayDeliveryTicks
 		m.AllayTargetID = 0
+		m.AllayLikedPlayer = player.uuid
+		m.AllayLikedPlayerSet = true
+		packets = append(packets, allayHeldEquipmentMetadata(m))
 		consumed = true
 	} else if !m.Baby && mobBodyEquipmentAllowed(m.Kind, held) && mobAcceptsBodyEquipment(m, player) {
 		// body 槽一次只装备 1 件：地毯等可堆叠物品不能把整组数量写进

@@ -352,6 +352,10 @@ type mobRecord struct {
 	// （原版 Allay 的 Inventory NBT；旧存档缺少字段时按空手恢复）。
 	AllayHeld      *playerItem `json:"allay_held,omitempty"`
 	AllayHeldTicks int         `json:"allay_held_ticks,omitempty"`
+	// DuplicationCooldown 是 Allay 复制后的剩余冷却 tick（原版
+	// Allay.DuplicationCooldown NBT，DUPLICATION_COOLDOWN_TICKS=6000；
+	// 旧存档缺少字段时按 0 恢复为可复制）。
+	DuplicationCooldown int `json:"duplication_cooldown,omitempty"`
 	// CopperHeld/CopperWeatherState/CopperWeatherAt/CopperWaxed 是铜傀儡的
 	// 携带物品、氧化阶段、next_weather_age 与打蜡状态（原版 CopperGolem
 	// NBT）；CopperWeatherAt 用指针区分“旧存档缺字段”和合法的 0（oxidized
@@ -727,6 +731,7 @@ func (s *Server) saveEntities() error {
 		case mobAllay:
 			record.AllayHeld = storedMobHeldItem(m.AllayHeld)
 			record.AllayHeldTicks = m.AllayHeldTicks
+			record.DuplicationCooldown = m.DuplicationCooldown
 		case mobCopperGolem:
 			record.CopperHeld = storedMobHeldItem(m.CopperHeld)
 			record.CopperWeatherState = m.CopperWeatherState
@@ -1039,6 +1044,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			if !m.AllayHeld.IsEmpty() {
 				m.AllayHeldTicks = clampStoredInt(record.AllayHeldTicks, 0, allayDeliveryTicks)
 			}
+			m.DuplicationCooldown = clampStoredInt(record.DuplicationCooldown, 0, allayDuplicationCooldownTicks)
 		}
 		if kind == mobCopperGolem {
 			m.CopperWeatherState = min(record.CopperWeatherState, copperGolemWeatherOxidized)
