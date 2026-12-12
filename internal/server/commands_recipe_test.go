@@ -186,3 +186,54 @@ func TestRecipeCommandErrors(t *testing.T) {
 		expectSystemChat(t, conn, c.want)
 	}
 }
+
+// TestRecipeGiveTakePersistsAcrossReconnect 验证 /recipe give|take 的解锁
+// 状态写入 players.json，并在重连后恢复：give → 保存 → 重连（状态恢复）
+// → take → 保存（记录变为加锁）。
+func TestRecipeGiveTakePersistsAcrossReconnect(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.ViewDistance = 2
+	cfg.Ops = []string{"Chef"}
+	instance, conn := joinServer(t, cfg, "Chef")
+	processBarrier(t, conn)
+	player := findSession(t, instance, "Chef")
+	uuid := player.uuid
+
+	_, displayIDs := instance.recipeBook.lookupRecipe("minecraft:oak_planks")
+	if len(displayIDs) == 0 {
+		t.Fatal("配方表中缺少 minecraft:oak_planks")
+	}
+	sendCommandLine(t, conn, "/recipe give @s minecraft:oak_planks")
+	expectRecipePacketAndChat(t, conn, protocol.PlayPacketIDRecipeBookAdd, "已为 Chef 解锁配方 minecraft:oak_planks")
+	if got := player.recipeOverrideSnapshot()["minecraft:oak_planks"]; !got {
+		t.Fatal("give 后会话配方覆盖应为解锁")
+	}
+	instance.savePlayerData(player)
+	saved := readSavedPlayer(t, cfg.WorldDir, uuid)
+	if len(saved.Recipes) != 1 || saved.Recipes[0].Name != "minecraft:oak_planks" || !saved.Recipes[0].Unlocked {
+		t.Fatalf("players.json 配方记录 = %+v, want oak_planks unlocked", saved.Recipes)
+	}
+
+	// 断开并以同一 UUID 重连：记录应用回新会话。
+	addr := conn.RemoteAddr().String()
+	_ = conn.Close()
+	reconnected := joinAt(t, cfg, addr, "Chef")
+	processBarrier(t, reconnected)
+	restored := findSession(t, instance, "Chef")
+	if got := restored.recipeOverrideSnapshot()["minecraft:oak_planks"]; !got {
+		t.Fatal("重连后未恢复 give 的配方解锁状态")
+	}
+
+	sendCommandLine(t, reconnected, "/recipe take @s minecraft:oak_planks")
+	expectRecipePacketAndChat(t, reconnected, protocol.PlayPacketIDRecipeBookRemove, "已为 Chef 移除配方 minecraft:oak_planks")
+	if got, ok := restored.recipeOverrideSnapshot()["minecraft:oak_planks"]; !ok || got {
+		t.Fatal("take 后会话配方覆盖应为加锁")
+	}
+	instance.savePlayerData(restored)
+	saved = readSavedPlayer(t, cfg.WorldDir, uuid)
+	if len(saved.Recipes) != 1 || saved.Recipes[0].Name != "minecraft:oak_planks" || saved.Recipes[0].Unlocked {
+		t.Fatalf("players.json 配方记录 = %+v, want oak_planks locked", saved.Recipes)
+	}
+}

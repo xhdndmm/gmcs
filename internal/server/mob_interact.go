@@ -139,13 +139,13 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 			player.syncInventorySlot(slot)
 		}
 		// 猪鞍/快乐恶魂挽具是实体同步元数据；其他可骑乘生物暂不发送
-		// 专用装备元数据。
+		// 专用装备元数据。1.21.11 的炽足兽鞍走 EquipmentSlot.SADDLE
+		// （协议槽 7），gmcs 的 Set Equipment 只覆盖 0–6；索引 18 已是
+		// DATA_SUFFOCATING，不能再用它冒充鞍。
 		if m.Kind == mobPig {
 			s.broadcastToNearby(dim, pigSaddleMetadata(id, true), x, z, s.playerSnapshot())
 		} else if m.Kind == mobHappyGhast {
 			s.broadcastToNearby(dim, happyGhastHarnessMetadata(id, true), x, z, s.playerSnapshot())
-		} else if m.Kind == mobStrider {
-			s.broadcastToNearby(dim, striderSaddleMetadata(id, true), x, z, s.playerSnapshot())
 		}
 		return true
 	}
@@ -233,6 +233,10 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	if s.tryCureZombieVillager(player, details) {
 		return
 	}
+	// 铜傀儡：蜜脾打蜡、斧头除蜡/刮削氧化层（原版 CopperGolem.mobInteract）。
+	if s.tryCopperGolemInteraction(player, details) {
+		return
+	}
 	px, py, pz, _, _ := player.playerPosition()
 	handSlot := player.selectedHotbarSlot()
 	if details.Hand == 1 {
@@ -285,6 +289,12 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 				protocol.AppendNBTString(nil, m.CustomName)),
 			protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCustomNameVisibleIndex, true))
 		consumed = true
+	} else if m.Kind == mobIronGolem && isItem(held, ironGolemRepairItem) {
+		// 铁傀儡治疗（原版 IronGolem.mobInteract）：恢复 25 点生命、播放修复
+		// 音效，生存模式消耗 1 个铁锭；生命已满时不消耗（见 iron_golem.go）。
+		var repairPackets [][]byte
+		repairPackets, consumed = repairIronGolem(m, stats.health)
+		packets = append(packets, repairPackets...)
 	} else if m.Kind == mobOcelot && !m.Baby && !m.Tamed && !m.Trusting &&
 		registry.ItemInTag(mobTameFoodTag(m.Kind), held.ItemID) {
 		// 原版 Ocelot.mobInteract：未被信任的豹猫吃下猫食（生鳕鱼/生鲑鱼）后

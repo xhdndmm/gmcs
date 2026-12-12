@@ -6,11 +6,13 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -33,20 +35,36 @@ const itemReplaceUsage = "用法：/item replace entity <目标> <槽位> with <
 const itemReplaceSlotHint = "支持 hotbar.0–8、inventory.0–26、weapon.mainhand、weapon.offhand、" +
 	"armor.head/chest/legs/feet 或 0–40"
 
-// handleItemCommand 分派 /item replace entity|block。
+const itemModifyUsage = "用法：/item modify entity <目标> <槽位> <修饰器> | " +
+	"/item modify block <x> <y> <z> <槽位> <修饰器>（修饰器：set_count、set_damage、set_name）"
+
+const itemCommandUsage = itemReplaceUsage + " | " + itemModifyUsage
+
+// handleItemCommand 分派 /item replace 与 /item modify。
 func (s *Server) handleItemCommand(player *session, source commandSource, argument string) {
-	fields := strings.Fields(argument)
-	if len(fields) < 2 || !strings.EqualFold(fields[0], "replace") {
-		player.tryWrite(protocol.EncodeSystemChat(itemReplaceUsage))
+	fields, err := splitSummonFields(argument)
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("命令语法错误：" + err.Error()))
 		return
 	}
-	switch strings.ToLower(fields[1]) {
-	case "entity":
-		s.handleItemReplaceEntityCommand(player, source, fields)
-	case "block":
-		s.handleItemReplaceBlockCommand(player, source, fields)
+	if len(fields) < 2 {
+		player.tryWrite(protocol.EncodeSystemChat(itemCommandUsage))
+		return
+	}
+	switch strings.ToLower(fields[0]) {
+	case "replace":
+		switch strings.ToLower(fields[1]) {
+		case "entity":
+			s.handleItemReplaceEntityCommand(player, source, fields)
+		case "block":
+			s.handleItemReplaceBlockCommand(player, source, fields)
+		default:
+			player.tryWrite(protocol.EncodeSystemChat(itemReplaceUsage))
+		}
+	case "modify":
+		s.handleItemModifyCommand(player, source, fields)
 	default:
-		player.tryWrite(protocol.EncodeSystemChat(itemReplaceUsage))
+		player.tryWrite(protocol.EncodeSystemChat(itemCommandUsage))
 	}
 }
 
@@ -167,6 +185,217 @@ func (s *Server) handleItemReplaceBlockCommand(player *session, source commandSo
 	s.updateRedstoneAround(source.dim, x, y, z)
 	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 		"已将容器 %s 的槽位 %d 替换为 %s ×%d", blockName, slot, itemName, stack.Count)))
+}
+
+// itemModifier 修改一个已有物品堆栈；错误时不写回物品栏/容器。
+type itemModifier func(item.Stack) (item.Stack, error)
+
+// handleItemModifyCommand 分派 /item modify entity|block。
+func (s *Server) handleItemModifyCommand(player *session, source commandSource, fields []string) {
+	if len(fields) < 3 {
+		player.tryWrite(protocol.EncodeSystemChat(itemModifyUsage))
+		return
+	}
+	switch strings.ToLower(fields[1]) {
+	case "entity":
+		s.handleItemModifyEntityCommand(player, source, fields)
+	case "block":
+		s.handleItemModifyBlockCommand(player, source, fields)
+	default:
+		player.tryWrite(protocol.EncodeSystemChat(itemModifyUsage))
+	}
+}
+
+// handleItemModifyEntityCommand 实现 /item modify entity <目标> <槽位> <修饰器>。
+func (s *Server) handleItemModifyEntityCommand(player *session, source commandSource, fields []string) {
+	if len(fields) < 6 {
+		player.tryWrite(protocol.EncodeSystemChat(itemModifyUsage))
+		return
+	}
+	modifier, err := parseItemModifier(fields[4:])
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		return
+	}
+	targets, err := s.resolveCommandTargetsFrom(player, source, fields[2])
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		return
+	}
+	slotText := strings.ToLower(fields[3])
+	for _, target := range targets {
+		slot, ok := itemReplaceEntitySlot(target, slotText)
+		if !ok {
+			player.tryWrite(protocol.EncodeSystemChat("未知槽位：" + slotText + "（" + itemReplaceSlotHint + "）"))
+			return
+		}
+		stack := target.inventory.Get(int(slot))
+		if stack.IsEmpty() {
+			player.tryWrite(protocol.EncodeSystemChat("槽位 " + slotText + " 没有物品"))
+			return
+		}
+		modified, err := modifier(stack)
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return
+		}
+		target.inventory.Set(int(slot), modified)
+		target.tryWrite(protocol.EncodeSetPlayerInventory(slot, modified.AppendSlot(nil)))
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+			"已修改 %s 的槽位 %s 的物品：%s", target.name, slotText, commandItemLabel(modified))))
+	}
+}
+
+// handleItemModifyBlockCommand 实现 /item modify block <x> <y> <z> <槽位> <修饰器>。
+func (s *Server) handleItemModifyBlockCommand(player *session, source commandSource, fields []string) {
+	if len(fields) < 8 {
+		player.tryWrite(protocol.EncodeSystemChat(itemModifyUsage))
+		return
+	}
+	x, y, z, err := commandBlockPositionFrom(source, fields[2], fields[3], fields[4])
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+		return
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+			"Y 坐标超出世界范围（%d..%d）", world.WorldMinY, world.WorldMinY+world.WorldHeight-1)))
+		return
+	}
+	slot, err := strconv.Atoi(fields[5])
+	if err != nil || slot < 0 {
+		player.tryWrite(protocol.EncodeSystemChat("无效槽位：" + fields[5] + "（方块容器只接受数字槽位）"))
+		return
+	}
+	modifier, err := parseItemModifier(fields[6:])
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		return
+	}
+	w := s.worldFor(source.dim)
+	if w == nil {
+		player.tryWrite(protocol.EncodeSystemChat("当前维度不可用"))
+		return
+	}
+	def, blockName, ok := s.containerForState(w.BlockAt(x, y, z))
+	if !ok || def == nil {
+		name := blockName
+		if name == "" {
+			name = fmt.Sprintf("(%d, %d, %d)", x, y, z)
+		}
+		player.tryWrite(protocol.EncodeSystemChat("该方块不是容器：" + name))
+		return
+	}
+	if slot >= def.Slots {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+			"槽位超出容器范围：%d（有效范围 0–%d）", slot, def.Slots-1)))
+		return
+	}
+	entity, err := w.BlockEntityAt(x, y, z)
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("读取容器失败：" + err.Error()))
+		return
+	}
+	if len(entity.Items) < def.Slots {
+		items := make([]world.ContainerItem, def.Slots)
+		copy(items, entity.Items)
+		entity.Items = items
+	}
+	if entity.TypeID == 0 {
+		entity.TypeID = def.BlockEntityTypeID
+	}
+	stack := stackFromContainer(entity.Items[slot])
+	if stack.IsEmpty() {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("容器槽位 %d 没有物品", slot)))
+		return
+	}
+	modified, err := modifier(stack)
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		return
+	}
+	entity.Items[slot] = containerItemFromStack(modified)
+	if err := w.SetBlockEntity(x, y, z, entity); err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("写入容器失败：" + err.Error()))
+		return
+	}
+	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+		"已修改容器 %s 的槽位 %d 的物品：%s", blockName, slot, commandItemLabel(modified))))
+}
+
+// parseItemModifier 解析 /item modify 的修饰器参数。所有参数在触碰物品前
+// 完成校验，保证错误参数不会修改任何物品。
+func parseItemModifier(fields []string) (itemModifier, error) {
+	if len(fields) == 0 {
+		return nil, fmt.Errorf("缺少物品修饰器（可用：set_count、set_damage、set_name）")
+	}
+	name := strings.ToLower(fields[0])
+	switch name {
+	case "set_count":
+		if len(fields) != 2 {
+			return nil, fmt.Errorf("set_count 用法：set_count <数量>")
+		}
+		count, err := strconv.ParseInt(fields[1], 10, 32)
+		if err != nil || count < 1 {
+			return nil, fmt.Errorf("数量无效（必须为正整数）。")
+		}
+		return func(stack item.Stack) (item.Stack, error) {
+			stack.Count = int32(count)
+			if limit := stack.MaxStack(); limit > 0 && stack.Count > limit {
+				stack.Count = limit
+			}
+			return stack, nil
+		}, nil
+	case "set_damage":
+		if len(fields) != 2 {
+			return nil, fmt.Errorf("set_damage 用法：set_damage <0..1>")
+		}
+		fraction, err := strconv.ParseFloat(fields[1], 64)
+		if err != nil || math.IsNaN(fraction) || math.IsInf(fraction, 0) || fraction < 0 || fraction > 1 {
+			return nil, fmt.Errorf("耐久比例无效（必须在 0..1 之间）。")
+		}
+		return func(stack item.Stack) (item.Stack, error) {
+			maxDamage, ok := registry.MaxDamage(stack.ItemID)
+			if !ok || maxDamage <= 0 {
+				return stack, fmt.Errorf("物品没有耐久")
+			}
+			damage := int32(math.Floor(fraction * float64(maxDamage-1)))
+			if damage < 0 {
+				damage = 0
+			}
+			if damage > maxDamage-1 {
+				damage = maxDamage - 1
+			}
+			stack.Damage = damage
+			return stack, nil
+		}, nil
+	case "set_name":
+		if len(fields) < 2 {
+			return nil, fmt.Errorf("set_name 用法：set_name <文本>")
+		}
+		text := strings.Trim(strings.TrimSpace(strings.Join(fields[1:], " ")), `"'`)
+		if text == "" {
+			return nil, fmt.Errorf("set_name 文本不能为空")
+		}
+		if len(text) > 256 {
+			return nil, fmt.Errorf("set_name 文本过长（最多 256 字节）")
+		}
+		return func(stack item.Stack) (item.Stack, error) {
+			stack.CustomName = text
+			return stack, nil
+		}, nil
+	default:
+		return nil, fmt.Errorf("未知物品修饰器：%s（可用：set_count、set_damage、set_name）", fields[0])
+	}
+}
+
+// commandItemLabel 返回命令反馈使用的物品名与数量。
+func commandItemLabel(stack item.Stack) string {
+	name, ok := registry.ItemName(stack.ItemID)
+	if !ok {
+		name = fmt.Sprintf("#%d", stack.ItemID)
+	}
+	return fmt.Sprintf("%s ×%d", name, stack.Count)
 }
 
 // parseItemReplaceStack 解析物品名与数量并按堆叠上限截断。

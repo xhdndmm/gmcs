@@ -1042,6 +1042,74 @@ func (w *World) BiomeAt(x, z int) (uint16, bool) {
 	return chunk.ColumnBiome(x&(SectionSize-1), z&(SectionSize-1)), true
 }
 
+// SetBiome 设置方块列 (x, z) 所属的 4×4 群系单元，并在群系变化时把区块
+// 标记为待保存。区块不在内存时会按正常路径加载/生成；失败返回 false。
+func (w *World) SetBiome(x, z int, biome uint16) bool {
+	chunk, err := w.Chunk(floorDiv(x, SectionSize), floorDiv(z, SectionSize))
+	if err != nil {
+		return false
+	}
+	if !chunk.SetBiomeCell(floorMod(x, SectionSize), floorMod(z, SectionSize), biome) {
+		return false
+	}
+	w.MarkDirty(chunk)
+	return true
+}
+
+// SetBiomeArea 批量设置方块矩形 [minX, maxX]×[minZ, maxZ] 覆盖的 4×4
+// 群系单元，返回发生变化的单元数量。所有区块先加载成功后再写入，避免
+// 中途失败留下部分修改；每个被修改的区块只标记一次待保存。
+func (w *World) SetBiomeArea(minX, minZ, maxX, maxZ int, biome uint16) (int, error) {
+	if minX > maxX {
+		minX, maxX = maxX, minX
+	}
+	if minZ > maxZ {
+		minZ, maxZ = maxZ, minZ
+	}
+	type chunkBiomeRange struct {
+		chunk                  *Chunk
+		minX, minZ, maxX, maxZ int
+	}
+	ranges := make([]chunkBiomeRange, 0)
+	for chunkZ := floorDiv(minZ, SectionSize); chunkZ <= floorDiv(maxZ, SectionSize); chunkZ++ {
+		for chunkX := floorDiv(minX, SectionSize); chunkX <= floorDiv(maxX, SectionSize); chunkX++ {
+			chunk, err := w.Chunk(chunkX, chunkZ)
+			if err != nil {
+				return 0, err
+			}
+			localMinX := 0
+			if minX > chunkX*SectionSize {
+				localMinX = floorMod(minX, SectionSize)
+			}
+			localMaxX := SectionSize - 1
+			if maxX < chunkX*SectionSize+SectionSize-1 {
+				localMaxX = floorMod(maxX, SectionSize)
+			}
+			localMinZ := 0
+			if minZ > chunkZ*SectionSize {
+				localMinZ = floorMod(minZ, SectionSize)
+			}
+			localMaxZ := SectionSize - 1
+			if maxZ < chunkZ*SectionSize+SectionSize-1 {
+				localMaxZ = floorMod(maxZ, SectionSize)
+			}
+			ranges = append(ranges, chunkBiomeRange{
+				chunk: chunk, minX: localMinX, minZ: localMinZ, maxX: localMaxX, maxZ: localMaxZ,
+			})
+		}
+	}
+	changed := 0
+	for _, entry := range ranges {
+		count := entry.chunk.SetBiomeCellRange(entry.minX, entry.minZ, entry.maxX, entry.maxZ, biome)
+		if count == 0 {
+			continue
+		}
+		w.MarkDirty(entry.chunk)
+		changed += count
+	}
+	return changed, nil
+}
+
 // Flush 把所有待保存的区块写入磁盘。
 // 编码 + 压缩在锁内完成（区块数据在锁内保持一致性）；磁盘 IO 在锁外执行。
 // 保存失败的区块会被重新标记为待保存以便重试。可被多个 goroutine 并发调用。

@@ -13,7 +13,9 @@ import (
 
 // 1.21.11（协议 774）Play 阶段的包 ID（仅列出当前实现使用的部分）。
 const (
-	PlayPacketIDDisconnect           = 0x20 // clientbound
+	PlayPacketIDDisconnect = 0x20 // clientbound
+	// PlayPacketIDTransfer 是 Transfer（要求客户端连接另一台服务器）。
+	PlayPacketIDTransfer             = 0x7F // clientbound
 	PlayPacketIDCooldown             = 0x16 // clientbound
 	PlayPacketIDGameEvent            = 0x26 // clientbound
 	PlayPacketIDKeepAlive            = 0x2B // clientbound
@@ -267,6 +269,14 @@ func EncodeSystemChatComponent(component []byte, overlay bool) []byte {
 func EncodePlayDisconnect(reason string) []byte {
 	packet := AppendVarInt(nil, int32(PlayPacketIDDisconnect))
 	return AppendNBTString(packet, reason)
+}
+
+// EncodeTransfer 编码 Transfer 包：host 是目标服务器地址（协议字符串），
+// port 是 VarInt 端口。客户端收到后断开当前连接并连接目标服务器。
+func EncodeTransfer(host string, port int32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDTransfer))
+	packet = AppendString(packet, host)
+	return AppendVarInt(packet, port)
 }
 
 // EncodePlayDisconnectTranslatable 编码 Play 阶段的 Disconnect 包，
@@ -703,42 +713,22 @@ func ParseSetCarriedItem(packet []byte) (int32, error) {
 var errUnsupportedComponents = errors.New("item with unsupported data components")
 
 // CreativeSlot 是 Set Creative Mode Slot 中解析出的物品堆栈。
-// 只保留能由 item.Stack 原样往返的组件（见 creativeSlotComponentAllowed）；
-// 其他组件会返回 errUnsupportedComponents，避免把带附魔/耐久等组件的物品
-// 静默降级成默认物品。
+// Components 保存所有能解析的数据组件原始负载（含 damage、custom_name、
+// enchantments、trim 等带专用字段的组件）；服务端通过 item.Stack 的
+// 专用字段或原始负载原样回发。组件 ID 本身未知（decodeComponentPayload
+// 没有长度规则）时返回 errUnsupportedComponents，不能猜测负载长度。
 type CreativeSlot struct {
 	Slot     int
 	ItemID   int32
 	Count    int32
 	PotionID int32 // 1-based 药水 ID（0 表示没有 potion_contents 覆盖）
-	// Components 保存所有可保留组件的原始负载（含 potion_contents），
+	// Components 保存所有已解析组件的原始负载（含 potion_contents），
 	// 供 item.Stack 原样保存并转发给其他客户端。
 	Components []RawComponent
 }
 
 // potionContentsComponentID 是 minecraft:potion_contents 的 data component ID。
 const potionContentsComponentID = 49
-
-// creativeSlotComponentAllowed 是创造模式槽位的组件白名单：
-// decodeComponentPayload 能解析、且 item.Stack 能原样往返的组件。
-//
-// 带专用字段的组件（damage 3、repair_cost 19、custom_name 6、enchantments 13、
-// stored_enchantments 41、trim 54）虽然能解析，但 item.Stack 用专用字段编码它们，
-// 而 ParseSetCreativeSlot 只填 PotionID：保留原始负载会让 Slot 编码回写 0/空值
-// （附魔、耐久被静默清零）。因此这些 ID 整包拒绝，与 errUnsupportedComponents
-// 的既有约定一致：宁可拒绝，不静默降级。potion_contents 例外：它解析成
-// CreativeSlot.PotionID，能原样回写。山羊角的 instrument（59）由 item.Stack 以
-// 原始负载保存并原样写回，因此也允许。
-func creativeSlotComponentAllowed(id int32) bool {
-	switch id {
-	case potionContentsComponentID, componentDyedColor, componentMapID, componentMapPostProcessing,
-		componentSuspiciousStewEffect, componentWrittenBookContent, componentFireworkExplosion,
-		componentFireworks, componentBannerPatterns, componentBaseColor, componentPotDecorations,
-		componentContainer, componentInstrument:
-		return true
-	}
-	return false
-}
 
 // ParseSetCreativeSlot 解析 Set Creative Mode Slot 包。
 // 返回槽位、物品 ID、数量与可保留的组件；数量为 0 表示清空槽位。
@@ -784,9 +774,6 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 			return result, err
 		}
 		offset = next
-		if !creativeSlotComponentAllowed(componentID) {
-			return result, errUnsupportedComponents
-		}
 		start := offset
 		end, err := decodeComponentPayload(packet, offset, componentID)
 		if err != nil {

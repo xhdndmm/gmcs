@@ -183,7 +183,15 @@ func ReleaseRegionHandlesUnder(dir string) {
 // version 17 起方块实体追加蜂箱蜜蜂列表（数量 + 每只 ticks/min_ticks）；
 // version 18 起方块实体追加装饰罐四个图案物品 ID；
 // version 19 起方块实体追加营火 4 个食物槽的烹饪进度与总时长（各 4 × uvarint）；
-// version 20 起追加雕纹书架的最后交互槽位（uvarint，0 表示从未交互）。
+// version 20 起追加雕纹书架的最后交互槽位（uvarint，0 表示从未交互）；
+// version 21 起方块实体追加试炼刷怪笼/宝库运行时状态：
+//
+//	试炼刷怪笼：flags uvarint（bit0 Starting / bit1 Active / bit2 Ominous /
+//	  bit3 OminousReward）| cooldown | rewardTicks | ejectTicks（各 uvarint）|
+//	  mobCount uvarint + mobCount × 实体 ID（uvarint，已排序）；
+//	宝库：flags uvarint（bit0 Ominous）| unlockTicks uvarint | 开启者 UUID 16B |
+//	  rewardedCount uvarint + rewardedCount × 玩家 UUID 16B（已排序）。
+//
 // 头部、坐标、群系与旧版方块状态为大端；v13 位流按 little-endian u64 存储。
 // 负载使用 zlib 压缩（区域文件压缩类型 2）。
 const (
@@ -202,8 +210,9 @@ const (
 	// v7 追加槽位附魔列表，v8 追加槽位纹饰图案/材质名，v9 追加漏斗传送冷却，
 	// v10 追加末地折跃门目标，v14 追加以 nibble 数组保存的天空光/方块光，
 	// v15 追加槽位原始数据组件，v16 追加讲台页码，v17 追加蜂箱蜜蜂，v18 追加装饰罐图案，
-	// v19 追加营火 4 槽烹饪进度/总时长，v20 追加雕纹书架最后交互槽位。
-	chunkVersion = 20
+	// v19 追加营火 4 槽烹饪进度/总时长，v20 追加雕纹书架最后交互槽位，
+	// v21 追加试炼刷怪笼/宝库运行时状态。
+	chunkVersion = 21
 	// maxChunkPayload 是解压后区块负载的大小上限（防压缩炸弹）。
 	maxChunkPayload = 1 << 20
 	// maxStoredNameLength 是容器槽位自定义名称的存储长度上限（协议字符串上限）。
@@ -211,6 +220,11 @@ const (
 	// maxStoredEnchantments 是容器槽位附魔数量的存储上限（附魔总量不超过
 	// 注册表条目数，这里留出充足余量以防损坏数据造成超大分配）。
 	maxStoredEnchantments = 128
+	// maxStoredTrialSpawnerMobs 是试炼刷怪笼持久化生物 ID 数量的存储上限
+	// （运行时单次激活最多 4 只，留出余量以防损坏数据造成超大分配）。
+	maxStoredTrialSpawnerMobs = 64
+	// maxStoredVaultRewarded 是宝库已领取玩家 UUID 数量的存储上限。
+	maxStoredVaultRewarded = 4096
 )
 
 // regionSlot 返回区块在区域文件中的槽位（0..1023）。
@@ -577,11 +591,13 @@ func encodeChunkPayload(chunk *Chunk) []byte {
 		size += 31 + len(entity.Items)*10
 		size += len(entity.SpawnerEntity) + 2 + 5*5
 		size += len(entity.LootTable) + 2
-		size += 5                       // 讲台页码（v16）
-		size += 5 + len(entity.Bees)*10 // 蜜蜂列表（v17）
-		size += 4 * 5                   // 装饰罐图案（v18）
-		size += 8 * 5                   // 营火烹饪进度/总时长（v19，各 4 个 varint）
-		size += 5                       // 雕纹书架最后交互槽位（v20）
+		size += 5                                     // 讲台页码（v16）
+		size += 5 + len(entity.Bees)*10               // 蜜蜂列表（v17）
+		size += 4 * 5                                 // 装饰罐图案（v18）
+		size += 8 * 5                                 // 营火烹饪进度/总时长（v19，各 4 个 varint）
+		size += 5                                     // 雕纹书架最后交互槽位（v20）
+		size += 21 + len(entity.TrialSpawnerMobIDs)*5 // 试炼刷怪笼运行时状态（v21）
+		size += 27 + len(entity.VaultRewarded)*16     // 宝库运行时状态（v21）
 		for _, line := range entity.FrontText {
 			size += len(line) + 2
 		}
@@ -730,6 +746,51 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 		}
 		// 雕纹书架最后交互槽位（v20；非雕纹书架为 0）。
 		offset += binary.PutUvarint(dst[offset:], uint64(uint32(entity.ChiseledBookshelfLastSlot)))
+		// 试炼刷怪笼运行时状态（v21）。
+		trialFlags := uint64(0)
+		if entity.TrialSpawnerStarting {
+			trialFlags |= 1
+		}
+		if entity.TrialSpawnerActive {
+			trialFlags |= 2
+		}
+		if entity.TrialSpawnerOminous {
+			trialFlags |= 4
+		}
+		if entity.TrialSpawnerOminousReward {
+			trialFlags |= 8
+		}
+		offset += binary.PutUvarint(dst[offset:], trialFlags)
+		for _, value := range []int32{entity.TrialSpawnerCooldown, entity.TrialSpawnerRewardTicks, entity.TrialSpawnerEjectTicks} {
+			offset += binary.PutUvarint(dst[offset:], uint64(uint32(value)))
+		}
+		mobIDs := append([]int32(nil), entity.TrialSpawnerMobIDs...)
+		sort.Slice(mobIDs, func(i, j int) bool { return mobIDs[i] < mobIDs[j] })
+		offset += binary.PutUvarint(dst[offset:], uint64(len(mobIDs)))
+		for _, id := range mobIDs {
+			offset += binary.PutUvarint(dst[offset:], uint64(uint32(id)))
+		}
+		// 宝库运行时状态（v21）。
+		vaultFlags := uint64(0)
+		if entity.VaultOminous {
+			vaultFlags = 1
+		}
+		offset += binary.PutUvarint(dst[offset:], vaultFlags)
+		offset += binary.PutUvarint(dst[offset:], uint64(uint32(entity.VaultUnlockTicks)))
+		offset += copy(dst[offset:], entity.VaultPlayerUUID[:])
+		rewarded := append([][16]byte(nil), entity.VaultRewarded...)
+		sort.Slice(rewarded, func(i, j int) bool {
+			for k := 0; k < len(rewarded[i]); k++ {
+				if rewarded[i][k] != rewarded[j][k] {
+					return rewarded[i][k] < rewarded[j][k]
+				}
+			}
+			return false
+		})
+		offset += binary.PutUvarint(dst[offset:], uint64(len(rewarded)))
+		for _, id := range rewarded {
+			offset += copy(dst[offset:], id[:])
+		}
 	}
 	return offset
 }

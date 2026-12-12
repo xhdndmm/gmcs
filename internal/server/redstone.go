@@ -816,6 +816,9 @@ func (s *Server) refreshRedstoneConsumers(w *world.World, dim world.Dimension, p
 			s.checkTorchUpdate(w, dim, candidate, state)
 		case isTrapdoorState(state), isDoorState(state), isFenceGateState(state):
 			s.refreshOpenable(w, dim, candidate, state)
+		case isShelfState(state):
+			// 架子：powered 随邻居红石信号变化（原版 ShelfBlock 的布尔属性）。
+			s.refreshShelfAt(dim, w, candidate)
 		case isHopperState(state):
 			s.refreshHopperEnabled(w, candidate, state)
 		case isRailState(state):

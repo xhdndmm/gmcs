@@ -262,6 +262,21 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 	}
 	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
+	// 村民把生物攻击写入简化 gossip；负声望本身由 tickMobs 的村庄条件
+	// 检查消费（见 ai_village.go）。
+	if m.Kind == mobVillager && m.Health > 0 && source != nil && source != m {
+		s.recordVillagerGossipLocked(m, mobKinds[source.Kind].name)
+	}
+	// 狼的生命值与尾巴角度随伤害变化；伤害路径立即同步，tickMobs 也会
+	// 兜底覆盖箭矢/爆炸/命令等其它来源。
+	if m.Kind == mobWolf && m.Health > 0 {
+		if packet := wolfHealthUpdateLocked(m); packet != nil {
+			env.packets = append(env.packets, packet)
+		}
+		if packet := wolfTailAngleUpdateLocked(m); packet != nil {
+			env.packets = append(env.packets, packet)
+		}
+	}
 	// 犰狳受击后的状态迁移（原版 Armadillo.actuallyHurt）：生物攻击者刷新
 	// 危险记忆并让 idle 进入 rolling；panic_environmental_causes 则强制展开。
 	// damageMob 不携带实体来源时，mob_attack/player_attack 伤害类型仍表示

@@ -425,28 +425,41 @@ func (s *Server) tickMaps(players []*session) {
 	}
 }
 
-// applyMapPostProcessing 在制图台取走结果时更新地图缩放/锁定状态。
-func (s *Server) applyMapPostProcessing(stack item.Stack) {
+// applyMapPostProcessing 在制图台取走结果时应用 map_post_processing 组件：
+// SCALE 提升地图缩放，LOCK 锁定地图；返回移除该组件后的结果物品（原版
+// CartographyTableMenu 在取走时移除组件，避免同一物品重复应用）。
+// player 非空且地图状态确实改变时，立即向该玩家发送 Map Item Data。
+func (s *Server) applyMapPostProcessing(player *session, stack item.Stack) item.Stack {
+	cleaned := stack
+	flag, hasFlag := stack.MapPostProcessing()
+	if !hasFlag {
+		return cleaned
+	}
+	cleaned = stack.WithMapPostProcessing(-1)
 	id, ok := stack.MapID()
 	if !ok {
-		return
-	}
-	flag, ok := stack.MapPostProcessing()
-	if !ok {
-		return
+		return cleaned
 	}
 	s.mapMu.Lock()
-	defer s.mapMu.Unlock()
 	state := s.maps[id]
-	if state == nil {
-		return
-	}
-	switch flag {
-	case 1: // SCALE
-		if state.Scale < mapMaxScale {
-			state.Scale++
+	changed := false
+	if state != nil {
+		switch flag {
+		case 1: // SCALE
+			if state.Scale < mapMaxScale {
+				state.Scale++
+				changed = true
+			}
+		case 0: // LOCK
+			if !state.Locked {
+				state.Locked = true
+				changed = true
+			}
 		}
-	case 0: // LOCK
-		state.Locked = true
 	}
+	s.mapMu.Unlock()
+	if changed && player != nil {
+		s.sendMapUpdate(player, cleaned)
+	}
+	return cleaned
 }

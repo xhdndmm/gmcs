@@ -5,6 +5,7 @@
 package server
 
 import (
+	"log/slog"
 	"math"
 
 	"gmcs/internal/config"
@@ -245,7 +246,8 @@ func (s *Server) fillBeeHive(w *world.World, dim world.Dimension, x, y, z float6
 // tryUseBeeHive 处理满蜜蜂箱/蜂巢的采集（原版 BeehiveBlock.useItemOn）：
 // 剪刀优先，掉落 3 个蜜脾并损耗 1 点耐久；否则玻璃瓶取 1 个蜂蜜瓶。两者都
 // 把 honey_level 重置为 0 并广播方块更新/音效。蜂蜜未满返回 false，让调用方
-// 继续其它交互。服务端不建模蜜蜂被激怒，这是已知限制。
+// 继续其它交互。采集本身不建模蜜蜂出巢/被激怒（已知限制）；蜜蜂激怒只建模在
+// 蜂箱/蜂巢被破坏时（见 releaseBeehiveBees）。
 func (s *Server) tryUseBeeHive(player *session, w *world.World, dim world.Dimension, x, y, z int, current uint16) bool {
 	name, props, ok := registry.StateProps(current)
 	if !ok || (name != "minecraft:bee_nest" && name != "minecraft:beehive") || props["honey_level"] != "5" {
@@ -302,4 +304,55 @@ func (s *Server) playBeeHiveSound(dim world.Dimension, x, y, z int, soundName st
 	s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
 		float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 1, 1, 0),
 		dim, float64(x)+0.5, float64(z)+0.5, nil)
+}
+
+// releaseBeehiveBees 处理蜂箱/蜂巢被玩家破坏时的蜜蜂释放
+// （原版 BeehiveBlock.playerDestroy → BeehiveBlockEntity.emptyAllLivingFromHive）：
+// 读出方块实体里持久化的 bees 列表，删除该方块实体，按条目数量在原位置生成蜜蜂
+// 并把它们激怒（原版只在玩家距蜂箱 4 格内时给蜜蜂设置目标，且蜂箱下方有营火时
+// 改为“出巢后 400 tick 不回巢”）。
+//
+// silkTouch=true（精准采集）时蜜蜂随方块保留：只清除方块实体、不释放，gmcs
+// 不把 bees 数据复制到掉落的蜂箱物品上（已知限制）。
+//
+// 已知近似：生成的蜜蜂统一位于方块中心（原版带随机水平偏移），且没有建模
+// 营火安抚与 stay_out_of_hive 计时；只有玩家破坏（destroyBlockByPlayer）会释放
+// 蜜蜂，爆炸/活塞等其它方块移除路径不释放（未建模）。
+func (s *Server) releaseBeehiveBees(dim world.Dimension, x, y, z int, player *session, silkTouch bool) {
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	entity, err := w.BlockEntityAt(x, y, z)
+	if err != nil {
+		slog.Error("读取蜂箱方块实体失败", "x", x, "y", y, "z", z, "error", err)
+		return
+	}
+	if len(entity.Bees) == 0 {
+		return
+	}
+	if err := w.RemoveBlockEntity(x, y, z); err != nil {
+		slog.Error("清除蜂箱方块实体失败", "x", x, "y", y, "z", z, "error", err)
+	}
+	if silkTouch {
+		return
+	}
+	for range entity.Bees {
+		spawned := s.addMobSpawnConfigured(dim, mobBee,
+			float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, false,
+			func(bee *mob) {
+				// 被破坏蜂箱的蜜蜂进入激怒状态（原版 Bee.setTarget），
+				// 并优先追打破坏者（受击仇恨窗口与近战一致）。
+				bee.Angry = true
+				if player != nil {
+					bee.HurtByName = player.name
+					bee.HurtByTicks = 200
+				}
+			})
+		if spawned == nil {
+			// 注册表缺少蜜蜂实体类型时只能放弃释放（方块实体已清除，
+			// 不会在之后重复释放）。
+			return
+		}
+	}
 }

@@ -63,6 +63,8 @@ type Server struct {
 	config  config.Config
 	metrics serverMetrics
 	clients chan struct{}
+	// serverLinks 是配置转换后的 Server Links 条目（启动时校验一次）。
+	serverLinks []protocol.ServerLink
 
 	// worlds 是各维度的世界（惰性创建）；worldMu 保护 worlds 与 spawns。
 	// 读多写少（tick 热路径按实体取世界），使用读写锁。
@@ -332,11 +334,15 @@ type Server struct {
 	// 保护，不持久化）。
 	ominousItemSpawners      map[int32]*ominousItemSpawner
 	ominousItemSpawnerTypeID int32
-	// 试炼密室运行时状态（试炼刷怪笼/宝库，内存态；不写区块或 entities.json）。
+	// 试炼密室运行时状态（试炼刷怪笼/宝库）：运行时表在内存中，状态快照
+	// 写入区块方块实体并随区块保存（见 trial_spawner.go / vault.go）。
 	trialMu       sync.Mutex
 	trialSpawners map[trialChamberBlockKey]*trialSpawnerRuntime
 	vaultMu       sync.Mutex
 	vaults        map[trialChamberBlockKey]*vaultRuntime
+	// trialChamberScanCounter 是扫描已加载区块恢复试炼密室状态的计数
+	// （每 trialChamberScanInterval tick 一次）。
+	trialChamberScanCounter int
 	// raids 是进行中的袭击（受 raidMu 保护；内存态，不持久化）。
 	raidMu  sync.Mutex
 	raids   map[int32]*raidState
@@ -510,6 +516,12 @@ type Server struct {
 	campfires           map[containerKey]*campfireState
 	campfireScanCounter int
 
+	// 干燥恶魂水合：driedGhasts 是已登记的水合计时（按维度 + 方块坐标索引），
+	// 受 driedGhastMu 保护（见 dried_ghast.go）。hydration 阶段本身保存在
+	// 方块状态里，这里只保存当前阶段的计时。
+	driedGhastMu sync.Mutex
+	driedGhasts  map[containerKey]*driedGhastProgress
+
 	// 信标系统：beacons 是已激活信标的位置（按维度 + 方块坐标索引）及其效果
 	// 选择，受 beaconMu 保护（见 blocks.go 的信标实现）。激活状态与选择只存
 	// 内存：重启后需要重新放入支付物品（world.BlockEntity 没有原版的效数字段）。
@@ -548,6 +560,9 @@ type Server struct {
 	rsaKey *rsa.PrivateKey
 	// httpClient 用于访问会话服务器。
 	httpClient *http.Client
+	// profileAPIURL 是 /fetchprofile 按玩家名查询档案的服务基地址
+	// （默认 https://api.mojang.com）；测试可替换为 httptest 服务。
+	profileAPIURL string
 
 	// 玩家数据（players.json）：受 playerDataMu 保护，按 UUID 索引。
 	playerDataMu sync.Mutex
@@ -772,6 +787,10 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	serverLinks, err := serverLinkEntries(cfg.ServerLinks)
+	if err != nil {
+		return nil, err
+	}
 	gameMode, ok := config.GameModeID(cfg.GameMode)
 	if !ok {
 		return nil, fmt.Errorf("未知游戏模式 %q", cfg.GameMode)
@@ -779,7 +798,6 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	if err := checkWorldSeed(cfg.WorldDir, cfg.WorldSeed); err != nil {
 		return nil, err
 	}
-	var err error
 	generator := overworldGenerator
 	if generator == nil {
 		generator, err = world.NewGenerator(world.DimensionOverworld, cfg.WorldSeed)
@@ -809,6 +827,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	}
 	server := &Server{
 		config:                 cfg,
+		serverLinks:            serverLinks,
 		clients:                make(chan struct{}, cfg.MaxConnections),
 		conns:                  make(map[net.Conn]struct{}),
 		preAuth:                make(map[string]int),
@@ -841,6 +860,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		defaultGameMode:        uint8(gameMode),
 		rsaKey:                 rsaKey,
 		httpClient:             &http.Client{Timeout: 10 * time.Second},
+		profileAPIURL:          defaultProfileAPIURL,
 		playerData:             make(map[[16]byte]playerRecord),
 		containers:             make(map[containerKey]*containerState),
 		permissionIndex:        buildPermissionIndex(cfg),

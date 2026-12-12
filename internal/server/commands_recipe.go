@@ -6,6 +6,7 @@ package server
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"gmcs/internal/protocol"
@@ -21,9 +22,9 @@ import (
 // 名字表来自配方书构建（book.recipeIDs）。目标支持命令目标解析器已实现的
 // 名字与 @a/@p/@r/@s 选择器，只接受玩家目标（与原版实体参数 players 一致）。
 //
-// 已知限制：本实现的配方书在玩家进入世界时一次性下发全部配方，玩家数据模型
-// 也没有配方解锁集合，因此 take 只影响当前会话；玩家重新登录后仍会收到
-// 全部配方（见 buildRecipeBook 与玩家进入世界的配方书下发）。
+// give/take 的显式解锁/加锁覆盖写入 players.json（session.recipeOverrides），
+// 重连时在默认全量配方之后重放：take 过的配方下发 Remove，give 过的配方
+// 再显式下发 Add。
 func (s *Server) handleRecipeCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) != 3 {
@@ -58,9 +59,127 @@ func (s *Server) handleRecipeCommand(player *session, source commandSource, argu
 			}
 			target.tryWrite(protocol.EncodeRecipeBookAdd(entries, false))
 			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已为 %s 解锁配方 %s", target.name, recipeName)))
+		} else {
+			target.tryWrite(protocol.EncodeRecipeBookRemove(displayIDs))
+			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已为 %s 移除配方 %s", target.name, recipeName)))
+		}
+		target.setRecipeOverride(recipeName, action == "give")
+		if strings.TrimSpace(s.config.WorldDir) != "" {
+			s.savePlayerData(target)
+		}
+	}
+}
+
+// setRecipeOverride 记录一个配方的显式解锁/加锁状态。
+func (player *session) setRecipeOverride(name string, unlocked bool) {
+	if player == nil {
+		return
+	}
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" {
+		return
+	}
+	player.recipeMu.Lock()
+	if player.recipeOverrides == nil {
+		player.recipeOverrides = make(map[string]bool)
+	}
+	player.recipeOverrides[name] = unlocked
+	player.recipeMu.Unlock()
+}
+
+// recipeOverrideSnapshot 返回配方覆盖的副本（测试与重连重放使用）。
+func (player *session) recipeOverrideSnapshot() map[string]bool {
+	if player == nil {
+		return nil
+	}
+	player.recipeMu.Lock()
+	defer player.recipeMu.Unlock()
+	if len(player.recipeOverrides) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(player.recipeOverrides))
+	for name, unlocked := range player.recipeOverrides {
+		out[name] = unlocked
+	}
+	return out
+}
+
+// storedRecipeOverrides 把会话配方覆盖转为 players.json 条目（按名称排序）。
+func storedRecipeOverrides(player *session) []recipeOverrideRecord {
+	overrides := player.recipeOverrideSnapshot()
+	if len(overrides) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(overrides))
+	for name := range overrides {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	records := make([]recipeOverrideRecord, 0, len(names))
+	for _, name := range names {
+		records = append(records, recipeOverrideRecord{Name: name, Unlocked: overrides[name]})
+	}
+	return records
+}
+
+// restoreRecipeOverrides 把 players.json 的配方覆盖恢复到会话；数据包中已不
+// 存在的配方名被丢弃（与 /recipe 的名字校验一致）。
+func (s *Server) restoreRecipeOverrides(player *session, records []recipeOverrideRecord) {
+	if s == nil || player == nil || s.recipeBook == nil || len(records) == 0 {
+		return
+	}
+	player.recipeMu.Lock()
+	defer player.recipeMu.Unlock()
+	for _, record := range records {
+		name, displayIDs := s.recipeBook.lookupRecipe(record.Name)
+		if len(displayIDs) == 0 {
 			continue
 		}
-		target.tryWrite(protocol.EncodeRecipeBookRemove(displayIDs))
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已为 %s 移除配方 %s", target.name, recipeName)))
+		if player.recipeOverrides == nil {
+			player.recipeOverrides = make(map[string]bool)
+		}
+		player.recipeOverrides[name] = record.Unlocked
 	}
+}
+
+// playerRecipeRestorePackets 在进入世界时重放配方覆盖：先移除已加锁配方，
+// 再显式解锁已 give 的配方（默认 addPacket 已包含全部配方，因此这里只负责
+// 让显式状态在重连后仍然可见）。
+func (s *Server) playerRecipeRestorePackets(player *session) [][]byte {
+	overrides := player.recipeOverrideSnapshot()
+	if s.recipeBook == nil || len(overrides) == 0 {
+		return nil
+	}
+	book := s.recipeBook
+	names := make([]string, 0, len(overrides))
+	for name := range overrides {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var removeIDs []int32
+	var addEntries []protocol.RecipeBookAddItem
+	for _, name := range names {
+		_, displayIDs := book.lookupRecipe(name)
+		if len(displayIDs) == 0 {
+			continue
+		}
+		if overrides[name] {
+			for _, displayID := range displayIDs {
+				if displayID < 0 || int(displayID) >= len(book.addItems) {
+					continue
+				}
+				addEntries = append(addEntries, book.addItems[displayID])
+			}
+			continue
+		}
+		removeIDs = append(removeIDs, displayIDs...)
+	}
+	var packets [][]byte
+	if len(removeIDs) > 0 {
+		packets = append(packets, protocol.EncodeRecipeBookRemove(removeIDs))
+	}
+	if len(addEntries) > 0 {
+		packets = append(packets, protocol.EncodeRecipeBookAdd(addEntries, false))
+	}
+	return packets
 }

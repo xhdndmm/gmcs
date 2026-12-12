@@ -5,6 +5,9 @@
 package server
 
 import (
+	"log/slog"
+	"sync"
+
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -24,8 +27,10 @@ import (
 //     由它倒计时后弹出不祥之瓶（见 ominous_item_spawner.go）；
 //   - 破坏方块清除运行时状态。
 //
-// 该状态只存在于内存（不写区块方块实体、不写 entities.json）：服务器重启
-// 或区块卸载后试炼刷怪笼回到未激活状态，未结算的不祥物品生成器同样消失。
+// 运行时状态写入区块方块实体（world.BlockEntity 的 TrialSpawner* 字段，
+// 随区块保存），区块卸载/重载或服务器重启后由扫描/首次交互恢复；冷却
+// 结束与方块破坏时清除持久化字段。原版 TrialSpawner 的 NBT 字段并未逐项
+// 对应，这里是 gmcs 自有的状态快照（见 world/block_entity.go）。
 // 方块状态属性（trial_spawner_state/ominous）不随运行时状态同步，客户端看到
 // 的仍是未激活外观；这是已知的视觉近似。
 const (
@@ -38,6 +43,9 @@ const (
 	// trialSpawnerCooldownTicks 是全部生物死亡后的重置冷却（20 秒）。
 	// 原版 TrialSpawner 的冷却常量尚未与 jar 逐字段核对，这里取可测试的近似值。
 	trialSpawnerCooldownTicks = 200
+	// trialChamberScanInterval 是扫描已加载区块、恢复试炼刷怪笼/宝库运行时
+	// 状态的间隔（tick）。
+	trialChamberScanInterval = 20
 )
 
 // trialSpawnerNormalMobs 是普通模式的生物池（试炼密室常见近战/远程怪）。
@@ -76,6 +84,139 @@ type trialSpawnerRuntime struct {
 	RewardTicks   int
 	EjectTicks    int
 	OminousReward bool
+}
+
+// trialSpawnerBlockEntityTypeID 返回试炼刷怪笼方块实体类型 ID（注册表缺失时为 0）。
+var trialSpawnerBlockEntityTypeID = sync.OnceValue(func() int32 {
+	id, _ := registry.StaticEntryID("minecraft:block_entity_type", trialSpawnerBlockName)
+	return id
+})
+
+// trialSpawnerRuntimeFromEntity 从方块实体构建运行时状态；没有持久化状态时
+// 返回 nil。
+func trialSpawnerRuntimeFromEntity(entity world.BlockEntity) *trialSpawnerRuntime {
+	if !entity.TrialSpawnerStarting && !entity.TrialSpawnerActive &&
+		!entity.TrialSpawnerOminous && !entity.TrialSpawnerOminousReward &&
+		entity.TrialSpawnerCooldown == 0 && entity.TrialSpawnerRewardTicks == 0 &&
+		entity.TrialSpawnerEjectTicks == 0 && len(entity.TrialSpawnerMobIDs) == 0 {
+		return nil
+	}
+	runtime := &trialSpawnerRuntime{
+		Starting:      entity.TrialSpawnerStarting,
+		Active:        entity.TrialSpawnerActive,
+		Ominous:       entity.TrialSpawnerOminous,
+		Cooldown:      int(entity.TrialSpawnerCooldown),
+		RewardTicks:   int(entity.TrialSpawnerRewardTicks),
+		EjectTicks:    int(entity.TrialSpawnerEjectTicks),
+		OminousReward: entity.TrialSpawnerOminousReward,
+	}
+	if len(entity.TrialSpawnerMobIDs) > 0 {
+		runtime.MobIDs = make(map[int32]struct{}, len(entity.TrialSpawnerMobIDs))
+		for _, id := range entity.TrialSpawnerMobIDs {
+			runtime.MobIDs[id] = struct{}{}
+		}
+	}
+	return runtime
+}
+
+// restoreTrialSpawner 把方块实体中的持久化状态载入运行时表；已有运行时
+// 状态时不覆盖。Starting 只还原标记：若进程在生成生物中途退出，恢复后不会
+// 自动补完这一波（原版状态机未逐字段核对，见 world/block_entity.go）。
+func (s *Server) restoreTrialSpawner(dim world.Dimension, pos [3]int, entity world.BlockEntity) {
+	runtime := trialSpawnerRuntimeFromEntity(entity)
+	if runtime == nil {
+		return
+	}
+	key := trialChamberBlockKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.trialMu.Lock()
+	defer s.trialMu.Unlock()
+	if _, ok := s.trialSpawners[key]; ok {
+		return
+	}
+	if s.trialSpawners == nil {
+		s.trialSpawners = make(map[trialChamberBlockKey]*trialSpawnerRuntime)
+	}
+	s.trialSpawners[key] = runtime
+}
+
+// ensureTrialSpawnerRuntime 在运行时表缺少该试炼刷怪笼时从方块实体恢复。
+// 由交互路径在首次访问时调用，避免区块重载后到下一次扫描前重新激活。
+func (s *Server) ensureTrialSpawnerRuntime(w *world.World, dim world.Dimension, x, y, z int) {
+	if w == nil || !w.ChunkLoaded(x, z) {
+		return
+	}
+	key := trialChamberBlockKey{dim: dim, x: x, y: y, z: z}
+	s.trialMu.Lock()
+	_, ok := s.trialSpawners[key]
+	s.trialMu.Unlock()
+	if ok {
+		return
+	}
+	entity, err := w.BlockEntityAt(x, y, z)
+	if err != nil {
+		return
+	}
+	s.restoreTrialSpawner(dim, [3]int{x, y, z}, entity)
+}
+
+// persistTrialSpawner 把运行时状态写入区块方块实体（runtime 为 nil 时清除
+// 试炼刷怪笼持久化字段）。调用方必须持有 s.trialMu。
+func (s *Server) persistTrialSpawner(key trialChamberBlockKey, runtime *trialSpawnerRuntime) {
+	w := s.worldFor(key.dim)
+	if w == nil || !w.ChunkLoaded(key.x, key.z) {
+		return
+	}
+	if name, ok := s.blockNameOf(w.BlockAtNoLoad(key.x, key.y, key.z)); !ok || name != trialSpawnerBlockName {
+		return
+	}
+	entity, err := w.BlockEntityAt(key.x, key.y, key.z)
+	if err != nil {
+		return
+	}
+	if typeID := trialSpawnerBlockEntityTypeID(); typeID != 0 {
+		entity.TypeID = typeID
+	}
+	if runtime == nil {
+		if trialSpawnerRuntimeFromEntity(entity) == nil {
+			return
+		}
+		entity.TrialSpawnerStarting = false
+		entity.TrialSpawnerActive = false
+		entity.TrialSpawnerOminous = false
+		entity.TrialSpawnerOminousReward = false
+		entity.TrialSpawnerCooldown = 0
+		entity.TrialSpawnerRewardTicks = 0
+		entity.TrialSpawnerEjectTicks = 0
+		entity.TrialSpawnerMobIDs = nil
+	} else {
+		entity.TrialSpawnerStarting = runtime.Starting
+		entity.TrialSpawnerActive = runtime.Active
+		entity.TrialSpawnerOminous = runtime.Ominous
+		entity.TrialSpawnerOminousReward = runtime.OminousReward
+		entity.TrialSpawnerCooldown = int32(runtime.Cooldown)
+		entity.TrialSpawnerRewardTicks = int32(runtime.RewardTicks)
+		entity.TrialSpawnerEjectTicks = int32(runtime.EjectTicks)
+		if len(runtime.MobIDs) == 0 {
+			entity.TrialSpawnerMobIDs = nil
+		} else {
+			ids := make([]int32, 0, len(runtime.MobIDs))
+			for id := range runtime.MobIDs {
+				ids = append(ids, id)
+			}
+			entity.TrialSpawnerMobIDs = ids
+		}
+	}
+	if err := w.SetBlockEntity(key.x, key.y, key.z, entity); err != nil {
+		slog.Error("写回试炼刷怪笼状态失败", "x", key.x, "y", key.y, "z", key.z, "error", err)
+	}
+}
+
+// flushTrialSpawner 读取当前运行时状态并写入方块实体（调用方不得持有
+// s.trialMu）。
+func (s *Server) flushTrialSpawner(key trialChamberBlockKey) {
+	s.trialMu.Lock()
+	defer s.trialMu.Unlock()
+	s.persistTrialSpawner(key, s.trialSpawners[key])
 }
 
 // trialSpawnerStateWith 返回保留 ominous 并设置 trial_spawner_state 的方块状态。
@@ -142,6 +283,7 @@ func (s *Server) tryUseTrialSpawner(player *session, w *world.World, dim world.D
 	if w == nil || !s.mobsEnabled {
 		return true
 	}
+	s.ensureTrialSpawnerRuntime(w, dim, x, y, z)
 	ominous := player.hasEffect(registry.MobEffectBadOmen)
 	playerCount := s.trialSpawnerPlayerCount(player, dim, x, y, z)
 	mobCount := min(max(playerCount, 1), trialSpawnerMaxMobs)
@@ -187,6 +329,7 @@ func (s *Server) tryUseTrialSpawner(player *session, w *world.World, dim world.D
 		runtime.Ominous = false
 		runtime.Cooldown = trialSpawnerCooldownTicks
 		s.trialMu.Unlock()
+		s.flushTrialSpawner(key)
 		return true
 	}
 	runtime.Active = true
@@ -199,6 +342,7 @@ func (s *Server) tryUseTrialSpawner(player *session, w *world.World, dim world.D
 	}
 	s.trialMu.Unlock()
 	s.setTrialSpawnerBlockState(dim, [3]int{x, y, z}, ominous, 2) // active
+	s.flushTrialSpawner(key)
 	return true
 }
 
@@ -236,10 +380,47 @@ func (s *Server) trialSpawnerPlayerCount(player *session, dim world.Dimension, x
 	return count
 }
 
+// scanTrialChambers 从已加载区块的方块实体恢复试炼刷怪笼/宝库运行时状态。
+// 由 tickTrialSpawners 每 trialChamberScanInterval tick 调用一次，使服务器
+// 重启后加载的区块能继续推进冷却/解锁倒计时。
+func (s *Server) scanTrialChambers() {
+	trialType, vaultType := trialSpawnerBlockEntityTypeID(), vaultBlockEntityTypeID()
+	typeIDs := make(map[int32]bool, 2)
+	if trialType != 0 {
+		typeIDs[trialType] = true
+	}
+	if vaultType != 0 {
+		typeIDs[vaultType] = true
+	}
+	if len(typeIDs) == 0 {
+		return
+	}
+	for _, loaded := range s.knownWorlds() {
+		for _, pos := range loaded.world.FurnaceBlockPositions(typeIDs) {
+			entity, err := loaded.world.BlockEntityAt(pos[0], pos[1], pos[2])
+			if err != nil {
+				continue
+			}
+			name, _ := s.blockNameOf(loaded.world.BlockAtNoLoad(pos[0], pos[1], pos[2]))
+			if trialType != 0 && entity.TypeID == trialType && name == trialSpawnerBlockName {
+				s.restoreTrialSpawner(loaded.dim, pos, entity)
+			}
+			if vaultType != 0 && entity.TypeID == vaultType && name == vaultBlockName {
+				s.restoreVault(loaded.dim, pos, entity)
+			}
+		}
+	}
+}
+
 // tickTrialSpawners 推进全部试炼刷怪笼：清空后进入冷却，冷却结束后删除
 // 运行时状态（方块保持可再次激活），不祥模式在清空时生成一台不祥物品
-// 生成器作为奖励。
+// 生成器作为奖励。运行时状态每次变化都写回方块实体，随区块保存。
 func (s *Server) tickTrialSpawners() {
+	s.trialChamberScanCounter++
+	if s.trialChamberScanCounter >= trialChamberScanInterval {
+		s.trialChamberScanCounter = 0
+		s.scanTrialChambers()
+	}
 	type trialSpawnerReward struct {
 		dim     world.Dimension
 		x, y, z int
@@ -249,7 +430,14 @@ func (s *Server) tickTrialSpawners() {
 	s.trialMu.Lock()
 	s.entityMu.Lock()
 	for key, runtime := range s.trialSpawners {
+		w := s.worldFor(key.dim)
+		if w == nil || !w.ChunkLoaded(key.x, key.z) {
+			// 区块已卸载：丢弃内存状态，重载后由方块实体恢复。
+			delete(s.trialSpawners, key)
+			continue
+		}
 		if runtime.Starting {
+			s.persistTrialSpawner(key, runtime)
 			continue
 		}
 		if runtime.Cooldown > 0 {
@@ -257,6 +445,9 @@ func (s *Server) tickTrialSpawners() {
 			if runtime.Cooldown == 0 {
 				delete(s.trialSpawners, key)
 				s.setTrialSpawnerBlockState(key.dim, [3]int{key.x, key.y, key.z}, false, 0) // inactive
+				s.persistTrialSpawner(key, nil)
+			} else {
+				s.persistTrialSpawner(key, runtime)
 			}
 			continue
 		}
@@ -269,6 +460,7 @@ func (s *Server) tickTrialSpawners() {
 					dim: key.dim, x: key.x, y: key.y, z: key.z, ominous: runtime.OminousReward,
 				})
 			}
+			s.persistTrialSpawner(key, runtime)
 			continue
 		}
 		if runtime.EjectTicks > 0 {
@@ -277,6 +469,7 @@ func (s *Server) tickTrialSpawners() {
 				runtime.Cooldown = trialSpawnerCooldownTicks
 				s.setTrialSpawnerBlockState(key.dim, [3]int{key.x, key.y, key.z}, false, 5) // cooldown
 			}
+			s.persistTrialSpawner(key, runtime)
 			continue
 		}
 		if !runtime.Active {
@@ -298,6 +491,7 @@ func (s *Server) tickTrialSpawners() {
 		runtime.RewardTicks = 20
 		s.setTrialSpawnerBlockState(key.dim, [3]int{key.x, key.y, key.z}, runtime.Ominous, 3) // waiting for reward
 		runtime.Ominous = false
+		s.persistTrialSpawner(key, runtime)
 	}
 	s.entityMu.Unlock()
 	s.trialMu.Unlock()
@@ -316,11 +510,17 @@ func (s *Server) tickTrialSpawners() {
 	}
 }
 
-// removeTrialSpawner 清除被破坏方块对应的试炼刷怪笼运行时状态。
+// removeTrialSpawner 清除被破坏方块对应的试炼刷怪笼运行时状态与方块实体
+// 持久化字段。
 func (s *Server) removeTrialSpawner(dim world.Dimension, x, y, z int) {
 	s.trialMu.Lock()
 	delete(s.trialSpawners, trialChamberBlockKey{dim: dim, x: x, y: y, z: z})
 	s.trialMu.Unlock()
+	if w := s.worldFor(dim); w != nil {
+		if err := w.RemoveBlockEntity(x, y, z); err != nil {
+			slog.Error("清除试炼刷怪笼方块实体失败", "x", x, "y", y, "z", z, "error", err)
+		}
+	}
 }
 
 // trialChamberItem 按物品名构造物品堆栈；注册表缺少该物品时返回空堆栈

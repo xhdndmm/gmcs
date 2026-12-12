@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -408,4 +409,164 @@ func TestDataEntityPosAndRotation(t *testing.T) {
 		t.Fatalf("rotation after Rotation = (%v,%v)", yaw, pitch)
 	}
 	buffer.Reset()
+}
+
+// TestDataNestedBlockItemsMutation 验证 /data modify|merge|remove block 的
+// Items[下标].字段 路径、列表下标删除与越界错误。
+func TestDataNestedBlockItemsMutation(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	stone, err := registry.ItemID("minecraft:stone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	diamond, err := registry.ItemID("minecraft:diamond")
+	if err != nil {
+		t.Fatal(err)
+	}
+	apple, err := registry.ItemID("minecraft:apple")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := instance.testWorld()
+	if err := w.SetBlockEntity(0, 100, 0, world.BlockEntity{
+		TypeID: 1,
+		Items: []world.ContainerItem{
+			{ItemID: stone, Count: 2},
+			{ItemID: diamond, Count: 1},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	instance.handleCommand(player, `/data modify block 0 100 0 Items[0].Count set 5`)
+	entity, err := w.BlockEntityAt(0, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entity.Items) != 2 || entity.Items[0].Count != 5 || entity.Items[0].ItemID != stone {
+		t.Fatalf("Items[0].Count = %+v", entity.Items)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, `/data get block 0 100 0 Items[0].Count`)
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "Count = 5") {
+		t.Fatalf("nested Items[0].Count get = %q", output)
+	}
+
+	instance.handleCommand(player, `/data modify block 0 100 0 Items[1].id set "minecraft:apple"`)
+	entity, err = w.BlockEntityAt(0, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entity.Items[1].ItemID != apple || entity.Items[1].Count != 1 {
+		t.Fatalf("Items[1].id = %+v, want apple ×1", entity.Items[1])
+	}
+
+	instance.handleCommand(player, `/data merge block 0 100 0 {Items[0].count:7}`)
+	entity, err = w.BlockEntityAt(0, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entity.Items[0].Count != 7 {
+		t.Fatalf("merged Items[0].count = %d, want 7", entity.Items[0].Count)
+	}
+
+	instance.handleCommand(player, `/data remove block 0 100 0 Items[0]`)
+	entity, err = w.BlockEntityAt(0, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entity.Items) != 1 || entity.Items[0].ItemID != apple {
+		t.Fatalf("items after nested remove = %+v", entity.Items)
+	}
+
+	buffer.Reset()
+	instance.handleCommand(player, `/data modify block 0 100 0 Items[5].Count set 1`)
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "超出范围") {
+		t.Fatalf("out-of-range Items index should be rejected: %q", output)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, `/data modify block 0 100 0 foo.bar set 1`)
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "暂不支持") {
+		t.Fatalf("unknown nested path should be rejected: %q", output)
+	}
+}
+
+// TestDataNestedEntityInventoryMutation 验证 /data 的 Inventory[下标].字段
+// 路径、列表删除、merge 与越界错误。
+func TestDataNestedEntityInventoryMutation(t *testing.T) {
+	instance, player, buffer := newExecuteTestServer(t)
+	player.uuid = [16]byte{0x71}
+	player.markJoined()
+	instance.players[player.uuid] = player
+	player.setPlayerPosition(0.5, 100, 0.5, 0, 0)
+	stone, err := registry.ItemID("minecraft:stone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	diamond, err := registry.ItemID("minecraft:diamond")
+	if err != nil {
+		t.Fatal(err)
+	}
+	apple, err := registry.ItemID("minecraft:apple")
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(0, item.Stack{ItemID: stone, Count: 2})
+	player.inventory.Set(5, item.Stack{ItemID: diamond, Count: 1})
+
+	buffer.Reset()
+	instance.handleCommand(player, `/data get entity @s Inventory[0]`)
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "Slot:0b") {
+		t.Fatalf("Inventory[0] output = %q", output)
+	}
+	instance.handleCommand(player, `/data modify entity @s Inventory[0].Count set 5`)
+	if got := player.inventory.Get(0); got.Count != 5 || got.ItemID != stone {
+		t.Fatalf("Inventory[0].Count = %+v, want stone ×5", got)
+	}
+	instance.handleCommand(player, `/data modify entity @s Inventory[0].id set "minecraft:apple"`)
+	if got := player.inventory.Get(0); got.ItemID != apple || got.Count != 5 {
+		t.Fatalf("Inventory[0].id = %+v, want apple ×5", got)
+	}
+
+	instance.handleCommand(player, `/data merge entity @s {Inventory:[{Slot:7b,id:"minecraft:stone",count:4}]}`)
+	if got := player.inventory.Get(7); got.ItemID != stone || got.Count != 4 {
+		t.Fatalf("merged Inventory slot 7 = %+v, want stone ×4", got)
+	}
+
+	instance.handleCommand(player, `/data remove entity @s Inventory[0]`)
+	if got := player.inventory.Get(0); !got.IsEmpty() {
+		t.Fatalf("Inventory[0] after remove = %+v, want empty", got)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, `/data get entity @s Inventory[0]`)
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "Slot:5b") {
+		t.Fatalf("Inventory list did not shift after remove: %q", output)
+	}
+
+	buffer.Reset()
+	instance.handleCommand(player, `/data modify entity @s Inventory[9].Count set 1`)
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "超出范围") {
+		t.Fatalf("out-of-range Inventory index should be rejected: %q", output)
+	}
+	buffer.Reset()
+	instance.handleCommand(player, `/data modify entity @s foo.bar set 1`)
+	if output := sessionOutputText(t, buffer.Bytes()); !strings.Contains(output, "暂不支持") {
+		t.Fatalf("unknown entity nested path should be rejected: %q", output)
+	}
+
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, 4.5, 100, 0.5)
+	if zombie == nil {
+		t.Fatal("spawn zombie failed")
+	}
+	instance.handleCommand(player, `/data modify entity @e[type=zombie,limit=1] Pos[0] set 5.5`)
+	instance.entityMu.Lock()
+	zombieX := zombie.X
+	instance.entityMu.Unlock()
+	if zombieX != 5.5 {
+		t.Fatalf("Pos[0] = %v, want 5.5", zombieX)
+	}
+	instance.handleCommand(player, `/data remove entity @s Inventory`)
+	if got := player.inventory.Get(5); !got.IsEmpty() {
+		t.Fatalf("Inventory after remove = %+v, want empty", got)
+	}
 }

@@ -21,6 +21,14 @@ func (s *Server) applyPotionToMobLocked(m *mob, potionID int32, env *mobEnvironm
 		switch effect.ID {
 		case registry.MobEffectInstantHealth:
 			m.Health = min(mobKinds[m.Kind].health, m.Health+float32(int32(4)<<uint(max(effect.Amplifier, 0))))
+			if m.Kind == mobWolf && env != nil {
+				if packet := wolfHealthUpdateLocked(m); packet != nil {
+					env.packets = append(env.packets, packet)
+				}
+				if packet := wolfTailAngleUpdateLocked(m); packet != nil {
+					env.packets = append(env.packets, packet)
+				}
+			}
 		case registry.MobEffectInstantDamage:
 			s.damageMob(m, float32(int32(6)<<uint(max(effect.Amplifier, 0))), s.magicDamageTypeID, env)
 		case registry.MobEffectSaturation:
@@ -110,6 +118,14 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 			maxHealth := mobKinds[m.Kind].health
 			if m.Health < maxHealth {
 				m.Health = min(maxHealth, m.Health+1)
+				if m.Kind == mobWolf {
+					if packet := wolfHealthUpdateLocked(m); packet != nil {
+						env.packets = append(env.packets, packet)
+					}
+					if packet := wolfTailAngleUpdateLocked(m); packet != nil {
+						env.packets = append(env.packets, packet)
+					}
+				}
 			}
 			effect.nextTick = effectRegenerationInterval >> uint(max(effect.amplifier, 0))
 		}

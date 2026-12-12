@@ -106,6 +106,24 @@ type BlockEntity struct {
 	// （原版 ChiseledBookShelfBlockEntity.lastInteractedSlot + 1）：0 表示从未
 	// 交互（零值即该语义），1–6 对应槽位 0–5，比较器输出直接取该值。
 	ChiseledBookshelfLastSlot int32
+	// 试炼刷怪笼运行时状态（gmcs 自有持久化表示）。原版 TrialSpawner 的 NBT
+	// 字段（cooldown_ends_at / next_mob_spawns_at 等）尚未逐字段核对，这里
+	// 直接保存运行时相位与剩余 tick，保证区块重载后行为可恢复。
+	TrialSpawnerStarting      bool
+	TrialSpawnerActive        bool
+	TrialSpawnerOminous       bool
+	TrialSpawnerOminousReward bool
+	TrialSpawnerCooldown      int32
+	TrialSpawnerRewardTicks   int32
+	TrialSpawnerEjectTicks    int32
+	TrialSpawnerMobIDs        []int32
+	// 宝库运行时状态（gmcs 自有持久化表示）。VaultPlayerUUID 是当前开启者，
+	// VaultRewarded 是已经领取过奖励的玩家集合；原版 Vault 的 NBT 字段
+	// （rewarded_players / shared_data 等）尚未逐字段核对。
+	VaultOminous     bool
+	VaultUnlockTicks int32
+	VaultPlayerUUID  [16]byte
+	VaultRewarded    [][16]byte
 }
 
 // BeeEntry 是蜂箱/蜂巢中的一只蜜蜂（原版 BeehiveBlockEntity.BeeData）。
@@ -117,7 +135,7 @@ type BeeEntry struct {
 
 // Empty 报告方块实体是否没有任何内容（槽位全空且无处理进度）。
 func (b BlockEntity) Empty() bool {
-	if b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 || b.LecternPage > 0 || len(b.Bees) > 0 || b.PotDecorations != [4]int32{} || b.CampfireCookProgress != [4]int32{} || b.CampfireCookTotal != [4]int32{} || b.ChiseledBookshelfLastSlot > 0 {
+	if b.LootTable != "" || b.GatewayExact || b.GatewayExit != [3]int{} || b.SpawnerEntity != "" || b.SpawnerDelay > 0 || b.SpawnerMinDelay > 0 || b.SpawnerMaxDelay > 0 || b.FrontText != [4]string{} || b.BackText != [4]string{} || b.BurnRemaining > 0 || b.CookProgress > 0 || b.BrewTime > 0 || b.BrewFuel > 0 || b.TransferCooldown > 0 || b.LecternPage > 0 || len(b.Bees) > 0 || b.PotDecorations != [4]int32{} || b.CampfireCookProgress != [4]int32{} || b.CampfireCookTotal != [4]int32{} || b.ChiseledBookshelfLastSlot > 0 || b.TrialSpawnerStarting || b.TrialSpawnerActive || b.TrialSpawnerOminous || b.TrialSpawnerOminousReward || b.TrialSpawnerCooldown > 0 || b.TrialSpawnerRewardTicks > 0 || b.TrialSpawnerEjectTicks > 0 || len(b.TrialSpawnerMobIDs) > 0 || b.VaultOminous || b.VaultUnlockTicks > 0 || b.VaultPlayerUUID != [16]byte{} || len(b.VaultRewarded) > 0 {
 		return false
 	}
 	for _, slot := range b.Items {

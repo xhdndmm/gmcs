@@ -107,7 +107,7 @@ func (s *Server) tryAttackItemFrame(player *session, targetID int32) bool {
 	s.entityMu.Lock()
 	frame := s.frames[targetID]
 	if frame == nil || frame.Dim != player.dimensionID() ||
-		math.Hypot(px-frame.X, pz-frame.Z) > playerEntityInteractionRange(player) || math.Abs(py-frame.Y) > 3 {
+		!attackInReach(player, px, py, pz, frame.X, frame.Y, frame.Z) {
 		s.entityMu.Unlock()
 		return false
 	}

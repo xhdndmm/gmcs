@@ -105,7 +105,7 @@ func (g *VanillaGenerator) GenerateChunk(x, z int) *Chunk {
 	minX := x * SectionSize
 	minZ := z * SectionSize
 	generated.ForEachNonAir(func(blockX, blockY, blockZ int, block vanilla.SurfaceBlock) {
-		state, ok := surfaceBlockState(block)
+		state, ok := SurfaceBlockState(block)
 		if !ok {
 			if _, logged := g.warned.LoadOrStore(block.Name, struct{}{}); !logged {
 				slog.Warn("原版地形包含未收录的方块，已按空气处理", "block", block.Name)
@@ -195,7 +195,7 @@ func (g *VanillaGenerator) biomeGrid(session *vanilla.Router, minX, minZ int) [1
 	return grid
 }
 
-// surfaceBlockState 把原版生成结果的注册名/属性映射为 gmcs 的方块状态 ID。
+// SurfaceBlockState 把原版生成结果的注册名/属性映射为 gmcs 的方块状态 ID。
 func generatedInts(value any) ([]int, bool) {
 	list, ok := value.([]any)
 	if !ok || len(list) == 0 {
@@ -219,7 +219,7 @@ func generatedInts(value any) ([]int, bool) {
 	return result, true
 }
 
-func surfaceBlockState(block vanilla.SurfaceBlock) (uint16, bool) {
+func SurfaceBlockState(block vanilla.SurfaceBlock) (uint16, bool) {
 	if len(block.Properties) != 0 {
 		if id, ok := registry.BlockStateWithProps(block.Name, block.Properties); ok {
 			return id, true

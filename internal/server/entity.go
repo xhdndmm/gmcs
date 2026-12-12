@@ -259,6 +259,20 @@ func playerEntityInteractionRange(player *session) float64 {
 	return playerAttackRange
 }
 
+// attackInReach 报告攻击目标 (tx, ty, tz)（目标脚部锚点）是否在当前玩家的
+// 实体交互距离内。攻击路径在超出距离时直接丢弃，不产生伤害、击退、附魔与
+// 耐久损耗。
+//
+// 原版（ServerGamePacketListenerImpl.handleInteract → Player.
+// canInteractWithEntity）用眼睛到目标包围盒的 3D 距离与
+// entity_interaction_range 比较；gmcs 没有逐实体包围盒访问器，这里沿用
+// 既有口径的近似：目标脚部的水平距离与竖直距离分别不得超过同一上限（目标
+// 包围盒的宽度/高度不计入，也不做眼睛到包围盒的吸附）。
+func attackInReach(player *session, px, py, pz, tx, ty, tz float64) bool {
+	limit := playerEntityInteractionRange(player)
+	return math.Hypot(px-tx, pz-tz) <= limit && math.Abs(py-ty) <= limit
+}
+
 // mobKind 是服务器支持的生物种类。
 type mobKind uint8
 
@@ -1000,6 +1014,9 @@ type mob struct {
 	AttackCooldown int
 	// PufferPoisonCooldown 是河豚下一次给附近玩家施加中毒的冷却 tick。
 	PufferPoisonCooldown int
+	// DolphinGraceCooldown 是海豚下一次扫描并刷新“海豚的恩惠”的剩余冷却
+	// tick（见 dolphin.go）；0 表示本 tick 扫描并给附近水中玩家施加效果。
+	DolphinGraceCooldown int
 	// FrogEatCooldown 是青蛙吞食小史莱姆/岩浆怪后的冷却 tick。
 	FrogEatCooldown int
 	// FrogVariant 是青蛙变体（0 temperate、1 warm、2 cold，见 froglight.go）；
@@ -1027,6 +1044,29 @@ type mob struct {
 	// 目标）。只记实体 ID：位置每 tick 按 s.items 里的当前坐标重新读取，
 	// 目标消失/走远时按 ID 立即失效（见 allay_delivery.go）。
 	AllayTargetID int32
+	// CopperHeld 是铜傀儡最多携带的一件物品（见 copper_golem.go）。
+	// CopperTargetID 是正在走向的掉落物实体 ID；CopperTargetTicks 用于放弃
+	// 长时间不可达的目标。CopperContainer/HasCopperContainer 是已选中的
+	// 目标箱子坐标，CopperSearchCooldown 避免每 tick 重新扫描方块。
+	// CopperDeliveryQueued 防止同一 tick 重复排队投递事务。
+	CopperHeld           item.Stack
+	CopperTargetID       int32
+	CopperTargetTicks    int
+	CopperPickupCooldown int
+	CopperContainer      [3]int
+	HasCopperContainer   bool
+	CopperSearchCooldown int
+	CopperDeliveryQueued bool
+	// CopperWeatherState 对应 1.21.11 CopperGolem.DATA_WEATHER_STATE
+	// （0 unaffected、1 exposed、2 weathered、3 oxidized），随元数据索引 16
+	// 同步；CopperWeatherAt 对应服务端字段 next_weather_age：-1 表示尚未
+	// 排程，-2 表示已打蜡（原版用该哨兵值停止氧化），0 表示已进入 oxidized
+	// 后的“可转化”状态，其余为绝对 worldAge。CopperWaxed 只是服务端的
+	// 可测试镜像，原版没有单独的 "waxed" 实体元数据。三者目前与 CopperHeld
+	// 一样不写入 entities.json。
+	CopperWeatherState uint8
+	CopperWeatherAt    int64
+	CopperWaxed        bool
 	// HasHeart 与 HeartDim/HeartX/HeartY/HeartZ 记录鸣骇者绑定的
 	// minecraft:creaking_heart 方块；HeartHealth 是心脏剩余生命，鸣骇者本体
 	// 受到的伤害先扣这里，归零后破坏心脏并杀死鸣骇者（见 creaking_heart.go）。
@@ -1040,6 +1080,10 @@ type mob struct {
 	// ParrotImitateCooldown 是鹦鹉模仿附近敌对生物音效的冷却 tick
 	// （原版 Parrot 的模仿行为；见 tickParrotImitationLocked）。
 	ParrotImitateCooldown int
+	// ParrotDancing 是最近一次同步给客户端的鹦鹉跳舞元数据状态（原版
+	// Parrot.DATA_DANCING，索引 18，见 parrot_dance.go）。只在状态变化时
+	// 广播，不随 entities.json 持久化。
+	ParrotDancing bool
 	// PortalCooldown 是跨维度传送后的冷却剩余 tick；PortalTicks 是在下界
 	// 传送门方块内连续停留的 tick，达到 entityPortalDelayTicks 后传送
 	// （非玩家实体的近似实现，见 portals.go）。两者都不随存档持久化。
@@ -1049,6 +1093,16 @@ type mob struct {
 	// 音效的冷却 tick。两者都是瞬时状态，不写入 entities.json。
 	WolfWet           bool
 	WolfShakeCooldown int
+	// WolfTailAngleSynced 是最近一次同步的狼尾巴角度（见 wolf_tail.go）。
+	// 原版 1.21.11 客户端用 isTame/isAngry/health 本地计算该角度；gmcs 把
+	// 同样的值作为扩展元数据同步，便于测试与服务端工具观察。
+	WolfTailAngleSynced float32
+	// WolfHealthSynced 是最近一次同步给客户端的狼生命值（LivingEntity
+	// health，索引 9），供原版客户端计算尾巴角度。
+	WolfHealthSynced float32
+	// StriderCold 表示炽足兽正在主世界离开岩浆后颤抖/受寒（原版
+	// Strider.DATA_SUFFOCATING，索引 18）。该状态降低服务端驱动的移动速度。
+	StriderCold bool
 	// NoActionTime 对应原版 Mob.noActionTime：远离玩家且长期未进入
 	// 32 格范围时，每 tick 有 1/800 概率触发随机消失。
 	NoActionTime int
@@ -1302,6 +1356,16 @@ type mob struct {
 	// 重复广播。由 entityMu 保护。
 	VillagerProfessionSynced uint8
 	VillagerLevelSynced      int32
+	// VillagerGossipName/Reputation/Ticks 是简化 gossip：只保存最近一次
+	// 攻击者的名字/类型名与负面声望，Ticks 归零后清空。原版维护最多
+	// MAX_GOSSIP_TOPICS 个条目并每天衰减；gmcs 用单槽近似（见 ai_village.go）。
+	VillagerGossipName       string
+	VillagerGossipReputation int
+	VillagerGossipTicks      int
+	// VillageGolemSpawnPending 表示村民受击后需要在下一次 tick 重新检查
+	// 村庄铁傀儡生成条件。VillageGolemCooldown 防止连续受击反复生成。
+	VillageGolemSpawnPending bool
+	VillageGolemCooldown     int
 }
 
 // armadilloState 是 1.21.11 Armadillo.State 的枚举序号，同时作为
@@ -1731,6 +1795,9 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 		s.tickFurnaces()
 		s.tickBrewingStands()
 		s.tickCampfires()
+		// 干燥恶魂：水中每阶段推进 hydration，完全水合后复活为快乐恶魂
+		// （见 dried_ghast.go）。
+		s.tickDriedGhasts(1)
 		// 信标：每 80 tick 向已激活信标范围内的玩家重新施加效果（见 blocks.go）。
 		s.tickBeacons(players)
 		// 幽匿传感器/尖啸者相位与尖啸警告等级（见 sculk.go）。
@@ -2411,6 +2478,14 @@ func (s *Server) tickMobs(players []*session) {
 	// 治愈到期的僵尸村民同样要在锁外生成村民（addMob 需要再次加 entityMu）；
 	// 没有到期治愈的帧不分配切片。
 	var cures []pendingZombieVillagerCure
+	// 村庄铁傀儡生成与铜傀儡拾取/投递都在锁内排队，解锁后结算：
+	// 生成/丢弃需要重入 entityMu，投递要按 containerTransferMu → entityMu
+	// 的顺序获取容器与实体锁。
+	var villageGolemSpawns []pendingVillageGolemSpawn
+	var copperPickups []pendingCopperPickup
+	var copperDeliveries []pendingCopperDelivery
+	// 铜傀儡完全氧化后的雕像转化在锁外写方块/广播，步骤同其它转化事件。
+	var copperStatues []pendingCopperGolemStatue
 	// 疣猪兽在主世界停留过久后转化为僵尸疣猪兽：锁内只排队，解锁后
 	// 再生成新实体；事件稀少，无转化的帧不分配切片。
 	var hoglinConversions []pendingHoglinConversion
@@ -2424,6 +2499,9 @@ func (s *Server) tickMobs(players []*session) {
 	var pandaBirths []pendingPandaBirth
 	var pandaDrops []pendingPandaDrop
 	var pufferPoisonTargets []*session
+	// 海豚给附近水中玩家施加的“海豚的恩惠”同样在锁外施加（applyEffect/
+	// tryWrite 会取玩家 stateMu）；无受益玩家的帧不分配切片。
+	var dolphinGraceTargets []*session
 	// 传送门：锁内只累计进入时间并排队，解锁后再解析/构建目标门并移动
 	// 实体（建门会广播方块更新）；无实体进入传送门的帧不分配切片。
 	var portalMoves []pendingEntityPortal
@@ -2441,7 +2519,9 @@ func (s *Server) tickMobs(players []*session) {
 	var turtleEggLays []pendingTurtleEggLay
 	var allayDrops []pendingAllayDrop
 	var allayPickups []pendingAllayPickup
-	var allayDances []pendingPacket
+	// dancePackets 承载 Allay 与鹦鹉跳舞元数据的待广播包（两者都是状态变化
+	// 时才发包的表现事件）。
+	var dancePackets []pendingPacket
 	// 末影人拿取方块/死亡掉落同样在锁内排队，解锁后广播/生成掉落物。
 	var endermanCarryChanges []pendingEndermanBlockChange
 	var endermanCarriedDrops []pendingEndermanCarriedDrop
@@ -2449,8 +2529,8 @@ func (s *Server) tickMobs(players []*session) {
 	// 这些事件很少发生，无事件的帧不分配切片。
 	var storageDrops []mobStorageDrop
 	var closedEntityContainers []entityContainerRef
-	// 骆驼冲刺的 DASH 元数据/音效事件在锁内排队，解锁后广播（与 allayDances 相同）；
-	// 骑手座位位置同理，解锁后写入避免持 entityMu 获取玩家 stateMu。
+	// 骆驼冲刺的 DASH 元数据/音效事件在锁内排队，解锁后广播（与 dancePackets
+	// 相同）；骑手座位位置同理，解锁后写入避免持 entityMu 获取玩家 stateMu。
 	var camelPackets []pendingPacket
 	var camelRiders []camelRiderUpdate
 	defer func() {
@@ -2569,6 +2649,13 @@ func (s *Server) tickMobs(players []*session) {
 				})
 				m.AllayHeld = item.Empty()
 			}
+			if m.Kind == mobCopperGolem && !m.CopperHeld.IsEmpty() && s.itemsEnabled {
+				// 铜傀儡死亡时同样把携带的一件物品放回地面，避免物品丢失。
+				allayDrops = append(allayDrops, pendingAllayDrop{
+					dim: m.Dim, x: m.X, y: m.Y + 0.5, z: m.Z, stack: m.CopperHeld,
+				})
+				m.CopperHeld = item.Empty()
+			}
 			if m.Kind == mobEnderman && m.CarriedBlock != 0 {
 				// 原版 Enderman.dropCustomDeathLoot：携带方块按方块战利品表
 				// 掉落（不是放回世界）；清空状态避免死亡动画期间重复掉落。
@@ -2606,6 +2693,9 @@ func (s *Server) tickMobs(players []*session) {
 					dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
 					packets: [][]byte{packet},
 				})
+			}
+			if spawn, ok := s.tickVillagerGossipLocked(m); ok {
+				villageGolemSpawns = append(villageGolemSpawns, spawn)
 			}
 		}
 		// 下界传送门：非玩家实体在门内停留达到 entityPortalDelayTicks 后
@@ -2868,6 +2958,15 @@ func (s *Server) tickMobs(players []*session) {
 		}
 
 		stats := mobKinds[m.Kind]
+		// 炽足兽在主世界离开岩浆后进入寒冷/颤抖状态（原版
+		// Strider.DATA_SUFFOCATING）；该状态按原版移动速度修饰量降低服务端
+		// 驱动的行走速度，并在状态变化时同步索引 18 的布尔元数据。
+		if m.Kind == mobStrider {
+			if env, ok := s.tickStriderCold(s.worldFor(m.Dim), m); ok {
+				envs = append(envs, env)
+			}
+			stats.walkSpeed = striderWalkSpeed(m)
+		}
 		if m.Kind == mobAxolotl {
 			s.tickAxolotlPlayDead(m, &ageUps)
 		}
@@ -2962,7 +3061,7 @@ func (s *Server) tickMobs(players []*session) {
 			s.tickAllayDelivery(m, &allayDrops)
 			s.tickAllayTarget(m)
 			if packet := s.allayDancingUpdate(m); packet != nil {
-				allayDances = append(allayDances, pendingPacket{
+				dancePackets = append(dancePackets, pendingPacket{
 					dim: m.Dim, packet: packet, x: m.X, z: m.Z,
 				})
 			}
@@ -2989,10 +3088,32 @@ func (s *Server) tickMobs(players []*session) {
 			if env, ok := s.tickParrotImitationLocked(m); ok {
 				envs = append(envs, env)
 			}
+			// 唱片机播放时跳舞（原版 Parrot.DATA_DANCING）：状态变化时只广播
+			// 一次元数据，与 allayDancingUpdate 共用 dancePackets。
+			if packet := s.parrotDancingUpdate(m); packet != nil {
+				dancePackets = append(dancePackets, pendingPacket{
+					dim: m.Dim, packet: packet, x: m.X, z: m.Z,
+				})
+			}
 		}
 		if m.Kind == mobWolf {
 			if env, ok := s.tickWolfShakeLocked(s.worldFor(m.Dim), m); ok {
 				envs = append(envs, env)
+			}
+			// 生命值变化会改变尾巴角度；每 tick 比较一次已同步值，覆盖
+			// 箭矢/爆炸/命令等非近战伤害与再生治疗路径。
+			var wolfPackets [][]byte
+			if packet := wolfHealthUpdateLocked(m); packet != nil {
+				wolfPackets = append(wolfPackets, packet)
+			}
+			if packet := wolfTailAngleUpdateLocked(m); packet != nil {
+				wolfPackets = append(wolfPackets, packet)
+			}
+			if len(wolfPackets) > 0 {
+				envs = append(envs, mobEnvironment{
+					dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+					packets: wolfPackets,
+				})
 			}
 		}
 		if m.Kind == mobTraderLlama {
@@ -3026,6 +3147,11 @@ func (s *Server) tickMobs(players []*session) {
 				m.PufferPoisonCooldown = 100
 				pufferPoisonTargets = append(pufferPoisonTargets, nearestPlayer)
 			}
+		}
+		if m.Kind == mobDolphin {
+			// 海豚给附近水中的玩家施加“海豚的恩惠”（见 dolphin.go）；效果在
+			// 锁外施加，这里只排队受益玩家。
+			dolphinGraceTargets = append(dolphinGraceTargets, s.dolphinGracePlayersLocked(m, targets)...)
 		}
 		if m.Kind == mobPanda {
 			pandaWorld := s.worldFor(m.Dim)
@@ -3125,6 +3251,20 @@ func (s *Server) tickMobs(players []*session) {
 			s.tickPandaEating(m, &ageUps)
 		}
 		mobWorld := s.worldFor(m.Dim)
+		if m.Kind == mobCopperGolem && s.tickCopperGolemWeathering(
+			mobWorld, m, s.worldAge.Load(), &envs, &copperStatues) {
+			// 原版 turnToStatue 在移除实体前掉落装备；CopperHeld 是 gmcs 的
+			// 携带物品，转化时同样放回地面，避免雕像化时丢失物品。
+			if !m.CopperHeld.IsEmpty() && s.itemsEnabled {
+				allayDrops = append(allayDrops, pendingAllayDrop{
+					dim: m.Dim, x: m.X, y: m.Y + 0.5, z: m.Z, stack: m.CopperHeld,
+				})
+				m.CopperHeld = item.Empty()
+			}
+			delete(s.mobs, id)
+			removals = append(removals, id)
+			continue
+		}
 		if m.Kind == mobSheep && m.Sheared && mobWorld != nil {
 			if m.SheepEatCooldown > 0 {
 				m.SheepEatCooldown--
@@ -4025,7 +4165,17 @@ func (s *Server) tickMobs(players []*session) {
 				m.Ramming = false
 				m.RamChargeTicks = 0
 			}
+			// 铜傀儡：空手时走向附近掉落物并拾取一件；携带时走向最近的
+			// 箱子/陷阱箱并排队投递。没有任务时交回普通被动生物游荡。
+			copperHandled, copperMoved := false, false
+			if m.Kind == mobCopperGolem {
+				copperHandled, copperMoved = s.tickCopperGolem(mobWorld, m,
+					&copperPickups, &copperDeliveries, &envs)
+			}
 			switch {
+			case copperHandled:
+				attemptedMove = true
+				moved = copperMoved
 			case m.Kind == mobSilverfish && s.nextRandom()%100 == 0 && s.silverfishCanHide(mobWorld, m):
 				// 蠹虫空闲时钻进附近的 infested 方块（原版 MergeWithStoneGoal）。
 				delete(s.mobs, id)
@@ -4120,7 +4270,13 @@ func (s *Server) tickMobs(players []*session) {
 					m.WanderZ = m.Z + math.Sin(angle)*6
 				}
 				attemptedMove = true
-				moved = s.navigateMob(mobWorld, m, m.WanderX, m.Y, m.WanderZ, mobWanderSpeed)
+				wanderSpeed := mobWanderSpeed
+				if m.Kind == mobStrider && m.StriderCold {
+					// 普通被动游荡使用 mobWanderSpeed 而不是 stats.walkSpeed；
+					// 寒冷状态同样要降低这个分支的速度。
+					wanderSpeed *= striderColdSpeedMultiplier
+				}
+				moved = s.navigateMob(mobWorld, m, m.WanderX, m.Y, m.WanderZ, wanderSpeed)
 			}
 		}
 
@@ -4188,6 +4344,11 @@ func (s *Server) tickMobs(players []*session) {
 		s.applyEntityNetherPortalTravel(travel)
 	}
 
+	// 铜傀儡投递：在实体锁外获取 containerTransferMu/容器锁，避免与
+	// “打开窗口 → 读取方块实体”的锁顺序相反。失败/已满时保留携带物品。
+	for _, delivery := range copperDeliveries {
+		s.deliverCopperHeld(delivery)
+	}
 	for _, drop := range allayDrops {
 		s.spawnItem(drop.dim, drop.stack, drop.x, drop.y, drop.z, 0, 0.15, 0, itemPickupDelayPlayer)
 	}
@@ -4196,6 +4357,14 @@ func (s *Server) tickMobs(players []*session) {
 	for _, pickup := range allayPickups {
 		s.writeToNearbyPlayers(protocol.EncodeCollect(pickup.itemID, pickup.allayID, pickup.count), pickup.dim, pickup.x, pickup.z, nil)
 		removals = append(removals, pickup.itemID)
+	}
+	// 铜傀儡拾取一件物品：先广播 Collect 动画（引用尚未销毁的物品实体），
+	// 只把真正清空的掉落物并入 Destroy 广播；整堆剩余部分已通过元数据更新。
+	for _, pickup := range copperPickups {
+		s.writeToNearbyPlayers(protocol.EncodeCollect(pickup.itemID, pickup.mobID, pickup.count), pickup.dim, pickup.x, pickup.z, nil)
+		if pickup.removed {
+			removals = append(removals, pickup.itemID)
+		}
 	}
 	for _, scute := range turtleScutes {
 		if stack, err := item.FromName("minecraft:turtle_scute", 1); err == nil {
@@ -4224,6 +4393,16 @@ func (s *Server) tickMobs(players []*session) {
 			continue
 		}
 		if packet := target.applyEffect(registry.MobEffectPoison, 60, 0, false); packet != nil {
+			target.tryWrite(packet)
+		}
+	}
+	// 海豚的恩惠：范围内水中的玩家在离开范围/上岸后不再刷新，效果自然
+	// 到期（参见 dolphin.go 的 dolphinGraceTicks）。
+	for _, target := range dolphinGraceTargets {
+		if target == nil || target.isDead() {
+			continue
+		}
+		if packet := target.applyEffect(registry.MobEffectDolphinsGrace, dolphinGraceTicks, 0, false); packet != nil {
 			target.tryWrite(packet)
 		}
 	}
@@ -4336,14 +4515,31 @@ func (s *Server) tickMobs(players []*session) {
 	for _, cure := range cures {
 		s.finishZombieVillagerCure(cure)
 	}
-	// 疣猪兽转化：旧实体的移除包已经广播，这里在原位置生成僵尸疣猪兽，
-	// 客户端看到的行为与原版转化（旧实体移除 + 新实体生成）一致。
+	// 村庄铁傀儡生成：addMobSpawn 会重新获取 entityMu，必须在锁外调用。
+	for _, spawn := range villageGolemSpawns {
+		s.addMobSpawn(spawn.dim, mobIronGolem, spawn.x, spawn.y, spawn.z, 0, false)
+	}
+	// 疣猪兽转化：旧实体的移除包已经广播，这里先广播转化音效
+	// （原版 entity.hoglin.converted_to_zombified，HOSTILE 分类），再在原位置
+	// 生成僵尸疣猪兽，客户端看到的行为与原版转化（音效 + 旧实体移除 +
+	// 新实体生成）一致。僵尸疣猪兽不是疣猪兽，不会再次进入转化计时。
 	for _, conversion := range hoglinConversions {
+		if sound, ok := registry.StaticEntryID("minecraft:sound_event", hoglinConversionSound); ok {
+			s.broadcastToNearby(conversion.dim,
+				protocol.EncodeSoundEffect(sound, protocol.SoundCategoryHostile,
+					conversion.x, conversion.y, conversion.z, 1, 1, 0),
+				conversion.x, conversion.z, players)
+		}
 		s.addMob(conversion.dim, mobZoglin, conversion.x, conversion.y, conversion.z)
 	}
 	// 蝌蚪成长：旧实体的 Destroy 包已在上方广播，这里在原位置生成青蛙。
 	for _, growth := range tadpoleGrowths {
 		s.applyTadpoleGrowth(growth)
+	}
+	// 铜傀儡氧化雕像：旧实体已在 removals 广播中移除，这里在锁外写方块、
+	// 广播方块更新与 become_statue 音效。
+	for _, statue := range copperStatues {
+		s.applyCopperGolemStatue(statue)
 	}
 	// 移动过的生物通知压力板（原版 Entity.checkInsideBlocks 在移动后调用）。
 	for _, inside := range insides {
@@ -4435,7 +4631,7 @@ func (s *Server) tickMobs(players []*session) {
 	for _, packet := range ageUps {
 		s.broadcastToNearby(packet.dim, packet.packet, packet.x, packet.z, players)
 	}
-	for _, dance := range allayDances {
+	for _, dance := range dancePackets {
 		s.broadcastToNearby(dance.dim, dance.packet, dance.x, dance.z, players)
 	}
 	for _, env := range envs {

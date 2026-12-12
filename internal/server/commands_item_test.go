@@ -6,10 +6,12 @@ package server
 
 import (
 	"bytes"
+	"math"
 	"strings"
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -186,5 +188,177 @@ func TestItemReplaceBlockNonContainer(t *testing.T) {
 	}
 	if output := run("/item replace block 1 100 0 0 with minecraft:dirt"); !strings.Contains(output, "不是容器") {
 		t.Fatalf("non-container block should be rejected: %q", output)
+	}
+}
+
+// TestItemModifyEntityModifiers 验证 /item modify entity 的 set_count、
+// set_damage、set_name，并且修改单个字段时保留其它组件。
+func TestItemModifyEntityModifiers(t *testing.T) {
+	player, run := newItemTestSession(t)
+	apple, err := registry.ItemID("minecraft:apple")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pickaxe, err := registry.ItemID("minecraft:diamond_pickaxe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	player.inventory.Set(0, item.Stack{ItemID: apple, Count: 1, CustomName: "Old"})
+	player.inventory.Set(1, item.Stack{ItemID: pickaxe, Count: 1, CustomName: "OldPick"})
+
+	if output := run("/item modify entity @s hotbar.0 set_count 5"); !strings.Contains(output, "已修改") {
+		t.Fatalf("set_count output = %q", output)
+	}
+	got := player.inventory.Get(0)
+	if got.Count != 5 || got.CustomName != "Old" {
+		t.Fatalf("set_count stack = %+v, want apple ×5 with CustomName Old", got)
+	}
+
+	if output := run("/item modify entity @s hotbar.0 set_name \"Green Apple\""); !strings.Contains(output, "已修改") {
+		t.Fatalf("set_name output = %q", output)
+	}
+	got = player.inventory.Get(0)
+	if got.CustomName != "Green Apple" || got.Count != 5 {
+		t.Fatalf("set_name stack = %+v, want CustomName Green Apple ×5", got)
+	}
+
+	maxDamage, ok := registry.MaxDamage(pickaxe)
+	if !ok || maxDamage < 2 {
+		t.Fatalf("diamond_pickaxe max damage = %d (ok=%v)", maxDamage, ok)
+	}
+	if output := run("/item modify entity @s hotbar.1 set_damage 0.5"); !strings.Contains(output, "已修改") {
+		t.Fatalf("set_damage output = %q", output)
+	}
+	got = player.inventory.Get(1)
+	wantDamage := int32(math.Floor(0.5 * float64(maxDamage-1)))
+	if got.Damage != wantDamage || got.CustomName != "OldPick" || got.Count != 1 {
+		t.Fatalf("set_damage stack = %+v, want damage %d and CustomName OldPick", got, wantDamage)
+	}
+
+	if output := run("/item modify entity @s hotbar.0 set_count 0"); !strings.Contains(output, "数量无效") {
+		t.Fatalf("zero count should be rejected: %q", output)
+	}
+	if output := run("/item modify entity @s hotbar.1 set_damage 2"); !strings.Contains(output, "耐久比例无效") {
+		t.Fatalf("out-of-range damage should be rejected: %q", output)
+	}
+	if output := run("/item modify entity @s hotbar.0 set_count 5 set_name X"); !strings.Contains(output, "用法") {
+		t.Fatalf("extra modifier args should be rejected: %q", output)
+	}
+	if got := player.inventory.Get(0); got.Count != 5 || got.CustomName != "Green Apple" {
+		t.Fatalf("invalid modifiers changed the stack: %+v", got)
+	}
+	if output := run("/item modify entity @s hotbar.2 set_count 1"); !strings.Contains(output, "没有物品") {
+		t.Fatalf("empty slot should be rejected: %q", output)
+	}
+}
+
+// TestItemModifyBlockContainer 验证 /item modify block 修改容器槽位并保留
+// 其它组件；错误参数不写回容器。
+func TestItemModifyBlockContainer(t *testing.T) {
+	w, run := newItemTestWorld(t)
+	chest := registry.BlockStateIDs["minecraft:chest"]
+	apple, err := registry.ItemID("minecraft:apple")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pickaxe, err := registry.ItemID("minecraft:diamond_pickaxe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !w.SetBlock(0, 100, 0, chest) {
+		t.Fatal("放置箱子失败")
+	}
+	entity, err := w.BlockEntityAt(0, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chestTypeID, ok := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:chest")
+	if !ok {
+		t.Fatal("缺少 minecraft:chest 方块实体类型")
+	}
+	entity.TypeID = chestTypeID
+	entity.Items = make([]world.ContainerItem, 27)
+	entity.Items[0] = world.ContainerItem{ItemID: apple, Count: 1, CustomName: "Old"}
+	entity.Items[1] = world.ContainerItem{ItemID: pickaxe, Count: 1, CustomName: "OldPick"}
+	if err := w.SetBlockEntity(0, 100, 0, entity); err != nil {
+		t.Fatal(err)
+	}
+
+	if output := run("/item modify block 0 100 0 0 set_count 3"); !strings.Contains(output, "已修改容器") {
+		t.Fatalf("set_count output = %q", output)
+	}
+	entity, err = w.BlockEntityAt(0, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entity.Items[0]; got.Count != 3 || got.CustomName != "Old" {
+		t.Fatalf("container set_count = %+v, want apple ×3 CustomName Old", got)
+	}
+	run("/item modify block 0 100 0 0 set_name \"Boxed Apple\"")
+	entity, err = w.BlockEntityAt(0, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entity.Items[0]; got.CustomName != "Boxed Apple" || got.Count != 3 {
+		t.Fatalf("container set_name = %+v", got)
+	}
+
+	if output := run("/item modify block 0 100 0 1 set_damage 1"); !strings.Contains(output, "已修改容器") {
+		t.Fatalf("set_damage output = %q", output)
+	}
+	maxDamage, ok := registry.MaxDamage(pickaxe)
+	if !ok || maxDamage < 2 {
+		t.Fatalf("diamond_pickaxe max damage = %d (ok=%v)", maxDamage, ok)
+	}
+	entity, err = w.BlockEntityAt(0, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entity.Items[1]; got.Damage != maxDamage-1 || got.CustomName != "OldPick" {
+		t.Fatalf("container set_damage = %+v, want damage %d", got, maxDamage-1)
+	}
+
+	if output := run("/item modify block 0 100 0 0 set_count 0"); !strings.Contains(output, "数量无效") {
+		t.Fatalf("zero count should be rejected: %q", output)
+	}
+	if output := run("/item modify block 0 100 0 5 set_name X"); !strings.Contains(output, "没有物品") {
+		t.Fatalf("empty container slot should be rejected: %q", output)
+	}
+	entity, err = w.BlockEntityAt(0, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entity.Items[0]; got.Count != 3 || got.CustomName != "Boxed Apple" {
+		t.Fatalf("invalid modifiers changed the container: %+v", got)
+	}
+}
+
+// TestItemCommandSuggestions 验证 /item 的子命令、参数与修饰器补全（含
+// 尾随空格时 current 下标偏移）。
+func TestItemCommandSuggestions(t *testing.T) {
+	player, _ := newItemTestSession(t)
+	hasAll := func(matches []string, want ...string) bool {
+		for _, candidate := range want {
+			found := false
+			for _, match := range matches {
+				if match == candidate {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
+	}
+	if matches, _, _ := player.server.commandSuggestions(player, "/item "); !hasAll(matches, "replace", "modify") {
+		t.Fatalf("/item suggestions = %v", matches)
+	}
+	if matches, _, _ := player.server.commandSuggestions(player, "/item replace "); !hasAll(matches, "entity", "block") {
+		t.Fatalf("/item replace suggestions = %v", matches)
+	}
+	if matches, _, _ := player.server.commandSuggestions(player, "/item modify entity @s hotbar.0 "); !hasAll(matches, "set_count", "set_damage", "set_name") {
+		t.Fatalf("/item modify suggestions = %v", matches)
 	}
 }

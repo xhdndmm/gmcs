@@ -176,6 +176,11 @@ func (s *session) runPlay() {
 		return
 	}
 	s.markJoined()
+	// 配方书的显式 give/take 覆盖在默认全量配方之后重放；必须放在进入世界
+	// 的固定初始包序列之后，避免影响登录流程的包顺序断言。
+	for _, packet := range s.server.playerRecipeRestorePackets(s) {
+		s.tryWrite(packet)
+	}
 	// 通知其他玩家：新玩家加入（档案属性 + 实体）。
 	s.server.broadcastPacketExcluding(protocol.EncodePlayerInfoAddPlayer(s.uuid, s.name, s.profileProperties), s)
 	s.server.sendPlayerEntityAdd(s, dim, x, z)
@@ -634,7 +639,12 @@ func (s *session) playReadLoop() {
 				continue
 			}
 			s.markBlockChangedAck(use.Sequence)
-			s.server.handleUseItem(s, use.Hand)
+			s.server.handleUseItemRotation(s, use.Hand, use.Yaw, use.Pitch)
+		case protocol.PlayServerboundPacketIDCookieResponse:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 交互洪泛（cookie 响应）
+			}
+			s.handleCookieResponse(packet)
 		case protocol.PlayServerboundPacketIDClientInformation:
 			if info, err := protocol.ParseClientInformation(packet); err == nil {
 				oldInfo := s.setClientInfo(info)
@@ -648,9 +658,10 @@ func (s *session) playReadLoop() {
 		default:
 			// 未识别的数据包忽略；输入/快捷栏切换等已在上面显式处理。
 		}
-		// 进食进度按时间推进（每个数据包到达时检查；客户端每 tick 发送
+		// 进食与刷子进度按时间推进（每个数据包到达时检查；客户端每 tick 发送
 		// Client Tick End，因此实际接近逐 tick 检查）。
 		s.updateEating()
+		s.updateBrushing()
 		// 打开的窗口是否仍然有效（原版 stillValid 每 tick 检查）。
 		// 实体容器（箱子船/箱子矿车/箱子驴等）没有方块，改查实体是否
 		// 仍存在并在交互距离内；containerStillValid 只适用于方块容器。

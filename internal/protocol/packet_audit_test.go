@@ -209,6 +209,20 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestEncodeCollect"},
 	},
 	{
+		name: "minecraft:cookie_request", id: 0x00, stage: packetStageConfiguration, encode: "EncodeConfigurationCookieRequest",
+		sample: func() []byte {
+			return EncodeConfigurationCookieRequest("gmcs:test")
+		},
+		verifiedBy: []string{"TestClientboundLayoutConfigurationCookieRequest"},
+	},
+	{
+		name: "minecraft:server_links", id: 0x10, stage: packetStageConfiguration, encode: "EncodeConfigurationServerLinks",
+		sample: func() []byte {
+			return EncodeConfigurationServerLinks([]ServerLink{{KnownType: ServerLinkStatus, URL: "https://status.example.com"}})
+		},
+		verifiedBy: []string{"TestClientboundLayoutConfigurationServerLinks"},
+	},
+	{
 		name: "minecraft:container_close", id: 0x11, stage: packetStagePlay, encode: "EncodeContainerClose",
 		sample: func() []byte {
 			return EncodeContainerClose(3)
@@ -221,6 +235,13 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeContainerSetContent(3, 7, [][]byte{{0x00}, {0x01, 0x02}}, []byte{0x00})
 		},
 		verifiedBy: []string{"TestClientboundLayoutContainerSetContent"},
+	},
+	{
+		name: "minecraft:cookie_request", id: 0x15, stage: packetStagePlay, encode: "EncodeCookieRequest",
+		sample: func() []byte {
+			return EncodeCookieRequest("gmcs:test")
+		},
+		verifiedBy: []string{"TestClientboundLayoutCookieRequest"},
 	},
 	{
 		name: "minecraft:damage_event", id: 0x19, stage: packetStagePlay, encode: "EncodeDamageEvent",
@@ -407,6 +428,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		},
 		verifiedBy: []string{"TestClientboundLayoutEntityMetadataVarInt", "TestClientboundOracleExplosionPackets"},
 		oracle:     true,
+	},
+	{
+		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataWeatheringCopperState",
+		sample: func() []byte {
+			return EncodeEntityMetadataWeatheringCopperState(42, 3)
+		},
+		verifiedBy: []string{"TestEncodeEntityMetadataWeatheringCopperState"},
 	},
 	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataVillagerData",
@@ -743,6 +771,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestEncodeRespawn"},
 	},
 	{
+		name: "minecraft:server_links", id: 0x87, stage: packetStagePlay, encode: "EncodeServerLinks",
+		sample: func() []byte {
+			return EncodeServerLinks([]ServerLink{{KnownType: ServerLinkBugReport, URL: "https://example.com/bugs"}})
+		},
+		verifiedBy: []string{"TestClientboundLayoutServerLinks"},
+	},
+	{
 		name: "minecraft:set_action_bar_text", id: 0x55, stage: packetStagePlay, encode: "EncodeSetActionBarText",
 		sample: func() []byte {
 			return EncodeSetActionBarText(AppendNBTString(nil, "Bar"))
@@ -951,6 +986,13 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeTabCompleteResponse(9, 0, 4, []string{"/help"})
 		},
 		verifiedBy: []string{"TestEncodeTabCompleteResponse"},
+	},
+	{
+		name: "minecraft:transfer", id: 0x7F, stage: packetStagePlay, encode: "EncodeTransfer",
+		sample: func() []byte {
+			return EncodeTransfer("play.example.com", 25565)
+		},
+		verifiedBy: []string{"TestClientboundLayoutTransfer"},
 	},
 	{
 		name: "minecraft:update_attributes", id: 0x81, stage: packetStagePlay, encode: "EncodeUpdateAttributes",

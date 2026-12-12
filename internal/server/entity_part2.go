@@ -1307,12 +1307,6 @@ func happyGhastHarnessMetadata(id int32, harnessed bool) []byte {
 	return protocol.EncodeEntityMetadataBool(id, 17, harnessed)
 }
 
-// striderSaddleMetadata 返回炽足兽 Saddle 同步包。原版 Strider 的
-// DATA_SADDLE 是布尔元数据索引 18（反编译 dah.cB）。
-func striderSaddleMetadata(id int32, saddled bool) []byte {
-	return protocol.EncodeEntityMetadataBool(id, 18, saddled)
-}
-
 // camelDashMetadataIndex 是 1.21.11 Camel.DASH 的同步元数据索引；
 // 由官方服务端 jar 反射导出（cty.cz = 18，serializer = boolean）。
 const camelDashMetadataIndex = 18
@@ -1457,6 +1451,12 @@ func mobMetadataPackets(m *mob) [][]byte {
 		// 迟到跟踪的玩家需要当前 DATA_CARRY_STATE（索引 16）。
 		packets = append(packets, endermanCarriedMetadata(m.ID, m.CarriedBlock))
 	}
+	if m.Kind == mobCopperGolem {
+		// 迟到跟踪的玩家需要当前 DATA_WEATHER_STATE（索引 16）；原版没有
+		// 单独的 waxed 元数据，打蜡只影响服务端氧化计时。
+		packets = append(packets, protocol.EncodeEntityMetadataWeatheringCopperState(
+			m.ID, int32(m.CopperWeatherState)))
+	}
 	if m.Kind == mobMagmaCube && m.Size > 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))
 	}
@@ -1466,8 +1466,8 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Kind == mobHappyGhast && m.Saddle {
 		packets = append(packets, happyGhastHarnessMetadata(m.ID, true))
 	}
-	if m.Kind == mobStrider && m.Saddle {
-		packets = append(packets, striderSaddleMetadata(m.ID, true))
+	if m.Kind == mobStrider && m.StriderCold {
+		packets = append(packets, striderSuffocatingMetadata(m.ID, true))
 	}
 	if mobHasChestKind(m.Kind) && m.Chest {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(
@@ -1510,6 +1510,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if m.Kind == mobAllay && m.AllayDancing {
 		packets = append(packets, allayDancingMetadata(m.ID, true))
+	}
+	if m.Kind == mobParrot && m.ParrotDancing {
+		packets = append(packets, parrotDancingMetadata(m.ID, true))
 	}
 	if m.Kind == mobArmadillo {
 		packets = append(packets, armadilloStateMetadata(m.ID, m.ArmadilloState))
@@ -1861,6 +1864,11 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		PrevZ: z,
 	}
 	m.HorseJumpStrength = s.rollHorseJumpStrength(kind)
+	if kind == mobCopperGolem {
+		// -1 对应原版 next_weather_age 的未排程哨兵，首次 tick 才写入
+		// 504000–552000 tick 的随机氧化时刻。
+		m.CopperWeatherAt = copperGolemWeatherAtUnset
+	}
 	if kind == mobMagmaCube {
 		if size <= 0 {
 			size = 2
@@ -1903,6 +1911,11 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		// 生成元数据直接带上当前跳舞状态；之后由 tickMobs 在状态变化时同步。
 		m.AllayDancing = s.allayDancing(m)
 	}
+	if kind == mobParrot {
+		// 生成元数据直接带上当前跳舞状态（见 parrot_dance.go）；之后由
+		// tickMobs 在状态变化时同步。
+		m.ParrotDancing = s.parrotDancing(m)
+	}
 	if kind == mobWarden {
 		// 声波在射程内需要先蓄力 34 tick（原版 SonicBoom 的
 		// TICKS_BEFORE_PLAYING_SOUND），因此生成后首枚声波同样从蓄力开始。
@@ -1924,6 +1937,11 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 	if configure != nil {
 		configure(m)
 		m.PrevHealth = m.Health
+	}
+	if m.Kind == mobWolf {
+		// 生成包已携带当前生命值与尾巴角度，记录快照避免首 tick 重复广播。
+		m.WolfTailAngleSynced = wolfTailAngle(m)
+		m.WolfHealthSynced = m.Health
 	}
 	if m.Kind == mobVillager {
 		// 生成包已经携带当前职业/等级；记录快照避免 tickMobs 重复广播。
@@ -2100,9 +2118,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		s.entityMu.Unlock()
 		return // 不同维度：忽略。
 	}
-	if math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 3 {
+	if !attackInReach(player, px, py, pz, m.X, m.Y, m.Z) {
 		s.entityMu.Unlock()
-		return // 超出攻击距离：忽略（简单的服务端校验）。
+		return // 超出攻击距离：丢弃本次攻击（不产生伤害/击退/耐久损耗）。
 	}
 	if !attackPathClear(s.worldFor(m.Dim), px, py+mobEyeHeight, pz, m.X, m.Y+mobEyeHeight, m.Z) {
 		s.entityMu.Unlock()
@@ -2173,6 +2191,19 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	// Wither 半血后的护甲阶段按倍率减伤。
 	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
+	// 玩家攻击村民时写入简化 gossip；下一次 tickMobs 检查村庄条件。
+	if m.Kind == mobVillager && m.Health > 0 {
+		s.recordVillagerGossipLocked(m, player.name)
+	}
+	// 狼的生命值与尾巴角度随伤害变化，玩家近战路径同样立即同步。
+	if m.Kind == mobWolf && m.Health > 0 {
+		if packet := wolfHealthUpdateLocked(m); packet != nil {
+			packets = append(packets, packet)
+		}
+		if packet := wolfTailAngleUpdateLocked(m); packet != nil {
+			packets = append(packets, packet)
+		}
+	}
 	// 荆棘：被近战攻击的生物按护甲上的荆棘等级概率把伤害反弹给攻击者
 	// （原版 post_attack；反弹在解锁后结算，用 minecraft:thorns 伤害类型）。
 	thornsReflect := s.mobThornsReflect(m)
@@ -2327,7 +2358,7 @@ func (s *Server) tryAttackMannequin(player *session, targetID int32) bool {
 	defer s.entityMu.Unlock()
 	m := s.mobs[targetID]
 	if m == nil || m.Kind != mobMannequin || m.Dim != dim ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 3 {
+		!attackInReach(player, px, py, pz, m.X, m.Y, m.Z) {
 		return false
 	}
 	return true

@@ -287,6 +287,53 @@ func (s *session) recordPhysicsMove(prevY, y float64, now time.Time) {
 	s.physicsMu.Unlock()
 }
 
+// entityLandingGap 是“落在一个实体顶面”的高度容差（格）：与方块支撑面
+// 检测（SurfaceBelow 的 0.1 格）一致，容纳客户端上报的浮点抖动。
+const entityLandingGap = 0.1
+
+// feetOnEntityTop 报告玩家碰撞盒底面是否贴在一个实体碰撞盒的顶面上：
+// 脚底高度在实体顶面的 entityLandingGap 容差内，且水平范围与实体碰撞盒
+// 相交（相触不算）。
+func feetOnEntityTop(playerBounds, entityBounds world.Box) bool {
+	top := entityBounds.MaxY
+	if playerBounds.MinY < top-entityLandingGap || playerBounds.MinY > top+entityLandingGap {
+		return false
+	}
+	return playerBounds.MinX < entityBounds.MaxX && playerBounds.MaxX > entityBounds.MinX &&
+		playerBounds.MinZ < entityBounds.MaxZ && playerBounds.MaxZ > entityBounds.MinZ
+}
+
+// landedOnEntity 报告玩家当前是否落在同一维度的某个实体（生物或载具）
+// 顶面上。生物碰撞盒用统一近似尺寸（mobBox：0.6×1.95），载具用
+// vehicleBox（船 1.375×0.5625、矿车 0.98×0.7）。
+// 仅由 updateFallState 调用（会话读循环或 Tick 的下落补算）。
+func (s *session) landedOnEntity(x, y, z float64) bool {
+	if s.server == nil {
+		return false
+	}
+	box := playerBox(x, y, z)
+	dim := s.dimensionID()
+	s.server.entityMu.Lock()
+	defer s.server.entityMu.Unlock()
+	for _, m := range s.server.mobs {
+		if m == nil || m.Dead || m.Dim != dim {
+			continue
+		}
+		if feetOnEntityTop(box, mobBox(m.X, m.Y, m.Z)) {
+			return true
+		}
+	}
+	for _, v := range s.server.vehicles {
+		if v == nil || v.Dim != dim {
+			continue
+		}
+		if feetOnEntityTop(box, vehicleBox(v)) {
+			return true
+		}
+	}
+	return false
+}
+
 // elytraLookVector 把原版 yaw/pitch（度）转换为单位视线向量：
 // yaw=0 指向 +Z、yaw=90 指向 -X；pitch>0 表示向下看。
 // 与 fireworks.go 中烟花推进使用的视线方向约定一致。

@@ -325,6 +325,79 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 				entity.ChiseledBookshelfLastSlot = int32(uint32(value))
 			}
 		}
+		if version >= 21 {
+			flags, size := binary.Uvarint(payload[offset:])
+			if size <= 0 {
+				return 0, fmt.Errorf("试炼刷怪笼标记字段无效")
+			}
+			offset += size
+			entity.TrialSpawnerStarting = flags&1 != 0
+			entity.TrialSpawnerActive = flags&2 != 0
+			entity.TrialSpawnerOminous = flags&4 != 0
+			entity.TrialSpawnerOminousReward = flags&8 != 0
+			for _, target := range []*int32{&entity.TrialSpawnerCooldown, &entity.TrialSpawnerRewardTicks, &entity.TrialSpawnerEjectTicks} {
+				value, size := binary.Uvarint(payload[offset:])
+				if size <= 0 {
+					return 0, fmt.Errorf("试炼刷怪笼计时字段无效")
+				}
+				offset += size
+				*target = int32(uint32(value))
+			}
+			count, size := binary.Uvarint(payload[offset:])
+			if size <= 0 {
+				return 0, fmt.Errorf("试炼刷怪笼生物数量字段无效")
+			}
+			offset += size
+			if count > maxStoredTrialSpawnerMobs {
+				return 0, fmt.Errorf("试炼刷怪笼生物数量 %d 越界", count)
+			}
+			if count > 0 {
+				entity.TrialSpawnerMobIDs = make([]int32, count)
+			}
+			for index := range entity.TrialSpawnerMobIDs {
+				value, size := binary.Uvarint(payload[offset:])
+				if size <= 0 {
+					return 0, fmt.Errorf("试炼刷怪笼生物 ID 字段无效")
+				}
+				offset += size
+				entity.TrialSpawnerMobIDs[index] = int32(uint32(value))
+			}
+			vaultFlags, size := binary.Uvarint(payload[offset:])
+			if size <= 0 {
+				return 0, fmt.Errorf("宝库标记字段无效")
+			}
+			offset += size
+			entity.VaultOminous = vaultFlags&1 != 0
+			value, size := binary.Uvarint(payload[offset:])
+			if size <= 0 {
+				return 0, fmt.Errorf("宝库解锁倒计时字段无效")
+			}
+			offset += size
+			entity.VaultUnlockTicks = int32(uint32(value))
+			if offset+len(entity.VaultPlayerUUID) > len(payload) {
+				return 0, fmt.Errorf("宝库开启者 UUID 越界")
+			}
+			copy(entity.VaultPlayerUUID[:], payload[offset:offset+len(entity.VaultPlayerUUID)])
+			offset += len(entity.VaultPlayerUUID)
+			rewardedCount, size := binary.Uvarint(payload[offset:])
+			if size <= 0 {
+				return 0, fmt.Errorf("宝库已领取玩家数量字段无效")
+			}
+			offset += size
+			if rewardedCount > maxStoredVaultRewarded {
+				return 0, fmt.Errorf("宝库已领取玩家数量 %d 越界", rewardedCount)
+			}
+			if rewardedCount > 0 {
+				entity.VaultRewarded = make([][16]byte, rewardedCount)
+			}
+			for index := range entity.VaultRewarded {
+				if offset+16 > len(payload) {
+					return 0, fmt.Errorf("宝库已领取玩家 UUID 越界")
+				}
+				copy(entity.VaultRewarded[index][:], payload[offset:offset+16])
+				offset += 16
+			}
+		}
 		if chunk.blockEntities == nil {
 			chunk.blockEntities = make(map[int]BlockEntity)
 		}

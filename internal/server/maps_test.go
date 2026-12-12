@@ -148,8 +148,8 @@ func TestMapPersistenceAndPostProcessing(t *testing.T) {
 	state.Colors[0] = 42
 	filled, _ := item.FromName("minecraft:filled_map", 1)
 	filled = filled.WithMapID(state.ID)
-	first.applyMapPostProcessing(filled.WithMapPostProcessing(1))
-	first.applyMapPostProcessing(filled.WithMapPostProcessing(0))
+	first.applyMapPostProcessing(nil, filled.WithMapPostProcessing(1))
+	first.applyMapPostProcessing(nil, filled.WithMapPostProcessing(0))
 	if err := first.saveMaps(); err != nil {
 		t.Fatal(err)
 	}
