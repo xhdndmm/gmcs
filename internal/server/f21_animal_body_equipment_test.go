@@ -111,8 +111,8 @@ func TestF21AnimalBodyEquipmentPriorityAndMetadata(t *testing.T) {
 	}
 }
 
-// TestF21AnimalBodyEquipmentPersistence 验证马铠与羊驼地毯（含耐久）随
-// entities.json 往返。
+// TestF21AnimalBodyEquipmentPersistence 验证马铠与羊驼地毯随 entities.json
+// 往返；马铠在原版 registry 中不是可损坏物品，Damage 应被存档清洗为 0。
 func TestF21AnimalBodyEquipmentPersistence(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
@@ -131,7 +131,6 @@ func TestF21AnimalBodyEquipmentPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	armor.Damage = 3
 	carpet, err := item.FromName("minecraft:orange_carpet", 1)
 	if err != nil {
 		t.Fatal(err)
@@ -179,8 +178,8 @@ func TestF21AnimalBodyEquipmentPersistence(t *testing.T) {
 	if restoredHorse == nil || restoredLlama == nil {
 		t.Fatalf("坐骑未恢复：horse=%v llama=%v", restoredHorse != nil, restoredLlama != nil)
 	}
-	if name, _ := registry.ItemName(horseArmor.ItemID); name != "minecraft:iron_horse_armor" || horseArmor.Damage != 3 {
-		t.Fatalf("恢复的马铠 = %q damage=%d, want iron_horse_armor/3", name, horseArmor.Damage)
+	if name, _ := registry.ItemName(horseArmor.ItemID); name != "minecraft:iron_horse_armor" || horseArmor.Damage != 0 {
+		t.Fatalf("恢复的马铠 = %q damage=%d, want iron_horse_armor/0", name, horseArmor.Damage)
 	}
 	if name, _ := registry.ItemName(llamaCarpet.ItemID); name != "minecraft:orange_carpet" || llamaCarpet.Count != 1 {
 		t.Fatalf("恢复的羊驼地毯 = %q count=%d, want orange_carpet/1", name, llamaCarpet.Count)

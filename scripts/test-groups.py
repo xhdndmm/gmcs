@@ -186,6 +186,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "metrics",
                     "movement",
                     "f29_move",
+                    "f32_path",
                     "physics",
                     "player_sync",
                     "players_",
@@ -227,6 +228,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "spawn",
                     "vanilla_generator",
                     "biome_set",
+                    "f32_path",
                 ),
             ),
         ),
@@ -264,6 +266,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "router",
                     "simplex",
                     "surface",
+                    "f32_worldgen",
                 ),
             ),
             (

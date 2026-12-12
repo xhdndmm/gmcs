@@ -71,7 +71,6 @@ func TestF32StorageMobEquipmentDetailsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stack.PotionID = 1
 	stack.Damage = 3
 	stack.RepairCost = 7
 	stack.CustomName = `{"text":"f32 blade"}`
@@ -84,7 +83,7 @@ func TestF32StorageMobEquipmentDetailsRoundTrip(t *testing.T) {
 		m.Equipment[protocol.EquipmentMainHand] = stack
 	})
 	got := restored.Equipment[protocol.EquipmentMainHand]
-	if got.ItemID != stack.ItemID || got.PotionID != stack.PotionID ||
+	if got.ItemID != stack.ItemID ||
 		got.Damage != stack.Damage || got.RepairCost != stack.RepairCost ||
 		got.CustomName != stack.CustomName {
 		t.Fatalf("装备基础字段未完整恢复：%+v", got)

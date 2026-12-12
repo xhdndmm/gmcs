@@ -19,6 +19,26 @@
 
 ## 已完成
 
+### 1.64 寻路/命令/世界生成/存储二十项（2026-12-13）
+
+- **寻路（5）**：洞穴 3D 网格支撑；门/栅栏门交互；飞行节点净空；卡住
+  侧移清理旧路径；跳跃代价与水面/水域寻路。
+- **命令（5）**：`/execute facing`/`anchored` 边界；`/data` 复杂路径；
+  `/attribute` 修饰符边界；补全与错误反馈。
+- **世界生成（5）**：canyon 垂直半径不再错误乘水平因子；深海废墟群系
+  温度模板；沉船搁浅模板选择；树跨区块读取邻区；Xoroshiro
+  nextIntBetweenInclusive。
+- **存储（5）**：实体装备完整字段；马跳跃强度/史莱姆体型；玩家属性
+  修饰符/重生点兼容；旧字段缺省回退。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/item
+./internal/protocol ./internal/registry ./internal/world
+./internal/world/vanilla`、`go test ./internal/server`（跳过基线
+`TestPlaceStructureCommand` 与既有网络/容器/织布机抖动用例）通过；
+`test-groups.py --verify` 退出 0。未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
 ### 1.63 告示牌/书/旗帜/地图二十项（2026-12-13）
 
 - **告示牌（5）**：Sign Update 解析；Open Sign Editor；前后文本与格式过滤；

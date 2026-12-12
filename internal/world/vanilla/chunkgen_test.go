@@ -146,14 +146,19 @@ func TestCanyonVerticalRadiusProgress(t *testing.T) {
 	middle := canyonVerticalRadius(definition, newLegacyRandom(1), 1, 100, 50)
 	secondHalf := canyonVerticalRadius(definition, newLegacyRandom(1), 1, 100, 51)
 	end := canyonVerticalRadius(definition, newLegacyRandom(1), 1, 100, 100)
-	if start != 0 || end != 0 {
-		t.Fatalf("canyon vertical radius start/end = %v/%v, want 0/0", start, end)
+	// 原版 f 使用 floor 分段：前半段 factor=1，后半段 factor=3；每次还乘
+	// [0.75,1.0) 抖动，因此两端不是 0。
+	if start < 0.75 || start >= 1 {
+		t.Fatalf("canyon vertical radius start = %v, want [0.75,1)", start)
+	}
+	if end < 2.25 || end >= 3 {
+		t.Fatalf("canyon vertical radius end = %v, want [2.25,3)", end)
 	}
 	if middle < 0.75 || middle >= 1 {
 		t.Fatalf("canyon vertical radius middle = %v, want [0.75,1)", middle)
 	}
-	if secondHalf >= middle || secondHalf <= 0 {
-		t.Fatalf("canyon vertical radius step51 = %v, want between 0 and middle %v", secondHalf, middle)
+	if secondHalf < 2.25 || secondHalf >= 3 || secondHalf <= middle {
+		t.Fatalf("canyon vertical radius step51 = %v, want [2.25,3) and > middle %v", secondHalf, middle)
 	}
 }
 

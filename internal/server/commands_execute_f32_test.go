@@ -179,17 +179,16 @@ func TestF32CmdExecuteFacingAndAnchored(t *testing.T) {
 		t.Fatalf("facing entity feet block = %d, want stone", got)
 	}
 
-	// 目标 eyes：生物眼睛高度按 mobEyeHeight（1.5）近似，dy = +2，
-	// pitch ≈ -11.31°，10 格后 y ≈ 101.96 → (10,101,0)。
+	// 目标 eyes：使用服务端 mobEyeHeight（约 1.62），10 格后落在 y=102。
 	instance.handleCommand(player, "/execute positioned 0.5 100 0.5 facing entity @e[type=zombie,limit=1] eyes run setblock ^ ^ ^10 minecraft:stone")
-	if got := instance.testWorld().BlockAt(10, 101, 0); got != stone {
+	if got := instance.testWorld().BlockAt(10, 102, 0); got != stone {
 		t.Fatalf("facing entity eyes block = %d, want stone", got)
 	}
 
 	// anchored eyes：来源眼睛 y = 101.62，目标 feet y = 100.5，pitch ≈ +6.39°，
-	// 10 格后 y ≈ 98.89 → (10,98,0)。
+	// 10 格后 y ≈ 100.51 → (10,100,0)。
 	instance.handleCommand(player, "/execute anchored eyes positioned 0.5 100 0.5 facing entity @e[type=zombie,limit=1] feet run setblock ^ ^ ^10 minecraft:stone")
-	if got := instance.testWorld().BlockAt(10, 98, 0); got != stone {
+	if got := instance.testWorld().BlockAt(10, 100, 0); got != stone {
 		t.Fatalf("anchored eyes block = %d, want stone", got)
 	}
 
