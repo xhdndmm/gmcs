@@ -746,7 +746,7 @@ func TestBuriedTreasureAndShipwreckBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	buried := runtime.buildBuriedTreasure(4321, 0, 0)
+	buried := runtime.buildBuriedTreasure(4321, 0, 0, router)
 	if buried == nil || len(buried.pieces) != 1 || len(buried.pieces[0].blocks) != 1 {
 		t.Fatal("buried treasure did not build")
 	}
@@ -835,7 +835,7 @@ func TestAllOfficialStructuresBuild(t *testing.T) {
 		case "minecraft:ruined_portal":
 			start = runtime.buildRuinedPortal(4321, 0, 0, router)
 		case "minecraft:buried_treasure":
-			start = runtime.buildBuriedTreasure(4321, 0, 0)
+			start = runtime.buildBuriedTreasure(4321, 0, 0, router)
 		case "minecraft:shipwreck":
 			start = runtime.buildShipwreck(4321, 0, 0, router)
 		case "minecraft:igloo":

@@ -83,7 +83,8 @@ func (s *Server) syncScoreboard(player *session) {
 	}
 	s.scoreboardMu.Unlock()
 	for _, objective := range objectives {
-		player.tryWrite(protocol.EncodeSetObjectiveWithRenderType(objective.name, objective.display, protocol.ObjectiveMethodAdd, objective.renderType))
+		player.tryWrite(protocol.EncodeSetObjectiveWithRenderTypeComponent(objective.name,
+			scoreboardDisplayComponent(objective.display), protocol.ObjectiveMethodAdd, objective.renderType))
 	}
 	for _, entry := range scores {
 		player.tryWrite(protocol.EncodeSetScore(entry.owner, entry.objective, entry.score))
@@ -113,4 +114,16 @@ func scoreboardDisplaySlotKey(id int32) string {
 		}
 		return strconv.Itoa(int(id))
 	}
+}
+
+// scoreboardDisplayComponent 把记分项显示名编码为文本组件（网络 NBT）。
+// 以 "{" 或 "[" 开头的显示名按 JSON 文本组件解析；其他按纯文本编码。
+func scoreboardDisplayComponent(display string) []byte {
+	trimmed := strings.TrimSpace(display)
+	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+		if component, err := encodeTellrawComponent(trimmed); err == nil {
+			return component
+		}
+	}
+	return protocol.AppendNBTString(nil, display)
 }

@@ -79,7 +79,7 @@ func maceTestArena(t *testing.T, playerName, itemName string) (instance *Server,
 }
 
 // TestMaceSmashAttackDamageAndFallReset 验证手持重锤下落 2 格攻击时伤害为
-// (基础 4 + 落距加成 8) × 暴击 1.5 = 18，且命中后下落起点重置到攻击高度
+// (基础 6 + 落距加成 8) × 暴击 1.5 = 21，且命中后下落起点重置到攻击高度
 // （原版下落攻击命中会把 fallDistance 归零，命中前累计的摔落伤害不再结算）。
 func TestMaceSmashAttackDamageAndFallReset(t *testing.T) {
 	instance, player, px, py, pz := maceTestArena(t, "Smasher", "minecraft:mace")
@@ -97,7 +97,8 @@ func TestMaceSmashAttackDamageAndFallReset(t *testing.T) {
 	instance.entityMu.Lock()
 	health := zombie.Health
 	instance.entityMu.Unlock()
-	if want := mobKinds[mobZombie].health - 18; health != want {
+	// 21 点伤害超过僵尸的 20 点生命，生命值被夹到 0。
+	if want := max(mobKinds[mobZombie].health-21, 0); health != want {
 		t.Fatalf("下落攻击后僵尸生命 = %v, want %v", health, want)
 	}
 	if player.fallStartY != py {
@@ -157,8 +158,8 @@ func TestSwordAttackKeepsBaseDamageWhileFalling(t *testing.T) {
 	health := zombie.Health
 	distance := math.Hypot(zombie.X-px, zombie.Z-pz)
 	instance.entityMu.Unlock()
-	// 基础 4 × 暴击 1.5 = 6，没有落距加成。
-	if want := mobKinds[mobZombie].health - 6; health != want {
+	// 钻石剑基础 7（1 + 武器 +6）× 暴击 1.5 = 10.5，没有落距加成。
+	if want := mobKinds[mobZombie].health - 10.5; health != want {
 		t.Fatalf("下落中剑击后僵尸生命 = %v, want %v", health, want)
 	}
 	// 起点 1 格 + 基础击退 0.4 格。

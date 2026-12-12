@@ -80,8 +80,13 @@ func TestNewCommandsOffline(t *testing.T) {
 	if output := run("/give stone 0"); !strings.Contains(output, "数量无效") {
 		t.Fatalf("zero count should be rejected: %q", output)
 	}
-	if output := run("/give not_an_item 1"); !strings.Contains(output, "未知物品") {
+	if output := run("/give not_an_item"); !strings.Contains(output, "未知物品") {
 		t.Fatalf("unknown item should be rejected: %q", output)
+	}
+	// 原版顺序 /give <物品> <目标>（此处目标在离线测试中未注册，只校验
+	// 物品解析成功后进入了目标解析分支）。
+	if output := run("/give Tester minecraft:diamond 2"); !strings.Contains(output, "不在线") {
+		t.Fatalf("unknown target should be rejected: %q", output)
 	}
 
 	// /clear：清空物品栏。

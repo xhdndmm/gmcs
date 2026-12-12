@@ -20,10 +20,8 @@ func (r *structureRuntime) buildIgloo(seed int64, originX, originZ int, router *
 		return nil
 	}
 	x, z := originX*16+8, originZ*16+8
-	y := r.startHeight(router, structureDefinition{Type: "minecraft:igloo"}, x, z)
-	if y < 32 {
-		y = 64
-	}
+	// 原版 IglooStructure 投影到 WORLD_SURFACE_WG（StructurePiece 放在地表）。
+	y := r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z)
 	piece := makePiece(r, name, template, x, y, z, templateRotation(random.nextIntBounded(4)), random.nextBoolean(), "", random)
 	return &structureStart{pieces: []structurePiece{piece}}
 }
@@ -41,10 +39,8 @@ func (r *structureRuntime) buildWoodlandMansion(seed int64, originX, originZ int
 		return nil
 	}
 	x, z := originX*16+8, originZ*16+8
-	y := r.startHeight(router, structureDefinition{Type: "minecraft:woodland_mansion"}, x, z)
-	if y < 32 {
-		y = 64
-	}
+	// 原版 WoodlandMansionStructure 投影到 WORLD_SURFACE_WG。
+	y := r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z)
 	piece := makePiece(r, name, template, x, y, z, templateRotation(random.nextIntBounded(4)), false, "", random)
 	return &structureStart{pieces: []structurePiece{piece}}
 }
@@ -52,10 +48,8 @@ func (r *structureRuntime) buildWoodlandMansion(seed int64, originX, originZ int
 func (r *structureRuntime) buildDesertPyramid(seed int64, originX, originZ int, router *Router) *structureStart {
 	random := newLegacyRandom(seed + int64(originX)*17 + int64(originZ)*31)
 	x, z := originX*16+8, originZ*16+8
-	y := r.startHeight(router, structureDefinition{Type: "minecraft:desert_pyramid"}, x, z)
-	if y < 40 {
-		y = 64
-	}
+	// 原版 DesertPyramidStructure 投影到 WORLD_SURFACE_WG。
+	y := r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z)
 	const half = 10
 	var blocks []structureBlockPlacement
 	add := func(px, py, pz int, name string) {
@@ -84,10 +78,8 @@ func (r *structureRuntime) buildDesertPyramid(seed int64, originX, originZ int, 
 
 func (r *structureRuntime) buildJungleTemple(seed int64, originX, originZ int, router *Router) *structureStart {
 	x, z := originX*16+8, originZ*16+8
-	y := r.startHeight(router, structureDefinition{Type: "minecraft:jungle_temple"}, x, z)
-	if y < 40 {
-		y = 64
-	}
+	// 原版 JungleTempleStructure 投影到 WORLD_SURFACE_WG。
+	y := r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z)
 	const half = 7
 	var blocks []structureBlockPlacement
 	add := func(px, py, pz int, name string) {
@@ -115,7 +107,8 @@ func (r *structureRuntime) buildJungleTemple(seed int64, originX, originZ int, r
 
 func (r *structureRuntime) buildOceanMonument(seed int64, originX, originZ int, router *Router) *structureStart {
 	x, z := originX*16+8, originZ*16+8
-	y := 50
+	// 原版 OceanMonumentStructure 放在海床上（OCEAN_FLOOR_WG）。
+	y := r.projectStartHeight(router, "OCEAN_FLOOR_WG", x, z)
 	var blocks []structureBlockPlacement
 	add := func(px, py, pz int, name string) {
 		blocks = append(blocks, structureBlockPlacement{pos: [3]int{px, py, pz}, state: SurfaceBlock{Name: name}})
@@ -145,7 +138,8 @@ func (r *structureRuntime) buildOceanMonument(seed int64, originX, originZ int, 
 func (r *structureRuntime) buildOceanRuin(seed int64, originX, originZ int, router *Router) *structureStart {
 	random := newLegacyRandom(seed + int64(originX)*17 + int64(originZ)*31)
 	x, z := originX*16+8, originZ*16+8
-	y := 50
+	// 原版 OceanRuinStructure 放在海床上（OCEAN_FLOOR_WG）。
+	y := r.projectStartHeight(router, "OCEAN_FLOOR_WG", x, z)
 	var blocks []structureBlockPlacement
 	add := func(px, py, pz int, name string) {
 		if random.nextIntBounded(4) != 0 {
@@ -167,10 +161,8 @@ func (r *structureRuntime) buildOceanRuin(seed int64, originX, originZ int, rout
 
 func (r *structureRuntime) buildSwampHut(seed int64, originX, originZ int, router *Router) *structureStart {
 	x, z := originX*16+8, originZ*16+8
-	y := r.startHeight(router, structureDefinition{Type: "minecraft:swamp_hut"}, x, z)
-	if y < 40 {
-		y = 64
-	}
+	// 原版 SwampHutStructure 投影到 WORLD_SURFACE_WG。
+	y := r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z)
 	var blocks []structureBlockPlacement
 	add := func(px, py, pz int, name string) {
 		blocks = append(blocks, structureBlockPlacement{pos: [3]int{px, py, pz}, state: SurfaceBlock{Name: name}})

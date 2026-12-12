@@ -219,9 +219,9 @@ func TestMobThornsReflectsPlayerMelee(t *testing.T) {
 	if diff := before - after; math.Abs(float64(diff-3)) > 1e-3 {
 		t.Errorf("玩家受到反弹伤害 %v, want 3（受伤前 %v，受伤后 %v）", diff, before, after)
 	}
-	// 空手近战伤害 4 点仍然正常结算。
-	if got := thornsMobHealth(instance, zombie); got != 196 {
-		t.Errorf("僵尸生命 = %v, want 196（空手 4 点伤害）", got)
+	// 空手近战伤害 1 点（原版 attack_damage 基础值）仍然正常结算。
+	if got := thornsMobHealth(instance, zombie); got != 199 {
+		t.Errorf("僵尸生命 = %v, want 199（空手 1 点伤害）", got)
 	}
 }
 

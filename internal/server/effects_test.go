@@ -315,8 +315,9 @@ func TestPlayerMeleeEffectDamage(t *testing.T) {
 		t.Fatalf("力量 II 伤害 = %v", got)
 	}
 	player.applyEffect(registry.MobEffectWeakness, 200, 1, false)
-	if got := playerMeleeDamage(player); got != playerAttackDamage+6-8 {
-		t.Fatalf("力量 II + 虚弱 II 伤害 = %v", got)
+	// 空手基础 1 + 力量 II 6 - 虚弱 II 8 < 0，按原版属性下限夹到 0。
+	if got := playerMeleeDamage(player); got != 0 {
+		t.Fatalf("力量 II + 虚弱 II 伤害 = %v, want 0", got)
 	}
 }
 

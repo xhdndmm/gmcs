@@ -1874,6 +1874,61 @@ type ArmorStat struct {
 	Toughness float32
 }
 
+// ItemCombatStats 保存物品在主手提供的攻击伤害与攻击速度修饰符数值
+// （minecraft:attribute_modifiers 的 minecraft:attack_damage / attack_speed，
+// 仅 add_value 操作；玩家基础 1 点伤害与 4.0 攻速不包含在内：最终攻击
+// 伤害 = 1 + AttackDamage，最终攻速 = 4 + AttackSpeed）。
+var ItemCombatStats = map[string]CombatStat{
+	"minecraft:copper_axe":        {AttackDamage: 8, AttackSpeed: -3.2},
+	"minecraft:copper_hoe":        {AttackDamage: 0, AttackSpeed: -2},
+	"minecraft:copper_pickaxe":    {AttackDamage: 2, AttackSpeed: -2.8},
+	"minecraft:copper_shovel":     {AttackDamage: 2.5, AttackSpeed: -3},
+	"minecraft:copper_spear":      {AttackDamage: 1, AttackSpeed: -2.8235295},
+	"minecraft:copper_sword":      {AttackDamage: 4, AttackSpeed: -2.4},
+	"minecraft:diamond_axe":       {AttackDamage: 8, AttackSpeed: -3},
+	"minecraft:diamond_pickaxe":   {AttackDamage: 4, AttackSpeed: -2.8},
+	"minecraft:diamond_shovel":    {AttackDamage: 4.5, AttackSpeed: -3},
+	"minecraft:diamond_spear":     {AttackDamage: 3, AttackSpeed: -3.0476189},
+	"minecraft:diamond_sword":     {AttackDamage: 6, AttackSpeed: -2.4},
+	"minecraft:golden_axe":        {AttackDamage: 6, AttackSpeed: -3},
+	"minecraft:golden_hoe":        {AttackDamage: 0, AttackSpeed: -3},
+	"minecraft:golden_pickaxe":    {AttackDamage: 1, AttackSpeed: -2.8},
+	"minecraft:golden_shovel":     {AttackDamage: 1.5, AttackSpeed: -3},
+	"minecraft:golden_spear":      {AttackDamage: 0, AttackSpeed: -2.9473684},
+	"minecraft:golden_sword":      {AttackDamage: 3, AttackSpeed: -2.4},
+	"minecraft:iron_axe":          {AttackDamage: 8, AttackSpeed: -3.1},
+	"minecraft:iron_hoe":          {AttackDamage: 0, AttackSpeed: -1},
+	"minecraft:iron_pickaxe":      {AttackDamage: 3, AttackSpeed: -2.8},
+	"minecraft:iron_shovel":       {AttackDamage: 3.5, AttackSpeed: -3},
+	"minecraft:iron_spear":        {AttackDamage: 2, AttackSpeed: -2.9473684},
+	"minecraft:iron_sword":        {AttackDamage: 5, AttackSpeed: -2.4},
+	"minecraft:mace":              {AttackDamage: 5, AttackSpeed: -3.4},
+	"minecraft:netherite_axe":     {AttackDamage: 9, AttackSpeed: -3},
+	"minecraft:netherite_pickaxe": {AttackDamage: 5, AttackSpeed: -2.8},
+	"minecraft:netherite_shovel":  {AttackDamage: 5.5, AttackSpeed: -3},
+	"minecraft:netherite_spear":   {AttackDamage: 4, AttackSpeed: -3.1304348},
+	"minecraft:netherite_sword":   {AttackDamage: 7, AttackSpeed: -2.4},
+	"minecraft:stone_axe":         {AttackDamage: 8, AttackSpeed: -3.2},
+	"minecraft:stone_hoe":         {AttackDamage: 0, AttackSpeed: -2},
+	"minecraft:stone_pickaxe":     {AttackDamage: 2, AttackSpeed: -2.8},
+	"minecraft:stone_shovel":      {AttackDamage: 2.5, AttackSpeed: -3},
+	"minecraft:stone_spear":       {AttackDamage: 1, AttackSpeed: -2.6666665},
+	"minecraft:stone_sword":       {AttackDamage: 4, AttackSpeed: -2.4},
+	"minecraft:trident":           {AttackDamage: 8, AttackSpeed: -2.9},
+	"minecraft:wooden_axe":        {AttackDamage: 6, AttackSpeed: -3.2},
+	"minecraft:wooden_hoe":        {AttackDamage: 0, AttackSpeed: -3},
+	"minecraft:wooden_pickaxe":    {AttackDamage: 1, AttackSpeed: -2.8},
+	"minecraft:wooden_shovel":     {AttackDamage: 1.5, AttackSpeed: -3},
+	"minecraft:wooden_spear":      {AttackDamage: 0, AttackSpeed: -2.4615383},
+	"minecraft:wooden_sword":      {AttackDamage: 3, AttackSpeed: -2.4},
+}
+
+// CombatStat 是物品在主手提供的攻击属性修饰符数值。
+type CombatStat struct {
+	AttackDamage float32
+	AttackSpeed  float32
+}
+
 // ItemDisplayNames 保存物品在服务端 en_us 语言文件中的悬停名
 // （原版 ItemStack.getHoverName().getString() 的结果）。
 var ItemDisplayNames = map[string]string{

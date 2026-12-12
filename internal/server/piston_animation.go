@@ -16,9 +16,12 @@ type movingPistonBlock struct {
 	pos         [3]int
 	finalState  uint16
 	visualState uint16
-	extending   bool
-	source      bool
-	ticks       int
+	// facing 是活塞推动方向（方块实体 NBT 的 facing 字段，客户端据此
+	// 计算移动方块的渲染偏移）。
+	facing    string
+	extending bool
+	source    bool
+	ticks     int
 }
 
 const movingPistonTicks = 2
@@ -60,21 +63,22 @@ func (s *Server) startMovingPistonVisual(w *world.World, dim world.Dimension, po
 		s.movingPistons = make(map[containerKey]*movingPistonBlock)
 	}
 	s.movingPistons[key] = &movingPistonBlock{
-		dim: dim, pos: pos, finalState: final, visualState: visual, extending: extending, source: source, ticks: movingPistonTicks,
+		dim: dim, pos: pos, finalState: final, visualState: visual, facing: facing,
+		extending: extending, source: source, ticks: movingPistonTicks,
 	}
 	s.redstoneMu.Unlock()
 	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(movingState))
-	s.sendMovingPistonEntity(dim, pos, visual, 0, extending, source)
+	s.sendMovingPistonEntity(dim, pos, facing, visual, 0, extending, source)
 	return true
 }
 
 // sendMovingPistonEntity 向附近玩家发送移动方块实体的 NBT（客户端渲染动画）。
-func (s *Server) sendMovingPistonEntity(dim world.Dimension, pos [3]int, final uint16, progress float32, extending, source bool) {
+func (s *Server) sendMovingPistonEntity(dim world.Dimension, pos [3]int, facing string, final uint16, progress float32, extending, source bool) {
 	name, props, ok := registry.StateProps(final)
 	if !ok {
 		return
 	}
-	packet := protocol.EncodeMovingPistonBlockEntity(pos[0], pos[1], pos[2], name, props, progress, extending, source)
+	packet := protocol.EncodeMovingPistonBlockEntity(pos[0], pos[1], pos[2], facing, name, props, progress, extending, source)
 	s.writeToNearbyPlayers(packet, dim, float64(pos[0])+0.5, float64(pos[2])+0.5, nil)
 }
 
@@ -110,7 +114,7 @@ func (s *Server) tickMovingPistons() {
 	s.redstoneMu.Unlock()
 	for _, entry := range advancing {
 		progress := float32(movingPistonTicks-entry.ticks) / movingPistonTicks
-		s.sendMovingPistonEntity(entry.dim, entry.pos, entry.visualState, progress, entry.extending, entry.source)
+		s.sendMovingPistonEntity(entry.dim, entry.pos, entry.facing, entry.visualState, progress, entry.extending, entry.source)
 	}
 	for _, entry := range finished {
 		s.applyMovingPiston(entry)

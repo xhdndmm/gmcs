@@ -130,6 +130,9 @@ func (s *Server) handleDamageCommand(player *session, source commandSource, argu
 			}
 			if s.damagePlayer(target.player, damage, sourceName, sourceMobID, damageTypeID, position) {
 				applied++
+				// 原版 commands.damage.success = "Applied %s damage to %s"。
+				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Applied %s damage to %s",
+					formatDamageAmount(damage), target.name)))
 			} else {
 				player.tryWrite(protocol.EncodeSystemChat(target.name + " 未受到伤害"))
 			}
@@ -153,6 +156,8 @@ func (s *Server) handleDamageCommand(player *session, source commandSource, argu
 			continue
 		}
 		applied++
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Applied %s damage to %s",
+			formatDamageAmount(damage), target.name)))
 		for _, packet := range env.packets {
 			s.broadcastToNearby(env.dim, packet, env.x, env.z, s.playerSnapshot())
 		}
@@ -163,6 +168,12 @@ func (s *Server) handleDamageCommand(player *session, source commandSource, argu
 	if len(targets) > 1 && applied > 0 {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已对 %d 个目标造成伤害。", applied)))
 	}
+}
+
+// formatDamageAmount 按原版 /damage 反馈的浮点写法格式化伤害值
+// （4 → "4.0"，2.5 → "2.5"）。
+func formatDamageAmount(amount float32) string {
+	return strconv.FormatFloat(float64(amount), 'f', 1, 32)
 }
 
 func isDamageClause(value string) bool {

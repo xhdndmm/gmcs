@@ -826,6 +826,9 @@ func (s *Server) refreshRedstoneConsumers(w *world.World, dim world.Dimension, p
 		case isCrafterState(state):
 			// 合成器：上电沿安排合成计划刻（原版 CrafterBlock.neighborChanged）。
 			s.refreshCrafter(w, dim, candidate)
+		case isTntBlockState(state):
+			// TNT：受到红石信号时立即点燃（原版 TntBlock.neighborChanged）。
+			s.refreshTnt(w, dim, candidate)
 		}
 		if name, _, ok := registry.StateProps(state); ok && isDispenserBlockName(name) {
 			s.refreshDispenser(w, candidate, state)

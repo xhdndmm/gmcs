@@ -287,13 +287,18 @@ type arrowHit struct {
 	damage           float32
 	x, y, z          float64
 	srcX, srcY, srcZ float64
-	flame            bool
-	potionID         int32
-	poisonTicks      int32
-	name             string
-	wind             bool
-	wither           bool
-	spectral         bool
+	// velX/velZ 是命中时的水平速度（用于计算击退方向）；
+	// knockback 是冲击（punch）附魔等级。
+	velX        float64
+	velZ        float64
+	knockback   int32
+	flame       bool
+	potionID    int32
+	poisonTicks int32
+	name        string
+	wind        bool
+	wither      bool
+	spectral    bool
 }
 
 // arrowMobHit 是一次待结算的箭矢生物命中（env 持锁时收集，解锁后广播/掉落）。
@@ -770,6 +775,7 @@ func (s *Server) tickArrows(players []*session) {
 				hits = append(hits, arrowHit{
 					player: player, ownerID: a.OwnerID, damage: damage, x: a.X, y: a.Y, z: a.Z,
 					srcX: a.X - a.VelX, srcY: a.Y - a.VelY, srcZ: a.Z - a.VelZ,
+					velX: a.VelX, velZ: a.VelZ, knockback: a.Knockback,
 					flame: a.Flame, potionID: a.PotionID, poisonTicks: a.PoisonTicks,
 					name: a.DamageName, wind: a.WindCharge, wither: a.WitherSkull,
 					spectral: a.Spectral,
@@ -959,6 +965,16 @@ func (s *Server) tickArrows(players []*session) {
 			name = "an arrow"
 		}
 		if s.damagePlayer(hit.player, hit.damage, name, hit.ownerID, s.arrowDamageTypeID, &position) {
+			// 原版 LivingEntity.hurt 对带来源的伤害施加 0.4 基础击退，箭矢
+			// 另外按冲击附魔追加 0.6×level 的水平推力（AbstractArrow.doKnockback）；
+			// 客户端靠 Set Entity Motion 才会被击退。风弹/雪球/鸡蛋等伤害为 0
+			// 或有专用推力（风弹）的投射物不套用箭矢击退。
+			if hit.damage > 0 && !hit.wind {
+				strength := mobKnockback + 0.6*float64(hit.knockback)
+				s.applyPlayerKnockback(hit.player, hit.velX, hit.velZ, strength)
+			}
+			// 命中后递增插在目标身上的箭数量（DATA_ARROW_COUNT_ID）。
+			s.addPlayerArrowCount(hit.player)
 			if hit.wither {
 				if packet := hit.player.applyEffect(registry.MobEffectWither, 10*20, 0, false); packet != nil {
 					hit.player.tryWrite(packet)
@@ -1045,7 +1061,17 @@ func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, p
 				if !destroyBlocks {
 					continue
 				}
-				if name, ok := s.blockNameOf(state); ok && explosionResistantBlocks[name] {
+				name, hasName := s.blockNameOf(state)
+				if hasName && explosionResistantBlocks[name] {
+					continue
+				}
+				// 原版 TntBlock.onExplosionHit：被爆炸波及的 TNT 不直接消失，
+				// 而是生成 10 + random(20) tick 引信的点燃 TNT（连锁引爆）。
+				if hasName && name == tntBlockName {
+					if s.primeTntBlockFromExplosion(dim, w, bx, by, bz) {
+						destroyed++
+						updates = append(updates, protocol.EncodeBlockUpdate(bx, by, bz, int32(world.AirBlock)))
+					}
 					continue
 				}
 				if !w.SetBlock(bx, by, bz, world.AirBlock) {

@@ -49,11 +49,19 @@ func EncodeSetObjective(name, display string, method byte) []byte {
 // EncodeSetObjectiveWithRenderType 编码 Set Objective。renderType 0=integer、
 // 1=hearts；可选 number format 为首选格式，客户端在缺失时使用默认格式。
 func EncodeSetObjectiveWithRenderType(name, display string, method byte, renderType int32) []byte {
+	return EncodeSetObjectiveWithRenderTypeComponent(name, AppendNBTString(nil, display), method, renderType)
+}
+
+// EncodeSetObjectiveWithRenderTypeComponent 与
+// EncodeSetObjectiveWithRenderType 相同，但显示名使用已经编码好的文本组件
+// （网络 NBT），用于 /scoreboard objectives add ... {"text":"Test Score"}
+// 这类 JSON 文本组件显示名。
+func EncodeSetObjectiveWithRenderTypeComponent(name string, display []byte, method byte, renderType int32) []byte {
 	packet := AppendVarInt(nil, int32(PlayPacketIDSetObjective))
 	packet = AppendString(packet, name)
 	packet = append(packet, method)
 	if method == ObjectiveMethodAdd || method == ObjectiveMethodChange {
-		packet = AppendNBTString(packet, display)
+		packet = append(packet, display...)
 		packet = AppendVarInt(packet, renderType)
 		packet = AppendBool(packet, false) // Optional number format
 	}
