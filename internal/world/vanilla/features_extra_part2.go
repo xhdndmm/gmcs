@@ -391,11 +391,43 @@ func (r *Router) placeMonsterRoom(chunk *GeneratedChunk, random *legacyRandom, x
 			}
 			if solid == 1 {
 				chunk.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:chest"})
+				// 原版 MonsterRoomFeature 给箱子写入 simple_dungeon 战利品表。
+				// 原版同时用 random.nextLong() 生成 LootTableSeed；这里不消费
+				// 随机数，避免改变后续箱位/房间方块布局的随机流（战利品由服务器
+				// 打开容器时按自身随机源求值，BlockEntity 目前不持久化该 seed）。
+				chunk.SetBlockEntity(px, py, pz, GeneratedBlockEntity{
+					Type:      "minecraft:chest",
+					LootTable: "minecraft:chests/simple_dungeon",
+					Data: nbtCompound{
+						"id":        "minecraft:chest",
+						"LootTable": "minecraft:chests/simple_dungeon",
+					},
+				})
 				break
 			}
 		}
 	}
 	chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:spawner"})
+	// 原版 MonsterRoomFeature 先用 nextInt(3) 选择 skeleton/zombie/spider，
+	// 再写入 MobSpawner 的 SpawnData 与 200..800 tick 的生成延迟。此前
+	// 刷怪笼没有 SpawnData，服务器的 tickSpawners 会直接跳过它。
+	spawnerEntity := [3]string{"minecraft:skeleton", "minecraft:zombie", "minecraft:spider"}[random.nextIntBounded(3)]
+	chunk.SetBlockEntity(x, y, z, GeneratedBlockEntity{
+		Type:            "minecraft:spawner",
+		SpawnerEntity:   spawnerEntity,
+		SpawnerDelay:    20,
+		SpawnerMinDelay: 200,
+		SpawnerMaxDelay: 800,
+		Data: nbtCompound{
+			"id": "minecraft:mob_spawner",
+			"SpawnData": nbtCompound{
+				"entity": nbtCompound{"id": spawnerEntity},
+			},
+			"Delay":         int32(20),
+			"MinSpawnDelay": int32(200),
+			"MaxSpawnDelay": int32(800),
+		},
+	})
 }
 
 func isDripstoneOpen(block SurfaceBlock) bool {
@@ -429,6 +461,25 @@ func findDripstoneSupport(chunk *GeneratedChunk, x, y, z, direction, limit int) 
 	return 0, false
 }
 
+// dripstoneFloorToCeilingSearchRange 读取 configured feature 的
+// floor_to_ceiling_search_range。原版 LargeDripstoneFeature 与
+// DripstoneClusterFeature 用该配置限制从起点向上下搜索支撑面的步数；
+// 此前两个函数都写死了近似值，忽略了数据里的 30/12。缺失或非法值
+// 保留旧近似值，避免手写配置（如 TestLargeDripstoneDoesNotFloatInAir）
+// 的行为变化。
+func dripstoneFloorToCeilingSearchRange(raw json.RawMessage, fallback int) int {
+	if len(raw) == 0 {
+		return fallback
+	}
+	var encoded struct {
+		Range int `json:"floor_to_ceiling_search_range"`
+	}
+	if json.Unmarshal(raw, &encoded) != nil || encoded.Range <= 0 {
+		return fallback
+	}
+	return encoded.Range
+}
+
 func (r *Router) placeLargeDripstone(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	// 大滴水石锥只生成在洞穴内：起点必须是空气/水，并且上下至少能找到一个
 	// 支撑面。此前直接以随机高度向上堆 dripstone_block，导致地表上方出现
@@ -436,8 +487,9 @@ func (r *Router) placeLargeDripstone(chunk *GeneratedChunk, random *legacyRandom
 	if !chunk.InRange(x, y, z) || !isDripstoneOpen(chunk.BlockAt(x, y, z)) {
 		return
 	}
-	_, hasFloor := findDripstoneSupport(chunk, x, y, z, -1, 18)
-	_, hasCeiling := findDripstoneSupport(chunk, x, y, z, 1, 18)
+	searchRange := dripstoneFloorToCeilingSearchRange(raw, 18)
+	_, hasFloor := findDripstoneSupport(chunk, x, y, z, -1, searchRange)
+	_, hasCeiling := findDripstoneSupport(chunk, x, y, z, 1, searchRange)
 	if !hasFloor && !hasCeiling {
 		return
 	}
@@ -448,8 +500,8 @@ func (r *Router) placeLargeDripstone(chunk *GeneratedChunk, random *legacyRandom
 			if dx*dx+dz*dz > radius*radius {
 				continue
 			}
-			floorY, floorOK := findDripstoneSupport(chunk, x+dx, y, z+dz, -1, 18)
-			ceilingY, ceilingOK := findDripstoneSupport(chunk, x+dx, y, z+dz, 1, 18)
+			floorY, floorOK := findDripstoneSupport(chunk, x+dx, y, z+dz, -1, searchRange)
+			ceilingY, ceilingOK := findDripstoneSupport(chunk, x+dx, y, z+dz, 1, searchRange)
 			if !floorOK && !ceilingOK {
 				continue
 			}
@@ -499,8 +551,9 @@ func (r *Router) placeDripstoneCluster(chunk *GeneratedChunk, random *legacyRand
 	if !chunk.InRange(x, y, z) || !isDripstoneOpen(chunk.BlockAt(x, y, z)) {
 		return
 	}
-	_, hasFloor := findDripstoneSupport(chunk, x, y, z, -1, 12)
-	_, hasCeiling := findDripstoneSupport(chunk, x, y, z, 1, 12)
+	searchRange := dripstoneFloorToCeilingSearchRange(raw, 12)
+	_, hasFloor := findDripstoneSupport(chunk, x, y, z, -1, searchRange)
+	_, hasCeiling := findDripstoneSupport(chunk, x, y, z, 1, searchRange)
 	if !hasFloor && !hasCeiling {
 		return
 	}
@@ -510,8 +563,8 @@ func (r *Router) placeDripstoneCluster(chunk *GeneratedChunk, random *legacyRand
 			if dx*dx+dz*dz > radius*radius {
 				continue
 			}
-			columnFloor, floorOK := findDripstoneSupport(chunk, x+dx, y, z+dz, -1, 12)
-			columnCeiling, ceilingOK := findDripstoneSupport(chunk, x+dx, y, z+dz, 1, 12)
+			columnFloor, floorOK := findDripstoneSupport(chunk, x+dx, y, z+dz, -1, searchRange)
+			columnCeiling, ceilingOK := findDripstoneSupport(chunk, x+dx, y, z+dz, 1, searchRange)
 			if !floorOK && !ceilingOK {
 				continue
 			}
@@ -539,7 +592,15 @@ func (r *Router) placeDripstoneCluster(chunk *GeneratedChunk, random *legacyRand
 }
 
 func (r *Router) placePointedDripstone(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {
+	if !chunk.InRange(x, y, z) {
+		return
+	}
+	// 原版 PointedDripstoneFeature 的 placed_feature 用 environment_scan
+	// 允许空气/水作为搜索起点，PointedDripstoneBlock 也有 waterlogged 属性；
+	// 此前只接受空气，含水洞穴里的滴水石会被整段丢弃。这里按目标格是否
+	// 水体设置 waterlogged。
+	origin := chunk.BlockAt(x, y, z)
+	if !origin.IsAir() && !origin.IsWater() {
 		return
 	}
 	// 必须有贴附面：上方滴水石/石头 -> 向下；下方支撑 -> 向上。
@@ -555,12 +616,19 @@ func (r *Router) placePointedDripstone(chunk *GeneratedChunk, random *legacyRand
 	height := random.nextIntBounded(3) + 1
 	for h := 0; h < height; h++ {
 		py := y + h*direction
-		if !chunk.InRange(x, py, z) || !chunk.BlockAt(x, py, z).IsAir() {
+		if !chunk.InRange(x, py, z) {
+			break
+		}
+		current := chunk.BlockAt(x, py, z)
+		if !current.IsAir() && !current.IsWater() {
 			break
 		}
 		properties := map[string]string{"thickness": "tip", "vertical_direction": "down", "waterlogged": "false"}
 		if direction > 0 {
 			properties["vertical_direction"] = "up"
+		}
+		if current.IsWater() {
+			properties["waterlogged"] = "true"
 		}
 		if h < height-1 {
 			properties["thickness"] = "base"

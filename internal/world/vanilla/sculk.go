@@ -17,7 +17,7 @@ type sculkPatchConfiguration struct {
 	spreadRounds     int
 	growthRounds     int
 	catalystChance   float64
-	extraRareGrowths int
+	extraRareGrowths intProvider
 }
 
 func parseSculkPatchConfiguration(raw json.RawMessage) (*sculkPatchConfiguration, error) {
@@ -53,15 +53,19 @@ func parseSculkPatchConfiguration(raw json.RawMessage) (*sculkPatchConfiguration
 	if config.spreadRounds <= 0 {
 		config.spreadRounds = 1
 	}
-	var constant int
-	if json.Unmarshal(encoded.ExtraRareGrowths, &constant) == nil {
-		config.extraRareGrowths = constant
+	// extra_rare_growths 是 int provider：原版 SculkPatchFeature 在放置时用
+	// context.random() 采样；此前按 int 读取，provider 配置会被折叠成固定值。
+	var extraRareGrowths intProvider
+	if len(encoded.ExtraRareGrowths) == 0 {
+		extraRareGrowths = intProvider{kind: "constant"}
 	} else {
-		var provider intProvider
-		if json.Unmarshal(encoded.ExtraRareGrowths, &provider) == nil {
-			config.extraRareGrowths = provider.sample(newLegacyRandom(0))
+		provider, err := parseIntProvider(encoded.ExtraRareGrowths)
+		if err != nil {
+			return nil, err
 		}
+		extraRareGrowths = provider
 	}
+	config.extraRareGrowths = extraRareGrowths
 	return config, nil
 }
 
@@ -146,7 +150,8 @@ func (r *Router) placeSculkPatch(chunk *GeneratedChunk, random *legacyRandom, ra
 		isSolidBlock(chunk.BlockAt(x, y-1, z)) {
 		chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:sculk_catalyst"})
 	}
-	for growth := 0; growth < config.extraRareGrowths; growth++ {
+	extraRareGrowths := config.extraRareGrowths.sample(random)
+	for growth := 0; growth < extraRareGrowths; growth++ {
 		px := x + random.nextIntBounded(5) - 2
 		pz := z + random.nextIntBounded(5) - 2
 		if !chunk.InRange(px, y, pz) {
