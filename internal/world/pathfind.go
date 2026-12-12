@@ -24,6 +24,8 @@ package world
 import (
 	"math"
 	"sync"
+
+	"gmcs/internal/registry"
 )
 
 // PathNode 是寻路中的一个格子位置（Y 为脚部坐标）。
@@ -43,6 +45,30 @@ func SurfacePathGrid(w *World) PathGrid {
 		switch column.TopState {
 		case WaterBlock, LavaBlock:
 			return 0, false
+		}
+		return column.SolidY + 1, true
+	}
+}
+
+// SurfaceSwimPathGrid 返回两栖生物（原版使用 AmphibiousPathNavigation 的
+// 生物，如青蛙/海龟）的水陆通用行走网格：除地表网格的可走列外，水面列也
+// 可通行，脚部取最上层水方块的上一格（贴水面移动）。
+// 近似：gmcs 的生物脚部高度只有整数，且没有浮力，因此两栖生物在水面高度
+// 移动而不是像原版那样贴水面游泳；水与陆地的步进代价也相同（原版
+// WaterBoundPathNavigation 会区分水中节点）。
+// 水面高度必须与服务端 mobGroundY 的两栖规则一致，否则浅水可走、深水被
+// 湖底落差困住。
+func SurfaceSwimPathGrid(w *World) PathGrid {
+	return func(x, z int) (int, bool) {
+		column, ok := w.ColumnAt(x, z)
+		if !ok || !column.HasTop || !column.HasSolid {
+			return 0, false
+		}
+		if registry.IsLavaState(column.TopState) {
+			return 0, false
+		}
+		if registry.IsWaterState(column.TopState) {
+			return column.TopY + 1, true
 		}
 		return column.SolidY + 1, true
 	}
@@ -253,15 +279,23 @@ func pathHeuristic(n, goal PathNode) float64 {
 	return d - 1
 }
 
-// pathStepCost 是相邻列移动的代价：对角移动按 √2，上坡 +0.4/格、
-// 下坡 +0.1/格。
+// pathJumpCost 是上跳一格（需要起跳）的额外代价。
+// 原版依据（近似）：原版 WalkNodeEvaluator 的移动代价只用节点间距离，并不
+// 显式惩罚跳跃；但生物跳上一格要经过约 10 tick 的起跳与滞空（跳跃初速度
+// 0.42、重力 0.08），而水平走一格约 5 tick，因此原版生物实际上明显倾向于
+// 绕行而不是反复起跳。gmcs 用显式额外代价近似这个时间差，避免路径贴着地形
+// 边缘连续上跳。这是近似，不是原版代价函数。
+const pathJumpCost = 1.0
+
+// pathStepCost 是相邻列移动的代价：对角移动按 √2，上跳 +pathJumpCost 且
+// 每格 +0.4，下落每格 +0.1。
 func pathStepCost(dy int, diagonal bool) float64 {
 	cost := 1.0
 	if diagonal {
 		cost = math.Sqrt2
 	}
 	if dy > 0 {
-		cost += 0.4 * float64(dy)
+		cost += pathJumpCost + 0.4*float64(dy)
 	} else if dy < 0 {
 		cost += 0.1 * float64(-dy)
 	}

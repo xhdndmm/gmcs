@@ -447,7 +447,8 @@ func (s *Server) resolveMobRegistryIDs() {
 }
 
 // moveFlyingMobToward 让飞行生物以三维直线靠近目标；不进行方块碰撞，
-// 供幻翼/恼鬼等可穿行于空中的生物使用。
+// 供幻翼/恼鬼等可穿行于空中的生物使用。需要一个世界中转（碰撞盒校验）的
+// 调用方使用 moveFlyingMobTowardWorld。
 func (s *Server) moveFlyingMobToward(m *mob, x, y, z, speed float64) bool {
 	speed *= mobMovementMultiplier(m)
 	dx, dy, dz := x-m.X, y-m.Y, z-m.Z
@@ -459,6 +460,39 @@ func (s *Server) moveFlyingMobToward(m *mob, x, y, z, speed float64) bool {
 	m.Y += dy / distance * speed
 	m.Z += dz / distance * speed
 	m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+	return true
+}
+
+// mobFlyingNodeSize 返回飞行生物在寻路网格上占用的方块尺寸（宽, 高）。
+// 原版碰撞盒（1.21.11）：Allay 0.35×0.6、Vex 0.4×0.8、Phantom 0.9×0.5、
+// Bat 0.5×0.9、Bee 0.7×0.6、Parrot 0.5×0.9，都不到 1 格宽且不足 2 格高，
+// Ghast 与 Happy Ghast 为 4×4。
+// 网格按整格取整：小型飞行生物占 1×1（因此 1 格高的缝隙可以飞过，与原版
+// 一致）；恶魂按 3×3×3 近似 —— 若按 4×4×4 整格判定，贴墙悬停时自身碰撞盒
+// 就与方块重叠，恶魂会完全无法移动。
+func mobFlyingNodeSize(kind mobKind) (width, height int) {
+	switch kind {
+	case mobGhast, mobHappyGhast:
+		return 3, 3
+	}
+	return 1, 1
+}
+
+// mobFlyingNodeClear 检查以 (x,y,z) 为脚部的飞行碰撞盒是否全部为空气。
+// 与 mobNodeClear 的区别：按 mobFlyingNodeSize 取生物实际尺寸，而不是统一
+// 按 2 格高（小体型飞行生物可以从 1 格高的缝隙飞过）。
+func (s *Server) mobFlyingNodeClear(w *world.World, x, y, z int, kind mobKind) bool {
+	width, height := mobFlyingNodeSize(kind)
+	half := width / 2
+	for dx := -half; dx <= half; dx++ {
+		for dz := -half; dz <= half; dz++ {
+			for dy := 0; dy < height; dy++ {
+				if !s.isAirState(w.BlockAtNoLoad(x+dx, y+dy, z+dz)) {
+					return false
+				}
+			}
+		}
+	}
 	return true
 }
 
@@ -477,7 +511,7 @@ func (s *Server) followFlyingPath(w *world.World, m *mob, speed float64) bool {
 		step := min(speed, distance)
 		nx, ny, nz := m.X+dx/distance*step, m.Y+dy/distance*step, m.Z+dz/distance*step
 		bx, by, bz := int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz))
-		if !s.mobNodeClear(w, bx, by, bz, m.Kind) {
+		if !s.mobFlyingNodeClear(w, bx, by, bz, m.Kind) {
 			m.Path = nil
 			m.PathStep = 0
 			m.Path3D = false
@@ -505,7 +539,7 @@ func (s *Server) moveFlyingMobTowardWorld(w *world.World, m *mob, x, y, z, speed
 		m.PathCooldown--
 	} else {
 		grid := func(bx, by, bz int) bool {
-			return s.mobNodeClear(w, bx, by, bz, m.Kind)
+			return s.mobFlyingNodeClear(w, bx, by, bz, m.Kind)
 		}
 		from := world.PathNode{X: int(math.Floor(m.X)), Y: int(math.Floor(m.Y)), Z: int(math.Floor(m.Z))}
 		goal := world.PathNode{X: int(math.Floor(x)), Y: int(math.Floor(y)), Z: int(math.Floor(z))}
@@ -524,5 +558,19 @@ func (s *Server) moveFlyingMobTowardWorld(w *world.World, m *mob, x, y, z, speed
 			m.PathCooldown = 40
 		}
 	}
-	return s.moveFlyingMobToward(m, x, y, z, speed)
+	// 直线飞行回退：原版飞行生物仍然与方块碰撞，因此这一步若把生物撞进
+	// 方块就退回原位（已经嵌在方块里的生物不限制，避免永久无法脱困）。
+	fromX, fromY, fromZ := m.X, m.Y, m.Z
+	if !s.moveFlyingMobToward(m, x, y, z, speed) {
+		return false
+	}
+	toX, toY, toZ := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
+	if s.mobFlyingNodeClear(w, toX, toY, toZ, m.Kind) {
+		return true
+	}
+	if s.mobFlyingNodeClear(w, int(math.Floor(fromX)), int(math.Floor(fromY)), int(math.Floor(fromZ)), m.Kind) {
+		m.X, m.Y, m.Z = fromX, fromY, fromZ
+		return false
+	}
+	return true
 }

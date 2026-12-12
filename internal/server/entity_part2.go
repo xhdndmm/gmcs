@@ -40,50 +40,186 @@ func (s *Server) mobDoorAt(w *world.World, x, z int, fromY float64) ([3]int, uin
 	return [3]int{}, 0, "", false
 }
 
-// openDoorForMob 在生物走向门口时打开木门；返回是否打开。
+// openDoorForMob 在生物走向门口时打开木门或木栅栏门；返回是否打开了方块。
+// 原版村民的 InteractWithDoor 同时接受 DoorBlock 与 FenceGateBlock；
+// 活板门（TrapDoorBlock）不在其中，因此村民不会打开活板门。
 // 调用方必须持有 entityMu。
 func (s *Server) openDoorForMob(w *world.World, m *mob, x, z int) bool {
 	if !mobOpensDoors(m.Kind) {
 		return false
 	}
-	pos, state, name, ok := s.mobDoorAt(w, x, z, m.Y)
-	if !ok || isIronDoorName(name) || doorIsOpenState(name, state) {
-		return false
+	if pos, state, name, ok := s.mobDoorAt(w, x, z, m.Y); ok {
+		if isIronDoorName(name) || doorIsOpenState(name, state) {
+			return false
+		}
+		return s.setDoorOpen(w, m.Dim, pos, state, true)
 	}
-	return s.setDoorOpen(w, m.Dim, pos, state, true)
+	return s.mobOpenFenceGate(w, m, x, z)
 }
 
-// mobPathGrid 在 SurfacePathGrid 基础上把门列视为可通行：村民可以打开
-// 木门；已打开的门对所有生物可通行。其余地形仍沿用快速地表网格。
+// mobFenceGateAt 查找 (x,z) 列上脚部附近的栅栏门，返回门坐标、状态与方块名。
+// 栅栏门是单格方块（碰撞盒 1.5 格高），因此只检查脚部上下各 1 格。
+func (s *Server) mobFenceGateAt(w *world.World, x, z int, fromY float64) ([3]int, uint16, string, bool) {
+	start := int(math.Floor(fromY)) + 1
+	for y := start; y >= start-2 && y >= world.WorldMinY; y-- {
+		state := w.BlockAtNoLoad(x, y, z)
+		if state == world.AirBlock {
+			continue
+		}
+		name, ok := s.blockNameOf(state)
+		if !ok {
+			continue
+		}
+		if _, gate := registry.PlacementFenceGates[name]; !gate {
+			continue
+		}
+		return [3]int{x, y, z}, state, name, true
+	}
+	return [3]int{}, 0, "", false
+}
+
+// fenceGateIsOpenState 报告栅栏门状态是否已打开（open=true，含通电打开）。
+// 原版 FenceGateBlock 在 open=true 时碰撞形状为空，生物可以直接穿过。
+func fenceGateIsOpenState(name string, state uint16) bool {
+	for _, tables := range []map[string][2][4]uint16{
+		registry.PlacementFenceGatesOpen, registry.PlacementFenceGatesPowered,
+	} {
+		table, ok := tables[name]
+		if !ok {
+			continue
+		}
+		for inWall := 0; inWall < 2; inWall++ {
+			for facing := 0; facing < 4; facing++ {
+				if table[inWall][facing] == state {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// mobOpenablePassable 报告门/栅栏门状态是否为“已打开、没有碰撞”。
+// 只处理门与栅栏门：打开的活板门仍然有碰撞（原版 TrapDoorBlock 的碰撞
+// 形状挂在方块顶部半格），因此不能当成可穿过的方块。
+func (s *Server) mobOpenablePassable(name string, state uint16) bool {
+	if _, ok := registry.PlacementDoors[name]; ok {
+		return doorIsOpenState(name, state)
+	}
+	if _, ok := registry.PlacementFenceGates[name]; ok {
+		return fenceGateIsOpenState(name, state)
+	}
+	return false
+}
+
+// mobOpenFenceGate 打开生物路径上的木栅栏门；返回是否真的改变了状态。
+// 原版村民的 InteractWithDoor 会打开栅栏门；1.21.11 的栅栏门没有铁质
+// 变体（注册表只有 12 种木质栅栏门），因此不需要像铁门那样排除。
+// 调用方必须持有 entityMu。
+func (s *Server) mobOpenFenceGate(w *world.World, m *mob, x, z int) bool {
+	pos, state, name, ok := s.mobFenceGateAt(w, x, z, m.Y)
+	if !ok || fenceGateIsOpenState(name, state) {
+		return false
+	}
+	closed, ok := registry.PlacementFenceGates[name]
+	if !ok {
+		return false
+	}
+	open, ok := registry.PlacementFenceGatesOpen[name]
+	if !ok {
+		return false
+	}
+	next, found := uint16(0), false
+	for inWall := 0; inWall < 2 && !found; inWall++ {
+		for facing := 0; facing < 4; facing++ {
+			if closed[inWall][facing] == state {
+				next, found = open[inWall][facing], true
+				break
+			}
+		}
+	}
+	if !found || !w.SetBlock(pos[0], pos[1], pos[2], next) {
+		return false
+	}
+	s.broadcastBlockUpdate(m.Dim, pos[0], pos[1], pos[2], int32(next))
+	s.playFenceGateSound(m.Dim, pos, true)
+	return true
+}
+
+// mobAmphibious 报告该生物是否会游泳穿过水域：原版 Turtle/Frog 使用
+// AmphibiousPathNavigation（水陆通用寻路）。gmcs 的海龟走 aquatic 游动
+// 分支（swimMob），因此地表寻路只需要为青蛙启用涉水网格。
+func mobAmphibious(kind mobKind) bool {
+	return kind == mobFrog
+}
+
+// mobPathGrid 在 SurfacePathGrid 基础上把门/栅栏门列视为可通行：村民可以
+// 打开木门与木栅栏门，已打开的门对所有生物可通行；关闭的（铁）门与关闭的
+// 栅栏门对不能开门的生物不可通行（否则网格会把门顶当成一格台阶）。
+// 两栖生物改用允许涉水的水陆网格，其余地形仍沿用快速地表网格。
 func (s *Server) mobPathGrid(w *world.World, m *mob) world.PathGrid {
 	base := world.SurfacePathGrid(w)
+	if mobAmphibious(m.Kind) {
+		base = world.SurfaceSwimPathGrid(w)
+	}
 	openDoors := mobOpensDoors(m.Kind)
 	return func(x, z int) (int, bool) {
-		// 先检查门：门的上半格会让列顶变成门本身，不能直接用 base。
+		// 先检查门/栅栏门：门的上半格与 1.5 格高的栅栏门会让列顶变成方块
+		// 本身，不能直接用 base。
 		if pos, state, name, ok := s.mobDoorAt(w, x, z, m.Y); ok {
 			if doorIsOpenState(name, state) || (openDoors && !isIronDoorName(name)) {
 				return pos[1], true
 			}
+			return 0, false
+		}
+		if pos, state, name, ok := s.mobFenceGateAt(w, x, z, m.Y); ok {
+			if fenceGateIsOpenState(name, state) || openDoors {
+				return pos[1], true
+			}
+			return 0, false
 		}
 		return base(x, z)
 	}
 }
 
-// mobGround3DGrid 是地面生物的 3D 脚部网格：下方有固体支撑，脚部与头部
-// 为空气。用于地表 A* 失败时尝试洞穴/多层地形。
+// mobSupportingState 报告方块状态能否作为寻路的脚部支撑：碰撞形状中存在
+// 顶面占满整格（1/16 单位的 16×16）的盒。原版 WalkNodeEvaluator 用方块
+// 碰撞形状判断可站立支撑；gmcs 用“顶面满格”近似，因此栅栏/墙/火把这类
+// 顶面不足一格的方块不可站立，台阶与半砖仍然可以。
+func mobSupportingState(state uint16) bool {
+	if state == world.AirBlock || isWaterState(state) || isLavaState(state) {
+		return false
+	}
+	for _, box := range registry.BlockStateShape(state) {
+		if box.X1 == 0 && box.Z1 == 0 && box.X2 == 16 && box.Z2 == 16 {
+			return true
+		}
+	}
+	return false
+}
+
+// mobGround3DGrid 是地面生物的 3D 脚部网格：下方有可站立支撑，脚部到头部
+// 逐格为空气（打开的门/栅栏门没有碰撞，视为空气）。
+// 用于地表 A* 失败时尝试洞穴/多层地形。
 func (s *Server) mobGround3DGrid(w *world.World, kind mobKind) world.Path3DGrid {
+	height := mobBodyHeight(kind)
 	return func(x, y, z int) bool {
 		if y <= world.WorldMinY || y >= world.WorldMinY+world.WorldHeight-1 {
 			return false
 		}
-		below := w.BlockAtNoLoad(x, y-1, z)
-		if below == world.AirBlock || isWaterState(below) || isLavaState(below) {
+		if !mobSupportingState(w.BlockAtNoLoad(x, y-1, z)) {
 			return false
 		}
-		for bodyY := y; bodyY < y+mobBodyHeight(kind); bodyY++ {
-			if !s.isAirState(w.BlockAtNoLoad(x, bodyY, z)) {
-				return false
+		for bodyY := y; bodyY < y+height; bodyY++ {
+			state := w.BlockAtNoLoad(x, bodyY, z)
+			if s.isAirState(state) {
+				continue
 			}
+			// 原版碰撞形状为空的可开合方块同样可以穿过。
+			if name, ok := s.blockNameOf(state); ok && s.mobOpenablePassable(name, state) {
+				continue
+			}
+			return false
 		}
 		return true
 	}
@@ -192,6 +328,7 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 	if maxY := world.WorldMinY + world.WorldHeight - 2; start > maxY {
 		start = maxY
 	}
+	feetBlock := int(math.Floor(fromY))
 	aboveAir := false
 	aboveKnown := false
 	for y := start; y >= world.WorldMinY; y-- {
@@ -201,15 +338,33 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 			if m.Kind == mobStrider && lava {
 				return float64(y) + 1, true
 			}
+			if water && mobAmphibious(m.Kind) && s.isAirState(w.BlockAtNoLoad(x, y+1, z)) {
+				// 两栖生物贴水面移动：最上层水方块的上一格当作站立面（近似原版
+				// 贴水面游泳；gmcs 的脚部高度只有整数）。必须与
+				// world.SurfaceSwimPathGrid 的水面判定一致，否则寻路会把生物
+				// 引到深水上方、而地面判定落在湖底，使其无法再爬上岸。
+				return float64(y) + 1, true
+			}
 			aboveAir, aboveKnown = state == world.AirBlock, true
 			continue
 		}
-		// 非空气/水/岩浆的方块才可能是门：只在候选上解析方块名（二分）。
+		// 非空气/水/岩浆的方块才可能是门/栅栏门：只在候选上解析方块名（二分）。
 		if name, ok := s.blockNameOf(state); ok {
-			if _, door := registry.PlacementDoors[name]; door && doorIsOpenState(name, state) {
-				// 打开的门没有碰撞，不能当作可站立地面。
-				aboveAir, aboveKnown = false, true
-				continue
+			_, door := registry.PlacementDoors[name]
+			_, gate := registry.PlacementFenceGates[name]
+			if door || gate {
+				if s.mobOpenablePassable(name, state) {
+					// 打开的门/栅栏门没有碰撞：按“可穿过”处理（等价于其上方为空气）。
+					// 旧实现把 aboveAir 置为 false，门正下方就是地面时整列都会
+					// 找不到可站立面，生物因此无法穿过已打开的门。
+					aboveAir, aboveKnown = true, true
+					continue
+				}
+				if y >= feetBlock {
+					// 关闭的门（含铁门）/栅栏门碰撞形状满格：脚部及以上穿不过去，
+					// 也不能把门顶当成一格台阶踩上去。
+					return 0, false
+				}
 			}
 		}
 		if !aboveKnown {
@@ -258,19 +413,33 @@ func (s *Server) tryMoveMob(w *world.World, m *mob, newX, newZ float64) bool {
 	return true
 }
 
-// trySideStep 让被挡住的生物随机侧移一步（简单避障，无寻路）。
+// mobSideStepOffsets 是被挡住时的侧移方向（单位：格）。前 4 个轴对齐方向
+// 优先，后 4 个对角方向用于“两侧都被挡住、只有斜前方开放”的角落。
+// 原版生物靠 PathNavigation 每 tick 重新计算绕行路径；gmcs 的移动是离散
+// 网格加高度判定，用侧移近似“绕开障碍”（非原版机制）。
+var mobSideStepOffsets = [8][2]float64{
+	{mobSideStep, 0}, {-mobSideStep, 0}, {0, mobSideStep}, {0, -mobSideStep},
+	{mobSideStep, mobSideStep}, {mobSideStep, -mobSideStep},
+	{-mobSideStep, mobSideStep}, {-mobSideStep, -mobSideStep},
+}
+
+// trySideStep 让被挡住的生物随机侧移一步（简单避障，无寻路）。侧移成功后
+// 丢弃旧路径并清空寻路冷却：原路径的下一节点是相对被挡住的位置算出来的，
+// 继续沿它走会把生物又拉回障碍，清空后下一次 navigateMob 从新位置重算。
 // 调用方必须持有 entityMu。
 func (s *Server) trySideStep(w *world.World, m *mob) bool {
-	offsets := [4][2]float64{
-		{mobSideStep, 0}, {-mobSideStep, 0}, {0, mobSideStep}, {0, -mobSideStep},
-	}
-	start := int(s.nextRandom() % 4)
-	for i := 0; i < len(offsets); i++ {
-		offset := offsets[(start+i)%len(offsets)]
-		if s.tryMoveMob(w, m, m.X+offset[0], m.Z+offset[1]) {
-			m.Yaw = float32(math.Atan2(-offset[0], offset[1]) * 180 / math.Pi)
-			return true
+	start := int(s.nextRandom() % uint64(len(mobSideStepOffsets)))
+	for i := 0; i < len(mobSideStepOffsets); i++ {
+		offset := mobSideStepOffsets[(start+i)%len(mobSideStepOffsets)]
+		if !s.tryMoveMob(w, m, m.X+offset[0], m.Z+offset[1]) {
+			continue
 		}
+		m.Yaw = float32(math.Atan2(-offset[0], offset[1]) * 180 / math.Pi)
+		m.Path = nil
+		m.PathStep = 0
+		m.Path3D = false
+		m.PathCooldown = 0
+		return true
 	}
 	return false
 }
