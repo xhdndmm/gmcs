@@ -152,6 +152,34 @@ func TestSpectatorMovesThroughBlocks(t *testing.T) {
 	}
 }
 
+// TestSpectatorIgnoresSneakEdgeClamp 验证旁观者按住潜行键时也不会被
+// sneakClamp 钳制在方块边缘，可以继续进入/穿过方块。
+func TestSpectatorIgnoresSneakEdgeClamp(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "GhostSneak")
+	player := findSession(t, instance, "GhostSneak")
+
+	x, y, z, _, _ := player.playerPosition()
+	baseX, baseY, baseZ := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	flattenTestArea(instance, baseX, baseY, baseZ, 4)
+	// 与 TestSpectatorMovesThroughBlocks 相同的埋入石头目标；额外按潜行键，
+	// 旧代码的 sneakClamp 会拒绝离开支撑面/进入无支撑方块。
+	for dy := 0; dy <= 1; dy++ {
+		instance.testWorld().SetBlock(baseX+1, baseY+dy, baseZ, world.StoneBlock)
+	}
+	player.setGameMode(uint8(config.GameModeSpectator))
+	player.sneaking = true
+	targetX, targetZ := float64(baseX+1)+0.5, float64(baseZ)+0.5
+	sendPlayerPosition(t, conn, targetX, float64(baseY), targetZ, false)
+	processBarrier(t, conn)
+	gotX, _, gotZ, _, _ := player.playerPosition()
+	if math.Abs(gotX-targetX) > 1e-6 || math.Abs(gotZ-targetZ) > 1e-6 {
+		t.Fatalf("旁观者潜行移动被钳制：(%v,%v) want (%v,%v)", gotX, gotZ, targetX, targetZ)
+	}
+}
+
 // TestStuckPlayerIsPushedOut 验证玩家被方块夹住（活塞/关闭的门/恢复存档等）
 // 时会被推出到空位，而不是永久拒绝所有移动。
 func TestStuckPlayerIsPushedOut(t *testing.T) {

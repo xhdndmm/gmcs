@@ -756,7 +756,9 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 		s.resyncPosition()
 		return
 	}
-	if s.sneaking {
+	// 旁观者无碰撞，也不应用潜行边缘保护：原版 isSpectator 时 noPhysics，
+	// 按住潜行键不应把玩家钳制在方块边缘。
+	if s.sneaking && !spectator {
 		x, z = sneakClamp(w, prevX, prevZ, x, y, z)
 	}
 	s.lastMoveTime = now
