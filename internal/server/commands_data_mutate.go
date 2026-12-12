@@ -86,11 +86,30 @@ func (s *Server) handleDataMutation(player *session, source commandSource, field
 		}
 		player.tryWrite(protocol.EncodeSystemChat("已移除实体数据。"))
 	case "modify":
-		if len(fields) != 6 {
+		if len(fields) < 6 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/data modify entity <目标> <路径> <set|append|merge> <值> | <操作> from entity|block ..."))
+			return true
+		}
+		operation := strings.ToLower(fields[4])
+		if operation != "set" && operation != "append" && operation != "merge" {
+			player.tryWrite(protocol.EncodeSystemChat("不支持的 /data modify 操作：" + fields[4]))
+			return true
+		}
+		value := fields[5]
+		if strings.EqualFold(value, "from") {
+			// 原版 DataCommands.modify 的 from 形式：
+			// /data modify entity <目标> <路径> <操作> from entity|block ...
+			resolved, err := s.commandDataModifySource(player, source, fields[5:])
+			if err != nil {
+				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+				return true
+			}
+			value = resolved
+		} else if len(fields) != 6 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/data modify entity <目标> <路径> <set|append|merge> <值>"))
 			return true
 		}
-		if err := s.setCommandEntityField(entity, fields[3], fields[5], strings.ToLower(fields[4])); err != nil {
+		if err := s.setCommandEntityField(entity, fields[3], value, operation); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return true
 		}
@@ -182,11 +201,28 @@ func (s *Server) handleDataBlockMutation(player *session, source commandSource, 
 		}
 		player.tryWrite(protocol.EncodeSystemChat("已移除方块实体数据。"))
 	case "modify":
-		if len(fields) != 8 {
+		if len(fields) < 8 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/data modify block <x> <y> <z> <路径> <set|append|merge> <值> | <操作> from entity|block ..."))
+			return true
+		}
+		operation := strings.ToLower(fields[6])
+		if operation != "set" && operation != "append" && operation != "merge" {
+			player.tryWrite(protocol.EncodeSystemChat("不支持的 /data modify 操作：" + fields[6]))
+			return true
+		}
+		value := fields[7]
+		if strings.EqualFold(value, "from") {
+			resolved, err := s.commandDataModifySource(player, source, fields[7:])
+			if err != nil {
+				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+				return true
+			}
+			value = resolved
+		} else if len(fields) != 8 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/data modify block <x> <y> <z> <路径> <set|append|merge> <值>"))
 			return true
 		}
-		if err := applyBlockEntityField(&entity, fields[5], fields[7], strings.ToLower(fields[6])); err != nil {
+		if err := applyBlockEntityField(&entity, fields[5], value, operation); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return true
 		}
@@ -196,6 +232,61 @@ func (s *Server) handleDataBlockMutation(player *session, source commandSource, 
 		player.tryWrite(protocol.EncodeSystemChat("写入方块实体失败：" + err.Error()))
 	}
 	return true
+}
+
+// commandDataModifySource 解析 /data modify ... <操作> from entity|block ...
+// 的来源值，返回与内联值等价的 SNBT 文本。原版 DataCommands.modify 的
+// from 形式要求来源路径：
+//
+//	from entity <目标> <路径> | from block <x> <y> <z> <路径>
+//
+// gmcs 把来源值重新送入现有的内联赋值路径，因此支持的操作与内联形式
+// 保持一致（set/append/merge）；prepend/insert 仍未实现。
+func (s *Server) commandDataModifySource(player *session, source commandSource, fields []string) (string, error) {
+	if len(fields) < 4 || !strings.EqualFold(fields[0], "from") {
+		return "", fmt.Errorf("用法：from entity <来源> <路径> | from block <x> <y> <z> <路径>")
+	}
+	switch strings.ToLower(fields[1]) {
+	case "entity":
+		if len(fields) != 4 || strings.TrimSpace(fields[3]) == "" {
+			return "", fmt.Errorf("用法：from entity <来源> <路径>")
+		}
+		entities, err := s.resolveCommandEntitiesFrom(player, source, fields[2])
+		if err != nil {
+			return "", err
+		}
+		if len(entities) != 1 {
+			return "", fmt.Errorf("来源选择器必须匹配单个实体。")
+		}
+		value, _, err := selectCommandData(commandEntityData(entities[0]), fields[3])
+		if err != nil {
+			return "", err
+		}
+		return value, nil
+	case "block":
+		if len(fields) != 6 || strings.TrimSpace(fields[5]) == "" {
+			return "", fmt.Errorf("用法：from block <x> <y> <z> <路径>")
+		}
+		x, y, z, err := commandBlockPositionFrom(source, fields[2], fields[3], fields[4])
+		if err != nil {
+			return "", fmt.Errorf("坐标无效：%w", err)
+		}
+		w := s.worldFor(source.dim)
+		if w == nil {
+			return "", fmt.Errorf("目标维度不可用。")
+		}
+		entity, err := w.BlockEntityAt(x, y, z)
+		if err != nil {
+			return "", fmt.Errorf("读取来源方块实体失败：%w", err)
+		}
+		value, _, err := selectCommandData(blockEntityData(entity), fields[5])
+		if err != nil {
+			return "", err
+		}
+		return value, nil
+	default:
+		return "", fmt.Errorf("来源必须是 entity 或 block：%s", fields[1])
+	}
 }
 
 func applyBlockEntityField(entity *world.BlockEntity, path, value, action string) error {

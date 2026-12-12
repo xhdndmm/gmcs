@@ -1420,11 +1420,11 @@ var commandDescriptions = map[string]string{
 	"ban-ip":        "/ban-ip <IP|玩家> [原因] — 封禁 IP",
 	"pardon-ip":     "/pardon-ip <IP> — 解除 IP 封禁",
 	"dimension":     "/dimension <overworld|the_nether|the_end> — 切换维度",
-	"execute":       "/execute as|at|positioned|rotated|store ... run <命令> — 改变命令来源后执行，store 可把结果写入记分板",
+	"execute":       "/execute as|at|positioned|rotated|align|anchored|facing|in|if|unless|store ... run <命令> — 改变命令来源后执行，store 可把结果写入记分板",
 	"function":      "/function <命名空间:路径>|#<命名空间:标签> — 执行数据包函数或函数标签",
 	"schedule":      "/schedule function <命名空间:路径>|#<命名空间:标签> <时间> | /schedule clear <目标> — 安排/清除延迟执行的函数（时间支持 t/s/d）",
 	"advancement":   "/advancement grant|revoke <目标> <进度> [only <条件>] — 授予/清除进度（仅服务端进度，暂不下发进度数据包）",
-	"attribute":     "/attribute <目标> <属性> get | base get|set <值> | modifier add|remove|value get ... — 查看/修改玩家属性（修改会通过 Update Attributes 同步给客户端）",
+	"attribute":     "/attribute <目标> <属性> get | base get|set <值> | modifier add|remove|value get ... — 查看/修改玩家属性（修饰符操作名兼容 1.21.11 的 add_value 等写法，修改会通过 Update Attributes 同步给客户端）",
 	"data":          "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",
 	"locate":        "/locate biome <群系> — 查找附近群系",
 	"tag":           "/tag <目标> add|remove|list [标签] — 管理实体标签",
@@ -1608,7 +1608,7 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		}
 	case "execute":
 		if current == 0 {
-			return word("as", "at", "positioned", "rotated", "if", "unless", "run")
+			return word("as", "at", "positioned", "rotated", "align", "anchored", "facing", "in", "if", "unless", "store", "run")
 		}
 		if current == 1 {
 			if strings.EqualFold(args[0], "as") || strings.EqualFold(args[0], "at") {
@@ -1617,9 +1617,27 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 			if strings.EqualFold(args[0], "if") || strings.EqualFold(args[0], "unless") {
 				return word("block", "entity", "score", "data")
 			}
+			if strings.EqualFold(args[0], "align") {
+				return word("x", "xy", "xyz", "xz", "y", "yz", "z")
+			}
+			if strings.EqualFold(args[0], "anchored") {
+				return word("eyes", "feet")
+			}
+			if strings.EqualFold(args[0], "facing") {
+				return word("entity")
+			}
+			if strings.EqualFold(args[0], "in") {
+				return strip(dimensionNames())
+			}
 		}
 		if current == 2 && (strings.EqualFold(args[0], "if") || strings.EqualFold(args[0], "unless")) && strings.EqualFold(args[1], "data") {
 			return word("entity", "block")
+		}
+		if current == 2 && strings.EqualFold(args[0], "facing") && strings.EqualFold(args[1], "entity") {
+			return targetNames()
+		}
+		if current == 3 && strings.EqualFold(args[0], "facing") && strings.EqualFold(args[1], "entity") {
+			return word("eyes", "feet")
 		}
 	case "gamemode":
 		if current == 0 {
@@ -1650,7 +1668,7 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 				}
 			case 7:
 				if strings.EqualFold(args[3], "add") {
-					return word("add", "multiply_base", "multiply_total")
+					return word("add", "add_multiplied_base", "add_multiplied_total", "add_value", "multiply_base", "multiply_total")
 				}
 			}
 		}
