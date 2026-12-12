@@ -1061,10 +1061,12 @@ func (s *Server) pickAquaticKind() (mobKind, bool) {
 }
 
 // isRideableMob 报告该生物是否支持鞍/骑乘。当前用统一的简化骑乘路径：
-// 猪、马、驴、骡、羊驼、商队羊驼、骆驼、骷髅马、僵尸马、炽足兽与快乐恶魂。
+// 猪、马、驴、骡、羊驼、商队羊驼、骆驼、骷髅马、僵尸马、炽足兽、快乐恶魂
+// 与鹦鹉螺（AbstractNautilus 实现 HasCustomInventoryScreen 与
+// PlayerRideableJumping，需先驯服并上鞍才能被控制）。
 func isRideableMob(kind mobKind) bool {
 	switch kind {
-	case mobPig, mobHorse, mobDonkey, mobMule, mobLlama, mobTraderLlama, mobCamel, mobSkeletonHorse, mobZombieHorse, mobStrider, mobHappyGhast:
+	case mobPig, mobHorse, mobDonkey, mobMule, mobLlama, mobTraderLlama, mobCamel, mobSkeletonHorse, mobZombieHorse, mobStrider, mobHappyGhast, mobNautilus:
 		return true
 	default:
 		return false
@@ -1100,7 +1102,8 @@ func isTamableMob(kind mobKind) bool {
 	}
 }
 
-// mobTameFoodTag 返回驯服食物标签。
+// mobTameFoodTag 返回驯服食物标签。鹦鹉螺只接受 pufferfish / pufferfish_bucket
+// （minecraft:nautilus_taming_items）；成年且已驯服后才接受完整 nautilus_food。
 func mobTameFoodTag(kind mobKind) string {
 	switch kind {
 	case mobWolf:
@@ -1111,6 +1114,8 @@ func mobTameFoodTag(kind mobKind) string {
 		return "minecraft:ocelot_food"
 	case mobParrot:
 		return "minecraft:parrot_food"
+	case mobNautilus:
+		return "minecraft:nautilus_taming_items"
 	default:
 		return ""
 	}
@@ -1344,6 +1349,35 @@ func frogVariantMetadata(id int32, variant uint8) []byte {
 	return protocol.EncodeEntityMetadataFrogVariant(id, protocol.EntityMetadataFrogVariantIndex, registryID)
 }
 
+// nautilusDashMetadataIndex 是 1.21.11 AbstractNautilus.DASH 的同步元数据
+// 索引：Mob 15、AgeableMob 16、TamableAnimal DATA_FLAGS_ID 17 与
+// DATA_OWNERUUID_ID 18 之后，AbstractNautilus 注册的第一个字段为 19
+// （Boolean）。
+const nautilusDashMetadataIndex uint8 = 19
+
+// nautilusDashMetadata 返回鹦鹉螺冲刺动画状态（AbstractNautilus.DASH）。
+func nautilusDashMetadata(id int32, dashing bool) []byte {
+	return protocol.EncodeEntityMetadataBool(id, nautilusDashMetadataIndex, dashing)
+}
+
+// nautilusSaddleEquipmentSlot 是 EquipmentSlot.SADDLE 的协议槽位编号（0–6
+// 之外的第七个装备槽）。
+const nautilusSaddleEquipmentSlot byte = 7
+
+// nautilusSaddleEquipmentPacket 返回鹦鹉螺鞍的 Set Equipment 包。原版把鞍
+// 存在 SADDLE 装备槽，客户端据此渲染鞍模型；gmcs 的 m.Saddle 布尔值只是
+// 服务端状态，跟踪玩家需要这个槽位数据。
+func nautilusSaddleEquipmentPacket(id int32) []byte {
+	saddle, err := item.FromName("minecraft:saddle", 1)
+	if err != nil {
+		return nil
+	}
+	return protocol.EncodeSetEquipment(id, []protocol.EquipmentSlotEntry{{
+		Slot: nautilusSaddleEquipmentSlot,
+		Data: saddle.AppendSlot(nil),
+	}})
+}
+
 // pigSaddleMetadata 返回猪鞍的 Set Entity Data 包（Saddle 为 VarInt 0/1）。
 func pigSaddleMetadata(id int32, saddled bool) []byte {
 	value := int32(0)
@@ -1563,7 +1597,7 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(
 			m.ID, protocol.EntityMetadataOcelotTrustingIndex, m.Trusting))
 	}
-	if isTamableMob(m.Kind) {
+	if isTamableMob(m.Kind) || m.Kind == mobNautilus {
 		var flags byte
 		if m.Sitting {
 			flags |= 1
@@ -1572,6 +1606,20 @@ func mobMetadataPackets(m *mob) [][]byte {
 			flags |= 4
 		}
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataTamableFlagsIndex, flags))
+	}
+	if m.Kind == mobNautilus {
+		// AbstractNautilus.DASH 是 TamableAnimal flags(17) 之后的第一个字段，
+		// 索引 18；迟到跟踪的骑手/观察者需要当前冲刺动画状态。
+		if m.NautilusDashing {
+			packets = append(packets, nautilusDashMetadata(m.ID, true))
+		}
+		if m.Saddle {
+			// EquipmentSlot.SADDLE 的协议槽位是 7；mobEquipmentPacket 只覆盖
+			// 0–6，所以鞍单独发一个 Set Equipment 包。
+			if packet := nautilusSaddleEquipmentPacket(m.ID); packet != nil {
+				packets = append(packets, packet)
+			}
+		}
 	}
 	if m.Kind == mobCat {
 		// 生成与迟到跟踪都必须带上当前项圈颜色，否则客户端会按默认红色

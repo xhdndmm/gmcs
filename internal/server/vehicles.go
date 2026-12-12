@@ -807,6 +807,10 @@ func mountedMobSeatHeightFor(kind mobKind) float64 {
 		return 1.3
 	case mobStrider:
 		return 1.2
+	case mobNautilus:
+		// EntityType.NAUTILUS 的乘客附着高度为 1.1375（反编译 cgu 的
+		// sized(0.875, 0.95).passengerAttachments(1.1375)）。
+		return 1.1375
 	default:
 		return mountedMobSeatHeight
 	}
@@ -1018,6 +1022,19 @@ const (
 	camelJumpBoostPerLevel        = 0.1
 )
 
+// 1.21.11 AbstractNautilus 冲刺常量（反编译 cwn.java 核对）：
+// DASH_COOLDOWN_TICKS=40、DASH_MINIMUM_DURATION_TICKS=5、
+// DASH_MOMENTUM_IN_WATER=1.2、DASH_MOMENTUM_ON_LAND=0.5，movement_speed
+// 属性为 1.0；冲量 = look × (水中?1.2:0.5) × scale × movement_speed ×
+// blockSpeedFactor。
+const (
+	nautilusDashCooldownTicks        = 40
+	nautilusDashMinimumDurationTicks = 5
+	nautilusDashMomentumInWater      = 1.2
+	nautilusDashMomentumOnLand       = 0.5
+	nautilusMovementSpeed            = 1.0
+)
+
 // 1.21.11 AbstractHorse 跳跃常量（反编译 cup.java / chv.java 核对）：
 // handleStartJump 调用 v(20) 使 DATA_ID_FLAGS bit5 保持 20 tick；
 // 竖直初速度对应 LivingEntity.getJumpPower：jump_strength × scale ×
@@ -1151,6 +1168,36 @@ func (s *Server) handleStartRidingJump(player *session, _ int32, rawScale int32)
 			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 		}
 		s.broadcastToNearby(dim, horseStandingMetadata(id, true), x, z, s.playerSnapshot())
+		return
+	case m.Kind == mobNautilus:
+		if !m.Tamed || m.NautilusDashCooldown > 0 {
+			s.entityMu.Unlock()
+			return
+		}
+		scale := camelJumpPendingScale(rawScale)
+		speedFactor, _ := camelBlockFactors(w, m)
+		momentum := nautilusDashMomentumOnLand
+		if s.waterBodyAt(w, m.X, m.Y, m.Z) {
+			momentum = nautilusDashMomentumInWater
+		}
+		impulse := momentum * scale * nautilusMovementSpeed * speedFactor
+		yaw := float64(m.Yaw) * math.Pi / 180
+		pitch := float64(m.Pitch) * math.Pi / 180
+		cosPitch := math.Cos(pitch)
+		m.NautilusDashVelX = -math.Sin(yaw) * cosPitch * impulse
+		m.NautilusDashVelY = -math.Sin(pitch) * impulse
+		m.NautilusDashVelZ = math.Cos(yaw) * cosPitch * impulse
+		m.NautilusDashCooldown = nautilusDashCooldownTicks
+		m.NautilusDashing = true
+		dim, x, y, z := m.Dim, m.X, m.Y, m.Z
+		sound := s.nautilusDashSound(w, m, false)
+		s.entityMu.Unlock()
+
+		// AbstractNautilus.handleStartJump：播放 getDashSound 并置 DASH。
+		if packet := s.camelDashSoundPacket(sound, x, y, z); packet != nil {
+			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		}
+		s.broadcastToNearby(dim, nautilusDashMetadata(id, true), x, z, s.playerSnapshot())
 		return
 	default:
 		s.entityMu.Unlock()
@@ -1294,6 +1341,85 @@ func queueCamelPacket(packets *[]pendingPacket, dim world.Dimension, packet []by
 		return
 	}
 	*packets = append(*packets, pendingPacket{dim: dim, packet: packet, x: x, z: z})
+}
+
+// nautilusDashSound 返回鹦鹉螺冲刺/冷却结束音效名。AbstractNautilus 的
+// getDashSound/getDashReadySound 按 isUnderWater 选择水中/陆地变体；gmcs
+// 用 body 是否在水中近似（鹦鹉螺的碰撞箱高度与水面阈值一致）。
+func (s *Server) nautilusDashSound(w *world.World, m *mob, ready bool) string {
+	inWater := m != nil && s.waterBodyAt(w, m.X, m.Y, m.Z)
+	switch {
+	case ready && inWater:
+		return "minecraft:entity.nautilus.dash_ready"
+	case ready:
+		return "minecraft:entity.nautilus.dash_ready_land"
+	case inWater:
+		return "minecraft:entity.nautilus.dash"
+	default:
+		return "minecraft:entity.nautilus.dash_land"
+	}
+}
+
+// tickNautilusDash 推进鹦鹉螺冲刺冷却、DASH 状态与服务器端冲刺物理。
+// 调用方必须持有 entityMu；packets 收集需要在解锁后广播的元数据/音效包。
+// 返回值表示本 tick 鹦鹉螺位置是否改变。
+func (s *Server) tickNautilusDash(m *mob, w *world.World, packets *[]pendingPacket) bool {
+	if m == nil || m.Kind != mobNautilus {
+		return false
+	}
+	if m.NautilusDashCooldown == 0 && !m.NautilusDashing {
+		return false
+	}
+	// 原版 tick 顺序：DASH 至少保持 DASH_MINIMUM_DURATION_TICKS 后自动清除，
+	// 再递减冷却，冷却归零时播放 dash_ready。
+	if m.NautilusDashing && m.NautilusDashCooldown < nautilusDashCooldownTicks-nautilusDashMinimumDurationTicks {
+		m.NautilusDashing = false
+		m.NautilusDashVelX, m.NautilusDashVelY, m.NautilusDashVelZ = 0, 0, 0
+		queueCamelPacket(packets, m.Dim, nautilusDashMetadata(m.ID, false), m.X, m.Z)
+	}
+	if m.NautilusDashCooldown > 0 {
+		m.NautilusDashCooldown--
+		if m.NautilusDashCooldown == 0 {
+			queueCamelPacket(packets, m.Dim,
+				s.camelDashSoundPacket(s.nautilusDashSound(w, m, true), m.X, m.Y, m.Z), m.X, m.Z)
+		}
+	}
+	if !m.NautilusDashing || m.Passenger == nil || w == nil {
+		return false
+	}
+
+	// 水中沿用原版 travelInWater 的 0.9 阻力；陆地按地面/空中摩擦与重力推进。
+	if s.waterBodyAt(w, m.X, m.Y, m.Z) {
+		m.NautilusDashVelX *= 0.9
+		m.NautilusDashVelY *= 0.9
+		m.NautilusDashVelZ *= 0.9
+	} else {
+		friction := 0.91
+		if camelOnGround(w, m) {
+			friction = 0.6 * 0.91
+		}
+		m.NautilusDashVelX *= friction
+		m.NautilusDashVelZ *= friction
+		m.NautilusDashVelY = (m.NautilusDashVelY - 0.08) * 0.98
+	}
+
+	box := mobBox(m.X, m.Y, m.Z)
+	dy := w.ClipMove(box, 1, m.NautilusDashVelY)
+	m.Y += dy
+	if dy != m.NautilusDashVelY {
+		m.NautilusDashVelY = 0
+	}
+	dx := w.ClipMove(mobBox(m.X, m.Y, m.Z), 0, m.NautilusDashVelX)
+	m.X += dx
+	if dx != m.NautilusDashVelX {
+		m.NautilusDashVelX = 0
+	}
+	dz := w.ClipMove(mobBox(m.X, m.Y, m.Z), 2, m.NautilusDashVelZ)
+	m.Z += dz
+	if dz != m.NautilusDashVelZ {
+		m.NautilusDashVelZ = 0
+	}
+	return math.Abs(dx)+math.Abs(dy)+math.Abs(dz) > 1e-9
 }
 
 // tickCamelDash 推进骆驼冲刺冷却、DASH 状态与服务器端冲刺物理。

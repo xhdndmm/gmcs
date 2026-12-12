@@ -54,6 +54,8 @@ func mobFoodTag(kind mobKind) string {
 		return "minecraft:sniffer_food"
 	case mobTurtle:
 		return "minecraft:turtle_food"
+	case mobNautilus:
+		return "minecraft:nautilus_food"
 	default:
 		return ""
 	}
@@ -119,6 +121,12 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 		s.entityMu.Unlock()
 		return false
 	}
+	// 1.21.11 AbstractNautilus.canUseSlot 只允许已驯服的成年个体使用鞍槽；
+	// 未驯服时手持鞍右键不能直接上鞍，必须先喂 pufferfish 驯服。
+	if m.Kind == mobNautilus && (!m.Tamed || m.Baby) {
+		s.entityMu.Unlock()
+		return false
+	}
 	if !m.Saddle && mobRequiresSaddle(m.Kind) {
 		held := player.inventory.Get(slot)
 		heldName, _ := registry.ItemName(held.ItemID)
@@ -156,6 +164,10 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 			s.broadcastToNearby(dim, pigSaddleMetadata(id, true), x, z, s.playerSnapshot())
 		} else if m.Kind == mobHappyGhast {
 			s.broadcastToNearby(dim, happyGhastHarnessMetadata(id, true), x, z, s.playerSnapshot())
+		} else if m.Kind == mobNautilus {
+			if packet := nautilusSaddleEquipmentPacket(id); packet != nil {
+				s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+			}
 		}
 		return true
 	}
@@ -267,6 +279,9 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	stats := mobKinds[m.Kind]
 	var packets [][]byte
 	consumed := false
+	// bucketRemainder 对应 AbstractNautilus.usePlayerItem 对
+	// #minecraft:nautilus_bucket_food 的处理：消耗鱼桶后把空桶放回原槽。
+	bucketRemainder := false
 	allayDuplicate := false
 	var barter *item.Stack
 	woolDrop := int32(0)
@@ -317,13 +332,23 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 				protocol.EncodeEntityEvent(m.ID, protocol.EntityEventLove))
 		}
 		consumed = true
-	} else if m.Kind != mobOcelot && !m.Tamed && isTamableMob(m.Kind) {
+	} else if m.Kind != mobOcelot && !m.Tamed &&
+		(isTamableMob(m.Kind) || (m.Kind == mobNautilus && !m.Baby)) {
 		tag := mobTameFoodTag(m.Kind)
 		if tag != "" && registry.ItemInTag(tag, held.ItemID) {
+			if m.Kind == mobNautilus &&
+				registry.ItemInTag("minecraft:nautilus_bucket_food", held.ItemID) {
+				bucketRemainder = true
+			}
 			if s.nextRandom()%3 == 0 {
 				m.Tamed = true
 				m.Sitting = false
 				m.Owner = player.name
+				if m.Kind == mobNautilus {
+					// Entity.interact 的 setPersistenceRequired 在鹦鹉螺上同样
+					// 生效，避免交互过的个体按远处距离消失。
+					m.PersistenceRequired = true
+				}
 				if m.Kind == mobWolf {
 					// 原版 Wolf.applyTamingSideEffects 会把生命补满到驯服
 					// 上限 40（见 wolfTamedMaxHealth）。
@@ -338,6 +363,21 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 				packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataTamableFlagsIndex, 4))
 			}
 			consumed = true
+		}
+	} else if m.Kind == mobNautilus && m.Tamed && !m.Baby &&
+		m.Health < stats.health && nautilusAcceptsFood(m, held) {
+		// AbstractNautilus.mobInteract：已驯服且生命未满时，吃任何
+		// nautilus_food 恢复 2 × 食物营养值；鱼桶会留下空桶。
+		heal := float32(1)
+		if food, ok := registry.Food(held.ItemID); ok {
+			heal = float32(2 * food.Nutrition)
+		}
+		m.Health = min(stats.health, m.Health+heal)
+		packets = append(packets,
+			protocol.EncodeEntityMetadataFloat(m.ID, protocol.EntityMetadataLivingHealthIndex, m.Health))
+		consumed = true
+		if registry.ItemInTag("minecraft:nautilus_bucket_food", held.ItemID) {
+			bucketRemainder = true
 		}
 	} else if m.Kind == mobWolf && m.Tamed && m.Health < wolfMaxHealth(m) &&
 		registry.ItemInTag(mobTameFoodTag(mobWolf), held.ItemID) {
@@ -431,26 +471,42 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 			barter = &stack
 			consumed = true
 		}
-	} else if stats.ageable {
-		// 幼年：喂食加速成长（不消耗饥饿值/不进入求偶）。
-		if m.Baby && mobAcceptsFood(m.Kind, held) {
+	} else if stats.ageable && (m.Kind != mobNautilus || m.Tamed || m.Baby) {
+		// 幼年：喂食加速成长（不消耗饥饿值/不进入求偶）。鹦鹉螺成年未驯服
+		// 时只接受 taming_items，走不到这里的求偶分支。
+		accepted := mobAcceptsFood(m.Kind, held)
+		if m.Kind == mobNautilus {
+			accepted = nautilusAcceptsFood(m, held)
+		}
+		if m.Baby && accepted {
 			m.AgeTicks -= max(1, m.AgeTicks/10)
 			consumed = true
-		} else if !m.Baby && m.LoveTicks == 0 && m.BreedCooldown == 0 && mobAcceptsFood(m.Kind, held) {
+		} else if !m.Baby && m.LoveTicks == 0 && m.BreedCooldown == 0 && accepted {
 			// 成年：进入求偶；原版只在成功 setInLove 时消耗一个食物。
 			m.LoveTicks = mobLoveTicks
 			packets = append(packets, protocol.EncodeEntityEvent(m.ID, protocol.EntityEventLove))
 			consumed = true
 		}
+		if consumed && m.Kind == mobNautilus &&
+			registry.ItemInTag("minecraft:nautilus_bucket_food", held.ItemID) {
+			bucketRemainder = true
+		}
 	}
 
 	if consumed && player.gameModeID() != uint8(config.GameModeCreative) {
-		held.Count--
-		if held.Count <= 0 {
-			held = item.Empty()
+		if bucketRemainder {
+			if bucket, err := item.FromName("minecraft:bucket", 1); err == nil {
+				player.inventory.Set(handSlot, bucket)
+				player.syncInventorySlot(handSlot)
+			}
+		} else {
+			held.Count--
+			if held.Count <= 0 {
+				held = item.Empty()
+			}
+			player.inventory.Set(handSlot, held)
+			player.syncInventorySlot(handSlot)
 		}
-		player.inventory.Set(handSlot, held)
-		player.syncInventorySlot(handSlot)
 	}
 	x, y, z, dim := m.X, m.Y, m.Z, m.Dim
 	s.entityMu.Unlock()
@@ -506,6 +562,20 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 // mobAcceptsFood 报告物品是否属于该生物的食用标签。
 func mobAcceptsFood(kind mobKind, stack item.Stack) bool {
 	tag := mobFoodTag(kind)
+	return tag != "" && registry.ItemInTag(tag, stack.ItemID)
+}
+
+// nautilusAcceptsFood 对应 1.21.11 AbstractNautilus.isFood：已驯服或幼年
+// 个体接受完整 minecraft:nautilus_food；未驯服成年人只接受
+// minecraft:nautilus_taming_items（pufferfish / pufferfish_bucket）。
+func nautilusAcceptsFood(m *mob, stack item.Stack) bool {
+	if m == nil {
+		return false
+	}
+	tag := mobTameFoodTag(mobNautilus)
+	if m.Tamed || m.Baby {
+		tag = mobFoodTag(mobNautilus)
+	}
 	return tag != "" && registry.ItemInTag(tag, stack.ItemID)
 }
 

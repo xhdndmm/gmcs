@@ -878,7 +878,7 @@ var mobKinds = [mobKindCount]mobStats{
 	mobNautilus: {
 		name: "minecraft:nautilus", health: 20, walkSpeed: 0.05, followRange: 0, damage: 0,
 		experience: 0, hurtSound: "minecraft:entity.nautilus.hurt", deathSound: "minecraft:entity.nautilus.death",
-		spawnWeight: 0, passive: true, aquatic: true,
+		spawnWeight: 0, passive: true, aquatic: true, ageable: true,
 	},
 	mobMannequin: {
 		name: "minecraft:mannequin", health: 20, walkSpeed: 0, followRange: 0, damage: 0,
@@ -960,7 +960,8 @@ type mob struct {
 	// Split 防止死亡动画期间重复分裂。
 	Size  int
 	Split bool
-	// Saddle 表示猪已装备鞍（仅 mobPig 使用）。
+	// Saddle 表示可骑乘生物已装备鞍/挽具（猪、快乐恶魂、鹦鹉螺等；
+	// 具体同步方式由各生物分支决定）。
 	Saddle bool
 	// Sheared 表示羊已被剪毛（原版 Sheep.getSheared）。
 	Sheared bool
@@ -975,9 +976,9 @@ type mob struct {
 	// 运行时实体 ID（0 表示未解析/无牵引）。
 	LeashHolder   [16]byte
 	LeashHolderID int32
-	// Tamed/Sitting 是可驯服生物（猫/狼/鹦鹉）的 TamableAnimal 状态；
-	// 豹猫不可驯服，只使用 Trusting（见下）。Owner 是最近一次驯服它的
-	// 玩家名（用于简单归属持久化）。
+	// Tamed/Sitting 是可驯服生物（猫/狼/鹦鹉/鹦鹉螺）的 TamableAnimal
+	// 状态；豹猫不可驯服，只使用 Trusting（见下）。Owner 是最近一次驯服
+	// 它的玩家名。
 	Tamed   bool
 	Sitting bool
 	Owner   string
@@ -1212,6 +1213,17 @@ type mob struct {
 	// CamelDashVelX/Y/Z 是服务端推进冲刺时的速度（方块/tick），仅冲刺
 	// 期间使用；原版客户端用同一冲量移动，服务端按相同的重力/摩擦推进。
 	CamelDashVelX, CamelDashVelY, CamelDashVelZ float64
+	// NautilusDashCooldown/NautilusDashing 对应 1.21.11 AbstractNautilus 的
+	// dashCooldown 与 DASH 同步字段：骑手释放 START_RIDING_JUMP 后进入 40
+	// tick 冷却，DASH 在约 5 tick 后自动清除（见 tickNautilusDash）。
+	NautilusDashCooldown int
+	NautilusDashing      bool
+	// NautilusDashVelX/Y/Z 是服务端推进鹦鹉螺冲刺时的速度（方块/tick）。
+	NautilusDashVelX, NautilusDashVelY, NautilusDashVelZ float64
+	// NautilusRiderEffectTicks 是骑手 Breath of the Nautilus 的刷新倒计时：
+	// AbstractNautilus.applyEffects 每 40 tick 刷新 60 tick 效果，缺少效果时
+	// 立即补上。该计时是瞬时状态，不写入 entities.json。
+	NautilusRiderEffectTicks int
 	// BatResting 是蝙蝠倒挂休息状态（原版 Bat.DATA_IDLE bit0）。休息时
 	// 服务端把蝙蝠贴到上方实心方块下并停止移动；附近玩家、受击或头顶
 	// 方块消失时唤醒。该状态是瞬时状态，不写入 entities.json。
@@ -2559,6 +2571,8 @@ func (s *Server) tickMobs(players []*session) {
 	// 海豚给附近水中玩家施加的“海豚的恩惠”同样在锁外施加（applyEffect/
 	// tryWrite 会取玩家 stateMu）；无受益玩家的帧不分配切片。
 	var dolphinGraceTargets []*session
+	// 骑乘鹦鹉螺的玩家需要 Breath of the Nautilus；与海豚恩惠一样在锁外施加。
+	var nautilusRiderTargets []*session
 	// 传送门：锁内只累计进入时间并排队，解锁后再解析/构建目标门并移动
 	// 实体（建门会广播方块更新）；无实体进入传送门的帧不分配切片。
 	var portalMoves []pendingEntityPortal
@@ -2846,6 +2860,11 @@ func (s *Server) tickMobs(players []*session) {
 				continue
 			}
 		}
+		// 骑乘鹦鹉螺的玩家获得 Breath of the Nautilus（AbstractNautilus.
+		// applyEffects）：效果 60 tick，每 40 tick 刷新一次，缺失时立即补上。
+		if rider := s.tickNautilusRiderEffect(m); rider != nil {
+			nautilusRiderTargets = append(nautilusRiderTargets, rider)
+		}
 		// 成年猪灵拾取附近掉落的金锭并掷出以物易物结果（见
 		// tickPiglinBarterPickupLocked 的原版依据与近似说明）。
 		if barter, ok := s.tickPiglinBarterPickupLocked(m); ok {
@@ -2856,6 +2875,23 @@ func (s *Server) tickMobs(players []*session) {
 			if env, ok := s.tickBeeStinger(m); ok {
 				envs = append(envs, env)
 				continue
+			}
+		}
+		// 鹦鹉螺冲刺与骆驼同属 PlayerRideableJumping：冷却 40 tick、DASH
+		// 元数据约 5 tick 后清除，冲量在水中是陆地的 1.2/0.5 倍。
+		if m.Kind == mobNautilus && (m.NautilusDashCooldown > 0 || m.NautilusDashing) {
+			nautilusWorld := s.worldFor(m.Dim)
+			if s.tickNautilusDash(m, nautilusWorld, &camelPackets) {
+				moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
+				insides = append(insides, insideCheck{dim: m.Dim, box: mobBox(m.X, m.Y, m.Z), w: nautilusWorld})
+				if m.Passenger != nil {
+					seatX, seatY, seatZ := mobSeatPosition(m, 0)
+					camelRiders = append(camelRiders, camelRiderUpdate{
+						player: m.Passenger, dim: m.Dim,
+						x: seatX, y: seatY, z: seatZ,
+						yaw: m.Yaw, pitch: m.Pitch,
+					})
+				}
 			}
 		}
 		// 骆驼冲刺由服务端推进：原版客户端在跳跃释放时发送 START_RIDING_JUMP，
@@ -3379,7 +3415,11 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		fluidMoved := false
 		if !stats.stationary && !m.NoAI && !(m.Kind == mobAxolotl && m.AxolotlPlayingDead) {
-			fluidMoved = s.mobFluidPush(mobWorld, m)
+			// 1.21.11 AbstractNautilus.isPushedByFluid 返回 false：水流不会推动
+			// 鹦鹉螺（气泡柱的独立推力仍由下面的 mobBubbleColumnStep 处理）。
+			if m.Kind != mobNautilus {
+				fluidMoved = s.mobFluidPush(mobWorld, m)
+			}
 		}
 		// 气泡柱垂直推动：灵魂沙柱把生物向上推、岩浆柱向下拽。与原版
 		// BubbleColumnBlock.entityInside 一样不区分 NoAI，因此放在上面的流体
@@ -3390,9 +3430,13 @@ func (s *Server) tickMobs(players []*session) {
 			fluidMoved = true
 		}
 		var airEnv mobEnvironment
-		// 凋灵通过原版 #minecraft:wither_immune_to 标签免疫溺水；tickMobAir
-		// 只结算溺水，因此直接跳过氧气推进。其他生物仍照常溺水。
-		if !s.witherImmuneToDrowning(m) {
+		// 鹦鹉螺的氧气语义与普通水生生物相反：Nautilus.handleAirSupply 在水里
+		// 重置 300 tick，离水后才递减并周期性受到溺水伤害（搁浅窒息）。
+		if m.Kind == mobNautilus {
+			s.tickNautilusLandAir(mobWorld, m, &airEnv)
+		} else if !s.witherImmuneToDrowning(m) {
+			// 凋灵通过原版 #minecraft:wither_immune_to 标签免疫溺水；tickMobAir
+			// 只结算溺水，因此直接跳过氧气推进。其他生物仍照常溺水。
 			s.tickMobAir(mobWorld, m, &airEnv)
 		}
 		if len(airEnv.packets) > 0 || airEnv.drop {
@@ -4567,6 +4611,17 @@ func (s *Server) tickMobs(players []*session) {
 			target.tryWrite(packet)
 		}
 	}
+	// 鹦鹉螺骑手：ambient=true（与 AbstractNautilus.applyEffects 的
+	// new MobEffectInstance(..., true, true, true) 一致）。
+	for _, target := range nautilusRiderTargets {
+		if target == nil || target.isDead() {
+			continue
+		}
+		if packet := target.applyEffect(registry.MobEffectBreathOfTheNautilus,
+			nautilusRiderEffectDurationTicks, 0, true); packet != nil {
+			target.tryWrite(packet)
+		}
+	}
 	// 袭击队长击杀奖励：不祥之兆 I，120000 tick（原版 Raid 队长机制；
 	// ambient=false 与不祥旗帜/命令施加的不祥之兆保持一致）。
 	for _, player := range raidCaptainKills {
@@ -5057,4 +5112,60 @@ func (s *Server) placeSnowTrail(trail pendingSnowTrail) {
 		return
 	}
 	s.broadcastBlockUpdate(trail.dim, trail.x, trail.y, trail.z, int32(state))
+}
+
+// 1.21.11 Nautilus 的陆地窒息参数（反编译 cwo.java / cwn.java 核对）：
+// NAUTILUS_TOTAL_AIR_SUPPLY = 300，离水后每 tick 递减，降到 -20 时清零并
+// 受到 2 点溺水伤害；Breath of the Nautilus 每次施加 60 tick、每 40 tick
+// 刷新一次。
+const (
+	nautilusLandAirMax               = 300
+	nautilusLandAirDamageThreshold   = -20
+	nautilusLandDrownDamage          = 2
+	nautilusRiderEffectDurationTicks = 60
+	nautilusRiderEffectRefreshTicks  = 40
+)
+
+// tickNautilusLandAir 对应 1.21.11 Nautilus.handleAirSupply：鹦鹉螺在水里
+// 重置氧气，离开水体后才会耗尽氧气并周期性受到溺水伤害，即“搁浅/陆地窒息”。
+// 普通水生生物由 tickMobAir 直接跳过，因此鹦鹉螺单独走这条路径。
+//
+// 调用方必须持有 entityMu；伤害与死亡掉落沿 damageMob 的既有路径排队。
+func (s *Server) tickNautilusLandAir(w *world.World, m *mob, env *mobEnvironment) {
+	if m == nil || m.Dead {
+		return
+	}
+	if s.waterBodyAt(w, m.X, m.Y, m.Z) {
+		m.AirTicks = nautilusLandAirMax
+		m.DrownCooldown = 0
+		return
+	}
+	if m.AirTicks > nautilusLandAirDamageThreshold {
+		m.AirTicks--
+	}
+	if m.AirTicks > nautilusLandAirDamageThreshold {
+		return
+	}
+	m.AirTicks = 0
+	s.damageMob(m, nautilusLandDrownDamage, s.drownDamageTypeID, env)
+}
+
+// tickNautilusRiderEffect 返回本 tick 需要获得 Breath of the Nautilus 的骑手。
+// 原版 AbstractNautilus.applyEffects 在每 tick 检查首个乘客：效果缺失或
+// 玩家 tickCount % 40 == 0 时施加 60 tick、amplifier 0、ambient/visible/
+// showIcon 全为 true 的效果。gmcs 用独立倒计时复刻同样的 40 tick 刷新节奏。
+// 调用方必须持有 entityMu；实际 applyEffect/tryWrite 在解锁后执行。
+func (s *Server) tickNautilusRiderEffect(m *mob) *session {
+	if m == nil || m.Kind != mobNautilus || m.Dead || m.Passenger == nil {
+		return nil
+	}
+	if m.NautilusRiderEffectTicks > 0 {
+		m.NautilusRiderEffectTicks--
+	}
+	if m.NautilusRiderEffectTicks > 0 &&
+		m.Passenger.hasEffect(registry.MobEffectBreathOfTheNautilus) {
+		return nil
+	}
+	m.NautilusRiderEffectTicks = nautilusRiderEffectRefreshTicks
+	return m.Passenger
 }
