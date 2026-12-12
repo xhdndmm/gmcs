@@ -283,13 +283,14 @@ func TestSetCreativeSlotPreservesComponents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inventorySlot, offset, err := protocol.DecodeVarInt(echo[offset:])
+	inventorySlot, slotLength, err := protocol.DecodeVarInt(echo[offset:])
 	if err != nil {
 		t.Fatal(err)
 	}
 	if int(inventorySlot) != item.SlotHotbarStart {
 		t.Fatalf("回发槽位 = %d, want %d", inventorySlot, item.SlotHotbarStart)
 	}
+	offset += slotLength
 
 	player := activeSession(t, instance, "Builder")
 	stack := player.inventory.Get(item.SlotHotbarStart)
