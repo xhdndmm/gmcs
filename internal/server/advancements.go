@@ -29,9 +29,11 @@ import (
 // 加载注册表，并在会话上记录条件完成状态。玩家击杀生物时，击杀触发器
 // （player_killed_entity/kill_entity）授予匹配条件并发放 experience、loot
 // 奖励；玩家移动时，enter_block/location 触发器按脚下方块、维度与群系
-// 授予匹配条件并发放同样的奖励。玩家进度写入 players.json 并在进入世界
-// 时恢复（见 players_file.go）。本阶段不发送进度或经验数据包、不发放
-// 配方/函数奖励；/advancement grant|revoke 命令见 commands_advancement.go。
+// 授予匹配条件并发放同样的奖励。物品消耗（consume_item）、方块放置
+// （placed_block）、驯服（tame_animal）、村民交易（villager_trade）与
+// 入睡（slept_in_bed）也走同一套授予/发奖流程。玩家进度写入 players.json
+// 并在进入世界时恢复（见 players_file.go）。本阶段不发送进度或经验数据包、
+// 不发放配方/函数奖励；/advancement grant|revoke 命令见 commands_advancement.go。
 //
 // 支持的目录布局：
 //
@@ -41,6 +43,8 @@ import (
 // 已知限制：与 functions.go 相同，只读取未压缩的数据包目录，.zip/.jar
 // 形式的数据包被忽略；父进度必须由同一批已加载的数据包提供，本阶段
 // 没有内置原版进度数据，引用 minecraft:story/root 等原版父进度会报错。
+// placed_block 接入通用单方块放置、门/床/栅栏门、半砖合并与雪层叠加路径；
+// 作物种植（种子/下界疣/可可豆等农业放置分支）暂不触发该进度。
 
 const (
 	advancementFrameTask      = "task"
@@ -888,9 +892,10 @@ func advancementIsKillTrigger(trigger string) bool {
 	}
 }
 
-// advancementKillConditionsMatchEntity 报告击杀触发器的 conditions 是否匹配
-// 被击杀的实体类型。未知条件形状返回 false。
-func advancementKillConditionsMatchEntity(raw json.RawMessage, entityName string) bool {
+// advancementEntityConditionsMatch 报告实体类触发器（player_killed_entity/
+// kill_entity/tame_animal）的 conditions 是否匹配给定的实体类型。
+// 这些触发器的 conditions 形状相同：只允许 entity 谓词；未知形状返回 false。
+func advancementEntityConditionsMatch(raw json.RawMessage, entityName string) bool {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return true
@@ -907,6 +912,12 @@ func advancementKillConditionsMatchEntity(raw json.RawMessage, entityName string
 		return false
 	}
 	return advancementEntityPredicateMatches(entityRaw, entityName)
+}
+
+// advancementKillConditionsMatchEntity 是击杀类触发器的实体条件匹配别名，
+// 保留给既有调用方/测试；实现与 advancementEntityConditionsMatch 相同。
+func advancementKillConditionsMatchEntity(raw json.RawMessage, entityName string) bool {
+	return advancementEntityConditionsMatch(raw, entityName)
 }
 
 // advancementEntityPredicateMatches 解析 conditions.entity 支持的简单谓词
@@ -1406,6 +1417,373 @@ func advancementPositionAxisMatches(raw json.RawMessage, value float64) bool {
 	if rawMax, ok := bounds["max"]; ok {
 		var maxValue float64
 		if err := json.Unmarshal(rawMax, &maxValue); err != nil || value > maxValue {
+			return false
+		}
+	}
+	return true
+}
+
+// —— 消耗、放置、驯服、交易与睡眠类触发器 ——
+//
+// 这些触发器只在对应事件成功时求值一次。conditions 中无法静态判定的形状
+// 保守地视为不匹配，避免错误授予；与击杀/位置触发器一致，条件使进度新
+// 完成时通过 awardAdvancementRewards 发放奖励。
+
+const (
+	advancementTriggerConsumeItemName   = "minecraft:consume_item"
+	advancementTriggerPlacedBlockName   = "minecraft:placed_block"
+	advancementTriggerTameAnimalName    = "minecraft:tame_animal"
+	advancementTriggerVillagerTradeName = "minecraft:villager_trade"
+	advancementTriggerSleptInBedName    = "minecraft:slept_in_bed"
+)
+
+// advancementGrantTriggerMatches 遍历预索引的某个触发器的条件，按 matches
+// 求值并授予匹配条件；条件使进度新完成时发放奖励。
+func advancementGrantTriggerMatches(server *Server, player *session, trigger string, matches func(advancementCriterion) bool) {
+	if server == nil || player == nil || matches == nil {
+		return
+	}
+	for _, ref := range server.advancementCriteriaForTrigger(trigger) {
+		criterion, ok := ref.advancement.Criteria[ref.name]
+		if !ok || !matches(criterion) {
+			continue
+		}
+		server.grantAdvancementTriggerCriterion(player, ref)
+	}
+}
+
+// advancementTriggerConsumeItem 在玩家完成一次物品消耗（食物、药水、牛奶桶、
+// 蜂蜜瓶、不祥之瓶等）后授予 consume_item 条件。
+//
+// 原版依据：CriteriaTriggers.CONSUME_ITEM 在 ItemStack.finishUsingItem 的消耗
+// 瞬间以消耗前的物品堆栈触发。gmcs 在 completeEating 的各个实际消耗分支调用，
+// 因此覆盖物品使用（Use Item）路径；蛋糕片属于方块交互，不走此触发器。
+func advancementTriggerConsumeItem(server *Server, player *session, consumed item.Stack) {
+	if consumed.IsEmpty() {
+		return
+	}
+	advancementGrantTriggerMatches(server, player, advancementTriggerConsumeItemName, func(criterion advancementCriterion) bool {
+		return advancementConsumeItemConditionsMatch(criterion.Conditions, consumed)
+	})
+}
+
+// advancementConsumeItemConditionsMatch 报告 consume_item 的 conditions 是否
+// 匹配消耗的物品。原版条件形状为 {"item": ItemPredicate}；无 conditions/空
+// 对象匹配任意物品，未知字段保守地不匹配。
+func advancementConsumeItemConditionsMatch(raw json.RawMessage, consumed item.Stack) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	var conditions map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &conditions); err != nil {
+		return false
+	}
+	if len(conditions) == 0 {
+		return true
+	}
+	for key, value := range conditions {
+		switch key {
+		case "item":
+			if !advancementItemPredicateMatches(value, consumed) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// advancementTriggerPlacedBlock 在玩家成功放置方块后授予 placed_block 条件。
+// dim/x/y/z 是放置格坐标，state 是实际写入的方块状态，placed 是消耗前的
+// 手持物品堆栈。
+//
+// 原版依据：CriteriaTriggers.PLACED_BLOCK 在 BlockItem.place 成功写入方块后
+// 触发，conditions 支持 block（BlockPredicate）、location（LocationPredicate）
+// 与 item（ItemPredicate）。gmcs 在通用单方块放置、门/床/栅栏门、半砖合并与
+// 雪层叠加成功写入方块后调用；作物种植等农业放置路径暂未接入（已知限制）。
+func advancementTriggerPlacedBlock(server *Server, player *session, dim world.Dimension, x, y, z int, state uint16, placed item.Stack) {
+	if server == nil || player == nil {
+		return
+	}
+	advancementGrantTriggerMatches(server, player, advancementTriggerPlacedBlockName, func(criterion advancementCriterion) bool {
+		return advancementPlacedBlockConditionsMatch(criterion.Conditions, dim, x, y, z, state, placed)
+	})
+}
+
+// advancementPlacedBlockConditionsMatch 报告 placed_block 的 conditions 是否
+// 匹配放置结果。支持的字段：
+//   - block：方块谓词（方块 ID 或 blocks 列表，见 advancementBlockPredicateMatches）；
+//   - item：物品谓词（见 advancementItemPredicateMatches）；
+//   - location：复用位置触发器的 dimension/position 谓词；biome 等无法在
+//     放置格静态求值的字段保守地不匹配。
+//
+// location 的位置按放置格中心（x/y/z + 0.5）求值，与原版 PlacedBlockTrigger
+// 使用 BlockPos 中心构造 LocationPredicate 的行为一致。
+func advancementPlacedBlockConditionsMatch(raw json.RawMessage, dim world.Dimension, x, y, z int, state uint16, placed item.Stack) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	var conditions map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &conditions); err != nil {
+		return false
+	}
+	if len(conditions) == 0 {
+		return true
+	}
+	for key, value := range conditions {
+		switch key {
+		case "block":
+			blockName, ok := registry.BlockNameByState(state)
+			if !ok || !advancementBlockPredicateMatches(value, blockName) {
+				return false
+			}
+		case "item":
+			if !advancementItemPredicateMatches(value, placed) {
+				return false
+			}
+		case "location":
+			if !advancementLocationConditionsMatch(value, dim,
+				float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, false) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// advancementTriggerTameAnimal 在玩家成功驯服生物后授予 tame_animal 条件。
+//
+// 原版依据：CriteriaTriggers.TAME_ANIMAL 在 TamableAnimal.tame 成功时触发，
+// conditions 形状与击杀触发器相同（{"entity": EntityPredicate}）。调用点必须
+// 在释放实体锁之后执行，因为奖励中的战利品会生成掉落物实体（需要 entityMu）。
+func advancementTriggerTameAnimal(server *Server, player *session, entityName string) {
+	if server == nil || player == nil {
+		return
+	}
+	entityName = normalizeAdvancementID(entityName)
+	if entityName == "" {
+		return
+	}
+	advancementGrantTriggerMatches(server, player, advancementTriggerTameAnimalName, func(criterion advancementCriterion) bool {
+		return advancementEntityConditionsMatch(criterion.Conditions, entityName)
+	})
+}
+
+// advancementTriggerVillagerTrade 在玩家完成一次村民/流浪商人交易后授予
+// villager_trade 条件。result 是本次交易的出售结果堆栈（原版 TradeTrigger
+// 传入 MerchantOffer.getResult()），villagerName 是商人的实体类型名。
+//
+// 原版依据：CriteriaTriggers.TRADE 在 MerchantMenu 成功结算交易时触发，
+// conditions 支持 item（ItemPredicate，匹配出售结果）与 villager
+// （EntityPredicate）。这里只支持这两个字段，其余形状保守地不匹配。
+func advancementTriggerVillagerTrade(server *Server, player *session, villagerName string, result item.Stack) {
+	if server == nil || player == nil || result.IsEmpty() {
+		return
+	}
+	villagerName = normalizeAdvancementID(villagerName)
+	if villagerName == "" {
+		return
+	}
+	advancementGrantTriggerMatches(server, player, advancementTriggerVillagerTradeName, func(criterion advancementCriterion) bool {
+		return advancementVillagerTradeConditionsMatch(criterion.Conditions, villagerName, result)
+	})
+}
+
+// advancementVillagerTradeConditionsMatch 报告 villager_trade 的 conditions
+// 是否匹配商人类型与出售结果。未知字段保守地不匹配。
+func advancementVillagerTradeConditionsMatch(raw json.RawMessage, villagerName string, result item.Stack) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	var conditions map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &conditions); err != nil {
+		return false
+	}
+	if len(conditions) == 0 {
+		return true
+	}
+	for key, value := range conditions {
+		switch key {
+		case "item":
+			if !advancementItemPredicateMatches(value, result) {
+				return false
+			}
+		case "villager":
+			if !advancementEntityPredicateMatches(value, villagerName) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// advancementTriggerSleptInBed 在玩家开始睡眠时授予 slept_in_bed 条件。
+//
+// 原版依据：CriteriaTriggers.SLEPT_IN_BED 在 ServerPlayer.startSleeping 中
+// 触发，触发实例没有 conditions 字段。gmcs 在 startSleeping 内调用；只有
+// 夜晚通过 tryUseBed 成功入睡才可达，白天右键床只设置重生点。
+func advancementTriggerSleptInBed(server *Server, player *session) {
+	advancementGrantTriggerMatches(server, player, advancementTriggerSleptInBedName, func(criterion advancementCriterion) bool {
+		return advancementSleptInBedConditionsMatch(criterion.Conditions)
+	})
+}
+
+// advancementSleptInBedConditionsMatch 报告 slept_in_bed 的 conditions 是否
+// 合法。原版该触发器没有条件字段，因此只接受缺省、null 或空对象。
+func advancementSleptInBedConditionsMatch(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	var conditions map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &conditions); err != nil {
+		return false
+	}
+	return len(conditions) == 0
+}
+
+// advancementItemPredicateMatches 匹配物品谓词的简单形状：
+//   - 物品 ID 字符串（# 前缀按物品标签匹配）；
+//   - {"items": 物品 ID 或 ID 列表}；
+//   - {"tag": 物品标签}；
+//   - {"count": 精确数量或 {"min":...,"max":...} 闭区间}。
+//
+// 原版 ItemPredicate 还包含 components/predicates 等字段；本阶段无法静态
+// 求值，出现这些字段时保守地不匹配。无谓词（缺省/null/空对象）匹配任意
+// 非空物品堆栈。
+func advancementItemPredicateMatches(raw json.RawMessage, stack item.Stack) bool {
+	if stack.IsEmpty() {
+		return false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	switch trimmed[0] {
+	case '"':
+		var value string
+		if err := json.Unmarshal(trimmed, &value); err != nil {
+			return false
+		}
+		return advancementItemIDMatches(value, stack)
+	case '{':
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &object); err != nil {
+			return false
+		}
+		if len(object) == 0 {
+			return true
+		}
+		for key, value := range object {
+			switch key {
+			case "items":
+				if !advancementItemListMatches(value, stack) {
+					return false
+				}
+			case "tag":
+				var tag string
+				if err := json.Unmarshal(value, &tag); err != nil {
+					return false
+				}
+				tag = normalizeAdvancementID(strings.TrimPrefix(strings.TrimSpace(tag), "#"))
+				if tag == "" || !registry.ItemInTag(tag, stack.ItemID) {
+					return false
+				}
+			case "count":
+				if !advancementItemCountMatches(value, stack.Count) {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// advancementItemListMatches 匹配 ItemPredicate.items：单个物品 ID 或 ID 列表。
+func advancementItemListMatches(raw json.RawMessage, stack item.Stack) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return false
+	}
+	if trimmed[0] == '"' {
+		var value string
+		if err := json.Unmarshal(trimmed, &value); err != nil {
+			return false
+		}
+		return advancementItemIDMatches(value, stack)
+	}
+	var list []string
+	if err := json.Unmarshal(trimmed, &list); err != nil || len(list) == 0 {
+		return false
+	}
+	for _, value := range list {
+		if advancementItemIDMatches(value, stack) {
+			return true
+		}
+	}
+	return false
+}
+
+// advancementItemIDMatches 匹配物品命名空间 ID；# 前缀按物品标签查询。
+func advancementItemIDMatches(id string, stack item.Stack) bool {
+	id = strings.TrimSpace(id)
+	if id == "" || stack.IsEmpty() {
+		return false
+	}
+	if strings.HasPrefix(id, "#") {
+		tag := normalizeAdvancementID(strings.TrimPrefix(id, "#"))
+		return tag != "" && registry.ItemInTag(tag, stack.ItemID)
+	}
+	name, ok := registry.ItemName(stack.ItemID)
+	return ok && normalizeAdvancementID(id) == name
+}
+
+// advancementItemCountMatches 匹配 ItemPredicate.count：精确整数或
+// {"min":...,"max":...} 闭区间；其他形状保守地不匹配。
+func advancementItemCountMatches(raw json.RawMessage, count int32) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return false
+	}
+	if trimmed[0] != '{' {
+		var exact int32
+		if err := json.Unmarshal(trimmed, &exact); err != nil {
+			return false
+		}
+		return count == exact
+	}
+	var bounds map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &bounds); err != nil {
+		return false
+	}
+	for key := range bounds {
+		switch key {
+		case "min", "max":
+		default:
+			return false
+		}
+	}
+	if rawMin, ok := bounds["min"]; ok {
+		var minValue int32
+		if err := json.Unmarshal(rawMin, &minValue); err != nil || count < minValue {
+			return false
+		}
+	}
+	if rawMax, ok := bounds["max"]; ok {
+		var maxValue int32
+		if err := json.Unmarshal(rawMax, &maxValue); err != nil || count > maxValue {
 			return false
 		}
 	}

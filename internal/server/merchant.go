@@ -921,7 +921,12 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 		}
 	}
 	isWanderingTrader := state.kind == mobWanderingTrader
+	merchantKind := state.kind
 	state.mu.Unlock()
+
+	// 原版 CriteriaTriggers.TRADE 在 MerchantMenu 成功结算交易后以出售结果
+	// 触发；这里在释放窗口锁后授予条件（奖励可能生成掉落物实体）。
+	advancementTriggerVillagerTrade(s, player, mobKinds[merchantKind].name, result)
 
 	if isWanderingTrader {
 		// 反编译 WanderingTrader.b(MerchantOffer)（rewardTradeXp）：成功交易

@@ -698,6 +698,8 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	// layers，而不是把新方块放到雪层上方（见 tryStackSnowLayer 的原版说明）。
 	// 放在相邻格边界检查之前：在世界顶层的雪层上叠层不需要上方有空间。
 	if s.tryStackSnowLayer(player, w, dim, use, current, name) {
+		advancementTriggerPlacedBlock(s, player, dim, use.X, use.Y, use.Z,
+			w.BlockAtNoLoad(use.X, use.Y, use.Z), stack)
 		return
 	}
 	if _, ok := world.SectionIndex(placeY); !ok {
@@ -724,17 +726,28 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	}
 	// 半砖：点击同种单半砖时叠成双半砖（放置位置就是被点击的半砖）。
 	if s.tryMergeSlab(player, w, dim, use, current, name) {
+		advancementTriggerPlacedBlock(s, player, dim, use.X, use.Y, use.Z,
+			w.BlockAtNoLoad(use.X, use.Y, use.Z), stack)
 		return
 	}
 	// 门：占上下两格，单独放置（空间不足时什么都不做，与原版一致）。
 	if _, isDoor := registry.PlacementDoors[name]; isDoor {
-		s.placeDoor(player, w, dim, use, name)
+		// placeDoor 按点击面计算门格，不采用上面的 placeX/placeY/placeZ，
+		// 因此触发进度时使用同一组坐标。
+		doorX, doorY, doorZ := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
+		if s.placeDoor(player, w, dim, use, name) {
+			advancementTriggerPlacedBlock(s, player, dim, doorX, doorY, doorZ,
+				w.BlockAtNoLoad(doorX, doorY, doorZ), stack)
+		}
 		return
 	}
 	// 床：占两格（脚格在点击位置、头格在 facing 方向）。
 	if _, isBed := registry.PlacementBeds[name]; isBed {
 		_, _, _, bedYaw, _ := player.playerPosition()
-		s.placeBed(player, w, dim, placeX, placeY, placeZ, name, bedYaw)
+		if s.placeBed(player, w, dim, placeX, placeY, placeZ, name, bedYaw) {
+			advancementTriggerPlacedBlock(s, player, dim, placeX, placeY, placeZ,
+				w.BlockAtNoLoad(placeX, placeY, placeZ), stack)
+		}
 		return
 	}
 	existing := w.BlockAtNoLoad(placeX, placeY, placeZ)
@@ -747,7 +760,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	_, _, _, placeYaw, placePitch := player.playerPosition()
 	// 栅栏门：单格，朝向按玩家水平朝向，通电位置直接以打开状态放置。
 	if _, isGate := registry.PlacementFenceGates[name]; isGate {
-		s.placeFenceGate(player, w, dim, placeX, placeY, placeZ, name, placeYaw)
+		if s.placeFenceGate(player, w, dim, placeX, placeY, placeZ, name, placeYaw) {
+			advancementTriggerPlacedBlock(s, player, dim, placeX, placeY, placeZ,
+				w.BlockAtNoLoad(placeX, placeY, placeZ), stack)
+		}
 		return
 	}
 	state, ok := registry.BlockStateIDs[name]
@@ -939,6 +955,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	// 方块落入实体体积时把实体推到方块顶面（原版 pushEntitiesUp 行为）：
 	// 否则站在其上的玩家会嵌入方块并被反穿墙校验反复回拉。
 	s.pushEntitiesUp(dim, w, placeX, placeY, placeZ, state)
+	// 原版 CriteriaTriggers.PLACED_BLOCK 在 BlockItem.place 成功写入方块后触发，
+	// conditions 使用放置前的物品堆栈。先写回物品消耗再求值：奖励物品可能合并
+	// 进当前槽位，提前求值会被下面的 Set 覆盖。
+	placedStack := stack
 	if player.gameModeID() != uint8(config.GameModeCreative) {
 		// 生存模式消耗一个物品并同步槽位（创意模式不消耗）。
 		slot := player.selectedHotbarSlot()
@@ -946,6 +966,8 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		player.inventory.Set(slot, stack)
 		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
 	}
+	advancementTriggerPlacedBlock(s, player, dim, placeX, placeY, placeZ,
+		w.BlockAtNoLoad(placeX, placeY, placeZ), placedStack)
 	// 雕刻南瓜/南瓜灯放在两块雪块上会生成雪傀儡（原版 CarvedPumpkinBlock.onPlace）。
 	s.trySpawnSnowGolemOnPumpkin(w, dim, placeX, placeY, placeZ, state)
 }

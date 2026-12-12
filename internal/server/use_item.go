@@ -426,6 +426,8 @@ func (s *session) completeEating() {
 			s.tryWrite(packet)
 		}
 		s.replaceConsumedWith(slot, "minecraft:bucket")
+		// 原版 CriteriaTriggers.CONSUME_ITEM 在 finishUsingItem 消耗前触发。
+		advancementTriggerConsumeItem(s.server, s, stack)
 		health, food, saturation := s.healthStatus()
 		s.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
 		return
@@ -435,6 +437,7 @@ func (s *session) completeEating() {
 		}
 		s.eatFoodAllowFull(stack.ItemID, true)
 		s.replaceConsumedWith(slot, "minecraft:glass_bottle")
+		advancementTriggerConsumeItem(s.server, s, stack)
 		return
 	case "minecraft:chorus_fruit":
 		// 原版紫颂果：食用后随机传送（最多 16 次尝试，16 格内），即使饥饿值
@@ -471,6 +474,7 @@ func (s *session) completeEating() {
 			s.tryWrite(packet)
 		}
 		s.replaceConsumedWith(slot, "minecraft:glass_bottle")
+		advancementTriggerConsumeItem(s.server, s, stack)
 		return
 	default:
 		if name == "minecraft:golden_apple" || name == "minecraft:enchanted_golden_apple" {
@@ -497,6 +501,10 @@ func (s *session) completeEating() {
 			}
 		}
 	}
+	// 药水、炖菜、紫颂果与普通食物走到这里才实际扣除物品。先保存扣除前
+	// 的堆栈：触发器按原版语义使用消耗前堆栈，而奖励物品可能合并进当前槽位，
+	// 必须在写回消耗结果之后再求值，避免覆盖奖励。
+	consumed := stack
 	stack.Count--
 	if stack.Count <= 0 {
 		stack = item.Empty()
@@ -505,6 +513,7 @@ func (s *session) completeEating() {
 	s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
 	health, food, saturation := s.healthStatus()
 	s.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
+	advancementTriggerConsumeItem(s.server, s, consumed)
 	if name != "" {
 		slog.Debug("player consumed item", "name", s.name, "item", name)
 	}

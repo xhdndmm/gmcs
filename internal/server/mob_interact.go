@@ -322,6 +322,10 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	stats := mobKinds[m.Kind]
 	var packets [][]byte
 	consumed := false
+	// tamedAnimal/tamedKind 记录本次交互是否成功驯服；原版 TAME_ANIMAL
+	// 需要实体锁外的玩家上下文，因此在释放 entityMu 后统一触发进度。
+	tamedAnimal := false
+	tamedKind := m.Kind
 	// bucketRemainder 对应 AbstractNautilus.usePlayerItem 对
 	// #minecraft:nautilus_bucket_food 的处理：消耗鱼桶后把空桶放回原槽。
 	bucketRemainder := false
@@ -387,6 +391,8 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 				m.Tamed = true
 				m.Sitting = false
 				m.Owner = player.name
+				tamedAnimal = true
+				tamedKind = m.Kind
 				if m.Kind == mobNautilus {
 					// Entity.interact 的 setPersistenceRequired 在鹦鹉螺上同样
 					// 生效，避免交互过的个体按远处距离消失。
@@ -568,6 +574,12 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	}
 	x, y, z, dim := m.X, m.Y, m.Z, m.Dim
 	s.entityMu.Unlock()
+
+	if tamedAnimal {
+		// 原版 CriteriaTriggers.TAME_ANIMAL 在 TamableAnimal.tame 成功时触发；
+		// 必须在释放 entityMu 后执行，奖励战利品会生成掉落物实体。
+		advancementTriggerTameAnimal(s, player, mobKinds[tamedKind].name)
+	}
 
 	if woolDrop > 0 {
 		s.spawnMobLootItem(dim, x, y, z, "minecraft:white_wool", woolDrop)

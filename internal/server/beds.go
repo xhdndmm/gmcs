@@ -194,6 +194,9 @@ func (s *session) startSleeping(point bedSpawnPoint) {
 	s.restTicks = 0 // 睡觉重置幻翼失眠计时
 	s.stateMu.Unlock()
 	if s.server != nil {
+		// 原版 CriteriaTriggers.SLEPT_IN_BED 在 ServerPlayer.startSleeping 中
+		// 触发；此时已确认玩家成功入睡（夜晚、床完整且未被占用）。
+		advancementTriggerSleptInBed(s.server, s)
 		s.server.broadcastPlayerPose(s, playerPoseSleeping)
 	}
 }
