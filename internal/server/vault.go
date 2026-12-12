@@ -5,6 +5,9 @@
 package server
 
 import (
+	"log/slog"
+	"sync"
+
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -23,9 +26,12 @@ import (
 //   - 手持非钥匙物品/空手右键不消耗也不解锁，交互仍由宝库消费；
 //   - 破坏方块清除运行时状态。
 //
-// 该状态只存在于内存（不写区块方块实体、不写 entities.json）：服务器重启
-// 或区块卸载后宝库回到未开启状态。方块状态属性（vault_state/ominous）不随
-// 运行时状态同步，客户端看到的仍是未开启外观；这是已知的视觉近似。
+// 运行时状态（不祥标记/解锁倒计时/已领取玩家 UUID 集合）写入区块方块
+// 实体（world.BlockEntity 的 Vault* 字段）并随区块保存，区块重载或服务器
+// 重启后恢复，因此每名玩家的“只能领取一次”限制跨重启保持。原版 Vault 的
+// NBT 字段并未逐项对应，这里是 gmcs 自有的状态快照。方块状态属性
+// （vault_state/ominous）不随运行时状态同步，客户端看到的仍是未开启外观；
+// 这是已知的视觉近似。
 const (
 	// vaultBlockName 是宝库方块名。
 	vaultBlockName = "minecraft:vault"
@@ -63,6 +69,122 @@ type vaultRuntime struct {
 	// PlayerUUID 是本次开启者；Rewarded 记录已经领取过该宝库的玩家。
 	PlayerUUID [16]byte
 	Rewarded   map[[16]byte]struct{}
+}
+
+// vaultBlockEntityTypeID 返回宝库方块实体类型 ID（注册表缺失时为 0）。
+var vaultBlockEntityTypeID = sync.OnceValue(func() int32 {
+	id, _ := registry.StaticEntryID("minecraft:block_entity_type", vaultBlockName)
+	return id
+})
+
+// vaultRuntimeFromEntity 从方块实体构建运行时状态；没有持久化状态时返回 nil。
+func vaultRuntimeFromEntity(entity world.BlockEntity) *vaultRuntime {
+	if !entity.VaultOminous && entity.VaultUnlockTicks == 0 &&
+		entity.VaultPlayerUUID == [16]byte{} && len(entity.VaultRewarded) == 0 {
+		return nil
+	}
+	runtime := &vaultRuntime{
+		Ominous:     entity.VaultOminous,
+		UnlockTicks: int(entity.VaultUnlockTicks),
+		PlayerUUID:  entity.VaultPlayerUUID,
+	}
+	if len(entity.VaultRewarded) > 0 {
+		runtime.Rewarded = make(map[[16]byte]struct{}, len(entity.VaultRewarded))
+		for _, id := range entity.VaultRewarded {
+			runtime.Rewarded[id] = struct{}{}
+		}
+	}
+	return runtime
+}
+
+// restoreVault 把方块实体中的持久化状态载入运行时表；已有运行时状态时
+// 不覆盖。
+func (s *Server) restoreVault(dim world.Dimension, pos [3]int, entity world.BlockEntity) {
+	runtime := vaultRuntimeFromEntity(entity)
+	if runtime == nil {
+		return
+	}
+	key := trialChamberBlockKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.vaultMu.Lock()
+	defer s.vaultMu.Unlock()
+	if _, ok := s.vaults[key]; ok {
+		return
+	}
+	if s.vaults == nil {
+		s.vaults = make(map[trialChamberBlockKey]*vaultRuntime)
+	}
+	s.vaults[key] = runtime
+}
+
+// ensureVaultRuntime 在运行时表缺少该宝库时从方块实体恢复，避免区块重载后
+// 到下一次扫描前丢失已领取玩家集合或正在进行的解锁。
+func (s *Server) ensureVaultRuntime(w *world.World, dim world.Dimension, x, y, z int) {
+	if w == nil || !w.ChunkLoaded(x, z) {
+		return
+	}
+	key := trialChamberBlockKey{dim: dim, x: x, y: y, z: z}
+	s.vaultMu.Lock()
+	_, ok := s.vaults[key]
+	s.vaultMu.Unlock()
+	if ok {
+		return
+	}
+	entity, err := w.BlockEntityAt(x, y, z)
+	if err != nil {
+		return
+	}
+	s.restoreVault(dim, [3]int{x, y, z}, entity)
+}
+
+// persistVault 把运行时状态写入区块方块实体（runtime 为 nil 时清除宝库
+// 持久化字段）。调用方必须持有 s.vaultMu。
+func (s *Server) persistVault(key trialChamberBlockKey, runtime *vaultRuntime) {
+	w := s.worldFor(key.dim)
+	if w == nil || !w.ChunkLoaded(key.x, key.z) {
+		return
+	}
+	if name, ok := s.blockNameOf(w.BlockAtNoLoad(key.x, key.y, key.z)); !ok || name != vaultBlockName {
+		return
+	}
+	entity, err := w.BlockEntityAt(key.x, key.y, key.z)
+	if err != nil {
+		return
+	}
+	if typeID := vaultBlockEntityTypeID(); typeID != 0 {
+		entity.TypeID = typeID
+	}
+	if runtime == nil {
+		if vaultRuntimeFromEntity(entity) == nil {
+			return
+		}
+		entity.VaultOminous = false
+		entity.VaultUnlockTicks = 0
+		entity.VaultPlayerUUID = [16]byte{}
+		entity.VaultRewarded = nil
+	} else {
+		entity.VaultOminous = runtime.Ominous
+		entity.VaultUnlockTicks = int32(runtime.UnlockTicks)
+		entity.VaultPlayerUUID = runtime.PlayerUUID
+		if len(runtime.Rewarded) == 0 {
+			entity.VaultRewarded = nil
+		} else {
+			rewarded := make([][16]byte, 0, len(runtime.Rewarded))
+			for id := range runtime.Rewarded {
+				rewarded = append(rewarded, id)
+			}
+			entity.VaultRewarded = rewarded
+		}
+	}
+	if err := w.SetBlockEntity(key.x, key.y, key.z, entity); err != nil {
+		slog.Error("写回宝库状态失败", "x", key.x, "y", key.y, "z", key.z, "error", err)
+	}
+}
+
+// flushVault 读取当前运行时状态并写入方块实体（调用方不得持有 s.vaultMu）。
+func (s *Server) flushVault(key trialChamberBlockKey) {
+	s.vaultMu.Lock()
+	defer s.vaultMu.Unlock()
+	s.persistVault(key, s.vaults[key])
 }
 
 // vaultStateWith 返回保留 facing 并设置 ominous/vault_state 的方块状态。
@@ -125,6 +247,7 @@ func (s *Server) tryUseVault(player *session, w *world.World, dim world.Dimensio
 	if w == nil {
 		return true
 	}
+	s.ensureVaultRuntime(w, dim, x, y, z)
 	held := player.inventory.Get(player.selectedHotbarSlot())
 	heldName := ""
 	if !held.IsEmpty() {
@@ -161,6 +284,7 @@ func (s *Server) tryUseVault(player *session, w *world.World, dim world.Dimensio
 	runtime.UnlockTicks = vaultUnlockTicks
 	s.vaultMu.Unlock()
 	s.setVaultBlockState(dim, [3]int{x, y, z}, ominousKey, 2) // unlocking
+	s.flushVault(key)
 	// 钥匙消耗与网络同步在锁外完成（consumeHeldItem 会写会话）。
 	s.consumeHeldItem(player)
 	return true
@@ -175,11 +299,18 @@ func (s *Server) tickVaults() {
 	var ejects []vaultEject
 	s.vaultMu.Lock()
 	for key, runtime := range s.vaults {
+		w := s.worldFor(key.dim)
+		if w == nil || !w.ChunkLoaded(key.x, key.z) {
+			// 区块已卸载：丢弃内存状态，重载后由方块实体恢复。
+			delete(s.vaults, key)
+			continue
+		}
 		if runtime.UnlockTicks <= 0 {
 			continue
 		}
 		runtime.UnlockTicks--
 		if runtime.UnlockTicks > 0 {
+			s.persistVault(key, runtime)
 			continue
 		}
 		ominous := runtime.Ominous
@@ -190,6 +321,7 @@ func (s *Server) tickVaults() {
 		}
 		runtime.Rewarded[runtime.PlayerUUID] = struct{}{}
 		s.setVaultBlockState(key.dim, [3]int{key.x, key.y, key.z}, ominous, 3) // ejecting
+		s.persistVault(key, runtime)
 		ejects = append(ejects, vaultEject{key: key, ominous: ominous})
 	}
 	s.vaultMu.Unlock()
@@ -221,9 +353,14 @@ func (s *Server) rollVaultLoot() (item.Stack, bool) {
 	return stack, !stack.IsEmpty()
 }
 
-// removeVault 清除被破坏方块对应的宝库运行时状态。
+// removeVault 清除被破坏方块对应的宝库运行时状态与方块实体持久化字段。
 func (s *Server) removeVault(dim world.Dimension, x, y, z int) {
 	s.vaultMu.Lock()
 	delete(s.vaults, trialChamberBlockKey{dim: dim, x: x, y: y, z: z})
 	s.vaultMu.Unlock()
+	if w := s.worldFor(dim); w != nil {
+		if err := w.RemoveBlockEntity(x, y, z); err != nil {
+			slog.Error("清除宝库方块实体失败", "x", x, "y", y, "z", z, "error", err)
+		}
+	}
 }

@@ -334,11 +334,15 @@ type Server struct {
 	// 保护，不持久化）。
 	ominousItemSpawners      map[int32]*ominousItemSpawner
 	ominousItemSpawnerTypeID int32
-	// 试炼密室运行时状态（试炼刷怪笼/宝库，内存态；不写区块或 entities.json）。
+	// 试炼密室运行时状态（试炼刷怪笼/宝库）：运行时表在内存中，状态快照
+	// 写入区块方块实体并随区块保存（见 trial_spawner.go / vault.go）。
 	trialMu       sync.Mutex
 	trialSpawners map[trialChamberBlockKey]*trialSpawnerRuntime
 	vaultMu       sync.Mutex
 	vaults        map[trialChamberBlockKey]*vaultRuntime
+	// trialChamberScanCounter 是扫描已加载区块恢复试炼密室状态的计数
+	// （每 trialChamberScanInterval tick 一次）。
+	trialChamberScanCounter int
 	// raids 是进行中的袭击（受 raidMu 保护；内存态，不持久化）。
 	raidMu  sync.Mutex
 	raids   map[int32]*raidState
