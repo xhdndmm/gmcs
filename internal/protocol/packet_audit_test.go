@@ -578,7 +578,7 @@ var clientboundPackets = []clientboundPacketAudit{
 	{
 		name: "minecraft:block_entity_data", id: 0x06, stage: packetStagePlay, encode: "EncodeMovingPistonBlockEntity",
 		sample: func() []byte {
-			return EncodeMovingPistonBlockEntity(10, 64, -3, "minecraft:piston_head", nil, 0.5, true, false)
+			return EncodeMovingPistonBlockEntity(10, 64, -3, "east", "minecraft:piston_head", nil, 0.5, true, false)
 		},
 		verifiedBy: []string{"TestEncodeMovingPistonBlockEntity"},
 	},
