@@ -1518,6 +1518,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Glowing {
 		sharedFlags |= 0x40
 	}
+	if m.WanderingTraderInvisible {
+		sharedFlags |= wanderingTraderInvisibleFlag
+	}
 	if sharedFlags != 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 0, sharedFlags))
 	}

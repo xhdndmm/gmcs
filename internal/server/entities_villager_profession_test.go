@@ -238,13 +238,13 @@ func TestVillagerProfessionOffersDiffer(t *testing.T) {
 		t.Fatal("傻瓜村民应沿用无业兜底报价（原版傻瓜无交易，见已知差异）")
 	}
 
-	kelp, err := item.FromName("minecraft:kelp", 2)
+	waterBucket, err := item.FromName("minecraft:water_bucket", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	traderOffers := generateMerchantOffers(mobWanderingTrader, villagerProfessionFarmer)
-	if len(traderOffers) != 2 || traderOffers[0].Sell.ItemID != kelp.ItemID {
-		t.Fatalf("流浪商人报价 = %+v, want 自己的 emerald -> kelp 开头", traderOffers)
+	if len(traderOffers) != 9 || traderOffers[0].Buy.ItemID != waterBucket.ItemID {
+		t.Fatalf("流浪商人报价 = %+v, want 9 条且 water bucket 开头", traderOffers)
 	}
 }
 

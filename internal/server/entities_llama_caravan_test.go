@@ -26,7 +26,8 @@ func TestTraderLlamaFollowsTrader(t *testing.T) {
 	llama.NoAI = true
 	before := math.Hypot(llama.X-trader.X, llama.Z-trader.Z)
 	var moves []pendingMove
-	instance.tickTraderLlamaFollow(instance.testWorld(), llama, &moves)
+	var links []pendingPacket
+	instance.tickTraderLlamaFollow(instance.testWorld(), llama, &moves, &links)
 	after := math.Hypot(llama.X-trader.X, llama.Z-trader.Z)
 	instance.entityMu.Unlock()
 	if after >= before {

@@ -234,8 +234,8 @@ func TestWanderingTraderSpawnedOffersOpenTradeWindow(t *testing.T) {
 		t.Fatalf("merchant title = %q, want %q", container.merchant.title, "Wandering Trader")
 	}
 	offers := container.merchant.offers
-	if len(offers) != 2 {
-		t.Fatalf("wandering trader offers = %d, want 2", len(offers))
+	if len(offers) != 9 {
+		t.Fatalf("wandering trader offers = %d, want 9", len(offers))
 	}
 	for i, offer := range offers {
 		if offer.Buy.IsEmpty() || offer.Sell.IsEmpty() {

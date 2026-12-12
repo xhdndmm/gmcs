@@ -7,42 +7,91 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/protocol"
 	"gmcs/internal/world"
 )
 
-// 商队羊驼跟随（原版 TraderLlama 跟随 WanderingTrader 的简化）：商队羊驼
-// 在 16 格内寻找最近的流浪商人并向其靠近；没有商人时保持普通游荡。
-const llamaCaravanRange = 16.0
+// 商队羊驼跟随（原版 TraderLlama）：原版 WanderingTraderSpawner 生成的
+// 两只商队羊驼会通过 setLeashedTo(trader, true) 拴在商人身上，并在超过
+// 牵引长度时被拉向商人。gmcs 的生成器尚未生成羊驼，这里补上行为侧：16
+// 格内发现流浪商人且自身没有玩家/绳结牵引时，自动建立牵引链接；商人
+// 消失后解除自动链接并广播 Set Entity Link(0)。玩家/绳结牵引优先，不会
+// 被覆盖。
+const (
+	llamaCaravanRange = 16.0
+	// llamaCaravanLeashDistance 是商队羊驼开始被拉向商人的距离。原版牵引
+	// 绳长度为 6 格，但羊驼的碰撞箱较大；gmcs 用 5 格近似。
+	llamaCaravanLeashDistance = 5.0
+)
 
-// tickTraderLlamaFollow 推进一次商队羊驼跟随；调用方持有 entityMu。
-func (s *Server) tickTraderLlamaFollow(w *world.World, m *mob, moves *[]pendingMove) {
+// tickTraderLlamaFollow 推进一次商队羊驼跟随；调用方持有 entityMu。links
+// 收集需要广播的牵引链接包，由 tickMobs 在解锁后发送。
+func (s *Server) tickTraderLlamaFollow(w *world.World, m *mob, moves *[]pendingMove, links *[]pendingPacket) {
 	if w == nil || m == nil || m.Kind != mobTraderLlama || m.Dead {
 		return
 	}
 	var trader *mob
-	best := llamaCaravanRange
-	for _, other := range s.mobs {
-		if other == nil || other.Dead || other.Dim != m.Dim || other.Kind != mobWanderingTrader {
-			continue
-		}
-		dist := math.Hypot(other.X-m.X, other.Z-m.Z)
-		if dist <= best {
-			best, trader = dist, other
+	if m.TraderLlamaLeashedToTrader {
+		if holder := s.mobs[m.LeashHolderID]; holder != nil && !holder.Dead &&
+			holder.Kind == mobWanderingTrader && holder.Dim == m.Dim {
+			trader = holder
+		} else {
+			s.clearTraderLlamaLeash(m, links)
+			return
 		}
 	}
-	if trader == nil || best <= 2.5 {
-		return
+	if trader == nil {
+		// 玩家/绳结牵引优先，不能被商人链接覆盖。
+		if m.LeashHolder != ([16]byte{}) || m.Passenger != nil {
+			return
+		}
+		best := llamaCaravanRange
+		for _, other := range s.mobs {
+			if other == nil || other.Dead || other.Dim != m.Dim || other.Kind != mobWanderingTrader {
+				continue
+			}
+			dist := math.Hypot(other.X-m.X, other.Z-m.Z)
+			if dist <= best {
+				best, trader = dist, other
+			}
+		}
+		if trader == nil {
+			return
+		}
+		m.LeashHolder = trader.UUID
+		m.LeashHolderID = trader.ID
+		m.TraderLlamaLeashedToTrader = true
+		if links != nil {
+			*links = append(*links, pendingPacket{
+				dim: m.Dim, packet: protocol.EncodeSetEntityLink(m.ID, trader.ID), x: m.X, z: m.Z,
+			})
+		}
 	}
 	dx, dz := trader.X-m.X, trader.Z-m.Z
 	length := math.Hypot(dx, dz)
-	if length < 1e-9 {
+	if length <= llamaCaravanLeashDistance || length < 1e-9 {
 		return
 	}
-	step := math.Min(0.35, length-2)
+	step := math.Min(0.35, length-llamaCaravanLeashDistance)
 	if step <= 0 {
 		return
 	}
 	if s.tryMoveMob(w, m, m.X+dx/length*step, m.Z+dz/length*step) {
 		*moves = append(*moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
+	}
+}
+
+// clearTraderLlamaLeash 解除商队羊驼的自动商人牵引，并广播链接清除。
+func (s *Server) clearTraderLlamaLeash(m *mob, links *[]pendingPacket) {
+	if m == nil || !m.TraderLlamaLeashedToTrader {
+		return
+	}
+	m.LeashHolder = [16]byte{}
+	m.LeashHolderID = 0
+	m.TraderLlamaLeashedToTrader = false
+	if links != nil {
+		*links = append(*links, pendingPacket{
+			dim: m.Dim, packet: protocol.EncodeSetEntityLink(m.ID, 0), x: m.X, z: m.Z,
+		})
 	}
 }

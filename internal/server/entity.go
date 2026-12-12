@@ -1050,6 +1050,10 @@ type mob struct {
 	// 箱子库存格数（3 × strength）；其他生物忽略该字段。
 	Chest         bool
 	LlamaStrength int
+	// TraderLlamaLeashedToTrader 标记商队羊驼是经流浪商人行为自动拴到
+	// 商人身上的（原版 WanderingTraderSpawner 的 setLeashedTo）。玩家/绳结
+	// 牵引不会设置该标记，因此商人消失时只解除自动牵引。
+	TraderLlamaLeashedToTrader bool
 	// Storage 是箱子驴/骡/羊驼的库存（驴/骡 15 格，羊驼 3 × strength 格）；
 	// nil 表示没有箱子。由 entityMu 与容器窗口共同保护，随 entities.json
 	// 持久化。
@@ -1443,6 +1447,9 @@ type mob struct {
 	TradeXP        int32
 	TradeLevel     int32
 	TradeRestockAt int64
+	// WanderingTraderInvisible 是最近一次同步给客户端的隐身共享 flags
+	// （原版 WanderingTrader 夜晚喝隐身药水、白天喝牛奶）。
+	WanderingTraderInvisible bool
 	// Profession 是村民职业（villagerProfession* 常量，0 = 无业）；
 	// JobSite 是被认领的工作站方块坐标，HasJobSite 为 false 时无意义。
 	// 放置工作站方块时转职（见 merchant.go 的 claimVillagerJobSite），
@@ -2679,6 +2686,117 @@ func (s *Server) pandaSneezeLocked(m *mob, w *world.World, ageUps *[]pendingPack
 	}
 }
 
+// 流浪商人的夜晚/白天行为与敌对生物规避（反编译 1.21.11 dde
+// WanderingTrader）：
+//   - registerGoals 添加 UseItemGoal(Potions.INVISIBILITY)，条件为
+//     level.isDarkOutside() && !isInvisible()；另有一个 UseItemGoal(MILK_BUCKET)，
+//     条件为 level.isBrightOutside() && isInvisible()。饮用完成后隐身药水
+//     持续 3600 tick，牛奶清除全部效果；
+//   - registerGoals 还添加了 AvoidEntityGoal：僵尸 8 格、唤魔者 12 格、
+//     卫道士 8 格、恼鬼 8 格、掠夺者 15 格、幻术师 12 格、僵尸猪灵 10 格。
+//
+// gmcs 没有 UseItemGoal/Goal 系统，用每个 tick 的状态机近似；饮用音效与
+// 20 tick 使用动画未实现。
+const (
+	wanderingTraderPotionDurationTicks = int32(3600)
+	// wanderingTraderInvisibleFlag 是 Entity 共享 flags 的 bit 5
+	// （反编译 cgk.setInvisible 调用 setSharedFlag(5, ...)）。
+	wanderingTraderInvisibleFlag = byte(0x20)
+)
+
+// wanderingTraderAvoidRange 返回流浪商人主动躲避该生物的距离；不躲避时
+// 返回 false。距离取自反编译 registerGoals 中 AvoidEntityGoal 的构造参数。
+func wanderingTraderAvoidRange(kind mobKind) (float64, bool) {
+	switch kind {
+	case mobZombie:
+		return 8, true
+	case mobEvoker:
+		return 12, true
+	case mobVindicator, mobVex:
+		return 8, true
+	case mobPillager:
+		return 15, true
+	case mobIllusioner:
+		return 12, true
+	case mobZoglin:
+		return 10, true
+	}
+	return 0, false
+}
+
+// tickWanderingTraderAvoidLocked 让流浪商人躲避附近的原版 AvoidEntityGoal
+// 目标。调用方持有 entityMu；只写入 PanicTicks/PanicX/PanicZ，实际逃跑
+// 由 tickMobs 后续的被动生物 PanicGoal 分支完成。
+func (s *Server) tickWanderingTraderAvoidLocked(m *mob) bool {
+	if m == nil || m.Dead || m.NoAI || m.Baby {
+		return false
+	}
+	var threat *mob
+	best := math.Inf(1)
+	for _, other := range s.mobs {
+		if other == nil || other == m || other.Dead || other.Dim != m.Dim {
+			continue
+		}
+		rangeLimit, ok := wanderingTraderAvoidRange(other.Kind)
+		if !ok {
+			continue
+		}
+		distance := math.Hypot(other.X-m.X, other.Z-m.Z)
+		if distance > rangeLimit || distance >= best {
+			continue
+		}
+		best, threat = distance, other
+	}
+	if threat == nil {
+		return false
+	}
+	m.PanicTicks = mobPanicTicks
+	m.PanicX, m.PanicZ = threat.X, threat.Z
+	return true
+}
+
+// tickWanderingTraderPotionLocked 近似原版流浪商人的两个 UseItemGoal：
+// 夜晚未隐身时喝隐身药水；白天隐身时喝牛奶清除全部效果。调用方持有
+// entityMu。返回需要广播的效果/元数据包。
+func (s *Server) tickWanderingTraderPotionLocked(m *mob) (mobEnvironment, bool) {
+	if m == nil || m.Dead || m.NoAI || m.Baby {
+		return mobEnvironment{}, false
+	}
+	env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+	invisible := m.Effects[registry.MobEffectInvisibility].active
+	if s.isNight() {
+		if !invisible {
+			applyMobEffectInstance(&m.Effects, registry.MobEffectInvisibility,
+				wanderingTraderPotionDurationTicks, 0)
+			effect := m.Effects[registry.MobEffectInvisibility]
+			env.packets = append(env.packets, mobEffectPacket(m.ID, registry.MobEffectInvisibility, effect))
+		}
+	} else if invisible {
+		// 牛奶清除全部状态效果（原版 MilkBucketItem 的 finishUsingItem）。
+		for id := range m.Effects {
+			effect := &m.Effects[id]
+			if !effect.active {
+				continue
+			}
+			effect.active = false
+			env.packets = append(env.packets, protocol.EncodeRemoveMobEffect(m.ID, int32(id)))
+			if id == registry.MobEffectGlowing {
+				m.Glowing = false
+			}
+		}
+	}
+	nowInvisible := m.Effects[registry.MobEffectInvisibility].active
+	if nowInvisible != m.WanderingTraderInvisible {
+		m.WanderingTraderInvisible = nowInvisible
+		flags := mobSharedFlags(m)
+		if nowInvisible {
+			flags |= wanderingTraderInvisibleFlag
+		}
+		env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, flags))
+	}
+	return env, len(env.packets) > 0
+}
+
 // tickMobs 更新全部生物：追击/游荡、攻击玩家、清理死亡与远离的生物。
 func (s *Server) tickMobs(players []*session) {
 	if !s.mobsEnabled {
@@ -2783,6 +2901,8 @@ func (s *Server) tickMobs(players []*session) {
 	// 相同）；骑手座位位置同理，解锁后写入避免持 entityMu 获取玩家 stateMu。
 	var camelPackets []pendingPacket
 	var camelRiders []camelRiderUpdate
+	// 商队羊驼自动牵引到商人时产生的 Set Entity Link 包，锁外广播。
+	var traderLlamaLinks []pendingPacket
 	defer func() {
 		scratch.attacks = attacks
 		scratch.arrows = arrows
@@ -3039,6 +3159,14 @@ func (s *Server) tickMobs(players []*session) {
 				packet: protocol.EncodeEntityMetadataFloat(
 					m.ID, protocol.EntityMetadataLivingHealthIndex, m.Health),
 			})
+		}
+		if m.Kind == mobWanderingTrader {
+			// 原版 registerGoals 的 AvoidEntityGoal 与夜晚隐身/白天牛奶
+			// UseItemGoal（反编译见上方辅助函数注释）。
+			s.tickWanderingTraderAvoidLocked(m)
+			if env, ok := s.tickWanderingTraderPotionLocked(m); ok {
+				envs = append(envs, env)
+			}
 		}
 		// 骑乘鹦鹉螺的玩家获得 Breath of the Nautilus（AbstractNautilus.
 		// applyEffects）：效果 60 tick，每 40 tick 刷新一次，缺失时立即补上。
@@ -3435,7 +3563,7 @@ func (s *Server) tickMobs(players []*session) {
 			}
 		}
 		if m.Kind == mobTraderLlama {
-			s.tickTraderLlamaFollow(s.worldFor(m.Dim), m, &moves)
+			s.tickTraderLlamaFollow(s.worldFor(m.Dim), m, &moves, &traderLlamaLinks)
 		}
 		m.tickAllayDuplicationCooldown()
 		if m.Kind == mobCreaking {
@@ -4865,6 +4993,9 @@ func (s *Server) tickMobs(players []*session) {
 	// 骆驼冲刺的 DASH 状态与冲刺/就绪音效（锁外广播，避免持锁写网络）。
 	for _, event := range camelPackets {
 		s.broadcastToNearby(event.dim, event.packet, event.x, event.z, players)
+	}
+	for _, link := range traderLlamaLinks {
+		s.broadcastToNearby(link.dim, link.packet, link.x, link.z, players)
 	}
 	for _, rider := range camelRiders {
 		rider.player.setPlayerPosition(rider.x, rider.y, rider.z, rider.yaw, rider.pitch)

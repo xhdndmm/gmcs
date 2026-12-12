@@ -72,6 +72,7 @@ func cloneMerchantOffers(offers []merchantOffer) []merchantOffer {
 type merchantState struct {
 	mu        sync.Mutex
 	mobID     int32
+	kind      mobKind
 	dim       world.Dimension
 	x, y, z   float64
 	offers    []merchantOffer
@@ -296,12 +297,16 @@ func (s *Server) sendMerchantOffers(player *session, state *merchantState) {
 	state.heroLevel = heroLevel
 	offers := cloneMerchantOffers(state.offers)
 	level, xp := state.level, state.xp
+	kind := state.kind
 	state.mu.Unlock()
 	encoded := make([][]byte, 0, len(offers))
 	for _, offer := range offers {
 		encoded = append(encoded, appendMerchantOffer(nil, offer, heroLevel))
 	}
-	player.tryWrite(protocol.EncodeMerchantOffers(player.windowID, encoded, level, xp, false, true))
+	// 流浪商人的 Merchant.canRestock 保持默认 false（反编译 dvk.gV）：
+	// 报价售罄后不会补货；村民仍可补货。
+	canRestock := kind == mobVillager
+	player.tryWrite(protocol.EncodeMerchantOffers(player.windowID, encoded, level, xp, false, canRestock))
 }
 
 // merchantSyncPrices 在玩家村庄英雄等级与窗口记录不一致时重发报价包，
@@ -318,8 +323,11 @@ func (s *Server) merchantSyncPrices(player *session, state *merchantState) {
 }
 
 // restockMerchantIfDue 在补货到期时重置全部报价使用次数（调用方持有 entityMu）。
+// 流浪商人不补货：反编译 1.21.11 WanderingTrader 未覆盖 Merchant.canRestock，
+// 接口默认返回 false，因此售罄报价在商人存活期间保持售罄。
 func (s *Server) restockMerchantIfDue(m *mob) {
-	if m == nil || m.TradeRestockAt <= 0 || s.worldAge.Load() < m.TradeRestockAt {
+	if m == nil || m.Kind == mobWanderingTrader || m.TradeRestockAt <= 0 ||
+		s.worldAge.Load() < m.TradeRestockAt {
 		return
 	}
 	for i := range m.TradeOffers {
@@ -414,10 +422,205 @@ var villagerProfessionTrades = map[uint8][]villagerTrade{
 	},
 }
 
+// wanderingTraderTrade 是一条固定的流浪商人报价模板。
+//
+// 数据来自反编译 1.21.11 ddb VillagerTrades.b（WanderingTrader.updateTrades
+// 读取的三组 ItemListing）：前两组各随机取 2 条，第三组随机取 5 条，共 9 条。
+// gmcs 只收录固定物品/固定数量的条目；原版三条动态条目（水瓶换绿宝石、
+// 附魔铁镐、药水）需要生成数据组件，暂未纳入，因此每组可用条目数略少于
+// 原版（5/13/73，原版为 6/15/73）。
+type wanderingTraderTrade struct {
+	buy, sell                        string
+	buyCount, sellCount, maxUses, xp int32
+	priceMultiplier                  float32
+}
+
+// traderBuyTrade 是 EmeraldForItems：玩家用 count 个 item 换 emeralds 个绿宝石。
+func traderBuyTrade(item string, count, emeralds, maxUses, xp int32) wanderingTraderTrade {
+	return wanderingTraderTrade{
+		buy: item, buyCount: count, sell: "emerald", sellCount: emeralds,
+		maxUses: maxUses, xp: xp, priceMultiplier: 0.05,
+	}
+}
+
+// traderSellTrade 是 ItemsForEmeralds：玩家用 emeraldCost 个绿宝石换 count 个 item。
+func traderSellTrade(item string, emeraldCost, count, maxUses, xp int32) wanderingTraderTrade {
+	return wanderingTraderTrade{
+		buy: "emerald", buyCount: emeraldCost, sell: item, sellCount: count,
+		maxUses: maxUses, xp: xp, priceMultiplier: 0.05,
+	}
+}
+
+var wanderingTraderCommonBuyTrades = []wanderingTraderTrade{
+	traderBuyTrade("water_bucket", 1, 2, 2, 1),
+	traderBuyTrade("milk_bucket", 1, 2, 2, 1),
+	traderBuyTrade("fermented_spider_eye", 1, 2, 2, 1),
+	traderBuyTrade("baked_potato", 4, 1, 2, 1),
+	traderBuyTrade("hay_block", 1, 1, 2, 1),
+}
+
+var wanderingTraderCommonSellTrades = []wanderingTraderTrade{
+	traderSellTrade("packed_ice", 1, 1, 6, 1),
+	traderSellTrade("blue_ice", 6, 1, 6, 1),
+	traderSellTrade("gunpowder", 1, 4, 2, 1),
+	traderSellTrade("podzol", 3, 3, 6, 1),
+	traderSellTrade("acacia_log", 1, 8, 4, 1),
+	traderSellTrade("birch_log", 1, 8, 4, 1),
+	traderSellTrade("dark_oak_log", 1, 8, 4, 1),
+	traderSellTrade("jungle_log", 1, 8, 4, 1),
+	traderSellTrade("oak_log", 1, 8, 4, 1),
+	traderSellTrade("spruce_log", 1, 8, 4, 1),
+	traderSellTrade("cherry_log", 1, 8, 4, 1),
+	traderSellTrade("mangrove_log", 1, 8, 4, 1),
+	traderSellTrade("pale_oak_log", 1, 8, 4, 1),
+}
+
+var wanderingTraderRareTrades = []wanderingTraderTrade{
+	traderSellTrade("tropical_fish_bucket", 3, 1, 4, 1),
+	traderSellTrade("pufferfish_bucket", 3, 1, 4, 1),
+	traderSellTrade("sea_pickle", 2, 1, 5, 1),
+	traderSellTrade("slime_ball", 4, 1, 5, 1),
+	traderSellTrade("glowstone", 2, 1, 5, 1),
+	traderSellTrade("nautilus_shell", 5, 1, 5, 1),
+	traderSellTrade("fern", 1, 1, 12, 1),
+	traderSellTrade("sugar_cane", 1, 1, 8, 1),
+	traderSellTrade("pumpkin", 1, 1, 4, 1),
+	traderSellTrade("kelp", 3, 1, 12, 1),
+	traderSellTrade("cactus", 3, 1, 8, 1),
+	traderSellTrade("dandelion", 1, 1, 12, 1),
+	traderSellTrade("poppy", 1, 1, 12, 1),
+	traderSellTrade("blue_orchid", 1, 1, 8, 1),
+	traderSellTrade("allium", 1, 1, 12, 1),
+	traderSellTrade("azure_bluet", 1, 1, 12, 1),
+	traderSellTrade("red_tulip", 1, 1, 12, 1),
+	traderSellTrade("orange_tulip", 1, 1, 12, 1),
+	traderSellTrade("white_tulip", 1, 1, 12, 1),
+	traderSellTrade("pink_tulip", 1, 1, 12, 1),
+	traderSellTrade("oxeye_daisy", 1, 1, 12, 1),
+	traderSellTrade("cornflower", 1, 1, 12, 1),
+	traderSellTrade("lily_of_the_valley", 1, 1, 7, 1),
+	traderSellTrade("open_eyeblossom", 1, 1, 7, 1),
+	traderSellTrade("wheat_seeds", 1, 1, 12, 1),
+	traderSellTrade("beetroot_seeds", 1, 1, 12, 1),
+	traderSellTrade("pumpkin_seeds", 1, 1, 12, 1),
+	traderSellTrade("melon_seeds", 1, 1, 12, 1),
+	traderSellTrade("acacia_sapling", 5, 1, 8, 1),
+	traderSellTrade("birch_sapling", 5, 1, 8, 1),
+	traderSellTrade("dark_oak_sapling", 5, 1, 8, 1),
+	traderSellTrade("jungle_sapling", 5, 1, 8, 1),
+	traderSellTrade("oak_sapling", 5, 1, 8, 1),
+	traderSellTrade("spruce_sapling", 5, 1, 8, 1),
+	traderSellTrade("cherry_sapling", 5, 1, 8, 1),
+	traderSellTrade("pale_oak_sapling", 5, 1, 8, 1),
+	traderSellTrade("mangrove_propagule", 5, 1, 8, 1),
+	traderSellTrade("red_dye", 1, 3, 12, 1),
+	traderSellTrade("white_dye", 1, 3, 12, 1),
+	traderSellTrade("blue_dye", 1, 3, 12, 1),
+	traderSellTrade("pink_dye", 1, 3, 12, 1),
+	traderSellTrade("black_dye", 1, 3, 12, 1),
+	traderSellTrade("green_dye", 1, 3, 12, 1),
+	traderSellTrade("light_gray_dye", 1, 3, 12, 1),
+	traderSellTrade("magenta_dye", 1, 3, 12, 1),
+	traderSellTrade("yellow_dye", 1, 3, 12, 1),
+	traderSellTrade("gray_dye", 1, 3, 12, 1),
+	traderSellTrade("purple_dye", 1, 3, 12, 1),
+	traderSellTrade("light_blue_dye", 1, 3, 12, 1),
+	traderSellTrade("lime_dye", 1, 3, 12, 1),
+	traderSellTrade("orange_dye", 1, 3, 12, 1),
+	traderSellTrade("brown_dye", 1, 3, 12, 1),
+	traderSellTrade("cyan_dye", 1, 3, 12, 1),
+	traderSellTrade("brain_coral_block", 3, 1, 8, 1),
+	traderSellTrade("bubble_coral_block", 3, 1, 8, 1),
+	traderSellTrade("fire_coral_block", 3, 1, 8, 1),
+	traderSellTrade("horn_coral_block", 3, 1, 8, 1),
+	traderSellTrade("tube_coral_block", 3, 1, 8, 1),
+	traderSellTrade("vine", 1, 3, 4, 1),
+	traderSellTrade("pale_hanging_moss", 1, 3, 4, 1),
+	traderSellTrade("brown_mushroom", 1, 3, 4, 1),
+	traderSellTrade("red_mushroom", 1, 3, 4, 1),
+	traderSellTrade("lily_pad", 1, 5, 2, 1),
+	traderSellTrade("small_dripleaf", 1, 2, 5, 1),
+	traderSellTrade("sand", 1, 8, 8, 1),
+	traderSellTrade("red_sand", 1, 4, 6, 1),
+	traderSellTrade("pointed_dripstone", 1, 2, 5, 1),
+	traderSellTrade("rooted_dirt", 1, 2, 5, 1),
+	traderSellTrade("moss_block", 1, 2, 5, 1),
+	traderSellTrade("pale_moss_block", 1, 2, 5, 1),
+	traderSellTrade("wildflowers", 1, 1, 12, 1),
+	traderSellTrade("tall_dry_grass", 1, 1, 12, 1),
+	traderSellTrade("firefly_bush", 3, 1, 12, 1),
+}
+
+// wanderingTraderPools 对应反编译 VillagerTrades.b 的三组报价与每组随机
+// 选择条数（2、2、5）。
+var wanderingTraderPools = []struct {
+	trades []wanderingTraderTrade
+	pick   int
+}{
+	{wanderingTraderCommonBuyTrades, 2},
+	{wanderingTraderCommonSellTrades, 2},
+	{wanderingTraderRareTrades, 5},
+}
+
+// selectWanderingTraderTrades 从 pool 中无重复地随机取 count 条；random 为
+// nil 时按顺序取前 count 条，供存档恢复路径生成确定性报价。
+func selectWanderingTraderTrades(pool []wanderingTraderTrade, count int, random func(int) int) []wanderingTraderTrade {
+	candidates := append([]wanderingTraderTrade(nil), pool...)
+	picked := make([]wanderingTraderTrade, 0, count)
+	for len(picked) < count && len(candidates) > 0 {
+		index := 0
+		if random != nil {
+			index = random(len(candidates))
+		}
+		picked = append(picked, candidates[index])
+		candidates = append(candidates[:index], candidates[index+1:]...)
+	}
+	return picked
+}
+
+// wanderingTraderOffer 把一条模板转成报价；模板物品不在 gmcs 注册表时返回
+// false（调用方会跳过该条，避免窗口里出现空槽）。
+func wanderingTraderOffer(trade wanderingTraderTrade) (merchantOffer, bool) {
+	buy, err := item.FromName("minecraft:"+trade.buy, trade.buyCount)
+	if err != nil {
+		return merchantOffer{}, false
+	}
+	sell, err := item.FromName("minecraft:"+trade.sell, trade.sellCount)
+	if err != nil {
+		return merchantOffer{}, false
+	}
+	return merchantOffer{
+		Buy: buy, Sell: sell, MaxUses: trade.maxUses, XP: trade.xp,
+		PriceMultiplier: trade.priceMultiplier,
+	}, true
+}
+
+// generateWanderingTraderOffers 按原版 WanderingTrader.updateTrades 的三组
+// 报价生成 9 条报价。传入 nil 时确定性选择（存档载入兜底），否则使用
+// 服务器随机源。
+func generateWanderingTraderOffers(s *Server) []merchantOffer {
+	var random func(int) int
+	if s != nil {
+		random = s.nextInt
+	}
+	offers := make([]merchantOffer, 0, 9)
+	for _, pool := range wanderingTraderPools {
+		for _, trade := range selectWanderingTraderTrades(pool.trades, pool.pick, random) {
+			if offer, ok := wanderingTraderOffer(trade); ok {
+				offers = append(offers, offer)
+			}
+		}
+	}
+	return offers
+}
+
 // generateMerchantOffers 为村民/流浪商人创建基础报价。村民按职业选择固定
-// 交易表；无业与未知职业使用兜底表。流浪商人保持自己的固定表，不受职业
-// 影响。
+// 交易表；无业与未知职业使用兜底表。流浪商人使用原版三组报价（不受职业
+// 影响），确定性选择用于存档恢复。
 func generateMerchantOffers(kind mobKind, profession uint8) []merchantOffer {
+	if kind == mobWanderingTrader {
+		return generateWanderingTraderOffers(nil)
+	}
 	makeStack := func(name string, count int32) item.Stack {
 		stack, err := item.FromName(name, count)
 		if err != nil {
@@ -440,11 +643,6 @@ func generateMerchantOffers(kind mobKind, profession uint8) []merchantOffer {
 		if ok {
 			offers = append(offers, offer)
 		}
-	}
-	if kind == mobWanderingTrader {
-		add(makeOffer("minecraft:emerald", 1, "minecraft:kelp", 2))
-		add(makeOffer("minecraft:emerald", 1, "minecraft:sand", 4))
-		return offers
 	}
 	trades := unemployedVillagerTrades
 	if table, ok := villagerProfessionTrades[profession]; ok {
@@ -559,7 +757,11 @@ func (s *Server) tryOpenMerchant(player *session, targetID int32) bool {
 		return false
 	}
 	if len(m.TradeOffers) == 0 {
-		m.TradeOffers = generateMerchantOffers(m.Kind, m.Profession)
+		if m.Kind == mobWanderingTrader {
+			m.TradeOffers = generateWanderingTraderOffers(s)
+		} else {
+			m.TradeOffers = generateMerchantOffers(m.Kind, m.Profession)
+		}
 	}
 	s.restockMerchantIfDue(m)
 	offers := cloneMerchantOffers(m.TradeOffers)
@@ -573,6 +775,7 @@ func (s *Server) tryOpenMerchant(player *session, targetID int32) bool {
 		title = "Wandering Trader"
 	}
 	mobX, mobY, mobZ := m.X, m.Y, m.Z
+	mobKind := m.Kind
 	s.entityMu.Unlock()
 
 	if len(offers) == 0 {
@@ -615,7 +818,7 @@ func (s *Server) tryOpenMerchant(player *session, targetID int32) bool {
 	}
 
 	state := &merchantState{
-		mobID: targetID, dim: player.dimensionID(), x: mobX, y: mobY, z: mobZ,
+		mobID: targetID, kind: mobKind, dim: player.dimensionID(), x: mobX, y: mobY, z: mobZ,
 		offers: offers, level: level, xp: xp, heroLevel: heroLevel, restockAt: restockAt, title: title,
 	}
 	def := &containerDef{MenuType: menuType, Slots: merchantSlotCount, Title: title}
@@ -708,14 +911,24 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 		return cursor
 	}
 	offer.Uses++
-	state.xp += offer.XP
-	if level := merchantLevelForXP(state.xp); level > state.level {
-		state.level = level
+	if state.kind != mobWanderingTrader {
+		state.xp += offer.XP
+		if level := merchantLevelForXP(state.xp); level > state.level {
+			state.level = level
+		}
+		if offer.Uses >= offer.MaxUses && state.restockAt == 0 {
+			state.restockAt = s.worldAge.Load() + merchantRestockTicks
+		}
 	}
-	if offer.Uses >= offer.MaxUses && state.restockAt == 0 {
-		state.restockAt = s.worldAge.Load() + merchantRestockTicks
-	}
+	isWanderingTrader := state.kind == mobWanderingTrader
 	state.mu.Unlock()
+
+	if isWanderingTrader {
+		// 反编译 WanderingTrader.b(MerchantOffer)（rewardTradeXp）：成功交易
+		// 后在商人位置生成 3 + random(4) 点经验，而不是累积村民交易等级。
+		_, dim, x, y, z := state.target()
+		s.spawnXPOrbs(dim, x, y+0.5, z, 3+int32(s.nextInt(4)))
+	}
 
 	if click.Mode == protocol.ClickModePickup {
 		if cursor.IsEmpty() {
