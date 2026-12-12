@@ -34,9 +34,12 @@ import (
 //     minecraft:alternatives / minecraft:group（递归 children，最多 16 层）；
 //     其它类型明确报错；
 //   - 条件/函数：保留原始 json.RawMessage 与对应的 condition/function 名称；
-//     抽取时仅求值 minecraft:random_chance、minecraft:killed_by_player、
-//     minecraft:entity_properties、minecraft:set_count、minecraft:set_damage
-//     与 minecraft:enchant_randomly，其它条件/函数按保守策略处理（见后文注释）。
+//     抽取时求值 minecraft:random_chance、minecraft:killed_by_player、
+//     minecraft:entity_properties、minecraft:survives_explosion、
+//     minecraft:set_count（含 add）、minecraft:set_damage（含 add）、
+//     minecraft:enchant_randomly（含 options 附魔标签）与
+//     minecraft:set_name（custom_name 纯文本近似），其它条件/函数按保守
+//     策略处理（见后文注释）。
 //
 // weight/quality 遵循原版默认语义：weight 缺省为 1、quality 缺省为 0，
 // 抽取时条目权重为 max(1, weight + quality*luck)。
@@ -61,10 +64,12 @@ const (
 	lootFunctionSetCount        = "minecraft:set_count"
 	lootFunctionSetDamage       = "minecraft:set_damage"
 	lootFunctionEnchantRandomly = "minecraft:enchant_randomly"
+	lootFunctionSetName         = "minecraft:set_name"
 
-	lootConditionRandomChance     = "minecraft:random_chance"
-	lootConditionKilledByPlayer   = "minecraft:killed_by_player"
-	lootConditionEntityProperties = "minecraft:entity_properties"
+	lootConditionRandomChance      = "minecraft:random_chance"
+	lootConditionKilledByPlayer    = "minecraft:killed_by_player"
+	lootConditionEntityProperties  = "minecraft:entity_properties"
+	lootConditionSurvivesExplosion = "minecraft:survives_explosion"
 
 	// maxLootEntryDepth 限制 children 递归深度，避免恶意 JSON 造成过深递归。
 	maxLootEntryDepth = 16
@@ -367,12 +372,15 @@ func parseLootPayload(raw json.RawMessage, kind string) (string, json.RawMessage
 //
 // OnFire 与 EntityType 供 minecraft:entity_properties 条件判定；EntityType
 // 为空表示实体类型未知。Luck 同时影响条目权重（quality*luck）与
-// bonus_rolls 的额外抽取次数。
+// bonus_rolls 的额外抽取次数。ExplosionRadius 供
+// minecraft:survives_explosion 判定；<=0 表示上下文没有爆炸半径参数，
+// 与原版缺少该参数时条件恒通过一致。
 type lootRollContext struct {
-	KilledByPlayer bool
-	Luck           int32
-	OnFire         bool
-	EntityType     string
+	KilledByPlayer  bool
+	Luck            int32
+	OnFire          bool
+	EntityType      string
+	ExplosionRadius float64
 }
 
 // rollLootTable 抽取一张战利品表并返回生成的物品堆栈。
@@ -576,9 +584,30 @@ func lootConditionPass(server *Server, condition lootCondition, ctx lootRollCont
 		return ctx.KilledByPlayer
 	case lootConditionEntityProperties:
 		return lootEntityPropertiesPass(condition.Raw, ctx)
+	case lootConditionSurvivesExplosion:
+		return lootSurvivesExplosion(server, ctx)
 	default:
 		return false
 	}
+}
+
+// lootSurvivesExplosion 判定 minecraft:survives_explosion（1.21.11 官方
+// 方块战利品表使用的条件名；对应 LootItemSurvivesExplosionCondition）。
+// 原版语义：上下文没有爆炸半径参数时恒通过；否则以 1/radius 的概率通过，
+// 且无论结果如何都消耗一次 nextFloat。本实现沿用 random_chance 的约定，
+// 在概率为 0/1 的极端半径下短路，不消耗随机数。
+func lootSurvivesExplosion(server *Server, ctx lootRollContext) bool {
+	if !(ctx.ExplosionRadius > 0) {
+		return true
+	}
+	chance := 1 / ctx.ExplosionRadius
+	if chance >= 1 {
+		return true
+	}
+	if chance <= 0 {
+		return false
+	}
+	return server.nextRandomFloat24() <= chance
 }
 
 // lootEntityPropertiesPass 判定 minecraft:entity_properties 的谓词子集：
@@ -772,14 +801,19 @@ func randomLootTagStack(server *Server, tagName string) (item.Stack, bool) {
 	return item.Stack{ItemID: id, Count: 1}, true
 }
 
-// lootSetCountJSON 是 minecraft:set_count 的字段子集。
+// lootSetCountJSON 是 minecraft:set_count 的字段子集。Add 为 true 时把
+// count 累加到堆栈现有数量上（原版 SetCountFunction.add，1.21.11 默认
+// false）；否则替换现有数量。
 type lootSetCountJSON struct {
 	Count json.RawMessage `json:"count"`
+	Add   bool            `json:"add"`
 }
 
-// lootSetDamageJSON 是 minecraft:set_damage 的字段子集。
+// lootSetDamageJSON 是 minecraft:set_damage 的字段子集。Add 为 true 时在
+// 现有损耗上累加（原版 SetItemDamageFunction.add，1.21.11 默认 false）。
 type lootSetDamageJSON struct {
 	Damage json.RawMessage `json:"damage"`
+	Add    bool            `json:"add"`
 }
 
 // lootEnchantRandomlyJSON 是 minecraft:enchant_randomly 的字段子集。
@@ -787,6 +821,16 @@ type lootSetDamageJSON struct {
 type lootEnchantRandomlyJSON struct {
 	Options        json.RawMessage `json:"options"`
 	OnlyCompatible *bool           `json:"only_compatible"`
+}
+
+// lootSetNameJSON 是 minecraft:set_name 的字段子集。Entity 非空时原版从
+// 上下文实体复制名称；Target 选择写入的组件（custom_name/item_name）。
+// 本实现未建模实体名称来源与 item_name 组件，仅在两者为缺省/custom_name
+// 时把 name 的纯文本写入 Stack.CustomName。
+type lootSetNameJSON struct {
+	Name   json.RawMessage `json:"name"`
+	Entity json.RawMessage `json:"entity"`
+	Target string          `json:"target"`
 }
 
 // applyLootFunctions 依次应用函数；未实现的函数保持堆栈不变。
@@ -799,10 +843,10 @@ func applyLootFunctions(server *Server, functions []lootFunction, stack item.Sta
 
 // applyLootFunction 应用单个函数。
 //
-// 当前实现 minecraft:set_count、minecraft:set_damage（constant/uniform
-// 数值提供器）与 minecraft:enchant_randomly；set_name、looting_enchant 等
-// 其它函数在解析时保留，抽取时忽略，即不修改堆栈。set_count 的 count<=0 时
-// 返回空堆栈。
+// 当前实现 minecraft:set_count（含 add）、minecraft:set_damage（含 add）、
+// minecraft:enchant_randomly（含 options 附魔标签）与 minecraft:set_name
+// （仅 custom_name 纯文本近似）；looting_enchant 等其它函数在解析时保留，
+// 抽取时忽略，即不修改堆栈。set_count 的结果数量<=0 时返回空堆栈。
 func applyLootFunction(server *Server, function lootFunction, stack item.Stack) item.Stack {
 	switch function.Type {
 	case lootFunctionSetCount:
@@ -811,12 +855,16 @@ func applyLootFunction(server *Server, function lootFunction, stack item.Stack) 
 		return applyLootSetDamage(server, function.Raw, stack)
 	case lootFunctionEnchantRandomly:
 		return applyLootEnchantRandomly(server, function.Raw, stack)
+	case lootFunctionSetName:
+		return applyLootSetName(function.Raw, stack)
 	default:
 		return stack
 	}
 }
 
-// applyLootSetCount 应用 minecraft:set_count。
+// applyLootSetCount 应用 minecraft:set_count。add=true 时把抽取值累加到
+// 堆栈现有数量（原版 SetCountFunction：setCount(getCount() + count)），
+// 否则替换。结果超过 lootMaxInt32 时做防溢出夹取；<=0 返回空堆栈。
 func applyLootSetCount(server *Server, raw json.RawMessage, stack item.Stack) item.Stack {
 	var wire lootSetCountJSON
 	if err := json.Unmarshal(raw, &wire); err != nil || len(wire.Count) == 0 {
@@ -826,17 +874,25 @@ func applyLootSetCount(server *Server, raw json.RawMessage, stack item.Stack) it
 	if err != nil {
 		return stack
 	}
-	count := rollLootNumber(server, provider)
+	count := int64(rollLootNumber(server, provider))
+	if wire.Add {
+		count += int64(stack.Count)
+	}
 	if count <= 0 {
 		return item.Empty()
 	}
-	stack.Count = count
+	if count > int64(lootMaxInt32) {
+		count = int64(lootMaxInt32)
+	}
+	stack.Count = int32(count)
 	return stack
 }
 
-// applyLootSetDamage 应用 minecraft:set_damage。damage 是 0..1 的损失比例：
-// 0 表示不损失，1 表示达到最大有效损耗 maxDamage-1。物品不可损坏（注册表
-// 无耐久上限）时保持堆栈不变。
+// applyLootSetDamage 应用 minecraft:set_damage。damage 是 0..1 的损耗比例：
+// 0 表示不损失，1 表示达到最大有效损耗 maxDamage-1。add=true 时把该比例
+// 对应的损耗累加到现有 Damage 上（原版 SetItemDamageFunction.add 的近似；
+// 原版按 max_damage 换算，本文件沿用既有近似以避免 max_damage 的“已损坏”
+// 状态）。物品不可损坏（注册表无耐久上限）时保持堆栈不变。
 func applyLootSetDamage(server *Server, raw json.RawMessage, stack item.Stack) item.Stack {
 	var wire lootSetDamageJSON
 	if err := json.Unmarshal(raw, &wire); err != nil || len(wire.Damage) == 0 {
@@ -857,24 +913,89 @@ func applyLootSetDamage(server *Server, raw json.RawMessage, stack item.Stack) i
 	if fraction > 1 {
 		fraction = 1
 	}
-	damage := int32(math.Floor(fraction * float64(maxDamage-1)))
+	damage := int64(math.Floor(fraction * float64(maxDamage-1)))
+	if wire.Add {
+		damage += int64(stack.Damage)
+	}
 	if damage < 0 {
 		damage = 0
 	}
-	if damage > maxDamage-1 {
-		damage = maxDamage - 1
+	if damage > int64(maxDamage-1) {
+		damage = int64(maxDamage - 1)
 	}
-	stack.Damage = damage
+	stack.Damage = int32(damage)
 	return stack
+}
+
+// applyLootSetName 应用 minecraft:set_name 的默认 custom_name 目标。
+// 原版 SetNameFunction 允许 name 为任意文本组件、entity 指定名称复制来源、
+// target 选择 custom_name/item_name；本实现仅在未指定 entity 且 target 为
+// 缺省或 custom_name 时，把 name 的纯文本写入 Stack.CustomName。样式
+// （color/bold 等）与 extra 子组件未建模，属于展示近似；translate 等
+// 无法用纯字符串表达的组件保守忽略。
+func applyLootSetName(raw json.RawMessage, stack item.Stack) item.Stack {
+	var wire lootSetNameJSON
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return stack
+	}
+	if entity := bytes.TrimSpace(wire.Entity); len(entity) > 0 && !bytes.Equal(entity, []byte("null")) {
+		return stack
+	}
+	switch strings.TrimSpace(wire.Target) {
+	case "", "custom_name":
+	default:
+		return stack
+	}
+	name, ok := lootTextComponentText(wire.Name)
+	if !ok || name == "" {
+		return stack
+	}
+	stack.CustomName = name
+	return stack
+}
+
+// lootTextComponentText 提取 JSON 文本组件的纯文本：接受 JSON 字符串与
+// 带 "text" 字符串字段的对象；其它形状（translate、数组、NBT 等）返回
+// false，避免静默写入错误名称。
+func lootTextComponentText(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", false
+	}
+	switch trimmed[0] {
+	case '"':
+		var text string
+		if err := json.Unmarshal(trimmed, &text); err != nil {
+			return "", false
+		}
+		return text, true
+	case '{':
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &fields); err != nil {
+			return "", false
+		}
+		value, ok := fields["text"]
+		if !ok {
+			return "", false
+		}
+		var text string
+		if err := json.Unmarshal(value, &text); err != nil {
+			return "", false
+		}
+		return text, true
+	default:
+		return "", false
+	}
 }
 
 // applyLootEnchantRandomly 应用 minecraft:enchant_randomly。
 //
-// options 缺省时从全部附魔中选；提供时只考虑列表内的附魔（未知名称跳过；
-// 列表形状非法或没有任何可用成员时不修改堆栈）。only_compatible 缺省为
-// true，此时只保留 supported_items 含该物品的附魔（原版 Enchantment.canEnchant）；
-// 为 false 时跳过该过滤。等级在 [1, max_level] 内均匀取值（原版
-// EnchantRandomlyFunction 语义；options 本身不携带等级区间）。
+// options 缺省时从全部附魔中选；提供时只考虑列表内或附魔标签展开后的
+// 附魔（未知名称跳过；形状非法或没有任何可用成员时不修改堆栈）。
+// only_compatible 缺省为 true，此时只保留 supported_items 含该物品的附魔
+// （原版 Enchantment.canEnchant）；为 false 时跳过该过滤。等级在
+// [1, max_level] 内均匀取值（原版 EnchantRandomlyFunction 语义；options
+// 本身不携带等级区间）。
 //
 // 普通书与原版一致先转换为附魔书，附魔书（stored_enchantments）接受任意
 // 附魔；其它物品没有候选附魔时返回原堆栈。
@@ -912,13 +1033,21 @@ func applyLootEnchantRandomly(server *Server, raw json.RawMessage, stack item.St
 }
 
 // lootEnchantOptions 解析 options 字段：返回附魔 ID 列表与「是否限制了候选
-// 集合」。缺省或 null 返回 (nil, false)，表示从全部附魔中选择；形状非法
-// （例如 1.21 数据包的附魔标签字符串 #minecraft:xxx，本实现尚未展开标签）
-// 返回 (nil, true)，调用方据此不发放附魔，遵循本文件「宁可少给」的策略。
+// 集合」。缺省或 null 返回 (nil, false)，表示从全部附魔中选择；顶层为
+// "#minecraft:xxx" 时按原版 HolderSet 标签语义展开 minecraft:enchantment
+// 标签；形状非法（如顶层裸附魔 ID、未建模的内联标签）返回 (nil, true)，
+// 调用方据此不发放附魔，遵循本文件「宁可少给」的策略。
 func lootEnchantOptions(raw json.RawMessage) ([]int32, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil, false
+	}
+	if trimmed[0] == '"' {
+		var name string
+		if err := json.Unmarshal(trimmed, &name); err != nil {
+			return nil, true
+		}
+		return lootEnchantTagOptions(name), true
 	}
 	var entries []json.RawMessage
 	if err := json.Unmarshal(trimmed, &entries); err != nil {
@@ -931,6 +1060,23 @@ func lootEnchantOptions(raw json.RawMessage) ([]int32, bool) {
 		}
 	}
 	return ids, true
+}
+
+// lootEnchantTagOptions 把 "#namespace:tag" 展开为 minecraft:enchantment
+// 标签成员；非标签字符串或空标签返回空列表（候选受限但没有可用附魔）。
+func lootEnchantTagOptions(name string) []int32 {
+	name = strings.TrimSpace(name)
+	if !strings.HasPrefix(name, "#") {
+		return nil
+	}
+	tag := strings.TrimSpace(strings.TrimPrefix(name, "#"))
+	if tag == "" {
+		return nil
+	}
+	if !strings.Contains(tag, ":") {
+		tag = "minecraft:" + tag
+	}
+	return append([]int32(nil), registry.SyncTagEntries("minecraft:enchantment", tag)...)
 }
 
 // lootEnchantOptionID 解析单个选项：附魔 ID 字符串或 {"id": "..."} 形式的
