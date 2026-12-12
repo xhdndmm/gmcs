@@ -402,6 +402,11 @@ type mobStats struct {
 	fireImmune bool
 	// flying 为 true 时使用三维飞行移动（幻翼/恼鬼）。
 	flying bool
+	// knockbackResistance 是原版 minecraft:knockback_resistance 属性
+	// （0..1，1.0 表示完全免疫击退）。数值取自 1.21.11 各生物
+	// createAttributes 的默认值（铁傀儡/监守者 1.0、劫掠兽 0.75、
+	// 疣猪兽/僵尸疣猪兽 0.6），未列出的生物为 0。
+	knockbackResistance float64
 }
 
 // mobKindCount 是支持的生物种类数量。
@@ -547,12 +552,12 @@ var mobKinds = [mobKindCount]mobStats{
 	mobHoglin: {
 		name: "minecraft:hoglin", health: 40, walkSpeed: 0.06, followRange: 24, damage: 6,
 		experience: 5, hurtSound: "minecraft:entity.hoglin.hurt", deathSound: "minecraft:entity.hoglin.death",
-		spawnWeight: 8, ageable: true,
+		spawnWeight: 8, ageable: true, knockbackResistance: 0.6,
 	},
 	mobZoglin: {
 		name: "minecraft:zoglin", health: 40, walkSpeed: 0.06, followRange: 24, damage: 6,
 		experience: 5, hurtSound: "minecraft:entity.zoglin.hurt", deathSound: "minecraft:entity.zoglin.death",
-		spawnWeight: 8, fireImmune: true,
+		spawnWeight: 8, fireImmune: true, knockbackResistance: 0.6,
 	},
 	mobPiglinBrute: {
 		name: "minecraft:piglin_brute", health: 50, walkSpeed: 0.06, followRange: 24, damage: 7,
@@ -592,7 +597,7 @@ var mobKinds = [mobKindCount]mobStats{
 	mobWarden: {
 		name: "minecraft:warden", health: 500, walkSpeed: 0.05, followRange: 24, damage: 30,
 		experience: 5, hurtSound: "minecraft:entity.warden.hurt", deathSound: "minecraft:entity.warden.death",
-		spawnWeight: 0,
+		spawnWeight: 0, knockbackResistance: 1,
 	},
 	mobBreeze: {
 		name: "minecraft:breeze", health: 30, walkSpeed: 0.055, followRange: 24, damage: 1,
@@ -607,7 +612,7 @@ var mobKinds = [mobKindCount]mobStats{
 	mobRavager: {
 		name: "minecraft:ravager", health: 100, walkSpeed: 0.075, followRange: 24, damage: 12,
 		experience: 20, hurtSound: "minecraft:entity.ravager.hurt", deathSound: "minecraft:entity.ravager.death",
-		spawnWeight: 0,
+		spawnWeight: 0, knockbackResistance: 0.75,
 	},
 	mobWither: {
 		name: "minecraft:wither", health: 300, walkSpeed: 0.05, followRange: 32, damage: 8,
@@ -632,7 +637,7 @@ var mobKinds = [mobKindCount]mobStats{
 	mobIronGolem: {
 		name: "minecraft:iron_golem", health: 100, walkSpeed: 0.06, followRange: 24, damage: 15,
 		experience: 15, hurtSound: "minecraft:entity.iron_golem.hurt", deathSound: "minecraft:entity.iron_golem.death",
-		spawnWeight: 0,
+		spawnWeight: 0, knockbackResistance: 1,
 	},
 	mobSnowGolem: {
 		name: "minecraft:snow_golem", health: 4, walkSpeed: 0.05, followRange: 16, damage: 1,

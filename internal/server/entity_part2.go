@@ -464,6 +464,14 @@ func attackPathClear(w *world.World, fromX, fromY, fromZ, toX, toY, toZ float64)
 // 击退附魔每级 +0.5 格）。调用方必须持有 entityMu；
 // 返回位置同步包（无法移动时为 nil）。
 func (s *Server) knockbackMob(m *mob, fromX, fromZ, distance float64) []byte {
+	// 原版 LivingEntity.knockback：strength *= 1 - knockback_resistance，
+	// 衰减到 0 时完全不移动（铁傀儡/监守者免疫普通击退）。
+	if resistance := mobKinds[m.Kind].knockbackResistance; resistance > 0 {
+		distance *= 1 - resistance
+	}
+	if distance <= 0 {
+		return nil
+	}
 	dx, dz := m.X-fromX, m.Z-fromZ
 	length := math.Hypot(dx, dz)
 	if length < 1e-6 {
