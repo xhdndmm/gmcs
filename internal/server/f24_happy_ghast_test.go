@@ -221,7 +221,7 @@ func TestF24GhastHarnessBodyEquipment(t *testing.T) {
 		t.Fatal("迟到跟踪的元数据缺少挽具装备")
 	}
 
-	if instance.tryPigInteraction(player, ghast.ID) {
+	if !instance.tryPigInteraction(player, ghast.ID) {
 		t.Fatal("空手右键已装备挽具的快乐恶魂应进入骑乘")
 	}
 	instance.entityMu.Lock()

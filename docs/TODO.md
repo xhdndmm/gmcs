@@ -19,6 +19,26 @@
 
 ## 已完成
 
+### 1.56 实体/商队二十项批次（2026-12-13）
+
+- **Happy Ghast（5）**：幼年 Ghastling/成长与 Baby 元数据；body 挽具装备；
+  4 乘客座位；挽具后 Move Vehicle 飞行控制；云层/降水连续治疗。
+- **Mannequin（5）**：hidden_layers 可见掩码语义；Profile 线上布局；
+  描述/hide_description；equipment data 合并/清空/持久化；LivingEntity
+  受伤/死亡/空掉落路径。
+- **Creaking（5）**：心脏绑定恢复；34 格绑定边界；注视冻结/雕刻南瓜免疫/
+  攻击冷却；夜晚心脏自然生成；心脏破坏/无掉落/0 经验。
+- **Wandering Trader（5）**：9 条原版报价池与不补货；交易经验球；夜晚
+  隐身/白天牛奶；敌对生物规避；商队羊驼自动牵引。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/protocol
+./internal/registry ./internal/world/vanilla`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）
+348s 通过；`test-groups.py --verify` 退出 0。未运行完整 `-race`
+（本机 cgo/GCC 不可用）。
+
+## 已完成
+
 ### 1.55 1.21.11 新生物批次（2026-12-13）
 
 按四种新生物各 5 项推进，累计 20 个可独立测试的功能块：
