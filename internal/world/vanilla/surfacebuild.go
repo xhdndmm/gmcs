@@ -6,6 +6,19 @@ package vanilla
 
 import "math"
 
+// biomeSampleY 等价原版 SurfaceSystem.buildSurface 选择列群系采样高度的分支：
+//
+//	useLegacyRandomSource() ? 0 : 列顶（WORLD_SURFACE_WG + 1）
+//
+// 下界/末地是 legacy 维度，群系只在 y=0 采样；主世界用表层高度。此前固定用
+// 表层高度，下界的地表规则 biome 条件（灵魂沙峡谷/玄武岩三角洲等）会取错群系。
+func (s *SurfaceSystem) biomeSampleY(topY int) int {
+	if s.legacy {
+		return 0
+	}
+	return topY
+}
+
 // BuildSurface 等价原版 SurfaceSystem.buildSurface：逐列从地表往下扫描，
 // 对 default_block 应用规则树，并在侵蚀恶地/冰冻海洋上做整列扩展。
 func (s *SurfaceSystem) BuildSurface(chunk *GeneratedChunk, biomes *BiomeSource) {
@@ -18,9 +31,7 @@ func (s *SurfaceSystem) BuildSurface(chunk *GeneratedChunk, biomes *BiomeSource)
 			x := chunk.MinX + localX
 			z := chunk.MinZ + localZ
 			topY := chunk.HeightAt(x, z) + 1
-			// 原版按 settings.useLegacyRandomSource() 在"y=0"与"表层高度"之间选群系
-			// 采样高度（overworld 的 legacy_random_source 为 false，取表层高度）。
-			biomeName := biomes.FuzzyBiomeAt(x, topY, z)
+			biomeName := biomes.FuzzyBiomeAt(x, s.biomeSampleY(topY), z)
 			if biomeName == "minecraft:eroded_badlands" {
 				s.erodedBadlandsExtension(chunk, x, z, topY)
 			}
