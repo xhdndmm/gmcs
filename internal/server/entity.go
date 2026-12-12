@@ -2840,6 +2840,9 @@ func (s *Server) tickMobs(players []*session) {
 		if m.Passenger != nil {
 			continue
 		}
+		// stats 需要提前取值：下面的“最近可见玩家”扫描要用 followRange 限定
+		// 视线判定的候选，后续移动/AI 分支复用同一份副本。
+		stats := mobKinds[m.Kind]
 		// 寻找最近的玩家（含旁观者，用于反弃用检查）与最近的可攻击玩家（AI 目标）。
 		// 只有同维度的玩家可见/可攻击该生物。
 		var (
@@ -2908,6 +2911,16 @@ func (s *Server) tickMobs(players []*session) {
 			if horizontalDistanceSq < nearestDistanceSq && target.attackable &&
 				!(m.Kind == mobPiglin && !m.Angry && target.wearsGoldArmor()) &&
 				!(horizontalDistanceSq > 4 && target.invisible) {
+				// 普通索敌要求视线（近似原版 NearestAttackableTargetGoal 的
+				// mustSee）：被墙挡住的玩家不算“最近的可见玩家”。挡墙时继续
+				// 扫描更远但可见的玩家；只在候选优于当前最近目标、且已在
+				// followRange 内时判定，避免逐生物对所有玩家做视线检查。
+				// 攻击者（HurtByName）、保留目标（TargetName）与主人保护目标
+				// 不走这里，由下面的覆盖顺序设置，仍可穿墙保持。
+				if horizontalDistanceSq <= stats.followRange*stats.followRange &&
+					!s.aiTargetSightClear(m, target.x, target.y, target.z) {
+					continue
+				}
 				nearestDistanceSq = horizontalDistanceSq
 				nearest = target.player
 			}
@@ -2957,7 +2970,6 @@ func (s *Server) tickMobs(players []*session) {
 			}
 		}
 
-		stats := mobKinds[m.Kind]
 		// 炽足兽在主世界离开岩浆后进入寒冷/颤抖状态（原版
 		// Strider.DATA_SUFFOCATING）；该状态按原版移动速度修饰量降低服务端
 		// 驱动的行走速度，并在状态变化时同步索引 18 的布尔元数据。
