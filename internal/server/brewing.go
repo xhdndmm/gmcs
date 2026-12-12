@@ -32,9 +32,11 @@ import (
 //     玻璃瓶且必须为空；材料槽只接受酿造材料；燃料槽只接受烈焰粉；
 //     漏斗从材料槽只允许抽出玻璃瓶（canTakeItemThroughFace）。
 //
-// 已知简化（见 docs/TODO.md）：酿造配方为字节码对照的手写表（见
-// registry/brewing.go），材料槽的 crafting remainder 未实现（原版全部
-// 酿造材料都没有剩余物，当前行为等价）。
+// 材料槽的 crafting remainder 对照 1.21.11 BrewingStandBlockEntity.doBrew：
+// 材料 shrink(1) 后取 Item.getCraftingRemainder()；剩余物非空时，若材料槽
+// 已空则把剩余物放回材料槽，否则在原方块位置掉落到世界。酿造材料中目前
+// 只有龙息注册了 craftRemainder（minecraft:dragon_breath → glass_bottle），
+// 其余材料仍直接消耗（与官方 1.21.11 Item 注册逐条核对）。
 
 const (
 	// brewingSlots 是酿造台的槽位数（0–2 瓶子、3 材料、4 燃料）。
@@ -57,13 +59,18 @@ type brewingState struct {
 	fuel       int32   // 剩余酿造次数
 	ingredient int32   // 酿造开始时的材料物品 ID（中途更换即取消）
 	bottles    [3]bool // 上次的 has_bottle_0/1/2 状态（用于方块状态更新）
-	dirty      bool    // 有未写回方块实体的变更
+	// remainders 是本次酿造产生、需要掉到世界的材料剩余物；由
+	// tickBrewingStands 在释放 state.mu 后生成实体，避免在 state.mu 下
+	// 获取 entityMu。
+	remainders []item.Stack
+	dirty      bool // 有未写回方块实体的变更
 }
 
 // 酿造相关物品与方块实体类型 ID（initBrewingItems 解析；缺失时对应规则退化）。
 var (
 	blazePowderItemID  int32
 	glassBottleItemID  int32
+	dragonBreathItemID int32
 	brewingStandTypeID int32
 )
 
@@ -71,6 +78,7 @@ var (
 func (s *Server) initBrewingItems() {
 	blazePowderItemID, _ = registry.ItemID("minecraft:blaze_powder")
 	glassBottleItemID, _ = registry.ItemID("minecraft:glass_bottle")
+	dragonBreathItemID, _ = registry.ItemID("minecraft:dragon_breath")
 	brewingStandTypeID, _ = registry.StaticEntryID("minecraft:block_entity_type", brewingStandBlockName)
 }
 
@@ -153,6 +161,7 @@ func (s *Server) tickBrewingStands() {
 		}
 		if s.tickBrewing(state) {
 			s.flushBrewing(state)
+			s.dropBrewingRemainders(state)
 			// 有玩家查看窗口时同步进度与槽位。
 			key := containerKey{dim: state.dim, x: state.pos[0], y: state.pos[1], z: state.pos[2]}
 			s.containerMu.Lock()
@@ -296,17 +305,54 @@ func brewingMix(ingredient, input item.Stack) item.Stack {
 }
 
 // doBrew 执行一次酿造（调用方持有 state.mu 且确认可酿造）：
-// 三个瓶子槽按配方转换，材料消耗 1 个，广播完成事件。
+// 三个瓶子槽按配方转换，材料消耗 1 个并处理 crafting remainder，广播完成事件。
+//
+// 对照 1.21.11 BrewingStandBlockEntity.doBrew 的字节码：先 shrink(1)，再取
+// getCraftingRemainder；剩余物非空时，材料槽已空则把剩余物留在材料槽，
+// 否则在酿造台位置掉落到世界（由 dropBrewingRemainders 在锁外生成）。
 func (s *Server) doBrew(state *brewingState) {
 	ingredient := &state.slots[3]
 	for i := 0; i < 3; i++ {
 		state.slots[i] = brewingMix(*ingredient, state.slots[i])
 	}
+	remainderID, hasRemainder := brewingIngredientRemainder(ingredient.ItemID)
 	ingredient.Count--
 	if ingredient.Count <= 0 {
-		*ingredient = item.Empty()
+		if hasRemainder {
+			*ingredient = item.Stack{ItemID: remainderID, Count: 1}
+		} else {
+			*ingredient = item.Empty()
+		}
+	} else if hasRemainder {
+		state.remainders = append(state.remainders, item.Stack{ItemID: remainderID, Count: 1})
 	}
 	s.broadcastWorldEvent(state.dim, state.pos, protocol.WorldEventBrewingStandBrew, 0)
+}
+
+// brewingIngredientRemainder 返回酿造材料的 crafting remainder。
+// 1.21.11 的酿造材料中只有龙息在 Item.Properties 里调用了 craftRemainder
+// (GLASS_BOTTLE)；其余材料 getCraftingRemainder 返回 EMPTY。
+func brewingIngredientRemainder(itemID int32) (int32, bool) {
+	if itemID != 0 && itemID == dragonBreathItemID && glassBottleItemID != 0 {
+		return glassBottleItemID, true
+	}
+	return 0, false
+}
+
+// dropBrewingRemainders 把本次酿造产生、且材料槽未容纳的材料剩余物掉到
+// 酿造台位置。调用方不得持有 state.mu（spawnItem 会获取 entityMu）。
+// 原版 Containers.dropItemStack 使用方块坐标；这里用方块中心并以 10 tick
+// 拾取延迟生成，视觉/拾取节奏为近似。
+func (s *Server) dropBrewingRemainders(state *brewingState) {
+	state.mu.Lock()
+	remainders := state.remainders
+	state.remainders = nil
+	dim, pos := state.dim, state.pos
+	state.mu.Unlock()
+	for _, stack := range remainders {
+		s.spawnItem(dim, stack, float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5,
+			0, 0.1, 0, itemPickupDelayMining)
+	}
 }
 
 // broadcastWorldEvent 把一个世界事件发给同维度附近的玩家（距离与方块更新一致）。

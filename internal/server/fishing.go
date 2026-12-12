@@ -18,6 +18,8 @@ import (
 // 等待 100–599 tick（鱼饵每级减少 100 tick），再经过 20–80 tick 靠近与
 // 20–40 tick 咬钩窗口。玩家在窗口内再次使用鱼竿收杆，按原版三类战利品
 // （鱼/垃圾/宝藏）抽取并损耗 1 点鱼竿耐久。创造模式不损耗耐久。
+// 浮标只在玩家主手或副手仍持有鱼竿时存活；切换物品后浮标消失且不扣耐久
+// （原版 FishingRodItem/钓鱼浮标生命周期的近似，见 tickFishingBobberLocked）。
 //
 // 实现边界：浮标不作为独立实体表管理，而是复用 arrows 投射物表（同样需要
 // 实体跟踪、Add/Remove 与位置同步）；已实现钩住掉落物/生物/玩家的基础跟随
@@ -65,6 +67,12 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 	moves *[]arrowMove, removals *[]arrowRemoval, sounds *[]fishingSound, particles *[]fishingParticle) {
 	owner := s.playerByEntityID(a.OwnerID)
 	if a.AgeTicks > arrowLifetimeTicks || owner == nil || owner.isDead() || owner.dimensionID() != a.Dim {
+		s.removeFishingBobberLocked(a, owner, removals)
+		return
+	}
+	// 原版玩家切走鱼竿后浮标与钓线消失，且不扣除鱼竿耐久。只在收杆时
+	// 检查手持物品不足以覆盖该生命周期；这里每 tick 检查主手/副手。
+	if !fishingRodHeld(owner) {
 		s.removeFishingBobberLocked(a, owner, removals)
 		return
 	}
@@ -265,6 +273,20 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 			x: a.X, z: a.Z,
 		})
 	}
+}
+
+// fishingRodHeld 报告玩家主手或副手是否仍持有鱼竿。原版钓鱼浮标只在这两种
+// 手持槽位仍有鱼竿时继续存在；切换物品会立即清除浮标（不损耗耐久）。
+func fishingRodHeld(player *session) bool {
+	if player == nil {
+		return false
+	}
+	for _, slot := range [2]int{player.selectedHotbarSlot(), item.SlotOffhand} {
+		if isItem(player.inventory.Get(slot), "minecraft:fishing_rod") {
+			return true
+		}
+	}
+	return false
 }
 
 // pauseFishingForHookLocked 清空浮标的钓鱼计时（钩住实体后不再咬钩）。

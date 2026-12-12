@@ -581,6 +581,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if s.tryUseCopper(player, w, dim, use, current) {
 		return
 	}
+	// 拴绳右键栅栏：把玩家已拴住的生物系到栅栏绳结（原版 LeadItem.useOn）。
+	if s.tryUseLeashOnFence(player, w, dim, use, current) {
+		return
+	}
 	if name, ok := s.blockNameOf(current); ok && name == respawnAnchorName {
 		if s.tryUseRespawnAnchor(player, w, dim, use, current) {
 			return
@@ -1228,9 +1232,11 @@ func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state in
 		s.dropUnsupportedSugarCane(dim, x, y, z)
 	}
 	// 铜栏杆连接与架子 side_chain/powered 需要跟随邻居方块变化；两者都
-	// 只扫描相邻格，非目标方块会快速返回。
+	// 只扫描相邻格，非目标方块会快速返回。栅栏绳结在栅栏被替换/破坏时
+	// 标记失效，由下一实体 Tick 清理并返还拴绳。
 	s.updateCopperBarsAround(dim, x, y, z)
 	s.updateShelvesAround(dim, x, y, z)
+	s.updateLeashKnotAt(dim, x, y, z)
 }
 
 // broadcastBlockUpdateNoLight 发送方块更新但不发送 Light Update；
