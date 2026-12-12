@@ -1113,18 +1113,22 @@ type mob struct {
 	// 目标消失/走远时按 ID 立即失效（见 allay_delivery.go）。
 	AllayTargetID int32
 	// CopperHeld 是铜傀儡最多携带的一件物品（见 copper_golem.go）。
-	// CopperTargetID 是正在走向的掉落物实体 ID；CopperTargetTicks 用于放弃
-	// 长时间不可达的目标。CopperContainer/HasCopperContainer 是已选中的
-	// 目标箱子坐标，CopperSearchCooldown 避免每 tick 重新扫描方块。
-	// CopperDeliveryQueued 防止同一 tick 重复排队投递事务。
-	CopperHeld           item.Stack
-	CopperTargetID       int32
-	CopperTargetTicks    int
-	CopperPickupCooldown int
-	CopperContainer      [3]int
-	HasCopperContainer   bool
-	CopperSearchCooldown int
-	CopperDeliveryQueued bool
+	// CopperTargetID 是旧的掉落物近似路径正在走向的实体 ID；
+	// CopperTargetTicks 用于放弃长时间不可达的掉落物目标。
+	// CopperContainer/HasCopperContainer 是已选中的铜箱子源或箱子投递目标，
+	// CopperSearchCooldown 避免每 tick 重新扫描方块。
+	// CopperDeliveryQueued 防止同一 tick 重复排队取物/投递事务。
+	// CopperLightningBoltID 记录最近一次已处理的闪电实体 ID，避免同一道
+	// 闪电每 tick 重置氧化计时（对应原版 lastLightningBoltUUID）。
+	CopperHeld            item.Stack
+	CopperTargetID        int32
+	CopperTargetTicks     int
+	CopperPickupCooldown  int
+	CopperContainer       [3]int
+	HasCopperContainer    bool
+	CopperSearchCooldown  int
+	CopperDeliveryQueued  bool
+	CopperLightningBoltID int32
 	// CopperWeatherState 对应 1.21.11 CopperGolem.DATA_WEATHER_STATE
 	// （0 unaffected、1 exposed、2 weathered、3 oxidized），随元数据索引 16
 	// 同步；CopperWeatherAt 对应服务端字段 next_weather_age：-1 表示尚未
@@ -2841,6 +2845,7 @@ func (s *Server) tickMobs(players []*session) {
 	// 的顺序获取容器与实体锁。
 	var villageGolemSpawns []pendingVillageGolemSpawn
 	var copperPickups []pendingCopperPickup
+	var copperSources []pendingCopperSource
 	var copperDeliveries []pendingCopperDelivery
 	// 铜傀儡完全氧化后的雕像转化在锁外写方块/广播，步骤同其它转化事件。
 	var copperStatues []pendingCopperGolemStatue
@@ -4708,12 +4713,13 @@ func (s *Server) tickMobs(players []*session) {
 				m.Ramming = false
 				m.RamChargeTicks = 0
 			}
-			// 铜傀儡：空手时走向附近掉落物并拾取一件；携带时走向最近的
-			// 箱子/陷阱箱并排队投递。没有任务时交回普通被动生物游荡。
+			// 铜傀儡：空手时走向铜箱子取物（没有铜箱子时退回掉落物近似）；
+			// 携带时走向最近的箱子/陷阱箱并排队投递。没有任务时交回普通
+			// 被动生物游荡。
 			copperHandled, copperMoved := false, false
 			if m.Kind == mobCopperGolem {
 				copperHandled, copperMoved = s.tickCopperGolem(mobWorld, m,
-					&copperPickups, &copperDeliveries, &envs)
+					&copperPickups, &copperSources, &copperDeliveries, &envs)
 			}
 			switch {
 			case copperHandled:
@@ -4887,8 +4893,12 @@ func (s *Server) tickMobs(players []*session) {
 		s.applyEntityNetherPortalTravel(travel)
 	}
 
-	// 铜傀儡投递：在实体锁外获取 containerTransferMu/容器锁，避免与
-	// “打开窗口 → 读取方块实体”的锁顺序相反。失败/已满时保留携带物品。
+	// 铜傀儡取物/投递：在实体锁外获取 containerTransferMu/容器锁，避免与
+	// “打开窗口 → 读取方块实体”的锁顺序相反。取物失败/空箱子不消耗物品，
+	// 投递失败/已满时保留携带物品。
+	for _, source := range copperSources {
+		s.takeCopperFromChest(source)
+	}
 	for _, delivery := range copperDeliveries {
 		s.deliverCopperHeld(delivery)
 	}

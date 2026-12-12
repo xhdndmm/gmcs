@@ -17,21 +17,23 @@ import (
 // 铜傀儡拾取与投递。
 //
 // 原版 1.21.11 的 CopperGolem 由 Brain 的 TransportItemsBetweenContainers
-// 驱动：从铜箱子取出最多 16 件物品，再走到附近空箱子/装有同类物品的木箱
-// 或陷阱箱投递。gmcs 尚未实现“从铜箱子取物”，按本批需求实现掉落物版本：
-//   - 空手时寻找 16 格内最近、已过拾取延迟的掉落物，靠近后只取 1 件
-//     （物品堆剩余部分保留在地面）；
-//   - 携带时寻找 16 格内的箱子/陷阱箱/铜箱变体（原版搜索半径 32×8×32，
+// 驱动（源谓词是 BlockTags.COPPER_CHESTS，目标谓词是 ChestBlock 或
+// TrappedChestBlock）：
+//   - 空手时走向最近的铜箱子，从首个非空槽取出 min(16, 堆叠数量)，
+//     完成后携带该堆物品；
+//   - 携带时走向 16 格内最近的箱子/陷阱箱（原版搜索半径 32×8×32，
 //     这里缩小以降低方块扫描成本），靠近后按“空槽优先、同类合并”插入；
 //   - 投递失败（容器已满/方块被移除/路径不可达）时保留携带物品，不销毁；
 //   - 死亡时把携带物品掉回地面。
 //
-// 原版铜箱子方块已在注册表中，但未接入玩家容器窗口；铜傀儡投递通过
-// copperGolemContainerDef 在需要时构造容器定义，因此支持铜箱子的完整
-// 库存转移。原版的 3 秒检查动画与开箱动画未实现。铜傀儡携带物品、氧化
-// 阶段与打蜡状态随 entities.json 持久化。1.21.11 的注册表没有
-// minecraft:copper_button，因此不实现“发现铜按钮后按下”的行为，避免凭空
-// 创建非原版方块。氧化/打蜡/刮削/雕像见本文件后半部分。
+// 铜箱子方块已在注册表中，但没有接入玩家容器窗口；铜傀儡通过
+// copperGolemContainerDef 在需要时构造容器定义，使铜箱子取物/投递走同一
+// 套库存事务。gmcs 仍保留“没有铜箱子时拾取掉落物”的旧近似路径，避免
+// 无容器世界里铜傀儡完全不作为；掉落物路径只取 1 件，不是原版行为。
+// 原版的 3 秒检查动画与开箱动画未实现。铜傀儡携带物品、氧化阶段与打蜡
+// 状态随 entities.json 持久化。1.21.11 的注册表没有 minecraft:copper_button，
+// 因此不实现“发现铜按钮后按下”的行为，避免凭空创建非原版方块。
+// 氧化/打蜡/刮削/雕像/剪天线/雷击见本文件后半部分。
 const (
 	// copperGolemPickupRadius 是寻找掉落物的水平半径（格）。
 	copperGolemPickupRadius = 16.0
@@ -49,7 +51,18 @@ const (
 	copperGolemSearchCooldownTicks = 20
 	// copperGolemPickupCooldownTicks 是投递成功后暂停拾取的 tick。
 	copperGolemPickupCooldownTicks = 40
+	// copperGolemSourceTakeLimit 对应原版 TransportItemsBetweenContainers
+	// 从源容器取出时对单堆数量的上限（16）。
+	copperGolemSourceTakeLimit = 16
 )
+
+// pendingCopperSource 是一次铜箱子取物。锁内只记录目标坐标；实际读取容器、
+// 扣除物品与写回实体状态在 tickMobs 解锁后完成。
+type pendingCopperSource struct {
+	mobID int32
+	dim   world.Dimension
+	pos   [3]int
+}
 
 // pendingCopperPickup 是一次铜傀儡拾取，用于锁外广播拾取动画。
 // removed 表示掉落物整堆已被取空，需要并入 Destroy 广播。
@@ -71,15 +84,18 @@ type pendingCopperDelivery struct {
 	stack item.Stack
 }
 
-// copperGolemContainerBlock 报告方块名是否是铜傀儡可投递的容器。
-// 原版 CopperGolem 在铜箱子与普通箱子/陷阱箱之间运输物品；这里包含
-// 铜箱子的全部氧化/打蜡变体。
+// copperGolemContainerBlock 报告方块名是否属于铜傀儡可访问的容器家族。
+// 它同时覆盖铜箱子（源）与箱子/陷阱箱（目标），供底层库存事务使用；
+// AI 的投递目标选择必须使用 copperGolemDeliveryContainerBlock。
 func copperGolemContainerBlock(name string) bool {
-	switch name {
-	case "minecraft:chest", "minecraft:trapped_chest":
-		return true
-	}
-	return copperGolemCopperChestBlock(name)
+	return copperGolemDeliveryContainerBlock(name) || copperGolemCopperChestBlock(name)
+}
+
+// copperGolemDeliveryContainerBlock 对应反编译 CopperGolemAi 的
+// TRANSPORT_ITEM_DESTINATION_BLOCK：只接受 ChestBlock 与 TrappedChestBlock，
+// 不包含铜箱子。
+func copperGolemDeliveryContainerBlock(name string) bool {
+	return name == "minecraft:chest" || name == "minecraft:trapped_chest"
 }
 
 // copperGolemCopperChestBlock 报告方块名是否是铜箱子（含氧化/打蜡变体）。
@@ -94,9 +110,10 @@ func copperGolemCopperChestBlock(name string) bool {
 	return false
 }
 
-// copperGolemContainerDef 返回可投递容器的定义。普通箱子/陷阱箱已在
-// resolveContainerDefs 中注册；铜箱子当前没有接入容器窗口，这里按需用
-// 同一套注册表数据构造 27 格容器定义，使铜傀儡的投递走相同的库存事务。
+// copperGolemContainerDef 返回可访问容器（铜箱子源/箱子目标）的定义。
+// 普通箱子/陷阱箱已在 resolveContainerDefs 中注册；铜箱子当前没有接入
+// 容器窗口，这里按需用同一套注册表数据构造 27 格容器定义，使铜傀儡的
+// 取物/投递走相同的库存事务。
 // 1.21.11 的 block_entity_type 注册表没有独立的 copper_chest 条目（铜箱子
 // 沿用 chest 方块实体类型），因此这里以 minecraft:chest 作为方块实体类型；
 // 找不到注册表数据时返回 false，调用方保留携带物品。
@@ -110,15 +127,13 @@ func (s *Server) copperGolemContainerDef(name string) (*containerDef, bool) {
 	return resolveContainerDef(name, "minecraft:chest", "minecraft:generic_9x3", "Copper Chest", 27)
 }
 
-// tickCopperGolem 推进铜傀儡的拾取/投递状态。返回 handled 表示本 tick
+// tickCopperGolem 推进铜傀儡的取物/投递状态。返回 handled 表示本 tick
 // 已由本函数接管（不需要回退到普通被动生物游荡），moved 表示位置已改变。
-// 调用方必须持有 entityMu；投递事务只排队，由 tickMobs 解锁后结算。
+// 调用方必须持有 entityMu；容器事务只排队，由 tickMobs 解锁后结算。
 func (s *Server) tickCopperGolem(w *world.World, m *mob, pickups *[]pendingCopperPickup,
-	deliveries *[]pendingCopperDelivery, envs *[]mobEnvironment) (handled, moved bool) {
+	sources *[]pendingCopperSource, deliveries *[]pendingCopperDelivery,
+	envs *[]mobEnvironment) (handled, moved bool) {
 	if s == nil || w == nil || m == nil || m.Kind != mobCopperGolem || m.Dead {
-		return false, false
-	}
-	if !s.itemsEnabled {
 		return false, false
 	}
 	if m.CopperPickupCooldown > 0 {
@@ -130,16 +145,30 @@ func (s *Server) tickCopperGolem(w *world.World, m *mob, pickups *[]pendingCoppe
 	if !m.CopperHeld.IsEmpty() {
 		return s.tickCopperGolemDelivery(w, m, deliveries)
 	}
-	return s.tickCopperGolemPickup(w, m, pickups, envs)
+	return s.tickCopperGolemPickup(w, m, pickups, sources, envs)
 }
 
-// tickCopperGolemPickup 为空手的铜傀儡寻找并走向掉落物。
-// 调用方必须持有 entityMu。
+// tickCopperGolemPickup 为空手的铜傀儡寻找铜箱子源；没有铜箱子时保留
+// 旧的掉落物拾取近似路径。调用方必须持有 entityMu。
 func (s *Server) tickCopperGolemPickup(w *world.World, m *mob,
-	pickups *[]pendingCopperPickup, envs *[]mobEnvironment) (handled, moved bool) {
+	pickups *[]pendingCopperPickup, sources *[]pendingCopperSource,
+	envs *[]mobEnvironment) (handled, moved bool) {
+	if m.CopperDeliveryQueued {
+		return true, false
+	}
 	if m.CopperPickupCooldown > 0 {
 		m.CopperTargetID = 0
 		return true, false
+	}
+	if m.HasCopperContainer {
+		state := w.BlockAtNoLoad(m.CopperContainer[0], m.CopperContainer[1], m.CopperContainer[2])
+		name, ok := s.blockNameOf(state)
+		if !ok || !copperGolemCopperChestBlock(name) {
+			m.HasCopperContainer = false
+			m.CopperSearchCooldown = copperGolemSearchCooldownTicks
+		} else {
+			return s.tickCopperGolemSourceApproach(w, m, sources)
+		}
 	}
 	var target *itemEntity
 	if m.CopperTargetID != 0 {
@@ -162,10 +191,20 @@ func (s *Server) tickCopperGolemPickup(w *world.World, m *mob,
 		if m.CopperSearchCooldown > 0 {
 			return false, false
 		}
+		// 原版源谓词是 BlockTags.COPPER_CHESTS；找到后优先于掉落物。
+		if pos, ok := s.nearestCopperGolemSourceLocked(w, m); ok {
+			m.CopperContainer = pos
+			m.HasCopperContainer = true
+			return s.tickCopperGolemSourceApproach(w, m, sources)
+		}
+		if !s.itemsEnabled {
+			m.CopperSearchCooldown = copperGolemSearchCooldownTicks
+			return false, false
+		}
 		target = s.nearestCopperGolemItemLocked(m)
 		if target == nil {
-			// 没有掉落物时短暂停止扫描，让铜傀儡回到普通游荡并避免
-			// 每 tick 遍历 s.items。
+			// 没有容器/掉落物时短暂停止扫描，让铜傀儡回到普通游荡并避免
+			// 每 tick 遍历 s.items 与方块扫描。
 			m.CopperSearchCooldown = copperGolemSearchCooldownTicks
 			return false, false
 		}
@@ -184,8 +223,28 @@ func (s *Server) tickCopperGolemPickup(w *world.World, m *mob,
 	return true, s.navigateMob(w, m, target.X, target.Y, target.Z, speed)
 }
 
+// tickCopperGolemSourceApproach 让铜傀儡走向当前铜箱子源，到达后排队
+// 一次取物事务。调用方必须持有 entityMu。
+func (s *Server) tickCopperGolemSourceApproach(w *world.World, m *mob,
+	sources *[]pendingCopperSource) (handled, moved bool) {
+	targetX := float64(m.CopperContainer[0]) + 0.5
+	targetY := float64(m.CopperContainer[1])
+	targetZ := float64(m.CopperContainer[2]) + 0.5
+	distance := math.Hypot(targetX-m.X, targetZ-m.Z)
+	if distance > copperGolemContainerReach || math.Abs(targetY-m.Y) > 2.0 {
+		speed := mobKinds[mobCopperGolem].walkSpeed
+		return true, s.navigateMob(w, m, targetX, targetY, targetZ, speed)
+	}
+	m.CopperDeliveryQueued = true
+	*sources = append(*sources, pendingCopperSource{
+		mobID: m.ID, dim: m.Dim, pos: m.CopperContainer,
+	})
+	return true, false
+}
+
 // tickCopperGolemDelivery 让携带物品的铜傀儡走向目标箱子；到达后排队
-// 一次投递事务。调用方必须持有 entityMu。
+// 一次投递事务。调用方必须持有 entityMu。目标谓词排除铜箱子（原版
+// TRANSPORT_ITEM_DESTINATION_BLOCK 只包含箱子/陷阱箱）。
 func (s *Server) tickCopperGolemDelivery(w *world.World, m *mob,
 	deliveries *[]pendingCopperDelivery) (handled, moved bool) {
 	if m.CopperDeliveryQueued {
@@ -194,7 +253,7 @@ func (s *Server) tickCopperGolemDelivery(w *world.World, m *mob,
 	if m.HasCopperContainer {
 		state := w.BlockAtNoLoad(m.CopperContainer[0], m.CopperContainer[1], m.CopperContainer[2])
 		name, ok := s.blockNameOf(state)
-		if !ok || !copperGolemContainerBlock(name) {
+		if !ok || !copperGolemDeliveryContainerBlock(name) {
 			m.HasCopperContainer = false
 			m.CopperSearchCooldown = copperGolemSearchCooldownTicks
 			return true, false
@@ -204,7 +263,7 @@ func (s *Server) tickCopperGolemDelivery(w *world.World, m *mob,
 		if m.CopperSearchCooldown > 0 {
 			return true, false
 		}
-		pos, ok := s.nearestCopperGolemContainerLocked(w, m)
+		pos, ok := s.nearestCopperGolemDestinationLocked(w, m)
 		if !ok {
 			m.CopperSearchCooldown = copperGolemSearchCooldownTicks
 			return true, false
@@ -282,10 +341,29 @@ func (s *Server) copperGolemCollectLocked(m *mob, target *itemEntity,
 	})
 }
 
-// nearestCopperGolemContainerLocked 在铜傀儡周围寻找最近的箱子/陷阱箱。
+// nearestCopperGolemContainerLocked 在铜傀儡周围寻找最近的任一容器家族
+// 方块（铜箱子或箱子/陷阱箱）。保留给底层调用与 F20 兼容测试；AI 的
+// 投递目标选择使用 nearestCopperGolemDestinationLocked。
 // 调用方必须持有 entityMu；扫描成本由 CopperSearchCooldown 限流。
 func (s *Server) nearestCopperGolemContainerLocked(w *world.World, m *mob) ([3]int, bool) {
-	if w == nil || m == nil {
+	return s.nearestCopperGolemBlockLocked(w, m, copperGolemContainerBlock)
+}
+
+// nearestCopperGolemSourceLocked 寻找最近的铜箱子源（含所有氧化/打蜡变体）。
+func (s *Server) nearestCopperGolemSourceLocked(w *world.World, m *mob) ([3]int, bool) {
+	return s.nearestCopperGolemBlockLocked(w, m, copperGolemCopperChestBlock)
+}
+
+// nearestCopperGolemDestinationLocked 寻找最近的箱子/陷阱箱投递目标。
+func (s *Server) nearestCopperGolemDestinationLocked(w *world.World, m *mob) ([3]int, bool) {
+	return s.nearestCopperGolemBlockLocked(w, m, copperGolemDeliveryContainerBlock)
+}
+
+// nearestCopperGolemBlockLocked 扫描铜傀儡周围的方块并返回匹配 match 的
+// 最近位置。调用方必须持有 entityMu。
+func (s *Server) nearestCopperGolemBlockLocked(w *world.World, m *mob,
+	match func(string) bool) ([3]int, bool) {
+	if w == nil || m == nil || match == nil {
 		return [3]int{}, false
 	}
 	centerX := int(math.Floor(m.X))
@@ -303,7 +381,7 @@ func (s *Server) nearestCopperGolemContainerLocked(w *world.World, m *mob) ([3]i
 					continue
 				}
 				name, ok := s.blockNameOf(state)
-				if !ok || !copperGolemContainerBlock(name) {
+				if !ok || !match(name) {
 					continue
 				}
 				distance := float64(dx*dx + dy*dy + dz*dz)
@@ -375,14 +453,96 @@ func (s *Server) finishCopperDelivery(d pendingCopperDelivery, remaining item.St
 	m.CopperSearchCooldown = copperGolemSearchCooldownTicks
 }
 
+// takeCopperFromChest 在实体锁外结算一次铜箱子取物：读取首个非空槽，
+// 取出 min(16, 堆叠数量)，提交后把物品写入铜傀儡的携带状态。源方块已被
+// 移除/不是铜箱子或容器不可读时按“没取到”处理，不消耗物品。
+func (s *Server) takeCopperFromChest(d pendingCopperSource) {
+	w := s.worldFor(d.dim)
+	if w == nil {
+		s.finishCopperGolemSource(d, item.Empty())
+		return
+	}
+	state := w.BlockAtNoLoad(d.pos[0], d.pos[1], d.pos[2])
+	name, ok := s.blockNameOf(state)
+	if !ok || !copperGolemCopperChestBlock(name) {
+		s.finishCopperGolemSource(d, item.Empty())
+		return
+	}
+	def, known := s.copperGolemContainerDef(name)
+	if !known {
+		s.finishCopperGolemSource(d, item.Empty())
+		return
+	}
+	target := s.acquireChestTarget(d.dim, d.pos, def, false)
+	if target == nil {
+		s.finishCopperGolemSource(d, item.Empty())
+		return
+	}
+	for i := range target.items {
+		if target.items[i].IsEmpty() {
+			continue
+		}
+		taken := target.items[i]
+		if taken.Count > copperGolemSourceTakeLimit {
+			taken.Count = copperGolemSourceTakeLimit
+		}
+		target.items[i].Count -= taken.Count
+		if target.items[i].Count <= 0 {
+			target.items[i] = item.Empty()
+		}
+		target.markTouched(i)
+		target.commit()
+		target.close()
+		s.finishCopperGolemSource(d, taken)
+		return
+	}
+	target.close()
+	s.finishCopperGolemSource(d, item.Empty())
+}
+
+// finishCopperGolemSource 把取物结果写回铜傀儡：取到物品时清空源目标，
+// 下一 tick 进入投递；空箱子只进入短暂扫描冷却。若铜傀儡在事务期间死亡/
+// 已携带其它物品，把刚取出的物品掉回源箱子位置，避免静默丢失。
+func (s *Server) finishCopperGolemSource(d pendingCopperSource, taken item.Stack) {
+	s.entityMu.Lock()
+	m := s.mobs[d.mobID]
+	if m != nil && m.Kind == mobCopperGolem && !m.Dead {
+		m.CopperDeliveryQueued = false
+		m.HasCopperContainer = false
+	}
+	if m == nil || m.Dead || m.Kind != mobCopperGolem || !m.CopperHeld.IsEmpty() {
+		s.entityMu.Unlock()
+		if !taken.IsEmpty() {
+			s.spawnItem(d.dim, taken, float64(d.pos[0])+0.5, float64(d.pos[1])+0.5,
+				float64(d.pos[2])+0.5, 0, 0, 0, 0)
+		}
+		return
+	}
+	if taken.IsEmpty() {
+		m.CopperSearchCooldown = copperGolemSearchCooldownTicks
+		s.entityMu.Unlock()
+		return
+	}
+	m.CopperHeld = taken
+	s.entityMu.Unlock()
+}
+
 // 铜傀儡氧化/打蜡/刮削/雕像。
 //
 // 对照 server-1.21.11.jar 的 CopperGolem 反编译结果：
+//
+// 雕像的自定义名称未复刻：原版 turnToStatue 把 golem.getCustomName() 写进
+// CopperGolemStatueBlockEntity 的 DataComponentMap（components/custom_name），
+// 而 gmcs 的 world.BlockEntity 没有组件字段；增加字段会改变区块存档格式，
+// 超出本批允许的修改范围。姿态、facing 与 waterlogged 已按方块属性编码。
 //   - DATA_WEATHER_STATE 是第一个种类访问器，元数据索引 16，序列化器
 //     WEATHERING_COPPER_STATE 的协议 ID 为 34，负载是 WeatherState 序号。
 //   - next_weather_age == -1 表示尚未排程，-2 表示已打蜡；每次氧化间隔为
 //     504000–552000 tick（约 7–7.67 小时）。完全氧化后每 tick 在“脚下
 //     方块是空气”且 nextFloat() <= 0.0058 时转化为 oxidized 铜傀儡雕像。
+//   - thunderHit 先执行 LivingEntity.thunderHit（伤害/着火由 lightning.go
+//     结算），再在“新闪电 UUID 且 weather_state != unaffected”时把
+//     next_weather_age 置为 -1，并强制同步一次 weather_state。
 //   - 原版没有单独的 waxed 实体元数据，打蜡只用 next_weather_age 的哨兵值
 //     表示；因此这里只同步 weather_state，CopperWaxed 仅作为服务端状态。
 const (
@@ -407,18 +567,34 @@ const (
 const (
 	copperGolemOxidizedStatueBlock = "minecraft:oxidized_copper_golem_statue"
 	copperGolemWaxOnSound          = "minecraft:item.honeycomb.wax_on"
-	copperGolemWaxOffSound         = "minecraft:item.axe.wax_off"
-	copperGolemScrapeSound         = "minecraft:item.axe.scrape"
-	copperGolemBecomeStatueSound   = "minecraft:entity.copper_golem_become_statue"
+	// 反编译的 CopperGolem.mobInteract 在除蜡与刮削两个分支都播放
+	// SoundEvents.AXE_SCRAPE；AXE_WAX_OFF 只用于方块除蜡。
+	copperGolemWaxOffSound       = "minecraft:item.axe.scrape"
+	copperGolemScrapeSound       = "minecraft:item.axe.scrape"
+	copperGolemShearSound        = "minecraft:entity.copper_golem_shear"
+	copperGolemBecomeStatueSound = "minecraft:entity.copper_golem_become_statue"
 )
 
-// pendingCopperGolemStatue 是一次完全氧化后的雕像转化。锁内只记录位置与
-// 朝向，写方块、广播方块更新与实体移除在 tickMobs 解锁后结算。
+// copperGolemStatuePose 对应 CopperGolemStatueBlock.Pose 的枚举序号
+// （standing=0、sitting=1、running=2、star=3）。
+type copperGolemStatuePose uint8
+
+const (
+	copperGolemStatuePoseStanding copperGolemStatuePose = iota
+	copperGolemStatuePoseSitting
+	copperGolemStatuePoseRunning
+	copperGolemStatuePoseStar
+	copperGolemStatuePoseCount
+)
+
+// pendingCopperGolemStatue 是一次完全氧化后的雕像转化。锁内只记录位置、
+// 朝向与随机姿态；写方块、广播方块更新与实体移除在 tickMobs 解锁后结算。
 type pendingCopperGolemStatue struct {
 	id      int32
 	dim     world.Dimension
 	x, y, z float64
 	yaw     float32
+	pose    copperGolemStatuePose
 }
 
 // copperGolemWeatheringDelay 返回一次氧化所需 tick（原版
@@ -435,7 +611,25 @@ func (s *Server) copperGolemWeatheringDelay() int64 {
 // 的每个 tick 都会尝试转化，转化的前提是脚下方块为空气。
 func (s *Server) tickCopperGolemWeathering(w *world.World, m *mob, now int64,
 	envs *[]mobEnvironment, statues *[]pendingCopperGolemStatue) bool {
-	if s == nil || m == nil || m.Kind != mobCopperGolem || m.Dead || m.CopperWaxed {
+	if s == nil || m == nil || m.Kind != mobCopperGolem || m.Dead {
+		return false
+	}
+	// thunderHit：新闪电命中且已氧化时，把 next_weather_age 重置为未排程
+	// 并强制同步当前 weather_state。原版不检查 -2，因此打蜡状态也会被
+	// 雷击清除（-2 只是 next_weather_age 的哨兵，不是独立字段）。
+	if s.copperGolemStruckByLightningLocked(m) &&
+		m.CopperWeatherState != copperGolemWeatherUnaffected {
+		m.CopperWaxed = false
+		m.CopperWeatherAt = copperGolemWeatherAtUnset
+		if envs != nil {
+			*envs = append(*envs, mobEnvironment{
+				dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+				packets: [][]byte{protocol.EncodeEntityMetadataWeatheringCopperState(
+					m.ID, int32(m.CopperWeatherState))},
+			})
+		}
+	}
+	if m.CopperWaxed {
 		return false
 	}
 	if m.CopperWeatherAt == copperGolemWeatherAtUnset {
@@ -466,15 +660,58 @@ func (s *Server) tickCopperGolemWeathering(w *world.World, m *mob, now int64,
 	return false
 }
 
+// copperGolemStruckByLightningLocked 检查本 tick 是否有尚未处理过的闪电
+// 命中铜傀儡。LightningBolt 的伤害/着火已在 lightning.go 的
+// damageEntitiesInLightning 中结算；这里只复刻 CopperGolem.thunderHit 的
+// 额外计时器重置部分。调用方必须持有 entityMu。
+func (s *Server) copperGolemStruckByLightningLocked(m *mob) bool {
+	for id, bolt := range s.lightningBolts {
+		if bolt == nil || id == m.CopperLightningBoltID || bolt.Dim != m.Dim {
+			continue
+		}
+		if math.Abs(m.X-bolt.X) > lightningHorizontalRadius+0.5 ||
+			math.Abs(m.Z-bolt.Z) > lightningHorizontalRadius+0.5 {
+			continue
+		}
+		if m.Y < bolt.Y-lightningVerticalRadius || m.Y > bolt.Y+lightningVerticalRadius {
+			continue
+		}
+		m.CopperLightningBoltID = id
+		return true
+	}
+	return false
+}
+
+// copperGolemBlockIsAir 对应 BlockState.isAir()：普通空气、洞穴空气与
+// 虚空空气都算空气；水/其它方块不算。
+func copperGolemBlockIsAir(state uint16) bool {
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return false
+	}
+	switch name {
+	case "minecraft:air", "minecraft:cave_air", "minecraft:void_air":
+		return true
+	}
+	return false
+}
+
+// copperGolemStatueCanPlaceAt 报告 turnToStatue 是否能在该脚部位置放置雕像。
+// 原版要求区块已加载且该位置方块是空气；水/其它方块都会阻止转化。
+func copperGolemStatueCanPlaceAt(w *world.World, x, y, z int) bool {
+	return w != nil && w.ChunkLoaded(x, z) && copperGolemBlockIsAir(w.BlockAtNoLoad(x, y, z))
+}
+
 // tryCopperGolemStatue 执行原版 turnToStatue 的空气/概率判定，并把转化
-// 排入锁外结算列表。调用方必须持有 entityMu。
+// 排入锁外结算列表。姿态由原版 Pose.values()[random.nextInt(4)] 随机选择。
+// 调用方必须持有 entityMu。
 func (s *Server) tryCopperGolemStatue(w *world.World, m *mob,
 	statues *[]pendingCopperGolemStatue) bool {
 	if w == nil || m == nil {
 		return false
 	}
 	x, y, z := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
-	if !w.ChunkLoaded(x, z) || w.BlockAtNoLoad(x, y, z) != world.AirBlock {
+	if !copperGolemStatueCanPlaceAt(w, x, y, z) {
 		return false
 	}
 	if s.nextRandom()%1_000_000 >= uint64(copperGolemStatueChancePerMillion) {
@@ -485,23 +722,39 @@ func (s *Server) tryCopperGolemStatue(w *world.World, m *mob,
 	}
 	*statues = append(*statues, pendingCopperGolemStatue{
 		id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw,
+		pose: copperGolemStatuePose(s.nextRandom() % uint64(copperGolemStatuePoseCount)),
 	})
 	return true
 }
 
 // copperGolemStatueState 返回 oxidized 铜傀儡雕像的状态 ID。
 //
-// blocks.json 的属性顺序为 copper_golem_pose（standing/sitting/running/star）
-// → facing（north/south/west/east）→ waterlogged（true/false），默认状态是
-// standing/north/waterlogged=false。gmcs 固定使用 standing 姿态，只按实体
-// yaw 保留 facing（原版会随机选择四种姿态，这里不做随机化）。
-func copperGolemStatueState(yaw float32) (uint16, bool) {
+// CopperGolemStatueBlock.createBlockStateDefinition 的属性插入顺序是
+// facing（north/south/west/east）→ pose（standing/sitting/running/star）
+// → waterlogged（true/false）；布尔属性值为 true/false 两颗状态。
+// 因此状态 = 方块区间起点 + facing*8 + pose*2 + (waterlogged ? 0 : 1)。
+// BlockStateIDs 保存的是默认状态（north/standing/false），不能直接当起点。
+func copperGolemStatueState(yaw float32, pose copperGolemStatuePose, waterlogged bool) (uint16, bool) {
 	base, ok := registry.BlockStateIDs[copperGolemOxidizedStatueBlock]
 	if !ok {
 		return 0, false
 	}
+	rangeOf, ok := registry.BlockStateRangeOf(base)
+	if !ok {
+		return 0, false
+	}
+	if pose >= copperGolemStatuePoseCount {
+		return 0, false
+	}
 	facing := horizontalFacingIndex(yawToFacing(yaw))
-	return base + uint16(facing*2), true
+	state := rangeOf.Start + uint16(facing*8) + uint16(pose)*2
+	if !waterlogged {
+		state++
+	}
+	if state < rangeOf.Start || state > rangeOf.End {
+		return 0, false
+	}
+	return state, true
 }
 
 // applyCopperGolemStatue 在实体锁外放置 oxidized 雕像、移除客户端跟踪并
@@ -512,7 +765,7 @@ func (s *Server) applyCopperGolemStatue(c pendingCopperGolemStatue) {
 		return
 	}
 	x, y, z := int(math.Floor(c.x)), int(math.Floor(c.y)), int(math.Floor(c.z))
-	state, ok := copperGolemStatueState(c.yaw)
+	state, ok := copperGolemStatueState(c.yaw, c.pose, false)
 	if !ok || !w.SetBlock(x, y, z, state) {
 		return
 	}
@@ -526,8 +779,25 @@ func (s *Server) applyCopperGolemStatue(c pendingCopperGolemStatue) {
 	}
 }
 
-// tryCopperGolemInteraction 处理手持蜜脾/斧头右键铜傀儡。返回 true 表示
-// 交互已被本函数接管。创造模式不消耗蜜脾、不损耗斧头。
+// copperGolemReadyForShearing 对应反编译的 CopperGolem.readyForShearing：
+// 只有站在 #minecraft:lightning_rods 方块上时才能用剪刀取天线。gmcs 没有
+// onGround 字段，用脚下方块是否为避雷针家族近似。
+func (s *Server) copperGolemReadyForShearing(w *world.World, m *mob) bool {
+	if w == nil || m == nil {
+		return false
+	}
+	x := int(math.Floor(m.X))
+	y := int(math.Floor(m.Y)) - 1
+	z := int(math.Floor(m.Z))
+	return w.ChunkLoaded(x, z) && isLightningRodState(w.BlockAtNoLoad(x, y, z))
+}
+
+// tryCopperGolemInteraction 处理手持蜜脾/斧头/剪刀右键铜傀儡。返回 true
+// 表示交互已被本函数接管。创造模式不消耗蜜脾、不损耗工具。
+//
+// 反编译 CopperGolem.mobInteract 的分支顺序：蜜脾打蜡（next_weather_age
+// != -2）→ 斧头除蜡（-2）→ 斧头刮削（weather_state != unaffected）→
+// 剪刀剪天线（readyForShearing 时）。
 func (s *Server) tryCopperGolemInteraction(player *session, details protocol.InteractDetails) bool {
 	handSlot := player.selectedHotbarSlot()
 	if details.Hand == 1 {
@@ -536,10 +806,12 @@ func (s *Server) tryCopperGolemInteraction(player *session, details protocol.Int
 	held := player.inventory.Get(handSlot)
 	honeycomb := isItem(held, "minecraft:honeycomb")
 	axe := registry.ItemInTag("minecraft:axes", held.ItemID)
-	if !honeycomb && !axe {
+	shears := isItem(held, "minecraft:shears")
+	if !honeycomb && !axe && !shears {
 		return false
 	}
 	px, py, pz, _, _ := player.playerPosition()
+	interactionWorld := s.worldFor(player.dimensionID())
 	s.entityMu.Lock()
 	m := s.mobs[details.TargetID]
 	if m == nil || m.Dead || m.Kind != mobCopperGolem || m.Dim != player.dimensionID() ||
@@ -550,14 +822,26 @@ func (s *Server) tryCopperGolemInteraction(player *session, details protocol.Int
 	consumed := false
 	damaged := false
 	sound := ""
+	worldEvent := int32(0)
+	category := int32(protocol.SoundCategoryNeutral)
 	var metadata []byte
 	switch {
+	case shears:
+		if !s.copperGolemReadyForShearing(interactionWorld, m) {
+			s.entityMu.Unlock()
+			return false
+		}
+		damaged = true
+		sound = copperGolemShearSound
+		category = protocol.SoundCategoryPlayer
 	case honeycomb:
 		if !m.CopperWaxed {
 			m.CopperWaxed = true
 			m.CopperWeatherAt = copperGolemWeatherAtWaxed
 			consumed = true
 			sound = copperGolemWaxOnSound
+			// 原版 LevelEvent 3003：打蜡粒子。
+			worldEvent = 3003
 		}
 	case m.CopperWaxed:
 		// 原版先除蜡，不降低氧化阶段。
@@ -565,15 +849,19 @@ func (s *Server) tryCopperGolemInteraction(player *session, details protocol.Int
 		m.CopperWeatherAt = copperGolemWeatherAtUnset
 		damaged = true
 		sound = copperGolemWaxOffSound
+		// 原版 LevelEvent 3004：除蜡粒子。
+		worldEvent = 3004
 	case m.CopperWeatherState > copperGolemWeatherUnaffected:
 		m.CopperWeatherState--
 		m.CopperWeatherAt = copperGolemWeatherAtUnset
 		damaged = true
 		sound = copperGolemScrapeSound
+		// 原版 LevelEvent 3005：刮削粒子。
+		worldEvent = 3005
 		metadata = protocol.EncodeEntityMetadataWeatheringCopperState(
 			m.ID, int32(m.CopperWeatherState))
 	}
-	id, dim, x, z := m.ID, m.Dim, m.X, m.Z
+	id, dim, x, y, z := m.ID, m.Dim, m.X, m.Y, m.Z
 	s.entityMu.Unlock()
 
 	if consumed && player.gameModeID() != uint8(config.GameModeCreative) {
@@ -591,10 +879,15 @@ func (s *Server) tryCopperGolemInteraction(player *session, details protocol.Int
 	if metadata != nil {
 		s.broadcastToNearby(dim, metadata, x, z, s.playerSnapshot())
 	}
+	if worldEvent != 0 {
+		s.broadcastToNearby(dim, protocol.EncodeWorldEvent(
+			worldEvent, int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)), 0, false),
+			x, z, s.playerSnapshot())
+	}
 	if sound != "" {
 		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", sound); ok {
 			s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
-				soundID, protocol.SoundCategoryNeutral, id, 1, 1, 0),
+				soundID, category, id, 1, 1, 0),
 				x, z, s.playerSnapshot())
 		}
 	}

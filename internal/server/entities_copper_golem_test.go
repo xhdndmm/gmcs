@@ -32,9 +32,10 @@ func TestCopperGolemPicksUpSingleItemAndStopsWhenHolding(t *testing.T) {
 
 	instance.entityMu.Lock()
 	var pickups []pendingCopperPickup
+	var sources []pendingCopperSource
 	var deliveries []pendingCopperDelivery
 	var envs []mobEnvironment
-	handled, _ := instance.tickCopperGolem(gameWorld, golem, &pickups, &deliveries, &envs)
+	handled, _ := instance.tickCopperGolem(gameWorld, golem, &pickups, &sources, &deliveries, &envs)
 	held := golem.CopperHeld
 	remaining := dropped.Stack.Count
 	instance.entityMu.Unlock()
@@ -55,7 +56,7 @@ func TestCopperGolemPicksUpSingleItemAndStopsWhenHolding(t *testing.T) {
 		t.Fatal("生成第二件掉落物失败")
 	}
 	instance.entityMu.Lock()
-	handled, _ = instance.tickCopperGolem(gameWorld, golem, &pickups, &deliveries, &envs)
+	handled, _ = instance.tickCopperGolem(gameWorld, golem, &pickups, &sources, &deliveries, &envs)
 	held = golem.CopperHeld
 	secondCount := second.Stack.Count
 	instance.entityMu.Unlock()
@@ -183,9 +184,10 @@ func TestCopperGolemKeepsItemWhenChestFullOrMissing(t *testing.T) {
 		instance.entityMu.Unlock()
 		instance.entityMu.Lock()
 		var pickups []pendingCopperPickup
+		var sources []pendingCopperSource
 		var deliveries []pendingCopperDelivery
 		var envs []mobEnvironment
-		handled, _ := instance.tickCopperGolem(gameWorld, golem, &pickups, &deliveries, &envs)
+		handled, _ := instance.tickCopperGolem(gameWorld, golem, &pickups, &sources, &deliveries, &envs)
 		heldAfter := golem.CopperHeld
 		instance.entityMu.Unlock()
 		if !handled {
