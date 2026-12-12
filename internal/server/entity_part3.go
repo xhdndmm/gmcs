@@ -73,8 +73,10 @@ func (s *Server) respawnPlayer(player *session) {
 	s.broadcastPlayerMove(player)
 	health, food, saturation := player.healthStatus()
 	player.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
-	// 客户端在重生后会重建玩家实体，重新同步选中的快捷栏槽位。
+	// 客户端在重生后会重建玩家实体并清空物品栏，重新同步选中的快捷栏槽位
+	// 与完整物品栏内容（keepInventory 保留的物品需要重新下发）。
 	player.tryWrite(protocol.EncodeSetHeldSlot(int32(player.selectedHotbarSlot())))
+	player.tryWrite(player.inventoryContentPacket())
 	slog.Info("player respawned", "name", player.name)
 }
 
