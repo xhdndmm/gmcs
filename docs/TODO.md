@@ -3064,6 +3064,23 @@ vancmp 参数：
       与 placement priority 队列修正；目标池元素逐个尝试仍为近似。
 - [x] 起点高度与 `project_start_to_heightmap` 对齐：参考起点 origin y=71、
       bell y=73 已精确匹配。
+- [x] `start_height` 支持 HeightProvider（2026-12-12）：除 `absolute`/
+      `above_bottom` 外解析 `uniform`；trial_chambers 的 -40..-20 不再被丢弃后
+      兜底到 y=65（此前 200+ 片段的试炼密室整座生成在地表）。uniform 采样用
+      坐标散列（稳定、不影响 jigsaw 主随机流），尚未与原版随机流逐项对拍。
+- [x] 自定义结构生成器改为真实高度图投影（2026-12-12）：雪屋/沙漠神殿/
+      丛林神庙/林地府邸/沼泽小屋/废弃传送门投影 `WORLD_SURFACE_WG`，
+      海底神殿/海底废墟/沉船/埋藏宝藏投影 `OCEAN_FLOOR_WG`，删除固定
+      64/50/48 与失效 clamp；回归测试 `TestCustomStructureGeneratorsProjectTerrain`。
+- [x] 结构 start 缓存键加入维度（2026-12-12）：此前不同维度的同名
+      `(set, cell)` 会复用彼此的起点，Beardifier 路径没有群系过滤。
+      磁盘文件名改为 `<dimension>_<seed>_<set>_<x>_<z>.json`。
+- [ ] 末地区块高度：`noise_settings minecraft:end` 只有 128 高，而
+      `dimension_type the_end` 为 256，末地城 y≥128 的片段仍会被裁掉
+      （实测某起点 179 片段中 65 个片段起点 >127）。需要让 GeneratedChunk
+      按维度高度建块、地形填充仍限制在噪声高度内。
+- [ ] `start_height` 投影分支的 `+1` 与 `buildStart` 的 `+1` 是否重复 +1
+      仍需与官方 `getFirstFreeHeight` 对拍（未验证，暂不改动）。
 - [ ] 结构片段包围盒与跨区块写入顺序对齐
 - [~] 实现并验证 `Beardifier` 的 `ground_level_delta`：模板片段写入
       `groundLevelDelta=1`，Beardifier 单元测试通过；逐结构残差对拍仍待。
