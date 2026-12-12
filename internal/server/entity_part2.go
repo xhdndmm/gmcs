@@ -1498,6 +1498,301 @@ func mobRaiderKind(kind mobKind) bool {
 	return false
 }
 
+// 1.21.11 ArmorStand 元数据：LivingEntity 字段 0–14 之后，ArmorStand
+// 按静态字段声明顺序注册 ClientFlags(15) 与六个 Rotations(16–21)。
+const (
+	armorStandMetadataClientFlagsIndex  uint8 = 15
+	armorStandMetadataHeadPoseIndex     uint8 = 16
+	armorStandMetadataBodyPoseIndex     uint8 = 17
+	armorStandMetadataLeftArmPoseIndex  uint8 = 18
+	armorStandMetadataRightArmPoseIndex uint8 = 19
+	armorStandMetadataLeftLegPoseIndex  uint8 = 20
+	armorStandMetadataRightLegPoseIndex uint8 = 21
+	// EntityDataSerializers.ROTATIONS 的协议 ID（见 aly.<clinit> 注册顺序）。
+	armorStandMetadataRotationsType int32 = 9
+)
+
+// ArmorStand.DATA_CLIENT_FLAGS 位定义。
+const (
+	armorStandFlagSmall       byte = 1 << 0
+	armorStandFlagShowArms    byte = 1 << 2
+	armorStandFlagNoBasePlate byte = 1 << 3
+	armorStandFlagMarker      byte = 1 << 4
+)
+
+// 实体共享 flags 的 bit5 表示隐身（Entity.setInvisible）；ArmorStand
+// 用独立字段保存 NBT Invisible，并在这里同步。
+const armorStandSharedInvisibleFlag byte = 0x20
+
+// ArmorStand.DEFAULT_*_POSE 的顺序：Head、Body、LeftArm、RightArm、
+// LeftLeg、RightLeg（反编译 cyy.<clinit>）。
+const (
+	armorStandPoseHead = iota
+	armorStandPoseBody
+	armorStandPoseLeftArm
+	armorStandPoseRightArm
+	armorStandPoseLeftLeg
+	armorStandPoseRightLeg
+	armorStandPoseCount
+)
+
+// armorStandDefaultPose 返回 1.21.11 ArmorStand 的默认姿态。
+func armorStandDefaultPose() [6][3]float32 {
+	return [6][3]float32{
+		armorStandPoseHead:     {0, 0, 0},
+		armorStandPoseBody:     {0, 0, 0},
+		armorStandPoseLeftArm:  {-10, 0, -10},
+		armorStandPoseRightArm: {-15, 0, 10},
+		armorStandPoseLeftLeg:  {-1, 0, -1},
+		armorStandPoseRightLeg: {1, 0, 1},
+	}
+}
+
+// armorStandSharedFlags 返回实体共享 flags 中与 ArmorStand 相关的位。
+func armorStandSharedFlags(m *mob) byte {
+	var flags byte
+	if m.FireTicks > 0 {
+		flags |= 1
+	}
+	if m.Glowing {
+		flags |= 0x40
+	}
+	if m.ArmorStandInvisible {
+		flags |= armorStandSharedInvisibleFlag
+	}
+	return flags
+}
+
+// encodeArmorStandPoseMetadata 编码 Rotations 元数据（类型 9，三个 float）。
+func encodeArmorStandPoseMetadata(id int32, index uint8, rotation [3]float32) []byte {
+	packet := protocol.AppendVarInt(nil, int32(protocol.PlayPacketIDEntityMetadata))
+	packet = protocol.AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = protocol.AppendVarInt(packet, armorStandMetadataRotationsType)
+	for _, value := range rotation {
+		packet = protocol.AppendFloat32(packet, value)
+	}
+	return append(packet, 0xFF)
+}
+
+// armorStandStateMetadataPackets 返回 ArmorStand 自身的 flags 与姿态元数据。
+func armorStandStateMetadataPackets(m *mob) [][]byte {
+	if m == nil || m.Kind != mobArmorStand {
+		return nil
+	}
+	packets := make([][]byte, 0, 7)
+	packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, armorStandMetadataClientFlagsIndex, m.ArmorStandFlags))
+	for index := 0; index < armorStandPoseCount; index++ {
+		packets = append(packets, encodeArmorStandPoseMetadata(
+			m.ID, armorStandMetadataHeadPoseIndex+uint8(index), m.ArmorStandPose[index]))
+	}
+	return packets
+}
+
+// armorStandSoundPacket 返回以盔甲架为声源的实体音效包；注册表缺失时返回 nil。
+func armorStandSoundPacket(m *mob, name string, volume float32) []byte {
+	id, ok := registry.StaticEntryID("minecraft:sound_event", name)
+	if !ok {
+		return nil
+	}
+	return protocol.EncodeEntitySoundEffect(id, protocol.SoundCategoryNeutral, m.ID, volume, 1, 0)
+}
+
+// armorStandWobbleLocked 播放 ArmorStand 的晃动事件与受击音效，并记录
+// 本次命中时间；5 tick 内的重复攻击不再破坏盔甲架。
+func (s *Server) armorStandWobbleLocked(m *mob) [][]byte {
+	m.ArmorStandLastHit = s.worldAge.Load()
+	packets := [][]byte{protocol.EncodeEntityEvent(m.ID, 32)}
+	if sound := armorStandSoundPacket(m, "minecraft:entity.armor_stand.hit", 1); sound != nil {
+		packets = append(packets, sound)
+	}
+	return packets
+}
+
+// breakArmorStandLocked 按 ArmorStand.hurtServer 的破坏分支把盔甲架标记为
+// 死亡：dropStandItem 对应 brokenByPlayer 的盔甲架物品，dropEquipment 对应
+// brokenByAnything 的 dropEquipment。伤害不经过生命值路径。
+// 调用方必须持有 entityMu。
+func (s *Server) breakArmorStandLocked(m *mob, dropStandItem, dropEquipment bool) [][]byte {
+	if m == nil || m.Kind != mobArmorStand || m.Dead {
+		return nil
+	}
+	m.Dead = true
+	m.DeadTicks = 0
+	m.ArmorStandLastHit = s.worldAge.Load()
+	m.ArmorStandDropStandItem = dropStandItem
+	m.ArmorStandItemDropped = false
+	m.EquipmentDropped = !dropEquipment
+	packets := [][]byte{protocol.EncodeEntityEvent(m.ID, protocol.EntityEventDeath)}
+	if sound := armorStandSoundPacket(m, "minecraft:entity.armor_stand.break", 1); sound != nil {
+		packets = append(packets, sound)
+	}
+	return packets
+}
+
+// armorStandCauseDamageLocked 对应 ArmorStand.causeDamage：伤害把生命值降到
+// 0.5 或以下时按玩家破坏处理，否则只扣生命值。
+func (s *Server) armorStandCauseDamageLocked(m *mob, amount float32, packets *[][]byte) bool {
+	if m == nil || amount <= 0 || m.Dead {
+		return true
+	}
+	if m.Health-amount <= 0.5 {
+		*packets = append(*packets, s.breakArmorStandLocked(m, true, true)...)
+		return true
+	}
+	m.Health -= amount
+	return true
+}
+
+// absorbArmorStandDamageLocked 实现 ArmorStand.hurtServer 的伤害标签规则。
+// 返回 true 表示伤害已被吸收，damageMobFrom 不再扣减生命值。
+// 调用方必须持有 entityMu。
+func (s *Server) absorbArmorStandDamageLocked(m *mob, damage float32, damageTypeID int32, packets *[][]byte) bool {
+	if m == nil || m.Kind != mobArmorStand {
+		return false
+	}
+	// ArmorStand 不使用生物受击无敌帧；重复命中由 ArmorStandLastHit 控制。
+	m.HurtCooldown = 0
+	if m.Dead || m.ArmorStandInvisible || m.ArmorStandFlags&armorStandFlagMarker != 0 {
+		return true
+	}
+	if registry.DamageTypeInTag("minecraft:bypasses_invulnerability", damageTypeID) {
+		*packets = append(*packets, s.breakArmorStandLocked(m, false, false)...)
+		return true
+	}
+	if registry.DamageTypeInTag("minecraft:is_explosion", damageTypeID) {
+		// 爆炸走 brokenByAnything：掉装备，但不掉盔甲架物品。
+		*packets = append(*packets, s.breakArmorStandLocked(m, false, true)...)
+		return true
+	}
+	if registry.DamageTypeInTag("minecraft:ignites_armor_stands", damageTypeID) {
+		if m.FireTicks > 0 {
+			return s.armorStandCauseDamageLocked(m, 0.15, packets)
+		}
+		m.FireTicks = 5
+		return true
+	}
+	if registry.DamageTypeInTag("minecraft:burns_armor_stands", damageTypeID) && m.Health > 0.5 {
+		return s.armorStandCauseDamageLocked(m, 4, packets)
+	}
+	canBreak := registry.DamageTypeInTag("minecraft:can_break_armor_stand", damageTypeID)
+	alwaysKills := registry.DamageTypeInTag("minecraft:always_kills_armor_stands", damageTypeID)
+	if !canBreak && !alwaysKills {
+		// 摔落、溺水、生物近战等普通伤害对盔甲架无效。
+		return true
+	}
+	if !alwaysKills && m.ArmorStandLastHit != 0 && s.worldAge.Load()-m.ArmorStandLastHit <= 5 {
+		*packets = append(*packets, s.armorStandWobbleLocked(m)...)
+		return true
+	}
+	*packets = append(*packets, s.breakArmorStandLocked(m, true, true)...)
+	return true
+}
+
+// armorStandSlotDisabled 对应 ArmorStand.isDisabled：bit0–6 禁止交互，
+// 且未显示手臂时主手/副手槽不可交互。
+func armorStandSlotDisabled(m *mob, slot int) bool {
+	if m == nil {
+		return true
+	}
+	if m.ArmorStandDisabledSlots&(int32(1)<<uint(slot)) != 0 {
+		return true
+	}
+	return (slot == protocol.EquipmentMainHand || slot == protocol.EquipmentOffHand) &&
+		m.ArmorStandFlags&armorStandFlagShowArms == 0
+}
+
+// armorStandTakeDisabled / armorStandPutDisabled 对应 swapItem 的
+// DISABLE_TAKING_OFFSET(8) 与 DISABLE_PUTTING_OFFSET(16) 检查。
+func armorStandTakeDisabled(m *mob, slot int) bool {
+	return m != nil && m.ArmorStandDisabledSlots&(int32(1)<<uint(slot+8)) != 0
+}
+
+func armorStandPutDisabled(m *mob, slot int) bool {
+	return m != nil && m.ArmorStandDisabledSlots&(int32(1)<<uint(slot+16)) != 0
+}
+
+// armorStandSlotForEquippablePart 把 minecraft:equippable 组件的槽位名映射
+// 到协议装备槽；offhand 是 1.21.11 盾牌的装备槽。
+func armorStandSlotForEquippablePart(part string) (int, bool) {
+	switch part {
+	case "head":
+		return protocol.EquipmentHead, true
+	case "chest":
+		return protocol.EquipmentChest, true
+	case "legs":
+		return protocol.EquipmentLegs, true
+	case "feet":
+		return protocol.EquipmentFeet, true
+	case "offhand":
+		return protocol.EquipmentOffHand, true
+	}
+	return 0, false
+}
+
+// armorStandEquipmentSlotForItem 对应 LivingEntity.getEquipmentSlotForItem：
+// 物品有可用的 equippable 槽位时使用该槽，否则放入主手。
+func armorStandEquipmentSlotForItem(m *mob, stack item.Stack) int {
+	if part := registry.PlayerEquippableSlot(stack.ItemID); part != "" {
+		if slot, ok := armorStandSlotForEquippablePart(part); ok && !armorStandSlotDisabled(m, slot) {
+			return slot
+		}
+	}
+	return protocol.EquipmentMainHand
+}
+
+// armorStandClickedSlot 对应 ArmorStand.getClickedSlot：按点击高度从下到上
+// 选择实际有物品的槽位，最后回退到有物品的手部槽。
+func armorStandClickedSlot(m *mob, hitY float64) int {
+	scale := 1.0
+	if m.ArmorStandFlags&armorStandFlagSmall != 0 {
+		scale = 0.5
+	}
+	y := (hitY - m.Y) / scale
+	hasItem := func(slot int) bool { return !m.Equipment[slot].IsEmpty() }
+	if y >= 0.1 {
+		limit := 0.45
+		if scale == 0.5 {
+			limit = 0.8
+		}
+		if y < 0.1+limit && hasItem(protocol.EquipmentFeet) {
+			return protocol.EquipmentFeet
+		}
+	}
+	low := 0.0
+	if scale == 0.5 {
+		low = 0.3
+	}
+	if y >= 0.9+low {
+		limit := 0.7
+		if scale == 0.5 {
+			limit = 1.0
+		}
+		if y < 0.9+low+limit && hasItem(protocol.EquipmentChest) {
+			return protocol.EquipmentChest
+		}
+	}
+	if y >= 0.4 {
+		limit := 0.8
+		if scale == 0.5 {
+			limit = 1.0
+		}
+		if y < 0.4+limit && hasItem(protocol.EquipmentLegs) {
+			return protocol.EquipmentLegs
+		}
+	}
+	if y >= 1.6 && hasItem(protocol.EquipmentHead) {
+		return protocol.EquipmentHead
+	}
+	if hasItem(protocol.EquipmentMainHand) {
+		return protocol.EquipmentMainHand
+	}
+	if hasItem(protocol.EquipmentOffHand) {
+		return protocol.EquipmentOffHand
+	}
+	return protocol.EquipmentMainHand
+}
+
 // mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志、幼年标记、
 // 种类特有状态与猪鞍）。
 func mobMetadataPackets(m *mob) [][]byte {
@@ -1520,6 +1815,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if m.WanderingTraderInvisible {
 		sharedFlags |= wanderingTraderInvisibleFlag
+	}
+	if m.Kind == mobArmorStand && m.ArmorStandInvisible {
+		sharedFlags |= armorStandSharedInvisibleFlag
 	}
 	if sharedFlags != 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 0, sharedFlags))
@@ -1660,6 +1958,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 			packets = append(packets, protocol.EncodeEntityMetadataVarInt(
 				m.ID, protocol.EntityMetadataPandaEatCounterIndex, int32(m.PandaEatTicks)))
 		}
+	}
+	if m.Kind == mobArmorStand {
+		packets = append(packets, armorStandStateMetadataPackets(m)...)
 	}
 	if m.Kind == mobMannequin {
 		// 索引 16 是 Avatar.DATA_PLAYER_MODE_CUSTOMISATION 的可见层掩码
@@ -2059,6 +2360,11 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 			m.PandaHiddenVariant = pandaGeneFromRoll(s.nextRandom())
 		}
 	}
+	if kind == mobArmorStand {
+		// ArmorStand.defineSynchedData 的默认客户端 flags 为 0，六个姿态
+		// 使用 DEFAULT_*_POSE（左右臂/腿不是零旋转）。
+		m.ArmorStandPose = armorStandDefaultPose()
+	}
 	if kind == mobMannequin {
 		// Mannequin.defineSynchedData 把 Avatar.DATA_PLAYER_MODE_CUSTOMISATION
 		// 初始化为 ALL_LAYERS（0x7F，全部可见），主手默认右手，描述默认
@@ -2315,6 +2621,30 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	// 不触发受击动画/无敌帧。只覆盖玩家近战路径；投掷物路径仍按箭矢结算。
 	if m.Kind == mobAllay && allayIsLikedPlayer(m, player) {
 		s.entityMu.Unlock()
+		return
+	}
+	if m.Kind == mobArmorStand {
+		// ArmorStand.hurtServer 不走生命值路径：can_break_armor_stand 来源
+		// 首次命中即破坏，5 tick 内的重复命中只晃动；创造模式直接移除且
+		// 不掉落。隐形或 Marker 盔甲架免疫。
+		player.lastAttackEntityID.Store(m.ID)
+		player.lastAttackAt.Store(s.worldAge.Load())
+		var packets [][]byte
+		creative := player.gameModeID() == uint8(config.GameModeCreative)
+		if !m.ArmorStandInvisible && m.ArmorStandFlags&armorStandFlagMarker == 0 {
+			now := s.worldAge.Load()
+			if !creative && m.ArmorStandLastHit != 0 && now-m.ArmorStandLastHit <= 5 {
+				packets = s.armorStandWobbleLocked(m)
+			} else {
+				packets = s.breakArmorStandLocked(m, !creative, !creative)
+				m.ArmorStandLastHit = now
+			}
+		}
+		x, z, dim := m.X, m.Z, m.Dim
+		s.entityMu.Unlock()
+		for _, packet := range packets {
+			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		}
 		return
 	}
 	if m.Kind == mobCreaking && m.HasHeart {

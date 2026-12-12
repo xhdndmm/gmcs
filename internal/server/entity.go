@@ -1062,6 +1062,25 @@ type mob struct {
 	Equipment [protocol.EquipmentSlotCount]item.Stack
 	// EquipmentDropped 防止死亡后重复掉落装备。
 	EquipmentDropped bool
+	// ArmorStandFlags 是 1.21.11 ArmorStand.DATA_CLIENT_FLAGS 的位掩码：
+	// bit0 小号、bit2 显示手臂、bit3 无底座、bit4 Marker。
+	ArmorStandFlags byte
+	// ArmorStandPose 依次保存 Head/Body/LeftArm/RightArm/LeftLeg/RightLeg
+	// 的 (x,y,z) 旋转；默认值见 armorStandDefaultPose。
+	ArmorStandPose [6][3]float32
+	// ArmorStandInvisible 是 ArmorStand.NBT 的 Invisible；它通过实体共享
+	// flags 的 bit5 同步给客户端，而不是 ArmorStand 自己的 flags。
+	ArmorStandInvisible bool
+	// ArmorStandDisabledSlots 是 ArmorStand.DisabledSlots：bit0–6 禁止交互，
+	// bit8–14 禁止取出，bit16–22 禁止放入。
+	ArmorStandDisabledSlots int32
+	// ArmorStandLastHit 是上一次挥击音效的世界 tick（原版 ArmorStand.lastHit）；
+	// 5 tick 内的重复攻击只播放晃动/受击音效，不破坏盔甲架。
+	ArmorStandLastHit int64
+	// ArmorStandDropStandItem 表示破坏时应掉落盔甲架物品本身；
+	// ArmorStandItemDropped 防止死亡动画期间重复掉落。
+	ArmorStandDropStandItem bool
+	ArmorStandItemDropped   bool
 	// MannequinLayers 是 1.21.11 Avatar.DATA_PLAYER_MODE_CUSTOMISATION 的
 	// 可见模型层位掩码（bit=1 显示，默认 0x7F 显示全部）；NBT/数据命令中的
 	// hidden_layers 保存它的反码列表。MainHand/Pose 对应 main_hand、pose；
@@ -1721,6 +1740,12 @@ func wolfArmorAbsorbs(m *mob, damageTypeID int32) bool {
 // 返回 true 表示伤害已被吸收：调用方不得再扣血。
 // 调用方必须持有 entityMu。
 func (s *Server) absorbWolfArmorDamage(m *mob, damage float32, damageTypeID int32, packets *[][]byte) bool {
+	// ArmorStand.hurtServer 不停留在生命值伤害路径上：火焰/燃烧/爆炸与
+	// can_break_armor_stand 标签只触发晃动或破坏。这里借用同一个“伤害被吸收”
+	// 钩子，在所有 damageMobFrom 来源上统一实现该语义。
+	if m != nil && m.Kind == mobArmorStand {
+		return s.absorbArmorStandDamageLocked(m, damage, damageTypeID, packets)
+	}
 	if damage <= 0 || !wolfArmorAbsorbs(m, damageTypeID) {
 		return false
 	}
@@ -3029,6 +3054,17 @@ func (s *Server) tickMobs(players []*session) {
 			if !m.EquipmentDropped && mobHasEquipment(m) {
 				m.EquipmentDropped = true
 				equipmentDrops = append(equipmentDrops, mobEquipmentDrop{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, equipment: m.Equipment})
+			}
+			if m.Kind == mobArmorStand && m.ArmorStandDropStandItem && !m.ArmorStandItemDropped {
+				// ArmorStand.brokenByPlayer：破坏时把带自定义名称的盔甲架物品
+				// 放回地面；爆炸只掉装备，因此由破坏来源决定该标记。
+				m.ArmorStandItemDropped = true
+				if stack, err := item.FromName("minecraft:armor_stand", 1); err == nil {
+					stack.CustomName = m.CustomName
+					storageDrops = append(storageDrops, mobStorageDrop{
+						dim: m.Dim, x: m.X, y: m.Y, z: m.Z, stacks: []item.Stack{stack},
+					})
+				}
 			}
 			if !m.AllayHeld.IsEmpty() && s.itemsEnabled {
 				// 携带中的 Allay 死亡时把物品放回地面（清空 AllayHeld 保证

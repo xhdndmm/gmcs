@@ -64,7 +64,9 @@ func (s *Server) handleDataMutation(player *session, source commandSource, field
 		for _, key := range orderedCommandEntityFields(values) {
 			action := "set"
 			if strings.EqualFold(key, "Inventory") ||
-				(entity.kind == commandEntityMob && entity.isMannequin() && strings.EqualFold(key, "equipment")) {
+				(entity.kind == commandEntityMob && entity.isMannequin() && strings.EqualFold(key, "equipment")) ||
+				(entity.kind == commandEntityMob && entity.mob != nil && entity.mob.Kind == mobArmorStand &&
+					(strings.EqualFold(key, "equipment") || strings.EqualFold(key, "pose"))) {
 				action = "merge"
 			}
 			if err := s.setCommandEntityField(entity, key, values[key], action); err != nil {
@@ -954,20 +956,41 @@ func (s *Server) setCommandEntityField(entity commandEntity, key, value, action 
 		if m.Glowing {
 			flags |= 0x40
 		}
+		if m.Kind == mobArmorStand && m.ArmorStandInvisible {
+			flags |= armorStandSharedInvisibleFlag
+		}
 		packet := protocol.EncodeEntityMetadataByte(m.ID, 0, flags)
 		dim, x, z := m.Dim, m.X, m.Z
 		s.entityMu.Unlock()
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 		return nil
 	}
-	if entity.kind == commandEntityMob && entity.isMannequin() {
+	if entity.kind == commandEntityMob && entity.mob != nil && entity.mob.Kind == mobArmorStand {
 		if strings.HasPrefix(normalizedKey, "equipment.") {
-			slot, ok := mannequinEquipmentSlot(strings.TrimPrefix(normalizedKey, "equipment."))
+			slot, ok := mobEquipmentSlot(strings.TrimPrefix(normalizedKey, "equipment."))
 			if !ok {
 				return fmt.Errorf("未知 equipment 槽位：%s", key)
 			}
-			return s.setMannequinEquipmentField(entity,
-				"{"+mannequinEquipmentSlotNames[slot]+":"+value+"}", "merge")
+			return s.setMobEquipmentField(entity,
+				"{"+mobEquipmentSlotNames[slot]+":"+value+"}", "merge")
+		}
+		switch normalizedKey {
+		case "invisible", "small", "showarms", "nobaseplate", "marker",
+			"disabledslots", "pose", "equipment":
+			return s.setArmorStandCommandField(entity, key, value, action)
+		}
+		if strings.HasPrefix(normalizedKey, "pose.") {
+			return s.setArmorStandCommandField(entity, key, value, action)
+		}
+	}
+	if entity.kind == commandEntityMob && entity.isMannequin() {
+		if strings.HasPrefix(normalizedKey, "equipment.") {
+			slot, ok := mobEquipmentSlot(strings.TrimPrefix(normalizedKey, "equipment."))
+			if !ok {
+				return fmt.Errorf("未知 equipment 槽位：%s", key)
+			}
+			return s.setMobEquipmentField(entity,
+				"{"+mobEquipmentSlotNames[slot]+":"+value+"}", "merge")
 		}
 		switch normalizedKey {
 		case "hidden_layers", "main_hand", "pose", "immovable",
@@ -1120,7 +1143,7 @@ func (s *Server) setCommandEntityField(entity commandEntity, key, value, action 
 
 func (s *Server) setMannequinCommandField(entity commandEntity, key, value, action string) error {
 	if key == "equipment" {
-		return s.setMannequinEquipmentField(entity, value, action)
+		return s.setMobEquipmentField(entity, value, action)
 	}
 	if action != "set" {
 		return fmt.Errorf("Mannequin 字段只支持 set")
@@ -1250,11 +1273,11 @@ func parseMannequinHiddenLayers(value string) (byte, error) {
 	return mannequinVisibleLayersFromHidden(parsed), nil
 }
 
-// mannequinEquipmentSlot 把 LivingEntity equipment compound 的槽位名映射为
+// mobEquipmentSlot 把 LivingEntity equipment compound 的槽位名映射为
 // 协议装备槽。
-func mannequinEquipmentSlot(key string) (int, bool) {
+func mobEquipmentSlot(key string) (int, bool) {
 	key = strings.ToLower(strings.Trim(strings.TrimSpace(key), `"'`))
-	for slot, name := range mannequinEquipmentSlotNames {
+	for slot, name := range mobEquipmentSlotNames {
 		if name == key {
 			return slot, true
 		}
@@ -1262,9 +1285,9 @@ func mannequinEquipmentSlot(key string) (int, bool) {
 	return 0, false
 }
 
-// parseMannequinEquipmentStack 解析 equipment 单个槽位的物品 compound。
+// parseMobEquipmentStack 解析 equipment 单个槽位的物品 compound。
 // 空复合值或 minecraft:air 表示清空该槽。
-func parseMannequinEquipmentStack(value string) (item.Stack, error) {
+func parseMobEquipmentStack(value string) (item.Stack, error) {
 	raw := strings.Trim(strings.TrimSpace(value), `"'`)
 	if raw == "" || raw == "{}" {
 		return item.Empty(), nil
@@ -1298,9 +1321,9 @@ func parseMannequinEquipmentStack(value string) (item.Stack, error) {
 	return stack, nil
 }
 
-// parseMannequinEquipment 解析 equipment 复合值；返回的 map 只包含显式出现的
+// parseMobEquipment 解析 equipment 复合值；返回的 map 只包含显式出现的
 // 槽位，供 merge 语义使用。
-func parseMannequinEquipment(value string) (map[int]item.Stack, error) {
+func parseMobEquipment(value string) (map[int]item.Stack, error) {
 	raw := strings.TrimSpace(value)
 	if raw == "" || raw == "{}" {
 		return map[int]item.Stack{}, nil
@@ -1311,11 +1334,11 @@ func parseMannequinEquipment(value string) (map[int]item.Stack, error) {
 	}
 	updates := make(map[int]item.Stack, len(fields))
 	for key, stackValue := range fields {
-		slot, ok := mannequinEquipmentSlot(key)
+		slot, ok := mobEquipmentSlot(key)
 		if !ok {
 			return nil, fmt.Errorf("未知 equipment 槽位：%s", key)
 		}
-		stack, stackErr := parseMannequinEquipmentStack(stackValue)
+		stack, stackErr := parseMobEquipmentStack(stackValue)
 		if stackErr != nil {
 			return nil, stackErr
 		}
@@ -1324,9 +1347,9 @@ func parseMannequinEquipment(value string) (map[int]item.Stack, error) {
 	return updates, nil
 }
 
-// mannequinEquipmentSyncPacket 总是编码全部 7 个装备槽，因此把最后一个槽位
+// mobEquipmentSyncPacket 总是编码全部 7 个装备槽，因此把最后一个槽位
 // 清空时客户端也能收到更新（mobEquipmentPacket 在全部为空时返回 nil）。
-func mannequinEquipmentSyncPacket(m *mob) []byte {
+func mobEquipmentSyncPacket(m *mob) []byte {
 	entries := make([]protocol.EquipmentSlotEntry, 0, protocol.EquipmentSlotCount)
 	for slot := byte(0); slot < protocol.EquipmentSlotCount; slot++ {
 		entries = append(entries, protocol.EquipmentSlotEntry{
@@ -1337,19 +1360,19 @@ func mannequinEquipmentSyncPacket(m *mob) []byte {
 	return protocol.EncodeSetEquipment(m.ID, entries)
 }
 
-// setMannequinEquipmentField 实现 /data merge|modify 的 equipment 路径。
+// setMobEquipmentField 实现 /data merge|modify 的 equipment 路径。
 // set 先清空全部槽位；merge 只覆盖显式出现的槽位。
-func (s *Server) setMannequinEquipmentField(entity commandEntity, value, action string) error {
+func (s *Server) setMobEquipmentField(entity commandEntity, value, action string) error {
 	if action != "set" && action != "merge" {
 		return fmt.Errorf("equipment 只支持 set/merge")
 	}
-	updates, err := parseMannequinEquipment(value)
+	updates, err := parseMobEquipment(value)
 	if err != nil {
 		return err
 	}
 	s.entityMu.Lock()
 	m := s.mobs[entity.id]
-	if m == nil || m != entity.mob || m.Kind != mobMannequin {
+	if m == nil || m != entity.mob || (m.Kind != mobMannequin && m.Kind != mobArmorStand) {
 		s.entityMu.Unlock()
 		return fmt.Errorf("实体已不存在")
 	}
@@ -1361,10 +1384,166 @@ func (s *Server) setMannequinEquipmentField(entity commandEntity, value, action 
 	for slot, stack := range updates {
 		m.Equipment[slot] = stack
 	}
-	packet := mannequinEquipmentSyncPacket(m)
+	packet := mobEquipmentSyncPacket(m)
 	dim, x, z := m.Dim, m.X, m.Z
 	s.entityMu.Unlock()
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	return nil
+}
+
+// armorStandPoseIndex 返回 Pose 复合值键对应的姿态下标；大小写不敏感。
+func armorStandPoseIndex(name string) (int, bool) {
+	for index, candidate := range armorStandPoseNBTNames {
+		if strings.EqualFold(strings.TrimSpace(name), candidate) {
+			return index, true
+		}
+	}
+	return 0, false
+}
+
+// parseArmorStandPoseRotation 解析 Pose 的单个 [x,y,z] 旋转。
+func parseArmorStandPoseRotation(value string) ([3]float32, error) {
+	values, err := parseCommandFloatList(value, 3)
+	if err != nil {
+		return [3]float32{}, err
+	}
+	return [3]float32{float32(values[0]), float32(values[1]), float32(values[2])}, nil
+}
+
+// parseArmorStandPoseUpdates 解析 Pose 复合值；只返回显式出现的分量。
+func parseArmorStandPoseUpdates(value string) (map[int][3]float32, error) {
+	raw := strings.TrimSpace(value)
+	if raw == "" || raw == "{}" {
+		return map[int][3]float32{}, nil
+	}
+	fields, err := parseSimpleSNBT(raw)
+	if err != nil {
+		return nil, fmt.Errorf("Pose 无效：%w", err)
+	}
+	updates := make(map[int][3]float32, len(fields))
+	for key, rotationValue := range fields {
+		index, ok := armorStandPoseIndex(key)
+		if !ok {
+			return nil, fmt.Errorf("未知 Pose 分量：%s", key)
+		}
+		rotation, rotationErr := parseArmorStandPoseRotation(rotationValue)
+		if rotationErr != nil {
+			return nil, fmt.Errorf("Pose.%s 无效：%w", key, rotationErr)
+		}
+		updates[index] = rotation
+	}
+	return updates, nil
+}
+
+// setArmorStandCommandField 实现 /data merge|modify 的 ArmorStand 字段。
+// 字段名沿用原版 NBT：Invisible/Small/ShowArms/NoBasePlate/Marker/
+// DisabledSlots/Pose，以及 LivingEntity 的 Equipment。
+func (s *Server) setArmorStandCommandField(entity commandEntity, key, value, action string) error {
+	if entity.kind != commandEntityMob || entity.mob == nil {
+		return fmt.Errorf("该实体没有 ArmorStand 字段")
+	}
+	normalized := strings.ToLower(strings.TrimSpace(key))
+	if normalized == "equipment" {
+		return s.setMobEquipmentField(entity, value, action)
+	}
+	if strings.HasPrefix(normalized, "equipment.") {
+		slot, ok := mobEquipmentSlot(strings.TrimPrefix(normalized, "equipment."))
+		if !ok {
+			return fmt.Errorf("未知 equipment 槽位：%s", key)
+		}
+		return s.setMobEquipmentField(entity,
+			"{"+mobEquipmentSlotNames[slot]+":"+value+"}", "merge")
+	}
+	if normalized == "disabledslots" {
+		parsed, err := parseCommandInt32(value)
+		if err != nil {
+			return fmt.Errorf("DisabledSlots 无效：%s", value)
+		}
+		return s.applyArmorStandCommand(entity, func(m *mob) [][]byte {
+			m.ArmorStandDisabledSlots = parsed
+			return armorStandStateMetadataPackets(m)
+		})
+	}
+	if normalized == "invisible" || normalized == "small" || normalized == "showarms" ||
+		normalized == "nobaseplate" || normalized == "marker" {
+		parsed, err := parseSNBTBool(value)
+		if err != nil {
+			return fmt.Errorf("%s 无效：%s", key, value)
+		}
+		var flag byte
+		switch normalized {
+		case "small":
+			flag = armorStandFlagSmall
+		case "showarms":
+			flag = armorStandFlagShowArms
+		case "nobaseplate":
+			flag = armorStandFlagNoBasePlate
+		case "marker":
+			flag = armorStandFlagMarker
+		}
+		return s.applyArmorStandCommand(entity, func(m *mob) [][]byte {
+			if normalized == "invisible" {
+				m.ArmorStandInvisible = parsed
+				return [][]byte{protocol.EncodeEntityMetadataByte(m.ID, 0, armorStandSharedFlags(m))}
+			}
+			if parsed {
+				m.ArmorStandFlags |= flag
+			} else {
+				m.ArmorStandFlags &^= flag
+			}
+			return armorStandStateMetadataPackets(m)
+		})
+	}
+	if normalized == "pose" || strings.HasPrefix(normalized, "pose.") {
+		var updates map[int][3]float32
+		if normalized == "pose" {
+			parsed, err := parseArmorStandPoseUpdates(value)
+			if err != nil {
+				return err
+			}
+			updates = parsed
+		} else {
+			index, ok := armorStandPoseIndex(strings.TrimSpace(key)[len("pose."):])
+			if !ok {
+				return fmt.Errorf("未知 Pose 分量：%s", key)
+			}
+			rotation, err := parseArmorStandPoseRotation(value)
+			if err != nil {
+				return fmt.Errorf("Pose.%s 无效：%w", strings.TrimSpace(key)[len("pose."):], err)
+			}
+			updates = map[int][3]float32{index: rotation}
+		}
+		fullPose := normalized == "pose"
+		return s.applyArmorStandCommand(entity, func(m *mob) [][]byte {
+			if fullPose && action == "set" {
+				m.ArmorStandPose = armorStandDefaultPose()
+			}
+			for index, rotation := range updates {
+				m.ArmorStandPose[index] = rotation
+			}
+			return armorStandStateMetadataPackets(m)
+		})
+	}
+	return fmt.Errorf("暂不支持的 ArmorStand 数据路径：%s", key)
+}
+
+// applyArmorStandCommand 在实体锁内确认目标仍是 ArmorStand，执行修改并
+// 在锁外广播返回的元数据包。
+func (s *Server) applyArmorStandCommand(entity commandEntity, apply func(*mob) [][]byte) error {
+	s.entityMu.Lock()
+	m := s.mobs[entity.id]
+	if m == nil || m != entity.mob || m.Kind != mobArmorStand || m.Dead {
+		s.entityMu.Unlock()
+		return fmt.Errorf("实体已不存在")
+	}
+	packets := apply(m)
+	dim, x, z := m.Dim, m.X, m.Z
+	s.entityMu.Unlock()
+	for _, packet := range packets {
+		if packet != nil {
+			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		}
+	}
 	return nil
 }
 
@@ -1540,15 +1719,15 @@ func (s *Server) removeCommandEntityField(entity commandEntity, path string) err
 	if entity.kind == commandEntityMob && entity.isMannequin() {
 		lower := strings.ToLower(strings.TrimSpace(path))
 		if lower == "equipment" {
-			return s.setMannequinEquipmentField(entity, "{}", "set")
+			return s.setMobEquipmentField(entity, "{}", "set")
 		}
 		if strings.HasPrefix(lower, "equipment.") {
-			slot, ok := mannequinEquipmentSlot(strings.TrimPrefix(lower, "equipment."))
+			slot, ok := mobEquipmentSlot(strings.TrimPrefix(lower, "equipment."))
 			if !ok {
 				return fmt.Errorf("未知 equipment 槽位：%s", path)
 			}
-			return s.setMannequinEquipmentField(entity,
-				"{"+mannequinEquipmentSlotNames[slot]+":{}}", "merge")
+			return s.setMobEquipmentField(entity,
+				"{"+mobEquipmentSlotNames[slot]+":{}}", "merge")
 		}
 	}
 	if entity.kind == commandEntityMob && entity.mob != nil {
@@ -1578,6 +1757,32 @@ func (s *Server) removeCommandEntityField(entity commandEntity, path string) err
 			"profile":          "{}",
 		}
 		if value, ok := defaults[strings.ToLower(path)]; ok {
+			return s.setCommandEntityField(entity, path, value, "set")
+		}
+	}
+	if entity.kind == commandEntityMob && entity.mob != nil && entity.mob.Kind == mobArmorStand {
+		lower := strings.ToLower(strings.TrimSpace(path))
+		if lower == "equipment" {
+			return s.setMobEquipmentField(entity, "{}", "set")
+		}
+		if strings.HasPrefix(lower, "equipment.") {
+			slot, ok := mobEquipmentSlot(strings.TrimPrefix(lower, "equipment."))
+			if !ok {
+				return fmt.Errorf("未知 equipment 槽位：%s", path)
+			}
+			return s.setMobEquipmentField(entity,
+				"{"+mobEquipmentSlotNames[slot]+":{}}", "merge")
+		}
+		defaults := map[string]string{
+			"invisible":     "0b",
+			"small":         "0b",
+			"showarms":      "0b",
+			"nobaseplate":   "0b",
+			"marker":        "0b",
+			"disabledslots": "0",
+			"pose":          formatArmorStandPose(armorStandDefaultPose()),
+		}
+		if value, ok := defaults[lower]; ok {
 			return s.setCommandEntityField(entity, path, value, "set")
 		}
 	}

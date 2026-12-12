@@ -249,6 +249,10 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	if s.tryUseInteraction(player, details) {
 		return
 	}
+	// 盔甲架：按点击槽位/物品装备槽交换装备（原版 ArmorStand.interactAt）。
+	if s.tryArmorStandInteraction(player, details) {
+		return
+	}
 	// 已驯服的狼：主人手持剪刀右键取下狼铠（原版 Entity.attemptToShearEquipment）。
 	if s.tryShearWolfArmor(player, details) {
 		return
@@ -611,6 +615,106 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	for _, packet := range packets {
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	}
+}
+
+// tryArmorStandInteraction 实现 1.21.11 ArmorStand.interactAt 的装备交换：
+// 手持物品放入 getEquipmentSlotForItem 选出的槽位（盔甲按部位、盾牌副手，
+// 其余主手），空手移除点击到的已装备槽位。DisabledSlots 的交互、取出、
+// 放入位与“未显示手臂时禁用手部槽”都按原版处理。
+func (s *Server) tryArmorStandInteraction(player *session, details protocol.InteractDetails) bool {
+	if player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
+	handSlot := player.selectedHotbarSlot()
+	if details.Hand == 1 {
+		handSlot = item.SlotOffhand
+	}
+	held := player.inventory.Get(handSlot)
+	// 命名牌与牵引绳由 handleInteract 的通用路径处理，ArmorStand.interactAt
+	// 对命名牌返回 PASS。
+	if isItem(held, "minecraft:name_tag") || isItem(held, "minecraft:lead") {
+		return false
+	}
+	px, py, pz, _, _ := player.playerPosition()
+	s.entityMu.Lock()
+	m := s.mobs[details.TargetID]
+	if m == nil || m.Dead || m.Kind != mobArmorStand || m.Dim != player.dimensionID() ||
+		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
+		s.entityMu.Unlock()
+		return false
+	}
+	if m.ArmorStandFlags&armorStandFlagMarker != 0 {
+		// ArmorStand.interactAt 对 Marker 返回 PASS，不能交换装备。
+		s.entityMu.Unlock()
+		return true
+	}
+	clickedY := m.Y + 1
+	if details.Action == protocol.InteractActionInteractAt {
+		clickedY = float64(details.TargetY)
+	}
+	handChanged := false
+	equipmentChanged := false
+	if !held.IsEmpty() {
+		slot := armorStandEquipmentSlotForItem(m, held)
+		if !armorStandSlotDisabled(m, slot) {
+			equipmentChanged, handChanged = armorStandSwapItem(player, m, slot, held, handSlot)
+		}
+	} else {
+		slot := armorStandClickedSlot(m, clickedY)
+		if armorStandSlotDisabled(m, slot) {
+			// 原版在点击槽被禁用时回退到物品默认槽（空手时是主手）。
+			slot = armorStandEquipmentSlotForItem(m, item.Empty())
+		}
+		if !m.Equipment[slot].IsEmpty() {
+			equipmentChanged, handChanged = armorStandSwapItem(player, m, slot, held, handSlot)
+		}
+	}
+	var packet []byte
+	if equipmentChanged {
+		packet = mobEquipmentSyncPacket(m)
+	}
+	dim, x, z := m.Dim, m.X, m.Z
+	s.entityMu.Unlock()
+	if handChanged {
+		player.syncInventorySlot(handSlot)
+	}
+	if packet != nil {
+		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	}
+	return true
+}
+
+// armorStandSwapItem 对应 ArmorStand.swapItem：检查取出/放入禁用位，
+// 创造模式复制 1 件而不消耗手持物品；多于 1 件时只装备 1 件；否则与
+// 玩家手持槽互换。
+func armorStandSwapItem(player *session, m *mob, slot int, held item.Stack, handSlot int) (equipmentChanged, handChanged bool) {
+	current := m.Equipment[slot]
+	if !current.IsEmpty() && armorStandTakeDisabled(m, slot) {
+		return false, false
+	}
+	if current.IsEmpty() && armorStandPutDisabled(m, slot) {
+		return false, false
+	}
+	if player.gameModeID() == uint8(config.GameModeCreative) && current.IsEmpty() && !held.IsEmpty() {
+		equipped := held
+		equipped.Count = 1
+		m.Equipment[slot] = equipped
+		return true, false
+	}
+	if !held.IsEmpty() && held.Count > 1 {
+		if !current.IsEmpty() {
+			return false, false
+		}
+		equipped := held
+		equipped.Count = 1
+		m.Equipment[slot] = equipped
+		held.Count--
+		player.inventory.Set(handSlot, held)
+		return true, true
+	}
+	m.Equipment[slot] = held
+	player.inventory.Set(handSlot, current)
+	return true, true
 }
 
 // mobAcceptsFood 报告物品是否属于该生物的食用标签。

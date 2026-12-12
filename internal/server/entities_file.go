@@ -312,6 +312,28 @@ func clampStoredInt(v, minValue, maxValue int) int {
 	return v
 }
 
+// armorStandPoseRecord 是 ArmorStand NBT Pose 的 JSON 形式。ArmorStandRecord
+// 只对盔甲架非 nil，旧存档缺少该字段时使用原版默认姿态。
+type armorStandPoseRecord struct {
+	Head     [3]float32 `json:"head"`
+	Body     [3]float32 `json:"body"`
+	LeftArm  [3]float32 `json:"left_arm"`
+	RightArm [3]float32 `json:"right_arm"`
+	LeftLeg  [3]float32 `json:"left_leg"`
+	RightLeg [3]float32 `json:"right_leg"`
+}
+
+// armorStandRecord 对应 ArmorStand.addAdditionalSaveData 的专有字段。
+type armorStandRecord struct {
+	Invisible     bool                 `json:"invisible,omitempty"`
+	Small         bool                 `json:"small,omitempty"`
+	ShowArms      bool                 `json:"show_arms,omitempty"`
+	NoBasePlate   bool                 `json:"no_base_plate,omitempty"`
+	Marker        bool                 `json:"marker,omitempty"`
+	DisabledSlots int32                `json:"disabled_slots,omitempty"`
+	Pose          armorStandPoseRecord `json:"pose"`
+}
+
 type mobRecord struct {
 	Type   string  `json:"type"`
 	UUID   string  `json:"uuid"`
@@ -407,6 +429,8 @@ type mobRecord struct {
 	Owner   string `json:"owner,omitempty"`
 	// Equipment 是生物装备槽（协议顺序 0–5）。
 	Equipment []playerItem `json:"equipment,omitempty"`
+	// ArmorStand 只对 minecraft:armor_stand 写入；nil 表示非盔甲架或旧存档。
+	ArmorStand *armorStandRecord `json:"armor_stand,omitempty"`
 	// Mannequin 的装饰状态；旧存档缺省时使用官方默认值。
 	// MannequinHiddenLayers 是 hidden_layers 位掩码（bit=1 隐藏）；运行时
 	// 的 MannequinLayers 保存它的反码（bit=1 显示），与同步元数据一致。
@@ -464,6 +488,29 @@ func storedMannequinDescription(m *mob) string {
 		return ""
 	}
 	return m.MannequinDescription
+}
+
+// storedArmorStand 返回盔甲架的持久化状态；其他生物返回 nil。
+func storedArmorStand(m *mob) *armorStandRecord {
+	if m == nil || m.Kind != mobArmorStand {
+		return nil
+	}
+	return &armorStandRecord{
+		Invisible:     m.ArmorStandInvisible,
+		Small:         m.ArmorStandFlags&armorStandFlagSmall != 0,
+		ShowArms:      m.ArmorStandFlags&armorStandFlagShowArms != 0,
+		NoBasePlate:   m.ArmorStandFlags&armorStandFlagNoBasePlate != 0,
+		Marker:        m.ArmorStandFlags&armorStandFlagMarker != 0,
+		DisabledSlots: m.ArmorStandDisabledSlots,
+		Pose: armorStandPoseRecord{
+			Head:     m.ArmorStandPose[armorStandPoseHead],
+			Body:     m.ArmorStandPose[armorStandPoseBody],
+			LeftArm:  m.ArmorStandPose[armorStandPoseLeftArm],
+			RightArm: m.ArmorStandPose[armorStandPoseRightArm],
+			LeftLeg:  m.ArmorStandPose[armorStandPoseLeftLeg],
+			RightLeg: m.ArmorStandPose[armorStandPoseRightLeg],
+		},
+	}
 }
 
 // storedMobEquipment 把生物装备槽转为持久化记录（空槽省略）。
@@ -710,6 +757,7 @@ func (s *Server) saveEntities() error {
 			Sitting:                    m.Sitting,
 			Owner:                      m.Owner,
 			Equipment:                  storedMobEquipment(m),
+			ArmorStand:                 storedArmorStand(m),
 			MannequinConfigured:        true,
 			MannequinHiddenLayers:      storedMannequinHiddenLayers(m),
 			MannequinMainHand:          m.MannequinMainHand,
@@ -1108,6 +1156,32 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			if m.CarriedBlock == 0 && record.CarriedBlockState != "" {
 				if state, ok := registry.BlockStateIDs[record.CarriedBlockState]; ok {
 					m.CarriedBlock = state
+				}
+			}
+		}
+		if kind == mobArmorStand {
+			// 旧存档缺少 armor_stand 时使用 defineSynchedData 的默认 flags/姿态。
+			m.ArmorStandPose = armorStandDefaultPose()
+			if record.ArmorStand != nil {
+				saved := record.ArmorStand
+				m.ArmorStandInvisible = saved.Invisible
+				m.ArmorStandDisabledSlots = saved.DisabledSlots
+				m.ArmorStandFlags = 0
+				if saved.Small {
+					m.ArmorStandFlags |= armorStandFlagSmall
+				}
+				if saved.ShowArms {
+					m.ArmorStandFlags |= armorStandFlagShowArms
+				}
+				if saved.NoBasePlate {
+					m.ArmorStandFlags |= armorStandFlagNoBasePlate
+				}
+				if saved.Marker {
+					m.ArmorStandFlags |= armorStandFlagMarker
+				}
+				m.ArmorStandPose = [6][3]float32{
+					saved.Pose.Head, saved.Pose.Body, saved.Pose.LeftArm,
+					saved.Pose.RightArm, saved.Pose.LeftLeg, saved.Pose.RightLeg,
 				}
 			}
 		}
