@@ -104,6 +104,12 @@ type session struct {
 	// profileProperties 是会话服务器返回的玩家属性（在线模式）。
 	profileProperties []protocol.GameProfileProperty
 
+	// cookieMu 保护连接级 cookie 存储与待返回请求：读循环写入，
+	// 服务器 API/测试读取。
+	cookieMu       sync.Mutex
+	cookies        map[string][]byte
+	pendingCookies map[string]struct{}
+
 	// chatMu 保护聊天相关状态（chatSession/chatChain/chatLastSeen/
 	// chatGlobalIndex）：会话读循环写入，广播路径（其他玩家的 goroutine）
 	// 读取或记录待确认消息。
@@ -156,6 +162,14 @@ type session struct {
 	eatingSlot   int
 	eatingItemID int32
 	eatDeadline  time.Time
+	// useYaw/usePitch 是最近一次 Use Item 包携带的朝向。原版在开始使用物品
+	// 时记录朝向（拉弓/投三叉戟的射线方向）；这里用于发射/弹射方向判定，
+	// 避免仅依赖可能滞后的移动包。useRotationSet=false 时回退到当前朝向。
+	useYaw         float32
+	usePitch       float32
+	usePoseYaw     float32
+	usePosePitch   float32
+	useRotationSet bool
 	// 刷子考古状态（原版 BrushableBlock 的使用过程）：brushing 为进行中，
 	// brushDim/brushPos 是目标方块，brushSlot/brushItemID 校验手持物品，
 	// brushStart 是开始时刻，brushDusted 是已写入方块的 dusted 阶段。

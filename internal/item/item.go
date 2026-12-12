@@ -363,7 +363,16 @@ func (s Stack) componentIDs() []int32 {
 
 // appendComponent 追加单个组件（组件 ID + 负载）。调用方保证 ID 来自
 // componentIDs，因此这里总是能写出内容。
+//
+// 专用字段为空、但 Components 中保存了同 ID 的原始负载时优先写原始负载：
+// 它可能来自 Set Creative Slot 的客户端补丁，无法用专用字段精确表达
+// （例如复合文本组件的 custom_name）。专用字段有值时仍以专用字段为准，
+// 保证服务器修改（附魔/耐久/改名）后的编码一致。
 func (s Stack) appendComponent(dst []byte, id int32) []byte {
+	if payload, ok := s.rawComponentPayload(id); ok {
+		dst = protocol.AppendVarInt(dst, id)
+		return append(dst, payload...)
+	}
 	switch id {
 	case damageComponentID:
 		dst = protocol.AppendVarInt(dst, id)
@@ -392,6 +401,42 @@ func (s Stack) appendComponent(dst []byte, id int32) []byte {
 	}
 	dst = protocol.AppendVarInt(dst, id)
 	return append(dst, payload...)
+}
+
+// rawComponentPayload 返回该组件应原样写出的负载。专用字段已经表达了
+// 同一组件时返回 false，由 appendComponent 的 switch 写出专用字段。
+func (s Stack) rawComponentPayload(id int32) ([]byte, bool) {
+	switch id {
+	case damageComponentID:
+		if s.Damage > 0 {
+			return nil, false
+		}
+	case customNameComponentID:
+		if s.CustomName != "" {
+			return nil, false
+		}
+	case enchantmentsComponentID:
+		if len(s.Enchantments) > 0 && !registry.HasStoredEnchantments(s.ItemID) {
+			return nil, false
+		}
+	case storedEnchantmentsComponentID:
+		if len(s.Enchantments) > 0 && registry.HasStoredEnchantments(s.ItemID) {
+			return nil, false
+		}
+	case repairCostComponentID:
+		if s.RepairCost > 0 {
+			return nil, false
+		}
+	case potionContentsComponentID:
+		if s.PotionID > 0 {
+			return nil, false
+		}
+	case trimComponentID:
+		if _, _, hasTrim := s.trimHolders(); hasTrim {
+			return nil, false
+		}
+	}
+	return s.Component(id)
 }
 
 // trimHolders 解析纹饰组件的两个 Holder 注册表 ID（未加 1 的原始 ID）。

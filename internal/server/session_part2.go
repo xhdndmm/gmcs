@@ -644,11 +644,15 @@ func (s *session) runOnlineAuthentication() bool {
 func (s *session) runConfiguration() bool {
 	s.configurationDeadline = time.Now().Add(configurationStageTimeout)
 	s.configurationPackets = 0
-	if err := s.writePackets(
+	initial := [][]byte{
 		protocol.EncodeBrand(s.server.config.VersionName),
 		protocol.EncodeFeatureFlags([]string{"minecraft:vanilla"}),
 		protocol.EncodeKnownPacks([]protocol.KnownPack{corePack}),
-	); err != nil {
+	}
+	if len(s.server.serverLinks) > 0 {
+		initial = append(initial, protocol.EncodeConfigurationServerLinks(s.server.serverLinks))
+	}
+	if err := s.writePackets(initial...); err != nil {
 		return false
 	}
 
@@ -679,6 +683,8 @@ func (s *session) runConfiguration() bool {
 				return false
 			}
 			return s.awaitConfigurationFinished()
+		case protocol.ConfigServerboundPacketIDCookieResponse:
+			s.handleCookieResponse(packet)
 		case protocol.ConfigPacketIDClientInformation:
 			if info, err := protocol.ParseClientInformation(packet); err == nil {
 				s.setClientInfo(info)
@@ -757,6 +763,8 @@ func (s *session) awaitConfigurationFinished() bool {
 				return false
 			}
 			return true
+		case protocol.ConfigServerboundPacketIDCookieResponse:
+			s.handleCookieResponse(packet)
 		case protocol.ConfigPacketIDClientInformation:
 			if info, err := protocol.ParseClientInformation(packet); err == nil {
 				s.setClientInfo(info)

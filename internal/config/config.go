@@ -18,6 +18,28 @@ import (
 	"time"
 )
 
+// ServerLink 是服务器列表界面展示的一条链接。
+//
+// Type 为原版已知链接类型（bug_report、community_guidelines、support、
+// status、feedback、community、website、forums、news、announcements）时
+// 客户端使用本地化名称；Type 为空时使用 Label 作为自定义名称。
+// URL 是点击后打开的地址。
+//
+// JSON 示例：
+//
+//	"server_links": [
+//	  {"type": "bug_report", "url": "https://example.com/bugs"},
+//	  {"label": "Community", "url": "https://example.com/community"}
+//	]
+//
+// 配置项在服务器启动时校验，不合法时服务器拒绝启动（避免客户端收到
+// 无法解析的链接列表）。
+type ServerLink struct {
+	Type  string `json:"type,omitempty"`
+	Label string `json:"label,omitempty"`
+	URL   string `json:"url"`
+}
+
 // StringList 是一个字符串列表，允许在 JSON 中写成数组或单个字符串。
 // 例如 "ops": "Alice" 等价于 "ops": ["Alice"]，
 // 避免把单个值写成字符串导致服务器无法启动。
@@ -105,6 +127,9 @@ type Config struct {
 	// StartingItems 是新玩家进入世界时获得的物品（命名空间 ID）。
 	// JSON 中可写数组或单个字符串。
 	StartingItems StringList `json:"starting_items"`
+	// ServerLinks 是服务器列表界面展示的链接（原版 Server Links 包）。
+	// 空列表表示不发送该包。
+	ServerLinks []ServerLink `json:"server_links,omitempty"`
 	// Ops 是管理员玩家名列表：名单中的玩家可以使用管理命令（按权限等级
 	// 过滤）。列表项支持 "name"（等价 name:4，与原版 /op 相同）与
 	// "name:level"（level 1–4，例如 "Alice:2"），命令要求等级见
@@ -266,6 +291,14 @@ func (c Config) Validate() error {
 	}
 	if c.OnlineMode && c.SessionServerURL == "" {
 		return fmt.Errorf("session server URL must not be empty in online mode")
+	}
+	for i, link := range c.ServerLinks {
+		if link.URL == "" {
+			return fmt.Errorf("server_links[%d] URL must not be empty", i)
+		}
+		if link.Type == "" && link.Label == "" {
+			return fmt.Errorf("server_links[%d] must set type or label", i)
+		}
 	}
 	if c.LogLevel != "" {
 		var level slog.Level

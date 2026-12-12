@@ -163,7 +163,8 @@ func (s *Server) firePlayerBow(player *session) {
 		consumeArrow(player, arrowSlot)
 	}
 
-	x, y, z, yaw, pitch := player.playerPosition()
+	x, y, z, _, _ := player.playerPosition()
+	yaw, pitch := player.useDirection()
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180
 	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
@@ -222,7 +223,8 @@ func (s *Server) firePlayerTrident(player *session) {
 	}
 	// 激流：水中或雨中释放时直接把玩家沿视线方向弹射，不生成三叉戟实体。
 	if riptide := enchantLevel(trident, enchants().riptide); riptide > 0 {
-		x, y, z, yaw, pitch := player.playerPosition()
+		x, y, z, _, _ := player.playerPosition()
+		yaw, pitch := player.useDirection()
 		w := s.worldFor(player.dimensionID())
 		wet := feetInWater(w, x, y, z) || s.entityInRain(player.dimensionID(), x, y, z, y+1.8)
 		if wet {
@@ -244,7 +246,8 @@ func (s *Server) firePlayerTrident(player *session) {
 			return
 		}
 	}
-	x, y, z, yaw, pitch := player.playerPosition()
+	x, y, z, _, _ := player.playerPosition()
+	yaw, pitch := player.useDirection()
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180
 	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
@@ -310,7 +313,8 @@ func (s *Server) firePlayerCrossbow(player *session) {
 		if !creative {
 			consumeArrow(player, fireworkSlot)
 		}
-		x, y, z, yaw, pitch := player.playerPosition()
+		x, y, z, _, _ := player.playerPosition()
+		yaw, pitch := player.useDirection()
 		yawRad := float64(yaw) * math.Pi / 180
 		pitchRad := float64(pitch) * math.Pi / 180
 		projectile := s.spawnProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
@@ -346,7 +350,8 @@ func (s *Server) firePlayerCrossbow(player *session) {
 		consumeArrow(player, arrowSlot)
 	}
 
-	x, y, z, yaw, pitch := player.playerPosition()
+	x, y, z, _, _ := player.playerPosition()
+	yaw, pitch := player.useDirection()
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180
 	dirY := -math.Sin(pitchRad)

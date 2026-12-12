@@ -634,7 +634,12 @@ func (s *session) playReadLoop() {
 				continue
 			}
 			s.markBlockChangedAck(use.Sequence)
-			s.server.handleUseItem(s, use.Hand)
+			s.server.handleUseItemRotation(s, use.Hand, use.Yaw, use.Pitch)
+		case protocol.PlayServerboundPacketIDCookieResponse:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 交互洪泛（cookie 响应）
+			}
+			s.handleCookieResponse(packet)
 		case protocol.PlayServerboundPacketIDClientInformation:
 			if info, err := protocol.ParseClientInformation(packet); err == nil {
 				oldInfo := s.setClientInfo(info)

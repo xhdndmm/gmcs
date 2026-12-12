@@ -1144,9 +1144,7 @@ func (s *Server) handleSetCreativeSlot(player *session, slot int, itemID int32, 
 		return // 与原版一致：超过堆叠上限的设置被忽略
 	}
 	stack.PotionID = potionID
-	for _, component := range components {
-		stack = stack.WithComponent(component.ID, component.Data)
-	}
+	stack = stack.WithRawComponents(components)
 	player.inventory.Set(invSlot, stack)
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(invSlot), stack.AppendSlot(nil)))
 }
@@ -1165,9 +1163,7 @@ func (s *Server) dropCreativeTrash(player *session, itemID int32, count int32, p
 		return
 	}
 	stack.PotionID = potionID
-	for _, component := range components {
-		stack = stack.WithComponent(component.ID, component.Data)
-	}
+	stack = stack.WithRawComponents(components)
 	x, y, z, yaw, pitch := player.playerPosition()
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180

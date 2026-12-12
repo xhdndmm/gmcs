@@ -63,6 +63,8 @@ type Server struct {
 	config  config.Config
 	metrics serverMetrics
 	clients chan struct{}
+	// serverLinks 是配置转换后的 Server Links 条目（启动时校验一次）。
+	serverLinks []protocol.ServerLink
 
 	// worlds 是各维度的世界（惰性创建）；worldMu 保护 worlds 与 spawns。
 	// 读多写少（tick 热路径按实体取世界），使用读写锁。
@@ -778,6 +780,10 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	serverLinks, err := serverLinkEntries(cfg.ServerLinks)
+	if err != nil {
+		return nil, err
+	}
 	gameMode, ok := config.GameModeID(cfg.GameMode)
 	if !ok {
 		return nil, fmt.Errorf("未知游戏模式 %q", cfg.GameMode)
@@ -785,7 +791,6 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	if err := checkWorldSeed(cfg.WorldDir, cfg.WorldSeed); err != nil {
 		return nil, err
 	}
-	var err error
 	generator := overworldGenerator
 	if generator == nil {
 		generator, err = world.NewGenerator(world.DimensionOverworld, cfg.WorldSeed)
@@ -815,6 +820,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 	}
 	server := &Server{
 		config:                 cfg,
+		serverLinks:            serverLinks,
 		clients:                make(chan struct{}, cfg.MaxConnections),
 		conns:                  make(map[net.Conn]struct{}),
 		preAuth:                make(map[string]int),

@@ -110,12 +110,52 @@ func (s *Server) useGoatHorn(player *session, stack item.Stack) {
 	player.tryWrite(protocol.EncodeSetCooldown(goatHornCooldownGroup, goatHornCooldownTicks))
 }
 
-// handleUseItem 处理使用物品请求：开始或继续进食、弓蓄力、盾牌格挡，
-// 或吹山羊角。由会话读循环调用。
+// handleUseItem 处理使用物品请求（不携带朝向的旧入口）：以玩家当前朝向
+// 作为 Use Item 的朝向，保持既有调用方与测试兼容。
 func (s *Server) handleUseItem(player *session, hand int32) {
+	_, _, _, yaw, pitch := player.playerPosition()
+	s.handleUseItemRotation(player, hand, yaw, pitch)
+}
+
+// recordUseRotation 记录 Use Item 包携带的朝向与当时的玩家朝向；非有限值
+// 被忽略。记录玩家朝向用于区分“Use Item 比移动包新”与“使用期间玩家
+// 又转动了视角”两种情况（见 useDirection）。
+func (s *session) recordUseRotation(yaw, pitch float32) {
+	if !finitePose(0, 0, 0, yaw, pitch) {
+		return
+	}
+	_, _, _, poseYaw, posePitch := s.playerPosition()
+	s.useMu.Lock()
+	s.useYaw, s.usePitch = yaw, pitch
+	s.usePoseYaw, s.usePosePitch = poseYaw, posePitch
+	s.useRotationSet = true
+	s.useMu.Unlock()
+}
+
+// useDirection 返回发射/投掷应使用的朝向。Use Item 包通常比最后一次移动包
+// 新：玩家朝向未变化时采用数据包朝向；使用期间玩家转动过视角（移动包已
+// 更新朝向）时采用当前朝向，符合原版“释放时按视线方向发射”的行为。
+func (s *session) useDirection() (yaw, pitch float32) {
+	s.useMu.Lock()
+	set := s.useRotationSet
+	packetYaw, packetPitch := s.useYaw, s.usePitch
+	poseYaw, posePitch := s.usePoseYaw, s.usePosePitch
+	s.useMu.Unlock()
+	_, _, _, yaw, pitch = s.playerPosition()
+	if set && yaw == poseYaw && pitch == posePitch {
+		return packetYaw, packetPitch
+	}
+	return yaw, pitch
+}
+
+// handleUseItemRotation 处理 Use Item 请求：开始或继续进食、弓蓄力、
+// 盾牌格挡，或吹山羊角。yaw/pitch 是数据包携带的报文朝向，用于弓、
+// 三叉戟与弩的方向判定。由会话读循环调用。
+func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch float32) {
 	if player.isDead() {
 		return
 	}
+	player.recordUseRotation(yaw, pitch)
 	switch player.gameModeID() {
 	case 0, 1, 2: // 生存/创造/冒险可以使用物品（与原版一致：仅旁观不能）。
 	default:

@@ -209,6 +209,20 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestEncodeCollect"},
 	},
 	{
+		name: "minecraft:cookie_request", id: 0x00, stage: packetStageConfiguration, encode: "EncodeConfigurationCookieRequest",
+		sample: func() []byte {
+			return EncodeConfigurationCookieRequest("gmcs:test")
+		},
+		verifiedBy: []string{"TestClientboundLayoutConfigurationCookieRequest"},
+	},
+	{
+		name: "minecraft:server_links", id: 0x10, stage: packetStageConfiguration, encode: "EncodeConfigurationServerLinks",
+		sample: func() []byte {
+			return EncodeConfigurationServerLinks([]ServerLink{{KnownType: ServerLinkStatus, URL: "https://status.example.com"}})
+		},
+		verifiedBy: []string{"TestClientboundLayoutConfigurationServerLinks"},
+	},
+	{
 		name: "minecraft:container_close", id: 0x11, stage: packetStagePlay, encode: "EncodeContainerClose",
 		sample: func() []byte {
 			return EncodeContainerClose(3)
@@ -221,6 +235,13 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeContainerSetContent(3, 7, [][]byte{{0x00}, {0x01, 0x02}}, []byte{0x00})
 		},
 		verifiedBy: []string{"TestClientboundLayoutContainerSetContent"},
+	},
+	{
+		name: "minecraft:cookie_request", id: 0x15, stage: packetStagePlay, encode: "EncodeCookieRequest",
+		sample: func() []byte {
+			return EncodeCookieRequest("gmcs:test")
+		},
+		verifiedBy: []string{"TestClientboundLayoutCookieRequest"},
 	},
 	{
 		name: "minecraft:damage_event", id: 0x19, stage: packetStagePlay, encode: "EncodeDamageEvent",
@@ -741,6 +762,13 @@ var clientboundPackets = []clientboundPacketAudit{
 			}, 0)
 		},
 		verifiedBy: []string{"TestEncodeRespawn"},
+	},
+	{
+		name: "minecraft:server_links", id: 0x87, stage: packetStagePlay, encode: "EncodeServerLinks",
+		sample: func() []byte {
+			return EncodeServerLinks([]ServerLink{{KnownType: ServerLinkBugReport, URL: "https://example.com/bugs"}})
+		},
+		verifiedBy: []string{"TestClientboundLayoutServerLinks"},
 	},
 	{
 		name: "minecraft:set_action_bar_text", id: 0x55, stage: packetStagePlay, encode: "EncodeSetActionBarText",
