@@ -24,7 +24,8 @@ import (
 //   - 放置（原版 FlintAndSteelItem.useOn → BaseFireBlock.canBePlacedAt/getState）：
 //     目标必须是空气且放置的火焰状态能存活；下方属于
 //     minecraft:soul_fire_base_blocks（灵魂沙/灵魂土）时放置灵魂火；
-//   - 排程：放置时与每次 tick 都按 getFireTickDelay = 30 + rand(0..9) 重新排程；
+//   - 排程：放置时、每次 tick 以及 checkBurnOut/蔓延新生成的火方块都按
+//     getFireTickDelay = 30 + rand(0..9) 排程（原版 FireBlock.onPlace）；
 //     灵魂火没有 tick（原版 SoulFireBlock 未覆写 tick），不推进、不蔓延、不自行熄灭；
 //   - 玩家半径（原版 1.21.11 新增游戏规则 fire_spread_radius_around_player，默认 128）：
 //     128 格内存在非旁观玩家时火焰才推进/蔓延，否则只重新排程
@@ -36,15 +37,14 @@ import (
 //     基数判定，命中后按 rand(age+10) < 5 决定“点燃该方块（age + rand(0..4)/4）”
 //     或“直接烧毁（移除）”；被点燃方块是 TNT 时点燃 TNT；
 //   - 蔓延：3×3×6 区域内以空气为目标，按周围可燃度、自身 age 与难度决定是否起火
-//     （公式与随机数消耗顺序见 tickFire）；
+//     （公式与随机数消耗顺序见 tickFire）；火焰自身位置下雨时不蔓延；
 //   - 群系属性（原版环境属性 minecraft:gameplay/increased_fire_burnout，原版在
 //     蘑菇岛/尖峭山峰/沼泽/红树林沼泽/雪坡/竹林/冰封山峰/丛林为 true）：
 //     燃烧判定基数 −50、蔓延概率减半；gmcs 只在已加载区块中查询群系，
 //     对应 gmcs 会生成的群系为沼泽、丛林、雪坡、冰封山峰（其余 4 个原版群系不生成）；
-//   - 已知偏差（gmcs 无对应系统）：没有天气（原版下雨会熄灭火焰或阻止点燃，
-//     本实现从不因下雨熄灭/阻止）、没有难度设置（按原版默认 Easy、难度 ID 1；
-//     原版 Hard 会显著提高蔓延概率）、连接面属性恒为 true（仅影响客户端渲染）、
-//     没有传送门（原版火焰可放置在传送门附近）、空气判定只认 air（原版还含
+//   - 已知偏差：没有难度设置（按原版默认 Easy、难度 ID 1；原版 Hard 会显著
+//     提高蔓延概率）、连接面属性恒为 true（仅影响客户端渲染）、没有传送门
+//     （原版火焰可放置在传送门附近）、空气判定只认 air（原版还含
 //     cave_air/void_air）。
 const (
 	fireBlockName     = "minecraft:fire"
@@ -301,10 +301,15 @@ func (s *Server) fireCheckBurnOut(w *world.World, dim world.Dimension, pos [3]in
 		if newAge > fireMaxAge {
 			newAge = fireMaxAge
 		}
-		if state, _, ok := s.firePlacementState(w, pos[0], pos[1], pos[2], newAge); ok {
+		if state, name, ok := s.firePlacementState(w, pos[0], pos[1], pos[2], newAge); ok {
 			if w.SetBlock(pos[0], pos[1], pos[2], state) {
 				s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(state))
 				s.updateRedstoneAround(dim, pos[0], pos[1], pos[2])
+				// 新生成的火方块由 onPlace 自行排程（原版 FireBlock.onPlace）；
+				// 否则被点燃的方块永远不会推进/熄灭。灵魂火没有 tick，不排程。
+				if name == fireBlockName {
+					s.scheduleRedstoneTick(dim, pos, fireTickDelay(s))
+				}
 			}
 		}
 	} else if w.SetBlock(pos[0], pos[1], pos[2], world.AirBlock) {
@@ -404,6 +409,10 @@ func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, p
 	s.fireCheckBurnOut(w, dim, [3]int{pos[0], pos[1] + 1, pos[2]}, chance-fireIncreasedBurnoutReduction, age)
 	s.fireCheckBurnOut(w, dim, [3]int{pos[0], pos[1], pos[2] - 1}, chance, age)
 	s.fireCheckBurnOut(w, dim, [3]int{pos[0], pos[1], pos[2] + 1}, chance, age)
+	// 原版：火焰自身位置下雨时不向周围空气蔓延（FireBlock.tick 的蔓延循环）。
+	if s.isRainingAt(dim, pos[0], pos[1], pos[2]) {
+		return
+	}
 	// 蔓延：原版循环顺序为 x → z → y（影响随机数消耗顺序，保持一致）。
 	for dx := -1; dx <= 1; dx++ {
 		for dz := -1; dz <= 1; dz++ {
@@ -439,10 +448,14 @@ func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, p
 				if targetAge > fireMaxAge {
 					targetAge = fireMaxAge
 				}
-				if state, _, ok := s.firePlacementState(w, tx, ty, tz, targetAge); ok {
+				if state, name, ok := s.firePlacementState(w, tx, ty, tz, targetAge); ok {
 					if w.SetBlock(tx, ty, tz, state) {
 						s.broadcastBlockUpdate(dim, tx, ty, tz, int32(state))
 						s.updateRedstoneAround(dim, tx, ty, tz)
+						// 蔓延生成的火方块同样由 onPlace 排程；灵魂火不排程。
+						if name == fireBlockName {
+							s.scheduleRedstoneTick(dim, [3]int{tx, ty, tz}, fireTickDelay(s))
+						}
 					}
 				}
 			}

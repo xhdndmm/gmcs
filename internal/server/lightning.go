@@ -189,9 +189,10 @@ func (s *Server) strikeLightning(x, z int) {
 	s.writeToNearbyPlayers(
 		protocol.EncodeSoundEffect(s.soundLightningThunder, protocol.SoundCategoryWeather, bolt.X, bolt.Y, bolt.Z, lightningThunderVolume, 0.8+float32(s.nextInt(5))/10, 0),
 		bolt.Dim, bolt.X, bolt.Z, nil)
-	// 雷击点方块若为空气且下方是固体，则点火（原版 LightningBolt 的 fire 判定）。
+	// 雷击点方块若为空气且下方顶面完整，则点火（原版 LightningBolt 的 fire 判定：
+	// isFaceSturdy(below, UP)）。
 	if !redirected && w.BlockAtNoLoad(x, y, z) == world.AirBlock {
-		if below := w.BlockAtNoLoad(x, y-1, z); below != world.AirBlock && registry.BlockStateCollides(below) {
+		if below := w.BlockAtNoLoad(x, y-1, z); below != world.AirBlock && s.faceSturdy(below, "up") {
 			if fireState, ok := registry.BlockStateIDs["minecraft:fire"]; ok {
 				if w.SetBlock(x, y, z, fireState) {
 					s.broadcastBlockUpdate(world.DimensionOverworld, x, y, z, int32(fireState))
@@ -458,7 +459,7 @@ func (s *Server) strikeLightningAtPoint(dim world.Dimension, x, y, z float64) {
 		bolt.Dim, bolt.X, bolt.Z, nil)
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
 	if w.BlockAtNoLoad(bx, by, bz) == world.AirBlock {
-		if below := w.BlockAtNoLoad(bx, by-1, bz); below != world.AirBlock && registry.BlockStateCollides(below) {
+		if below := w.BlockAtNoLoad(bx, by-1, bz); below != world.AirBlock && s.faceSturdy(below, "up") {
 			if fireState, ok := registry.BlockStateIDs["minecraft:fire"]; ok {
 				if w.SetBlock(bx, by, bz, fireState) {
 					s.broadcastBlockUpdate(dim, bx, by, bz, int32(fireState))
