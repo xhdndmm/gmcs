@@ -1232,6 +1232,10 @@ func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state in
 			s.dropUnsupportedAttachedBlocks(dim, x, y, z)
 		}
 	}
+	// 画依赖整面支撑墙，方块被替换为水/空气或新方块侵入占位时，原版
+	// survives() 都会在下一次检查失败。refreshPaintingsAt 只复核占位或
+	// 支撑墙命中的画，未命中的画仅做一次矩形包含判断。
+	s.refreshPaintingsAt(dim, x, y, z)
 	// 甘蔗的水源可能在任意方块更新中被替换/移除；只在更新后四周检查，
 	// 避免每次空气更新都扫描甘蔗列。
 	if !registry.IsWaterState(uint16(state)) && !registry.IsWaterloggedState(uint16(state)) {

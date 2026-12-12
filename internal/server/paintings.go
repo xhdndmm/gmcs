@@ -5,6 +5,7 @@
 package server
 
 import (
+	"math"
 	"strings"
 
 	"gmcs/internal/config"
@@ -15,6 +16,11 @@ import (
 )
 
 // paintingEntity 是服务器端的画实体。画是固定装饰实体，不参与 AI。
+//
+// X/Y/Z 保存画锚点方块的中心（原版 HangingEntity 的 block_pos 方块中心），
+// 不是实体碰撞盒中心；多格画的实际中心与碰撞盒由 paintingCenter /
+// paintingBounds 按朝向与变体尺寸计算。这样 entities.json 的 X/Y/Z 仍可
+// 直接还原锚点，不受画尺寸影响。
 type paintingEntity struct {
 	ID        int32
 	UUID      [16]byte
@@ -24,12 +30,267 @@ type paintingEntity struct {
 	Variant   int32
 }
 
+// paintingFootprint 是画在墙面上占据的方块格（含端点），深度只有锚点一层。
+type paintingFootprint struct {
+	x1, y1, z1 int
+	x2, y2, z2 int
+}
+
+// paintingAnchor 返回画锚点方块坐标。
+func paintingAnchor(p *paintingEntity) (x, y, z int) {
+	return int(math.Floor(p.X)), int(math.Floor(p.Y)), int(math.Floor(p.Z))
+}
+
+// paintingVariantDimensions 返回官方 painting_variant 的宽高（格）。
+func paintingVariantDimensions(variant int32) (width, height int, ok bool) {
+	names := registry.SyncEntryNames("minecraft:painting_variant")
+	if variant < 0 || int(variant) >= len(names) {
+		return 0, 0, false
+	}
+	size, found := paintingVariantSizes[strings.TrimPrefix(names[variant], "minecraft:")]
+	if !found || size[0] <= 0 || size[1] <= 0 {
+		return 0, 0, false
+	}
+	return size[0], size[1], true
+}
+
+// paintingFootprintAt 计算画占据的方块格。原版以锚点方块中心为基准，
+// 偶数尺寸向宽/高的负方向多占一格（offsetForPaintingSize 返回 0.5），
+// 奇数尺寸则以锚点方块为中心。
+func paintingFootprintAt(x, y, z int, direction byte, width, height int) (paintingFootprint, bool) {
+	if width <= 0 || height <= 0 {
+		return paintingFootprint{}, false
+	}
+	// 宽度轴是朝向的逆时针方向：NORTH→WEST、SOUTH→EAST、WEST→SOUTH、EAST→NORTH。
+	var dx, dz int
+	switch direction {
+	case 2: // north
+		dx = -1
+	case 3: // south
+		dx = 1
+	case 4: // west
+		dz = 1
+	case 5: // east
+		dz = -1
+	default:
+		return paintingFootprint{}, false
+	}
+	widthStart := -((width - 1) / 2)
+	widthEnd := widthStart + width - 1
+	heightStart := -((height - 1) / 2)
+	heightEnd := heightStart + height - 1
+	startX, endX := x+dx*widthStart, x+dx*widthEnd
+	startZ, endZ := z+dz*widthStart, z+dz*widthEnd
+	if startX > endX {
+		startX, endX = endX, startX
+	}
+	if startZ > endZ {
+		startZ, endZ = endZ, startZ
+	}
+	return paintingFootprint{
+		x1: startX, y1: y + heightStart, z1: startZ,
+		x2: endX, y2: y + heightEnd, z2: endZ,
+	}, true
+}
+
+// paintingFootprintFor 返回画实体占据的方块格。
+func paintingFootprintFor(p *paintingEntity) (paintingFootprint, bool) {
+	width, height, ok := paintingVariantDimensions(p.Variant)
+	if !ok {
+		return paintingFootprint{}, false
+	}
+	x, y, z := paintingAnchor(p)
+	return paintingFootprintAt(x, y, z, p.Direction, width, height)
+}
+
+// paintingCenter 返回原版 AABB 中心，用于攻击判定、跟踪与音效位置。
+// 中心以锚点方块中心为基准计算，避免持久化浮点值的微小误差累积。
+func paintingCenter(p *paintingEntity) (x, y, z float64) {
+	ax, ay, az := paintingAnchor(p)
+	x, y, z = float64(ax)+0.5, float64(ay)+0.5, float64(az)+0.5
+	width, height, ok := paintingVariantDimensions(p.Variant)
+	if !ok {
+		return x, y, z
+	}
+	offset := func(size int) float64 {
+		if size%2 == 0 {
+			return 0.5
+		}
+		return 0
+	}
+	// 宽度沿朝向的逆时针方向偏移，高度沿 +Y 偏移。
+	var widthX, widthZ float64
+	switch p.Direction {
+	case 2: // north → west
+		widthX = -1
+	case 3: // south → east
+		widthX = 1
+	case 4: // west → south
+		widthZ = 1
+	case 5: // east → north
+		widthZ = -1
+	default:
+		return x, y, z
+	}
+	widthOffset := offset(width)
+	x += widthX * widthOffset
+	z += widthZ * widthOffset
+	y += offset(height)
+	// 原版把 AABB 从锚点方块中心向墙内收 0.46875。
+	normal := blockFaceOffsets[p.Direction]
+	x -= float64(normal[0]) * 0.46875
+	z -= float64(normal[2]) * 0.46875
+	return x, y, z
+}
+
+// paintingBounds 返回原版画碰撞盒：墙面方向厚度 1/16，宽高随变体尺寸。
+func paintingBounds(p *paintingEntity) (world.Box, bool) {
+	width, height, ok := paintingVariantDimensions(p.Variant)
+	if !ok {
+		return world.Box{}, false
+	}
+	cx, cy, cz := paintingCenter(p)
+	sizeX, sizeZ := float64(width), 1.0/16
+	if p.Direction == 4 || p.Direction == 5 {
+		sizeX, sizeZ = 1.0/16, float64(width)
+	}
+	return world.Box{
+		MinX: cx - sizeX/2, MinY: cy - float64(height)/2, MinZ: cz - sizeZ/2,
+		MaxX: cx + sizeX/2, MaxY: cy + float64(height)/2, MaxZ: cz + sizeZ/2,
+	}, true
+}
+
+// paintingSupportState 对应原版 HangingEntity.survives 的
+// BlockState.isSolid() || DiodeBlock.isDiode(state)。
+func paintingSupportState(state uint16) bool {
+	name, ok := registry.BlockNameByState(state)
+	if ok && (name == "minecraft:repeater" || name == "minecraft:comparator") {
+		return true // DiodeBlock.isDiode
+	}
+	boxes := registry.BlockStateShape(state)
+	if len(boxes) == 0 {
+		return false
+	}
+	minX, minY, minZ := 255, 255, 255
+	maxX, maxY, maxZ := 0, 0, 0
+	for _, box := range boxes {
+		if int(box.X1) < minX {
+			minX = int(box.X1)
+		}
+		if int(box.Y1) < minY {
+			minY = int(box.Y1)
+		}
+		if int(box.Z1) < minZ {
+			minZ = int(box.Z1)
+		}
+		if int(box.X2) > maxX {
+			maxX = int(box.X2)
+		}
+		if int(box.Y2) > maxY {
+			maxY = int(box.Y2)
+		}
+		if int(box.Z2) > maxZ {
+			maxZ = int(box.Z2)
+		}
+	}
+	// 复刻 BlockStateBase.isSolid 对碰撞形状的判定（1/16 单位）：
+	// 平均边长 >= 0.7291666667 或高度 >= 1。
+	sum := (maxX - minX) + (maxY - minY) + (maxZ - minZ)
+	return sum >= 35 || maxY-minY >= 16
+}
+
+// paintingFootprintValid 检查画占据的空气格与后方的支撑墙。strict 为 true
+// 时未加载区块视为不满足（放置路径）；false 时跳过未加载格（实体维护路径
+// 不应仅因区块不在内存就误删画）。
+func paintingFootprintValid(w *world.World, footprint paintingFootprint, direction byte, strict bool) bool {
+	normal := blockFaceOffsets[direction]
+	for y := footprint.y1; y <= footprint.y2; y++ {
+		for x := footprint.x1; x <= footprint.x2; x++ {
+			for z := footprint.z1; z <= footprint.z2; z++ {
+				if !w.ChunkLoaded(x, z) {
+					if strict {
+						return false
+					}
+					continue
+				}
+				if len(registry.BlockStateShape(w.BlockAtNoLoad(x, y, z))) != 0 {
+					return false
+				}
+				sx, sz := x-normal[0], z-normal[2]
+				if !w.ChunkLoaded(sx, sz) {
+					if strict {
+						return false
+					}
+					continue
+				}
+				if !paintingSupportState(w.BlockAtNoLoad(sx, y, sz)) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// paintingSpaceValid 检查画实体占据的空气格与后方支撑墙。
+func paintingSpaceValid(w *world.World, p *paintingEntity, strict bool) bool {
+	footprint, ok := paintingFootprintFor(p)
+	if !ok {
+		return false
+	}
+	return paintingFootprintValid(w, footprint, p.Direction, strict)
+}
+
+// paintingWallSpace 返回锚点周围沿宽度/高度两个轴分别能容纳的最大格数。
+// 与原版一致，偶数尺寸会向负方向多占一格；两个轴独立探测，与变体选择时
+// 的完整矩形检查配合使用。
+func paintingWallSpace(w *world.World, x, y, z int, direction byte) (width, height int) {
+	if direction < 2 || direction > 5 {
+		return 0, 0
+	}
+	for size := 1; size <= 16; size++ {
+		footprint, ok := paintingFootprintAt(x, y, z, direction, size, 1)
+		if !ok || !paintingFootprintValid(w, footprint, direction, true) {
+			break
+		}
+		width = size
+	}
+	for size := 1; size <= 16; size++ {
+		footprint, ok := paintingFootprintAt(x, y, z, direction, 1, size)
+		if !ok || !paintingFootprintValid(w, footprint, direction, true) {
+			break
+		}
+		height = size
+	}
+	return width, height
+}
+
+// encodePaintingAddEntity 编码画的 Add Entity。原版 Painting.getAddEntityPacket
+// 使用 HangingEntity 的 block_pos（方块整数坐标）而不是 AABB 中心，并把
+// Direction 的 3D data 放进对象数据字段；客户端 recreateFromPacket 会先按
+// 该字段设置朝向再重建碰撞盒。通用 EncodeAddEntity 的对象数据固定为 0，
+// 会把画当成 DOWN 朝向，因此这里单独编码。
+func encodePaintingAddEntity(id int32, uuid [16]byte, typeID int32, x, y, z float64, direction byte) []byte {
+	packet := protocol.AppendVarInt(make([]byte, 0, 80), int32(protocol.PlayPacketIDAddEntity))
+	packet = protocol.AppendVarInt(packet, id)
+	packet = append(packet, uuid[:]...)
+	packet = protocol.AppendVarInt(packet, typeID)
+	packet = protocol.AppendFloat64(packet, x)
+	packet = protocol.AppendFloat64(packet, y)
+	packet = protocol.AppendFloat64(packet, z)
+	packet = append(packet, 0x00)    // LpVec3 全零速度
+	packet = append(packet, 0, 0, 0) // pitch、yaw、head yaw
+	return protocol.AppendVarInt(packet, int32(direction))
+}
+
 func (s *Server) paintingPackets(p *paintingEntity) [][]byte {
 	if p == nil || s.paintingTypeID == 0 {
 		return nil
 	}
+	x, y, z := paintingAnchor(p)
 	return [][]byte{
-		protocol.EncodeAddEntity(p.ID, p.UUID, s.paintingTypeID, p.X, p.Y, p.Z, 0, 0, 0, 0, 0),
+		encodePaintingAddEntity(p.ID, p.UUID, s.paintingTypeID,
+			float64(x), float64(y), float64(z), p.Direction),
 		protocol.EncodeEntityMetadataDirection(p.ID, protocol.EntityMetadataHangingDirectionIndex, int32(p.Direction)),
 		protocol.EncodeEntityMetadataPaintingVariant(p.ID, protocol.EntityMetadataPaintingVariantIndex, p.Variant),
 	}
@@ -56,57 +317,42 @@ var paintingVariantSizes = map[string][2]int{
 	"water": {2, 2}, "wind": {2, 2}, "wither": {2, 2},
 }
 
-// paintingWallSpace 返回点击面后方墙面可用的正方向宽高。
-func paintingWallSpace(w *world.World, x, y, z int, direction byte) (width, height int) {
-	if direction < 2 || direction > 5 {
-		return 0, 0
-	}
-	normal := blockFaceOffsets[direction]
-	backX, backY, backZ := x-normal[0], y-normal[1], z-normal[2]
-	width, height = 16, 16
-	for d := 0; d < 16; d++ {
-		bx, by, bz := x+d, y, z
-		if direction == 4 || direction == 5 {
-			bx, bz = x, z+d
-		}
-		if w.BlockAtNoLoad(bx, by, bz) != world.AirBlock ||
-			len(registry.BlockStateShape(w.BlockAtNoLoad(bx-normal[0], by-normal[1], bz-normal[2]))) == 0 {
-			width = d
-			break
-		}
-	}
-	for d := 0; d < 16; d++ {
-		if w.BlockAtNoLoad(x, y+d, z) != world.AirBlock ||
-			len(registry.BlockStateShape(w.BlockAtNoLoad(backX, backY+d, backZ))) == 0 {
-			height = d
-			break
-		}
-	}
-	return width, height
-}
-
-// choosePaintingVariant 复刻原版“最大可容纳面积，面积相同随机”的选择。
+// choosePaintingVariant 复刻原版 Painting.create：只考虑 placeable 标签中的
+// 变体，按完整占位过滤后保留最大面积，面积相同随机。
 func (s *Server) choosePaintingVariant(w *world.World, x, y, z int, direction byte) (int32, bool) {
-	width, height := paintingWallSpace(w, x, y, z, direction)
-	if width <= 0 || height <= 0 {
+	if direction < 2 || direction > 5 {
 		return 0, false
+	}
+	variants := registry.SyncTagEntries("minecraft:painting_variant", "minecraft:placeable")
+	if len(variants) == 0 {
+		// 数据缺失时退回全部变体，避免画完全无法放置。
+		names := registry.SyncEntryNames("minecraft:painting_variant")
+		variants = make([]int32, len(names))
+		for i := range names {
+			variants[i] = int32(i)
+		}
 	}
 	bestArea := 0
 	candidates := make([]int32, 0, 8)
-	names := registry.SyncEntryNames("minecraft:painting_variant")
-	for i, fullName := range names {
-		name := strings.TrimPrefix(fullName, "minecraft:")
-		size, ok := paintingVariantSizes[name]
-		if !ok || size[0] > width || size[1] > height {
+	for _, variant := range variants {
+		width, height, ok := paintingVariantDimensions(variant)
+		if !ok {
 			continue
 		}
-		area := size[0] * size[1]
+		probe := &paintingEntity{
+			X: float64(x) + 0.5, Y: float64(y) + 0.5, Z: float64(z) + 0.5,
+			Direction: direction, Variant: variant,
+		}
+		if !paintingSpaceValid(w, probe, true) {
+			continue
+		}
+		area := width * height
 		if area > bestArea {
 			bestArea = area
 			candidates = candidates[:0]
 		}
 		if area == bestArea {
-			candidates = append(candidates, int32(i))
+			candidates = append(candidates, variant)
 		}
 	}
 	if len(candidates) == 0 {
@@ -115,9 +361,10 @@ func (s *Server) choosePaintingVariant(w *world.World, x, y, z int, direction by
 	return candidates[int(s.nextRandom()%uint64(len(candidates)))], true
 }
 
-// tryPlacePainting 处理画物品右键：在点击面的相邻空气方块放置 1×1 画。
+// tryPlacePainting 处理画物品右键：在点击面的相邻方块放置画。
 func (s *Server) tryPlacePainting(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, clicked uint16) bool {
-	if s.paintingTypeID == 0 || player == nil || player.isDead() || use.Direction < 0 {
+	if s.paintingTypeID == 0 || player == nil || w == nil || player.isDead() ||
+		use.Direction < 2 || use.Direction > 5 {
 		return false
 	}
 	if len(registry.BlockStateShape(clicked)) == 0 {
@@ -125,7 +372,7 @@ func (s *Server) tryPlacePainting(player *session, w *world.World, dim world.Dim
 	}
 	offset := blockFaceOffsets[use.Direction]
 	x, y, z := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
-	if _, ok := world.SectionIndex(y); !ok || !s.isAirState(w.BlockAtNoLoad(x, y, z)) {
+	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
 	variant, ok := s.choosePaintingVariant(w, x, y, z, byte(use.Direction))
@@ -138,13 +385,13 @@ func (s *Server) tryPlacePainting(player *session, w *world.World, dim world.Dim
 		Direction: byte(use.Direction), Variant: variant,
 	}
 	packets := s.paintingPackets(p)
-	soundX, soundY, soundZ := p.X, p.Y, p.Z
+	soundX, soundY, soundZ := paintingCenter(p)
 	s.entityMu.Lock()
 	if s.paintings == nil {
 		s.paintings = make(map[int32]*paintingEntity)
 	}
 	s.paintings[p.ID] = p
-	targets := s.markTrackedNearbyLocked(dim, p.X, p.Z, player, p.ID)
+	targets := s.markTrackedNearbyLocked(dim, soundX, soundZ, player, p.ID)
 	s.entityMu.Unlock()
 	for _, packet := range packets {
 		player.tryWrite(packet)
@@ -162,29 +409,101 @@ func (s *Server) tryPlacePainting(player *session, w *world.World, dim world.Dim
 	return true
 }
 
+// paintingWithinAttackReach 按碰撞盒最近点判定攻击距离；多格画的中心可能
+// 离玩家较远，不能用单点距离误判。
+func paintingWithinAttackReach(player *session, p *paintingEntity, px, py, pz float64) bool {
+	box, ok := paintingBounds(p)
+	if !ok {
+		return false
+	}
+	dx := math.Max(box.MinX-px, math.Max(0, px-box.MaxX))
+	dy := math.Max(box.MinY-py, math.Max(0, py-box.MaxY))
+	dz := math.Max(box.MinZ-pz, math.Max(0, pz-box.MaxZ))
+	limit := playerEntityInteractionRange(player)
+	return dx*dx+dy*dy+dz*dz <= limit*limit
+}
+
+// finishPaintingRemoval 广播删除、播放破碎音效并按原版规则掉落画物品。
+// 创造模式玩家破坏时不掉落物品，但音效仍播放；doEntityDrops=false 时
+// 音效与掉落都不产生。
+func (s *Server) finishPaintingRemoval(p *paintingEntity, player *session) {
+	if p == nil {
+		return
+	}
+	x, y, z := paintingCenter(p)
+	dim := p.Dim
+	s.broadcastToNearby(dim, protocol.EncodeEntityDestroy([]int32{p.ID}), x, z, s.playerSnapshot())
+	if !s.rules.doEntityDrops.Load() {
+		return
+	}
+	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.painting.break"); ok {
+		s.broadcastToNearby(dim, protocol.EncodeSoundEffect(sound, protocol.SoundCategoryNeutral,
+			x, y, z, 1, 1, 0), x, z, s.playerSnapshot())
+	}
+	if player != nil && player.gameModeID() == uint8(config.GameModeCreative) {
+		return
+	}
+	if stack, err := item.FromName("minecraft:painting", 1); err == nil {
+		s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
+	}
+}
+
+// refreshPaintingsAt 在方块变化后复核受影响画是否仍有完整空间与支撑。
+// 仅检查占位或支撑墙命中的画，避免每次方块更新扫描全部实体。
+func (s *Server) refreshPaintingsAt(dim world.Dimension, x, y, z int) {
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	var removed []*paintingEntity
+	s.entityMu.Lock()
+	for id, p := range s.paintings {
+		if p == nil || p.Dim != dim {
+			continue
+		}
+		footprint, ok := paintingFootprintFor(p)
+		if !ok {
+			delete(s.paintings, id)
+			removed = append(removed, p)
+			continue
+		}
+		normal := blockFaceOffsets[p.Direction]
+		inSpace := x >= footprint.x1 && x <= footprint.x2 &&
+			y >= footprint.y1 && y <= footprint.y2 &&
+			z >= footprint.z1 && z <= footprint.z2
+		// 支撑格 = 占位格 - normal（向墙内一格）；从被移除的支撑格反推
+		// 占位格应加回 normal。
+		supportX, supportZ := x+normal[0], z+normal[2]
+		inSupport := supportX >= footprint.x1 && supportX <= footprint.x2 &&
+			y >= footprint.y1 && y <= footprint.y2 &&
+			supportZ >= footprint.z1 && supportZ <= footprint.z2
+		if !inSpace && !inSupport {
+			continue
+		}
+		if paintingSpaceValid(w, p, false) {
+			continue
+		}
+		delete(s.paintings, id)
+		removed = append(removed, p)
+	}
+	s.entityMu.Unlock()
+	for _, p := range removed {
+		s.finishPaintingRemoval(p, nil)
+	}
+}
+
 // tryAttackPainting 处理攻击画：掉落画物品并删除实体。
 func (s *Server) tryAttackPainting(player *session, targetID int32) bool {
 	px, py, pz, _, _ := player.playerPosition()
 	s.entityMu.Lock()
 	p := s.paintings[targetID]
 	if p == nil || p.Dim != player.dimensionID() ||
-		!attackInReach(player, px, py, pz, p.X, p.Y, p.Z) {
+		!paintingWithinAttackReach(player, p, px, py, pz) {
 		s.entityMu.Unlock()
 		return false
 	}
 	delete(s.paintings, targetID)
-	dim, x, y, z := p.Dim, p.X, p.Y, p.Z
 	s.entityMu.Unlock()
-	destroy := protocol.EncodeEntityDestroy([]int32{targetID})
-	s.broadcastToNearby(dim, destroy, x, z, s.playerSnapshot())
-	if s.rules.doEntityDrops.Load() {
-		if stack, err := item.FromName("minecraft:painting", 1); err == nil {
-			s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
-		}
-	}
-	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.painting.break"); ok {
-		s.broadcastToNearby(dim, protocol.EncodeSoundEffect(sound, protocol.SoundCategoryNeutral,
-			x, y, z, 1, 1, 0), x, z, s.playerSnapshot())
-	}
+	s.finishPaintingRemoval(p, player)
 	return true
 }

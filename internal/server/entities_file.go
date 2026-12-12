@@ -84,7 +84,8 @@ type vehicleRecord struct {
 	Storage []playerItem `json:"storage,omitempty"`
 }
 
-// paintingRecord 是一条持久化的画实体。
+// paintingRecord 是一条持久化的画实体。X/Y/Z 是锚点方块中心，
+// 原版对应的 block_pos；多格画的实体碰撞盒中心可由方向与变体还原。
 type paintingRecord struct {
 	UUID      string  `json:"uuid"`
 	X         float64 `json:"x"`
@@ -1452,7 +1453,8 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			continue
 		}
 		variant, ok := registry.SyncEntryID("minecraft:painting_variant", record.Variant)
-		if !ok || record.Direction < 0 || record.Direction > 5 {
+		// 画只允许水平朝向（HangingEntity 的 facing 必须是非垂直轴）。
+		if !ok || record.Direction < 2 || record.Direction > 5 {
 			continue
 		}
 		uuid, uuidErr := parseMobUUID(record.UUID)
