@@ -85,11 +85,14 @@ type arrowEntity struct {
 	Firework           bool
 	FireworkLife       int
 	FireworkExplosions []item.FireworkExplosion
-	// Piercing 是穿透附魔可命中的额外实体数；0 表示普通箭。
+	// Piercing 是穿透箭可命中的实体总数上限（原版 pierce_level）；0 表示
+	// 普通箭。弩的穿透等级 L 设为 L+1，因此可命中 L+1 个实体。
 	Piercing int32
-	Pierced  int32
-	// HitMobs 记录穿透箭已经命中的生物 ID，避免同一实体重复结算。
-	HitMobs map[int32]struct{}
+	// Pierced 是已经命中的实体数（生物与玩家共用）。
+	Pierced int32
+	// HitEntities 记录穿透箭已经命中的生物/玩家实体 ID，避免同一实体
+	// 重复结算（对应原版 AbstractArrow.piercingIgnoreEntityIds）。
+	HitEntities map[int32]struct{}
 	// Loyalty/Impaling/Channeling 是三叉戟附魔；DealtDamage 标记已经命中过
 	// 目标，忠诚三叉戟从此时开始返回。
 	Loyalty     int32
@@ -677,8 +680,8 @@ func (s *Server) tickArrows(players []*session) {
 			if !segmentIntersectsBox(startX, startY, startZ, a.X, a.Y, a.Z, box) {
 				continue
 			}
-			if a.Piercing > 0 && a.HitMobs != nil {
-				if _, seen := a.HitMobs[m.ID]; seen {
+			if a.Piercing > 0 && a.HitEntities != nil {
+				if _, seen := a.HitEntities[m.ID]; seen {
 					continue
 				}
 			}
@@ -788,10 +791,10 @@ func (s *Server) tickArrows(players []*session) {
 					potionID: a.PotionID, musicDisc: musicDisc,
 				})
 				if a.Piercing > 0 {
-					if a.HitMobs == nil {
-						a.HitMobs = make(map[int32]struct{}, a.Piercing)
+					if a.HitEntities == nil {
+						a.HitEntities = make(map[int32]struct{}, a.Piercing)
 					}
-					a.HitMobs[m.ID] = struct{}{}
+					a.HitEntities[m.ID] = struct{}{}
 					a.Pierced++
 					hitMob = true
 					if a.Pierced >= a.Piercing {
@@ -812,6 +815,11 @@ func (s *Server) tickArrows(players []*session) {
 			for _, player := range players {
 				if player.dimensionID() != a.Dim || !player.canBeAttacked() || player.entityID == a.OwnerID {
 					continue
+				}
+				if a.Piercing > 0 && a.HitEntities != nil {
+					if _, seen := a.HitEntities[player.entityID]; seen {
+						continue
+					}
 				}
 				px, py, pz, _, _ := player.playerPosition()
 				box := expandBox(playerBox(px, py, pz), arrowHitRadius)
@@ -841,6 +849,20 @@ func (s *Server) tickArrows(players []*session) {
 					name:          a.DamageName, wind: a.WindCharge, wither: a.WitherSkull,
 					spectral: a.Spectral, pierce: a.Piercing,
 				})
+				if a.Piercing > 0 {
+					// 原版 piercingIgnoreEntityIds 同样记录玩家；达到 pierce_level
+					// 上限才移除，否则下一 tick 继续飞行。
+					if a.HitEntities == nil {
+						a.HitEntities = make(map[int32]struct{}, a.Piercing)
+					}
+					a.HitEntities[player.entityID] = struct{}{}
+					a.Pierced++
+					hitPlayer = true
+					if a.Pierced >= a.Piercing {
+						break
+					}
+					continue
+				}
 				hitPlayer = true
 				break
 			}
@@ -880,8 +902,8 @@ func (s *Server) tickArrows(players []*session) {
 					drops = append(drops, arrowDrop{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID, itemID: a.ItemID, stack: a.ItemStack})
 				}
 			}
-			// 穿透箭在命中数未达到上限时继续飞行。
-			if !hitBlock && hitMob && a.Piercing > 0 && a.Pierced < a.Piercing {
+			// 穿透箭在命中数未达到上限时继续飞行（生物与玩家共用命中集合）。
+			if !hitBlock && (hitMob || hitPlayer) && a.Piercing > 0 && a.Pierced < a.Piercing {
 				// fall through to movement sync below
 			} else {
 				delete(s.arrows, id)

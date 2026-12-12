@@ -1477,6 +1477,21 @@ func (s *session) healthStatus() (health float32, food int32, saturation float32
 	return s.health, s.food, s.saturation
 }
 
+// clearEffectsForTotemLocked 清除全部状态效果并返回被移除的效果 ID。
+// 原版 totem_of_undying 的 death_protection 组件先执行 clear_all_effects，
+// 再由调用方施加再生/抗火；调用方必须持有 stateMu。
+func (s *session) clearEffectsForTotemLocked() []int32 {
+	var removed []int32
+	for id := range s.effects {
+		if !s.effects[id].active {
+			continue
+		}
+		s.effects[id] = mobEffectInstance{}
+		removed = append(removed, int32(id))
+	}
+	return removed
+}
+
 // applyDamage 扣减生命。处于死亡、无敌帧或创造/旁观模式时不生效。
 // 护甲减伤、保护附魔与护甲耐久在无敌帧判定之后结算（与原版
 // LivingEntity.hurtServer 的顺序一致）。
@@ -1518,6 +1533,7 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 		return s.health, s.food, s.saturation, false, false, -1
 	}
 	s.lastHurt = now
+	var removedEffects []int32
 	final, armorDamage := server.computePlayerDamage(s, amount, damageTypeID)
 	// 原版 LivingEntity.getDamageAfterMagicAbsorb 之前会检查 bypasses_effects
 	// （抗性提升等效果对 starving 之类伤害不生效）。
@@ -1540,7 +1556,9 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 	totemUsed := wouldDie && totemSlot >= 0
 	dead := s.health <= 0 && !totemUsed
 	if totemUsed {
-		// 不死图腾：保留 1 点生命并给予 5 点吸收；持续效果由调用方在解锁后施加。
+		// 不死图腾：原版 death_protection 先清除全部状态效果，再把生命设为 1
+		// 并给予 5 点吸收；再生/抗火由调用方在解锁后施加。
+		removedEffects = s.clearEffectsForTotemLocked()
 		s.health = 1
 		s.absorption = 5
 	} else if dead {
@@ -1549,6 +1567,10 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 	}
 	health, food, saturation = s.health, s.food, s.saturation
 	s.stateMu.Unlock()
+	// 清空效果后补发 Remove Mob Effect，避免客户端继续显示已被图腾清除的效果。
+	for _, id := range removedEffects {
+		s.tryWrite(protocol.EncodeRemoveMobEffect(s.entityID, id))
+	}
 	if armorDamage > 0 {
 		server.damagePlayerArmor(s, armorDamage)
 	}

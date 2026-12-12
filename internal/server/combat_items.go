@@ -45,9 +45,12 @@ const (
 	crossbowBaseChargeSeconds = 1.25
 	crossbowArrowSpeed        = 3.15
 	crossbowDamage            = 6.0
-	tridentChargeTime         = time.Second
-	tridentThrowSpeed         = 2.5
-	tridentThrowDamage        = 8.0
+	// tridentChargeTicks 是投掷三叉戟的最低蓄力 tick 数（原版 TridentItem
+	// releaseUsing 在 useDuration - remainingUseDuration < 10 时直接返回）。
+	tridentChargeTicks = 10
+	tridentChargeTime  = tridentChargeTicks * time.Second / 20
+	tridentThrowSpeed  = 2.5
+	tridentThrowDamage = 8.0
 	// shieldBlockFireTicks 是火矢命中后的着火时长（5 秒）。
 	arrowFlameTicks = 5 * 20
 	// crossbowQuickChargeStep 是快速装填每级减少的蓄力秒数。1.21.11 的
@@ -191,9 +194,11 @@ func (s *Server) firePlayerBow(player *session) {
 	speed := float64(power) * bowArrowSpeed
 
 	damage := float32(math.Ceil(speed * (bowBaseDamage + 0.5*float64(enchantLevel(bow, ids.power)))))
-	// 原版箭矢暴击：射手处于下落状态时伤害 ×1.5（服务器端用 airborne 近似）。
-	if player.airborne.Load() {
-		damage *= 1.5
+	// 原版 BowItem.releaseUsing 只在蓄力比例 f == 1.0F 时把箭标记为暴击
+	// （AbstractArrow.setCritArrow），与射手是否腾空无关；1.5 倍沿用 gmcs
+	// 既有近似（原版暴击箭是在基础伤害上追加随机伤害）。
+	if power == 1 {
+		damage *= playerCritMultiplier
 	}
 	var arrow *arrowEntity
 	if spectral && s.spectralArrowTypeID != 0 {
@@ -222,8 +227,8 @@ func (s *Server) firePlayerBow(player *session) {
 	}
 }
 
-// firePlayerTrident 在蓄力完成时投掷三叉戟。
-// 原版三叉戟还有忠诚/引雷/穿刺等附魔，当前实现基础投掷与拾取。
+// firePlayerTrident 在蓄力至少 tridentChargeTicks 后投掷三叉戟；
+// 忠诚/引雷/穿刺与激流附魔在下方分别结算，命中后由 arrows.go 恢复物品。
 func (s *Server) firePlayerTrident(player *session) {
 	if !s.arrowsEnabled || s.tridentTypeID == 0 {
 		return
@@ -269,6 +274,9 @@ func (s *Server) firePlayerTrident(player *session) {
 			}
 			return
 		}
+		// 原版 TridentItem.releaseUsing：持激流三叉戟但不在水中/雨中时
+		// 直接返回，既不投掷也不损耗耐久（激流与忠诚互斥，走不到投掷分支）。
+		return
 	}
 	x, y, z, _, _ := player.playerPosition()
 	yaw, pitch := player.useDirection()
