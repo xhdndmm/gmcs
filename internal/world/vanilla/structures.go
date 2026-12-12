@@ -26,6 +26,22 @@ type structureDefinition struct {
 	MaxDistanceFromCenter int
 	UseExpansionHack      bool
 	StartHeight           structureStartHeight
+	RuinedPortalSetups    []ruinedPortalSetup
+}
+
+// ruinedPortalSetup 对应 ruined_portal*.json 的 setups 条目。
+// gmcs 的起点生成器只使用 placement / weight / air_pocket_probability；
+// mossiness / overgrown / vines / replace_with_blackstone 作用于原版
+// RuinedPortalPiece 的 processor 与 postProcess，本生成器尚未复刻。
+type ruinedPortalSetup struct {
+	Placement             string  `json:"placement"`
+	AirPocketProbability  float32 `json:"air_pocket_probability"`
+	Mossiness             float32 `json:"mossiness"`
+	Overgrown             bool    `json:"overgrown"`
+	Vines                 bool    `json:"vines"`
+	CanBeCold             bool    `json:"can_be_cold"`
+	ReplaceWithBlackstone bool    `json:"replace_with_blackstone"`
+	Weight                float32 `json:"weight"`
 }
 
 // structureStartHeight 是原版 HeightProvider（structure 的 start_height）。
@@ -263,18 +279,19 @@ func loadStructureRuntime() (*structureRuntime, error) {
 		}
 		for name, raw := range data.Structures {
 			var encoded struct {
-				Type              string          `json:"type"`
-				Biomes            json.RawMessage `json:"biomes"`
-				Step              string          `json:"step"`
-				StartPool         string          `json:"start_pool"`
-				StartJigsawName   string          `json:"start_jigsaw_name"`
-				ProjectStart      string          `json:"project_start_to_heightmap"`
-				TerrainAdaptation string          `json:"terrain_adaptation"`
-				MineshaftType     string          `json:"mineshaft_type"`
-				Size              int             `json:"size"`
-				MaxDistance       int             `json:"max_distance_from_center"`
-				UseExpansionHack  bool            `json:"use_expansion_hack"`
-				StartHeight       json.RawMessage `json:"start_height"`
+				Type              string              `json:"type"`
+				Biomes            json.RawMessage     `json:"biomes"`
+				Step              string              `json:"step"`
+				StartPool         string              `json:"start_pool"`
+				StartJigsawName   string              `json:"start_jigsaw_name"`
+				ProjectStart      string              `json:"project_start_to_heightmap"`
+				TerrainAdaptation string              `json:"terrain_adaptation"`
+				MineshaftType     string              `json:"mineshaft_type"`
+				Size              int                 `json:"size"`
+				MaxDistance       int                 `json:"max_distance_from_center"`
+				UseExpansionHack  bool                `json:"use_expansion_hack"`
+				StartHeight       json.RawMessage     `json:"start_height"`
+				Setups            []ruinedPortalSetup `json:"setups"`
 			}
 			if err := json.Unmarshal(raw, &encoded); err != nil {
 				structureRuntimeErr = err
@@ -291,6 +308,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 				Size:                  encoded.Size,
 				MaxDistanceFromCenter: encoded.MaxDistance,
 				UseExpansionHack:      encoded.UseExpansionHack,
+				RuinedPortalSetups:    encoded.Setups,
 			}
 			def.StartHeight = parseStructureStartHeight(encoded.StartHeight)
 			var biomeNames []string
@@ -619,7 +637,7 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 		return r.buildNetherFossil(seed, originX, originZ)
 	}
 	if def.Type == "minecraft:ruined_portal" {
-		return r.buildRuinedPortal(seed, originX, originZ, router)
+		return r.buildRuinedPortalWithDefinition(seed, originX, originZ, def, router)
 	}
 	if def.Type == "minecraft:buried_treasure" {
 		return r.buildBuriedTreasure(seed, originX, originZ, router)

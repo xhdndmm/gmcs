@@ -140,31 +140,213 @@ func (r *structureRuntime) buildNetherFossil(seed int64, originX, originZ int) *
 	return &structureStart{pieces: []structurePiece{piece}}
 }
 
-// buildRuinedPortal 使用官方 ruined_portal/*.nbt 模板生成废弃传送门。
-// 原版会根据 setup 选择地下/地表、巨型/普通、黑石替换和藤蔓等变体；
-// 这里使用模板本身，并固定在地表高度附近，确保结构、框架和战利品箱可见。
+// 废弃传送门的六个垂直放置方式（RuinedPortalPiece.VerticalPlacement
+// 的 JSON 名称，与 ruined_portal*.json 的 placement 字段一致）。
+const (
+	ruinedPortalOnLandSurface = "on_land_surface"
+	ruinedPortalPartlyBuried  = "partly_buried"
+	ruinedPortalOnOceanFloor  = "on_ocean_floor"
+	ruinedPortalInMountain    = "in_mountain"
+	ruinedPortalUnderground   = "underground"
+	ruinedPortalInNether      = "in_nether"
+)
+
+// 官方 RuinedPortalStructure 的模板池与巨型传送门概率（1.21.11 jar
+// fid.<clinit>：普通 10 个、巨型 3 个、PROBABILITY_OF_GIANT_PORTAL=0.05）。
+var ruinedPortalTemplates = [...]string{
+	"minecraft:ruined_portal/portal_1",
+	"minecraft:ruined_portal/portal_2",
+	"minecraft:ruined_portal/portal_3",
+	"minecraft:ruined_portal/portal_4",
+	"minecraft:ruined_portal/portal_5",
+	"minecraft:ruined_portal/portal_6",
+	"minecraft:ruined_portal/portal_7",
+	"minecraft:ruined_portal/portal_8",
+	"minecraft:ruined_portal/portal_9",
+	"minecraft:ruined_portal/portal_10",
+}
+
+var ruinedPortalGiantTemplates = [...]string{
+	"minecraft:ruined_portal/giant_portal_1",
+	"minecraft:ruined_portal/giant_portal_2",
+	"minecraft:ruined_portal/giant_portal_3",
+}
+
+// newRuinedPortalRandom 复刻结构 GenerationContext 的随机流：
+// WorldgenRandom(new LegacyRandomSource(0)).setLargeFeatureSeed(seed, chunkX, chunkZ)。
+func newRuinedPortalRandom(seed int64, originX, originZ int) *legacyRandom {
+	random := newLegacyRandom(0)
+	random.setLargeFeatureSeed(seed, originX, originZ)
+	return random
+}
+
+// selectRuinedPortalSetup 对应官方 RuinedPortalStructure.generate 的 setup
+// 加权选择：单 setup 不消耗随机数；多个 setup 先消耗一次 nextFloat，再按
+// weight / 总权重依次扣减，第一次 roll < 0 的条目被选中。
+func selectRuinedPortalSetup(setups []ruinedPortalSetup, random *legacyRandom) ruinedPortalSetup {
+	if len(setups) == 0 {
+		return ruinedPortalSetup{Placement: ruinedPortalOnLandSurface}
+	}
+	if len(setups) == 1 {
+		return setups[0]
+	}
+	var total float32
+	for _, setup := range setups {
+		total += setup.Weight
+	}
+	roll := random.nextFloat()
+	for _, setup := range setups {
+		if total <= 0 {
+			break
+		}
+		roll -= setup.Weight / total
+		if roll < 0 {
+			return setup
+		}
+	}
+	// 原版在权重全为 0/浮点误差导致未命中时抛异常；这里回退最后一个
+	// setup，保证生成不中断。
+	return setups[len(setups)-1]
+}
+
+// ruinedPortalSample 对应 RuinedPortalStructure.sample：0/1 概率不消耗随机数。
+func ruinedPortalSample(random *legacyRandom, probability float32) bool {
+	if probability == 0 {
+		return false
+	}
+	if probability == 1 {
+		return true
+	}
+	return random.nextFloat() < probability
+}
+
+// ruinedPortalRandomBetween 对应 Mth.randomBetween（闭区间）。
+func ruinedPortalRandomBetween(random *legacyRandom, minInclusive, maxInclusive int) int {
+	return minInclusive + random.nextIntBounded(maxInclusive-minInclusive+1)
+}
+
+// ruinedPortalRandomWithinInterval 对应 RuinedPortalStructure.getRandomWithinInterval。
+func ruinedPortalRandomWithinInterval(random *legacyRandom, minInclusive, maxInclusive int) int {
+	if minInclusive < maxInclusive {
+		return ruinedPortalRandomBetween(random, minInclusive, maxInclusive)
+	}
+	return maxInclusive
+}
+
+// ruinedPortalColumnTops 返回模板包围盒四个角列的高度图顶端（最高非空气/
+// 海床方块）。原版用 NoiseColumn.getBlock(y) 逐方块判断；这里用高度图顶端
+// 近似“该 y 在列顶以下即为实心”，避免逐方块扫描四个角列。
+func (r *structureRuntime) ruinedPortalColumnTops(router *Router, heightmap string, minX, maxX, minZ, maxZ int) [4]int {
+	return [4]int{
+		r.projectStartHeight(router, heightmap, minX, minZ) - 1,
+		r.projectStartHeight(router, heightmap, maxX, minZ) - 1,
+		r.projectStartHeight(router, heightmap, minX, maxZ) - 1,
+		r.projectStartHeight(router, heightmap, maxX, maxZ) - 1,
+	}
+}
+
+// ruinedPortalFindSuitableY 对应官方 RuinedPortalStructure.findSuitableY。
+// surfaceTop 是模板中心列的高度图顶端（getBaseHeight - 1），
+// templateHeight 是旋转后模板的 getYSpan。原版扫描要求包围盒四角中至少
+// 三列在候选 y 上“不透明”；这里按角列高度图顶端近似。
+func ruinedPortalFindSuitableY(random *legacyRandom, placement string, airPocket bool,
+	surfaceTop, templateHeight, worldMinY int, columnTops [4]int) int {
+	minY := worldMinY + 15
+	var y int
+	switch placement {
+	case ruinedPortalInNether:
+		if airPocket {
+			y = ruinedPortalRandomBetween(random, 32, 100)
+		} else if random.nextFloat() < 0.5 {
+			y = ruinedPortalRandomBetween(random, 27, 29)
+		} else {
+			y = ruinedPortalRandomBetween(random, 29, 100)
+		}
+	case ruinedPortalInMountain:
+		y = ruinedPortalRandomWithinInterval(random, 70, surfaceTop-templateHeight)
+	case ruinedPortalUnderground:
+		y = ruinedPortalRandomWithinInterval(random, minY, surfaceTop-templateHeight)
+	case ruinedPortalPartlyBuried:
+		y = surfaceTop - templateHeight + ruinedPortalRandomBetween(random, 2, 8)
+	default:
+		// on_land_surface / on_ocean_floor：模板底部落在高度图顶端。
+		y = surfaceTop
+	}
+	for ; y > minY; y-- {
+		opaque := 0
+		for _, top := range columnTops {
+			if y <= top {
+				opaque++
+			}
+		}
+		if opaque >= 3 {
+			break
+		}
+	}
+	return y
+}
+
+// buildRuinedPortal 保留原有测试调用签名；生产路径由 buildStructure 直接
+// 调用 buildRuinedPortalWithDefinition，以使用群系变体自己的 setups。
+// 下界没有“标准”群系变体入口，wrapper 按下界维度选择 ruined_portal_nether。
 func (r *structureRuntime) buildRuinedPortal(seed int64, originX, originZ int, router *Router) *structureStart {
-	random := newLegacyRandom(seed + int64(originX)*341873128712 + int64(originZ)*132897987541)
-	name := "minecraft:ruined_portal/portal_1"
-	if random.nextIntBounded(5) == 0 {
-		name = fmt.Sprintf("minecraft:ruined_portal/giant_portal_%d", 1+random.nextIntBounded(3))
+	name := "minecraft:ruined_portal"
+	if router != nil && router.setting.Name == "minecraft:nether" {
+		name = "minecraft:ruined_portal_nether"
+	}
+	return r.buildRuinedPortalWithDefinition(seed, originX, originZ, r.defs[name], router)
+}
+
+// buildRuinedPortalWithDefinition 使用官方 ruined_portal/*.nbt 模板生成废弃传送门。
+// setup 选择、巨型概率、旋转/镜像与起点高度按 1.21.11 服务端
+// RuinedPortalStructure/RuinedPortalPiece 字节码顺序复刻：
+// setup 选择 → air pocket 采样 → 巨型判定 → 模板 → 旋转 → 镜像 →
+// 中心列高度图 → 垂直放置与 3/4 角列实心扫描。
+func (r *structureRuntime) buildRuinedPortalWithDefinition(seed int64, originX, originZ int, def structureDefinition, router *Router) *structureStart {
+	random := newRuinedPortalRandom(seed, originX, originZ)
+	setup := selectRuinedPortalSetup(def.RuinedPortalSetups, random)
+	// airPocket 目前只参与 IN_NETHER 的高度区间；模板 processor/postProcess
+	// （air pocket 挖空、mossiness、overgrown、vines、blackstone）尚未复刻。
+	airPocket := ruinedPortalSample(random, setup.AirPocketProbability)
+
+	var name string
+	if random.nextFloat() < 0.05 {
+		name = ruinedPortalGiantTemplates[random.nextIntBounded(len(ruinedPortalGiantTemplates))]
 	} else {
-		name = fmt.Sprintf("minecraft:ruined_portal/portal_%d", 1+random.nextIntBounded(10))
+		name = ruinedPortalTemplates[random.nextIntBounded(len(ruinedPortalTemplates))]
 	}
 	template, err := r.data.ParsedTemplate(name)
 	if err != nil || template == nil {
 		return nil
 	}
+	rotation := templateRotation(random.nextIntBounded(4))
+	mirror := random.nextFloat() < 0.5
+
 	x := originX*16 + 8
 	z := originZ*16 + 8
-	// 主世界的废弃传送门原版投影到 WORLD_SURFACE_WG；下界变体继续使用
-	// 固定高度（下界表面高度图包含基岩顶盖，直接投影会落到天花板）。
-	y := 64
-	if router.setting.Name != "minecraft:nether" {
-		y = r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z)
+	size := transformedSize(template.Size, rotation)
+	heightmap := "WORLD_SURFACE_WG"
+	if setup.Placement == ruinedPortalOnOceanFloor {
+		heightmap = "OCEAN_FLOOR_WG"
 	}
-	rotation := templateRotation(random.nextIntBounded(4))
-	mirror := random.nextBoolean()
+
+	var surfaceTop int
+	var columnTops [4]int
+	if setup.Placement == ruinedPortalInNether {
+		// 下界的 WORLD_SURFACE_WG 包含基岩顶盖，不能用于起点投影；原版
+		// IN_NETHER 也不使用地表高度，只在 32..100 内选 y 后向下扫描。这里
+		// 把角列视为实心（下界 32..100 基本连续），避免投影到天花板。
+		surfaceTop = router.setting.MinY
+		roof := router.setting.MinY + router.setting.Height - 1
+		columnTops = [4]int{roof, roof, roof, roof}
+	} else {
+		centerX := x + size[0]/2
+		centerZ := z + size[2]/2
+		surfaceTop = r.projectStartHeight(router, heightmap, centerX, centerZ) - 1
+		columnTops = r.ruinedPortalColumnTops(router, heightmap, x, x+size[0]-1, z, z+size[2]-1)
+	}
+
+	y := ruinedPortalFindSuitableY(random, setup.Placement, airPocket, surfaceTop, size[1], router.setting.MinY, columnTops)
 	piece := makePiece(r, name, template, x, y, z, rotation, mirror, "", random)
 	return &structureStart{pieces: []structurePiece{piece}}
 }
