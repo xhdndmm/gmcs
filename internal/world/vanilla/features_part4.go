@@ -710,6 +710,7 @@ func treeMinimumWidth(configuration treeConfiguration, treeHeight, layer int) in
 // 2×2 主干，minimum_size 只做基础空间检查。
 func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, x, y, z int) {
 	r.treeLogs = r.treeLogs[:0]
+	r.treeRoots = r.treeRoots[:0]
 	switch configuration.trunkType {
 	case "minecraft:forking_trunk_placer":
 		r.placeForkingTree(chunk, world, random, configuration, x, y, z)

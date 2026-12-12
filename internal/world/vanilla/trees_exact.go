@@ -242,6 +242,7 @@ func (r *Router) setTreeDirt(chunk *GeneratedChunk, world *featureWorld, x, y, z
 	}
 	if current.Name == "minecraft:grass_block" || treeCanReplace(current) || current.Name == "minecraft:dirt" || current.Name == "minecraft:coarse_dirt" || current.Name == "minecraft:podzol" || current.Name == "minecraft:mycelium" || current.Name == "minecraft:rooted_dirt" || current.Name == "minecraft:mud" {
 		chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:dirt"})
+		r.treeRoots = append(r.treeRoots, featurePosition{x: x, y: y, z: z})
 	}
 }
 

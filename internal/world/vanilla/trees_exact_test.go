@@ -85,6 +85,16 @@ func TestComplexTreePlacersProduceCanopy(t *testing.T) {
 				t.Fatalf("%s treeLogs 含非树干方块 %s @ (%d,%d,%d)", name, got, pos.x, pos.y, pos.z)
 			}
 		}
+		// roots 集合记录树干下方实际写入的 dirt，POG 的纵向包围盒从这一层
+		// 开始；它不能混入原木，否则 POG 会退回错误的 y 范围。
+		if len(router.treeRoots) == 0 {
+			t.Fatalf("%s 未记录 treeRoots", name)
+		}
+		for _, pos := range router.treeRoots {
+			if got := chunk.BlockAt(pos.x, pos.y, pos.z).Name; got != "minecraft:dirt" {
+				t.Fatalf("%s treeRoots 含非泥土方块 %s @ (%d,%d,%d)", name, got, pos.x, pos.y, pos.z)
+			}
+		}
 		// 树叶 distance 必须由 updateLeavesDistance 写入，并且与 BFS 语义
 		// 一致：贴着日志的树叶为 1，d>1 的树叶至少要有一个 d-1 的树叶邻居。
 		chunk.ForEachBlock(func(bx, by, bz int, block SurfaceBlock) {

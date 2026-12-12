@@ -114,6 +114,11 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 			// 原版 PlaceOnGroundDecorator 以最低树干层的 log 包围盒为基础，
 			// 横向扩展 radius、纵向扩展 height，然后每个 try 采样目标点。
 			logs := r.treeLogPositions(chunk, world, configuration, x, y, z, height)
+			// TreeDecorator.Context.getLowestTrunkOrRootOfTree 优先使用
+			// roots（树干下方的 dirt/根）集合；POG 的纵向包围盒从该层开始。
+			if len(r.treeRoots) > 0 {
+				logs = append([]featurePosition(nil), r.treeRoots...)
+			}
 			if len(logs) == 0 {
 				continue
 			}

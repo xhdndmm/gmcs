@@ -44,6 +44,7 @@ type Router struct {
 	featureIndexOffset       int
 	featureAllow             func(string) bool
 	treeLogs                 []featurePosition
+	treeRoots                []featurePosition
 	featureRegionWorkers     int
 	basePrefetchWorkers      int
 	// oreFactory 是 RandomState 的 oreRandom：fromHashOf("minecraft:ore").forkPositional()。
@@ -240,6 +241,7 @@ func (r *Router) resetForReuse() {
 	}
 	r.ClearTransientCaches()
 	r.treeLogs = r.treeLogs[:0]
+	r.treeRoots = r.treeRoots[:0]
 }
 
 func (r *Router) newSession() *Router {
