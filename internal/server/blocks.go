@@ -506,6 +506,11 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 					return
 				}
 			}
+			// 工具物品（剪刀/斧/锹）在方块上的右键交互由 Item.useOn 处理，
+			// 必须排在方块放置主路径之前（见 tryUseToolOnBlock）。
+			if s.tryUseToolOnBlock(player, w, dim, use, current, held) {
+				return
+			}
 		}
 	}
 	// 刷子考古：手持刷子右键 suspicious_sand/suspicious_gravel 开始刷拭
@@ -975,6 +980,263 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		w.BlockAtNoLoad(placeX, placeY, placeZ), placedStack)
 	// 雕刻南瓜/南瓜灯放在两块雪块上会生成雪傀儡（原版 CarvedPumpkinBlock.onPlace）。
 	s.trySpawnSnowGolemOnPumpkin(w, dim, placeX, placeY, placeZ, state)
+}
+
+// ---------------------------------------------------------------------------
+// 工具物品的方块右键交互
+// ---------------------------------------------------------------------------
+
+// tryUseToolOnBlock 处理原版工具物品在方块上的右键交互：
+//   - 剪刀雕刻南瓜（PumpkinBlock.useItemOn）、切换绊线 disarmed
+//     （TripWireBlock.useItemOn）；
+//   - 斧头去除原木/木头/菌柄/菌核与竹块的外皮（AxeItem.useOn）；
+//   - 锹削低雪层、把草方块整平为土径、把泥土类方块整平为耕地
+//     （ShovelItem.useOn）。
+//
+// 原版这些交互都由 Item.useOn 在 BlockItem 放置之前执行，且不受潜行影响；
+// 因此本函数从 handleUseItemOn 的放置主路径之前调用。返回 true 表示这次
+// 右键已被消费，调用方不再进入放置/其它交互流程。
+func (s *Server) tryUseToolOnBlock(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16, held item.Stack) bool {
+	heldName, ok := registry.ItemName(held.ItemID)
+	if !ok {
+		return false
+	}
+	if heldName == "minecraft:shears" {
+		if s.tryShearsCarvePumpkin(player, w, dim, use, current) {
+			return true
+		}
+		return s.tryShearsDisarmTripwire(dim, w, use, current)
+	}
+	if registry.ItemInTag("minecraft:axes", held.ItemID) {
+		return s.tryAxeStripLog(player, w, dim, use, current)
+	}
+	if registry.ItemInTag("minecraft:shovels", held.ItemID) {
+		return s.tryShovelOnBlock(player, w, dim, use, current)
+	}
+	return false
+}
+
+// damageToolAfterUse 按原版 ItemStack.hurtAndBreak(1, player, hand) 的语义
+// 损耗 1 点耐久；创造模式物品具有无限耐久，不产生损耗。
+// 近似：原版 hurtAndBreak 会结算不灭附魔，这里沿用仓库既有的
+// damageInventoryItem 路径（该路径本身不结算不灭）。
+func (s *Server) damageToolAfterUse(player *session) {
+	if player.gameModeID() == uint8(config.GameModeCreative) {
+		return
+	}
+	player.damageInventoryItem(player.selectedHotbarSlot(), 1)
+}
+
+// playToolInteractionSound 在方块中心播放工具交互音效
+// （原版这些声音的 SoundSource 都是 BLOCKS）。
+func (s *Server) playToolInteractionSound(dim world.Dimension, x, y, z int, soundName string) {
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", soundName)
+	if !ok {
+		return
+	}
+	s.playSoundAt(dim, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, soundID)
+}
+
+// tryShearsCarvePumpkin 实现剪刀雕刻南瓜（原版 PumpkinBlock.useItemOn）：
+// 把 minecraft:pumpkin 替换为朝向点击面（点击上下两面时取玩家水平朝向的
+// 反方向）的雕刻南瓜，在朝向一侧 0.65 格处掉落 4 个南瓜种子，损耗 1 点
+// 耐久并播放 block.pumpkin.carve。
+//
+// 近似：种子初速度取朝向水平分量 0.05 + 固定 0.05 向上；原版还叠加
+// [0, 0.02) 的随机水平分量，这里省略。
+func (s *Server) tryShearsCarvePumpkin(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16) bool {
+	name, ok := s.blockNameOf(current)
+	if !ok || name != "minecraft:pumpkin" {
+		return false
+	}
+	table, ok := registry.PlacementFacing["minecraft:carved_pumpkin"]
+	if !ok {
+		return false
+	}
+	facing := faceNames[use.Direction]
+	if use.Direction < 2 {
+		_, _, _, yaw, _ := player.playerPosition()
+		facing = oppositeDir(yawToFacing(yaw))
+	}
+	facingIndex := horizontalFacingIndex(facing)
+	next := table[facingIndex]
+	if next == 0 {
+		return false
+	}
+	if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	if seeds, err := item.FromName("minecraft:pumpkin_seeds", 4); err == nil {
+		offset := stairsFacingOffsets[facingIndex]
+		// 原版 new ItemEntity 的默认拾取延迟是 10 tick。
+		s.spawnItem(dim, seeds,
+			float64(use.X)+0.5+float64(offset[0])*0.65,
+			float64(use.Y)+0.5,
+			float64(use.Z)+0.5+float64(offset[2])*0.65,
+			float64(offset[0])*0.05, 0.05, float64(offset[2])*0.05,
+			itemPickupDelayMining)
+	}
+	s.playToolInteractionSound(dim, use.X, use.Y, use.Z, "minecraft:block.pumpkin.carve")
+	s.damageToolAfterUse(player)
+	return true
+}
+
+// tryShearsDisarmTripwire 实现剪刀切换绊线的 disarmed（原版
+// TripWireBlock.useItemOn）：保留 attached/powered/四向连接属性，只翻转
+// disarmed，并播放 item.shears.snip。剪刀不损耗耐久（原版该路径没有
+// hurtAndBreak 调用）。
+func (s *Server) tryShearsDisarmTripwire(dim world.Dimension, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	name, cachedProps, ok := registry.StateProps(current)
+	if !ok || name != tripwireName {
+		return false
+	}
+	// StateProps 返回注册表缓存 map；就地修改会污染后续查询。
+	props := make(map[string]string, len(cachedProps))
+	for key, value := range cachedProps {
+		props[key] = value
+	}
+	if props["disarmed"] == "true" {
+		props["disarmed"] = "false"
+	} else {
+		props["disarmed"] = "true"
+	}
+	next, ok := registry.BlockStateWithProps(name, props)
+	if !ok {
+		return false
+	}
+	if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	s.playToolInteractionSound(dim, use.X, use.Y, use.Z, "minecraft:item.shears.snip")
+	return true
+}
+
+// tryAxeStripLog 实现斧头去皮（原版 AxeItem.useOn 的 STRIPPABLES 表）：
+// 原木/木头/菌柄/菌核与竹块替换为 stripped 变体，并保持 axis 属性不变；
+// 播放 item.axe.strip 并损耗 1 点耐久。返回 false 时方块不是可去皮方块。
+func (s *Server) tryAxeStripLog(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16) bool {
+	name, ok := s.blockNameOf(current)
+	if !ok {
+		return false
+	}
+	strippedName, ok := strippedLogBlockName(name)
+	if !ok {
+		return false
+	}
+	sourceTable, ok := registry.PlacementAxis[name]
+	if !ok {
+		return false
+	}
+	targetTable, ok := registry.PlacementAxis[strippedName]
+	if !ok {
+		return false
+	}
+	axis := -1
+	for index, state := range sourceTable {
+		if state == current {
+			axis = index
+			break
+		}
+	}
+	if axis < 0 {
+		return false
+	}
+	next := targetTable[axis]
+	if next == 0 {
+		return false
+	}
+	if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	s.playToolInteractionSound(dim, use.X, use.Y, use.Z, "minecraft:item.axe.strip")
+	s.damageToolAfterUse(player)
+	return true
+}
+
+// strippedLogBlockName 返回原版 AxeItem.STRIPPABLES 中对应的去皮方块名。
+// 1.21.11 的去皮表覆盖全部原木/木头/菌柄/菌核与竹块；这里用
+// “stripped_ + 原名”并按 PlacementAxis 是否存在校验，避免把已去皮方块
+// 或非木头方块（如泥巴）误判为可去皮。
+func strippedLogBlockName(name string) (string, bool) {
+	if !strings.HasPrefix(name, "minecraft:") {
+		return "", false
+	}
+	if name == "minecraft:bamboo_block" {
+		return "minecraft:stripped_bamboo_block", true
+	}
+	for _, suffix := range [...]string{"_log", "_wood", "_stem", "_hyphae"} {
+		if !strings.HasSuffix(name, suffix) {
+			continue
+		}
+		candidate := "minecraft:stripped_" + strings.TrimPrefix(name, "minecraft:")
+		if _, ok := registry.PlacementAxis[candidate]; ok {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+// tryShovelOnBlock 实现锹的两类右键交互（原版 ShovelItem.useOn）：
+//   - 雪层 layers ≥ 1：减少一层；只剩一层时移除方块。原版该路径不产生
+//     掉落物，只播放 block.snow.break 并损耗 1 点耐久；
+//   - 草方块整平为土径；泥土/砂土/灰化土/缠根泥土/菌丝体整平为耕地。
+//     要求目标方块上方为空气；播放 item.shovel.flatten 并损耗 1 点耐久。
+//
+// 原版对点击底面（Direction.DOWN）直接 PASS，这里保持一致。
+func (s *Server) tryShovelOnBlock(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16) bool {
+	if use.Direction == 0 {
+		return false
+	}
+	if layers, ok := snowLayerCount(current); ok {
+		next := world.AirBlock
+		if layers > 1 {
+			var stateOK bool
+			next, stateOK = snowLayerState(layers - 1)
+			if !stateOK {
+				return false
+			}
+		}
+		if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
+			return false
+		}
+		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+		s.playToolInteractionSound(dim, use.X, use.Y, use.Z, "minecraft:block.snow.break")
+		s.damageToolAfterUse(player)
+		return true
+	}
+	name, ok := s.blockNameOf(current)
+	if !ok {
+		return false
+	}
+	nextName := ""
+	switch name {
+	case "minecraft:grass_block":
+		nextName = "minecraft:dirt_path"
+	case "minecraft:dirt", "minecraft:coarse_dirt", "minecraft:podzol",
+		"minecraft:rooted_dirt", "minecraft:mycelium":
+		nextName = "minecraft:farmland"
+	}
+	if nextName == "" {
+		return false
+	}
+	// 原版 ShovelItem.useOn 要求目标方块上方是空气才整平。
+	if w.BlockAtNoLoad(use.X, use.Y+1, use.Z) != world.AirBlock {
+		return false
+	}
+	next, ok := registry.BlockStateIDs[nextName]
+	if !ok {
+		return false
+	}
+	if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	s.playToolInteractionSound(dim, use.X, use.Y, use.Z, "minecraft:item.shovel.flatten")
+	s.damageToolAfterUse(player)
+	return true
 }
 
 // ---------------------------------------------------------------------------
