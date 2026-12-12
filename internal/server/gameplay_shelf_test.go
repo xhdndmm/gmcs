@@ -292,7 +292,7 @@ func TestShelfBreakDropsContents(t *testing.T) {
 	if instance.playerBreakHooks(player, world.DimensionOverworld, w, x, y, z, state) {
 		t.Fatal("架子破坏不应由活塞联动处理")
 	}
-	if got := droppedItemCount(instance)[appleID]; got != 2 {
+	if got := droppedItemsByID(instance)[appleID]; got != 2 {
 		t.Fatalf("破坏后掉落 = %d, want 2 个苹果", got)
 	}
 	entity, err := w.BlockEntityAt(x, y, z)

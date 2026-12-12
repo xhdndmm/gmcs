@@ -99,7 +99,7 @@ func holdBrush(t *testing.T, player *session) int32 {
 }
 
 // droppedItemCount 返回世界中全部掉落物的物品 ID 与总数量。
-func droppedItemCount(instance *Server) map[int32]int32 {
+func droppedItemsByID(instance *Server) map[int32]int32 {
 	instance.entityMu.Lock()
 	defer instance.entityMu.Unlock()
 	counts := make(map[int32]int32, len(instance.items))
@@ -245,7 +245,7 @@ func TestBrushCompletesArchaeology(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := droppedItemCount(instance)[emeraldID]; got != 2 {
+	if got := droppedItemsByID(instance)[emeraldID]; got != 2 {
 		t.Fatalf("战利品掉落 = %d, want 2", got)
 	}
 	held := player.inventory.Get(player.selectedHotbarSlot())
@@ -307,7 +307,7 @@ func TestBrushReleaseResetsDusted(t *testing.T) {
 	if held := player.inventory.Get(player.selectedHotbarSlot()); held.Damage != 0 {
 		t.Fatalf("取消后刷子耐久损耗 = %d, want 0", held.Damage)
 	}
-	if got := droppedItemCount(instance); len(got) != 0 {
+	if got := droppedItemsByID(instance); len(got) != 0 {
 		t.Fatalf("取消后仍产出掉落：%v", got)
 	}
 }
