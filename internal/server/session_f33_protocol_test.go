@@ -291,7 +291,7 @@ func TestF33ProtoPingRequestPong(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, _, err := protocol.DecodeInt64(payload[offset:])
+	got, _, err := protocol.DecodeInt64(payload, offset)
 	if err != nil || got != value {
 		t.Fatalf("Pong Response = %#x, want %#x (err=%v)", got, value, err)
 	}
