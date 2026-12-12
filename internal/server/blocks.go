@@ -581,16 +581,21 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if s.tryUseCopper(player, w, dim, use, current) {
 		return
 	}
+	// 拴绳右键栅栏：把玩家已拴住的生物系到栅栏绳结（原版 LeadItem.useOn）。
+	if s.tryUseLeashOnFence(player, w, dim, use, current) {
+		return
+	}
 	if name, ok := s.blockNameOf(current); ok && name == respawnAnchorName {
 		if s.tryUseRespawnAnchor(player, w, dim, use, current) {
 			return
 		}
 	}
+	// 架子：右键放入/取出物品（原版 ShelfBlock 的 BlockEntity 交互）；潜行时
+	// 一次只搬运 1 件，非潜行搬运整组，因此不在 !player.sneaking 分支内。
+	if s.tryUseShelf(player, use, current) {
+		return
+	}
 	if !player.sneaking {
-		// 架子：右键放入/取出物品（原版 ShelfBlock 的 BlockEntity 交互）。
-		if s.tryUseShelf(player, use, current) {
-			return
-		}
 		// 雕纹书架：右键放入/取出书（原版 ChiseledBookShelfBlock.useItemOn/useWithoutItem）。
 		if s.tryUseChiseledBookshelf(player, w, use, current) {
 			return
@@ -681,15 +686,21 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	placeX := use.X + offset[0]
 	placeY := use.Y + offset[1]
 	placeZ := use.Z + offset[2]
-	if _, ok := world.SectionIndex(placeY); !ok {
-		return
-	}
 	stack := player.inventory.Get(player.selectedHotbarSlot())
 	if stack.IsEmpty() {
 		return
 	}
 	name, ok := registry.ItemName(stack.ItemID)
 	if !ok {
+		return
+	}
+	// 雪层叠加：手持雪球/雪块（及雪层物品）点击未满 8 层的雪层时增加
+	// layers，而不是把新方块放到雪层上方（见 tryStackSnowLayer 的原版说明）。
+	// 放在相邻格边界检查之前：在世界顶层的雪层上叠层不需要上方有空间。
+	if s.tryStackSnowLayer(player, w, dim, use, current, name) {
+		return
+	}
+	if _, ok := world.SectionIndex(placeY); !ok {
 		return
 	}
 	// 原版 BlockPlaceContext.getClickedPos：点击的方块可被替换时（雪层、
@@ -1227,9 +1238,11 @@ func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state in
 		s.dropUnsupportedSugarCane(dim, x, y, z)
 	}
 	// 铜栏杆连接与架子 side_chain/powered 需要跟随邻居方块变化；两者都
-	// 只扫描相邻格，非目标方块会快速返回。
+	// 只扫描相邻格，非目标方块会快速返回。栅栏绳结在栅栏被替换/破坏时
+	// 标记失效，由下一实体 Tick 清理并返还拴绳。
 	s.updateCopperBarsAround(dim, x, y, z)
 	s.updateShelvesAround(dim, x, y, z)
+	s.updateLeashKnotAt(dim, x, y, z)
 }
 
 // broadcastBlockUpdateNoLight 发送方块更新但不发送 Light Update；

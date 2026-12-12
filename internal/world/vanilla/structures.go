@@ -26,6 +26,23 @@ type structureDefinition struct {
 	MaxDistanceFromCenter int
 	UseExpansionHack      bool
 	StartHeight           structureStartHeight
+	RuinedPortalSetups    []ruinedPortalSetup
+}
+
+// ruinedPortalSetup 对应 ruined_portal*.json 的 setups 条目。
+// placement / weight / air_pocket_probability 决定起点与模板挖空；
+// mossiness / replace_with_blackstone 进入模板 processor，
+// overgrown / vines 进入放置后的 postProcess。can_be_cold 参与原版
+// lava/netherrack rule processor：群系 coldEnoughToSnow 时岩浆转下界岩。
+type ruinedPortalSetup struct {
+	Placement             string  `json:"placement"`
+	AirPocketProbability  float32 `json:"air_pocket_probability"`
+	Mossiness             float32 `json:"mossiness"`
+	Overgrown             bool    `json:"overgrown"`
+	Vines                 bool    `json:"vines"`
+	CanBeCold             bool    `json:"can_be_cold"`
+	ReplaceWithBlackstone bool    `json:"replace_with_blackstone"`
+	Weight                float32 `json:"weight"`
 }
 
 // structureStartHeight 是原版 HeightProvider（structure 的 start_height）。
@@ -219,6 +236,10 @@ type structurePiece struct {
 	connectors        []pieceConnector
 	terrainAdaptation string
 	groundLevelDelta  int
+	// ruinedPortal 保存废弃传送门 setup 的 processor 快照与 postProcess
+	// 标志；structureStartStore 的磁盘格式会持久化它，重启后重建相同的
+	// 模板 processor 与 postProcess。
+	ruinedPortal *ruinedPortalPostProcess
 	// 专用生成器（矿洞/要塞）直接提供绝对坐标方块，template 为 nil。
 	size   [3]int
 	blocks []structureBlockPlacement
@@ -263,18 +284,19 @@ func loadStructureRuntime() (*structureRuntime, error) {
 		}
 		for name, raw := range data.Structures {
 			var encoded struct {
-				Type              string          `json:"type"`
-				Biomes            json.RawMessage `json:"biomes"`
-				Step              string          `json:"step"`
-				StartPool         string          `json:"start_pool"`
-				StartJigsawName   string          `json:"start_jigsaw_name"`
-				ProjectStart      string          `json:"project_start_to_heightmap"`
-				TerrainAdaptation string          `json:"terrain_adaptation"`
-				MineshaftType     string          `json:"mineshaft_type"`
-				Size              int             `json:"size"`
-				MaxDistance       int             `json:"max_distance_from_center"`
-				UseExpansionHack  bool            `json:"use_expansion_hack"`
-				StartHeight       json.RawMessage `json:"start_height"`
+				Type              string              `json:"type"`
+				Biomes            json.RawMessage     `json:"biomes"`
+				Step              string              `json:"step"`
+				StartPool         string              `json:"start_pool"`
+				StartJigsawName   string              `json:"start_jigsaw_name"`
+				ProjectStart      string              `json:"project_start_to_heightmap"`
+				TerrainAdaptation string              `json:"terrain_adaptation"`
+				MineshaftType     string              `json:"mineshaft_type"`
+				Size              int                 `json:"size"`
+				MaxDistance       int                 `json:"max_distance_from_center"`
+				UseExpansionHack  bool                `json:"use_expansion_hack"`
+				StartHeight       json.RawMessage     `json:"start_height"`
+				Setups            []ruinedPortalSetup `json:"setups"`
 			}
 			if err := json.Unmarshal(raw, &encoded); err != nil {
 				structureRuntimeErr = err
@@ -291,6 +313,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 				Size:                  encoded.Size,
 				MaxDistanceFromCenter: encoded.MaxDistance,
 				UseExpansionHack:      encoded.UseExpansionHack,
+				RuinedPortalSetups:    encoded.Setups,
 			}
 			def.StartHeight = parseStructureStartHeight(encoded.StartHeight)
 			var biomeNames []string
@@ -468,6 +491,7 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 		}
 		placeTemplateWithWorld(chunk, featureWorld, piece.template,
 			piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
+		postProcessRuinedPortalPiece(chunk, piece)
 	}
 	return featureWorld
 }
@@ -619,7 +643,7 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 		return r.buildNetherFossil(seed, originX, originZ)
 	}
 	if def.Type == "minecraft:ruined_portal" {
-		return r.buildRuinedPortal(seed, originX, originZ, router)
+		return r.buildRuinedPortalWithDefinition(seed, originX, originZ, def, router)
 	}
 	if def.Type == "minecraft:buried_treasure" {
 		return r.buildBuriedTreasure(seed, originX, originZ, router)

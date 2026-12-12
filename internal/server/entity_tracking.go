@@ -547,6 +547,14 @@ func (s *Server) tickEntityTracking(players []*session) {
 	if s.dragon != nil && !s.dragon.Dead {
 		dragons = append(dragons, s.dragon)
 		alive.set(s.dragon.Dim, s.dragon.ID, s.dragon.X, s.dragon.Z)
+		// 龙息云以独立 minecraft:area_effect_cloud 实体下发；云从龙状态移除
+		// （过期/被玻璃瓶采集/龙死亡）后，下面的存活索引清理会给已跟踪
+		// 玩家补发 Remove Entities。
+		for _, cloud := range s.dragon.BreathClouds {
+			if cloud.ID != 0 {
+				alive.set(cloud.dim, cloud.ID, cloud.x, cloud.z)
+			}
+		}
 	}
 	for _, crystal := range s.dragonCrystals {
 		if crystal.Dead {
@@ -699,6 +707,38 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 			tp.tr.ids.add(dragon.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
+		}
+	}
+	// 龙息云：Add Entity + radius/particle 元数据。云 ID 为 0（手工构造/旧
+	// 测试云）或注册表缺少 area_effect_cloud 时跳过客户端下发。
+	if s.dragon != nil && !s.dragon.Dead {
+		for _, cloud := range s.dragon.BreathClouds {
+			var packets [][]byte
+			built := false
+			for i := range tracked {
+				tp := &tracked[i]
+				if tp.dim != cloud.dim ||
+					!inTrackingRangeSq(tp.x, tp.z, cloud.x, cloud.z, entityTrackingRangeSq) ||
+					tp.tr.ids.has(cloud.ID) {
+					continue
+				}
+				if !built {
+					packets = dragonBreathCloudAddPackets(cloud)
+					if len(packets) == 0 {
+						break
+					}
+					built = true
+				}
+				tp.tr.ids.add(cloud.ID)
+				var slots [3][]byte
+				n := min(len(packets), len(slots))
+				copy(slots[:], packets[:n])
+				op := trackAddOp{player: tp.player, packets: slots, count: len(packets)}
+				if len(packets) > n {
+					op.extra = packets[n:]
+				}
+				adds = append(adds, op)
+			}
 		}
 	}
 	for _, crystal := range crystals {

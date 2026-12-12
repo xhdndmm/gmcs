@@ -86,6 +86,29 @@ func TestEncodeGameEvent(t *testing.T) {
 	}
 }
 
+func TestEncodePlayerAbilities(t *testing.T) {
+	packet := EncodePlayerAbilities(0x07, 0.05, 0.1)
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayPacketIDPlayerAbilities {
+		t.Fatalf("packet ID = %#x (err=%v)", packetID, err)
+	}
+	if offset >= len(packet) || packet[offset] != 0x07 {
+		t.Fatalf("flags = %#x, want 0x07", packet[offset])
+	}
+	offset++
+	flying, offset, err := DecodeFloat32(packet, offset)
+	if err != nil || flying != 0.05 {
+		t.Fatalf("flying speed = %v (err=%v)", flying, err)
+	}
+	walking, offset, err := DecodeFloat32(packet, offset)
+	if err != nil || walking != 0.1 {
+		t.Fatalf("walking speed = %v (err=%v)", walking, err)
+	}
+	if offset != len(packet) {
+		t.Fatalf("trailing bytes: %d", len(packet)-offset)
+	}
+}
+
 func TestEncodeSynchronizePlayerPosition(t *testing.T) {
 	packet := EncodeSynchronizePlayerPosition(9, 0.5, 64, -0.25, 1, 2, 3, 90, -45)
 	packetID, offset, err := DecodeVarInt(packet)

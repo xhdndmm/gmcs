@@ -373,3 +373,530 @@ func parseBlockList(raw json.RawMessage) map[string]struct{} {
 	}
 	return result
 }
+
+// ruinedPortalPostProcess 是 RuinedPortalPiece.Properties 中与 setup 相关的
+// 运行时状态：三个 postProcess 标志，加上重建模板 processor 所需的 setup
+// 快照。原版把这些字段写进 RuinedPortalPiece 的 NBT；gmcs 的 structurePiece
+// 只在内存中携带它们，因此 structureStartStore 必须额外持久化这份快照，
+// 否则重启后模板会退化成未处理的原始模板，overgrown/vines/air_pocket 也会
+// 全部丢失。
+type ruinedPortalPostProcess struct {
+	airPocket bool
+	overgrown bool
+	vines     bool
+	// 以下字段只用于结构 start 磁盘缓存重启后重建 setup processor。
+	placement             string
+	mossiness             float32
+	cold                  bool
+	replaceWithBlackstone bool
+}
+
+// applyRuinedPortalSetupProcessors 复刻 RuinedPortalPiece.makeSettings 中与
+// setup 相关的模板 processor，并把 postProcess 标志挂到 piece 上。
+//
+// 原版 processor 顺序（1.21.11 fic.a(...) 字节码）：BlockIgnoreProcessor →
+// RuleProcessor(gold/lava/netherrack) → BlockAgeProcessor(mossiness) →
+// ProtectedBlockProcessor(FEATURES_CANNOT_REPLACE) →
+// LavaSubmergedBlockProcessor → BlackstoneReplaceProcessor。gmcs 的模板规则
+// 在放置时执行，BlockAge/Blackstone 在模板副本上执行；三条 rule 的输入
+// （gold_block/lava/netherrack）与 BlockAge/Blackstone 的输入/输出互不重叠，
+// 因此可见结果与上述顺序一致。Protected/LavaSubmerged 对空气（含规则生成的
+// 空气）的边界在 postProcess 中实现（ruinedPortalProcessorBoundaryAllows）；
+// 非空气模板方块仍使用通用 placeTemplate，不在本函数范围内。
+//
+// cold 是 setup.can_be_cold 与群系 coldEnoughToSnow 的结果（见 fortress.go），
+// 只影响 lava/netherrack 规则。
+func applyRuinedPortalSetupProcessors(piece *structurePiece, setup ruinedPortalSetup, airPocket, cold bool) {
+	if piece == nil || piece.template == nil {
+		return
+	}
+	template := cloneStructureTemplate(piece.template)
+	applyRuinedPortalBlockAge(template, setup.Mossiness, piece.origin, piece.rotation, piece.mirror)
+	if setup.ReplaceWithBlackstone {
+		applyRuinedPortalBlackstone(template)
+	}
+	template.rules = append(template.rules, ruinedPortalRuleProcessors(setup.Placement, cold)...)
+	piece.template = template
+	piece.ruinedPortal = &ruinedPortalPostProcess{
+		airPocket:             airPocket,
+		overgrown:             setup.Overgrown,
+		vines:                 setup.Vines,
+		placement:             setup.Placement,
+		mossiness:             setup.Mossiness,
+		cold:                  cold,
+		replaceWithBlackstone: setup.ReplaceWithBlackstone,
+	}
+}
+
+// ruinedPortalGoldRuleProbability 对应 PROBABILITY_OF_GOLD_GONE=0.3
+// （1.21.11 RuinedPortalPiece 静态常量 h）。
+const ruinedPortalGoldRuleProbability = 0.3
+
+// ruinedPortalRuleProcessors 复刻 RuinedPortalPiece.makeSettings 的
+// RuleProcessor（1.21.11 字节码 fic.a(...)，常量 PROBABILITY_OF_GOLD_GONE=0.3、
+// PROBABILITY_OF_MAGMA_INSTEAD_OF_NETHERRACK=0.07、
+// PROBABILITY_OF_MAGMA_INSTEAD_OF_LAVA=0.2）：
+//  1. gold_block 以 0.3 概率变空气；
+//  2. 岩浆规则：on_ocean_floor 恒变 magma_block；cold 恒变 netherrack；
+//     其它情况以 0.2 概率变 magma_block（未命中时保留岩浆）；
+//  3. 非 cold 时 netherrack 以 0.07 概率变 magma_block。
+//
+// 原版规则使用 RandomSource.create(Mth.getSeed(pos))，gmcs 的
+// applyTemplateRules 使用同一个种子，因此随机流逐位置一致。
+func ruinedPortalRuleProcessors(placement string, cold bool) []processorRule {
+	rules := []processorRule{
+		{
+			InputType:    "minecraft:random_block_match",
+			Block:        "minecraft:gold_block",
+			Probability:  ruinedPortalGoldRuleProbability,
+			LocationType: "minecraft:always_true",
+			Output:       &SurfaceBlock{Name: "minecraft:air"},
+		},
+	}
+	lava := processorRule{
+		InputType:    "minecraft:block_match",
+		Block:        "minecraft:lava",
+		LocationType: "minecraft:always_true",
+		Output:       &SurfaceBlock{Name: "minecraft:magma_block"},
+	}
+	switch {
+	case placement == ruinedPortalOnOceanFloor:
+		// 原版先判断 on_ocean_floor：即使 can_be_cold，海床传送门的岩浆也
+		// 恒变 magma_block，而不是 netherrack。
+	case cold:
+		lava.Output = &SurfaceBlock{Name: "minecraft:netherrack"}
+	default:
+		lava.InputType = "minecraft:random_block_match"
+		lava.Probability = 0.2
+	}
+	rules = append(rules, lava)
+	if !cold {
+		rules = append(rules, processorRule{
+			InputType:    "minecraft:random_block_match",
+			Block:        "minecraft:netherrack",
+			Probability:  0.07,
+			LocationType: "minecraft:always_true",
+			Output:       &SurfaceBlock{Name: "minecraft:magma_block"},
+		})
+	}
+	return rules
+}
+
+func cloneStructureTemplate(template *structureTemplate) *structureTemplate {
+	if template == nil {
+		return nil
+	}
+	return &structureTemplate{
+		Size:     template.Size,
+		Palette:  append([]SurfaceBlock(nil), template.Palette...),
+		Blocks:   append([]templateBlock(nil), template.Blocks...),
+		Entities: append([]nbtCompound(nil), template.Entities...),
+		rules:    append([]processorRule(nil), template.rules...),
+	}
+}
+
+func appendRuinedPortalPaletteState(template *structureTemplate, state SurfaceBlock) int {
+	for index := range template.Palette {
+		if template.Palette[index].Equal(state) {
+			return index
+		}
+	}
+	template.Palette = append(template.Palette, state)
+	return len(template.Palette) - 1
+}
+
+// applyRuinedPortalBlockAge 对应 BlockAgeProcessor。原版为每个目标位置调用
+// StructurePlaceSettings.getRandom(pos)，即
+// RandomSource.create(Mth.getSeed(pos))；RandomSource.create(long) 返回
+// LegacyRandomSource（1.21.11 bgr.a(long) -> new eur(long)），不是地物用的
+// Xoroshiro。因此这里必须用 newLegacyRandom，且不消耗结构起点的随机流。
+func applyRuinedPortalBlockAge(template *structureTemplate, mossiness float32,
+	origin [3]int, rotation templateRotation, mirror bool) {
+	for index := range template.Blocks {
+		block := &template.Blocks[index]
+		if block.State < 0 || block.State >= len(template.Palette) {
+			continue
+		}
+		local := transformTemplatePos(block.Pos, template.Size, rotation, mirror)
+		random := newLegacyRandom(mthGetSeed(origin[0]+local[0], origin[1]+local[1], origin[2]+local[2]))
+		state := template.Palette[block.State]
+		if next, replaced := ruinedPortalBlockAgeState(state, mossiness, random); replaced {
+			block.State = appendRuinedPortalPaletteState(template, next)
+		}
+	}
+}
+
+// ruinedPortalBlockAgeState 对应 BlockAgeProcessor.processBlock 的分支顺序：
+// 整方块（stone_bricks/stone/chiseled_stone_bricks）→ stairs 标签 →
+// slabs 标签 → walls 标签 → obsidian。
+func ruinedPortalBlockAgeState(state SurfaceBlock, mossiness float32, random *legacyRandom) (SurfaceBlock, bool) {
+	switch state.Name {
+	case "minecraft:stone_bricks", "minecraft:stone", "minecraft:chiseled_stone_bricks":
+		return ruinedPortalAgeFullBlock(mossiness, random)
+	case "minecraft:obsidian":
+		if random.nextFloat() < 0.15 {
+			return SurfaceBlock{Name: "minecraft:crying_obsidian"}, true
+		}
+		return SurfaceBlock{}, false
+	}
+	if ruinedPortalBlockStateInTag(state, "minecraft:stairs") {
+		return ruinedPortalAgeStairs(state, mossiness, random)
+	}
+	if ruinedPortalBlockStateInTag(state, "minecraft:slabs") {
+		if random.nextFloat() < mossiness {
+			return SurfaceBlock{Name: "minecraft:mossy_stone_brick_slab", Properties: cloneStringMap(state.Properties)}, true
+		}
+		return SurfaceBlock{}, false
+	}
+	if ruinedPortalBlockStateInTag(state, "minecraft:walls") {
+		if random.nextFloat() < mossiness {
+			return SurfaceBlock{Name: "minecraft:mossy_stone_brick_wall", Properties: cloneStringMap(state.Properties)}, true
+		}
+		return SurfaceBlock{}, false
+	}
+	return SurfaceBlock{}, false
+}
+
+func ruinedPortalBlockStateInTag(state SurfaceBlock, tag string) bool {
+	id, err := registry.BlockStateID(state.Name)
+	if err != nil {
+		return false
+	}
+	return registry.BlockTagContains(tag, id)
+}
+
+func ruinedPortalAgeFullBlock(mossiness float32, random *legacyRandom) (SurfaceBlock, bool) {
+	if random.nextFloat() >= 0.5 {
+		return SurfaceBlock{}, false
+	}
+	if random.nextFloat() < mossiness {
+		if random.nextIntBounded(2) == 0 {
+			return SurfaceBlock{Name: "minecraft:mossy_stone_bricks"}, true
+		}
+		return ruinedPortalRandomStairs(random, "minecraft:mossy_stone_brick_stairs"), true
+	}
+	if random.nextIntBounded(2) == 0 {
+		return SurfaceBlock{Name: "minecraft:cracked_stone_bricks"}, true
+	}
+	return ruinedPortalRandomStairs(random, "minecraft:stone_brick_stairs"), true
+}
+
+func ruinedPortalAgeStairs(state SurfaceBlock, mossiness float32, random *legacyRandom) (SurfaceBlock, bool) {
+	if random.nextFloat() >= 0.5 {
+		return SurfaceBlock{}, false
+	}
+	if random.nextFloat() < mossiness {
+		if random.nextIntBounded(2) == 0 {
+			return SurfaceBlock{Name: "minecraft:mossy_stone_brick_stairs", Properties: cloneStringMap(state.Properties)}, true
+		}
+		return SurfaceBlock{Name: "minecraft:mossy_stone_brick_slab"}, true
+	}
+	if random.nextIntBounded(2) == 0 {
+		return SurfaceBlock{Name: "minecraft:stone_slab"}, true
+	}
+	return SurfaceBlock{Name: "minecraft:stone_brick_slab"}, true
+}
+
+// ruinedPortalRandomStairs 对应 BlockAgeProcessor.getRandomFacingStairs：
+// Direction.Plane.HORIZONTAL.getRandomDirection 后取 Half.values()。
+func ruinedPortalRandomStairs(random *legacyRandom, name string) SurfaceBlock {
+	facing := [...]string{"north", "east", "south", "west"}[random.nextIntBounded(4)]
+	half := [...]string{"top", "bottom"}[random.nextIntBounded(2)]
+	return SurfaceBlock{Name: name, Properties: map[string]string{
+		"facing": facing, "half": half, "shape": "straight", "waterlogged": "false",
+	}}
+}
+
+var ruinedPortalBlackstoneReplacements = map[string]string{
+	"minecraft:cobblestone":              "minecraft:blackstone",
+	"minecraft:mossy_cobblestone":        "minecraft:blackstone",
+	"minecraft:stone":                    "minecraft:polished_blackstone",
+	"minecraft:stone_bricks":             "minecraft:polished_blackstone_bricks",
+	"minecraft:mossy_stone_bricks":       "minecraft:polished_blackstone_bricks",
+	"minecraft:cobblestone_stairs":       "minecraft:blackstone_stairs",
+	"minecraft:mossy_cobblestone_stairs": "minecraft:blackstone_stairs",
+	"minecraft:stone_stairs":             "minecraft:polished_blackstone_stairs",
+	"minecraft:stone_brick_stairs":       "minecraft:polished_blackstone_brick_stairs",
+	"minecraft:mossy_stone_brick_stairs": "minecraft:polished_blackstone_brick_stairs",
+	"minecraft:cobblestone_slab":         "minecraft:blackstone_slab",
+	"minecraft:mossy_cobblestone_slab":   "minecraft:blackstone_slab",
+	"minecraft:smooth_stone_slab":        "minecraft:polished_blackstone_slab",
+	"minecraft:stone_slab":               "minecraft:polished_blackstone_slab",
+	"minecraft:stone_brick_slab":         "minecraft:polished_blackstone_brick_slab",
+	"minecraft:mossy_stone_brick_slab":   "minecraft:polished_blackstone_brick_slab",
+	"minecraft:cobblestone_wall":         "minecraft:blackstone_wall",
+	"minecraft:mossy_cobblestone_wall":   "minecraft:blackstone_wall",
+	"minecraft:stone_brick_wall":         "minecraft:polished_blackstone_brick_wall",
+	"minecraft:mossy_stone_brick_wall":   "minecraft:polished_blackstone_brick_wall",
+	"minecraft:cracked_stone_bricks":     "minecraft:cracked_polished_blackstone_bricks",
+	"minecraft:chiseled_stone_bricks":    "minecraft:chiseled_polished_blackstone",
+	"minecraft:iron_bars":                "minecraft:iron_chain",
+}
+
+// applyRuinedPortalBlackstone 对应 BlackstoneReplaceProcessor：替换表固定、
+// 不消耗随机数；只保留原版会复制的 facing/half/type 属性。
+func applyRuinedPortalBlackstone(template *structureTemplate) {
+	for index := range template.Blocks {
+		block := &template.Blocks[index]
+		if block.State < 0 || block.State >= len(template.Palette) {
+			continue
+		}
+		state := template.Palette[block.State]
+		next := ruinedPortalBlackstoneState(state)
+		if state.Equal(next) {
+			continue
+		}
+		block.State = appendRuinedPortalPaletteState(template, next)
+	}
+}
+
+func ruinedPortalBlackstoneState(state SurfaceBlock) SurfaceBlock {
+	name, ok := ruinedPortalBlackstoneReplacements[state.Name]
+	if !ok {
+		return state
+	}
+	properties := map[string]string{}
+	switch {
+	case strings.HasSuffix(name, "_stairs"):
+		// BlackstoneReplaceProcessor 只复制 FACING/HALF；默认状态补齐
+		// SHAPE=straight、WATERLOGGED=false。
+		properties["shape"] = "straight"
+		properties["waterlogged"] = "false"
+		for _, key := range [...]string{"facing", "half"} {
+			if value, ok := state.Properties[key]; ok {
+				properties[key] = value
+			}
+		}
+	case strings.HasSuffix(name, "_slab"):
+		// 只复制 TYPE；WATERLOGGED 保持默认 false。
+		properties["waterlogged"] = "false"
+		if value, ok := state.Properties["type"]; ok {
+			properties["type"] = value
+		}
+	}
+	return SurfaceBlock{Name: name, Properties: properties}
+}
+
+// postProcessRuinedPortalPiece 在模板放置后执行 setup 的 postProcess 残差。
+// 返回值是本次写入的方块数。通用 placeTemplate 的 air 规则保持不变：
+// 只有 air_pocket=true 的废弃传送门才会按模板空气位置挖空。
+func postProcessRuinedPortalPiece(chunk *GeneratedChunk, piece structurePiece) int {
+	if chunk == nil || piece.template == nil || piece.ruinedPortal == nil {
+		return 0
+	}
+	// 原版 RuleProcessor 在放置阶段把 gold_block 换成空气；gmcs 的通用
+	// placeTemplate 在规则执行后才判断“模板空气不覆盖已有地形”，会跳过
+	// 规则生成的空气。这里按同一条 30% 规则在 postProcess 补写，保持原版
+	// 可见结果；对已经是空气的位置是幂等的。gold 规则必须先于 vines/
+	// overgrown，因为后者会读取相邻支撑方块。
+	written := applyRuinedPortalGoldRule(chunk, piece)
+	if piece.ruinedPortal.airPocket {
+		written += carveRuinedPortalAirPocket(chunk, piece)
+	}
+	if piece.ruinedPortal.vines {
+		written += growRuinedPortalVines(chunk, piece)
+	}
+	if piece.ruinedPortal.overgrown {
+		written += growRuinedPortalOvergrowth(chunk, piece)
+	}
+	return written
+}
+
+// applyRuinedPortalGoldRule 补执行 gold_block 30% 变空气的规则，并遵守
+// ProtectedBlockProcessor/LavaSubmergedBlockProcessor 的边界（见
+// ruinedPortalProcessorBoundaryAllows）。随机源与 RuleProcessor 相同：
+// LegacyRandomSource(Mth.getSeed(放置后的世界坐标))。
+func applyRuinedPortalGoldRule(chunk *GeneratedChunk, piece structurePiece) int {
+	if chunk == nil || piece.template == nil {
+		return 0
+	}
+	air := SurfaceBlock{Name: "minecraft:air"}
+	written := 0
+	for _, block := range piece.template.Blocks {
+		if block.State < 0 || block.State >= len(piece.template.Palette) {
+			continue
+		}
+		if piece.template.Palette[block.State].Name != "minecraft:gold_block" {
+			continue
+		}
+		local := transformTemplatePos(block.Pos, piece.template.Size, piece.rotation, piece.mirror)
+		x, y, z := piece.origin[0]+local[0], piece.origin[1]+local[1], piece.origin[2]+local[2]
+		if !chunk.InRange(x, y, z) {
+			continue
+		}
+		random := newLegacyRandom(mthGetSeed(x, y, z))
+		if random.nextFloat() >= ruinedPortalGoldRuleProbability {
+			continue
+		}
+		current := chunk.BlockAt(x, y, z)
+		if current.IsAir() || !ruinedPortalProcessorBoundaryAllows(current) {
+			continue
+		}
+		chunk.SetBlock(x, y, z, air)
+		written++
+	}
+	return written
+}
+
+// ruinedPortalProcessorBoundaryAllows 复刻 RuinedPortalPiece 放置处理器链的
+// 两个边界（均读取放置前的世界方块）：
+//   - ProtectedBlockProcessor(BlockTags.FEATURES_CANNOT_REPLACE)：世界方块
+//     在保护标签内时，该位置的所有放置被丢弃；
+//   - LavaSubmergedBlockProcessor：世界位置是岩浆且待放置方块没有完整
+//     碰撞形状时（空气/台阶等），放置结果被改回岩浆。
+//
+// gmcs 在放置后补写空气，因此用当前方块近似“放置前世界状态”；对单个
+// 模板 piece，目标位置不会被该 piece 的其它方块覆盖，因此二者一致。
+func ruinedPortalProcessorBoundaryAllows(world SurfaceBlock) bool {
+	if world.IsLava() {
+		return false
+	}
+	state, err := registry.BlockStateID(world.Name)
+	if err != nil {
+		return true
+	}
+	return !registry.BlockTagContains("minecraft:features_cannot_replace", state)
+}
+
+// carveRuinedPortalAirPocket 对应 BlockIgnoreProcessor 在 air_pocket=true 时
+// 不再忽略模板空气的效果。gmcs 不改通用 placeTemplate，而是在放置后把模板
+// 空气坐标显式写成空气；air_pocket=false 时模板空气仍完全不覆盖已有地形。
+// 原版这条空气放置仍会经过 ProtectedBlockProcessor/LavaSubmergedBlockProcessor，
+// 所以 protected 方块与岩浆位置不会被挖空。
+func carveRuinedPortalAirPocket(chunk *GeneratedChunk, piece structurePiece) int {
+	if chunk == nil || piece.template == nil || piece.ruinedPortal == nil || !piece.ruinedPortal.airPocket {
+		return 0
+	}
+	air := SurfaceBlock{Name: "minecraft:air"}
+	carved := 0
+	for _, block := range piece.template.Blocks {
+		if block.State < 0 || block.State >= len(piece.template.Palette) {
+			continue
+		}
+		if !piece.template.Palette[block.State].IsAir() {
+			continue
+		}
+		local := transformTemplatePos(block.Pos, piece.template.Size, piece.rotation, piece.mirror)
+		x, y, z := piece.origin[0]+local[0], piece.origin[1]+local[1], piece.origin[2]+local[2]
+		if !chunk.InRange(x, y, z) {
+			continue
+		}
+		if !ruinedPortalProcessorBoundaryAllows(chunk.BlockAt(x, y, z)) {
+			continue
+		}
+		chunk.SetBlock(x, y, z, air)
+		carved++
+	}
+	return carved
+}
+
+var (
+	ruinedPortalHorizontalDirections = [4][3]int{{0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {-1, 0, 0}}
+	ruinedPortalHorizontalFaces      = [4]string{"north", "east", "south", "west"}
+)
+
+// growRuinedPortalVines 对应 RuinedPortalPiece.addVine：遍历结构包围盒，
+// 对非空气/非藤蔓方块随机选择一个水平面，若相邻位置是空气且该面可附着，
+// 就在相邻位置放一株藤蔓。原版用 WorldGenLevel 的完整碰撞形状判断可附着
+// 面；gmcs 这里用 solidRender 近似，并把写入限制在当前区块内。
+func growRuinedPortalVines(chunk *GeneratedChunk, piece structurePiece) int {
+	if chunk == nil || piece.template == nil || piece.ruinedPortal == nil || !piece.ruinedPortal.vines {
+		return 0
+	}
+	minX, minY, minZ, maxX, maxY, maxZ, ok := ruinedPortalPieceBounds(piece)
+	if !ok {
+		return 0
+	}
+	placed := 0
+	for y := maxInt(minY, chunk.MinY); y <= minInt(maxY, chunk.MinY+chunk.Height-1); y++ {
+		for z := maxInt(minZ, chunk.MinZ); z <= minInt(maxZ, chunk.MinZ+15); z++ {
+			for x := maxInt(minX, chunk.MinX); x <= minInt(maxX, chunk.MinX+15); x++ {
+				state := chunk.BlockAt(x, y, z)
+				if state.IsAir() || state.Name == "minecraft:vine" || !ruinedPortalVineSupport(state) {
+					continue
+				}
+				random := newFeatureRandom(mthGetSeed(x, y, z))
+				index := random.nextIntBounded(4)
+				direction := ruinedPortalHorizontalDirections[index]
+				nx, nz := x+direction[0], z+direction[2]
+				if !chunk.InRange(nx, y, nz) || !chunk.BlockAt(nx, y, nz).IsAir() {
+					continue
+				}
+				properties := map[string]string{
+					"north": "false", "east": "false", "south": "false", "west": "false",
+					"up": "false", "waterlogged": "false",
+				}
+				properties[ruinedPortalHorizontalFaces[index]] = "true"
+				chunk.SetBlock(nx, y, nz, SurfaceBlock{Name: "minecraft:vine", Properties: properties})
+				placed++
+			}
+		}
+	}
+	return placed
+}
+
+// ruinedPortalVineSupport 是 Block.canSupportCenter 的近似：只有完整固体
+// 渲染面才允许藤蔓附着，空气/流体/藤蔓/非完整方块都拒绝。原版按 VoxelShape
+// 的六个面判断，gmcs 没有逐状态碰撞形状，因此用 solidRender 作为保守近似。
+func ruinedPortalVineSupport(state SurfaceBlock) bool {
+	if state.IsAir() || state.Name == "minecraft:vine" || state.HasFluid() {
+		return false
+	}
+	return solidRenderBlock(state)
+}
+
+// growRuinedPortalOvergrowth 对应 RuinedPortalPiece.addOvergrown：遍历包围盒，
+// 50% 概率把上方为空气的下界岩改成 persistent 丛林树叶。原版随机流来自
+// StructurePiece.postProcess；这里按目标位置派生稳定的 Xoroshiro 随机源，
+// 便于独立测试且不影响其它结构。
+//
+// 近似：原版 postProcess 先执行 getSurfaceY 驱动的 netherrack 表面扩散，再对
+// 扩散出的下界岩做 overgrown；本实现只覆盖模板内已经存在的下界岩表面，因此
+// 树叶覆盖范围比原版小，但概率/方块状态/上方空气约束与原版一致。
+func growRuinedPortalOvergrowth(chunk *GeneratedChunk, piece structurePiece) int {
+	if chunk == nil || piece.template == nil || piece.ruinedPortal == nil || !piece.ruinedPortal.overgrown {
+		return 0
+	}
+	minX, minY, minZ, maxX, maxY, maxZ, ok := ruinedPortalPieceBounds(piece)
+	if !ok {
+		return 0
+	}
+	leaves := SurfaceBlock{
+		Name: "minecraft:jungle_leaves",
+		Properties: map[string]string{
+			"distance": "7", "persistent": "true", "waterlogged": "false",
+		},
+	}
+	grown := 0
+	for y := maxInt(minY, chunk.MinY); y <= minInt(maxY, chunk.MinY+chunk.Height-1); y++ {
+		for z := maxInt(minZ, chunk.MinZ); z <= minInt(maxZ, chunk.MinZ+15); z++ {
+			for x := maxInt(minX, chunk.MinX); x <= minInt(maxX, chunk.MinX+15); x++ {
+				if chunk.BlockAt(x, y, z).Name != "minecraft:netherrack" {
+					continue
+				}
+				if !chunk.InRange(x, y+1, z) || !chunk.BlockAt(x, y+1, z).IsAir() {
+					continue
+				}
+				random := newFeatureRandom(mthGetSeed(x, y, z))
+				if random.nextFloat() >= 0.5 {
+					continue
+				}
+				chunk.SetBlock(x, y+1, z, leaves)
+				grown++
+			}
+		}
+	}
+	return grown
+}
+
+func ruinedPortalPieceBounds(piece structurePiece) (minX, minY, minZ, maxX, maxY, maxZ int, ok bool) {
+	if piece.template == nil {
+		return 0, 0, 0, 0, 0, 0, false
+	}
+	size := transformedSize(piece.template.Size, piece.rotation)
+	if size[0] <= 0 || size[1] <= 0 || size[2] <= 0 {
+		return 0, 0, 0, 0, 0, 0, false
+	}
+	return piece.origin[0], piece.origin[1], piece.origin[2],
+		piece.origin[0] + size[0] - 1, piece.origin[1] + size[1] - 1, piece.origin[2] + size[2] - 1, true
+}

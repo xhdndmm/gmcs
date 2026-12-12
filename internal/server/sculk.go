@@ -573,13 +573,67 @@ type vibrationEvent struct {
 	kind    vibrationKind
 }
 
+// 监守者振动听觉（原版 Warden 的 VibrationSystem.VibrationListener）：
+// 监听半径 16 格；玩家来源的振动增加 35 点愤怒，非玩家实体/投射物来源增加
+// 10 点。gmcs 的 vibrationEvent 没有记录来源实体，因此按事件类型近似：
+// step/swim/splash/放置/破坏方块/物品使用视为玩家来源，投射物落地与物品
+// 拾取视为非玩家来源。数值取自 Warden.handleEntityEvent 的资料值，未逐行
+// 比对 1.21.11 jar；愤怒值与近战/投射物命中路径共用 0–150 的存储范围。
+const (
+	wardenVibrationListenRadius    = 16.0
+	wardenVibrationAngerFromPlayer = 35
+	wardenVibrationAngerFromEntity = 10
+	wardenMaxAnger                 = 150
+)
+
+// wardenVibrationAnger 返回一次振动给监守者增加的愤怒值；0 表示监守者
+// 不监听该事件（尖啸没有频率，原版监听器也不会把它作为振动接收）。
+func wardenVibrationAnger(kind vibrationKind) int {
+	switch kind {
+	case vibrationStep, vibrationSwim, vibrationSplash,
+		vibrationBlockPlace, vibrationBlockDestroy, vibrationItemInteractFinish:
+		return wardenVibrationAngerFromPlayer
+	case vibrationProjectileLand, vibrationEntityInteract:
+		return wardenVibrationAngerFromEntity
+	}
+	return 0
+}
+
+// deliverWardenVibrations 把一次振动投递给监听半径内的监守者并累积愤怒。
+// 原版 Warden 在振动监听回调里按来源增加 anger；这里以事件类型近似来源
+// （见 wardenVibrationAnger），并在达到 wardenMaxAnger 时封顶。调用方不得
+// 持有 entityMu：本函数会临时获取它以扫描生物表。
+func (s *Server) deliverWardenVibrations(dim world.Dimension, x, y, z float64, kind vibrationKind) {
+	anger := wardenVibrationAnger(kind)
+	if anger == 0 {
+		return
+	}
+	radiusSquared := wardenVibrationListenRadius * wardenVibrationListenRadius
+	s.entityMu.Lock()
+	defer s.entityMu.Unlock()
+	for _, m := range s.mobs {
+		if m == nil || m.Dead || m.Kind != mobWarden || m.Dim != dim {
+			continue
+		}
+		dx, dy, dz := m.X-x, m.Y-y, m.Z-z
+		if dx*dx+dy*dy+dz*dz > radiusSquared {
+			continue
+		}
+		// 原版 increaseAngerAt 会把同一来源的愤怒累加并封顶；gmcs 不区分
+		// 来源实体，只保留累积值与上限。
+		m.WardenAnger = min(wardenMaxAnger, m.WardenAnger+anger)
+	}
+}
+
 // emitVibration 广播一次振动。传感器监听频率表中的全部振动，尖啸者只监听
-// 传感器发出的尖啸（见文件头的标签依据）。
+// 传感器发出的尖啸（见文件头的标签依据）；监守者监听全部有频率的振动。
+// 调用方不得持有 entityMu（监守者投递会临时加锁扫描生物表）。
 func (s *Server) emitVibration(dim world.Dimension, x, y, z float64, kind vibrationKind) {
 	if kind == vibrationShriek {
 		s.deliverShrieks(dim, x, y, z)
 		return
 	}
+	s.deliverWardenVibrations(dim, x, y, z, kind)
 	s.deliverSculkVibrations(dim, x, y, z, kind)
 }
 

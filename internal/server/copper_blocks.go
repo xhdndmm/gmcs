@@ -30,7 +30,9 @@ import (
 //     放置到水中时水被铜火把替换，与原版该方块的状态定义一致。
 //   - 铜栏杆的“实心”判定沿用 faceSturdy（完整面碰撞形状），未与
 //     CrossCollisionBlock.isExceptionForConnection 的例外表逐项对拍；相邻
-//     连接只识别铜栏杆变体，未实现与铁栏杆等其它栏杆方块的互连。
+//     栏杆按 minecraft:bars 方块标签识别，已覆盖铁栏杆与全部铜栏杆变体。
+//     铁栏杆一侧的状态刷新只处理 bars 标签成员，玻璃板互连仍沿用本批之前
+//     的放置/更新语义。
 //   - 铜灯笼侧向点击时先在下方找支撑（hanging=false），否则尝试上方悬吊；
 //     原版 LanternBlock.getStateForPlacement 的精确侧向回退未逐行核对。
 
@@ -175,9 +177,11 @@ func copperBarsStateOf(state uint16) (copperBarsStateInfo, bool) {
 	}, true
 }
 
-// copperBarsConnectsTo 报告铜栏杆在 dir 方向是否连接：相邻铜栏杆或该方向
-// 面完整的方块（原版 IronBarsBlock 的 canConnect 近似）。
-func (s *Server) copperBarsConnectsTo(w *world.World, pos [3]int, dir string) bool {
+// barsConnectsTo 报告栏杆在 dir 方向是否连接：相邻栏杆（minecraft:bars
+// 标签中的铁栏杆/全部铜栏杆变体）或该方向面完整的方块。对照原版
+// IronBarsBlock.canConnect 的“同类栏杆或实心面”规则；isExceptionForConnection
+// 的例外表仍沿用 faceSturdy 近似。
+func (s *Server) barsConnectsTo(w *world.World, pos [3]int, dir string) bool {
 	if w == nil {
 		return false
 	}
@@ -186,19 +190,25 @@ func (s *Server) copperBarsConnectsTo(w *world.World, pos [3]int, dir string) bo
 		return false
 	}
 	state := w.BlockAtNoLoad(neighbor[0], neighbor[1], neighbor[2])
-	if name, ok := s.blockNameOf(state); ok && isCopperBarsName(name) {
+	if registry.BlockTagContains("minecraft:bars", state) {
 		return true
 	}
 	return s.faceSturdy(state, oppositeDir(dir))
 }
 
+// copperBarsConnectsTo 是 barsConnectsTo 的兼容包装（历史上只检查铜栏杆；
+// 现在按 minecraft:bars 标签检查全部栏杆）。
+func (s *Server) copperBarsConnectsTo(w *world.World, pos [3]int, dir string) bool {
+	return s.barsConnectsTo(w, pos, dir)
+}
+
 // copperBarsLinkAt 按指定位置的邻居计算铜栏杆连接状态。
 func (s *Server) copperBarsLinkAt(w *world.World, pos [3]int) copperBarsLink {
 	return copperBarsLink{
-		east:  s.copperBarsConnectsTo(w, pos, "east"),
-		north: s.copperBarsConnectsTo(w, pos, "north"),
-		south: s.copperBarsConnectsTo(w, pos, "south"),
-		west:  s.copperBarsConnectsTo(w, pos, "west"),
+		east:  s.barsConnectsTo(w, pos, "east"),
+		north: s.barsConnectsTo(w, pos, "north"),
+		south: s.barsConnectsTo(w, pos, "south"),
+		west:  s.barsConnectsTo(w, pos, "west"),
 	}
 }
 
@@ -208,20 +218,52 @@ func (s *Server) copperBarsPlacementState(w *world.World, name string, pos [3]in
 	return copperBarsState(name, s.copperBarsLinkAt(w, pos), false)
 }
 
-// refreshCopperBars 重算某格铜栏杆的连接状态（保留 waterlogged）并广播。
-func (s *Server) refreshCopperBars(dim world.Dimension, w *world.World, pos [3]int) {
+// refreshBarsAt 重算某格栏杆的连接状态并广播：铜栏杆使用 32 态布局；
+// 铁栏杆等 bars 标签中的玻璃板式栏杆用 registry.PaneState。两者都保留
+// waterlogged。非栏杆方块快速返回。
+func (s *Server) refreshBarsAt(dim world.Dimension, w *world.World, pos [3]int) {
 	if w == nil || !w.ChunkLoaded(pos[0], pos[2]) {
 		return
 	}
-	info, ok := copperBarsStateOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
-	if !ok {
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+	if info, ok := copperBarsStateOf(state); ok {
+		link := s.copperBarsLinkAt(w, pos)
+		if link == info.link {
+			return
+		}
+		next, ok := copperBarsState(info.name, link, info.waterlogged)
+		if !ok {
+			return
+		}
+		if w.SetBlock(pos[0], pos[1], pos[2], next) {
+			s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+		}
+		return
+	}
+	name, ok := s.blockNameOf(state)
+	if !ok || !registry.IsPaneName(name) || !registry.BlockTagContains("minecraft:bars", state) {
 		return
 	}
 	link := s.copperBarsLinkAt(w, pos)
-	if link == info.link {
+	mask, waterlogged, ok := paneBarsMask(name, state)
+	if !ok || mask == barsLinkMask(link) {
 		return
 	}
-	next, ok := copperBarsState(info.name, link, info.waterlogged)
+	props := make(map[string]string, 5)
+	if link.north {
+		props["north"] = "true"
+	}
+	if link.east {
+		props["east"] = "true"
+	}
+	if link.south {
+		props["south"] = "true"
+	}
+	if link.west {
+		props["west"] = "true"
+	}
+	props["waterlogged"] = paneBoolText(waterlogged)
+	next, ok := registry.PaneState(name, props)
 	if !ok {
 		return
 	}
@@ -230,17 +272,73 @@ func (s *Server) refreshCopperBars(dim world.Dimension, w *world.World, pos [3]i
 	}
 }
 
-// updateCopperBarsAround 在 (x, y, z) 变化后重算该格与水平相邻的铜栏杆连接。
-// 包含目标格本身，便于 /setblock 等直接写入世界后也按邻居补全连接。
+// refreshCopperBars 是 refreshBarsAt 的兼容包装（现在同时刷新铁栏杆邻格）。
+func (s *Server) refreshCopperBars(dim world.Dimension, w *world.World, pos [3]int) {
+	s.refreshBarsAt(dim, w, pos)
+}
+
+// paneBarsMask 解码铁栏杆等 PlacementPanes 状态的连接 mask（north=1、east=2、
+// south=4、west=8）与 waterlogged。
+func paneBarsMask(name string, state uint16) (mask int, waterlogged, ok bool) {
+	table, exists := registry.PlacementPanes[name]
+	if !exists {
+		return 0, false, false
+	}
+	waterlogged = registry.BlockStateWaterlogged(state)
+	base := state
+	if waterlogged {
+		dry, paired := registry.WaterloggedState(state, false)
+		if !paired {
+			return 0, false, false
+		}
+		base = dry
+	}
+	for candidateMask, candidate := range table {
+		if candidate == base {
+			return candidateMask, waterlogged, true
+		}
+	}
+	return 0, false, false
+}
+
+// barsLinkMask 把铜栏杆连接结构转成 PlacementPanes 的 mask 位顺序。
+func barsLinkMask(link copperBarsLink) int {
+	mask := 0
+	if link.north {
+		mask |= 1
+	}
+	if link.east {
+		mask |= 2
+	}
+	if link.south {
+		mask |= 4
+	}
+	if link.west {
+		mask |= 8
+	}
+	return mask
+}
+
+// paneBoolText 返回方块属性文本。
+func paneBoolText(value bool) string {
+	if value {
+		return "true"
+	}
+	return "false"
+}
+
+// updateCopperBarsAround 在 (x, y, z) 变化后重算该格与水平相邻的栏杆连接。
+// 包含目标格本身，便于 /setblock 等直接写入世界后也按邻居补全连接；
+// 铜栏杆与铁栏杆共用 minecraft:bars 标签的连接规则，因此两侧都会更新。
 func (s *Server) updateCopperBarsAround(dim world.Dimension, x, y, z int) {
 	w := s.worldFor(dim)
 	if w == nil {
 		return
 	}
 	pos := [3]int{x, y, z}
-	s.refreshCopperBars(dim, w, pos)
+	s.refreshBarsAt(dim, w, pos)
 	for _, dir := range [4]string{"north", "south", "west", "east"} {
-		s.refreshCopperBars(dim, w, offsetDir(pos, dir))
+		s.refreshBarsAt(dim, w, offsetDir(pos, dir))
 	}
 }
 

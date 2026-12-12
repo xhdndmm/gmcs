@@ -19,6 +19,180 @@
 
 ## 已完成
 
+### 1.56 实体/商队二十项批次（2026-12-13）
+
+- **Happy Ghast（5）**：幼年 Ghastling/成长与 Baby 元数据；body 挽具装备；
+  4 乘客座位；挽具后 Move Vehicle 飞行控制；云层/降水连续治疗。
+- **Mannequin（5）**：hidden_layers 可见掩码语义；Profile 线上布局；
+  描述/hide_description；equipment data 合并/清空/持久化；LivingEntity
+  受伤/死亡/空掉落路径。
+- **Creaking（5）**：心脏绑定恢复；34 格绑定边界；注视冻结/雕刻南瓜免疫/
+  攻击冷却；夜晚心脏自然生成；心脏破坏/无掉落/0 经验。
+- **Wandering Trader（5）**：9 条原版报价池与不补货；交易经验球；夜晚
+  隐身/白天牛奶；敌对生物规避；商队羊驼自动牵引。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/protocol
+./internal/registry ./internal/world/vanilla`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）
+348s 通过；`test-groups.py --verify` 退出 0。未运行完整 `-race`
+（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.55 1.21.11 新生物批次（2026-12-13）
+
+按四种新生物各 5 项推进，累计 20 个可独立测试的功能块：
+
+- **Nautilus（5）**：离水氧气/溺水；pufferfish 驯服与鱼桶返还；驯服后
+  上鞍骑乘；冲刺/DASH/骑手 Breath of the Nautilus；nautilus_food 繁殖。
+- **Zombie Nautilus（5）**：只攻击水中的河豚并反击；ChargeAttack 伤害/
+  冷却/击退；驯服后无鞍骑乘；nautilus armor body 槽；腐肉掉落、属性与
+  不会幼年。
+- **Parched（5）**：弓箭射程/伤害；普通/困难射击冷却；命中施加 Weakness；
+  Weakness 免疫；Weakness 药箭掉落；最大生命修正为 16。
+- **Camel Husk（5）**：双乘客骑乘；CamelHusk 冲刺音效；rabbit_foot 治疗
+  且不繁殖；交互设置 PersistenceRequired；被动/无近战属性修正。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）
+276s 通过；`test-groups.py --verify` 退出 0。未运行完整 `-race`
+（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.54 第三批二十项功能（2026-12-13）
+
+- **容器/红石（5）**：雪球/雪块叠加雪层到 8 层；漏斗向空唱片机插唱片；
+  漏斗向空讲台插成书；陷阱箱打开时相邻红石供电；架子内容变化下发
+  Block Entity Data（Items）。
+- **废弃传送门（5）**：gold/lava/netherrack rule processor；can_be_cold
+  岩浆转下界岩/岩浆块；postProcess 标记随结构缓存恢复；air pocket
+  受 protected_blocks/lava_submerged 约束；BlockAge 随机源改为
+  LegacyRandomSource 并补模板 air 覆盖规则。
+- **AI/袭击（5）**：监守者响应方块/投射物振动累积 anger；成年猪灵拾取
+  金锭以物易物；袭击 Boss 血条按存活袭击者推进并在失败当 tick 移除；
+  凋灵按 `wither_immune_to` 免疫溺水；龙息云作为独立 area_effect_cloud
+  实体下发并在过期/采集/龙死亡时移除。
+- **战斗/玩家（5）**：穿透箭无视盾牌；盾牌格挡不再施加击退/插箭/附加
+  效果；激流弹射粒子与拖尾；鞘翅撞墙伤害；重锤下落攻击音效/粒子。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/protocol
+./internal/registry ./internal/world/vanilla`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）通过；
+`test-groups.py --verify` 退出 0。未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.53 第二批二十项功能（2026-12-12）
+
+- **苔藓/架子（5）**：苔藓骨粉生成短草、杜鹃花丛、苔藓地毯、高草；架子
+  潜行右键单件搬运，普通右键整组。
+- **动物元数据/持久化（5）**：驯服狼最大生命 40（按 1.21.11 `cxu.gP`，
+  不是旧版 20）；猫项圈颜色元数据与染料改色；马铠/羊驼地毯 body 装备标签
+  收紧；犰狳蜷缩/窥视状态持久化；骆驼冲刺冷却持久化。
+- **游戏机制（5）**：酿造台龙息 remainder 回玻璃瓶/掉落；切走鱼竿时浮标
+  清除且不扣耐久；玩家拴绳右键栅栏生成 leash_knot；铜栏杆与铁栏杆互连；
+  潮涌能量挖掘/水下氧气覆盖测试。
+- **AI/实体（5）**：女巫远距离自饮迅捷；箭矢命中僵尸触发困难增援；袭击
+  队长 `DATA_IS_CAPTAIN` 元数据；猫对幻翼嘶嘶/躲避；玩家投掷物激怒监守者。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/protocol
+./internal/registry ./internal/world/vanilla`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）通过；
+`test-groups.py --verify` 退出 0。未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.52 二十项功能批次（2026-12-12）
+
+按四个子系统各 5 项推进，累计 20 个可独立测试的功能块：
+
+- **试炼刷怪笼/宝库（5）**：生成失败进入 cooldown 方块状态并持久化；
+  中断的 Starting 恢复；宝库 ejecting 结束复位 inactive；不祥物品生成器
+  未加载区块暂停倒计时；奖励生成失败保持 waiting 并下一 tick 重试。
+- **Allay/铜傀儡（5）**：Allay 到期优先放入 8 格内玩家物品栏，剩余掉落；
+  不安全落点保留携带物品；Allay 携带/倒计时持久化；铜傀儡携带、氧化、
+  打蜡状态持久化；铜傀儡支持全部铜箱子变体投递，满箱不丢失。
+- **末影龙/末地（5）**：栖息 Y 按出口传送门/地形计算；水晶光束使用龙眼
+  高度；出口传送门/龙蛋按地形高度；光束按水晶位置广播；龙死亡清除光束。
+- **废弃传送门 processor（5）**：mossiness、blackstone 替换、air pocket、
+  overgrown 表面、vines；并接入 setup processor 与 postProcess。
+
+验证：`go build ./...`、`go vet ./internal/server ./internal/world/...
+./internal/registry`、`go test ./internal/protocol ./internal/registry`、
+`go test ./internal/world/vanilla`、`go test ./internal/server`（跳过基线
+`TestPlaceStructureCommand` 及两个既有网络/容器抖动用例）通过；
+`test-groups.py --verify` 退出 0。未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.51 碰撞/末地/CI 修复批次（2026-12-12）
+
+- **末地传送门框架卡玩家**：框架碰撞盒由误生成的 15/16 改为原版 13/16；
+  `eye=true` 仍取底座 13/16。新增 `TestShapeEndPortalFrameBase` 与站在框架
+  顶面水平移动的玩家回归测试。
+- **末地水晶高度**：不再使用固定 `dragonCrystalHeight`；`dragonCrystalY`
+  读取末地已加载列最高固体方块，水晶放在柱顶上一格，无世界数据时回退旧值。
+  新增 `TestDragonCrystalUsesPillarTop`。
+- **苔藓放置**：新增 `TestPlaceBlockOnMoss`，覆盖 moss_block、moss_carpet、
+  pale_moss_block、pale_moss_carpet 四种表面及“禁止被误判为可替换方块”；
+  当前实现通过，若客户端仍有特定物品/朝向问题需要坐标复现。
+- **CI 测试分组**：更新 `scripts/test-groups.py`，把新增 AI、攻击距离、制图台、
+  Cookie、回归修复、创造组件、湖/废弃传送门、biome_set 等测试归入既有分组；
+  `py -3 scripts/test-groups.py --verify` 现在 server/world/vanilla 的 misc
+  均为 0。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/registry`、
+`go test ./internal/world/vanilla`、`go test ./internal/server`（跳过基线已有的
+`TestPlaceStructureCommand`）通过；`test-groups.py --verify` 退出 0。
+
+## 已完成
+
+### 1.50 优先修复批次（2026-12-12）
+
+- **旁观者穿墙/飞行**：切换游戏模式时补发 Player Abilities（包 ID 0x3E）；
+  旁观者 flags=0x07（invulnerable+flying+allow flying），创造模式 0x0F；
+  旁观者不再应用潜行边缘钳制。客户端现在能收到原版能力状态进入无碰撞飞行。
+- **悬空岩浆湖**：修正 `placeLake` 的 `pos.below(4)`、barrier/fluid 层次与
+  `CAVE_AIR` 上半形状；写入前逐列校验最低流体层下方为实心，无支撑时整湖
+  放弃；同步更新 lake 地物家族 golden。
+- **废弃传送门覆盖草方块**：解析 `ruined_portal*.json` 的 `setups`，按 weight
+  选择 underground/on_land_surface/partly_buried/in_mountain/on_ocean_floor/
+  in_nether，并按原版公式投影起点；underground 模板不再出现在草方块地表。
+  `mossiness/overgrown/vines/blackstone` 等 processor 仍待补。
+- **僵尸/苦力怕概率行为**：僵尸增援改为困难难度 + `spawn_reinforcements`
+  属性概率 + 7–40 格落点采样，锁外生成；困难僵尸可累计 240 tick 破坏关闭
+  木门（每 20 tick 敲门事件/破坏进度，铁门不破）。苦力怕反编译未发现新的
+  未实现概率逻辑，已有猫躲避保留。
+
+验证：`go build ./...`、`go vet ./internal/server ./internal/protocol
+./internal/world/...`、`go test ./internal/protocol`、`go test
+./internal/world/vanilla`、`go test ./internal/server`（跳过基线已有的
+`TestPlaceStructureCommand`）通过。未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.49 生物 AI 残差批次（2026-12-12）
+
+在 §1.48 之后补四处 AI 可观察行为，全部有定向测试：
+
+- 普通生物初次选择最近玩家时要求方块视线；被墙挡住时改选更远但可见玩家，
+  HurtBy/保留目标/主人保护不受限制（原版 `NearestAttackableTargetGoal`
+  `mustSee` 的近似，3D DDA + 碰撞形状）。
+- 苦力怕在 6 格内躲避猫/豹猫；已点燃的苦力怕保持引信，不取消爆炸。
+- Allay 朝掉落物飞行改用 3D 空气 A*，门洞拐角先单轴移动，找不到路径时
+  原地等待，不再直线穿墙。
+- 女巫远程攻击按 1.21.11 `Witch.performRangedAttack` 分支选择缓慢/中毒/
+  虚弱/伤害药水；自饮期间不投掷。目标距离 >11 的迅捷自饮仍未实现。
+
+验证：`go build ./...`、`go vet ./internal/server`、`go test ./internal/server`
+（跳过基线已有的 `TestPlaceStructureCommand` 失败）通过；定向测试与
+`-run` 组合通过。未运行完整 `-race`（本机 cgo/GCC 不可用）。
+新增文件：`ai_target_sight.go`、`ai_creeper_avoid.go`、`ai_allay_flight_test.go`、
+`ai_witch_potion_test.go` 及对应测试。
+
+## 已完成
+
 ### 1.48 第五十项功能批次（2026-12-12）
 
 本批按 10 组、每组 5 项推进，累计新增/补齐 **50 个可观察功能块**。

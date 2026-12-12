@@ -646,6 +646,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestClientboundLayoutPlayDisconnectTranslatable"},
 	},
 	{
+		name: "minecraft:player_abilities", id: 0x3E, stage: packetStagePlay, encode: "EncodePlayerAbilities",
+		sample: func() []byte {
+			return EncodePlayerAbilities(0x07, 0.05, 0.1)
+		},
+		verifiedBy: []string{"TestEncodePlayerAbilities"},
+	},
+	{
 		name: "minecraft:player_chat", id: 0x3F, stage: packetStagePlay, encode: "EncodePlayerChatMessage",
 		sample: func() []byte {
 			return EncodePlayerChatMessage(PlayerChatData{

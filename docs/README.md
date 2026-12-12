@@ -1,5 +1,6 @@
 <div align="center">
 
+
 # gmcs
 
 一个用 Go 语言编写的**高性能** Minecraft Java Edition 服务器实现（当前适配 1.21.11，协议 774）。

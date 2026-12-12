@@ -206,7 +206,9 @@ func (s *Server) damageMob(m *mob, damage float32, damageTypeID int32, env *mobE
 // damageMobFrom 与 damageMob 相同，并记录攻击的生物实体（source 为 nil
 // 表示环境伤害）。调用方必须持有 entityMu。
 func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int32, env *mobEnvironment) bool {
-	if m == nil || m.Kind == mobMannequin || m.Invulnerable || m.HurtCooldown > 0 || m.Dead {
+	// Mannequin 继承 Avatar → LivingEntity，没有覆写 hurtServer/isInvulnerable；
+	// 火、岩浆、溺水、摔落、箭矢与 /damage 等来源都必须走普通伤害路径。
+	if m == nil || m.Invulnerable || m.HurtCooldown > 0 || m.Dead {
 		return false
 	}
 	// 睡觉中的狐狸被伤害唤醒（原版 Fox 受击后结束睡觉姿态）。

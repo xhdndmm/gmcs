@@ -25,9 +25,12 @@ import (
 //     垂直夹角都小于 90°，即背后/头顶/脚下不算）、且不属于
 //     minecraft:bypasses_shield 标签的伤害时完全格挡，并按 1+floor(伤害)
 //     损耗盾牌耐久（不灭附魔可免除）；盾牌损坏时取消格挡。
+//   - 激流：水中/雨中释放时沿视线弹射并结算路径碰撞，同时生成近似的
+//     splash 粒子簇与拖尾（见 broadcastRiptideSplashParticles）。
 //
-// 已知限制（docs/TODO.md）：三叉戟激流已实现直接弹射，但未生成原版
-// 激流粒子/拖尾。
+// 已知近似：穿透（pierce_level > 0）箭矢无视盾牌由 arrows.go 的
+// applyArrowPlayerHit 处理（盾牌判定只按来源坐标，穿透箭改用 nil 来源
+// 表示不可格挡）；具体见 canBlockDamage 的说明。
 
 const (
 	// bowFullCharge 是满蓄力时长（原版 20 tick = 1 秒）。
@@ -241,6 +244,9 @@ func (s *Server) firePlayerTrident(player *session) {
 				s.writeToNearbyPlayers(protocol.EncodeSoundEffect(id, protocol.SoundCategoryPlayer,
 					x, y, z, 1, 1, 0), player.dimensionID(), x, z, nil)
 			}
+			// 激流粒子：原版旋转攻击期间每 tick 在玩家周围生成 SPLASH 粒子，
+			// gmcs 不追踪旋转攻击状态，改为在弹射瞬间生成近似粒子簇与拖尾。
+			s.broadcastRiptideSplashParticles(player, x, y, z, dirX, dirY, dirZ, speed)
 			// 激流碰撞：沿视线胶囊内的近距实体各结算一次伤害与击退
 			// （每个实体每次弹射只结算一次，见 combat_riptide.go）。
 			s.applyRiptideCollision(player, riptide, dirX, dirY, dirZ)
@@ -280,6 +286,27 @@ func (s *Server) firePlayerTrident(player *session) {
 	s.broadcastToNearby(player.dimensionID(),
 		protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryPlayer, player.entityID, 1, 1, 0),
 		x, z, s.playerSnapshot())
+}
+
+// broadcastRiptideSplashParticles 广播激流弹射的近似粒子：原版玩家处于
+// 旋转攻击（auto spin attack）状态时，服务器每 tick 在玩家碰撞盒周围生成
+// minecraft:splash 粒子并留下水花拖尾；gmcs 不追踪该状态，因此在弹射瞬间
+// 以眼睛为中心生成一簇 splash，并沿视线方向补 3 个拖尾采样点。
+// 粒子数量与采样间距是量级近似，未从 1.21.11 jar 逐值复核。
+func (s *Server) broadcastRiptideSplashParticles(player *session, x, y, z, dirX, dirY, dirZ, speed float64) {
+	particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:splash")
+	if !ok {
+		return
+	}
+	dim := player.dimensionID()
+	players := s.playerSnapshot()
+	eyeY := y + player.eyeHeight()
+	for i := 0; i < 4; i++ {
+		t := float64(i) * speed * 0.75
+		px, py, pz := x+dirX*t, eyeY+dirY*t, z+dirZ*t
+		s.broadcastToNearby(dim, protocol.EncodeLevelParticles(px, py, pz,
+			0.3, 0.3, 0.3, 0.05, 8, particleID, false), px, pz, players)
+	}
 }
 
 // firePlayerCrossbow 在释放使用键时完成弩的发射。
@@ -408,9 +435,6 @@ func (s *session) disableShield() {
 	s.tryWrite(protocol.EncodeSetCooldown("minecraft:shield", 100))
 }
 
-// tryBlockDamage 在玩家格挡且伤害来自正面时完全格挡本次伤害，
-// 损耗盾牌耐久并播放格挡音效。返回是否已格挡。
-// 可在 Tick 或读循环调用（只读写物品栏与会话使用状态）。
 // isSwordItemName 报告物品名是否为剑。
 func isSwordItemName(name string) bool {
 	switch name {
@@ -451,7 +475,9 @@ func (s *session) canBlockDamage(amount float32, damageTypeID int32, sourcePosit
 	// 点积 > 0。原版先把来源方向投影到水平面再与 3D 视线比较；这里直接用
 	// 3D 方向，点积同时约束水平与垂直夹角：正上方/正下方的来源点积为 0
 	// （不能格挡），背后与侧后方为负值（也不能格挡）。
-	// 已知近似：不建模箭矢穿透等级（原版 pierce_level > 0 的箭矢无视盾牌）。
+	// sourcePosition 为 nil（环境伤害/来源未知）时直接不可格挡。穿透附魔
+	// 的箭矢（pierce_level > 0）在原版同样无视盾牌，由 arrows.go 的
+	// applyArrowPlayerHit 以 nil 来源调用 damagePlayer 实现。
 	px, py, pz, yaw, pitch := s.playerPosition()
 	lookX, lookY, lookZ := elytraLookVector(yaw, pitch)
 	dx := sourcePosition[0] - px
@@ -501,10 +527,13 @@ func (s *session) tryBlockDamage(server *Server, amount float32, damageTypeID in
 //   - 暴击：下落攻击通常同时满足暴击条件，基础伤害与下落加成一起 ×1.5。
 //   - 击退：命中点周围 2.5 格内的生物一起被推开，落距大于 5 格时更强。
 //   - 落地重置：命中后把下落起点重置到攻击时的高度，之前累计的摔落伤害不再
-//     结算（原版同时清零竖直动量）。
+//     结算（原版同时清零竖直动量）。重置时播放下落攻击音效与命中点粒子
+//     （见 playMaceSmashEffects）。
 //
 // 已知近似：gmcs 没有逐物品攻击力表，重锤基础伤害沿用 playerAttackDamage；
-// 未发送原版 smash_attack 粒子与 item.mace.smash_* 音效；Density/Breach/
+// 音效按落距选择 item.mace.smash_ground(_heavy)（原版空中目标用
+// item.mace.smash_air，重置入口拿不到目标的着地状态）；粒子类型未从 1.21.11
+// jar 复核，用 explosion/explosion_emitter 近似；Density/Breach/
 // Wind Burst 附魔与击退抗性属性未建模；下落攻击只接入玩家攻击生物的
 // handleAttack 路径（玩家对玩家的攻击见 handlePlayerAttack），命中点
 // 周围的击退也只作用于生物（不对其他玩家施加击退）。
@@ -591,10 +620,53 @@ func (s *session) maceSmashFallDistance(held item.Stack, y float64) float64 {
 
 // resetFallForSmash 把下落起点重置到攻击时的高度：原版下落攻击命中后把
 // fallDistance 归零，因此命中前累计的摔落伤害不再结算，之后继续下落从
-// 当前高度重新累计。
+// 当前高度重新累计；同时由 playMaceSmashEffects 广播命中音效与粒子。
 // 仅由会话读循环调用（与 updateFallState 同 goroutine）。
 func (s *session) resetFallForSmash(y float64) {
+	fall := s.fallStartY - y
 	s.fallStartY = y
+	if s.server != nil && fall > maceSmashMinFall {
+		s.server.playMaceSmashEffects(s, fall)
+	}
+}
+
+// maceSmashSoundName 返回下落攻击命中音效名：原版落距大于 5 格使用
+// item.mace.smash_ground_heavy，否则 item.mace.smash_ground。原版对空中
+// 目标播放 item.mace.smash_air，但重置入口只拿到攻击者高度，未区分目标
+// 是否着地。
+func maceSmashSoundName(fall float64) string {
+	if fall > maceSmashHeavyFall {
+		return "minecraft:item.mace.smash_ground_heavy"
+	}
+	return "minecraft:item.mace.smash_ground"
+}
+
+// maceSmashParticlePacket 返回下落攻击命中点的粒子包。原版 MaceItem 使用的
+// 具体粒子类型未从 1.21.11 jar 复核，这里用 explosion（落距大于 5 格时用
+// explosion_emitter）近似命中点的爆炸烟团。
+func maceSmashParticlePacket(x, y, z, fall float64) []byte {
+	name := "minecraft:explosion"
+	if fall > maceSmashHeavyFall {
+		name = "minecraft:explosion_emitter"
+	}
+	particleID, ok := registry.StaticEntryID("minecraft:particle_type", name)
+	if !ok {
+		return nil
+	}
+	return protocol.EncodeLevelParticles(x, y, z, 0, 0, 0, 0, 1, particleID, false)
+}
+
+// playMaceSmashEffects 在攻击者位置广播下落攻击的命中音效与粒子。
+// 由 resetFallForSmash 在命中后调用（此时 fallStartY 已指向攻击高度）。
+func (s *Server) playMaceSmashEffects(player *session, fall float64) {
+	x, y, z, _, _ := player.playerPosition()
+	if packet := maceSmashParticlePacket(x, y+0.5, z, fall); packet != nil {
+		s.broadcastToNearby(player.dimensionID(), packet, x, z, s.playerSnapshot())
+	}
+	if id, ok := registry.StaticEntryID("minecraft:sound_event", maceSmashSoundName(fall)); ok {
+		s.writeToNearbyPlayers(protocol.EncodeSoundEffect(id, protocol.SoundCategoryPlayer,
+			x, y, z, 1, 1, 0), player.dimensionID(), x, z, nil)
+	}
 }
 
 // maceSmashKnockbackNearby 把命中点周围 maceSmashRadius 格内的其他生物从

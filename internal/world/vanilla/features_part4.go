@@ -12,11 +12,33 @@ import (
 	"gmcs/internal/registry"
 )
 
+// placeLake 近似实现 1.21.11 LakeFeature.place 的 barrier/fluid 规则：
+//   - 原点必须先满足 y > 世界底部 + 4，然后下移 4 格（原版 pos.below(4)）。
+//     此前误写成 y += 4，导致整座湖抬高 8 格；地表湖的流体因此悬在空中，
+//     上半 shape 又被当成石头盖子，正好对应“悬空岩浆 + 上方少量石头”。
+//   - shape 只覆盖相对 y=1..6：y<4 写 fluid，y>=4 清成洞穴空气
+//     （原版 LakeFeature.AIR = Blocks.CAVE_AIR）。barrier 不是湖顶盖，
+//     而是替换紧邻 shape 的实心外壳（下半层必换，上半层 50%）。
+//   - 生成前校验外壳：y>=4 的外壳不能是液体；y<4 的外壳必须是实心
+//     （blocksMotion）或与 fluid 同方块，否则整座湖放弃。
+//   - 额外支撑校验（仅本区块内可见的列）：逐列取最低的流体 shape 层，
+//     要求其正下方是实心方块。原版外壳校验只要求该位置“实心或同种
+//     流体”，预先存在的岩浆仍可能让新湖浮在流体上；gmcs 要求实心支撑，
+//     本区块内无法支撑时整座湖放弃而不是只跳过该列，避免留下悬空岩浆。
+//
+// 近似点：placeLake 只持有中心区块，读不到区块外地形，因此只对本区块内
+// 可见的外壳和支撑做校验；越界 shape 写入仍记录到 capture（保持跨区块
+// 湖泊形状），但其外壳/支撑取决于邻区块，本函数不校验。原版在清空气/
+// 写 barrier 后还会 scheduleTick / markAboveForPostProcessing；gmcs 的
+// 生成阶段没有对应的方块后处理队列，这里省略。
 func (r *Router) placeLake(chunk *GeneratedChunk, random *legacyRandom, configuration lakeConfiguration, x, y, z int) {
-	if y <= chunk.MinY+4 || !chunk.InRange(x, y+4, z) {
+	if y <= chunk.MinY+4 {
 		return
 	}
-	y += 4
+	y -= 4
+	if !chunk.InRange(x, y, z) {
+		return
+	}
 	var shape [2048]bool
 	count := random.nextIntBounded(4) + 4
 	for i := 0; i < count; i++ {
@@ -39,8 +61,11 @@ func (r *Router) placeLake(chunk *GeneratedChunk, random *legacyRandom, configur
 			}
 		}
 	}
+	// 外壳/支撑校验只读取当前区块；越界格由 capture 记录后合并，本函数看不到
+	// 邻区地形，不能参与校验（否则单区块测试会把合成地形与真实邻区混在一起）。
+	// 原版在 shape 生成后、外壳校验前采样 fluid；simple_state_provider 不消耗
+	// 随机数，但保持这个顺序才能与其他 provider 的随机流一致。
 	fluid := configuration.fluid.sample(random)
-	barrier := configuration.barrier.sample(random)
 	for ix := 0; ix < 16; ix++ {
 		for iz := 0; iz < 16; iz++ {
 			for iy := 0; iy < 8; iy++ {
@@ -54,31 +79,128 @@ func (r *Router) placeLake(chunk *GeneratedChunk, random *legacyRandom, configur
 				if !neighbor {
 					continue
 				}
-				block := chunk.BlockAt(x+ix, y+iy, z+iz)
-				if iy >= 4 && block.HasFluid() {
-					return
-				}
-				if iy < 4 || block.IsAir() || block.Equal(fluid) {
+				px, py, pz := x+ix, y+iy, z+iz
+				if !chunk.InRange(px, py, pz) {
 					continue
 				}
+				block := chunk.BlockAt(px, py, pz)
+				if iy >= 4 {
+					// 原版 BlockState.liquid()：上半外壳不能是液体，否则湖会溢出。
+					if block.HasFluid() {
+						return
+					}
+					continue
+				}
+				// 原版 isSolid() 是 blocksMotion；同种流体（忽略 level）也允许。
+				if !heightmapOceanFloorSolid(block) && block.Name != fluid.Name {
+					return
+				}
+			}
+		}
+	}
+	// 额外支撑校验与流体层可替换性校验都必须在写入前完成：任何一列失败
+	// 都放弃整座湖，不能留下部分悬空岩浆。shape 只会出现在 y=1..6，因此
+	// y<4 的最低 shape 层就是该列最低的流体层。
+	for ix := 0; ix < 16; ix++ {
+		for iz := 0; iz < 16; iz++ {
+			lowest := 0
+			for iy := 1; iy < 4; iy++ {
+				if !shape[(ix*16+iz)*8+iy] {
+					continue
+				}
+				if lowest == 0 {
+					lowest = iy
+				}
+				px, py, pz := x+ix, y+iy, z+iz
+				if !chunk.InRange(px, py, pz) {
+					continue
+				}
+				if lakeBlockInTag(chunk.BlockAt(px, py, pz), "minecraft:features_cannot_replace") {
+					// 原版会逐格跳过不可替换方块；那样 shape 流体层与实际流体层
+					// 不再一致，支撑校验会失真，因此这里把结构冲突视为整湖失败。
+					return
+				}
+			}
+			if lowest == 0 {
+				continue
+			}
+			px, py, pz := x+ix, y+lowest-1, z+iz
+			if !chunk.InRange(px, py, pz) {
+				continue
+			}
+			if !heightmapOceanFloorSolid(chunk.BlockAt(px, py, pz)) {
 				return
 			}
 		}
 	}
+	air := SurfaceBlock{Name: "minecraft:cave_air"}
 	for ix := 0; ix < 16; ix++ {
 		for iz := 0; iz < 16; iz++ {
 			for iy := 0; iy < 8; iy++ {
 				if !shape[(ix*16+iz)*8+iy] {
 					continue
 				}
+				px, py, pz := x+ix, y+iy, z+iz
 				if iy >= 4 {
-					chunk.SetBlock(x+ix, y+iy, z+iz, barrier)
+					// 原版对 FEATURES_CANNOT_REPLACE 的格跳过，保留原有方块；
+					// 区块外目标不可见，按可替换处理。
+					if chunk.InRange(px, py, pz) &&
+						lakeBlockInTag(chunk.BlockAt(px, py, pz), "minecraft:features_cannot_replace") {
+						continue
+					}
+					chunk.SetBlock(px, py, pz, air)
 				} else {
-					chunk.SetBlock(x+ix, y+iy, z+iz, fluid)
+					chunk.SetBlock(px, py, pz, fluid)
 				}
 			}
 		}
 	}
+	barrier := configuration.barrier.sample(random)
+	if barrier.HasFluid() {
+		return
+	}
+	// 原版 barrier 外壳：紧邻 shape 的实心方块替换为 barrier；相对 y>=4
+	// 的上半层有一半概率跳过。随机数在方块查询之前消费，保持与后续
+	// 地物相同的随机流。
+	for ix := 0; ix < 16; ix++ {
+		for iz := 0; iz < 16; iz++ {
+			for iy := 0; iy < 8; iy++ {
+				index := (ix*16 + iz) * 8
+				if shape[index+iy] {
+					continue
+				}
+				neighbor := (ix < 15 && shape[index+16*8+iy]) || (ix > 0 && shape[index-16*8+iy]) ||
+					(iz < 15 && shape[index+8+iy]) || (iz > 0 && shape[index-8+iy]) ||
+					(iy < 7 && shape[index+iy+1]) || (iy > 0 && shape[index+iy-1])
+				if !neighbor {
+					continue
+				}
+				if iy >= 4 && random.nextIntBounded(2) == 0 {
+					continue
+				}
+				px, py, pz := x+ix, y+iy, z+iz
+				if !chunk.InRange(px, py, pz) {
+					continue
+				}
+				block := chunk.BlockAt(px, py, pz)
+				if !heightmapOceanFloorSolid(block) ||
+					lakeBlockInTag(block, "minecraft:lava_pool_stone_cannot_replace") {
+					continue
+				}
+				chunk.SetBlock(px, py, pz, barrier)
+			}
+		}
+	}
+}
+
+// lakeBlockInTag 报告方块是否属于指定方块标签。标签数据按方块注册 ID
+// 匹配；注册表缺失时回退为“不在标签中”。
+func lakeBlockInTag(block SurfaceBlock, tag string) bool {
+	state, ok := blockStateIDForPredicate(block)
+	if !ok {
+		return false
+	}
+	return registry.BlockTagContains(tag, state)
 }
 
 func (r *Router) placeSeagrass(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration seagrassConfiguration, x, y, z int) {

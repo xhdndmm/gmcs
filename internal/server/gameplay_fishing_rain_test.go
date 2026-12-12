@@ -20,6 +20,9 @@ func TestFishingWaitDecreasesFasterInRain(t *testing.T) {
 	cfg.SpawnMonsters = false
 	instance, _ := joinServer(t, cfg, "FishingRain")
 	player := findSession(t, instance, "FishingRain")
+	// 浮标生命周期要求主手/副手仍持有鱼竿；否则 tick 会按原版清理浮标，
+	// 无法进入等待计时断言。
+	player.inventory.Set(player.selectedHotbarSlot(), testStack(t, "minecraft:fishing_rod", 1))
 	x, y, z := fishingTestPool(t, instance)
 	player.setPlayerPosition(float64(x)+0.5, float64(y)+2, float64(z)+0.5, 0, 90)
 	w := instance.testWorld()

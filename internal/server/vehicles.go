@@ -481,8 +481,8 @@ func (s *session) pitchOrZero() float32 {
 }
 
 // dismountMob 让玩家离开可骑乘生物；不是该生物的乘客时返回 false。
-// 主骑手下马时若后座还有乘客，则把后座提升为主骑手并广播新的
-// Set Passengers 顺序（原版乘客列表前移）。
+// 乘客列表移除后顺序随之前移，所有仍在座上的乘客都要重新定位到新座位；
+// 主骑手离开时后座成为新的主骑手（原版乘客列表顺序）。
 func (s *Server) dismountMob(player *session, id int32) bool {
 	s.entityMu.Lock()
 	m := s.mobs[id]
@@ -491,27 +491,37 @@ func (s *Server) dismountMob(player *session, id int32) bool {
 		return false
 	}
 	dim, x, y, z, yaw := m.Dim, m.X, m.Y, m.Z, m.Yaw
-	var promoted *session
-	var promotedX, promotedY, promotedZ float64
-	if m.Passenger != nil && m.Passenger != player {
-		promoted = m.Passenger
-		promotedX, promotedY, promotedZ = mobSeatPosition(m, 0)
+	var seats [mobMaxPassengerSlots]*session
+	var seatPos [mobMaxPassengerSlots][3]float64
+	for i, passenger := range mobPassengerSlots(m) {
+		if passenger == nil {
+			continue
+		}
+		seats[i] = passenger
+		seatPos[i][0], seatPos[i][1], seatPos[i][2] = mobSeatPosition(m, i)
 	}
 	ids := mobPassengerIDs(m)
+	dismountY := y + 0.7
+	if m.Kind == mobHappyGhast {
+		// 原版 HappyGhast.getDismountLocationForPassenger 返回包围盒顶面。
+		dismountY = y + f24GhastSeatHeight
+	}
 	s.entityMu.Unlock()
 
-	player.setPlayerPosition(x, y+0.7, z, yaw, 0)
+	player.setPlayerPosition(x, dismountY, z, yaw, 0)
 	player.resyncPosition()
-	if promoted != nil {
-		promoted.setPlayerPosition(promotedX, promotedY, promotedZ, yaw, 0)
+	for i, passenger := range seats {
+		if passenger != nil {
+			passenger.setPlayerPosition(seatPos[i][0], seatPos[i][1], seatPos[i][2], yaw, 0)
+		}
 	}
 	packet := protocol.EncodeSetPassengers(id, ids)
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	return true
 }
 
-// clearMobPassenger 在玩家死亡/断线时清理可骑乘生物的座位；主骑手离开时
-// 同样把后座提升为主骑手。
+// clearMobPassenger 在玩家死亡/断线时清理可骑乘生物的座位；乘客列表
+// 移除后同样把后续乘客前移并重新定位。
 func (s *Server) clearMobPassenger(player *session, id int32) bool {
 	s.entityMu.Lock()
 	m := s.mobs[id]
@@ -520,16 +530,21 @@ func (s *Server) clearMobPassenger(player *session, id int32) bool {
 		return false
 	}
 	dim, x, z, yaw := m.Dim, m.X, m.Z, m.Yaw
-	var promoted *session
-	var promotedX, promotedY, promotedZ float64
-	if m.Passenger != nil && m.Passenger != player {
-		promoted = m.Passenger
-		promotedX, promotedY, promotedZ = mobSeatPosition(m, 0)
+	var seats [mobMaxPassengerSlots]*session
+	var seatPos [mobMaxPassengerSlots][3]float64
+	for i, passenger := range mobPassengerSlots(m) {
+		if passenger == nil {
+			continue
+		}
+		seats[i] = passenger
+		seatPos[i][0], seatPos[i][1], seatPos[i][2] = mobSeatPosition(m, i)
 	}
 	ids := mobPassengerIDs(m)
 	s.entityMu.Unlock()
-	if promoted != nil {
-		promoted.setPlayerPosition(promotedX, promotedY, promotedZ, yaw, 0)
+	for i, passenger := range seats {
+		if passenger != nil {
+			passenger.setPlayerPosition(seatPos[i][0], seatPos[i][1], seatPos[i][2], yaw, 0)
+		}
 	}
 	packet := protocol.EncodeSetPassengers(id, ids)
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
@@ -666,7 +681,18 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 		// 猪/马/骆驼等可骑乘生物：客户端同样用 Move Vehicle 包控制。
 		m := s.mobs[id]
 		if m == nil || m.Passenger != player || !isRideableMob(m.Kind) ||
-			(mobRequiresSaddle(m.Kind) && !m.Saddle) || m.Dim != player.dimensionID() {
+			m.Dim != player.dimensionID() {
+			s.entityMu.Unlock()
+			return
+		}
+		if m.Kind == mobHappyGhast {
+			// 只有成年且 body 槽装备挽具的快乐恶魂接受骑手的 Move Vehicle；
+			// 未装挽具/幼年个体的残留座位不能驱动飞行。
+			if !f24GhastRideable(m) {
+				s.entityMu.Unlock()
+				return
+			}
+		} else if mobRequiresSaddle(m.Kind) && !m.Saddle {
 			s.entityMu.Unlock()
 			return
 		}
@@ -677,17 +703,20 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 		}
 		m.X, m.Y, m.Z, m.Yaw, m.Pitch = move.X, move.Y, move.Z, move.Yaw, move.Pitch
 		dim, x, z := m.Dim, m.X, m.Z
-		seatX, seatY, seatZ := mobSeatPosition(m, 0)
-		var second *session
-		var secondX, secondY, secondZ float64
-		if m.Passenger2 != nil {
-			second = m.Passenger2
-			secondX, secondY, secondZ = mobSeatPosition(m, 1)
+		var riders [mobMaxPassengerSlots]*session
+		var seatPos [mobMaxPassengerSlots][3]float64
+		for i, passenger := range mobPassengerSlots(m) {
+			if passenger == nil {
+				continue
+			}
+			riders[i] = passenger
+			seatPos[i][0], seatPos[i][1], seatPos[i][2] = mobSeatPosition(m, i)
 		}
 		s.entityMu.Unlock()
-		player.setPlayerPosition(seatX, seatY, seatZ, move.Yaw, move.Pitch)
-		if second != nil {
-			second.setPlayerPosition(secondX, secondY, secondZ, move.Yaw, move.Pitch)
+		for i, rider := range riders {
+			if rider != nil {
+				rider.setPlayerPosition(seatPos[i][0], seatPos[i][1], seatPos[i][2], move.Yaw, move.Pitch)
+			}
 		}
 		s.broadcastToNearby(dim, protocol.EncodeMoveVehicle(move.X, move.Y, move.Z, move.Yaw, move.Pitch, move.OnGround), x, z, s.playerSnapshot())
 		return
@@ -798,7 +827,9 @@ const (
 func mountedMobSeatHeightFor(kind mobKind) float64 {
 	switch kind {
 	case mobHappyGhast:
-		return 2.0
+		// EntityType.happy_ghast 的四个乘客附着点都在 y=4.0
+		// （反编译 cgu 的 .a(new ftm[]{...}) 注册）。
+		return f24GhastSeatHeight
 	case mobHorse, mobSkeletonHorse, mobZombieHorse, mobDonkey, mobMule:
 		return 1.1
 	case mobCamel, mobCamelHusk:
@@ -807,6 +838,12 @@ func mountedMobSeatHeightFor(kind mobKind) float64 {
 		return 1.3
 	case mobStrider:
 		return 1.2
+	case mobNautilus:
+		// EntityType.NAUTILUS 的乘客附着高度为 1.1375（反编译 cgu 的
+		// sized(0.875, 0.95).passengerAttachments(1.1375)）。
+		return 1.1375
+	case mobZombieNautilus:
+		return f23ZNautilusSeatHeight
 	default:
 		return mountedMobSeatHeight
 	}
@@ -827,75 +864,156 @@ const (
 	camelSecondSeatZ     = -0.7
 	llamaPassengerHeight = 1.37
 	llamaPassengerZ      = -0.3
+	// f23ZNautilusSeatHeight 是 ZombieNautilus 的乘客附着点高度
+	// （1.21.11 EntityType.zombie_nautilus 的 1.1375）。
+	f23ZNautilusSeatHeight = 1.1375
+	// f24GhastSeatHeight/f24GhastBabyScale 来自反编译 cgu 的
+	// EntityType.happy_ghast 注册：尺寸 4.0×4.0，四个乘客附着点
+	// (0,4,1.7)/(-1.7,4,0)/(0,4,-1.7)/(1.7,4,0)；HappyGhast.getAgeScale
+	// 幼年返回 0.2375（成年 1.0）。
+	f24GhastSeatHeight = 4.0
+	f24GhastBabyScale  = 0.2375
+	// mobMaxPassengerSlots 是服务端 mob 的固定乘客槽数量（快乐恶魂是
+	// 1.21.11 唯一超过 2 名乘客的生物）。
+	mobMaxPassengerSlots = 4
+	// f24GhastMaxPassengers 是 HappyGhast.canAddPassenger 的上限 4。
+	f24GhastMaxPassengers = mobMaxPassengerSlots
 )
 
 // mobSeatScale 返回座位随年龄缩放的系数（反编译 LivingEntity.
 // getPassengerRidingPosition 传入 getScale × getAgeScale；gmcs 只实现年龄缩放）。
-// 默认幼年比例为 0.5；Camel 覆盖 getAgeScale 为 0.45。
+// 默认幼年比例为 0.5；Camel 覆盖 getAgeScale 为 0.45，CamelHusk 继承同一
+// 覆盖值。
 func mobSeatScale(m *mob) float64 {
 	if m != nil && m.Baby {
-		if m.Kind == mobCamel {
+		switch m.Kind {
+		case mobCamel, mobCamelHusk:
 			return camelBabyScale
+		case mobHappyGhast:
+			return f24GhastBabyScale
 		}
 		return 0.5
 	}
 	return 1
 }
 
-// mobSeatOffset 返回第 index 个乘客相对于生物脚底中心的本地座位偏移
-// （未按朝向旋转）。
+// mobSeatOffset 返回第 index 个乘客相对于生物脚底中心的本地 (dy, dz)
+// 偏移（未按朝向旋转）；需要本地 X 偏移的快乐恶魂四座位使用
+// mobSeatLocalOffset。保留该签名兼容既有测试/调用。
 func mobSeatOffset(m *mob, index int) (dy, dz float64) {
+	_, dy, dz = mobSeatLocalOffset(m, index)
+	return dy, dz
+}
+
+// mobSeatLocalOffset 返回第 index 个乘客的本地 (dx, dy, dz) 座位偏移。
+func mobSeatLocalOffset(m *mob, index int) (dx, dy, dz float64) {
 	if m == nil {
-		return 0, 0
+		return 0, 0, 0
 	}
 	scale := mobSeatScale(m)
 	switch m.Kind {
-	case mobCamel:
+	case mobCamel, mobCamelHusk:
 		if index == 0 {
-			return camelSeatHeight * scale, camelFirstSeatZ * scale
+			return 0, camelSeatHeight * scale, camelFirstSeatZ * scale
 		}
-		return camelSeatHeight * scale, camelSecondSeatZ * scale
+		return 0, camelSeatHeight * scale, camelSecondSeatZ * scale
 	case mobLlama, mobTraderLlama:
-		return llamaPassengerHeight * scale, llamaPassengerZ * scale
+		return 0, llamaPassengerHeight * scale, llamaPassengerZ * scale
+	case mobHappyGhast:
+		// 反编译 cgu 的 EntityType.happy_ghast 乘客附着点（本地坐标）：
+		// 0=(0,4,1.7)、1=(-1.7,4,0)、2=(0,4,-1.7)、3=(1.7,4,0)。
+		switch index {
+		case 0:
+			return 0, f24GhastSeatHeight * scale, 1.7 * scale
+		case 1:
+			return -1.7 * scale, f24GhastSeatHeight * scale, 0
+		case 2:
+			return 0, f24GhastSeatHeight * scale, -1.7 * scale
+		case 3:
+			return 1.7 * scale, f24GhastSeatHeight * scale, 0
+		default:
+			return 0, f24GhastSeatHeight * scale, 0
+		}
+	case mobZombieNautilus:
+		// EntityType.zombie_nautilus 的乘客附着点 Y 为 1.1375（0.875×0.95
+		// 碰撞箱，见反编译 cgu.java 的 bY 注册）。
+		return 0, f23ZNautilusSeatHeight * scale, 0
 	default:
-		return mountedMobSeatHeightFor(m.Kind) * scale, 0
+		return 0, mountedMobSeatHeightFor(m.Kind) * scale, 0
 	}
 }
 
 // mobSeatPosition 返回第 index 个乘客的世界坐标。原版 Vec3.yRot(-yaw)
-// 把本地 +Z 旋转到 (-sin(yaw), cos(yaw))。
+// 把本地 +Z 旋转到 (-sin(yaw), cos(yaw))，本地 +X 旋转到
+// (cos(yaw), sin(yaw))。
 func mobSeatPosition(m *mob, index int) (x, y, z float64) {
 	if m == nil {
 		return 0, 0, 0
 	}
-	dy, dz := mobSeatOffset(m, index)
+	dx, dy, dz := mobSeatLocalOffset(m, index)
 	angle := float64(m.Yaw) * math.Pi / 180
-	return m.X - math.Sin(angle)*dz, m.Y + dy, m.Z + math.Cos(angle)*dz
+	sin, cos := math.Sin(angle), math.Cos(angle)
+	return m.X + dx*cos - dz*sin, m.Y + dy, m.Z + dx*sin + dz*cos
 }
 
-// mobMaxPassengers 返回原版可容纳的乘客数量：Camel 为 2（mobInteract 的
-// passengers.size() < 2 限制），其余可骑乘生物单乘客。
+// f24GhastHarnessed 报告快乐恶魂的 body 槽是否装备了挽具。原版
+// HappyGhast.isWearingBodyArmor（LivingEntity 的 BODY 槽非空）是骑乘控制的
+// 前提；1.21.11 的挽具不是 SADDLE 槽物品。
+func f24GhastHarnessed(m *mob) bool {
+	return m != nil && m.Kind == mobHappyGhast &&
+		!m.Equipment[protocol.EquipmentBody].IsEmpty()
+}
+
+// f24GhastRideable 报告快乐恶魂当前是否可被玩家控制：成年且已装备挽具。
+// 幼年 Ghastling 不能装备挽具，也不能被骑乘（HappyGhast.mobInteract 的
+// isBaby 分支直接交给 Animal.mobInteract）。
+func f24GhastRideable(m *mob) bool {
+	return m != nil && m.Kind == mobHappyGhast && !m.Baby && f24GhastHarnessed(m)
+}
+
+// mobMaxPassengers 返回原版可容纳的乘客数量：Camel/CamelHusk 为 2
+// （Camel.mobInteract 的 passengers.size() < 2 限制），HappyGhast 为 4
+// （HappyGhast.canAddPassenger 的 passengers.size() < 4），其余可骑乘
+// 生物单乘客。
 func mobMaxPassengers(kind mobKind) int {
-	if kind == mobCamel {
+	switch kind {
+	case mobCamel, mobCamelHusk:
 		return 2
+	case mobHappyGhast:
+		return f24GhastMaxPassengers
 	}
 	return 1
 }
 
 // mobRequiresSaddle 报告控制该生物是否要求鞍。羊驼/商队羊驼没有鞍槽，
-// 驯服后可直接骑乘（反编译 Llama 继承 AbstractHorse 的骑乘路径）。
+// 驯服后可直接骑乘（反编译 Llama 继承 AbstractHorse 的骑乘路径）；
+// AbstractNautilus.doPlayerRide 同样不检查鞍，驯服后空手右键即可骑乘。
 func mobRequiresSaddle(kind mobKind) bool {
-	return kind != mobLlama && kind != mobTraderLlama
+	return kind != mobLlama && kind != mobTraderLlama && kind != mobZombieNautilus
+}
+
+// mobPassengerSlots 返回四个座位槽的快照；调用方必须持有 entityMu 或
+// 独占访问 mob。
+func mobPassengerSlots(m *mob) [mobMaxPassengerSlots]*session {
+	if m == nil {
+		return [mobMaxPassengerSlots]*session{}
+	}
+	return [mobMaxPassengerSlots]*session{m.Passenger, m.Passenger2, m.Passenger3, m.Passenger4}
+}
+
+// setMobPassengerSlots 写回四个座位槽；调用方必须持有 entityMu。
+func setMobPassengerSlots(m *mob, slots [mobMaxPassengerSlots]*session) {
+	m.Passenger, m.Passenger2, m.Passenger3, m.Passenger4 =
+		slots[0], slots[1], slots[2], slots[3]
 }
 
 // passengerCount 返回主/后座乘客总数；调用方必须持有 entityMu。
 func (m *mob) passengerCount() int {
 	count := 0
-	if m.Passenger != nil {
-		count++
-	}
-	if m.Passenger2 != nil {
-		count++
+	for _, passenger := range mobPassengerSlots(m) {
+		if passenger != nil {
+			count++
+		}
 	}
 	return count
 }
@@ -903,34 +1021,39 @@ func (m *mob) passengerCount() int {
 // addPassenger 把玩家放入第一个空座；满座或已在本生物上时返回 false。
 // 调用方必须持有 entityMu。
 func (m *mob) addPassenger(player *session) bool {
-	if player == nil || m.Passenger == player || m.Passenger2 == player {
+	if player == nil {
 		return false
 	}
-	if m.Passenger == nil {
-		m.Passenger = player
-		return true
+	slots := mobPassengerSlots(m)
+	for _, passenger := range slots {
+		if passenger == player {
+			return false
+		}
 	}
-	if m.Passenger2 == nil && mobMaxPassengers(m.Kind) >= 2 {
-		m.Passenger2 = player
-		return true
+	for i := 0; i < mobMaxPassengers(m.Kind) && i < len(slots); i++ {
+		if slots[i] == nil {
+			slots[i] = player
+			setMobPassengerSlots(m, slots)
+			return true
+		}
 	}
 	return false
 }
 
-// removePassenger 移除玩家；若移除的是主骑手且后座有人，则把后座提升为
-// 主骑手（原版乘客列表顺序随之前移）。调用方必须持有 entityMu。
+// removePassenger 移除玩家；原版乘客列表移除后顺序随之前移，因此被移除
+// 座位之后的乘客都要前移一格。调用方必须持有 entityMu。
 func (m *mob) removePassenger(player *session) bool {
-	switch {
-	case m.Passenger == player:
-		m.Passenger = m.Passenger2
-		m.Passenger2 = nil
+	slots := mobPassengerSlots(m)
+	for i, passenger := range slots {
+		if passenger != player {
+			continue
+		}
+		copy(slots[i:], slots[i+1:])
+		slots[len(slots)-1] = nil
+		setMobPassengerSlots(m, slots)
 		return true
-	case m.Passenger2 == player:
-		m.Passenger2 = nil
-		return true
-	default:
-		return false
 	}
+	return false
 }
 
 // mobPassengerIDs 返回 Set Passengers 的乘客顺序；调用方必须持有 entityMu
@@ -939,12 +1062,11 @@ func mobPassengerIDs(m *mob) []int32 {
 	if m == nil {
 		return nil
 	}
-	ids := make([]int32, 0, 2)
-	if m.Passenger != nil {
-		ids = append(ids, m.Passenger.entityID)
-	}
-	if m.Passenger2 != nil {
-		ids = append(ids, m.Passenger2.entityID)
+	ids := make([]int32, 0, mobMaxPassengerSlots)
+	for _, passenger := range mobPassengerSlots(m) {
+		if passenger != nil {
+			ids = append(ids, passenger.entityID)
+		}
 	}
 	return ids
 }
@@ -1016,6 +1138,19 @@ const (
 	camelBaseMovementSpeed        = 0.09
 	camelBaseJumpStrength         = 0.42
 	camelJumpBoostPerLevel        = 0.1
+)
+
+// 1.21.11 AbstractNautilus 冲刺常量（反编译 cwn.java 核对）：
+// DASH_COOLDOWN_TICKS=40、DASH_MINIMUM_DURATION_TICKS=5、
+// DASH_MOMENTUM_IN_WATER=1.2、DASH_MOMENTUM_ON_LAND=0.5，movement_speed
+// 属性为 1.0；冲量 = look × (水中?1.2:0.5) × scale × movement_speed ×
+// blockSpeedFactor。
+const (
+	nautilusDashCooldownTicks        = 40
+	nautilusDashMinimumDurationTicks = 5
+	nautilusDashMomentumInWater      = 1.2
+	nautilusDashMomentumOnLand       = 0.5
+	nautilusMovementSpeed            = 1.0
 )
 
 // 1.21.11 AbstractHorse 跳跃常量（反编译 cup.java / chv.java 核对）：
@@ -1105,7 +1240,7 @@ func (s *Server) handleStartRidingJump(player *session, _ int32, rawScale int32)
 		return
 	}
 	switch {
-	case m.Kind == mobCamel:
+	case m.Kind == mobCamel || m.Kind == mobCamelHusk:
 		if m.CamelDashCooldown > 0 || !camelOnGround(w, m) {
 			s.entityMu.Unlock()
 			return
@@ -1126,11 +1261,12 @@ func (s *Server) handleStartRidingJump(player *session, _ int32, rawScale int32)
 		m.CamelDashVelY = camelDashVerticalMomentum * scale * camelJumpPower(m) * blockJump
 		m.CamelDashCooldown = camelDashCooldownTicks
 		m.CamelDashing = true
-		dim, x, y, z := m.Dim, m.X, m.Y, m.Z
+		kind, dim, x, y, z := m.Kind, m.Dim, m.X, m.Y, m.Z
 		s.entityMu.Unlock()
 
-		// Entity.playSound(getDashingSound()) 使用 volume/pitch 1.0、NEUTRAL 音效类别。
-		if packet := s.camelDashSoundPacket("minecraft:entity.camel.dash", x, y, z); packet != nil {
+		// Entity.playSound(getDashingSound()) 使用 volume/pitch 1.0、NEUTRAL 音效类别；
+		// CamelHusk 覆盖 getDashingSound 为 entity.camel_husk.dash。
+		if packet := s.camelDashSoundPacket(camelDashSoundName(kind, false), x, y, z); packet != nil {
 			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 		}
 		s.broadcastToNearby(dim, camelDashMetadata(id, true), x, z, s.playerSnapshot())
@@ -1151,6 +1287,36 @@ func (s *Server) handleStartRidingJump(player *session, _ int32, rawScale int32)
 			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 		}
 		s.broadcastToNearby(dim, horseStandingMetadata(id, true), x, z, s.playerSnapshot())
+		return
+	case m.Kind == mobNautilus:
+		if !m.Tamed || m.NautilusDashCooldown > 0 {
+			s.entityMu.Unlock()
+			return
+		}
+		scale := camelJumpPendingScale(rawScale)
+		speedFactor, _ := camelBlockFactors(w, m)
+		momentum := nautilusDashMomentumOnLand
+		if s.waterBodyAt(w, m.X, m.Y, m.Z) {
+			momentum = nautilusDashMomentumInWater
+		}
+		impulse := momentum * scale * nautilusMovementSpeed * speedFactor
+		yaw := float64(m.Yaw) * math.Pi / 180
+		pitch := float64(m.Pitch) * math.Pi / 180
+		cosPitch := math.Cos(pitch)
+		m.NautilusDashVelX = -math.Sin(yaw) * cosPitch * impulse
+		m.NautilusDashVelY = -math.Sin(pitch) * impulse
+		m.NautilusDashVelZ = math.Cos(yaw) * cosPitch * impulse
+		m.NautilusDashCooldown = nautilusDashCooldownTicks
+		m.NautilusDashing = true
+		dim, x, y, z := m.Dim, m.X, m.Y, m.Z
+		sound := s.nautilusDashSound(w, m, false)
+		s.entityMu.Unlock()
+
+		// AbstractNautilus.handleStartJump：播放 getDashSound 并置 DASH。
+		if packet := s.camelDashSoundPacket(sound, x, y, z); packet != nil {
+			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		}
+		s.broadcastToNearby(dim, nautilusDashMetadata(id, true), x, z, s.playerSnapshot())
 		return
 	default:
 		s.entityMu.Unlock()
@@ -1269,6 +1435,20 @@ func camelOnGround(w *world.World, m *mob) bool {
 	return ok && m.Y <= top+1e-6
 }
 
+// camelDashSoundName 返回 Camel/CamelHusk 的冲刺或冷却完成音效名。
+// 反编译 CamelHusk 覆盖 getDashingSound/getDashReadySound，分别返回
+// minecraft:entity.camel_husk.dash 与 minecraft:entity.camel_husk.dash_ready。
+func camelDashSoundName(kind mobKind, ready bool) string {
+	prefix := "minecraft:entity.camel"
+	if kind == mobCamelHusk {
+		prefix = "minecraft:entity.camel_husk"
+	}
+	if ready {
+		return prefix + ".dash_ready"
+	}
+	return prefix + ".dash"
+}
+
 // camelDashSoundPacket 编码骆驼冲刺音效包。
 func (s *Server) camelDashSoundPacket(name string, x, y, z float64) []byte {
 	id, ok := registry.StaticEntryID("minecraft:sound_event", name)
@@ -1296,11 +1476,90 @@ func queueCamelPacket(packets *[]pendingPacket, dim world.Dimension, packet []by
 	*packets = append(*packets, pendingPacket{dim: dim, packet: packet, x: x, z: z})
 }
 
-// tickCamelDash 推进骆驼冲刺冷却、DASH 状态与服务器端冲刺物理。
+// nautilusDashSound 返回鹦鹉螺冲刺/冷却结束音效名。AbstractNautilus 的
+// getDashSound/getDashReadySound 按 isUnderWater 选择水中/陆地变体；gmcs
+// 用 body 是否在水中近似（鹦鹉螺的碰撞箱高度与水面阈值一致）。
+func (s *Server) nautilusDashSound(w *world.World, m *mob, ready bool) string {
+	inWater := m != nil && s.waterBodyAt(w, m.X, m.Y, m.Z)
+	switch {
+	case ready && inWater:
+		return "minecraft:entity.nautilus.dash_ready"
+	case ready:
+		return "minecraft:entity.nautilus.dash_ready_land"
+	case inWater:
+		return "minecraft:entity.nautilus.dash"
+	default:
+		return "minecraft:entity.nautilus.dash_land"
+	}
+}
+
+// tickNautilusDash 推进鹦鹉螺冲刺冷却、DASH 状态与服务器端冲刺物理。
+// 调用方必须持有 entityMu；packets 收集需要在解锁后广播的元数据/音效包。
+// 返回值表示本 tick 鹦鹉螺位置是否改变。
+func (s *Server) tickNautilusDash(m *mob, w *world.World, packets *[]pendingPacket) bool {
+	if m == nil || m.Kind != mobNautilus {
+		return false
+	}
+	if m.NautilusDashCooldown == 0 && !m.NautilusDashing {
+		return false
+	}
+	// 原版 tick 顺序：DASH 至少保持 DASH_MINIMUM_DURATION_TICKS 后自动清除，
+	// 再递减冷却，冷却归零时播放 dash_ready。
+	if m.NautilusDashing && m.NautilusDashCooldown < nautilusDashCooldownTicks-nautilusDashMinimumDurationTicks {
+		m.NautilusDashing = false
+		m.NautilusDashVelX, m.NautilusDashVelY, m.NautilusDashVelZ = 0, 0, 0
+		queueCamelPacket(packets, m.Dim, nautilusDashMetadata(m.ID, false), m.X, m.Z)
+	}
+	if m.NautilusDashCooldown > 0 {
+		m.NautilusDashCooldown--
+		if m.NautilusDashCooldown == 0 {
+			queueCamelPacket(packets, m.Dim,
+				s.camelDashSoundPacket(s.nautilusDashSound(w, m, true), m.X, m.Y, m.Z), m.X, m.Z)
+		}
+	}
+	if !m.NautilusDashing || m.Passenger == nil || w == nil {
+		return false
+	}
+
+	// 水中沿用原版 travelInWater 的 0.9 阻力；陆地按地面/空中摩擦与重力推进。
+	if s.waterBodyAt(w, m.X, m.Y, m.Z) {
+		m.NautilusDashVelX *= 0.9
+		m.NautilusDashVelY *= 0.9
+		m.NautilusDashVelZ *= 0.9
+	} else {
+		friction := 0.91
+		if camelOnGround(w, m) {
+			friction = 0.6 * 0.91
+		}
+		m.NautilusDashVelX *= friction
+		m.NautilusDashVelZ *= friction
+		m.NautilusDashVelY = (m.NautilusDashVelY - 0.08) * 0.98
+	}
+
+	box := mobBox(m.X, m.Y, m.Z)
+	dy := w.ClipMove(box, 1, m.NautilusDashVelY)
+	m.Y += dy
+	if dy != m.NautilusDashVelY {
+		m.NautilusDashVelY = 0
+	}
+	dx := w.ClipMove(mobBox(m.X, m.Y, m.Z), 0, m.NautilusDashVelX)
+	m.X += dx
+	if dx != m.NautilusDashVelX {
+		m.NautilusDashVelX = 0
+	}
+	dz := w.ClipMove(mobBox(m.X, m.Y, m.Z), 2, m.NautilusDashVelZ)
+	m.Z += dz
+	if dz != m.NautilusDashVelZ {
+		m.NautilusDashVelZ = 0
+	}
+	return math.Abs(dx)+math.Abs(dy)+math.Abs(dz) > 1e-9
+}
+
+// tickCamelDash 推进骆驼/骆驼尸壳冲刺冷却、DASH 状态与服务器端冲刺物理。
 // 调用方必须持有 entityMu。packets 收集需要在解锁后广播的元数据/音效包。
 // 返回值表示本 tick 骆驼位置是否改变。
 func (s *Server) tickCamelDash(m *mob, w *world.World, packets *[]pendingPacket) bool {
-	if m == nil || m.Kind != mobCamel {
+	if m == nil || (m.Kind != mobCamel && m.Kind != mobCamelHusk) {
 		return false
 	}
 	if m.CamelDashCooldown == 0 && !m.CamelDashing {
@@ -1319,7 +1578,7 @@ func (s *Server) tickCamelDash(m *mob, w *world.World, packets *[]pendingPacket)
 		m.CamelDashCooldown--
 		if m.CamelDashCooldown == 0 {
 			queueCamelPacket(packets, m.Dim,
-				s.camelDashSoundPacket("minecraft:entity.camel.dash_ready", m.X, m.Y, m.Z), m.X, m.Z)
+				s.camelDashSoundPacket(camelDashSoundName(m.Kind, true), m.X, m.Y, m.Z), m.X, m.Z)
 		}
 	}
 	if !m.CamelDashing || m.Passenger == nil || w == nil {

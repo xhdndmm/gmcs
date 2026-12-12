@@ -78,6 +78,11 @@ SUITES: dict[str, dict[str, object]] = {
                     "item_frames",
                     "thrown_items",
                     "xp_orbs",
+                    "ai_",
+                    "trial_",
+                    "f21_animal",
+                    "f23_",
+                    "f24_",
                 ),
             ),
             (
@@ -114,6 +119,10 @@ SUITES: dict[str, dict[str, object]] = {
                     "teams",
                     "tellraw",
                     "window",
+                    "player_attack_reach",
+                    "cartography",
+                    "regression_fixes",
+                    "creative_components",
                 ),
             ),
             (
@@ -148,6 +157,8 @@ SUITES: dict[str, dict[str, object]] = {
                     "tnt",
                     "tripwire",
                     "waterlogged",
+                    "f21_moss",
+                    "f22_cont",
                 ),
             ),
             (
@@ -180,6 +191,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "tick",
                     "weather",
                     "world",
+                    "cookie",
                 ),
             ),
         ),
@@ -205,6 +217,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "section",
                     "spawn",
                     "vanilla_generator",
+                    "biome_set",
                 ),
             ),
         ),
@@ -213,7 +226,7 @@ SUITES: dict[str, dict[str, object]] = {
         "package": "./internal/world/vanilla",
         "directory": "internal/world/vanilla",
         "rules": (
-            ("structures", ("structure", "jigsaw", "beardifier", "village")),
+            ("structures", ("structure", "jigsaw", "beardifier", "village", "ai_ruined", "f20_portal", "f22_portal")),
             (
                 "features",
                 (
@@ -223,6 +236,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "nether_biome",
                     "official_ore",
                     "testdata",
+                    "ai_lava",
                 ),
             ),
             (

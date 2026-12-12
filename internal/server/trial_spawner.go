@@ -31,8 +31,9 @@ import (
 // 随区块保存），区块卸载/重载或服务器重启后由扫描/首次交互恢复；冷却
 // 结束与方块破坏时清除持久化字段。原版 TrialSpawner 的 NBT 字段并未逐项
 // 对应，这里是 gmcs 自有的状态快照（见 world/block_entity.go）。
-// 方块状态属性（trial_spawner_state/ominous）不随运行时状态同步，客户端看到
-// 的仍是未激活外观；这是已知的视觉近似。
+// trial_spawner_state/ominous 方块状态会随运行时相位写回并广播；原版的
+// 精确状态机（14 格玩家检测、等待/生成节奏与 36000 tick 冷却）仍是近似，
+// 这里只保证 gmcs 自己使用的相位外观与运行时一致。
 const (
 	// trialSpawnerBlockName 是试炼刷怪笼方块名。
 	trialSpawnerBlockName = "minecraft:trial_spawner"
@@ -40,9 +41,12 @@ const (
 	trialSpawnerPlayerRange = 8.0
 	// trialSpawnerMaxMobs 是单次激活生成生物数量上限（普通模式 1–3 只）。
 	trialSpawnerMaxMobs = 3
-	// trialSpawnerCooldownTicks 是全部生物死亡后的重置冷却（20 秒）。
-	// 原版 TrialSpawner 的冷却常量尚未与 jar 逐字段核对，这里取可测试的近似值。
+	// trialSpawnerCooldownTicks 是 gmcs 的短重置冷却（20 秒）。原版
+	// target_cooldown_length 默认 36000 tick（30 分钟）；这里保留短值以控制
+	// 试玩/测试节奏，属于已知差异。
 	trialSpawnerCooldownTicks = 200
+	// trialSpawnerEjectTicks 是 ejecting_reward 相位长度（gmcs 近似）。
+	trialSpawnerEjectTicks = 20
 	// trialChamberScanInterval 是扫描已加载区块、恢复试炼刷怪笼/宝库运行时
 	// 状态的间隔（tick）。
 	trialChamberScanInterval = 20
@@ -119,9 +123,24 @@ func trialSpawnerRuntimeFromEntity(entity world.BlockEntity) *trialSpawnerRuntim
 	return runtime
 }
 
+// trialSpawnerStartingInterrupted 报告恢复出的状态是否只是“生成生物中途
+// 退出”的 Starting 标记：没有 Active 波次、没有生物 ID，也没有任何后续
+// 相位。
+//
+// 原版把 current_mobs（实体 UUID）与 next_mob_spawns_at 写入 NBT，重启后
+// 仍能判断波次是否还在；gmcs 的 Starting 只是生成循环期间的瞬时标记，没有
+// 可恢复的实体 UUID，因此把这种中间态视为已中断。
+func trialSpawnerStartingInterrupted(runtime *trialSpawnerRuntime) bool {
+	return runtime != nil && runtime.Starting && !runtime.Active &&
+		runtime.Cooldown == 0 && runtime.RewardTicks == 0 && runtime.EjectTicks == 0 &&
+		!runtime.OminousReward && len(runtime.MobIDs) == 0
+}
+
 // restoreTrialSpawner 把方块实体中的持久化状态载入运行时表；已有运行时
-// 状态时不覆盖。Starting 只还原标记：若进程在生成生物中途退出，恢复后不会
-// 自动补完这一波（原版状态机未逐字段核对，见 world/block_entity.go）。
+// 状态时不覆盖。Starting 是内存生成循环的瞬时标记，重启后没有可恢复的
+// 波次：只带 Starting 的中断状态清除持久化字段回到未激活（避免永久卡住），
+// 若同时还有 Active/冷却/奖励相位则只清除 Starting 并继续恢复其余相位
+// （近似原版“重启后继续有效波次”的安全降级）。
 func (s *Server) restoreTrialSpawner(dim world.Dimension, pos [3]int, entity world.BlockEntity) {
 	runtime := trialSpawnerRuntimeFromEntity(entity)
 	if runtime == nil {
@@ -132,6 +151,17 @@ func (s *Server) restoreTrialSpawner(dim world.Dimension, pos [3]int, entity wor
 	defer s.trialMu.Unlock()
 	if _, ok := s.trialSpawners[key]; ok {
 		return
+	}
+	if runtime.Starting {
+		// Starting 只表示内存里的生成循环；重启后不可能继续该循环，必须
+		// 清除。若除 Starting 外没有其他相位，视为中断并清除持久化字段；
+		// 若还有 Active/冷却/奖励相位，则保留它们继续推进。
+		interrupted := trialSpawnerStartingInterrupted(runtime)
+		runtime.Starting = false
+		if interrupted {
+			s.persistTrialSpawner(key, nil)
+			return
+		}
 	}
 	if s.trialSpawners == nil {
 		s.trialSpawners = make(map[trialChamberBlockKey]*trialSpawnerRuntime)
@@ -305,7 +335,8 @@ func (s *Server) tryUseTrialSpawner(player *session, w *world.World, dim world.D
 		}
 		s.trialSpawners[key] = runtime
 	}
-	if runtime.Starting || runtime.Active || runtime.Cooldown > 0 {
+	if runtime.Starting || runtime.Active || runtime.Cooldown > 0 ||
+		runtime.RewardTicks > 0 || runtime.EjectTicks > 0 {
 		s.trialMu.Unlock()
 		return true
 	}
@@ -326,9 +357,11 @@ func (s *Server) tryUseTrialSpawner(player *session, w *world.World, dim world.D
 	runtime.Starting = false
 	if len(ids) == 0 {
 		// 生成失败（注册表/区块异常）：直接进入冷却，避免反复空转。
+		// 冷却相位同样要写回方块状态；否则客户端会一直看到未激活外观。
 		runtime.Ominous = false
 		runtime.Cooldown = trialSpawnerCooldownTicks
 		s.trialMu.Unlock()
+		s.setTrialSpawnerBlockState(dim, [3]int{x, y, z}, false, 5) // cooldown
 		s.flushTrialSpawner(key)
 		return true
 	}
@@ -412,6 +445,69 @@ func (s *Server) scanTrialChambers() {
 	}
 }
 
+// trialSpawnerReward 是一台试炼刷怪笼待结算的奖励；锁内只排队，抽取与
+// 生成在锁外完成。
+type trialSpawnerReward struct {
+	key     trialChamberBlockKey
+	ominous bool
+}
+
+// trialSpawnerStateChange 是一次待应用的方块状态更新：锁内只排队，广播在
+// 解锁后执行，避免在持有 trialMu/entityMu 时做网络与区块工作。
+type trialSpawnerStateChange struct {
+	key     trialChamberBlockKey
+	ominous bool
+	phase   int
+}
+
+// completeTrialSpawnerReward 在锁外抽取并生成一份清空奖励。
+//
+// 掉落物系统不可用或生成失败时保持 RewardTicks=1（waiting_for_reward_
+// ejection），下一 tick 重试；不会在没有生成物品的情况下推进到 ejecting/
+// cooldown，从而避免奖励被静默丢失。
+func (s *Server) completeTrialSpawnerReward(reward trialSpawnerReward) {
+	if !s.itemsEnabled {
+		return
+	}
+	stack, ok := s.rollVaultLoot()
+	if !ok {
+		return
+	}
+	key := reward.key
+	if s.spawnItem(key.dim, stack, float64(key.x)+0.5, float64(key.y)+1.0, float64(key.z)+0.5,
+		0, 0.2, 0, itemPickupDelayMining) == nil {
+		return
+	}
+	if reward.ominous {
+		// 原版由 OminousItemSpawner 延迟弹出不祥之瓶；生成器实体不可用时
+		// 直接掉落瓶子，保证奖励不因缺少实体类型而丢失。
+		bottle := trialChamberItem("minecraft:ominous_bottle", 1)
+		if s.spawnOminousItemSpawner(key.dim, bottle,
+			float64(key.x)+0.5, float64(key.y)+1.2, float64(key.z)+0.5, 0) == nil {
+			s.spawnItem(key.dim, bottle, float64(key.x)+0.5, float64(key.y)+1.2, float64(key.z)+0.5,
+				0, 0.2, 0, itemPickupDelayMining)
+		}
+	}
+
+	s.trialMu.Lock()
+	runtime := s.trialSpawners[key]
+	if runtime == nil {
+		// 方块已在结算期间被破坏：已生成的物品保留，不写回已失效的状态。
+		s.trialMu.Unlock()
+		return
+	}
+	if runtime.Starting || runtime.RewardTicks != 1 || runtime.Active || runtime.Cooldown != 0 || runtime.EjectTicks != 0 {
+		s.trialMu.Unlock()
+		return
+	}
+	runtime.RewardTicks = 0
+	runtime.EjectTicks = trialSpawnerEjectTicks
+	ominous := runtime.OminousReward
+	s.persistTrialSpawner(key, runtime)
+	s.trialMu.Unlock()
+	s.setTrialSpawnerBlockState(key.dim, [3]int{key.x, key.y, key.z}, ominous, 4) // ejecting
+}
+
 // tickTrialSpawners 推进全部试炼刷怪笼：清空后进入冷却，冷却结束后删除
 // 运行时状态（方块保持可再次激活），不祥模式在清空时生成一台不祥物品
 // 生成器作为奖励。运行时状态每次变化都写回方块实体，随区块保存。
@@ -421,12 +517,8 @@ func (s *Server) tickTrialSpawners() {
 		s.trialChamberScanCounter = 0
 		s.scanTrialChambers()
 	}
-	type trialSpawnerReward struct {
-		dim     world.Dimension
-		x, y, z int
-		ominous bool
-	}
 	var rewards []trialSpawnerReward
+	var stateChanges []trialSpawnerStateChange
 	s.trialMu.Lock()
 	s.entityMu.Lock()
 	for key, runtime := range s.trialSpawners {
@@ -444,7 +536,7 @@ func (s *Server) tickTrialSpawners() {
 			runtime.Cooldown--
 			if runtime.Cooldown == 0 {
 				delete(s.trialSpawners, key)
-				s.setTrialSpawnerBlockState(key.dim, [3]int{key.x, key.y, key.z}, false, 0) // inactive
+				stateChanges = append(stateChanges, trialSpawnerStateChange{key: key, phase: 0}) // inactive
 				s.persistTrialSpawner(key, nil)
 			} else {
 				s.persistTrialSpawner(key, runtime)
@@ -454,11 +546,10 @@ func (s *Server) tickTrialSpawners() {
 		if runtime.RewardTicks > 0 {
 			runtime.RewardTicks--
 			if runtime.RewardTicks == 0 {
-				runtime.EjectTicks = 20
-				s.setTrialSpawnerBlockState(key.dim, [3]int{key.x, key.y, key.z}, runtime.OminousReward, 4) // ejecting
-				rewards = append(rewards, trialSpawnerReward{
-					dim: key.dim, x: key.x, y: key.y, z: key.z, ominous: runtime.OminousReward,
-				})
+				// 先保持 waiting_for_reward_ejection 相位，锁外生成成功后再
+				// 切到 ejecting；失败时下 tick 从这里重试。
+				runtime.RewardTicks = 1
+				rewards = append(rewards, trialSpawnerReward{key: key, ominous: runtime.OminousReward})
 			}
 			s.persistTrialSpawner(key, runtime)
 			continue
@@ -467,7 +558,7 @@ func (s *Server) tickTrialSpawners() {
 			runtime.EjectTicks--
 			if runtime.EjectTicks == 0 {
 				runtime.Cooldown = trialSpawnerCooldownTicks
-				s.setTrialSpawnerBlockState(key.dim, [3]int{key.x, key.y, key.z}, false, 5) // cooldown
+				stateChanges = append(stateChanges, trialSpawnerStateChange{key: key, phase: 5}) // cooldown
 			}
 			s.persistTrialSpawner(key, runtime)
 			continue
@@ -489,24 +580,21 @@ func (s *Server) tickTrialSpawners() {
 		runtime.MobIDs = nil
 		runtime.OminousReward = runtime.Ominous
 		runtime.RewardTicks = 20
-		s.setTrialSpawnerBlockState(key.dim, [3]int{key.x, key.y, key.z}, runtime.Ominous, 3) // waiting for reward
+		stateChanges = append(stateChanges, trialSpawnerStateChange{
+			key: key, ominous: runtime.Ominous, phase: 3, // waiting for reward
+		})
 		runtime.Ominous = false
 		s.persistTrialSpawner(key, runtime)
 	}
 	s.entityMu.Unlock()
 	s.trialMu.Unlock()
 
+	for _, change := range stateChanges {
+		s.setTrialSpawnerBlockState(change.key.dim, [3]int{change.key.x, change.key.y, change.key.z},
+			change.ominous, change.phase)
+	}
 	for _, reward := range rewards {
-		// 普通奖励：弹出一次战利品；不祥奖励额外生成不祥物品生成器，
-		// 倒计时后弹出不祥之瓶。
-		if stack, ok := s.rollVaultLoot(); ok {
-			s.spawnItem(reward.dim, stack, float64(reward.x)+0.5, float64(reward.y)+1.0, float64(reward.z)+0.5,
-				0, 0.2, 0, itemPickupDelayMining)
-		}
-		if reward.ominous {
-			s.spawnOminousItemSpawner(reward.dim, trialChamberItem("minecraft:ominous_bottle", 1),
-				float64(reward.x)+0.5, float64(reward.y)+1.2, float64(reward.z)+0.5, 0)
-		}
+		s.completeTrialSpawnerReward(reward)
 	}
 }
 

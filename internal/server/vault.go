@@ -29,14 +29,18 @@ import (
 // 运行时状态（不祥标记/解锁倒计时/已领取玩家 UUID 集合）写入区块方块
 // 实体（world.BlockEntity 的 Vault* 字段）并随区块保存，区块重载或服务器
 // 重启后恢复，因此每名玩家的“只能领取一次”限制跨重启保持。原版 Vault 的
-// NBT 字段并未逐项对应，这里是 gmcs 自有的状态快照。方块状态属性
-// （vault_state/ominous）不随运行时状态同步，客户端看到的仍是未开启外观；
-// 这是已知的视觉近似。
+// NBT 字段并未逐项对应，这里是 gmcs 自有的状态快照。vault_state/ominous
+// 方块状态会随解锁/弹出/复位相位写回并广播；原版的 4 格激活范围、每 20
+// tick 一次弹出节奏与 display item 仍是近似。
 const (
 	// vaultBlockName 是宝库方块名。
 	vaultBlockName = "minecraft:vault"
 	// vaultUnlockTicks 是解锁到弹出战利品的延迟（2 秒）。
 	vaultUnlockTicks = 40
+	// vaultEjectTicks 是弹出战利品后的 ejecting 相位长度。原版 VaultState
+	// 在 EJECTING 每 20 tick 结算一次，结算完回到 active/inactive；gmcs
+	// 一次弹出完毕，用 20 tick 保留开启动画后再复位为 inactive。
+	vaultEjectTicks = 20
 	// vaultTrialKeyName / vaultOminousKeyName 是两种试炼钥匙的物品名。
 	vaultTrialKeyName    = "minecraft:trial_key"
 	vaultOminousKeyName  = "minecraft:ominous_trial_key"
@@ -69,6 +73,12 @@ type vaultRuntime struct {
 	// PlayerUUID 是本次开启者；Rewarded 记录已经领取过该宝库的玩家。
 	PlayerUUID [16]byte
 	Rewarded   map[[16]byte]struct{}
+	// EjectTicks 是弹出战利品后 ejecting 相位的剩余 tick（仅内存态，
+	// 不写入方块实体；重启后由 NeedsStateSync 把残留外观复位）。
+	EjectTicks int
+	// NeedsStateSync 表示运行时状态刚从方块实体恢复，下一 tick 需要把
+	// 方块状态同步到运行时相位（清掉崩溃/卸载时残留的 unlocking/ejecting）。
+	NeedsStateSync bool
 }
 
 // vaultBlockEntityTypeID 返回宝库方块实体类型 ID（注册表缺失时为 0）。
@@ -84,9 +94,10 @@ func vaultRuntimeFromEntity(entity world.BlockEntity) *vaultRuntime {
 		return nil
 	}
 	runtime := &vaultRuntime{
-		Ominous:     entity.VaultOminous,
-		UnlockTicks: int(entity.VaultUnlockTicks),
-		PlayerUUID:  entity.VaultPlayerUUID,
+		Ominous:        entity.VaultOminous,
+		UnlockTicks:    int(entity.VaultUnlockTicks),
+		PlayerUUID:     entity.VaultPlayerUUID,
+		NeedsStateSync: true,
 	}
 	if len(entity.VaultRewarded) > 0 {
 		runtime.Rewarded = make(map[[16]byte]struct{}, len(entity.VaultRewarded))
@@ -282,6 +293,9 @@ func (s *Server) tryUseVault(player *session, w *world.World, dim world.Dimensio
 	runtime.PlayerUUID = player.uuid
 	runtime.Ominous = ominousKey
 	runtime.UnlockTicks = vaultUnlockTicks
+	// 新解锁优先于残留的 ejecting 动画；方块状态在锁外写回。
+	runtime.EjectTicks = 0
+	runtime.NeedsStateSync = false
 	s.vaultMu.Unlock()
 	s.setVaultBlockState(dim, [3]int{x, y, z}, ominousKey, 2) // unlocking
 	s.flushVault(key)
@@ -290,13 +304,26 @@ func (s *Server) tryUseVault(player *session, w *world.World, dim world.Dimensio
 	return true
 }
 
-// tickVaults 推进宝库解锁倒计时，到期后弹出战利品。
+// vaultEject 是一台宝库到期后待生成的战利品；锁内只排队，生成在锁外。
+type vaultEject struct {
+	key     trialChamberBlockKey
+	ominous bool
+}
+
+// vaultStateChange 是一次待应用的方块状态更新：锁内只排队，广播在解锁后
+// 执行，避免在持有 vaultMu 时做网络与区块工作。
+type vaultStateChange struct {
+	key     trialChamberBlockKey
+	ominous bool
+	phase   int
+}
+
+// tickVaults 推进宝库解锁倒计时与 ejecting 相位：解锁到期后弹出战利品，
+// ejecting 保留 20 tick 后回到 inactive（原版 VaultState.EJECTING 每 20 tick
+// 结算一次，结算完再按附近玩家回到 active/inactive）。
 func (s *Server) tickVaults() {
-	type vaultEject struct {
-		key     trialChamberBlockKey
-		ominous bool
-	}
 	var ejects []vaultEject
+	var stateChanges []vaultStateChange
 	s.vaultMu.Lock()
 	for key, runtime := range s.vaults {
 		w := s.worldFor(key.dim)
@@ -305,26 +332,56 @@ func (s *Server) tickVaults() {
 			delete(s.vaults, key)
 			continue
 		}
-		if runtime.UnlockTicks <= 0 {
-			continue
-		}
-		runtime.UnlockTicks--
-		if runtime.UnlockTicks > 0 {
+		if runtime.NeedsStateSync {
+			// 恢复后第一次 tick：把方块状态对齐到运行时相位；不稳定态
+			// （ejecting 未持久化）直接回到 inactive，避免永久卡在动画。
+			runtime.NeedsStateSync = false
+			phase, ominous := 0, false
+			if runtime.UnlockTicks > 0 {
+				phase, ominous = 2, runtime.Ominous
+			} else if runtime.EjectTicks > 0 {
+				phase, ominous = 3, runtime.Ominous
+			} else {
+				// 没有进行中的解锁/弹出：不祥标记只对本次开启有意义，
+				// 恢复后清除，避免残留的 ominous 方块状态反复出现。
+				runtime.Ominous = false
+			}
+			stateChanges = append(stateChanges, vaultStateChange{key: key, ominous: ominous, phase: phase})
 			s.persistVault(key, runtime)
+		}
+		if runtime.UnlockTicks > 0 {
+			runtime.UnlockTicks--
+			if runtime.UnlockTicks > 0 {
+				s.persistVault(key, runtime)
+				continue
+			}
+			ominous := runtime.Ominous
+			runtime.Ominous = false
+			runtime.UnlockTicks = 0
+			runtime.EjectTicks = vaultEjectTicks
+			if runtime.Rewarded == nil {
+				runtime.Rewarded = make(map[[16]byte]struct{})
+			}
+			runtime.Rewarded[runtime.PlayerUUID] = struct{}{}
+			stateChanges = append(stateChanges, vaultStateChange{key: key, ominous: ominous, phase: 3}) // ejecting
+			s.persistVault(key, runtime)
+			ejects = append(ejects, vaultEject{key: key, ominous: ominous})
 			continue
 		}
-		ominous := runtime.Ominous
-		runtime.Ominous = false
-		runtime.UnlockTicks = 0
-		if runtime.Rewarded == nil {
-			runtime.Rewarded = make(map[[16]byte]struct{})
+		if runtime.EjectTicks > 0 {
+			runtime.EjectTicks--
+			if runtime.EjectTicks == 0 {
+				stateChanges = append(stateChanges, vaultStateChange{key: key, phase: 0}) // inactive
+				s.persistVault(key, runtime)
+			}
+			continue
 		}
-		runtime.Rewarded[runtime.PlayerUUID] = struct{}{}
-		s.setVaultBlockState(key.dim, [3]int{key.x, key.y, key.z}, ominous, 3) // ejecting
-		s.persistVault(key, runtime)
-		ejects = append(ejects, vaultEject{key: key, ominous: ominous})
 	}
 	s.vaultMu.Unlock()
+	for _, change := range stateChanges {
+		s.setVaultBlockState(change.key.dim, [3]int{change.key.x, change.key.y, change.key.z},
+			change.ominous, change.phase)
+	}
 	for _, eject := range ejects {
 		key := eject.key
 		if eject.ominous {

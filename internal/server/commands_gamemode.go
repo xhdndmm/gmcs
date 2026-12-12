@@ -20,6 +20,12 @@ func (s *Server) changeGameMode(actor, target *session, mode config.GameMode, an
 	target.setGameMode(uint8(mode))
 	// Game Event（reason 3 = 切换游戏模式，值为模式 ID）。
 	target.tryWrite(protocol.EncodeGameEvent(3, float32(mode)))
+	// 1.21.11 ServerPlayer.setGameMode 随后发送 Player Abilities：
+	// 旁观者必须拿到 invulnerable+flying+allow flying，客户端才会进入
+	// 无碰撞/飞行状态；创造模式带 creative 位。只发 Game Event 时客户端
+	// 游戏模式变了但仍保留旧能力，表现为“旁观者不能穿墙/飞行”。
+	target.tryWrite(protocol.EncodePlayerAbilities(
+		gameModeAbilityFlags(mode), 0.05, 0.1))
 	name, _ := config.GameModeName(mode)
 	if announce {
 		if target == actor {
@@ -30,6 +36,20 @@ func (s *Server) changeGameMode(actor, target *session, mode config.GameMode, an
 		}
 	}
 	slog.Info("game mode changed", "name", target.name, "by", actor.name, "mode", name)
+}
+
+// gameModeAbilityFlags 返回 Player Abilities 的 flags 位（1.21.11
+// ServerPlayer.onUpdateAbilities 的口径）。生存/冒险关闭飞行；旁观者
+// 无敌 + 飞行 + 允许飞行；创造模式再追加 creative 位。
+func gameModeAbilityFlags(mode config.GameMode) uint8 {
+	switch mode {
+	case config.GameModeCreative:
+		return 0x0F
+	case config.GameModeSpectator:
+		return 0x07
+	default:
+		return 0
+	}
 }
 
 // handleChangeGameModePacket 处理客户端 F3+F4 游戏模式切换器发来的包。

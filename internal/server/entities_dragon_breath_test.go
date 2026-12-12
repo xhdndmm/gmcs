@@ -14,7 +14,8 @@ import (
 	"gmcs/internal/world"
 )
 
-// 末影龙火球的龙息区域云（内部 dragon_breath.go，非原版客户端实体）。
+// 末影龙火球的龙息区域云（内部 dragon_breath.go：独立
+// minecraft:area_effect_cloud 客户端实体 + 服务端伤害）。
 // 原版数值按资料近似、未逐行比对 jar：
 //   - 火球命中后在命中点生成半径 3、持续 600 tick 的效果云；
 //   - 云内玩家每 20 tick 受到一次 2 点龙息伤害，云外与异维度玩家不受影响；

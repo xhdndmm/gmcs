@@ -912,7 +912,7 @@ var biomeHostileMobs = map[string][]mobKind{
 	"minecraft:stony_shore":              {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:beach":                    {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:snowy_beach":              {mobStray, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
-	"minecraft:pale_garden":              {mobCreaking, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:pale_garden":              {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:mushroom_fields":          {},
 	"minecraft:lush_caves":               {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:dripstone_caves":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
@@ -1061,10 +1061,12 @@ func (s *Server) pickAquaticKind() (mobKind, bool) {
 }
 
 // isRideableMob 报告该生物是否支持鞍/骑乘。当前用统一的简化骑乘路径：
-// 猪、马、驴、骡、羊驼、商队羊驼、骆驼、骷髅马、僵尸马、炽足兽与快乐恶魂。
+// 猪、马、驴、骡、羊驼、商队羊驼、骆驼、骆驼尸壳、骷髅马、僵尸马、
+// 炽足兽、快乐恶魂、鹦鹉螺与僵尸鹦鹉螺（AbstractNautilus：普通鹦鹉螺
+// 需驯服+鞍，僵尸鹦鹉螺驯服后可无鞍骑乘；CamelHusk 继承 Camel 的双乘客）。
 func isRideableMob(kind mobKind) bool {
 	switch kind {
-	case mobPig, mobHorse, mobDonkey, mobMule, mobLlama, mobTraderLlama, mobCamel, mobSkeletonHorse, mobZombieHorse, mobStrider, mobHappyGhast:
+	case mobPig, mobHorse, mobDonkey, mobMule, mobLlama, mobTraderLlama, mobCamel, mobCamelHusk, mobSkeletonHorse, mobZombieHorse, mobStrider, mobHappyGhast, mobNautilus, mobZombieNautilus:
 		return true
 	default:
 		return false
@@ -1087,20 +1089,23 @@ func isHorseJumpMob(kind mobKind) bool {
 // 的绝对值：24000 tick = 20 分钟）。
 const mobBabyGrowTicks = 24000
 
-// isTamableMob 报告生物是否使用 TamableAnimal flags（猫/狼/鹦鹉）。
+// isTamableMob 报告生物是否使用 TamableAnimal flags（猫/狼/鹦鹉/僵尸鹦鹉螺）。
 // 豹猫不在其中：1.21.11 的 Ocelot 直接继承 Animal，索引 17 是
 // Ocelot.DATA_TRUSTING（Boolean），与 TamableAnimal 的 Byte flags 类型
 // 冲突（见 mobMetadataPackets 的 mobOcelot 分支）。
+// 僵尸鹦鹉螺的 AbstractNautilus 继承 TamableAnimal，索引 17 同样有效；
+// 它没有 FollowOwnerGoal，跟随逻辑在 tickMobs 中单独排除。
 func isTamableMob(kind mobKind) bool {
 	switch kind {
-	case mobWolf, mobCat, mobParrot:
+	case mobWolf, mobCat, mobParrot, mobZombieNautilus:
 		return true
 	default:
 		return false
 	}
 }
 
-// mobTameFoodTag 返回驯服食物标签。
+// mobTameFoodTag 返回驯服食物标签。鹦鹉螺只接受 pufferfish / pufferfish_bucket
+// （minecraft:nautilus_taming_items）；成年且已驯服后才接受完整 nautilus_food。
 func mobTameFoodTag(kind mobKind) string {
 	switch kind {
 	case mobWolf:
@@ -1111,6 +1116,11 @@ func mobTameFoodTag(kind mobKind) string {
 		return "minecraft:ocelot_food"
 	case mobParrot:
 		return "minecraft:parrot_food"
+	case mobNautilus, mobZombieNautilus:
+		// 反编译 AbstractNautilus.isFood：野生成年个体只吃
+		// minecraft:nautilus_taming_items（河豚/河豚桶），驯服后改吃
+		// minecraft:nautilus_food。gmcs 的驯服分支只需要前者。
+		return "minecraft:nautilus_taming_items"
 	default:
 		return ""
 	}
@@ -1165,6 +1175,58 @@ func catGiftReady(m *mob, owner *session) bool {
 	}
 	ownerX, _, ownerZ, _, _ := owner.playerPosition()
 	return math.Hypot(ownerX-m.X, ownerZ-m.Z) <= mobCatGiftOwnerRange
+}
+
+// 猫项圈元数据。
+//
+// 1.21.11 的父类链在 Entity 0–7、LivingEntity 8–14、Mob 15、AgeableMob 16
+// 之后由 TamableAnimal 注册 flags（17）与 Owner 引用（18）；Cat 再依次注册
+// DATA_VARIANT_ID（19）、IS_LYING（20）、RELAX_STATE_ONE（21）、
+// DATA_COLLAR_COLOR（22）。服务端 jar 中 DATA_COLLAR_COLOR 是
+// EntityDataSerializers.INT（VarInt，协议 ID 1），不是 DYE_COLOR。
+// 默认值来自 Cat.defineSynchedData：DyeColor.RED（序号 14）。
+const (
+	catCollarMetadataIndex uint8 = 22
+	catCollarDefaultColor  uint8 = 14
+)
+
+// catCollarDyeColors 是染料物品名到 DyeColor 序号的映射。顺序与原版
+// DyeColor 一致：white=0、orange=1 … red=14、black=15。只接受 *_dye
+// 物品；其它可染色物品（如羊毛）不改变项圈颜色。
+var catCollarDyeColors = map[string]uint8{
+	"minecraft:white_dye":      0,
+	"minecraft:orange_dye":     1,
+	"minecraft:magenta_dye":    2,
+	"minecraft:light_blue_dye": 3,
+	"minecraft:yellow_dye":     4,
+	"minecraft:lime_dye":       5,
+	"minecraft:pink_dye":       6,
+	"minecraft:gray_dye":       7,
+	"minecraft:light_gray_dye": 8,
+	"minecraft:cyan_dye":       9,
+	"minecraft:purple_dye":     10,
+	"minecraft:blue_dye":       11,
+	"minecraft:brown_dye":      12,
+	"minecraft:green_dye":      13,
+	"minecraft:red_dye":        14,
+	"minecraft:black_dye":      15,
+}
+
+// catCollarColorForStack 返回染料对应的 DyeColor 序号；非染料返回 false。
+func catCollarColorForStack(stack item.Stack) (uint8, bool) {
+	name, ok := registry.ItemName(stack.ItemID)
+	if !ok {
+		return 0, false
+	}
+	color, ok := catCollarDyeColors[name]
+	return color, ok
+}
+
+// catCollarMetadata 编码猫 DATA_COLLAR_COLOR 的 Set Entity Data 包。
+// 1.21.11 该字段是 EntityDataSerializers.INT（VarInt），负载为 DyeColor
+// 枚举序号；复用 protocol 的 VarInt 元数据编码器。
+func catCollarMetadata(id int32, color uint8) []byte {
+	return protocol.EncodeEntityMetadataVarInt(id, catCollarMetadataIndex, int32(color))
 }
 
 // villagerProfessionRegistryNames 把 gmcs 的内部职业编号映射到原版
@@ -1292,6 +1354,35 @@ func frogVariantMetadata(id int32, variant uint8) []byte {
 	return protocol.EncodeEntityMetadataFrogVariant(id, protocol.EntityMetadataFrogVariantIndex, registryID)
 }
 
+// nautilusDashMetadataIndex 是 1.21.11 AbstractNautilus.DASH 的同步元数据
+// 索引：Mob 15、AgeableMob 16、TamableAnimal DATA_FLAGS_ID 17 与
+// DATA_OWNERUUID_ID 18 之后，AbstractNautilus 注册的第一个字段为 19
+// （Boolean）。
+const nautilusDashMetadataIndex uint8 = 19
+
+// nautilusDashMetadata 返回鹦鹉螺冲刺动画状态（AbstractNautilus.DASH）。
+func nautilusDashMetadata(id int32, dashing bool) []byte {
+	return protocol.EncodeEntityMetadataBool(id, nautilusDashMetadataIndex, dashing)
+}
+
+// nautilusSaddleEquipmentSlot 是 EquipmentSlot.SADDLE 的协议槽位编号（0–6
+// 之外的第七个装备槽）。
+const nautilusSaddleEquipmentSlot byte = 7
+
+// nautilusSaddleEquipmentPacket 返回鹦鹉螺鞍的 Set Equipment 包。原版把鞍
+// 存在 SADDLE 装备槽，客户端据此渲染鞍模型；gmcs 的 m.Saddle 布尔值只是
+// 服务端状态，跟踪玩家需要这个槽位数据。
+func nautilusSaddleEquipmentPacket(id int32) []byte {
+	saddle, err := item.FromName("minecraft:saddle", 1)
+	if err != nil {
+		return nil
+	}
+	return protocol.EncodeSetEquipment(id, []protocol.EquipmentSlotEntry{{
+		Slot: nautilusSaddleEquipmentSlot,
+		Data: saddle.AppendSlot(nil),
+	}})
+}
+
 // pigSaddleMetadata 返回猪鞍的 Set Entity Data 包（Saddle 为 VarInt 0/1）。
 func pigSaddleMetadata(id int32, saddled bool) []byte {
 	value := int32(0)
@@ -1299,12 +1390,6 @@ func pigSaddleMetadata(id int32, saddled bool) []byte {
 		value = 1
 	}
 	return protocol.EncodeEntityMetadataVarInt(id, protocol.EntityMetadataPigSaddleIndex, value)
-}
-
-// happyGhastHarnessMetadata 返回快乐恶魂挽具同步包。原版 HappyGhast 的
-// DATA_HARNESS 是布尔元数据索引 17（反编译 cwk.cJ）。
-func happyGhastHarnessMetadata(id int32, harnessed bool) []byte {
-	return protocol.EncodeEntityMetadataBool(id, 17, harnessed)
 }
 
 // camelDashMetadataIndex 是 1.21.11 Camel.DASH 的同步元数据索引；
@@ -1398,6 +1483,21 @@ func (s *Server) tickBat(m *mob, w *world.World, nearestPlayerDistanceSq float64
 	return moved
 }
 
+// entityMetadataRaiderCaptainIndex 是 1.21.11 Raider.DATA_IS_CAPTAIN_ID 的
+// 元数据索引：Entity 字段 0–7、LivingEntity 8–14、Mob flags 15 之后，
+// Raider 的第一个同步字段为 16（Boolean）。巡逻队/袭击波次的队长通过该
+// 字段告知客户端队长状态；迟到跟踪的玩家由 mobMetadataPackets 补发。
+const entityMetadataRaiderCaptainIndex uint8 = 16
+
+// mobRaiderKind 报告该生物是否属于原版 Raider 类（witch 也是 Raider 子类）。
+func mobRaiderKind(kind mobKind) bool {
+	switch kind {
+	case mobPillager, mobVindicator, mobEvoker, mobIllusioner, mobRavager, mobWitch:
+		return true
+	}
+	return false
+}
+
 // mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志、幼年标记、
 // 种类特有状态与猪鞍）。
 func mobMetadataPackets(m *mob) [][]byte {
@@ -1418,11 +1518,18 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Glowing {
 		sharedFlags |= 0x40
 	}
+	if m.WanderingTraderInvisible {
+		sharedFlags |= wanderingTraderInvisibleFlag
+	}
 	if sharedFlags != 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 0, sharedFlags))
 	}
 	if mobKinds[m.Kind].ageable {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, m.Baby))
+	}
+	if m.RaidCaptain && mobRaiderKind(m.Kind) {
+		packets = append(packets, protocol.EncodeEntityMetadataBool(
+			m.ID, entityMetadataRaiderCaptainIndex, true))
 	}
 	if m.Kind == mobVillager {
 		// 生成与新玩家开始跟踪时都要带上当前职业/等级，否则客户端会按
@@ -1463,9 +1570,6 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Kind == mobPig && m.Saddle {
 		packets = append(packets, pigSaddleMetadata(m.ID, true))
 	}
-	if m.Kind == mobHappyGhast && m.Saddle {
-		packets = append(packets, happyGhastHarnessMetadata(m.ID, true))
-	}
 	if m.Kind == mobStrider && m.StriderCold {
 		packets = append(packets, striderSuffocatingMetadata(m.ID, true))
 	}
@@ -1473,7 +1577,7 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(
 			m.ID, protocol.EntityMetadataChestedHorseChestIndex, true))
 	}
-	if m.Kind == mobCamel && m.CamelDashing {
+	if (m.Kind == mobCamel || m.Kind == mobCamelHusk) && m.CamelDashing {
 		packets = append(packets, camelDashMetadata(m.ID, true))
 	}
 	if m.Kind == mobBat && m.BatResting {
@@ -1492,7 +1596,7 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(
 			m.ID, protocol.EntityMetadataOcelotTrustingIndex, m.Trusting))
 	}
-	if isTamableMob(m.Kind) {
+	if isTamableMob(m.Kind) || m.Kind == mobNautilus {
 		var flags byte
 		if m.Sitting {
 			flags |= 1
@@ -1501,6 +1605,25 @@ func mobMetadataPackets(m *mob) [][]byte {
 			flags |= 4
 		}
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataTamableFlagsIndex, flags))
+	}
+	if m.Kind == mobNautilus {
+		// AbstractNautilus.DASH 是 TamableAnimal flags(17) 之后的第一个字段，
+		// 索引 18；迟到跟踪的骑手/观察者需要当前冲刺动画状态。
+		if m.NautilusDashing {
+			packets = append(packets, nautilusDashMetadata(m.ID, true))
+		}
+		if m.Saddle {
+			// EquipmentSlot.SADDLE 的协议槽位是 7；mobEquipmentPacket 只覆盖
+			// 0–6，所以鞍单独发一个 Set Equipment 包。
+			if packet := nautilusSaddleEquipmentPacket(m.ID); packet != nil {
+				packets = append(packets, packet)
+			}
+		}
+	}
+	if m.Kind == mobCat {
+		// 生成与迟到跟踪都必须带上当前项圈颜色，否则客户端会按默认红色
+		// 渲染，染料改色后新进入视野的玩家也看不到新颜色。
+		packets = append(packets, catCollarMetadata(m.ID, m.CatCollarColor))
 	}
 	if equipment := mobEquipmentPacket(m); equipment != nil {
 		packets = append(packets, equipment)
@@ -1534,9 +1657,11 @@ func mobMetadataPackets(m *mob) [][]byte {
 		}
 	}
 	if m.Kind == mobMannequin {
+		// 索引 16 是 Avatar.DATA_PLAYER_MODE_CUSTOMISATION 的可见层掩码
+		// （不是 hidden_layers 列表）；0x7F 表示七个模型层全部显示。
 		packets = append(packets,
 			protocol.EncodeEntityMetadataHumanoidArm(m.ID, protocol.EntityMetadataPlayerMainHandIndex, int32(m.MannequinMainHand)),
-			protocol.EncodeEntityMetadataByte(m.ID, 16, m.MannequinHiddenLayers),
+			protocol.EncodeEntityMetadataByte(m.ID, 16, m.MannequinLayers),
 			protocol.EncodeEntityMetadataBool(m.ID, 18, m.MannequinImmovable),
 			protocol.EncodeEntityMetadataPose(m.ID, protocol.EntityMetadataPoseIndex, int32(m.MannequinPose)),
 			protocol.EncodeEntityMetadataProfile(m.ID, 17, mannequinProfilePayload(m)),
@@ -1546,7 +1671,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 			rawDescription := strings.TrimSpace(m.MannequinDescription)
 			if rawDescription == "entity.minecraft.mannequin.label" {
 				description = protocol.AppendNBTTranslatable(nil, rawDescription)
-			} else if strings.HasPrefix(rawDescription, "{") {
+			} else if strings.HasPrefix(rawDescription, "{") || strings.HasPrefix(rawDescription, "[") {
+				// 1.21.11 description 是 Component codec：JSON 对象与 JSON
+				// 数组都是合法组件，数组会编码成 extra 列表。
 				if component, err := encodeTellrawComponent(m.MannequinDescription); err == nil {
 					description = component
 				}
@@ -1716,24 +1843,50 @@ func (s *Server) tickArmadillo(m *mob, targets []mobTargetPlayer) []pendingPacke
 	return packets
 }
 
-// mannequinProfilePayload 编码 ResolvableProfile 的 name/id/properties
-// 三个字段。属性列表的顺序与 entries 中保存的保持一致。
+// mannequinProfilePayload 编码 ResolvableProfile 的 StreamCodec：
+//
+//	either(GAME_PROFILE, Partial.STREAM_CODEC) + PlayerSkin.Patch.STREAM_CODEC
+//
+// name 与 id 同时存在时使用完整 GameProfile（bool=true + UUID + name +
+// properties）；只有 name 或 id、或只有 properties 时使用 Partial
+// （bool=false + optional name + optional UUID + properties）。最后的
+// PlayerSkin.Patch 在本实现中恒为空，四个 optional 字段各写一个 false。
+// 属性列表顺序与 entries 中保存的一致。
 func mannequinProfilePayload(m *mob) []byte {
-	var payload []byte
-	hasName := m != nil && m.MannequinProfileName != "" && len(m.MannequinProfileName) <= 16
-	payload = protocol.AppendBool(payload, hasName)
-	if hasName {
-		payload = protocol.AppendString(payload, m.MannequinProfileName)
-	}
-	hasUUID := m != nil && m.MannequinProfileUUID != ([16]byte{})
-	payload = protocol.AppendBool(payload, hasUUID)
-	if hasUUID {
-		payload = append(payload, m.MannequinProfileUUID[:]...)
-	}
-	properties := []profileProperty(nil)
+	name := ""
+	var uuid [16]byte
+	var properties []profileProperty
 	if m != nil {
+		if len(m.MannequinProfileName) <= 16 {
+			name = m.MannequinProfileName
+		}
+		uuid = m.MannequinProfileUUID
 		properties = sanitizeProfileProperties(m.mannequinProfileProperties())
 	}
+	fullProfile := name != "" && uuid != ([16]byte{})
+	payload := protocol.AppendBool(nil, fullProfile)
+	if fullProfile {
+		payload = append(payload, uuid[:]...)
+		payload = protocol.AppendString(payload, name)
+	} else {
+		payload = protocol.AppendBool(payload, name != "")
+		if name != "" {
+			payload = protocol.AppendString(payload, name)
+		}
+		hasUUID := uuid != ([16]byte{})
+		payload = protocol.AppendBool(payload, hasUUID)
+		if hasUUID {
+			payload = append(payload, uuid[:]...)
+		}
+	}
+	payload = appendMannequinProfileProperties(payload, properties)
+	// PlayerSkin.Patch 的 body/cape/elytra/model 全部 absent。
+	return append(payload, 0, 0, 0, 0)
+}
+
+// appendMannequinProfileProperties 编码 GAME_PROFILE_PROPERTIES：数量 +
+// 每项的 name/value/optional signature。
+func appendMannequinProfileProperties(payload []byte, properties []profileProperty) []byte {
 	payload = protocol.AppendVarInt(payload, int32(len(properties)))
 	for _, property := range properties {
 		payload = protocol.AppendString(payload, property.Name)
@@ -1862,8 +2015,16 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		// 方块内移动判定（甜浆果丛）以上一 tick 位置为基准，生成时先写入。
 		PrevX: x,
 		PrevZ: z,
+		// 新建鸣骇者已经由 addMob 末尾尝试绑定心脏；从 entities.json 恢复的
+		// 实体不会经过这里，保持默认 false 以便按 persisted 心脏方块重建绑定。
+		CreakingSpawnChecked: kind == mobCreaking,
 	}
 	m.HorseJumpStrength = s.rollHorseJumpStrength(kind)
+	if zombieFamily(kind) {
+		// Zombie.randomizeReinforcementsChance：生成时把
+		// spawn_reinforcements 属性随机为 0–0.1。
+		m.ReinforcementChance = s.nextRandomFloat24() * 0.1
+	}
 	if kind == mobCopperGolem {
 		// -1 对应原版 next_weather_age 的未排程哨兵，首次 tick 才写入
 		// 504000–552000 tick 的随机氧化时刻。
@@ -1894,13 +2055,19 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		}
 	}
 	if kind == mobMannequin {
-		// Mannequin.defineSynchedData 默认隐藏所有模型层、右手与描述组件。
-		m.MannequinHiddenLayers = 0x7F
+		// Mannequin.defineSynchedData 把 Avatar.DATA_PLAYER_MODE_CUSTOMISATION
+		// 初始化为 ALL_LAYERS（0x7F，全部可见），主手默认右手，描述默认
+		// 为官方翻译键。
+		m.MannequinLayers = 0x7F
 		m.MannequinMainHand = 1
 		m.MannequinDescription = "entity.minecraft.mannequin.label"
 	}
 	if kind == mobVex {
 		m.LifeTicks = 1200 // 原版 Vex 召唤后约 60 秒消失
+	}
+	if kind == mobCat {
+		// 原版 Cat.defineSynchedData 默认项圈颜色为红色。
+		m.CatCollarColor = catCollarDefaultColor
 	}
 	if kind == mobLlama || kind == mobTraderLlama {
 		// 原版 Llama.finalizeSpawn 在生成时随机强度 1–5，库存列数
@@ -1931,6 +2098,12 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 	if forceBaby || (stats.ageable && s.nextRandom()%20 == 0) {
 		m.Baby = true
 		m.AgeTicks = mobBabyGrowTicks
+	}
+	if kind == mobZombieNautilus {
+		// ZombieNautilus.isBaby() 恒为 false，getBreedOffspring 返回 null；
+		// 即使强制幼年路径也不会生成幼年僵尸鹦鹉螺。
+		m.Baby = false
+		m.AgeTicks = 0
 	}
 	// 特殊状态必须在构建生成包之前写入；同时刷新受伤传送基准，
 	// 避免恢复后的第一帧被误判为“上一帧之后受伤”。
@@ -2081,9 +2254,8 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if s.tryAttackInteraction(player, targetID) {
 		return
 	}
-	if s.tryAttackMannequin(player, targetID) {
-		return
-	}
+	// Mannequin 继承 Avatar → LivingEntity（不是 ArmorStand），没有覆写
+	// hurtServer；攻击必须进入下面的生命/死亡/掉落路径，而不是被吞掉。
 	if s.tryAttackItemFrame(player, targetID) {
 		return
 	}
@@ -2140,10 +2312,22 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		creakingID := m.ID
 		creative := player.gameModeID() == uint8(config.GameModeCreative)
 		s.entityMu.Unlock()
-		if !creative {
-			s.damageCreakingViaHeart(creakingID, playerMeleeDamage(player))
+		if creative {
+			return
 		}
-		return
+		if s.damageCreakingViaHeart(creakingID, playerMeleeDamage(player)) {
+			return
+		}
+		// 绑定表在检查后失效：重新锁定并按普通伤害继续，避免“免伤悬挂”。
+		s.entityMu.Lock()
+		m = s.mobs[targetID]
+		if m == nil || m.Dead || m.HasHeart || m.Dim != player.dimensionID() ||
+			!attackInReach(player, px, py, pz, m.X, m.Y, m.Z) ||
+			!attackPathClear(s.worldFor(m.Dim), px, py+mobEyeHeight, pz, m.X, m.Y+mobEyeHeight, m.Z) ||
+			m.HurtCooldown > 0 || m.Invulnerable {
+			s.entityMu.Unlock()
+			return
+		}
 	}
 	player.lastAttackEntityID.Store(m.ID)
 	player.lastAttackAt.Store(s.worldAge.Load())
@@ -2210,7 +2394,17 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	kind := m.Kind
 	m.HurtByName = player.name
 	m.HurtByTicks = 200 // 10 秒仇恨窗口；原版 HurtByTargetGoal 持续到目标失效。
-	s.alertZombieGroupLocked(m, player.name)
+	if kind == mobZombieNautilus {
+		// NautilusAi.ANGER_DURATION=400：受伤后把攻击者写入 ANGRY_AT 20 秒。
+		// 玩家是最新攻击者时清除旧的生物仇恨，保持 setAngerTarget 的覆盖语义。
+		m.HurtByMobID = 0
+		m.HurtByMobTicks = 0
+		m.HurtByTicks = f23ZNautilusAngerTicks
+	}
+	// 僵尸增援（Zombie.hurtServer/summonReinforcements）：锁内只排队，
+	// 解锁后再生成实体，避免 addMob 重入 entityMu。群体仇恨与增援判定
+	// 都由 alertZombieGroupWithReinforcementLocked 完成。
+	reinforcements := s.alertZombieGroupWithReinforcementLocked(m, player.name)
 	s.alertPolarBearParentsLocked(m, player.name)
 	// 被动生物受击后逃跑（原版 PanicGoal 由 getLastHurtByMob 触发）。
 	if mobKinds[kind].passive {
@@ -2306,12 +2500,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	x, y, z := m.X, m.Y, m.Z
 	dim := m.Dim
-	reinforce := !died && isZombieReinforcementKind(kind) && s.nextRandom()%100 < 5
 	s.entityMu.Unlock()
 
-	if reinforce {
-		s.spawnZombieReinforcement(dim, x, y, z)
-	}
+	s.spawnZombieReinforcements(reinforcements)
 	for _, packet := range packets {
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	}
@@ -2344,24 +2535,6 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 			s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
 		}
 	}
-}
-
-// tryAttackMannequin 消耗对 Mannequin 的攻击动作。Mannequin 是装饰性
-// Entity，不是 LivingEntity；不能进入生物生命/死亡/掉落路径。
-func (s *Server) tryAttackMannequin(player *session, targetID int32) bool {
-	if player == nil || player.isDead() {
-		return false
-	}
-	px, py, pz, _, _ := player.playerPosition()
-	dim := player.dimensionID()
-	s.entityMu.Lock()
-	defer s.entityMu.Unlock()
-	m := s.mobs[targetID]
-	if m == nil || m.Kind != mobMannequin || m.Dim != dim ||
-		!attackInReach(player, px, py, pz, m.X, m.Y, m.Z) {
-		return false
-	}
-	return true
 }
 
 // applySweepAttack 实现横扫之刃：对主目标周围 1×0.25×1 范围内的其他生物
@@ -2662,8 +2835,23 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 	case mobParched:
 		spawn("minecraft:bone", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 		spawn("minecraft:arrow", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		// 玩家击杀：0–1 支虚弱药箭；抢夺每级增加 0–1 支，上限 1
+		// （entities/parched.json 的 enchanted_count_increase limit=1）。
+		if playerKill {
+			count := int32(s.nextRandom()%2) + min(s.lootingExtra(looting), int32(1))
+			if count > 0 {
+				if id, err := registry.ItemID("minecraft:tipped_arrow"); err == nil {
+					s.spawnMobLootStack(dim, item.Stack{ItemID: id, Count: count, PotionID: registry.PotionWeakness + 1}, x, y, z)
+				}
+			}
+		}
 	case mobZombieNautilus:
-		spawn("minecraft:nautilus_shell", 1)
+		// entities/zombie_nautilus.json：只在该生物被玩家击杀时掉落 0–3 个
+		// 腐肉，抢夺每级再增加 0–1。普通鹦鹉螺的 5% 鹦鹉螺壳表不适用于
+		// 僵尸鹦鹉螺。
+		if playerKill {
+			spawn("minecraft:rotten_flesh", int32(s.nextRandom()%4)+s.lootingExtra(looting))
+		}
 	case mobIllusioner:
 		if s.nextRandom()%2 == 0 {
 			spawn("minecraft:emerald", 1)

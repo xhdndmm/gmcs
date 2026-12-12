@@ -494,7 +494,8 @@ func TestPiglinHoglinBabyVariants(t *testing.T) {
 	}
 }
 
-// TestWitchThrowsSplashPotion 验证女巫投掷伤害喷溅药水。
+// TestWitchThrowsSplashPotion 验证女巫投掷喷溅药水；满血且无效果的目标
+// 按 1.21.11 Witch.performRangedAttack 选择中毒药水（生命 >=8 且无中毒）。
 func TestWitchThrowsSplashPotion(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
@@ -519,8 +520,8 @@ func TestWitchThrowsSplashPotion(t *testing.T) {
 	if projectile == nil || projectile.TypeID != instance.splashPotionTypeID || !projectile.Splash {
 		t.Fatalf("witch projectile = %+v", projectile)
 	}
-	if projectile.PotionID != registryPotionHarming {
-		t.Fatalf("witch potion = %d, want %d", projectile.PotionID, registryPotionHarming)
+	if projectile.PotionID != aiWitchPotionPoison {
+		t.Fatalf("witch potion = %d, want %d", projectile.PotionID, aiWitchPotionPoison)
 	}
 	if spawnerMobs["minecraft:witch"] != mobWitch {
 		t.Fatal("witch spawner mapping incorrect")

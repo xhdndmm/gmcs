@@ -46,6 +46,10 @@ func mobFoodTag(kind mobKind) string {
 		return "minecraft:horse_food"
 	case mobCamel:
 		return "minecraft:camel_food"
+	case mobCamelHusk:
+		// CamelHusk overrides isFood with the camel_husk_food tag; 1.21.11's
+		// tag contains only minecraft:rabbit_foot.
+		return "minecraft:camel_husk_food"
 	case mobArmadillo:
 		return "minecraft:armadillo_food"
 	case mobAxolotl:
@@ -54,25 +58,41 @@ func mobFoodTag(kind mobKind) string {
 		return "minecraft:sniffer_food"
 	case mobTurtle:
 		return "minecraft:turtle_food"
+	case mobNautilus:
+		return "minecraft:nautilus_food"
+	case mobHappyGhast:
+		// 反编译 cwk.j：HappyGhast.isFood 使用 HAPPY_GHAST_FOOD 标签。
+		return "minecraft:happy_ghast_food"
 	default:
 		return ""
 	}
 }
 
-// mobBodyEquipmentAllowed 报告物品是否能装备到该生物的 body 槽
-// （马铠、狼铠、羊驼/商队羊驼地毯）。
+// mobBodyEquipmentAllowed 报告物品是否能装备到该生物的 body 槽。
+//
+// 对照 1.21.11 的装备数据：马铠只适用于 minecraft:can_wear_horse_armor
+// 实体标签中的 horse 与 zombie_horse（驴/骡/骆驼不能穿马铠）；羊驼/商队
+// 羊驼的地毯来自 minecraft:wool_carpets 物品标签，因此苔藓地毯等非羊毛
+// 地毯物品不会被误当作羊驼地毯。僵尸鹦鹉螺的 body 槽接受
+// minecraft:can_wear_nautilus_armor 实体标签对应的五种鹦鹉螺铠甲。
 func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
 	name, ok := registry.ItemName(stack.ItemID)
 	if !ok {
 		return false
 	}
 	switch kind {
-	case mobHorse, mobDonkey, mobMule, mobCamel:
+	case mobHorse, mobZombieHorse:
 		return strings.HasSuffix(name, "_horse_armor")
 	case mobWolf:
 		return name == wolfArmorItemName
+	case mobZombieNautilus:
+		return strings.HasSuffix(name, "_nautilus_armor")
 	case mobLlama, mobTraderLlama:
-		return strings.HasSuffix(name, "_carpet")
+		return registry.ItemInTag("minecraft:wool_carpets", stack.ItemID)
+	case mobHappyGhast:
+		// 1.21.11 HappyGhast.canUseSlot(BODY) 接受 #minecraft:harnesses
+		// 物品标签（16 种颜色的挽具），不是 SADDLE 槽。
+		return registry.ItemInTag("minecraft:harnesses", stack.ItemID)
 	}
 	return false
 }
@@ -80,15 +100,25 @@ func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
 // mobAcceptsBodyEquipment 报告生物当前是否接受这件 body 装备。
 // 对照 1.21.11 的 Wolf.mobInteract：狼铠要求已剔服、属于该玩家且 body 槽为空
 // （成年由调用方保证）；马/羊驼等沿用既有的“可反复覆盖”简化。
+// AbstractNautilus.canUseSlot 要求 body/saddle 槽的拥有者已驯服且非幼年，
+// 因此野生僵尸鹦鹉螺不会穿鹦鹉螺铠甲。
 func mobAcceptsBodyEquipment(m *mob, player *session) bool {
+	if m.Kind == mobZombieNautilus {
+		return m.Tamed
+	}
+	if m.Kind == mobHappyGhast {
+		// HappyGhast.canUseSlot：活着的成年个体才能使用 BODY 槽。
+		return !m.Baby
+	}
 	if m.Kind != mobWolf {
 		return true
 	}
 	return m.Tamed && m.Owner == player.name && m.Equipment[protocol.EquipmentBody].IsEmpty()
 }
 
-// tryPigInteraction 处理给可骑乘生物上鞍或骑乘。// tryPigInteraction 处理给可骑乘生物上鞍或骑乘。猪有专门的 Saddle 元数据；
-// 马/驴/骡/骆驼/骷髅马/僵尸马共用同一套简化骑乘路径。
+// tryPigInteraction 处理给可骑乘生物上鞍或骑乘。猪有专门的 Saddle 元数据；
+// 马/驴/骡/骆驼/骷髅马/僵尸马共用同一套简化骑乘路径；快乐恶魂使用 BODY
+// 槽的挽具，而不是 Saddle。
 // 返回 true 表示本次交互已被消费，不再走食物/繁殖逻辑。
 func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 	if player.sneaking || player.mountedVehicle.Load() != 0 {
@@ -103,21 +133,39 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 		s.entityMu.Unlock()
 		return false
 	}
+	// CamelHusk.interact 在调用 super 前执行 setPersistenceRequired；gmcs 的
+	// 骑乘交互入口对应这个右键动作，因此任何有效交互都应清除自然反弃用。
+	if m.Kind == mobCamelHusk {
+		m.PersistenceRequired = true
+	}
 	// 食物优先于骑乘（原版 Animal/AbstractHorse.mobInteract 先处理喂食）；
 	// 返回 false 交给 handleInteract 的食物/繁殖分支。
 	if mobAcceptsFood(m.Kind, player.inventory.Get(slot)) {
 		s.entityMu.Unlock()
 		return false
 	}
-	if !m.Saddle && mobRequiresSaddle(m.Kind) {
+	// body 装备（马铠/羊驼地毯/狼铠/快乐恶魂挽具）优先于骑乘：否则已上鞍
+	// 的马或羊驼会直接骑上去，装备永远无法通过右键穿上。
+	if mobBodyEquipmentAllowed(m.Kind, player.inventory.Get(slot)) && mobAcceptsBodyEquipment(m, player) {
+		s.entityMu.Unlock()
+		return false
+	}
+	// 1.21.11 AbstractNautilus.canUseSlot 只允许已驯服的成年个体使用鞍槽；
+	// 未驯服时手持鞍右键不能直接上鞍，必须先喂 pufferfish 驯服。
+	if m.Kind == mobNautilus && (!m.Tamed || m.Baby) {
+		s.entityMu.Unlock()
+		return false
+	}
+	if m.Kind == mobHappyGhast {
+		// 挽具走 BODY 装备槽（handleInteract 的 body 装备分支）；未装备
+		// 挽具或幼年个体不能进入骑乘分支。
+		if !f24GhastRideable(m) {
+			s.entityMu.Unlock()
+			return false
+		}
+	} else if !m.Saddle && mobRequiresSaddle(m.Kind) {
 		held := player.inventory.Get(slot)
-		heldName, _ := registry.ItemName(held.ItemID)
-		if m.Kind == mobHappyGhast {
-			if !strings.HasSuffix(heldName, "_harness") {
-				s.entityMu.Unlock()
-				return false
-			}
-		} else if !isItem(held, "minecraft:saddle") {
+		if !isItem(held, "minecraft:saddle") {
 			s.entityMu.Unlock()
 			return false
 		}
@@ -125,7 +173,7 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 		// gmcs 没有独立的马驯服小游戏；给可骑乘的 AbstractHorse 上鞍即视为
 		// 已驯服，使箱子驴/骡与羊驼的箱子交互可达（原版由驯服流程设置）。
 		switch m.Kind {
-		case mobHorse, mobDonkey, mobMule, mobCamel:
+		case mobHorse, mobDonkey, mobMule, mobCamel, mobCamelHusk:
 			m.Tamed = true
 		}
 		id, dim, x, z := m.ID, m.Dim, m.X, m.Z
@@ -138,26 +186,38 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 			player.inventory.Set(slot, held)
 			player.syncInventorySlot(slot)
 		}
-		// 猪鞍/快乐恶魂挽具是实体同步元数据；其他可骑乘生物暂不发送
-		// 专用装备元数据。1.21.11 的炽足兽鞍走 EquipmentSlot.SADDLE
-		// （协议槽 7），gmcs 的 Set Equipment 只覆盖 0–6；索引 18 已是
-		// DATA_SUFFOCATING，不能再用它冒充鞍。
+		// 猪鞍是实体同步元数据；其他可骑乘生物暂不发送专用装备元数据。
+		// 1.21.11 的炽足兽鞍走 EquipmentSlot.SADDLE（协议槽 7），gmcs 的
+		// Set Equipment 只覆盖 0–6；索引 18 已是 DATA_SUFFOCATING，不能
+		// 再用它冒充鞍。快乐恶魂挽具由 body 装备分支发送 Set Equipment。
 		if m.Kind == mobPig {
 			s.broadcastToNearby(dim, pigSaddleMetadata(id, true), x, z, s.playerSnapshot())
-		} else if m.Kind == mobHappyGhast {
-			s.broadcastToNearby(dim, happyGhastHarnessMetadata(id, true), x, z, s.playerSnapshot())
+		} else if m.Kind == mobNautilus {
+			if packet := nautilusSaddleEquipmentPacket(id); packet != nil {
+				s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+			}
 		}
 		return true
 	}
-	// 羊驼/商队羊驼没有鞍槽：驯服后可直接骑乘；其他生物必须已上鞍。
-	if !mobRequiresSaddle(m.Kind) {
-		if !m.Tamed {
-			// 原版羊驼通过反复骑乘驯服；gmcs 简化为首次骑乘即驯服。
-			m.Tamed = true
-		}
-	} else if !m.Saddle {
+	// AbstractNautilus.mobInteract 只在 isTame() 时调用 doPlayerRide；野生
+	// 僵尸鹦鹉螺必须先通过 minecraft:nautilus_taming_items 驯服，不能像
+	// 羊驼那样靠首次骑乘直接驯服。
+	if m.Kind == mobZombieNautilus && !m.Tamed {
 		s.entityMu.Unlock()
 		return false
+	}
+	// 羊驼/商队羊驼没有鞍槽：驯服后可直接骑乘；其他生物必须已上鞍。
+	// 快乐恶魂的“鞍”是 BODY 槽挽具，已在上面检查。
+	if m.Kind != mobHappyGhast {
+		if !mobRequiresSaddle(m.Kind) {
+			if !m.Tamed {
+				// 原版羊驼通过反复骑乘驯服；gmcs 简化为首次骑乘即驯服。
+				m.Tamed = true
+			}
+		} else if !m.Saddle {
+			s.entityMu.Unlock()
+			return false
+		}
 	}
 	seatIndex := m.passengerCount()
 	if seatIndex >= mobMaxPassengers(m.Kind) || !m.addPassenger(player) {
@@ -257,6 +317,9 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	stats := mobKinds[m.Kind]
 	var packets [][]byte
 	consumed := false
+	// bucketRemainder 对应 AbstractNautilus.usePlayerItem 对
+	// #minecraft:nautilus_bucket_food 的处理：消耗鱼桶后把空桶放回原槽。
+	bucketRemainder := false
 	allayDuplicate := false
 	var barter *item.Stack
 	woolDrop := int32(0)
@@ -307,17 +370,72 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 				protocol.EncodeEntityEvent(m.ID, protocol.EntityEventLove))
 		}
 		consumed = true
-	} else if m.Kind != mobOcelot && !m.Tamed && isTamableMob(m.Kind) {
+	} else if m.Kind != mobOcelot && !m.Tamed &&
+		(isTamableMob(m.Kind) || (m.Kind == mobNautilus && !m.Baby)) {
 		tag := mobTameFoodTag(m.Kind)
 		if tag != "" && registry.ItemInTag(tag, held.ItemID) {
+			if m.Kind == mobNautilus &&
+				registry.ItemInTag("minecraft:nautilus_bucket_food", held.ItemID) {
+				bucketRemainder = true
+			}
 			if s.nextRandom()%3 == 0 {
 				m.Tamed = true
 				m.Sitting = false
 				m.Owner = player.name
+				if m.Kind == mobNautilus {
+					// Entity.interact 的 setPersistenceRequired 在鹦鹉螺上同样
+					// 生效，避免交互过的个体按远处距离消失。
+					m.PersistenceRequired = true
+				}
+				if m.Kind == mobWolf {
+					// 原版 Wolf.applyTamingSideEffects 会把生命补满到驯服
+					// 上限 40（见 wolfTamedMaxHealth）。
+					m.Health = wolfMaxHealth(m)
+					if packet := wolfHealthUpdateLocked(m); packet != nil {
+						packets = append(packets, packet)
+					}
+					if packet := wolfTailAngleUpdateLocked(m); packet != nil {
+						packets = append(packets, packet)
+					}
+				}
 				packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataTamableFlagsIndex, 4))
 			}
 			consumed = true
 		}
+	} else if m.Kind == mobNautilus && m.Tamed && !m.Baby &&
+		m.Health < stats.health && nautilusAcceptsFood(m, held) {
+		// AbstractNautilus.mobInteract：已驯服且生命未满时，吃任何
+		// nautilus_food 恢复 2 × 食物营养值；鱼桶会留下空桶。
+		heal := float32(1)
+		if food, ok := registry.Food(held.ItemID); ok {
+			heal = float32(2 * food.Nutrition)
+		}
+		m.Health = min(stats.health, m.Health+heal)
+		packets = append(packets,
+			protocol.EncodeEntityMetadataFloat(m.ID, protocol.EntityMetadataLivingHealthIndex, m.Health))
+		consumed = true
+		if registry.ItemInTag("minecraft:nautilus_bucket_food", held.ItemID) {
+			bucketRemainder = true
+		}
+	} else if m.Kind == mobWolf && m.Tamed && m.Health < wolfMaxHealth(m) &&
+		registry.ItemInTag(mobTameFoodTag(mobWolf), held.ItemID) {
+		// 原版 Wolf.mobInteract：已驯服且生命未满时，任意玩家喂食狼食物
+		// 恢复 2 点生命；治疗上限是驯服后的 20 点。
+		m.Health = min(wolfMaxHealth(m), m.Health+wolfFeedHealAmount)
+		consumed = true
+		if packet := wolfHealthUpdateLocked(m); packet != nil {
+			packets = append(packets, packet)
+		}
+		if packet := wolfTailAngleUpdateLocked(m); packet != nil {
+			packets = append(packets, packet)
+		}
+	} else if color, ok := catCollarColorForStack(held); ok && m.Kind == mobCat && m.Tamed &&
+		m.Owner == player.name && color != m.CatCollarColor {
+		// 原版 Cat.mobInteract：主人手持染料右键已驯服的猫，消耗 1 个染料
+		// 并把 DATA_COLLAR_COLOR 改为对应 DyeColor；颜色未变化时不消耗。
+		m.CatCollarColor = color
+		packets = append(packets, catCollarMetadata(m.ID, color))
+		consumed = true
 	}
 	// 剪刀剪羊毛：第一次剪下 1–3 个羊毛；羊进入 sheared 状态。
 	if !m.Baby && m.Kind == mobSheep && !m.Sheared && isItem(held, "minecraft:shears") {
@@ -368,7 +486,11 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		m.AllayTargetID = 0
 		consumed = true
 	} else if !m.Baby && mobBodyEquipmentAllowed(m.Kind, held) && mobAcceptsBodyEquipment(m, player) {
-		m.Equipment[protocol.EquipmentBody] = held
+		// body 槽一次只装备 1 件：地毯等可堆叠物品不能把整组数量写进
+		// 装备槽，否则客户端会渲染出不可能的物品堆栈。
+		equipped := held
+		equipped.Count = 1
+		m.Equipment[protocol.EquipmentBody] = equipped
 		packets = append(packets, mobEquipmentPacket(m))
 		consumed = true
 	} else if (m.Kind == mobCow || m.Kind == mobMooshroom) && !m.Baby && isItem(held, "minecraft:bucket") {
@@ -387,26 +509,52 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 			barter = &stack
 			consumed = true
 		}
-	} else if stats.ageable {
-		// 幼年：喂食加速成长（不消耗饥饿值/不进入求偶）。
-		if m.Baby && mobAcceptsFood(m.Kind, held) {
+	} else if m.Kind == mobCamelHusk && !m.Baby && m.Health < stats.health &&
+		mobAcceptsFood(m.Kind, held) {
+		// Camel.handleEating：受伤的 CamelHusk 吃 rabbit_foot 恢复 2 点生命；
+		// canFallInLove/canMate/getBreedOffspring 均被覆盖为不可繁殖，因此这里
+		// 不进入求偶分支。生命已满时原版不消耗食物。
+		m.Health = min(stats.health, m.Health+2)
+		packets = append(packets, protocol.EncodeEntityMetadataFloat(
+			m.ID, protocol.EntityMetadataLivingHealthIndex, m.Health))
+		consumed = true
+	} else if stats.ageable && (m.Kind != mobNautilus || m.Tamed || m.Baby) {
+		// 幼年：喂食加速成长（不消耗饥饿值/不进入求偶）。鹦鹉螺成年未驯服
+		// 时只接受 taming_items，走不到这里的求偶分支。
+		accepted := mobAcceptsFood(m.Kind, held)
+		if m.Kind == mobNautilus {
+			accepted = nautilusAcceptsFood(m, held)
+		}
+		if m.Baby && accepted {
 			m.AgeTicks -= max(1, m.AgeTicks/10)
 			consumed = true
-		} else if !m.Baby && m.LoveTicks == 0 && m.BreedCooldown == 0 && mobAcceptsFood(m.Kind, held) {
+		} else if !m.Baby && m.Kind != mobHappyGhast && m.LoveTicks == 0 && m.BreedCooldown == 0 && accepted {
 			// 成年：进入求偶；原版只在成功 setInLove 时消耗一个食物。
+			// HappyGhast.canFallInLove 恒为 false，成年个体吃雪球不会繁殖。
 			m.LoveTicks = mobLoveTicks
 			packets = append(packets, protocol.EncodeEntityEvent(m.ID, protocol.EntityEventLove))
 			consumed = true
 		}
+		if consumed && m.Kind == mobNautilus &&
+			registry.ItemInTag("minecraft:nautilus_bucket_food", held.ItemID) {
+			bucketRemainder = true
+		}
 	}
 
 	if consumed && player.gameModeID() != uint8(config.GameModeCreative) {
-		held.Count--
-		if held.Count <= 0 {
-			held = item.Empty()
+		if bucketRemainder {
+			if bucket, err := item.FromName("minecraft:bucket", 1); err == nil {
+				player.inventory.Set(handSlot, bucket)
+				player.syncInventorySlot(handSlot)
+			}
+		} else {
+			held.Count--
+			if held.Count <= 0 {
+				held = item.Empty()
+			}
+			player.inventory.Set(handSlot, held)
+			player.syncInventorySlot(handSlot)
 		}
-		player.inventory.Set(handSlot, held)
-		player.syncInventorySlot(handSlot)
 	}
 	x, y, z, dim := m.X, m.Y, m.Z, m.Dim
 	s.entityMu.Unlock()
@@ -462,6 +610,20 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 // mobAcceptsFood 报告物品是否属于该生物的食用标签。
 func mobAcceptsFood(kind mobKind, stack item.Stack) bool {
 	tag := mobFoodTag(kind)
+	return tag != "" && registry.ItemInTag(tag, stack.ItemID)
+}
+
+// nautilusAcceptsFood 对应 1.21.11 AbstractNautilus.isFood：已驯服或幼年
+// 个体接受完整 minecraft:nautilus_food；未驯服成年人只接受
+// minecraft:nautilus_taming_items（pufferfish / pufferfish_bucket）。
+func nautilusAcceptsFood(m *mob, stack item.Stack) bool {
+	if m == nil {
+		return false
+	}
+	tag := mobTameFoodTag(mobNautilus)
+	if m.Tamed || m.Baby {
+		tag = mobFoodTag(mobNautilus)
+	}
 	return tag != "" && registry.ItemInTag(tag, stack.ItemID)
 }
 
@@ -655,6 +817,7 @@ func (s *Server) tryToggleTamedSitting(player *session, details protocol.Interac
 	defer s.entityMu.Unlock()
 	m := s.mobs[details.TargetID]
 	if m == nil || m.Dead || m.Dim != player.dimensionID() || !m.Tamed || !isTamableMob(m.Kind) ||
+		m.Kind == mobZombieNautilus ||
 		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
 		return false
 	}

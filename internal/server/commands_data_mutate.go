@@ -63,7 +63,8 @@ func (s *Server) handleDataMutation(player *session, source commandSource, field
 		}
 		for _, key := range orderedCommandEntityFields(values) {
 			action := "set"
-			if strings.EqualFold(key, "Inventory") {
+			if strings.EqualFold(key, "Inventory") ||
+				(entity.kind == commandEntityMob && entity.isMannequin() && strings.EqualFold(key, "equipment")) {
 				action = "merge"
 			}
 			if err := s.setCommandEntityField(entity, key, values[key], action); err != nil {
@@ -960,9 +961,17 @@ func (s *Server) setCommandEntityField(entity commandEntity, key, value, action 
 		return nil
 	}
 	if entity.kind == commandEntityMob && entity.isMannequin() {
+		if strings.HasPrefix(normalizedKey, "equipment.") {
+			slot, ok := mannequinEquipmentSlot(strings.TrimPrefix(normalizedKey, "equipment."))
+			if !ok {
+				return fmt.Errorf("未知 equipment 槽位：%s", key)
+			}
+			return s.setMannequinEquipmentField(entity,
+				"{"+mannequinEquipmentSlotNames[slot]+":"+value+"}", "merge")
+		}
 		switch normalizedKey {
 		case "hidden_layers", "main_hand", "pose", "immovable",
-			"description", "hide_description", "profile":
+			"description", "hide_description", "profile", "equipment":
 			return s.setMannequinCommandField(entity, normalizedKey, value, action)
 		}
 	}
@@ -1040,9 +1049,6 @@ func (s *Server) setCommandEntityField(entity commandEntity, key, value, action 
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 		return nil
 	case "health":
-		if entity.kind == commandEntityMob && entity.isMannequin() {
-			return fmt.Errorf("Mannequin 没有 Health 字段")
-		}
 		health, err := strconv.ParseFloat(strings.TrimSpace(value), 32)
 		if err != nil || health < 0 {
 			return fmt.Errorf("生命值无效：%s", value)
@@ -1064,7 +1070,7 @@ func (s *Server) setCommandEntityField(entity commandEntity, key, value, action 
 				s.entityMu.Unlock()
 				return fmt.Errorf("实体不可用")
 			}
-			m.Health = min(float32(health), mobKinds[m.Kind].health)
+			m.Health = min(float32(health), mobMaxHealth(m))
 			s.entityMu.Unlock()
 		case commandEntityDragon:
 			s.entityMu.Lock()
@@ -1113,6 +1119,9 @@ func (s *Server) setCommandEntityField(entity commandEntity, key, value, action 
 }
 
 func (s *Server) setMannequinCommandField(entity commandEntity, key, value, action string) error {
+	if key == "equipment" {
+		return s.setMannequinEquipmentField(entity, value, action)
+	}
 	if action != "set" {
 		return fmt.Errorf("Mannequin 字段只支持 set")
 	}
@@ -1128,7 +1137,7 @@ func (s *Server) setMannequinCommandField(entity commandEntity, key, value, acti
 		var parsed byte
 		parsed, err = parseMannequinHiddenLayers(value)
 		if err == nil {
-			m.MannequinHiddenLayers = parsed
+			m.MannequinLayers = parsed
 		}
 	case "main_hand":
 		switch strings.ToLower(strings.Trim(strings.TrimSpace(value), `"'`)) {
@@ -1169,7 +1178,7 @@ func (s *Server) setMannequinCommandField(entity commandEntity, key, value, acti
 			err = fmt.Errorf("description 组件过大")
 			break
 		}
-		if strings.HasPrefix(strings.TrimSpace(raw), "{") {
+		if trimmed := strings.TrimSpace(raw); strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 			if _, componentErr := encodeTellrawComponent(raw); componentErr != nil {
 				err = fmt.Errorf("description 组件无效：%w", componentErr)
 				break
@@ -1201,6 +1210,9 @@ func (s *Server) setMannequinCommandField(entity commandEntity, key, value, acti
 	return nil
 }
 
+// parseMannequinHiddenLayers 解析原版 hidden_layers 列表，并返回同步元数据
+// 使用的可见层掩码。列表项是隐藏的 PlayerModelPart；数字形式沿用旧的
+// hidden 位掩码（bit=1 隐藏），两者都会取反成 DATA_PLAYER_MODE_CUSTOMISATION。
 func parseMannequinHiddenLayers(value string) (byte, error) {
 	value = strings.TrimSpace(value)
 	if strings.HasPrefix(value, "[") {
@@ -1208,34 +1220,152 @@ func parseMannequinHiddenLayers(value string) (byte, error) {
 		if layers == nil {
 			return 0, fmt.Errorf("hidden_layers 列表无效")
 		}
-		mask := byte(0)
+		hidden := byte(0)
 		for _, layer := range layers {
 			switch strings.ToLower(strings.TrimSpace(layer)) {
 			case "cape":
-				mask |= 1
+				hidden |= 1
 			case "jacket":
-				mask |= 1 << 1
+				hidden |= 1 << 1
 			case "left_sleeve":
-				mask |= 1 << 2
+				hidden |= 1 << 2
 			case "right_sleeve":
-				mask |= 1 << 3
+				hidden |= 1 << 3
 			case "left_pants_leg":
-				mask |= 1 << 4
+				hidden |= 1 << 4
 			case "right_pants_leg":
-				mask |= 1 << 5
+				hidden |= 1 << 5
 			case "hat":
-				mask |= 1 << 6
+				hidden |= 1 << 6
 			default:
 				return 0, fmt.Errorf("未知 hidden_layers 层：%s", layer)
 			}
 		}
-		return mask, nil
+		return mannequinVisibleLayersFromHidden(hidden), nil
 	}
 	parsed, err := parseCommandUint8(value)
 	if err != nil || parsed > 0x7F {
 		return 0, fmt.Errorf("hidden_layers 必须是 0–127 或层名列表")
 	}
-	return parsed, nil
+	return mannequinVisibleLayersFromHidden(parsed), nil
+}
+
+// mannequinEquipmentSlot 把 LivingEntity equipment compound 的槽位名映射为
+// 协议装备槽。
+func mannequinEquipmentSlot(key string) (int, bool) {
+	key = strings.ToLower(strings.Trim(strings.TrimSpace(key), `"'`))
+	for slot, name := range mannequinEquipmentSlotNames {
+		if name == key {
+			return slot, true
+		}
+	}
+	return 0, false
+}
+
+// parseMannequinEquipmentStack 解析 equipment 单个槽位的物品 compound。
+// 空复合值或 minecraft:air 表示清空该槽。
+func parseMannequinEquipmentStack(value string) (item.Stack, error) {
+	raw := strings.Trim(strings.TrimSpace(value), `"'`)
+	if raw == "" || raw == "{}" {
+		return item.Empty(), nil
+	}
+	fields, err := parseSimpleSNBT(raw)
+	if err != nil {
+		return item.Empty(), fmt.Errorf("equipment 物品无效：%w", err)
+	}
+	id := strings.Trim(strings.TrimSpace(snbtFieldValue(fields, "id")), `"'`)
+	if id == "" || id == "minecraft:air" {
+		return item.Empty(), nil
+	}
+	count := int32(1)
+	if rawCount, ok := snbtField(fields, "count"); ok {
+		parsed, parseErr := strconv.ParseInt(strings.TrimSpace(rawCount), 10, 32)
+		if parseErr != nil || parsed < 0 {
+			return item.Empty(), fmt.Errorf("equipment count 无效：%s", rawCount)
+		}
+		if parsed == 0 {
+			return item.Empty(), nil
+		}
+		count = int32(parsed)
+	}
+	stack, err := item.FromName(id, count)
+	if err != nil {
+		return item.Empty(), fmt.Errorf("equipment 物品无效：%w", err)
+	}
+	if limit := registry.MaxStackSize(stack.ItemID); limit > 0 && stack.Count > limit {
+		stack.Count = limit
+	}
+	return stack, nil
+}
+
+// parseMannequinEquipment 解析 equipment 复合值；返回的 map 只包含显式出现的
+// 槽位，供 merge 语义使用。
+func parseMannequinEquipment(value string) (map[int]item.Stack, error) {
+	raw := strings.TrimSpace(value)
+	if raw == "" || raw == "{}" {
+		return map[int]item.Stack{}, nil
+	}
+	fields, err := parseSimpleSNBT(raw)
+	if err != nil {
+		return nil, fmt.Errorf("equipment 无效：%w", err)
+	}
+	updates := make(map[int]item.Stack, len(fields))
+	for key, stackValue := range fields {
+		slot, ok := mannequinEquipmentSlot(key)
+		if !ok {
+			return nil, fmt.Errorf("未知 equipment 槽位：%s", key)
+		}
+		stack, stackErr := parseMannequinEquipmentStack(stackValue)
+		if stackErr != nil {
+			return nil, stackErr
+		}
+		updates[slot] = stack
+	}
+	return updates, nil
+}
+
+// mannequinEquipmentSyncPacket 总是编码全部 7 个装备槽，因此把最后一个槽位
+// 清空时客户端也能收到更新（mobEquipmentPacket 在全部为空时返回 nil）。
+func mannequinEquipmentSyncPacket(m *mob) []byte {
+	entries := make([]protocol.EquipmentSlotEntry, 0, protocol.EquipmentSlotCount)
+	for slot := byte(0); slot < protocol.EquipmentSlotCount; slot++ {
+		entries = append(entries, protocol.EquipmentSlotEntry{
+			Slot: slot,
+			Data: m.Equipment[slot].AppendSlot(nil),
+		})
+	}
+	return protocol.EncodeSetEquipment(m.ID, entries)
+}
+
+// setMannequinEquipmentField 实现 /data merge|modify 的 equipment 路径。
+// set 先清空全部槽位；merge 只覆盖显式出现的槽位。
+func (s *Server) setMannequinEquipmentField(entity commandEntity, value, action string) error {
+	if action != "set" && action != "merge" {
+		return fmt.Errorf("equipment 只支持 set/merge")
+	}
+	updates, err := parseMannequinEquipment(value)
+	if err != nil {
+		return err
+	}
+	s.entityMu.Lock()
+	m := s.mobs[entity.id]
+	if m == nil || m != entity.mob || m.Kind != mobMannequin {
+		s.entityMu.Unlock()
+		return fmt.Errorf("实体已不存在")
+	}
+	if action == "set" {
+		for slot := range m.Equipment {
+			m.Equipment[slot] = item.Empty()
+		}
+	}
+	for slot, stack := range updates {
+		m.Equipment[slot] = stack
+	}
+	packet := mannequinEquipmentSyncPacket(m)
+	dim, x, z := m.Dim, m.X, m.Z
+	s.entityMu.Unlock()
+	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	return nil
 }
 
 func parseMannequinProfile(value string) (string, [16]byte, error) {
@@ -1407,6 +1537,20 @@ func (s *Server) removeCommandEntityField(entity commandEntity, path string) err
 	if strings.EqualFold(path, "Health") {
 		return s.setCommandEntityField(entity, "Health", "0", "set")
 	}
+	if entity.kind == commandEntityMob && entity.isMannequin() {
+		lower := strings.ToLower(strings.TrimSpace(path))
+		if lower == "equipment" {
+			return s.setMannequinEquipmentField(entity, "{}", "set")
+		}
+		if strings.HasPrefix(lower, "equipment.") {
+			slot, ok := mannequinEquipmentSlot(strings.TrimPrefix(lower, "equipment."))
+			if !ok {
+				return fmt.Errorf("未知 equipment 槽位：%s", path)
+			}
+			return s.setMannequinEquipmentField(entity,
+				"{"+mannequinEquipmentSlotNames[slot]+":{}}", "merge")
+		}
+	}
 	if entity.kind == commandEntityMob && entity.mob != nil {
 		switch {
 		case strings.EqualFold(path, "CustomName"):
@@ -1425,7 +1569,7 @@ func (s *Server) removeCommandEntityField(entity commandEntity, path string) err
 	}
 	if entity.kind == commandEntityMob && entity.isMannequin() {
 		defaults := map[string]string{
-			"hidden_layers":    "127",
+			"hidden_layers":    "[]",
 			"main_hand":        "right",
 			"pose":             "0",
 			"immovable":        "false",
