@@ -1375,14 +1375,17 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 			damageTypeID == server.hotFloorDamageTypeID || damageTypeID == server.campfireDamageTypeID) {
 		return s.health, s.food, s.saturation, false, false, -1
 	}
+	// bypasses_invulnerability（out_of_world / generic_kill 等）既无视无敌帧，
+	// 也绕过创造/旁观模式的无敌状态（原版 LivingEntity.hurtServer 的
+	// isInvulnerableTo 判定在同一位置检查该标签）。
+	bypassInvulnerability := registry.DamageTypeInTag("minecraft:bypasses_invulnerability", damageTypeID)
 	s.stateMu.Lock()
-	if s.dead.Load() || s.gameMode.Load() == uint32(config.GameModeCreative) || s.gameMode.Load() == uint32(config.GameModeSpectator) {
+	if s.dead.Load() ||
+		(!bypassInvulnerability && (s.gameMode.Load() == uint32(config.GameModeCreative) ||
+			s.gameMode.Load() == uint32(config.GameModeSpectator))) {
 		s.stateMu.Unlock()
 		return s.health, s.food, s.saturation, false, false, -1
 	}
-	// bypasses_invulnerability（out_of_world / generic_kill 等）无视无敌帧，
-	// 否则 /kill 在玩家刚受伤后的 0.5 秒内会被静默忽略。
-	bypassInvulnerability := registry.DamageTypeInTag("minecraft:bypasses_invulnerability", damageTypeID)
 	if !bypassInvulnerability && !s.lastHurt.IsZero() && now.Sub(s.lastHurt) < playerHurtCooldown {
 		s.stateMu.Unlock()
 		return s.health, s.food, s.saturation, false, false, -1
