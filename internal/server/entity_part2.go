@@ -2889,14 +2889,20 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 		}
 	}
 	px, py, pz, _, _ := player.playerPosition()
+	dim := player.dimensionID()
+	// 受伤动画、Damage Event 与受击音效必须广播给附近观察者（原版
+	// ServerLevel.broadcastDamageEvent/broadcastEntityEvent），否则其他玩家
+	// 看不到目标变红、也听不到受击音效。
 	if sourcePosition != nil {
 		// 受伤动画的方向：攻击者相对玩家的方向。
 		hurtYaw := float32(math.Atan2(-(sourcePosition[0]-px), sourcePosition[2]-pz) * 180 / math.Pi)
-		player.tryWrite(protocol.EncodeHurtAnimation(player.entityID, hurtYaw))
+		s.writeToNearbyPlayers(protocol.EncodeHurtAnimation(player.entityID, hurtYaw), dim, px, pz, nil)
 	}
-	player.tryWrite(protocol.EncodeDamageEvent(player.entityID, damageTypeID, sourceMobID, sourceMobID, sourcePosition))
+	s.writeToNearbyPlayers(protocol.EncodeDamageEvent(player.entityID, damageTypeID, sourceMobID, sourceMobID, sourcePosition),
+		dim, px, pz, nil)
 	player.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
-	player.tryWrite(protocol.EncodeSoundEffect(s.soundPlayerHurt, protocol.SoundCategoryPlayer, px, py, pz, 1, 1, 0))
+	s.writeToNearbyPlayers(protocol.EncodeSoundEffect(s.soundPlayerHurt, protocol.SoundCategoryPlayer, px, py, pz, 1, 1, 0),
+		dim, px, pz, nil)
 	if died {
 		s.clearVehiclePassenger(player)
 		message := player.name + " was slain by " + sourceName
@@ -2906,6 +2912,13 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 		// 原版 ServerPlayer.die：先给自己发 Player Combat Kill（显示死亡界面），
 		// 再把死亡消息广播到聊天栏。只发 System Chat 时客户端不会进入死亡界面。
 		player.tryWrite(protocol.EncodePlayerCombatKill(player.entityID, message))
+		// 其他观察者需要 Entity Event(3) 播放倒地动画，并且约 20 tick 后
+		// 尸体实体被移除（见 tickPlayerCorpses）。
+		s.writeToNearbyPlayers(protocol.EncodeEntityEvent(player.entityID, protocol.EntityEventDeath),
+			dim, px, pz, player)
+		s.writeToNearbyPlayers(protocol.EncodeEntityMetadataFloat(player.entityID, protocol.EntityMetadataHealthIndex, 0),
+			dim, px, pz, player)
+		player.corpseTicks.Store(playerCorpseTicks)
 		if s.rules.showDeathMessages.Load() {
 			s.broadcastPacket(protocol.EncodeSystemChat(message))
 		}

@@ -69,7 +69,10 @@ func (s *Server) respawnPlayer(player *session) {
 		return
 	}
 	player.teleportToPosition(spawnX, spawnY, spawnZ)
+	player.corpseTicks.Store(0)
 	s.resumeEntityTracking(player, dim)
+	// 尸体实体在死亡 20 tick 后已被移除，重生后需要重新登记给附近玩家。
+	s.sendPlayerEntityAdd(player, dim, spawnX, spawnZ)
 	s.broadcastPlayerMove(player)
 	health, food, saturation := player.healthStatus()
 	player.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))

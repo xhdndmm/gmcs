@@ -889,6 +889,11 @@ func (s *Server) tickEntityTracking(players []*session) {
 			q := &tracked[i]
 			var p1, p2, p3 []byte
 			built := false
+			if q.player.isDead() {
+				// 死亡玩家的尸体实体在 20 tick 后被移除（见 tickPlayerCorpses），
+				// 移除后到重生前不再重新下发。
+				continue
+			}
 			for j := range tracked {
 				tp := &tracked[j]
 				if tp.player == q.player || tp.dim != q.dim || !inTrackingRangeSq(tp.x, tp.z, q.x, q.z, entityTrackingRangeSq) {
