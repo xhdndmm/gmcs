@@ -46,6 +46,10 @@ func mobFoodTag(kind mobKind) string {
 		return "minecraft:horse_food"
 	case mobCamel:
 		return "minecraft:camel_food"
+	case mobCamelHusk:
+		// CamelHusk overrides isFood with the camel_husk_food tag; 1.21.11's
+		// tag contains only minecraft:rabbit_foot.
+		return "minecraft:camel_husk_food"
 	case mobArmadillo:
 		return "minecraft:armadillo_food"
 	case mobAxolotl:
@@ -117,6 +121,11 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 		s.entityMu.Unlock()
 		return false
 	}
+	// CamelHusk.interact 在调用 super 前执行 setPersistenceRequired；gmcs 的
+	// 骑乘交互入口对应这个右键动作，因此任何有效交互都应清除自然反弃用。
+	if m.Kind == mobCamelHusk {
+		m.PersistenceRequired = true
+	}
 	// 食物优先于骑乘（原版 Animal/AbstractHorse.mobInteract 先处理喂食）；
 	// 返回 false 交给 handleInteract 的食物/繁殖分支。
 	if mobAcceptsFood(m.Kind, player.inventory.Get(slot)) {
@@ -151,7 +160,7 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 		// gmcs 没有独立的马驯服小游戏；给可骑乘的 AbstractHorse 上鞍即视为
 		// 已驯服，使箱子驴/骡与羊驼的箱子交互可达（原版由驯服流程设置）。
 		switch m.Kind {
-		case mobHorse, mobDonkey, mobMule, mobCamel:
+		case mobHorse, mobDonkey, mobMule, mobCamel, mobCamelHusk:
 			m.Tamed = true
 		}
 		id, dim, x, z := m.ID, m.Dim, m.X, m.Z
@@ -486,6 +495,15 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 			barter = &stack
 			consumed = true
 		}
+	} else if m.Kind == mobCamelHusk && !m.Baby && m.Health < stats.health &&
+		mobAcceptsFood(m.Kind, held) {
+		// Camel.handleEating：受伤的 CamelHusk 吃 rabbit_foot 恢复 2 点生命；
+		// canFallInLove/canMate/getBreedOffspring 均被覆盖为不可繁殖，因此这里
+		// 不进入求偶分支。生命已满时原版不消耗食物。
+		m.Health = min(stats.health, m.Health+2)
+		packets = append(packets, protocol.EncodeEntityMetadataFloat(
+			m.ID, protocol.EntityMetadataLivingHealthIndex, m.Health))
+		consumed = true
 	} else if stats.ageable && (m.Kind != mobNautilus || m.Tamed || m.Baby) {
 		// 幼年：喂食加速成长（不消耗饥饿值/不进入求偶）。鹦鹉螺成年未驯服
 		// 时只接受 taming_items，走不到这里的求偶分支。

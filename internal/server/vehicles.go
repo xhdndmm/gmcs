@@ -840,10 +840,11 @@ const (
 
 // mobSeatScale 返回座位随年龄缩放的系数（反编译 LivingEntity.
 // getPassengerRidingPosition 传入 getScale × getAgeScale；gmcs 只实现年龄缩放）。
-// 默认幼年比例为 0.5；Camel 覆盖 getAgeScale 为 0.45。
+// 默认幼年比例为 0.5；Camel 覆盖 getAgeScale 为 0.45，CamelHusk 继承同一
+// 覆盖值。
 func mobSeatScale(m *mob) float64 {
 	if m != nil && m.Baby {
-		if m.Kind == mobCamel {
+		if m.Kind == mobCamel || m.Kind == mobCamelHusk {
 			return camelBabyScale
 		}
 		return 0.5
@@ -859,7 +860,7 @@ func mobSeatOffset(m *mob, index int) (dy, dz float64) {
 	}
 	scale := mobSeatScale(m)
 	switch m.Kind {
-	case mobCamel:
+	case mobCamel, mobCamelHusk:
 		if index == 0 {
 			return camelSeatHeight * scale, camelFirstSeatZ * scale
 		}
@@ -886,10 +887,10 @@ func mobSeatPosition(m *mob, index int) (x, y, z float64) {
 	return m.X - math.Sin(angle)*dz, m.Y + dy, m.Z + math.Cos(angle)*dz
 }
 
-// mobMaxPassengers 返回原版可容纳的乘客数量：Camel 为 2（mobInteract 的
-// passengers.size() < 2 限制），其余可骑乘生物单乘客。
+// mobMaxPassengers 返回原版可容纳的乘客数量：Camel/CamelHusk 为 2
+// （Camel.mobInteract 的 passengers.size() < 2 限制），其余可骑乘生物单乘客。
 func mobMaxPassengers(kind mobKind) int {
-	if kind == mobCamel {
+	if kind == mobCamel || kind == mobCamelHusk {
 		return 2
 	}
 	return 1
@@ -1132,7 +1133,7 @@ func (s *Server) handleStartRidingJump(player *session, _ int32, rawScale int32)
 		return
 	}
 	switch {
-	case m.Kind == mobCamel:
+	case m.Kind == mobCamel || m.Kind == mobCamelHusk:
 		if m.CamelDashCooldown > 0 || !camelOnGround(w, m) {
 			s.entityMu.Unlock()
 			return
@@ -1153,11 +1154,12 @@ func (s *Server) handleStartRidingJump(player *session, _ int32, rawScale int32)
 		m.CamelDashVelY = camelDashVerticalMomentum * scale * camelJumpPower(m) * blockJump
 		m.CamelDashCooldown = camelDashCooldownTicks
 		m.CamelDashing = true
-		dim, x, y, z := m.Dim, m.X, m.Y, m.Z
+		kind, dim, x, y, z := m.Kind, m.Dim, m.X, m.Y, m.Z
 		s.entityMu.Unlock()
 
-		// Entity.playSound(getDashingSound()) 使用 volume/pitch 1.0、NEUTRAL 音效类别。
-		if packet := s.camelDashSoundPacket("minecraft:entity.camel.dash", x, y, z); packet != nil {
+		// Entity.playSound(getDashingSound()) 使用 volume/pitch 1.0、NEUTRAL 音效类别；
+		// CamelHusk 覆盖 getDashingSound 为 entity.camel_husk.dash。
+		if packet := s.camelDashSoundPacket(camelDashSoundName(kind, false), x, y, z); packet != nil {
 			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 		}
 		s.broadcastToNearby(dim, camelDashMetadata(id, true), x, z, s.playerSnapshot())
@@ -1326,6 +1328,20 @@ func camelOnGround(w *world.World, m *mob) bool {
 	return ok && m.Y <= top+1e-6
 }
 
+// camelDashSoundName 返回 Camel/CamelHusk 的冲刺或冷却完成音效名。
+// 反编译 CamelHusk 覆盖 getDashingSound/getDashReadySound，分别返回
+// minecraft:entity.camel_husk.dash 与 minecraft:entity.camel_husk.dash_ready。
+func camelDashSoundName(kind mobKind, ready bool) string {
+	prefix := "minecraft:entity.camel"
+	if kind == mobCamelHusk {
+		prefix = "minecraft:entity.camel_husk"
+	}
+	if ready {
+		return prefix + ".dash_ready"
+	}
+	return prefix + ".dash"
+}
+
 // camelDashSoundPacket 编码骆驼冲刺音效包。
 func (s *Server) camelDashSoundPacket(name string, x, y, z float64) []byte {
 	id, ok := registry.StaticEntryID("minecraft:sound_event", name)
@@ -1353,6 +1369,7 @@ func queueCamelPacket(packets *[]pendingPacket, dim world.Dimension, packet []by
 	*packets = append(*packets, pendingPacket{dim: dim, packet: packet, x: x, z: z})
 }
 
+<<<<<<< HEAD
 // nautilusDashSound 返回鹦鹉螺冲刺/冷却结束音效名。AbstractNautilus 的
 // getDashSound/getDashReadySound 按 isUnderWater 选择水中/陆地变体；gmcs
 // 用 body 是否在水中近似（鹦鹉螺的碰撞箱高度与水面阈值一致）。
@@ -1432,11 +1449,11 @@ func (s *Server) tickNautilusDash(m *mob, w *world.World, packets *[]pendingPack
 	return math.Abs(dx)+math.Abs(dy)+math.Abs(dz) > 1e-9
 }
 
-// tickCamelDash 推进骆驼冲刺冷却、DASH 状态与服务器端冲刺物理。
+// tickCamelDash 推进骆驼/骆驼尸壳冲刺冷却、DASH 状态与服务器端冲刺物理。
 // 调用方必须持有 entityMu。packets 收集需要在解锁后广播的元数据/音效包。
 // 返回值表示本 tick 骆驼位置是否改变。
 func (s *Server) tickCamelDash(m *mob, w *world.World, packets *[]pendingPacket) bool {
-	if m == nil || m.Kind != mobCamel {
+	if m == nil || (m.Kind != mobCamel && m.Kind != mobCamelHusk) {
 		return false
 	}
 	if m.CamelDashCooldown == 0 && !m.CamelDashing {
@@ -1455,7 +1472,7 @@ func (s *Server) tickCamelDash(m *mob, w *world.World, packets *[]pendingPacket)
 		m.CamelDashCooldown--
 		if m.CamelDashCooldown == 0 {
 			queueCamelPacket(packets, m.Dim,
-				s.camelDashSoundPacket("minecraft:entity.camel.dash_ready", m.X, m.Y, m.Z), m.X, m.Z)
+				s.camelDashSoundPacket(camelDashSoundName(m.Kind, true), m.X, m.Y, m.Z), m.X, m.Z)
 		}
 	}
 	if !m.CamelDashing || m.Passenger == nil || w == nil {

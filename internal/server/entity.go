@@ -871,9 +871,13 @@ var mobKinds = [mobKindCount]mobStats{
 		spawnWeight: 0, passive: true, flying: true,
 	},
 	mobCamelHusk: {
-		name: "minecraft:camel_husk", health: 32, walkSpeed: 0.06, followRange: 24, damage: 6,
-		experience: 5, hurtSound: "minecraft:entity.camel_husk.hurt", deathSound: "minecraft:entity.camel_husk.death",
-		spawnWeight: 1,
+		// 1.21.11 CamelHusk 继承 Camel，属性沿用 Camel.createAttributes
+		// （32 生命、0.09 移速、0.42 跳跃强度、1.5 步骤高度），没有
+		// ATTACK_DAMAGE 属性；MobCategory 为 monster，但 CamelAi 只有
+		// Float/Panic/Look/RandomSit 等行为，没有攻击目标。
+		name: "minecraft:camel_husk", health: 32, walkSpeed: 0.09, followRange: 0, damage: 0,
+		experience: 1, hurtSound: "minecraft:entity.camel_husk.hurt", deathSound: "minecraft:entity.camel_husk.death",
+		spawnWeight: 1, passive: true,
 	},
 	mobCreaking: {
 		name: "minecraft:creaking", health: 1, walkSpeed: 0.05, followRange: 32, damage: 4,
@@ -2204,7 +2208,11 @@ func mobPersistenceRequired(m *mob) bool {
 	if m == nil {
 		return false
 	}
-	return m.PersistenceRequired || m.CustomName != "" || m.Tamed || m.Trusting ||
+	// CamelHusk 的 Camel.isTamed() 恒为 true，但原版 Mob.requiresCustomPersistence
+	// 只检查 isPassenger；CamelHusk 的持久化来自 interact 中的
+	// setPersistenceRequired，而不是驯服状态。
+	tamedPersistent := m.Tamed && m.Kind != mobCamelHusk
+	return m.PersistenceRequired || m.CustomName != "" || tamedPersistent || m.Trusting ||
 		m.LeashHolder != ([16]byte{}) || m.Passenger != nil
 }
 
@@ -2936,6 +2944,12 @@ func (s *Server) tickMobs(players []*session) {
 		// 服务端只需维护 DASH 元数据、冷却与音效；这里同时按原版冲量推进位置，
 		// 让没有发送 Move Vehicle 的骑手/观测者也能看到冲刺结果。
 		if m.Kind == mobCamel && (m.CamelDashCooldown > 0 || m.CamelDashing) {
+		// 骆驼/骆驼尸壳冲刺由服务端推进：原版客户端在跳跃释放时发送
+		// START_RIDING_JUMP，服务端只需维护 DASH 元数据、冷却与音效；这里
+		// 同时按原版冲量推进位置，让没有发送 Move Vehicle 的骑手/观测者也能
+		// 看到冲刺结果。CamelHusk 继承 Camel 的同一套冲刺路径，只替换音效。
+		if (m.Kind == mobCamel || m.Kind == mobCamelHusk) &&
+			(m.CamelDashCooldown > 0 || m.CamelDashing) {
 			camelWorld := s.worldFor(m.Dim)
 			if s.tickCamelDash(m, camelWorld, &camelPackets) {
 				moves = append(moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})

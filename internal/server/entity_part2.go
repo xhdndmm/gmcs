@@ -1061,12 +1061,12 @@ func (s *Server) pickAquaticKind() (mobKind, bool) {
 }
 
 // isRideableMob 报告该生物是否支持鞍/骑乘。当前用统一的简化骑乘路径：
-// 猪、马、驴、骡、羊驼、商队羊驼、骆驼、骷髅马、僵尸马、炽足兽、快乐恶魂
-// 与鹦鹉螺/僵尸鹦鹉螺（AbstractNautilus：普通鹦鹉螺需驯服+鞍，
-// 僵尸鹦鹉螺驯服后可无鞍骑乘）。
+// 猪、马、驴、骡、羊驼、商队羊驼、骆驼、骆驼尸壳、骷髅马、僵尸马、
+// 炽足兽、快乐恶魂、鹦鹉螺与僵尸鹦鹉螺（AbstractNautilus：普通鹦鹉螺
+// 需驯服+鞍，僵尸鹦鹉螺驯服后可无鞍骑乘；CamelHusk 继承 Camel 的双乘客）。
 func isRideableMob(kind mobKind) bool {
 	switch kind {
-	case mobPig, mobHorse, mobDonkey, mobMule, mobLlama, mobTraderLlama, mobCamel, mobSkeletonHorse, mobZombieHorse, mobStrider, mobHappyGhast, mobNautilus, mobZombieNautilus:
+	case mobPig, mobHorse, mobDonkey, mobMule, mobLlama, mobTraderLlama, mobCamel, mobCamelHusk, mobSkeletonHorse, mobZombieHorse, mobStrider, mobHappyGhast, mobNautilus, mobZombieNautilus:
 		return true
 	default:
 		return false
@@ -1583,7 +1583,7 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(
 			m.ID, protocol.EntityMetadataChestedHorseChestIndex, true))
 	}
-	if m.Kind == mobCamel && m.CamelDashing {
+	if (m.Kind == mobCamel || m.Kind == mobCamelHusk) && m.CamelDashing {
 		packets = append(packets, camelDashMetadata(m.ID, true))
 	}
 	if m.Kind == mobBat && m.BatResting {
