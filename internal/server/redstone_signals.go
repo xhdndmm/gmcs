@@ -110,12 +110,6 @@ func prefixlessName(name string) string {
 	return name
 }
 
-// stateIsNamed 报告方块状态是否属于指定命名空间的方块名。
-func (s *Server) stateIsNamed(state uint16, name string) bool {
-	current, ok := s.blockNameOf(state)
-	return ok && current == name
-}
-
 // isSignalSourceName 报告方块类型是否是原版意义上的“信号源”（用于比较器
 // 侧面输入 getControlInputSignal 与红石线连接判断 shouldConnectTo 的
 // state.isSignalSource()）。列表中除拉杆/按钮/压力板等经典电源外，原版
@@ -328,6 +322,13 @@ func (s *Server) blockDirectSignal(w *world.World, pos [3]int, state uint16, dir
 			return 15
 		}
 		return 0
+	case name == detectorRailName:
+		// 原版 DetectorRailBlock.getDirectSignal：powered 时仅向 UP
+		// （接收者位于铁轨下方）提供 15 的强充能，即探测铁轨强充能其下方方块。
+		if props["powered"] == "true" && dir == "up" {
+			return 15
+		}
+		return 0
 	}
 	// 压力板：仅向上提供 direct signal（弱充能下方方块）。
 	if info, ok := plateInfos[name]; ok && dir == "up" {
@@ -405,21 +406,15 @@ func (s *Server) wirePowerAt(w *world.World, pos [3]int) int {
 // 输入方块位于 facing 方向，信号查询方向为 facing；红石线输入额外直接取其 power。
 //
 // 比较器在原版 ComparatorBlock.getInputSignal 中会再读输入方块的模拟输出
-// （getAnalogOutputSignal）并覆盖该值；gmcs 的容器/讲台读取在
-// comparatorInputSignal（redstone_extra.go）中完成，而蛋糕不发射红石信号、
-// 也不属于容器，因此这里为“读取者是比较器”的情形补上蛋糕的模拟输出。
-// 中继器等其余读取者与原版一致读不到蛋糕（蛋糕没有发射值）。
+// （getAnalogOutputSignal）并覆盖该值；gmcs 的模拟输出读取在
+// comparatorInputSignal（redstone_extra.go）中完成（hasAnalogOutputSignal /
+// containerAnalogSignal），包括蛋糕与堆肥桶这类不发射红石信号的方块。
 func (s *Server) diodeInputPower(w *world.World, pos [3]int, facing string) int {
 	inputPos := offsetDir(pos, facing)
 	signal := s.emittedSignal(w, inputPos, facing)
 	if state := s.blockIfLoaded(w, inputPos); isWireState(state) {
 		if power := wirePowerOf(state); power > signal {
 			signal = power
-		}
-	}
-	if s.stateIsNamed(s.blockIfLoaded(w, pos), comparatorName) {
-		if analog := cakeAnalogSignal(s.blockIfLoaded(w, inputPos)); analog > signal {
-			signal = analog
 		}
 	}
 	return signal

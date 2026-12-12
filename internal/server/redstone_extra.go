@@ -511,8 +511,9 @@ func (s *Server) refreshComparatorOutput(w *world.World, pos [3]int) {
 	}
 }
 
-// hasAnalogOutputSignal 报告方块状态是否为比较器可读的容器
-// （对应原版 hasAnalogOutputSignal；末影箱等无模拟输出）。
+// hasAnalogOutputSignal 报告方块状态是否为比较器可读的模拟输出源
+// （对应原版 hasAnalogOutputSignal：容器、讲台、蛋糕、堆肥桶等；
+// 末影箱等无模拟输出）。
 func (s *Server) hasAnalogOutputSignal(state uint16) bool {
 	name, ok := s.blockNameOf(state)
 	if !ok {
@@ -530,14 +531,24 @@ func (s *Server) hasAnalogOutputSignal(state uint16) bool {
 		// 唱片机向比较器提供模拟输出（原版 JukeboxBlock.getAnalogOutputSignal）。
 		return true
 	}
+	if name == composterBlockName {
+		// 原版 ComposterBlock.hasAnalogOutputSignal 恒为 true，
+		// getAnalogOutputSignal 直接返回 level 属性（0–8）。
+		return true
+	}
+	if name == cakeBlockName {
+		// 原版 CakeBlock.hasAnalogOutputSignal 为 true，输出 (7 − bites) × 2；
+		// 因此蛋糕隔着导体方块也能被比较器读取。
+		return true
+	}
 	_, ok = s.containerDefs[name]
 	return ok
 }
 
-// containerAnalogSignal 返回容器的比较器输出强度（原版
+// containerAnalogSignal 返回容器/模拟输出方块的比较器输出强度（原版
 // getRedstoneSignalFromContainer：fill = Σ(数量/堆叠上限)/槽位总数，
-// 信号 = floor(fill×14) + (非空 ? 1 : 0)）。雕纹书架例外：原版读的是最后
-// 交互槽位 + 1（见 bookshelfAnalogSignal）。
+// 信号 = floor(fill×14) + (非空 ? 1 : 0)）。例外：雕纹书架读最后交互槽位
+// + 1（bookshelfAnalogSignal）；堆肥桶读 level（0–8）；蛋糕读 (7−bites)×2。
 func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
 	name, ok := s.blockNameOf(s.blockIfLoaded(w, pos))
 	if !ok {
@@ -562,6 +573,19 @@ func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
 	}
 	if name == chiseledBookshelfName {
 		return s.bookshelfAnalogSignal(w, pos)
+	}
+	if name == composterBlockName {
+		// 堆肥桶不按填充度计算：原版 ComposterBlock.getAnalogOutputSignal
+		// 直接返回 level 属性（0–8，8 表示已可采集）。
+		if level := composterLevelOf(s.blockIfLoaded(w, pos)); level >= 0 {
+			return level
+		}
+		return 0
+	}
+	if name == cakeBlockName {
+		// 蛋糕不在容器表中：原版 CakeBlock.getAnalogOutputSignal
+		// 返回 (7 − bites) × 2（完整蛋糕 14，只剩一片 2）。
+		return cakeAnalogSignal(s.blockIfLoaded(w, pos))
 	}
 	def := s.containerDefs[name]
 	if def == nil {

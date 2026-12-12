@@ -431,7 +431,10 @@ var neighborOffsets6 = [6][3]int{
 //   - 拉杆/按钮：附着方块（LeverBlock/ButtonBlock.updateNeighbours
 //     会更新附着方块及其邻居，如火把放在附着方块上时靠它被通知）；
 //   - 中继器/比较器/侦测器：输出侧方块（DiodeBlock.updateNeighborsInFront
-//     更新输出侧方块及其邻居，如“中继器 → 方块 → 上方红石线”）。
+//     更新输出侧方块及其邻居，如“中继器 → 方块 → 上方红石线”）；
+//   - 红石火把：上方方块（direct signal 朝 DOWN 强充能上方一格，
+//     RedstoneTorchBlock 会更新 pos.above() 的邻居）；
+//   - 探测铁轨：下方方块（direct signal 朝 UP 强充能下方一格）。
 func (s *Server) updateRedstoneAround(dim world.Dimension, x, y, z int) {
 	w := s.worldFor(dim)
 	if w == nil {
@@ -483,8 +486,16 @@ func (s *Server) redstonePropagationOrigins(w *world.World, pos [3]int) [][3]int
 	case name == observerName:
 		output := offsetDir(pos, oppositeDir(props["facing"]))
 		return [][3]int{output}
-	case name == redstoneTorchName:
-		return nil
+	case name == redstoneTorchName || name == redstoneWallTorchName:
+		// 原版 RedstoneTorchBlock.getDirectSignal 只在 direction=DOWN 时输出，
+		// 即强充能火把上方一格；状态变化时原版还会更新上方方块的邻居
+		// （updateNeighbours(pos.above())），否则上方导体旁的线不会重算。
+		return [][3]int{offsetDir(pos, "up")}
+	case name == detectorRailName:
+		// 原版 DetectorRailBlock.getDirectSignal 在 powered 时向 UP（接收者
+		// 位于铁轨下方）强充能；状态变化时同步刷新下方方块的邻居，
+		// 覆盖“铁轨 → 下方导体 → 旁侧红石线”的供电路径。
+		return [][3]int{offsetDir(pos, "down")}
 	}
 	return nil
 }

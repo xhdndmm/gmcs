@@ -556,10 +556,15 @@ func (s *Server) retractPiston(w *world.World, dim world.Dimension, pos [3]int, 
 			}
 		}
 	}
+	// pullHeadRemoved 记录“解算前先移除活塞头”的路径：解算失败时这次
+	// 移除也必须广播给客户端与原版 level.removeBlock 保持一致。
+	pullHeadRemoved := false
 	if pull {
 		// 原版先移除头部再做结构解算（解算需要看到头部位置是空气）。
 		if s.isPistonHeadState(s.blockIfLoaded(w, headPos)) {
-			w.SetBlock(headPos[0], headPos[1], headPos[2], world.AirBlock)
+			if w.SetBlock(headPos[0], headPos[1], headPos[2], world.AirBlock) {
+				pullHeadRemoved = true
+			}
 		}
 		resolver := s.newPistonResolver(w, pos, facing, false)
 		if resolver.resolve() {
@@ -567,8 +572,12 @@ func (s *Server) retractPiston(w *world.World, dim world.Dimension, pos [3]int, 
 			return
 		}
 	}
-	// 不拉取：头部随收回动画回到基座并消失，基座进入未伸展状态。
-	changed := make([][3]int, 0, 2)
+	// 不拉取/拉取解算失败：头部随收回动画回到基座并消失，基座进入未伸展状态。
+	changed := make([][3]int, 0, 3)
+	if pullHeadRemoved {
+		// 拉取失败时头部已在解算前移除；补记位置以广播方块更新与邻接红石。
+		changed = append(changed, headPos)
+	}
 	if headState := s.blockIfLoaded(w, headPos); s.isPistonHeadState(headState) {
 		if s.movingPistonBlockState(facing, name == stickyPistonName) != world.AirBlock {
 			if s.startMovingPistonVisual(w, dim, headPos, world.AirBlock, headState, facing,
