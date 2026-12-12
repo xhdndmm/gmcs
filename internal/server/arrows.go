@@ -52,6 +52,9 @@ type arrowEntity struct {
 	// 取代 PotionID 的药水效果（PotionID 仍用于箭矢物品与元数据）。
 	// 目前只有沼骸毒箭使用（见 boggedPoisonTicks）。
 	PoisonTicks int32
+	// WeaknessTicks 大于 0 时表示箭矢命中后施加 Weakness I（等级 0）
+	// 该 tick 数；1.21.11 Parched.getArrow 给普通箭附加 600 tick。
+	WeaknessTicks int32
 	// TypeID 非 0 时覆盖箭矢实体类型（喷溅/滞留药水投射物）。
 	TypeID int32
 	// Spectral 标记光灵箭：命中生物/玩家时施加 200 tick Glowing。
@@ -232,6 +235,7 @@ func (s *Server) fireArrow(p pendingArrow) {
 	s.entityMu.Lock()
 	arrow.ShooterMobID = p.mobID
 	arrow.PoisonTicks = p.poisonTicks
+	arrow.WeaknessTicks = p.weaknessTicks
 	arrow.NoDrop = p.noDrop
 	arrow.Explode = p.explode
 	arrow.WindCharge = p.windCharge
@@ -289,16 +293,17 @@ type arrowHit struct {
 	srcX, srcY, srcZ float64
 	// velX/velZ 是命中时的水平速度（用于计算击退方向）；
 	// knockback 是冲击（punch）附魔等级。
-	velX        float64
-	velZ        float64
-	knockback   int32
-	flame       bool
-	potionID    int32
-	poisonTicks int32
-	name        string
-	wind        bool
-	wither      bool
-	spectral    bool
+	velX          float64
+	velZ          float64
+	knockback     int32
+	flame         bool
+	potionID      int32
+	poisonTicks   int32
+	weaknessTicks int32
+	name          string
+	wind          bool
+	wither        bool
+	spectral      bool
 	// pierce 是穿透附魔的命中实体上限（原版 pierce_level，0 表示普通箭）；
 	// 大于 0 的箭矢无视盾牌（见 applyArrowPlayerHit）。
 	pierce int32
@@ -335,6 +340,28 @@ func strayArrowPoisonTicks(kind mobKind) int32 {
 		return boggedPoisonTicks
 	}
 	return 0
+}
+
+// parchedArrowWeaknessTicksFor 返回怪物箭矢命中时附加 Weakness 的时长。
+// 1.21.11 Parched.getArrow 只给普通 Arrow 附加 Weakness I 600 tick；
+// 其他骷髅类生物返回 0。
+func parchedArrowWeaknessTicksFor(kind mobKind) int32 {
+	if kind == mobParched {
+		return parchedArrowWeaknessTicks
+	}
+	return 0
+}
+
+// parchedCanBeAffected 对应 1.21.11 Parched.canBeAffected：Parched 免疫
+// Weakness，其余效果正常接受。
+func parchedCanBeAffected(kind mobKind, effectID int32) bool {
+	return kind != mobParched || effectID != registry.MobEffectWeakness
+}
+
+// parchedWeaknessPotion 报告 potionID 是否是只含 Weakness 的药水/药箭。
+// 这类药水对 Parched 完全无效（Parched.canBeAffected 返回 false）。
+func parchedWeaknessPotion(potionID int32) bool {
+	return potionID == registry.PotionWeakness+1 || potionID == registry.PotionLongWeakness+1
 }
 
 // skeletonKind 报告生物是否属于 entity_type 标签 minecraft:skeletons
@@ -711,7 +738,14 @@ func (s *Server) tickArrows(players []*session) {
 					env.packets = append(env.packets,
 						mobEffectPacket(m.ID, registry.MobEffectPoison, m.Effects[registry.MobEffectPoison]))
 				} else if a.PotionID > 0 {
-					s.applyPotionToMobLocked(m, a.PotionID, &env)
+					if m.Kind != mobParched || !parchedWeaknessPotion(a.PotionID) {
+						s.applyPotionToMobLocked(m, a.PotionID, &env)
+					}
+				}
+				if a.WeaknessTicks > 0 && !m.Dead && parchedCanBeAffected(m.Kind, registry.MobEffectWeakness) {
+					applyMobEffectInstance(&m.Effects, registry.MobEffectWeakness, a.WeaknessTicks, 0)
+					env.packets = append(env.packets,
+						mobEffectPacket(m.ID, registry.MobEffectWeakness, m.Effects[registry.MobEffectWeakness]))
 				}
 				if a.Spectral && !m.Dead {
 					applyMobEffectInstance(&m.Effects, registry.MobEffectGlowing, 200, 0)
@@ -796,7 +830,8 @@ func (s *Server) tickArrows(players []*session) {
 					srcX: a.X - a.VelX, srcY: a.Y - a.VelY, srcZ: a.Z - a.VelZ,
 					velX: a.VelX, velZ: a.VelZ, knockback: a.Knockback,
 					flame: a.Flame, potionID: a.PotionID, poisonTicks: a.PoisonTicks,
-					name: a.DamageName, wind: a.WindCharge, wither: a.WitherSkull,
+					weaknessTicks: a.WeaknessTicks,
+					name:          a.DamageName, wind: a.WindCharge, wither: a.WitherSkull,
 					spectral: a.Spectral, pierce: a.Piercing,
 				})
 				hitPlayer = true
@@ -1069,6 +1104,11 @@ func (s *Server) applyArrowPlayerHit(hit arrowHit) {
 		}
 	} else if hit.potionID > 0 {
 		for _, packet := range s.applyPotionEffects(hit.player, registry.PotionEffectList(hit.potionID-1)) {
+			hit.player.tryWrite(packet)
+		}
+	}
+	if hit.weaknessTicks > 0 {
+		if packet := hit.player.applyEffect(registry.MobEffectWeakness, hit.weaknessTicks, 0, false); packet != nil {
 			hit.player.tryWrite(packet)
 		}
 	}

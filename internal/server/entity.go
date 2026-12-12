@@ -63,6 +63,13 @@ const (
 	skeletonArrowSpeed    = 1.6
 	skeletonArrowDamage   = 2
 
+	// Parched（1.21.11 Parched extends AbstractSkeleton）的远程攻击：
+	// getAttackInterval() 为 70 tick，getHardAttackInterval() 为 50 tick；
+	// getArrow 给普通箭附加 600 tick Weakness I。
+	parchedShootCooldownNormal = 70
+	parchedShootCooldownHard   = 50
+	parchedArrowWeaknessTicks  = 600
+
 	// 旋风人：风弹射程、间隔与初速参考原版 Shoot 行为（1.21.11）。
 	// breezeShootRange 对应 ATTACK_RANGE_MAX_SQRT = 256（射程 16 格）。
 	breezeShootRange = 16.0
@@ -263,6 +270,15 @@ const (
 	// 跟随范围放宽到 16 格，属近似值。
 	mobCatGiftOwnerRange = 16
 )
+
+// parchedShootCooldown 返回 Parched 的射击冷却：困难 50 tick，其余难度
+// 70 tick（对应 AbstractSkeleton 的 getHardAttackInterval/getAttackInterval）。
+func parchedShootCooldown(difficulty uint8) int {
+	if difficulty == uint8(config.DifficultyHard) {
+		return parchedShootCooldownHard
+	}
+	return parchedShootCooldownNormal
+}
 
 // playerEntityInteractionRange 返回当前玩家的实体交互距离。原版基础值为
 // 3.0，创造模式通过 creative_mode_entity_range 属性修正增加 2.0。
@@ -865,7 +881,7 @@ var mobKinds = [mobKindCount]mobStats{
 		spawnWeight: 1,
 	},
 	mobParched: {
-		name: "minecraft:parched", health: 20, walkSpeed: 0.055, followRange: 24, damage: 2,
+		name: "minecraft:parched", health: 16, walkSpeed: 0.055, followRange: 24, damage: 2,
 		experience: 5, hurtSound: "minecraft:entity.parched.hurt", deathSound: "minecraft:entity.parched.death",
 		spawnWeight: 1,
 	},
@@ -1679,6 +1695,8 @@ type pendingArrow struct {
 	explode     bool
 	windCharge  bool
 	witherSkull bool
+	// weaknessTicks 大于 0 时命中后施加 Weakness I 该 tick 数。
+	weaknessTicks int32
 }
 
 // pendingPriming 是苦力怕点燃引信时的事件（播放 priming 音效）。
@@ -3898,14 +3916,21 @@ func (s *Server) tickMobs(players []*session) {
 					break
 				}
 				fallthrough
-			case mobSkeleton, mobStray, mobBogged, mobPillager:
+			case mobSkeleton, mobStray, mobBogged, mobPillager, mobParched:
 				minRange, maxRange := skeletonMinRange, skeletonMaxRange
 				damageName, typeID, itemID := "", int32(0), int32(0)
 				speed := 0.0
+				cooldown := skeletonShootCooldown
 				if m.Kind == mobDrowned {
 					minRange, maxRange = 3.0, 10.0
 					speed = 1.5
 					damageName, typeID, itemID = "a trident", s.tridentTypeID, tridentItemID()
+				}
+				if m.Kind == mobParched {
+					// Parched 继承 AbstractSkeleton 的 RangedBowAttackGoal
+					// （攻击半径 15）；它没有骷髅分支的贴脸后退近似。
+					minRange, maxRange = 0, 15.0
+					cooldown = parchedShootCooldown(s.difficultyID())
 				}
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				switch {
@@ -3916,13 +3941,14 @@ func (s *Server) tickMobs(players []*session) {
 						m.ShootCooldown--
 					}
 					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
+						m.ShootCooldown = cooldown
 						arrows = append(arrows, pendingArrow{
 							mobID: m.ID, dim: m.Dim, player: nearest,
 							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
 							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
 							potionID: strayArrowPotion(m.Kind), poisonTicks: strayArrowPoisonTicks(m.Kind),
-							typeID: typeID, itemID: itemID,
+							weaknessTicks: parchedArrowWeaknessTicksFor(m.Kind),
+							typeID:        typeID, itemID: itemID,
 							speed: speed, name: damageName,
 						})
 					}

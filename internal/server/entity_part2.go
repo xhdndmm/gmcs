@@ -2813,6 +2813,16 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 	case mobParched:
 		spawn("minecraft:bone", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 		spawn("minecraft:arrow", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		// 玩家击杀：0–1 支虚弱药箭；抢夺每级增加 0–1 支，上限 1
+		// （entities/parched.json 的 enchanted_count_increase limit=1）。
+		if playerKill {
+			count := int32(s.nextRandom()%2) + min(s.lootingExtra(looting), int32(1))
+			if count > 0 {
+				if id, err := registry.ItemID("minecraft:tipped_arrow"); err == nil {
+					s.spawnMobLootStack(dim, item.Stack{ItemID: id, Count: count, PotionID: registry.PotionWeakness + 1}, x, y, z)
+				}
+			}
+		}
 	case mobZombieNautilus:
 		// entities/zombie_nautilus.json：只在该生物被玩家击杀时掉落 0–3 个
 		// 腐肉，抢夺每级再增加 0–1。普通鹦鹉螺的 5% 鹦鹉螺壳表不适用于
