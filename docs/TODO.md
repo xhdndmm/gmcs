@@ -19,6 +19,25 @@
 
 ## 已完成
 
+### 1.60 进度/记分板/战利品/配方二十项（2026-12-13）
+
+- **进度触发器（5）**：consume_item、placed_block、bred_animals/tame_animal、
+  villager_trade、changed_dimension/slept_in_bed。
+- **记分板统计（5）**：stat.useItem、stat.mineBlock、stat.killEntity、
+  死亡/玩家击杀、记分板显示与同步边界。
+- **战利品函数（5）**：set_damage、set_count/add、enchant_randomly（含
+  附魔标签展开）、set_name/components、survives_explosion/looting 条件。
+- **配方书（5）**：获得材料/使用工作台解锁；配方书点击合成；熔炉/烟熏炉/
+  高炉配方书；配方解锁持久化。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/protocol
+./internal/registry ./internal/world/vanilla`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）
+328s 通过；`test-groups.py --verify` 退出 0。未运行完整 `-race`
+（本机 cgo/GCC 不可用）。
+
+## 已完成
+
 ### 1.59 效果/农业/天气/容器二十项（2026-12-13）
 
 - **状态效果/药水（5）**：饥饿疲劳、饱和恢复；亡灵治疗/伤害反转；喷溅/

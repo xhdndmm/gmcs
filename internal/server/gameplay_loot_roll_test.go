@@ -165,7 +165,6 @@ func TestRollLootTableSetCount(t *testing.T) {
 					"type": "minecraft:item",
 					"name": "minecraft:apple",
 					"functions": [
-						{"function": "minecraft:set_name", "name": {"text": "Ignored"}},
 						{"function": "minecraft:set_count", "count": 5}
 					]
 				}]

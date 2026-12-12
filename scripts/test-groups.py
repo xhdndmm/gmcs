@@ -162,6 +162,8 @@ SUITES: dict[str, dict[str, object]] = {
                     "f21_moss",
                     "f22_cont",
                     "f27_farm",
+                    "f28_loot",
+                    "f28_recipe",
                 ),
             ),
             (
