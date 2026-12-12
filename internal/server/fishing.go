@@ -456,9 +456,10 @@ func (s *Server) castFishingBobber(player *session, slot int, stack item.Stack) 
 	}
 	ids := enchants()
 	lure := enchantLevel(stack, ids.lure)
-	// 原版 FishingHook 构造时保存 lureSpeed/luck，之后收杆使用捕获值；
-	// 玩家中途换鱼竿不会改变已抛出浮标的鱼饵/海之眷顾等级。原版还会叠加
-	// 玩家 luck 属性，gmcs 暂未建模该属性。
+	// 原版 FishingHook 构造时保存 lureSpeed/luck（仅海之眷顾），之后收杆
+	// 使用捕获值；玩家中途换鱼竿不会改变已抛出浮标的鱼饵/海之眷顾等级。
+	// 原版收杆时还会叠加玩家当前的 generic.luck 属性（幸运/霉运效果每级
+	// ±1），见 fishingEffectLuck。
 	luck := enchantLevel(stack, ids.luckOfTheSea)
 	s.entityMu.Lock()
 	bobber.Fishing = true
@@ -488,7 +489,10 @@ func (s *Server) retrieveFishingBobber(player *session, id int32, slot int, stac
 		bobber.FishingHookedMob == 0 && bobber.FishingHookedPlayer == 0
 	damage := fishingRetrieveDamage(bobber.FishingHookedItem, bobber.FishingHookedMob,
 		bobber.FishingHookedPlayer, caught, bobber.FishingOnGround)
-	luck := bobber.FishingLuck
+	// 原版 FishingHook.retrieve 用「抛竿捕获的海之眷顾 + player.getLuck()」
+	// 构造钓鱼战利品上下文；幸运/霉运在收杆时读取，抛竿后获得的效果同样
+	// 影响本次战利品。
+	luck := bobber.FishingLuck + player.fishingEffectLuck()
 	dim, x, y, z := bobber.Dim, bobber.X, bobber.Y, bobber.Z
 	// 钩住实体时收杆施加一次朝向玩家的拉力（原版 FishingHook.pullEntity）。
 	px, py, pz, _, _ := player.playerPosition()
@@ -667,13 +671,12 @@ var fishingTreasureLoot = []fishingLootEntry{
 // fishingCategoryWeights 返回原版 fishing 根战利品表的三类权重。
 //
 // 原版条目：fish weight=85 quality=-1、junk weight=10 quality=-2、
-// treasure weight=5 quality=+2；luck（海之眷顾）通过 weight+quality*luck
-// 调整，权重下限为 0。openWater=false 时 treasure 权重为 0（原版
-// in_open_water 条件）。
+// treasure weight=5 quality=+2；luck（海之眷顾 + 玩家幸运/霉运效果）通过
+// weight+quality*luck 调整，每项权重下限为 0。luck 可以为负：霉运提高
+// fish/junk 权重并降低 treasure 权重（原版
+// LootPoolSingletonContainer.getWeight 的 max(floor(weight+quality*luck), 0)）。
+// openWater=false 时 treasure 权重为 0（原版 in_open_water 条件）。
 func fishingCategoryWeights(luck int32, openWater bool) (fish, junk, treasure int) {
-	if luck < 0 {
-		luck = 0
-	}
 	level := int(luck)
 	fish = max(0, 85-level)
 	junk = max(0, 10-2*level)
@@ -683,7 +686,15 @@ func fishingCategoryWeights(luck int32, openWater bool) (fish, junk, treasure in
 	return fish, junk, treasure
 }
 
-// rollFishingLoot 按海之眷顾等级抽取钓鱼战利品。
+// fishingEffectLuck 返回幸运/霉运效果提供的钓鱼幸运加成：幸运每级 +1，
+// 霉运每级 -1。原版 FishingHook.retrieve 读取 player.getLuck()（即
+// generic.luck 属性），gmcs 未建模该属性，直接用效果等级求和（近似：忽略
+// 命令设置的属性基础值/其他修饰符）。
+func (s *session) fishingEffectLuck() int32 {
+	return s.effectLevel(registry.MobEffectLuck) - s.effectLevel(registry.MobEffectUnluck)
+}
+
+// rollFishingLoot 按总幸运值（海之眷顾 + 幸运/霉运效果）抽取钓鱼战利品。
 // 使用原版根表的 quality 权重；junk 皮革靴/鱼竿模拟 set_damage，
 // 宝藏弓/鱼竿/附魔书调用 enchantFishingTreasure 生成随机附魔。
 func (s *Server) rollFishingLoot(luck int32, openWater bool) item.Stack {

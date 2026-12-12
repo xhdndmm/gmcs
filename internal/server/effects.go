@@ -20,6 +20,9 @@ const (
 	effectRegenerationInterval = 50
 	effectPoisonInterval       = 25
 	effectWitherInterval       = 40
+	// effectHungerExhaustionPerTick 是每 tick、每级饥饿效果增加的疲劳度
+	// （原版 HungerMobEffect.applyEffectTick 的 0.005 × (amplifier+1)）。
+	effectHungerExhaustionPerTick = 0.005
 )
 
 type mobEffectInstance struct {
@@ -302,10 +305,14 @@ func (s *session) healImmediate(amount float32) {
 	s.stateMu.Unlock()
 }
 
-func (s *session) addSaturation(amount float32) {
+// addSaturation 按原版 SaturationMobEffect 结算一次饱和：
+// FoodData.eat(amplifier+1, 1.0F) 恢复同量饥饿值，并按
+// foodLevelModifier × 1.0F × 2 恢复饱和度（上限为结算后的饥饿值）。
+// level 是效果等级（amplifier+1）。
+func (s *session) addSaturation(level float32) {
 	s.stateMu.Lock()
-	s.food = min(maxPlayerFood, s.food+int32(amount))
-	s.saturation = min(float32(s.food), s.saturation+amount)
+	s.food = min(maxPlayerFood, s.food+int32(level))
+	s.saturation = min(float32(s.food), s.saturation+2*level)
 	s.stateMu.Unlock()
 }
 
@@ -344,6 +351,11 @@ func (s *session) tickEffects() effectTickResult {
 			continue
 		}
 		switch int32(id) {
+		case registry.MobEffectHunger:
+			// 原版 HungerMobEffect 每 tick 直接累加疲劳度；疲劳度由下一次
+			// 饥饿 Tick 按 FoodData.tick 消耗饱食度/饥饿值。
+			s.exhaustion = min(s.exhaustion+
+				effectHungerExhaustionPerTick*float32(max(effect.amplifier, 0)+1), maxPlayerExhaustion)
 		case registry.MobEffectRegeneration:
 			effect.nextTick--
 			if effect.nextTick <= 0 {
