@@ -789,7 +789,7 @@ func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece stru
 		currentConnectors := r.shuffledPieceConnectors(current, random)
 		var localInsideFree *jigsawFreeSpace
 		for _, sourceConnector := range currentConnectors {
-			poolName := resolveStructurePoolAlias(poolAliases, sourceConnector.pool)
+			poolName := resolvePoolAlias(poolAliases, sourceConnector.pool)
 			if poolOverride != "" {
 				poolName = poolOverride
 			}

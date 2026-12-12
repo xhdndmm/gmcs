@@ -162,8 +162,10 @@ SUITES: dict[str, dict[str, object]] = {
                     "f21_moss",
                     "f22_cont",
                     "f27_farm",
+                    "f30_interact",
                     "f28_loot",
                     "f28_recipe",
+                    "f30_bundle",
                 ),
             ),
             (

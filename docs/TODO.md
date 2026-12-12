@@ -19,6 +19,26 @@
 
 ## 已完成
 
+### 1.62 铜箱子/收纳袋/结构/交互二十项（2026-12-13）
+
+- **铜箱子（5）**：8 个氧化/打蜡变体共用 27 格箱子容器；比较器；漏斗
+  插入/抽取；铜傀儡从铜箱子取物；氧化/打蜡转换保留库存。
+- **收纳袋（5）**：按下标取出条目；服务端选中条目；长按每 2 tick 连续
+  取出；存入/取出音效；窗口右键存入。
+- **结构（5）**：ancient_city start_jigsaw 锚定；trial_chambers pool_aliases；
+  ruined_portal 非空气 protected/lava 边界；林地府邸 3×3 房间网格；
+  jigsaw start_height absolute/uniform 不再 +1。
+- **方块/物品交互（5）**：锹削雪层/整平；斧头去皮；剪刀雕刻南瓜；
+  剪刀切换绊线 disarmed。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/item
+./internal/protocol ./internal/registry ./internal/world/vanilla`、
+`go test ./internal/server`（跳过基线 `TestPlaceStructureCommand` 与两个
+既有网络/容器抖动用例）325s 通过；`test-groups.py --verify` 退出 0。
+未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
 ### 1.61 移动/战斗/AI/世界生成二十项（2026-12-13）
 
 - **玩家移动（5）**：`fall_damage_resetting` 标签覆盖；气泡柱/粉雪重置摔落；

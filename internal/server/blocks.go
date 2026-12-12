@@ -1059,7 +1059,9 @@ func (s *Server) tryShearsCarvePumpkin(player *session, w *world.World, dim worl
 		facing = oppositeDir(yawToFacing(yaw))
 	}
 	facingIndex := horizontalFacingIndex(facing)
-	next := table[facingIndex]
+	// PlacementFacing 的顺序是 down/up/north/south/west/east，水平朝向
+	// 需要偏移 2；直接用 horizontalFacingIndex 会读到 down/up 的 0。
+	next := table[2+facingIndex]
 	if next == 0 {
 		return false
 	}

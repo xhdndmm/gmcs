@@ -127,7 +127,8 @@ func TestF30InteractShearsCarvePumpkin(t *testing.T) {
 	if !ok {
 		t.Fatal("缺少雕刻南瓜的朝向状态表")
 	}
-	wantEast := table[horizontalFacingIndex("east")]
+	// PlacementFacing 的顺序是 down/up/north/south/west/east。
+	wantEast := table[2+horizontalFacingIndex("east")]
 	f30InteractUse(player, x, y, z, 5) // 点击东面
 	if got := w.BlockAt(x, y, z); got != wantEast {
 		t.Fatalf("雕刻后方块 = %d, want %d（facing=east）", got, wantEast)
@@ -153,7 +154,7 @@ func TestF30InteractShearsCarvePumpkin(t *testing.T) {
 	f30InteractPlace(t, instance, topX, topY, topZ, pumpkin)
 	f30InteractStand(player, topX, topY, topZ, 0, 0)
 	f30InteractUse(player, topX, topY, topZ, 1)
-	wantNorth := table[horizontalFacingIndex("north")]
+	wantNorth := table[2+horizontalFacingIndex("north")]
 	if got := w.BlockAt(topX, topY, topZ); got != wantNorth {
 		t.Fatalf("点击顶面雕刻后方块 = %d, want %d（facing=north）", got, wantNorth)
 	}

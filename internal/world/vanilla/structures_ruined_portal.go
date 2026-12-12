@@ -64,10 +64,10 @@ func restoreRuinedPortalProcessorBoundaries(chunk *GeneratedChunk, originals map
 			if placed.Equal(original.state) || solidRenderBlock(placed) {
 				continue
 			}
-		} else if ruinedPortalProcessorBoundaryAllows(original.state) && placed.Equal(original.state) {
-			// 非保护、非岩浆位置允许被模板覆盖；方块本身没变时无需恢复。
-			// protected 位置即使方块名相同也要恢复，因为模板可能替换了
-			// 方块实体（例如把原有战利品箱换成模板箱子）。
+		} else if ruinedPortalProcessorBoundaryAllows(original.state) {
+			// 非保护、非岩浆位置允许被模板覆盖；protected 位置即使方块名
+			// 相同也要恢复，因为模板可能替换了方块实体（例如把原有战利品
+			// 箱换成模板箱子）。
 			continue
 		}
 		chunk.SetBlock(pos[0], pos[1], pos[2], original.state)
