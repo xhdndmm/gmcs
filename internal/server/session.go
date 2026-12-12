@@ -759,7 +759,7 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	// 旁观者无碰撞，也不应用潜行边缘保护：原版 isSpectator 时 noPhysics，
 	// 按住潜行键不应把玩家钳制在方块边缘。
 	if s.sneaking && !spectator {
-		x, z = sneakClamp(w, prevX, prevZ, x, y, z)
+		x, z = s.maybeBackOffFromEdge(w, prevX, prevY, prevZ, x, y, z)
 	}
 	s.lastMoveTime = now
 	s.setPlayerPosition(x, y, z, yaw, pitch)
@@ -940,6 +940,27 @@ func feetOnClimbable(w *world.World, x, y, z float64) bool {
 		}
 	}
 	return false
+}
+
+// maybeBackOffFromEdge 按原版 Player.maybeBackOffFromEdge 的触发条件对潜行
+// 玩家的水平移动做边缘钳制：原版只在 onGround 且未飞行时启用。gmcs 以
+// “上一位置有支撑面、且服务器未记录腾空”近似 onGround；水中、气泡柱、
+// 可攀爬方块与滑翔状态下水平移动由游泳/攀爬/滑翔控制，原版不会把它们
+// 钳制在脚下支撑面的边缘（gmcs 之前对这些状态也调用 sneakClamp，导致
+// 潜行游泳/空中平移被回拉成原地不动）。
+// 仅由会话读循环调用。
+func (s *session) maybeBackOffFromEdge(w *world.World, prevX, prevY, prevZ, x, y, z float64) (float64, float64) {
+	if s.airborne.Load() || s.elytraGliding.Load() {
+		return x, z
+	}
+	if !supportedAt(w, prevX, prevY, prevZ) {
+		return x, z
+	}
+	if feetInWater(w, prevX, prevY, prevZ) || feetInBubbleColumn(w, prevX, prevY, prevZ) ||
+		feetOnClimbable(w, prevX, prevY, prevZ) {
+		return x, z
+	}
+	return sneakClamp(w, prevX, prevZ, x, y, z)
 }
 
 // sneakClamp 潜行边缘保护：目标位置没有支撑面时沿边缘滑动
@@ -1182,10 +1203,31 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 		s.fallStartY = y
 		return
 	}
-	// 可攀爬方块（#minecraft:climbable：梯子/藤蔓/脚手架/垂泪藤/缠怨藤/
-	// 洞穴藤蔓等）内：原版每 tick 调用 resetFallDistance，沿梯子下行或
-	// 高空抓住梯子都不会结算摔落伤害。
-	if playerInClimbable(w, x, y, z) {
+	// #minecraft:fall_damage_resetting 内的方块内效果会重置下落距离。
+	// 原版该标签为 #minecraft:climbable + 蛛网 + 甜浆果丛（1.21.11
+	// BlockTags.FALL_DAMAGE_RESETTING），Entity.move 在实体所在方块属于
+	// 该标签时调用 resetFallDistance；gmcs 之前只覆盖可攀爬方块，跌进
+	// 蛛网/甜浆果丛会继续累计落差并在落地时多结算摔落伤害。
+	if playerInFallDamageResetting(w, x, y, z) {
+		s.airborne.Store(false)
+		s.fallStartY = y
+		return
+	}
+	// 气泡柱：原版 BubbleColumnBlock.getFluidState 返回水源，实体在柱内
+	// 属于 isInWater，落水会清零下落距离。gmcs 的流体判定只认
+	// minecraft:water 方块状态，气泡柱必须显式按水处理，否则从高处跌入
+	// 气泡柱会在柱底结算摔落伤害。
+	if s.airborne.Load() && feetInBubbleColumn(w, x, y, z) {
+		s.airborne.Store(false)
+		s.fallStartY = y
+		return
+	}
+	// 细雪：原版 PowderSnowBlock.entityInside 调用 Entity.makeStuckInBlock，
+	// 后者执行 resetFallDistance，因此跌入细雪不结算摔落伤害。细雪没有碰撞
+	// 形状，SurfaceBelow 看不到它，fallDamageMultipliers 的 0 倍率也就
+	// 只在“落点方块本身是细雪”时才会命中；这里在腾空期间显式检测碰撞盒
+	// 是否与细雪方块相交。
+	if s.airborne.Load() && boxInPowderSnow(w, playerBox(x, y, z)) {
 		s.airborne.Store(false)
 		s.fallStartY = y
 		return
@@ -1278,20 +1320,21 @@ const (
 	honeySlideReach = 1e-3
 )
 
-// climbableTag 是可攀爬方块标签（梯子/藤蔓/脚手架/垂泪藤/缠怨藤/
-// 洞穴藤蔓/发光地衣等；原版 BlockTags.CLIMBABLE）。
-const climbableTag = "minecraft:climbable"
+// fallDamageResettingTag 是落地时重置下落距离的方块标签。原版
+// BlockTags.FALL_DAMAGE_RESETTING 的内容是 #minecraft:climbable（梯子/
+// 藤蔓/脚手架等）、minecraft:cobweb 与 minecraft:sweet_berry_bush。
+const fallDamageResettingTag = "minecraft:fall_damage_resetting"
 
-// playerInClimbable 报告玩家脚部或身体所在的方块是否属于
-// #minecraft:climbable。原版 Entity.onClimbable 取脚部方块（
-// getInBlockState），这里同时检查脚部与胸部所在格，避免梯子/藤蔓
-// 与玩家碰撞盒高度差导致的漏判。
-func playerInClimbable(w *world.World, x, y, z float64) bool {
+// playerInFallDamageResetting 报告玩家脚部或胸部所在方块是否属于
+// #minecraft:fall_damage_resetting。原版 Entity.move 取实体所在方块
+// （脚部格）；这里与旧 playerInClimbable 一样同时检查脚部与上方一格，
+// 覆盖梯子/藤蔓与一格高的蛛网/甜浆果丛。
+func playerInFallDamageResetting(w *world.World, x, y, z float64) bool {
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
-	if registry.BlockTagContains(climbableTag, w.BlockAtNoLoad(bx, by, bz)) {
+	if registry.BlockTagContains(fallDamageResettingTag, w.BlockAtNoLoad(bx, by, bz)) {
 		return true
 	}
-	return registry.BlockTagContains(climbableTag, w.BlockAtNoLoad(bx, by+1, bz))
+	return registry.BlockTagContains(fallDamageResettingTag, w.BlockAtNoLoad(bx, by+1, bz))
 }
 
 // honeySlide 报告玩家是否正在蜂蜜块侧面下滑（原版 HoneyBlock 贴墙下滑）。
@@ -1384,9 +1427,11 @@ func (s *Server) fallDamageMultiplier(landed uint16) float32 {
 	return 1
 }
 
-// resolveFallDamageBlocks 解析摔落伤害减免方块的状态 ID。
-// 按默认状态匹配：这些方块在当前实现中都只能以默认状态放置
-// （旋转过的干草堆等状态的减免效果暂未覆盖，见 docs/TODO.md）。
+// resolveFallDamageBlocks 解析摔落伤害减免方块的倍率。
+// 原版减免由方块类自己的 fallOn 实现（HayBlock/HoneyBlock/BedBlock/
+// SlimeBlock/PowderSnowBlock），与方块状态无关：旋转过的干草堆（axis）、
+// 任意朝向/part 的床都必须生效。旧实现只登记方块默认状态，非默认状态会
+// 命中不到倍率而按全额摔落伤害结算，这里按方块状态区间展开。
 func (s *Server) resolveFallDamageBlocks() {
 	multipliers := make(map[uint16]float32)
 	// 蜂蜜块 0.2 与干草堆同级：1.21.11 jar 的 HoneyBlock.fallOn 直接把
@@ -1399,8 +1444,17 @@ func (s *Server) resolveFallDamageBlocks() {
 		"minecraft:honey_block": 0.2,
 		"minecraft:powder_snow": 0,
 	} {
-		if state, ok := registry.BlockStateIDs[name]; ok {
+		state, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(state)
+		if !ok {
 			multipliers[state] = factor
+			continue
+		}
+		for id := int(r.Start); id <= int(r.End); id++ {
+			multipliers[uint16(id)] = factor
 		}
 	}
 	s.fallDamageMultipliers = multipliers

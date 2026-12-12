@@ -150,6 +150,30 @@ func (s *session) noteSlimeBlockLanding(w *world.World, x, y, z float64) {
 	}
 }
 
+// boxInPowderSnow 报告碰撞盒是否与细雪方块的立方体严格相交（原版
+// Entity.checkInsideBlocks 对每个重叠细雪方块应用方块内效果；细雪没有碰撞
+// 形状，SurfaceBelow 看不到它，摔落判定必须独立检测）。行列范围用
+// entityBlockSpan（与 environmentInBox 的细雪计数口径一致，内收 1e-7）。
+func boxInPowderSnow(w *world.World, box world.Box) bool {
+	if w == nil {
+		return false
+	}
+	x0, y0, z0, x1, y1, z1 := entityBlockSpan(box)
+	for y := y0; y <= y1; y++ {
+		if _, ok := world.SectionIndex(y); !ok {
+			continue
+		}
+		for x := x0; x <= x1; x++ {
+			for z := z0; z <= z1; z++ {
+				if registry.IsPowderSnowState(w.BlockAtNoLoad(x, y, z)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // 石笋（stalagmite）摔落伤害。原版 1.21.11 PointedDripstoneBlock.fallOn
 // （反编译类 efq 的 a(Level, BlockState, BlockPos, Entity, double)）只在
 // vertical_direction=up 且 thickness=tip 时改用
