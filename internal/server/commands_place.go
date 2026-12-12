@@ -27,37 +27,65 @@ type commandPlacementKey struct {
 
 var commandPlacements sync.Map // commandPlacementKey -> *vanilla.Placement
 
-// handlePlaceCommand 实现 /place feature 与 /place structure：
+// handlePlaceCommand 实现 /place feature、/place structure 与 /place jigsaw：
 //
 //	/place feature <feature> [x y z]
 //	/place structure <structure> [x y z]
+//	/place jigsaw <start_pool> <target_pool> [x y z]
 //
 // 坐标省略时使用命令来源位置。结构只使用目标方块所在的区块（与原版
-// /place structure 一致），起点高度由结构生成器按地形决定。
+// /place structure 一致），起点高度由结构生成器按地形决定；jigsaw 在
+// 指定坐标放置起点，并用 target_pool 覆盖连接展开。
 func (s *Server) handlePlaceCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
-	if len(fields) != 2 && len(fields) != 5 {
+	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat(
-			"用法：/place feature|structure <名称> [x y z]"))
+			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z]"))
 		return
 	}
 	kind := strings.ToLower(fields[0])
-	if kind != "feature" && kind != "structure" {
+	if kind != "feature" && kind != "structure" && kind != "jigsaw" {
 		player.tryWrite(protocol.EncodeSystemChat(
-			"用法：/place feature|structure <名称> [x y z]"))
+			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z]"))
 		return
 	}
-	name := qualifyEntityName(strings.TrimSpace(fields[1]))
-	if name == "" {
-		player.tryWrite(protocol.EncodeSystemChat("名称不能为空。"))
+	if kind == "jigsaw" {
+		if len(fields) != 3 && len(fields) != 6 {
+			player.tryWrite(protocol.EncodeSystemChat(
+				"用法：/place jigsaw <起点池> <目标池> [x y z]"))
+			return
+		}
+	} else if len(fields) != 2 && len(fields) != 5 {
+		player.tryWrite(protocol.EncodeSystemChat(
+			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z]"))
 		return
+	}
+	var name, startPool, targetPool string
+	if kind == "jigsaw" {
+		startPool = qualifyEntityName(fields[1])
+		targetPool = qualifyEntityName(fields[2])
+		if startPool == "" || targetPool == "" {
+			player.tryWrite(protocol.EncodeSystemChat("模板池名称不能为空。"))
+			return
+		}
+	} else {
+		name = qualifyEntityName(fields[1])
+		if name == "" {
+			player.tryWrite(protocol.EncodeSystemChat("名称不能为空。"))
+			return
+		}
 	}
 	x := int(math.Floor(source.x))
 	y := int(math.Floor(source.y))
 	z := int(math.Floor(source.z))
-	if len(fields) == 5 {
+	positionFields := fields
+	positionOffset := 2
+	if kind == "jigsaw" {
+		positionOffset = 3
+	}
+	if (kind == "jigsaw" && len(fields) == 6) || (kind != "jigsaw" && len(fields) == 5) {
 		var err error
-		x, y, z, err = commandBlockPositionFrom(source, fields[2], fields[3], fields[4])
+		x, y, z, err = commandBlockPositionFrom(source, positionFields[positionOffset], positionFields[positionOffset+1], positionFields[positionOffset+2])
 		if err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
 			return
@@ -90,10 +118,13 @@ func (s *Server) handlePlaceCommand(player *session, source commandSource, argum
 		return
 	}
 	var changes []vanilla.BlockChange
-	if kind == "feature" {
+	switch kind {
+	case "feature":
 		changes, err = placement.PlaceFeature(name, x, y, z, snapshot, s.config.WorldSeed)
-	} else {
+	case "structure":
 		changes, err = placement.PlaceStructure(name, chunkX, chunkZ, snapshot, s.config.WorldSeed)
+	case "jigsaw":
+		changes, err = placement.PlaceJigsaw(startPool, targetPool, x, y, z, snapshot, s.config.WorldSeed)
 	}
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
@@ -108,11 +139,15 @@ func (s *Server) handlePlaceCommand(player *session, source commandSource, argum
 		player.tryWrite(protocol.EncodeSystemChat("放置失败：没有方块被修改。"))
 		return
 	}
-	if kind == "feature" {
+	switch kind {
+	case "feature":
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已放置地物 %s，修改了 %d 个方块。", name, changed)))
-		return
+	case "structure":
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已放置结构 %s，修改了 %d 个方块。", name, changed)))
+	case "jigsaw":
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+			"已放置拼图结构（起点池 %s，目标池 %s），修改了 %d 个方块。", startPool, targetPool, changed)))
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已放置结构 %s，修改了 %d 个方块。", name, changed)))
 }
 
 // commandPlacementFor 返回指定维度的放置器。Router 的基础数据不可变，

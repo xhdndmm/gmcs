@@ -75,7 +75,7 @@ var commands = []commandSpec{
 	{Name: "enchant", ArgName: "enchantment", Level: 2, Node: "gmcs.command.enchant"},
 	{Name: "tp", ArgName: "target", Level: 2, Node: "gmcs.command.tp"},
 	{Name: "give", ArgName: "item", Level: 2, Node: "gmcs.command.give"},
-	{Name: "item", ArgName: "replace entity|block", Level: 2, Node: "gmcs.command.item"},
+	{Name: "item", ArgName: "replace|modify entity|block", Level: 2, Node: "gmcs.command.item"},
 	{Name: "loot", ArgName: "give|spawn", Level: 2, Node: "gmcs.command.loot"},
 	{Name: "time", ArgName: "value", Level: 2, Node: "gmcs.command.time"},
 	{Name: "weather", ArgName: "type", Level: 2, Node: "gmcs.command.weather"},
@@ -86,6 +86,7 @@ var commands = []commandSpec{
 	{Name: "experience", ArgName: "amount", Level: 2, Node: "gmcs.command.xp"},
 	{Name: "clear", ArgName: "target", Level: 2, Node: "gmcs.command.clear"},
 	{Name: "recipe", ArgName: "give|take <targets> <recipe>", Level: 2, Node: "gmcs.command.recipe"},
+	{Name: "fetchprofile", ArgName: "name|uuid", Level: 2, Node: "gmcs.command.fetchprofile"},
 	{Name: "kick", ArgName: "player", Level: 3, Node: "gmcs.command.kick"},
 	{Name: "kill", ArgName: "target", Level: 3, Node: "gmcs.command.kill"},
 	{Name: "damage", ArgName: "target amount [type] [at|by]", Level: 2, Node: "gmcs.command.damage"},
@@ -120,7 +121,7 @@ var commands = []commandSpec{
 	{Name: "deop", ArgName: "player", Level: 3, Node: "gmcs.command.op"},
 	{Name: "version"},
 	{Name: "fillbiome", ArgName: "from to biome", Level: 2, Node: "gmcs.command.fillbiome"},
-	{Name: "place", ArgName: "feature|structure", Level: 2, Node: "gmcs.command.place"},
+	{Name: "place", ArgName: "feature|structure|jigsaw", Level: 2, Node: "gmcs.command.place"},
 	{Name: "transfer", ArgName: "host [port]", Level: 3, Node: "gmcs.command.transfer"},
 }
 
@@ -403,7 +404,7 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 	case "give":
 		s.handleGiveCommand(player, source, argument)
 	case "item":
-		s.handleItemCommand(player, source, argument)
+		s.handleItemCommand(player, source, rawCommandArgument(commandLine))
 	case "loot":
 		s.handleLootCommand(player, source, argument)
 	case "time":
@@ -422,6 +423,8 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleClearCommand(player, source, argument)
 	case "recipe":
 		s.handleRecipeCommand(player, source, argument)
+	case "fetchprofile":
+		s.handleFetchProfileCommand(player, argument)
 	case "kill":
 		s.handleKillCommand(player, source, argument)
 	case "damage":
@@ -1368,7 +1371,7 @@ var commandDescriptions = map[string]string{
 	"enchant":       "/enchant [<目标>] <附魔> [等级] — 给主手物品附加附魔（目标支持选择器）",
 	"tp":            "/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]] — 传送（支持 ~/^ 与选择器）",
 	"give":          "/give <物品> [数量] [目标] — 给予自己或目标物品（支持选择器）",
-	"item":          "/item replace entity <目标> <槽位> with <物品> [数量] | /item replace block <x> <y> <z> <槽位> with <物品> [数量] — 替换玩家槽位或容器槽位中的物品",
+	"item":          "/item replace entity <目标> <槽位> with <物品> [数量] | /item replace block <x> <y> <z> <槽位> with <物品> [数量] | /item modify entity|block ... <set_count|set_damage|set_name> — 替换或修改槽位中的物品",
 	"loot":          "/loot give <目标> loot <战利品表> | /loot spawn <x> <y> <z> loot <战利品表> | /loot insert <x> <y> <z> loot <战利品表> | /loot replace block <x> <y> <z> <槽位> loot <战利品表> — 给予、生成、插入容器或替换容器槽位的战利品表掉落",
 	"time":          "/time set|add|query [daytime|gametime|day] — 查看/修改世界时间（支持 t/s/d）",
 	"weather":       "/weather <clear|rain|thunder> [秒] — 设置天气",
@@ -1400,6 +1403,7 @@ var commandDescriptions = map[string]string{
 	"team":          "/team add|remove|empty|join|leave|list|modify ... — 管理队伍、名字颜色与友伤",
 	"clear":         "/clear [目标] [物品|*] [最大数量] — 清空物品栏或指定物品（支持选择器）",
 	"recipe":        "/recipe give|take <目标> <配方> — 解锁/移除目标玩家的配方（支持选择器，配方名为注册名）",
+	"fetchprofile":  "/fetchprofile <玩家名|UUID> — 通过 Mojang 档案服务查询玩家名与 UUID",
 	"save-all":      "/save-all — 立即保存世界、玩家、实体、地图与命令状态",
 	"reload":        "/reload — 重新加载数据包中的函数与函数标签",
 	"whitelist":     "/whitelist on|off|add|remove|list|reload — 管理白名单",
@@ -1413,7 +1417,7 @@ var commandDescriptions = map[string]string{
 	"save-on":       "/save-on — 开启自动保存",
 	"version":       "/version — 显示服务端名称、Minecraft 版本与协议号",
 	"fillbiome":     "/fillbiome <x1> <y1> <z1> <x2> <y2> <z2> <群系> — 批量设置矩形区域的群系",
-	"place":         "/place feature <地物> [x y z] | /place structure <结构> [x y z] — 在指定位置放置地物或结构",
+	"place":         "/place feature <地物> [x y z] | /place structure <结构> [x y z] | /place jigsaw <起点池> <目标池> [x y z] — 在指定位置放置地物、结构或 jigsaw 结构起点",
 	"transfer":      "/transfer <主机> [端口] — 将当前玩家转移到另一台服务器（端口默认 25565）",
 }
 
@@ -1659,9 +1663,9 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		}
 	case "place":
 		if current == 0 {
-			return word("feature", "structure")
+			return word("feature", "structure", "jigsaw")
 		}
-		if current == 1 || (current == 2 && len(args) > 1 && args[1] == "") {
+		if current == 1 || current == 2 || (current == 3 && strings.EqualFold(args[0], "jigsaw") && args[2] == "") {
 			switch strings.ToLower(args[0]) {
 			case "feature":
 				names, err := vanilla.FeatureNames()
@@ -1673,7 +1677,47 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 				if err == nil {
 					return strip(names)
 				}
+			case "jigsaw":
+				names, err := vanilla.TemplatePoolNames()
+				if err == nil {
+					return strip(names)
+				}
 			}
+		}
+	case "item":
+		if current == 0 {
+			return word("replace", "modify")
+		}
+		if current == 1 || (current == 2 && args[1] == "") {
+			return word("entity", "block")
+		}
+		entityArgs := strings.EqualFold(args[1], "entity")
+		blockArgs := strings.EqualFold(args[1], "block")
+		if strings.EqualFold(args[0], "replace") {
+			switch {
+			case (current == 2 && entityArgs) || (current == 3 && entityArgs && args[2] == ""):
+				return targetNames()
+			case (current == 4 && entityArgs) || (current == 5 && entityArgs && args[4] == ""):
+				return word("with")
+			case (current == 5 && entityArgs) || (current == 6 && entityArgs && args[5] == ""):
+				return strip(registry.ItemNames())
+			case (current == 6 && blockArgs) || (current == 7 && blockArgs && args[6] == ""):
+				return word("with")
+			case (current == 7 && blockArgs) || (current == 8 && blockArgs && args[7] == ""):
+				return strip(registry.ItemNames())
+			}
+			return nil
+		}
+		if strings.EqualFold(args[0], "modify") {
+			switch {
+			case (current == 2 && entityArgs) || (current == 3 && entityArgs && args[2] == ""):
+				return targetNames()
+			case (current == 4 && entityArgs) || (current == 5 && entityArgs && args[4] == ""):
+				return word("set_count", "set_damage", "set_name")
+			case (current == 6 && blockArgs) || (current == 7 && blockArgs && args[6] == ""):
+				return word("set_count", "set_damage", "set_name")
+			}
+			return nil
 		}
 	case "give":
 		if current == 0 {

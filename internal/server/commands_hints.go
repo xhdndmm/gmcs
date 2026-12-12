@@ -127,6 +127,27 @@ func commandArguments(name string) []protocol.CommandArg {
 	case "give":
 		return []protocol.CommandArg{arg("item", protocol.ItemStackParser, true,
 			intArg("count", 1, 6400, true, entity(false, true)))}
+	case "item":
+		return []protocol.CommandArg{
+			lit("replace", false,
+				lit("entity", false, entity(true, false, str("slot", false,
+					lit("with", false, arg("item", protocol.ItemStackParser, true,
+						intArg("count", 1, 6400, true)))))),
+				lit("block", false, arg("pos", protocol.BlockPosParser, false, str("slot", false,
+					lit("with", false, arg("item", protocol.ItemStackParser, true,
+						intArg("count", 1, 6400, true))))))),
+			lit("modify", false,
+				lit("entity", false, entity(true, false, str("slot", false,
+					lit("set_count", false, intArg("count", 1, 6400, true)),
+					lit("set_damage", false, str("damage", true)),
+					lit("set_name", false, greedy("name"))))),
+				lit("block", false, arg("pos", protocol.BlockPosParser, false, str("slot", false,
+					lit("set_count", false, intArg("count", 1, 6400, true)),
+					lit("set_damage", false, str("damage", true)),
+					lit("set_name", false, greedy("name")))))),
+		}
+	case "fetchprofile":
+		return []protocol.CommandArg{str("name", true)}
 	case "xp", "experience":
 		return []protocol.CommandArg{
 			lit("add", false, intArg("amount", 1, 1000000, true, entity(false, true))),
@@ -267,6 +288,7 @@ func commandArguments(name string) []protocol.CommandArg {
 		return []protocol.CommandArg{
 			lit("feature", false, str("feature", true, arg("pos", protocol.BlockPosParser, true))),
 			lit("structure", false, str("structure", true, arg("pos", protocol.BlockPosParser, true))),
+			lit("jigsaw", false, str("start_pool", false, str("target_pool", true, arg("pos", protocol.BlockPosParser, true)))),
 		}
 	case "execute":
 		run := lit("run", false, greedy("command"))

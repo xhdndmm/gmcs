@@ -176,6 +176,11 @@ func (s *session) runPlay() {
 		return
 	}
 	s.markJoined()
+	// 配方书的显式 give/take 覆盖在默认全量配方之后重放；必须放在进入世界
+	// 的固定初始包序列之后，避免影响登录流程的包顺序断言。
+	for _, packet := range s.server.playerRecipeRestorePackets(s) {
+		s.tryWrite(packet)
+	}
 	// 通知其他玩家：新玩家加入（档案属性 + 实体）。
 	s.server.broadcastPacketExcluding(protocol.EncodePlayerInfoAddPlayer(s.uuid, s.name, s.profileProperties), s)
 	s.server.sendPlayerEntityAdd(s, dim, x, z)

@@ -95,6 +95,15 @@ type playerRecord struct {
 	Attributes []storedAttribute `json:"attributes,omitempty"`
 	// Advancements 是已完成的进度条件；旧记录缺省表示没有进度。
 	Advancements []advancementProgressRecord `json:"advancements,omitempty"`
+	// Recipes 是 /recipe give|take 的显式解锁/加锁覆盖；旧记录缺省表示
+	// 没有覆盖（配方书按默认全解锁处理）。
+	Recipes []recipeOverrideRecord `json:"recipes,omitempty"`
+}
+
+// recipeOverrideRecord 是一个配方的显式解锁状态。
+type recipeOverrideRecord struct {
+	Name     string `json:"name"`
+	Unlocked bool   `json:"unlocked"`
 }
 
 // spawnRecord 是持久化的床重生点。
@@ -307,6 +316,9 @@ func (s *Server) savePlayerData(player *session) {
 	record := playerRecordFromSession(player)
 	sanitizePlayerRecord(&record)
 	s.playerDataMu.Lock()
+	if s.playerData == nil {
+		s.playerData = make(map[[16]byte]playerRecord)
+	}
 	s.playerData[player.uuid] = record
 	err := s.writePlayerFileLocked()
 	s.playerDataMu.Unlock()
@@ -392,6 +404,7 @@ func playerRecordFromSession(player *session) playerRecord {
 	attributes := player.storedAttributesLocked()
 	advancements := storedAdvancementProgressLocked(player)
 	player.stateMu.Unlock()
+	recipes := storedRecipeOverrides(player)
 	dead := player.dead.Load()
 	gameMode := player.gameModeID()
 	modeName, ok := config.GameModeName(config.GameMode(gameMode))
@@ -443,6 +456,7 @@ func playerRecordFromSession(player *session) playerRecord {
 		Spawn:        storedBedSpawn(bedSpawn),
 		Attributes:   attributes,
 		Advancements: advancements,
+		Recipes:      recipes,
 	}
 }
 
@@ -656,6 +670,9 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 
 	// 进度条件（旧记录缺省表示没有进度；数据包中已不存在的进度/条件丢弃）。
 	restoreAdvancementProgress(s.server, s, record.Advancements)
+
+	// 配方解锁覆盖（旧记录缺省表示没有显式覆盖）。
+	s.server.restoreRecipeOverrides(s, record.Recipes)
 
 	for _, stored := range record.EnderItems {
 		if stored.Slot < 0 || stored.Slot >= enderChestSlots || stored.Count <= 0 {

@@ -11,14 +11,15 @@ import (
 	"strconv"
 	"strings"
 
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
-// 这里实现 /data merge|modify|remove 的实体常用字段子集。完整 NBT 路径
-// （任意 Compound/List、方块实体组件）仍由后续任务扩展；未知路径明确报错，
-// 不伪造成功。
+// 这里实现 /data merge|modify|remove 的实体/方块实体常用字段子集，并支持
+// Compound 点路径与列表下标（如 Items[0].Count、Inventory[0].count）。
+// 未实现的 NBT 路径明确报错，不伪造成功。
 
 func (s *Server) handleDataMutation(player *session, source commandSource, fields []string) bool {
 	if len(fields) < 2 {
@@ -61,7 +62,11 @@ func (s *Server) handleDataMutation(player *session, source commandSource, field
 			return true
 		}
 		for _, key := range orderedCommandEntityFields(values) {
-			if err := s.setCommandEntityField(entity, key, values[key], "set"); err != nil {
+			action := "set"
+			if strings.EqualFold(key, "Inventory") {
+				action = "merge"
+			}
+			if err := s.setCommandEntityField(entity, key, values[key], action); err != nil {
 				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 				return true
 			}
@@ -190,9 +195,22 @@ func (s *Server) handleDataBlockMutation(player *session, source commandSource, 
 	return true
 }
 
-func applyBlockEntityField(entity *world.BlockEntity, key, value, action string) error {
-	switch strings.ToLower(strings.TrimSpace(key)) {
+func applyBlockEntityField(entity *world.BlockEntity, path, value, action string) error {
+	key, index, rest, err := parseDataPathSegment(path)
+	if err != nil {
+		return err
+	}
+	switch strings.ToLower(key) {
 	case "items":
+		if rest != "" {
+			if index < 0 {
+				return fmt.Errorf("Items 字段路径必须包含列表下标：%s", path)
+			}
+			return applyBlockEntityItemField(entity, index, rest, value, action)
+		}
+		if index >= 0 {
+			return applyBlockEntityItemEntry(entity, index, value, action)
+		}
 		items, err := parseCommandContainerItems(value)
 		if err != nil {
 			return err
@@ -235,6 +253,9 @@ func applyBlockEntityField(entity *world.BlockEntity, key, value, action string)
 			entity.Items = next
 		}
 	case "loottable":
+		if index >= 0 || rest != "" {
+			return fmt.Errorf("LootTable 不支持嵌套路径：%s", path)
+		}
 		value = strings.Trim(strings.TrimSpace(value), `"'`)
 		if action == "append" || action == "merge" {
 			return fmt.Errorf("LootTable 不支持 %s 操作", action)
@@ -246,16 +267,160 @@ func applyBlockEntityField(entity *world.BlockEntity, key, value, action string)
 	return nil
 }
 
+// applyBlockEntityItemEntry 处理 Items[<下标>] 的 set/merge。
+func applyBlockEntityItemEntry(entity *world.BlockEntity, index int, value, action string) error {
+	if index < 0 || index >= len(entity.Items) {
+		return fmt.Errorf("Items 下标超出范围：%d（有效范围 0–%d）", index, len(entity.Items)-1)
+	}
+	switch action {
+	case "set":
+		entries, err := parseCommandContainerItems(value)
+		if err != nil {
+			return err
+		}
+		if len(entries) != 1 {
+			return fmt.Errorf("Items[%d] 必须是单个物品复合值", index)
+		}
+		entity.Items[index] = entries[0].Item
+		return nil
+	case "merge":
+		fields, err := parseSimpleSNBT(value)
+		if err != nil {
+			return err
+		}
+		keys := make([]string, 0, len(fields))
+		for key := range fields {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			if strings.EqualFold(key, "Slot") {
+				continue
+			}
+			if err := setBlockEntityItemField(entity, index, key, fields[key], "set"); err != nil {
+				return err
+			}
+		}
+		if raw, ok := snbtField(fields, "Slot"); ok {
+			if err := setBlockEntityItemField(entity, index, "Slot", raw, "set"); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("Items[%d] 不支持 %s 操作", index, action)
+	}
+}
+
+// applyBlockEntityItemField 处理 Items[<下标>].<字段> 的修改。
+func applyBlockEntityItemField(entity *world.BlockEntity, index int, field, value, action string) error {
+	return setBlockEntityItemField(entity, index, field, value, action)
+}
+
+func setBlockEntityItemField(entity *world.BlockEntity, index int, field, value, action string) error {
+	if action != "set" {
+		return fmt.Errorf("Items[%d].%s 只支持 set 操作", index, field)
+	}
+	if index < 0 || index >= len(entity.Items) {
+		return fmt.Errorf("Items 下标超出范围：%d（有效范围 0–%d）", index, len(entity.Items)-1)
+	}
+	switch strings.ToLower(strings.TrimSpace(field)) {
+	case "count":
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 {
+			return fmt.Errorf("items 数量无效：%s", value)
+		}
+		entity.Items[index].Count = parsed
+	case "id":
+		_, name, ok := resolveItemName(strings.Trim(strings.TrimSpace(value), `"'`))
+		if !ok {
+			return fmt.Errorf("items 物品无效：%s", value)
+		}
+		id, err := registry.ItemID(name)
+		if err != nil {
+			return fmt.Errorf("items 物品无效：%s", value)
+		}
+		entity.Items[index].ItemID = id
+	case "damage":
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 {
+			return fmt.Errorf("items 耐久无效：%s", value)
+		}
+		entity.Items[index].Damage = parsed
+	case "custom_name", "customname":
+		text := strings.Trim(strings.TrimSpace(value), `"'`)
+		if len(text) > 256 {
+			return fmt.Errorf("items 自定义名称过长")
+		}
+		entity.Items[index].CustomName = text
+	case "slot":
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 || parsed > 255 {
+			return fmt.Errorf("items 槽位无效：%s", value)
+		}
+		moveBlockEntityItem(entity, index, int(parsed))
+	default:
+		return fmt.Errorf("暂不支持的物品数据路径：Items[%d].%s", index, field)
+	}
+	return nil
+}
+
+// moveBlockEntityItem 把 Items[index] 移动到指定槽位（用于 Items[i].Slot）。
+func moveBlockEntityItem(entity *world.BlockEntity, index, target int) {
+	if index == target {
+		return
+	}
+	if index < 0 || index >= len(entity.Items) {
+		return
+	}
+	item := entity.Items[index]
+	entity.Items = append(entity.Items[:index], entity.Items[index+1:]...)
+	for len(entity.Items) <= target {
+		entity.Items = append(entity.Items, world.ContainerItem{})
+	}
+	entity.Items[target] = item
+}
+
 func removeBlockEntityField(entity *world.BlockEntity, path string) error {
-	switch strings.ToLower(strings.TrimSpace(path)) {
+	key, index, rest, err := parseDataPathSegment(path)
+	if err != nil {
+		return err
+	}
+	switch strings.ToLower(key) {
 	case "items":
+		if rest != "" {
+			if index < 0 || index >= len(entity.Items) {
+				return fmt.Errorf("Items 下标超出范围：%d（有效范围 0–%d）", index, len(entity.Items)-1)
+			}
+			switch strings.ToLower(strings.TrimSpace(rest)) {
+			case "count":
+				entity.Items[index].Count = 0
+			case "damage":
+				entity.Items[index].Damage = 0
+			case "custom_name", "customname":
+				entity.Items[index].CustomName = ""
+			default:
+				return fmt.Errorf("不能移除物品字段：%s", path)
+			}
+			return nil
+		}
+		if index >= 0 {
+			if index < 0 || index >= len(entity.Items) {
+				return fmt.Errorf("Items 下标超出范围：%d（有效范围 0–%d）", index, len(entity.Items)-1)
+			}
+			entity.Items = append(entity.Items[:index], entity.Items[index+1:]...)
+			return nil
+		}
 		entity.Items = nil
 		return nil
 	case "loottable":
+		if index >= 0 || rest != "" {
+			return fmt.Errorf("LootTable 不支持嵌套路径：%s", path)
+		}
 		entity.LootTable = ""
 		return nil
 	default:
-		return fmt.Errorf("暂不支持的方块实体数据路径：%s", path)
+		return fmt.Errorf("暂不支持的方块实体数据路径：%s", key)
 	}
 }
 
@@ -285,20 +450,20 @@ func parseCommandContainerItems(value string) ([]commandContainerItem, error) {
 			return nil, err
 		}
 		slot := -1
-		if raw, ok := fields["Slot"]; ok {
+		if raw, ok := snbtField(fields, "Slot"); ok {
 			number, err := parseCommandInt(raw)
 			if err != nil || number < 0 || number > 255 {
 				return nil, fmt.Errorf("items 槽位无效：%s", raw)
 			}
 			slot = number
 		}
-		idText := strings.Trim(strings.TrimSpace(fields["id"]), `"'`)
+		idText := strings.Trim(strings.TrimSpace(snbtFieldValue(fields, "id")), `"'`)
 		itemID, err := registry.ItemID(idText)
 		if err != nil {
 			return nil, fmt.Errorf("items 物品无效：%s", idText)
 		}
 		count := int32(1)
-		if raw, ok := fields["count"]; ok {
+		if raw, ok := snbtField(fields, "count"); ok {
 			parsed, parseErr := parseCommandInt32(raw)
 			if parseErr != nil || parsed < 0 {
 				return nil, fmt.Errorf("items 数量无效：%s", raw)
@@ -344,9 +509,27 @@ func parseSimpleSNBT(raw string) (map[string]string, error) {
 		if !ok {
 			return nil, fmt.Errorf("NBT 字段无效：%s", field)
 		}
-		result[strings.TrimSpace(key)] = strings.TrimSpace(value)
+		result[strings.Trim(strings.TrimSpace(key), `"'`)] = strings.TrimSpace(value)
 	}
 	return result, nil
+}
+
+// snbtField 按大小写不敏感查找复合值字段（Count 与 count 等价）。
+func snbtField(fields map[string]string, key string) (string, bool) {
+	if value, ok := fields[key]; ok {
+		return value, true
+	}
+	for name, value := range fields {
+		if strings.EqualFold(name, key) {
+			return value, true
+		}
+	}
+	return "", false
+}
+
+func snbtFieldValue(fields map[string]string, key string) string {
+	value, _ := snbtField(fields, key)
+	return value
 }
 
 func splitTopLevel(body string, separator byte) []string {
@@ -406,8 +589,294 @@ func parseTagValue(value string) []string {
 	return tags
 }
 
+// setCommandEntityIndexedField 处理实体数据的列表下标路径（Pos[0]、
+// Rotation[1]、Inventory[0].Count 等）。不支持的路径明确报错。
+func (s *Server) setCommandEntityIndexedField(entity commandEntity, path, value, action string) error {
+	key, index, rest, err := parseDataPathSegment(path)
+	if err != nil {
+		return err
+	}
+	switch strings.ToLower(key) {
+	case "pos":
+		if rest != "" || index < 0 || index > 2 {
+			return fmt.Errorf("Pos 路径下标无效：%s", path)
+		}
+		if action != "set" {
+			return fmt.Errorf("Pos 分量只支持 set 操作")
+		}
+		number, err := parseCommandFloatComponent(value)
+		if err != nil {
+			return err
+		}
+		x, y, z := entity.x, entity.y, entity.z
+		switch index {
+		case 0:
+			x = number
+		case 1:
+			y = number
+		case 2:
+			z = number
+		}
+		return s.teleportCommandEntity(entity, entity.dim, x, y, z, entity.yaw, entity.pitch)
+	case "rotation":
+		if rest != "" || index < 0 || index > 1 {
+			return fmt.Errorf("Rotation 路径下标无效：%s", path)
+		}
+		if action != "set" {
+			return fmt.Errorf("Rotation 分量只支持 set 操作")
+		}
+		number, err := parseCommandFloatComponent(value)
+		if err != nil {
+			return err
+		}
+		yaw, pitch := entity.yaw, entity.pitch
+		if index == 0 {
+			yaw = float32(number)
+		} else {
+			pitch = float32(number)
+		}
+		return s.teleportCommandEntity(entity, entity.dim, entity.x, entity.y, entity.z, yaw, pitch)
+	case "inventory":
+		if entity.kind != commandEntityPlayer || entity.player == nil {
+			return fmt.Errorf("该实体没有 Inventory 字段")
+		}
+		return s.setCommandPlayerInventoryPath(entity.player, index, rest, value, action)
+	default:
+		return fmt.Errorf("暂不支持的实体数据路径：%s", path)
+	}
+}
+
+// parseCommandFloatComponent 解析单个浮点分量（Pos[i]/Rotation[i]）。
+func parseCommandFloatComponent(value string) (float64, error) {
+	value = strings.TrimSpace(value)
+	value = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(value, "d"), "D"), "f"), "F")
+	number, err := strconv.ParseFloat(value, 64)
+	if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
+		return 0, fmt.Errorf("数值无效：%s", value)
+	}
+	return number, nil
+}
+
+// commandInventoryListSlots 返回 Inventory 列表下标到物品栏槽位的映射。
+// 列表只包含非空槽位，顺序与原版 NBT 列表（按槽位升序）一致。
+func commandInventoryListSlots(player *session) []int {
+	slots := make([]int, 0, item.InventorySlots)
+	for slot := 0; slot < item.InventorySlots; slot++ {
+		if !player.inventory.Get(slot).IsEmpty() {
+			slots = append(slots, slot)
+		}
+	}
+	return slots
+}
+
+// setCommandPlayerInventory 处理 /data merge|modify entity ... Inventory <列表>。
+func (s *Server) setCommandPlayerInventory(entity commandEntity, value, action string) error {
+	if entity.kind != commandEntityPlayer || entity.player == nil {
+		return fmt.Errorf("该实体没有 Inventory 字段")
+	}
+	entries, err := parseCommandContainerItems(value)
+	if err != nil {
+		return err
+	}
+	player := entity.player
+	if action == "set" {
+		for slot := 0; slot < item.InventorySlots; slot++ {
+			if !player.inventory.Get(slot).IsEmpty() {
+				s.setCommandInventorySlot(player, slot, item.Empty())
+			}
+		}
+	}
+	for _, entry := range entries {
+		slot := entry.Slot
+		if slot < 0 {
+			slot = 0
+			for slot < item.InventorySlots && !player.inventory.Get(slot).IsEmpty() {
+				slot++
+			}
+		}
+		if slot < 0 || slot >= item.InventorySlots {
+			return fmt.Errorf("Inventory 槽位超出范围：%d", entry.Slot)
+		}
+		s.setCommandInventorySlot(player, slot, stackFromContainer(entry.Item))
+	}
+	return nil
+}
+
+// setCommandPlayerInventoryPath 处理 Inventory[<下标>] 及其子字段。
+func (s *Server) setCommandPlayerInventoryPath(player *session, index int, rest, value, action string) error {
+	slots := commandInventoryListSlots(player)
+	if index < 0 || index >= len(slots) {
+		return fmt.Errorf("Inventory 下标超出范围：%d（有效范围 0–%d）", index, len(slots)-1)
+	}
+	slot := slots[index]
+	if rest == "" {
+		switch action {
+		case "set":
+			entries, err := parseCommandContainerItems(value)
+			if err != nil {
+				return err
+			}
+			if len(entries) != 1 {
+				return fmt.Errorf("Inventory[%d] 必须是单个物品复合值", index)
+			}
+			target := slot
+			if entries[0].Slot >= 0 && entries[0].Slot != slot {
+				target = entries[0].Slot
+				if target < 0 || target >= item.InventorySlots {
+					return fmt.Errorf("Inventory 槽位超出范围：%d", entries[0].Slot)
+				}
+				s.setCommandInventorySlot(player, slot, item.Empty())
+			}
+			s.setCommandInventorySlot(player, target, stackFromContainer(entries[0].Item))
+			return nil
+		case "merge":
+			fields, err := parseSimpleSNBT(value)
+			if err != nil {
+				return err
+			}
+			keys := make([]string, 0, len(fields))
+			for key := range fields {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				if strings.EqualFold(key, "Slot") {
+					continue
+				}
+				if err := s.setCommandPlayerInventoryField(player, slot, key, fields[key], "set"); err != nil {
+					return err
+				}
+			}
+			if raw, ok := snbtField(fields, "Slot"); ok {
+				return s.setCommandPlayerInventoryField(player, slot, "Slot", raw, "set")
+			}
+			return nil
+		default:
+			return fmt.Errorf("Inventory[%d] 不支持 %s 操作", index, action)
+		}
+	}
+	return s.setCommandPlayerInventoryField(player, slot, rest, value, action)
+}
+
+func (s *Server) setCommandPlayerInventoryField(player *session, slot int, field, value, action string) error {
+	if action != "set" {
+		return fmt.Errorf("Inventory 字段 %s 只支持 set 操作", field)
+	}
+	stack := player.inventory.Get(slot)
+	if stack.IsEmpty() {
+		return fmt.Errorf("Inventory 槽位 %d 没有物品", slot)
+	}
+	switch strings.ToLower(strings.TrimSpace(field)) {
+	case "count":
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 {
+			return fmt.Errorf("Inventory 数量无效：%s", value)
+		}
+		if parsed == 0 {
+			s.setCommandInventorySlot(player, slot, item.Empty())
+			return nil
+		}
+		stack.Count = parsed
+		if limit := stack.MaxStack(); limit > 0 && stack.Count > limit {
+			stack.Count = limit
+		}
+		s.setCommandInventorySlot(player, slot, stack)
+	case "id":
+		_, name, ok := resolveItemName(strings.Trim(strings.TrimSpace(value), `"'`))
+		if !ok {
+			return fmt.Errorf("Inventory 物品无效：%s", value)
+		}
+		id, err := registry.ItemID(name)
+		if err != nil {
+			return fmt.Errorf("Inventory 物品无效：%s", value)
+		}
+		stack.ItemID = id
+		s.setCommandInventorySlot(player, slot, stack)
+	case "slot":
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 || parsed >= item.InventorySlots {
+			return fmt.Errorf("Inventory 槽位无效：%s", value)
+		}
+		target := int(parsed)
+		if target == slot {
+			return nil
+		}
+		s.setCommandInventorySlot(player, slot, item.Empty())
+		s.setCommandInventorySlot(player, target, stack)
+	case "damage":
+		parsed, err := parseCommandInt32(value)
+		if err != nil || parsed < 0 {
+			return fmt.Errorf("Inventory 耐久无效：%s", value)
+		}
+		stack.Damage = parsed
+		s.setCommandInventorySlot(player, slot, stack)
+	case "custom_name", "customname":
+		text := strings.Trim(strings.TrimSpace(value), `"'`)
+		if len(text) > 256 {
+			return fmt.Errorf("Inventory 自定义名称过长")
+		}
+		stack.CustomName = text
+		s.setCommandInventorySlot(player, slot, stack)
+	default:
+		return fmt.Errorf("暂不支持的 Inventory 数据路径：%s", field)
+	}
+	return nil
+}
+
+// setCommandInventorySlot 写入玩家物品栏槽位并同步客户端。
+func (s *Server) setCommandInventorySlot(player *session, slot int, stack item.Stack) {
+	player.inventory.Set(slot, stack)
+	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+}
+
+func (s *Server) removeCommandEntityIndexedField(entity commandEntity, path string) error {
+	key, index, rest, err := parseDataPathSegment(path)
+	if err != nil {
+		return err
+	}
+	switch strings.ToLower(key) {
+	case "inventory":
+		if entity.kind != commandEntityPlayer || entity.player == nil {
+			return fmt.Errorf("该实体没有 Inventory 字段")
+		}
+		slots := commandInventoryListSlots(entity.player)
+		if index < 0 || index >= len(slots) {
+			return fmt.Errorf("Inventory 下标超出范围：%d（有效范围 0–%d）", index, len(slots)-1)
+		}
+		if rest == "" {
+			s.setCommandInventorySlot(entity.player, slots[index], item.Empty())
+			return nil
+		}
+		switch strings.ToLower(strings.TrimSpace(rest)) {
+		case "count":
+			s.setCommandInventorySlot(entity.player, slots[index], item.Empty())
+		case "damage":
+			stack := entity.player.inventory.Get(slots[index])
+			stack.Damage = 0
+			s.setCommandInventorySlot(entity.player, slots[index], stack)
+		case "custom_name", "customname":
+			stack := entity.player.inventory.Get(slots[index])
+			stack.CustomName = ""
+			s.setCommandInventorySlot(entity.player, slots[index], stack)
+		default:
+			return fmt.Errorf("不能移除 Inventory 字段：%s", path)
+		}
+		return nil
+	case "pos", "rotation":
+		return fmt.Errorf("不能移除实体坐标分量：%s", path)
+	default:
+		return fmt.Errorf("暂不支持的实体数据路径：%s", path)
+	}
+}
+
 func (s *Server) setCommandEntityField(entity commandEntity, key, value, action string) error {
 	normalizedKey := strings.ToLower(key)
+	if normalizedKey == "inventory" {
+		return s.setCommandPlayerInventory(entity, value, action)
+	}
+	if strings.Contains(key, "[") {
+		return s.setCommandEntityIndexedField(entity, key, value, action)
+	}
 	if normalizedKey == "persistencerequired" {
 		if entity.kind != commandEntityMob || entity.mob == nil {
 			return fmt.Errorf("该实体没有 PersistenceRequired 字段")
@@ -917,6 +1386,20 @@ func parseCommandFloatList(value string, want int) ([]float64, error) {
 }
 
 func (s *Server) removeCommandEntityField(entity commandEntity, path string) error {
+	if strings.EqualFold(path, "Inventory") {
+		if entity.kind != commandEntityPlayer || entity.player == nil {
+			return fmt.Errorf("该实体没有 Inventory 字段")
+		}
+		for slot := 0; slot < item.InventorySlots; slot++ {
+			if !entity.player.inventory.Get(slot).IsEmpty() {
+				s.setCommandInventorySlot(entity.player, slot, item.Empty())
+			}
+		}
+		return nil
+	}
+	if strings.Contains(path, "[") {
+		return s.removeCommandEntityIndexedField(entity, path)
+	}
 	if strings.EqualFold(path, "Tags") {
 		s.setEntityTags(entity.uuid, nil)
 		return nil

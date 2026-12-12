@@ -556,6 +556,9 @@ type Server struct {
 	rsaKey *rsa.PrivateKey
 	// httpClient 用于访问会话服务器。
 	httpClient *http.Client
+	// profileAPIURL 是 /fetchprofile 按玩家名查询档案的服务基地址
+	// （默认 https://api.mojang.com）；测试可替换为 httptest 服务。
+	profileAPIURL string
 
 	// 玩家数据（players.json）：受 playerDataMu 保护，按 UUID 索引。
 	playerDataMu sync.Mutex
@@ -853,6 +856,7 @@ func newServer(cfg config.Config, overworldGenerator world.Generator) (*Server, 
 		defaultGameMode:        uint8(gameMode),
 		rsaKey:                 rsaKey,
 		httpClient:             &http.Client{Timeout: 10 * time.Second},
+		profileAPIURL:          defaultProfileAPIURL,
 		playerData:             make(map[[16]byte]playerRecord),
 		containers:             make(map[containerKey]*containerState),
 		permissionIndex:        buildPermissionIndex(cfg),

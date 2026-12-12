@@ -18,6 +18,9 @@ type BlockChange struct {
 	Block   SurfaceBlock
 }
 
+// commandJigsawMaxDepth 是 /place jigsaw 的默认连接展开深度。
+const commandJigsawMaxDepth = 6
+
 // Placement 为 /place 命令提供已加载的原版地物/结构数据。每个放置调用使用
 // 独立的 Router 会话，因此可以在多个玩家命令之间并发使用。
 type Placement struct {
@@ -107,6 +110,85 @@ func (p *Placement) PlaceStructure(name string, chunkX, chunkZ int, center *Gene
 	structureRandom.setSeed(decorationSeed + int64(featureIndex) + int64(10000*step))
 	session.placeStructurePieces(center, start.pieces, nil, structureRandom, nil, false)
 	return blockChanges(writes), nil
+}
+
+// PlaceJigsaw 在精确坐标 (x, y, z) 放置一个 jigsaw 结构起点：从 startPool
+// 按权重选择起点模板，再用 targetPool 覆盖展开连接；未知模板池明确报错。
+// 世界生成路径的 buildStructure 仍使用各 jigsaw 方块自带的池，不受影响。
+func (p *Placement) PlaceJigsaw(startPool, targetPool string, x, y, z int, center *GeneratedChunk, seed int64) ([]BlockChange, error) {
+	if center == nil {
+		return nil, fmt.Errorf("目标区块快照为空")
+	}
+	startPool = qualify(strings.TrimSpace(startPool))
+	targetPool = qualify(strings.TrimSpace(targetPool))
+	if startPool == "" || targetPool == "" {
+		return nil, fmt.Errorf("模板池名称不能为空")
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		return nil, err
+	}
+	startDefinition, err := runtime.pool(startPool)
+	if err != nil {
+		return nil, err
+	}
+	if startDefinition == nil || len(startDefinition.Elements) == 0 {
+		return nil, fmt.Errorf("未知模板池：%s", startPool)
+	}
+	targetDefinition, err := runtime.pool(targetPool)
+	if err != nil {
+		return nil, err
+	}
+	if targetDefinition == nil || len(targetDefinition.Elements) == 0 {
+		return nil, fmt.Errorf("未知模板池：%s", targetPool)
+	}
+	session := p.base.NewSession()
+	defer p.base.ReleaseSession(session)
+
+	random := newLegacyRandom(0)
+	random.setLargeFeatureSeed(seed, x>>4, z>>4)
+	element, ok := runtime.choosePoolElement(startPool, random)
+	if !ok || isEmptyPoolElement(element) {
+		return nil, fmt.Errorf("模板池 %s 没有可放置的起点元素", startPool)
+	}
+	template, err := runtime.data.ParsedTemplate(element.Location)
+	if err != nil {
+		return nil, fmt.Errorf("模板池 %s 的起点元素不是结构模板：%w", startPool, err)
+	}
+	rotation := templateRotation(random.nextIntBounded(4))
+	piece := makeJigsawPiece(runtime, element, template, x, y, z, rotation)
+	start := &structureStart{pieces: []structurePiece{piece}}
+	layoutRandom := newLegacyRandom(0)
+	layoutRandom.setLargeFeatureSeed(seed, x>>4, z>>4)
+	layoutRandom.consumeCount(2)
+	definition := structureDefinition{
+		Type:                  "minecraft:jigsaw",
+		StartPool:             startPool,
+		Size:                  commandJigsawMaxDepth,
+		MaxDistanceFromCenter: 80,
+	}
+	runtime.expandJigsawStart(definition, piece, start, layoutRandom, session, targetPool)
+
+	var writes []featureWrite
+	center.capture = &writes
+	center.captureOutside = false
+	structureRandom := newFeatureRandom(0)
+	session.placeStructurePieces(center, start.pieces, nil, structureRandom, nil, false)
+	return blockChanges(writes), nil
+}
+
+// TemplatePoolNames 返回全部已加载模板池的注册名（排序），供 /place jigsaw 补全。
+func TemplatePoolNames() ([]string, error) {
+	data, err := LoadStructureData()
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(data.TemplatePools))
+	for name := range data.TemplatePools {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 // commandFeature 解析 placed_feature 或 configured_feature。configured 定义

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -20,8 +21,9 @@ import (
 //	/data get entity|block ...
 //	/data merge|modify|remove entity|block ...
 //
-// 输出为简化的 SNBT 文本。支持直接字段名以及 Pos/Items 的数字下标；
-// 实体与方块实体的常用字段子集见 commands_data_mutate.go。
+// 输出为简化的 SNBT 文本。支持直接字段名、Compound 点路径与列表下标
+// （Pos/Items/Inventory 等）；实体与方块实体的常用字段子集见
+// commands_data_mutate.go。
 func (s *Server) handleDataCommand(player *session, source commandSource, argument string) {
 	fields, parseErr := splitSummonFields(argument)
 	if parseErr != nil {
@@ -120,6 +122,13 @@ func (d commandData) full() string {
 func (d commandData) get(key string) (string, bool) {
 	for _, field := range d.fields {
 		if field.key == key {
+			return field.value, true
+		}
+	}
+	// SNBT 字段名大小写不敏感（Items[0].Count 与 Items[0].count 等价）；
+	// 精确匹配优先，避免只依赖大小写折叠。
+	for _, field := range d.fields {
+		if strings.EqualFold(field.key, key) {
 			return field.value, true
 		}
 	}
@@ -350,6 +359,7 @@ func commandEntityDataBase(entity commandEntity) commandData {
 				commandDataField{"FoodLevel", strconv.Itoa(int(food))},
 				commandDataField{"Saturation", formatDataFloat(saturation)},
 			)
+			fields = append(fields, commandDataField{"Inventory", formatCommandPlayerInventory(entity.player)})
 		}
 	case commandEntityMob:
 		if entity.mob != nil {
@@ -491,6 +501,24 @@ func commandEntityDataBase(entity commandEntity) commandData {
 		}
 	}
 	return commandData{fields: fields}
+}
+
+// formatCommandPlayerInventory 把玩家物品栏渲染为原版风格的 Inventory
+// 列表（只包含非空槽位，Slot 为物品栏槽位号）。
+func formatCommandPlayerInventory(player *session) string {
+	entries := make([]string, 0, item.InventorySlots)
+	for slot := 0; slot < item.InventorySlots; slot++ {
+		stack := player.inventory.Get(slot)
+		if stack.IsEmpty() {
+			continue
+		}
+		name, ok := registry.ItemName(stack.ItemID)
+		if !ok {
+			continue
+		}
+		entries = append(entries, fmt.Sprintf("{Slot:%db,id:%s,count:%d}", slot, strconv.Quote(name), stack.Count))
+	}
+	return "[" + strings.Join(entries, ",") + "]"
 }
 
 func formatDisplayFloatArray(values []float32) string {

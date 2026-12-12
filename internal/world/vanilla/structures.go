@@ -652,8 +652,16 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 	random = newLegacyRandom(0)
 	random.setLargeFeatureSeed(seed, originX, originZ)
 	random.consumeCount(2)
+	r.expandJigsawStart(def, piece, start, random, router, "")
+	return start
+}
+
+// expandJigsawStart 在已选定的起点片段上按模板池连接展开子片段，并在
+// 最后应用处理器列表。poolOverride 非空时替换每个连接点的候选池
+// （供 /place jigsaw 的 target_pool 使用）；世界生成传空字符串保持原语义。
+func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece structurePiece, start *structureStart, random *legacyRandom, router *Router, poolOverride string) {
 	startBox := jigsawPieceBox(piece)
-	center := [3]int{(startBox.minX + startBox.maxX) / 2, startY, (startBox.minZ + startBox.maxZ) / 2}
+	center := [3]int{(startBox.minX + startBox.maxX) / 2, piece.position[1], (startBox.minZ + startBox.maxZ) / 2}
 	radius := def.MaxDistanceFromCenter
 	if radius <= 0 {
 		radius = 80
@@ -697,7 +705,11 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 		currentConnectors := r.shuffledPieceConnectors(current, random)
 		var localInsideFree *jigsawFreeSpace
 		for _, sourceConnector := range currentConnectors {
-			if sourceConnector.pool == "" || sourceConnector.pool == "minecraft:empty" {
+			poolName := sourceConnector.pool
+			if poolOverride != "" {
+				poolName = poolOverride
+			}
+			if poolName == "" || poolName == "minecraft:empty" {
 				continue
 			}
 			sourceDirection := directionVector(sourceConnector.direction)
@@ -717,9 +729,9 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 
 			candidates := make([]templatePoolElementDef, 0, 16)
 			if depth != def.Size {
-				candidates = append(candidates, r.shuffledPoolElements(sourceConnector.pool, random)...)
+				candidates = append(candidates, r.shuffledPoolElements(poolName, random)...)
 			}
-			normalPool, _ := r.pool(sourceConnector.pool)
+			normalPool, _ := r.pool(poolName)
 			if normalPool != nil && normalPool.Fallback != "" && normalPool.Fallback != "minecraft:empty" {
 				candidates = append(candidates, r.shuffledPoolElements(normalPool.Fallback, random)...)
 			}
@@ -846,7 +858,6 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 			target.template = r.applyProcessorList(target.template, target.processors, random)
 		}
 	}
-	return start
 }
 
 // shuffleList 对应 bhs.c(List, RandomSource)：i 从 len 递减到 2，

@@ -104,6 +104,11 @@ type session struct {
 	// profileProperties 是会话服务器返回的玩家属性（在线模式）。
 	profileProperties []protocol.GameProfileProperty
 
+	// recipeMu 保护配方书的显式解锁/加锁覆盖（/recipe give|take）。
+	// 覆盖值随 players.json 持久化，重连时重放。
+	recipeMu        sync.Mutex
+	recipeOverrides map[string]bool
+
 	// cookieMu 保护连接级 cookie 存储与待返回请求：读循环写入，
 	// 服务器 API/测试读取。
 	cookieMu       sync.Mutex
