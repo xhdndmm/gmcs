@@ -18,17 +18,20 @@ import (
 //
 // 原版 1.21.11 的 CopperGolem 由 Brain 的 TransportItemsBetweenContainers
 // 驱动：从铜箱子取出最多 16 件物品，再走到附近空箱子/装有同类物品的木箱
-// 或陷阱箱投递。gmcs 没有铜箱子方块实现，按本批需求实现掉落物版本：
+// 或陷阱箱投递。gmcs 尚未实现“从铜箱子取物”，按本批需求实现掉落物版本：
 //   - 空手时寻找 16 格内最近、已过拾取延迟的掉落物，靠近后只取 1 件
 //     （物品堆剩余部分保留在地面）；
-//   - 携带时寻找 16 格内的箱子/陷阱箱（原版搜索半径 32×8×32，这里缩小
-//     以降低方块扫描成本），靠近后按“空槽优先、同类合并”插入；
+//   - 携带时寻找 16 格内的箱子/陷阱箱/铜箱变体（原版搜索半径 32×8×32，
+//     这里缩小以降低方块扫描成本），靠近后按“空槽优先、同类合并”插入；
 //   - 投递失败（容器已满/方块被移除/路径不可达）时保留携带物品，不销毁；
 //   - 死亡时把携带物品掉回地面。
 //
-// 原版的 3 秒检查动画、开箱动画与铜箱子来源均未实现；CopperHeld、
-// 氧化阶段与打蜡状态只保存在内存中，不写入 entities.json。氧化/打蜡/
-// 刮削/雕像见本文件后半部分。
+// 原版铜箱子方块已在注册表中，但未接入玩家容器窗口；铜傀儡投递通过
+// copperGolemContainerDef 在需要时构造容器定义，因此支持铜箱子的完整
+// 库存转移。原版的 3 秒检查动画与开箱动画未实现。铜傀儡携带物品、氧化
+// 阶段与打蜡状态随 entities.json 持久化。1.21.11 的注册表没有
+// minecraft:copper_button，因此不实现“发现铜按钮后按下”的行为，避免凭空
+// 创建非原版方块。氧化/打蜡/刮削/雕像见本文件后半部分。
 const (
 	// copperGolemPickupRadius 是寻找掉落物的水平半径（格）。
 	copperGolemPickupRadius = 16.0
@@ -69,9 +72,42 @@ type pendingCopperDelivery struct {
 }
 
 // copperGolemContainerBlock 报告方块名是否是铜傀儡可投递的容器。
-// 本实现只支持箱子与陷阱箱（任务要求的最小集合）。
+// 原版 CopperGolem 在铜箱子与普通箱子/陷阱箱之间运输物品；这里包含
+// 铜箱子的全部氧化/打蜡变体。
 func copperGolemContainerBlock(name string) bool {
-	return name == "minecraft:chest" || name == "minecraft:trapped_chest"
+	switch name {
+	case "minecraft:chest", "minecraft:trapped_chest":
+		return true
+	}
+	return copperGolemCopperChestBlock(name)
+}
+
+// copperGolemCopperChestBlock 报告方块名是否是铜箱子（含氧化/打蜡变体）。
+func copperGolemCopperChestBlock(name string) bool {
+	switch name {
+	case "minecraft:copper_chest", "minecraft:exposed_copper_chest",
+		"minecraft:weathered_copper_chest", "minecraft:oxidized_copper_chest",
+		"minecraft:waxed_copper_chest", "minecraft:waxed_exposed_copper_chest",
+		"minecraft:waxed_weathered_copper_chest", "minecraft:waxed_oxidized_copper_chest":
+		return true
+	}
+	return false
+}
+
+// copperGolemContainerDef 返回可投递容器的定义。普通箱子/陷阱箱已在
+// resolveContainerDefs 中注册；铜箱子当前没有接入容器窗口，这里按需用
+// 同一套注册表数据构造 27 格容器定义，使铜傀儡的投递走相同的库存事务。
+// 1.21.11 的 block_entity_type 注册表没有独立的 copper_chest 条目（铜箱子
+// 沿用 chest 方块实体类型），因此这里以 minecraft:chest 作为方块实体类型；
+// 找不到注册表数据时返回 false，调用方保留携带物品。
+func (s *Server) copperGolemContainerDef(name string) (*containerDef, bool) {
+	if def, ok := s.containerDefs[name]; ok {
+		return def, true
+	}
+	if !copperGolemCopperChestBlock(name) {
+		return nil, false
+	}
+	return resolveContainerDef(name, "minecraft:chest", "minecraft:generic_9x3", "Copper Chest", 27)
 }
 
 // tickCopperGolem 推进铜傀儡的拾取/投递状态。返回 handled 表示本 tick
@@ -293,7 +329,7 @@ func (s *Server) deliverCopperHeld(d pendingCopperDelivery) {
 	}
 	state := w.BlockAtNoLoad(d.pos[0], d.pos[1], d.pos[2])
 	name, ok := s.blockNameOf(state)
-	def, known := s.containerDefs[name]
+	def, known := s.copperGolemContainerDef(name)
 	if !ok || !known || !copperGolemContainerBlock(name) {
 		s.finishCopperDelivery(d, d.stack)
 		return

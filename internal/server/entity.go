@@ -1034,7 +1034,8 @@ type mob struct {
 	// DATA_DANCING，索引 16）。只在状态变化时广播，不持久化。
 	AllayDancing bool
 	// AllayHeld/AllayHeldTicks 是 Allay 携带的物品与投递倒计时（拾取或
-	// 玩家给予时设置，见 allay_delivery.go）。
+	// 玩家给予时设置，见 allay_delivery.go）。两者随 entities.json 持久化，
+	// 避免重启时携带中的物品被静默丢弃（原版 Allay 的 Inventory NBT）。
 	AllayHeld      item.Stack
 	AllayHeldTicks int
 	// AllayPickupCooldown 是 Allay 投递物品后的拾取冷却 tick（避免它立刻
@@ -1062,8 +1063,8 @@ type mob struct {
 	// 同步；CopperWeatherAt 对应服务端字段 next_weather_age：-1 表示尚未
 	// 排程，-2 表示已打蜡（原版用该哨兵值停止氧化），0 表示已进入 oxidized
 	// 后的“可转化”状态，其余为绝对 worldAge。CopperWaxed 只是服务端的
-	// 可测试镜像，原版没有单独的 "waxed" 实体元数据。三者目前与 CopperHeld
-	// 一样不写入 entities.json。
+	// 可测试镜像，原版没有单独的 "waxed" 实体元数据。CopperHeld 与这三者
+	// 都随 entities.json 持久化（原版 CopperGolem 的 NBT 字段）。
 	CopperWeatherState uint8
 	CopperWeatherAt    int64
 	CopperWaxed        bool
@@ -2533,6 +2534,7 @@ func (s *Server) tickMobs(players []*session) {
 	// 锁内只排队；事件稀少，无产卵的帧不分配切片。
 	var turtleEggLays []pendingTurtleEggLay
 	var allayDrops []pendingAllayDrop
+	var allayGives []pendingAllayGive
 	var allayPickups []pendingAllayPickup
 	// dancePackets 承载 Allay 与鹦鹉跳舞元数据的待广播包（两者都是状态变化
 	// 时才发包的表现事件）。
@@ -3087,7 +3089,7 @@ func (s *Server) tickMobs(players []*session) {
 			s.tickFoxSleep(s.worldFor(m.Dim), m, playerNear, &envs)
 		}
 		if m.Kind == mobAllay {
-			s.tickAllayDelivery(m, &allayDrops)
+			s.tickAllayDelivery(m, targets, &allayGives)
 			s.tickAllayTarget(m)
 			if packet := s.allayDancingUpdate(m); packet != nil {
 				dancePackets = append(dancePackets, pendingPacket{
@@ -4423,6 +4425,11 @@ func (s *Server) tickMobs(players []*session) {
 	// “打开窗口 → 读取方块实体”的锁顺序相反。失败/已满时保留携带物品。
 	for _, delivery := range copperDeliveries {
 		s.deliverCopperHeld(delivery)
+	}
+	// Allay 到期投递：先在锁外尝试玩家物品栏（锁内只排队），再把未放下的
+	// 剩余物品生成到安全落点。
+	for _, give := range allayGives {
+		s.deliverAllayGive(give)
 	}
 	for _, drop := range allayDrops {
 		s.spawnItem(drop.dim, drop.stack, drop.x, drop.y, drop.z, 0, 0.15, 0, itemPickupDelayPlayer)

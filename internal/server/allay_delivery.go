@@ -6,14 +6,17 @@ package server
 
 import (
 	"math"
+	"sort"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/world"
 )
 
 // Allay 取物/投递：空手的 Allay 选择附近最近的一份掉落物作为目标，逐 tick
 // 朝目标飞行，进入拾取距离后才把整堆物品收进 AllayHeld；携带
-// allayDeliveryTicks 后在自身位置把物品放回地面。
+// allayDeliveryTicks 后优先交给附近玩家，放不下的部分落到安全地面。
 //
 // 已知近似（见 allay.go 文件头）：
 //   - 目标选择只看球形半径与拾取延迟，不做原版的振动感知/物品记忆
@@ -29,7 +32,13 @@ import (
 //     把未加载区块按空气处理，所以只保证已加载区块内不穿墙；
 //   - 拾取用 1.25 格球形距离近似“Allay 碰撞盒与物品相交”，同一 tick 从
 //     掉落物表移除并整堆转给 Allay（不复制物品）；
-//   - 投递仍是 40 tick 后在 Allay 位置掉落，没有原版的玩家物品栏投递路径；
+//   - 投递在 40 tick 到期后优先交给 8 格内最近的、物品栏能放下的玩家
+//     （按玩家物品栏的堆叠规则，先合并同类再占空槽）；放不下的剩余部分
+//     才落到地面。原版 Allay 用 liked_player 与 GiveItemToPlayer 行为投递，
+//     这里没有玩家偏好与 3 格交互距离建模，只用 8 格球形半径近似；
+//   - 地面落点用现有方块检查选择已加载区块内、下方有支撑的空气格，避免
+//     把物品写进墙里或掉进虚空；找不到安全落点时保留物品到下一 tick，
+//     而不是删除。原版物品直接落在 Allay 位置后受重力影响，没有这层检查；
 //   - 拾取冷却 40 tick 未与反编译常量对拍，只用于避免 Allay 立刻把自己
 //     刚投递的物品又捡起来（掉落物本身的拾取延迟同样生效）。
 
@@ -40,6 +49,10 @@ const (
 	allayPickupRadius = 8.0
 	// allayPickupCooldownTicks 是 Allay 投递物品后的拾取冷却 tick。
 	allayPickupCooldownTicks = 40
+	// allayGivePlayerRadius 是 Allay 主动把物品交给玩家的半径（格，三维
+	// 欧氏距离）。原版由 GiveItemToPlayer 行为在约 3 格内投递；本实现按
+	// 任务要求取 8 格，未与反编译常量对拍。
+	allayGivePlayerRadius = 8.0
 	// allayFlySpeed 是 Allay 沿拾取目标飞行的每 tick 步长（格/tick）。
 	// 原版 Allay 的飞行速度由 Brain 的 MoveToTargetSink 与实体属性驱动，这里
 	// 用固定 0.25 格/tick（约 5 格/秒）近似，未与反编译常量对拍。
@@ -59,11 +72,28 @@ const (
 	allayPathMaxRange = 20
 )
 
-// pendingAllayDrop 是 Allay 投递物品时待生成的掉落位置。
+// pendingAllayDrop 是一次待生成的掉落位置（Allay/铜傀儡死亡掉落等）。
 type pendingAllayDrop struct {
 	dim     world.Dimension
 	x, y, z float64
 	stack   item.Stack
+}
+
+// allayGiveCandidate 是一名可以接收 Allay 物品的玩家候选。距离在锁内记录，
+// 锁外排序后才写物品栏：持 entityMu 时获取玩家物品栏锁会扩大锁顺序面。
+type allayGiveCandidate struct {
+	player     *session
+	distanceSq float64
+}
+
+// pendingAllayGive 是一次到期的 Allay 投递。锁内只记录携带物品、玩家候选
+// 与位置快照；写入物品栏、安全检查与生成掉落物都在 tickMobs 解锁后执行。
+type pendingAllayGive struct {
+	allayID    int32
+	dim        world.Dimension
+	x, y, z    float64
+	stack      item.Stack
+	candidates []allayGiveCandidate
 }
 
 // pendingAllayPickup 是一次 Allay 拾取，用于在实体锁外广播拾取动画。
@@ -78,14 +108,16 @@ type pendingAllayPickup struct {
 }
 
 // tickAllayDelivery 推进 Allay 携带物品的投递倒计时；调用方持有 entityMu。
-// 简化为 40 tick 后在 Allay 位置掉落，而不是原版的玩家物品栏投递。
-func (s *Server) tickAllayDelivery(m *mob, drops *[]pendingAllayDrop) {
+// 到期后只清空携带并排队：锁外先尝试把物品交给 8 格内最近的玩家，剩余
+// 部分再找安全地面；没有安全落点时放回 Allay 或原地掉落（见
+// deliverAllayGive）。
+func (s *Server) tickAllayDelivery(m *mob, players []mobTargetPlayer, gives *[]pendingAllayGive) {
 	if m == nil || m.Kind != mobAllay || m.AllayHeld.IsEmpty() {
 		return
 	}
-	if !s.itemsEnabled {
-		// 掉落物系统未启用（注册表缺项）：物品留在 Allay 身上，
-		// 避免“投递”即销毁物品。
+	if !s.itemsEnabled || gives == nil {
+		// 掉落物系统未启用（注册表缺项）或调用方没有提供结算列表：物品
+		// 留在 Allay 身上，避免“投递”即销毁物品。
 		return
 	}
 	if m.AllayHeldTicks > 0 {
@@ -94,12 +126,159 @@ func (s *Server) tickAllayDelivery(m *mob, drops *[]pendingAllayDrop) {
 	if m.AllayHeldTicks > 0 {
 		return
 	}
-	*drops = append(*drops, pendingAllayDrop{
-		dim: m.Dim, x: m.X, y: m.Y + 0.5, z: m.Z, stack: m.AllayHeld,
+	var candidates []allayGiveCandidate
+	for i := range players {
+		player := players[i].player
+		if player == nil || !player.isJoined() || player.isDead() ||
+			player.gameModeID() == uint8(config.GameModeSpectator) ||
+			player.dimensionID() != m.Dim {
+			continue
+		}
+		dx, dy, dz := players[i].x-m.X, players[i].y-m.Y, players[i].z-m.Z
+		distanceSq := dx*dx + dy*dy + dz*dz
+		if distanceSq > allayGivePlayerRadius*allayGivePlayerRadius {
+			continue
+		}
+		candidates = append(candidates, allayGiveCandidate{player: player, distanceSq: distanceSq})
+	}
+	*gives = append(*gives, pendingAllayGive{
+		allayID: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z,
+		stack: m.AllayHeld, candidates: candidates,
 	})
+	// 锁内先清空携带：投递结果由锁外结算；即使 Allay 在本 tick 后续被
+	// 杀死，死亡掉落也不会与已交给玩家的物品重复。
 	m.AllayHeld = item.Empty()
+	m.AllayHeldTicks = 0
 	// 投递后短暂停手：否则 Allay 会在下一 tick 立刻把自己刚放下的物品捡回来。
 	m.AllayPickupCooldown = allayPickupCooldownTicks
+}
+
+// deliverAllayGive 在实体锁外结算一次 Allay 投递：按距离从近到远尝试玩家
+// 物品栏，剩余物品落到安全地面；没有安全落点时放回仍存活的 Allay。
+// 物品栏 Add 已处理同类合并与空槽优先级，因此满栏时剩余数量原样返回。
+func (s *Server) deliverAllayGive(give pendingAllayGive) {
+	stack := give.stack
+	if stack.IsEmpty() {
+		return
+	}
+	sort.SliceStable(give.candidates, func(i, j int) bool {
+		return give.candidates[i].distanceSq < give.candidates[j].distanceSq
+	})
+	for _, candidate := range give.candidates {
+		player := candidate.player
+		if player == nil || player.isDead() {
+			continue
+		}
+		remaining, changed := player.inventory.Add(stack)
+		for _, slot := range changed {
+			player.tryWrite(protocol.EncodeSetPlayerInventory(
+				int32(slot), player.inventory.Get(slot).AppendSlot(nil)))
+		}
+		stack.Count = remaining
+		if stack.IsEmpty() {
+			return
+		}
+	}
+	if stack.IsEmpty() {
+		return
+	}
+	if dropX, dropY, dropZ, dropOK := s.allaySafeDropPosition(give.dim, give.x, give.y, give.z); dropOK {
+		s.spawnItem(give.dim, stack, dropX, dropY, dropZ,
+			0, 0.15, 0, itemPickupDelayPlayer)
+		return
+	}
+	// 没有安全落点：优先把剩余物品放回仍存活的 Allay 身上。Allay 已死亡
+	// 或被移除时只能原地掉落，避免物品被删除。
+	s.entityMu.Lock()
+	m := s.mobs[give.allayID]
+	restored := m != nil && !m.Dead && m.Kind == mobAllay &&
+		m.Dim == give.dim && m.AllayHeld.IsEmpty()
+	if restored {
+		m.AllayHeld = stack
+		m.AllayHeldTicks = 0
+	}
+	s.entityMu.Unlock()
+	if !restored {
+		s.spawnItem(give.dim, stack, give.x, give.y+0.5, give.z,
+			0, 0.15, 0, itemPickupDelayPlayer)
+	}
+}
+
+// allaySafeDropPosition 返回 Allay 在 (x,y,z) 投递失败时可以安全生成
+// 掉落物的位置。
+// 原版物品直接落在 Allay 位置后受重力影响，没有这层检查；这里用现有方块
+// 数据避开三个会直接丢失物品的情况：
+//   - 落点方块不是空气（Allay 被传送/卡在墙里时，物品会卡在方块内）；
+//   - 落点在世界最低高度以下；
+//   - 落点下方整列直到世界底部都是空气（物品会掉出世界）。
+//
+// 只搜索落点所在格与正上方一格及其 3×3 水平邻域，优先最近空气格；
+// 未加载区块不做猜测，直接视为不安全。找不到时调用方保留物品重试。
+func (s *Server) allaySafeDropPosition(dim world.Dimension, mX, mY, mZ float64) (x, y, z float64, ok bool) {
+	w := s.worldFor(dim)
+	if w == nil {
+		return 0, 0, 0, false
+	}
+	baseX := int(math.Floor(mX))
+	// 掉落物生成在 mY+0.5，安全检查必须看这个下落点所在的方块，而不是
+	// 实体脚部所在方块（贴近方块上边界时两者不同）。
+	baseY := int(math.Floor(mY + 0.5))
+	baseZ := int(math.Floor(mZ))
+	bestDistanceSq := 4 // 搜索半径 1 的立方体，最大距离平方为 3。
+	for dy := 0; dy <= 1; dy++ {
+		for dx := -1; dx <= 1; dx++ {
+			for dz := -1; dz <= 1; dz++ {
+				bx, by, bz := baseX+dx, baseY+dy, baseZ+dz
+				if by <= world.WorldMinY || by >= world.WorldMinY+world.WorldHeight {
+					continue
+				}
+				if !w.ChunkLoaded(bx, bz) {
+					continue
+				}
+				if w.BlockAtNoLoad(bx, by, bz) != world.AirBlock {
+					continue
+				}
+				distanceSq := dx*dx + dy*dy + dz*dz
+				if distanceSq >= bestDistanceSq {
+					continue
+				}
+				if !allayDropColumnHasSupport(w, bx, by, bz) {
+					continue
+				}
+				bestDistanceSq = distanceSq
+				x, y, z = float64(bx)+0.5, float64(by)+0.5, float64(bz)+0.5
+				ok = true
+			}
+		}
+	}
+	if !ok {
+		return 0, 0, 0, false
+	}
+	if int(math.Floor(x)) == baseX && int(math.Floor(y)) == baseY && int(math.Floor(z)) == baseZ {
+		// 当前脚下格就是安全落点：保持原来的精确坐标与 y+0.5，避免投递
+		// 落点无故偏移。
+		x, y, z = mX, mY+0.5, mZ
+	}
+	return x, y, z, true
+}
+
+// allayDropColumnHasSupport 报告落点下方（不含落点本身）到世界底部之间
+// 是否至少有一个非空气方块。整列空气意味着物品会一直掉出世界，按虚空
+// 处理；水/岩浆等非空气方块也视为有支撑（物品不会继续无限下落）。
+// 使用 LoadedColumn 一次读取整列，避免逐格获取世界读锁。
+func allayDropColumnHasSupport(w *world.World, x, y, z int) bool {
+	top := y - 1
+	if top < world.WorldMinY {
+		return false
+	}
+	var column [world.WorldHeight]uint16
+	n := w.LoadedColumn(x, world.WorldMinY, top, z, column[:])
+	for i := 0; i < n; i++ {
+		if column[i] != world.AirBlock {
+			return true
+		}
+	}
+	return false
 }
 
 // tickAllayTarget 维护 Allay 的拾取目标（只记实体 ID）；调用方持有 entityMu。

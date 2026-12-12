@@ -348,6 +348,18 @@ type mobRecord struct {
 	Chest         bool         `json:"chest,omitempty"`
 	LlamaStrength int          `json:"llama_strength,omitempty"`
 	Storage       []playerItem `json:"storage,omitempty"`
+	// AllayHeld/AllayHeldTicks 是 Allay 携带中的物品与剩余投递 tick
+	// （原版 Allay 的 Inventory NBT；旧存档缺少字段时按空手恢复）。
+	AllayHeld      *playerItem `json:"allay_held,omitempty"`
+	AllayHeldTicks int         `json:"allay_held_ticks,omitempty"`
+	// CopperHeld/CopperWeatherState/CopperWeatherAt/CopperWaxed 是铜傀儡的
+	// 携带物品、氧化阶段、next_weather_age 与打蜡状态（原版 CopperGolem
+	// NBT）；CopperWeatherAt 用指针区分“旧存档缺字段”和合法的 0（oxidized
+	// 后的可转化状态）。
+	CopperHeld         *playerItem `json:"copper_held,omitempty"`
+	CopperWeatherState uint8       `json:"copper_weather_state,omitempty"`
+	CopperWeatherAt    *int64      `json:"copper_weather_at,omitempty"`
+	CopperWaxed        bool        `json:"copper_waxed,omitempty"`
 	// Sheared 是羊是否已被剪毛。
 	Sheared bool `json:"sheared,omitempty"`
 	// FrogVariant 是青蛙变体（0 temperate、1 warm、2 cold）。
@@ -439,6 +451,36 @@ func storedMobEquipment(m *mob) []playerItem {
 		})
 	}
 	return items
+}
+
+// storedMobHeldItem 把 Allay/铜傀儡携带的单件物品转为存档记录；空物品或
+// 未知物品返回 nil（该字段在 JSON 中省略）。槽位固定为 0，因为携带物品
+// 只有一个逻辑槽。
+func storedMobHeldItem(stack item.Stack) *playerItem {
+	if stack.IsEmpty() {
+		return nil
+	}
+	name, ok := registry.ItemName(stack.ItemID)
+	if !ok {
+		return nil
+	}
+	return &playerItem{
+		Slot: 0, Item: name, Count: stack.Count, Potion: stack.PotionID,
+		Damage: stack.Damage, RepairCost: stack.RepairCost, CustomName: stack.CustomName,
+		Enchantments: storedEnchantments(stack.Enchantments),
+		TrimPattern:  stack.TrimPattern, TrimMaterial: stack.TrimMaterial,
+		Components: storedComponents(stack.Components),
+	}
+}
+
+// loadMobHeldItem 恢复 storedMobHeldItem 写出的携带物品；缺字段/无效物品
+// 返回空堆栈。
+func loadMobHeldItem(stored *playerItem) item.Stack {
+	if stored == nil {
+		return item.Empty()
+	}
+	stacks := loadStackSlots([]playerItem{*stored}, 1)
+	return stacks[0]
 }
 
 // storedMobJobSite 返回村民认领的工作站坐标；没有工作站时返回 nil
@@ -592,7 +634,7 @@ func (s *Server) saveEntities() error {
 			continue
 		}
 		file := get(m.Dim)
-		file.mobs = append(file.mobs, mobRecord{
+		record := mobRecord{
 			Type:                       mobKinds[m.Kind].name,
 			UUID:                       hex.EncodeToString(m.UUID[:]),
 			X:                          m.X,
@@ -649,7 +691,19 @@ func (s *Server) saveEntities() error {
 			TradeRestockAt:             m.TradeRestockAt,
 			Profession:                 m.Profession,
 			JobSite:                    storedMobJobSite(m),
-		})
+		}
+		switch m.Kind {
+		case mobAllay:
+			record.AllayHeld = storedMobHeldItem(m.AllayHeld)
+			record.AllayHeldTicks = m.AllayHeldTicks
+		case mobCopperGolem:
+			record.CopperHeld = storedMobHeldItem(m.CopperHeld)
+			record.CopperWeatherState = m.CopperWeatherState
+			weatherAt := m.CopperWeatherAt
+			record.CopperWeatherAt = &weatherAt
+			record.CopperWaxed = m.CopperWaxed
+		}
+		file.mobs = append(file.mobs, record)
 	}
 	for _, e := range s.items {
 		name, ok := registry.ItemName(e.Stack.ItemID)
@@ -937,9 +991,35 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			CustomName:        record.CustomName,
 			CustomNameVisible: record.CustomNameVisible,
 		}
+		if kind == mobAllay {
+			m.AllayHeld = loadMobHeldItem(record.AllayHeld)
+			if !m.AllayHeld.IsEmpty() {
+				m.AllayHeldTicks = clampStoredInt(record.AllayHeldTicks, 0, allayDeliveryTicks)
+			}
+		}
 		if kind == mobCopperGolem {
-			// entities.json 目前不保存氧化字段；重载后从未排程状态重新计时。
+			m.CopperWeatherState = min(record.CopperWeatherState, copperGolemWeatherOxidized)
+			m.CopperWaxed = record.CopperWaxed
 			m.CopperWeatherAt = copperGolemWeatherAtUnset
+			if record.CopperWeatherAt != nil {
+				value := *record.CopperWeatherAt
+				switch {
+				case value == copperGolemWeatherAtWaxed:
+					m.CopperWaxed = true
+				case value == copperGolemWeatherAtUnset:
+					m.CopperWeatherAt = copperGolemWeatherAtUnset
+				case value >= 0:
+					m.CopperWeatherAt = value
+				}
+			}
+			// 打蜡与原版 next_weather_age=-2 必须一致：只保存 waxed=true 的
+			// 旧/手写存档也按打蜡恢复，避免重载后继续氧化。
+			if m.CopperWaxed {
+				m.CopperWeatherAt = copperGolemWeatherAtWaxed
+			} else if m.CopperWeatherAt == copperGolemWeatherAtWaxed {
+				m.CopperWeatherAt = copperGolemWeatherAtUnset
+			}
+			m.CopperHeld = loadMobHeldItem(record.CopperHeld)
 		}
 		if raw := strings.TrimSpace(record.LeashHolder); raw != "" {
 			if decoded, err := hex.DecodeString(raw); err == nil && len(decoded) == 16 {
