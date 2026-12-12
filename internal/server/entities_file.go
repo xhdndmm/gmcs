@@ -362,6 +362,16 @@ type mobRecord struct {
 	CopperWaxed        bool        `json:"copper_waxed,omitempty"`
 	// Sheared 是羊是否已被剪毛。
 	Sheared bool `json:"sheared,omitempty"`
+	// CatCollarColor 是猫项圈颜色（DyeColor 序号 0–15）；nil 表示旧存档
+	// 缺少该字段，恢复为原版默认红色。
+	CatCollarColor *uint8 `json:"cat_collar_color,omitempty"`
+	// ArmadilloState 是犰狳 DATA_STATE（0 idle、1 rolling、2 scared、
+	// 3 unrolling）；0 时省略字段，旧存档按 idle 恢复。ArmadilloPeekTicks
+	// 仅在 scared 状态下保存下一次 peek 的剩余 tick。
+	ArmadilloState     uint8 `json:"armadillo_state,omitempty"`
+	ArmadilloPeekTicks int   `json:"armadillo_peek_ticks,omitempty"`
+	// CamelDashCooldown 是骆驼冲刺剩余冷却 tick（原版 Camel.dashCooldown）。
+	CamelDashCooldown int `json:"camel_dash_cooldown,omitempty"`
 	// FrogVariant 是青蛙变体（0 temperate、1 warm、2 cold）。
 	FrogVariant uint8 `json:"frog_variant,omitempty"`
 	// PandaVariant/PandaHiddenVariant 是熊猫主基因与隐藏基因（0–6）。
@@ -702,6 +712,14 @@ func (s *Server) saveEntities() error {
 			weatherAt := m.CopperWeatherAt
 			record.CopperWeatherAt = &weatherAt
 			record.CopperWaxed = m.CopperWaxed
+		case mobCat:
+			color := m.CatCollarColor
+			record.CatCollarColor = &color
+		case mobArmadillo:
+			record.ArmadilloState = uint8(m.ArmadilloState)
+			record.ArmadilloPeekTicks = m.ArmadilloPeekTicks
+		case mobCamel:
+			record.CamelDashCooldown = m.CamelDashCooldown
 		}
 		file.mobs = append(file.mobs, record)
 	}
@@ -957,6 +975,10 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		stats := mobKinds[kind]
 		size := 0
 		maxHealth := stats.health
+		if kind == mobWolf && record.Tamed {
+			// 驯服狼的存档上限是 20；旧版本只能存 ≤8，仍保持原当前生命。
+			maxHealth = wolfTamedMaxHealth
+		}
 		if kind == mobMagmaCube {
 			size = clampStoredInt(record.Size, 1, 4)
 			if size == 0 {
@@ -1112,6 +1134,37 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		if kind == mobSheep {
 			m.Sheared = record.Sheared
+		}
+		if kind == mobCat {
+			// 旧存档没有项圈字段时按原版默认红色恢复；异常值限幅到 0–15。
+			m.CatCollarColor = catCollarDefaultColor
+			if record.CatCollarColor != nil {
+				m.CatCollarColor = min(*record.CatCollarColor, uint8(15))
+			}
+		}
+		if kind == mobArmadillo {
+			state := armadilloState(record.ArmadilloState)
+			switch state {
+			case armadilloRolling, armadilloScared, armadilloUnrolling:
+			default:
+				// 未知/损坏的状态编号按 idle 恢复。
+				state = armadilloIdle
+			}
+			m.ArmadilloState = state
+			// 原版只保存 Armadillo.State，不保存威胁记忆与动画计时。为了让
+			// 重载后的蜷缩状态不会在下一帧因 danger=0 立即展开，这里用满额危险
+			// 记忆近似恢复；unrolling 则保持 danger=0 以允许动画自然结束。
+			switch state {
+			case armadilloRolling, armadilloScared:
+				m.ArmadilloDangerTicks = armadilloDangerMemoryTicks
+			}
+			if state == armadilloScared {
+				m.ArmadilloPeekTicks = clampStoredInt(record.ArmadilloPeekTicks, 1,
+					armadilloPeekBaseTicks+armadilloPeekRandomTicks)
+			}
+		}
+		if kind == mobCamel {
+			m.CamelDashCooldown = clampStoredInt(record.CamelDashCooldown, 0, camelDashCooldownTicks)
 		}
 		if kind == mobFrog {
 			m.FrogVariant = min(record.FrogVariant, frogVariantCold)

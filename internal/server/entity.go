@@ -961,6 +961,10 @@ type mob struct {
 	Saddle bool
 	// Sheared 表示羊已被剪毛（原版 Sheep.getSheared）。
 	Sheared bool
+	// CatCollarColor 是猫的项圈颜色（原版 Cat.DATA_COLLAR_COLOR，
+	// DyeColor 枚举序号：0 white … 15 black）。原版 defineSynchedData 的
+	// 默认值是红色 14；旧存档缺少该项圈字段时也按红色恢复。
+	CatCollarColor uint8
 	// CustomName/CustomNameVisible 是命名牌设置的自定义名称。
 	CustomName        string
 	CustomNameVisible bool
@@ -1513,6 +1517,31 @@ type entityContainerRef struct {
 
 // wolfArmorItemName 是狼铠的物品名（1.21.11 Items.WOLF_ARMOR）。
 const wolfArmorItemName = "minecraft:wolf_armor"
+
+const (
+	// wolfUntamedMaxHealth 是野生狼的最大生命（官方 1.21.11 jar 的
+	// Wolf.createAttributes 中 MAX_HEALTH 基础值为 8）。
+	wolfUntamedMaxHealth float32 = 8
+	// wolfTamedMaxHealth 是驯服狼的最大生命。1.21.11 官方 jar 的
+	// Wolf.applyTamingSideEffects（cxu.gP）把 MAX_HEALTH 设为 40，并在
+	// 驯服时补满；未驯服基础值仍为 8。
+	wolfTamedMaxHealth float32 = 40
+	// wolfFeedHealAmount 是驯服狼吃下狼食物恢复的生命值（原版
+	// Wolf.mobInteract 的 heal(2.0F)）。
+	wolfFeedHealAmount float32 = 2
+)
+
+// wolfMaxHealth 返回狼的当前最大生命：驯服后 40，未驯服为 8。
+// 其它生物返回 0；通用生物生命上限仍使用 mobKinds 的基础值。
+func wolfMaxHealth(m *mob) float32 {
+	if m == nil || m.Kind != mobWolf {
+		return 0
+	}
+	if m.Tamed {
+		return wolfTamedMaxHealth
+	}
+	return wolfUntamedMaxHealth
+}
 
 // wolfArmorAbsorbs 报告狼铠是否吸收本次伤害。对照 1.21.11 的
 // Wolf.canArmorAbsorb：body 槽是狼铠，且伤害类型不在

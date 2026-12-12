@@ -1167,6 +1167,58 @@ func catGiftReady(m *mob, owner *session) bool {
 	return math.Hypot(ownerX-m.X, ownerZ-m.Z) <= mobCatGiftOwnerRange
 }
 
+// 猫项圈元数据。
+//
+// 1.21.11 的父类链在 Entity 0–7、LivingEntity 8–14、Mob 15、AgeableMob 16
+// 之后由 TamableAnimal 注册 flags（17）与 Owner 引用（18）；Cat 再依次注册
+// DATA_VARIANT_ID（19）、IS_LYING（20）、RELAX_STATE_ONE（21）、
+// DATA_COLLAR_COLOR（22）。服务端 jar 中 DATA_COLLAR_COLOR 是
+// EntityDataSerializers.INT（VarInt，协议 ID 1），不是 DYE_COLOR。
+// 默认值来自 Cat.defineSynchedData：DyeColor.RED（序号 14）。
+const (
+	catCollarMetadataIndex uint8 = 22
+	catCollarDefaultColor  uint8 = 14
+)
+
+// catCollarDyeColors 是染料物品名到 DyeColor 序号的映射。顺序与原版
+// DyeColor 一致：white=0、orange=1 … red=14、black=15。只接受 *_dye
+// 物品；其它可染色物品（如羊毛）不改变项圈颜色。
+var catCollarDyeColors = map[string]uint8{
+	"minecraft:white_dye":      0,
+	"minecraft:orange_dye":     1,
+	"minecraft:magenta_dye":    2,
+	"minecraft:light_blue_dye": 3,
+	"minecraft:yellow_dye":     4,
+	"minecraft:lime_dye":       5,
+	"minecraft:pink_dye":       6,
+	"minecraft:gray_dye":       7,
+	"minecraft:light_gray_dye": 8,
+	"minecraft:cyan_dye":       9,
+	"minecraft:purple_dye":     10,
+	"minecraft:blue_dye":       11,
+	"minecraft:brown_dye":      12,
+	"minecraft:green_dye":      13,
+	"minecraft:red_dye":        14,
+	"minecraft:black_dye":      15,
+}
+
+// catCollarColorForStack 返回染料对应的 DyeColor 序号；非染料返回 false。
+func catCollarColorForStack(stack item.Stack) (uint8, bool) {
+	name, ok := registry.ItemName(stack.ItemID)
+	if !ok {
+		return 0, false
+	}
+	color, ok := catCollarDyeColors[name]
+	return color, ok
+}
+
+// catCollarMetadata 编码猫 DATA_COLLAR_COLOR 的 Set Entity Data 包。
+// 1.21.11 该字段是 EntityDataSerializers.INT（VarInt），负载为 DyeColor
+// 枚举序号；复用 protocol 的 VarInt 元数据编码器。
+func catCollarMetadata(id int32, color uint8) []byte {
+	return protocol.EncodeEntityMetadataVarInt(id, catCollarMetadataIndex, int32(color))
+}
+
 // villagerProfessionRegistryNames 把 gmcs 的内部职业编号映射到原版
 // minecraft:villager_profession 注册表条目名。内部编号只用于交易表选择与
 // entities.json 持久化，与原版注册表 ID 无关；未列出的编号按
@@ -1501,6 +1553,11 @@ func mobMetadataPackets(m *mob) [][]byte {
 			flags |= 4
 		}
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataTamableFlagsIndex, flags))
+	}
+	if m.Kind == mobCat {
+		// 生成与迟到跟踪都必须带上当前项圈颜色，否则客户端会按默认红色
+		// 渲染，染料改色后新进入视野的玩家也看不到新颜色。
+		packets = append(packets, catCollarMetadata(m.ID, m.CatCollarColor))
 	}
 	if equipment := mobEquipmentPacket(m); equipment != nil {
 		packets = append(packets, equipment)
@@ -1906,6 +1963,10 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 	}
 	if kind == mobVex {
 		m.LifeTicks = 1200 // 原版 Vex 召唤后约 60 秒消失
+	}
+	if kind == mobCat {
+		// 原版 Cat.defineSynchedData 默认项圈颜色为红色。
+		m.CatCollarColor = catCollarDefaultColor
 	}
 	if kind == mobLlama || kind == mobTraderLlama {
 		// 原版 Llama.finalizeSpawn 在生成时随机强度 1–5，库存列数

@@ -59,20 +59,24 @@ func mobFoodTag(kind mobKind) string {
 	}
 }
 
-// mobBodyEquipmentAllowed 报告物品是否能装备到该生物的 body 槽
-// （马铠、狼铠、羊驼/商队羊驼地毯）。
+// mobBodyEquipmentAllowed 报告物品是否能装备到该生物的 body 槽。
+//
+// 对照 1.21.11 的装备数据：马铠只适用于 minecraft:can_wear_horse_armor
+// 实体标签中的 horse 与 zombie_horse（驴/骡/骆驼不能穿马铠）；羊驼/商队
+// 羊驼的地毯来自 minecraft:wool_carpets 物品标签，因此苔藓地毯等非羊毛
+// 地毯物品不会被误当作羊驼地毯。
 func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
 	name, ok := registry.ItemName(stack.ItemID)
 	if !ok {
 		return false
 	}
 	switch kind {
-	case mobHorse, mobDonkey, mobMule, mobCamel:
+	case mobHorse, mobZombieHorse:
 		return strings.HasSuffix(name, "_horse_armor")
 	case mobWolf:
 		return name == wolfArmorItemName
 	case mobLlama, mobTraderLlama:
-		return strings.HasSuffix(name, "_carpet")
+		return registry.ItemInTag("minecraft:wool_carpets", stack.ItemID)
 	}
 	return false
 }
@@ -106,6 +110,12 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 	// 食物优先于骑乘（原版 Animal/AbstractHorse.mobInteract 先处理喂食）；
 	// 返回 false 交给 handleInteract 的食物/繁殖分支。
 	if mobAcceptsFood(m.Kind, player.inventory.Get(slot)) {
+		s.entityMu.Unlock()
+		return false
+	}
+	// body 装备（马铠/羊驼地毯/狼铠）优先于骑乘：否则已上鞍的马或羊驼
+	// 会直接骑上去，马铠/地毯永远无法通过右键装备。
+	if mobBodyEquipmentAllowed(m.Kind, player.inventory.Get(slot)) && mobAcceptsBodyEquipment(m, player) {
 		s.entityMu.Unlock()
 		return false
 	}
@@ -314,10 +324,40 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 				m.Tamed = true
 				m.Sitting = false
 				m.Owner = player.name
+				if m.Kind == mobWolf {
+					// 原版 Wolf.applyTamingSideEffects 会把生命补满到驯服
+					// 上限 40（见 wolfTamedMaxHealth）。
+					m.Health = wolfMaxHealth(m)
+					if packet := wolfHealthUpdateLocked(m); packet != nil {
+						packets = append(packets, packet)
+					}
+					if packet := wolfTailAngleUpdateLocked(m); packet != nil {
+						packets = append(packets, packet)
+					}
+				}
 				packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataTamableFlagsIndex, 4))
 			}
 			consumed = true
 		}
+	} else if m.Kind == mobWolf && m.Tamed && m.Health < wolfMaxHealth(m) &&
+		registry.ItemInTag(mobTameFoodTag(mobWolf), held.ItemID) {
+		// 原版 Wolf.mobInteract：已驯服且生命未满时，任意玩家喂食狼食物
+		// 恢复 2 点生命；治疗上限是驯服后的 20 点。
+		m.Health = min(wolfMaxHealth(m), m.Health+wolfFeedHealAmount)
+		consumed = true
+		if packet := wolfHealthUpdateLocked(m); packet != nil {
+			packets = append(packets, packet)
+		}
+		if packet := wolfTailAngleUpdateLocked(m); packet != nil {
+			packets = append(packets, packet)
+		}
+	} else if color, ok := catCollarColorForStack(held); ok && m.Kind == mobCat && m.Tamed &&
+		m.Owner == player.name && color != m.CatCollarColor {
+		// 原版 Cat.mobInteract：主人手持染料右键已驯服的猫，消耗 1 个染料
+		// 并把 DATA_COLLAR_COLOR 改为对应 DyeColor；颜色未变化时不消耗。
+		m.CatCollarColor = color
+		packets = append(packets, catCollarMetadata(m.ID, color))
+		consumed = true
 	}
 	// 剪刀剪羊毛：第一次剪下 1–3 个羊毛；羊进入 sheared 状态。
 	if !m.Baby && m.Kind == mobSheep && !m.Sheared && isItem(held, "minecraft:shears") {
@@ -368,7 +408,11 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		m.AllayTargetID = 0
 		consumed = true
 	} else if !m.Baby && mobBodyEquipmentAllowed(m.Kind, held) && mobAcceptsBodyEquipment(m, player) {
-		m.Equipment[protocol.EquipmentBody] = held
+		// body 槽一次只装备 1 件：地毯等可堆叠物品不能把整组数量写进
+		// 装备槽，否则客户端会渲染出不可能的物品堆栈。
+		equipped := held
+		equipped.Count = 1
+		m.Equipment[protocol.EquipmentBody] = equipped
 		packets = append(packets, mobEquipmentPacket(m))
 		consumed = true
 	} else if (m.Kind == mobCow || m.Kind == mobMooshroom) && !m.Baby && isItem(held, "minecraft:bucket") {
