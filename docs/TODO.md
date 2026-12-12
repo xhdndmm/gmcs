@@ -19,6 +19,29 @@
 
 ## 已完成
 
+### 1.54 第三批二十项功能（2026-12-13）
+
+- **容器/红石（5）**：雪球/雪块叠加雪层到 8 层；漏斗向空唱片机插唱片；
+  漏斗向空讲台插成书；陷阱箱打开时相邻红石供电；架子内容变化下发
+  Block Entity Data（Items）。
+- **废弃传送门（5）**：gold/lava/netherrack rule processor；can_be_cold
+  岩浆转下界岩/岩浆块；postProcess 标记随结构缓存恢复；air pocket
+  受 protected_blocks/lava_submerged 约束；BlockAge 随机源改为
+  LegacyRandomSource 并补模板 air 覆盖规则。
+- **AI/袭击（5）**：监守者响应方块/投射物振动累积 anger；成年猪灵拾取
+  金锭以物易物；袭击 Boss 血条按存活袭击者推进并在失败当 tick 移除；
+  凋灵按 `wither_immune_to` 免疫溺水；龙息云作为独立 area_effect_cloud
+  实体下发并在过期/采集/龙死亡时移除。
+- **战斗/玩家（5）**：穿透箭无视盾牌；盾牌格挡不再施加击退/插箭/附加
+  效果；激流弹射粒子与拖尾；鞘翅撞墙伤害；重锤下落攻击音效/粒子。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/protocol
+./internal/registry ./internal/world/vanilla`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）通过；
+`test-groups.py --verify` 退出 0。未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
 ### 1.53 第二批二十项功能（2026-12-12）
 
 - **苔藓/架子（5）**：苔藓骨粉生成短草、杜鹃花丛、苔藓地毯、高草；架子

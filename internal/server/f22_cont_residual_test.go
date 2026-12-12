@@ -469,19 +469,19 @@ func f22ContReadShelfSyncPacket(t *testing.T, buffer *bytes.Buffer, pos [3]int) 
 			// 跳过非 Block Entity Data 包，继续找目标包。
 			continue
 		}
-		packed, size, err := protocol.DecodeInt64(packet, offset)
+		packed, next, err := protocol.DecodeInt64(packet, offset)
 		if err != nil {
 			t.Fatalf("解析方块位置失败：%v", err)
 		}
-		offset += size
+		offset = next
 		if x, y, z := protocol.UnpackPosition(packed); x != pos[0] || y != pos[1] || z != pos[2] {
 			t.Fatalf("Block Entity Data 位置 = (%d,%d,%d), want %v", x, y, z, pos)
 		}
-		typeID, size, err := protocol.DecodeVarInt(packet[offset:])
+		typeID, next, err := protocol.DecodeVarInt(packet[offset:])
 		if err != nil {
 			t.Fatalf("解析方块实体类型失败：%v", err)
 		}
-		offset += size
+		offset += next
 		if want := shelfBlockEntity(); !want.ok || typeID != want.typeID {
 			t.Fatalf("方块实体类型 = %d, want %d", typeID, want.typeID)
 		}

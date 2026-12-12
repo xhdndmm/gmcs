@@ -50,7 +50,7 @@ func f22AIWardenAnger(instance *Server, warden *mob) int {
 // 原版 Warden.handleEntityEvent 对玩家来源调用 increaseAngerAt(player, 35)；
 // gmcs 的 vibrationEvent 不记录来源，按事件类型近似（见 sculk.go）。
 func TestF22AIWardenAngerFromBlockVibration(t *testing.T) {
-	instance, _, px, py, pz := f22AITestServer(t, "F22WardenVibration")
+	instance, _, px, py, pz := f22AITestServer(t, "F22WardenVib")
 	warden := instance.addMob(world.DimensionOverworld, mobWarden, px, py, pz)
 	if warden == nil {
 		t.Fatal("生成监守者失败")
@@ -89,7 +89,7 @@ func TestF22AIWardenAngerFromBlockVibration(t *testing.T) {
 // TestF22AIWardenAngerFromProjectileLanding 验证投射物落地振动（原版
 // PROJECTILE_LAND）也会激怒监守者：箭矢命中方块后监守者愤怒 +10。
 func TestF22AIWardenAngerFromProjectileLanding(t *testing.T) {
-	instance, _, px, py, pz := f22AITestServer(t, "F22WardenProjectile")
+	instance, _, px, py, pz := f22AITestServer(t, "F22WardenProj")
 	floorY := int(math.Floor(py)) - 1
 	clearCorridor(instance, int(math.Floor(px)), floorY, int(math.Floor(pz)), 2, 12)
 	warden := instance.addMob(world.DimensionOverworld, mobWarden, px+8, float64(floorY+1), pz)
@@ -340,9 +340,9 @@ func TestF22AIRaidFailureRemovesBossBarImmediately(t *testing.T) {
 	instance.raidMu.Unlock()
 	instance.tickRaids([]*session{player})
 
-	instance.bossMu.Lock()
+	player.bossMu.Lock()
 	after := len(player.bossBars)
-	instance.bossMu.Unlock()
+	player.bossMu.Unlock()
 	if after != 0 {
 		t.Fatalf("袭击失败后仍有 %d 条 Boss 血条, want 0", after)
 	}
