@@ -350,6 +350,10 @@ func encodeEntityMetadataVarIntType(id int32, index uint8, dataType, value int32
 	return append(packet, 0xFF)
 }
 
+// EntityMetadataHealthIndex 是 LivingEntity 的生命值字段（索引 9，Float）。
+// 玩家死亡时向观察者同步 0 以便客户端播放倒地状态。
+const EntityMetadataHealthIndex = 9
+
 // EntityMetadataPlayerAbsorptionIndex 是玩家吸收生命值字段（索引 17，float）。
 const EntityMetadataPlayerAbsorptionIndex = 17
 

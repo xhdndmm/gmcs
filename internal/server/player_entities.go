@@ -161,6 +161,7 @@ func (s *Server) handlePlayerAttack(attacker *session, targetID int32, px, py, p
 	attacker.lastAttackEntityID.Store(target.entityID)
 	attacker.lastAttackAt.Store(s.worldAge.Load())
 	position := [3]float64{px, py + 1, pz}
+	attacker.refreshEquipmentSnapshot()
 	held := attacker.inventory.Get(attacker.selectedHotbarSlot())
 	// 斧头命中格挡中的玩家：本次伤害被盾牌挡住，但盾牌被禁用 5 秒。
 	if target.blocking.Load() {
@@ -169,13 +170,22 @@ func (s *Server) handlePlayerAttack(attacker *session, targetID int32, px, py, p
 			return
 		}
 	}
-	damage := playerMeleeDamage(attacker)
-	if attacker.isFalling() {
+	// 与原版 Player.attack 一致：基础伤害按攻击冷却蓄力
+	// （0.2 + h²·0.8）缩放，附魔加成按 h 缩放，蓄力 > 90% 才可暴击。
+	charge := attacker.attackStrengthScale(held)
+	damage := playerMeleeDamage(attacker) * (0.2 + charge*charge*0.8)
+	crit := charge > attackChargeCritThreshold && attacker.isFalling()
+	if crit {
 		damage *= playerCritMultiplier
 	}
 	// 锋利对玩家同样生效（亡灵/节肢杀手只按目标实体类型判定）。
-	damage += linearEnchantValue(1, 0.5, enchantLevel(held, enchants().sharpness))
+	damage += linearEnchantValue(1, 0.5, enchantLevel(held, enchants().sharpness)) * charge
+	attacker.resetAttackCharge()
 	if s.damagePlayer(target, damage, attacker.name, attacker.entityID, s.playerAttackDamageTypeID, &position) {
 		s.broadcastPacket(protocol.EncodeAnimate(attacker.entityID, 0))
+		// 原版 LivingEntity.knockback：0.4 基础击退 + 击退附魔每级 0.5，
+		// 方向为攻击者指向目标。
+		strength := mobKnockback + 0.5*float64(enchantLevel(held, enchants().knockback))
+		s.applyPlayerKnockback(target, tx-px, tz-pz, strength)
 	}
 }
