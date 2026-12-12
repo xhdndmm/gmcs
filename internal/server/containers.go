@@ -56,6 +56,29 @@ type containerDef struct {
 	IsBeacon bool
 }
 
+// 铜箱子（1.21.11）：CopperChestBlock 继承 ChestBlock，构造函数使用
+// BlockEntityType.CHEST；block_entity_type 注册表没有独立的 copper_chest
+// 条目，因此 8 个氧化/打蜡变体共用 ChestBlockEntity 与 27 格 generic_9x3
+// 菜单。这里只实现单格 27 格容器；相邻两格合并成 54 格的
+// DoubleBlockCombiner 路径未接入（与现有 minecraft:chest 的实现一致）。
+const (
+	copperChestBlockName = "minecraft:copper_chest"
+	copperChestSlots     = 27
+)
+
+// copperChestBlockNames 是铜箱子的全部氧化/打蜡变体。铜傀儡的源谓词
+// （BlockTags.COPPER_CHESTS）与容器注册共用此列表，避免两处名称漂移。
+var copperChestBlockNames = [...]string{
+	"minecraft:copper_chest",
+	"minecraft:exposed_copper_chest",
+	"minecraft:weathered_copper_chest",
+	"minecraft:oxidized_copper_chest",
+	"minecraft:waxed_copper_chest",
+	"minecraft:waxed_exposed_copper_chest",
+	"minecraft:waxed_weathered_copper_chest",
+	"minecraft:waxed_oxidized_copper_chest",
+}
+
 // containerKey 是容器在某个维度中的方块坐标。
 type containerKey struct {
 	dim     world.Dimension
@@ -146,6 +169,22 @@ func (s *Server) resolveContainerDefs() {
 	}
 	add("minecraft:chest", "minecraft:chest", "minecraft:generic_9x3", "Chest", 27)
 	add("minecraft:trapped_chest", "minecraft:trapped_chest", "minecraft:generic_9x3", "Trapped Chest", 27)
+	// 铜箱子：8 个氧化/打蜡变体共用同一个 ChestBlockEntity 与 27 格菜单。
+	// 所有变体共用同一个 *containerDef 指针：containerStillValid 以定义指针
+	// 判定窗口是否有效，而 CopperChestBlock.shouldChangedStateKeepBlockEntity
+	// 对 COPPER_CHESTS 标签返回 true（氧化/打蜡保留方块实体），已打开的窗口
+	// 不应因方块名变化而被关闭。
+	if def, ok := resolveContainerDef(copperChestBlockName, "minecraft:chest", "minecraft:generic_9x3", "Chest", copperChestSlots); ok {
+		for _, name := range copperChestBlockNames {
+			if _, exists := registry.BlockStateIDs[name]; !exists {
+				slog.Warn("容器类型不可用：注册表数据缺失", "block", name)
+				continue
+			}
+			defs[name] = def
+		}
+	} else {
+		slog.Warn("容器类型不可用：注册表数据缺失", "block", copperChestBlockName)
+	}
 	add("minecraft:barrel", "minecraft:barrel", "minecraft:generic_9x3", "Barrel", 27)
 	add("minecraft:dispenser", "minecraft:dispenser", "minecraft:generic_3x3", "Dispenser", 9)
 	add("minecraft:dropper", "minecraft:dropper", "minecraft:generic_3x3", "Dropper", 9)
@@ -804,8 +843,23 @@ func (s *Server) broadcastContainerAction(container *containerState, open bool, 
 	}
 }
 
-// blockNameForContainer 返回容器方块的名字（用于 Block Action 的方块 ID）。
+// blockNameForContainer 返回容器方块当前的名字（用于 Block Action 的方块 ID）。
+// 铜箱子 8 个变体共用一个 containerDef，不能只靠定义指针反查（map 迭代顺序
+// 不确定会选中错误的氧化等级）；方块容器优先读取坐标处的实际方块状态。
 func (s *Server) blockNameForContainer(container *containerState) (string, bool) {
+	if container.vehicle == nil && container.mob == nil && container.merchant == nil {
+		gameWorld := s.worldFor(container.dim)
+		if gameWorld == nil {
+			return "", false
+		}
+		name, ok := s.blockNameOf(gameWorld.BlockAtNoLoad(
+			container.pos[0], container.pos[1], container.pos[2]))
+		if !ok {
+			return "", false
+		}
+		def, known := s.containerDefs[name]
+		return name, known && def == container.def
+	}
 	for name, def := range s.containerDefs {
 		if def == container.def {
 			return name, true

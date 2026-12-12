@@ -26,9 +26,9 @@ import (
 //   - 投递失败（容器已满/方块被移除/路径不可达）时保留携带物品，不销毁；
 //   - 死亡时把携带物品掉回地面。
 //
-// 铜箱子方块已在注册表中，但没有接入玩家容器窗口；铜傀儡通过
-// copperGolemContainerDef 在需要时构造容器定义，使铜箱子取物/投递走同一
-// 套库存事务。gmcs 仍保留“没有铜箱子时拾取掉落物”的旧近似路径，避免
+// 铜箱子已注册为玩家可打开的 27 格容器；铜傀儡通过 copperGolemContainerDef
+// 复用同一容器定义，使铜箱子取物/投递走同一套库存事务。gmcs 仍保留
+// “没有铜箱子时拾取掉落物”的旧近似路径，避免
 // 无容器世界里铜傀儡完全不作为；掉落物路径只取 1 件，不是原版行为。
 // 原版的 3 秒检查动画与开箱动画未实现。铜傀儡携带物品、氧化阶段与打蜡
 // 状态随 entities.json 持久化。1.21.11 的注册表没有 minecraft:copper_button，
@@ -98,24 +98,22 @@ func copperGolemDeliveryContainerBlock(name string) bool {
 	return name == "minecraft:chest" || name == "minecraft:trapped_chest"
 }
 
+// copperChestNameSet 是铜箱子变体集合；与 resolveContainerDefs 的注册共用
+// copperChestBlockNames，保证铜傀儡源谓词与玩家容器窗口覆盖同一批方块。
+var copperChestNameSet = buildNameSet(copperChestBlockNames[:])
+
 // copperGolemCopperChestBlock 报告方块名是否是铜箱子（含氧化/打蜡变体）。
 func copperGolemCopperChestBlock(name string) bool {
-	switch name {
-	case "minecraft:copper_chest", "minecraft:exposed_copper_chest",
-		"minecraft:weathered_copper_chest", "minecraft:oxidized_copper_chest",
-		"minecraft:waxed_copper_chest", "minecraft:waxed_exposed_copper_chest",
-		"minecraft:waxed_weathered_copper_chest", "minecraft:waxed_oxidized_copper_chest":
-		return true
-	}
-	return false
+	_, ok := copperChestNameSet[name]
+	return ok
 }
 
 // copperGolemContainerDef 返回可访问容器（铜箱子源/箱子目标）的定义。
-// 普通箱子/陷阱箱已在 resolveContainerDefs 中注册；铜箱子当前没有接入
-// 容器窗口，这里按需用同一套注册表数据构造 27 格容器定义，使铜傀儡的
-// 取物/投递走相同的库存事务。
-// 1.21.11 的 block_entity_type 注册表没有独立的 copper_chest 条目（铜箱子
-// 沿用 chest 方块实体类型），因此这里以 minecraft:chest 作为方块实体类型；
+// 铜箱子已在 resolveContainerDefs 注册为 27 格容器（8 个变体共用一个定义，
+// 与 ChestBlockEntity 一致）；这里保留按需构造的兜底，使注册表初始化顺序
+// 不影响铜傀儡取物。1.21.11 的 block_entity_type 注册表没有独立的
+// copper_chest 条目（反编译 CopperChestBlock 构造函数使用
+// BlockEntityType.CHEST），因此以 minecraft:chest 作为方块实体类型；
 // 找不到注册表数据时返回 false，调用方保留携带物品。
 func (s *Server) copperGolemContainerDef(name string) (*containerDef, bool) {
 	if def, ok := s.containerDefs[name]; ok {
@@ -124,7 +122,7 @@ func (s *Server) copperGolemContainerDef(name string) (*containerDef, bool) {
 	if !copperGolemCopperChestBlock(name) {
 		return nil, false
 	}
-	return resolveContainerDef(name, "minecraft:chest", "minecraft:generic_9x3", "Copper Chest", 27)
+	return resolveContainerDef(copperChestBlockName, "minecraft:chest", "minecraft:generic_9x3", "Chest", copperChestSlots)
 }
 
 // tickCopperGolem 推进铜傀儡的取物/投递状态。返回 handled 表示本 tick
