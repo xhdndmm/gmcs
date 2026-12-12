@@ -1109,6 +1109,14 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 		s.fallStartY = y
 		return
 	}
+	// 可攀爬方块（#minecraft:climbable：梯子/藤蔓/脚手架/垂泪藤/缠怨藤/
+	// 洞穴藤蔓等）内：原版每 tick 调用 resetFallDistance，沿梯子下行或
+	// 高空抓住梯子都不会结算摔落伤害。
+	if playerInClimbable(w, x, y, z) {
+		s.airborne.Store(false)
+		s.fallStartY = y
+		return
+	}
 	top, surface, supported := w.SurfaceBelow(playerBox(x, y, z), 0.1)
 	if !supported {
 		if feetInWater(w, x, y, z) {
@@ -1184,6 +1192,22 @@ const (
 	// 这里取与 moveClearance 同量级的 1e-3 覆盖浮点误差。
 	honeySlideReach = 1e-3
 )
+
+// climbableTag 是可攀爬方块标签（梯子/藤蔓/脚手架/垂泪藤/缠怨藤/
+// 洞穴藤蔓/发光地衣等；原版 BlockTags.CLIMBABLE）。
+const climbableTag = "minecraft:climbable"
+
+// playerInClimbable 报告玩家脚部或身体所在的方块是否属于
+// #minecraft:climbable。原版 Entity.onClimbable 取脚部方块（
+// getInBlockState），这里同时检查脚部与胸部所在格，避免梯子/藤蔓
+// 与玩家碰撞盒高度差导致的漏判。
+func playerInClimbable(w *world.World, x, y, z float64) bool {
+	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	if registry.BlockTagContains(climbableTag, w.BlockAtNoLoad(bx, by, bz)) {
+		return true
+	}
+	return registry.BlockTagContains(climbableTag, w.BlockAtNoLoad(bx, by+1, bz))
+}
 
 // honeySlide 报告玩家是否正在蜂蜜块侧面下滑（原版 HoneyBlock 贴墙下滑）。
 // 条件：下落快于 0.08 格/tick、脚底不高于某蜂蜜块顶面 0.0625、且碰撞盒偏在
