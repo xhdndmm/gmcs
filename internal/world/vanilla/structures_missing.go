@@ -28,21 +28,40 @@ func (r *structureRuntime) buildIgloo(seed int64, originX, originZ int, router *
 
 func (r *structureRuntime) buildWoodlandMansion(seed int64, originX, originZ int, router *Router) *structureStart {
 	random := newLegacyRandom(seed + int64(originX)*341873128712 + int64(originZ)*132897987541)
-	names := []string{
+	// 原版 WoodlandMansionPieces 在房间网格上递归生成 1x1/1x2/2x2 房间并
+	// 接入走廊、楼梯与屋顶。gmcs 只用官方 1x1 房间模板拼一个 3×3 网格：
+	// 每个模板 7×8×7（1x1_b* 高 11），按 7 格间距摆放，与原版房间尺寸
+	// 一致；尚未实现房间之间的门洞、走廊与楼梯。
+	roomNames := []string{
 		"minecraft:woodland_mansion/1x1_a1", "minecraft:woodland_mansion/1x1_a2",
 		"minecraft:woodland_mansion/1x1_a3", "minecraft:woodland_mansion/1x1_a4",
 		"minecraft:woodland_mansion/1x1_a5", "minecraft:woodland_mansion/1x1_as1",
-	}
-	name := names[random.nextIntBounded(len(names))]
-	template, err := r.data.ParsedTemplate(name)
-	if err != nil || template == nil {
-		return nil
+		"minecraft:woodland_mansion/1x1_as2", "minecraft:woodland_mansion/1x1_as3",
+		"minecraft:woodland_mansion/1x1_as4", "minecraft:woodland_mansion/1x1_b1",
+		"minecraft:woodland_mansion/1x1_b2", "minecraft:woodland_mansion/1x1_b3",
+		"minecraft:woodland_mansion/1x1_b4", "minecraft:woodland_mansion/1x1_b5",
 	}
 	x, z := originX*16+8, originZ*16+8
 	// 原版 WoodlandMansionStructure 投影到 WORLD_SURFACE_WG。
 	y := r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z)
-	piece := makePiece(r, name, template, x, y, z, templateRotation(random.nextIntBounded(4)), false, "", random)
-	return &structureStart{pieces: []structurePiece{piece}}
+	start := &structureStart{}
+	const grid = 3
+	const roomStride = 7
+	for cellZ := 0; cellZ < grid; cellZ++ {
+		for cellX := 0; cellX < grid; cellX++ {
+			name := roomNames[random.nextIntBounded(len(roomNames))]
+			template, err := r.data.ParsedTemplate(name)
+			if err != nil || template == nil {
+				return nil
+			}
+			rotation := templateRotation(random.nextIntBounded(4))
+			roomX := x + cellX*roomStride
+			roomZ := z + cellZ*roomStride
+			piece := makePiece(r, name, template, roomX, y, roomZ, rotation, false, "", random)
+			start.pieces = append(start.pieces, piece)
+		}
+	}
+	return start
 }
 
 func (r *structureRuntime) buildDesertPyramid(seed int64, originX, originZ int, router *Router) *structureStart {

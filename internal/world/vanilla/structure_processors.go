@@ -402,7 +402,8 @@ type ruinedPortalPostProcess struct {
 // （gold_block/lava/netherrack）与 BlockAge/Blackstone 的输入/输出互不重叠，
 // 因此可见结果与上述顺序一致。Protected/LavaSubmerged 对空气（含规则生成的
 // 空气）的边界在 postProcess 中实现（ruinedPortalProcessorBoundaryAllows）；
-// 非空气模板方块仍使用通用 placeTemplate，不在本函数范围内。
+// 非空气模板方块由 placeRuinedPortalTemplate 在放置前快照、放置后恢复边界
+// （见 structures_ruined_portal.go），通用 placeTemplate 本身不改。
 //
 // cold 是 setup.can_be_cold 与群系 coldEnoughToSnow 的结果（见 fortress.go），
 // 只影响 lava/netherrack 规则。

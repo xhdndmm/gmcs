@@ -26,6 +26,7 @@ type structureDefinition struct {
 	MaxDistanceFromCenter int
 	UseExpansionHack      bool
 	StartHeight           structureStartHeight
+	PoolAliases           []poolAliasBinding
 	RuinedPortalSetups    []ruinedPortalSetup
 }
 
@@ -296,6 +297,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 				MaxDistance       int                 `json:"max_distance_from_center"`
 				UseExpansionHack  bool                `json:"use_expansion_hack"`
 				StartHeight       json.RawMessage     `json:"start_height"`
+				PoolAliases       json.RawMessage     `json:"pool_aliases"`
 				Setups            []ruinedPortalSetup `json:"setups"`
 			}
 			if err := json.Unmarshal(raw, &encoded); err != nil {
@@ -314,6 +316,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 				MaxDistanceFromCenter: encoded.MaxDistance,
 				UseExpansionHack:      encoded.UseExpansionHack,
 				RuinedPortalSetups:    encoded.Setups,
+				PoolAliases:           parsePoolAliasBindings(encoded.PoolAliases),
 			}
 			def.StartHeight = parseStructureStartHeight(encoded.StartHeight)
 			var biomeNames []string
@@ -489,8 +492,14 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 		if featureWorld == nil {
 			featureWorld = r.newFeatureWorld(chunk)
 		}
-		placeTemplateWithWorld(chunk, featureWorld, piece.template,
-			piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
+		if piece.ruinedPortal != nil {
+			// 废弃传送门需要放置前快照来执行 protected_blocks /
+			// lava_submerged 边界；其它结构继续走通用放置路径。
+			placeRuinedPortalTemplate(chunk, featureWorld, piece, random)
+		} else {
+			placeTemplateWithWorld(chunk, featureWorld, piece.template,
+				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
+		}
 		postProcessRuinedPortalPiece(chunk, piece)
 	}
 	return featureWorld
@@ -693,13 +702,30 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 	// 一次 nextBoolean 并把模板镜像，导致村庄/要塞等起点和 bell 位置偏移。
 	startX := originX * 16
 	startZ := originZ * 16
-	// 原版 JigsawStructure 用 getFirstFreeHeight 投影到 WORLD_SURFACE_WG，
-	// 高度图值之上还有一格自由空间；少了这一格整个村庄会下沉。
-	startY := r.startHeight(router, def, startX, startZ) + 1
+	// 原版 JigsawStructure 用 getFirstFreeHeight 投影到 WORLD_SURFACE_WG：
+	// startHeight 返回高度图顶端 +1（getBaseHeight 近似），getFirstFreeHeight
+	// 再向上取一格。start_height 是 absolute/uniform 时没有高度图投影，
+	// HeightProvider 的采样值就是生成点（trial_chambers 的 -40..-20、
+	// bastion_remnant 的 33），不能再额外 +1；此前它们整体高了一格。
+	startY := r.startHeight(router, def, startX, startZ)
+	if def.ProjectStart != "" {
+		startY++
+	}
 	if startY < -64 {
 		startY = -64
 	}
-	piece := makeJigsawPiece(r, element, template, startX, startY, startZ, rotation)
+	startPosition := [3]int{startX, startY, startZ}
+	if def.StartJigsawName != "" {
+		// 原版 JigsawPlacement.addPieces 在 start_jigsaw_name 存在时用模板内
+		// 命名的 jigsaw 方块（ancient_city 的 city_anchor）对准生成点，模板
+		// 最小角不再等于生成点；不处理会让整座远古城市高 24 格并露出地表。
+		anchor, ok := jigsawStartAnchorOffset(template, rotation, def.StartJigsawName)
+		if !ok {
+			return nil
+		}
+		startPosition = [3]int{startX - anchor[0], startY - anchor[1], startZ - anchor[2]}
+	}
+	piece := makeJigsawPiece(r, element, template, startPosition[0], startPosition[1], startPosition[2], rotation)
 	piece.terrainAdaptation = def.TerrainAdaptation
 	start := &structureStart{pieces: []structurePiece{piece}}
 	// 原版 JigsawPlacement 的布局随机流以结构起点区块重新派生；起点池选择
@@ -715,6 +741,9 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 // 最后应用处理器列表。poolOverride 非空时替换每个连接点的候选池
 // （供 /place jigsaw 的 target_pool 使用）；世界生成传空字符串保持原语义。
 func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece structurePiece, start *structureStart, random *legacyRandom, router *Router, poolOverride string) {
+	// 原版 JigsawStructure 在展开前用布局随机流解析 pool_aliases；trial_chambers
+	// 的 spawner/contents/* 别名只有在这里落地，连接点才能找到刷怪笼模板池。
+	poolAliases := resolveStructurePoolAliases(def, random)
 	startBox := jigsawPieceBox(piece)
 	center := [3]int{(startBox.minX + startBox.maxX) / 2, piece.position[1], (startBox.minZ + startBox.maxZ) / 2}
 	radius := def.MaxDistanceFromCenter
@@ -760,7 +789,7 @@ func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece stru
 		currentConnectors := r.shuffledPieceConnectors(current, random)
 		var localInsideFree *jigsawFreeSpace
 		for _, sourceConnector := range currentConnectors {
-			poolName := sourceConnector.pool
+			poolName := resolveStructurePoolAlias(poolAliases, sourceConnector.pool)
 			if poolOverride != "" {
 				poolName = poolOverride
 			}
