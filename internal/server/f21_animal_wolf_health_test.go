@@ -100,7 +100,7 @@ func TestF21AnimalWolfFeedingHealsToTamedCap(t *testing.T) {
 		t.Fatalf("治疗成功未消耗狼食物：%+v", got)
 	}
 
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 20; i++ {
 		player.inventory.Set(player.selectedHotbarSlot(), testStack(t, "minecraft:beef", 1))
 		f21AnimalInteractMob(t, instance, player, wolf.ID)
 	}

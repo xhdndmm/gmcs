@@ -20,7 +20,7 @@ func (s *Server) applyPotionToMobLocked(m *mob, potionID int32, env *mobEnvironm
 	for _, effect := range registry.PotionEffectList(potionID - 1) {
 		switch effect.ID {
 		case registry.MobEffectInstantHealth:
-			m.Health = min(mobKinds[m.Kind].health, m.Health+float32(int32(4)<<uint(max(effect.Amplifier, 0))))
+			m.Health = min(mobMaxHealth(m), m.Health+float32(int32(4)<<uint(max(effect.Amplifier, 0))))
 			if m.Kind == mobWolf && env != nil {
 				if packet := wolfHealthUpdateLocked(m); packet != nil {
 					env.packets = append(env.packets, packet)
@@ -115,7 +115,7 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 			}
 			effect.nextTick = mobEffectInterval(int32(id)) >> uint(max(effect.amplifier, 0))
 		case registry.MobEffectRegeneration:
-			maxHealth := mobKinds[m.Kind].health
+			maxHealth := mobMaxHealth(m)
 			if m.Health < maxHealth {
 				m.Health = min(maxHealth, m.Health+1)
 				if m.Kind == mobWolf {

@@ -1547,6 +1547,18 @@ func wolfMaxHealth(m *mob) float32 {
 	return wolfUntamedMaxHealth
 }
 
+// mobMaxHealth 返回生物当前最大生命；狼在驯服后使用 40，其余生物使用
+// mobKinds 的静态基础值。涉及治疗、药水与 /data 的上限时必须走这里。
+func mobMaxHealth(m *mob) float32 {
+	if m != nil && m.Kind == mobWolf {
+		return wolfMaxHealth(m)
+	}
+	if m == nil {
+		return 0
+	}
+	return mobKinds[m.Kind].health
+}
+
 // wolfArmorAbsorbs 报告狼铠是否吸收本次伤害。对照 1.21.11 的
 // Wolf.canArmorAbsorb：body 槽是狼铠，且伤害类型不在
 // #minecraft:bypasses_wolf_armor 标签内（摔落、火焰、虚空、魔法、

@@ -35,8 +35,8 @@ func TestF21FishingBobberDespawnsWhenRodSwitched(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
-	instance, _ := joinServer(t, cfg, "F21FishingRodSwitch")
-	player := findSession(t, instance, "F21FishingRodSwitch")
+	instance, _ := joinServer(t, cfg, "F21FishSwitch")
+	player := findSession(t, instance, "F21FishSwitch")
 	x, y, z := fishingTestPool(t, instance)
 	slot := fishingTestRod(t, player)
 	bobberID := f21FishingCastBobber(t, instance, player, x, y, z)
@@ -73,8 +73,8 @@ func TestF21FishingBobberSurvivesOffhandRod(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
-	instance, _ := joinServer(t, cfg, "F21FishingOffhand")
-	player := findSession(t, instance, "F21FishingOffhand")
+	instance, _ := joinServer(t, cfg, "F21FishOffhand")
+	player := findSession(t, instance, "F21FishOffhand")
 	x, y, z := fishingTestPool(t, instance)
 	slot := fishingTestRod(t, player)
 	bobberID := f21FishingCastBobber(t, instance, player, x, y, z)

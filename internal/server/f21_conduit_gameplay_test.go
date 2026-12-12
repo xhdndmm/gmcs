@@ -62,7 +62,7 @@ func TestF21ConduitPowerGameplayEffects(t *testing.T) {
 	hasteSpeed := spec.server.miningSpeedFor(spec.player, pickaxe, world.StoneBlock)
 	wantHaste := baseSpeed * 1.2
 	if math.Abs(float64(hasteSpeed-wantHaste)) > 0.001 {
-		t.Fatalf("潮涌能量下挖掘速度 = %v, want %v（急迫 I +20%）", hasteSpeed, wantHaste)
+		t.Fatalf("潮涌能量下挖掘速度 = %v, want %v（急迫 I +20%%）", hasteSpeed, wantHaste)
 	}
 
 	// applyConduitPower 的返回值就是 tickConduitAt 下发给客户端的效果包；

@@ -1064,7 +1064,7 @@ func (s *Server) setCommandEntityField(entity commandEntity, key, value, action 
 				s.entityMu.Unlock()
 				return fmt.Errorf("实体不可用")
 			}
-			m.Health = min(float32(health), mobKinds[m.Kind].health)
+			m.Health = min(float32(health), mobMaxHealth(m))
 			s.entityMu.Unlock()
 		case commandEntityDragon:
 			s.entityMu.Lock()

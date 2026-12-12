@@ -61,7 +61,7 @@ func TestWolfTailAngleFollowsHealth(t *testing.T) {
 	}
 	instance.entityMu.Lock()
 	wolf.Tamed = true
-	wolf.Health = mobKinds[mobWolf].health
+	wolf.Health = wolfMaxHealth(wolf)
 	wolf.WolfTailAngleSynced = 0
 	packet := wolfTailAngleUpdateLocked(wolf)
 	instance.entityMu.Unlock()
@@ -80,12 +80,12 @@ func TestWolfTailAngleFollowsHealth(t *testing.T) {
 	// 受伤到半血：更新一次，之后相同生命值不再发包。
 	instance.entityMu.Lock()
 	var env mobEnvironment
-	hit := instance.damageMob(wolf, 4, instance.mobAttackDamageTypeID, &env)
+	hit := instance.damageMob(wolf, 20, instance.mobAttackDamageTypeID, &env)
 	halfHealth := wolf.Health
 	tailPacket := findWolfTailAnglePacket(t, env.packets)
 	instance.entityMu.Unlock()
-	if !hit || halfHealth != 4 {
-		t.Fatalf("狼受伤结果 hit=%v health=%v, want true/4", hit, halfHealth)
+	if !hit || halfHealth != 20 {
+		t.Fatalf("狼受伤结果 hit=%v health=%v, want true/20", hit, halfHealth)
 	}
 	if tailPacket == nil {
 		t.Fatal("受伤后没有同步尾巴角度")
@@ -104,13 +104,14 @@ func TestWolfTailAngleFollowsHealth(t *testing.T) {
 
 	// 治疗：瞬间治疗恢复 4 点生命并同步回满血角度。
 	instance.entityMu.Lock()
+	wolf.Health = wolfMaxHealth(wolf) - 4
 	env = mobEnvironment{}
 	instance.applyPotionToMobLocked(wolf, registry.PotionHealing+1, &env)
 	healedHealth := wolf.Health
 	tailPacket = findWolfTailAnglePacket(t, env.packets)
 	instance.entityMu.Unlock()
-	if healedHealth != mobKinds[mobWolf].health {
-		t.Fatalf("治疗后的生命值 = %v, want %v", healedHealth, mobKinds[mobWolf].health)
+	if healedHealth != wolfMaxHealth(wolf) {
+		t.Fatalf("治疗后的生命值 = %v, want %v", healedHealth, wolfMaxHealth(wolf))
 	}
 	if tailPacket == nil {
 		t.Fatal("治疗后没有同步尾巴角度")

@@ -101,7 +101,7 @@ func TestF21AIWitchDrinksSwiftnessAtDistantTarget(t *testing.T) {
 // Zombie.hurtServer 增援路径：普通难度不生成；困难难度复用现有
 // zombieReinforcementLocked 排队，并在 entityMu 解锁后生成同类增援。
 func TestF21AIArrowTriggersZombieReinforcementOnHard(t *testing.T) {
-	instance, player, px, py, pz := f21AITestServer(t, "F21AIArrowReinforce", true, 6)
+	instance, player, px, py, pz := f21AITestServer(t, "F21ArrowReinf", true, 6)
 	zombie := instance.addMob(world.DimensionOverworld, mobZombie, px, py, pz+2)
 	if zombie == nil {
 		t.Fatal("生成僵尸失败")

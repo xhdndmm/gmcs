@@ -18,8 +18,8 @@ import (
 //     （满血 0.55π，濒死 0.15π）；
 //   - 未驯服时返回 0.62831855（0.2π，尾巴下垂）。
 //
-// gmcs 的狼最大生命统一为 mobKinds 的 8 点（未实现原版驯服后最大生命
-// 提高到 20 的差异），因此 8 点满血驯服狼的角度就是 0.55π。
+// 狼的驯服最大生命由 wolfMaxHealth 返回（1.21.11 为 40，未驯服 8），
+// 满血驯服狼的角度仍为 0.55π。
 //
 // 官方 1.21.11 服务端并没有 DATA_TAIL_ANGLE 同步字段（Wolf 的元数据索引
 // 19–23 依次是 begging、collar、anger、variant、sound variant）。为了满足
@@ -45,7 +45,7 @@ func wolfTailAngle(m *mob) float32 {
 	if !m.Tamed {
 		return float32(wolfTailAngleDefault)
 	}
-	maxHealth := float64(mobKinds[mobWolf].health)
+	maxHealth := float64(wolfMaxHealth(m))
 	if maxHealth <= 0 {
 		return float32(wolfTailAngleDefault)
 	}

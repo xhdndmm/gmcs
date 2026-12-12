@@ -53,7 +53,7 @@ func f21BrewRunDragonBreath(t *testing.T, name string, count int32) (*Server, *b
 // BrewingStandBlockEntity.doBrew：shrink(1) 后 getCraftingRemainder()，材料
 // 槽空时剩余物留在槽内；龙息注册 craftRemainder(GLASS_BOTTLE)。
 func TestF21BrewingDragonBreathRemainderInSlot(t *testing.T) {
-	instance, state, _, lingering := f21BrewRunDragonBreath(t, "F21BrewRemainderLast", 1)
+	instance, state, _, lingering := f21BrewRunDragonBreath(t, "F21BrewLast", 1)
 	glass := mustItemID(t, "minecraft:glass_bottle")
 	state.mu.Lock()
 	ingredient := state.slots[3]
@@ -74,7 +74,7 @@ func TestF21BrewingDragonBreathRemainderInSlot(t *testing.T) {
 // 产生的玻璃瓶掉到世界，材料槽只减少 1 个（原版 doBrew 的
 // Containers.dropItemStack 分支）。
 func TestF21BrewingDragonBreathRemainderDrops(t *testing.T) {
-	instance, state, breath, _ := f21BrewRunDragonBreath(t, "F21BrewRemainderDrop", 2)
+	instance, state, breath, _ := f21BrewRunDragonBreath(t, "F21BrewDrop", 2)
 	glass := mustItemID(t, "minecraft:glass_bottle")
 	state.mu.Lock()
 	ingredient := state.slots[3]

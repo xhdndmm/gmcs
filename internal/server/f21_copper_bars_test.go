@@ -43,7 +43,7 @@ func f21BarsSetupWorld(t *testing.T, name string) (*Server, *world.World, int, i
 // TestF21CopperBarsConnectIronBars 验证铜栏杆与铁栏杆按 minecraft:bars
 // 标签互连：铜栏杆 east 连接，铁栏杆 west 连接，且刷新双方状态。
 func TestF21CopperBarsConnectIronBars(t *testing.T) {
-	instance, w, x, y, z := f21BarsSetupWorld(t, "F21CopperBarsIron")
+	instance, w, x, y, z := f21BarsSetupWorld(t, "F21BarsIron")
 	copper := f21BarsBlockState(t, "minecraft:copper_bars")
 	iron := f21BarsBlockState(t, "minecraft:iron_bars")
 	if !w.SetBlock(x, y, z, copper) || !w.SetBlock(x+1, y, z, iron) {
@@ -112,7 +112,7 @@ func TestF21CopperBarsVariantAndWaterloggedPreserved(t *testing.T) {
 // TestF21BarsIgnoreNonBarNeighbor 验证非栏杆玻璃板不会被 bars 标签误判：
 // 铜栏杆只按实心面连接玻璃板，而不是像铁栏杆那样无条件同类连接。
 func TestF21BarsIgnoreNonBarNeighbor(t *testing.T) {
-	instance, w, x, y, z := f21BarsSetupWorld(t, "F21CopperBarsPane")
+	instance, w, x, y, z := f21BarsSetupWorld(t, "F21BarsPane")
 	copper := f21BarsBlockState(t, "minecraft:copper_bars")
 	pane := f21BarsBlockState(t, "minecraft:glass_pane")
 	if !w.SetBlock(x, y, z, copper) || !w.SetBlock(x+1, y, z, pane) {
