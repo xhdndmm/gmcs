@@ -850,6 +850,162 @@ func (s *Server) tickZombiePrey(w *world.World, m *mob, stats mobStats, targets 
 	return true, false
 }
 
+// f23ZNautilusInWater 报告僵尸鹦鹉螺是否位于水体中。原版
+// NautilusAi.findNearestValidAttackTarget 只在 isInWater() 为真时搜索
+// #minecraft:nautilus_hostiles；受击反击不要求在水中。
+func (s *Server) f23ZNautilusInWater(m *mob) bool {
+	if m == nil {
+		return false
+	}
+	w := s.worldFor(m.Dim)
+	return w != nil && s.waterBodyAt(w, m.X, m.Y, m.Z)
+}
+
+// f23ZNautilusWithinTargetRange 判断目标是否在 ZombieNautilusAi 的
+// MAX_TARGET_DETECTION_DISTANCE=11 格内（原版使用三维 distanceToSqr）。
+func f23ZNautilusWithinTargetRange(m *mob, x, y, z float64) bool {
+	dx, dy, dz := x-m.X, y-m.Y, z-m.Z
+	return dx*dx+dy*dy+dz*dz <= f23ZNautilusTargetRange*f23ZNautilusTargetRange
+}
+
+// f23ZNautilusHostileTargetLocked 选择僵尸鹦鹉螺当前应攻击的目标。
+// 依据 1.21.11 NautilusAi.findNearestValidAttackTarget / setAngerTarget：
+//   - 驯服的鹦鹉螺不攻击（ChargeAttack.checkExtraStartConditions 的
+//     TamableAnimal.isTame() 检查）；
+//   - ANGRY_AT（400 tick）优先：最近攻击自己的生物或玩家；
+//   - 未受击时只在水中搜索 #minecraft:nautilus_hostiles 中最近且可见
+//     的目标（数据包当前只有 minecraft:pufferfish）；
+//   - ZombieNautilus 不会主动把附近的普通玩家/其他生物当作目标。
+//
+// 调用方必须持有 entityMu。targets 是 tickMobs 构建的同维度玩家快照。
+func (s *Server) f23ZNautilusHostileTargetLocked(m *mob, targets []mobTargetPlayer) (*mob, *mobTargetPlayer) {
+	if s == nil || m == nil || m.Kind != mobZombieNautilus || m.Dead || m.Tamed {
+		return nil, nil
+	}
+	// setAngerTarget 把攻击者写入 ANGRY_AT 并持续 400 tick；gmcs 的
+	// HurtByMobTicks/HurtByTicks 是同类仇恨窗口（玩家近战为 400 tick，
+	// 其它伤害源沿用 200 tick 的通用窗口）。
+	if m.HurtByMobTicks > 0 && m.HurtByMobID != 0 {
+		attacker := s.mobs[m.HurtByMobID]
+		if attacker != nil && attacker != m && !attacker.Dead && attacker.Dim == m.Dim &&
+			f23ZNautilusWithinTargetRange(m, attacker.X, attacker.Y, attacker.Z) {
+			return attacker, nil
+		}
+	}
+	if m.HurtByName != "" && m.HurtByTicks > 0 {
+		for i := range targets {
+			target := &targets[i]
+			if !target.attackable || target.player == nil || target.player.name != m.HurtByName ||
+				target.dim != m.Dim || !f23ZNautilusWithinTargetRange(m, target.x, target.y, target.z) {
+				continue
+			}
+			return nil, target
+		}
+	}
+	// 原版搜索只在水中进行；受击反击已在上面返回，因此陆地上的僵尸
+	// 鹦鹉螺不会主动寻找河豚。
+	if !s.f23ZNautilusInWater(m) {
+		return nil, nil
+	}
+	w := s.worldFor(m.Dim)
+	if w == nil {
+		return nil, nil
+	}
+	var best *mob
+	bestDistance := f23ZNautilusTargetRange
+	for _, candidate := range s.mobs {
+		if candidate == nil || candidate == m || candidate.Dead || candidate.Dim != m.Dim {
+			continue
+		}
+		if !registry.EntityTypeInTag("minecraft:nautilus_hostiles", candidate.TypeID) {
+			continue
+		}
+		dx, dy, dz := candidate.X-m.X, candidate.Y-m.Y, candidate.Z-m.Z
+		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if distance > bestDistance {
+			continue
+		}
+		if !attackPathClear(w, m.X, m.Y+mobEyeHeight, m.Z,
+			candidate.X, candidate.Y+mobEyeHeight, candidate.Z) {
+			continue
+		}
+		best, bestDistance = candidate, distance
+	}
+	return best, nil
+}
+
+// f23ZNautilusChargeStep 让僵尸鹦鹉螺以 ChargeAttack 的速度向目标推进。
+// 原版 ChargeAttack.start 把 deltaMovement 设为目标方向 × 0.5 ×
+// MOVEMENT_SPEED；gmcs 在水体内直接做 0.5 格/tick 的三维位移，离开水体
+// 时退回普通地表寻路。
+func (s *Server) f23ZNautilusChargeStep(w *world.World, m *mob, tx, ty, tz float64) bool {
+	if w == nil {
+		return false
+	}
+	dx, dy, dz := tx-m.X, ty-m.Y, tz-m.Z
+	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	if distance < 1e-3 {
+		return false
+	}
+	step := math.Min(f23ZNautilusChargeSpeed, distance)
+	nx := m.X + dx/distance*step
+	ny := m.Y + dy/distance*step
+	nz := m.Z + dz/distance*step
+	if s.waterBodyAt(w, m.X, m.Y, m.Z) && s.waterBodyAt(w, nx, ny, nz) {
+		m.X, m.Y, m.Z = nx, ny, nz
+		m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+		return true
+	}
+	return s.navigateMob(w, m, tx, ty, tz, f23ZNautilusChargeSpeed)
+}
+
+// tickF23ZNautilusHostile 结算僵尸鹦鹉螺一次 ChargeAttack：2.2 格内按
+// 80 tick 间隔造成 3 点近战伤害并施加 2.0 强度的击退；否则以 0.5 格/tick
+// 冲向目标。返回 handled 表示本 tick 已接管该生物的 AI，moved 表示产生了
+// 位置变化。调用方必须持有 entityMu。
+func (s *Server) tickF23ZNautilusHostile(w *world.World, m *mob, stats mobStats,
+	targets []mobTargetPlayer, attacks *[]pendingAttack, envs *[]mobEnvironment) (handled, moved bool) {
+	if w == nil {
+		return false, false
+	}
+	prey, playerTarget := s.f23ZNautilusHostileTargetLocked(m, targets)
+	if prey == nil && playerTarget == nil {
+		return false, false
+	}
+	var tx, ty, tz float64
+	if prey != nil {
+		tx, ty, tz = prey.X, prey.Y, prey.Z
+	} else {
+		tx, ty, tz = playerTarget.x, playerTarget.y, playerTarget.z
+	}
+	distance := math.Hypot(tx-m.X, tz-m.Z)
+	if distance <= mobAttackRange && math.Abs(ty-m.Y) < mobAttackVerticalRange &&
+		attackPathClear(w, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
+		m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
+		if m.AttackCooldown <= 0 {
+			m.AttackCooldown = f23ZNautilusAttackCooldown
+			if prey != nil {
+				var env mobEnvironment
+				s.damageMobFrom(m, prey, stats.damage, s.mobAttackDamageTypeID, &env)
+				if !prey.Dead {
+					if packet := s.knockbackMob(prey, m.X, m.Z, f23ZNautilusKnockback); packet != nil {
+						env.packets = append(env.packets, packet)
+					}
+				}
+				*envs = append(*envs, env)
+			} else {
+				*attacks = append(*attacks, pendingAttack{
+					mobID: m.ID, dim: m.Dim, player: playerTarget.player,
+					damage: stats.damage, name: stats.name, kind: m.Kind,
+					x: m.X, y: m.Y, z: m.Z, source: m, f23ZNautilusCharge: true,
+				})
+			}
+		}
+		return true, false
+	}
+	return true, s.f23ZNautilusChargeStep(w, m, tx, ty, tz)
+}
+
 // 疣猪兽 / 僵尸疣猪兽 / 狐狸行为常量。
 const (
 	// hoglinZoglinConversionTicks 是疣猪兽在主世界停留多久后转化为僵尸

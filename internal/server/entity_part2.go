@@ -1062,11 +1062,11 @@ func (s *Server) pickAquaticKind() (mobKind, bool) {
 
 // isRideableMob 报告该生物是否支持鞍/骑乘。当前用统一的简化骑乘路径：
 // 猪、马、驴、骡、羊驼、商队羊驼、骆驼、骷髅马、僵尸马、炽足兽、快乐恶魂
-// 与鹦鹉螺（AbstractNautilus 实现 HasCustomInventoryScreen 与
-// PlayerRideableJumping，需先驯服并上鞍才能被控制）。
+// 与鹦鹉螺/僵尸鹦鹉螺（AbstractNautilus：普通鹦鹉螺需驯服+鞍，
+// 僵尸鹦鹉螺驯服后可无鞍骑乘）。
 func isRideableMob(kind mobKind) bool {
 	switch kind {
-	case mobPig, mobHorse, mobDonkey, mobMule, mobLlama, mobTraderLlama, mobCamel, mobSkeletonHorse, mobZombieHorse, mobStrider, mobHappyGhast, mobNautilus:
+	case mobPig, mobHorse, mobDonkey, mobMule, mobLlama, mobTraderLlama, mobCamel, mobSkeletonHorse, mobZombieHorse, mobStrider, mobHappyGhast, mobNautilus, mobZombieNautilus:
 		return true
 	default:
 		return false
@@ -1089,13 +1089,15 @@ func isHorseJumpMob(kind mobKind) bool {
 // 的绝对值：24000 tick = 20 分钟）。
 const mobBabyGrowTicks = 24000
 
-// isTamableMob 报告生物是否使用 TamableAnimal flags（猫/狼/鹦鹉）。
+// isTamableMob 报告生物是否使用 TamableAnimal flags（猫/狼/鹦鹉/僵尸鹦鹉螺）。
 // 豹猫不在其中：1.21.11 的 Ocelot 直接继承 Animal，索引 17 是
 // Ocelot.DATA_TRUSTING（Boolean），与 TamableAnimal 的 Byte flags 类型
 // 冲突（见 mobMetadataPackets 的 mobOcelot 分支）。
+// 僵尸鹦鹉螺的 AbstractNautilus 继承 TamableAnimal，索引 17 同样有效；
+// 它没有 FollowOwnerGoal，跟随逻辑在 tickMobs 中单独排除。
 func isTamableMob(kind mobKind) bool {
 	switch kind {
-	case mobWolf, mobCat, mobParrot:
+	case mobWolf, mobCat, mobParrot, mobZombieNautilus:
 		return true
 	default:
 		return false
@@ -1114,7 +1116,10 @@ func mobTameFoodTag(kind mobKind) string {
 		return "minecraft:ocelot_food"
 	case mobParrot:
 		return "minecraft:parrot_food"
-	case mobNautilus:
+	case mobNautilus, mobZombieNautilus:
+		// 反编译 AbstractNautilus.isFood：野生成年个体只吃
+		// minecraft:nautilus_taming_items（河豚/河豚桶），驯服后改吃
+		// minecraft:nautilus_food。gmcs 的驯服分支只需要前者。
 		return "minecraft:nautilus_taming_items"
 	default:
 		return ""
@@ -2065,6 +2070,12 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		m.Baby = true
 		m.AgeTicks = mobBabyGrowTicks
 	}
+	if kind == mobZombieNautilus {
+		// ZombieNautilus.isBaby() 恒为 false，getBreedOffspring 返回 null；
+		// 即使强制幼年路径也不会生成幼年僵尸鹦鹉螺。
+		m.Baby = false
+		m.AgeTicks = 0
+	}
 	// 特殊状态必须在构建生成包之前写入；同时刷新受伤传送基准，
 	// 避免恢复后的第一帧被误判为“上一帧之后受伤”。
 	if configure != nil {
@@ -2343,6 +2354,13 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	kind := m.Kind
 	m.HurtByName = player.name
 	m.HurtByTicks = 200 // 10 秒仇恨窗口；原版 HurtByTargetGoal 持续到目标失效。
+	if kind == mobZombieNautilus {
+		// NautilusAi.ANGER_DURATION=400：受伤后把攻击者写入 ANGRY_AT 20 秒。
+		// 玩家是最新攻击者时清除旧的生物仇恨，保持 setAngerTarget 的覆盖语义。
+		m.HurtByMobID = 0
+		m.HurtByMobTicks = 0
+		m.HurtByTicks = f23ZNautilusAngerTicks
+	}
 	// 僵尸增援（Zombie.hurtServer/summonReinforcements）：锁内只排队，
 	// 解锁后再生成实体，避免 addMob 重入 entityMu。群体仇恨与增援判定
 	// 都由 alertZombieGroupWithReinforcementLocked 完成。
@@ -2796,7 +2814,12 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 		spawn("minecraft:bone", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 		spawn("minecraft:arrow", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 	case mobZombieNautilus:
-		spawn("minecraft:nautilus_shell", 1)
+		// entities/zombie_nautilus.json：只在该生物被玩家击杀时掉落 0–3 个
+		// 腐肉，抢夺每级再增加 0–1。普通鹦鹉螺的 5% 鹦鹉螺壳表不适用于
+		// 僵尸鹦鹉螺。
+		if playerKill {
+			spawn("minecraft:rotten_flesh", int32(s.nextRandom()%4)+s.lootingExtra(looting))
+		}
 	case mobIllusioner:
 		if s.nextRandom()%2 == 0 {
 			spawn("minecraft:emerald", 1)

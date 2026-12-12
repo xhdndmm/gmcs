@@ -811,6 +811,8 @@ func mountedMobSeatHeightFor(kind mobKind) float64 {
 		// EntityType.NAUTILUS 的乘客附着高度为 1.1375（反编译 cgu 的
 		// sized(0.875, 0.95).passengerAttachments(1.1375)）。
 		return 1.1375
+	case mobZombieNautilus:
+		return f23ZNautilusSeatHeight
 	default:
 		return mountedMobSeatHeight
 	}
@@ -831,6 +833,9 @@ const (
 	camelSecondSeatZ     = -0.7
 	llamaPassengerHeight = 1.37
 	llamaPassengerZ      = -0.3
+	// f23ZNautilusSeatHeight 是 ZombieNautilus 的乘客附着点高度
+	// （1.21.11 EntityType.zombie_nautilus 的 1.1375）。
+	f23ZNautilusSeatHeight = 1.1375
 )
 
 // mobSeatScale 返回座位随年龄缩放的系数（反编译 LivingEntity.
@@ -861,6 +866,10 @@ func mobSeatOffset(m *mob, index int) (dy, dz float64) {
 		return camelSeatHeight * scale, camelSecondSeatZ * scale
 	case mobLlama, mobTraderLlama:
 		return llamaPassengerHeight * scale, llamaPassengerZ * scale
+	case mobZombieNautilus:
+		// EntityType.zombie_nautilus 的乘客附着点 Y 为 1.1375（0.875×0.95
+		// 碰撞箱，见反编译 cgu.java 的 bY 注册）。
+		return f23ZNautilusSeatHeight * scale, 0
 	default:
 		return mountedMobSeatHeightFor(m.Kind) * scale, 0
 	}
@@ -887,9 +896,10 @@ func mobMaxPassengers(kind mobKind) int {
 }
 
 // mobRequiresSaddle 报告控制该生物是否要求鞍。羊驼/商队羊驼没有鞍槽，
-// 驯服后可直接骑乘（反编译 Llama 继承 AbstractHorse 的骑乘路径）。
+// 驯服后可直接骑乘（反编译 Llama 继承 AbstractHorse 的骑乘路径）；
+// AbstractNautilus.doPlayerRide 同样不检查鞍，驯服后空手右键即可骑乘。
 func mobRequiresSaddle(kind mobKind) bool {
-	return kind != mobLlama && kind != mobTraderLlama
+	return kind != mobLlama && kind != mobTraderLlama && kind != mobZombieNautilus
 }
 
 // passengerCount 返回主/后座乘客总数；调用方必须持有 entityMu。

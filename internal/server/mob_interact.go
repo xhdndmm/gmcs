@@ -66,7 +66,8 @@ func mobFoodTag(kind mobKind) string {
 // 对照 1.21.11 的装备数据：马铠只适用于 minecraft:can_wear_horse_armor
 // 实体标签中的 horse 与 zombie_horse（驴/骡/骆驼不能穿马铠）；羊驼/商队
 // 羊驼的地毯来自 minecraft:wool_carpets 物品标签，因此苔藓地毯等非羊毛
-// 地毯物品不会被误当作羊驼地毯。
+// 地毯物品不会被误当作羊驼地毯。僵尸鹦鹉螺的 body 槽接受
+// minecraft:can_wear_nautilus_armor 实体标签对应的五种鹦鹉螺铠甲。
 func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
 	name, ok := registry.ItemName(stack.ItemID)
 	if !ok {
@@ -77,6 +78,8 @@ func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
 		return strings.HasSuffix(name, "_horse_armor")
 	case mobWolf:
 		return name == wolfArmorItemName
+	case mobZombieNautilus:
+		return strings.HasSuffix(name, "_nautilus_armor")
 	case mobLlama, mobTraderLlama:
 		return registry.ItemInTag("minecraft:wool_carpets", stack.ItemID)
 	}
@@ -86,7 +89,12 @@ func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
 // mobAcceptsBodyEquipment 报告生物当前是否接受这件 body 装备。
 // 对照 1.21.11 的 Wolf.mobInteract：狼铠要求已剔服、属于该玩家且 body 槽为空
 // （成年由调用方保证）；马/羊驼等沿用既有的“可反复覆盖”简化。
+// AbstractNautilus.canUseSlot 要求 body/saddle 槽的拥有者已驯服且非幼年，
+// 因此野生僵尸鹦鹉螺不会穿鹦鹉螺铠甲。
 func mobAcceptsBodyEquipment(m *mob, player *session) bool {
+	if m.Kind == mobZombieNautilus {
+		return m.Tamed
+	}
 	if m.Kind != mobWolf {
 		return true
 	}
@@ -170,6 +178,13 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 			}
 		}
 		return true
+	}
+	// AbstractNautilus.mobInteract 只在 isTame() 时调用 doPlayerRide；野生
+	// 僵尸鹦鹉螺必须先通过 minecraft:nautilus_taming_items 驯服，不能像
+	// 羊驼那样靠首次骑乘直接驯服。
+	if m.Kind == mobZombieNautilus && !m.Tamed {
+		s.entityMu.Unlock()
+		return false
 	}
 	// 羊驼/商队羊驼没有鞍槽：驯服后可直接骑乘；其他生物必须已上鞍。
 	if !mobRequiresSaddle(m.Kind) {
@@ -769,6 +784,7 @@ func (s *Server) tryToggleTamedSitting(player *session, details protocol.Interac
 	defer s.entityMu.Unlock()
 	m := s.mobs[details.TargetID]
 	if m == nil || m.Dead || m.Dim != player.dimensionID() || !m.Tamed || !isTamableMob(m.Kind) ||
+		m.Kind == mobZombieNautilus ||
 		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 4 {
 		return false
 	}

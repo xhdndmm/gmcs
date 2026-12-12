@@ -39,6 +39,20 @@ const (
 	// mobKnockback 是生物被击中时沿攻击者反方向推开的距离（方块）。
 	mobKnockback  = 0.4
 	mobDeathTicks = 20
+
+	// ZombieNautilusAi（1.21.11 cwr.java）的 ChargeAttack 参数：
+	// TIME_BETWEEN_ATTACKS=80、SPEED_WHEN_ATTACKING=0.5、
+	// ATTACK_KNOCKBACK_FORCE=2.0、MAX_CHARGE_DISTANCE=12、
+	// MAX_TARGET_DETECTION_DISTANCE=11；NautilusAi.ANGER_DURATION=400。
+	// AbstractNautilus.createAttributes 的基础攻击伤害为 3.0。
+	f23ZNautilusTargetRange    = 11.0
+	f23ZNautilusChargeSpeed    = 0.5
+	f23ZNautilusAttackCooldown = 80
+	f23ZNautilusAngerTicks     = 400
+	// 原版 ChargeAttack.dealKnockBack 的强度约为 clamp(0.5*1.1,0.2,2.0)*2.0
+	// = 1.1；gmcs 用同样的水平距离与 0.4 垂直速度同步给客户端。
+	f23ZNautilusKnockback     = 1.1
+	f23ZNautilusKnockbackRise = 0.4
 	// mobEyeHeight 是近似眼睛高度（视线检查用）。
 	mobEyeHeight = 1.5
 
@@ -856,9 +870,12 @@ var mobKinds = [mobKindCount]mobStats{
 		spawnWeight: 1,
 	},
 	mobZombieNautilus: {
-		name: "minecraft:zombie_nautilus", health: 20, walkSpeed: 0.05, followRange: 24, damage: 4,
-		experience: 5, hurtSound: "minecraft:entity.zombie_nautilus.hurt", deathSound: "minecraft:entity.zombie_nautilus.death",
-		spawnWeight: 1, aquatic: true,
+		// 反编译 ZombieNautilus.createAttributes：AbstractNautilus 基础
+		// 生命 15、攻击伤害 3.0、击退抗性 0.3，僵尸鹦鹉螺再把移动速度
+		// 从 1.0 提到 1.1；ZombieNautilus.isBaby 恒为 false。
+		name: "minecraft:zombie_nautilus", health: 15, walkSpeed: 0.055, followRange: 24, damage: 3,
+		experience: 1, hurtSound: "minecraft:entity.zombie_nautilus.hurt", deathSound: "minecraft:entity.zombie_nautilus.death",
+		spawnWeight: 1, aquatic: true, knockbackResistance: 0.3,
 	},
 	mobIllusioner: {
 		name: "minecraft:illusioner", health: 32, walkSpeed: 0.05, followRange: 24, damage: 5,
@@ -1636,6 +1653,9 @@ type pendingAttack struct {
 	source *mob
 	// ram 表示这次命中是山羊冲撞：performMobAttack 对它使用更强的击退。
 	ram bool
+	// f23ZNautilusCharge 表示这次命中是僵尸鹦鹉螺的 ChargeAttack：
+	// performMobAttack 按原版 ChargeAttack.dealKnockBack 发送击退速度。
+	f23ZNautilusCharge bool
 }
 
 // pendingArrow 是一次待发射的骷髅箭矢（位置/目标为判定时的快照）。
@@ -3387,6 +3407,28 @@ func (s *Server) tickMobs(players []*session) {
 			s.tickPandaEating(m, &ageUps)
 		}
 		mobWorld := s.worldFor(m.Dim)
+		// 僵尸鹦鹉螺（1.21.11 ZombieNautilusAi）只主动攻击
+		// #minecraft:nautilus_hostiles（数据包当前仅河豚），且只在水中
+		// 搜索该目标；受到攻击时按 NautilusAi.setAngerTarget 反击
+		// 400 tick。它不会像普通敌对生物那样主动追击附近玩家。
+		if m.Kind == mobZombieNautilus {
+			if handled, moved := s.tickF23ZNautilusHostile(mobWorld, m, stats, targets, &attacks, &envs); handled {
+				if moved {
+					appendMobMove(m, mobWorld, &moves, &insides, &heads)
+				}
+				if m.HurtCooldown > 0 {
+					m.HurtCooldown--
+				}
+				if m.AttackCooldown > 0 {
+					m.AttackCooldown--
+				}
+				continue
+			}
+			// 未找到合法目标时清除通用玩家索敌，保留后面的水生游荡。
+			nearest = nil
+			nearestDistance = math.MaxFloat64
+			m.TargetName = ""
+		}
 		if m.Kind == mobCopperGolem && s.tickCopperGolemWeathering(
 			mobWorld, m, s.worldAge.Load(), &envs, &copperStatues) {
 			// 原版 turnToStatue 在移除实体前掉落装备；CopperHeld 是 gmcs 的
@@ -3797,7 +3839,10 @@ func (s *Server) tickMobs(players []*session) {
 			continue
 		}
 		// 已驯服且未坐下的宠物跟随主人（原版 FollowOwnerGoal 的简化版）。
-		if m.Tamed && !m.Sitting && ownerPlayer != nil && isTamableMob(m.Kind) {
+		// 鹦鹉螺是 TamableAnimal 但原版没有 FollowOwnerGoal；驯服只用于
+		// 打开背包/骑乘，因此不套用宠物跟随。
+		if m.Tamed && !m.Sitting && ownerPlayer != nil && isTamableMob(m.Kind) &&
+			m.Kind != mobZombieNautilus {
 			ox, _, oz, _, _ := ownerPlayer.playerPosition()
 			if distance := math.Hypot(ox-m.X, oz-m.Z); distance > 3 {
 				attemptedMove = true
@@ -4914,6 +4959,17 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 	if effect, ok := mobAttackEffectFor(attack.kind, s.difficultyID()); ok {
 		if packet := attack.player.applyEffect(effect.id, effect.duration, effect.amplifier, false); packet != nil {
 			attack.player.tryWrite(packet)
+		}
+	}
+	if attack.f23ZNautilusCharge {
+		// 原版 ChargeAttack.dealKnockBack 用攻击者速度与移动速度计算
+		// 击退；这里按同等水平强度 1.1、垂直 0.4 同步给玩家。
+		px, _, pz, _, _ := attack.player.playerPosition()
+		dx, dz := px-attack.x, pz-attack.z
+		if distance := math.Hypot(dx, dz); distance > 1e-3 {
+			attack.player.tryWrite(protocol.EncodeEntityVelocity(attack.player.entityID,
+				dx/distance*f23ZNautilusKnockback, f23ZNautilusKnockbackRise,
+				dz/distance*f23ZNautilusKnockback))
 		}
 	}
 	if attack.kind == mobHoglin || attack.kind == mobRavager || attack.kind == mobIronGolem || attack.kind == mobGoat {
