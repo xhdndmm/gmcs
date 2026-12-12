@@ -6,8 +6,6 @@ package server
 
 import (
 	"testing"
-
-	"gmcs/internal/registry"
 )
 
 // aiWitchRequireAttackPotion 断言女巫远程攻击药水选择结果，避免每个用例
