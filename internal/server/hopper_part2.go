@@ -122,6 +122,16 @@ func (s *Server) acquireChestTarget(dim world.Dimension, pos [3]int, def *contai
 	container := s.containers[key]
 	s.containerMu.Unlock()
 	if container != nil {
+		// 已关闭的副本（方块被破坏/爆炸）不能作为搬运目标：它的槽位已被
+		// 清空，写回会把内容复活到已移除的方块位置。回退到方块实体路径。
+		container.mu.Lock()
+		closed := container.closed
+		container.mu.Unlock()
+		if closed {
+			container = nil
+		}
+	}
+	if container != nil {
 		container.mu.Lock()
 		target := &transferTarget{
 			kind:         transferChest,
@@ -132,24 +142,62 @@ func (s *Server) acquireChestTarget(dim world.Dimension, pos [3]int, def *contai
 		container.mu.Unlock()
 		return target
 	}
-	entity, err := s.worldFor(dim).BlockEntityAt(pos[0], pos[1], pos[2])
-	if err != nil {
+	w := s.worldFor(dim)
+	if w == nil {
+		if !locked {
+			s.containerTransferMu.Unlock()
+		}
+		return nil
+	}
+	// 双箱：未打开窗口时也要按原版 CompoundContainer 暴露 54 格，否则漏斗只会
+	// 填满朝向的那一半（vanilla HopperBlockEntity.getContainerAt 对双箱返回
+	// ChestBlock.getContainer 的合并容器）。配对与槽位顺序与窗口路径一致。
+	primary, secondary := pos, [3]int{}
+	hasPartner := false
+	if name, ok := s.blockNameOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2])); ok {
+		if partner, mergeable := s.f33ContDoubleChestPartner(dim, pos, name); mergeable {
+			secondary, hasPartner = partner, true
+			if f33ContContainerPosLess(secondary, primary) {
+				primary, secondary = secondary, primary
+			}
+		}
+	}
+	if hasPartner {
+		// 另一半已有打开的单箱窗口（相邻箱在窗口打开后才放置）时，本次
+		// 搬运退化为只操作目标半格：不能与窗口副本同时写同一对箱子，
+		// 否则关闭窗口会用旧副本覆盖漏斗结果（或反之）。
+		s.containerMu.Lock()
+		other := s.containers[containerKey{dim: dim, x: secondary[0], y: secondary[1], z: secondary[2]}]
+		if other == nil {
+			other = s.containers[containerKey{dim: dim, x: primary[0], y: primary[1], z: primary[2]}]
+		}
+		s.containerMu.Unlock()
+		if other != nil {
+			hasPartner = false
+			primary, secondary = pos, [3]int{}
+		}
+	}
+	if _, err := w.BlockEntityAt(primary[0], primary[1], primary[2]); err != nil {
 		if !locked {
 			s.containerTransferMu.Unlock()
 		}
 		return nil
 	}
 	slots := make([]item.Stack, def.Slots)
-	for i := range slots {
-		if i < len(entity.Items) {
-			slots[i] = stackFromContainer(entity.Items[i])
-		}
+	if hasPartner {
+		slots = make([]item.Stack, def.Slots*2)
+	}
+	s.f33ContLoadContainerItems(w, primary, slots[:def.Slots])
+	if hasPartner {
+		s.f33ContLoadContainerItems(w, secondary, slots[def.Slots:])
 	}
 	return &transferTarget{
 		kind:         transferChest,
 		items:        slots,
 		isShulkerBox: def.IsShulkerBox,
-		inner:        &chestEntityTransferCommit{server: s, dim: dim, pos: pos, def: def, locked: locked},
+		inner: &chestEntityTransferCommit{
+			server: s, dim: dim, pos: primary, pos2: secondary, doubleChest: hasPartner, def: def, locked: locked,
+		},
 	}
 }
 
@@ -180,8 +228,26 @@ func (s *Server) acquireCrafterTarget(dim world.Dimension, pos [3]int, locked bo
 	return &transferTarget{
 		kind:  transferCrafter,
 		items: items,
-		inner: &crafterTransferCommit{server: s, dim: dim, pos: pos, locked: locked},
+		// 原版 CrafterBlockEntity.canPlaceItem 对禁用槽位返回 false；把
+		// disabled_slots 位掩码带进事务，canPlace 才能跳过禁用输入槽。
+		disabledSlots: s.f33ContCrafterDisabledMask(dim, pos),
+		inner:         &crafterTransferCommit{server: s, dim: dim, pos: pos, locked: locked},
 	}
+}
+
+// f33ContCrafterDisabledMask 返回坐标处合成器的禁用槽位位掩码；没有运行时
+// 状态时为 0。只读查询，不为漏斗访问创建空的合成器运行时记录。
+func (s *Server) f33ContCrafterDisabledMask(dim world.Dimension, pos [3]int) uint16 {
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.containerMu.Lock()
+	container := s.containers[key]
+	s.containerMu.Unlock()
+	if container == nil || container.crafter == nil {
+		return 0
+	}
+	container.crafter.mu.Lock()
+	defer container.crafter.mu.Unlock()
+	return container.crafter.disabled
 }
 
 // crafterTransferCommit 把漏斗改动写回合成器方块实体的 9 个输入槽，
@@ -351,12 +417,36 @@ type chestEntityTransferCommit struct {
 	server *Server
 	dim    world.Dimension
 	pos    [3]int
-	def    *containerDef
+	// pos2/doubleChest 标记双箱的副箱；false 时 pos2 忽略。
+	pos2        [3]int
+	doubleChest bool
+	def         *containerDef
 	// locked 为 true 时 containerTransferMu 由外层持有，close 不解锁。
 	locked bool
 }
 
 func (c *chestEntityTransferCommit) apply(target *transferTarget) {
+	w := c.server.worldFor(c.dim)
+	if w == nil {
+		return
+	}
+	if c.doubleChest {
+		half := c.def.Slots
+		for part, at := range [2][3]int{c.pos, c.pos2} {
+			entity := world.BlockEntity{
+				TypeID: c.def.BlockEntityTypeID,
+				Items:  make([]world.ContainerItem, half),
+			}
+			start := part * half
+			for i := 0; i < half && start+i < len(target.items); i++ {
+				entity.Items[i] = containerItemFromStack(target.items[start+i])
+			}
+			if err := w.SetBlockEntity(at[0], at[1], at[2], entity); err != nil {
+				slog.Error("写回双箱内容失败", "x", at[0], "y", at[1], "z", at[2], "error", err)
+			}
+		}
+		return
+	}
 	entity := world.BlockEntity{
 		TypeID: c.def.BlockEntityTypeID,
 		Items:  make([]world.ContainerItem, len(target.items)),
@@ -364,7 +454,7 @@ func (c *chestEntityTransferCommit) apply(target *transferTarget) {
 	for i, stack := range target.items {
 		entity.Items[i] = containerItemFromStack(stack)
 	}
-	if err := c.server.worldFor(c.dim).SetBlockEntity(c.pos[0], c.pos[1], c.pos[2], entity); err != nil {
+	if err := w.SetBlockEntity(c.pos[0], c.pos[1], c.pos[2], entity); err != nil {
 		slog.Error("写回容器内容失败", "x", c.pos[0], "y", c.pos[1], "z", c.pos[2], "error", err)
 	}
 }

@@ -36,6 +36,9 @@ type containerDef struct {
 	BlockEntityTypeID int32
 	// MenuType 是打开窗口时的菜单类型 ID（minecraft:menu）。
 	MenuType int32
+	// DoubleMenuType 是双箱窗口的菜单类型（原版 ChestMenu.sixRows 使用
+	// minecraft:generic_9x6，6 行 54 格）；0 表示该容器不参与双箱合并。
+	DoubleMenuType int32
 	// Slots 是容器槽位数。
 	Slots int
 	// Title 是窗口标题（纯文本；原版使用翻译键，此处直接显示名称）。
@@ -60,8 +63,10 @@ type containerDef struct {
 // 铜箱子（1.21.11）：CopperChestBlock 继承 ChestBlock，构造函数使用
 // BlockEntityType.CHEST；block_entity_type 注册表没有独立的 copper_chest
 // 条目，因此 8 个氧化/打蜡变体共用 ChestBlockEntity 与 27 格 generic_9x3
-// 菜单。这里只实现单格 27 格容器；相邻两格合并成 54 格的
-// DoubleBlockCombiner 路径未接入（与现有 minecraft:chest 的实现一致）。
+// 菜单。相邻两格同变体（同方块名）箱子与 minecraft:chest 一样通过
+// f33ContDoubleChestPartner 合并为 54 格并改用 generic_9x6 菜单（原版
+// ChestBlock 的 DoubleBlockCombiner）；gmcs 不维护 chest 的 facing/type
+// 属性，配对与槽位顺序为近似。
 const (
 	copperChestBlockName = "minecraft:copper_chest"
 	copperChestSlots     = 27
@@ -120,6 +125,13 @@ type containerState struct {
 	mob *mob
 	// merchant 非空时表示村民/流浪商人交易窗口（3 个槽位 + 玩家背包）。
 	merchant *merchantState
+	// doubleChest 标记 54 格双箱：pos 与 pos2 是两半坐标（按坐标排序的主/副），
+	// 槽位 0–26 属于 pos、27–53 属于 pos2。原版 ChestBlock 的
+	// DoubleBlockCombiner 把相邻同类型箱子合并成 CompoundContainer（6 行菜单）；
+	// gmcs 的方块状态表不含箱子的 facing/type 属性，配对规则见
+	// f33ContDoubleChestPartner（近似）。
+	doubleChest bool
+	pos2        [3]int
 	// viewers 是当前打开该容器的玩家会话。
 	viewers map[*session]struct{}
 	// windowProperties 记录每个观察者已下发的窗口属性（熔炉 4 项、酿造台
@@ -168,14 +180,28 @@ func (s *Server) resolveContainerDefs() {
 		}
 		defs[blockName] = def
 	}
+	// 双箱窗口必须使用 6 行菜单（原版 ChestMenu.sixRows → minecraft:generic_9x6）：
+	// 用 9x3 菜单发送 54 个容器槽位会让客户端按 27 格解码，协议失步。
+	f33ContSetDoubleChestMenu := func(def *containerDef) {
+		if menu, ok := registry.StaticEntryID("minecraft:menu", "minecraft:generic_9x6"); ok {
+			def.DoubleMenuType = menu
+		}
+	}
 	add("minecraft:chest", "minecraft:chest", "minecraft:generic_9x3", "Chest", 27)
 	add("minecraft:trapped_chest", "minecraft:trapped_chest", "minecraft:generic_9x3", "Trapped Chest", 27)
+	if def, ok := defs["minecraft:chest"]; ok {
+		f33ContSetDoubleChestMenu(def)
+	}
+	if def, ok := defs["minecraft:trapped_chest"]; ok {
+		f33ContSetDoubleChestMenu(def)
+	}
 	// 铜箱子：8 个氧化/打蜡变体共用同一个 ChestBlockEntity 与 27 格菜单。
 	// 所有变体共用同一个 *containerDef 指针：containerStillValid 以定义指针
 	// 判定窗口是否有效，而 CopperChestBlock.shouldChangedStateKeepBlockEntity
 	// 对 COPPER_CHESTS 标签返回 true（氧化/打蜡保留方块实体），已打开的窗口
 	// 不应因方块名变化而被关闭。
 	if def, ok := resolveContainerDef(copperChestBlockName, "minecraft:chest", "minecraft:generic_9x3", "Chest", copperChestSlots); ok {
+		f33ContSetDoubleChestMenu(def)
 		for _, name := range copperChestBlockNames {
 			if _, exists := registry.BlockStateIDs[name]; !exists {
 				slog.Warn("容器类型不可用：注册表数据缺失", "block", name)
@@ -252,6 +278,92 @@ func (s *Server) containerForState(state uint16) (*containerDef, string, bool) {
 	return def, name, ok
 }
 
+// f33ContMergeableChestBlockName 报告方块名是否参与双箱合并：普通箱子、陷阱箱与
+// 8 个铜箱子变体（原版 ChestBlock 家族；木桶/潜影盒等不合并）。
+func f33ContMergeableChestBlockName(name string) bool {
+	if name == "minecraft:chest" || name == "minecraft:trapped_chest" {
+		return true
+	}
+	_, ok := copperChestNameSet[name]
+	return ok
+}
+
+// f33ContDoubleChestPartner 返回与 (pos, name) 可合并成双箱的另一半坐标。
+//
+// 原版依据：ChestBlock.getChestType 与 DoubleBlockCombiner 只把同一方块、
+// 沿 facing 垂直轴相邻、且 type 为 left/right 的两格合并成 CompoundContainer。
+// gmcs 的方块状态表（registry.BlockPropertyStates）不包含箱子，读不到
+// facing/type 属性，因此这里按“同一方块名 + 水平相邻（Y 相同）+ 唯一候选”
+// 判定（近似）：两侧都有箱子（T 形）时不合并，避免选出与原版 left/right
+// 不同的一侧；放置路径也不写 type 属性。
+func (s *Server) f33ContDoubleChestPartner(dim world.Dimension, pos [3]int, name string) ([3]int, bool) {
+	if !f33ContMergeableChestBlockName(name) {
+		return [3]int{}, false
+	}
+	w := s.worldFor(dim)
+	if w == nil {
+		return [3]int{}, false
+	}
+	partner, ok := s.f33ContUniqueChestNeighbor(w, pos, name)
+	if !ok {
+		return [3]int{}, false
+	}
+	// 必须双向唯一：一排 3 个以上箱子时每端都只能看见中间一个邻居，但中间
+	// 能看见两个；要求邻居也只认这个方向，避免同一格被两对双箱同时占用。
+	back, ok := s.f33ContUniqueChestNeighbor(w, partner, name)
+	if !ok || back != pos {
+		return [3]int{}, false
+	}
+	return partner, true
+}
+
+// f33ContUniqueChestNeighbor 返回 pos 唯一同方块的水平邻居（Y 相同）；
+// 没有邻居或有多个邻居时 ok=false。
+func (s *Server) f33ContUniqueChestNeighbor(w *world.World, pos [3]int, name string) ([3]int, bool) {
+	var found [3]int
+	count := 0
+	for _, offset := range [4][3]int{{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}} {
+		neighbor := [3]int{pos[0] + offset[0], pos[1] + offset[1], pos[2] + offset[2]}
+		neighborName, ok := s.blockNameOf(w.BlockAtNoLoad(neighbor[0], neighbor[1], neighbor[2]))
+		if !ok || neighborName != name {
+			continue
+		}
+		found = neighbor
+		count++
+		if count > 1 {
+			return [3]int{}, false
+		}
+	}
+	return found, count == 1
+}
+
+// f33ContContainerPosLess 给出双箱主/副半格的确定顺序（X → Z）。统一排序保证
+// 从任意一半打开窗口或漏斗访问时槽位顺序一致（原版按 chest 的 type 属性区分
+// left/right，本实现不维护该属性，属于近似）。
+func f33ContContainerPosLess(a, b [3]int) bool {
+	if a[0] != b[0] {
+		return a[0] < b[0]
+	}
+	return a[2] < b[2]
+}
+
+// f33ContLoadContainerItems 把坐标处方块实体的槽位读入 dst（从 dst[0] 开始；
+// dst 长度即槽位数）。方块实体缺失时保持 dst 不变（视为空容器）。
+func (s *Server) f33ContLoadContainerItems(w *world.World, pos [3]int, dst []item.Stack) {
+	if w == nil || len(dst) == 0 {
+		return
+	}
+	state, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
+	if err != nil {
+		return
+	}
+	for i := range dst {
+		if i < len(state.Items) && !state.Items[i].IsEmpty() {
+			dst[i] = stackFromContainer(state.Items[i])
+		}
+	}
+}
+
 // openContainer 打开 (x, y, z) 处的容器：加载内容、登记视图、发送窗口数据。
 // 由会话 goroutine 调用。
 func (s *Server) openContainer(player *session, x, y, z int, def *containerDef, blockName string) {
@@ -284,26 +396,40 @@ func (s *Server) openContainer(player *session, x, y, z int, def *containerDef, 
 	}
 
 	dim := player.dimensionID()
+	// 双箱：相邻同类型箱子合并为 54 格（原版 DoubleBlockCombiner →
+	// CompoundContainer；配对规则与槽位顺序见 f33ContDoubleChestPartner）。
+	primary, secondary := [3]int{x, y, z}, [3]int{}
+	hasPartner := false
+	if partner, ok := s.f33ContDoubleChestPartner(dim, primary, blockName); ok && def.DoubleMenuType != 0 {
+		secondary, hasPartner = partner, true
+		if f33ContContainerPosLess(secondary, primary) {
+			primary, secondary = secondary, primary
+		}
+	}
 	// 与进行中的漏斗搬运事务串行化：载入内容与登记视图期间不允许搬运写回，
 	// 否则窗口内的副本会覆盖搬运结果（或反之）。
 	s.containerTransferMu.Lock()
-	state, err := s.worldFor(dim).BlockEntityAt(x, y, z)
-	if err != nil {
+	gameWorld := s.worldFor(dim)
+	if gameWorld == nil {
+		s.containerTransferMu.Unlock()
+		return
+	}
+	if _, err := gameWorld.BlockEntityAt(primary[0], primary[1], primary[2]); err != nil {
 		s.containerTransferMu.Unlock()
 		slog.Debug("无法读取容器内容", "name", player.name, "error", err)
 		return
 	}
-	items := make([]item.Stack, def.Slots)
-	for i := range items {
-		if i < len(state.Items) {
-			slot := state.Items[i]
-			if !slot.IsEmpty() {
-				items[i] = stackFromContainer(slot)
-			}
-		}
+	slots := def.Slots
+	if hasPartner {
+		slots = def.Slots * 2
+	}
+	items := make([]item.Stack, slots)
+	s.f33ContLoadContainerItems(gameWorld, primary, items[:def.Slots])
+	if hasPartner {
+		s.f33ContLoadContainerItems(gameWorld, secondary, items[def.Slots:])
 	}
 
-	container := s.registerViewer(dim, x, y, z, def, items, player)
+	container := s.registerViewerAt(dim, primary, secondary, hasPartner, def, items, player)
 	s.containerTransferMu.Unlock()
 	if def.IsFurnace {
 		container.furnace = s.registerFurnace(dim, x, y, z)
@@ -330,7 +456,12 @@ func (s *Server) openContainer(player *session, x, y, z int, def *containerDef, 
 	player.windowID = player.nextWindowID()
 	player.windowState = 0
 
-	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, def.MenuType, def.Title)); err != nil {
+	menuType := def.MenuType
+	if container.doubleChest {
+		// 双箱使用 6 行菜单（原版 ChestMenu.sixRows → generic_9x6）。
+		menuType = def.DoubleMenuType
+	}
+	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, menuType, def.Title)); err != nil {
 		return
 	}
 	s.sendContainerContent(player, container)
@@ -367,15 +498,55 @@ func (s *Server) releaseCursor(player *session) {
 }
 
 // registerViewer 把玩家加入容器的观察者集合；容器已在打开状态时复用同一状态。
+// 该入口用于不合并的单格容器（测试与既有调用方保持原签名）。
 func (s *Server) registerViewer(dim world.Dimension, x, y, z int, def *containerDef, items []item.Stack, player *session) *containerState {
-	key := containerKey{dim: dim, x: x, y: y, z: z}
+	return s.registerViewerAt(dim, [3]int{x, y, z}, [3]int{}, false, def, items, player)
+}
+
+// registerViewerAt 登记容器观察者；hasSecondary 为真时把双箱的两半坐标都映射到
+// 同一份 54 格状态，因此从任意一半打开窗口/漏斗访问都会命中同一权威副本
+// （原版 CompoundContainer 的两半共享查看者计数与内容）。
+// 若该坐标已有单箱窗口（例如另一半窗口仍开着），复用已有状态而不创建第二份
+// 副本（此时窗口降级为 27 格，避免物品复制）。
+func (s *Server) registerViewerAt(dim world.Dimension, primary, secondary [3]int, hasSecondary bool, def *containerDef, items []item.Stack, player *session) *containerState {
+	primaryKey := containerKey{dim: dim, x: primary[0], y: primary[1], z: primary[2]}
+	secondaryKey := containerKey{dim: dim, x: secondary[0], y: secondary[1], z: secondary[2]}
+
 	s.containerMu.Lock()
-	container := s.containers[key]
+	container := s.containers[primaryKey]
+	if container == nil && hasSecondary {
+		container = s.containers[secondaryKey]
+	}
+	if container != nil {
+		// 已关闭（方块被破坏/爆炸）的副本不能复用：否则新窗口会拿到
+		// closed=true 的旧 54 格状态并在第一次点击时立即关闭。清理它
+		// 在双箱两半坐标上的映射后重新创建。
+		container.mu.Lock()
+		closed := container.closed
+		container.mu.Unlock()
+		if closed {
+			if container.doubleChest {
+				for _, at := range [][3]int{container.pos, container.pos2} {
+					key := containerKey{dim: dim, x: at[0], y: at[1], z: at[2]}
+					if s.containers[key] == container {
+						delete(s.containers, key)
+					}
+				}
+			}
+			container = nil
+		}
+	}
 	if container == nil || container.crafter != nil {
 		// 该坐标可能残留合成器的运行时状态（合成器不是可打开的容器）：
 		// 新的容器窗口必须使用全新的窗口状态。
-		container = &containerState{dim: dim, pos: [3]int{x, y, z}, def: def, slots: items, viewers: make(map[*session]struct{})}
-		s.containers[key] = container
+		container = &containerState{
+			dim: dim, pos: primary, def: def, slots: items, viewers: make(map[*session]struct{}),
+			doubleChest: hasSecondary, pos2: secondary,
+		}
+		s.containers[primaryKey] = container
+		if hasSecondary {
+			s.containers[secondaryKey] = container
+		}
 	}
 	s.containerMu.Unlock()
 
@@ -383,10 +554,14 @@ func (s *Server) registerViewer(dim world.Dimension, x, y, z int, def *container
 	container.viewers[player] = struct{}{}
 	// 重新登记观察者时丢弃旧属性记录：新窗口必须重新收到全部属性。
 	delete(container.windowProperties, player)
+	pos, pos2, doubleChest := container.pos, container.pos2, container.doubleChest
 	container.mu.Unlock()
 	// 陷阱箱打开时向相邻方块/红石供电（原版 ChestBlockEntity.startOpen →
 	// level.updateNeighborsAt，TrappedChestBlock.getSignal 读取打开人数）。
-	s.updateTrappedChestSignal(dim, [3]int{x, y, z})
+	s.updateTrappedChestSignal(dim, pos)
+	if doubleChest {
+		s.updateTrappedChestSignal(dim, pos2)
+	}
 	return container
 }
 
@@ -600,6 +775,14 @@ func (s *Server) closeContainer(player *session, sendClose bool) {
 		if s.containers[key] == container {
 			delete(s.containers, key)
 		}
+		// 双箱的两半坐标都映射到同一状态，必须一并删除；否则再次打开时会
+		// 复用已关闭的 54 格副本（幽灵窗口）。
+		if container.doubleChest {
+			partnerKey := containerKey{dim: container.dim, x: container.pos2[0], y: container.pos2[1], z: container.pos2[2]}
+			if s.containers[partnerKey] == container {
+				delete(s.containers, partnerKey)
+			}
+		}
 		s.containerMu.Unlock()
 	}
 	if sendClose {
@@ -612,6 +795,9 @@ func (s *Server) closeContainer(player *session, sendClose bool) {
 	// 调用 level.updateNeighborsAt 让相邻红石重新读取 getSignal。
 	if empty && !closed && container.vehicle == nil && container.mob == nil && container.merchant == nil {
 		s.updateTrappedChestSignal(container.dim, container.pos)
+		if container.doubleChest {
+			s.updateTrappedChestSignal(container.dim, container.pos2)
+		}
 	}
 }
 
@@ -627,11 +813,32 @@ func (s *Server) destroyContainer(dim world.Dimension, breaker *session, x, y, z
 	if s.containers[key] == container {
 		delete(s.containers, key)
 	}
+	if container != nil && container.doubleChest {
+		// 双箱两半坐标映射到同一状态；破坏任意一半都要注销两个键（被破坏的
+		// 那一半可能就是副箱 pos2，不能只按 pos2 删除）。
+		for _, at := range [][3]int{container.pos, container.pos2} {
+			partnerKey := containerKey{dim: dim, x: at[0], y: at[1], z: at[2]}
+			if s.containers[partnerKey] == container {
+				delete(s.containers, partnerKey)
+			}
+		}
+	}
 	s.containerMu.Unlock()
 
+	var (
+		doubleContents []item.Stack
+		doublePrimary  [3]int
+		doublePartner  [3]int
+	)
 	if container != nil {
 		container.mu.Lock()
 		container.closed = true
+		if container.doubleChest {
+			// 双箱：54 格内容全部属于同一个 CompoundContainer，破坏一半时
+			// 先拷出全部内容（后续清空副本不会丢失）。
+			doublePrimary, doublePartner = container.pos, container.pos2
+			doubleContents = append([]item.Stack(nil), container.slots...)
+		}
 		// 内容已掉落到世界：清空服务器侧副本，关闭窗口时不会写回物品。
 		switch {
 		case container.hopper != nil:
@@ -677,6 +884,29 @@ func (s *Server) destroyContainer(dim world.Dimension, breaker *session, x, y, z
 			s.closeContainer(breaker, true)
 		}
 		s.broadcastContainerAction(container, false, nil)
+	}
+	if container != nil && container.doubleChest {
+		// 双箱：原版破坏任意一半会连带破坏另一半并掉落 54 格内容
+		// （ChestBlock.onRemove → DoubleBlockCombiner）。gmcs 不联动破坏另一半
+		// 方块，但必须把合并库存全部掉落到被破坏的半格中心并清除两半的方块
+		// 实体，否则窗口里的物品会直接丢失（近似：另一半方块保留为空箱子）。
+		w := s.worldFor(dim)
+		if w != nil {
+			for _, stack := range doubleContents {
+				if stack.IsEmpty() {
+					continue
+				}
+				vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+				vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
+				s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, vx, 0.2, vz, itemPickupDelayPlayer)
+			}
+			for _, pos := range [][3]int{doublePrimary, doublePartner} {
+				if err := w.RemoveBlockEntity(pos[0], pos[1], pos[2]); err != nil {
+					slog.Error("清除双箱方块实体失败", "x", pos[0], "y", pos[1], "z", pos[2], "error", err)
+				}
+			}
+		}
+		return
 	}
 	if !def.IsShulkerBox {
 		s.dropContainerContents(dim, x, y, z, def)
@@ -972,6 +1202,7 @@ func (s *Server) broadcastContainerAction(container *containerState, open bool, 
 	}
 	container.mu.Lock()
 	viewers := len(container.viewers)
+	doubleChest, pos2 := container.doubleChest, container.pos2
 	container.mu.Unlock()
 
 	var paramA uint8
@@ -980,6 +1211,12 @@ func (s *Server) broadcastContainerAction(container *containerState, open bool, 
 	}
 	paramB := uint8(min(viewers, 255))
 	packet := protocol.EncodeBlockAction(container.pos[0], container.pos[1], container.pos[2], paramA, paramB, blockID)
+	// 双箱两半各自播放开合动画（原版 ChestBlock.triggerEvent 对 CompoundContainer
+	// 的两个 BlockEntity 分别广播 Block Action）。
+	var partnerPacket []byte
+	if doubleChest {
+		partnerPacket = protocol.EncodeBlockAction(pos2[0], pos2[1], pos2[2], paramA, paramB, blockID)
+	}
 	// 只发给同维度附近的玩家（距离与方块更新一致）。
 	cx := float64(container.pos[0]) + 0.5
 	cz := float64(container.pos[2]) + 0.5
@@ -992,6 +1229,9 @@ func (s *Server) broadcastContainerAction(container *containerState, open bool, 
 			continue
 		}
 		other.tryWrite(packet)
+		if partnerPacket != nil {
+			other.tryWrite(partnerPacket)
+		}
 	}
 }
 
@@ -1172,16 +1412,41 @@ func (s *Server) flushContainer(container *containerState) {
 		}
 		return
 	}
-	items := make([]world.ContainerItem, len(container.slots))
-	for i, stack := range container.slots {
-		items[i] = containerItemFromStack(stack)
-	}
 	dim := container.dim
 	pos := container.pos
 	typeID := container.def.BlockEntityTypeID
+	doubleChest, pos2 := container.doubleChest, container.pos2
+	half := container.def.Slots
+	slots := append([]item.Stack(nil), container.slots...)
 	container.mu.Unlock()
 
-	if err := s.worldFor(dim).SetBlockEntity(pos[0], pos[1], pos[2], world.BlockEntity{
+	gameWorld := s.worldFor(dim)
+	if gameWorld == nil {
+		return
+	}
+	if doubleChest {
+		// 双箱：前 def.Slots 个槽位写回主箱，后 def.Slots 个写回副箱
+		// （原版 CompoundContainer 的两半各自持有 27 格 BlockEntity 库存）。
+		for part, target := range [2][3]int{pos, pos2} {
+			items := make([]world.ContainerItem, half)
+			start := part * half
+			for i := 0; i < half && start+i < len(slots); i++ {
+				items[i] = containerItemFromStack(slots[start+i])
+			}
+			if err := gameWorld.SetBlockEntity(target[0], target[1], target[2], world.BlockEntity{
+				TypeID: typeID,
+				Items:  items,
+			}); err != nil {
+				slog.Error("保存双箱内容失败", "x", target[0], "y", target[1], "z", target[2], "error", err)
+			}
+		}
+		return
+	}
+	items := make([]world.ContainerItem, len(slots))
+	for i, stack := range slots {
+		items[i] = containerItemFromStack(stack)
+	}
+	if err := gameWorld.SetBlockEntity(pos[0], pos[1], pos[2], world.BlockEntity{
 		TypeID: typeID,
 		Items:  items,
 	}); err != nil {
@@ -1262,11 +1527,30 @@ func (b containerSlotBacking) Set(index int, stack item.Stack) {
 // Supported 报告槽位是否可交互。
 func (b containerSlotBacking) Supported(int) bool { return true }
 
+// f33ContContainerSlotCount 返回窗口里容器自身占用的槽位数（其后的槽位都是
+// 玩家物品栏）。正常路径取 len(slots)（双箱为 54、骑乘容器含 2 个装备槽）；
+// 测试可能只构造 def 而不填 slots，此时退回 def.Slots。
+func (b containerSlotBacking) f33ContContainerSlotCount() int {
+	if n := len(b.container.slots); n > 0 {
+		return n
+	}
+	if b.container.def != nil {
+		return b.container.def.Slots
+	}
+	return 0
+}
+
 // CanPlace 限制信标支付槽只能放入支付物品（原版 BeaconMenu 支付槽 mayPlace），
 // 潜影盒槽拒绝嵌套潜影盒（原版 ShulkerBoxBlockEntity.canPlaceItem），
 // 并限制骑乘容器前两格：鞍槽只接受鞍，body 槽只接受该生物可装备的
 // 马铠/羊驼地毯。
 func (b containerSlotBacking) CanPlace(slot int, stack item.Stack) bool {
+	// 原版容器槽位的 canPlaceItem 只约束它自己的槽位；把潜影盒嵌套限制/
+	// 信标支付限制错误地应用到玩家背包，会导致窗口打开时无法把自己的
+	// 潜影盒放回背包（边界 bug）。
+	if slot < 0 || slot >= b.f33ContContainerSlotCount() {
+		return true
+	}
 	if b.container.def.IsShulkerBox && isShulkerBoxItem(stack.ItemID) {
 		return false
 	}

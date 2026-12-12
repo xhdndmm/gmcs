@@ -44,8 +44,8 @@ import (
 //   - 传送冷却随方块实体持久化（原版 TransferCooldown）；
 //   - 实体容器已覆盖漏斗矿车/箱子矿车/箱子船（见 hopper_part2.go 的
 //     acquireVehicleTransfer）；特殊/处理型容器覆盖熔炉/酿造台/堆肥桶/
-//     雕纹书架/唱片机/讲台/合成器（合成器只允许插入 9 个输入槽）；信标
-//     按原版不是 Container，不参与漏斗搬运；
+//     雕纹书架/唱片机/讲台/合成器（合成器只允许插入 9 个输入槽，且禁用
+//     槽位不接受插入）；信标按原版不是 Container，不参与漏斗搬运；
 //   - 与漏斗矿车/箱子船的交互是快照事务：吞吐与逐 tick 原版调度仍有差异；
 //   - 漏斗被破坏时按容器处理（掉落内容），不实现“物品留在原地的特殊顺序”；
 //   - 掉落物收集顺序按实体 ID 升序（原版按区块实体列表顺序）。
@@ -690,8 +690,10 @@ const (
 )
 
 // transferSlotIndices 是槽位下标表（供箱子类/漏斗返回全部槽位）。
-var transferSlotIndices = func() [27]int {
-	var table [27]int
+// 长度取双箱的 54 格（原版 CompoundContainer 两半拼接）；单箱/漏斗等
+// 目标用切片截断到实际槽位数。
+var transferSlotIndices = func() [54]int {
+	var table [54]int
 	for i := range table {
 		table[i] = i
 	}
@@ -707,6 +709,10 @@ type transferTarget struct {
 	// isShulkerBox 标记目标为潜影盒：原版 ShulkerBoxBlockEntity.canPlaceItem
 	// 拒绝把潜影盒放进潜影盒（避免递归存储）。
 	isShulkerBox bool
+	// disabledSlots 是合成器输入槽的禁用位掩码（bit i = 输入槽 i）。原版
+	// CrafterBlockEntity.canPlaceItem 对禁用槽位返回 false，漏斗/投掷器不得
+	// 向被开关关闭的合成器槽位插入物品。
+	disabledSlots uint16
 	// touched 记录被修改的槽位下标。
 	touched []int
 	// inner 是具体目标的提交逻辑。
@@ -873,8 +879,11 @@ func (t *transferTarget) canPlace(index int, stack item.Stack) bool {
 		// （成书/书与笔），每槽 1 本由 slotStackLimit 负责。
 		return index == 0 && isLecternBook(stack)
 	case transferCrafter:
-		// 9 个输入槽接受任意物品（原版 CrafterBlockEntity.canPlaceItem）。
-		return index >= 0 && index < crafterInputSlots
+		// 9 个输入槽接受任意物品，但禁用槽位除外（原版
+		// CrafterBlockEntity.canPlaceItem → !isSlotDisabled(slot)）；槽位 9
+		// （输出槽）不在 getSlotsForFace 中，此处也用下标排除。
+		return index >= 0 && index < crafterInputSlots &&
+			t.disabledSlots&(uint16(1)<<uint(index)) == 0
 	}
 	return true
 }
