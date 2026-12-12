@@ -1003,6 +1003,55 @@ const (
 	witchDrinkSoundName          = "minecraft:entity.witch.drink"
 )
 
+// 女巫远程攻击（原版 daj.a(chl,float)，Witch.performRangedAttack）使用的
+// potion_contents 编码。registry 中的药水 id 从 0 开始，物品组件/网络使用
+// 1-based 编码，因此统一 +1（与 potions.go 的 registryPotionHarming 一致）。
+const (
+	aiWitchPotionSlowness = registry.PotionSlowness + 1
+	aiWitchPotionPoison   = registry.PotionPoison + 1
+	aiWitchPotionWeakness = registry.PotionWeakness + 1
+)
+
+// aiWitchAttackTarget 是女巫远程攻击选择药水所需的目标状态快照。distance
+// 是原版 performRangedAttack 使用的水平距离 sqrt(dx²+dz²)，不是包含 Y 的
+// 三维距离；gmcs 用索敌时的水平距离近似（未叠加目标 delta movement）。
+type aiWitchAttackTarget struct {
+	health      float32
+	distance    float64
+	hasPoison   bool
+	hasSlowness bool
+	hasWeakness bool
+}
+
+// aiWitchAttackPotion 按 1.21.11 daj.a(chl,float)（Witch.performRangedAttack）
+// 的字节码分支顺序选择喷溅药水：
+//
+//  1. 默认 HARMING（dns.A）；
+//  2. 目标 instanceof Raider 时：目标生命 <=4 用 HEALING（dns.y），否则
+//     REGENERATION（dns.F），并清空当前目标；gmcs 女巫只把玩家作为远程目标，
+//     玩家不满足 Raider 分支，因此这里不建模；
+//  3. 水平距离 >=8 且目标没有缓慢 -> SLOWNESS（dns.q）；
+//  4. 目标生命 >=8 且目标没有中毒 -> POISON（dns.C）；
+//  5. 水平距离 <=3、目标没有虚弱且 nextFloat() <0.25 -> WEAKNESS（dns.L）；
+//  6. 其余 HARMING。
+//
+// 注意：原版没有“不死生物 -> healing”分支（healing 只用于生命 <=4 的袭击者
+// 队友），因此这里也不做不死生物特判。weaknessRoll 是调用方按原版短路顺序
+// 只在进入虚弱分支时消耗的 [0,100) 随机数，用 nextInt(100)<25 近似
+// nextFloat()<0.25。
+func aiWitchAttackPotion(target aiWitchAttackTarget, weaknessRoll int) int32 {
+	if target.distance >= 8 && !target.hasSlowness {
+		return aiWitchPotionSlowness
+	}
+	if target.health >= 8 && !target.hasPoison {
+		return aiWitchPotionPoison
+	}
+	if target.distance <= 3 && !target.hasWeakness && weaknessRoll < 25 {
+		return aiWitchPotionWeakness
+	}
+	return registryPotionHarming
+}
+
 // witchEyeInWater 对应原版 Entity.isEyeInFluid(FluidTags.WATER)：要求眼位
 // 所在方块的流体覆盖到眼睛高度（不是“身体在水中”），gmcs 用眼位方块是水近似。
 func witchEyeInWater(w *world.World, m *mob) bool {
@@ -1017,8 +1066,10 @@ func witchEyeInWater(w *world.World, m *mob) bool {
 // 返回 0 表示本 tick 不饮用。随机数消耗顺序也与原版一致：每个分支先掷一次
 // nextFloat()，未命中阈值才用 && 短路继续掷下一分支。
 //
-// 分支 4（有目标且距离平方 >121 时喝迅捷）不属于本实现范围：gmcs 女巫没有
-// 该分支，因此也不会消耗对应的 nextFloat()。
+// 分支 4（原版 nextFloat()<0.5、有目标、无速度效果且 distanceToSqr>121 时
+// 喝迅捷 dns.n）未实现：tickWitchDrinking 的自饮路径目前不携带目标距离，
+// 补该分支需要扩展调用接口；为避免用错误的距离近似，这里保持未实现，
+// 因此也不会消耗对应的 nextFloat()。
 // 调用方必须持有 entityMu。
 func (s *Server) witchSelfPotionChoiceLocked(m *mob, w *world.World) int32 {
 	if s.nextInt(100) < witchWaterBreathingChancePct && witchEyeInWater(w, m) &&

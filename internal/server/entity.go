@@ -3762,15 +3762,35 @@ func (s *Server) tickMobs(players []*session) {
 					}
 					if m.ShootCooldown <= 0 {
 						m.ShootCooldown = skeletonShootCooldown
-						dx, dy, dz := px-m.X, py+1.0-(m.Y+mobEyeHeight), pz-m.Z
-						distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-						if distance > 1e-3 {
-							const speed = 0.5
-							potions = append(potions, pendingPotion{
-								dim: m.Dim, x: m.X + dx/distance, y: m.Y + mobEyeHeight, z: m.Z + dz/distance,
-								vx: dx / distance * speed, vy: dy / distance * speed, vz: dz / distance * speed,
-								potionID: registryPotionHarming, itemID: splashPotionItemID(),
-							})
+						// 原版 daj.a(chl,float) 开头在 isDrinkingPotion() 为 true 时
+						// 直接返回：自饮期间不投掷。原版 RangedAttackGoal 无论
+						// performRangedAttack 是否早退都会重置 attackTime，因此这里的
+						// 冷却也照常重置。
+						if m.WitchDrinkTicks == 0 {
+							targetHealth, _, _ := nearest.player.healthStatus()
+							dx, dy, dz := px-m.X, py+1.0-(m.Y+mobEyeHeight), pz-m.Z
+							distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+							if distance > 1e-3 {
+								const speed = 0.5
+								target := aiWitchAttackTarget{
+									health: targetHealth, distance: nearestDistance,
+									hasPoison:   nearest.player.hasEffect(registry.MobEffectPoison),
+									hasSlowness: nearest.player.hasEffect(registry.MobEffectSlowness),
+									hasWeakness: nearest.player.hasEffect(registry.MobEffectWeakness),
+								}
+								// 原版 nextFloat()<0.25 只在真正进入虚弱分支时消耗：
+								// 距离<=3 排除缓慢分支，生命<8 或已中毒排除中毒分支。
+								weaknessRoll := 100
+								if target.distance <= 3 && !target.hasWeakness &&
+									(target.health < 8 || target.hasPoison) {
+									weaknessRoll = s.nextInt(100)
+								}
+								potions = append(potions, pendingPotion{
+									dim: m.Dim, x: m.X + dx/distance, y: m.Y + mobEyeHeight, z: m.Z + dz/distance,
+									vx: dx / distance * speed, vy: dy / distance * speed, vz: dz / distance * speed,
+									potionID: aiWitchAttackPotion(target, weaknessRoll), itemID: splashPotionItemID(),
+								})
+							}
 						}
 					}
 				} else if clear && nearestDistance < 3 {
