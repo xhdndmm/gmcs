@@ -173,20 +173,20 @@ func TestPlayerEquipmentAttributesNoDuplicateModifiers(t *testing.T) {
 	}
 }
 
-// TestPlayerEquipmentAttributesAttackDamageGap 记录已知限制：registry 没有
-// 逐物品攻击力数据，因此装备不会凭空生成 attack_damage 修饰符；属性本身
-// 的修饰符路径仍然可用（未来由战利品/命令或注册表数据接入）。
-func TestPlayerEquipmentAttributesAttackDamageGap(t *testing.T) {
-	player := newEquipmentAttributePlayer(t, "AttackDamageGap")
+// TestPlayerEquipmentAttributesAttackDamage 验证主手武器按
+// minecraft:attribute_modifiers 的 attack_damage 修饰符改变属性最终值
+// （钻石剑 +6 → 7），并且 /attribute 添加的修饰符仍然叠加。
+func TestPlayerEquipmentAttributesAttackDamage(t *testing.T) {
+	player := newEquipmentAttributePlayer(t, "AttackDamage")
 	player.inventory.Set(player.selectedHotbarSlot(), equipmentTestStack(t, "minecraft:diamond_sword"))
 	player.refreshEquipmentSnapshot()
 
-	if got := player.attributeValue(attrAttackDamage); got != attributeDefaultBase(attrAttackDamage) {
-		t.Fatalf("主手武器不应改变 attack_damage：got %v, want %v",
-			got, attributeDefaultBase(attrAttackDamage))
+	if got := player.attributeValue(attrAttackDamage); got != attributeDefaultBase(attrAttackDamage)+6 {
+		t.Fatalf("钻石剑的 attack_damage = %v, want %v",
+			got, attributeDefaultBase(attrAttackDamage)+6)
 	}
-	if count := equipmentAttributeModifierCount(player, attrAttackDamage); count != 0 {
-		t.Fatalf("装备派生 attack_damage 修饰符数量 = %d, want 0", count)
+	if count := equipmentAttributeModifierCount(player, attrAttackDamage); count != 1 {
+		t.Fatalf("装备派生 attack_damage 修饰符数量 = %d, want 1", count)
 	}
 
 	const modifierID = "test:attack_damage"
@@ -195,8 +195,8 @@ func TestPlayerEquipmentAttributesAttackDamageGap(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("添加 attack_damage 修饰符失败：%v", err)
 	}
-	if got := player.attributeValue(attrAttackDamage); got != attributeDefaultBase(attrAttackDamage)+4 {
-		t.Fatalf("添加修饰符后 attack_damage = %v, want %v", got, attributeDefaultBase(attrAttackDamage)+4)
+	if got := player.attributeValue(attrAttackDamage); got != attributeDefaultBase(attrAttackDamage)+6+4 {
+		t.Fatalf("添加修饰符后 attack_damage = %v, want %v", got, attributeDefaultBase(attrAttackDamage)+6+4)
 	}
 	if !player.removeAttributeModifier(attrAttackDamage, modifierID) {
 		t.Fatal("移除 attack_damage 修饰符失败")

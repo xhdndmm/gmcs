@@ -28,9 +28,24 @@ type structureDefinition struct {
 	StartHeight           structureStartHeight
 }
 
+// structureStartHeight 是原版 HeightProvider（structure 的 start_height）。
+// 1.21.11 实际使用的形式：
+//   - {"absolute": n}：绝对高度；
+//   - {"above_bottom": n}：世界底部 + n；
+//   - {"type": "minecraft:uniform", "min_inclusive": {...}, "max_inclusive": {...}}：
+//     在区间内均匀采样（trial_chambers 使用 absolute -40..-20）。
 type structureStartHeight struct {
 	Absolute    *int
 	AboveBottom *int
+	Uniform     *structureHeightRange
+}
+
+// structureHeightRange 是 uniform HeightProvider 的上下界（各是一个 VerticalAnchor）。
+type structureHeightRange struct {
+	MinAbsolute    *int
+	MinAboveBottom *int
+	MaxAbsolute    *int
+	MaxAboveBottom *int
 }
 
 type structureSetDefinition struct {
@@ -153,11 +168,30 @@ type structureRuntime struct {
 	store      *structureStartStore
 }
 
+// structureStartKey 是结构 start 的缓存键。dimension 让内存缓存与磁盘
+// 文件按维度隔离：不同维度的 noise setting/结构集会复用相同的 (set,cell)
+// 坐标，缺少维度会让下界的要塞/堡垒被末地或主世界的同名 cell 命中。
 type structureStartKey struct {
-	seed    int64
-	set     int
-	originX int
-	originZ int
+	dimension string
+	seed      int64
+	set       int
+	originX   int
+	originZ   int
+}
+
+// structureDimensionKey 返回结构缓存使用的维度标识（noise setting 名去掉
+// 命名空间；空值时回落 overworld 以兼容手工构造的键）。
+func structureDimensionKey(router *Router) string {
+	if router == nil {
+		// 未提供 Router 的调用点（测试/重启读盘路径）使用空维度；磁盘
+		// 文件名会把它映射为 overworld。
+		return ""
+	}
+	name := router.setting.Name
+	if index := strings.IndexByte(name, ':'); index >= 0 {
+		name = name[index+1:]
+	}
+	return name
 }
 
 type structureStart struct {
@@ -240,10 +274,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 				Size              int             `json:"size"`
 				MaxDistance       int             `json:"max_distance_from_center"`
 				UseExpansionHack  bool            `json:"use_expansion_hack"`
-				StartHeight       struct {
-					Absolute    *int `json:"absolute"`
-					AboveBottom *int `json:"above_bottom"`
-				} `json:"start_height"`
+				StartHeight       json.RawMessage `json:"start_height"`
 			}
 			if err := json.Unmarshal(raw, &encoded); err != nil {
 				structureRuntimeErr = err
@@ -261,7 +292,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 				MaxDistanceFromCenter: encoded.MaxDistance,
 				UseExpansionHack:      encoded.UseExpansionHack,
 			}
-			def.StartHeight = structureStartHeight{Absolute: encoded.StartHeight.Absolute, AboveBottom: encoded.StartHeight.AboveBottom}
+			def.StartHeight = parseStructureStartHeight(encoded.StartHeight)
 			var biomeNames []string
 			if json.Unmarshal(encoded.Biomes, &biomeNames) == nil {
 				// 原版结构 biomes 可以是单个标签或列表；列表时要求命中任意一个。
@@ -483,7 +514,7 @@ func (r *structureRuntime) cachePut(key structureStartKey, start *structureStart
 }
 
 func (r *structureRuntime) cachedStart(seed int64, setIndex, originX, originZ int, biomes *BiomeSource, router *Router) *structureStart {
-	key := structureStartKey{seed: seed, set: setIndex, originX: originX, originZ: originZ}
+	key := structureStartKey{dimension: structureDimensionKey(router), seed: seed, set: setIndex, originX: originX, originZ: originZ}
 	if cached, ok := r.cacheGet(key); ok {
 		return cached
 	}
@@ -591,7 +622,7 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 		return r.buildRuinedPortal(seed, originX, originZ, router)
 	}
 	if def.Type == "minecraft:buried_treasure" {
-		return r.buildBuriedTreasure(seed, originX, originZ)
+		return r.buildBuriedTreasure(seed, originX, originZ, router)
 	}
 	if def.Type == "minecraft:shipwreck" {
 		return r.buildShipwreck(seed, originX, originZ, router)
@@ -1175,6 +1206,71 @@ func rotateHorizontalOffset(x, z int, rotation templateRotation) (int, int) {
 	}
 }
 
+// parseStructureStartHeight 解析 start_height（HeightProvider）。
+// 未知/缺失时返回零值（startHeight 会回退到 64）。
+func parseStructureStartHeight(raw json.RawMessage) structureStartHeight {
+	if len(raw) == 0 || string(raw) == "null" {
+		return structureStartHeight{}
+	}
+	type verticalAnchor struct {
+		Absolute    *int `json:"absolute"`
+		AboveBottom *int `json:"above_bottom"`
+	}
+	var encoded struct {
+		Absolute     *int            `json:"absolute"`
+		AboveBottom  *int            `json:"above_bottom"`
+		Type         string          `json:"type"`
+		MinInclusive *verticalAnchor `json:"min_inclusive"`
+		MaxInclusive *verticalAnchor `json:"max_inclusive"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return structureStartHeight{}
+	}
+	height := structureStartHeight{Absolute: encoded.Absolute, AboveBottom: encoded.AboveBottom}
+	if encoded.MinInclusive != nil && encoded.MaxInclusive != nil {
+		height.Uniform = &structureHeightRange{
+			MinAbsolute:    encoded.MinInclusive.Absolute,
+			MinAboveBottom: encoded.MinInclusive.AboveBottom,
+			MaxAbsolute:    encoded.MaxInclusive.Absolute,
+			MaxAboveBottom: encoded.MaxInclusive.AboveBottom,
+		}
+	}
+	return height
+}
+
+// resolveStructureHeightAnchor 把 HeightProvider 的 VerticalAnchor 换算为绝对高度。
+func resolveStructureHeightAnchor(minY int, absolute, aboveBottom *int) (int, bool) {
+	if absolute != nil {
+		return *absolute, true
+	}
+	if aboveBottom != nil {
+		return minY + *aboveBottom, true
+	}
+	return 0, false
+}
+
+// structureUniformHeightSample 在 [lo,hi] 内确定性地采样一个高度。
+// 原版用区块随机流采样 uniform HeightProvider；这里用坐标散列，避免额外
+// 消耗 jigsaw 主随机流（否则所有 jigsaw 结构的随机序列都会整体偏移），
+// 同时保证同一结构在重载/重启后位置稳定。
+func structureUniformHeightSample(x, z, lo, hi int) int {
+	if hi <= lo {
+		return lo
+	}
+	h := uint64(int64(x))*0x9E3779B97F4A7C15 ^ uint64(int64(z))*0xC2B2AE3D27D4EB4F
+	h ^= h >> 33
+	h *= 0xFF51AFD7ED558CCD
+	h ^= h >> 33
+	return lo + int(h%uint64(hi-lo+1))
+}
+
+// projectStartHeight 把结构起点投影到指定高度图（原版各结构
+// findGenerationPoint 使用的 Heightmap.Types，如 WORLD_SURFACE_WG /
+// OCEAN_FLOOR_WG），返回第一个自由高度（高度图值 + 1）。
+func (r *structureRuntime) projectStartHeight(router *Router, heightmap string, x, z int) int {
+	return r.startHeight(router, structureDefinition{ProjectStart: heightmap}, x, z)
+}
+
 func (r *structureRuntime) startHeight(router *Router, def structureDefinition, x, z int) int {
 	if def.ProjectStart != "" || def.Type == "minecraft:end_city" {
 		key := chunkCoord{x: x >> 4, z: z >> 4}
@@ -1224,11 +1320,20 @@ func (r *structureRuntime) startHeight(router *Router, def structureDefinition, 
 		}
 		return heights[(z&15)*16+(x&15)] + 1
 	}
-	if def.StartHeight.Absolute != nil {
-		return *def.StartHeight.Absolute
+	// uniform HeightProvider（trial_chambers 的 -40..-20）：按坐标确定性地
+	// 在区间内采样，保证试炼密室位于地下而不是被兜底到海平面高度。
+	if uniform := def.StartHeight.Uniform; uniform != nil {
+		lo, okLo := resolveStructureHeightAnchor(router.setting.MinY, uniform.MinAbsolute, uniform.MinAboveBottom)
+		hi, okHi := resolveStructureHeightAnchor(router.setting.MinY, uniform.MaxAbsolute, uniform.MaxAboveBottom)
+		if okLo && okHi {
+			if hi < lo {
+				lo, hi = hi, lo
+			}
+			return structureUniformHeightSample(x, z, lo, hi)
+		}
 	}
-	if def.StartHeight.AboveBottom != nil {
-		return *def.StartHeight.AboveBottom
+	if height, ok := resolveStructureHeightAnchor(router.setting.MinY, def.StartHeight.Absolute, def.StartHeight.AboveBottom); ok {
+		return height
 	}
 	return 64
 }

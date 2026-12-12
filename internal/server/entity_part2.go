@@ -464,6 +464,14 @@ func attackPathClear(w *world.World, fromX, fromY, fromZ, toX, toY, toZ float64)
 // 击退附魔每级 +0.5 格）。调用方必须持有 entityMu；
 // 返回位置同步包（无法移动时为 nil）。
 func (s *Server) knockbackMob(m *mob, fromX, fromZ, distance float64) []byte {
+	// 原版 LivingEntity.knockback：strength *= 1 - knockback_resistance，
+	// 衰减到 0 时完全不移动（铁傀儡/监守者免疫普通击退）。
+	if resistance := mobKinds[m.Kind].knockbackResistance; resistance > 0 {
+		distance *= 1 - resistance
+	}
+	if distance <= 0 {
+		return nil
+	}
 	dx, dz := m.X-fromX, m.Z-fromZ
 	length := math.Hypot(dx, dz)
 	if length < 1e-6 {
@@ -1080,11 +1088,12 @@ func isHorseJumpMob(kind mobKind) bool {
 const mobBabyGrowTicks = 24000
 
 // isTamableMob 报告生物是否使用 TamableAnimal flags（猫/狼/鹦鹉）。
-// 豹猫也列入其中以保持既有的元数据同步布局，但它不可驯服：信任状态由
-// mob.Trusting 单独记录（见 handleInteract 的喂食分支）。
+// 豹猫不在其中：1.21.11 的 Ocelot 直接继承 Animal，索引 17 是
+// Ocelot.DATA_TRUSTING（Boolean），与 TamableAnimal 的 Byte flags 类型
+// 冲突（见 mobMetadataPackets 的 mobOcelot 分支）。
 func isTamableMob(kind mobKind) bool {
 	switch kind {
-	case mobWolf, mobCat, mobOcelot, mobParrot:
+	case mobWolf, mobCat, mobParrot:
 		return true
 	default:
 		return false
@@ -1477,12 +1486,11 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if isHorseJumpMob(m.Kind) && m.HorseStanding {
 		packets = append(packets, horseStandingMetadata(m.ID, true))
 	}
-	if m.Kind == mobWolf {
-		// 迟到跟踪的玩家需要当前生命值（原版客户端据此计算尾巴角度）与
-		// gmcs 扩展的尾巴角度字段。
-		packets = append(packets,
-			wolfHealthMetadata(m),
-			protocol.EncodeEntityMetadataFloat(m.ID, wolfTailAngleMetadataIndex, wolfTailAngle(m)))
+	if m.Kind == mobOcelot {
+		// 豹猫 DATA_TRUSTING（索引 17，Boolean）：迟到跟踪的玩家需要当前值；
+		// 类型必须是布尔而不是 Byte，否则真实客户端解码元数据时断线。
+		packets = append(packets, protocol.EncodeEntityMetadataBool(
+			m.ID, protocol.EntityMetadataOcelotTrustingIndex, m.Trusting))
 	}
 	if isTamableMob(m.Kind) {
 		var flags byte
@@ -2139,20 +2147,29 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	player.lastAttackEntityID.Store(m.ID)
 	player.lastAttackAt.Store(s.worldAge.Load())
+	// 主手武器的 attack_damage 修饰符来自装备快照；攻击前刷新一次，保证
+	// 拾取/切换后的第一击就使用正确数值。
+	player.refreshEquipmentSnapshot()
 	held := player.inventory.Get(player.selectedHotbarSlot())
-	damage := playerMeleeDamage(player)
-	// 重锤下落攻击：按落距追加额外伤害；暴击随后把基础伤害与下落加成一起
-	// 放大（数值口径见 combat_items.go 的重锤常量）。
+	// 攻击冷却蓄力（原版 Player.attack）：基础伤害按 0.2 + h²·0.8 缩放，
+	// 附魔伤害加成按 h 缩放，未满 90% 蓄力不能触发暴击/横扫。
+	charge := player.attackStrengthScale(held)
+	player.resetAttackCharge()
+	baseDamage := playerMeleeDamage(player)
+	damage := baseDamage * (0.2 + charge*charge*0.8)
+	// 重锤下落攻击：按落距追加额外伤害（数值口径见 combat_items.go 的重锤常量；
+	// 原版下落加成同样受蓄力缩放，因为它在基础伤害计算之后叠加）。
 	smashFall := player.maceSmashFallDistance(held, py)
 	if smashFall > 0 {
-		damage += maceSmashBonusDamage(smashFall)
+		damage += maceSmashBonusDamage(smashFall) * (0.2 + charge*charge*0.8)
 	}
-	// 跳跃暴击：下落中攻击造成 1.5 倍伤害（与原版一致）。
-	if player.isFalling() {
+	// 跳跃暴击：蓄力 > 90% 且下落中攻击造成 1.5 倍伤害（与原版一致）。
+	crit := charge > attackChargeCritThreshold && player.isFalling()
+	if crit {
 		damage *= playerCritMultiplier
 	}
-	// 锋利/亡灵杀手/节肢杀手（数值展开自 1.21.11 附魔数据）。
-	damage += s.meleeEnchantDamage(held, m)
+	// 锋利/亡灵杀手/节肢杀手（数值展开自 1.21.11 附魔数据），按蓄力缩放。
+	damage += s.meleeEnchantDamage(held, m) * charge
 	// 蜷缩中的犰狳按原版 Armadillo.hurt 把伤害变为 (amount-1)/2；
 	// 减到 0 时不再进入受击结算（LivingEntity.hurt 对 <=0 返回 false）。
 	if m.Kind == mobArmadillo && m.ArmadilloState != armadilloIdle {
@@ -2163,6 +2180,8 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		}
 	}
 	m.HurtCooldown = mobHurtCooldownTicks
+	// 横扫判定必须使用主目标受击（击退前）的位置。
+	centerX, centerY, centerZ := m.X, m.Y, m.Z
 	var packets [][]byte
 	// 狼铠：原版 Wolf.actuallyHurt 完全吸收伤害（生命值不变），改为消耗铠甲耐久。
 	armorAbsorbed := s.absorbWolfArmorDamage(m, damage, s.playerAttackDamageTypeID, &packets)
@@ -2277,7 +2296,6 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		if smashFall > 0 {
 			knockback += maceSmashKnockbackDistance(smashFall)
 		}
-		centerX, centerZ := m.X, m.Z
 		if packet := s.knockbackMob(m, px, pz, knockback); packet != nil {
 			// 未死亡：沿攻击者反方向击退一小段。
 			packets = append(packets, packet)
@@ -2307,8 +2325,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if smashFall > 0 {
 		player.resetFallForSmash(py)
 	}
-	// 横扫之刃：剑、非疾跑、附魔等级 > 0 时对目标附近生物造成横扫伤害。
-	s.applySweepAttack(player, held, dim, m.ID, x, y, z, px, pz)
+	// 横扫：剑、蓄力 > 90%、着地、非疾跑且未暴击时对主目标周围生物造成
+	// 横扫伤害；判定中心必须使用主目标受击（击退前）的位置。
+	s.applySweepAttack(player, held, dim, m.ID, centerX, centerY, centerZ, px, pz, baseDamage, charge, crit)
 	// 攻击消耗疲劳度（与原版一致）。
 	player.addExhaustion(playerExhaustionAttack)
 	if died {
@@ -2346,11 +2365,11 @@ func (s *Server) tryAttackMannequin(player *session, targetID int32) bool {
 }
 
 // applySweepAttack 实现横扫之刃：对主目标周围 1×0.25×1 范围内的其他生物
-// 造成 1 + 攻击力×level/(level+1) 的伤害并施加较弱击退。
-// playerMeleeDamage 返回玩家近战基础伤害，包含力量/虚弱效果
+// playerMeleeDamage 返回玩家近战基础伤害，即原版 attack_damage 属性值
+// （玩家基础 1 + 主手武器的 attack_damage 修饰符）叠加力量/虚弱效果
 // （原版 MobEffects.STRENGTH +3/级、WEAKNESS -4/级，最低 0）。
 func playerMeleeDamage(player *session) float32 {
-	damage := float32(playerAttackDamage)
+	damage := float32(player.attributeValue(attrAttackDamage))
 	if level := player.effectLevel(registry.MobEffectStrength); level > 0 {
 		damage += 3 * float32(level)
 	}
@@ -2363,15 +2382,32 @@ func playerMeleeDamage(player *session) float32 {
 	return damage
 }
 
-func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Dimension, targetID int32, targetX, targetY, targetZ, px, pz float64) {
-	level := enchantLevel(held, enchants().sweepingEdge)
-	if level <= 0 || player.sprintingStatus() {
+// applySweepAttack 实现原版 Player.attack 的横扫伤害（doSweepAttack）：
+//
+//   - 触发条件：手持剑、蓄力 > 90%、着地、未疾跑、未暴击；
+//   - 范围：主目标受击前碰撞盒向外膨胀 1.0 × 0.25 × 1.0 格内的其他生物；
+//   - 伤害 = (1 + 基础攻击力 × sweeping_damage_ratio) × 蓄力，其中
+//     sweeping_damage_ratio = level/(level+1)（未附魔为 0，即 1 点基础横扫伤害）；
+//   - 附带 0.5 倍普通击退。
+//
+// targetX/targetY/targetZ 必须是主目标受击（击退前）的位置。
+func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Dimension, targetID int32,
+	targetX, targetY, targetZ, px, pz float64, baseDamage, charge float32, crit bool) {
+	if crit || player.isFalling() || player.sprintingStatus() {
+		return
+	}
+	if charge <= attackChargeCritThreshold {
 		return
 	}
 	if name, ok := registry.ItemName(held.ItemID); !ok || !isSwordItemName(name) {
 		return
 	}
-	damage := float32(1) + playerMeleeDamage(player)*(float32(level)/float32(level+1))
+	level := enchantLevel(held, enchants().sweepingEdge)
+	ratio := float32(0)
+	if level > 0 {
+		ratio = float32(level) / float32(level+1)
+	}
+	damage := (1 + baseDamage*ratio) * charge
 	type sweepResult struct {
 		kind    mobKind
 		packets [][]byte
@@ -2384,7 +2420,9 @@ func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Di
 		if other.ID == targetID || other.Dead || other.Dim != dim {
 			continue
 		}
-		if math.Abs(other.X-targetX) > 1.0 || math.Abs(other.Z-targetZ) > 1.0 || math.Abs(other.Y-targetY) > 1.0 {
+		// 原版以目标碰撞盒 outward 1.0 × 0.25 × 1.0 判定（AABB.inflate 后
+		// intersects），gmcs 用生物中心点与同样的膨胀范围比较。
+		if math.Abs(other.X-targetX) > 1.0 || math.Abs(other.Z-targetZ) > 1.0 || math.Abs(other.Y-targetY) > 1.25 {
 			continue
 		}
 		env := mobEnvironment{dim: other.Dim, kind: other.Kind, x: other.X, z: other.Z}
@@ -2882,14 +2920,20 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 		}
 	}
 	px, py, pz, _, _ := player.playerPosition()
+	dim := player.dimensionID()
+	// 受伤动画、Damage Event 与受击音效必须广播给附近观察者（原版
+	// ServerLevel.broadcastDamageEvent/broadcastEntityEvent），否则其他玩家
+	// 看不到目标变红、也听不到受击音效。
 	if sourcePosition != nil {
 		// 受伤动画的方向：攻击者相对玩家的方向。
 		hurtYaw := float32(math.Atan2(-(sourcePosition[0]-px), sourcePosition[2]-pz) * 180 / math.Pi)
-		player.tryWrite(protocol.EncodeHurtAnimation(player.entityID, hurtYaw))
+		s.writeToNearbyPlayers(protocol.EncodeHurtAnimation(player.entityID, hurtYaw), dim, px, pz, nil)
 	}
-	player.tryWrite(protocol.EncodeDamageEvent(player.entityID, damageTypeID, sourceMobID, sourceMobID, sourcePosition))
+	s.writeToNearbyPlayers(protocol.EncodeDamageEvent(player.entityID, damageTypeID, sourceMobID, sourceMobID, sourcePosition),
+		dim, px, pz, nil)
 	player.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
-	player.tryWrite(protocol.EncodeSoundEffect(s.soundPlayerHurt, protocol.SoundCategoryPlayer, px, py, pz, 1, 1, 0))
+	s.writeToNearbyPlayers(protocol.EncodeSoundEffect(s.soundPlayerHurt, protocol.SoundCategoryPlayer, px, py, pz, 1, 1, 0),
+		dim, px, pz, nil)
 	if died {
 		s.clearVehiclePassenger(player)
 		message := player.name + " was slain by " + sourceName
@@ -2899,6 +2943,13 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 		// 原版 ServerPlayer.die：先给自己发 Player Combat Kill（显示死亡界面），
 		// 再把死亡消息广播到聊天栏。只发 System Chat 时客户端不会进入死亡界面。
 		player.tryWrite(protocol.EncodePlayerCombatKill(player.entityID, message))
+		// 其他观察者需要 Entity Event(3) 播放倒地动画，并且约 20 tick 后
+		// 尸体实体被移除（见 tickPlayerCorpses）。
+		s.writeToNearbyPlayers(protocol.EncodeEntityEvent(player.entityID, protocol.EntityEventDeath),
+			dim, px, pz, player)
+		s.writeToNearbyPlayers(protocol.EncodeEntityMetadataFloat(player.entityID, protocol.EntityMetadataHealthIndex, 0),
+			dim, px, pz, player)
+		player.corpseTicks.Store(playerCorpseTicks)
 		if s.rules.showDeathMessages.Load() {
 			s.broadcastPacket(protocol.EncodeSystemChat(message))
 		}

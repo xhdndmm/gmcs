@@ -87,8 +87,20 @@ func (s *Server) handleEffectCommand(player *session, source commandSource, argu
 			if infinite {
 				duration = -1
 			}
-			if packet := target.applyEffectWithVisibility(effectID, duration, amplifier, false, !hideParticles); packet != nil {
-				target.tryWrite(packet)
+			// 瞬时效果（瞬间治疗/瞬间伤害/饱和）在施加时立即结算，不写入
+			// 持续效果列表（原版 LivingEntity.addEffect 的 isInstantenous
+			// 分支）；数值与药水路径 applyPotionEffects 保持一致。
+			switch effectID {
+			case registry.MobEffectInstantHealth:
+				target.healImmediate(float32(int32(4) << uint(max(amplifier, 0))))
+			case registry.MobEffectInstantDamage:
+				s.damagePlayer(target, float32(int32(6)<<uint(max(amplifier, 0))), "magic", 0, s.magicDamageTypeID, nil)
+			case registry.MobEffectSaturation:
+				target.addSaturation(float32(amplifier + 1))
+			default:
+				if packet := target.applyEffectWithVisibility(effectID, duration, amplifier, false, !hideParticles); packet != nil {
+					target.tryWrite(packet)
+				}
 			}
 			health, food, saturation := target.healthStatus()
 			target.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))

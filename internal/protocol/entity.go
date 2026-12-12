@@ -251,6 +251,12 @@ const EntityMetadataPoseIndex = 6
 // （1=sitting，4=tamed）；猫/狼/鹦鹉等驯服状态使用。
 const EntityMetadataTamableFlagsIndex = 17
 
+// EntityMetadataOcelotTrustingIndex 是 1.21.11 Ocelot.DATA_TRUSTING 的
+// 元数据索引（17，类型 Boolean）。豹猫直接继承 Animal（不是
+// TamableAnimal），索引 17 是布尔值；把它按 TamableAnimal 的 Byte flags
+// 发送会让客户端解码 set_entity_data 失败并断开连接。
+const EntityMetadataOcelotTrustingIndex = 17
+
 // EntityMetadataPlayerMainHandIndex 是玩家主手字段（索引 15）。
 // 1.21.11 的 HumanoidArm 是枚举序列化器（类型 38），不是 byte。
 const EntityMetadataPlayerMainHandIndex = 15
@@ -343,6 +349,14 @@ func encodeEntityMetadataVarIntType(id int32, index uint8, dataType, value int32
 	packet = AppendVarInt(packet, value)
 	return append(packet, 0xFF)
 }
+
+// EntityMetadataHealthIndex 是 LivingEntity 的生命值字段（索引 9，Float）。
+// 玩家死亡时向观察者同步 0 以便客户端播放倒地状态。
+const EntityMetadataHealthIndex = 9
+
+// EntityMetadataArrowCountIndex 是 LivingEntity.DATA_ARROW_COUNT_ID
+// （索引 12，VarInt）：插在实体身上的箭数量。
+const EntityMetadataArrowCountIndex = 12
 
 // EntityMetadataPlayerAbsorptionIndex 是玩家吸收生命值字段（索引 17，float）。
 const EntityMetadataPlayerAbsorptionIndex = 17

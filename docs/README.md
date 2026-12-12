@@ -139,7 +139,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `world_seed` | 地形生成种子（首次启动随机生成并固定） | 随机 |
 | `world_border_size` | 世界边界边长（方块，正方形，以 0,0 为中心；0 不限制） | `0` |
 | `game_mode` | 新玩家的游戏模式（survival/creative/adventure/spectator） | `survival` |
-| `difficulty` | 世界难度（peaceful/easy/normal/hard；默认与原版 server.properties 一致为 easy） | `easy` |
+| `difficulty` | 世界难度（peaceful/easy/normal/hard；默认与原版 server.properties 一致为 easy）。与原版专用服一致：启动时该配置强制覆盖 `world/level.json` 中的旧难度，`/difficulty` 的修改只在本次运行内有效 | `easy` |
 | `difficulty_locked` | 是否锁定难度（Change Difficulty 包的 locked 标志） | `false` |
 | `spawn_monsters` | 是否在玩家附近生成敌对生物 | `true` |
 | `max_mobs` | 同时存在的生物上限（0 表示不生成） | `8` |
@@ -210,7 +210,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/effect give|clear <目标> <效果> [秒|infinite] [等级] [隐藏粒子]` | 给予或清除玩家状态效果；`infinite` 使用 -1 时长，隐藏粒子设置 visible flag；目标支持玩家名与 `@p/@a/@r/@s`（等级 2） |
 | `/enchant [<目标>] <附魔> [等级]` | 给主手物品附加附魔；目标支持玩家名与选择器（等级 2） |
 | `/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]]` | 传送自己/指定玩家到坐标或玩家；目标支持选择器，坐标支持 `~`/`^`，等级 2 |
-| `/give <物品> [数量] [目标]` | 给予自己或目标物品（带/不带 `minecraft:` 前缀；放不下时掉落；支持 `potion[potion_contents={potion:"minecraft:regeneration"}]`，目标支持选择器，等级 2） |
+| `/give <目标> <物品> [数量]` | 与原版一致的目标/物品顺序（兼容旧顺序 `/give <物品> [数量] [目标]`）；成功时返回 `Gave N [物品] to 目标`。物品带/不带 `minecraft:` 前缀均可，放不下时掉落，支持 `potion[potion_contents={potion:"minecraft:regeneration"}]`，目标支持选择器，等级 2 |
 | `/time set <day\|noon\|night\|midnight\|tick>` / `/time add <tick>` / `/time query` | 查询/修改世界时间（等级 2） |
 | `/weather <clear\|rain\|thunder> [秒]` | 设置天气（省略秒数时按原版区间随机，等级 2） |
 | `/gamerule [规则] [值]` | 查看/设置已实现的游戏规则（等级 2） |
@@ -600,6 +600,18 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   浮标落水、咬钩窗口、鱼/垃圾/宝藏战利品、经验与耐久；钩实体/雨量修正/
   逐项原版权重仍待）；已知限制：附魔统计/进度仍未实现；
   弓附魔（力量/冲击/火矢/无限）与横扫之刃已生效。
+- **近战数值（1.9+）**：空手基础攻击伤害 1，主手武器按
+  `minecraft:attribute_modifiers` 的 `attack_damage` 叠加（钻石剑 7、下界合金斧 10，
+  数据由 `tools/genregistries` 从官方 `reports/items.json` 生成）；
+  攻击按 `attack_speed` 计算冷却蓄力，伤害乘以 `0.2 + h²×0.8`，附魔加成按 `h` 缩放，
+  蓄力不足 90% 不能暴击；横扫的触发条件是剑 + 蓄力 > 90% + 着地 + 未疾跑 + 未暴击，
+  未附魔剑也造成 1 点基础横扫伤害（`1 + 攻击力×level/(level+1)`），范围以主目标
+  受击（击退前）位置为中心向外膨胀 1.0×0.25×1.0 格。
+- **击退与受击反馈**：玩家受击会收到 Set Entity Motion 击退（箭矢按水平速度 +
+  冲击附魔），其他玩家能看到受击变红动画/音效与死亡倒地（Entity Event 3），
+  死亡 20 tick 后移除尸体实体；生物按 `knockback_resistance` 衰减击退
+  （铁傀儡/监守者免疫、劫掠兽 0.75、疣猪兽/僵尸疣猪兽 0.6）并同步插箭数量
+  （`DATA_ARROW_COUNT_ID`，每 20 tick 递减）。
 - **砂轮机**（对照 1.21.11 反编译的 `GrindstoneMenu` 逐字节码移植）：右键打开
   修复/祛魔窗口（标题「Repair & Disenchant」），输入槽 2 个 + 结果槽（39 槽）；
   输入槽只接受可损坏物品或带附魔物品；同物品合并（剩余耐久相加 + 5% 上限奖励，

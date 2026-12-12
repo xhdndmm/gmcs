@@ -5,6 +5,7 @@
 package server
 
 import (
+	"log/slog"
 	"math"
 
 	"gmcs/internal/config"
@@ -21,7 +22,9 @@ import (
 //   - 框架检测为有界矩形穷举（内部宽 2–21、高 3–21），不实现原版 PortalShape
 //     的搜索顺序细节；
 //   - 目标维度没有已存在的传送门时构建 2×3 传送门与黑曜石平台（布局为简化实现）；
-//   - 已存在传送门按维度搜索：下界水平 16 格、主世界水平 128 格，垂直 ±8 格；
+//   - 已存在传送门按维度搜索：下界水平 16 格、主世界水平 128 格，整个
+//     世界高度，按 3D 距离取最近（与原版 PortalForcer 一致，见
+//     findExistingNetherPortal）；只扫描已加载区块；
 //   - 进入传送门即传送（无原版进入延迟），传送后冷却 300 tick（15 秒）防回环；
 //   - 非玩家实体（生物/掉落物）在传送门方块内停留 entityPortalDelayTicks
 //     （近似值，原版各类实体的等待时间未逐项复刻）后传送，传送后同样冷却
@@ -34,11 +37,10 @@ const (
 	// entityPortalDelayTicks 是非玩家实体在传送门方块内的进入延迟
 	// （近似值：原版不同实体的传送等待时间未逐项复刻）。
 	entityPortalDelayTicks = 20
-	// 查找已有下界传送门的水平半径：下界 16 格、主世界 128 格（原版）。
+	// 查找已有下界传送门的水平半径：下界 16 格、主世界 128 格（原版）；
+	// 垂直方向覆盖整个世界高度（原版按 3D 距离选择最近的门）。
 	portalSearchRadiusNether    = 16
 	portalSearchRadiusOverworld = 128
-	// portalSearchHeight 是查找已有下界传送门的垂直范围（方块）。
-	portalSearchHeight = 8
 	// netherScale 是主世界与下界之间的坐标缩放（原版 1:8）。
 	netherScale = 8
 	// 传送门内部尺寸范围（与原版一致：2–21 宽、3–21 高）。
@@ -646,24 +648,32 @@ func (s *Server) findExistingNetherPortal(w *world.World, x, y, z int) (float64,
 	if w.Dimension() == world.DimensionNether {
 		searchRadius = portalSearchRadiusNether
 	}
+	// 原版 PortalForcer.findClosestPortalPosition：在目标坐标水平半径
+	// 128（主世界）/16（下界）格、**整个世界高度**的范围内找最近的可用
+	// 传送门方块（按 3D 直线距离）；只有下方不是传送门方块的“底层”门方块
+	// 参与距离计算。gmcs 只扫描已加载区块（section 调色板预筛，代价很低）；
+	// 目标位置所在区块先加载，避免“刚建好的门还没加载就被判定不存在”而
+	// 反复生成新门。
+	targetChunkX, targetChunkZ := floorDiv16(x), floorDiv16(z)
+	if _, err := w.Chunk(targetChunkX, targetChunkZ); err != nil {
+		slog.Warn("加载传送门目标区块失败", "dimension", w.Dimension(), "error", err)
+	}
+	positions := w.BlockStatePositionsInRadius(x, z, searchRadius, isNetherPortalState)
 	bestX, bestY, bestZ := 0, 0, 0
 	bestDistance := math.MaxFloat64
-	for dy := -portalSearchHeight; dy <= portalSearchHeight; dy++ {
-		scanY := y + dy
-		if _, ok := world.SectionIndex(scanY); !ok {
+	for _, pos := range positions {
+		// 只统计“底层”门方块（原版 isActivePortal：下方相同位置的方块
+		// 不是同一方块类型时该门方块才是候选）。
+		if isNetherPortalState(w.BlockAtNoLoad(pos[0], pos[1]-1, pos[2])) {
 			continue
 		}
-		for dx := -searchRadius; dx <= searchRadius; dx++ {
-			for dz := -searchRadius; dz <= searchRadius; dz++ {
-				if !isNetherPortalState(w.BlockAtNoLoad(x+dx, scanY, z+dz)) {
-					continue
-				}
-				distance := math.Hypot(float64(dx), float64(dz)) + math.Abs(float64(dy))*0.5
-				if distance < bestDistance {
-					bestDistance = distance
-					bestX, bestY, bestZ = x+dx, scanY, z+dz
-				}
-			}
+		dx := float64(pos[0] - x)
+		dy := float64(pos[1] - y)
+		dz := float64(pos[2] - z)
+		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if distance < bestDistance {
+			bestDistance = distance
+			bestX, bestY, bestZ = pos[0], pos[1], pos[2]
 		}
 	}
 	if bestDistance == math.MaxFloat64 {
@@ -680,6 +690,14 @@ func (s *Server) findExistingNetherPortal(w *world.World, x, y, z int) (float64,
 		bestY--
 	}
 	return float64(bestX) + 0.5, float64(bestY), float64(bestZ) + 0.5, true
+}
+
+// floorDiv16 返回方块坐标所在区块坐标（向下取整除法）。
+func floorDiv16(coord int) int {
+	if coord >= 0 {
+		return coord / world.SectionSize
+	}
+	return -((-coord + world.SectionSize - 1) / world.SectionSize)
 }
 
 // buildNetherPortal 在目标维度构建一个 2×3 的下界传送门与黑曜石平台，

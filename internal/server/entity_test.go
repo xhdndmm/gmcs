@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -336,11 +337,17 @@ func TestMobCombatFlow(t *testing.T) {
 		t.Fatalf("player health = %v, want %v", health, want)
 	}
 
-	// 攻击 5 次（每次 4 点）击杀僵尸；生物有 0.5 秒受击无敌帧，两次攻击之间推进 tick。
-	for hit := 0; hit < 4; hit++ {
+	// 手持钻石剑攻击（基础 7 点）：3 次命中（21 点）击杀 20 点生命的僵尸；
+	// 生物有 0.5 秒受击无敌帧，两次攻击之间推进 tick 以充满攻击冷却。
+	player.inventory.Set(player.selectedHotbarSlot(), item.Stack{
+		ItemID: mustItemID(t, "minecraft:diamond_sword"), Count: 1,
+	})
+	for hit := 0; hit < 2; hit++ {
 		sendAttack(t, conn, mob.ID)
 		expectPlayPacket(t, conn, protocol.PlayPacketIDHurtAnimation)
-		for i := 0; i < mobHurtCooldownTicks; i++ {
+		// 推进足够 tick：受击无敌帧 10 tick、钻石剑攻击冷却 12.5 tick，
+		// 少推进会让下一击的蓄力倍率不足（原版 1.9+ 行为）。
+		for i := 0; i < 20; i++ {
 			instance.tick()
 		}
 	}

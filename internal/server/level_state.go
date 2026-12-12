@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/world"
 )
 
@@ -119,7 +120,20 @@ func (s *Server) loadLevelState() error {
 	s.weather.oThunderLevel = s.weather.thunderLevel
 	s.weatherMu.Unlock()
 	s.rainingFlag.Store(state.Raining)
-	if state.Difficulty != nil && *state.Difficulty >= 0 && *state.Difficulty <= 3 {
+	// 难度：与原版专用服一致，gmcs.json 的 difficulty 在启动时强制生效
+	// （DedicatedServer.forceDifficulty → setDifficulty(properties.difficulty, true)，
+	// 连 difficulty_locked 都会被忽略）。/difficulty 的修改只在本进程内有效，
+	// 重启后回到配置值；存档里的旧值只用于提示，不再覆盖配置。
+	if configured, hasConfigured := config.DifficultyID(s.config.Difficulty); hasConfigured {
+		s.difficulty.Store(uint32(configured))
+		if state.Difficulty != nil && *state.Difficulty >= 0 && *state.Difficulty <= 3 &&
+			*state.Difficulty != int(configured) {
+			savedName, _ := config.DifficultyName(config.Difficulty(*state.Difficulty))
+			configuredName, _ := config.DifficultyName(configured)
+			slog.Info("以配置中的 difficulty 覆盖存档难度",
+				"configured", configuredName, "saved", savedName)
+		}
+	} else if state.Difficulty != nil && *state.Difficulty >= 0 && *state.Difficulty <= 3 {
 		s.difficulty.Store(uint32(*state.Difficulty))
 	}
 	if state.BorderSize != nil && *state.BorderSize >= 0 {
@@ -133,6 +147,13 @@ func (s *Server) loadLevelState() error {
 		s.borderMu.Lock()
 		s.borderCenterX, s.borderCenterZ, s.borderHalfSize = cx, cz, *state.BorderSize/2
 		s.borderMu.Unlock()
+		// 世界边界没有 server.properties 对应项：运行时 /worldborder 的修改
+		// 会被持久化并优先于 gmcs.json 的初始值，这里明确提示，避免
+		// “改了配置却没生效”的困惑。
+		if configured := float64(s.config.WorldBorderSize); configured > 0 && configured != *state.BorderSize {
+			slog.Info("存档中的世界边界覆盖了配置的初始值",
+				"configured", configured, "saved", *state.BorderSize)
+		}
 	}
 	if state.BorderDamageAmount != nil && *state.BorderDamageAmount >= 0 {
 		s.borderMu.Lock()

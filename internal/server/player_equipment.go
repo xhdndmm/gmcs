@@ -60,12 +60,26 @@ var playerArmorEquipmentSlots = [...]struct {
 
 // equipmentAttributeModifiers 汇总当前装备派生的属性修饰符。
 //
-// 已知限制：registry 只提供护甲值与韧性，没有逐物品攻击力数据（
-// combat_items.go 的既知近似也说明重锤等武器暂时沿用 playerAttackDamage），
-// 因此主手暂不提供 attack_damage 装备修饰符；这里不硬编码未经注册表
-// 数据验证的武器数值。每个槽位使用固定修饰符 ID，装备刷新时替换而不是累积。
+// 主手武器按 registry.ItemCombatStats（reports/items.json 的
+// minecraft:attribute_modifiers）提供 attack_damage 修饰符：玩家属性基础值
+// 为 1，钻石剑 +6 → 7、下界合金斧 +9 → 10，与原版一致。攻击速度不进入
+// 属性系统（gmcs 没有 attack_speed 属性），由 player_combat.go 直接按物品
+// 读取。每个槽位使用固定修饰符 ID，装备刷新时替换而不是累积。
 func equipmentAttributeModifiers(stacks *[protocol.EquipmentSlotCount]item.Stack) []equipmentAttributeModifier {
-	modifiers := make([]equipmentAttributeModifier, 0, len(playerArmorEquipmentSlots)*2)
+	modifiers := make([]equipmentAttributeModifier, 0, len(playerArmorEquipmentSlots)*2+1)
+	if mainHand := stacks[protocol.EquipmentMainHand]; !mainHand.IsEmpty() {
+		if stat, ok := registry.ItemCombatStat(mainHand.ItemID); ok && stat.AttackDamage != 0 {
+			modifiers = append(modifiers, equipmentAttributeModifier{
+				Attribute: attrAttackDamage,
+				Modifier: attributeModifier{
+					ID:        equipmentAttributeModifierID("mainhand", attrAttackDamage),
+					Name:      "Main hand attack damage",
+					Amount:    float64(stat.AttackDamage),
+					Operation: attributeAdd,
+				},
+			})
+		}
+	}
 	for _, armorSlot := range playerArmorEquipmentSlots {
 		stack := stacks[armorSlot.slot]
 		if stack.IsEmpty() {

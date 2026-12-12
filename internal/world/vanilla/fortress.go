@@ -157,9 +157,11 @@ func (r *structureRuntime) buildRuinedPortal(seed int64, originX, originZ int, r
 	}
 	x := originX*16 + 8
 	z := originZ*16 + 8
-	y := r.startHeight(router, structureDefinition{Type: "minecraft:ruined_portal"}, x, z)
-	if y < 32 || y > 110 {
-		y = 64
+	// 主世界的废弃传送门原版投影到 WORLD_SURFACE_WG；下界变体继续使用
+	// 固定高度（下界表面高度图包含基岩顶盖，直接投影会落到天花板）。
+	y := 64
+	if router.setting.Name != "minecraft:nether" {
+		y = r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z)
 	}
 	rotation := templateRotation(random.nextIntBounded(4))
 	mirror := random.nextBoolean()
@@ -169,10 +171,11 @@ func (r *structureRuntime) buildRuinedPortal(seed int64, originX, originZ int, r
 
 // buildBuriedTreasure 在沙滩地下放置一个带官方 buried_treasure 战利品的箱子。
 // 原版 BuriedTreasureStructure 只是一个单方块结构，没有模板拼装。
-func (r *structureRuntime) buildBuriedTreasure(seed int64, originX, originZ int) *structureStart {
+func (r *structureRuntime) buildBuriedTreasure(seed int64, originX, originZ int, router *Router) *structureStart {
 	x := originX*16 + 8
 	z := originZ*16 + 8
-	y := 48
+	// 原版 BuriedTreasureStructure 埋在海床下的沙层里（OCEAN_FLOOR_WG - 3）。
+	y := r.projectStartHeight(router, "OCEAN_FLOOR_WG", x, z) - 3
 	entity := GeneratedBlockEntity{
 		Type: "minecraft:chest", LootTable: "minecraft:chests/buried_treasure",
 		Data: nbtCompound{"id": "minecraft:chest"},
@@ -203,10 +206,8 @@ func (r *structureRuntime) buildShipwreck(seed int64, originX, originZ int, rout
 	}
 	x := originX*16 + 8
 	z := originZ*16 + 8
-	y := r.startHeight(router, structureDefinition{Type: "minecraft:shipwreck"}, x, z)
-	if y < 32 || y > 110 {
-		y = 64
-	}
+	// 原版 ShipwreckStructure 放在海床上（OCEAN_FLOOR_WG）。
+	y := r.projectStartHeight(router, "OCEAN_FLOOR_WG", x, z)
 	rotation := templateRotation(random.nextIntBounded(4))
 	mirror := random.nextBoolean()
 	piece := makePiece(r, name, template, x, y, z, rotation, mirror, "", random)

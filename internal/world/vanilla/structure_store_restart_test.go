@@ -566,8 +566,10 @@ func TestStructureStartStoreRouterCacheDirectoryWiring(t *testing.T) {
 		t.Fatal("默认结构放置没有写入任何结构 start（缓存目录为空）")
 	}
 	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), "8623157_") || !strings.HasSuffix(entry.Name(), ".json") {
-			t.Fatalf("缓存文件名 %q 不是 <seed>_<set>_<x>_<z>.json", entry.Name())
+		// 文件名格式：<dimension>_<seed>_<set>_<x>_<z>.json（维度参与缓存键，
+		// 避免不同维度复用同名 (set, cell) 的结构起点）。
+		if !strings.HasPrefix(entry.Name(), "overworld_8623157_") || !strings.HasSuffix(entry.Name(), ".json") {
+			t.Fatalf("缓存文件名 %q 不是 <dimension>_<seed>_<set>_<x>_<z>.json", entry.Name())
 		}
 	}
 	// 关闭后：Beardifier 不再展开结构，重新生成同一区块也不会写缓存。
