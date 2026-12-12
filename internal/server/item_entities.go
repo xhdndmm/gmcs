@@ -586,6 +586,8 @@ func (s *Server) tickItems(players []*session) {
 		dim := pickup.player.dimensionID()
 		s.writeToNearbyPlayers(protocol.EncodeCollect(pickup.entityID, pickup.player.entityID, pickup.added), dim, pickup.x, pickup.z, nil)
 		s.writeToNearbyPlayers(protocol.EncodeSoundEffect(s.soundItemPickup, protocol.SoundCategoryPlayer, pickup.x, pickup.y, pickup.z, 0.2, 2.0, 0), dim, pickup.x, pickup.z, nil)
+		// 原版 ItemEntity.playerTouch 在拾取成功时发出 ENTITY_INTERACT 振动。
+		s.emitVibration(dim, pickup.x, pickup.y, pickup.z, vibrationEntityInteract)
 	}
 	if len(removals) > 0 {
 		s.broadcastPacket(protocol.EncodeEntityDestroy(removals))

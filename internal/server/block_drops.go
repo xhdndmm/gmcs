@@ -272,6 +272,8 @@ func wallVariantItem(name string) string {
 		return strings.TrimSuffix(name, "_wall_sign") + "_sign"
 	case strings.HasSuffix(name, "_wall_banner"):
 		return strings.TrimSuffix(name, "_wall_banner") + "_banner"
+	case name == copperWallTorchName:
+		return copperTorchName
 	case name == "minecraft:wall_torch":
 		return "minecraft:torch"
 	case name == "minecraft:soul_wall_torch":

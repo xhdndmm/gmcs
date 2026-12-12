@@ -14,6 +14,8 @@ import "fmt"
 
 // data component ID（reports/registries.json 的 minecraft:data_component_type）。
 const (
+	// componentCustomModelData 是 minecraft:custom_model_data（四个列表）。
+	componentCustomModelData      = 17
 	componentDyedColor            = 42
 	componentMapID                = 44
 	componentMapPostProcessing    = 46
@@ -80,6 +82,8 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 	case potionContentsComponentID:
 		_, next, err := decodePotionContents(packet, offset)
 		return next, err
+	case componentCustomModelData:
+		return decodeCustomModelData(packet, offset)
 	case componentDyedColor:
 		if offset+4 > len(packet) {
 			return offset, fmt.Errorf("truncated dyed_color")
@@ -245,6 +249,59 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 		return offset + 1, nil
 	}
 	return offset, errUnsupportedComponents
+}
+
+// decodeCustomModelData 跳过 CustomModelData.STREAM_CODEC 负载：
+// list<Float>、list<Bool>、list<String>、list<Int>，每个列表是 VarInt 条目数
+// 加对应元素（float 4 字节、bool 1 字节、string 带 VarInt 长度、int 为 VarInt）。
+func decodeCustomModelData(packet []byte, offset int) (int, error) {
+	count, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil {
+		return offset, err
+	}
+	if count < 0 || count > maxComponentListSize {
+		return offset, fmt.Errorf("invalid custom model data float count %d", count)
+	}
+	if offset+int(count)*4 > len(packet) {
+		return offset, fmt.Errorf("truncated custom model data floats")
+	}
+	offset += int(count) * 4
+
+	count, offset, err = decodeVarIntAt(packet, offset)
+	if err != nil {
+		return offset, err
+	}
+	if count < 0 || count > maxComponentListSize || offset+int(count) > len(packet) {
+		return offset, fmt.Errorf("invalid custom model data flag count %d", count)
+	}
+	offset += int(count)
+
+	count, offset, err = decodeVarIntAt(packet, offset)
+	if err != nil {
+		return offset, err
+	}
+	if count < 0 || count > maxComponentListSize {
+		return offset, fmt.Errorf("invalid custom model data string count %d", count)
+	}
+	for i := int32(0); i < count; i++ {
+		if _, offset, err = readStringAt(packet, offset); err != nil {
+			return offset, err
+		}
+	}
+
+	count, offset, err = decodeVarIntAt(packet, offset)
+	if err != nil {
+		return offset, err
+	}
+	if count < 0 || count > maxComponentListSize {
+		return offset, fmt.Errorf("invalid custom model data color count %d", count)
+	}
+	for i := int32(0); i < count; i++ {
+		if _, offset, err = decodeVarIntAt(packet, offset); err != nil {
+			return offset, err
+		}
+	}
+	return offset, nil
 }
 
 // DecodeComponentPayload 解析一个组件负载并返回结束偏移（负载不含组件 ID）。

@@ -1617,18 +1617,10 @@ func (s *Server) mutateChiseledBookshelf(dim world.Dimension, pos [3]int, mutate
 	return s.saveChiseledBookshelf(dim, pos, &slots, lastSlot)
 }
 
-// bookshelfHitSlotForFacing 返回在正面朝向 front 的雕纹书架上点击某面命中的
-// 槽位（0–5）。
-//
-// 原版 ChiseledBookShelfBlock.getHitSlot 要求点击面等于方块 facing，并按该面的
-// 局部横轴三等分、纵向两等分：y < 0.5 为下排（槽位 0–2），y ≥ 0.5 为上排
-// （槽位 3–5），列按“观察者站在正面时的从左到右”编号。这里在点击水平面与
-// front 一致时使用该映射；不一致时保留原有“被点击水平面即正面”的近似，
-// 避免改变现有交互。front 为空或非水平时退回 north。
-func bookshelfHitSlotForFacing(front string, use protocol.UseItemOn) (int, bool) {
-	if use.CursorY < 0 || use.CursorY >= 1 {
-		return 0, false
-	}
+// bookshelfColumnForFacing 返回点击位置在正面朝向 front 的方块上沿局部横轴
+// 三等分的列号（0–2，观察者站在正面时的从左到右）。front 为空或非水平时
+// 退回 north；光标落在 [0,1) 之外时返回 false。雕纹书架与架子共用这套列映射。
+func bookshelfColumnForFacing(front string, use protocol.UseItemOn) (int, bool) {
 	// blockFaceOffsets 的顺序：0 down、1 up、2 north、3 south、4 west、5 east。
 	if use.Direction >= 2 && use.Direction <= 5 {
 		face := faceNames[use.Direction]
@@ -1653,7 +1645,25 @@ func bookshelfHitSlotForFacing(front string, use protocol.UseItemOn) (int, bool)
 	if columnPos < 0 || columnPos >= 1 {
 		return 0, false
 	}
-	column := int(columnPos * chiseledBookshelfColumns)
+	return int(columnPos * chiseledBookshelfColumns), true
+}
+
+// bookshelfHitSlotForFacing 返回在正面朝向 front 的雕纹书架上点击某面命中的
+// 槽位（0–5）。
+//
+// 原版 ChiseledBookShelfBlock.getHitSlot 要求点击面等于方块 facing，并按该面的
+// 局部横轴三等分、纵向两等分：y < 0.5 为下排（槽位 0–2），y ≥ 0.5 为上排
+// （槽位 3–5），列按“观察者站在正面时的从左到右”编号。这里在点击水平面与
+// front 一致时使用该映射；不一致时保留原有“被点击水平面即正面”的近似，
+// 避免改变现有交互。front 为空或非水平时退回 north。
+func bookshelfHitSlotForFacing(front string, use protocol.UseItemOn) (int, bool) {
+	if use.CursorY < 0 || use.CursorY >= 1 {
+		return 0, false
+	}
+	column, ok := bookshelfColumnForFacing(front, use)
+	if !ok {
+		return 0, false
+	}
 	row := 0
 	if use.CursorY >= 0.5 {
 		row = 1

@@ -378,6 +378,13 @@ func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim worl
 	if !removed {
 		return
 	}
+	// 蜂箱/蜂巢：破坏时释放方块实体里的蜜蜂（原版 BeehiveBlock.playerDestroy
+	// → BeehiveBlockEntity.emptyAllLivingFromHive）；精准采集时蜜蜂随方块
+	// 保留、不释放。必须在掉落分支前结算：创造模式也要释放（原版不看游戏
+	// 模式）。
+	if name, ok := s.blockNameOf(state); ok && (name == beehiveBlockName || name == beeNestBlockName) {
+		s.releaseBeehiveBees(dim, x, y, z, player, hasSilkTouch(held) > 0)
+	}
 	if player.gameModeID() == uint8(config.GameModeCreative) {
 		// 原版：创造模式破坏不产生掉落也不损耗耐久。
 		return

@@ -679,10 +679,25 @@ func appendNestedStack(dst []byte, s Stack) []byte {
 	return dst
 }
 
+// WithRawComponents 返回应用一组原始组件补丁的副本。能用专用字段表达的
+// 组件会被提升到专用字段（见 normalizeTypedComponents），其余组件
+// （含无法用专用字段精确表达的负载，如复合文本的 custom_name）保存在
+// Stack.Components 中，由 AppendSlot 按原始字节回发。
+func (s Stack) WithRawComponents(entries []RawComponent) Stack {
+	if len(entries) == 0 {
+		return s
+	}
+	for _, entry := range entries {
+		s = s.WithComponent(entry.ID, entry.Data)
+	}
+	return s.normalizeTypedComponents()
+}
+
 // normalizeTypedComponents 返回把原始负载形式、但能用专用字段表达的组件
 // （damage/repair_cost/enchantments/potion_contents/trim/custom_name）
 // 转成专用字段的副本。无法转换的负载（如复合文本组件的 custom_name）
-// 保留原始负载不变，不静默丢弃。
+// 保留原始负载不变，不静默丢弃。默认值（0/空字符串/空列表）不提升，
+// 否则组件会被专用字段的“默认值不写出”规则吞掉。
 func (s Stack) normalizeTypedComponents() Stack {
 	if len(s.Components) == 0 {
 		return s
@@ -711,57 +726,45 @@ func (s Stack) withTypedComponent(id int32, payload []byte) (Stack, bool) {
 	switch id {
 	case damageComponentID:
 		value, ok := readNonNegativeVarInt(payload)
-		if !ok {
+		if !ok || value == 0 || s.Damage != 0 {
 			return s, false
 		}
-		if s.Damage == 0 {
-			s.Damage = value
-		}
+		s.Damage = value
 		return s, true
 	case repairCostComponentID:
 		value, ok := readNonNegativeVarInt(payload)
-		if !ok {
+		if !ok || value == 0 || s.RepairCost != 0 {
 			return s, false
 		}
-		if s.RepairCost == 0 {
-			s.RepairCost = value
-		}
+		s.RepairCost = value
 		return s, true
 	case enchantmentsComponentID, storedEnchantmentsComponentID:
 		entries, ok := readEnchantmentEntries(payload)
-		if !ok {
+		if !ok || len(entries) == 0 || len(s.Enchantments) != 0 {
 			return s, false
 		}
-		if len(s.Enchantments) == 0 {
-			s.Enchantments = entries
-		}
+		s.Enchantments = entries
 		return s, true
 	case trimComponentID:
 		material, pattern, ok := readTrimHolders(payload)
-		if !ok {
+		if !ok || s.TrimMaterial != "" || s.TrimPattern != "" {
 			return s, false
 		}
-		if s.TrimMaterial == "" && s.TrimPattern == "" {
-			s.TrimMaterial, s.TrimPattern = material, pattern
-		}
+		s.TrimMaterial, s.TrimPattern = material, pattern
 		return s, true
 	case potionContentsComponentID:
 		potionID, ok := readPotionContentsID(payload)
-		if !ok {
+		if !ok || potionID < 0 || s.PotionID != 0 {
 			return s, false
 		}
-		if s.PotionID == 0 && potionID >= 0 {
-			s.PotionID = potionID + 1
-		}
+		s.PotionID = potionID + 1
 		return s, true
 	case customNameComponentID:
 		name, ok := readPlainNBTString(payload)
-		if !ok {
+		if !ok || name == "" || s.CustomName != "" {
 			return s, false
 		}
-		if s.CustomName == "" {
-			s.CustomName = name
-		}
+		s.CustomName = name
 		return s, true
 	}
 	return s, false

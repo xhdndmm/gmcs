@@ -937,6 +937,10 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			CustomName:        record.CustomName,
 			CustomNameVisible: record.CustomNameVisible,
 		}
+		if kind == mobCopperGolem {
+			// entities.json 目前不保存氧化字段；重载后从未排程状态重新计时。
+			m.CopperWeatherAt = copperGolemWeatherAtUnset
+		}
 		if raw := strings.TrimSpace(record.LeashHolder); raw != "" {
 			if decoded, err := hex.DecodeString(raw); err == nil && len(decoded) == 16 {
 				copy(m.LeashHolder[:], decoded)

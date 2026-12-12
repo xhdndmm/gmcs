@@ -444,6 +444,7 @@ func (s *Server) tickArrows(players []*session) {
 		experienceBottleBreaks []experienceBottleBreak
 		tntArrowIgnites        []tntArrowIgnite
 		targetHits             []targetBlockHit
+		vibrations             []vibrationEvent
 	)
 
 	s.entityMu.Lock()
@@ -597,6 +598,9 @@ func (s *Server) tickArrows(players []*session) {
 				if a.Splash || a.Lingering {
 					shatters = append(shatters, potionShatter{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID, lingering: a.Lingering})
 				}
+				vibrations = append(vibrations, vibrationEvent{
+					dim: a.Dim, x: a.X, y: a.Y, z: a.Z, kind: vibrationProjectileLand,
+				})
 				continue
 			}
 			if a.X != startX || a.Y != startY || a.Z != startZ {
@@ -776,6 +780,12 @@ func (s *Server) tickArrows(players []*session) {
 		}
 
 		if hitMob || hitPlayer || hitBlock || a.Y < float64(world.WorldMinY)-16 {
+			if hitMob || hitPlayer || hitBlock {
+				// 原版 Projectile.onHit 对方块与实体命中都发出 PROJECTILE_LAND。
+				vibrations = append(vibrations, vibrationEvent{
+					dim: a.Dim, x: a.X, y: a.Y, z: a.Z, kind: vibrationProjectileLand,
+				})
+			}
 			a.DealtDamage = true
 			if a.Egg {
 				eggHatches = append(eggHatches, eggHatch{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
@@ -823,6 +833,9 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	s.entityMu.Unlock()
 
+	for _, vibration := range vibrations {
+		s.emitVibration(vibration.dim, vibration.x, vibration.y, vibration.z, vibration.kind)
+	}
 	for _, pearl := range pearls {
 		for _, player := range players {
 			if player.entityID != pearl.ownerID || player.dimensionID() != pearl.dim {

@@ -107,11 +107,18 @@ func (s *Server) dropUnsupportedAttachedBlocks(dim world.Dimension, x, y, z int)
 		if doublePlants[name] || name == "minecraft:pitcher_crop" {
 			s.removeDoublePlantPair(w, dim, pos[0], pos[1], pos[2], state)
 		}
-		if !w.SetBlockLoaded(pos[0], pos[1], pos[2], world.AirBlock) {
+		next := uint16(world.AirBlock)
+		if registry.IsWaterloggedState(state) {
+			// 含水方块失去支撑时保留水源（与 removeBlockAndBroadcast 一致）。
+			if water, ok := registry.BlockStateIDs["minecraft:water"]; ok {
+				next = water
+			}
+		}
+		if !w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 			continue
 		}
 		s.dropBlockItem(dim, state, pos[0], pos[1], pos[2], item.Empty())
-		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(world.AirBlock))
+		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 	}
 }
 
@@ -121,12 +128,22 @@ func attachedSupportOffset(state uint16, name string) (int, int, int, bool) {
 	if supportedPlants[name] {
 		return 0, -1, 0, true
 	}
+	if isCopperLanternName(name) {
+		info, ok := copperLanternStateOf(state)
+		if !ok {
+			return 0, 0, 0, false
+		}
+		if info.hanging {
+			return 0, 1, 0, true
+		}
+		return 0, -1, 0, true
+	}
 	switch name {
-	case "minecraft:torch", "minecraft:soul_torch", "minecraft:redstone_torch",
+	case copperTorchName, "minecraft:torch", "minecraft:soul_torch", "minecraft:redstone_torch",
 		"minecraft:rail", "minecraft:powered_rail", "minecraft:detector_rail",
 		"minecraft:activator_rail":
 		return 0, -1, 0, true
-	case "minecraft:wall_torch", "minecraft:soul_wall_torch", "minecraft:redstone_wall_torch",
+	case copperWallTorchName, "minecraft:wall_torch", "minecraft:soul_wall_torch", "minecraft:redstone_wall_torch",
 		"minecraft:ladder":
 		facing, ok := facingOfAttachedState(state, name)
 		if !ok {
@@ -170,6 +187,9 @@ func facingOfAttachedState(state uint16, name string) (string, bool) {
 		if facing := props["facing"]; facing != "" {
 			return facing, true
 		}
+	}
+	if name == copperWallTorchName {
+		return copperWallTorchFacingOf(state)
 	}
 	if table, ok := registry.PlacementWallTorches[name]; ok {
 		return facingFromTable(state, table, 0)

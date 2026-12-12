@@ -191,6 +191,8 @@ var fluidReplaceableNames = map[string]bool{
 	"minecraft:soul_fire":           true,
 	"minecraft:torch":               true,
 	"minecraft:wall_torch":          true,
+	"minecraft:copper_torch":        true,
+	"minecraft:copper_wall_torch":   true,
 	"minecraft:redstone_torch":      true,
 	"minecraft:redstone_wall_torch": true,
 	"minecraft:redstone_wire":       true,

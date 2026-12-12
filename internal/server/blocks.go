@@ -159,6 +159,10 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 	if name, ok := s.blockNameOf(current); ok && name == chiseledBookshelfName {
 		s.dropChiseledBookshelfContents(dim, x, y, z)
 	}
+	// 架子：掉出 3 个槽位的内容并清理方块实体。
+	if name, ok := s.blockNameOf(current); ok && isShelfBlockName(name) {
+		s.dropShelfContents(dim, x, y, z)
+	}
 	// 破坏铁砧：关闭破坏者正在使用的铁砧窗口（其他玩家的窗口在下次交互时
 	// 通过 stillValid 校验关闭；破坏位置与窗口不符时不影响）。
 	if isAnvilState(current) {
@@ -504,6 +508,11 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			}
 		}
 	}
+	// 刷子考古：手持刷子右键 suspicious_sand/suspicious_gravel 开始刷拭
+	// （原版 BrushableBlock.useItemOn；见 brush.go）。
+	if s.tryStartBrushing(player, w, dim, use, current) {
+		return
+	}
 	// 钟：右键敲响并让附近袭击者发光（原版 BellBlockEntity）。
 	if s.tryUseBell(player, w, dim, use.X, use.Y, use.Z, current) {
 		return
@@ -578,6 +587,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		}
 	}
 	if !player.sneaking {
+		// 架子：右键放入/取出物品（原版 ShelfBlock 的 BlockEntity 交互）。
+		if s.tryUseShelf(player, use, current) {
+			return
+		}
 		// 雕纹书架：右键放入/取出书（原版 ChiseledBookShelfBlock.useItemOn/useWithoutItem）。
 		if s.tryUseChiseledBookshelf(player, w, use, current) {
 			return
@@ -744,6 +757,29 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	} else {
 		return
 	}
+	// 架子：生成的放置表不含 shelf，这里按点击面/玩家水平朝向设置 facing，
+	// 并按目标位置的红石信号设置 powered（见 shelf.go 的近似说明）。
+	if isShelfBlockName(name) {
+		if oriented, ok := s.shelfPlacementState(name, state, w, [3]int{placeX, placeY, placeZ}, placeYaw, use); ok {
+			state = oriented
+		}
+	}
+	// 铜灯笼：按点击面/支撑设置 hanging；铜栏杆：按目标位置邻居设置连接。
+	// 两者的 waterlogged 由下面的通用水源放置逻辑补上。
+	if isCopperLanternName(name) {
+		oriented, ok := s.copperLanternPlacementState(w, name, [3]int{placeX, placeY, placeZ}, use)
+		if !ok {
+			return
+		}
+		state = oriented
+	}
+	if isCopperBarsName(name) {
+		oriented, ok := s.copperBarsPlacementState(w, name, [3]int{placeX, placeY, placeZ})
+		if !ok {
+			return
+		}
+		state = oriented
+	}
 	if powered, ok := poweredTrapdoorState(name, state); ok &&
 		s.bestNeighborSignal(w, [3]int{placeX, placeY, placeZ}) > 0 {
 		state = powered
@@ -818,6 +854,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	}
 	if name == turtleEggBlockName || name == cactusBlockName || name == bambooBlockName || name == kelpBlockName {
 		s.registerCrop(dim, placeX, placeY, placeZ)
+	}
+	if name == driedGhastBlockName {
+		// 干燥恶魂：开始水合计时（见 dried_ghast.go）。
+		s.registerDriedGhast(dim, [3]int{placeX, placeY, placeZ})
 	}
 	s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(state))
 	// 工作站方块：附近的无业村民会认领它并转职（原版 POI 认领的
@@ -1120,9 +1160,7 @@ func (s *Server) handleSetCreativeSlot(player *session, slot int, itemID int32, 
 		return // 与原版一致：超过堆叠上限的设置被忽略
 	}
 	stack.PotionID = potionID
-	for _, component := range components {
-		stack = stack.WithComponent(component.ID, component.Data)
-	}
+	stack = stack.WithRawComponents(components)
 	player.inventory.Set(invSlot, stack)
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(invSlot), stack.AppendSlot(nil)))
 }
@@ -1141,9 +1179,7 @@ func (s *Server) dropCreativeTrash(player *session, itemID int32, count int32, p
 		return
 	}
 	stack.PotionID = potionID
-	for _, component := range components {
-		stack = stack.WithComponent(component.ID, component.Data)
-	}
+	stack = stack.WithRawComponents(components)
 	x, y, z, yaw, pitch := player.playerPosition()
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180
@@ -1181,6 +1217,10 @@ func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state in
 	if !registry.IsWaterState(uint16(state)) && !registry.IsWaterloggedState(uint16(state)) {
 		s.dropUnsupportedSugarCane(dim, x, y, z)
 	}
+	// 铜栏杆连接与架子 side_chain/powered 需要跟随邻居方块变化；两者都
+	// 只扫描相邻格，非目标方块会快速返回。
+	s.updateCopperBarsAround(dim, x, y, z)
+	s.updateShelvesAround(dim, x, y, z)
 }
 
 // broadcastBlockUpdateNoLight 发送方块更新但不发送 Light Update；

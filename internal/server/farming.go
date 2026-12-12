@@ -112,10 +112,13 @@ var growableCropBlocks = []string{
 	"minecraft:mycelium",
 	"minecraft:crimson_nylium",
 	"minecraft:warped_nylium",
-	// 树苗没有 age 属性，随机刻按 1/7 概率长成小树（见 trees.go）。
+	// 树苗没有 age 属性，随机刻按 1/7 概率长成小树或 2×2 巨型树
+	// （见 trees.go）。
 	"minecraft:oak_sapling",
 	"minecraft:birch_sapling",
 	"minecraft:spruce_sapling",
+	"minecraft:jungle_sapling",
+	"minecraft:dark_oak_sapling",
 }
 
 // cocoaBlockName 是可可豆方块名。
@@ -1269,8 +1272,9 @@ func (s *Server) tryBoneMeal(player *session, w *world.World, use protocol.UseIt
 }
 
 // applyBoneMeal 对一个方块应用骨粉；返回是否成功（是否消耗骨粉）。
-// 支持作物（CropBlock）与树苗（SaplingBlock，见 trees.go）；
-// 原版 NetherWartBlock 不是 BonemealableBlock。
+// 支持作物（CropBlock）、树苗（SaplingBlock，见 trees.go）与巨型蘑菇
+// （MushroomPlantBlock，见 mushrooms.go）；原版 NetherWartBlock 不是
+// BonemealableBlock。
 func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
 	name, ok := s.blockNameOf(state)
 	if !ok {
@@ -1291,6 +1295,9 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	}
 	if isSaplingBlockName(name) {
 		return s.applySaplingBoneMeal(w, dim, pos, name)
+	}
+	if name == mushroomBrownBlockName || name == mushroomRedBlockName {
+		return s.applyMushroomBoneMeal(w, dim, pos, name)
 	}
 	if name == netherWartBlockName || !isGrowableCropState(state) {
 		return false

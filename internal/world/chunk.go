@@ -503,6 +503,47 @@ func (c *Chunk) SetBiomeGrid(grid [16]uint16) {
 	c.revision++
 }
 
+// SetBiomeCell 设置区块内方块列 (x, z)（0–15）所属的 4×4 群系单元。
+// 坐标越界或群系未变化时返回 false。
+func (c *Chunk) SetBiomeCell(x, z int, biome uint16) bool {
+	return c.SetBiomeCellRange(x, z, x, z, biome) > 0
+}
+
+// SetBiomeCellRange 设置区块内方块矩形 [minX, maxX]×[minZ, maxZ]（0–15）
+// 覆盖的全部 4×4 群系单元，返回发生变化的单元数量。范围会被裁剪到区块内。
+func (c *Chunk) SetBiomeCellRange(minX, minZ, maxX, maxZ int, biome uint16) int {
+	if minX > maxX {
+		minX, maxX = maxX, minX
+	}
+	if minZ > maxZ {
+		minZ, maxZ = maxZ, minZ
+	}
+	minX = max(minX, 0)
+	minZ = max(minZ, 0)
+	maxX = min(maxX, SectionSize-1)
+	maxZ = min(maxZ, SectionSize-1)
+	if minX > maxX || minZ > maxZ {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	changed := 0
+	for z4 := minZ >> 2; z4 <= maxZ>>2; z4++ {
+		for x4 := minX >> 2; x4 <= maxX>>2; x4++ {
+			index := biomeCellIndex(x4, z4)
+			if c.biomes[index] == biome {
+				continue
+			}
+			c.biomes[index] = biome
+			changed++
+		}
+	}
+	if changed > 0 {
+		c.revision++
+	}
+	return changed
+}
+
 // EncodeChunkDataPacket 按 1.21.11（协议 774）的格式序列化
 // Chunk Data and Update Light 包。
 //

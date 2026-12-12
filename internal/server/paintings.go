@@ -5,7 +5,6 @@
 package server
 
 import (
-	"math"
 	"strings"
 
 	"gmcs/internal/config"
@@ -169,7 +168,7 @@ func (s *Server) tryAttackPainting(player *session, targetID int32) bool {
 	s.entityMu.Lock()
 	p := s.paintings[targetID]
 	if p == nil || p.Dim != player.dimensionID() ||
-		math.Hypot(px-p.X, pz-p.Z) > playerEntityInteractionRange(player) || math.Abs(py-p.Y) > 3 {
+		!attackInReach(player, px, py, pz, p.X, p.Y, p.Z) {
 		s.entityMu.Unlock()
 		return false
 	}

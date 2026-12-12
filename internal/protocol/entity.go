@@ -379,6 +379,17 @@ func EncodeEntityMetadataOptionalInt(id int32, index uint8, value *int32) []byte
 	return append(packet, 0xFF)
 }
 
+// EntityMetadataLivingHealthIndex 是 LivingEntity health 字段（索引 9，
+// float）。原版客户端用该值计算狼尾巴角度等表现；gmcs 只对狼发送该字段，
+// 让原版客户端的 Wolf.getTailAngle() 能随伤害/治疗更新。
+const EntityMetadataLivingHealthIndex = 9
+
+// EntityMetadataStriderSuffocatingIndex 是 1.21.11 Strider.DATA_SUFFOCATING
+// 的索引：Entity 0–7、LivingEntity 8–14、Mob 15、AgeableMob 16、Animal 无
+// 字段；Strider 先注册 DATA_BOOST_TIME（17），再注册 DATA_SUFFOCATING（18）。
+// 布尔值为 true 时客户端播放颤抖动画，原版同时对移动速度应用 -34% 修饰。
+const EntityMetadataStriderSuffocatingIndex = 18
+
 // EntityMetadataSlimeSizeIndex 是史莱姆/岩浆怪 Size 字段（索引 16，VarInt）。
 const EntityMetadataSlimeSizeIndex = 16
 
@@ -690,6 +701,13 @@ const EntityMetadataCreeperPoweredIndex = 17
 // Mob 15 之后为 16）。
 const EntityMetadataAllayDancingIndex = 16
 
+// EntityMetadataParrotDancingIndex 是 1.21.11 Parrot DATA_DANCING 布尔字段的
+// 元数据索引。Parrot 继承链 Entity 0–7、LivingEntity 8–14、Mob 15、
+// AgeableMob 16、TamableAnimal 的 flags 17（见 EntityMetadataTamableFlagsIndex）
+// 之后，Parrot 自己注册的第一个字段 DATA_DANCING 为 18；类型为 BOOLEAN
+// （序列化器 8）。该索引按父类字段计数推导，未用真实客户端逐帧对拍。
+const EntityMetadataParrotDancingIndex = 18
+
 // EntityMetadataAxolotlPlayingDeadIndex 是 1.21.11 Axolotl.DATA_PLAYING_DEAD
 // 的元数据索引。Axolotl.defineSynchedData 在 Entity 0–7、LivingEntity 8–14、
 // Mob 15、AgeableMob 16 之后依次注册 DATA_VARIANT(17)、DATA_PLAYING_DEAD(18)、
@@ -716,6 +734,24 @@ const EntityMetadataArmadilloStateType = 32
 // 负载为枚举序号（0 idle、1 rolling、2 scared、3 unrolling），VarInt 编码。
 func EncodeEntityMetadataArmadilloState(id int32, state int32) []byte {
 	return encodeEntityMetadataVarIntType(id, EntityMetadataArmadilloStateIndex, EntityMetadataArmadilloStateType, state)
+}
+
+// EntityMetadataCopperGolemWeatherStateIndex 是 1.21.11
+// CopperGolem.DATA_WEATHER_STATE 的元数据索引：Entity 0–7、LivingEntity
+// 8–14、Mob 15 之后，CopperGolem 的第一个访问器为 16（server-1.21.11.jar
+// 的 cwc.<clinit> 与 cgk/chl/chn 的访问器计数核对）。
+const EntityMetadataCopperGolemWeatherStateIndex = 16
+
+// EntityMetadataWeatheringCopperStateType 是
+// EntityDataSerializers.WEATHERING_COPPER_STATE 的协议 ID；
+// server-1.21.11.jar 的 aly.<clinit> 注册顺序为 34（0-based）。负载为
+// WeatheringCopper.WeatherState 序号（0 unaffected … 3 oxidized）的 VarInt。
+const EntityMetadataWeatheringCopperStateType = 34
+
+// EncodeEntityMetadataWeatheringCopperState 编码铜傀儡 DATA_WEATHER_STATE。
+func EncodeEntityMetadataWeatheringCopperState(id int32, state int32) []byte {
+	return encodeEntityMetadataVarIntType(id, EntityMetadataCopperGolemWeatherStateIndex,
+		EntityMetadataWeatheringCopperStateType, state)
 }
 
 // EntityMetadataVillagerDataIndex 是 1.21.11 Villager.DATA_VILLAGER_DATA 的

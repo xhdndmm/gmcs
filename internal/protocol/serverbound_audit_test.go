@@ -83,6 +83,12 @@ var serverboundPackets = []serverboundPacket{
 		verifiedBy: []string{"TestParseKnownPacksResponse", "TestServerboundLayoutAllocationLimits"},
 	},
 	{
+		constName: "ConfigServerboundPacketIDCookieResponse", id: 0x01, stage: "config",
+		parse: "ParseCookieResponse", handler: "session.handleCookieResponse", completeness: "full",
+		note:       "Identifier key + Prefixed Optional 负载（bool + VarInt 长度 + 字节，长度上限 5120）；只有服务端登记过的 key 会保存，未知 key/超长/截断负载丢弃。",
+		verifiedBy: []string{"TestParseCookieResponse", "TestServerboundLayoutCookieResponse"},
+	},
+	{
 		constName: "LoginPacketIDStart", id: 0x00, stage: "login",
 		parse: "ParseLoginStart", handler: "session.runLogin（validUsername / OfflineUUID）", completeness: "full",
 		note:       "用户名 + 16 字节 UUID；离线模式忽略客户端 UUID，按用户名推导（与原版离线服务器一致）。",
@@ -189,6 +195,12 @@ var serverboundPackets = []serverboundPacket{
 		parse: "ParseContainerClose", handler: "server.closeContainer/closeCrafting/closeStonecutter/closeSmithing/closeAnvil/closeLoom/closeCartography/closeLectern/closeGrindstone/closeEnchanting/closeEnderChest", completeness: "full",
 		note:       "窗口 ID 是唯一字段；只有与当前窗口匹配时才关闭，尾部字节被拒绝。",
 		verifiedBy: []string{"TestServerboundLayoutContainerClose"},
+	},
+	{
+		constName: "PlayServerboundPacketIDCookieResponse", id: 0x14, stage: "play",
+		parse: "ParseCookieResponse", handler: "session.handleCookieResponse", completeness: "full",
+		note:       "Identifier key + Prefixed Optional 负载（bool + VarInt 长度 + 字节，长度上限 5120）；只有服务端登记过的 key 会保存，未知 key/超长/截断负载丢弃。",
+		verifiedBy: []string{"TestParseCookieResponse", "TestServerboundLayoutCookieResponse", "TestCookieResponseStoresPayload"},
 	},
 	{
 		constName: "PlayServerboundPacketIDInteract", id: 0x19, stage: "play",
@@ -341,6 +353,7 @@ var serverboundConstantIDs = map[string]int32{
 	"ConfigPacketIDKeepAlive":                         ConfigPacketIDKeepAlive,
 	"ConfigPacketIDPong":                              ConfigPacketIDPong,
 	"ConfigServerboundPacketIDKnownPacks":             ConfigServerboundPacketIDKnownPacks,
+	"ConfigServerboundPacketIDCookieResponse":         ConfigServerboundPacketIDCookieResponse,
 	"LoginPacketIDStart":                              LoginPacketIDStart,
 	"LoginServerboundPacketIDEncryptionResponse":      LoginServerboundPacketIDEncryptionResponse,
 	"LoginServerboundPacketIDAcknowledged":            LoginServerboundPacketIDAcknowledged,
@@ -358,6 +371,7 @@ var serverboundConstantIDs = map[string]int32{
 	"PlayServerboundPacketIDContainerButtonClick":     PlayServerboundPacketIDContainerButtonClick,
 	"PlayServerboundPacketIDContainerClick":           PlayServerboundPacketIDContainerClick,
 	"PlayServerboundPacketIDContainerClose":           PlayServerboundPacketIDContainerClose,
+	"PlayServerboundPacketIDCookieResponse":           PlayServerboundPacketIDCookieResponse,
 	"PlayServerboundPacketIDInteract":                 PlayServerboundPacketIDInteract,
 	"PlayServerboundPacketIDKeepAlive":                PlayServerboundPacketIDKeepAlive,
 	"PlayServerboundPacketIDPlayerPosition":           PlayServerboundPacketIDPlayerPosition,

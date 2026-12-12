@@ -94,7 +94,7 @@ func TestVibrationFrequencyTableMatchesVanilla(t *testing.T) {
 }
 
 // TestVibrationEmittingKindsUseVerifiedFrequencies 确认 gmcs 目前会发出的
-// 三种振动都落在 VibrationSystem 表里，且频率常数与表一致。
+// 振动来源都落在 VibrationSystem 表里，且频率常数与表一致。
 func TestVibrationEmittingKindsUseVerifiedFrequencies(t *testing.T) {
 	cases := []struct {
 		kind vibrationKind
@@ -103,6 +103,11 @@ func TestVibrationEmittingKindsUseVerifiedFrequencies(t *testing.T) {
 		{vibrationStep, vibrationFrequencyStep},
 		{vibrationBlockPlace, vibrationFrequencyBlockPlace},
 		{vibrationBlockDestroy, vibrationFrequencyBlockDestroy},
+		{vibrationSwim, vibrationFrequencyStep},
+		{vibrationSplash, vibrationFrequencyProjectile},
+		{vibrationProjectileLand, vibrationFrequencyProjectile},
+		{vibrationEntityInteract, vibrationFrequencyEntityInteract},
+		{vibrationItemInteractFinish, vibrationFrequencyItemInteract},
 	}
 	for _, tc := range cases {
 		if got := vibrationFrequency(tc.kind); got != tc.want {

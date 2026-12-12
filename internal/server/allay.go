@@ -9,6 +9,7 @@ import (
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
+	"gmcs/internal/world"
 )
 
 // Allay 复制：玩家在 Allay 跳舞（3 格内有正在播放的唱片机）且它不在复制冷却
@@ -16,8 +17,9 @@ import (
 // 对应原版 Allay.mobInteract 的紫水晶碎片分支。
 //
 // 已知近似（见 docs/TODO.md）：
-//   - “跳舞”只按 3 格内的唱片机 has_record=true 判定，不建模歌曲播放结束与
-//     音符盒音乐；DATA_DANCING 元数据在状态变化时同步（allayDancingUpdate）；
+//   - “跳舞”只按 3 格内的唱片机 has_record=true 判定（见 jukeboxPlayingNear），
+//     不建模歌曲播放结束与音符盒音乐；DATA_DANCING 元数据在状态变化时同步
+//     （allayDancingUpdate）；
 //   - 复制冷却取 3000 tick（约 2.5 分钟），未与反编译常量逐项对拍；
 //   - 复制时只广播爱心粒子，不发送专属音效（注册表没有 allay 复制音效条目）；
 //   - 取物/投递见 allay_delivery.go：空手时选择附近最近的掉落物作为目标，
@@ -25,18 +27,19 @@ import (
 //     不使用原版 Brain 的寻路，也不做“投递到玩家物品栏”。
 
 const (
-	// allayMusicRadius 是 Allay 检测唱片机音乐的水平/垂直半径。
-	allayMusicRadius = 3
+	// mobDanceMusicRadius 是 Allay 与鹦鹉检测唱片机音乐的水平/垂直半径（原版
+	// JukeboxSongPlayer 通知 3 格内的 Allay/Parrot，两者共用同一距离）。
+	mobDanceMusicRadius = 3
 	// allayDuplicationCooldownTicks 是复制后的冷却 tick（约 2.5 分钟）。
 	allayDuplicationCooldownTicks = 3000
 	// allayDuplicationHeartParticles 是复制时广播的爱心粒子数量。
 	allayDuplicationHeartParticles = 8
 )
 
-// allayDancing 报告 Allay 是否正在跳舞：周围 allayMusicRadius 格内有正在播放
-// 的唱片机（has_record=true）。
-func (s *Server) allayDancing(m *mob) bool {
-	w := s.worldFor(m.Dim)
+// jukeboxPlayingNear 报告 (x, y, z) 周围 radius 格（三个轴）内是否有正在
+// 播放的唱片机（has_record=true）。Allay 与鹦鹉的跳舞判定共用该扫描。
+func (s *Server) jukeboxPlayingNear(dim world.Dimension, x, y, z float64, radius int) bool {
+	w := s.worldFor(dim)
 	if w == nil {
 		return false
 	}
@@ -44,10 +47,10 @@ func (s *Server) allayDancing(m *mob) bool {
 	if !ok {
 		return false
 	}
-	centerX, centerY, centerZ := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
-	for dx := -allayMusicRadius; dx <= allayMusicRadius; dx++ {
-		for dy := -allayMusicRadius; dy <= allayMusicRadius; dy++ {
-			for dz := -allayMusicRadius; dz <= allayMusicRadius; dz++ {
+	centerX, centerY, centerZ := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	for dx := -radius; dx <= radius; dx++ {
+		for dy := -radius; dy <= radius; dy++ {
+			for dz := -radius; dz <= radius; dz++ {
 				state := w.BlockAtNoLoad(centerX+dx, centerY+dy, centerZ+dz)
 				if state == playing {
 					return true
@@ -56,6 +59,12 @@ func (s *Server) allayDancing(m *mob) bool {
 		}
 	}
 	return false
+}
+
+// allayDancing 报告 Allay 是否正在跳舞：周围 mobDanceMusicRadius 格内有正在播放
+// 的唱片机（has_record=true）。
+func (s *Server) allayDancing(m *mob) bool {
+	return s.jukeboxPlayingNear(m.Dim, m.X, m.Y, m.Z, mobDanceMusicRadius)
 }
 
 // allayDancingMetadata 返回 Allay DATA_DANCING 的 Set Entity Data 包。

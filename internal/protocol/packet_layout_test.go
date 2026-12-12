@@ -805,6 +805,14 @@ func TestClientboundLayoutSystemChatComponent(t *testing.T) {
 	c.end()
 }
 
+func TestClientboundLayoutTransfer(t *testing.T) {
+	c := newPacketLayout(t, "transfer", EncodeTransfer("play.example.com", 25565))
+	c.varInt("packet id", PlayPacketIDTransfer)
+	c.text("host", "play.example.com")
+	c.varInt("port", 25565)
+	c.end()
+}
+
 func TestClientboundLayoutPlayDisconnect(t *testing.T) {
 	c := newPacketLayout(t, "disconnect", EncodePlayDisconnect("Kicked"))
 	c.varInt("packet id", 0x20)
@@ -960,5 +968,56 @@ func TestClientboundLayoutSetCompression(t *testing.T) {
 	c := newPacketLayout(t, "set_compression", EncodeSetCompression(256))
 	c.varInt("packet id", 0x03)
 	c.varIntSized("threshold", 256, 2) // 多字节 VarInt
+	c.end()
+}
+
+// TestClientboundLayoutCookieRequest 覆盖 Play 阶段的 Cookie Request（0x15）：
+// 单个 Identifier 字符串。
+func TestClientboundLayoutCookieRequest(t *testing.T) {
+	c := newPacketLayout(t, "cookie_request", EncodeCookieRequest("gmcs:test"))
+	c.varInt("packet id", PlayPacketIDCookieRequest)
+	c.text("key", "gmcs:test")
+	c.end()
+}
+
+// TestClientboundLayoutConfigurationCookieRequest 覆盖配置阶段的 Cookie Request
+// （0x00）：字段与 Play 阶段相同，仅包 ID 不同。
+func TestClientboundLayoutConfigurationCookieRequest(t *testing.T) {
+	c := newPacketLayout(t, "cookie_request/configuration", EncodeConfigurationCookieRequest("gmcs:test"))
+	c.varInt("packet id", ConfigPacketIDCookieRequest)
+	c.text("key", "gmcs:test")
+	c.end()
+}
+
+// TestClientboundLayoutServerLinks 覆盖 Play 阶段的 Server Links（0x87）：
+// 条目数为 VarInt；每个条目是 Either（bool + 已知类型 VarInt / 自定义文本
+// 组件 NBT）加 URL 字符串。
+func TestClientboundLayoutServerLinks(t *testing.T) {
+	links := []ServerLink{
+		{KnownType: ServerLinkBugReport, URL: "https://example.com/bugs"},
+		{KnownType: ServerLinkCustomType, Label: "Community", URL: "https://example.com/community"},
+	}
+	c := newPacketLayout(t, "server_links", EncodeServerLinks(links))
+	c.varInt("packet id", PlayPacketIDServerLinks)
+	c.varInt("link count", 2)
+	c.boolean("known type flag", true)
+	c.varInt("known type", ServerLinkBugReport)
+	c.text("url", "https://example.com/bugs")
+	c.boolean("known type flag", false)
+	c.nbtText("label", "Community")
+	c.text("url", "https://example.com/community")
+	c.end()
+}
+
+// TestClientboundLayoutConfigurationServerLinks 覆盖配置阶段的 Server Links
+// （0x10）：字段与 Play 阶段相同，仅包 ID 不同。
+func TestClientboundLayoutConfigurationServerLinks(t *testing.T) {
+	links := []ServerLink{{KnownType: ServerLinkStatus, URL: "https://status.example.com"}}
+	c := newPacketLayout(t, "server_links/configuration", EncodeConfigurationServerLinks(links))
+	c.varInt("packet id", ConfigPacketIDServerLinks)
+	c.varInt("link count", 1)
+	c.boolean("known type flag", true)
+	c.varInt("known type", ServerLinkStatus)
+	c.text("url", "https://status.example.com")
 	c.end()
 }

@@ -366,6 +366,17 @@ int16/int32/int64 定长大端、optional 缺失/存在、UUID 16 字节二进�
 | `EncodeUpdateTime` | play | 0x6F | layout | `TestClientboundLayoutUpdateTime` |
 | `EncodeWorldEvent` | play | 0x2D | layout | `TestEncodeWorldEvent` |
 
+### 2026-12-12 新增包
+
+| 编码函数 | 阶段 | 包 ID | 验证 | 测试 |
+| --- | --- | ---: | --- | --- |
+| `EncodeTransfer` | play | 0x7F | layout | `TestEncodeTransfer`、`TestTransferCommand` |
+| `EncodeCookieRequest` | play | 0x15 | layout | `TestClientboundLayoutCookieRequest`、`TestCookieResponseStoresPayload` |
+| `EncodeConfigurationCookieRequest` | configuration | 0x00 | layout | `TestClientboundLayoutConfigurationCookieRequest` |
+| `ParseCookieResponse` | serverbound | 0x14 / 0x01 | layout | `TestParseCookieResponse`、`TestServerboundLayoutCookieResponse` |
+| `EncodeServerLinks` | play | 0x87 | layout | `TestEncodeServerLinksWireFormat`、`TestClientboundLayoutServerLinks` |
+| `EncodeConfigurationServerLinks` | configuration | 0x10 | layout | `TestClientboundLayoutConfigurationServerLinks` |
+
 ### 说明与待确认项
 
 - `EncodeUpdateTags` 只发出 Configuration 阶段的 `update_tags`（0x0D），调用方是

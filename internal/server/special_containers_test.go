@@ -220,8 +220,10 @@ func TestLoomStateResult(t *testing.T) {
 
 // TestCartographyState 验证制图台复制/缩放/锁定。
 func TestCartographyState(t *testing.T) {
-	state := &cartographyState{}
-	mapItem := mustItem(t, "minecraft:filled_map", 1).WithMapID(9)
+	instance, _ := newMapTestServer(t)
+	mapState := instance.createMap(world.DimensionOverworld, 0, 0)
+	state := &cartographyState{server: instance}
+	mapItem := mustItem(t, "minecraft:filled_map", 1).WithMapID(mapState.ID)
 	state.setInput(cartographyMapSlot, mapItem)
 	state.setInput(cartographyAdditionSlot, mustItem(t, "minecraft:map", 1))
 	result := state.result()

@@ -200,8 +200,8 @@ func (s *Server) releaseIdleEntities() error {
 	// 末影龙不是 entities.json 的持久化对象；保留它，避免重新进入末地时
 	// 丢失 Boss 状态。展示框已持久化，可随维度卸载重新读档。
 	s.entityMu.Unlock()
-	// 试炼密室与袭击都是纯内存运行时状态，随空闲释放丢弃（方块本身与
-	// entities.json 中的普通生物不受影响）。
+	// 试炼密室运行时表随空闲释放丢弃；状态已写入区块方块实体，重载后
+	// 由扫描/首次交互恢复。袭击仍是纯内存运行时状态。
 	s.trialMu.Lock()
 	clear(s.trialSpawners)
 	s.trialMu.Unlock()

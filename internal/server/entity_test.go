@@ -131,8 +131,12 @@ func joinAt(t *testing.T, cfg config.Config, addr, name string, observers ...fun
 		t.Fatal(err)
 	}
 
-	// 配置阶段：Brand → Feature Flags → Known Packs
-	for _, want := range []int32{0x01, 0x0C, 0x0E} {
+	// 配置阶段：Brand → Feature Flags → Known Packs →（可选）Server Links
+	configPackets := []int32{0x01, 0x0C, 0x0E}
+	if len(cfg.ServerLinks) > 0 {
+		configPackets = append(configPackets, protocol.ConfigPacketIDServerLinks)
+	}
+	for _, want := range configPackets {
 		if id, _ := readCompressedPacket(t, conn); id != want {
 			t.Fatalf("expected configuration packet %#x, got %#x", want, id)
 		}

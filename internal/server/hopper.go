@@ -303,6 +303,11 @@ func (s *Server) registerLoadedChunkBlocks() {
 			for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isOxidizableCopperState) {
 				s.registerCopperAt(loaded.dim, block[0], block[1], block[2])
 			}
+			// 干燥恶魂：重新登记区块加载时的水合计时（计时不持久化，
+			// 重新加载后从当前 hydration 阶段的 0 tick 开始）。
+			for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isDriedGhastState) {
+				s.registerDriedGhast(loaded.dim, [3]int{block[0], block[1], block[2]})
+			}
 		}
 	}
 }

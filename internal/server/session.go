@@ -104,6 +104,17 @@ type session struct {
 	// profileProperties 是会话服务器返回的玩家属性（在线模式）。
 	profileProperties []protocol.GameProfileProperty
 
+	// recipeMu 保护配方书的显式解锁/加锁覆盖（/recipe give|take）。
+	// 覆盖值随 players.json 持久化，重连时重放。
+	recipeMu        sync.Mutex
+	recipeOverrides map[string]bool
+
+	// cookieMu 保护连接级 cookie 存储与待返回请求：读循环写入，
+	// 服务器 API/测试读取。
+	cookieMu       sync.Mutex
+	cookies        map[string][]byte
+	pendingCookies map[string]struct{}
+
 	// chatMu 保护聊天相关状态（chatSession/chatChain/chatLastSeen/
 	// chatGlobalIndex）：会话读循环写入，广播路径（其他玩家的 goroutine）
 	// 读取或记录待确认消息。
@@ -156,6 +167,36 @@ type session struct {
 	eatingSlot   int
 	eatingItemID int32
 	eatDeadline  time.Time
+	// useYaw/usePitch 是最近一次 Use Item 包携带的朝向。原版在开始使用物品
+	// 时记录朝向（拉弓/投三叉戟的射线方向）；这里用于发射/弹射方向判定，
+	// 避免仅依赖可能滞后的移动包。useRotationSet=false 时回退到当前朝向。
+	useYaw         float32
+	usePitch       float32
+	usePoseYaw     float32
+	usePosePitch   float32
+	useRotationSet bool
+	// 刷子考古状态（原版 BrushableBlock 的使用过程）：brushing 为进行中，
+	// brushDim/brushPos 是目标方块，brushSlot/brushItemID 校验手持物品，
+	// brushStart 是开始时刻，brushDusted 是已写入方块的 dusted 阶段。
+	// 与进食一样由 useMu 保护：测试会在会话 goroutine 之外调用
+	// updateBrushing，而读循环可能同时推进进度。
+	brushing    bool
+	brushDim    world.Dimension
+	brushPos    [3]int
+	brushSlot   int
+	brushItemID int32
+	brushStart  time.Time
+	brushDusted int
+	// 望远镜使用状态（原版 SpyglassItem 的 startUsingItem）：scoping 为
+	// 进行中，scopingSlot/scopingItemID 记录手持物品用于校验。同样由
+	// useMu 保护（测试直接调用 useSpyglass/stopSpyglass）。
+	scoping       bool
+	scopingSlot   int
+	scopingItemID int32
+	// livingFlagsSent 记录上一次同步给客户端的 living flags（存储值 = flags+1，
+	// 0 表示尚未同步），避免使用状态在多个清除路径上重复广播。
+	// 见 spyglass.go 的 syncLivingFlags。
+	livingFlagsSent atomic.Uint32
 	// lastMapUse 限制手持地图重复使用时的全图重采样频率（仅读循环访问）。
 	lastMapUse time.Time
 
@@ -415,6 +456,12 @@ type session struct {
 	// stepVibrationDistance 是步行累计水平位移（幽匿 step 振动的节拍，
 	// 见 sculk.go）；仅由会话读循环访问。
 	stepVibrationDistance float64
+	// swimVibrationDistance 是游泳累计水平位移（幽匿 swim 振动的节拍）；
+	// 仅由会话读循环访问。
+	swimVibrationDistance float64
+	// wasInWater 记录上一个被接受的移动包是否在水中，用于离开水时发出
+	// splash 振动；仅由会话读循环访问。
+	wasInWater bool
 
 	// joined 在初始数据包全部发送后置位；在此之前生物不会索敌该玩家。
 	joined atomic.Bool
@@ -708,6 +755,15 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	if !s.sneaking && !spectator && !wasAirborne && !s.airborne.Load() {
 		s.server.notePlayerStep(s, x, y, z, prevX, prevZ)
 	}
+	// 游泳按水平位移发出 swim 振动；从水中移动到水面外时发出 splash。
+	inWater := feetInWater(w, x, y, z)
+	if inWater && !s.sneaking && !spectator {
+		s.server.notePlayerSwim(s, x, y, z, prevX, prevZ)
+	}
+	if s.wasInWater && !inWater && !spectator {
+		s.server.notePlayerLeaveWater(s, x, y, z)
+	}
+	s.wasInWater = inWater
 	// 冰霜行者：上一位置站立（未腾空）时把脚下水源冻成霜冰（原版
 	// FrostWalkerEnchantment.onEntityMoved 只在 onGround 时触发）。
 	s.server.freezeFrostWalkerWater(s, w, x, y, z, !wasAirborne)
@@ -1063,7 +1119,8 @@ const fallDamageThreshold = 3.0
 // 摔落伤害，不依赖客户端上报的着地标志。落点是水时不受伤害；
 // 减伤按提供支撑面的方块计算（干草堆/床/粘液块/蜂蜜块/细雪）。
 // 落在石笋尖（朝上 tip 的 pointed_dripstone）时改用原版石笋伤害公式
-// （见 stalagmiteFallDamage）。
+// （见 stalagmiteFallDamage）。落到生物/载具顶面时不结算摔落伤害
+// （见 landedOnEntity）。
 // 贴着蜂蜜块侧面下滑期间不累计下落距离（见 honeySlide）。
 // 创造/旁观模式由 applyDamage 直接忽略。仅由会话读循环调用。
 func (s *session) updateFallState(w *world.World, x, y, z float64) {
@@ -1133,6 +1190,14 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	if !supported {
 		if !s.airborne.Load() {
 			s.airborne.Store(true)
+			s.fallStartY = y
+		} else if s.landedOnEntity(x, y, z) {
+			// 落在实体（生物/船/矿车等）顶面：原版 Entity.checkFallDamage
+			// 只在方块 onGround（落地）时结算摔落伤害，实体接触不产生
+			// 方块支撑面，因此这里不结算摔落伤害（近似原版落到船/生物
+			// 上免摔伤的可观察行为），并把下落起点贴到当前高度，避免从
+			// 实体上滑落后把这段落差重复计入下一次落地。
+			s.airborne.Store(false)
 			s.fallStartY = y
 		} else if y > s.fallStartY {
 			s.fallStartY = y

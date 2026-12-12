@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"net"
 	"testing"
 
@@ -19,8 +20,8 @@ import (
 //
 //	1. Player Rotation（0x1F）末尾 flags 字节 → 着地状态；
 //	2. Swing Arm（0x3C）按 hand 广播主手（动画 0）/副手（动画 3）挥手；
-//	3. Set Creative Mode Slot（0x37）组件白名单：只保留 item.Stack 能原样往返
-//	   的组件，其余整包拒绝（不静默降级成默认物品）。
+//	3. Set Creative Mode Slot（0x37）组件补丁：保留全部能解析的组件原始负载，
+//	   未知组件 ID 与 removed components 仍整包拒绝（不静默降级）。
 
 // sendPlayerRotation 发送 Player Rotation 包（末尾 flags 字节由 onGround 决定）。
 func sendPlayerRotation(t *testing.T, conn net.Conn, yaw, pitch float32, onGround bool) {
@@ -199,31 +200,50 @@ func encodeCreativeComponents(componentIDs []int32, payloads [][]byte) []byte {
 	return buf
 }
 
-// TestSetCreativeSlotComponentWhitelist 验证创造模式槽位的组件白名单：
-// 带专用字段的组件（附魔/耐久/改名/纹饰/铁砧惩罚）整包拒绝——它们无法由
-// item.Stack 原样往返，保留会让附魔/耐久被静默清零；白名单组件（旗帜图案、
-// 底色）正常解析并写入物品栏。
-func TestSetCreativeSlotComponentWhitelist(t *testing.T) {
-	cfg := config.Default()
-	cfg.WorldDir = t.TempDir()
-	cfg.SpawnMonsters = false
-	cfg.GameMode = "creative"
-	cfg.StartingItems = nil
-	instance, conn := joinServer(t, cfg, "Builder")
-
-	// 协议层：无法往返的组件 ID 必须整包拒绝。
-	// 3=damage、6=custom_name、13=enchantments、19=repair_cost、
-	// 41=stored_enchantments、54=trim（见 internal/protocol/components.go）。
-	dedicated := []int32{3, 6, 13, 19, 41, 54}
-	for _, componentID := range dedicated {
+// TestSetCreativeSlotPreservesComponents 验证 Set Creative Mode Slot 的完整
+// 组件补丁：带专用字段的组件（damage/custom_name/enchantments/repair_cost/
+// stored_enchantments/trim）现在与其它组件一样被解析并保留原始负载；
+// 未知组件 ID 与 removed components 仍被拒绝。
+func TestSetCreativeSlotPreservesComponents(t *testing.T) {
+	// 协议层：专用字段组件可解析并保留原始负载。
+	enchantments := protocol.AppendVarInt(nil, 1) // 1 个附魔
+	enchantments = protocol.AppendVarInt(enchantments, 23)
+	enchantments = protocol.AppendVarInt(enchantments, 2)
+	dedicated := []struct {
+		id      int32
+		payload []byte
+	}{
+		{3, protocol.AppendVarInt(nil, 5)},            // damage
+		{6, protocol.AppendNBTString(nil, "Renamed")}, // custom_name
+		{13, enchantments},                            // enchantments
+		{19, protocol.AppendVarInt(nil, 3)},           // repair_cost
+		{41, protocol.AppendVarInt(nil, 0)},           // stored_enchantments（空列表）
+		{54, []byte{0x01, 0x01}},                      // trim（material/pattern Holder）
+	}
+	for _, component := range dedicated {
 		packet := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDSetCreativeSlot)
 		packet = protocol.AppendInt16(packet, 36)
 		packet = protocol.AppendVarInt(packet, 1) // count
 		packet = protocol.AppendVarInt(packet, 1) // item id（解析不校验注册表）
-		packet = append(packet, encodeCreativeComponents([]int32{componentID}, [][]byte{{0x00}})...)
-		if _, err := protocol.ParseSetCreativeSlot(packet); err == nil {
-			t.Fatalf("组件 %d 带专用字段、无法原样往返，应被拒绝", componentID)
+		packet = append(packet, encodeCreativeComponents([]int32{component.id}, [][]byte{component.payload})...)
+		slot, err := protocol.ParseSetCreativeSlot(packet)
+		if err != nil {
+			t.Fatalf("组件 %d 应被接受：%v", component.id, err)
 		}
+		if len(slot.Components) != 1 || slot.Components[0].ID != component.id ||
+			!bytes.Equal(slot.Components[0].Data, component.payload) {
+			t.Fatalf("组件 %d 原始负载未保留：%+v", component.id, slot.Components)
+		}
+	}
+
+	// 未知组件 ID 仍被拒绝（负载没有长度前缀，无法猜测边界）。
+	unknown := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDSetCreativeSlot)
+	unknown = protocol.AppendInt16(unknown, 36)
+	unknown = protocol.AppendVarInt(unknown, 1) // count
+	unknown = protocol.AppendVarInt(unknown, 1) // item id
+	unknown = append(unknown, encodeCreativeComponents([]int32{9999}, [][]byte{{0x00}})...)
+	if _, err := protocol.ParseSetCreativeSlot(unknown); err == nil {
+		t.Fatal("未知组件 ID 应被拒绝")
 	}
 
 	// removed components 非空同样整包拒绝（没有落地路径，不能静默丢弃）。
@@ -238,51 +258,52 @@ func TestSetCreativeSlotComponentWhitelist(t *testing.T) {
 		t.Fatal("removed components 非空应整包拒绝")
 	}
 
-	// 白名单组件（旗帜图案 + 底色）必须正常解析并保留负载。
-	bannerID, err := registry.ItemID("minecraft:white_banner")
+	// 落地：创造模式玩家收到带 custom_name/enchantments/dyed_color 的槽位，
+	// 写入物品栏并以相同组件回发。
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.GameMode = "creative"
+	cfg.StartingItems = nil
+	instance, conn := joinServer(t, cfg, "Builder")
+	swordID, err := registry.ItemID("minecraft:diamond_sword")
 	if err != nil {
 		t.Fatal(err)
 	}
-	bannerPatterns := protocol.AppendVarInt(nil, 1) // 1 层
-	bannerPatterns = protocol.AppendVarInt(bannerPatterns, 5)
-	bannerPatterns = protocol.AppendVarInt(bannerPatterns, 14)
-	baseColor := protocol.AppendVarInt(nil, 0)
-	acceptedComponents := encodeCreativeComponents(
-		[]int32{item.ComponentBannerPatterns, item.ComponentBaseColor},
-		[][]byte{bannerPatterns, baseColor})
+	customName := protocol.AppendNBTString(nil, "Renamed")
+	// custom_model_data（17）：item.Stack 没有专用字段，必须按原始负载保留。
+	customModelData := []byte{0x00, 0x00, 0x00, 0x00}
+	added := encodeCreativeComponents(
+		[]int32{6, 13, 17},
+		[][]byte{customName, enchantments, customModelData})
+	sendSetCreativeSlotComponents(t, conn, 36, swordID, 1, added)
 
-	accepted := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDSetCreativeSlot)
-	accepted = protocol.AppendInt16(accepted, 37)
-	accepted = protocol.AppendVarInt(accepted, 1)
-	accepted = protocol.AppendVarInt(accepted, bannerID)
-	accepted = append(accepted, acceptedComponents...)
-	slot, err := protocol.ParseSetCreativeSlot(accepted)
+	echo := expectPlayPacket(t, conn, protocol.PlayPacketIDSetPlayerInventory)
+	_, offset, err := protocol.DecodeVarInt(echo)
 	if err != nil {
-		t.Fatalf("白名单组件应被接受：%v", err)
+		t.Fatal(err)
 	}
-	if len(slot.Components) != 2 {
-		t.Fatalf("组件数量 = %d, want 2", len(slot.Components))
+	inventorySlot, slotLength, err := protocol.DecodeVarInt(echo[offset:])
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// 落地：被拒绝的槽位保持空，白名单组件的槽位写入并回执。
-	enchantments := encodeCreativeComponents([]int32{13}, [][]byte{protocol.AppendVarInt(nil, 0)})
-	sendSetCreativeSlotComponents(t, conn, 36, bannerID, 1, enchantments)
-	sendSetCreativeSlotComponents(t, conn, 37, bannerID, 1, acceptedComponents)
-	expectPlayPacket(t, conn, protocol.PlayPacketIDSetPlayerInventory)
+	if int(inventorySlot) != item.SlotHotbarStart {
+		t.Fatalf("回发槽位 = %d, want %d", inventorySlot, item.SlotHotbarStart)
+	}
+	offset += slotLength
 
 	player := activeSession(t, instance, "Builder")
-	if stack := player.inventory.Get(item.SlotHotbarStart); !stack.IsEmpty() {
-		t.Fatalf("带无法往返组件的槽位应保持空，得到 %+v", stack)
+	stack := player.inventory.Get(item.SlotHotbarStart)
+	if stack.CustomName != "Renamed" {
+		t.Fatalf("custom_name 未提升到 Stack.CustomName：%+v", stack)
 	}
-	stack := player.inventory.Get(item.SlotHotbarStart + 1)
-	if stack.Count != 1 || stack.ItemID != bannerID {
-		t.Fatalf("白名单组件槽位 = %+v, want 1×%d", stack, bannerID)
+	if got := stack.EnchantmentLevel(23); got != 2 {
+		t.Fatalf("附魔等级 = %d, want 2", got)
 	}
-	payload, ok := stack.Component(item.ComponentBannerPatterns)
-	if !ok || len(payload) != 3 {
-		t.Fatalf("banner_patterns 组件未保留：present=%v payload=%v", ok, payload)
+	if _, ok := stack.Component(17); !ok {
+		t.Fatal("custom_model_data 原始组件未保留")
 	}
-	if _, ok := stack.Component(item.ComponentBaseColor); !ok {
-		t.Fatal("base_color 组件未保留")
+	if !bytes.Equal(echo[offset:], stack.AppendSlot(nil)) {
+		t.Fatalf("回发组件与保存的 Stack 不一致\n got=%x\nwant=%x", echo[offset:], stack.AppendSlot(nil))
 	}
 }
