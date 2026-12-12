@@ -2121,20 +2121,29 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	player.lastAttackEntityID.Store(m.ID)
 	player.lastAttackAt.Store(s.worldAge.Load())
+	// 主手武器的 attack_damage 修饰符来自装备快照；攻击前刷新一次，保证
+	// 拾取/切换后的第一击就使用正确数值。
+	player.refreshEquipmentSnapshot()
 	held := player.inventory.Get(player.selectedHotbarSlot())
-	damage := playerMeleeDamage(player)
-	// 重锤下落攻击：按落距追加额外伤害；暴击随后把基础伤害与下落加成一起
-	// 放大（数值口径见 combat_items.go 的重锤常量）。
+	// 攻击冷却蓄力（原版 Player.attack）：基础伤害按 0.2 + h²·0.8 缩放，
+	// 附魔伤害加成按 h 缩放，未满 90% 蓄力不能触发暴击/横扫。
+	charge := player.attackStrengthScale(held)
+	player.resetAttackCharge()
+	baseDamage := playerMeleeDamage(player)
+	damage := baseDamage * (0.2 + charge*charge*0.8)
+	// 重锤下落攻击：按落距追加额外伤害（数值口径见 combat_items.go 的重锤常量；
+	// 原版下落加成同样受蓄力缩放，因为它在基础伤害计算之后叠加）。
 	smashFall := player.maceSmashFallDistance(held, py)
 	if smashFall > 0 {
-		damage += maceSmashBonusDamage(smashFall)
+		damage += maceSmashBonusDamage(smashFall) * (0.2 + charge*charge*0.8)
 	}
-	// 跳跃暴击：下落中攻击造成 1.5 倍伤害（与原版一致）。
-	if player.isFalling() {
+	// 跳跃暴击：蓄力 > 90% 且下落中攻击造成 1.5 倍伤害（与原版一致）。
+	crit := charge > attackChargeCritThreshold && player.isFalling()
+	if crit {
 		damage *= playerCritMultiplier
 	}
-	// 锋利/亡灵杀手/节肢杀手（数值展开自 1.21.11 附魔数据）。
-	damage += s.meleeEnchantDamage(held, m)
+	// 锋利/亡灵杀手/节肢杀手（数值展开自 1.21.11 附魔数据），按蓄力缩放。
+	damage += s.meleeEnchantDamage(held, m) * charge
 	// 蜷缩中的犰狳按原版 Armadillo.hurt 把伤害变为 (amount-1)/2；
 	// 减到 0 时不再进入受击结算（LivingEntity.hurt 对 <=0 返回 false）。
 	if m.Kind == mobArmadillo && m.ArmadilloState != armadilloIdle {
@@ -2315,11 +2324,11 @@ func (s *Server) tryAttackMannequin(player *session, targetID int32) bool {
 }
 
 // applySweepAttack 实现横扫之刃：对主目标周围 1×0.25×1 范围内的其他生物
-// 造成 1 + 攻击力×level/(level+1) 的伤害并施加较弱击退。
-// playerMeleeDamage 返回玩家近战基础伤害，包含力量/虚弱效果
+// playerMeleeDamage 返回玩家近战基础伤害，即原版 attack_damage 属性值
+// （玩家基础 1 + 主手武器的 attack_damage 修饰符）叠加力量/虚弱效果
 // （原版 MobEffects.STRENGTH +3/级、WEAKNESS -4/级，最低 0）。
 func playerMeleeDamage(player *session) float32 {
-	damage := float32(playerAttackDamage)
+	damage := float32(player.attributeValue(attrAttackDamage))
 	if level := player.effectLevel(registry.MobEffectStrength); level > 0 {
 		damage += 3 * float32(level)
 	}
