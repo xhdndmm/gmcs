@@ -3269,3 +3269,38 @@ HEAD `d5e2e39` vs 本工作树，同一台 i7-12700F、Go 1.27.5：
 
 限制：仍为 loopback 短测；没有真实客户端渲染、真实 1 GiB 虚拟机或数小时
 soak。300 人 CPU 百分比按 20 逻辑核计算；真实机器核数不同会改变百分比。
+
+## 3.80 群系参数查询六维展开（2026-12-12）
+
+`biomeParameterPoint.distance` 与 `biomeTree.nodeLower` 是群系查询的最内层
+循环；在 300 玩家 CPU profile 中 `nodeLower` 约占 4.7s / 114s 样本。
+将固定六维（温度、湿度、大陆性、侵蚀、深度、怪异度）手动展开，去掉
+`range`/数组边界和中间函数调用；数值语义、`max(...,0)` 与平方和不变。
+
+同一台 i7-12700F、Go 1.27.5：
+
+| Benchmark | 展开前 | 展开后 | 变化 |
+| --- | ---: | ---: | ---: |
+| `BenchmarkBiomeTreeQuery/tree` | 2.90 µs/op | 2.67 µs/op | 约 −8% |
+| 同上 allocs/op | 0 | 0 | 不变 |
+| `BenchmarkGenerateChunkWarm` | 约 0.73 ms/op | 约 0.73 ms/op | 噪声范围内 |
+
+该改动没有改变缓存命中率或区块输出；300 玩家端到端指标未重新采集，
+因此不宣称端到端提升。
+
+### StreamWriter 加密写缓冲复用（2026-12-12）
+
+正版登录后的 `protocol.StreamWriter.Write` 之前每个网络帧都分配一份
+`len(frame)` 的临时切片用于 CFB8 加密。writer 由单会话写线程独占，
+底层 `bufio.Writer`/`net.Conn` 在 Write 返回前会复制数据，因此可以复用
+writer 自己的 scratch 缓冲。
+
+`BenchmarkStreamWriterWrite`（1500 B，AES/CFB8，写 `io.Discard`）：
+
+| 指标 | 修改前 | 修改后 | 变化 |
+| --- | ---: | ---: | ---: |
+| 耗时 | 约 19.3 µs/op | 约 18.9 µs/op | 约 −2% |
+| 分配 | 1536 B/op，1 allocs/op | **0 B/op，0 allocs/op** | 消除每帧分配 |
+
+该路径只影响加密会话；离线/测试会话不经过 CFB8。协议加解密语义和流状态
+顺序未改变，`TestStreamReaderWriterRoundTrip` 等测试通过。

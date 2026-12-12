@@ -129,6 +129,10 @@ func (s *StreamReader) Read(p []byte) (int, error) {
 type StreamWriter struct {
 	w      io.Writer
 	stream cipher.Stream
+	// scratch 复用加密输出缓冲。writer 由单会话写线程独占；底层
+	// bufio/conn 在 Write 返回前会复制数据，因此可以安全复用。避免每个
+	// 网络帧都分配一份与帧等长的临时切片。
+	scratch []byte
 }
 
 // NewStreamWriter 包装 writer，写入的数据会经 stream 加密。
@@ -137,7 +141,12 @@ func NewStreamWriter(w io.Writer, stream cipher.Stream) *StreamWriter {
 }
 
 func (s *StreamWriter) Write(p []byte) (int, error) {
-	buf := make([]byte, len(p))
+	if cap(s.scratch) < len(p) {
+		s.scratch = make([]byte, len(p))
+	} else {
+		s.scratch = s.scratch[:len(p)]
+	}
+	buf := s.scratch
 	s.stream.XORKeyStream(buf, p)
 	written, err := s.w.Write(buf)
 	if err == nil && written != len(buf) {

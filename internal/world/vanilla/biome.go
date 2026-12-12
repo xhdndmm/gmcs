@@ -61,12 +61,14 @@ type biomeParameterPoint struct {
 // 各维距离的平方和，再加上 offset 的平方。原版用平方距离而不是线性距离，
 // 这会让最接近的参数点（而不是各维绝对差之和最小）胜出。
 func (p *biomeParameterPoint) distance(target *climateTarget) int64 {
-	var sum int64
-	for i := range p.spans {
-		gap := p.spans[i].distance(target.values[i])
-		sum += gap * gap
-	}
-	return sum + p.offset*p.offset
+	// 六维固定展开；避免 range/数组边界和函数调用进入最热的群系查询路径。
+	g0 := max(p.spans[0].min-target.values[0], target.values[0]-p.spans[0].max, 0)
+	g1 := max(p.spans[1].min-target.values[1], target.values[1]-p.spans[1].max, 0)
+	g2 := max(p.spans[2].min-target.values[2], target.values[2]-p.spans[2].max, 0)
+	g3 := max(p.spans[3].min-target.values[3], target.values[3]-p.spans[3].max, 0)
+	g4 := max(p.spans[4].min-target.values[4], target.values[4]-p.spans[4].max, 0)
+	g5 := max(p.spans[5].min-target.values[5], target.values[5]-p.spans[5].max, 0)
+	return g0*g0 + g1*g1 + g2*g2 + g3*g3 + g4*g4 + g5*g5 + p.offset*p.offset
 }
 
 // climateTarget 等价原版 Climate.TargetPoint（量化后的六维坐标）。
@@ -478,15 +480,14 @@ func (t *biomeTree) queryLower(node int, lower int64, target *climateTarget, bes
 
 func (t *biomeTree) nodeLower(node int, target *climateTarget) int64 {
 	entry := &t.nodes[node]
-	var lower int64
-	for d := 0; d < 6; d++ {
-		value := target.values[d]
-		// 等价于 switch 的三分支，但用 max 消除逐维分支；数值范围与
-		// 原实现相同（气候量化值约 ±10000，平方不会溢出 int64）。
-		gap := max(entry.min[d]-value, value-entry.max[d], 0)
-		lower += gap * gap
-	}
-	return lower + entry.minAbsOffsetSq
+	// 六维固定展开；热量/湿度/大陆性/侵蚀/深度/怪异度的平方距离。
+	g0 := max(entry.min[0]-target.values[0], target.values[0]-entry.max[0], 0)
+	g1 := max(entry.min[1]-target.values[1], target.values[1]-entry.max[1], 0)
+	g2 := max(entry.min[2]-target.values[2], target.values[2]-entry.max[2], 0)
+	g3 := max(entry.min[3]-target.values[3], target.values[3]-entry.max[3], 0)
+	g4 := max(entry.min[4]-target.values[4], target.values[4]-entry.max[4], 0)
+	g5 := max(entry.min[5]-target.values[5], target.values[5]-entry.max[5], 0)
+	return g0*g0 + g1*g1 + g2*g2 + g3*g3 + g4*g4 + g5*g5 + entry.minAbsOffsetSq
 }
 
 // fuzzyBiomeSeed 等价 BiomeManager.getFuzzyOffset(seed)：

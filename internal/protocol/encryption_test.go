@@ -149,3 +149,19 @@ func TestStreamReaderWriterRoundTrip(t *testing.T) {
 		t.Fatal("round trip mismatch")
 	}
 }
+
+func BenchmarkStreamWriterWrite(b *testing.B) {
+	block, err := aes.NewCipher(bytes.Repeat([]byte{0x33}, 16))
+	if err != nil {
+		b.Fatal(err)
+	}
+	writer := NewStreamWriter(io.Discard, NewCFB8Encrypter(block, bytes.Repeat([]byte{0x44}, aes.BlockSize)))
+	payload := bytes.Repeat([]byte{0x5A}, 1500)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(payload)))
+	for b.Loop() {
+		if _, err := writer.Write(payload); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
