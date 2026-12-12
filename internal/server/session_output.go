@@ -6,6 +6,7 @@ package server
 
 import (
 	"errors"
+	"log/slog"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -36,6 +37,12 @@ const (
 	// 放大到数千次/秒。收到首批数据后最多再等 1 ms 聚合同一 tick 的帧；
 	// 单个小包最多延迟 1 ms，远小于 50 ms tick，但可把系统调用降低数倍。
 	sessionOutputLinger = time.Millisecond
+	// sessionOutputOverflowLimit 是突发期间溢出缓冲的消息上限。单 tick 内
+	// 大量实体生成/爆炸会向每名附近玩家广播上千帧（Add Entity + 元数据 +
+	// 音效/方块更新），正常读取的客户端也可能在写完之前就把 1024 项队列
+	// 填满。溢出缓冲让这些突发帧继续排队而不是直接断开连接；超过上限
+	// （真正不读数据的客户端）才断开并记录 WARN。
+	sessionOutputOverflowLimit = 16384
 )
 
 var errSessionOutputClosed = errors.New("session output closed")
@@ -56,6 +63,14 @@ type sessionOutput struct {
 	stopOnce sync.Once
 	closed   atomic.Bool
 	closing  atomic.Bool
+	// spillMu/spill 是主队列满时的有界溢出缓冲。只要溢出缓冲非空，新的
+	// 消息就继续追加进它（而不是主队列），writer 先写完主队列再按 FIFO
+	// 顺序取出溢出缓冲，保证数据包顺序不变。
+	spillMu sync.Mutex
+	spill   []outboundMessage
+	// overflowWarned 保证每个会话最多记录一次溢出断开日志（避免高频
+	// 重复广播把日志本身变成瓶颈）。
+	overflowWarned atomic.Bool
 	// deadline 是下一次需要刷新写截止时间的时间点；仅由 writer goroutine
 	// 访问，无需同步。
 	deadline time.Time
@@ -96,16 +111,25 @@ func (o *sessionOutput) loop() {
 	// 前持有帧引用，Flush 后即可安全覆盖。
 	batch := make([]outboundMessage, 0, sessionOutputBatch)
 	for {
-		select {
-		case <-o.stop:
-			return
-		case message := <-o.messages:
-			batch = append(batch[:0], message)
+		// 溢出缓冲优先：它在主队列满期间累积，必须先于之后入队的帧写出，
+		// 否则客户端会看到乱序的数据包。
+		coalesce := false
+		if spill := o.takeSpill(sessionOutputBatch); len(spill) > 0 {
+			batch = append(batch[:0], spill...)
+		} else {
+			select {
+			case <-o.stop:
+				return
+			case message := <-o.messages:
+				batch = append(batch[:0], message)
+				coalesce = message.coalesce
+			}
+		}
+		{
 			// 同一批次合并最多 sessionOutputBatch 帧，减少 Flush 次数。
 			// 先无阻塞收集已到达的帧；只有批次里含实体/位置广播时才在
 			// 1 ms 窗口内继续等同一 tick 的其余帧。聊天、容器等交互帧
 			// 不进入等待窗口，避免额外延迟。
-			coalesce := message.coalesce
 		drain:
 			for len(batch) < sessionOutputBatch {
 				select {
@@ -143,6 +167,17 @@ func (o *sessionOutput) loop() {
 						}
 					default:
 						break linger
+					}
+				}
+			}
+			if len(batch) < sessionOutputBatch {
+				if spill := o.takeSpill(sessionOutputBatch - len(batch)); len(spill) > 0 {
+					batch = append(batch, spill...)
+					for _, item := range spill {
+						if item.closeAfter {
+							closeAfter = true
+							break
+						}
 					}
 				}
 			}
@@ -200,7 +235,7 @@ func (s *session) setWriteDeadline() error {
 	return s.conn.SetWriteDeadline(time.Now().Add(sessionWriteTimeout))
 }
 
-// enqueue 非阻塞入队；队列满说明客户端长期不读，立即断开而不是阻塞 Tick。
+// enqueue 非阻塞入队；队列满时先进入有界溢出缓冲，超过上限才断开。
 func (o *sessionOutput) enqueue(frame []byte) error {
 	return o.enqueueMessage(outboundMessage{frame: frame})
 }
@@ -212,17 +247,55 @@ func (o *sessionOutput) enqueueCoalesced(frame []byte) error {
 	return o.enqueueMessage(outboundMessage{frame: frame, coalesce: true})
 }
 
+// enqueueMessage 非阻塞入队。正常路径只写入无锁 channel；队列满时转入
+// 溢出缓冲（保持 FIFO），溢出缓冲也满才是真正的慢客户端。
 func (o *sessionOutput) enqueueMessage(message outboundMessage) error {
 	if o == nil || o.closed.Load() {
 		return errSessionOutputClosed
 	}
+	// 溢出缓冲非空时，新消息必须排在它后面（否则后发帧会先被写出）。
+	o.spillMu.Lock()
+	if len(o.spill) > 0 {
+		if len(o.spill) >= sessionOutputOverflowLimit {
+			o.spillMu.Unlock()
+			o.fail("溢出缓冲已满（客户端长期不读取数据）")
+			return errSessionOutputClosed
+		}
+		o.spill = append(o.spill, message)
+		o.spillMu.Unlock()
+		return nil
+	}
+	o.spillMu.Unlock()
 	select {
 	case o.messages <- message:
 		return nil
 	default:
-		o.fail()
+	}
+	o.spillMu.Lock()
+	if len(o.spill) >= sessionOutputOverflowLimit {
+		o.spillMu.Unlock()
+		o.fail("发送队列与溢出缓冲均已满（客户端长期不读取数据）")
 		return errSessionOutputClosed
 	}
+	o.spill = append(o.spill, message)
+	o.spillMu.Unlock()
+	return nil
+}
+
+// takeSpill 取出溢出缓冲的前 n 条消息（FIFO），返回的切片由调用方独占。
+func (o *sessionOutput) takeSpill(n int) []outboundMessage {
+	o.spillMu.Lock()
+	defer o.spillMu.Unlock()
+	if len(o.spill) == 0 {
+		return nil
+	}
+	if n <= 0 || n > len(o.spill) {
+		n = len(o.spill)
+	}
+	out := make([]outboundMessage, n)
+	copy(out, o.spill[:n])
+	o.spill = append(o.spill[:0], o.spill[n:]...)
+	return out
 }
 
 func (o *sessionOutput) closeAfter(frame []byte) {
@@ -233,15 +306,22 @@ func (o *sessionOutput) closeAfter(frame []byte) {
 	select {
 	case o.messages <- outboundMessage{frame: frame, closeAfter: true}:
 	default:
-		o.fail()
+		o.fail("断连帧无法入队（发送队列已满）")
 	}
 }
 
-func (o *sessionOutput) fail() {
+// fail 因发送队列/溢出缓冲溢出而断开连接，并记录一次 WARN 让服主能定位
+// “为什么玩家被踢”。没有连接的测试会话只标记关闭。
+func (o *sessionOutput) fail(reason string) {
 	if o == nil || o.closed.Swap(true) {
 		return
 	}
-	if o.session.conn != nil {
+	if o.session != nil && o.session.conn != nil {
+		if !o.overflowWarned.Swap(true) {
+			slog.Warn("断开玩家连接：发送队列溢出",
+				"name", o.session.name, "reason", reason,
+				"queue", sessionOutputQueueSize, "spill_limit", sessionOutputOverflowLimit)
+		}
 		_ = o.session.conn.Close()
 	}
 }
