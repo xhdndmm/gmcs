@@ -114,6 +114,46 @@ func (s *Server) tickPlayerCorpses(players []*session) {
 	}
 }
 
+// tickPlayerArrowCount 每 20 tick 递减插在玩家身上的箭数量并同步元数据
+// （原版 LivingEntity.tick：arrowCount > 0 && tickCount % 20 == 0）。
+func (s *Server) tickPlayerArrowCount(players []*session) {
+	if s.worldAge.Load()%20 != 0 {
+		return
+	}
+	for _, player := range players {
+		if player == nil || !player.isJoined() {
+			continue
+		}
+		for {
+			current := player.arrowCount.Load()
+			if current <= 0 {
+				break
+			}
+			if player.arrowCount.CompareAndSwap(current, current-1) {
+				s.broadcastPlayerArrowCount(player, current-1)
+				break
+			}
+		}
+	}
+}
+
+// addPlayerArrowCount 递增玩家的插箭数量并广播元数据（原版
+// AbstractArrow.onHitEntity → LivingEntity.setArrowCount）。
+func (s *Server) addPlayerArrowCount(player *session) {
+	if player == nil {
+		return
+	}
+	count := player.arrowCount.Add(1)
+	s.broadcastPlayerArrowCount(player, count)
+}
+
+// broadcastPlayerArrowCount 把插箭数量同步给同维度附近玩家（含自己）。
+func (s *Server) broadcastPlayerArrowCount(player *session, count int32) {
+	packet := protocol.EncodeEntityMetadataVarInt(player.entityID, protocol.EntityMetadataArrowCountIndex, count)
+	x, _, z, _, _ := player.playerPosition()
+	s.writeToNearbyPlayers(packet, player.dimensionID(), x, z, nil)
+}
+
 // applyPlayerKnockback 沿 (dx, dz) 方向给玩家施加击退：向客户端发送
 // Set Entity Motion（原版 LivingEntity.knockback 的 delta movement，
 // 水平强度 = strength，竖直 0.4 格/tick）。方向向量长度过小时按原版

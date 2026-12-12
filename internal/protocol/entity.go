@@ -354,6 +354,10 @@ func encodeEntityMetadataVarIntType(id int32, index uint8, dataType, value int32
 // 玩家死亡时向观察者同步 0 以便客户端播放倒地状态。
 const EntityMetadataHealthIndex = 9
 
+// EntityMetadataArrowCountIndex 是 LivingEntity.DATA_ARROW_COUNT_ID
+// （索引 12，VarInt）：插在实体身上的箭数量。
+const EntityMetadataArrowCountIndex = 12
+
 // EntityMetadataPlayerAbsorptionIndex 是玩家吸收生命值字段（索引 17，float）。
 const EntityMetadataPlayerAbsorptionIndex = 17
 
