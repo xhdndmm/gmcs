@@ -182,6 +182,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "lightning",
                     "metrics",
                     "movement",
+                    "f29_move",
                     "physics",
                     "player_sync",
                     "players_",

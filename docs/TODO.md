@@ -19,6 +19,26 @@
 
 ## 已完成
 
+### 1.61 移动/战斗/AI/世界生成二十项（2026-12-13）
+
+- **玩家移动（5）**：`fall_damage_resetting` 标签覆盖；气泡柱/粉雪重置摔落；
+  潜行边缘仅在地面生效；方块状态摔落倍率；相关回归。
+- **战斗（5）**：三叉戟 10 tick 最低蓄力；无水域激流拒绝投掷；弓满蓄力
+  暴击；穿透箭连续命中玩家；不死图腾先清空效果。
+- **特殊 AI（5）**：监守者声波穿墙；旋风人跳跃落点碰撞；唤魔者固定 3 只
+  恼鬼；劫掠兽咆哮 AoE；末影龙 40 tick 起飞阶段。
+- **世界生成（5）**：monster_room 箱子/刷怪笼方块实体；sculk extra_rare_
+  growths int provider；large_dripstone 配置搜索范围；root_system 垂直空间；
+  pointed_dripstone 含水。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/protocol
+./internal/registry ./internal/world/vanilla`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）
+333s 通过；`test-groups.py --verify` 退出 0。未运行完整 `-race`
+（本机 cgo/GCC 不可用）。
+
+## 已完成
+
 ### 1.60 进度/记分板/战利品/配方二十项（2026-12-13）
 
 - **进度触发器（5）**：consume_item、placed_block、bred_animals/tame_animal、

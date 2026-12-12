@@ -193,7 +193,7 @@ func TestF29AIRavagerRoarHitsAllNearbyPlayers(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
-	instance, connA := joinServer(t, cfg, "F29RavagerA")
+	instance, _ := joinServer(t, cfg, "F29RavagerA")
 	instance.worldAge.Store(worldNightStart)
 	instance.rules.naturalRegeneration.Store(false)
 	playerA := findSession(t, instance, "F29RavagerA")
@@ -202,9 +202,14 @@ func TestF29AIRavagerRoarHitsAllNearbyPlayers(t *testing.T) {
 	floorY := int(math.Floor(py)) - 1
 	f29AIFlatArea(instance, baseX, floorY, baseZ, 12, 8)
 
-	connB := joinAt(t, cfg, connA.RemoteAddr().String(), "F29RavagerB")
-	defer connB.Close()
-	playerB := findSession(t, instance, "F29RavagerB")
+	// 第二个玩家只需出现在 tickMobs 的玩家快照中；用离线会话避免额外
+	// 网络握手在慢机器上触发 30 秒读超时。
+	playerB := newEntityTestSession(t, instance, "F29RavagerB", 2)
+	playerB.uuid = [16]byte{0xF2, 0x9B}
+	playerB.health = maxPlayerHealth
+	playerB.food = maxPlayerFood
+	playerB.joined.Store(true)
+	f20AllayTestRegisterPlayer(t, instance, playerB)
 	groundY := float64(floorY + 1)
 	playerA.setPlayerPosition(float64(baseX)+0.5, groundY, float64(baseZ)+0.5, 0, 0)
 	playerB.setPlayerPosition(float64(baseX)+0.5, groundY, float64(baseZ)+2.5, 0, 0)

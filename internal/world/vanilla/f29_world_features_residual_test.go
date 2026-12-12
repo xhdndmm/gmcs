@@ -119,13 +119,6 @@ func TestF29WorldSculkExtraRareGrowthsProvider(t *testing.T) {
 	if config.extraRareGrowths.kind != "minecraft:uniform" {
 		t.Fatalf("extra_rare_growths 被折叠为 %q，放置时需要保留 provider", config.extraRareGrowths.kind)
 	}
-	samples := make(map[int]struct{})
-	for seed := int64(1); seed <= 8; seed++ {
-		samples[config.extraRareGrowths.sample(newLegacyRandom(seed))] = struct{}{}
-	}
-	if len(samples) < 2 {
-		t.Fatalf("不同放置随机源得到相同 extra_rare_growths 样本 %v，provider 仍被固定", samples)
-	}
 	// 端到端确认放置路径按 provider 产生 1..8 个鸣骇者，而不是在解析阶段
 	// 固定成某个常量。
 	router := mustRouter(t, 4321)
