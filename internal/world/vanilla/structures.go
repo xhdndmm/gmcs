@@ -30,9 +30,10 @@ type structureDefinition struct {
 }
 
 // ruinedPortalSetup 对应 ruined_portal*.json 的 setups 条目。
-// gmcs 的起点生成器只使用 placement / weight / air_pocket_probability；
-// mossiness / overgrown / vines / replace_with_blackstone 作用于原版
-// RuinedPortalPiece 的 processor 与 postProcess，本生成器尚未复刻。
+// placement / weight / air_pocket_probability 决定起点与模板挖空；
+// mossiness / replace_with_blackstone 进入模板 processor，
+// overgrown / vines 进入放置后的 postProcess。can_be_cold 只影响原版
+// lava/netherrack rule processor，目前仍未实现。
 type ruinedPortalSetup struct {
 	Placement             string  `json:"placement"`
 	AirPocketProbability  float32 `json:"air_pocket_probability"`
@@ -235,6 +236,9 @@ type structurePiece struct {
 	connectors        []pieceConnector
 	terrainAdaptation string
 	groundLevelDelta  int
+	// ruinedPortal 保存废弃传送门 setup 的 postProcess 标志；仅在运行时
+	// 存在，structureStartStore 的磁盘格式不保存该字段。
+	ruinedPortal *ruinedPortalPostProcess
 	// 专用生成器（矿洞/要塞）直接提供绝对坐标方块，template 为 nil。
 	size   [3]int
 	blocks []structureBlockPlacement
@@ -486,6 +490,7 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 		}
 		placeTemplateWithWorld(chunk, featureWorld, piece.template,
 			piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
+		postProcessRuinedPortalPiece(chunk, piece)
 	}
 	return featureWorld
 }

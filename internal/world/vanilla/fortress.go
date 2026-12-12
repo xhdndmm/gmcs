@@ -301,12 +301,13 @@ func (r *structureRuntime) buildRuinedPortal(seed int64, originX, originZ int, r
 // setup 选择、巨型概率、旋转/镜像与起点高度按 1.21.11 服务端
 // RuinedPortalStructure/RuinedPortalPiece 字节码顺序复刻：
 // setup 选择 → air pocket 采样 → 巨型判定 → 模板 → 旋转 → 镜像 →
-// 中心列高度图 → 垂直放置与 3/4 角列实心扫描。
+// 中心列高度图 → 垂直放置与 3/4 角列实心扫描 → setup processors/postProcess。
 func (r *structureRuntime) buildRuinedPortalWithDefinition(seed int64, originX, originZ int, def structureDefinition, router *Router) *structureStart {
 	random := newRuinedPortalRandom(seed, originX, originZ)
 	setup := selectRuinedPortalSetup(def.RuinedPortalSetups, random)
-	// airPocket 目前只参与 IN_NETHER 的高度区间；模板 processor/postProcess
-	// （air pocket 挖空、mossiness、overgrown、vines、blackstone）尚未复刻。
+	// airPocket 对应 setup 的 BlockIgnoreProcessor 分支：为 true 时模板空气
+	// 不进入 ignore 列表。gmcs 保持通用 placeTemplate 的“模板空气不覆盖已有
+	// 地形”规则，改由 portal postProcess 在放置后按模板空气位置挖空。
 	airPocket := ruinedPortalSample(random, setup.AirPocketProbability)
 
 	var name string
@@ -348,6 +349,7 @@ func (r *structureRuntime) buildRuinedPortalWithDefinition(seed int64, originX, 
 
 	y := ruinedPortalFindSuitableY(random, setup.Placement, airPocket, surfaceTop, size[1], router.setting.MinY, columnTops)
 	piece := makePiece(r, name, template, x, y, z, rotation, mirror, "", random)
+	applyRuinedPortalSetupProcessors(&piece, setup, airPocket)
 	return &structureStart{pieces: []structurePiece{piece}}
 }
 
