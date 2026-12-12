@@ -19,6 +19,28 @@
 
 ## 已完成
 
+### 1.51 碰撞/末地/CI 修复批次（2026-12-12）
+
+- **末地传送门框架卡玩家**：框架碰撞盒由误生成的 15/16 改为原版 13/16；
+  `eye=true` 仍取底座 13/16。新增 `TestShapeEndPortalFrameBase` 与站在框架
+  顶面水平移动的玩家回归测试。
+- **末地水晶高度**：不再使用固定 `dragonCrystalHeight`；`dragonCrystalY`
+  读取末地已加载列最高固体方块，水晶放在柱顶上一格，无世界数据时回退旧值。
+  新增 `TestDragonCrystalUsesPillarTop`。
+- **苔藓放置**：新增 `TestPlaceBlockOnMoss`，覆盖 moss_block、moss_carpet、
+  pale_moss_block、pale_moss_carpet 四种表面及“禁止被误判为可替换方块”；
+  当前实现通过，若客户端仍有特定物品/朝向问题需要坐标复现。
+- **CI 测试分组**：更新 `scripts/test-groups.py`，把新增 AI、攻击距离、制图台、
+  Cookie、回归修复、创造组件、湖/废弃传送门、biome_set 等测试归入既有分组；
+  `py -3 scripts/test-groups.py --verify` 现在 server/world/vanilla 的 misc
+  均为 0。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/registry`、
+`go test ./internal/world/vanilla`、`go test ./internal/server`（跳过基线已有的
+`TestPlaceStructureCommand`）通过；`test-groups.py --verify` 退出 0。
+
+## 已完成
+
 ### 1.50 优先修复批次（2026-12-12）
 
 - **旁观者穿墙/飞行**：切换游戏模式时补发 Player Abilities（包 ID 0x3E）；

@@ -335,15 +335,32 @@ func (s *Server) spawnDragonCrystalsLocked() []*endCrystal {
 	clear(s.dragonCrystals)
 	for i := 0; i < dragonCrystalCount; i++ {
 		angle := 2 * math.Pi * float64(i) / dragonCrystalCount
+		x := math.Cos(angle) * dragonCrystalRadius
+		z := math.Sin(angle) * dragonCrystalRadius
 		crystal := &endCrystal{
 			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: world.DimensionEnd,
-			X: math.Cos(angle) * dragonCrystalRadius,
-			Y: dragonCrystalHeight,
-			Z: math.Sin(angle) * dragonCrystalRadius,
+			X: x,
+			Y: dragonCrystalY(s.worldFor(world.DimensionEnd), x, z),
+			Z: z,
 		}
 		s.dragonCrystals = append(s.dragonCrystals, crystal)
 	}
 	return s.dragonCrystals
+}
+
+// dragonCrystalY 返回末地黑曜石柱顶端的末地水晶 Y。原版 EndDragonFight
+// 在每根 spike 的顶端生成水晶；gmcs 不再固定 y=64/76，而是读取已加载
+// 末地世界该列最高固体方块，水晶放在其上方一格。读取不到区块时退回
+// dragonCrystalHeight（旧近似值），保证没有世界数据的单元测试仍可运行。
+func dragonCrystalY(w *world.World, x, z float64) float64 {
+	if w == nil {
+		return dragonCrystalHeight
+	}
+	column, ok := w.ColumnAt(int(math.Floor(x)), int(math.Floor(z)))
+	if !ok || !column.HasSolid {
+		return dragonCrystalHeight
+	}
+	return float64(column.SolidY + 1)
 }
 
 // dragonBreath 对栖息龙周围 12 格内的玩家造成一次龙息伤害。
