@@ -21,12 +21,13 @@ import (
 //     伤害 = ceil(箭速 × (2 + 0.5×力量等级))；力量/冲击/火矢/无限附魔生效，
 //     无限仍需至少 1 支箭；创造模式不消耗箭与耐久；每次发射损耗 1 点弓耐久
 //     （不灭附魔可免除）。箭矢命中生物/玩家并结算伤害、击退与火焰。
-//   - 盾牌：Use Item 开始格挡，释放取消；受到来自正面、且不属于
+//   - 盾牌：Use Item 开始格挡，释放取消；受到来自视线 90° 锥形内（水平与
+//     垂直夹角都小于 90°，即背后/头顶/脚下不算）、且不属于
 //     minecraft:bypasses_shield 标签的伤害时完全格挡，并按 1+floor(伤害)
 //     损耗盾牌耐久（不灭附魔可免除）；盾牌损坏时取消格挡。
 //
 // 已知限制（docs/TODO.md）：三叉戟激流已实现直接弹射，但未生成原版
-// 激流粒子/拖尾；盾牌方向只按水平视线判定。
+// 激流粒子/拖尾。
 
 const (
 	// bowFullCharge 是满蓄力时长（原版 20 tick = 1 秒）。
@@ -240,6 +241,9 @@ func (s *Server) firePlayerTrident(player *session) {
 				s.writeToNearbyPlayers(protocol.EncodeSoundEffect(id, protocol.SoundCategoryPlayer,
 					x, y, z, 1, 1, 0), player.dimensionID(), x, z, nil)
 			}
+			// 激流碰撞：沿视线胶囊内的近距实体各结算一次伤害与击退
+			// （每个实体每次弹射只结算一次，见 combat_riptide.go）。
+			s.applyRiptideCollision(player, riptide, dirX, dirY, dirZ)
 			if player.gameModeID() != uint8(config.GameModeCreative) {
 				player.damageInventoryItem(slot, 1)
 			}
@@ -441,17 +445,26 @@ func (s *session) canBlockDamage(amount float32, damageTypeID int32, sourcePosit
 	if registry.DamageTypeInTag("minecraft:bypasses_shield", damageTypeID) {
 		return false
 	}
-	// 方向：伤害来源必须位于玩家视线前方（水平方向点积 > 0）。
-	px, _, pz, yaw, _ := s.playerPosition()
-	yawRad := float64(yaw) * math.Pi / 180
-	lookX := -math.Sin(yawRad)
-	lookZ := math.Cos(yawRad)
+	// 方向：原版 LivingEntity.isDamageSourceBlocked 计算
+	// source.vectorTo(position)（来源→玩家）与视线的点积，点积 < 0 表示
+	// 来源位于视线前方；这里改用“眼睛→来源”的方向，因此判定条件为
+	// 点积 > 0。原版先把来源方向投影到水平面再与 3D 视线比较；这里直接用
+	// 3D 方向，点积同时约束水平与垂直夹角：正上方/正下方的来源点积为 0
+	// （不能格挡），背后与侧后方为负值（也不能格挡）。
+	// 已知近似：不建模箭矢穿透等级（原版 pierce_level > 0 的箭矢无视盾牌）。
+	px, py, pz, yaw, pitch := s.playerPosition()
+	lookX, lookY, lookZ := elytraLookVector(yaw, pitch)
 	dx := sourcePosition[0] - px
+	dy := sourcePosition[1] - (py + s.eyeHeight())
 	dz := sourcePosition[2] - pz
-	return dx*lookX+dz*lookZ > 0
+	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	if distance < 1e-6 {
+		return false // 来源与眼睛重合：方向未定义，按不可格挡处理
+	}
+	return (dx*lookX+dy*lookY+dz*lookZ)/distance > 0
 }
 
-// tryBlockDamage 在玩家格挡且伤害来自正面时完全格挡本次伤害，
+// tryBlockDamage 在玩家格挡且伤害来源位于视线 90° 锥形内时完全格挡本次伤害，
 // 损耗盾牌耐久并播放格挡音效。返回是否已格挡。
 func (s *session) tryBlockDamage(server *Server, amount float32, damageTypeID int32, sourcePosition *[3]float64) bool {
 	if !s.canBlockDamage(amount, damageTypeID, sourcePosition) {

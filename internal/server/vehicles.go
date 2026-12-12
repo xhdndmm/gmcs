@@ -611,7 +611,7 @@ func (s *Server) tryAttackVehicle(player *session, targetID int32) bool {
 	s.entityMu.Lock()
 	v := s.vehicles[targetID]
 	if v == nil || v.Dim != player.dimensionID() ||
-		math.Hypot(px-v.X, pz-v.Z) > playerEntityInteractionRange(player) || math.Abs(py-v.Y) > 3 {
+		!attackInReach(player, px, py, pz, v.X, v.Y, v.Z) {
 		s.entityMu.Unlock()
 		return false
 	}

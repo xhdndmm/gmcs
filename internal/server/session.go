@@ -188,6 +188,10 @@ type session struct {
 	scoping       bool
 	scopingSlot   int
 	scopingItemID int32
+	// livingFlagsSent 记录上一次同步给客户端的 living flags（存储值 = flags+1，
+	// 0 表示尚未同步），避免使用状态在多个清除路径上重复广播。
+	// 见 spyglass.go 的 syncLivingFlags。
+	livingFlagsSent atomic.Uint32
 	// lastMapUse 限制手持地图重复使用时的全图重采样频率（仅读循环访问）。
 	lastMapUse time.Time
 
@@ -1095,7 +1099,8 @@ const fallDamageThreshold = 3.0
 // 摔落伤害，不依赖客户端上报的着地标志。落点是水时不受伤害；
 // 减伤按提供支撑面的方块计算（干草堆/床/粘液块/蜂蜜块/细雪）。
 // 落在石笋尖（朝上 tip 的 pointed_dripstone）时改用原版石笋伤害公式
-// （见 stalagmiteFallDamage）。
+// （见 stalagmiteFallDamage）。落到生物/载具顶面时不结算摔落伤害
+// （见 landedOnEntity）。
 // 贴着蜂蜜块侧面下滑期间不累计下落距离（见 honeySlide）。
 // 创造/旁观模式由 applyDamage 直接忽略。仅由会话读循环调用。
 func (s *session) updateFallState(w *world.World, x, y, z float64) {
@@ -1165,6 +1170,14 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	if !supported {
 		if !s.airborne.Load() {
 			s.airborne.Store(true)
+			s.fallStartY = y
+		} else if s.landedOnEntity(x, y, z) {
+			// 落在实体（生物/船/矿车等）顶面：原版 Entity.checkFallDamage
+			// 只在方块 onGround（落地）时结算摔落伤害，实体接触不产生
+			// 方块支撑面，因此这里不结算摔落伤害（近似原版落到船/生物
+			// 上免摔伤的可观察行为），并把下落起点贴到当前高度，避免从
+			// 实体上滑落后把这段落差重复计入下一次落地。
+			s.airborne.Store(false)
 			s.fallStartY = y
 		} else if y > s.fallStartY {
 			s.fallStartY = y

@@ -2099,9 +2099,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		s.entityMu.Unlock()
 		return // 不同维度：忽略。
 	}
-	if math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 3 {
+	if !attackInReach(player, px, py, pz, m.X, m.Y, m.Z) {
 		s.entityMu.Unlock()
-		return // 超出攻击距离：忽略（简单的服务端校验）。
+		return // 超出攻击距离：丢弃本次攻击（不产生伤害/击退/耐久损耗）。
 	}
 	if !attackPathClear(s.worldFor(m.Dim), px, py+mobEyeHeight, pz, m.X, m.Y+mobEyeHeight, m.Z) {
 		s.entityMu.Unlock()
@@ -2328,7 +2328,7 @@ func (s *Server) tryAttackMannequin(player *session, targetID int32) bool {
 	defer s.entityMu.Unlock()
 	m := s.mobs[targetID]
 	if m == nil || m.Kind != mobMannequin || m.Dim != dim ||
-		math.Hypot(px-m.X, pz-m.Z) > playerEntityInteractionRange(player) || math.Abs(py-m.Y) > 3 {
+		!attackInReach(player, px, py, pz, m.X, m.Y, m.Z) {
 		return false
 	}
 	return true

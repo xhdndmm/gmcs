@@ -257,6 +257,20 @@ func playerEntityInteractionRange(player *session) float64 {
 	return playerAttackRange
 }
 
+// attackInReach 报告攻击目标 (tx, ty, tz)（目标脚部锚点）是否在当前玩家的
+// 实体交互距离内。攻击路径在超出距离时直接丢弃，不产生伤害、击退、附魔与
+// 耐久损耗。
+//
+// 原版（ServerGamePacketListenerImpl.handleInteract → Player.
+// canInteractWithEntity）用眼睛到目标包围盒的 3D 距离与
+// entity_interaction_range 比较；gmcs 没有逐实体包围盒访问器，这里沿用
+// 既有口径的近似：目标脚部的水平距离与竖直距离分别不得超过同一上限（目标
+// 包围盒的宽度/高度不计入，也不做眼睛到包围盒的吸附）。
+func attackInReach(player *session, px, py, pz, tx, ty, tz float64) bool {
+	limit := playerEntityInteractionRange(player)
+	return math.Hypot(px-tx, pz-tz) <= limit && math.Abs(py-ty) <= limit
+}
+
 // mobKind 是服务器支持的生物种类。
 type mobKind uint8
 

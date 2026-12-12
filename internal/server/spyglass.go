@@ -20,9 +20,13 @@ import (
 //   - 向自己与附近玩家广播 living flags 的使用中位（近似原版同步）；
 //   - 在开始/结束时播放 item.spyglass.use / item.spyglass.stop_using。
 //
+// 同一组 living flags 位也由拉弓/弩蓄力/三叉戟蓄力（见 use_item.go 与
+// combat_items.go）复用：这些状态都调用 syncLivingFlags 按“当前所有使用中
+// 状态”重新计算标志位，因此主手拉弓 + 副手望远镜这类组合不会互相覆盖。
+//
 // 近似与未验证项：原版是否还发送其它动作/姿态包未能确认（没有可对照的
-// 服务端源码），这里只做 living flags 的近似同步；原版进食/拉弓同样会置该
-// 标志位，gmcs 尚未为那些动作广播 living flags，只有望远镜使用它。
+// 服务端源码），这里只做 living flags 的近似同步；进食也会置该标志位，
+// gmcs 尚未为进食广播 living flags。
 const (
 	// spyglassItemName 是望远镜物品名。
 	spyglassItemName = "minecraft:spyglass"
@@ -51,7 +55,7 @@ func (s *Server) useSpyglass(player *session, slot int, stack item.Stack) {
 	if already {
 		return
 	}
-	s.broadcastLivingFlags(player, livingFlagForSlot(slot))
+	s.syncLivingFlags(player)
 	s.playPlayerSound(player, spyglassUseSound)
 }
 
@@ -66,7 +70,7 @@ func (s *Server) stopSpyglass(player *session) bool {
 	if !active {
 		return false
 	}
-	s.broadcastLivingFlags(player, 0)
+	s.syncLivingFlags(player)
 	s.playPlayerSound(player, spyglassStopSound)
 	return true
 }
@@ -100,6 +104,37 @@ func (s *Server) broadcastLivingFlags(player *session, flags byte) {
 	player.tryWrite(packet)
 	x, _, z, _, _ := player.playerPosition()
 	s.writeToNearbyPlayers(packet, player.dimensionID(), x, z, player)
+}
+
+// livingFlags 返回玩家当前所有“使用物品”状态对应的 living flags：
+// 望远镜 scoping、拉弓、弩蓄力与三叉戟蓄力都置对应手的 USING_ITEM 位。
+// 字段读取约定：scoping 受 useMu 保护（scopingState），其余三项只由读循环
+// 与测试在会话 goroutine 中访问，与 cancelUseItem 同一约定。
+func (s *session) livingFlags() byte {
+	flags := byte(0)
+	if slot, _, active := s.scopingState(); active {
+		flags |= livingFlagForSlot(slot)
+	}
+	if s.bowCharging {
+		flags |= livingFlagForSlot(s.bowSlot)
+	}
+	if s.crossbowCharging {
+		flags |= livingFlagForSlot(s.crossbowSlot)
+	}
+	if s.tridentCharging {
+		flags |= livingFlagForSlot(s.tridentSlot)
+	}
+	return flags
+}
+
+// syncLivingFlags 按当前使用中状态重新同步 living flags（自己 + 附近玩家）；
+// 值未变化时不再发包（使用状态会在开火/切换物品/取消等多个路径上清除）。
+func (s *Server) syncLivingFlags(player *session) {
+	flags := player.livingFlags()
+	if player.livingFlagsSent.Swap(uint32(flags)+1) == uint32(flags)+1 {
+		return
+	}
+	s.broadcastLivingFlags(player, flags)
 }
 
 // playPlayerSound 在玩家位置播放一次性音效（原版 SoundSource.PLAYERS）。

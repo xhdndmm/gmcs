@@ -243,12 +243,16 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		player.bowSlot = slot
 		player.bowItemID = stack.ItemID
 		player.bowStart = time.Now()
+		// 拉弓期间置 living flags 的使用中位（原版 LivingEntity 的
+		// USING_ITEM 同步），附近玩家与本人都能看到拉弓动作。
+		s.syncLivingFlags(player)
 		return
 	case "minecraft:crossbow":
 		player.crossbowCharging = true
 		player.crossbowSlot = slot
 		player.crossbowItemID = stack.ItemID
 		player.crossbowStart = time.Now()
+		s.syncLivingFlags(player)
 		return
 	case "minecraft:fishing_rod":
 		s.useFishingRod(player, slot, stack)
@@ -258,6 +262,7 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		player.tridentSlot = slot
 		player.tridentItemID = stack.ItemID
 		player.tridentStart = time.Now()
+		s.syncLivingFlags(player)
 		return
 	case "minecraft:shield":
 		player.blocking.Store(true)
@@ -496,6 +501,12 @@ func (s *session) cancelEating() {
 // cancelUseItem 取消全部使用状态（进食/刷拭/望远镜/弓蓄力/盾牌格挡）。
 // 由读循环调用。
 func (s *session) cancelUseItem() {
+	// 先清除蓄力标志再同步 living flags：stopSpyglass 会在清除自己的位后
+	// 按剩余状态重算并广播，避免“已取消的拉弓”被当成主手使用中再发一包。
+	wasCharging := s.bowCharging || s.crossbowCharging || s.tridentCharging
+	s.bowCharging = false
+	s.crossbowCharging = false
+	s.tridentCharging = false
 	if s.server != nil {
 		s.server.cancelBrushing(s)
 		s.server.stopSpyglass(s)
@@ -503,8 +514,8 @@ func (s *session) cancelUseItem() {
 	s.useMu.Lock()
 	s.eating = false
 	s.useMu.Unlock()
-	s.bowCharging = false
-	s.crossbowCharging = false
-	s.tridentCharging = false
 	s.blocking.Store(false)
+	if wasCharging && s.server != nil {
+		s.server.syncLivingFlags(s)
+	}
 }
