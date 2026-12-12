@@ -300,6 +300,27 @@ func replaceableForPlacement(state uint16) bool {
 	return state == world.AirBlock || registry.IsWaterState(state) || registry.IsLavaState(state)
 }
 
+// replaceableClickedBlock 报告放置方块时点击的方块能否被直接替换
+// （原版 BlockPlaceContext.replaceClicked）。原版条件是
+// state.canBeReplaced(context)：方块属于 #minecraft:replaceable（雪层、草、
+// 花、火、水、岩浆、藤蔓等）且手持物品不是该方块本身。
+//
+// 因此“在雪层上放石头”应当替换雪层并在雪的位置放置，而不是把方块放到
+// 雪上方一格；手持雪物品点击雪层时原版增加层数（gmcs 未实现层数增长），
+// 这里保持“放到上方”的既有行为。
+func replaceableClickedBlock(state uint16, heldName string) bool {
+	if state == world.AirBlock {
+		return false
+	}
+	if !registry.BlockTagContains("minecraft:replaceable", state) {
+		return false
+	}
+	if name, ok := registry.BlockNameByState(state); ok && name == heldName {
+		return false
+	}
+	return true
+}
+
 // supportedBelow 报告 (x, y, z) 下方是否有可支撑的方块（用于床的 canSurvive 近似）。
 func supportedBelow(w *world.World, x, y, z int) bool {
 	below := w.BlockAtNoLoad(x, y-1, z)

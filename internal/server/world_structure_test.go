@@ -33,8 +33,8 @@ import (
 //   - 第二次启动的缓存文件集合与第一次完全相同（同一目录、不新增/不丢失）。
 
 // structureStartFilePattern 匹配 structureStartStore 的缓存文件名
-// <seed>_<set>_<originX>_<originZ>.json。
-var structureStartFilePattern = regexp.MustCompile(`^-?\d+_-?\d+_-?\d+_-?\d+\.json$`)
+// <dimension>_<seed>_<set>_<originX>_<originZ>.json。
+var structureStartFilePattern = regexp.MustCompile(`^[a-z_]+_-?\d+_-?\d+_-?\d+_-?\d+\.json$`)
 
 // worldStructureTestChunk 是测试生成的区块。种子 4321 的 (0,0) 周围有结构起点，
 // 因此生成该区块必然读取/写入结构 start 缓存。
@@ -169,10 +169,12 @@ func TestWorldStructureStartCacheSurvivesRestart(t *testing.T) {
 	if len(firstFiles) == 0 {
 		t.Fatal("首次生成后结构 start 缓存目录为空：服务端没有把缓存写到 <WorldDir>/structure_starts")
 	}
-	seedPrefix := fmt.Sprintf("%d_", worldStructureTestSeed)
+	// 文件名格式：<dimension>_<seed>_<set>_<x>_<z>.json（维度参与缓存键，
+	// 避免不同维度复用同名 (set, cell) 的结构起点）。
+	seedPrefix := fmt.Sprintf("overworld_%d_", worldStructureTestSeed)
 	for name := range firstFiles {
 		if !strings.HasPrefix(name, seedPrefix) {
-			t.Fatalf("缓存文件名 %q 不以世界种子开头（%q）", name, seedPrefix)
+			t.Fatalf("缓存文件名 %q 不以 <dimension>_<seed>_ 开头（%q）", name, seedPrefix)
 		}
 	}
 	if stray := findStrayStructureStartFiles(t, cfg.WorldDir); len(stray) != 0 {

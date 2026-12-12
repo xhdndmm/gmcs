@@ -692,6 +692,12 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if !ok {
 		return
 	}
+	// 原版 BlockPlaceContext.getClickedPos：点击的方块可被替换时（雪层、
+	// 草、花、火、水、岩浆等 #minecraft:replaceable），放置位置就是被点击
+	// 方块本身，而不是它的相邻格。
+	if replaceableClickedBlock(current, name) {
+		placeX, placeY, placeZ = use.X, use.Y, use.Z
+	}
 	// 物品展示框：在点击面相邻空气方块生成空展示框。
 	if (name == "minecraft:item_frame" || name == "minecraft:glow_item_frame") &&
 		s.tryPlaceItemFrame(player, w, dim, use, current) {
@@ -721,7 +727,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		return
 	}
 	existing := w.BlockAtNoLoad(placeX, placeY, placeZ)
-	if existing != world.AirBlock && !isWaterState(existing) && !isLavaState(existing) {
+	// 目标位置必须可替换：空气/水/岩浆，或属于 #minecraft:replaceable 的
+	// 方块（雪层、草、花等，放置会直接覆盖它们）。
+	if existing != world.AirBlock && !isWaterState(existing) && !isLavaState(existing) &&
+		!replaceableClickedBlock(existing, name) {
 		return // 目标位置不可替换
 	}
 	_, _, _, placeYaw, placePitch := player.playerPosition()

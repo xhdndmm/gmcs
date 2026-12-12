@@ -189,3 +189,88 @@ func TestStateShapeBounds(t *testing.T) {
 		}
 	}
 }
+
+// TestShapeDoorAndTrapdoorFacing 验证门/活板门四个朝向的碰撞盒与原版
+// 1.21.11 DoorBlock/TrapDoorBlock.getShape 一致：
+//
+//   - 关闭的门板贴在 facing 的反方向边缘（facing=east → x∈[0,3]）；
+//   - 打开的门板绕铰链旋转：hinge=left 取顺时针方向的边、
+//     hinge=right 取逆时针方向的边；
+//   - 打开的活板门门板同样贴在 facing 的反方向边缘。
+func TestShapeDoorAndTrapdoorFacing(t *testing.T) {
+	closedDoors := []struct {
+		props map[string]string
+		want  ShapeBox
+	}{
+		{map[string]string{"facing": "east", "half": "lower", "hinge": "left", "open": "false"}, ShapeBox{0, 0, 0, 3, 16, 16}},
+		{map[string]string{"facing": "west", "half": "lower", "hinge": "left", "open": "false"}, ShapeBox{13, 0, 0, 16, 16, 16}},
+		{map[string]string{"facing": "south", "half": "lower", "hinge": "left", "open": "false"}, ShapeBox{0, 0, 0, 16, 16, 3}},
+		{map[string]string{"facing": "north", "half": "lower", "hinge": "left", "open": "false"}, ShapeBox{0, 0, 13, 16, 16, 16}},
+	}
+	for _, tc := range closedDoors {
+		state, ok := StateWithProps("minecraft:oak_door", tc.props)
+		if !ok {
+			t.Fatalf("缺少门状态 %v", tc.props)
+		}
+		boxes := BlockStateShape(state)
+		if len(boxes) != 1 || boxes[0] != tc.want {
+			t.Fatalf("门 %v 形状 = %v, want %v", tc.props, boxes, tc.want)
+		}
+	}
+	openDoors := []struct {
+		props map[string]string
+		want  ShapeBox
+	}{
+		// facing=east：hinge=left 沿顺时针旋转到北边，right 转到南边。
+		{map[string]string{"facing": "east", "half": "lower", "hinge": "left", "open": "true"}, ShapeBox{0, 0, 0, 16, 16, 3}},
+		{map[string]string{"facing": "east", "half": "lower", "hinge": "right", "open": "true"}, ShapeBox{0, 0, 13, 16, 16, 16}},
+		{map[string]string{"facing": "north", "half": "lower", "hinge": "left", "open": "true"}, ShapeBox{0, 0, 0, 3, 16, 16}},
+		{map[string]string{"facing": "north", "half": "lower", "hinge": "right", "open": "true"}, ShapeBox{13, 0, 0, 16, 16, 16}},
+	}
+	for _, tc := range openDoors {
+		state, ok := StateWithProps("minecraft:oak_door", tc.props)
+		if !ok {
+			t.Fatalf("缺少门状态 %v", tc.props)
+		}
+		boxes := BlockStateShape(state)
+		if len(boxes) != 1 || boxes[0] != tc.want {
+			t.Fatalf("开着的门 %v 形状 = %v, want %v", tc.props, boxes, tc.want)
+		}
+	}
+	openTrapdoors := []struct {
+		facing string
+		want   ShapeBox
+	}{
+		{"east", ShapeBox{0, 0, 0, 3, 16, 16}},
+		{"west", ShapeBox{13, 0, 0, 16, 16, 16}},
+		{"south", ShapeBox{0, 0, 0, 16, 16, 3}},
+		{"north", ShapeBox{0, 0, 13, 16, 16, 16}},
+	}
+	for _, tc := range openTrapdoors {
+		state, ok := StateWithProps("minecraft:oak_trapdoor", map[string]string{
+			"facing": tc.facing, "half": "bottom", "open": "true", "powered": "false",
+		})
+		if !ok {
+			t.Fatalf("缺少活板门状态 facing=%s", tc.facing)
+		}
+		boxes := BlockStateShape(state)
+		if len(boxes) != 1 || boxes[0] != tc.want {
+			t.Fatalf("打开的活板门 facing=%s 形状 = %v, want %v", tc.facing, boxes, tc.want)
+		}
+	}
+	for _, half := range []struct {
+		half string
+		want ShapeBox
+	}{{"bottom", ShapeBox{0, 0, 0, 16, 3, 16}}, {"top", ShapeBox{0, 13, 0, 16, 16, 16}}} {
+		state, ok := StateWithProps("minecraft:oak_trapdoor", map[string]string{
+			"facing": "east", "half": half.half, "open": "false", "powered": "false",
+		})
+		if !ok {
+			t.Fatalf("缺少关闭活板门状态 half=%s", half.half)
+		}
+		boxes := BlockStateShape(state)
+		if len(boxes) != 1 || boxes[0] != half.want {
+			t.Fatalf("关闭的活板门 half=%s 形状 = %v, want %v", half.half, boxes, half.want)
+		}
+	}
+}

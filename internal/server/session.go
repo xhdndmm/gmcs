@@ -237,6 +237,18 @@ type session struct {
 	// 供驯服狼的 OwnerHurtTargetGoal 保护主人攻击目标。
 	lastAttackEntityID atomic.Int32
 	lastAttackAt       atomic.Int64
+	// attackChargeTicks 是原版 Player.attackStrengthTicker 的近似：每次攻击
+	// 后清零、每 tick +1，用于 1.9+ 攻击冷却蓄力倍率（见 player_combat.go）。
+	attackChargeTicks atomic.Int32
+	// hasAttacked 表示该会话已经进行过至少一次近战攻击；未攻击过的会话
+	// 首次攻击按满蓄力处理。
+	hasAttacked atomic.Bool
+	// arrowCount 是插在玩家身上的箭矢数量（原版 LivingEntity 的
+	// DATA_ARROW_COUNT_ID，元数据索引 12）；箭矢命中时递增，每 20 tick 递减。
+	arrowCount atomic.Int32
+	// corpseTicks 是死亡后尸体实体在观察者客户端上保留的剩余 tick 数
+	// （原版 LivingEntity 死亡 20 tick 后移除实体）。0 表示无待移除尸体。
+	corpseTicks atomic.Int32
 	// enderPearlCooldown 是末影珍珠物品冷却剩余 tick（原版 use_cooldown 默认
 	// 1 秒 = 20 tick）：读循环检查/设置，Tick 线程递减。原版 ItemCooldowns
 	// 不写入玩家数据，重连会清空，因此这里也不持久化。
@@ -516,6 +528,8 @@ func newSession(server *Server, conn net.Conn, protocolVersion int32) *session {
 		clientInfo: protocol.ClientInformation{MainHand: humanoidArmRight},
 	}
 	sess.airCapacity.Store(maxPlayerAir)
+	// 登录后首次攻击按满蓄力处理（客户端进入世界时攻击指示条为满）。
+	sess.attackChargeTicks.Store(attackChargeFullTicks)
 	sess.buffered = bufio.NewWriterSize(conn, sessionWriteBufferSize)
 	sess.writer = sess.buffered
 	sess.gameMode.Store(uint32(server.defaultGameMode))
@@ -1038,11 +1052,16 @@ func positionClearHeight(w *world.World, x, y, z, height float64) bool {
 	return !w.Collides(box)
 }
 
-// movementCollisionHeight 返回目标位置应使用的碰撞盒高度。当前姿态为
-// 爬行时固定 0.6；否则先按站立检测，被低矮空间挡住且 0.6 盒子可通过时
-// 自动进入爬行。这样服务端不会在客户端已经趴下时仍按 1.8 回拉。
+// movementCollisionHeight 返回目标位置应使用的碰撞盒高度。
+//
+// 原版碰撞盒高度只由姿态决定：站立 1.8、潜行 1.5、游泳/爬行/滑翔 0.6。
+// 撞上头顶方块不会让实体自动进入爬行姿态（只有活板门/活塞等原版机制
+// 才把玩家压成爬行），因此这里不能因为“目标位置 1.8 盒子被挡住、0.6
+// 盒子可通过”就把站立玩家的校验高度降级为 0.6：否则普通站立玩家（或
+// 作弊客户端）可以直接穿过 1 格/1.5 格高的通道。
 func (s *session) movementCollisionHeight(w *world.World, x, y, z float64) float64 {
-	if s.poseState.Load() == uint32(playerPoseCrawling+1) {
+	pose := s.poseState.Load()
+	if pose == uint32(playerPoseCrawling+1) || pose == uint32(playerPoseSwimming+1) || pose == uint32(playerPoseFallFlying+1) {
 		return 0.6
 	}
 	if s.sneaking {
@@ -1050,9 +1069,6 @@ func (s *session) movementCollisionHeight(w *world.World, x, y, z float64) float
 		if positionClearHeight(w, x, y, z, 1.5) {
 			return 1.5
 		}
-	}
-	if !positionClearHeight(w, x, y, z, 1.8) && positionClearHeight(w, x, y, z, 0.6) {
-		return 0.6
 	}
 	return 1.8
 }
@@ -1164,6 +1180,14 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 		s.fallStartY = y
 		return
 	}
+	// 可攀爬方块（#minecraft:climbable：梯子/藤蔓/脚手架/垂泪藤/缠怨藤/
+	// 洞穴藤蔓等）内：原版每 tick 调用 resetFallDistance，沿梯子下行或
+	// 高空抓住梯子都不会结算摔落伤害。
+	if playerInClimbable(w, x, y, z) {
+		s.airborne.Store(false)
+		s.fallStartY = y
+		return
+	}
 	top, surface, supported := w.SurfaceBelow(playerBox(x, y, z), 0.1)
 	if !supported {
 		if feetInWater(w, x, y, z) {
@@ -1225,7 +1249,11 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 		damage = stalagmiteFallDamage(fall)
 	}
 	if damage > 0 {
-		s.server.damagePlayer(s, damage, "a fall", 0, s.server.fallDamageTypeID, nil)
+		// minecraft:fall 的 death_message_type 是 fall_variants：原版死亡消息
+		// 取自 FallLocation（death.fell.accident.generic = "%s fell from a
+		// high place"），而不是近战模板“was slain by”。
+		s.server.damagePlayerWithMessage(s, damage, "a fall", 0, s.server.fallDamageTypeID, nil,
+			"%s fell from a high place")
 	}
 }
 
@@ -1247,6 +1275,22 @@ const (
 	// 这里取与 moveClearance 同量级的 1e-3 覆盖浮点误差。
 	honeySlideReach = 1e-3
 )
+
+// climbableTag 是可攀爬方块标签（梯子/藤蔓/脚手架/垂泪藤/缠怨藤/
+// 洞穴藤蔓/发光地衣等；原版 BlockTags.CLIMBABLE）。
+const climbableTag = "minecraft:climbable"
+
+// playerInClimbable 报告玩家脚部或身体所在的方块是否属于
+// #minecraft:climbable。原版 Entity.onClimbable 取脚部方块（
+// getInBlockState），这里同时检查脚部与胸部所在格，避免梯子/藤蔓
+// 与玩家碰撞盒高度差导致的漏判。
+func playerInClimbable(w *world.World, x, y, z float64) bool {
+	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	if registry.BlockTagContains(climbableTag, w.BlockAtNoLoad(bx, by, bz)) {
+		return true
+	}
+	return registry.BlockTagContains(climbableTag, w.BlockAtNoLoad(bx, by+1, bz))
+}
 
 // honeySlide 报告玩家是否正在蜂蜜块侧面下滑（原版 HoneyBlock 贴墙下滑）。
 // 条件：下落快于 0.08 格/tick、脚底不高于某蜂蜜块顶面 0.0625、且碰撞盒偏在
@@ -1396,14 +1440,17 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 			damageTypeID == server.hotFloorDamageTypeID || damageTypeID == server.campfireDamageTypeID) {
 		return s.health, s.food, s.saturation, false, false, -1
 	}
+	// bypasses_invulnerability（out_of_world / generic_kill 等）既无视无敌帧，
+	// 也绕过创造/旁观模式的无敌状态（原版 LivingEntity.hurtServer 的
+	// isInvulnerableTo 判定在同一位置检查该标签）。
+	bypassInvulnerability := registry.DamageTypeInTag("minecraft:bypasses_invulnerability", damageTypeID)
 	s.stateMu.Lock()
-	if s.dead.Load() || s.gameMode.Load() == uint32(config.GameModeCreative) || s.gameMode.Load() == uint32(config.GameModeSpectator) {
+	if s.dead.Load() ||
+		(!bypassInvulnerability && (s.gameMode.Load() == uint32(config.GameModeCreative) ||
+			s.gameMode.Load() == uint32(config.GameModeSpectator))) {
 		s.stateMu.Unlock()
 		return s.health, s.food, s.saturation, false, false, -1
 	}
-	// bypasses_invulnerability（out_of_world / generic_kill 等）无视无敌帧，
-	// 否则 /kill 在玩家刚受伤后的 0.5 秒内会被静默忽略。
-	bypassInvulnerability := registry.DamageTypeInTag("minecraft:bypasses_invulnerability", damageTypeID)
 	if !bypassInvulnerability && !s.lastHurt.IsZero() && now.Sub(s.lastHurt) < playerHurtCooldown {
 		s.stateMu.Unlock()
 		return s.health, s.food, s.saturation, false, false, -1

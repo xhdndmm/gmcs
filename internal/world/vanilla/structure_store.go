@@ -66,8 +66,13 @@ func (s *structureStartStore) path(key structureStartKey) string {
 	if s == nil || s.dir == "" {
 		return ""
 	}
+	dimension := key.dimension
+	if dimension == "" {
+		// 兼容手工构造的键（测试/旧调用点）：缺省为主世界。
+		dimension = "overworld"
+	}
 	return filepath.Join(s.dir,
-		fmt.Sprintf("%d_%d_%d_%d.json", key.seed, key.set, key.originX, key.originZ))
+		fmt.Sprintf("%s_%d_%d_%d_%d.json", dimension, key.seed, key.set, key.originX, key.originZ))
 }
 
 func (s *structureStartStore) load(key structureStartKey, runtime *structureRuntime) (*structureStart, bool) {

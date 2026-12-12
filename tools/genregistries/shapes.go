@@ -457,8 +457,20 @@ func rotateFacing(facing string, dir int) string {
 	return facing
 }
 
-// doorBoxes 计算门碰撞盒。约定：关闭时门板贴在 facing 边；
-// 打开时门板转到铰链侧（hinge=left 逆时针、right 顺时针）。见 docs/TODO.md。
+// oppositeFacing 返回水平朝向的反方向。
+func oppositeFacing(facing string) string {
+	return rotateFacing(facing, 2)
+}
+
+// doorBoxes 计算门碰撞盒（对照 1.21.11 DoorBlock.getShape：
+// SHAPES = Shapes.rotateHorizontal(boxZ(16,13,16))，即每个朝向的门板都贴在
+// 该朝向的反方向边缘）。
+//   - 关闭：SHAPES[facing] = 贴在 opposite(facing) 边的 3/16 厚门板；
+//   - 打开：hinge=left 取 SHAPES[clockwise(facing)]、hinge=right 取
+//     SHAPES[counterClockwise(facing)]，等价于门板贴在与旋转后朝向相反的边。
+//
+// 四个朝向的坐标（关闭）：facing=east → [0,0,0,3,16,16]、west →
+// [13,0,0,16,16,16]、south → [0,0,0,16,16,3]、north → [0,0,13,16,16,16]。
 func doorBoxes(props map[string]string) []shapeBox {
 	facing := props["facing"]
 	if props["open"] == "true" {
@@ -467,15 +479,18 @@ func doorBoxes(props map[string]string) []shapeBox {
 		} else {
 			facing = rotateFacing(facing, 1)
 		}
+		return []shapeBox{panelAt(facing)}
 	}
-	return []shapeBox{panelAt(facing)}
+	return []shapeBox{panelAt(oppositeFacing(facing))}
 }
 
 // trapdoorBoxes 计算活板门碰撞盒：关闭时为水平板（贴上/下边），
-// 打开时为贴在 facing 边的竖面板。
+// 打开时为贴在 opposite(facing) 边的竖面板（1.21.11 TrapDoorBlock.getShape：
+// open 时取 SHAPES[facing]，SHAPES 由 rotateAll(boxZ(16,13,16)) 生成，
+// 因此门板同样贴在 facing 的反方向边缘）。
 func trapdoorBoxes(props map[string]string) []shapeBox {
 	if props["open"] == "true" {
-		return []shapeBox{panelAt(props["facing"])}
+		return []shapeBox{panelAt(oppositeFacing(props["facing"]))}
 	}
 	if props["half"] == "top" {
 		return []shapeBox{{0, 13, 0, 16, 16, 16}}

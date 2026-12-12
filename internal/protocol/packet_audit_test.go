@@ -606,7 +606,7 @@ var clientboundPackets = []clientboundPacketAudit{
 	{
 		name: "minecraft:block_entity_data", id: 0x06, stage: packetStagePlay, encode: "EncodeMovingPistonBlockEntity",
 		sample: func() []byte {
-			return EncodeMovingPistonBlockEntity(10, 64, -3, "minecraft:piston_head", nil, 0.5, true, false)
+			return EncodeMovingPistonBlockEntity(10, 64, -3, "east", "minecraft:piston_head", nil, 0.5, true, false)
 		},
 		verifiedBy: []string{"TestEncodeMovingPistonBlockEntity"},
 	},
@@ -884,6 +884,16 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetObjectiveWithRenderType("points", "Points", ObjectiveMethodAdd, 1)
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetObjectiveWithRenderType", "TestSetObjectiveRenderType"},
+	},
+	{
+		// /scoreboard objectives add 的 JSON 文本组件显示名使用已编码的组件
+		// （与上面的纯文本变体共用同一线格式）。
+		name: "minecraft:set_objective (component)", id: 0x68, stage: packetStagePlay,
+		encode: "EncodeSetObjectiveWithRenderTypeComponent",
+		sample: func() []byte {
+			return EncodeSetObjectiveWithRenderTypeComponent("points", AppendNBTString(nil, "Points"), ObjectiveMethodAdd, 1)
+		},
+		verifiedBy: []string{"TestClientboundLayoutSetObjectiveWithRenderType"},
 	},
 	{
 		name: "minecraft:set_passengers", id: 0x69, stage: packetStagePlay, encode: "EncodeSetPassengers",
