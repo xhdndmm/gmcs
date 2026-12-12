@@ -258,6 +258,16 @@ func commandArguments(name string) []protocol.CommandArg {
 					str("operation", false, entityAny(false, false, str("source_objective", true)))))),
 				lit("list", true)),
 		}
+	case "transfer":
+		return []protocol.CommandArg{str("host", true, intArg("port", 1, 65535, true))}
+	case "fillbiome":
+		return []protocol.CommandArg{arg("from", protocol.BlockPosParser, false,
+			arg("to", protocol.BlockPosParser, false, str("biome", true)))}
+	case "place":
+		return []protocol.CommandArg{
+			lit("feature", false, str("feature", true, arg("pos", protocol.BlockPosParser, true))),
+			lit("structure", false, str("structure", true, arg("pos", protocol.BlockPosParser, true))),
+		}
 	case "execute":
 		run := lit("run", false, greedy("command"))
 		return []protocol.CommandArg{

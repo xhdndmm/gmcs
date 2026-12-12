@@ -135,6 +135,12 @@ func acquireGeneratedBlocks(blockCount int) []SurfaceBlock {
 	return blocks
 }
 
+// Release 释放区块的方块数组并归还复用池。只应由不再持有该区块的调用方
+// 执行（命令放置等一次性快照使用）。
+func (c *GeneratedChunk) Release() {
+	releaseGeneratedChunkBlocks(c)
+}
+
 func releaseGeneratedChunkBlocks(chunk *GeneratedChunk) {
 	if chunk == nil {
 		return

@@ -396,40 +396,49 @@ func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource, ski
 					structureRandom.setSeed(decorationSeed + int64(featureIndex) + int64(10000*step))
 					structureRandoms[structureName] = structureRandom
 				}
-				for _, piece := range start.pieces {
-					if piece.feature != "" {
-						// FeaturePoolElement 是结构 piece 本身：官方只在该 piece 的
-						// 1×1×1 包围盒与当前 chunk 相交时调用 PlacedFeature.place，
-						// 不消费随机数的无关 piece 必须跳过。
-						if jigsawPieceIntersectsChunk(piece, chunk) && r.features != nil {
-							placed, ok := r.features.placed[piece.feature]
-							if ok && placed.supported && placed.hasRuntime() {
-								if featureWorld == nil {
-									featureWorld = r.newFeatureWorld(chunk)
-								}
-								r.applyPlacedFeatureFrom(chunk, featureWorld, structureRandom, placed, biomes,
-									featurePosition{x: piece.origin[0], y: piece.origin[1], z: piece.origin[2]})
-							}
-						}
-						continue
-					}
-					if piece.template == nil {
-						placeStructureBlocks(chunk, piece)
-						continue
-					}
-					if !skipTerrainAdaptation {
-						adaptStructureTerrain(chunk, piece)
-					}
-					random := newLegacyRandom(r.seed + int64(piece.origin[0])*31 + int64(piece.origin[1])*17 + int64(piece.origin[2])*13)
-					if featureWorld == nil {
-						featureWorld = r.newFeatureWorld(chunk)
-					}
-					placeTemplateWithWorld(chunk, featureWorld, piece.template,
-						piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
-				}
+				featureWorld = r.placeStructurePieces(chunk, start.pieces, biomes, structureRandom, featureWorld, skipTerrainAdaptation)
 			}
 		}
 	}
+}
+
+// placeStructurePieces 把一个结构起点的全部 piece 放入区块，并返回（可能
+// 被惰性创建的）featureWorld。区块生成与 /place structure 共用这一入口，
+// 保证模板旋转、结构标记、FeaturePoolElement 与随机流完全一致。
+func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structurePiece, biomes *BiomeSource,
+	structureRandom *legacyRandom, featureWorld *featureWorld, skipTerrainAdaptation bool) *featureWorld {
+	for _, piece := range pieces {
+		if piece.feature != "" {
+			// FeaturePoolElement 是结构 piece 本身：官方只在该 piece 的
+			// 1×1×1 包围盒与当前 chunk 相交时调用 PlacedFeature.place，
+			// 不消费随机数的无关 piece 必须跳过。
+			if jigsawPieceIntersectsChunk(piece, chunk) && r.features != nil {
+				placed, ok := r.features.placed[piece.feature]
+				if ok && placed.supported && placed.hasRuntime() {
+					if featureWorld == nil {
+						featureWorld = r.newFeatureWorld(chunk)
+					}
+					r.applyPlacedFeatureFrom(chunk, featureWorld, structureRandom, placed, biomes,
+						featurePosition{x: piece.origin[0], y: piece.origin[1], z: piece.origin[2]})
+				}
+			}
+			continue
+		}
+		if piece.template == nil {
+			placeStructureBlocks(chunk, piece)
+			continue
+		}
+		if !skipTerrainAdaptation {
+			adaptStructureTerrain(chunk, piece)
+		}
+		random := newLegacyRandom(r.seed + int64(piece.origin[0])*31 + int64(piece.origin[1])*17 + int64(piece.origin[2])*13)
+		if featureWorld == nil {
+			featureWorld = r.newFeatureWorld(chunk)
+		}
+		placeTemplateWithWorld(chunk, featureWorld, piece.template,
+			piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
+	}
+	return featureWorld
 }
 
 func jigsawPieceIntersectsChunk(piece structurePiece, chunk *GeneratedChunk) bool {
@@ -556,6 +565,13 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	if !ok {
 		return nil
 	}
+	return r.buildStructure(def, seed, originX, originZ, cellX, cellZ, router)
+}
+
+// buildStructure 按结构定义构造一个起点。buildStart 在结构集候选/群系筛选
+// 之后调用它；/place structure 也直接调用它，从而复用完全相同的模板池、
+// 随机流与专用生成器路径。
+func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, originX, originZ, cellX, cellZ int, router *Router) *structureStart {
 	if def.Type == "minecraft:end_city" {
 		return r.buildEndCity(seed, originX, originZ, router)
 	}

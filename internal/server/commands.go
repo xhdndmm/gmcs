@@ -18,6 +18,7 @@ import (
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
+	"gmcs/internal/world/vanilla"
 )
 
 // 命令系统：命令表（名称、参数、权限等级与权限节点）、权限判定、
@@ -117,6 +118,10 @@ var commands = []commandSpec{
 	{Name: "banlist", Executable: true, Level: 3, Node: "gmcs.command.ban"},
 	{Name: "op", ArgName: "player [level]", Level: 3, Node: "gmcs.command.op"},
 	{Name: "deop", ArgName: "player", Level: 3, Node: "gmcs.command.op"},
+	{Name: "version"},
+	{Name: "fillbiome", ArgName: "from to biome", Level: 2, Node: "gmcs.command.fillbiome"},
+	{Name: "place", ArgName: "feature|structure", Level: 2, Node: "gmcs.command.place"},
+	{Name: "transfer", ArgName: "host [port]", Level: 3, Node: "gmcs.command.transfer"},
 }
 
 // commandByName 按名查找命令。
@@ -464,6 +469,14 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		s.handleBanCommand(player, name, argument)
 	case "op", "deop":
 		s.handleOpCommand(player, name, argument)
+	case "version":
+		s.handleVersionCommand(player)
+	case "fillbiome":
+		s.handleFillBiomeCommand(player, source, argument)
+	case "place":
+		s.handlePlaceCommand(player, source, argument)
+	case "transfer":
+		s.handleTransferCommand(player, argument)
 	case "stop":
 		s.requestStop()
 		player.tryWrite(protocol.EncodeSystemChat("正在关闭服务器..."))
@@ -1398,6 +1411,10 @@ var commandDescriptions = map[string]string{
 	"stop":          "/stop — 优雅关闭服务器",
 	"save-off":      "/save-off — 关闭自动保存",
 	"save-on":       "/save-on — 开启自动保存",
+	"version":       "/version — 显示服务端名称、Minecraft 版本与协议号",
+	"fillbiome":     "/fillbiome <x1> <y1> <z1> <x2> <y2> <z2> <群系> — 批量设置矩形区域的群系",
+	"place":         "/place feature <地物> [x y z] | /place structure <结构> [x y z] — 在指定位置放置地物或结构",
+	"transfer":      "/transfer <主机> [端口] — 将当前玩家转移到另一台服务器（端口默认 25565）",
 }
 
 // helpText 生成 /help 的帮助文本（只列出玩家有权限使用的命令）。
@@ -1633,6 +1650,30 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 				names = append(names, strings.TrimPrefix(name, "minecraft:"))
 			}
 			return names
+		}
+	case "fillbiome":
+		// 当前实现让以空格结尾的文本多出一个空参数，因此 biome 位置在
+		// 无/有尾随空格时分别落到 6 与 7。
+		if current == 6 || current == 7 {
+			return strip(registry.SyncEntryNames("minecraft:worldgen/biome"))
+		}
+	case "place":
+		if current == 0 {
+			return word("feature", "structure")
+		}
+		if current == 1 || (current == 2 && len(args) > 1 && args[1] == "") {
+			switch strings.ToLower(args[0]) {
+			case "feature":
+				names, err := vanilla.FeatureNames()
+				if err == nil {
+					return strip(names)
+				}
+			case "structure":
+				names, err := vanilla.StructureNames()
+				if err == nil {
+					return strip(names)
+				}
+			}
 		}
 	case "give":
 		if current == 0 {

@@ -13,7 +13,9 @@ import (
 
 // 1.21.11（协议 774）Play 阶段的包 ID（仅列出当前实现使用的部分）。
 const (
-	PlayPacketIDDisconnect           = 0x20 // clientbound
+	PlayPacketIDDisconnect = 0x20 // clientbound
+	// PlayPacketIDTransfer 是 Transfer（要求客户端连接另一台服务器）。
+	PlayPacketIDTransfer             = 0x7F // clientbound
 	PlayPacketIDCooldown             = 0x16 // clientbound
 	PlayPacketIDGameEvent            = 0x26 // clientbound
 	PlayPacketIDKeepAlive            = 0x2B // clientbound
@@ -267,6 +269,14 @@ func EncodeSystemChatComponent(component []byte, overlay bool) []byte {
 func EncodePlayDisconnect(reason string) []byte {
 	packet := AppendVarInt(nil, int32(PlayPacketIDDisconnect))
 	return AppendNBTString(packet, reason)
+}
+
+// EncodeTransfer 编码 Transfer 包：host 是目标服务器地址（协议字符串），
+// port 是 VarInt 端口。客户端收到后断开当前连接并连接目标服务器。
+func EncodeTransfer(host string, port int32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDTransfer))
+	packet = AppendString(packet, host)
+	return AppendVarInt(packet, port)
 }
 
 // EncodePlayDisconnectTranslatable 编码 Play 阶段的 Disconnect 包，

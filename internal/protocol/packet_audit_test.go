@@ -943,6 +943,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestEncodeTabCompleteResponse"},
 	},
 	{
+		name: "minecraft:transfer", id: 0x7F, stage: packetStagePlay, encode: "EncodeTransfer",
+		sample: func() []byte {
+			return EncodeTransfer("play.example.com", 25565)
+		},
+		verifiedBy: []string{"TestClientboundLayoutTransfer"},
+	},
+	{
 		name: "minecraft:update_attributes", id: 0x81, stage: packetStagePlay, encode: "EncodeUpdateAttributes",
 		sample: func() []byte {
 			return EncodeUpdateAttributes(42, []AttributeSnapshot{{

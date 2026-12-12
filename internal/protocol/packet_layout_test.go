@@ -805,6 +805,14 @@ func TestClientboundLayoutSystemChatComponent(t *testing.T) {
 	c.end()
 }
 
+func TestClientboundLayoutTransfer(t *testing.T) {
+	c := newPacketLayout(t, "transfer", EncodeTransfer("play.example.com", 25565))
+	c.varInt("packet id", PlayPacketIDTransfer)
+	c.text("host", "play.example.com")
+	c.varInt("port", 25565)
+	c.end()
+}
+
 func TestClientboundLayoutPlayDisconnect(t *testing.T) {
 	c := newPacketLayout(t, "disconnect", EncodePlayDisconnect("Kicked"))
 	c.varInt("packet id", 0x20)
