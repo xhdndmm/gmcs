@@ -7,35 +7,71 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
 // 鸣骇者心脏（minecraft:creaking_heart）：鸣骇者与心脏绑定，心脏方块被破坏时
-// 对应鸣骇者立即死亡（原版 CreakingHeartBlockEntity 持有 creaking 关联，心脏
-// 破坏后鸣骇者随之消失）。
+// 对应鸣骇者立即消失（原版 CreakingHeartBlockEntity 持有 creaking 关联，方块
+// 移除时 removeProtector 调用 Creaking.tearDown）。
 //
-// 伤害转嫁：鸣骇者本体受到的每次伤害先扣心脏的剩余生命（HeartHealth），
-// 心脏生命归零后移除心脏方块，releaseCreakingHeart 随之杀死鸣骇者并清理
-// 绑定。心脏存活期间鸣骇者本体不掉血；无限无敌被有限的 HeartHealth 限制。
+// 原版 1.21.11 语义（server.jar 反编译 dat/els/ebo/dau）：
+//   - Creaking 本体只有 1 点生命。绑定时 home_pos 指向心脏；普通伤害在
+//     Creaking.hurtServer 中转为心脏的“裂纹发射器”计时（HURT_CALL_TOTAL_TICKS
+//     = 100），8 tick 无敌动画内重复命中被忽略；心脏本身没有生命值，裂纹计时
+//     只播放粒子/音效，不会自动破坏方块。心脏方块被玩家/爆炸移除时才结算
+//     鸣骇者（preRemoveSideEffects → removeProtector）。
+//   - 心脏每 20–24 tick 更新一次方块状态：六面都贴着同轴原木时，夜晚
+//     （CREAKING_ACTIVE）为 awake(2)，白昼为 dormant(1)；没有原木且没有绑定
+//     鸣骇者时为 uprooted(0)。状态为 awake 且 32 格内有玩家时，心脏按
+//     SpawnUtil（xz ±16、y ±8、5 次尝试、ON_TOP_OF_COLLIDER_NO_LEAVES）
+//     生成一只绑定鸣骇者。
+//   - 鸣骇者 1 格内有玩家注视时激活并冻结；已激活的鸣骇者只要仍有玩家注视
+//     就不能移动/攻击，戴雕刻南瓜的玩家不算“注视”。超过 34 格或心脏方块
+//     消失时解除绑定。
 //
-// 已知近似（见 docs/TODO.md）：
-//   - 绑定在鸣骇者生成时按 16 格内最近的心脏方块建立（原版由心脏方块实体在
-//     夜晚唤醒/绑定鸣骇者），绑定关系与 HeartHealth 都不随 entities.json 持久化；
-//   - 一个心脏只记录最近绑定的鸣骇者，不限制同区域多个鸣骇者；
-//   - 心脏的 creaking_heart_state/natural 方块状态不写回世界（本仓库没有
-//     生成这两种属性的状态表），客户端看不到 awake/dormant 外观变化；
-//   - HeartHealth 的数值是近似值、未与原版对拍；近战只转嫁基础伤害
-//     （playerMeleeDamage），不叠加暴击/附魔加成；心脏的受击无敌帧未建模，
-//     每次命中都会扣生命。
+// 已知近似：
+//   - gmcs 没有方块实体存档，绑定关系通过“心脏方块状态 + 鸣骇者位置”在载入
+//     后恢复（见 restoreCreakingHeartBindings），不写 entities.json 新字段；
+//   - 心脏的裂纹/绑定的 UUID 不持久化，重启后从无裂纹状态继续；
+//   - 粒子/裂纹音效与客户端动画不发送，只保留服务器可观察状态与死亡结算。
 
 const (
-	// creakingHeartBindRadius 是鸣骇者生成时寻找心脏方块的水平/垂直半径。
-	creakingHeartBindRadius = 16
-	// creakingHeartMaxHealth 是心脏可吸收的伤害总量（近似值，未与原版对拍）。
-	// 鸣骇者本体受到的伤害按此折算为心脏生命损失，归零时心脏方块被破坏。
-	creakingHeartMaxHealth = 20
+	// creakingHeartBindDistance 是原版 CreakingHeartBlockEntity 的
+	// DISTANCE_CREAKING_TOO_FAR：绑定鸣骇者离心脏超过 34 格时解除绑定。
+	creakingHeartBindDistance = 34.0
+	// creakingHeartSpawnRadiusXZ/Y 与尝试次数来自
+	// CreakingHeartBlockEntity.spawnProtector 的 SpawnUtil.trySpawnMob 参数
+	// (5, 16, 8)。
+	creakingHeartSpawnRadiusXZ = 16
+	creakingHeartSpawnRadiusY  = 8
+	creakingHeartSpawnAttempts = 5
+	// creakingHeartCrackTicks 是原版 HURT_CALL_TOTAL_TICKS。
+	creakingHeartCrackTicks = 100
+	// creakingHeartHurtTicks 是原版 Creaking.hurtServer 设置的
+	// INVULNERABILITY_ANIMATION_DURATION = 8。
+	creakingHeartHurtTicks = 8
+	// creakingActivationRangeSq 是原版 checkCanMove 中玩家距离平方 < 144
+	// （12 格）才触发激活。
+	creakingActivationRangeSq = 144.0
+	// creakingActiveStart/End 来自 1.21.11 timeline/day.json 的
+	// minecraft:gameplay/creaking_active：12600 tick 起为 true，23401 起为
+	// false。与 gmcs 的通用夜晚窗口（13000–23000）分开保留。
+	creakingActiveStartTick = 12600
+	creakingActiveEndTick   = 23401
+	// creakingHeartUpdateInterval 是原版 serverTick 的 20 + rand(5) 的近似固定值。
+	creakingHeartUpdateInterval = 20
+	// creakingHeartRestoreRetryTicks 是载入后等待目标区块加载的恢复窗口：
+	// 每个 20 tick 节拍重试一次，30 次约 600 tick（30 秒），超过后视为没有
+	// 可恢复的心脏。
+	creakingHeartRestoreRetryTicks = 30
+	// creakingAttackIntervalTicks 是原版 Creaking.ATTACK_INTERVAL = 40。
+	creakingAttackIntervalTicks = 40
+	// creakingCarvedPumpkinItem 是原版 EntitySelector.PLAYER_NOT_WEARING_DISGUISE_ITEM
+	// 检查的雕刻南瓜。
+	creakingCarvedPumpkinItem = "minecraft:carved_pumpkin"
 )
 
 // creakingHeartStateWith 返回保留 axis/natural、只改 creaking_heart_state 的
@@ -82,55 +118,555 @@ func creakingHeartStateOf(state uint16) (int, bool) {
 	return int((state-r.Start)%6) / 2, true
 }
 
-// bindCreakingHeart 把新生成的鸣骇者绑定到半径内最近的 Creaking Heart 方块。
-// 找不到心脏时不做任何处理（鸣骇者仍按普通生物存活）。
-func (s *Server) bindCreakingHeart(m *mob) {
-	bestDistance := math.MaxFloat64
-	var bestKey containerKey
-	found := false
-	s.scanSculkBlocks(m.Dim, m.X, m.Y, m.Z, creakingHeartBindRadius,
-		func(pos [3]int, kind sculkBlockKind, _ uint16) {
-			if kind != sculkBlockCreakingHeart {
-				return
+// isCreakingHeartState 报告方块状态是否属于 minecraft:creaking_heart。
+func isCreakingHeartState(state uint16) bool {
+	name, ok := registry.BlockNameByState(state)
+	return ok && name == creakingHeartBlockName
+}
+
+// creakingHeartAxisOf 返回心脏方块状态的 axis（x/y/z）。心脏不在
+// registry.BlockPropertyStates 中，因此按 18 状态区间的前 6 个一组解析。
+func creakingHeartAxisOf(state uint16) (string, bool) {
+	base, ok := registry.BlockStateIDs[creakingHeartBlockName]
+	if !ok {
+		return "", false
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != creakingHeartBlockName || r.End-r.Start != 17 ||
+		state < r.Start || state > r.End {
+		return "", false
+	}
+	switch int(state-r.Start) / 6 {
+	case 0:
+		return "x", true
+	case 1:
+		return "y", true
+	case 2:
+		return "z", true
+	default:
+		return "", false
+	}
+}
+
+// creakingHeartNeighborsLoaded 报告心脏六个方向所在区块是否都在内存中；
+// 未加载时 BlockAtNoLoad 会返回空气，不能据此把心脏误判为 uprooted。
+func creakingHeartNeighborsLoaded(w *world.World, x, y, z int) bool {
+	for _, offset := range [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}} {
+		if !w.ChunkLoaded(x+offset[0], z+offset[2]) {
+			return false
+		}
+	}
+	return true
+}
+
+// creakingHeartSurroundedByLogs 复刻 CreakingHeartBlockEntity.isSurroundedByLogs：
+// 六个方向都必须是 minecraft:logs 标签方块，且每个原木的 axis 与心脏一致。
+func creakingHeartSurroundedByLogs(w *world.World, x, y, z int, state uint16) bool {
+	axis, ok := creakingHeartAxisOf(state)
+	if !ok {
+		return false
+	}
+	for _, offset := range [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}} {
+		neighbor := w.BlockAtNoLoad(x+offset[0], y+offset[1], z+offset[2])
+		if !registry.BlockTagContains("minecraft:logs", neighbor) {
+			return false
+		}
+		neighborAxis, axisOK := creakingLogAxisOf(neighbor)
+		if !axisOK || neighborAxis != axis {
+			return false
+		}
+	}
+	return true
+}
+
+// creakingLogAxisOf 返回原木/柱状方块的 axis。原木不在
+// registry.BlockPropertyStates 中，优先使用放置表的 axis→状态 ID 映射，
+// 其余带 axis 的属性方块回退到 StateProps。
+func creakingLogAxisOf(state uint16) (string, bool) {
+	name, ok := registry.BlockNameByState(state)
+	if !ok {
+		return "", false
+	}
+	if axes, ok := registry.PlacementAxis[name]; ok {
+		for axis, axisState := range axes {
+			if axisState != state {
+				continue
 			}
-			dx := float64(pos[0]) + 0.5 - m.X
-			dy := float64(pos[1]) + 0.5 - m.Y
-			dz := float64(pos[2]) + 0.5 - m.Z
-			distance := dx*dx + dy*dy + dz*dz
-			if distance >= bestDistance {
-				return
+			switch axis {
+			case 0:
+				return "x", true
+			case 1:
+				return "y", true
+			case 2:
+				return "z", true
 			}
-			bestDistance = distance
-			bestKey = containerKey{dim: m.Dim, x: pos[0], y: pos[1], z: pos[2]}
-			found = true
-		})
-	if !found {
+		}
+		return "", false
+	}
+	_, props, propsOK := registry.StateProps(state)
+	if !propsOK || props["axis"] == "" {
+		return "", false
+	}
+	return props["axis"], true
+}
+
+// creakingHeartActiveNow 复刻 EnvironmentAttributes.CREAKING_ACTIVE 的
+// timeline 取值（12600–23400 tick）。
+func (s *Server) creakingHeartActiveNow() bool {
+	dayTime := s.worldAge.Load() % worldDayLength
+	return dayTime >= creakingActiveStartTick && dayTime < creakingActiveEndTick
+}
+
+// creakingHeartProtectorLocked 返回心脏当前绑定的存活鸣骇者；调用方必须持有
+// entityMu。绑定表项失效时顺手删除。
+func (s *Server) creakingHeartProtectorLocked(key containerKey) *mob {
+	creakingID, ok := s.creakingHearts[key]
+	if !ok {
+		return nil
+	}
+	creaking := s.mobs[creakingID]
+	if creaking == nil || creaking.Dead || creaking.Kind != mobCreaking || !creaking.HasHeart ||
+		creaking.HeartX != key.x || creaking.HeartY != key.y || creaking.HeartZ != key.z ||
+		creaking.HeartDim != key.dim {
+		delete(s.creakingHearts, key)
+		return nil
+	}
+	return creaking
+}
+
+// creakingHeartHasProtector 是 creakingHeartProtectorLocked 的加锁包装。
+func (s *Server) creakingHeartHasProtector(key containerKey) bool {
+	s.entityMu.Lock()
+	creaking := s.creakingHeartProtectorLocked(key)
+	s.entityMu.Unlock()
+	return creaking != nil
+}
+
+// clearCreakingHeartBindingLocked 清除鸣骇者与心脏的绑定；调用方必须持有
+// entityMu。心脏方块仍在时保留方块状态，后续 serverTick 可再次唤醒/生成。
+func (s *Server) clearCreakingHeartBindingLocked(m *mob) {
+	if m == nil || !m.HasHeart {
 		return
 	}
-	s.entityMu.Lock()
+	key := containerKey{dim: m.HeartDim, x: m.HeartX, y: m.HeartY, z: m.HeartZ}
+	if s.creakingHearts[key] == m.ID {
+		delete(s.creakingHearts, key)
+	}
+	m.HasHeart = false
+	m.CreakingHeartCrackTicks = 0
+	m.CreakingHurtTicks = 0
+}
+
+// bindCreakingHeartLocked 把一个鸣骇者绑定到指定心脏；调用方必须持有
+// entityMu。一个心脏最多绑定一只存活鸣骇者（原版 CreakingHeartBlockEntity
+// 只保存一个 creaking UUID）。
+func (s *Server) bindCreakingHeartLocked(m *mob, key containerKey) bool {
+	if m == nil || m.Kind != mobCreaking || m.Dead {
+		return false
+	}
+	if existing := s.creakingHeartProtectorLocked(key); existing != nil && existing != m {
+		return false
+	}
+	if m.HasHeart {
+		old := containerKey{dim: m.HeartDim, x: m.HeartX, y: m.HeartY, z: m.HeartZ}
+		if old == key {
+			if s.creakingHearts == nil {
+				s.creakingHearts = make(map[containerKey]int32)
+			}
+			s.creakingHearts[key] = m.ID
+			return true
+		}
+		if s.creakingHearts[old] == m.ID {
+			delete(s.creakingHearts, old)
+		}
+	}
 	m.HasHeart = true
-	m.HeartDim = bestKey.dim
-	m.HeartX, m.HeartY, m.HeartZ = bestKey.x, bestKey.y, bestKey.z
-	m.HeartHealth = creakingHeartMaxHealth
+	m.HeartDim = key.dim
+	m.HeartX, m.HeartY, m.HeartZ = key.x, key.y, key.z
+	m.CreakingHeartCrackTicks = 0
+	m.CreakingHurtTicks = 0
+	m.CreakingSpawnChecked = true
 	if s.creakingHearts == nil {
 		s.creakingHearts = make(map[containerKey]int32)
 	}
-	s.creakingHearts[bestKey] = m.ID
+	s.creakingHearts[key] = m.ID
+	return true
+}
+
+// bindCreakingHeartAt 在锁外更新心脏方块状态；返回是否建立绑定。
+func (s *Server) bindCreakingHeartAt(m *mob, key containerKey) bool {
+	s.entityMu.Lock()
+	bound := s.bindCreakingHeartLocked(m, key)
 	s.entityMu.Unlock()
-	if w := s.worldFor(bestKey.dim); w != nil {
-		if next, ok := creakingHeartStateWith(w.BlockAtNoLoad(bestKey.x, bestKey.y, bestKey.z), 2); ok &&
-			w.SetBlock(bestKey.x, bestKey.y, bestKey.z, next) {
-			s.broadcastBlockUpdate(bestKey.dim, bestKey.x, bestKey.y, bestKey.z, int32(next))
+	if bound {
+		s.updateCreakingHeartBlockState(key)
+	}
+	return bound
+}
+
+// nearestCreakingHeart 返回距离鸣骇者 34 格内、状态非 uprooted 且尚未绑定
+// 其他存活鸣骇者的最近心脏。只扫描已加载区块。
+func (s *Server) nearestCreakingHeart(m *mob) (containerKey, bool) {
+	w := s.worldFor(m.Dim)
+	if w == nil {
+		return containerKey{}, false
+	}
+	radius := int(math.Ceil(creakingHeartBindDistance))
+	positions := w.BlockStatePositionsInRadius(int(math.Floor(m.X)), int(math.Floor(m.Z)), radius, isCreakingHeartState)
+	bestDistance := creakingHeartBindDistance * creakingHeartBindDistance
+	var best containerKey
+	found := false
+	for _, pos := range positions {
+		state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+		if !isCreakingHeartState(state) {
+			continue
+		}
+		if stateValue, ok := creakingHeartStateOf(state); !ok || stateValue == 0 {
+			continue
+		}
+		dx := float64(pos[0]) + 0.5 - m.X
+		dy := float64(pos[1]) + 0.5 - m.Y
+		dz := float64(pos[2]) + 0.5 - m.Z
+		distance := dx*dx + dy*dy + dz*dz
+		if distance > bestDistance {
+			continue
+		}
+		key := containerKey{dim: m.Dim, x: pos[0], y: pos[1], z: pos[2]}
+		if s.creakingHeartHasProtector(key) {
+			continue
+		}
+		bestDistance = distance
+		best = key
+		found = true
+	}
+	return best, found
+}
+
+// bindCreakingHeart 把新生成的鸣骇者绑定到 34 格内最近的心脏方块。找不到
+// 可绑定心脏时不做任何处理（鸣骇者按普通、可受伤的 1 生命实体存活）。
+func (s *Server) bindCreakingHeart(m *mob) {
+	if m == nil || m.Kind != mobCreaking {
+		return
+	}
+	key, found := s.nearestCreakingHeart(m)
+	if !found {
+		return
+	}
+	s.bindCreakingHeartAt(m, key)
+}
+
+// updateCreakingHeartBlockState 复刻 CreakingHeartBlockEntity.serverTick 的
+// updateCreakingState：无原木且无绑定时 uprooted；否则按 CREAKING_ACTIVE
+// 在 dormant/awake 之间切换。状态变化写回世界并广播。
+func (s *Server) updateCreakingHeartBlockState(key containerKey) {
+	w := s.worldFor(key.dim)
+	if w == nil {
+		return
+	}
+	state := w.BlockAtNoLoad(key.x, key.y, key.z)
+	if !isCreakingHeartState(state) {
+		return
+	}
+	bound := s.creakingHeartHasProtector(key)
+	if !creakingHeartNeighborsLoaded(w, key.x, key.y, key.z) {
+		return
+	}
+	hasLogs := creakingHeartSurroundedByLogs(w, key.x, key.y, key.z, state)
+	target := 0
+	if hasLogs || bound {
+		if s.creakingHeartActiveNow() {
+			target = 2
+		} else {
+			target = 1
+		}
+	}
+	next, ok := creakingHeartStateWith(state, target)
+	if !ok || next == state {
+		return
+	}
+	if w.SetBlock(key.x, key.y, key.z, next) {
+		s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(next))
+	}
+}
+
+// tickCreakingHearts 在每 20 tick 扫描玩家附近的已加载心脏：更新方块状态，
+// 并在 awake、无绑定鸣骇者、32 格内有玩家、刷怪规则允许时尝试生成保护者。
+func (s *Server) tickCreakingHearts(players []*session) {
+	if !s.mobsEnabled || len(players) == 0 {
+		return
+	}
+	if s.gameTicks.Load()%creakingHeartUpdateInterval != 0 {
+		return
+	}
+	canSpawn := s.config.SpawnMonsters && s.config.MaxMobs > 0 && s.rules.doMobSpawning.Load() && !s.peaceful()
+	seen := make(map[containerKey]struct{})
+	for _, player := range players {
+		if player == nil || !player.isJoined() {
+			continue
+		}
+		dim := player.dimensionID()
+		w := s.worldFor(dim)
+		if w == nil {
+			continue
+		}
+		px, py, pz, _, _ := player.playerPosition()
+		positions := w.BlockStatePositionsInRadius(int(math.Floor(px)), int(math.Floor(pz)),
+			creakingHeartSpawnRadiusXZ*2, isCreakingHeartState)
+		for _, pos := range positions {
+			dx := float64(pos[0]) + 0.5 - px
+			dy := float64(pos[1]) + 0.5 - py
+			dz := float64(pos[2]) + 0.5 - pz
+			if dx*dx+dy*dy+dz*dz > float64((creakingHeartSpawnRadiusXZ*2)*(creakingHeartSpawnRadiusXZ*2)) {
+				continue
+			}
+			key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			s.updateCreakingHeartBlockState(key)
+			if !canSpawn {
+				continue
+			}
+			state := w.BlockAtNoLoad(key.x, key.y, key.z)
+			if stateValue, ok := creakingHeartStateOf(state); !ok || stateValue != 2 {
+				continue
+			}
+			if s.creakingHeartHasProtector(key) {
+				continue
+			}
+			s.trySpawnCreakingProtector(w, dim, key)
 		}
 	}
 }
 
+// trySpawnCreakingProtector 复刻 CreakingHeartBlockEntity.spawnProtector：
+// 以心脏为中心 xz ±16、y ±8 随机尝试 5 次，要求落点为无树叶的可站立表面。
+func (s *Server) trySpawnCreakingProtector(w *world.World, dim world.Dimension, key containerKey) bool {
+	if _, ok := s.mobTypeIDs[mobCreaking]; !ok {
+		return false
+	}
+	for attempt := 0; attempt < creakingHeartSpawnAttempts; attempt++ {
+		x := key.x + s.nextInt(creakingHeartSpawnRadiusXZ*2+1) - creakingHeartSpawnRadiusXZ
+		z := key.z + s.nextInt(creakingHeartSpawnRadiusXZ*2+1) - creakingHeartSpawnRadiusXZ
+		probeY := float64(key.y + creakingHeartSpawnRadiusY)
+		probe := &mob{Kind: mobCreaking, Dim: dim, X: float64(x) + 0.5, Y: probeY, Z: float64(z) + 0.5}
+		ground, ok := s.mobGroundY(w, probe, x, z, probeY)
+		if !ok || math.Abs(ground-float64(key.y)) > float64(creakingHeartSpawnRadiusY) {
+			continue
+		}
+		if w.Collides(mobBox(float64(x)+0.5, ground, float64(z)+0.5)) {
+			continue
+		}
+		below := w.BlockAtNoLoad(x, int(math.Floor(ground))-1, z)
+		if registry.BlockTagContains("minecraft:leaves", below) {
+			continue
+		}
+		creaking := s.addMob(dim, mobCreaking, float64(x)+0.5, ground, float64(z)+0.5)
+		if creaking == nil {
+			return false
+		}
+		s.entityMu.Lock()
+		boundToTarget := creaking.HasHeart && creaking.HeartDim == key.dim &&
+			creaking.HeartX == key.x && creaking.HeartY == key.y && creaking.HeartZ == key.z
+		s.entityMu.Unlock()
+		if !boundToTarget {
+			s.bindCreakingHeartAt(creaking, key)
+		}
+		return true
+	}
+	return false
+}
+
+// restoreCreakingHeartBindings 在载入/区块加载后恢复绑定：原版把 creaking UUID
+// 存在方块实体里，gmcs 不扩展存档格式，改为从已保存的心脏方块状态与鸣骇者
+// 位置重建。新建鸣骇者在 addMob 中已标记 SpawnChecked=true，因此这里只处理
+// 从 entities.json 恢复的鸣骇者。
+func (s *Server) restoreCreakingHeartBindings() {
+	s.entityMu.Lock()
+	pendingDims := make(map[world.Dimension]struct{})
+	for _, m := range s.mobs {
+		if m != nil && m.Kind == mobCreaking && !m.Dead && !m.CreakingSpawnChecked {
+			pendingDims[m.Dim] = struct{}{}
+		}
+	}
+	s.entityMu.Unlock()
+	if len(pendingDims) == 0 {
+		return
+	}
+	for dim := range pendingDims {
+		w := s.worldFor(dim)
+		if w == nil {
+			continue
+		}
+		hearts := w.BlockStatePositions(func(state uint16) bool {
+			if !isCreakingHeartState(state) {
+				return false
+			}
+			value, ok := creakingHeartStateOf(state)
+			return ok && value != 0
+		})
+		s.entityMu.Lock()
+		for _, m := range s.mobs {
+			if m == nil || m.Kind != mobCreaking || m.Dead || m.CreakingSpawnChecked || m.Dim != dim {
+				continue
+			}
+			m.CreakingRestoreTicks++
+			if len(hearts) == 0 {
+				if m.CreakingRestoreTicks >= creakingHeartRestoreRetryTicks {
+					m.CreakingSpawnChecked = true
+				}
+				continue
+			}
+			bestDistance := creakingHeartBindDistance * creakingHeartBindDistance
+			var best containerKey
+			found := false
+			for _, pos := range hearts {
+				dx := float64(pos[0]) + 0.5 - m.X
+				dy := float64(pos[1]) + 0.5 - m.Y
+				dz := float64(pos[2]) + 0.5 - m.Z
+				distance := dx*dx + dy*dy + dz*dz
+				if distance > bestDistance {
+					continue
+				}
+				key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+				if s.creakingHeartProtectorLocked(key) != nil {
+					continue
+				}
+				bestDistance = distance
+				best = key
+				found = true
+			}
+			if found {
+				s.bindCreakingHeartLocked(m, best)
+				m.CreakingSpawnChecked = true
+			} else if m.CreakingRestoreTicks >= creakingHeartRestoreRetryTicks {
+				// 已有心脏都不在 34 格内：可能是目标区块尚未加载，再等
+				// 一个恢复窗口后判定为无绑定。
+				m.CreakingSpawnChecked = true
+			}
+		}
+		s.entityMu.Unlock()
+	}
+}
+
+// tickCreakingHeartBindingLocked 校验绑定仍然有效：心脏方块被替换或距离超过
+// 34 格时解除绑定并移除鸣骇者（原版 serverTick 的 removeProtector(null) 会
+// 立即 tearDown）。方块移除路径由 releaseCreakingHeart 负责广播死亡。
+// 调用方必须持有 entityMu。
+func (s *Server) tickCreakingHeartBindingLocked(m *mob) {
+	if m == nil || !m.HasHeart {
+		return
+	}
+	key := containerKey{dim: m.HeartDim, x: m.HeartX, y: m.HeartY, z: m.HeartZ}
+	if creakingID, ok := s.creakingHearts[key]; !ok || creakingID != m.ID {
+		s.removeCreakingHeartProtectorLocked(m)
+		return
+	}
+	w := s.worldFor(m.Dim)
+	if w == nil || !w.ChunkLoaded(key.x, key.z) {
+		return
+	}
+	if !isCreakingHeartState(w.BlockAtNoLoad(key.x, key.y, key.z)) {
+		s.removeCreakingHeartProtectorLocked(m)
+		return
+	}
+	dx := float64(key.x) + 0.5 - m.X
+	dy := float64(key.y) + 0.5 - m.Y
+	dz := float64(key.z) + 0.5 - m.Z
+	if dx*dx+dy*dy+dz*dz > creakingHeartBindDistance*creakingHeartBindDistance {
+		s.removeCreakingHeartProtectorLocked(m)
+	}
+}
+
+// removeCreakingHeartProtectorLocked 清除绑定并标记鸣骇者移除；调用方必须
+// 持有 entityMu。实体移除包由下一帧的 dead 分支统一广播；
+// releaseCreakingHeart 的方块破坏路径会立即广播死亡事件/音效。
+func (s *Server) removeCreakingHeartProtectorLocked(m *mob) {
+	if m == nil || m.Dead {
+		return
+	}
+	s.clearCreakingHeartBindingLocked(m)
+	m.Health = 0
+	m.Dead = true
+	m.DeadTicks = mobDeathTicks
+	m.CreakingActive = false
+	m.CreakingCanMove = false
+}
+
+// playerWearsCarvedPumpkin 对应原版 EntitySelector.PLAYER_NOT_WEARING_DISGUISE_ITEM：
+// 戴雕刻南瓜的玩家不会激活/冻结鸣骇者。
+func playerWearsCarvedPumpkin(player *session) bool {
+	if player == nil {
+		return false
+	}
+	name, ok := registry.ItemName(player.inventory.Get(item.SlotHead).ItemID)
+	return ok && name == creakingCarvedPumpkinItem
+}
+
+// tickCreakingGazeLocked 复刻 Creaking.checkCanMove 的玩家注视规则：未激活时
+// 12 格内被注视会激活并冻结；已激活时任何未戴雕刻南瓜的注视都会冻结；没有
+// 可攻击玩家时解除激活。返回本 tick 是否可以移动/攻击。
+func (s *Server) tickCreakingGazeLocked(m *mob, targets []mobTargetPlayer) bool {
+	hasTarget := false
+	freeze := false
+	for i := range targets {
+		target := &targets[i]
+		if target.player == nil || !target.attackable {
+			continue
+		}
+		dx := target.x - m.X
+		dy := target.y - m.Y
+		dz := target.z - m.Z
+		distanceSq := dx*dx + dy*dy + dz*dz
+		if distanceSq > mobKinds[mobCreaking].followRange*mobKinds[mobCreaking].followRange {
+			continue
+		}
+		hasTarget = true
+		if playerWearsCarvedPumpkin(target.player) {
+			continue
+		}
+		if !playerLooksAtMob(target.player, m) {
+			continue
+		}
+		if m.CreakingActive {
+			freeze = true
+			break
+		}
+		if distanceSq < creakingActivationRangeSq {
+			m.CreakingActive = true
+			freeze = true
+			break
+		}
+	}
+	if !hasTarget {
+		m.CreakingActive = false
+	}
+	m.CreakingCanMove = !freeze
+	return m.CreakingCanMove
+}
+
 // releaseCreakingHeart 在心脏方块被破坏时结算绑定的鸣骇者：标记死亡并广播
-// 死亡动画/音效（与生物正常死亡的广播一致），然后清除绑定。
+// 死亡动画/音效（与生物正常死亡的广播一致），然后清除绑定。原版
+// preRemoveSideEffects 的 removeProtector(null) 会立即 tearDown，因此这里
+// 把 DeadTicks 设为 mobDeathTicks，使实体在下一 tick 被移除。
 func (s *Server) releaseCreakingHeart(dim world.Dimension, pos [3]int) {
 	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	s.entityMu.Lock()
 	creakingID, ok := s.creakingHearts[key]
+	if !ok {
+		// 绑定表可能尚未恢复（例如载入后第一个 tick 前玩家就拆了心脏）；
+		// 按实体上的 home 坐标回退查找。
+		for id, candidate := range s.mobs {
+			if candidate == nil || candidate.Dead || candidate.Kind != mobCreaking || !candidate.HasHeart ||
+				candidate.HeartDim != dim || candidate.HeartX != pos[0] ||
+				candidate.HeartY != pos[1] || candidate.HeartZ != pos[2] {
+				continue
+			}
+			creakingID, ok = id, true
+			break
+		}
+	}
 	if !ok {
 		s.entityMu.Unlock()
 		return
@@ -144,9 +680,13 @@ func (s *Server) releaseCreakingHeart(dim world.Dimension, pos [3]int) {
 		return
 	}
 	creaking.HasHeart = false
+	creaking.CreakingHeartCrackTicks = 0
+	creaking.CreakingHurtTicks = 0
+	creaking.CreakingActive = false
+	creaking.CreakingCanMove = false
 	creaking.Health = 0
 	creaking.Dead = true
-	creaking.DeadTicks = 0
+	creaking.DeadTicks = mobDeathTicks
 	x, z := creaking.X, creaking.Z
 	s.entityMu.Unlock()
 	s.broadcastToNearby(dim, protocol.EncodeEntityEvent(creakingID, protocol.EntityEventDeath), x, z, s.playerSnapshot())
@@ -155,13 +695,12 @@ func (s *Server) releaseCreakingHeart(dim world.Dimension, pos [3]int) {
 		x, z, s.playerSnapshot())
 }
 
-// absorbCreakingHeartDamageLocked 把鸣骇者本体的一次伤害转嫁给绑定的心脏：
-// 扣 HeartHealth，不再扣鸣骇者生命。返回 absorbed 表示伤害被心脏拦截；
-// breakNow 表示心脏生命已在本次伤害后归零，调用方应在释放 entityMu 后用
-// breakCreakingHeart 或 queueCreakingHeartBreak 移除心脏方块；key 是心脏位置。
-// 绑定表缺失（心脏已被其他路径结算）时清除 HasHeart 并返回 absorbed=false，
-// 让伤害按普通流程继续，避免退化成无限无敌。调用方必须持有 entityMu。
-func (s *Server) absorbCreakingHeartDamageLocked(m *mob, damage float32) (absorbed, breakNow bool, key containerKey) {
+// absorbCreakingHeartDamageLocked 把鸣骇者本体的一次伤害转换为心脏裂纹计时：
+// 8 tick 无敌动画内忽略，否则在裂纹计时为 0 时开始 100 tick 裂纹（原版
+// CreakingHeartBlockEntity.creakingHurt 的 emitter）。返回 absorbed 表示伤害
+// 被心脏拦截；原版心脏没有生命值，因此 breakNow 恒为 false（保留该返回值是
+// 为了不改动 mob_fire.go 的通用伤害路径）。调用方必须持有 entityMu。
+func (s *Server) absorbCreakingHeartDamageLocked(m *mob, _ float32) (absorbed, breakNow bool, key containerKey) {
 	if m == nil || m.Kind != mobCreaking || !m.HasHeart {
 		return false, false, containerKey{}
 	}
@@ -171,37 +710,30 @@ func (s *Server) absorbCreakingHeartDamageLocked(m *mob, damage float32) (absorb
 		m.HasHeart = false
 		return false, false, containerKey{}
 	}
-	if damage < 0 {
-		damage = 0
+	if m.CreakingHurtTicks > 0 {
+		return true, false, key
 	}
-	m.HeartHealth -= damage
-	if m.HeartHealth <= 0 {
-		m.HeartHealth = 0
-		breakNow = true
+	m.CreakingHurtTicks = creakingHeartHurtTicks
+	if m.CreakingHeartCrackTicks == 0 {
+		m.CreakingHeartCrackTicks = creakingHeartCrackTicks
 	}
-	return true, breakNow, key
+	return true, false, key
 }
 
-// damageCreakingViaHeart 把一次近战伤害转嫁给鸣骇者绑定的心脏；心脏生命归零
-// 时同步移除心脏方块（releaseCreakingHeart 随之杀死鸣骇者）。返回 true 表示
-// 伤害被心脏吸收（鸣骇者本体未受伤）。
+// damageCreakingViaHeart 把一次近战伤害转嫁给鸣骇者绑定的心脏；返回 true
+// 表示伤害被心脏吸收（鸣骇者本体未受伤）。心脏没有生命值，伤害只刷新裂纹
+// 计时，不会自动破坏方块。
 func (s *Server) damageCreakingViaHeart(creakingID int32, damage float32) bool {
 	s.entityMu.Lock()
 	m := s.mobs[creakingID]
-	absorbed, breakNow, key := s.absorbCreakingHeartDamageLocked(m, damage)
+	absorbed, _, _ := s.absorbCreakingHeartDamageLocked(m, damage)
 	s.entityMu.Unlock()
-	if !absorbed {
-		return false
-	}
-	if breakNow {
-		s.breakCreakingHeart(key)
-	}
-	return true
+	return absorbed
 }
 
-// breakCreakingHeart 在 entityMu 之外移除生命耗尽的心脏方块；方块移除通过
-// removeBlockAndBroadcast 触发 releaseCreakingHeart 结算鸣骇者死亡。方块已不在
-// 或无法移除时仍直接结算绑定，避免鸣骇者悬空存活。
+// breakCreakingHeart 在 entityMu 之外移除心脏方块；方块移除通过
+// removeBlockAndBroadcast 触发 releaseCreakingHeart 结算鸣骇者死亡。保留的
+// 兼容路径（原版不会因鸣骇者受击自动破坏心脏）。
 func (s *Server) breakCreakingHeart(key containerKey) {
 	if w := s.worldFor(key.dim); w != nil {
 		current := w.BlockAtNoLoad(key.x, key.y, key.z)
@@ -216,6 +748,7 @@ func (s *Server) breakCreakingHeart(key containerKey) {
 
 // queueCreakingHeartBreak 在持有 entityMu 时登记一次延迟的心脏破坏，避免在
 // entityMu 内走会再次加锁的方块破坏/掉落路径。调用方必须持有 entityMu。
+// 原版受击不会走到这里；保留给旧调用点/兼容路径。
 func (s *Server) queueCreakingHeartBreak(key containerKey) {
 	for _, pending := range s.pendingCreakingHeartBreaks {
 		if pending == key {
@@ -225,7 +758,7 @@ func (s *Server) queueCreakingHeartBreak(key containerKey) {
 	s.pendingCreakingHeartBreaks = append(s.pendingCreakingHeartBreaks, key)
 }
 
-// drainCreakingHeartBreaks 在 entityMu 之外移除已耗尽生命的心脏方块，由每帧
+// drainCreakingHeartBreaks 在 entityMu 之外移除已登记的心脏方块，由每帧
 // tick 末尾调用（见 entity.go tickFrame）。
 func (s *Server) drainCreakingHeartBreaks() {
 	s.entityMu.Lock()

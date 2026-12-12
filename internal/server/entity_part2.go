@@ -912,7 +912,7 @@ var biomeHostileMobs = map[string][]mobKind{
 	"minecraft:stony_shore":              {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:beach":                    {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:snowy_beach":              {mobStray, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
-	"minecraft:pale_garden":              {mobCreaking, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:pale_garden":              {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:mushroom_fields":          {},
 	"minecraft:lush_caves":               {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:dripstone_caves":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
@@ -2012,6 +2012,9 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		// 方块内移动判定（甜浆果丛）以上一 tick 位置为基准，生成时先写入。
 		PrevX: x,
 		PrevZ: z,
+		// 新建鸣骇者已经由 addMob 末尾尝试绑定心脏；从 entities.json 恢复的
+		// 实体不会经过这里，保持默认 false 以便按 persisted 心脏方块重建绑定。
+		CreakingSpawnChecked: kind == mobCreaking,
 	}
 	m.HorseJumpStrength = s.rollHorseJumpStrength(kind)
 	if zombieFamily(kind) {
@@ -2306,10 +2309,22 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		creakingID := m.ID
 		creative := player.gameModeID() == uint8(config.GameModeCreative)
 		s.entityMu.Unlock()
-		if !creative {
-			s.damageCreakingViaHeart(creakingID, playerMeleeDamage(player))
+		if creative {
+			return
 		}
-		return
+		if s.damageCreakingViaHeart(creakingID, playerMeleeDamage(player)) {
+			return
+		}
+		// 绑定表在检查后失效：重新锁定并按普通伤害继续，避免“免伤悬挂”。
+		s.entityMu.Lock()
+		m = s.mobs[targetID]
+		if m == nil || m.Dead || m.HasHeart || m.Dim != player.dimensionID() ||
+			!attackInReach(player, px, py, pz, m.X, m.Y, m.Z) ||
+			!attackPathClear(s.worldFor(m.Dim), px, py+mobEyeHeight, pz, m.X, m.Y+mobEyeHeight, m.Z) ||
+			m.HurtCooldown > 0 || m.Invulnerable {
+			s.entityMu.Unlock()
+			return
+		}
 	}
 	player.lastAttackEntityID.Store(m.ID)
 	player.lastAttackAt.Store(s.worldAge.Load())

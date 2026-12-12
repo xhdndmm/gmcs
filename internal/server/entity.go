@@ -883,7 +883,11 @@ var mobKinds = [mobKindCount]mobStats{
 		spawnWeight: 1, passive: true,
 	},
 	mobCreaking: {
-		name: "minecraft:creaking", health: 1, walkSpeed: 0.05, followRange: 32, damage: 4,
+		// Creaking.createAttributes：MAX_HEALTH=1、MOVEMENT_SPEED=0.4、
+		// ATTACK_DAMAGE=3.0、FOLLOW_RANGE=32。Creaking 只在心脏唤醒时
+		// 由 CreakingHeartBlockEntity 生成；它不出现在 biomeHostileMobs 的
+		// pale_garden 列表中，因此不会进入通用群系刷怪池。
+		name: "minecraft:creaking", health: 1, walkSpeed: 0.05, followRange: 32, damage: 3,
 		experience: 0, hurtSound: "minecraft:entity.creaking.attack", deathSound: "minecraft:entity.creaking.death",
 		spawnWeight: 1,
 	},
@@ -1128,13 +1132,26 @@ type mob struct {
 	CopperWeatherAt    int64
 	CopperWaxed        bool
 	// HasHeart 与 HeartDim/HeartX/HeartY/HeartZ 记录鸣骇者绑定的
-	// minecraft:creaking_heart 方块；HeartHealth 是心脏剩余生命，鸣骇者本体
-	// 受到的伤害先扣这里，归零后破坏心脏并杀死鸣骇者（见 creaking_heart.go）。
-	// HeartHealth 只存内存，不随 entities.json 持久化。
+	// minecraft:creaking_heart 方块。原版心脏没有生命值：本体受到的伤害只
+	// 刷新 CreakingHeartCrackTicks（100 tick 裂纹发射器），8 tick 无敌动画
+	// 内的重复命中被 CreakingHurtTicks 忽略（见 creaking_heart.go）。
 	HasHeart               bool
 	HeartDim               world.Dimension
 	HeartX, HeartY, HeartZ int
-	HeartHealth            float32
+	// CreakingHeartCrackTicks 是心脏裂纹发射器剩余 tick（原版
+	// HURT_CALL_TOTAL_TICKS=100）；只存内存。
+	CreakingHeartCrackTicks int
+	// CreakingHurtTicks 是原版 INVULNERABILITY_ANIMATION_DURATION 的剩余。
+	CreakingHurtTicks int
+	// CreakingActive/CreakingCanMove 对应原版 DATA_IS_ACTIVE/DATA_CAN_MOVE
+	// 的服务器端状态：被注视激活后冻结，玩家移开视线后恢复移动。
+	CreakingActive  bool
+	CreakingCanMove bool
+	// CreakingSpawnChecked 在新建鸣骇者（addMob）时置 true；从 entities.json
+	// 恢复的实体保持 false，由 restoreCreakingHeartBindings 依据已保存的
+	// 心脏方块状态重建绑定。CreakingRestoreTicks 限制等待区块加载的重试窗口。
+	CreakingSpawnChecked bool
+	CreakingRestoreTicks int
 	// SheepEatCooldown 是剪毛后的羊吃草重新长毛的冷却 tick。
 	SheepEatCooldown int
 	// ParrotImitateCooldown 是鹦鹉模仿附近敌对生物音效的冷却 tick
@@ -1985,8 +2002,8 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 			s.trySpawnMob(players)
 		}
 	}
-	// 伤害转嫁耗尽生命的心脏方块在收集阶段只登记、不能持 entityMu 破坏；
-	// 在刷新会话写缓冲前统一移除（见 creaking_heart.go）。
+	// 兼容路径：旧的心脏生命实现可能登记待移除方块；1.21.11 的鸣骇者受击
+	// 只刷新裂纹计时，不会自动破坏心脏（见 creaking_heart.go）。
 	s.drainCreakingHeartBreaks()
 	// 把本帧全部广播写入会话写缓冲的数据刷出：动画/伤害/移动等广播
 	// （tryWrite）聚合成更少的系统调用；没有写入的会话无锁直接跳过。
@@ -2666,6 +2683,12 @@ func (s *Server) pandaSneezeLocked(m *mob, w *world.World, ageUps *[]pendingPack
 func (s *Server) tickMobs(players []*session) {
 	if !s.mobsEnabled {
 		return
+	}
+	// 心脏方块没有注册方块实体：每 20 tick 更新已加载心脏的方块状态并在
+	// 夜晚生成保护者；载入后的鸣骇者绑定也在同一节拍重建。
+	if s.gameTicks.Load()%creakingHeartUpdateInterval == 0 {
+		s.restoreCreakingHeartBindings()
+		s.tickCreakingHearts(players)
 	}
 	// 复用临时切片：入口截断、退出时把结果写回（容量保留供下一帧使用）。
 	scratch := &s.tickScratch
@@ -3416,18 +3439,18 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		m.tickAllayDuplicationCooldown()
 		if m.Kind == mobCreaking {
-			// 原版 Creaking 被玩家注视时停止移动/攻击（freeze when looked at）。
-			watched := false
-			for _, p := range players {
-				if p == nil || !p.isJoined() || p.dimensionID() != m.Dim {
-					continue
-				}
-				if playerLooksAtMob(p, m) {
-					watched = true
-					break
-				}
+			// 绑定边界、裂纹/无敌计时与注视冻结（原版 Creaking.checkCanMove）。
+			s.tickCreakingHeartBindingLocked(m)
+			if m.Dead {
+				continue
 			}
-			if watched {
+			if m.CreakingHurtTicks > 0 {
+				m.CreakingHurtTicks--
+			}
+			if m.CreakingHeartCrackTicks > 0 {
+				m.CreakingHeartCrackTicks--
+			}
+			if !s.tickCreakingGazeLocked(m, targets) {
 				continue
 			}
 		}
@@ -4512,6 +4535,10 @@ func (s *Server) tickMobs(players []*session) {
 				m.WasInRange = clear
 				if clear && m.AttackCooldown <= 0 {
 					m.AttackCooldown = mobAttackCooldown
+					if m.Kind == mobCreaking {
+						// CreakingAi 的 MeleeAttack 冷却为 ATTACK_INTERVAL=40。
+						m.AttackCooldown = creakingAttackIntervalTicks
+					}
 					if ramHit {
 						// 冲撞命中：广播结束低头动画、播放撞击音效并写入随机
 						// 冷却，结束本次冲刺，避免每 tick 反复击退。
