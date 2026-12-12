@@ -586,11 +586,12 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			return
 		}
 	}
+	// 架子：右键放入/取出物品（原版 ShelfBlock 的 BlockEntity 交互）；潜行时
+	// 一次只搬运 1 件，非潜行搬运整组，因此不在 !player.sneaking 分支内。
+	if s.tryUseShelf(player, use, current) {
+		return
+	}
 	if !player.sneaking {
-		// 架子：右键放入/取出物品（原版 ShelfBlock 的 BlockEntity 交互）。
-		if s.tryUseShelf(player, use, current) {
-			return
-		}
 		// 雕纹书架：右键放入/取出书（原版 ChiseledBookShelfBlock.useItemOn/useWithoutItem）。
 		if s.tryUseChiseledBookshelf(player, w, use, current) {
 			return

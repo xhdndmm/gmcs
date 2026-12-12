@@ -40,8 +40,10 @@ import (
 //     minecraft:container 组件；gmcs 没有架子方块实体的客户端同步（Block
 //     Entity Data 未建模），因此物品只保存在服务端方块实体里，破坏时直接
 //     生成掉落物而不是写入容器组件。
-//   - 放入/取出按整组堆栈处理（右键一次搬完整组）；原版更细的交互粒度
-//     （例如潜行时的单件搬运）未确认，未实现。
+//   - 非潜行右键一次搬运整组堆栈；潜行右键一次只搬运 1 件（gmcs 交互约定）。
+//     注意：1.21.11 反编译的 ShelfBlock.useItemOn 没有潜行分支（未通电时
+//     与手持堆栈整组交换，通电时 swapHotbar 与快捷栏交换），这里的潜行
+//     单件行为是 gmcs 的近似，未与原版逐项对齐。
 //   - 放置不校验附着支撑（原版架子是否需要背后支撑未确认）。
 
 const (
@@ -356,8 +358,9 @@ func shelfHitSlotForFacing(front string, use protocol.UseItemOn) (int, bool) {
 	return bookshelfColumnForFacing(front, use)
 }
 
-// tryUseShelf 实现架子右键放入/取出：命中槽位有物品则整组取出，空槽则把
-// 手中整组物品放上去。返回 true 表示交互已被处理（不再放置方块）。
+// tryUseShelf 实现架子右键放入/取出：命中槽位有物品则取出，空槽则把手中
+// 物品放上去；非潜行时搬运整组，潜行时只搬运 1 件。返回 true 表示交互已被
+// 处理（不再放置方块）。
 func (s *Server) tryUseShelf(player *session, use protocol.UseItemOn, current uint16) bool {
 	info, ok := shelfStateOf(current)
 	if !ok {
@@ -370,20 +373,40 @@ func (s *Server) tryUseShelf(player *session, use protocol.UseItemOn, current ui
 	pos := [3]int{use.X, use.Y, use.Z}
 	heldSlot := player.selectedHotbarSlot()
 	held := player.inventory.Get(heldSlot)
+	single := player.sneaking
 	var (
 		taken    item.Stack
 		inserted bool
 	)
 	if !s.mutateShelf(player.dimensionID(), pos, func(slots *[shelfSlots]item.Stack) bool {
 		if stack := slots[slot]; !stack.IsEmpty() {
-			taken = stack
-			slots[slot] = item.Empty()
+			if single {
+				// 潜行取出 1 件，剩余数量留在槽位。
+				taken = stack
+				taken.Count = 1
+				stack.Count--
+				if stack.Count <= 0 {
+					slots[slot] = item.Empty()
+				} else {
+					slots[slot] = stack
+				}
+			} else {
+				taken = stack
+				slots[slot] = item.Empty()
+			}
 			return true
 		}
 		if held.IsEmpty() {
 			return false
 		}
-		slots[slot] = held
+		if single {
+			// 潜行放入 1 件，其余数量留在手持槽位。
+			one := held
+			one.Count = 1
+			slots[slot] = one
+		} else {
+			slots[slot] = held
+		}
 		inserted = true
 		return true
 	}) {
@@ -393,9 +416,16 @@ func (s *Server) tryUseShelf(player *session, use protocol.UseItemOn, current ui
 	case !taken.IsEmpty():
 		s.givePlayerItem(player, taken)
 	case inserted:
-		// 整组放入：清空手持槽位（与原版把整组物品放上架子等价）。
-		player.inventory.Set(heldSlot, item.Empty())
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(heldSlot), item.Empty().AppendSlot(nil)))
+		remaining := item.Empty()
+		if single {
+			remaining = held
+			remaining.Count--
+			if remaining.Count <= 0 {
+				remaining = item.Empty()
+			}
+		}
+		player.inventory.Set(heldSlot, remaining)
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(heldSlot), remaining.AppendSlot(nil)))
 		player.cancelUseItem()
 	}
 	return true
