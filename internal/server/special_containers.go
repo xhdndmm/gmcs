@@ -856,12 +856,17 @@ func (st *cartographyState) mapDataSnapshot() (scale int32, locked, ok bool) {
 //   - 玻璃板：地图锁定（map_post_processing = LOCK），要求地图未锁定；
 //   - 空地图：复制地图（数量 2）。
 //
-// 缩放/锁定必须读取服务端地图数据；地图数据不存在时不产生结果（原版
-// MapItem.getSavedData 为 null）。克隆不修改地图数据，仍保留原有行为。
+// 原版只看 filled_map 物品，并要求 MapItem.getSavedData 非空；仅携带
+// map_id 组件的其它物品（例如用命令改出的纸）不能进入地图分支，克隆
+// 同样要求地图数据存在。克隆不修改地图数据，结果与输入共享同一 MapID。
 func (st *cartographyState) result() item.Stack {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.mapItem.IsEmpty() || st.addition.IsEmpty() {
+		return item.Empty()
+	}
+	mapName, ok := specialItemName(st.mapItem)
+	if !ok || mapName != "minecraft:filled_map" {
 		return item.Empty()
 	}
 	if _, ok := st.mapItem.MapID(); !ok {
@@ -871,18 +876,20 @@ func (st *cartographyState) result() item.Stack {
 	if !ok {
 		return item.Empty()
 	}
+	scale, locked, ok := st.mapDataSnapshot()
+	if !ok {
+		return item.Empty()
+	}
 	switch additionName {
 	case "minecraft:paper":
-		scale, locked, ok := st.mapDataSnapshot()
-		if !ok || locked || scale >= mapMaxScale {
+		if locked || scale >= mapMaxScale {
 			return item.Empty()
 		}
 		result := st.mapItem
 		result.Count = 1
 		return result.WithMapPostProcessing(1) // SCALE
 	case "minecraft:glass_pane":
-		_, locked, ok := st.mapDataSnapshot()
-		if !ok || locked {
+		if locked {
 			return item.Empty()
 		}
 		result := st.mapItem
@@ -960,7 +967,12 @@ func (b cartographySlotBacking) Supported(index int) bool { return index != cart
 func (b cartographySlotBacking) CanPlace(slot int, stack item.Stack) bool {
 	switch slot {
 	case cartographyMapSlot:
-		_, ok := stack.MapID()
+		// 原版地图槽只接受 filled_map，且结果需要 map_id。
+		name, ok := specialItemName(stack)
+		if !ok || name != "minecraft:filled_map" {
+			return false
+		}
+		_, ok = stack.MapID()
 		return ok
 	case cartographyAdditionSlot:
 		name, ok := specialItemName(stack)
