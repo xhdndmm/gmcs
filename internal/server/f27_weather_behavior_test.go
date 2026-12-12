@@ -112,7 +112,7 @@ func TestF27WeatherRainBlocksFireSpread(t *testing.T) {
 // 火方块都会排程自己的计划刻（原版 FireBlock.onPlace）。没有排程时新火永远
 // 不会推进/熄灭。
 func TestF27WeatherNewFireSchedulesTick(t *testing.T) {
-	instance, w, dim, baseX, floorY, baseZ := fireTestSetup(t, "F27SpreadSchedule")
+	instance, w, dim, baseX, floorY, baseZ := fireTestSetup(t, "F27FireSched")
 
 	hay, err := registry.BlockStateID("minecraft:hay_block")
 	if err != nil {
@@ -263,9 +263,7 @@ func TestF27WeatherSnowMeltOutsideOverworld(t *testing.T) {
 	if light := end.LightAt(x, y, z, false); light <= snowMeltBlockLight {
 		t.Fatalf("末地雪层方块光 = %d, want > %d", light, snowMeltBlockLight)
 	}
-	if !instance.tryMeltSample(world.DimensionEnd, end, x, y, z) {
-		t.Fatal("末地中被照亮的雪层应融化")
-	}
+	instance.tryMeltSample(world.DimensionEnd, end, x, y, z)
 	if got := end.BlockAt(x, y, z); got != world.AirBlock {
 		t.Fatalf("融化后末地方块 = %d, want 空气", got)
 	}

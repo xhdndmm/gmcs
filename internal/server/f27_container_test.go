@@ -200,15 +200,15 @@ func TestF27ContShulkerBoxRejectsNestedShulker(t *testing.T) {
 	}
 }
 
-// TestF27ContChestMinecartHopperKeepsOpenWindow 验证箱子矿车窗口打开时，
+// TestF27CartWindowHopperKeepsOpenWindow 验证箱子矿车窗口打开时，
 // 漏斗搬运写入窗口权威槽位并在关闭时保留，不会被关闭写回的旧副本覆盖。
-func TestF27ContChestMinecartHopperKeepsOpenWindow(t *testing.T) {
+func TestF27CartWindowHopperKeepsOpenWindow(t *testing.T) {
 	instance := newHopperTestServer(t)
 	x, z := 8, 150
 	groundY := hopperTestPad(t, instance, x, z, 4)
 	cart := addTestMinecart(t, instance, x, groundY+1, z, "minecraft:chest_minecart")
 
-	player := &session{server: instance, name: "F27ContChestMinecart", writer: io.Discard}
+	player := &session{server: instance, name: "F27CartWindow", writer: io.Discard}
 	storage := append([]item.Stack(nil), cart.Storage...)
 	container := instance.registerEntityViewer(world.DimensionOverworld, cart.ID, &containerDef{Slots: len(storage)}, storage, nil, cart, player)
 	player.setConnContainer(container)

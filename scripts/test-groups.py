@@ -161,6 +161,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "waterlogged",
                     "f21_moss",
                     "f22_cont",
+                    "f27_farm",
                 ),
             ),
             (
