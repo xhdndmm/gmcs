@@ -12,6 +12,23 @@ func (r *structureRuntime) procPiece(name string, x, y, z int, size [3]int, bloc
 	return &structureStart{pieces: []structurePiece{{name: name, origin: [3]int{x, y, z}, size: size, blocks: blocks}}}
 }
 
+// structureTemplateBlockPosition 返回模板中第一个指定方块名的局部坐标。
+// igloo/top 的 oak_trapdoor 与 igloo/middle、igloo/bottom 的 ladder 用它对齐。
+func structureTemplateBlockPosition(template *structureTemplate, name string) ([3]int, bool) {
+	if template == nil {
+		return [3]int{}, false
+	}
+	for _, block := range template.Blocks {
+		if block.State < 0 || block.State >= len(template.Palette) {
+			continue
+		}
+		if template.Palette[block.State].Name == name {
+			return block.Pos, true
+		}
+	}
+	return [3]int{}, false
+}
+
 func (r *structureRuntime) buildIgloo(seed int64, originX, originZ int, router *Router) *structureStart {
 	random := newLegacyRandom(seed + int64(originX)*17 + int64(originZ)*31)
 	name := "minecraft:igloo/top"
@@ -22,46 +39,185 @@ func (r *structureRuntime) buildIgloo(seed int64, originX, originZ int, router *
 	x, z := originX*16+8, originZ*16+8
 	// 原版 IglooStructure 投影到 WORLD_SURFACE_WG（StructurePiece 放在地表）。
 	y := r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z)
-	piece := makePiece(r, name, template, x, y, z, templateRotation(random.nextIntBounded(4)), random.nextBoolean(), "", random)
-	return &structureStart{pieces: []structurePiece{piece}}
+	rotation := templateRotation(random.nextIntBounded(4))
+	mirror := random.nextBoolean()
+	piece := makePiece(r, name, template, x, y, z, rotation, mirror, "", random)
+	start := &structureStart{pieces: []structurePiece{piece}}
+	// 原版 IglooPieces 用 igloo/middle（3×3×3 竖井）与 igloo/bottom
+	// （7×6×9 地下室）在部分雪屋下生成密室。这里按 nextDouble() < 0.5
+	// 近似“部分雪屋有地下室”，并让 middle/bottom 的 ladder 与顶部
+	// oak_trapdoor 同列：middle 在 -3、bottom 在 -9，楼梯连续。
+	if random.nextDouble() < 0.5 {
+		middleTemplate, middleErr := r.data.ParsedTemplate("minecraft:igloo/middle")
+		bottomTemplate, bottomErr := r.data.ParsedTemplate("minecraft:igloo/bottom")
+		if middleErr == nil && bottomErr == nil && middleTemplate != nil && bottomTemplate != nil {
+			if trapdoor, ok := structureTemplateBlockPosition(template, "minecraft:oak_trapdoor"); ok {
+				trapPos := transformTemplatePos(trapdoor, template.Size, rotation, mirror)
+				trapX, trapZ := x+trapPos[0], z+trapPos[2]
+				middle := makePiece(r, "minecraft:igloo/middle", middleTemplate, trapX-1, y-3, trapZ-1, rotateNone, false, "", random)
+				bottom := makePiece(r, "minecraft:igloo/bottom", bottomTemplate, trapX-3, y-9, trapZ-7, rotateNone, false, "", random)
+				start.pieces = append(start.pieces, middle, bottom)
+			}
+		}
+	}
+	return start
 }
 
 func (r *structureRuntime) buildWoodlandMansion(seed int64, originX, originZ int, router *Router) *structureStart {
 	random := newLegacyRandom(seed + int64(originX)*341873128712 + int64(originZ)*132897987541)
-	// 原版 WoodlandMansionPieces 在房间网格上递归生成 1x1/1x2/2x2 房间并
-	// 接入走廊、楼梯与屋顶。gmcs 只用官方 1x1 房间模板拼一个 3×3 网格：
-	// 每个模板 7×8×7（1x1_b* 高 11），按 7 格间距摆放，与原版房间尺寸
-	// 一致；尚未实现房间之间的门洞、走廊与楼梯。
-	roomNames := []string{
+	// 原版 WoodlandMansionPieces 在 5×5 房间网格上递归生成 1x1/1x2/2x2
+	// 房间，并用 entrance/corridor_floor/1x2_*_stairs 模板补齐入口、走廊、
+	// 楼梯与二/三层。gmcs 近似为：
+	//   - 一层：3×3 个 8 高 1x1_a*/1x1_as* 房间；
+	//   - 外圈 16 个 corridor_floor，形成 7 格宽的官方走廊平台；
+	//   - 西侧外挂 1x2_c/d_stairs（7×22×15）连接二层；
+	//   - 二层：3×3 个 11 高 1x1_b* 房间；
+	//   - entrance（21×19×16）放在南侧，并用空气覆盖层开门洞。
+	// 原版依据：模板名与尺寸来自 1.21.11 structure/woodland_mansion/*.nbt；
+	// 已知近似：不含三层/屋顶，走廊只有官方 corridor_floor 地板（无墙无顶），
+	// 房间布局也不是原版的递归 5×5 生成。
+	groundRoomNames := []string{
 		"minecraft:woodland_mansion/1x1_a1", "minecraft:woodland_mansion/1x1_a2",
 		"minecraft:woodland_mansion/1x1_a3", "minecraft:woodland_mansion/1x1_a4",
 		"minecraft:woodland_mansion/1x1_a5", "minecraft:woodland_mansion/1x1_as1",
 		"minecraft:woodland_mansion/1x1_as2", "minecraft:woodland_mansion/1x1_as3",
-		"minecraft:woodland_mansion/1x1_as4", "minecraft:woodland_mansion/1x1_b1",
-		"minecraft:woodland_mansion/1x1_b2", "minecraft:woodland_mansion/1x1_b3",
-		"minecraft:woodland_mansion/1x1_b4", "minecraft:woodland_mansion/1x1_b5",
+		"minecraft:woodland_mansion/1x1_as4",
+	}
+	upperRoomNames := []string{
+		"minecraft:woodland_mansion/1x1_b1", "minecraft:woodland_mansion/1x1_b2",
+		"minecraft:woodland_mansion/1x1_b3", "minecraft:woodland_mansion/1x1_b4",
+		"minecraft:woodland_mansion/1x1_b5",
 	}
 	x, z := originX*16+8, originZ*16+8
 	// 原版 WoodlandMansionStructure 投影到 WORLD_SURFACE_WG。
 	y := r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z)
 	start := &structureStart{}
-	const grid = 3
 	const roomStride = 7
-	for cellZ := 0; cellZ < grid; cellZ++ {
-		for cellX := 0; cellX < grid; cellX++ {
-			name := roomNames[random.nextIntBounded(len(roomNames))]
-			template, err := r.data.ParsedTemplate(name)
-			if err != nil || template == nil {
-				return nil
+	const floorHeight = 8
+	placeRooms := func(names []string, floorY int) bool {
+		for cellZ := 0; cellZ < 3; cellZ++ {
+			for cellX := 0; cellX < 3; cellX++ {
+				name := names[random.nextIntBounded(len(names))]
+				template, err := r.data.ParsedTemplate(name)
+				if err != nil || template == nil {
+					return false
+				}
+				rotation := templateRotation(random.nextIntBounded(4))
+				piece := makePiece(r, name, template, x+cellX*roomStride, floorY, z+cellZ*roomStride,
+					rotation, false, "", random)
+				start.pieces = append(start.pieces, piece)
 			}
-			rotation := templateRotation(random.nextIntBounded(4))
-			roomX := x + cellX*roomStride
-			roomZ := z + cellZ*roomStride
-			piece := makePiece(r, name, template, roomX, y, roomZ, rotation, false, "", random)
-			start.pieces = append(start.pieces, piece)
+		}
+		return true
+	}
+	if !placeRooms(groundRoomNames, y) {
+		return nil
+	}
+	corridorName := "minecraft:woodland_mansion/corridor_floor"
+	corridor, err := r.data.ParsedTemplate(corridorName)
+	if err != nil || corridor == nil {
+		return nil
+	}
+	placeCorridors := func(floorY int) {
+		for cellZ := 0; cellZ < 5; cellZ++ {
+			for cellX := 0; cellX < 5; cellX++ {
+				if cellX != 0 && cellX != 4 && cellZ != 0 && cellZ != 4 {
+					continue
+				}
+				piece := makePiece(r, corridorName, corridor,
+					x-roomStride+cellX*roomStride, floorY, z-roomStride+cellZ*roomStride,
+					rotateNone, false, "", random)
+				start.pieces = append(start.pieces, piece)
+			}
 		}
 	}
+	placeCorridors(y)
+	stairsName := []string{
+		"minecraft:woodland_mansion/1x2_c_stairs",
+		"minecraft:woodland_mansion/1x2_d_stairs",
+	}[random.nextIntBounded(2)]
+	stairs, err := r.data.ParsedTemplate(stairsName)
+	if err != nil || stairs == nil {
+		return nil
+	}
+	// 15 格深的楼梯片段放在走廊外圈西侧（x-14..x-8），与 7 格走廊相邻，
+	// 避免直接覆盖走廊格（官方模板比两个 7 格房间多 1 格）。
+	start.pieces = append(start.pieces,
+		makePiece(r, stairsName, stairs, x-2*roomStride, y, z-roomStride, rotateNone, false, "", random))
+	entranceName := "minecraft:woodland_mansion/entrance"
+	entrance, err := r.data.ParsedTemplate(entranceName)
+	if err != nil || entrance == nil {
+		return nil
+	}
+	// entrance 的局部 z=0 面与走廊南侧相接，z=15 面朝外；旋转 180° 把它
+	// 放到 x..x+20、z-23..z-8，与 5×5 走廊网格的南边相邻。
+	start.pieces = append(start.pieces,
+		makePiece(r, entranceName, entrance, x, y, z-23, rotate180, false, "", random))
+	if !placeRooms(upperRoomNames, y+floorHeight) {
+		return nil
+	}
+	placeCorridors(y + floorHeight)
+	start.pieces = append(start.pieces, woodlandMansionDoorways(x, y, z))
 	return start
+}
+
+// woodlandMansionDoorways 生成一/二层房间与走廊边界的 2 高门洞。原版
+// WoodlandMansionPieces.createDoor 在房间墙上开门；这里用一个 template=nil
+// 的空气覆盖层近似，放在所有模板片段之后写入，保证门洞不会被墙体覆盖。
+func woodlandMansionDoorways(x, y, z int) structurePiece {
+	const roomStride = 7
+	const floors = 2
+	air := SurfaceBlock{Name: "minecraft:air"}
+	blocks := make([]structureBlockPlacement, 0, floors*14*4)
+	addDoor := func(px, py, pz int) {
+		for dy := 1; dy <= 2; dy++ {
+			blocks = append(blocks, structureBlockPlacement{pos: [3]int{px, py + dy, pz}, state: air})
+		}
+	}
+	for floor := 0; floor < floors; floor++ {
+		floorY := y + floor*8
+		for cellZ := 0; cellZ < 3; cellZ++ {
+			for cellX := 0; cellX < 3; cellX++ {
+				roomX := x + cellX*roomStride
+				roomZ := z + cellZ*roomStride
+				switch cellX {
+				case 0:
+					// 西侧房间 -> 西侧走廊
+					addDoor(roomX-1, floorY, roomZ+3)
+					addDoor(roomX, floorY, roomZ+3)
+				case 2:
+					// 东侧房间 -> 东侧走廊
+					addDoor(roomX+6, floorY, roomZ+3)
+					addDoor(roomX+7, floorY, roomZ+3)
+				default:
+					if cellZ == 1 {
+						// 中心房间 -> 东侧房间
+						addDoor(roomX+6, floorY, roomZ+3)
+						addDoor(roomX+7, floorY, roomZ+3)
+					}
+				}
+				switch cellZ {
+				case 0:
+					// 北侧房间 -> 北侧走廊
+					addDoor(roomX+3, floorY, roomZ-1)
+					addDoor(roomX+3, floorY, roomZ)
+				case 2:
+					// 南侧房间 -> 南侧走廊
+					addDoor(roomX+3, floorY, roomZ+6)
+					addDoor(roomX+3, floorY, roomZ+7)
+				}
+			}
+		}
+		// 楼梯位于走廊西侧 (x-14..x-8)，在走廊西边界开一个门洞。
+		addDoor(x-8, floorY, z+3)
+		addDoor(x-7, floorY, z+3)
+	}
+	return structurePiece{
+		name:   "minecraft:woodland_mansion/doorways",
+		origin: [3]int{x - 2*roomStride, y + 1, z - roomStride},
+		size:   [3]int{6 * roomStride, floors*8 + 2, 5 * roomStride},
+		blocks: blocks,
+	}
 }
 
 func (r *structureRuntime) buildDesertPyramid(seed int64, originX, originZ int, router *Router) *structureStart {
@@ -229,6 +385,49 @@ var oceanRuinColdLargeTemplates = [3][]string{
 	},
 }
 
+// oceanRuinColdIntegrity 对应 1.21.11 fia 的 RotProcessor 参数：cold 废墟
+// 的 brick/cracked/mossy 三层分别用 0.9(large)/0.8(small)、0.7、0.5。
+func oceanRuinColdIntegrity(large bool, layer int) float32 {
+	switch layer {
+	case 0:
+		if large {
+			return 0.9
+		}
+		return 0.8
+	case 1:
+		return 0.7
+	default:
+		return 0.5
+	}
+}
+
+// applyOceanRuinIntegrity 把 RotProcessor 的 integrity 烘焙进模板副本。
+// 原版 RotProcessor.processBlock 用 StructurePlaceSettings.getRandom(pos)，
+// 即 RandomSource.create(Mth.getSeed(pos))；这里对每个模板方块的旋转后世界
+// 坐标使用同一个随机种子，和废弃传送门 BlockAge 的逐位置随机流一致。
+func applyOceanRuinIntegrity(template *structureTemplate, integrity float32,
+	origin [3]int, rotation templateRotation, mirror bool) *structureTemplate {
+	if template == nil || integrity >= 1 {
+		return template
+	}
+	clone := cloneStructureTemplate(template)
+	if clone == nil {
+		return nil
+	}
+	for index := range clone.Blocks {
+		block := &clone.Blocks[index]
+		if block.State < 0 || block.State >= len(clone.Palette) {
+			continue
+		}
+		local := transformTemplatePos(block.Pos, clone.Size, rotation, mirror)
+		random := newLegacyRandom(mthGetSeed(origin[0]+local[0], origin[1]+local[1], origin[2]+local[2]))
+		if random.nextFloat() > integrity {
+			block.State = -1
+		}
+	}
+	return clone
+}
+
 // buildOceanRuin 保留旧入口，默认按 warm 群系生成。
 func (r *structureRuntime) buildOceanRuin(seed int64, originX, originZ int, router *Router) *structureStart {
 	return r.buildOceanRuinWithDefinition(structureDefinition{BiomeTemp: "warm"}, seed, originX, originZ, router)
@@ -241,10 +440,9 @@ func (r *structureRuntime) buildOceanRuin(seed int64, originX, originZ int, rout
 //   - biome_temp=warm 放单个 warm 模板；cold 放同下标的
 //     brick/cracked/mossy 三个模板片段。
 //
-// 已知近似：原版 cold 片段分别带 0.9/0.8、0.7、0.5 的 integrity，并且
-// cluster_probability 还会在同一结构起点周围生成 4..8 个附加废墟。
-// gmcs 的通用模板放置没有 integrity processor，本批只对齐模板族与
-// 片段结构，不声称逐方块对齐这两项。
+// cold 片段的 0.9/0.8、0.7、0.5 integrity 已按 RotProcessor 的逐位置随机流
+// 烘焙进模板（见 applyOceanRuinIntegrity）。已知未实现：cluster_probability
+// 仍只解析用于数据审计，尚未在同一结构起点周围生成附加废墟。
 func (r *structureRuntime) buildOceanRuinWithDefinition(def structureDefinition, seed int64, originX, originZ int, router *Router) *structureStart {
 	random := newLegacyRandom(seed + int64(originX)*17 + int64(originZ)*31)
 	rotation := templateRotation(random.nextIntBounded(4))
@@ -271,12 +469,16 @@ func (r *structureRuntime) buildOceanRuinWithDefinition(def structureDefinition,
 	index := random.nextIntBounded(len(templates[0]))
 	names := [3]string{templates[0][index], templates[1][index], templates[2][index]}
 	start := &structureStart{pieces: make([]structurePiece, 0, len(names))}
-	for _, name := range names {
+	for layer, name := range names {
 		template, err := r.data.ParsedTemplate(name)
 		if err != nil || template == nil {
 			return nil
 		}
-		start.pieces = append(start.pieces, makePiece(r, name, template, x, y, z, rotation, false, "", random))
+		template = applyOceanRuinIntegrity(template, oceanRuinColdIntegrity(large, layer), [3]int{x, y, z}, rotation, false)
+		piece := makePiece(r, name, template, x, y, z, rotation, false, "", random)
+		// integrity 依赖逐位置随机流；重启后不能从模板名重建，必须物化方块。
+		piece.materialized = true
+		start.pieces = append(start.pieces, piece)
 	}
 	return start
 }

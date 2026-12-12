@@ -129,6 +129,7 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 			feature:           item.Feature,
 			terrainAdaptation: item.TerrainAdaptation,
 			groundLevelDelta:  item.GroundLevelDelta,
+			materialized:      item.Materialized,
 			size:              item.Size,
 		}
 		if item.Template != "" && !item.Materialized {
@@ -229,9 +230,9 @@ func (s *structureStartStore) save(key structureStartKey, start *structureStart)
 			}
 		}
 		blocks := piece.blocks
-		if piece.template != nil && piece.processors != "" && len(piece.template.rules) == 0 {
-			// processor_list 结果依赖随机流；直接保存处理后的方块，避免重启后
-			// 用不同随机状态重新处理模板导致结构与首次生成不同。
+		if piece.template != nil && (piece.processors != "" || piece.materialized) && len(piece.template.rules) == 0 {
+			// processor_list / RotProcessor 结果依赖随机流；直接保存处理后的
+			// 方块，避免重启后用不同随机状态重新处理模板导致结构不同。
 			item.Materialized = true
 			blocks = materializeTemplatePiece(piece)
 		}

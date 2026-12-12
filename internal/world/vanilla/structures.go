@@ -28,6 +28,10 @@ type structureDefinition struct {
 	StartHeight           structureStartHeight
 	PoolAliases           []poolAliasBinding
 	RuinedPortalSetups    []ruinedPortalSetup
+	// DimensionPadding 对应 JigsawStructure 的 dimension_padding：结构片段
+	// 必须与维度上下边界保持的格数。trial_chambers 使用 10。
+	DimensionPaddingBottom int
+	DimensionPaddingTop    int
 	// ShipwreckStructure 的 is_beached 决定模板集合与高度图；
 	// OceanRuinStructure 的 biome_temp/large_probability 决定模板族。
 	// 这些字段来自官方 structure JSON，缺省值保持零值。
@@ -249,6 +253,9 @@ type structurePiece struct {
 	// 标志；structureStartStore 的磁盘格式会持久化它，重启后重建相同的
 	// 模板 processor 与 postProcess。
 	ruinedPortal *ruinedPortalPostProcess
+	// materialized 表示 template 已烘焙随机 processor/rot 结果，持久化时
+	// 必须写绝对方块而不是只写模板名。
+	materialized bool
 	// 专用生成器（矿洞/要塞）直接提供绝对坐标方块，template 为 nil。
 	size   [3]int
 	blocks []structureBlockPlacement
@@ -306,6 +313,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 				UseExpansionHack   bool                `json:"use_expansion_hack"`
 				StartHeight        json.RawMessage     `json:"start_height"`
 				PoolAliases        json.RawMessage     `json:"pool_aliases"`
+				DimensionPadding   json.RawMessage     `json:"dimension_padding"`
 				Setups             []ruinedPortalSetup `json:"setups"`
 				IsBeached          bool                `json:"is_beached"`
 				BiomeTemp          string              `json:"biome_temp"`
@@ -335,6 +343,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 				ClusterProbability:    encoded.ClusterProbability,
 			}
 			def.StartHeight = parseStructureStartHeight(encoded.StartHeight)
+			def.DimensionPaddingBottom, def.DimensionPaddingTop = parseDimensionPadding(encoded.DimensionPadding)
 			var biomeNames []string
 			if json.Unmarshal(encoded.Biomes, &biomeNames) == nil {
 				// 原版结构 biomes 可以是单个标签或列表；列表时要求命中任意一个。
@@ -410,8 +419,8 @@ func loadStructureRuntime() (*structureRuntime, error) {
 	return structureRuntimeAll, structureRuntimeErr
 }
 
-// applyStructures 在区块生成末尾放置结构。当前支持 jigsaw 结构；
-// 要塞/矿洞/末地城的专用生成器尚未接入。
+// applyStructures 在区块生成末尾放置结构。jigsaw 结构与要塞/矿洞/末地城
+// 等专用生成器都通过 buildStructure 进入统一的放置路径。
 func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource, skipTerrainAdaptation bool) {
 	if !r.structuresEnabled {
 		return
@@ -725,7 +734,13 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 	// bastion_remnant 的 33），不能再额外 +1；此前它们整体高了一格。
 	startY := r.startHeight(router, def, startX, startZ)
 	if def.ProjectStart != "" {
+		// 原版 JigsawPlacement 在 project_start_to_heightmap 存在时先取
+		// getFirstFreeHeight，再叠加 start_height：trail_ruins 用 absolute
+		// -15 把塔埋到地表下，村庄/前哨站的 0 则保持地表。
 		startY++
+		if offset, ok := r.structureStartHeightValue(router, def, startX, startZ); ok {
+			startY += offset
+		}
 	}
 	if startY < -64 {
 		startY = -64
@@ -766,12 +781,25 @@ func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece stru
 	if radius <= 0 {
 		radius = 80
 	}
+	// 原版 JigsawStructure.dimension_padding 把自由空间限制在维度边界内缩
+	// bottom/top 格；trial_chambers 的 dimension_padding=10 防止片段贴到
+	// 世界底部/顶部。这里把同一约束施加在展开的初始自由空间上。
+	worldMinY, worldMaxY := router.setting.MinY, router.setting.MinY+router.setting.Height
+	if router.setting.Height <= 0 {
+		// 手工构造的空 Router（测试/命令调试）没有维度高度，回退到主世界。
+		worldMinY, worldMaxY = -64, 320
+	}
+	minY := maxInt(worldMinY+def.DimensionPaddingBottom, center[1]-radius)
+	maxYExclusive := minInt(worldMaxY-def.DimensionPaddingTop, center[1]+radius+1)
+	if maxYExclusive <= minY {
+		maxYExclusive = minY + 1
+	}
 	free := &jigsawFreeSpace{boxes: []jigsawShapeBox{{
 		minX: int64(center[0]-radius) * 4,
-		minY: int64(maxInt(-64, center[1]-radius)) * 4,
+		minY: int64(minY) * 4,
 		minZ: int64(center[2]-radius) * 4,
 		maxX: int64(center[0]+radius+1) * 4,
-		maxY: int64(minInt(320, center[1]+radius+1)) * 4,
+		maxY: int64(maxYExclusive) * 4,
 		maxZ: int64(center[2]+radius+1) * 4,
 	}}}
 	free.remove(jigsawShapeFromRect(startBox))
@@ -1275,6 +1303,43 @@ func rotateHorizontalOffset(x, z int, rotation templateRotation) (int, int) {
 	}
 }
 
+// parseDimensionPadding 解析 JigsawStructure 的 dimension_padding。
+// 1.21.11 数据有整数简写（trial_chambers=10）和 {bottom, top} 对象两种形式；
+// 缺省字段为 0。
+func parseDimensionPadding(raw json.RawMessage) (int, int) {
+	if len(raw) == 0 {
+		return 0, 0
+	}
+	var single int
+	if json.Unmarshal(raw, &single) == nil {
+		if single < 0 {
+			single = 0
+		}
+		return single, single
+	}
+	var encoded struct {
+		Bottom *int `json:"bottom"`
+		Top    *int `json:"top"`
+	}
+	if json.Unmarshal(raw, &encoded) != nil {
+		return 0, 0
+	}
+	bottom, top := 0, 0
+	if encoded.Bottom != nil {
+		bottom = *encoded.Bottom
+	}
+	if encoded.Top != nil {
+		top = *encoded.Top
+	}
+	if bottom < 0 {
+		bottom = 0
+	}
+	if top < 0 {
+		top = 0
+	}
+	return bottom, top
+}
+
 // parseStructureStartHeight 解析 start_height（HeightProvider）。
 // 未知/缺失时返回零值（startHeight 会回退到 64）。
 func parseStructureStartHeight(raw json.RawMessage) structureStartHeight {
@@ -1389,6 +1454,16 @@ func (r *structureRuntime) startHeight(router *Router, def structureDefinition, 
 		}
 		return heights[(z&15)*16+(x&15)] + 1
 	}
+	if height, ok := r.structureStartHeightValue(router, def, x, z); ok {
+		return height
+	}
+	return 64
+}
+
+// structureStartHeightValue 返回 HeightProvider 的采样值；没有 start_height
+// 或形式未知时 ok=false。绝对生成（startHeight）与
+// project_start_to_heightmap 的偏移叠加共用同一采样逻辑。
+func (r *structureRuntime) structureStartHeightValue(router *Router, def structureDefinition, x, z int) (int, bool) {
 	// uniform HeightProvider（trial_chambers 的 -40..-20）：按坐标确定性地
 	// 在区间内采样，保证试炼密室位于地下而不是被兜底到海平面高度。
 	if uniform := def.StartHeight.Uniform; uniform != nil {
@@ -1398,13 +1473,13 @@ func (r *structureRuntime) startHeight(router *Router, def structureDefinition, 
 			if hi < lo {
 				lo, hi = hi, lo
 			}
-			return structureUniformHeightSample(x, z, lo, hi)
+			return structureUniformHeightSample(x, z, lo, hi), true
 		}
 	}
 	if height, ok := resolveStructureHeightAnchor(router.setting.MinY, def.StartHeight.Absolute, def.StartHeight.AboveBottom); ok {
-		return height
+		return height, true
 	}
-	return 64
+	return 0, false
 }
 
 // worldgenSurfaceHeight 对应结构放置阶段读取的 WORLD_SURFACE_WG。
