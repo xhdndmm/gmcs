@@ -49,6 +49,21 @@ type diskStructurePiece struct {
 	GroundLevelDelta  int                  `json:"ground_level_delta,omitempty"`
 	Size              [3]int               `json:"size,omitempty"`
 	Blocks            []diskStructureBlock `json:"blocks,omitempty"`
+	RuinedPortal      *diskRuinedPortal    `json:"ruined_portal,omitempty"`
+}
+
+// diskRuinedPortal 是 structurePiece.ruinedPortal 的磁盘表示。除三个
+// postProcess 标志外还保存 setup 快照：BlockAge 的随机流只由 origin/模板
+// 坐标决定，Blackstone 与 rule 表只由这些 setup 字段决定，因此重启后重新
+// 应用 applyRuinedPortalSetupProcessors 能重建与首次生成一致的模板。
+type diskRuinedPortal struct {
+	Placement             string  `json:"placement,omitempty"`
+	Mossiness             float32 `json:"mossiness,omitempty"`
+	Cold                  bool    `json:"cold,omitempty"`
+	ReplaceWithBlackstone bool    `json:"replace_with_blackstone,omitempty"`
+	AirPocket             bool    `json:"air_pocket,omitempty"`
+	Overgrown             bool    `json:"overgrown,omitempty"`
+	Vines                 bool    `json:"vines,omitempty"`
 }
 
 type diskStructureJunction struct {
@@ -136,9 +151,39 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 			}
 			piece.size = item.Size
 		}
+		if item.RuinedPortal != nil {
+			restoreRuinedPortalPostProcess(&piece, *item.RuinedPortal)
+		}
 		start.pieces = append(start.pieces, piece)
 	}
 	return start, true
+}
+
+// restoreRuinedPortalPostProcess 在重启读回时重建废弃传送门的 setup
+// processor 与 postProcess 标志。模板已经按名字重新解析并应用过普通
+// processor_list；这里再叠加 BlockAge/Blackstone/rule 处理器，结果与首次
+// 生成确定性地一致（BlockAge 的随机流由 origin/模板坐标决定）。
+func restoreRuinedPortalPostProcess(piece *structurePiece, disk diskRuinedPortal) {
+	setup := ruinedPortalSetup{
+		Placement:             disk.Placement,
+		Mossiness:             disk.Mossiness,
+		Overgrown:             disk.Overgrown,
+		Vines:                 disk.Vines,
+		ReplaceWithBlackstone: disk.ReplaceWithBlackstone,
+	}
+	if piece.template != nil {
+		applyRuinedPortalSetupProcessors(piece, setup, disk.AirPocket, disk.Cold)
+		return
+	}
+	piece.ruinedPortal = &ruinedPortalPostProcess{
+		airPocket:             disk.AirPocket,
+		overgrown:             disk.Overgrown,
+		vines:                 disk.Vines,
+		placement:             disk.Placement,
+		mossiness:             disk.Mossiness,
+		cold:                  disk.Cold,
+		replaceWithBlackstone: disk.ReplaceWithBlackstone,
+	}
 }
 
 func (s *structureStartStore) save(key structureStartKey, start *structureStart) {
@@ -171,6 +216,17 @@ func (s *structureStartStore) save(key structureStartKey, start *structureStart)
 			GroundLevelDelta:  piece.groundLevelDelta,
 			Size:              piece.size,
 			Template:          piece.templateName,
+		}
+		if piece.ruinedPortal != nil {
+			item.RuinedPortal = &diskRuinedPortal{
+				Placement:             piece.ruinedPortal.placement,
+				Mossiness:             piece.ruinedPortal.mossiness,
+				Cold:                  piece.ruinedPortal.cold,
+				ReplaceWithBlackstone: piece.ruinedPortal.replaceWithBlackstone,
+				AirPocket:             piece.ruinedPortal.airPocket,
+				Overgrown:             piece.ruinedPortal.overgrown,
+				Vines:                 piece.ruinedPortal.vines,
+			}
 		}
 		blocks := piece.blocks
 		if piece.template != nil && piece.processors != "" && len(piece.template.rules) == 0 {

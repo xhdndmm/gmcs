@@ -505,7 +505,7 @@ func TestF20PortalSetupProcessorsWiring(t *testing.T) {
 		Overgrown:             true,
 		Vines:                 true,
 		ReplaceWithBlackstone: true,
-	}, true)
+	}, true, false)
 	if piece.template == original {
 		t.Fatal("processor 修改了共享的 ParsedTemplate，应克隆模板")
 	}

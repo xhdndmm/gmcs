@@ -220,6 +220,38 @@ func ruinedPortalSample(random *legacyRandom, probability float32) bool {
 	return random.nextFloat() < probability
 }
 
+// ruinedPortalEffectiveCold 复刻 RuinedPortalStructure.findGenerationPoint 里
+// 对 Properties.cold 的赋值：只有 setup.can_be_cold 为 true 时才查询群系，
+// 结果等价 Biome.coldEnoughToSnow(pos, seaLevel)。
+func ruinedPortalEffectiveCold(setup ruinedPortalSetup, climate biomeClimate, seaLevel, x, y, z int) bool {
+	if !setup.CanBeCold {
+		return false
+	}
+	return ruinedPortalColdEnoughToSnow(climate, seaLevel, x, y, z)
+}
+
+// ruinedPortalColdEnoughToSnow 复刻 Biome.coldEnoughToSnow：
+// getHeightAdjustedTemperature(pos, seaLevel) < 0.15。FROZEN 温度修正器与
+// 海平面以上 17 格的高度衰减使用与 surfacesystem.go 相同的噪声（种子
+// 1234/2345/3456）；因为 surfaceContext 需要完整区块上下文，这里单独实现
+// 同一公式供结构起点使用。
+func ruinedPortalColdEnoughToSnow(climate biomeClimate, seaLevel, x, y, z int) bool {
+	temperature := climate.temperature
+	if climate.frozen {
+		frozen := biomeFrozenTemperatureNoise.Value(float64(x)*0.05, float64(z)*0.05, false) * 7
+		info := frozen + biomeInfoNoise.Value(float64(x)*0.2, float64(z)*0.2, false)
+		if info < 0.3 && biomeInfoNoise.Value(float64(x)*0.09, float64(z)*0.09, false) < 0.8 {
+			temperature = 0.2
+		}
+	}
+	limit := seaLevel + 17
+	if y > limit {
+		noise := float32(biomeTemperatureNoise.Value(float64(x)/8, float64(z)/8, false) * 8)
+		temperature -= (noise + float32(y) - float32(limit)) * 0.05 / 40
+	}
+	return temperature < 0.15
+}
+
 // ruinedPortalRandomBetween 对应 Mth.randomBetween（闭区间）。
 func ruinedPortalRandomBetween(random *legacyRandom, minInclusive, maxInclusive int) int {
 	return minInclusive + random.nextIntBounded(maxInclusive-minInclusive+1)
@@ -301,7 +333,8 @@ func (r *structureRuntime) buildRuinedPortal(seed int64, originX, originZ int, r
 // setup 选择、巨型概率、旋转/镜像与起点高度按 1.21.11 服务端
 // RuinedPortalStructure/RuinedPortalPiece 字节码顺序复刻：
 // setup 选择 → air pocket 采样 → 巨型判定 → 模板 → 旋转 → 镜像 →
-// 中心列高度图 → 垂直放置与 3/4 角列实心扫描 → setup processors/postProcess。
+// 中心列高度图 → 垂直放置与 3/4 角列实心扫描 → 群系 cold 判定 →
+// setup processors/postProcess。
 func (r *structureRuntime) buildRuinedPortalWithDefinition(seed int64, originX, originZ int, def structureDefinition, router *Router) *structureStart {
 	random := newRuinedPortalRandom(seed, originX, originZ)
 	setup := selectRuinedPortalSetup(def.RuinedPortalSetups, random)
@@ -349,7 +382,14 @@ func (r *structureRuntime) buildRuinedPortalWithDefinition(seed int64, originX, 
 
 	y := ruinedPortalFindSuitableY(random, setup.Placement, airPocket, surfaceTop, size[1], router.setting.MinY, columnTops)
 	piece := makePiece(r, name, template, x, y, z, rotation, mirror, "", random)
-	applyRuinedPortalSetupProcessors(&piece, setup, airPocket)
+	// 原版在 StructurePiecesBuilder 消费者里用起点位置的群系计算
+	// Properties.cold，再构造 RuinedPortalPiece；本步不消耗结构随机流。
+	cold := false
+	if setup.CanBeCold && router != nil && router.biomes != nil {
+		climate := router.biomes.Climate(router.biomes.BiomeAtBlock(x, y, z))
+		cold = ruinedPortalEffectiveCold(setup, climate, router.setting.SeaLevel, x, y, z)
+	}
+	applyRuinedPortalSetupProcessors(&piece, setup, airPocket, cold)
 	return &structureStart{pieces: []structurePiece{piece}}
 }
 
