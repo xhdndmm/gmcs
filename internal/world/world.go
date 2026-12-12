@@ -938,6 +938,49 @@ func (w *World) BlockStatePositions(match func(uint16) bool) [][3]int {
 	return result
 }
 
+// BlockStatePositionsInRadius 返回以方块坐标 (x, z) 为中心、水平半径 radius
+// 格内**已加载**区块中匹配 match 的方块坐标快照（不触发区块加载或生成）。
+// 与 BlockStatePositions 一样先用 section 调色板排除不含目标状态的 section，
+// 再在命中的 section 内逐格检查，因此对“少数目标方块”的搜索很便宜。
+func (w *World) BlockStatePositionsInRadius(x, z, radius int, match func(uint16) bool) [][3]int {
+	if radius < 0 {
+		radius = 0
+	}
+	minCX, maxCX := floorDiv(x-radius, SectionSize), floorDiv(x+radius, SectionSize)
+	minCZ, maxCZ := floorDiv(z-radius, SectionSize), floorDiv(z+radius, SectionSize)
+	w.mu.RLock()
+	chunks := make(map[ChunkPos]*Chunk)
+	for pos, chunk := range w.chunks {
+		if pos.X < minCX || pos.X > maxCX || pos.Z < minCZ || pos.Z > maxCZ {
+			continue
+		}
+		chunks[pos] = chunk
+	}
+	w.mu.RUnlock()
+	var result [][3]int
+	for pos, chunk := range chunks {
+		chunk.mu.RLock()
+		result = appendSectionMatches(result, chunk, pos, match)
+		chunk.mu.RUnlock()
+	}
+	// 区块级预筛是矩形范围，仍需按半径精确过滤。
+	kept := result[:0]
+	for _, point := range result {
+		dx, dz := point[0]-x, point[2]-z
+		if dx < 0 {
+			dx = -dx
+		}
+		if dz < 0 {
+			dz = -dz
+		}
+		if dx > radius || dz > radius {
+			continue
+		}
+		kept = append(kept, point)
+	}
+	return kept
+}
+
 // ChunkBlockStatePositions 返回指定区块（区块坐标）中匹配 match 的方块坐标快照；
 // 区块不在内存缓存中时返回 nil（不触发加载或生成）。
 func (w *World) ChunkBlockStatePositions(cx, cz int, match func(uint16) bool) [][3]int {
