@@ -26,6 +26,13 @@ import (
 // eatDuration 是进食时长（原版 1.6 秒）。
 const eatDuration = 1600 * time.Millisecond
 
+// 收纳袋长按取出的节奏（原版 1.21.11 BundleItem）：每 2 tick 取出一件，最长
+// 200 tick（10 秒）。首件由 Server.useBundle 立即取出，见 startBundleUse。
+const (
+	bundleUseInterval = 100 * time.Millisecond
+	bundleUseDuration = 10 * time.Second
+)
+
 // 山羊角（原版 GoatHornItem）：右键时播放 instrument 对应的音效事件并施加
 // use_duration 冷却（7 秒 = 140 tick），山羊角不消耗、无耐久，冷却期间不能再吹。
 // 冷却在创造模式同样生效（原版 use() 不区分游戏模式）。
@@ -397,6 +404,83 @@ func (s *session) updateEating() {
 	s.completeEating()
 }
 
+// startBundleUse 开始收纳袋长按取出的计时窗口（原版 BundleItem 的
+// startUsingItem + onUseTick）。首件已由 Server.useBundle 立即取出（本实现
+// 按功能规格“一次右键取出一件”，与原版“2 tick 后取出第一件”不同），这里只
+// 安排后续每 2 tick 一件的持续取出。
+func (s *session) startBundleUse(slot int, now time.Time) {
+	s.useMu.Lock()
+	s.bundleUsing = true
+	s.bundleUseSlot = slot
+	s.bundleUseDeadline = now.Add(bundleUseDuration)
+	s.bundleUseNext = now.Add(bundleUseInterval)
+	s.useMu.Unlock()
+}
+
+// stopBundleUse 结束长按取出（松开使用键、切换物品、收纳袋空或槽位不再是
+// 收纳袋）。
+func (s *session) stopBundleUse() {
+	s.useMu.Lock()
+	s.bundleUsing = false
+	s.useMu.Unlock()
+}
+
+// updateBundleUse 由读循环在每个数据包后调用：长按收纳袋时每 2 tick 继续取出
+// 一件（原版 BundleItem.onUseTick）。
+func (s *session) updateBundleUse() {
+	s.updateBundleUseAt(time.Now())
+}
+
+// updateBundleUseAt 以指定时刻推进长按取出（测试可显式传入时刻）。
+// 每次调用最多取出一件：客户端每 tick 发送 Client Tick End，因此实际节奏
+// 接近原版；长时间没有数据包后不会一次性补发多件。
+func (s *session) updateBundleUseAt(now time.Time) {
+	s.useMu.Lock()
+	active := s.bundleUsing
+	slot := s.bundleUseSlot
+	deadline := s.bundleUseDeadline
+	next := s.bundleUseNext
+	s.useMu.Unlock()
+	if !active {
+		return
+	}
+	if !now.Before(deadline) {
+		s.stopBundleUse()
+		return
+	}
+	if now.Before(next) {
+		return
+	}
+	// 主手已切换到其它快捷栏槽位：原版切换物品会停止使用。
+	if slot >= item.SlotHotbarStart && slot <= item.SlotHotbarEnd && s.selectedHotbarSlot() != slot {
+		s.stopBundleUse()
+		return
+	}
+	stack := s.inventory.Get(slot)
+	if s.server == nil || !stack.IsBundle() {
+		s.stopBundleUse()
+		return
+	}
+	bundle, taken, ok := s.server.takeBundleItem(s, slot, stack)
+	if !ok {
+		s.stopBundleUse()
+		return
+	}
+	s.inventory.Set(slot, bundle)
+	s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), bundle.AppendSlot(nil)))
+	s.server.playBundleSound(s, bundleSoundRemoveOne)
+	s.server.givePlayerItem(s, taken)
+	if remaining, valid := bundle.BundleContents(); !valid || len(remaining) == 0 {
+		s.stopBundleUse()
+		return
+	}
+	s.useMu.Lock()
+	if s.bundleUsing {
+		s.bundleUseNext = now.Add(bundleUseInterval)
+	}
+	s.useMu.Unlock()
+}
+
 // completeEating 结算进食：消耗物品并应用饥饿/生命恢复，同步物品槽与状态。
 func (s *session) completeEating() {
 	s.useMu.Lock()
@@ -526,7 +610,7 @@ func (s *session) cancelEating() {
 	s.useMu.Unlock()
 }
 
-// cancelUseItem 取消全部使用状态（进食/刷拭/望远镜/弓蓄力/盾牌格挡）。
+// cancelUseItem 取消全部使用状态（进食/刷拭/望远镜/弓蓄力/盾牌格挡/收纳袋长按）。
 // 由读循环调用。
 func (s *session) cancelUseItem() {
 	// 先清除蓄力标志再同步 living flags：stopSpyglass 会在清除自己的位后
@@ -541,6 +625,7 @@ func (s *session) cancelUseItem() {
 	}
 	s.useMu.Lock()
 	s.eating = false
+	s.bundleUsing = false
 	s.useMu.Unlock()
 	s.blocking.Store(false)
 	if wasCharging && s.server != nil {

@@ -167,6 +167,17 @@ type session struct {
 	eatingSlot   int
 	eatingItemID int32
 	eatDeadline  time.Time
+	// 收纳袋长按取出状态（原版 BundleItem.onUseTick）：bundleUsing 为进行中，
+	// bundleUseSlot 是主手槽位，bundleUseDeadline 是最长 200 tick 的截止时刻，
+	// bundleUseNext 是下一次取出时刻（每 2 tick 一件）。与进食一样由 useMu 保护。
+	bundleUsing       bool
+	bundleUseSlot     int
+	bundleUseDeadline time.Time
+	bundleUseNext     time.Time
+	// bundleSelection 是收纳袋选中条目（槽位 → bundle_contents 列表下标，
+	// 0 = 最后存入的条目）。原版由 ServerboundSelectBundleItemPacket 写入；
+	// 本仓库协议层未解析该包，选中状态只由服务端入口维护。由 useMu 保护。
+	bundleSelection map[int]int
 	// useYaw/usePitch 是最近一次 Use Item 包携带的朝向。原版在开始使用物品
 	// 时记录朝向（拉弓/投三叉戟的射线方向）；这里用于发射/弹射方向判定，
 	// 避免仅依赖可能滞后的移动包。useRotationSet=false 时回退到当前朝向。

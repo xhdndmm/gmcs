@@ -989,7 +989,8 @@ func skipFilterableComponent(data []byte, offset int) (int, error) {
 //     按功能规格拒绝嵌套。
 //
 // 音效、物品冷却、选中条目（ServerboundSelectBundleItemPacket）与客户端界面
-// 不在本实现的范围内。
+// 不在本实现的范围内；本包只提供“按内容列表下标取出”的语义（见
+// BundleTakeAt），选中状态的保存与音效由服务器交互路径负责。
 
 // IsBundleName 报告物品注册名是否为收纳袋（minecraft:bundle 与 16 种染色变体）。
 func IsBundleName(name string) bool {
@@ -1221,14 +1222,18 @@ func (s Stack) BundleInsert(source Stack) (bundle, rest Stack, moved int32, ok b
 	return s.WithBundleContents(items), rest, count, true
 }
 
-// BundleTake 取出收纳袋中“最后存入”的一件物品（内容列表首项的一件）。
-// 收纳袋为空或内容负载损坏时 ok=false 且不做修改。
-func (s Stack) BundleTake() (bundle, taken Stack, ok bool) {
+// BundleTakeAt 取出收纳袋内容列表第 index 条（选中条目）的一件物品。
+// 下标 0 是“最后存入”的条目（原版 Mutable.add 把新条目插到列表首位）。
+// 越界、空条目或内容负载损坏时 ok=false 且不做修改。
+//
+// 原版选中条目由 ServerboundSelectBundleItemPacket 驱动；本函数只提供下标
+// 语义，选中状态由服务器保存（见 Server.handleSelectBundleItem）。
+func (s Stack) BundleTakeAt(index int) (bundle, taken Stack, ok bool) {
 	items, valid := s.BundleContents()
-	if !valid || len(items) == 0 {
+	if !valid || index < 0 || index >= len(items) {
 		return s, Empty(), false
 	}
-	last := items[0]
+	last := items[index]
 	if last.IsEmpty() {
 		return s, Empty(), false
 	}
@@ -1236,11 +1241,17 @@ func (s Stack) BundleTake() (bundle, taken Stack, ok bool) {
 	taken.Count = 1
 	if last.Count > 1 {
 		last.Count--
-		items[0] = last
+		items[index] = last
 	} else {
-		items = items[1:]
+		items = slices.Delete(items, index, index+1)
 	}
 	return s.WithBundleContents(items), taken, true
+}
+
+// BundleTake 取出收纳袋中“最后存入”的一件物品（内容列表首项的一件）。
+// 收纳袋为空或内容负载损坏时 ok=false 且不做修改。
+func (s Stack) BundleTake() (bundle, taken Stack, ok bool) {
+	return s.BundleTakeAt(0)
 }
 
 // OminousBottleAmplifier 返回不祥之瓶的不祥之兆等级。组件缺失时按 0 处理

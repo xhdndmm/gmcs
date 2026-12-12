@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -774,37 +775,188 @@ func (s *Server) restoreShulkerBoxContents(w *world.World, dim world.Dimension, 
 // 收纳袋（minecraft:bundle）：内容保存在物品的 minecraft:bundle_contents 组件
 // （ID 48），不是潜影盒使用的 minecraft:container（ID 73）。
 //
-// 本服务器实现的右键交互（客户端界面不实现）：
+// 本服务器实现的交互（客户端界面不实现）：
 //   - 主手收纳袋 + 副手非空且不是收纳袋 → 按容量把副手物品尽量存入；
-//   - 主手收纳袋 + 副手空 → 取出最后存入的一件，优先放回背包，背包满则掉落到
-//     玩家脚下；
+//   - 主手收纳袋 + 副手空 → 取出选中条目的一件（未选中时为最后存入的条目），
+//     优先放回背包，背包满则掉落到玩家脚下，并开始每 2 tick 一件的长按取出；
+//   - 窗口右键：光标物品点入收纳袋 / 光标收纳袋把槽位物品存入（见
+//     clickBundleContainer）；
 //   - 副手收纳袋不响应右键（方向只定义主手收纳袋）。
 //
 // 与原版 1.21.11（反编译 BundleItem）的差异：原版右键是“按住使用、每 2 tick
-// 丢出一件、最长 200 tick”，存入只能通过容器的叠加点击；本实现按功能规格改为
-// 一次存入副手、一次取出一件，并拒绝嵌套收纳袋（原版允许嵌套，权重 1/16 +
-// 内容权重）。音效与物品冷却不实现。
+// 丢出一件、最长 200 tick”，存入只能通过容器的叠加点击；本实现按功能规格保留
+// “一次右键立即取出一件”，再按原版节奏继续长按取出；拒绝嵌套收纳袋（原版
+// 允许嵌套，权重 1/16 + 内容权重）；物品冷却不实现。
+//
+// 音效为近似：原版在开始使用（drop_contents）、取出（remove_one）与点击存入
+// （insert/insert_fail）时使用 SoundSource.PLAYERS 的事件，这里按成功/失败
+// 对应播放 insert/insert_fail/remove_one。
 func (s *Server) useBundle(player *session, slot int, stack item.Stack) {
 	const other = item.SlotOffhand
 	source := player.inventory.Get(other)
 	if source.IsEmpty() {
-		bundle, taken, ok := stack.BundleTake()
+		bundle, taken, ok := s.takeBundleItem(player, slot, stack)
 		if !ok {
 			return
 		}
 		player.inventory.Set(slot, bundle)
 		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), bundle.AppendSlot(nil)))
+		s.playBundleSound(player, bundleSoundRemoveOne)
 		s.givePlayerItem(player, taken)
+		// 原版 BundleItem.onUseTick 每 2 tick 再取一件，最长 200 tick；首件已在
+		// 上面立即取出（功能规格差异）。
+		if remaining, valid := bundle.BundleContents(); valid && len(remaining) > 0 {
+			player.startBundleUse(slot, time.Now())
+		}
 		return
 	}
+	player.stopBundleUse()
 	bundle, rest, moved, ok := stack.BundleInsert(source)
-	if !ok || moved <= 0 {
+	if !ok {
 		return
 	}
+	if moved <= 0 {
+		// 原版点不进去时播放 insert_fail（BundleItem.overrideOtherStackedOnMe）。
+		s.playBundleSound(player, bundleSoundInsertFail)
+		return
+	}
+	player.clearBundleSelection(slot)
 	player.inventory.Set(slot, bundle)
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), bundle.AppendSlot(nil)))
+	s.playBundleSound(player, bundleSoundInsert)
 	player.inventory.Set(other, rest)
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(other), rest.AppendSlot(nil)))
+}
+
+// 收纳袋音效事件（1.21.11 sound_event 注册表）。
+const (
+	bundleSoundInsert     = "minecraft:item.bundle.insert"
+	bundleSoundInsertFail = "minecraft:item.bundle.insert_fail"
+	bundleSoundRemoveOne  = "minecraft:item.bundle.remove_one"
+)
+
+// playBundleSound 向附近玩家广播收纳袋音效（原版 BundleItem 使用
+// SoundSource.PLAYERS）。缺少注册表条目时静默跳过。
+func (s *Server) playBundleSound(player *session, soundName string) {
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", soundName)
+	if !ok {
+		return
+	}
+	x, y, z, _, _ := player.playerPosition()
+	s.writeToNearbyPlayers(
+		protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryPlayer, x, y, z, 1, 1, 0),
+		player.dimensionID(), x, z, nil)
+}
+
+// takeBundleItem 从槽位收纳袋取出选中条目的一件物品；选中下标失效（内容被
+// 替换、条目已取空）时回退到内容列表首项（原版“最后存入”）。取出后若选中
+// 条目已不存在，清除该槽位的选择。
+func (s *Server) takeBundleItem(player *session, slot int, stack item.Stack) (bundle, taken item.Stack, ok bool) {
+	index := player.bundleSelectedIndex(slot)
+	bundle, taken, ok = stack.BundleTakeAt(index)
+	if !ok {
+		player.clearBundleSelection(slot)
+		index = 0
+		bundle, taken, ok = stack.BundleTakeAt(0)
+		if !ok {
+			return stack, item.Empty(), false
+		}
+	}
+	if remaining, valid := bundle.BundleContents(); !valid || index >= len(remaining) {
+		player.clearBundleSelection(slot)
+	}
+	return bundle, taken, true
+}
+
+// bundleSelectedIndex 返回槽位收纳袋的选中条目下标（无选择时 0 = 最后存入）。
+func (s *session) bundleSelectedIndex(slot int) int {
+	s.useMu.Lock()
+	defer s.useMu.Unlock()
+	if index, ok := s.bundleSelection[slot]; ok {
+		return index
+	}
+	return 0
+}
+
+// setBundleSelectedIndex 记录槽位的选中条目下标。
+func (s *session) setBundleSelectedIndex(slot, index int) {
+	s.useMu.Lock()
+	defer s.useMu.Unlock()
+	if s.bundleSelection == nil {
+		s.bundleSelection = make(map[int]int)
+	}
+	s.bundleSelection[slot] = index
+}
+
+// clearBundleSelection 清除槽位的选中条目。
+func (s *session) clearBundleSelection(slot int) {
+	s.useMu.Lock()
+	defer s.useMu.Unlock()
+	delete(s.bundleSelection, slot)
+}
+
+// handleSelectBundleItem 记录玩家在收纳袋界面选中的条目（原版
+// ServerboundSelectBundleItemPacket 的服务端语义：按槽位保存 bundle_contents
+// 列表下标）。
+//
+// 与原版差异：slot 使用物品栏槽位（接入该网络包时需按窗口槽位映射）；协议层
+// 尚未解析 ServerboundSelectBundleItemPacket，因此该入口目前由测试直接调用，
+// 作为接入该数据包时的服务端入口。索引越界、空条目或槽位不是收纳袋时返回
+// false 且不改变选择。
+func (s *Server) handleSelectBundleItem(player *session, slot, index int) bool {
+	stack := player.inventory.Get(slot)
+	if !stack.IsBundle() {
+		return false
+	}
+	items, valid := stack.BundleContents()
+	if !valid || index < 0 || index >= len(items) || items[index].IsEmpty() {
+		return false
+	}
+	player.setBundleSelectedIndex(slot, index)
+	return true
+}
+
+// clickBundleContainer 处理收纳袋相关的窗口右键点击（原版 1.21.11 BundleItem
+// 的 overrideStackedOnOther / overrideOtherStackedOnMe 近似）：
+//   - 光标持有收纳袋（数量 1）+ 右键有物品的槽位 → 把槽位物品尽量存入；
+//   - 光标持有普通物品 + 右键收纳袋槽位 → 把光标物品尽量存入。
+//
+// 与原版差异：原版由客户端 tooltip 选择条目（ServerboundSelectBundleItemPacket），
+// 点击路径这里固定取内容列表首项；原版还能用光标收纳袋右键空槽位取出一件，
+// 本实现保留普通右键放置收纳袋的行为（世界右键已可取出一件）。存入复用
+// BundleInsert 的权重/堆叠合并语义。返回 handled=true 时调用方跳过普通点击。
+func (s *Server) clickBundleContainer(player *session, working []item.Stack, cursor item.Stack, click protocol.ContainerClick) (item.Stack, bool) {
+	if click.Mode != protocol.ClickModePickup || click.MouseButton != 1 {
+		return cursor, false
+	}
+	slot := int(click.Slot)
+	switch {
+	case cursor.IsBundle() && cursor.Count == 1 && !working[slot].IsEmpty():
+		bundle, rest, moved, ok := cursor.BundleInsert(working[slot])
+		if !ok {
+			return cursor, false
+		}
+		if moved <= 0 {
+			s.playBundleSound(player, bundleSoundInsertFail)
+			return cursor, true
+		}
+		working[slot] = rest
+		s.playBundleSound(player, bundleSoundInsert)
+		return bundle, true
+	case working[slot].IsBundle() && !cursor.IsEmpty():
+		bundle, rest, moved, ok := working[slot].BundleInsert(cursor)
+		if !ok {
+			return cursor, false
+		}
+		if moved <= 0 {
+			s.playBundleSound(player, bundleSoundInsertFail)
+			return cursor, true
+		}
+		working[slot] = bundle
+		s.playBundleSound(player, bundleSoundInsert)
+		return rest, true
+	}
+	return cursor, false
 }
 
 // broadcastContainerAction 向附近玩家广播箱子开合动画（Block Action）。

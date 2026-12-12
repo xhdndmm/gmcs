@@ -62,6 +62,12 @@ func (s *Server) applyContainerClick(player *session, backing slotBacking, worki
 	if !canPickupFrom(backing, slot, player) {
 		return cursor
 	}
+	// 收纳袋的窗口右键交互（原版 BundleItem 的 override 钩子）在普通点击之前
+	// 处理，避免把“点入/取出”当成普通取放；放在 canPickupFrom 之后，
+	// 让绑定诅咒等槽位限制同样生效。
+	if bundleCursor, handled := s.clickBundleContainer(player, working, cursor, click); handled {
+		return bundleCursor
+	}
 	limit := cursor.MaxStack()
 	if cursor.IsEmpty() {
 		limit = working[slot].MaxStack()
