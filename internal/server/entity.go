@@ -3645,6 +3645,21 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		attemptedMove := false
 		moved := false
+		// 苦力怕躲避猫/豹猫（原版 Creeper 的 AvoidEntityGoal(Cat/Ocelot,
+		// 6.0) 近似）：在攻击/引信逻辑之前接管本 tick，避免同一 tick 又
+		// 朝玩家追击。已点燃的苦力怕由 helper 跳过，保留既有引信行为。
+		if moved, handled := s.tickCreeperAvoidCats(mobWorld, m, stats); handled {
+			if moved {
+				appendMobMove(m, mobWorld, &moves, &insides, &heads)
+			}
+			if m.HurtCooldown > 0 {
+				m.HurtCooldown--
+			}
+			if m.AttackCooldown > 0 {
+				m.AttackCooldown--
+			}
+			continue
+		}
 		// 已驯服且未坐下的宠物跟随主人（原版 FollowOwnerGoal 的简化版）。
 		if m.Tamed && !m.Sitting && ownerPlayer != nil && isTamableMob(m.Kind) {
 			ox, _, oz, _, _ := ownerPlayer.playerPosition()
