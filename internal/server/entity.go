@@ -102,7 +102,9 @@ const (
 	arrowLifetimeTicks  = 200
 	arrowHitRadius      = 0.5
 
-	playerAttackDamage = 4
+	// playerAttackDamage 是空手基础攻击伤害（原版 attack_damage 属性基础值 1）；
+	// 手持武器时由物品的 attack_damage 修饰符叠加（见 registry.ItemAttackDamage）。
+	playerAttackDamage = 1
 	// playerAttackRange 对应原版 entity_interaction_range 基础值 3.0。
 	playerAttackRange = 3.0
 	// creativeEntityRangeBonus 对应原版创造模式实体交互属性修正 +2.0。
@@ -1647,6 +1649,8 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	}()
 	s.gameTicks.Add(1)
 	s.tickPlayerEffects(players)
+	s.tickPlayerAttackCharge(players)
+	s.tickPlayerCorpses(players)
 	s.tickPlayerShoulders(players)
 	s.tickPlayerGravity(players)
 	s.tickHunger(players)

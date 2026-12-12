@@ -272,7 +272,7 @@ func main() {
 		len(recipeTables.shaped), len(recipeTables.shapeless), len(recipeTables.cooking),
 		len(recipeTables.stonecutting), len(recipeTables.smithing), len(recipeTables.smithingTrim))
 	if *itemsPath != "" {
-		foods, stackSizes, maxDamages, repairItems, enchantable, armorValues, err := loadItemComponents(*itemsPath)
+		foods, stackSizes, maxDamages, repairItems, enchantable, armorValues, combatValues, err := loadItemComponents(*itemsPath)
 		if err != nil {
 			fatal("读取物品组件：%v", err)
 		}
@@ -296,7 +296,7 @@ func main() {
 		if err != nil {
 			fatal("读取工具组件：%v", err)
 		}
-		if err := writeItemComponents(filepath.Dir(*outPath), *version, foods, stackSizes, maxDamages, repairItems, enchantable, armorValues, displayNames, storedEnch, trimMaterials, equippable, tools, itemIDs, itemTags); err != nil {
+		if err := writeItemComponents(filepath.Dir(*outPath), *version, foods, stackSizes, maxDamages, repairItems, enchantable, armorValues, combatValues, displayNames, storedEnch, trimMaterials, equippable, tools, itemIDs, itemTags); err != nil {
 			fatal("写入物品组件表：%v", err)
 		}
 		fmt.Printf("已生成物品组件表（%d 种食物、%d 项堆叠上限、%d 项耐久上限、%d 项修复材料、%d 项附魔能力、%d 项护甲属性、%d 项显示名、%d 项附魔书、%d 项纹饰材质、%d 项工具）\n",
@@ -660,19 +660,28 @@ type armorValue struct {
 	Toughness float32
 }
 
-// loadItemComponents 从 reports/items.json 提取食物数值、堆叠上限、耐久上限、修复材料与护甲属性。
+// combatValue 是物品在主手提供的攻击伤害与攻击速度修饰符数值
+// （minecraft:attribute_modifiers 的 attack_damage / attack_speed，
+// 仅 add_value；玩家自身基础值 +1 伤害、+4 攻速不包含在内）。
+type combatValue struct {
+	AttackDamage float32
+	AttackSpeed  float32
+}
+
+// loadItemComponents 从 reports/items.json 提取食物数值、堆叠上限、耐久上限、修复材料、
+// 护甲属性与武器攻击属性。
 // 全部数据来自官方服务端数据生成器报告，保证与版本一致。
 // repairItems 保留原始条目引用（物品名或 #标签名），由 writeItemComponents 展开。
-func loadItemComponents(path string) (map[string]foodValue, map[string]int32, map[string]int32, map[string][]string, map[string]int32, map[string]armorValue, error) {
+func loadItemComponents(path string) (map[string]foodValue, map[string]int32, map[string]int32, map[string][]string, map[string]int32, map[string]armorValue, map[string]combatValue, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, nil, err
 	}
 	var file map[string]struct {
 		Components map[string]json.RawMessage `json:"components"`
 	}
 	if err := json.Unmarshal(content, &file); err != nil {
-		return nil, nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, nil, err
 	}
 	foods := make(map[string]foodValue)
 	stackSizes := make(map[string]int32)
@@ -680,6 +689,7 @@ func loadItemComponents(path string) (map[string]foodValue, map[string]int32, ma
 	repairItems := make(map[string][]string)
 	enchantable := make(map[string]int32)
 	armorValues := make(map[string]armorValue)
+	combatValues := make(map[string]combatValue)
 	for name, item := range file {
 		if raw, ok := item.Components["minecraft:food"]; ok {
 			var food struct {
@@ -687,21 +697,21 @@ func loadItemComponents(path string) (map[string]foodValue, map[string]int32, ma
 				Saturation float32 `json:"saturation"`
 			}
 			if err := json.Unmarshal(raw, &food); err != nil {
-				return nil, nil, nil, nil, nil, nil, fmt.Errorf("解析 %s 的食物组件：%w", name, err)
+				return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("解析 %s 的食物组件：%w", name, err)
 			}
 			foods[name] = foodValue{Nutrition: food.Nutrition, Saturation: food.Saturation}
 		}
 		if raw, ok := item.Components["minecraft:max_stack_size"]; ok {
 			var size int32
 			if err := json.Unmarshal(raw, &size); err != nil {
-				return nil, nil, nil, nil, nil, nil, fmt.Errorf("解析 %s 的堆叠上限：%w", name, err)
+				return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("解析 %s 的堆叠上限：%w", name, err)
 			}
 			stackSizes[name] = size
 		}
 		if raw, ok := item.Components["minecraft:max_damage"]; ok {
 			var maxDamage int32
 			if err := json.Unmarshal(raw, &maxDamage); err != nil {
-				return nil, nil, nil, nil, nil, nil, fmt.Errorf("解析 %s 的耐久上限：%w", name, err)
+				return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("解析 %s 的耐久上限：%w", name, err)
 			}
 			maxDamages[name] = maxDamage
 		}
@@ -710,11 +720,11 @@ func loadItemComponents(path string) (map[string]foodValue, map[string]int32, ma
 				Items json.RawMessage `json:"items"`
 			}
 			if err := json.Unmarshal(raw, &repairable); err != nil {
-				return nil, nil, nil, nil, nil, nil, fmt.Errorf("解析 %s 的修复材料：%w", name, err)
+				return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("解析 %s 的修复材料：%w", name, err)
 			}
 			items, err := parseItemList(repairable.Items)
 			if err != nil {
-				return nil, nil, nil, nil, nil, nil, fmt.Errorf("解析 %s 的修复材料条目：%w", name, err)
+				return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("解析 %s 的修复材料条目：%w", name, err)
 			}
 			repairItems[name] = items
 		}
@@ -723,7 +733,7 @@ func loadItemComponents(path string) (map[string]foodValue, map[string]int32, ma
 				Value int32 `json:"value"`
 			}
 			if err := json.Unmarshal(raw, &ench); err != nil {
-				return nil, nil, nil, nil, nil, nil, fmt.Errorf("解析 %s 的附魔能力：%w", name, err)
+				return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("解析 %s 的附魔能力：%w", name, err)
 			}
 			enchantable[name] = ench.Value
 		}
@@ -734,9 +744,10 @@ func loadItemComponents(path string) (map[string]foodValue, map[string]int32, ma
 				Operation string  `json:"operation"`
 			}
 			if err := json.Unmarshal(raw, &modifiers); err != nil {
-				return nil, nil, nil, nil, nil, nil, fmt.Errorf("解析 %s 的属性修饰符：%w", name, err)
+				return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("解析 %s 的属性修饰符：%w", name, err)
 			}
 			value := armorValue{}
+			combat := combatValues[name]
 			for _, modifier := range modifiers {
 				if modifier.Operation != "add_value" {
 					continue
@@ -746,14 +757,21 @@ func loadItemComponents(path string) (map[string]foodValue, map[string]int32, ma
 					value.Armor += float32(modifier.Amount)
 				case "minecraft:armor_toughness":
 					value.Toughness += float32(modifier.Amount)
+				case "minecraft:attack_damage":
+					combat.AttackDamage += float32(modifier.Amount)
+				case "minecraft:attack_speed":
+					combat.AttackSpeed += float32(modifier.Amount)
 				}
 			}
 			if value.Armor > 0 || value.Toughness > 0 {
 				armorValues[name] = value
 			}
+			if combat.AttackDamage != 0 || combat.AttackSpeed != 0 {
+				combatValues[name] = combat
+			}
 		}
 	}
-	return foods, stackSizes, maxDamages, repairItems, enchantable, armorValues, nil
+	return foods, stackSizes, maxDamages, repairItems, enchantable, armorValues, combatValues, nil
 }
 
 // loadTrimMaterials 从 reports/items.json 提取物品 → 纹饰材质映射

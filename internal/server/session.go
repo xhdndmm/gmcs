@@ -196,6 +196,18 @@ type session struct {
 	// 供驯服狼的 OwnerHurtTargetGoal 保护主人攻击目标。
 	lastAttackEntityID atomic.Int32
 	lastAttackAt       atomic.Int64
+	// attackChargeTicks 是原版 Player.attackStrengthTicker 的近似：每次攻击
+	// 后清零、每 tick +1，用于 1.9+ 攻击冷却蓄力倍率（见 player_combat.go）。
+	attackChargeTicks atomic.Int32
+	// hasAttacked 表示该会话已经进行过至少一次近战攻击；未攻击过的会话
+	// 首次攻击按满蓄力处理。
+	hasAttacked atomic.Bool
+	// arrowCount 是插在玩家身上的箭矢数量（原版 LivingEntity 的
+	// DATA_ARROW_COUNT_ID，元数据索引 12）；箭矢命中时递增，每 20 tick 递减。
+	arrowCount atomic.Int32
+	// corpseTicks 是死亡后尸体实体在观察者客户端上保留的剩余 tick 数
+	// （原版 LivingEntity 死亡 20 tick 后移除实体）。0 表示无待移除尸体。
+	corpseTicks atomic.Int32
 	// enderPearlCooldown 是末影珍珠物品冷却剩余 tick（原版 use_cooldown 默认
 	// 1 秒 = 20 tick）：读循环检查/设置，Tick 线程递减。原版 ItemCooldowns
 	// 不写入玩家数据，重连会清空，因此这里也不持久化。
@@ -469,6 +481,8 @@ func newSession(server *Server, conn net.Conn, protocolVersion int32) *session {
 		clientInfo: protocol.ClientInformation{MainHand: humanoidArmRight},
 	}
 	sess.airCapacity.Store(maxPlayerAir)
+	// 登录后首次攻击按满蓄力处理（客户端进入世界时攻击指示条为满）。
+	sess.attackChargeTicks.Store(attackChargeFullTicks)
 	sess.buffered = bufio.NewWriterSize(conn, sessionWriteBufferSize)
 	sess.writer = sess.buffered
 	sess.gameMode.Store(uint32(server.defaultGameMode))
