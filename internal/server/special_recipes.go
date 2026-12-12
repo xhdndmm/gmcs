@@ -413,6 +413,7 @@ func fireworkStarShape(name string) (int32, bool) {
 // 形状材料/萤石粉（尾迹）/钻石（闪烁）→ 烟花之星。
 func fireworkStarRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 	shape := int32(0)
+	hasShape := false
 	trail, twinkle := false, false
 	var colors []int32
 	hasGunpowder := false
@@ -425,6 +426,11 @@ func fireworkStarRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 			return specialCraftRecipe{}, false
 		}
 		if name == "minecraft:gunpowder" {
+			// 原版 FireworkStarRecipe 用布尔标记记录火药/形状/尾迹/闪烁材料，
+			// 第二次出现同类材料直接不匹配（染料可多份）。
+			if hasGunpowder {
+				return specialCraftRecipe{}, false
+			}
 			hasGunpowder = true
 			continue
 		}
@@ -433,15 +439,25 @@ func fireworkStarRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 			continue
 		}
 		if name == "minecraft:glowstone_dust" {
+			if trail {
+				return specialCraftRecipe{}, false
+			}
 			trail = true
 			continue
 		}
 		if name == "minecraft:diamond" {
+			if twinkle {
+				return specialCraftRecipe{}, false
+			}
 			twinkle = true
 			continue
 		}
 		if value, ok := fireworkStarShape(name); ok {
+			if hasShape {
+				return specialCraftRecipe{}, false
+			}
 			shape = value
+			hasShape = true
 			continue
 		}
 		return specialCraftRecipe{}, false

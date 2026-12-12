@@ -30,6 +30,11 @@ type CraftedResult struct {
 	ItemID      int32
 	Count       int32
 	StewEffects []StewEffect
+	// TransmuteInput 是 crafting_transmute 匹配到的可染色原料物品 ID
+	// （非 transmute 配方为 0）。原版 TransmuteRecipe.assemble 把输入物品的
+	// 数据组件复制到结果（潜影盒内容、bundle 内容、自定义名等），调用方
+	// 据此找到输入堆栈并保留这些组件。
+	TransmuteInput int32
 }
 
 // MatchCrafting 在合成格中查找配方并返回产物。
@@ -50,15 +55,16 @@ func MatchCraftingResult(grid []int32, width, height int32) (CraftedResult, bool
 	if r, ok := matchShapeless(grid, width, height); ok {
 		return CraftedResult{ItemID: r.Result, Count: r.ResultCount, StewEffects: r.StewEffects}, true
 	}
-	if r, ok := matchTransmute(grid); ok {
-		return CraftedResult{ItemID: r.Result, Count: r.ResultCount}, true
+	if r, input, ok := matchTransmute(grid); ok {
+		return CraftedResult{ItemID: r.Result, Count: r.ResultCount, TransmuteInput: input}, true
 	}
 	return CraftedResult{}, false
 }
 
 // matchTransmute 匹配 crafting_transmute：合成格恰好包含一个 Input 物品与
 // 一个 Material 物品（顺序不限）。当前数据全是“染色 bundle/潜影盒”。
-func matchTransmute(grid []int32) (TransmuteRecipe, bool) {
+// 第二个返回值是匹配到的 Input 物品 ID（用于复制原料的数据组件）。
+func matchTransmute(grid []int32) (TransmuteRecipe, int32, bool) {
 	var items []int32
 	for _, id := range grid {
 		if id != 0 {
@@ -66,17 +72,17 @@ func matchTransmute(grid []int32) (TransmuteRecipe, bool) {
 		}
 	}
 	if len(items) != 2 {
-		return TransmuteRecipe{}, false
+		return TransmuteRecipe{}, 0, false
 	}
 	for _, recipe := range TransmuteRecipes {
 		if ingredientAccepts(recipe.Input, items[0]) && ingredientAccepts(recipe.Material, items[1]) {
-			return recipe, true
+			return recipe, items[0], true
 		}
 		if ingredientAccepts(recipe.Input, items[1]) && ingredientAccepts(recipe.Material, items[0]) {
-			return recipe, true
+			return recipe, items[1], true
 		}
 	}
-	return TransmuteRecipe{}, false
+	return TransmuteRecipe{}, 0, false
 }
 
 // matchShaped 尝试全部有序配方（含镜像与偏移放置）。

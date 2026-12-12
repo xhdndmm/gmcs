@@ -269,10 +269,18 @@ func (s *Server) buildRecipeBook() {
 
 // lookupRecipe 解析 /recipe 的配方名：缺省命名空间补 minecraft，
 // 返回规范化后的注册名与全部匹配的显示编号（同名配方可能有多条显示）。
+// 原版 /recipe give|take 支持 "*" 表示全部配方，这里返回全部显示编号。
 func (b *recipeBook) lookupRecipe(name string) (string, []int32) {
 	name = strings.ToLower(strings.TrimSpace(name))
 	if name == "" {
 		return "", nil
+	}
+	if name == "*" {
+		ids := make([]int32, len(b.entries))
+		for i := range ids {
+			ids[i] = int32(i)
+		}
+		return "*", ids
 	}
 	if !strings.Contains(name, ":") {
 		name = "minecraft:" + name
@@ -685,6 +693,10 @@ func recipeMaxCrafts(working []item.Stack, invStart, invEnd, gridCount int, targ
 
 // placeUpTo 从背包区间取出至多 max 个符合候选集合的物品放入 gridSlot
 // （原版 ServerPlaceRecipe.moveItemToGrid：按来源槽位逐个搬运）。
+//
+// 目标格尊重物品堆叠上限（原版 Slot.safeInsert），且只合并同物品同组件的
+// 堆栈：候选集合可能来自标签（例如任意木板），把不同物品的数量加进已有
+// 堆栈会悄无声息地转换物品。
 func placeUpTo(working []item.Stack, start, end int, candidates []int32, gridSlot, max int) {
 	placed := 0
 	for slot := start; slot < end && placed < max; slot++ {
@@ -692,8 +704,24 @@ func placeUpTo(working []item.Stack, start, end int, candidates []int32, gridSlo
 		if stack.IsEmpty() || !itemIDIn(stack.ItemID, candidates) {
 			continue
 		}
-		take := min(int(stack.Count), max-placed)
 		current := working[gridSlot]
+		var space int
+		switch {
+		case current.IsEmpty():
+			space = int(stack.MaxStack())
+		case current.SameKind(stack):
+			space = int(current.MaxStack()) - int(current.Count)
+		default:
+			// 目标格已有候选集合中的另一种物品：不能合并，跳过该来源。
+			continue
+		}
+		if space <= 0 {
+			continue
+		}
+		take := min(int(stack.Count), min(max-placed, space))
+		if take <= 0 {
+			continue
+		}
 		if current.IsEmpty() {
 			current = stack
 			current.Count = int32(take)

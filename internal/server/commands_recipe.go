@@ -19,7 +19,8 @@ import (
 //   - take 下发 Recipe Book Remove（按服务端显示的 displayId 移除）。
 //
 // 配方名使用注册名（如 minecraft:oak_planks），缺省命名空间补 minecraft；
-// 名字表来自配方书构建（book.recipeIDs）。目标支持命令目标解析器已实现的
+// "*" 表示全部配方（原版 /recipe give|take 的通配符），名字表来自配方书
+// 构建（book.recipeIDs）。目标支持命令目标解析器已实现的
 // 名字与 @a/@p/@r/@s 选择器，只接受玩家目标（与原版实体参数 players 一致）。
 //
 // give/take 的显式解锁/加锁覆盖写入 players.json（session.recipeOverrides），
@@ -58,16 +59,44 @@ func (s *Server) handleRecipeCommand(player *session, source commandSource, argu
 				entries = append(entries, book.addItems[displayID])
 			}
 			target.tryWrite(protocol.EncodeRecipeBookAdd(entries, false))
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已为 %s 解锁配方 %s", target.name, recipeName)))
+			if recipeName == "*" {
+				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已为 %s 解锁全部配方", target.name)))
+			} else {
+				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已为 %s 解锁配方 %s", target.name, recipeName)))
+			}
 		} else {
 			target.tryWrite(protocol.EncodeRecipeBookRemove(displayIDs))
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已为 %s 移除配方 %s", target.name, recipeName)))
+			if recipeName == "*" {
+				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已为 %s 移除全部配方", target.name)))
+			} else {
+				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已为 %s 移除配方 %s", target.name, recipeName)))
+			}
 		}
-		target.setRecipeOverride(recipeName, action == "give")
+		if recipeName == "*" {
+			target.setRecipeOverrideWildcard(action == "give")
+		} else {
+			target.setRecipeOverride(recipeName, action == "give")
+		}
 		if strings.TrimSpace(s.config.WorldDir) != "" {
 			s.savePlayerData(target)
 		}
 	}
+}
+
+// setRecipeOverrideWildcard 记录原版 /recipe give|take * 的“全部配方”覆盖：
+// give * 等价于默认的全量解锁，因此清除所有单项覆盖；take * 用 "*" 一条
+// 记录表示全部加锁，重连时在默认全量配方之后移除全部显示条目。
+func (player *session) setRecipeOverrideWildcard(unlocked bool) {
+	if player == nil {
+		return
+	}
+	player.recipeMu.Lock()
+	if unlocked {
+		player.recipeOverrides = nil
+	} else {
+		player.recipeOverrides = map[string]bool{"*": false}
+	}
+	player.recipeMu.Unlock()
 }
 
 // setRecipeOverride 记录一个配方的显式解锁/加锁状态。
@@ -159,6 +188,10 @@ func (s *Server) playerRecipeRestorePackets(player *session) [][]byte {
 	var removeIDs []int32
 	var addEntries []protocol.RecipeBookAddItem
 	for _, name := range names {
+		if name == "*" && overrides[name] {
+			// 默认 addPacket 已包含全部配方，give * 无需再下发一份全量条目。
+			continue
+		}
 		_, displayIDs := book.lookupRecipe(name)
 		if len(displayIDs) == 0 {
 			continue
