@@ -20,10 +20,12 @@ import (
 //     垂直距离都在 32 格内）的水晶每 10 tick 为龙恢复 1 点生命，上限 200；
 //     水晶被摧毁后治疗立即停止；
 //     （周期/半径按资料近似，未逐个 jar 逐行校验）
-//   - 龙每 600 tick 进入一次 200 tick 的栖息阶段，落在 (0, 70, 0)，每 20 tick
+//   - 龙每 600 tick 进入一次 200 tick 的栖息阶段，落在中心岛出口传送门/
+//     地形上方（默认地形约 (0, 70, 0)，见 dragonPerchY），每 20 tick
 //     对 12 格内玩家造成 2 点龙息伤害；
 //   - 环绕阶段周期性向末地玩家发射龙火球；火球命中后留下持续造成龙息伤害并
 //     随时间缩小的区域云（见 dragon_breath.go）；
+//   - 存活水晶的治疗光束目标取龙的眼睛高度；龙死亡时清除光束。
 //   - 攻击水晶会销毁它并产生爆炸；龙死亡后移除 Boss 血条。
 //
 // 这不是逐字节移植的 EnderDragon 路径点 AI；栖息/龙息是明确记录的近似实现。
@@ -51,6 +53,9 @@ type dragonEntity struct {
 	BreathTicks int
 	HealTicks   int
 	BeamTicks   int
+	// PerchY 是栖息阶段的世界 Y，出生时由末地中心地形/出口传送门高度
+	// 计算（见 dragonPerchY）；手工构造的实体为 0 时回退旧近似值。
+	PerchY float64
 	// DiveTicks/DiveCooldown/DivePlayer 是简化的俯冲攻击阶段。
 	DiveTicks    int
 	DiveCooldown int
@@ -87,6 +92,18 @@ const (
 	dragonCrystalHealRange = 32.0
 	dragonFireballInterval = 100
 	dragonFireballSpeed    = 0.6
+	// dragonEyeHeight 是末影龙眼睛相对实体位置（脚底）的近似高度，仅用于
+	// 客户端水晶光束目标。原版末影龙碰撞箱高 8 格，眼睛位于躯干上部；这里
+	// 取 6 格作为近似，未逐行比对 jar。
+	dragonEyeHeight = 6.0
+	// dragonPerchHoverAboveExitPortal 是栖息时龙相对出口传送门平台的高度。
+	// 旧实现固定 y=70，默认中心岛传送门平台 y=64，因此偏移 6；地形变化时
+	// 保持同一悬停高度。
+	dragonPerchHoverAboveExitPortal = 6.0
+	// dragonPerchYFallback/endExitPortalYFallback 在无世界数据（轻量测试或
+	// 维度尚未创建）时沿用旧近似值，避免改变既有可观察行为。
+	dragonPerchYFallback   = 70.0
+	endExitPortalYFallback = 64
 )
 
 func (s *Server) tickDragon(players []*session) {
@@ -109,6 +126,7 @@ func (s *Server) tickDragon(players []*session) {
 		dragon := &dragonEntity{
 			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: world.DimensionEnd,
 			X: 0, Y: 78, Z: 0, Health: dragonMaxHealth,
+			PerchY: dragonPerchY(s.worldFor(world.DimensionEnd)),
 		}
 		s.dragon = dragon
 		s.spawnDragonCrystalsLocked()
@@ -131,7 +149,7 @@ func (s *Server) tickDragon(players []*session) {
 	var divePlayer *session
 	if dragon.PerchTicks > 0 {
 		dragon.PerchTicks--
-		dragon.X, dragon.Y, dragon.Z = 0, 70, 0
+		dragon.X, dragon.Y, dragon.Z = 0, dragonPerchAltitude(dragon), 0
 		dragon.Yaw = 0
 		dragon.BreathTicks++
 		if dragon.BreathTicks >= dragonBreathInterval {
@@ -168,7 +186,7 @@ func (s *Server) tickDragon(players []*session) {
 		if dragon.OrbitTicks >= dragonPerchInterval {
 			dragon.PerchTicks = dragonPerchTicks
 			dragon.BreathTicks = 0
-			dragon.X, dragon.Y, dragon.Z = 0, 70, 0
+			dragon.X, dragon.Y, dragon.Z = 0, dragonPerchAltitude(dragon), 0
 			dragon.Yaw = 0
 		} else {
 			// 半径 40 的水平环绕；速度约为原版巡航速度的近似值。
@@ -220,26 +238,27 @@ func (s *Server) tickDragon(players []*session) {
 	x, y, z, yaw := dragon.X, dragon.Y, dragon.Z, dragon.Yaw
 	id := dragon.ID
 	// 每 5 tick 更新水晶光束目标；原版客户端根据 BeamTarget 绘制治疗光束。
+	// 目标取龙的眼睛高度（见 dragonBeamTarget），并按水晶位置分别广播，
+	// 保证只跟踪水晶、不在龙附近的玩家也能收到光束目标。锁内只收集
+	// 水晶快照，编码与广播在解锁后完成。
 	dragon.BeamTicks++
-	var beamPackets [][]byte
+	var beamTargets []dragonCrystalBeamTarget
 	if dragon.BeamTicks%5 == 0 {
-		target := [3]int{int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))}
-		for _, crystal := range s.dragonCrystals {
-			if crystal.Dead || crystal.Dim != world.DimensionEnd {
-				continue
-			}
-			beamPackets = append(beamPackets, protocol.EncodeEntityMetadataOptionalBlockPos(
-				crystal.ID, protocol.EntityMetadataEndCrystalBeamTargetIndex, &target))
-		}
+		beamTargets = dragonCrystalBeamTargets(s.dragonCrystals)
 	}
 	s.entityMu.Unlock()
+	var beamBroadcasts []dragonCrystalBeamBroadcast
+	if len(beamTargets) > 0 {
+		target := dragonBeamTarget(x, y, z)
+		beamBroadcasts = dragonCrystalBeamBroadcasts(beamTargets, &target)
+	}
 	if fireball {
 		s.spawnDragonFireball(id, x, y, z, fireballX, fireballY, fireballZ)
 	}
 	packet := protocol.EncodeEntityPositionSync(id, x, y, z, 0, 0, 0, yaw, 0, true)
 	s.broadcastToNearby(world.DimensionEnd, packet, x, z, players)
-	for _, beam := range beamPackets {
-		s.broadcastToNearby(world.DimensionEnd, beam, x, z, players)
+	for _, beam := range beamBroadcasts {
+		s.broadcastToNearby(world.DimensionEnd, beam.packet, beam.x, beam.z, players)
 	}
 	if breath {
 		s.dragonBreath(id, x, y, z, players)
@@ -251,6 +270,11 @@ func (s *Server) tickDragon(players []*session) {
 }
 
 // spawnDragonFireball 生成一枚从末影龙飞向目标点的龙火球。
+// 火球命中后由 tickArrows 走统一爆炸路径：该路径只对玩家与 s.mobs 结算
+// 伤害，末影龙和末地水晶不在其中，因此不会误伤龙/水晶；命中只会入队一次
+// 爆炸，不会与投射物直接伤害重复。精确的原版爆炸半径/伤害需要修改
+// arrows.go 的统一爆炸参数，超出本批允许修改的文件范围，故保留现有
+// 2 格/1 强度近似。
 func (s *Server) spawnDragonFireball(ownerID int32, x, y, z, targetX, targetY, targetZ float64) *arrowEntity {
 	if s.dragonFireballTypeID == 0 {
 		return nil
@@ -291,7 +315,13 @@ func (s *Server) endExitPortalPresent() bool {
 	if w == nil {
 		return false
 	}
-	for y := 0; y < 128; y++ {
+	// 只扫描已加载的中心列：tickDragon 每 tick 调用本函数，不能用 BlockAt
+	// 触发区块加载/生成。
+	if _, loaded := w.ColumnAtLoaded(0, 0); !loaded {
+		return false
+	}
+	// 扫描完整世界高度，避免地形较高的自定义末地里出口传送门被漏判。
+	for y := world.WorldMinY; y < world.WorldMinY+world.WorldHeight; y++ {
 		if isEndPortalState(w.BlockAtNoLoad(0, y, 0)) {
 			return true
 		}
@@ -361,6 +391,106 @@ func dragonCrystalY(w *world.World, x, z float64) float64 {
 		return dragonCrystalHeight
 	}
 	return float64(column.SolidY + 1)
+}
+
+// endExitPortalY 返回末地中心列出口传送门方块的 Y。
+// 原版 EndDragonFight 在中心岛构建出口传送门；gmcs 先加载中心列并查找
+// 已有的 minecraft:end_portal（保证重复调用幂等），否则读取中心列最高
+// 固体方块并返回其上方一格。读取不到世界/地形时 ok=false。
+func endExitPortalY(w *world.World) (int, bool) {
+	if w == nil {
+		return 0, false
+	}
+	// ColumnAt 按需生成/加载中心区块，之后扫描现有出口传送门；这样即使
+	// 传送门刚从磁盘进入内存（区块尚未在内存中）也能识别，保证幂等。
+	column, ok := w.ColumnAt(0, 0)
+	if !ok {
+		return 0, false
+	}
+	for y := world.WorldMinY; y < world.WorldMinY+world.WorldHeight; y++ {
+		if isEndPortalState(w.BlockAtNoLoad(0, y, 0)) {
+			return y, true
+		}
+	}
+	if !column.HasSolid {
+		return 0, false
+	}
+	return column.SolidY + 1, true
+}
+
+// dragonPerchY 返回栖息阶段龙身的世界 Y。
+// 原版末影龙栖息在中心岛出口传送门上方；旧实现固定 y=70。这里用实际
+// 出口传送门方块（尚未生成时用中心地形表面）加固定悬停偏移，保持默认
+// 地形下可观察高度不变。无世界数据时回退 dragonPerchYFallback。
+func dragonPerchY(w *world.World) float64 {
+	portalY, ok := endExitPortalY(w)
+	if !ok {
+		return dragonPerchYFallback
+	}
+	return float64(portalY) + dragonPerchHoverAboveExitPortal
+}
+
+// dragonPerchAltitude 返回实体当前应使用的栖息 Y；PerchY 未设置（手工构造
+// 或旧测试）时回退旧近似值，避免把龙放到世界底部。
+func dragonPerchAltitude(dragon *dragonEntity) float64 {
+	if dragon != nil && dragon.PerchY > 0 {
+		return dragon.PerchY
+	}
+	return dragonPerchYFallback
+}
+
+// dragonBeamTarget 返回水晶治疗光束的方块目标，取龙的眼睛高度而不是脚底
+// 方块；原版客户端从水晶向 BeamTarget 方块中心绘制光束。眼睛高度是近似值，
+// 只影响客户端渲染，不参与任何伤害判定。
+func dragonBeamTarget(x, y, z float64) [3]int {
+	return [3]int{
+		int(math.Floor(x)),
+		int(math.Floor(y + dragonEyeHeight)),
+		int(math.Floor(z)),
+	}
+}
+
+// dragonCrystalBeamTarget 是锁内收集的水晶光束广播目标（水晶 ID 与位置）；
+// 编码和广播在锁外进行。
+type dragonCrystalBeamTarget struct {
+	id   int32
+	x, z float64
+}
+
+// dragonCrystalBeamTargets 收集所有存活末地水晶的 ID/位置；调用方必须持有
+// entityMu。返回的快照不再引用实体字段，可在锁外安全编码与广播。
+func dragonCrystalBeamTargets(crystals []*endCrystal) []dragonCrystalBeamTarget {
+	targets := make([]dragonCrystalBeamTarget, 0, len(crystals))
+	for _, crystal := range crystals {
+		if crystal == nil || crystal.Dead || crystal.Dim != world.DimensionEnd {
+			continue
+		}
+		targets = append(targets, dragonCrystalBeamTarget{
+			id: crystal.ID, x: crystal.X, z: crystal.Z,
+		})
+	}
+	return targets
+}
+
+// dragonCrystalBeamBroadcast 是一条待广播的水晶 BeamTarget 元数据；坐标取
+// 水晶位置，锁外按水晶位置广播给跟踪它的玩家。
+type dragonCrystalBeamBroadcast struct {
+	x, z   float64
+	packet []byte
+}
+
+// dragonCrystalBeamBroadcasts 在锁外把水晶快照编码为 BeamTarget 元数据包。
+// target 为 nil 时编码“无目标”，用于龙死亡后清除残留光束。
+func dragonCrystalBeamBroadcasts(targets []dragonCrystalBeamTarget, target *[3]int) []dragonCrystalBeamBroadcast {
+	broadcasts := make([]dragonCrystalBeamBroadcast, 0, len(targets))
+	for _, crystal := range targets {
+		broadcasts = append(broadcasts, dragonCrystalBeamBroadcast{
+			x: crystal.x, z: crystal.z,
+			packet: protocol.EncodeEntityMetadataOptionalBlockPos(
+				crystal.id, protocol.EntityMetadataEndCrystalBeamTargetIndex, target),
+		})
+	}
+	return broadcasts
 }
 
 // dragonBreath 对栖息龙周围 12 格内的玩家造成一次龙息伤害。
@@ -461,6 +591,12 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 	}
 	x, y, z := dragon.X, dragon.Y, dragon.Z
 	id := dragon.ID
+	var clearTargets []dragonCrystalBeamTarget
+	if died {
+		// 龙死亡后 tickDragon 不再推进光束；这里在锁内收集水晶快照，锁外
+		// 下发空 BeamTarget，避免客户端继续向死亡位置绘制治疗光束。
+		clearTargets = dragonCrystalBeamTargets(s.dragonCrystals)
+	}
 	s.entityMu.Unlock()
 	position := [3]float64{x, y, z}
 	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeHurtAnimation(id, 0), x, z, s.playerSnapshot())
@@ -468,15 +604,18 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 	if died {
 		s.broadcastPacket(protocol.EncodeEntityEvent(id, protocol.EntityEventDeath))
 		s.broadcastPacket(protocol.EncodeEntityDestroy([]int32{id}))
+		clearBeams := dragonCrystalBeamBroadcasts(clearTargets, nil)
+		players := s.playerSnapshot()
+		for _, beam := range clearBeams {
+			s.broadcastToNearby(world.DimensionEnd, beam.packet, beam.x, beam.z, players)
+		}
 		// 龙死亡后发送 WIN_GAME，客户端显示“结束/制作人员名单”。
-		s.broadcastToNearby(world.DimensionEnd, protocol.EncodeGameEvent(gameEventWinGame, 0), x, z, s.playerSnapshot())
+		s.broadcastToNearby(world.DimensionEnd, protocol.EncodeGameEvent(gameEventWinGame, 0), x, z, players)
 		s.spawnEndExitPortalAndGateways()
 	}
 }
 
-// endExitPortalY 是末地出口传送门方块所在的近似黑曜石平台高度。
-// 原版由 EndDragonFight 在 (0, 64, 0) 附近构建 3×3 传送门并放置龙蛋；
-// 这里保留同一中心区域，但把平台抬到中心岛表面之上，避免埋进末地石。
+// endExitPortalRadius 是末地出口传送门平台外围半径的近似常量。
 const endExitPortalRadius = 3
 
 // spawnEndExitPortalAndGateways 在末影龙被击败后构建出口传送门、龙蛋
@@ -492,11 +631,12 @@ func (s *Server) spawnEndExitPortalAndGateways() {
 	}
 	bedrock := world.BedrockBlock
 	air := world.AirBlock
-	centerY := w.SurfaceY(0, 0) + 1
-	if centerY < 64 {
-		centerY = 64
+	centerY, ok := endExitPortalY(w)
+	if !ok {
+		centerY = endExitPortalYFallback
 	}
-	// 3×3 末地传送门，外圈 5×5 黑曜石平台；先把中心柱清空到平台上方。
+	// 3×3 末地传送门，外圈 5×5 黑曜石平台；中心 Y 取已存在的出口传送门
+	// 或中心列地形表面上方一格，不再固定 64。
 	for dx := -2; dx <= 2; dx++ {
 		for dz := -2; dz <= 2; dz++ {
 			x, z := dx, dz
