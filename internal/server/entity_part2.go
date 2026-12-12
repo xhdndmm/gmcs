@@ -2162,6 +2162,8 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		}
 	}
 	m.HurtCooldown = mobHurtCooldownTicks
+	// 横扫判定必须使用主目标受击（击退前）的位置。
+	centerX, centerY, centerZ := m.X, m.Y, m.Z
 	var packets [][]byte
 	// 狼铠：原版 Wolf.actuallyHurt 完全吸收伤害（生命值不变），改为消耗铠甲耐久。
 	armorAbsorbed := s.absorbWolfArmorDamage(m, damage, s.playerAttackDamageTypeID, &packets)
@@ -2263,7 +2265,6 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		if smashFall > 0 {
 			knockback += maceSmashKnockbackDistance(smashFall)
 		}
-		centerX, centerZ := m.X, m.Z
 		if packet := s.knockbackMob(m, px, pz, knockback); packet != nil {
 			// 未死亡：沿攻击者反方向击退一小段。
 			packets = append(packets, packet)
@@ -2293,8 +2294,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if smashFall > 0 {
 		player.resetFallForSmash(py)
 	}
-	// 横扫之刃：剑、非疾跑、附魔等级 > 0 时对目标附近生物造成横扫伤害。
-	s.applySweepAttack(player, held, dim, m.ID, x, y, z, px, pz)
+	// 横扫：剑、蓄力 > 90%、着地、非疾跑且未暴击时对主目标周围生物造成
+	// 横扫伤害；判定中心必须使用主目标受击（击退前）的位置。
+	s.applySweepAttack(player, held, dim, m.ID, centerX, centerY, centerZ, px, pz, baseDamage, charge, crit)
 	// 攻击消耗疲劳度（与原版一致）。
 	player.addExhaustion(playerExhaustionAttack)
 	if died {
@@ -2349,15 +2351,32 @@ func playerMeleeDamage(player *session) float32 {
 	return damage
 }
 
-func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Dimension, targetID int32, targetX, targetY, targetZ, px, pz float64) {
-	level := enchantLevel(held, enchants().sweepingEdge)
-	if level <= 0 || player.sprintingStatus() {
+// applySweepAttack 实现原版 Player.attack 的横扫伤害（doSweepAttack）：
+//
+//   - 触发条件：手持剑、蓄力 > 90%、着地、未疾跑、未暴击；
+//   - 范围：主目标受击前碰撞盒向外膨胀 1.0 × 0.25 × 1.0 格内的其他生物；
+//   - 伤害 = (1 + 基础攻击力 × sweeping_damage_ratio) × 蓄力，其中
+//     sweeping_damage_ratio = level/(level+1)（未附魔为 0，即 1 点基础横扫伤害）；
+//   - 附带 0.5 倍普通击退。
+//
+// targetX/targetY/targetZ 必须是主目标受击（击退前）的位置。
+func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Dimension, targetID int32,
+	targetX, targetY, targetZ, px, pz float64, baseDamage, charge float32, crit bool) {
+	if crit || player.isFalling() || player.sprintingStatus() {
+		return
+	}
+	if charge <= attackChargeCritThreshold {
 		return
 	}
 	if name, ok := registry.ItemName(held.ItemID); !ok || !isSwordItemName(name) {
 		return
 	}
-	damage := float32(1) + playerMeleeDamage(player)*(float32(level)/float32(level+1))
+	level := enchantLevel(held, enchants().sweepingEdge)
+	ratio := float32(0)
+	if level > 0 {
+		ratio = float32(level) / float32(level+1)
+	}
+	damage := (1 + baseDamage*ratio) * charge
 	type sweepResult struct {
 		kind    mobKind
 		packets [][]byte
@@ -2370,7 +2389,9 @@ func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Di
 		if other.ID == targetID || other.Dead || other.Dim != dim {
 			continue
 		}
-		if math.Abs(other.X-targetX) > 1.0 || math.Abs(other.Z-targetZ) > 1.0 || math.Abs(other.Y-targetY) > 1.0 {
+		// 原版以目标碰撞盒 outward 1.0 × 0.25 × 1.0 判定（AABB.inflate 后
+		// intersects），gmcs 用生物中心点与同样的膨胀范围比较。
+		if math.Abs(other.X-targetX) > 1.0 || math.Abs(other.Z-targetZ) > 1.0 || math.Abs(other.Y-targetY) > 1.25 {
 			continue
 		}
 		env := mobEnvironment{dim: other.Dim, kind: other.Kind, x: other.X, z: other.Z}
