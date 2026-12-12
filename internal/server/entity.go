@@ -4462,7 +4462,7 @@ func (s *Server) broadcastToNearby(dim world.Dimension, packet []byte, x, z floa
 				return
 			}
 		}
-		if err := player.writeFrame(frame); err != nil {
+		if err := player.writeFrameCoalesced(frame); err != nil {
 			_ = player.conn.Close()
 		}
 	}
