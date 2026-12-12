@@ -19,6 +19,11 @@
 - [ ] TODO 的已知限制与 README、SECURITY、PERFORMANCE 不矛盾。
 - [ ] PERFORMANCE 的新数字带环境、命令、样本数与噪声说明；没有把单次
       观测写成稳定基准。
+- [ ] 与官方服务端的性能对比标注了官方版本、JVM/堆参数、游戏模式、
+      视距、是否关闭看门狗，以及 gmcs 的配置和代码基线；单边指标缺失时
+      明确写“未取得”。
+- [ ] `docs/README.md` 是用户手册的唯一维护副本；命令行、配置字段和
+      功能描述更新时同步该文件，避免根目录出现第二份手册。
 - [ ] WORLDGEN_AUDIT/结构/群系审计记录当前基线 commit、参考世界、种子、
       区块范围与 `vancmp` 参数；参考结果注明是否复跑。
 - [ ] 重要修复有对应回归测试，测试名能在 `go test -run` 复现。
@@ -29,7 +34,8 @@
 
 - 世界生成森林/村庄/远区边界仍有残差，TODO 与 WORLDGEN_AUDIT 明确保留
   为未完成；README 只描述已接入路径，不声称逐方块一致。
-- 本机无法运行 `-race`（无 CGO）；文档明确将 race 门禁指向 Linux CI。
+- race 需要 CGO 与受支持的平台；Linux CI 与当前 Linux 环境运行
+  `go test -race`，Windows 等不支持环境使用 `scripts/test.sh --no-race`。
 - 2026-12-10 起生产默认放置结构（此前 `structuresEnabled` 默认 false）；
   旧区块不会回溯生成。结构起点持久化已有重启/驱逐测试，但尚未与原版
   区块 NBT 互读，真实客户端结构视觉仍待验证。
