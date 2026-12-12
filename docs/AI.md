@@ -3,6 +3,29 @@
 本文件记录 gmcs 1.21.11 生物 AI 的目标选择、寻路、特殊行为与验证状态。
 `docs/TODO.md` 是总清单；本文件只描述 AI 的实现边界，不把近似实现写成完整对齐。
 
+## 2026-12-12 AI 残差批次
+
+本批补四处可观察残差，均有定向测试：
+
+- **初次索敌视线**：普通生物选择“最近玩家”时要求眼睛到眼睛的方块视线
+  （3D DDA + 碰撞形状），被墙挡住的近处玩家不会成为目标；若更远处有可见
+  玩家则选更远者。HurtByName、保留目标、主人保护目标仍不要求视线。
+  对应 `ai_target_sight.go`、`TestAiTargetSight*`。
+- **苦力怕怕猫/豹猫**：未点燃的苦力怕在 6 格内发现猫/豹猫时远离，且本
+  tick 不追击玩家；已点燃的苦力怕保持引信。对应 `ai_creeper_avoid.go`、
+  `TestAICreeper*`。
+- **Allay 飞行碰撞**：朝掉落物飞行改为优先沿 3D 空气 A* 路径，斜向步进
+  擦到门框时先沿单轴移动；无路径且下一步不净空时原地等待，不再直线穿墙。
+  对应 `allay_delivery.go`、`TestAiAllay*`。
+- **女巫远程药水**：按 1.21.11 `Witch.performRangedAttack` 反编译分支选择
+  缓慢/中毒/虚弱/伤害药水，饮用自饮药水期间不投掷；目标距离 >11 喝迅捷的
+  分支仍未实现。对应 `mob_ai.go`、`TestAIWitch*`。
+
+验证：`go build ./...`、`go vet ./internal/server`、定向测试通过；
+`go test ./internal/server` 在跳过基线已有的 `TestPlaceStructureCommand`
+后通过（该用例在 0d5f534 同样失败，与本批 AI 改动无关）。未运行完整
+`-race`（本机 cgo/GCC 不可用）。
+
 ## 目标选择
 
 每 tick 对已加载生物构建一次玩家快照（位置、维度、可攻击、隐身、金甲懒计算），
@@ -11,7 +34,9 @@
 1. 驯服狼：主人最近攻击者（玩家或生物）与主人附近 10 格敌对生物。
 2. 生物自身的 `HurtByName`（近战/玩家箭矢）在 follow range 内。
 3. 生物自身的 `HurtByMobID`（生物近战/雪球/箭矢）在 follow range 内。
-4. 最近的同维度可攻击玩家。
+4. 最近的、有方块视线的同维度可攻击玩家（近似原版
+   `NearestAttackableTargetGoal` 的 `mustSee`；被墙挡住时继续找更远的可见
+   玩家）。
 5. 特殊种类：铁傀儡/雪傀儡的敌对生物、僵尸家族的村民/傀儡、末影人注视、
    蜘蛛昼夜、猪灵金甲、被动生物游荡等。
 
@@ -31,13 +56,15 @@
   A*，沿路径逐节点移动；路径与地形不符时清空并回退。
 - 失败回退：直线受阻积累 `StuckTicks` 后侧移。
 
-仍缺：地面洞穴三维路径、完整门/活板门交互、飞行生物碰撞盒、路径优先级与
-真实客户端验证。
+仍缺：完整门/活板门交互（村民木门之外）、飞行生物通用碰撞盒（Allay 已补，
+幻翼/恶魂以外的直线飞行生物仍可能穿墙）、路径优先级与真实客户端验证。
 
 ## 特殊 AI 矩阵
 
 | 生物 | 当前实现 | 测试 |
 | --- | --- | --- |
+| 苦力怕 | 6 格内躲猫/豹猫，已点燃时不取消引信 | `TestAICreeperFleesNearbyFelineInsteadOfChasingPlayer`、`TestAICreeperKeepsFuseWithNearbyFeline` |
+| 女巫 | 自饮药水 + 远程缓慢/中毒/虚弱/伤害药水；迅捷自饮缺 | `TestWitchThrowsSplashPotion`、`TestAIWitchAttackPotion*`、`TestWitchWaterBreathingDrink` |
 | 监守者 | 声波/近战、愤怒累积、黑暗脉冲 | `TestWardenSonicBoom`、`TestWardenDarknessPulse` |
 | 旋风人 | 风弹、贴脸跳跃后撤 | `TestBreezeFiresWindCharge`、`TestBreezeLeapsAwayWhenClose` |
 | 唤魔者/恼鬼 | 尖牙近似、召唤冷却、恼鬼寿命 | `TestEvokerFangs`、`TestEvokerSummonCooldown`、`TestVexLifetime` |
@@ -52,6 +79,9 @@
 
 ## 特殊 AI 摘要
 
+- 苦力怕：6 格内猫/豹猫触发远离；已点燃的引信不因猫而取消（速度/音效未逐帧对拍）。
+- 女巫：自饮水肺/抗火/治疗；远程按目标生命、已有中毒/缓慢/虚弱和距离选药水；
+  `nextFloat()<0.25` 用 `nextInt(100)<25` 近似，目标距离 >11 的迅捷自饮未实现。
 - 监守者：声波/近战、愤怒累积与附近黑暗脉冲。
 - 僵尸家族：村民/流浪商人/傀儡目标、16 格群体仇恨（远处 50% 概率）、
   半血凋灵召唤凋灵骷髅。
@@ -113,9 +143,14 @@ TestMobCategoryCaps / TestMobSimulationDistanceMinimum
 TestVanillaMobCategoriesMatch12111 / TestPeacefulRemovesOnlyMonsterCategory
 TestMobRemoveWhenFarAwayPolicy / TestMobDespawnDistanceAndPersistence
 TestMobJumpBoostAllowsHigherStep / TestMobAttackDamageEffects
+TestAiTargetSightBlocksZombieThroughWall / TestAiTargetSightSkipsWalledNearestPlayer
+TestAICreeperFleesNearbyFelineInsteadOfChasingPlayer / TestAICreeperKeepsFuseWithNearbyFeline
+TestAiAllayFlightStopsBeforeSolidWall / TestAiAllayFlightRoutesThroughDoorway
+TestAIWitchAttackPotion* / TestWitchThrowsSplashPotion
 go test ./...
 go test -race ./...（2026-12-06）
 ```
 
 未完成：真实 Minecraft 客户端视觉/音效验证（当前执行环境禁止启动游戏客户端）、
-完整目标选择器优先级矩阵、全特殊生物逐项对拍。
+完整目标选择器优先级矩阵、全特殊生物逐项对拍；Allay 速度/寻路参数、苦力怕
+躲避速度与女巫药水随机数尚未逐项对拍。

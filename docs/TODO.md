@@ -19,6 +19,27 @@
 
 ## 已完成
 
+### 1.49 生物 AI 残差批次（2026-12-12）
+
+在 §1.48 之后补四处 AI 可观察行为，全部有定向测试：
+
+- 普通生物初次选择最近玩家时要求方块视线；被墙挡住时改选更远但可见玩家，
+  HurtBy/保留目标/主人保护不受限制（原版 `NearestAttackableTargetGoal`
+  `mustSee` 的近似，3D DDA + 碰撞形状）。
+- 苦力怕在 6 格内躲避猫/豹猫；已点燃的苦力怕保持引信，不取消爆炸。
+- Allay 朝掉落物飞行改用 3D 空气 A*，门洞拐角先单轴移动，找不到路径时
+  原地等待，不再直线穿墙。
+- 女巫远程攻击按 1.21.11 `Witch.performRangedAttack` 分支选择缓慢/中毒/
+  虚弱/伤害药水；自饮期间不投掷。目标距离 >11 的迅捷自饮仍未实现。
+
+验证：`go build ./...`、`go vet ./internal/server`、`go test ./internal/server`
+（跳过基线已有的 `TestPlaceStructureCommand` 失败）通过；定向测试与
+`-run` 组合通过。未运行完整 `-race`（本机 cgo/GCC 不可用）。
+新增文件：`ai_target_sight.go`、`ai_creeper_avoid.go`、`ai_allay_flight_test.go`、
+`ai_witch_potion_test.go` 及对应测试。
+
+## 已完成
+
 ### 1.48 第五十项功能批次（2026-12-12）
 
 本批按 10 组、每组 5 项推进，累计新增/补齐 **50 个可观察功能块**。
