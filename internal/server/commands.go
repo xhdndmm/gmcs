@@ -455,7 +455,9 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 	case "tag":
 		s.handleTagCommand(player, source, argument)
 	case "scoreboard":
-		s.handleScoreboardCommand(player, source, argument)
+		// 原始参数保留引号：objectives add 的 JSON 文本组件显示名需要完整
+		// 的 {"text":"..."}（splitCommandTokens 会去掉引号）。
+		s.handleScoreboardCommand(player, source, rawCommandArgument(commandLine))
 	case "team":
 		s.handleTeamCommand(player, source, argument)
 	case "whitelist":
