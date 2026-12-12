@@ -302,6 +302,11 @@ func TestZombieAttacksVillager(t *testing.T) {
 	if zombie == nil || villager == nil {
 		t.Fatal("spawn zombie/villager failed")
 	}
+	// addMob 会按原版 5% 概率生成幼年个体；本用例验证成年僵尸的村民 AI，
+	// 固定为成年避免随机失败。
+	instance.entityMu.Lock()
+	zombie.Baby = false
+	instance.entityMu.Unlock()
 	before := villager.Health
 	for i := 0; i < 60; i++ {
 		instance.tick()

@@ -96,7 +96,7 @@ func TestAIProbZombieReinforcementOnlyOnHard(t *testing.T) {
 // normal 难度不会生成增援（与 TestZombieReinforcementSpawnsNearbyZombie
 // 的 hard 路径形成对照）。
 func TestAIProbZombieHitOnNormalDoesNotSpawn(t *testing.T) {
-	instance, player, px, py, pz := aiProbTestServer(t, "AIProbReinforceHitNormal", true)
+	instance, player, px, py, pz := aiProbTestServer(t, "AIProbHitNormal", true)
 	zombie := instance.addMob(world.DimensionOverworld, mobZombie, px+2, py, pz)
 	if zombie == nil {
 		t.Fatal("生成僵尸失败")
@@ -122,7 +122,7 @@ func TestAIProbZombieHitOnNormalDoesNotSpawn(t *testing.T) {
 // TestAIProbZombieReinforcementCallLimit 验证单只僵尸的呼叫次数上限：达到
 // gmcs 的保护上限后，即使属性概率为 1 也不再返回增援请求。
 func TestAIProbZombieReinforcementCallLimit(t *testing.T) {
-	instance, player, px, py, pz := aiProbTestServer(t, "AIProbReinforceLimit", true)
+	instance, player, px, py, pz := aiProbTestServer(t, "AIProbLimit", true)
 	zombie := instance.addMob(world.DimensionOverworld, mobZombie, px+1.5, py, pz)
 	if zombie == nil {
 		t.Fatal("生成僵尸失败")
@@ -141,7 +141,7 @@ func TestAIProbZombieReinforcementCallLimit(t *testing.T) {
 // TestAIProbZombieReinforcementNearbyCap 验证附近同类数量达到保护上限后
 // 不再生成增援，避免概率链无限扩张。
 func TestAIProbZombieReinforcementNearbyCap(t *testing.T) {
-	instance, player, px, py, pz := aiProbTestServer(t, "AIProbReinforceNearbyCap", true)
+	instance, player, px, py, pz := aiProbTestServer(t, "AIProbNearCap", true)
 	zombie := instance.addMob(world.DimensionOverworld, mobZombie, px+1.5, py, pz)
 	if zombie == nil {
 		t.Fatal("生成僵尸失败")
@@ -165,7 +165,7 @@ func TestAIProbZombieReinforcementNearbyCap(t *testing.T) {
 // TestAIProbZombieBreaksWoodDoorOnHard 验证困难难度下 Zombie BreakDoorGoal
 // 在 240 tick 后完成，并移除木门上下两半。
 func TestAIProbZombieBreaksWoodDoorOnHard(t *testing.T) {
-	instance, _, px, py, pz := aiProbTestServer(t, "AIProbBreakDoorHard", false)
+	instance, _, px, py, pz := aiProbTestServer(t, "AIProbDoorHard", false)
 	w := instance.testWorld()
 	x, y, z := int(px)+3, int(py), int(pz)
 	aiProbPlaceDoor(t, w, x, y, z, false)
@@ -209,7 +209,7 @@ func TestAIProbZombieDoesNotBreakDoorOnNormalOrPeaceful(t *testing.T) {
 		{name: "peaceful", difficulty: config.DifficultyPeaceful},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			instance, _, px, py, pz := aiProbTestServer(t, "AIProbBreakDoor"+tc.name, false)
+			instance, _, px, py, pz := aiProbTestServer(t, map[config.Difficulty]string{config.DifficultyNormal: "AIProbDoorNormal", config.DifficultyPeaceful: "AIProbDoorPeace"}[tc.difficulty], false)
 			w := instance.testWorld()
 			x, y, z := int(px)+3, int(py), int(pz)
 			aiProbPlaceDoor(t, w, x, y, z, false)
@@ -241,7 +241,7 @@ func TestAIProbZombieDoesNotBreakDoorOnNormalOrPeaceful(t *testing.T) {
 // TestAIProbZombieDoesNotBreakIronDoor 验证困难难度也不会破坏铁门
 // （原版 BreakDoorGoal 的 door predicate 只接受木门）。
 func TestAIProbZombieDoesNotBreakIronDoor(t *testing.T) {
-	instance, _, px, py, pz := aiProbTestServer(t, "AIProbBreakDoorIron", false)
+	instance, _, px, py, pz := aiProbTestServer(t, "AIProbDoorIron", false)
 	w := instance.testWorld()
 	x, y, z := int(px)+3, int(py), int(pz)
 	aiProbPlaceDoor(t, w, x, y, z, true)
