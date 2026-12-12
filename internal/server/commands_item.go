@@ -162,6 +162,9 @@ func (s *Server) handleItemReplaceBlockCommand(player *session, source commandSo
 		player.tryWrite(protocol.EncodeSystemChat("写入容器失败：" + err.Error()))
 		return
 	}
+	// 原版 Level.updateNeighbourForOutputSignal：容器内容变化后必须通知
+	// 周围的红石比较器重新读取填充度，否则比较器输出会停留在旧值。
+	s.updateRedstoneAround(source.dim, x, y, z)
 	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 		"已将容器 %s 的槽位 %d 替换为 %s ×%d", blockName, slot, itemName, stack.Count)))
 }
