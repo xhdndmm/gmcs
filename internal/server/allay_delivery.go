@@ -183,6 +183,51 @@ func (s *Server) tickAllayChase(m *mob, pickups *[]pendingAllayPickup) bool {
 	return s.moveAllayFlightToward(s.worldFor(m.Dim), m, target.X, target.Y, target.Z, allayFlySpeed)
 }
 
+// followAllayPath 沿 Allay 的三维空气路径前进一步。与通用的
+// followFlyingPath 相比，它在斜向一步会擦到墙角的体素时，先尝试沿单轴
+// 移动（x 或 z），避免 Allay 卡在门洞内侧的拐角：A* 节点是门洞中心，
+// 但从门洞中心直接斜向下一节点时，步进落点仍可能落在门框方块内。
+// 调用方必须持有 entityMu。
+func (s *Server) followAllayPath(w *world.World, m *mob, speed float64) bool {
+	for m.PathStep < len(m.Path) {
+		node := m.Path[m.PathStep]
+		centerX, centerY, centerZ := float64(node.X)+0.5, float64(node.Y), float64(node.Z)+0.5
+		dx, dy, dz := centerX-m.X, centerY-m.Y, centerZ-m.Z
+		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if distance <= 0.4 {
+			m.PathStep++
+			continue
+		}
+		step := min(speed, distance)
+		// 首选完整三维步进；被门框/墙角挡住时退化为单轴步进。
+		options := [][2]float64{
+			{dx / distance * step, dz / distance * step},
+			{dx / distance * step, 0},
+			{0, dz / distance * step},
+		}
+		for _, option := range options {
+			if option[0] == 0 && option[1] == 0 {
+				continue
+			}
+			nx, nz := m.X+option[0], m.Z+option[1]
+			ny := m.Y + dy/distance*step
+			if option[1] == 0 && option[0] != 0 {
+				ny = m.Y
+			}
+			if option[0] == 0 && option[1] != 0 {
+				ny = m.Y
+			}
+			if s.mobNodeClear(w, int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz)), m.Kind) {
+				m.X, m.Y, m.Z = nx, ny, nz
+				m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
 // moveAllayFlightToward 让 Allay 朝 (x,y,z) 飞一步：优先沿已有三维空气
 // 路径前进；没有路径时按冷却用 world.FindPath3D 规划绕障路线；只有在落点
 // 碰撞盒全部为空气时才允许直线靠近。任何分支都不会把 Allay 移进实心方块。
@@ -205,7 +250,7 @@ func (s *Server) moveAllayFlightToward(w *world.World, m *mob, x, y, z, speed fl
 			m.Path = nil
 			m.PathStep = 0
 			m.Path3D = false
-		} else if s.followFlyingPath(w, m, speed) {
+		} else if s.followAllayPath(w, m, speed) {
 			return true
 		} else {
 			m.Path = nil
@@ -231,7 +276,7 @@ func (s *Server) moveAllayFlightToward(w *world.World, m *mob, x, y, z, speed fl
 			m.Path3D = true
 			m.PathGoalX, m.PathGoalZ = x, z
 			m.PathCooldown = allayPathRefreshTicks
-			if s.followFlyingPath(w, m, speed) {
+			if s.followAllayPath(w, m, speed) {
 				return true
 			}
 			// 路径第一步就被方块挡住（地形刚变化）：丢弃路径，等待重算。
