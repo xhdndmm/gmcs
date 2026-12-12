@@ -26,10 +26,10 @@ import (
 //     唤魔者召唤等原版行为；
 //   - 每波的第一名劫掠者是袭击队长（mob.RaidCaptain）；队长死亡时给击杀
 //     玩家施加不祥之兆 I（120000 tick），非队长/非玩家击杀不结算；
-//   - 进行中的袭击有 Boss 血条（event.minecraft.raid），进度按当前波次剩余
-//     数量近似；不统计队长数量与血量，袭击队长也没有旗帜元数据（客户端
-//     不会显示队长旗帜）。波次/胜利/失败同时发送标题与系统消息，文本为固定
-//     英文、未接入语言文件。
+//   - 进行中的袭击有 Boss 血条（event.minecraft.raid），进度按当前波次存活
+//     袭击者数量/该波总数近似；不统计队长数量与逐只生命值，袭击队长也没有
+//     旗帜元数据（客户端不会显示队长旗帜）。波次/胜利/失败同时发送标题与
+//     系统消息，文本为固定英文、未接入语言文件。
 //
 // 袭击状态只存在于内存：服务器重启后进行中的袭击消失，未结算的袭击者按
 // 普通生物持久化（entities.json），不重新绑定到袭击。
@@ -277,6 +277,11 @@ func (s *Server) tickRaids(players []*session) {
 	for _, ending := range endings {
 		s.finishRaid(ending)
 	}
+	if len(endings) > 0 {
+		// 胜利/失败时立即移除 Boss 血条，避免等下一帧 tickMobs 的常规同步；
+		// 失败时 finishRaid 已移除剩余袭击者。
+		s.syncBossBars(players)
+	}
 }
 
 // raidWaveAliveLocked 报告当前波次是否仍有存活袭击者。调用方必须持有
@@ -357,22 +362,31 @@ func (s *Server) broadcastRaidTitle(dim world.Dimension, x, z float64, text stri
 }
 
 // raidBossBarViews 返回进行中袭击的 Boss 血条快照。血条进度按“当前波次
-// 剩余数量”近似；未逐只统计存活实体，避免在血条同步路径额外加锁。
+// 仍存活袭击者数量 / 该波总数”计算；与原版 Raid 的 Boss 血条按袭击者生命
+// 汇总不同，这里只统计数量，避免为血条引入逐只生命值缓存。调用方不得持有
+// entityMu 或 raidMu；锁顺序与 tickRaids 一致（raidMu → entityMu）。
 func (s *Server) raidBossBarViews() []bossBarView {
 	s.raidMu.Lock()
 	if len(s.raids) == 0 {
 		s.raidMu.Unlock()
 		return nil
 	}
+	s.entityMu.Lock()
 	bars := make([]bossBarView, 0, len(s.raids))
 	for _, raid := range s.raids {
 		total := 0
 		if raid.Wave >= 0 && raid.Wave < len(raidWaves) {
 			total = len(raidWaves[raid.Wave])
 		}
+		alive := 0
+		for id := range raid.MobIDs {
+			if m := s.mobs[id]; m != nil && !m.Dead {
+				alive++
+			}
+		}
 		health := float32(1)
 		if total > 0 {
-			health = float32(len(raid.MobIDs)) / float32(total)
+			health = float32(alive) / float32(total)
 		}
 		if health < 0 {
 			health = 0
@@ -385,6 +399,7 @@ func (s *Server) raidBossBarViews() []bossBarView {
 			overlay: protocol.BossBarOverlayProgress,
 		})
 	}
+	s.entityMu.Unlock()
 	s.raidMu.Unlock()
 	return bars
 }

@@ -2591,6 +2591,9 @@ func (s *Server) tickMobs(players []*session) {
 	// 这些事件很少发生，无事件的帧不分配切片。
 	var storageDrops []mobStorageDrop
 	var closedEntityContainers []entityContainerRef
+	// 猪灵丢弃物交易：锁内只移除/减堆叠金锭并掷出战利品，解锁后再广播
+	// 实体更新并生成掉落物（spawnItem 会重入 entityMu）。
+	var piglinBarters []pendingPiglinBarter
 	// 骆驼冲刺的 DASH 元数据/音效事件在锁内排队，解锁后广播（与 dancePackets
 	// 相同）；骑手座位位置同理，解锁后写入避免持 entityMu 获取玩家 stateMu。
 	var camelPackets []pendingPacket
@@ -2842,6 +2845,11 @@ func (s *Server) tickMobs(players []*session) {
 			if m.Dead {
 				continue
 			}
+		}
+		// 成年猪灵拾取附近掉落的金锭并掷出以物易物结果（见
+		// tickPiglinBarterPickupLocked 的原版依据与近似说明）。
+		if barter, ok := s.tickPiglinBarterPickupLocked(m); ok {
+			piglinBarters = append(piglinBarters, barter)
 		}
 		// 蜇刺后的蜜蜂失去螫针，并在约 20 tick 后死亡（原版）。
 		if m.Kind == mobBee {
@@ -3382,7 +3390,11 @@ func (s *Server) tickMobs(players []*session) {
 			fluidMoved = true
 		}
 		var airEnv mobEnvironment
-		s.tickMobAir(mobWorld, m, &airEnv)
+		// 凋灵通过原版 #minecraft:wither_immune_to 标签免疫溺水；tickMobAir
+		// 只结算溺水，因此直接跳过氧气推进。其他生物仍照常溺水。
+		if !s.witherImmuneToDrowning(m) {
+			s.tickMobAir(mobWorld, m, &airEnv)
+		}
 		if len(airEnv.packets) > 0 || airEnv.drop {
 			envs = append(envs, airEnv)
 			if m.Dead {
@@ -4508,6 +4520,12 @@ func (s *Server) tickMobs(players []*session) {
 		if pickup.removed {
 			removals = append(removals, pickup.itemID)
 		}
+	}
+	// 猪灵以物易物：先同步被消耗的金锭实体（整堆消失用 Destroy，剩余堆叠用
+	// 元数据），再生成战利品掉落物。
+	for _, barter := range piglinBarters {
+		s.broadcastToNearby(barter.packet.dim, barter.packet.packet, barter.packet.x, barter.packet.z, players)
+		s.spawnItem(barter.dim, barter.stack, barter.x, barter.y+0.5, barter.z, 0, 0.1, 0, itemPickupDelayPlayer)
 	}
 	for _, scute := range turtleScutes {
 		if stack, err := item.FromName("minecraft:turtle_scute", 1); err == nil {

@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -1541,4 +1542,66 @@ func (s *Server) tickRabbitHop(m *mob, moving bool) bool {
 	}
 	startRabbitHop(m)
 	return s.tickMobHop(m)
+}
+
+// 猪灵丢弃物交易（原版 PiglinAi.pickUpItem + barter 的近似）：成年猪灵
+// 拾取地上 1 个金锭后立即按 piglin_bartering 表掷出结果。原版有约 120 tick
+// 的“欣赏金锭”延迟并在延迟后抛出战利品；gmcs 为可测试性简化为同一 tick
+// 完成拾取与掉落，拾取延迟（ItemEntity.PickupDelayTicks）不阻止猪灵。
+const (
+	piglinBarterPickupRange         = 4.0
+	piglinBarterPickupVerticalRange = 2.0
+)
+
+// pendingPiglinBarter 是一次猪灵丢弃物交易的结果：packet 同步被消耗/减
+// 堆叠的金锭实体，stack 是解锁后生成的战利品。
+type pendingPiglinBarter struct {
+	packet pendingPacket
+	dim    world.Dimension
+	x      float64
+	y      float64
+	z      float64
+	stack  item.Stack
+}
+
+// tickPiglinBarterPickupLocked 检查成年猪灵附近是否有掉落的金锭；命中时
+// 消耗 1 个并按原版掉落表掷出战利品。只处理 mobPiglin（猪灵蛮兵不交易），
+// 幼年猪灵不拾取。调用方必须持有 entityMu；返回 true 时已修改 s.items，
+// packet/stack 需由调用方在解锁后广播/生成。
+func (s *Server) tickPiglinBarterPickupLocked(m *mob) (pendingPiglinBarter, bool) {
+	if m == nil || m.Kind != mobPiglin || m.Baby || m.Dead || !s.itemsEnabled || len(s.items) == 0 {
+		return pendingPiglinBarter{}, false
+	}
+	goldIngot, err := registry.ItemID("minecraft:gold_ingot")
+	if err != nil {
+		return pendingPiglinBarter{}, false
+	}
+	for id, e := range s.items {
+		if e == nil || e.Dim != m.Dim || e.Stack.IsEmpty() || e.Stack.ItemID != goldIngot {
+			continue
+		}
+		if math.Abs(e.X-m.X) > piglinBarterPickupRange ||
+			math.Abs(e.Z-m.Z) > piglinBarterPickupRange ||
+			math.Abs(e.Y-m.Y) > piglinBarterPickupVerticalRange {
+			continue
+		}
+		stack, ok := s.rollPiglinBarter()
+		if !ok {
+			// 注册表缺条目时不吞掉金锭，下一 tick 再试。
+			return pendingPiglinBarter{}, false
+		}
+		var packet []byte
+		if e.Stack.Count > 1 {
+			e.Stack.Count--
+			packet = protocol.EncodeEntityMetadataItem(id, e.Stack.AppendSlot(nil))
+		} else {
+			delete(s.items, id)
+			packet = protocol.EncodeEntityDestroy([]int32{id})
+		}
+		return pendingPiglinBarter{
+			packet: pendingPacket{dim: m.Dim, packet: packet, x: e.X, z: e.Z},
+			dim:    m.Dim, x: m.X, y: m.Y, z: m.Z, stack: stack,
+		}, true
+	}
+	return pendingPiglinBarter{}, false
 }
