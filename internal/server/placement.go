@@ -74,6 +74,19 @@ func horizontalFacingIndex(dir string) int {
 	return 0
 }
 
+// horizontalFacings 是 facing 类属性的取值顺序（原版 Direction 枚举的水平四向）。
+var horizontalFacings = [4]string{"north", "south", "west", "east"}
+
+// horizontalFacingOrdinal 校验并返回水平朝向的枚举序号（north=0、south=1、
+// west=2、east=3）；其它取值返回 false。
+func horizontalFacingOrdinal(dir string) (int, bool) {
+	index := horizontalFacingIndex(dir)
+	if horizontalFacings[index] != dir {
+		return 0, false
+	}
+	return index, true
+}
+
 // directionIndex 返回六向朝向在放置表里的索引（0=down…5=east）。
 func directionIndex(dir string) int {
 	for i, name := range faceNames {

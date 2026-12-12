@@ -159,6 +159,10 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 	if name, ok := s.blockNameOf(current); ok && name == chiseledBookshelfName {
 		s.dropChiseledBookshelfContents(dim, x, y, z)
 	}
+	// 架子：掉出 3 个槽位的内容并清理方块实体。
+	if name, ok := s.blockNameOf(current); ok && isShelfBlockName(name) {
+		s.dropShelfContents(dim, x, y, z)
+	}
 	// 破坏铁砧：关闭破坏者正在使用的铁砧窗口（其他玩家的窗口在下次交互时
 	// 通过 stillValid 校验关闭；破坏位置与窗口不符时不影响）。
 	if isAnvilState(current) {
@@ -504,6 +508,11 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			}
 		}
 	}
+	// 刷子考古：手持刷子右键 suspicious_sand/suspicious_gravel 开始刷拭
+	// （原版 BrushableBlock.useItemOn；见 brush.go）。
+	if s.tryStartBrushing(player, w, dim, use, current) {
+		return
+	}
 	// 钟：右键敲响并让附近袭击者发光（原版 BellBlockEntity）。
 	if s.tryUseBell(player, w, dim, use.X, use.Y, use.Z, current) {
 		return
@@ -578,6 +587,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		}
 	}
 	if !player.sneaking {
+		// 架子：右键放入/取出物品（原版 ShelfBlock 的 BlockEntity 交互）。
+		if s.tryUseShelf(player, use, current) {
+			return
+		}
 		// 雕纹书架：右键放入/取出书（原版 ChiseledBookShelfBlock.useItemOn/useWithoutItem）。
 		if s.tryUseChiseledBookshelf(player, w, use, current) {
 			return
@@ -744,6 +757,13 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	} else {
 		return
 	}
+	// 架子：生成的放置表不含 shelf，这里按点击面/玩家水平朝向设置 facing，
+	// 并按目标位置的红石信号设置 powered（见 shelf.go 的近似说明）。
+	if isShelfBlockName(name) {
+		if oriented, ok := s.shelfPlacementState(name, state, w, [3]int{placeX, placeY, placeZ}, placeYaw, use); ok {
+			state = oriented
+		}
+	}
 	if powered, ok := poweredTrapdoorState(name, state); ok &&
 		s.bestNeighborSignal(w, [3]int{placeX, placeY, placeZ}) > 0 {
 		state = powered
@@ -818,6 +838,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	}
 	if name == turtleEggBlockName || name == cactusBlockName || name == bambooBlockName || name == kelpBlockName {
 		s.registerCrop(dim, placeX, placeY, placeZ)
+	}
+	if name == driedGhastBlockName {
+		// 干燥恶魂：开始水合计时（见 dried_ghast.go）。
+		s.registerDriedGhast(dim, [3]int{placeX, placeY, placeZ})
 	}
 	s.broadcastBlockUpdate(dim, placeX, placeY, placeZ, int32(state))
 	// 工作站方块：附近的无业村民会认领它并转职（原版 POI 认领的

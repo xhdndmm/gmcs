@@ -1728,6 +1728,9 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 		s.tickFurnaces()
 		s.tickBrewingStands()
 		s.tickCampfires()
+		// 干燥恶魂：水中每阶段推进 hydration，完全水合后复活为快乐恶魂
+		// （见 dried_ghast.go）。
+		s.tickDriedGhasts(1)
 		// 信标：每 80 tick 向已激活信标范围内的玩家重新施加效果（见 blocks.go）。
 		s.tickBeacons(players)
 		// 幽匿传感器/尖啸者相位与尖啸警告等级（见 sculk.go）。

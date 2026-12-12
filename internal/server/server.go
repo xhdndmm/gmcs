@@ -510,6 +510,12 @@ type Server struct {
 	campfires           map[containerKey]*campfireState
 	campfireScanCounter int
 
+	// 干燥恶魂水合：driedGhasts 是已登记的水合计时（按维度 + 方块坐标索引），
+	// 受 driedGhastMu 保护（见 dried_ghast.go）。hydration 阶段本身保存在
+	// 方块状态里，这里只保存当前阶段的计时。
+	driedGhastMu sync.Mutex
+	driedGhasts  map[containerKey]*driedGhastProgress
+
 	// 信标系统：beacons 是已激活信标的位置（按维度 + 方块坐标索引）及其效果
 	// 选择，受 beaconMu 保护（见 blocks.go 的信标实现）。激活状态与选择只存
 	// 内存：重启后需要重新放入支付物品（world.BlockEntity 没有原版的效数字段）。

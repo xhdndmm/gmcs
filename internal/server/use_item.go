@@ -151,6 +151,15 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 	if player.tridentCharging && slot == player.tridentSlot && stack.ItemID == player.tridentItemID {
 		return
 	}
+	if scopingSlot, scopingItemID, scoping := player.scopingState(); scoping &&
+		slot == scopingSlot && stack.ItemID == scopingItemID {
+		return
+	}
+	// 刷拭中收到同一把刷子的 Use Item 包：保持刷拭进度（不重置计时，也不取消）。
+	if brushSlot, brushItemID, brushing := player.brushingSlotItem(); brushing &&
+		slot == brushSlot && stack.ItemID == brushItemID {
+		return
+	}
 	if player.blocking.Load() && slot == int(player.blockSlot.Load()) && stack.ItemID == player.blockItemID.Load() {
 		return
 	}
@@ -214,6 +223,10 @@ func (s *Server) handleUseItem(player *session, hand int32) {
 		player.blocking.Store(true)
 		player.blockSlot.Store(int32(slot))
 		player.blockItemID.Store(stack.ItemID)
+		return
+	case spyglassItemName:
+		// 望远镜：进入 scoping（使用中）状态并广播 living flags（见 spyglass.go）。
+		s.useSpyglass(player, slot, stack)
 		return
 	case "minecraft:goat_horn":
 		s.useGoatHorn(player, stack)
@@ -440,9 +453,13 @@ func (s *session) cancelEating() {
 	s.useMu.Unlock()
 }
 
-// cancelUseItem 取消全部使用状态（进食/弓蓄力/盾牌格挡）。
+// cancelUseItem 取消全部使用状态（进食/刷拭/望远镜/弓蓄力/盾牌格挡）。
 // 由读循环调用。
 func (s *session) cancelUseItem() {
+	if s.server != nil {
+		s.server.cancelBrushing(s)
+		s.server.stopSpyglass(s)
+	}
 	s.useMu.Lock()
 	s.eating = false
 	s.useMu.Unlock()

@@ -156,6 +156,24 @@ type session struct {
 	eatingSlot   int
 	eatingItemID int32
 	eatDeadline  time.Time
+	// 刷子考古状态（原版 BrushableBlock 的使用过程）：brushing 为进行中，
+	// brushDim/brushPos 是目标方块，brushSlot/brushItemID 校验手持物品，
+	// brushStart 是开始时刻，brushDusted 是已写入方块的 dusted 阶段。
+	// 与进食一样由 useMu 保护：测试会在会话 goroutine 之外调用
+	// updateBrushing，而读循环可能同时推进进度。
+	brushing    bool
+	brushDim    world.Dimension
+	brushPos    [3]int
+	brushSlot   int
+	brushItemID int32
+	brushStart  time.Time
+	brushDusted int
+	// 望远镜使用状态（原版 SpyglassItem 的 startUsingItem）：scoping 为
+	// 进行中，scopingSlot/scopingItemID 记录手持物品用于校验。同样由
+	// useMu 保护（测试直接调用 useSpyglass/stopSpyglass）。
+	scoping       bool
+	scopingSlot   int
+	scopingItemID int32
 	// lastMapUse 限制手持地图重复使用时的全图重采样频率（仅读循环访问）。
 	lastMapUse time.Time
 
