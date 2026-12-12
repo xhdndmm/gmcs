@@ -5,8 +5,10 @@
 package server
 
 import (
+	"fmt"
 	"log/slog"
 	"time"
+	"unicode/utf8"
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
@@ -25,6 +27,22 @@ import (
 
 // eatDuration 是进食时长（原版 1.6 秒）。
 const eatDuration = 1600 * time.Millisecond
+
+// playServerboundPacketIDEditBook 是 Edit Book（serverbound）的包 ID。
+// 1.21.11（协议 774）包表为 0x17（0x16 是 Debug Subscription Request）；
+// 仓库 protocol 包尚未声明该常量，按本批约束不改协议层，因此把常量与
+// 负载解析保留在 server 层。
+const playServerboundPacketIDEditBook = 0x17
+
+// editBookPacket 是 Edit Book 包的解析结果。原版字段：slot（快捷栏槽位或
+// 副手 40）、pages（最多 100 页、每页最多 1024 字符）与可选 title
+// （最多 32 字符）。title 存在 = 签名成书；不存在 = 只更新书与笔页列表。
+type editBookPacket struct {
+	Slot     int
+	Pages    []string
+	Title    string
+	HasTitle bool
+}
 
 // 收纳袋长按取出的节奏（原版 1.21.11 BundleItem）：每 2 tick 取出一件，最长
 // 200 tick（10 秒）。首件由 Server.useBundle 立即取出，见 startBundleUse。
@@ -631,4 +649,131 @@ func (s *session) cancelUseItem() {
 	if wasCharging && s.server != nil {
 		s.server.syncLivingFlags(s)
 	}
+}
+
+// parseEditBookPacket 解析 Edit Book 包：slot、页列表、可选标题。
+// 字段布局对照 1.21.11 ServerboundEditBookPacket 的 STREAM_CODEC；
+// 页数与标题长度按原版上限在解析阶段拒绝，避免超大分配。
+func parseEditBookPacket(packet []byte) (editBookPacket, error) {
+	packetID, offset, err := protocol.DecodeVarInt(packet)
+	if err != nil || packetID != playServerboundPacketIDEditBook {
+		return editBookPacket{}, fmt.Errorf("invalid edit book packet id")
+	}
+	slot, size, err := protocol.DecodeVarInt(packet[offset:])
+	if err != nil {
+		return editBookPacket{}, fmt.Errorf("invalid edit book slot: %w", err)
+	}
+	offset += size
+	count, size, err := protocol.DecodeVarInt(packet[offset:])
+	if err != nil || count < 0 || count > item.MaxBookPages {
+		return editBookPacket{}, fmt.Errorf("invalid edit book page count")
+	}
+	offset += size
+	pages := make([]string, 0, count)
+	for i := int32(0); i < count; i++ {
+		page, next, err := readEditBookString(packet, offset, item.MaxBookPageLength)
+		if err != nil {
+			return editBookPacket{}, err
+		}
+		pages = append(pages, page)
+		offset = next
+	}
+	hasTitle, size, err := protocol.DecodeBool(packet, offset)
+	if err != nil {
+		return editBookPacket{}, fmt.Errorf("invalid edit book title flag: %w", err)
+	}
+	offset += size
+	edit := editBookPacket{Slot: int(slot), Pages: pages, HasTitle: hasTitle}
+	if hasTitle {
+		title, next, err := readEditBookString(packet, offset, item.MaxBookTitleLength)
+		if err != nil {
+			return editBookPacket{}, err
+		}
+		edit.Title = title
+		offset = next
+	}
+	if offset != len(packet) {
+		return editBookPacket{}, fmt.Errorf("edit book packet has %d trailing bytes", len(packet)-offset)
+	}
+	return edit, nil
+}
+
+// maxEditBookStringBytes 是原版 FriendlyByteBuf 字符串的字节上限。
+const maxEditBookStringBytes = 32767
+
+// readEditBookString 读取一个协议字符串并限制最大字符数。原版校验的是
+// String.length()（UTF-16 码元），这里用 Unicode 码点近似；字节长度仍受
+// 协议字符串上限约束，且拒绝非法 UTF-8。
+func readEditBookString(data []byte, offset, maxChars int) (string, int, error) {
+	length, size, err := protocol.DecodeVarInt(data[offset:])
+	if err != nil {
+		return "", offset, fmt.Errorf("invalid edit book string length: %w", err)
+	}
+	offset += size
+	maxBytes := maxChars * 4 // UTF-8 单字符最多 4 字节
+	if maxBytes > maxEditBookStringBytes {
+		maxBytes = maxEditBookStringBytes
+	}
+	if length < 0 || int(length) > maxBytes || int(length) > len(data)-offset {
+		return "", offset, fmt.Errorf("edit book string length %d out of range", length)
+	}
+	value := string(data[offset : offset+int(length)])
+	if !utf8.ValidString(value) {
+		return "", offset, fmt.Errorf("edit book string is not valid UTF-8")
+	}
+	if utf8.RuneCountInString(value) > maxChars {
+		return "", offset, fmt.Errorf("edit book string exceeds %d characters", maxChars)
+	}
+	return value, offset + int(length), nil
+}
+
+// handleEditBookPacket 处理 Edit Book 请求。原版书与笔编辑界面完全在客户端，
+// 服务端只接收这个包：无标题时写回 writable_book_content，有标题时把同一槽位
+// 替换为带 written_book_content 的成书。
+func (s *Server) handleEditBookPacket(player *session, packet []byte) {
+	edit, err := parseEditBookPacket(packet)
+	if err != nil {
+		return
+	}
+	s.handleEditBook(player, edit)
+}
+
+// handleEditBook 应用一次编辑/签名（原版 handleEditBook）：只接受快捷栏
+// 槽位或副手槽（客户端只能编辑手中的书与笔），槽位必须是书与笔。书页编辑
+// 界面完全在客户端，服务端只接收这个包的结果并写回槽位。
+func (s *Server) handleEditBook(player *session, edit editBookPacket) {
+	if player == nil || edit.Slot < 0 || edit.Slot >= item.InventorySlots {
+		return
+	}
+	if edit.Slot != item.SlotOffhand && (edit.Slot < item.SlotHotbarStart || edit.Slot > item.SlotHotbarEnd) {
+		return
+	}
+	slot := edit.Slot
+	if len(edit.Pages) > item.MaxBookPages {
+		return
+	}
+	for _, page := range edit.Pages {
+		if utf8.RuneCountInString(page) > item.MaxBookPageLength {
+			return
+		}
+	}
+	stack := player.inventory.Get(slot)
+	name, known := registry.ItemName(stack.ItemID)
+	if !known || name != "minecraft:writable_book" {
+		return
+	}
+	if !edit.HasTitle {
+		updated := stack.WithWritableBookPages(edit.Pages)
+		player.inventory.Set(slot, updated)
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), updated.AppendSlot(nil)))
+		return
+	}
+	// 签名：作者是玩家名、代数 0、resolved=false；页列表取本包的最终内容
+	// （客户端可能从未发送过中间编辑包），原版用新的成书堆栈替换原槽位。
+	updated, ok := stack.SignWritableBookPages(edit.Title, player.name, edit.Pages)
+	if !ok {
+		return
+	}
+	player.inventory.Set(slot, updated)
+	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), updated.AppendSlot(nil)))
 }

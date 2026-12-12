@@ -651,6 +651,12 @@ func (s *session) playReadLoop() {
 			}
 			s.markBlockChangedAck(use.Sequence)
 			s.server.handleUseItemRotation(s, use.Hand, use.Yaw, use.Pitch)
+		case playServerboundPacketIDEditBook:
+			// 书与笔编辑/签名（原版书页编辑界面在客户端，服务端只接收结果）。
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 交互洪泛（编辑/签名）
+			}
+			s.server.handleEditBookPacket(s, packet)
 		case protocol.PlayServerboundPacketIDCookieResponse:
 			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
 				continue // 交互洪泛（cookie 响应）

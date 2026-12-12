@@ -9,6 +9,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -18,7 +19,7 @@ import (
 //
 // 这些组件不设专用 Stack 字段，而是以原始网络负载保存在 Stack.Components 中；
 // 本文件按 1.21.11 的 StreamCodec 定义解析/重建需要修改的字段（旗帜图案、
-// 成书内容、地图、染色、烟花、可疑炖菜、容器内容、收纳袋内容）。解析失败一律
+// 书与笔/成书内容、地图、染色、烟花、可疑炖菜、容器内容、收纳袋内容）。解析失败一律
 // 返回 ok=false，调用方不得把损坏组件当成空组件覆盖。
 
 // 数据组件类型 ID（reports/registries.json，1.21.11）。
@@ -27,11 +28,14 @@ const (
 	ComponentMapID                = 44
 	ComponentMapPostProcessing    = 46
 	ComponentSuspiciousStewEffect = 51
-	ComponentWrittenBookContent   = 53
-	ComponentFireworkExplosion    = 66
-	ComponentFireworks            = 67
-	ComponentBannerPatterns       = 70
-	ComponentBaseColor            = 71
+	// ComponentWritableBookContent 是书与笔的页列表
+	// （minecraft:writable_book_content：Filterable<String> 列表）。
+	ComponentWritableBookContent = 52
+	ComponentWrittenBookContent  = 53
+	ComponentFireworkExplosion   = 66
+	ComponentFireworks           = 67
+	ComponentBannerPatterns      = 70
+	ComponentBaseColor           = 71
 	// ComponentContainer 是容器类物品（潜影盒）的嵌套物品列表。
 	ComponentContainer = 73
 	// ComponentLodestoneTracker 是指南针的目标（minecraft:lodestone_tracker：
@@ -185,7 +189,7 @@ func (s Stack) WrittenBookContent() (WrittenBook, bool) {
 		return WrittenBook{}, false
 	}
 	pages, offset, err := readVarInt(payload, offset)
-	if err != nil || pages < 0 || pages > 100 {
+	if err != nil || pages < 0 || pages > MaxBookPages {
 		return WrittenBook{}, false
 	}
 	for i := int32(0); i < pages; i++ {
@@ -243,6 +247,138 @@ func writtenBookGenerationOffset(payload []byte) (int, error) {
 		return 0, err
 	}
 	return offset, nil
+}
+
+// 书页与标题上限（原版 1.21.11 ServerboundEditBookPacket：
+// MAX_PAGES = 100、MAX_PAGE_LENGTH = 1024、MAX_TITLE_LENGTH = 32）。
+// 组件负载本身不携带这些限制，因此在编辑/签名入口按原版拒绝越界值。
+const (
+	MaxBookPages       = 100
+	MaxBookPageLength  = 1024
+	MaxBookTitleLength = 32
+)
+
+// WritableBookPages 解析书与笔组件（Filterable<String> 列表）；组件缺失或
+// 损坏时 ok=false。原版依据：1.21.11 WritableBookContent.STREAM_CODEC。
+func (s Stack) WritableBookPages() ([]string, bool) {
+	payload, present := s.Component(ComponentWritableBookContent)
+	if !present {
+		return nil, false
+	}
+	count, offset, err := readVarInt(payload, 0)
+	if err != nil || count < 0 || count > MaxBookPages {
+		return nil, false
+	}
+	pages := make([]string, 0, count)
+	for i := int32(0); i < count; i++ {
+		page, next, err := readFilterableString(payload, offset)
+		if err != nil || utf8.RuneCountInString(page) > MaxBookPageLength {
+			return nil, false
+		}
+		pages = append(pages, page)
+		offset = next
+	}
+	if offset != len(payload) {
+		return nil, false
+	}
+	return pages, true
+}
+
+// WithWritableBookPages 返回带书与笔页列表的副本（空列表移除组件）。
+// 每页写为 Filterable<String> 的原始文本 + 无过滤标记。
+func (s Stack) WithWritableBookPages(pages []string) Stack {
+	if len(pages) == 0 {
+		return s.WithoutComponent(ComponentWritableBookContent)
+	}
+	dst := protocol.AppendVarInt(nil, int32(len(pages)))
+	for _, page := range pages {
+		dst = appendFilterableString(dst, page)
+	}
+	return s.WithComponent(ComponentWritableBookContent, dst)
+}
+
+// appendFilterableString 追加一个 Filterable<String>：原始字符串 + 过滤标记
+// （0 = 无过滤文本）。
+func appendFilterableString(dst []byte, value string) []byte {
+	dst = protocol.AppendVarInt(dst, int32(len(value)))
+	dst = append(dst, value...)
+	return append(dst, 0)
+}
+
+// BookPageCount 返回讲台等界面使用的页数：成书取 written_book_content，
+// 书与笔取 writable_book_content（原版 LecternBlockEntity.getPageCount 先查
+// 成书、再查书与笔）。组件缺失时返回 0 与 ok=true；存在但损坏时 ok=false。
+func (s Stack) BookPageCount() (int32, bool) {
+	if _, present := s.Component(ComponentWrittenBookContent); present {
+		content, ok := s.WrittenBookContent()
+		if !ok {
+			return 0, false
+		}
+		return content.Pages, true
+	}
+	if _, present := s.Component(ComponentWritableBookContent); present {
+		pages, ok := s.WritableBookPages()
+		if !ok {
+			return 0, false
+		}
+		return int32(len(pages)), true
+	}
+	return 0, true
+}
+
+// SignWritableBook 用书与笔当前的 writable_book_content 页列表签名。
+// 没有可解析的页组件时 ok=false；服务器编辑路径应使用 SignWritableBookPages，
+// 因为签名包同时携带最终页列表（客户端可能从未发送过中间编辑包）。
+func (s Stack) SignWritableBook(title, author string) (Stack, bool) {
+	pages, ok := s.WritableBookPages()
+	if !ok {
+		return s, false
+	}
+	return s.SignWritableBookPages(title, author, pages)
+}
+
+// SignWritableBookPages 把书与笔与给定页列表签名为成书（原版
+// ServerGamePacketListenerImpl.handleEditBook 的 title 分支）：作者取玩家名、
+// 代数 0、resolved=false。非书与笔、标题/单页超长时 ok=false。标题与页长按
+// 字符数近似原版 UTF-16 String.length 限制。
+func (s Stack) SignWritableBookPages(title, author string, pages []string) (Stack, bool) {
+	name, known := registry.ItemName(s.ItemID)
+	if !known || name != "minecraft:writable_book" || s.IsEmpty() {
+		return s, false
+	}
+	if utf8.RuneCountInString(title) > MaxBookTitleLength {
+		return s, false
+	}
+	if len(pages) > MaxBookPages {
+		return s, false
+	}
+	for _, page := range pages {
+		if utf8.RuneCountInString(page) > MaxBookPageLength {
+			return s, false
+		}
+	}
+	writtenID, err := registry.ItemID("minecraft:written_book")
+	if err != nil {
+		return s, false
+	}
+	payload := appendWrittenBookContent(title, author, 0, pages, false)
+	return Stack{ItemID: writtenID, Count: 1}.WithComponent(ComponentWrittenBookContent, payload), true
+}
+
+// appendWrittenBookContent 按 WrittenBookContent.STREAM_CODEC 追加负载：
+// Filterable<String> 标题、作者、代数、Filterable<Component> 页列表、resolved。
+// 页文本写成纯字符串 NBT 组件（与原版客户端发送的普通书页一致）。
+func appendWrittenBookContent(title, author string, generation int32, pages []string, resolved bool) []byte {
+	dst := appendFilterableString(nil, title)
+	dst = protocol.AppendVarInt(dst, int32(len(author)))
+	dst = append(dst, author...)
+	dst = protocol.AppendVarInt(dst, generation)
+	dst = protocol.AppendVarInt(dst, int32(len(pages)))
+	for _, page := range pages {
+		dst = protocol.AppendNBTString(dst, page)
+		dst = append(dst, 0) // 无过滤文本
+	}
+	return protocol.AppendBool(dst, resolved)
 }
 
 // MapID 返回地图 ID 组件。

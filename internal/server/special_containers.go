@@ -22,8 +22,8 @@ import (
 // CartographyTableMenu（菜单类型、按钮编号、数据槽、快速移动分支顺序）。
 //
 // 已知限制（记录于 docs/TODO.md）：
-//   - 讲台的成书内容依赖客户端已有的 written_book_content 组件，服务器不解析
-//     页面文本（只统计页数）。
+//   - 讲台不解析页面文本，只统计页数（成书看 written_book_content，书与笔看
+//     writable_book_content）；页面渲染依赖客户端携带的组件。
 
 // ---------- 公共辅助 ----------
 
@@ -80,6 +80,17 @@ func isLecternBook(stack item.Stack) bool {
 	return registry.ItemInTag("minecraft:lectern_books", stack.ItemID)
 }
 
+// lecternBookPages 返回讲台书籍的页数：成书取 written_book_content，书与笔取
+// writable_book_content（原版 LecternBlockEntity.getPageCount 依次检查两种组件）。
+// 组件缺失或损坏时按原版下限 1 页处理。
+func lecternBookPages(book item.Stack) int32 {
+	pages, ok := book.BookPageCount()
+	if !ok || pages < 1 {
+		return 1
+	}
+	return pages
+}
+
 // ---------- 讲台 ----------
 
 const (
@@ -108,10 +119,7 @@ func (st *lecternState) setBook(book item.Stack) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.book = book
-	st.pages = 1
-	if content, ok := book.WrittenBookContent(); ok && content.Pages > 0 {
-		st.pages = content.Pages
-	}
+	st.pages = lecternBookPages(book)
 	st.page = clampInt32(st.page, 0, st.pages-1)
 	st.synced = st.page
 }
@@ -408,9 +416,7 @@ func (s *Server) lecternAnalogSignal(w *world.World, pos [3]int) (int, bool) {
 	hasBook := len(entity.Items) > 0 && !entity.Items[0].IsEmpty()
 	page, pages := int(entity.LecternPage), 1
 	if hasBook {
-		if content, ok := stackFromContainer(entity.Items[0]).WrittenBookContent(); ok && content.Pages > 0 {
-			pages = int(content.Pages)
-		}
+		pages = int(lecternBookPages(stackFromContainer(entity.Items[0])))
 	}
 	ratio := 1.0
 	if pages > 1 {
