@@ -327,8 +327,21 @@ func (s *session) writeRawPacket(packet []byte) error {
 // 共享的广播包（区块数据/注册表）用它免去逐连接压缩。
 // Play 阶段进入有界异步队列；登录/配置阶段保持同步写。
 func (s *session) writeFrame(frame []byte) error {
-	if handled, err := s.writeOutputFrame(frame); handled {
-		return err
+	return s.writeFrameMode(frame, false)
+}
+
+// writeFrameCoalesced 与 writeFrame 相同，但标记为可聚合广播帧；Play
+// 阶段的写循环会在短窗口内合并多帧。登录/配置/测试等同步路径直接写。
+func (s *session) writeFrameCoalesced(frame []byte) error {
+	return s.writeFrameMode(frame, true)
+}
+
+func (s *session) writeFrameMode(frame []byte, coalesce bool) error {
+	if s.output != nil {
+		if coalesce {
+			return s.output.enqueueCoalesced(frame)
+		}
+		return s.output.enqueue(frame)
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()

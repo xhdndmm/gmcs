@@ -68,7 +68,7 @@ func (s *Server) writeToNearbyPlayers(packet []byte, dim world.Dimension, x, z f
 				return
 			}
 		}
-		if err := player.writeFrame(frame); err != nil {
+		if err := player.writeFrameCoalesced(frame); err != nil {
 			_ = player.conn.Close()
 		}
 	}

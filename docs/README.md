@@ -21,6 +21,87 @@
 
 </div>
 
+> **状态与验证边界**：目标是在协议、世界生成和游戏行为上尽量兼容原版；
+> 世界生成仍有已知差异（见 [VANILLA_DIFF.md](VANILLA_DIFF.md)），
+> 不声称逐方块/逐实体完全一致。本文性能数据来自 loopback 压测，不是
+> 真实客户端渲染或长时间公网 soak；正式部署前请用你的客户端、插件和
+> 世界规模复测。
+
+## 目录
+
+- [性能对比（实测）](#性能对比实测)
+- [快速开始](#快速开始)
+- [配置（gmcs.json）](#配置gmcsjson)
+- [内置命令](#内置命令)
+- [功能概览](#功能概览)
+- [测试](#测试)
+- [文档索引](#文档索引)
+- [许可证](#许可证)
+
+## 性能对比（实测）
+
+下面是 **gmcs 与官方 Minecraft 1.21.11 服务端** 在同一台机器、同一批
+`cmd/gmcsload` loopback 客户端下的 40 秒对照。完整参数与可复现步骤见
+[PERFORMANCE.md](PERFORMANCE.md)；这里只放结论，避免在 README 里
+堆叠历史样本。
+
+**测试条件**：Linux amd64，i7-12700F（20 逻辑核），32 GiB 内存；
+全新世界，种子 `12345`，`view_distance=10`、`simulation-distance=10`、
+`max-players=400`、离线模式、创造模式、和平难度、结构开启；官方服务端
+使用 Java 21 与 `-Xms4G -Xmx4G`，gmcs 使用 high 内存模式、`max_mobs=0`。
+客户端每 50 ms 移动一次、随机游走半径 256 格，所有客户端集中在出生点
+附近，属于“同屏”压力场景。官方服务端额外设置 `max-tick-time=-1`，避免
+看门狗在过载时直接退出，以便记录落后量。CPU 为进程区间采样，
+**100% = 1 个逻辑核**；Tick 指标来自 gmcs 内置指标 / 官方 `/tick query`。
+数据采集于 2026-12-12，gmcs 代码基线为提交 `0a1dddd`。这是服务端
+loopback 压测，不是真实客户端渲染、真实公网或长时间 soak 验收。
+
+### 100 名玩家
+
+| 指标 | gmcs | 官方 1.21.11 | 说明 |
+| --- | ---: | ---: | --- |
+| 成功进入世界 | **100 / 100** | 100 / 100 | 客户端 0 错误 |
+| 加入世界 p95 | **2 ms** | 2,525 ms | gmcs 不做登录期同步区块生成 |
+| Tick P50 | **2.08 ms** | 22.6 ms | 官方为最后可用 `/tick` 样本 |
+| Tick P95 | **6.71 ms** | 27.1 ms | 同上 |
+| Tick P99 | **9.94 ms** | 31.8 ms | 同上 |
+| CPU 平均 / 峰值 | **324% / 785%** | 533% / 1,291% | 区间采样 |
+| 峰值 RSS | **1.23 GiB** | 3.57 GiB | Java 进程使用 4 GiB 堆上限 |
+| loopback 流量 | 3.63 GiB | 1.23 GiB | gmcs 位置同步包更大，见下方说明 |
+
+### 300 名玩家（同屏压力）
+
+| 指标 | gmcs | 官方 1.21.11 | 说明 |
+| --- | ---: | ---: | --- |
+| 成功进入世界 | **300 / 300** | 300 / 300 | 官方加入耗时明显更高 |
+| 加入世界 p95 | **4 ms** | 2,355 ms | |
+| Tick P50 | **4.09 ms** | 14.2 ms | 官方最后一次可响应样本（负载约 8.5 s） |
+| Tick P95 | **17.60 ms** | 123.7 ms | 同上 |
+| Tick P99 | **28.61 ms** | 253.2 ms | 同上；之后 `/tick query` 超时 |
+| 单帧最大 Tick | **55.45 ms** | 未取得 | 官方日志记录落后 **40 tick（2.045 s）** |
+| >50 ms Tick 次数 | **1 / 40 s** | 未取得 | |
+| CPU 平均 / 峰值 | 492% / **862%** | 486% / 1,347% | 平均 CPU 接近，峰值与分布不同 |
+| 峰值 RSS | **1.39 GiB** | 3.72 GiB | |
+| loopback 流量 | 13.0 GiB | 1.22 GiB | 见下方说明 |
+
+### 如何解读
+
+- **100 人**：gmcs 的 tick 延迟、内存占用和加入世界耗时都明显更低；
+  官方服务端仍能稳定运行，但在 loopback 同屏广播下 tick 已到约 20 ms。
+- **300 人**：gmcs 仍保持 P99 约 29 ms、40 秒内仅 1 次超过 50 ms；
+  官方服务端最后一次可响应的 `/tick` 样本 P99 为 253 ms（负载约 8.5 s），
+  随后主线程忙到 RCON 查询超时，日志记录“Running 40 ticks behind”。
+- 300 人时两者**平均 CPU 接近**（约 490%）；gmcs 的优势主要来自更平滑的
+  tick 分布、更低的峰值 CPU 和约 1/2.7 的 RSS，而不是所有指标都更低。
+- gmcs 的 loopback 流量更高：目前玩家移动使用完整的 Entity Position Sync，
+  官方服务端会对小位移使用更紧凑的移动包。该差异是后续可优化项，不能把
+  流量列解读为 gmcs 的网络效率更高。
+- 官方服务端的最大 Tick、超时次数未提供与 gmcs 完全同口径的指标；表中
+  用最后可用 `/tick` 样本和日志落后量代替，已明确标注“未取得”。
+
+复现时请使用相同世界、视距、客户端移动参数与 JVM 堆参数；不要把本表与
+历史版本的 benchmark 或真实公网服务器数据混用。
+
 ## 快速开始
 
 ### 从Github下载
@@ -740,10 +821,10 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   中心变化窗口空洞、`ChunkStreamCatchUp*` 补满耗时、`ChunkStreamQueue*`
   待发送队列）；供测试、压测与诊断工具读取，启用 `pprof_address` 时由
   `/debug/metrics` 输出（只绑回环）。这些是服务端发送侧代理值，不是
-  客户端渲染/可交互时间；口径见 [docs/PERFORMANCE.md](PERFORMANCE.md) §3.75。
+  客户端渲染/可交互时间；口径见 [PERFORMANCE.md](PERFORMANCE.md) §3.75。
 - `cmd/gmcsload`：离线模式负载压测客户端（登录 → 配置 → 进入世界 → 持续移动），
   输出进入世界耗时、收包量、流量、包类型分布与模拟行为统计；单机 loopback
-  结果见 [docs/PERFORMANCE.md](PERFORMANCE.md)。
+  结果见 [PERFORMANCE.md](PERFORMANCE.md)。
   - `-random-move` 在 `-move-radius` 内随机换向，模拟分散探索；
   - `-sprint`/`-sneak` 发送 Player Input，`-speed` 控制移动速度；
   - `-jump-interval` 模拟跳跃弧线，`-rotate-interval` 模拟视角转动；
@@ -797,7 +878,7 @@ go run ./cmd/gmcsload -sprint -speed 5.6 -jump-interval 2s -rotate-interval 500m
   -players 20 -duration 1m  # 更接近真实游玩的混合行为
 ```
 
-关键路径的 benchmark 方法与实测数据见 [docs/PERFORMANCE.md](PERFORMANCE.md)。
+关键路径的 benchmark 方法与实测数据见 [PERFORMANCE.md](PERFORMANCE.md)。
 `-race` 需要 CGO 与受支持的平台（Windows 需安装 gcc）；Windows 上区域文件
 句柄会按目录缓存，测试/工具使用临时世界目录后应调用
 `world.ReleaseRegionHandlesUnder(dir)`，`internal/server` 的 `joinServer` 与

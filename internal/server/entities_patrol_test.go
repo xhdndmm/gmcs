@@ -232,3 +232,19 @@ func TestPatrolCaptainKillGrantsBadOmen(t *testing.T) {
 		t.Fatal("patrol captain kill started a raid")
 	}
 }
+
+// TestPatrolDisabledWhenMaxMobsZero 验证 max_mobs=0 的“不生成生物”契约
+// 同样约束巡逻队；否则空服务器仍会加载 24–48 格外的新区块并造成 tick 尖峰。
+func TestPatrolDisabledWhenMaxMobsZero(t *testing.T) {
+	instance := newHopperTestServer(t)
+	groundY := hopperTestPad(t, instance, 8, 8, 6)
+	player := trialChamberTestPlayer(t, instance, 8.5, float64(groundY+1), 8.5)
+	enablePatrolSpawner(instance)
+	instance.config.MaxMobs = 0
+
+	instance.tickPatrols([]*session{player})
+
+	if active := patrolTestActive(instance); active != 0 {
+		t.Fatalf("max_mobs=0: active patrols = %d, want 0", active)
+	}
+}

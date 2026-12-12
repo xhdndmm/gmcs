@@ -23,7 +23,19 @@ const (
 	// sessionWriteTimeout 是单次底层写/Flush 的截止时间。大帧可能在
 	// bufio.Writer.Write 内部提前触发网络写，所以截止时间必须在写入前设置。
 	sessionWriteTimeout = 5 * time.Second
-	sessionOutputBatch  = 256
+	// 写截止时间最多每秒刷新一次：每次批次都调用 SetWriteDeadline 会产生
+	// 一次额外系统调用；正常写操作远快于 5 秒，1 秒内沿用旧截止时间仍然
+	// 为慢客户端保留 4–5 秒的硬上限。
+	sessionWriteDeadlineRefresh = time.Second
+	// 300 名玩家同处 64 格时每 tick 每名观察者约 300 帧位置同步。批次
+	// 覆盖整批后一个会话每 tick 只需一次 Write/Flush，避免队列被截成
+	// 256+44 两次刷出。
+	sessionOutputBatch = 1024
+	// 位置广播来自各会话的读循环，到达 writer 的时间分散在整个 tick 内。
+	// 只做非阻塞 drain 时每次往往只拿到一帧，300 人同屏会把每会话刷新
+	// 放大到数千次/秒。收到首批数据后最多再等 1 ms 聚合同一 tick 的帧；
+	// 单个小包最多延迟 1 ms，远小于 50 ms tick，但可把系统调用降低数倍。
+	sessionOutputLinger = time.Millisecond
 )
 
 var errSessionOutputClosed = errors.New("session output closed")
@@ -31,6 +43,9 @@ var errSessionOutputClosed = errors.New("session output closed")
 type outboundMessage struct {
 	frame      []byte
 	closeAfter bool
+	// coalesce 表示该帧来自实体/玩家位置广播，可以等待一个很短的聚合
+	// 窗口后再刷出；聊天、容器、区块等交互帧保持立即写，不引入额外延迟。
+	coalesce bool
 }
 
 type sessionOutput struct {
@@ -41,6 +56,9 @@ type sessionOutput struct {
 	stopOnce sync.Once
 	closed   atomic.Bool
 	closing  atomic.Bool
+	// deadline 是下一次需要刷新写截止时间的时间点；仅由 writer goroutine
+	// 访问，无需同步。
+	deadline time.Time
 }
 
 // startOutput 在进入 Play 阶段时启动异步写循环。此前登录/配置阶段仍使用
@@ -83,22 +101,55 @@ func (o *sessionOutput) loop() {
 			return
 		case message := <-o.messages:
 			batch = append(batch[:0], message)
-			// 同一批次合并最多 sessionOutputBatch 帧，减少 Flush 次数；
-			// 不阻塞在空队列上。
+			// 同一批次合并最多 sessionOutputBatch 帧，减少 Flush 次数。
+			// 先无阻塞收集已到达的帧；只有批次里含实体/位置广播时才在
+			// 1 ms 窗口内继续等同一 tick 的其余帧。聊天、容器等交互帧
+			// 不进入等待窗口，避免额外延迟。
+			coalesce := message.coalesce
 		drain:
 			for len(batch) < sessionOutputBatch {
 				select {
 				case next := <-o.messages:
 					batch = append(batch, next)
+					coalesce = coalesce || next.coalesce
 				default:
 					break drain
 				}
 			}
-			if err := o.session.setWriteDeadline(); err != nil {
+			closeAfter := false
+			for _, item := range batch {
+				if item.closeAfter {
+					closeAfter = true
+					break
+				}
+			}
+			if len(batch) < sessionOutputBatch && coalesce && !closeAfter {
+				// 固定短睡眠比每次批次都进入带 timer 的 select 更便宜；
+				// 睡眠期间到达的帧留在有界队列里，醒来后一次 drain。
+				time.Sleep(sessionOutputLinger)
+				select {
+				case <-o.stop:
+					return
+				default:
+				}
+			linger:
+				for len(batch) < sessionOutputBatch {
+					select {
+					case next := <-o.messages:
+						batch = append(batch, next)
+						if next.closeAfter {
+							closeAfter = true
+							break linger
+						}
+					default:
+						break linger
+					}
+				}
+			}
+			if err := o.refreshWriteDeadline(); err != nil {
 				_ = o.session.conn.Close()
 				return
 			}
-			closeAfter := false
 			for _, item := range batch {
 				if len(item.frame) > 0 {
 					// 直接写入会话已有的 writer（可能包裹加密流和 bufio）：
@@ -127,6 +178,21 @@ func (o *sessionOutput) loop() {
 	}
 }
 
+// refreshWriteDeadline 按秒级粒度刷新底层写截止时间，减少高频小批次下
+// SetWriteDeadline 的系统调用次数。实际写超时仍由 sessionWriteTimeout
+// 限制；这里只把刷新前的剩余时间从 5 秒放宽到至少 4 秒。
+func (o *sessionOutput) refreshWriteDeadline() error {
+	now := time.Now()
+	if !o.deadline.IsZero() && now.Before(o.deadline) {
+		return nil
+	}
+	if err := o.session.setWriteDeadline(); err != nil {
+		return err
+	}
+	o.deadline = now.Add(sessionWriteDeadlineRefresh)
+	return nil
+}
+
 func (s *session) setWriteDeadline() error {
 	if s.conn == nil {
 		return net.ErrClosed
@@ -136,11 +202,22 @@ func (s *session) setWriteDeadline() error {
 
 // enqueue 非阻塞入队；队列满说明客户端长期不读，立即断开而不是阻塞 Tick。
 func (o *sessionOutput) enqueue(frame []byte) error {
+	return o.enqueueMessage(outboundMessage{frame: frame})
+}
+
+// enqueueCoalesced 入队一个可聚合的广播帧（实体位置等）。写循环会在
+// 1 ms 窗口内收集同批帧，减少高频广播的系统调用；非广播帧仍由 enqueue
+// 立即刷出。
+func (o *sessionOutput) enqueueCoalesced(frame []byte) error {
+	return o.enqueueMessage(outboundMessage{frame: frame, coalesce: true})
+}
+
+func (o *sessionOutput) enqueueMessage(message outboundMessage) error {
 	if o == nil || o.closed.Load() {
 		return errSessionOutputClosed
 	}
 	select {
-	case o.messages <- outboundMessage{frame: frame}:
+	case o.messages <- message:
 		return nil
 	default:
 		o.fail()
@@ -192,15 +269,6 @@ func (s *session) stopOutput() {
 		}
 	})
 	<-out.done
-}
-
-// writeOutputFrame 把完整帧放入异步队列；未启动异步写（登录/配置或轻量
-// 测试会话）时返回 false，调用方走同步路径。
-func (s *session) writeOutputFrame(frame []byte) (handled bool, err error) {
-	if s.output == nil {
-		return false, nil
-	}
-	return true, s.output.enqueue(frame)
 }
 
 // kickOutput 把断连帧放到队列末尾，由 writer 写完后再关闭连接；若队列
