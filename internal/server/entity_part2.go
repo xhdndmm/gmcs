@@ -1392,12 +1392,6 @@ func pigSaddleMetadata(id int32, saddled bool) []byte {
 	return protocol.EncodeEntityMetadataVarInt(id, protocol.EntityMetadataPigSaddleIndex, value)
 }
 
-// happyGhastHarnessMetadata 返回快乐恶魂挽具同步包。原版 HappyGhast 的
-// DATA_HARNESS 是布尔元数据索引 17（反编译 cwk.cJ）。
-func happyGhastHarnessMetadata(id int32, harnessed bool) []byte {
-	return protocol.EncodeEntityMetadataBool(id, 17, harnessed)
-}
-
 // camelDashMetadataIndex 是 1.21.11 Camel.DASH 的同步元数据索引；
 // 由官方服务端 jar 反射导出（cty.cz = 18，serializer = boolean）。
 const camelDashMetadataIndex = 18
@@ -1572,9 +1566,6 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if m.Kind == mobPig && m.Saddle {
 		packets = append(packets, pigSaddleMetadata(m.ID, true))
-	}
-	if m.Kind == mobHappyGhast && m.Saddle {
-		packets = append(packets, happyGhastHarnessMetadata(m.ID, true))
 	}
 	if m.Kind == mobStrider && m.StriderCold {
 		packets = append(packets, striderSuffocatingMetadata(m.ID, true))

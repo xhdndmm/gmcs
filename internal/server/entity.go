@@ -866,9 +866,12 @@ var mobKinds = [mobKindCount]mobStats{
 		spawnWeight: 10, passive: true, aquatic: true,
 	},
 	mobHappyGhast: {
-		name: "minecraft:happy_ghast", health: 20, walkSpeed: 0.06, followRange: 0, damage: 0,
+		// 反编译 cwk.p()：MAX_HEALTH=20、MOVEMENT_SPEED=FLYING_SPEED=0.05。
+		// 被动生物不使用 gmcs 的索敌 followRange（保持 0）。HappyGhast
+		// 继承 Animal/AgeableMob，幼年 Ghastling 使用 Baby 元数据成长。
+		name: "minecraft:happy_ghast", health: 20, walkSpeed: 0.05, followRange: 0, damage: 0,
 		experience: 1, hurtSound: "minecraft:entity.happy_ghast.hurt", deathSound: "minecraft:entity.happy_ghast.death",
-		spawnWeight: 0, passive: true, flying: true,
+		spawnWeight: 0, passive: true, flying: true, ageable: true,
 	},
 	mobCamelHusk: {
 		// 1.21.11 CamelHusk 继承 Camel，属性沿用 Camel.createAttributes
@@ -1025,10 +1028,16 @@ type mob struct {
 	// 因此该状态不随 entities.json 持久化，存档重载后会丢失。
 	Trusting bool
 	// Passenger 是坐在该生物上的主骑手（控制 Move Vehicle/跳跃的玩家）；
-	// Passenger2 是骆驼后座的第二名乘客（1.21.11 Camel 最多 2 名乘客），
-	// 其他生物恒为 nil。
+	// Passenger2–Passenger4 是后续乘客。骆驼/骆驼尸壳最多 2 名，快乐恶魂
+	// 最多 4 名（1.21.11 HappyGhast.canAddPassenger），其他生物恒为 nil。
 	Passenger  *session
 	Passenger2 *session
+	Passenger3 *session
+	Passenger4 *session
+	// HappyGhastHealTicks 是快乐恶魂自生成起累计的 tick 数，用于原版
+	// HappyGhast.continuousHeal 的 tickCount % 20/600 治疗判定；不持久化
+	// （原版 tickCount 也在重载后重新计数）。
+	HappyGhastHealTicks int
 	// Chest 表示箱子驴/骡/羊驼已装备箱子（AbstractChestedHorse.DATA_ID_CHEST，
 	// 元数据索引 18）。LlamaStrength 是羊驼强度 1–5，与 Chest 一起决定
 	// 箱子库存格数（3 × strength）；其他生物忽略该字段。
@@ -2213,7 +2222,54 @@ func mobPersistenceRequired(m *mob) bool {
 	// setPersistenceRequired，而不是驯服状态。
 	tamedPersistent := m.Tamed && m.Kind != mobCamelHusk
 	return m.PersistenceRequired || m.CustomName != "" || tamedPersistent || m.Trusting ||
-		m.LeashHolder != ([16]byte{}) || m.Passenger != nil
+		m.LeashHolder != ([16]byte{}) || m.passengerCount() > 0
+}
+
+const (
+	// f24GhastFastHealingTicks/f24GhastSlowHealingTicks 来自原版
+	// HappyGhast.continuousHeal：云层或降水中每 20 tick 恢复 1 点，否则
+	// 每 600 tick 恢复 1 点。
+	f24GhastFastHealingTicks = 20
+	f24GhastSlowHealingTicks = 600
+	// f24GhastCloudMinY/f24GhastCloudMaxY 对应 Entity.isInClouds：主世界
+	// 云层高度 192，实体包围盒顶部进入云层且脚部不超过 192+4。
+	f24GhastCloudMinY = 192.0
+	f24GhastCloudMaxY = 196.0
+	// f24GhastHeight 是 EntityType.happy_ghast 的碰撞箱高度（4.0）。
+	f24GhastHeight = 4.0
+)
+
+// f24GhastInClouds 对应 1.21.11 Entity.isInClouds：只有主世界有云层，
+// 脚部 y+实体高度 >= 云层高度且脚部 y <= 云层高度+4 时处于云中。
+func f24GhastInClouds(m *mob) bool {
+	return m != nil && m.Dim == world.DimensionOverworld &&
+		m.Y+f24GhastHeight >= f24GhastCloudMinY && m.Y <= f24GhastCloudMaxY
+}
+
+// f24GhastTickHealing 推进一 tick 的 HappyGhast.continuousHeal。
+// 原版判定使用绝对 tickCount % 周期，因此这里的计数器不因受伤/满血重置；
+// 受伤（hurtTime > 0）或生命已满时只跳过本次治疗。返回 true 表示生命值
+// 发生变化，调用方需要同步 LivingEntity health 元数据。
+func (s *Server) f24GhastTickHealing(m *mob) bool {
+	if m == nil || m.Kind != mobHappyGhast || m.Dead {
+		return false
+	}
+	m.HappyGhastHealTicks++
+	// gmcs 的 HurtCooldown 是受击后的无敌帧（10 tick），对应原版
+	// LivingEntity.hurtTime > 0 期间不治疗；满血也在原版提前返回。
+	maxHealth := mobMaxHealth(m)
+	if m.HurtCooldown > 0 || m.Health >= maxHealth {
+		return false
+	}
+	interval := f24GhastSlowHealingTicks
+	if f24GhastInClouds(m) || s.isRainingAt(m.Dim, int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))) {
+		interval = f24GhastFastHealingTicks
+	}
+	if m.HappyGhastHealTicks%interval != 0 {
+		return false
+	}
+	m.Health = min(maxHealth, m.Health+1)
+	return true
 }
 
 // mobRemoveWhenFarAway 对应 1.21.11 Mob.removeWhenFarAway 的主要继承规则。
@@ -2723,7 +2779,7 @@ func (s *Server) tickMobs(players []*session) {
 		if m.Dead {
 			// 僵尸在破门过程中死亡/被移除时清除客户端的破坏进度动画。
 			doorBreakPackets = append(doorBreakPackets, s.resetZombieDoorBreakLocked(m)...)
-			for _, passenger := range []*session{m.Passenger, m.Passenger2} {
+			for _, passenger := range []*session{m.Passenger, m.Passenger2, m.Passenger3, m.Passenger4} {
 				if passenger == nil {
 					continue
 				}
@@ -2741,7 +2797,7 @@ func (s *Server) tickMobs(players []*session) {
 					yaw:    m.Yaw,
 				})
 			}
-			m.Passenger, m.Passenger2 = nil, nil
+			m.Passenger, m.Passenger2, m.Passenger3, m.Passenger4 = nil, nil, nil, nil
 			if m.Chest || len(m.Storage) > 0 {
 				stacks := make([]item.Stack, 0, len(m.Storage)+1)
 				if m.Chest {
@@ -2831,7 +2887,7 @@ func (s *Server) tickMobs(players []*session) {
 		if m.PortalCooldown > 0 {
 			m.PortalCooldown--
 		}
-		if m.Passenger == nil && m.Passenger2 == nil {
+		if m.passengerCount() == 0 {
 			if m.PortalCooldown == 0 && s.entityInNetherPortal(m.Dim, m.X, m.Y, m.Z) {
 				m.PortalTicks++
 				if m.PortalTicks >= entityPortalDelayTicks {
@@ -2905,6 +2961,15 @@ func (s *Server) tickMobs(players []*session) {
 			if m.Dead {
 				continue
 			}
+		}
+		// 快乐恶魂连续治疗（原版 HappyGhast.aiStep → continuousHeal）：
+		// 未受伤且生命未满时，每 20 tick 在云层/降水中或每 600 tick 恢复 1 点。
+		if m.Kind == mobHappyGhast && s.f24GhastTickHealing(m) {
+			ageUps = append(ageUps, pendingPacket{
+				dim: m.Dim, x: m.X, z: m.Z,
+				packet: protocol.EncodeEntityMetadataFloat(
+					m.ID, protocol.EntityMetadataLivingHealthIndex, m.Health),
+			})
 		}
 		// 骑乘鹦鹉螺的玩家获得 Breath of the Nautilus（AbstractNautilus.
 		// applyEffects）：效果 60 tick，每 40 tick 刷新一次，缺失时立即补上。
@@ -3609,7 +3674,9 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		// 求偶与繁殖：喂食后的成年动物会靠近同类求偶个体，接触后生成幼年
 		// 个体（原版 BreedGoal + Animal.spawnChildFromBreeding）。
-		if stats.ageable && !m.Baby {
+		// HappyGhast.canFallInLove 恒为 false，即使命令/NBT 写入了 InLove
+		// 也不参与求偶与繁殖。
+		if stats.ageable && !m.Baby && m.Kind != mobHappyGhast {
 			if m.BreedCooldown > 0 {
 				m.BreedCooldown--
 			}

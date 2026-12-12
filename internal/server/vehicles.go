@@ -481,8 +481,8 @@ func (s *session) pitchOrZero() float32 {
 }
 
 // dismountMob 让玩家离开可骑乘生物；不是该生物的乘客时返回 false。
-// 主骑手下马时若后座还有乘客，则把后座提升为主骑手并广播新的
-// Set Passengers 顺序（原版乘客列表前移）。
+// 乘客列表移除后顺序随之前移，所有仍在座上的乘客都要重新定位到新座位；
+// 主骑手离开时后座成为新的主骑手（原版乘客列表顺序）。
 func (s *Server) dismountMob(player *session, id int32) bool {
 	s.entityMu.Lock()
 	m := s.mobs[id]
@@ -491,27 +491,37 @@ func (s *Server) dismountMob(player *session, id int32) bool {
 		return false
 	}
 	dim, x, y, z, yaw := m.Dim, m.X, m.Y, m.Z, m.Yaw
-	var promoted *session
-	var promotedX, promotedY, promotedZ float64
-	if m.Passenger != nil && m.Passenger != player {
-		promoted = m.Passenger
-		promotedX, promotedY, promotedZ = mobSeatPosition(m, 0)
+	var seats [mobMaxPassengerSlots]*session
+	var seatPos [mobMaxPassengerSlots][3]float64
+	for i, passenger := range mobPassengerSlots(m) {
+		if passenger == nil {
+			continue
+		}
+		seats[i] = passenger
+		seatPos[i][0], seatPos[i][1], seatPos[i][2] = mobSeatPosition(m, i)
 	}
 	ids := mobPassengerIDs(m)
+	dismountY := y + 0.7
+	if m.Kind == mobHappyGhast {
+		// 原版 HappyGhast.getDismountLocationForPassenger 返回包围盒顶面。
+		dismountY = y + f24GhastSeatHeight
+	}
 	s.entityMu.Unlock()
 
-	player.setPlayerPosition(x, y+0.7, z, yaw, 0)
+	player.setPlayerPosition(x, dismountY, z, yaw, 0)
 	player.resyncPosition()
-	if promoted != nil {
-		promoted.setPlayerPosition(promotedX, promotedY, promotedZ, yaw, 0)
+	for i, passenger := range seats {
+		if passenger != nil {
+			passenger.setPlayerPosition(seatPos[i][0], seatPos[i][1], seatPos[i][2], yaw, 0)
+		}
 	}
 	packet := protocol.EncodeSetPassengers(id, ids)
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	return true
 }
 
-// clearMobPassenger 在玩家死亡/断线时清理可骑乘生物的座位；主骑手离开时
-// 同样把后座提升为主骑手。
+// clearMobPassenger 在玩家死亡/断线时清理可骑乘生物的座位；乘客列表
+// 移除后同样把后续乘客前移并重新定位。
 func (s *Server) clearMobPassenger(player *session, id int32) bool {
 	s.entityMu.Lock()
 	m := s.mobs[id]
@@ -520,16 +530,21 @@ func (s *Server) clearMobPassenger(player *session, id int32) bool {
 		return false
 	}
 	dim, x, z, yaw := m.Dim, m.X, m.Z, m.Yaw
-	var promoted *session
-	var promotedX, promotedY, promotedZ float64
-	if m.Passenger != nil && m.Passenger != player {
-		promoted = m.Passenger
-		promotedX, promotedY, promotedZ = mobSeatPosition(m, 0)
+	var seats [mobMaxPassengerSlots]*session
+	var seatPos [mobMaxPassengerSlots][3]float64
+	for i, passenger := range mobPassengerSlots(m) {
+		if passenger == nil {
+			continue
+		}
+		seats[i] = passenger
+		seatPos[i][0], seatPos[i][1], seatPos[i][2] = mobSeatPosition(m, i)
 	}
 	ids := mobPassengerIDs(m)
 	s.entityMu.Unlock()
-	if promoted != nil {
-		promoted.setPlayerPosition(promotedX, promotedY, promotedZ, yaw, 0)
+	for i, passenger := range seats {
+		if passenger != nil {
+			passenger.setPlayerPosition(seatPos[i][0], seatPos[i][1], seatPos[i][2], yaw, 0)
+		}
 	}
 	packet := protocol.EncodeSetPassengers(id, ids)
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
@@ -666,7 +681,18 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 		// 猪/马/骆驼等可骑乘生物：客户端同样用 Move Vehicle 包控制。
 		m := s.mobs[id]
 		if m == nil || m.Passenger != player || !isRideableMob(m.Kind) ||
-			(mobRequiresSaddle(m.Kind) && !m.Saddle) || m.Dim != player.dimensionID() {
+			m.Dim != player.dimensionID() {
+			s.entityMu.Unlock()
+			return
+		}
+		if m.Kind == mobHappyGhast {
+			// 只有成年且 body 槽装备挽具的快乐恶魂接受骑手的 Move Vehicle；
+			// 未装挽具/幼年个体的残留座位不能驱动飞行。
+			if !f24GhastRideable(m) {
+				s.entityMu.Unlock()
+				return
+			}
+		} else if mobRequiresSaddle(m.Kind) && !m.Saddle {
 			s.entityMu.Unlock()
 			return
 		}
@@ -677,17 +703,20 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 		}
 		m.X, m.Y, m.Z, m.Yaw, m.Pitch = move.X, move.Y, move.Z, move.Yaw, move.Pitch
 		dim, x, z := m.Dim, m.X, m.Z
-		seatX, seatY, seatZ := mobSeatPosition(m, 0)
-		var second *session
-		var secondX, secondY, secondZ float64
-		if m.Passenger2 != nil {
-			second = m.Passenger2
-			secondX, secondY, secondZ = mobSeatPosition(m, 1)
+		var riders [mobMaxPassengerSlots]*session
+		var seatPos [mobMaxPassengerSlots][3]float64
+		for i, passenger := range mobPassengerSlots(m) {
+			if passenger == nil {
+				continue
+			}
+			riders[i] = passenger
+			seatPos[i][0], seatPos[i][1], seatPos[i][2] = mobSeatPosition(m, i)
 		}
 		s.entityMu.Unlock()
-		player.setPlayerPosition(seatX, seatY, seatZ, move.Yaw, move.Pitch)
-		if second != nil {
-			second.setPlayerPosition(secondX, secondY, secondZ, move.Yaw, move.Pitch)
+		for i, rider := range riders {
+			if rider != nil {
+				rider.setPlayerPosition(seatPos[i][0], seatPos[i][1], seatPos[i][2], move.Yaw, move.Pitch)
+			}
 		}
 		s.broadcastToNearby(dim, protocol.EncodeMoveVehicle(move.X, move.Y, move.Z, move.Yaw, move.Pitch, move.OnGround), x, z, s.playerSnapshot())
 		return
@@ -798,7 +827,9 @@ const (
 func mountedMobSeatHeightFor(kind mobKind) float64 {
 	switch kind {
 	case mobHappyGhast:
-		return 2.0
+		// EntityType.happy_ghast 的四个乘客附着点都在 y=4.0
+		// （反编译 cgu 的 .a(new ftm[]{...}) 注册）。
+		return f24GhastSeatHeight
 	case mobHorse, mobSkeletonHorse, mobZombieHorse, mobDonkey, mobMule:
 		return 1.1
 	case mobCamel, mobCamelHusk:
@@ -836,6 +867,17 @@ const (
 	// f23ZNautilusSeatHeight 是 ZombieNautilus 的乘客附着点高度
 	// （1.21.11 EntityType.zombie_nautilus 的 1.1375）。
 	f23ZNautilusSeatHeight = 1.1375
+	// f24GhastSeatHeight/f24GhastBabyScale 来自反编译 cgu 的
+	// EntityType.happy_ghast 注册：尺寸 4.0×4.0，四个乘客附着点
+	// (0,4,1.7)/(-1.7,4,0)/(0,4,-1.7)/(1.7,4,0)；HappyGhast.getAgeScale
+	// 幼年返回 0.2375（成年 1.0）。
+	f24GhastSeatHeight = 4.0
+	f24GhastBabyScale  = 0.2375
+	// mobMaxPassengerSlots 是服务端 mob 的固定乘客槽数量（快乐恶魂是
+	// 1.21.11 唯一超过 2 名乘客的生物）。
+	mobMaxPassengerSlots = 4
+	// f24GhastMaxPassengers 是 HappyGhast.canAddPassenger 的上限 4。
+	f24GhastMaxPassengers = mobMaxPassengerSlots
 )
 
 // mobSeatScale 返回座位随年龄缩放的系数（反编译 LivingEntity.
@@ -844,54 +886,101 @@ const (
 // 覆盖值。
 func mobSeatScale(m *mob) float64 {
 	if m != nil && m.Baby {
-		if m.Kind == mobCamel || m.Kind == mobCamelHusk {
+		switch m.Kind {
+		case mobCamel, mobCamelHusk:
 			return camelBabyScale
+		case mobHappyGhast:
+			return f24GhastBabyScale
 		}
 		return 0.5
 	}
 	return 1
 }
 
-// mobSeatOffset 返回第 index 个乘客相对于生物脚底中心的本地座位偏移
-// （未按朝向旋转）。
+// mobSeatOffset 返回第 index 个乘客相对于生物脚底中心的本地 (dy, dz)
+// 偏移（未按朝向旋转）；需要本地 X 偏移的快乐恶魂四座位使用
+// mobSeatLocalOffset。保留该签名兼容既有测试/调用。
 func mobSeatOffset(m *mob, index int) (dy, dz float64) {
+	_, dy, dz = mobSeatLocalOffset(m, index)
+	return dy, dz
+}
+
+// mobSeatLocalOffset 返回第 index 个乘客的本地 (dx, dy, dz) 座位偏移。
+func mobSeatLocalOffset(m *mob, index int) (dx, dy, dz float64) {
 	if m == nil {
-		return 0, 0
+		return 0, 0, 0
 	}
 	scale := mobSeatScale(m)
 	switch m.Kind {
 	case mobCamel, mobCamelHusk:
 		if index == 0 {
-			return camelSeatHeight * scale, camelFirstSeatZ * scale
+			return 0, camelSeatHeight * scale, camelFirstSeatZ * scale
 		}
-		return camelSeatHeight * scale, camelSecondSeatZ * scale
+		return 0, camelSeatHeight * scale, camelSecondSeatZ * scale
 	case mobLlama, mobTraderLlama:
-		return llamaPassengerHeight * scale, llamaPassengerZ * scale
+		return 0, llamaPassengerHeight * scale, llamaPassengerZ * scale
+	case mobHappyGhast:
+		// 反编译 cgu 的 EntityType.happy_ghast 乘客附着点（本地坐标）：
+		// 0=(0,4,1.7)、1=(-1.7,4,0)、2=(0,4,-1.7)、3=(1.7,4,0)。
+		switch index {
+		case 0:
+			return 0, f24GhastSeatHeight * scale, 1.7 * scale
+		case 1:
+			return -1.7 * scale, f24GhastSeatHeight * scale, 0
+		case 2:
+			return 0, f24GhastSeatHeight * scale, -1.7 * scale
+		case 3:
+			return 1.7 * scale, f24GhastSeatHeight * scale, 0
+		default:
+			return 0, f24GhastSeatHeight * scale, 0
+		}
 	case mobZombieNautilus:
 		// EntityType.zombie_nautilus 的乘客附着点 Y 为 1.1375（0.875×0.95
 		// 碰撞箱，见反编译 cgu.java 的 bY 注册）。
-		return f23ZNautilusSeatHeight * scale, 0
+		return 0, f23ZNautilusSeatHeight * scale, 0
 	default:
-		return mountedMobSeatHeightFor(m.Kind) * scale, 0
+		return 0, mountedMobSeatHeightFor(m.Kind) * scale, 0
 	}
 }
 
 // mobSeatPosition 返回第 index 个乘客的世界坐标。原版 Vec3.yRot(-yaw)
-// 把本地 +Z 旋转到 (-sin(yaw), cos(yaw))。
+// 把本地 +Z 旋转到 (-sin(yaw), cos(yaw))，本地 +X 旋转到
+// (cos(yaw), sin(yaw))。
 func mobSeatPosition(m *mob, index int) (x, y, z float64) {
 	if m == nil {
 		return 0, 0, 0
 	}
-	dy, dz := mobSeatOffset(m, index)
+	dx, dy, dz := mobSeatLocalOffset(m, index)
 	angle := float64(m.Yaw) * math.Pi / 180
-	return m.X - math.Sin(angle)*dz, m.Y + dy, m.Z + math.Cos(angle)*dz
+	sin, cos := math.Sin(angle), math.Cos(angle)
+	return m.X + dx*cos - dz*sin, m.Y + dy, m.Z + dx*sin + dz*cos
+}
+
+// f24GhastHarnessed 报告快乐恶魂的 body 槽是否装备了挽具。原版
+// HappyGhast.isWearingBodyArmor（LivingEntity 的 BODY 槽非空）是骑乘控制的
+// 前提；1.21.11 的挽具不是 SADDLE 槽物品。
+func f24GhastHarnessed(m *mob) bool {
+	return m != nil && m.Kind == mobHappyGhast &&
+		!m.Equipment[protocol.EquipmentBody].IsEmpty()
+}
+
+// f24GhastRideable 报告快乐恶魂当前是否可被玩家控制：成年且已装备挽具。
+// 幼年 Ghastling 不能装备挽具，也不能被骑乘（HappyGhast.mobInteract 的
+// isBaby 分支直接交给 Animal.mobInteract）。
+func f24GhastRideable(m *mob) bool {
+	return m != nil && m.Kind == mobHappyGhast && !m.Baby && f24GhastHarnessed(m)
 }
 
 // mobMaxPassengers 返回原版可容纳的乘客数量：Camel/CamelHusk 为 2
-// （Camel.mobInteract 的 passengers.size() < 2 限制），其余可骑乘生物单乘客。
+// （Camel.mobInteract 的 passengers.size() < 2 限制），HappyGhast 为 4
+// （HappyGhast.canAddPassenger 的 passengers.size() < 4），其余可骑乘
+// 生物单乘客。
 func mobMaxPassengers(kind mobKind) int {
-	if kind == mobCamel || kind == mobCamelHusk {
+	switch kind {
+	case mobCamel, mobCamelHusk:
 		return 2
+	case mobHappyGhast:
+		return f24GhastMaxPassengers
 	}
 	return 1
 }
@@ -903,14 +992,28 @@ func mobRequiresSaddle(kind mobKind) bool {
 	return kind != mobLlama && kind != mobTraderLlama && kind != mobZombieNautilus
 }
 
+// mobPassengerSlots 返回四个座位槽的快照；调用方必须持有 entityMu 或
+// 独占访问 mob。
+func mobPassengerSlots(m *mob) [mobMaxPassengerSlots]*session {
+	if m == nil {
+		return [mobMaxPassengerSlots]*session{}
+	}
+	return [mobMaxPassengerSlots]*session{m.Passenger, m.Passenger2, m.Passenger3, m.Passenger4}
+}
+
+// setMobPassengerSlots 写回四个座位槽；调用方必须持有 entityMu。
+func setMobPassengerSlots(m *mob, slots [mobMaxPassengerSlots]*session) {
+	m.Passenger, m.Passenger2, m.Passenger3, m.Passenger4 =
+		slots[0], slots[1], slots[2], slots[3]
+}
+
 // passengerCount 返回主/后座乘客总数；调用方必须持有 entityMu。
 func (m *mob) passengerCount() int {
 	count := 0
-	if m.Passenger != nil {
-		count++
-	}
-	if m.Passenger2 != nil {
-		count++
+	for _, passenger := range mobPassengerSlots(m) {
+		if passenger != nil {
+			count++
+		}
 	}
 	return count
 }
@@ -918,34 +1021,39 @@ func (m *mob) passengerCount() int {
 // addPassenger 把玩家放入第一个空座；满座或已在本生物上时返回 false。
 // 调用方必须持有 entityMu。
 func (m *mob) addPassenger(player *session) bool {
-	if player == nil || m.Passenger == player || m.Passenger2 == player {
+	if player == nil {
 		return false
 	}
-	if m.Passenger == nil {
-		m.Passenger = player
-		return true
+	slots := mobPassengerSlots(m)
+	for _, passenger := range slots {
+		if passenger == player {
+			return false
+		}
 	}
-	if m.Passenger2 == nil && mobMaxPassengers(m.Kind) >= 2 {
-		m.Passenger2 = player
-		return true
+	for i := 0; i < mobMaxPassengers(m.Kind) && i < len(slots); i++ {
+		if slots[i] == nil {
+			slots[i] = player
+			setMobPassengerSlots(m, slots)
+			return true
+		}
 	}
 	return false
 }
 
-// removePassenger 移除玩家；若移除的是主骑手且后座有人，则把后座提升为
-// 主骑手（原版乘客列表顺序随之前移）。调用方必须持有 entityMu。
+// removePassenger 移除玩家；原版乘客列表移除后顺序随之前移，因此被移除
+// 座位之后的乘客都要前移一格。调用方必须持有 entityMu。
 func (m *mob) removePassenger(player *session) bool {
-	switch {
-	case m.Passenger == player:
-		m.Passenger = m.Passenger2
-		m.Passenger2 = nil
+	slots := mobPassengerSlots(m)
+	for i, passenger := range slots {
+		if passenger != player {
+			continue
+		}
+		copy(slots[i:], slots[i+1:])
+		slots[len(slots)-1] = nil
+		setMobPassengerSlots(m, slots)
 		return true
-	case m.Passenger2 == player:
-		m.Passenger2 = nil
-		return true
-	default:
-		return false
 	}
+	return false
 }
 
 // mobPassengerIDs 返回 Set Passengers 的乘客顺序；调用方必须持有 entityMu
@@ -954,12 +1062,11 @@ func mobPassengerIDs(m *mob) []int32 {
 	if m == nil {
 		return nil
 	}
-	ids := make([]int32, 0, 2)
-	if m.Passenger != nil {
-		ids = append(ids, m.Passenger.entityID)
-	}
-	if m.Passenger2 != nil {
-		ids = append(ids, m.Passenger2.entityID)
+	ids := make([]int32, 0, mobMaxPassengerSlots)
+	for _, passenger := range mobPassengerSlots(m) {
+		if passenger != nil {
+			ids = append(ids, passenger.entityID)
+		}
 	}
 	return ids
 }

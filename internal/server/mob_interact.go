@@ -60,6 +60,9 @@ func mobFoodTag(kind mobKind) string {
 		return "minecraft:turtle_food"
 	case mobNautilus:
 		return "minecraft:nautilus_food"
+	case mobHappyGhast:
+		// 反编译 cwk.j：HappyGhast.isFood 使用 HAPPY_GHAST_FOOD 标签。
+		return "minecraft:happy_ghast_food"
 	default:
 		return ""
 	}
@@ -86,6 +89,10 @@ func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
 		return strings.HasSuffix(name, "_nautilus_armor")
 	case mobLlama, mobTraderLlama:
 		return registry.ItemInTag("minecraft:wool_carpets", stack.ItemID)
+	case mobHappyGhast:
+		// 1.21.11 HappyGhast.canUseSlot(BODY) 接受 #minecraft:harnesses
+		// 物品标签（16 种颜色的挽具），不是 SADDLE 槽。
+		return registry.ItemInTag("minecraft:harnesses", stack.ItemID)
 	}
 	return false
 }
@@ -99,14 +106,19 @@ func mobAcceptsBodyEquipment(m *mob, player *session) bool {
 	if m.Kind == mobZombieNautilus {
 		return m.Tamed
 	}
+	if m.Kind == mobHappyGhast {
+		// HappyGhast.canUseSlot：活着的成年个体才能使用 BODY 槽。
+		return !m.Baby
+	}
 	if m.Kind != mobWolf {
 		return true
 	}
 	return m.Tamed && m.Owner == player.name && m.Equipment[protocol.EquipmentBody].IsEmpty()
 }
 
-// tryPigInteraction 处理给可骑乘生物上鞍或骑乘。// tryPigInteraction 处理给可骑乘生物上鞍或骑乘。猪有专门的 Saddle 元数据；
-// 马/驴/骡/骆驼/骷髅马/僵尸马共用同一套简化骑乘路径。
+// tryPigInteraction 处理给可骑乘生物上鞍或骑乘。猪有专门的 Saddle 元数据；
+// 马/驴/骡/骆驼/骷髅马/僵尸马共用同一套简化骑乘路径；快乐恶魂使用 BODY
+// 槽的挽具，而不是 Saddle。
 // 返回 true 表示本次交互已被消费，不再走食物/繁殖逻辑。
 func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 	if player.sneaking || player.mountedVehicle.Load() != 0 {
@@ -132,8 +144,8 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 		s.entityMu.Unlock()
 		return false
 	}
-	// body 装备（马铠/羊驼地毯/狼铠）优先于骑乘：否则已上鞍的马或羊驼
-	// 会直接骑上去，马铠/地毯永远无法通过右键装备。
+	// body 装备（马铠/羊驼地毯/狼铠/快乐恶魂挽具）优先于骑乘：否则已上鞍
+	// 的马或羊驼会直接骑上去，装备永远无法通过右键穿上。
 	if mobBodyEquipmentAllowed(m.Kind, player.inventory.Get(slot)) && mobAcceptsBodyEquipment(m, player) {
 		s.entityMu.Unlock()
 		return false
@@ -144,15 +156,16 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 		s.entityMu.Unlock()
 		return false
 	}
-	if !m.Saddle && mobRequiresSaddle(m.Kind) {
+	if m.Kind == mobHappyGhast {
+		// 挽具走 BODY 装备槽（handleInteract 的 body 装备分支）；未装备
+		// 挽具或幼年个体不能进入骑乘分支。
+		if !f24GhastRideable(m) {
+			s.entityMu.Unlock()
+			return false
+		}
+	} else if !m.Saddle && mobRequiresSaddle(m.Kind) {
 		held := player.inventory.Get(slot)
-		heldName, _ := registry.ItemName(held.ItemID)
-		if m.Kind == mobHappyGhast {
-			if !strings.HasSuffix(heldName, "_harness") {
-				s.entityMu.Unlock()
-				return false
-			}
-		} else if !isItem(held, "minecraft:saddle") {
+		if !isItem(held, "minecraft:saddle") {
 			s.entityMu.Unlock()
 			return false
 		}
@@ -173,14 +186,12 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 			player.inventory.Set(slot, held)
 			player.syncInventorySlot(slot)
 		}
-		// 猪鞍/快乐恶魂挽具是实体同步元数据；其他可骑乘生物暂不发送
-		// 专用装备元数据。1.21.11 的炽足兽鞍走 EquipmentSlot.SADDLE
-		// （协议槽 7），gmcs 的 Set Equipment 只覆盖 0–6；索引 18 已是
-		// DATA_SUFFOCATING，不能再用它冒充鞍。
+		// 猪鞍是实体同步元数据；其他可骑乘生物暂不发送专用装备元数据。
+		// 1.21.11 的炽足兽鞍走 EquipmentSlot.SADDLE（协议槽 7），gmcs 的
+		// Set Equipment 只覆盖 0–6；索引 18 已是 DATA_SUFFOCATING，不能
+		// 再用它冒充鞍。快乐恶魂挽具由 body 装备分支发送 Set Equipment。
 		if m.Kind == mobPig {
 			s.broadcastToNearby(dim, pigSaddleMetadata(id, true), x, z, s.playerSnapshot())
-		} else if m.Kind == mobHappyGhast {
-			s.broadcastToNearby(dim, happyGhastHarnessMetadata(id, true), x, z, s.playerSnapshot())
 		} else if m.Kind == mobNautilus {
 			if packet := nautilusSaddleEquipmentPacket(id); packet != nil {
 				s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
@@ -196,14 +207,17 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 		return false
 	}
 	// 羊驼/商队羊驼没有鞍槽：驯服后可直接骑乘；其他生物必须已上鞍。
-	if !mobRequiresSaddle(m.Kind) {
-		if !m.Tamed {
-			// 原版羊驼通过反复骑乘驯服；gmcs 简化为首次骑乘即驯服。
-			m.Tamed = true
+	// 快乐恶魂的“鞍”是 BODY 槽挽具，已在上面检查。
+	if m.Kind != mobHappyGhast {
+		if !mobRequiresSaddle(m.Kind) {
+			if !m.Tamed {
+				// 原版羊驼通过反复骑乘驯服；gmcs 简化为首次骑乘即驯服。
+				m.Tamed = true
+			}
+		} else if !m.Saddle {
+			s.entityMu.Unlock()
+			return false
 		}
-	} else if !m.Saddle {
-		s.entityMu.Unlock()
-		return false
 	}
 	seatIndex := m.passengerCount()
 	if seatIndex >= mobMaxPassengers(m.Kind) || !m.addPassenger(player) {
@@ -514,8 +528,9 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		if m.Baby && accepted {
 			m.AgeTicks -= max(1, m.AgeTicks/10)
 			consumed = true
-		} else if !m.Baby && m.LoveTicks == 0 && m.BreedCooldown == 0 && accepted {
+		} else if !m.Baby && m.Kind != mobHappyGhast && m.LoveTicks == 0 && m.BreedCooldown == 0 && accepted {
 			// 成年：进入求偶；原版只在成功 setInLove 时消耗一个食物。
+			// HappyGhast.canFallInLove 恒为 false，成年个体吃雪球不会繁殖。
 			m.LoveTicks = mobLoveTicks
 			packets = append(packets, protocol.EncodeEntityEvent(m.ID, protocol.EntityEventLove))
 			consumed = true
