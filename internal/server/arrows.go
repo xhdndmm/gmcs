@@ -105,12 +105,19 @@ type arrowEntity struct {
 	// Fishing 标记钓鱼浮标；FishingInWater 表示浮标已落入水体并开始等待。
 	// FishingWait 是下一次咬钩的倒计时，FishingBite 是咬钩窗口剩余 tick，
 	// FishingLure 是鱼饵附魔等级（每级减少 100 tick 等待）。
+	// FishingLuck/FishingLure 在抛竿时从鱼竿捕获，收杆使用捕获值而不是
+	// 当前手持鱼竿（原版 FishingHook 构造时读取 luck/lureSpeed）。
+	// FishingFishAngle 是靠近阶段鱼群绕浮标游动的角度（原版 fishAngle，
+	// 单位度）；FishingOnGround 近似原版 onGround，用于收杆耐久分档。
 	Fishing             bool
 	FishingInWater      bool
 	FishingWait         int
 	FishingApproach     int
 	FishingBite         int
 	FishingLure         int32
+	FishingLuck         int32
+	FishingFishAngle    float64
+	FishingOnGround     bool
 	FishingHookedItem   int32
 	FishingHookedMob    int32
 	FishingHookedPlayer int32
@@ -1010,7 +1017,9 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	for _, particle := range fishingParticles {
 		s.broadcastToNearby(particle.dim,
-			protocol.EncodeLevelParticles(particle.x, particle.y, particle.z, 0.25, 0.25, 0.25, 0.1, 2, particle.id, false),
+			protocol.EncodeLevelParticles(particle.x, particle.y, particle.z,
+				particle.distX, particle.distY, particle.distZ,
+				particle.speed, particle.count, particle.id, false),
 			particle.x, particle.z, players)
 	}
 	for _, hit := range hits {
