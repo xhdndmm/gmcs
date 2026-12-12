@@ -24,8 +24,9 @@ import (
 // 返回打开人数）——那是方块自身的红石发射值，不改变比较器输出；本文件断言
 // 打开/关闭窗口不会改变比较器读取的填充度信号。
 //
-// 未验证项：gmcs 未实现陷阱箱打开时向相邻方块供电（本功能只覆盖比较器读取），
-// 也未实现双箱（type=left/right）合并库存，因此双陷阱箱的比较器读数未对拍。
+// 陷阱箱打开时向相邻方块/红石供电由 containers.go 的 updateTrappedChestSignal
+// 在观察者数量变化时触发（已由 TestF22ContTrappedChestOpenPowersNeighbors 覆盖）；
+// 未实现双箱（type=left/right）合并库存，因此双陷阱箱的比较器读数未对拍。
 
 const (
 	trappedChestBlockName = "minecraft:trapped_chest"

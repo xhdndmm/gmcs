@@ -306,8 +306,8 @@ func replaceableForPlacement(state uint16) bool {
 // 花、火、水、岩浆、藤蔓等）且手持物品不是该方块本身。
 //
 // 因此“在雪层上放石头”应当替换雪层并在雪的位置放置，而不是把方块放到
-// 雪上方一格；手持雪物品点击雪层时原版增加层数（gmcs 未实现层数增长），
-// 这里保持“放到上方”的既有行为。
+// 雪上方一格；手持雪物品点击雪层时按原版 SnowLayerBlock.canBeReplaced /
+// getStateForPlacement 增加层数（见 tryStackSnowLayer）。
 func replaceableClickedBlock(state uint16, heldName string) bool {
 	if state == world.AirBlock {
 		return false
@@ -318,6 +318,44 @@ func replaceableClickedBlock(state uint16, heldName string) bool {
 	if name, ok := registry.BlockNameByState(state); ok && name == heldName {
 		return false
 	}
+	return true
+}
+
+// snowLayerStackingItem 报告手持物品能否叠高雪层。
+//
+// 原版依据：SnowLayerBlock.canBeReplaced 在手持雪层物品（minecraft:snow）
+// 且 layers < 8 时允许直接替换，getStateForPlacement 返回 layers + 1。
+// 任务额外指定雪球与雪块也可叠层（原版这两种物品不能叠雪层），因此这里
+// 把三者都接受，属任务约定的放宽行为；非雪物品不受影响。
+func snowLayerStackingItem(name string) bool {
+	switch name {
+	case "minecraft:snow", "minecraft:snowball", "minecraft:snow_block":
+		return true
+	}
+	return false
+}
+
+// tryStackSnowLayer 处理“手持雪球/雪块点击雪层叠高一层”：
+// 只在点击位置本身是 layers < 8 的雪层、且未潜行时生效；成功时写入
+// layers+1、广播方块更新并消耗 1 个手持物品。返回 true 表示已处理。
+// 雪层达到 8 层或手持非雪物品时返回 false，交回通用放置流程。
+func (s *Server) tryStackSnowLayer(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16, heldName string) bool {
+	if player.sneaking || !snowLayerStackingItem(heldName) {
+		return false
+	}
+	layers, ok := snowLayerCount(current)
+	if !ok || layers >= snowMaxLayers {
+		return false
+	}
+	next, ok := snowLayerState(layers + 1)
+	if !ok {
+		return false
+	}
+	if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	s.consumeHeldItem(player)
 	return true
 }
 

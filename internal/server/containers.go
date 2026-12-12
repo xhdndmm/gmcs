@@ -344,6 +344,9 @@ func (s *Server) registerViewer(dim world.Dimension, x, y, z int, def *container
 	// 重新登记观察者时丢弃旧属性记录：新窗口必须重新收到全部属性。
 	delete(container.windowProperties, player)
 	container.mu.Unlock()
+	// 陷阱箱打开时向相邻方块/红石供电（原版 ChestBlockEntity.startOpen →
+	// level.updateNeighborsAt，TrappedChestBlock.getSignal 读取打开人数）。
+	s.updateTrappedChestSignal(dim, [3]int{x, y, z})
 	return container
 }
 
@@ -564,6 +567,11 @@ func (s *Server) closeContainer(player *session, sendClose bool) {
 	}
 	if !closed && container.vehicle == nil && container.mob == nil && container.merchant == nil {
 		s.broadcastContainerAction(container, false, nil)
+	}
+	// 最后一个观察者离开时陷阱箱停止供电：原版 ChestBlockEntity.stopOpen 同样
+	// 调用 level.updateNeighborsAt 让相邻红石重新读取 getSignal。
+	if empty && !closed && container.vehicle == nil && container.mob == nil && container.merchant == nil {
+		s.updateTrappedChestSignal(container.dim, container.pos)
 	}
 }
 
@@ -1847,6 +1855,21 @@ func (c *bookshelfTransferCommit) close() {
 	if !c.locked {
 		c.server.containerTransferMu.Unlock()
 	}
+}
+
+// updateTrappedChestSignal 在陷阱箱观察者数量变化后刷新相邻红石：
+// 原版 ChestBlockEntity.startOpen/stopOpen 调用 level.updateNeighborsAt(pos, block)，
+// 相邻红石线/二极管因此重新查询 TrappedChestBlock.getSignal（打开人数 > 0 → 15）。
+func (s *Server) updateTrappedChestSignal(dim world.Dimension, pos [3]int) {
+	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	name, ok := s.blockNameOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
+	if !ok || name != "minecraft:trapped_chest" {
+		return
+	}
+	s.updateRedstoneAround(dim, pos[0], pos[1], pos[2])
 }
 
 // trappedChestOpen 报告指定位置的陷阱箱是否有玩家打开窗口。原版

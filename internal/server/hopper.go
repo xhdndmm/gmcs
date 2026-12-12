@@ -676,6 +676,12 @@ const (
 	// 只接受 bookshelf_books 标签物品、每槽 1 本；任意面可插入/抽出
 	// （原版未重写 getSlotsForFace，使用 Container 的默认全槽位规则）。
 	transferChiseledBookshelf
+	// transferJukebox 是唱片机（原版 JukeboxBlockEntity）：单槽、每槽 1 张，
+	// 只接受音乐唱片（近似原版 JUKEBOX_PLAYABLE 组件判定）；任意面可插入/抽出。
+	transferJukebox
+	// transferLectern 是讲台（原版 LecternBlockEntity）：单槽、每槽 1 本，
+	// 只接受 lectern_books 标签物品；任意面可插入/抽出。
+	transferLectern
 )
 
 // transferSlotIndices 是槽位下标表（供箱子类/漏斗返回全部槽位）。
@@ -756,9 +762,10 @@ func (t *transferTarget) full(dir string) bool {
 }
 
 // slotStackLimit 返回目标槽位的堆叠上限（原版 Container.getMaxStackSize）：
-// 雕纹书架每槽 1 本，其余容器按物品自身上限。
+// 雕纹书架每槽 1 本、唱片机每槽 1 张、讲台每槽 1 本，其余容器按物品自身上限。
 func (t *transferTarget) slotStackLimit(index int) int32 {
-	if t.kind == transferChiseledBookshelf {
+	switch t.kind {
+	case transferChiseledBookshelf, transferJukebox, transferLectern:
 		return 1
 	}
 	return t.items[index].MaxStack()
@@ -840,6 +847,20 @@ func (t *transferTarget) canPlace(index int, stack item.Stack) bool {
 		// 原版 ChiseledBookShelfBlockEntity.canPlaceItem：只接受 bookshelf_books
 		// 标签物品（槽位堆叠上限 1 由 slotStackLimit 负责）。
 		return registry.ItemInTag(bookshelfBooksTag, stack.ItemID)
+	case transferJukebox:
+		// 原版 JukeboxBlockEntity.canPlaceItem 按 JUKEBOX_PLAYABLE 数据组件判定；
+		// gmcs 未解析该组件，按“物品名是 music_disc_*”近似（可用歌曲见
+		// jukeboxSongName）。
+		name, ok := registry.ItemName(stack.ItemID)
+		if !ok {
+			return false
+		}
+		_, ok = jukeboxSongName(name)
+		return index == 0 && ok
+	case transferLectern:
+		// 原版 LecternBlockEntity.canPlaceItem：只接受 lectern_books 标签
+		// （成书/书与笔），每槽 1 本由 slotStackLimit 负责。
+		return index == 0 && isLecternBook(stack)
 	}
 	return true
 }

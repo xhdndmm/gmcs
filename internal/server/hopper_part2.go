@@ -54,6 +54,10 @@ func (s *Server) acquireTransferTargetInternal(dim world.Dimension, pos [3]int, 
 		}
 		hopper.mu.Unlock()
 		return target
+	case name == jukeboxBlockName:
+		return s.acquireJukeboxTarget(dim, pos, locked)
+	case name == lecternBlockName:
+		return s.acquireLecternTarget(dim, pos, locked)
 	case s.furnaceKindOfName(name):
 		furnace := s.registerFurnace(dim, pos[0], pos[1], pos[2])
 		if furnace == nil {
@@ -359,6 +363,186 @@ func orientHopperPlacement(clickedFace int) (uint16, bool) {
 		"enabled": "true",
 	})
 	return state, ok
+}
+
+// acquireJukeboxTarget 以快照事务方式获取唱片机的单槽内容（原版
+// JukeboxBlockEntity 实现 Container，漏斗可从任意面插入/抽出）。
+// 与箱子类方块实体事务一样用 containerTransferMu 串行化读写。
+func (s *Server) acquireJukeboxTarget(dim world.Dimension, pos [3]int, locked bool) *transferTarget {
+	w := s.worldFor(dim)
+	if w == nil {
+		return nil
+	}
+	if !locked {
+		s.containerTransferMu.Lock()
+	}
+	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
+	if err != nil {
+		if !locked {
+			s.containerTransferMu.Unlock()
+		}
+		return nil
+	}
+	disc := item.Empty()
+	if len(entity.Items) > 0 {
+		disc = stackFromContainer(entity.Items[0])
+	}
+	return &transferTarget{
+		kind:  transferJukebox,
+		items: []item.Stack{disc},
+		inner: &jukeboxTransferCommit{server: s, dim: dim, pos: pos, locked: locked},
+	}
+}
+
+// jukeboxTransferCommit 把唱片机事务写回方块实体与方块状态。
+// 原版 JukeboxBlockEntity.setItem 在内容变化后更新 has_record 与邻居红石；
+// 这里按空/非空同步播放与世界事件（具体触发点未逐字节核对，属近似）。
+// 物品数据组件的网络负载未映射到 NBT，方块实体仅保留物品 ID/数量。
+type jukeboxTransferCommit struct {
+	server *Server
+	dim    world.Dimension
+	pos    [3]int
+	locked bool
+}
+
+func (c *jukeboxTransferCommit) apply(target *transferTarget) {
+	disc := item.Empty()
+	if len(target.items) > 0 {
+		disc = target.items[0]
+	}
+	w := c.server.worldFor(c.dim)
+	if w == nil {
+		return
+	}
+	// 事务提交前重新校验方块：并发破坏/替换后不能把方块实体或状态写回原地。
+	if name, ok := c.server.blockNameOf(w.BlockAtNoLoad(c.pos[0], c.pos[1], c.pos[2])); !ok || name != jukeboxBlockName {
+		return
+	}
+	if disc.IsEmpty() {
+		if err := w.RemoveBlockEntity(c.pos[0], c.pos[1], c.pos[2]); err != nil {
+			slog.Error("清除唱片机方块实体失败", "x", c.pos[0], "y", c.pos[1], "z", c.pos[2], "error", err)
+			return
+		}
+	} else {
+		typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", jukeboxBlockName)
+		if !ok {
+			return
+		}
+		if err := w.SetBlockEntity(c.pos[0], c.pos[1], c.pos[2], world.BlockEntity{
+			TypeID: typeID,
+			Items:  []world.ContainerItem{containerItemFromStack(disc)},
+		}); err != nil {
+			slog.Error("写回唱片机内容失败", "x", c.pos[0], "y", c.pos[1], "z", c.pos[2], "error", err)
+			return
+		}
+	}
+	if state, ok := jukeboxState(!disc.IsEmpty()); ok {
+		if w.SetBlockLoaded(c.pos[0], c.pos[1], c.pos[2], state) {
+			c.server.broadcastBlockUpdate(c.dim, c.pos[0], c.pos[1], c.pos[2], int32(state))
+		}
+	}
+	if disc.IsEmpty() {
+		c.server.broadcastWorldEvent(c.dim, c.pos, levelEventStopJukeboxSong, 0)
+	} else if itemName, ok := registry.ItemName(disc.ItemID); ok {
+		if song, ok := jukeboxSongName(itemName); ok {
+			if songID, ok := registry.SyncEntryID("minecraft:jukebox_song", song); ok {
+				c.server.broadcastWorldEvent(c.dim, c.pos, levelEventPlayJukeboxSong, songID)
+			}
+		}
+	}
+	c.server.updateRedstoneAround(c.dim, c.pos[0], c.pos[1], c.pos[2])
+}
+
+func (c *jukeboxTransferCommit) setHopperCooldown(int64) {}
+
+func (c *jukeboxTransferCommit) close() {
+	if !c.locked {
+		c.server.containerTransferMu.Unlock()
+	}
+}
+
+// lecternBlockName 是讲台方块名；讲台方块实体类型同名。
+const lecternBlockName = "minecraft:lectern"
+
+// acquireLecternTarget 以快照事务方式获取讲台的单槽内容（原版
+// LecternBlockEntity 实现 Container，漏斗可从任意面插入/抽出）。
+func (s *Server) acquireLecternTarget(dim world.Dimension, pos [3]int, locked bool) *transferTarget {
+	w := s.worldFor(dim)
+	if w == nil {
+		return nil
+	}
+	if !locked {
+		s.containerTransferMu.Lock()
+	}
+	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
+	if err != nil {
+		if !locked {
+			s.containerTransferMu.Unlock()
+		}
+		return nil
+	}
+	book := item.Empty()
+	if len(entity.Items) > 0 {
+		book = stackFromContainer(entity.Items[0])
+	}
+	return &transferTarget{
+		kind:  transferLectern,
+		items: []item.Stack{book},
+		inner: &lecternTransferCommit{server: s, dim: dim, pos: pos, locked: locked},
+	}
+}
+
+// lecternTransferCommit 把讲台事务写回方块实体与 has_book 方块状态；
+// 内容变化同样需要刷新比较器（原版 LecternBlockEntity.getRedstoneSignal）。
+type lecternTransferCommit struct {
+	server *Server
+	dim    world.Dimension
+	pos    [3]int
+	locked bool
+}
+
+func (c *lecternTransferCommit) apply(target *transferTarget) {
+	book := item.Empty()
+	if len(target.items) > 0 {
+		book = target.items[0]
+	}
+	w := c.server.worldFor(c.dim)
+	if w == nil {
+		return
+	}
+	// 事务提交前重新校验方块：并发破坏/替换后不能把方块实体或状态写回原地。
+	if name, ok := c.server.blockNameOf(w.BlockAtNoLoad(c.pos[0], c.pos[1], c.pos[2])); !ok || name != lecternBlockName {
+		return
+	}
+	typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", lecternBlockName)
+	if !ok {
+		return
+	}
+	entity, err := w.BlockEntityAt(c.pos[0], c.pos[1], c.pos[2])
+	if err != nil {
+		return
+	}
+	entity.TypeID = typeID
+	entity.LecternPage = 0
+	if book.IsEmpty() {
+		entity.Items = nil
+	} else {
+		entity.Items = []world.ContainerItem{containerItemFromStack(book)}
+	}
+	if err := w.SetBlockEntity(c.pos[0], c.pos[1], c.pos[2], entity); err != nil {
+		slog.Error("写回讲台内容失败", "x", c.pos[0], "y", c.pos[1], "z", c.pos[2], "error", err)
+		return
+	}
+	c.server.setLecternBlockHasBook(c.dim, c.pos, !book.IsEmpty())
+	c.server.updateRedstoneAround(c.dim, c.pos[0], c.pos[1], c.pos[2])
+}
+
+func (c *lecternTransferCommit) setHopperCooldown(int64) {}
+
+func (c *lecternTransferCommit) close() {
+	if !c.locked {
+		c.server.containerTransferMu.Unlock()
+	}
 }
 
 // acquireVehicleTransfer 以快照事务方式获取矿车库存。箱子矿车 27 格、

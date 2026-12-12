@@ -686,15 +686,21 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	placeX := use.X + offset[0]
 	placeY := use.Y + offset[1]
 	placeZ := use.Z + offset[2]
-	if _, ok := world.SectionIndex(placeY); !ok {
-		return
-	}
 	stack := player.inventory.Get(player.selectedHotbarSlot())
 	if stack.IsEmpty() {
 		return
 	}
 	name, ok := registry.ItemName(stack.ItemID)
 	if !ok {
+		return
+	}
+	// 雪层叠加：手持雪球/雪块（及雪层物品）点击未满 8 层的雪层时增加
+	// layers，而不是把新方块放到雪层上方（见 tryStackSnowLayer 的原版说明）。
+	// 放在相邻格边界检查之前：在世界顶层的雪层上叠层不需要上方有空间。
+	if s.tryStackSnowLayer(player, w, dim, use, current, name) {
+		return
+	}
+	if _, ok := world.SectionIndex(placeY); !ok {
 		return
 	}
 	// 原版 BlockPlaceContext.getClickedPos：点击的方块可被替换时（雪层、
