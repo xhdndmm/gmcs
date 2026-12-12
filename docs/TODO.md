@@ -19,6 +19,27 @@
 
 ## 已完成
 
+### 1.58 钓鱼/载具/红石/附魔二十项（2026-12-13）
+
+- **钓鱼（5）**：靠近阶段鱼群粒子；宝藏随机附魔池；抛竿时捕获海之眷顾/
+  鱼饵；鱼竿 0/1/2/3/5 分档耐久；open_water 5×5×4 与流动水/waterlogged
+  边界。
+- **载具（5）**：船/矿车推动玩家与生物；坡道与上下平轨/弯轨衔接；载具
+  40 点受击耐久与创造模式无掉落；普通船双乘客座位；载具速度/OnGround
+  与漏斗矿车库存持久化。
+- **红石（5）**：信号源集合补齐；二极管 TickPriority 三档；校准幽匿
+  传感器输入面不输出；活塞不推动旁观者/方块实体；相关回归测试。
+- **附魔（5）**：穿刺近战伤害；冰霜行者免疫 hot_floor；Wind Burst 冲量/
+  击退/音效粒子；Quick Charge 线性冷却；荆棘每件独立掷骰与耐久损耗。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/protocol
+./internal/registry ./internal/world/vanilla`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）
+320s 通过；`test-groups.py --verify` 退出 0。未运行完整 `-race`
+（本机 cgo/GCC 不可用）。
+
+## 已完成
+
 ### 1.57 实体交互二十项批次（2026-12-13）
 
 - **Copper Golem（5）**：铜箱子取物最多 16 件；投递目标修正为木箱/陷阱箱；
