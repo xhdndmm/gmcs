@@ -1298,12 +1298,6 @@ func happyGhastHarnessMetadata(id int32, harnessed bool) []byte {
 	return protocol.EncodeEntityMetadataBool(id, 17, harnessed)
 }
 
-// striderSaddleMetadata 返回炽足兽 Saddle 同步包。原版 Strider 的
-// DATA_SADDLE 是布尔元数据索引 18（反编译 dah.cB）。
-func striderSaddleMetadata(id int32, saddled bool) []byte {
-	return protocol.EncodeEntityMetadataBool(id, 18, saddled)
-}
-
 // camelDashMetadataIndex 是 1.21.11 Camel.DASH 的同步元数据索引；
 // 由官方服务端 jar 反射导出（cty.cz = 18，serializer = boolean）。
 const camelDashMetadataIndex = 18
@@ -1457,8 +1451,8 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Kind == mobHappyGhast && m.Saddle {
 		packets = append(packets, happyGhastHarnessMetadata(m.ID, true))
 	}
-	if m.Kind == mobStrider && m.Saddle {
-		packets = append(packets, striderSaddleMetadata(m.ID, true))
+	if m.Kind == mobStrider && m.StriderCold {
+		packets = append(packets, striderSuffocatingMetadata(m.ID, true))
 	}
 	if mobHasChestKind(m.Kind) && m.Chest {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(
@@ -1476,6 +1470,13 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if isHorseJumpMob(m.Kind) && m.HorseStanding {
 		packets = append(packets, horseStandingMetadata(m.ID, true))
+	}
+	if m.Kind == mobWolf {
+		// 迟到跟踪的玩家需要当前生命值（原版客户端据此计算尾巴角度）与
+		// gmcs 扩展的尾巴角度字段。
+		packets = append(packets,
+			wolfHealthMetadata(m),
+			protocol.EncodeEntityMetadataFloat(m.ID, wolfTailAngleMetadataIndex, wolfTailAngle(m)))
 	}
 	if isTamableMob(m.Kind) {
 		var flags byte
@@ -1918,6 +1919,11 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		configure(m)
 		m.PrevHealth = m.Health
 	}
+	if m.Kind == mobWolf {
+		// 生成包已携带当前生命值与尾巴角度，记录快照避免首 tick 重复广播。
+		m.WolfTailAngleSynced = wolfTailAngle(m)
+		m.WolfHealthSynced = m.Health
+	}
 	if m.Kind == mobVillager {
 		// 生成包已经携带当前职业/等级；记录快照避免 tickMobs 重复广播。
 		m.VillagerProfessionSynced = m.Profession
@@ -2155,6 +2161,19 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	// Wither 半血后的护甲阶段按倍率减伤。
 	damage *= mobDamageMultiplier(m)
 	m.Health -= damage
+	// 玩家攻击村民时写入简化 gossip；下一次 tickMobs 检查村庄条件。
+	if m.Kind == mobVillager && m.Health > 0 {
+		s.recordVillagerGossipLocked(m, player.name)
+	}
+	// 狼的生命值与尾巴角度随伤害变化，玩家近战路径同样立即同步。
+	if m.Kind == mobWolf && m.Health > 0 {
+		if packet := wolfHealthUpdateLocked(m); packet != nil {
+			packets = append(packets, packet)
+		}
+		if packet := wolfTailAngleUpdateLocked(m); packet != nil {
+			packets = append(packets, packet)
+		}
+	}
 	// 荆棘：被近战攻击的生物按护甲上的荆棘等级概率把伤害反弹给攻击者
 	// （原版 post_attack；反弹在解锁后结算，用 minecraft:thorns 伤害类型）。
 	thornsReflect := s.mobThornsReflect(m)

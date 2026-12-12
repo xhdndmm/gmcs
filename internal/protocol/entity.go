@@ -379,6 +379,17 @@ func EncodeEntityMetadataOptionalInt(id int32, index uint8, value *int32) []byte
 	return append(packet, 0xFF)
 }
 
+// EntityMetadataLivingHealthIndex 是 LivingEntity health 字段（索引 9，
+// float）。原版客户端用该值计算狼尾巴角度等表现；gmcs 只对狼发送该字段，
+// 让原版客户端的 Wolf.getTailAngle() 能随伤害/治疗更新。
+const EntityMetadataLivingHealthIndex = 9
+
+// EntityMetadataStriderSuffocatingIndex 是 1.21.11 Strider.DATA_SUFFOCATING
+// 的索引：Entity 0–7、LivingEntity 8–14、Mob 15、AgeableMob 16、Animal 无
+// 字段；Strider 先注册 DATA_BOOST_TIME（17），再注册 DATA_SUFFOCATING（18）。
+// 布尔值为 true 时客户端播放颤抖动画，原版同时对移动速度应用 -34% 修饰。
+const EntityMetadataStriderSuffocatingIndex = 18
+
 // EntityMetadataSlimeSizeIndex 是史莱姆/岩浆怪 Size 字段（索引 16，VarInt）。
 const EntityMetadataSlimeSizeIndex = 16
 

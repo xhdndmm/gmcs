@@ -139,13 +139,13 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 			player.syncInventorySlot(slot)
 		}
 		// 猪鞍/快乐恶魂挽具是实体同步元数据；其他可骑乘生物暂不发送
-		// 专用装备元数据。
+		// 专用装备元数据。1.21.11 的炽足兽鞍走 EquipmentSlot.SADDLE
+		// （协议槽 7），gmcs 的 Set Equipment 只覆盖 0–6；索引 18 已是
+		// DATA_SUFFOCATING，不能再用它冒充鞍。
 		if m.Kind == mobPig {
 			s.broadcastToNearby(dim, pigSaddleMetadata(id, true), x, z, s.playerSnapshot())
 		} else if m.Kind == mobHappyGhast {
 			s.broadcastToNearby(dim, happyGhastHarnessMetadata(id, true), x, z, s.playerSnapshot())
-		} else if m.Kind == mobStrider {
-			s.broadcastToNearby(dim, striderSaddleMetadata(id, true), x, z, s.playerSnapshot())
 		}
 		return true
 	}
