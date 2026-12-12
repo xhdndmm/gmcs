@@ -533,12 +533,11 @@ func (s *Server) setDisplayCommandField(entity commandEntity, key, value, action
 			}
 		}
 	case "billboard":
-		var parsed int
-		parsed, err = parseCommandInt(value)
-		if err != nil || parsed < 0 || parsed > 3 {
+		parsed, parseErr := parseCommandUint8(value)
+		if parseErr != nil || parsed > 3 {
 			err = fmt.Errorf("billboard 数值无效：%s", value)
 		} else {
-			d.Billboard = byte(parsed)
+			d.Billboard = parsed
 		}
 	case "brightness":
 		err = setInt(&d.Brightness, -1, 1<<30)
@@ -595,20 +594,22 @@ func (s *Server) setDisplayCommandField(entity commandEntity, key, value, action
 	case "background":
 		err = setInt(&d.TextBackground, -0x80000000, 0x7FFFFFFF)
 	case "text_opacity":
-		var parsed int
-		parsed, err = parseCommandInt(value)
-		if err != nil || parsed < -1 || parsed > 255 {
+		parsed, parseErr := parseCommandInt(value)
+		if parseErr != nil || parsed < -1 || parsed > 255 {
+			err = fmt.Errorf("text_opacity 数值无效：%s", value)
+		} else if parsed == -1 {
+			d.TextOpacity = 255
+		} else if value8, parseErr := parseCommandUint8(value); parseErr != nil {
 			err = fmt.Errorf("text_opacity 数值无效：%s", value)
 		} else {
-			d.TextOpacity = byte(parsed)
+			d.TextOpacity = value8
 		}
 	case "see_through":
-		var parsed int
-		parsed, err = parseCommandInt(value)
-		if err != nil || (parsed != 0 && parsed != 1) {
+		parsed, parseErr := parseCommandUint8(value)
+		if parseErr != nil || parsed > 1 {
 			err = fmt.Errorf("see_through 只能是 0/1")
 		} else {
-			d.TextSeeThrough = byte(parsed)
+			d.TextSeeThrough = parsed
 		}
 	case "item":
 		if d.Kind != displayItem {
@@ -625,12 +626,11 @@ func (s *Server) setDisplayCommandField(entity commandEntity, key, value, action
 			}
 		}
 	case "item_display":
-		var parsed int
-		parsed, err = parseCommandInt(value)
-		if err != nil || parsed < 0 || parsed > 3 {
+		parsed, parseErr := parseCommandUint8(value)
+		if parseErr != nil || parsed > 3 {
 			err = fmt.Errorf("item_display 数值无效：%s", value)
 		} else {
-			d.ItemDisplay = byte(parsed)
+			d.ItemDisplay = parsed
 		}
 	case "block_state":
 		if d.Kind != displayBlock {
@@ -696,6 +696,18 @@ func parseCommandInt32(value string) (int32, error) {
 		return 0, fmt.Errorf("整数无效：%s", value)
 	}
 	return int32(parsed), nil
+}
+
+// parseCommandUint8 直接按 8 位无符号整数解析，避免 Atoi 的 int 到 uint8
+// 窄化；用于 billboard、text_opacity、pose 等离散字段。
+func parseCommandUint8(value string) (uint8, error) {
+	value = strings.TrimSpace(value)
+	value = strings.TrimSuffix(strings.TrimSuffix(value, "b"), "s")
+	parsed, err := strconv.ParseUint(value, 10, 8)
+	if err != nil {
+		return 0, fmt.Errorf("整数无效：%s", value)
+	}
+	return uint8(parsed), nil
 }
 
 func setInteractionDimension(value string, target *float32) error {

@@ -655,3 +655,17 @@ func TestParseCommandInt32Bounds(t *testing.T) {
 		}
 	}
 }
+
+func TestParseCommandUint8Bounds(t *testing.T) {
+	for text, want := range map[string]uint8{"0": 0, "5b": 5, "255s": 255} {
+		got, err := parseCommandUint8(text)
+		if err != nil || got != want {
+			t.Fatalf("parseCommandUint8(%q) = %d, %v; want %d", text, got, err, want)
+		}
+	}
+	for _, text := range []string{"-1", "256", "300b", "1.5"} {
+		if _, err := parseCommandUint8(text); err == nil {
+			t.Fatalf("parseCommandUint8(%q) 应拒绝超出 uint8/非整数", text)
+		}
+	}
+}

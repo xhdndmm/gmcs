@@ -671,14 +671,14 @@ func (s *Server) setMannequinCommandField(entity commandEntity, key, value, acti
 			err = fmt.Errorf("main_hand 必须是 left/right 或 0/1")
 		}
 	case "pose":
-		var parsed int
-		parsed, err = parseCommandInt(value)
-		if err != nil {
+		parsed, parseErr := parseCommandUint8(value)
+		if parseErr != nil {
+			err = parseErr
 			break
 		}
 		switch parsed {
 		case 0, 1, 2, 3, 5:
-			m.MannequinPose = byte(parsed)
+			m.MannequinPose = parsed
 		default:
 			err = fmt.Errorf("pose 只支持 0(standing)、1(fall_flying)、2(sleeping)、3(swimming)、5(crouching)")
 		}
@@ -762,11 +762,11 @@ func parseMannequinHiddenLayers(value string) (byte, error) {
 		}
 		return mask, nil
 	}
-	parsed, err := parseCommandInt(value)
-	if err != nil || parsed < 0 || parsed > 0x7F {
+	parsed, err := parseCommandUint8(value)
+	if err != nil || parsed > 0x7F {
 		return 0, fmt.Errorf("hidden_layers 必须是 0–127 或层名列表")
 	}
-	return byte(parsed), nil
+	return parsed, nil
 }
 
 func parseMannequinProfile(value string) (string, [16]byte, error) {
