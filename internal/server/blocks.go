@@ -115,6 +115,11 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 		case vaultBlockName:
 			s.removeVault(dim, x, y, z)
 		}
+		// 告示牌：删除方块实体与运行时样式，避免文本残留在已破坏位置
+		// （原版 Level.setBlock 随方块移除旧方块实体）。
+		if registry.IsSignName(name) {
+			s.removeSignBlockEntity(dim, w, [3]int{x, y, z})
+		}
 	}
 	// 活塞基座/活塞头联动：破坏基座时头部消失；破坏头部时基座被移除
 	// （原版 PistonHeadBlock 与 PistonBaseBlock 的行为）。
@@ -479,6 +484,12 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	w := s.worldFor(dim)
 	// 打火石点燃下界传送门 / 末影之眼填充末地传送门框（不受潜行影响）。
 	current := w.BlockAtNoLoad(use.X, use.Y, use.Z)
+	// 告示牌：原版 ServerPlayerGameMode.useItemOn 先执行方块 useItemOn/
+	// useWithoutItem，再执行物品 useOn；潜行且手持物品时跳过方块交互
+	// （由 tryUseSign 自行判断）。
+	if s.tryUseSign(player, w, dim, use, current) {
+		return
+	}
 	if held := player.inventory.Get(player.selectedHotbarSlot()); !held.IsEmpty() {
 		if heldName, ok := registry.ItemName(held.ItemID); ok {
 			switch heldName {
@@ -976,6 +987,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		player.inventory.Set(slot, stack)
 		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
 	}
+	// 告示牌：放置成功后打开正面编辑器（原版 SignItem.updateCustomBlockEntityTag
+	// → SignBlock.openTextEdit(front=true)）。
+	s.openSignEditorAfterPlacement(player, dim, [3]int{placeX, placeY, placeZ}, state)
 	advancementTriggerPlacedBlock(s, player, dim, placeX, placeY, placeZ,
 		w.BlockAtNoLoad(placeX, placeY, placeZ), placedStack)
 	// 雕刻南瓜/南瓜灯放在两块雪块上会生成雪傀儡（原版 CarvedPumpkinBlock.onPlace）。

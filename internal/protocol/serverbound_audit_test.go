@@ -325,6 +325,12 @@ var serverboundPackets = []serverboundPacket{
 		verifiedBy: []string{"TestParseSetCreativeSlot", "TestServerboundLayoutAllocationLimits"},
 	},
 	{
+		constName: "PlayServerboundPacketIDSignUpdate", id: 0x3B, stage: "play",
+		parse: "ParseSignUpdate", handler: "server.handleSignUpdate", completeness: "full",
+		note:       "BlockPos（打包 int64）、isFrontText 布尔、4 行各 ≤384 个 UTF-16 code unit（readUtf(384)）；四行之后拒绝尾随字节。提交时服务端另行校验编辑者 UUID、蜡封与交互距离（见 handleSignUpdate）。",
+		verifiedBy: []string{"TestF31SignParseSignUpdateLayout"},
+	},
+	{
 		constName: "PlayServerboundPacketIDSwingArm", id: 0x3C, stage: "play",
 		parse: "ParseSwingArm", handler: "server.broadcastSwing", completeness: "full",
 		note: "hand 字段解析并校验 0/1；广播按 hand 保留手臂：主手 → Animate 动画 0，" +
@@ -391,6 +397,7 @@ var serverboundConstantIDs = map[string]int32{
 	"PlayServerboundPacketIDSetBeacon":                PlayServerboundPacketIDSetBeacon,
 	"PlayServerboundPacketIDSetCarriedItem":           PlayServerboundPacketIDSetCarriedItem,
 	"PlayServerboundPacketIDSetCreativeSlot":          PlayServerboundPacketIDSetCreativeSlot,
+	"PlayServerboundPacketIDSignUpdate":               PlayServerboundPacketIDSignUpdate,
 	"PlayServerboundPacketIDSwingArm":                 PlayServerboundPacketIDSwingArm,
 	"PlayServerboundPacketIDUseItemOn":                PlayServerboundPacketIDUseItemOn,
 	"PlayServerboundPacketIDUseItem":                  PlayServerboundPacketIDUseItem,

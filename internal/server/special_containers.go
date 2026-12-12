@@ -6,6 +6,8 @@ package server
 
 import (
 	"math"
+	"strconv"
+	"strings"
 	"sync"
 
 	"gmcs/internal/item"
@@ -1189,5 +1191,587 @@ func snapshotBacking(backing slotBacking) []item.Stack {
 func applyWorking(backing slotBacking, start int, working []item.Stack) {
 	for i := start; i < len(working); i++ {
 		backing.Set(i, working[i])
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 告示牌（Sign）
+// ---------------------------------------------------------------------------
+//
+// 原版依据（1.21.11 反编译）：
+//   - SignBlock.useItemOn：手持染料/发光墨囊/蜜脾时走 SignApplicator；
+//     蜡封 / 他人正在编辑时返回 PASS。
+//   - SignBlock.useWithoutItem：蜡封时播放 getSignInteractionFailedSoundEvent 并
+//     CONSUME；否则在 mayBuild 且没有其他编辑者时 openTextEdit。
+//   - SignBlock.openTextEdit：先发 Block Update，再发 Open Sign Editor。
+//   - SignBlockEntity.updateSignText：校验 isWaxed、编辑者 UUID 与 level 后写入
+//     文本；markUpdated 发送 Block Update + Block Entity Data（flags=3）。
+//   - SignBlockEntity.saveAdditional：front_text/back_text 的 messages、color、
+//     has_glowing_text 与根字段 is_waxed。
+//
+// 近似（受本批“不改存档格式”约束）：颜色、发光、蜡封与“谁在编辑”保存在本
+// 文件的运行时表中，不写入 world.BlockEntity 的存储负载；服务器重启后这些
+// 运行时状态丢失（告示牌文本本身仍由现有区块存储持久化）。原版把这些字段
+// 存在方块实体 NBT 中。
+//
+// 原版编辑者 UUID 也存在 SignBlockEntity 中，并由 tick 在玩家走远/离线时清除；
+// 这里改为服务器级运行时表，并在每次打开/提交时复核玩家在线、维度与距离。
+
+// signDefaultColor 是原版 SignText 的默认文本颜色 DyeColor.BLACK（序号 15）。
+const signDefaultColor uint8 = 15
+
+// signTextMeta 是告示牌单侧的文本样式（原版 SignText.color / hasGlowingText）。
+type signTextMeta struct {
+	color   uint8 // DyeColor 序号：0 白 … 15 黑
+	glowing bool
+}
+
+// signState 是一块告示牌的运行时状态：当前编辑者（零 UUID 表示无）与两侧样式。
+type signState struct {
+	editor [16]byte
+	front  signTextMeta
+	back   signTextMeta
+	waxed  bool
+}
+
+// signEditKey 标识一个维度内的告示牌位置。
+type signEditKey struct {
+	dim world.Dimension
+	pos [3]int
+}
+
+// signEditTable 是一台服务器上的告示牌运行时状态表。
+type signEditTable struct {
+	mu    sync.Mutex
+	signs map[signEditKey]*signState
+}
+
+// signEditTables 以 Server 为键保存告示牌运行时状态。Server 结构体定义在
+// server.go 中，本批修改范围不包含该文件（与 leash.go 的绳结表同一做法）。
+var signEditTables sync.Map // map[*Server]*signEditTable
+
+func signEditTableFor(s *Server) *signEditTable {
+	if existing, ok := signEditTables.Load(s); ok {
+		return existing.(*signEditTable)
+	}
+	table := &signEditTable{signs: make(map[signEditKey]*signState)}
+	actual, _ := signEditTables.LoadOrStore(s, table)
+	return actual.(*signEditTable)
+}
+
+func signEditTableIfExists(s *Server) *signEditTable {
+	if existing, ok := signEditTables.Load(s); ok {
+		return existing.(*signEditTable)
+	}
+	return nil
+}
+
+// dropSignEditTable 在服务器关闭/测试清理时释放运行时表。
+func dropSignEditTable(s *Server) {
+	signEditTables.Delete(s)
+}
+
+func newSignState() *signState {
+	meta := signTextMeta{color: signDefaultColor}
+	return &signState{front: meta, back: meta}
+}
+
+func (t *signEditTable) get(key signEditKey) signState {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if state := t.signs[key]; state != nil {
+		return *state
+	}
+	return *newSignState()
+}
+
+func (t *signEditTable) mutate(key signEditKey, fn func(*signState)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	state := t.signs[key]
+	if state == nil {
+		state = newSignState()
+		t.signs[key] = state
+	}
+	fn(state)
+}
+
+func (t *signEditTable) reset(key signEditKey) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.signs, key)
+}
+
+func (t *signEditTable) delete(key signEditKey) {
+	t.reset(key)
+}
+
+// playerByUUID 返回在线会话；没有时返回 nil。
+func (s *Server) playerByUUID(uuid [16]byte) *session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.players[uuid]
+}
+
+// activeSignEditor 返回仍然有效的编辑者 UUID：编辑者已离线、换维度或走远时
+// 清除并返回零 UUID（对应原版 SignBlockEntity.tick 的过期清理）。
+func (s *Server) activeSignEditor(table *signEditTable, key signEditKey, dim world.Dimension, pos [3]int) [16]byte {
+	editor := table.get(key).editor
+	if editor == ([16]byte{}) {
+		return editor
+	}
+	player := s.playerByUUID(editor)
+	stale := player == nil || !player.isJoined() || player.dimensionID() != dim
+	if !stale {
+		stale = !player.withinContainerReach(pos[0], pos[1], pos[2])
+	}
+	if stale {
+		table.mutate(key, func(state *signState) {
+			if state.editor == editor {
+				state.editor = [16]byte{}
+			}
+		})
+		return [16]byte{}
+	}
+	return editor
+}
+
+// signBlockEntityTypeID 返回告示牌方块对应的 block_entity_type 注册表 ID。
+// 普通立式/墙式告示牌共用 minecraft:sign；悬挂告示牌共用
+// minecraft:hanging_sign（1.21.11 注册表）。
+func signBlockEntityTypeID(blockName string) (int32, bool) {
+	typeName := "minecraft:sign"
+	if strings.HasSuffix(blockName, "_hanging_sign") {
+		typeName = "minecraft:hanging_sign"
+	}
+	return registry.StaticEntryID("minecraft:block_entity_type", typeName)
+}
+
+// signFacingYRot 把墙式告示牌的 facing 转成原版 Direction.toYRot() 角度：
+// south=0、west=90、north=180、east=270。
+func signFacingYRot(facing string) (float64, bool) {
+	switch facing {
+	case "south":
+		return 0, true
+	case "west":
+		return 90, true
+	case "north":
+		return 180, true
+	case "east":
+		return 270, true
+	}
+	return 0, false
+}
+
+// signFrontSide 复刻 SignBlockEntity.isFacingFrontText：
+//
+//	angle = atan2(playerZ - (z+0.5), playerX - (x+0.5)) * 180/π - 90
+//	abs(degreesDifference(yRotation, angle)) <= 90 → 正面
+//
+// 立式告示牌用 rotation×22.5°，墙式/悬挂告示牌用 facing。墙式告示牌原版会
+// 用碰撞箱中心而不是方块中心；这里统一取方块中心（位置误差小于半格，属于
+// 本批允许的近似）。状态属性缺失时按正面处理。
+func signFrontSide(state uint16, player *session, pos [3]int) bool {
+	_, props, ok := registry.StateProps(state)
+	if !ok {
+		return true
+	}
+	yRot := 0.0
+	switch {
+	case props["rotation"] != "":
+		rotation, err := strconv.Atoi(props["rotation"])
+		if err != nil {
+			return true
+		}
+		yRot = float64(rotation) * 22.5
+	case props["facing"] != "":
+		facing, ok := signFacingYRot(props["facing"])
+		if !ok {
+			return true
+		}
+		yRot = facing
+	default:
+		return true
+	}
+	x, _, z, _, _ := player.playerPosition()
+	dx := x - (float64(pos[0]) + 0.5)
+	dz := z - (float64(pos[2]) + 0.5)
+	angle := math.Atan2(dz, dx)*180/math.Pi - 90
+	diff := math.Mod(math.Abs(yRot-angle), 360)
+	if diff > 180 {
+		diff = 360 - diff
+	}
+	return diff <= 90
+}
+
+// signTextHasMessage 对应 SignText.hasMessage：任意一行非空才允许染料/发光墨囊。
+func signTextHasMessage(lines [4]string) bool {
+	for _, line := range lines {
+		if line != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// signApplicator 返回手持物品对应的 SignApplicator 类型与染料颜色。
+// kind 取 "dye"、"glow"、"wax"；非告示牌可用物品时 ok=false。
+func signApplicator(stack item.Stack) (kind string, color uint8, ok bool) {
+	name, ok := registry.ItemName(stack.ItemID)
+	if !ok {
+		return "", 0, false
+	}
+	switch name {
+	case "minecraft:glow_ink_sac":
+		return "glow", 0, true
+	case "minecraft:honeycomb":
+		return "wax", 0, true
+	}
+	colorID, ok := dyeColorOf(stack)
+	if !ok {
+		return "", 0, false
+	}
+	return "dye", uint8(colorID), true
+}
+
+// playSignSound 在告示牌中心播放方块类音效；注册表缺失时静默跳过。
+func (s *Server) playSignSound(dim world.Dimension, pos [3]int, soundName string) {
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", soundName)
+	if !ok {
+		return
+	}
+	packet := protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
+		float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5, 1, 1, 0)
+	s.writeToNearbyPlayers(packet, dim, float64(pos[0])+0.5, float64(pos[2])+0.5, nil)
+}
+
+// signColorName 把 DyeColor 序号转成原版 SignText.color 的字符串名（不带
+// minecraft: 前缀与 _dye 后缀）。
+func signColorName(color uint8) string {
+	if int(color) >= len(dyeColorNames) {
+		color = signDefaultColor
+	}
+	name := strings.TrimPrefix(dyeColorNames[color], "minecraft:")
+	return strings.TrimSuffix(name, "_dye")
+}
+
+// appendSignTextNBT 追加一侧的 front_text/back_text 复合体：
+//
+//	{ messages: [4×String], color: String, has_glowing_text: Byte }
+//
+// 1.21.11 的 ComponentSerialization.CODEC 把纯文本编码为 NBT String 本体
+// （不是 JSON 字符串）；这里直接写行文本。
+func appendSignTextNBT(dst []byte, name string, lines [4]string, meta signTextMeta) []byte {
+	dst = append(dst, nbtTagCompound)
+	dst = appendNBTName(dst, name)
+	dst = append(dst, nbtTagList)
+	dst = appendNBTName(dst, "messages")
+	dst = append(dst, nbtTagString)
+	dst = appendInt32(dst, 4)
+	for _, line := range lines {
+		dst = appendNBTStringPayload(dst, line)
+	}
+	dst = appendNBTFieldString(dst, "color", signColorName(meta.color))
+	dst = appendNBTFieldByte(dst, "has_glowing_text", byte(boolByte(meta.glowing)))
+	dst = append(dst, nbtTagEnd)
+	return dst
+}
+
+// encodeSignBlockEntityData 编码告示牌 Block Entity Data 包：
+//
+//	VarInt 0x06、packed BlockPos、VarInt 方块实体类型 ID、网络 NBT。
+//
+// NBT 字段对照 SignBlockEntity.saveAdditional/getUpdateTag：
+// id、x、y、z、front_text、back_text、is_waxed。
+func encodeSignBlockEntityData(typeID int32, pos [3]int, front, back [4]string, state signState) []byte {
+	nbt := []byte{nbtTagCompound}
+	typeName, _ := registry.StaticEntryName("minecraft:block_entity_type", typeID)
+	nbt = appendNBTFieldString(nbt, "id", typeName)
+	nbt = appendNBTFieldInt(nbt, "x", int32(pos[0]))
+	nbt = appendNBTFieldInt(nbt, "y", int32(pos[1]))
+	nbt = appendNBTFieldInt(nbt, "z", int32(pos[2]))
+	nbt = appendSignTextNBT(nbt, "front_text", front, state.front)
+	nbt = appendSignTextNBT(nbt, "back_text", back, state.back)
+	nbt = appendNBTFieldByte(nbt, "is_waxed", byte(boolByte(state.waxed)))
+	nbt = append(nbt, nbtTagEnd)
+
+	packet := protocol.AppendVarInt(nil, int32(protocol.PlayPacketIDBlockEntityData))
+	packet = protocol.AppendInt64(packet, protocol.PackPosition(pos[0], pos[1], pos[2]))
+	packet = protocol.AppendVarInt(packet, typeID)
+	return append(packet, nbt...)
+}
+
+// syncSignBlockEntity 把告示牌完整 NBT 发给同维度附近玩家。原版在
+// markUpdated 中由 level.sendBlockUpdated(..., 3) 触发同样的数据包。
+func (s *Server) syncSignBlockEntity(dim world.Dimension, pos [3]int, blockName string, entity world.BlockEntity, state signState) {
+	typeID, ok := signBlockEntityTypeID(blockName)
+	if !ok {
+		return
+	}
+	packet := encodeSignBlockEntityData(typeID, pos, entity.FrontText, entity.BackText, state)
+	s.writeToNearbyPlayers(packet, dim, float64(pos[0])+0.5, float64(pos[2])+0.5, nil)
+}
+
+// markSignUpdated 广播方块更新并重发方块实体数据（原版 flags=3）。
+func (s *Server) markSignUpdated(dim world.Dimension, pos [3]int, blockState uint16, blockName string, entity world.BlockEntity, state signState) {
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(blockState))
+	s.syncSignBlockEntity(dim, pos, blockName, entity, state)
+}
+
+// beginSignEdit 记录编辑者并按原版 openTextEdit 顺序发送 Block Update 与
+// Open Sign Editor。reset 为 true 时清除该位置旧的运行时样式（新放置的告示牌）。
+func (s *Server) beginSignEdit(player *session, dim world.Dimension, pos [3]int, blockState uint16, front, reset bool) {
+	table := signEditTableFor(s)
+	key := signEditKey{dim: dim, pos: pos}
+	if reset {
+		table.reset(key)
+	}
+	table.mutate(key, func(state *signState) {
+		state.editor = player.uuid
+	})
+	player.tryWrite(protocol.EncodeBlockUpdate(pos[0], pos[1], pos[2], int32(blockState)))
+	player.tryWrite(protocol.EncodeOpenSignEditor(pos[0], pos[1], pos[2], front))
+}
+
+// openSignEditorAfterPlacement 在玩家放置告示牌后打开正面编辑器（原版
+// SignItem.updateCustomBlockEntityTag：没有自定义方块实体数据时 openTextEdit(front=true)）。
+func (s *Server) openSignEditorAfterPlacement(player *session, dim world.Dimension, pos [3]int, blockState uint16) {
+	blockName, ok := s.blockNameOf(blockState)
+	if !ok || !registry.IsSignName(blockName) {
+		return
+	}
+	s.beginSignEdit(player, dim, pos, blockState, true, true)
+}
+
+// tryUseSign 处理告示牌右键：SignApplicator（染料/发光墨囊/蜜脾）或打开编辑器。
+// 返回 true 表示本次交互已被消费。
+func (s *Server) tryUseSign(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16) bool {
+	name, ok := s.blockNameOf(current)
+	if !ok || !registry.IsSignName(name) {
+		return false
+	}
+	pos := [3]int{use.X, use.Y, use.Z}
+	held := player.inventory.Get(player.selectedHotbarSlot())
+	// 原版 ServerPlayerGameMode.useItemOn：潜行且任意一只手非空时跳过方块
+	// useItemOn/useWithoutItem，直接进入物品 useOn（放置等）。
+	if player.sneaking && !held.IsEmpty() {
+		return false
+	}
+	table := signEditTableFor(s)
+	key := signEditKey{dim: dim, pos: pos}
+	state := table.get(key)
+
+	editor := s.activeSignEditor(table, key, dim, pos)
+	if editor != ([16]byte{}) && editor != player.uuid {
+		// 原版 otherPlayerIsEditingSign：不消费，交给后续方块放置路径。
+		return false
+	}
+
+	kind, color, applicator := signApplicator(held)
+
+	// 蜡封告示牌：原版 useWithoutItem 播放交互失败音效并 CONSUME，不打开编辑器。
+	if state.waxed {
+		s.playSignSound(dim, pos, "minecraft:block.waxed_sign.interact_fail")
+		return true
+	}
+
+	if applicator {
+		if s.applySignApplicator(player, w, dim, pos, name, current, kind, color) {
+			return true
+		}
+		// 染料/发光墨囊在空文本或无变化时不应用，继续走 useWithoutItem 打开编辑器。
+	}
+
+	// 冒险模式 mayBuild=false；handleUseItemOn 已在入口拒绝冒险/旁观。
+	if player.gameModeID() != 0 && player.gameModeID() != 1 {
+		return false
+	}
+	front := signFrontSide(current, player, pos)
+	s.beginSignEdit(player, dim, pos, current, front, false)
+	return true
+}
+
+// applySignApplicator 执行原版 SignApplicator.tryApplyToSign。
+// 返回 false 表示这次点击没有产生样式变化（调用方继续打开编辑器）。
+func (s *Server) applySignApplicator(player *session, w *world.World, dim world.Dimension, pos [3]int,
+	blockName string, blockState uint16, kind string, color uint8) bool {
+	table := signEditTableFor(s)
+	key := signEditKey{dim: dim, pos: pos}
+	state := table.get(key)
+	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
+	if err != nil {
+		return false
+	}
+	front := signFrontSide(blockState, player, pos)
+	lines := entity.BackText
+	meta := state.back
+	if front {
+		lines = entity.FrontText
+		meta = state.front
+	}
+
+	switch kind {
+	case "wax":
+		if state.waxed {
+			return false
+		}
+		state.waxed = true
+		table.mutate(key, func(stored *signState) { stored.waxed = true })
+		// 原版 HoneycombItem.tryApplyToSign：setWaxed(true) + LevelEvent 3003。
+		s.markSignUpdated(dim, pos, blockState, blockName, entity, state)
+		s.broadcastWorldEvent(dim, pos, 3003, 0)
+		s.consumeHeldItem(player)
+		return true
+	case "dye":
+		if !signTextHasMessage(lines) || meta.color == color {
+			return false
+		}
+		if front {
+			state.front.color = color
+		} else {
+			state.back.color = color
+		}
+		table.mutate(key, func(stored *signState) {
+			if front {
+				stored.front.color = color
+			} else {
+				stored.back.color = color
+			}
+		})
+		s.markSignUpdated(dim, pos, blockState, blockName, entity, state)
+		s.playSignSound(dim, pos, "minecraft:item.dye.use")
+		s.consumeHeldItem(player)
+		return true
+	case "glow":
+		if !signTextHasMessage(lines) || meta.glowing {
+			return false
+		}
+		if front {
+			state.front.glowing = true
+		} else {
+			state.back.glowing = true
+		}
+		table.mutate(key, func(stored *signState) {
+			if front {
+				stored.front.glowing = true
+			} else {
+				stored.back.glowing = true
+			}
+		})
+		s.markSignUpdated(dim, pos, blockState, blockName, entity, state)
+		s.playSignSound(dim, pos, "minecraft:item.glow_ink_sac.use")
+		s.consumeHeldItem(player)
+		return true
+	}
+	return false
+}
+
+// signStripFormatting 复刻原版 ChatFormatting.stripFormatting：删除 § + 合法
+// 格式码（0-9、a-f、k-o、r，大小写不敏感），防止客户端在告示牌文本里注入
+// 旧式格式码。原版在 ServerGamePacketListenerImpl.handleSignUpdate 中先对四行
+// 文本做该过滤，再交给 SignBlockEntity.updateSignText。
+func signStripFormatting(line string) string {
+	if !strings.ContainsRune(line, '§') {
+		return line
+	}
+	var builder strings.Builder
+	builder.Grow(len(line))
+	runes := []rune(line)
+	for index := 0; index < len(runes); index++ {
+		if runes[index] == '§' && index+1 < len(runes) && signFormattingCode(runes[index+1]) {
+			index++
+			continue
+		}
+		builder.WriteRune(runes[index])
+	}
+	return builder.String()
+}
+
+// signFormattingCode 报告字符是否是 ChatFormatting 的格式码
+// （原版 STRIP_FORMATTING_PATTERN 的 (?i)§[0-9A-FK-OR] 字符集）。
+func signFormattingCode(r rune) bool {
+	switch {
+	case r >= '0' && r <= '9':
+		return true
+	case r >= 'a' && r <= 'f', r >= 'A' && r <= 'F':
+		return true
+	case r >= 'k' && r <= 'o', r >= 'K' && r <= 'O':
+		return true
+	case r == 'r', r == 'R':
+		return true
+	}
+	return false
+}
+
+// handleSignUpdate 应用 Sign Update（0x3B）。
+//
+// 校验顺序对照 SignBlockEntity.updateSignText 与 ServerGamePacketListenerImpl：
+// 方块仍存在且是告示牌、区块已加载、编辑者 UUID 匹配、未蜡封、没有走远；
+// 然后写入正面/背面文本并 markUpdated（Block Update + Block Entity Data）。
+func (s *Server) handleSignUpdate(player *session, update protocol.SignUpdate) {
+	dim := player.dimensionID()
+	w := s.worldFor(dim)
+	if w == nil || !w.ChunkLoaded(update.X, update.Z) {
+		return
+	}
+	pos := [3]int{update.X, update.Y, update.Z}
+	current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+	blockName, ok := s.blockNameOf(current)
+	if !ok || !registry.IsSignName(blockName) {
+		return
+	}
+	table := signEditTableFor(s)
+	key := signEditKey{dim: dim, pos: pos}
+	state := table.get(key)
+	if state.waxed {
+		// 原版：Player {} just tried to change non-editable sign（仅日志）。
+		return
+	}
+	editor := s.activeSignEditor(table, key, dim, pos)
+	if editor != player.uuid {
+		return
+	}
+	if !player.withinContainerReach(pos[0], pos[1], pos[2]) {
+		table.mutate(key, func(stored *signState) { stored.editor = [16]byte{} })
+		return
+	}
+
+	typeID, ok := signBlockEntityTypeID(blockName)
+	if !ok {
+		return
+	}
+	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
+	if err != nil {
+		return
+	}
+	if entity.TypeID != 0 && entity.TypeID != typeID {
+		return
+	}
+	entity.TypeID = typeID
+	lines := update.Lines
+	for index := range lines {
+		lines[index] = signStripFormatting(lines[index])
+	}
+	if update.Front {
+		entity.FrontText = lines
+	} else {
+		entity.BackText = lines
+	}
+	if err := w.SetBlockEntity(pos[0], pos[1], pos[2], entity); err != nil {
+		return
+	}
+	table.mutate(key, func(stored *signState) { stored.editor = [16]byte{} })
+	s.markSignUpdated(dim, pos, current, blockName, entity, table.get(key))
+}
+
+// removeSignBlockEntity 删除告示牌方块实体与运行时状态。原版 Level.setBlock
+// 在方块实体类型变化时随方块一起移除旧实体；gmcs 的通用破坏路径不删除方块
+// 实体，因此告示牌需要显式清理，避免文本残留在已破坏的位置。
+func (s *Server) removeSignBlockEntity(dim world.Dimension, w *world.World, pos [3]int) {
+	if w != nil {
+		_ = w.RemoveBlockEntity(pos[0], pos[1], pos[2])
+	}
+	if table := signEditTableIfExists(s); table != nil {
+		table.delete(signEditKey{dim: dim, pos: pos})
 	}
 }

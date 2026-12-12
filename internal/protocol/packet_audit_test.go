@@ -625,6 +625,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestClientboundLayoutOpenScreen"},
 	},
 	{
+		name: "minecraft:open_sign_editor", id: 0x3A, stage: packetStagePlay, encode: "EncodeOpenSignEditor",
+		sample: func() []byte {
+			return EncodeOpenSignEditor(10, 64, -3, true)
+		},
+		verifiedBy: []string{"TestF31SignEncodeOpenSignEditor"},
+	},
+	{
 		name: "minecraft:place_ghost_recipe", id: 0x3D, stage: packetStagePlay, encode: "EncodePlaceGhostRecipe",
 		sample: func() []byte {
 			return EncodePlaceGhostRecipe(3, 7)

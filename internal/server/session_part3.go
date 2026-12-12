@@ -502,6 +502,17 @@ func (s *session) playReadLoop() {
 				components = append(components, item.RawComponent{ID: component.ID, Data: component.Data})
 			}
 			s.server.handleSetCreativeSlot(s, slot.Slot, slot.ItemID, slot.Count, slot.PotionID, components)
+		case protocol.PlayServerboundPacketIDSignUpdate:
+			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {
+				continue // 交互洪泛（告示牌提交会向附近玩家广播 Block Entity Data）
+			}
+			// 告示牌编辑提交：解析后由服务端校验编辑者、蜡封与距离。
+			update, err := protocol.ParseSignUpdate(packet)
+			if err != nil {
+				slog.Debug("malformed sign update", "name", s.name, "error", err)
+				continue
+			}
+			s.server.handleSignUpdate(s, update)
 		case protocol.PlayServerboundPacketIDSwingArm:
 			if s.dead.Load() {
 				continue // 死亡状态不接受挥臂动画
