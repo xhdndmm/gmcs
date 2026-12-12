@@ -430,6 +430,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		oracle:     true,
 	},
 	{
+		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataWeatheringCopperState",
+		sample: func() []byte {
+			return EncodeEntityMetadataWeatheringCopperState(42, 3)
+		},
+		verifiedBy: []string{"TestEncodeEntityMetadataWeatheringCopperState"},
+	},
+	{
 		name: "minecraft:set_entity_data", id: 0x61, stage: packetStagePlay, encode: "EncodeEntityMetadataVillagerData",
 		sample: func() []byte {
 			return EncodeEntityMetadataVillagerData(42, EntityMetadataVillagerDataIndex, 2, 5, 3)

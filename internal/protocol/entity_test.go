@@ -765,6 +765,33 @@ func TestEncodeEntityMetadataFrogVariant(t *testing.T) {
 	}
 }
 
+func TestEncodeEntityMetadataWeatheringCopperState(t *testing.T) {
+	packet := EncodeEntityMetadataWeatheringCopperState(7, 3)
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayPacketIDEntityMetadata {
+		t.Fatalf("metadata id = %#x (err=%v)", packetID, err)
+	}
+	entityID, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || entityID != 7 {
+		t.Fatalf("metadata entity id = %d (err=%v), want 7", entityID, err)
+	}
+	if offset >= len(packet) || packet[offset] != EntityMetadataCopperGolemWeatherStateIndex {
+		t.Fatalf("metadata index = %d, want %d", packet[offset], EntityMetadataCopperGolemWeatherStateIndex)
+	}
+	offset++
+	metaType, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || metaType != EntityMetadataWeatheringCopperStateType {
+		t.Fatalf("metadata type = %d (err=%v), want %d", metaType, err, EntityMetadataWeatheringCopperStateType)
+	}
+	state, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil || state != 3 {
+		t.Fatalf("weather state = %d (err=%v), want 3", state, err)
+	}
+	if offset >= len(packet) || packet[offset] != 0xFF {
+		t.Fatal("terminator missing")
+	}
+}
+
 func TestEncodeEntityMetadataVillagerData(t *testing.T) {
 	packet := EncodeEntityMetadataVillagerData(7, EntityMetadataVillagerDataIndex, 2, 5, 3)
 	packetID, offset, err := DecodeVarInt(packet)
