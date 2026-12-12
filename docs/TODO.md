@@ -19,6 +19,29 @@
 
 ## 已完成
 
+### 1.52 二十项功能批次（2026-12-12）
+
+按四个子系统各 5 项推进，累计 20 个可独立测试的功能块：
+
+- **试炼刷怪笼/宝库（5）**：生成失败进入 cooldown 方块状态并持久化；
+  中断的 Starting 恢复；宝库 ejecting 结束复位 inactive；不祥物品生成器
+  未加载区块暂停倒计时；奖励生成失败保持 waiting 并下一 tick 重试。
+- **Allay/铜傀儡（5）**：Allay 到期优先放入 8 格内玩家物品栏，剩余掉落；
+  不安全落点保留携带物品；Allay 携带/倒计时持久化；铜傀儡携带、氧化、
+  打蜡状态持久化；铜傀儡支持全部铜箱子变体投递，满箱不丢失。
+- **末影龙/末地（5）**：栖息 Y 按出口传送门/地形计算；水晶光束使用龙眼
+  高度；出口传送门/龙蛋按地形高度；光束按水晶位置广播；龙死亡清除光束。
+- **废弃传送门 processor（5）**：mossiness、blackstone 替换、air pocket、
+  overgrown 表面、vines；并接入 setup processor 与 postProcess。
+
+验证：`go build ./...`、`go vet ./internal/server ./internal/world/...
+./internal/registry`、`go test ./internal/protocol ./internal/registry`、
+`go test ./internal/world/vanilla`、`go test ./internal/server`（跳过基线
+`TestPlaceStructureCommand` 及两个既有网络/容器抖动用例）通过；
+`test-groups.py --verify` 退出 0。未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
 ### 1.51 碰撞/末地/CI 修复批次（2026-12-12）
 
 - **末地传送门框架卡玩家**：框架碰撞盒由误生成的 15/16 改为原版 13/16；

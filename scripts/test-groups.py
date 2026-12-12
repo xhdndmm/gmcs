@@ -79,6 +79,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "thrown_items",
                     "xp_orbs",
                     "ai_",
+                    "trial_",
                 ),
             ),
             (
@@ -220,7 +221,7 @@ SUITES: dict[str, dict[str, object]] = {
         "package": "./internal/world/vanilla",
         "directory": "internal/world/vanilla",
         "rules": (
-            ("structures", ("structure", "jigsaw", "beardifier", "village", "ai_ruined")),
+            ("structures", ("structure", "jigsaw", "beardifier", "village", "ai_ruined", "f20_portal")),
             (
                 "features",
                 (

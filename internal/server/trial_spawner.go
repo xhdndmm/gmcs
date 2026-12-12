@@ -481,12 +481,11 @@ func (s *Server) completeTrialSpawnerReward(reward trialSpawnerReward) {
 	if reward.ominous {
 		// 原版由 OminousItemSpawner 延迟弹出不祥之瓶；生成器实体不可用时
 		// 直接掉落瓶子，保证奖励不因缺少实体类型而丢失。
-		if s.spawnOminousItemSpawner(key.dim, trialChamberItem("minecraft:ominous_bottle", 1),
+		bottle := trialChamberItem("minecraft:ominous_bottle", 1)
+		if s.spawnOminousItemSpawner(key.dim, bottle,
 			float64(key.x)+0.5, float64(key.y)+1.2, float64(key.z)+0.5, 0) == nil {
-			if bottle, bottleOK := trialChamberItem("minecraft:ominous_bottle", 1); bottleOK {
-				s.spawnItem(key.dim, bottle, float64(key.x)+0.5, float64(key.y)+1.2, float64(key.z)+0.5,
-					0, 0.2, 0, itemPickupDelayMining)
-			}
+			s.spawnItem(key.dim, bottle, float64(key.x)+0.5, float64(key.y)+1.2, float64(key.z)+0.5,
+				0, 0.2, 0, itemPickupDelayMining)
 		}
 	}
 

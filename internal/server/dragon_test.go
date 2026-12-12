@@ -154,10 +154,14 @@ func TestDragonDefeatBuildsExitPortalEggAndGateways(t *testing.T) {
 	if !ok {
 		t.Fatal("missing end portal state")
 	}
+	centerY, ok := endExitPortalY(end)
+	if !ok {
+		t.Fatal("无法确定末地出口传送门中心高度")
+	}
 	for dx := -1; dx <= 1; dx++ {
 		for dz := -1; dz <= 1; dz++ {
-			if got := end.BlockAt(dx, 64, dz); got != portal {
-				t.Fatalf("exit portal (%d,64,%d) = %d, want %d", dx, dz, got, portal)
+			if got := end.BlockAt(dx, centerY, dz); got != portal {
+				t.Fatalf("exit portal (%d,%d,%d) = %d, want %d", dx, centerY, dz, got, portal)
 			}
 		}
 	}
@@ -165,7 +169,7 @@ func TestDragonDefeatBuildsExitPortalEggAndGateways(t *testing.T) {
 	if !ok {
 		t.Fatal("missing dragon egg state")
 	}
-	if got := end.BlockAt(0, 65, 0); got != egg {
+	if got := end.BlockAt(0, centerY+1, 0); got != egg {
 		t.Fatalf("dragon egg = %d, want %d", got, egg)
 	}
 	gateway, ok := registry.BlockStateIDs["minecraft:end_gateway"]
