@@ -19,6 +19,26 @@
 
 ## 已完成
 
+### 1.66 红石/AI/进度/世界生成二十项（2026-12-13）
+
+- **红石（5）**：红石火把强充能上方；探测铁轨强充能下方；比较器读取
+  堆肥桶/蛋糕模拟输出；粘性活塞失败拉取时同步移除活塞头。
+- **AI（5）**：村民工作/休息日程；铁傀儡巡逻；灾厄村民攻击村民；
+  蜜蜂夜间/降雨回巢；猪灵狩猎疣猪兽。
+- **进度（5）**：`changed_dimension` 触发器；`rewards.function`；Update
+  Advancements 增量包；`announce_to_chat`；完整进度树快照。
+- **世界生成（5）**：`pointed_dripstone` 原版柱生成；下界熔岩上方
+  `cave_air`；carver `replaceable` 标签；`ConstantHeight`；`TrapezoidHeight`
+  的 `plateau`。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/item
+./internal/protocol ./internal/registry ./internal/world
+./internal/world/vanilla`、`go test ./internal/server`（386s，跳过既有
+网络/容器/织布机/结构命令用例）通过；`test-groups.py --verify` 退出 0。
+未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
 ### 1.65 群系/结构/协议/容器二十项（2026-12-13）
 
 - **群系/地表（5）**：降水三态 API；高度调整温度 80 格阈值；legacy 维度

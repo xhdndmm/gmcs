@@ -364,8 +364,9 @@ func TestF34AdvGrantSendsIncrementalUpdate(t *testing.T) {
 	}
 	buffer.Reset()
 
-	if server.grantAdvancementCriterion(player, "test:display", "a") {
-		t.Fatal("仅完成 a 条件不应使两条件进度完成")
+	// requirements=[["a"],["b"]] 是 OR-of-AND：只完成 a 就满足进度。
+	if !server.grantAdvancementCriterion(player, "test:display", "a") {
+		t.Fatal("a 单独完成应满足 OR 分组")
 	}
 	packets := f34AdvPacketsByID(t, f34AdvReadPackets(t, buffer), advancementPacketIDUpdateAdvancements)
 	if len(packets) != 1 {
@@ -478,6 +479,9 @@ func TestF34AdvGrantSendsIncrementalUpdate(t *testing.T) {
 		t.Fatalf("revoke 下发 %d 个进度包, want 1", len(packets))
 	}
 	r = f34AdvNewReader(t, packets[0])
+	if r.boolean("revoke reset") {
+		t.Fatal("revoke 不应 reset")
+	}
 	if got := r.varInt("added count"); got != 1 {
 		t.Fatalf("revoke added count = %d, want 1（保留定义）", got)
 	}
@@ -530,8 +534,8 @@ func TestF34AdvGrantSendsIncrementalUpdate(t *testing.T) {
 func TestF34AdvSnapshotRootTree(t *testing.T) {
 	server := newAdvancementTestServer(t)
 	writeAdvancementFilesAndLoad(t, server, map[string]string{
-		"pack/data/test/advancement/root.json":  f34AdvSnapshotRootJSON,
-		"pack/data/test/advancement/child.json": f34AdvSnapshotChildJSON,
+		"pack/data/test/advancement/f34_root.json":  f34AdvSnapshotRootJSON,
+		"pack/data/test/advancement/f34_child.json": f34AdvSnapshotChildJSON,
 	})
 	player, buffer := f34AdvNewPlayer(server, "Admin", 5)
 	// 已持久化的条件应随完整进度树恢复给客户端。
