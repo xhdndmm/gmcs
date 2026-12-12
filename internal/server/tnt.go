@@ -228,3 +228,28 @@ func (s *Server) tickTnts(players []*session) {
 		s.explode(blast.dim, blast.x, blast.y+0.06125, blast.z, tntExplosionRadius, tntExplosionPower, "TNT", false)
 	}
 }
+
+// tntBlockName 是 TNT 方块的注册表条目名。
+const tntBlockName = "minecraft:tnt"
+
+// isTntBlockState 报告方块状态是否为 minecraft:tnt。
+func isTntBlockState(state uint16) bool {
+	name, ok := registry.BlockNameByState(state)
+	return ok && name == tntBlockName
+}
+
+// refreshTnt 对应原版 TntBlock.neighborChanged / onPlace：只要 TNT 受到
+// 任意红石信号（红石块、拉杆、按钮、红石线、中继器、观察者或导体的强充能）
+// 就立即移除方块并生成默认 80 tick 引信的点燃 TNT 实体。
+func (s *Server) refreshTnt(w *world.World, dim world.Dimension, pos [3]int) {
+	if !s.tntsEnabled || w == nil {
+		return
+	}
+	if !isTntBlockState(s.blockIfLoaded(w, pos)) {
+		return
+	}
+	if s.bestNeighborSignal(w, pos) <= 0 {
+		return
+	}
+	s.primeTntBlock(dim, w, pos[0], pos[1], pos[2])
+}
