@@ -19,6 +19,30 @@
 
 ## 已完成
 
+### 1.50 优先修复批次（2026-12-12）
+
+- **旁观者穿墙/飞行**：切换游戏模式时补发 Player Abilities（包 ID 0x3E）；
+  旁观者 flags=0x07（invulnerable+flying+allow flying），创造模式 0x0F；
+  旁观者不再应用潜行边缘钳制。客户端现在能收到原版能力状态进入无碰撞飞行。
+- **悬空岩浆湖**：修正 `placeLake` 的 `pos.below(4)`、barrier/fluid 层次与
+  `CAVE_AIR` 上半形状；写入前逐列校验最低流体层下方为实心，无支撑时整湖
+  放弃；同步更新 lake 地物家族 golden。
+- **废弃传送门覆盖草方块**：解析 `ruined_portal*.json` 的 `setups`，按 weight
+  选择 underground/on_land_surface/partly_buried/in_mountain/on_ocean_floor/
+  in_nether，并按原版公式投影起点；underground 模板不再出现在草方块地表。
+  `mossiness/overgrown/vines/blackstone` 等 processor 仍待补。
+- **僵尸/苦力怕概率行为**：僵尸增援改为困难难度 + `spawn_reinforcements`
+  属性概率 + 7–40 格落点采样，锁外生成；困难僵尸可累计 240 tick 破坏关闭
+  木门（每 20 tick 敲门事件/破坏进度，铁门不破）。苦力怕反编译未发现新的
+  未实现概率逻辑，已有猫躲避保留。
+
+验证：`go build ./...`、`go vet ./internal/server ./internal/protocol
+./internal/world/...`、`go test ./internal/protocol`、`go test
+./internal/world/vanilla`、`go test ./internal/server`（跳过基线已有的
+`TestPlaceStructureCommand`）通过。未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
 ### 1.49 生物 AI 残差批次（2026-12-12）
 
 在 §1.48 之后补四处 AI 可观察行为，全部有定向测试：

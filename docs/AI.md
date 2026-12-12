@@ -20,6 +20,13 @@
 - **女巫远程药水**：按 1.21.11 `Witch.performRangedAttack` 反编译分支选择
   缓慢/中毒/虚弱/伤害药水，饮用自饮药水期间不投掷；目标距离 >11 喝迅捷的
   分支仍未实现。对应 `mob_ai.go`、`TestAIWitch*`。
+- **僵尸增援/破门**：困难难度下按 `spawn_reinforcements` 属性概率（生成时
+  0–0.1，呼叫后 -0.05）尝试 50 次 7–40 格落点生成增援；普通/和平不生成。
+  困难+`mobGriefing` 下累计 240 tick 破坏关闭木门，每 20 tick 敲门事件、
+  进度变化发 Block Destruction，铁门不破。箭矢命中暂未接入增援队列。
+- **苦力怕**：1.21.11 `Creeper.java` 未发现其它未实现的随机概率行为；
+  已实现闪电充能、猫/豹猫躲避与爆炸。
+
 
 验证：`go build ./...`、`go vet ./internal/server`、定向测试通过；
 `go test ./internal/server` 在跳过基线已有的 `TestPlaceStructureCommand`
