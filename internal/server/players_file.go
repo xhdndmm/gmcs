@@ -106,13 +106,14 @@ type recipeOverrideRecord struct {
 	Unlocked bool   `json:"unlocked"`
 }
 
-// spawnRecord 是持久化的床重生点。
+// spawnRecord 是持久化的重生点。
 type spawnRecord struct {
 	Dimension string  `json:"dimension"`
 	X         float64 `json:"x"`
 	Y         float64 `json:"y"`
 	Z         float64 `json:"z"`
-	// Kind 为空表示旧版床记录；"anchor" 表示下界重生锚。
+	// Kind 为空表示旧版床记录；"anchor" 表示下界重生锚，"forced" 表示
+	// /spawnpoint 设置的强制重生点（任意维度，不依赖床/锚方块）。
 	Kind string `json:"kind,omitempty"`
 }
 
@@ -653,14 +654,23 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 	s.clampHealthLocked()
 	s.stateMu.Unlock()
 
-	// 床重生点（旧记录缺省；非法坐标/维度直接忽略）。
+	// 重生点（旧记录缺省；非法坐标/维度直接忽略）。
+	// 原版 ServerPlayer.setRespawnPosition 同时保存 respawn_position、
+	// respawn_dimension 与 respawn_forced；/spawnpoint 设置的 forced 点
+	// 不依赖床/锚方块且允许任意维度（近似 respawn_forced=true）。旧实现
+	// 只在主世界床与下界锚分支恢复，重启后 forced 点会被静默丢弃。
 	if record.Spawn != nil {
 		if dim, ok := world.ParseDimension(record.Spawn.Dimension); ok &&
 			validStoredPosition(record.Spawn.X, record.Spawn.Y, record.Spawn.Z) {
-			if record.Spawn.Kind == "anchor" && dim == world.DimensionNether {
-				s.setAnchorSpawn(bedSpawnPoint{Dim: dim, X: record.Spawn.X, Y: record.Spawn.Y, Z: record.Spawn.Z, Anchor: true})
-			} else if dim == world.DimensionOverworld {
-				s.setBedSpawn(bedSpawnPoint{Dim: dim, X: record.Spawn.X, Y: record.Spawn.Y, Z: record.Spawn.Z})
+			point := bedSpawnPoint{Dim: dim, X: record.Spawn.X, Y: record.Spawn.Y, Z: record.Spawn.Z}
+			switch {
+			case record.Spawn.Kind == "forced":
+				s.setForcedSpawn(point)
+			case record.Spawn.Kind == "anchor" && dim == world.DimensionNether:
+				point.Anchor = true
+				s.setAnchorSpawn(point)
+			case dim == world.DimensionOverworld:
+				s.setBedSpawn(point)
 			}
 		}
 	}

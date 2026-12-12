@@ -370,7 +370,12 @@ type mobRecord struct {
 	EggTicks int `json:"egg_ticks,omitempty"`
 	// Size 是岩浆怪/史莱姆体型（原版 Size）。
 	Size int `json:"size,omitempty"`
-	// Saddle 是猪是否已装备鞍。
+	// HorseJumpStrength 是 AbstractHorse 的 jump_strength 属性（原版
+	// horse 0.4–1.0、驴/骡 0.5、僵尸马 0.5–0.7）。旧存档缺少该字段时
+	// 保持 0，由 horseJumpStrength 回退到种类基础值。
+	HorseJumpStrength float64 `json:"horse_jump_strength,omitempty"`
+	// Saddle 是可骑乘生物是否已装备鞍（原版 AbstractHorse/Strider/
+	// Nautilus 的 SaddleItem；gmcs 用单个布尔值近似各装备槽）。
 	Saddle bool `json:"saddle,omitempty"`
 	// Chest/LlamaStrength/Storage 是箱子驴/骡/羊驼的箱子状态、羊驼强度
 	// 与库存（与载具库存相同的 playerItem 槽位格式）。
@@ -741,6 +746,7 @@ func (s *Server) saveEntities() error {
 			BreedCooldown:              m.BreedCooldown,
 			EggTicks:                   m.EggTicks,
 			Size:                       m.Size,
+			HorseJumpStrength:          m.HorseJumpStrength,
 			Saddle:                     m.Saddle,
 			Chest:                      m.Chest,
 			LlamaStrength:              m.LlamaStrength,
@@ -1068,6 +1074,13 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			}
 			maxHealth = float32(size * size * 4)
 		}
+		if kind == mobSlime && record.Size > 0 {
+			// 原版 Slime 的 Size 同样是实体 NBT 字段；Slime 最大生命为
+			// size²（MagmaCube 才是 size²×4）。旧存档缺少 Size 时保持 0，
+			// 与旧版本“不分裂”的行为一致。
+			size = clampStoredInt(record.Size, 1, 4)
+			maxHealth = float32(size * size)
+		}
 		health := record.Health
 		if !finiteFloat(float64(health)) || health <= 0 || health > maxHealth {
 			health = maxHealth
@@ -1138,6 +1151,13 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		m.TicksFrozen = clampStoredInt(record.TicksFrozen, 0, mobFreezeTicksRequired)
 		if kind == mobCreeper {
 			m.Charged = record.Charged
+		}
+		if isHorseJumpMob(kind) && record.HorseJumpStrength > 0 &&
+			finiteFloat(record.HorseJumpStrength) {
+			// 原版 AbstractHorse 的 jump_strength 属性范围 0.4–1.0；
+			// 越界存档夹到合法范围，0（缺字段）保留给 horseJumpStrength
+			// 回退到种类基础值。
+			m.HorseJumpStrength = min(max(record.HorseJumpStrength, 0.4), 1.0)
 		}
 		// 幼年标记只对可成长生物生效；成长计时缺省补满。
 		if record.Baby && mobKinds[kind].ageable {
@@ -1223,15 +1243,21 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		m.NoAI = record.NoAI
 		m.Invulnerable = record.Invulnerable
 		m.Glowing = record.Glowing
-		// 可剔服生物（狼/猫/鹦鹉）的剔服归属：狼铠等 body 装备只能由主人
-		// 取下，因此必须随存档恢复。箱子驴/骡/羊驼的 Tamed 也决定箱子窗口
-		// 是否可打开（gmcs 用上鞍/首次骑乘近似驯服），同样需要恢复。
-		if isTamableMob(kind) || mobHasChestKind(kind) {
+		// 可驯服生物（狼/猫/鹦鹉/鹦鹉螺）的驯服归属：狼铠等 body 装备
+		// 只能由主人取下，因此必须随存档恢复。箱子驴/骡/羊驼的 Tamed
+		// 也决定箱子窗口是否可打开；马/骆驼等可骑乘生物在上鞍时会被
+		// 标记为已驯服（gmcs 简化），同样需要恢复，否则重载后按野生的
+		// 反弃用规则消失。
+		if isTamableMob(kind) || mobHasChestKind(kind) || isRideableMob(kind) {
 			m.Tamed = record.Tamed
+		}
+		if isTamableMob(kind) || mobHasChestKind(kind) {
 			m.Sitting = record.Sitting
 			m.Owner = record.Owner
 		}
-		if kind == mobPig {
+		if isRideableMob(kind) {
+			// 原版鞍是 SADDLE 装备槽；gmcs 用 m.Saddle 近似。读取只对
+			// 可骑乘类型恢复，避免损坏存档给普通生物设置鞍。
 			m.Saddle = record.Saddle
 		}
 		if mobHasChestKind(kind) {
@@ -1290,8 +1316,14 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			}
 			stack.Damage = stored.Damage
 			stack.RepairCost = stored.RepairCost
+			// 原版装备槽保存完整 ItemStack：药水、名称、纹饰与数据组件
+			// 与耐久/附魔一样属于物品内容，不能只恢复物品 ID。
+			stack.PotionID = stored.Potion
+			stack.CustomName = stored.CustomName
 			stack.Enchantments = itemEnchantments(stored.Enchantments)
-			m.Equipment[stored.Slot] = stack
+			applyStoredTrim(&stack, stored)
+			applyStoredComponents(&stack, stored.Components)
+			m.Equipment[stored.Slot] = sanitizeStoredStack(stack)
 		}
 		if kind == mobVillager || kind == mobWanderingTrader {
 			m.TradeOffers = loadMerchantOffers(record.Trades)
