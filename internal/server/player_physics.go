@@ -83,6 +83,16 @@ const (
 	elytraMaxFall            = 2.0
 )
 
+// 滑翔撞墙伤害（原版 LivingEntity.travel 的 fall-flying 分支）：水平碰撞时，
+// 若水平速度大于 0.5 格/tick，按 speed×10-3 结算 minecraft:fly_into_wall 伤害。
+// gmcs 的滑翔补算只在客户端超过 playerPhysicsIdle 未上报位置时运行，因此
+// 撞墙伤害只在服务端补算路径可观察；客户端持续上报位置时由客户端自行结算。
+const (
+	elytraWallCrashMinSpeed    = 0.5
+	elytraWallCrashDamageScale = 10.0
+	elytraWallCrashDamageBase  = 3.0
+)
+
 // 黏液块反弹（原版 SlimeBlock.bounceUp）：实体落在黏液块顶面且垂直速度为负时
 // 把垂直速度取反并按实体类型缩放——生物 1.0（非生物的 0.8 分支这里不需要，
 // 玩家与生物都是生物实体）；潜行中的生物被 LivingEntity.isSuppressingBounce
@@ -530,6 +540,11 @@ func (s *Server) tickElytraGlide(player *session, w *world.World, x, y, z float6
 	dz := w.ClipMove(box, 2, moveZ)
 	box = playerBox(x+dx, y, z+dz)
 	dy := w.ClipMove(box, 1, moveY)
+	// 水平碰撞：ClipMove 返回值小于期望位移即表示被方块挡住。原版按碰撞前
+	// deltaMovement 的水平速度结算撞墙伤害（不把被截断后的实际位移当作速度）。
+	if math.Abs(dx-moveX) > 1e-9 || math.Abs(dz-moveZ) > 1e-9 {
+		s.applyElytraWallCrash(player, moveX, moveZ)
+	}
 	newX, newY, newZ := x+dx, y+dy, z+dz
 	player.physicsMu.Lock()
 	player.verticalVelocity = dy
@@ -548,6 +563,28 @@ func (s *Server) tickElytraGlide(player *session, w *world.World, x, y, z float6
 		player.resyncPosition()
 	}
 	player.updateFallState(w, newX, newY, newZ)
+}
+
+// applyElytraWallCrash 在服务端滑翔补算检测到水平碰撞时结算撞墙伤害。
+// 原版 LivingEntity.travel：水平速度 > 0.5 格/tick 时伤害 = speed×10-3，
+// 伤害类型 minecraft:fly_into_wall，死亡消息 "%s experienced kinetic energy"。
+// 原版按碰撞前 deltaMovement 计算；gmcs 用 elytraGlideStep 给出的期望水平
+// 位移（moveX/moveZ）作为该速度。
+func (s *Server) applyElytraWallCrash(player *session, moveX, moveZ float64) {
+	speed := math.Hypot(moveX, moveZ)
+	if speed <= elytraWallCrashMinSpeed {
+		return
+	}
+	damage := float32(speed*elytraWallCrashDamageScale - elytraWallCrashDamageBase)
+	if damage <= 0 {
+		return
+	}
+	damageTypeID, ok := registry.SyncEntryID("minecraft:damage_type", "minecraft:fly_into_wall")
+	if !ok {
+		damageTypeID = s.fallDamageTypeID
+	}
+	s.damagePlayerWithMessage(player, damage, "kinetic energy", 0, damageTypeID, nil,
+		"%s experienced kinetic energy")
 }
 
 // 水中水平移动与深海探索者（depth_strider）。原版 1.21.11

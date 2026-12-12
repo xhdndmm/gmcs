@@ -299,6 +299,9 @@ type arrowHit struct {
 	wind        bool
 	wither      bool
 	spectral    bool
+	// pierce 是穿透附魔的命中实体上限（原版 pierce_level，0 表示普通箭）；
+	// 大于 0 的箭矢无视盾牌（见 applyArrowPlayerHit）。
+	pierce int32
 }
 
 // arrowMobHit 是一次待结算的箭矢生物命中（env 持锁时收集，解锁后广播/掉落）。
@@ -794,7 +797,7 @@ func (s *Server) tickArrows(players []*session) {
 					velX: a.VelX, velZ: a.VelZ, knockback: a.Knockback,
 					flame: a.Flame, potionID: a.PotionID, poisonTicks: a.PoisonTicks,
 					name: a.DamageName, wind: a.WindCharge, wither: a.WitherSkull,
-					spectral: a.Spectral,
+					spectral: a.Spectral, pierce: a.Piercing,
 				})
 				hitPlayer = true
 				break
@@ -976,55 +979,7 @@ func (s *Server) tickArrows(players []*session) {
 			particle.x, particle.z, players)
 	}
 	for _, hit := range hits {
-		position := [3]float64{hit.srcX, hit.srcY, hit.srcZ}
-		name := hit.name
-		if name == "" {
-			name = "an arrow"
-		}
-		if s.damagePlayer(hit.player, hit.damage, name, hit.ownerID, s.arrowDamageTypeID, &position) {
-			// 原版 LivingEntity.hurt 对带来源的伤害施加 0.4 基础击退，箭矢
-			// 另外按冲击附魔追加 0.6×level 的水平推力（AbstractArrow.doKnockback）；
-			// 客户端靠 Set Entity Motion 才会被击退。风弹/雪球/鸡蛋等伤害为 0
-			// 或有专用推力（风弹）的投射物不套用箭矢击退。
-			if hit.damage > 0 && !hit.wind {
-				strength := mobKnockback + 0.6*float64(hit.knockback)
-				s.applyPlayerKnockback(hit.player, hit.velX, hit.velZ, strength)
-			}
-			// 命中后递增插在目标身上的箭数量（DATA_ARROW_COUNT_ID）。
-			s.addPlayerArrowCount(hit.player)
-			if hit.wither {
-				if packet := hit.player.applyEffect(registry.MobEffectWither, 10*20, 0, false); packet != nil {
-					hit.player.tryWrite(packet)
-				}
-			}
-			if hit.wind {
-				dx, dz := hit.x-hit.srcX, hit.z-hit.srcZ
-				distance := math.Hypot(dx, dz)
-				if distance < 1e-3 {
-					dx, dz, distance = 0, 1, 1
-				}
-				hit.player.tryWrite(protocol.EncodeEntityVelocity(hit.player.entityID,
-					dx/distance*1.2, 0.5, dz/distance*1.2))
-			}
-			if hit.flame && hit.player.fireTicks.Load() < arrowFlameTicks {
-				hit.player.fireTicks.Store(arrowFlameTicks)
-			}
-			if hit.poisonTicks > 0 {
-				// 沼骸毒箭：固定 4 秒中毒 I，不套用毒药水的 45 秒。
-				if packet := hit.player.applyEffect(registry.MobEffectPoison, hit.poisonTicks, 0, false); packet != nil {
-					hit.player.tryWrite(packet)
-				}
-			} else if hit.potionID > 0 {
-				for _, packet := range s.applyPotionEffects(hit.player, registry.PotionEffectList(hit.potionID-1)) {
-					hit.player.tryWrite(packet)
-				}
-			}
-			if hit.spectral {
-				if packet := hit.player.applyEffect(registry.MobEffectGlowing, 200, 0, false); packet != nil {
-					hit.player.tryWrite(packet)
-				}
-			}
-		}
+		s.applyArrowPlayerHit(hit)
 	}
 	for _, hit := range mobHits {
 		for _, packet := range hit.env.packets {
@@ -1046,6 +1001,91 @@ func (s *Server) tickArrows(players []*session) {
 			}
 		}
 	}
+}
+
+// applyArrowPlayerHit 结算一支箭矢对玩家的命中：盾牌判定、伤害、击退与
+// 命中附加效果。原版 AbstractArrow 的附加效果（冲击击退、插箭数、火矢、
+// 药水、光灵）只在 hurt 返回 true 时执行；盾牌完全格挡时 LivingEntity.hurt
+// 返回 false，因此这些效果全部跳过。gmcs 的 damagePlayer 在格挡成功时也
+// 返回 true，需要先用 canBlockDamage 区分“格挡”与“实际受伤”。
+func (s *Server) applyArrowPlayerHit(hit arrowHit) {
+	position := [3]float64{hit.srcX, hit.srcY, hit.srcZ}
+	name := hit.name
+	if name == "" {
+		name = "an arrow"
+	}
+	blocked := hit.player.canBlockDamage(hit.damage, s.arrowDamageTypeID, &position)
+	sourcePosition := &position
+	if blocked && hit.pierce > 0 {
+		// 原版 LivingEntity.hurt 的投射物格挡分支只在箭矢 getPierceLevel()==0
+		// 时格挡；穿透箭无视盾牌。canBlockDamage 只按来源坐标判断，这里改用
+		// nil 来源让 damagePlayer 跳过盾牌判定。damagePlayer 对 nil 来源不发
+		// Hurt Animation，因此先按来向补发一次。
+		s.broadcastArrowHurtAnimation(hit.player, position)
+		sourcePosition = nil
+	}
+	if !s.damagePlayer(hit.player, hit.damage, name, hit.ownerID, s.arrowDamageTypeID, sourcePosition) {
+		return
+	}
+	if blocked && sourcePosition != nil && !hit.wind {
+		// 盾牌格挡成功：damagePlayer 已扣除盾牌耐久并播放格挡音效，
+		// 与原版一致，击退/插箭数/火矢/药水等附加效果全部不执行。
+		// 风弹例外：原版 minecraft:wind_charge 带 bypasses_shield 标签，
+		// 击退不受盾牌影响；gmcs 的投射物统一复用 arrow 伤害类型，
+		// 因此保留风弹原有的击退分支。
+		return
+	}
+	// 原版 LivingEntity.hurt 对带来源的伤害施加 0.4 基础击退，箭矢
+	// 另外按冲击附魔追加 0.6×level 的水平推力（AbstractArrow.doKnockback）；
+	// 客户端靠 Set Entity Motion 才会被击退。风弹/雪球/鸡蛋等伤害为 0
+	// 或有专用推力（风弹）的投射物不套用箭矢击退。
+	if hit.damage > 0 && !hit.wind {
+		strength := mobKnockback + 0.6*float64(hit.knockback)
+		s.applyPlayerKnockback(hit.player, hit.velX, hit.velZ, strength)
+	}
+	// 命中后递增插在目标身上的箭数量（DATA_ARROW_COUNT_ID）。
+	s.addPlayerArrowCount(hit.player)
+	if hit.wither {
+		if packet := hit.player.applyEffect(registry.MobEffectWither, 10*20, 0, false); packet != nil {
+			hit.player.tryWrite(packet)
+		}
+	}
+	if hit.wind {
+		dx, dz := hit.x-hit.srcX, hit.z-hit.srcZ
+		distance := math.Hypot(dx, dz)
+		if distance < 1e-3 {
+			dx, dz, distance = 0, 1, 1
+		}
+		hit.player.tryWrite(protocol.EncodeEntityVelocity(hit.player.entityID,
+			dx/distance*1.2, 0.5, dz/distance*1.2))
+	}
+	if hit.flame && hit.player.fireTicks.Load() < arrowFlameTicks {
+		hit.player.fireTicks.Store(arrowFlameTicks)
+	}
+	if hit.poisonTicks > 0 {
+		// 沼骸毒箭：固定 4 秒中毒 I，不套用毒药水的 45 秒。
+		if packet := hit.player.applyEffect(registry.MobEffectPoison, hit.poisonTicks, 0, false); packet != nil {
+			hit.player.tryWrite(packet)
+		}
+	} else if hit.potionID > 0 {
+		for _, packet := range s.applyPotionEffects(hit.player, registry.PotionEffectList(hit.potionID-1)) {
+			hit.player.tryWrite(packet)
+		}
+	}
+	if hit.spectral {
+		if packet := hit.player.applyEffect(registry.MobEffectGlowing, 200, 0, false); packet != nil {
+			hit.player.tryWrite(packet)
+		}
+	}
+}
+
+// broadcastArrowHurtAnimation 在穿透箭无视盾牌时补发受伤动画：damagePlayer
+// 对 nil 来源不发送 Hurt Animation，方向算法与 damagePlayer 保持一致。
+func (s *Server) broadcastArrowHurtAnimation(player *session, sourcePosition [3]float64) {
+	px, _, pz, _, _ := player.playerPosition()
+	hurtYaw := float32(math.Atan2(-(sourcePosition[0]-px), sourcePosition[2]-pz) * 180 / math.Pi)
+	s.writeToNearbyPlayers(protocol.EncodeHurtAnimation(player.entityID, hurtYaw),
+		player.dimensionID(), px, pz, nil)
 }
 
 // explode 结算一次爆炸：销毁方块、广播爆炸包与更新，并对玩家造成伤害与击退。
