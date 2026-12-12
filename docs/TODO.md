@@ -19,6 +19,25 @@
 
 ## 已完成
 
+### 1.63 告示牌/书/旗帜/地图二十项（2026-12-13）
+
+- **告示牌（5）**：Sign Update 解析；Open Sign Editor；前后文本与格式过滤；
+  Block Entity Data 同步；染料/发光/蜡封与文本持久化、破坏清理。
+- **书与笔（5）**：Edit Book 解析；无标题编辑 writable_book_content；签名
+  成书；讲台/雕纹书架兼容；组件往返持久化。
+- **旗帜/织布机（5）**：组件写入先校验；两个图案访问器一致；非法客户端
+  组件不落地；织布机 6 层上限与选择边界；复制/盾牌配方同上限。
+- **地图/制图台（5）**：玩家图标只来自携带者；无携带者清空图标；制图台
+  只接受 filled_map；缩放/锁定通知全部携带者；空地图转填充地图保留组件。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/item
+./internal/protocol ./internal/registry ./internal/world/vanilla`、
+`go test ./internal/server`（跳过基线 `TestPlaceStructureCommand` 与两个
+既有网络/容器抖动用例）481s 通过；`test-groups.py --verify` 退出 0。
+未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
 ### 1.62 铜箱子/收纳袋/结构/交互二十项（2026-12-13）
 
 - **铜箱子（5）**：8 个氧化/打蜡变体共用 27 格箱子容器；比较器；漏斗

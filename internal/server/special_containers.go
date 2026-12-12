@@ -1398,25 +1398,12 @@ func signFacingYRot(facing string) (float64, bool) {
 // 用碰撞箱中心而不是方块中心；这里统一取方块中心（位置误差小于半格，属于
 // 本批允许的近似）。状态属性缺失时按正面处理。
 func signFrontSide(state uint16, player *session, pos [3]int) bool {
-	_, props, ok := registry.StateProps(state)
+	name, ok := registry.BlockNameByState(state)
 	if !ok {
 		return true
 	}
-	yRot := 0.0
-	switch {
-	case props["rotation"] != "":
-		rotation, err := strconv.Atoi(props["rotation"])
-		if err != nil {
-			return true
-		}
-		yRot = float64(rotation) * 22.5
-	case props["facing"] != "":
-		facing, ok := signFacingYRot(props["facing"])
-		if !ok {
-			return true
-		}
-		yRot = facing
-	default:
+	yRot, ok := signOrientationYRot(name, state)
+	if !ok {
 		return true
 	}
 	x, _, z, _, _ := player.playerPosition()
@@ -1428,6 +1415,31 @@ func signFrontSide(state uint16, player *session, pos [3]int) bool {
 		diff = 360 - diff
 	}
 	return diff <= 90
+}
+
+// signOrientationYRot 解析告示牌状态的 rotation/facing。告示牌状态没有进入
+// BlockPropertyStates 的反向属性表，因此用 SignState 对 16 个 rotation 与
+// 4 个 facing 做小范围反查。
+func signOrientationYRot(name string, state uint16) (float64, bool) {
+	for rotation := 0; rotation < 16; rotation++ {
+		for _, wet := range []string{"false", "true"} {
+			if candidate, ok := registry.SignState(name, map[string]string{
+				"rotation": strconv.Itoa(rotation), "waterlogged": wet,
+			}); ok && candidate == state {
+				return float64(rotation) * 22.5, true
+			}
+		}
+	}
+	for _, facing := range []string{"north", "south", "west", "east"} {
+		for _, wet := range []string{"false", "true"} {
+			if candidate, ok := registry.SignState(name, map[string]string{
+				"facing": facing, "waterlogged": wet,
+			}); ok && candidate == state {
+				return signFacingYRot(facing)
+			}
+		}
+	}
+	return 0, false
 }
 
 // signTextHasMessage 对应 SignText.hasMessage：任意一行非空才允许染料/发光墨囊。

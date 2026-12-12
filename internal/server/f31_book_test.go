@@ -177,7 +177,11 @@ func TestF31BookEditPacketUpdatesWritablePages(t *testing.T) {
 	player.inventory.Set(slot, f31BookTestWritable(t, []string{"old"}))
 	buf.Reset()
 
-	instance.handleEditBookPacket(player, f31BookTestEditPacket(slot, []string{"line 1", "line 2"}, nil))
+	packet := f31BookTestEditPacket(slot, []string{"line 1", "line 2"}, nil)
+	if _, err := parseEditBookPacket(packet); err != nil {
+		t.Fatalf("parse edit book: %v (packet=% x)", err, packet)
+	}
+	instance.handleEditBookPacket(player, packet)
 	stack := player.inventory.Get(slot)
 	if name, ok := registry.ItemName(stack.ItemID); !ok || name != "minecraft:writable_book" {
 		t.Fatalf("编辑后物品 = %q (ok=%v), want minecraft:writable_book", name, ok)

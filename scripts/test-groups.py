@@ -166,6 +166,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "f28_loot",
                     "f28_recipe",
                     "f30_bundle",
+                    "f31_",
                 ),
             ),
             (

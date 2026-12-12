@@ -659,16 +659,16 @@ func parseEditBookPacket(packet []byte) (editBookPacket, error) {
 	if err != nil || packetID != playServerboundPacketIDEditBook {
 		return editBookPacket{}, fmt.Errorf("invalid edit book packet id")
 	}
-	slot, size, err := protocol.DecodeVarInt(packet[offset:])
+	slot, next, err := protocol.DecodeVarInt(packet[offset:])
 	if err != nil {
 		return editBookPacket{}, fmt.Errorf("invalid edit book slot: %w", err)
 	}
-	offset += size
-	count, size, err := protocol.DecodeVarInt(packet[offset:])
+	offset += next
+	count, next, err := protocol.DecodeVarInt(packet[offset:])
 	if err != nil || count < 0 || count > item.MaxBookPages {
 		return editBookPacket{}, fmt.Errorf("invalid edit book page count")
 	}
-	offset += size
+	offset += next
 	pages := make([]string, 0, count)
 	for i := int32(0); i < count; i++ {
 		page, next, err := readEditBookString(packet, offset, item.MaxBookPageLength)
@@ -678,11 +678,11 @@ func parseEditBookPacket(packet []byte) (editBookPacket, error) {
 		pages = append(pages, page)
 		offset = next
 	}
-	hasTitle, size, err := protocol.DecodeBool(packet, offset)
+	hasTitle, next, err := protocol.DecodeBool(packet, offset)
 	if err != nil {
 		return editBookPacket{}, fmt.Errorf("invalid edit book title flag: %w", err)
 	}
-	offset += size
+	offset = next
 	edit := editBookPacket{Slot: int(slot), Pages: pages, HasTitle: hasTitle}
 	if hasTitle {
 		title, next, err := readEditBookString(packet, offset, item.MaxBookTitleLength)
