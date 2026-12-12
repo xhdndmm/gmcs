@@ -33,7 +33,7 @@ func f23ParchedTestServer(t *testing.T, name string) (*Server, *session) {
 // 射程外不生成箭矢。
 func TestF23ParchedRangedAttackAndDamage(t *testing.T) {
 	t.Run("in range", func(t *testing.T) {
-		instance, _ := f23ParchedTestServer(t, "F23ParchedRanged")
+		instance, _ := f23ParchedTestServer(t, "F23ParRange")
 		spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
 		clearCorridor(instance, int(math.Floor(spawnX)), int(math.Floor(spawnY))-1,
 			int(math.Floor(spawnZ)), 1, 8)
@@ -121,7 +121,7 @@ func TestF23ParchedShootCooldownByDifficulty(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			instance, _ := f23ParchedTestServer(t, "F23ParchedCooldown"+tc.name)
+			instance, _ := f23ParchedTestServer(t, map[string]string{"normal": "F23PCnormal", "hard": "F23PChard"}[tc.name])
 			instance.difficulty.Store(uint32(tc.difficulty))
 			spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
 			clearCorridor(instance, int(math.Floor(spawnX)), int(math.Floor(spawnY))-1,
@@ -155,7 +155,7 @@ func TestF23ParchedShootCooldownByDifficulty(t *testing.T) {
 // TestF23ParchedArrowAppliesWeakness 验证带 WeaknessTicks 的 Parched 箭
 // 命中玩家后施加 30 秒（600 tick）Weakness I。
 func TestF23ParchedArrowAppliesWeakness(t *testing.T) {
-	instance, player := f23ParchedTestServer(t, "F23ParchedWeakness")
+	instance, player := f23ParchedTestServer(t, "F23ParWeak")
 	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
 	clearCorridor(instance, int(math.Floor(spawnX)), int(math.Floor(spawnY))-1,
 		int(math.Floor(spawnZ)), 1, 4)
@@ -197,7 +197,7 @@ func TestF23ParchedWeaknessImmunity(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			instance, _ := f23ParchedTestServer(t, "F23ParchedImmune"+tc.name)
+			instance, _ := f23ParchedTestServer(t, map[string]string{"pig": "F23PImmunePig", "parched": "F23PImmuneP"}[tc.name])
 			spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
 			clearCorridor(instance, int(math.Floor(spawnX)), int(math.Floor(spawnY))-1,
 				int(math.Floor(spawnZ)), 1, 4)

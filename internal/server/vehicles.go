@@ -1369,7 +1369,6 @@ func queueCamelPacket(packets *[]pendingPacket, dim world.Dimension, packet []by
 	*packets = append(*packets, pendingPacket{dim: dim, packet: packet, x: x, z: z})
 }
 
-<<<<<<< HEAD
 // nautilusDashSound 返回鹦鹉螺冲刺/冷却结束音效名。AbstractNautilus 的
 // getDashSound/getDashReadySound 按 isUnderWater 选择水中/陆地变体；gmcs
 // 用 body 是否在水中近似（鹦鹉螺的碰撞箱高度与水面阈值一致）。

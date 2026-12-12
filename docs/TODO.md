@@ -19,6 +19,27 @@
 
 ## 已完成
 
+### 1.55 1.21.11 新生物批次（2026-12-13）
+
+按四种新生物各 5 项推进，累计 20 个可独立测试的功能块：
+
+- **Nautilus（5）**：离水氧气/溺水；pufferfish 驯服与鱼桶返还；驯服后
+  上鞍骑乘；冲刺/DASH/骑手 Breath of the Nautilus；nautilus_food 繁殖。
+- **Zombie Nautilus（5）**：只攻击水中的河豚并反击；ChargeAttack 伤害/
+  冷却/击退；驯服后无鞍骑乘；nautilus armor body 槽；腐肉掉落、属性与
+  不会幼年。
+- **Parched（5）**：弓箭射程/伤害；普通/困难射击冷却；命中施加 Weakness；
+  Weakness 免疫；Weakness 药箭掉落；最大生命修正为 16。
+- **Camel Husk（5）**：双乘客骑乘；CamelHusk 冲刺音效；rabbit_foot 治疗
+  且不繁殖；交互设置 PersistenceRequired；被动/无近战属性修正。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）
+276s 通过；`test-groups.py --verify` 退出 0。未运行完整 `-race`
+（本机 cgo/GCC 不可用）。
+
+## 已完成
+
 ### 1.54 第三批二十项功能（2026-12-13）
 
 - **容器/红石（5）**：雪球/雪块叠加雪层到 8 层；漏斗向空唱片机插唱片；

@@ -2940,10 +2940,6 @@ func (s *Server) tickMobs(players []*session) {
 				}
 			}
 		}
-		// 骆驼冲刺由服务端推进：原版客户端在跳跃释放时发送 START_RIDING_JUMP，
-		// 服务端只需维护 DASH 元数据、冷却与音效；这里同时按原版冲量推进位置，
-		// 让没有发送 Move Vehicle 的骑手/观测者也能看到冲刺结果。
-		if m.Kind == mobCamel && (m.CamelDashCooldown > 0 || m.CamelDashing) {
 		// 骆驼/骆驼尸壳冲刺由服务端推进：原版客户端在跳跃释放时发送
 		// START_RIDING_JUMP，服务端只需维护 DASH 元数据、冷却与音效；这里
 		// 同时按原版冲量推进位置，让没有发送 Move Vehicle 的骑手/观测者也能
