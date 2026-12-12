@@ -234,14 +234,25 @@ func TestDifficultyCommandAndPersistence(t *testing.T) {
 	sendChatCommand(t, conn, "/difficulty impossible")
 	expectSystemChat(t, conn, "未知难度：impossible")
 
+	// /difficulty 的修改写入 level.json，但与原版专用服一致：重启后
+	// gmcs.json 的 difficulty 强制生效（DedicatedServer.forceDifficulty）。
 	if err := instance.saveLevelState(); err != nil {
 		t.Fatal(err)
 	}
-	instance.difficulty.Store(uint32(config.DifficultyEasy))
+	instance.difficulty.Store(uint32(config.DifficultyPeaceful))
 	if err := instance.loadLevelState(); err != nil {
 		t.Fatal(err)
 	}
-	if got := instance.difficultyID(); got != uint8(config.DifficultyHard) {
-		t.Fatalf("restored difficulty = %d, want hard", got)
+	if got := instance.difficultyID(); got != uint8(config.DifficultyEasy) {
+		t.Fatalf("difficulty after reload = %d, want configured easy", got)
+	}
+	// 存档中的难度仍被记录：把配置改成 peaceful 后重新加载会覆盖存档值。
+	cfg.Difficulty = "peaceful"
+	instance.config = cfg
+	if err := instance.loadLevelState(); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance.difficultyID(); got != uint8(config.DifficultyPeaceful) {
+		t.Fatalf("difficulty after config change = %d, want peaceful", got)
 	}
 }
