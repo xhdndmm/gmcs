@@ -21,10 +21,13 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: 测试
+      - name: 测试（单元测试；race 由 CI 分片矩阵覆盖）
         run: |
           chmod +x scripts/test.sh
-          scripts/test.sh
+          # release 不再串行执行整个 race 套件：单个 internal/server
+          # 测试二进制的 -race 全量运行在 CI runner 上可能超过 20 分钟。
+          # race 已由 .github/workflows/ci.yml 的分组/shard 矩阵覆盖。
+          scripts/test.sh --no-race
 
       - name: 构建全部平台产物
         env:
