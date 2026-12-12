@@ -690,6 +690,13 @@ const EntityMetadataCreeperPoweredIndex = 17
 // Mob 15 之后为 16）。
 const EntityMetadataAllayDancingIndex = 16
 
+// EntityMetadataParrotDancingIndex 是 1.21.11 Parrot DATA_DANCING 布尔字段的
+// 元数据索引。Parrot 继承链 Entity 0–7、LivingEntity 8–14、Mob 15、
+// AgeableMob 16、TamableAnimal 的 flags 17（见 EntityMetadataTamableFlagsIndex）
+// 之后，Parrot 自己注册的第一个字段 DATA_DANCING 为 18；类型为 BOOLEAN
+// （序列化器 8）。该索引按父类字段计数推导，未用真实客户端逐帧对拍。
+const EntityMetadataParrotDancingIndex = 18
+
 // EntityMetadataAxolotlPlayingDeadIndex 是 1.21.11 Axolotl.DATA_PLAYING_DEAD
 // 的元数据索引。Axolotl.defineSynchedData 在 Entity 0–7、LivingEntity 8–14、
 // Mob 15、AgeableMob 16 之后依次注册 DATA_VARIANT(17)、DATA_PLAYING_DEAD(18)、

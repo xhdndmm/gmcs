@@ -993,6 +993,9 @@ type mob struct {
 	AttackCooldown int
 	// PufferPoisonCooldown 是河豚下一次给附近玩家施加中毒的冷却 tick。
 	PufferPoisonCooldown int
+	// DolphinGraceCooldown 是海豚下一次扫描并刷新“海豚的恩惠”的剩余冷却
+	// tick（见 dolphin.go）；0 表示本 tick 扫描并给附近水中玩家施加效果。
+	DolphinGraceCooldown int
 	// FrogEatCooldown 是青蛙吞食小史莱姆/岩浆怪后的冷却 tick。
 	FrogEatCooldown int
 	// FrogVariant 是青蛙变体（0 temperate、1 warm、2 cold，见 froglight.go）；
@@ -1033,6 +1036,10 @@ type mob struct {
 	// ParrotImitateCooldown 是鹦鹉模仿附近敌对生物音效的冷却 tick
 	// （原版 Parrot 的模仿行为；见 tickParrotImitationLocked）。
 	ParrotImitateCooldown int
+	// ParrotDancing 是最近一次同步给客户端的鹦鹉跳舞元数据状态（原版
+	// Parrot.DATA_DANCING，索引 18，见 parrot_dance.go）。只在状态变化时
+	// 广播，不随 entities.json 持久化。
+	ParrotDancing bool
 	// PortalCooldown 是跨维度传送后的冷却剩余 tick；PortalTicks 是在下界
 	// 传送门方块内连续停留的 tick，达到 entityPortalDelayTicks 后传送
 	// （非玩家实体的近似实现，见 portals.go）。两者都不随存档持久化。
@@ -2414,6 +2421,9 @@ func (s *Server) tickMobs(players []*session) {
 	var pandaBirths []pendingPandaBirth
 	var pandaDrops []pendingPandaDrop
 	var pufferPoisonTargets []*session
+	// 海豚给附近水中玩家施加的“海豚的恩惠”同样在锁外施加（applyEffect/
+	// tryWrite 会取玩家 stateMu）；无受益玩家的帧不分配切片。
+	var dolphinGraceTargets []*session
 	// 传送门：锁内只累计进入时间并排队，解锁后再解析/构建目标门并移动
 	// 实体（建门会广播方块更新）；无实体进入传送门的帧不分配切片。
 	var portalMoves []pendingEntityPortal
@@ -2431,7 +2441,9 @@ func (s *Server) tickMobs(players []*session) {
 	var turtleEggLays []pendingTurtleEggLay
 	var allayDrops []pendingAllayDrop
 	var allayPickups []pendingAllayPickup
-	var allayDances []pendingPacket
+	// dancePackets 承载 Allay 与鹦鹉跳舞元数据的待广播包（两者都是状态变化
+	// 时才发包的表现事件）。
+	var dancePackets []pendingPacket
 	// 末影人拿取方块/死亡掉落同样在锁内排队，解锁后广播/生成掉落物。
 	var endermanCarryChanges []pendingEndermanBlockChange
 	var endermanCarriedDrops []pendingEndermanCarriedDrop
@@ -2439,8 +2451,8 @@ func (s *Server) tickMobs(players []*session) {
 	// 这些事件很少发生，无事件的帧不分配切片。
 	var storageDrops []mobStorageDrop
 	var closedEntityContainers []entityContainerRef
-	// 骆驼冲刺的 DASH 元数据/音效事件在锁内排队，解锁后广播（与 allayDances 相同）；
-	// 骑手座位位置同理，解锁后写入避免持 entityMu 获取玩家 stateMu。
+	// 骆驼冲刺的 DASH 元数据/音效事件在锁内排队，解锁后广播（与 dancePackets
+	// 相同）；骑手座位位置同理，解锁后写入避免持 entityMu 获取玩家 stateMu。
 	var camelPackets []pendingPacket
 	var camelRiders []camelRiderUpdate
 	defer func() {
@@ -2952,7 +2964,7 @@ func (s *Server) tickMobs(players []*session) {
 			s.tickAllayDelivery(m, &allayDrops)
 			s.tickAllayTarget(m)
 			if packet := s.allayDancingUpdate(m); packet != nil {
-				allayDances = append(allayDances, pendingPacket{
+				dancePackets = append(dancePackets, pendingPacket{
 					dim: m.Dim, packet: packet, x: m.X, z: m.Z,
 				})
 			}
@@ -2978,6 +2990,13 @@ func (s *Server) tickMobs(players []*session) {
 		if m.Kind == mobParrot {
 			if env, ok := s.tickParrotImitationLocked(m); ok {
 				envs = append(envs, env)
+			}
+			// 唱片机播放时跳舞（原版 Parrot.DATA_DANCING）：状态变化时只广播
+			// 一次元数据，与 allayDancingUpdate 共用 dancePackets。
+			if packet := s.parrotDancingUpdate(m); packet != nil {
+				dancePackets = append(dancePackets, pendingPacket{
+					dim: m.Dim, packet: packet, x: m.X, z: m.Z,
+				})
 			}
 		}
 		if m.Kind == mobWolf {
@@ -3016,6 +3035,11 @@ func (s *Server) tickMobs(players []*session) {
 				m.PufferPoisonCooldown = 100
 				pufferPoisonTargets = append(pufferPoisonTargets, nearestPlayer)
 			}
+		}
+		if m.Kind == mobDolphin {
+			// 海豚给附近水中的玩家施加“海豚的恩惠”（见 dolphin.go）；效果在
+			// 锁外施加，这里只排队受益玩家。
+			dolphinGraceTargets = append(dolphinGraceTargets, s.dolphinGracePlayersLocked(m, targets)...)
 		}
 		if m.Kind == mobPanda {
 			pandaWorld := s.worldFor(m.Dim)
@@ -4217,6 +4241,16 @@ func (s *Server) tickMobs(players []*session) {
 			target.tryWrite(packet)
 		}
 	}
+	// 海豚的恩惠：范围内水中的玩家在离开范围/上岸后不再刷新，效果自然
+	// 到期（参见 dolphin.go 的 dolphinGraceTicks）。
+	for _, target := range dolphinGraceTargets {
+		if target == nil || target.isDead() {
+			continue
+		}
+		if packet := target.applyEffect(registry.MobEffectDolphinsGrace, dolphinGraceTicks, 0, false); packet != nil {
+			target.tryWrite(packet)
+		}
+	}
 	// 袭击队长击杀奖励：不祥之兆 I，120000 tick（原版 Raid 队长机制；
 	// ambient=false 与不祥旗帜/命令施加的不祥之兆保持一致）。
 	for _, player := range raidCaptainKills {
@@ -4326,9 +4360,17 @@ func (s *Server) tickMobs(players []*session) {
 	for _, cure := range cures {
 		s.finishZombieVillagerCure(cure)
 	}
-	// 疣猪兽转化：旧实体的移除包已经广播，这里在原位置生成僵尸疣猪兽，
-	// 客户端看到的行为与原版转化（旧实体移除 + 新实体生成）一致。
+	// 疣猪兽转化：旧实体的移除包已经广播，这里先广播转化音效
+	// （原版 entity.hoglin.converted_to_zombified，HOSTILE 分类），再在原位置
+	// 生成僵尸疣猪兽，客户端看到的行为与原版转化（音效 + 旧实体移除 +
+	// 新实体生成）一致。僵尸疣猪兽不是疣猪兽，不会再次进入转化计时。
 	for _, conversion := range hoglinConversions {
+		if sound, ok := registry.StaticEntryID("minecraft:sound_event", hoglinConversionSound); ok {
+			s.broadcastToNearby(conversion.dim,
+				protocol.EncodeSoundEffect(sound, protocol.SoundCategoryHostile,
+					conversion.x, conversion.y, conversion.z, 1, 1, 0),
+				conversion.x, conversion.z, players)
+		}
 		s.addMob(conversion.dim, mobZoglin, conversion.x, conversion.y, conversion.z)
 	}
 	// 蝌蚪成长：旧实体的 Destroy 包已在上方广播，这里在原位置生成青蛙。
@@ -4425,7 +4467,7 @@ func (s *Server) tickMobs(players []*session) {
 	for _, packet := range ageUps {
 		s.broadcastToNearby(packet.dim, packet.packet, packet.x, packet.z, players)
 	}
-	for _, dance := range allayDances {
+	for _, dance := range dancePackets {
 		s.broadcastToNearby(dance.dim, dance.packet, dance.x, dance.z, players)
 	}
 	for _, env := range envs {

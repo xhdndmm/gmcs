@@ -1496,6 +1496,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Kind == mobAllay && m.AllayDancing {
 		packets = append(packets, allayDancingMetadata(m.ID, true))
 	}
+	if m.Kind == mobParrot && m.ParrotDancing {
+		packets = append(packets, parrotDancingMetadata(m.ID, true))
+	}
 	if m.Kind == mobArmadillo {
 		packets = append(packets, armadilloStateMetadata(m.ID, m.ArmadilloState))
 	}
@@ -1887,6 +1890,11 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 	if kind == mobAllay {
 		// 生成元数据直接带上当前跳舞状态；之后由 tickMobs 在状态变化时同步。
 		m.AllayDancing = s.allayDancing(m)
+	}
+	if kind == mobParrot {
+		// 生成元数据直接带上当前跳舞状态（见 parrot_dance.go）；之后由
+		// tickMobs 在状态变化时同步。
+		m.ParrotDancing = s.parrotDancing(m)
 	}
 	if kind == mobWarden {
 		// 声波在射程内需要先蓄力 34 tick（原版 SonicBoom 的

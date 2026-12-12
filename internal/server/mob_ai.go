@@ -554,6 +554,9 @@ const (
 	// hoglinZoglinConversionTicks 是疣猪兽在主世界停留多久后转化为僵尸
 	// 疣猪兽（原版 Hoglin 的 15 秒 = 300 tick）。
 	hoglinZoglinConversionTicks = 15 * 20
+	// hoglinConversionSound 是转化时广播的音效（原版
+	// SoundEvents.HOGLIN_CONVERTED_TO_ZOMBIFIED）；静态注册表缺项时静默跳过。
+	hoglinConversionSound = "minecraft:entity.hoglin.converted_to_zombified"
 	// hoglinRepellentRadius 是疣猪兽探测 #minecraft:hoglin_repellents
 	// 方块（诡异菌）的水平半径，垂直范围为脚部上下各 1 格。
 	hoglinRepellentRadius = 4
