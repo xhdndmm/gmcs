@@ -94,8 +94,17 @@ func (s *Server) primeTntBlock(dim world.Dimension, w *world.World, x, y, z int)
 }
 
 // spawnPrimedTnt 生成一只点燃的 TNT 实体并广播（randomize 时按原版赋予
-// 随机水平初速度）。
+// 随机水平初速度，引信为默认 80 tick）。
 func (s *Server) spawnPrimedTnt(dim world.Dimension, x, y, z float64, randomize bool) *primedTnt {
+	return s.spawnPrimedTntWithFuse(dim, x, y, z, randomize, tntFuseTicks)
+}
+
+// spawnPrimedTntWithFuse 与 spawnPrimedTnt 相同，但使用指定引信长度
+// （被爆炸波及的 TNT 使用 10 + random(20) tick 的短引信）。
+func (s *Server) spawnPrimedTntWithFuse(dim world.Dimension, x, y, z float64, randomize bool, fuse int) *primedTnt {
+	if fuse <= 0 {
+		fuse = tntFuseTicks
+	}
 	vx, vz := 0.0, 0.0
 	vy := 0.2
 	if randomize {
@@ -108,10 +117,10 @@ func (s *Server) spawnPrimedTnt(dim world.Dimension, x, y, z float64, randomize 
 		Dim:  dim,
 		X:    x, Y: y, Z: z,
 		VelX: vx, VelY: vy, VelZ: vz,
-		Fuse: tntFuseTicks,
+		Fuse: fuse,
 	}
 	add := protocol.EncodeAddEntity(t.ID, t.UUID, s.tntTypeID, x, y, z, vx, vy, vz, 0, 0)
-	metaFuse := protocol.EncodeEntityMetadataVarInt(t.ID, 8, int32(tntFuseTicks))
+	metaFuse := protocol.EncodeEntityMetadataVarInt(t.ID, 8, int32(fuse))
 	metaBlock := protocol.EncodeEntityMetadataBlockState(t.ID, 9, int32(tntBlockState()))
 	s.entityMu.Lock()
 	s.tnts[t.ID] = t
@@ -252,4 +261,23 @@ func (s *Server) refreshTnt(w *world.World, dim world.Dimension, pos [3]int) {
 		return
 	}
 	s.primeTntBlock(dim, w, pos[0], pos[1], pos[2])
+}
+
+// primeTntBlockFromExplosion 对应原版 TntBlock.onExplosionHit/wasExploded：
+// 被爆炸波及的 TNT 方块会被移除，并在原位生成引信为
+// 10 + random(20) tick 的点燃 TNT，从而形成原版的连锁引爆。
+//
+// 方块更新不在这里广播：爆炸路径把移除方块与其余被炸方块的 Block Update
+// 一起在爆炸包之后批量下发（见 explode）。
+func (s *Server) primeTntBlockFromExplosion(dim world.Dimension, w *world.World, x, y, z int) bool {
+	if !s.tntsEnabled || w == nil {
+		return false
+	}
+	if !w.SetBlock(x, y, z, world.AirBlock) {
+		return false
+	}
+	s.updateRedstoneAround(dim, x, y, z)
+	fuse := 10 + s.nextInt(20)
+	s.spawnPrimedTntWithFuse(dim, float64(x)+0.5, float64(y), float64(z)+0.5, true, fuse)
+	return true
 }
