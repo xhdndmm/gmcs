@@ -667,6 +667,16 @@ func isShulkerBoxBlockName(name string) bool {
 	return name == "minecraft:shulker_box" || strings.HasSuffix(name, "_shulker_box")
 }
 
+// isShulkerBoxItem 报告物品是否为潜影盒（原版 ShulkerBoxBlockEntity.canPlaceItem：
+// 任何潜影盒都不能放进潜影盒，避免递归存储）。
+func isShulkerBoxItem(itemID int32) bool {
+	if registry.ItemInTag("minecraft:shulker_boxes", itemID) {
+		return true
+	}
+	name, ok := registry.ItemName(itemID)
+	return ok && isShulkerBoxBlockName(name)
+}
+
 // shulkerBoxBlockEntityType 返回潜影盒方块实体类型 ID。
 func shulkerBoxBlockEntityType() (int32, bool) {
 	return registry.StaticEntryID("minecraft:block_entity_type", "minecraft:shulker_box")
@@ -1047,9 +1057,13 @@ func (b containerSlotBacking) Set(index int, stack item.Stack) {
 func (b containerSlotBacking) Supported(int) bool { return true }
 
 // CanPlace 限制信标支付槽只能放入支付物品（原版 BeaconMenu 支付槽 mayPlace），
+// 潜影盒槽拒绝嵌套潜影盒（原版 ShulkerBoxBlockEntity.canPlaceItem），
 // 并限制骑乘容器前两格：鞍槽只接受鞍，body 槽只接受该生物可装备的
 // 马铠/羊驼地毯。
 func (b containerSlotBacking) CanPlace(slot int, stack item.Stack) bool {
+	if b.container.def.IsShulkerBox && isShulkerBoxItem(stack.ItemID) {
+		return false
+	}
 	if b.container.mob != nil {
 		switch slot {
 		case 0:

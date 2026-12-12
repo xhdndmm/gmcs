@@ -274,6 +274,29 @@ func (s *Server) flushLectern(state *lecternState) {
 	// 书的变化由方块状态 has_book 反映（放置/取走时另行更新方块状态）。
 }
 
+// syncLecternWindowBook 在漏斗等非窗口路径改变讲台内容后，同步所有打开该
+// 讲台的阅读窗口。原版 LecternMenu 直接读取 LecternBlockEntity 的实时内容；
+// gmcs 的 lecternState 持有副本，不同步会让关闭/翻页时的 flushLectern 把旧书
+// 写回方块实体（复制物品）或把已取出的书记回（物品丢失）。
+func (s *Server) syncLecternWindowBook(dim world.Dimension, pos [3]int, book item.Stack) {
+	for _, player := range s.playerSnapshot() {
+		state := player.getLectern()
+		if state == nil {
+			continue
+		}
+		state.mu.Lock()
+		same := state.dim == dim && state.pos == pos
+		state.mu.Unlock()
+		if !same {
+			continue
+		}
+		state.setBook(book)
+		page, _ := state.pageInfo()
+		player.tryWrite(protocol.EncodeSetContainerSlot(player.windowID, player.windowState, lecternSlotBook, book.AppendSlot(nil)))
+		player.tryWrite(protocol.EncodeSetContainerProperty(player.windowID, lecternDataPage, int16(page)))
+	}
+}
+
 // handleLecternButton 处理讲台按钮（翻页/跳页/取书）。
 func (s *Server) handleLecternButton(player *session, buttonID int32) {
 	state := player.getLectern()

@@ -43,7 +43,9 @@ import (
 // 已知限制（见 docs/TODO.md）：
 //   - 传送冷却随方块实体持久化（原版 TransferCooldown）；
 //   - 实体容器已覆盖漏斗矿车/箱子矿车/箱子船（见 hopper_part2.go 的
-//     acquireVehicleTransfer），未实现的处理型容器（酿造台/堆肥桶等）仍不参与；
+//     acquireVehicleTransfer）；特殊/处理型容器覆盖熔炉/酿造台/堆肥桶/
+//     雕纹书架/唱片机/讲台/合成器（合成器只允许插入 9 个输入槽）；信标
+//     按原版不是 Container，不参与漏斗搬运；
 //   - 与漏斗矿车/箱子船的交互是快照事务：吞吐与逐 tick 原版调度仍有差异；
 //   - 漏斗被破坏时按容器处理（掉落内容），不实现“物品留在原地的特殊顺序”；
 //   - 掉落物收集顺序按实体 ID 升序（原版按区块实体列表顺序）。
@@ -682,6 +684,9 @@ const (
 	// transferLectern 是讲台（原版 LecternBlockEntity）：单槽、每槽 1 本，
 	// 只接受 lectern_books 标签物品；任意面可插入/抽出。
 	transferLectern
+	// transferCrafter 是合成器（原版 CrafterBlockEntity）：漏斗只能插入
+	// 9 个输入槽（槽位 9 是输出槽，getSlotsForFace 不暴露且不可抽取）。
+	transferCrafter
 )
 
 // transferSlotIndices 是槽位下标表（供箱子类/漏斗返回全部槽位）。
@@ -699,6 +704,9 @@ var transferSlotIndices = func() [27]int {
 type transferTarget struct {
 	kind  transferKind
 	items []item.Stack
+	// isShulkerBox 标记目标为潜影盒：原版 ShulkerBoxBlockEntity.canPlaceItem
+	// 拒绝把潜影盒放进潜影盒（避免递归存储）。
+	isShulkerBox bool
 	// touched 记录被修改的槽位下标。
 	touched []int
 	// inner 是具体目标的提交逻辑。
@@ -813,6 +821,9 @@ func (t *transferTarget) slotsForFace(dir string) []int {
 
 // canPlace 报告槽位是否可插入该物品（原版 canPlaceItem）。
 func (t *transferTarget) canPlace(index int, stack item.Stack) bool {
+	if t.isShulkerBox && isShulkerBoxItem(stack.ItemID) {
+		return false
+	}
 	switch t.kind {
 	case transferFurnace:
 		switch index {
@@ -861,14 +872,20 @@ func (t *transferTarget) canPlace(index int, stack item.Stack) bool {
 		// 原版 LecternBlockEntity.canPlaceItem：只接受 lectern_books 标签
 		// （成书/书与笔），每槽 1 本由 slotStackLimit 负责。
 		return index == 0 && isLecternBook(stack)
+	case transferCrafter:
+		// 9 个输入槽接受任意物品（原版 CrafterBlockEntity.canPlaceItem）。
+		return index >= 0 && index < crafterInputSlots
 	}
 	return true
 }
 
 // canTake 报告槽位是否可被抽出（原版 canTakeItemThroughFace；
 // 漏斗从下方抽取熔炉燃料槽时，空桶/水桶等桶装物不可抽走；
-// 从下方抽取酿造台材料槽时只允许玻璃瓶）。
+// 从下方抽取酿造台材料槽时只允许玻璃瓶；合成器的输入/输出槽都不可抽取）。
 func (t *transferTarget) canTake(index int, stack item.Stack) bool {
+	if t.kind == transferCrafter {
+		return false
+	}
 	if t.kind == transferComposterInput {
 		// 原版 InputContainer.canTakeItemThroughFace：恒 false。
 		return false

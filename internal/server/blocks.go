@@ -1650,8 +1650,9 @@ func (s *Server) dropEntitiesIntoBigDripleaf(dim world.Dimension, pos [3]int) {
 //     支付物品。
 //   - 天空可见判定用 TopBlock（该列最高非空气方块）近似原版 canSeeSky 的
 //     MOTION_BLOCKING 高度图：火把/草等不阻挡运动的方块会被判为遮挡。
-//   - 信标登记进容器定义表以复用窗口/持久化/破坏掉落路径，副作用是漏斗可以向
-//     支付槽搬运、比较器可以读出支付槽填充度（原版信标两者都不支持）。
+//   - 信标登记进容器定义表以复用窗口/持久化/破坏掉落路径；漏斗路径在
+//     acquireTransferTarget 中显式排除信标（原版信标不是 Container），
+//     比较器仍可读出支付槽填充度（原版信标同样不支持）。
 //   - 客户端光束渲染不做验证（需要真实客户端）。
 
 const (
