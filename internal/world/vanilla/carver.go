@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
+
+	"gmcs/internal/registry"
 )
 
 type carverDefinition struct {
@@ -22,11 +25,18 @@ type carverDefinition struct {
 	floorLevel                 floatProvider
 	verticalRotation           floatProvider
 	shape                      canyonShape
+	// replaceable 是原版 CarverConfiguration.replaceable 标签（含 #）。
+	// 数据里 cave/canyon 使用 overworld_carver_replaceables，nether_cave 使用
+	// nether_carver_replaceables；为空时回退到 Router 的预展开集合。
+	replaceable string
 }
 
+// heightProvider 对应原版 HeightProvider 的常量/梯形/均匀三种取样。
 type heightProvider struct {
+	kind    string
 	minimum heightAnchor
 	maximum heightAnchor
+	plateau int
 }
 
 type heightAnchor struct {
@@ -99,7 +109,24 @@ func (provider heightProvider) sample(random carverRandom, setting NoiseSetting)
 	if maximum < minimum {
 		return minimum
 	}
-	return minimum + random.carverInt(maximum-minimum+1)
+	switch provider.kind {
+	case "minecraft:constant":
+		// 原版 ConstantHeight.sample 直接返回锚点，不消耗随机数。
+		return minimum
+	case "minecraft:trapezoid":
+		// 原版 TrapezoidHeight.sample：plateau 覆盖整个区间时退化为
+		// UniformHeight（仍然消耗一次 nextInt）；否则把剩余区间对半分，
+		// 依次抽取 [0,right] 与 [0,left]。
+		span := maximum - minimum
+		if provider.plateau >= span {
+			return minimum + random.carverInt(span+1)
+		}
+		left := (span - provider.plateau) / 2
+		right := span - left
+		return minimum + random.carverInt(right+1) + random.carverInt(left+1)
+	default:
+		return minimum + random.carverInt(maximum-minimum+1)
+	}
 }
 
 func parseCarverDefinitions(data *Data) (map[string]carverDefinition, error) {
@@ -116,6 +143,7 @@ func parseCarverDefinitions(data *Data) (map[string]carverDefinition, error) {
 				VerticalRadiusMultiplier   json.RawMessage `json:"vertical_radius_multiplier"`
 				FloorLevel                 json.RawMessage `json:"floor_level"`
 				VerticalRotation           json.RawMessage `json:"vertical_rotation"`
+				Replaceable                string          `json:"replaceable"`
 				Shape                      struct {
 					DistanceFactor              json.RawMessage `json:"distance_factor"`
 					HorizontalRadiusFactor      json.RawMessage `json:"horizontal_radius_factor"`
@@ -129,7 +157,12 @@ func parseCarverDefinitions(data *Data) (map[string]carverDefinition, error) {
 		if err := json.Unmarshal(raw, &encoded); err != nil {
 			return nil, fmt.Errorf("解析雕刻器 %s 失败：%w", name, err)
 		}
-		definition := carverDefinition{name: qualify(name), kind: qualify(encoded.Type), probability: encoded.Config.Probability}
+		definition := carverDefinition{
+			name:        qualify(name),
+			kind:        qualify(encoded.Type),
+			probability: encoded.Config.Probability,
+			replaceable: encoded.Config.Replaceable,
+		}
 		var err error
 		if definition.y, err = parseHeightProvider(encoded.Config.Y); err != nil {
 			return nil, fmt.Errorf("雕刻器 %s 的 y：%w", name, err)
@@ -172,12 +205,22 @@ func parseCarverDefinitions(data *Data) (map[string]carverDefinition, error) {
 func parseHeightProvider(raw json.RawMessage) (heightProvider, error) {
 	var encoded struct {
 		Type         string          `json:"type"`
+		Value        json.RawMessage `json:"value"`
 		Minimum      json.RawMessage `json:"min_inclusive"`
 		Maximum      json.RawMessage `json:"max_inclusive"`
 		MaximumBelow json.RawMessage `json:"max_exclusive"`
+		Plateau      int             `json:"plateau"`
 	}
 	if err := json.Unmarshal(raw, &encoded); err != nil {
 		return heightProvider{}, err
+	}
+	kind := qualify(encoded.Type)
+	if kind == "minecraft:constant" {
+		anchor, err := parseHeightAnchor(encoded.Value)
+		if err != nil {
+			return heightProvider{}, err
+		}
+		return heightProvider{kind: kind, minimum: anchor, maximum: anchor}, nil
 	}
 	if len(encoded.Maximum) == 0 {
 		encoded.Maximum = encoded.MaximumBelow
@@ -190,7 +233,7 @@ func parseHeightProvider(raw json.RawMessage) (heightProvider, error) {
 	if err != nil {
 		return heightProvider{}, err
 	}
-	return heightProvider{minimum: minimum, maximum: maximum}, nil
+	return heightProvider{kind: kind, minimum: minimum, maximum: maximum, plateau: encoded.Plateau}, nil
 }
 
 func parseHeightAnchor(raw json.RawMessage) (heightAnchor, error) {
@@ -569,20 +612,17 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 					continue
 				}
 				c.mask[index] = true
-				replaceables := c.router.carverReplaceables
-				if nether {
-					replaceables = c.router.netherCarverReplaceables
-				}
-				if _, ok := replaceables[c.chunk.BlockAt(x, y, z).Name]; !ok {
+				if !c.carverReplaceable(definition, c.chunk.BlockAt(x, y, z), nether) {
 					continue
 				}
 				if nether {
-					// NetherWorldCarver.carveBlock：y <= minY+31 放岩浆，否则放空气；
-					// 不使用含水层，也不使用 config lava_level。
+					// 原版 NetherWorldCarver.carveBlock：y <= minY+31 放岩浆，否则放
+					// cave_air（不是普通 air）。cave_air 与 air 的碰撞相同，但方块
+					// 状态会随区块数据下发，二者不能互换。
 					if y <= c.chunk.MinY+31 {
 						c.chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:lava"})
 					} else {
-						c.chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:air"})
+						c.chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:cave_air"})
 					}
 					continue
 				}
@@ -605,6 +645,33 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 			}
 		}
 	}
+}
+
+// carverReplaceable 对应原版 CarverConfiguration.replaceable：
+// 每个雕刻器可以声明自己的可替换方块标签。数据包里的 cave/canyon 使用
+// overworld_carver_replaceables，nether_cave 使用 nether_carver_replaceables，
+// 与 Router 预展开的集合一致；这两个标准标签走预展开 map 快路径，只有
+// 自定义数据包标签才回退到 registry 查询。
+func (c *carvingContext) carverReplaceable(definition carverDefinition, block SurfaceBlock, nether bool) bool {
+	if definition.replaceable == "" {
+		replaceables := c.router.carverReplaceables
+		if nether {
+			replaceables = c.router.netherCarverReplaceables
+		}
+		_, ok := replaceables[block.Name]
+		return ok
+	}
+	tag := strings.TrimPrefix(definition.replaceable, "#")
+	switch tag {
+	case "minecraft:overworld_carver_replaceables":
+		_, ok := c.router.carverReplaceables[block.Name]
+		return ok
+	case "minecraft:nether_carver_replaceables":
+		_, ok := c.router.netherCarverReplaceables[block.Name]
+		return ok
+	}
+	state, err := registry.BlockStateID(block.Name)
+	return err == nil && registry.BlockTagContains(tag, state)
 }
 
 // carverRandom 是 carver 取样层的随机源接口（高度/浮点提供器共用）。

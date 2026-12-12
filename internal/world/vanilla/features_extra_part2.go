@@ -591,50 +591,180 @@ func (r *Router) placeDripstoneCluster(chunk *GeneratedChunk, random *legacyRand
 	}
 }
 
+// pointedDripstoneConfiguration 对应 1.21.11 PointedDripstoneConfiguration
+// （混淆名 fal）：四个概率分别控制更高的一节、水平扩散、半径 2/3 扩散。
+// 指向型滴水石本身没有方块提供器，因此只需解析这四个字段。
+type pointedDripstoneConfiguration struct {
+	chanceOfTallerDripstone   float32
+	chanceOfDirectionalSpread float32
+	chanceOfSpreadRadius2     float32
+	chanceOfSpreadRadius3     float32
+}
+
+func parsePointedDripstoneConfiguration(raw json.RawMessage) pointedDripstoneConfiguration {
+	var encoded struct {
+		ChanceOfTallerDripstone   float32 `json:"chance_of_taller_dripstone"`
+		ChanceOfDirectionalSpread float32 `json:"chance_of_directional_spread"`
+		ChanceOfSpreadRadius2     float32 `json:"chance_of_spread_radius2"`
+		ChanceOfSpreadRadius3     float32 `json:"chance_of_spread_radius3"`
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &encoded)
+	}
+	return pointedDripstoneConfiguration{
+		chanceOfTallerDripstone:   encoded.ChanceOfTallerDripstone,
+		chanceOfDirectionalSpread: encoded.ChanceOfDirectionalSpread,
+		chanceOfSpreadRadius2:     encoded.ChanceOfSpreadRadius2,
+		chanceOfSpreadRadius3:     encoded.ChanceOfSpreadRadius3,
+	}
+}
+
+// pointedDripstoneHorizontalDirections 是 Direction.Plane.HORIZONTAL 的
+// 迭代顺序（NORTH、EAST、SOUTH、WEST），不能换成数组下标顺序。
+var pointedDripstoneHorizontalDirections = [4][3]int{
+	{0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {-1, 0, 0},
+}
+
+// pointedDripstoneDirections 是 Direction.values() 的顺序：
+// DOWN、UP、NORTH、SOUTH、WEST、EAST。
+var pointedDripstoneDirections = [6][3]int{
+	{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0},
+}
+
+// isPointedDripstoneSupport 对应 DripstoneUtils.isDripstoneBaseOrPointed：
+// 滴水石方块本身，或 dripstone_replaceable_blocks 标签里的方块。
+func isPointedDripstoneSupport(block SurfaceBlock) bool {
+	if block.Name == "minecraft:dripstone_block" {
+		return true
+	}
+	state, err := registry.BlockStateID(block.Name)
+	return err == nil && registry.BlockTagContains("minecraft:dripstone_replaceable_blocks", state)
+}
+
+// dripstonePatchReplace 对应 DripstoneUtils.replaceBlockIfReplaceable：
+// 只把 dripstone_replaceable_blocks 标签里的方块改成 dripstone_block。
+func dripstonePatchReplace(chunk *GeneratedChunk, x, y, z int) {
+	if !chunk.InRange(x, y, z) {
+		return
+	}
+	block := chunk.BlockAt(x, y, z)
+	if block.Name == "minecraft:dripstone_block" {
+		return
+	}
+	state, err := registry.BlockStateID(block.Name)
+	if err != nil || !registry.BlockTagContains("minecraft:dripstone_replaceable_blocks", state) {
+		return
+	}
+	chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:dripstone_block"})
+}
+
+// pointedDripstoneTipDirection 对应 PointedDripstoneFeature.getTipDirection：
+// 上方/下方都是可替换基底时用 nextBoolean 选择（true -> DOWN），
+// 否则取唯一有基底的一侧。返回 +1 表示向上、-1 表示向下。
+func pointedDripstoneTipDirection(chunk *GeneratedChunk, x, y, z int, random *legacyRandom) (int, bool) {
+	above := isPointedDripstoneSupport(chunk.BlockAt(x, y+1, z))
+	below := isPointedDripstoneSupport(chunk.BlockAt(x, y-1, z))
+	switch {
+	case above && below:
+		if random.nextBoolean() {
+			return -1, true
+		}
+		return 1, true
+	case above:
+		return -1, true
+	case below:
+		return 1, true
+	default:
+		return 0, false
+	}
+}
+
+// placePointedDripstonePatch 对应 PointedDripstoneFeature.createPatchOfDripstoneBlocks：
+// 先把起点（洞顶/地板）改成 dripstone_block，再按配置概率向水平方向及
+// 半径 2/3 的随机方向扩散。每个方向的概率比较都会消耗一次 nextFloat，
+// 即使概率为 0 也不能跳过，否则后续随机流会错位。
+func placePointedDripstonePatch(chunk *GeneratedChunk, random *legacyRandom, cfg pointedDripstoneConfiguration, x, y, z int) {
+	dripstonePatchReplace(chunk, x, y, z)
+	for _, horizontal := range pointedDripstoneHorizontalDirections {
+		if random.nextFloat() > cfg.chanceOfDirectionalSpread {
+			continue
+		}
+		px, pz := x+horizontal[0], z+horizontal[2]
+		dripstonePatchReplace(chunk, px, y, pz)
+		if random.nextFloat() > cfg.chanceOfSpreadRadius2 {
+			continue
+		}
+		direction := pointedDripstoneDirections[random.nextIntBounded(len(pointedDripstoneDirections))]
+		px, py, pz := px+direction[0], y+direction[1], pz+direction[2]
+		dripstonePatchReplace(chunk, px, py, pz)
+		if random.nextFloat() > cfg.chanceOfSpreadRadius3 {
+			continue
+		}
+		direction = pointedDripstoneDirections[random.nextIntBounded(len(pointedDripstoneDirections))]
+		dripstonePatchReplace(chunk, px+direction[0], py+direction[1], pz+direction[2])
+	}
+}
+
+// buildPointedDripstoneColumn 对应 DripstoneUtils.buildBaseToTipColumn +
+// growPointedDripstone：height >= 3 时依次是 base、middle…、frustum、tip；
+// height == 2 时为 frustum、tip；height == 1 时只有 tip。目标格是水时写入
+// waterlogged=true。
+func buildPointedDripstoneColumn(chunk *GeneratedChunk, x, y, z, direction, height int) {
+	if !chunk.InRange(x, y-direction, z) || !isPointedDripstoneSupport(chunk.BlockAt(x, y-direction, z)) {
+		return
+	}
+	cursorY := y
+	for index := 0; index < height; index++ {
+		if !chunk.InRange(x, cursorY, z) {
+			break
+		}
+		thickness := "tip"
+		switch {
+		case height >= 3 && index == 0:
+			thickness = "base"
+		case height >= 3 && index < height-2:
+			thickness = "middle"
+		case height >= 2 && index == height-2:
+			thickness = "frustum"
+		}
+		properties := map[string]string{
+			"thickness":          thickness,
+			"vertical_direction": "down",
+			"waterlogged":        "false",
+		}
+		if direction > 0 {
+			properties["vertical_direction"] = "up"
+		}
+		if chunk.BlockAt(x, cursorY, z).IsWater() {
+			properties["waterlogged"] = "true"
+		}
+		chunk.SetBlock(x, cursorY, z, SurfaceBlock{Name: "minecraft:pointed_dripstone", Properties: properties})
+		cursorY += direction
+	}
+}
+
 func (r *Router) placePointedDripstone(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
 	if !chunk.InRange(x, y, z) {
 		return
 	}
 	// 原版 PointedDripstoneFeature 的 placed_feature 用 environment_scan
-	// 允许空气/水作为搜索起点，PointedDripstoneBlock 也有 waterlogged 属性；
-	// 此前只接受空气，含水洞穴里的滴水石会被整段丢弃。这里按目标格是否
-	// 水体设置 waterlogged。
-	origin := chunk.BlockAt(x, y, z)
-	if !origin.IsAir() && !origin.IsWater() {
+	// 把 origin 放到洞顶/地板旁，再按上下基底决定生长方向；这里按
+	// getTipDirection 的顺序先解析方向，再生成 dripstone_block 扩散斑块，
+	// 最后按 chance_of_taller_dripstone 决定 1/2 节，并补全 frustum/middle。
+	cfg := parsePointedDripstoneConfiguration(raw)
+	direction, ok := pointedDripstoneTipDirection(chunk, x, y, z, random)
+	if !ok {
 		return
 	}
-	// 必须有贴附面：上方滴水石/石头 -> 向下；下方支撑 -> 向上。
-	direction := 0
-	if isDripstoneBaseBlock(chunk.BlockAt(x, y+1, z)) {
-		direction = -1
-	} else if isDripstoneBaseBlock(chunk.BlockAt(x, y-1, z)) {
-		direction = 1
+	placePointedDripstonePatch(chunk, random, cfg, x, y-direction, z)
+	height := 1
+	if random.nextFloat() < cfg.chanceOfTallerDripstone {
+		next := chunk.BlockAt(x, y+direction, z)
+		if next.IsAir() || next.IsWater() {
+			height = 2
+		}
 	}
-	if direction == 0 {
-		return
-	}
-	height := random.nextIntBounded(3) + 1
-	for h := 0; h < height; h++ {
-		py := y + h*direction
-		if !chunk.InRange(x, py, z) {
-			break
-		}
-		current := chunk.BlockAt(x, py, z)
-		if !current.IsAir() && !current.IsWater() {
-			break
-		}
-		properties := map[string]string{"thickness": "tip", "vertical_direction": "down", "waterlogged": "false"}
-		if direction > 0 {
-			properties["vertical_direction"] = "up"
-		}
-		if current.IsWater() {
-			properties["waterlogged"] = "true"
-		}
-		if h < height-1 {
-			properties["thickness"] = "base"
-		}
-		chunk.SetBlock(x, py, z, SurfaceBlock{Name: "minecraft:pointed_dripstone", Properties: properties})
-	}
+	buildPointedDripstoneColumn(chunk, x, y, z, direction, height)
 }
 
 func (r *Router) placeVoidStartPlatform(chunk *GeneratedChunk, x, y, z int) {
