@@ -1157,6 +1157,17 @@ type mob struct {
 	SwimTicks int
 	// Fuse 是苦力怕引信剩余 tick（>0 表示已点燃）。
 	Fuse int
+	// ReinforcementChance 是原版 Zombie 的 spawn_reinforcements 属性
+	// （0–0.1，生成时随机）；ReinforcementCalls 是已呼叫增援次数，
+	// gmcs 用它限制单只僵尸最多呼叫 3 次。
+	ReinforcementChance float64
+	ReinforcementCalls  int
+	// BreakDoorPos/BreakDoorTicks/BreakDoorProgress 是僵尸 BreakDoorGoal
+	// 正在破坏的木门位置、已累计 tick（原版上限 240）与已广播的 0–10
+	// 破坏进度。只在僵尸与目标之间检测到关闭木门时非零。
+	BreakDoorPos      [3]int
+	BreakDoorTicks    int
+	BreakDoorProgress int8
 	// Charged 表示苦力怕被闪电充能（原版 powered）。
 	Charged bool
 	// ShootCooldown 是骷髅的射击冷却（tick）；SummonCooldown 是唤魔者
@@ -2513,6 +2524,10 @@ func (s *Server) tickMobs(players []*session) {
 	var silverfishWakes []pendingSilverfishWake
 	var froglightDrops []pendingFroglight
 	var sheepGrassEats []pendingSheepGrass
+	// 僵尸 BreakDoorGoal 的敲门/破坏进度包在锁内排队；木门移除需要写方块
+	// 并广播更新，同样在解锁后执行。无破门事件的帧不分配切片。
+	var doorBreakPackets []pendingPacket
+	var zombieDoorBreaks []pendingZombieDoorBreak
 	var turtleScutes []pendingTurtleScute
 	// 海龟产卵要在锁外写方块并登记随机刻（广播/registerCrop 会获取其它锁），
 	// 锁内只排队；事件稀少，无产卵的帧不分配切片。
@@ -2596,6 +2611,8 @@ func (s *Server) tickMobs(players []*session) {
 			targets = targetsByDim[m.Dim]
 		}
 		if m.Dead {
+			// 僵尸在破门过程中死亡/被移除时清除客户端的破坏进度动画。
+			doorBreakPackets = append(doorBreakPackets, s.resetZombieDoorBreakLocked(m)...)
 			for _, passenger := range []*session{m.Passenger, m.Passenger2} {
 				if passenger == nil {
 					continue
@@ -4199,12 +4216,23 @@ func (s *Server) tickMobs(players []*session) {
 					})
 				} else if !clear {
 					attemptedMove = true
+					// 僵尸破门（原版 BreakDoorGoal）：只在僵尸与目标之间夹着
+					// 关闭木门且距离足够近时推进；村民开门路径不受影响。
+					if zombieFamily(m.Kind) && nearestDistance <= 5 {
+						if packets, broken := s.zombieDoorBreakStepLocked(mobWorld, m, px, pz); len(packets) > 0 || broken != nil {
+							doorBreakPackets = append(doorBreakPackets, packets...)
+							if broken != nil {
+								zombieDoorBreaks = append(zombieDoorBreaks, *broken)
+							}
+						}
+					}
 					moved = s.navigateMob(mobWorld, m, px, py, pz, moveSpeed)
 				}
 			}
 		} else {
 			// 没有可攻击目标（或目标超出索敌范围）：结束山羊的冲刺/蓄力，
 			// 冲撞冷却仍每 tick 独立倒数。
+			doorBreakPackets = append(doorBreakPackets, s.resetZombieDoorBreakLocked(m)...)
 			if m.Kind == mobGoat {
 				if m.Ramming {
 					ageUps = append(ageUps, goatRamEvent(m, protocol.EntityEventGoatRamEnd))
@@ -4677,6 +4705,12 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, packet := range ageUps {
 		s.broadcastToNearby(packet.dim, packet.packet, packet.x, packet.z, players)
+	}
+	for _, packet := range doorBreakPackets {
+		s.broadcastToNearby(packet.dim, packet.packet, packet.x, packet.z, players)
+	}
+	for _, broken := range zombieDoorBreaks {
+		s.applyZombieDoorBreak(broken)
 	}
 	for _, dance := range dancePackets {
 		s.broadcastToNearby(dance.dim, dance.packet, dance.x, dance.z, players)

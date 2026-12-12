@@ -1864,6 +1864,11 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		PrevZ: z,
 	}
 	m.HorseJumpStrength = s.rollHorseJumpStrength(kind)
+	if zombieFamily(kind) {
+		// Zombie.randomizeReinforcementsChance：生成时把
+		// spawn_reinforcements 属性随机为 0–0.1。
+		m.ReinforcementChance = s.nextRandomFloat24() * 0.1
+	}
 	if kind == mobCopperGolem {
 		// -1 对应原版 next_weather_age 的未排程哨兵，首次 tick 才写入
 		// 504000–552000 tick 的随机氧化时刻。
@@ -2210,7 +2215,10 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	kind := m.Kind
 	m.HurtByName = player.name
 	m.HurtByTicks = 200 // 10 秒仇恨窗口；原版 HurtByTargetGoal 持续到目标失效。
-	s.alertZombieGroupLocked(m, player.name)
+	// 僵尸增援（Zombie.hurtServer/summonReinforcements）：锁内只排队，
+	// 解锁后再生成实体，避免 addMob 重入 entityMu。群体仇恨与增援判定
+	// 都由 alertZombieGroupWithReinforcementLocked 完成。
+	reinforcements := s.alertZombieGroupWithReinforcementLocked(m, player.name)
 	s.alertPolarBearParentsLocked(m, player.name)
 	// 被动生物受击后逃跑（原版 PanicGoal 由 getLastHurtByMob 触发）。
 	if mobKinds[kind].passive {
@@ -2306,12 +2314,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	x, y, z := m.X, m.Y, m.Z
 	dim := m.Dim
-	reinforce := !died && isZombieReinforcementKind(kind) && s.nextRandom()%100 < 5
 	s.entityMu.Unlock()
 
-	if reinforce {
-		s.spawnZombieReinforcement(dim, x, y, z)
-	}
+	s.spawnZombieReinforcements(reinforcements)
 	for _, packet := range packets {
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	}
