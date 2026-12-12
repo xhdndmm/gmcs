@@ -96,8 +96,8 @@ func TestEvokerSummonCooldown(t *testing.T) {
 		}
 	}
 	instance.entityMu.Unlock()
-	if first != 2 {
-		t.Fatalf("first evoker summon count = %d, want 2", first)
+	if first != evokerSummonVexCount {
+		t.Fatalf("first evoker summon count = %d, want %d", first, evokerSummonVexCount)
 	}
 	instance.tick()
 	instance.entityMu.Lock()

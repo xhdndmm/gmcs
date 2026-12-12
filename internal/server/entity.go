@@ -83,6 +83,10 @@ const (
 	// breezeWindChargeSpeed 对应原版 Shoot 的 PROJECTILE_MOVEMENT_SCALE（格/tick）。
 	breezeWindChargeSpeed = 0.7
 
+	// evokerSummonVexCount 是唤魔者召唤法术生成的恼鬼数量：原版
+	// EvokerSummonSpell.castSpell 固定循环 3 次。
+	evokerSummonVexCount = 3
+
 	// 苦力怕：引信与爆炸。
 	creeperTriggerRange    = 3.0
 	creeperResetRange      = 6.0
@@ -4391,11 +4395,11 @@ func (s *Server) tickMobs(players []*session) {
 				} else if m.WardenAnger > 0 && s.worldAge.Load()%20 == 0 {
 					m.WardenAnger--
 				}
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				// 声波：射程内蓄力 34 tick 后发射，发射后 100 tick 周期内不再发射
 				// （见 warden.go 的常量注释）。倒计时只在射程内推进，射程外保留
-				// 已累积的蓄力进度。
-				if clear && wardenSonicBoomInRange(nearestDistance, py-m.Y) {
+				// 已累积的蓄力进度。原版 SonicBoom 是声波，不要求视线畅通，
+				// 隔着方块也能命中；近战仍走下面的 default 分支做视线判定。
+				if wardenSonicBoomInRange(nearestDistance, py-m.Y) {
 					if m.ShootCooldown > 0 {
 						m.ShootCooldown--
 					}
@@ -4531,7 +4535,7 @@ func (s *Server) tickMobs(players []*session) {
 					}
 					if m.SummonCooldown <= 0 {
 						m.SummonCooldown = 200 // 10 秒召唤冷却（原版 Evoker 召唤间隔近似）
-						for i := 0; i < 2; i++ {
+						for i := 0; i < evokerSummonVexCount; i++ {
 							summons = append(summons, pendingSummon{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, kind: mobVex})
 						}
 					}
@@ -4551,9 +4555,16 @@ func (s *Server) tickMobs(players []*session) {
 				if nearestDistance < breezeShootMinRange && m.LeapCooldown <= 0 {
 					m.LeapCooldown = 40
 					dx, dz := m.X-px, m.Z-pz
-					if distance := math.Hypot(dx, dz); distance > 1e-3 {
-						m.X += dx / distance * 1.5
-						m.Z += dz / distance * 1.5
+					if distance := math.Hypot(dx, dz); distance > 1e-3 && mobWorld != nil {
+						targetX := m.X + dx/distance*1.5
+						targetZ := m.Z + dz/distance*1.5
+						// 原版 Breeze 的 LongJump 会选择不会被方块阻挡的跳跃落点；
+						// gmcs 不做完整落点搜索，只拒绝跳进实心方块（否则会穿模），
+						// 被挡住时改为原地向上跳。
+						if s.insideBorder(targetX, targetZ) &&
+							!mobWorld.Collides(mobBox(targetX, m.Y+1.5, targetZ)) {
+							m.X, m.Z = targetX, targetZ
+						}
 					}
 					m.Y += 1.5
 					m.Yaw = float32(math.Atan2(-(m.X-px), m.Z-pz) * 180 / math.Pi)
@@ -4657,7 +4668,9 @@ func (s *Server) tickMobs(players []*session) {
 					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
 				}
 			case mobRavager:
-				// 劫掠兽在近距离（但够不着）发出咆哮：造成伤害并击退。
+				// 劫掠兽在近距离（但够不着）发出咆哮：原版 Ravager#roar 对
+				// 4 格内所有非灾厄村民活体造成 6 点伤害并击退。gmcs 以 2.2–8 格
+				// 近似该半径，并只结算玩家（生物咆哮伤害未建模）。
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				if clear && nearestDistance > 2.2 && nearestDistance <= 8 {
 					if m.RoarCooldown > 0 {
@@ -4666,10 +4679,20 @@ func (s *Server) tickMobs(players []*session) {
 					if m.RoarCooldown <= 0 {
 						m.RoarCooldown = 200
 						m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-						attacks = append(attacks, pendingAttack{
-							mobID: m.ID, dim: m.Dim, player: nearest, damage: 6,
-							name: "Ravager", kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
-						})
+						for _, target := range players {
+							if target == nil || !target.canBeAttacked() || target.dimensionID() != m.Dim {
+								continue
+							}
+							tx, ty, tz, _, _ := target.playerPosition()
+							roarDistance := math.Hypot(tx-m.X, tz-m.Z)
+							if roarDistance <= 2.2 || roarDistance > 8 || math.Abs(ty-m.Y) > 4 {
+								continue
+							}
+							attacks = append(attacks, pendingAttack{
+								mobID: m.ID, dim: m.Dim, player: target, damage: 6,
+								name: "Ravager", kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
+							})
+						}
 					}
 					break
 				}

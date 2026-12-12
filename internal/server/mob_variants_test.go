@@ -831,8 +831,8 @@ func TestEvokerSummonsVex(t *testing.T) {
 		}
 	}
 	instance.entityMu.Unlock()
-	if vexes != 2 {
-		t.Fatalf("evoker summoned %d vexes, want 2", vexes)
+	if vexes != evokerSummonVexCount {
+		t.Fatalf("evoker summoned %d vexes, want %d", vexes, evokerSummonVexCount)
 	}
 }
 

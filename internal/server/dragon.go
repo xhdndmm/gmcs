@@ -22,7 +22,8 @@ import (
 //     （周期/半径按资料近似，未逐个 jar 逐行校验）
 //   - 龙每 600 tick 进入一次 200 tick 的栖息阶段，落在中心岛出口传送门/
 //     地形上方（默认地形约 (0, 70, 0)，见 dragonPerchY），每 20 tick
-//     对 12 格内玩家造成 2 点龙息伤害；
+//     对 12 格内玩家造成 2 点龙息伤害；栖息结束后经过 40 tick 起飞阶段
+//     （原版 DragonPhase.TAKEOFF）回到环绕高度；
 //   - 环绕阶段周期性向末地玩家发射龙火球；火球命中后留下持续造成龙息伤害并
 //     随时间缩小的区域云（见 dragon_breath.go）；
 //   - 存活水晶的治疗光束目标取龙的眼睛高度；龙死亡时清除光束。
@@ -46,10 +47,12 @@ type dragonEntity struct {
 	Health  float32
 	Angle   float64
 	Dead    bool
-	// OrbitTicks 是距离下一次栖息阶段的盘旋 tick；PerchTicks 是剩余栖息 tick；
+	// OrbitTicks 是距离下一次栖息阶段的盘旋 tick；PerchTicks 是剩余栖息 tick。
+	OrbitTicks int
+	PerchTicks int
+	// TakeoffTicks 是栖息结束后的起飞阶段剩余 tick（原版 DragonPhase.TAKEOFF）。
+	TakeoffTicks int
 	// BreathTicks 是龙息喷发间隔；HealTicks 是水晶治疗周期。
-	OrbitTicks  int
-	PerchTicks  int
 	BreathTicks int
 	HealTicks   int
 	BeamTicks   int
@@ -83,6 +86,12 @@ const (
 	// dragonPerchInterval/PerchTicks 是盘旋与栖息时长。
 	dragonPerchInterval = 600
 	dragonPerchTicks    = 200
+	// dragonTakeoffTicks 是栖息结束后的起飞阶段长度。原版
+	// DragonPhase.TAKEOFF 的持续时间取 40 tick（约值）。
+	dragonTakeoffTicks = 40
+	// dragonOrbitBaseY 是环绕阶段的基准高度；原版盘旋高度随路径点
+	// 变化，gmcs 用固定基准加正弦偏移近似。
+	dragonOrbitBaseY = 78
 	// dragonBreathInterval/Damage 是栖息阶段的龙息周期与单次伤害。
 	dragonBreathInterval = 20
 	dragonBreathDamage   = 2.0
@@ -125,7 +134,7 @@ func (s *Server) tickDragon(players []*session) {
 		}
 		dragon := &dragonEntity{
 			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: world.DimensionEnd,
-			X: 0, Y: 78, Z: 0, Health: dragonMaxHealth,
+			X: 0, Y: dragonOrbitBaseY, Z: 0, Health: dragonMaxHealth,
 			PerchY: dragonPerchY(s.worldFor(world.DimensionEnd)),
 		}
 		s.dragon = dragon
@@ -157,6 +166,21 @@ func (s *Server) tickDragon(players []*session) {
 			breath = true
 		}
 		if dragon.PerchTicks == 0 {
+			// 栖息结束进入起飞阶段：原版先向上爬升，再恢复盘旋。
+			dragon.TakeoffTicks = dragonTakeoffTicks
+			dragon.BreathTicks = 0
+			dragon.OrbitTicks = 0
+		}
+	} else if dragon.TakeoffTicks > 0 {
+		// 起飞：从栖息高度线性爬升到环绕基准高度，期间不喷吐龙息、
+		// 不俯冲、不发射火球（原版 DragonPhase.TAKEOFF）。
+		dragon.TakeoffTicks--
+		perchY := dragonPerchAltitude(dragon)
+		progress := float64(dragonTakeoffTicks-dragon.TakeoffTicks) / float64(dragonTakeoffTicks)
+		dragon.X, dragon.Z = 0, 0
+		dragon.Y = perchY + (dragonOrbitBaseY-perchY)*progress
+		dragon.Yaw = 0
+		if dragon.TakeoffTicks == 0 {
 			dragon.OrbitTicks = 0
 		}
 	} else if dragon.DiveTicks > 0 {
@@ -193,7 +217,7 @@ func (s *Server) tickDragon(players []*session) {
 			dragon.Angle += 0.012
 			dragon.X = math.Cos(dragon.Angle) * 40
 			dragon.Z = math.Sin(dragon.Angle) * 40
-			dragon.Y = 78 + math.Sin(dragon.Angle*2)*4
+			dragon.Y = dragonOrbitBaseY + math.Sin(dragon.Angle*2)*4
 			dragon.Yaw = float32(math.Atan2(-math.Sin(dragon.Angle), math.Cos(dragon.Angle))*180/math.Pi) + 90
 			if dragon.DiveCooldown > 0 {
 				dragon.DiveCooldown--
