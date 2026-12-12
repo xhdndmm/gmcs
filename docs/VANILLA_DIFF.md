@@ -97,6 +97,14 @@ placement/feature 调度的 3 次随机数消费**。最终修复仍需要与官
 `applyBiomeDecoration` 的 feature index/placement 顺序一致，不能只改树叶
 角点随机数。
 
+2026-12-12 继续对 `PlaceOnGroundDecorator` 做入口/出口对拍：第一棵树的
+两个装饰器在官方与 gmcs 中都是 `tries=96` 和 `tries=150`，配置和循环次数
+一致；gmcs 第二段 `tries=150` 的 POG 比官方多消耗 **5 次**随机数，随后
+才进入下一棵树的 placement。多出的调用来自装饰器成功放置时的 provider
+采样，而不是循环次数差异。下一步应逐坐标比较 POG 的
+`below/above`、`solidRender`、`MOTION_BLOCKING_NO_LEAVES` 高度和 provider
+采样条件，确认是哪一个成功分支多触发。
+
 ### 2.2 已修正：FallenTreeFeature 语义
 
 用官方客户端 jar 的 ProGuard mappings 定位 `FallenTreeFeature`（`exw`）并用
