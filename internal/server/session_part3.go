@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/world"
@@ -411,6 +412,14 @@ func (s *session) playReadLoop() {
 					slog.Debug("player sent stale teleport confirmation", "name", s.name, "teleportId", id)
 				}
 			}
+		case protocol.PlayServerboundPacketIDBundleItemSelected:
+			// 收纳袋条目选择：原版由 AbstractContainerMenu.setSelectedBundleItemIndex
+			// 直接按窗口槽位写 bundle_contents 的 selectedItem 下标。
+			slot, index, err := protocol.ParseSelectBundleItem(packet)
+			if err != nil {
+				continue
+			}
+			s.handleSelectBundleItemPacket(slot, index)
 		case protocol.PlayServerboundPacketIDInteract:
 			details, err := protocol.ParseInteractDetails(packet)
 			if err != nil {
@@ -426,6 +435,17 @@ func (s *session) playReadLoop() {
 			mode, err := protocol.ParseChangeGameMode(packet)
 			if err == nil {
 				s.server.handleChangeGameModePacket(s, mode)
+			}
+		case protocol.PlayServerboundPacketIDChatAck:
+			// 消息确认偏移：原版 LastSeenMessagesValidator.applyOffset。
+			offset, err := protocol.ParseChatAck(packet)
+			if err != nil {
+				continue
+			}
+			if err := s.applyChatAckOffset(offset); err != nil {
+				slog.Info("failed to validate chat acknowledgement offset", "name", s.name, "error", err)
+				s.kickWithComponent("multiplayer.disconnect.chat_validation_failed")
+				return
 			}
 		case protocol.PlayServerboundPacketIDClientCommand:
 			if action, err := protocol.ParsePlayClientCommand(packet); err == nil && action == 0 {
@@ -572,6 +592,12 @@ func (s *session) playReadLoop() {
 				continue
 			}
 			s.server.handlePlaceRecipe(s, windowID, displayID, makeAll)
+		case protocol.PlayServerboundPacketIDPlayerAbilities:
+			// 原版把手势飞行切换限制在 mayfly 模式：
+			// abilities.flying = packet.isFlying() && abilities.mayfly。
+			if flying, err := protocol.ParsePlayerAbilities(packet); err == nil {
+				s.handlePlayerAbilities(flying)
+			}
 		case protocol.PlayServerboundPacketIDRecipeBookChangeSettings:
 			// 配方书开关/过滤设置：客户端 UI 偏好，服务端仅记录。
 			if bookID, open, filtering, err := protocol.ParseRecipeBookChangeSettings(packet); err == nil {
@@ -643,6 +669,12 @@ func (s *session) playReadLoop() {
 			if entityID, left, right, err := protocol.ParsePaddleBoat(packet); err == nil {
 				s.server.handlePaddleBoat(s, entityID, left, right)
 			}
+		case protocol.PlayServerboundPacketIDPingRequest:
+			// 原版 ServerCommonPacketListenerImpl.handlePingRequest：
+			// 把 int64 原样放进 Pong Response 回送。
+			if value, err := protocol.ParsePingRequest(packet); err == nil {
+				s.handlePingRequest(value)
+			}
 		case protocol.PlayServerboundPacketIDUseItem:
 			// 使用物品（进食/弓/盾牌）：按 hand 选择主手或副手槽位。
 			use, err := protocol.ParseUseItem(packet)
@@ -662,6 +694,10 @@ func (s *session) playReadLoop() {
 				continue // 交互洪泛（cookie 响应）
 			}
 			s.handleCookieResponse(packet)
+		case protocol.PlayServerboundPacketIDCustomPayload:
+			// 客户端品牌（minecraft:brand）与插件消息。原版服务端监听器
+			// 对 Custom Payload 是空处理；这里解析通道并保存 brand，其余通道丢弃。
+			s.handleCustomPayload(packet)
 		case protocol.PlayServerboundPacketIDClientInformation:
 			if info, err := protocol.ParseClientInformation(packet); err == nil {
 				oldInfo := s.setClientInfo(info)
@@ -941,6 +977,129 @@ func (s *session) setClientInfo(info protocol.ClientInformation) protocol.Client
 		s.broadcastMainHand(newArm)
 	}
 	return old
+}
+
+// handlePlayerAbilities 结算 Serverbound Player Abilities（0x27）的飞行切换。
+// 原版 ServerGamePacketListenerImpl.handlePlayerAbilities：
+//
+//	player.getAbilities().flying = packet.isFlying() && player.getAbilities().mayfly;
+//
+// mayfly 只由创造/旁观模式提供；生存/冒险收到该包不改变状态。
+func (s *session) handlePlayerAbilities(flying bool) {
+	mode := s.gameModeID()
+	mayfly := mode == uint8(config.GameModeCreative) || mode == uint8(config.GameModeSpectator)
+	s.flying.Store(flying && mayfly)
+}
+
+// handleCustomPayload 解析 Custom Payload（配置 0x02 / Play 0x15）。
+// 原版 1.21.11 服务端监听器的 handleCustomPayload 是空实现（品牌也不保存）；
+// gmcs 额外记录 minecraft:brand 供观察/测试，其余通道丢弃（不转发、不报错），
+// 不参与任何玩法判定。
+func (s *session) handleCustomPayload(packet []byte) {
+	payload, err := protocol.ParseCustomPayload(packet)
+	if err != nil {
+		return
+	}
+	if payload.Channel != "minecraft:brand" && payload.Channel != "brand" {
+		return
+	}
+	brand, err := protocol.ParseClientBrand(payload.Data)
+	if err != nil {
+		return
+	}
+	s.setClientBrand(brand)
+}
+
+// setClientBrand 保存客户端品牌（stateMu 保护，配置/Play 读循环都会写入）。
+func (s *session) setClientBrand(brand string) {
+	s.stateMu.Lock()
+	s.clientBrand = brand
+	s.stateMu.Unlock()
+}
+
+// clientBrandName 返回客户端上报的品牌名（stateMu 保护；空表示尚未上报）。
+func (s *session) clientBrandName() string {
+	s.stateMu.Lock()
+	brand := s.clientBrand
+	s.stateMu.Unlock()
+	return brand
+}
+
+// applyChatAckOffset 应用 Chat Ack（0x05）的确认偏移。
+// 原版 ServerGamePacketListenerImpl.handleChatAck 调用
+// LastSeenMessagesValidator.applyOffset；偏移非法时记录
+// multiplayer.disconnect.chat_validation_failed 并断开连接。
+func (s *session) applyChatAckOffset(offset int32) error {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	if s.chatLastSeen == nil {
+		s.chatLastSeen = newChatLastSeenValidator(protocol.ChatLastSeenWindow)
+	}
+	return s.chatLastSeen.applyOffset(offset)
+}
+
+// handlePingRequest 回应 Ping Request：原版把 int64 原样写入
+// Clientbound Pong Response，客户端据此计算延迟。
+func (s *session) handlePingRequest(value int64) {
+	s.tryWrite(protocol.EncodePongResponse(value))
+}
+
+// handleSelectBundleItemPacket 结算 Bundle Item Selected（0x02）。
+// 原版 AbstractContainerMenu.setSelectedBundleItemIndex 会按窗口槽位直接更新
+// 物品的 bundle_contents selectedItem；gmcs 的选中状态按物品栏槽位保存，
+// 因此先把窗口槽位映射到物品栏槽位。
+func (s *session) handleSelectBundleItemPacket(windowSlot, index int32) {
+	slot, ok := s.bundleSelectionInventorySlot(windowSlot)
+	if !ok || s.server == nil {
+		return
+	}
+	stack := s.inventory.Get(slot)
+	if !stack.IsBundle() {
+		return
+	}
+	items, valid := stack.BundleContents()
+	if !valid {
+		return
+	}
+	// 原版 BundleContents.Mutable.toggleSelectedItem：与当前下标相同或
+	// 越界时把选中项置为 -1（gmcs 用清除 map 条目表示“无选择”）。
+	s.useMu.Lock()
+	current, selected := s.bundleSelection[slot]
+	s.useMu.Unlock()
+	if index < 0 || int(index) >= len(items) || (selected && current == int(index)) {
+		s.clearBundleSelection(slot)
+		return
+	}
+	s.server.handleSelectBundleItem(s, slot, int(index))
+}
+
+// bundleSelectionInventorySlot 把 Bundle Item Selected 的窗口槽位映射到
+// 物品栏槽位。原版选中状态存在物品组件里，对任何菜单槽都有效；gmcs 只对
+// 物品栏槽位维护 side table，因此：
+//   - 无容器窗口（窗口 0）：按原版 InventoryMenu 布局映射；
+//   - 普通容器窗口：容器自身槽位没有物品栏槽位，返回 false；
+//     玩家背包/快捷栏槽位按 containerPlayerInvSlot 映射；
+//   - 铁砧/工作台等专用窗口：暂不支持（返回 false），不猜测布局。
+func (s *session) bundleSelectionInventorySlot(windowSlot int32) (int, bool) {
+	if windowSlot < 0 {
+		return 0, false
+	}
+	if container := s.connContainer(); container != nil {
+		offset := int(windowSlot) - len(container.slots)
+		if offset < 0 || offset >= 36 {
+			return 0, false
+		}
+		return containerPlayerInvSlot(offset), true
+	}
+	// windowID 在关闭窗口后不会归零（只在新开窗口时递增），因此不能用
+	// windowID 判断“当前是否窗口 0”；改为检查所有专用窗口状态。
+	if s.getOpenCraft() != nil || s.getStonecutter() != nil || s.getSmithing() != nil ||
+		s.getAnvil() != nil || s.getGrindstone() != nil || s.getEnchanting() != nil ||
+		s.getLoom() != nil || s.getCartography() != nil || s.getLectern() != nil ||
+		s.getOpenEnder() {
+		return 0, false
+	}
+	return playerInvForMenuSlot(int(windowSlot))
 }
 
 // skinParts 返回客户端上报的皮肤层显示掩码（线程安全）。

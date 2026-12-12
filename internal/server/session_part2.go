@@ -689,6 +689,9 @@ func (s *session) runConfiguration() bool {
 			if info, err := protocol.ParseClientInformation(packet); err == nil {
 				s.setClientInfo(info)
 			}
+		case protocol.ConfigServerboundPacketIDPluginMessage:
+			// 配置阶段的 minecraft:brand（原版 Custom Payload 空处理，只保存品牌）。
+			s.handleCustomPayload(packet)
 		default:
 			// 忽略其余配置阶段数据包（Keep Alive、Pong 等）。
 		}
@@ -769,6 +772,9 @@ func (s *session) awaitConfigurationFinished() bool {
 			if info, err := protocol.ParseClientInformation(packet); err == nil {
 				s.setClientInfo(info)
 			}
+		case protocol.ConfigServerboundPacketIDPluginMessage:
+			// Finish Configuration 之后仍可能收到 brand（如客户端重发），同样保存。
+			s.handleCustomPayload(packet)
 		default:
 			// 忽略其他数据包。
 		}

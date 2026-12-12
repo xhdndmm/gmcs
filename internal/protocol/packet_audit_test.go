@@ -708,6 +708,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestEncodePlayerInfoRemove"},
 	},
 	{
+		name: "minecraft:pong_response", id: 0x3C, stage: packetStagePlay, encode: "EncodePongResponse",
+		sample: func() []byte {
+			return EncodePongResponse(0x0102030405060708)
+		},
+		verifiedBy: []string{"TestF33ProtoEncodePongResponse"},
+	},
+	{
 		name: "minecraft:recipe_book_add", id: 0x48, stage: packetStagePlay, encode: "EncodeRecipeBookAdd",
 		sample: func() []byte {
 			return EncodeRecipeBookAdd([]RecipeBookAddItem{{

@@ -100,6 +100,11 @@ type session struct {
 	lastMoveYaw    atomic.Uint32
 	lastMoveYawSet atomic.Bool
 	clientInfo     protocol.ClientInformation
+	// clientBrand 是客户端在 Custom Payload 的 minecraft:brand 通道上报的
+	// 品牌名（stateMu 保护）；空字符串表示尚未上报。1.21.11 原版服务端
+	// 监听器直接丢弃 Custom Payload，gmcs 记录该值仅供观察/测试，
+	// 不参与玩法判定。
+	clientBrand string
 
 	// profileProperties 是会话服务器返回的玩家属性（在线模式）。
 	profileProperties []protocol.GameProfileProperty
@@ -176,7 +181,8 @@ type session struct {
 	bundleUseNext     time.Time
 	// bundleSelection 是收纳袋选中条目（槽位 → bundle_contents 列表下标，
 	// 0 = 最后存入的条目）。原版由 ServerboundSelectBundleItemPacket 写入；
-	// 本仓库协议层未解析该包，选中状态只由服务端入口维护。由 useMu 保护。
+	// 本仓库由 Play 0x02 的 handleSelectBundleItemPacket 与测试直接调用维护。
+	// 由 useMu 保护。
 	bundleSelection map[int]int
 	// useYaw/usePitch 是最近一次 Use Item 包携带的朝向。原版在开始使用物品
 	// 时记录朝向（拉弓/投三叉戟的射线方向）；这里用于发射/弹射方向判定，
@@ -354,9 +360,13 @@ type session struct {
 	positionHistoryN int
 	dead             atomic.Bool
 	gameMode         atomic.Uint32
-	health           float32
-	food             int32
-	saturation       float32
+	// flying 是服务端认可的能力飞行状态（原版 Abilities.flying）：
+	// 只有 Serverbound Player Abilities（0x27）在 mayfly 模式下才能置位；
+	// 原版 maybeBackOffFromEdge 在 flying 时不启用潜行边缘保护。
+	flying     atomic.Bool
+	health     float32
+	food       int32
+	saturation float32
 	// absorption 是吸收效果提供的额外“黄心”生命值；由 stateMu 保护。
 	absorption float32
 	// exhaustion 是饥饿系统的疲劳度：累计到 4 点消耗 1 点饥饿值。
@@ -961,6 +971,11 @@ func feetOnClimbable(w *world.World, x, y, z float64) bool {
 // 潜行游泳/空中平移被回拉成原地不动）。
 // 仅由会话读循环调用。
 func (s *session) maybeBackOffFromEdge(w *world.World, prevX, prevY, prevZ, x, y, z float64) (float64, float64) {
+	// 原版 Player.maybeBackOffFromEdge 只在未飞行时启用；能力飞行由
+	// Serverbound Player Abilities 维护（创造/旁观）。
+	if s.flying.Load() {
+		return x, z
+	}
 	if s.airborne.Load() || s.elytraGliding.Load() {
 		return x, z
 	}
@@ -1476,9 +1491,14 @@ func (s *session) gameModeID() uint8 {
 	return uint8(s.gameMode.Load())
 }
 
-// setGameMode 设置游戏模式。
+// setGameMode 设置游戏模式。离开可飞模式（创造/旁观）时必须清除
+// 服务端飞行状态，否则原版 maybeBackOffFromEdge 的 flying 判断会让
+// 生存/冒险玩家绕过潜行边缘保护。
 func (s *session) setGameMode(mode uint8) {
 	s.gameMode.Store(uint32(mode))
+	if mode != uint8(config.GameModeCreative) && mode != uint8(config.GameModeSpectator) {
+		s.flying.Store(false)
+	}
 }
 
 // healthStatus 返回当前生命、饥饿度与饱食度。

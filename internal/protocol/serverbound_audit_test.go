@@ -86,7 +86,14 @@ var serverboundPackets = []serverboundPacket{
 		constName: "ConfigServerboundPacketIDCookieResponse", id: 0x01, stage: "config",
 		parse: "ParseCookieResponse", handler: "session.handleCookieResponse", completeness: "full",
 		note:       "Identifier key + Prefixed Optional 负载（bool + VarInt 长度 + 字节，长度上限 5120）；只有服务端登记过的 key 会保存，未知 key/超长/截断负载丢弃。",
-		verifiedBy: []string{"TestParseCookieResponse", "TestServerboundLayoutCookieResponse"},
+		verifiedBy: []string{"TestParseCookieResponse", "TestServerboundLayoutCookieResponse", "TestCookieResponseStoresPayload"},
+	},
+	{
+		constName: "ConfigServerboundPacketIDPluginMessage", id: 0x02, stage: "config",
+		parse: "ParseCustomPayload", handler: "session.handleCustomPayload", completeness: "full",
+		note: "Identifier 通道 + 剩余字节负载；通道按原版 Identifier 语法校验，负载上限 32767。" +
+			"原版服务端监听器对 Custom Payload 为空处理，gmcs 只保存 minecraft:brand，其余通道丢弃。",
+		verifiedBy: []string{"TestF33ProtoParseCustomPayload", "TestF33ProtoBrandFromConfigPayload"},
 	},
 	{
 		constName: "LoginPacketIDStart", id: 0x00, stage: "login",
@@ -113,10 +120,23 @@ var serverboundPackets = []serverboundPacket{
 		verifiedBy: []string{"TestParseConfirmTeleportation", "TestServerboundLayoutConfirmTeleportation"},
 	},
 	{
+		constName: "PlayServerboundPacketIDBundleItemSelected", id: 0x02, stage: "play",
+		parse: "ParseSelectBundleItem", handler: "server.handleSelectBundleItem（窗口槽位映射到物品栏槽位后）", completeness: "full",
+		note: "窗口槽位 + bundle_contents 下标两个 VarInt；按原版 BundleContents.Mutable.toggleSelectedItem" +
+			"语义结算（同下标/越界清除选择）。专用窗口（铁砧/工作台等）的槽位映射暂不支持，见 handleSelectBundleItemPacket。",
+		verifiedBy: []string{"TestF33ProtoParseSelectBundleItem", "TestF33ProtoBundleItemSelectedPacket"},
+	},
+	{
 		constName: "PlayServerboundPacketIDChangeGameMode", id: 0x04, stage: "play",
 		parse: "ParseChangeGameMode", handler: "server.handleChangeGameModePacket", completeness: "full",
 		note:       "F3+F4 游戏模式切换器；GameType 枚举 0–3 已校验，越界拒绝。",
 		verifiedBy: []string{"TestParseChangeGameMode"},
+	},
+	{
+		constName: "PlayServerboundPacketIDChatAck", id: 0x05, stage: "play",
+		parse: "ParseChatAck", handler: "session.applyChatAckOffset", completeness: "full",
+		note:       "单个 VarInt 确认偏移，交给 LastSeenMessagesValidator.applyOffset；非法偏移按原版断开（chat_validation_failed）。",
+		verifiedBy: []string{"TestF33ProtoParseChatAck", "TestF33ProtoChatAckOffset"},
 	},
 	{
 		constName: "PlayServerboundPacketIDChatCommand", id: 0x06, stage: "play",
@@ -164,10 +184,10 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDClientInformation", id: 0x0D, stage: "play",
-		parse: "ParseClientInformation", handler: "session.setClientInfo（+ 皮肤层元数据广播）", completeness: "partial",
-		note: "字段全部解析且尾部校验；skin_parts 变化会广播皮肤层元数据，view_distance 用于区块流控。" +
-			"main_hand 仅保存未广播（原版通过主手 HumanoidArm 元数据同步给其他玩家，gmcs 未实现），" +
-			"locale/chat_mode/particle_status 不参与服务端判定。",
+		parse: "ParseClientInformation", handler: "session.setClientInfo（+ 皮肤层/主手元数据广播）", completeness: "partial",
+		note: "字段全部解析且尾部校验；skin_parts 与 main_hand 变化会广播对应实体元数据（索引 16/15）。" +
+			"view_distance 仅保存，区块流控仍使用服务端 config.ViewDistance；locale/chat_mode/particle_status " +
+			"不参与服务端判定，因此仍记为 partial。",
 		verifiedBy: []string{"TestParseClientInformation"},
 	},
 	{
@@ -201,6 +221,13 @@ var serverboundPackets = []serverboundPacket{
 		parse: "ParseCookieResponse", handler: "session.handleCookieResponse", completeness: "full",
 		note:       "Identifier key + Prefixed Optional 负载（bool + VarInt 长度 + 字节，长度上限 5120）；只有服务端登记过的 key 会保存，未知 key/超长/截断负载丢弃。",
 		verifiedBy: []string{"TestParseCookieResponse", "TestServerboundLayoutCookieResponse", "TestCookieResponseStoresPayload"},
+	},
+	{
+		constName: "PlayServerboundPacketIDCustomPayload", id: 0x15, stage: "play",
+		parse: "ParseCustomPayload", handler: "session.handleCustomPayload", completeness: "full",
+		note: "Identifier 通道 + 剩余字节负载；原版 handleCustomPayload 为空处理，gmcs 只保存 minecraft:brand 并丢弃其余通道。" +
+			"Play 阶段与配置阶段共用解析，负载上限 32767。",
+		verifiedBy: []string{"TestF33ProtoParseCustomPayload", "TestF33ProtoBrandFromPlayPayload"},
 	},
 	{
 		constName: "PlayServerboundPacketIDInteract", id: 0x19, stage: "play",
@@ -254,10 +281,22 @@ var serverboundPackets = []serverboundPacket{
 		verifiedBy: []string{"TestPaddleBoatRoundTrip", "TestServerboundLayoutVehiclePackets"},
 	},
 	{
+		constName: "PlayServerboundPacketIDPingRequest", id: 0x25, stage: "play",
+		parse: "ParsePingRequest", handler: "session.handlePingRequest", completeness: "full",
+		note:       "单个 int64 时间戳；原版把同值放进 Clientbound Pong Response（0x3C）回送，用于客户端延迟显示。",
+		verifiedBy: []string{"TestF33ProtoParsePingRequest", "TestF33ProtoPingRequestPong"},
+	},
+	{
 		constName: "PlayServerboundPacketIDPlaceRecipe", id: 0x26, stage: "play",
 		parse: "ParsePlaceRecipe", handler: "server.handlePlaceRecipe", completeness: "full",
 		note:       "窗口 ID、配方显示编号与 makeAll（只接受 0/1）；新增包 ID 与尾部校验。",
 		verifiedBy: []string{"TestServerboundLayoutPlaceRecipe"},
+	},
+	{
+		constName: "PlayServerboundPacketIDPlayerAbilities", id: 0x27, stage: "play",
+		parse: "ParsePlayerAbilities", handler: "session.handlePlayerAbilities", completeness: "full",
+		note:       "单字节飞行标志；原版 flying = packet.isFlying() && mayfly，只有创造/旁观生效，其余模式丢弃，不回声。",
+		verifiedBy: []string{"TestF33ProtoParsePlayerAbilities", "TestF33ProtoPlayerAbilitiesFlightToggle"},
 	},
 	{
 		constName: "PlayServerboundPacketIDPlayerAction", id: 0x28, stage: "play",
@@ -360,11 +399,14 @@ var serverboundConstantIDs = map[string]int32{
 	"ConfigPacketIDPong":                              ConfigPacketIDPong,
 	"ConfigServerboundPacketIDKnownPacks":             ConfigServerboundPacketIDKnownPacks,
 	"ConfigServerboundPacketIDCookieResponse":         ConfigServerboundPacketIDCookieResponse,
+	"ConfigServerboundPacketIDPluginMessage":          ConfigServerboundPacketIDPluginMessage,
 	"LoginPacketIDStart":                              LoginPacketIDStart,
 	"LoginServerboundPacketIDEncryptionResponse":      LoginServerboundPacketIDEncryptionResponse,
 	"LoginServerboundPacketIDAcknowledged":            LoginServerboundPacketIDAcknowledged,
 	"PlayServerboundPacketIDConfirmTeleportation":     PlayServerboundPacketIDConfirmTeleportation,
+	"PlayServerboundPacketIDBundleItemSelected":       PlayServerboundPacketIDBundleItemSelected,
 	"PlayServerboundPacketIDChangeGameMode":           PlayServerboundPacketIDChangeGameMode,
+	"PlayServerboundPacketIDChatAck":                  PlayServerboundPacketIDChatAck,
 	"PlayServerboundPacketIDChatCommand":              PlayServerboundPacketIDChatCommand,
 	"PlayServerboundPacketIDChatCommandSigned":        PlayServerboundPacketIDChatCommandSigned,
 	"PlayServerboundPacketIDChatMessage":              PlayServerboundPacketIDChatMessage,
@@ -378,6 +420,7 @@ var serverboundConstantIDs = map[string]int32{
 	"PlayServerboundPacketIDContainerClick":           PlayServerboundPacketIDContainerClick,
 	"PlayServerboundPacketIDContainerClose":           PlayServerboundPacketIDContainerClose,
 	"PlayServerboundPacketIDCookieResponse":           PlayServerboundPacketIDCookieResponse,
+	"PlayServerboundPacketIDCustomPayload":            PlayServerboundPacketIDCustomPayload,
 	"PlayServerboundPacketIDInteract":                 PlayServerboundPacketIDInteract,
 	"PlayServerboundPacketIDKeepAlive":                PlayServerboundPacketIDKeepAlive,
 	"PlayServerboundPacketIDPlayerPosition":           PlayServerboundPacketIDPlayerPosition,
@@ -386,7 +429,9 @@ var serverboundConstantIDs = map[string]int32{
 	"PlayServerboundPacketIDPlayerMovementFlags":      PlayServerboundPacketIDPlayerMovementFlags,
 	"PlayServerboundPacketIDMoveVehicle":              PlayServerboundPacketIDMoveVehicle,
 	"PlayServerboundPacketIDPaddleBoat":               PlayServerboundPacketIDPaddleBoat,
+	"PlayServerboundPacketIDPingRequest":              PlayServerboundPacketIDPingRequest,
 	"PlayServerboundPacketIDPlaceRecipe":              PlayServerboundPacketIDPlaceRecipe,
+	"PlayServerboundPacketIDPlayerAbilities":          PlayServerboundPacketIDPlayerAbilities,
 	"PlayServerboundPacketIDPlayerAction":             PlayServerboundPacketIDPlayerAction,
 	"PlayServerboundPacketIDPlayerInput":              PlayServerboundPacketIDPlayerInput,
 	"PlayServerboundPacketIDPlayerLoaded":             PlayServerboundPacketIDPlayerLoaded,
