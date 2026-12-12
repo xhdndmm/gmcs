@@ -413,27 +413,79 @@ func (r *structureRuntime) buildBuriedTreasure(seed int64, originX, originZ int,
 	return &structureStart{pieces: []structurePiece{piece}}
 }
 
-// buildShipwreck 使用官方 shipwreck/* 模板生成沉船。原版根据群系/是否搁浅
-// 选择完整/半截、正立/侧翻/倒置模板；这里优先使用完整模板并随机旋转。
+// 1.21.11 反编译 fie 的两个模板数组。原版 ShipwreckStructure.generate
+// 按 is_beached 选择数组，再用 structure 随机源取下标；顺序为
+// Rotation -> 模板下标（没有 Mirror，沉船片段的随机流里也不消耗
+// nextBoolean）。旧实现固定使用 4 个完整模板并额外镜像，既缩小了
+// 变体集合，也让后续结构随机流错位。
+var shipwreckBeachedTemplates = []string{
+	"minecraft:shipwreck/with_mast",
+	"minecraft:shipwreck/sideways_full",
+	"minecraft:shipwreck/sideways_fronthalf",
+	"minecraft:shipwreck/sideways_backhalf",
+	"minecraft:shipwreck/rightsideup_full",
+	"minecraft:shipwreck/rightsideup_fronthalf",
+	"minecraft:shipwreck/rightsideup_backhalf",
+	"minecraft:shipwreck/with_mast_degraded",
+	"minecraft:shipwreck/rightsideup_full_degraded",
+	"minecraft:shipwreck/rightsideup_fronthalf_degraded",
+	"minecraft:shipwreck/rightsideup_backhalf_degraded",
+}
+
+var shipwreckUnderwaterTemplates = []string{
+	"minecraft:shipwreck/with_mast",
+	"minecraft:shipwreck/upsidedown_full",
+	"minecraft:shipwreck/upsidedown_fronthalf",
+	"minecraft:shipwreck/upsidedown_backhalf",
+	"minecraft:shipwreck/sideways_full",
+	"minecraft:shipwreck/sideways_fronthalf",
+	"minecraft:shipwreck/sideways_backhalf",
+	"minecraft:shipwreck/rightsideup_full",
+	"minecraft:shipwreck/rightsideup_fronthalf",
+	"minecraft:shipwreck/rightsideup_backhalf",
+	"minecraft:shipwreck/with_mast_degraded",
+	"minecraft:shipwreck/upsidedown_full_degraded",
+	"minecraft:shipwreck/upsidedown_fronthalf_degraded",
+	"minecraft:shipwreck/upsidedown_backhalf_degraded",
+	"minecraft:shipwreck/sideways_full_degraded",
+	"minecraft:shipwreck/sideways_fronthalf_degraded",
+	"minecraft:shipwreck/sideways_backhalf_degraded",
+	"minecraft:shipwreck/rightsideup_full_degraded",
+	"minecraft:shipwreck/rightsideup_fronthalf_degraded",
+	"minecraft:shipwreck/rightsideup_backhalf_degraded",
+}
+
+// buildShipwreck 保留旧入口，供既有测试按非搁浅沉船调用。
 func (r *structureRuntime) buildShipwreck(seed int64, originX, originZ int, router *Router) *structureStart {
+	return r.buildShipwreckWithDefinition(structureDefinition{}, seed, originX, originZ, router)
+}
+
+// buildShipwreckWithDefinition 使用官方 shipwreck/* 模板生成沉船。
+// 原版依据（1.21.11 fie）：
+//   - is_beached 选 11 个搁浅模板或 20 个水下模板；
+//   - 搁浅沉船投影 WORLD_SURFACE_WG，水下沉船投影 OCEAN_FLOOR_WG；
+//   - 片段只有 Rotation，没有 Mirror。
+//
+// 已知近似：原版 ShipwreckPiece.postProcess 还会按模板覆盖范围内的
+// 最低/平均高度重新计算 y，并在搁浅时减去模板高度的一半与 nextInt(3)；
+// 这里仍用生成点单列高度，尚未逐方块对齐该后处理。
+func (r *structureRuntime) buildShipwreckWithDefinition(def structureDefinition, seed int64, originX, originZ int, router *Router) *structureStart {
 	random := newLegacyRandom(seed + int64(originX)*341873128712 + int64(originZ)*132897987541)
-	candidates := []string{
-		"minecraft:shipwreck/rightsideup_full",
-		"minecraft:shipwreck/upsidedown_full",
-		"minecraft:shipwreck/sideways_full",
-		"minecraft:shipwreck/with_mast",
+	rotation := templateRotation(random.nextIntBounded(4))
+	templates := shipwreckUnderwaterTemplates
+	heightmap := "OCEAN_FLOOR_WG"
+	if def.IsBeached {
+		templates = shipwreckBeachedTemplates
+		heightmap = "WORLD_SURFACE_WG"
 	}
-	name := candidates[random.nextIntBounded(len(candidates))]
+	name := templates[random.nextIntBounded(len(templates))]
 	template, err := r.data.ParsedTemplate(name)
 	if err != nil || template == nil {
 		return nil
 	}
 	x := originX*16 + 8
 	z := originZ*16 + 8
-	// 原版 ShipwreckStructure 放在海床上（OCEAN_FLOOR_WG）。
-	y := r.projectStartHeight(router, "OCEAN_FLOOR_WG", x, z)
-	rotation := templateRotation(random.nextIntBounded(4))
-	mirror := random.nextBoolean()
-	piece := makePiece(r, name, template, x, y, z, rotation, mirror, "", random)
+	y := r.projectStartHeight(router, heightmap, x, z)
+	piece := makePiece(r, name, template, x, y, z, rotation, false, "", random)
 	return &structureStart{pieces: []structurePiece{piece}}
 }

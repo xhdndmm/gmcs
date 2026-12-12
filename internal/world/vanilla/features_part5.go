@@ -21,8 +21,11 @@ func sortFeaturePositionsByY(positions []featurePosition) {
 
 // treeViewBlockAt 在树/装饰器执行时优先通过 featureWorld 读取 3×3
 // 邻域（原版 WorldGenRegion），没有 world 的单元测试回退到中心区块。
+// 中心区块内的写入已经直接落在 chunk 上，只有越界位置才需要走
+// featureWorld；这样跨区块判断正确，同时避免森林高频路径多做一次
+// overlay/map 查询。
 func treeViewBlockAt(chunk *GeneratedChunk, world *featureWorld, x, y, z int) SurfaceBlock {
-	if world != nil {
+	if world != nil && !chunk.InRange(x, y, z) {
 		return world.BlockAt(x, y, z)
 	}
 	return chunk.BlockAt(x, y, z)

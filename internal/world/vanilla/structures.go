@@ -28,6 +28,14 @@ type structureDefinition struct {
 	StartHeight           structureStartHeight
 	PoolAliases           []poolAliasBinding
 	RuinedPortalSetups    []ruinedPortalSetup
+	// ShipwreckStructure 的 is_beached 决定模板集合与高度图；
+	// OceanRuinStructure 的 biome_temp/large_probability 决定模板族。
+	// 这些字段来自官方 structure JSON，缺省值保持零值。
+	// ClusterProbability 目前只解析用于数据审计，cluster 扩展尚未实现。
+	IsBeached          bool
+	BiomeTemp          string
+	LargeProbability   float32
+	ClusterProbability float32
 }
 
 // ruinedPortalSetup 对应 ruined_portal*.json 的 setups 条目。
@@ -285,20 +293,24 @@ func loadStructureRuntime() (*structureRuntime, error) {
 		}
 		for name, raw := range data.Structures {
 			var encoded struct {
-				Type              string              `json:"type"`
-				Biomes            json.RawMessage     `json:"biomes"`
-				Step              string              `json:"step"`
-				StartPool         string              `json:"start_pool"`
-				StartJigsawName   string              `json:"start_jigsaw_name"`
-				ProjectStart      string              `json:"project_start_to_heightmap"`
-				TerrainAdaptation string              `json:"terrain_adaptation"`
-				MineshaftType     string              `json:"mineshaft_type"`
-				Size              int                 `json:"size"`
-				MaxDistance       int                 `json:"max_distance_from_center"`
-				UseExpansionHack  bool                `json:"use_expansion_hack"`
-				StartHeight       json.RawMessage     `json:"start_height"`
-				PoolAliases       json.RawMessage     `json:"pool_aliases"`
-				Setups            []ruinedPortalSetup `json:"setups"`
+				Type               string              `json:"type"`
+				Biomes             json.RawMessage     `json:"biomes"`
+				Step               string              `json:"step"`
+				StartPool          string              `json:"start_pool"`
+				StartJigsawName    string              `json:"start_jigsaw_name"`
+				ProjectStart       string              `json:"project_start_to_heightmap"`
+				TerrainAdaptation  string              `json:"terrain_adaptation"`
+				MineshaftType      string              `json:"mineshaft_type"`
+				Size               int                 `json:"size"`
+				MaxDistance        int                 `json:"max_distance_from_center"`
+				UseExpansionHack   bool                `json:"use_expansion_hack"`
+				StartHeight        json.RawMessage     `json:"start_height"`
+				PoolAliases        json.RawMessage     `json:"pool_aliases"`
+				Setups             []ruinedPortalSetup `json:"setups"`
+				IsBeached          bool                `json:"is_beached"`
+				BiomeTemp          string              `json:"biome_temp"`
+				LargeProbability   float32             `json:"large_probability"`
+				ClusterProbability float32             `json:"cluster_probability"`
 			}
 			if err := json.Unmarshal(raw, &encoded); err != nil {
 				structureRuntimeErr = err
@@ -317,6 +329,10 @@ func loadStructureRuntime() (*structureRuntime, error) {
 				UseExpansionHack:      encoded.UseExpansionHack,
 				RuinedPortalSetups:    encoded.Setups,
 				PoolAliases:           parsePoolAliasBindings(encoded.PoolAliases),
+				IsBeached:             encoded.IsBeached,
+				BiomeTemp:             encoded.BiomeTemp,
+				LargeProbability:      encoded.LargeProbability,
+				ClusterProbability:    encoded.ClusterProbability,
 			}
 			def.StartHeight = parseStructureStartHeight(encoded.StartHeight)
 			var biomeNames []string
@@ -658,7 +674,7 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 		return r.buildBuriedTreasure(seed, originX, originZ, router)
 	}
 	if def.Type == "minecraft:shipwreck" {
-		return r.buildShipwreck(seed, originX, originZ, router)
+		return r.buildShipwreckWithDefinition(def, seed, originX, originZ, router)
 	}
 	if def.Type == "minecraft:igloo" {
 		return r.buildIgloo(seed, originX, originZ, router)
@@ -676,7 +692,7 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 		return r.buildOceanMonument(seed, originX, originZ, router)
 	}
 	if def.Type == "minecraft:ocean_ruin" {
-		return r.buildOceanRuin(seed, originX, originZ, router)
+		return r.buildOceanRuinWithDefinition(def, seed, originX, originZ, router)
 	}
 	if def.Type == "minecraft:swamp_hut" {
 		return r.buildSwampHut(seed, originX, originZ, router)

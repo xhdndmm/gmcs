@@ -462,10 +462,7 @@ func (c *carvingContext) doCarveCanyon(definition carverDefinition, seed int64, 
 	yawChange, pitchChange := float32(0), float32(0)
 	for step := 0; step < length; step++ {
 		radius := 1.5 + float64(mthSin(float64(carverRadiusAngle(step, length)))*thickness)
-		horizontalRadius := radius * float64(definition.shape.horizontalRadiusFactor.sample(random))
-		// CanyonWorldCarver.doCarve 的垂直半径基准是“已乘水平因子后的半径”
-		// 再乘 yScale；不能拿未乘水平因子的 radius 直接乘 yScale。
-		verticalRadius := canyonVerticalRadius(definition, random, horizontalRadius*float64(yScale), float32(length), float32(step))
+		horizontalRadius, verticalRadius := canyonTunnelRadii(definition, random, radius, float64(yScale), length, step)
 		cosPitch := mthCos(float64(verticalRotation))
 		x += float64(mthCos(float64(yaw)) * cosPitch)
 		y += float64(mthSin(float64(verticalRotation)))
@@ -495,11 +492,29 @@ func (c *carvingContext) doCarveCanyon(definition carverDefinition, seed int64, 
 	}
 }
 
+// canyonTunnelRadii 复刻 1.21.11 CanyonWorldCarver.doCarve 的单步半径计算。
+// 原版顺序是：
+//
+//	double radius = 1.5 + sin(...) * thickness;
+//	double horizontal = radius * shape.horizontal_radius_factor.sample(random);
+//	double vertical = updateVerticalRadius(..., radius * yScale);
+//
+// 因此垂直半径的基数不能使用已乘 horizontal_radius_factor 的半径；
+// 旧实现会按水平因子放大垂直椭球，峡谷在 y 方向被系统性撑大。
+// 随机数顺序与反编译一致：先采样 horizontal_radius_factor，再在
+// updateVerticalRadius 中采样 0.75..1.0 的抖动。
+func canyonTunnelRadii(definition carverDefinition, random *legacyRandom, radius, yScale float64, length, step int) (horizontalRadius, verticalRadius float64) {
+	horizontalRadius = radius * float64(definition.shape.horizontalRadiusFactor.sample(random))
+	verticalRadius = canyonVerticalRadius(definition, random, radius*yScale, float32(length), float32(step))
+	return horizontalRadius, verticalRadius
+}
+
 func canyonVerticalRadius(definition carverDefinition, random *legacyRandom, baseRadius float64, length, step float32) float64 {
 	// 原版 CanyonWorldCarver.updateVerticalRadius 使用 Mth.floor 的分段函数：
 	//   f = 1.0F - floor(0.5F - step / length) * 2.0F
-	// 因此 f 在隧道前半段为 1，后半段为 3，而不是线性插值。
-	progress := 1 - float32(math.Abs(float64(float32(0.5)-step/length)))*2
+	// 因此 f 在隧道前半段为 1，后半段突然变为 3，而不是线性插值。
+	// 旧实现用 abs 替代 floor，整个后半段被压成 1..3 的斜坡。
+	progress := float32(1) - float32(math.Floor(float64(float32(0.5)-step/length)))*2
 	factor := definition.shape.verticalRadiusDefaultFactor + definition.shape.verticalRadiusCenterFactor*progress
 	jitter := float32(0.75) + random.nextFloat()*0.25
 	return baseRadius * float64(factor*jitter)

@@ -154,28 +154,131 @@ func (r *structureRuntime) buildOceanMonument(seed int64, originX, originZ int, 
 	return r.procPiece("minecraft:ocean_monument", x-half, y, z-half, [3]int{2*half + 1, 12, 2*half + 1}, blocks)
 }
 
+// 1.21.11 反编译 fia 的模板数组。warm 群系只有 warm_*/big_warm_*；
+// cold 群系把同一下标的 brick/cracked/mossy 三层叠在同一位置，
+// 分别带 integrity 0.9/0.8（large）或 0.8（small）、0.7、0.5。
+var oceanRuinWarmTemplates = []string{
+	"minecraft:underwater_ruin/warm_1",
+	"minecraft:underwater_ruin/warm_2",
+	"minecraft:underwater_ruin/warm_3",
+	"minecraft:underwater_ruin/warm_4",
+	"minecraft:underwater_ruin/warm_5",
+	"minecraft:underwater_ruin/warm_6",
+	"minecraft:underwater_ruin/warm_7",
+	"minecraft:underwater_ruin/warm_8",
+}
+
+var oceanRuinWarmLargeTemplates = []string{
+	"minecraft:underwater_ruin/big_warm_4",
+	"minecraft:underwater_ruin/big_warm_5",
+	"minecraft:underwater_ruin/big_warm_6",
+	"minecraft:underwater_ruin/big_warm_7",
+}
+
+var oceanRuinColdTemplates = [3][]string{
+	{
+		"minecraft:underwater_ruin/brick_1",
+		"minecraft:underwater_ruin/brick_2",
+		"minecraft:underwater_ruin/brick_3",
+		"minecraft:underwater_ruin/brick_4",
+		"minecraft:underwater_ruin/brick_5",
+		"minecraft:underwater_ruin/brick_6",
+		"minecraft:underwater_ruin/brick_7",
+		"minecraft:underwater_ruin/brick_8",
+	},
+	{
+		"minecraft:underwater_ruin/cracked_1",
+		"minecraft:underwater_ruin/cracked_2",
+		"minecraft:underwater_ruin/cracked_3",
+		"minecraft:underwater_ruin/cracked_4",
+		"minecraft:underwater_ruin/cracked_5",
+		"minecraft:underwater_ruin/cracked_6",
+		"minecraft:underwater_ruin/cracked_7",
+		"minecraft:underwater_ruin/cracked_8",
+	},
+	{
+		"minecraft:underwater_ruin/mossy_1",
+		"minecraft:underwater_ruin/mossy_2",
+		"minecraft:underwater_ruin/mossy_3",
+		"minecraft:underwater_ruin/mossy_4",
+		"minecraft:underwater_ruin/mossy_5",
+		"minecraft:underwater_ruin/mossy_6",
+		"minecraft:underwater_ruin/mossy_7",
+		"minecraft:underwater_ruin/mossy_8",
+	},
+}
+
+var oceanRuinColdLargeTemplates = [3][]string{
+	{
+		"minecraft:underwater_ruin/big_brick_1",
+		"minecraft:underwater_ruin/big_brick_2",
+		"minecraft:underwater_ruin/big_brick_3",
+		"minecraft:underwater_ruin/big_brick_8",
+	},
+	{
+		"minecraft:underwater_ruin/big_cracked_1",
+		"minecraft:underwater_ruin/big_cracked_2",
+		"minecraft:underwater_ruin/big_cracked_3",
+		"minecraft:underwater_ruin/big_cracked_8",
+	},
+	{
+		"minecraft:underwater_ruin/big_mossy_1",
+		"minecraft:underwater_ruin/big_mossy_2",
+		"minecraft:underwater_ruin/big_mossy_3",
+		"minecraft:underwater_ruin/big_mossy_8",
+	},
+}
+
+// buildOceanRuin 保留旧入口，默认按 warm 群系生成。
 func (r *structureRuntime) buildOceanRuin(seed int64, originX, originZ int, router *Router) *structureStart {
+	return r.buildOceanRuinWithDefinition(structureDefinition{BiomeTemp: "warm"}, seed, originX, originZ, router)
+}
+
+// buildOceanRuinWithDefinition 复刻 OceanRuinStructure 的模板选择主流程：
+//   - 起始 y 用 OCEAN_FLOOR_WG 投影（原版先生成 y=90，再由片段后处理
+//     下移到海床；gmcs 在起点直接用海床高度）；
+//   - large_probability 决定 big_* 模板；
+//   - biome_temp=warm 放单个 warm 模板；cold 放同下标的
+//     brick/cracked/mossy 三个模板片段。
+//
+// 已知近似：原版 cold 片段分别带 0.9/0.8、0.7、0.5 的 integrity，并且
+// cluster_probability 还会在同一结构起点周围生成 4..8 个附加废墟。
+// gmcs 的通用模板放置没有 integrity processor，本批只对齐模板族与
+// 片段结构，不声称逐方块对齐这两项。
+func (r *structureRuntime) buildOceanRuinWithDefinition(def structureDefinition, seed int64, originX, originZ int, router *Router) *structureStart {
 	random := newLegacyRandom(seed + int64(originX)*17 + int64(originZ)*31)
+	rotation := templateRotation(random.nextIntBounded(4))
+	large := random.nextFloat() <= def.LargeProbability
 	x, z := originX*16+8, originZ*16+8
-	// 原版 OceanRuinStructure 放在海床上（OCEAN_FLOOR_WG）。
 	y := r.projectStartHeight(router, "OCEAN_FLOOR_WG", x, z)
-	var blocks []structureBlockPlacement
-	add := func(px, py, pz int, name string) {
-		if random.nextIntBounded(4) != 0 {
-			blocks = append(blocks, structureBlockPlacement{pos: [3]int{px, py, pz}, state: SurfaceBlock{Name: name}})
+	if def.BiomeTemp == "warm" {
+		templates := oceanRuinWarmTemplates
+		if large {
+			templates = oceanRuinWarmLargeTemplates
 		}
-	}
-	for dx := -4; dx <= 4; dx++ {
-		for dz := -4; dz <= 4; dz++ {
-			add(x+dx, y, z+dz, "minecraft:stone_bricks")
-			if absInt(dx) == 4 || absInt(dz) == 4 {
-				add(x+dx, y+1, z+dz, "minecraft:stone_bricks")
-			}
+		name := templates[random.nextIntBounded(len(templates))]
+		template, err := r.data.ParsedTemplate(name)
+		if err != nil || template == nil {
+			return nil
 		}
+		piece := makePiece(r, name, template, x, y, z, rotation, false, "", random)
+		return &structureStart{pieces: []structurePiece{piece}}
 	}
-	entity := GeneratedBlockEntity{Type: "minecraft:chest", LootTable: "minecraft:chests/underwater_ruin_big", Data: nbtCompound{"id": "minecraft:chest"}}
-	blocks = append(blocks, structureBlockPlacement{pos: [3]int{x, y + 1, z}, state: SurfaceBlock{Name: "minecraft:chest"}, entity: &entity})
-	return r.procPiece("minecraft:ocean_ruin", x-4, y, z-4, [3]int{9, 3, 9}, blocks)
+	templates := oceanRuinColdTemplates
+	if large {
+		templates = oceanRuinColdLargeTemplates
+	}
+	index := random.nextIntBounded(len(templates[0]))
+	names := [3]string{templates[0][index], templates[1][index], templates[2][index]}
+	start := &structureStart{pieces: make([]structurePiece, 0, len(names))}
+	for _, name := range names {
+		template, err := r.data.ParsedTemplate(name)
+		if err != nil || template == nil {
+			return nil
+		}
+		start.pieces = append(start.pieces, makePiece(r, name, template, x, y, z, rotation, false, "", random))
+	}
+	return start
 }
 
 func (r *structureRuntime) buildSwampHut(seed int64, originX, originZ int, router *Router) *structureStart {
