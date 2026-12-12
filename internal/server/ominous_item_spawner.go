@@ -6,6 +6,7 @@ package server
 
 import (
 	"log/slog"
+	"math"
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
@@ -27,7 +28,9 @@ import (
 //     Add Entity 与 Remove Entities，不发送任何元数据；客户端可见的物品悬浮
 //     表现未验证。
 //   - 原版保存 item 与 spawn_item_after_ticks；gmcs 的生成器只是短命运行时
-//     状态，不写 entities.json，重启/重载后未到期的生成器直接消失。
+//     状态，不写 entities.json，重启/重载后未到期的生成器直接消失。生成器
+//     只在所在区块加载时倒计时（与原版实体只在已加载区块 tick 一致）；区块
+//     卸载时暂停而不是提前掉落。
 //   - 生成时向附近玩家广播，但不写入实体跟踪集合（与唤魔者尖牙一致），因此
 //     中途进入范围的玩家看不到它。
 const (
@@ -108,13 +111,32 @@ func (s *Server) spawnOminousItemSpawner(dim world.Dimension, stack item.Stack, 
 	return spawner
 }
 
+// ominousItemSpawnerChunkLoaded 报告生成器所在区块当前是否已加载。直接读
+// 已创建世界的映射（不触发维度创建/实体加载）；世界未注册时返回 true
+// （保持旧行为，避免生成器永久悬挂）。
+func (s *Server) ominousItemSpawnerChunkLoaded(spawner *ominousItemSpawner) bool {
+	s.worldMu.RLock()
+	defer s.worldMu.RUnlock()
+	w := s.worlds[spawner.Dim]
+	if w == nil {
+		return true
+	}
+	return w.ChunkLoaded(int(math.Floor(spawner.X)), int(math.Floor(spawner.Z)))
+}
+
 // tickOminousItemSpawners 推进全部不祥物品生成器：倒计时归零时在原位把物品
 // 作为掉落物生成，并移除实体（原版 spawnItem + discard；掉落物沿用默认拾取
 // 延迟）。生成器不参与生物 AI、环境伤害与反弃用，因此只在这里推进。
+//
+// 原版该实体与其他实体一样只在所在区块加载时 tick；未加载时这里暂停倒计时，
+// 避免玩家离开后奖励在不可见的区块里提前消失。
 func (s *Server) tickOminousItemSpawners(players []*session) {
 	var drops []ominousItemSpawnerDrop
 	s.entityMu.Lock()
 	for id, spawner := range s.ominousItemSpawners {
+		if !s.ominousItemSpawnerChunkLoaded(spawner) {
+			continue
+		}
 		spawner.TicksLeft--
 		if spawner.TicksLeft > 0 {
 			continue
