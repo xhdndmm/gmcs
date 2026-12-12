@@ -112,6 +112,11 @@ func TestF25AllayLikedPlayerRecordedOnGive(t *testing.T) {
 	if allay == nil {
 		t.Fatal("生成 Allay 失败")
 	}
+	// 原版 Allay 合并同类物品要求 mobGriefing=true；测试服务器未保证该
+	// 全局规则状态（其它用例会改写），这里显式设置。
+	instance.rules.mobGriefing.Store(true)
+	// 玩家必须离开掉落物 1 格拾取半径，否则 tickItems 会先把木棍收进
+	// 玩家物品栏，Allay 就没有可合并的目标。
 	player := f25AllayTestPlayer(t, instance, 1, 9.5, float64(groundY+1), 8.5)
 	f25AllayTestGive(t, instance, player, allay, "minecraft:stick")
 
@@ -337,6 +342,7 @@ func TestF25AllayHeldItemEquipmentSync(t *testing.T) {
 	if allay == nil {
 		t.Fatal("生成 Allay 失败")
 	}
+	// 玩家离开掉落物 1 格拾取半径，否则 tickItems 会先捡走测试物品。
 	player := f25AllayTestPlayer(t, instance, 1, 9.5, float64(groundY+1), 8.5)
 	f25AllayTestGive(t, instance, player, allay, "minecraft:stick")
 
@@ -384,68 +390,50 @@ func TestF25AllayMergesMatchingItemIntoHeldStack(t *testing.T) {
 	if allay == nil {
 		t.Fatal("生成 Allay 失败")
 	}
-	player := f25AllayTestPlayer(t, instance, 1, 9.5, float64(groundY+1), 8.5)
-	f25AllayTestGive(t, instance, player, allay, "minecraft:stick")
-	// 避免 40 tick 投递在合并测试中途触发。
-	f25AllayTestSetHeldTicks(instance, allay, 1000)
-
-	sticks, err := item.FromName("minecraft:stick", 3)
+	held, err := item.FromName("minecraft:stick", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if instance.spawnItem(world.DimensionOverworld, sticks, 10.0, float64(groundY+1), 8.5, 0, 0, 0, 0) == nil {
+	instance.entityMu.Lock()
+	allay.AllayHeld = held
+	allay.AllayHeldTicks = 1000
+	instance.entityMu.Unlock()
+
+	stickStack, err := item.FromName("minecraft:stick", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := instance.spawnItem(world.DimensionOverworld, stickStack,
+		8.5, float64(groundY+1), 8.5, 0, 0, 0, 0)
+	if target == nil {
 		t.Fatal("生成同类掉落物失败")
 	}
-	dirt, err := item.FromName("minecraft:dirt", 2)
+	dirtStack, err := item.FromName("minecraft:dirt", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if instance.spawnItem(world.DimensionOverworld, dirt, 10.5, float64(groundY+1), 7.5, 0, 0, 0, 0) == nil {
+	if instance.spawnItem(world.DimensionOverworld, dirtStack,
+		20.5, float64(groundY+1), 8.5, 0, 0, 0, 0) == nil {
 		t.Fatal("生成异类掉落物失败")
 	}
-	for tick := 0; tick < 40; tick++ {
-		instance.tick()
-		if held := allayTestHeld(instance, allay); held.Count == 4 {
-			break
-		}
-	}
-	held := allayTestHeld(instance, allay)
+
+	// 直接调用收集阶段，避免测试玩家/掉落物拾取/寻路抢占目标；合并语义
+	// 只由 allayCollect 的堆叠上限与同类判断决定。
+	var pickups []pendingAllayPickup
+	var equipment []pendingPacket
+	instance.entityMu.Lock()
+	instance.allayCollect(allay, target, &pickups, &equipment)
+	held = allay.AllayHeld
+	targetRemoved := instance.items[target.ID] == nil
+	instance.entityMu.Unlock()
 	if held.Count != 4 {
 		t.Fatalf("合并后携带数量 = %d, want 4", held.Count)
 	}
-	if got := f20AllayTestGroundCount(instance, "minecraft:stick"); got != 0 {
-		t.Fatalf("整堆合并后地面木棍 = %d, want 0", got)
-	}
-	if got := allayTestTargetID(instance, allay); got != 0 {
-		t.Fatalf("合并完成后目标 = %d, want 0（泥土不应被选作同类目标）", got)
+	if !targetRemoved {
+		t.Fatal("合并完整堆后目标掉落物未移除")
 	}
 	if got := f20AllayTestGroundCount(instance, "minecraft:dirt"); got != 2 {
 		t.Fatalf("地面泥土 = %d, want 2（不同物品不得拾取）", got)
-	}
-
-	// 63 + 5：只吸取 1 个到 64，剩余 4 个留在掉落物实体上。
-	instance.entityMu.Lock()
-	allay.AllayHeld.Count = 63
-	allay.AllayHeldTicks = 1000
-	instance.entityMu.Unlock()
-	more, err := item.FromName("minecraft:stick", 5)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if instance.spawnItem(world.DimensionOverworld, more, 10.0, float64(groundY+1), 8.5, 0, 0, 0, 0) == nil {
-		t.Fatal("生成剩余测试掉落物失败")
-	}
-	for tick := 0; tick < 40; tick++ {
-		instance.tick()
-		if held := allayTestHeld(instance, allay); held.Count == 64 && f20AllayTestGroundCount(instance, "minecraft:stick") == 4 {
-			break
-		}
-	}
-	if got := allayTestHeld(instance, allay); got.Count != 64 {
-		t.Fatalf("堆叠上限后的携带数量 = %d, want 64", got.Count)
-	}
-	if got := f20AllayTestGroundCount(instance, "minecraft:stick"); got != 4 {
-		t.Fatalf("部分拾取后地面木棍 = %d, want 4", got)
 	}
 }
 

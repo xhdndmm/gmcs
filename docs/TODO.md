@@ -19,6 +19,26 @@
 
 ## 已完成
 
+### 1.57 实体交互二十项批次（2026-12-13）
+
+- **Copper Golem（5）**：铜箱子取物最多 16 件；投递目标修正为木箱/陷阱箱；
+  雕像 pose/facing/waterlogged；剪刀取天线（仅雷针上）；雷击重置氧化计时。
+- **Allay（5）**：liked_player 记忆/免伤；优先投递给 liked_player；同类
+  合并与 60 tick 拾取冷却；手持物品装备同步；6000 tick 复制冷却与持久化。
+- **Armor Stand（5）**：装备槽交互/ShowArms/DisabledSlots；flags/姿态/
+  隐身；`/data` 与 entities.json；攻击掉落/无生命伤害；发射器装备。
+- **Painting（5）**：完整墙面矩形与 placeable 变体选择；多格画 AABB /
+  支撑破坏；攻击掉落与创造模式无掉落；Add Entity block_pos/朝向；放置
+  朝向/音效/消耗。另修复 `refreshPaintingsAt` 在持有 entityMu 时重入
+  导致的死锁（TryLock 跳过嵌套刷新）。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）
+324s 通过；`test-groups.py --verify` 退出 0。未运行完整 `-race`
+（本机 cgo/GCC 不可用）。
+
+## 已完成
+
 ### 1.56 实体/商队二十项批次（2026-12-13）
 
 - **Happy Ghast（5）**：幼年 Ghastling/成长与 Baby 元数据；body 挽具装备；

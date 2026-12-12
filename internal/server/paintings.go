@@ -456,7 +456,12 @@ func (s *Server) refreshPaintingsAt(dim world.Dimension, x, y, z int) {
 		return
 	}
 	var removed []*paintingEntity
-	s.entityMu.Lock()
+	// broadcastBlockUpdate 可能由持有 entityMu 的路径调用（例如合唱花
+	// setChorusBlock）；这里不能阻塞等待同一把锁。拿不到锁时跳过本次同步
+	// 复核，避免实体 tick 与方块更新互锁；下一次非嵌套方块更新会再次检查。
+	if !s.entityMu.TryLock() {
+		return
+	}
 	for id, p := range s.paintings {
 		if p == nil || p.Dim != dim {
 			continue

@@ -83,6 +83,8 @@ SUITES: dict[str, dict[str, object]] = {
                     "f21_animal",
                     "f23_",
                     "f24_",
+                    "f25_",
+                    "allay_f25",
                 ),
             ),
             (
