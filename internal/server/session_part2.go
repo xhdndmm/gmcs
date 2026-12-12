@@ -815,8 +815,10 @@ func (s *session) teleportTo(dim world.Dimension, x, y, z float64, yaw, pitch fl
 			s.server.difficultyPacket(),
 			// 1.20.2+ 协议：Respawn 后必须重发“开始等待区块”。
 			protocol.EncodeGameEvent(13, 0),
-			// 客户端在 Respawn 后重置选中槽位，重新同步（与原版登录/重生行为一致）。
+			// 客户端在 Respawn 后重建玩家实体并清空物品栏，必须重新同步
+			// 选中槽位与物品栏内容，否则跨维度切换后客户端物品会显示为空。
 			protocol.EncodeSetHeldSlot(int32(s.selectedHotbarSlot())),
+			s.inventoryContentPacket(),
 		)
 	}
 	packets = append(packets, protocol.EncodeSetCenterChunk(int32(centerX), int32(centerZ)))
