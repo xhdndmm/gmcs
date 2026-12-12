@@ -30,10 +30,14 @@ import (
 // （player_killed_entity/kill_entity）授予匹配条件并发放 experience、loot
 // 奖励；玩家移动时，enter_block/location 触发器按脚下方块、维度与群系
 // 授予匹配条件并发放同样的奖励。物品消耗（consume_item）、方块放置
-// （placed_block）、驯服（tame_animal）、村民交易（villager_trade）与
-// 入睡（slept_in_bed）也走同一套授予/发奖流程。玩家进度写入 players.json
-// 并在进入世界时恢复（见 players_file.go）。本阶段不发送进度或经验数据包、
-// 不发放配方/函数奖励；/advancement grant|revoke 命令见 commands_advancement.go。
+// （placed_block）、驯服（tame_animal）、村民交易（villager_trade）、
+// 入睡（slept_in_bed）与维度变化（changed_dimension）也走同一套授予/发奖
+// 流程。玩家进度写入 players.json
+// 并在进入世界时恢复（见 players_file.go）。进度变化会按需下发完整的
+// Update Advancements 快照与增量包（见 advancement_packet.go）；新完成
+// 进度发放经验/配方/战利品/函数奖励，并按 display.announce_to_chat
+// 广播进度公告；/advancement grant|revoke 命令见 commands_advancement.go。
+// 已知近似：完成时间使用下发时刻而非原版持久化的首次完成时刻。
 //
 // 支持的目录布局：
 //
@@ -63,7 +67,9 @@ type advancement struct {
 }
 
 // advancementDisplay 是进度的展示信息。Title/Description 保留原始 JSON
-// 文本组件，本阶段不做文本求值。
+// 文本组件，由 advancement_packet.go 编码为网络 NBT。X/Y 是进度树中的
+// 布局坐标（原版 DisplayInfo 的 x/y，缺省 0）；根进度以无 parent 与
+// 可选 background 标识。
 type advancementDisplay struct {
 	Title          json.RawMessage
 	Description    json.RawMessage
@@ -73,6 +79,8 @@ type advancementDisplay struct {
 	ShowToast      bool
 	AnnounceToChat bool
 	Hidden         bool
+	X              float32
+	Y              float32
 }
 
 // advancementIcon 是展示图标；Count 缺省（或非正）时为 1。
@@ -100,9 +108,9 @@ type advancementRequirements struct {
 	Groups [][]string
 }
 
-// advancementRewards 是进度奖励；Experience 与 Loot 在进度新完成时由
-// 进度触发器发放，Recipes 会解锁玩家的配方书条目。Function 本阶段只保留
-// 数据；Function 为单个函数 ID（不支持新版本的多函数列表形式）。
+// advancementRewards 是进度奖励；Experience、Loot、Recipes 与 Function 在
+// 进度新完成时由进度触发器发放。Function 为单个函数 ID（1.21.11 仍为
+// 单函数字段，不支持列表形式），未知函数按原版静默跳过。
 type advancementRewards struct {
 	Experience int32
 	Recipes    []string
@@ -118,11 +126,17 @@ type advancementCriterionRef struct {
 }
 
 // advancementPosition 是位置类触发器上一次求值时的脚下方块与群系快照。
+// dimKnown 区分“新会话尚未记录维度”与“真实维度变化”：setDimension 只把
+// advancementPositionValid 置 false，保留旧维度快照，changed_dimension
+// 触发器据此在下次位置更新时比较 from/to；snapshotSent 记录完整进度树
+// 是否已下发（原版登录时下发一次），随位置快照保留以免维度切换重发。
 type advancementPosition struct {
-	dim     world.Dimension
-	x, y, z int
-	biome   uint16
-	biomeOK bool
+	dim          world.Dimension
+	x, y, z      int
+	biome        uint16
+	biomeOK      bool
+	dimKnown     bool
+	snapshotSent bool
 }
 
 // advancementRegistry 是按 Server 惰性加载的进度注册表；零值可用。
@@ -161,6 +175,8 @@ type advancementDisplayJSON struct {
 	ShowToast      *bool                `json:"show_toast"`
 	AnnounceToChat *bool                `json:"announce_to_chat"`
 	Hidden         bool                 `json:"hidden"`
+	X              *float32             `json:"x"`
+	Y              *float32             `json:"y"`
 }
 
 type advancementIconJSON struct {
@@ -283,6 +299,12 @@ func parseAdvancementDisplay(wire *advancementDisplayJSON) (*advancementDisplay,
 	}
 	if wire.AnnounceToChat != nil {
 		display.AnnounceToChat = *wire.AnnounceToChat
+	}
+	if wire.X != nil {
+		display.X = *wire.X
+	}
+	if wire.Y != nil {
+		display.Y = *wire.Y
 	}
 	return display, nil
 }
@@ -595,7 +617,8 @@ func (s *Server) advancementByID(id string) (*advancement, bool) {
 
 // grantAdvancementCriterion 将一个条件标记为已完成。返回 true 表示本次
 // 调用使进度从未完成变为完成（newly completed）；未知进度/条件、重复
-// 授予或仍未满足 requirements 时返回 false。
+// 授予或仍未满足 requirements 时返回 false。状态变更前先确保客户端已
+// 收到完整进度树，变更后下发增量条件状态（用于客户端 toast/界面）。
 func (s *Server) grantAdvancementCriterion(player *session, advancementID, criterion string) bool {
 	if player == nil {
 		return false
@@ -608,8 +631,8 @@ func (s *Server) grantAdvancementCriterion(player *session, advancementID, crite
 	if _, ok := adv.Criteria[criterion]; !ok {
 		return false
 	}
+	s.ensureAdvancementSnapshot(player)
 	player.stateMu.Lock()
-	defer player.stateMu.Unlock()
 	if player.advancementProgress == nil {
 		player.advancementProgress = make(map[string]map[string]bool)
 	}
@@ -619,16 +642,21 @@ func (s *Server) grantAdvancementCriterion(player *session, advancementID, crite
 		player.advancementProgress[adv.ID] = progress
 	}
 	if progress[criterion] {
+		player.stateMu.Unlock()
 		return false
 	}
 	wasCompleted := adv.requirementsMet(progress)
 	progress[criterion] = true
-	return !wasCompleted && adv.requirementsMet(progress)
+	completed := !wasCompleted && adv.requirementsMet(progress)
+	snapshot := cloneAdvancementProgress(progress)
+	player.stateMu.Unlock()
+	s.sendAdvancementProgressUpdate(player, adv, snapshot)
+	return completed
 }
 
 // grantAdvancement 将进度的全部条件标记为已完成。返回 true 表示本次调用
 // 使进度从未完成变为完成（newly completed）；未知进度或原先已完成时返回
-// false。
+// false。与单条件授予一样先发完整快照、再发增量进度。
 func (s *Server) grantAdvancement(player *session, advancementID string) bool {
 	if player == nil {
 		return false
@@ -637,22 +665,27 @@ func (s *Server) grantAdvancement(player *session, advancementID string) bool {
 	if !ok {
 		return false
 	}
+	s.ensureAdvancementSnapshot(player)
 	progress := make(map[string]bool, len(adv.Criteria))
 	for name := range adv.Criteria {
 		progress[name] = true
 	}
 	player.stateMu.Lock()
-	defer player.stateMu.Unlock()
 	if player.advancementProgress == nil {
 		player.advancementProgress = make(map[string]map[string]bool)
 	}
 	wasCompleted := adv.requirementsMet(player.advancementProgress[adv.ID])
 	player.advancementProgress[adv.ID] = progress
-	return !wasCompleted && adv.requirementsMet(progress)
+	completed := !wasCompleted && adv.requirementsMet(progress)
+	snapshot := cloneAdvancementProgress(progress)
+	player.stateMu.Unlock()
+	s.sendAdvancementProgressUpdate(player, adv, snapshot)
+	return completed
 }
 
 // revokeAdvancementCriterion 清除玩家在该进度上单个条件的完成状态；
-// 该进度已无任何完成条件时移除其进度条目。
+// 该进度已无任何完成条件时移除其进度条目。原版 revoke 只清空条件进度，
+// 进度定义仍保留在客户端，因此这里下发全条件为未完成的增量包。
 func (s *Server) revokeAdvancementCriterion(player *session, advancementID, criterion string) {
 	if player == nil {
 		return
@@ -665,19 +698,24 @@ func (s *Server) revokeAdvancementCriterion(player *session, advancementID, crit
 	if _, ok := adv.Criteria[criterion]; !ok {
 		return
 	}
+	s.ensureAdvancementSnapshot(player)
 	player.stateMu.Lock()
-	defer player.stateMu.Unlock()
 	progress := player.advancementProgress[adv.ID]
-	if progress == nil {
+	if progress == nil || !progress[criterion] {
+		player.stateMu.Unlock()
 		return
 	}
 	delete(progress, criterion)
 	if len(progress) == 0 {
 		delete(player.advancementProgress, adv.ID)
 	}
+	snapshot := cloneAdvancementProgress(progress)
+	player.stateMu.Unlock()
+	s.sendAdvancementProgressUpdate(player, adv, snapshot)
 }
 
-// revokeAdvancement 清除玩家在该进度上的全部条件完成状态。
+// revokeAdvancement 清除玩家在该进度上的全部条件完成状态；同样保留
+// 客户端进度定义，只把全部条件标为未完成。
 func (s *Server) revokeAdvancement(player *session, advancementID string) {
 	if player == nil {
 		return
@@ -686,9 +724,11 @@ func (s *Server) revokeAdvancement(player *session, advancementID string) {
 	if !ok {
 		return
 	}
+	s.ensureAdvancementSnapshot(player)
 	player.stateMu.Lock()
 	delete(player.advancementProgress, adv.ID)
 	player.stateMu.Unlock()
+	s.sendAdvancementProgressUpdate(player, adv, nil)
 }
 
 // advancementCompleted 报告玩家是否已满足该进度的全部完成条件。
@@ -775,12 +815,12 @@ func restoreAdvancementProgress(server *Server, player *session, entries []advan
 	player.stateMu.Unlock()
 }
 
-// awardAdvancementRewards 发放进度新完成时的奖励：经验、配方解锁与
-// rewards.loot，顺序与原版 AdvancementRewards.grant 一致。战利品表按
-// rollLootTable 抽取（原版 ADVANCEMENT_REWARD 上下文没有额外实体/方块
-// 参数），未注册的战利品表静默跳过（数据包可能引用本阶段尚未支持的原版
-// 战利品表）；未注册的配方同样静默跳过（见 unlockRecipeForPlayer）；
-// function 奖励本阶段不发放。
+// awardAdvancementRewards 发放进度新完成时的奖励：经验、配方解锁、
+// rewards.loot 与 rewards.function，顺序与原版 AdvancementRewards.grant
+// 一致。战利品表按 rollLootTable 抽取（原版 ADVANCEMENT_REWARD 上下文
+// 没有额外实体/方块参数），未注册的战利品表静默跳过（数据包可能引用
+// 本阶段尚未支持的原版战利品表）；未注册的配方与函数同样静默跳过。
+// 调用方必须只在进度“新完成”时调用，否则会重复发奖与重复公告。
 func (s *Server) awardAdvancementRewards(player *session, adv *advancement) {
 	if s == nil || player == nil || adv == nil {
 		return
@@ -800,6 +840,29 @@ func (s *Server) awardAdvancementRewards(player *session, adv *advancement) {
 			s.giveAdvancementLoot(player, stack)
 		}
 	}
+	s.runAdvancementRewardFunction(player, adv.Rewards.Function)
+	s.announceAdvancement(player, adv)
+}
+
+// runAdvancementRewardFunction 以玩家来源执行 rewards.function。原版
+// AdvancementRewards.grant 在经验/配方/战利品之后执行函数，函数 ID 缺失
+// 或未加载时静默跳过（不向玩家输出错误）。函数命令链使用独立的
+// maxCommandChainLength 预算，与原版每次奖励执行的函数一致。
+func (s *Server) runAdvancementRewardFunction(player *session, functionID string) {
+	if s == nil || player == nil {
+		return
+	}
+	id := normalizeFunctionID(functionID)
+	if id == "" {
+		return
+	}
+	if err := s.ensureFunctionsLoaded(); err != nil {
+		return
+	}
+	if _, ok := s.functionLines(id); !ok {
+		return
+	}
+	s.handleFunctionCommand(player, player, commandSourceForSession(player), id, 0)
 }
 
 // giveAdvancementLoot 把一件奖励物品放入玩家物品栏并同步变更槽位；
@@ -827,8 +890,8 @@ const (
 )
 
 // advancementTriggerKillEntity 扫描已加载进度中触发类型为击杀触发器的条件，
-// 把匹配 entityName 的条件授予玩家。新完成的进度按 rewards 发放经验与
-// 战利品奖励（只更新服务端状态与物品栏，不发送进度数据包）。
+// 把匹配 entityName 的条件授予玩家。新完成的进度按 rewards 发放经验、
+// 战利品与函数奖励，并下发增量进度包/公告。
 //
 // conditions 只支持可静态判定的简单形状：缺省/空对象匹配任意击杀；entity
 // 为实体类型字符串、{"type":...}、{"tag":...} 或带 # 前缀的标签，以及
@@ -1042,15 +1105,18 @@ func advancementEntityTagMatches(tag, entityName string) bool {
 }
 
 // 位置类触发器名称。enter_block 在玩家脚下方块变化时触发；location 在
-// 玩家脚下方块或维度/群系变化时触发。
+// 玩家脚下方块或维度/群系变化时触发；changed_dimension 在维度变化后的
+// 第一次位置更新时按 from/to 求值。
 const (
-	advancementTriggerEnterBlockName = "minecraft:enter_block"
-	advancementTriggerLocationName   = "minecraft:location"
+	advancementTriggerEnterBlockName       = "minecraft:enter_block"
+	advancementTriggerLocationName         = "minecraft:location"
+	advancementTriggerChangedDimensionName = "minecraft:changed_dimension"
 )
 
 // advancementTriggerPosition 在玩家位置更新后求值位置类触发器。只有脚下
 // 方块、维度或群系实际变化时才读取世界并扫描预索引条件，同一脚下方块内
-// 的细微移动直接返回，避免每个移动包扫描全部进度。
+// 的细微移动直接返回，避免每个移动包扫描全部进度。首次位置更新会先下发
+// 完整进度树快照（原版登录时的 Update Advancements）。
 //
 // 与击杀触发器一致，匹配的条件经 grantAdvancementCriterion 授予，只有
 // 进度新完成时才通过 awardAdvancementRewards 发放奖励一次。
@@ -1062,17 +1128,39 @@ func advancementTriggerPosition(server *Server, player *session, dim world.Dimen
 	player.stateMu.Lock()
 	previous, tracked := player.advancementPosition, player.advancementPositionValid
 	player.stateMu.Unlock()
-	changedDimension := !tracked || previous.dim != dim
-	if !changedDimension && previous.x == bx && previous.y == by && previous.z == bz {
+	// 快照标记随位置快照保留；已发送时不再重复加锁检查。
+	snapshotSent := previous.snapshotSent
+	if !snapshotSent && player.isJoined() {
+		snapshotSent = server.ensureAdvancementSnapshot(player)
+	}
+	// dimKnown 为 false 表示这是新会话的第一次位置更新；setDimension 只
+	// 清除 valid 而保留旧维度，因此真实维度变化仍可由 from/to 比较得到。
+	changedDimension := previous.dimKnown && previous.dim != dim
+	if !changedDimension && tracked && previous.x == bx && previous.y == by && previous.z == bz {
 		return
+	}
+	changedRefs := []advancementCriterionRef(nil)
+	if changedDimension {
+		changedRefs = server.advancementCriteriaForTrigger(advancementTriggerChangedDimensionName)
 	}
 	enterRefs := server.advancementCriteriaForTrigger(advancementTriggerEnterBlockName)
 	locationRefs := server.advancementCriteriaForTrigger(advancementTriggerLocationName)
+	if changedDimension {
+		for _, ref := range changedRefs {
+			criterion, ok := ref.advancement.Criteria[ref.name]
+			if !ok || !advancementChangedDimensionConditionsMatch(criterion.Conditions, previous.dim, dim) {
+				continue
+			}
+			server.grantAdvancementTriggerCriterion(player, ref)
+		}
+	}
 	if len(enterRefs) == 0 && len(locationRefs) == 0 {
 		// 没有位置类条件时也要记录当前脚下方块，让同一方块内的后续移动
 		// 走上面的快速返回路径。
 		player.stateMu.Lock()
-		player.advancementPosition = advancementPosition{dim: dim, x: bx, y: by, z: bz}
+		player.advancementPosition = advancementPosition{
+			dim: dim, x: bx, y: by, z: bz, dimKnown: true, snapshotSent: snapshotSent,
+		}
 		player.advancementPositionValid = true
 		player.stateMu.Unlock()
 		return
@@ -1098,7 +1186,10 @@ func advancementTriggerPosition(server *Server, player *session, dim world.Dimen
 		}
 	}
 	player.stateMu.Lock()
-	player.advancementPosition = advancementPosition{dim: dim, x: bx, y: by, z: bz, biome: biomeID, biomeOK: biomeOK}
+	player.advancementPosition = advancementPosition{
+		dim: dim, x: bx, y: by, z: bz, biome: biomeID, biomeOK: biomeOK,
+		dimKnown: true, snapshotSent: snapshotSent,
+	}
 	player.advancementPositionValid = true
 	player.stateMu.Unlock()
 	for _, ref := range enterRefs {
@@ -1327,6 +1418,39 @@ func advancementLocationConditionsMatch(raw json.RawMessage, dim world.Dimension
 			}
 		case "position":
 			if !advancementPositionPredicateMatches(value, x, y, z) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// advancementChangedDimensionConditionsMatch 报告 changed_dimension 的
+// conditions 是否匹配旧/新维度。原版该触发器只有可选的 from/to 两个
+// dimension 字段（缺省表示任意维度），其他字段保守地不匹配。
+func advancementChangedDimensionConditionsMatch(raw json.RawMessage, from, to world.Dimension) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	var conditions map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &conditions); err != nil {
+		return false
+	}
+	for key, value := range conditions {
+		var dimension string
+		if err := json.Unmarshal(value, &dimension); err != nil {
+			return false
+		}
+		switch key {
+		case "from":
+			if normalizeAdvancementID(dimension) != from.Name() {
+				return false
+			}
+		case "to":
+			if normalizeAdvancementID(dimension) != to.Name() {
 				return false
 			}
 		default:
