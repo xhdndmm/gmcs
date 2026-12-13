@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"gmcs/internal/config"
@@ -26,9 +27,9 @@ import (
 // 玩家数据持久化：世界目录下的 players.json。
 //
 // 与 entities.json 一样是 gmcs 自定义格式（不是原版的 playerdata/<uuid>.dat）：
-// 保存位置/朝向、生命/饥饿/饱和、游戏模式、物品栏、玩家属性与进度
-// 条件（物品按命名空间 ID 存储，跨 Minecraft 版本仍可读）。写入为“临时
-// 文件 + 重命名”的原子替换。
+// 保存位置/朝向、生命/饥饿/饱和、游戏模式、物品栏、末影箱、状态效果、
+// 玩家属性、进度条件、配方覆盖与统计（物品按命名空间 ID 存储，跨
+// Minecraft 版本仍可读）。写入为“临时文件 + 重命名”的原子替换。
 //
 // 保存时机：玩家退出（会话结束时）、服务器关闭（会话关闭同样走退出路径）
 // 与周期自动保存（defaultPlayerAutosaveInterval）；死亡状态一并保存，
@@ -347,7 +348,8 @@ func (s *Server) writePlayerFileLocked() error {
 	return writeAtomicFile(filepath.Join(s.config.WorldDir, playerFileName), content, 0o644)
 }
 
-// sanitizePlayerRecord 隔离持久化记录中的非有限数值与非法属性条目。
+// sanitizePlayerRecord 隔离持久化记录中的非有限数值、非法属性条目与五个
+// 可选子系统字段（末影箱/效果/配方覆盖/进度条件/统计）的记录级异常。
 // 协议解析已经拒绝 NaN/Inf 朝向，但旧存档、插件/测试直接构造的记录仍可能
 // 污染整个 players.json；序列化前做最后一道防线，避免单条记录让所有玩家
 // 保存失败。
@@ -384,6 +386,9 @@ func sanitizePlayerRecord(record *playerRecord) {
 		record.Attributes = sanitized
 		invalid = true
 	}
+	if sanitizePlayerRecordSlices(record) {
+		invalid = true
+	}
 	if invalid {
 		slog.Warn("玩家记录包含非法字段，已重置或清理", "uuid", record.UUID, "name", record.Name)
 	}
@@ -391,6 +396,265 @@ func sanitizePlayerRecord(record *playerRecord) {
 
 func finiteFloat64(value float64) bool {
 	return !math.IsNaN(value) && !math.IsInf(value, 0)
+}
+
+// sanitizePlayerRecordSlices 清洗记录里五个可选子系统字段（末影箱、效果、
+// 配方覆盖、进度条件与统计）。这些字段来自旧存档或第三方工具时可能包含
+// 越界槽位、未知效果、重复条目等异常；统一在记录边界归一化，恢复逻辑
+// 便只需处理合法数据，落盘内容也保持确定。返回是否发生了修改。
+func sanitizePlayerRecordSlices(record *playerRecord) bool {
+	items, itemsChanged := sanitizeStoredItemSlots(record.EnderItems, enderChestSlots)
+	record.EnderItems = items
+	effects, effectsChanged := sanitizeStoredEffects(record.Effects)
+	record.Effects = effects
+	recipes, recipesChanged := sanitizeStoredRecipeOverrides(record.Recipes)
+	record.Recipes = recipes
+	advancements, advancementsChanged := sanitizeStoredAdvancementProgress(record.Advancements)
+	record.Advancements = advancements
+	stats, statsChanged := sanitizeStoredStats(record.Stats)
+	record.Stats = stats
+	return itemsChanged || effectsChanged || recipesChanged || advancementsChanged || statsChanged
+}
+
+// sanitizeStoredItemSlots 归一化持久化的槽位物品列表：丢弃越界槽位、
+// 非正数量与空物品名；同一槽位的重复记录保留最后一条（与
+// applyPlayerRecord 的覆盖顺序一致），并按槽位升序输出。未知物品名保留，
+// 避免旧版本服务器读取新版本存档后做破坏性删除（恢复时会跳过并记录日志）。
+func sanitizeStoredItemSlots(entries []playerItem, slots int) ([]playerItem, bool) {
+	if len(entries) == 0 {
+		return nil, false
+	}
+	bySlot := make([]int, slots)
+	for i := range bySlot {
+		bySlot[i] = -1
+	}
+	changed := false
+	for index, entry := range entries {
+		name := strings.TrimSpace(entry.Item)
+		if entry.Slot < 0 || entry.Slot >= slots || entry.Count <= 0 || name == "" {
+			changed = true
+			continue
+		}
+		if name != entry.Item || bySlot[entry.Slot] >= 0 {
+			changed = true
+		}
+		bySlot[entry.Slot] = index
+	}
+	out := make([]playerItem, 0, min(len(entries), slots))
+	for slot := 0; slot < slots; slot++ {
+		index := bySlot[slot]
+		if index < 0 {
+			continue
+		}
+		entry := entries[index]
+		entry.Slot = slot
+		entry.Item = strings.TrimSpace(entry.Item)
+		out = append(out, entry)
+	}
+	if len(out) == 0 {
+		return nil, changed
+	}
+	return out, changed
+}
+
+// sanitizeStoredEffects 归一化持久化的状态效果：丢弃未知 ID、已过期/非法
+// 持续时间（0 或小于 -1）与瞬间效果（瞬间治疗/伤害/饱和在施加时立即结算，
+// 不会进入持续效果列表）；等级（amplifier）为负时夹到 0；同一 ID 的重复
+// 记录保留最后一条，并按 ID 升序输出（与固定数组遍历顺序一致）。
+func sanitizeStoredEffects(entries []effectRecord) ([]effectRecord, bool) {
+	if len(entries) == 0 {
+		return nil, false
+	}
+	byID := make(map[int32]effectRecord, min(len(entries), mobEffectCount))
+	changed := false
+	for _, entry := range entries {
+		if entry.ID < 0 || entry.ID >= mobEffectCount || entry.Duration == 0 || entry.Duration < -1 ||
+			potionInstantEffect(entry.ID) {
+			changed = true
+			continue
+		}
+		if entry.Amplifier < 0 {
+			entry.Amplifier = 0
+			changed = true
+		}
+		if _, exists := byID[entry.ID]; exists {
+			changed = true
+		}
+		byID[entry.ID] = entry
+	}
+	if len(byID) == 0 {
+		return nil, changed
+	}
+	out := make([]effectRecord, 0, len(byID))
+	for id := int32(0); id < mobEffectCount; id++ {
+		if entry, ok := byID[id]; ok {
+			out = append(out, entry)
+		}
+	}
+	return out, changed
+}
+
+// sanitizeStoredRecipeOverrides 归一化 /recipe 的显式覆盖记录：名称去空白、
+// 转小写并补全 minecraft: 命名空间，空名丢弃；同名记录保留最后一条；
+// "*" 解锁等价于默认全解锁（/recipe give * 会清空覆盖），因此删除该冗余
+// 记录；输出按名称排序。
+func sanitizeStoredRecipeOverrides(entries []recipeOverrideRecord) ([]recipeOverrideRecord, bool) {
+	if len(entries) == 0 {
+		return nil, false
+	}
+	byName := make(map[string]bool, len(entries))
+	changed := false
+	for _, entry := range entries {
+		name := strings.ToLower(strings.TrimSpace(entry.Name))
+		if name == "" {
+			changed = true
+			continue
+		}
+		if name != "*" && !strings.Contains(name, ":") {
+			name = "minecraft:" + name
+		}
+		if name != entry.Name {
+			changed = true
+		}
+		if _, exists := byName[name]; exists {
+			changed = true
+		}
+		byName[name] = entry.Unlocked
+	}
+	// 先按“最后一条生效”去重，再删除最终为解锁的通配符（默认即全解锁）。
+	if unlocked, ok := byName["*"]; ok && unlocked {
+		delete(byName, "*")
+		changed = true
+	}
+	if len(byName) == 0 {
+		return nil, changed
+	}
+	names := make([]string, 0, len(byName))
+	for name := range byName {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]recipeOverrideRecord, 0, len(names))
+	for _, name := range names {
+		out = append(out, recipeOverrideRecord{Name: name, Unlocked: byName[name]})
+	}
+	return out, changed
+}
+
+// sanitizeStoredAdvancementProgress 归一化持久化的进度条件：ID 去空白并
+// 补全 minecraft: 命名空间，条件名去空白、空条件丢弃；同一进度的多条
+// 记录合并（与 restoreAdvancementProgress 的合并语义一致），条件和条目
+// 分别排序，保证落盘内容确定。
+func sanitizeStoredAdvancementProgress(entries []advancementProgressRecord) ([]advancementProgressRecord, bool) {
+	if len(entries) == 0 {
+		return nil, false
+	}
+	byID := make(map[string]map[string]bool, len(entries))
+	changed := false
+	for _, entry := range entries {
+		id := normalizeAdvancementID(entry.ID)
+		if id == "" {
+			changed = true
+			continue
+		}
+		if id != entry.ID {
+			changed = true
+		}
+		criteria := byID[id]
+		if criteria == nil {
+			criteria = make(map[string]bool, len(entry.Criteria))
+			byID[id] = criteria
+		} else {
+			changed = true
+		}
+		if len(entry.Criteria) == 0 {
+			changed = true
+		}
+		for _, raw := range entry.Criteria {
+			name := strings.TrimSpace(raw)
+			if name == "" {
+				changed = true
+				continue
+			}
+			if name != raw || criteria[name] {
+				changed = true
+			}
+			criteria[name] = true
+		}
+	}
+	if len(byID) == 0 {
+		return nil, changed
+	}
+	ids := make([]string, 0, len(byID))
+	for id := range byID {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]advancementProgressRecord, 0, len(ids))
+	for _, id := range ids {
+		criteria := byID[id]
+		if len(criteria) == 0 {
+			changed = true
+			continue
+		}
+		names := make([]string, 0, len(criteria))
+		for name := range criteria {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		out = append(out, advancementProgressRecord{ID: id, Criteria: names})
+	}
+	if len(out) == 0 {
+		return nil, changed
+	}
+	return out, changed
+}
+
+// sanitizeStoredStats 归一化持久化统计：类别与条目名去空白并转小写，空名
+// 与非正数值丢弃；同一 (类别, 条目) 的重复记录保留最后一条——恢复时
+// restorePlayerStats 会逐条累加，重复记录会把统计值算两次；输出按类别、
+// 条目排序。
+func sanitizeStoredStats(entries []storedStat) ([]storedStat, bool) {
+	if len(entries) == 0 {
+		return nil, false
+	}
+	type storedStatKey struct {
+		category string
+		stat     string
+	}
+	indexByKey := make(map[storedStatKey]int, len(entries))
+	out := make([]storedStat, 0, len(entries))
+	changed := false
+	for _, entry := range entries {
+		category := strings.ToLower(strings.TrimSpace(entry.Category))
+		stat := strings.ToLower(strings.TrimSpace(entry.Stat))
+		if category == "" || stat == "" || entry.Value <= 0 {
+			changed = true
+			continue
+		}
+		if category != entry.Category || stat != entry.Stat {
+			changed = true
+		}
+		sanitized := storedStat{Category: category, Stat: stat, Value: entry.Value}
+		key := storedStatKey{category: category, stat: stat}
+		if index, exists := indexByKey[key]; exists {
+			out[index] = sanitized
+			changed = true
+			continue
+		}
+		indexByKey[key] = len(out)
+		out = append(out, sanitized)
+	}
+	if len(out) == 0 {
+		return nil, changed
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Category != out[j].Category {
+			return out[i].Category < out[j].Category
+		}
+		return out[i].Stat < out[j].Stat
+	})
+	return out, changed
 }
 
 // playerRecordFromSession 由会话当前状态构造持久化记录。
