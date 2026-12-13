@@ -19,6 +19,24 @@
 
 ## 已完成
 
+### 1.72 协议运行时接入二十项（2026-12-13）
+
+- **Clientbound 运行时（10）**：open_book、ping、边界 center/lerp/size/
+  warning×2、set_camera、chunk_cache_radius、simulation_distance 均接入
+  对应命令/会话路径。
+- **Serverbound 分发（10）**：query_block_nbt、set_difficulty、
+  configuration_acknowledged、set_slot_state、query_entity_nbt、
+  lock_difficulty、pick_item_from_block、pick_item_from_entity、pong、
+  advancement_tab 均加入会话分发。其中 difficulty/lock 有真实状态变更，
+  8 项为显式解析后忽略，等待 NBT 回包/Crafter/选取映射/页签回包编码器。
+
+验证：`go build ./...`、`go vet ...`、F40 定向测试、完整
+`go test ./internal/server`（441s，跳过既有 4 项与偶发
+`TestWanderingTraderSpawnedOffersOpenTradeWindow`）通过；
+`test-groups.py --verify` 退出 0。`test-groups.py --verify` 退出 0。
+
+## 已完成
+
 ### 1.71 协议包二十项（2026-12-13）
 
 - **客户端包编码（10）**：open_book、ping、set_border_center、set_border_lerp_size、

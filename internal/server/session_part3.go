@@ -794,8 +794,6 @@ func (s *session) playReadLoop() {
 			s.handlePickItemFromBlock(packet)
 		case protocol.PlayServerboundPacketIDPickItemFromEntity:
 			s.handlePickItemFromEntity(packet)
-		case protocol.PlayServerboundPacketIDPong:
-			s.handlePlayPong(packet)
 		case protocol.PlayServerboundPacketIDAdvancementTab:
 			s.handleAdvancementTab(packet)
 		default:
