@@ -39,10 +39,10 @@ import (
 //   - 熄灭用水桶会留下空桶（近似原版），用铲子熄灭的原版行为未经核对；
 //   - 站到营火上受到火焰伤害按原版 CampfireBlock.entityInside 实现：
 //     campfire 1 点、soul_campfire 2 点，两者使用同一伤害类型
-//     minecraft:campfire；伤害频率由 0.5 秒受击无敌帧限制；粒子仍未实现；
-//   - 粒子/音效同样未实现：原版两种营火播放同一个 block.campfire.crackle，
-//     粒子则分别是 campfire_cosy_smoke / campfire_signal_smoke 与
-//     soul_fire_flame + soul（本次功能不验证客户端表现）；
+//     minecraft:campfire；伤害频率由 0.5 秒受击无敌帧限制；
+//   - 音效/粒子已由 F45 接入：两种营火共用 block.campfire.crackle，
+//     粒子按 campfire_cosy_smoke / campfire_signal_smoke / soul_fire_flame
+//     区分；周期性广播仍是近似，未逐 tick 对拍客户端表现；
 //   - 用打火石重新点燃熄灭的营火已实现（原版 FlintAndSteelItem 的
 //     CampfireBlock.canLight 分支）；点燃已点燃的营火仍走常规火焰放置逻辑；
 //   - 未发送 Block Entity Data 包：客户端不会显示营火上的食物（本次功能

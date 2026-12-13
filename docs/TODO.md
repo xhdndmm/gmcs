@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-11（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 216 个功能已完成，见 §1.25–§1.46）
+> 最后整理：2026-12-13（协议运行时、命令、红石、世界生成、音效粒子与 P2 AI/战斗批次，见 §1.70–§1.77）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -4187,62 +4187,44 @@ vancmp 参数：
 - [ ] 正版聊天会话公钥签名与在线客户端对测；命令参数签名未校验。
 - [x] 版本升级清单：`docs/UPGRADE.md`（协议号、注册表、数据生成器、
       资源包格式、参考世界与存档迁移检查）。
-- [~] `FILE_AUDIT` 旧基线为 42/502；2026-12-10 在 HEAD `78ff64a` 复跑
-      （`git grep -l -E 'TODO|未实现|暂不支持' HEAD -- '*.go'`）为 **51/701**
-      （其中非测试 44 个）；新增测试文件里的“未实现/暂不支持”字样也会计入，
-      仍需逐项判断“真缺口/过期注释/已知近似”。下表仍是 2026-12-05 的
-      文件级基线，不代表当前全量清单。
+- [~] 代码标记快照（2026-12-13，HEAD `12b06e8`）：
+      `git grep -l -E 'TODO|未实现|暂不支持' HEAD -- '*.go'` 为
+      **71/1167** 个 Go 文件，其中非测试 **58** 个、测试 **13** 个。
+      测试文件里的标记大多来自覆盖审计说明，不等于功能缺口；非测试文件也需
+      区分“真缺口/保守错误分支/过期注释”。该数字是快照，不是完成率。
 
-##### 文件级未完成标记（FILE_AUDIT，42 个文件）
+##### 文件级未完成标记（当前 HEAD 快照）
 
-> `FILE_AUDIT` 只统计仍含标记的 Go 文件；无标记不代表完成。
-> 下表是 2026-12-05 基线；2026-12-10 复核为 51/701（非测试 44），
-> 新增审计测试中的“未实现”字样属于覆盖表说明，不等于功能缺口。
+> 本节不再维护 2026-12-05/12-10 的旧基线。下表是 2026-12-13 HEAD
+> `12b06e8` 的实际标记统计，按标记行数排序，只列出前 15 个非测试文件；
+> 其余 43 个非测试文件尚未逐项人工判定，不能据此宣称“只有这些缺口”。
+>
+> 生成命令：
+>
+> ```bash
+> git grep -c -E 'TODO|未实现|暂不支持' HEAD -- '*.go' \
+>   | sed 's/^HEAD://' \
+>   | awk -F: '$1 !~ /_test\.go$/ {print $1" "$2}' \
+>   | sort -k2,2nr -k1,1
+> ```
 
 | 文件 | 标记行 | 当前判断 |
 | --- | ---: | --- |
-| `internal/protocol/container.go` | 1 | 待逐项检查 |
-| `internal/registry/block_shapes_generated.go` | 1 | 少数装饰方块碰撞盒近似 |
-| `internal/registry/recipes_generated.go` | 1 | 待逐项检查 |
-| `internal/server/brewing.go` | 2 | 待逐项检查 |
-| `internal/server/chat_validation.go` | 1 | 聊天签名/校验仍有差异 |
-| `internal/server/combat_items.go` | 1 | 三叉戟忠诚/引雷/穿刺已接入，激流仍待 |
-| `internal/server/commands.go` | 2 | 部分命令/药水字段未覆盖 |
-| `internal/server/commands_data.go` | 1 | `/data merge/modify/remove` 实体与容器 `Items`/`LootTable` 子集已接入，完整 NBT 路径仍待 |
-| `internal/server/commands_data_test.go` | 1 | 实体与方块容器子集测试已覆盖 |
-| `internal/server/commands_entities.go` | 2 | 待逐项检查 |
-| `internal/server/commands_scoreboard.go` | 1 | 待逐项检查 |
-| `internal/server/commands_targets.go` | 1 | 待逐项检查 |
-| `internal/server/containers_part2.go` | 3 | 待逐项检查 |
-| `internal/server/dispenser.go` | 2 | 待逐项检查 |
-| `internal/server/enchanting.go` | 2 | 附魔统计/部分附魔未实现 |
-| `internal/server/enchants.go` | 1 | 附魔统计/部分附魔未实现 |
-| `internal/server/farming.go` | 2 | 农业边角行为近似 |
-| `internal/server/fluids.go` | 1 | 流体等级/联动未完全对齐 |
-| `internal/server/hopper.go` | 2 | 漏斗实体容器已接入，边界行为仍待 |
-| `internal/server/item_entities.go` | 1 | 待逐项检查 |
-| `internal/server/mining.go` | 2 | 挖掘/导管之力等未实现 |
-| `internal/server/openables.go` | 1 | 待逐项检查 |
-| `internal/server/piston.go` | 1 | 活塞动画/实体推动已接入，逐项对拍仍待 |
-| `internal/server/placement.go` | 1 | 待逐项检查 |
-| `internal/server/portals.go` | 1 | 传送门搜索/框架细节近似 |
-| `internal/server/redstone.go` | 1 | 红石计划刻/比较器仍有近似 |
-| `internal/server/redstone_extra.go` | 1 | 红石计划刻/比较器仍有近似 |
-| `internal/server/session.go` | 1 | 仍有未处理数据包或节流说明 |
-| `internal/server/session_part3.go` | 1 | 仍有未处理数据包或节流说明 |
-| `internal/server/special_containers.go` | 1 | 特殊容器边界未完全对齐 |
-| `internal/server/weather.go` | 1 | 天气/积雪/炼药锅仍有缺口 |
-| `internal/world/vanilla/chunkgen_test.go` | 1 | 待逐项检查 |
-| `internal/world/vanilla/data.go` | 1 | 地物/结构仍有近似或占位 |
-| `internal/world/vanilla/density.go` | 3 | 待逐项检查 |
-| `internal/world/vanilla/density_test.go` | 2 | 待逐项检查 |
-| `internal/world/vanilla/features.go` | 2 | 地物/结构仍有近似或占位 |
-| `internal/world/vanilla/features_part2.go` | 1 | 地物/结构仍有近似或占位 |
-| `internal/world/vanilla/features_part3.go` | 1 | 地物/结构仍有近似或占位 |
-| `internal/world/vanilla/node.go` | 1 | 待逐项检查 |
-| `internal/world/vanilla/noise.go` | 1 | 待逐项检查 |
-| `tools/genregistries/recipes.go` | 2 | 待逐项检查 |
-| `tools/genregistries/shapes.go` | 3 | 少数装饰方块碰撞盒近似 |
+| `internal/server/commands_data_mutate.go` | 12 | 任意 NBT 路径、`prepend/insert`、部分方块实体/物品/Mannequin/ArmorStand 字段仍明确拒绝 |
+| `internal/server/entity.go` | 4 | GameEvent.EAT 等振动未接入、部分动画/客户端行为为近似；可能混有过期注释 |
+| `internal/server/containers_part2.go` | 3 | `slotPicker/slotPlacer/slotLimiter` 的 nil 回退说明，属接口注释，不是独立功能缺口 |
+| `internal/world/vanilla/density.go` | 3 | 未实现密度节点会 panic；属真实缺口，错误路径保守 |
+| `internal/protocol/serverbound_f39c2s.go` | 2 | NBT Query Response 未实现，查询包解析后忽略 |
+| `internal/server/commands_entities.go` | 2 | 目标选择器部分选项、非玩家跨维度传送仍不支持 |
+| `internal/server/loot.go` | 2 | 未知战利品条件/函数保守跳过，避免伪造成功 |
+| `internal/server/mining.go` | 2 | 导管之力等挖掘加成未实现 |
+| `internal/server/sculk.go` | 2 | 部分 sculk 振动/扩散仍为近似 |
+| `internal/server/session_part3.go` | 2 | 聊天命令参数签名未校验；铁砧/工作台专用窗口槽位布局不支持 |
+| `internal/server/tellraw.go` | 2 | 深层文本组件字段与部分 hover action 不支持 |
+| `internal/world/vanilla/features.go` | 2 | 未知/不支持地物类型标记 unsupported，保持 feature index |
+| `internal/world/vanilla/noise.go` | 2 | 正八度 Perlin 噪声显式 panic，属真实缺口 |
+| `tools/genregistries/recipes.go` | 2 | 生成器仍有近似/待补字段 |
+| `tools/genregistries/shapes.go` | 2 | 少数装饰方块碰撞盒生成近似 |
 
 #### 2.2.6 性能、稳定性与验证
 
@@ -5001,6 +4983,11 @@ vancmp 参数：
 
 > 以下只保留仍未解决、或会改变可观察行为的事项。详细历史分类见 C1–C5；
 > 世界生成残差与历史细节见 `待完成` 附录 B。
+>
+> **复核声明（2026-12-13，HEAD `12b06e8`）**：本节的 C1–C5 是人工归纳，
+> 不是“绝对完整缺口清单”。近期已补入统计、主手元数据、移动 flags、
+> 资源包、世界边界、音效粒子与 P2 AI/战斗等内容；旧条目可能仍提到这些
+> 子项，阅读时应以代码、定向测试和 §2.2.5 的当前快照为准。
 
 ### 3.1 审计结论汇总
 
@@ -5014,8 +5001,8 @@ vancmp 参数：
 | 生物 | 基础类型覆盖较全；完整原版 AI/目标选择/生成配额/装备槽/客户端验证均未完成；0 个敌对生物达到完整逐项验证 |
 | 非生物实体 | 主要投射物/载具路径已有；钓鱼浮标基础路径已接入；末影龙火球基础路径已接入；显示实体、鱼钩/鱼群细节、龙息云等仍缺失 |
 | 维度 | 主世界/下界/末地全部 `[~]`；没有维度达到完整原版完成标准 |
-| 测试/验证 | 审计基线记录 Linux 全量/`-race`/模拟 12 客户端通过；真实客户端视觉、2 小时稳定性、100 次重连未验证 |
-| 代码标记 | 2026-12-10 HEAD `78ff64a` 复核：51/701 个 Go 文件含 TODO/未实现/暂不支持标记（非测试 44）；下表仍是 2026-12-05 基线 |
+| 测试/验证 | 2026-12-13 完整 `internal/server`（703s）、`internal/world`、`internal/world/vanilla` 与协议测试通过；真实客户端视觉、2 小时稳定性、100 次重连、完整 `-race`（本机无 cgo）未验证 |
+| 代码标记 | 2026-12-13 HEAD `12b06e8` 快照：71/1167 个 Go 文件含 TODO/未实现/暂不支持标记（非测试 58、测试 13）；表内只列前 15 个非测试文件；未列出的文件为未复核，不等于无缺口 |
 
 ### C1 数据、存储与协议
 
@@ -5023,7 +5010,7 @@ vancmp 参数：
   更换 MC 版本必须重新生成，不能只改协议号。
 - 非同步世界生成注册表（worldgen/structure 等）的标签不下发，依赖客户端
   本地数据包。
-- 区块负载为 gmcs 自定义 v18（v1–v17 可读）：区域文件框架与原版一致，
+- 区块负载为 gmcs 自定义 v21（v1–v20 可读）：区域文件框架与原版一致，
   负载不是原版 NBT，不能与原版服务器直接互读；`tools/mapconvert` 可转换。
 - 聊天只校验消息签名/确认窗口，不校验会话公钥的 Mojang 签名；
   `ServerboundChatCommandSigned` 的命令参数签名未校验；尚未与真实正版客户端在线对测。
@@ -5106,8 +5093,9 @@ vancmp 参数：
 
 - 生物寻路仍是地表 4 邻接模型：不处理头顶净空、水中路径、对角移动和门；
   失败时回退直线/随机侧移。
-- 生成循环不是完整原版：按列/洞穴候选近似，尚未完整实现 per-chunk 密度、
-  类别独立刷怪计时、结构专属刷怪与真实客户端生成配额验证。官方
+- 生成循环不是完整原版：已加入 per-chunk 密度、类别计时、原版 mobcap 近似、
+  模拟距离过滤与下界要塞/海底神殿结构刷怪，但密度/结构包围盒仍为近似，
+  女巫小屋/前哨站结构刷怪、结构专属刷怪包围盒和真实客户端配额验证仍缺。官方
   `MobCategory`、和平难度清理、模拟距离和距离/随机反弃用已接入；海豚、
   守卫者、村民等仍有生成权重或结构来源近似。下界已加入僵尸猪灵/恶魂/
   烈焰人/岩浆怪/猪灵/疣猪兽/僵尸疣猪兽/猪灵蛮兵/凋灵骷髅与炽足兽；
@@ -5119,9 +5107,9 @@ vancmp 参数：
   完整动态元数据仍待逐项验证。
   主手、吸收生命/分数的基础元数据已在加入时发送，吸收值变化的完整动态
   同步仍不完整。
-- 摔落/速度校验仍可能放过小幅连续加速；悬停式飞行只检测上升。鞘翅已有
-  启动、滑翔重力上限与摔落免疫，但完整视线/俯仰轨迹、烟花与撞墙伤害未实现；
-  实体堆叠摔落减免未实现。
+- 摔落/速度校验仍可能放过小幅连续加速；悬停式飞行只检测上升。鞘翅已接入
+  原版速度迭代轨迹、烟花推进、撞墙伤害、摔落免疫与玩家堆叠落地；活跃客户端
+  仍以客户端物理为准，撞地保留保守 kinetic 近似，烟花不生成独立挂载实体。
 - 三叉戟忠诚/引雷/穿刺已实现，激流/附魔统计等仍未实现；钓鱼基础已接入，
   钩生物/雨量修正等仍待；横扫之刃已实现；
   弓未建模客户端拉弓动作与移动减速；盾牌方向只按水平视线判定。

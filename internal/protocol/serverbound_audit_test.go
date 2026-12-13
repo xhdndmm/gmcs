@@ -52,8 +52,8 @@ type serverboundPacket struct {
 var serverboundPackets = []serverboundPacket{
 	{
 		constName: "ConfigPacketIDClientInformation", id: 0x00, stage: "config",
-		parse: "ParseClientInformation", handler: "session.setClientInfo", completeness: "partial",
-		note:       "字段全部解析（配置/Play 共用，见 0x0D 行）；配置阶段只调用 setClientInfo。view_distance 在进入世界时参与区块视距计算，见 Play 0x0D 行说明。",
+		parse: "ParseClientInformation", handler: "session.setClientInfo", completeness: "full",
+		note:       "字段全部解析（配置/Play 共用，见 0x0D 行）；配置阶段调用 setClientInfo，视距在进入世界时参与区块窗口计算。locale/chat_mode/particle_status 仅保存。",
 		verifiedBy: []string{"TestParseClientInformation", "TestF35ProtoClientViewDistanceClamp"},
 	},
 	{
@@ -199,10 +199,10 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDClientInformation", id: 0x0D, stage: "play",
-		parse: "ParseClientInformation", handler: "session.setClientInfo（+ 皮肤层/主手元数据广播）", completeness: "partial",
+		parse: "ParseClientInformation", handler: "session.setClientInfo（+ 皮肤层/主手元数据广播 + 视距重排）", completeness: "full",
 		note: "字段全部解析且尾部校验；skin_parts 与 main_hand 变化会广播对应实体元数据（索引 16/15）。" +
 			"view_distance 按原版 ChunkMap.b 取 clamp(client, 2, server) 作为区块发送视距，变化时立即重排区块队列；" +
-			"locale/chat_mode/particle_status 不参与服务端判定，因此仍记为 partial。",
+			"locale/chat_mode/particle_status 仅保存，不参与服务端判定。",
 		verifiedBy: []string{"TestParseClientInformation", "TestF35ProtoClientViewDistanceClamp", "TestF35ProtoClientViewDistanceChunkWindow"},
 	},
 	{
@@ -298,10 +298,8 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDPlayerRotation", id: 0x1F, stage: "play",
-		parse: "ParsePlayerRotation", handler: "session.setPlayerRotation + server.broadcastPlayerMove", completeness: "partial",
-		note: "只解析 yaw/pitch，包末尾的 flags 字节（bit0 = 着地）未解析，因此 rotation-only 包" +
-			"不会更新着地状态；修复需要改 ParsePlayerRotation 返回值并同步 internal/protocol/entity_test.go，" +
-			"超出本次改动范围，记为已知缺口（对玩法影响很小：位置包同样会更新着地状态）。",
+		parse: "ParsePlayerRotation", handler: "session.setPlayerRotation + setPlayerOnGround + server.broadcastPlayerMove", completeness: "full",
+		note:       "yaw/pitch 与末尾 flags 字节（bit0 = 着地）全部解析；rotation-only 包同样更新着地状态。",
 		verifiedBy: []string{"TestParsePlayerMovement"},
 	},
 	{
