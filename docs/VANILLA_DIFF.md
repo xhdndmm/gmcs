@@ -225,3 +225,70 @@ structures=true：178,070 / 25,165,824（约 0.71%）
    位置漂移。这与 §2.3 的结论一致。
 
 本次**没有**修改任何地物顺序/随机流实现，也没有声称残差下降。
+
+## 6. 2026-12-13 要塞 concentric_rings 修正（已修复）
+
+用官方 1.21.11 服务端（脚本 + forceload）生成的参考世界做定点复核时发现
+gmcs 在 16×16 区块窗口内多出 **2069 块 `stone_bricks`**（一处完整要塞），
+而官方该窗口内 `stone_bricks` 为 0。
+
+根因（用 Vineflower 反编译官方 `ChunkGeneratorStructureState` 后确认）：
+
+```java
+double d = 4 * distance + distance * ring * 6 + (random.nextDouble() - 0.5) * (distance * 2.5);
+int x = (int) Math.round(Math.cos(angle) * d);
+int z = (int) Math.round(Math.sin(angle) * d);
+...
+this.biomeSource.findBiomeHorizontal(x * 16 + 8, 0, z * 16 + 8, 112, predicate, random.fork(), sampler);
+...
+return new ChunkPos(chunkX_of(result), chunkZ_of(result));   // 未命中时就是 (x, z)
+```
+
+即 `x/z` 已经是**区块坐标**：`distance=32` 时第一环半径约 128 区块
+（≈2048 方块）。gmcs `structures_special.go` 之前把它当作方块坐标再 `/16`，
+要塞被放大 16 倍地拉近，落到出生点附近的区块 (2,12)。
+
+同时修正两处随机流/搜索语义：
+
+1. 原版对**每个环原点**都执行一次 `random.fork()`（消费一个 `nextLong`）。
+   gmcs 之前不消费，导致后续环原点的角度/抖动整体错位。
+2. `nearPreferredBiome` 改为原版 `BiomeSource.findBiomeHorizontal` 语义：
+   ±112 方块的方形区域、quart 分辨率（每 4 方块）逐行扫描、`nextInt(matches+1)
+   == 0` 蓄水池抽样；替换原来的“±8 区块取最近匹配”近似。
+
+复核结果（同一参考世界、种子 4321、区块 0..15 × 0..15）：
+
+```text
+修正前：178,070 / 25,165,824（0.707%），stone_bricks 差异 2,069
+修正后：175,963 / 25,165,824（0.699%），stone_bricks 差异 0
+```
+
+### 6.1 独立窗口的已知残差（未解释）
+
+另取一块远离出生点的参考世界（区块 99..108 × 78..87，官方 forceload
+1584/1248–1743/1407，seed 4321，完整地物/结构），gmcs 残差为
+**531,998 / 9,830,400（5.41%）**，显著高于出生点附近。主要转移：
+
+```text
+213,242  air -> deepslate        （反向 2,605）
+ 11,513  cave_air -> deepslate   （反向 0）
+ 22,493  air -> tuff
+  8,384  sculk -> deepslate
+```
+
+即该窗口的深暗之域（deep_dark，y≈-51..-15）gmcs 的洞穴空间比官方小：
+区块 (107,87) 官方 air 58,792 / deepslate 6,867 / sculk 479，gmcs
+air 52,079 / deepslate 14,544 / sculk 0。相邻区块 (99,78) 的方块统计几乎
+一致（air 51,852 vs 51,884，deepslate 13,808 vs 13,803）。**尚未定位原因**，
+已知/可疑方向（均未验证）：深暗之域的密度或雕刻差异、`sculk_patch` 地物
+覆盖范围、以及官方参考世界在同一 forceload 批量生成时的区块完成度。本批
+没有针对这一点做代码修改。
+
+### 6.2 参考世界生成的注意点
+
+`scripts/gen-reference-world.sh` 的 forceload 到 `save-all flush` 之间要留足
+时间；另外 1.21.2+ 的 `pause-when-empty-seconds`（默认 60）会让空服务器
+暂停。本批对比时分别用 45 s / 90 s / 240 s settle 各生成过一份参考世界，
+三份的残差量级一致（529k–532k），因此 §6.1 的差异不是“保存时区块没生成完”
+造成的；但后续对比仍建议显式设置 `pause-when-empty-seconds=0` 并保留
+`save-all flush` 日志。
