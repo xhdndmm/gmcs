@@ -683,7 +683,11 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 						if !r.oreTargetMatches(target, current) {
 							continue
 						}
-						if !oreDiscard(random, configuration.discard) && world.HasAirExposure(x, y, z) {
+						// 原版 canPlaceOre 的短路顺序：discard>0 → 先查空气暴露，
+						// 只有暴露时才消费 nextFloat 并按概率丢弃。此前先抽取 discard
+						// 随机数再查暴露，会让无暴露矿脉多消耗一次随机数，后续矿脉整体错位。
+						if configuration.discard > 0 && world.HasAirExposure(x, y, z) &&
+							random.nextFloat() < configuration.discard {
 							break
 						}
 						world.SetBlock(x, y, z, target.state)
@@ -695,6 +699,8 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 	}
 }
 
+// oreTargetMatches 判断 OreConfiguration.TargetBlockState.target 的
+// tag_match/block_match 谓词。
 func (r *Router) oreTargetMatches(target oreTarget, block SurfaceBlock) bool {
 	if target.tag != "" {
 		if state, err := registry.BlockStateID(block.Name); err == nil {
@@ -703,18 +709,6 @@ func (r *Router) oreTargetMatches(target oreTarget, block SurfaceBlock) bool {
 		return false
 	}
 	return target.block == "" || qualify(target.block) == block.Name
-}
-
-// oreDiscard 对应 OreFeature.canPlaceOre 中的 discard_chance_on_air_exposure：
-// chance<=0 时跳过空气暴露检查，>=1 时必须检查；中间值按随机数决定。
-func oreDiscard(random *legacyRandom, chance float32) bool {
-	if chance <= 0 {
-		return true
-	}
-	if chance >= 1 {
-		return false
-	}
-	return random.nextFloat() >= chance
 }
 
 func (w *featureWorld) HasAirExposure(x, y, z int) bool {

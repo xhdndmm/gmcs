@@ -7,6 +7,7 @@ package vanilla
 import (
 	"encoding/json"
 	"math"
+	"strconv"
 	"strings"
 
 	"gmcs/internal/registry"
@@ -138,6 +139,10 @@ type geodePoint struct {
 	offset  int
 }
 
+// placeGeodeExact 复刻 1.21.11 GeodeFeature.place（CFR 反编译 eyd）。
+// 随机流顺序取自字节码：size → 层阈值 → 裂纹阈值 nextDouble →
+// 裂纹 nextFloat → 外壁点采样 → 裂纹方向；此前把阈值与裂纹抖动放到点采样
+// 之后，会让整座晶洞的随机流错位。
 func (r *Router) placeGeodeExact(chunk *GeneratedChunk, random *legacyRandom, cfg geodeConfiguration, x, y, z int) {
 	// 原版 GeodeFeature 使用独立的 LegacyRandomSource 构造 -4..0 的 NormalNoise。
 	noiseRandom := newLegacyRandom(r.seed)
@@ -146,6 +151,20 @@ func (r *Router) placeGeodeExact(chunk *GeneratedChunk, random *legacyRandom, cf
 	if size <= 0 {
 		return
 	}
+	// 原版 threshold 基于 outer_wall_distance.max()（IntProvider.max()），
+	// 不是本次采样值；常量/加权 provider 的 maximum 字段可能为 0。
+	outerMax := cfg.outerDistance.max()
+	if outerMax <= 0 {
+		outerMax = size
+	}
+	scaled := float64(size) / float64(outerMax)
+	fillingThreshold := 1 / math.Sqrt(cfg.layers[0])
+	innerThreshold := 1 / math.Sqrt(cfg.layers[1]+scaled)
+	middleThreshold := 1 / math.Sqrt(cfg.layers[2]+scaled)
+	outerThreshold := 1 / math.Sqrt(cfg.layers[3]+scaled)
+	// 裂纹阈值每座晶洞固定采样一次，与裂纹是否生成无关。
+	crackThreshold := 1 / math.Sqrt(cfg.crackSize+random.nextDouble()/2+boolFloat(size > 3, scaled))
+	crack := random.nextFloat() < float32(cfg.crackChance)
 	points := make([]geodePoint, 0, size)
 	invalid := 0
 	for i := 0; i < size; i++ {
@@ -162,7 +181,6 @@ func (r *Router) placeGeodeExact(chunk *GeneratedChunk, random *legacyRandom, cf
 		points = append(points, geodePoint{x: px, y: py, z: pz, offset: cfg.pointOffset.sample(random)})
 	}
 	crackPoints := make([]geodePoint, 0)
-	crack := random.nextFloat() < float32(cfg.crackChance)
 	if crack {
 		side := random.nextIntBounded(4)
 		span := size*2 + 1
@@ -179,21 +197,12 @@ func (r *Router) placeGeodeExact(chunk *GeneratedChunk, random *legacyRandom, cf
 			}
 		}
 	}
-	// 原版 threshold 基于 outer_wall_distance 的最大值，而不是本次采样值。
-	outerMax := cfg.outerDistance.maximum
-	if outerMax <= 0 {
-		outerMax = size
-	}
-	scaled := float64(size) / float64(outerMax)
-	fillingThreshold := 1 / math.Sqrt(cfg.layers[0])
-	innerThreshold := 1 / math.Sqrt(cfg.layers[1]+scaled)
-	middleThreshold := 1 / math.Sqrt(cfg.layers[2]+scaled)
-	outerThreshold := 1 / math.Sqrt(cfg.layers[3]+scaled)
-	crackThreshold := 1 / math.Sqrt(cfg.crackSize+random.nextDouble()/2+boolFloat(size > 3, scaled))
 	placementCandidates := make([]geodePoint, 0)
-	for px := x + cfg.minOffset; px <= x+cfg.maxOffset; px++ {
+	// 原版 BlockPos.betweenClosed 的迭代顺序是 x 最快、y 次之、z 最慢；
+	// 内层的 nextFloat/状态 provider 随机数按这个顺序消费。
+	for pz := z + cfg.minOffset; pz <= z+cfg.maxOffset; pz++ {
 		for py := y + cfg.minOffset; py <= y+cfg.maxOffset; py++ {
-			for pz := z + cfg.minOffset; pz <= z+cfg.maxOffset; pz++ {
+			for px := x + cfg.minOffset; px <= x+cfg.maxOffset; px++ {
 				if !chunk.InRange(px, py, pz) {
 					continue
 				}
@@ -208,66 +217,118 @@ func (r *Router) placeGeodeExact(chunk *GeneratedChunk, random *legacyRandom, cf
 				if distance < outerThreshold {
 					continue
 				}
-				block := chunk.BlockAt(px, py, pz)
-				if geodeTagMatches(cfg.cannotReplace, block) {
-					continue
-				}
 				if crack && crackDistance >= crackThreshold && distance < fillingThreshold {
-					chunk.SetBlock(px, py, pz, cfg.filling.sample(random))
+					// 原版裂纹先把中心格清成空气（仍受 features_cannot_replace 限制），
+					// 再把六个相邻液体格重置成自身流体方块，避免裂纹边缘留下流动液面。
+					r.geodeSetBlock(chunk, cfg, px, py, pz, SurfaceBlock{Name: "minecraft:air"})
+					for _, direction := range [][3]int{{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}} {
+						nx, ny, nz := px+direction[0], py+direction[1], pz+direction[2]
+						if !chunk.InRange(nx, ny, nz) {
+							continue
+						}
+						block := chunk.BlockAt(nx, ny, nz)
+						if block.Name == "minecraft:water" || block.Name == "minecraft:lava" {
+							chunk.SetBlock(nx, ny, nz, block)
+						}
+					}
 					continue
 				}
 				switch {
 				case distance >= fillingThreshold:
-					chunk.SetBlock(px, py, pz, cfg.filling.sample(random))
+					r.geodeSetBlock(chunk, cfg, px, py, pz, cfg.filling.sample(random))
 				case distance >= innerThreshold:
-					alternate := random.nextDouble() < cfg.alternateChance
+					// 原版内层用 nextFloat() 比较两个概率；nextDouble 会多消费一次
+					// nextInt 并把后续状态 provider/摆放的随机流整体错位。
+					alternate := random.nextFloat() < float32(cfg.alternateChance)
 					state := cfg.inner
 					if alternate {
 						state = cfg.alternate
 					}
-					chunk.SetBlock(px, py, pz, state.sample(random))
-					if (!cfg.requireAlternate || alternate) && random.nextDouble() < cfg.placementChance {
+					r.geodeSetBlock(chunk, cfg, px, py, pz, state.sample(random))
+					if (!cfg.requireAlternate || alternate) && random.nextFloat() < float32(cfg.placementChance) {
 						placementCandidates = append(placementCandidates, geodePoint{x: px, y: py, z: pz})
 					}
 				case distance >= middleThreshold:
-					chunk.SetBlock(px, py, pz, cfg.middle.sample(random))
+					r.geodeSetBlock(chunk, cfg, px, py, pz, cfg.middle.sample(random))
 				default:
-					chunk.SetBlock(px, py, pz, cfg.outer.sample(random))
+					r.geodeSetBlock(chunk, cfg, px, py, pz, cfg.outer.sample(random))
 				}
 			}
 		}
 	}
+	// 原版 inner_placements 放在内层方块的相邻空气/水源格上，朝向为
+	// 该相邻方向；此处按 Direction.values() 的 DOWN/UP/NORTH/SOUTH/WEST/EAST
+	// 顺序选择第一个可生长方向。
+	directions := [][3]int{{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}}
 	for _, point := range placementCandidates {
 		if len(cfg.placements) == 0 {
 			break
 		}
 		state := cfg.placements[random.nextIntBounded(len(cfg.placements))]
-		for _, direction := range [][3]int{{0, 1, 0}, {0, -1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}} {
-			px, py, pz := point.x+direction[0], point.y+direction[1], point.z+direction[2]
-			if chunk.InRange(px, py, pz) && !chunk.BlockAt(px, py, pz).IsAir() {
-				state.Properties = copyProperties(state.Properties)
-				if state.Properties == nil {
-					state.Properties = map[string]string{}
-				}
-				switch {
-				case direction[1] == 1:
-					state.Properties["facing"] = "up"
-				case direction[1] == -1:
-					state.Properties["facing"] = "down"
-				case direction[2] == -1:
-					state.Properties["facing"] = "north"
-				case direction[2] == 1:
-					state.Properties["facing"] = "south"
-				case direction[0] == -1:
-					state.Properties["facing"] = "west"
-				default:
-					state.Properties["facing"] = "east"
-				}
-				chunk.SetBlock(point.x, point.y, point.z, state)
-				break
+		for _, direction := range directions {
+			nx, ny, nz := point.x+direction[0], point.y+direction[1], point.z+direction[2]
+			neighbor := chunk.BlockAt(nx, ny, nz)
+			properties := copyProperties(state.Properties)
+			if properties == nil {
+				properties = map[string]string{}
 			}
+			switch {
+			case direction[1] == 1:
+				properties["facing"] = "up"
+			case direction[1] == -1:
+				properties["facing"] = "down"
+			case direction[2] == -1:
+				properties["facing"] = "north"
+			case direction[2] == 1:
+				properties["facing"] = "south"
+			case direction[0] == -1:
+				properties["facing"] = "west"
+			default:
+				properties["facing"] = "east"
+			}
+			if _, hasWaterlogged := state.Properties["waterlogged"]; hasWaterlogged {
+				properties["waterlogged"] = strconv.FormatBool(geodeWaterSource(neighbor))
+			}
+			if !geodeCanClusterGrow(neighbor) {
+				continue
+			}
+			if chunk.InRange(nx, ny, nz) {
+				state.Properties = properties
+				chunk.SetBlock(nx, ny, nz, state)
+			}
+			break
 		}
 	}
+}
+
+// geodeSetBlock 等价 Feature.setBlock(level, pos, state, predicate)：只有当前
+// 方块不在 features_cannot_replace 标签内时才写入；状态 provider 的采样在
+// 调用前完成，和原版一样会消费随机数。
+func (r *Router) geodeSetBlock(chunk *GeneratedChunk, cfg geodeConfiguration, x, y, z int, state SurfaceBlock) bool {
+	if geodeTagMatches(cfg.cannotReplace, chunk.BlockAt(x, y, z)) {
+		return false
+	}
+	chunk.SetBlock(x, y, z, state)
+	return true
+}
+
+// geodeWaterSource 近似原版 FluidState.isSource()：含水层/地形里的水源方块
+// 用 level=0（或未写 level）表示。
+func geodeWaterSource(block SurfaceBlock) bool {
+	if block.Name != "minecraft:water" && block.Name != "minecraft:lava" {
+		return false
+	}
+	level, ok := block.Properties["level"]
+	return !ok || level == "0"
+}
+
+// geodeCanClusterGrow 等价 BuddingAmethystBlock.canClusterGrowAtState：
+// 空气或完整水源格；水晶芽/晶簇可以长在被水淹没的内壁上。
+func geodeCanClusterGrow(block SurfaceBlock) bool {
+	if block.IsAir() {
+		return true
+	}
+	return block.Name == "minecraft:water" && geodeWaterSource(block)
 }
 
 func sq(v int) float64 { return float64(v) * float64(v) }

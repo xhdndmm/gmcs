@@ -361,6 +361,33 @@ type intProvider struct {
 	entries   []weightedInt
 }
 
+// max 等价原版 IntProvider.max()：返回 provider 理论上能取到的最大值。
+// 常量/加权 provider 的 maximum 字段在解析时可能未填，geode 的 outerWallDistance
+// 需要真实的 max() 而不是 0。
+func (p intProvider) max() int {
+	switch p.kind {
+	case "constant":
+		return p.constant
+	case "minecraft:weighted_list":
+		best := math.MinInt
+		for _, entry := range p.entries {
+			value := entry.value
+			if entry.provider != nil {
+				value = entry.provider.max()
+			}
+			if value > best {
+				best = value
+			}
+		}
+		if best == math.MinInt {
+			return 0
+		}
+		return best
+	default:
+		return p.maximum
+	}
+}
+
 type weightedInt struct {
 	value    int
 	weight   int

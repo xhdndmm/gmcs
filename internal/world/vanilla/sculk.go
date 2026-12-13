@@ -77,9 +77,37 @@ func sculkReplaceable(block SurfaceBlock) bool {
 	return err == nil && registry.BlockTagContains("minecraft:sculk_replaceable_world_gen", state)
 }
 
+// surfaceBlockFullCollision 近似原版 BlockState.isCollisionShapeFullBlock：
+// 碰撞形状恰好是一个 0..16 的整块。sculk 扩散源与 catalyst/鸣骇者落点
+// 在 1.21.11 中用整块碰撞形状/上表面支撑判断，不能用“非空气非流体”。
+func surfaceBlockFullCollision(block SurfaceBlock) bool {
+	state, ok := blockStateIDForPredicate(block)
+	if !ok {
+		return isSolidBlock(block)
+	}
+	boxes := registry.BlockStateShape(state)
+	if len(boxes) != 1 {
+		return false
+	}
+	box := boxes[0]
+	return box.X1 == 0 && box.Y1 == 0 && box.Z1 == 0 &&
+		box.X2 == 16 && box.Y2 == 16 && box.Z2 == 16
+}
+
+// surfaceBlockFluidSource 等价原版 FluidState.isSource()：水源/岩浆源
+// 用 level=0（或缺省 level）表示。
+func surfaceBlockFluidSource(block SurfaceBlock) bool {
+	if block.Name != "minecraft:water" && block.Name != "minecraft:lava" {
+		return false
+	}
+	level, ok := block.Properties["level"]
+	return !ok || level == "0"
+}
+
 // sculkCanSpreadFrom 等价 SculkPatchFeature.canSpreadFrom：起点必须是
-// SculkBehaviour 方块（这里只识别 sculk 系列），或者空气/水源且周围存在
-// 完整碰撞方块。否则这个随机高度点只是地表上方的空气，不能凭空生成 sculk。
+// SculkBehaviour 方块（sculk 系列，含 calibrated_sculk_sensor），或者空气/水源
+// 且周围存在碰撞形状完整的方块。否则这个随机高度点只是地表上方的空气，
+// 不能凭空生成 sculk。
 func (r *Router) sculkCanSpreadFrom(chunk *GeneratedChunk, x, y, z int) bool {
 	if !chunk.InRange(x, y, z) {
 		return false
@@ -87,15 +115,15 @@ func (r *Router) sculkCanSpreadFrom(chunk *GeneratedChunk, x, y, z int) bool {
 	block := chunk.BlockAt(x, y, z)
 	switch block.Name {
 	case "minecraft:sculk", "minecraft:sculk_vein", "minecraft:sculk_catalyst",
-		"minecraft:sculk_sensor", "minecraft:sculk_shrieker":
+		"minecraft:sculk_sensor", "minecraft:calibrated_sculk_sensor", "minecraft:sculk_shrieker":
 		return true
 	}
-	waterSource := block.Name == "minecraft:water" && block.Properties["level"] == "0"
+	waterSource := block.Name == "minecraft:water" && surfaceBlockFluidSource(block)
 	if !block.IsAir() && !waterSource {
 		return false
 	}
 	for _, direction := range [][3]int{{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}} {
-		if isSolidBlock(chunk.BlockAt(x+direction[0], y+direction[1], z+direction[2])) {
+		if surfaceBlockFullCollision(chunk.BlockAt(x+direction[0], y+direction[1], z+direction[2])) {
 			return true
 		}
 	}
@@ -146,8 +174,12 @@ func (r *Router) placeSculkPatch(chunk *GeneratedChunk, random *legacyRandom, ra
 			}
 		}
 	}
-	if random.nextDouble() < config.catalystChance && chunk.InRange(x, y-1, z) &&
-		isSolidBlock(chunk.BlockAt(x, y-1, z)) {
+	// 原版 catalyst 判定是 origin.above() 的上表面支撑（isFaceSturdy），且随机数用
+	// nextFloat()（1 次 next）与 <= chance 比较；此处用整块碰撞形状近似支撑面。
+	// 此前写成 below 实心 + nextDouble()，既把催化剂放到悬空位置，也错位了后续
+	// rare growth 随机流。
+	if random.nextFloat() <= float32(config.catalystChance) &&
+		surfaceBlockFullCollision(chunk.BlockAt(x, y+1, z)) {
 		chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:sculk_catalyst"})
 	}
 	extraRareGrowths := config.extraRareGrowths.sample(random)
@@ -157,7 +189,10 @@ func (r *Router) placeSculkPatch(chunk *GeneratedChunk, random *legacyRandom, ra
 		if !chunk.InRange(px, y, pz) {
 			continue
 		}
-		if !chunk.BlockAt(px, y, pz).IsAir() || !isSolidBlock(chunk.BlockAt(px, y-1, pz)) {
+		// 原版要求目标格是空气且下方方块的上表面可支撑
+		// （BlockState.isFaceSturdy(level, below, UP)）；这里用整块碰撞形状
+		// 近似，避免把半砖/台阶等非完整上表面当成合法鸣骇者落点。
+		if !chunk.BlockAt(px, y, pz).IsAir() || !surfaceBlockFullCollision(chunk.BlockAt(px, y-1, pz)) {
 			continue
 		}
 		chunk.SetBlock(px, y, pz, SurfaceBlock{Name: "minecraft:sculk_shrieker",

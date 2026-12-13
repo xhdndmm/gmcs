@@ -246,13 +246,22 @@ func (r *Router) placeSpring(chunk *GeneratedChunk, spring springConfiguration, 
 	if !chunk.InRange(x, y, z) {
 		return
 	}
-	below := chunk.BlockAt(x, y-1, z)
-	if !spring.matches(below) || (spring.requiresBelow && !spring.matches(below)) {
+	// 原版 SpringFeature：上方岩石是必需支撑；requires_block_below 为真时
+	// 下方也必须是 valid_blocks。此前上下颠倒（检查 below、把 above 计入
+	// rock/hole），导致泉水整体嵌入错位一格。
+	if !spring.matches(chunk.BlockAt(x, y+1, z)) {
+		return
+	}
+	if spring.requiresBelow && !spring.matches(chunk.BlockAt(x, y-1, z)) {
 		return
 	}
 	current := chunk.BlockAt(x, y, z)
+	if !current.IsAir() && !spring.matches(current) {
+		return
+	}
 	valid, holes := 0, 0
-	neighbors := [...][3]int{{x + 1, y, z}, {x - 1, y, z}, {x, y, z + 1}, {x, y, z - 1}, {x, y + 1, z}}
+	// 原版统计西/东/北/南/下 5 个位置；上方不计入 rock_count/hole_count。
+	neighbors := [...][3]int{{x - 1, y, z}, {x + 1, y, z}, {x, y, z - 1}, {x, y, z + 1}, {x, y - 1, z}}
 	for _, neighbor := range neighbors {
 		block := chunk.BlockAt(neighbor[0], neighbor[1], neighbor[2])
 		if spring.matches(block) {
@@ -263,9 +272,6 @@ func (r *Router) placeSpring(chunk *GeneratedChunk, spring springConfiguration, 
 		}
 	}
 	if valid != spring.rockCount || holes != spring.holeCount {
-		return
-	}
-	if !current.IsAir() && !spring.matches(current) {
 		return
 	}
 	chunk.SetBlock(x, y, z, spring.state)
@@ -860,7 +866,10 @@ func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *l
 		return
 	}
 	height := configuration.baseHeight + random.nextIntBounded(configuration.heightRandA+1) + random.nextIntBounded(configuration.heightRandB+1)
-	if height <= 0 || y+height+configuration.foliageHeight >= chunk.MinY+chunk.Height {
+	// 原版 TreeFeature 在采样树干高度后检查
+	// minY >= getMinY()+1 且 origin.y+trunkHeight+1 <= getMaxY()+1；
+	// 不把 foliageHeight 计入上界，也不允许树干落在世界底部一格。
+	if height <= 0 || y < chunk.MinY+1 || y+height+1 > chunk.MinY+chunk.Height {
 		return
 	}
 	// 原版 TreeFeature.place 在 placeTrunk 之前先采样 foliageHeight 与
