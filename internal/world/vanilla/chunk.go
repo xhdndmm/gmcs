@@ -142,10 +142,19 @@ func (r *Router) NewChunkSampler(chunkX, chunkZ int) *ChunkSampler {
 		walk(r.nodes[key])
 	}
 	for _, node := range sampler.interp {
-		r.evaluator.grids[node] = sampler.buildGrid(node)
+		grid := sampler.buildGrid(node)
+		r.evaluator.grids[node] = grid
+		if slot := node.GridSlot; slot > 0 && int(slot) <= len(r.evaluator.gridSlots) {
+			r.evaluator.gridSlots[slot-1] = grid
+		}
 	}
 	if final := r.evaluator.finalDensity; final != nil && final.Type == "minecraft:interpolated" {
-		sampler.densityGrid = r.evaluator.grids[final]
+		if slot := final.GridSlot; slot > 0 && int(slot) <= len(r.evaluator.gridSlots) {
+			sampler.densityGrid = r.evaluator.gridSlots[slot-1]
+		}
+		if sampler.densityGrid == nil {
+			sampler.densityGrid = r.evaluator.grids[final]
+		}
 	}
 	return sampler
 }

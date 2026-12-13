@@ -40,11 +40,14 @@ type Evaluator struct {
 	// noiseCache 是当前会话的本地噪声指针缓存。NoiseRegistry 是跨 worker
 	// 共享的，使用全局 mutex 会使每个噪声采样都竞争；每个 Evaluator 只由
 	// 一个 worker 使用，这里做无锁 map 查询即可。
-	noiseCache    map[string]*NormalNoise
-	blended       map[*Node]*BlendedNoise
-	corners       map[cornerKey]float64
-	cells         map[cellKey][2][2][2]float64
-	grids         map[*Node]*denseGrid
+	noiseCache map[string]*NormalNoise
+	blended    map[*Node]*BlendedNoise
+	corners    map[cornerKey]float64
+	cells      map[cellKey][2][2][2]float64
+	grids      map[*Node]*denseGrid
+	// gridSlots 是按下标直取的 interpolated 网格槽位表（Node.GridSlot-1），
+	// 由 Router 构造时统一分配。动态构造节点（测试）没有槽位时回退 grids map。
+	gridSlots     []*denseGrid
 	finalDensity  *Node
 	columns       map[columnKey]float64
 	flatColumns   map[columnKey]float64
@@ -357,7 +360,13 @@ func lerpFloat(delta, start, end float32) float32 {
 // 相邻格共享的 lattice 角点也只算一次。区块生成时每区块调用
 // ResetInterpolationCache 释放缓存。
 func (e *Evaluator) evaluateInterpolated(node *Node, ctx Context) float64 {
-	if grid, ok := e.grids[node]; ok {
+	if slot := node.GridSlot; slot > 0 && int(slot) <= len(e.gridSlots) {
+		if grid := e.gridSlots[slot-1]; grid != nil {
+			if value, ok := grid.sample(ctx); ok {
+				return value
+			}
+		}
+	} else if grid, ok := e.grids[node]; ok {
 		if value, ok := grid.sample(ctx); ok {
 			return value
 		}

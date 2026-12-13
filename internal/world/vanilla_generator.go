@@ -165,6 +165,10 @@ func (g *VanillaGenerator) GenerateChunk(x, z int) *Chunk {
 	})
 	chunk.SetGeneratedEntities(pending)
 	chunk.SetBiomeGrid(g.biomeGrid(session, minX, minZ))
+	// 生成结果已完整复制进世界区块；把 GenerateChunk 独占的方块数组归还
+	// 复用池。每个区块的 SurfaceBlock 数组约 2.36 MiB，不归还时每人跑图都
+	// 会新增一份垃圾，是 GC 与内存峰值的主要来源之一。
+	generated.Release()
 	return chunk
 }
 

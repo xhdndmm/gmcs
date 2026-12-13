@@ -240,9 +240,10 @@ func regionPath(dir string, x, z int) string {
 }
 
 // loadChunkPayload 读取单个区块的负载（已解压）；区块不存在时返回 (nil, nil)。
+// dst 是解压缓冲（复用容量），返回的负载可能与其共享底层数组。
 // 只读取目标槽位，不加载同一区域文件的其余区块——避免加载单个区块时
 // 对大区域文件产生“整区解压”的内存峰值。
-func loadChunkPayload(dir string, x, z int) ([]byte, error) {
+func loadChunkPayload(dir string, x, z int, dst []byte) ([]byte, error) {
 	path := regionPath(dir, x, z)
 	lock := regionLock(path)
 	// 崩溃后遗留的日志必须先重放。快速路径只做一次 stat；正常读取不会
@@ -293,11 +294,18 @@ func loadChunkPayload(dir string, x, z int) ([]byte, error) {
 	if header[4] != 2 {
 		return nil, fmt.Errorf("区域文件 %s 槽位 %d 使用了不支持的压缩类型 %d", path, slot, header[4])
 	}
-	compressed := make([]byte, length-1)
+	compressedPtr := chunkCompressedBufferPool.Get().(*[]byte)
+	compressed := (*compressedPtr)[:length-1]
 	if _, err := file.ReadAt(compressed, offset+5); err != nil {
+		*compressedPtr = compressed[:0]
+		chunkCompressedBufferPool.Put(compressedPtr)
 		return nil, fmt.Errorf("区域文件 %s 槽位 %d 读取负载失败：%w", path, slot, err)
 	}
-	payload, err := zlibDecompress(compressed, maxChunkPayload)
+	payload, err := zlibDecompressInto(compressed, dst, maxChunkPayload)
+	if cap(compressed) <= maxChunkPayload {
+		*compressedPtr = compressed[:0]
+		chunkCompressedBufferPool.Put(compressedPtr)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("区域文件 %s 槽位 %d 解压失败：%w", path, slot, err)
 	}
@@ -491,14 +499,24 @@ func saveRegion(path string, payloads map[int][]byte) error {
 
 // LoadChunk 从世界目录读取区块；区块不存在时返回 (nil, nil)。
 func LoadChunk(dir string, x, z int) (*Chunk, error) {
-	payload, err := loadChunkPayload(dir, x, z)
+	bufferPtr := chunkDecodeBufferPool.Get().(*[]byte)
+	payload, err := loadChunkPayload(dir, x, z, (*bufferPtr)[:0])
 	if err != nil {
+		*bufferPtr = (*bufferPtr)[:0]
+		chunkDecodeBufferPool.Put(bufferPtr)
 		return nil, err
 	}
 	if payload == nil {
+		*bufferPtr = (*bufferPtr)[:0]
+		chunkDecodeBufferPool.Put(bufferPtr)
 		return nil, nil
 	}
 	chunk, err := decodeChunkPayload(payload)
+	// decodeChunkPayload 已把负载完整复制进区块结构；此时可以安全归还缓冲。
+	if cap(payload) <= maxChunkPayload {
+		*bufferPtr = payload[:0]
+		chunkDecodeBufferPool.Put(bufferPtr)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("区块 (%d,%d)：%w", x, z, err)
 	}

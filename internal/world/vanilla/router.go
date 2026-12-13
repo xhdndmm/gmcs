@@ -62,6 +62,8 @@ type Router struct {
 	// 的 Evaluator 缓存 map 在首个区块后会稳定；此前每个 3×3 邻域都新建
 	// 会话，导致地物生成时反复分配几十 MB 的密度函数缓存。
 	sessionPool *sync.Pool
+	// gridSlotCount 是 interpolated 网格槽位数量（见 assignGridSlots）。
+	gridSlotCount int
 }
 
 type surfaceRuleCache struct {
@@ -158,6 +160,8 @@ func NewRouterWithPerformance(data *Data, settingName string, seed int64, profil
 	}
 	router.evaluator.finalDensity = finalDensity
 	router.bindNoiseNodes()
+	router.assignGridSlots()
+	router.evaluator.gridSlots = make([]*denseGrid, router.gridSlotCount)
 	// FeatureSorter 的 sources 必须与当前维度 BiomeSource.possibleBiomes()
 	// 一致，否则下界/末地群系会插到 featureIndex 前面，改变主世界树木的
 	// setFeatureSeed 序号。这里同时把 source 缓存到 Router，避免首个区块
@@ -168,6 +172,46 @@ func NewRouterWithPerformance(data *Data, settingName string, seed int64, profil
 		features.buildFeatureOrderFor(source.possibleBiomes())
 	}
 	return router, nil
+}
+
+// assignGridSlots 为全部密度函数节点分配 interpolated 网格槽位。
+// 节点由同一 Router 的所有会话共享且只读，槽位在构造阶段一次性写入；
+// 求值器据此用切片直取网格，避免每方块一次 map[*Node] 哈希。
+func (r *Router) assignGridSlots() {
+	r.gridSlotCount = 0
+	seen := make(map[*Node]struct{})
+	var walk func(*Node)
+	walk = func(node *Node) {
+		if node == nil {
+			return
+		}
+		if _, ok := seen[node]; ok {
+			return
+		}
+		seen[node] = struct{}{}
+		for _, child := range node.Children {
+			walk(child)
+		}
+		if node.Spline != nil {
+			walk(node.Spline.Coordinate)
+			var walkSpline func(*Spline)
+			walkSpline = func(spline *Spline) {
+				for i := range spline.Points {
+					if spline.Points[i].Sub != nil {
+						walkSpline(spline.Points[i].Sub)
+					}
+				}
+			}
+			walkSpline(node.Spline)
+		}
+		if node.Type == "interpolated" {
+			r.gridSlotCount++
+			node.GridSlot = int32(r.gridSlotCount)
+		}
+	}
+	for _, key := range r.keys {
+		walk(r.nodes[key])
+	}
 }
 
 // bindNoiseNodes 在 Router 构造完成后把节点引用的噪声实例绑定到节点。
@@ -280,6 +324,7 @@ func (r *Router) newSession() *Router {
 		session.biomes = r.biomes.cloneFor(session)
 	}
 	session.evaluator = NewEvaluatorWithCells(r.registry, r.setting.CellWidth, r.setting.CellHeight)
+	session.evaluator.gridSlots = make([]*denseGrid, r.gridSlotCount)
 	session.evaluator.finalDensity = session.nodes["final_density"]
 	return session
 }

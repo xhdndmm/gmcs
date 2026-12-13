@@ -444,20 +444,66 @@ func zlibCompress(data []byte) ([]byte, error) {
 	return compressed, err
 }
 
-// zlibDecompress 解压数据；limit 限制解压后的大小（防压缩炸弹）。
-func zlibDecompress(data []byte, limit int) ([]byte, error) {
+// chunkDecodeBufferPool 复用区块负载的解压缓冲。一个区块负载通常几十 KiB
+// 到数 MiB；300 人跑图时每 tick 都会加载若干区块，逐次 make 会明显增加
+// GC 压力（alloc_space profile 中 io.ReadAll 曾占 9%）。
+var chunkCompressedBufferPool = sync.Pool{
+	New: func() any {
+		buffer := make([]byte, 0, 64<<10)
+		return &buffer
+	},
+}
+
+var chunkDecodeBufferPool = sync.Pool{
+	New: func() any {
+		buffer := make([]byte, 0, 128<<10)
+		return &buffer
+	},
+}
+
+// zlibDecompressInto 解压数据到 dst（复用其容量）；limit 限制解压后的大小
+// （防压缩炸弹）。返回的切片可能复用 dst 的底层数组。
+func zlibDecompressInto(data []byte, dst []byte, limit int) ([]byte, error) {
 	reader, err := zlib.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
 	// 解压读取器关闭失败不影响已读取的数据。
 	defer func() { _ = reader.Close() }()
-	decoded, err := io.ReadAll(io.LimitReader(reader, int64(limit)+1))
-	if err != nil {
-		return nil, err
+	for {
+		if len(dst) == cap(dst) {
+			if cap(dst) > limit {
+				return nil, fmt.Errorf("解压后的区块负载超过大小上限 %d", limit)
+			}
+			capacity := cap(dst) * 2
+			if capacity == 0 {
+				capacity = 64 << 10
+			}
+			if capacity > limit+1 {
+				capacity = limit + 1
+			}
+			if capacity <= len(dst) {
+				return nil, fmt.Errorf("解压后的区块负载超过大小上限 %d", limit)
+			}
+			grown := make([]byte, len(dst), capacity)
+			copy(grown, dst)
+			dst = grown
+		}
+		n, readErr := reader.Read(dst[len(dst):cap(dst)])
+		dst = dst[:len(dst)+n]
+		if len(dst) > limit {
+			return nil, fmt.Errorf("解压后的区块负载超过大小上限 %d", limit)
+		}
+		if readErr == io.EOF {
+			return dst, nil
+		}
+		if readErr != nil {
+			return nil, readErr
+		}
 	}
-	if len(decoded) > limit {
-		return nil, fmt.Errorf("解压后的区块负载超过大小上限 %d", limit)
-	}
-	return decoded, nil
+}
+
+// zlibDecompress 解压数据；limit 限制解压后的大小（防压缩炸弹）。
+func zlibDecompress(data []byte, limit int) ([]byte, error) {
+	return zlibDecompressInto(data, nil, limit)
 }

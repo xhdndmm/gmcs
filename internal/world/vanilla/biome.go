@@ -210,6 +210,11 @@ type biomeTreeNode struct {
 	min, max       [6]int64
 	minAbsOffset   int64
 	minAbsOffsetSq int64
+	// spanMin/spanMax/offsetSq 是该节点自身参数点的跨度与 offset 平方的内联
+	// 副本。查询时每个被访问节点都要对它求距离，内联后无需再跳转到
+	// t.points（7593 项、约 900 KiB 的随机访问）。
+	spanMin, spanMax [6]int64
+	offsetSq         int64
 }
 
 type biomeTree struct {
@@ -367,12 +372,21 @@ func (b *BiomeSource) cloneFor(router *Router) *BiomeSource {
 	}
 }
 
-// ResetCache 清空群系采样缓存。不同区块并行生成时为每个会话调用一次，
-// 避免缓存无限增长；已缓存的值本身是确定性的，清空不影响结果。
+// biomeCacheLimit 是单个会话群系采样缓存的条目上限。群系结果只取决于
+// quart 坐标与世界种子，跨区块复用始终正确；保留缓存能让 3×3 邻域地物
+// 与连续区块共享邻居列的查询结果（群系查询是整块生成的最热路径之一）。
+// 超过上限时整体清空，内存占用有明确上限。
+const biomeCacheLimit = 200000
+
+// ResetCache 在缓存过大时清空群系采样缓存。不同区块并行生成时为每个
+// 会话调用；已缓存的值本身是确定性的，清空不影响结果。
 func (b *BiomeSource) ResetCache() {
 	if b.cache == nil {
 		b.cache = make(map[biomeKey]uint16)
 		b.endCache = make(map[biomeKey]string)
+		return
+	}
+	if len(b.cache) < biomeCacheLimit && len(b.endCache) < biomeCacheLimit {
 		return
 	}
 	clear(b.cache)
@@ -511,9 +525,12 @@ func (t *biomeTree) build(indices []int) int {
 	pointIndex := indices[mid]
 	entry := biomeTreeNode{index: pointIndex, left: -1, right: -1, minAbsOffset: absInt64(t.points[pointIndex].offset)}
 	entry.minAbsOffsetSq = entry.minAbsOffset * entry.minAbsOffset
+	entry.offsetSq = t.points[pointIndex].offset * t.points[pointIndex].offset
 	for d := 0; d < 6; d++ {
 		entry.min[d] = t.points[pointIndex].spans[d].min
 		entry.max[d] = t.points[pointIndex].spans[d].max
+		entry.spanMin[d] = entry.min[d]
+		entry.spanMax[d] = entry.max[d]
 	}
 	t.nodes[node] = entry
 	if mid > 0 {
@@ -552,13 +569,16 @@ func (t *biomeTree) query(node int, target *climateTarget, best *int, bestDistan
 
 // queryLower 与 query 相同，但调用方已经算出该节点的包围盒下界。这样
 // 递归时不会对每个子节点重复计算 nodeLower（原实现每层至少多算一次）。
+var biomeTreeVisits int
+
 func (t *biomeTree) queryLower(node int, lower int64, target *climateTarget, best *int, bestDistance *int64) {
 	if node < 0 || lower > *bestDistance {
 		return
 	}
+	biomeTreeVisits++
 	entry := &t.nodes[node]
 	if entry.index >= 0 {
-		distance := t.points[entry.index].distance(target)
+		distance := entry.pointDistance(target)
 		if distance < *bestDistance || (distance == *bestDistance && entry.index < *best) {
 			*best = entry.index
 			*bestDistance = distance
@@ -578,6 +598,18 @@ func (t *biomeTree) queryLower(node int, lower int64, target *climateTarget, bes
 		t.queryLower(entry.right, rightLower, target, best, bestDistance)
 		t.queryLower(entry.left, leftLower, target, best, bestDistance)
 	}
+}
+
+// pointDistance 与 biomeParameterPoint.distance 相同，但使用节点内联的
+// 参数点副本，避免一次随机内存访问。
+func (e *biomeTreeNode) pointDistance(target *climateTarget) int64 {
+	g0 := max(e.spanMin[0]-target.values[0], target.values[0]-e.spanMax[0], 0)
+	g1 := max(e.spanMin[1]-target.values[1], target.values[1]-e.spanMax[1], 0)
+	g2 := max(e.spanMin[2]-target.values[2], target.values[2]-e.spanMax[2], 0)
+	g3 := max(e.spanMin[3]-target.values[3], target.values[3]-e.spanMax[3], 0)
+	g4 := max(e.spanMin[4]-target.values[4], target.values[4]-e.spanMax[4], 0)
+	g5 := max(e.spanMin[5]-target.values[5], target.values[5]-e.spanMax[5], 0)
+	return g0*g0 + g1*g1 + g2*g2 + g3*g3 + g4*g4 + g5*g5 + e.offsetSq
 }
 
 func (t *biomeTree) nodeLower(node int, target *climateTarget) int64 {

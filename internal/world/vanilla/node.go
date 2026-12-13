@@ -19,6 +19,10 @@ import (
 type Node struct {
 	// Type 是节点类型（已去掉 minecraft: 前缀，如 "add"）。
 	Type string
+	// GridSlot 是该节点在 Evaluator 内插值网格槽位表中的下标 +1（0 = 未分配）。
+	// 密集采样对每个方块查询一次 interpolated 网格，用 map[*Node] 查表会产生
+	// 每秒数百万次哈希；Router 构造时统一分配下标后改为切片直取。
+	GridSlot int32
 	// Kind 是 Type 的数值编码，在解析阶段一次性解析。求值器每点调用
 	// Evaluate，字符串 switch 的哈希/比较是纯开销；Kind 让热路径只做
 	// 整数跳转（未设置时为 nodeUnknown，回退按 Type 解析，兼容测试中

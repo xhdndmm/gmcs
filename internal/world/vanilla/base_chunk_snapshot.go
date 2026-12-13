@@ -4,11 +4,6 @@
 
 package vanilla
 
-import (
-	"sort"
-	"strings"
-)
-
 // baseChunk 是基础地形缓存使用的紧凑快照。
 //
 // 基础地形缓存是冷加载的最大的常驻内存项之一。GeneratedChunk 直接保存
@@ -41,10 +36,17 @@ func newBaseChunk(c *GeneratedChunk) *baseChunk {
 		blocks: make([]uint16, len(c.blocks)),
 		plain:  !c.bearded,
 	}
-	paletteIndex := make(map[string]uint16, 16)
+	// 调色板键使用 64 位哈希而不是拼接字符串：每个区块有 98,304 个方块，
+	// 旧的 compactBlockKey 会为每个带属性的方块分配排序切片与字符串
+	// （300 人压测中 alloc_space 占 14%）。哈希命中时用 Equal 复核，
+	// 出现碰撞只是多一个调色板项，不影响正确性。
+	paletteIndex := make(map[uint64]uint16, 16)
 	for i, block := range c.blocks {
-		key := compactBlockKey(block)
+		key := blockPaletteHash(block)
 		id, ok := paletteIndex[key]
+		if ok && !snapshot.palette[id].Equal(block) {
+			ok = false
+		}
 		if !ok {
 			id = uint16(len(snapshot.palette))
 			paletteIndex[key] = id
@@ -102,29 +104,38 @@ func (b *baseChunk) OceanFloorHeight(x, z int) int {
 	return b.ocean[(z-b.minZ)*16+(x-b.minX)]
 }
 
-// compactBlockKey 为 SurfaceBlock 生成稳定调色板键；无属性的方块走快速路径，
-// 只有带属性的方块才排序拼接属性，避免每个方块都分配复合字符串。
-func compactBlockKey(block SurfaceBlock) string {
+// blockPaletteHash 返回方块状态的 64 位调色板哈希（FNV-1a 混合名字与属性）。
+//
+// 属性部分与 map 迭代顺序无关：每个属性的哈希相乘后 XOR 累积，因此同一
+// 方块状态在任意 map 顺序下得到同一哈希。哈希只用于调色板快速查找，
+// 命中后仍需 SurfaceBlock.Equal 复核，碰撞不会产生错误结果。
+func blockPaletteHash(block SurfaceBlock) uint64 {
+	const (
+		fnvOffset = uint64(1469598103934665603)
+		fnvPrime  = uint64(1099511628211)
+	)
+	h := fnvOffset
+	for i := 0; i < len(block.Name); i++ {
+		h ^= uint64(block.Name[i])
+		h *= fnvPrime
+	}
 	if len(block.Properties) == 0 {
-		return block.Name
+		return h
 	}
-	keys := make([]string, 0, len(block.Properties))
-	for key := range block.Properties {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	var b strings.Builder
-	b.Grow(len(block.Name) + len(keys)*8)
-	b.WriteString(block.Name)
-	b.WriteByte('[')
-	for i, key := range keys {
-		if i > 0 {
-			b.WriteByte(',')
+	var props uint64
+	for key, value := range block.Properties {
+		ph := fnvOffset
+		for i := 0; i < len(key); i++ {
+			ph ^= uint64(key[i])
+			ph *= fnvPrime
 		}
-		b.WriteString(key)
-		b.WriteByte('=')
-		b.WriteString(block.Properties[key])
+		ph ^= 0x3d // '='
+		ph *= fnvPrime
+		for i := 0; i < len(value); i++ {
+			ph ^= uint64(value[i])
+			ph *= fnvPrime
+		}
+		props ^= ph*fnvPrime + 0x9e3779b97f4a7c15
 	}
-	b.WriteByte(']')
-	return b.String()
+	return h ^ props
 }
