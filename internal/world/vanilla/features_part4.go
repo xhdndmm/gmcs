@@ -304,11 +304,19 @@ func (r *Router) placePatch(chunk *GeneratedChunk, world *featureWorld, random *
 }
 
 func (r *Router) placeSimple(chunk *GeneratedChunk, random *legacyRandom, simple simpleBlockConfiguration, x, y, z int) {
-	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {
+	r.placeSimpleAt(chunk, nil, random, simple, x, y, z)
+}
+
+// placeSimpleAt 是 placeSimple 的 WorldGenRegion 版本：patch 在区块边缘
+// 扩散时，目标格可能落在 3×3 邻域而非中心区块。只读中心区块会把邻域的
+// 地面当成空气，导致跨区块的花/草/南瓜/西瓜整片缺失。
+func (r *Router) placeSimpleAt(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom,
+	simple simpleBlockConfiguration, x, y, z int) {
+	if !simpleBlockInRange(chunk, world, x, y, z) || !treeViewBlockAt(chunk, world, x, y, z).IsAir() {
 		return
 	}
 	state := simple.provider.sample(random)
-	if !simpleBlockCanSurvive(chunk, state, x, y, z) {
+	if !simpleBlockCanSurviveAt(chunk, world, state, x, y, z) {
 		return
 	}
 	chunk.SetBlock(x, y, z, state)
@@ -322,10 +330,17 @@ func (r *Router) placeSimple(chunk *GeneratedChunk, random *legacyRandom, simple
 			upper.Properties[key] = value
 		}
 		upper.Properties["half"] = "upper"
-		if chunk.InRange(x, y+1, z) && chunk.BlockAt(x, y+1, z).IsAir() {
+		if simpleBlockInRange(chunk, world, x, y+1, z) && treeViewBlockAt(chunk, world, x, y+1, z).IsAir() {
 			chunk.SetBlock(x, y+1, z, upper)
 		}
 	}
+}
+
+func simpleBlockInRange(chunk *GeneratedChunk, world *featureWorld, x, y, z int) bool {
+	if world != nil {
+		return world.InRange(x, y, z)
+	}
+	return chunk.InRange(x, y, z)
 }
 
 // simpleBlockCanSurvive 近似原版 BlockState.canSurvive 对常见地表植物的
@@ -333,6 +348,10 @@ func (r *Router) placeSimple(chunk *GeneratedChunk, random *legacyRandom, simple
 // 的地面方块上。缺少这项检查会让 random_patch 在不同高度的地形之间扩散时
 // 生成大量悬空草。
 func simpleBlockCanSurvive(chunk *GeneratedChunk, state SurfaceBlock, x, y, z int) bool {
+	return simpleBlockCanSurviveAt(chunk, nil, state, x, y, z)
+}
+
+func simpleBlockCanSurviveAt(chunk *GeneratedChunk, world *featureWorld, state SurfaceBlock, x, y, z int) bool {
 	switch state.Name {
 	case "minecraft:short_grass", "minecraft:fern", "minecraft:bush",
 		"minecraft:dandelion", "minecraft:poppy", "minecraft:blue_orchid",
@@ -340,9 +359,21 @@ func simpleBlockCanSurvive(chunk *GeneratedChunk, state SurfaceBlock, x, y, z in
 		"minecraft:orange_tulip", "minecraft:white_tulip", "minecraft:pink_tulip",
 		"minecraft:oxeye_daisy", "minecraft:cornflower", "minecraft:lily_of_the_valley",
 		"minecraft:wither_rose", "minecraft:torchflower", "minecraft:pink_petals",
-		"minecraft:wildflowers", "minecraft:dead_bush",
-		"minecraft:brown_mushroom", "minecraft:red_mushroom":
-		below := chunk.BlockAt(x, y-1, z)
+		"minecraft:wildflowers", "minecraft:brown_mushroom", "minecraft:red_mushroom":
+		// 1.21.11 VegetationBlock/FlowerBlock（BushBlock.canSurvive）只接受
+		// #minecraft:dirt 或耕地；沙地不在其中，不能把花草种在沙上。
+		below := treeViewBlockAt(chunk, world, x, y-1, z)
+		switch below.Name {
+		case "minecraft:grass_block", "minecraft:dirt", "minecraft:coarse_dirt",
+			"minecraft:podzol", "minecraft:moss_block", "minecraft:rooted_dirt",
+			"minecraft:mud", "minecraft:muddy_mangrove_roots", "minecraft:farmland",
+			"minecraft:mycelium":
+			return true
+		default:
+			return false
+		}
+	case "minecraft:dead_bush":
+		below := treeViewBlockAt(chunk, world, x, y-1, z)
 		switch below.Name {
 		case "minecraft:grass_block", "minecraft:dirt", "minecraft:coarse_dirt",
 			"minecraft:podzol", "minecraft:moss_block", "minecraft:rooted_dirt",
@@ -353,11 +384,11 @@ func simpleBlockCanSurvive(chunk *GeneratedChunk, state SurfaceBlock, x, y, z in
 			return false
 		}
 	case "minecraft:leaf_litter":
-		return leafLitterCanSurviveName(chunk.BlockAt(x, y-1, z).Name)
+		return leafLitterCanSurviveName(treeViewBlockAt(chunk, world, x, y-1, z).Name)
 	case "minecraft:tall_grass", "minecraft:large_fern", "minecraft:sunflower",
 		"minecraft:lilac", "minecraft:rose_bush", "minecraft:peony":
-		return simpleBlockCanSurvive(chunk, SurfaceBlock{Name: "minecraft:short_grass"}, x, y, z) &&
-			chunk.BlockAt(x, y+1, z).IsAir()
+		return simpleBlockCanSurviveAt(chunk, world, SurfaceBlock{Name: "minecraft:short_grass"}, x, y, z) &&
+			treeViewBlockAt(chunk, world, x, y+1, z).IsAir()
 	case "minecraft:glow_lichen", "minecraft:sculk_vein":
 		return false
 	default:
@@ -421,7 +452,7 @@ func (r *Router) placePlacedAt(chunk *GeneratedChunk, world *featureWorld, rando
 	case placed.patch != nil:
 		r.placePatch(chunk, world, random, *placed.patch, position.x, position.y, position.z)
 	case placed.simple != nil:
-		r.placeSimple(chunk, random, *placed.simple, position.x, position.y, position.z)
+		r.placeSimpleAt(chunk, world, random, *placed.simple, position.x, position.y, position.z)
 	case placed.spring != nil:
 		r.placeSpring(chunk, *placed.spring, position.x, position.y, position.z)
 	case placed.seagrass != nil:
@@ -565,7 +596,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 				case "minecraft:block_predicate_filter":
 					filtered := positions[:0]
 					for _, position := range positions {
-						if r.blockPredicateMatches(chunk, modifier.predicate, position.x, position.y, position.z) {
+						if r.blockPredicateMatchesAt(chunk, world, modifier.predicate, position.x, position.y, position.z) {
 							filtered = append(filtered, position)
 						}
 					}
@@ -635,7 +666,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 		case placed.patch != nil:
 			r.placePatch(chunk, world, random, *placed.patch, x, y, z)
 		case placed.simple != nil:
-			r.placeSimple(chunk, random, *placed.simple, x, y, z)
+			r.placeSimpleAt(chunk, world, random, *placed.simple, x, y, z)
 		case placed.spring != nil:
 			r.placeSpring(chunk, *placed.spring, x, y, z)
 		case placed.seagrass != nil:
@@ -676,7 +707,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 		case "minecraft:environment_scan":
 			next := make([]featurePosition, 0, len(positions))
 			for _, position := range positions {
-				if modifier.allowed != nil && !r.blockPredicateMatches(chunk, modifier.allowed, position.x, position.y, position.z) {
+				if modifier.allowed != nil && !r.blockPredicateMatchesAt(chunk, world, modifier.allowed, position.x, position.y, position.z) {
 					continue
 				}
 				dx, dy, dz := directionDelta(modifier.direction)
@@ -688,7 +719,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 					if !chunk.InRange(position.x, position.y, position.z) {
 						break
 					}
-					if modifier.predicate == nil || r.blockPredicateMatches(chunk, modifier.predicate, position.x, position.y, position.z) {
+					if modifier.predicate == nil || r.blockPredicateMatchesAt(chunk, world, modifier.predicate, position.x, position.y, position.z) {
 						found = true
 						break
 					}
@@ -756,7 +787,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 		case "minecraft:block_predicate_filter":
 			filtered := positions[:0]
 			for _, position := range positions {
-				if r.blockPredicateMatches(chunk, modifier.predicate, position.x, position.y, position.z) {
+				if r.blockPredicateMatchesAt(chunk, world, modifier.predicate, position.x, position.y, position.z) {
 					filtered = append(filtered, position)
 				}
 			}
@@ -783,7 +814,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 		case placed.patch != nil:
 			r.placePatch(chunk, world, random, *placed.patch, position.x, position.y, position.z)
 		case placed.simple != nil:
-			r.placeSimple(chunk, random, *placed.simple, position.x, position.y, position.z)
+			r.placeSimpleAt(chunk, world, random, *placed.simple, position.x, position.y, position.z)
 		case placed.spring != nil:
 			r.placeSpring(chunk, *placed.spring, position.x, position.y, position.z)
 		case placed.seagrass != nil:
@@ -891,7 +922,7 @@ func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *l
 				if world != nil {
 					block = world.BlockAt(x+dx, y+checkY, z+dz)
 				}
-				if block.IsAir() || block.Name == configuration.leaves.Name || block.Name == configuration.trunk.Name {
+				if block.IsAir() || block.Name == "minecraft:vine" {
 					continue
 				}
 				freeHeight = checkY - 2

@@ -798,13 +798,14 @@ func (r *Router) placeFreezeTopLayer(chunk *GeneratedChunk, random *legacyRandom
 				blockX: px, blockY: top, blockZ: pz,
 			}
 			coldEnough := context.heightAdjustedTemperature() < 0.15
-			if coldEnough && below.Name == "minecraft:water" &&
-				below.Properties["level"] == "0" && above.IsAir() {
+			if coldEnough && freezeWaterSource(below) && above.IsAir() {
 				chunk.SetBlock(px, top, pz, SurfaceBlock{Name: "minecraft:ice"})
 			}
 			if coldEnough && climate.hasPrecipitation && above.IsAir() &&
 				below.Name != "minecraft:water" && isSolidBlock(below) {
-				chunk.SetBlock(px, top+1, pz, SurfaceBlock{Name: "minecraft:snow"})
+				// Blocks.SNOW.defaultBlockState() 的 layers 默认为 1；显式写出
+				// 属性，避免无属性状态在下游序列化时被当成 0 层。
+				chunk.SetBlock(px, top+1, pz, SurfaceBlock{Name: "minecraft:snow", Properties: map[string]string{"layers": "1"}})
 				if below.Name == "minecraft:grass_block" || below.Name == "minecraft:podzol" ||
 					below.Name == "minecraft:mycelium" {
 					properties := map[string]string{}
@@ -821,6 +822,17 @@ func (r *Router) placeFreezeTopLayer(chunk *GeneratedChunk, random *legacyRandom
 	_ = x
 	_ = y
 	_ = z
+}
+
+// freezeWaterSource 判断 SnowAndFreezeFeature 可冻结的水源方块。
+// 区块生成写出的水通常没有 level 属性（默认即 level=0），旧实现只接受
+// 显式 level=0，导致自然水体完全不结冰。
+func freezeWaterSource(block SurfaceBlock) bool {
+	if block.Name != "minecraft:water" {
+		return false
+	}
+	level, ok := block.Properties["level"]
+	return !ok || level == "0"
 }
 
 func (r *Router) placeForestRock(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {

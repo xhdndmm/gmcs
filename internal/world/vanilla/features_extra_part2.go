@@ -718,6 +718,12 @@ func buildPointedDripstoneColumn(chunk *GeneratedChunk, x, y, z, direction, heig
 		if !chunk.InRange(x, cursorY, z) {
 			break
 		}
+		current := chunk.BlockAt(x, cursorY, z)
+		// DripstoneUtils.growPointedDripstone 只允许把空气/水改成滴水石；
+		// 碰到实心方块必须停止，不能覆盖洞穴底板或墙体。
+		if !current.IsAir() && !current.IsWater() {
+			break
+		}
 		thickness := "tip"
 		switch {
 		case height >= 3 && index == 0:
@@ -735,7 +741,7 @@ func buildPointedDripstoneColumn(chunk *GeneratedChunk, x, y, z, direction, heig
 		if direction > 0 {
 			properties["vertical_direction"] = "up"
 		}
-		if chunk.BlockAt(x, cursorY, z).IsWater() {
+		if current.IsWater() {
 			properties["waterlogged"] = "true"
 		}
 		chunk.SetBlock(x, cursorY, z, SurfaceBlock{Name: "minecraft:pointed_dripstone", Properties: properties})

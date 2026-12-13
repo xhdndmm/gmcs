@@ -135,6 +135,7 @@ func parseBlockPredicate(raw json.RawMessage) (*blockPredicate, error) {
 		State      json.RawMessage   `json:"state"`
 		Tag        string            `json:"tag"`
 		Blocks     json.RawMessage   `json:"blocks"`
+		Fluids     json.RawMessage   `json:"fluids"`
 		Offset     []int             `json:"offset"`
 		Predicates []json.RawMessage `json:"predicates"`
 		Predicate  json.RawMessage   `json:"predicate"`
@@ -175,6 +176,17 @@ func parseBlockPredicate(raw json.RawMessage) (*blockPredicate, error) {
 			return nil, err
 		}
 		predicate.state = state.Name
+	}
+	if len(encoded.Fluids) != 0 {
+		var single string
+		if err := json.Unmarshal(encoded.Fluids, &single); err == nil {
+			predicate.fluids = []string{single}
+		} else {
+			var many []string
+			if err := json.Unmarshal(encoded.Fluids, &many); err == nil {
+				predicate.fluids = many
+			}
+		}
 	}
 	return predicate, nil
 }

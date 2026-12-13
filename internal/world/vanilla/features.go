@@ -287,6 +287,7 @@ type blockPredicate struct {
 	tag      string
 	block    string
 	blocks   []string
+	fluids   []string
 	offset   [3]int
 	children []*blockPredicate
 	child    *blockPredicate
@@ -852,8 +853,14 @@ func parseOreConfiguration(raw json.RawMessage) (*oreConfiguration, error) {
 		entry := oreTarget{state: state}
 		switch target.Target.PredicateType {
 		case "minecraft:tag_match":
+			if target.Target.Tag == "" {
+				return nil, fmt.Errorf("ore target tag_match 缺少 tag")
+			}
 			entry.tag = target.Target.Tag
 		case "minecraft:block_match":
+			if target.Target.Block == "" {
+				return nil, fmt.Errorf("ore target block_match 缺少 block")
+			}
 			entry.block = target.Target.Block
 		default:
 			return nil, fmt.Errorf("不支持的 ore target 谓词 %q", target.Target.PredicateType)
