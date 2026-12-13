@@ -79,7 +79,7 @@ var commands = []commandSpec{
 	{Name: "loot", ArgName: "give|spawn", Level: 2, Node: "gmcs.command.loot"},
 	{Name: "time", ArgName: "value", Level: 2, Node: "gmcs.command.time"},
 	{Name: "weather", ArgName: "type", Level: 2, Node: "gmcs.command.weather"},
-	{Name: "difficulty", ArgName: "difficulty", Level: 2, Node: "gmcs.command.difficulty"},
+	{Name: "difficulty", ArgName: "difficulty", Executable: true, Level: 2, Node: "gmcs.command.difficulty"},
 	{Name: "worldborder", ArgName: "action", Level: 2, Node: "gmcs.command.worldborder"},
 	{Name: "gamerule", ArgName: "rule", Level: 2, Node: "gmcs.command.gamerule"},
 	{Name: "xp", ArgName: "amount", Level: 2, Node: "gmcs.command.xp"},
@@ -324,6 +324,12 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 			"当前有 %d/%d 名玩家在线：%s", len(names), s.config.MaxPlayers, strings.Join(names, ", "))))
 	case "seed":
+		// 原版 /seed 是无参数命令；多写的参数必须在解析阶段拒绝，
+		// 不能静默忽略后照常输出种子。
+		if len(fields) > 1 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/seed"))
+			return
+		}
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("世界种子：%d", s.config.WorldSeed)))
 	case "tellraw":
 		// tellraw 的 JSON 内含双引号；不能使用已去掉引号的 fields 拼接。
@@ -950,7 +956,10 @@ func (s *Server) handleTimeCommand(player *session, argument string) {
 			player.tryWrite(protocol.EncodeSystemChat("时间值无效。"))
 			return
 		}
-		s.worldAge.Add(parsed)
+		if !s.addWorldTime(parsed) {
+			player.tryWrite(protocol.EncodeSystemChat("时间值无效。"))
+			return
+		}
 		s.broadcastTime()
 	default:
 		player.tryWrite(protocol.EncodeSystemChat("用法：/time set … | /time add <tick> | /time query"))
@@ -998,8 +1007,18 @@ func parseTicksArgument(text string, bareUnitTicks int64, allowNegative bool, ma
 	if err != nil {
 		return 0, err
 	}
+	// 双重负号（如 --5s）会在剥离第一个符号后留下负值，
+	// 绝不能把它当成正值接受。
+	if value < 0 {
+		return 0, fmt.Errorf("时长数值无效")
+	}
 	if maxTicks > 0 && value > maxTicks/unitTicks {
 		value = maxTicks / unitTicks
+	}
+	// /time 没有 maxTicks 限制，必须先拦截乘法溢出；否则
+	// 9223372036854775807d 会回绕成负数并把世界时间倒推。
+	if value > math.MaxInt64/unitTicks {
+		return 0, fmt.Errorf("时长过大")
 	}
 	return sign * value * unitTicks, nil
 }
@@ -1020,6 +1039,14 @@ func (s *Server) handleWeatherCommand(player *session, argument string) {
 	}
 	// 方言与原版一致：省略时长时按当前状态的不利区间随机取值；
 	// 时长支持裸数字（秒）与 t/s/d 后缀（tick/秒/天）。
+	// 先校验天气字面量再解析时长：原版 Brigadier 在读取 duration 之前
+	// 已经匹配字面量，因此未知类型必须优先报错。
+	switch fields[0] {
+	case "clear", "rain", "thunder":
+	default:
+		player.tryWrite(protocol.EncodeSystemChat("未知天气类型：" + fields[0]))
+		return
+	}
 	var ticks int32 = -1
 	if len(fields) == 2 {
 		parsed, err := parseDurationTicks(fields[1])
@@ -1045,9 +1072,6 @@ func (s *Server) handleWeatherCommand(player *session, argument string) {
 			ticks = int32(s.weatherUniform(weatherThunderTimeThunderingMin, weatherThunderTimeThunderingMax))
 		}
 		s.setWeatherParameters(0, ticks, true, true)
-	default:
-		player.tryWrite(protocol.EncodeSystemChat("未知天气类型：" + fields[0]))
-		return
 	}
 	slog.Info("weather changed", "name", player.name, "type", fields[0], "ticks", ticks)
 	player.tryWrite(protocol.EncodeSystemChat("已将天气设置为 " + fields[0]))
@@ -1318,6 +1342,24 @@ func (s *Server) handleDimensionCommand(player *session, argument string) {
 	}
 }
 
+// addWorldTime 原子推进世界时间；加法会越过 int64 边界时返回 false，
+// 避免 atomic.Int64 回绕把世界时间倒推。
+func (s *Server) addWorldTime(delta int64) bool {
+	for {
+		age := s.worldAge.Load()
+		next := age + delta
+		if delta > 0 && next < age {
+			return false
+		}
+		if delta < 0 && next > age {
+			return false
+		}
+		if s.worldAge.CompareAndSwap(age, next) {
+			return true
+		}
+	}
+}
+
 // setWorldTime 把世界时间调整为指定时刻（保留天数）。
 func (s *Server) setWorldTime(dayTime int64) {
 	age := s.worldAge.Load()
@@ -1538,6 +1580,12 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		names := append([]string{}, playerNames()...)
 		return append(names, "@a", "@e", "@p", "@r", "@s")
 	}
+	// playerTargetNames 只提供玩家目标：原版 EntityArgument.players()
+	// 不接受 @e，@e 会解析到非玩家实体。
+	playerTargetNames := func() []string {
+		names := append([]string{}, playerNames()...)
+		return append(names, "@a", "@p", "@r", "@s")
+	}
 	strip := func(names []string) []string {
 		out := make([]string, 0, len(names))
 		for _, name := range names {
@@ -1639,8 +1687,10 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		if current == 0 {
 			return gameModeNames
 		}
-		if current == 1 {
-			return targetNames()
+		// 以空格结尾时 args 会多出一个空项，目标补全落在 current==2；
+		// 与 /item 等命令的既有处理保持一致。
+		if current == 1 || (current == 2 && args[1] == "") {
+			return playerTargetNames()
 		}
 	case "attribute":
 		switch current {
@@ -1838,7 +1888,9 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		if current == 0 {
 			return word("set", "add", "query")
 		}
-		if current == 1 {
+		// /time set 与 /time query 后跟空格时 current 会多进一位，
+		// 两种位置都要给出子参数补全。
+		if current == 1 || (current == 2 && args[1] == "") {
 			switch strings.ToLower(args[0]) {
 			case "set":
 				return word("day", "night", "noon", "midnight")

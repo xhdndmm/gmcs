@@ -14,16 +14,20 @@ import (
 // handleDifficultyCommand 实现 /difficulty [peaceful|easy|normal|hard]。
 // 难度是服务器运行时状态，切换后广播 Change Difficulty，并写入 level.json。
 func (s *Server) handleDifficultyCommand(player *session, argument string) {
-	current, ok := config.DifficultyName(config.Difficulty(s.difficultyID()))
-	if !ok {
-		current = "easy"
+	fields := strings.Fields(argument)
+	if len(fields) > 1 {
+		player.tryWrite(protocol.EncodeSystemChat("用法：/difficulty [peaceful|easy|normal|hard]"))
+		return
 	}
-	argument = strings.TrimSpace(argument)
-	if argument == "" {
+	if len(fields) == 0 {
+		current, ok := config.DifficultyName(config.Difficulty(s.difficultyID()))
+		if !ok {
+			current = "easy"
+		}
 		player.tryWrite(protocol.EncodeSystemChat("当前难度：" + current))
 		return
 	}
-	name := strings.ToLower(argument)
+	name := strings.ToLower(fields[0])
 	difficulty, ok := config.DifficultyID(name)
 	if !ok {
 		player.tryWrite(protocol.EncodeSystemChat("未知难度：" + argument))
