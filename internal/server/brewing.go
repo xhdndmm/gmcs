@@ -63,7 +63,11 @@ type brewingState struct {
 	// tickBrewingStands 在释放 state.mu 后生成实体，避免在 state.mu 下
 	// 获取 entityMu。
 	remainders []item.Stack
-	dirty      bool // 有未写回方块实体的变更
+	// flushedSlots 是上次写回方块实体时的槽位快照；用于只在内容变化时
+	// 通知比较器（原版 BaseContainerBlockEntity.setChanged →
+	// updateNeighbourForOutputSignal），避免酿造进度每 tick 变化都重算红石。
+	flushedSlots [brewingSlots]item.Stack
+	dirty        bool // 有未写回方块实体的变更
 }
 
 // 酿造相关物品与方块实体类型 ID（initBrewingItems 解析；缺失时对应规则退化）。
@@ -122,6 +126,7 @@ func (s *Server) registerBrewing(dim world.Dimension, x, y, z int) *brewingState
 			}
 		}
 	}
+	state.flushedSlots = state.slots
 	// 原版 loadAdditional：BrewTime > 0 时把材料槽当前物品记为酿造材料。
 	if state.brewTime > 0 {
 		state.ingredient = state.slots[3].ItemID
@@ -373,6 +378,8 @@ func (s *Server) broadcastWorldEvent(dim world.Dimension, pos [3]int, eventID in
 }
 
 // flushBrewing 把酿造台状态写回方块实体（槽位 + 进度）。
+// 槽位内容变化时同时通知周围红石（原版 setChanged 会调用
+// updateNeighbourForOutputSignal，让相邻比较器按容器填充度重算）。
 func (s *Server) flushBrewing(state *brewingState) {
 	state.mu.Lock()
 	entity := world.BlockEntity{
@@ -381,14 +388,21 @@ func (s *Server) flushBrewing(state *brewingState) {
 		BrewTime: state.brewTime,
 		BrewFuel: state.fuel,
 	}
-	for i, stack := range state.slots {
+	slots := state.slots
+	slotsChanged := !item.EqualStacks(slots[:], state.flushedSlots[:])
+	for i, stack := range slots {
 		entity.Items[i] = containerItemFromStack(stack)
 	}
+	state.flushedSlots = slots
 	state.dirty = false
 	state.mu.Unlock()
 
 	if err := s.worldFor(state.dim).SetBlockEntity(state.pos[0], state.pos[1], state.pos[2], entity); err != nil {
 		slog.Error("写回酿造台状态失败", "x", state.pos[0], "y", state.pos[1], "z", state.pos[2], "error", err)
+		return
+	}
+	if slotsChanged {
+		s.updateRedstoneAround(state.dim, state.pos[0], state.pos[1], state.pos[2])
 	}
 }
 

@@ -97,7 +97,8 @@ func TestLingeringPotionCreatesCloud(t *testing.T) {
 	sendChatCommand(t, conn, "/list")
 	expectSystemChat(t, conn, "当前有")
 
-	for i := 0; i < 10; i++ {
+	// 原版滞留药水云有 10 tick waitTime；投射物命中地面后再留出余量。
+	for i := 0; i < 40; i++ {
 		instance.tick()
 	}
 	instance.entityMu.Lock()

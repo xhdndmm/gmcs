@@ -219,8 +219,8 @@ func TestF27EffectSplashPotionAffectsMobs(t *testing.T) {
 	}
 }
 
-// TestF27EffectLingeringCloudAffectsMobs 验证滞留药水云每 20 tick 的范围
-// 结算同样作用于生物（原版 AreaEffectCloud 选择 LivingEntity）。
+// TestF27EffectLingeringCloudAffectsMobs 验证滞留药水云的范围结算同样
+// 作用于生物（原版 AreaEffectCloud 选择 LivingEntity；waitTime 结束后生效）。
 func TestF27EffectLingeringCloudAffectsMobs(t *testing.T) {
 	instance := f27EffectTestServer(t, "F27CloudMobs")
 	x, y, z := instance.spawnPositionFor(world.DimensionOverworld)
@@ -230,7 +230,9 @@ func TestF27EffectLingeringCloudAffectsMobs(t *testing.T) {
 		dim: world.DimensionOverworld, x: x, y: y, z: z,
 		potionID: registry.PotionPoison + 1, lingering: true,
 	})
-	instance.tickPotionClouds(nil)
+	for i := 0; i < lingeringPotionWaitTicks; i++ {
+		instance.tickPotionClouds(nil)
+	}
 
 	instance.entityMu.Lock()
 	effect := m.Effects[registry.MobEffectPoison]
