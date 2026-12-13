@@ -11,10 +11,10 @@
 //   - 报告的是客户端侧观测值（进入世界耗时、收包量与流量），
 //     服务器侧 CPU/内存请配合 `pprof_address` 与系统工具观测；
 //   - 单机 loopback 压测不代表真实网络环境。
-//   - -random-move 会让每个客户端在限定半径内随机换向，避免所有客户端
-//     一直沿 +X 直线移动，适合观察玩家分散探索时的区块流式发送。
+//   - 默认（-random-move=true）按客户端序号均匀分布出发方向并在半径内
+//     随机换向，适合观察玩家分散探索时的区块流式发送。
 //   - 可选的输入/视角/跳跃/挥手/攻击/聊天/命令/死亡重生行为用于覆盖更多
-//     真实客户端路径；默认仍保持“登录 + 移动”的轻量基线。
+//     真实客户端路径；默认保持“登录 + 移动”的轻量基线。
 //
 // 用法：
 //
@@ -87,6 +87,7 @@ func report(results []clientResult, elapsed time.Duration, requested int) {
 		respawns int64
 		attacks  int64
 		chats    int64
+		commands int64
 		joins    []time.Duration
 		byID     = make(map[int32]int64)
 		bytesID  = make(map[int32]int64)
@@ -98,6 +99,7 @@ func report(results []clientResult, elapsed time.Duration, requested int) {
 		respawns += r.respawns
 		attacks += r.attacks
 		chats += r.chats
+		commands += r.commands
 		for id, count := range r.byID {
 			byID[id] += count
 		}
@@ -162,9 +164,9 @@ func report(results []clientResult, elapsed time.Duration, requested int) {
 		}
 		fmt.Println()
 	}
-	if deaths+attacks+chats > 0 {
-		fmt.Printf("模拟行为：死亡 %d、重生 %d、攻击 %d、聊天/命令 %d\n",
-			deaths, respawns, attacks, chats)
+	if deaths+attacks+chats+commands > 0 {
+		fmt.Printf("模拟行为：死亡 %d、重生 %d、攻击 %d、聊天 %d、命令 %d\n",
+			deaths, respawns, attacks, chats, commands)
 	}
 	if disconns > 0 {
 		fmt.Printf("被服务器断开：%d\n", disconns)

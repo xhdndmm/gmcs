@@ -11,10 +11,14 @@
 //   - 报告的是客户端侧观测值（进入世界耗时、收包量与流量），
 //     服务器侧 CPU/内存请配合 `pprof_address` 与系统工具观测；
 //   - 单机 loopback 压测不代表真实网络环境。
-//   - -random-move 会让每个客户端在限定半径内随机换向，避免所有客户端
-//     一直沿 +X 直线移动，适合观察玩家分散探索时的区块流式发送。
+//   - 默认（-random-move=true）每个客户端按序号均匀分布出发方向，并在
+//     限定半径内随机换向，因此不会所有客户端挤在 +X 一条直线上；
+//     -random-move=false 可退回“沿 +X 匀速”的确定性基线。
+//   - 移动包按 tick 推进并使用 Position and Rotation，视角始终对准行进方向
+//     （-rotate-interval 再叠加视角抖动），跳跃走近似原版抛物线，
+//     死亡期间暂停移动、重生后等待服务器同步位置再继续。
 //   - 可选的输入/视角/跳跃/挥手/攻击/聊天/命令/死亡重生行为用于覆盖更多
-//     真实客户端路径；默认仍保持“登录 + 移动”的轻量基线。
+//     真实客户端路径。
 //
 // 用法：
 //
@@ -50,13 +54,13 @@ func main() {
 	prefix := flag.String("prefix", "LoadBot", "客户端用户名前缀")
 	protocolVersion := flag.Int("protocol", 774, "协议版本（握手用）")
 	moveInterval := flag.Duration("move-interval", 50*time.Millisecond, "移动包发送间隔（0 表示静止）")
-	randomMove := flag.Bool("random-move", false, "随机方向移动（默认沿 +X 匀速移动）")
+	randomMove := flag.Bool("random-move", true, "随机方向移动（每个玩家方向不同；=false 时沿 +X 匀速移动）")
 	moveRadius := flag.Float64("move-radius", 64, "随机移动距出生点的最大半径（0 表示不限）")
 	moveTurn := flag.Duration("random-turn", 2*time.Second, "随机移动平均换向间隔（0 表示每个移动包都换向）")
 	moveSeed := flag.Int64("move-seed", 1, "随机移动种子；每个客户端使用 seed+序号")
 	sprint := flag.Bool("sprint", false, "发送疾跑输入，并允许更快的移动速度")
 	sneak := flag.Bool("sneak", false, "持续发送潜行输入")
-	speed := flag.Float64("speed", 0, "移动速度（方块/秒；0 表示按疾跑状态取 4 或 5.6）")
+	speed := flag.Float64("speed", 0, "移动速度（方块/秒；0 表示按潜行/步行/疾跑取 1.3 / 4 / 5.6）")
 	jumpInterval := flag.Duration("jump-interval", 0, "跳跃间隔（0 表示不跳）")
 	rotateInterval := flag.Duration("rotate-interval", 0, "随机视角更新间隔（0 表示不转视角）")
 	swingInterval := flag.Duration("swing-interval", 0, "挥手间隔（0 表示不挥手）")
@@ -90,10 +94,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, "speed 不能为负数")
 		os.Exit(2)
 	}
+	if *sneak && *sprint {
+		// 原版客户端潜行时不会疾跑（按住 Shift 会取消疾跑），保持与之一致。
+		fmt.Fprintln(os.Stderr, "sneak 与 sprint 互斥，已忽略 sprint")
+		*sprint = false
+	}
 	if *speed == 0 {
-		if *sprint {
+		switch {
+		case *sneak:
+			*speed = 1.3 // 原版潜行速度 ≈ 1.31 方块/秒
+		case *sprint:
 			*speed = 5.6
-		} else {
+		default:
 			*speed = 4.0
 		}
 	}
@@ -123,6 +135,9 @@ func main() {
 			moveRadius:      *moveRadius,
 			randomTurn:      *moveTurn,
 			moveSeed:        *moveSeed + int64(i)*7919,
+			// 让每个玩家从圆周上互不相同的方向出发：即使随机数序列相近，
+			// 也不会出现所有客户端同向移动、区块请求集中在一条直线上的情况。
+			startAngle:      2 * math.Pi * float64(i) / float64(*players),
 			sprint:          *sprint,
 			sneak:           *sneak,
 			speed:           *speed,
@@ -167,6 +182,7 @@ type clientConfig struct {
 	moveRadius      float64
 	randomTurn      time.Duration
 	moveSeed        int64
+	startAngle      float64 // 初始行进方向（弧度）；随机漫游时作为基准角
 	sprint          bool
 	sneak           bool
 	speed           float64
@@ -197,6 +213,7 @@ type clientResult struct {
 	respawns   int64
 	attacks    int64
 	chats      int64
+	commands   int64
 }
 
 // trackedEntity 是模拟客户端通过 Add Entity 包观察到的实体。
@@ -346,8 +363,8 @@ func runClient(ctx context.Context, cfg clientConfig) clientResult {
 	// Play 阶段：读包并做最小响应。
 	phase = "Play 阶段"
 	move := newMovementState(cfg.randomMove, cfg.moveRadius, cfg.randomTurn, cfg.moveSeed)
+	move.seedDirection(cfg.startAngle)
 	sim := &clientRuntime{entities: make(map[int32]trackedEntity), result: &result}
-	delta := cfg.speed / 20 // 每个移动包按 20 tick/秒折算
 	for {
 		if ctx.Err() != nil {
 			return result
@@ -358,7 +375,7 @@ func runClient(ctx context.Context, cfg clientConfig) clientResult {
 			result.err = err
 			return result
 		}
-		if err := move.maybeMove(conn, threshold, cfg.moveInterval, delta); err != nil {
+		if err := sim.stepMovement(conn, threshold, cfg, move); err != nil {
 			result.err = err
 			return result
 		}
@@ -375,7 +392,7 @@ func runClient(ctx context.Context, cfg clientConfig) clientResult {
 					result.err = err
 					return result
 				}
-				if err := move.maybeMove(conn, threshold, cfg.moveInterval, delta); err != nil {
+				if err := sim.stepMovement(conn, threshold, cfg, move); err != nil {
 					result.err = err
 					return result
 				}
@@ -470,7 +487,11 @@ func runClient(ctx context.Context, cfg clientConfig) clientResult {
 		case protocol.PlayPacketIDRespawn:
 			sim.dead = false
 			sim.respawned = false
+			sim.health = 20
 			sim.entities = make(map[int32]trackedEntity)
+			// 重生后的位置由服务器随后下发的 Synchronize Player Pos 决定：
+			// 先暂停移动，避免用死亡地点坐标继续游走。
+			move.resetAfterRespawn()
 		case protocol.PlayPacketIDAddEntity:
 			if id, x, y, z, typeID, ok := parseAddEntity(packet, offset); ok {
 				sim.entities[id] = trackedEntity{x: x, y: y, z: z, typeID: typeID}
@@ -496,7 +517,7 @@ func runClient(ctx context.Context, cfg clientConfig) clientResult {
 			result.err = err
 			return result
 		}
-		if err := move.maybeMove(conn, threshold, cfg.moveInterval, delta); err != nil {
+		if err := sim.stepMovement(conn, threshold, cfg, move); err != nil {
 			result.err = err
 			return result
 		}
@@ -515,6 +536,10 @@ func (r *clientRuntime) tick(conn net.Conn, threshold int32, cfg clientConfig, m
 		}
 	}
 	if r.dead {
+		// 死亡期间释放全部按键（原版客户端死亡后不再上报输入）。
+		if err := r.sendInput(conn, threshold, 0); err != nil {
+			return err
+		}
 		if cfg.autoRespawn && !r.respawned {
 			packet := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDClientCommand)
 			packet = protocol.AppendVarInt(packet, 0) // 0 = 重生请求
@@ -535,34 +560,27 @@ func (r *clientRuntime) tick(conn net.Conn, threshold int32, cfg clientConfig, m
 	}
 	if cfg.rotateInterval > 0 && (r.lastRotate.IsZero() || now.Sub(r.lastRotate) >= cfg.rotateInterval) {
 		r.lastRotate = now
-		// 在 ±25° 内随机改变视角，避免所有客户端保持完全相同朝向。
-		move.yaw += float32((move.rng.Float64() - 0.5) * 50)
+		// 在 ±25° 内随机改变视角偏移并重新对准行进方向，避免所有客户端
+		// 保持完全相同朝向；偏移量限制在 ±80° 内，保证仍在向前看。
+		move.yawOffset = wrapYaw(move.yawOffset + float32((move.rng.Float64()-0.5)*50))
+		if move.yawOffset > 80 {
+			move.yawOffset = 80
+		} else if move.yawOffset < -80 {
+			move.yawOffset = -80
+		}
 		move.pitch = float32(math.Max(-80, math.Min(80, float64(move.pitch)+(move.rng.Float64()-0.5)*20)))
+		move.refreshLook()
 		packet := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDPlayerRotation)
 		packet = protocol.AppendFloat32(packet, move.yaw)
 		packet = protocol.AppendFloat32(packet, move.pitch)
 		if err := protocol.WritePacketWithCompression(conn, packet, threshold); err != nil {
 			return err
 		}
+		move.sentYaw, move.sentPitch = move.yaw, move.pitch
+		move.haveSentLook = true
 	}
-	if cfg.sprint || cfg.sneak {
-		var flags uint8
-		if cfg.sprint {
-			flags |= 0x01 // forward
-			flags |= protocol.PlayerInputSprint
-		}
-		if cfg.sneak {
-			flags |= protocol.PlayerInputShift
-		}
-		if !r.haveInput || flags != r.lastInput {
-			r.haveInput = true
-			r.lastInput = flags
-			packet := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDPlayerInput)
-			packet = append(packet, flags)
-			if err := protocol.WritePacketWithCompression(conn, packet, threshold); err != nil {
-				return err
-			}
-		}
+	if err := r.sendInput(conn, threshold, inputFlags(cfg, move)); err != nil {
+		return err
 	}
 	if cfg.swingInterval > 0 && (r.lastSwing.IsZero() || now.Sub(r.lastSwing) >= cfg.swingInterval) {
 		r.lastSwing = now
@@ -575,6 +593,12 @@ func (r *clientRuntime) tick(conn net.Conn, threshold int32, cfg clientConfig, m
 	if cfg.attackInterval > 0 && (r.lastAttack.IsZero() || now.Sub(r.lastAttack) >= cfg.attackInterval) {
 		r.lastAttack = now
 		if target, ok := r.nearestEntity(move.x, move.y, move.z, 4.5); ok {
+			// 原版客户端攻击时先挥手再发送 Interact（PacketOrder 一致）。
+			swing := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDSwingArm)
+			swing = protocol.AppendVarInt(swing, 0) // main hand
+			if err := protocol.WritePacketWithCompression(conn, swing, threshold); err != nil {
+				return err
+			}
 			packet := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDInteract)
 			packet = protocol.AppendVarInt(packet, target)
 			packet = protocol.AppendVarInt(packet, protocol.InteractActionAttack)
@@ -600,10 +624,48 @@ func (r *clientRuntime) tick(conn net.Conn, threshold int32, cfg clientConfig, m
 		if err := protocol.WritePacketWithCompression(conn, packet, threshold); err != nil {
 			return err
 		}
-		r.result.chats++
+		r.result.commands++
 	}
 	return nil
 }
+
+// sendInput 在输入位标志发生变化时发送 Player Input（原版客户端仅在变化时
+// 发送），首次调用也发送一次以声明初始输入状态。
+func (r *clientRuntime) sendInput(conn net.Conn, threshold int32, flags uint8) error {
+	if r.haveInput && flags == r.lastInput {
+		return nil
+	}
+	r.haveInput = true
+	r.lastInput = flags
+	packet := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDPlayerInput)
+	packet = append(packet, flags)
+	if err := protocol.WritePacketWithCompression(conn, packet, threshold); err != nil {
+		return err
+	}
+	return nil
+}
+
+// inputFlags 计算当前应上报的输入位标志：移动时按前进 + 可选疾跑/潜行，
+// 跳跃期间额外置起跳位（与真实客户端的按键状态一致）。
+func inputFlags(cfg clientConfig, move *movementState) uint8 {
+	var flags uint8
+	if cfg.moveInterval > 0 {
+		flags |= playerInputForward
+	}
+	if cfg.sneak {
+		// 原版按住潜行键会取消疾跑，两者不会同时为真。
+		flags |= protocol.PlayerInputShift
+	} else if cfg.sprint && cfg.moveInterval > 0 {
+		flags |= protocol.PlayerInputSprint
+	}
+	if move != nil && move.jumping {
+		flags |= protocol.PlayerInputJump
+	}
+	return flags
+}
+
+// playerInputForward 是 Player Input 位标志中的前进位。
+const playerInputForward = 0x01
 
 // encodeUnsignedChat 构造离线/未签名聊天消息（无签名 + 空确认窗口）。
 // 服务端在未建立聊天密钥链时按原版 Decoder.unsigned 分支接受该消息；
@@ -621,18 +683,21 @@ func encodeUnsignedChat(message string, now time.Time) []byte {
 }
 
 // nearestEntity 返回距离玩家最近且在 maxDistance 内的已追踪实体。
+// 实体 ID 0 是合法值，因此用显式 found 标志而不是 0 作为哨兵。
 func (r *clientRuntime) nearestEntity(x, y, z, maxDistance float64) (int32, bool) {
 	bestID := int32(0)
 	best := maxDistance * maxDistance
+	found := false
 	for id, entity := range r.entities {
 		dx, dy, dz := entity.x-x, entity.y-y, entity.z-z
 		distance := dx*dx + dy*dy + dz*dz
 		if distance <= best {
 			best = distance
 			bestID = id
+			found = true
 		}
 	}
-	return bestID, bestID != 0
+	return bestID, found
 }
 
 // parseAddEntity 解析 Add Entity 的实体 ID、坐标与类型，忽略 UUID 与速度。
@@ -706,7 +771,7 @@ func parseRemoveEntities(packet []byte, offset int) []int32 {
 	return ids
 }
 
-// movementState 维护模拟客户端的本地位置与随机漫游方向。
+// movementState 维护模拟客户端的本地位置、视线与随机漫游方向。
 // 每个客户端独立持有，不跨 goroutine 共享。
 type movementState struct {
 	x, y, z  float64
@@ -715,6 +780,15 @@ type movementState struct {
 	pitch    float32
 	havePos  bool
 	lastMove time.Time
+
+	// yawOffset 是视线相对行进方向的偏移（由 -rotate-interval 抖动产生）；
+	// yaw 总是“行进方向 + 偏移”，模拟边走边看向前方而不是斜着平移。
+	yawOffset float32
+
+	// 上一次发送的朝向，用于选择 Position 还是 Position and Rotation。
+	sentYaw      float32
+	sentPitch    float32
+	haveSentLook bool
 
 	verticalVelocity float64
 	jumping          bool
@@ -732,6 +806,13 @@ type movementState struct {
 	originSet  bool
 }
 
+// tickDuration 是原版客户端的 tick 间隔（20 tick/秒）。
+const tickDuration = 50 * time.Millisecond
+
+// maxCatchUpTicks 限制单个位置包最多补算的 tick 数：读循环被高频广播阻塞后
+// 一次性跳跃过远会被服务器当超速拉回，限制后速度误差与拉回风险都变低。
+const maxCatchUpTicks = 4
+
 func newMovementState(random bool, radius float64, turnInterval time.Duration, seed int64) *movementState {
 	m := &movementState{
 		random:       random,
@@ -739,8 +820,54 @@ func newMovementState(random bool, radius float64, turnInterval time.Duration, s
 		turnInterval: turnInterval,
 		rng:          rand.New(rand.NewSource(seed)),
 	}
-	m.dirX, m.dirZ = m.randomDirection()
+	if random {
+		m.dirX, m.dirZ = m.randomDirection()
+	} else {
+		// 非随机模式沿 +X 直线前进（保持历史基线）。
+		m.dirX, m.dirZ = 1, 0
+	}
+	m.refreshLook()
 	return m
+}
+
+// seedDirection 用给定基准角确定初始行进方向。压测器按客户端序号把出发
+// 方向均匀铺在圆周上，叠加小幅抖动，保证每个玩家朝不同方向出发。
+// 非随机模式忽略该参数，仍沿 +X 前进。
+func (m *movementState) seedDirection(baseAngle float64) {
+	if !m.random {
+		m.dirX, m.dirZ = 1, 0
+	} else {
+		angle := baseAngle + (m.rng.Float64()-0.5)*(math.Pi/8)
+		m.dirX, m.dirZ = math.Cos(angle), math.Sin(angle)
+	}
+	m.yawOffset = 0
+	m.refreshLook()
+}
+
+// refreshLook 根据行进方向与视角偏移重算 yaw。
+func (m *movementState) refreshLook() {
+	m.yaw = wrapYaw(m.headingYaw() + m.yawOffset)
+}
+
+// headingYaw 返回当前行进方向对应的原版 yaw（度）。原版 yaw 0 朝 +Z、
+// 90 朝 -X，因此水平位移与 yaw 的关系是 dx = -sin(yaw)、dz = cos(yaw)。
+func (m *movementState) headingYaw() float32 {
+	return wrapYaw(float32(math.Atan2(-m.dirX, m.dirZ) * 180 / math.Pi))
+}
+
+// wrapYaw 把 yaw 归一化到 [-180, 180)，与原版 Entity.setYRot 的值域一致。
+func wrapYaw(yaw float32) float32 {
+	if math.IsNaN(float64(yaw)) || math.IsInf(float64(yaw), 0) {
+		return 0
+	}
+	if yaw >= 180 || yaw < -180 {
+		wrapped := float32(math.Mod(float64(yaw)+180, 360))
+		if wrapped < 0 {
+			wrapped += 360
+		}
+		yaw = wrapped - 180
+	}
+	return yaw
 }
 
 // setPosition 更新服务端确认的位置。corrected 表示这是服务器回拉/传送；
@@ -759,6 +886,19 @@ func (m *movementState) setPosition(x, y, z float64, corrected bool) {
 	if corrected {
 		m.nextTurn = time.Time{}
 	}
+}
+
+// resetAfterRespawn 清除位置状态：重生后的落点由服务器随后下发的
+// Synchronize Player Pos 决定，在此之前不发移动包，避免沿用死亡坐标。
+func (m *movementState) resetAfterRespawn() {
+	m.havePos = false
+	m.haveSentLook = false
+	m.jumping = false
+	m.onGround = false
+	m.verticalVelocity = 0
+	m.lastMove = time.Time{}
+	m.nextTurn = time.Time{}
+	m.originSet = false
 }
 
 func (m *movementState) randomDirection() (float64, float64) {
@@ -792,6 +932,7 @@ func (m *movementState) scheduleTurn(now time.Time) {
 // step 计算下一个水平位移；不修改位置，便于测试边界行为。
 func (m *movementState) step(now time.Time, delta float64) (float64, float64) {
 	if !m.random {
+		m.refreshLook()
 		return delta, 0
 	}
 	if m.nextTurn.IsZero() || !now.Before(m.nextTurn) {
@@ -808,29 +949,75 @@ func (m *movementState) step(now time.Time, delta float64) (float64, float64) {
 			dx, dz = m.dirX*delta, m.dirZ*delta
 		}
 	}
+	// 换向/回撤后立即把视线对准新的行进方向。
+	m.refreshLook()
 	return dx, dz
 }
 
-// maybeMove 按 moveInterval 周期发送 Player Position。
-func (m *movementState) maybeMove(conn net.Conn, threshold int32, moveInterval time.Duration, delta float64) error {
-	if moveInterval <= 0 || !m.havePos || time.Since(m.lastMove) < moveInterval {
+// maybeMove 按 moveInterval 周期推进移动并发送位置包。
+// perTick 是单个 tick 的位移（速度 / 20）；实际推进的 tick 数按距离上次发包的
+// 真实时间折算，因此读循环被高频广播拖慢时移动速度仍然接近 -speed。
+func (m *movementState) maybeMove(conn net.Conn, threshold int32, moveInterval time.Duration, perTick float64) error {
+	if moveInterval <= 0 || !m.havePos {
 		return nil
 	}
-	m.lastMove = time.Now()
-	dx, dz := m.step(m.lastMove, delta)
-	m.x += dx
-	m.z += dz
-	m.advanceVertical()
-	packet := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDPlayerPosition)
+	now := time.Now()
+	if !m.lastMove.IsZero() && now.Sub(m.lastMove) < moveInterval {
+		return nil
+	}
+	ticks := 1
+	if !m.lastMove.IsZero() {
+		ticks = int(now.Sub(m.lastMove) / tickDuration)
+		if ticks < 1 {
+			ticks = 1
+		} else if ticks > maxCatchUpTicks {
+			ticks = maxCatchUpTicks
+		}
+	}
+	m.lastMove = now
+	for i := 0; i < ticks; i++ {
+		dx, dz := m.step(now, perTick)
+		m.x += dx
+		m.z += dz
+		m.advanceVertical()
+	}
+	return m.sendPosition(conn, threshold)
+}
+
+// sendPosition 发送位置包：朝向变化时使用 Position and Rotation（真实客户端
+// 边走边看时会发这个包），否则只发更小的 Position 包。
+func (m *movementState) sendPosition(conn net.Conn, threshold int32) error {
+	looked := m.haveSentLook && m.sentYaw == m.yaw && m.sentPitch == m.pitch
+	packetID := int32(protocol.PlayServerboundPacketIDPlayerPosition)
+	if !looked {
+		packetID = protocol.PlayServerboundPacketIDPlayerPositionRotation
+	}
+	packet := protocol.AppendVarInt(nil, packetID)
 	packet = protocol.AppendFloat64(packet, m.x)
 	packet = protocol.AppendFloat64(packet, m.y)
 	packet = protocol.AppendFloat64(packet, m.z)
+	if !looked {
+		packet = protocol.AppendFloat32(packet, m.yaw)
+		packet = protocol.AppendFloat32(packet, m.pitch)
+	}
 	if m.onGround && !m.jumping {
 		packet = append(packet, 0x01)
 	} else {
 		packet = append(packet, 0x00)
 	}
-	return protocol.WritePacketWithCompression(conn, packet, threshold)
+	if err := protocol.WritePacketWithCompression(conn, packet, threshold); err != nil {
+		return err
+	}
+	m.sentYaw, m.sentPitch, m.haveSentLook = m.yaw, m.pitch, true
+	return nil
+}
+
+// stepMovement 按配置推进并发送移动；死亡后暂停，避免“尸体”继续游走。
+func (r *clientRuntime) stepMovement(conn net.Conn, threshold int32, cfg clientConfig, move *movementState) error {
+	if r.dead {
+		return nil
+	}
+	return move.maybeMove(conn, threshold, cfg.moveInterval, cfg.speed/20)
 }
 
 // startJump 开始一次近似原版跳跃弧线（初速度 0.42、重力 0.08、阻力 0.98）。
