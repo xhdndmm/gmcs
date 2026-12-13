@@ -6,8 +6,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net"
 	"time"
@@ -246,99 +244,14 @@ func (s *Server) serveClient(conn net.Conn) {
 	case 1:
 		s.handleStatus(conn)
 	case 2:
+		if handshake.ProtocolVersion != supportedProtocolVersion {
+			s.rejectUnsupportedProtocol(conn, handshake.ProtocolVersion)
+			return
+		}
 		sess := newSession(s, conn, handshake.ProtocolVersion)
 		sess.preAuth = lease
 		sess.run()
 	default:
 		return
 	}
-}
-
-func (s *Server) handleStatus(conn net.Conn) {
-	request, err := protocol.ReadPacket(conn)
-	if err != nil {
-		return
-	}
-	requestID, requestSize, err := protocol.DecodeVarInt(request)
-	if err != nil || requestID != 0 || requestSize != len(request) {
-		return
-	}
-
-	s.mu.Lock()
-	online := len(s.players)
-	s.mu.Unlock()
-
-	status, err := json.Marshal(struct {
-		Version struct {
-			Name     string `json:"name"`
-			Protocol int32  `json:"protocol"`
-		} `json:"version"`
-		Players struct {
-			Max    int `json:"max"`
-			Online int `json:"online"`
-		} `json:"players"`
-		Description struct {
-			Text string `json:"text"`
-		} `json:"description"`
-		// EnforcesSecureChat = true 时客户端把服务器标记为“强制安全档案”
-		// （去掉服务器列表的“未验证”警告）；正版模式且未关闭强制安全档案时为 true。
-		EnforcesSecureChat bool `json:"enforcesSecureChat"`
-		PreviewsChat       bool `json:"previewsChat"`
-	}{
-		Version: struct {
-			Name     string `json:"name"`
-			Protocol int32  `json:"protocol"`
-		}{Name: s.config.VersionName, Protocol: s.config.ProtocolVersion},
-		Players: struct {
-			Max    int `json:"max"`
-			Online int `json:"online"`
-		}{Max: s.config.MaxPlayers, Online: online},
-		Description: struct {
-			Text string `json:"text"`
-		}{Text: s.config.MOTD},
-		EnforcesSecureChat: s.secureProfileEnforced(),
-	})
-	if err != nil {
-		return
-	}
-	response := protocol.AppendVarInt(nil, 0)
-	response = protocol.AppendVarInt(response, int32(len(status)))
-	response = append(response, status...)
-	_ = conn.SetWriteDeadline(time.Now().Add(sessionWriteTimeout))
-	if err := protocol.WritePacket(conn, response); err != nil {
-		return
-	}
-
-	ping, err := protocol.ReadPacket(conn)
-	if err != nil {
-		return
-	}
-	pingID, pingIDSize, err := protocol.DecodeVarInt(ping)
-	if err != nil || pingID != 1 || len(ping)-pingIDSize != 8 {
-		return
-	}
-	pong := protocol.AppendVarInt(nil, 1)
-	pong = append(pong, ping[pingIDSize:]...)
-	_ = conn.SetWriteDeadline(time.Now().Add(sessionWriteTimeout))
-	_ = protocol.WritePacket(conn, pong)
-}
-
-func DecodeStatusResponse(packet []byte) (string, error) {
-	packetID, offset, err := protocol.DecodeVarInt(packet)
-	if err != nil || packetID != 0 {
-		return "", fmt.Errorf("invalid status response packet ID")
-	}
-	length, offset, err := decodeLength(packet, offset)
-	if err != nil || length < 0 || int(length) != len(packet)-offset {
-		return "", fmt.Errorf("invalid status response string length")
-	}
-	return string(packet[offset:]), nil
-}
-
-func decodeLength(packet []byte, offset int) (int32, int, error) {
-	length, size, err := protocol.DecodeVarInt(packet[offset:])
-	if err != nil {
-		return 0, offset, err
-	}
-	return length, offset + size, nil
 }
