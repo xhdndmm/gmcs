@@ -768,8 +768,12 @@ func fishingTreasureEnchantCandidates(itemID int32) []int32 {
 	return candidates
 }
 
-// enchantFishingTreasure 近似原版 enchant_randomly：从候选池随机选择一条
-// 附魔，等级 1..max（附魔注册表未暴露 min_level，按最小等级 1 处理）。
+// enchantFishingTreasure 生成宝藏附魔。弓/鱼竿使用原版
+// enchant_randomly：从 supported_items 命中的非诅咒附魔中随机选择一条，
+// 等级在 1..max 之间（附魔注册表未暴露 min_level，按最小等级 1 处理）。
+// 附魔书在原版宝藏表中使用 enchant_with_levels（5–17 级）；注册表没有
+// 附魔能力/权重/min_level，无法逐项复刻附魔台选择，这里用等级预算近似
+// 单条附魔的等级，仍保证不超过该附魔的 max_level。
 func (s *Server) enchantFishingTreasure(stack *item.Stack) {
 	candidates := fishingTreasureEnchantCandidates(stack.ItemID)
 	if len(candidates) == 0 {
@@ -781,8 +785,29 @@ func (s *Server) enchantFishingTreasure(stack *item.Stack) {
 		maxLevel = 1
 	}
 	level := int32(1)
-	if maxLevel > 1 {
+	if registry.HasStoredEnchantments(stack.ItemID) {
+		level = s.fishingBookEnchantLevel(maxLevel)
+	} else if maxLevel > 1 {
 		level += int32(s.nextInt(int(maxLevel)))
 	}
 	stack.Enchantments = []item.EnchantmentEntry{{ID: id, Level: level}}
+}
+
+// fishingBookEnchantLevel 近似原版 EnchantWithLevelsFunction：先按
+// [5,17] 抽取附魔等级预算，再叠加两次 nextInt(level/4+1)（对应
+// EnchantmentHelper.getEnchantmentCost 的随机加成），最后按预算的四分之一加一
+// 估计单条附魔等级。原版还可能生成多条附魔；gmcs 仍只生成一条，避免在
+// 缺少 min_level/weight/enchantability 数据时伪造附魔台逐项选择。
+func (s *Server) fishingBookEnchantLevel(maxLevel int32) int32 {
+	budget := 5 + s.nextInt(13)
+	budget += s.nextInt(budget/4 + 1)
+	budget += s.nextInt(budget/4 + 1)
+	cap := 1 + budget/4
+	if int(maxLevel) < cap {
+		cap = int(maxLevel)
+	}
+	if cap < 1 {
+		cap = 1
+	}
+	return int32(1 + s.nextInt(cap))
 }

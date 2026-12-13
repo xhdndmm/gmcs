@@ -6,7 +6,6 @@ package server
 
 import (
 	"fmt"
-	"log/slog"
 	"time"
 	"unicode/utf8"
 
@@ -17,16 +16,14 @@ import (
 
 // 使用物品（Use Item，serverbound 0x40）：进食、弓蓄力与盾牌格挡。
 //
-// 与原版一致的 1.6 秒（32 tick）进食过程：首次使用开始进食，达到时长后
-// 结算（消耗物品并应用饥饿/生命恢复）；收到 Player Action 的释放动作
-// （release_use_item）时取消。进度检查在读循环中按到达的数据包执行——
-// 客户端每 tick 发送 Client Tick End，因此实际接近逐 tick 检查。
+// 与原版一致的默认 1.6 秒（32 tick）进食过程（干海带 0.8 秒、蜂蜜瓶
+// 2.0 秒等由 foodConsumeProfiles 覆盖）：首次使用开始进食，达到时长后
+// 结算（消耗物品并应用饥饿/生命恢复及 on_consume_effects）；收到 Player
+// Action 的释放动作（release_use_item）时取消。进度检查在读循环中按到达的
+// 数据包执行——客户端每 tick 发送 Client Tick End，因此实际接近逐 tick 检查。
 // 不实现进食粒子/音效（客户端本地播放）。
 //
 // hand：0 = 主手（选中的快捷栏槽位），1 = 副手。弓与盾牌可来自任一手。
-
-// eatDuration 是进食时长（原版 1.6 秒）。
-const eatDuration = 1600 * time.Millisecond
 
 // playServerboundPacketIDEditBook 是 Edit Book（serverbound）的包 ID。
 // 1.21.11（协议 774）包表为 0x17（0x16 是 Debug Subscription Request）；
@@ -336,7 +333,7 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		}
 	}
 
-	// 药水、牛奶与金苹果也复用 1.6 秒使用过程；药水即使饥饿/生命已满也可饮用。
+	// 药水、牛奶与金苹果也复用 consumable 使用过程；药水即使饥饿/生命已满也可饮用。
 	consumable := name == "minecraft:potion" || name == "minecraft:milk_bucket" ||
 		name == "minecraft:honey_bottle" || name == "minecraft:ominous_bottle" ||
 		name == "minecraft:chorus_fruit" ||
@@ -356,31 +353,9 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 	s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 }
 
-// beginEating 开始一次进食；deadline 为完成时刻。字段受 useMu 保护。
-func (s *session) beginEating(slot int, itemID int32) {
-	s.beginEatingAt(slot, itemID, time.Now().Add(eatDuration))
-}
-
-// beginEatingAt 以指定完成时刻开始进食（测试可绕过 1.6 秒等待）。
-func (s *session) beginEatingAt(slot int, itemID int32, deadline time.Time) {
-	s.useMu.Lock()
-	s.eating = true
-	s.eatingSlot = slot
-	s.eatingItemID = itemID
-	s.eatDeadline = deadline
-	s.useMu.Unlock()
-}
-
-// isEating 返回是否正在进行进食（并发安全）。
-func (s *session) isEating() bool {
-	s.useMu.Lock()
-	defer s.useMu.Unlock()
-	return s.eating
-}
-
-// replaceGlassBottleWith 把手中的玻璃瓶换成 itemName（龙之吐息/蜂蜜瓶）：
-// 只剩 1 个时直接替换槽位，多个时减少 1 个并把产物放入物品栏，物品栏满时
-// 掉落到玩家脚下。仅由会话读循环使用。
+// replaceGlassBottleWith 把手中的容器换成 itemName（龙之吐息/蜂蜜瓶/鱼桶
+// 的 use_remainder）：只剩 1 个时直接替换槽位，多个时减少 1 个并把产物
+// 放入物品栏，物品栏满时掉落到玩家脚下。仅由会话读循环使用。
 func (s *session) replaceGlassBottleWith(slot int, itemName string) {
 	product, err := item.FromName(itemName, 1)
 	if err != nil {
@@ -415,17 +390,6 @@ func (s *session) replaceConsumedWith(slot int, name string) {
 	}
 	s.inventory.Set(slot, item.Empty())
 	s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), item.Empty().AppendSlot(nil)))
-}
-
-// updateEating 由读循环在每个数据包后调用：到时完成进食。
-func (s *session) updateEating() {
-	s.useMu.Lock()
-	due := s.eating && !time.Now().Before(s.eatDeadline)
-	s.useMu.Unlock()
-	if !due {
-		return
-	}
-	s.completeEating()
 }
 
 // startBundleUse 开始收纳袋长按取出的计时窗口（原版 BundleItem 的
@@ -503,142 +467,6 @@ func (s *session) updateBundleUseAt(now time.Time) {
 		s.bundleUseNext = now.Add(bundleUseInterval)
 	}
 	s.useMu.Unlock()
-}
-
-// completeEating 结算进食：消耗物品并应用饥饿/生命恢复，同步物品槽与状态。
-func (s *session) completeEating() {
-	s.useMu.Lock()
-	if !s.eating {
-		s.useMu.Unlock()
-		return
-	}
-	slot := s.eatingSlot
-	itemID := s.eatingItemID
-	s.eating = false
-	s.useMu.Unlock()
-	// 进食结束（完成或物品已不在手中）后清除 living flags 的使用中位。
-	if s.server != nil {
-		s.server.syncLivingFlags(s)
-	}
-	stack := s.inventory.Get(slot)
-	if stack.IsEmpty() || stack.ItemID != itemID {
-		return // 物品已被移动/替换
-	}
-	name, _ := registry.ItemName(itemID)
-	switch name {
-	case "minecraft:potion":
-		potionID := stack.PotionID
-		if potionID > 0 {
-			for _, packet := range s.server.applyPotionEffects(s, registry.PotionEffectList(potionID-1)) {
-				s.tryWrite(packet)
-			}
-		}
-	case "minecraft:milk_bucket":
-		for _, packet := range s.clearEffects() {
-			s.tryWrite(packet)
-		}
-		s.replaceConsumedWith(slot, "minecraft:bucket")
-		// 原版 CriteriaTriggers.CONSUME_ITEM 在 finishUsingItem 消耗前触发。
-		advancementTriggerConsumeItem(s.server, s, stack)
-		health, food, saturation := s.healthStatus()
-		s.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
-		return
-	case "minecraft:honey_bottle":
-		if packet := s.removeEffect(registry.MobEffectPoison); packet != nil {
-			s.tryWrite(packet)
-		}
-		s.eatFoodAllowFull(stack.ItemID, true)
-		s.replaceConsumedWith(slot, "minecraft:glass_bottle")
-		advancementTriggerConsumeItem(s.server, s, stack)
-		return
-	case "minecraft:chorus_fruit":
-		// 原版紫颂果：食用后随机传送（最多 16 次尝试，16 格内），即使饥饿值
-		// 已满也可食用，并施加 1 秒物品冷却。
-		if !s.eatFoodAllowFull(stack.ItemID, true) {
-			return
-		}
-		if s.server != nil {
-			s.server.teleportChorusFruit(s)
-		}
-		s.chorusFruitCooldown.Store(chorusFruitCooldownTicks)
-		s.tryWrite(protocol.EncodeSetCooldown("minecraft:chorus_fruit", chorusFruitCooldownTicks))
-	case "minecraft:suspicious_stew":
-		// 原版可疑炖菜：食用后按 suspicious_stew_effects 组件逐条施加效果
-		//（等级 0、非环境效果）。组件缺失或损坏时仅正常食用。
-		if !s.eatFood(stack.ItemID) {
-			return
-		}
-		if stewEffects, ok := stack.SuspiciousStewEffects(); ok {
-			for _, effect := range stewEffects {
-				if packet := s.applyEffect(effect.Effect, effect.Duration, 0, false); packet != nil {
-					s.tryWrite(packet)
-				}
-			}
-		}
-	case "minecraft:ominous_bottle":
-		// 原版不祥之瓶：不祥之兆持续 120000 tick，等级来自
-		// ominous_bottle_amplifier（0–4）；组件损坏时按 0 级处理。
-		amplifier, ok := stack.OminousBottleAmplifier()
-		if !ok {
-			amplifier = 0
-		}
-		if packet := s.applyEffect(registry.MobEffectBadOmen, 120000, amplifier, false); packet != nil {
-			s.tryWrite(packet)
-		}
-		s.replaceConsumedWith(slot, "minecraft:glass_bottle")
-		advancementTriggerConsumeItem(s.server, s, stack)
-		return
-	default:
-		if name == "minecraft:golden_apple" || name == "minecraft:enchanted_golden_apple" {
-			// 金苹果即使饥饿值已满也可以食用；效果仍应结算。
-			s.eatFoodAllowFull(stack.ItemID, true)
-		} else if !s.eatFood(stack.ItemID) {
-			return // 不再是食物或已吃饱
-		}
-		if name == "minecraft:golden_apple" {
-			for _, packet := range s.server.applyPotionEffects(s, []registry.PotionEffect{
-				{ID: registry.MobEffectAbsorption, Duration: 2400, Amplifier: 0},
-				{ID: registry.MobEffectRegeneration, Duration: 100, Amplifier: 1},
-			}) {
-				s.tryWrite(packet)
-			}
-		} else if name == "minecraft:enchanted_golden_apple" {
-			for _, packet := range s.server.applyPotionEffects(s, []registry.PotionEffect{
-				{ID: registry.MobEffectAbsorption, Duration: 2400, Amplifier: 3},
-				{ID: registry.MobEffectRegeneration, Duration: 400, Amplifier: 1},
-				{ID: registry.MobEffectResistance, Duration: 6000, Amplifier: 0},
-				{ID: registry.MobEffectFireResistance, Duration: 6000, Amplifier: 0},
-			}) {
-				s.tryWrite(packet)
-			}
-		}
-	}
-	// 药水、炖菜、紫颂果与普通食物走到这里才实际扣除物品。先保存扣除前
-	// 的堆栈：触发器按原版语义使用消耗前堆栈，而奖励物品可能合并进当前槽位，
-	// 必须在写回消耗结果之后再求值，避免覆盖奖励。
-	consumed := stack
-	stack.Count--
-	if stack.Count <= 0 {
-		stack = item.Empty()
-	}
-	s.inventory.Set(slot, stack)
-	s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
-	health, food, saturation := s.healthStatus()
-	s.tryWrite(protocol.EncodeUpdateHealth(health, food, saturation))
-	advancementTriggerConsumeItem(s.server, s, consumed)
-	if name != "" {
-		slog.Debug("player consumed item", "name", s.name, "item", name)
-	}
-}
-
-// cancelEating 取消进行中的进食（释放动作/切换物品/死亡等）。
-func (s *session) cancelEating() {
-	s.useMu.Lock()
-	s.eating = false
-	s.useMu.Unlock()
-	if s.server != nil {
-		s.server.syncLivingFlags(s)
-	}
 }
 
 // cancelUseItem 取消全部使用状态（进食/刷拭/望远镜/弓蓄力/盾牌格挡/收纳袋长按）。
