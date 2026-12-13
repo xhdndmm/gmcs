@@ -99,7 +99,12 @@ type session struct {
 	// 物理路径，使用原子值避免竞争。
 	lastMoveYaw    atomic.Uint32
 	lastMoveYawSet atomic.Bool
-	clientInfo     protocol.ClientInformation
+	// clientInfo 是客户端最近一次 Client Information 上报的选项（stateMu 保护）。
+	clientInfo protocol.ClientInformation
+	// clientViewDistanceSet 表示客户端已经上报过 view_distance。gmcs 的
+	// 测试/极简客户端可能从不发送 Client Information；此时沿用服务端视距，
+	// 与原版“配置阶段必有 Client Information、默认视距 2”的路径区分开。
+	clientViewDistanceSet bool
 	// clientBrand 是客户端在 Custom Payload 的 minecraft:brand 通道上报的
 	// 品牌名（stateMu 保护）；空字符串表示尚未上报。1.21.11 原版服务端
 	// 监听器直接丢弃 Custom Payload，gmcs 记录该值仅供观察/测试，
@@ -461,6 +466,10 @@ type session struct {
 	// onGround 记录客户端上报的着地状态（原版 Player.onGround）：挖掘速度在
 	// 悬空时 ÷5（Player.getDestroySpeed）。
 	onGround bool
+	// horizontalCollision 记录移动包 flags 的 bit1（原版
+	// MovementFlags.hasHorizontalCollision / Entity.horizontalCollision）。
+	// 服务端玩家移动以客户端为准，该位只保存供状态查询与后续物理路径使用。
+	horizontalCollision bool
 
 	// 环境效果状态由服务器 Tick goroutine 推进；周期自动保存（后台
 	// goroutine）与 players.json 快照需要读取，因此用原子字段发布。

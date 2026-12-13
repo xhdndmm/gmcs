@@ -13,13 +13,18 @@ import "fmt"
 //   - Custom Payload / Plugin Message（Configuration 0x02、Play 0x15）
 //   - Ping Request（Play 0x25）与对应的 Clientbound Pong Response（0x3C）
 //   - Player Abilities（Play 0x27）
+//   - Set Player Movement Flags / Status Only（Play 0x20）
+//   - Spectate / Teleport to Entity（Play 0x3D）
+//   - 带签名 Chat Command 的确认窗口（Play 0x07）
 //
 // 包 ID 取自 1.21.11 官方数据生成器报告 packets.json 的
 // configuration.serverbound / play.serverbound（与 gmcs 现有包 ID 表一致）。
 // 字段布局与语义来自 1.21.11 服务端反编译：
 // ServerboundSelectBundleItemPacket、ServerboundChatAckPacket、
 // ServerboundCustomPayloadPacket / BrandPayload、ServerboundPingRequestPacket、
-// ServerboundPlayerAbilitiesPacket 及对应 handle* 方法。
+// ServerboundPlayerAbilitiesPacket、ServerboundMovePlayerPacket$StatusOnly、
+// ServerboundTeleportToEntityPacket、ServerboundChatCommandSignedPacket
+// （ArgumentSignatures + LastSeenMessages$Update）及对应 handle* 方法。
 
 const (
 	// ConfigServerboundPacketIDPluginMessage 是配置阶段的 Custom Payload（0x02）。
@@ -34,6 +39,9 @@ const (
 	PlayServerboundPacketIDPingRequest = 0x25
 	// PlayServerboundPacketIDPlayerAbilities 是 Serverbound Player Abilities（0x27）。
 	PlayServerboundPacketIDPlayerAbilities = 0x27
+	// PlayServerboundPacketIDSpectate 是 Spectate（原版
+	// ServerboundTeleportToEntityPacket，Play 0x3D）。
+	PlayServerboundPacketIDSpectate = 0x3D
 
 	// PlayPacketIDPongResponse 是 Ping Request 的响应（clientbound 0x3C）。
 	PlayPacketIDPongResponse = 0x3C
@@ -171,4 +179,150 @@ func ParsePlayerAbilities(packet []byte) (flying bool, err error) {
 		return false, fmt.Errorf("player abilities has %d trailing bytes", len(packet)-offset)
 	}
 	return flying, nil
+}
+
+// PlayerMovementFlags 是 1.21.11 移动包末尾 flags 字节的位定义。
+// 原版 ServerboundMovePlayerPacket.MovementFlags 是 u8 bitflags：
+// bit0 = onGround，bit1 = hasHorizontalCollision；0x1D–0x1F 与 0x20 共用同一布局。
+type PlayerMovementFlags struct {
+	// OnGround 对应原版 MovementFlags.onGround。
+	OnGround bool
+	// HorizontalCollision 对应原版 MovementFlags.hasHorizontalCollision。
+	HorizontalCollision bool
+}
+
+// ParsePlayerMovementFlags 解析 Set Player Movement Flags / Status Only（0x20）。
+// 该包只含一个 flags 字节：原版 ServerboundMovePlayerPacket$StatusOnly 在玩家
+// 没有位移/转向但仍需更新着地或水平碰撞状态时发送，服务端
+// handleMovePlayer 把它写入 ServerPlayer（Entity.setOnGroundWithMovement）。
+func ParsePlayerMovementFlags(packet []byte) (PlayerMovementFlags, error) {
+	var flags PlayerMovementFlags
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayServerboundPacketIDPlayerMovementFlags {
+		return flags, fmt.Errorf("invalid player movement flags packet")
+	}
+	if len(packet)-offset != 1 {
+		return flags, fmt.Errorf("player movement flags payload size %d, want 1", len(packet)-offset)
+	}
+	raw := packet[offset]
+	flags.OnGround = raw&0x01 != 0
+	flags.HorizontalCollision = raw&0x02 != 0
+	return flags, nil
+}
+
+// ParseSpectate 解析 Spectate（原版 ServerboundTeleportToEntityPacket，0x3D）：
+// 目标实体的 UUID。原版 handleTeleportToEntityPacket 只在玩家处于旁观模式时
+// 按 UUID 在已加载实体中查找目标并传送，找不到则静默忽略。
+func ParseSpectate(packet []byte) (target [16]byte, err error) {
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayServerboundPacketIDSpectate {
+		return target, fmt.Errorf("invalid spectate packet")
+	}
+	if len(packet)-offset != 16 {
+		return target, fmt.Errorf("spectate target size %d, want 16", len(packet)-offset)
+	}
+	copy(target[:], packet[offset:])
+	return target, nil
+}
+
+// MaxSignedChatCommandArgumentSignatures 是原版 ArgumentSignatures 解码时的
+// 列表上限；每个参数签名固定 256 字节。
+const MaxSignedChatCommandArgumentSignatures = 8
+
+// signedChatCommandArgumentNameBytes 是参数名长度上限的字节近似值：
+// 原版 ArgumentSignatures.Entry 使用 readUtf(16)（16 个 UTF-16 code unit），
+// 这里按每 code unit 最多 4 字节的上界拒绝明显超长的名称，避免无界分配。
+const signedChatCommandArgumentNameBytes = 16 * 4
+
+// SignedChatCommandArgument 是带签名命令的一个参数签名。
+type SignedChatCommandArgument struct {
+	// Name 是 Brigadier 参数名（原版 readUtf(16)）。
+	Name string
+	// Signature 是 256 字节参数签名（MessageSignature）。
+	Signature []byte
+}
+
+// SignedChatCommand 是 Serverbound Chat Command Signed（0x07）的解析结果。
+// 布局对照 1.21.11 ServerboundChatCommandSignedPacket：
+//
+//	String command、Instant timestamp（i64）、long salt、
+//	ArgumentSignatures（VarInt count + 每个 name/256 字节签名）、
+//	LastSeenMessages.Update（VarInt offset + 3 字节 acknowledged + i8 checksum）。
+type SignedChatCommand struct {
+	// Command 是命令文本（与无签名变体一致，客户端通常保留前导 '/'）。
+	Command string
+	// Timestamp 是 Unix 毫秒时间戳。
+	Timestamp int64
+	// Salt 是签名盐。
+	Salt int64
+	// ArgumentSignatures 是客户端为命令参数提交的签名。
+	ArgumentSignatures []SignedChatCommandArgument
+	// LastSeenOffset 是消息确认窗口偏移（原版 LastSeenMessages.Update.offset）。
+	LastSeenOffset int32
+	// LastSeenAcknowledged 是 3 字节确认位图（小端位序）。
+	LastSeenAcknowledged [3]byte
+	// LastSeenChecksum 是确认窗口校验和（原版 Update.checksum）。
+	LastSeenChecksum uint8
+}
+
+// ParseSignedChatCommand 解析带签名的 Chat Command（0x07）。
+//
+// 命令参数签名仍不参与校验（gmcs 已知限制，见 docs/TODO.md §2.2.5）；
+// 这里完整读出参数签名与消息确认窗口，供上层落地 LastSeenMessages 状态。
+// 命令文本上限与无签名变体一致（maxChatCommandLength）。
+func ParseSignedChatCommand(packet []byte) (SignedChatCommand, error) {
+	var command SignedChatCommand
+	packetID, offset, err := DecodeVarInt(packet)
+	if err != nil || packetID != PlayServerboundPacketIDChatCommandSigned {
+		return command, fmt.Errorf("invalid signed chat command packet")
+	}
+	if command.Command, offset, err = readStringAt(packet, offset); err != nil {
+		return command, fmt.Errorf("signed chat command text: %w", err)
+	}
+	if len(command.Command) == 0 || len(command.Command) > maxChatCommandLength {
+		return command, fmt.Errorf("signed chat command length %d out of range", len(command.Command))
+	}
+	if command.Timestamp, offset, err = DecodeInt64(packet, offset); err != nil {
+		return command, fmt.Errorf("signed chat command timestamp: %w", err)
+	}
+	if command.Salt, offset, err = DecodeInt64(packet, offset); err != nil {
+		return command, fmt.Errorf("signed chat command salt: %w", err)
+	}
+	count, after, err := decodeVarIntAt(packet, offset)
+	if err != nil {
+		return command, fmt.Errorf("signed chat command signature count: %w", err)
+	}
+	offset = after
+	if count < 0 || count > MaxSignedChatCommandArgumentSignatures {
+		return command, fmt.Errorf("signed chat command has %d argument signatures", count)
+	}
+	command.ArgumentSignatures = make([]SignedChatCommandArgument, 0, count)
+	for i := int32(0); i < count; i++ {
+		var argument SignedChatCommandArgument
+		if argument.Name, offset, err = readStringAt(packet, offset); err != nil {
+			return command, fmt.Errorf("signed chat command argument %d name: %w", i, err)
+		}
+		if len(argument.Name) > signedChatCommandArgumentNameBytes {
+			return command, fmt.Errorf("signed chat command argument %d name too long", i)
+		}
+		if len(packet)-offset < MaxChatSignatureLength {
+			return command, fmt.Errorf("signed chat command argument %d signature truncated", i)
+		}
+		argument.Signature = append([]byte(nil), packet[offset:offset+MaxChatSignatureLength]...)
+		offset += MaxChatSignatureLength
+		command.ArgumentSignatures = append(command.ArgumentSignatures, argument)
+	}
+	if command.LastSeenOffset, offset, err = decodeVarIntAt(packet, offset); err != nil {
+		return command, fmt.Errorf("signed chat command last seen offset: %w", err)
+	}
+	if len(packet)-offset < 4 {
+		return command, fmt.Errorf("signed chat command last seen update truncated")
+	}
+	copy(command.LastSeenAcknowledged[:], packet[offset:offset+3])
+	command.LastSeenChecksum = packet[offset+3]
+	offset += 4
+	if offset != len(packet) {
+		return command, fmt.Errorf("signed chat command has %d trailing bytes", len(packet)-offset)
+	}
+	return command, nil
 }

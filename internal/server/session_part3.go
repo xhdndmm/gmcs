@@ -382,7 +382,7 @@ func (s *session) playReadLoop() {
 				// 会话被拒绝（公钥非法或密钥降级）：可能已经断开连接。
 				return
 			}
-		case protocol.PlayServerboundPacketIDChatCommand, protocol.PlayServerboundPacketIDChatCommandSigned:
+		case protocol.PlayServerboundPacketIDChatCommand:
 			if !s.chatBudget.allow(time.Now(), chatRate, chatBurst) {
 				continue // 命令洪泛：与聊天同桶限流
 			}
@@ -392,6 +392,23 @@ func (s *session) playReadLoop() {
 				continue
 			}
 			s.server.handleCommand(s, command)
+		case protocol.PlayServerboundPacketIDChatCommandSigned:
+			if !s.chatBudget.allow(time.Now(), chatRate, chatBurst) {
+				continue // 命令洪泛：与聊天同桶限流
+			}
+			command, err := protocol.ParseSignedChatCommand(packet)
+			if err != nil {
+				slog.Debug("malformed signed chat command", "name", s.name, "error", err)
+				continue
+			}
+			// 原版 handleChatCommand：先应用 LastSeenMessages.Update，失败按
+			// chat_validation_failed 断开；命令参数签名仍未校验（已知限制）。
+			if err := s.applySignedChatCommandLastSeen(command); err != nil {
+				slog.Info("signed command chat validation failed", "name", s.name, "error", err)
+				s.kickWithComponent("multiplayer.disconnect.chat_validation_failed")
+				return
+			}
+			s.server.handleCommand(s, command.Command)
 		case protocol.PlayServerboundPacketIDTabComplete:
 			if !s.tabBudget.allow(time.Now(), tabRate, tabBurst) {
 				continue // 补全洪泛（每次请求都会构造并发送命令树响应）
@@ -484,6 +501,11 @@ func (s *session) playReadLoop() {
 			s.setPlayerOnGround(onGround)
 			s.setPlayerRotation(yaw, pitch)
 			s.server.broadcastPlayerMove(s)
+		case protocol.PlayServerboundPacketIDPlayerMovementFlags:
+			// 0x20 只含 MovementFlags 字节（原版 ServerboundMovePlayerPacket$StatusOnly）。
+			if flags, err := protocol.ParsePlayerMovementFlags(packet); err == nil {
+				s.setPlayerMovementFlags(flags.OnGround, flags.HorizontalCollision)
+			}
 		case protocol.PlayServerboundPacketIDPlayerAction:
 			action, err := protocol.ParsePlayerAction(packet)
 			if err != nil {
@@ -539,6 +561,10 @@ func (s *session) playReadLoop() {
 			}
 			if hand, err := protocol.ParseSwingArm(packet); err == nil {
 				s.server.broadcastSwing(s, hand)
+			}
+		case protocol.PlayServerboundPacketIDSpectate:
+			if target, err := protocol.ParseSpectate(packet); err == nil {
+				s.handleSpectate(target)
 			}
 		case protocol.PlayServerboundPacketIDSelectTrade:
 			if index, err := protocol.ParseSelectTrade(packet); err == nil {
@@ -658,7 +684,7 @@ func (s *session) playReadLoop() {
 			}
 		case playServerboundPacketIDPlayerCommand:
 			if entityID, action, data, err := parseServerboundPlayerCommand(packet); err == nil {
-				s.server.handlePlayerCommand(s, entityID, action, data)
+				s.handlePlayerCommandPacket(entityID, action, data)
 			}
 		case protocol.PlayServerboundPacketIDMoveVehicle:
 			if move, err := protocol.ParseMoveVehicle(packet); err == nil {
@@ -699,12 +725,25 @@ func (s *session) playReadLoop() {
 			s.handleCustomPayload(packet)
 		case protocol.PlayServerboundPacketIDClientInformation:
 			if info, err := protocol.ParseClientInformation(packet); err == nil {
+				oldDistance := s.viewDistance()
 				oldInfo := s.setClientInfo(info)
 				// 皮肤层掩码变化时同步给同维度附近玩家（Entity Metadata 索引 16）。
 				if oldInfo.SkinParts != info.SkinParts {
 					x, _, z, _, _ := s.playerPosition()
 					s.server.writeToNearbyPlayers(
 						protocol.EncodeEntityMetadataSkinParts(s.entityID, info.SkinParts), s.dimensionID(), x, z, s)
+				}
+				// view_distance 变化：原版 ChunkMap 在下一 tick 按
+				// clamp(requestedViewDistance, 2, serverViewDistance) 重算
+				// 玩家区块跟踪范围。这里立即用当前中心重排区块队列，缩小视距
+				// 时同时 Forget 掉旧范围外的区块。
+				if s.isJoined() && s.viewDistance() != oldDistance {
+					center := s.chunkCenter()
+					if err := s.syncChunks(center.X, center.Z); err != nil {
+						slog.Debug("chunk view distance resync failed", "name", s.name, "error", err)
+						_ = s.conn.Close()
+						return
+					}
 				}
 			}
 		default:
@@ -971,11 +1010,55 @@ func (s *session) setClientInfo(info protocol.ClientInformation) protocol.Client
 	s.stateMu.Lock()
 	old := s.clientInfo
 	s.clientInfo = info
+	s.clientViewDistanceSet = true
 	s.stateMu.Unlock()
 	if oldArm, newArm := playerMainHandArm(old), playerMainHandArm(info); oldArm != newArm {
 		s.broadcastMainHand(newArm)
 	}
 	return old
+}
+
+// chunkViewDistance 返回区块发送使用的有效视距。
+//
+// 原版 ServerPlayer.updateOptions 保存 requestedViewDistance，ChunkMap.b(player)
+// 使用 clamp(requestedViewDistance, 2, serverViewDistance) 作为玩家的区块跟踪
+// 半径（Client Information 变化后由 ChunkMap 下一 tick 重算）。gmcs 的
+// 测试/极简客户端可能从未发送 Client Information，此时沿用服务端视距；
+// 服务端视距本身小于 2 的测试配置保持原值（原版 ChunkMap 在构造时把服务端
+// 视距钳到 2..32，gmcs 没有这层常量）。
+func (s *session) chunkViewDistance() int {
+	s.stateMu.Lock()
+	reported := int(s.clientInfo.ViewDistance)
+	reportedSet := s.clientViewDistanceSet
+	s.stateMu.Unlock()
+	// 直接构造 clientInfo 的测试/嵌入方没有经过 setClientInfo；非零视距
+	// 视为已上报（真实客户端的 view_distance 最小为 2，0 只会是未初始化）。
+	if !reportedSet && reported != 0 {
+		reportedSet = true
+	}
+	serverViewDistance := s.server.config.ViewDistance
+	if !reportedSet || serverViewDistance < 2 {
+		return serverViewDistance
+	}
+	return min(serverViewDistance, max(2, reported))
+}
+
+// setPlayerMovementFlags 记录移动状态包上报的 flags 位（原版
+// ServerboundMovePlayerPacket.MovementFlags → Entity.setOnGroundWithMovement）。
+// onGround 与位置包共用同一字段；horizontalCollision 只保存供查询。
+func (s *session) setPlayerMovementFlags(onGround, horizontalCollision bool) {
+	s.stateMu.Lock()
+	s.onGround = onGround
+	s.horizontalCollision = horizontalCollision
+	s.stateMu.Unlock()
+}
+
+// playerHorizontalCollision 返回最近一次移动 flags 的水平碰撞位。
+func (s *session) playerHorizontalCollision() bool {
+	s.stateMu.Lock()
+	collision := s.horizontalCollision
+	s.stateMu.Unlock()
+	return collision
 }
 
 // handlePlayerAbilities 结算 Serverbound Player Abilities（0x27）的飞行切换。
@@ -988,6 +1071,45 @@ func (s *session) handlePlayerAbilities(flying bool) {
 	mode := s.gameModeID()
 	mayfly := mode == uint8(config.GameModeCreative) || mode == uint8(config.GameModeSpectator)
 	s.flying.Store(flying && mayfly)
+}
+
+// Serverbound Player Command（0x29）的动作序号（1.21.11
+// ServerboundPlayerCommandPacket.Action 枚举）：0 STOP_SLEEPING、
+// 1 START_SPRINTING、2 STOP_SPRINTING、3 START_RIDING_JUMP、
+// 4 STOP_RIDING_JUMP、5 OPEN_INVENTORY、6 START_FALL_FLYING。
+const (
+	playerCommandActionStartSprinting  = 1
+	playerCommandActionStopSprinting   = 2
+	playerCommandActionStartFallFlying = 6
+)
+
+// handlePlayerCommandPacket 分发 Player Command 动作。疾跑与鞘翅起跳在
+// Player Input 路径也有等价输入，这里按原版 ServerGamePacketListenerImpl
+// .handlePlayerCommand 的语义落地相同状态；骑乘跳跃继续交给
+// server.handlePlayerCommand（骆驼/马跳跃），其余动作保持忽略。
+func (s *session) handlePlayerCommandPacket(entityID, action, data int32) {
+	switch action {
+	case playerCommandActionStartSprinting:
+		s.setSprinting(true)
+	case playerCommandActionStopSprinting:
+		s.setSprinting(false)
+	case playerCommandActionStartFallFlying:
+		s.startFallFlying()
+	default:
+		s.server.handlePlayerCommand(s, entityID, action, data)
+	}
+}
+
+// startFallFlying 处理 START_FALL_FLYING：原版 Player.tryStartFallFlying
+// 要求不在地面、未在滑翔、未在飞行、不是乘客且胸甲为鞘翅；成功后进入滑翔
+// 并刷新姿态。
+func (s *session) startFallFlying() {
+	if !s.airborne.Load() || s.elytraGliding.Load() || s.flying.Load() ||
+		s.mountedVehicle.Load() != 0 || !s.wearingElytra() {
+		return
+	}
+	s.elytraGliding.Store(true)
+	s.server.refreshPlayerPose(s)
 }
 
 // handleCustomPayload 解析 Custom Payload（配置 0x02 / Play 0x15）。
@@ -1035,6 +1157,73 @@ func (s *session) applyChatAckOffset(offset int32) error {
 		s.chatLastSeen = newChatLastSeenValidator(protocol.ChatLastSeenWindow)
 	}
 	return s.chatLastSeen.applyOffset(offset)
+}
+
+// applySignedChatCommandLastSeen 应用带签名命令携带的 LastSeenMessages.Update。
+// 原版 ServerGamePacketListenerImpl.handleChatCommand 先调用 applyLastSeenMessages，
+// 校验失败即断开（chat_validation_failed），成功后才执行命令。gmcs 复用聊天
+// 消息的确认窗口校验器；命令参数签名仍未校验（docs/TODO.md §2.2.5 的已知限制）。
+func (s *session) applySignedChatCommandLastSeen(command protocol.SignedChatCommand) error {
+	update := protocol.SignedChatMessage{
+		Offset:       command.LastSeenOffset,
+		Acknowledged: command.LastSeenAcknowledged,
+		Checksum:     command.LastSeenChecksum,
+	}
+	_, err := s.applyChatLastSeenUpdate(update)
+	return err
+}
+
+// spectateTarget 是 Spectate 解析出的目标实体位置。
+type spectateTarget struct {
+	dim   world.Dimension
+	x     float64
+	y     float64
+	z     float64
+	yaw   float32
+	pitch float32
+}
+
+// findSpectateTarget 按 UUID 在在线玩家、生物与载具中查找 Spectate 目标。
+// 原版 ServerGamePacketListenerImpl.handleTeleportToEntityPacket 遍历全部维度并
+// 调用 ServerLevel.getEntity(UUID)；这里覆盖客户端旁观菜单实际会发送的
+// 实体类别（玩家/生物/载具），其他实体（掉落物、箭矢、展示实体等）不解析。
+func (s *Server) findSpectateTarget(uuid [16]byte) (spectateTarget, bool) {
+	if player := s.playerByUUID(uuid); player != nil && player.isJoined() {
+		x, y, z, yaw, pitch := player.playerPosition()
+		return spectateTarget{dim: player.dimensionID(), x: x, y: y, z: z, yaw: yaw, pitch: pitch}, true
+	}
+	s.entityMu.Lock()
+	defer s.entityMu.Unlock()
+	for _, m := range s.mobs {
+		if m.UUID == uuid {
+			return spectateTarget{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch}, true
+		}
+	}
+	for _, v := range s.vehicles {
+		if v.UUID == uuid {
+			return spectateTarget{dim: v.Dim, x: v.X, y: v.Y, z: v.Z, yaw: v.Yaw, pitch: v.Pitch}, true
+		}
+	}
+	return spectateTarget{}, false
+}
+
+// handleSpectate 处理 Spectate（原版 ServerboundTeleportToEntityPacket，0x3D）。
+// 原版只有旁观模式玩家可以执行；目标不存在时静默忽略。gmcs 复用普通传送
+// 路径（跨维度时发送 Respawn 并重建区块），不保存“相机目标”状态。
+func (s *session) handleSpectate(uuid [16]byte) {
+	if s.gameModeID() != uint8(config.GameModeSpectator) {
+		return
+	}
+	target, ok := s.server.findSpectateTarget(uuid)
+	if !ok {
+		return
+	}
+	if err := s.teleportTo(target.dim, target.x, target.y, target.z, target.yaw, target.pitch); err != nil {
+		slog.Debug("spectate teleport failed", "name", s.name, "error", err)
+		if s.conn != nil {
+			_ = s.conn.Close()
+		}
+	}
 }
 
 // handlePingRequest 回应 Ping Request：原版把 int64 原样写入

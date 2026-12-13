@@ -16,9 +16,10 @@ import (
 // 清单（docs/SERVERBOUND_COVERAGE.md）中“明确忽略”与未知 ID 的落地行为：
 // play 读循环的 default 分支只丢弃数据包，不 panic、不断线、不影响后续包处理。
 //
-// 覆盖的包：Client Tick End（0x0C）、Player Movement Flags（0x20）、
-// Player Loaded（0x2B）、Recipe Book Seen Recipe（0x2E，case 内忽略）
-// 与一个未声明的未知 ID；另外再发几个格式非法但可识别的包，确认解析失败
+// 覆盖的包：Client Tick End（0x0C）、Player Loaded（0x2B）、
+// Recipe Book Seen Recipe（0x2E，case 内忽略）与一个未声明的未知 ID；
+// Player Movement Flags（0x20）已实现，这里发送合法 flags 验证处理它
+// 不会影响后续包。另外再发几个格式非法但可识别的包，确认解析失败
 // 也只是丢包。最后用一次位置同步证明会话仍在正常处理数据包。
 func TestServerboundIgnoredAndUnknownPacketsKeepSessionAlive(t *testing.T) {
 	cfg := config.Default()
@@ -31,12 +32,14 @@ func TestServerboundIgnoredAndUnknownPacketsKeepSessionAlive(t *testing.T) {
 	senderConn := joinAt(t, cfg, addr, "Sender")
 	expectPlayPacket(t, observerConn, protocol.PlayPacketIDAddEntity)
 
-	// 声明了但明确忽略的包：负载不参与判定，这里按最小形式发送。
+	// 已忽略/已实现的非交互包：负载不参与本用例断言。
 	recipeBookSeen := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDRecipeBookSeenRecipe)
 	recipeBookSeen = protocol.AppendVarInt(recipeBookSeen, 7)
+	movementFlags := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDPlayerMovementFlags)
+	movementFlags = append(movementFlags, 0x03)
 	ignored := [][]byte{
 		protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDClientTickEnd),
-		protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDPlayerMovementFlags),
+		movementFlags,
 		protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDPlayerLoaded),
 		recipeBookSeen,
 		protocol.AppendVarInt(nil, 0x7E), // 未声明的未知 ID

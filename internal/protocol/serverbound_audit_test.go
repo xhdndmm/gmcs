@@ -53,8 +53,8 @@ var serverboundPackets = []serverboundPacket{
 	{
 		constName: "ConfigPacketIDClientInformation", id: 0x00, stage: "config",
 		parse: "ParseClientInformation", handler: "session.setClientInfo", completeness: "partial",
-		note:       "字段全部解析（配置/Play 共用，见 0x0D 行）；配置阶段只调用 setClientInfo。main_hand 仅保存未广播，见 Play 0x0D 行说明。",
-		verifiedBy: []string{"TestParseClientInformation"},
+		note:       "字段全部解析（配置/Play 共用，见 0x0D 行）；配置阶段只调用 setClientInfo。view_distance 在进入世界时参与区块视距计算，见 Play 0x0D 行说明。",
+		verifiedBy: []string{"TestParseClientInformation", "TestF35ProtoClientViewDistanceClamp"},
 	},
 	{
 		constName: "ConfigPacketIDFinishConfiguration", id: 0x03, stage: "config",
@@ -146,10 +146,11 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDChatCommandSigned", id: 0x07, stage: "play",
-		parse: "ParseChatCommand", handler: "server.handleCommand", completeness: "partial",
-		note: "只解析命令文本；带签名变体的时间戳、盐、参数签名与消息确认字段未解析，" +
-			"命令签名未校验（docs/TODO.md §2.2.5 记录的已知限制：命令参数签名未校验）。",
-		verifiedBy: []string{"TestParseChatCommand"},
+		parse: "ParseSignedChatCommand", handler: "session.applySignedChatCommandLastSeen + server.handleCommand", completeness: "partial",
+		note: "命令文本、时间戳、盐、参数签名与 LastSeenMessages.Update（偏移/确认位图/校验和）全部解析，" +
+			"确认窗口在命令执行前落地（失败按原版 chat_validation_failed 断开）；命令参数签名仍未校验" +
+			"（docs/TODO.md §2.2.5 记录的已知限制）。",
+		verifiedBy: []string{"TestF35ProtoParseSignedChatCommand", "TestF35ProtoSignedChatCommandSeenMessages"},
 	},
 	{
 		constName: "PlayServerboundPacketIDChatMessage", id: 0x08, stage: "play",
@@ -186,9 +187,9 @@ var serverboundPackets = []serverboundPacket{
 		constName: "PlayServerboundPacketIDClientInformation", id: 0x0D, stage: "play",
 		parse: "ParseClientInformation", handler: "session.setClientInfo（+ 皮肤层/主手元数据广播）", completeness: "partial",
 		note: "字段全部解析且尾部校验；skin_parts 与 main_hand 变化会广播对应实体元数据（索引 16/15）。" +
-			"view_distance 仅保存，区块流控仍使用服务端 config.ViewDistance；locale/chat_mode/particle_status " +
-			"不参与服务端判定，因此仍记为 partial。",
-		verifiedBy: []string{"TestParseClientInformation"},
+			"view_distance 按原版 ChunkMap.b 取 clamp(client, 2, server) 作为区块发送视距，变化时立即重排区块队列；" +
+			"locale/chat_mode/particle_status 不参与服务端判定，因此仍记为 partial。",
+		verifiedBy: []string{"TestParseClientInformation", "TestF35ProtoClientViewDistanceClamp", "TestF35ProtoClientViewDistanceChunkWindow"},
 	},
 	{
 		constName: "PlayServerboundPacketIDTabComplete", id: 0x0E, stage: "play",
@@ -262,11 +263,11 @@ var serverboundPackets = []serverboundPacket{
 		verifiedBy: []string{"TestParsePlayerMovement"},
 	},
 	{
-		constName: "PlayServerboundPacketIDPlayerMovementFlags", id: 0x20, stage: "play", completeness: "ignored",
-		note: "gmcs 声明了该常量但 play switch 没有对应分支，default 丢弃（不 panic、不断线）；" +
-			"仓库内没有留下该包的官方字段参考，本表不声称其内容，作为已知缺口记录；" +
-			"移动/输入相关状态由 0x1D–0x1F 与 0x2A 提供，丢弃不会造成已实现功能的状态差异。",
-		verifiedBy: []string{"TestServerboundIgnoredAndUnknownPacketsKeepSessionAlive"},
+		constName: "PlayServerboundPacketIDPlayerMovementFlags", id: 0x20, stage: "play",
+		parse: "ParsePlayerMovementFlags", handler: "session.setPlayerMovementFlags", completeness: "full",
+		note: "单字节 MovementFlags：bit0 着地、bit1 水平碰撞（原版 ServerboundMovePlayerPacket$StatusOnly，" +
+			"与 0x1D–0x1F 的 flags 布局一致）；两个位都写入会话状态，尾部多余字节被拒绝。",
+		verifiedBy: []string{"TestF35ProtoParsePlayerMovementFlags", "TestF35ProtoPlayerMovementFlagsState"},
 	},
 	{
 		constName: "PlayServerboundPacketIDMoveVehicle", id: 0x21, stage: "play",
@@ -377,6 +378,13 @@ var serverboundPackets = []serverboundPacket{
 		verifiedBy: []string{"TestParseSwingArm", "TestServerboundLayoutSwingArmHand", "TestSwingArmOffHandBroadcastsOffhandAnimation"},
 	},
 	{
+		constName: "PlayServerboundPacketIDSpectate", id: 0x3D, stage: "play",
+		parse: "ParseSpectate", handler: "session.handleSpectate → server.findSpectateTarget", completeness: "partial",
+		note: "16 字节目标 UUID；仅旁观模式生效，目标按 UUID 在在线玩家/生物/载具中解析，找不到静默忽略。" +
+			"原版 ServerLevel.getEntity(UUID) 还能命中掉落物、箭矢、展示实体等，gmcs 只覆盖旁观菜单实际会发送的实体类别。",
+		verifiedBy: []string{"TestF35ProtoParseSpectate", "TestF35ProtoSpectateTargetValidation"},
+	},
+	{
 		constName: "PlayServerboundPacketIDUseItemOn", id: 0x3F, stage: "play",
 		parse: "ParseUseItemOn", handler: "server.handleUseItemOn", completeness: "full",
 		note:       "手、方块位置、面、光标坐标、inside_block、sequence 全部解析；world_border_hit 读入后丢弃（放置判定以服务端权威状态为准）。",
@@ -444,6 +452,7 @@ var serverboundConstantIDs = map[string]int32{
 	"PlayServerboundPacketIDSetCreativeSlot":          PlayServerboundPacketIDSetCreativeSlot,
 	"PlayServerboundPacketIDSignUpdate":               PlayServerboundPacketIDSignUpdate,
 	"PlayServerboundPacketIDSwingArm":                 PlayServerboundPacketIDSwingArm,
+	"PlayServerboundPacketIDSpectate":                 PlayServerboundPacketIDSpectate,
 	"PlayServerboundPacketIDUseItemOn":                PlayServerboundPacketIDUseItemOn,
 	"PlayServerboundPacketIDUseItem":                  PlayServerboundPacketIDUseItem,
 }
