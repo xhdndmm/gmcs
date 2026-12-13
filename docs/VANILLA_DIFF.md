@@ -181,3 +181,47 @@ go run ./tools/genstructures -jar <server-1.21.11.jar> -out /tmp/structures_new.
 
 未验证：真实客户端视觉/网络、真实长时间 soak、完整 128×128 世界参考；
 世界生成残差仍未达到 ≤500 / 全量目标。
+
+## 5. 2026-12-13 16×16 区块窗口复核（新增）
+
+本节记录用官方 1.21.11 服务端（`scripts/gen-reference-world.sh`，种子 4321，
+forceload 方块 0..255，即区块 0..15 × 0..15）重新生成参考世界后的一次
+`tools/vancmp` 复核。**这与 §2 的 4×4 窗口不是同一份参考世界，不能直接
+相减。**
+
+```text
+窗口：区块 0..15 × 0..15（256 区块，25,165,824 方块）
+structures=true：178,070 / 25,165,824（约 0.71%）
+```
+
+按 8×8 子窗口（64 区块）统计的互转前 10 项：
+
+```text
+3,953  water -> air
+2,245  water -> tall_seagrass
+1,372  deepslate -> air
+  868  stone -> coal_ore
+  785  kelp_plant -> water
+  781  water -> seagrass
+  770  coal_ore -> stone
+  743  tall_seagrass -> water
+  739  andesite -> granite
+  733  deepslate -> deepslate_gold_ore
+```
+
+本次复核得到两条对“残差为何难以收敛”的新证据：
+
+1. **官方参考世界包含生成后的模拟结果。** 参考窗口里出现的地下
+   `bubble_column`（y≈12）在官方数据包里没有任何 feature 会放置
+   `minecraft:bubble_column`（`data/minecraft/worldgen` 里零命中）；
+   官方服务端在 forceload 后继续 tick 区块，岩浆块上的水会生成气泡柱、
+   流体也会继续流动。gmcs 只对比“生成结果”，不模拟这些 tick，因此
+   `bubble_column` 类差异不是世界生成算法差异。
+2. **地物位置差异是双向且数量接近的。** 例如 `stone -> coal_ore` 868 与
+   `coal_ore -> stone` 770、`andesite -> granite` 739 与 `granite ->
+   andesite` 630：同一区块的矿石总数接近，只是位置不同。逐区块统计
+   钻石/金/煤矿石数量也与官方同量级（如区块 (1,0) 深板岩钻石矿
+   25 vs 27），说明不是“某种矿石缺失/翻倍”，而是区域地物调度顺序造成的
+   位置漂移。这与 §2.3 的结论一致。
+
+本次**没有**修改任何地物顺序/随机流实现，也没有声称残差下降。

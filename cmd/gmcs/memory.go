@@ -29,7 +29,8 @@ const (
 	// memoryHighThreshold 以上选择 high 档。
 	memoryHighThreshold = uint64(8) << 30 // 8 GiB
 
-	memoryLowLimitMiB  = 400  // < 500 MiB
+	memoryLowLimitMiB  = 400  // 低档软上限天花板（< 500 MiB）
+	memoryLowFloorMiB  = 192  // 低档软上限下限（约 1 核 0.5 GiB 容器）
 	memoryMidLimitMiB  = 1536 // 2 GiB 档位的默认软上限
 	memoryHighLimitMiB = 4096 // 8 GiB 档位的最小软上限
 	memoryHighMaxMiB   = 6144 // high 档软上限天花板
@@ -45,6 +46,18 @@ const (
 // 触发 swap/抖动，因此不把上限设成“全部可用内存”。
 func chooseMemoryMode(freeBytes uint64, detected bool) (mode string, limitMiB int) {
 	if !detected || freeBytes < memoryLowThreshold {
+		// 低档按可用内存的一半自适应（192–400 MiB）：0.5 GiB 容器上把软上限
+		// 压到约 200 MiB，留出运行时/OS 余量；1–2 GiB 机器封顶 400 MiB。
+		limitMiB = int((freeBytes >> 20) / 2)
+		if detected {
+			if limitMiB < memoryLowFloorMiB {
+				limitMiB = memoryLowFloorMiB
+			}
+			if limitMiB > memoryLowLimitMiB {
+				limitMiB = memoryLowLimitMiB
+			}
+			return memoryModeLow, limitMiB
+		}
 		return memoryModeLow, memoryLowLimitMiB
 	}
 	half := int((freeBytes >> 20) / 2)

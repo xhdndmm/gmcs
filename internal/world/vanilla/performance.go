@@ -80,8 +80,16 @@ func PerformanceProfileForLevel(level int, procs int) PerformanceProfile {
 			BiomeCacheLimit:         200000,
 		}
 	default:
-		profile = DefaultPerformanceProfile()
-		profile.BiomeCacheLimit = 65536
+		// 低内存档（含 1c/0.5 GiB 极端环境）：缓存按最小可用量裁剪，
+		// 生成吞吐让位于可玩性。
+		profile = PerformanceProfile{
+			BaseChunkCacheLimit:     96,
+			FeatureResultCacheLimit: 16,
+			PreparedChunkCacheLimit: 8,
+			FeatureRegionWorkers:    DefaultPerformanceProfile().FeatureRegionWorkers,
+			BasePrefetchWorkers:     DefaultPerformanceProfile().BasePrefetchWorkers,
+			BiomeCacheLimit:         32768,
+		}
 	}
 	// 高核数机器上允许把区块内部并行度提到 4（3×3 邻域 8 个角 + 中心），
 	// 但不超过 CPU/4，避免与预生成 worker、Tick、GC 抢核。

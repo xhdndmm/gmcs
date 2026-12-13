@@ -142,3 +142,25 @@ func TestDiagnosticMetricsHandler(t *testing.T) {
 		t.Fatalf("nil metrics status = %d, want 404", recorder.Code)
 	}
 }
+
+// TestChooseMemoryModeLowAdaptive 验证低档软上限随可用内存自适应：
+// 0.5 GiB 环境约 200 MiB，1–2 GiB 封顶 400 MiB。
+func TestChooseMemoryModeLowAdaptive(t *testing.T) {
+	cases := []struct {
+		free    uint64
+		wantMiB int
+	}{
+		{free: 300 << 20, wantMiB: memoryLowFloorMiB},
+		{free: 400 << 20, wantMiB: 200},
+		{free: 600 << 20, wantMiB: 300},
+		{free: 1 << 30, wantMiB: 400},
+		{free: (2 << 30) - 1, wantMiB: 400},
+	}
+	for _, test := range cases {
+		mode, limit := chooseMemoryMode(test.free, true)
+		if mode != memoryModeLow || limit != test.wantMiB {
+			t.Fatalf("free=%dMiB chooseMemoryMode = (%s,%d), want (low,%d)",
+				test.free>>20, mode, limit, test.wantMiB)
+		}
+	}
+}

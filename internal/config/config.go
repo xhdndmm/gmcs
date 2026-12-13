@@ -265,7 +265,7 @@ func (c Config) Validate() error {
 		return fmt.Errorf("world directory must not be empty")
 	}
 	switch c.MemoryMode {
-	case "", "auto", "low", "high":
+	case "", "auto", "low", "mid", "high":
 	default:
 		return fmt.Errorf("unknown memory mode %q (want auto, low, mid or high)", c.MemoryMode)
 	}
