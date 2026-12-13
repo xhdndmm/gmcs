@@ -188,14 +188,14 @@ func main() {
 	}
 
 	officialMinY, officialHeight := dimensionBounds(*dimension)
-	region, statuses, err := readRegion(*mca, officialMinY, officialHeight)
+	region, statuses, err := readRegion(*mca, officialMinY, officialHeight, *cxMin, *cxMax, *czMin, *czMax)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "读取区域文件失败: %v\n", err)
 		os.Exit(1)
 	}
 	var baseRegion map[chunkPos][]string
 	if *baseMCA != "" {
-		baseRegion, _, err = readRegion(*baseMCA, officialMinY, officialHeight)
+		baseRegion, _, err = readRegion(*baseMCA, officialMinY, officialHeight, *cxMin, *cxMax, *czMin, *czMax)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "读取基础地形参考区域失败: %v\n", err)
 			os.Exit(1)
@@ -895,7 +895,7 @@ func dimensionBounds(name string) (int, int) {
 	}
 }
 
-func readRegion(path string, minY, height int) (map[chunkPos][]string, map[chunkPos]string, error) {
+func readRegion(path string, minY, height int, cxMin, cxMax, czMin, czMax int) (map[chunkPos][]string, map[chunkPos]string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, err
@@ -926,6 +926,12 @@ func readRegion(path string, minY, height int) (map[chunkPos][]string, map[chunk
 		if length == 0 || start+4+length > len(raw) {
 			continue
 		}
+		pos := chunkPos{x: regionX*32 + i%32, z: regionZ*32 + i/32}
+		// 只解析请求窗口内的区块，避免 32×32 区域文件一次性展开
+		// 3,145,728 个方块名导致大范围参考比较内存爆掉。
+		if pos.x < cxMin || pos.x > cxMax || pos.z < czMin || pos.z > czMax {
+			continue
+		}
 		compression := raw[start+4]
 		payload := raw[start+5 : start+4+length]
 		decoded, err := decompress(compression, payload)
@@ -936,7 +942,6 @@ func readRegion(path string, minY, height int) (map[chunkPos][]string, map[chunk
 		if err != nil {
 			continue
 		}
-		pos := chunkPos{x: regionX*32 + i%32, z: regionZ*32 + i/32}
 		result[pos] = names
 		statuses[pos] = status
 	}
