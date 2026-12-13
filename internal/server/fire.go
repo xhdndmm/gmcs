@@ -367,9 +367,9 @@ func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, p
 	}
 	// 原版：正在下雨且火焰附近（自身 + 四个水平邻居）下雨时，按
 	// 0.2 + age × 0.03 的概率直接被浇灭（FireBlock.tick 中先于年龄推进结算）。
-	// 下方方块属于当前维度的 infiniburn 标签（下界岩等）时火焰永久燃烧，
-	// 该浇灭分支整体跳过（原版 FireBlock.tick 的 !blockState.is(infiniburn)）。
-	if !infiniburn && s.isRaining() && s.fireRainingAround(dim, pos[0], pos[1], pos[2]) &&
+	// 降雨浇灭不受 infiniburn 影响：原版 FireBlock.tick 的降雨分支在
+	// infiniburn 检查之外，下界岩上的火同样会被雨浇灭。
+	if s.isRaining() && s.fireRainingAround(dim, pos[0], pos[1], pos[2]) &&
 		s.fxNextFloat() < weatherFireExtinguishBase+float32(age)*weatherFireExtinguishPerAge {
 		s.removeFire(w, dim, pos)
 		return

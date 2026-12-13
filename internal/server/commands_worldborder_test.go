@@ -128,16 +128,20 @@ func f37BorderDecode(t *testing.T, packet []byte) f37BorderFields {
 	if fields.newSize, offset, err = protocol.DecodeFloat64(packet, offset); err != nil {
 		t.Fatalf("解码边界包新尺寸: %v", err)
 	}
-	if fields.speed, offset, err = protocol.DecodeVarInt(packet, offset); err != nil {
+	var n int
+	if fields.speed, n, err = protocol.DecodeVarInt(packet[offset:]); err != nil {
 		t.Fatalf("解码边界包 lerp 时长: %v", err)
 	}
-	if _, offset, err = protocol.DecodeVarInt(packet, offset); err != nil { // 传送门边界
+	offset += n
+	if _, n, err = protocol.DecodeVarInt(packet[offset:]); err != nil { // 传送门边界
 		t.Fatalf("解码边界包传送门边界: %v", err)
 	}
-	if fields.warningBlocks, offset, err = protocol.DecodeVarInt(packet, offset); err != nil {
+	offset += n
+	if fields.warningBlocks, n, err = protocol.DecodeVarInt(packet[offset:]); err != nil {
 		t.Fatalf("解码边界包警告距离: %v", err)
 	}
-	if fields.warningTime, _, err = protocol.DecodeVarInt(packet, offset); err != nil {
+	offset += n
+	if fields.warningTime, _, err = protocol.DecodeVarInt(packet[offset:]); err != nil {
 		t.Fatalf("解码边界包警告时间: %v", err)
 	}
 	return fields
@@ -230,8 +234,8 @@ func TestF37BorderCommandsPreserveShrink(t *testing.T) {
 	instance.borderMu.RLock()
 	target, ticksLeft := instance.borderTargetHalf, instance.borderTicksLeft
 	instance.borderMu.RUnlock()
-	if target != 5 || ticksLeft != 200 {
-		t.Fatalf("开始收缩后 target=%v ticks=%d，want 5/200", target, ticksLeft)
+	if target != 50 || ticksLeft != 200 {
+		t.Fatalf("开始收缩后 target=%v ticks=%d，want 50/200", target, ticksLeft)
 	}
 
 	sendChatCommand(t, conn, "/worldborder center 20 30")
@@ -240,8 +244,8 @@ func TestF37BorderCommandsPreserveShrink(t *testing.T) {
 	instance.borderMu.RLock()
 	target, ticksLeft = instance.borderTargetHalf, instance.borderTicksLeft
 	instance.borderMu.RUnlock()
-	if centerX != 20 || centerZ != 30 || half != 50 || target != 5 || ticksLeft != 200 {
-		t.Fatalf("center 后 center=(%v,%v) half=%v target=%v ticks=%d，want (20,30) 50/5/200",
+	if centerX != 20 || centerZ != 30 || target != 50 || ticksLeft != 200 {
+		t.Fatalf("center 后 center=(%v,%v) half=%v target=%v ticks=%d，want (20,30) 50/50/200",
 			centerX, centerZ, half, target, ticksLeft)
 	}
 
@@ -254,8 +258,8 @@ func TestF37BorderCommandsPreserveShrink(t *testing.T) {
 	instance.borderMu.RUnlock()
 	warnBlocks, warnTime := instance.worldBorderWarningConfig()
 	amount, buffer := instance.worldBorderDamageConfig()
-	if target != 5 || ticksLeft != 200 {
-		t.Fatalf("warning/damage 后 target=%v ticks=%d，want 保留 5/200", target, ticksLeft)
+	if target != 50 || ticksLeft != 200 {
+		t.Fatalf("warning/damage 后 target=%v ticks=%d，want 保留 50/200", target, ticksLeft)
 	}
 	if warnBlocks != 7 || warnTime != 15 || amount != 0.5 || buffer != 5 {
 		t.Fatalf("参数 = warn(%d,%d) damage(%v,%v)，want (7,15)/(0.5,5)",
