@@ -189,13 +189,16 @@ type structureRuntime struct {
 	// cache 只缓存最近展开的 structure start。结构 start 可能包含矿洞/要塞的
 	// 数千个方块，若按探索范围无限保留会持续占用内存；磁盘持久化仍负责
 	// 跨重启一致性，缓存只是热路径加速。
-	cacheMu    sync.Mutex
-	cache      map[structureStartKey]*structureStart
-	cacheOrder []structureStartKey
-	ringMu     sync.Mutex
-	rings      map[int][][2]int
-	storeMu    sync.Mutex
-	store      *structureStartStore
+	// preferredBiomeSets 缓存 preferred_biomes 字符串拆分结果（环原点群系
+	// 搜索的热路径，避免每次分割字符串）。
+	preferredBiomeSets map[string][]string
+	cacheMu            sync.Mutex
+	cache              map[structureStartKey]*structureStart
+	cacheOrder         []structureStartKey
+	ringMu             sync.Mutex
+	rings              map[int][][2]int
+	storeMu            sync.Mutex
+	store              *structureStartStore
 }
 
 // structureStartKey 是结构 start 的缓存键。dimension 让内存缓存与磁盘

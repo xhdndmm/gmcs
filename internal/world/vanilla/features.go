@@ -51,7 +51,13 @@ type featureOrderStep struct {
 }
 
 type placedFeature struct {
-	feature    string
+	feature string
+	// name 是该 placed_feature 的注册名（如 minecraft:lush_caves_vegetation）。
+	// BiomeFilter 必须按 placed 名查询 featureBiomes；configured 名（feature
+	// 字段）在 112/258 个 placed 里与 placed 名不同（如 moss_patch），用它查
+	// 会查不到群系集合而被当成“无限制”，让洞穴苔藓等群系专属地物泄漏到
+	// 海洋/平原。
+	name       string
 	kind       string
 	ore        *oreConfiguration
 	tree       *treeConfiguration
@@ -533,7 +539,7 @@ func parseFeatureRegistry(data *Data) (*featureRegistry, error) {
 		if err := json.Unmarshal(raw, &encoded); err != nil {
 			return nil, fmt.Errorf("解析 placed_feature %s 失败：%w", name, err)
 		}
-		placed := placedFeature{feature: qualify(encoded.Feature), supported: true}
+		placed := placedFeature{name: qualify(name), feature: qualify(encoded.Feature), supported: true}
 		configuredRaw, ok := data.ConfiguredFeatures[placed.feature]
 		if !ok {
 			return nil, fmt.Errorf("placed_feature %s 引用了不存在的 configured_feature %s", name, placed.feature)

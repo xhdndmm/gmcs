@@ -433,9 +433,13 @@ func (a *Aquifer) computeFluid(x, y, z int) fluidStatus {
 					return status
 				}
 			}
-			if rawSurface < bestSurface {
-				bestSurface = rawSurface
-			}
+		}
+		// 原版 euc$c.b 的 `i = Math.min(i, n)` 在 if 之外：13 个采样点**无条件**
+		// 参与 bestSurface 最小值。此前写在 if 内，只统计“高于液面或中心点”
+		// 的采样，bestSurface 偏大 → depth 偏大 → 液面/洪水噪声整体偏移，
+		// 表现为地下含水层的水缺失或被压实成固体。
+		if rawSurface < bestSurface {
+			bestSurface = rawSurface
 		}
 	}
 	level := a.computeSurfaceLevel(x, y, z, global, bestSurface, foundSurface)

@@ -468,6 +468,14 @@ func (b *BiomeSource) BiomeAt(quartX, quartY, quartZ int) string {
 	return b.points[best].biome
 }
 
+// Router 返回群系源绑定的路由表（用于清理求值器中转缓存）。
+func (b *BiomeSource) Router() *Router {
+	if b == nil {
+		return nil
+	}
+	return b.router
+}
+
 // BiomeAtBlock 返回该方块坐标所属的群系（按原版 4 格对齐规则取 quart 坐标）。
 func (b *BiomeSource) BiomeAtBlock(x, y, z int) string {
 	return b.BiomeAt(blockToQuart(x), blockToQuart(y), blockToQuart(z))

@@ -292,3 +292,74 @@ air 52,079 / deepslate 14,544 / sculk 0。相邻区块 (99,78) 的方块统计�
 三份的残差量级一致（529k–532k），因此 §6.1 的差异不是“保存时区块没生成完”
 造成的；但后续对比仍建议显式设置 `pause-when-empty-seconds=0` 并保留
 `save-all flush` 日志。
+
+## 7. 2026-12-13 群系过滤器与含水层 bestSurface 修正（已修复）
+
+两项由“只读残差审计 + 反编译对照”定位的确定性缺陷，修复后 16×16 窗口
+（区块 0..15 × 0..15，官方 1.21.11 参考世界，种子 4321，结构开启）残差
+**175,963 → 113,967**（0.699% → 0.453%）。
+
+### 7.1 BiomeFilter 实际未生效（已修复）
+
+`parseFeatureRegistry` 把 `placed_feature.feature`（**configured_feature 名**，
+如 `minecraft:moss_patch`）存进 `placedFeature.feature`，而
+`featureBiomes` 是以 **placed_feature 名**（如 `minecraft:lush_caves_vegetation`）
+为键构建的；`applyFeatures` 的 `minecraft:biome` 修饰器用 `placed.feature`
+查表 → 258 个 placed 中有 112 个名字不同 → 查不到群系集合 → 旧代码
+`len(allowed)==0 → 放行`，过滤器被静默跳过。
+
+后果：`lush_caves_vegetation`（苔藓/矮草 patch）等群系专属地物泄漏到
+海洋/平原。证据：坐标 `(226,-41,87)` 官方 `deepslate`、gmcs `moss_block`，
+该处群系为 `deep_lukewarm_ocean`；只跑 `lush_caves_vegetation` 时仍生成
+moss。窗口内 `deepslate → moss_block` 15,020、`air → short_grass` 2,779
+（修复后分别降到 0 与 0，见 §7.3 统计）。
+
+修复：
+
+- `placedFeature` 新增 `name`（placed 注册名），`minecraft:biome` 修饰器按它
+  查 `featureBiomes`；
+- 判定改用 `BiomeSource.FuzzyBiomeAt`（原版 `BiomeFilter` 走
+  `BiomeManager.getBiome` 的模糊群系），不再用原始 quart 网格群系。
+
+### 7.2 含水层 bestSurface 最小值条件（已修复）
+
+反编译 `NoiseBasedAquifer`（`euc$c.b(int,int,int)`）确认：
+`i = Math.min(i, n)` 位于 `if (aboveTop || center)` **之外**，13 个采样点
+无条件参与 `bestSurface` 最小值。gmcs `aquifer.go` 把它写在 if 内，只统计
+“高于液面或中心点”的采样 → `bestSurface` 偏大 → `depth = bestSurface+8-y`
+偏大 → 液面/洪水噪声整体偏移，表现为地下含水层的水缺失或被压实为固体。
+
+证据：列 `(116,215)` 官方 y=20..23 全为 water，gmcs y=20..22 为 air、
+y=23 为 stone（密度 -0.00127 被压力判成固体）；`-features=false
+-carvers=false -structures=false` 复测差异原样存在，说明与地物/雕刻无关。
+窗口内 `water → air` 17,051、`water → stone` 2,483（修复后 `water → air`
+4,195，`water → stone` 已不在 top 列表）。
+
+### 7.3 修复后残差构成（16×16 窗口，113,967）
+
+```text
+5,582  stone -> coal_ore            （反向 5,343）
+4,195  water -> air                 （反向 32）
+4,091  cave_air -> deepslate        （反向 0）
+2,970  deepslate -> deepslate_gold_ore（反向 2,966）
+2,750  smooth_basalt -> deepslate   （反向 0，晶洞）
+2,677  deepslate -> tuff_bricks     （试炼密室结构缺失）
+2,321  water -> kelp_plant          （反向 1,797）
+2,096  calcite -> deepslate         （晶洞）
+2,080  diorite -> granite           （反向 1,110，岩石团随机流）
+1,980  water -> tall_seagrass       （反向 1,815）
+```
+
+分类：
+
+- **矿石/岩石团双向漂移**（coal/gold/diorite/granite 等合计约 25k）：位置
+  漂移而非数量差异，与区域地物调度顺序相关（见 §2.3、§5）；
+- **晶洞**：gmcs 在 16×16 窗口生成 6 座晶洞（amethyst 1,390），官方约 14 座
+  （`smooth_basalt` 差 2,750、`calcite` 差 2,096，反向均为 0）→ 位置与数量
+  都有偏差，尚未定位；
+- **`cave_air -> deepslate` 4,091**：gmcs 雕刻出的洞穴体积偏小（反向 0）；
+- **试炼密室（trial chambers）**：gmcs 未实现该结构，`tuff_bricks` 等方块
+  缺失；
+- **海草/海带**：双向约 2k，仍是位置漂移。
+
+本批未修改地物顺序、晶洞与试炼密室实现。

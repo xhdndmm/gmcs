@@ -7,8 +7,10 @@ package vanilla
 import (
 	"encoding/json"
 	"math"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"gmcs/internal/registry"
 )
@@ -88,6 +90,7 @@ func (r *structureRuntime) ringOriginsWithBiomes(seed int64, setIndex int, set s
 	inRing := 0
 	perRing := spread
 	origins := make([][2]int, 0, count)
+	originSeeds := make([]int64, 0, count)
 	for i := 0; i < count; i++ {
 		radius := float64(4*distance+distance*ring*6) + (random.nextDouble()-0.5)*float64(distance)*2.5
 		x := int(math.Round(math.Cos(angle) * radius))
@@ -100,10 +103,9 @@ func (r *structureRuntime) ringOriginsWithBiomes(seed int64, setIndex int, set s
 		// 原版在这里无条件执行 `bgr perOrigin = random.fork()`：fork 会从环
 		// 随机源消费一个 nextLong。漏掉这次消费会让后续每个环原点的角度/
 		// 抖动整体错位，因此即使没有偏好群系也必须消费。
-		originRandom := newLegacyRandom(random.nextLong())
-		if biomes != nil && set.PreferredBiomes != "" {
-			origin = r.nearPreferredBiome(biomes, originRandom, origin, set.PreferredBiomes)
-		}
+		// fork 会从环随机源消费一个 nextLong；这里只记录派生种子，群系搜索
+		// 稍后并行执行（环本身的随机序列必须串行生成）。
+		originSeeds = append(originSeeds, random.nextLong())
 		origins = append(origins, origin)
 		angle += math.Pi * 2 / float64(perRing)
 		inRing++
@@ -120,8 +122,64 @@ func (r *structureRuntime) ringOriginsWithBiomes(seed int64, setIndex int, set s
 			angle += random.nextDouble() * math.Pi * 2
 		}
 	}
+	if biomes != nil && set.PreferredBiomes != "" {
+		r.resolveOriginBiomes(biomes, origins, originSeeds, set.PreferredBiomes)
+	}
 	r.rings[cacheKey] = origins
 	return origins
+}
+
+// resolveOriginBiomes 并行地为每个环原点执行原版 findBiomeHorizontal 群系
+// 搜索。128 个原点各需要 57×57=3249 次群系采样，串行约 8 秒（服务器启动
+// 后第一次生成区块就会触发）；每个 worker 使用独立的求值器会话，结果按原
+// 下标写回，顺序与串行实现一致。
+func (r *structureRuntime) resolveOriginBiomes(biomes *BiomeSource, origins [][2]int, seeds []int64, preferred string) {
+	base := biomes.Router()
+	if base == nil {
+		return
+	}
+	// 覆盖全部群系时只有蓄水池抽样的随机数影响结果，跳过群系查询。
+	allMatch := r.preferredBiomesCoverAll(preferred, biomes)
+	workers := runtime.GOMAXPROCS(0) / 2
+	if workers > 8 {
+		workers = 8
+	}
+	if allMatch {
+		workers = 1
+	}
+	if workers > len(origins) {
+		workers = len(origins)
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	jobs := make(chan int, len(origins))
+	for i := range origins {
+		jobs <- i
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			session := base.NewSession()
+			defer base.ReleaseSession(session)
+			sessionBiomes := biomes
+			if !allMatch {
+				clone, err := session.Biomes()
+				if err != nil {
+					return
+				}
+				sessionBiomes = clone
+			}
+			for index := range jobs {
+				origins[index] = r.nearPreferredBiome(sessionBiomes, newLegacyRandom(seeds[index]), origins[index], preferred, allMatch)
+				session.evaluator.ResetInterpolationCache()
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // nearPreferredBiome 复刻原版 BiomeSource.findBiomeHorizontal(
@@ -131,23 +189,12 @@ func (r *structureRuntime) ringOriginsWithBiomes(seed int64, setIndex int, set s
 //
 // 之前用“±8 区块取最近匹配”的近似实现：区域大小接近，但采样分辨率、
 // 扫描顺序与随机数消费都与原版不同，会让要塞原点额外偏移最多 7 区块。
-func (r *structureRuntime) nearPreferredBiome(biomes *BiomeSource, random *legacyRandom, origin [2]int, preferred string) [2]int {
-	names := preferred
-	matches := func(name string) bool {
-		for _, entry := range strings.Split(names, "|") {
-			if strings.HasPrefix(entry, "#") {
-				id, ok := registry.SyncEntryID("minecraft:worldgen/biome", name)
-				if ok && registry.WorldgenBiomeInTag(strings.TrimPrefix(entry, "#"), id) {
-					return true
-				}
-				continue
-			}
-			if entry == name {
-				return true
-			}
-		}
-		return false
-	}
+//
+// 性能：要塞的 preferred_biomes 是 #minecraft:is_overworld，覆盖全部主世界
+// 群系，因此方形区域里**每个**采样点都命中。此时可以只按原版顺序走一遍
+// 蓄水池抽样的随机数（3249 次 nextInt），完全跳过群系查询——否则每次
+// 计算 128 个环原点要做约 41 万次 k-d 树群系查询（实测约 11 秒）。
+func (r *structureRuntime) nearPreferredBiome(biomes *BiomeSource, random *legacyRandom, origin [2]int, preferred string, allMatch bool) [2]int {
 	// 原版参数：radius=112 方块、step=1（quart 单位）→ 28 个 quart。
 	const radiusBlocks = 112
 	quarterRadius := radiusBlocks >> 2
@@ -159,7 +206,7 @@ func (r *structureRuntime) nearPreferredBiome(biomes *BiomeSource, random *legac
 	found := 0
 	for dz := -quarterRadius; dz <= quarterRadius; dz++ {
 		for dx := -quarterRadius; dx <= quarterRadius; dx++ {
-			if !matches(biomes.BiomeAt(quartX+dx, 0, quartZ+dz)) {
+			if !allMatch && !r.preferredBiomeMatches(biomes, quartX+dx, quartZ+dz, preferred) {
 				continue
 			}
 			if found == 0 || random.nextIntBounded(found+1) == 0 {
@@ -170,6 +217,76 @@ func (r *structureRuntime) nearPreferredBiome(biomes *BiomeSource, random *legac
 		}
 	}
 	return best
+}
+
+// preferredBiomeMatches 报告某个 quart 坐标处的群系是否属于 preferred 集合。
+func (r *structureRuntime) preferredBiomeMatches(biomes *BiomeSource, quartX, quartZ int, preferred string) bool {
+	name := biomes.BiomeAt(quartX, 0, quartZ)
+	entries, ok := r.preferredBiomeSets[preferred]
+	if !ok {
+		entries = strings.Split(preferred, "|")
+		if r.preferredBiomeSets == nil {
+			r.preferredBiomeSets = make(map[string][]string)
+		}
+		r.preferredBiomeSets[preferred] = entries
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry, "#") {
+			id, ok := registry.SyncEntryID("minecraft:worldgen/biome", name)
+			if ok && registry.WorldgenBiomeInTag(strings.TrimPrefix(entry, "#"), id) {
+				return true
+			}
+			continue
+		}
+		if entry == name {
+			return true
+		}
+	}
+	return false
+}
+
+// preferredBiomesCoverAll 报告 preferred 集合是否覆盖当前维度可产生的全部群系。
+// 覆盖全部命中时，findBiomeHorizontal 的每个采样点都会命中，因此结果只取决于
+// 蓄水池抽样的随机数，不需要真实查询群系。
+func (r *structureRuntime) preferredBiomesCoverAll(preferred string, biomes *BiomeSource) bool {
+	if biomes == nil {
+		return false
+	}
+	possible := biomes.possibleBiomes()
+	if len(possible) == 0 {
+		return false
+	}
+	for _, name := range possible {
+		if !r.preferredBiomeMatchesName(name, preferred) {
+			return false
+		}
+	}
+	return true
+}
+
+// preferredBiomeMatchesName 是 preferredBiomeMatches 的名字版本（不查群系源）。
+func (r *structureRuntime) preferredBiomeMatchesName(name, preferred string) bool {
+	entries, ok := r.preferredBiomeSets[preferred]
+	if !ok {
+		entries = strings.Split(preferred, "|")
+		if r.preferredBiomeSets == nil {
+			r.preferredBiomeSets = make(map[string][]string)
+		}
+		r.preferredBiomeSets[preferred] = entries
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry, "#") {
+			id, ok := registry.SyncEntryID("minecraft:worldgen/biome", name)
+			if ok && registry.WorldgenBiomeInTag(strings.TrimPrefix(entry, "#"), id) {
+				return true
+			}
+			continue
+		}
+		if entry == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Router) applyConcentricStructures(chunk *GeneratedChunk, setIndex int, set structureSetDefinition, biomes *BiomeSource) {

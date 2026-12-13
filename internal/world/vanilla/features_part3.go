@@ -54,9 +54,13 @@ func (r *Router) featureAllowedAt(feature string, biomes *BiomeSource, position 
 	}
 	allowed := r.features.featureBiomes[feature]
 	if len(allowed) == 0 {
+		// 该 placed feature 不在任何群系列表里（或按 configured 名传入）：
+		// 没有限制信息，保持放行以兼容旧行为。
 		return true
 	}
-	_, ok := allowed[biomes.BiomeAtBlock(position.x, position.y, position.z)]
+	// 原版 BiomeFilter 通过 LevelSimulatedReader.getBiome → BiomeManager 取
+	// 带模糊偏移的群系，而不是直接的 quart 网格群系。
+	_, ok := allowed[biomes.FuzzyBiomeAt(position.x, position.y, position.z)]
 	return ok
 }
 
@@ -494,7 +498,7 @@ func (r *Router) applyPlacedFeatureFrom(chunk *GeneratedChunk, world *featureWor
 				apply(index+1, position)
 			}
 		case "minecraft:biome":
-			allowed := r.featureAllowedAt(placed.feature, biomes, position)
+			allowed := r.featureAllowedAt(placed.name, biomes, position)
 			if !allowed {
 				return
 			}
