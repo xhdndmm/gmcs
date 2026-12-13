@@ -155,11 +155,14 @@ type session struct {
 	// pendingBlockUpdates 暂存尚未发送区块的方块更新；区块帧入队后再补发，
 	// 避免客户端在未加载区块时丢弃 Block Update。
 	pendingBlockUpdates map[world.ChunkPos][][]byte
-	chunkQueue          []world.ChunkPos
-	chunkStreamGen      uint64
-	chunkStop           chan struct{}
-	chunkStreamOnce     sync.Once
-	centerChunk         world.ChunkPos
+	// pendingBlockUpdatesFrame 与 pendingBlockUpdates 同义，保存已压缩帧
+	// （广播路径压缩一次、多会话共享）。
+	pendingBlockUpdatesFrame map[world.ChunkPos][][]byte
+	chunkQueue               []world.ChunkPos
+	chunkStreamGen           uint64
+	chunkStop                chan struct{}
+	chunkStreamOnce          sync.Once
+	centerChunk              world.ChunkPos
 	// desiredChunksPerTick 是客户端通过 Chunk Batch Received 回报的期望
 	// 每 tick 区块数（Float32bits 原子存储；0 表示尚未回报/不限制）。
 	desiredChunksPerTick atomic.Uint32

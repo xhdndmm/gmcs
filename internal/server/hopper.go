@@ -275,6 +275,7 @@ func (s *Server) knownWorlds() []loadedWorld {
 func (s *Server) registerLoadedChunkBlocks() {
 	for _, loaded := range s.knownWorlds() {
 		for _, pos := range loaded.world.TakeLoadedChunks() {
+			chunk, _ := loaded.world.ChunkAt(pos)
 			if s.hoppersEnabled {
 				for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isHopperState) {
 					s.registerHopper(loaded.dim, block[0], block[1], block[2])
@@ -293,8 +294,15 @@ func (s *Server) registerLoadedChunkBlocks() {
 			// tickGrassSections 每 tick 抽 3 个位置（原版 section 随机刻）。
 			for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isGrowableCropState) {
 				state := loaded.world.BlockAtNoLoad(block[0], block[1], block[2])
-				if name, ok := registry.BlockNameByState(state); ok && name == grassBlockName {
-					s.registerGrassAt(loaded.dim, block[0], block[1], block[2])
+				name, nameOK := registry.BlockNameByState(state)
+				if nameOK && name == grassBlockName {
+					s.registerGrassAt(loaded.dim, chunk, block[0], block[1], block[2])
+					continue
+				}
+				// 世界生成中密集出现的方块（藤蔓/洞穴藤蔓/甘蔗/菌岩等）按
+				// section 抽样，避免随机刻注册表随地表面积线性膨胀。
+				if nameOK && isSectionSampledRandomTick(name) {
+					s.registerRandomTickSection(loaded.dim, chunk, block[0], block[1], block[2])
 					continue
 				}
 				s.registerCrop(loaded.dim, block[0], block[1], block[2])

@@ -901,7 +901,7 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	}
 	if isGrowableCropState(state) {
 		if name == grassBlockName {
-			s.registerGrassAt(dim, placeX, placeY, placeZ)
+			s.registerGrassAt(dim, nil, placeX, placeY, placeZ)
 		} else {
 			s.registerCrop(dim, placeX, placeY, placeZ)
 		}
@@ -1574,6 +1574,9 @@ func (s *Server) broadcastBlockUpdateNoLightTo(players []*session, dim world.Dim
 	bx := float64(x) + 0.5
 	bz := float64(z) + 0.5
 	chunkPos := world.ChunkPos{X: x >> 4, Z: z >> 4}
+	// 同一个方块更新对所有观察者字节相同：压缩一次后共享同一份只读帧，
+	// 避免每名玩家重复执行 zlib（多人同屏时方块更新/随机刻广播是热点）。
+	var frame []byte
 	for _, player := range players {
 		if !player.isJoined() || player.dimensionID() != dim {
 			continue
@@ -1582,7 +1585,20 @@ func (s *Server) broadcastBlockUpdateNoLightTo(players []*session, dim world.Dim
 		if math.Hypot(px-bx, pz-bz) > mobMoveBroadcastRange {
 			continue
 		}
-		player.queueBlockUpdate(chunkPos, packet)
+		if player.output == nil {
+			// 测试/登录阶段的同步写路径没有压缩层，直接发原始包。
+			player.queueBlockUpdate(chunkPos, packet)
+			continue
+		}
+		if frame == nil {
+			compressed, err := protocol.CompressPacketFrame(packet, compressionThreshold)
+			if err != nil {
+				slog.Error("构造方块更新帧失败", "error", err)
+				return
+			}
+			frame = compressed
+		}
+		player.queueBlockUpdateFrame(chunkPos, frame)
 	}
 }
 
@@ -1599,6 +1615,7 @@ func (s *Server) broadcastLightUpdatesAroundTo(players []*session, dim world.Dim
 	bx := float64(x) + 0.5
 	bz := float64(z) + 0.5
 	for _, lightPacket := range gameWorld.EncodeLightUpdatesAround(x, z) {
+		var frame []byte
 		for _, player := range players {
 			if !player.isJoined() || player.dimensionID() != dim {
 				continue
@@ -1607,7 +1624,19 @@ func (s *Server) broadcastLightUpdatesAroundTo(players []*session, dim world.Dim
 			if math.Hypot(px-bx, pz-bz) > mobMoveBroadcastRange {
 				continue
 			}
-			player.tryWrite(lightPacket)
+			if player.output == nil {
+				player.tryWrite(lightPacket)
+				continue
+			}
+			if frame == nil {
+				compressed, err := protocol.CompressPacketFrame(lightPacket, compressionThreshold)
+				if err != nil {
+					slog.Error("构造光照更新帧失败", "error", err)
+					break
+				}
+				frame = compressed
+			}
+			player.tryWriteShared(frame)
 		}
 	}
 }

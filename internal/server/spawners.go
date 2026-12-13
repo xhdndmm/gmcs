@@ -61,14 +61,22 @@ type ironGolemBuildChunk struct {
 //
 // 原版在放下南瓜的同一 tick 由 CarvedPumpkinBlock 检测结构并生成铁傀儡；
 // gmcs 没有方块放置回调，改为每 tick 扫描玩家周围 3×3 区块中的南瓜方块。
-// 扫描先用区块调色板排除不含南瓜的 section，开销与玩家附近区块数成正比；
-// 南瓜被找到前不会有任何实体/方块写入。生成时机最迟晚 1 tick，属于近似实现。
+// 扫描先用区块调色板排除不含南瓜的 section，并按区块 revision 缓存结果：
+// 没有方块变化的区块不会重复遍历 section。生成时机最迟晚 1 tick，属于近似
+// 实现。
 func (s *Server) tickIronGolemBuilds(players []*session) {
 	if !s.mobsEnabled {
 		return
 	}
-	// 相邻玩家的扫描范围会重叠，先按区块去重再扫描。
-	chunks := make(map[ironGolemBuildChunk]struct{}, len(players)*ironGolemBuildScanDiameter*ironGolemBuildScanDiameter)
+	// 相邻玩家的扫描范围会重叠，先按区块去重再扫描。scratch 跨 tick 复用，
+	// 避免每帧为 300 名玩家分配一张新区块表。
+	chunks := s.ironGolemChunkScratch
+	if chunks == nil {
+		chunks = make(map[ironGolemBuildChunk]struct{}, len(players)*ironGolemBuildScanDiameter*ironGolemBuildScanDiameter)
+	} else {
+		clear(chunks)
+	}
+	defer func() { s.ironGolemChunkScratch = chunks }()
 	for _, player := range players {
 		if player == nil || !player.isJoined() {
 			continue
@@ -89,7 +97,7 @@ func (s *Server) tickIronGolemBuilds(players []*session) {
 		if w == nil {
 			continue
 		}
-		for _, pos := range w.ChunkBlockStatePositions(chunk.pos.X, chunk.pos.Z, isIronGolemBuildPumpkinState) {
+		for _, pos := range s.scanRareChunk(rareScanIronGolemPumpkin, chunk.dim, chunk.pos, isIronGolemBuildPumpkinState) {
 			s.tryBuildIronGolem(chunk.dim, w, pos[0], pos[1], pos[2])
 		}
 	}

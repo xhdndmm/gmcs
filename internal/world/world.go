@@ -532,6 +532,22 @@ func (w *World) GroundY(x, z int) (float64, bool) {
 	return float64(y + 1), true
 }
 
+// GroundYLoaded 与 GroundY 相同，但只读取已加载区块：区块不在内存时返回
+// false，不触发磁盘加载或地形生成。供 Tick 线程上的生成点选择使用。
+func (w *World) GroundYLoaded(x, z int) (float64, bool) {
+	w.mu.RLock()
+	chunk := w.chunks[ChunkPos{X: floorDiv(x, SectionSize), Z: floorDiv(z, SectionSize)}]
+	w.mu.RUnlock()
+	if chunk == nil {
+		return 0, false
+	}
+	y, ok := chunk.TopSolidY(floorMod(x, SectionSize), floorMod(z, SectionSize))
+	if !ok {
+		return 0, false
+	}
+	return float64(y + 1), true
+}
+
 // TopBlockLoaded 读取已加载区块列顶，区块不在内存时返回 false；不触发加载。
 func (w *World) TopBlockLoaded(x, z int) (uint16, int, bool) {
 	w.mu.RLock()
@@ -1019,6 +1035,15 @@ func appendSectionMatches(result [][3]int, chunk *Chunk, pos ChunkPos, match fun
 		}
 	}
 	return result
+}
+
+// ChunkAt 返回内存中已加载的区块；不在缓存中时返回 false，且不会触发
+// 加载或生成。供只读扫描（方块状态搜索、缓存键校验）使用。
+func (w *World) ChunkAt(pos ChunkPos) (*Chunk, bool) {
+	w.mu.RLock()
+	chunk, ok := w.chunks[pos]
+	w.mu.RUnlock()
+	return chunk, ok
 }
 
 // ChunkLoaded 报告方块坐标 (x, z) 所在区块当前是否在内存缓存中

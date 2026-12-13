@@ -158,7 +158,7 @@ func (s *Server) spawnEvokerFangPattern(p pendingEvokerFang) {
 		z := p.z + math.Sin(placement.angle)*placement.radius
 		y := ty
 		if w != nil {
-			if ground, ok := w.GroundY(int(math.Floor(x)), int(math.Floor(z))); ok {
+			if ground, ok := w.GroundYLoaded(int(math.Floor(x)), int(math.Floor(z))); ok {
 				y = ground
 			}
 		}

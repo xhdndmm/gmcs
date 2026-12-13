@@ -51,6 +51,22 @@ func patrolTestMobs(t *testing.T, instance *Server) []patrolTestMob {
 	return mobs
 }
 
+// loadPatrolArea 预先加载玩家周围若干区块。生产环境里这些区块由视距流送
+// 保证已加载（巡逻队只在已加载区块上取点，不在 Tick 线程同步生成地形）；
+// 单元测试的平坦世界默认只加载了出生区块。
+func loadPatrolArea(t *testing.T, instance *Server, x, z, radius int) {
+	t.Helper()
+	gameWorld := instance.testWorld()
+	cx, cz := x>>4, z>>4
+	for dx := -radius; dx <= radius; dx++ {
+		for dz := -radius; dz <= radius; dz++ {
+			if _, err := gameWorld.Chunk(cx+dx, cz+dz); err != nil {
+				t.Fatalf("load chunk (%d,%d): %v", cx+dx, cz+dz, err)
+			}
+		}
+	}
+}
+
 // enablePatrolSpawner 打开测试服务器的自然生成开关：newHopperTestServer 与
 // joinServer 默认关闭它，巡逻生成断言需要显式启用。
 func enablePatrolSpawner(instance *Server) {
@@ -64,6 +80,7 @@ func TestPatrolSpawnsPillagersNearPlayer(t *testing.T) {
 	groundY := hopperTestPad(t, instance, 8, 8, 6)
 	player := trialChamberTestPlayer(t, instance, 8.5, float64(groundY+1), 8.5)
 	enablePatrolSpawner(instance)
+	loadPatrolArea(t, instance, 8, 8, 4)
 
 	instance.tickPatrols([]*session{player})
 
@@ -152,6 +169,7 @@ func TestPatrolSpawnerGatesAndCooldown(t *testing.T) {
 		instance := newHopperTestServer(t)
 		player := newPlayer(t, instance)
 		enablePatrolSpawner(instance)
+		loadPatrolArea(t, instance, 8, 8, 4)
 		instance.patrolMu.Lock()
 		instance.patrolCooldown = 3
 		instance.patrolMu.Unlock()
@@ -175,6 +193,8 @@ func TestPatrolSpawnerGatesAndCooldown(t *testing.T) {
 func TestPatrolCaptainKillGrantsBadOmen(t *testing.T) {
 	instance, player := newRaidCaptainTestPlayer(t, "PatrolSlayer")
 	enablePatrolSpawner(instance)
+	px, _, pz, _, _ := player.playerPosition()
+	loadPatrolArea(t, instance, int(px), int(pz), 4)
 	instance.tickPatrols([]*session{player})
 	if active := patrolTestActive(instance); active != 1 {
 		t.Fatalf("active patrols = %d, want 1", active)

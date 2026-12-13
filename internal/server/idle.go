@@ -121,6 +121,8 @@ func (s *Server) releaseIdleRuntimeCaches() {
 	s.farmMu.Lock()
 	clear(s.crops)
 	clear(s.farmlands)
+	clear(s.grassSections)
+	clear(s.randomTickSections)
 	s.farmCropScratch = nil
 	s.farmFarmlandScratch = nil
 	s.farmMu.Unlock()

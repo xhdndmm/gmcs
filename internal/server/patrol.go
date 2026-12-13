@@ -109,7 +109,7 @@ func (s *Server) tickPatrols(players []*session) {
 		mz := z + math.Sin(angle)*patrolGroupRadius
 		my := y
 		if gameWorld != nil {
-			if ground, groundOK := gameWorld.GroundY(int(math.Floor(mx)), int(math.Floor(mz))); groundOK {
+			if ground, groundOK := gameWorld.GroundYLoaded(int(math.Floor(mx)), int(math.Floor(mz))); groundOK {
 				my = ground
 			}
 		}
@@ -170,14 +170,15 @@ func (s *Server) patrolSpawnPosition(dim world.Dimension, px, pz float64) (float
 			continue
 		}
 		blockX, blockZ := int(math.Floor(x)), int(math.Floor(z))
-		ground, ok := gameWorld.GroundY(blockX, blockZ)
+		// 只在已加载区块上选择生成点：Tick 线程不能为了巡逻队同步生成区块。
+		ground, ok := gameWorld.GroundYLoaded(blockX, blockZ)
 		if !ok {
 			continue
 		}
 		feetY := int(math.Floor(ground))
 		// GroundY 已保证下方存在非空气地面，这里再要求脚部与头部净空。
-		if gameWorld.BlockAt(blockX, feetY, blockZ) != world.AirBlock ||
-			gameWorld.BlockAt(blockX, feetY+1, blockZ) != world.AirBlock {
+		if gameWorld.BlockAtNoLoad(blockX, feetY, blockZ) != world.AirBlock ||
+			gameWorld.BlockAtNoLoad(blockX, feetY+1, blockZ) != world.AirBlock {
 			continue
 		}
 		return x, ground, z, true

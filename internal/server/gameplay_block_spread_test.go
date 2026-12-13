@@ -248,7 +248,7 @@ func TestGrassUsesSectionRandomTick(t *testing.T) {
 	w := instance.testWorld()
 	dim := world.DimensionOverworld
 	x, y, z, _ := spreadTestSource(t, instance, grassBlockName)
-	instance.registerGrassAt(dim, x, y, z)
+	instance.registerGrassAt(dim, nil, x, y, z)
 	key := containerKey{dim: dim, x: x, y: y, z: z}
 	section := sectionOf(dim, x, y, z)
 	instance.farmMu.RLock()

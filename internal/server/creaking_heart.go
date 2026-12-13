@@ -391,6 +391,9 @@ func (s *Server) updateCreakingHeartBlockState(key containerKey) {
 
 // tickCreakingHearts 在每 20 tick 扫描玩家附近的已加载心脏：更新方块状态，
 // 并在 awake、无绑定鸣骇者、32 格内有玩家、刷怪规则允许时尝试生成保护者。
+//
+// 扫描按区块 revision 缓存（见 rare_scan.go）：心脏所在区块没有方块变化时
+// 不会重复遍历全部 section。
 func (s *Server) tickCreakingHearts(players []*session) {
 	if !s.mobsEnabled || len(players) == 0 {
 		return
@@ -399,28 +402,51 @@ func (s *Server) tickCreakingHearts(players []*session) {
 		return
 	}
 	canSpawn := s.config.SpawnMonsters && s.config.MaxMobs > 0 && s.rules.doMobSpawning.Load() && !s.peaceful()
-	seen := make(map[containerKey]struct{})
+	chunks := s.creakingChunkScratch
+	if chunks == nil {
+		chunks = make(map[ironGolemBuildChunk]struct{})
+	} else {
+		clear(chunks)
+	}
+	defer func() { s.creakingChunkScratch = chunks }()
+	radius := creakingHeartSpawnRadiusXZ * 2
 	for _, player := range players {
 		if player == nil || !player.isJoined() {
 			continue
 		}
 		dim := player.dimensionID()
-		w := s.worldFor(dim)
+		px, _, pz, _, _ := player.playerPosition()
+		centerX := int(math.Floor(px)) >> 4
+		centerZ := int(math.Floor(pz)) >> 4
+		chunkRadius := radius >> 4
+		for dx := -chunkRadius; dx <= chunkRadius; dx++ {
+			for dz := -chunkRadius; dz <= chunkRadius; dz++ {
+				chunks[ironGolemBuildChunk{dim: dim, pos: world.ChunkPos{X: centerX + dx, Z: centerZ + dz}}] = struct{}{}
+			}
+		}
+	}
+	seen := s.creakingHeartSeenScratch
+	if seen == nil {
+		seen = make(map[containerKey]struct{})
+	} else {
+		clear(seen)
+	}
+	defer func() { s.creakingHeartSeenScratch = seen }()
+	for chunk := range chunks {
+		w := s.worldFor(chunk.dim)
 		if w == nil {
 			continue
 		}
-		px, py, pz, _, _ := player.playerPosition()
-		positions := w.BlockStatePositionsInRadius(int(math.Floor(px)), int(math.Floor(pz)),
-			creakingHeartSpawnRadiusXZ*2, isCreakingHeartState)
+		positions := s.scanRareChunk(rareScanCreakingHeart, chunk.dim, chunk.pos, isCreakingHeartState)
+		if len(positions) == 0 {
+			continue
+		}
 		for _, pos := range positions {
-			dx := float64(pos[0]) + 0.5 - px
-			dy := float64(pos[1]) + 0.5 - py
-			dz := float64(pos[2]) + 0.5 - pz
-			if dx*dx+dy*dy+dz*dz > float64((creakingHeartSpawnRadiusXZ*2)*(creakingHeartSpawnRadiusXZ*2)) {
+			key := containerKey{dim: chunk.dim, x: pos[0], y: pos[1], z: pos[2]}
+			if _, ok := seen[key]; ok {
 				continue
 			}
-			key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
-			if _, ok := seen[key]; ok {
+			if !creakingHeartNearPlayer(players, key, radius) {
 				continue
 			}
 			seen[key] = struct{}{}
@@ -435,9 +461,28 @@ func (s *Server) tickCreakingHearts(players []*session) {
 			if s.creakingHeartHasProtector(key) {
 				continue
 			}
-			s.trySpawnCreakingProtector(w, dim, key)
+			s.trySpawnCreakingProtector(w, chunk.dim, key)
 		}
 	}
+}
+
+// creakingHeartNearPlayer 报告是否有同维度玩家位于心脏一定半径内。
+// 心脏数量很少，逐玩家距离判定比构建玩家空间索引更简单。
+func creakingHeartNearPlayer(players []*session, key containerKey, radius int) bool {
+	limitSq := float64(radius * radius)
+	for _, player := range players {
+		if player == nil || !player.isJoined() || player.dimensionID() != key.dim {
+			continue
+		}
+		px, py, pz, _, _ := player.playerPosition()
+		dx := float64(key.x) + 0.5 - px
+		dy := float64(key.y) + 0.5 - py
+		dz := float64(key.z) + 0.5 - pz
+		if dx*dx+dy*dy+dz*dz <= limitSq {
+			return true
+		}
+	}
+	return false
 }
 
 // trySpawnCreakingProtector 复刻 CreakingHeartBlockEntity.spawnProtector：

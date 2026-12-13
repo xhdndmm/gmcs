@@ -431,11 +431,15 @@ type Server struct {
 	// 方块，逐方块登记会让 registry 随已加载地表面积线性膨胀；改为每 tick
 	// 对每个 section 抽 3 个随机位置（与原版随机刻选择方式一致），成本只
 	// 取决于 section 数而不是草方块数。
-	grassSections       map[farmSection]struct{}
-	farmCropScratch     []containerKey
-	farmFarmlandScratch []containerKey
-	farmCopperScratch   []containerKey
-	farmSectionScratch  []farmSection
+	grassSections map[farmSection]struct{}
+	// randomTickSections 是含“section 抽样”随机刻方块（藤蔓/洞穴藤蔓/
+	// 甘蔗/菌岩等世界生成密集方块）的 section 集合，见 tickRandomTickSections。
+	randomTickSections   map[farmSection]*world.Chunk
+	farmCropScratch      []containerKey
+	farmFarmlandScratch  []containerKey
+	farmCopperScratch    []containerKey
+	farmSectionScratch   []farmSection
+	randomSectionScratch []farmSectionEntry
 	// soundHoeTill/soundCropPlant/soundBoneMealUse 是农业音效（缺失时为 0，静默）。
 	soundHoeTill     int32
 	soundCropPlant   int32
@@ -566,6 +570,19 @@ type Server struct {
 	// chunkSendMu 串行化“区块帧入队”和“方块更新入队”，保证迟到的
 	// 旧区块帧不会覆盖已经发送的 TNT/方块变化。
 	chunkSendMu sync.Mutex
+
+	// rareScans 缓存附近区块的稀有方块扫描结果（铁傀儡南瓜、鸣骇者心脏），
+	// 按区块 revision 失效；见 rare_scan.go。
+	rareScans rareScanCache
+	// 以下 scratch 只在 Tick goroutine 中使用，跨帧复用避免逐帧分配。
+	ironGolemChunkScratch    map[ironGolemBuildChunk]struct{}
+	creakingChunkScratch     map[ironGolemBuildChunk]struct{}
+	creakingHeartSeenScratch map[containerKey]struct{}
+	// 农场/草方块随机刻的玩家模拟范围包围盒缓存（见 farm_sim.go）。
+	farmBoxes        []farmSimBox
+	farmBoxesScratch []farmSimBox
+	farmBoxesTick    int64
+	farmBoxesValid   bool
 
 	// rsaKey 用于正版登录的加密握手（仅在线模式生成）。
 	rsaKey *rsa.PrivateKey

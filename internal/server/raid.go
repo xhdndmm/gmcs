@@ -168,7 +168,7 @@ func (s *Server) spawnRaidWave(raid *raidState, wave int) {
 		z := raid.CenterZ + math.Sin(angle)*raidSpawnRadius
 		y := raid.CenterY
 		if w != nil {
-			if ground, ok := w.GroundY(int(math.Floor(x)), int(math.Floor(z))); ok {
+			if ground, ok := w.GroundYLoaded(int(math.Floor(x)), int(math.Floor(z))); ok {
 				y = ground
 			}
 		}

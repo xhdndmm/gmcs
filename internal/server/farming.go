@@ -135,6 +135,13 @@ type farmSection struct {
 	y    uint8
 }
 
+// farmSectionEntry 是随机刻 section 注册表的一项：section 坐标 + 所属区块
+// 指针（抽样时直接使用，避免每 tick 查世界缓存）。
+type farmSectionEntry struct {
+	section farmSection
+	chunk   *world.Chunk
+}
+
 // sectionOf 返回方块坐标所属的 farmSection。
 func sectionOf(dim world.Dimension, x, y, z int) farmSection {
 	sectionY := floorDiv(y-world.WorldMinY, world.SectionSize)
@@ -156,13 +163,69 @@ func floorDiv(a, b int) int {
 }
 
 // registerGrassAt 把草方块所在 section 加入随机刻集合（不逐方块登记）。
-func (s *Server) registerGrassAt(dim world.Dimension, x, y, z int) {
+// chunk 为所属区块指针（可为 nil，此时按坐标查询）；保存指针让随机刻
+// 抽样不需要每 tick 重新查世界缓存（世界缓存读锁在 300 玩家时是热点）。
+func (s *Server) registerGrassAt(dim world.Dimension, chunk *world.Chunk, x, y, z int) {
 	section := sectionOf(dim, x, y, z)
+	if chunk == nil {
+		if w := s.worldFor(dim); w != nil {
+			chunk, _ = w.ChunkAt(world.ChunkPos{X: int(section.x), Z: int(section.z)})
+		}
+	}
 	s.farmMu.Lock()
 	if s.grassSections == nil {
 		s.grassSections = make(map[farmSection]struct{})
 	}
 	s.grassSections[section] = struct{}{}
+	if s.randomTickSections == nil {
+		s.randomTickSections = make(map[farmSection]*world.Chunk)
+	}
+	s.randomTickSections[section] = chunk
+	s.farmMu.Unlock()
+}
+
+// sectionSampledRandomTickBlocks 是“世界生成中会大量出现、且随机刻行为不依赖
+// 逐方块状态”的方块名。这些方块按 section 抽样（原版每 section 每 tick 3 个
+// 随机位置），而不是逐方块登记：一片洞穴藤蔓/藤蔓/甘蔗/菌岩可能有上万方块，
+// 逐方块遍历注册表会让 tick 成本随已加载地表面积线性增长。
+//
+// 抽样与原版语义一致：每个 section 固定 3 个候选位置，命中随机刻方块才推进；
+// 对“section 内全为该方块”的密度，其单位方块期望与被替换的逐方块 3/4096
+// 概率相同。
+var sectionSampledRandomTickBlocks = map[string]struct{}{
+	"minecraft:vine":              {},
+	"minecraft:cave_vines":        {},
+	"minecraft:cave_vines_plant":  {},
+	"minecraft:weeping_vines":     {},
+	"minecraft:twisting_vines":    {},
+	"minecraft:sugar_cane":        {},
+	"minecraft:pointed_dripstone": {},
+	"minecraft:budding_amethyst":  {},
+	"minecraft:mycelium":          {},
+	"minecraft:crimson_nylium":    {},
+	"minecraft:warped_nylium":     {},
+}
+
+// isSectionSampledRandomTick 报告方块名是否按 section 抽样。
+func isSectionSampledRandomTick(name string) bool {
+	_, ok := sectionSampledRandomTickBlocks[name]
+	return ok
+}
+
+// registerRandomTickSection 把方块所在 section 加入随机刻抽样集合。
+// chunk 为所属区块指针（可为 nil，此时按坐标查询）。
+func (s *Server) registerRandomTickSection(dim world.Dimension, chunk *world.Chunk, x, y, z int) {
+	section := sectionOf(dim, x, y, z)
+	if chunk == nil {
+		if w := s.worldFor(dim); w != nil {
+			chunk, _ = w.ChunkAt(world.ChunkPos{X: int(section.x), Z: int(section.z)})
+		}
+	}
+	s.farmMu.Lock()
+	if s.randomTickSections == nil {
+		s.randomTickSections = make(map[farmSection]*world.Chunk)
+	}
+	s.randomTickSections[section] = chunk
 	s.farmMu.Unlock()
 }
 
@@ -314,6 +377,14 @@ func (s *Server) dropFarmBlocksInChunks(dim world.Dimension, unloaded []world.Ch
 			delete(s.grassSections, section)
 		}
 	}
+	for section := range s.randomTickSections {
+		if section.dim != dim {
+			continue
+		}
+		if _, ok := keys[chunkKey{int(section.x), int(section.z)}]; ok {
+			delete(s.randomTickSections, section)
+		}
+	}
 	s.farmMu.Unlock()
 }
 
@@ -363,70 +434,124 @@ func (s *Server) tickCrops() {
 			s.tickCopperAt(key)
 		}
 	}
-	s.tickGrassSections(players)
+	s.tickSampledSections(players)
 }
 
-// tickGrassSections 对每个含草方块的 section 抽 3 个随机位置执行随机刻。
-// 原版每 tick 每个 section 选择 3 个随机方块位置；旧实现对每个已登记草方块
-// 独立掷 3/4096，二者期望相同，但旧实现的每 tick 成本与草方块数量成正比。
-// 抽样点若不是草方块（被替换/未加载）直接跳过；section 卸载时由
-// dropFarmBlocksInChunks 清理。
-func (s *Server) tickGrassSections(players []*session) {
+// randomTickSampleTable 把方块状态 ID 映射到 section 抽样的随机刻种类：
+//
+//	0 = 不在 section 抽样集合内
+//	1 = 草方块（需要精确抽样点距离判定）
+//	2 = 其它 section 抽样方块（藤蔓/洞穴藤蔓/甘蔗/菌岩等）
+//
+// 随机刻热路径每个抽样点都要判定方块种类；使用 O(1) 数组而不是
+// BlockNameByState 的 map 查找 + 字符串比较。
+var randomTickSampleTable = sync.OnceValue(func() []uint8 {
+	const (
+		kindGrass = 1
+		kindOther = 2
+	)
+	table := growableCropStateTable()
+	// growableCropStateTable 只覆盖可生长作物；section 抽样方块集合与它
+	// 并不完全重合，因此按名字分别填充。
+	result := make([]uint8, len(table))
+	fill := func(name string, kind uint8) {
+		defaultState, ok := registry.BlockStateIDs[name]
+		if !ok {
+			return
+		}
+		r, ok := registry.BlockStateRangeOf(defaultState)
+		if !ok {
+			return
+		}
+		if int(r.End) >= len(result) {
+			grown := make([]uint8, int(r.End)+1)
+			copy(grown, result)
+			result = grown
+		}
+		for state := int(r.Start); state <= int(r.End); state++ {
+			result[state] = kind
+		}
+	}
+	fill(grassBlockName, kindGrass)
+	for name := range sectionSampledRandomTickBlocks {
+		fill(name, kindOther)
+	}
+	return result
+})
+
+// randomTickSampleKind 返回方块状态的 section 抽样种类（0 表示不抽样）。
+func randomTickSampleKind(state uint16) uint8 {
+	table := randomTickSampleTable()
+	if int(state) >= len(table) {
+		return 0
+	}
+	return table[state]
+}
+
+// tickSampledSections 对每个含随机刻方块的 section 抽 3 个随机位置执行随机刻。
+// 原版每 tick 每个 section 选择 3 个随机方块位置；旧实现对每个已登记草方块/
+// 藤蔓独立掷 3/4096，二者期望相同，但旧实现的每 tick 成本与方块数成正比。
+//
+// 抽样点若不是随机刻方块（被替换/未加载）直接跳过。注册表保存了区块指针，
+// 每 section 只需一次 Chunk.SampleSectionStates 读锁（3 个位置一次锁），
+// 不再每 tick 通过世界缓存查区块。section 卸载时由 dropFarmBlocksInChunks
+// 清理注册（连同区块指针）。
+func (s *Server) tickSampledSections(players []*session) {
 	s.farmMu.RLock()
-	sections := s.farmSectionScratch[:0]
-	for section := range s.grassSections {
-		sections = append(sections, section)
+	entries := s.randomSectionScratch[:0]
+	for section, chunk := range s.randomTickSections {
+		entries = append(entries, farmSectionEntry{section: section, chunk: chunk})
 	}
 	s.farmMu.RUnlock()
-	s.farmSectionScratch = sections[:0]
-	if len(sections) == 0 {
+	s.randomSectionScratch = entries[:0]
+	if len(entries) == 0 {
 		return
 	}
 	limit := s.mobSimulationDistance()
 	limitSq := limit * limit
-	for _, section := range sections {
-		w := s.worldFor(section.dim)
-		if w == nil {
+	// 先用合并包围盒粗筛 section 所在区块列：这是精确圆距离判定的
+	// 超集，不会减少任何原本会推进的 section。包围盒每条 farmSimRefreshTicks
+	// 重建一次，把每 section × 每玩家的距离比较降到每 section 一次包含判断。
+	boxes := s.farmSimBoxes(players, limit)
+	table := randomTickSampleTable()
+	for _, entry := range entries {
+		section := entry.section
+		if !farmSimBoxContains(boxes, section.dim, int(section.x), int(section.z)) {
 			continue
 		}
-		// 区块中心到玩家的距离快速筛选；精确判定仍按抽样点。
+		chunk := entry.chunk
+		if chunk == nil {
+			continue
+		}
+		var coords [3][3]int
+		for i := 0; i < 3; i++ {
+			coords[i][0] = s.nextInt(16)
+			coords[i][1] = s.nextInt(16)
+			coords[i][2] = s.nextInt(16)
+		}
+		states := chunk.SampleSectionStates(int(section.y), &coords)
 		baseX := int(section.x) << 4
 		baseZ := int(section.z) << 4
 		baseY := world.WorldMinY + int(section.y)*world.SectionSize
-		near := len(players) == 0
-		if !near {
-			for _, player := range players {
-				if player == nil || player.dimensionID() != section.dim {
+		for i := 0; i < 3; i++ {
+			state := states[i]
+			if int(state) >= len(table) {
+				continue
+			}
+			kind := table[state]
+			if kind == 0 {
+				continue
+			}
+			key := containerKey{dim: section.dim, x: baseX + coords[i][0], y: baseY + coords[i][1], z: baseZ + coords[i][2]}
+			if kind == 1 {
+				// 草方块保留精确的抽样点距离判定（与原行为一致）。
+				if !grassInSimulation(players, key, limitSq) {
 					continue
 				}
-				px, _, pz, _, _ := player.playerPosition()
-				dx, dz := px-float64(baseX+8), pz-float64(baseZ+8)
-				if dx*dx+dz*dz <= (limit+12)*(limit+12) {
-					near = true
-					break
-				}
-			}
-		}
-		if !near {
-			continue
-		}
-		for i := 0; i < 3; i++ {
-			x := baseX + s.nextInt(16)
-			y := baseY + s.nextInt(16)
-			z := baseZ + s.nextInt(16)
-			state, ok := w.BlockAtLoaded(x, y, z)
-			if !ok {
+				s.tickCropAt(key)
 				continue
 			}
-			name, ok := registry.BlockNameByState(state)
-			if !ok || name != grassBlockName {
-				continue
-			}
-			key := containerKey{dim: section.dim, x: x, y: y, z: z}
-			if !grassInSimulation(players, key, limitSq) {
-				continue
-			}
-			s.tickCropAt(key)
+			s.tickSampledFarmBlockAt(key)
 		}
 	}
 }
@@ -466,14 +591,30 @@ func (s *Server) selectFarmTicks(dst *[]containerKey, source map[containerKey]st
 
 // tickCropAt 对单个已登记作物位置执行一次随机刻。
 func (s *Server) tickCropAt(key containerKey) {
+	s.tickFarmBlockAt(key, true)
+}
+
+// tickSampledFarmBlockAt 对 section 抽样出的位置执行一次随机刻。这些位置
+// 没有逐方块登记，因此不能（也不需要）从作物表中注销。
+func (s *Server) tickSampledFarmBlockAt(key containerKey) {
+	s.tickFarmBlockAt(key, false)
+}
+
+// tickFarmBlockAt 是随机刻的统一实现。unregister 为 true 时，位置失效会从
+// 逐方块作物表中移除（玩家种植的作物/耕地路径）。
+func (s *Server) tickFarmBlockAt(key containerKey, unregister bool) {
 	w := s.worldFor(key.dim)
 	if w == nil || !w.ChunkLoaded(key.x, key.z) {
-		s.unregisterCrop(key.dim, key.x, key.y, key.z)
+		if unregister {
+			s.unregisterCrop(key.dim, key.x, key.y, key.z)
+		}
 		return
 	}
 	state, loaded := w.BlockAtLoaded(key.x, key.y, key.z)
 	if !loaded {
-		s.unregisterCrop(key.dim, key.x, key.y, key.z)
+		if unregister {
+			s.unregisterCrop(key.dim, key.x, key.y, key.z)
+		}
 		return
 	}
 	// 海龟蛋不是作物，但复用同一张随机刻登记表推进孵化。
@@ -495,7 +636,9 @@ func (s *Server) tickCropAt(key containerKey) {
 	}
 	if !isGrowableCropState(state) {
 		// 已被破坏或替换（玩家收割、活塞推动、流体冲走等）。
-		s.unregisterCrop(key.dim, key.x, key.y, key.z)
+		if unregister {
+			s.unregisterCrop(key.dim, key.x, key.y, key.z)
+		}
 		return
 	}
 	var (

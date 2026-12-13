@@ -85,19 +85,19 @@ func (s *Server) respawnPlayer(player *session) {
 
 // nextRandom 返回确定性伪随机数（splitmix64），用于生物生成与游荡方向。
 // 不使用全局 rand 以避免锁竞争；测试可通过固定起始状态复现。
+//
+// 使用单次 atomic.Add 而不是 Load+CAS 循环：每个调用者仍然得到唯一的
+// counter 值（顺序与 CAS 循环相同），但高并发下不会因 CAS 失败重试而在
+// 同一 cache line 上反复冲突。随机刻每 tick 抽样上万次，CAS 重试曾是
+// Tick 线程的主要阻塞来源之一。
 func (s *Server) nextRandom() uint64 {
-	for {
-		state := s.randState.Load()
-		next := state + 0x9E3779B97F4A7C15
-		if s.randState.CompareAndSwap(state, next) {
-			z := next
-			z ^= z >> 30
-			z *= 0xBF58476D1CE4E5B9
-			z ^= z >> 27
-			z *= 0x94D049BB133111EB
-			return z ^ (z >> 31)
-		}
-	}
+	next := s.randState.Add(0x9E3779B97F4A7C15)
+	z := next
+	z ^= z >> 30
+	z *= 0xBF58476D1CE4E5B9
+	z ^= z >> 27
+	z *= 0x94D049BB133111EB
+	return z ^ (z >> 31)
 }
 
 // nextInt 返回 [0, n) 内的确定性伪随机数（原版 RandomSource.nextInt(n)）；

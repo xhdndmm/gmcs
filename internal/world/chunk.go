@@ -280,6 +280,47 @@ func (c *Chunk) getBlockStateLocked(x, y, z int) uint16 {
 	return s.blockState(blockIndex(x, localY, z))
 }
 
+// BlockStateAt 返回区块内世界坐标 (x, y, z) 的方块状态（局部 x/z 0–15）。
+// 与 World.BlockAtLoaded 相比省去世界缓存查找，供随机刻等高频只读路径
+// 在已取得 *Chunk 后逐点采样；越界或未分配返回空气。
+func (c *Chunk) BlockStateAt(x, y, z int) uint16 {
+	if x < 0 || x >= SectionSize || z < 0 || z >= SectionSize {
+		return AirBlock
+	}
+	sectionIndex, ok := SectionIndex(y)
+	if !ok {
+		return AirBlock
+	}
+	c.mu.RLock()
+	s := c.sections[sectionIndex]
+	var state uint16
+	if s != nil {
+		localY := y - (WorldMinY + sectionIndex*SectionSize)
+		state = s.blockState(blockIndex(x, localY, z))
+	}
+	c.mu.RUnlock()
+	return state
+}
+
+// SampleSectionStates 在一次读锁内读取同一 section 内最多 3 个局部坐标的
+// 方块状态（随机刻抽样路径）。coords 中每项为 section 内局部坐标
+// {x, y, z}（y 为 0–15）。section 不存在时对应结果保持空气。
+func (c *Chunk) SampleSectionStates(sectionIndex int, coords *[3][3]int) [3]uint16 {
+	var states [3]uint16
+	if sectionIndex < 0 || sectionIndex >= SectionCount {
+		return states
+	}
+	c.mu.RLock()
+	s := c.sections[sectionIndex]
+	if s != nil {
+		for i := range coords {
+			states[i] = s.blockState(blockIndex(coords[i][0], coords[i][1], coords[i][2]))
+		}
+	}
+	c.mu.RUnlock()
+	return states
+}
+
 // SetBlockState 设置世界坐标处的方块状态；越界时忽略。
 func (c *Chunk) SetBlockState(x, y, z int, state uint16) {
 	if x < 0 || x >= SectionSize || z < 0 || z >= SectionSize {

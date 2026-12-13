@@ -148,7 +148,7 @@ func (s *Server) strikeLightning(x, z int) {
 	if w == nil {
 		return
 	}
-	surface, ok := w.GroundY(x, z)
+	surface, ok := w.GroundYLoaded(x, z)
 	if !ok {
 		return
 	}

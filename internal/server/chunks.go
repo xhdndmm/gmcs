@@ -278,6 +278,22 @@ func (s *session) queueBlockUpdate(pos world.ChunkPos, packet []byte) {
 	s.chunkMu.Unlock()
 }
 
+// queueBlockUpdateFrame 与 queueBlockUpdate 相同，但入参是已经压缩好的帧
+// （广播路径压缩一次后由多个会话共享）。同步写路径（无 output）不使用。
+func (s *session) queueBlockUpdateFrame(pos world.ChunkPos, frame []byte) {
+	s.chunkMu.Lock()
+	if _, sent := s.sentChunks[pos]; sent {
+		s.chunkMu.Unlock()
+		s.tryWriteShared(frame)
+		return
+	}
+	if s.pendingBlockUpdatesFrame == nil {
+		s.pendingBlockUpdatesFrame = make(map[world.ChunkPos][][]byte)
+	}
+	s.pendingBlockUpdatesFrame[pos] = append(s.pendingBlockUpdatesFrame[pos], frame)
+	s.chunkMu.Unlock()
+}
+
 // writeChunkFrame 在区块发送锁内确认帧仍对应当前 revision；若方块在
 // 编码期间被修改，重新取帧，避免旧 ChunkData 覆盖 Block Update。
 func (s *session) writeChunkFrame(dim world.Dimension, pos world.ChunkPos, chunk *world.Chunk) error {
@@ -447,6 +463,10 @@ func (s *session) markChunkSentLocked(pos world.ChunkPos) {
 		s.tryWrite(packet)
 	}
 	delete(s.pendingBlockUpdates, pos)
+	for _, frame := range s.pendingBlockUpdatesFrame[pos] {
+		s.tryWriteShared(frame)
+	}
+	delete(s.pendingBlockUpdatesFrame, pos)
 }
 
 // markChunkSentIf 只在 generation 仍有效时标记，避免旧流 worker 在维度/
@@ -465,6 +485,10 @@ func (s *session) markChunkSentIf(gen uint64, pos world.ChunkPos) bool {
 		s.tryWrite(packet)
 	}
 	delete(s.pendingBlockUpdates, pos)
+	for _, frame := range s.pendingBlockUpdatesFrame[pos] {
+		s.tryWriteShared(frame)
+	}
+	delete(s.pendingBlockUpdatesFrame, pos)
 	return true
 }
 
@@ -472,6 +496,7 @@ func (s *session) forgetChunkSent(pos world.ChunkPos) {
 	s.chunkMu.Lock()
 	delete(s.sentChunks, pos)
 	delete(s.pendingBlockUpdates, pos)
+	delete(s.pendingBlockUpdatesFrame, pos)
 	s.chunkMu.Unlock()
 }
 
