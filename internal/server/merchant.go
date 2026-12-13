@@ -151,21 +151,23 @@ func merchantLevelForXP(xp int32) int32 {
 }
 
 // merchantAdjustedBuy 返回本次交易实际需要的购买项：在报价基础数量上叠加
-// Demand/PriceMultiplier、SpecialPrice 与村庄英雄折扣，且不修改存储的报价。
-// 这是原版 MerchantOffer.getModifiedCostA 的近似：
-//  1. 需求加成：floor(Demand * PriceMultiplier)（原版 demand 的具体累积
-//     方式未逐版本验证）；
-//  2. 特殊价格：+ SpecialPrice（负数为折扣，原版的基础价上限未实现）；
-//  3. 村庄英雄：I 级 -30%，每多一级额外 -20%（文档化近似）；
-//  4. 最终数量至少为 1。
+// 需求、特殊价格与村庄英雄折扣，且不修改存储的报价。
+//
+// 前两步对齐原版 MerchantOffer.getModifiedCostA：
+//  1. 只有基础数量 > 1 的报价才调整；数量为 1 的绿宝石报价保持 1；
+//  2. 需求加成为 floor(基础数量 × PriceMultiplier × Demand)，Demand 按
+//     非负值处理（原版 updateDemand 保证 >= 0）；
+//  3. 再叠加 SpecialPrice（负数为折扣），并按物品最大堆叠数夹取；
+//  4. 村庄英雄折扣是文档化近似：I 级 -30%，每多一级额外 -20%，最多 100%；
+//  5. 最终数量至少为 1。
 func merchantAdjustedBuy(offer merchantOffer, heroLevel int32) item.Stack {
 	buy := offer.Buy
-	if buy.Count <= 0 {
+	if buy.Count <= 1 {
 		return buy
 	}
 	cost := buy.Count
-	if offer.Demand != 0 && offer.PriceMultiplier != 0 {
-		cost += int32(math.Floor(float64(offer.Demand) * float64(offer.PriceMultiplier)))
+	if offer.Demand > 0 && offer.PriceMultiplier != 0 {
+		cost += int32(math.Floor(float64(cost) * float64(offer.PriceMultiplier) * float64(offer.Demand)))
 	}
 	cost += offer.SpecialPrice
 	if heroLevel > 0 {
@@ -175,11 +177,52 @@ func merchantAdjustedBuy(offer merchantOffer, heroLevel int32) item.Stack {
 		}
 		cost -= cost * discount / 100
 	}
+	if maxStack := buy.MaxStack(); maxStack > 0 && cost > maxStack {
+		cost = maxStack
+	}
 	if cost < 1 {
 		cost = 1
 	}
 	buy.Count = cost
 	return buy
+}
+
+// updateDemand 复刻原版 MerchantOffer.updateDemand：每次成交后按
+// demand + uses - (maxUses - uses) 累积需求，最小 0。需求在接近售罄时
+// 上升，补货重置 uses 后随下一次成交回落；旧存档中的负需求按 0 处理。
+func (o *merchantOffer) updateDemand() {
+	if o.MaxUses <= 0 {
+		return
+	}
+	demand := int64(o.Demand) + int64(o.Uses) - (int64(o.MaxUses) - int64(o.Uses))
+	if demand < 0 {
+		demand = 0
+	}
+	if demand > math.MaxInt32 {
+		demand = math.MaxInt32
+	}
+	o.Demand = int32(demand)
+}
+
+// merchantHeroLevelForKind 返回商人交易使用的村庄英雄等级。原版村庄英雄
+// 折扣通过村民的声望/特殊价格路径生效，流浪商人没有村民 gossip，报价不
+// 享受该折扣。
+func merchantHeroLevelForKind(player *session, kind mobKind) int32 {
+	if player == nil || kind == mobWanderingTrader {
+		return 0
+	}
+	return player.effectLevel(registry.MobEffectHeroOfTheVillage)
+}
+
+// merchantTradeXP 返回一次成功交易应奖励的交易经验。原版
+// MerchantOffer.shouldRewardExp 以 offer.xp > 0 作为开关，Villager 与
+// WanderingTrader 的 rewardTradeXp 都奖励 3 + nextInt(4)；offer.xp 的
+// 数值本身不是经验量。
+func (s *Server) merchantTradeXP(offer merchantOffer) int32 {
+	if offer.XP <= 0 {
+		return 0
+	}
+	return 3 + int32(s.nextInt(4))
 }
 
 // merchantSlotBacking 是交易窗口的槽位访问层。结果槽由报价动态计算，
@@ -271,8 +314,9 @@ func appendMerchantOffer(dst []byte, offer merchantOffer, heroLevel int32) []byt
 	return dst
 }
 
-// merchantPacketCost 保证报价包里的 ItemCost 数量至少为 1：调整后的数量
-// 在极端 SpecialPrice 下可能为 0，客户端不接受数量为 0 的购买项。
+// merchantPacketCost 保证报价包里的 ItemCost 数量至少为 1：正常路径由
+// merchantAdjustedBuy 夹取，这里保留编码兜底，避免旧存档或外部写入的
+// 零数量购买项让客户端拒绝整份报价包。
 func merchantPacketCost(cost item.Stack) item.Stack {
 	if cost.Count < 1 {
 		cost.Count = 1
@@ -288,16 +332,19 @@ func appendMerchantItemCost(dst []byte, stack item.Stack) []byte {
 	return protocol.AppendVarInt(dst, 0) // 移除的组件数
 }
 
-// sendMerchantOffers 把窗口报价按玩家当前的村庄英雄等级调整后发给客户端。
-// 交易结算使用同一套 merchantAdjustedBuy，因此客户端显示的数量与实际
-// 扣除一致；同时把当前等级写回窗口状态，供变化检测使用。
+// sendMerchantOffers 把窗口报价按 merchantHeroLevelForKind 计算的实际
+// 村庄英雄等级调整后发给客户端（流浪商人恒为 0）。交易结算使用同一套
+// merchantAdjustedBuy，因此客户端显示的数量与实际扣除一致；同时把当前
+// 等级写回窗口状态，供变化检测使用。
 func (s *Server) sendMerchantOffers(player *session, state *merchantState) {
-	heroLevel := player.effectLevel(registry.MobEffectHeroOfTheVillage)
+	state.mu.Lock()
+	kind := state.kind
+	state.mu.Unlock()
+	heroLevel := merchantHeroLevelForKind(player, kind)
 	state.mu.Lock()
 	state.heroLevel = heroLevel
 	offers := cloneMerchantOffers(state.offers)
 	level, xp := state.level, state.xp
-	kind := state.kind
 	state.mu.Unlock()
 	encoded := make([][]byte, 0, len(offers))
 	for _, offer := range offers {
@@ -312,7 +359,10 @@ func (s *Server) sendMerchantOffers(player *session, state *merchantState) {
 // merchantSyncPrices 在玩家村庄英雄等级与窗口记录不一致时重发报价包，
 // 让客户端显示的购买数量跟随当前等级（结算始终按当前等级计算）。
 func (s *Server) merchantSyncPrices(player *session, state *merchantState) {
-	heroLevel := player.effectLevel(registry.MobEffectHeroOfTheVillage)
+	state.mu.Lock()
+	kind := state.kind
+	state.mu.Unlock()
+	heroLevel := merchantHeroLevelForKind(player, kind)
 	state.mu.Lock()
 	changed := state.heroLevel != heroLevel
 	state.mu.Unlock()
@@ -320,6 +370,18 @@ func (s *Server) merchantSyncPrices(player *session, state *merchantState) {
 		return
 	}
 	s.sendMerchantOffers(player, state)
+}
+
+// playMerchantTradeSound 广播原版 MerchantMenu 成交后播放的
+// entity.villager.trade（neutral，音量/音高 1）。gmcs 使用坐标音效而不是
+// 实体音效，避免客户端把声音绑定到即将关闭窗口的商人实体。
+func (s *Server) playMerchantTradeSound(dim world.Dimension, x, y, z float64) {
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.villager.trade")
+	if !ok {
+		return
+	}
+	s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryNeutral,
+		x, y, z, 1, 1, 0), dim, x, z, nil)
 }
 
 // restockMerchantIfDue 在补货到期时重置全部报价使用次数（调用方持有 entityMu）。
@@ -687,11 +749,12 @@ func jobSiteProfession(blockName string) (uint8, bool) {
 
 // 原版通过 POI 管理器维护工作站索引：失业村民（以及失去工作站的村民）
 // 在 48 格内认领未占用的同类型 POI，并在每个游戏日重试。gmcs 没有 POI
-// 索引，改为在放置工作站方块时立即让附近的无业村民转职：
-//   - 只搜索放置位置 8 格内、同维度、成年、存活、无职业且没有工作站的
-//     村民，选最近的一只（距离相同时取实体 ID 较小者，保证确定性）；
-//   - 不做 AI 驱动的周期扫描；失去工作站但保留职业的村民不会自动认领
-//     同职业的新工作站（只有无业村民会转职），这是与原版的已知差异；
+// 索引，改为在放置工作站方块时立即让附近的村民认领：
+//   - 只搜索放置位置 8 格内、同维度、成年、存活、没有工作站的村民；
+//     无业村民可转职为工作站职业，已有职业的村民只认领同职业工作站
+//     （近似原版失去 POI 后重新认领同职业工作站的行为）；
+//   - 选最近的一只（距离相同时取实体 ID 较小者，保证确定性）；
+//   - 不做 AI 驱动的周期扫描，只在方块放置时触发；
 //   - 不修改已有报价：转职前已生成的报价保持不变，未生成的报价在下次
 //     打开交易窗口时按新职业生成。
 //
@@ -708,8 +771,10 @@ func (s *Server) claimVillagerJobSite(dim world.Dimension, x, y, z int, blockNam
 	bestDistance := math.Inf(1)
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
-		if m.Kind != mobVillager || m.Dead || m.Baby || m.Dim != dim ||
-			m.Profession != villagerProfessionUnemployed || m.HasJobSite {
+		if m.Kind != mobVillager || m.Dead || m.Baby || m.Dim != dim || m.HasJobSite {
+			continue
+		}
+		if m.Profession != villagerProfessionUnemployed && m.Profession != profession {
 			continue
 		}
 		dx, dy, dz := m.X-centerX, m.Y-centerY, m.Z-centerZ
@@ -747,7 +812,6 @@ func (s *Server) releaseVillagerJobSite(dim world.Dimension, x, y, z int) {
 // tryOpenMerchant 在实体交互时打开交易窗口，返回 true 表示已处理。
 func (s *Server) tryOpenMerchant(player *session, targetID int32) bool {
 	px, py, pz, _, _ := player.playerPosition()
-	heroLevel := player.effectLevel(registry.MobEffectHeroOfTheVillage)
 	s.entityMu.Lock()
 	m := s.mobs[targetID]
 	if m == nil || m.Dead || m.Dim != player.dimensionID() ||
@@ -819,7 +883,8 @@ func (s *Server) tryOpenMerchant(player *session, targetID int32) bool {
 
 	state := &merchantState{
 		mobID: targetID, kind: mobKind, dim: player.dimensionID(), x: mobX, y: mobY, z: mobZ,
-		offers: offers, level: level, xp: xp, heroLevel: heroLevel, restockAt: restockAt, title: title,
+		offers: offers, level: level, xp: xp,
+		heroLevel: merchantHeroLevelForKind(player, mobKind), restockAt: restockAt, title: title,
 	}
 	def := &containerDef{MenuType: menuType, Slots: merchantSlotCount, Title: title}
 	container := &containerState{
@@ -871,7 +936,7 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 		return cursor
 	}
 	state := backing.container.merchant
-	heroLevel := player.effectLevel(registry.MobEffectHeroOfTheVillage)
+	heroLevel := merchantHeroLevelForKind(player, state.kind)
 	state.mu.Lock()
 	state.heroLevel = heroLevel
 	offer := state.selectedOfferLocked()
@@ -911,8 +976,10 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 		return cursor
 	}
 	offer.Uses++
+	offer.updateDemand()
+	xpReward := s.merchantTradeXP(*offer)
 	if state.kind != mobWanderingTrader {
-		state.xp += offer.XP
+		state.xp += xpReward
 		if level := merchantLevelForXP(state.xp); level > state.level {
 			state.level = level
 		}
@@ -928,12 +995,15 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 	// 触发；这里在释放窗口锁后授予条件（奖励可能生成掉落物实体）。
 	advancementTriggerVillagerTrade(s, player, mobKinds[merchantKind].name, result)
 
-	if isWanderingTrader {
-		// 反编译 WanderingTrader.b(MerchantOffer)（rewardTradeXp）：成功交易
-		// 后在商人位置生成 3 + random(4) 点经验，而不是累积村民交易等级。
-		_, dim, x, y, z := state.target()
-		s.spawnXPOrbs(dim, x, y+0.5, z, 3+int32(s.nextInt(4)))
+	_, dim, x, y, z := state.target()
+	if isWanderingTrader && xpReward > 0 {
+		// 反编译 WanderingTrader.rewardTradeXp：offer.xp > 0 时在商人位置
+		// 生成 3 + random(4) 点经验，而不是累积村民交易等级。
+		s.spawnXPOrbs(dim, x, y+0.5, z, xpReward)
 	}
+	// 原版 MerchantMenu 在成功交易后播放 entity.villager.trade（村民与流浪
+	// 商人共用）；用坐标音效广播，避免依赖实体音效的客户端绑定。
+	s.playMerchantTradeSound(dim, x, y, z)
 
 	if click.Mode == protocol.ClickModePickup {
 		if cursor.IsEmpty() {

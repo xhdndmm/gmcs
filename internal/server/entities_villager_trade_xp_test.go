@@ -18,11 +18,12 @@ import (
 // 村民交易经验、等级与价格调整测试（公式与近似见 merchant.go 的
 // merchantLevelForXP / merchantAdjustedBuy 注释）：
 //   - 10/70/150/250 经验把等级从 1 升到 2..5；
-//   - 成功交易把 offer.XP 写入窗口状态并写回 mob，交易后重发的报价包
-//     带上新等级与新经验；
+//   - offer.XP > 0 时成功交易奖励 3..6 经验（原版奖励量不是 offer.XP），
+//     并写回 mob，交易后重发的报价包带上新等级与新经验；
 //   - 村庄英雄 I 级 -30%、每多一级额外 -20% 的近似折扣生效，且只按折扣
 //     后的数量扣除输入；
-//   - SpecialPrice/需求调整后购买数量至少为 1；
+//   - 需求加价按基础数量 × PriceMultiplier × Demand，SpecialPrice 与
+//     需求调整后购买数量至少为 1；
 //   - 没有村庄英雄时购买数量保持基础值。
 
 // newMerchantTradeTestPlayer 启动测试服务端并让一名玩家完成登录，返回
@@ -129,8 +130,11 @@ func TestMerchantAdjustedBuy(t *testing.T) {
 		want  int32
 	}{
 		{"non-hero", merchantOffer{Buy: stick(10), PriceMultiplier: 0.05}, 0, 10},
-		{"demand-markup", merchantOffer{Buy: stick(2), Demand: 4, PriceMultiplier: 0.5}, 0, 4},
-		{"demand-discount", merchantOffer{Buy: stick(10), Demand: -2, PriceMultiplier: 0.05}, 0, 9},
+		{"single-cost-no-adjustment", merchantOffer{Buy: stick(1), Demand: 4, SpecialPrice: 3, PriceMultiplier: 0.5}, 0, 1},
+		{"demand-markup", merchantOffer{Buy: stick(2), Demand: 4, PriceMultiplier: 0.5}, 0, 6},
+		{"demand-discount-ignored", merchantOffer{Buy: stick(10), Demand: -2, PriceMultiplier: 0.05}, 0, 10},
+		{"demand-uses-base-count", merchantOffer{Buy: stick(10), Demand: 2, PriceMultiplier: 0.5}, 0, 20},
+		{"demand-clamped-to-stack", merchantOffer{Buy: stick(64), Demand: 1, PriceMultiplier: 1}, 0, 64},
 		{"special-price-discount", merchantOffer{Buy: stick(10), SpecialPrice: -3}, 0, 7},
 		{"special-price-clamped", merchantOffer{Buy: stick(5), SpecialPrice: -50}, 0, 1},
 		{"hero-level-one", merchantOffer{Buy: stick(10)}, 1, 7},
@@ -150,15 +154,15 @@ func TestMerchantAdjustedBuy(t *testing.T) {
 	}
 }
 
-// TestMerchantTradeGrantsXPAndLevelsUp 验证交易经验写入窗口与 mob，且交易
-// 后重发的报价包携带升级后的等级与经验。
+// TestMerchantTradeGrantsXPAndLevelsUp 验证 offer.XP > 0 时交易奖励原版
+// 3..6 经验并写回窗口与 mob，且交易后重发的报价包携带升级后的等级与经验。
 func TestMerchantTradeGrantsXPAndLevelsUp(t *testing.T) {
 	instance, player, conn := newMerchantTradeTestPlayer(t, "TradeXP")
 	offer := merchantOffer{
 		Buy:             merchantTestStack(t, "minecraft:stick", 24),
 		Sell:            merchantTestStack(t, "minecraft:emerald", 1),
 		MaxUses:         12,
-		XP:              10,
+		XP:              1,
 		PriceMultiplier: 0.05,
 	}
 	container, villager := openMerchantTestWindow(t, instance, player, []merchantOffer{offer})
@@ -168,6 +172,14 @@ func TestMerchantTradeGrantsXPAndLevelsUp(t *testing.T) {
 	if level, xp := merchantOffersLevelXP(t, before); level != 1 || xp != 0 {
 		t.Fatalf("打开的报价包 level/xp = %d/%d, want 1/0", level, xp)
 	}
+
+	// 9 经验 + 一次 3..6 奖励跨过 10 经验门槛，验证升级路径。
+	container.merchant.mu.Lock()
+	container.merchant.xp = 9
+	container.merchant.mu.Unlock()
+	instance.entityMu.Lock()
+	villager.TradeXP = 9
+	instance.entityMu.Unlock()
 
 	cursor, working := tradeMerchantTestOffer(instance, player, container,
 		merchantTestStack(t, "minecraft:stick", 24))
@@ -181,21 +193,21 @@ func TestMerchantTradeGrantsXPAndLevelsUp(t *testing.T) {
 	container.merchant.mu.Lock()
 	xp, level := container.merchant.xp, container.merchant.level
 	container.merchant.mu.Unlock()
-	if xp != 10 || level != 2 {
-		t.Fatalf("窗口交易 xp/level = %d/%d, want 10/2", xp, level)
+	if xp < 12 || xp > 15 || level != 2 {
+		t.Fatalf("窗口交易 xp/level = %d/%d, want 12..15/2", xp, level)
 	}
 
 	instance.entityMu.Lock()
 	mobXP, mobLevel := villager.TradeXP, villager.TradeLevel
 	instance.entityMu.Unlock()
-	if mobXP != 10 || mobLevel != 2 {
-		t.Fatalf("mob 写回 xp/level = %d/%d, want 10/2", mobXP, mobLevel)
+	if mobXP != xp || mobLevel != 2 {
+		t.Fatalf("mob 写回 xp/level = %d/%d, want %d/2", mobXP, mobLevel, xp)
 	}
 
 	// 交易后服务端重发报价包（客户端据此刷新售罄状态），等级/经验随包更新。
 	after := expectPlayPacket(t, conn, protocol.PlayPacketIDMerchantOffers)
-	if level, xp := merchantOffersLevelXP(t, after); level != 2 || xp != 10 {
-		t.Fatalf("交易后的报价包 level/xp = %d/%d, want 2/10", level, xp)
+	if level, gotXP := merchantOffersLevelXP(t, after); level != 2 || gotXP != xp {
+		t.Fatalf("交易后的报价包 level/xp = %d/%d, want 2/%d", level, gotXP, xp)
 	}
 }
 
