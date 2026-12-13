@@ -13,8 +13,9 @@ import (
 	"gmcs/internal/protocol"
 )
 
-// handleWorldBorderCommand 实现 /worldborder get|set|add|center。
-// 边界立即切换，广播 Initialize World Border 并写入 level.json。
+// handleWorldBorderCommand 实现 /worldborder get|set|add|center|damage|warning。
+// 尺寸变化广播 Initialize World Border 并写入 level.json；只修改中心或伤害/
+// 警告参数时保留正在进行的收缩/扩展动画。
 func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 	fields := strings.Fields(strings.ToLower(argument))
 	centerX, centerZ, half := s.worldBorderSnapshot()
@@ -51,11 +52,17 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 		ticks := 0
 		if len(fields) == 3 {
 			seconds, err := strconv.ParseFloat(fields[2], 64)
-			if err != nil || seconds <= 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+			if err != nil || seconds < 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
 				player.tryWrite(protocol.EncodeSystemChat("时间无效。"))
 				return
 			}
-			ticks = int(math.Ceil(seconds * 20))
+			// 0 秒与原版一致表示立即切换；超大时长夹到协议上限，避免
+			// float64→int 溢出成负数而误触发立即切换。
+			if ticksFloat := math.Ceil(seconds * 20); ticksFloat > float64(math.MaxInt32) {
+				ticks = math.MaxInt32
+			} else {
+				ticks = int(ticksFloat)
+			}
 		}
 		packet := s.setWorldBorderTimed(centerX, centerZ, size, ticks)
 		s.broadcastWorldBorderPacket(player, packet)
@@ -76,11 +83,9 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 		} else {
 			buffer = value
 		}
-		s.borderMu.Lock()
-		warnBlocks, warnTime := s.borderWarningBlocks, s.borderWarningTime
-		s.borderMu.Unlock()
+		warnBlocks, warnTime := s.worldBorderWarningConfig()
 		s.setWorldBorderSettings(amount, buffer, warnBlocks, warnTime)
-		s.broadcastWorldBorder(player, centerX, centerZ, half*2)
+		s.broadcastWorldBorderState(player)
 		player.tryWrite(protocol.EncodeSystemChat("世界边界伤害参数已更新"))
 	case "warning":
 		if len(fields) != 3 || (fields[1] != "distance" && fields[1] != "time") {
@@ -93,16 +98,14 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 			return
 		}
 		amount, buffer := s.worldBorderDamageConfig()
-		s.borderMu.Lock()
-		warnBlocks, warnTime := s.borderWarningBlocks, s.borderWarningTime
+		warnBlocks, warnTime := s.worldBorderWarningConfig()
 		if fields[1] == "distance" {
 			warnBlocks = int32(value)
 		} else {
 			warnTime = int32(value)
 		}
-		s.borderMu.Unlock()
 		s.setWorldBorderSettings(amount, buffer, warnBlocks, warnTime)
-		s.broadcastWorldBorder(player, centerX, centerZ, half*2)
+		s.broadcastWorldBorderState(player)
 		player.tryWrite(protocol.EncodeSystemChat("世界边界警告参数已更新"))
 	case "center":
 		if len(fields) != 3 {
@@ -115,16 +118,18 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 			player.tryWrite(protocol.EncodeSystemChat("中心坐标无效。"))
 			return
 		}
-		s.broadcastWorldBorder(player, x, z, half*2)
+		packet := s.setWorldBorderCenter(x, z)
+		s.broadcastWorldBorderPacket(player, packet)
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("世界边界中心已设置为 (%.2f, %.2f)", x, z)))
 	default:
 		player.tryWrite(protocol.EncodeSystemChat("用法：/worldborder get|set|add|center|damage|warning"))
 	}
 }
 
-// broadcastWorldBorder 立即更新边界状态、广播客户端包并持久化。
-func (s *Server) broadcastWorldBorder(player *session, centerX, centerZ, size float64) {
-	s.broadcastWorldBorderPacket(player, s.setWorldBorder(centerX, centerZ, size))
+// broadcastWorldBorderState 用当前权威状态广播边界包并持久化。
+// 正在进行的收缩/扩展由 worldBorderStatePacket 保留剩余动画时长。
+func (s *Server) broadcastWorldBorderState(player *session) {
+	s.broadcastWorldBorderPacket(player, s.worldBorderStatePacket())
 }
 
 // broadcastWorldBorderPacket 广播已构造的边界包并持久化当前状态。

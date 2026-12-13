@@ -722,11 +722,7 @@ func parseCommandRotationFrom(source commandSource, text string, axis int) (floa
 
 // clampTeleportPosition 应用世界边界与高度范围限制。
 func (s *Server) clampTeleportPosition(x, y, z float64) (float64, float64, float64) {
-	if !s.insideBorder(x, z) {
-		centerX, centerZ, half := s.worldBorderSnapshot()
-		x = math.Max(centerX-half, math.Min(centerX+half, x))
-		z = math.Max(centerZ-half, math.Min(centerZ+half, z))
-	}
+	x, z = s.clampToWorldBorder(x, z)
 	y = math.Max(float64(world.WorldMinY), math.Min(float64(world.WorldMinY+world.WorldHeight-2), y))
 	return x, y, z
 }
