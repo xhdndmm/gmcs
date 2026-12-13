@@ -59,6 +59,41 @@ var (
 	})
 )
 
+// enchantingCanPayLapis 复刻原版 EnchantmentMenu.clickMenuButton 的青金石校验
+// （1.21.11 字节码：材料槽为空或数量小于 buttonId+1 且非创造模式时拒绝）。
+func enchantingCanPayLapis(lapis item.Stack, costID int32, creative bool) bool {
+	if creative {
+		return true
+	}
+	return !lapis.IsEmpty() && lapis.Count >= costID
+}
+
+// enchantingConsumeLapis 复刻原版 ItemStack.a(int, Player) 的支付语义：
+// 创造模式不消耗青金石；数量不足时槽位清空（正常路径由调用方先校验）。
+func enchantingConsumeLapis(lapis item.Stack, costID int32, creative bool) item.Stack {
+	if creative || costID <= 0 || lapis.IsEmpty() {
+		return lapis
+	}
+	lapis.Count -= costID
+	if lapis.Count <= 0 {
+		return item.Empty()
+	}
+	return lapis
+}
+
+// enchantingTransmuteBook 把普通书转换为附魔书（原版 ItemStack.transmuteCopy）：
+// 只替换物品类型，数量与其余数据组件（自定义名、累积惩罚、原始组件等）按
+// 组件补丁保留。
+func enchantingTransmuteBook(stack item.Stack) item.Stack {
+	id, err := registry.ItemID("minecraft:enchanted_book")
+	if err != nil {
+		return stack
+	}
+	// 物品类型是唯一需要替换的字段；数量与全部组件随 Stack 值复制保留。
+	stack.ItemID = id
+	return stack
+}
+
 // javaRandom 复刻 java.util.Random（=原版 LegacyRandomSource 的算法）；
 // 附魔台的选项计算要求随机序列与原版逐位一致。
 type javaRandom struct {
@@ -539,8 +574,8 @@ func (s *Server) handleEnchantingButton(player *session, buttonID int32) {
 
 	costID := buttonID + 1
 	creative := player.gameModeID() == uint8(config.GameModeCreative)
-	// 青金石数量不足（创造模式除外）。
-	if !lapis.IsEmpty() && lapis.Count < costID && !creative {
+	// 原版 dif.clickMenuButton：材料槽为空或数量不足且非创造模式时拒绝。
+	if !enchantingCanPayLapis(lapis, costID, creative) {
 		return
 	}
 	_, level, _ := player.experienceStatus()
@@ -572,27 +607,23 @@ func (s *Server) applyEnchantment(player *session, state *enchantingState, slot,
 	}
 
 	// 扣 costID 级并把玩家种子重播（原版 Player#onEnchantmentPerformed）。
+	// 保留既有创造模式豁免（见 docs/README.md 的附魔台说明）。
 	if player.gameModeID() != uint8(config.GameModeCreative) {
 		bar, level, total := player.giveExperienceLevels(-costID)
 		player.tryWrite(protocol.EncodeSetExperience(bar, level, total))
 	}
 	player.setEnchantmentSeed(s.newEnchantmentSeed())
 
-	// 普通书变成附魔书（原版：new ItemStack(Items.ENCHANTED_BOOK)）。
+	// 普通书变成附魔书（原版 ItemStack.transmuteCopy：保留组件补丁）。
 	if input.ItemID == enchantingBookItemID() {
-		if book, err := item.FromName("minecraft:enchanted_book", input.Count); err == nil {
-			input = book
-		}
+		input = enchantingTransmuteBook(input)
 	}
 	for _, inst := range list {
 		input = input.WithEnchantment(inst.id, inst.level)
 	}
 
-	// 消耗青金石（原版 lapis.shrink(costID)；耗尽则清空槽位）。
-	lapis.Count -= costID
-	if lapis.Count <= 0 {
-		lapis = item.Empty()
-	}
+	// 消耗青金石（原版 ItemStack.a(int, Player)：创造模式不消耗，耗尽则清空）。
+	lapis = enchantingConsumeLapis(lapis, costID, player.gameModeID() == uint8(config.GameModeCreative))
 
 	state.mu.Lock()
 	state.inputs[enchantingInputSlot] = input

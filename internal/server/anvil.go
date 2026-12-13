@@ -53,6 +53,11 @@ const (
 	anvilCostLimit = 40
 	// anvilCostRepairSacrifice 是同物品合并（牺牲）的等级成本。
 	anvilCostRepairSacrifice = 2
+	// anvilCustomNameComponentID 是 minecraft:custom_name 的数据组件 ID
+	// （1.21.11 的 data_component_type 注册表；复合文本名称以此原始组件保存）。
+	anvilCustomNameComponentID = 6
+	// anvilDamageProbability 是取走结果后铁砧损坏的概率（原版 nextFloat() < 0.12）。
+	anvilDamageProbability = 0.12
 )
 
 // anvilState 是一个打开的铁砧窗口状态。
@@ -192,17 +197,21 @@ func computeAnvilResult(input, additional item.Stack, name string, nameSet, crea
 		}
 	}
 
-	// 重命名（原版字节码 756-845）。
+	// 重命名（原版字节码 756-845）。原版用 CUSTOM_NAME 组件存在性判定清空
+	// 分支；复合文本名称无法解析到 CustomName 字段，因此同时检查原始组件。
 	if nameSet && !anvilNameIsBlank(name) {
 		if name != input.HoverName() {
 			renamed = true
 			cost++
 			result.CustomName = name
+			// 新名称取代旧组件（含复合文本原始负载）。
+			result = result.WithoutComponent(anvilCustomNameComponentID)
 		}
-	} else if input.CustomName != "" {
+	} else if anvilHasCustomName(input) {
 		renamed = true
 		cost++
 		result.CustomName = ""
+		result = result.WithoutComponent(anvilCustomNameComponentID)
 	}
 
 	// 最终成本（原版字节码 846-874）：cost 为 0 时成本为 0，否则
@@ -351,6 +360,17 @@ func increasedRepairCost(penalty int32) int32 {
 		next = math.MaxInt32
 	}
 	return int32(next)
+}
+
+// anvilHasCustomName 报告物品是否携带 custom_name 组件。原版用
+// ItemStack.has(CUSTOM_NAME) 判定；CustomName 字段只覆盖普通文本，复合文本
+// 名称仍保存在 Stack.Components 的原始负载中。
+func anvilHasCustomName(stack item.Stack) bool {
+	if stack.CustomName != "" {
+		return true
+	}
+	_, ok := stack.Component(anvilCustomNameComponentID)
+	return ok
 }
 
 // anvilFilterName 复刻原版 AnvilMenu.validateName 的名称处理：
@@ -655,10 +675,10 @@ func (s *Server) anvilResultClick(player *session, b anvilSlotBacking, working [
 			if res.result.IsEmpty() || !anvilCanPickup(player, res.cost) {
 				break
 			}
-			// 结果移入背包（原版 move(3, 39, true)，反向）；放不下时整体失败
-			// （与切石机/砂轮一致）。
-			remaining, _ := quickMoveArea(b, working, res.result, 3, 39, true)
-			if !remaining.IsEmpty() {
+			// 结果移入背包（原版 move(3, 39, true)，反向）。quickMoveArea 会先
+			// 部分并入同类堆叠，因此必须整栈成功后才写回工作副本，避免部分
+			// 装包但输入未消耗造成复制。
+			if !quickMoveAreaWhole(b, working, res.result, 3, 39, true) {
 				break
 			}
 			takeOnce()
@@ -674,6 +694,23 @@ func (s *Server) anvilResultClick(player *session, b anvilSlotBacking, working [
 		return cursor
 	}
 	return cursor
+}
+
+// quickMoveAreaWhole 在 working 的副本上执行 quickMoveArea，只有整栈都装入
+// [start,end) 时才把变更写回。结果槽的 Shift 点击在 gmcs 里约定“放不下时
+// 整体失败”，而 quickMoveArea 会先部分并入同类堆叠；不回滚会留下部分装包
+// 但未消耗输入的状态（原版由结果槽 onTake 统一结算，本实现取保守近似）。
+func quickMoveAreaWhole(backing slotBacking, working []item.Stack, stack item.Stack, start, end int, reverse bool) bool {
+	if stack.IsEmpty() {
+		return true
+	}
+	scratch := slices.Clone(working)
+	remaining, _ := quickMoveArea(backing, scratch, stack, start, end, reverse)
+	if !remaining.IsEmpty() {
+		return false
+	}
+	copy(working, scratch)
+	return true
 }
 
 // anvilTake 执行取走结果的副作用（对照原版 AnvilMenu.onTake）：
@@ -727,6 +764,11 @@ func (st *anvilState) currentResultLocked() anvilResult {
 	}
 }
 
+// anvilDamageRollHits 复刻原版 AnvilMenu.onTake 的损坏判定：nextFloat() < 0.12。
+func anvilDamageRollHits(roll float64) bool {
+	return roll < anvilDamageProbability
+}
+
 // anvilDamageChance 按原版规则在取走结果后损坏铁砧：非创造模式、方块仍是铁砧
 // 且 12% 概率命中时降级（anvil → chipped → damaged，已损坏时拆除）；否则仅播放
 // 使用音效（世界事件 1030）。
@@ -734,7 +776,7 @@ func (s *Server) anvilDamageChance(player *session, dim world.Dimension, pos [3]
 	w := s.worldFor(dim)
 	current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	creative := player.gameModeID() == uint8(config.GameModeCreative)
-	if !creative && isAnvilState(current) && s.nextRandom()%1000 < 120 {
+	if !creative && isAnvilState(current) && anvilDamageRollHits(s.nextRandomFloat24()) {
 		if next, ok := registry.AnvilDamageNext(current); ok {
 			if w.SetBlock(pos[0], pos[1], pos[2], next) {
 				s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
