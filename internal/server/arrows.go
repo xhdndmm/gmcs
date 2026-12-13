@@ -883,6 +883,12 @@ func (s *Server) tickArrows(players []*session) {
 				experienceBottleBreaks = append(experienceBottleBreaks,
 					experienceBottleBreak{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
 			}
+			// F45：雪球命中碎片粒子；沿用现有的锁外粒子发送列表。
+			if a.Snowball {
+				if particle, ok := snowballHitParticleF45(a.Dim, a.X, a.Y, a.Z); ok {
+					fishingParticles = append(fishingParticles, particle)
+				}
+			}
 			if hitBlock && !hitMob && !hitPlayer && a.Flame {
 				if hit, ok := projectileFirstBlockHit(w, startX, startY, startZ, a.X, a.Y, a.Z); ok {
 					tntArrowIgnites = append(tntArrowIgnites, tntArrowIgnite{
@@ -1003,6 +1009,9 @@ func (s *Server) tickArrows(players []*session) {
 		s.spawnItem(drop.dim, stack, drop.x, drop.y, drop.z, 0, 0.1, 0, itemPickupDelayPlayer)
 	}
 	for _, shatter := range shatters {
+		// F45：喷溅/滞留药水碎裂音效与水花粒子（原版 2002 世界事件的观感）。
+		s.playPotionBreakSoundF45(shatter.dim, shatter.x, shatter.y, shatter.z)
+		s.playPotionBreakParticlesF45(shatter.dim, shatter.x, shatter.y, shatter.z)
 		if shatter.lingering {
 			s.addPotionCloud(shatter)
 			s.applyPotionAoe(shatter.dim, shatter.x, shatter.y, shatter.z, shatter.potionID, 3, players)

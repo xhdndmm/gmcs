@@ -894,6 +894,8 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if !w.SetBlockLoaded(placeX, placeY, placeZ, state) {
 		return
 	}
+	// F45：方块放置音效只新增广播，不改变放置流程或优先级。
+	s.playBlockPlaceSoundF45(dim, placeX, placeY, placeZ, state)
 	if isOxidizableCopperState(state) {
 		s.registerCopperAt(dim, placeX, placeY, placeZ)
 	}

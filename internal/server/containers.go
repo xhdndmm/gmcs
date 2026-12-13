@@ -1196,6 +1196,8 @@ func (s *Server) broadcastContainerAction(container *containerState, open bool, 
 	if !ok {
 		return
 	}
+	// F45：箱子/木桶/潜影盒/末影箱的开合音效（原版 BlockSetType）。
+	s.playContainerOpenCloseSoundF45(container.dim, container.pos, blockName, open)
 	blockID, ok := registry.StaticEntryID("minecraft:block", blockName)
 	if !ok {
 		return

@@ -181,6 +181,8 @@ func (s *Server) tickFurnaces() {
 		}
 		// 燃烧状态变化时同步方块 lit 属性（锁外写方块，避免与世界锁交叉）。
 		s.applyFurnaceLit(state)
+		// F45：燃烧中的熔炉类方块按节拍广播环境音。
+		s.playFurnaceAmbientSoundF45(state)
 	}
 }
 

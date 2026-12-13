@@ -277,6 +277,10 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 		if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.fishing_bobber.splash"); ok {
 			*sounds = append(*sounds, fishingSound{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, id: sound, volume: 1, pitch: 1})
 		}
+		// F45：入水同一帧补水花粒子（只新增广播）。
+		if particle, ok := fishingWaterEntryParticleF45(a.Dim, a.X, a.Y, a.Z); ok {
+			*particles = append(*particles, particle)
+		}
 	}
 
 	if a.X != startX || a.Y != startY || a.Z != startZ {

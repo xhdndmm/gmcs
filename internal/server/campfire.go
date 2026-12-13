@@ -283,6 +283,14 @@ func (s *Server) tickCampfires() {
 		for _, stack := range drops {
 			s.dropCampfireStack(state.dim, state.pos, stack)
 		}
+		// F45：已点燃营火按节拍广播噼啪声与烟雾粒子。
+		phase := s.gameTicks.Load() + int64(state.pos[0]*31+state.pos[2]*17)
+		if phase%40 == 0 {
+			s.playCampfireCrackleSoundF45(state)
+		}
+		if phase%20 == 0 {
+			s.playCampfireSmokeParticlesF45(state)
+		}
 	}
 }
 

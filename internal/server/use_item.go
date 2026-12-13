@@ -284,6 +284,8 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		player.crossbowSlot = slot
 		player.crossbowItemID = stack.ItemID
 		player.crossbowStart = time.Now()
+		// F45：装填开始音效（不改变蓄力状态）。
+		s.playCrossbowLoadingSoundF45(player, fxCrossbowLoadingStartF45)
 		s.syncLivingFlags(player)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return

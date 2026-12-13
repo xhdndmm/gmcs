@@ -531,6 +531,8 @@ func (s *session) tryBlockDamage(server *Server, amount float32, damageTypeID in
 		s.blocking.Store(false) // 盾牌损坏
 		// 盾牌损坏也会结束使用状态，同步清除 living flags 的使用中位。
 		server.syncLivingFlags(s)
+		// F45：盾牌专用破损音效（物品损坏 Entity Event 仍保留）。
+		server.playShieldBreakSoundF45(s)
 	}
 	if server.soundShieldBlock != 0 {
 		x, y, z, _, _ := s.playerPosition()

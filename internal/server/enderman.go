@@ -232,15 +232,24 @@ func (s *Server) tickEndermanTeleport(m *mob) (env mobEnvironment, teleported bo
 	case s.nextRandom()%endermanRandomTeleportChance != 0:
 		return mobEnvironment{}, false
 	}
+	fromX, fromY, fromZ := m.X, m.Y, m.Z
 	if !s.teleportEnderman(m) {
 		return mobEnvironment{}, false
 	}
+	// F45：起点与终点各广播一簇 portal 粒子。
+	packets := [][]byte{protocol.EncodeEntitySoundEffect(s.soundEndermanTeleport,
+		protocol.SoundCategoryHostile, m.ID, 1, 1, 0)}
+	if packet := endermanTeleportParticlePacketF45(fromX, fromY, fromZ); packet != nil {
+		packets = append(packets, packet)
+	}
+	if packet := endermanTeleportParticlePacketF45(m.X, m.Y, m.Z); packet != nil {
+		packets = append(packets, packet)
+	}
 	return mobEnvironment{
-		dim:  m.Dim,
-		kind: m.Kind,
-		x:    m.X,
-		z:    m.Z,
-		packets: [][]byte{protocol.EncodeEntitySoundEffect(s.soundEndermanTeleport,
-			protocol.SoundCategoryHostile, m.ID, 1, 1, 0)},
+		dim:     m.Dim,
+		kind:    m.Kind,
+		x:       m.X,
+		z:       m.Z,
+		packets: packets,
 	}, true
 }

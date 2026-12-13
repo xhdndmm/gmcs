@@ -637,6 +637,8 @@ func (s *Server) applyEnchantment(player *session, state *enchantingState, slot,
 	s.refreshEnchantingOptions(state)
 	s.sendEnchantingProperties(player, state)
 	s.playEnchantingSound(state)
+	// F45：附魔台符文粒子只新增广播，不改变附魔结算。
+	s.playEnchantingGlyphParticlesF45(state)
 }
 
 // newEnchantmentSeed 生成玩家附魔种子的新值（原版 = player.random.nextInt()。

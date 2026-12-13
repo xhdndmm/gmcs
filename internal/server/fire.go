@@ -346,6 +346,10 @@ func (s *Server) tickFire(w *world.World, dim world.Dimension, pos [3]int, state
 		// 原版：玩家半径之外只重新排程，不推进、不蔓延。
 		return
 	}
+	// F45：火焰环境音按固定节拍广播（不改变火焰推进）。
+	if (s.gameTicks.Load()+int64(pos[0]*31+pos[1]*17+pos[2]*13))%4 == 0 {
+		s.playFireAmbientSoundF45(dim, pos)
+	}
 	s.fireTickBody(w, dim, pos, props)
 }
 

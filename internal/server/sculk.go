@@ -661,6 +661,8 @@ func (s *Server) notePlayerStep(sess *session, x, y, z, prevX, prevZ float64) {
 		return
 	}
 	sess.stepVibrationDistance = 0
+	// F45：同一脚步节拍补广播 SoundType 脚步音效。
+	s.playPlayerFootstepSoundF45(sess, x, y, z)
 	s.emitVibration(sess.dimensionID(), x, y, z, vibrationStep)
 }
 
