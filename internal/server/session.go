@@ -434,12 +434,18 @@ type session struct {
 	stats      map[statKey]int32
 	statsDirty map[statKey]struct{}
 
-	// 服务端重力状态：读循环从被接受的位置包估算垂直速度，服务器 Tick
-	// 在没有新位置包时继续推进下落（客户端与服务器双重模拟，超过阈值
-	// 才回拉，避免正常客户端每 tick 包造成抖动）。
-	physicsMu        sync.Mutex
-	verticalVelocity float64
-	lastPhysicsMove  time.Time
+	// 服务端重力状态：读循环从被接受的位置包估算每 tick 速度向量，服务器
+	// Tick 在没有新位置包时继续推进下落（客户端与服务器双重模拟，超过阈值
+	// 才回拉，避免正常客户端每 tick 包造成抖动）。水平分量只用于鞘翅滑翔
+	// 补算：原版 updateFallFlyingMovement 迭代 deltaMovement，需要水平动量。
+	physicsMu           sync.Mutex
+	verticalVelocity    float64
+	horizontalVelocityX float64
+	horizontalVelocityZ float64
+	// elytraRocketTicks 是滑翔烟花剩余的加速 tick（原版火箭寿命
+	// 10×(flight+1)）；期间每个服务端滑翔补算 tick 施加一次原版加速公式。
+	elytraRocketTicks int
+	lastPhysicsMove   time.Time
 
 	// 下落跟踪（摔落伤害）：以服务器端地面检测驱动，仅由会话读循环访问。
 	fallStartY float64
@@ -818,7 +824,7 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	}
 	s.lastMoveTime = now
 	s.setPlayerPosition(x, y, z, yaw, pitch)
-	s.recordPhysicsMove(prevY, y, now)
+	s.recordPhysicsMove(prevX, prevY, prevZ, x, y, z, now)
 	wasAirborne := s.airborne.Load()
 	s.updateFallState(w, x, y, z)
 	// 移动距离统计（原版 ServerPlayer.checkMovementStatistics）：必须在位置
@@ -906,10 +912,17 @@ const (
 // acceptRise 校验悬空状态下的上升（简易飞行检测）：一次腾空累计上升
 // 不得超过 maxJumpRise。创造/旁观豁免；落地或入水时清零（游泳/跳跃合法）。
 // 黏液块落地后的反弹上升先用 slimeBounceRise 预算抵扣，不算作飞行。
+// 鞘翅滑翔同样豁免：原版服务端不做悬空上升校验，滑翔爬升（抬头把水平
+// 动量换成高度、烟花加速爬升）的高度变化完全由滑翔模型决定，不豁免会把
+// 真实滑翔判成飞行并回拉（见 player_physics.go 的 elytraFallFlyingStep）。
 // 注意：被回拉（resync）不清零——否则作弊者可“分段上升”绕过限制。
 func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool {
 	switch s.gameModeID() {
 	case uint8(config.GameModeCreative), uint8(config.GameModeSpectator):
+		return true
+	}
+	if s.elytraGliding.Load() {
+		s.airRise = 0
 		return true
 	}
 	if feetInWater(w, x, y, z) || feetInWater(w, prevX, prevY, z) || feetInBubbleColumn(w, x, y, z) {
@@ -1222,44 +1235,46 @@ const fallDamageThreshold = 3.0
 // 摔落伤害，不依赖客户端上报的着地标志。落点是水时不受伤害；
 // 减伤按提供支撑面的方块计算（干草堆/床/粘液块/蜂蜜块/细雪）。
 // 落在石笋尖（朝上 tip 的 pointed_dripstone）时改用原版石笋伤害公式
-// （见 stalagmiteFallDamage）。落到生物/载具顶面时不结算摔落伤害
-// （见 landedOnEntity）。
+// （见 stalagmiteFallDamage）。落到玩家/生物/载具顶面（含实体堆叠）时不结算
+// 摔落伤害（见 landedOnEntity）。鞘翅滑翔期间不累计下落距离，落地/落水/
+// 攀爬/细雪/骑乘会取消滑翔（见 stopElytraGliding）。
 // 贴着蜂蜜块侧面下滑期间不累计下落距离（见 honeySlide）。
 // 创造/旁观模式由 applyDamage 直接忽略。仅由会话读循环调用。
 func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	if s.elytraGliding.Load() {
-		// 落水优先中断滑翔，不结算撞击伤害。
-		if feetInWater(w, x, y, z) {
-			s.elytraGliding.Store(false)
-			s.airborne.Store(false)
-			s.fallStartY = y
+		// 滑翔结束条件按原版：落水、可攀爬方块、细雪、骑乘都会结束滑翔。
+		// 原版 canGlide 在 onGround/骑乘/细雪时返回 false，travelFallFlying 在
+		// onClimbable 时直接 stopFallFlying；这些路径不结算撞击伤害。
+		if feetInWater(w, x, y, z) || feetOnClimbable(w, x, y, z) ||
+			boxInPowderSnow(w, playerBox(x, y, z)) || s.mountedVehicle.Load() != 0 {
+			s.stopElytraGliding(y)
 			return
 		}
 		_, _, supported := w.SurfaceBelow(playerBox(x, y, z), 0.1)
 		if !s.wearingElytra() || supported {
-			// 高速滑翔撞地：原版由服务器按飞行速度结算 kinetic 伤害；
-			// 这里用最近垂直速度做保守近似，低速落地不受伤。
+			// 高速滑翔撞地：服务端无法复现客户端逐 tick fallDistance，用最近
+			// 垂直速度做保守近似（见 elytraGlideImpact*），低速落地不受伤。
 			s.physicsMu.Lock()
 			impact := math.Abs(s.verticalVelocity)
 			s.physicsMu.Unlock()
-			s.elytraGliding.Store(false)
-			s.airborne.Store(false)
-			s.fallStartY = y
-			if supported && impact > 0.6 {
-				damage := float32(math.Ceil((impact - 0.6) * 4))
-				if damage > 12 {
-					damage = 12
+			s.stopElytraGliding(y)
+			if supported && impact > elytraGlideImpactMinSpeed {
+				damage := float32(math.Ceil((impact - elytraGlideImpactMinSpeed) * elytraGlideImpactDamageRate))
+				if damage > elytraGlideImpactDamageMax {
+					damage = elytraGlideImpactDamageMax
 				}
 				if damage > 0 {
 					s.server.damagePlayer(s, damage, "kinetic energy", 0, s.server.fallDamageTypeID, nil)
 				}
 			}
-		} else {
-			// 滑翔期间不累计普通摔落距离。
-			s.airborne.Store(false)
-			s.fallStartY = y
 			return
 		}
+		// 滑翔期间不累计普通摔落距离（原版 checkFallDistanceAccumulation
+		// 每 tick 把 fallDistance 压回 1.0 格，低于 3 格安全摔落距离，因此
+		// 正常滑翔落地不结算摔落伤害）；这里把下落起点始终贴在当前高度。
+		s.airborne.Store(false)
+		s.fallStartY = y
+		return
 	}
 	// 缓降效果期间不累计摔落伤害；效果结束后从当前高度重新开始坠落判定。
 	if s.effectLevel(registry.MobEffectSlowFalling) > 0 {
@@ -1456,6 +1471,9 @@ func (s *session) resetMovementState() {
 	s.airRise = 0
 	s.physicsMu.Lock()
 	s.verticalVelocity = 0
+	s.horizontalVelocityX = 0
+	s.horizontalVelocityZ = 0
+	s.elytraRocketTicks = 0
 	s.lastPhysicsMove = time.Time{}
 	s.physicsMu.Unlock()
 }

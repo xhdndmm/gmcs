@@ -237,11 +237,10 @@ func TestF22CombatRiptideSplashParticles(t *testing.T) {
 	}
 }
 
-// TestF22CombatElytraWallCrashDamage 验证服务端滑翔补算撞墙时按水平速度
-// 结算 minecraft:fly_into_wall 伤害：俯冲水平速度 > 0.5 格/tick 会受伤，
-// 平飞 0.4 格/tick 撞墙不受伤。
-// 原版依据：LivingEntity.travel 的 fall-flying 分支，水平碰撞且
-// speed > 0.5 时伤害 = speed×10-3。
+// TestF22CombatElytraWallCrashDamage 验证服务端滑翔补算撞墙时按“碰撞前
+// 水平速度 - 碰撞后水平速度”结算 minecraft:fly_into_wall 伤害，低速撞墙不受伤。
+// 原版依据：LivingEntity.handleFallFlyingCollisions，水平碰撞时
+// damage = (旧水平速度 - 新水平速度)×10 - 3（>0 才结算）。
 func TestF22CombatElytraWallCrashDamage(t *testing.T) {
 	instance := newHopperTestServer(t)
 	floor := hopperTestPad(t, instance, 60, 60, 8)
@@ -251,25 +250,31 @@ func TestF22CombatElytraWallCrashDamage(t *testing.T) {
 	for y := floor + 1; y <= floor+4; y++ {
 		gameWorld.SetBlock(60, y, 61, world.StoneBlock)
 	}
-	newGlider := func(name string, uuidByte byte, pitch float32) *session {
+	newGlider := func(name string, uuidByte byte, pitch float32, forward float64) *session {
 		player := newOfflineTestSession(t, instance, name, uuidByte, nil)
 		player.setPlayerPosition(60.5, feet, 60.5, 0, pitch)
 		player.elytraGliding.Store(true)
+		player.horizontalVelocityZ = forward
 		return player
 	}
 
-	crasher := newGlider("F22ElytraCrasher", 62, 45)
-	instance.tickElytraGlide(crasher, gameWorld, 60.5, feet, 60.5, 0, 45, 0)
-	moveX, _, moveZ := elytraGlideStep(0, 0, 45)
-	wantHealth := float32(maxPlayerHealth) - float32(math.Hypot(moveX, moveZ)*10-3)
+	// 高速俯冲撞墙：期望水平速度（滑翔模型一步迭代结果）被墙截断，损失速度
+	// 决定伤害。墙在 z=61，滑翔姿态碰撞盒 MaxZ=60.8，因此实际只能前进 0.2。
+	const wallGap = 0.2
+	const forward = 1.5
+	crasher := newGlider("F22ElytraCrasher", 62, 45, forward)
+	intended := elytraFallFlyingStep(elytraVelocity{z: forward}, 0, 45, playerGravity)
+	instance.tickElytraGlide(crasher, gameWorld, 60.5, feet, 60.5, 0, 45)
+	lost := math.Hypot(intended.x, intended.z) - wallGap
+	wantHealth := float32(maxPlayerHealth) - float32(lost*10-3)
 	health, _, _ := crasher.healthStatus()
 	if math.Abs(float64(health-wantHealth)) > 1e-4 {
-		t.Fatalf("撞墙后生命 = %v, want %v（速度 %v）",
-			health, wantHealth, math.Hypot(moveX, moveZ))
+		t.Fatalf("撞墙后生命 = %v, want %v（损失速度 %v）", health, wantHealth, lost)
 	}
 
-	level := newGlider("F22ElytraLevel", 63, 0)
-	instance.tickElytraGlide(level, gameWorld, 60.5, feet, 60.5, 0, 0, 0)
+	// 低速滑翔撞墙：期望位移不足墙距，不会被截断，因此没有损失速度不受伤。
+	level := newGlider("F22ElytraLevel", 63, 0, 0.05)
+	instance.tickElytraGlide(level, gameWorld, 60.5, feet, 60.5, 0, 0)
 	if health, _, _ := level.healthStatus(); health != maxPlayerHealth {
 		t.Fatalf("低速滑翔撞墙不应受伤：生命 = %v, want %v", health, float32(maxPlayerHealth))
 	}

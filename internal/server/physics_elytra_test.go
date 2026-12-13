@@ -45,119 +45,102 @@ func TestPhysicsElytraLookVector(t *testing.T) {
 	}
 }
 
-// TestPhysicsElytraPitchAcceleration 验证俯仰加速的符号与单调性：
-// 俯冲让垂直速度更负、水平速度更大；抬头让垂直速度增大、水平速度减小。
+// TestPhysicsElytraPitchAcceleration 验证原版俯仰项的方向与单调性（模型见
+// player_physics.go 的 elytraFallFlyingStep）：从同样的“向前 1 格/tick”
+// 滑翔速度出发，俯冲让垂直分量下降更快、水平速度更大，抬头把水平速度
+// 换成上升；没有水平速度时抬头不产生升力（原版升力乘 horizSpeed）。
 func TestPhysicsElytraPitchAcceleration(t *testing.T) {
-	diveX, diveY, diveZ := elytraGlideStep(0, 0, 45)
-	levelX, levelY, levelZ := elytraGlideStep(0, 0, 0)
-	climbX, climbY, climbZ := elytraGlideStep(0, 0, -45)
-	if !(diveY < levelY && levelY < climbY) {
-		t.Fatalf("垂直速度未随俯仰单调变化: dive=%v level=%v climb=%v", diveY, levelY, climbY)
+	start := elytraVelocity{z: 1}
+	dive := elytraFallFlyingStep(start, 0, 45, playerGravity)
+	level := elytraFallFlyingStep(start, 0, 0, playerGravity)
+	climb := elytraFallFlyingStep(start, 0, -45, playerGravity)
+	if !(dive.y < level.y && level.y < climb.y) {
+		t.Fatalf("垂直速度未随俯仰单调变化: dive=%v level=%v climb=%v", dive.y, level.y, climb.y)
 	}
-	diveHorizontal := math.Hypot(diveX, diveZ)
-	levelHorizontal := math.Hypot(levelX, levelZ)
-	climbHorizontal := math.Hypot(climbX, climbZ)
-	if !(diveHorizontal > levelHorizontal && levelHorizontal > climbHorizontal) {
-		t.Fatalf("水平速度未随俯仰单调变化: dive=%v level=%v climb=%v",
-			diveHorizontal, levelHorizontal, climbHorizontal)
+	if !(dive.z > level.z && level.z > climb.z) {
+		t.Fatalf("水平速度未随俯仰单调变化: dive=%v level=%v climb=%v", dive.z, level.z, climb.z)
 	}
-	if _, upY, _ := elytraGlideStep(0, 0, -90); upY <= 0 {
-		t.Fatalf("垂直抬头应从静止产生上升趋势，got dy=%v", upY)
+	if climb.y <= 0 {
+		t.Fatalf("有前进速度时抬头应上升，got dy=%v", climb.y)
 	}
-	if _, flatY, _ := elytraGlideStep(0, 0, 0); flatY >= 0 {
-		t.Fatalf("平飞应缓慢下降，got dy=%v", flatY)
+	if level.y >= 0 {
+		t.Fatalf("平飞应缓慢下降，got dy=%v", level.y)
+	}
+	if still := elytraFallFlyingStep(elytraVelocity{}, 0, -45, playerGravity); still.y >= 0 {
+		t.Fatalf("没有水平速度时抬头不应产生升力，got dy=%v", still.y)
 	}
 }
 
-// TestPhysicsElytraYawDirection 验证水平位移方向由 yaw 决定，且同俯仰角下
-// 各 yaw 的水平速率一致。
+// TestPhysicsElytraYawDirection 验证水平速度方向由 yaw 决定：以沿视线方向的
+// 前进速度起步时，一步迭代后水平分量仍沿该 yaw，另一轴无侧向泄漏，且同
+// 俯仰角下各 yaw 的水平速率一致。
 func TestPhysicsElytraYawDirection(t *testing.T) {
-	const epsilon = 1e-9
+	const epsilon = 1e-12
 	cases := []struct {
 		name         string
 		yaw          float32
-		wantXNonZero bool
 		wantXSign    float64
-		wantZNonZero bool
 		wantZSign    float64
+		crossAxisIsX bool
 	}{
-		{name: "south", yaw: 0, wantZNonZero: true, wantZSign: 1},
-		{name: "west", yaw: 90, wantXNonZero: true, wantXSign: -1},
-		{name: "north", yaw: 180, wantZNonZero: true, wantZSign: -1},
-		{name: "east", yaw: -90, wantXNonZero: true, wantXSign: 1},
+		{name: "south", yaw: 0, wantZSign: 1, crossAxisIsX: true},
+		{name: "west", yaw: 90, wantXSign: -1, crossAxisIsX: false},
+		{name: "north", yaw: 180, wantZSign: -1, crossAxisIsX: true},
+		{name: "east", yaw: -90, wantXSign: 1, crossAxisIsX: false},
 	}
 	baseSpeed := -1.0
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			dx, dy, dz := elytraGlideStep(0, tc.yaw, 20)
-			if dy >= 0 {
-				t.Fatalf("20° 俯冲应下降，got dy=%v", dy)
+			lookX, lookY, lookZ := elytraLookVector(tc.yaw, 20)
+			step := elytraFallFlyingStep(elytraVelocity{
+				x: lookX * 0.5, y: lookY * 0.5, z: lookZ * 0.5,
+			}, tc.yaw, 20, playerGravity)
+			if step.y >= 0 {
+				t.Fatalf("20° 俯冲应下降，got dy=%v", step.y)
 			}
-			if tc.wantXNonZero {
-				if dx*tc.wantXSign <= 0 {
-					t.Fatalf("yaw=%v 的 dx 方向错误: %v", tc.yaw, dx)
-				}
-				if math.Abs(dz) > epsilon {
-					t.Fatalf("yaw=%v 的 dz 应为 0，got %v", tc.yaw, dz)
-				}
-			} else {
-				if dz*tc.wantZSign <= 0 {
-					t.Fatalf("yaw=%v 的 dz 方向错误: %v", tc.yaw, dz)
-				}
-				if math.Abs(dx) > epsilon {
-					t.Fatalf("yaw=%v 的 dx 应为 0，got %v", tc.yaw, dx)
-				}
+			if tc.wantXSign != 0 && step.x*tc.wantXSign <= 0 {
+				t.Fatalf("yaw=%v 的 dx 方向错误: %v", tc.yaw, step.x)
 			}
-			speed := math.Hypot(dx, dz)
+			if tc.wantZSign != 0 && step.z*tc.wantZSign <= 0 {
+				t.Fatalf("yaw=%v 的 dz 方向错误: %v", tc.yaw, step.z)
+			}
+			cross := step.z
+			if tc.crossAxisIsX {
+				cross = step.x
+			}
+			if math.Abs(cross) > epsilon {
+				t.Fatalf("yaw=%v 出现侧向速度: dx=%v dz=%v", tc.yaw, step.x, step.z)
+			}
+			speed := math.Hypot(step.x, step.z)
 			if baseSpeed < 0 {
 				baseSpeed = speed
-			} else if math.Abs(speed-baseSpeed) > epsilon {
+			} else if math.Abs(speed-baseSpeed) > 1e-9 {
 				t.Fatalf("同俯仰角下水平速率不一致: %v vs %v", speed, baseSpeed)
 			}
 		})
 	}
 }
 
-// TestPhysicsElytraSpeedCaps 验证长时间俯冲/抬头都不会无限加速：
-// 垂直速度收敛到上限，异常输入速度也不能突破水平上限。
+// TestPhysicsElytraSpeedCaps 验证长时间俯冲会收敛到原版终端速度附近
+// （垂直终端速度 = gravity/(1-0.98) ≈ 3.92 格/tick），并且异常上报速度会被
+// clampElytraVelocity 限制在 elytraMaxSpeed 内。
 func TestPhysicsElytraSpeedCaps(t *testing.T) {
-	vy := 0.0
-	for i := 0; i < 200; i++ {
-		_, dy, _ := elytraGlideStep(vy, 0, 90)
-		if dy < -elytraMaxFall-1e-9 {
-			t.Fatalf("俯冲垂直速度超过下限: %v", dy)
-		}
-		vy = dy
+	velocity := elytraVelocity{}
+	for i := 0; i < 400; i++ {
+		velocity = elytraFallFlyingStep(velocity, 0, 89, playerGravity)
 	}
-	if math.Abs(vy+elytraMaxFall) > 1e-9 {
-		t.Fatalf("俯冲垂直速度未收敛到 %v: %v", -elytraMaxFall, vy)
+	if velocity.y > -3.5 || velocity.y < -4.0 {
+		t.Fatalf("俯冲垂直速度未收敛到原版终端速度区间 [-4.0,-3.5]: %v", velocity.y)
 	}
-
-	vy = 0
-	for i := 0; i < 200; i++ {
-		_, dy, _ := elytraGlideStep(vy, 0, -90)
-		if dy > elytraMaxRise+1e-9 {
-			t.Fatalf("抬头垂直速度超过上限: %v", dy)
-		}
-		if dy < 0 {
-			t.Fatalf("垂直抬头不应继续下落: %v", dy)
-		}
-		vy = dy
-	}
-	if math.Abs(vy-elytraMaxRise) > 1e-9 {
-		t.Fatalf("抬头垂直速度未收敛到 %v: %v", elytraMaxRise, vy)
-	}
-
-	for _, pitch := range []float32{-90, -45, 0, 45, 90} {
-		dx, _, dz := elytraGlideStep(-100, 37, pitch)
-		if speed := math.Hypot(dx, dz); speed > elytraMaxHorizontalSpeed+1e-9 {
-			t.Fatalf("pitch=%v 水平速度超过上限: %v", pitch, speed)
-		}
+	clamped := clampElytraVelocity(elytraVelocity{x: 100, y: -100, z: -0.5})
+	if clamped.x != elytraMaxSpeed || clamped.y != -elytraMaxSpeed || clamped.z != -0.5 {
+		t.Fatalf("速度上界未生效: %+v", clamped)
 	}
 }
 
 // TestPhysicsElytraGlideAdvancesAlongLook 端到端验证 tickPlayerGravity 的
-// 滑翔补算：俯冲沿视线前进并加速下落，抬头下落更少/上升，偏航决定水平方向。
+// 滑翔补算：沿视线方向前进并因俯冲加速、抬头把水平速度换成上升、偏航决定
+// 水平方向。
 func TestPhysicsElytraGlideAdvancesAlongLook(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
@@ -177,59 +160,64 @@ func TestPhysicsElytraGlideAdvancesAlongLook(t *testing.T) {
 	startX, _, startZ := instance.spawnPositionFor(world.DimensionOverworld)
 	const startY = 100.0 // testGenerator 地形顶面为 64，100 是空气。
 
-	// runGlide 从同一位置/静止垂直速度开始，手动推进 tickPlayerGravity。
+	// runGlide 从同一位置/给定初速度开始，手动推进 tickPlayerGravity。
 	// updateFallState 在滑翔时会清掉 airborne，这里每轮重新标记腾空以模拟
 	// 客户端持续滑翔；服务器自身的 gliding 标志保持为 true。
-	runGlide := func(yaw, pitch float32, ticks int) (x, y, z, vy float64) {
+	runGlide := func(yaw, pitch float32, seed elytraVelocity, ticks int) (x, y, z float64, v elytraVelocity) {
 		player.setPlayerPosition(startX, startY, startZ, yaw, pitch)
 		player.airborne.Store(true)
 		player.elytraGliding.Store(true)
 		player.physicsMu.Lock()
-		player.verticalVelocity = 0
+		player.verticalVelocity = seed.y
+		player.horizontalVelocityX = seed.x
+		player.horizontalVelocityZ = seed.z
+		player.elytraRocketTicks = 0
 		player.lastPhysicsMove = time.Time{}
 		player.physicsMu.Unlock()
 		runTicks(instance, ticks)
 		x, y, z, _, _ = player.playerPosition()
 		player.physicsMu.Lock()
-		vy = player.verticalVelocity
+		v = elytraVelocity{
+			x: player.horizontalVelocityX,
+			y: player.verticalVelocity,
+			z: player.horizontalVelocityZ,
+		}
 		player.physicsMu.Unlock()
-		return x, y, z, vy
+		return x, y, z, v
 	}
 
-	diveX, diveY, diveZ, diveVY := runGlide(0, 45, 3)
-	if diveY >= startY-0.5 {
+	const ticks = 10
+	seed := elytraVelocity{z: 0.6}
+	diveX, diveY, diveZ, diveV := runGlide(0, 45, seed, ticks)
+	if diveY >= startY-1 {
 		t.Fatalf("俯冲未明显下降: start=%v y=%v", startY, diveY)
 	}
-	if diveZ <= startZ+0.5 {
+	if diveZ <= startZ+2 {
 		t.Fatalf("俯冲未沿视线(+Z)前进: start=%v z=%v", startZ, diveZ)
 	}
 	if math.Abs(diveX-startX) > 1e-9 {
 		t.Fatalf("yaw=0 不应产生 X 位移: start=%v x=%v", startX, diveX)
 	}
-	if diveVY >= 0 {
-		t.Fatalf("俯冲垂直速度应为负: %v", diveVY)
+	if diveV.y >= 0 {
+		t.Fatalf("俯冲垂直速度应为负: %v", diveV.y)
 	}
-	if diveVY < -elytraMaxFall-1e-9 {
-		t.Fatalf("俯冲垂直速度超过上限: %v", diveVY)
+	if speed := math.Hypot(diveV.x, diveV.z); speed <= math.Hypot(seed.x, seed.z) {
+		t.Fatalf("俯冲未积累水平速度: %v -> %v", math.Hypot(seed.x, seed.z), speed)
 	}
 
-	_, climbY, climbZ, climbVY := runGlide(0, -45, 3)
+	_, climbY, climbZ, climbV := runGlide(0, -45, seed, ticks)
 	if climbY <= diveY {
 		t.Fatalf("抬头应比俯冲下落更少/上升: diveY=%v climbY=%v", diveY, climbY)
 	}
-	if climbVY <= diveVY {
-		t.Fatalf("抬头垂直速度应更大: dive=%v climb=%v", diveVY, climbVY)
-	}
-	if climbVY > elytraMaxRise+1e-9 {
-		t.Fatalf("抬头垂直速度无限上升: %v", climbVY)
+	if climbV.y <= diveV.y {
+		t.Fatalf("抬头垂直速度应更大: dive=%v climb=%v", diveV.y, climbV.y)
 	}
 	if climbZ-startZ >= diveZ-startZ {
-		t.Fatalf("抬头水平前进应少于俯冲: dive=%v climb=%v",
-			diveZ-startZ, climbZ-startZ)
+		t.Fatalf("抬头水平前进应少于俯冲: dive=%v climb=%v", diveZ-startZ, climbZ-startZ)
 	}
 
-	westX, _, westZ, _ := runGlide(90, 0, 2)
-	if westX >= startX-0.5 {
+	westX, _, westZ, _ := runGlide(90, 0, elytraVelocity{x: -0.6}, ticks)
+	if westX >= startX-2 {
 		t.Fatalf("yaw=90 应沿 -X 前进: start=%v x=%v", startX, westX)
 	}
 	if math.Abs(westZ-startZ) > 1e-6 {

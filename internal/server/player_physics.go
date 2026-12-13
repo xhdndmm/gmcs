@@ -60,37 +60,70 @@ func sneakSpeedMultiplier(level int32) float64 {
 	return playerSneakSpeed + playerSwiftSneakPerLevel*float64(level)
 }
 
-// 鞘翅滑翔第一阶段近似（尚未复刻原版完整 travelFallFlying 迭代）：
-// 垂直项沿用与普通下落相同的 0.08 重力/0.98 阻尼量级，并叠加由视线
-// 俯仰角线性化的升力；水平速度随俯冲角增加，使服务器在客户端超过
-// playerPhysicsIdle 没有位置包时也能沿视线方向继续推进。客户端仍是位置
-// 权威：正常 20 TPS 位置包会命中空闲窗口，服务端不抢占。
+// 鞘翅滑翔：按原版 1.21.11 LivingEntity.updateFallFlyingMovement
+// （反编译类 chl 的 q(Vec3)）逐 tick 迭代 deltaMovement。原版滑翔是速度
+// 迭代（俯冲把垂直速度转成前向速度、抬头把前向速度转成上升），只保存
+// 垂直速度无法复现轨迹，因此服务端补算保存完整速度向量。
+//
+// 客户端仍是位置权威：正常 20 TPS 位置包会命中 playerPhysicsIdle 窗口，
+// 服务端不抢占；本模型只在客户端停止上报位置后推进。
 const (
-	// elytraPitchLift 把视线竖直分量换算成每 tick 垂直加速度。原版滑翔
-	// 的升力项是 cos²(pitch) 与速度的组合，这里取与重力同量级的 0.12
-	// 线性近似，保证“俯冲放大下落、抬头抵消重力”的单调性。
-	elytraPitchLift = 0.12
-	// elytraGlideSpeed 是水平基准滑翔速度（格/tick）。原版平飞速度随
-	// 俯仰与已积累速度变化；这里取 0.4（约 8 格/秒）作为保守量级近似。
-	elytraGlideSpeed = 0.4
-	// elytraDiveSpeedBonus 是最大俯冲带来的额外水平速度。原版由下落速度
-	// 逐 tick 转化为前向速度；第一阶段改为由俯仰角直接近似。
-	elytraDiveSpeedBonus = 0.6
-	// 速度上限：客户端位置包长时间缺失或上报异常速度时，服务端补算不能
-	// 产生无限位移。原版终端速度高于这些值，这里刻意取保守上限。
-	elytraMaxHorizontalSpeed = 1.0
-	elytraMaxRise            = 0.5
-	elytraMaxFall            = 2.0
+	// elytraLevelGravityScale 是原版重力项 (-1 + 0.75·cos²(pitch)) 的 0.75：
+	// 平飞（pitch=0）时只有 1/4 重力，垂直俯冲时为全重力。
+	elytraLevelGravityScale = 0.75
+	// elytraMomentumDamping 是原版“水平动量向视线方向对齐”的混合系数 0.1，
+	// 也用于下坠转前向项（d = vy·-0.1·cos²(pitch)）。
+	elytraMomentumDamping = 0.1
+	// elytraClimbAcceleration / elytraClimbLiftScale 是原版抬头上升项：
+	// lift = horizSpeed·(-sin(pitch))·0.04，垂直分量额外乘 3.2。
+	elytraClimbAcceleration = 0.04
+	elytraClimbLiftScale    = 3.2
+	// elytraHorizontalDrag 是原版末端阻力 (0.99, 0.98, 0.99) 的水平分量；
+	// 垂直分量与普通下落同为 playerVerticalDrag（0.98）。
+	elytraHorizontalDrag = 0.99
+	// elytraMaxSpeed 是服务端滑翔补算的单分量速度上界（格/tick）。原版
+	// 俯冲终端垂直速度是 gravity/(1-0.98) = 3.92 格/tick；这里取 4.0 只是
+	// 防止异常速度上报造成无限位移的防作弊上界，不是原版常量。
+	elytraMaxSpeed = 4.0
+	// elytraCollisionHeight 是滑翔姿态碰撞盒高度（原版 Pose.FALL_FLYING
+	// 为 0.6×0.6，与游泳/爬行一致），用站立 1.8 会误判撞墙。
+	elytraCollisionHeight = 0.6
 )
 
-// 滑翔撞墙伤害（原版 LivingEntity.travel 的 fall-flying 分支）：水平碰撞时，
-// 若水平速度大于 0.5 格/tick，按 speed×10-3 结算 minecraft:fly_into_wall 伤害。
+// 滑翔撞墙伤害（原版 LivingEntity.handleFallFlyingCollisions，反编译类 chl
+// 的 c(double,double)）：水平碰撞时按“碰撞前水平速度 - 碰撞后水平速度”
+// 结算 minecraft:fly_into_wall 伤害，damage = lost×10 - 3，不足 0 不结算
+// （等价于 lost ≤ 0.3 格/tick 不受伤）。
 // gmcs 的滑翔补算只在客户端超过 playerPhysicsIdle 未上报位置时运行，因此
 // 撞墙伤害只在服务端补算路径可观察；客户端持续上报位置时由客户端自行结算。
 const (
-	elytraWallCrashMinSpeed    = 0.5
 	elytraWallCrashDamageScale = 10.0
 	elytraWallCrashDamageBase  = 3.0
+)
+
+// 滑翔烟花加速（原版 FireworkRocketEntity.tick 对挂载滑翔实体的加速，
+// 1.21.11 反编译类 ddy.g）：每 tick
+//
+//	v += look×0.1 + (look×1.5 - v)×0.5
+//
+// 即 v' = v×0.5 + look×0.85，速度向 look×1.7（固定点 0.85/0.5）收敛，
+// 这就是原版“烟花 + 鞘翅”的水平终端速度。客户端自己会渲染并模拟挂载火箭，
+// 服务端这里只维护同一条加速用于滑翔补算与速度同步。
+const (
+	elytraRocketBoostBase   = 0.1
+	elytraRocketBoostTarget = 1.5
+	elytraRocketBoostBlend  = 0.5
+)
+
+// 滑翔撞地（服务端保守近似，不是原版公式）：水平落地后若最近垂直速度
+// 超过 elytraGlideImpactMinSpeed 格/tick，按 (速度-0.6)×4 结算最多 12 点
+// 撞击伤害。原版滑翔本身不结算撞击伤害，只在 fallDistance 超过安全摔落
+// 距离时结算 minecraft:fall；服务端无法复现客户端逐 tick fallDistance，
+// 因此保留这条保守近似（见 updateFallState）。
+const (
+	elytraGlideImpactMinSpeed   = 0.6
+	elytraGlideImpactDamageRate = 4.0
+	elytraGlideImpactDamageMax  = 12.0
 )
 
 // 黏液块反弹（原版 SlimeBlock.bounceUp）：实体落在黏液块顶面且垂直速度为负时
@@ -303,8 +336,23 @@ func (s *session) wearingElytra() bool {
 	return ok && name == "minecraft:elytra"
 }
 
-// recordPhysicsMove 从相邻两个位置包估算垂直速度。仅由会话读循环调用。
-func (s *session) recordPhysicsMove(prevY, y float64, now time.Time) {
+// physicsVelocityLimit 是位置包换算出的单 tick 速度上界（格/tick）：客户端
+// 在丢包/卡顿后一次上报多 tick 位移时，不允许把瞬时值放大成异常速度。
+const physicsVelocityLimit = 10.0
+
+// clampPhysicsVelocity 把位置包换算出的速度限制在 ±physicsVelocityLimit。
+func clampPhysicsVelocity(value float64) float64 {
+	if math.Abs(value) > physicsVelocityLimit {
+		return math.Copysign(physicsVelocityLimit, value)
+	}
+	return value
+}
+
+// recordPhysicsMove 从相邻两个位置包估算每 tick 速度向量（格/tick）。
+// 垂直分量用于下落/撞地判定，水平分量是鞘翅滑翔补算的初值（原版
+// updateFallFlyingMovement 迭代 deltaMovement，需要水平动量）。
+// 仅由会话读循环调用。
+func (s *session) recordPhysicsMove(prevX, prevY, prevZ, x, y, z float64, now time.Time) {
 	ticks := 1.0
 	s.physicsMu.Lock()
 	if !s.lastPhysicsMove.IsZero() {
@@ -313,10 +361,9 @@ func (s *session) recordPhysicsMove(prevY, y float64, now time.Time) {
 			ticks = 20
 		}
 	}
-	s.verticalVelocity = (y - prevY) / ticks
-	if math.Abs(s.verticalVelocity) > 10 {
-		s.verticalVelocity = math.Copysign(10, s.verticalVelocity)
-	}
+	s.verticalVelocity = clampPhysicsVelocity((y - prevY) / ticks)
+	s.horizontalVelocityX = clampPhysicsVelocity((x - prevX) / ticks)
+	s.horizontalVelocityZ = clampPhysicsVelocity((z - prevZ) / ticks)
 	s.lastPhysicsMove = now
 	s.physicsMu.Unlock()
 }
@@ -337,9 +384,12 @@ func feetOnEntityTop(playerBounds, entityBounds world.Box) bool {
 		playerBounds.MinZ < entityBounds.MaxZ && playerBounds.MaxZ > entityBounds.MinZ
 }
 
-// landedOnEntity 报告玩家当前是否落在同一维度的某个实体（生物或载具）
-// 顶面上。生物碰撞盒用统一近似尺寸（mobBox：0.6×1.95），载具用
-// vehicleBox（船 1.375×0.5625、矿车 0.98×0.7）。
+// landedOnEntity 报告玩家当前是否落在同一维度的某个实体（玩家、生物或载具）
+// 顶面上。玩家碰撞盒用 playerBox（0.6×1.8），生物碰撞盒用统一近似尺寸
+// （mobBox：0.6×1.95），载具用 vehicleBox（船 1.375×0.5625、矿车 0.98×0.7）。
+// 实体堆叠（玩家/生物上下叠在一起）时只要有任意一层顶面接住脚底即算落地，
+// 因此 updateFallState 会把下落起点贴到当前高度（原版实体碰撞也会挡住下落，
+// 落到底下那层之前的落差不再计入摔落伤害）。
 // 仅由 updateFallState 调用（会话读循环或 Tick 的下落补算）。
 func (s *session) landedOnEntity(x, y, z float64) bool {
 	if s.server == nil {
@@ -347,6 +397,20 @@ func (s *session) landedOnEntity(x, y, z float64) bool {
 	}
 	box := playerBox(x, y, z)
 	dim := s.dimensionID()
+	// 其他玩家的位置用 stateMu 保护，先在 entityMu 之外取好碰撞盒，避免
+	// 锁嵌套（entityMu 下再读玩家状态）。
+	for _, other := range s.server.playerSnapshot() {
+		if other == nil || other == s || !other.isJoined() || other.isDead() {
+			continue
+		}
+		if other.dimensionID() != dim {
+			continue
+		}
+		ox, oy, oz, _, _ := other.playerPosition()
+		if feetOnEntityTop(box, playerBox(ox, oy, oz)) {
+			return true
+		}
+	}
 	s.server.entityMu.Lock()
 	defer s.server.entityMu.Unlock()
 	for _, m := range s.server.mobs {
@@ -378,32 +442,93 @@ func elytraLookVector(yaw, pitch float32) (x, y, z float64) {
 	return -math.Sin(yawRad) * cosPitch, -math.Sin(pitchRad), math.Cos(yawRad) * cosPitch
 }
 
-// elytraGlideStep 计算一次服务端滑翔补算的位移（格/tick）：
+// elytraVelocity 是滑翔速度向量（格/tick），对应原版 deltaMovement。
+// elytraFallFlyingStep 在它上面迭代，因此服务端补算必须保存完整向量，
+// 只保留垂直分量会丢掉“俯冲积累前向速度、抬头把前向速度换成高度”的行为。
+type elytraVelocity struct {
+	x, y, z float64
+}
+
+// elytraFallFlyingStep 复刻原版 LivingEntity.updateFallFlyingMovement：
+// 输入当前速度 v，返回下一 tick 的速度（不是位移）。gravity 取
+// session.playerGravity()（0.08；缓降 0.01，与原版 getEffectiveGravity 一致）。
 //
-//	vy' = clamp((vy-playerGravity)*playerVerticalDrag + lookY*elytraPitchLift,
-//	             -elytraMaxFall, elytraMaxRise)
-//	horizontal = clamp(elytraGlideSpeed*cos(pitch) + elytraDiveSpeedBonus*max(0,-lookY),
-//	                   0, elytraMaxHorizontalSpeed)
-//	(dx, dz) = (-sin(yaw), cos(yaw)) * horizontal
+//	look     = 视线单位向量（pitch>0 向下）
+//	horizLook= hypot(look.x, look.z)
+//	v.y     += gravity × (-1 + 0.75·cos²(pitch))
+//	俯冲项   : v.y<0 时 d = v.y × -0.1 × cos²(pitch)，
+//	           v += (look.x·d, d, look.z·d) / horizLook
+//	抬头项   : pitch<0 时 lift = horizSpeed × -sin(pitch) × 0.04，
+//	           v += (-look.x·lift, 3.2·lift, -look.z·lift) / horizLook
+//	水平对齐 : v.xz += ((look.xz/horizLook) × horizSpeed - v.xz) × 0.1
+//	末端阻力 : v ×= (0.99, 0.98, 0.99)
 //
-// 垂直项复用普通下落的 0.08/0.98 量级；俯仰项与水平速度都是第一阶段
-// 近似，不声称与原版逐 tick 轨迹一致。
-func elytraGlideStep(vy float64, yaw, pitch float32) (dx, dy, dz float64) {
-	_, lookY, _ := elytraLookVector(yaw, pitch)
-	yawRad := float64(yaw) * math.Pi / 180
+// horizSpeed 取迭代前的水平速率（原版在函数开头一次性取值）。
+func elytraFallFlyingStep(v elytraVelocity, yaw, pitch float32, gravity float64) elytraVelocity {
+	lookX, _, lookZ := elytraLookVector(yaw, pitch)
 	pitchRad := float64(pitch) * math.Pi / 180
-	dy = (vy-playerGravity)*playerVerticalDrag + lookY*elytraPitchLift
-	dy = math.Max(-elytraMaxFall, math.Min(elytraMaxRise, dy))
-	dive := math.Max(0, -lookY)
-	horizontal := elytraGlideSpeed*math.Cos(pitchRad) + elytraDiveSpeedBonus*dive
-	if horizontal < 0 {
-		horizontal = 0
+	cosPitch := math.Cos(pitchRad)
+	cosSquared := cosPitch * cosPitch
+	horizLook := math.Hypot(lookX, lookZ)
+	horizSpeed := math.Hypot(v.x, v.z)
+	out := elytraVelocity{
+		x: v.x,
+		y: v.y + gravity*(-1+elytraLevelGravityScale*cosSquared),
+		z: v.z,
 	}
-	if horizontal > elytraMaxHorizontalSpeed {
-		horizontal = elytraMaxHorizontalSpeed
+	// 俯冲：原版用加上重力之后的垂直分量判定，重新把下落转成沿视线的
+	// 前向速度（d 的符号与 v.y 同号，因此 z 分量是加速而不是上升）。
+	if out.y < 0 && horizLook > 0 {
+		dive := out.y * -elytraMomentumDamping * cosSquared
+		out.x += lookX * dive / horizLook
+		out.y += dive
+		out.z += lookZ * dive / horizLook
 	}
-	dirX, dirZ := -math.Sin(yawRad), math.Cos(yawRad)
-	return dirX * horizontal, dy, dirZ * horizontal
+	// 抬头：只有已积累的水平速度能换成上升（原版乘 horizSpeed），因此
+	// 从静止抬头不会起飞，与原版一致。
+	if pitch < 0 && horizLook > 0 {
+		lift := horizSpeed * -math.Sin(pitchRad) * elytraClimbAcceleration
+		out.x -= lookX * lift / horizLook
+		out.y += lift * elytraClimbLiftScale
+		out.z -= lookZ * lift / horizLook
+	}
+	// 水平动量向视线方向对齐：保留速度大小的同时把方向拉向视线。
+	if horizLook > 0 {
+		out.x += (lookX/horizLook*horizSpeed - out.x) * elytraMomentumDamping
+		out.z += (lookZ/horizLook*horizSpeed - out.z) * elytraMomentumDamping
+	}
+	out.x *= elytraHorizontalDrag
+	out.y *= playerVerticalDrag
+	out.z *= elytraHorizontalDrag
+	return out
+}
+
+// elytraFireworkBoost 施加一次原版滑翔烟花加速（见 elytraRocketBoost*）：
+// 逐分量 v += look×0.1 + (look×1.5 - v)×0.5。
+func elytraFireworkBoost(v, look elytraVelocity) elytraVelocity {
+	boost := func(value, dir float64) float64 {
+		return value + dir*elytraRocketBoostBase + (dir*elytraRocketBoostTarget-value)*elytraRocketBoostBlend
+	}
+	return elytraVelocity{
+		x: boost(v.x, look.x),
+		y: boost(v.y, look.y),
+		z: boost(v.z, look.z),
+	}
+}
+
+// clampElytraVelocity 把速度的每个分量限制在 ±elytraMaxSpeed，防止客户端
+// 上报的异常速度在服务端补算中放大成无限位移。
+func clampElytraVelocity(v elytraVelocity) elytraVelocity {
+	clamp := func(value float64) float64 {
+		if value > elytraMaxSpeed {
+			return elytraMaxSpeed
+		}
+		if value < -elytraMaxSpeed {
+			return -elytraMaxSpeed
+		}
+		return value
+	}
+	return elytraVelocity{x: clamp(v.x), y: clamp(v.y), z: clamp(v.z)}
 }
 
 // tickPlayerGravity 在没有新位置包时推进玩家下落，并在明显偏离客户端
@@ -469,10 +594,10 @@ func (s *Server) tickPlayerGravity(players []*session) {
 			continue
 		}
 		if gliding {
-			// 烟花推进（fireworks.go）通过 EncodeEntityVelocity 直接加速客户端，
-			// 不写服务端 verticalVelocity；被加速的客户端会持续发送位置包，
-			// 命中上面的 playerPhysicsIdle 窗口而跳过这里，不会覆盖烟花速度。
-			s.tickElytraGlide(player, w, x, y, z, yaw, pitch, vy)
+			// 烟花推进由 tickElytraGlide 按原版火箭加速逐 tick 施加；被加速的
+			// 客户端会持续发送位置包，命中上面的 playerPhysicsIdle 窗口而
+			// 跳过这里，不会与服务端补算互相覆盖。
+			s.tickElytraGlide(player, w, x, y, z, yaw, pitch)
 			continue
 		}
 		vy = (vy - player.playerGravity()) * playerVerticalDrag
@@ -553,25 +678,44 @@ func (s *Server) tickPlayerBubbleColumn(player *session, w *world.World, x, y, z
 	}
 }
 
-// tickElytraGlide 应用一次服务端滑翔补算：沿视线偏航方向做水平位移，
-// 再按俯仰角修正垂直速度。水平/垂直都用 ClipMove 做单轴碰撞裁剪，避免
-// 无位置包期间穿墙；客户端恢复上报后位置仍以客户端为准。
-func (s *Server) tickElytraGlide(player *session, w *world.World, x, y, z float64, yaw, pitch float32, vy float64) {
-	moveX, moveY, moveZ := elytraGlideStep(vy, yaw, pitch)
-	box := playerBox(x, y, z)
-	dx := w.ClipMove(box, 0, moveX)
-	box = playerBox(x+dx, y, z)
-	dz := w.ClipMove(box, 2, moveZ)
-	box = playerBox(x+dx, y, z+dz)
-	dy := w.ClipMove(box, 1, moveY)
-	// 水平碰撞：ClipMove 返回值小于期望位移即表示被方块挡住。原版按碰撞前
-	// deltaMovement 的水平速度结算撞墙伤害（不把被截断后的实际位移当作速度）。
-	if math.Abs(dx-moveX) > 1e-9 || math.Abs(dz-moveZ) > 1e-9 {
-		s.applyElytraWallCrash(player, moveX, moveZ)
+// tickElytraGlide 应用一次服务端滑翔补算：按原版 updateFallFlyingMovement
+// 迭代速度（含烟花加速），再做逐轴 ClipMove 裁剪。三个轴都用滑翔姿态碰撞盒
+// （0.6 高），避免无位置包期间穿墙，也避免站立碰撞盒把低矮通道误判成撞墙；
+// 客户端恢复上报位置后位置仍以客户端为准。
+func (s *Server) tickElytraGlide(player *session, w *world.World, x, y, z float64, yaw, pitch float32) {
+	player.physicsMu.Lock()
+	velocity := elytraVelocity{
+		x: player.horizontalVelocityX,
+		y: player.verticalVelocity,
+		z: player.horizontalVelocityZ,
+	}
+	rocketTicks := player.elytraRocketTicks
+	player.physicsMu.Unlock()
+	if rocketTicks > 0 {
+		// 烟花火箭寿命内逐 tick 施加原版加速（见 elytraFireworkBoost）。
+		lookX, lookY, lookZ := elytraLookVector(yaw, pitch)
+		velocity = elytraFireworkBoost(velocity, elytraVelocity{x: lookX, y: lookY, z: lookZ})
+	}
+	velocity = clampElytraVelocity(elytraFallFlyingStep(velocity, yaw, pitch, player.playerGravity()))
+	dx := w.ClipMove(playerBoxHeight(x, y, z, elytraCollisionHeight), 0, velocity.x)
+	dz := w.ClipMove(playerBoxHeight(x+dx, y, z, elytraCollisionHeight), 2, velocity.z)
+	dy := w.ClipMove(playerBoxHeight(x+dx, y, z+dz, elytraCollisionHeight), 1, velocity.y)
+	// 撞墙：原版按“碰撞前水平速度 - 碰撞后水平速度”结算 fly_into_wall 伤害
+	// （被挡住的期望速度仍算损失，因此不能直接用截断后的位移当速度）。
+	lost := math.Hypot(velocity.x, velocity.z) - math.Hypot(dx, dz)
+	if lost > 1e-9 {
+		s.applyElytraWallCrash(player, lost)
 	}
 	newX, newY, newZ := x+dx, y+dy, z+dz
 	player.physicsMu.Lock()
+	// 原版 move 之后 deltaMovement 就是截断后的实际位移，因此把实际位移
+	// 存回速度状态；否则撞墙后下一 tick 会重复积累被挡住的速度。
 	player.verticalVelocity = dy
+	player.horizontalVelocityX = dx
+	player.horizontalVelocityZ = dz
+	if rocketTicks > 0 {
+		player.elytraRocketTicks = rocketTicks - 1
+	}
 	player.physicsMu.Unlock()
 	if math.Abs(dx) < 1e-9 && math.Abs(dy) < 1e-9 && math.Abs(dz) < 1e-9 {
 		// 被方块夹住：仍走一次下落状态更新，落地时能结束滑翔。
@@ -590,16 +734,11 @@ func (s *Server) tickElytraGlide(player *session, w *world.World, x, y, z float6
 }
 
 // applyElytraWallCrash 在服务端滑翔补算检测到水平碰撞时结算撞墙伤害。
-// 原版 LivingEntity.travel：水平速度 > 0.5 格/tick 时伤害 = speed×10-3，
-// 伤害类型 minecraft:fly_into_wall，死亡消息 "%s experienced kinetic energy"。
-// 原版按碰撞前 deltaMovement 计算；gmcs 用 elytraGlideStep 给出的期望水平
-// 位移（moveX/moveZ）作为该速度。
-func (s *Server) applyElytraWallCrash(player *session, moveX, moveZ float64) {
-	speed := math.Hypot(moveX, moveZ)
-	if speed <= elytraWallCrashMinSpeed {
-		return
-	}
-	damage := float32(speed*elytraWallCrashDamageScale - elytraWallCrashDamageBase)
+// 原版 LivingEntity.handleFallFlyingCollisions：lost = 碰撞前/后水平速度差，
+// damage = lost×10-3（lost 不足 0.3 格/tick 时伤害非正），伤害类型
+// minecraft:fly_into_wall，死亡消息 "%s experienced kinetic energy"。
+func (s *Server) applyElytraWallCrash(player *session, lostHorizontalSpeed float64) {
+	damage := float32(lostHorizontalSpeed*elytraWallCrashDamageScale - elytraWallCrashDamageBase)
 	if damage <= 0 {
 		return
 	}
@@ -609,6 +748,22 @@ func (s *Server) applyElytraWallCrash(player *session, moveX, moveZ float64) {
 	}
 	s.damagePlayerWithMessage(player, damage, "kinetic energy", 0, damageTypeID, nil,
 		"%s experienced kinetic energy")
+}
+
+// stopElytraGliding 结束服务端滑翔状态：清除滑翔标志、残余滑翔速度与烟花
+// 加速，并把下落起点贴到当前高度。原版 stopFallFlying 只清共享标志，但
+// gmcs 用 fallStartY 累计摔落，必须同时重置，否则会把滑翔段的高度算进
+// 下一次落地伤害。
+func (s *session) stopElytraGliding(y float64) {
+	s.elytraGliding.Store(false)
+	s.airborne.Store(false)
+	s.fallStartY = y
+	s.physicsMu.Lock()
+	s.verticalVelocity = 0
+	s.horizontalVelocityX = 0
+	s.horizontalVelocityZ = 0
+	s.elytraRocketTicks = 0
+	s.physicsMu.Unlock()
 }
 
 // 水中水平移动与深海探索者（depth_strider）。原版 1.21.11
