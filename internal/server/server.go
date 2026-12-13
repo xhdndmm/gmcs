@@ -231,6 +231,9 @@ type Server struct {
 	// defaultGameMode 是新玩家的游戏模式。
 	defaultGameMode uint8
 	// difficulty/difficultyLockFlag 是世界难度与锁定标志（原版 Difficulty 序号）。
+	// difficultyMu 串行化 Play 阶段客户端的难度修改与锁定切换，保证
+	// “锁定检查 + 写入”原子（原版在服务器主线程串行处理这两个包）。
+	difficultyMu       sync.Mutex
 	difficulty         atomic.Uint32
 	difficultyLockFlag atomic.Bool
 	// rules 是已实现的游戏规则（持久化到 level.json）。
