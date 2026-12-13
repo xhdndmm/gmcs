@@ -542,33 +542,42 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		return
 	}
 	// 蜂箱/蜂巢：满蜜时用玻璃瓶取蜂蜜瓶、用剪刀取蜜脾（原版
-	// BeehiveBlock.useItemOn）。
-	if s.tryUseBeeHive(player, w, dim, use.X, use.Y, use.Z, current) {
-		return
+	// BeehiveBlock.useItemOn）。潜行且手持物品时原版跳过方块交互（二次使用），
+	// 改为走物品使用/方块放置。
+	if held := player.inventory.Get(player.selectedHotbarSlot()); !player.sneaking || held.IsEmpty() {
+		if s.tryUseBeeHive(player, w, dim, use.X, use.Y, use.Z, current) {
+			return
+		}
 	}
 	// 唱片机：插入/弹出唱片（原版 JukeboxBlock.useItemOn/useWithoutItem）。
-	if name, ok := s.blockNameOf(current); ok && name == jukeboxBlockName {
+	if name, ok := s.blockNameOf(current); ok && name == jukeboxBlockName &&
+		(!player.sneaking || player.inventory.Get(player.selectedHotbarSlot()).IsEmpty()) {
 		if s.tryUseJukebox(player, w, dim, use, current) {
 			return
 		}
 	}
 	// 右键营火：放入食物 / 空手取出 / 水桶或铲子熄灭（见 campfire.go）。
-	if s.tryCampfireUse(player, w, use, current) {
-		return
+	if held := player.inventory.Get(player.selectedHotbarSlot()); !player.sneaking || held.IsEmpty() {
+		if s.tryCampfireUse(player, w, use, current) {
+			return
+		}
 	}
 	// 右键堆肥桶：填入可堆肥物品 / 取出骨粉（原版 ComposterBlock.useItemOn 与
-	// useWithoutItem 的组合语义；潜行不影响）。
-	if name, ok := s.blockNameOf(current); ok && name == composterBlockName {
+	// useWithoutItem 的组合语义）。潜行且手持物品时跳过方块交互。
+	if name, ok := s.blockNameOf(current); ok && name == composterBlockName &&
+		(!player.sneaking || player.inventory.Get(player.selectedHotbarSlot()).IsEmpty()) {
 		if s.tryComposterUse(player, w, use.X, use.Y, use.Z, current) {
 			return
 		}
 	}
-	// 音符盒：右键循环 note 并播放当前乐器音色。
-	if s.tryUseNoteBlock(w, dim, use, current) {
-		return
+	// 音符盒：右键循环 note 并播放当前乐器音色。潜行且手持物品时改为放置。
+	if held := player.inventory.Get(player.selectedHotbarSlot()); !player.sneaking || held.IsEmpty() {
+		if s.tryUseNoteBlock(w, dim, use, current) {
+			return
+		}
 	}
-	// 蜡烛：叠加、点燃（原版 CandleBlock.use/useItemOn）。
-	if s.tryUseCandle(player, w, use, current) {
+	// 蜡烛：叠加、点燃（原版 CandleBlock.use/useItemOn）；含水蜡烛不能点燃。
+	if s.tryUseCandleWaterloggedGuard(player, w, use, current) {
 		return
 	}
 	// 蛋糕：空手右键吃一片（原版 CakeBlock.useWithoutItem）。
@@ -576,6 +585,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		return
 	}
 	// 花盆：放入/取出植物（原版 FlowerPotBlock.useItemOn/useWithoutItem）。
+	// 杜鹃类物品的 potted 方块名不是前缀推导（azalea → potted_azalea_bush）。
+	if s.tryUseFlowerPotBush(player, w, use, current) {
+		return
+	}
 	if s.tryUseFlowerPot(player, w, use, current) {
 		return
 	}
@@ -621,6 +634,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			return
 		}
 		if def, blockName, ok := s.containerForState(current); ok {
+			// 箱子正上方有导强充能方块时无法打开（原版 ChestBlock.isChestBlockedAt）。
+			if f33ContMergeableChestBlockName(blockName) && s.chestOpenBlocked(w, use.X, use.Y, use.Z) {
+				return
+			}
 			s.openContainer(player, use.X, use.Y, use.Z, def, blockName)
 			return
 		}
@@ -664,9 +681,13 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		}
 		// 讲台：有书时打开阅读界面；空讲台且手持成书时先放书再打开
 		// （原版 LecternBlock.useItemOn → tryPlaceBook + openMenu）。
+		// 空讲台 + 非书物品原版返回 PASS，交给物品放置流程。
 		if hasName && name == "minecraft:lectern" {
-			s.tryUseLectern(player, w, dim, use.X, use.Y, use.Z, current)
-			return
+			if hasBook, ok := registry.LecternStateHasBook(current); ok &&
+				(hasBook || isLecternBook(player.inventory.Get(player.selectedHotbarSlot()))) {
+				s.tryUseLectern(player, w, dim, use.X, use.Y, use.Z, current)
+				return
+			}
 		}
 		// 右键末影箱：打开玩家自己的末影箱（内容随玩家）。
 		if hasName && name == "minecraft:ender_chest" {
@@ -675,27 +696,43 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		}
 	}
 	offset := blockFaceOffsets[use.Direction]
-	// 炼药锅：玻璃瓶取水（原版 AbstractCauldronBlock 的瓶交互）。
+	// 炼药锅：水瓶补水（原版 CauldronInteraction.WATER），然后玻璃瓶取水。
+	if s.tryFillCauldronFromWaterBottle(player, w, use) {
+		return
+	}
 	if s.tryUseCauldronBottle(player, w, use) {
 		return
 	}
 	// 桶：放置/收集流体（在容器交互之后、方块放置之前，与原版交互顺序一致）。
+	// 细雪桶先经过 tryUseBucket，才能命中炼药锅的细雪桶交互。
 	if s.tryUseBucket(player, w, use) {
+		// 水/岩浆可能放到脚手架下方；原版 ScaffoldingBlock.updateShape 会
+		// 重算 bottom（下方为水）与 distance。
+		s.refreshScaffoldingAround(dim, w, [3]int{use.X + offset[0], use.Y + offset[1], use.Z + offset[2]})
+		return
+	}
+	// 细雪桶：在点击面外侧放置细雪方块并退还空桶。
+	if s.tryPlacePowderSnowBucket(player, w, dim, use) {
 		return
 	}
 	// 活板门：右键开合（原版 TrapDoorBlock.useWithoutItem；潜行时改为放置方块）。
-	if !player.sneaking && s.toggleTrapdoor(player, w, use, current) {
+	// 铁活板门不能徒手开合，通电状态保留 powered。
+	if !player.sneaking && s.toggleTrapdoorHand(player, w, use, current) {
 		return
 	}
 	// 门：右键开合（铁门只能用红石开合，见 toggleDoor）。
 	if !player.sneaking && s.toggleDoor(player, w, use, current) {
 		return
 	}
-	// 栅栏门：右键开合。
-	if !player.sneaking && s.toggleFenceGate(player, w, use, current) {
+	// 栅栏门：右键开合（通电状态保留 powered）。
+	if !player.sneaking && s.toggleFenceGateHand(player, w, use, current) {
 		return
 	}
-	// 床：原版右键设置重生点（潜行时改为放置方块）。
+	// 床：原版右键设置重生点（潜行时改为放置方块）。非主世界先按原版
+	// 5.0 威力爆炸并产生火焰（BedBlock + createFire=true）。
+	if !player.sneaking && dim != world.DimensionOverworld && s.tryBedExplosion(w, dim, use, current) {
+		return
+	}
 	if !player.sneaking && s.tryUseBed(player, w, dim, use, current) {
 		return
 	}
@@ -726,6 +763,11 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	// 方块本身，而不是它的相邻格。
 	if replaceableClickedBlock(current, name) {
 		placeX, placeY, placeZ = use.X, use.Y, use.Z
+	}
+	// 雪层：原版 SnowLayerBlock.canSurvive 要求下方有完整顶面（或同为
+	// 雪层）；不能把雪层贴在栅栏等非完整方块上。
+	if name == "minecraft:snow" && !snowLayerSupportBelow(w, placeX, placeY, placeZ) {
+		return
 	}
 	// 物品展示框：在点击面相邻空气方块生成空展示框。
 	if (name == "minecraft:item_frame" || name == "minecraft:glow_item_frame") &&
@@ -804,8 +846,16 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		}
 	}
 	// 其他方块的放置形态（台阶/半砖/柱状/朝向/活板门/梯子/火把）。
-	if oriented, _, ok := orientPlacement(name, state, placeYaw, placePitch, use); ok {
+	if oriented, placedName, ok := orientPlacement(name, state, placeYaw, placePitch, use); ok {
 		state = oriented
+		// 墙式告示牌要求依附面完整（原版 WallSignBlock.canSurvive）。
+		if isWallSignBlockName(placedName) && !wallSignPlacementSupported(w, use) {
+			return
+		}
+		// 梯子要求背后有完整依附面（原版 LadderBlock.canSurvive）。
+		if name == "minecraft:ladder" && !ladderPlacementSupported(w, placeX, placeY, placeZ, use) {
+			return
+		}
 	} else {
 		return
 	}
@@ -1301,8 +1351,8 @@ func cakeStateWithBites(bites int) (uint16, bool) {
 }
 
 // tryUseCake 处理空手右键蛋糕：吃掉一片（原版 CakeBlock.useWithoutItem）。
-// 饥饿值已满时不结算、也不改变方块（原版 Player.canEat 的判定；创造模式沿用
-// 仓库既有食物路径，同样受饥饿值门控）。返回 true 表示这次右键已处理。
+// 原版用 Player.canEat(true) 忽略饥饿值门槛：饥饿值已满时仍吃掉一片，
+// 只是不再增加饥饿/饱和度。返回 true 表示这次右键已处理。
 func (s *Server) tryUseCake(player *session, w *world.World, use protocol.UseItemOn, current uint16) bool {
 	bites, ok := cakeBitesOf(current)
 	if !ok {
@@ -1332,15 +1382,18 @@ func (s *Server) tryUseCake(player *session, w *world.World, use protocol.UseIte
 }
 
 // eatCakeSlice 应用一片蛋糕的饥饿恢复（原版 FoodData.eat(2, 0.1F)）。
-// 饥饿值已满或已死亡时返回 false（不结算）。
+// 原版 CakeBlock.tryEat 使用 Player.canEat(true)，忽略饥饿值门槛：饥饿值
+// 已满时仍然吃掉一片（只是不再增加饥饿/饱和度）。只有死亡时返回 false。
 func (s *session) eatCakeSlice() bool {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
-	if s.dead.Load() || s.food >= maxPlayerFood {
+	if s.dead.Load() {
 		return false
 	}
-	s.food = min(maxPlayerFood, s.food+cakeSliceNutrition)
-	s.saturation = min(float32(s.food), s.saturation+cakeSliceSaturation)
+	if s.food < maxPlayerFood {
+		s.food = min(maxPlayerFood, s.food+cakeSliceNutrition)
+		s.saturation = min(float32(s.food), s.saturation+cakeSliceSaturation)
+	}
 	return true
 }
 
