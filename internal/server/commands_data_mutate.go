@@ -1157,7 +1157,10 @@ func (s *Server) setCommandEntityField(entity commandEntity, key, value, action 
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 		return nil
 	case "health":
-		health, err := strconv.ParseFloat(strings.TrimSpace(value), 32)
+		if action != "set" {
+			return fmt.Errorf("Health 只支持 set 操作")
+		}
+		health, err := parseCommandFloatComponent(value)
 		if err != nil || health < 0 {
 			return fmt.Errorf("生命值无效：%s", value)
 		}
@@ -1193,10 +1196,13 @@ func (s *Server) setCommandEntityField(entity commandEntity, key, value, action 
 		}
 		return nil
 	case "foodlevel", "saturation":
+		if action != "set" {
+			return fmt.Errorf("%s 只支持 set 操作", key)
+		}
 		if entity.kind != commandEntityPlayer || entity.player == nil {
 			return fmt.Errorf("该实体没有 %s 字段", key)
 		}
-		number, err := strconv.ParseFloat(strings.TrimSpace(value), 32)
+		number, err := parseCommandFloatComponent(value)
 		if err != nil {
 			return fmt.Errorf("%s 无效：%s", key, value)
 		}

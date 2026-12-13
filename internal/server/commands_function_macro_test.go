@@ -25,7 +25,7 @@ func TestFunctionMacroSubstitution(t *testing.T) {
 	if output := run(`/function test:greet {"greeting":"hello world","name":"Steve"}`); !strings.Contains(output, "[Server] hello world, Steve!") {
 		t.Fatalf("macro substitution output unexpected: %q", output)
 	}
-	if output := run(`/function test:count {"count":42,"enabled":true}`); !strings.Contains(output, "[Server] count=42 enabled=true") {
+	if output := run(`/function test:count {"count":42,"enabled":true}`); !strings.Contains(output, "[Server] count=42 enabled=1") {
 		t.Fatalf("macro number/bool conversion output unexpected: %q", output)
 	}
 }

@@ -48,7 +48,7 @@ type executeStoreScore struct {
 //	/execute rotated <yaw> <pitch> ...
 //	/execute align <axes> ...
 //	/execute anchored <eyes|feet> ...
-//	/execute facing <x> <y> <z> ... | facing entity <entities> <eyes|feet> ...
+//	/execute facing <x> <y> <z> ... | facing entity <entities> [eyes|feet] ...
 //	/execute in <dimension> ...
 //	/execute store <result|success> score <目标> <记分项> ...
 //	/execute run <command>
@@ -80,12 +80,14 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 		switch clause {
 		case "run":
 			command := strings.Join(tokens[i+1:], " ")
-			// tellraw 的 JSON 在引号内会被通用词法去掉引号；这里用 run 之后
-			// 的原始子串重建命令，让 handleCommandWithSource 看到原始 JSON。
+			// tellraw/function 的 JSON 与 summon/data 的 NBT 在引号内会被通用
+			// 词法去掉引号；这里用 run 之后的原始子串重建命令，让
+			// handleCommandWithSource 看到原始 JSON/NBT。
 			if i+1 < len(tokens) &&
 				(strings.EqualFold(tokens[i+1], "tellraw") ||
 					strings.EqualFold(tokens[i+1], "summon") ||
-					strings.EqualFold(tokens[i+1], "data")) {
+					strings.EqualFold(tokens[i+1], "data") ||
+					strings.EqualFold(tokens[i+1], "function")) {
 				command = strings.TrimSpace(argument[spans[i].end:])
 			}
 			if command == "" {
@@ -360,20 +362,28 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 			i += 2
 		case "facing":
 			// 原版 facing 把来源朝向改为朝向目标；facing entity 对每个目标
-			// 实体复制一个分支，并用 <eyes|feet> 选择目标实体的锚点。
+			// 实体复制一个分支，锚点可省略（默认 feet）。
 			if i+1 >= len(tokens) {
 				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute facing <x> <y> <z> ... | facing entity <目标> <eyes|feet> ..."))
 				return
 			}
 			if strings.EqualFold(tokens[i+1], "entity") {
-				if i+3 >= len(tokens) {
-					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute facing entity <目标> <eyes|feet> ..."))
+				if i+2 >= len(tokens) {
+					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute facing entity <目标> [eyes|feet] ..."))
 					return
 				}
-				anchor, ok := parseExecuteAnchor(tokens[i+3])
-				if !ok {
-					actor.tryWrite(protocol.EncodeSystemChat("facing entity 的锚点必须是 eyes 或 feet：" + tokens[i+3]))
-					return
+				// 原版 facing entity 的锚点可省略，默认 feet；下一个 token
+				// 若是 execute 子命令则说明锚点被省略。
+				anchor := executeAnchorFeet
+				consumed := 3
+				if i+3 < len(tokens) {
+					if parsed, ok := parseExecuteAnchor(tokens[i+3]); ok {
+						anchor = parsed
+						consumed = 4
+					} else if !isExecuteSubcommand(tokens[i+3]) {
+						actor.tryWrite(protocol.EncodeSystemChat("facing entity 的锚点必须是 eyes 或 feet：" + tokens[i+3]))
+						return
+					}
 				}
 				next := make([]executeContext, 0, len(contexts))
 				for _, ctx := range contexts {
@@ -395,7 +405,7 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					}
 				}
 				contexts = next
-				i += 4
+				i += consumed
 				break
 			}
 			if i+3 >= len(tokens) {
@@ -443,7 +453,23 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 		}
 		return
 	}
+	if lastWasCondition {
+		// 原版允许 /execute if|unless ... 不带 run 结束：条件成立即成功，
+		// 不打印用法，也不执行任何命令。
+		return
+	}
 	actor.tryWrite(protocol.EncodeSystemChat("用法：/execute ... run <命令>"))
+}
+
+// isExecuteSubcommand 报告 token 是否是 execute 的链式子命令关键字。
+// facing entity 用它区分“省略锚点后紧跟下一个子命令”与非法锚点。
+func isExecuteSubcommand(text string) bool {
+	switch strings.ToLower(strings.TrimSpace(text)) {
+	case "run", "if", "unless", "store", "as", "at", "positioned", "rotated", "align", "anchored", "facing", "in":
+		return true
+	default:
+		return false
+	}
 }
 
 // parseExecuteAnchor 解析 /execute anchored 与 facing entity 的锚点参数。

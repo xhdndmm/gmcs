@@ -71,12 +71,7 @@ func (s *Server) handleSetBlockCommand(player *session, source commandSource, ar
 	if old != state {
 		if old != world.AirBlock {
 			if mode == "destroy" && s.rules.doTileDrops.Load() {
-				held := player.inventory.Get(player.selectedHotbarSlot())
-				for _, drop := range s.blockDrops(old, held) {
-					if stack, err := item.FromName(drop.Item, drop.Count); err == nil {
-						s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, 0.2, 0, itemPickupDelayPlayer)
-					}
-				}
+				s.dropDestroyedBlockLoot(dim, player, x, y, z, old)
 			}
 			s.unregisterFarm(dim, x, y, z)
 			_ = w.RemoveBlockEntity(x, y, z)
@@ -112,6 +107,39 @@ func (s *Server) handleSetBlockCommand(player *session, source commandSource, ar
 		"已将 (%d, %d, %d) 设为 %s。", x, y, z, name)))
 }
 
+// dropDestroyedBlockLoot 在 /setblock ... destroy 移除旧方块前生成掉落物。
+// 与 /fill ... destroy 一致：方块本身走掉落表，容器内容物单独掉落到坐标中心；
+// 潜影盒则把内容写进掉落物品的 container 组件。
+func (s *Server) dropDestroyedBlockLoot(dim world.Dimension, breaker *session, x, y, z int, old uint16) {
+	held := breaker.inventory.Get(breaker.selectedHotbarSlot())
+	var shulkerDef *containerDef
+	if def, _, ok := s.containerForState(old); ok {
+		switch {
+		case def.IsFurnace:
+			s.destroyFurnace(dim, breaker, x, y, z, def)
+		case def.IsHopper:
+			s.destroyHopper(dim, breaker, x, y, z, def)
+		case def.IsBrewing:
+			s.destroyBrewing(dim, breaker, x, y, z, def)
+		case def.IsShulkerBox:
+			shulkerDef = def
+		default:
+			s.destroyContainer(dim, breaker, x, y, z, def)
+		}
+	}
+	if shulkerDef != nil {
+		// 先读方块实体生成带内容的掉落，再关闭容器状态。
+		s.dropBlockItem(dim, old, x, y, z, held)
+		s.destroyContainer(dim, breaker, x, y, z, shulkerDef)
+		return
+	}
+	for _, drop := range s.blockDrops(old, held) {
+		if stack, err := item.FromName(drop.Item, drop.Count); err == nil {
+			s.spawnItem(dim, stack, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 0, 0.2, 0, itemPickupDelayPlayer)
+		}
+	}
+}
+
 // commandBlockPosition 解析三个方块坐标，支持绝对、~ 相对与 ^ 局部坐标。
 func commandBlockPosition(player *session, xText, yText, zText string) (int, int, int, error) {
 	return commandBlockPositionFrom(commandSourceForSession(player), xText, yText, zText)
@@ -127,6 +155,39 @@ func commandBlockPositionFrom(source commandSource, xText, yText, zText string) 
 		return 0, 0, 0, fmt.Errorf("坐标超出范围")
 	}
 	return int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)), nil
+}
+
+// commandBlockFilter 是 /fill replace 与 /clone filtered 的方块谓词：
+// 既接受单个方块状态，也接受 #命名空间:标签 形式的方块标签。
+type commandBlockFilter struct {
+	state uint16
+	tag   string
+	byTag bool
+}
+
+// parseCommandBlockFilter 解析方块状态或方块标签谓词。
+func parseCommandBlockFilter(spec string) (commandBlockFilter, error) {
+	trimmed := strings.TrimSpace(spec)
+	if strings.HasPrefix(trimmed, "#") {
+		tag := qualifyBlockName(strings.TrimPrefix(trimmed, "#"))
+		if tag == "" {
+			return commandBlockFilter{}, fmt.Errorf("方块标签为空")
+		}
+		return commandBlockFilter{tag: tag, byTag: true}, nil
+	}
+	state, err := parseBlockStateSpec(trimmed)
+	if err != nil {
+		return commandBlockFilter{}, err
+	}
+	return commandBlockFilter{state: state}, nil
+}
+
+// matches 报告方块状态是否满足该谓词。
+func (f commandBlockFilter) matches(state uint16) bool {
+	if f.byTag {
+		return registry.BlockTagContains(f.tag, state)
+	}
+	return state == f.state
 }
 
 // parseBlockStateSpec 解析命令中的方块状态文本，返回注册表状态 ID。

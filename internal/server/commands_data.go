@@ -151,10 +151,8 @@ func selectCommandData(data commandData, path string) (string, string, error) {
 }
 
 func commandDataPathLabel(path string) string {
-	key, index, rest, err := parseDataPathSegment(path)
-	if err == nil && index >= 0 && rest == "" {
-		return key
-	}
+	// 数组下标也是路径的一部分：Pos[0] 不能显示成 Pos，否则输出无法区分
+	// 分量与整个坐标数组。
 	return path
 }
 

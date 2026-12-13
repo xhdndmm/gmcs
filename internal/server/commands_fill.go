@@ -41,7 +41,7 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 		return
 	}
 	mode := "replace"
-	var filterState uint16
+	var filter commandBlockFilter
 	filterSet := false
 	if len(fields) >= 8 {
 		mode = strings.ToLower(fields[7])
@@ -58,7 +58,7 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 			return
 		}
 		var filterErr error
-		filterState, filterErr = parseBlockStateSpec(fields[8])
+		filter, filterErr = parseCommandBlockFilter(fields[8])
 		if filterErr != nil {
 			player.tryWrite(protocol.EncodeSystemChat("过滤方块状态无效：" + filterErr.Error()))
 			return
@@ -74,7 +74,24 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 	if z1 > z2 {
 		z1, z2 = z2, z1
 	}
-	volume := int64(x2-x1+1) * int64(y2-y1+1) * int64(z2-z1+1)
+	// 原版要求两个坐标都位于世界高度内；不能静默跳过越界层并报告成功。
+	if _, ok := world.SectionIndex(y1); !ok {
+		player.tryWrite(protocol.EncodeSystemChat("坐标超出世界高度范围。"))
+		return
+	}
+	if _, ok := world.SectionIndex(y2); !ok {
+		player.tryWrite(protocol.EncodeSystemChat("坐标超出世界高度范围。"))
+		return
+	}
+	sizeX := int64(x2 - x1 + 1)
+	sizeY := int64(y2 - y1 + 1)
+	sizeZ := int64(z2 - z1 + 1)
+	// 先逐轴检查，避免三个 32 位坐标差相乘时 int64 溢出后绕过上限。
+	if sizeX > fillMaxVolume || sizeY > fillMaxVolume || sizeZ > fillMaxVolume {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("区域方块数超出上限 %d", fillMaxVolume)))
+		return
+	}
+	volume := sizeX * sizeY * sizeZ
 	if volume <= 0 || volume > fillMaxVolume {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("区域方块数 %d 超出上限 %d", volume, fillMaxVolume)))
 		return
@@ -114,7 +131,7 @@ func (s *Server) handleFillCommand(player *session, source commandSource, argume
 				if old == target {
 					continue
 				}
-				if filterSet && old != filterState {
+				if filterSet && !filter.matches(old) {
 					continue
 				}
 				if mode == "keep" && old != world.AirBlock {

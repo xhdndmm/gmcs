@@ -15,8 +15,9 @@ import (
 // handleCloneCommand 实现 /clone <x1> <y1> <z1> <x2> <y2> <z2> <destX> <destY> <destZ>
 // [replace|masked|filtered <filter>] [force|normal]。
 //
-// 复制方块状态与方块实体数据；源区域先完整读入，因此源/目标重叠也安全。
-// filtered 按源方块状态过滤；replace/masked 与命令语义一致。
+// 复制方块状态与方块实体数据；normal（默认）拒绝源/目标重叠，force 允许
+// 重叠，此时源区域先完整读入以保证复制结果稳定。filtered 按源方块状态或
+// 方块标签过滤；replace/masked 与命令语义一致。
 func (s *Server) handleCloneCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
 	if len(fields) < 9 {
@@ -40,7 +41,8 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 	}
 	mode := "replace"
 	index := 9
-	var filter uint16
+	forceOverlap := false
+	var filter commandBlockFilter
 	if index < len(fields) {
 		switch strings.ToLower(fields[index]) {
 		case "replace", "masked":
@@ -53,14 +55,17 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 				player.tryWrite(protocol.EncodeSystemChat("filtered 模式需要过滤方块状态"))
 				return
 			}
-			filter, err = parseBlockStateSpec(fields[index])
+			filter, err = parseCommandBlockFilter(fields[index])
 			if err != nil {
 				player.tryWrite(protocol.EncodeSystemChat("过滤方块状态无效：" + err.Error()))
 				return
 			}
 			index++
-		case "force", "normal":
+		case "force":
 			// 允许省略模式直接写 force/normal。
+			forceOverlap = true
+		case "normal":
+			forceOverlap = false
 		default:
 			player.tryWrite(protocol.EncodeSystemChat("未知模式：" + fields[index] + "（replace/masked/filtered）"))
 			return
@@ -68,7 +73,11 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 	}
 	if index < len(fields) {
 		switch strings.ToLower(fields[index]) {
-		case "force", "normal":
+		case "force":
+			forceOverlap = true
+			index++
+		case "normal":
+			forceOverlap = false
 			index++
 		}
 	}
@@ -86,6 +95,19 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 		z1, z2 = z2, z1
 	}
 	sizeX, sizeY, sizeZ := x2-x1+1, y2-y1+1, z2-z1+1
+	// 原版要求源区域位于世界高度内；越界坐标不能被当成空气静默复制。
+	if _, ok := world.SectionIndex(y1); !ok {
+		player.tryWrite(protocol.EncodeSystemChat("源区域 Y 超出世界范围"))
+		return
+	}
+	if _, ok := world.SectionIndex(y2); !ok {
+		player.tryWrite(protocol.EncodeSystemChat("源区域 Y 超出世界范围"))
+		return
+	}
+	if sizeX > fillMaxVolume || sizeY > fillMaxVolume || sizeZ > fillMaxVolume {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("区域方块数超出上限 %d", fillMaxVolume)))
+		return
+	}
 	volume := int64(sizeX) * int64(sizeY) * int64(sizeZ)
 	if volume <= 0 || volume > fillMaxVolume {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("区域方块数 %d 超出上限 %d", volume, fillMaxVolume)))
@@ -99,6 +121,13 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 		player.tryWrite(protocol.EncodeSystemChat("目标 Y 超出世界范围"))
 		return
 	}
+	// 原版 normal（默认）拒绝源区域与目标区域重叠；force 才允许重叠复制。
+	if !forceOverlap && commandRegionsOverlap(
+		x1, y1, z1, x2, y2, z2,
+		dx, dy, dz, dx+sizeX-1, dy+sizeY-1, dz+sizeZ-1) {
+		player.tryWrite(protocol.EncodeSystemChat("源区域与目标区域重叠；请使用 force 允许重叠复制。"))
+		return
+	}
 	dim := source.dim
 	w := s.worldFor(dim)
 	if w == nil {
@@ -106,7 +135,7 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 		return
 	}
 
-	// 先完整读取源区域，避免源/目标重叠时边写边读。
+	// 先完整读取源区域，使 force 允许的重叠复制也不会边写边读。
 	states := make([]uint16, volume)
 	entities := make(map[int]world.BlockEntity)
 	idx := 0
@@ -134,7 +163,7 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 				sourceState := states[idx]
 				entity, hasEntity := entities[idx]
 				idx++
-				if mode == "filtered" && sourceState != filter {
+				if mode == "filtered" && !filter.matches(sourceState) {
 					continue
 				}
 				wx, wy, wz := dx+ox, dy+oy, dz+oz
@@ -179,6 +208,13 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 		s.broadcastLightUpdatesAroundTo(players, dim, chunk[0]<<4, chunk[1]<<4)
 	}
 	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已复制 %d 个方块。", changed)))
+}
+
+// commandRegionsOverlap 报告两个闭区间长方体是否相交。
+func commandRegionsOverlap(ax1, ay1, az1, ax2, ay2, az2, bx1, by1, bz1, bx2, by2, bz2 int) bool {
+	return ax1 <= bx2 && bx1 <= ax2 &&
+		ay1 <= by2 && by1 <= ay2 &&
+		az1 <= bz2 && bz1 <= az2
 }
 
 // cloneBlockEntity 深拷贝方块实体中的 slice，避免源/目标共享 Items/Bees

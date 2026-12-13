@@ -61,8 +61,15 @@ func (s *Server) handleSpreadPlayersCommand(player *session, source commandSourc
 		player.tryWrite(protocol.EncodeSystemChat("maxRange 不能小于 spreadDistance。"))
 		return
 	}
-	respectTeams, err := strconv.ParseBool(fields[4])
-	if err != nil {
+	// Brigadier 的 BoolArgument 只接受字面量 true/false；ParseBool 还会接受
+	// 1/t/TRUE，这里必须拒绝这些扩展写法。
+	respectTeams := false
+	switch fields[4] {
+	case "true":
+		respectTeams = true
+	case "false":
+		respectTeams = false
+	default:
 		player.tryWrite(protocol.EncodeSystemChat("respectTeams 必须是 true 或 false。"))
 		return
 	}

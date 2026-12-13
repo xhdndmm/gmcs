@@ -319,6 +319,8 @@ func (s *Server) handleItemModifyBlockCommand(player *session, source commandSou
 		player.tryWrite(protocol.EncodeSystemChat("写入容器失败：" + err.Error()))
 		return
 	}
+	// 与 /item replace block 一致：内容变化后通知比较器重新读取填充度。
+	s.updateRedstoneAround(source.dim, x, y, z)
 	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 		"已修改容器 %s 的槽位 %d 的物品：%s", blockName, slot, commandItemLabel(modified))))
 }

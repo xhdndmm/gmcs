@@ -595,6 +595,10 @@ func (s *Server) handleGameRuleCommand(player *session, argument string) {
 // 目标支持玩家名与 @p/@a/@r/@s；坐标支持绝对、~ 相对与 ^ 局部坐标。
 func (s *Server) handleTeleportCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
+	if len(fields) >= 7 && strings.EqualFold(fields[4], "facing") {
+		s.handleTeleportFacingCommand(player, source, fields)
+		return
+	}
 	switch len(fields) {
 	case 1:
 		destination, err := s.findCommandTargetFrom(player, source, fields[0])
@@ -632,7 +636,8 @@ func (s *Server) handleTeleportCommand(player *session, source commandSource, ar
 			return
 		}
 		x, y, z = s.clampTeleportPosition(x, y, z)
-		if err := player.teleportTo(source.dim, x, y, z, 0, 0); err != nil {
+		// 原版 /tp <location>：单目标形式把朝向重置为命令来源的朝向。
+		if err := player.teleportTo(source.dim, x, y, z, source.yaw, source.pitch); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("传送失败。"))
 		}
 	case 4:
@@ -648,7 +653,9 @@ func (s *Server) handleTeleportCommand(player *session, source commandSource, ar
 		}
 		x, y, z = s.clampTeleportPosition(x, y, z)
 		for _, target := range targets {
-			if err := s.teleportCommandEntity(target, target.dim, x, y, z, 0, 0); err != nil {
+			// 原版 /tp <targets> <location>：不改变每个目标的朝向；目标应传到
+			// 命令来源所在维度（/execute in 会改变 source.dim）。
+			if err := s.teleportCommandEntity(target, source.dim, x, y, z, target.yaw, target.pitch); err != nil {
 				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 				return
 			}
@@ -677,7 +684,7 @@ func (s *Server) handleTeleportCommand(player *session, source commandSource, ar
 		}
 		x, y, z = s.clampTeleportPosition(x, y, z)
 		for _, target := range targets {
-			if err := s.teleportCommandEntity(target, target.dim, x, y, z, yaw, pitch); err != nil {
+			if err := s.teleportCommandEntity(target, source.dim, x, y, z, yaw, pitch); err != nil {
 				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 				return
 			}
@@ -686,6 +693,68 @@ func (s *Server) handleTeleportCommand(player *session, source commandSource, ar
 	default:
 		player.tryWrite(protocol.EncodeSystemChat("用法：/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]]"))
 	}
+}
+
+// handleTeleportFacingCommand 实现 /tp <目标> <x> <y> <z> facing ...。
+// facing <facingLocation> 与 facing entity <实体> [eyes|feet] 都在传送后把
+// 目标朝向指定位置；facing entity 的锚点省略时与原版一致默认为 feet。
+func (s *Server) handleTeleportFacingCommand(player *session, source commandSource, fields []string) {
+	const usage = "用法：/tp <目标> <x> <y> <z> facing <x> <y> <z> | facing entity <实体> [eyes|feet]"
+	if len(fields) < 7 || len(fields) > 8 {
+		player.tryWrite(protocol.EncodeSystemChat(usage))
+		return
+	}
+	targets, err := s.resolveCommandEntitiesFrom(player, source, fields[0])
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		return
+	}
+	x, y, z, err := parseCommandPositionFrom(source, fields[1], fields[2], fields[3])
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+		return
+	}
+	x, y, z = s.clampTeleportPosition(x, y, z)
+	var toX, toY, toZ float64
+	if strings.EqualFold(fields[5], "entity") {
+		entities, resolveErr := s.resolveCommandEntitiesFrom(player, source, fields[6])
+		if resolveErr != nil {
+			player.tryWrite(protocol.EncodeSystemChat(resolveErr.Error()))
+			return
+		}
+		if len(entities) != 1 {
+			player.tryWrite(protocol.EncodeSystemChat("facing entity 必须匹配单个实体。"))
+			return
+		}
+		anchor := executeAnchorFeet
+		if len(fields) == 8 {
+			parsed, ok := parseExecuteAnchor(fields[7])
+			if !ok {
+				player.tryWrite(protocol.EncodeSystemChat("facing entity 的锚点必须是 eyes 或 feet：" + fields[7]))
+				return
+			}
+			anchor = parsed
+		}
+		toX, toY, toZ = executeEntityAnchorPosition(entities[0], anchor)
+	} else {
+		if len(fields) != 8 {
+			player.tryWrite(protocol.EncodeSystemChat(usage))
+			return
+		}
+		toX, toY, toZ, err = parseCommandPositionFrom(source, fields[5], fields[6], fields[7])
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("朝向坐标无效：" + err.Error()))
+			return
+		}
+	}
+	yaw, pitch := executeFacingRotation(x, y, z, toX, toY, toZ)
+	for _, target := range targets {
+		if err := s.teleportCommandEntity(target, source.dim, x, y, z, yaw, pitch); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return
+		}
+	}
+	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %d 个实体传送到 (%.2f, %.2f, %.2f)", len(targets), x, y, z)))
 }
 
 // parseCommandRotation 解析 yaw（axis=0）或 pitch（axis=1），支持 ~ 相对值。
