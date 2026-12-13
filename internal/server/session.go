@@ -414,6 +414,14 @@ type session struct {
 	// 重新求值（新会话或切换维度）。由 stateMu 保护。见 advancements.go。
 	advancementPosition      advancementPosition
 	advancementPositionValid bool
+	// 统计计数器（原版 ServerStatsCounter 的近似，见 stats.go）：
+	// stats 是 (stat_type, 条目) → 数值，statsDirty 是自上次下发以来
+	// 新增/变化的键。统计事件来自会话读循环（移动/跳跃/请求）、服务器 Tick
+	// 线程（摔落/死亡/击杀）与周期自动保存 goroutine，因此由 statsMu 单独
+	// 保护，不去抢高频读取的 stateMu。
+	statsMu    sync.Mutex
+	stats      map[statKey]int32
+	statsDirty map[statKey]struct{}
 
 	// 服务端重力状态：读循环从被接受的位置包估算垂直速度，服务器 Tick
 	// 在没有新位置包时继续推进下落（客户端与服务器双重模拟，超过阈值
@@ -470,6 +478,9 @@ type session struct {
 	// MovementFlags.hasHorizontalCollision / Entity.horizontalCollision）。
 	// 服务端玩家移动以客户端为准，该位只保存供状态查询与后续物理路径使用。
 	horizontalCollision bool
+	// jumpInput 是最近一次 Player Input（0x2A）的跳跃位，用于跳跃统计的
+	// 上升沿判定（见 stats.go 的 noteJumpInput）。仅由会话读循环访问。
+	jumpInput bool
 
 	// 环境效果状态由服务器 Tick goroutine 推进；周期自动保存（后台
 	// goroutine）与 players.json 快照需要读取，因此用原子字段发布。
@@ -799,6 +810,10 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	s.recordPhysicsMove(prevY, y, now)
 	wasAirborne := s.airborne.Load()
 	s.updateFallState(w, x, y, z)
+	// 移动距离统计（原版 ServerPlayer.checkMovementStatistics）：必须在位置
+	// 与着地/腾空/滑翔/进水状态更新之后、用本次位移计算，分类才与客户端
+	// 上报的移动方式一致。
+	s.awardMovementStatistics(w, prevX, prevY, prevZ, x, y, z)
 	// 幽匿传感器：贴地步行（未潜行、非旁观）发出 step 振动（原版
 	// Entity.checkMovementStatistics 的 GameEvent.STEP）。
 	if !s.sneaking && !spectator && !wasAirborne && !s.airborne.Load() {
@@ -1316,6 +1331,13 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	}
 	s.airborne.Store(false)
 	fall := s.fallStartY - top
+	// 摔落距离统计（原版 Stats.FALL_ONE_CM）：ServerPlayer 在落地时按
+	// Entity.fallDistance 累加。gmcs 在同一个落地分支用整段落差
+	// （fallStartY - top）近似；落水/蛛网/甜浆果丛/细雪/缓降/实体接触等
+	// 重置路径不会走到这里，因此都不计入。
+	if fall > 0 {
+		s.awardDistanceStat(protocol.CustomStatFallOneCm, fall)
+	}
 	// 踩踏农田（原版 FarmBlock.fallOn）：下落距离不足 0.5 时不触发。
 	if fall > 0.5 {
 		s.server.tryTrampleFarmland(s.dimensionID(), w, surface, top, x, z, fall)

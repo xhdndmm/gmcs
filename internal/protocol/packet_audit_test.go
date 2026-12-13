@@ -75,6 +75,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestClientboundLayoutAnimate"},
 	},
 	{
+		name: "minecraft:award_stats", id: 0x03, stage: packetStagePlay, encode: "EncodeAwardStatistics",
+		sample: func() []byte {
+			return EncodeAwardStatistics([]StatisticEntry{{Category: StatTypeCustom, Stat: CustomStatWalkOneCm, Value: 1200}})
+		},
+		verifiedBy: []string{"TestF35StatsEncodeAwardStatistics"},
+	},
+	{
 		name: "minecraft:block_event", id: 0x07, stage: packetStagePlay, encode: "EncodeBlockAction",
 		sample: func() []byte {
 			return EncodeBlockAction(10, 64, -3, 1, 2, 54)

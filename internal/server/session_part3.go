@@ -462,9 +462,19 @@ func (s *session) playReadLoop() {
 				return
 			}
 		case protocol.PlayServerboundPacketIDClientCommand:
-			if action, err := protocol.ParsePlayClientCommand(packet); err == nil && action == 0 {
+			action, err := protocol.ParsePlayClientCommand(packet)
+			if err != nil {
+				continue
+			}
+			switch action {
+			case 0:
 				// 0 = 重生请求。
 				s.server.respawnPlayer(s)
+			case 1:
+				// 1 = 请求统计（客户端打开统计界面时发送）：原版
+				// ServerGamePacketListenerImpl.handleClientCommand 的
+				// REQUEST_STATS 分支调用 ServerStatsCounter.sendStats。
+				s.sendStats()
 			}
 		case protocol.PlayServerboundPacketIDChunkBatchReceived:
 			// 客户端回报期望的每 tick 区块数；流 worker 按该速率限制 50ms
@@ -675,6 +685,7 @@ func (s *session) playReadLoop() {
 					s.elytraGliding.Store(true)
 				}
 				s.setSprinting(flags&protocol.PlayerInputSprint != 0)
+				s.noteJumpInput(flags&protocol.PlayerInputJump != 0)
 				if s.sneaking && s.mountedVehicle.Load() != 0 {
 					s.server.dismountVehicle(s)
 				}

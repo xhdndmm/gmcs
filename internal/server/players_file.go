@@ -98,6 +98,9 @@ type playerRecord struct {
 	// Recipes 是 /recipe give|take 的显式解锁/加锁覆盖；旧记录缺省表示
 	// 没有覆盖（配方书按默认全解锁处理）。
 	Recipes []recipeOverrideRecord `json:"recipes,omitempty"`
+	// Stats 是原版统计计数器（mined/used/custom 等）；旧记录缺省表示没有
+	// 统计。按注册名保存，见 stats.go 的 storedStat。
+	Stats []storedStat `json:"stats,omitempty"`
 }
 
 // recipeOverrideRecord 是一个配方的显式解锁状态。
@@ -458,6 +461,7 @@ func playerRecordFromSession(player *session) playerRecord {
 		Attributes:   attributes,
 		Advancements: advancements,
 		Recipes:      recipes,
+		Stats:        storedPlayerStats(player),
 	}
 }
 
@@ -683,6 +687,9 @@ func (s *session) applyPlayerRecord(record playerRecord) {
 
 	// 配方解锁覆盖（旧记录缺省表示没有显式覆盖）。
 	s.server.restoreRecipeOverrides(s, record.Recipes)
+
+	// 原版统计计数器（旧记录缺省表示没有统计）。
+	s.restorePlayerStats(record.Stats)
 
 	for _, stored := range record.EnderItems {
 		if stored.Slot < 0 || stored.Slot >= enderChestSlots || stored.Count <= 0 {

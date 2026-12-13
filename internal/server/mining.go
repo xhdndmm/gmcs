@@ -253,7 +253,7 @@ func (s *Server) awardMinedBlockStat(player *session, held item.Stack, state uin
 		return
 	}
 	if name, ok := s.blockNameOf(state); ok {
-		s.awardScoreboardStat(player.name, scoreboardStatMined, name, 1)
+		s.awardPlayerStat(player, scoreboardStatMined, name, 1)
 	}
 }
 
@@ -268,7 +268,7 @@ func (s *Server) awardMiningToolUseStat(player *session, held item.Stack) {
 		return
 	}
 	if name, ok := registry.ItemName(held.ItemID); ok {
-		s.awardScoreboardStat(player.name, scoreboardStatUsed, name, 1)
+		s.awardPlayerStat(player, scoreboardStatUsed, name, 1)
 	}
 }
 

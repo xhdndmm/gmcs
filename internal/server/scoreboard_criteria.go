@@ -111,19 +111,12 @@ func readOnlyScoreboardCriteria(criteria string) bool {
 func (s *Server) notePlayerItemUseWithScoreboard(sess *session, itemID int32) {
 	s.notePlayerItemUse(sess)
 	if name, ok := registry.ItemName(itemID); ok {
-		s.awardScoreboardStat(sess.name, scoreboardStatUsed, name, 1)
+		s.awardPlayerStat(sess, scoreboardStatUsed, name, 1)
 	}
 }
 
-// awardScoreboardStat 把一次统计事件累加到所有匹配的统计准则分数上。
-// object 使用注册表名（例如 minecraft:stone / minecraft:zombie）。
-func (s *Server) awardScoreboardStat(owner, category, object string, delta int32) {
-	if owner == "" || strings.TrimSpace(object) == "" || delta == 0 ||
-		!isScoreboardStatCategory(category) {
-		return
-	}
-	s.incrementScoreboardCriteria(owner, scoreboardStatCriterion(category, object), delta)
-}
+// 统计事件的统一入口是 stats.go 的 awardPlayerStat：它同时累加原版统计
+// 计数器（Award Statistics 下发/持久化的数据源）与匹配的统计准则记分项。
 
 // scoreboardEntityTypeName 返回实体 ID 对应的原版实体类型注册名，用于
 // killed_by 准则（原版 ServerPlayer.die 按伤害来源实体类型记分）。环境伤害

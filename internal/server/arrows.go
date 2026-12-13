@@ -1064,7 +1064,7 @@ func (s *Server) tickArrows(players []*session) {
 				if owner := s.playerByEntityID(hit.ownerID); owner != nil {
 					s.incrementScoreboardCriteria(owner.name, "totalKillCount", 1)
 					// 原版 Player.awardKillScore 按受害者实体类型累加 killed 统计。
-					s.awardScoreboardStat(owner.name, scoreboardStatKilled, mobKinds[hit.env.kind].name, 1)
+					s.awardPlayerStat(owner, scoreboardStatKilled, mobKinds[hit.env.kind].name, 1)
 				}
 			}
 		}

@@ -627,7 +627,7 @@ func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage floa
 	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeDamageEvent(id, s.playerAttackDamageTypeID, player.entityID, player.entityID, &position), x, z, s.playerSnapshot())
 	if died {
 		// 原版 Player.awardKillScore 同样按受害者实体类型记录龙击杀。
-		s.awardScoreboardStat(player.name, scoreboardStatKilled, "minecraft:ender_dragon", 1)
+		s.awardPlayerStat(player, scoreboardStatKilled, "minecraft:ender_dragon", 1)
 		s.broadcastPacket(protocol.EncodeEntityEvent(id, protocol.EntityEventDeath))
 		s.broadcastPacket(protocol.EncodeEntityDestroy([]int32{id}))
 		clearBeams := dragonCrystalBeamBroadcasts(clearTargets, nil)

@@ -505,7 +505,7 @@ func (s *Server) awardCraftScoreboardStats(player *session, result item.Stack) {
 		return
 	}
 	if name, ok := registry.ItemName(result.ItemID); ok {
-		s.awardScoreboardStat(player.name, scoreboardStatCrafted, name, result.Count)
+		s.awardPlayerStat(player, scoreboardStatCrafted, name, result.Count)
 	}
 }
 

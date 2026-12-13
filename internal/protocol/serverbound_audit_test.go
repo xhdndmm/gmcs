@@ -172,10 +172,10 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDClientCommand", id: 0x0B, stage: "play",
-		parse: "ParsePlayClientCommand", handler: "server.respawnPlayer（action 0 = 重生）", completeness: "partial",
-		note: "包只有一个 action VarInt；gmcs 只接入 0（执行重生），1–6（统计/成就界面提示等）" +
-			"丢弃——这些动作在原版只触发服务端统计界面或成就提示，不影响世界/玩家状态。",
-		verifiedBy: []string{"TestParsePlayClientCommand"},
+		parse: "ParsePlayClientCommand", handler: "server.respawnPlayer（action 0 = 重生）/ session.sendStats（action 1 = 请求统计）", completeness: "full",
+		note: "包只有一个 action VarInt；1.21.11 的 Action 只有 0（Perform respawn）与 1（Request stats），" +
+			"两者都已接入：0 走重生，1 按原版 ServerGamePacketListenerImpl 的 REQUEST_STATS 分支回送 Award Statistics（0x03）。",
+		verifiedBy: []string{"TestParsePlayClientCommand", "TestF35StatsRequestStatisticsResponds"},
 	},
 	{
 		constName: "PlayServerboundPacketIDClientTickEnd", id: 0x0C, stage: "play", completeness: "ignored",
