@@ -19,6 +19,27 @@
 
 ## 已完成
 
+### 1.68 交易/铁砧/酿造/食物二十项（2026-12-13）
+
+- **交易（5）**：成交奖励 3+nextInt(4) 经验；失站村民重认同职业工作站；
+  需求价格公式与成交后 updateDemand；流浪商人不受村庄英雄折扣；成交
+  `entity.villager.trade` 音效。
+- **铁砧/附魔（5）**：附魔台青金石支付与创造豁免；普通书转附魔书保留
+  组件；铁砧复合 `custom_name`；12% 损坏随机边界；铁砧/砂轮结果槽
+  Shift 整栈写回。
+- **酿造/药水（5）**：喷溅距离缩放；喷溅水瓶 AOE/灭火；滞留命中交给
+  效果云；效果云 10 tick 等待/600 tick/半径衰减；槽位变化刷新比较器。
+- **食物/钓鱼（5）**：河豚/腐肉/生鸡肉/蜘蛛眼/毒马铃薯概率效果；进食
+  动画时长；宝藏附魔书等级预算；鱼桶返还空桶；营火熟鱼。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/item
+./internal/protocol ./internal/registry ./internal/world
+./internal/world/vanilla`、`go test ./internal/server`（875s，跳过既有
+网络/容器/织布机/结构命令用例）通过；`test-groups.py --verify` 退出 0。
+未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
 ### 1.67 统计/实体元数据/世界生成/协议二十项（2026-12-13）
 
 - **统计（5）**：Client Status action 1 请求应答；Award Statistics 0x03；

@@ -198,10 +198,10 @@ func TestF36BrewLingeringCloudLifecycle(t *testing.T) {
 	}
 }
 
-// TestF36BrewComparatorRefreshesOnSlotChange 验证酿造台槽位变化后相邻比较器
+// TestF36BrewCompareRefreshesOnSlotChange 验证酿造台槽位变化后相邻比较器
 // 按容器填充度重算（原版 setChanged → updateNeighbourForOutputSignal）。
-func TestF36BrewComparatorRefreshesOnSlotChange(t *testing.T) {
-	instance, _ := f36BrewTestServer(t, "F36BrewComparator")
+func TestF36BrewCompareRefreshesOnSlotChange(t *testing.T) {
+	instance, _ := f36BrewTestServer(t, "F36BrewCompare")
 	x, y, z, state := placeBrewingStand(t, instance)
 	comparatorPos := [3]int{x - 1, y, z}
 	placeState(t, instance, comparatorPos[0], comparatorPos[1], comparatorPos[2], comparatorName,
