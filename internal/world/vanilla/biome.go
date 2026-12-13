@@ -577,13 +577,10 @@ func (t *biomeTree) query(node int, target *climateTarget, best *int, bestDistan
 
 // queryLower 与 query 相同，但调用方已经算出该节点的包围盒下界。这样
 // 递归时不会对每个子节点重复计算 nodeLower（原实现每层至少多算一次）。
-var biomeTreeVisits int
-
 func (t *biomeTree) queryLower(node int, lower int64, target *climateTarget, best *int, bestDistance *int64) {
 	if node < 0 || lower > *bestDistance {
 		return
 	}
-	biomeTreeVisits++
 	entry := &t.nodes[node]
 	if entry.index >= 0 {
 		distance := entry.pointDistance(target)
