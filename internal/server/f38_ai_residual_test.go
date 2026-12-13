@@ -240,17 +240,17 @@ func TestF38AIEndermanPlacesCarriedBlock(t *testing.T) {
 		ID: 1, Kind: mobEnderman, Dim: world.DimensionOverworld,
 		X: 8.5, Y: float64(groundY + 1), Z: 8.5, CarriedBlock: world.StoneBlock,
 	}
-	if !instance.endermanCanPlaceCarried(w, 7, groundY+1, 8, world.StoneBlock) {
+	if !instance.endermanCanPlaceCarried(w, m, 7, groundY+1, 8, nil) {
 		t.Fatal("空气格 + 石质支撑应允许放置")
 	}
-	if instance.endermanCanPlaceCarried(w, 7, groundY, 8, world.StoneBlock) {
+	if instance.endermanCanPlaceCarried(w, m, 7, groundY, 8, nil) {
 		t.Fatal("地面方块所在格不应允许放置")
 	}
-	if instance.endermanCanPlaceCarried(w, 7, groundY+4, 8, world.StoneBlock) {
+	if instance.endermanCanPlaceCarried(w, m, 7, groundY+4, 8, nil) {
 		t.Fatal("无支撑的空气格不应允许放置")
 	}
 	instance.entityMu.Lock()
-	placed := instance.endermanPlaceCarriedAt(w, m, 7, groundY+1, 8)
+	placed := instance.endermanPlaceCarriedAt(w, m, 7, groundY+1, 8, nil)
 	instance.entityMu.Unlock()
 	if !placed || m.CarriedBlock != 0 {
 		t.Fatalf("放置失败: placed=%v carried=%d", placed, m.CarriedBlock)
@@ -259,7 +259,7 @@ func TestF38AIEndermanPlacesCarriedBlock(t *testing.T) {
 		t.Fatalf("放置后方块 = %d, want stone %d", got, world.StoneBlock)
 	}
 	instance.entityMu.Lock()
-	again := instance.endermanPlaceCarriedAt(w, m, 8, groundY+1, 8)
+	again := instance.endermanPlaceCarriedAt(w, m, 8, groundY+1, 8, nil)
 	instance.entityMu.Unlock()
 	if again {
 		t.Fatal("空手末影人不应继续放置")
@@ -279,7 +279,7 @@ func TestF38AIEndermanLeaveRequiresGriefingAndRoll(t *testing.T) {
 	}
 	instance.rules.mobGriefing.Store(false)
 	instance.entityMu.Lock()
-	_, placed := instance.endermanLeaveBlockStep(w, m, 0)
+	_, placed := instance.endermanLeaveBlockStep(w, m, 0, nil)
 	instance.entityMu.Unlock()
 	if placed || m.CarriedBlock != world.StoneBlock {
 		t.Fatal("mobGriefing=false 时不应放置")
@@ -287,14 +287,14 @@ func TestF38AIEndermanLeaveRequiresGriefingAndRoll(t *testing.T) {
 	instance.rules.mobGriefing.Store(true)
 
 	instance.entityMu.Lock()
-	_, placed = instance.endermanLeaveBlockStep(w, m, 1)
+	_, placed = instance.endermanLeaveBlockStep(w, m, 1, nil)
 	instance.entityMu.Unlock()
 	if placed || m.CarriedBlock != world.StoneBlock {
 		t.Fatal("roll=1 时不应通过 1/2000 概率门")
 	}
 
 	instance.entityMu.Lock()
-	place, placed := instance.endermanLeaveBlockStep(w, m, 0)
+	place, placed := instance.endermanLeaveBlockStep(w, m, 0, nil)
 	instance.entityMu.Unlock()
 	if !placed || m.CarriedBlock != 0 {
 		t.Fatalf("roll=0 应放置: placed=%v carried=%d", placed, m.CarriedBlock)

@@ -1102,7 +1102,7 @@ func TestEvokerFangsDamageMobs(t *testing.T) {
 		t.Fatal("spawn test mobs failed")
 	}
 	before := targetMob.Health
-	instance.spawnEvokerFangLine(pendingEvokerFang{
+	instance.spawnEvokerFangPattern(pendingEvokerFang{
 		dim: world.DimensionOverworld, x: px, y: py, z: pz + 5,
 		target: player, ownerID: evoker.ID, ownerName: "minecraft:evoker",
 	})

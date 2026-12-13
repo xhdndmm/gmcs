@@ -31,6 +31,32 @@ import (
 // 该行为对所有灾厄村民生效，不要求处于 raidState；袭击波次中的成员自然
 // 复用同一路径。
 
+// 劫掠兽咆哮（原版 Ravager.roar，server-1.21.11）：
+//
+//	this.level().getEntitiesOfClass(LivingEntity.class,
+//	    this.getBoundingBox().inflate(4.0), e -> !(e instanceof Raider))
+//	→ hurt(mobAttack(this), 6.0F)，存活者再 push(dx/d²*4, 0.2, dz/d²*4)，
+//	  其中 d² = max(dx²+dz², 0.001)
+//
+// 因此咆哮对除灾厄村民（含女巫与劫掠兽自身）以外的所有活体造成 6 点伤害
+// 并沿远离方向击退。gmcs 沿用既有的 2.2–8 格环形近似触发半径（2.2 是近战
+// 距离，8 格略大于原版 4 格包围盒）与 200 tick 冷却。
+const (
+	ravagerRoarDamage        float32 = 6
+	ravagerRoarMinRange              = 2.2
+	ravagerRoarRange                 = 8.0
+	ravagerRoarCooldownTicks         = 200
+	ravagerRoarKnockback             = 4.0
+	ravagerRoarKnockbackRise         = 0.2
+)
+
+// ravagerRoarAffectsMob 报告生物是否会受到劫掠兽咆哮的伤害：原版谓词是
+// `!(entity instanceof Raider)`，即灾厄村民（掠夺者/卫道士/唤魔者/幻术师/
+// 劫掠兽/女巫）免疫；玩家不是 Raider，因此仍然会被咆哮伤害。
+func ravagerRoarAffectsMob(m *mob) bool {
+	return m != nil && !m.Dead && !mobRaiderKind(m.Kind)
+}
+
 // raiderPreyKind 报告该生物是否会被灾厄村民主动攻击。
 func raiderPreyKind(kind mobKind) bool {
 	switch kind {

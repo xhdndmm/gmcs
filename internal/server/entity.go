@@ -1814,6 +1814,10 @@ type pendingAttack struct {
 	// f23ZNautilusCharge 表示这次命中是僵尸鹦鹉螺的 ChargeAttack：
 	// performMobAttack 按原版 ChargeAttack.dealKnockBack 发送击退速度。
 	f23ZNautilusCharge bool
+	// roar 表示这次命中来自劫掠兽的咆哮（原版 Ravager.roar）：伤害是固定的
+	// 6 点（不参与力量/虚弱修正），击退用原版 push(dx/d²*4, 0.2, dz/d²*4)，
+	// 且不发送近战挥击动画（咆哮由 roarTick 驱动）。
+	roar bool
 }
 
 // pendingArrow 是一次待发射的骷髅箭矢（位置/目标为判定时的快照）。
@@ -2950,6 +2954,7 @@ func (s *Server) tickMobs(players []*session) {
 	var dancePackets []pendingPacket
 	// 末影人拿取方块/死亡掉落同样在锁内排队，解锁后广播/生成掉落物。
 	var endermanCarryChanges []pendingEndermanBlockChange
+	var endermanBlockPlaces []pendingEndermanBlockPlace
 	var endermanCarriedDrops []pendingEndermanCarriedDrop
 	// 箱子驴/骡/羊驼死亡时掉落箱子与库存，并关闭可能打开的骑乘容器窗口。
 	// 这些事件很少发生，无事件的帧不分配切片。
@@ -4333,6 +4338,10 @@ func (s *Server) tickMobs(players []*session) {
 					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
 				}
 			case mobWitch:
+				// 饮用期间移动速度为 0（原版 "Drinking speed penalty"，见
+				// witchDrinkSpeedScale）：既不后退也不追击，但仍照常消耗远程
+				// 攻击冷却（原版 performRangedAttack 在饮用时早退）。
+				walkSpeed := stats.walkSpeed * witchDrinkSpeedScale(m)
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				if clear && nearestDistance >= 3 && nearestDistance <= 10 {
 					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
@@ -4372,12 +4381,12 @@ func (s *Server) tickMobs(players []*session) {
 							}
 						}
 					}
-				} else if clear && nearestDistance < 3 {
+				} else if walkSpeed > 0 && clear && nearestDistance < 3 {
 					attemptedMove = true
-					moved = s.moveMobAway(mobWorld, m, px, pz, stats.walkSpeed)
-				} else {
+					moved = s.moveMobAway(mobWorld, m, px, pz, walkSpeed)
+				} else if walkSpeed > 0 {
 					attemptedMove = true
-					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
+					moved = s.navigateMob(mobWorld, m, px, py, pz, walkSpeed)
 				}
 			case mobLlama:
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
@@ -4416,10 +4425,12 @@ func (s *Server) tickMobs(players []*session) {
 				}
 				fallthrough
 			case mobWarden:
-				// 监守者愤怒随近距离玩家增加；达到阈值后周期性施加黑暗。
+				// 监守者愤怒随近距离玩家增加；愤怒分档见 warden.go 的
+				// wardenAngerLevelFor（39/79 分界）。只有 ANGRY（>= 80）才施加黑暗，
+				// 射程外每 20 tick 衰减 1 点并夹在 [0, 150]。
 				if nearestDistance <= 16 {
-					m.WardenAnger = min(150, m.WardenAnger+2)
-					if m.WardenAnger >= 80 {
+					m.WardenAnger = wardenSetAnger(m.WardenAnger + wardenAngerGainNearby)
+					if wardenAngerLevelFor(m.WardenAnger) == wardenAngerAngry {
 						if m.WardenDarknessCooldown > 0 {
 							m.WardenDarknessCooldown--
 						} else {
@@ -4429,8 +4440,8 @@ func (s *Server) tickMobs(players []*session) {
 							}
 						}
 					}
-				} else if m.WardenAnger > 0 && s.worldAge.Load()%20 == 0 {
-					m.WardenAnger--
+				} else if m.WardenAnger > 0 && s.worldAge.Load()%wardenAngerDecayInterval == 0 {
+					m.WardenAnger = wardenDecayAnger(m.WardenAnger)
 				}
 				// 声波：射程内蓄力 34 tick 后发射，发射后 100 tick 周期内不再发射
 				// （见 warden.go 的常量注释）。倒计时只在射程内推进，射程外保留
@@ -4557,7 +4568,7 @@ func (s *Server) tickMobs(players []*session) {
 							// 注册表缺少尖牙实体时退回即时伤害。
 							sonicBooms = append(sonicBooms, pendingSonicBoom{
 								mobID: m.ID, dim: m.Dim, player: nearest,
-								x: px, y: py, z: pz, damage: 6, name: "Evoker Fangs",
+								x: px, y: py, z: pz, damage: evokerFangDamage, name: "Evoker Fangs",
 								damageTypeID: s.magicDamageTypeID,
 							})
 						} else {
@@ -4571,9 +4582,14 @@ func (s *Server) tickMobs(players []*session) {
 						m.SummonCooldown--
 					}
 					if m.SummonCooldown <= 0 {
-						m.SummonCooldown = 200 // 10 秒召唤冷却（原版 Evoker 召唤间隔近似）
-						for i := 0; i < evokerSummonVexCount; i++ {
-							summons = append(summons, pendingSummon{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, kind: mobVex})
+						// 10 秒召唤冷却（原版 Evoker 召唤间隔近似）。
+						m.SummonCooldown = 200
+						// 原版 16 格内已有 8 只及以上恼鬼时不施放召唤法术；gmcs 仍重置
+						// 冷却，避免每 tick 扫描恼鬼表（近似）。
+						if s.evokerCanSummonVexLocked(m) {
+							for i := 0; i < evokerSummonVexCount; i++ {
+								summons = append(summons, pendingSummon{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, kind: mobVex})
+							}
 						}
 					}
 					break
@@ -4705,16 +4721,16 @@ func (s *Server) tickMobs(players []*session) {
 					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
 				}
 			case mobRavager:
-				// 劫掠兽在近距离（但够不着）发出咆哮：原版 Ravager#roar 对
-				// 4 格内所有非灾厄村民活体造成 6 点伤害并击退。gmcs 以 2.2–8 格
-				// 近似该半径，并只结算玩家（生物咆哮伤害未建模）。
+				// 劫掠兽在近距离（但够不着）发出咆哮：原版 Ravager#roar 对 4 格包围盒
+				// 内所有非灾厄村民活体（玩家也算）造成 6 点伤害并击退。gmcs 以
+				// 2.2–8 格近似该半径（见 ai_raider.go 的常量注释）。
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				if clear && nearestDistance > 2.2 && nearestDistance <= 8 {
+				if clear && nearestDistance > ravagerRoarMinRange && nearestDistance <= ravagerRoarRange {
 					if m.RoarCooldown > 0 {
 						m.RoarCooldown--
 					}
 					if m.RoarCooldown <= 0 {
-						m.RoarCooldown = 200
+						m.RoarCooldown = ravagerRoarCooldownTicks
 						m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
 						for _, target := range players {
 							if target == nil || !target.canBeAttacked() || target.dimensionID() != m.Dim {
@@ -4722,13 +4738,30 @@ func (s *Server) tickMobs(players []*session) {
 							}
 							tx, ty, tz, _, _ := target.playerPosition()
 							roarDistance := math.Hypot(tx-m.X, tz-m.Z)
-							if roarDistance <= 2.2 || roarDistance > 8 || math.Abs(ty-m.Y) > 4 {
+							if roarDistance <= ravagerRoarMinRange || roarDistance > ravagerRoarRange ||
+								math.Abs(ty-m.Y) > 4 {
 								continue
 							}
 							attacks = append(attacks, pendingAttack{
-								mobID: m.ID, dim: m.Dim, player: target, damage: 6,
-								name: "Ravager", kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
+								mobID: m.ID, dim: m.Dim, player: target, damage: ravagerRoarDamage,
+								name: "Ravager", kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m, roar: true,
 							})
+						}
+						// 同一道咆哮也伤害附近非灾厄村民的生物（灾厄村民与劫掠兽
+						// 自身免疫）。这里在 entityMu 内结算，envs 解锁后广播/掉落。
+						for _, other := range s.mobs {
+							if other == m || !ravagerRoarAffectsMob(other) || other.Dim != m.Dim {
+								continue
+							}
+							roarDistance := math.Hypot(other.X-m.X, other.Z-m.Z)
+							if roarDistance <= ravagerRoarMinRange || roarDistance > ravagerRoarRange ||
+								math.Abs(other.Y-m.Y) > 4 {
+								continue
+							}
+							var env mobEnvironment
+							if s.damageMobFrom(m, other, ravagerRoarDamage, s.mobAttackDamageTypeID, &env) {
+								envs = append(envs, env)
+							}
 						}
 					}
 					break
@@ -4921,6 +4954,12 @@ func (s *Server) tickMobs(players []*session) {
 				attemptedMove = true
 				moved = s.fleeMob(mobWorld, m, stats.walkSpeed*mobPanicSpeed)
 			default:
+				if witchDrinkSpeedScale(m) == 0 {
+					// 女巫自饮期间移动速度为 0（见 witchDrinkSpeedScale）：
+					// 不游荡，也不累积“被挡住”的侧移计时。
+					m.WanderTicks = 0
+					break
+				}
 				if m.Sitting || (m.Kind == mobRabbit && m.PandaHopVelocity != 0) ||
 					(m.Kind == mobPanda &&
 						(m.PandaFlags&(pandaFlagSitting|pandaFlagOnBack) != 0 || m.PandaHopVelocity != 0)) {
@@ -4968,6 +5007,11 @@ func (s *Server) tickMobs(players []*session) {
 		// AI 之后，空手且 mobGriefing 开启时按 1/20 概率尝试。
 		if env, picked := s.tickEndermanCarry(mobWorld, m, &endermanCarryChanges); picked {
 			envs = append(envs, env)
+		}
+		// 末影人放置携带方块（原版 EnderManLeaveBlockGoal）：与世界变更一样
+		// 在锁内排队，解锁后广播方块更新与振动。
+		if place, placed := s.tickEndermanLeaveBlockLocked(mobWorld, m, players); placed {
+			endermanBlockPlaces = append(endermanBlockPlaces, place)
 		}
 		// 兔子跳跃：着地且本 tick 在移动时按概率起跳，空中按弹道推进高度。
 		// 与熊猫共用垂直跳跃字段与物理（见 mob_ai.go 的 tickRabbitHop）。
@@ -5202,6 +5246,9 @@ func (s *Server) tickMobs(players []*session) {
 		s.broadcastWorldEvent(change.dim, [3]int{change.x, change.y, change.z}, worldEventBlockBreak, int32(change.previous))
 		s.emitVibration(change.dim, float64(change.x)+0.5, float64(change.y)+0.5, float64(change.z)+0.5, vibrationBlockDestroy)
 	}
+	for _, place := range endermanBlockPlaces {
+		s.applyEndermanBlockPlace(place)
+	}
 	for _, drop := range endermanCarriedDrops {
 		if s.rules.doMobLoot.Load() {
 			s.dropEndermanCarriedBlock(drop)
@@ -5278,7 +5325,7 @@ func (s *Server) tickMobs(players []*session) {
 		s.addMob(summon.dim, summon.kind, summon.x, summon.y, summon.z)
 	}
 	for _, fang := range fangs {
-		s.spawnEvokerFangLine(fang)
+		s.spawnEvokerFangPattern(fang)
 	}
 	for _, boom := range sonicBooms {
 		position := [3]float64{boom.x, boom.y + 1, boom.z}
@@ -5399,10 +5446,15 @@ func (s *Server) broadcastToNearby(dim world.Dimension, packet []byte, x, z floa
 // 使玩家能看到攻击动作而不是“凭空掉血”。位置取攻击判定时的快照，
 // 不在锁外修改生物状态（避免与读循环的攻击处理并发）。
 func (s *Server) performMobAttack(attack pendingAttack) {
-	s.broadcastToNearby(attack.dim, protocol.EncodeAnimate(attack.mobID, 0), attack.x, attack.z, s.playerSnapshot())
+	if !attack.roar {
+		// 咆哮没有近战挥击动画（原版 Ravager 的咆哮由 roarTick 驱动）。
+		s.broadcastToNearby(attack.dim, protocol.EncodeAnimate(attack.mobID, 0), attack.x, attack.z, s.playerSnapshot())
+	}
 	position := [3]float64{attack.x, attack.y + 1, attack.z}
 	damage := attack.damage
-	if attack.source != nil {
+	if attack.source != nil && !attack.roar {
+		// 咆哮伤害是固定的 6 点（原版直接 hurt(mobAttack, 6.0F)），
+		// 不参与力量/虚弱修正。
 		damage = mobAttackDamage(attack.source, damage)
 	}
 	if attack.kind == mobBee {
@@ -5426,7 +5478,15 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 				dz/distance*f23ZNautilusKnockback))
 		}
 	}
-	if attack.kind == mobHoglin || attack.kind == mobRavager || attack.kind == mobIronGolem || attack.kind == mobGoat {
+	if attack.roar {
+		// 原版 Ravager.roar 的击退：push(dx/d²*4, 0.2, dz/d²*4)，
+		// d² = max(dx²+dz², 0.001)，因此近处目标被推得更远。
+		px, _, pz, _, _ := attack.player.playerPosition()
+		dx, dz := px-attack.x, pz-attack.z
+		d2 := math.Max(dx*dx+dz*dz, 0.001)
+		attack.player.tryWrite(protocol.EncodeEntityVelocity(attack.player.entityID,
+			dx/d2*ravagerRoarKnockback, ravagerRoarKnockbackRise, dz/d2*ravagerRoarKnockback))
+	} else if attack.kind == mobHoglin || attack.kind == mobRavager || attack.kind == mobIronGolem || attack.kind == mobGoat {
 		px, _, pz, _, _ := attack.player.playerPosition()
 		dx, dz := px-attack.x, pz-attack.z
 		if distance := math.Hypot(dx, dz); distance > 1e-3 {

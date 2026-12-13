@@ -1552,6 +1552,21 @@ func (s *Server) witchSelfPotionChoiceLocked(m *mob, w *world.World, targetDista
 	return 0
 }
 
+// witchDrinkSpeedScale 返回女巫当前 tick 的移动速度倍率（原版 daj.d_()）。
+//
+// 原版女巫开始饮用时用 addTransientModifier 给自己加 "Drinking speed penalty"
+// 修饰符：MOVEMENT_SPEED 的 -0.25 加法修正；Witch.createAttributes 的
+// MOVEMENT_SPEED 基础值正好是 0.25，所以饮用期间移动速度归零（女巫喝药时
+// 原地不动），饮用结束移除修饰符后恢复。gmcs 的 walkSpeed 是每 tick 位移
+// 近似值，无法直接叠加属性修饰符，因此用倍率 0 表示“本 tick 不移动”
+// （调用方据此跳过移动调用，避免以 0 速度进入 A* 寻路）。
+func witchDrinkSpeedScale(m *mob) float64 {
+	if m == nil || m.Kind != mobWitch || m.WitchDrinkTicks <= 0 {
+		return 1
+	}
+	return 0
+}
+
 // tickWitchDrinking 推进女巫自饮药水（原版 daj.d_() 的饮用部分）。
 // 饮用期间不再选择新药水；倒计时归零时把药水效果施加到自己身上（瞬间治疗
 // 立即结算，持续效果经 Update Mob Effect 广播），并清除 drinking 元数据。
