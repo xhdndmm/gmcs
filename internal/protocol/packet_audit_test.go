@@ -625,6 +625,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestEncodeMountScreenOpen"},
 	},
 	{
+		name: "minecraft:open_book", id: 0x38, stage: packetStagePlay, encode: "EncodeOpenBook",
+		sample: func() []byte {
+			return EncodeOpenBook(1)
+		},
+		verifiedBy: []string{"TestF39S2COpenBook"},
+	},
+	{
 		name: "minecraft:open_screen", id: 0x39, stage: packetStagePlay, encode: "EncodeOpenScreen",
 		sample: func() []byte {
 			return EncodeOpenScreen(3, MenuTypeGeneric9x3, "Chest")
@@ -637,6 +644,13 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeOpenSignEditor(10, 64, -3, true)
 		},
 		verifiedBy: []string{"TestF31SignEncodeOpenSignEditor"},
+	},
+	{
+		name: "minecraft:ping", id: 0x3B, stage: packetStagePlay, encode: "EncodePing",
+		sample: func() []byte {
+			return EncodePing(-123456789)
+		},
+		verifiedBy: []string{"TestF39S2CPing"},
 	},
 	{
 		name: "minecraft:place_ghost_recipe", id: 0x3D, stage: packetStagePlay, encode: "EncodePlaceGhostRecipe",
@@ -813,11 +827,60 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestEncodeTitlePackets", "TestClientboundLayoutSetActionBarText"},
 	},
 	{
+		name: "minecraft:set_border_center", id: 0x56, stage: packetStagePlay, encode: "EncodeSetBorderCenter",
+		sample: func() []byte {
+			return EncodeSetBorderCenter(1234.5, -0.25)
+		},
+		verifiedBy: []string{"TestF39S2CSetBorderCenter"},
+	},
+	{
+		name: "minecraft:set_border_lerp_size", id: 0x57, stage: packetStagePlay, encode: "EncodeSetBorderLerpSize",
+		sample: func() []byte {
+			return EncodeSetBorderLerpSize(100, 200, 300)
+		},
+		verifiedBy: []string{"TestF39S2CSetBorderLerpSize"},
+	},
+	{
+		name: "minecraft:set_border_size", id: 0x58, stage: packetStagePlay, encode: "EncodeSetBorderSize",
+		sample: func() []byte {
+			return EncodeSetBorderSize(29999984)
+		},
+		verifiedBy: []string{"TestF39S2CSetBorderSize"},
+	},
+	{
+		name: "minecraft:set_border_warning_delay", id: 0x59, stage: packetStagePlay, encode: "EncodeSetBorderWarningDelay",
+		sample: func() []byte {
+			return EncodeSetBorderWarningDelay(128)
+		},
+		verifiedBy: []string{"TestF39S2CSetBorderWarningDelay"},
+	},
+	{
+		name: "minecraft:set_border_warning_distance", id: 0x5A, stage: packetStagePlay, encode: "EncodeSetBorderWarningDistance",
+		sample: func() []byte {
+			return EncodeSetBorderWarningDistance(300)
+		},
+		verifiedBy: []string{"TestF39S2CSetBorderWarningDistance"},
+	},
+	{
+		name: "minecraft:set_camera", id: 0x5B, stage: packetStagePlay, encode: "EncodeSetCamera",
+		sample: func() []byte {
+			return EncodeSetCamera(300)
+		},
+		verifiedBy: []string{"TestF39S2CSetCamera"},
+	},
+	{
 		name: "minecraft:set_chunk_cache_center", id: 0x5C, stage: packetStagePlay, encode: "EncodeSetCenterChunk",
 		sample: func() []byte {
 			return EncodeSetCenterChunk(3, -7)
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetCenterChunk"},
+	},
+	{
+		name: "minecraft:set_chunk_cache_radius", id: 0x5D, stage: packetStagePlay, encode: "EncodeSetChunkCacheRadius",
+		sample: func() []byte {
+			return EncodeSetChunkCacheRadius(10)
+		},
+		verifiedBy: []string{"TestF39S2CSetChunkCacheRadius"},
 	},
 	{
 		name: "login:set_compression", id: 0x03, stage: packetStageLogin, encode: "EncodeSetCompression",
@@ -950,6 +1013,13 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetScore("Alice", "points", 7)
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetScore"},
+	},
+	{
+		name: "minecraft:set_simulation_distance", id: 0x6D, stage: packetStagePlay, encode: "EncodeSetSimulationDistance",
+		sample: func() []byte {
+			return EncodeSetSimulationDistance(8)
+		},
+		verifiedBy: []string{"TestF39S2CSetSimulationDistance"},
 	},
 	{
 		name: "minecraft:set_subtitle_text", id: 0x6E, stage: packetStagePlay, encode: "EncodeSetSubtitleText",
