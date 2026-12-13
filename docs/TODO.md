@@ -19,6 +19,24 @@
 
 ## 已完成
 
+### 1.73 命令二十项（2026-12-13）
+
+- `/execute`：函数宏参数、facing entity 默认 feet、条件无 run 用法。
+- `/data`：Health/Food/Saturation 浮点后缀与 NaN 拒绝；标量拒绝 append/merge；
+  get 数组下标路径标签。
+- `/item`：modify block 后通知比较器。
+- `/setblock destroy` 掉落容器内容物。
+- `/summon` Health 后缀与 NaN 回滚。
+- `/tp`：facing location/entity、默认 feet、保持朝向、execute in 维度。
+- `/spreadplayers` 严格布尔；`/fill` 高度与标签过滤；`/clone` 重叠/高度/
+  标签过滤；`/function` 宏名与布尔 1/0。
+
+验证：`go build ./...`、`go vet ...`、F41 定向测试、完整
+`go test ./internal/server`（417s，跳过既有 4 项与偶发商人测试）通过；
+`test-groups.py --verify` 退出 0。
+
+## 已完成
+
 ### 1.72 协议运行时接入二十项（2026-12-13）
 
 - **Clientbound 运行时（10）**：open_book、ping、边界 center/lerp/size/
