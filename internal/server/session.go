@@ -352,6 +352,14 @@ type session struct {
 	keepAliveMu      sync.Mutex
 	pendingKeepAlive int64
 
+	// pingMu 保护 Play Ping 探针的待回应 ID 与发送时刻。Ping 只用于测量
+	// 往返时延；客户端未回应时由 Keep Alive 负责超时断开。
+	pingMu      sync.Mutex
+	pendingPing int32
+	pingSentAt  time.Time
+	// latencyMillis 是最近一次 Ping/Pong 往返时延（毫秒）。
+	latencyMillis atomic.Int64
+
 	// configurationDeadline / configurationPackets 仅由会话 goroutine 访问。
 	configurationDeadline time.Time
 	configurationPackets  int
@@ -369,6 +377,9 @@ type session struct {
 	positionHistoryN int
 	dead             atomic.Bool
 	gameMode         atomic.Uint32
+	// cameraID 是客户端视角当前跟随的实体 ID（0 表示自身）。由 Spectate
+	// 设置，离开旁观模式时恢复为自身实体（原版 ServerPlayer.setCamera）。
+	cameraID atomic.Int32
 	// flying 是服务端认可的能力飞行状态（原版 Abilities.flying）：
 	// 只有 Serverbound Player Abilities（0x27）在 mayfly 模式下才能置位；
 	// 原版 maybeBackOffFromEdge 在 flying 时不启用潜行边缘保护。
@@ -1529,9 +1540,12 @@ func (s *session) gameModeID() uint8 {
 // 服务端飞行状态，否则原版 maybeBackOffFromEdge 的 flying 判断会让
 // 生存/冒险玩家绕过潜行边缘保护。
 func (s *session) setGameMode(mode uint8) {
-	s.gameMode.Store(uint32(mode))
+	previous := uint8(s.gameMode.Swap(uint32(mode)))
 	if mode != uint8(config.GameModeCreative) && mode != uint8(config.GameModeSpectator) {
 		s.flying.Store(false)
+	}
+	if previous == uint8(config.GameModeSpectator) && mode != previous {
+		s.resetCamera()
 	}
 }
 

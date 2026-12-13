@@ -303,6 +303,9 @@ func (s *session) keepAliveLoop(stop <-chan struct{}) {
 				_ = s.conn.Close()
 				return
 			}
+			// Keep Alive 成功入队后附带一次 Ping 探针；Pong 只用于测量
+			// 往返时延，不参与超时判定。
+			s.sendPingProbe()
 		}
 	}
 }
@@ -340,6 +343,10 @@ func (s *session) playReadLoop() {
 				// 原版：未请求或过期的 Keep Alive 直接断开。
 				s.kickWithComponent("disconnect.timeout")
 				return
+			}
+		case protocol.PlayServerboundPacketIDPong:
+			if id, err := protocol.ParsePlayPong(packet); err == nil {
+				s.handlePingResponse(id)
 			}
 		case protocol.PlayServerboundPacketIDChatMessage:
 			if !s.chatBudget.allow(time.Now(), chatRate, chatBurst) {
@@ -744,6 +751,12 @@ func (s *session) playReadLoop() {
 					s.server.writeToNearbyPlayers(
 						protocol.EncodeEntityMetadataSkinParts(s.entityID, info.SkinParts), s.dimensionID(), x, z, s)
 				}
+				// 进入世界后重新下发区块缓存半径/模拟距离：gmcs 的区块跟踪半径
+				// 是 clamp(客户端视距, 2, 服务端视距)，与登录包里的服务端视距
+				// 可能不同，需要让客户端缓存与此后的区块窗口保持一致。
+				if s.isJoined() {
+					s.sendClientDistances()
+				}
 				// view_distance 变化：原版 ChunkMap 在下一 tick 按
 				// clamp(requestedViewDistance, 2, serverViewDistance) 重算
 				// 玩家区块跟踪范围。这里立即用当前中心重排区块队列，缩小视距
@@ -1029,6 +1042,14 @@ func (s *session) setClientInfo(info protocol.ClientInformation) protocol.Client
 	return old
 }
 
+// sendClientDistances 向客户端重新下发区块缓存半径与模拟距离。
+// gmcs 没有独立的模拟距离配置，沿用服务端视距（与原版 Login 包一致）；
+// 区块缓存半径取当前会话的有效视距（客户端上报值被服务端视距钳制后的值）。
+func (s *session) sendClientDistances() {
+	s.tryWrite(protocol.EncodeSetChunkCacheRadius(int32(s.viewDistance())))
+	s.tryWrite(protocol.EncodeSetSimulationDistance(int32(s.server.config.ViewDistance)))
+}
+
 // chunkViewDistance 返回区块发送使用的有效视距。
 //
 // 原版 ServerPlayer.updateOptions 保存 requestedViewDistance，ChunkMap.b(player)
@@ -1184,14 +1205,15 @@ func (s *session) applySignedChatCommandLastSeen(command protocol.SignedChatComm
 	return err
 }
 
-// spectateTarget 是 Spectate 解析出的目标实体位置。
+// spectateTarget 是 Spectate 解析出的目标实体位置与实体 ID。
 type spectateTarget struct {
-	dim   world.Dimension
-	x     float64
-	y     float64
-	z     float64
-	yaw   float32
-	pitch float32
+	entityID int32
+	dim      world.Dimension
+	x        float64
+	y        float64
+	z        float64
+	yaw      float32
+	pitch    float32
 }
 
 // findSpectateTarget 按 UUID 在在线玩家、生物与载具中查找 Spectate 目标。
@@ -1201,18 +1223,18 @@ type spectateTarget struct {
 func (s *Server) findSpectateTarget(uuid [16]byte) (spectateTarget, bool) {
 	if player := s.playerByUUID(uuid); player != nil && player.isJoined() {
 		x, y, z, yaw, pitch := player.playerPosition()
-		return spectateTarget{dim: player.dimensionID(), x: x, y: y, z: z, yaw: yaw, pitch: pitch}, true
+		return spectateTarget{entityID: player.entityID, dim: player.dimensionID(), x: x, y: y, z: z, yaw: yaw, pitch: pitch}, true
 	}
 	s.entityMu.Lock()
 	defer s.entityMu.Unlock()
 	for _, m := range s.mobs {
 		if m.UUID == uuid {
-			return spectateTarget{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch}, true
+			return spectateTarget{entityID: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch}, true
 		}
 	}
 	for _, v := range s.vehicles {
 		if v.UUID == uuid {
-			return spectateTarget{dim: v.Dim, x: v.X, y: v.Y, z: v.Z, yaw: v.Yaw, pitch: v.Pitch}, true
+			return spectateTarget{entityID: v.ID, dim: v.Dim, x: v.X, y: v.Y, z: v.Z, yaw: v.Yaw, pitch: v.Pitch}, true
 		}
 	}
 	return spectateTarget{}, false
@@ -1220,7 +1242,8 @@ func (s *Server) findSpectateTarget(uuid [16]byte) (spectateTarget, bool) {
 
 // handleSpectate 处理 Spectate（原版 ServerboundTeleportToEntityPacket，0x3D）。
 // 原版只有旁观模式玩家可以执行；目标不存在时静默忽略。gmcs 复用普通传送
-// 路径（跨维度时发送 Respawn 并重建区块），不保存“相机目标”状态。
+// 路径（跨维度时发送 Respawn 并重建区块），传送成功后按原版
+// ServerPlayer.setCamera 发送 Set Camera，让客户端视角跟随目标。
 func (s *session) handleSpectate(uuid [16]byte) {
 	if s.gameModeID() != uint8(config.GameModeSpectator) {
 		return
@@ -1234,13 +1257,67 @@ func (s *session) handleSpectate(uuid [16]byte) {
 		if s.conn != nil {
 			_ = s.conn.Close()
 		}
+		return
 	}
+	s.setCameraEntity(target.entityID)
+}
+
+// setCameraEntity 记录并同步客户端视角跟随的实体（原版
+// ServerPlayer.setCamera）；传自身实体 ID 表示恢复第一人称。
+func (s *session) setCameraEntity(entityID int32) {
+	if s.cameraID.Swap(entityID) == entityID {
+		return
+	}
+	s.tryWrite(protocol.EncodeSetCamera(entityID))
+}
+
+// resetCamera 在离开旁观模式时把客户端视角切回自身。
+func (s *session) resetCamera() {
+	if s.cameraID.Swap(0) == 0 {
+		return
+	}
+	s.tryWrite(protocol.EncodeSetCamera(s.entityID))
 }
 
 // handlePingRequest 回应 Ping Request：原版把 int64 原样写入
 // Clientbound Pong Response，客户端据此计算延迟。
 func (s *session) handlePingRequest(value int64) {
 	s.tryWrite(protocol.EncodePongResponse(value))
+}
+
+// sendPingProbe 发送一个 Play Ping（0x3B），等待客户端以 Pong（0x2C）回应。
+// 上一轮尚未回应时跳过，避免无响应客户端堆积待匹配 ID；真正的断线超时
+// 仍由 Keep Alive 负责。
+func (s *session) sendPingProbe() {
+	id := int32(time.Now().UnixMilli())
+	if id == 0 {
+		id = 1
+	}
+	s.pingMu.Lock()
+	if s.pendingPing != 0 {
+		s.pingMu.Unlock()
+		return
+	}
+	s.pendingPing = id
+	s.pingSentAt = time.Now()
+	s.pingMu.Unlock()
+	if err := s.writePacket(protocol.EncodePing(id)); err != nil {
+		_ = s.conn.Close()
+	}
+}
+
+// handlePingResponse 结算 Pong（0x2C）并记录 Ping/Pong 往返时延；与待回应
+// ID 不匹配的 Pong 静默忽略（原版 Play Pong 没有额外玩法副作用）。
+func (s *session) handlePingResponse(id int32) {
+	s.pingMu.Lock()
+	if s.pendingPing == 0 || s.pendingPing != id {
+		s.pingMu.Unlock()
+		return
+	}
+	s.pendingPing = 0
+	sent := s.pingSentAt
+	s.pingMu.Unlock()
+	s.latencyMillis.Store(time.Since(sent).Milliseconds())
 }
 
 // handleSelectBundleItemPacket 结算 Bundle Item Selected（0x02）。

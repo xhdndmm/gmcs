@@ -64,7 +64,7 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 				ticks = int(ticksFloat)
 			}
 		}
-		packet := s.setWorldBorderTimed(centerX, centerZ, size, ticks)
+		packet := s.setWorldBorderTimedLerp(centerX, centerZ, size, ticks)
 		s.broadcastWorldBorderPacket(player, packet)
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("世界边界尺寸已设置为 %.2f", size)))
 	case "damage":
@@ -105,7 +105,13 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 			warnTime = int32(value)
 		}
 		s.setWorldBorderSettings(amount, buffer, warnBlocks, warnTime)
-		s.broadcastWorldBorderState(player)
+		var packet []byte
+		if fields[1] == "distance" {
+			packet = s.worldBorderWarningDistancePacket()
+		} else {
+			packet = s.worldBorderWarningDelayPacket()
+		}
+		s.broadcastWorldBorderPacket(player, packet)
 		player.tryWrite(protocol.EncodeSystemChat("世界边界警告参数已更新"))
 	case "center":
 		if len(fields) != 3 {

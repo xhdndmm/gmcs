@@ -317,6 +317,14 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		s.useGoatHorn(player, stack)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
+	case "minecraft:written_book":
+		// 原版 ServerPlayer.openItemGui 只对尚未 resolved 的成书发送 Open Book
+		// （首次使用会先解析/过滤页面）；已 resolved 的书由客户端本地打开。
+		if book, ok := stack.WrittenBookContent(); ok && !book.Resolved {
+			player.tryWrite(protocol.EncodeOpenBook(hand))
+		}
+		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
+		return
 	case "minecraft:experience_bottle":
 		s.throwExperienceBottle(player, slot)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)

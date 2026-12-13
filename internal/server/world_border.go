@@ -52,7 +52,9 @@ func (s *Server) worldBorderStatePacket() []byte {
 	return s.worldBorderPacket(centerX, centerZ, half*2)
 }
 
-// setWorldBorder 立即更新世界边界并把客户端同步包返回给调用方广播。
+// setWorldBorder 立即更新世界边界并把 Set Border Size 包返回给调用方广播。
+// 客户端已通过 Initialize Border 获知中心/警告参数，单独改变尺寸时只需
+// 原版 WorldBorder.setSize 对应的增量包。
 func (s *Server) setWorldBorder(centerX, centerZ, size float64) []byte {
 	half := size / 2
 	s.borderMu.Lock()
@@ -60,24 +62,25 @@ func (s *Server) setWorldBorder(centerX, centerZ, size float64) []byte {
 	s.borderTargetHalf, s.borderStep, s.borderTicksLeft = 0, 0, 0
 	s.borderMu.Unlock()
 	s.clampPlayersToWorldBorder()
-	return s.worldBorderPacket(centerX, centerZ, size)
+	return protocol.EncodeSetBorderSize(size)
 }
 
-// setWorldBorderCenter 只更新边界中心，保留正在进行的收缩/扩展。
+// setWorldBorderCenter 只更新边界中心，保留正在进行的收缩/扩展，并返回
+// Set Border Center 包。
 func (s *Server) setWorldBorderCenter(centerX, centerZ float64) []byte {
 	s.borderMu.Lock()
 	s.borderCenterX, s.borderCenterZ = centerX, centerZ
 	s.borderMu.Unlock()
 	s.clampPlayersToWorldBorder()
-	return s.worldBorderStatePacket()
+	return protocol.EncodeSetBorderCenter(centerX, centerZ)
 }
 
-// setWorldBorderTimed 在 ticks 个 tick 内线性收缩/扩展到 targetSize。
-// 返回一次带旧/新直径与剩余 lerp 时长的初始化包，客户端自行插值；服务端
-// 每 tick 推进同一个半边长，保证碰撞与伤害使用当前值。
-func (s *Server) setWorldBorderTimed(centerX, centerZ, targetSize float64, ticks int) []byte {
+// startWorldBorderLerp 应用一次定时收缩/扩展并返回起始尺寸与协议可表示的
+// 剩余 lerp 时长。ticks <= 0 或目标尺寸等于当前尺寸时不启动动画，调用方
+// 应改走立即切换路径。
+func (s *Server) startWorldBorderLerp(centerX, centerZ, targetSize float64, ticks int) (currentSize float64, lerpTicks int32, ok bool) {
 	if ticks <= 0 {
-		return s.setWorldBorder(centerX, centerZ, targetSize)
+		return 0, 0, false
 	}
 	if ticks > math.MaxInt32 {
 		ticks = math.MaxInt32
@@ -87,17 +90,44 @@ func (s *Server) setWorldBorderTimed(centerX, centerZ, targetSize float64, ticks
 	current := s.borderHalfSize
 	if targetHalf == current {
 		s.borderMu.Unlock()
-		return s.setWorldBorder(centerX, centerZ, targetSize)
+		return 0, 0, false
 	}
 	s.borderCenterX, s.borderCenterZ = centerX, centerZ
 	s.borderTargetHalf = targetHalf
 	s.borderTicksLeft = ticks
 	s.borderStep = (targetHalf - current) / float64(ticks)
-	currentSize := current * 2
-	warningBlocks, warningTime := s.borderWarningBlocks, s.borderWarningTime
+	currentSize = current * 2
 	s.borderMu.Unlock()
+	return currentSize, worldBorderLerpTicks(ticks), true
+}
+
+// setWorldBorderTimed 在 ticks 个 tick 内线性收缩/扩展到 targetSize。
+// 返回一次带旧/新直径与剩余 lerp 时长的初始化包，客户端自行插值；服务端
+// 每 tick 推进同一个半边长，保证碰撞与伤害使用当前值。
+func (s *Server) setWorldBorderTimed(centerX, centerZ, targetSize float64, ticks int) []byte {
+	if ticks <= 0 {
+		return s.setWorldBorder(centerX, centerZ, targetSize)
+	}
+	currentSize, lerpTicks, ok := s.startWorldBorderLerp(centerX, centerZ, targetSize, ticks)
+	if !ok {
+		return s.setWorldBorder(centerX, centerZ, targetSize)
+	}
+	warningBlocks, warningTime := s.worldBorderWarningConfig()
 	return protocol.EncodeInitializeWorldBorder(centerX, centerZ, currentSize, targetSize,
-		worldBorderLerpTicks(ticks), 29999984, warningBlocks, warningTime)
+		lerpTicks, 29999984, warningBlocks, warningTime)
+}
+
+// setWorldBorderTimedLerp 与 setWorldBorderTimed 相同地推进服务端动画，但返回
+// 原版 WorldBorder.lerpSizeBetween 对应的 Set Border Lerp Size 增量包。
+func (s *Server) setWorldBorderTimedLerp(centerX, centerZ, targetSize float64, ticks int) []byte {
+	if ticks <= 0 {
+		return s.setWorldBorder(centerX, centerZ, targetSize)
+	}
+	currentSize, lerpTicks, ok := s.startWorldBorderLerp(centerX, centerZ, targetSize, ticks)
+	if !ok {
+		return s.setWorldBorder(centerX, centerZ, targetSize)
+	}
+	return protocol.EncodeSetBorderLerpSize(currentSize, targetSize, int64(lerpTicks))
 }
 
 // tickWorldBorder 推进正在收缩/扩展的世界边界；动画结束时把仍在边界外的
@@ -128,6 +158,20 @@ func (s *Server) setWorldBorderSettings(damageAmount, damageBuffer float64, warn
 	s.borderDamageAmount, s.borderDamageBuffer = damageAmount, damageBuffer
 	s.borderWarningBlocks, s.borderWarningTime = warningBlocks, warningTime
 	s.borderMu.Unlock()
+}
+
+// worldBorderWarningDistancePacket 返回当前警告距离的增量包
+// （原版 WorldBorder.setWarningBlocks 的客户端同步）。
+func (s *Server) worldBorderWarningDistancePacket() []byte {
+	warningBlocks, _ := s.worldBorderWarningConfig()
+	return protocol.EncodeSetBorderWarningDistance(warningBlocks)
+}
+
+// worldBorderWarningDelayPacket 返回当前警告时间的增量包
+// （原版 WorldBorder.setWarningTime 的客户端同步）。
+func (s *Server) worldBorderWarningDelayPacket() []byte {
+	_, warningTime := s.worldBorderWarningConfig()
+	return protocol.EncodeSetBorderWarningDelay(warningTime)
 }
 
 // worldBorderDamageConfig 返回边界伤害参数。
