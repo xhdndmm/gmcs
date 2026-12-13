@@ -43,16 +43,13 @@ func NewVanillaDimensionGenerator(dimension Dimension, settingName string, seed 
 	if err != nil {
 		return nil, err
 	}
-	profile := vanilla.DefaultPerformanceProfile()
-	if highPerformanceMode.Load() {
-		profile = vanilla.HighPerformancePerformanceProfile()
-	}
-	profile = profile.ScaleForCPU(runtime.GOMAXPROCS(0))
+	procs := runtime.GOMAXPROCS(0)
+	profile := vanilla.PerformanceProfileForLevel(int(CurrentPerformanceLevel()), procs)
 	base, err := vanilla.NewRouterWithPerformance(data, settingName, seed, profile)
 	if err != nil {
 		return nil, err
 	}
-	generationConcurrency := prefetchWorkerCount(highPerformanceMode.Load(), runtime.GOMAXPROCS(0))
+	generationConcurrency := tuningForLevel(CurrentPerformanceLevel(), procs).GenerationConcurrency
 	generator := &VanillaGenerator{dimension: dimension, base: base, genSem: make(chan struct{}, generationConcurrency)}
 	generator.pool.New = func() any { return base.NewSession() }
 	return generator, nil

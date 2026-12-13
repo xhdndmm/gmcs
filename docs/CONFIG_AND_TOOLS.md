@@ -40,7 +40,7 @@
 | `max_connections` | int | `256` | 最大并发 TCP 连接数（≥1，含未登录连接） |
 | `view_distance` | int | `10` | 发给客户端的视距（区块，2–32） |
 | `world_dir` | string | `"world"` | 世界数据目录（区块/实体/玩家/level.json） |
-| `memory_mode` | string | `"auto"` | 内存模式：`auto` / `low` / `high`，见 §1.1.1 |
+| `memory_mode` | string | `"auto"` | 内存/性能档位：`auto` / `low` / `mid` / `high`，见 §1.1.1 |
 | `memory_limit_mib` | int | `0` | 显式 Go 软内存上限（MiB）；0 表示按模式选默认；非 0 覆盖模式默认值 |
 | `world_seed` | int64 | 首次生成时随机 | 地形生成种子；与 `world/level.json` 中记录不一致时拒绝启动 |
 | `world_border_size` | int | `0` | 世界边界边长（方块，以 0,0 为中心的正方形）；0 不限制，非 0 必须 ≥16 |
@@ -93,17 +93,32 @@
 #### 1.1.1 内存模式（`memory_mode` / `memory_limit_mib`）
 
 启动时读取系统空闲内存（Linux `/proc/meminfo` 的 `MemAvailable`；Windows
-`GlobalMemoryStatusEx`；其它平台视为检测失败）：
+`GlobalMemoryStatusEx`；其它平台视为检测失败），分为三档。档位只影响
+worker 数量、缓存容量、队列长度与 Go 软内存上限，**不改变任何方块、协议或
+游戏规则**：三档生成的世界逐方块一致。
 
-| 模式 | 行为 |
-| --- | --- |
-| `auto` | 空闲内存 ≥ 2 GiB 选 `high`，否则选 `low`；显式 `memory_limit_mib` 低于 1024 时仍选 `low`（小堆不放大生成并发） |
-| `low` | Go 软上限 400 MiB，预生成 worker 最多 3 个，基础地形/地物缓存较小 |
-| `high` | Go 软上限 3584 MiB，预生成 worker 最多 4 个，缓存扩大、预取队列加倍 |
+| 档位 | 目标内存 | Go 软上限 | 预生成 worker | 区块内部并行 | 基础地形/地物缓存 |
+| --- | --- | --- | --- | --- | --- |
+| `low` | < 2 GiB | 400 MiB | `min(CPU/2, 3)`，≤2 核为 1 | 1–2 | 160 / 32 |
+| `mid` | 2–8 GiB | `min(空闲/2, 3584)`，最少 1024 MiB | `min(CPU/2, 4)`，≤2 核为 1 | 2–3 | 320 / 48 |
+| `high` | > 8 GiB | `min(空闲/2, 6144)`，最少 4096 MiB | `min(CPU/2, 8)`，≤2 核为 1 | 3–4 | 640 / 96 |
+
+`auto` 按空闲内存选择档位：< 2 GiB → `low`，2–8 GiB → `mid`，≥ 8 GiB →
+`high`；显式 `memory_limit_mib` 低于 1024 时仍选 `low`（小堆不放大生成并发）。
+
+其他随档位调整的参数：
+
+- 预生成队列容量：`low` 2048、`mid` 4096、`high` 8192；
+- 跨玩家共享的区块数据包缓存：`low` 1024、`mid` 4096、`high` 8192 项；
+- 群系采样缓存上限：`low` 65,536、`mid` 200,000、`high` 400,000 条。
+
+worker 数同时受逻辑 CPU 数约束：2 核及以下（含 1 核极端环境）固定为 1 个
+预生成 worker，避免生成与 Tick/GC 抢核；高核数机器才会提高并发。
 
 优先级：环境变量 `GOMEMLIMIT` > `memory_limit_mib` > 模式默认上限。
 检测失败时保守回退到 `low`。实际选择结果在启动日志的
-`memory mode enabled` / `memory mode selected` 行中可见。
+`memory mode enabled` / `memory mode selected` 行中可见（含
+`performance_level` 与 `gomaxprocs`）。
 
 #### 1.1.2 权限（`ops` / `permissions`）
 

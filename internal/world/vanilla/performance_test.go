@@ -72,3 +72,64 @@ func TestFeatureResultCachePreparedLimit(t *testing.T) {
 		t.Fatalf("cache limits = (%d,%d), want (8,2)", cache.limit, cache.preparedLimit)
 	}
 }
+
+// TestPerformanceProfileForLevel 验证三档 profile 的缓存随档位单调不减，
+// 且三种档位生成同一区块的方块结果一致（档位只影响并发与缓存）。
+func TestPerformanceProfileForLevel(t *testing.T) {
+	levels := []int{0, 1, 2}
+	var profiles []PerformanceProfile
+	for _, level := range levels {
+		profiles = append(profiles, PerformanceProfileForLevel(level, 20))
+	}
+	for i := 1; i < len(profiles); i++ {
+		previous, current := profiles[i-1], profiles[i]
+		if current.BaseChunkCacheLimit < previous.BaseChunkCacheLimit ||
+			current.FeatureResultCacheLimit < previous.FeatureResultCacheLimit ||
+			current.PreparedChunkCacheLimit < previous.PreparedChunkCacheLimit ||
+			current.BiomeCacheLimit < previous.BiomeCacheLimit {
+			t.Fatalf("level %d profile 小于上一档: %+v -> %+v", i, previous, current)
+		}
+	}
+	// 低核数下内部并行度必须降到 1，避免与 Tick/GC 抢核。
+	for _, procs := range []int{1, 2} {
+		for _, level := range levels {
+			profile := PerformanceProfileForLevel(level, procs)
+			if profile.FeatureRegionWorkers != 1 || profile.BasePrefetchWorkers != 1 {
+				t.Fatalf("level %d procs %d workers = %d/%d, want 1/1",
+					level, procs, profile.FeatureRegionWorkers, profile.BasePrefetchWorkers)
+			}
+		}
+	}
+}
+
+// TestPerformanceLevelsPreserveChunkOutput 验证低/中/高三档生成结果逐方块一致。
+func TestPerformanceLevelsPreserveChunkOutput(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	generate := func(level int) *GeneratedChunk {
+		router, err := NewRouterWithPerformance(data, "minecraft:overworld", 4321, PerformanceProfileForLevel(level, 8))
+		if err != nil {
+			t.Fatalf("level %d router: %v", level, err)
+		}
+		chunk, err := router.GenerateChunk(1, 1)
+		if err != nil {
+			t.Fatalf("level %d generate: %v", level, err)
+		}
+		return chunk
+	}
+	base := generate(0)
+	for _, level := range []int{1, 2} {
+		other := generate(level)
+		mismatch := 0
+		base.ForEachBlock(func(x, y, z int, block SurfaceBlock) {
+			if got := other.BlockAt(x, y, z); !reflect.DeepEqual(block, got) {
+				mismatch++
+			}
+		})
+		if mismatch != 0 {
+			t.Fatalf("level %d 改变了 %d 个方块", level, mismatch)
+		}
+	}
+}

@@ -141,7 +141,7 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 标准输入关闭（EOF）时控制台读取线程退出，不影响服务器继续运行。
 控制台命令不经过玩家权限检查；服务器控制台等价于最高权限来源。
 
-启动时的内存模式选择（`auto`/`low`/`high`）、`memory_limit_mib` 与
+启动时的内存/性能档位选择（`auto`/`low`/`mid`/`high`）、`memory_limit_mib` 与
 `GOMEMLIMIT` 的优先级见 [CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) §1.1.1。
 
 ## 内置命令

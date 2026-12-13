@@ -18,6 +18,10 @@ type PerformanceProfile struct {
 	FeatureRegionWorkers int
 	// BasePrefetchWorkers 是 5×5 基础地形预取的并行会话数。
 	BasePrefetchWorkers int
+	// BiomeCacheLimit 是单个会话群系采样缓存的条目上限。群系结果跨区块
+	// 可复用（只取决于 quart 坐标与种子），档位越高保留越多，减少 3×3
+	// 邻域重复查询。
+	BiomeCacheLimit int
 }
 
 // DefaultPerformanceProfile 返回低内存/常规模式的缓存与并行设置。
@@ -29,6 +33,7 @@ func DefaultPerformanceProfile() PerformanceProfile {
 		PreparedChunkCacheLimit: preparedCacheLimit,
 		FeatureRegionWorkers:    3,
 		BasePrefetchWorkers:     4,
+		BiomeCacheLimit:         200000,
 	}
 }
 
@@ -42,7 +47,49 @@ func HighPerformancePerformanceProfile() PerformanceProfile {
 		PreparedChunkCacheLimit: 32,
 		FeatureRegionWorkers:    3,
 		BasePrefetchWorkers:     4,
+		BiomeCacheLimit:         200000,
 	}
+}
+
+// PerformanceProfileForLevel 按运行时性能档位与逻辑 CPU 数返回生成 profile：
+//
+//	0 = 低内存（< 2 GiB）：小缓存，低并行
+//	1 = 中档（2–8 GiB）：中等缓存
+//	2 = 高性能（> 8 GiB）：大缓存 + 更高并行
+//
+// 档位只改变缓存容量与并行度，方块输出必须逐位一致。
+func PerformanceProfileForLevel(level int, procs int) PerformanceProfile {
+	var profile PerformanceProfile
+	switch level {
+	case 2:
+		profile = PerformanceProfile{
+			BaseChunkCacheLimit:     640,
+			FeatureResultCacheLimit: 96,
+			PreparedChunkCacheLimit: 40,
+			FeatureRegionWorkers:    4,
+			BasePrefetchWorkers:     4,
+			BiomeCacheLimit:         400000,
+		}
+	case 1:
+		profile = PerformanceProfile{
+			BaseChunkCacheLimit:     320,
+			FeatureResultCacheLimit: 48,
+			PreparedChunkCacheLimit: 24,
+			FeatureRegionWorkers:    3,
+			BasePrefetchWorkers:     3,
+			BiomeCacheLimit:         200000,
+		}
+	default:
+		profile = DefaultPerformanceProfile()
+		profile.BiomeCacheLimit = 65536
+	}
+	// 高核数机器上允许把区块内部并行度提到 4（3×3 邻域 8 个角 + 中心），
+	// 但不超过 CPU/4，避免与预生成 worker、Tick、GC 抢核。
+	if level >= 1 && procs >= 12 {
+		profile.FeatureRegionWorkers = 4
+		profile.BasePrefetchWorkers = 4
+	}
+	return profile.ScaleForCPU(procs)
 }
 
 // ScaleForCPU 根据可用逻辑 CPU 缩放区块生成内部并行度。低核数机器上
@@ -77,6 +124,9 @@ func (p PerformanceProfile) normalize() PerformanceProfile {
 	}
 	if p.BasePrefetchWorkers <= 0 {
 		p.BasePrefetchWorkers = defaults.BasePrefetchWorkers
+	}
+	if p.BiomeCacheLimit <= 0 {
+		p.BiomeCacheLimit = defaults.BiomeCacheLimit
 	}
 	return p
 }

@@ -43,6 +43,72 @@ go test -run=^$ -bench=. -benchmem ./...
 已移除，下文历史数据中的“种子地形”基准为旧实现记录；生产主世界区块基准见
 `BenchmarkVanillaGeneratorChunk`（3.45）。
 
+### 2.0.0 2026-12-13 三档性能模式与 Tick/世界生成优化
+
+本批把内存模式扩展为 **低/中/高三档**（`low`/`mid`/`high`），并按逻辑 CPU
+数缩放 worker、缓存与队列（见
+[CONFIG_AND_TOOLS.md §1.1.1](CONFIG_AND_TOOLS.md#111-内存模式memory_mode--memory_limit_mib)）。
+档位只影响并发与缓存容量，不改变方块、协议或游戏规则。
+
+#### Tick 路径
+
+2026-12-13 的 300 客户端 loopback（全新世界、`view_distance=10`、45 s、
+`max_mobs=20`）在改动前为 **P50 2.9 ms / P99 26.8 ms / 最大 379 ms**，
+改动后同类 300 人样本为 **P50 2.1 ms / P95 5.1 ms / P99 7.7 ms**，
+首帧最大 424 ms 的尖峰来自巡逻队在 Tick 线程同步生成区块，已改为只在
+已加载区块取点（同批还改了袭击波次、唤魔者尖牙、闪电落点）。
+
+改动项（均不改变游戏规则）：
+
+1. **随机刻 section 抽样**：草方块/作物/藤蔓/洞穴藤蔓/甘蔗/菌岩等改为
+   “每个 section 3 个随机位置”（原版模型）。section 注册表保存区块指针，
+   每 section 只取一次读锁；同时去掉每 section × 每玩家的距离比较，改用
+   每 10 tick 重建的合并包围盒粗筛。改动前 300 人 tickCrops 约 1.5–4.7 ms/
+   tick，改动后约 0.1–0.26 ms/tick。
+2. **稀有方块扫描缓存**：铁傀儡搭建（每 tick 扫描 3×3 区块）与鸣骇者心脏
+   （每 20 tick 扫描 5×5 区块）改为按区块 revision 缓存扫描结果
+   （`internal/server/rare_scan.go`）。tickIronGolemBuilds 约 1.3 → 0.06 ms/
+   tick，tickMobs 中鸣骇者部分约 1.1 → 0.25 ms/tick。
+3. **方块/光照更新压缩一次共享**：同一帧对所有观察者字节相同的 Block
+   Update / Light Update 只做一次 zlib，再共享给各会话入队。
+4. **`nextRandom` 改为单次 atomic.Add**：与 CAS 重试循环产生相同 counter
+   序列，高并发下不再在同一 cache line 上反复冲突。
+5. **Tick 线程不再同步生成区块**：巡逻队、袭击波次、唤魔者尖牙、闪电落点
+   改用 `GroundYLoaded`/`BlockAtNoLoad`（只在已加载区块上取点）。生产环境
+   这些区块由视距流送保证已加载。
+
+#### 世界生成
+
+同机（i7-12700F，Go 1.27.5）`internal/world/vanilla` 基准，`-benchtime=20x`：
+
+| Benchmark | 改动前 | 改动后 | 变化 |
+| --- | ---: | ---: | ---: |
+| `BenchmarkGenerateChunkSequential` | 96.2 ms/op | **55 ms/op** | 约 −43% |
+| 同上 B/op | 16.9 MB/op | 13.6 MB/op | 约 −20% |
+| 同上 allocs/op | 12,344 | **4,300** | 约 −65% |
+| `BenchmarkGenerateBaseChunk` | 19.5 ms/op | **17.5 ms/op** | 约 −10% |
+| 同上 allocs/op | 1,943 | **1,118** | 约 −42% |
+| `BenchmarkBiomeTreeQuery` | 2.70 µs/op | **2.38 µs/op** | 约 −12% |
+
+改动项：
+
+- 插值密度网格改为按 `Node.GridSlot` 切片直取（原先每方块一次
+  `map[*Node]` 哈希）；
+- `baseChunk` 调色板键改为 64 位哈希 + `Equal` 复核，不再为带属性方块
+  拼接排序字符串（alloc_space 中曾占 14%）；
+- 群系采样缓存跨区块保留（上限随档位 65k/200k/400k），3×3 邻域共享邻居列；
+  k-d 树节点内联参数点跨度，减少一次随机内存访问；
+- 区块负载解压/压缩读缓冲改为对象池（`io.ReadAll` 曾在 alloc_space 中占 9%）；
+- `GenerateChunk` 结束后把独占的 `SurfaceBlock` 数组（约 2.36 MiB/区块）
+  归还复用池。
+
+#### 限制
+
+- 以上端到端数据仍是 loopback 短测，不是真实客户端渲染/网络，也不是数小时
+  soak；
+- 各档位的 1c/2c/4c 小机器验收见 §2.0.3（若存在），本次未提供低配虚拟机；
+- 区块生成吞吐仍受噪声求值限制，帧内 P99 改善主要来自 Tick 路径。
+
 ### 2.0 2026-12-12 最新验收：官方服务器对照（本次）
 
 > 本节是当前最新端到端数据。根目录 [README.md](README.md#性能对比实测)

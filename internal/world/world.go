@@ -139,56 +139,9 @@ func (w *World) recordChunkSource(generated bool, elapsed time.Duration) {
 	w.stats.diskLoadNanos.Add(elapsed.Nanoseconds())
 }
 
-// AsyncPrefetchWorkers 是低内存模式下的异步预生成 worker 数量上限。
-// 生成是 CPU 密集型纯函数（只读种子），可以安全并行。
+// AsyncPrefetchWorkers 是低内存档位的异步预生成 worker 数量基准。
+// 实际 worker 数由性能档位与逻辑 CPU 数共同决定（见 perf.go）。
 const AsyncPrefetchWorkers = 3
-
-// highPerformanceMode 由启动器在创建世界前设置：高性能内存模式允许更多
-// 生成 worker 和更大的预取队列。使用原子变量避免测试/运行期读写竞态。
-var highPerformanceMode atomic.Bool
-
-// SetHighPerformanceMode 切换高/低内存模式的生成并发参数。应在打开世界
-// 之前调用；已创建的世界保持自己的 worker/队列配置。
-func SetHighPerformanceMode(enabled bool) {
-	highPerformanceMode.Store(enabled)
-}
-
-// HighPerformanceMode 报告当前是否启用高性能生成参数。
-func HighPerformanceMode() bool {
-	return highPerformanceMode.Load()
-}
-
-// prefetchWorkerCount 返回预生成 worker 数：低内存 3，高性能 4，均不超过
-// GOMAXPROCS。高性能模式不把内部 3×3/5×5 并行度继续放大，避免超订阅；
-// 额外吞吐来自世界预生成 worker、较大缓存和更大的预取队列。保留为纯函数
-// 便于测试，不依赖全局状态。
-func prefetchWorkerCount(highPerformance bool, procs int) int {
-	limit := AsyncPrefetchWorkers
-	if highPerformance {
-		limit = 4
-	}
-	if procs < 1 {
-		procs = 1
-	}
-	// 2 核及以下只保留一个预生成 worker：区块生成是 CPU 密集任务，多个
-	// worker 会与 Tick/GC 抢核，低配机器上表现为周期性 tick 超时。吞吐
-	// 让位于可玩性，客户端仍会收到后台流式区块。
-	if procs <= 2 {
-		return 1
-	}
-	if limit > procs {
-		return procs
-	}
-	return limit
-}
-
-// prefetchQueueCapacity 返回预生成队列容量；高性能模式加倍。
-func prefetchQueueCapacity(highPerformance bool) int {
-	if highPerformance {
-		return prefetchQueueLimit * 2
-	}
-	return prefetchQueueLimit
-}
 
 // chunkLoadTrackLimit 是待消费“新加载区块”列表的长度上限。
 // 超过后丢弃多余记录（调用方应配合低频全量扫描兜底）。
@@ -239,8 +192,8 @@ func OpenDimension(dir string, generator Generator, dimension Dimension) (*World
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("创建世界目录：%w", err)
 	}
-	highPerformance := highPerformanceMode.Load()
-	workers := prefetchWorkerCount(highPerformance, runtime.GOMAXPROCS(0))
+	tuning := tuningForLevel(CurrentPerformanceLevel(), runtime.GOMAXPROCS(0))
+	workers := tuning.PrefetchWorkers
 	w := &World{
 		dir:             dir,
 		generator:       generator,
@@ -248,7 +201,7 @@ func OpenDimension(dir string, generator Generator, dimension Dimension) (*World
 		chunks:          make(map[ChunkPos]*Chunk),
 		dirty:           make(map[ChunkPos]struct{}),
 		pending:         make(map[ChunkPos]*chunkFuture),
-		genQueue:        make(chan ChunkPos, prefetchQueueCapacity(highPerformance)),
+		genQueue:        make(chan ChunkPos, tuning.PrefetchQueue),
 		priorityQueue:   make(chan ChunkPos, 256),
 		priorityPending: make(map[ChunkPos]struct{}),
 		quit:            make(chan struct{}),

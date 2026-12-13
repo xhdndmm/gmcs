@@ -87,8 +87,12 @@ type Config struct {
 	ViewDistance int `json:"view_distance"`
 	// WorldDir 是地图数据目录。
 	WorldDir string `json:"world_dir"`
-	// MemoryMode 是启动时的内存模式：auto（默认，按启动时系统空闲内存
-	// 自动选择）、low（低内存兼容，<500 MiB）或 high（高性能，<4 GiB）。
+	// MemoryMode 是启动时的内存/性能档位：
+	//   auto（默认，按启动时系统空闲内存自动选择）
+	//   low（<2 GiB 目标，紧凑堆与最小并发）
+	//   mid（2–8 GiB 目标，常规并发）
+	//   high（>8 GiB 目标，大缓存与高并发）
+	// 档位只影响 worker/缓存/队列与 Go 软内存上限，不改变游戏行为。
 	MemoryMode string `json:"memory_mode"`
 	// MemoryLimitMiB 是显式 Go 运行时软内存上限（MiB）；0 表示由
 	// MemoryMode 选择默认值。显式非 0 值时覆盖模式默认上限。
@@ -263,7 +267,7 @@ func (c Config) Validate() error {
 	switch c.MemoryMode {
 	case "", "auto", "low", "high":
 	default:
-		return fmt.Errorf("unknown memory mode %q (want auto, low or high)", c.MemoryMode)
+		return fmt.Errorf("unknown memory mode %q (want auto, low, mid or high)", c.MemoryMode)
 	}
 	if c.MemoryLimitMiB < 0 {
 		return fmt.Errorf("memory limit must not be negative")

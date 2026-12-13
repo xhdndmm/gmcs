@@ -12,6 +12,7 @@ import (
 
 	"gmcs/internal/config"
 	"gmcs/internal/server"
+	"gmcs/internal/world"
 )
 
 func TestIsLoopbackAddress(t *testing.T) {
@@ -47,8 +48,11 @@ func TestChooseMemoryMode(t *testing.T) {
 	}{
 		{name: "detection failed", free: 8 << 30, detected: false, wantMode: memoryModeLow, wantMiB: memoryLowLimitMiB},
 		{name: "below 2g", free: (2 << 30) - 1, detected: true, wantMode: memoryModeLow, wantMiB: memoryLowLimitMiB},
-		{name: "exactly 2g", free: 2 << 30, detected: true, wantMode: memoryModeHigh, wantMiB: memoryHighLimitMiB},
-		{name: "above 2g", free: 16 << 30, detected: true, wantMode: memoryModeHigh, wantMiB: memoryHighLimitMiB},
+		{name: "exactly 2g", free: 2 << 30, detected: true, wantMode: memoryModeMid, wantMiB: memoryMidLimitMiB},
+		{name: "4g", free: 4 << 30, detected: true, wantMode: memoryModeMid, wantMiB: 2048},
+		{name: "7g", free: 7 << 30, detected: true, wantMode: memoryModeMid, wantMiB: memoryMidMaxMiB},
+		{name: "8g", free: 8 << 30, detected: true, wantMode: memoryModeHigh, wantMiB: memoryHighLimitMiB},
+		{name: "16g", free: 16 << 30, detected: true, wantMode: memoryModeHigh, wantMiB: memoryHighMaxMiB},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -64,19 +68,35 @@ func TestMemoryModeLimits(t *testing.T) {
 	if memoryLowLimitMiB >= 500 {
 		t.Fatalf("low memory limit = %d MiB, want <500", memoryLowLimitMiB)
 	}
-	if memoryHighLimitMiB >= 4096 {
-		t.Fatalf("high memory limit = %d MiB, want <4096", memoryHighLimitMiB)
+	if memoryHighLimitMiB < 4096 || memoryHighMaxMiB > 8192 {
+		t.Fatalf("high memory limits = %d..%d MiB, want 4096..8192", memoryHighLimitMiB, memoryHighMaxMiB)
+	}
+	if memoryMidLimitMiB < memoryLowLimitMiB || memoryMidLimitMiB > memoryMidMaxMiB {
+		t.Fatalf("mid memory limit = %d MiB, want %d..%d", memoryMidLimitMiB, memoryLowLimitMiB, memoryMidMaxMiB)
+	}
+	if level := performanceLevelForMode(memoryModeLow); level != world.PerformanceLow {
+		t.Fatalf("low mode level = %v", level)
+	}
+	if level := performanceLevelForMode(memoryModeMid); level != world.PerformanceMid {
+		t.Fatalf("mid mode level = %v", level)
+	}
+	if level := performanceLevelForMode(memoryModeHigh); level != world.PerformanceHigh {
+		t.Fatalf("high mode level = %v", level)
 	}
 }
 
 func TestResolveMemoryModeExplicitOverride(t *testing.T) {
 	cfg := config.Default()
-	if mode, limit := resolveMemoryMode(cfg, 8<<30, true); mode != memoryModeHigh || limit != memoryHighLimitMiB {
+	if mode, limit := resolveMemoryMode(cfg, 16<<30, true); mode != memoryModeHigh || limit != memoryHighMaxMiB {
 		t.Fatalf("auto on large host = (%s,%d)", mode, limit)
 	}
 	cfg.MemoryMode = "low"
 	if mode, limit := resolveMemoryMode(cfg, 8<<30, true); mode != memoryModeLow || limit != memoryLowLimitMiB {
 		t.Fatalf("forced low = (%s,%d)", mode, limit)
+	}
+	cfg.MemoryMode = "mid"
+	if mode, limit := resolveMemoryMode(cfg, 8<<30, true); mode != memoryModeMid || limit != memoryMidLimitMiB {
+		t.Fatalf("forced mid = (%s,%d)", mode, limit)
 	}
 	cfg.MemoryMode = "high"
 	cfg.MemoryLimitMiB = 768
@@ -89,7 +109,7 @@ func TestResolveMemoryModeExplicitOverride(t *testing.T) {
 		t.Fatalf("auto with small explicit limit = (%s,%d), want (low,400)", mode, limit)
 	}
 	cfg.MemoryLimitMiB = 0
-	if mode, limit := resolveMemoryMode(cfg, 8<<30, true); mode != memoryModeHigh || limit != memoryHighLimitMiB {
+	if mode, limit := resolveMemoryMode(cfg, 16<<30, true); mode != memoryModeHigh || limit != memoryHighMaxMiB {
 		t.Fatalf("auto without explicit limit = (%s,%d)", mode, limit)
 	}
 }

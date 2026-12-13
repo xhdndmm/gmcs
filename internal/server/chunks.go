@@ -625,10 +625,25 @@ type chunkPacketEntry struct {
 	frame []byte
 }
 
-// chunkPacketCacheMax 是缓存的区块包上限。压缩帧约 0.5–2 KiB/项，4096 项
-// 上限约 4–8 MiB，且能覆盖多名玩家的完整视距（加入风暴后近 100% 命中）；
-// 小于单个玩家的区块数会随移动反复失效重编码（实测显著劣化）。
-const chunkPacketCacheMax = 4096
+// chunkPacketCacheMaxDefault 是缓存的区块包上限默认值。压缩帧约 0.5–2 KiB/项，
+// 4096 项上限约 4–8 MiB，且能覆盖多名玩家的完整视距（加入风暴后近 100%
+// 命中）；小于单个玩家的区块数会随移动反复失效重编码（实测显著劣化）。
+//
+// 实际上限按性能档位调整（见 chunkPacketCacheLimit）：低内存档位减少常驻
+// 内存，高性能档位保留更多帧以减少重编码。
+const chunkPacketCacheMaxDefault = 4096
+
+// chunkPacketCacheLimit 返回当前性能档位的区块帧缓存上限。
+func chunkPacketCacheLimit() int {
+	switch world.CurrentPerformanceLevel() {
+	case world.PerformanceHigh:
+		return 8192
+	case world.PerformanceMid:
+		return chunkPacketCacheMaxDefault
+	default:
+		return 1024
+	}
+}
 
 // chunkPacket 返回区块数据包：命中缓存时复用同一份只读字节，
 // 否则编码一次并缓存。同一区块的并发未命中经 singleflight 合并：
@@ -708,7 +723,7 @@ func (s *Server) chunkPacket(dim world.Dimension, pos world.ChunkPos, chunk *wor
 		}
 		entry := &chunkPacketEntry{key: key, chunk: chunk, rev: rev, frame: frame}
 		s.chunkPackets.entries[key] = s.chunkPackets.order.PushFront(entry)
-		if s.chunkPackets.order.Len() > chunkPacketCacheMax {
+		if s.chunkPackets.order.Len() > chunkPacketCacheLimit() {
 			oldest := s.chunkPackets.order.Back()
 			s.chunkPackets.order.Remove(oldest)
 			delete(s.chunkPackets.entries, oldest.Value.(*chunkPacketEntry).key)

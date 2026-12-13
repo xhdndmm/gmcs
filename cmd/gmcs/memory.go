@@ -8,42 +8,77 @@ import (
 	"strings"
 
 	"gmcs/internal/config"
+	"gmcs/internal/world"
 )
 
-// 内存模式常量：低内存兼容模式维持 <500 MiB 堆上限；高性能模式在
-// 空闲内存充足时把 Go 软上限提高到 3.5 GiB，给区块生成/缓存留出空间。
+// 内存/性能档位常量。三档分别面向 <2 GiB、2–8 GiB 与 >8 GiB 可用内存：
+//
+//	low  紧凑内存（目标 < 500 MiB 堆）：小缓存、1 个预生成 worker
+//	mid  常规（1–3.5 GiB 软上限）：中等缓存与并发
+//	high 高性能（4–6 GiB 软上限）：大缓存与更高并发
+//
+// 档位只影响 worker/缓存/队列与 Go 软内存上限，不改变任何游戏行为。
 const (
 	memoryModeAuto = "auto"
 	memoryModeLow  = "low"
+	memoryModeMid  = "mid"
 	memoryModeHigh = "high"
 
-	memoryAutoThreshold = uint64(2) << 30 // 2 GiB 空闲内存
-	memoryLowLimitMiB   = 400             // < 500 MB
-	memoryHighLimitMiB  = 3584            // < 4 GiB
+	// memoryLowThreshold 以下选择 low 档。
+	memoryLowThreshold = uint64(2) << 30 // 2 GiB
+	// memoryHighThreshold 以上选择 high 档。
+	memoryHighThreshold = uint64(8) << 30 // 8 GiB
+
+	memoryLowLimitMiB  = 400  // < 500 MiB
+	memoryMidLimitMiB  = 1536 // 2 GiB 档位的默认软上限
+	memoryHighLimitMiB = 4096 // 8 GiB 档位的最小软上限
+	memoryHighMaxMiB   = 6144 // high 档软上限天花板
+	memoryMidMaxMiB    = 3584 // mid 档软上限天花板
 	// auto 模式下显式上限低于该值时视为紧凑内存配置，不放大生成并发。
 	memoryAutoSmallLimitMiB = 1024
 )
 
-// chooseMemoryMode 根据启动时的系统空闲内存选择模式和默认堆上限。
-// 检测失败时保守地选择低内存模式，避免在未知环境里按高性能模式吃满内存。
+// chooseMemoryMode 根据启动时的系统空闲内存选择档位和默认堆上限。
+//
+// 检测失败时保守地选择低内存档，避免在未知环境里按高性能档吃满内存。
+// 上限取可用内存的一半左右：Go 的软上限只是 GC 目标，超过物理内存会
+// 触发 swap/抖动，因此不把上限设成“全部可用内存”。
 func chooseMemoryMode(freeBytes uint64, detected bool) (mode string, limitMiB int) {
-	if !detected || freeBytes < memoryAutoThreshold {
+	if !detected || freeBytes < memoryLowThreshold {
 		return memoryModeLow, memoryLowLimitMiB
 	}
-	return memoryModeHigh, memoryHighLimitMiB
+	half := int((freeBytes >> 20) / 2)
+	if freeBytes < memoryHighThreshold {
+		limitMiB = half
+		if limitMiB < memoryMidLimitMiB {
+			limitMiB = memoryMidLimitMiB
+		}
+		if limitMiB > memoryMidMaxMiB {
+			limitMiB = memoryMidMaxMiB
+		}
+		return memoryModeMid, limitMiB
+	}
+	limitMiB = half
+	if limitMiB < memoryHighLimitMiB {
+		limitMiB = memoryHighLimitMiB
+	}
+	if limitMiB > memoryHighMaxMiB {
+		limitMiB = memoryHighMaxMiB
+	}
+	return memoryModeHigh, limitMiB
 }
 
 // resolveMemoryMode 合并配置与自动检测结果：
 //   - auto：按空闲内存选择；显式 memory_limit_mib>0 时覆盖模式默认值；
-//   - low/high：强制模式，显式 memory_limit_mib>0 时同样覆盖默认值。
+//   - low/mid/high：强制模式，显式 memory_limit_mib>0 时同样覆盖默认值。
 //
 // 返回值 limitMiB=0 表示用户显式关闭上限（当前配置校验不允许负数）。
 func resolveMemoryMode(cfg config.Config, freeBytes uint64, detected bool) (mode string, limitMiB int) {
 	mode = strings.ToLower(strings.TrimSpace(cfg.MemoryMode))
 	if mode == "" || mode == memoryModeAuto {
 		// 显式的小堆上限意味着用户主动选择紧凑内存策略；即使机器空闲很
-		// 多，也不应自动启用 high 的额外生成并发，避免在 400 MiB 级上限
-		// 下同时放大 worker 和缓存。
+		// 多，也不应自动启用高并发生成，避免在 400 MiB 级上限下同时放大
+		// worker 和缓存。
 		if cfg.MemoryLimitMiB > 0 && cfg.MemoryLimitMiB < memoryAutoSmallLimitMiB {
 			mode, limitMiB = memoryModeLow, cfg.MemoryLimitMiB
 		} else {
@@ -51,6 +86,8 @@ func resolveMemoryMode(cfg config.Config, freeBytes uint64, detected bool) (mode
 		}
 	} else if mode == memoryModeHigh {
 		limitMiB = memoryHighLimitMiB
+	} else if mode == memoryModeMid {
+		limitMiB = memoryMidLimitMiB
 	} else {
 		mode = memoryModeLow
 		limitMiB = memoryLowLimitMiB
@@ -59,4 +96,16 @@ func resolveMemoryMode(cfg config.Config, freeBytes uint64, detected bool) (mode
 		limitMiB = cfg.MemoryLimitMiB
 	}
 	return mode, limitMiB
+}
+
+// performanceLevelForMode 把内存档位映射为世界生成性能档位。
+func performanceLevelForMode(mode string) world.PerformanceLevel {
+	switch mode {
+	case memoryModeHigh:
+		return world.PerformanceHigh
+	case memoryModeMid:
+		return world.PerformanceMid
+	default:
+		return world.PerformanceLow
+	}
 }

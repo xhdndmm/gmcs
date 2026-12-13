@@ -64,6 +64,8 @@ type Router struct {
 	sessionPool *sync.Pool
 	// gridSlotCount 是 interpolated 网格槽位数量（见 assignGridSlots）。
 	gridSlotCount int
+	// biomeCacheLimit 是每个群系源会话的采样缓存上限（来自性能档位）。
+	biomeCacheLimit int
 }
 
 type surfaceRuleCache struct {
@@ -109,6 +111,7 @@ func NewRouterWithPerformance(data *Data, settingName string, seed int64, profil
 		baseChunkCache:       newBaseChunkCache(profile.BaseChunkCacheLimit),
 		featureRegionWorkers: profile.FeatureRegionWorkers,
 		basePrefetchWorkers:  profile.BasePrefetchWorkers,
+		biomeCacheLimit:      profile.BiomeCacheLimit,
 		surfaceCache:         &surfaceRuleCache{},
 		sessionPool:          &sync.Pool{},
 	}
@@ -314,6 +317,7 @@ func (r *Router) newSession() *Router {
 		featureAllow:             r.featureAllow,
 		featureRegionWorkers:     r.featureRegionWorkers,
 		basePrefetchWorkers:      r.basePrefetchWorkers,
+		biomeCacheLimit:          r.biomeCacheLimit,
 		featureCache:             r.featureCache,
 		baseChunkCache:           r.baseChunkCache,
 		surfaceCache:             r.surfaceCache,

@@ -4,7 +4,10 @@
 
 package world
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+)
 
 func TestPrefetchWorkerCount(t *testing.T) {
 	tests := []struct {
@@ -15,10 +18,13 @@ func TestPrefetchWorkerCount(t *testing.T) {
 	}{
 		{"low 1 cpu", false, 1, 1},
 		{"low 2 cpu", false, 2, 1},
-		{"low 8 cpu", false, 8, AsyncPrefetchWorkers},
+		{"low 8 cpu", false, 8, 3},
+		{"low 20 cpu", false, 20, AsyncPrefetchWorkers},
 		{"high 1 cpu", true, 1, 1},
-		{"high 4 cpu", true, 4, 4},
+		{"high 4 cpu", true, 4, 2},
 		{"high 8 cpu", true, 8, 4},
+		{"high 16 cpu", true, 16, 8},
+		{"high 20 cpu", true, 20, 8},
 		{"high invalid procs", true, 0, 1},
 	}
 	for _, test := range tests {
@@ -31,11 +37,33 @@ func TestPrefetchWorkerCount(t *testing.T) {
 }
 
 func TestPrefetchQueueCapacity(t *testing.T) {
-	if got := prefetchQueueCapacity(false); got != prefetchQueueLimit {
-		t.Fatalf("low queue = %d, want %d", got, prefetchQueueLimit)
+	procs := runtime.GOMAXPROCS(0)
+	if got, want := prefetchQueueCapacity(false), tuningForLevel(PerformanceLow, procs).PrefetchQueue; got != want {
+		t.Fatalf("low queue = %d, want %d", got, want)
 	}
-	if got := prefetchQueueCapacity(true); got != prefetchQueueLimit*2 {
-		t.Fatalf("high queue = %d, want %d", got, prefetchQueueLimit*2)
+	if got, want := prefetchQueueCapacity(true), tuningForLevel(PerformanceHigh, procs).PrefetchQueue; got != want {
+		t.Fatalf("high queue = %d, want %d", got, want)
+	}
+}
+
+// TestPerformanceLevelsMonotonic 验证档位越高并发/队列/缓存不减，且都受 CPU 上限约束。
+func TestPerformanceLevelsMonotonic(t *testing.T) {
+	for _, procs := range []int{1, 2, 4, 8, 16, 20} {
+		low := tuningForLevel(PerformanceLow, procs)
+		mid := tuningForLevel(PerformanceMid, procs)
+		high := tuningForLevel(PerformanceHigh, procs)
+		if low.PrefetchWorkers > mid.PrefetchWorkers || mid.PrefetchWorkers > high.PrefetchWorkers {
+			t.Fatalf("procs=%d workers not monotonic: %d/%d/%d", procs, low.PrefetchWorkers, mid.PrefetchWorkers, high.PrefetchWorkers)
+		}
+		if low.PrefetchQueue > mid.PrefetchQueue || mid.PrefetchQueue > high.PrefetchQueue {
+			t.Fatalf("procs=%d queues not monotonic", procs)
+		}
+		if high.PrefetchWorkers > procs {
+			t.Fatalf("procs=%d high workers %d exceed cpu", procs, high.PrefetchWorkers)
+		}
+		if procs <= 2 && high.PrefetchWorkers != 1 {
+			t.Fatalf("procs=%d high workers = %d, want 1", procs, high.PrefetchWorkers)
+		}
 	}
 }
 
@@ -61,7 +89,7 @@ func TestOpenDimensionUsesHighPerformanceQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = gameWorld.Close() })
-	if got, want := cap(gameWorld.genQueue), prefetchQueueLimit*2; got != want {
+	if got, want := cap(gameWorld.genQueue), tuningForLevel(PerformanceHigh, runtime.GOMAXPROCS(0)).PrefetchQueue; got != want {
 		t.Fatalf("high performance genQueue cap = %d, want %d", got, want)
 	}
 }

@@ -191,13 +191,15 @@ func makeBiomeKey(x, y, z int) biomeKey {
 // 量化后与参数表逐维比较距离，取距离最小的点（同距离时先出现者优先）。
 // 这与原版 ParameterList.findValue 的 k-d 树等价（原版用暴力实现做同结果校验）。
 type BiomeSource struct {
-	router       *Router
-	points       []biomeParameterPoint
-	climates     map[string]biomeClimate
-	cache        map[biomeKey]uint16
-	endCache     map[biomeKey]string
-	end          bool
-	tree         *biomeTree
+	router   *Router
+	points   []biomeParameterPoint
+	climates map[string]biomeClimate
+	cache    map[biomeKey]uint16
+	endCache map[biomeKey]string
+	end      bool
+	tree     *biomeTree
+	// cacheLimit 是 cache 的条目上限（来自性能档位；<=0 用默认值）。
+	cacheLimit   int
 	climate      [6]*Node
 	climateReady bool
 	// fuzzySeed 是原版 BiomeManager 的模糊群系偏移（SHA-256(level seed)）。
@@ -250,13 +252,14 @@ func NewBiomeSource(router *Router) (*BiomeSource, error) {
 		return nil, err
 	}
 	source := &BiomeSource{
-		router:    router,
-		points:    points,
-		climates:  climates,
-		cache:     make(map[biomeKey]uint16),
-		endCache:  make(map[biomeKey]string),
-		end:       router.setting.Name == "minecraft:end",
-		fuzzySeed: fuzzyBiomeSeed(router.seed),
+		router:     router,
+		points:     points,
+		climates:   climates,
+		cache:      make(map[biomeKey]uint16),
+		endCache:   make(map[biomeKey]string),
+		end:        router.setting.Name == "minecraft:end",
+		cacheLimit: router.biomeCacheLimit,
+		fuzzySeed:  fuzzyBiomeSeed(router.seed),
 	}
 	// RandomState$NoiseWiringHelper：legacy_random_source=true 时，
 	// temperature / vegetation 分别使用 new LegacyRandomSource(世界种子 + 0/1)
@@ -361,14 +364,15 @@ func (b *BiomeSource) possibleBiomes() []string {
 // cache 与其中的 router/evaluator 指向新会话，避免并发写同一张缓存。
 func (b *BiomeSource) cloneFor(router *Router) *BiomeSource {
 	return &BiomeSource{
-		router:    router,
-		points:    b.points,
-		climates:  b.climates,
-		cache:     make(map[biomeKey]uint16),
-		endCache:  make(map[biomeKey]string),
-		end:       b.end,
-		tree:      b.tree,
-		fuzzySeed: b.fuzzySeed,
+		router:     router,
+		points:     b.points,
+		climates:   b.climates,
+		cache:      make(map[biomeKey]uint16),
+		endCache:   make(map[biomeKey]string),
+		end:        b.end,
+		tree:       b.tree,
+		cacheLimit: b.cacheLimit,
+		fuzzySeed:  b.fuzzySeed,
 	}
 }
 
@@ -386,7 +390,11 @@ func (b *BiomeSource) ResetCache() {
 		b.endCache = make(map[biomeKey]string)
 		return
 	}
-	if len(b.cache) < biomeCacheLimit && len(b.endCache) < biomeCacheLimit {
+	limit := b.cacheLimit
+	if limit <= 0 {
+		limit = biomeCacheLimit
+	}
+	if len(b.cache) < limit && len(b.endCache) < limit {
 		return
 	}
 	clear(b.cache)

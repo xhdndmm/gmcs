@@ -16,6 +16,7 @@ import (
 	"net/http/pprof"
 	"os"
 	"os/signal"
+	"runtime"
 	"runtime/debug"
 	"syscall"
 	"time"
@@ -74,17 +75,19 @@ func run() error {
 	// 软内存上限。GOMEMLIMIT 环境变量优先于自动上限。
 	freeBytes, memoryDetected := availableMemoryBytes()
 	memoryMode, memoryLimitMiB := resolveMemoryMode(cfg, freeBytes, memoryDetected)
-	world.SetHighPerformanceMode(memoryMode == memoryModeHigh)
+	world.SetPerformanceLevel(performanceLevelForMode(memoryMode))
 	if memoryLimitMiB > 0 && os.Getenv("GOMEMLIMIT") == "" {
 		debug.SetMemoryLimit(int64(memoryLimitMiB) << 20)
 		slog.Info("memory mode enabled", "mode", memoryMode, "free_mib", freeBytes>>20,
 			"detected", memoryDetected, "limit_mib", memoryLimitMiB,
-			"high_performance", world.HighPerformanceMode())
+			"performance_level", world.CurrentPerformanceLevel(),
+			"gomaxprocs", runtime.GOMAXPROCS(0))
 	} else {
 		slog.Info("memory mode selected", "mode", memoryMode, "free_mib", freeBytes>>20,
 			"detected", memoryDetected, "limit_mib", memoryLimitMiB,
 			"gomemlimit_override", os.Getenv("GOMEMLIMIT") != "",
-			"high_performance", world.HighPerformanceMode())
+			"performance_level", world.CurrentPerformanceLevel(),
+			"gomaxprocs", runtime.GOMAXPROCS(0))
 	}
 
 	if !cfg.OnlineMode && (len(cfg.Ops) > 0 || len(cfg.Permissions) > 0) {
