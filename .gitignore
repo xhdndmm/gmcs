@@ -55,3 +55,4 @@ __pycache__/
 
 # 测试/工具在 server 包目录下生成的临时世界数据
 /internal/server/world/
+pid
