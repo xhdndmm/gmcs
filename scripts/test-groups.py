@@ -109,6 +109,8 @@ SUITES: dict[str, dict[str, object]] = {
                     "farming",
                     "f36_food",
                     "f36_trade",
+                    "f37pack",
+                    "status_f37",
                     "gameplay",
                     "health",
                     "hopper",
