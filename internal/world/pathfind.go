@@ -34,6 +34,11 @@ type PathNode struct{ X, Y, Z int }
 // PathGrid 报告列 (x, z) 是否可行走；可行走时返回脚部 Y。
 type PathGrid func(x, z int) (feetY int, ok bool)
 
+// PathOpenable 报告列 (x, z) 是否需要先打开门/栅栏门才能通过。
+// FindPathWithOpenables 会为进入这类列追加 PathLimits.OpenableCost；
+// nil 表示所有列都无需开门。
+type PathOpenable func(x, z int) bool
+
 // SurfacePathGrid 返回基于世界高度列缓存的行走网格：
 // 列顶为固体（非空气、非水）且不是水/岩浆时可行走，脚部 = 顶部固体 + 1。
 func SurfacePathGrid(w *World) PathGrid {
@@ -84,11 +89,21 @@ type PathLimits struct {
 	MaxStepUp int
 	// MaxFall 是相邻列允许的最大下落格数。
 	MaxFall int
+	// OpenableCost 是进入 PathOpenable 报告为 true 的列（需要开门的列）时
+	// 追加的代价，单位为“步”。<= 0 表示不惩罚开门路线。
+	OpenableCost float64
 }
 
-// DefaultPathLimits 返回常用限制（512 节点、48 格、上跳 1、下落 3）。
+// pathOpenableCost 是开门路线的默认额外代价。
+// 原版依据（近似）：原版 WalkNodeEvaluator 的移动代价不区分门；开门需要
+// 生物贴到门边并等门打开（约 6 tick），即使走门更短也会明显慢于绕行。
+// gmcs 用固定 2 步代价近似这段停顿，让能开门的生物优先选择不用开门的
+// 绕行路线。这是近似，不是原版代价函数。
+const pathOpenableCost = 2.0
+
+// DefaultPathLimits 返回常用限制（512 节点、48 格、上跳 1、下落 3、开门 +2）。
 func DefaultPathLimits() PathLimits {
-	return PathLimits{MaxNodes: 512, MaxRange: 48, MaxStepUp: 1, MaxFall: 3}
+	return PathLimits{MaxNodes: 512, MaxRange: 48, MaxStepUp: 1, MaxFall: 3, OpenableCost: pathOpenableCost}
 }
 
 // pathSlot 是哈希表中的一个格子状态。
@@ -329,6 +344,14 @@ func pathArrived(n, goal PathNode) bool {
 // 返回不含起点的节点序列（最后一项为终点/相邻点）；起点已到达时返回
 // 非 nil 空序列；无路径或超限返回 nil。
 func FindPath(grid PathGrid, from, goal PathNode, limits PathLimits) []PathNode {
+	return FindPathWithOpenables(grid, nil, from, goal, limits)
+}
+
+// FindPathWithOpenables 与 FindPath 相同，但进入 openable 报告为 true 的列
+// 时追加 limits.OpenableCost 代价，用于让生物比较“绕行”与“开门通过”。
+// 追加代价只抬高实际 g 值、不改变启发式，因此启发式仍然可采纳，搜索仍
+// 返回该代价模型下的最短路。
+func FindPathWithOpenables(grid PathGrid, openable PathOpenable, from, goal PathNode, limits PathLimits) []PathNode {
 	if limits.MaxNodes <= 0 {
 		limits.MaxNodes = 512
 	}
@@ -413,7 +436,11 @@ func FindPath(grid PathGrid, from, goal PathNode, limits PathLimits) []PathNode 
 			if dy > limits.MaxStepUp || dy < -limits.MaxFall {
 				continue
 			}
-			g := state.g + pathStepCost(dy, diagonal)
+			cost := pathStepCost(dy, diagonal)
+			if openable != nil && limits.OpenableCost > 0 && openable(nx, nz) {
+				cost += limits.OpenableCost
+			}
+			g := state.g + cost
 			if nextState.closed || nextState.g <= g {
 				continue
 			}

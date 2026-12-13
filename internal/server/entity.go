@@ -1259,6 +1259,11 @@ type mob struct {
 	Path3D bool
 	// PathCooldown 是 A* 搜索失败后的重试冷却（避免对不可达目标每 tick 搜索）。
 	PathCooldown int
+	// DoorClosePos/DoorCloseTicks 是生物打开的木门/栅栏门位置与关门倒计时：
+	// 生物离开门（mobDoorCloseDistance）或倒计时归零后关门（见
+	// advanceMobDoorClose）。瞬时状态，不写入 entities.json。
+	DoorClosePos   [3]int
+	DoorCloseTicks int
 	// WanderX/WanderY/WanderZ 是游荡目标；WanderTicks 归零时重新选择。
 	// WanderY 只被水生生物使用（水下三维游动）。
 	WanderX, WanderY, WanderZ float64

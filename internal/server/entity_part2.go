@@ -40,9 +40,18 @@ func (s *Server) mobDoorAt(w *world.World, x, z int, fromY float64) ([3]int, uin
 	return [3]int{}, 0, "", false
 }
 
+// mobDoorOpenTicks 是生物打开门/栅栏门后保持打开的 tick 上限。
+// 原版依据（近似）：原版 OpenDoorGoal 在目标结束时把门关回去，gmcs 用
+// 固定倒计时近似“通过后关门”，避免生物卡在门口时把门永久敞开。
+const mobDoorOpenTicks = 40
+
+// mobDoorCloseDistance 是生物离门多远后关门（格）。
+const mobDoorCloseDistance = 1.5
+
 // openDoorForMob 在生物走向门口时打开木门或木栅栏门；返回是否打开了方块。
-// 原版村民的 InteractWithDoor 同时接受 DoorBlock 与 FenceGateBlock；
-// 活板门（TrapDoorBlock）不在其中，因此村民不会打开活板门。
+// gmcs 策略：具备开门能力的生物会打开关闭的木门与木栅栏门，但铁门只能由
+// 红石打开；活板门不在开门交互范围内（打开后仍然是竖直碰撞板）。
+// 成功打开后记录关门倒计时（见 advanceMobDoorClose）。
 // 调用方必须持有 entityMu。
 func (s *Server) openDoorForMob(w *world.World, m *mob, x, z int) bool {
 	if !mobOpensDoors(m.Kind) {
@@ -52,9 +61,64 @@ func (s *Server) openDoorForMob(w *world.World, m *mob, x, z int) bool {
 		if isIronDoorName(name) || doorIsOpenState(name, state) {
 			return false
 		}
-		return s.setDoorOpen(w, m.Dim, pos, state, true)
+		if !s.setDoorOpen(w, m.Dim, pos, state, true) {
+			return false
+		}
+		s.beginMobDoorClose(w, m, pos)
+		return true
 	}
-	return s.mobOpenFenceGate(w, m, x, z)
+	pos, ok := s.mobOpenFenceGate(w, m, x, z)
+	if ok {
+		s.beginMobDoorClose(w, m, pos)
+	}
+	return ok
+}
+
+// beginMobDoorClose 记录生物刚打开的门/栅栏门，开始关门倒计时；之前还挂着
+// 另一扇门时先把它关回去（生物不可能同时处于两扇门的通行过程中）。
+// 调用方必须持有 entityMu。
+func (s *Server) beginMobDoorClose(w *world.World, m *mob, pos [3]int) {
+	if m.DoorCloseTicks > 0 && m.DoorClosePos != pos {
+		s.closeMobDoor(w, m, m.DoorClosePos)
+	}
+	m.DoorClosePos = pos
+	m.DoorCloseTicks = mobDoorOpenTicks
+}
+
+// advanceMobDoorClose 推进生物开门后的关闭策略：生物离开门（超过
+// mobDoorCloseDistance）或倒计时归零后把门关回去。每 tick 由 navigateMob
+// 调用。
+// 调用方必须持有 entityMu。
+func (s *Server) advanceMobDoorClose(w *world.World, m *mob) {
+	if m.DoorCloseTicks <= 0 {
+		return
+	}
+	m.DoorCloseTicks--
+	pos := m.DoorClosePos
+	distance := math.Hypot(float64(pos[0])+0.5-m.X, float64(pos[2])+0.5-m.Z)
+	if m.DoorCloseTicks > 0 && distance <= mobDoorCloseDistance {
+		return
+	}
+	s.closeMobDoor(w, m, pos)
+	m.DoorCloseTicks = 0
+	m.DoorClosePos = [3]int{}
+}
+
+// closeMobDoor 把生物打开的方块关回去；只处理木门与栅栏门。
+// 调用方必须持有 entityMu。
+func (s *Server) closeMobDoor(w *world.World, m *mob, pos [3]int) {
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+	name, ok := s.blockNameOf(state)
+	if !ok {
+		return
+	}
+	if _, door := registry.PlacementDoors[name]; door {
+		s.setDoorOpen(w, m.Dim, pos, state, false)
+		return
+	}
+	if _, gate := registry.PlacementFenceGates[name]; gate {
+		s.setFenceGateOpen(w, m.Dim, pos, state, false)
+	}
 }
 
 // mobFenceGateAt 查找 (x,z) 列上脚部附近的栅栏门，返回门坐标、状态与方块名。
@@ -99,6 +163,79 @@ func fenceGateIsOpenState(name string, state uint16) bool {
 	return false
 }
 
+// mobTrapdoorAt 查找 (x,z) 列上与生物身体重叠的活板门（脚部格往上 height
+// 格），返回坐标、状态与方块名。低于脚部的活板门不在此范围（如果生物正
+// 站在关闭的上半格活板门上，它已经是地面而不是障碍）。
+func (s *Server) mobTrapdoorAt(w *world.World, x, z int, fromY float64, height int) ([3]int, uint16, string, bool) {
+	feet := int(math.Floor(fromY))
+	if height <= 0 {
+		height = 1
+	}
+	for y := feet + height - 1; y >= feet && y >= world.WorldMinY; y-- {
+		state := w.BlockAtNoLoad(x, y, z)
+		if state == world.AirBlock {
+			continue
+		}
+		name, ok := s.blockNameOf(state)
+		if !ok {
+			continue
+		}
+		if _, trapdoor := registry.PlacementTrapdoors[name]; !trapdoor {
+			continue
+		}
+		return [3]int{x, y, z}, state, name, true
+	}
+	return [3]int{}, 0, "", false
+}
+
+// trapdoorIsOpenState 报告活板门状态是否已打开（open=true，含通电打开）。
+// 打开的活板门是竖直板（原版 TrapDoorBlock.getShape 贴在一侧、占满整格
+// 高度），仍然有碰撞，不能像打开的门那样直接穿过。
+func trapdoorIsOpenState(name string, state uint16) bool {
+	for _, tables := range []map[string][2][4]uint16{
+		registry.PlacementTrapdoorsOpen, registry.PlacementTrapdoorsPowered,
+	} {
+		table, ok := tables[name]
+		if !ok {
+			continue
+		}
+		for half := 0; half < 2; half++ {
+			for facing := 0; facing < 4; facing++ {
+				if table[half][facing] == state {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// trapdoorClosedBottom 报告活板门是否关闭且是下半格（板贴在格子底部，
+// 厚 3/16 格，生物可以直接迈过去）。关闭的上半格（贴顶）与打开状态都不
+// 属于这一类。
+func trapdoorClosedBottom(name string, state uint16) bool {
+	for _, tables := range []map[string][2][4]uint16{
+		registry.PlacementTrapdoors, registry.PlacementTrapdoorsClosedPowered,
+	} {
+		table, ok := tables[name]
+		if !ok {
+			continue
+		}
+		for facing := 0; facing < 4; facing++ {
+			if table[0][facing] == state {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// trapdoorSlabHeight 是活板门板的厚度（原版 3/16 格）。
+const trapdoorSlabHeight = 3.0 / 16.0
+
+// mobStepHeight 是生物不用起跳就能迈上的高度（原版 0.6 格台阶高度）。
+const mobStepHeight = 0.6
+
 // mobOpenablePassable 报告门/栅栏门状态是否为“已打开、没有碰撞”。
 // 只处理门与栅栏门：打开的活板门仍然有碰撞（原版 TrapDoorBlock 的碰撞
 // 形状挂在方块顶部半格），因此不能当成可穿过的方块。
@@ -112,13 +249,28 @@ func (s *Server) mobOpenablePassable(name string, state uint16) bool {
 	return false
 }
 
-// mobOpenFenceGate 打开生物路径上的木栅栏门；返回是否真的改变了状态。
-// 原版村民的 InteractWithDoor 会打开栅栏门；1.21.11 的栅栏门没有铁质
-// 变体（注册表只有 12 种木质栅栏门），因此不需要像铁门那样排除。
+// mobOpenFenceGate 打开生物路径上的木栅栏门；返回门坐标与是否真的改变了状态。
+// gmcs 策略：能开门的生物同时能打开木栅栏门（1.21.11 的栅栏门没有铁质
+// 变体，注册表只有木质栅栏门，因此不需要像铁门那样排除）。
 // 调用方必须持有 entityMu。
-func (s *Server) mobOpenFenceGate(w *world.World, m *mob, x, z int) bool {
+func (s *Server) mobOpenFenceGate(w *world.World, m *mob, x, z int) ([3]int, bool) {
 	pos, state, name, ok := s.mobFenceGateAt(w, x, z, m.Y)
 	if !ok || fenceGateIsOpenState(name, state) {
+		return [3]int{}, false
+	}
+	if !s.setFenceGateOpen(w, m.Dim, pos, state, true) {
+		return [3]int{}, false
+	}
+	return pos, true
+}
+
+// setFenceGateOpen 直接设置栅栏门开合状态（玩家右键走 toggleFenceGate、
+// 红石走 refreshFenceGate；生物 AI 的开关门也用它）。返回是否真的改变
+// 了状态。
+// 调用方必须持有 entityMu。
+func (s *Server) setFenceGateOpen(w *world.World, dim world.Dimension, pos [3]int, current uint16, opening bool) bool {
+	name, ok := s.blockNameOf(current)
+	if !ok {
 		return false
 	}
 	closed, ok := registry.PlacementFenceGates[name]
@@ -129,11 +281,15 @@ func (s *Server) mobOpenFenceGate(w *world.World, m *mob, x, z int) bool {
 	if !ok {
 		return false
 	}
+	from, to := closed, open
+	if !opening {
+		from, to = open, closed
+	}
 	next, found := uint16(0), false
 	for inWall := 0; inWall < 2 && !found; inWall++ {
 		for facing := 0; facing < 4; facing++ {
-			if closed[inWall][facing] == state {
-				next, found = open[inWall][facing], true
+			if from[inWall][facing] == current {
+				next, found = to[inWall][facing], true
 				break
 			}
 		}
@@ -141,8 +297,8 @@ func (s *Server) mobOpenFenceGate(w *world.World, m *mob, x, z int) bool {
 	if !found || !w.SetBlock(pos[0], pos[1], pos[2], next) {
 		return false
 	}
-	s.broadcastBlockUpdate(m.Dim, pos[0], pos[1], pos[2], int32(next))
-	s.playFenceGateSound(m.Dim, pos, true)
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+	s.playFenceGateSound(dim, pos, opening)
 	return true
 }
 
@@ -153,9 +309,11 @@ func mobAmphibious(kind mobKind) bool {
 	return kind == mobFrog
 }
 
-// mobPathGrid 在 SurfacePathGrid 基础上把门/栅栏门列视为可通行：村民可以
-// 打开木门与木栅栏门，已打开的门对所有生物可通行；关闭的（铁）门与关闭的
-// 栅栏门对不能开门的生物不可通行（否则网格会把门顶当成一格台阶）。
+// mobPathGrid 在 SurfacePathGrid 基础上把门/栅栏门/活板门列按通行规则处理：
+// 能开门的生物可以把关闭的木门与木栅栏门当成可通行列（AI 会在走到门口时
+// 打开）；已打开的门对所有生物可通行；关闭的铁门对所有生物不可通行。
+// 活板门按上下通行规则处理：关闭的下半格是迈得过去的薄台阶，关闭的上半格
+// 与打开状态整格阻挡。
 // 两栖生物改用允许涉水的水陆网格，其余地形仍沿用快速地表网格。
 func (s *Server) mobPathGrid(w *world.World, m *mob) world.PathGrid {
 	base := world.SurfacePathGrid(w)
@@ -163,6 +321,8 @@ func (s *Server) mobPathGrid(w *world.World, m *mob) world.PathGrid {
 		base = world.SurfaceSwimPathGrid(w)
 	}
 	openDoors := mobOpensDoors(m.Kind)
+	height := mobBodyHeight(m.Kind)
+	feetBlock := int(math.Floor(m.Y))
 	return func(x, z int) (int, bool) {
 		// 先检查门/栅栏门：门的上半格与 1.5 格高的栅栏门会让列顶变成方块
 		// 本身，不能直接用 base。
@@ -178,7 +338,36 @@ func (s *Server) mobPathGrid(w *world.World, m *mob) world.PathGrid {
 			}
 			return 0, false
 		}
+		if pos, state, name, ok := s.mobTrapdoorAt(w, x, z, m.Y, height); ok {
+			if !trapdoorIsOpenState(name, state) && trapdoorClosedBottom(name, state) {
+				top := float64(pos[1]) + trapdoorSlabHeight
+				if top <= float64(feetBlock)+mobStepHeight {
+					// 板顶不高于一个台阶：脚部就是该格底边（整数网格近似）。
+					return pos[1], true
+				}
+			}
+			return 0, false
+		}
 		return base(x, z)
+	}
+}
+
+// mobPathOpenableGrid 报告列 (x,z) 是否需要开门才能通过：该生物能打开、
+// 且当前处于关闭状态的木门/木栅栏门。与 mobPathGrid 配合，寻路给这类
+// 列追加开门代价（world.PathLimits.OpenableCost），让生物优先选择不用
+// 开门的绕行。
+func (s *Server) mobPathOpenableGrid(w *world.World, m *mob) world.PathOpenable {
+	if !mobOpensDoors(m.Kind) {
+		return nil
+	}
+	return func(x, z int) bool {
+		if _, state, name, ok := s.mobDoorAt(w, x, z, m.Y); ok {
+			return !isIronDoorName(name) && !doorIsOpenState(name, state)
+		}
+		if _, state, name, ok := s.mobFenceGateAt(w, x, z, m.Y); ok {
+			return !fenceGateIsOpenState(name, state)
+		}
+		return false
 	}
 }
 
@@ -234,6 +423,8 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 	if m.PathCooldown > 0 {
 		m.PathCooldown--
 	}
+	// 推进上一次次开门后的关门倒计时（离开门或超时把门关回去）。
+	s.advanceMobDoorClose(w, m)
 	// 1) 沿活动路径前进；目标移动超过 2 格或路径走完/失效时丢弃。
 	if m.Path != nil {
 		if math.Abs(m.PathGoalX-targetX) > 2 || math.Abs(m.PathGoalZ-targetZ) > 2 {
@@ -268,7 +459,7 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 	limits := world.DefaultPathLimits()
 	limits.MaxStepUp += mobJumpBoostLevel(m)
 	m.Path3D = false
-	m.Path = world.FindPath(s.mobPathGrid(w, m), from, goal, limits)
+	m.Path = world.FindPathWithOpenables(s.mobPathGrid(w, m), s.mobPathOpenableGrid(w, m), from, goal, limits)
 	m.PathStep = 0
 	if len(m.Path) == 0 && math.Abs(targetY-m.Y) > 1.5 {
 		// 地表路径失败且目标有明显高度差：尝试洞穴/多层地面 3D 路径。
@@ -348,7 +539,7 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 			aboveAir, aboveKnown = state == world.AirBlock, true
 			continue
 		}
-		// 非空气/水/岩浆的方块才可能是门/栅栏门：只在候选上解析方块名（二分）。
+		// 非空气/水/岩浆的方块才可能是门/栅栏门/活板门：只在候选上解析方块名（二分）。
 		if name, ok := s.blockNameOf(state); ok {
 			_, door := registry.PlacementDoors[name]
 			_, gate := registry.PlacementFenceGates[name]
@@ -364,6 +555,35 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 					// 关闭的门（含铁门）/栅栏门碰撞形状满格：脚部及以上穿不过去，
 					// 也不能把门顶当成一格台阶踩上去。
 					return 0, false
+				}
+			}
+			if _, trapdoor := registry.PlacementTrapdoors[name]; trapdoor {
+				// 活板门按上下通行规则（原版 TrapDoorBlock.getShape 近似）：
+				//   - 打开：竖直薄板占满整格高度，脚部及以上完全阻挡；
+				//   - 关闭的下半格：厚 3/16 的底板，板顶不高于一个台阶时直接
+				//     踩上去（站立面 = 板顶）；高过台阶时仍是身体高度的障碍；
+				//   - 关闭的上半格（贴顶薄板）：头顶净空不足，交给下面的实心
+				//     方块逻辑（可以站在板上，不能从板下钻过去）。
+				switch {
+				case trapdoorIsOpenState(name, state):
+					if y >= feetBlock {
+						return 0, false
+					}
+				case trapdoorClosedBottom(name, state):
+					top := float64(y) + trapdoorSlabHeight
+					if top <= float64(feetBlock)+mobStepHeight {
+						return top, true
+					}
+					if y >= feetBlock {
+						return 0, false
+					}
+				default:
+					// 关闭的上半格：板贴在格子顶部，身体高度的净空不足，脚部
+					// 及以上直接阻挡；低于脚部时不在此处理（上方逻辑会把
+					// 板顶当成可站立面）。
+					if y >= feetBlock {
+						return 0, false
+					}
 				}
 			}
 		}
