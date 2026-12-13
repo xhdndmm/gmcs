@@ -234,7 +234,7 @@ PERFORMANCE.md）。默认每个模拟玩家从不同方向随机漫游（`-move
 | 改动 | 需要更新 |
 | --- | --- |
 | 新增/修改配置字段 | CONFIG_AND_TOOLS.md（字段表） |
-| 新增/修改命令 | README 内置命令表 |
+| 新增/修改命令 | CONFIG_AND_TOOLS.md（§6 命令表） |
 | 可观察行为变化、限制解除或新增 | README 对应章节；TODO 已知限制 |
 | 性能优化/新增 benchmark | PERFORMANCE.md |
 | 协议号、适配版本变化 | README、TODO 头部、本指南第 3 节 |

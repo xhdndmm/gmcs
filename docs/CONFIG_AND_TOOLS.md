@@ -6,6 +6,7 @@
   日志与审计文件、构建期 PGO 配置；
 - `cmd/gmcs`（服务器）、`cmd/gmcsload`（压测客户端）与 `tools/` 下各工具的
   命令行参数；
+- 游戏内命令表、Tab 补全/目标选择器规则与权限等级（§6）；
 - `scripts/` 下脚本的参数摘要。
 
 [README.md](README.md) 只保留快速开始、功能概览与使用说明，字段表与参数
@@ -118,8 +119,8 @@
   ```
 
 - 节点支持精确匹配、前缀通配（`gmcs.command.*`）与全通配（`*`）。
-  内建节点名为 `gmcs.command.<命令名>`，命令表与所需等级见
-  [README.md](README.md#内置命令) 与 `internal/server/commands.go`。
+  内建节点名为 `gmcs.command.<命令名>`，命令表与所需等级见 §6 与
+  `internal/server/commands.go`。
 - 离线模式下 `ops`/`permissions` 按玩家名匹配，玩家名可被冒充；启动日志会
   给出警告，公网部署应启用 `online_mode`。
 
@@ -487,11 +488,85 @@ gmcs 存档与原版 Anvil 地图的双向转换工具，子命令 `gmcs2vanilla
 
 ---
 
-## 6. 维护规则
+## 6. 内置命令（游戏内）
+
+进入世界后可在聊天栏使用（已通过 Declare Commands 向客户端声明）。命令表、
+补全与目标选择器规则原先在 README 维护，现集中在本节（与 §1.1.2 的
+`ops`/`permissions` 对应）：
+
+| 命令 | 说明 |
+| --- | --- |
+| `/help` | 显示可用命令 |
+| `/list` | 列出在线玩家 |
+| `/spawn` | 传送回出生点 |
+| `/spawnpoint [玩家] [x y z]` | 设置强制重生点（任意维度、不依赖床/锚；坐标支持 `~`/`^`，等级 2） |
+| `/setworldspawn [x y z]` | 设置当前维度的世界出生点、广播 Set Default Spawn 并持久化到 `level.json`（等级 2） |
+| `/playsound <声音> [source] [目标] [x y z] [音量] [音高] [最小音量]` | 在目标或指定坐标播放已注册声音；source 支持 11 个类别，坐标支持 `~`/`^`；`最小音量` 解析但不进入 1.21.11 Sound Effect 包（等级 2） |
+| `/stopsound <目标> [source] [sound]` | 停止目标的声音；source 支持 master/music/record/weather/block/hostile/neutral/player/ambient/voice/ui（等级 2） |
+| `/seed` | 显示世界种子（需要权限等级 2） |
+| `/say <消息>` | 向所有玩家广播消息；支持 `"带 空格 的消息"` 引号与 `\` 转义（需要权限等级 2） |
+| `/me <动作>` | 以 emote 聊天样式向所有玩家广播 `* 玩家 动作`；未签名服务器消息 |
+| `/msg <玩家> <消息>` / `/tell` / `/w` | 私聊：目标收到 incoming 样式，发送者收到 outgoing 样式；玩家名大小写不敏感 |
+| `/teammsg <消息>` / `/tm <消息>` | 只向同队在线玩家发送聊天（等级 0） |
+| `/tellraw <目标> <JSON>` | 向目标发送富文本组件（text/translate/color/格式/extra/font）；支持 `click_event` 常见动作与 `hover_event` show_text/show_item |
+| `/title <目标> title\|subtitle\|actionbar <JSON> / times ... / clear\|reset` | 发送标题、副标题、动作栏、淡入淡出时间或清除标题（等级 2） |
+| `/bossbar add\|remove\|list\|get\|set ...` | 创建/删除/查询/修改自定义 Boss 条；支持名称组件、颜色、样式、值、最大值、可见性与玩家列表（等级 2） |
+| `/particle <粒子> [x y z [dx dy dz]] <speed> <count> [force\|normal] [viewers]` | 发送无额外参数粒子；坐标支持 `~`/`^`，viewers 省略时发送给来源维度在线玩家（等级 2；block/dust/item 等带数据粒子暂不支持） |
+| `/gamemode <模式> [玩家]` | 切换自己或指定玩家的游戏模式（survival/creative/adventure/spectator，等级 2） |
+| `/setblock <x> <y> <z> <方块状态> [replace\|keep\|destroy]` | 设置单个方块；坐标支持 `~` 与 `^`，方块状态支持 `axis`、树叶、台阶/半砖、门/活板门/栅栏门、告示牌/梯子、栅栏/玻璃板/墙等完整放置属性；`destroy` 掉落旧方块，等级 2 |
+| `/fill <x1> <y1> <z1> <x2> <y2> <z2> <方块状态> [keep\|replace [过滤方块]\|destroy\|hollow\|outline]` | 填充区域（最大 32768 格）；坐标支持 `~` 与 `^`，支持 `replace` 过滤、`destroy` 掉落、`hollow` 外壳+内部空气与 `outline` 仅外壳，等级 2 |
+| `/clone <x1> <y1> <z1> <x2> <y2> <z2> <destX> <destY> <destZ> [replace\|masked\|filtered <方块>]` | 复制区域（最大 32768 格），包含方块状态与方块实体数据；坐标支持 `~`/`^`，等级 2 |
+| `/summon <实体> [x y z] [NBT]` | 生成已支持的生物或 `text_display`/`item_display`/`block_display`/`marker`/`interaction`/`mannequin`；坐标支持 `~`/`^`，支持引号/复合 NBT 的常用字段（等级 2） |
+| `/effect give\|clear <目标> <效果> [秒\|infinite] [等级] [隐藏粒子]` | 给予或清除玩家状态效果；`infinite` 使用 -1 时长，隐藏粒子设置 visible flag；目标支持玩家名与 `@p/@a/@r/@s`（等级 2） |
+| `/enchant [<目标>] <附魔> [等级]` | 给主手物品附加附魔；目标支持玩家名与选择器（等级 2） |
+| `/tp <目标> [<目的地>\|<x> <y> <z> [<yaw> <pitch>]]` | 传送自己/指定玩家到坐标或玩家；目标支持选择器，坐标支持 `~`/`^`，等级 2 |
+| `/give <目标> <物品> [数量]` | 与原版一致的目标/物品顺序（兼容旧顺序 `/give <物品> [数量] [目标]`）；成功时返回 `Gave N [物品] to 目标`。物品带/不带 `minecraft:` 前缀均可，放不下时掉落，支持 `potion[potion_contents={potion:"minecraft:regeneration"}]`，目标支持选择器，等级 2 |
+| `/time set <day\|noon\|night\|midnight\|tick>` / `/time add <tick>` / `/time query` | 查询/修改世界时间（等级 2） |
+| `/weather <clear\|rain\|thunder> [秒]` | 设置天气（省略秒数时按原版区间随机，等级 2） |
+| `/gamerule [规则] [值]` | 查看/设置已实现的游戏规则（等级 2） |
+| `/xp add\|set\|query [数量] [目标]` | 增加/设置/查询经验值，目标支持玩家名与选择器（等级 2） |
+| `/experience add\|set\|query [数量] [玩家]` | `/xp` 的原版别名（等级 2） |
+| `/clear [目标] [物品\|*] [最大数量]` | 清空物品栏或指定物品；目标支持玩家名与选择器（等级 2） |
+| `/kick <目标> [原因]` | 踢出在线玩家，目标支持玩家名与选择器；原因写入断开提示（等级 3） |
+| `/kill [目标]` | 击杀玩家或 `@e` 匹配的生物/掉落物；玩家走正常死亡流程（等级 3） |
+| `/damage <目标> <伤害> [伤害类型] [at <x y z>\|by <实体>]` | 对玩家/生物造成伤害；默认 `minecraft:generic`，支持位置与来源实体（等级 2） |
+| `/ride <目标> mount <载具>` / `/ride <目标> dismount` | 强制玩家骑乘可骑乘生物/载具或下坐骑；不要求鞍和距离（等级 2） |
+| `/tick freeze\|unfreeze\|step [次数]\|rate <1-10000>\|query` | 冻结/恢复/单步/调整 Tick 速率并查询状态（等级 3） |
+| `/random value <最小值> <最大值>` / `/random roll <最大值>` | 使用服务器确定性随机源生成随机数（等级 2） |
+| `/forceload add\|remove\|query` | 强制加载/释放/查询区块；状态保存到 `forceload.json`，最多 256 区块（等级 2） |
+| `/execute as\|at\|positioned\|rotated ... run <命令>` | 改变命令执行者/位置/朝向/维度后执行；`as` 支持玩家，`at` 支持玩家/生物/掉落物/箭矢/经验球/载具/TNT（等级 2） |
+| `/data get\|merge\|modify\|remove entity\|block ...` | 读取或修改实体/方块实体数据；支持常用实体字段、显示实体变换/文本/物品/方块状态，以及容器 `Items`/`LootTable` 的简化 NBT 路径（等级 2） |
+| `/locate biome <群系>` | 在附近有限范围内查找群系（等级 2） |
+| `/tag <目标> add\|remove\|list [标签]` | 管理实体标签；标签可用于 `@e[tag=...]`（等级 2） |
+| `/scoreboard objectives add\|remove\|modify\|list\|setdisplay ...` / `/scoreboard players set\|add\|remove\|operation\|get\|reset\|list ...` | 记分板管理（`command_state.json` 持久化，等级 2）；`modify` 支持 displayname/rendertype，显示槽含 `sidebar.team.<color>`；`health/food/air/armor/xp/level` 自动计分，死亡/击杀计数；`operation` 支持 `= += -= *= /= %= < > ><` |
+| `/team add\|remove\|empty\|join\|leave\|list\|modify ...` | 队伍管理（`command_state.json` 持久化，等级 2）；支持颜色、前后缀、友伤、隐身可见性、名牌可见性与碰撞规则，Set Player Team 0x6B 下发 |
+| `/op <玩家> [等级]` / `/deop <玩家>` | 授予/移除管理员权限；等级 1–4，名单保存到世界目录 `ops.json`（等级 3） |
+| `/ban <玩家> [原因]` / `/pardon <玩家>` / `/banlist` | 封禁/解封玩家；名单保存到世界目录 `banned-players.json`，登录阶段拒绝封禁玩家（等级 3） |
+| `/ban-ip <IP\|玩家> [原因]` / `/pardon-ip <IP>` | 按远端 IP 封禁/解封玩家；保存到 `banned-ips.json`（等级 3） |
+| `/whitelist on\|off\|add\|remove\|list\|reload` | 管理世界目录下的 `whitelist.json`；开启后只允许名单内玩家登录（等级 3） |
+| `/dimension <overworld\|the_nether\|the_end>` | 传送到目标维度出生点（等级 3） |
+| `/save-all` | 立即保存世界、玩家、实体、地图、level/命令状态（等级 3） |
+| `/stop` | 请求优雅关闭服务器；保存世界后退出（等级 4） |
+| `/save-off` / `/save-on` | 关闭/开启自动保存；显式 `/save-all` 与关闭流程仍会保存（等级 4） |
+
+>命令补全（Tab）覆盖命令名、`/gamemode`/`/time`/`/weather`/`/dimension` 参数与玩家目标（在线玩家名及 `@p`/`@a`/`@r`/`@s`；`@e` 用于 `/execute at`、`/kill`、`/tp` 的实体目标（玩家/生物/掉落物/箭矢/经验球/载具/TNT/显示实体）），聊天输入时还会补全在线玩家名；目标选择器支持 `name`、`tag`、`team`、`scores={objective=范围}`、顶层 `nbt={字段:值}` 与 `x/y/z`、`dx/dy/dz` 空间过滤，`name`/`tag`/`team` 支持 `!` 取反；
+> 管理名单说明：`whitelist.json`、`banned-players.json`、`ops.json` 是 gmcs 自有 JSON 格式（按玩家名，不含 UUID），不等同于原版同名文件；文件格式与优先级见 §1.3。
+
+`ops` 名单项支持 `name`（等价 4 级）或 `name:level`（1–4 级，见
+§1.1.2），命令树按玩家等级过滤并在执行时再次校验
+（`/say`、`/gamemode`、`/setblock`、`/fill`、`/clone`、`/title`、`/bossbar`、`/particle`、`/stopsound`、`/summon`、`/effect`、`/enchant`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear`、`/damage`、`/ride`、`/random`、`/forceload`、`/execute`、`/data`、`/locate`、`/tag`、`/scoreboard`、`/team` 需 2 级，
+`/kick`、`/kill`、`/dimension`、`/tick`、`/save-all`、`/whitelist`、`/ban`、`/pardon`、`/banlist`、`/ban-ip`、`/pardon-ip`、`/op`、`/deop` 需 3 级；`/stop`、`/save-off`、`/save-on` 需 4 级；`/help`、`/list`、`/spawn` 所有玩家可用）。
+也可以不改 `ops`，而在 `permissions` 中按玩家授予权限节点（如
+`"permissions": {"Alice": "gmcs.command.gamemode", "*": "gmcs.command.spawn"}`）：
+拥有节点即可使用对应命令，节点形式为 `gmcs.command.<命令名>`。
+
+## 7. 维护规则
 
 - 新增/修改配置字段：更新本文档 §1，并同步 `internal/config` 注释与
   `gmcs.json` 校验规则；README 不重复字段表。
 - 新增/修改命令行参数：更新本文档 §2–§5，并保持工具 `-h` 输出一致。
 - 新增脚本：在 §5 增加一行，并同步 CI（`.github/workflows/ci.yml`）。
+- 新增/修改游戏内命令：更新 §6 命令表与权限等级，并保持
+  `internal/server/commands.go` 的 Node/Level 与表格一致。
 - 本文档与其它文档冲突时，以代码中的 `flag` 定义、默认值与
   `internal/config` 为准，并修正文档。
