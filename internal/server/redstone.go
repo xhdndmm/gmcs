@@ -38,6 +38,15 @@ const (
 	// lampOffDelayTicks 是红石灯从亮到灭的延迟（原版 4 tick）。
 	lampOffDelayTicks = 4
 
+	// 计划刻优先级取原版 TickPriority 的数值（越小越先结算）。火把用
+	// EXTREMELY_HIGH；中继器/比较器按 DiodeBlock.checkTickOnNeighbor 在
+	// EXTREMELY_HIGH / VERY_HIGH / HIGH 三档中选择（见 diodeTickPriority）；
+	// 其余方块为 NORMAL。
+	redstonePriorityExtremelyHigh = -3
+	redstonePriorityVeryHigh      = -2
+	redstonePriorityHigh          = -1
+	redstonePriorityNormal        = 0
+
 	wireName              = "minecraft:redstone_wire"
 	leverName             = "minecraft:lever"
 	lampName              = "minecraft:redstone_lamp"
@@ -49,6 +58,8 @@ const (
 	repeaterName          = "minecraft:repeater"
 	comparatorName        = "minecraft:comparator"
 	observerName          = "minecraft:observer"
+	detectorRailName      = "minecraft:detector_rail"
+	bellBlockName         = "minecraft:bell"
 )
 
 // isWireState 报告方块状态是否为红石线。
@@ -99,6 +110,11 @@ func (s *Server) handleRedstoneUse(w *world.World, x, y, z int, state uint16) bo
 		s.setRedstoneBlock(w, x, y, z, leverName, next)
 		return true
 	case name == repeaterName:
+		// 原版 RepeaterBlock.use 在 locked=true 时直接返回，锁定期间不能
+		// 通过右键改变延迟。
+		if props["locked"] == "true" {
+			return true
+		}
 		// 右键循环调整延迟（1 → 2 → 3 → 4 → 1），与原版一致。
 		delay, err := strconv.Atoi(props["delay"])
 		if err != nil || delay < 1 || delay > 4 {
@@ -155,9 +171,11 @@ func (s *Server) setRedstoneBlock(w *world.World, x, y, z int, name string, prop
 	if !ok {
 		return false
 	}
+	oldState := w.BlockAtNoLoad(x, y, z)
 	if !w.SetBlock(x, y, z, state) {
 		return false
 	}
+	s.playRedstoneComponentSound(w.Dimension(), [3]int{x, y, z}, oldState, state)
 	s.broadcastBlockUpdate(w.Dimension(), x, y, z, int32(state))
 	s.updateRedstoneAround(w.Dimension(), x, y, z)
 	return true
@@ -169,25 +187,30 @@ func (s *Server) scheduleRedstoneTick(dim world.Dimension, pos [3]int, ticks int
 	s.scheduleRedstoneTickPriority(dim, pos, ticks, s.redstoneBlockPriority(dim, pos))
 }
 
-// redstoneBlockPriority 返回原版计划刻优先级近似：火把最高、二极管次高，
-// 其余方块默认 NORMAL。数值越小越先结算。
+// redstoneBlockPriority 返回方块计划刻的原版 TickPriority：火把 EXTREMELY_HIGH；
+// 中继器/比较器按 DiodeBlock.checkTickOnNeighbor 的三档规则（见
+// diodeTickPriority）；其余方块 NORMAL。数值越小越先结算。
 func (s *Server) redstoneBlockPriority(dim world.Dimension, pos [3]int) int {
 	w := s.worldFor(dim)
 	if w == nil {
-		return 0
+		return redstonePriorityNormal
 	}
-	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+	name, props, ok := registry.StateProps(state)
 	if !ok {
-		return 0
+		if fallback, hasName := registry.BlockNameByState(state); hasName {
+			name = fallback
+		} else {
+			return redstonePriorityNormal
+		}
 	}
-	switch {
-	case name == redstoneTorchName || name == redstoneWallTorchName:
-		return -3
-	case name == repeaterName || name == comparatorName:
-		return -1
-	default:
-		return 0
+	switch name {
+	case redstoneTorchName, redstoneWallTorchName:
+		return redstonePriorityExtremelyHigh
+	case repeaterName, comparatorName:
+		return s.diodeTickPriority(w, pos, props)
 	}
+	return redstonePriorityNormal
 }
 
 func (s *Server) scheduleRedstoneTickPriority(dim world.Dimension, pos [3]int, ticks, priority int) {
@@ -268,6 +291,12 @@ func (s *Server) tickRedstone() {
 func (s *Server) tickRedstoneOnce() {
 	s.redstoneMu.Lock()
 	s.redstoneTickCount++
+	// 火把熔断历史只在被访问时裁剪会在方块被移除后永久残留；每 20 tick
+	// 清一次窗口外的旧条目，避免坐标表随历史火把无限增长（也给热路径
+	// 留出摊销空间）。
+	if s.redstoneTickCount%20 == 0 {
+		s.pruneTorchTogglesLocked()
+	}
 	type scheduledFire struct {
 		key      containerKey
 		order    int64
@@ -329,6 +358,11 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 		s.tickBigDripleafAt(w, key.dim, pos, state)
 		return
 	}
+	// 光照传感器同样不在 BlockPropertyStates 中，按状态区间分派。
+	if isDaylightDetectorState(state) {
+		s.tickDaylightDetector(w, key.dim, pos, state)
+		return
+	}
 	// 珊瑚不在属性状态表中，按方块名识别后走脱水死亡计划刻。
 	if _, isCoral := coralNameOfState(state); isCoral {
 		s.tickCoral(w, key.dim, pos[0], pos[1], pos[2], state)
@@ -355,13 +389,11 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 		s.tickTorch(w, key.dim, pos, state)
 	case name == observerName:
 		s.tickObserver(w, key.dim, pos, state)
-	case name == daylightDetectorName:
-		s.tickDaylightDetector(w, key.dim, pos, state)
 	case name == pistonName || name == stickyPistonName:
 		s.tickPiston(w, key.dim, pos, state)
 	case name == tripwireName:
 		s.updateTripwireAt(w, key.dim, pos)
-	case name == "minecraft:detector_rail":
+	case name == detectorRailName:
 		s.tickDetectorRail(w, key.dim, pos, state)
 	case isDispenserBlockName(name):
 		s.tickDispenser(w, key.dim, pos, state)
@@ -385,7 +417,7 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 // tickDetectorRail 处理矿车离开后的探测铁轨脉冲结束。
 func (s *Server) tickDetectorRail(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
 	name, props, ok := registry.StateProps(state)
-	if !ok || name != "minecraft:detector_rail" || props["powered"] != "true" {
+	if !ok || name != detectorRailName || props["powered"] != "true" {
 		return
 	}
 	next := cloneProps(props)
@@ -416,14 +448,17 @@ var neighborOffsets6 = [6][3]int{
 //   - 拉杆/按钮：附着方块（LeverBlock/ButtonBlock.updateNeighbours
 //     会更新附着方块及其邻居，如火把放在附着方块上时靠它被通知）；
 //   - 中继器/比较器/侦测器：输出侧方块（DiodeBlock.updateNeighborsInFront
-//     更新输出侧方块及其邻居，如“中继器 → 方块 → 上方红石线”）。
+//     更新输出侧方块及其邻居，如“中继器 → 方块 → 上方红石线”）；
+//   - 红石火把：上方方块（direct signal 朝 DOWN 强充能上方一格，
+//     RedstoneTorchBlock 会更新 pos.above() 的邻居）；
+//   - 探测铁轨：下方方块（direct signal 朝 UP 强充能下方一格）。
 func (s *Server) updateRedstoneAround(dim world.Dimension, x, y, z int) {
 	w := s.worldFor(dim)
 	if w == nil {
 		return
 	}
 	pos := [3]int{x, y, z}
-	if name, _, ok := registry.StateProps(s.blockIfLoaded(w, pos)); ok && name == daylightDetectorName {
+	if isDaylightDetectorState(s.blockIfLoaded(w, pos)) {
 		s.scheduleRedstoneTick(dim, pos, daylightSensorInterval)
 	}
 	origins := append([][3]int{pos}, s.redstonePropagationOrigins(w, pos)...)
@@ -468,8 +503,16 @@ func (s *Server) redstonePropagationOrigins(w *world.World, pos [3]int) [][3]int
 	case name == observerName:
 		output := offsetDir(pos, oppositeDir(props["facing"]))
 		return [][3]int{output}
-	case name == redstoneTorchName:
-		return nil
+	case name == redstoneTorchName || name == redstoneWallTorchName:
+		// 原版 RedstoneTorchBlock.getDirectSignal 只在 direction=DOWN 时输出，
+		// 即强充能火把上方一格；状态变化时原版还会更新上方方块的邻居
+		// （updateNeighbours(pos.above())），否则上方导体旁的线不会重算。
+		return [][3]int{offsetDir(pos, "up")}
+	case name == detectorRailName:
+		// 原版 DetectorRailBlock.getDirectSignal 在 powered 时向 UP（接收者
+		// 位于铁轨下方）强充能；状态变化时同步刷新下方方块的邻居，
+		// 覆盖“铁轨 → 下方导体 → 旁侧红石线”的供电路径。
+		return [][3]int{offsetDir(pos, "down")}
 	}
 	return nil
 }
@@ -647,6 +690,9 @@ func (s *Server) wireStateFor(w *world.World, pos [3]int, power int) uint16 {
 	if power < 0 {
 		power = 0
 	}
+	if power > 15 {
+		power = 15
+	}
 	props := map[string]string{"power": strconv.Itoa(power)}
 	aboves := s.blockIfLoaded(w, [3]int{pos[0], pos[1] + 1, pos[2]})
 	canConnectUp := !s.conductorState(aboves)
@@ -808,6 +854,9 @@ func (s *Server) refreshRedstoneConsumers(w *world.World, dim world.Dimension, p
 			s.refreshLamp(w, candidate, state)
 		case isCopperBulbState(state):
 			s.refreshCopperBulb(w, candidate, state)
+		case isBellState(state):
+			// 钟：邻居供电上升沿敲响并记录 powered，断电后清除 powered。
+			s.refreshBell(w, dim, candidate, state)
 		case isNoteBlockState(state):
 			s.refreshNoteBlock(w, candidate, state)
 		case isDiodeState(state):

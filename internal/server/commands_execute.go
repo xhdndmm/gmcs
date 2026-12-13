@@ -6,15 +6,29 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/world"
+)
+
+// executeAnchor 是 /execute anchored 与 facing 使用的来源锚点。原版只有
+// feet（脚部）与 eyes（眼睛）两种取值。
+type executeAnchor uint8
+
+const (
+	executeAnchorFeet executeAnchor = iota
+	executeAnchorEyes
 )
 
 // executeContext 是 /execute 链中的一个执行分支。
 type executeContext struct {
 	source commandSource
 	actor  *session
+	// anchor 由 /execute anchored 设置，供后续 facing 计算视线原点；
+	// 零值对应原版默认的 feet。
+	anchor executeAnchor
 }
 
 // executeStoreScore 是 /execute store result|success score 的写入目标。
@@ -32,11 +46,16 @@ type executeStoreScore struct {
 //	/execute at <entities> ...
 //	/execute positioned <x> <y> <z> ...
 //	/execute rotated <yaw> <pitch> ...
+//	/execute align <axes> ...
+//	/execute anchored <eyes|feet> ...
+//	/execute facing <x> <y> <z> ... | facing entity <entities> [eyes|feet] ...
+//	/execute in <dimension> ...
 //	/execute store <result|success> score <目标> <记分项> ...
 //	/execute run <command>
 //
 // 子命令可链式组合；as 目前只接受玩家目标（生物不能执行玩家命令），
-// at 接受玩家、生物与掉落物。
+// at 接受玩家、生物与掉落物。align/anchored/facing/in 只改命令来源，
+// 不改变 actor，因此后续 run 仍由原执行者派发。
 func (s *Server) handleExecuteCommand(executor, actor *session, source commandSource, argument string) {
 	argument = strings.TrimSpace(argument)
 	spans, err := splitCommandTokensWithOffsets(argument)
@@ -49,7 +68,7 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 		tokens[i] = span.text
 	}
 	if len(tokens) == 0 {
-		actor.tryWrite(protocol.EncodeSystemChat("用法：/execute <as|at|positioned|rotated|store> ... run <命令>"))
+		actor.tryWrite(protocol.EncodeSystemChat("用法：/execute <as|at|positioned|rotated|align|anchored|facing|in|store> ... run <命令>"))
 		return
 	}
 	contexts := []executeContext{{source: source, actor: actor}}
@@ -61,12 +80,14 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 		switch clause {
 		case "run":
 			command := strings.Join(tokens[i+1:], " ")
-			// tellraw 的 JSON 在引号内会被通用词法去掉引号；这里用 run 之后
-			// 的原始子串重建命令，让 handleCommandWithSource 看到原始 JSON。
+			// tellraw/function 的 JSON 与 summon/data 的 NBT 在引号内会被通用
+			// 词法去掉引号；这里用 run 之后的原始子串重建命令，让
+			// handleCommandWithSource 看到原始 JSON/NBT。
 			if i+1 < len(tokens) &&
 				(strings.EqualFold(tokens[i+1], "tellraw") ||
 					strings.EqualFold(tokens[i+1], "summon") ||
-					strings.EqualFold(tokens[i+1], "data")) {
+					strings.EqualFold(tokens[i+1], "data") ||
+					strings.EqualFold(tokens[i+1], "function")) {
 				command = strings.TrimSpace(argument[spans[i].end:])
 			}
 			if command == "" {
@@ -298,6 +319,127 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				ctx.source.yaw, ctx.source.pitch = yaw, pitch
 			}
 			i += 3
+		case "align":
+			// 原版 ExecuteCommand.align：按 axes 对来源坐标逐轴取 floor。
+			// 1.21.11 的 align 参数是 x/y/z 的 EnumSet：接受任意顺序并
+			// 拒绝重复轴；gmcs 同样处理，但要求轴集合非空（原版空集合
+			// 等价于不取整，只有双空格输入才会出现，属于输入近似）。
+			if i+1 >= len(tokens) {
+				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute align <x|y|z|xy|...> ..."))
+				return
+			}
+			floorX, floorY, floorZ, err := parseExecuteAlignAxes(tokens[i+1])
+			if err != nil {
+				actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
+				return
+			}
+			for n := range contexts {
+				ctx := &contexts[n]
+				if floorX {
+					ctx.source.x = math.Floor(ctx.source.x)
+				}
+				if floorY {
+					ctx.source.y = math.Floor(ctx.source.y)
+				}
+				if floorZ {
+					ctx.source.z = math.Floor(ctx.source.z)
+				}
+			}
+			i += 2
+		case "anchored":
+			if i+1 >= len(tokens) {
+				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute anchored <eyes|feet> ..."))
+				return
+			}
+			anchor, ok := parseExecuteAnchor(tokens[i+1])
+			if !ok {
+				actor.tryWrite(protocol.EncodeSystemChat("execute anchored 的锚点必须是 eyes 或 feet：" + tokens[i+1]))
+				return
+			}
+			for n := range contexts {
+				contexts[n].anchor = anchor
+			}
+			i += 2
+		case "facing":
+			// 原版 facing 把来源朝向改为朝向目标；facing entity 对每个目标
+			// 实体复制一个分支，锚点可省略（默认 feet）。
+			if i+1 >= len(tokens) {
+				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute facing <x> <y> <z> ... | facing entity <目标> <eyes|feet> ..."))
+				return
+			}
+			if strings.EqualFold(tokens[i+1], "entity") {
+				if i+2 >= len(tokens) {
+					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute facing entity <目标> [eyes|feet] ..."))
+					return
+				}
+				// 原版 facing entity 的锚点可省略，默认 feet；下一个 token
+				// 若是 execute 子命令则说明锚点被省略。
+				anchor := executeAnchorFeet
+				consumed := 3
+				if i+3 < len(tokens) {
+					if parsed, ok := parseExecuteAnchor(tokens[i+3]); ok {
+						anchor = parsed
+						consumed = 4
+					} else if !isExecuteSubcommand(tokens[i+3]) {
+						actor.tryWrite(protocol.EncodeSystemChat("facing entity 的锚点必须是 eyes 或 feet：" + tokens[i+3]))
+						return
+					}
+				}
+				next := make([]executeContext, 0, len(contexts))
+				for _, ctx := range contexts {
+					sourceSession := ctx.actor
+					if sourceSession == nil {
+						sourceSession = executor
+					}
+					entities, err := s.resolveCommandEntitiesFrom(sourceSession, ctx.source, tokens[i+2])
+					if err != nil {
+						actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
+						return
+					}
+					fromX, fromY, fromZ := ctx.executeAnchorPosition()
+					for _, entity := range entities {
+						toX, toY, toZ := executeEntityAnchorPosition(entity, anchor)
+						child := ctx
+						child.source.yaw, child.source.pitch = executeFacingRotation(fromX, fromY, fromZ, toX, toY, toZ)
+						next = append(next, child)
+					}
+				}
+				contexts = next
+				i += consumed
+				break
+			}
+			if i+3 >= len(tokens) {
+				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute facing <x> <y> <z> ..."))
+				return
+			}
+			for n := range contexts {
+				ctx := &contexts[n]
+				// 目标坐标仍相对来源脚部解析；只有视线原点受 anchored 影响。
+				toX, toY, toZ, err := parseCommandPositionFrom(ctx.source, tokens[i+1], tokens[i+2], tokens[i+3])
+				if err != nil {
+					actor.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+					return
+				}
+				fromX, fromY, fromZ := ctx.executeAnchorPosition()
+				ctx.source.yaw, ctx.source.pitch = executeFacingRotation(fromX, fromY, fromZ, toX, toY, toZ)
+			}
+			i += 4
+		case "in":
+			// 原版 execute in 只替换命令来源维度；坐标与 actor 保持不变。
+			// 选择器（distance/type/...）随后按 source.dim 过滤。
+			if i+1 >= len(tokens) {
+				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute in <维度> ..."))
+				return
+			}
+			dim, ok := world.ParseDimension(tokens[i+1])
+			if !ok {
+				actor.tryWrite(protocol.EncodeSystemChat("未知维度：" + tokens[i+1] + "（可用：overworld、the_nether、the_end）"))
+				return
+			}
+			for n := range contexts {
+				contexts[n].source.dim = dim
+			}
+			i += 2
 		default:
 			actor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("不支持的 execute 子命令：%s", tokens[i])))
 			return
@@ -311,7 +453,123 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 		}
 		return
 	}
+	if lastWasCondition {
+		// 原版允许 /execute if|unless ... 不带 run 结束：条件成立即成功，
+		// 不打印用法，也不执行任何命令。
+		return
+	}
 	actor.tryWrite(protocol.EncodeSystemChat("用法：/execute ... run <命令>"))
+}
+
+// isExecuteSubcommand 报告 token 是否是 execute 的链式子命令关键字。
+// facing entity 用它区分“省略锚点后紧跟下一个子命令”与非法锚点。
+func isExecuteSubcommand(text string) bool {
+	switch strings.ToLower(strings.TrimSpace(text)) {
+	case "run", "if", "unless", "store", "as", "at", "positioned", "rotated", "align", "anchored", "facing", "in":
+		return true
+	default:
+		return false
+	}
+}
+
+// parseExecuteAnchor 解析 /execute anchored 与 facing entity 的锚点参数。
+func parseExecuteAnchor(text string) (executeAnchor, bool) {
+	switch strings.ToLower(strings.TrimSpace(text)) {
+	case "feet":
+		return executeAnchorFeet, true
+	case "eyes":
+		return executeAnchorEyes, true
+	default:
+		return executeAnchorFeet, false
+	}
+}
+
+// parseExecuteAlignAxes 解析 /execute align 的轴集合。1.21.11 的原版
+// align 参数是 x/y/z 的 EnumSet：接受任意顺序并拒绝重复轴。
+func parseExecuteAlignAxes(text string) (floorX, floorY, floorZ bool, err error) {
+	text = strings.ToLower(strings.TrimSpace(text))
+	if text == "" {
+		return false, false, false, fmt.Errorf("align 轴不能为空")
+	}
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case 'x':
+			if floorX {
+				return false, false, false, fmt.Errorf("align 轴不能重复：%s", text)
+			}
+			floorX = true
+		case 'y':
+			if floorY {
+				return false, false, false, fmt.Errorf("align 轴不能重复：%s", text)
+			}
+			floorY = true
+		case 'z':
+			if floorZ {
+				return false, false, false, fmt.Errorf("align 轴不能重复：%s", text)
+			}
+			floorZ = true
+		default:
+			return false, false, false, fmt.Errorf("align 轴必须是 x、y、z 的组合：%s", text)
+		}
+	}
+	return floorX, floorY, floorZ, nil
+}
+
+// executeAnchorPosition 返回 facing 使用的视线原点。eyes 使用玩家当前
+// 姿态的眼睛高度（session.eyeHeight，站立 1.62，与原版 Avatar 一致）。
+func (ctx executeContext) executeAnchorPosition() (float64, float64, float64) {
+	if ctx.anchor == executeAnchorEyes && ctx.actor != nil {
+		return ctx.source.x, ctx.source.y + ctx.actor.eyeHeight(), ctx.source.z
+	}
+	return ctx.source.x, ctx.source.y, ctx.source.z
+}
+
+// executeEntityAnchorPosition 返回 facing entity 的目标点。原版按实体尺寸
+// 计算眼睛高度；gmcs 命令层没有统一尺寸表，玩家用当前姿态眼睛高度，
+// 生物用 mobEyeHeight（近似 1.5），末影龙用 dragonEyeHeight（6.0），
+// 其余非生物按脚部处理（近似）。
+func executeEntityAnchorPosition(entity commandEntity, anchor executeAnchor) (float64, float64, float64) {
+	if anchor != executeAnchorEyes {
+		return entity.x, entity.y, entity.z
+	}
+	y := entity.y
+	switch entity.kind {
+	case commandEntityPlayer:
+		if entity.player != nil {
+			y += entity.player.eyeHeight()
+		} else {
+			y += playerEyeHeight
+		}
+	case commandEntityMob:
+		y += mobEyeHeight
+	case commandEntityDragon:
+		y += dragonEyeHeight
+	}
+	return entity.x, y, entity.z
+}
+
+// executeFacingRotation 复刻原版 EntityAnchorArgument.Anchor.rotationTowards：
+// yaw = atan2(-dx, dz)（Minecraft 0 朝 +Z、90 朝 -X），
+// pitch = -atan2(dy, 水平距离)；yaw 归一化到 [-180, 180)，
+// 与原版 Mth.wrapDegrees 的取值范围一致。
+func executeFacingRotation(fromX, fromY, fromZ, toX, toY, toZ float64) (float32, float32) {
+	dx := toX - fromX
+	dy := toY - fromY
+	dz := toZ - fromZ
+	yaw := math.Atan2(-dx, dz) * 180 / math.Pi
+	pitch := -math.Atan2(dy, math.Hypot(dx, dz)) * 180 / math.Pi
+	return float32(executeWrapDegrees(yaw)), float32(pitch)
+}
+
+func executeWrapDegrees(value float64) float64 {
+	value = math.Mod(value, 360)
+	if value >= 180 {
+		value -= 360
+	}
+	if value < -180 {
+		value += 360
+	}
+	return value
 }
 
 // executeStoreValue 把当前可观测的命令结果转换为 store 数值。

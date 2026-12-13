@@ -180,18 +180,12 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 			m.FireTicks = mobFireBlockTicks
 		}
 	}
-	// 着火标志变化时同步（原版 Set Entity Data 索引 0 的 bit0）。
+	// 着火标志变化时同步（原版 Set Entity Data 索引 0 的 bit0）；
+	// 使用完整共享 flags 掩码，避免清掉发光/隐身位。
 	onFire := m.FireTicks > 0
 	if onFire != m.FireSynced {
 		m.FireSynced = onFire
-		var flags byte
-		if onFire {
-			flags |= 1
-		}
-		if m.Glowing {
-			flags |= 0x40
-		}
-		env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, flags))
+		env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)))
 	}
 	return env, len(env.packets) > 0
 }
@@ -206,7 +200,9 @@ func (s *Server) damageMob(m *mob, damage float32, damageTypeID int32, env *mobE
 // damageMobFrom 与 damageMob 相同，并记录攻击的生物实体（source 为 nil
 // 表示环境伤害）。调用方必须持有 entityMu。
 func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int32, env *mobEnvironment) bool {
-	if m == nil || m.Kind == mobMannequin || m.Invulnerable || m.HurtCooldown > 0 || m.Dead {
+	// Mannequin 继承 Avatar → LivingEntity，没有覆写 hurtServer/isInvulnerable；
+	// 火、岩浆、溺水、摔落、箭矢与 /damage 等来源都必须走普通伤害路径。
+	if m == nil || m.Invulnerable || m.HurtCooldown > 0 || m.Dead {
 		return false
 	}
 	// 睡觉中的狐狸被伤害唤醒（原版 Fox 受击后结束睡觉姿态）。
@@ -332,11 +328,7 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 		if m.FireSynced || m.FireTicks != 0 {
 			m.FireTicks = 0
 			m.FireSynced = false
-			var flags byte
-			if m.Glowing {
-				flags |= 0x40
-			}
-			env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, flags))
+			env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)))
 		}
 	}
 	return true

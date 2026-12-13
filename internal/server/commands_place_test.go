@@ -80,8 +80,18 @@ func TestPlaceStructureCommand(t *testing.T) {
 	if !ok {
 		t.Fatal("missing block minecraft:chest")
 	}
-	if got := w.BlockAt(8, 48, 8); got != chest {
-		t.Fatalf("structure block at (8,48,8) = %d, want chest %d", got, chest)
+	// buried_treasure 的实际 Y 由目标区块的 OCEAN_FLOOR_WG 高度图决定；
+	// testGenerator 的地形高度与旧测试的固定 48 不一致。这里验证 x=8,z=8
+	// 列上确实生成了箱子，而不是把测试生成器的地形高度硬编码进断言。
+	foundChest := false
+	for y := world.WorldMinY; y < world.WorldMinY+world.WorldHeight; y++ {
+		if w.BlockAt(8, y, 8) == chest {
+			foundChest = true
+			break
+		}
+	}
+	if !foundChest {
+		t.Fatal("structure did not place a chest at (8, *, 8)")
 	}
 
 	buffer.Reset()

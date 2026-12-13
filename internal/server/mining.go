@@ -244,6 +244,34 @@ func miningToolDamage(held item.Stack, state uint16) int32 {
 	return tool.DamagePerBlock
 }
 
+// awardMinedBlockStat 按原版 ServerPlayerGameMode.destroyBlock 的
+// Block.playerDestroy 路径累加 mined 统计：创造模式在 playerDestroy 之前
+// 返回，非创造模式只在 hasCorrectToolForDrops 成立时调用 playerDestroy。
+func (s *Server) awardMinedBlockStat(player *session, held item.Stack, state uint16) {
+	if player.gameModeID() == uint8(config.GameModeCreative) ||
+		!miningHasCorrectToolForDrops(state, held) {
+		return
+	}
+	if name, ok := s.blockNameOf(state); ok {
+		s.awardPlayerStat(player, scoreboardStatMined, name, 1)
+	}
+}
+
+// awardMiningToolUseStat 近似原版 ItemStack.mineBlock 的 used 统计：带
+// minecraft:tool 组件的物品在方块成功破坏后记一次使用。原版
+// ServerPlayerGameMode.destroyBlock 在创造模式提前返回，因此创造模式不记。
+func (s *Server) awardMiningToolUseStat(player *session, held item.Stack) {
+	if player.gameModeID() == uint8(config.GameModeCreative) {
+		return
+	}
+	if _, ok := registry.ItemTool(held.ItemID); !ok {
+		return
+	}
+	if name, ok := registry.ItemName(held.ItemID); ok {
+		s.awardPlayerStat(player, scoreboardStatUsed, name, 1)
+	}
+}
+
 // sendBlockCorrection 向玩家回发某位置的当前方块状态（原版破坏被拒绝时
 // 发送 ClientboundBlockUpdatePacket 纠正客户端预测）。
 func (s *session) sendBlockCorrection(x, y, z int) {
@@ -378,6 +406,10 @@ func (s *Server) destroyBlockByPlayer(player *session, held item.Stack, dim worl
 	if !removed {
 		return
 	}
+	// 原版 ServerPlayerGameMode.destroyBlock 在方块实际移除后按方块类型累加
+	// mined 统计（minecraft:mined.<block>）。
+	s.awardMinedBlockStat(player, held, state)
+	s.awardMiningToolUseStat(player, held)
 	// 蜂箱/蜂巢：破坏时释放方块实体里的蜜蜂（原版 BeehiveBlock.playerDestroy
 	// → BeehiveBlockEntity.emptyAllLivingFromHive）；精准采集时蜜蜂随方块
 	// 保留、不释放。必须在掉落分支前结算：创造模式也要释放（原版不看游戏
@@ -703,6 +735,8 @@ func (s *Server) completeDelayedDestroy(player *session, held item.Stack, dim wo
 	if !s.removeBlockAndBroadcast(dim, w, pos[0], pos[1], pos[2], state) {
 		return
 	}
+	s.awardMinedBlockStat(player, held, state)
+	s.awardMiningToolUseStat(player, held)
 	if player.gameModeID() == uint8(config.GameModeCreative) {
 		return
 	}

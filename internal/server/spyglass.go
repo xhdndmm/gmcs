@@ -25,18 +25,11 @@ import (
 // 状态”重新计算标志位，因此主手拉弓 + 副手望远镜这类组合不会互相覆盖。
 //
 // 近似与未验证项：原版是否还发送其它动作/姿态包未能确认（没有可对照的
-// 服务端源码），这里只做 living flags 的近似同步；进食也会置该标志位，
-// gmcs 尚未为进食广播 living flags。
+// 服务端源码），这里只做 living flags 的近似同步；进食/饮用与盾牌格挡在
+// use_item.go 中同样置该标志位，参见 entity_metadata.go 的索引/位常量。
 const (
 	// spyglassItemName 是望远镜物品名。
 	spyglassItemName = "minecraft:spyglass"
-	// entityMetadataLivingFlagsIndex 是 LivingEntity.DATA_LIVING_ENTITY_FLAGS
-	// 的实体元数据索引（Entity 的 0–7 之后为 LivingEntity 的第 8 项）。
-	entityMetadataLivingFlagsIndex uint8 = 8
-	// livingFlagUsingItemMainHand / livingFlagUsingItemOffhand 是 living flags
-	// 的使用中位（原版 LivingEntity.USING_ITEM_FLAG / OFFHAND_USING_ITEM_FLAG）。
-	livingFlagUsingItemMainHand byte = 0x01
-	livingFlagUsingItemOffhand  byte = 0x02
 	// spyglassUseSound / spyglassStopSound 是原版开始/结束使用望远镜的音效。
 	spyglassUseSound  = "minecraft:item.spyglass.use"
 	spyglassStopSound = "minecraft:item.spyglass.stop_using"
@@ -107,14 +100,21 @@ func (s *Server) broadcastLivingFlags(player *session, flags byte) {
 }
 
 // livingFlags 返回玩家当前所有“使用物品”状态对应的 living flags：
-// 望远镜 scoping、拉弓、弩蓄力与三叉戟蓄力都置对应手的 USING_ITEM 位。
-// 字段读取约定：scoping 受 useMu 保护（scopingState），其余三项只由读循环
-// 与测试在会话 goroutine 中访问，与 cancelUseItem 同一约定。
+// 望远镜 scoping、进食/饮用、拉弓、弩蓄力、三叉戟蓄力与盾牌格挡都置
+// 对应手的 USING_ITEM 位。
+// 字段读取约定：scoping/eating 受 useMu 保护，blocking 为原子字段；
+// 其余三项只由读循环与测试在会话 goroutine 中访问，与 cancelUseItem
+// 同一约定。
 func (s *session) livingFlags() byte {
 	flags := byte(0)
-	if slot, _, active := s.scopingState(); active {
-		flags |= livingFlagForSlot(slot)
+	s.useMu.Lock()
+	if s.scoping {
+		flags |= livingFlagForSlot(s.scopingSlot)
 	}
+	if s.eating {
+		flags |= livingFlagForSlot(s.eatingSlot)
+	}
+	s.useMu.Unlock()
 	if s.bowCharging {
 		flags |= livingFlagForSlot(s.bowSlot)
 	}
@@ -123,6 +123,9 @@ func (s *session) livingFlags() byte {
 	}
 	if s.tridentCharging {
 		flags |= livingFlagForSlot(s.tridentSlot)
+	}
+	if s.blocking.Load() {
+		flags |= livingFlagForSlot(int(s.blockSlot.Load()))
 	}
 	return flags
 }

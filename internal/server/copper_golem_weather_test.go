@@ -311,7 +311,7 @@ func TestOxidizedCopperGolemTurnsToStatue(t *testing.T) {
 	if !ok || name != copperGolemOxidizedStatueBlock {
 		t.Fatalf("雕像方块 = %q (ok=%v), want %s", name, ok, copperGolemOxidizedStatueBlock)
 	}
-	wantState, ok := copperGolemStatueState(90)
+	wantState, ok := copperGolemStatueState(90, pending.pose, false)
 	if !ok {
 		t.Fatal("缺少 oxidized 铜傀儡雕像状态")
 	}

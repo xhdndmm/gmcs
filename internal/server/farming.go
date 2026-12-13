@@ -1041,8 +1041,9 @@ func isStemBlockName(name string) bool {
 }
 
 // tryGrowStemFruit 实现原版 StemBlock.randomTick 在 age=7 时的结果分支：
-// 随机选一个水平方向，目标位置为空气且下方是耕地或 dirt 标签方块时，
-// 在该位置生成西瓜/南瓜。
+// 与 age<7 的增长共用同一套光照与 getGrowthSpeed 随机判定；判定通过后
+// 随机选一个水平方向，目标位置为空气且下方是耕地或 #minecraft:dirt 标签
+// 方块时，在该位置生成西瓜/南瓜。
 func (s *Server) tryGrowStemFruit(w *world.World, key containerKey, state uint16) (uint16, bool) {
 	age, ok := registry.BlockStateAge(state)
 	if !ok || age < 7 {
@@ -1061,6 +1062,15 @@ func (s *Server) tryGrowStemFruit(w *world.World, key containerKey, state uint16
 	default:
 		return 0, false
 	}
+	// 原版 StemBlock.randomTick 在 age=7 时仍要求 rawBrightness >= 9，并通过
+	// CropBlock.getGrowthSpeed 的 nextInt(25/speed+1) == 0 判定才会结果。
+	if cropLightLevel(w, key.x, key.y, key.z) < cropGrowthLight {
+		return 0, false
+	}
+	speed := s.cropGrowthSpeed(w, key.x, key.y, key.z, state)
+	if speed <= 0 || s.nextInt(int(float32(25.0)/speed)+1) != 0 {
+		return 0, false
+	}
 	directionIndex := s.nextInt(4)
 	direction := [4][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}[directionIndex]
 	x, z := key.x+direction[0], key.z+direction[1]
@@ -1068,7 +1078,10 @@ func (s *Server) tryGrowStemFruit(w *world.World, key containerKey, state uint16
 	if !w.ChunkLoaded(x, z) || w.BlockAtNoLoad(x, y, z) != world.AirBlock {
 		return 0, false
 	}
-	if !registry.BlockTagContains("minecraft:dirt", w.BlockAtNoLoad(x, y-1, z)) {
+	// 原版结果判定为 FARMLAND 或 #minecraft:dirt（BlockTags.DIRT 不含耕地，
+	// 因此必须显式接受耕地）。
+	support := w.BlockAtNoLoad(x, y-1, z)
+	if !isFarmlandState(support) && !registry.BlockTagContains("minecraft:dirt", support) {
 		return 0, false
 	}
 	fruit, ok := registry.BlockStateIDs[fruitName]
@@ -1272,9 +1285,10 @@ func (s *Server) tryBoneMeal(player *session, w *world.World, use protocol.UseIt
 }
 
 // applyBoneMeal 对一个方块应用骨粉；返回是否成功（是否消耗骨粉）。
-// 支持作物（CropBlock）、树苗（SaplingBlock，见 trees.go）与巨型蘑菇
-// （MushroomPlantBlock，见 mushrooms.go）；原版 NetherWartBlock 不是
-// BonemealableBlock。
+// 支持作物（CropBlock，可可豆按 CocoaBlock 每次只长一级）、树苗
+// （SaplingBlock，见 trees.go）、巨型蘑菇（MushroomPlantBlock，见
+// mushrooms.go）、竹子（BambooStalkBlock）以及垂泪藤/缠怨藤
+// （GrowingPlantHeadBlock）；原版 NetherWartBlock 不是 BonemealableBlock。
 func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
 	name, ok := s.blockNameOf(state)
 	if !ok {
@@ -1299,6 +1313,11 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	if name == mushroomBrownBlockName || name == mushroomRedBlockName {
 		return s.applyMushroomBoneMeal(w, dim, pos, name)
 	}
+	// 竹子不在 growableCropStateTable 中（见 bamboo.go），必须在通用作物
+	// 判定之前分派。
+	if name == bambooBlockName {
+		return s.applyBambooBoneMeal(w, dim, pos, state)
+	}
 	if name == netherWartBlockName || !isGrowableCropState(state) {
 		return false
 	}
@@ -1307,6 +1326,11 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	}
 	if name == sugarCaneBlockName {
 		return s.applySugarCaneBoneMeal(w, dim, pos, state)
+	}
+	// 垂泪藤/缠怨藤是 GrowingPlantHeadBlock 风格的尖端，骨粉沿生长方向
+	// 追加若干格（见 applyGrowingVinesBoneMeal）。
+	if name == weepingVinesBlockName || name == twistingVinesBlockName {
+		return s.applyGrowingVinesBoneMeal(w, dim, pos, state, name)
 	}
 	if name == sweetBerryBushName {
 		return s.applySweetBerryBoneMeal(w, dim, pos, state)
@@ -1319,7 +1343,12 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	if !ok || age >= maxAge {
 		return false // isValidBonemealTarget = !isMaxAge
 	}
-	newAge := age + 2 + s.nextInt(4) // Mth.nextInt(random, 2, 5)
+	// 原版 CocoaBlock.performBonemeal 只把 AGE 提升 1 级；其余 CropBlock
+	// 使用 getBonemealAgeIncrease = Mth.nextInt(random, 2, 5)。
+	newAge := age + 1
+	if name != cocoaBlockName {
+		newAge = age + 2 + s.nextInt(4)
+	}
 	if newAge > maxAge {
 		newAge = maxAge
 	}
@@ -1337,6 +1366,116 @@ func (s *Server) applyBoneMeal(w *world.World, dim world.Dimension, pos [3]int, 
 	}
 	if w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+	}
+	s.broadcastWorldEvent(dim, pos, boneMealGrowthEvent, 15)
+	s.playFarmSound(dim, pos[0], pos[1], pos[2], s.soundBoneMealUse, 1, 1)
+	return true
+}
+
+// 竹子骨粉（原版 BambooStalkBlock，1.21.11 混淆名 dyu）：
+//   - isValidBonemealTarget：整列高度 < MAX_HEIGHT（16），且顶格的 stage
+//     不是“停止生长”（stage=1）；
+//   - performBonemeal：追加 1 + nextInt(2) 格；每格追加前重新检查总高度
+//     < 16、顶格 stage != 1、顶格上方是空气，任一不满足就停止。
+//
+// gmcs 的竹子模板不跟踪 leaves 外观，只用默认状态向上追加，与
+// bambooRandomTick 的简化保持一致。bamboo.go 的随机刻仍沿用既有的 12 格
+// 近似上限，本常量只约束骨粉路径（原版 1.21.11 MAX_HEIGHT=16）。
+const bambooMaxHeight = 16
+
+// bambooStageOf 返回竹子状态的 stage（0=继续生长、1=停止生长）。竹子状态
+// 布局为 age(2)×leaves(3)×stage(2)，stage 是最内层属性。
+func bambooStageOf(state uint16) (int, bool) {
+	r, ok := registry.BlockStateRangeOf(state)
+	if !ok || r.Name != bambooBlockName || r.End-r.Start != 11 {
+		return 0, false
+	}
+	return int((state - r.Start) % 2), true
+}
+
+// bambooHeightAbove/bambooHeightBelow 返回点击位置上方/下方的连续竹子格数，
+// 最多统计到 bambooMaxHeight（超过上限时调用方只需要知道高度已满）。
+func bambooHeightAbove(w *world.World, x, y, z int) int {
+	height := 0
+	for height < bambooMaxHeight {
+		ny := y + height + 1
+		if _, ok := world.SectionIndex(ny); !ok {
+			break
+		}
+		if name, ok := registry.BlockNameByState(w.BlockAtNoLoad(x, ny, z)); !ok || name != bambooBlockName {
+			break
+		}
+		height++
+	}
+	return height
+}
+
+// bambooHeightBelow 返回点击位置下方的连续竹子格数，最多统计到
+// bambooMaxHeight。
+func bambooHeightBelow(w *world.World, x, y, z int) int {
+	height := 0
+	for height < bambooMaxHeight {
+		ny := y - height - 1
+		if _, ok := world.SectionIndex(ny); !ok {
+			break
+		}
+		if name, ok := registry.BlockNameByState(w.BlockAtNoLoad(x, ny, z)); !ok || name != bambooBlockName {
+			break
+		}
+		height++
+	}
+	return height
+}
+
+// applyBambooBoneMeal 对竹子使用骨粉：在整列顶端追加 1–2 格，总高度不超过
+// bambooMaxHeight。返回是否真的追加了方块（成功时由 applyBoneMeal 消耗骨粉）。
+func (s *Server) applyBambooBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
+	if w == nil {
+		return false
+	}
+	if _, ok := bambooAge(state); !ok {
+		return false
+	}
+	above := bambooHeightAbove(w, pos[0], pos[1], pos[2])
+	below := bambooHeightBelow(w, pos[0], pos[1], pos[2])
+	height := above + below + 1
+	if height >= bambooMaxHeight {
+		return false
+	}
+	topY := pos[1] + above
+	topState := w.BlockAtNoLoad(pos[0], topY, pos[2])
+	if stage, ok := bambooStageOf(topState); !ok || stage != 0 {
+		return false
+	}
+	base, ok := registry.BlockStateIDs[bambooBlockName]
+	if !ok {
+		return false
+	}
+	toGrow := 1 + s.nextInt(2)
+	grew := false
+	for i := 0; i < toGrow && height < bambooMaxHeight; i++ {
+		if stage, ok := bambooStageOf(topState); !ok || stage != 0 {
+			break
+		}
+		ny := topY + 1
+		if _, ok := world.SectionIndex(ny); !ok {
+			break
+		}
+		if w.BlockAtNoLoad(pos[0], ny, pos[2]) != world.AirBlock {
+			break
+		}
+		if !w.SetBlockLoaded(pos[0], ny, pos[2], base) {
+			break
+		}
+		s.registerCrop(dim, pos[0], ny, pos[2])
+		s.broadcastBlockUpdate(dim, pos[0], ny, pos[2], int32(base))
+		topY = ny
+		topState = base
+		height++
+		grew = true
+	}
+	if !grew {
+		return false
 	}
 	s.broadcastWorldEvent(dim, pos, boneMealGrowthEvent, 15)
 	s.playFarmSound(dim, pos[0], pos[1], pos[2], s.soundBoneMealUse, 1, 1)
@@ -1504,6 +1643,85 @@ func (s *Server) applyCaveVinesBoneMeal(w *world.World, dim world.Dimension, pos
 		changed = s.growCaveVines(w, dim, pos[0], pos[1], pos[2], age, berries)
 	}
 	if !changed {
+		return false
+	}
+	s.broadcastWorldEvent(dim, pos, boneMealGrowthEvent, 15)
+	s.playFarmSound(dim, pos[0], pos[1], pos[2], s.soundBoneMealUse, 1, 1)
+	return true
+}
+
+// growingVinesBoneMealBlocks 复刻原版 NetherVines.getBlocksToGrowWhenBonemealed：
+// 初始概率 1，每成功一格乘以 0.826，直到随机数不再小于当前概率。返回值至少
+// 为 1，期望约 6 格；实际生长还会受 age 上限与前方空气限制。
+func (s *Server) growingVinesBoneMealBlocks() int {
+	probability := 1.0
+	count := 0
+	for s.nextRandomFloat24() < probability {
+		count++
+		probability *= 0.826
+		if count >= growingVinesMaxAge {
+			break
+		}
+	}
+	return count
+}
+
+// applyGrowingVinesBoneMeal 对垂泪藤（向下）或缠怨藤（向上）尖端使用骨粉：
+// 原版 GrowingPlantHeadBlock.performBonemeal 沿生长方向把 age 逐格加 1
+// （上限 25），每一格都要求前方是空气；原尖端依次变成对应 *_vines_plant
+// 本体。成功追加至少一格时播放世界事件 1505 与骨粉音效。
+func (s *Server) applyGrowingVinesBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16, headName string) bool {
+	if w == nil {
+		return false
+	}
+	var (
+		bodyName string
+		dy       int
+	)
+	switch headName {
+	case weepingVinesBlockName:
+		bodyName, dy = weepingVinesPlantBlockName, -1
+	case twistingVinesBlockName:
+		bodyName, dy = twistingVinesPlantBlockName, 1
+	default:
+		return false
+	}
+	age, ok := growingVinesAgeOf(state, headName)
+	if !ok || age >= growingVinesMaxAge {
+		return false
+	}
+	body, ok := registry.BlockStateIDs[bodyName]
+	if !ok {
+		return false
+	}
+	x, y, z := pos[0], pos[1], pos[2]
+	blocksToGrow := s.growingVinesBoneMealBlocks()
+	grew := false
+	for i := 0; i < blocksToGrow && age < growingVinesMaxAge; i++ {
+		ny := y + dy
+		if _, ok := world.SectionIndex(ny); !ok {
+			break
+		}
+		if w.BlockAtNoLoad(x, ny, z) != world.AirBlock {
+			break
+		}
+		head, ok := growingVinesStateWithAge(headName, age+1)
+		if !ok {
+			break
+		}
+		if !w.SetBlockLoaded(x, ny, z, head) {
+			break
+		}
+		s.registerCrop(dim, x, ny, z)
+		s.broadcastBlockUpdate(dim, x, ny, z, int32(head))
+		if w.SetBlockLoaded(x, y, z, body) {
+			s.broadcastBlockUpdate(dim, x, y, z, int32(body))
+		}
+		y = ny
+		age++
+		grew = true
+	}
+	if !grew {
 		return false
 	}
 	s.broadcastWorldEvent(dim, pos, boneMealGrowthEvent, 15)

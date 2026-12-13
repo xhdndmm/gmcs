@@ -79,7 +79,7 @@ var commands = []commandSpec{
 	{Name: "loot", ArgName: "give|spawn", Level: 2, Node: "gmcs.command.loot"},
 	{Name: "time", ArgName: "value", Level: 2, Node: "gmcs.command.time"},
 	{Name: "weather", ArgName: "type", Level: 2, Node: "gmcs.command.weather"},
-	{Name: "difficulty", ArgName: "difficulty", Level: 2, Node: "gmcs.command.difficulty"},
+	{Name: "difficulty", ArgName: "difficulty", Executable: true, Level: 2, Node: "gmcs.command.difficulty"},
 	{Name: "worldborder", ArgName: "action", Level: 2, Node: "gmcs.command.worldborder"},
 	{Name: "gamerule", ArgName: "rule", Level: 2, Node: "gmcs.command.gamerule"},
 	{Name: "xp", ArgName: "amount", Level: 2, Node: "gmcs.command.xp"},
@@ -324,6 +324,12 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 			"当前有 %d/%d 名玩家在线：%s", len(names), s.config.MaxPlayers, strings.Join(names, ", "))))
 	case "seed":
+		// 原版 /seed 是无参数命令；多写的参数必须在解析阶段拒绝，
+		// 不能静默忽略后照常输出种子。
+		if len(fields) > 1 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/seed"))
+			return
+		}
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("世界种子：%d", s.config.WorldSeed)))
 	case "tellraw":
 		// tellraw 的 JSON 内含双引号；不能使用已去掉引号的 fields 拼接。
@@ -589,6 +595,10 @@ func (s *Server) handleGameRuleCommand(player *session, argument string) {
 // 目标支持玩家名与 @p/@a/@r/@s；坐标支持绝对、~ 相对与 ^ 局部坐标。
 func (s *Server) handleTeleportCommand(player *session, source commandSource, argument string) {
 	fields := strings.Fields(argument)
+	if len(fields) >= 7 && strings.EqualFold(fields[4], "facing") {
+		s.handleTeleportFacingCommand(player, source, fields)
+		return
+	}
 	switch len(fields) {
 	case 1:
 		destination, err := s.findCommandTargetFrom(player, source, fields[0])
@@ -626,7 +636,8 @@ func (s *Server) handleTeleportCommand(player *session, source commandSource, ar
 			return
 		}
 		x, y, z = s.clampTeleportPosition(x, y, z)
-		if err := player.teleportTo(source.dim, x, y, z, 0, 0); err != nil {
+		// 原版 /tp <location>：单目标形式把朝向重置为命令来源的朝向。
+		if err := player.teleportTo(source.dim, x, y, z, source.yaw, source.pitch); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("传送失败。"))
 		}
 	case 4:
@@ -642,7 +653,9 @@ func (s *Server) handleTeleportCommand(player *session, source commandSource, ar
 		}
 		x, y, z = s.clampTeleportPosition(x, y, z)
 		for _, target := range targets {
-			if err := s.teleportCommandEntity(target, target.dim, x, y, z, 0, 0); err != nil {
+			// 原版 /tp <targets> <location>：不改变每个目标的朝向；目标应传到
+			// 命令来源所在维度（/execute in 会改变 source.dim）。
+			if err := s.teleportCommandEntity(target, source.dim, x, y, z, target.yaw, target.pitch); err != nil {
 				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 				return
 			}
@@ -671,7 +684,7 @@ func (s *Server) handleTeleportCommand(player *session, source commandSource, ar
 		}
 		x, y, z = s.clampTeleportPosition(x, y, z)
 		for _, target := range targets {
-			if err := s.teleportCommandEntity(target, target.dim, x, y, z, yaw, pitch); err != nil {
+			if err := s.teleportCommandEntity(target, source.dim, x, y, z, yaw, pitch); err != nil {
 				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 				return
 			}
@@ -680,6 +693,68 @@ func (s *Server) handleTeleportCommand(player *session, source commandSource, ar
 	default:
 		player.tryWrite(protocol.EncodeSystemChat("用法：/tp <目标> [<目的地>|<x> <y> <z> [<yaw> <pitch>]]"))
 	}
+}
+
+// handleTeleportFacingCommand 实现 /tp <目标> <x> <y> <z> facing ...。
+// facing <facingLocation> 与 facing entity <实体> [eyes|feet] 都在传送后把
+// 目标朝向指定位置；facing entity 的锚点省略时与原版一致默认为 feet。
+func (s *Server) handleTeleportFacingCommand(player *session, source commandSource, fields []string) {
+	const usage = "用法：/tp <目标> <x> <y> <z> facing <x> <y> <z> | facing entity <实体> [eyes|feet]"
+	if len(fields) < 7 || len(fields) > 8 {
+		player.tryWrite(protocol.EncodeSystemChat(usage))
+		return
+	}
+	targets, err := s.resolveCommandEntitiesFrom(player, source, fields[0])
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+		return
+	}
+	x, y, z, err := parseCommandPositionFrom(source, fields[1], fields[2], fields[3])
+	if err != nil {
+		player.tryWrite(protocol.EncodeSystemChat("坐标无效：" + err.Error()))
+		return
+	}
+	x, y, z = s.clampTeleportPosition(x, y, z)
+	var toX, toY, toZ float64
+	if strings.EqualFold(fields[5], "entity") {
+		entities, resolveErr := s.resolveCommandEntitiesFrom(player, source, fields[6])
+		if resolveErr != nil {
+			player.tryWrite(protocol.EncodeSystemChat(resolveErr.Error()))
+			return
+		}
+		if len(entities) != 1 {
+			player.tryWrite(protocol.EncodeSystemChat("facing entity 必须匹配单个实体。"))
+			return
+		}
+		anchor := executeAnchorFeet
+		if len(fields) == 8 {
+			parsed, ok := parseExecuteAnchor(fields[7])
+			if !ok {
+				player.tryWrite(protocol.EncodeSystemChat("facing entity 的锚点必须是 eyes 或 feet：" + fields[7]))
+				return
+			}
+			anchor = parsed
+		}
+		toX, toY, toZ = executeEntityAnchorPosition(entities[0], anchor)
+	} else {
+		if len(fields) != 8 {
+			player.tryWrite(protocol.EncodeSystemChat(usage))
+			return
+		}
+		toX, toY, toZ, err = parseCommandPositionFrom(source, fields[5], fields[6], fields[7])
+		if err != nil {
+			player.tryWrite(protocol.EncodeSystemChat("朝向坐标无效：" + err.Error()))
+			return
+		}
+	}
+	yaw, pitch := executeFacingRotation(x, y, z, toX, toY, toZ)
+	for _, target := range targets {
+		if err := s.teleportCommandEntity(target, source.dim, x, y, z, yaw, pitch); err != nil {
+			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
+			return
+		}
+	}
+	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %d 个实体传送到 (%.2f, %.2f, %.2f)", len(targets), x, y, z)))
 }
 
 // parseCommandRotation 解析 yaw（axis=0）或 pitch（axis=1），支持 ~ 相对值。
@@ -722,11 +797,7 @@ func parseCommandRotationFrom(source commandSource, text string, axis int) (floa
 
 // clampTeleportPosition 应用世界边界与高度范围限制。
 func (s *Server) clampTeleportPosition(x, y, z float64) (float64, float64, float64) {
-	if !s.insideBorder(x, z) {
-		centerX, centerZ, half := s.worldBorderSnapshot()
-		x = math.Max(centerX-half, math.Min(centerX+half, x))
-		z = math.Max(centerZ-half, math.Min(centerZ+half, z))
-	}
+	x, z = s.clampToWorldBorder(x, z)
 	y = math.Max(float64(world.WorldMinY), math.Min(float64(world.WorldMinY+world.WorldHeight-2), y))
 	return x, y, z
 }
@@ -954,7 +1025,10 @@ func (s *Server) handleTimeCommand(player *session, argument string) {
 			player.tryWrite(protocol.EncodeSystemChat("时间值无效。"))
 			return
 		}
-		s.worldAge.Add(parsed)
+		if !s.addWorldTime(parsed) {
+			player.tryWrite(protocol.EncodeSystemChat("时间值无效。"))
+			return
+		}
 		s.broadcastTime()
 	default:
 		player.tryWrite(protocol.EncodeSystemChat("用法：/time set … | /time add <tick> | /time query"))
@@ -1002,8 +1076,18 @@ func parseTicksArgument(text string, bareUnitTicks int64, allowNegative bool, ma
 	if err != nil {
 		return 0, err
 	}
+	// 双重负号（如 --5s）会在剥离第一个符号后留下负值，
+	// 绝不能把它当成正值接受。
+	if value < 0 {
+		return 0, fmt.Errorf("时长数值无效")
+	}
 	if maxTicks > 0 && value > maxTicks/unitTicks {
 		value = maxTicks / unitTicks
+	}
+	// /time 没有 maxTicks 限制，必须先拦截乘法溢出；否则
+	// 9223372036854775807d 会回绕成负数并把世界时间倒推。
+	if value > math.MaxInt64/unitTicks {
+		return 0, fmt.Errorf("时长过大")
 	}
 	return sign * value * unitTicks, nil
 }
@@ -1024,6 +1108,14 @@ func (s *Server) handleWeatherCommand(player *session, argument string) {
 	}
 	// 方言与原版一致：省略时长时按当前状态的不利区间随机取值；
 	// 时长支持裸数字（秒）与 t/s/d 后缀（tick/秒/天）。
+	// 先校验天气字面量再解析时长：原版 Brigadier 在读取 duration 之前
+	// 已经匹配字面量，因此未知类型必须优先报错。
+	switch fields[0] {
+	case "clear", "rain", "thunder":
+	default:
+		player.tryWrite(protocol.EncodeSystemChat("未知天气类型：" + fields[0]))
+		return
+	}
 	var ticks int32 = -1
 	if len(fields) == 2 {
 		parsed, err := parseDurationTicks(fields[1])
@@ -1049,9 +1141,6 @@ func (s *Server) handleWeatherCommand(player *session, argument string) {
 			ticks = int32(s.weatherUniform(weatherThunderTimeThunderingMin, weatherThunderTimeThunderingMax))
 		}
 		s.setWeatherParameters(0, ticks, true, true)
-	default:
-		player.tryWrite(protocol.EncodeSystemChat("未知天气类型：" + fields[0]))
-		return
 	}
 	slog.Info("weather changed", "name", player.name, "type", fields[0], "ticks", ticks)
 	player.tryWrite(protocol.EncodeSystemChat("已将天气设置为 " + fields[0]))
@@ -1322,6 +1411,24 @@ func (s *Server) handleDimensionCommand(player *session, argument string) {
 	}
 }
 
+// addWorldTime 原子推进世界时间；加法会越过 int64 边界时返回 false，
+// 避免 atomic.Int64 回绕把世界时间倒推。
+func (s *Server) addWorldTime(delta int64) bool {
+	for {
+		age := s.worldAge.Load()
+		next := age + delta
+		if delta > 0 && next < age {
+			return false
+		}
+		if delta < 0 && next > age {
+			return false
+		}
+		if s.worldAge.CompareAndSwap(age, next) {
+			return true
+		}
+	}
+}
+
 // setWorldTime 把世界时间调整为指定时刻（保留天数）。
 func (s *Server) setWorldTime(dayTime int64) {
 	age := s.worldAge.Load()
@@ -1420,11 +1527,11 @@ var commandDescriptions = map[string]string{
 	"ban-ip":        "/ban-ip <IP|玩家> [原因] — 封禁 IP",
 	"pardon-ip":     "/pardon-ip <IP> — 解除 IP 封禁",
 	"dimension":     "/dimension <overworld|the_nether|the_end> — 切换维度",
-	"execute":       "/execute as|at|positioned|rotated|store ... run <命令> — 改变命令来源后执行，store 可把结果写入记分板",
+	"execute":       "/execute as|at|positioned|rotated|align|anchored|facing|in|if|unless|store ... run <命令> — 改变命令来源后执行，store 可把结果写入记分板",
 	"function":      "/function <命名空间:路径>|#<命名空间:标签> — 执行数据包函数或函数标签",
 	"schedule":      "/schedule function <命名空间:路径>|#<命名空间:标签> <时间> | /schedule clear <目标> — 安排/清除延迟执行的函数（时间支持 t/s/d）",
 	"advancement":   "/advancement grant|revoke <目标> <进度> [only <条件>] — 授予/清除进度（仅服务端进度，暂不下发进度数据包）",
-	"attribute":     "/attribute <目标> <属性> get | base get|set <值> | modifier add|remove|value get ... — 查看/修改玩家属性（修改会通过 Update Attributes 同步给客户端）",
+	"attribute":     "/attribute <目标> <属性> get | base get|set <值> | modifier add|remove|value get ... — 查看/修改玩家属性（修饰符操作名兼容 1.21.11 的 add_value 等写法，修改会通过 Update Attributes 同步给客户端）",
 	"data":          "/data get|merge|modify|remove entity|block ... — 读取或修改实体/方块实体数据",
 	"locate":        "/locate biome <群系> — 查找附近群系",
 	"tag":           "/tag <目标> add|remove|list [标签] — 管理实体标签",
@@ -1542,6 +1649,12 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		names := append([]string{}, playerNames()...)
 		return append(names, "@a", "@e", "@p", "@r", "@s")
 	}
+	// playerTargetNames 只提供玩家目标：原版 EntityArgument.players()
+	// 不接受 @e，@e 会解析到非玩家实体。
+	playerTargetNames := func() []string {
+		names := append([]string{}, playerNames()...)
+		return append(names, "@a", "@p", "@r", "@s")
+	}
 	strip := func(names []string) []string {
 		out := make([]string, 0, len(names))
 		for _, name := range names {
@@ -1608,7 +1721,7 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		}
 	case "execute":
 		if current == 0 {
-			return word("as", "at", "positioned", "rotated", "if", "unless", "run")
+			return word("as", "at", "positioned", "rotated", "align", "anchored", "facing", "in", "if", "unless", "store", "run")
 		}
 		if current == 1 {
 			if strings.EqualFold(args[0], "as") || strings.EqualFold(args[0], "at") {
@@ -1617,16 +1730,36 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 			if strings.EqualFold(args[0], "if") || strings.EqualFold(args[0], "unless") {
 				return word("block", "entity", "score", "data")
 			}
+			if strings.EqualFold(args[0], "align") {
+				return word("x", "xy", "xyz", "xz", "y", "yz", "z")
+			}
+			if strings.EqualFold(args[0], "anchored") {
+				return word("eyes", "feet")
+			}
+			if strings.EqualFold(args[0], "facing") {
+				return word("entity")
+			}
+			if strings.EqualFold(args[0], "in") {
+				return strip(dimensionNames())
+			}
 		}
 		if current == 2 && (strings.EqualFold(args[0], "if") || strings.EqualFold(args[0], "unless")) && strings.EqualFold(args[1], "data") {
 			return word("entity", "block")
+		}
+		if current == 2 && strings.EqualFold(args[0], "facing") && strings.EqualFold(args[1], "entity") {
+			return targetNames()
+		}
+		if current == 3 && strings.EqualFold(args[0], "facing") && strings.EqualFold(args[1], "entity") {
+			return word("eyes", "feet")
 		}
 	case "gamemode":
 		if current == 0 {
 			return gameModeNames
 		}
-		if current == 1 {
-			return targetNames()
+		// 以空格结尾时 args 会多出一个空项，目标补全落在 current==2；
+		// 与 /item 等命令的既有处理保持一致。
+		if current == 1 || (current == 2 && args[1] == "") {
+			return playerTargetNames()
 		}
 	case "attribute":
 		switch current {
@@ -1650,7 +1783,7 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 				}
 			case 7:
 				if strings.EqualFold(args[3], "add") {
-					return word("add", "multiply_base", "multiply_total")
+					return word("add", "add_multiplied_base", "add_multiplied_total", "add_value", "multiply_base", "multiply_total")
 				}
 			}
 		}
@@ -1824,7 +1957,9 @@ func (s *Server) argumentSuggestions(player *session, command string, args []str
 		if current == 0 {
 			return word("set", "add", "query")
 		}
-		if current == 1 {
+		// /time set 与 /time query 后跟空格时 current 会多进一位，
+		// 两种位置都要给出子参数补全。
+		if current == 1 || (current == 2 && args[1] == "") {
 			switch strings.ToLower(args[0]) {
 			case "set":
 				return word("day", "night", "noon", "midnight")

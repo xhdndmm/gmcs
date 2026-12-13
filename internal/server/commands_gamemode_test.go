@@ -28,6 +28,13 @@ func TestChangeGameModePacketNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectPlayPacket(t, conn, protocol.PlayPacketIDGameEvent)
+	abilities := expectPlayPacket(t, conn, protocol.PlayPacketIDPlayerAbilities)
+	abilityID, abilityOffset, err := protocol.DecodeVarInt(abilities)
+	if err != nil || abilityID != protocol.PlayPacketIDPlayerAbilities ||
+		abilityOffset >= len(abilities) || abilities[abilityOffset] != 0x0F ||
+		len(abilities)-abilityOffset != 9 {
+		t.Fatalf("creative abilities packet = % x (id=%#x err=%v), want flags 0x0F + 2 floats", abilities, abilityID, err)
+	}
 	deadline := time.Now().Add(5 * time.Second)
 	for player.gameModeID() != uint8(config.GameModeCreative) {
 		if time.Now().After(deadline) {

@@ -24,6 +24,8 @@ package world
 import (
 	"math"
 	"sync"
+
+	"gmcs/internal/registry"
 )
 
 // PathNode 是寻路中的一个格子位置（Y 为脚部坐标）。
@@ -31,6 +33,11 @@ type PathNode struct{ X, Y, Z int }
 
 // PathGrid 报告列 (x, z) 是否可行走；可行走时返回脚部 Y。
 type PathGrid func(x, z int) (feetY int, ok bool)
+
+// PathOpenable 报告列 (x, z) 是否需要先打开门/栅栏门才能通过。
+// FindPathWithOpenables 会为进入这类列追加 PathLimits.OpenableCost；
+// nil 表示所有列都无需开门。
+type PathOpenable func(x, z int) bool
 
 // SurfacePathGrid 返回基于世界高度列缓存的行走网格：
 // 列顶为固体（非空气、非水）且不是水/岩浆时可行走，脚部 = 顶部固体 + 1。
@@ -48,6 +55,30 @@ func SurfacePathGrid(w *World) PathGrid {
 	}
 }
 
+// SurfaceSwimPathGrid 返回两栖生物（原版使用 AmphibiousPathNavigation 的
+// 生物，如青蛙/海龟）的水陆通用行走网格：除地表网格的可走列外，水面列也
+// 可通行，脚部取最上层水方块的上一格（贴水面移动）。
+// 近似：gmcs 的生物脚部高度只有整数，且没有浮力，因此两栖生物在水面高度
+// 移动而不是像原版那样贴水面游泳；水与陆地的步进代价也相同（原版
+// WaterBoundPathNavigation 会区分水中节点）。
+// 水面高度必须与服务端 mobGroundY 的两栖规则一致，否则浅水可走、深水被
+// 湖底落差困住。
+func SurfaceSwimPathGrid(w *World) PathGrid {
+	return func(x, z int) (int, bool) {
+		column, ok := w.ColumnAt(x, z)
+		if !ok || !column.HasTop || !column.HasSolid {
+			return 0, false
+		}
+		if registry.IsLavaState(column.TopState) {
+			return 0, false
+		}
+		if registry.IsWaterState(column.TopState) {
+			return column.TopY + 1, true
+		}
+		return column.SolidY + 1, true
+	}
+}
+
 // PathLimits 限制一次寻路的规模与允许的落差。
 type PathLimits struct {
 	// MaxNodes 是最大扩展节点数（超出返回 nil）。
@@ -58,11 +89,21 @@ type PathLimits struct {
 	MaxStepUp int
 	// MaxFall 是相邻列允许的最大下落格数。
 	MaxFall int
+	// OpenableCost 是进入 PathOpenable 报告为 true 的列（需要开门的列）时
+	// 追加的代价，单位为“步”。<= 0 表示不惩罚开门路线。
+	OpenableCost float64
 }
 
-// DefaultPathLimits 返回常用限制（512 节点、48 格、上跳 1、下落 3）。
+// pathOpenableCost 是开门路线的默认额外代价。
+// 原版依据（近似）：原版 WalkNodeEvaluator 的移动代价不区分门；开门需要
+// 生物贴到门边并等门打开（约 6 tick），即使走门更短也会明显慢于绕行。
+// gmcs 用固定 2 步代价近似这段停顿，让能开门的生物优先选择不用开门的
+// 绕行路线。这是近似，不是原版代价函数。
+const pathOpenableCost = 2.0
+
+// DefaultPathLimits 返回常用限制（512 节点、48 格、上跳 1、下落 3、开门 +2）。
 func DefaultPathLimits() PathLimits {
-	return PathLimits{MaxNodes: 512, MaxRange: 48, MaxStepUp: 1, MaxFall: 3}
+	return PathLimits{MaxNodes: 512, MaxRange: 48, MaxStepUp: 1, MaxFall: 3, OpenableCost: pathOpenableCost}
 }
 
 // pathSlot 是哈希表中的一个格子状态。
@@ -253,15 +294,23 @@ func pathHeuristic(n, goal PathNode) float64 {
 	return d - 1
 }
 
-// pathStepCost 是相邻列移动的代价：对角移动按 √2，上坡 +0.4/格、
-// 下坡 +0.1/格。
+// pathJumpCost 是上跳一格（需要起跳）的额外代价。
+// 原版依据（近似）：原版 WalkNodeEvaluator 的移动代价只用节点间距离，并不
+// 显式惩罚跳跃；但生物跳上一格要经过约 10 tick 的起跳与滞空（跳跃初速度
+// 0.42、重力 0.08），而水平走一格约 5 tick，因此原版生物实际上明显倾向于
+// 绕行而不是反复起跳。gmcs 用显式额外代价近似这个时间差，避免路径贴着地形
+// 边缘连续上跳。这是近似，不是原版代价函数。
+const pathJumpCost = 1.0
+
+// pathStepCost 是相邻列移动的代价：对角移动按 √2，上跳 +pathJumpCost 且
+// 每格 +0.4，下落每格 +0.1。
 func pathStepCost(dy int, diagonal bool) float64 {
 	cost := 1.0
 	if diagonal {
 		cost = math.Sqrt2
 	}
 	if dy > 0 {
-		cost += 0.4 * float64(dy)
+		cost += pathJumpCost + 0.4*float64(dy)
 	} else if dy < 0 {
 		cost += 0.1 * float64(-dy)
 	}
@@ -295,6 +344,14 @@ func pathArrived(n, goal PathNode) bool {
 // 返回不含起点的节点序列（最后一项为终点/相邻点）；起点已到达时返回
 // 非 nil 空序列；无路径或超限返回 nil。
 func FindPath(grid PathGrid, from, goal PathNode, limits PathLimits) []PathNode {
+	return FindPathWithOpenables(grid, nil, from, goal, limits)
+}
+
+// FindPathWithOpenables 与 FindPath 相同，但进入 openable 报告为 true 的列
+// 时追加 limits.OpenableCost 代价，用于让生物比较“绕行”与“开门通过”。
+// 追加代价只抬高实际 g 值、不改变启发式，因此启发式仍然可采纳，搜索仍
+// 返回该代价模型下的最短路。
+func FindPathWithOpenables(grid PathGrid, openable PathOpenable, from, goal PathNode, limits PathLimits) []PathNode {
 	if limits.MaxNodes <= 0 {
 		limits.MaxNodes = 512
 	}
@@ -379,7 +436,11 @@ func FindPath(grid PathGrid, from, goal PathNode, limits PathLimits) []PathNode 
 			if dy > limits.MaxStepUp || dy < -limits.MaxFall {
 				continue
 			}
-			g := state.g + pathStepCost(dy, diagonal)
+			cost := pathStepCost(dy, diagonal)
+			if openable != nil && limits.OpenableCost > 0 && openable(nx, nz) {
+				cost += limits.OpenableCost
+			}
+			g := state.g + cost
 			if nextState.closed || nextState.g <= g {
 				continue
 			}

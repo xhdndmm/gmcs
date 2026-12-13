@@ -18,7 +18,8 @@ import (
 // 合成系统：玩家物品栏 2×2 合成格与工作台 3×3 合成格。
 //
 // 结果槽（槽位 0）始终由合成格内容实时计算（registry.MatchCrafting），
-// 不参与普通取放；取走产物时消耗 1 个每个占用格的原料。支持：
+// 不参与普通取放；取走产物时消耗 1 个每个占用格的原料，容器类原料按
+// 原版 craftRemainder 留下空容器（如蛋糕的奶桶 → 空桶）。支持：
 //   - 单击取走一次合成（左/右键语义一致：整组产物合并到光标）；
 //   - Shift 取走（尽可能多次合成并放入背包，放不下为止）；
 //   - Q 丢弃（合成一次并沿视线抛出）。
@@ -243,6 +244,20 @@ func craftingResultOfGrid(grid []item.Stack, width int) item.Stack {
 		return item.Empty()
 	}
 	stack := item.Stack{ItemID: result.ItemID, Count: result.Count}
+	// crafting_transmute（染色 bundle/潜影盒）：原版 TransmuteRecipe.assemble
+	// 把输入物品的数据组件复制到结果，只替换物品与数量；否则潜影盒内容与
+	// 自定义名会丢失（原版染色不会清空盒子）。
+	if result.TransmuteInput != 0 {
+		for _, source := range grid {
+			if source.ItemID != result.TransmuteInput {
+				continue
+			}
+			stack = source
+			stack.ItemID = result.ItemID
+			stack.Count = result.Count
+			break
+		}
+	}
 	// 可疑炖菜：原版配方结果内嵌 effects 组件（效果 ID + 持续时间）。
 	if len(result.StewEffects) > 0 {
 		effects := make([]item.StewEffect, 0, len(result.StewEffects))
@@ -343,18 +358,43 @@ func tippedArrowCraftingResult(grid, working []item.Stack, width int) (item.Stac
 	return item.Stack{ItemID: tippedID, Count: 8, PotionID: center.PotionID}, true
 }
 
-// consumeGrid 消耗一轮原料（每个占用格 −1）。
+// consumeGrid 消耗一轮原料（每个占用格 −1），并处理容器类原料的剩余物
+// （原版 Item.Properties#craftRemainder）：原料格消耗后为空时剩余物留在原格；
+// 原料格仍有余量时剩余物放入玩家物品栏，放不下则沿视线抛出。
 func (b craftSlotBacking) consumeGrid(working []item.Stack) {
 	grid := b.gridWithWorking(working)
-	consumeCraftingGrid(grid)
+	spilled := consumeCraftingGridWithRemainders(grid)
+	for _, remainder := range spilled {
+		placed := false
+		for _, area := range b.invRanges() {
+			if mergeIntoArea(b, working, remainder, area[0], area[1]).IsEmpty() {
+				placed = true
+				break
+			}
+		}
+		if !placed && b.player != nil && b.player.server != nil {
+			b.player.server.dropFromContainer(b.player, remainder)
+		}
+	}
 	for i := range grid {
 		working[1+i] = grid[i]
 	}
 }
 
-// consumeCraftingGrid 消耗一轮原料：特殊配方按其每格消耗数量（-1 表示整栈），
-// 其余配方每个占用格消耗 1 个（数量归零后清空）。
+// consumeCraftingGrid 消耗一轮原料，丢弃无法放回原料格的剩余物。
+// 合成器使用此入口（其槽位由方块实体权威持有，剩余物处理不属于本函数）。
 func consumeCraftingGrid(grid []item.Stack) {
+	consumeCraftingGridWithRemainders(grid)
+}
+
+// consumeCraftingGridWithRemainders 消耗一轮原料：特殊配方按其每格消耗数量
+// （-1 表示整栈），其余配方每个占用格消耗 1 个（数量归零后清空）。
+//
+// 普通配方消耗的容器类物品（水/岩浆/牛奶/细雪桶、蜂蜜瓶、龙息）按原版
+// craftRemainder 留下空桶/玻璃瓶：原料格清空时直接写回该格，否则作为
+// 溢出剩余物返回，由调用方放入玩家物品栏或掉落。特殊配方当前没有注册
+// craftRemainder 的原料，因此不处理剩余物（与原版配方表一致）。
+func consumeCraftingGridWithRemainders(grid []item.Stack) []item.Stack {
 	if recipe, ok := specialCrafting(grid); ok {
 		for i, amount := range recipe.consume {
 			if i >= len(grid) {
@@ -371,19 +411,59 @@ func consumeCraftingGrid(grid []item.Stack) {
 			}
 			grid[i] = stack
 		}
-		return
+		return nil
 	}
+	var spilled []item.Stack
 	for i := range grid {
 		stack := grid[i]
 		if stack.IsEmpty() {
 			continue
 		}
+		itemID := stack.ItemID
 		stack.Count--
 		if stack.Count <= 0 {
 			stack = item.Empty()
 		}
+		if remainderID, ok := craftingRemainderID(itemID); ok {
+			remainder := item.Stack{ItemID: remainderID, Count: 1}
+			if stack.IsEmpty() {
+				stack = remainder
+			} else {
+				spilled = append(spilled, remainder)
+			}
+		}
 		grid[i] = stack
 	}
+	return spilled
+}
+
+// craftingRemainderIDs 是物品 → 合成剩余物的静态表（原版
+// Item.Properties#craftRemainder；1.21.11）。注册表生成数据不含该属性，
+// 这里按原版物品表维护：四类桶留下空桶，蜂蜜瓶/龙息留下玻璃瓶。
+var craftingRemainderIDs = sync.OnceValue(func() map[int32]int32 {
+	bucket, _ := registry.ItemID("minecraft:bucket")
+	glassBottle, _ := registry.ItemID("minecraft:glass_bottle")
+	out := make(map[int32]int32, 6)
+	add := func(name string, remainder int32) {
+		id, err := registry.ItemID(name)
+		if err != nil || id <= 0 || remainder <= 0 {
+			return
+		}
+		out[id] = remainder
+	}
+	add("minecraft:water_bucket", bucket)
+	add("minecraft:lava_bucket", bucket)
+	add("minecraft:milk_bucket", bucket)
+	add("minecraft:powder_snow_bucket", bucket)
+	add("minecraft:honey_bottle", glassBottle)
+	add("minecraft:dragon_breath", glassBottle)
+	return out
+})
+
+// craftingRemainderID 返回物品合成消耗后的剩余物（无则 ok=false）。
+func craftingRemainderID(itemID int32) (int32, bool) {
+	id, ok := craftingRemainderIDs()[itemID]
+	return id, ok
 }
 
 // invRange 返回玩家槽位区的起止（结果槽快速移动用；原版 move(9,45,true)
@@ -418,6 +498,17 @@ func fitsInArea(working []item.Stack, start, end int, stack item.Stack) bool {
 	return false
 }
 
+// awardCraftScoreboardStats 按原版 ResultSlot.checkTakeAchievements 累加
+// crafted 统计（minecraft:crafted.<item>）：取走 n 个产物增加 n 分。
+func (s *Server) awardCraftScoreboardStats(player *session, result item.Stack) {
+	if player == nil || result.IsEmpty() {
+		return
+	}
+	if name, ok := registry.ItemName(result.ItemID); ok {
+		s.awardPlayerStat(player, scoreboardStatCrafted, name, result.Count)
+	}
+}
+
 // craftResultClick 处理结果槽点击（取走合成产物），返回新的光标。
 func (s *Server) craftResultClick(player *session, b craftSlotBacking, working []item.Stack, cursor item.Stack, click protocol.ContainerClick) item.Stack {
 	switch click.Mode {
@@ -429,9 +520,11 @@ func (s *Server) craftResultClick(player *session, b craftSlotBacking, working [
 		switch {
 		case cursor.IsEmpty():
 			b.consumeGrid(working)
+			s.awardCraftScoreboardStats(player, result)
 			return result
 		case cursor.ItemID == result.ItemID && cursor.SameKind(result) && cursor.Count+result.Count <= cursor.MaxStack():
 			b.consumeGrid(working)
+			s.awardCraftScoreboardStats(player, result)
 			cursor.Count += result.Count
 			return cursor
 		}
@@ -451,12 +544,14 @@ func (s *Server) craftResultClick(player *session, b craftSlotBacking, working [
 			}
 			quickMoveArea(b, working, result, start, end, true)
 			b.consumeGrid(working)
+			s.awardCraftScoreboardStats(player, result)
 		}
 		return cursor
 	case protocol.ClickModeThrow:
 		result := b.resultOf(working)
 		if !result.IsEmpty() {
 			b.consumeGrid(working)
+			s.awardCraftScoreboardStats(player, result)
 			s.dropFromContainer(player, result)
 		}
 		return cursor

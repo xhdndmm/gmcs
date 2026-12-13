@@ -12,6 +12,7 @@ import (
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -149,6 +150,68 @@ func TestSpectatorMovesThroughBlocks(t *testing.T) {
 	gotX, _, gotZ, _, _ := player.playerPosition()
 	if math.Abs(gotX-targetX) > 1e-6 || math.Abs(gotZ-targetZ) > 1e-6 {
 		t.Fatalf("旁观者移动被拒绝：(%v,%v) want (%v,%v)", gotX, gotZ, targetX, targetZ)
+	}
+}
+
+// TestSpectatorIgnoresSneakEdgeClamp 验证旁观者按住潜行键时也不会被
+// sneakClamp 钳制在方块边缘，可以继续进入/穿过方块。
+func TestSpectatorIgnoresSneakEdgeClamp(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "GhostSneak")
+	player := findSession(t, instance, "GhostSneak")
+
+	x, y, z, _, _ := player.playerPosition()
+	baseX, baseY, baseZ := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	flattenTestArea(instance, baseX, baseY, baseZ, 4)
+	// 与 TestSpectatorMovesThroughBlocks 相同的埋入石头目标；额外按潜行键，
+	// 旧代码的 sneakClamp 会拒绝离开支撑面/进入无支撑方块。
+	for dy := 0; dy <= 1; dy++ {
+		instance.testWorld().SetBlock(baseX+1, baseY+dy, baseZ, world.StoneBlock)
+	}
+	player.setGameMode(uint8(config.GameModeSpectator))
+	player.sneaking = true
+	targetX, targetZ := float64(baseX+1)+0.5, float64(baseZ)+0.5
+	sendPlayerPosition(t, conn, targetX, float64(baseY), targetZ, false)
+	processBarrier(t, conn)
+	gotX, _, gotZ, _, _ := player.playerPosition()
+	if math.Abs(gotX-targetX) > 1e-6 || math.Abs(gotZ-targetZ) > 1e-6 {
+		t.Fatalf("旁观者潜行移动被钳制：(%v,%v) want (%v,%v)", gotX, gotZ, targetX, targetZ)
+	}
+}
+
+// TestEndPortalFrameTopDoesNotStickPlayer 回归：末地传送门框架碰撞盒高度
+// 是 13/16，不是 15/16。玩家站在框架顶端（脚底 y+13/16）时，水平移动不能
+// 被 positionClear 误判为嵌入方块而反复回拉。
+func TestEndPortalFrameTopDoesNotStickPlayer(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "FrameStand")
+	player := findSession(t, instance, "FrameStand")
+
+	x, y, z, _, _ := player.playerPosition()
+	baseX, baseY, baseZ := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+	flattenTestArea(instance, baseX, baseY, baseZ, 4)
+	frame, ok := registry.BlockStateWithProps("minecraft:end_portal_frame",
+		map[string]string{"facing": "north", "eye": "false"})
+	if !ok {
+		t.Fatal("缺少 end_portal_frame 状态")
+	}
+	instance.testWorld().SetBlock(baseX, baseY, baseZ, frame)
+	// 客户端站在 13/16 高的框架顶面；旧 15/16 形状会在这个高度开始
+	// 与玩家碰撞盒相交，后续水平移动全部被回拉。
+	standY := float64(baseY) + 13.0/16.0
+	player.setPlayerPosition(float64(baseX)+0.5, standY, float64(baseZ)+0.5, 0, 0)
+	targetX := float64(baseX) + 0.7
+	sendPlayerPosition(t, conn, targetX, standY, float64(baseZ)+0.5, false)
+	processBarrier(t, conn)
+	gotX, gotY, gotZ, _, _ := player.playerPosition()
+	if math.Abs(gotX-targetX) > 1e-6 || math.Abs(gotY-standY) > 1e-6 ||
+		math.Abs(gotZ-(float64(baseZ)+0.5)) > 1e-6 {
+		t.Fatalf("站在末地框架顶面移动被拒绝：got=(%.4f,%.4f,%.4f), want=(%.4f,%.4f,%.4f)",
+			gotX, gotY, gotZ, targetX, standY, float64(baseZ)+0.5)
 	}
 }
 

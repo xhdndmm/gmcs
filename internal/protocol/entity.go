@@ -196,6 +196,14 @@ func EncodeEntityDestroy(ids []int32) []byte {
 	return packet
 }
 
+// EntityMetadataSharedFlagsIndex 是 Entity.DATA_SHARED_FLAGS_ID 的元数据
+// 索引（0，Byte）：bit0 着火、bit1 潜行、bit3 疾跑、bit5 隐身、bit6 发光。
+const EntityMetadataSharedFlagsIndex = 0
+
+// EntityMetadataLivingFlagsIndex 是 LivingEntity.DATA_LIVING_ENTITY_FLAGS 的
+// 元数据索引（8，Byte）：bit0 主手使用中、bit1 副手使用中。
+const EntityMetadataLivingFlagsIndex = 8
+
 // EntityMetadataItemStackIndex 是物品实体（minecraft:item）Item 字段的
 // 元数据索引（基类实体占用 0–7；见 wiki 的实体元数据表）。
 const EntityMetadataItemStackIndex = 8

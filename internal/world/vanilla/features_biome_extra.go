@@ -67,6 +67,13 @@ func (r *Router) placeHugeMushroom(chunk *GeneratedChunk, random *legacyRandom, 
 	if strings.Contains(kind, "red") {
 		height = 3 + random.nextIntBounded(3)
 	}
+	// HugeMushroomFeature.isValidPosition 要求整个树干列都是空气；
+	// 否则建筑/洞穴顶会被蘑菇茎直接覆盖。
+	for dy := 0; dy < height; dy++ {
+		if !chunk.InRange(x, y+dy, z) || !chunk.BlockAt(x, y+dy, z).IsAir() {
+			return
+		}
+	}
 	for dy := 0; dy < height; dy++ {
 		chunk.SetBlock(x, y+dy, z, config.stemState)
 	}
@@ -124,17 +131,23 @@ func (r *Router) placeCoral(chunk *GeneratedChunk, random *legacyRandom, kind st
 			chunk.SetBlock(px, py, pz, SurfaceBlock{Name: fan, Properties: map[string]string{"waterlogged": "true"}})
 		}
 	}
-	placeBlock := func(px, py, pz int) {
-		if chunk.InRange(px, py, pz) && (chunk.BlockAt(px, py, pz).Name == "minecraft:water" || chunk.BlockAt(px, py, pz).IsAir()) {
+	placeBlock := func(px, py, pz int) bool {
+		// CoralFeature.setBlock 只在目标格仍是水时写入；珊瑚不能长到
+		// 水面以上的空气里，否则浅海珊瑚树会留下悬空方块。
+		if chunk.InRange(px, py, pz) && chunk.BlockAt(px, py, pz).Name == "minecraft:water" {
 			chunk.SetBlock(px, py, pz, SurfaceBlock{Name: block})
+			return true
 		}
+		return false
 	}
 
 	switch kind {
 	case "minecraft:coral_tree":
-		height := 3 + random.nextIntBounded(3)
+		height := 1 + random.nextIntBounded(3)
 		for dy := 0; dy < height; dy++ {
-			placeBlock(x, y+dy, z)
+			if !placeBlock(x, y+dy, z) {
+				break
+			}
 		}
 		// 顶部向随机水平方向伸出一段，附一个珊瑚扇。
 		dx, dz := 0, 0

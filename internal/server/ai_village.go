@@ -205,3 +205,170 @@ func mobWithinVillageBox(a, b *mob, rangeBlocks float64) bool {
 		math.Abs(a.Y-b.Y) <= rangeBlocks &&
 		math.Abs(a.Z-b.Z) <= rangeBlocks
 }
+
+// 村民工作/休息日程（原版 VillagerSchedules.WORK 的可观察近似）。
+//
+// 1.21.11 的村民由 Brain 的 Schedule 驱动：WORK 日程在 2000 tick 进入工作
+// 活动、9000 tick 进入集会、12000 tick 进入休息；工作活动会走向已认领的
+// 工作站，休息活动会回到床。gmcs 没有 Brain/POI 索引，因此只实现日程中
+// 最容易被观察到的两个移动目标：
+//   - 2000–8999 tick：有工作站的村民走向 JobSite；
+//   - 12000–23999 tick：走向 16 格内最近的床；
+//   - 其它时段交回普通游荡（对应集会和空闲活动）。
+//
+// 已知近似：不建模工作站/床的占用、集会点、村民之间的交谈与睡觉姿态；
+// 找不到床时原地等待并每 100 tick 重新扫描（原版会持续搜索 POI）。床和
+// 工作站的坐标只保存在内存中，不写入 entities.json。
+const (
+	// villagerWorkStart/villagerWorkEnd 对应 WORK 日程的 2000–9000 tick。
+	villagerWorkStart = 2000
+	villagerWorkEnd   = 9000
+	// villagerRestStart 对应 REST 日程起点 12000 tick。
+	villagerRestStart = 12000
+	// villagerScheduleBedRange/villagerScheduleBedHeight 是床扫描范围
+	// （水平 16 格、垂直 ±4 格），避免每 tick 对全村庄做 POI 搜索。
+	villagerScheduleBedRange  = 16
+	villagerScheduleBedHeight = 4
+	// villagerScheduleArriveRange 是到达工作站/床后停止寻路的水平距离。
+	villagerScheduleArriveRange = 2.0
+	// villagerScheduleRetryTicks 是找不到床时的重新扫描间隔。
+	villagerScheduleRetryTicks = 100
+)
+
+// villagerSchedulePhase 是简化日程的当前时段。
+type villagerSchedulePhase uint8
+
+const (
+	villagerScheduleIdle villagerSchedulePhase = iota
+	villagerScheduleWork
+	villagerScheduleRest
+)
+
+// villagerSchedulePhaseFor 把世界时间映射到日程时段。worldAge 可能超过一天，
+// 因此先按 24000 tick 归一化。
+func villagerSchedulePhaseFor(dayTime int64) villagerSchedulePhase {
+	dayTime %= worldDayLength
+	if dayTime < 0 {
+		dayTime += worldDayLength
+	}
+	switch {
+	case dayTime >= villagerWorkStart && dayTime < villagerWorkEnd:
+		return villagerScheduleWork
+	case dayTime >= villagerRestStart:
+		return villagerScheduleRest
+	default:
+		return villagerScheduleIdle
+	}
+}
+
+// findVillagerBedLocked 在村民周围查找最近的床方块。调用方必须持有 entityMu。
+func (s *Server) findVillagerBedLocked(w *world.World, v *mob) ([3]int, bool) {
+	if w == nil || v == nil {
+		return [3]int{}, false
+	}
+	centerX := int(math.Floor(v.X))
+	centerY := int(math.Floor(v.Y))
+	centerZ := int(math.Floor(v.Z))
+	bestDistance := math.MaxFloat64
+	var best [3]int
+	for dx := -villagerScheduleBedRange; dx <= villagerScheduleBedRange; dx++ {
+		for dz := -villagerScheduleBedRange; dz <= villagerScheduleBedRange; dz++ {
+			for dy := -villagerScheduleBedHeight; dy <= villagerScheduleBedHeight; dy++ {
+				x, y, z := centerX+dx, centerY+dy, centerZ+dz
+				state := w.BlockAtNoLoad(x, y, z)
+				if state == world.AirBlock {
+					continue
+				}
+				name, ok := s.blockNameOf(state)
+				if !ok {
+					continue
+				}
+				if _, ok := registry.PlacementBeds[name]; !ok {
+					continue
+				}
+				distance := float64(dx*dx + dy*dy + dz*dz)
+				if distance < bestDistance {
+					bestDistance = distance
+					best = [3]int{x, y, z}
+				}
+			}
+		}
+	}
+	return best, bestDistance != math.MaxFloat64
+}
+
+// villagerBedAt 报告坐标处是否仍是床；用于目标失效后重新扫描。
+func (s *Server) villagerBedAt(w *world.World, pos [3]int) bool {
+	if w == nil {
+		return false
+	}
+	name, ok := s.blockNameOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
+	if !ok {
+		return false
+	}
+	_, ok = registry.PlacementBeds[name]
+	return ok
+}
+
+// tickVillagerSchedule 推进村民工作日/休息日目标移动。handled=false 表示
+// 当前时段不接管移动（继续普通游荡）；handled=true 时 moved 表示本 tick
+// 是否产生了位移。调用方必须持有 entityMu。
+func (s *Server) tickVillagerSchedule(w *world.World, m *mob, stats mobStats) (handled, moved bool) {
+	if s == nil || w == nil || m == nil || m.Kind != mobVillager || m.Dead || m.Baby {
+		return false, false
+	}
+	phase := villagerSchedulePhaseFor(s.worldAge.Load())
+	if m.VillagerSchedulePhase != uint8(phase) {
+		m.VillagerSchedulePhase = uint8(phase)
+		m.VillagerScheduleTargetSet = false
+		m.VillagerScheduleCooldown = 0
+		m.Path = nil
+		m.PathStep = 0
+		m.WanderTicks = 0
+	}
+	if m.VillagerScheduleCooldown > 0 {
+		m.VillagerScheduleCooldown--
+	}
+	switch phase {
+	case villagerScheduleWork:
+		if !m.HasJobSite {
+			// 无业/无工作站村民在 WORK 日程中不会走向工作站，交给游荡。
+			return false, false
+		}
+		if !m.VillagerScheduleTargetSet || m.VillagerScheduleTarget != m.JobSite {
+			m.VillagerScheduleTarget = m.JobSite
+			m.VillagerScheduleTargetSet = true
+		}
+	case villagerScheduleRest:
+		if !m.VillagerScheduleTargetSet {
+			if m.VillagerScheduleCooldown > 0 {
+				// 上次扫描没有找到床：原地等待下一次扫描，避免夜间游荡。
+				return true, false
+			}
+			bed, ok := s.findVillagerBedLocked(w, m)
+			if !ok {
+				m.VillagerScheduleCooldown = villagerScheduleRetryTicks
+				return true, false
+			}
+			m.VillagerScheduleTarget = bed
+			m.VillagerScheduleTargetSet = true
+		}
+	default:
+		m.VillagerScheduleTargetSet = false
+		return false, false
+	}
+	target := m.VillagerScheduleTarget
+	targetX := float64(target[0]) + 0.5
+	targetZ := float64(target[2]) + 0.5
+	if math.Hypot(targetX-m.X, targetZ-m.Z) <= villagerScheduleArriveRange {
+		m.Path = nil
+		m.PathStep = 0
+		m.WanderTicks = 0
+		if phase == villagerScheduleRest && !s.villagerBedAt(w, target) {
+			m.VillagerScheduleTargetSet = false
+			m.VillagerScheduleCooldown = villagerScheduleRetryTicks
+		}
+		return true, false
+	}
+	return true, s.navigateMob(w, m, targetX, m.Y, targetZ, stats.walkSpeed)
+}

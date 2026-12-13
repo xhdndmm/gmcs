@@ -17,20 +17,40 @@ func (s *Server) applyPotionToMobLocked(m *mob, potionID int32, env *mobEnvironm
 	if m == nil || m.Dead || potionID <= 0 {
 		return
 	}
-	for _, effect := range registry.PotionEffectList(potionID - 1) {
+	s.applyPotionEffectsToMobLocked(m, registry.PotionEffectList(potionID-1), env)
+}
+
+// applyPotionEffectsToMobLocked 与 applyPotionToMobLocked 相同，但直接接收
+// 效果列表（喷溅/滞留药水按距离缩放持续时间后复用）。调用方持有 entityMu。
+func (s *Server) applyPotionEffectsToMobLocked(m *mob, effects []registry.PotionEffect, env *mobEnvironment) {
+	if m == nil || m.Dead {
+		return
+	}
+	// 原版 undead 生物的治疗/伤害效果反转：Instant Health 造成魔法伤害，
+	// Instant Damage 反而治疗（LivingEntity.isInvertedHealAndHarm）。
+	inverted := mobInvertedHealAndHarm(m)
+	for _, effect := range effects {
 		switch effect.ID {
 		case registry.MobEffectInstantHealth:
-			m.Health = min(mobKinds[m.Kind].health, m.Health+float32(int32(4)<<uint(max(effect.Amplifier, 0))))
-			if m.Kind == mobWolf && env != nil {
-				if packet := wolfHealthUpdateLocked(m); packet != nil {
-					env.packets = append(env.packets, packet)
+			amount := float32(int32(4) << uint(max(effect.Amplifier, 0)))
+			if inverted {
+				if env != nil {
+					s.damageMob(m, amount, s.magicDamageTypeID, env)
 				}
-				if packet := wolfTailAngleUpdateLocked(m); packet != nil {
-					env.packets = append(env.packets, packet)
-				}
+				continue
 			}
+			m.Health = min(mobMaxHealth(m), m.Health+amount)
+			appendWolfHealthPacketsLocked(m, env)
 		case registry.MobEffectInstantDamage:
-			s.damageMob(m, float32(int32(6)<<uint(max(effect.Amplifier, 0))), s.magicDamageTypeID, env)
+			amount := float32(int32(6) << uint(max(effect.Amplifier, 0)))
+			if inverted {
+				m.Health = min(mobMaxHealth(m), m.Health+amount)
+				appendWolfHealthPacketsLocked(m, env)
+				continue
+			}
+			if env != nil {
+				s.damageMob(m, amount, s.magicDamageTypeID, env)
+			}
 		case registry.MobEffectSaturation:
 			// 生物没有饥饿值；饱和对生物无实际效果。
 		default:
@@ -41,11 +61,31 @@ func (s *Server) applyPotionToMobLocked(m *mob, potionID int32, env *mobEnvironm
 			if env != nil {
 				instance := m.Effects[effect.ID]
 				env.packets = append(env.packets, mobEffectPacket(m.ID, effect.ID, instance))
-				if effect.ID == registry.MobEffectGlowing {
-					env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, mobSharedFlags(m)))
+				if effect.ID == registry.MobEffectGlowing || effect.ID == registry.MobEffectInvisibility {
+					env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)))
 				}
 			}
 		}
+	}
+}
+
+// mobInvertedHealAndHarm 报告生物是否属于 #minecraft:undead 标签：原版这类
+// 生物受到 Instant Health 时受伤、受到 Instant Damage 时治疗。
+func mobInvertedHealAndHarm(m *mob) bool {
+	return m != nil && registry.EntityTypeInTag("minecraft:undead", m.TypeID)
+}
+
+// appendWolfHealthPacketsLocked 在生命值变化后同步狼的 DATA_HEALTH 与
+// DATA_TAIL_ANGLE；其他生物没有这两个字段。调用方持有 entityMu。
+func appendWolfHealthPacketsLocked(m *mob, env *mobEnvironment) {
+	if m == nil || env == nil || m.Kind != mobWolf {
+		return
+	}
+	if packet := wolfHealthUpdateLocked(m); packet != nil {
+		env.packets = append(env.packets, packet)
+	}
+	if packet := wolfTailAngleUpdateLocked(m); packet != nil {
+		env.packets = append(env.packets, packet)
 	}
 }
 
@@ -92,9 +132,14 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 		if effect.duration <= 0 {
 			effect.active = false
 			env.packets = append(env.packets, protocol.EncodeRemoveMobEffect(m.ID, int32(id)))
-			if id == registry.MobEffectGlowing {
-				m.Glowing = false
-				env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, mobSharedFlags(m)))
+			if id == registry.MobEffectGlowing || id == registry.MobEffectInvisibility {
+				if id == registry.MobEffectGlowing {
+					m.Glowing = false
+				} else {
+					// 隐身效果到期时同步清除流浪商人的状态快照。
+					m.WanderingTraderInvisible = false
+				}
+				env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)))
 			}
 			continue
 		}
@@ -115,7 +160,7 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 			}
 			effect.nextTick = mobEffectInterval(int32(id)) >> uint(max(effect.amplifier, 0))
 		case registry.MobEffectRegeneration:
-			maxHealth := mobKinds[m.Kind].health
+			maxHealth := mobMaxHealth(m)
 			if m.Health < maxHealth {
 				m.Health = min(maxHealth, m.Health+1)
 				if m.Kind == mobWolf {
@@ -133,13 +178,24 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 	return env, len(env.packets) > 0
 }
 
+// mobSharedFlags 返回生物 Entity.DATA_SHARED_FLAGS_ID 的完整掩码：着火、
+// 发光与隐身。原版 LivingEntity 在 Invisibility 效果生效/移除时调用
+// Entity.setInvisible，gmcs 没有逐效果回调，改为每次同步时从效果状态推导
+// （行为等价的状态近似）；WanderingTraderInvisible 只保留为流浪商人的
+// 状态快照，不再参与掩码计算，避免效果自然到期后仍显示隐身。
 func mobSharedFlags(m *mob) byte {
-	var flags byte
-	if m != nil && m.FireTicks > 0 {
-		flags |= 1
+	if m == nil {
+		return 0
 	}
-	if m != nil && m.Glowing {
-		flags |= 0x40
+	var flags byte
+	if m.FireTicks > 0 {
+		flags |= entitySharedFlagOnFire
+	}
+	if m.Glowing {
+		flags |= entitySharedFlagGlowing
+	}
+	if m.Effects[registry.MobEffectInvisibility].active {
+		flags |= entitySharedFlagInvisible
 	}
 	return flags
 }

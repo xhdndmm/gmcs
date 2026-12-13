@@ -75,6 +75,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestClientboundLayoutAnimate"},
 	},
 	{
+		name: "minecraft:award_stats", id: 0x03, stage: packetStagePlay, encode: "EncodeAwardStatistics",
+		sample: func() []byte {
+			return EncodeAwardStatistics([]StatisticEntry{{Category: StatTypeCustom, Stat: CustomStatWalkOneCm, Value: 1200}})
+		},
+		verifiedBy: []string{"TestF35StatsEncodeAwardStatistics"},
+	},
+	{
 		name: "minecraft:block_event", id: 0x07, stage: packetStagePlay, encode: "EncodeBlockAction",
 		sample: func() []byte {
 			return EncodeBlockAction(10, 64, -3, 1, 2, 54)
@@ -618,11 +625,32 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestEncodeMountScreenOpen"},
 	},
 	{
+		name: "minecraft:open_book", id: 0x38, stage: packetStagePlay, encode: "EncodeOpenBook",
+		sample: func() []byte {
+			return EncodeOpenBook(1)
+		},
+		verifiedBy: []string{"TestF39S2COpenBook"},
+	},
+	{
 		name: "minecraft:open_screen", id: 0x39, stage: packetStagePlay, encode: "EncodeOpenScreen",
 		sample: func() []byte {
 			return EncodeOpenScreen(3, MenuTypeGeneric9x3, "Chest")
 		},
 		verifiedBy: []string{"TestClientboundLayoutOpenScreen"},
+	},
+	{
+		name: "minecraft:open_sign_editor", id: 0x3A, stage: packetStagePlay, encode: "EncodeOpenSignEditor",
+		sample: func() []byte {
+			return EncodeOpenSignEditor(10, 64, -3, true)
+		},
+		verifiedBy: []string{"TestF31SignEncodeOpenSignEditor"},
+	},
+	{
+		name: "minecraft:ping", id: 0x3B, stage: packetStagePlay, encode: "EncodePing",
+		sample: func() []byte {
+			return EncodePing(-123456789)
+		},
+		verifiedBy: []string{"TestF39S2CPing"},
 	},
 	{
 		name: "minecraft:place_ghost_recipe", id: 0x3D, stage: packetStagePlay, encode: "EncodePlaceGhostRecipe",
@@ -644,6 +672,13 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodePlayDisconnectTranslatable("chat.disabled.chain_broken")
 		},
 		verifiedBy: []string{"TestClientboundLayoutPlayDisconnectTranslatable"},
+	},
+	{
+		name: "minecraft:player_abilities", id: 0x3E, stage: packetStagePlay, encode: "EncodePlayerAbilities",
+		sample: func() []byte {
+			return EncodePlayerAbilities(0x07, 0.05, 0.1)
+		},
+		verifiedBy: []string{"TestEncodePlayerAbilities"},
 	},
 	{
 		name: "minecraft:player_chat", id: 0x3F, stage: packetStagePlay, encode: "EncodePlayerChatMessage",
@@ -692,6 +727,13 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodePlayerInfoRemove([][16]byte{packetAuditUUID})
 		},
 		verifiedBy: []string{"TestEncodePlayerInfoRemove"},
+	},
+	{
+		name: "minecraft:pong_response", id: 0x3C, stage: packetStagePlay, encode: "EncodePongResponse",
+		sample: func() []byte {
+			return EncodePongResponse(0x0102030405060708)
+		},
+		verifiedBy: []string{"TestF33ProtoEncodePongResponse"},
 	},
 	{
 		name: "minecraft:recipe_book_add", id: 0x48, stage: packetStagePlay, encode: "EncodeRecipeBookAdd",
@@ -785,11 +827,60 @@ var clientboundPackets = []clientboundPacketAudit{
 		verifiedBy: []string{"TestEncodeTitlePackets", "TestClientboundLayoutSetActionBarText"},
 	},
 	{
+		name: "minecraft:set_border_center", id: 0x56, stage: packetStagePlay, encode: "EncodeSetBorderCenter",
+		sample: func() []byte {
+			return EncodeSetBorderCenter(1234.5, -0.25)
+		},
+		verifiedBy: []string{"TestF39S2CSetBorderCenter"},
+	},
+	{
+		name: "minecraft:set_border_lerp_size", id: 0x57, stage: packetStagePlay, encode: "EncodeSetBorderLerpSize",
+		sample: func() []byte {
+			return EncodeSetBorderLerpSize(100, 200, 300)
+		},
+		verifiedBy: []string{"TestF39S2CSetBorderLerpSize"},
+	},
+	{
+		name: "minecraft:set_border_size", id: 0x58, stage: packetStagePlay, encode: "EncodeSetBorderSize",
+		sample: func() []byte {
+			return EncodeSetBorderSize(29999984)
+		},
+		verifiedBy: []string{"TestF39S2CSetBorderSize"},
+	},
+	{
+		name: "minecraft:set_border_warning_delay", id: 0x59, stage: packetStagePlay, encode: "EncodeSetBorderWarningDelay",
+		sample: func() []byte {
+			return EncodeSetBorderWarningDelay(128)
+		},
+		verifiedBy: []string{"TestF39S2CSetBorderWarningDelay"},
+	},
+	{
+		name: "minecraft:set_border_warning_distance", id: 0x5A, stage: packetStagePlay, encode: "EncodeSetBorderWarningDistance",
+		sample: func() []byte {
+			return EncodeSetBorderWarningDistance(300)
+		},
+		verifiedBy: []string{"TestF39S2CSetBorderWarningDistance"},
+	},
+	{
+		name: "minecraft:set_camera", id: 0x5B, stage: packetStagePlay, encode: "EncodeSetCamera",
+		sample: func() []byte {
+			return EncodeSetCamera(300)
+		},
+		verifiedBy: []string{"TestF39S2CSetCamera"},
+	},
+	{
 		name: "minecraft:set_chunk_cache_center", id: 0x5C, stage: packetStagePlay, encode: "EncodeSetCenterChunk",
 		sample: func() []byte {
 			return EncodeSetCenterChunk(3, -7)
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetCenterChunk"},
+	},
+	{
+		name: "minecraft:set_chunk_cache_radius", id: 0x5D, stage: packetStagePlay, encode: "EncodeSetChunkCacheRadius",
+		sample: func() []byte {
+			return EncodeSetChunkCacheRadius(10)
+		},
+		verifiedBy: []string{"TestF39S2CSetChunkCacheRadius"},
 	},
 	{
 		name: "login:set_compression", id: 0x03, stage: packetStageLogin, encode: "EncodeSetCompression",
@@ -922,6 +1013,13 @@ var clientboundPackets = []clientboundPacketAudit{
 			return EncodeSetScore("Alice", "points", 7)
 		},
 		verifiedBy: []string{"TestClientboundLayoutSetScore"},
+	},
+	{
+		name: "minecraft:set_simulation_distance", id: 0x6D, stage: packetStagePlay, encode: "EncodeSetSimulationDistance",
+		sample: func() []byte {
+			return EncodeSetSimulationDistance(8)
+		},
+		verifiedBy: []string{"TestF39S2CSetSimulationDistance"},
 	},
 	{
 		name: "minecraft:set_subtitle_text", id: 0x6E, stage: packetStagePlay, encode: "EncodeSetSubtitleText",

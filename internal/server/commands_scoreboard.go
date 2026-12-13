@@ -330,7 +330,7 @@ func (s *Server) applyScoreboardScore(player *session, source commandSource, tar
 		player.tryWrite(protocol.EncodeSystemChat("未知记分项：" + objective))
 		return
 	}
-	if autoScoreboardCriteria(targetObjective.criteria) {
+	if readOnlyScoreboardCriteria(targetObjective.criteria) {
 		s.scoreboardMu.Unlock()
 		player.tryWrite(protocol.EncodeSystemChat("该记分项由服务器自动更新，不能手动修改。"))
 		return
@@ -404,7 +404,7 @@ func (s *Server) applyScoreboardOperation(player *session, source commandSource,
 		player.tryWrite(protocol.EncodeSystemChat("未知记分项：" + targetObjective))
 		return
 	}
-	if autoScoreboardCriteria(targetObj.criteria) {
+	if readOnlyScoreboardCriteria(targetObj.criteria) {
 		s.scoreboardMu.Unlock()
 		player.tryWrite(protocol.EncodeSystemChat("该记分项由服务器自动更新，不能手动修改。"))
 		return
@@ -506,7 +506,7 @@ func (s *Server) validateExecuteStoreScore(objective string) error {
 	if !ok {
 		return fmt.Errorf("未知记分项：%s", objective)
 	}
-	if autoScoreboardCriteria(target.criteria) {
+	if readOnlyScoreboardCriteria(target.criteria) {
 		return fmt.Errorf("该记分项由服务器自动更新，不能通过 execute store 修改。")
 	}
 	return nil
@@ -520,7 +520,7 @@ func (s *Server) setExecuteStoreScore(holder, objective string, score int32) {
 	}
 	s.scoreboardMu.Lock()
 	target, ok := s.objectives[objective]
-	if !ok || autoScoreboardCriteria(target.criteria) {
+	if !ok || readOnlyScoreboardCriteria(target.criteria) {
 		s.scoreboardMu.Unlock()
 		return
 	}

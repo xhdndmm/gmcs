@@ -374,6 +374,7 @@ int16/int32/int64 定长大端、optional 缺失/存在、UUID 16 字节二进�
 | `EncodeCookieRequest` | play | 0x15 | layout | `TestClientboundLayoutCookieRequest`、`TestCookieResponseStoresPayload` |
 | `EncodeConfigurationCookieRequest` | configuration | 0x00 | layout | `TestClientboundLayoutConfigurationCookieRequest` |
 | `ParseCookieResponse` | serverbound | 0x14 / 0x01 | layout | `TestParseCookieResponse`、`TestServerboundLayoutCookieResponse` |
+| `EncodePlayerAbilities` | play | 0x3E | layout | `TestEncodePlayerAbilities` |
 | `EncodeServerLinks` | play | 0x87 | layout | `TestEncodeServerLinksWireFormat`、`TestClientboundLayoutServerLinks` |
 | `EncodeConfigurationServerLinks` | configuration | 0x10 | layout | `TestClientboundLayoutConfigurationServerLinks` |
 

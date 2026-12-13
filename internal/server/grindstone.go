@@ -468,13 +468,14 @@ func (s *Server) grindstoneResultClick(player *session, b grindstoneSlotBacking,
 		return cursor
 	case protocol.ClickModeQuickMove:
 		// 结果移入背包（原版 move(3, 39, true)，反向）；放不下时整体失败。
+		// quickMoveArea 会先部分并入同类堆叠，因此整栈成功后才写回（避免
+		// 部分装包但输入未清空导致复制）。
 		for i := 0; i < 64; i++ {
 			result := state.currentResult()
 			if result.IsEmpty() {
 				break
 			}
-			remaining, _ := quickMoveArea(b, working, result, 3, 39, true)
-			if !remaining.IsEmpty() {
+			if !quickMoveAreaWhole(b, working, result, 3, 39, true) {
 				break
 			}
 			takeOnce()

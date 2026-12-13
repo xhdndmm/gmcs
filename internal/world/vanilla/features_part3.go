@@ -376,7 +376,8 @@ func (r *Router) applyPlacedFeatureFrom(chunk *GeneratedChunk, world *featureWor
 			// 原版 forEach 无条件调用 Feature.place：即使高度在建造范围外，
 			// 地物内部仍会先消费随机数再决定是否写入。若在这里按 y 裁切，
 			// 后续位置的随机流会错位（典型：高度范围低于世界底部的矿石）。
-			if placed.ore != nil || (position.y >= chunk.MinY && position.y < chunk.MinY+chunk.Height) {
+			if placed.ore != nil || placed.geode != nil ||
+				(position.y >= chunk.MinY && position.y < chunk.MinY+chunk.Height) {
 				r.placePlacedFeatureAt(chunk, world, random, placed, position)
 			}
 			return
@@ -426,7 +427,7 @@ func (r *Router) applyPlacedFeatureFrom(chunk *GeneratedChunk, world *featureWor
 				apply(index+1, position)
 			}
 		case "minecraft:environment_scan":
-			if modifier.allowed != nil && !r.blockPredicateMatches(chunk, modifier.allowed, position.x, position.y, position.z) {
+			if modifier.allowed != nil && !r.blockPredicateMatchesAt(chunk, world, modifier.allowed, position.x, position.y, position.z) {
 				return
 			}
 			dx, dy, dz := directionDelta(modifier.direction)
@@ -437,7 +438,7 @@ func (r *Router) applyPlacedFeatureFrom(chunk *GeneratedChunk, world *featureWor
 				if !chunk.InRange(position.x, position.y, position.z) {
 					return
 				}
-				if modifier.predicate == nil || r.blockPredicateMatches(chunk, modifier.predicate, position.x, position.y, position.z) {
+				if modifier.predicate == nil || r.blockPredicateMatchesAt(chunk, world, modifier.predicate, position.x, position.y, position.z) {
 					apply(index+1, position)
 					return
 				}
@@ -489,7 +490,7 @@ func (r *Router) applyPlacedFeatureFrom(chunk *GeneratedChunk, world *featureWor
 			position.y += modifier.ySpread.sample(random)
 			apply(index+1, position)
 		case "minecraft:block_predicate_filter":
-			if r.blockPredicateMatches(chunk, modifier.predicate, position.x, position.y, position.z) {
+			if r.blockPredicateMatchesAt(chunk, world, modifier.predicate, position.x, position.y, position.z) {
 				apply(index+1, position)
 			}
 		case "minecraft:biome":
@@ -516,7 +517,7 @@ func (r *Router) placePlacedFeatureAt(chunk *GeneratedChunk, world *featureWorld
 	case placed.patch != nil:
 		r.placePatch(chunk, world, random, *placed.patch, position.x, position.y, position.z)
 	case placed.simple != nil:
-		r.placeSimple(chunk, random, *placed.simple, position.x, position.y, position.z)
+		r.placeSimpleAt(chunk, world, random, *placed.simple, position.x, position.y, position.z)
 	case placed.spring != nil:
 		r.placeSpring(chunk, *placed.spring, position.x, position.y, position.z)
 	case placed.seagrass != nil:
@@ -703,34 +704,66 @@ func isLeafBlock(name string) bool {
 }
 
 func (r *Router) blockPredicateMatches(chunk *GeneratedChunk, predicate *blockPredicate, x, y, z int) bool {
+	return r.blockPredicateMatchesAt(chunk, nil, predicate, x, y, z)
+}
+
+// blockPredicateMatchesAt 是 blockPredicateMatches 的 WorldGenRegion 版本。
+// patch 在区块边缘扩散时，谓词必须读取 3×3 邻域；只读中心区块会把邻域的
+// 地面当成空气，即使 placeSimpleAt 已经支持跨区块写入也仍会提前拒绝。
+func (r *Router) blockPredicateMatchesAt(chunk *GeneratedChunk, world *featureWorld,
+	predicate *blockPredicate, x, y, z int) bool {
 	if predicate == nil {
 		return true
 	}
-	block := chunk.BlockAt(x+predicate.offset[0], y+predicate.offset[1], z+predicate.offset[2])
+	block := treeViewBlockAt(chunk, world, x+predicate.offset[0], y+predicate.offset[1], z+predicate.offset[2])
 	switch predicate.kind {
 	case "minecraft:all_of":
 		for _, child := range predicate.children {
-			if !r.blockPredicateMatches(chunk, child, x, y, z) {
+			if !r.blockPredicateMatchesAt(chunk, world, child, x, y, z) {
 				return false
 			}
 		}
 		return true
 	case "minecraft:any_of":
 		for _, child := range predicate.children {
-			if r.blockPredicateMatches(chunk, child, x, y, z) {
+			if r.blockPredicateMatchesAt(chunk, world, child, x, y, z) {
 				return true
 			}
 		}
 		return false
 	case "minecraft:not":
-		return predicate.child == nil || !r.blockPredicateMatches(chunk, predicate.child, x, y, z)
+		return predicate.child == nil || !r.blockPredicateMatchesAt(chunk, world, predicate.child, x, y, z)
 	case "minecraft:inside_world_bounds":
 		return y >= chunk.MinY && y < chunk.MinY+chunk.Height && x >= chunk.MinX-15 && x < chunk.MinX+31 && z >= chunk.MinZ-15 && z < chunk.MinZ+31
 	case "minecraft:would_survive":
 		if !block.IsAir() {
 			return false
 		}
-		below := chunk.BlockAt(x, y-1, z)
+		below := treeViewBlockAt(chunk, world, x, y-1, z)
+		switch predicate.state {
+		case "minecraft:cactus":
+			// CactusBlock.canSurvive：下方必须是沙/红沙，且四个水平邻格
+			// 不能是 blocksMotion 方块；旧的通用分支允许草/石头支撑，
+			// 会让沙漠 patch 在非沙地面上生成仙人掌。
+			if below.Name != "minecraft:sand" && below.Name != "minecraft:red_sand" {
+				return false
+			}
+			for _, direction := range [][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}} {
+				if heightmapOceanFloorSolid(treeViewBlockAt(chunk, world, x+direction[0], y, z+direction[1])) {
+					return false
+				}
+			}
+			return true
+		case "minecraft:sugar_cane":
+			// SugarCaneBlock.canSurvive：下方为 #dirt、沙或红沙。
+			if below.Name == "minecraft:sand" || below.Name == "minecraft:red_sand" {
+				return true
+			}
+			if state, err := registry.BlockStateID(below.Name); err == nil {
+				return registry.BlockTagContains("minecraft:dirt", state)
+			}
+			return false
+		}
 		if strings.HasSuffix(predicate.state, "_sapling") {
 			// 原版 SaplingBlock.canSurvive：下方必须是 #dirt 或耕地。
 			// 官方 worldtrace 证明树冠上的树苗不满足该谓词，随机选择器
@@ -760,11 +793,39 @@ func (r *Router) blockPredicateMatches(chunk *GeneratedChunk, predicate *blockPr
 		}
 		return false
 	case "minecraft:matching_fluids":
-		return block.Name == qualify(predicate.block) || (predicate.block == "" && block.HasFluid())
+		if len(predicate.fluids) == 0 {
+			// 兼容手写配置：未写 fluids 时保留旧的“任意流体”语义。
+			return block.HasFluid()
+		}
+		for _, fluid := range predicate.fluids {
+			switch qualify(fluid) {
+			case "minecraft:empty":
+				if !block.HasFluid() && block.Properties["waterlogged"] != "true" {
+					return true
+				}
+			case "minecraft:water", "minecraft:flowing_water":
+				if block.IsWater() || block.Properties["waterlogged"] == "true" {
+					return true
+				}
+			case "minecraft:lava", "minecraft:flowing_lava":
+				if block.IsLava() {
+					return true
+				}
+			}
+		}
+		return false
 	case "minecraft:replaceable":
-		return block.IsAir()
+		// BlockPredicate.replaceable 对应 BlockState.isReplaceable()，不是
+		// 只判断空气；#minecraft:replaceable 标签覆盖草、花、水、雪层等。
+		if block.IsAir() {
+			return true
+		}
+		if state, err := registry.BlockStateID(block.Name); err == nil {
+			return registry.BlockTagContains("minecraft:replaceable", state)
+		}
+		return false
 	case "minecraft:solid":
-		return !block.IsAir() && !block.HasFluid()
+		return heightmapOceanFloorSolid(block)
 	default:
 		return false
 	}
@@ -1010,11 +1071,12 @@ func (r *Router) placeMultiface(chunk *GeneratedChunk, random *legacyRandom, con
 }
 
 func (r *Router) placeKelp(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
-	// KelpFeature.place：先看 OCEAN_FLOOR 处是否为水；不是水时不消耗随机数。
+	// KelpFeature.place：先看 origin 是否为水；不是水时不消耗随机数。
 	// 是水才采样 1..10，并循环 offset=0..height（含 height）。条件要求当前格
 	// 和上方格都是水；offset==height 放 age 20..23 的海带顶，否则 kelp_plant。
-	// 水柱中途结束则把上一格改成海带顶。
-	posY := chunkHeightmap(chunk, x, z, "OCEAN_FLOOR_WG") + 1
+	// 水柱中途结束则把上一格改成海带顶。origin 已由 heightmap placement 计算，
+	// 不能再从区块高度图重算，否则会忽略地物自身的起点。
+	posY := y
 	if !chunk.InRange(x, posY, z) || chunk.BlockAt(x, posY, z).Name != "minecraft:water" {
 		return
 	}
@@ -1085,7 +1147,13 @@ func (r *Router) placeDisk(chunk *GeneratedChunk, random *legacyRandom, configur
 					continue
 				}
 				if !r.blockPredicateMatches(chunk, configuration.target, posX, cursorY, posZ) {
-					placed = false
+					// DiskFeature 从顶向下填充连续的 target 层；一旦已经
+					// 放置过方块又遇到非 target，就停止该列，不能穿过石头
+					// 继续在更深的地层里生成圆盘。也不存在“在空气里再放
+					// 一层”的 vanilla 行为。
+					if placed {
+						break
+					}
 					continue
 				}
 				state := configuration.fallback.sample(random)
@@ -1096,12 +1164,6 @@ func (r *Router) placeDisk(chunk *GeneratedChunk, random *legacyRandom, configur
 					}
 				}
 				chunk.SetBlock(posX, cursorY, posZ, state)
-				if !placed {
-					above := chunk.BlockAt(posX, cursorY+1, posZ)
-					if above.IsAir() {
-						chunk.SetBlock(posX, cursorY+1, posZ, state)
-					}
-				}
 				placed = true
 			}
 		}

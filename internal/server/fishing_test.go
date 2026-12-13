@@ -48,8 +48,9 @@ func fishingTestRod(t *testing.T, player *session) int {
 	return slot
 }
 
-// TestFishingCastAndReel 验证抛竿生成 fishing_bobber 投射物、收杆移除并
-// 损耗 1 点鱼竿耐久；没有咬钩时不产出战利品。
+// TestFishingCastAndReel 验证抛竿生成 fishing_bobber 投射物、收杆移除；
+// 没有咬钩且浮标未落地时不产出战利品，也不损耗鱼竿耐久（原版 retrieve
+// 在空竿/空中收杆时返回 0）。
 func TestFishingCastAndReel(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
@@ -89,8 +90,8 @@ func TestFishingCastAndReel(t *testing.T) {
 	if got := player.fishingBobberID.Load(); got != 0 {
 		t.Fatalf("收杆后活动浮标 = %d, want 0", got)
 	}
-	if rod := player.inventory.Get(slot); rod.Damage != 1 {
-		t.Fatalf("鱼竿耐久损耗 = %d, want 1", rod.Damage)
+	if rod := player.inventory.Get(slot); rod.Damage != 0 {
+		t.Fatalf("空竿收杆耐久损耗 = %d, want 0", rod.Damage)
 	}
 }
 
@@ -237,7 +238,8 @@ func TestFishingLootTableValid(t *testing.T) {
 	}
 }
 
-// TestFishingRodBreaksAfterReel 验证鱼竿在最后 1 点耐久被消耗后从槽位移除。
+// TestFishingRodBreaksAfterReel 验证钓到鱼时消耗 1 点耐久，最后 1 点耐久
+// 被消耗后鱼竿从槽位移除。
 func TestFishingRodBreaksAfterReel(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
@@ -256,6 +258,15 @@ func TestFishingRodBreaksAfterReel(t *testing.T) {
 	player.setPlayerPosition(float64(x)+0.5, float64(y)+2, float64(z)+0.5, 0, 90)
 
 	instance.handleUseItem(player, 0)
+	// 把浮标置为咬钩窗口内，确保收杆走“钓获”耐久分档（1 点）。
+	instance.entityMu.Lock()
+	for _, a := range instance.arrows {
+		if a.Fishing {
+			a.FishingBite = 1
+			break
+		}
+	}
+	instance.entityMu.Unlock()
 	instance.handleUseItem(player, 0)
 	if got := player.inventory.Get(slot); !got.IsEmpty() {
 		t.Fatalf("最后一点耐久消耗后鱼竿仍存在: %+v", got)
@@ -335,8 +346,8 @@ func TestFishingBobberHooksItem(t *testing.T) {
 	if velX <= 0 {
 		t.Fatalf("收杆拉动掉落物速度 X = %v, want 朝玩家（正）", velX)
 	}
-	if rod := player.inventory.Get(slot); rod.Damage != 1 {
-		t.Fatalf("鱼竿耐久损耗 = %d, want 1", rod.Damage)
+	if rod := player.inventory.Get(slot); rod.Damage != 3 {
+		t.Fatalf("钩住掉落物耐久损耗 = %d, want 3", rod.Damage)
 	}
 }
 
@@ -454,8 +465,8 @@ func TestFishingBobberHooksMob(t *testing.T) {
 	if exists {
 		t.Fatal("收杆后浮标仍存在")
 	}
-	if rod := player.inventory.Get(slot); rod.Damage != 1 {
-		t.Fatalf("鱼竿耐久损耗 = %d, want 1", rod.Damage)
+	if rod := player.inventory.Get(slot); rod.Damage != 5 {
+		t.Fatalf("钩住生物耐久损耗 = %d, want 5", rod.Damage)
 	}
 }
 

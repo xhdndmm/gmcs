@@ -26,9 +26,10 @@ import (
 // 统一由 session.chunkMu 保护；centerChunk 在 /tp 指定目标玩家时也会由
 // 命令执行者的 goroutine 访问，因此读写都必须持锁。
 
-// viewDistance 返回该会话使用的区块视距（正方形半径）。
+// viewDistance 返回该会话使用的区块视距（正方形半径）：客户端 Client
+// Information 的 view_distance 与服务端视距的较小值（原版 ChunkMap.b）。
 func (s *session) viewDistance() int {
-	return s.server.config.ViewDistance
+	return s.chunkViewDistance()
 }
 
 // chunkWindowRadius 返回区块窗口的有效半径 min(3, viewDistance)。

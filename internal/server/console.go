@@ -45,6 +45,9 @@ func (s *Server) ExecuteConsoleCommand(line string) (output string, stop bool) {
 		names := s.onlineNames()
 		return fmt.Sprintf("当前有 %d/%d 名玩家在线：%s", len(names), s.config.MaxPlayers, strings.Join(names, ", ")), false
 	case "seed":
+		if len(fields) > 1 {
+			return "用法：seed", false
+		}
 		return fmt.Sprintf("世界种子：%d", s.config.WorldSeed), false
 	case "say":
 		message := strings.TrimSpace(argument)

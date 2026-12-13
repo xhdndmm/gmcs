@@ -50,6 +50,22 @@ func TestDragonCrystalsSpawnAndHeal(t *testing.T) {
 	}
 }
 
+// TestDragonCrystalUsesPillarTop 验证水晶 Y 取实际黑曜石柱顶端的上一格，
+// 而不是固定 y=64/76；无世界数据时才退回旧近似值。
+func TestDragonCrystalUsesPillarTop(t *testing.T) {
+	instance := newHopperTestServer(t)
+	w := instance.testWorld()
+	if !w.SetBlock(42, 90, 0, world.ObsidianBlock) {
+		t.Fatal("放置黑曜石柱失败")
+	}
+	if got := dragonCrystalY(w, 42, 0); got != 91 {
+		t.Fatalf("柱顶水晶 Y = %v, want 91", got)
+	}
+	if got := dragonCrystalY(nil, 42, 0); got != dragonCrystalHeight {
+		t.Fatalf("无世界回退 Y = %v, want %v", got, dragonCrystalHeight)
+	}
+}
+
 // TestDragonCrystalDestroyedByAttack 验证攻击水晶会移除并返回 handled。
 func TestDragonCrystalDestroyedByAttack(t *testing.T) {
 	instance := &Server{endCrystalTypeID: 42}
@@ -138,10 +154,14 @@ func TestDragonDefeatBuildsExitPortalEggAndGateways(t *testing.T) {
 	if !ok {
 		t.Fatal("missing end portal state")
 	}
+	centerY, ok := endExitPortalY(end)
+	if !ok {
+		t.Fatal("无法确定末地出口传送门中心高度")
+	}
 	for dx := -1; dx <= 1; dx++ {
 		for dz := -1; dz <= 1; dz++ {
-			if got := end.BlockAt(dx, 64, dz); got != portal {
-				t.Fatalf("exit portal (%d,64,%d) = %d, want %d", dx, dz, got, portal)
+			if got := end.BlockAt(dx, centerY, dz); got != portal {
+				t.Fatalf("exit portal (%d,%d,%d) = %d, want %d", dx, centerY, dz, got, portal)
 			}
 		}
 	}
@@ -149,7 +169,7 @@ func TestDragonDefeatBuildsExitPortalEggAndGateways(t *testing.T) {
 	if !ok {
 		t.Fatal("missing dragon egg state")
 	}
-	if got := end.BlockAt(0, 65, 0); got != egg {
+	if got := end.BlockAt(0, centerY+1, 0); got != egg {
 		t.Fatalf("dragon egg = %d, want %d", got, egg)
 	}
 	gateway, ok := registry.BlockStateIDs["minecraft:end_gateway"]

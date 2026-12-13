@@ -20,6 +20,23 @@ const splashPotionRadius = 4.0
 // lingeringPotionRadius 是滞留药水云的影响半径（原版 3 格）。
 const lingeringPotionRadius = 3.0
 
+// 滞留药水云参数对照 1.21.11 AreaEffectCloud / ThrownLingeringPotion：
+// 命中后 waitTime=10 tick 才开始生效，duration=600 tick，半径每 tick 减少
+// radius/duration = 0.005，低于 0.5 时消散。
+const (
+	lingeringPotionDurationTicks = 600
+	lingeringPotionWaitTicks     = 10
+	lingeringPotionRadiusPerTick = -0.005
+	lingeringPotionMinRadius     = 0.5
+	// 原版 AreaEffectCloud 每 5 tick 检查一次，同一实体有 20 tick 的
+	// reapplicationDelay；gmcs 直接按 20 tick 结算一次（等效稳态节奏的近似）。
+	lingeringPotionApplyTicks = 20
+)
+
+// potionMinEffectDurationTicks 是非瞬间药水效果经距离缩放后仍会施加的最短
+// 持续时间（对照 MobEffectInstance.isDurationGreaterThan(20) 的施加判定）。
+const potionMinEffectDurationTicks = 20
+
 // throwPotion 从玩家手中投出喷溅/滞留药水。
 func (s *Server) throwPotion(player *session, slot int, stack item.Stack, lingering bool) {
 	typeID := s.splashPotionTypeID
@@ -100,28 +117,36 @@ func (s *Server) consumeItemAt(player *session, slot int) {
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
 }
 
-// potionCloud 是一片滞留药水效果云（原版 AreaEffectCloud 的简化：
-// 不发送客户端粒子实体，服务端每 20 tick 对范围内玩家结算一次）。
+// potionCloud 是一片滞留药水效果云（原版 AreaEffectCloud 的服务端简化：
+// 不发送客户端粒子实体；wait/半径衰减/生命周期按原版参数，效果按
+// 20 tick 的稳态重应用节奏结算）。
 type potionCloud struct {
-	dim       world.Dimension
-	x, y, z   float64
-	potionID  int32
-	radius    float64
-	remaining int
-	nextTick  int
+	dim      world.Dimension
+	x, y, z  float64
+	potionID int32
+	radius   float64
+	age      int
+	wait     int
+	duration int
 }
 
-// addPotionCloud 在药水碎裂位置创建滞留效果云（30 秒）。
+// addPotionCloud 在药水碎裂位置创建滞留效果云。原版水瓶走
+// AbstractThrownPotion 的灭火分支，不生成 AreaEffectCloud。
 func (s *Server) addPotionCloud(shatter potionShatter) {
+	if shatter.potionID == registry.PotionWater+1 {
+		return
+	}
 	s.entityMu.Lock()
 	s.potionClouds = append(s.potionClouds, &potionCloud{
 		dim: shatter.dim, x: shatter.x, y: shatter.y, z: shatter.z,
-		potionID: shatter.potionID, radius: lingeringPotionRadius, remaining: 600, nextTick: 1,
+		potionID: shatter.potionID, radius: lingeringPotionRadius,
+		wait: lingeringPotionWaitTicks, duration: lingeringPotionDurationTicks,
 	})
 	s.entityMu.Unlock()
 }
 
-// tickPotionClouds 推进滞留药水云：每 20 tick 对范围内玩家施加一次效果。
+// tickPotionClouds 推进滞留药水云：等待期不生效；等待结束后逐 tick 缩小
+// 半径，并按 20 tick 的稳态节奏对范围内玩家与生物施加一次完整持续时间。
 func (s *Server) tickPotionClouds(players []*session) {
 	s.entityMu.Lock()
 	if len(s.potionClouds) == 0 {
@@ -131,13 +156,20 @@ func (s *Server) tickPotionClouds(players []*session) {
 	active := s.potionClouds[:0]
 	steps := make([]potionCloud, 0, len(active))
 	for _, cloud := range s.potionClouds {
-		cloud.remaining--
-		cloud.nextTick--
-		if cloud.remaining <= 0 {
+		cloud.age++
+		// 原版 serverTick：age - waitTime >= duration 时消散。
+		if cloud.age-cloud.wait >= cloud.duration {
 			continue
 		}
-		if cloud.nextTick <= 0 {
-			cloud.nextTick = 20
+		if cloud.age < cloud.wait {
+			active = append(active, cloud)
+			continue
+		}
+		cloud.radius += lingeringPotionRadiusPerTick
+		if cloud.radius < lingeringPotionMinRadius {
+			continue
+		}
+		if (cloud.age-cloud.wait)%lingeringPotionApplyTicks == 0 {
 			steps = append(steps, *cloud)
 		}
 		active = append(active, cloud)
@@ -145,88 +177,238 @@ func (s *Server) tickPotionClouds(players []*session) {
 	s.potionClouds = active
 	s.entityMu.Unlock()
 	for _, cloud := range steps {
-		s.applyPotionAoe(cloud.dim, cloud.x, cloud.y, cloud.z,
+		s.applyPotionCloudAoe(cloud.dim, cloud.x, cloud.y, cloud.z,
 			cloud.potionID, cloud.radius, players)
 	}
 }
 
-// applySplashPotion 对半径内的玩家施加喷溅药水效果。
+// applySplashPotion 对半径内的玩家与生物施加喷溅药水效果。
 func (s *Server) applySplashPotion(dim world.Dimension, x, y, z float64, potionID int32, players []*session) {
-	s.applyPotionAoe(dim, x, y, z, potionID, splashPotionRadius, players)
+	s.applyPotionAoeScaled(dim, x, y, z, potionID, splashPotionRadius, players)
 }
 
-// applyPotionAoe 是喷溅/滞留药水共用的范围效果结算；距离越远持续时间越短
-// （原版 duration × (1 - distance/radius) 近似）。
-func (s *Server) applyPotionAoe(dim world.Dimension, x, y, z float64, potionID int32, radius float64, players []*session) {
+// potionInstantEffect 报告效果是否为瞬间结算（原版 MobEffect.isInstantenous）：
+// 瞬间效果不按距离缩短持续时间，也不会被最短持续时间阈值过滤。
+func potionInstantEffect(id int32) bool {
+	switch id {
+	case registry.MobEffectInstantHealth, registry.MobEffectInstantDamage, registry.MobEffectSaturation:
+		return true
+	}
+	return false
+}
+
+// potionDistanceSqToBox 返回点到轴对齐碰撞盒的最近距离平方。
+func potionDistanceSqToBox(x, y, z float64, box world.Box) float64 {
+	axis := func(origin, minValue, maxValue float64) float64 {
+		switch {
+		case origin < minValue:
+			delta := minValue - origin
+			return delta * delta
+		case origin > maxValue:
+			delta := origin - maxValue
+			return delta * delta
+		}
+		return 0
+	}
+	return axis(x, box.MinX, box.MaxX) + axis(y, box.MinY, box.MaxY) + axis(z, box.MinZ, box.MaxZ)
+}
+
+// potionEffectsAt 返回按到爆点距离缩放持续时间后的效果副本。对照 1.21.11
+// ThrownSplashPotion.applySplash：factor = 1 - sqrt(distanceSq)/4，
+// duration = round(factor × base × durationScale)；非瞬间效果缩放后必须
+// 大于 20 tick 才施加。gmcs 用爆点到实体碰撞盒的距离近似原版投掷物
+// AABB 到实体 AABB 的距离（投掷物半宽约 0.25 格，误差有界）。
+func potionEffectsAt(effects []registry.PotionEffect, distanceSq, radius float64) []registry.PotionEffect {
+	scaled := make([]registry.PotionEffect, 0, len(effects))
+	for _, effect := range effects {
+		if potionInstantEffect(effect.ID) || effect.Duration < 0 {
+			scaled = append(scaled, effect)
+			continue
+		}
+		factor := 1 - math.Sqrt(math.Max(distanceSq, 0))/radius
+		if factor <= 0 {
+			continue
+		}
+		duration := int32(math.Floor(float64(effect.Duration)*factor + 0.5))
+		if duration <= potionMinEffectDurationTicks {
+			continue
+		}
+		scaled = append(scaled, registry.PotionEffect{ID: effect.ID, Duration: duration, Amplifier: effect.Amplifier})
+	}
+	return scaled
+}
+
+// applyPotionAoe 是 arrows.go 滞留药水碎裂路径的兼容入口。原版滞留药水
+// 命中时只生成 AreaEffectCloud，不立即结算效果；因此这里仅保留水瓶的灭火
+// 近似（原版 AbstractThrownPotion 对水瓶单独处理），其余药水交给效果云。
+func (s *Server) applyPotionAoe(dim world.Dimension, x, y, z float64, potionID int32, _ float64, players []*session) {
+	if potionID == registry.PotionWater+1 {
+		s.extinguishPotionAoe(dim, x, y, z, players)
+	}
+}
+
+// applyPotionCloudAoe 结算一次滞留药水云：范围内实体获得完整持续时间，
+// 不按距离缩放（原版 AreaEffectCloud 直接复制 MobEffectInstance）。
+func (s *Server) applyPotionCloudAoe(dim world.Dimension, x, y, z float64, potionID int32, radius float64, players []*session) {
 	if potionID <= 0 || radius <= 0 {
 		return
 	}
-	// 水瓶没有状态效果，但喷溅水瓶会熄灭范围内实体的火。
 	if potionID == registry.PotionWater+1 {
-		s.extinguishPotionAoe(dim, x, y, z, radius, players)
+		s.extinguishPotionAoe(dim, x, y, z, players)
 		return
 	}
 	effects := registry.PotionEffectList(potionID - 1)
 	if len(effects) == 0 {
 		return
 	}
+	radiusSq := radius * radius
 	for _, player := range players {
 		if !player.isJoined() || player.dimensionID() != dim || player.isDead() {
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
-		distance := math.Sqrt((px-x)*(px-x) + (py-y)*(py-y) + (pz-z)*(pz-z))
-		if distance > radius {
+		if potionDistanceSqToBox(x, y, z, playerBox(px, py, pz)) > radiusSq {
 			continue
 		}
-		scaled := make([]registry.PotionEffect, 0, len(effects))
-		for _, effect := range effects {
-			duration := effect.Duration
-			if duration > 1 {
-				factor := 1 - distance/radius
-				duration = int32(math.Max(1, math.Floor(float64(duration)*factor)))
-			}
-			scaled = append(scaled, registry.PotionEffect{ID: effect.ID, Duration: duration, Amplifier: effect.Amplifier})
+		for _, packet := range s.applyPotionEffects(player, effects) {
+			player.tryWrite(packet)
+		}
+	}
+	s.applyPotionMobAoeWithScale(dim, x, y, z, radius, effects, players, false)
+}
+
+// applyPotionAoeScaled 是喷溅药水的范围结算：距离越远持续时间越短，
+// 生物效果包在 entityMu 解锁后广播。
+func (s *Server) applyPotionAoeScaled(dim world.Dimension, x, y, z float64, potionID int32, radius float64, players []*session) {
+	if potionID <= 0 || radius <= 0 {
+		return
+	}
+	if potionID == registry.PotionWater+1 {
+		s.extinguishPotionAoe(dim, x, y, z, players)
+		return
+	}
+	effects := registry.PotionEffectList(potionID - 1)
+	if len(effects) == 0 {
+		return
+	}
+	radiusSq := radius * radius
+	for _, player := range players {
+		if !player.isJoined() || player.dimensionID() != dim || player.isDead() {
+			continue
+		}
+		px, py, pz, _, _ := player.playerPosition()
+		distanceSq := potionDistanceSqToBox(x, y, z, playerBox(px, py, pz))
+		if distanceSq > radiusSq {
+			continue
+		}
+		scaled := potionEffectsAt(effects, distanceSq, radius)
+		if len(scaled) == 0 {
+			continue
 		}
 		for _, packet := range s.applyPotionEffects(player, scaled) {
 			player.tryWrite(packet)
 		}
 	}
+	s.applyPotionMobAoe(dim, x, y, z, radius, effects, players)
 }
 
-// extinguishPotionAoe 处理喷溅水瓶：熄灭范围内玩家与生物的着火状态。
-func (s *Server) extinguishPotionAoe(dim world.Dimension, x, y, z, radius float64, players []*session) {
+// applyPotionMobAoe 对范围内生物按距离缩放后结算（喷溅药水路径）。
+func (s *Server) applyPotionMobAoe(dim world.Dimension, x, y, z, radius float64,
+	effects []registry.PotionEffect, players []*session) {
+	s.applyPotionMobAoeWithScale(dim, x, y, z, radius, effects, players, true)
+}
+
+// applyPotionMobAoeWithScale 对范围内生物（原版 ThrownPotion/AreaEffectCloud
+// 选择 LivingEntity）结算同一药水；scale=false 时使用完整持续时间（效果云）。
+// 调用方不得持有 entityMu，效果包在锁外广播。
+func (s *Server) applyPotionMobAoeWithScale(dim world.Dimension, x, y, z, radius float64,
+	effects []registry.PotionEffect, players []*session, scale bool) {
+	if len(effects) == 0 {
+		return
+	}
+	type mobPotionResult struct {
+		x, z    float64
+		packets [][]byte
+	}
+	results := make([]mobPotionResult, 0, 4)
+	radiusSq := radius * radius
+	s.entityMu.Lock()
+	for _, m := range s.mobs {
+		if m == nil || m.Dead || m.Dim != dim {
+			continue
+		}
+		distanceSq := potionDistanceSqToBox(x, y, z, mobBox(m.X, m.Y, m.Z))
+		if distanceSq > radiusSq {
+			continue
+		}
+		applied := effects
+		if scale {
+			applied = potionEffectsAt(effects, distanceSq, radius)
+		}
+		env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+		s.applyPotionEffectsToMobLocked(m, applied, &env)
+		if len(env.packets) > 0 {
+			results = append(results, mobPotionResult{x: m.X, z: m.Z, packets: env.packets})
+		}
+	}
+	s.entityMu.Unlock()
+	for _, result := range results {
+		for _, packet := range result.packets {
+			s.broadcastToNearby(dim, packet, result.x, result.z, players)
+		}
+	}
+}
+
+// extinguishPotionAoe 处理水瓶：对照 1.21.11 AbstractThrownPotion 的水瓶
+// 分支，范围内的水敏感生物受到 1 点间接魔法伤害，着火实体会被熄灭。
+// 范围用 4 格球半径近似原版 inflate(4,2,4) 的 AABB 选取。
+func (s *Server) extinguishPotionAoe(dim world.Dimension, x, y, z float64, players []*session) {
+	const waterSplashRadiusSq = splashPotionRadius * splashPotionRadius
 	for _, player := range players {
 		if !player.isJoined() || player.dimensionID() != dim || player.isDead() {
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
-		if math.Sqrt((px-x)*(px-x)+(py-y)*(py-y)+(pz-z)*(pz-z)) <= radius {
+		if potionDistanceSqToBox(x, y, z, playerBox(px, py, pz)) > waterSplashRadiusSq {
+			continue
+		}
+		if player.fireTicks.Load() > 0 {
 			player.fireTicks.Store(0)
 		}
 	}
-	var packets [][]byte
+	type mobWaterResult struct {
+		x, z    float64
+		packets [][]byte
+	}
+	results := make([]mobWaterResult, 0, 4)
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
-		if m.Dim != dim || m.Dead || m.FireTicks <= 0 {
+		if m == nil || m.Dim != dim || m.Dead {
 			continue
 		}
-		if math.Sqrt((m.X-x)*(m.X-x)+(m.Y-y)*(m.Y-y)+(m.Z-z)*(m.Z-z)) > radius {
+		if potionDistanceSqToBox(x, y, z, mobBox(m.X, m.Y, m.Z)) > waterSplashRadiusSq {
 			continue
 		}
-		m.FireTicks = 0
-		if m.FireSynced {
-			m.FireSynced = false
-			var flags byte
-			if m.Glowing {
-				flags |= 0x40
+		env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+		if mobSensitiveToWater(m.Kind) {
+			s.damageMob(m, 1, s.magicDamageTypeID, &env)
+		}
+		if m.FireTicks > 0 {
+			m.FireTicks = 0
+			if m.FireSynced {
+				m.FireSynced = false
+				env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)))
 			}
-			packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 0, flags))
+		}
+		if len(env.packets) > 0 {
+			results = append(results, mobWaterResult{x: m.X, z: m.Z, packets: env.packets})
 		}
 	}
 	s.entityMu.Unlock()
-	for _, packet := range packets {
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+	for _, result := range results {
+		for _, packet := range result.packets {
+			s.broadcastToNearby(dim, packet, result.x, result.z, players)
+		}
 	}
 }
 

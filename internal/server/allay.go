@@ -16,24 +16,36 @@ import (
 // 中时，给它紫水晶碎片会让它复制出一只新的 Allay，两者都进入复制冷却。
 // 对应原版 Allay.mobInteract 的紫水晶碎片分支。
 //
+// 反编译依据（1.21.11 server.jar，官方混淆映射 k）：Allay.java 的
+// DUPLICATION_COOLDOWN_TICKS=6000、NUM_OF_DUPLICATION_HEARTS=3、
+// MAX_NOTEBLOCK_DISTANCE=1024；AllayAi.java 的
+// ITEM_PICKUP_COOLDOWN_TICKS 由 GoAndGiveItemsToTarget 投出物品后设为 60，
+// DISTANCE_TO_WANTED_ITEM=32。
+//
 // 已知近似（见 docs/TODO.md）：
 //   - “跳舞”只按 3 格内的唱片机 has_record=true 判定（见 jukeboxPlayingNear），
 //     不建模歌曲播放结束与音符盒音乐；DATA_DANCING 元数据在状态变化时同步
 //     （allayDancingUpdate）；
-//   - 复制冷却取 3000 tick（约 2.5 分钟），未与反编译常量逐项对拍；
+//   - 复制冷却与爱心数量按反编译常量 6000/3；DATA_CAN_DUPLICATE（索引 17）
+//     未同步（protocol 包只有 DATA_DANCING 索引，本批不允许改协议）；
 //   - 复制时只广播爱心粒子，不发送专属音效（注册表没有 allay 复制音效条目）；
 //   - 取物/投递见 allay_delivery.go：空手时选择附近最近的掉落物作为目标，
-//     逐 tick 直线飞过去，进入 1.25 格后才拾取并携带 40 tick 后放回地面，
-//     不使用原版 Brain 的寻路，也不做“投递到玩家物品栏”。
+//     逐 tick 沿三维空气路径飞过去，进入 1.25 格后才拾取；携带物品时只把
+//     同类堆叠当作合并目标（原版 wantsToPickUp），携带 40 tick 后优先交给
+//     8 格内能放下物品的玩家，liked_player 排在其他玩家之前；剩余部分落到
+//     安全检查通过的地面。liked_player 只保存 UUID 记忆，不落盘（原版
+//     Allay 的 NBT 只保存 listener 与 DuplicationCooldown）。
 
 const (
 	// mobDanceMusicRadius 是 Allay 与鹦鹉检测唱片机音乐的水平/垂直半径（原版
 	// JukeboxSongPlayer 通知 3 格内的 Allay/Parrot，两者共用同一距离）。
 	mobDanceMusicRadius = 3
-	// allayDuplicationCooldownTicks 是复制后的冷却 tick（约 2.5 分钟）。
-	allayDuplicationCooldownTicks = 3000
-	// allayDuplicationHeartParticles 是复制时广播的爱心粒子数量。
-	allayDuplicationHeartParticles = 8
+	// allayDuplicationCooldownTicks 是复制后的冷却 tick；原版
+	// Allay.DUPLICATION_COOLDOWN_TICKS = 6000（5 分钟）。
+	allayDuplicationCooldownTicks = 6000
+	// allayDuplicationHeartParticles 是复制时广播的爱心粒子数量；原版
+	// Allay.NUM_OF_DUPLICATION_HEARTS = 3，handleEntityEvent(18) 播放 3 次。
+	allayDuplicationHeartParticles = 3
 )
 
 // jukeboxPlayingNear 报告 (x, y, z) 周围 radius 格（三个轴）内是否有正在
@@ -111,6 +123,24 @@ func (s *Server) duplicateAllay(source *mob) *mob {
 			x, z, s.playerSnapshot())
 	}
 	return duplicate
+}
+
+// allayIsLikedPlayer 报告 player 是否是 Allay 的 liked_player。对应原版
+// Allay.isLikedPlayer（Brain LIKED_PLAYER 记忆中的 UUID 比较）；liked player
+// 对 Allay 的近战伤害会被 hurtServer 直接拒绝。
+func allayIsLikedPlayer(m *mob, player *session) bool {
+	return m != nil && player != nil && m.AllayLikedPlayerSet &&
+		m.AllayLikedPlayer == player.uuid
+}
+
+// allayHeldEquipmentMetadata 返回把 AllayHeld 同步到主手装备槽的 Set Equipment
+// 包。原版 Allay.mobInteract 用 setItemInHand(MAIN_HAND, stack) 把携带物品
+// 放进 EquipmentSlot.MAINHAND，客户端据此渲染手持物品；gmcs 的 AllayHeld 与
+// 通用 Equipment 分离，因此携带变化时单独补发主手槽（空堆栈即清除）。
+func allayHeldEquipmentMetadata(m *mob) []byte {
+	return protocol.EncodeSetEquipment(m.ID, []protocol.EquipmentSlotEntry{
+		{Slot: protocol.EquipmentMainHand, Data: m.AllayHeld.AppendSlot(nil)},
+	})
 }
 
 // tickAllayDuplicationCooldown 递减 Allay 的复制冷却（由 tickMobs 每 tick 调用，

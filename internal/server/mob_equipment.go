@@ -78,7 +78,7 @@ func mobHasEquipment(m *mob) bool {
 	return false
 }
 
-// mobEquipmentPacket 编码生物全部 6 个装备槽；没有装备时返回 nil。
+// mobEquipmentPacket 编码生物全部 7 个装备槽；没有装备时返回 nil。
 func mobEquipmentPacket(m *mob) []byte {
 	hasEquipment := false
 	for _, stack := range m.Equipment {

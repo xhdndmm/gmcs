@@ -65,6 +65,9 @@ type Server struct {
 	clients chan struct{}
 	// serverLinks 是配置转换后的 Server Links 条目（启动时校验一次）。
 	serverLinks []protocol.ServerLink
+	// resourcePack 是配置阶段推送的资源包（SetResourcePack 预编码）；
+	// nil 表示不推送。会话在 Known Packs 协商完成后读取一次。
+	resourcePack atomic.Pointer[resourcePackPush]
 
 	// worlds 是各维度的世界（惰性创建）；worldMu 保护 worlds 与 spawns。
 	// 读多写少（tick 热路径按实体取世界），使用读写锁。
@@ -157,11 +160,12 @@ type Server struct {
 	worldAge atomic.Int64
 
 	// 实体状态：mobs、items 与各自的字段受 entityMu 保护。
-	entityMu   sync.Mutex
-	mobs       map[int32]*mob
-	items      map[int32]*itemEntity
-	spawnTicks int
-	randState  atomic.Uint64
+	entityMu sync.Mutex
+	mobs     map[int32]*mob
+	items    map[int32]*itemEntity
+	// mobSpawnTicks 是各类别独立的刷怪计时器（见 spawn_quota.go）。
+	mobSpawnTicks [mobCategoryCount]int
+	randState     atomic.Uint64
 	// entityTrack 是各玩家已下发的实体集合（为靠近的玩家补发实体、
 	// 为离开范围的实体补发移除；见 entity_tracking.go），受 entityMu 保护。
 	entityTrack map[*session]*sessionTracker
@@ -228,6 +232,9 @@ type Server struct {
 	// defaultGameMode 是新玩家的游戏模式。
 	defaultGameMode uint8
 	// difficulty/difficultyLockFlag 是世界难度与锁定标志（原版 Difficulty 序号）。
+	// difficultyMu 串行化 Play 阶段客户端的难度修改与锁定切换，保证
+	// “锁定检查 + 写入”原子（原版在服务器主线程串行处理这两个包）。
+	difficultyMu       sync.Mutex
 	difficulty         atomic.Uint32
 	difficultyLockFlag atomic.Bool
 	// rules 是已实现的游戏规则（持久化到 level.json）。
@@ -354,6 +361,10 @@ type Server struct {
 	patrolCooldown int
 	// 结构刷怪笼扫描计数（每 20 tick 一次）。
 	spawnerTicks int
+	// structureSpawnMu/structureSpawnCache 缓存结构专属刷怪的区块识别结果
+	// （见 structure_spawns.go）。
+	structureSpawnMu    sync.Mutex
+	structureSpawnCache map[structureSpawnKey]structureSpawnCacheEntry
 	// 末影龙与末地水晶（受 entityMu 保护）。
 	dragonTypeID         int32
 	dragonFireballTypeID int32

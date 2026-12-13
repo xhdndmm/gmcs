@@ -367,6 +367,10 @@ func (s *Server) checkPortalTravel(player *session) {
 	w := s.worldFor(dim)
 	feet := w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)))
 	head := w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y+1)), int(math.Floor(z)))
+	// F45：进入下界传送门时按节拍广播环境音（不改变传送判定）。
+	if isNetherPortalState(feet) || isNetherPortalState(head) {
+		s.playPortalAmbientSoundF45(dim, x, y, z)
+	}
 	switch {
 	case (dim == world.DimensionOverworld || dim == world.DimensionNether) &&
 		(isNetherPortalState(feet) || isNetherPortalState(head)):

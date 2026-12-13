@@ -19,8 +19,8 @@ import (
 // 收纳袋、组件负载往返（写入 → item 解析 → protocol 组件解码）。
 //
 // 未验证：真实客户端对 bundle_contents 组件的显示与收纳袋界面（没有客户端
-// 环境）；原版“按住右键每 2 tick 丢出一件”的行为本实现不模拟，见
-// Server.useBundle 的注释。
+// 环境）；原版“按住右键每 2 tick 丢出一件”的行为由 F30 测试覆盖长按部分
+// （见 f30_bundle_test.go），首件仍是右键立即取出，见 Server.useBundle 的注释。
 
 // bundleTestItemName 是测试使用的收纳袋物品名。
 const bundleTestItemName = "minecraft:bundle"

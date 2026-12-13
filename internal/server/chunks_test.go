@@ -210,8 +210,16 @@ func TestIdleServerReleasesChunks(t *testing.T) {
 	}
 	waitPlayerOffline(t, instance, player.uuid)
 
+	// 区块计数与帧缓存由空闲释放循环分两步更新：ChunkCount 可能在清空
+	// cache 之前先归零，因此等待两个条件都满足，避免调度抖动导致假失败。
 	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && gameWorld.ChunkCount() != 0 {
+	for time.Now().Before(deadline) {
+		instance.chunkPackets.mu.Lock()
+		remaining := len(instance.chunkPackets.entries)
+		instance.chunkPackets.mu.Unlock()
+		if gameWorld.ChunkCount() == 0 && remaining == 0 {
+			break
+		}
 		time.Sleep(2 * time.Millisecond)
 	}
 	if got := gameWorld.ChunkCount(); got != 0 {

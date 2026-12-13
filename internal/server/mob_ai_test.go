@@ -96,8 +96,8 @@ func TestEvokerSummonCooldown(t *testing.T) {
 		}
 	}
 	instance.entityMu.Unlock()
-	if first != 2 {
-		t.Fatalf("first evoker summon count = %d, want 2", first)
+	if first != evokerSummonVexCount {
+		t.Fatalf("first evoker summon count = %d, want %d", first, evokerSummonVexCount)
 	}
 	instance.tick()
 	instance.entityMu.Lock()
@@ -302,6 +302,11 @@ func TestZombieAttacksVillager(t *testing.T) {
 	if zombie == nil || villager == nil {
 		t.Fatal("spawn zombie/villager failed")
 	}
+	// addMob 会按原版 5% 概率生成幼年个体；本用例验证成年僵尸的村民 AI，
+	// 固定为成年避免随机失败。
+	instance.entityMu.Lock()
+	zombie.Baby = false
+	instance.entityMu.Unlock()
 	before := villager.Health
 	for i := 0; i < 60; i++ {
 		instance.tick()

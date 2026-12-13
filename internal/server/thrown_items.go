@@ -105,5 +105,8 @@ func (s *Server) throwExperienceBottle(player *session, slot int) {
 
 // breakExperienceBottle 结算附魔之瓶碎裂：在原位生成 3–11 点经验球。
 func (s *Server) breakExperienceBottle(bottle experienceBottleBreak) {
+	// F45：碎裂音效与绿色黏液粒子（只新增广播）。
+	s.playExperienceBottleBreakSoundF45(bottle)
+	s.playExperienceBottleBreakParticlesF45(bottle)
 	s.spawnXPOrbs(bottle.dim, bottle.x, bottle.y+0.5, bottle.z, 3+int32(s.nextInt(9)))
 }

@@ -26,8 +26,10 @@ func TestPaintingPlacementAndAttack(t *testing.T) {
 	player := findSession(t, instance, "Painter")
 	x, y, z := instance.spawnPositionFor(world.DimensionOverworld)
 	w := instance.testWorld()
-	for dy := 0; dy < 4; dy++ {
-		for dz := 0; dz < 4; dz++ {
+	// 4×4 画以锚点方块为中心：偶数高度向 -Y 多占一格，EAST 朝向的宽度
+	// 沿 NORTH（-Z）扩展，因此支撑墙与空气层覆盖 y-1..y+2、z-2..z+1。
+	for dy := -1; dy <= 2; dy++ {
+		for dz := -2; dz <= 1; dz++ {
 			w.SetBlock(int(x)+2, int(y)+dy, int(z)+dz, world.StoneBlock)
 			w.SetBlock(int(x)+3, int(y)+dy, int(z)+dz, world.AirBlock)
 		}

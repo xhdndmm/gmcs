@@ -286,7 +286,8 @@ type sessionTracker struct {
 type trackAddOp struct {
 	player  *session
 	packets [3][]byte
-	// extra 只指向已经构造好的共享元数据切片，不复制包；常规实体保持 nil。
+	// extra 只指向已经构造好的共享元数据切片，不复制包；玩家等
+	// 动态元数据超过 3 个包的实体使用。
 	extra [][]byte
 	count int
 }
@@ -391,21 +392,22 @@ func (s *Server) untrackEntityEverywhere(id int32) {
 	s.entityMu.Unlock()
 }
 
-// sendPlayerEntityAdd 把玩家实体（含皮肤层与装备）下发给附近玩家，
-// 并把实体登记进他们的跟踪集（进入世界、维度切换与其他实体同一套逻辑）。
+// sendPlayerEntityAdd 把玩家实体（含皮肤层、主手、姿态/flags 等动态元数据
+// 与装备）下发给附近玩家，并把实体登记进他们的跟踪集（进入世界、维度切换
+// 与其他实体同一套逻辑）。
 func (s *Server) sendPlayerEntityAdd(player *session, dim world.Dimension, x, z float64) {
-	packets := [3][]byte{
-		s.playerSpawnPacket(player),
-		s.playerSkinPacket(player),
-		s.playerEquipmentPacket(player),
-	}
+	packets := [][]byte{s.playerSpawnPacket(player)}
+	packets = append(packets, s.playerEntityMetadataPackets(player)...)
+	// 装备包可能为 nil（无装备），放在最后避免提前截断后续元数据。
+	packets = append(packets, s.playerEquipmentPacket(player))
 	s.entityMu.Lock()
 	targets := s.markTrackedNearbyLocked(dim, x, z, player, player.entityID)
 	s.entityMu.Unlock()
 	for _, other := range targets {
 		for _, packet := range packets {
 			if packet == nil {
-				break
+				// 皮肤层等可选元数据可能缺省；跳过而不是截断后续姿态/flags。
+				continue
 			}
 			other.tryWrite(packet)
 		}
@@ -542,11 +544,20 @@ func (s *Server) tickEntityTracking(players []*session) {
 	}
 	for _, painting := range s.paintings {
 		paintings = append(paintings, painting)
-		alive.set(painting.Dim, painting.ID, painting.X, painting.Z)
+		cx, _, cz := paintingCenter(painting)
+		alive.set(painting.Dim, painting.ID, cx, cz)
 	}
 	if s.dragon != nil && !s.dragon.Dead {
 		dragons = append(dragons, s.dragon)
 		alive.set(s.dragon.Dim, s.dragon.ID, s.dragon.X, s.dragon.Z)
+		// 龙息云以独立 minecraft:area_effect_cloud 实体下发；云从龙状态移除
+		// （过期/被玻璃瓶采集/龙死亡）后，下面的存活索引清理会给已跟踪
+		// 玩家补发 Remove Entities。
+		for _, cloud := range s.dragon.BreathClouds {
+			if cloud.ID != 0 {
+				alive.set(cloud.dim, cloud.ID, cloud.x, cloud.z)
+			}
+		}
 	}
 	for _, crystal := range s.dragonCrystals {
 		if crystal.Dead {
@@ -646,9 +657,10 @@ func (s *Server) tickEntityTracking(players []*session) {
 			op.extra = packets[mainPackets:]
 		}
 		built := false
+		cx, _, cz := paintingCenter(painting)
 		for i := range tracked {
 			tp := &tracked[i]
-			if tp.dim != painting.Dim || !inTrackingRangeSq(tp.x, tp.z, painting.X, painting.Z, entityTrackingRangeSq) {
+			if tp.dim != painting.Dim || !inTrackingRangeSq(tp.x, tp.z, cx, cz, entityTrackingRangeSq) {
 				continue
 			}
 			if tp.tr.ids.has(painting.ID) {
@@ -699,6 +711,38 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 			tp.tr.ids.add(dragon.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
+		}
+	}
+	// 龙息云：Add Entity + radius/particle 元数据。云 ID 为 0（手工构造/旧
+	// 测试云）或注册表缺少 area_effect_cloud 时跳过客户端下发。
+	if s.dragon != nil && !s.dragon.Dead {
+		for _, cloud := range s.dragon.BreathClouds {
+			var packets [][]byte
+			built := false
+			for i := range tracked {
+				tp := &tracked[i]
+				if tp.dim != cloud.dim ||
+					!inTrackingRangeSq(tp.x, tp.z, cloud.x, cloud.z, entityTrackingRangeSq) ||
+					tp.tr.ids.has(cloud.ID) {
+					continue
+				}
+				if !built {
+					packets = dragonBreathCloudAddPackets(cloud)
+					if len(packets) == 0 {
+						break
+					}
+					built = true
+				}
+				tp.tr.ids.add(cloud.ID)
+				var slots [3][]byte
+				n := min(len(packets), len(slots))
+				copy(slots[:], packets[:n])
+				op := trackAddOp{player: tp.player, packets: slots, count: len(packets)}
+				if len(packets) > n {
+					op.extra = packets[n:]
+				}
+				adds = append(adds, op)
+			}
 		}
 	}
 	for _, crystal := range crystals {
@@ -887,7 +931,8 @@ func (s *Server) tickEntityTracking(players []*session) {
 	if !scratch.trackPlayerJoinsSettled || playerMoved {
 		for i := range tracked {
 			q := &tracked[i]
-			var p1, p2, p3 []byte
+			var p1 []byte
+			var metadata [][]byte
 			built := false
 			if q.player.isDead() {
 				// 死亡玩家的尸体实体在 20 tick 后被移除（见 tickPlayerCorpses），
@@ -904,12 +949,23 @@ func (s *Server) tickEntityTracking(players []*session) {
 				}
 				if !built {
 					p1 = s.playerSpawnPacket(q.player)
-					p2 = s.playerSkinPacket(q.player)
-					p3 = s.playerEquipmentPacket(q.player)
+					// 皮肤层、主手、姿态、共享 flags 与 living flags：只发
+					// Add Entity 会让迟到跟踪的玩家看到默认右手/站立姿态。
+					metadata = s.playerEntityMetadataPackets(q.player)
+					if equipment := s.playerEquipmentPacket(q.player); equipment != nil {
+						metadata = append(metadata, equipment)
+					}
 					built = true
 				}
 				tp.tr.ids.add(q.player.entityID)
-				adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2, p3}, count: 3})
+				op := trackAddOp{player: tp.player, count: 1 + len(metadata)}
+				op.packets[0] = p1
+				mainMetadata := min(len(metadata), len(op.packets)-1)
+				copy(op.packets[1:], metadata[:mainMetadata])
+				if len(metadata) > mainMetadata {
+					op.extra = metadata[mainMetadata:]
+				}
+				adds = append(adds, op)
 			}
 		}
 		// 本次完整扫描后，所有在范围内的玩家组合都已登记：后续帧可在

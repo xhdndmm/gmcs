@@ -99,7 +99,17 @@ type session struct {
 	// 物理路径，使用原子值避免竞争。
 	lastMoveYaw    atomic.Uint32
 	lastMoveYawSet atomic.Bool
-	clientInfo     protocol.ClientInformation
+	// clientInfo 是客户端最近一次 Client Information 上报的选项（stateMu 保护）。
+	clientInfo protocol.ClientInformation
+	// clientViewDistanceSet 表示客户端已经上报过 view_distance。gmcs 的
+	// 测试/极简客户端可能从不发送 Client Information；此时沿用服务端视距，
+	// 与原版“配置阶段必有 Client Information、默认视距 2”的路径区分开。
+	clientViewDistanceSet bool
+	// clientBrand 是客户端在 Custom Payload 的 minecraft:brand 通道上报的
+	// 品牌名（stateMu 保护）；空字符串表示尚未上报。1.21.11 原版服务端
+	// 监听器直接丢弃 Custom Payload，gmcs 记录该值仅供观察/测试，
+	// 不参与玩法判定。
+	clientBrand string
 
 	// profileProperties 是会话服务器返回的玩家属性（在线模式）。
 	profileProperties []protocol.GameProfileProperty
@@ -167,6 +177,18 @@ type session struct {
 	eatingSlot   int
 	eatingItemID int32
 	eatDeadline  time.Time
+	// 收纳袋长按取出状态（原版 BundleItem.onUseTick）：bundleUsing 为进行中，
+	// bundleUseSlot 是主手槽位，bundleUseDeadline 是最长 200 tick 的截止时刻，
+	// bundleUseNext 是下一次取出时刻（每 2 tick 一件）。与进食一样由 useMu 保护。
+	bundleUsing       bool
+	bundleUseSlot     int
+	bundleUseDeadline time.Time
+	bundleUseNext     time.Time
+	// bundleSelection 是收纳袋选中条目（槽位 → bundle_contents 列表下标，
+	// 0 = 最后存入的条目）。原版由 ServerboundSelectBundleItemPacket 写入；
+	// 本仓库由 Play 0x02 的 handleSelectBundleItemPacket 与测试直接调用维护。
+	// 由 useMu 保护。
+	bundleSelection map[int]int
 	// useYaw/usePitch 是最近一次 Use Item 包携带的朝向。原版在开始使用物品
 	// 时记录朝向（拉弓/投三叉戟的射线方向）；这里用于发射/弹射方向判定，
 	// 避免仅依赖可能滞后的移动包。useRotationSet=false 时回退到当前朝向。
@@ -197,6 +219,10 @@ type session struct {
 	// 0 表示尚未同步），避免使用状态在多个清除路径上重复广播。
 	// 见 spyglass.go 的 syncLivingFlags。
 	livingFlagsSent atomic.Uint32
+	// sharedFlagsSent 记录上一次同步给客户端的 Entity 共享 flags（存储值 =
+	// flags+1，0 表示尚未同步）。玩家共享 flags 由环境 Tick 与 Player Input
+	// 共同写入，因此用原子值去重；见 entity_metadata.go。
+	sharedFlagsSent atomic.Uint32
 	// lastMapUse 限制手持地图重复使用时的全图重采样频率（仅读循环访问）。
 	lastMapUse time.Time
 
@@ -326,6 +352,14 @@ type session struct {
 	keepAliveMu      sync.Mutex
 	pendingKeepAlive int64
 
+	// pingMu 保护 Play Ping 探针的待回应 ID 与发送时刻。Ping 只用于测量
+	// 往返时延；客户端未回应时由 Keep Alive 负责超时断开。
+	pingMu      sync.Mutex
+	pendingPing int32
+	pingSentAt  time.Time
+	// latencyMillis 是最近一次 Ping/Pong 往返时延（毫秒）。
+	latencyMillis atomic.Int64
+
 	// configurationDeadline / configurationPackets 仅由会话 goroutine 访问。
 	configurationDeadline time.Time
 	configurationPackets  int
@@ -343,9 +377,16 @@ type session struct {
 	positionHistoryN int
 	dead             atomic.Bool
 	gameMode         atomic.Uint32
-	health           float32
-	food             int32
-	saturation       float32
+	// cameraID 是客户端视角当前跟随的实体 ID（0 表示自身）。由 Spectate
+	// 设置，离开旁观模式时恢复为自身实体（原版 ServerPlayer.setCamera）。
+	cameraID atomic.Int32
+	// flying 是服务端认可的能力飞行状态（原版 Abilities.flying）：
+	// 只有 Serverbound Player Abilities（0x27）在 mayfly 模式下才能置位；
+	// 原版 maybeBackOffFromEdge 在 flying 时不启用潜行边缘保护。
+	flying     atomic.Bool
+	health     float32
+	food       int32
+	saturation float32
 	// absorption 是吸收效果提供的额外“黄心”生命值；由 stateMu 保护。
 	absorption float32
 	// exhaustion 是饥饿系统的疲劳度：累计到 4 点消耗 1 点饥饿值。
@@ -384,13 +425,27 @@ type session struct {
 	// 重新求值（新会话或切换维度）。由 stateMu 保护。见 advancements.go。
 	advancementPosition      advancementPosition
 	advancementPositionValid bool
+	// 统计计数器（原版 ServerStatsCounter 的近似，见 stats.go）：
+	// stats 是 (stat_type, 条目) → 数值，statsDirty 是自上次下发以来
+	// 新增/变化的键。统计事件来自会话读循环（移动/跳跃/请求）、服务器 Tick
+	// 线程（摔落/死亡/击杀）与周期自动保存 goroutine，因此由 statsMu 单独
+	// 保护，不去抢高频读取的 stateMu。
+	statsMu    sync.Mutex
+	stats      map[statKey]int32
+	statsDirty map[statKey]struct{}
 
-	// 服务端重力状态：读循环从被接受的位置包估算垂直速度，服务器 Tick
-	// 在没有新位置包时继续推进下落（客户端与服务器双重模拟，超过阈值
-	// 才回拉，避免正常客户端每 tick 包造成抖动）。
-	physicsMu        sync.Mutex
-	verticalVelocity float64
-	lastPhysicsMove  time.Time
+	// 服务端重力状态：读循环从被接受的位置包估算每 tick 速度向量，服务器
+	// Tick 在没有新位置包时继续推进下落（客户端与服务器双重模拟，超过阈值
+	// 才回拉，避免正常客户端每 tick 包造成抖动）。水平分量只用于鞘翅滑翔
+	// 补算：原版 updateFallFlyingMovement 迭代 deltaMovement，需要水平动量。
+	physicsMu           sync.Mutex
+	verticalVelocity    float64
+	horizontalVelocityX float64
+	horizontalVelocityZ float64
+	// elytraRocketTicks 是滑翔烟花剩余的加速 tick（原版火箭寿命
+	// 10×(flight+1)）；期间每个服务端滑翔补算 tick 施加一次原版加速公式。
+	elytraRocketTicks int
+	lastPhysicsMove   time.Time
 
 	// 下落跟踪（摔落伤害）：以服务器端地面检测驱动，仅由会话读循环访问。
 	fallStartY float64
@@ -436,17 +491,23 @@ type session struct {
 	// onGround 记录客户端上报的着地状态（原版 Player.onGround）：挖掘速度在
 	// 悬空时 ÷5（Player.getDestroySpeed）。
 	onGround bool
+	// horizontalCollision 记录移动包 flags 的 bit1（原版
+	// MovementFlags.hasHorizontalCollision / Entity.horizontalCollision）。
+	// 服务端玩家移动以客户端为准，该位只保存供状态查询与后续物理路径使用。
+	horizontalCollision bool
+	// jumpInput 是最近一次 Player Input（0x2A）的跳跃位，用于跳跃统计的
+	// 上升沿判定（见 stats.go 的 noteJumpInput）。仅由会话读循环访问。
+	jumpInput bool
 
 	// 环境效果状态由服务器 Tick goroutine 推进；周期自动保存（后台
 	// goroutine）与 players.json 快照需要读取，因此用原子字段发布。
 	// fireTicks 是剩余着火 tick（岩浆点燃 15 秒；每秒 1 点火焰伤害）；
 	// air 是剩余氧气（300 = 满，头部浸水时下降，低于 -20 后每秒 2 点溺水伤害）；
-	// envFireSynced/envAirSynced 记录最近同步给客户端的着火/氧气值
-	// （仅 Tick goroutine 访问），避免重复发送。
-	fireTicks     atomic.Int32
-	air           atomic.Int32
-	envFireSynced bool
-	envAirSynced  int32
+	// envAirSynced 记录最近同步给客户端的氧气值（仅 Tick goroutine 访问），
+	// 避免重复发送；着火位由 entity_metadata.go 的共享 flags 统一同步。
+	fireTicks    atomic.Int32
+	air          atomic.Int32
+	envAirSynced int32
 	// ticksFrozen 是玩家的累计冻结 tick（原版 Entity.ticksFrozen，0–140），
 	// freezeHurtCooldown 是完全冻结后下一次冻结伤害的倒计时，envFreezeSynced
 	// 是最近同步给客户端的冻结 tick（Entity Data 索引 7）。三者都只由服务器
@@ -756,14 +817,20 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 		s.resyncPosition()
 		return
 	}
-	if s.sneaking {
-		x, z = sneakClamp(w, prevX, prevZ, x, y, z)
+	// 旁观者无碰撞，也不应用潜行边缘保护：原版 isSpectator 时 noPhysics，
+	// 按住潜行键不应把玩家钳制在方块边缘。
+	if s.sneaking && !spectator {
+		x, z = s.maybeBackOffFromEdge(w, prevX, prevY, prevZ, x, y, z)
 	}
 	s.lastMoveTime = now
 	s.setPlayerPosition(x, y, z, yaw, pitch)
-	s.recordPhysicsMove(prevY, y, now)
+	s.recordPhysicsMove(prevX, prevY, prevZ, x, y, z, now)
 	wasAirborne := s.airborne.Load()
 	s.updateFallState(w, x, y, z)
+	// 移动距离统计（原版 ServerPlayer.checkMovementStatistics）：必须在位置
+	// 与着地/腾空/滑翔/进水状态更新之后、用本次位移计算，分类才与客户端
+	// 上报的移动方式一致。
+	s.awardMovementStatistics(w, prevX, prevY, prevZ, x, y, z)
 	// 幽匿传感器：贴地步行（未潜行、非旁观）发出 step 振动（原版
 	// Entity.checkMovementStatistics 的 GameEvent.STEP）。
 	if !s.sneaking && !spectator && !wasAirborne && !s.airborne.Load() {
@@ -845,10 +912,17 @@ const (
 // acceptRise 校验悬空状态下的上升（简易飞行检测）：一次腾空累计上升
 // 不得超过 maxJumpRise。创造/旁观豁免；落地或入水时清零（游泳/跳跃合法）。
 // 黏液块落地后的反弹上升先用 slimeBounceRise 预算抵扣，不算作飞行。
+// 鞘翅滑翔同样豁免：原版服务端不做悬空上升校验，滑翔爬升（抬头把水平
+// 动量换成高度、烟花加速爬升）的高度变化完全由滑翔模型决定，不豁免会把
+// 真实滑翔判成飞行并回拉（见 player_physics.go 的 elytraFallFlyingStep）。
 // 注意：被回拉（resync）不清零——否则作弊者可“分段上升”绕过限制。
 func (s *session) acceptRise(w *world.World, prevX, prevY, x, y, z float64) bool {
 	switch s.gameModeID() {
 	case uint8(config.GameModeCreative), uint8(config.GameModeSpectator):
+		return true
+	}
+	if s.elytraGliding.Load() {
+		s.airRise = 0
 		return true
 	}
 	if feetInWater(w, x, y, z) || feetInWater(w, prevX, prevY, z) || feetInBubbleColumn(w, x, y, z) {
@@ -938,6 +1012,32 @@ func feetOnClimbable(w *world.World, x, y, z float64) bool {
 		}
 	}
 	return false
+}
+
+// maybeBackOffFromEdge 按原版 Player.maybeBackOffFromEdge 的触发条件对潜行
+// 玩家的水平移动做边缘钳制：原版只在 onGround 且未飞行时启用。gmcs 以
+// “上一位置有支撑面、且服务器未记录腾空”近似 onGround；水中、气泡柱、
+// 可攀爬方块与滑翔状态下水平移动由游泳/攀爬/滑翔控制，原版不会把它们
+// 钳制在脚下支撑面的边缘（gmcs 之前对这些状态也调用 sneakClamp，导致
+// 潜行游泳/空中平移被回拉成原地不动）。
+// 仅由会话读循环调用。
+func (s *session) maybeBackOffFromEdge(w *world.World, prevX, prevY, prevZ, x, y, z float64) (float64, float64) {
+	// 原版 Player.maybeBackOffFromEdge 只在未飞行时启用；能力飞行由
+	// Serverbound Player Abilities 维护（创造/旁观）。
+	if s.flying.Load() {
+		return x, z
+	}
+	if s.airborne.Load() || s.elytraGliding.Load() {
+		return x, z
+	}
+	if !supportedAt(w, prevX, prevY, prevZ) {
+		return x, z
+	}
+	if feetInWater(w, prevX, prevY, prevZ) || feetInBubbleColumn(w, prevX, prevY, prevZ) ||
+		feetOnClimbable(w, prevX, prevY, prevZ) {
+		return x, z
+	}
+	return sneakClamp(w, prevX, prevZ, x, y, z)
 }
 
 // sneakClamp 潜行边缘保护：目标位置没有支撑面时沿边缘滑动
@@ -1135,44 +1235,46 @@ const fallDamageThreshold = 3.0
 // 摔落伤害，不依赖客户端上报的着地标志。落点是水时不受伤害；
 // 减伤按提供支撑面的方块计算（干草堆/床/粘液块/蜂蜜块/细雪）。
 // 落在石笋尖（朝上 tip 的 pointed_dripstone）时改用原版石笋伤害公式
-// （见 stalagmiteFallDamage）。落到生物/载具顶面时不结算摔落伤害
-// （见 landedOnEntity）。
+// （见 stalagmiteFallDamage）。落到玩家/生物/载具顶面（含实体堆叠）时不结算
+// 摔落伤害（见 landedOnEntity）。鞘翅滑翔期间不累计下落距离，落地/落水/
+// 攀爬/细雪/骑乘会取消滑翔（见 stopElytraGliding）。
 // 贴着蜂蜜块侧面下滑期间不累计下落距离（见 honeySlide）。
 // 创造/旁观模式由 applyDamage 直接忽略。仅由会话读循环调用。
 func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	if s.elytraGliding.Load() {
-		// 落水优先中断滑翔，不结算撞击伤害。
-		if feetInWater(w, x, y, z) {
-			s.elytraGliding.Store(false)
-			s.airborne.Store(false)
-			s.fallStartY = y
+		// 滑翔结束条件按原版：落水、可攀爬方块、细雪、骑乘都会结束滑翔。
+		// 原版 canGlide 在 onGround/骑乘/细雪时返回 false，travelFallFlying 在
+		// onClimbable 时直接 stopFallFlying；这些路径不结算撞击伤害。
+		if feetInWater(w, x, y, z) || feetOnClimbable(w, x, y, z) ||
+			boxInPowderSnow(w, playerBox(x, y, z)) || s.mountedVehicle.Load() != 0 {
+			s.stopElytraGliding(y)
 			return
 		}
 		_, _, supported := w.SurfaceBelow(playerBox(x, y, z), 0.1)
 		if !s.wearingElytra() || supported {
-			// 高速滑翔撞地：原版由服务器按飞行速度结算 kinetic 伤害；
-			// 这里用最近垂直速度做保守近似，低速落地不受伤。
+			// 高速滑翔撞地：服务端无法复现客户端逐 tick fallDistance，用最近
+			// 垂直速度做保守近似（见 elytraGlideImpact*），低速落地不受伤。
 			s.physicsMu.Lock()
 			impact := math.Abs(s.verticalVelocity)
 			s.physicsMu.Unlock()
-			s.elytraGliding.Store(false)
-			s.airborne.Store(false)
-			s.fallStartY = y
-			if supported && impact > 0.6 {
-				damage := float32(math.Ceil((impact - 0.6) * 4))
-				if damage > 12 {
-					damage = 12
+			s.stopElytraGliding(y)
+			if supported && impact > elytraGlideImpactMinSpeed {
+				damage := float32(math.Ceil((impact - elytraGlideImpactMinSpeed) * elytraGlideImpactDamageRate))
+				if damage > elytraGlideImpactDamageMax {
+					damage = elytraGlideImpactDamageMax
 				}
 				if damage > 0 {
 					s.server.damagePlayer(s, damage, "kinetic energy", 0, s.server.fallDamageTypeID, nil)
 				}
 			}
-		} else {
-			// 滑翔期间不累计普通摔落距离。
-			s.airborne.Store(false)
-			s.fallStartY = y
 			return
 		}
+		// 滑翔期间不累计普通摔落距离（原版 checkFallDistanceAccumulation
+		// 每 tick 把 fallDistance 压回 1.0 格，低于 3 格安全摔落距离，因此
+		// 正常滑翔落地不结算摔落伤害）；这里把下落起点始终贴在当前高度。
+		s.airborne.Store(false)
+		s.fallStartY = y
+		return
 	}
 	// 缓降效果期间不累计摔落伤害；效果结束后从当前高度重新开始坠落判定。
 	if s.effectLevel(registry.MobEffectSlowFalling) > 0 {
@@ -1180,10 +1282,31 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 		s.fallStartY = y
 		return
 	}
-	// 可攀爬方块（#minecraft:climbable：梯子/藤蔓/脚手架/垂泪藤/缠怨藤/
-	// 洞穴藤蔓等）内：原版每 tick 调用 resetFallDistance，沿梯子下行或
-	// 高空抓住梯子都不会结算摔落伤害。
-	if playerInClimbable(w, x, y, z) {
+	// #minecraft:fall_damage_resetting 内的方块内效果会重置下落距离。
+	// 原版该标签为 #minecraft:climbable + 蛛网 + 甜浆果丛（1.21.11
+	// BlockTags.FALL_DAMAGE_RESETTING），Entity.move 在实体所在方块属于
+	// 该标签时调用 resetFallDistance；gmcs 之前只覆盖可攀爬方块，跌进
+	// 蛛网/甜浆果丛会继续累计落差并在落地时多结算摔落伤害。
+	if playerInFallDamageResetting(w, x, y, z) {
+		s.airborne.Store(false)
+		s.fallStartY = y
+		return
+	}
+	// 气泡柱：原版 BubbleColumnBlock.getFluidState 返回水源，实体在柱内
+	// 属于 isInWater，落水会清零下落距离。gmcs 的流体判定只认
+	// minecraft:water 方块状态，气泡柱必须显式按水处理，否则从高处跌入
+	// 气泡柱会在柱底结算摔落伤害。
+	if s.airborne.Load() && feetInBubbleColumn(w, x, y, z) {
+		s.airborne.Store(false)
+		s.fallStartY = y
+		return
+	}
+	// 细雪：原版 PowderSnowBlock.entityInside 调用 Entity.makeStuckInBlock，
+	// 后者执行 resetFallDistance，因此跌入细雪不结算摔落伤害。细雪没有碰撞
+	// 形状，SurfaceBelow 看不到它，fallDamageMultipliers 的 0 倍率也就
+	// 只在“落点方块本身是细雪”时才会命中；这里在腾空期间显式检测碰撞盒
+	// 是否与细雪方块相交。
+	if s.airborne.Load() && boxInPowderSnow(w, playerBox(x, y, z)) {
 		s.airborne.Store(false)
 		s.fallStartY = y
 		return
@@ -1234,6 +1357,13 @@ func (s *session) updateFallState(w *world.World, x, y, z float64) {
 	}
 	s.airborne.Store(false)
 	fall := s.fallStartY - top
+	// 摔落距离统计（原版 Stats.FALL_ONE_CM）：ServerPlayer 在落地时按
+	// Entity.fallDistance 累加。gmcs 在同一个落地分支用整段落差
+	// （fallStartY - top）近似；落水/蛛网/甜浆果丛/细雪/缓降/实体接触等
+	// 重置路径不会走到这里，因此都不计入。
+	if fall > 0 {
+		s.awardDistanceStat(protocol.CustomStatFallOneCm, fall)
+	}
 	// 踩踏农田（原版 FarmBlock.fallOn）：下落距离不足 0.5 时不触发。
 	if fall > 0.5 {
 		s.server.tryTrampleFarmland(s.dimensionID(), w, surface, top, x, z, fall)
@@ -1276,20 +1406,21 @@ const (
 	honeySlideReach = 1e-3
 )
 
-// climbableTag 是可攀爬方块标签（梯子/藤蔓/脚手架/垂泪藤/缠怨藤/
-// 洞穴藤蔓/发光地衣等；原版 BlockTags.CLIMBABLE）。
-const climbableTag = "minecraft:climbable"
+// fallDamageResettingTag 是落地时重置下落距离的方块标签。原版
+// BlockTags.FALL_DAMAGE_RESETTING 的内容是 #minecraft:climbable（梯子/
+// 藤蔓/脚手架等）、minecraft:cobweb 与 minecraft:sweet_berry_bush。
+const fallDamageResettingTag = "minecraft:fall_damage_resetting"
 
-// playerInClimbable 报告玩家脚部或身体所在的方块是否属于
-// #minecraft:climbable。原版 Entity.onClimbable 取脚部方块（
-// getInBlockState），这里同时检查脚部与胸部所在格，避免梯子/藤蔓
-// 与玩家碰撞盒高度差导致的漏判。
-func playerInClimbable(w *world.World, x, y, z float64) bool {
+// playerInFallDamageResetting 报告玩家脚部或胸部所在方块是否属于
+// #minecraft:fall_damage_resetting。原版 Entity.move 取实体所在方块
+// （脚部格）；这里与旧 playerInClimbable 一样同时检查脚部与上方一格，
+// 覆盖梯子/藤蔓与一格高的蛛网/甜浆果丛。
+func playerInFallDamageResetting(w *world.World, x, y, z float64) bool {
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
-	if registry.BlockTagContains(climbableTag, w.BlockAtNoLoad(bx, by, bz)) {
+	if registry.BlockTagContains(fallDamageResettingTag, w.BlockAtNoLoad(bx, by, bz)) {
 		return true
 	}
-	return registry.BlockTagContains(climbableTag, w.BlockAtNoLoad(bx, by+1, bz))
+	return registry.BlockTagContains(fallDamageResettingTag, w.BlockAtNoLoad(bx, by+1, bz))
 }
 
 // honeySlide 报告玩家是否正在蜂蜜块侧面下滑（原版 HoneyBlock 贴墙下滑）。
@@ -1340,6 +1471,9 @@ func (s *session) resetMovementState() {
 	s.airRise = 0
 	s.physicsMu.Lock()
 	s.verticalVelocity = 0
+	s.horizontalVelocityX = 0
+	s.horizontalVelocityZ = 0
+	s.elytraRocketTicks = 0
 	s.lastPhysicsMove = time.Time{}
 	s.physicsMu.Unlock()
 }
@@ -1382,9 +1516,11 @@ func (s *Server) fallDamageMultiplier(landed uint16) float32 {
 	return 1
 }
 
-// resolveFallDamageBlocks 解析摔落伤害减免方块的状态 ID。
-// 按默认状态匹配：这些方块在当前实现中都只能以默认状态放置
-// （旋转过的干草堆等状态的减免效果暂未覆盖，见 docs/TODO.md）。
+// resolveFallDamageBlocks 解析摔落伤害减免方块的倍率。
+// 原版减免由方块类自己的 fallOn 实现（HayBlock/HoneyBlock/BedBlock/
+// SlimeBlock/PowderSnowBlock），与方块状态无关：旋转过的干草堆（axis）、
+// 任意朝向/part 的床都必须生效。旧实现只登记方块默认状态，非默认状态会
+// 命中不到倍率而按全额摔落伤害结算，这里按方块状态区间展开。
 func (s *Server) resolveFallDamageBlocks() {
 	multipliers := make(map[uint16]float32)
 	// 蜂蜜块 0.2 与干草堆同级：1.21.11 jar 的 HoneyBlock.fallOn 直接把
@@ -1397,8 +1533,17 @@ func (s *Server) resolveFallDamageBlocks() {
 		"minecraft:honey_block": 0.2,
 		"minecraft:powder_snow": 0,
 	} {
-		if state, ok := registry.BlockStateIDs[name]; ok {
+		state, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(state)
+		if !ok {
 			multipliers[state] = factor
+			continue
+		}
+		for id := int(r.Start); id <= int(r.End); id++ {
+			multipliers[uint16(id)] = factor
 		}
 	}
 	s.fallDamageMultipliers = multipliers
@@ -1409,9 +1554,17 @@ func (s *session) gameModeID() uint8 {
 	return uint8(s.gameMode.Load())
 }
 
-// setGameMode 设置游戏模式。
+// setGameMode 设置游戏模式。离开可飞模式（创造/旁观）时必须清除
+// 服务端飞行状态，否则原版 maybeBackOffFromEdge 的 flying 判断会让
+// 生存/冒险玩家绕过潜行边缘保护。
 func (s *session) setGameMode(mode uint8) {
-	s.gameMode.Store(uint32(mode))
+	previous := uint8(s.gameMode.Swap(uint32(mode)))
+	if mode != uint8(config.GameModeCreative) && mode != uint8(config.GameModeSpectator) {
+		s.flying.Store(false)
+	}
+	if previous == uint8(config.GameModeSpectator) && mode != previous {
+		s.resetCamera()
+	}
 }
 
 // healthStatus 返回当前生命、饥饿度与饱食度。
@@ -1419,6 +1572,21 @@ func (s *session) healthStatus() (health float32, food int32, saturation float32
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	return s.health, s.food, s.saturation
+}
+
+// clearEffectsForTotemLocked 清除全部状态效果并返回被移除的效果 ID。
+// 原版 totem_of_undying 的 death_protection 组件先执行 clear_all_effects，
+// 再由调用方施加再生/抗火；调用方必须持有 stateMu。
+func (s *session) clearEffectsForTotemLocked() []int32 {
+	var removed []int32
+	for id := range s.effects {
+		if !s.effects[id].active {
+			continue
+		}
+		s.effects[id] = mobEffectInstance{}
+		removed = append(removed, int32(id))
+	}
+	return removed
 }
 
 // applyDamage 扣减生命。处于死亡、无敌帧或创造/旁观模式时不生效。
@@ -1440,6 +1608,12 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 			damageTypeID == server.hotFloorDamageTypeID || damageTypeID == server.campfireDamageTypeID) {
 		return s.health, s.food, s.saturation, false, false, -1
 	}
+	// 冰霜行者：burn_from_stepping（campfire / hot_floor）伤害免疫，对应
+	// 附魔数据的 minecraft:damage_immunity effect；免疫时与原版一样不进入
+	// 受伤流程（不广播受击动画、不设置无敌帧、不损耗护甲）。
+	if s.frostWalkerDamageImmune(damageTypeID) {
+		return s.health, s.food, s.saturation, false, false, -1
+	}
 	// bypasses_invulnerability（out_of_world / generic_kill 等）既无视无敌帧，
 	// 也绕过创造/旁观模式的无敌状态（原版 LivingEntity.hurtServer 的
 	// isInvulnerableTo 判定在同一位置检查该标签）。
@@ -1456,6 +1630,7 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 		return s.health, s.food, s.saturation, false, false, -1
 	}
 	s.lastHurt = now
+	var removedEffects []int32
 	final, armorDamage := server.computePlayerDamage(s, amount, damageTypeID)
 	// 原版 LivingEntity.getDamageAfterMagicAbsorb 之前会检查 bypasses_effects
 	// （抗性提升等效果对 starving 之类伤害不生效）。
@@ -1478,7 +1653,9 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 	totemUsed := wouldDie && totemSlot >= 0
 	dead := s.health <= 0 && !totemUsed
 	if totemUsed {
-		// 不死图腾：保留 1 点生命并给予 5 点吸收；持续效果由调用方在解锁后施加。
+		// 不死图腾：原版 death_protection 先清除全部状态效果，再把生命设为 1
+		// 并给予 5 点吸收；再生/抗火由调用方在解锁后施加。
+		removedEffects = s.clearEffectsForTotemLocked()
 		s.health = 1
 		s.absorption = 5
 	} else if dead {
@@ -1487,6 +1664,10 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 	}
 	health, food, saturation = s.health, s.food, s.saturation
 	s.stateMu.Unlock()
+	// 清空效果后补发 Remove Mob Effect，避免客户端继续显示已被图腾清除的效果。
+	for _, id := range removedEffects {
+		s.tryWrite(protocol.EncodeRemoveMobEffect(s.entityID, id))
+	}
 	if armorDamage > 0 {
 		server.damagePlayerArmor(s, armorDamage)
 	}

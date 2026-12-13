@@ -731,7 +731,9 @@ func TestStemGrowsFruit(t *testing.T) {
 	placed := false
 	attached := stem
 	fruitX, fruitZ := 0, 0
-	for attempt := 0; attempt < 100 && !placed; attempt++ {
+	// 结果分支现在与原版一致，还要通过光照与 getGrowthSpeed 随机判定；
+	// 单株茎在普通泥土上的成功概率约 1/104，循环 2000 次避免测试抖动。
+	for attempt := 0; attempt < 2000 && !placed; attempt++ {
 		next, ok := instance.tryGrowStemFruit(w, key, stem)
 		if ok {
 			attached = next

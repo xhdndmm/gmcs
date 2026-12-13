@@ -161,7 +161,7 @@ func TestMerchantOffersEncodeAdjustedBuy(t *testing.T) {
 		{"hero-level-two", "PriceHeroTwo", 1, 0, 0, 0.05, 5},
 		{"special-price-discount", "PriceSpecial", -1, -3, 0, 0.05, 7},
 		{"special-price-clamped", "PriceClamped", -1, -50, 0, 0.05, 1},
-		{"demand-markup", "PriceDemand", -1, 0, 4, 0.5, 12},
+		{"demand-markup", "PriceDemand", -1, 0, 4, 0.5, 30},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -308,7 +308,7 @@ func TestMerchantOffersHeroChangeResends(t *testing.T) {
 }
 
 // TestMerchantOffersAfterTradeReflectUsesAndDemand 验证交易后重发的报价包
-// 带上新的使用次数与需求加成后的购买数量，且存储报价不被修改。
+// 带上新的使用次数与 updateDemand 后的需求，且存储报价的基础数量不被修改。
 func TestMerchantOffersAfterTradeReflectUsesAndDemand(t *testing.T) {
 	instance, player, conn := newMerchantTradeTestPlayer(t, "PriceAfterTrade")
 	offer := merchantOffer{
@@ -316,23 +316,23 @@ func TestMerchantOffersAfterTradeReflectUsesAndDemand(t *testing.T) {
 		Sell:            merchantTestStack(t, "minecraft:emerald", 1),
 		MaxUses:         12,
 		XP:              2,
-		Demand:          4,
+		Demand:          1,
 		PriceMultiplier: 0.5,
 	}
 	container, villager := openMerchantTestWindow(t, instance, player, []merchantOffer{offer})
 
 	before := decodeMerchantOffersPacket(t, expectPlayPacket(t, conn, protocol.PlayPacketIDMerchantOffers))
-	if len(before) != 1 || before[0].buy.count != 12 || before[0].uses != 0 || before[0].demand != 4 {
-		t.Fatalf("打开窗口时的报价 = %+v, want buy=12 uses=0 demand=4", before)
+	if len(before) != 1 || before[0].buy.count != 15 || before[0].uses != 0 || before[0].demand != 1 {
+		t.Fatalf("打开窗口时的报价 = %+v, want buy=15 uses=0 demand=1", before)
 	}
 
 	// 交易前需求上涨：结算与重发的报价包都必须使用新的需求。
 	container.merchant.mu.Lock()
-	container.merchant.offers[0].Demand = 8
+	container.merchant.offers[0].Demand = 2
 	container.merchant.mu.Unlock()
 
 	cursor, working := tradeMerchantTestOffer(instance, player, container,
-		merchantTestStack(t, "minecraft:stick", 14))
+		merchantTestStack(t, "minecraft:stick", 20))
 	if name, ok := registry.ItemName(cursor.ItemID); !ok || name != "minecraft:emerald" || cursor.Count != 1 {
 		t.Fatalf("需求调整后的交易结果 = %+v, want 1 emerald", cursor)
 	}
@@ -344,8 +344,9 @@ func TestMerchantOffersAfterTradeReflectUsesAndDemand(t *testing.T) {
 	if len(after) != 1 {
 		t.Fatalf("报价包数量 = %d, want 1", len(after))
 	}
-	if after[0].buy.count != 14 || after[0].uses != 1 || after[0].demand != 8 {
-		t.Fatalf("交易后的报价 = %+v, want buy=14 uses=1 demand=8", after[0])
+	// updateDemand：2 + 1 - (12 - 1) < 0，夹到 0，因此购买数量回到基础 10。
+	if after[0].buy.count != 10 || after[0].uses != 1 || after[0].demand != 0 {
+		t.Fatalf("交易后的报价 = %+v, want buy=10 uses=1 demand=0", after[0])
 	}
 	if after[0].disabled {
 		t.Fatalf("使用 1/12 次后报价不应售罄")

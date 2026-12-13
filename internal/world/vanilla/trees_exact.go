@@ -352,7 +352,11 @@ func (r *Router) fancyLimb(chunk *GeneratedChunk, world *featureWorld, configura
 			r.placeTreeLog(chunk, world, configuration, x, y, z)
 			continue
 		}
-		if !treeCanReplace(chunk.BlockAt(x, y, z)) {
+		// FancyTrunkPlacer 的候选树枝可以跨出源区块；原版在
+		// WorldGenRegion 上检查 isFree，必须读取 3×3 邻域而不是只看
+		// 中心区块。只读 chunk 会把邻区块的实心方块误判成空气，让
+		// 本应失败的树枝通过并写入跨区块树冠。
+		if !treeCanReplace(treeViewBlockAt(chunk, world, x, y, z)) {
 			return false
 		}
 	}
@@ -743,7 +747,9 @@ func (r *Router) placeRandomSpreadFoliage(chunk *GeneratedChunk, world *featureW
 		dy := dy1 - dy2
 		dz := dz1 - dz2
 		x, y, z := attachment.x+dx, attachment.y+dy, attachment.z+dz
-		if treeCanReplace(chunk.BlockAt(x, y, z)) {
+		// RandomSpreadFoliagePlacer 同样在 WorldGenRegion 上判断能否放叶；
+		// 弯曲/向上分枝树冠经常跨区块，必须读取邻区块的已有方块。
+		if treeCanReplace(treeViewBlockAt(chunk, world, x, y, z)) {
 			chunk.SetBlock(x, y, z, configuration.leaves)
 			*leaves = append(*leaves, featurePosition{x: x, y: y, z: z})
 		}

@@ -151,10 +151,8 @@ func selectCommandData(data commandData, path string) (string, string, error) {
 }
 
 func commandDataPathLabel(path string) string {
-	key, index, rest, err := parseDataPathSegment(path)
-	if err == nil && index >= 0 && rest == "" {
-		return key
-	}
+	// 数组下标也是路径的一部分：Pos[0] 不能显示成 Pos，否则输出无法区分
+	// 分量与整个坐标数组。
 	return path
 }
 
@@ -363,12 +361,11 @@ func commandEntityDataBase(entity commandEntity) commandData {
 		}
 	case commandEntityMob:
 		if entity.mob != nil {
-			if entity.mob.Kind != mobMannequin {
-				fields = append(fields,
-					commandDataField{"Health", formatDataFloat(entity.mob.Health)},
-					commandDataField{"Dead", fmt.Sprintf("%db", boolByte(entity.mob.Dead))},
-				)
-			}
+			// Mannequin 继承 LivingEntity，和普通生物一样拥有 Health/Dead。
+			fields = append(fields,
+				commandDataField{"Health", formatDataFloat(entity.mob.Health)},
+				commandDataField{"Dead", fmt.Sprintf("%db", boolByte(entity.mob.Dead))},
+			)
 			fields = append(fields,
 				commandDataField{"PersistenceRequired", fmt.Sprintf("%db", boolByte(entity.mob.PersistenceRequired))},
 				commandDataField{"NoAI", fmt.Sprintf("%db", boolByte(entity.mob.NoAI))},
@@ -379,9 +376,23 @@ func commandEntityDataBase(entity commandEntity) commandData {
 				fields = append(fields, commandDataField{"CustomName", strconv.Quote(entity.mob.CustomName)})
 			}
 			fields = append(fields, commandDataField{"CustomNameVisible", fmt.Sprintf("%db", boolByte(entity.mob.CustomNameVisible))})
+			if entity.mob.Kind == mobArmorStand {
+				fields = append(fields,
+					commandDataField{"Invisible", fmt.Sprintf("%db", boolByte(entity.mob.ArmorStandInvisible))},
+					commandDataField{"Small", fmt.Sprintf("%db", boolByte(entity.mob.ArmorStandFlags&armorStandFlagSmall != 0))},
+					commandDataField{"ShowArms", fmt.Sprintf("%db", boolByte(entity.mob.ArmorStandFlags&armorStandFlagShowArms != 0))},
+					commandDataField{"NoBasePlate", fmt.Sprintf("%db", boolByte(entity.mob.ArmorStandFlags&armorStandFlagNoBasePlate != 0))},
+					commandDataField{"Marker", fmt.Sprintf("%db", boolByte(entity.mob.ArmorStandFlags&armorStandFlagMarker != 0))},
+					commandDataField{"DisabledSlots", strconv.Itoa(int(entity.mob.ArmorStandDisabledSlots))},
+					commandDataField{"Pose", formatArmorStandPose(entity.mob.ArmorStandPose)},
+				)
+				if mobHasEquipment(entity.mob) {
+					fields = append(fields, commandDataField{"Equipment", formatMobEquipment(entity.mob.Equipment)})
+				}
+			}
 			if entity.mob.Kind == mobMannequin {
 				fields = append(fields,
-					commandDataField{"hidden_layers", formatMannequinHiddenLayers(entity.mob.MannequinHiddenLayers)},
+					commandDataField{"hidden_layers", formatMannequinHiddenLayers(entity.mob.MannequinLayers)},
 					commandDataField{"main_hand", strconv.Itoa(int(entity.mob.MannequinMainHand))},
 					commandDataField{"pose", strconv.Itoa(int(entity.mob.MannequinPose))},
 					commandDataField{"immovable", fmt.Sprintf("%db", boolByte(entity.mob.MannequinImmovable))},
@@ -389,6 +400,9 @@ func commandEntityDataBase(entity commandEntity) commandData {
 					commandDataField{"hide_description", fmt.Sprintf("%db", boolByte(entity.mob.MannequinHideDesc))},
 					commandDataField{"profile", formatMannequinProfile(entity.mob.MannequinProfileName, entity.mob.MannequinProfileUUID, entity.mob.mannequinProfileProperties())},
 				)
+				if mobHasEquipment(entity.mob) {
+					fields = append(fields, commandDataField{"equipment", formatMobEquipment(entity.mob.Equipment)})
+				}
 			}
 		}
 	case commandEntityItem:
@@ -537,16 +551,59 @@ func formatInteractionAction(action *interactionAction) string {
 		",timestamp:" + strconv.FormatInt(action.Timestamp, 10) + "L}"
 }
 
-func formatMannequinHiddenLayers(mask byte) string {
+// formatMannequinHiddenLayers 把可见层掩码转成 hidden_layers 名称列表：
+// 原版 LAYERS_CODEC 的列表项是可见掩码中为 0 的 PlayerModelPart，顺序与
+// 枚举一致（cape、jacket、left_sleeve、right_sleeve、left_pants_leg、
+// right_pants_leg、hat）。
+func formatMannequinHiddenLayers(visible byte) string {
 	names := []string{"cape", "jacket", "left_sleeve", "right_sleeve",
 		"left_pants_leg", "right_pants_leg", "hat"}
+	hidden := mannequinHiddenLayersFromVisible(visible)
 	parts := make([]string, 0, len(names))
 	for bit, name := range names {
-		if mask&(1<<uint(bit)) != 0 {
+		if hidden&(1<<uint(bit)) != 0 {
 			parts = append(parts, strconv.Quote(name))
 		}
 	}
 	return "[" + strings.Join(parts, ",") + "]"
+}
+
+// mobEquipmentSlotNames 是 LivingEntity 装备 compound 的槽位键，按
+// 协议装备槽 0–6 排列（body 是 1.21.5+ 的槽位）。
+var mobEquipmentSlotNames = [protocol.EquipmentSlotCount]string{
+	"mainhand", "offhand", "feet", "legs", "chest", "head", "body",
+}
+
+// armorStandPoseNBTNames 是 ArmorStand NBT Pose 复合值的键，顺序与
+// ArmorStandPose 一致。
+var armorStandPoseNBTNames = [6]string{"Head", "Body", "LeftArm", "RightArm", "LeftLeg", "RightLeg"}
+
+// formatArmorStandPose 把六个姿态旋转编码成 ArmorStand NBT 的 Pose 复合值。
+func formatArmorStandPose(pose [6][3]float32) string {
+	parts := make([]string, 0, len(armorStandPoseNBTNames))
+	for index, name := range armorStandPoseNBTNames {
+		rotation := pose[index]
+		parts = append(parts, fmt.Sprintf("%s:[%g,%g,%g]", name, rotation[0], rotation[1], rotation[2]))
+	}
+	return "{" + strings.Join(parts, ",") + "}"
+}
+
+// formatMobEquipment 把生物（Mannequin/ArmorStand）的 7 个装备槽编码成
+// LivingEntity NBT 的 Equipment 复合值；空槽省略。
+func formatMobEquipment(equipment [protocol.EquipmentSlotCount]item.Stack) string {
+	parts := make([]string, 0, len(mobEquipmentSlotNames))
+	for slot, key := range mobEquipmentSlotNames {
+		stack := equipment[slot]
+		if stack.IsEmpty() {
+			continue
+		}
+		name, ok := registry.ItemName(stack.ItemID)
+		if !ok {
+			continue
+		}
+		parts = append(parts, key+":{id:"+strconv.Quote(name)+fmt.Sprintf(",count:%d}", stack.Count))
+	}
+	return "{" + strings.Join(parts, ",") + "}"
 }
 
 func formatMannequinProfile(name string, uuid [16]byte, propertyLists ...[]profileProperty) string {

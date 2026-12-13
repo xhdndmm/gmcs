@@ -17,13 +17,18 @@ import (
 // 钓鱼：鱼竿抛出后生成服务器控制的 fishing_bobber 投射物，浮标落入水体后
 // 等待 100–599 tick（鱼饵每级减少 100 tick），再经过 20–80 tick 靠近与
 // 20–40 tick 咬钩窗口。玩家在窗口内再次使用鱼竿收杆，按原版三类战利品
-// （鱼/垃圾/宝藏）抽取并损耗 1 点鱼竿耐久。创造模式不损耗耐久。
+// （鱼/垃圾/宝藏）抽取，并按收杆结果损耗 0/1/2/3/5 点鱼竿耐久。
+// 创造模式不损耗耐久。
+// 浮标只在玩家主手或副手仍持有鱼竿时存活；切换物品后浮标消失且不扣耐久
+// （原版 FishingRodItem/钓鱼浮标生命周期的近似，见 tickFishingBobberLocked）。
 //
 // 实现边界：浮标不作为独立实体表管理，而是复用 arrows 投射物表（同样需要
 // 实体跟踪、Add/Remove 与位置同步）；已实现钩住掉落物/生物/玩家的基础跟随
-// 与收杆拉力、天气等待修正、靠近粒子、垃圾耐久和宝藏随机附魔。仍未与原版
-// 逐项对拍流体源/开阔水域体积、实体钩住的全部边界以及粒子/音效节奏。
-// 这些差异记录在 docs/TODO.md，不能把本实现描述为“与原版完全一致”。
+// 与收杆拉力、天气等待修正、靠近阶段鱼群/气泡粒子、宝藏随机附魔、鱼竿
+// 耐久分档（空竿/落地/钓获/钩住实体）以及 5×5×4 open_water 判定。
+// 粒子轨迹、耐久分档与 open_water 的水下方块按 1.21.11 反编译行为近似，
+// 仍未与真实客户端逐帧对拍；差异记录在 docs/TODO.md，不能把本实现描述为
+// “与原版完全一致”。
 
 const (
 	// fishingBobberGravity/Drag 是浮标飞行阶段的重力与阻力（原版投射物近似）。
@@ -53,10 +58,15 @@ type fishingSound struct {
 }
 
 // fishingParticle 是一次待广播的鱼群靠近粒子。
+// distX/distY/distZ、speed、count 对应原版 Level.sendParticles 的偏移/速度、
+// 速度上限与数量参数；count=0 表示单个带速度的钓鱼粒子。
 type fishingParticle struct {
-	dim     world.Dimension
-	x, y, z float64
-	id      int32
+	dim                 world.Dimension
+	x, y, z             float64
+	distX, distY, distZ float32
+	speed               float32
+	count               int32
+	id                  int32
 }
 
 // tickFishingBobberLocked 推进一支钓鱼浮标。调用方持有 s.entityMu。
@@ -65,6 +75,12 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 	moves *[]arrowMove, removals *[]arrowRemoval, sounds *[]fishingSound, particles *[]fishingParticle) {
 	owner := s.playerByEntityID(a.OwnerID)
 	if a.AgeTicks > arrowLifetimeTicks || owner == nil || owner.isDead() || owner.dimensionID() != a.Dim {
+		s.removeFishingBobberLocked(a, owner, removals)
+		return
+	}
+	// 原版玩家切走鱼竿后浮标与钓线消失，且不扣除鱼竿耐久。只在收杆时
+	// 检查手持物品不足以覆盖该生命周期；这里每 tick 检查主手/副手。
+	if !fishingRodHeld(owner) {
 		s.removeFishingBobberLocked(a, owner, removals)
 		return
 	}
@@ -98,6 +114,7 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 			s.removeFishingBobberLocked(a, owner, removals)
 			return
 		}
+		a.FishingOnGround = false
 		a.X, a.Y, a.Z = x, y+0.8, z
 		*moves = append(*moves, arrowMove{
 			dim: a.Dim,
@@ -159,6 +176,7 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 			a.FishingApproach = 0
 			a.FishingBite = 0
 		} else {
+			a.FishingOnGround = false
 			if a.FishingBite > 0 {
 				a.FishingBite--
 				if a.FishingBite == 0 {
@@ -166,14 +184,10 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 					a.FishingWait = s.fishingWaitTicks(a.FishingLure)
 				}
 			} else if a.FishingApproach > 0 {
-				if a.AgeTicks%4 == 0 {
-					if particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:fishing"); ok {
-						*particles = append(*particles, fishingParticle{dim: a.Dim, x: a.X, y: a.Y + 0.2, z: a.Z, id: particleID})
-					}
-				}
 				// 原版 FishingHook.catchingFish：靠近计时器按 weather 修正
 				// step（雨天 +1、上方被遮挡 -1）。两个 nextFloat 判定在
-				// 每 tick 都消耗，保持随机流顺序。
+				// 每 tick 都消耗，保持随机流顺序；先递减再生成粒子，与
+				// 原版 timeUntilHooked 的消费顺序一致。
 				step := 1
 				if s.fxNextFloat() < 0.25 && s.isRainingAt(a.Dim, int(math.Floor(a.X)), int(math.Floor(a.Y+1)), int(math.Floor(a.Z))) {
 					step++
@@ -187,7 +201,9 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 					step = 0
 				}
 				a.FishingApproach -= step
-				if a.FishingApproach <= 0 {
+				if a.FishingApproach > 0 {
+					s.fishingApproachParticlesLocked(a, particles)
+				} else {
 					a.FishingBite = fishingBiteMin + s.nextInt(fishingBiteRange)
 					if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.fishing_bobber.splash"); ok {
 						*sounds = append(*sounds, fishingSound{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, id: sound, volume: 1, pitch: 1})
@@ -217,11 +233,13 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 	a.VelZ *= fishingBobberDrag
 	w := s.worldFor(a.Dim)
 	hitBlock := false
+	hitGround := false
 	box := world.Box{MinX: a.X - 0.15, MinY: a.Y - 0.15, MinZ: a.Z - 0.15,
 		MaxX: a.X + 0.15, MaxY: a.Y + 0.15, MaxZ: a.Z + 0.15}
 	if clipped := w.ClipMove(box, 1, a.VelY); clipped != a.VelY {
 		a.Y += clipped
 		hitBlock = true
+		hitGround = a.VelY < 0
 	} else {
 		a.Y += a.VelY
 	}
@@ -241,6 +259,9 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 	} else {
 		a.Z += a.VelZ
 	}
+	// 只有向下碰撞才算落地（原版 onGround）；水平撞墙不应让收杆耐久
+	// 跳到“落地”分档。
+	a.FishingOnGround = hitGround
 	if hitBlock {
 		a.VelX, a.VelY, a.VelZ = 0, 0, 0
 	}
@@ -249,11 +270,16 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 	// 浮标沉入水底。等待阶段固定每 tick -1；靠近阶段的天气修正见上方。
 	if fishingWaterAt(w, a.X, a.Y, a.Z) {
 		a.FishingInWater = true
+		a.FishingOnGround = false
 		a.VelX, a.VelY, a.VelZ = 0, 0, 0
 		a.Y = math.Floor(a.Y) + 0.8
 		a.FishingWait = s.fishingWaitTicks(a.FishingLure)
 		if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.fishing_bobber.splash"); ok {
 			*sounds = append(*sounds, fishingSound{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, id: sound, volume: 1, pitch: 1})
+		}
+		// F45：入水同一帧补水花粒子（只新增广播）。
+		if particle, ok := fishingWaterEntryParticleF45(a.Dim, a.X, a.Y, a.Z); ok {
+			*particles = append(*particles, particle)
 		}
 	}
 
@@ -267,9 +293,77 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 	}
 }
 
+// fishingApproachParticlesLocked 生成原版 FishingHook.catchingFish 靠近阶段
+// 的鱼群粒子：每 tick 按 fishAngle 围绕浮标偏移，偏移量随 timeUntilHooked
+// （FishingApproach）缩短而收拢；15% 概率额外生成气泡。原版用 nextGaussian
+// 更新角度并做客户端粒子随机化，gmcs 用 Box-Muller 近似同一分布；粒子
+// 数量/速度按 1.21.11 sendParticles 参数设置。
+func (s *Server) fishingApproachParticlesLocked(a *arrowEntity, particles *[]fishingParticle) {
+	w := s.worldFor(a.Dim)
+	if w == nil {
+		return
+	}
+	a.FishingFishAngle += s.fishingNextGaussian() * 4
+	angle := a.FishingFishAngle * math.Pi / 180
+	sin, cos := math.Sincos(angle)
+	fishX := a.X + sin*float64(a.FishingApproach)*0.1
+	fishY := math.Floor(a.Y) + 0.1
+	fishZ := a.Z + cos*float64(a.FishingApproach)*0.1
+	// 原版检查 e-1 处方块（水面方块下方）是否为 minecraft:water；一格
+	// 浅水或水下植物不会生成鱼群粒子。这里的 isWaterState 对应
+	// BlockState.is(Blocks.WATER)，包含任意 level 的水方块。
+	below := w.BlockAtNoLoad(int(math.Floor(fishX)), int(math.Floor(fishY-1)), int(math.Floor(fishZ)))
+	if !isWaterState(below) {
+		return
+	}
+	if s.fxNextFloat() < 0.15 {
+		if bubbleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:bubble"); ok {
+			*particles = append(*particles, fishingParticle{
+				dim: a.Dim, x: fishX, y: fishY - 0.1, z: fishZ,
+				distX: float32(sin), distY: 0.1, distZ: float32(cos),
+				count: 1, id: bubbleID,
+			})
+		}
+	}
+	if fishingID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:fishing"); ok {
+		*particles = append(*particles, fishingParticle{
+			dim: a.Dim, x: fishX, y: fishY, z: fishZ,
+			distX: float32(cos * 0.04), distY: 0.01, distZ: float32(-sin * 0.04),
+			speed: 1, id: fishingID,
+		})
+	}
+}
+
+// fishingNextGaussian 用 Box-Muller 近似原版 RandomSource.nextGaussian。
+// 原版每个靠近 tick 消耗一次高斯随机；gmcs 的随机流独立于 Java，
+// 只保证分布近似，不逐 tick 对拍。
+func (s *Server) fishingNextGaussian() float64 {
+	u1 := float64(s.fxNextFloat())
+	if u1 < 1e-12 {
+		u1 = 1e-12
+	}
+	u2 := float64(s.fxNextFloat())
+	return math.Sqrt(-2*math.Log(u1)) * math.Cos(2*math.Pi*u2)
+}
+
+// fishingRodHeld 报告玩家主手或副手是否仍持有鱼竿。原版钓鱼浮标只在这两种
+// 手持槽位仍有鱼竿时继续存在；切换物品会立即清除浮标（不损耗耐久）。
+func fishingRodHeld(player *session) bool {
+	if player == nil {
+		return false
+	}
+	for _, slot := range [2]int{player.selectedHotbarSlot(), item.SlotOffhand} {
+		if isItem(player.inventory.Get(slot), "minecraft:fishing_rod") {
+			return true
+		}
+	}
+	return false
+}
+
 // pauseFishingForHookLocked 清空浮标的钓鱼计时（钩住实体后不再咬钩）。
 func (s *Server) pauseFishingForHookLocked(a *arrowEntity) {
 	a.FishingInWater = false
+	a.FishingOnGround = false
 	a.FishingWait = 0
 	a.FishingApproach = 0
 	a.FishingBite = 0
@@ -285,12 +379,39 @@ func (s *Server) removeFishingBobberLocked(a *arrowEntity, owner *session, remov
 	}
 }
 
-// fishingWaterAt 报告坐标中心所在的方块是否为水（任意 level/waterlogged）。
+// fishingWaterFluidBlocks 是原版流体状态为水源、碰撞形状为空的水下方块。
+// 依据 1.21.11 SeagrassBlock/KelpBlock/BubbleColumnBlock 的 getFluidState()
+// 返回水源；FishingHook.isOpenWater 只要求流体为水源且碰撞形状为空，因此
+// 这些方块应计入 open water，浮标落入其中也应开始钓鱼。
+var fishingWaterFluidBlocks = map[string]bool{
+	"minecraft:seagrass":      true,
+	"minecraft:tall_seagrass": true,
+	"minecraft:kelp":          true,
+	"minecraft:kelp_plant":    true,
+	"minecraft:bubble_column": true,
+}
+
+// fishingWaterAt 报告坐标中心是否处于水或水下方块（任意 level）。
+// waterlogged 固体不在此列：它们的碰撞形状会阻止浮标进入，若按水处理会把
+// 浮标高度贴到方块内部；open_water 谓词另行按 source+空碰撞判定。
 func fishingWaterAt(w *world.World, x, y, z float64) bool {
 	if w == nil {
 		return false
 	}
-	return isWaterState(w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
+	state := w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)))
+	if state == world.AirBlock {
+		return false
+	}
+	if isWaterState(state) {
+		return true
+	}
+	// 空碰撞的 waterlogged 方块（如发光地衣）流体状态也是水源，浮标可
+	// 进入；带碰撞的含水台阶/楼梯不在此列，避免浮标被贴到方块内部。
+	if registry.IsWaterloggedState(state) && !registry.BlockStateCollides(state) {
+		return true
+	}
+	name, ok := registry.BlockNameByState(state)
+	return ok && fishingWaterFluidBlocks[name]
 }
 
 // fishingWaitTicks 返回下一次咬钩的等待 tick（原版 100–599，鱼饵每级 −100）。
@@ -339,10 +460,16 @@ func (s *Server) castFishingBobber(player *session, slot int, stack item.Stack) 
 	}
 	ids := enchants()
 	lure := enchantLevel(stack, ids.lure)
+	// 原版 FishingHook 构造时保存 lureSpeed/luck（仅海之眷顾），之后收杆
+	// 使用捕获值；玩家中途换鱼竿不会改变已抛出浮标的鱼饵/海之眷顾等级。
+	// 原版收杆时还会叠加玩家当前的 generic.luck 属性（幸运/霉运效果每级
+	// ±1），见 fishingEffectLuck。
+	luck := enchantLevel(stack, ids.luckOfTheSea)
 	s.entityMu.Lock()
 	bobber.Fishing = true
 	bobber.NoDrop = true
 	bobber.FishingLure = lure
+	bobber.FishingLuck = luck
 	soundX, soundY, soundZ := bobber.X, bobber.Y, bobber.Z
 	s.entityMu.Unlock()
 	player.fishingBobberID.Store(bobber.ID)
@@ -364,6 +491,12 @@ func (s *Server) retrieveFishingBobber(player *session, id int32, slot int, stac
 	}
 	caught := bobber.FishingBite > 0 && bobber.FishingHookedItem == 0 &&
 		bobber.FishingHookedMob == 0 && bobber.FishingHookedPlayer == 0
+	damage := fishingRetrieveDamage(bobber.FishingHookedItem, bobber.FishingHookedMob,
+		bobber.FishingHookedPlayer, caught, bobber.FishingOnGround)
+	// 原版 FishingHook.retrieve 用「抛竿捕获的海之眷顾 + player.getLuck()」
+	// 构造钓鱼战利品上下文；幸运/霉运在收杆时读取，抛竿后获得的效果同样
+	// 影响本次战利品。
+	luck := bobber.FishingLuck + player.fishingEffectLuck()
 	dim, x, y, z := bobber.Dim, bobber.X, bobber.Y, bobber.Z
 	// 钩住实体时收杆施加一次朝向玩家的拉力（原版 FishingHook.pullEntity）。
 	px, py, pz, _, _ := player.playerPosition()
@@ -408,9 +541,7 @@ func (s *Server) retrieveFishingBobber(player *session, id int32, slot int, stac
 			x, z, players)
 	}
 	if caught {
-		ids := enchants()
-		loot := s.rollFishingLoot(enchantLevel(stack, ids.luckOfTheSea),
-			fishingOpenWater(s.worldFor(dim), x, y, z))
+		loot := s.rollFishingLoot(luck, fishingOpenWater(s.worldFor(dim), x, y, z))
 		if !loot.IsEmpty() {
 			ox, _, oz, _, _ := player.playerPosition()
 			dx, dz := ox-x, oz-z
@@ -423,30 +554,66 @@ func (s *Server) retrieveFishingBobber(player *session, id int32, slot int, stac
 		}
 		s.spawnXPOrbs(dim, x, y, z, int32(1+s.nextInt(6)))
 	}
-	s.damageFishingRod(player, slot, stack)
+	s.damageFishingRod(player, slot, stack, damage)
 	return true
 }
 
-// damageFishingRod 对鱼竿施加 1 点耐久损耗并同步槽位。
-func (s *Server) damageFishingRod(player *session, slot int, stack item.Stack) {
-	if player.gameModeID() == uint8(config.GameModeCreative) ||
-		unbreakingSavesDurability(s, stack, false) {
+// fishingRetrieveDamage 返回原版 FishingHook.retrieve 的鱼竿耐久损耗：
+// 钩住掉落物 3、钩住生物/玩家 5、钓到鱼 1、空竿落在方块上 2、其余 0。
+// 原版在 onGround 时用 2 覆盖，本实现让钩住实体优先；浮标跟随实体时通常
+// 不满足 onGround，两个分支实际很少同时成立。
+func fishingRetrieveDamage(hookedItem, hookedMob, hookedPlayer int32, caught, onGround bool) int32 {
+	switch {
+	case hookedItem != 0:
+		return 3
+	case hookedMob != 0 || hookedPlayer != 0:
+		return 5
+	case caught:
+		return 1
+	case onGround:
+		return 2
+	default:
+		return 0
+	}
+}
+
+// damageFishingRod 对鱼竿逐点判定不灭附魔后施加耐久损耗并同步槽位。
+// 原版 ItemStack.hurtAndBreak 对 amount 个耐久点分别掷不灭概率，因此多点数
+// 收杆（钩住实体 3/5 点）不能只掷一次。
+func (s *Server) damageFishingRod(player *session, slot int, stack item.Stack, amount int32) {
+	if amount <= 0 || player.gameModeID() == uint8(config.GameModeCreative) {
 		return
 	}
-	updated, maxDamage, ok := player.inventory.Damage(slot, 1)
-	if !ok {
+	applied := int32(0)
+	for i := int32(0); i < amount; i++ {
+		if !unbreakingSavesDurability(s, stack, false) {
+			applied++
+		}
+	}
+	if applied == 0 {
 		return
 	}
-	if updated.Damage >= maxDamage {
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), item.Empty().AppendSlot(nil)))
-		return
+	player.damageInventoryItem(slot, applied)
+}
+
+// fishingOpenWaterState 复刻原版 FishingHook.isOpenWater 的单方块谓词：
+// 碰撞形状为空，且流体状态为水源（含 waterlogged=true 的含水状态）或
+// 水下方块（海草/海带/气泡柱）。流动水/下落水 level>0 的 source=false。
+func fishingOpenWaterState(state uint16) bool {
+	if registry.BlockStateCollides(state) {
+		return false
 	}
-	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), updated.AppendSlot(nil)))
+	if info, ok := fluidInfoForFlow(state); ok {
+		return info.name == waterBlockName && info.source
+	}
+	name, ok := registry.BlockNameByState(state)
+	return ok && fishingWaterFluidBlocks[name]
 }
 
 // fishingOpenWater 复刻原版 FishingHook.isOpenWater 的方块谓词：以浮标
 // 所在方块为基准，检查 x/z ±2、y−1..+2 的 5×5×4 体积是否全部为水源
-// 且碰撞形状为空。流动水和 stair/slab 等 waterlogged 固体都不算 open water。
+// 且碰撞形状为空。流动水、下落水和 stair/slab 等 waterlogged 固体都不算
+// open water；水草/气泡柱等无碰撞含水方块按原版计入。
 func fishingOpenWater(w *world.World, x, y, z float64) bool {
 	if w == nil {
 		return false
@@ -458,10 +625,7 @@ func fishingOpenWater(w *world.World, x, y, z float64) bool {
 		}
 		for dx := -2; dx <= 2; dx++ {
 			for dz := -2; dz <= 2; dz++ {
-				state := w.BlockAtNoLoad(bx+dx, by+dy, bz+dz)
-				info, ok := fluidInfoForFlow(state)
-				if !ok || info.name != waterBlockName || !info.source ||
-					len(registry.BlockStateShape(state)) != 0 {
+				if !fishingOpenWaterState(w.BlockAtNoLoad(bx+dx, by+dy, bz+dz)) {
 					return false
 				}
 			}
@@ -471,7 +635,7 @@ func fishingOpenWater(w *world.World, x, y, z float64) bool {
 }
 
 // fishingLootEntry 是钓鱼战利品表中的一项。权重对应原版 fishing 战利品表
-// 的常用近似值；未建模的随机附魔/损坏状态在文档中标注。
+// 的常用近似值；宝藏随机附魔与 junk 损坏由 rollFishingLoot 处理。
 type fishingLootEntry struct {
 	name   string
 	weight int
@@ -511,12 +675,12 @@ var fishingTreasureLoot = []fishingLootEntry{
 // fishingCategoryWeights 返回原版 fishing 根战利品表的三类权重。
 //
 // 原版条目：fish weight=85 quality=-1、junk weight=10 quality=-2、
-// treasure weight=5 quality=+2；luck（海之眷顾）通过 weight+quality*luck
-// 调整，权重下限为 0。宝藏还要求 in_open_water，本实现暂未建模。
+// treasure weight=5 quality=+2；luck（海之眷顾 + 玩家幸运/霉运效果）通过
+// weight+quality*luck 调整，每项权重下限为 0。luck 可以为负：霉运提高
+// fish/junk 权重并降低 treasure 权重（原版
+// LootPoolSingletonContainer.getWeight 的 max(floor(weight+quality*luck), 0)）。
+// openWater=false 时 treasure 权重为 0（原版 in_open_water 条件）。
 func fishingCategoryWeights(luck int32, openWater bool) (fish, junk, treasure int) {
-	if luck < 0 {
-		luck = 0
-	}
 	level := int(luck)
 	fish = max(0, 85-level)
 	junk = max(0, 10-2*level)
@@ -526,9 +690,17 @@ func fishingCategoryWeights(luck int32, openWater bool) (fish, junk, treasure in
 	return fish, junk, treasure
 }
 
-// rollFishingLoot 按海之眷顾等级抽取钓鱼战利品。
+// fishingEffectLuck 返回幸运/霉运效果提供的钓鱼幸运加成：幸运每级 +1，
+// 霉运每级 -1。原版 FishingHook.retrieve 读取 player.getLuck()（即
+// generic.luck 属性），gmcs 未建模该属性，直接用效果等级求和（近似：忽略
+// 命令设置的属性基础值/其他修饰符）。
+func (s *session) fishingEffectLuck() int32 {
+	return s.effectLevel(registry.MobEffectLuck) - s.effectLevel(registry.MobEffectUnluck)
+}
+
+// rollFishingLoot 按总幸运值（海之眷顾 + 幸运/霉运效果）抽取钓鱼战利品。
 // 使用原版根表的 quality 权重；junk 皮革靴/鱼竿模拟 set_damage，
-// 仍不模拟每项战利品的独立随机附魔。
+// 宝藏弓/鱼竿/附魔书调用 enchantFishingTreasure 生成随机附魔。
 func (s *Server) rollFishingLoot(luck int32, openWater bool) item.Stack {
 	fishWeight, junkWeight, treasureWeight := fishingCategoryWeights(luck, openWater)
 	if fishWeight+junkWeight+treasureWeight <= 0 {
@@ -579,20 +751,35 @@ func (s *Server) rollFishingLoot(luck int32, openWater bool) item.Stack {
 	return stack
 }
 
-// enchantFishingTreasure 近似原版 enchant_randomly：随机选择一条可作用于
-// 该物品（附魔书除外）的非诅咒附魔，等级 1..max。未使用官方 on_random_loot
-// 标签，具体附魔池可能与原版不同，已在文档标注。
-func (s *Server) enchantFishingTreasure(stack *item.Stack) {
-	candidates := make([]int32, 0, 16)
-	book := registry.HasStoredEnchantments(stack.ItemID)
+// fishingTreasureEnchantCandidates 返回原版 treasure 表 enchant_randomly 的
+// 候选附魔池：附魔书使用 #minecraft:on_random_loot 标签（原版带 options
+// 时不再额外过滤诅咒）；弓/鱼竿等普通物品只取 supported_items 命中且
+// 非诅咒的附魔（原版 enchant_randomly 无 options 时的 canEnchant 过滤）。
+func fishingTreasureEnchantCandidates(itemID int32) []int32 {
+	if registry.HasStoredEnchantments(itemID) {
+		return append([]int32(nil),
+			registry.SyncTagEntries("minecraft:enchantment", "minecraft:on_random_loot")...)
+	}
+	candidates := make([]int32, 0, len(registry.EnchantmentNames))
 	for id := int32(0); id < int32(len(registry.EnchantmentNames)); id++ {
 		if registry.EnchantmentIsCurse(id) {
 			continue
 		}
-		if book || registry.EnchantmentSupported(id, stack.ItemID) {
+		if registry.EnchantmentSupported(id, itemID) {
 			candidates = append(candidates, id)
 		}
 	}
+	return candidates
+}
+
+// enchantFishingTreasure 生成宝藏附魔。弓/鱼竿使用原版
+// enchant_randomly：从 supported_items 命中的非诅咒附魔中随机选择一条，
+// 等级在 1..max 之间（附魔注册表未暴露 min_level，按最小等级 1 处理）。
+// 附魔书在原版宝藏表中使用 enchant_with_levels（5–17 级）；注册表没有
+// 附魔能力/权重/min_level，无法逐项复刻附魔台选择，这里用等级预算近似
+// 单条附魔的等级，仍保证不超过该附魔的 max_level。
+func (s *Server) enchantFishingTreasure(stack *item.Stack) {
+	candidates := fishingTreasureEnchantCandidates(stack.ItemID)
 	if len(candidates) == 0 {
 		return
 	}
@@ -602,8 +789,29 @@ func (s *Server) enchantFishingTreasure(stack *item.Stack) {
 		maxLevel = 1
 	}
 	level := int32(1)
-	if maxLevel > 1 {
+	if registry.HasStoredEnchantments(stack.ItemID) {
+		level = s.fishingBookEnchantLevel(maxLevel)
+	} else if maxLevel > 1 {
 		level += int32(s.nextInt(int(maxLevel)))
 	}
 	stack.Enchantments = []item.EnchantmentEntry{{ID: id, Level: level}}
+}
+
+// fishingBookEnchantLevel 近似原版 EnchantWithLevelsFunction：先按
+// [5,17] 抽取附魔等级预算，再叠加两次 nextInt(level/4+1)（对应
+// EnchantmentHelper.getEnchantmentCost 的随机加成），最后按预算的四分之一加一
+// 估计单条附魔等级。原版还可能生成多条附魔；gmcs 仍只生成一条，避免在
+// 缺少 min_level/weight/enchantability 数据时伪造附魔台逐项选择。
+func (s *Server) fishingBookEnchantLevel(maxLevel int32) int32 {
+	budget := 5 + s.nextInt(13)
+	budget += s.nextInt(budget/4 + 1)
+	budget += s.nextInt(budget/4 + 1)
+	cap := 1 + budget/4
+	if int(maxLevel) < cap {
+		cap = int(maxLevel)
+	}
+	if cap < 1 {
+		cap = 1
+	}
+	return int32(1 + s.nextInt(cap))
 }

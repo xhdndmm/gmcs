@@ -136,7 +136,17 @@ func (r *Router) surfaceRule() (surfaceRule, error) {
 		if len(raw.SurfaceRule) == 0 {
 			return
 		}
-		rule, problems := parseSurfaceRule(r.registry, r.setting.Name+"/surface_rule", raw.SurfaceRule)
+		// biome 条件的 biome_is 引用必须在当前数据包的群系集合里（原版
+		// codec 解析时就解析 Biome 注册表引用）。r.data 为 nil 只会出现在
+		// 手工构造的 Router 上，此时传 nil 跳过引用校验。
+		var biomes map[string]struct{}
+		if r.data != nil {
+			biomes = make(map[string]struct{}, len(r.data.Biomes))
+			for name := range r.data.Biomes {
+				biomes[qualify(name)] = struct{}{}
+			}
+		}
+		rule, problems := parseSurfaceRule(r.registry, biomes, r.setting.Name+"/surface_rule", raw.SurfaceRule)
 		if len(problems) > 0 {
 			cache.err = surfaceError(problems[0])
 			return
@@ -339,30 +349,16 @@ func (c *surfaceContext) steep() bool {
 }
 
 // coldEnoughToSnow 等价原版 Biome.coldEnoughToSnow：温度是否低于 0.15。
-// 包含 FROZEN 温度修正器与高于海平面 17 格的高度修正，噪声种子分别为
-// 3456/2345/1234（见 Biome 静态字段）。
+// 公式（FROZEN 温度修正器 + y > 80 的高度衰减）统一在 biomeClimate 上，
+// 地表规则与降水判定共用同一份实现。
 func (c *surfaceContext) coldEnoughToSnow() bool {
-	return c.heightAdjustedTemperature() < 0.15
+	return c.climate.coldEnoughToSnow(c.blockX, c.blockY, c.blockZ)
 }
 
 // heightAdjustedTemperature 对应 Biome.getHeightAdjustedTemperature。
+// 只依赖群系气候与位置：原版该方法是 Biome 的实例方法，拿不到维度海平面。
 func (c *surfaceContext) heightAdjustedTemperature() float32 {
-	temperature := c.climate.temperature
-	if c.climate.frozen {
-		x := float64(c.blockX)
-		z := float64(c.blockZ)
-		frozen := biomeFrozenTemperatureNoise.Value(x*0.05, z*0.05, false) * 7
-		info := frozen + biomeInfoNoise.Value(x*0.2, z*0.2, false)
-		if info < 0.3 && biomeInfoNoise.Value(x*0.09, z*0.09, false) < 0.8 {
-			temperature = 0.2
-		}
-	}
-	limit := c.system.seaLevel + 17
-	if c.blockY > limit {
-		noise := float32(biomeTemperatureNoise.Value(float64(c.blockX)/8, float64(c.blockZ)/8, false) * 8)
-		temperature -= (noise + float32(c.blockY) - float32(limit)) * 0.05 / 40
-	}
-	return temperature
+	return c.climate.heightAdjustedTemperature(c.blockX, c.blockY, c.blockZ)
 }
 
 // lerp2 等价原版 Mth.lerp2。

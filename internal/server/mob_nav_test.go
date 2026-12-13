@@ -49,6 +49,14 @@ func TestZombiePathsAroundWall(t *testing.T) {
 	if mob == nil {
 		t.Fatal("生成僵尸失败")
 	}
+	// 本用例只验证 A* 绕墙，不验证索敌：僵尸被墙挡住时按原版
+	// NearestAttackableTargetGoal 的 mustSee 不会主动锁定玩家。这里模拟
+	// “玩家先攻击僵尸”，让 HurtByTargetGoal 的仇恨越过遮挡，从而单独
+	// 测试绕墙路径；仇恨窗口覆盖整个 1500 tick 用例。
+	instance.entityMu.Lock()
+	mob.HurtByName = player.name
+	mob.HurtByTicks = 20000
+	instance.entityMu.Unlock()
 
 	reached := false
 	for i := 0; i < 1500; i++ {

@@ -2,7 +2,7 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-11（第一批 `2ea57f8..afbff4c`；第二批 `9563a05..78ff64a`；第三批及后续 216 个功能已完成，见 §1.25–§1.46）
+> 最后整理：2026-12-13（协议运行时、命令、红石、世界生成、音效粒子与 P2 AI/战斗批次，见 §1.70–§1.77）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -16,6 +16,571 @@
 ## 当前未完成总表
 
 见本文“待完成”与“已知限制”。
+
+## 已完成
+
+### 1.78 要塞末地传送门框架修正（2026-12-13）
+
+- 修复要塞传送门房把 5×5 外圈四角也放成框架的问题；改为原版 12 个框架、
+  四角留空，框架朝向环内。
+- 新增结构测试：框架数必须为 12，且四角无框架。
+
+验证：`go build ./...`、`go test ./internal/world/vanilla`（80s）通过；
+`test-groups.py --verify` 退出 0。
+
+## 已完成
+
+### 1.77 P2 AI/战斗四项（2026-12-13）
+
+- **寻路门/活板门**：开放节点代价、木门/栅栏门能力、活板门上下半格通行、
+  开关门保持/超时/离开关闭；铁门不可开。
+- **特殊 AI**：女巫饮用减速、末影人自发放置（canSurvive/实体碰撞/接线）、
+  唤魔者尖牙 5+8/16 布局与恼鬼上限、劫掠兽咆哮伤害+击退、监守者
+  AngerLevel 39/79 分档。
+- **鞘翅**：原版速度迭代轨迹、烟花推进、撞墙损失速度伤害、摔落免疫/
+  落地取消、玩家堆叠落地减免。
+- **生成配额**：per-chunk 密度、类别计时、结构专属刷怪（要塞/神殿）、
+  模拟距离过滤、原版 mobcap 近似。
+
+验证：`go build ./...`、`go vet ...`、F46 定向测试、完整
+`go test ./internal/server`（703s，跳过既有 4 项与偶发商人测试）、
+`go test ./internal/world ./internal/world/vanilla` 通过；
+`test-groups.py --verify` 退出 0。
+
+## 已完成
+
+### 1.76 音效/粒子二十项（2026-12-13）
+
+- 方块放置/脚步/箱子开关/熔炉/火/营火/传送门音效与粒子。
+- 雪球、药水、钓鱼、附魔台、末影人、附魔之瓶、盾牌、弩等
+  音效或粒子残差，均有 `TestF45Fx*` 定向测试。
+
+验证：`go build ./...`、`go vet ...`、F45 定向测试、完整
+`go test ./internal/server`（304s，跳过既有 4 项与偶发商人测试）通过；
+`test-groups.py --verify` 退出 0。
+
+## 已完成
+
+### 1.75 世界生成二十项（2026-12-13）
+
+- 树/花/草/巨型蘑菇/仙人掌/甘蔗/南瓜/西瓜/海带/珊瑚/矿石/滴水石/
+  紫水晶/冰/沙/黏土/砾石/雪的支撑、标签、跨区块、随机流与水位边界。
+- 新增 `TestF43Feat*` 定向测试，disk golden 按新行为更新。
+
+验证：`go build ./...`、`go vet ./internal/world/...`、F43 定向测试、
+完整 `go test ./internal/world/vanilla`（77s）通过；
+`test-groups.py --verify` 退出 0。
+
+## 已完成
+
+### 1.74 红石二十项（2026-12-13）
+
+- 交互音效：拉杆、木/石按钮、比较器模式、中继器延迟、铜灯泡、活塞。
+- 状态：锁定中继器禁止改延迟、火把熔断历史失效/清理、红石线 0–15 夹紧、
+  钟上升沿供电/下降沿清零。
+- 活塞推动：经验球、箭矢、矿车/船、点燃 TNT、落方块。
+- 其余按钮/压力板/红石线边界共 20 项，均有 `TestF42Red*` 定向测试。
+
+验证：`go build ./...`、`go vet ...`、F42 定向测试、完整
+`go test ./internal/server`（296s，跳过既有 4 项与偶发商人测试）通过；
+`test-groups.py --verify` 退出 0。
+
+## 已完成
+
+### 1.73 命令二十项（2026-12-13）
+
+- `/execute`：函数宏参数、facing entity 默认 feet、条件无 run 用法。
+- `/data`：Health/Food/Saturation 浮点后缀与 NaN 拒绝；标量拒绝 append/merge；
+  get 数组下标路径标签。
+- `/item`：modify block 后通知比较器。
+- `/setblock destroy` 掉落容器内容物。
+- `/summon` Health 后缀与 NaN 回滚。
+- `/tp`：facing location/entity、默认 feet、保持朝向、execute in 维度。
+- `/spreadplayers` 严格布尔；`/fill` 高度与标签过滤；`/clone` 重叠/高度/
+  标签过滤；`/function` 宏名与布尔 1/0。
+
+验证：`go build ./...`、`go vet ...`、F41 定向测试、完整
+`go test ./internal/server`（417s，跳过既有 4 项与偶发商人测试）通过；
+`test-groups.py --verify` 退出 0。
+
+## 已完成
+
+### 1.72 协议运行时接入二十项（2026-12-13）
+
+- **Clientbound 运行时（10）**：open_book、ping、边界 center/lerp/size/
+  warning×2、set_camera、chunk_cache_radius、simulation_distance 均接入
+  对应命令/会话路径。
+- **Serverbound 分发（10）**：query_block_nbt、set_difficulty、
+  configuration_acknowledged、set_slot_state、query_entity_nbt、
+  lock_difficulty、pick_item_from_block、pick_item_from_entity、pong、
+  advancement_tab 均加入会话分发。其中 difficulty/lock 有真实状态变更，
+  8 项为显式解析后忽略，等待 NBT 回包/Crafter/选取映射/页签回包编码器。
+
+验证：`go build ./...`、`go vet ...`、F40 定向测试、完整
+`go test ./internal/server`（441s，跳过既有 4 项与偶发
+`TestWanderingTraderSpawnedOffersOpenTradeWindow`）通过；
+`test-groups.py --verify` 退出 0。`test-groups.py --verify` 退出 0。
+
+## 已完成
+
+### 1.71 协议包二十项（2026-12-13）
+
+- **客户端包编码（10）**：open_book、ping、set_border_center、set_border_lerp_size、
+  set_border_size、set_border_warning_delay、set_border_warning_distance、
+  set_camera、set_chunk_cache_radius、set_simulation_distance；加入 packet audit 表。
+- **服务端包解析（10）**：query_block_nbt、set_difficulty、configuration_acknowledged、
+  set_slot_state、query_entity_nbt、lock_difficulty、pick_item_from_block、
+  pick_item_from_entity、pong、advancement_tab；加入 serverbound audit 表。
+
+验证：`go build ./...`、`go vet ./internal/protocol`、`go test ./internal/protocol`
+（含 F39 定向）通过；`test-groups.py --verify` 退出 0。未改 server 运行路径，
+未运行完整 server 套件。
+
+## 已完成
+
+### 1.70 命令/AI/存档十五项（2026-12-13）
+
+- **命令（5）**：`/time` 溢出/CAS；`/weather` 类型优先校验；`/gamemode`
+  目标补全；`/difficulty` 查询用法；`/seed` 多余参数拒绝。
+- **AI（5）**：苦力怕膨胀衰减；骷髅射击侧移；蜘蛛贴墙攀爬；末影人放置
+  携带方块；僵尸破坏海龟蛋。注意：step 函数尚未接入 tickMobs。
+- **存档（5）**：末影箱槽位清洗；效果边界；配方名规范化；进度条件合并；
+  统计重复键 last-wins。
+- **结构（5，已回退）**：村庄/前哨站/神殿/府邸/远古城市改动导致
+  `TestVillageJigsawMatchesVanilla` 回归（pieces 147 vs 174），整批回退。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/world
+./internal/world/vanilla`、`go test ./internal/server`（427s，跳过既有
+问题）通过；`test-groups.py --verify` 退出 0。结构批未保留。
+
+## 已完成
+
+### 1.69 天气/状态/资源包/边界二十项（2026-12-13）
+
+- **天气（5）**：降雨火焰浇灭（不受 infiniburn 影响）；降雪只冻结水源；
+  闪电火排程与灵魂火；睡眠跳到清晨并放晴；光照传感器状态/排程（连续
+  状态区间测试暂停，待 registry 顺序复核）。
+- **状态（5）**：协议版本回退；玩家 sample/online；server-icon favicon；
+  协议不匹配提示；JSON 转义与超长降级。
+- **资源包（5）**：配置阶段 Push；prompt/forced；hash/UUID；客户端 status；
+  必需包拒绝断开。
+- **世界边界（5）**：伤害缩放/0 系数；收缩 lerp 时长；命令不打断收缩；
+  玩家位置夹取；全玩家边界广播。
+
+验证：`go build ./...`、`go vet ...`、F37 定向测试通过。全量 server
+在 415s 运行时发现 `TestWeatherExtinguishesFire` 回归，修复后定向测试
+通过；修复后未重新执行完整 server 套件，剩余全量结果未验证。
+
+## 已完成
+
+### 1.68 交易/铁砧/酿造/食物二十项（2026-12-13）
+
+- **交易（5）**：成交奖励 3+nextInt(4) 经验；失站村民重认同职业工作站；
+  需求价格公式与成交后 updateDemand；流浪商人不受村庄英雄折扣；成交
+  `entity.villager.trade` 音效。
+- **铁砧/附魔（5）**：附魔台青金石支付与创造豁免；普通书转附魔书保留
+  组件；铁砧复合 `custom_name`；12% 损坏随机边界；铁砧/砂轮结果槽
+  Shift 整栈写回。
+- **酿造/药水（5）**：喷溅距离缩放；喷溅水瓶 AOE/灭火；滞留命中交给
+  效果云；效果云 10 tick 等待/600 tick/半径衰减；槽位变化刷新比较器。
+- **食物/钓鱼（5）**：河豚/腐肉/生鸡肉/蜘蛛眼/毒马铃薯概率效果；进食
+  动画时长；宝藏附魔书等级预算；鱼桶返还空桶；营火熟鱼。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/item
+./internal/protocol ./internal/registry ./internal/world
+./internal/world/vanilla`、`go test ./internal/server`（875s，跳过既有
+网络/容器/织布机/结构命令用例）通过；`test-groups.py --verify` 退出 0。
+未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.67 统计/实体元数据/世界生成/协议二十项（2026-12-13）
+
+- **统计（5）**：Client Status action 1 请求应答；Award Statistics 0x03；
+  分类/自定义统计按注册名持久化；行走/飞行/游泳距离；跳跃/掉落/死亡计数。
+- **实体元数据（5）**：Pose 迟到跟踪补发；Player Input 即时同步姿态/flags；
+  living flags 与主手；共享 flags 集中编码；元数据可选包不再截断后续字段。
+- **世界生成（5）**：晶洞内层/裂纹比例；sculk patch/catalyst；矿脉空气
+  暴露/深层变种；植被/树密度边界与通用世界底部校验。
+- **协议（5）**：Client Information view_distance 接入区块重排；Player
+  Movement Flags；Swing Arm 广播；Spectate 目标校验；Seen Messages 校验。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/item
+./internal/protocol ./internal/registry ./internal/world
+./internal/world/vanilla`、`go test ./internal/server`（826s，跳过既有
+网络/容器/织布机/结构命令用例）通过；`test-groups.py --verify` 退出 0。
+未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.66 红石/AI/进度/世界生成二十项（2026-12-13）
+
+- **红石（5）**：红石火把强充能上方；探测铁轨强充能下方；比较器读取
+  堆肥桶/蛋糕模拟输出；粘性活塞失败拉取时同步移除活塞头。
+- **AI（5）**：村民工作/休息日程；铁傀儡巡逻；灾厄村民攻击村民；
+  蜜蜂夜间/降雨回巢；猪灵狩猎疣猪兽。
+- **进度（5）**：`changed_dimension` 触发器；`rewards.function`；Update
+  Advancements 增量包；`announce_to_chat`；完整进度树快照。
+- **世界生成（5）**：`pointed_dripstone` 原版柱生成；下界熔岩上方
+  `cave_air`；carver `replaceable` 标签；`ConstantHeight`；`TrapezoidHeight`
+  的 `plateau`。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/item
+./internal/protocol ./internal/registry ./internal/world
+./internal/world/vanilla`、`go test ./internal/server`（386s，跳过既有
+网络/容器/织布机/结构命令用例）通过；`test-groups.py --verify` 退出 0。
+未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.65 群系/结构/协议/容器二十项（2026-12-13）
+
+- **群系/地表（5）**：降水三态 API；高度调整温度 80 格阈值；legacy 维度
+  列采样高度；参数表↔气候表构建期校验；`biome_is` 引用校验。
+- **结构（5）**：林地府邸走廊/楼梯；雪屋地下室；海底废墟 cold RotProcessor；
+  trail_ruins `start_height` 叠加；试炼密室 `dimension_padding`。
+- **协议（5）**：Player Abilities 飞行切换；Custom Payload/Brand；Chat Ack；
+  Bundle Item Selected；Ping Request/Pong Response。
+- **容器（5）**：双箱 54 格合并；漏斗跳过合成器禁用槽；交易窗口快速移动/
+  数字键；潜影盒玩家槽位边界；双击收集跳过结果槽。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/item
+./internal/protocol ./internal/registry ./internal/world
+./internal/world/vanilla`、`go test ./internal/server`（跳过基线
+`TestPlaceStructureCommand` 与既有网络/容器/织布机抖动用例）315s 通过；
+`test-groups.py --verify` 退出 0。未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.64 寻路/命令/世界生成/存储二十项（2026-12-13）
+
+- **寻路（5）**：洞穴 3D 网格支撑；门/栅栏门交互；飞行节点净空；卡住
+  侧移清理旧路径；跳跃代价与水面/水域寻路。
+- **命令（5）**：`/execute facing`/`anchored` 边界；`/data` 复杂路径；
+  `/attribute` 修饰符边界；补全与错误反馈。
+- **世界生成（5）**：canyon 垂直半径不再错误乘水平因子；深海废墟群系
+  温度模板；沉船搁浅模板选择；树跨区块读取邻区；Xoroshiro
+  nextIntBetweenInclusive。
+- **存储（5）**：实体装备完整字段；马跳跃强度/史莱姆体型；玩家属性
+  修饰符/重生点兼容；旧字段缺省回退。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/item
+./internal/protocol ./internal/registry ./internal/world
+./internal/world/vanilla`、`go test ./internal/server`（跳过基线
+`TestPlaceStructureCommand` 与既有网络/容器/织布机抖动用例）通过；
+`test-groups.py --verify` 退出 0。未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.63 告示牌/书/旗帜/地图二十项（2026-12-13）
+
+- **告示牌（5）**：Sign Update 解析；Open Sign Editor；前后文本与格式过滤；
+  Block Entity Data 同步；染料/发光/蜡封与文本持久化、破坏清理。
+- **书与笔（5）**：Edit Book 解析；无标题编辑 writable_book_content；签名
+  成书；讲台/雕纹书架兼容；组件往返持久化。
+- **旗帜/织布机（5）**：组件写入先校验；两个图案访问器一致；非法客户端
+  组件不落地；织布机 6 层上限与选择边界；复制/盾牌配方同上限。
+- **地图/制图台（5）**：玩家图标只来自携带者；无携带者清空图标；制图台
+  只接受 filled_map；缩放/锁定通知全部携带者；空地图转填充地图保留组件。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/item
+./internal/protocol ./internal/registry ./internal/world/vanilla`、
+`go test ./internal/server`（跳过基线 `TestPlaceStructureCommand` 与两个
+既有网络/容器抖动用例）481s 通过；`test-groups.py --verify` 退出 0。
+未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.62 铜箱子/收纳袋/结构/交互二十项（2026-12-13）
+
+- **铜箱子（5）**：8 个氧化/打蜡变体共用 27 格箱子容器；比较器；漏斗
+  插入/抽取；铜傀儡从铜箱子取物；氧化/打蜡转换保留库存。
+- **收纳袋（5）**：按下标取出条目；服务端选中条目；长按每 2 tick 连续
+  取出；存入/取出音效；窗口右键存入。
+- **结构（5）**：ancient_city start_jigsaw 锚定；trial_chambers pool_aliases；
+  ruined_portal 非空气 protected/lava 边界；林地府邸 3×3 房间网格；
+  jigsaw start_height absolute/uniform 不再 +1。
+- **方块/物品交互（5）**：锹削雪层/整平；斧头去皮；剪刀雕刻南瓜；
+  剪刀切换绊线 disarmed。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/item
+./internal/protocol ./internal/registry ./internal/world/vanilla`、
+`go test ./internal/server`（跳过基线 `TestPlaceStructureCommand` 与两个
+既有网络/容器抖动用例）325s 通过；`test-groups.py --verify` 退出 0。
+未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.61 移动/战斗/AI/世界生成二十项（2026-12-13）
+
+- **玩家移动（5）**：`fall_damage_resetting` 标签覆盖；气泡柱/粉雪重置摔落；
+  潜行边缘仅在地面生效；方块状态摔落倍率；相关回归。
+- **战斗（5）**：三叉戟 10 tick 最低蓄力；无水域激流拒绝投掷；弓满蓄力
+  暴击；穿透箭连续命中玩家；不死图腾先清空效果。
+- **特殊 AI（5）**：监守者声波穿墙；旋风人跳跃落点碰撞；唤魔者固定 3 只
+  恼鬼；劫掠兽咆哮 AoE；末影龙 40 tick 起飞阶段。
+- **世界生成（5）**：monster_room 箱子/刷怪笼方块实体；sculk extra_rare_
+  growths int provider；large_dripstone 配置搜索范围；root_system 垂直空间；
+  pointed_dripstone 含水。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/protocol
+./internal/registry ./internal/world/vanilla`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）
+333s 通过；`test-groups.py --verify` 退出 0。未运行完整 `-race`
+（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.60 进度/记分板/战利品/配方二十项（2026-12-13）
+
+- **进度触发器（5）**：consume_item、placed_block、bred_animals/tame_animal、
+  villager_trade、changed_dimension/slept_in_bed。
+- **记分板统计（5）**：stat.useItem、stat.mineBlock、stat.killEntity、
+  死亡/玩家击杀、记分板显示与同步边界。
+- **战利品函数（5）**：set_damage、set_count/add、enchant_randomly（含
+  附魔标签展开）、set_name/components、survives_explosion/looting 条件。
+- **配方书（5）**：获得材料/使用工作台解锁；配方书点击合成；熔炉/烟熏炉/
+  高炉配方书；配方解锁持久化。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/protocol
+./internal/registry ./internal/world/vanilla`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）
+328s 通过；`test-groups.py --verify` 退出 0。未运行完整 `-race`
+（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.59 效果/农业/天气/容器二十项（2026-12-13）
+
+- **状态效果/药水（5）**：饥饿疲劳、饱和恢复；亡灵治疗/伤害反转；喷溅/
+  滞留药水覆盖生物；钓鱼幸运/霉运影响战利品。
+- **农业/骨粉（5）**：可可豆单级骨粉；西瓜/南瓜茎 farmland/泥土支撑与
+  光照门槛；竹子 16 格骨粉上限；垂泪藤/缠怨藤骨粉；甘蔗三格上限回归。
+- **天气/火焰（5）**：闪电点火要求完整顶面；雨天阻止火焰蔓延；新火方块
+  自行排程计划刻；雪层支撑黑名单/白名单；雪融化覆盖下界/末地。
+- **容器/漏斗（5）**：信标不参与搬运；合成器仅输入槽；潜影盒拒绝嵌套；
+  箱子矿车/箱子船窗口事务；讲台窗口与漏斗同步。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/protocol
+./internal/registry ./internal/world/vanilla`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）
+406s 通过；`test-groups.py --verify` 退出 0。未运行完整 `-race`
+（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.58 钓鱼/载具/红石/附魔二十项（2026-12-13）
+
+- **钓鱼（5）**：靠近阶段鱼群粒子；宝藏随机附魔池；抛竿时捕获海之眷顾/
+  鱼饵；鱼竿 0/1/2/3/5 分档耐久；open_water 5×5×4 与流动水/waterlogged
+  边界。
+- **载具（5）**：船/矿车推动玩家与生物；坡道与上下平轨/弯轨衔接；载具
+  40 点受击耐久与创造模式无掉落；普通船双乘客座位；载具速度/OnGround
+  与漏斗矿车库存持久化。
+- **红石（5）**：信号源集合补齐；二极管 TickPriority 三档；校准幽匿
+  传感器输入面不输出；活塞不推动旁观者/方块实体；相关回归测试。
+- **附魔（5）**：穿刺近战伤害；冰霜行者免疫 hot_floor；Wind Burst 冲量/
+  击退/音效粒子；Quick Charge 线性冷却；荆棘每件独立掷骰与耐久损耗。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/protocol
+./internal/registry ./internal/world/vanilla`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）
+320s 通过；`test-groups.py --verify` 退出 0。未运行完整 `-race`
+（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.57 实体交互二十项批次（2026-12-13）
+
+- **Copper Golem（5）**：铜箱子取物最多 16 件；投递目标修正为木箱/陷阱箱；
+  雕像 pose/facing/waterlogged；剪刀取天线（仅雷针上）；雷击重置氧化计时。
+- **Allay（5）**：liked_player 记忆/免伤；优先投递给 liked_player；同类
+  合并与 60 tick 拾取冷却；手持物品装备同步；6000 tick 复制冷却与持久化。
+- **Armor Stand（5）**：装备槽交互/ShowArms/DisabledSlots；flags/姿态/
+  隐身；`/data` 与 entities.json；攻击掉落/无生命伤害；发射器装备。
+- **Painting（5）**：完整墙面矩形与 placeable 变体选择；多格画 AABB /
+  支撑破坏；攻击掉落与创造模式无掉落；Add Entity block_pos/朝向；放置
+  朝向/音效/消耗。另修复 `refreshPaintingsAt` 在持有 entityMu 时重入
+  导致的死锁（TryLock 跳过嵌套刷新）。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）
+324s 通过；`test-groups.py --verify` 退出 0。未运行完整 `-race`
+（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.56 实体/商队二十项批次（2026-12-13）
+
+- **Happy Ghast（5）**：幼年 Ghastling/成长与 Baby 元数据；body 挽具装备；
+  4 乘客座位；挽具后 Move Vehicle 飞行控制；云层/降水连续治疗。
+- **Mannequin（5）**：hidden_layers 可见掩码语义；Profile 线上布局；
+  描述/hide_description；equipment data 合并/清空/持久化；LivingEntity
+  受伤/死亡/空掉落路径。
+- **Creaking（5）**：心脏绑定恢复；34 格绑定边界；注视冻结/雕刻南瓜免疫/
+  攻击冷却；夜晚心脏自然生成；心脏破坏/无掉落/0 经验。
+- **Wandering Trader（5）**：9 条原版报价池与不补货；交易经验球；夜晚
+  隐身/白天牛奶；敌对生物规避；商队羊驼自动牵引。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/protocol
+./internal/registry ./internal/world/vanilla`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）
+348s 通过；`test-groups.py --verify` 退出 0。未运行完整 `-race`
+（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.55 1.21.11 新生物批次（2026-12-13）
+
+按四种新生物各 5 项推进，累计 20 个可独立测试的功能块：
+
+- **Nautilus（5）**：离水氧气/溺水；pufferfish 驯服与鱼桶返还；驯服后
+  上鞍骑乘；冲刺/DASH/骑手 Breath of the Nautilus；nautilus_food 繁殖。
+- **Zombie Nautilus（5）**：只攻击水中的河豚并反击；ChargeAttack 伤害/
+  冷却/击退；驯服后无鞍骑乘；nautilus armor body 槽；腐肉掉落、属性与
+  不会幼年。
+- **Parched（5）**：弓箭射程/伤害；普通/困难射击冷却；命中施加 Weakness；
+  Weakness 免疫；Weakness 药箭掉落；最大生命修正为 16。
+- **Camel Husk（5）**：双乘客骑乘；CamelHusk 冲刺音效；rabbit_foot 治疗
+  且不繁殖；交互设置 PersistenceRequired；被动/无近战属性修正。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）
+276s 通过；`test-groups.py --verify` 退出 0。未运行完整 `-race`
+（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.54 第三批二十项功能（2026-12-13）
+
+- **容器/红石（5）**：雪球/雪块叠加雪层到 8 层；漏斗向空唱片机插唱片；
+  漏斗向空讲台插成书；陷阱箱打开时相邻红石供电；架子内容变化下发
+  Block Entity Data（Items）。
+- **废弃传送门（5）**：gold/lava/netherrack rule processor；can_be_cold
+  岩浆转下界岩/岩浆块；postProcess 标记随结构缓存恢复；air pocket
+  受 protected_blocks/lava_submerged 约束；BlockAge 随机源改为
+  LegacyRandomSource 并补模板 air 覆盖规则。
+- **AI/袭击（5）**：监守者响应方块/投射物振动累积 anger；成年猪灵拾取
+  金锭以物易物；袭击 Boss 血条按存活袭击者推进并在失败当 tick 移除；
+  凋灵按 `wither_immune_to` 免疫溺水；龙息云作为独立 area_effect_cloud
+  实体下发并在过期/采集/龙死亡时移除。
+- **战斗/玩家（5）**：穿透箭无视盾牌；盾牌格挡不再施加击退/插箭/附加
+  效果；激流弹射粒子与拖尾；鞘翅撞墙伤害；重锤下落攻击音效/粒子。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/protocol
+./internal/registry ./internal/world/vanilla`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）通过；
+`test-groups.py --verify` 退出 0。未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.53 第二批二十项功能（2026-12-12）
+
+- **苔藓/架子（5）**：苔藓骨粉生成短草、杜鹃花丛、苔藓地毯、高草；架子
+  潜行右键单件搬运，普通右键整组。
+- **动物元数据/持久化（5）**：驯服狼最大生命 40（按 1.21.11 `cxu.gP`，
+  不是旧版 20）；猫项圈颜色元数据与染料改色；马铠/羊驼地毯 body 装备标签
+  收紧；犰狳蜷缩/窥视状态持久化；骆驼冲刺冷却持久化。
+- **游戏机制（5）**：酿造台龙息 remainder 回玻璃瓶/掉落；切走鱼竿时浮标
+  清除且不扣耐久；玩家拴绳右键栅栏生成 leash_knot；铜栏杆与铁栏杆互连；
+  潮涌能量挖掘/水下氧气覆盖测试。
+- **AI/实体（5）**：女巫远距离自饮迅捷；箭矢命中僵尸触发困难增援；袭击
+  队长 `DATA_IS_CAPTAIN` 元数据；猫对幻翼嘶嘶/躲避；玩家投掷物激怒监守者。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/protocol
+./internal/registry ./internal/world/vanilla`、`go test ./internal/server`
+（跳过基线 `TestPlaceStructureCommand` 与两个既有网络/容器抖动用例）通过；
+`test-groups.py --verify` 退出 0。未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.52 二十项功能批次（2026-12-12）
+
+按四个子系统各 5 项推进，累计 20 个可独立测试的功能块：
+
+- **试炼刷怪笼/宝库（5）**：生成失败进入 cooldown 方块状态并持久化；
+  中断的 Starting 恢复；宝库 ejecting 结束复位 inactive；不祥物品生成器
+  未加载区块暂停倒计时；奖励生成失败保持 waiting 并下一 tick 重试。
+- **Allay/铜傀儡（5）**：Allay 到期优先放入 8 格内玩家物品栏，剩余掉落；
+  不安全落点保留携带物品；Allay 携带/倒计时持久化；铜傀儡携带、氧化、
+  打蜡状态持久化；铜傀儡支持全部铜箱子变体投递，满箱不丢失。
+- **末影龙/末地（5）**：栖息 Y 按出口传送门/地形计算；水晶光束使用龙眼
+  高度；出口传送门/龙蛋按地形高度；光束按水晶位置广播；龙死亡清除光束。
+- **废弃传送门 processor（5）**：mossiness、blackstone 替换、air pocket、
+  overgrown 表面、vines；并接入 setup processor 与 postProcess。
+
+验证：`go build ./...`、`go vet ./internal/server ./internal/world/...
+./internal/registry`、`go test ./internal/protocol ./internal/registry`、
+`go test ./internal/world/vanilla`、`go test ./internal/server`（跳过基线
+`TestPlaceStructureCommand` 及两个既有网络/容器抖动用例）通过；
+`test-groups.py --verify` 退出 0。未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.51 碰撞/末地/CI 修复批次（2026-12-12）
+
+- **末地传送门框架卡玩家**：框架碰撞盒由误生成的 15/16 改为原版 13/16；
+  `eye=true` 仍取底座 13/16。新增 `TestShapeEndPortalFrameBase` 与站在框架
+  顶面水平移动的玩家回归测试。
+- **末地水晶高度**：不再使用固定 `dragonCrystalHeight`；`dragonCrystalY`
+  读取末地已加载列最高固体方块，水晶放在柱顶上一格，无世界数据时回退旧值。
+  新增 `TestDragonCrystalUsesPillarTop`。
+- **苔藓放置**：新增 `TestPlaceBlockOnMoss`，覆盖 moss_block、moss_carpet、
+  pale_moss_block、pale_moss_carpet 四种表面及“禁止被误判为可替换方块”；
+  当前实现通过，若客户端仍有特定物品/朝向问题需要坐标复现。
+- **CI 测试分组**：更新 `scripts/test-groups.py`，把新增 AI、攻击距离、制图台、
+  Cookie、回归修复、创造组件、湖/废弃传送门、biome_set 等测试归入既有分组；
+  `py -3 scripts/test-groups.py --verify` 现在 server/world/vanilla 的 misc
+  均为 0。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/registry`、
+`go test ./internal/world/vanilla`、`go test ./internal/server`（跳过基线已有的
+`TestPlaceStructureCommand`）通过；`test-groups.py --verify` 退出 0。
+
+## 已完成
+
+### 1.50 优先修复批次（2026-12-12）
+
+- **旁观者穿墙/飞行**：切换游戏模式时补发 Player Abilities（包 ID 0x3E）；
+  旁观者 flags=0x07（invulnerable+flying+allow flying），创造模式 0x0F；
+  旁观者不再应用潜行边缘钳制。客户端现在能收到原版能力状态进入无碰撞飞行。
+- **悬空岩浆湖**：修正 `placeLake` 的 `pos.below(4)`、barrier/fluid 层次与
+  `CAVE_AIR` 上半形状；写入前逐列校验最低流体层下方为实心，无支撑时整湖
+  放弃；同步更新 lake 地物家族 golden。
+- **废弃传送门覆盖草方块**：解析 `ruined_portal*.json` 的 `setups`，按 weight
+  选择 underground/on_land_surface/partly_buried/in_mountain/on_ocean_floor/
+  in_nether，并按原版公式投影起点；underground 模板不再出现在草方块地表。
+  `mossiness/overgrown/vines/blackstone` 等 processor 仍待补。
+- **僵尸/苦力怕概率行为**：僵尸增援改为困难难度 + `spawn_reinforcements`
+  属性概率 + 7–40 格落点采样，锁外生成；困难僵尸可累计 240 tick 破坏关闭
+  木门（每 20 tick 敲门事件/破坏进度，铁门不破）。苦力怕反编译未发现新的
+  未实现概率逻辑，已有猫躲避保留。
+
+验证：`go build ./...`、`go vet ./internal/server ./internal/protocol
+./internal/world/...`、`go test ./internal/protocol`、`go test
+./internal/world/vanilla`、`go test ./internal/server`（跳过基线已有的
+`TestPlaceStructureCommand`）通过。未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
+### 1.49 生物 AI 残差批次（2026-12-12）
+
+在 §1.48 之后补四处 AI 可观察行为，全部有定向测试：
+
+- 普通生物初次选择最近玩家时要求方块视线；被墙挡住时改选更远但可见玩家，
+  HurtBy/保留目标/主人保护不受限制（原版 `NearestAttackableTargetGoal`
+  `mustSee` 的近似，3D DDA + 碰撞形状）。
+- 苦力怕在 6 格内躲避猫/豹猫；已点燃的苦力怕保持引信，不取消爆炸。
+- Allay 朝掉落物飞行改用 3D 空气 A*，门洞拐角先单轴移动，找不到路径时
+  原地等待，不再直线穿墙。
+- 女巫远程攻击按 1.21.11 `Witch.performRangedAttack` 分支选择缓慢/中毒/
+  虚弱/伤害药水；自饮期间不投掷。目标距离 >11 的迅捷自饮仍未实现。
+
+验证：`go build ./...`、`go vet ./internal/server`、`go test ./internal/server`
+（跳过基线已有的 `TestPlaceStructureCommand` 失败）通过；定向测试与
+`-run` 组合通过。未运行完整 `-race`（本机 cgo/GCC 不可用）。
+新增文件：`ai_target_sight.go`、`ai_creeper_avoid.go`、`ai_allay_flight_test.go`、
+`ai_witch_potion_test.go` 及对应测试。
 
 ## 已完成
 
@@ -3445,10 +4010,12 @@ vancmp 参数：
       `0 / 2,097,152`。历史 128×128 数字 `183,050 / 2,097,152` 未按
       最新代码复跑；龙路径点 AI、末地城逐方块、潜影贝弹射物、水晶光束
       视觉与真实客户端仍待。
-- [ ] 128×128 区块参考：8×8 主世界完整地物/结构当前为
-      `26,369 / 6,291,456`（新参考；历史记录 `45,274`），目标 ≤500，
-      尚未达到；纯地形/密度已为 0，差异集中在含水层、海草/海带、
-      紫水晶洞、矿脉与 feature 顺序。
+- [~] 128×128 区块参考：2026-12-13 已完成 **16,384 个区块**全量生成与
+      逐方块比较（缺失 0）。完整默认世界（结构/地物/雕刻器/矿脉）
+      `19,712,962 / 1,610,612,736`（1.2239%）；无结构参考
+      `15,336,072 / 1,610,612,736`（0.9522%）。目标 ≤500 尚未达到；
+      详见 `docs/VANILLA_DIFF_128.md`，差异集中在矿脉、滴水石/晶洞、
+      树木跨区块顺序、结构与含水层。
 - [ ] 真实客户端区块边界、群系颜色/雾/天气、光照与结构视觉验证。
 
 #### 2.2.2 方块、物品、容器与红石
@@ -3633,62 +4200,44 @@ vancmp 参数：
 - [ ] 正版聊天会话公钥签名与在线客户端对测；命令参数签名未校验。
 - [x] 版本升级清单：`docs/UPGRADE.md`（协议号、注册表、数据生成器、
       资源包格式、参考世界与存档迁移检查）。
-- [~] `FILE_AUDIT` 旧基线为 42/502；2026-12-10 在 HEAD `78ff64a` 复跑
-      （`git grep -l -E 'TODO|未实现|暂不支持' HEAD -- '*.go'`）为 **51/701**
-      （其中非测试 44 个）；新增测试文件里的“未实现/暂不支持”字样也会计入，
-      仍需逐项判断“真缺口/过期注释/已知近似”。下表仍是 2026-12-05 的
-      文件级基线，不代表当前全量清单。
+- [~] 代码标记快照（2026-12-13，HEAD `12b06e8`）：
+      `git grep -l -E 'TODO|未实现|暂不支持' HEAD -- '*.go'` 为
+      **71/1167** 个 Go 文件，其中非测试 **58** 个、测试 **13** 个。
+      测试文件里的标记大多来自覆盖审计说明，不等于功能缺口；非测试文件也需
+      区分“真缺口/保守错误分支/过期注释”。该数字是快照，不是完成率。
 
-##### 文件级未完成标记（FILE_AUDIT，42 个文件）
+##### 文件级未完成标记（当前 HEAD 快照）
 
-> `FILE_AUDIT` 只统计仍含标记的 Go 文件；无标记不代表完成。
-> 下表是 2026-12-05 基线；2026-12-10 复核为 51/701（非测试 44），
-> 新增审计测试中的“未实现”字样属于覆盖表说明，不等于功能缺口。
+> 本节不再维护 2026-12-05/12-10 的旧基线。下表是 2026-12-13 HEAD
+> `12b06e8` 的实际标记统计，按标记行数排序，只列出前 15 个非测试文件；
+> 其余 43 个非测试文件尚未逐项人工判定，不能据此宣称“只有这些缺口”。
+>
+> 生成命令：
+>
+> ```bash
+> git grep -c -E 'TODO|未实现|暂不支持' HEAD -- '*.go' \
+>   | sed 's/^HEAD://' \
+>   | awk -F: '$1 !~ /_test\.go$/ {print $1" "$2}' \
+>   | sort -k2,2nr -k1,1
+> ```
 
 | 文件 | 标记行 | 当前判断 |
 | --- | ---: | --- |
-| `internal/protocol/container.go` | 1 | 待逐项检查 |
-| `internal/registry/block_shapes_generated.go` | 1 | 少数装饰方块碰撞盒近似 |
-| `internal/registry/recipes_generated.go` | 1 | 待逐项检查 |
-| `internal/server/brewing.go` | 2 | 待逐项检查 |
-| `internal/server/chat_validation.go` | 1 | 聊天签名/校验仍有差异 |
-| `internal/server/combat_items.go` | 1 | 三叉戟忠诚/引雷/穿刺已接入，激流仍待 |
-| `internal/server/commands.go` | 2 | 部分命令/药水字段未覆盖 |
-| `internal/server/commands_data.go` | 1 | `/data merge/modify/remove` 实体与容器 `Items`/`LootTable` 子集已接入，完整 NBT 路径仍待 |
-| `internal/server/commands_data_test.go` | 1 | 实体与方块容器子集测试已覆盖 |
-| `internal/server/commands_entities.go` | 2 | 待逐项检查 |
-| `internal/server/commands_scoreboard.go` | 1 | 待逐项检查 |
-| `internal/server/commands_targets.go` | 1 | 待逐项检查 |
-| `internal/server/containers_part2.go` | 3 | 待逐项检查 |
-| `internal/server/dispenser.go` | 2 | 待逐项检查 |
-| `internal/server/enchanting.go` | 2 | 附魔统计/部分附魔未实现 |
-| `internal/server/enchants.go` | 1 | 附魔统计/部分附魔未实现 |
-| `internal/server/farming.go` | 2 | 农业边角行为近似 |
-| `internal/server/fluids.go` | 1 | 流体等级/联动未完全对齐 |
-| `internal/server/hopper.go` | 2 | 漏斗实体容器已接入，边界行为仍待 |
-| `internal/server/item_entities.go` | 1 | 待逐项检查 |
-| `internal/server/mining.go` | 2 | 挖掘/导管之力等未实现 |
-| `internal/server/openables.go` | 1 | 待逐项检查 |
-| `internal/server/piston.go` | 1 | 活塞动画/实体推动已接入，逐项对拍仍待 |
-| `internal/server/placement.go` | 1 | 待逐项检查 |
-| `internal/server/portals.go` | 1 | 传送门搜索/框架细节近似 |
-| `internal/server/redstone.go` | 1 | 红石计划刻/比较器仍有近似 |
-| `internal/server/redstone_extra.go` | 1 | 红石计划刻/比较器仍有近似 |
-| `internal/server/session.go` | 1 | 仍有未处理数据包或节流说明 |
-| `internal/server/session_part3.go` | 1 | 仍有未处理数据包或节流说明 |
-| `internal/server/special_containers.go` | 1 | 特殊容器边界未完全对齐 |
-| `internal/server/weather.go` | 1 | 天气/积雪/炼药锅仍有缺口 |
-| `internal/world/vanilla/chunkgen_test.go` | 1 | 待逐项检查 |
-| `internal/world/vanilla/data.go` | 1 | 地物/结构仍有近似或占位 |
-| `internal/world/vanilla/density.go` | 3 | 待逐项检查 |
-| `internal/world/vanilla/density_test.go` | 2 | 待逐项检查 |
-| `internal/world/vanilla/features.go` | 2 | 地物/结构仍有近似或占位 |
-| `internal/world/vanilla/features_part2.go` | 1 | 地物/结构仍有近似或占位 |
-| `internal/world/vanilla/features_part3.go` | 1 | 地物/结构仍有近似或占位 |
-| `internal/world/vanilla/node.go` | 1 | 待逐项检查 |
-| `internal/world/vanilla/noise.go` | 1 | 待逐项检查 |
-| `tools/genregistries/recipes.go` | 2 | 待逐项检查 |
-| `tools/genregistries/shapes.go` | 3 | 少数装饰方块碰撞盒近似 |
+| `internal/server/commands_data_mutate.go` | 12 | 任意 NBT 路径、`prepend/insert`、部分方块实体/物品/Mannequin/ArmorStand 字段仍明确拒绝 |
+| `internal/server/entity.go` | 4 | GameEvent.EAT 等振动未接入、部分动画/客户端行为为近似；可能混有过期注释 |
+| `internal/server/containers_part2.go` | 3 | `slotPicker/slotPlacer/slotLimiter` 的 nil 回退说明，属接口注释，不是独立功能缺口 |
+| `internal/world/vanilla/density.go` | 3 | 未实现密度节点会 panic；属真实缺口，错误路径保守 |
+| `internal/protocol/serverbound_f39c2s.go` | 2 | NBT Query Response 未实现，查询包解析后忽略 |
+| `internal/server/commands_entities.go` | 2 | 目标选择器部分选项、非玩家跨维度传送仍不支持 |
+| `internal/server/loot.go` | 2 | 未知战利品条件/函数保守跳过，避免伪造成功 |
+| `internal/server/mining.go` | 2 | 导管之力等挖掘加成未实现 |
+| `internal/server/sculk.go` | 2 | 部分 sculk 振动/扩散仍为近似 |
+| `internal/server/session_part3.go` | 2 | 聊天命令参数签名未校验；铁砧/工作台专用窗口槽位布局不支持 |
+| `internal/server/tellraw.go` | 2 | 深层文本组件字段与部分 hover action 不支持 |
+| `internal/world/vanilla/features.go` | 2 | 未知/不支持地物类型标记 unsupported，保持 feature index |
+| `internal/world/vanilla/noise.go` | 2 | 正八度 Perlin 噪声显式 panic，属真实缺口 |
+| `tools/genregistries/recipes.go` | 2 | 生成器仍有近似/待补字段 |
+| `tools/genregistries/shapes.go` | 2 | 少数装饰方块碰撞盒生成近似 |
 
 #### 2.2.6 性能、稳定性与验证
 
@@ -4447,12 +4996,17 @@ vancmp 参数：
 
 > 以下只保留仍未解决、或会改变可观察行为的事项。详细历史分类见 C1–C5；
 > 世界生成残差与历史细节见 `待完成` 附录 B。
+>
+> **复核声明（2026-12-13，HEAD `12b06e8`）**：本节的 C1–C5 是人工归纳，
+> 不是“绝对完整缺口清单”。近期已补入统计、主手元数据、移动 flags、
+> 资源包、世界边界、音效粒子与 P2 AI/战斗等内容；旧条目可能仍提到这些
+> 子项，阅读时应以代码、定向测试和 §2.2.5 的当前快照为准。
 
 ### 3.1 审计结论汇总
 
 | 领域 | 当前结论 |
 | --- | --- |
-| 世界生成 | 基础地形/cave 历史为 0；森林、村庄、远区 forceload 边界仍有残差；128×128 参考未完成；不能标记为全部完成 |
+| 世界生成 | 基础地形/cave 历史为 0；森林、村庄、远区 forceload 边界仍有残差；128×128 区块参考已完成（16,384 区块、0 缺失），全量差异 1.2239%，不能标记为全部完成 |
 | 群系 | 65/65 有参数/地物运行时，但全部 `[~]`；逐群系地表/气候/生成表/客户端视觉未完成 |
 | 地物 | 204/204 有运行时（旧口径 `[x]` 172、`[~]` 32、`[ ]` 0）；2026-12-10 严格审计 executed 22 / approximate 48 / unverified 134；32 个近似项未逐方块对齐 |
 | 结构 | 34/34 有生成路径；2026-12-10 起生产默认放置（此前 `structuresEnabled` 默认 false）；仍无逐方块参考验收 |
@@ -4460,8 +5014,8 @@ vancmp 参数：
 | 生物 | 基础类型覆盖较全；完整原版 AI/目标选择/生成配额/装备槽/客户端验证均未完成；0 个敌对生物达到完整逐项验证 |
 | 非生物实体 | 主要投射物/载具路径已有；钓鱼浮标基础路径已接入；末影龙火球基础路径已接入；显示实体、鱼钩/鱼群细节、龙息云等仍缺失 |
 | 维度 | 主世界/下界/末地全部 `[~]`；没有维度达到完整原版完成标准 |
-| 测试/验证 | 审计基线记录 Linux 全量/`-race`/模拟 12 客户端通过；真实客户端视觉、2 小时稳定性、100 次重连未验证 |
-| 代码标记 | 2026-12-10 HEAD `78ff64a` 复核：51/701 个 Go 文件含 TODO/未实现/暂不支持标记（非测试 44）；下表仍是 2026-12-05 基线 |
+| 测试/验证 | 2026-12-13 完整 `internal/server`（703s）、`internal/world`、`internal/world/vanilla` 与协议测试通过；真实客户端视觉、2 小时稳定性、100 次重连、完整 `-race`（本机无 cgo）未验证 |
+| 代码标记 | 2026-12-13 HEAD `12b06e8` 快照：71/1167 个 Go 文件含 TODO/未实现/暂不支持标记（非测试 58、测试 13）；表内只列前 15 个非测试文件；未列出的文件为未复核，不等于无缺口 |
 
 ### C1 数据、存储与协议
 
@@ -4469,7 +5023,7 @@ vancmp 参数：
   更换 MC 版本必须重新生成，不能只改协议号。
 - 非同步世界生成注册表（worldgen/structure 等）的标签不下发，依赖客户端
   本地数据包。
-- 区块负载为 gmcs 自定义 v18（v1–v17 可读）：区域文件框架与原版一致，
+- 区块负载为 gmcs 自定义 v21（v1–v20 可读）：区域文件框架与原版一致，
   负载不是原版 NBT，不能与原版服务器直接互读；`tools/mapconvert` 可转换。
 - 聊天只校验消息签名/确认窗口，不校验会话公钥的 Mojang 签名；
   `ServerboundChatCommandSigned` 的命令参数签名未校验；尚未与真实正版客户端在线对测。
@@ -4511,7 +5065,7 @@ vancmp 参数：
   水晶光束目标仍为近似。
 - 更换 `world_seed` 不会重建已有区块，新旧地形交界会出现接缝。
 - 真实客户端区块边界/群系颜色/雾/天气/光照验证未完成；128×128 区块参考
-  因官方服务器 OOM 未完成。
+  已于 2026-12-13 完成（16,384 区块、0 缺失），但仍有 1.2239% 差异。
 
 ### C3 方块、物品、容器与红石
 
@@ -4552,8 +5106,9 @@ vancmp 参数：
 
 - 生物寻路仍是地表 4 邻接模型：不处理头顶净空、水中路径、对角移动和门；
   失败时回退直线/随机侧移。
-- 生成循环不是完整原版：按列/洞穴候选近似，尚未完整实现 per-chunk 密度、
-  类别独立刷怪计时、结构专属刷怪与真实客户端生成配额验证。官方
+- 生成循环不是完整原版：已加入 per-chunk 密度、类别计时、原版 mobcap 近似、
+  模拟距离过滤与下界要塞/海底神殿结构刷怪，但密度/结构包围盒仍为近似，
+  女巫小屋/前哨站结构刷怪、结构专属刷怪包围盒和真实客户端配额验证仍缺。官方
   `MobCategory`、和平难度清理、模拟距离和距离/随机反弃用已接入；海豚、
   守卫者、村民等仍有生成权重或结构来源近似。下界已加入僵尸猪灵/恶魂/
   烈焰人/岩浆怪/猪灵/疣猪兽/僵尸疣猪兽/猪灵蛮兵/凋灵骷髅与炽足兽；
@@ -4565,9 +5120,9 @@ vancmp 参数：
   完整动态元数据仍待逐项验证。
   主手、吸收生命/分数的基础元数据已在加入时发送，吸收值变化的完整动态
   同步仍不完整。
-- 摔落/速度校验仍可能放过小幅连续加速；悬停式飞行只检测上升。鞘翅已有
-  启动、滑翔重力上限与摔落免疫，但完整视线/俯仰轨迹、烟花与撞墙伤害未实现；
-  实体堆叠摔落减免未实现。
+- 摔落/速度校验仍可能放过小幅连续加速；悬停式飞行只检测上升。鞘翅已接入
+  原版速度迭代轨迹、烟花推进、撞墙伤害、摔落免疫与玩家堆叠落地；活跃客户端
+  仍以客户端物理为准，撞地保留保守 kinetic 近似，烟花不生成独立挂载实体。
 - 三叉戟忠诚/引雷/穿刺已实现，激流/附魔统计等仍未实现；钓鱼基础已接入，
   钩生物/雨量修正等仍待；横扫之刃已实现；
   弓未建模客户端拉弓动作与移动减速；盾牌方向只按水平视线判定。

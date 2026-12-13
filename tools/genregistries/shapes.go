@@ -298,7 +298,9 @@ func stateShape(defType, name string, props map[string]string) ([]shapeBox, erro
 	case "minecraft:respawn_anchor":
 		return []shapeBox{{0, 0, 0, 16, 12, 16}}, nil
 	case "minecraft:end_portal_frame":
-		return []shapeBox{{0, 0, 0, 16, 15, 16}}, nil
+		// EndPortalFrameBlock：底座 13/16；eye=true 只抬高中央装饰，碰撞
+		// 底座仍为 13/16（原版 getShape 合并 d + 小顶块，gmcs 取底座）。
+		return []shapeBox{{0, 0, 0, 16, 13, 16}}, nil
 	case "minecraft:candle":
 		// 近似：忽略蜡烛数量，取单支蜡烛的盒。
 		return []shapeBox{{6, 0, 6, 10, 6, 10}}, nil

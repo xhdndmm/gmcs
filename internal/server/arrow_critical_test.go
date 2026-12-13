@@ -12,7 +12,8 @@ import (
 	"gmcs/internal/item"
 )
 
-// TestBowCriticalDamage 验证下落状态射出的满蓄力箭伤害为 1.5 倍。
+// TestBowCriticalDamage 验证满蓄力箭伤害为 1.5 倍（原版暴击箭只要求
+// 满蓄力，不要求射手下落；下落不构成暴击的对照见 F29 残差测试）。
 func TestBowCriticalDamage(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
@@ -27,7 +28,6 @@ func TestBowCriticalDamage(t *testing.T) {
 	player.bowSlot = item.SlotHotbarStart
 	player.bowItemID = bow.ItemID
 	player.bowStart = time.Now().Add(-2 * time.Second)
-	player.airborne.Store(true)
 	instance.firePlayerBow(player)
 	instance.entityMu.Lock()
 	var got *arrowEntity

@@ -65,6 +65,10 @@ func (s *Server) tryUseRespawnAnchor(player *session, w *world.World, dim world.
 	}
 	point := bedSpawnPoint{Dim: dim, X: float64(use.X) + 0.5, Y: float64(use.Y) + 1, Z: float64(use.Z) + 0.5, Anchor: true}
 	player.setAnchorSpawn(point)
+	// F45：消耗最后一点充能时广播耗尽音效（原版 deplete）。
+	if charges == 1 {
+		s.playRespawnAnchorDepleteSoundF45(dim, [3]int{use.X, use.Y, use.Z})
+	}
 	next, ok := registry.BlockStateWithProps(respawnAnchorName, map[string]string{"charges": string(rune('0' + charges - 1))})
 	if ok && w.SetBlock(use.X, use.Y, use.Z, next) {
 		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))

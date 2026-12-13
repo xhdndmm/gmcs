@@ -230,16 +230,25 @@ func TestRollLootTableEnchantRandomlySkipsUnknownOptions(t *testing.T) {
 		checkLootEnchantRandomlyLevel(t, sharpness, got[0].Enchantments[0].Level)
 	})
 
-	// 附魔标签字符串（#minecraft:curse）尚未展开：按保守策略不发放附魔，
-	// 而不是退化为“从全部附魔中随机”。
-	t.Run("unsupported options shape leaves item unchanged", func(t *testing.T) {
+	// 附魔标签字符串（#minecraft:curse）按原版 HolderSet 展开，只能得到
+	// 绑定诅咒/消失诅咒之一；不能退化为“从全部附魔中随机”。
+	t.Run("tag options expand to curse members", func(t *testing.T) {
+		binding, ok := registry.EnchantmentID("minecraft:binding_curse")
+		if !ok {
+			t.Fatal("缺少 binding curse")
+		}
+		vanishing, ok := registry.EnchantmentID("minecraft:vanishing_curse")
+		if !ok {
+			t.Fatal("缺少 vanishing curse")
+		}
 		table := mustParseEnchantRandomlyTable(t, "minecraft:diamond_sword", `[{
 			"function": "minecraft:enchant_randomly",
 			"options": "#minecraft:curse"
 		}]`)
 		got := rollLootTable(newRollTestServer(3), table, lootRollContext{})
-		if !item.EqualStacks(got, []item.Stack{sword}) {
-			t.Fatalf("产出 = %+v, want 未附魔的剑 %+v", got, sword)
+		if len(got) != 1 || len(got[0].Enchantments) != 1 ||
+			(got[0].Enchantments[0].ID != binding && got[0].Enchantments[0].ID != vanishing) {
+			t.Fatalf("产出 = %+v, want 只带一个 curse 附魔", got)
 		}
 	})
 }

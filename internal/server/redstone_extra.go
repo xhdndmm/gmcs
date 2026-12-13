@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 	"strconv"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
@@ -195,6 +196,40 @@ func (s *Server) checkDiodeUpdate(w *world.World, dim world.Dimension, pos [3]in
 	}
 }
 
+// diodeTickPriority 返回中继器/比较器计划刻的原版 TickPriority，对应
+// DiodeBlock.checkTickOnNeighbor（ComparatorBlock 使用同名副本）：
+//   - shouldPrioritize 为真时 EXTREMELY_HIGH；
+//   - 否则当前已 powered（即本次计划刻要把二极管断电）时 VERY_HIGH；
+//   - 其余情况 HIGH。
+//
+// 调用方在写回新状态之前计算优先级，因此 props 是变化前的属性（与原版
+// 读取 state.getValue(POWERED) 一致）。
+func (s *Server) diodeTickPriority(w *world.World, pos [3]int, props map[string]string) int {
+	if s.diodeShouldPrioritize(w, pos, props) {
+		return redstonePriorityExtremelyHigh
+	}
+	if props["powered"] == "true" {
+		return redstonePriorityVeryHigh
+	}
+	return redstonePriorityHigh
+}
+
+// diodeShouldPrioritize 对应原版 DiodeBlock.shouldPrioritize：输出侧
+// （facing 反方向）的方块也是二极管，且它的 facing 不指向输出方向（即
+// “二极管对着二极管输出”的情形），此时本二极管的计划刻提到最高档。
+func (s *Server) diodeShouldPrioritize(w *world.World, pos [3]int, props map[string]string) bool {
+	facing, ok := props["facing"]
+	if !ok {
+		return false
+	}
+	outputDir := oppositeDir(facing)
+	name, frontProps, ok := registry.StateProps(s.blockIfLoaded(w, offsetDir(pos, outputDir)))
+	if !ok || (name != repeaterName && name != comparatorName) {
+		return false
+	}
+	return frontProps["facing"] != outputDir
+}
+
 // repeaterDelay 解析中继器的 delay 属性（1–4，缺省 1）。
 func repeaterDelay(props map[string]string) int {
 	delay, err := strconv.Atoi(props["delay"])
@@ -251,11 +286,75 @@ func (s *Server) itemFrameAnalogSignal(dim world.Dimension, pos [3]int) int {
 const (
 	daylightDetectorName   = "minecraft:daylight_detector"
 	daylightSensorInterval = 20
+	// daylightDetectorStateCount 是 daylight_detector 的全部状态数
+	// （16 个 power × 2 个 inverted）。
+	daylightDetectorStateCount = 32
+	// daylightDetectorPowerStates 是单个 inverted 分组的状态数（power 0–15）。
+	daylightDetectorPowerStates = 16
 )
 
-// daylightDetectorPower 返回当前时刻输出强度（非反相）。用 6000 tick 正午、
-// 18000 tick 午夜的正弦近似原版 celestialAngle；反相状态由调用方取 15-power。
-func (s *Server) daylightDetectorPower() int {
+// daylightDetectorStateRange 返回 daylight_detector 的连续状态区间。
+//
+// 注册表没有把 daylight_detector 纳入 BlockPropertyStates（StateProps 查不到
+// 属性），因此这里像 target_block.go 一样按 blocks.json 的连续状态区间反推
+// 状态布局。区间布局可由默认状态自校验：默认状态是 inverted=false、power=0，
+// 位于区间起点 + 16，说明 inverted 是外层属性、true 组占前 16 个状态，
+// power 0–15 在内层。区间长度或默认状态偏移不符时 fail-closed（不猜测其它顺序）。
+var daylightDetectorStateRange = sync.OnceValues(func() (registry.BlockStateRange, bool) {
+	def, ok := registry.BlockStateIDs[daylightDetectorName]
+	if !ok {
+		return registry.BlockStateRange{}, false
+	}
+	r, ok := registry.BlockStateRangeOf(def)
+	if !ok || r.Name != daylightDetectorName ||
+		int(r.End-r.Start)+1 != daylightDetectorStateCount ||
+		def != r.Start+daylightDetectorPowerStates {
+		return registry.BlockStateRange{}, false
+	}
+	return r, true
+})
+
+// isDaylightDetectorState 报告状态是否属于 daylight_detector。
+func isDaylightDetectorState(state uint16) bool {
+	r, ok := daylightDetectorStateRange()
+	return ok && state >= r.Start && state <= r.End
+}
+
+// daylightDetectorStateOf 把状态反解为 power（0–15）与 inverted。
+func daylightDetectorStateOf(state uint16) (power int, inverted bool, ok bool) {
+	r, ok := daylightDetectorStateRange()
+	if !ok || state < r.Start || state > r.End {
+		return 0, false, false
+	}
+	offset := int(state - r.Start)
+	if offset < daylightDetectorPowerStates {
+		return offset, true, true
+	}
+	return offset - daylightDetectorPowerStates, false, true
+}
+
+// daylightDetectorStateWithPower 构造 inverted/power 对应的状态 ID。
+func daylightDetectorStateWithPower(inverted bool, power int) (uint16, bool) {
+	r, ok := daylightDetectorStateRange()
+	if !ok || power < 0 || power >= daylightDetectorPowerStates {
+		return 0, false
+	}
+	offset := power
+	if inverted {
+		offset += daylightDetectorPowerStates
+	}
+	return r.Start + uint16(offset), true
+}
+
+// daylightDetectorPower 返回当前时刻非反相输出强度：沿用既有的
+// celestialAngle 余弦近似，再按传感器位置的天空光（原版
+// getBrightness(LightLayer.SKY, pos)）线性衰减。天空光为 0（被方块完全遮挡）
+// 时输出 0；晴天露天位置保持原曲线。反相状态由调用方取 15-power。
+func (s *Server) daylightDetectorPower(w *world.World, pos [3]int) int {
+	skyLight := int(w.LightAt(pos[0], pos[1], pos[2], true))
+	if skyLight <= 0 {
+		return 0
+	}
 	dayTime := s.worldAge.Load() % worldDayLength
 	angle := (float64(dayTime-6000) / float64(worldDayLength)) * 2 * math.Pi
 	value := (math.Cos(angle) + 1) * 7.5
@@ -265,27 +364,42 @@ func (s *Server) daylightDetectorPower() int {
 	if value > 15 {
 		value = 15
 	}
-	return int(math.Round(value))
+	return int(math.Round(value * float64(skyLight) / 15))
 }
 
 // tickDaylightDetector 更新光照传感器的 power 状态，并安排下一次采样。
+// 原版 DaylightDetectorBlock.updateSignal 只在有天空光的维度生效
+// （dimensionType().hasSkyLight()），下界/末地保持当前状态。
 func (s *Server) tickDaylightDetector(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
-	name, props, ok := registry.StateProps(state)
-	if !ok || name != daylightDetectorName {
+	power, inverted, ok := daylightDetectorStateOf(state)
+	if !ok {
 		return
 	}
-	power := s.daylightDetectorPower()
-	if props["inverted"] == "true" {
-		power = 15 - power
-	}
-	current, _ := strconv.Atoi(props["power"])
-	if current != power {
-		next := cloneProps(props)
-		next["power"] = strconv.Itoa(power)
-		s.setRedstoneBlock(w, pos[0], pos[1], pos[2], daylightDetectorName, next)
-		return
+	if dim == world.DimensionOverworld {
+		next := s.daylightDetectorPower(w, pos)
+		if inverted {
+			next = 15 - next
+		}
+		if next != power {
+			if nextState, ok := daylightDetectorStateWithPower(inverted, next); ok {
+				s.setDaylightDetectorState(w, pos, nextState)
+				return
+			}
+		}
 	}
 	s.scheduleRedstoneTick(dim, pos, daylightSensorInterval)
+}
+
+// setDaylightDetectorState 写入光照传感器状态、广播方块更新并刷新周边红石；
+// daylight_detector 不在 BlockPropertyStates 中，不能复用 setRedstoneBlock
+// （后者按属性名查询状态）。
+func (s *Server) setDaylightDetectorState(w *world.World, pos [3]int, state uint16) bool {
+	if !w.SetBlock(pos[0], pos[1], pos[2], state) {
+		return false
+	}
+	s.broadcastBlockUpdate(w.Dimension(), pos[0], pos[1], pos[2], int32(state))
+	s.updateRedstoneAround(w.Dimension(), pos[0], pos[1], pos[2])
+	return true
 }
 
 // comparatorInputSignal 返回比较器的背面输入（原版 ComparatorBlock.getInputSignal）：
@@ -477,8 +591,9 @@ func (s *Server) refreshComparatorOutput(w *world.World, pos [3]int) {
 	}
 }
 
-// hasAnalogOutputSignal 报告方块状态是否为比较器可读的容器
-// （对应原版 hasAnalogOutputSignal；末影箱等无模拟输出）。
+// hasAnalogOutputSignal 报告方块状态是否为比较器可读的模拟输出源
+// （对应原版 hasAnalogOutputSignal：容器、讲台、蛋糕、堆肥桶等；
+// 末影箱等无模拟输出）。
 func (s *Server) hasAnalogOutputSignal(state uint16) bool {
 	name, ok := s.blockNameOf(state)
 	if !ok {
@@ -496,14 +611,24 @@ func (s *Server) hasAnalogOutputSignal(state uint16) bool {
 		// 唱片机向比较器提供模拟输出（原版 JukeboxBlock.getAnalogOutputSignal）。
 		return true
 	}
+	if name == composterBlockName {
+		// 原版 ComposterBlock.hasAnalogOutputSignal 恒为 true，
+		// getAnalogOutputSignal 直接返回 level 属性（0–8）。
+		return true
+	}
+	if name == cakeBlockName {
+		// 原版 CakeBlock.hasAnalogOutputSignal 为 true，输出 (7 − bites) × 2；
+		// 因此蛋糕隔着导体方块也能被比较器读取。
+		return true
+	}
 	_, ok = s.containerDefs[name]
 	return ok
 }
 
-// containerAnalogSignal 返回容器的比较器输出强度（原版
+// containerAnalogSignal 返回容器/模拟输出方块的比较器输出强度（原版
 // getRedstoneSignalFromContainer：fill = Σ(数量/堆叠上限)/槽位总数，
-// 信号 = floor(fill×14) + (非空 ? 1 : 0)）。雕纹书架例外：原版读的是最后
-// 交互槽位 + 1（见 bookshelfAnalogSignal）。
+// 信号 = floor(fill×14) + (非空 ? 1 : 0)）。例外：雕纹书架读最后交互槽位
+// + 1（bookshelfAnalogSignal）；堆肥桶读 level（0–8）；蛋糕读 (7−bites)×2。
 func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
 	name, ok := s.blockNameOf(s.blockIfLoaded(w, pos))
 	if !ok {
@@ -528,6 +653,19 @@ func (s *Server) containerAnalogSignal(w *world.World, pos [3]int) int {
 	}
 	if name == chiseledBookshelfName {
 		return s.bookshelfAnalogSignal(w, pos)
+	}
+	if name == composterBlockName {
+		// 堆肥桶不按填充度计算：原版 ComposterBlock.getAnalogOutputSignal
+		// 直接返回 level 属性（0–8，8 表示已可采集）。
+		if level := composterLevelOf(s.blockIfLoaded(w, pos)); level >= 0 {
+			return level
+		}
+		return 0
+	}
+	if name == cakeBlockName {
+		// 蛋糕不在容器表中：原版 CakeBlock.getAnalogOutputSignal
+		// 返回 (7 − bites) × 2（完整蛋糕 14，只剩一片 2）。
+		return cakeAnalogSignal(s.blockIfLoaded(w, pos))
 	}
 	def := s.containerDefs[name]
 	if def == nil {
@@ -655,9 +793,36 @@ func (s *Server) tickTorch(w *world.World, dim world.Dimension, pos [3]int, stat
 	}
 }
 
+// pruneTorchTogglesLocked 裁剪所有火把在熔断窗口外的切换记录，删除空条目。
+// 调用方必须持有 s.redstoneMu。
+func (s *Server) pruneTorchTogglesLocked() {
+	now := s.redstoneTickCount
+	for key, list := range s.torchToggles {
+		pruned := list[:0]
+		for _, at := range list {
+			if now-at <= torchToggleWindow {
+				pruned = append(pruned, at)
+			}
+		}
+		if len(pruned) == 0 {
+			delete(s.torchToggles, key)
+			continue
+		}
+		s.torchToggles[key] = pruned
+	}
+}
+
 // torchToggledTooFrequently 统计火把在窗口内的切换次数；add=true 时把本次
 // 切换计入（原版 isToggledTooFrequently）。
 func (s *Server) torchToggledTooFrequently(dim world.Dimension, pos [3]int, add bool) bool {
+	// 坐标已被换成非火把方块时，旧火把的熔断历史不再适用；否则新放下的
+	// 火把会继承同坐标上一只火把的切换次数而提前熔断。
+	if w := s.worldFor(dim); w == nil || !isTorchState(w.BlockAtNoLoad(pos[0], pos[1], pos[2])) {
+		s.redstoneMu.Lock()
+		delete(s.torchToggles, containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]})
+		s.redstoneMu.Unlock()
+		return false
+	}
 	s.redstoneMu.Lock()
 	defer s.redstoneMu.Unlock()
 	now := s.redstoneTickCount

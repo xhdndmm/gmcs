@@ -52,9 +52,9 @@ type serverboundPacket struct {
 var serverboundPackets = []serverboundPacket{
 	{
 		constName: "ConfigPacketIDClientInformation", id: 0x00, stage: "config",
-		parse: "ParseClientInformation", handler: "session.setClientInfo", completeness: "partial",
-		note:       "字段全部解析（配置/Play 共用，见 0x0D 行）；配置阶段只调用 setClientInfo。main_hand 仅保存未广播，见 Play 0x0D 行说明。",
-		verifiedBy: []string{"TestParseClientInformation"},
+		parse: "ParseClientInformation", handler: "session.setClientInfo", completeness: "full",
+		note:       "字段全部解析（配置/Play 共用，见 0x0D 行）；配置阶段调用 setClientInfo，视距在进入世界时参与区块窗口计算。locale/chat_mode/particle_status 仅保存。",
+		verifiedBy: []string{"TestParseClientInformation", "TestF35ProtoClientViewDistanceClamp"},
 	},
 	{
 		constName: "ConfigPacketIDFinishConfiguration", id: 0x03, stage: "config",
@@ -86,7 +86,14 @@ var serverboundPackets = []serverboundPacket{
 		constName: "ConfigServerboundPacketIDCookieResponse", id: 0x01, stage: "config",
 		parse: "ParseCookieResponse", handler: "session.handleCookieResponse", completeness: "full",
 		note:       "Identifier key + Prefixed Optional 负载（bool + VarInt 长度 + 字节，长度上限 5120）；只有服务端登记过的 key 会保存，未知 key/超长/截断负载丢弃。",
-		verifiedBy: []string{"TestParseCookieResponse", "TestServerboundLayoutCookieResponse"},
+		verifiedBy: []string{"TestParseCookieResponse", "TestServerboundLayoutCookieResponse", "TestCookieResponseStoresPayload"},
+	},
+	{
+		constName: "ConfigServerboundPacketIDPluginMessage", id: 0x02, stage: "config",
+		parse: "ParseCustomPayload", handler: "session.handleCustomPayload", completeness: "full",
+		note: "Identifier 通道 + 剩余字节负载；通道按原版 Identifier 语法校验，负载上限 32767。" +
+			"原版服务端监听器对 Custom Payload 为空处理，gmcs 只保存 minecraft:brand，其余通道丢弃。",
+		verifiedBy: []string{"TestF33ProtoParseCustomPayload", "TestF33ProtoBrandFromConfigPayload"},
 	},
 	{
 		constName: "LoginPacketIDStart", id: 0x00, stage: "login",
@@ -113,10 +120,37 @@ var serverboundPackets = []serverboundPacket{
 		verifiedBy: []string{"TestParseConfirmTeleportation", "TestServerboundLayoutConfirmTeleportation"},
 	},
 	{
+		constName: "PlayServerboundPacketIDQueryBlockNBT", id: 0x01, stage: "play",
+		parse: "ParseQueryBlockNBT", completeness: "ignored",
+		note: "1.21.11 的 Query Block NBT（F3+I 调试查询）：transaction id + BlockPos。" +
+			"gmcs 没有该包的分发分支，default 丢弃（不 panic、不断线）；只影响调试查询的响应，不改变世界或玩家状态。",
+		verifiedBy: []string{"TestF39C2SParseQueryBlockNBT"},
+	},
+	{
+		constName: "PlayServerboundPacketIDBundleItemSelected", id: 0x02, stage: "play",
+		parse: "ParseSelectBundleItem", handler: "server.handleSelectBundleItem（窗口槽位映射到物品栏槽位后）", completeness: "full",
+		note: "窗口槽位 + bundle_contents 下标两个 VarInt；按原版 BundleContents.Mutable.toggleSelectedItem" +
+			"语义结算（同下标/越界清除选择）。专用窗口（铁砧/工作台等）的槽位映射暂不支持，见 handleSelectBundleItemPacket。",
+		verifiedBy: []string{"TestF33ProtoParseSelectBundleItem", "TestF33ProtoBundleItemSelectedPacket"},
+	},
+	{
+		constName: "PlayServerboundPacketIDSetDifficulty", id: 0x03, stage: "play",
+		parse: "ParseSetDifficulty", completeness: "ignored",
+		note: "1.21.11 的 Set Difficulty：单个 VarInt（0–3）。gmcs 的难度由服务端配置/命令维护，" +
+			"不采纳客户端改难度请求，play switch 没有该分支，default 丢弃不会改变权威难度。",
+		verifiedBy: []string{"TestF39C2SParseSetDifficulty"},
+	},
+	{
 		constName: "PlayServerboundPacketIDChangeGameMode", id: 0x04, stage: "play",
 		parse: "ParseChangeGameMode", handler: "server.handleChangeGameModePacket", completeness: "full",
 		note:       "F3+F4 游戏模式切换器；GameType 枚举 0–3 已校验，越界拒绝。",
 		verifiedBy: []string{"TestParseChangeGameMode"},
+	},
+	{
+		constName: "PlayServerboundPacketIDChatAck", id: 0x05, stage: "play",
+		parse: "ParseChatAck", handler: "session.applyChatAckOffset", completeness: "full",
+		note:       "单个 VarInt 确认偏移，交给 LastSeenMessagesValidator.applyOffset；非法偏移按原版断开（chat_validation_failed）。",
+		verifiedBy: []string{"TestF33ProtoParseChatAck", "TestF33ProtoChatAckOffset"},
 	},
 	{
 		constName: "PlayServerboundPacketIDChatCommand", id: 0x06, stage: "play",
@@ -126,10 +160,11 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDChatCommandSigned", id: 0x07, stage: "play",
-		parse: "ParseChatCommand", handler: "server.handleCommand", completeness: "partial",
-		note: "只解析命令文本；带签名变体的时间戳、盐、参数签名与消息确认字段未解析，" +
-			"命令签名未校验（docs/TODO.md §2.2.5 记录的已知限制：命令参数签名未校验）。",
-		verifiedBy: []string{"TestParseChatCommand"},
+		parse: "ParseSignedChatCommand", handler: "session.applySignedChatCommandLastSeen + server.handleCommand", completeness: "partial",
+		note: "命令文本、时间戳、盐、参数签名与 LastSeenMessages.Update（偏移/确认位图/校验和）全部解析，" +
+			"确认窗口在命令执行前落地（失败按原版 chat_validation_failed 断开）；命令参数签名仍未校验" +
+			"（docs/TODO.md §2.2.5 记录的已知限制）。",
+		verifiedBy: []string{"TestF35ProtoParseSignedChatCommand", "TestF35ProtoSignedChatCommandSeenMessages"},
 	},
 	{
 		constName: "PlayServerboundPacketIDChatMessage", id: 0x08, stage: "play",
@@ -151,10 +186,10 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDClientCommand", id: 0x0B, stage: "play",
-		parse: "ParsePlayClientCommand", handler: "server.respawnPlayer（action 0 = 重生）", completeness: "partial",
-		note: "包只有一个 action VarInt；gmcs 只接入 0（执行重生），1–6（统计/成就界面提示等）" +
-			"丢弃——这些动作在原版只触发服务端统计界面或成就提示，不影响世界/玩家状态。",
-		verifiedBy: []string{"TestParsePlayClientCommand"},
+		parse: "ParsePlayClientCommand", handler: "server.respawnPlayer（action 0 = 重生）/ session.sendStats（action 1 = 请求统计）", completeness: "full",
+		note: "包只有一个 action VarInt；1.21.11 的 Action 只有 0（Perform respawn）与 1（Request stats），" +
+			"两者都已接入：0 走重生，1 按原版 ServerGamePacketListenerImpl 的 REQUEST_STATS 分支回送 Award Statistics（0x03）。",
+		verifiedBy: []string{"TestParsePlayClientCommand", "TestF35StatsRequestStatisticsResponds"},
 	},
 	{
 		constName: "PlayServerboundPacketIDClientTickEnd", id: 0x0C, stage: "play", completeness: "ignored",
@@ -164,17 +199,24 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDClientInformation", id: 0x0D, stage: "play",
-		parse: "ParseClientInformation", handler: "session.setClientInfo（+ 皮肤层元数据广播）", completeness: "partial",
-		note: "字段全部解析且尾部校验；skin_parts 变化会广播皮肤层元数据，view_distance 用于区块流控。" +
-			"main_hand 仅保存未广播（原版通过主手 HumanoidArm 元数据同步给其他玩家，gmcs 未实现），" +
-			"locale/chat_mode/particle_status 不参与服务端判定。",
-		verifiedBy: []string{"TestParseClientInformation"},
+		parse: "ParseClientInformation", handler: "session.setClientInfo（+ 皮肤层/主手元数据广播 + 视距重排）", completeness: "full",
+		note: "字段全部解析且尾部校验；skin_parts 与 main_hand 变化会广播对应实体元数据（索引 16/15）。" +
+			"view_distance 按原版 ChunkMap.b 取 clamp(client, 2, server) 作为区块发送视距，变化时立即重排区块队列；" +
+			"locale/chat_mode/particle_status 仅保存，不参与服务端判定。",
+		verifiedBy: []string{"TestParseClientInformation", "TestF35ProtoClientViewDistanceClamp", "TestF35ProtoClientViewDistanceChunkWindow"},
 	},
 	{
 		constName: "PlayServerboundPacketIDTabComplete", id: 0x0E, stage: "play",
 		parse: "ParseTabCompleteRequest", handler: "server.handleTabComplete", completeness: "full",
 		note:       "transaction id 与待补全文本两个字段；受 tab 令牌桶限流。",
 		verifiedBy: []string{"TestParseTabCompleteRequest"},
+	},
+	{
+		constName: "PlayServerboundPacketIDConfigurationAcknowledged", id: 0x0F, stage: "play",
+		parse: "ParseConfigurationAcknowledged", completeness: "ignored",
+		note: "1.21.11 的 Configuration Acknowledged：空负载，客户端确认服务端发起的重配置。" +
+			"gmcs 不发送 Start Configuration，因而不存在等待该确认的状态，default 丢弃不 panic、不断线。",
+		verifiedBy: []string{"TestF39C2SParseConfigurationAcknowledged"},
 	},
 	{
 		constName: "PlayServerboundPacketIDContainerButtonClick", id: 0x10, stage: "play",
@@ -197,10 +239,31 @@ var serverboundPackets = []serverboundPacket{
 		verifiedBy: []string{"TestServerboundLayoutContainerClose"},
 	},
 	{
+		constName: "PlayServerboundPacketIDSetSlotState", id: 0x13, stage: "play",
+		parse: "ParseSetSlotState", completeness: "ignored",
+		note: "1.21.11 的 Set Slot State：slot id + window id 两个 VarInt 与一个状态布尔。" +
+			"gmcs 尚未实现需要该槽位状态的 UI 逻辑，play switch 没有分支，default 丢弃不改变权威物品栏。",
+		verifiedBy: []string{"TestF39C2SParseSetSlotState"},
+	},
+	{
 		constName: "PlayServerboundPacketIDCookieResponse", id: 0x14, stage: "play",
 		parse: "ParseCookieResponse", handler: "session.handleCookieResponse", completeness: "full",
 		note:       "Identifier key + Prefixed Optional 负载（bool + VarInt 长度 + 字节，长度上限 5120）；只有服务端登记过的 key 会保存，未知 key/超长/截断负载丢弃。",
 		verifiedBy: []string{"TestParseCookieResponse", "TestServerboundLayoutCookieResponse", "TestCookieResponseStoresPayload"},
+	},
+	{
+		constName: "PlayServerboundPacketIDCustomPayload", id: 0x15, stage: "play",
+		parse: "ParseCustomPayload", handler: "session.handleCustomPayload", completeness: "full",
+		note: "Identifier 通道 + 剩余字节负载；原版 handleCustomPayload 为空处理，gmcs 只保存 minecraft:brand 并丢弃其余通道。" +
+			"Play 阶段与配置阶段共用解析，负载上限 32767。",
+		verifiedBy: []string{"TestF33ProtoParseCustomPayload", "TestF33ProtoBrandFromPlayPayload"},
+	},
+	{
+		constName: "PlayServerboundPacketIDQueryEntityNBT", id: 0x18, stage: "play",
+		parse: "ParseQueryEntityNBT", completeness: "ignored",
+		note: "1.21.11 的 Query Entity NBT（F3+I 调试查询）：transaction id + entity id。" +
+			"gmcs 没有该查询的回包路径，default 丢弃只让调试查询无响应，不改变实体或玩家状态。",
+		verifiedBy: []string{"TestF39C2SParseQueryEntityNBT"},
 	},
 	{
 		constName: "PlayServerboundPacketIDInteract", id: 0x19, stage: "play",
@@ -213,6 +276,13 @@ var serverboundPackets = []serverboundPacket{
 		parse: "ParsePlayKeepAlive", handler: "session.playReadLoop（pendingKeepAlive 匹配，否则 disconnect.timeout）", completeness: "full",
 		note:       "id 全解析；与待回应 id 不一致或未请求时按原版断开。",
 		verifiedBy: []string{"TestParsePlayKeepAlive"},
+	},
+	{
+		constName: "PlayServerboundPacketIDLockDifficulty", id: 0x1C, stage: "play",
+		parse: "ParseLockDifficulty", completeness: "ignored",
+		note: "1.21.11 的 Lock Difficulty：单个布尔，原版用于锁定/解锁难度。" +
+			"gmcs 未提供难度锁 UI，服务端难度保持配置值，play switch 没有分支，default 丢弃不改变已实现状态。",
+		verifiedBy: []string{"TestF39C2SParseLockDifficulty"},
 	},
 	{
 		constName: "PlayServerboundPacketIDPlayerPosition", id: 0x1D, stage: "play",
@@ -228,18 +298,16 @@ var serverboundPackets = []serverboundPacket{
 	},
 	{
 		constName: "PlayServerboundPacketIDPlayerRotation", id: 0x1F, stage: "play",
-		parse: "ParsePlayerRotation", handler: "session.setPlayerRotation + server.broadcastPlayerMove", completeness: "partial",
-		note: "只解析 yaw/pitch，包末尾的 flags 字节（bit0 = 着地）未解析，因此 rotation-only 包" +
-			"不会更新着地状态；修复需要改 ParsePlayerRotation 返回值并同步 internal/protocol/entity_test.go，" +
-			"超出本次改动范围，记为已知缺口（对玩法影响很小：位置包同样会更新着地状态）。",
+		parse: "ParsePlayerRotation", handler: "session.setPlayerRotation + setPlayerOnGround + server.broadcastPlayerMove", completeness: "full",
+		note:       "yaw/pitch 与末尾 flags 字节（bit0 = 着地）全部解析；rotation-only 包同样更新着地状态。",
 		verifiedBy: []string{"TestParsePlayerMovement"},
 	},
 	{
-		constName: "PlayServerboundPacketIDPlayerMovementFlags", id: 0x20, stage: "play", completeness: "ignored",
-		note: "gmcs 声明了该常量但 play switch 没有对应分支，default 丢弃（不 panic、不断线）；" +
-			"仓库内没有留下该包的官方字段参考，本表不声称其内容，作为已知缺口记录；" +
-			"移动/输入相关状态由 0x1D–0x1F 与 0x2A 提供，丢弃不会造成已实现功能的状态差异。",
-		verifiedBy: []string{"TestServerboundIgnoredAndUnknownPacketsKeepSessionAlive"},
+		constName: "PlayServerboundPacketIDPlayerMovementFlags", id: 0x20, stage: "play",
+		parse: "ParsePlayerMovementFlags", handler: "session.setPlayerMovementFlags", completeness: "full",
+		note: "单字节 MovementFlags：bit0 着地、bit1 水平碰撞（原版 ServerboundMovePlayerPacket$StatusOnly，" +
+			"与 0x1D–0x1F 的 flags 布局一致）；两个位都写入会话状态，尾部多余字节被拒绝。",
+		verifiedBy: []string{"TestF35ProtoParsePlayerMovementFlags", "TestF35ProtoPlayerMovementFlagsState"},
 	},
 	{
 		constName: "PlayServerboundPacketIDMoveVehicle", id: 0x21, stage: "play",
@@ -254,10 +322,36 @@ var serverboundPackets = []serverboundPacket{
 		verifiedBy: []string{"TestPaddleBoatRoundTrip", "TestServerboundLayoutVehiclePackets"},
 	},
 	{
+		constName: "PlayServerboundPacketIDPickItemFromBlock", id: 0x23, stage: "play",
+		parse: "ParsePickItemFromBlock", completeness: "ignored",
+		note: "1.21.11 的 Pick Item From Block：BlockPos + includeData 布尔（创造模式中键选取）。" +
+			"gmcs 未实现该快捷操作的回包，default 丢弃只影响客户端本地选取，不改变权威物品栏。",
+		verifiedBy: []string{"TestF39C2SParsePickItemFromBlock"},
+	},
+	{
+		constName: "PlayServerboundPacketIDPickItemFromEntity", id: 0x24, stage: "play",
+		parse: "ParsePickItemFromEntity", completeness: "ignored",
+		note: "1.21.11 的 Pick Item From Entity：entity id VarInt + includeData 布尔（创造模式中键选取）。" +
+			"gmcs 未实现该快捷操作的回包，default 丢弃只影响客户端本地选取，不改变权威物品栏。",
+		verifiedBy: []string{"TestF39C2SParsePickItemFromEntity"},
+	},
+	{
+		constName: "PlayServerboundPacketIDPingRequest", id: 0x25, stage: "play",
+		parse: "ParsePingRequest", handler: "session.handlePingRequest", completeness: "full",
+		note:       "单个 int64 时间戳；原版把同值放进 Clientbound Pong Response（0x3C）回送，用于客户端延迟显示。",
+		verifiedBy: []string{"TestF33ProtoParsePingRequest", "TestF33ProtoPingRequestPong"},
+	},
+	{
 		constName: "PlayServerboundPacketIDPlaceRecipe", id: 0x26, stage: "play",
 		parse: "ParsePlaceRecipe", handler: "server.handlePlaceRecipe", completeness: "full",
 		note:       "窗口 ID、配方显示编号与 makeAll（只接受 0/1）；新增包 ID 与尾部校验。",
 		verifiedBy: []string{"TestServerboundLayoutPlaceRecipe"},
+	},
+	{
+		constName: "PlayServerboundPacketIDPlayerAbilities", id: 0x27, stage: "play",
+		parse: "ParsePlayerAbilities", handler: "session.handlePlayerAbilities", completeness: "full",
+		note:       "单字节飞行标志；原版 flying = packet.isFlying() && mayfly，只有创造/旁观生效，其余模式丢弃，不回声。",
+		verifiedBy: []string{"TestF33ProtoParsePlayerAbilities", "TestF33ProtoPlayerAbilitiesFlightToggle"},
 	},
 	{
 		constName: "PlayServerboundPacketIDPlayerAction", id: 0x28, stage: "play",
@@ -279,6 +373,13 @@ var serverboundPackets = []serverboundPacket{
 		verifiedBy: []string{"TestServerboundIgnoredAndUnknownPacketsKeepSessionAlive"},
 	},
 	{
+		constName: "PlayServerboundPacketIDPong", id: 0x2C, stage: "play",
+		parse: "ParsePlayPong", completeness: "ignored",
+		note: "1.21.11 的 Pong（0x2C）：单个 i32，回应服务端 Play Ping（clientbound 0x3B）。" +
+			"gmcs 不在 Play 阶段发送 Ping，没有待匹配的请求，default 丢弃不 panic、不断线。",
+		verifiedBy: []string{"TestF39C2SParsePlayPong"},
+	},
+	{
 		constName: "PlayServerboundPacketIDRecipeBookChangeSettings", id: 0x2D, stage: "play",
 		parse: "ParseRecipeBookChangeSettings", handler: "session.setRecipeBookSettings", completeness: "full",
 		note:       "配方书 ID + 开关/过滤两个布尔（纯客户端 UI 偏好）；解析后仅记录，不参与玩法判定。",
@@ -297,6 +398,13 @@ var serverboundPackets = []serverboundPacket{
 		parse: "ParseRenameItem", handler: "server.handleRenameItem", completeness: "full",
 		note:       "单个字符串字段，尾部字节被拒绝；名称长度上限属客户端输入框约束，服务端未额外强制。",
 		verifiedBy: []string{"TestParseRenameItem", "TestServerboundLayoutRenameItem"},
+	},
+	{
+		constName: "PlayServerboundPacketIDAdvancementTab", id: 0x31, stage: "play",
+		parse: "ParseAdvancementTab", completeness: "ignored",
+		note: "1.21.11 的 Advancement Tab（原版 ServerboundSeenAdvancementsPacket）：action + 可选页签 Identifier。" +
+			"gmcs 不按该包维护进度界面状态，play switch 没有分支，default 丢弃不改变已保存的进度数据。",
+		verifiedBy: []string{"TestF39C2SParseAdvancementTab"},
 	},
 	{
 		constName: "PlayServerboundPacketIDSelectTrade", id: 0x32, stage: "play",
@@ -325,11 +433,24 @@ var serverboundPackets = []serverboundPacket{
 		verifiedBy: []string{"TestParseSetCreativeSlot", "TestServerboundLayoutAllocationLimits"},
 	},
 	{
+		constName: "PlayServerboundPacketIDSignUpdate", id: 0x3B, stage: "play",
+		parse: "ParseSignUpdate", handler: "server.handleSignUpdate", completeness: "full",
+		note:       "BlockPos（打包 int64）、isFrontText 布尔、4 行各 ≤384 个 UTF-16 code unit（readUtf(384)）；四行之后拒绝尾随字节。提交时服务端另行校验编辑者 UUID、蜡封与交互距离（见 handleSignUpdate）。",
+		verifiedBy: []string{"TestF31SignParseSignUpdateLayout"},
+	},
+	{
 		constName: "PlayServerboundPacketIDSwingArm", id: 0x3C, stage: "play",
 		parse: "ParseSwingArm", handler: "server.broadcastSwing", completeness: "full",
 		note: "hand 字段解析并校验 0/1；广播按 hand 保留手臂：主手 → Animate 动画 0，" +
 			"副手 → Animate 动画 3（server.broadcastSwing 与测试均覆盖两种 hand）。",
 		verifiedBy: []string{"TestParseSwingArm", "TestServerboundLayoutSwingArmHand", "TestSwingArmOffHandBroadcastsOffhandAnimation"},
+	},
+	{
+		constName: "PlayServerboundPacketIDSpectate", id: 0x3D, stage: "play",
+		parse: "ParseSpectate", handler: "session.handleSpectate → server.findSpectateTarget", completeness: "partial",
+		note: "16 字节目标 UUID；仅旁观模式生效，目标按 UUID 在在线玩家/生物/载具中解析，找不到静默忽略。" +
+			"原版 ServerLevel.getEntity(UUID) 还能命中掉落物、箭矢、展示实体等，gmcs 只覆盖旁观菜单实际会发送的实体类别。",
+		verifiedBy: []string{"TestF35ProtoParseSpectate", "TestF35ProtoSpectateTargetValidation"},
 	},
 	{
 		constName: "PlayServerboundPacketIDUseItemOn", id: 0x3F, stage: "play",
@@ -348,52 +469,70 @@ var serverboundPackets = []serverboundPacket{
 
 // serverboundConstantIDs 引用真实常量，用于断言表中 id 与常量声明一致。
 var serverboundConstantIDs = map[string]int32{
-	"ConfigPacketIDClientInformation":                 ConfigPacketIDClientInformation,
-	"ConfigPacketIDFinishConfiguration":               ConfigPacketIDFinishConfiguration,
-	"ConfigPacketIDKeepAlive":                         ConfigPacketIDKeepAlive,
-	"ConfigPacketIDPong":                              ConfigPacketIDPong,
-	"ConfigServerboundPacketIDKnownPacks":             ConfigServerboundPacketIDKnownPacks,
-	"ConfigServerboundPacketIDCookieResponse":         ConfigServerboundPacketIDCookieResponse,
-	"LoginPacketIDStart":                              LoginPacketIDStart,
-	"LoginServerboundPacketIDEncryptionResponse":      LoginServerboundPacketIDEncryptionResponse,
-	"LoginServerboundPacketIDAcknowledged":            LoginServerboundPacketIDAcknowledged,
-	"PlayServerboundPacketIDConfirmTeleportation":     PlayServerboundPacketIDConfirmTeleportation,
-	"PlayServerboundPacketIDChangeGameMode":           PlayServerboundPacketIDChangeGameMode,
-	"PlayServerboundPacketIDChatCommand":              PlayServerboundPacketIDChatCommand,
-	"PlayServerboundPacketIDChatCommandSigned":        PlayServerboundPacketIDChatCommandSigned,
-	"PlayServerboundPacketIDChatMessage":              PlayServerboundPacketIDChatMessage,
-	"PlayServerboundPacketIDChatSessionUpdate":        PlayServerboundPacketIDChatSessionUpdate,
-	"PlayServerboundPacketIDChunkBatchReceived":       PlayServerboundPacketIDChunkBatchReceived,
-	"PlayServerboundPacketIDClientCommand":            PlayServerboundPacketIDClientCommand,
-	"PlayServerboundPacketIDClientTickEnd":            PlayServerboundPacketIDClientTickEnd,
-	"PlayServerboundPacketIDClientInformation":        PlayServerboundPacketIDClientInformation,
-	"PlayServerboundPacketIDTabComplete":              PlayServerboundPacketIDTabComplete,
-	"PlayServerboundPacketIDContainerButtonClick":     PlayServerboundPacketIDContainerButtonClick,
-	"PlayServerboundPacketIDContainerClick":           PlayServerboundPacketIDContainerClick,
-	"PlayServerboundPacketIDContainerClose":           PlayServerboundPacketIDContainerClose,
-	"PlayServerboundPacketIDCookieResponse":           PlayServerboundPacketIDCookieResponse,
-	"PlayServerboundPacketIDInteract":                 PlayServerboundPacketIDInteract,
-	"PlayServerboundPacketIDKeepAlive":                PlayServerboundPacketIDKeepAlive,
-	"PlayServerboundPacketIDPlayerPosition":           PlayServerboundPacketIDPlayerPosition,
-	"PlayServerboundPacketIDPlayerPositionRotation":   PlayServerboundPacketIDPlayerPositionRotation,
-	"PlayServerboundPacketIDPlayerRotation":           PlayServerboundPacketIDPlayerRotation,
-	"PlayServerboundPacketIDPlayerMovementFlags":      PlayServerboundPacketIDPlayerMovementFlags,
-	"PlayServerboundPacketIDMoveVehicle":              PlayServerboundPacketIDMoveVehicle,
-	"PlayServerboundPacketIDPaddleBoat":               PlayServerboundPacketIDPaddleBoat,
-	"PlayServerboundPacketIDPlaceRecipe":              PlayServerboundPacketIDPlaceRecipe,
-	"PlayServerboundPacketIDPlayerAction":             PlayServerboundPacketIDPlayerAction,
-	"PlayServerboundPacketIDPlayerInput":              PlayServerboundPacketIDPlayerInput,
-	"PlayServerboundPacketIDPlayerLoaded":             PlayServerboundPacketIDPlayerLoaded,
-	"PlayServerboundPacketIDRecipeBookChangeSettings": PlayServerboundPacketIDRecipeBookChangeSettings,
-	"PlayServerboundPacketIDRecipeBookSeenRecipe":     PlayServerboundPacketIDRecipeBookSeenRecipe,
-	"PlayServerboundPacketIDRenameItem":               PlayServerboundPacketIDRenameItem,
-	"PlayServerboundPacketIDSelectTrade":              PlayServerboundPacketIDSelectTrade,
-	"PlayServerboundPacketIDSetBeacon":                PlayServerboundPacketIDSetBeacon,
-	"PlayServerboundPacketIDSetCarriedItem":           PlayServerboundPacketIDSetCarriedItem,
-	"PlayServerboundPacketIDSetCreativeSlot":          PlayServerboundPacketIDSetCreativeSlot,
-	"PlayServerboundPacketIDSwingArm":                 PlayServerboundPacketIDSwingArm,
-	"PlayServerboundPacketIDUseItemOn":                PlayServerboundPacketIDUseItemOn,
-	"PlayServerboundPacketIDUseItem":                  PlayServerboundPacketIDUseItem,
+	"ConfigPacketIDClientInformation":                  ConfigPacketIDClientInformation,
+	"ConfigPacketIDFinishConfiguration":                ConfigPacketIDFinishConfiguration,
+	"ConfigPacketIDKeepAlive":                          ConfigPacketIDKeepAlive,
+	"ConfigPacketIDPong":                               ConfigPacketIDPong,
+	"ConfigServerboundPacketIDKnownPacks":              ConfigServerboundPacketIDKnownPacks,
+	"ConfigServerboundPacketIDCookieResponse":          ConfigServerboundPacketIDCookieResponse,
+	"ConfigServerboundPacketIDPluginMessage":           ConfigServerboundPacketIDPluginMessage,
+	"LoginPacketIDStart":                               LoginPacketIDStart,
+	"LoginServerboundPacketIDEncryptionResponse":       LoginServerboundPacketIDEncryptionResponse,
+	"LoginServerboundPacketIDAcknowledged":             LoginServerboundPacketIDAcknowledged,
+	"PlayServerboundPacketIDConfirmTeleportation":      PlayServerboundPacketIDConfirmTeleportation,
+	"PlayServerboundPacketIDQueryBlockNBT":             PlayServerboundPacketIDQueryBlockNBT,
+	"PlayServerboundPacketIDBundleItemSelected":        PlayServerboundPacketIDBundleItemSelected,
+	"PlayServerboundPacketIDSetDifficulty":             PlayServerboundPacketIDSetDifficulty,
+	"PlayServerboundPacketIDChangeGameMode":            PlayServerboundPacketIDChangeGameMode,
+	"PlayServerboundPacketIDChatAck":                   PlayServerboundPacketIDChatAck,
+	"PlayServerboundPacketIDChatCommand":               PlayServerboundPacketIDChatCommand,
+	"PlayServerboundPacketIDChatCommandSigned":         PlayServerboundPacketIDChatCommandSigned,
+	"PlayServerboundPacketIDChatMessage":               PlayServerboundPacketIDChatMessage,
+	"PlayServerboundPacketIDChatSessionUpdate":         PlayServerboundPacketIDChatSessionUpdate,
+	"PlayServerboundPacketIDChunkBatchReceived":        PlayServerboundPacketIDChunkBatchReceived,
+	"PlayServerboundPacketIDClientCommand":             PlayServerboundPacketIDClientCommand,
+	"PlayServerboundPacketIDClientTickEnd":             PlayServerboundPacketIDClientTickEnd,
+	"PlayServerboundPacketIDClientInformation":         PlayServerboundPacketIDClientInformation,
+	"PlayServerboundPacketIDTabComplete":               PlayServerboundPacketIDTabComplete,
+	"PlayServerboundPacketIDConfigurationAcknowledged": PlayServerboundPacketIDConfigurationAcknowledged,
+	"PlayServerboundPacketIDContainerButtonClick":      PlayServerboundPacketIDContainerButtonClick,
+	"PlayServerboundPacketIDContainerClick":            PlayServerboundPacketIDContainerClick,
+	"PlayServerboundPacketIDContainerClose":            PlayServerboundPacketIDContainerClose,
+	"PlayServerboundPacketIDSetSlotState":              PlayServerboundPacketIDSetSlotState,
+	"PlayServerboundPacketIDCookieResponse":            PlayServerboundPacketIDCookieResponse,
+	"PlayServerboundPacketIDCustomPayload":             PlayServerboundPacketIDCustomPayload,
+	"PlayServerboundPacketIDQueryEntityNBT":            PlayServerboundPacketIDQueryEntityNBT,
+	"PlayServerboundPacketIDInteract":                  PlayServerboundPacketIDInteract,
+	"PlayServerboundPacketIDKeepAlive":                 PlayServerboundPacketIDKeepAlive,
+	"PlayServerboundPacketIDLockDifficulty":            PlayServerboundPacketIDLockDifficulty,
+	"PlayServerboundPacketIDPlayerPosition":            PlayServerboundPacketIDPlayerPosition,
+	"PlayServerboundPacketIDPlayerPositionRotation":    PlayServerboundPacketIDPlayerPositionRotation,
+	"PlayServerboundPacketIDPlayerRotation":            PlayServerboundPacketIDPlayerRotation,
+	"PlayServerboundPacketIDPlayerMovementFlags":       PlayServerboundPacketIDPlayerMovementFlags,
+	"PlayServerboundPacketIDMoveVehicle":               PlayServerboundPacketIDMoveVehicle,
+	"PlayServerboundPacketIDPaddleBoat":                PlayServerboundPacketIDPaddleBoat,
+	"PlayServerboundPacketIDPickItemFromBlock":         PlayServerboundPacketIDPickItemFromBlock,
+	"PlayServerboundPacketIDPickItemFromEntity":        PlayServerboundPacketIDPickItemFromEntity,
+	"PlayServerboundPacketIDPingRequest":               PlayServerboundPacketIDPingRequest,
+	"PlayServerboundPacketIDPlaceRecipe":               PlayServerboundPacketIDPlaceRecipe,
+	"PlayServerboundPacketIDPlayerAbilities":           PlayServerboundPacketIDPlayerAbilities,
+	"PlayServerboundPacketIDPlayerAction":              PlayServerboundPacketIDPlayerAction,
+	"PlayServerboundPacketIDPlayerInput":               PlayServerboundPacketIDPlayerInput,
+	"PlayServerboundPacketIDPlayerLoaded":              PlayServerboundPacketIDPlayerLoaded,
+	"PlayServerboundPacketIDPong":                      PlayServerboundPacketIDPong,
+	"PlayServerboundPacketIDRecipeBookChangeSettings":  PlayServerboundPacketIDRecipeBookChangeSettings,
+	"PlayServerboundPacketIDRecipeBookSeenRecipe":      PlayServerboundPacketIDRecipeBookSeenRecipe,
+	"PlayServerboundPacketIDRenameItem":                PlayServerboundPacketIDRenameItem,
+	"PlayServerboundPacketIDAdvancementTab":            PlayServerboundPacketIDAdvancementTab,
+	"PlayServerboundPacketIDSelectTrade":               PlayServerboundPacketIDSelectTrade,
+	"PlayServerboundPacketIDSetBeacon":                 PlayServerboundPacketIDSetBeacon,
+	"PlayServerboundPacketIDSetCarriedItem":            PlayServerboundPacketIDSetCarriedItem,
+	"PlayServerboundPacketIDSetCreativeSlot":           PlayServerboundPacketIDSetCreativeSlot,
+	"PlayServerboundPacketIDSignUpdate":                PlayServerboundPacketIDSignUpdate,
+	"PlayServerboundPacketIDSwingArm":                  PlayServerboundPacketIDSwingArm,
+	"PlayServerboundPacketIDSpectate":                  PlayServerboundPacketIDSpectate,
+	"PlayServerboundPacketIDUseItemOn":                 PlayServerboundPacketIDUseItemOn,
+	"PlayServerboundPacketIDUseItem":                   PlayServerboundPacketIDUseItem,
 }
 
 // TestServerboundAuditTableMatchesConstants 断言清单与常量声明一一对应：

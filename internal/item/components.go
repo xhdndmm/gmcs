@@ -9,6 +9,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -18,7 +19,7 @@ import (
 //
 // 这些组件不设专用 Stack 字段，而是以原始网络负载保存在 Stack.Components 中；
 // 本文件按 1.21.11 的 StreamCodec 定义解析/重建需要修改的字段（旗帜图案、
-// 成书内容、地图、染色、烟花、可疑炖菜、容器内容、收纳袋内容）。解析失败一律
+// 书与笔/成书内容、地图、染色、烟花、可疑炖菜、容器内容、收纳袋内容）。解析失败一律
 // 返回 ok=false，调用方不得把损坏组件当成空组件覆盖。
 
 // 数据组件类型 ID（reports/registries.json，1.21.11）。
@@ -27,11 +28,14 @@ const (
 	ComponentMapID                = 44
 	ComponentMapPostProcessing    = 46
 	ComponentSuspiciousStewEffect = 51
-	ComponentWrittenBookContent   = 53
-	ComponentFireworkExplosion    = 66
-	ComponentFireworks            = 67
-	ComponentBannerPatterns       = 70
-	ComponentBaseColor            = 71
+	// ComponentWritableBookContent 是书与笔的页列表
+	// （minecraft:writable_book_content：Filterable<String> 列表）。
+	ComponentWritableBookContent = 52
+	ComponentWrittenBookContent  = 53
+	ComponentFireworkExplosion   = 66
+	ComponentFireworks           = 67
+	ComponentBannerPatterns      = 70
+	ComponentBaseColor           = 71
 	// ComponentContainer 是容器类物品（潜影盒）的嵌套物品列表。
 	ComponentContainer = 73
 	// ComponentLodestoneTracker 是指南针的目标（minecraft:lodestone_tracker：
@@ -51,28 +55,54 @@ type BannerLayer struct {
 	Color   int32
 }
 
-// bannerLayerCount 返回旗帜图案层数；组件缺失时为 0，损坏时 ok=false。
-func (s Stack) BannerLayerCount() (count int32, ok bool) {
-	payload, present := s.Component(ComponentBannerPatterns)
-	if !present {
-		return 0, true
-	}
-	n, offset, err := readVarInt(payload, 0)
-	if err != nil || n < 0 {
+// maxBannerPatternLayers 是 banner_patterns 组件的层数上限。
+//
+// 近似：原版 BannerPatternLayers 的 codec 不限制层数，合法路径最多也只能
+// 通过织布机得到 6 层；服务端需要一个固定上限来拒绝恶意/损坏负载造成的
+// 超大切片分配（协议层只按 65536 限制长度，这里要求更严）。
+const maxBannerPatternLayers = 64
+
+// bannerLayerColorMax 是 DyeColor 的最大 ID（16 种颜色，0–15）。
+const bannerLayerColorMax = 15
+
+// scanBannerLayers 校验 banner_patterns 负载并返回层数；visit 非空时按顺序
+// 回调节省一次解析。BannerLayerCount 与 BannerLayers 共用这一套校验，保证
+// 两个访问器对同一负载给出相同结论（层数上限、Holder 与颜色范围、尾部多余
+// 字节）。负载格式对照 1.21.11：VarInt 层数 + 每层（Holder<BannerPattern>
+// 的 inline 形式 = 注册表 ID + 1，DyeColor 的 VarInt ID）。
+func scanBannerLayers(payload []byte, visit func(pattern string, color int32)) (int32, bool) {
+	count, offset, err := readVarInt(payload, 0)
+	if err != nil || count < 0 || count > maxBannerPatternLayers {
 		return 0, false
 	}
-	for i := int32(0); i < n; i++ {
-		if _, offset, err = readVarInt(payload, offset); err != nil {
+	names := registry.SyncEntryNames("minecraft:banner_pattern")
+	for i := int32(0); i < count; i++ {
+		holder, next, err := readVarInt(payload, offset)
+		if err != nil || holder <= 0 || int(holder-1) >= len(names) {
 			return 0, false
 		}
-		if _, offset, err = readVarInt(payload, offset); err != nil {
+		color, next, err := readVarInt(payload, next)
+		if err != nil || color < 0 || color > bannerLayerColorMax {
 			return 0, false
+		}
+		offset = next
+		if visit != nil {
+			visit(names[holder-1], color)
 		}
 	}
 	if offset != len(payload) {
 		return 0, false
 	}
-	return n, true
+	return count, true
+}
+
+// BannerLayerCount 返回旗帜图案层数；组件缺失时为 0，损坏时 ok=false。
+func (s Stack) BannerLayerCount() (count int32, ok bool) {
+	payload, present := s.Component(ComponentBannerPatterns)
+	if !present {
+		return 0, true
+	}
+	return scanBannerLayers(payload, nil)
 }
 
 // BannerLayers 解析旗帜图案组件；组件缺失时返回空切片与 ok=true。
@@ -81,47 +111,40 @@ func (s Stack) BannerLayers() ([]BannerLayer, bool) {
 	if !present {
 		return nil, true
 	}
-	count, offset, err := readVarInt(payload, 0)
-	if err != nil || count < 0 || count > 64 {
-		return nil, false
-	}
-	names := registry.SyncEntryNames("minecraft:banner_pattern")
-	layers := make([]BannerLayer, 0, count)
-	for i := int32(0); i < count; i++ {
-		holder, next, err := readVarInt(payload, offset)
-		if err != nil || holder <= 0 {
-			return nil, false
-		}
-		offset = next
-		color, next, err := readVarInt(payload, offset)
-		if err != nil || color < 0 || color > 15 {
-			return nil, false
-		}
-		offset = next
-		id := holder - 1
-		if int(id) >= len(names) {
-			return nil, false
-		}
-		layers = append(layers, BannerLayer{Pattern: names[id], Color: color})
-	}
-	if offset != len(payload) {
+	layers := make([]BannerLayer, 0)
+	if _, ok := scanBannerLayers(payload, func(pattern string, color int32) {
+		layers = append(layers, BannerLayer{Pattern: pattern, Color: color})
+	}); !ok {
 		return nil, false
 	}
 	return layers, true
 }
 
 // WithBannerLayers 返回带有指定旗帜图案的副本（空切片移除组件）。
+//
+// 写回前先完整校验：图案名必须存在于 banner_pattern 同步注册表、颜色必须在
+// 0–15、层数不超过 maxBannerPatternLayers。任一层非法时返回原堆栈不变——
+// 绝不写出“层数大于实际条目数”的截断负载：那样的组件无法再被解析，物品在
+// 保存/转发后会永久损坏。原版 banner_patterns 由注册表条目构造，不存在非法
+// 层，因此本校验不改变原版可观察行为（防御性校验）。
 func (s Stack) WithBannerLayers(layers []BannerLayer) Stack {
 	if len(layers) == 0 {
 		return s.WithoutComponent(ComponentBannerPatterns)
 	}
-	dst := protocol.AppendVarInt(nil, int32(len(layers)))
-	for _, layer := range layers {
+	if len(layers) > maxBannerPatternLayers {
+		return s
+	}
+	ids := make([]int32, len(layers))
+	for i, layer := range layers {
 		id, ok := registry.SyncEntryID("minecraft:banner_pattern", layer.Pattern)
-		if !ok || layer.Color < 0 || layer.Color > 15 {
-			return s.WithComponent(ComponentBannerPatterns, dst)
+		if !ok || layer.Color < 0 || layer.Color > bannerLayerColorMax {
+			return s
 		}
-		dst = protocol.AppendVarInt(dst, id+1) // inline Holder：注册表 ID + 1
+		ids[i] = id
+	}
+	dst := protocol.AppendVarInt(nil, int32(len(layers)))
+	for i, layer := range layers {
+		dst = protocol.AppendVarInt(dst, ids[i]+1) // inline Holder：注册表 ID + 1
 		dst = protocol.AppendVarInt(dst, layer.Color)
 	}
 	return s.WithComponent(ComponentBannerPatterns, dst)
@@ -141,9 +164,11 @@ func (s Stack) BaseColor() (int32, bool) {
 }
 
 // WithBaseColor 设置旗帜底色。
+// 颜色越界时返回原堆栈不变（不写出解码阶段会被拒绝的负载，也不删除已有的
+// 合法底色）：原版 DyeColor 的取值由 codec 限定在 0–15。
 func (s Stack) WithBaseColor(color int32) Stack {
-	if color < 0 || color > 15 {
-		return s.WithoutComponent(ComponentBaseColor)
+	if color < 0 || color > bannerLayerColorMax {
+		return s
 	}
 	return s.WithComponent(ComponentBaseColor, protocol.AppendVarInt(nil, color))
 }
@@ -185,7 +210,7 @@ func (s Stack) WrittenBookContent() (WrittenBook, bool) {
 		return WrittenBook{}, false
 	}
 	pages, offset, err := readVarInt(payload, offset)
-	if err != nil || pages < 0 || pages > 100 {
+	if err != nil || pages < 0 || pages > MaxBookPages {
 		return WrittenBook{}, false
 	}
 	for i := int32(0); i < pages; i++ {
@@ -243,6 +268,138 @@ func writtenBookGenerationOffset(payload []byte) (int, error) {
 		return 0, err
 	}
 	return offset, nil
+}
+
+// 书页与标题上限（原版 1.21.11 ServerboundEditBookPacket：
+// MAX_PAGES = 100、MAX_PAGE_LENGTH = 1024、MAX_TITLE_LENGTH = 32）。
+// 组件负载本身不携带这些限制，因此在编辑/签名入口按原版拒绝越界值。
+const (
+	MaxBookPages       = 100
+	MaxBookPageLength  = 1024
+	MaxBookTitleLength = 32
+)
+
+// WritableBookPages 解析书与笔组件（Filterable<String> 列表）；组件缺失或
+// 损坏时 ok=false。原版依据：1.21.11 WritableBookContent.STREAM_CODEC。
+func (s Stack) WritableBookPages() ([]string, bool) {
+	payload, present := s.Component(ComponentWritableBookContent)
+	if !present {
+		return nil, false
+	}
+	count, offset, err := readVarInt(payload, 0)
+	if err != nil || count < 0 || count > MaxBookPages {
+		return nil, false
+	}
+	pages := make([]string, 0, count)
+	for i := int32(0); i < count; i++ {
+		page, next, err := readFilterableString(payload, offset)
+		if err != nil || utf8.RuneCountInString(page) > MaxBookPageLength {
+			return nil, false
+		}
+		pages = append(pages, page)
+		offset = next
+	}
+	if offset != len(payload) {
+		return nil, false
+	}
+	return pages, true
+}
+
+// WithWritableBookPages 返回带书与笔页列表的副本（空列表移除组件）。
+// 每页写为 Filterable<String> 的原始文本 + 无过滤标记。
+func (s Stack) WithWritableBookPages(pages []string) Stack {
+	if len(pages) == 0 {
+		return s.WithoutComponent(ComponentWritableBookContent)
+	}
+	dst := protocol.AppendVarInt(nil, int32(len(pages)))
+	for _, page := range pages {
+		dst = appendFilterableString(dst, page)
+	}
+	return s.WithComponent(ComponentWritableBookContent, dst)
+}
+
+// appendFilterableString 追加一个 Filterable<String>：原始字符串 + 过滤标记
+// （0 = 无过滤文本）。
+func appendFilterableString(dst []byte, value string) []byte {
+	dst = protocol.AppendVarInt(dst, int32(len(value)))
+	dst = append(dst, value...)
+	return append(dst, 0)
+}
+
+// BookPageCount 返回讲台等界面使用的页数：成书取 written_book_content，
+// 书与笔取 writable_book_content（原版 LecternBlockEntity.getPageCount 先查
+// 成书、再查书与笔）。组件缺失时返回 0 与 ok=true；存在但损坏时 ok=false。
+func (s Stack) BookPageCount() (int32, bool) {
+	if _, present := s.Component(ComponentWrittenBookContent); present {
+		content, ok := s.WrittenBookContent()
+		if !ok {
+			return 0, false
+		}
+		return content.Pages, true
+	}
+	if _, present := s.Component(ComponentWritableBookContent); present {
+		pages, ok := s.WritableBookPages()
+		if !ok {
+			return 0, false
+		}
+		return int32(len(pages)), true
+	}
+	return 0, true
+}
+
+// SignWritableBook 用书与笔当前的 writable_book_content 页列表签名。
+// 没有可解析的页组件时 ok=false；服务器编辑路径应使用 SignWritableBookPages，
+// 因为签名包同时携带最终页列表（客户端可能从未发送过中间编辑包）。
+func (s Stack) SignWritableBook(title, author string) (Stack, bool) {
+	pages, ok := s.WritableBookPages()
+	if !ok {
+		return s, false
+	}
+	return s.SignWritableBookPages(title, author, pages)
+}
+
+// SignWritableBookPages 把书与笔与给定页列表签名为成书（原版
+// ServerGamePacketListenerImpl.handleEditBook 的 title 分支）：作者取玩家名、
+// 代数 0、resolved=false。非书与笔、标题/单页超长时 ok=false。标题与页长按
+// 字符数近似原版 UTF-16 String.length 限制。
+func (s Stack) SignWritableBookPages(title, author string, pages []string) (Stack, bool) {
+	name, known := registry.ItemName(s.ItemID)
+	if !known || name != "minecraft:writable_book" || s.IsEmpty() {
+		return s, false
+	}
+	if utf8.RuneCountInString(title) > MaxBookTitleLength {
+		return s, false
+	}
+	if len(pages) > MaxBookPages {
+		return s, false
+	}
+	for _, page := range pages {
+		if utf8.RuneCountInString(page) > MaxBookPageLength {
+			return s, false
+		}
+	}
+	writtenID, err := registry.ItemID("minecraft:written_book")
+	if err != nil {
+		return s, false
+	}
+	payload := appendWrittenBookContent(title, author, 0, pages, false)
+	return Stack{ItemID: writtenID, Count: 1}.WithComponent(ComponentWrittenBookContent, payload), true
+}
+
+// appendWrittenBookContent 按 WrittenBookContent.STREAM_CODEC 追加负载：
+// Filterable<String> 标题、作者、代数、Filterable<Component> 页列表、resolved。
+// 页文本写成纯字符串 NBT 组件（与原版客户端发送的普通书页一致）。
+func appendWrittenBookContent(title, author string, generation int32, pages []string, resolved bool) []byte {
+	dst := appendFilterableString(nil, title)
+	dst = protocol.AppendVarInt(dst, int32(len(author)))
+	dst = append(dst, author...)
+	dst = protocol.AppendVarInt(dst, generation)
+	dst = protocol.AppendVarInt(dst, int32(len(pages)))
+	for _, page := range pages {
+		dst = protocol.AppendNBTString(dst, page)
+		dst = append(dst, 0) // 无过滤文本
+	}
+	return protocol.AppendBool(dst, resolved)
 }
 
 // MapID 返回地图 ID 组件。
@@ -683,14 +840,43 @@ func appendNestedStack(dst []byte, s Stack) []byte {
 // 组件会被提升到专用字段（见 normalizeTypedComponents），其余组件
 // （含无法用专用字段精确表达的负载，如复合文本的 custom_name）保存在
 // Stack.Components 中，由 AppendSlot 按原始字节回发。
+//
+// 服务器会解析的旗帜组件（banner_patterns / base_color）先经
+// rawComponentSafe 校验：无法解码的负载直接丢弃，不落地到物品（原因见
+// rawComponentSafe）。
 func (s Stack) WithRawComponents(entries []RawComponent) Stack {
 	if len(entries) == 0 {
 		return s
 	}
 	for _, entry := range entries {
+		if !rawComponentSafe(entry) {
+			continue
+		}
 		s = s.WithComponent(entry.ID, entry.Data)
 	}
 	return s.normalizeTypedComponents()
+}
+
+// rawComponentSafe 报告一个由客户端提交的组件负载是否可以安全保存与转发。
+//
+// 目前只校验服务器会解析的旗帜组件：banner_patterns 必须能被
+// scanBannerLayers 完整解析（层数 ≤ maxBannerPatternLayers、图案 Holder 在
+// 同步注册表内、颜色 0–15），base_color 必须是 0–15。
+//
+// 原版依据：这些值在原版由组件 codec 在收包阶段校验（DyeColor.byId 对越界
+// ID 返回 null，解码失败），服务端不会保存无法重新编码的组件。近似：服务端
+// 在这里丢弃非法负载，而不是拒绝整个物品（物品本身仍可用，不静默降级其他
+// 组件）。
+func rawComponentSafe(entry RawComponent) bool {
+	switch entry.ID {
+	case ComponentBannerPatterns:
+		_, ok := scanBannerLayers(entry.Data, nil)
+		return ok
+	case ComponentBaseColor:
+		value, offset, err := readVarInt(entry.Data, 0)
+		return err == nil && offset == len(entry.Data) && value >= 0 && value <= bannerLayerColorMax
+	}
+	return true
 }
 
 // normalizeTypedComponents 返回把原始负载形式、但能用专用字段表达的组件
@@ -989,7 +1175,8 @@ func skipFilterableComponent(data []byte, offset int) (int, error) {
 //     按功能规格拒绝嵌套。
 //
 // 音效、物品冷却、选中条目（ServerboundSelectBundleItemPacket）与客户端界面
-// 不在本实现的范围内。
+// 不在本实现的范围内；本包只提供“按内容列表下标取出”的语义（见
+// BundleTakeAt），选中状态的保存与音效由服务器交互路径负责。
 
 // IsBundleName 报告物品注册名是否为收纳袋（minecraft:bundle 与 16 种染色变体）。
 func IsBundleName(name string) bool {
@@ -1221,14 +1408,18 @@ func (s Stack) BundleInsert(source Stack) (bundle, rest Stack, moved int32, ok b
 	return s.WithBundleContents(items), rest, count, true
 }
 
-// BundleTake 取出收纳袋中“最后存入”的一件物品（内容列表首项的一件）。
-// 收纳袋为空或内容负载损坏时 ok=false 且不做修改。
-func (s Stack) BundleTake() (bundle, taken Stack, ok bool) {
+// BundleTakeAt 取出收纳袋内容列表第 index 条（选中条目）的一件物品。
+// 下标 0 是“最后存入”的条目（原版 Mutable.add 把新条目插到列表首位）。
+// 越界、空条目或内容负载损坏时 ok=false 且不做修改。
+//
+// 原版选中条目由 ServerboundSelectBundleItemPacket 驱动；本函数只提供下标
+// 语义，选中状态由服务器保存（见 Server.handleSelectBundleItem）。
+func (s Stack) BundleTakeAt(index int) (bundle, taken Stack, ok bool) {
 	items, valid := s.BundleContents()
-	if !valid || len(items) == 0 {
+	if !valid || index < 0 || index >= len(items) {
 		return s, Empty(), false
 	}
-	last := items[0]
+	last := items[index]
 	if last.IsEmpty() {
 		return s, Empty(), false
 	}
@@ -1236,11 +1427,17 @@ func (s Stack) BundleTake() (bundle, taken Stack, ok bool) {
 	taken.Count = 1
 	if last.Count > 1 {
 		last.Count--
-		items[0] = last
+		items[index] = last
 	} else {
-		items = items[1:]
+		items = slices.Delete(items, index, index+1)
 	}
 	return s.WithBundleContents(items), taken, true
+}
+
+// BundleTake 取出收纳袋中“最后存入”的一件物品（内容列表首项的一件）。
+// 收纳袋为空或内容负载损坏时 ok=false 且不做修改。
+func (s Stack) BundleTake() (bundle, taken Stack, ok bool) {
+	return s.BundleTakeAt(0)
 }
 
 // OminousBottleAmplifier 返回不祥之瓶的不祥之兆等级。组件缺失时按 0 处理

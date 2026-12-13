@@ -26,6 +26,36 @@ type structureDefinition struct {
 	MaxDistanceFromCenter int
 	UseExpansionHack      bool
 	StartHeight           structureStartHeight
+	PoolAliases           []poolAliasBinding
+	RuinedPortalSetups    []ruinedPortalSetup
+	// DimensionPadding 对应 JigsawStructure 的 dimension_padding：结构片段
+	// 必须与维度上下边界保持的格数。trial_chambers 使用 10。
+	DimensionPaddingBottom int
+	DimensionPaddingTop    int
+	// ShipwreckStructure 的 is_beached 决定模板集合与高度图；
+	// OceanRuinStructure 的 biome_temp/large_probability 决定模板族。
+	// 这些字段来自官方 structure JSON，缺省值保持零值。
+	// ClusterProbability 目前只解析用于数据审计，cluster 扩展尚未实现。
+	IsBeached          bool
+	BiomeTemp          string
+	LargeProbability   float32
+	ClusterProbability float32
+}
+
+// ruinedPortalSetup 对应 ruined_portal*.json 的 setups 条目。
+// placement / weight / air_pocket_probability 决定起点与模板挖空；
+// mossiness / replace_with_blackstone 进入模板 processor，
+// overgrown / vines 进入放置后的 postProcess。can_be_cold 参与原版
+// lava/netherrack rule processor：群系 coldEnoughToSnow 时岩浆转下界岩。
+type ruinedPortalSetup struct {
+	Placement             string  `json:"placement"`
+	AirPocketProbability  float32 `json:"air_pocket_probability"`
+	Mossiness             float32 `json:"mossiness"`
+	Overgrown             bool    `json:"overgrown"`
+	Vines                 bool    `json:"vines"`
+	CanBeCold             bool    `json:"can_be_cold"`
+	ReplaceWithBlackstone bool    `json:"replace_with_blackstone"`
+	Weight                float32 `json:"weight"`
 }
 
 // structureStartHeight 是原版 HeightProvider（structure 的 start_height）。
@@ -219,6 +249,13 @@ type structurePiece struct {
 	connectors        []pieceConnector
 	terrainAdaptation string
 	groundLevelDelta  int
+	// ruinedPortal 保存废弃传送门 setup 的 processor 快照与 postProcess
+	// 标志；structureStartStore 的磁盘格式会持久化它，重启后重建相同的
+	// 模板 processor 与 postProcess。
+	ruinedPortal *ruinedPortalPostProcess
+	// materialized 表示 template 已烘焙随机 processor/rot 结果，持久化时
+	// 必须写绝对方块而不是只写模板名。
+	materialized bool
 	// 专用生成器（矿洞/要塞）直接提供绝对坐标方块，template 为 nil。
 	size   [3]int
 	blocks []structureBlockPlacement
@@ -263,18 +300,25 @@ func loadStructureRuntime() (*structureRuntime, error) {
 		}
 		for name, raw := range data.Structures {
 			var encoded struct {
-				Type              string          `json:"type"`
-				Biomes            json.RawMessage `json:"biomes"`
-				Step              string          `json:"step"`
-				StartPool         string          `json:"start_pool"`
-				StartJigsawName   string          `json:"start_jigsaw_name"`
-				ProjectStart      string          `json:"project_start_to_heightmap"`
-				TerrainAdaptation string          `json:"terrain_adaptation"`
-				MineshaftType     string          `json:"mineshaft_type"`
-				Size              int             `json:"size"`
-				MaxDistance       int             `json:"max_distance_from_center"`
-				UseExpansionHack  bool            `json:"use_expansion_hack"`
-				StartHeight       json.RawMessage `json:"start_height"`
+				Type               string              `json:"type"`
+				Biomes             json.RawMessage     `json:"biomes"`
+				Step               string              `json:"step"`
+				StartPool          string              `json:"start_pool"`
+				StartJigsawName    string              `json:"start_jigsaw_name"`
+				ProjectStart       string              `json:"project_start_to_heightmap"`
+				TerrainAdaptation  string              `json:"terrain_adaptation"`
+				MineshaftType      string              `json:"mineshaft_type"`
+				Size               int                 `json:"size"`
+				MaxDistance        int                 `json:"max_distance_from_center"`
+				UseExpansionHack   bool                `json:"use_expansion_hack"`
+				StartHeight        json.RawMessage     `json:"start_height"`
+				PoolAliases        json.RawMessage     `json:"pool_aliases"`
+				DimensionPadding   json.RawMessage     `json:"dimension_padding"`
+				Setups             []ruinedPortalSetup `json:"setups"`
+				IsBeached          bool                `json:"is_beached"`
+				BiomeTemp          string              `json:"biome_temp"`
+				LargeProbability   float32             `json:"large_probability"`
+				ClusterProbability float32             `json:"cluster_probability"`
 			}
 			if err := json.Unmarshal(raw, &encoded); err != nil {
 				structureRuntimeErr = err
@@ -291,8 +335,15 @@ func loadStructureRuntime() (*structureRuntime, error) {
 				Size:                  encoded.Size,
 				MaxDistanceFromCenter: encoded.MaxDistance,
 				UseExpansionHack:      encoded.UseExpansionHack,
+				RuinedPortalSetups:    encoded.Setups,
+				PoolAliases:           parsePoolAliasBindings(encoded.PoolAliases),
+				IsBeached:             encoded.IsBeached,
+				BiomeTemp:             encoded.BiomeTemp,
+				LargeProbability:      encoded.LargeProbability,
+				ClusterProbability:    encoded.ClusterProbability,
 			}
 			def.StartHeight = parseStructureStartHeight(encoded.StartHeight)
+			def.DimensionPaddingBottom, def.DimensionPaddingTop = parseDimensionPadding(encoded.DimensionPadding)
 			var biomeNames []string
 			if json.Unmarshal(encoded.Biomes, &biomeNames) == nil {
 				// 原版结构 biomes 可以是单个标签或列表；列表时要求命中任意一个。
@@ -368,8 +419,8 @@ func loadStructureRuntime() (*structureRuntime, error) {
 	return structureRuntimeAll, structureRuntimeErr
 }
 
-// applyStructures 在区块生成末尾放置结构。当前支持 jigsaw 结构；
-// 要塞/矿洞/末地城的专用生成器尚未接入。
+// applyStructures 在区块生成末尾放置结构。jigsaw 结构与要塞/矿洞/末地城
+// 等专用生成器都通过 buildStructure 进入统一的放置路径。
 func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource, skipTerrainAdaptation bool) {
 	if !r.structuresEnabled {
 		return
@@ -466,8 +517,15 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 		if featureWorld == nil {
 			featureWorld = r.newFeatureWorld(chunk)
 		}
-		placeTemplateWithWorld(chunk, featureWorld, piece.template,
-			piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
+		if piece.ruinedPortal != nil {
+			// 废弃传送门需要放置前快照来执行 protected_blocks /
+			// lava_submerged 边界；其它结构继续走通用放置路径。
+			placeRuinedPortalTemplate(chunk, featureWorld, piece, random)
+		} else {
+			placeTemplateWithWorld(chunk, featureWorld, piece.template,
+				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
+		}
+		postProcessRuinedPortalPiece(chunk, piece)
 	}
 	return featureWorld
 }
@@ -619,13 +677,13 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 		return r.buildNetherFossil(seed, originX, originZ)
 	}
 	if def.Type == "minecraft:ruined_portal" {
-		return r.buildRuinedPortal(seed, originX, originZ, router)
+		return r.buildRuinedPortalWithDefinition(seed, originX, originZ, def, router)
 	}
 	if def.Type == "minecraft:buried_treasure" {
 		return r.buildBuriedTreasure(seed, originX, originZ, router)
 	}
 	if def.Type == "minecraft:shipwreck" {
-		return r.buildShipwreck(seed, originX, originZ, router)
+		return r.buildShipwreckWithDefinition(def, seed, originX, originZ, router)
 	}
 	if def.Type == "minecraft:igloo" {
 		return r.buildIgloo(seed, originX, originZ, router)
@@ -643,7 +701,7 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 		return r.buildOceanMonument(seed, originX, originZ, router)
 	}
 	if def.Type == "minecraft:ocean_ruin" {
-		return r.buildOceanRuin(seed, originX, originZ, router)
+		return r.buildOceanRuinWithDefinition(def, seed, originX, originZ, router)
 	}
 	if def.Type == "minecraft:swamp_hut" {
 		return r.buildSwampHut(seed, originX, originZ, router)
@@ -669,13 +727,36 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 	// 一次 nextBoolean 并把模板镜像，导致村庄/要塞等起点和 bell 位置偏移。
 	startX := originX * 16
 	startZ := originZ * 16
-	// 原版 JigsawStructure 用 getFirstFreeHeight 投影到 WORLD_SURFACE_WG，
-	// 高度图值之上还有一格自由空间；少了这一格整个村庄会下沉。
-	startY := r.startHeight(router, def, startX, startZ) + 1
+	// 原版 JigsawStructure 用 getFirstFreeHeight 投影到 WORLD_SURFACE_WG：
+	// startHeight 返回高度图顶端 +1（getBaseHeight 近似），getFirstFreeHeight
+	// 再向上取一格。start_height 是 absolute/uniform 时没有高度图投影，
+	// HeightProvider 的采样值就是生成点（trial_chambers 的 -40..-20、
+	// bastion_remnant 的 33），不能再额外 +1；此前它们整体高了一格。
+	startY := r.startHeight(router, def, startX, startZ)
+	if def.ProjectStart != "" {
+		// 原版 JigsawPlacement 在 project_start_to_heightmap 存在时先取
+		// getFirstFreeHeight，再叠加 start_height：trail_ruins 用 absolute
+		// -15 把塔埋到地表下，村庄/前哨站的 0 则保持地表。
+		startY++
+		if offset, ok := r.structureStartHeightValue(router, def, startX, startZ); ok {
+			startY += offset
+		}
+	}
 	if startY < -64 {
 		startY = -64
 	}
-	piece := makeJigsawPiece(r, element, template, startX, startY, startZ, rotation)
+	startPosition := [3]int{startX, startY, startZ}
+	if def.StartJigsawName != "" {
+		// 原版 JigsawPlacement.addPieces 在 start_jigsaw_name 存在时用模板内
+		// 命名的 jigsaw 方块（ancient_city 的 city_anchor）对准生成点，模板
+		// 最小角不再等于生成点；不处理会让整座远古城市高 24 格并露出地表。
+		anchor, ok := jigsawStartAnchorOffset(template, rotation, def.StartJigsawName)
+		if !ok {
+			return nil
+		}
+		startPosition = [3]int{startX - anchor[0], startY - anchor[1], startZ - anchor[2]}
+	}
+	piece := makeJigsawPiece(r, element, template, startPosition[0], startPosition[1], startPosition[2], rotation)
 	piece.terrainAdaptation = def.TerrainAdaptation
 	start := &structureStart{pieces: []structurePiece{piece}}
 	// 原版 JigsawPlacement 的布局随机流以结构起点区块重新派生；起点池选择
@@ -691,18 +772,34 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 // 最后应用处理器列表。poolOverride 非空时替换每个连接点的候选池
 // （供 /place jigsaw 的 target_pool 使用）；世界生成传空字符串保持原语义。
 func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece structurePiece, start *structureStart, random *legacyRandom, router *Router, poolOverride string) {
+	// 原版 JigsawStructure 在展开前用布局随机流解析 pool_aliases；trial_chambers
+	// 的 spawner/contents/* 别名只有在这里落地，连接点才能找到刷怪笼模板池。
+	poolAliases := resolveStructurePoolAliases(def, random)
 	startBox := jigsawPieceBox(piece)
 	center := [3]int{(startBox.minX + startBox.maxX) / 2, piece.position[1], (startBox.minZ + startBox.maxZ) / 2}
 	radius := def.MaxDistanceFromCenter
 	if radius <= 0 {
 		radius = 80
 	}
+	// 原版 JigsawStructure.dimension_padding 把自由空间限制在维度边界内缩
+	// bottom/top 格；trial_chambers 的 dimension_padding=10 防止片段贴到
+	// 世界底部/顶部。这里把同一约束施加在展开的初始自由空间上。
+	worldMinY, worldMaxY := router.setting.MinY, router.setting.MinY+router.setting.Height
+	if router.setting.Height <= 0 {
+		// 手工构造的空 Router（测试/命令调试）没有维度高度，回退到主世界。
+		worldMinY, worldMaxY = -64, 320
+	}
+	minY := maxInt(worldMinY+def.DimensionPaddingBottom, center[1]-radius)
+	maxYExclusive := minInt(worldMaxY-def.DimensionPaddingTop, center[1]+radius+1)
+	if maxYExclusive <= minY {
+		maxYExclusive = minY + 1
+	}
 	free := &jigsawFreeSpace{boxes: []jigsawShapeBox{{
 		minX: int64(center[0]-radius) * 4,
-		minY: int64(maxInt(-64, center[1]-radius)) * 4,
+		minY: int64(minY) * 4,
 		minZ: int64(center[2]-radius) * 4,
 		maxX: int64(center[0]+radius+1) * 4,
-		maxY: int64(minInt(320, center[1]+radius+1)) * 4,
+		maxY: int64(maxYExclusive) * 4,
 		maxZ: int64(center[2]+radius+1) * 4,
 	}}}
 	free.remove(jigsawShapeFromRect(startBox))
@@ -736,7 +833,7 @@ func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece stru
 		currentConnectors := r.shuffledPieceConnectors(current, random)
 		var localInsideFree *jigsawFreeSpace
 		for _, sourceConnector := range currentConnectors {
-			poolName := sourceConnector.pool
+			poolName := resolvePoolAlias(poolAliases, sourceConnector.pool)
 			if poolOverride != "" {
 				poolName = poolOverride
 			}
@@ -1206,6 +1303,43 @@ func rotateHorizontalOffset(x, z int, rotation templateRotation) (int, int) {
 	}
 }
 
+// parseDimensionPadding 解析 JigsawStructure 的 dimension_padding。
+// 1.21.11 数据有整数简写（trial_chambers=10）和 {bottom, top} 对象两种形式；
+// 缺省字段为 0。
+func parseDimensionPadding(raw json.RawMessage) (int, int) {
+	if len(raw) == 0 {
+		return 0, 0
+	}
+	var single int
+	if json.Unmarshal(raw, &single) == nil {
+		if single < 0 {
+			single = 0
+		}
+		return single, single
+	}
+	var encoded struct {
+		Bottom *int `json:"bottom"`
+		Top    *int `json:"top"`
+	}
+	if json.Unmarshal(raw, &encoded) != nil {
+		return 0, 0
+	}
+	bottom, top := 0, 0
+	if encoded.Bottom != nil {
+		bottom = *encoded.Bottom
+	}
+	if encoded.Top != nil {
+		top = *encoded.Top
+	}
+	if bottom < 0 {
+		bottom = 0
+	}
+	if top < 0 {
+		top = 0
+	}
+	return bottom, top
+}
+
 // parseStructureStartHeight 解析 start_height（HeightProvider）。
 // 未知/缺失时返回零值（startHeight 会回退到 64）。
 func parseStructureStartHeight(raw json.RawMessage) structureStartHeight {
@@ -1320,6 +1454,16 @@ func (r *structureRuntime) startHeight(router *Router, def structureDefinition, 
 		}
 		return heights[(z&15)*16+(x&15)] + 1
 	}
+	if height, ok := r.structureStartHeightValue(router, def, x, z); ok {
+		return height
+	}
+	return 64
+}
+
+// structureStartHeightValue 返回 HeightProvider 的采样值；没有 start_height
+// 或形式未知时 ok=false。绝对生成（startHeight）与
+// project_start_to_heightmap 的偏移叠加共用同一采样逻辑。
+func (r *structureRuntime) structureStartHeightValue(router *Router, def structureDefinition, x, z int) (int, bool) {
 	// uniform HeightProvider（trial_chambers 的 -40..-20）：按坐标确定性地
 	// 在区间内采样，保证试炼密室位于地下而不是被兜底到海平面高度。
 	if uniform := def.StartHeight.Uniform; uniform != nil {
@@ -1329,13 +1473,13 @@ func (r *structureRuntime) startHeight(router *Router, def structureDefinition, 
 			if hi < lo {
 				lo, hi = hi, lo
 			}
-			return structureUniformHeightSample(x, z, lo, hi)
+			return structureUniformHeightSample(x, z, lo, hi), true
 		}
 	}
 	if height, ok := resolveStructureHeightAnchor(router.setting.MinY, def.StartHeight.Absolute, def.StartHeight.AboveBottom); ok {
-		return height
+		return height, true
 	}
-	return 64
+	return 0, false
 }
 
 // worldgenSurfaceHeight 对应结构放置阶段读取的 WORLD_SURFACE_WG。

@@ -422,7 +422,12 @@ func convertFunctionMacroValues(values map[string]any) (map[string]string, error
 		case json.Number:
 			converted[name] = typed.String()
 		case bool:
-			converted[name] = strconv.FormatBool(typed)
+			// 原版宏替换把布尔值当作 NBT 的 1b/0b，插入时去掉后缀。
+			if typed {
+				converted[name] = "1"
+			} else {
+				converted[name] = "0"
+			}
 		case nil:
 			return nil, fmt.Errorf("宏参数 %q 不支持 null", name)
 		default:
@@ -464,6 +469,9 @@ func expandFunctionMacroLine(line string, args map[string]string) (string, error
 		if name == "" {
 			return "", fmt.Errorf("宏占位符名称不能为空")
 		}
+		if !validFunctionMacroName(name) {
+			return "", fmt.Errorf("宏占位符名称只能包含字母、数字与下划线：%s", name)
+		}
 		value, ok := args[name]
 		if !ok {
 			return "", fmt.Errorf("缺少宏参数：%s", name)
@@ -472,6 +480,19 @@ func expandFunctionMacroLine(line string, args map[string]string) (string, error
 		line = rest[end+1:]
 	}
 	return expanded.String(), nil
+}
+
+// validFunctionMacroName 报告宏占位符名称是否符合原版允许的字符集：
+// a-z、A-Z、0-9 与下划线。
+func validFunctionMacroName(name string) bool {
+	for i := 0; i < len(name); i++ {
+		ch := name[i]
+		if ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' {
+			continue
+		}
+		return false
+	}
+	return name != ""
 }
 
 // functionLines 返回函数的命令行副本。

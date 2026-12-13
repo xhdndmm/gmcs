@@ -417,8 +417,12 @@ func (s *Server) dispenserBehavior(w *world.World, dim world.Dimension, pos [3]i
 // 这里只覆盖已验证的玩家与盔甲架；其他生物即使有相同装备槽也不参与。
 // 返回是否成功（成功时调用方消耗 1 件并播放 1000/2000 事件）。
 func (s *Server) dispenseArmor(dim world.Dimension, pos [3]int, facing string, stack item.Stack) bool {
-	equipmentSlot, inventorySlot, ok := dispenserArmorSlots(registry.PlayerEquippableSlot(stack.ItemID))
-	if !ok {
+	part := registry.PlayerEquippableSlot(stack.ItemID)
+	equipmentSlot, inventorySlot, armorSlot := dispenserArmorSlots(part)
+	// 盾牌的 equippable 槽位是副手：原版 EquipmentDispenseItemBehavior 会把
+	// 它装到盔甲架的 OFFHAND（玩家副手不在本函数的历史覆盖范围内）。
+	offhand := part == "offhand"
+	if !armorSlot && !offhand {
 		return false
 	}
 	offset := dispenserFacingOffset(facing)
@@ -427,6 +431,9 @@ func (s *Server) dispenseArmor(dim world.Dimension, pos [3]int, facing string, s
 		MaxX: float64(pos[0]+offset[0]) + 1, MaxY: float64(pos[1]+offset[1]) + 1, MaxZ: float64(pos[2]+offset[2]) + 1,
 	}
 	for _, player := range s.playerSnapshot() {
+		if !armorSlot {
+			break
+		}
 		if !player.isJoined() || player.isDead() || player.dimensionID() != dim ||
 			player.gameModeID() == uint8(config.GameModeSpectator) {
 			continue
@@ -449,12 +456,17 @@ func (s *Server) dispenseArmor(dim world.Dimension, pos [3]int, facing string, s
 		if m == nil || m.Dim != dim || m.Dead || m.Kind != mobArmorStand {
 			continue
 		}
-		if !boxesOverlap(box, mobBox(m.X, m.Y, m.Z)) || !m.Equipment[equipmentSlot].IsEmpty() {
+		slot := equipmentSlot
+		if offhand {
+			slot = protocol.EquipmentOffHand
+		}
+		if !boxesOverlap(box, mobBox(m.X, m.Y, m.Z)) || !m.Equipment[slot].IsEmpty() ||
+			armorStandSlotDisabled(m, slot) {
 			continue
 		}
 		armor := stack
 		armor.Count = 1
-		m.Equipment[equipmentSlot] = armor
+		m.Equipment[slot] = armor
 		packet := mobEquipmentPacket(m)
 		x, z := m.X, m.Z
 		s.entityMu.Unlock()

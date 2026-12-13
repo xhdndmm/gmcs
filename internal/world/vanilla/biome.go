@@ -105,6 +105,77 @@ type biomeClimate struct {
 	frozen bool
 }
 
+// biomeHeightAdjustedTemperatureLimit 是原版 Biome.getHeightAdjustedTemperature
+// 的高度衰减起点。原版这里写的是**常量 80**：Biome 拿不到维度海平面，所以
+// 阈值与 sea_level 无关（此前按 seaLevel+17 计算，只在主世界 sea_level=63 时
+// 恰好等于 80；下界 sea_level=32 会错算成 49）。
+const biomeHeightAdjustedTemperatureLimit = 80
+
+// biomePrecipitation 等价原版 Biome.Precipitation。
+type biomePrecipitation uint8
+
+const (
+	// biomePrecipitationNone 表示该群系不降水（has_precipitation=false）。
+	biomePrecipitationNone biomePrecipitation = iota
+	// biomePrecipitationRain 表示降雨。
+	biomePrecipitationRain
+	// biomePrecipitationSnow 表示降雪。
+	biomePrecipitationSnow
+)
+
+// String 返回可读名称（测试与诊断输出用）。
+func (p biomePrecipitation) String() string {
+	switch p {
+	case biomePrecipitationRain:
+		return "rain"
+	case biomePrecipitationSnow:
+		return "snow"
+	default:
+		return "none"
+	}
+}
+
+// heightAdjustedTemperature 等价原版 Biome.getHeightAdjustedTemperature：
+// FROZEN 温度修正器先把噪声暖斑抬到 0.2，再对 y > 80 的方块按
+// (TEMP_NOISE * 8 + y - 80) * 0.05 / 40 线性降温（噪声种子 1234/2345/3456
+// 见 simplex.go）。原版 SurfaceRules.temperature() 与降水判定都走这条公式。
+func (c biomeClimate) heightAdjustedTemperature(x, y, z int) float32 {
+	temperature := c.temperature
+	if c.frozen {
+		// FROZEN：用 FROZEN_TEMPERATURE_NOISE 与 BIOME_INFO_NOISE 划出暖斑，
+		// 暖斑内温度回到 0.2（冰冻海洋因此可以降雨/不结冰）。
+		scaledX := float64(x)
+		scaledZ := float64(z)
+		frozen := biomeFrozenTemperatureNoise.Value(scaledX*0.05, scaledZ*0.05, false) * 7
+		info := frozen + biomeInfoNoise.Value(scaledX*0.2, scaledZ*0.2, false)
+		if info < 0.3 && biomeInfoNoise.Value(scaledX*0.09, scaledZ*0.09, false) < 0.8 {
+			temperature = 0.2
+		}
+	}
+	if y > biomeHeightAdjustedTemperatureLimit {
+		noise := float32(biomeTemperatureNoise.Value(float64(x)/8, float64(z)/8, false) * 8)
+		temperature -= (noise + float32(y) - float32(biomeHeightAdjustedTemperatureLimit)) * 0.05 / 40
+	}
+	return temperature
+}
+
+// coldEnoughToSnow 等价原版 Biome.coldEnoughToSnow：温度严格小于 0.15 时降雪。
+func (c biomeClimate) coldEnoughToSnow(x, y, z int) bool {
+	return c.heightAdjustedTemperature(x, y, z) < 0.15
+}
+
+// precipitation 等价原版 Biome.getPrecipitationAt(BlockPos)：无降水群系恒为
+// NONE，其余按 coldEnoughToSnow 给出 SNOW / RAIN。
+func (c biomeClimate) precipitation(x, y, z int) biomePrecipitation {
+	if !c.hasPrecipitation {
+		return biomePrecipitationNone
+	}
+	if c.coldEnoughToSnow(x, y, z) {
+		return biomePrecipitationSnow
+	}
+	return biomePrecipitationRain
+}
+
 // biomeKey 是群系采样缓存的紧凑键（26/12/26 位，等同 BlockPos 打包）。
 type biomeKey uint64
 
@@ -169,10 +240,14 @@ func NewBiomeSource(router *Router) (*BiomeSource, error) {
 	if err != nil {
 		return nil, err
 	}
+	climates := data.BiomeClimates()
+	if err := validateBiomeParameterClimates(fileName, points, climates); err != nil {
+		return nil, err
+	}
 	source := &BiomeSource{
 		router:    router,
 		points:    points,
-		climates:  data.BiomeClimates(),
+		climates:  climates,
 		cache:     make(map[biomeKey]uint16),
 		endCache:  make(map[biomeKey]string),
 		end:       router.setting.Name == "minecraft:end",
@@ -198,6 +273,19 @@ func NewBiomeSource(router *Router) (*BiomeSource, error) {
 	return source, nil
 }
 
+// validateBiomeParameterClimates 校验多噪声参数表引用的群系都有气候数据。
+// 原版参数表持有 Biome 注册表引用，缺失即加载失败；这里同样 fail-fast，
+// 否则 BiomeSource.Climate 会静默回退到零值气候（温度 0、无降水），把
+// 地表规则与降水判定改到错误分支上。
+func validateBiomeParameterClimates(fileName string, points []biomeParameterPoint, climates map[string]biomeClimate) error {
+	for _, point := range points {
+		if _, ok := climates[point.biome]; !ok {
+			return fmt.Errorf("%s 引用群系 %s，但缺少该群系的气候数据", fileName, point.biome)
+		}
+	}
+	return nil
+}
+
 // loadBiomeParameters 读取内嵌的群系参数表。
 func loadBiomeParameters(fileName string) ([]biomeParameterPoint, error) {
 	compressed, err := dataFiles.ReadFile(fileName)
@@ -219,6 +307,11 @@ func loadBiomeParameters(fileName string) ([]biomeParameterPoint, error) {
 	}
 	if len(file.Points) == 0 {
 		return nil, fmt.Errorf("%s 没有群系参数点", fileName)
+	}
+	// 参数点是原版 quantizeCoord 的量化坐标；量化尺度不同会让六维距离整体
+	// 失真（群系边界漂移），因此必须与代码内的 Climate 量化尺度一致。
+	if file.QuantizeScale != 0 && file.QuantizeScale != climateQuantizeScale {
+		return nil, fmt.Errorf("%s 的量化尺度是 %d，期望 %d", fileName, file.QuantizeScale, climateQuantizeScale)
 	}
 	points := make([]biomeParameterPoint, len(file.Points))
 	for i, record := range file.Points {
@@ -356,6 +449,15 @@ func (b *BiomeSource) BiomeAt(quartX, quartY, quartZ int) string {
 // BiomeAtBlock 返回该方块坐标所属的群系（按原版 4 格对齐规则取 quart 坐标）。
 func (b *BiomeSource) BiomeAtBlock(x, y, z int) string {
 	return b.BiomeAt(blockToQuart(x), blockToQuart(y), blockToQuart(z))
+}
+
+// PrecipitationAt 返回方块坐标处的降水类型，等价原版 Biome.getPrecipitationAt：
+// 先取该位置所属群系的气候（原版 Level.getBiome 走 quart 网格群系，不经
+// BiomeManager 的模糊偏移），再按 has_precipitation 与 coldEnoughToSnow 判定。
+// 与 internal/world 的静态降水表不同，这里包含 FROZEN 温度修正器与高度降温
+// （海拔越高越容易降雪）。
+func (b *BiomeSource) PrecipitationAt(x, y, z int) biomePrecipitation {
+	return b.Climate(b.BiomeAtBlock(x, y, z)).precipitation(x, y, z)
 }
 
 func newBiomeTree(points []biomeParameterPoint) *biomeTree {

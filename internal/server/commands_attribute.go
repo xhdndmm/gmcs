@@ -17,7 +17,8 @@ import (
 //	/attribute <目标> <属性> get
 //	/attribute <目标> <属性> base get
 //	/attribute <目标> <属性> base set <值>
-//	/attribute <目标> <属性> modifier add <uuid> <名称> <值> <add|multiply_base|multiply_total>
+//	/attribute <目标> <属性> modifier add <uuid> <名称> <值> <add_value|add_multiplied_base|add_multiplied_total>
+//	（保留 add、multiply_base、multiply_total 旧写法）
 //	/attribute <目标> <属性> modifier remove <uuid>
 //	/attribute <目标> <属性> modifier value get <uuid>
 //
@@ -25,7 +26,7 @@ import (
 // Attributes 包的 UUID 字段，因此不会出现在属性同步包中；指令添加的 UUID
 // 修饰符会完整同步。
 
-const attributeCommandUsage = "用法：/attribute <目标> <属性> get | base get|set <值> | modifier add <uuid> <名称> <值> <add|multiply_base|multiply_total> | modifier remove <uuid> | modifier value get <uuid>"
+const attributeCommandUsage = "用法：/attribute <目标> <属性> get | base get|set <值> | modifier add <uuid> <名称> <值> <add_value|add_multiplied_base|add_multiplied_total> | modifier remove <uuid> | modifier value get <uuid>"
 
 // attributeCommandNames 返回 /attribute 支持的属性名（不带命名空间）。
 // 属性 ID 在 attributes.go 中连续编号，补全候选按 ID 顺序给出。
@@ -141,14 +142,24 @@ func (s *Server) handleAttributeModifierCommand(player *session, targets []*sess
 			player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 			return
 		}
-		operation, ok := attributeOperationFromName(strings.ToLower(fields[4]))
+		operation, ok := parseAttributeCommandOperation(strings.ToLower(fields[4]))
 		if !ok {
 			player.tryWrite(protocol.EncodeSystemChat("未知修饰符操作：" + fields[4] +
-				"（可用 add、multiply_base、multiply_total）"))
+				"（可用 add_value、add_multiplied_base、add_multiplied_total；兼容 add、multiply_base、multiply_total）"))
 			return
 		}
 		modifier := attributeModifier{ID: modifierID, Name: name, Amount: amount, Operation: operation}
 		for _, target := range targets {
+			// 原版 AttributeCommand.addModifier 在目标属性已存在同 UUID
+			// 修饰符时抛 ERROR_MODIFIER_DUPLICATE；gmcs 底层
+			// addAttributeModifier 为了刷新装备会替换同 ID 条目，因此
+			// 命令层必须在调用前拒绝重复 UUID，避免静默覆盖。
+			if _, exists := target.attributeModifierValue(id, modifierID); exists {
+				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
+					"%s 的 %s 已存在同一 UUID 的修饰符 %s，不能重复添加",
+					target.name, attributeCommandDisplayName(id), modifierID)))
+				return
+			}
 			if err := target.addAttributeModifier(id, modifier); err != nil {
 				player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 				return
@@ -200,6 +211,23 @@ func (s *Server) handleAttributeModifierCommand(player *session, targets []*sess
 	default:
 		player.tryWrite(protocol.EncodeSystemChat(attributeCommandUsage))
 	}
+}
+
+// parseAttributeCommandOperation 解析 /attribute modifier add 的结算方式。
+// 1.21.11 的原版名称是 add_value、add_multiplied_base、
+// add_multiplied_total（AttributeModifier.Operation）；gmcs 保留旧的
+// add、multiply_base、multiply_total 写法作为兼容别名，
+// 持久化仍使用 attributeOperationName 的旧名。
+func parseAttributeCommandOperation(name string) (attributeOperation, bool) {
+	switch name {
+	case "add_value":
+		name = "add"
+	case "add_multiplied_base":
+		name = "multiply_base"
+	case "add_multiplied_total":
+		name = "multiply_total"
+	}
+	return attributeOperationFromName(name)
 }
 
 // parseAttributeCommandName 解析属性参数：接受带或不带 "minecraft:"

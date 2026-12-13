@@ -305,13 +305,22 @@ func (s *Server) renderMapLocked(state *mapState) {
 
 // mapIconsLocked 构造玩家标记。调用方持有 mapMu；玩家快照与位置读取在
 // 锁内完成，避免地图状态与玩家位置出现撕裂。
+//
+// 原版依据：MapItem.inventoryTick 会为物品栏（含副手）中每张已填充地图调用
+// MapItemSavedData.tickCarriedBy，只有携带同一 MapID 的玩家才拥有 player
+// 标记；gmcs 之前把同维度所有玩家都画到地图上，与 carriedBy 语义不符。
+// 返回值始终非 nil：没有携带者时编码为 icons present=true + count=0，让
+// 客户端清除旧的玩家标记（原版 decorations 是可选列表，空列表表示无标记）。
 func (s *Server) mapIconsLocked(state *mapState) []protocol.MapIcon {
 	step := 1 << clampMapScale(state.Scale)
 	baseX := int(state.CenterX) - mapFilePixels/2*step
 	baseZ := int(state.CenterZ) - mapFilePixels/2*step
-	var icons []protocol.MapIcon
+	icons := make([]protocol.MapIcon, 0, 4)
 	for _, player := range s.playerSnapshot() {
 		if !player.isJoined() || int(player.dimensionID()) != state.Dimension {
+			continue
+		}
+		if !playerCarriesMap(player, state.ID) {
 			continue
 		}
 		px, _, pz, yaw, _ := player.playerPosition()
@@ -327,6 +336,41 @@ func (s *Server) mapIconsLocked(state *mapState) []protocol.MapIcon {
 		})
 	}
 	return icons
+}
+
+// playerCarriesMap 报告玩家物品栏（含副手）是否携带指定地图。
+// 原版 MapItem.inventoryTick 对所有物品栏槽位调用 tickCarriedBy，因此背包
+// 任意槽位（而不只是选中快捷栏）都算携带。
+func playerCarriesMap(player *session, id int32) bool {
+	for _, stack := range player.inventory.Slots() {
+		if stack.IsEmpty() {
+			continue
+		}
+		stackID, ok := stack.MapID()
+		if !ok || stackID != id {
+			continue
+		}
+		if name, ok := registry.ItemName(stack.ItemID); ok && name == "minecraft:filled_map" {
+			return true
+		}
+	}
+	return false
+}
+
+// playersCarryingMap 返回在线且携带指定地图的玩家快照。
+// 原版 MapItemSavedData 按 carriedBy 集合广播地图更新（setDirty 后由
+// ServerLevel 发送），这里用于让同一地图的其它持有者立即看到缩放/锁定。
+func (s *Server) playersCarryingMap(id int32) []*session {
+	var carriers []*session
+	for _, player := range s.playerSnapshot() {
+		if player == nil || !player.isJoined() {
+			continue
+		}
+		if playerCarriesMap(player, id) {
+			carriers = append(carriers, player)
+		}
+	}
+	return carriers
 }
 
 // sendMapUpdate 重新采样并发送一张持有中的地图。
@@ -365,10 +409,16 @@ func (s *Server) useMapItem(player *session, slot int, stack item.Stack) bool {
 	case "minecraft:map":
 		px, _, pz, _, _ := player.playerPosition()
 		state := s.createMap(player.dimensionID(), int(px), int(pz))
-		filled, err := item.FromName("minecraft:filled_map", 1)
+		template, err := item.FromName("minecraft:filled_map", 1)
 		if err != nil {
 			return false
 		}
+		// 原版 MapItem.use 用 transmuteCopy(Items.FILLED_MAP, 1) 生成结果：
+		// 空地图的数据组件（custom_name 等）随堆栈保留，只替换物品 ID、
+		// 数量与新分配的 map_id。gmcs 之前新建空白堆栈，会丢失这些组件。
+		filled := stack
+		filled.ItemID = template.ItemID
+		filled.Count = 1
 		filled = filled.WithMapID(state.ID)
 		if stack.Count <= 1 {
 			player.inventory.Set(slot, filled)
@@ -428,7 +478,8 @@ func (s *Server) tickMaps(players []*session) {
 // applyMapPostProcessing 在制图台取走结果时应用 map_post_processing 组件：
 // SCALE 提升地图缩放，LOCK 锁定地图；返回移除该组件后的结果物品（原版
 // CartographyTableMenu 在取走时移除组件，避免同一物品重复应用）。
-// player 非空且地图状态确实改变时，立即向该玩家发送 Map Item Data。
+// 地图状态确实改变时，向取走者（player 非空）以及所有携带同一地图的
+// 玩家发送 Map Item Data（原版 setDirty 后按 carriedBy 广播）。
 func (s *Server) applyMapPostProcessing(player *session, stack item.Stack) item.Stack {
 	cleaned := stack
 	flag, hasFlag := stack.MapPostProcessing()
@@ -458,8 +509,20 @@ func (s *Server) applyMapPostProcessing(player *session, stack item.Stack) item.
 		}
 	}
 	s.mapMu.Unlock()
-	if changed && player != nil {
+	if !changed {
+		return cleaned
+	}
+	if player != nil {
 		s.sendMapUpdate(player, cleaned)
+	}
+	// 原版依据：缩放/锁定修改 MapItemSavedData 后 setDirty，由 carriedBy
+	// 中的每个持有者收到 Map Item Data；其它持有同一地图的玩家无需重新
+	// 打开制图台也能看到新的 scale/locked。
+	for _, carrier := range s.playersCarryingMap(id) {
+		if carrier == player {
+			continue
+		}
+		s.sendMapUpdate(carrier, cleaned)
 	}
 	return cleaned
 }

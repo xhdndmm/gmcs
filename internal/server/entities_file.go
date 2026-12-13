@@ -70,21 +70,28 @@ type fallingBlockRecord struct {
 }
 
 // vehicleRecord 是一条持久化的船/矿车。Storage 只对箱子船/箱子矿车有值。
+// VelX/VelY/VelZ 与 OnGround 对应原版实体 NBT 的 Motion/OnGround，
+// 保证矿车载入后继续沿轨道滑行而不是突然停住。
 type vehicleRecord struct {
-	Item    string       `json:"item"`
-	UUID    string       `json:"uuid"`
-	X       float64      `json:"x"`
-	Y       float64      `json:"y"`
-	Z       float64      `json:"z"`
-	Yaw     float32      `json:"yaw"`
-	Pitch   float32      `json:"pitch"`
-	Fuel    int          `json:"fuel,omitempty"`
-	PushX   float64      `json:"push_x,omitempty"`
-	PushZ   float64      `json:"push_z,omitempty"`
-	Storage []playerItem `json:"storage,omitempty"`
+	Item     string       `json:"item"`
+	UUID     string       `json:"uuid"`
+	X        float64      `json:"x"`
+	Y        float64      `json:"y"`
+	Z        float64      `json:"z"`
+	Yaw      float32      `json:"yaw"`
+	Pitch    float32      `json:"pitch"`
+	VelX     float64      `json:"vel_x,omitempty"`
+	VelY     float64      `json:"vel_y,omitempty"`
+	VelZ     float64      `json:"vel_z,omitempty"`
+	OnGround bool         `json:"on_ground,omitempty"`
+	Fuel     int          `json:"fuel,omitempty"`
+	PushX    float64      `json:"push_x,omitempty"`
+	PushZ    float64      `json:"push_z,omitempty"`
+	Storage  []playerItem `json:"storage,omitempty"`
 }
 
-// paintingRecord 是一条持久化的画实体。
+// paintingRecord 是一条持久化的画实体。X/Y/Z 是锚点方块中心，
+// 原版对应的 block_pos；多格画的实体碰撞盒中心可由方向与变体还原。
 type paintingRecord struct {
 	UUID      string  `json:"uuid"`
 	X         float64 `json:"x"`
@@ -312,6 +319,28 @@ func clampStoredInt(v, minValue, maxValue int) int {
 	return v
 }
 
+// armorStandPoseRecord 是 ArmorStand NBT Pose 的 JSON 形式。ArmorStandRecord
+// 只对盔甲架非 nil，旧存档缺少该字段时使用原版默认姿态。
+type armorStandPoseRecord struct {
+	Head     [3]float32 `json:"head"`
+	Body     [3]float32 `json:"body"`
+	LeftArm  [3]float32 `json:"left_arm"`
+	RightArm [3]float32 `json:"right_arm"`
+	LeftLeg  [3]float32 `json:"left_leg"`
+	RightLeg [3]float32 `json:"right_leg"`
+}
+
+// armorStandRecord 对应 ArmorStand.addAdditionalSaveData 的专有字段。
+type armorStandRecord struct {
+	Invisible     bool                 `json:"invisible,omitempty"`
+	Small         bool                 `json:"small,omitempty"`
+	ShowArms      bool                 `json:"show_arms,omitempty"`
+	NoBasePlate   bool                 `json:"no_base_plate,omitempty"`
+	Marker        bool                 `json:"marker,omitempty"`
+	DisabledSlots int32                `json:"disabled_slots,omitempty"`
+	Pose          armorStandPoseRecord `json:"pose"`
+}
+
 type mobRecord struct {
 	Type   string  `json:"type"`
 	UUID   string  `json:"uuid"`
@@ -341,15 +370,46 @@ type mobRecord struct {
 	EggTicks int `json:"egg_ticks,omitempty"`
 	// Size 是岩浆怪/史莱姆体型（原版 Size）。
 	Size int `json:"size,omitempty"`
-	// Saddle 是猪是否已装备鞍。
+	// HorseJumpStrength 是 AbstractHorse 的 jump_strength 属性（原版
+	// horse 0.4–1.0、驴/骡 0.5、僵尸马 0.5–0.7）。旧存档缺少该字段时
+	// 保持 0，由 horseJumpStrength 回退到种类基础值。
+	HorseJumpStrength float64 `json:"horse_jump_strength,omitempty"`
+	// Saddle 是可骑乘生物是否已装备鞍（原版 AbstractHorse/Strider/
+	// Nautilus 的 SaddleItem；gmcs 用单个布尔值近似各装备槽）。
 	Saddle bool `json:"saddle,omitempty"`
 	// Chest/LlamaStrength/Storage 是箱子驴/骡/羊驼的箱子状态、羊驼强度
 	// 与库存（与载具库存相同的 playerItem 槽位格式）。
 	Chest         bool         `json:"chest,omitempty"`
 	LlamaStrength int          `json:"llama_strength,omitempty"`
 	Storage       []playerItem `json:"storage,omitempty"`
+	// AllayHeld/AllayHeldTicks 是 Allay 携带中的物品与剩余投递 tick
+	// （原版 Allay 的 Inventory NBT；旧存档缺少字段时按空手恢复）。
+	AllayHeld      *playerItem `json:"allay_held,omitempty"`
+	AllayHeldTicks int         `json:"allay_held_ticks,omitempty"`
+	// DuplicationCooldown 是 Allay 复制后的剩余冷却 tick（原版
+	// Allay.DuplicationCooldown NBT，DUPLICATION_COOLDOWN_TICKS=6000；
+	// 旧存档缺少字段时按 0 恢复为可复制）。
+	DuplicationCooldown int `json:"duplication_cooldown,omitempty"`
+	// CopperHeld/CopperWeatherState/CopperWeatherAt/CopperWaxed 是铜傀儡的
+	// 携带物品、氧化阶段、next_weather_age 与打蜡状态（原版 CopperGolem
+	// NBT）；CopperWeatherAt 用指针区分“旧存档缺字段”和合法的 0（oxidized
+	// 后的可转化状态）。
+	CopperHeld         *playerItem `json:"copper_held,omitempty"`
+	CopperWeatherState uint8       `json:"copper_weather_state,omitempty"`
+	CopperWeatherAt    *int64      `json:"copper_weather_at,omitempty"`
+	CopperWaxed        bool        `json:"copper_waxed,omitempty"`
 	// Sheared 是羊是否已被剪毛。
 	Sheared bool `json:"sheared,omitempty"`
+	// CatCollarColor 是猫项圈颜色（DyeColor 序号 0–15）；nil 表示旧存档
+	// 缺少该字段，恢复为原版默认红色。
+	CatCollarColor *uint8 `json:"cat_collar_color,omitempty"`
+	// ArmadilloState 是犰狳 DATA_STATE（0 idle、1 rolling、2 scared、
+	// 3 unrolling）；0 时省略字段，旧存档按 idle 恢复。ArmadilloPeekTicks
+	// 仅在 scared 状态下保存下一次 peek 的剩余 tick。
+	ArmadilloState     uint8 `json:"armadillo_state,omitempty"`
+	ArmadilloPeekTicks int   `json:"armadillo_peek_ticks,omitempty"`
+	// CamelDashCooldown 是骆驼冲刺剩余冷却 tick（原版 Camel.dashCooldown）。
+	CamelDashCooldown int `json:"camel_dash_cooldown,omitempty"`
 	// FrogVariant 是青蛙变体（0 temperate、1 warm、2 cold）。
 	FrogVariant uint8 `json:"frog_variant,omitempty"`
 	// PandaVariant/PandaHiddenVariant 是熊猫主基因与隐藏基因（0–6）。
@@ -381,7 +441,11 @@ type mobRecord struct {
 	Owner   string `json:"owner,omitempty"`
 	// Equipment 是生物装备槽（协议顺序 0–5）。
 	Equipment []playerItem `json:"equipment,omitempty"`
+	// ArmorStand 只对 minecraft:armor_stand 写入；nil 表示非盔甲架或旧存档。
+	ArmorStand *armorStandRecord `json:"armor_stand,omitempty"`
 	// Mannequin 的装饰状态；旧存档缺省时使用官方默认值。
+	// MannequinHiddenLayers 是 hidden_layers 位掩码（bit=1 隐藏）；运行时
+	// 的 MannequinLayers 保存它的反码（bit=1 显示），与同步元数据一致。
 	MannequinConfigured        bool              `json:"mannequin_configured,omitempty"`
 	MannequinHiddenLayers      byte              `json:"mannequin_hidden_layers,omitempty"`
 	MannequinMainHand          byte              `json:"mannequin_main_hand,omitempty"`
@@ -419,6 +483,48 @@ type merchantOfferRecord struct {
 	PriceMultiplier float32 `json:"price_multiplier,omitempty"`
 }
 
+// storedMannequinHiddenLayers 把运行时的可见模型层掩码转回存档字段的
+// hidden 位掩码；非 Mannequin 生物不写该字段。
+func storedMannequinHiddenLayers(m *mob) byte {
+	if m == nil || m.Kind != mobMannequin {
+		return 0
+	}
+	return mannequinHiddenLayersFromVisible(m.MannequinLayers)
+}
+
+// storedMannequinDescription 按 Mannequin.addAdditionalSaveData 的规则保存
+// 描述：隐藏描述时同步数据为空，只保存 hide_description；默认描述不写入。
+// 读取时空缺会回退 Mannequin.DEFAULT_DESCRIPTION。
+func storedMannequinDescription(m *mob) string {
+	if m == nil || m.MannequinHideDesc || m.MannequinDescription == "entity.minecraft.mannequin.label" {
+		return ""
+	}
+	return m.MannequinDescription
+}
+
+// storedArmorStand 返回盔甲架的持久化状态；其他生物返回 nil。
+func storedArmorStand(m *mob) *armorStandRecord {
+	if m == nil || m.Kind != mobArmorStand {
+		return nil
+	}
+	return &armorStandRecord{
+		Invisible:     m.ArmorStandInvisible,
+		Small:         m.ArmorStandFlags&armorStandFlagSmall != 0,
+		ShowArms:      m.ArmorStandFlags&armorStandFlagShowArms != 0,
+		NoBasePlate:   m.ArmorStandFlags&armorStandFlagNoBasePlate != 0,
+		Marker:        m.ArmorStandFlags&armorStandFlagMarker != 0,
+		DisabledSlots: m.ArmorStandDisabledSlots,
+		Pose: armorStandPoseRecord{
+			Head:     m.ArmorStandPose[armorStandPoseHead],
+			Body:     m.ArmorStandPose[armorStandPoseBody],
+			LeftArm:  m.ArmorStandPose[armorStandPoseLeftArm],
+			RightArm: m.ArmorStandPose[armorStandPoseRightArm],
+			LeftLeg:  m.ArmorStandPose[armorStandPoseLeftLeg],
+			RightLeg: m.ArmorStandPose[armorStandPoseRightLeg],
+		},
+	}
+}
+
 // storedMobEquipment 把生物装备槽转为持久化记录（空槽省略）。
 func storedMobEquipment(m *mob) []playerItem {
 	var items []playerItem
@@ -439,6 +545,36 @@ func storedMobEquipment(m *mob) []playerItem {
 		})
 	}
 	return items
+}
+
+// storedMobHeldItem 把 Allay/铜傀儡携带的单件物品转为存档记录；空物品或
+// 未知物品返回 nil（该字段在 JSON 中省略）。槽位固定为 0，因为携带物品
+// 只有一个逻辑槽。
+func storedMobHeldItem(stack item.Stack) *playerItem {
+	if stack.IsEmpty() {
+		return nil
+	}
+	name, ok := registry.ItemName(stack.ItemID)
+	if !ok {
+		return nil
+	}
+	return &playerItem{
+		Slot: 0, Item: name, Count: stack.Count, Potion: stack.PotionID,
+		Damage: stack.Damage, RepairCost: stack.RepairCost, CustomName: stack.CustomName,
+		Enchantments: storedEnchantments(stack.Enchantments),
+		TrimPattern:  stack.TrimPattern, TrimMaterial: stack.TrimMaterial,
+		Components: storedComponents(stack.Components),
+	}
+}
+
+// loadMobHeldItem 恢复 storedMobHeldItem 写出的携带物品；缺字段/无效物品
+// 返回空堆栈。
+func loadMobHeldItem(stored *playerItem) item.Stack {
+	if stored == nil {
+		return item.Empty()
+	}
+	stacks := loadStackSlots([]playerItem{*stored}, 1)
+	return stacks[0]
 }
 
 // storedMobJobSite 返回村民认领的工作站坐标；没有工作站时返回 nil
@@ -592,7 +728,7 @@ func (s *Server) saveEntities() error {
 			continue
 		}
 		file := get(m.Dim)
-		file.mobs = append(file.mobs, mobRecord{
+		record := mobRecord{
 			Type:                       mobKinds[m.Kind].name,
 			UUID:                       hex.EncodeToString(m.UUID[:]),
 			X:                          m.X,
@@ -610,6 +746,7 @@ func (s *Server) saveEntities() error {
 			BreedCooldown:              m.BreedCooldown,
 			EggTicks:                   m.EggTicks,
 			Size:                       m.Size,
+			HorseJumpStrength:          m.HorseJumpStrength,
 			Saddle:                     m.Saddle,
 			Chest:                      m.Chest,
 			LlamaStrength:              m.LlamaStrength,
@@ -633,12 +770,13 @@ func (s *Server) saveEntities() error {
 			Sitting:                    m.Sitting,
 			Owner:                      m.Owner,
 			Equipment:                  storedMobEquipment(m),
+			ArmorStand:                 storedArmorStand(m),
 			MannequinConfigured:        true,
-			MannequinHiddenLayers:      m.MannequinHiddenLayers,
+			MannequinHiddenLayers:      storedMannequinHiddenLayers(m),
 			MannequinMainHand:          m.MannequinMainHand,
 			MannequinPose:              m.MannequinPose,
 			MannequinImmovable:         m.MannequinImmovable,
-			MannequinDescription:       m.MannequinDescription,
+			MannequinDescription:       storedMannequinDescription(m),
 			MannequinHideDesc:          m.MannequinHideDesc,
 			MannequinProfileName:       m.MannequinProfileName,
 			MannequinProfileUUID:       hex.EncodeToString(m.MannequinProfileUUID[:]),
@@ -649,7 +787,28 @@ func (s *Server) saveEntities() error {
 			TradeRestockAt:             m.TradeRestockAt,
 			Profession:                 m.Profession,
 			JobSite:                    storedMobJobSite(m),
-		})
+		}
+		switch m.Kind {
+		case mobAllay:
+			record.AllayHeld = storedMobHeldItem(m.AllayHeld)
+			record.AllayHeldTicks = m.AllayHeldTicks
+			record.DuplicationCooldown = m.DuplicationCooldown
+		case mobCopperGolem:
+			record.CopperHeld = storedMobHeldItem(m.CopperHeld)
+			record.CopperWeatherState = m.CopperWeatherState
+			weatherAt := m.CopperWeatherAt
+			record.CopperWeatherAt = &weatherAt
+			record.CopperWaxed = m.CopperWaxed
+		case mobCat:
+			color := m.CatCollarColor
+			record.CatCollarColor = &color
+		case mobArmadillo:
+			record.ArmadilloState = uint8(m.ArmadilloState)
+			record.ArmadilloPeekTicks = m.ArmadilloPeekTicks
+		case mobCamel:
+			record.CamelDashCooldown = m.CamelDashCooldown
+		}
+		file.mobs = append(file.mobs, record)
 	}
 	for _, e := range s.items {
 		name, ok := registry.ItemName(e.Stack.ItemID)
@@ -726,6 +885,7 @@ func (s *Server) saveEntities() error {
 		record := vehicleRecord{
 			Item: v.ItemName, UUID: hex.EncodeToString(v.UUID[:]),
 			X: v.X, Y: v.Y, Z: v.Z, Yaw: v.Yaw, Pitch: v.Pitch,
+			VelX: v.VelX, VelY: v.VelY, VelZ: v.VelZ, OnGround: v.OnGround,
 			Fuel: v.Fuel, PushX: v.PushX, PushZ: v.PushZ,
 		}
 		if len(v.Storage) > 0 {
@@ -903,12 +1063,23 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		stats := mobKinds[kind]
 		size := 0
 		maxHealth := stats.health
+		if kind == mobWolf && record.Tamed {
+			// 驯服狼的存档上限是 20；旧版本只能存 ≤8，仍保持原当前生命。
+			maxHealth = wolfTamedMaxHealth
+		}
 		if kind == mobMagmaCube {
 			size = clampStoredInt(record.Size, 1, 4)
 			if size == 0 {
 				size = 2
 			}
 			maxHealth = float32(size * size * 4)
+		}
+		if kind == mobSlime && record.Size > 0 {
+			// 原版 Slime 的 Size 同样是实体 NBT 字段；Slime 最大生命为
+			// size²（MagmaCube 才是 size²×4）。旧存档缺少 Size 时保持 0，
+			// 与旧版本“不分裂”的行为一致。
+			size = clampStoredInt(record.Size, 1, 4)
+			maxHealth = float32(size * size)
 		}
 		health := record.Health
 		if !finiteFloat(float64(health)) || health <= 0 || health > maxHealth {
@@ -937,9 +1108,36 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			CustomName:        record.CustomName,
 			CustomNameVisible: record.CustomNameVisible,
 		}
+		if kind == mobAllay {
+			m.AllayHeld = loadMobHeldItem(record.AllayHeld)
+			if !m.AllayHeld.IsEmpty() {
+				m.AllayHeldTicks = clampStoredInt(record.AllayHeldTicks, 0, allayDeliveryTicks)
+			}
+			m.DuplicationCooldown = clampStoredInt(record.DuplicationCooldown, 0, allayDuplicationCooldownTicks)
+		}
 		if kind == mobCopperGolem {
-			// entities.json 目前不保存氧化字段；重载后从未排程状态重新计时。
+			m.CopperWeatherState = min(record.CopperWeatherState, copperGolemWeatherOxidized)
+			m.CopperWaxed = record.CopperWaxed
 			m.CopperWeatherAt = copperGolemWeatherAtUnset
+			if record.CopperWeatherAt != nil {
+				value := *record.CopperWeatherAt
+				switch {
+				case value == copperGolemWeatherAtWaxed:
+					m.CopperWaxed = true
+				case value == copperGolemWeatherAtUnset:
+					m.CopperWeatherAt = copperGolemWeatherAtUnset
+				case value >= 0:
+					m.CopperWeatherAt = value
+				}
+			}
+			// 打蜡与原版 next_weather_age=-2 必须一致：只保存 waxed=true 的
+			// 旧/手写存档也按打蜡恢复，避免重载后继续氧化。
+			if m.CopperWaxed {
+				m.CopperWeatherAt = copperGolemWeatherAtWaxed
+			} else if m.CopperWeatherAt == copperGolemWeatherAtWaxed {
+				m.CopperWeatherAt = copperGolemWeatherAtUnset
+			}
+			m.CopperHeld = loadMobHeldItem(record.CopperHeld)
 		}
 		if raw := strings.TrimSpace(record.LeashHolder); raw != "" {
 			if decoded, err := hex.DecodeString(raw); err == nil && len(decoded) == 16 {
@@ -953,6 +1151,13 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		m.TicksFrozen = clampStoredInt(record.TicksFrozen, 0, mobFreezeTicksRequired)
 		if kind == mobCreeper {
 			m.Charged = record.Charged
+		}
+		if isHorseJumpMob(kind) && record.HorseJumpStrength > 0 &&
+			finiteFloat(record.HorseJumpStrength) {
+			// 原版 AbstractHorse 的 jump_strength 属性范围 0.4–1.0；
+			// 越界存档夹到合法范围，0（缺字段）保留给 horseJumpStrength
+			// 回退到种类基础值。
+			m.HorseJumpStrength = min(max(record.HorseJumpStrength, 0.4), 1.0)
 		}
 		// 幼年标记只对可成长生物生效；成长计时缺省补满。
 		if record.Baby && mobKinds[kind].ageable {
@@ -982,14 +1187,41 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 				}
 			}
 		}
+		if kind == mobArmorStand {
+			// 旧存档缺少 armor_stand 时使用 defineSynchedData 的默认 flags/姿态。
+			m.ArmorStandPose = armorStandDefaultPose()
+			if record.ArmorStand != nil {
+				saved := record.ArmorStand
+				m.ArmorStandInvisible = saved.Invisible
+				m.ArmorStandDisabledSlots = saved.DisabledSlots
+				m.ArmorStandFlags = 0
+				if saved.Small {
+					m.ArmorStandFlags |= armorStandFlagSmall
+				}
+				if saved.ShowArms {
+					m.ArmorStandFlags |= armorStandFlagShowArms
+				}
+				if saved.NoBasePlate {
+					m.ArmorStandFlags |= armorStandFlagNoBasePlate
+				}
+				if saved.Marker {
+					m.ArmorStandFlags |= armorStandFlagMarker
+				}
+				m.ArmorStandPose = [6][3]float32{
+					saved.Pose.Head, saved.Pose.Body, saved.Pose.LeftArm,
+					saved.Pose.RightArm, saved.Pose.LeftLeg, saved.Pose.RightLeg,
+				}
+			}
+		}
 		if kind == mobMannequin {
 			// 旧存档没有 mannequin_configured，保持官方默认值；新存档
-			// 使用完整快照，因此 hidden_layers=0、left hand、隐藏描述也能恢复。
-			m.MannequinHiddenLayers = 0x7F
+			// 使用完整快照，因此全部隐藏、left hand、隐藏描述也能恢复。
+			m.MannequinLayers = 0x7F
 			m.MannequinMainHand = 1
 			m.MannequinDescription = "entity.minecraft.mannequin.label"
 			if record.MannequinConfigured {
-				m.MannequinHiddenLayers = record.MannequinHiddenLayers
+				// 存档字段沿用 hidden_layers 位掩码，读取时取反为可见掩码。
+				m.MannequinLayers = mannequinVisibleLayersFromHidden(record.MannequinHiddenLayers)
 				m.MannequinMainHand = record.MannequinMainHand
 				m.MannequinPose = record.MannequinPose
 				m.MannequinImmovable = record.MannequinImmovable
@@ -1001,6 +1233,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 					m.MannequinProfileUUID = decoded
 				}
 			}
+			m.normalizeMannequinState()
 		}
 		if kind == mobVex {
 			m.LifeTicks = clampStoredInt(record.LifeTicks, 1, 1200)
@@ -1010,15 +1243,21 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		m.NoAI = record.NoAI
 		m.Invulnerable = record.Invulnerable
 		m.Glowing = record.Glowing
-		// 可剔服生物（狼/猫/鹦鹉）的剔服归属：狼铠等 body 装备只能由主人
-		// 取下，因此必须随存档恢复。箱子驴/骡/羊驼的 Tamed 也决定箱子窗口
-		// 是否可打开（gmcs 用上鞍/首次骑乘近似驯服），同样需要恢复。
-		if isTamableMob(kind) || mobHasChestKind(kind) {
+		// 可驯服生物（狼/猫/鹦鹉/鹦鹉螺）的驯服归属：狼铠等 body 装备
+		// 只能由主人取下，因此必须随存档恢复。箱子驴/骡/羊驼的 Tamed
+		// 也决定箱子窗口是否可打开；马/骆驼等可骑乘生物在上鞍时会被
+		// 标记为已驯服（gmcs 简化），同样需要恢复，否则重载后按野生的
+		// 反弃用规则消失。
+		if isTamableMob(kind) || mobHasChestKind(kind) || isRideableMob(kind) {
 			m.Tamed = record.Tamed
+		}
+		if isTamableMob(kind) || mobHasChestKind(kind) {
 			m.Sitting = record.Sitting
 			m.Owner = record.Owner
 		}
-		if kind == mobPig {
+		if isRideableMob(kind) {
+			// 原版鞍是 SADDLE 装备槽；gmcs 用 m.Saddle 近似。读取只对
+			// 可骑乘类型恢复，避免损坏存档给普通生物设置鞍。
 			m.Saddle = record.Saddle
 		}
 		if mobHasChestKind(kind) {
@@ -1033,6 +1272,37 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		if kind == mobSheep {
 			m.Sheared = record.Sheared
 		}
+		if kind == mobCat {
+			// 旧存档没有项圈字段时按原版默认红色恢复；异常值限幅到 0–15。
+			m.CatCollarColor = catCollarDefaultColor
+			if record.CatCollarColor != nil {
+				m.CatCollarColor = min(*record.CatCollarColor, uint8(15))
+			}
+		}
+		if kind == mobArmadillo {
+			state := armadilloState(record.ArmadilloState)
+			switch state {
+			case armadilloRolling, armadilloScared, armadilloUnrolling:
+			default:
+				// 未知/损坏的状态编号按 idle 恢复。
+				state = armadilloIdle
+			}
+			m.ArmadilloState = state
+			// 原版只保存 Armadillo.State，不保存威胁记忆与动画计时。为了让
+			// 重载后的蜷缩状态不会在下一帧因 danger=0 立即展开，这里用满额危险
+			// 记忆近似恢复；unrolling 则保持 danger=0 以允许动画自然结束。
+			switch state {
+			case armadilloRolling, armadilloScared:
+				m.ArmadilloDangerTicks = armadilloDangerMemoryTicks
+			}
+			if state == armadilloScared {
+				m.ArmadilloPeekTicks = clampStoredInt(record.ArmadilloPeekTicks, 1,
+					armadilloPeekBaseTicks+armadilloPeekRandomTicks)
+			}
+		}
+		if kind == mobCamel {
+			m.CamelDashCooldown = clampStoredInt(record.CamelDashCooldown, 0, camelDashCooldownTicks)
+		}
 		if kind == mobFrog {
 			m.FrogVariant = min(record.FrogVariant, frogVariantCold)
 		}
@@ -1046,8 +1316,14 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			}
 			stack.Damage = stored.Damage
 			stack.RepairCost = stored.RepairCost
+			// 原版装备槽保存完整 ItemStack：药水、名称、纹饰与数据组件
+			// 与耐久/附魔一样属于物品内容，不能只恢复物品 ID。
+			stack.PotionID = stored.Potion
+			stack.CustomName = stored.CustomName
 			stack.Enchantments = itemEnchantments(stored.Enchantments)
-			m.Equipment[stored.Slot] = stack
+			applyStoredTrim(&stack, stored)
+			applyStoredComponents(&stack, stored.Components)
+			m.Equipment[stored.Slot] = sanitizeStoredStack(stack)
 		}
 		if kind == mobVillager || kind == mobWanderingTrader {
 			m.TradeOffers = loadMerchantOffers(record.Trades)
@@ -1180,13 +1456,15 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			ID: s.entityIDs.Add(1), UUID: uuid, TypeID: typeID, Kind: kind,
 			ItemName: record.Item, Dim: dim, X: record.X, Y: record.Y, Z: record.Z,
 			Yaw: yaw, Pitch: pitch,
+			VelX: storedVelocity(record.VelX), VelY: storedVelocity(record.VelY),
+			VelZ: storedVelocity(record.VelZ), OnGround: record.OnGround,
 			Fuel: clampStoredInt(record.Fuel, 0, furnaceMinecartMaxFuel),
 		}
 		if finiteFloat(record.PushX) && finiteFloat(record.PushZ) {
 			v.PushX, v.PushZ = record.PushX, record.PushZ
 		}
-		if vehicleHasStorage(record.Item) {
-			v.Storage = make([]item.Stack, 27)
+		if slots := vehicleTransferSlots(record.Item); slots > 0 {
+			v.Storage = make([]item.Stack, slots)
 			for _, stored := range record.Storage {
 				if stored.Slot < 0 || stored.Slot >= len(v.Storage) || stored.Count <= 0 {
 					continue
@@ -1216,7 +1494,8 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 			continue
 		}
 		variant, ok := registry.SyncEntryID("minecraft:painting_variant", record.Variant)
-		if !ok || record.Direction < 0 || record.Direction > 5 {
+		// 画只允许水平朝向（HangingEntity 的 facing 必须是非垂直轴）。
+		if !ok || record.Direction < 2 || record.Direction > 5 {
 			continue
 		}
 		uuid, uuidErr := parseMobUUID(record.UUID)

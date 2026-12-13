@@ -110,18 +110,24 @@ func prefixlessName(name string) string {
 	return name
 }
 
-// stateIsNamed 报告方块状态是否属于指定命名空间的方块名。
-func (s *Server) stateIsNamed(state uint16, name string) bool {
-	current, ok := s.blockNameOf(state)
-	return ok && current == name
-}
-
 // isSignalSourceName 报告方块类型是否是原版意义上的“信号源”（用于比较器
-// 侧面输入 getControlInputSignal 的判断）。
+// 侧面输入 getControlInputSignal 与红石线连接判断 shouldConnectTo 的
+// state.isSignalSource()）。列表中除拉杆/按钮/压力板等经典电源外，原版
+// isSignalSource 还包含光照传感器、探测铁轨、绊线钩、全部避雷针、标靶与
+// 两种幽匿传感器（这些方块向红石线供电，红石线因此也连接它们）。
+//
+// 注意：光照传感器在本仓库注册表里没有属性状态表（不在 BlockPropertyStates
+// 中），power 由 redstone_extra.go 的连续状态区间反解（daylightDetectorStateOf）；
+// 它既影响红石线连接方向，也按 power 向红石线供电。
 func isSignalSourceName(name string) bool {
 	switch name {
 	case leverName, redstoneBlockName, redstoneTorchName, redstoneWallTorchName,
-		repeaterName, comparatorName, observerName:
+		repeaterName, comparatorName, observerName,
+		daylightDetectorName, detectorRailName, tripwireHookName,
+		targetBlockName, sculkSensorBlockName, calibratedSculkSensorBlockName:
+		return true
+	}
+	if isLightningRodName(name) {
 		return true
 	}
 	if buttonNames[name] {
@@ -180,12 +186,17 @@ func wireConnectionConnected(props map[string]string, dir string) bool {
 // （原版 getSignal 中“方块行为”的部分，不含导体强充能重定向）。
 func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir string) int {
 	// 幽匿传感器（sculk_sensor / calibrated_sculk_sensor）：激活期向所有方向
-	// 发射 1–15（按振动源到传感器的距离衰减，见 sculkSensorSignalStrengthFor）。
+	// 发射 1–15（按振动源到传感器的距离衰减，见 sculkSensorSignalStrengthFor），
+	// 但校准传感器不在校准输入面（facing 侧）输出，见
+	// calibratedSculkSensorBlocksOutput。
 	// 相位在 sculk.go 的运行时表中维护，方块状态不参与判定（这两个方块不在
 	// BlockPropertyStates 中）。
 	// 比较器读的是另一个通道（最近一次振动频率，见 comparatorInputSignal /
 	// sculkSensorAnalogSignal），不在这里。
 	if isSculkSensorKind(sculkBlockKindOf(state)) {
+		if calibratedSculkSensorBlocksOutput(state, dir) {
+			return 0
+		}
 		return s.sculkSensorSignal(w.Dimension(), pos)
 	}
 	// 标靶（minecraft:target）：power 属性不区分方向发射（对照原版
@@ -204,6 +215,13 @@ func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir st
 	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
+		// 光照传感器不在 BlockPropertyStates 中，power 由连续状态区间反解；
+		// 向所有方向发射相同强度（原版 DaylightDetectorBlock.getSignal）。
+		if isDaylightDetectorState(state) {
+			if power, _, stateOK := daylightDetectorStateOf(state); stateOK {
+				return power
+			}
+		}
 		return 0
 	}
 	switch {
@@ -250,10 +268,7 @@ func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir st
 			return s.comparatorOutputSignal(w, pos, state)
 		}
 		return 0
-	case name == daylightDetectorName:
-		power, _ := strconv.Atoi(props["power"])
-		return power
-	case name == "minecraft:detector_rail":
+	case name == detectorRailName:
 		if props["powered"] == "true" {
 			return 15
 		}
@@ -308,6 +323,13 @@ func (s *Server) blockDirectSignal(w *world.World, pos [3]int, state uint16, dir
 	case name == tripwireHookName:
 		// 原版 TripWireHookBlock.getDirectSignal：仅向 facing 方向强充能。
 		if props["powered"] == "true" && dir == props["facing"] {
+			return 15
+		}
+		return 0
+	case name == detectorRailName:
+		// 原版 DetectorRailBlock.getDirectSignal：powered 时仅向 UP
+		// （接收者位于铁轨下方）提供 15 的强充能，即探测铁轨强充能其下方方块。
+		if props["powered"] == "true" && dir == "up" {
 			return 15
 		}
 		return 0
@@ -388,21 +410,15 @@ func (s *Server) wirePowerAt(w *world.World, pos [3]int) int {
 // 输入方块位于 facing 方向，信号查询方向为 facing；红石线输入额外直接取其 power。
 //
 // 比较器在原版 ComparatorBlock.getInputSignal 中会再读输入方块的模拟输出
-// （getAnalogOutputSignal）并覆盖该值；gmcs 的容器/讲台读取在
-// comparatorInputSignal（redstone_extra.go）中完成，而蛋糕不发射红石信号、
-// 也不属于容器，因此这里为“读取者是比较器”的情形补上蛋糕的模拟输出。
-// 中继器等其余读取者与原版一致读不到蛋糕（蛋糕没有发射值）。
+// （getAnalogOutputSignal）并覆盖该值；gmcs 的模拟输出读取在
+// comparatorInputSignal（redstone_extra.go）中完成（hasAnalogOutputSignal /
+// containerAnalogSignal），包括蛋糕与堆肥桶这类不发射红石信号的方块。
 func (s *Server) diodeInputPower(w *world.World, pos [3]int, facing string) int {
 	inputPos := offsetDir(pos, facing)
 	signal := s.emittedSignal(w, inputPos, facing)
 	if state := s.blockIfLoaded(w, inputPos); isWireState(state) {
 		if power := wirePowerOf(state); power > signal {
 			signal = power
-		}
-	}
-	if s.stateIsNamed(s.blockIfLoaded(w, pos), comparatorName) {
-		if analog := cakeAnalogSignal(s.blockIfLoaded(w, inputPos)); analog > signal {
-			signal = analog
 		}
 	}
 	return signal

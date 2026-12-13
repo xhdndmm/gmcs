@@ -189,21 +189,45 @@ func (s *Server) strikeLightning(x, z int) {
 	s.writeToNearbyPlayers(
 		protocol.EncodeSoundEffect(s.soundLightningThunder, protocol.SoundCategoryWeather, bolt.X, bolt.Y, bolt.Z, lightningThunderVolume, 0.8+float32(s.nextInt(5))/10, 0),
 		bolt.Dim, bolt.X, bolt.Z, nil)
-	// 雷击点方块若为空气且下方是固体，则点火（原版 LightningBolt 的 fire 判定）。
-	if !redirected && w.BlockAtNoLoad(x, y, z) == world.AirBlock {
-		if below := w.BlockAtNoLoad(x, y-1, z); below != world.AirBlock && registry.BlockStateCollides(below) {
-			if fireState, ok := registry.BlockStateIDs["minecraft:fire"]; ok {
-				if w.SetBlock(x, y, z, fireState) {
-					s.broadcastBlockUpdate(world.DimensionOverworld, x, y, z, int32(fireState))
-				}
-			}
-		}
+	// 雷击点方块若为空气且下方顶面完整，则点火（原版 LightningBolt 的 fire 判定：
+	// isFaceSturdy(below, UP)）。避雷针引导时落点在避雷针上方，不点火。
+	if !redirected {
+		s.igniteLightningFire(w, bolt.Dim, x, y, z)
 	}
 	s.damageEntitiesInLightning(bolt)
 	s.writeToNearbyPlayers(
 		protocol.EncodeSoundEffect(s.soundLightningImpact, protocol.SoundCategoryWeather, bolt.X, bolt.Y, bolt.Z, 1, 1, 0),
 		bolt.Dim, bolt.X, bolt.Z, nil)
 	slog.Debug("lightning struck", "x", x, "y", y, "z", z)
+}
+
+// igniteLightningFire 结算原版 LightningBolt 的落雷点火：落点必须是空气且
+// 下方方块顶面完整（`isFaceSturdy(below, UP)`）；火焰状态由
+// `BaseFireBlock.getState` 决定，下方属于 soul_fire_base_blocks 时生成灵魂火。
+// 新火方块必须像原版 FireBlock.onPlace 一样自行排程下一次火焰 tick，否则
+// 落雷生成的火永远不会推进/熄灭；灵魂火没有 tick，不排程。
+// 返回 true 表示已放置火焰方块。
+func (s *Server) igniteLightningFire(w *world.World, dim world.Dimension, x, y, z int) bool {
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
+	if w.BlockAtNoLoad(x, y, z) != world.AirBlock {
+		return false
+	}
+	below := w.BlockAtNoLoad(x, y-1, z)
+	if below == world.AirBlock || !s.faceSturdy(below, "up") {
+		return false
+	}
+	state, name, ok := s.firePlacementState(w, x, y, z, 0)
+	if !ok || !w.SetBlock(x, y, z, state) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, x, y, z, int32(state))
+	s.updateRedstoneAround(dim, x, y, z)
+	if name == fireBlockName {
+		s.scheduleRedstoneTick(dim, [3]int{x, y, z}, fireTickDelay(s))
+	}
+	return true
 }
 
 // lightningRodBlockNames 是避雷针方块家族的全部名字：未氧化与三级氧化各含
@@ -457,15 +481,7 @@ func (s *Server) strikeLightningAtPoint(dim world.Dimension, x, y, z float64) {
 			lightningThunderVolume, 0.8+float32(s.nextInt(5))/10, 0),
 		bolt.Dim, bolt.X, bolt.Z, nil)
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
-	if w.BlockAtNoLoad(bx, by, bz) == world.AirBlock {
-		if below := w.BlockAtNoLoad(bx, by-1, bz); below != world.AirBlock && registry.BlockStateCollides(below) {
-			if fireState, ok := registry.BlockStateIDs["minecraft:fire"]; ok {
-				if w.SetBlock(bx, by, bz, fireState) {
-					s.broadcastBlockUpdate(dim, bx, by, bz, int32(fireState))
-				}
-			}
-		}
-	}
+	s.igniteLightningFire(w, dim, bx, by, bz)
 	s.damageEntitiesInLightning(bolt)
 	s.writeToNearbyPlayers(
 		protocol.EncodeSoundEffect(s.soundLightningImpact, protocol.SoundCategoryWeather, bolt.X, bolt.Y, bolt.Z, 1, 1, 0),

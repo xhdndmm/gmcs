@@ -528,9 +528,16 @@ func (s *Server) setDoorOpen(w *world.World, dim world.Dimension, pos [3]int, cu
 	return true
 }
 
-// mobOpensDoors 报告该生物是否会主动打开木门（原版村民/流浪商人）。
+// mobOpensDoors 报告该生物是否会主动打开木门/木栅栏门。
+// 原版依据：村民与流浪商人用 OpenDoorGoal，卫道士与猪灵用 DoorInteractGoal
+// 且 Mob#canOpenDoors 为 true；其他生物（含僵尸，它靠 BreakDoorGoal 破门）
+// 不会开门。
 func mobOpensDoors(kind mobKind) bool {
-	return kind == mobVillager || kind == mobWanderingTrader
+	switch kind {
+	case mobVillager, mobWanderingTrader, mobVindicator, mobPiglin:
+		return true
+	}
+	return false
 }
 
 // toggleDoor 处理右键开合门（原版 DoorBlock.useWithoutItem：切换 open，

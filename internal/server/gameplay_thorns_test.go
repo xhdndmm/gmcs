@@ -15,9 +15,9 @@ import (
 	"gmcs/internal/world"
 )
 
-// 荆棘（thorns）附魔的行为测试：被近战攻击时按护甲荆棘等级的概率
-// （I/II/III = 15%/30%/45%）反弹伤害给攻击者，触发时额外消耗护甲耐久。
-// 反弹伤害金额取附魔等级（近似值，见 enchants.go 的荆棘说明）。
+// 荆棘（thorns）附魔的行为测试：每件带荆棘的护甲按自己的等级概率
+// （I/II/III = 15%/30%/45%）独立反弹伤害给攻击者，触发时该件护甲
+// 损耗 2 点耐久。反弹伤害是 [1,5) 的均匀随机值（见 enchants.go）。
 
 // TestThornsChanceBoundaries 验证触发概率按 15%×等级计算，且 0–99 的掷骰
 // 命中次数与概率百分比逐一对应（无附魔永不触发，超过 100% 时封顶）。
@@ -31,7 +31,7 @@ func TestThornsChanceBoundaries(t *testing.T) {
 		{1, 15},
 		{2, 30},
 		{3, 45},
-		{4, 60},  // 多件护甲的等级累加（如荆棘 III + 荆棘 I）
+		{4, 60},  // 异常等级组件不会把概率截断在 max_level
 		{7, 100}, // 105% 封顶为 100%
 	}
 	for _, tc := range cases {
@@ -50,15 +50,20 @@ func TestThornsChanceBoundaries(t *testing.T) {
 	}
 }
 
-// TestThornsReflectDamage 验证反弹伤害取附魔等级（近似值）。
+// TestThornsReflectDamage 验证反弹伤害是 [1,5) 的均匀随机值，且与等级无关。
 func TestThornsReflectDamage(t *testing.T) {
-	cases := []struct {
-		level int32
-		want  float32
-	}{{-1, 0}, {0, 0}, {1, 1}, {2, 2}, {3, 3}}
-	for _, tc := range cases {
-		if got := thornsReflectDamage(tc.level); got != tc.want {
-			t.Errorf("thornsReflectDamage(%d) = %v, want %v", tc.level, got, tc.want)
+	if got := thornsReflectDamage(-1, 0); got != 0 {
+		t.Errorf("thornsReflectDamage(-1) = %v, want 0", got)
+	}
+	if got := thornsReflectDamage(0, 1234); got != 0 {
+		t.Errorf("thornsReflectDamage(0) = %v, want 0", got)
+	}
+	for level := int32(1); level <= 3; level++ {
+		if got := thornsReflectDamage(level, 0); got != 1 {
+			t.Errorf("thornsReflectDamage(%d, 0) = %v, want 1", level, got)
+		}
+		if got := thornsReflectDamage(level, 5000); got != 3 {
+			t.Errorf("thornsReflectDamage(%d, 5000) = %v, want 3", level, got)
 		}
 	}
 }
@@ -107,20 +112,24 @@ func TestPlayerThornsReflectsMeleeDamage(t *testing.T) {
 	armorBefore := thornsArmorDamage(player)
 	mobBefore := thornsMobHealth(instance, zombie)
 
-	// 固定种子：让第一次荆棘掷骰命中（荆棘 III = 45%）。
-	instance.randState.Store(thornsSeedForRoll(t, instance, 3, true))
+	// 固定种子：让第一次荆棘掷骰命中（荆棘 III = 45%），第二次掷骰决定伤害。
+	seed := thornsSeedForRoll(t, instance, 3, true)
+	instance.randState.Store(seed)
+	_ = instance.nextRandom() // 触发判定
+	reflect := thornsReflectDamage(3, instance.nextRandom()%10000)
+	instance.randState.Store(seed)
 	position := thornsPlayerPosition(player)
 	if !instance.damagePlayer(player, 4, mobKinds[mobZombie].name, zombie.ID, instance.mobAttackDamageTypeID, &position) {
 		t.Fatal("近战伤害未生效")
 	}
 
-	// 反弹伤害 = 附魔等级 3。
-	if got, want := thornsMobHealth(instance, zombie), mobBefore-3; got != want {
-		t.Errorf("攻击者生命 = %v, want %v（反弹 3 点）", got, want)
+	// 反弹伤害是 [1,5) 的随机值（由同一颗种子的第二次掷骰决定）。
+	if got, want := thornsMobHealth(instance, zombie), mobBefore-reflect; got != want {
+		t.Errorf("攻击者生命 = %v, want %v（反弹 %v 点）", got, want, reflect)
 	}
-	// 护甲耐久：受伤本身 max(1, 4/4) = 1 点 + 荆棘触发 1 点。
-	if got := thornsArmorDamage(player) - armorBefore; got != 2 {
-		t.Errorf("护甲耐久损耗 = %d, want 2（受伤 1 + 荆棘 1）", got)
+	// 护甲耐久：受伤本身 max(1, 4/4) = 1 点 + 荆棘触发 2 点。
+	if got := thornsArmorDamage(player) - armorBefore; got != 3 {
+		t.Errorf("护甲耐久损耗 = %d, want 3（受伤 1 + 荆棘 2）", got)
 	}
 	if after, _, _ := player.healthStatus(); after >= before {
 		t.Errorf("玩家生命 = %v，未受到近战伤害（受伤前 %v）", after, before)
@@ -211,13 +220,17 @@ func TestMobThornsReflectsPlayerMelee(t *testing.T) {
 	instance.entityMu.Unlock()
 	before, _, _ := player.healthStatus()
 
-	instance.randState.Store(thornsSeedForRoll(t, instance, 3, true))
+	seed := thornsSeedForRoll(t, instance, 3, true)
+	instance.randState.Store(seed)
+	_ = instance.nextRandom() // 触发判定
+	reflect := thornsReflectDamage(3, instance.nextRandom()%10000)
+	instance.randState.Store(seed)
 	instance.handleAttack(player, zombie.ID)
 
-	// 玩家没有护甲：反弹 3 点原样扣血。
+	// 玩家没有护甲：反弹伤害原样扣血。
 	after, _, _ := player.healthStatus()
-	if diff := before - after; math.Abs(float64(diff-3)) > 1e-3 {
-		t.Errorf("玩家受到反弹伤害 %v, want 3（受伤前 %v，受伤后 %v）", diff, before, after)
+	if diff := before - after; math.Abs(float64(diff-reflect)) > 1e-3 {
+		t.Errorf("玩家受到反弹伤害 %v, want %v（受伤前 %v，受伤后 %v）", diff, reflect, before, after)
 	}
 	// 空手近战伤害 1 点（原版 attack_damage 基础值）仍然正常结算。
 	if got := thornsMobHealth(instance, zombie); got != 199 {

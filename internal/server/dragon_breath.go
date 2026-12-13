@@ -7,24 +7,28 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
 // 末影龙火球命中后留下的龙息区域云。
 //
 // 原版 DragonFireball 命中后生成一片 AreaEffectCloud（粒子 DRAGON_BREATH），
-// 云内生物持续受到龙息伤害，并可用玻璃瓶收集龙之吐息。本实现只做服务端侧
-// 的可玩近似：
+// 云内生物持续受到龙息伤害，并可用玻璃瓶收集龙之吐息。本实现是服务端伤害
+// 加客户端 AreaEffectCloud 显示的可玩近似：
 //   - 火球命中（箭矢从 s.arrows 移除且未达寿命上限）时在命中点生成云；
 //   - 每 dragonBreathInterval（20）tick 对云内玩家结算一次龙息伤害，数值复用
 //     栖息阶段龙息的 dragonBreathDamage（2 点），伤害类型沿用 magic；
 //     该数值按项目内既有龙息实现取齐，未与 jar 逐行校验；
 //   - 半径按 dragonBreathCloudShrinkPerTick 每 tick 线性收缩，
 //     dragonBreathCloudDuration（600 tick = 30 秒）后移除；
-//   - 不发送客户端实体，因此没有 DRAGON_BREATH 粒子；与项目内其他范围效果
-//     （栖息龙息、滞留药水云）一致，只对玩家结算伤害。
+//   - 每片云额外以独立的 minecraft:area_effect_cloud 实体下发给客户端，
+//     携带半径与 DRAGON_BREATH 粒子元数据；云过期/被采集/龙死亡后由实体
+//     跟踪补发 Remove Entities。客户端实体只负责显示，伤害仍由本文件结算。
+//     半径每 20 tick 同步一次（新观察者的初始半径由 Add 元数据下发）。
 //
-// 云的存活依附于末影龙状态（dragonEntity.BreathClouds），龙被移除时云随之消失。
+// 云的存活依附于末影龙状态（dragonEntity.BreathClouds），龙死亡时清空。
 
 const (
 	// dragonBreathCloudRadius/Duration 是原版龙火球效果云的初始半径与持续
@@ -36,7 +40,11 @@ const (
 )
 
 // dragonBreathCloud 是一片龙息区域云；字段由 Server.entityMu 保护。
+// ID/UUID 是下发给客户端的 minecraft:area_effect_cloud 实体标识；云仍由
+// 本文件在服务端推进伤害/收缩，客户端实体只负责显示 DRAGON_BREATH 粒子。
 type dragonBreathCloud struct {
+	ID      int32
+	UUID    [16]byte
 	dim     world.Dimension
 	x, y, z float64
 	radius  float64
@@ -56,13 +64,91 @@ type dragonFireballTrack struct {
 	lastSeen int64
 }
 
+// 龙息云的客户端 AreaEffectCloud 元数据字段。索引来自原版
+// AreaEffectCloud.defineSynchedData：Entity 基类 0–7 之后，半径是 8、
+// 粒子是 11；EntityDataSerializers.PARTICLE 在 1.21.11 注册顺序为 16
+// （与项目已核对的 15=OPTIONAL_BLOCK_STATE、18=VILLAGER_DATA 相邻）。
+// 粒子值使用 minecraft:particle_type 注册表中的 dragon_breath（静态 ID 8）。
+const (
+	dragonBreathCloudRadiusMetadataIndex   = 8
+	dragonBreathCloudParticleMetadataIndex = 11
+	dragonBreathCloudParticleMetadataType  = 16
+)
+
+// dragonBreathCloudRadiusPacket 编码半径元数据；半径按 uint 语义钳到 0。
+func dragonBreathCloudRadiusPacket(cloud *dragonBreathCloud) []byte {
+	if cloud == nil || cloud.ID == 0 {
+		return nil
+	}
+	radius := float32(cloud.radius)
+	if radius < 0 {
+		radius = 0
+	}
+	return protocol.EncodeEntityMetadataFloat(cloud.ID, dragonBreathCloudRadiusMetadataIndex, radius)
+}
+
+// dragonBreathCloudParticlePacket 编码 DRAGON_BREATH 粒子元数据。
+// 原版 AreaEffectCloud 的 DATA_PARTICLE 类型是 ParticleOptions；无参数粒子
+// 只需 registry ID。这里用协议原语手工拼接，不改变 internal/protocol 的
+// 公开编码器。
+func dragonBreathCloudParticlePacket(cloud *dragonBreathCloud) []byte {
+	if cloud == nil || cloud.ID == 0 {
+		return nil
+	}
+	particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:dragon_breath")
+	if !ok {
+		return nil
+	}
+	packet := protocol.AppendVarInt(nil, int32(protocol.PlayPacketIDEntityMetadata))
+	packet = protocol.AppendVarInt(packet, cloud.ID)
+	packet = append(packet, dragonBreathCloudParticleMetadataIndex)
+	packet = protocol.AppendVarInt(packet, dragonBreathCloudParticleMetadataType)
+	packet = protocol.AppendVarInt(packet, particleID)
+	return append(packet, 0xFF)
+}
+
+// dragonBreathCloudAddPackets 返回客户端 AreaEffectCloud 的 Add Entity 与初始
+// 元数据包；注册表缺少实体类型时返回 nil，缺粒子时仍下发半径元数据（云仍
+// 保留服务端伤害逻辑）。元数据包含半径 8、粒子 11，最多 3 个包，正好填满
+// 实体的跟踪加入批次。
+func dragonBreathCloudAddPackets(cloud *dragonBreathCloud) [][]byte {
+	if cloud == nil || cloud.ID == 0 {
+		return nil
+	}
+	typeID, ok := registry.StaticEntryID("minecraft:entity_type", "minecraft:area_effect_cloud")
+	if !ok {
+		return nil
+	}
+	packets := [][]byte{protocol.EncodeAddEntity(
+		cloud.ID, cloud.UUID, typeID, cloud.x, cloud.y, cloud.z, 0, 0, 0, 0, 0)}
+	if packet := dragonBreathCloudRadiusPacket(cloud); packet != nil {
+		packets = append(packets, packet)
+	}
+	if packet := dragonBreathCloudParticlePacket(cloud); packet != nil {
+		packets = append(packets, packet)
+	}
+	return packets
+}
+
 // tickDragonBreath 推进末影龙的龙息云：先收缩/结算已有云，再把本 tick 命中
 // 的火球转成新的云（未能确认命中的火球只丢弃跟踪）。由 tick() 在 tickArrows
 // 之后调用。
 func (s *Server) tickDragonBreath(players []*session) {
 	s.entityMu.Lock()
 	dragon := s.dragon
-	if dragon == nil || (len(dragon.Fireballs) == 0 && len(dragon.BreathClouds) == 0) {
+	if dragon == nil {
+		s.entityMu.Unlock()
+		return
+	}
+	if dragon.Dead {
+		// 龙死亡后不再推进云，也不应继续保留客户端 AreaEffectCloud；清空
+		// 后由 tickEntityTracking 给观察者补发 Remove Entities。
+		dragon.Fireballs = nil
+		dragon.BreathClouds = nil
+		s.entityMu.Unlock()
+		return
+	}
+	if len(dragon.Fireballs) == 0 && len(dragon.BreathClouds) == 0 {
 		s.entityMu.Unlock()
 		return
 	}
@@ -102,6 +188,7 @@ func (s *Server) tickDragonBreath(players []*session) {
 		// 箭矢对象在从投射物表移除后仍保留命中位置（tickArrows 命中时已把
 		// 坐标裁剪到碰撞点）。
 		newClouds = append(newClouds, &dragonBreathCloud{
+			ID: s.entityIDs.Add(1), UUID: newEntityUUID(),
 			dim: track.arrow.Dim, x: track.arrow.X, y: track.arrow.Y, z: track.arrow.Z,
 			radius:    dragonBreathCloudRadius,
 			remaining: dragonBreathCloudDuration,
@@ -114,6 +201,11 @@ func (s *Server) tickDragonBreath(players []*session) {
 	s.entityMu.Unlock()
 	for _, cloud := range steps {
 		s.applyDragonBreathCloud(cloud, players)
+		// 半径每 20 tick 同步一次，客户端 AreaEffectCloud 的粒子范围随
+		// 服务端收缩；新建云的初始半径由实体跟踪的 Add 元数据下发。
+		if packet := dragonBreathCloudRadiusPacket(&cloud); packet != nil {
+			s.broadcastToNearby(cloud.dim, packet, cloud.x, cloud.z, players)
+		}
 	}
 }
 
@@ -152,12 +244,13 @@ func (s *Server) collectDragonBreath(player *session) bool {
 	dim := player.dimensionID()
 	s.entityMu.Lock()
 	dragon := s.dragon
-	if dragon == nil {
+	if dragon == nil || dragon.Dead {
 		s.entityMu.Unlock()
 		return false
 	}
 	collected := false
 	active := dragon.BreathClouds[:0]
+	var updates []dragonBreathCloud
 	for _, cloud := range dragon.BreathClouds {
 		if collected || cloud.dim != dim {
 			active = append(active, cloud)
@@ -172,9 +265,15 @@ func (s *Server) collectDragonBreath(player *session) bool {
 		cloud.radius -= dragonBreathBottleShrink
 		if cloud.radius > 0 {
 			active = append(active, cloud)
+			updates = append(updates, *cloud)
 		}
 	}
 	dragon.BreathClouds = active
 	s.entityMu.Unlock()
+	for _, cloud := range updates {
+		if packet := dragonBreathCloudRadiusPacket(&cloud); packet != nil {
+			s.broadcastToNearby(cloud.dim, packet, cloud.x, cloud.z, s.playerSnapshot())
+		}
+	}
 	return collected
 }

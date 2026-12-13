@@ -286,9 +286,12 @@ func (r *Xoroshiro) NextBoolean() bool {
 }
 
 // NextIntBetween 等价原版 RandomSource.nextInt(int origin, int bound)：
-// 半开区间 [origin, bound)，实现为 origin + nextInt(bound - origin)。
+// 1.21.11 bgr.a(origin, bound) 的默认实现是 nextInt(bound-origin+1)+origin，
+// 即闭区间 [origin, bound]（参数名沿用原版，bound 是闭区间上界）。旧的
+// 半开区间实现会让恶地粘土带的 spread/厚度少一次取值（例如 [9,15] 变成
+// [9,14]），并错位后续随机流。
 func (r *Xoroshiro) NextIntBetween(origin, bound int) int {
-	return origin + r.NextInt(bound-origin)
+	return origin + r.NextInt(bound-origin+1)
 }
 
 // positionalRandomFactory 等价原版

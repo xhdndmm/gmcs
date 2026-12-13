@@ -40,6 +40,69 @@ const (
 	wardenSonicBoomMinRange = 3.0
 )
 
+// 监守者愤怒等级（原版 Warden 的 AngerLevelManager，server-1.21.11）：
+//
+//	anger <= 39            -> CALM
+//	40 <= anger <= 79     -> AGITATED
+//	anger >= 80（含封顶 150） -> ANGRY
+//
+// 原版用 increaseAngerAt 累加（封顶 MAX_ANGER=150）、每 tick 无衰减地等待
+// angerDecayDelay 后才按间隔递减；gmcs 不建模“最后一个激怒来源的时间戳”，
+// 而是：射程内有玩家时每 tick 按 wardenAngerGainNearby 增长，射程外每
+// wardenAngerDecayInterval tick 减 1（既有近似，见 tickMobs 的 mobWarden 分支）。
+// 值域与分档边界由 wardenSetAnger / wardenDecayAnger / wardenAngerLevelFor 统一，
+// 避免散落的 min(150, ...) 与 `>= 80` 魔法数。
+const (
+	// wardenAngerCalmMax 是 CALM 档的上界（含）。
+	wardenAngerCalmMax = 39
+	// wardenAngerAgitatedMax 是 AGITATED 档的上界（含）。
+	wardenAngerAgitatedMax = 79
+	// wardenAngerGainNearby 是射程内每 tick 的愤怒增长量（gmcs 近似值）。
+	wardenAngerGainNearby = 2
+	// wardenAngerDecayInterval 是射程外愤怒衰减的节拍（每 20 tick 减 1）。
+	wardenAngerDecayInterval = 20
+)
+
+// wardenAngerLevel 是原版 Warden.AngerLevel 的三档枚举。
+type wardenAngerLevel int
+
+const (
+	wardenAngerCalm wardenAngerLevel = iota
+	wardenAngerAgitated
+	wardenAngerAngry
+)
+
+// wardenAngerLevelFor 把原始 anger 值映射到分档（见上方边界）。
+func wardenAngerLevelFor(anger int) wardenAngerLevel {
+	switch {
+	case anger <= wardenAngerCalmMax:
+		return wardenAngerCalm
+	case anger <= wardenAngerAgitatedMax:
+		return wardenAngerAgitated
+	default:
+		return wardenAngerAngry
+	}
+}
+
+// wardenSetAnger 把 anger 限制到原版 [0, MAX_ANGER] 值域。所有写入
+// m.WardenAnger 的路径都应经它（原版 AngerLevelManager.setAnger 用
+// Mth.clamp(anger, 0, MAX_ANGER)）。
+func wardenSetAnger(anger int) int {
+	if anger < 0 {
+		return 0
+	}
+	return min(anger, wardenMaxAnger)
+}
+
+// wardenDecayAnger 返回衰减一档后的 anger：每次只减 1，且不低于 0
+// （原版 anger 归零后即为 CALM，不会变成负数）。
+func wardenDecayAnger(anger int) int {
+	if anger <= 0 {
+		return 0
+	}
+	return anger - 1
+}
+
 // wardenSonicBoomInRange 报告目标是否位于声波的可攻击范围内。
 // horizontalDistance 是生物与目标的水平距离，verticalDistance 是高度差
 // （目标 Y - 监守者 Y）。原版 closerThan 按逐轴 |dx|、|dz| <= 15 判定，

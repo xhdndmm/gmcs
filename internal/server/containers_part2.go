@@ -46,6 +46,13 @@ func canPlaceInto(backing slotBacking, slot int, stack item.Stack) bool {
 	if !ok || stack.IsEmpty() {
 		return true
 	}
+	// 原版玩家物品栏的 Slot.mayPlace 恒为 true：商人窗口的 CanPlace 只约束
+	// 两个交易输入槽（对其它槽位返回 false），通用点击路径必须先把玩家槽位
+	// 排除，否则交易窗口内无法把光标物品放回自己的背包/快捷栏，Shift 快速
+	// 移动也无法从输入槽移入背包。
+	if _, merchant := backing.(merchantSlotBacking); merchant && slot >= merchantSlotCount {
+		return true
+	}
 	return placer.CanPlace(slot, stack)
 }
 
@@ -61,6 +68,12 @@ func (s *Server) applyContainerClick(player *session, backing slotBacking, worki
 	}
 	if !canPickupFrom(backing, slot, player) {
 		return cursor
+	}
+	// 收纳袋的窗口右键交互（原版 BundleItem 的 override 钩子）在普通点击之前
+	// 处理，避免把“点入/取出”当成普通取放；放在 canPickupFrom 之后，
+	// 让绑定诅咒等槽位限制同样生效。
+	if bundleCursor, handled := s.clickBundleContainer(player, working, cursor, click); handled {
+		return bundleCursor
 	}
 	limit := cursor.MaxStack()
 	if cursor.IsEmpty() {
@@ -133,7 +146,7 @@ func (s *Server) applyContainerClick(player *session, backing slotBacking, worki
 		s.dropFromContainer(player, dropped)
 		return cursor
 	case protocol.ClickModePickupAll:
-		return clickPickupAll(working, cursor, limit)
+		return clickPickupAll(player, backing, working, cursor, limit)
 	}
 	return cursor
 }
@@ -170,6 +183,10 @@ func swapHotbarIndex(backing slotBacking, hotbar int) int {
 		return hopperSlots + 27 + hotbar
 	case enchantingSlotBacking:
 		return 2 + 27 + hotbar
+	case merchantSlotBacking:
+		// 原版 MerchantMenu：3 个交易槽（输入 A、输入 B、结果）+ 36 玩家槽；
+		// 快捷栏窗口槽位 = 3 + 27 + hotbar。缺少该分支时数字键交换静默失效。
+		return merchantSlotCount + 27 + hotbar
 	}
 	return -1
 }
@@ -277,13 +294,21 @@ func clickPickupRight(working []item.Stack, slot int, cursor item.Stack, limit i
 }
 
 // clickPickupAll 处理双击收集（mode 6）：把容器中同类物品收集到光标。
-func clickPickupAll(working []item.Stack, cursor item.Stack, limit int32) item.Stack {
+//
+// 只收集 Supported 且允许取出的槽位：铁砧/砂轮/锻造台/切石机/织布机/
+// 制图台/合成格与村民交易的结果槽由服务端根据输入动态计算（backing.Set
+// 对结果槽通常是空操作），若把结果槽计入收集，光标会凭空多出产物（原版
+// 结果槽由专用点击路径处理，PICKUP_ALL 不会跨过菜单的结果槽结算）。
+func clickPickupAll(player *session, backing slotBacking, working []item.Stack, cursor item.Stack, limit int32) item.Stack {
 	if cursor.IsEmpty() {
 		return cursor
 	}
 	for i := range working {
 		if cursor.Count >= limit {
 			break
+		}
+		if !backing.Supported(i) || !canPickupFrom(backing, i, player) {
+			continue
 		}
 		stack := working[i]
 		if stack.IsEmpty() || !stack.SameKind(cursor) {
@@ -703,6 +728,23 @@ func quickMoveSteps(backing slotBacking, working []item.Stack, slot int) []quick
 			return []quickMoveStep{{30, cartographySlots, false, false}}
 		}
 		return []quickMoveStep{{3, 30, false, false}}
+	case merchantSlotBacking:
+		// 原版 MerchantMenu#quickMoveStack：结果槽由专用路径处理；两个输入槽
+		// → 玩家物品栏（正向）；玩家主背包 ↔ 快捷栏。交易输入永远不会被
+		// Shift 点击从玩家物品栏自动填入（与原版一致）。
+		if slot == merchantResultSlot {
+			return nil
+		}
+		if slot < merchantResultSlot {
+			return []quickMoveStep{{merchantSlotCount, merchantSlotCount + 36, false, false}}
+		}
+		if slot < merchantSlotCount+36 {
+			if slot < merchantSlotCount+27 {
+				return []quickMoveStep{{merchantSlotCount + 27, merchantSlotCount + 36, false, false}}
+			}
+			return []quickMoveStep{{merchantSlotCount, merchantSlotCount + 27, false, false}}
+		}
+		return nil
 	case lecternSlotBacking:
 		return nil // 讲台只有书槽，且书槽不可放入
 	case anvilSlotBacking:

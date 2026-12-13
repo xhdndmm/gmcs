@@ -40,50 +40,375 @@ func (s *Server) mobDoorAt(w *world.World, x, z int, fromY float64) ([3]int, uin
 	return [3]int{}, 0, "", false
 }
 
-// openDoorForMob 在生物走向门口时打开木门；返回是否打开。
+// mobDoorOpenTicks 是生物打开门/栅栏门后保持打开的 tick 上限。
+// 原版依据（近似）：原版 OpenDoorGoal 在目标结束时把门关回去，gmcs 用
+// 固定倒计时近似“通过后关门”，避免生物卡在门口时把门永久敞开。
+const mobDoorOpenTicks = 40
+
+// mobDoorCloseDistance 是生物离门多远后关门（格）。
+const mobDoorCloseDistance = 1.5
+
+// openDoorForMob 在生物走向门口时打开木门或木栅栏门；返回是否打开了方块。
+// gmcs 策略：具备开门能力的生物会打开关闭的木门与木栅栏门，但铁门只能由
+// 红石打开；活板门不在开门交互范围内（打开后仍然是竖直碰撞板）。
+// 成功打开后记录关门倒计时（见 advanceMobDoorClose）。
 // 调用方必须持有 entityMu。
 func (s *Server) openDoorForMob(w *world.World, m *mob, x, z int) bool {
 	if !mobOpensDoors(m.Kind) {
 		return false
 	}
-	pos, state, name, ok := s.mobDoorAt(w, x, z, m.Y)
-	if !ok || isIronDoorName(name) || doorIsOpenState(name, state) {
-		return false
+	if pos, state, name, ok := s.mobDoorAt(w, x, z, m.Y); ok {
+		if isIronDoorName(name) || doorIsOpenState(name, state) {
+			return false
+		}
+		if !s.setDoorOpen(w, m.Dim, pos, state, true) {
+			return false
+		}
+		s.beginMobDoorClose(w, m, pos)
+		return true
 	}
-	return s.setDoorOpen(w, m.Dim, pos, state, true)
+	pos, ok := s.mobOpenFenceGate(w, m, x, z)
+	if ok {
+		s.beginMobDoorClose(w, m, pos)
+	}
+	return ok
 }
 
-// mobPathGrid 在 SurfacePathGrid 基础上把门列视为可通行：村民可以打开
-// 木门；已打开的门对所有生物可通行。其余地形仍沿用快速地表网格。
+// beginMobDoorClose 记录生物刚打开的门/栅栏门，开始关门倒计时；之前还挂着
+// 另一扇门时先把它关回去（生物不可能同时处于两扇门的通行过程中）。
+// 调用方必须持有 entityMu。
+func (s *Server) beginMobDoorClose(w *world.World, m *mob, pos [3]int) {
+	if m.DoorCloseTicks > 0 && m.DoorClosePos != pos {
+		s.closeMobDoor(w, m, m.DoorClosePos)
+	}
+	m.DoorClosePos = pos
+	m.DoorCloseTicks = mobDoorOpenTicks
+}
+
+// advanceMobDoorClose 推进生物开门后的关闭策略：生物离开门（超过
+// mobDoorCloseDistance）或倒计时归零后把门关回去。每 tick 由 navigateMob
+// 调用。
+// 调用方必须持有 entityMu。
+func (s *Server) advanceMobDoorClose(w *world.World, m *mob) {
+	if m.DoorCloseTicks <= 0 {
+		return
+	}
+	m.DoorCloseTicks--
+	pos := m.DoorClosePos
+	distance := math.Hypot(float64(pos[0])+0.5-m.X, float64(pos[2])+0.5-m.Z)
+	if m.DoorCloseTicks > 0 && distance <= mobDoorCloseDistance {
+		return
+	}
+	s.closeMobDoor(w, m, pos)
+	m.DoorCloseTicks = 0
+	m.DoorClosePos = [3]int{}
+}
+
+// closeMobDoor 把生物打开的方块关回去；只处理木门与栅栏门。
+// 调用方必须持有 entityMu。
+func (s *Server) closeMobDoor(w *world.World, m *mob, pos [3]int) {
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+	name, ok := s.blockNameOf(state)
+	if !ok {
+		return
+	}
+	if _, door := registry.PlacementDoors[name]; door {
+		s.setDoorOpen(w, m.Dim, pos, state, false)
+		return
+	}
+	if _, gate := registry.PlacementFenceGates[name]; gate {
+		s.setFenceGateOpen(w, m.Dim, pos, state, false)
+	}
+}
+
+// mobFenceGateAt 查找 (x,z) 列上脚部附近的栅栏门，返回门坐标、状态与方块名。
+// 栅栏门是单格方块（碰撞盒 1.5 格高），因此只检查脚部上下各 1 格。
+func (s *Server) mobFenceGateAt(w *world.World, x, z int, fromY float64) ([3]int, uint16, string, bool) {
+	start := int(math.Floor(fromY)) + 1
+	for y := start; y >= start-2 && y >= world.WorldMinY; y-- {
+		state := w.BlockAtNoLoad(x, y, z)
+		if state == world.AirBlock {
+			continue
+		}
+		name, ok := s.blockNameOf(state)
+		if !ok {
+			continue
+		}
+		if _, gate := registry.PlacementFenceGates[name]; !gate {
+			continue
+		}
+		return [3]int{x, y, z}, state, name, true
+	}
+	return [3]int{}, 0, "", false
+}
+
+// fenceGateIsOpenState 报告栅栏门状态是否已打开（open=true，含通电打开）。
+// 原版 FenceGateBlock 在 open=true 时碰撞形状为空，生物可以直接穿过。
+func fenceGateIsOpenState(name string, state uint16) bool {
+	for _, tables := range []map[string][2][4]uint16{
+		registry.PlacementFenceGatesOpen, registry.PlacementFenceGatesPowered,
+	} {
+		table, ok := tables[name]
+		if !ok {
+			continue
+		}
+		for inWall := 0; inWall < 2; inWall++ {
+			for facing := 0; facing < 4; facing++ {
+				if table[inWall][facing] == state {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// mobTrapdoorAt 查找 (x,z) 列上与生物身体重叠的活板门（脚部格往上 height
+// 格），返回坐标、状态与方块名。低于脚部的活板门不在此范围（如果生物正
+// 站在关闭的上半格活板门上，它已经是地面而不是障碍）。
+func (s *Server) mobTrapdoorAt(w *world.World, x, z int, fromY float64, height int) ([3]int, uint16, string, bool) {
+	feet := int(math.Floor(fromY))
+	if height <= 0 {
+		height = 1
+	}
+	for y := feet + height - 1; y >= feet && y >= world.WorldMinY; y-- {
+		state := w.BlockAtNoLoad(x, y, z)
+		if state == world.AirBlock {
+			continue
+		}
+		name, ok := s.blockNameOf(state)
+		if !ok {
+			continue
+		}
+		if _, trapdoor := registry.PlacementTrapdoors[name]; !trapdoor {
+			continue
+		}
+		return [3]int{x, y, z}, state, name, true
+	}
+	return [3]int{}, 0, "", false
+}
+
+// trapdoorIsOpenState 报告活板门状态是否已打开（open=true，含通电打开）。
+// 打开的活板门是竖直板（原版 TrapDoorBlock.getShape 贴在一侧、占满整格
+// 高度），仍然有碰撞，不能像打开的门那样直接穿过。
+func trapdoorIsOpenState(name string, state uint16) bool {
+	for _, tables := range []map[string][2][4]uint16{
+		registry.PlacementTrapdoorsOpen, registry.PlacementTrapdoorsPowered,
+	} {
+		table, ok := tables[name]
+		if !ok {
+			continue
+		}
+		for half := 0; half < 2; half++ {
+			for facing := 0; facing < 4; facing++ {
+				if table[half][facing] == state {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// trapdoorClosedBottom 报告活板门是否关闭且是下半格（板贴在格子底部，
+// 厚 3/16 格，生物可以直接迈过去）。关闭的上半格（贴顶）与打开状态都不
+// 属于这一类。
+func trapdoorClosedBottom(name string, state uint16) bool {
+	for _, tables := range []map[string][2][4]uint16{
+		registry.PlacementTrapdoors, registry.PlacementTrapdoorsClosedPowered,
+	} {
+		table, ok := tables[name]
+		if !ok {
+			continue
+		}
+		for facing := 0; facing < 4; facing++ {
+			if table[0][facing] == state {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// trapdoorSlabHeight 是活板门板的厚度（原版 3/16 格）。
+const trapdoorSlabHeight = 3.0 / 16.0
+
+// mobStepHeight 是生物不用起跳就能迈上的高度（原版 0.6 格台阶高度）。
+const mobStepHeight = 0.6
+
+// mobOpenablePassable 报告门/栅栏门状态是否为“已打开、没有碰撞”。
+// 只处理门与栅栏门：打开的活板门仍然有碰撞（原版 TrapDoorBlock 的碰撞
+// 形状挂在方块顶部半格），因此不能当成可穿过的方块。
+func (s *Server) mobOpenablePassable(name string, state uint16) bool {
+	if _, ok := registry.PlacementDoors[name]; ok {
+		return doorIsOpenState(name, state)
+	}
+	if _, ok := registry.PlacementFenceGates[name]; ok {
+		return fenceGateIsOpenState(name, state)
+	}
+	return false
+}
+
+// mobOpenFenceGate 打开生物路径上的木栅栏门；返回门坐标与是否真的改变了状态。
+// gmcs 策略：能开门的生物同时能打开木栅栏门（1.21.11 的栅栏门没有铁质
+// 变体，注册表只有木质栅栏门，因此不需要像铁门那样排除）。
+// 调用方必须持有 entityMu。
+func (s *Server) mobOpenFenceGate(w *world.World, m *mob, x, z int) ([3]int, bool) {
+	pos, state, name, ok := s.mobFenceGateAt(w, x, z, m.Y)
+	if !ok || fenceGateIsOpenState(name, state) {
+		return [3]int{}, false
+	}
+	if !s.setFenceGateOpen(w, m.Dim, pos, state, true) {
+		return [3]int{}, false
+	}
+	return pos, true
+}
+
+// setFenceGateOpen 直接设置栅栏门开合状态（玩家右键走 toggleFenceGate、
+// 红石走 refreshFenceGate；生物 AI 的开关门也用它）。返回是否真的改变
+// 了状态。
+// 调用方必须持有 entityMu。
+func (s *Server) setFenceGateOpen(w *world.World, dim world.Dimension, pos [3]int, current uint16, opening bool) bool {
+	name, ok := s.blockNameOf(current)
+	if !ok {
+		return false
+	}
+	closed, ok := registry.PlacementFenceGates[name]
+	if !ok {
+		return false
+	}
+	open, ok := registry.PlacementFenceGatesOpen[name]
+	if !ok {
+		return false
+	}
+	from, to := closed, open
+	if !opening {
+		from, to = open, closed
+	}
+	next, found := uint16(0), false
+	for inWall := 0; inWall < 2 && !found; inWall++ {
+		for facing := 0; facing < 4; facing++ {
+			if from[inWall][facing] == current {
+				next, found = to[inWall][facing], true
+				break
+			}
+		}
+	}
+	if !found || !w.SetBlock(pos[0], pos[1], pos[2], next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
+	s.playFenceGateSound(dim, pos, opening)
+	return true
+}
+
+// mobAmphibious 报告该生物是否会游泳穿过水域：原版 Turtle/Frog 使用
+// AmphibiousPathNavigation（水陆通用寻路）。gmcs 的海龟走 aquatic 游动
+// 分支（swimMob），因此地表寻路只需要为青蛙启用涉水网格。
+func mobAmphibious(kind mobKind) bool {
+	return kind == mobFrog
+}
+
+// mobPathGrid 在 SurfacePathGrid 基础上把门/栅栏门/活板门列按通行规则处理：
+// 能开门的生物可以把关闭的木门与木栅栏门当成可通行列（AI 会在走到门口时
+// 打开）；已打开的门对所有生物可通行；关闭的铁门对所有生物不可通行。
+// 活板门按上下通行规则处理：关闭的下半格是迈得过去的薄台阶，关闭的上半格
+// 与打开状态整格阻挡。
+// 两栖生物改用允许涉水的水陆网格，其余地形仍沿用快速地表网格。
 func (s *Server) mobPathGrid(w *world.World, m *mob) world.PathGrid {
 	base := world.SurfacePathGrid(w)
+	if mobAmphibious(m.Kind) {
+		base = world.SurfaceSwimPathGrid(w)
+	}
 	openDoors := mobOpensDoors(m.Kind)
+	height := mobBodyHeight(m.Kind)
+	feetBlock := int(math.Floor(m.Y))
 	return func(x, z int) (int, bool) {
-		// 先检查门：门的上半格会让列顶变成门本身，不能直接用 base。
+		// 先检查门/栅栏门：门的上半格与 1.5 格高的栅栏门会让列顶变成方块
+		// 本身，不能直接用 base。
 		if pos, state, name, ok := s.mobDoorAt(w, x, z, m.Y); ok {
 			if doorIsOpenState(name, state) || (openDoors && !isIronDoorName(name)) {
 				return pos[1], true
 			}
+			return 0, false
+		}
+		if pos, state, name, ok := s.mobFenceGateAt(w, x, z, m.Y); ok {
+			if fenceGateIsOpenState(name, state) || openDoors {
+				return pos[1], true
+			}
+			return 0, false
+		}
+		if pos, state, name, ok := s.mobTrapdoorAt(w, x, z, m.Y, height); ok {
+			if !trapdoorIsOpenState(name, state) && trapdoorClosedBottom(name, state) {
+				top := float64(pos[1]) + trapdoorSlabHeight
+				if top <= float64(feetBlock)+mobStepHeight {
+					// 板顶不高于一个台阶：脚部就是该格底边（整数网格近似）。
+					return pos[1], true
+				}
+			}
+			return 0, false
 		}
 		return base(x, z)
 	}
 }
 
-// mobGround3DGrid 是地面生物的 3D 脚部网格：下方有固体支撑，脚部与头部
-// 为空气。用于地表 A* 失败时尝试洞穴/多层地形。
+// mobPathOpenableGrid 报告列 (x,z) 是否需要开门才能通过：该生物能打开、
+// 且当前处于关闭状态的木门/木栅栏门。与 mobPathGrid 配合，寻路给这类
+// 列追加开门代价（world.PathLimits.OpenableCost），让生物优先选择不用
+// 开门的绕行。
+func (s *Server) mobPathOpenableGrid(w *world.World, m *mob) world.PathOpenable {
+	if !mobOpensDoors(m.Kind) {
+		return nil
+	}
+	return func(x, z int) bool {
+		if _, state, name, ok := s.mobDoorAt(w, x, z, m.Y); ok {
+			return !isIronDoorName(name) && !doorIsOpenState(name, state)
+		}
+		if _, state, name, ok := s.mobFenceGateAt(w, x, z, m.Y); ok {
+			return !fenceGateIsOpenState(name, state)
+		}
+		return false
+	}
+}
+
+// mobSupportingState 报告方块状态能否作为寻路的脚部支撑：碰撞形状中存在
+// 顶面占满整格（1/16 单位的 16×16）的盒。原版 WalkNodeEvaluator 用方块
+// 碰撞形状判断可站立支撑；gmcs 用“顶面满格”近似，因此栅栏/墙/火把这类
+// 顶面不足一格的方块不可站立，台阶与半砖仍然可以。
+func mobSupportingState(state uint16) bool {
+	if state == world.AirBlock || isWaterState(state) || isLavaState(state) {
+		return false
+	}
+	for _, box := range registry.BlockStateShape(state) {
+		if box.X1 == 0 && box.Z1 == 0 && box.X2 == 16 && box.Z2 == 16 {
+			return true
+		}
+	}
+	return false
+}
+
+// mobGround3DGrid 是地面生物的 3D 脚部网格：下方有可站立支撑，脚部到头部
+// 逐格为空气（打开的门/栅栏门没有碰撞，视为空气）。
+// 用于地表 A* 失败时尝试洞穴/多层地形。
 func (s *Server) mobGround3DGrid(w *world.World, kind mobKind) world.Path3DGrid {
+	height := mobBodyHeight(kind)
 	return func(x, y, z int) bool {
 		if y <= world.WorldMinY || y >= world.WorldMinY+world.WorldHeight-1 {
 			return false
 		}
-		below := w.BlockAtNoLoad(x, y-1, z)
-		if below == world.AirBlock || isWaterState(below) || isLavaState(below) {
+		if !mobSupportingState(w.BlockAtNoLoad(x, y-1, z)) {
 			return false
 		}
-		for bodyY := y; bodyY < y+mobBodyHeight(kind); bodyY++ {
-			if !s.isAirState(w.BlockAtNoLoad(x, bodyY, z)) {
-				return false
+		for bodyY := y; bodyY < y+height; bodyY++ {
+			state := w.BlockAtNoLoad(x, bodyY, z)
+			if s.isAirState(state) {
+				continue
 			}
+			// 原版碰撞形状为空的可开合方块同样可以穿过。
+			if name, ok := s.blockNameOf(state); ok && s.mobOpenablePassable(name, state) {
+				continue
+			}
+			return false
 		}
 		return true
 	}
@@ -98,6 +423,8 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 	if m.PathCooldown > 0 {
 		m.PathCooldown--
 	}
+	// 推进上一次次开门后的关门倒计时（离开门或超时把门关回去）。
+	s.advanceMobDoorClose(w, m)
 	// 1) 沿活动路径前进；目标移动超过 2 格或路径走完/失效时丢弃。
 	if m.Path != nil {
 		if math.Abs(m.PathGoalX-targetX) > 2 || math.Abs(m.PathGoalZ-targetZ) > 2 {
@@ -132,7 +459,7 @@ func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, 
 	limits := world.DefaultPathLimits()
 	limits.MaxStepUp += mobJumpBoostLevel(m)
 	m.Path3D = false
-	m.Path = world.FindPath(s.mobPathGrid(w, m), from, goal, limits)
+	m.Path = world.FindPathWithOpenables(s.mobPathGrid(w, m), s.mobPathOpenableGrid(w, m), from, goal, limits)
 	m.PathStep = 0
 	if len(m.Path) == 0 && math.Abs(targetY-m.Y) > 1.5 {
 		// 地表路径失败且目标有明显高度差：尝试洞穴/多层地面 3D 路径。
@@ -192,6 +519,7 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 	if maxY := world.WorldMinY + world.WorldHeight - 2; start > maxY {
 		start = maxY
 	}
+	feetBlock := int(math.Floor(fromY))
 	aboveAir := false
 	aboveKnown := false
 	for y := start; y >= world.WorldMinY; y-- {
@@ -201,15 +529,62 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 			if m.Kind == mobStrider && lava {
 				return float64(y) + 1, true
 			}
+			if water && mobAmphibious(m.Kind) && s.isAirState(w.BlockAtNoLoad(x, y+1, z)) {
+				// 两栖生物贴水面移动：最上层水方块的上一格当作站立面（近似原版
+				// 贴水面游泳；gmcs 的脚部高度只有整数）。必须与
+				// world.SurfaceSwimPathGrid 的水面判定一致，否则寻路会把生物
+				// 引到深水上方、而地面判定落在湖底，使其无法再爬上岸。
+				return float64(y) + 1, true
+			}
 			aboveAir, aboveKnown = state == world.AirBlock, true
 			continue
 		}
-		// 非空气/水/岩浆的方块才可能是门：只在候选上解析方块名（二分）。
+		// 非空气/水/岩浆的方块才可能是门/栅栏门/活板门：只在候选上解析方块名（二分）。
 		if name, ok := s.blockNameOf(state); ok {
-			if _, door := registry.PlacementDoors[name]; door && doorIsOpenState(name, state) {
-				// 打开的门没有碰撞，不能当作可站立地面。
-				aboveAir, aboveKnown = false, true
-				continue
+			_, door := registry.PlacementDoors[name]
+			_, gate := registry.PlacementFenceGates[name]
+			if door || gate {
+				if s.mobOpenablePassable(name, state) {
+					// 打开的门/栅栏门没有碰撞：按“可穿过”处理（等价于其上方为空气）。
+					// 旧实现把 aboveAir 置为 false，门正下方就是地面时整列都会
+					// 找不到可站立面，生物因此无法穿过已打开的门。
+					aboveAir, aboveKnown = true, true
+					continue
+				}
+				if y >= feetBlock {
+					// 关闭的门（含铁门）/栅栏门碰撞形状满格：脚部及以上穿不过去，
+					// 也不能把门顶当成一格台阶踩上去。
+					return 0, false
+				}
+			}
+			if _, trapdoor := registry.PlacementTrapdoors[name]; trapdoor {
+				// 活板门按上下通行规则（原版 TrapDoorBlock.getShape 近似）：
+				//   - 打开：竖直薄板占满整格高度，脚部及以上完全阻挡；
+				//   - 关闭的下半格：厚 3/16 的底板，板顶不高于一个台阶时直接
+				//     踩上去（站立面 = 板顶）；高过台阶时仍是身体高度的障碍；
+				//   - 关闭的上半格（贴顶薄板）：头顶净空不足，交给下面的实心
+				//     方块逻辑（可以站在板上，不能从板下钻过去）。
+				switch {
+				case trapdoorIsOpenState(name, state):
+					if y >= feetBlock {
+						return 0, false
+					}
+				case trapdoorClosedBottom(name, state):
+					top := float64(y) + trapdoorSlabHeight
+					if top <= float64(feetBlock)+mobStepHeight {
+						return top, true
+					}
+					if y >= feetBlock {
+						return 0, false
+					}
+				default:
+					// 关闭的上半格：板贴在格子顶部，身体高度的净空不足，脚部
+					// 及以上直接阻挡；低于脚部时不在此处理（上方逻辑会把
+					// 板顶当成可站立面）。
+					if y >= feetBlock {
+						return 0, false
+					}
+				}
 			}
 		}
 		if !aboveKnown {
@@ -258,19 +633,33 @@ func (s *Server) tryMoveMob(w *world.World, m *mob, newX, newZ float64) bool {
 	return true
 }
 
-// trySideStep 让被挡住的生物随机侧移一步（简单避障，无寻路）。
+// mobSideStepOffsets 是被挡住时的侧移方向（单位：格）。前 4 个轴对齐方向
+// 优先，后 4 个对角方向用于“两侧都被挡住、只有斜前方开放”的角落。
+// 原版生物靠 PathNavigation 每 tick 重新计算绕行路径；gmcs 的移动是离散
+// 网格加高度判定，用侧移近似“绕开障碍”（非原版机制）。
+var mobSideStepOffsets = [8][2]float64{
+	{mobSideStep, 0}, {-mobSideStep, 0}, {0, mobSideStep}, {0, -mobSideStep},
+	{mobSideStep, mobSideStep}, {mobSideStep, -mobSideStep},
+	{-mobSideStep, mobSideStep}, {-mobSideStep, -mobSideStep},
+}
+
+// trySideStep 让被挡住的生物随机侧移一步（简单避障，无寻路）。侧移成功后
+// 丢弃旧路径并清空寻路冷却：原路径的下一节点是相对被挡住的位置算出来的，
+// 继续沿它走会把生物又拉回障碍，清空后下一次 navigateMob 从新位置重算。
 // 调用方必须持有 entityMu。
 func (s *Server) trySideStep(w *world.World, m *mob) bool {
-	offsets := [4][2]float64{
-		{mobSideStep, 0}, {-mobSideStep, 0}, {0, mobSideStep}, {0, -mobSideStep},
-	}
-	start := int(s.nextRandom() % 4)
-	for i := 0; i < len(offsets); i++ {
-		offset := offsets[(start+i)%len(offsets)]
-		if s.tryMoveMob(w, m, m.X+offset[0], m.Z+offset[1]) {
-			m.Yaw = float32(math.Atan2(-offset[0], offset[1]) * 180 / math.Pi)
-			return true
+	start := int(s.nextRandom() % uint64(len(mobSideStepOffsets)))
+	for i := 0; i < len(mobSideStepOffsets); i++ {
+		offset := mobSideStepOffsets[(start+i)%len(mobSideStepOffsets)]
+		if !s.tryMoveMob(w, m, m.X+offset[0], m.Z+offset[1]) {
+			continue
 		}
+		m.Yaw = float32(math.Atan2(-offset[0], offset[1]) * 180 / math.Pi)
+		m.Path = nil
+		m.PathStep = 0
+		m.Path3D = false
+		m.PathCooldown = 0
+		return true
 	}
 	return false
 }
@@ -516,30 +905,31 @@ func playerLooksAtMob(player *session, m *mob) bool {
 		px, py+mobEyeHeight, pz, m.X, m.Y+mobEyeHeight, m.Z)
 }
 
-// trySpawnMob 在随机玩家附近尝试生成一只生物。
-// 与原版一致：敌对生物只在夜晚生成（下界与末地不区分昼夜），被动生物在
-// 白天生成且需要草方块；末地只生成末影人。无光照引擎，因此不区分亮度。
+// trySpawnMob 在随机玩家附近尝试生成一只生物（不限类别）。
+// 正式 tick 走 tickMobSpawning 的类别独立计时；本函数保留给手工驱动与测试。
 func (s *Server) trySpawnMob(players []*session) {
+	s.trySpawnMobCategory(players, mobCategoryCount)
+}
+
+// trySpawnMobCategory 在随机玩家附近尝试生成一只属于 category 的生物；
+// category == mobCategoryCount 表示不限类别。
+//
+// 与原版一致：敌对生物只在夜晚生成（下界与末地不区分昼夜），被动生物在
+// 白天生成且需要草方块；末地只生成末影人。类别上限、per-chunk 密度、模拟
+// 距离与结构专属刷怪分别见 spawn_quota.go 与 structure_spawns.go。
+func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryClass) {
 	if !s.mobsEnabled || !s.config.SpawnMonsters || !s.rules.doMobSpawning.Load() || s.config.MaxMobs <= 0 || len(players) == 0 {
 		return
 	}
-	s.entityMu.Lock()
-	count := 0
-	categories := [mobCategoryCount]int{}
-	for _, m := range s.mobs {
-		count++
-		category := mobCategoryOf(m.Kind)
-		if category < mobCategoryCount {
-			categories[category]++
-		}
-	}
-	s.entityMu.Unlock()
-	if count >= s.config.MaxMobs {
+	player := players[s.nextRandom()%uint64(len(players))]
+	if player == nil {
 		return
 	}
-
-	player := players[s.nextRandom()%uint64(len(players))]
 	dim := player.dimensionID()
+	counts := s.countMobsForSpawn(dim)
+	if counts.total >= s.config.MaxMobs {
+		return
+	}
 	px, py, pz, _, _ := player.playerPosition()
 	angle := float64(s.nextRandom()%6283185) / 1000000
 	// 与原版一致：距玩家 24 格外生成。
@@ -549,8 +939,23 @@ func (s *Server) trySpawnMob(players []*session) {
 	if !s.insideBorder(float64(blockX)+0.5, float64(blockZ)+0.5) {
 		return
 	}
+	// 模拟距离过滤：原版只为玩家模拟距离内的区块挑选生成位置，且要求离
+	// 玩家超过 24 格（见 spawn_quota.go 的 withinMobSpawnDistance）。
+	if !s.withinMobSpawnDistance(dim, float64(blockX)+0.5, float64(blockZ)+0.5, players) {
+		return
+	}
 
 	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	// 结构专属刷怪：结构内的生成列表替换同类别群系列表（见 structure_spawns.go），
+	// 所以命中结构时不再走水域/群系/洞穴分支。区块坐标为方块坐标算术右移 4 位
+	// （负数同样向下取整），与结构识别缓存一致。
+	if site, siteOK := s.structureSpawnSiteAt(dim, blockX>>4, blockZ>>4); siteOK && site.allowsCategory(category) {
+		s.spawnStructureMob(dim, w, site, blockX, int(math.Floor(py)), blockZ, counts, players)
+		return
+	}
 	column, ok := w.ColumnAtLoaded(blockX, blockZ)
 	if !ok || !column.HasTop {
 		return
@@ -558,30 +963,38 @@ func (s *Server) trySpawnMob(players []*session) {
 	// 水域（海洋/河流/湖泊）：生成水生生物（原版鱼群与鱿鱼只在水下生成），
 	// 白天与夜晚都可以。只取水面以下 2 格起、海平面以下的位置。
 	if dim != world.DimensionEnd && dim != world.DimensionNether && isWaterState(column.TopState) {
+		// 水域列只生成水生生物与溺尸；被动/飞行类别的尝试交给陆地与洞穴路径。
+		if category == mobCategoryCreature || category == mobCategoryFlying {
+			return
+		}
 		// 原版溺尸在水下生成；不能把所有水面生成都交给鱼类。
-		if !s.peaceful() && s.nextRandom()%3 == 0 {
-			if _, ok := s.mobTypeIDs[mobDrowned]; ok {
+		if !s.peaceful() && s.nextRandom()%3 == 0 &&
+			(category == mobCategoryCount || category == mobCategoryMonster) {
+			if _, ok := s.mobTypeIDs[mobDrowned]; ok && s.naturalSpawnAllowed(dim, mobDrowned, counts, players) {
 				y := column.TopY - 1
 				if y >= world.WorldMinY && s.spawnLightAllowed(w, dim, blockX, y, blockZ, false) {
-					s.addMob(dim, mobDrowned, float64(blockX)+0.5, float64(y), float64(blockZ)+0.5)
+					s.spawnNaturalMob(dim, mobDrowned, float64(blockX)+0.5, float64(y), float64(blockZ)+0.5)
 					return
 				}
 			}
 		}
 		// 水生生物使用独立配额（原版 water 类生物上限远低于敌对/被动生物），
 		// 避免鱼群占满总上限导致陆地夜间不刷怪。
-		if categories[mobCategoryWater] >= mobCategoryCap(s.config.MaxMobs, mobCategoryWater) {
+		if counts.buckets[mobCategoryWater] >= mobCategoryCap(s.config.MaxMobs, mobCategoryWater) {
 			return
 		}
 		aquatic, aquaticOK := s.pickAquaticKind()
 		if !aquaticOK || column.SolidY+2 >= column.TopY {
 			return // 水太浅，放不下一条鱼
 		}
+		if !s.naturalSpawnAllowed(dim, aquatic, counts, players) {
+			return
+		}
 		y := float64(column.SolidY + 2)
 		if limit := float64(column.TopY) - 1; y > limit {
 			y = limit
 		}
-		s.addMob(dim, aquatic, float64(blockX)+0.5, y, float64(blockZ)+0.5)
+		s.spawnNaturalMob(dim, aquatic, float64(blockX)+0.5, y, float64(blockZ)+0.5)
 		return
 	}
 	if dim != world.DimensionNether {
@@ -594,11 +1007,13 @@ func (s *Server) trySpawnMob(players []*session) {
 	}
 	// 原版洞穴刷怪：主世界敌对生物不依赖地表光照，白天也会在洞穴内生成。
 	// 这里以一半概率优先尝试同一列下方的洞穴空间，失败后再走地表路径。
-	if dim == world.DimensionOverworld && !s.peaceful() && s.nextRandom()%2 == 0 {
-		if caveKind, caveKindOK := s.pickCaveHostileKind(); caveKindOK {
+	if dim == world.DimensionOverworld && !s.peaceful() &&
+		(category == mobCategoryCount || category == mobCategoryMonster) && s.nextRandom()%2 == 0 {
+		if caveKind, caveKindOK := s.pickCaveHostileKind(); caveKindOK &&
+			s.naturalSpawnAllowed(dim, caveKind, counts, players) {
 			if caveY, caveOK := s.caveSpawnFloor(w, blockX, blockZ); caveOK &&
 				s.spawnLightAllowed(w, dim, blockX, caveY, blockZ, false) {
-				s.addMob(dim, caveKind, float64(blockX)+0.5, float64(caveY), float64(blockZ)+0.5)
+				s.spawnNaturalMob(dim, caveKind, float64(blockX)+0.5, float64(caveY), float64(blockZ)+0.5)
 				return
 			}
 		}
@@ -643,8 +1058,12 @@ func (s *Server) trySpawnMob(players []*session) {
 	if !ok {
 		return
 	}
-	if category := mobCategoryOf(kind); category < mobCategoryCount &&
-		categories[category] >= mobCategoryCap(s.config.MaxMobs, category) {
+	// 类别独立计时：本次尝试只允许本配额桶的生物，随后应用类别上限
+	// （配额桶上限 + 原版每类 mobcap 近似，见 naturalSpawnAllowed）。
+	if category != mobCategoryCount && mobCategoryOf(kind) != category {
+		return
+	}
+	if !s.naturalSpawnAllowed(dim, kind, counts, players) {
 		return
 	}
 	// CREATURE 类别仅在适合的地表生成；中立动物也属于该类别。
@@ -677,7 +1096,8 @@ func (s *Server) trySpawnMob(players []*session) {
 		mobVanillaCategoryOf(kind) != vanillaMobMonster) {
 		return
 	}
-	s.addMob(dim, kind, float64(blockX)+0.5, float64(spawnY), float64(blockZ)+0.5)
+	// 最后再过一层 per-chunk 密度上限（spawnNaturalMob 内，见 spawn_quota.go）。
+	s.spawnNaturalMob(dim, kind, float64(blockX)+0.5, float64(spawnY), float64(blockZ)+0.5)
 }
 
 // caveSpawnFloor 在同一区块列中寻找可站立的洞穴地板：
@@ -912,7 +1332,7 @@ var biomeHostileMobs = map[string][]mobKind{
 	"minecraft:stony_shore":              {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:beach":                    {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:snowy_beach":              {mobStray, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
-	"minecraft:pale_garden":              {mobCreaking, mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
+	"minecraft:pale_garden":              {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:mushroom_fields":          {},
 	"minecraft:lush_caves":               {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
 	"minecraft:dripstone_caves":          {mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobSlime},
@@ -1061,10 +1481,12 @@ func (s *Server) pickAquaticKind() (mobKind, bool) {
 }
 
 // isRideableMob 报告该生物是否支持鞍/骑乘。当前用统一的简化骑乘路径：
-// 猪、马、驴、骡、羊驼、商队羊驼、骆驼、骷髅马、僵尸马、炽足兽与快乐恶魂。
+// 猪、马、驴、骡、羊驼、商队羊驼、骆驼、骆驼尸壳、骷髅马、僵尸马、
+// 炽足兽、快乐恶魂、鹦鹉螺与僵尸鹦鹉螺（AbstractNautilus：普通鹦鹉螺
+// 需驯服+鞍，僵尸鹦鹉螺驯服后可无鞍骑乘；CamelHusk 继承 Camel 的双乘客）。
 func isRideableMob(kind mobKind) bool {
 	switch kind {
-	case mobPig, mobHorse, mobDonkey, mobMule, mobLlama, mobTraderLlama, mobCamel, mobSkeletonHorse, mobZombieHorse, mobStrider, mobHappyGhast:
+	case mobPig, mobHorse, mobDonkey, mobMule, mobLlama, mobTraderLlama, mobCamel, mobCamelHusk, mobSkeletonHorse, mobZombieHorse, mobStrider, mobHappyGhast, mobNautilus, mobZombieNautilus:
 		return true
 	default:
 		return false
@@ -1087,20 +1509,23 @@ func isHorseJumpMob(kind mobKind) bool {
 // 的绝对值：24000 tick = 20 分钟）。
 const mobBabyGrowTicks = 24000
 
-// isTamableMob 报告生物是否使用 TamableAnimal flags（猫/狼/鹦鹉）。
+// isTamableMob 报告生物是否使用 TamableAnimal flags（猫/狼/鹦鹉/僵尸鹦鹉螺）。
 // 豹猫不在其中：1.21.11 的 Ocelot 直接继承 Animal，索引 17 是
 // Ocelot.DATA_TRUSTING（Boolean），与 TamableAnimal 的 Byte flags 类型
 // 冲突（见 mobMetadataPackets 的 mobOcelot 分支）。
+// 僵尸鹦鹉螺的 AbstractNautilus 继承 TamableAnimal，索引 17 同样有效；
+// 它没有 FollowOwnerGoal，跟随逻辑在 tickMobs 中单独排除。
 func isTamableMob(kind mobKind) bool {
 	switch kind {
-	case mobWolf, mobCat, mobParrot:
+	case mobWolf, mobCat, mobParrot, mobZombieNautilus:
 		return true
 	default:
 		return false
 	}
 }
 
-// mobTameFoodTag 返回驯服食物标签。
+// mobTameFoodTag 返回驯服食物标签。鹦鹉螺只接受 pufferfish / pufferfish_bucket
+// （minecraft:nautilus_taming_items）；成年且已驯服后才接受完整 nautilus_food。
 func mobTameFoodTag(kind mobKind) string {
 	switch kind {
 	case mobWolf:
@@ -1111,6 +1536,11 @@ func mobTameFoodTag(kind mobKind) string {
 		return "minecraft:ocelot_food"
 	case mobParrot:
 		return "minecraft:parrot_food"
+	case mobNautilus, mobZombieNautilus:
+		// 反编译 AbstractNautilus.isFood：野生成年个体只吃
+		// minecraft:nautilus_taming_items（河豚/河豚桶），驯服后改吃
+		// minecraft:nautilus_food。gmcs 的驯服分支只需要前者。
+		return "minecraft:nautilus_taming_items"
 	default:
 		return ""
 	}
@@ -1165,6 +1595,58 @@ func catGiftReady(m *mob, owner *session) bool {
 	}
 	ownerX, _, ownerZ, _, _ := owner.playerPosition()
 	return math.Hypot(ownerX-m.X, ownerZ-m.Z) <= mobCatGiftOwnerRange
+}
+
+// 猫项圈元数据。
+//
+// 1.21.11 的父类链在 Entity 0–7、LivingEntity 8–14、Mob 15、AgeableMob 16
+// 之后由 TamableAnimal 注册 flags（17）与 Owner 引用（18）；Cat 再依次注册
+// DATA_VARIANT_ID（19）、IS_LYING（20）、RELAX_STATE_ONE（21）、
+// DATA_COLLAR_COLOR（22）。服务端 jar 中 DATA_COLLAR_COLOR 是
+// EntityDataSerializers.INT（VarInt，协议 ID 1），不是 DYE_COLOR。
+// 默认值来自 Cat.defineSynchedData：DyeColor.RED（序号 14）。
+const (
+	catCollarMetadataIndex uint8 = 22
+	catCollarDefaultColor  uint8 = 14
+)
+
+// catCollarDyeColors 是染料物品名到 DyeColor 序号的映射。顺序与原版
+// DyeColor 一致：white=0、orange=1 … red=14、black=15。只接受 *_dye
+// 物品；其它可染色物品（如羊毛）不改变项圈颜色。
+var catCollarDyeColors = map[string]uint8{
+	"minecraft:white_dye":      0,
+	"minecraft:orange_dye":     1,
+	"minecraft:magenta_dye":    2,
+	"minecraft:light_blue_dye": 3,
+	"minecraft:yellow_dye":     4,
+	"minecraft:lime_dye":       5,
+	"minecraft:pink_dye":       6,
+	"minecraft:gray_dye":       7,
+	"minecraft:light_gray_dye": 8,
+	"minecraft:cyan_dye":       9,
+	"minecraft:purple_dye":     10,
+	"minecraft:blue_dye":       11,
+	"minecraft:brown_dye":      12,
+	"minecraft:green_dye":      13,
+	"minecraft:red_dye":        14,
+	"minecraft:black_dye":      15,
+}
+
+// catCollarColorForStack 返回染料对应的 DyeColor 序号；非染料返回 false。
+func catCollarColorForStack(stack item.Stack) (uint8, bool) {
+	name, ok := registry.ItemName(stack.ItemID)
+	if !ok {
+		return 0, false
+	}
+	color, ok := catCollarDyeColors[name]
+	return color, ok
+}
+
+// catCollarMetadata 编码猫 DATA_COLLAR_COLOR 的 Set Entity Data 包。
+// 1.21.11 该字段是 EntityDataSerializers.INT（VarInt），负载为 DyeColor
+// 枚举序号；复用 protocol 的 VarInt 元数据编码器。
+func catCollarMetadata(id int32, color uint8) []byte {
+	return protocol.EncodeEntityMetadataVarInt(id, catCollarMetadataIndex, int32(color))
 }
 
 // villagerProfessionRegistryNames 把 gmcs 的内部职业编号映射到原版
@@ -1292,6 +1774,35 @@ func frogVariantMetadata(id int32, variant uint8) []byte {
 	return protocol.EncodeEntityMetadataFrogVariant(id, protocol.EntityMetadataFrogVariantIndex, registryID)
 }
 
+// nautilusDashMetadataIndex 是 1.21.11 AbstractNautilus.DASH 的同步元数据
+// 索引：Mob 15、AgeableMob 16、TamableAnimal DATA_FLAGS_ID 17 与
+// DATA_OWNERUUID_ID 18 之后，AbstractNautilus 注册的第一个字段为 19
+// （Boolean）。
+const nautilusDashMetadataIndex uint8 = 19
+
+// nautilusDashMetadata 返回鹦鹉螺冲刺动画状态（AbstractNautilus.DASH）。
+func nautilusDashMetadata(id int32, dashing bool) []byte {
+	return protocol.EncodeEntityMetadataBool(id, nautilusDashMetadataIndex, dashing)
+}
+
+// nautilusSaddleEquipmentSlot 是 EquipmentSlot.SADDLE 的协议槽位编号（0–6
+// 之外的第七个装备槽）。
+const nautilusSaddleEquipmentSlot byte = 7
+
+// nautilusSaddleEquipmentPacket 返回鹦鹉螺鞍的 Set Equipment 包。原版把鞍
+// 存在 SADDLE 装备槽，客户端据此渲染鞍模型；gmcs 的 m.Saddle 布尔值只是
+// 服务端状态，跟踪玩家需要这个槽位数据。
+func nautilusSaddleEquipmentPacket(id int32) []byte {
+	saddle, err := item.FromName("minecraft:saddle", 1)
+	if err != nil {
+		return nil
+	}
+	return protocol.EncodeSetEquipment(id, []protocol.EquipmentSlotEntry{{
+		Slot: nautilusSaddleEquipmentSlot,
+		Data: saddle.AppendSlot(nil),
+	}})
+}
+
 // pigSaddleMetadata 返回猪鞍的 Set Entity Data 包（Saddle 为 VarInt 0/1）。
 func pigSaddleMetadata(id int32, saddled bool) []byte {
 	value := int32(0)
@@ -1299,12 +1810,6 @@ func pigSaddleMetadata(id int32, saddled bool) []byte {
 		value = 1
 	}
 	return protocol.EncodeEntityMetadataVarInt(id, protocol.EntityMetadataPigSaddleIndex, value)
-}
-
-// happyGhastHarnessMetadata 返回快乐恶魂挽具同步包。原版 HappyGhast 的
-// DATA_HARNESS 是布尔元数据索引 17（反编译 cwk.cJ）。
-func happyGhastHarnessMetadata(id int32, harnessed bool) []byte {
-	return protocol.EncodeEntityMetadataBool(id, 17, harnessed)
 }
 
 // camelDashMetadataIndex 是 1.21.11 Camel.DASH 的同步元数据索引；
@@ -1398,6 +1903,311 @@ func (s *Server) tickBat(m *mob, w *world.World, nearestPlayerDistanceSq float64
 	return moved
 }
 
+// entityMetadataRaiderCaptainIndex 是 1.21.11 Raider.DATA_IS_CAPTAIN_ID 的
+// 元数据索引：Entity 字段 0–7、LivingEntity 8–14、Mob flags 15 之后，
+// Raider 的第一个同步字段为 16（Boolean）。巡逻队/袭击波次的队长通过该
+// 字段告知客户端队长状态；迟到跟踪的玩家由 mobMetadataPackets 补发。
+const entityMetadataRaiderCaptainIndex uint8 = 16
+
+// mobRaiderKind 报告该生物是否属于原版 Raider 类（witch 也是 Raider 子类）。
+func mobRaiderKind(kind mobKind) bool {
+	switch kind {
+	case mobPillager, mobVindicator, mobEvoker, mobIllusioner, mobRavager, mobWitch:
+		return true
+	}
+	return false
+}
+
+// 1.21.11 ArmorStand 元数据：LivingEntity 字段 0–14 之后，ArmorStand
+// 按静态字段声明顺序注册 ClientFlags(15) 与六个 Rotations(16–21)。
+const (
+	armorStandMetadataClientFlagsIndex  uint8 = 15
+	armorStandMetadataHeadPoseIndex     uint8 = 16
+	armorStandMetadataBodyPoseIndex     uint8 = 17
+	armorStandMetadataLeftArmPoseIndex  uint8 = 18
+	armorStandMetadataRightArmPoseIndex uint8 = 19
+	armorStandMetadataLeftLegPoseIndex  uint8 = 20
+	armorStandMetadataRightLegPoseIndex uint8 = 21
+	// EntityDataSerializers.ROTATIONS 的协议 ID（见 aly.<clinit> 注册顺序）。
+	armorStandMetadataRotationsType int32 = 9
+)
+
+// ArmorStand.DATA_CLIENT_FLAGS 位定义。
+const (
+	armorStandFlagSmall       byte = 1 << 0
+	armorStandFlagShowArms    byte = 1 << 2
+	armorStandFlagNoBasePlate byte = 1 << 3
+	armorStandFlagMarker      byte = 1 << 4
+)
+
+// 实体共享 flags 的 bit5 表示隐身（Entity.setInvisible）；ArmorStand
+// 用独立字段保存 NBT Invisible，并在这里同步（与 entity_metadata.go 的
+// entitySharedFlagInvisible 同一概念）。
+const armorStandSharedInvisibleFlag byte = entitySharedFlagInvisible
+
+// ArmorStand.DEFAULT_*_POSE 的顺序：Head、Body、LeftArm、RightArm、
+// LeftLeg、RightLeg（反编译 cyy.<clinit>）。
+const (
+	armorStandPoseHead = iota
+	armorStandPoseBody
+	armorStandPoseLeftArm
+	armorStandPoseRightArm
+	armorStandPoseLeftLeg
+	armorStandPoseRightLeg
+	armorStandPoseCount
+)
+
+// armorStandDefaultPose 返回 1.21.11 ArmorStand 的默认姿态。
+func armorStandDefaultPose() [6][3]float32 {
+	return [6][3]float32{
+		armorStandPoseHead:     {0, 0, 0},
+		armorStandPoseBody:     {0, 0, 0},
+		armorStandPoseLeftArm:  {-10, 0, -10},
+		armorStandPoseRightArm: {-15, 0, 10},
+		armorStandPoseLeftLeg:  {-1, 0, -1},
+		armorStandPoseRightLeg: {1, 0, 1},
+	}
+}
+
+// armorStandSharedFlags 返回实体共享 flags 中与 ArmorStand 相关的位。
+func armorStandSharedFlags(m *mob) byte {
+	flags := mobSharedFlags(m)
+	if m.ArmorStandInvisible {
+		flags |= armorStandSharedInvisibleFlag
+	}
+	return flags
+}
+
+// encodeArmorStandPoseMetadata 编码 Rotations 元数据（类型 9，三个 float）。
+func encodeArmorStandPoseMetadata(id int32, index uint8, rotation [3]float32) []byte {
+	packet := protocol.AppendVarInt(nil, int32(protocol.PlayPacketIDEntityMetadata))
+	packet = protocol.AppendVarInt(packet, id)
+	packet = append(packet, index)
+	packet = protocol.AppendVarInt(packet, armorStandMetadataRotationsType)
+	for _, value := range rotation {
+		packet = protocol.AppendFloat32(packet, value)
+	}
+	return append(packet, 0xFF)
+}
+
+// armorStandStateMetadataPackets 返回 ArmorStand 自身的 flags 与姿态元数据。
+func armorStandStateMetadataPackets(m *mob) [][]byte {
+	if m == nil || m.Kind != mobArmorStand {
+		return nil
+	}
+	packets := make([][]byte, 0, 7)
+	packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, armorStandMetadataClientFlagsIndex, m.ArmorStandFlags))
+	for index := 0; index < armorStandPoseCount; index++ {
+		packets = append(packets, encodeArmorStandPoseMetadata(
+			m.ID, armorStandMetadataHeadPoseIndex+uint8(index), m.ArmorStandPose[index]))
+	}
+	return packets
+}
+
+// armorStandSoundPacket 返回以盔甲架为声源的实体音效包；注册表缺失时返回 nil。
+func armorStandSoundPacket(m *mob, name string, volume float32) []byte {
+	id, ok := registry.StaticEntryID("minecraft:sound_event", name)
+	if !ok {
+		return nil
+	}
+	return protocol.EncodeEntitySoundEffect(id, protocol.SoundCategoryNeutral, m.ID, volume, 1, 0)
+}
+
+// armorStandWobbleLocked 播放 ArmorStand 的晃动事件与受击音效，并记录
+// 本次命中时间；5 tick 内的重复攻击不再破坏盔甲架。
+func (s *Server) armorStandWobbleLocked(m *mob) [][]byte {
+	m.ArmorStandLastHit = s.worldAge.Load()
+	packets := [][]byte{protocol.EncodeEntityEvent(m.ID, 32)}
+	if sound := armorStandSoundPacket(m, "minecraft:entity.armor_stand.hit", 1); sound != nil {
+		packets = append(packets, sound)
+	}
+	return packets
+}
+
+// breakArmorStandLocked 按 ArmorStand.hurtServer 的破坏分支把盔甲架标记为
+// 死亡：dropStandItem 对应 brokenByPlayer 的盔甲架物品，dropEquipment 对应
+// brokenByAnything 的 dropEquipment。伤害不经过生命值路径。
+// 调用方必须持有 entityMu。
+func (s *Server) breakArmorStandLocked(m *mob, dropStandItem, dropEquipment bool) [][]byte {
+	if m == nil || m.Kind != mobArmorStand || m.Dead {
+		return nil
+	}
+	m.Dead = true
+	m.DeadTicks = 0
+	m.ArmorStandLastHit = s.worldAge.Load()
+	m.ArmorStandDropStandItem = dropStandItem
+	m.ArmorStandItemDropped = false
+	m.EquipmentDropped = !dropEquipment
+	packets := [][]byte{protocol.EncodeEntityEvent(m.ID, protocol.EntityEventDeath)}
+	if sound := armorStandSoundPacket(m, "minecraft:entity.armor_stand.break", 1); sound != nil {
+		packets = append(packets, sound)
+	}
+	return packets
+}
+
+// armorStandCauseDamageLocked 对应 ArmorStand.causeDamage：伤害把生命值降到
+// 0.5 或以下时按玩家破坏处理，否则只扣生命值。
+func (s *Server) armorStandCauseDamageLocked(m *mob, amount float32, packets *[][]byte) bool {
+	if m == nil || amount <= 0 || m.Dead {
+		return true
+	}
+	if m.Health-amount <= 0.5 {
+		*packets = append(*packets, s.breakArmorStandLocked(m, true, true)...)
+		return true
+	}
+	m.Health -= amount
+	return true
+}
+
+// absorbArmorStandDamageLocked 实现 ArmorStand.hurtServer 的伤害标签规则。
+// 返回 true 表示伤害已被吸收，damageMobFrom 不再扣减生命值。
+// 调用方必须持有 entityMu。
+func (s *Server) absorbArmorStandDamageLocked(m *mob, damage float32, damageTypeID int32, packets *[][]byte) bool {
+	if m == nil || m.Kind != mobArmorStand {
+		return false
+	}
+	// ArmorStand 不使用生物受击无敌帧；重复命中由 ArmorStandLastHit 控制。
+	m.HurtCooldown = 0
+	if m.Dead || m.ArmorStandInvisible || m.ArmorStandFlags&armorStandFlagMarker != 0 {
+		return true
+	}
+	if registry.DamageTypeInTag("minecraft:bypasses_invulnerability", damageTypeID) {
+		*packets = append(*packets, s.breakArmorStandLocked(m, false, false)...)
+		return true
+	}
+	if registry.DamageTypeInTag("minecraft:is_explosion", damageTypeID) {
+		// 爆炸走 brokenByAnything：掉装备，但不掉盔甲架物品。
+		*packets = append(*packets, s.breakArmorStandLocked(m, false, true)...)
+		return true
+	}
+	if registry.DamageTypeInTag("minecraft:ignites_armor_stands", damageTypeID) {
+		if m.FireTicks > 0 {
+			return s.armorStandCauseDamageLocked(m, 0.15, packets)
+		}
+		m.FireTicks = 5
+		return true
+	}
+	if registry.DamageTypeInTag("minecraft:burns_armor_stands", damageTypeID) && m.Health > 0.5 {
+		return s.armorStandCauseDamageLocked(m, 4, packets)
+	}
+	canBreak := registry.DamageTypeInTag("minecraft:can_break_armor_stand", damageTypeID)
+	alwaysKills := registry.DamageTypeInTag("minecraft:always_kills_armor_stands", damageTypeID)
+	if !canBreak && !alwaysKills {
+		// 摔落、溺水、生物近战等普通伤害对盔甲架无效。
+		return true
+	}
+	if !alwaysKills && m.ArmorStandLastHit != 0 && s.worldAge.Load()-m.ArmorStandLastHit <= 5 {
+		*packets = append(*packets, s.armorStandWobbleLocked(m)...)
+		return true
+	}
+	*packets = append(*packets, s.breakArmorStandLocked(m, true, true)...)
+	return true
+}
+
+// armorStandSlotDisabled 对应 ArmorStand.isDisabled：bit0–6 禁止交互，
+// 且未显示手臂时主手/副手槽不可交互。
+func armorStandSlotDisabled(m *mob, slot int) bool {
+	if m == nil {
+		return true
+	}
+	if m.ArmorStandDisabledSlots&(int32(1)<<uint(slot)) != 0 {
+		return true
+	}
+	return (slot == protocol.EquipmentMainHand || slot == protocol.EquipmentOffHand) &&
+		m.ArmorStandFlags&armorStandFlagShowArms == 0
+}
+
+// armorStandTakeDisabled / armorStandPutDisabled 对应 swapItem 的
+// DISABLE_TAKING_OFFSET(8) 与 DISABLE_PUTTING_OFFSET(16) 检查。
+func armorStandTakeDisabled(m *mob, slot int) bool {
+	return m != nil && m.ArmorStandDisabledSlots&(int32(1)<<uint(slot+8)) != 0
+}
+
+func armorStandPutDisabled(m *mob, slot int) bool {
+	return m != nil && m.ArmorStandDisabledSlots&(int32(1)<<uint(slot+16)) != 0
+}
+
+// armorStandSlotForEquippablePart 把 minecraft:equippable 组件的槽位名映射
+// 到协议装备槽；offhand 是 1.21.11 盾牌的装备槽。
+func armorStandSlotForEquippablePart(part string) (int, bool) {
+	switch part {
+	case "head":
+		return protocol.EquipmentHead, true
+	case "chest":
+		return protocol.EquipmentChest, true
+	case "legs":
+		return protocol.EquipmentLegs, true
+	case "feet":
+		return protocol.EquipmentFeet, true
+	case "offhand":
+		return protocol.EquipmentOffHand, true
+	}
+	return 0, false
+}
+
+// armorStandEquipmentSlotForItem 对应 LivingEntity.getEquipmentSlotForItem：
+// 物品有可用的 equippable 槽位时使用该槽，否则放入主手。
+func armorStandEquipmentSlotForItem(m *mob, stack item.Stack) int {
+	if part := registry.PlayerEquippableSlot(stack.ItemID); part != "" {
+		if slot, ok := armorStandSlotForEquippablePart(part); ok && !armorStandSlotDisabled(m, slot) {
+			return slot
+		}
+	}
+	return protocol.EquipmentMainHand
+}
+
+// armorStandClickedSlot 对应 ArmorStand.getClickedSlot：按点击高度从下到上
+// 选择实际有物品的槽位，最后回退到有物品的手部槽。
+func armorStandClickedSlot(m *mob, hitY float64) int {
+	scale := 1.0
+	if m.ArmorStandFlags&armorStandFlagSmall != 0 {
+		scale = 0.5
+	}
+	y := (hitY - m.Y) / scale
+	hasItem := func(slot int) bool { return !m.Equipment[slot].IsEmpty() }
+	if y >= 0.1 {
+		limit := 0.45
+		if scale == 0.5 {
+			limit = 0.8
+		}
+		if y < 0.1+limit && hasItem(protocol.EquipmentFeet) {
+			return protocol.EquipmentFeet
+		}
+	}
+	low := 0.0
+	if scale == 0.5 {
+		low = 0.3
+	}
+	if y >= 0.9+low {
+		limit := 0.7
+		if scale == 0.5 {
+			limit = 1.0
+		}
+		if y < 0.9+low+limit && hasItem(protocol.EquipmentChest) {
+			return protocol.EquipmentChest
+		}
+	}
+	if y >= 0.4 {
+		limit := 0.8
+		if scale == 0.5 {
+			limit = 1.0
+		}
+		if y < 0.4+limit && hasItem(protocol.EquipmentLegs) {
+			return protocol.EquipmentLegs
+		}
+	}
+	if y >= 1.6 && hasItem(protocol.EquipmentHead) {
+		return protocol.EquipmentHead
+	}
+	if hasItem(protocol.EquipmentMainHand) {
+		return protocol.EquipmentMainHand
+	}
+	if hasItem(protocol.EquipmentOffHand) {
+		return protocol.EquipmentOffHand
+	}
+	return protocol.EquipmentMainHand
+}
+
 // mobMetadataPackets 返回生成/跟踪时补发的实体元数据（着火标志、幼年标记、
 // 种类特有状态与猪鞍）。
 func mobMetadataPackets(m *mob) [][]byte {
@@ -1411,18 +2221,19 @@ func mobMetadataPackets(m *mob) [][]byte {
 				protocol.AppendNBTString(nil, m.CustomName)),
 			protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCustomNameVisibleIndex, m.CustomNameVisible))
 	}
-	var sharedFlags byte
-	if m.FireTicks > 0 {
-		sharedFlags |= 1
-	}
-	if m.Glowing {
-		sharedFlags |= 0x40
+	sharedFlags := mobSharedFlags(m)
+	if m.Kind == mobArmorStand && m.ArmorStandInvisible {
+		sharedFlags |= armorStandSharedInvisibleFlag
 	}
 	if sharedFlags != 0 {
-		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 0, sharedFlags))
+		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, sharedFlags))
 	}
 	if mobKinds[m.Kind].ageable {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, m.Baby))
+	}
+	if m.RaidCaptain && mobRaiderKind(m.Kind) {
+		packets = append(packets, protocol.EncodeEntityMetadataBool(
+			m.ID, entityMetadataRaiderCaptainIndex, true))
 	}
 	if m.Kind == mobVillager {
 		// 生成与新玩家开始跟踪时都要带上当前职业/等级，否则客户端会按
@@ -1463,9 +2274,6 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if m.Kind == mobPig && m.Saddle {
 		packets = append(packets, pigSaddleMetadata(m.ID, true))
 	}
-	if m.Kind == mobHappyGhast && m.Saddle {
-		packets = append(packets, happyGhastHarnessMetadata(m.ID, true))
-	}
 	if m.Kind == mobStrider && m.StriderCold {
 		packets = append(packets, striderSuffocatingMetadata(m.ID, true))
 	}
@@ -1473,7 +2281,7 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(
 			m.ID, protocol.EntityMetadataChestedHorseChestIndex, true))
 	}
-	if m.Kind == mobCamel && m.CamelDashing {
+	if (m.Kind == mobCamel || m.Kind == mobCamelHusk) && m.CamelDashing {
 		packets = append(packets, camelDashMetadata(m.ID, true))
 	}
 	if m.Kind == mobBat && m.BatResting {
@@ -1492,7 +2300,7 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(
 			m.ID, protocol.EntityMetadataOcelotTrustingIndex, m.Trusting))
 	}
-	if isTamableMob(m.Kind) {
+	if isTamableMob(m.Kind) || m.Kind == mobNautilus {
 		var flags byte
 		if m.Sitting {
 			flags |= 1
@@ -1502,6 +2310,25 @@ func mobMetadataPackets(m *mob) [][]byte {
 		}
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataTamableFlagsIndex, flags))
 	}
+	if m.Kind == mobNautilus {
+		// AbstractNautilus.DASH 是 TamableAnimal flags(17) 之后的第一个字段，
+		// 索引 18；迟到跟踪的骑手/观察者需要当前冲刺动画状态。
+		if m.NautilusDashing {
+			packets = append(packets, nautilusDashMetadata(m.ID, true))
+		}
+		if m.Saddle {
+			// EquipmentSlot.SADDLE 的协议槽位是 7；mobEquipmentPacket 只覆盖
+			// 0–6，所以鞍单独发一个 Set Equipment 包。
+			if packet := nautilusSaddleEquipmentPacket(m.ID); packet != nil {
+				packets = append(packets, packet)
+			}
+		}
+	}
+	if m.Kind == mobCat {
+		// 生成与迟到跟踪都必须带上当前项圈颜色，否则客户端会按默认红色
+		// 渲染，染料改色后新进入视野的玩家也看不到新颜色。
+		packets = append(packets, catCollarMetadata(m.ID, m.CatCollarColor))
+	}
 	if equipment := mobEquipmentPacket(m); equipment != nil {
 		packets = append(packets, equipment)
 	}
@@ -1510,6 +2337,11 @@ func mobMetadataPackets(m *mob) [][]byte {
 	}
 	if m.Kind == mobAllay && m.AllayDancing {
 		packets = append(packets, allayDancingMetadata(m.ID, true))
+	}
+	if m.Kind == mobAllay && !m.AllayHeld.IsEmpty() {
+		// 迟到跟踪/生成时让客户端看到 Allay 主手携带的物品（AllayHeld 与
+		// 通用 Equipment 分离，mobEquipmentPacket 不会包含它）。
+		packets = append(packets, allayHeldEquipmentMetadata(m))
 	}
 	if m.Kind == mobParrot && m.ParrotDancing {
 		packets = append(packets, parrotDancingMetadata(m.ID, true))
@@ -1533,10 +2365,15 @@ func mobMetadataPackets(m *mob) [][]byte {
 				m.ID, protocol.EntityMetadataPandaEatCounterIndex, int32(m.PandaEatTicks)))
 		}
 	}
+	if m.Kind == mobArmorStand {
+		packets = append(packets, armorStandStateMetadataPackets(m)...)
+	}
 	if m.Kind == mobMannequin {
+		// 索引 16 是 Avatar.DATA_PLAYER_MODE_CUSTOMISATION 的可见层掩码
+		// （不是 hidden_layers 列表）；0x7F 表示七个模型层全部显示。
 		packets = append(packets,
 			protocol.EncodeEntityMetadataHumanoidArm(m.ID, protocol.EntityMetadataPlayerMainHandIndex, int32(m.MannequinMainHand)),
-			protocol.EncodeEntityMetadataByte(m.ID, 16, m.MannequinHiddenLayers),
+			protocol.EncodeEntityMetadataByte(m.ID, 16, m.MannequinLayers),
 			protocol.EncodeEntityMetadataBool(m.ID, 18, m.MannequinImmovable),
 			protocol.EncodeEntityMetadataPose(m.ID, protocol.EntityMetadataPoseIndex, int32(m.MannequinPose)),
 			protocol.EncodeEntityMetadataProfile(m.ID, 17, mannequinProfilePayload(m)),
@@ -1546,7 +2383,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 			rawDescription := strings.TrimSpace(m.MannequinDescription)
 			if rawDescription == "entity.minecraft.mannequin.label" {
 				description = protocol.AppendNBTTranslatable(nil, rawDescription)
-			} else if strings.HasPrefix(rawDescription, "{") {
+			} else if strings.HasPrefix(rawDescription, "{") || strings.HasPrefix(rawDescription, "[") {
+				// 1.21.11 description 是 Component codec：JSON 对象与 JSON
+				// 数组都是合法组件，数组会编码成 extra 列表。
 				if component, err := encodeTellrawComponent(m.MannequinDescription); err == nil {
 					description = component
 				}
@@ -1716,24 +2555,50 @@ func (s *Server) tickArmadillo(m *mob, targets []mobTargetPlayer) []pendingPacke
 	return packets
 }
 
-// mannequinProfilePayload 编码 ResolvableProfile 的 name/id/properties
-// 三个字段。属性列表的顺序与 entries 中保存的保持一致。
+// mannequinProfilePayload 编码 ResolvableProfile 的 StreamCodec：
+//
+//	either(GAME_PROFILE, Partial.STREAM_CODEC) + PlayerSkin.Patch.STREAM_CODEC
+//
+// name 与 id 同时存在时使用完整 GameProfile（bool=true + UUID + name +
+// properties）；只有 name 或 id、或只有 properties 时使用 Partial
+// （bool=false + optional name + optional UUID + properties）。最后的
+// PlayerSkin.Patch 在本实现中恒为空，四个 optional 字段各写一个 false。
+// 属性列表顺序与 entries 中保存的一致。
 func mannequinProfilePayload(m *mob) []byte {
-	var payload []byte
-	hasName := m != nil && m.MannequinProfileName != "" && len(m.MannequinProfileName) <= 16
-	payload = protocol.AppendBool(payload, hasName)
-	if hasName {
-		payload = protocol.AppendString(payload, m.MannequinProfileName)
-	}
-	hasUUID := m != nil && m.MannequinProfileUUID != ([16]byte{})
-	payload = protocol.AppendBool(payload, hasUUID)
-	if hasUUID {
-		payload = append(payload, m.MannequinProfileUUID[:]...)
-	}
-	properties := []profileProperty(nil)
+	name := ""
+	var uuid [16]byte
+	var properties []profileProperty
 	if m != nil {
+		if len(m.MannequinProfileName) <= 16 {
+			name = m.MannequinProfileName
+		}
+		uuid = m.MannequinProfileUUID
 		properties = sanitizeProfileProperties(m.mannequinProfileProperties())
 	}
+	fullProfile := name != "" && uuid != ([16]byte{})
+	payload := protocol.AppendBool(nil, fullProfile)
+	if fullProfile {
+		payload = append(payload, uuid[:]...)
+		payload = protocol.AppendString(payload, name)
+	} else {
+		payload = protocol.AppendBool(payload, name != "")
+		if name != "" {
+			payload = protocol.AppendString(payload, name)
+		}
+		hasUUID := uuid != ([16]byte{})
+		payload = protocol.AppendBool(payload, hasUUID)
+		if hasUUID {
+			payload = append(payload, uuid[:]...)
+		}
+	}
+	payload = appendMannequinProfileProperties(payload, properties)
+	// PlayerSkin.Patch 的 body/cape/elytra/model 全部 absent。
+	return append(payload, 0, 0, 0, 0)
+}
+
+// appendMannequinProfileProperties 编码 GAME_PROFILE_PROPERTIES：数量 +
+// 每项的 name/value/optional signature。
+func appendMannequinProfileProperties(payload []byte, properties []profileProperty) []byte {
 	payload = protocol.AppendVarInt(payload, int32(len(properties)))
 	for _, property := range properties {
 		payload = protocol.AppendString(payload, property.Name)
@@ -1862,8 +2727,16 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		// 方块内移动判定（甜浆果丛）以上一 tick 位置为基准，生成时先写入。
 		PrevX: x,
 		PrevZ: z,
+		// 新建鸣骇者已经由 addMob 末尾尝试绑定心脏；从 entities.json 恢复的
+		// 实体不会经过这里，保持默认 false 以便按 persisted 心脏方块重建绑定。
+		CreakingSpawnChecked: kind == mobCreaking,
 	}
 	m.HorseJumpStrength = s.rollHorseJumpStrength(kind)
+	if zombieFamily(kind) {
+		// Zombie.randomizeReinforcementsChance：生成时把
+		// spawn_reinforcements 属性随机为 0–0.1。
+		m.ReinforcementChance = s.nextRandomFloat24() * 0.1
+	}
 	if kind == mobCopperGolem {
 		// -1 对应原版 next_weather_age 的未排程哨兵，首次 tick 才写入
 		// 504000–552000 tick 的随机氧化时刻。
@@ -1893,14 +2766,25 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 			m.PandaHiddenVariant = pandaGeneFromRoll(s.nextRandom())
 		}
 	}
+	if kind == mobArmorStand {
+		// ArmorStand.defineSynchedData 的默认客户端 flags 为 0，六个姿态
+		// 使用 DEFAULT_*_POSE（左右臂/腿不是零旋转）。
+		m.ArmorStandPose = armorStandDefaultPose()
+	}
 	if kind == mobMannequin {
-		// Mannequin.defineSynchedData 默认隐藏所有模型层、右手与描述组件。
-		m.MannequinHiddenLayers = 0x7F
+		// Mannequin.defineSynchedData 把 Avatar.DATA_PLAYER_MODE_CUSTOMISATION
+		// 初始化为 ALL_LAYERS（0x7F，全部可见），主手默认右手，描述默认
+		// 为官方翻译键。
+		m.MannequinLayers = 0x7F
 		m.MannequinMainHand = 1
 		m.MannequinDescription = "entity.minecraft.mannequin.label"
 	}
 	if kind == mobVex {
 		m.LifeTicks = 1200 // 原版 Vex 召唤后约 60 秒消失
+	}
+	if kind == mobCat {
+		// 原版 Cat.defineSynchedData 默认项圈颜色为红色。
+		m.CatCollarColor = catCollarDefaultColor
 	}
 	if kind == mobLlama || kind == mobTraderLlama {
 		// 原版 Llama.finalizeSpawn 在生成时随机强度 1–5，库存列数
@@ -1931,6 +2815,12 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 	if forceBaby || (stats.ageable && s.nextRandom()%20 == 0) {
 		m.Baby = true
 		m.AgeTicks = mobBabyGrowTicks
+	}
+	if kind == mobZombieNautilus {
+		// ZombieNautilus.isBaby() 恒为 false，getBreedOffspring 返回 null；
+		// 即使强制幼年路径也不会生成幼年僵尸鹦鹉螺。
+		m.Baby = false
+		m.AgeTicks = 0
 	}
 	// 特殊状态必须在构建生成包之前写入；同时刷新受伤传送基准，
 	// 避免恢复后的第一帧被误判为“上一帧之后受伤”。
@@ -2081,9 +2971,8 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if s.tryAttackInteraction(player, targetID) {
 		return
 	}
-	if s.tryAttackMannequin(player, targetID) {
-		return
-	}
+	// Mannequin 继承 Avatar → LivingEntity（不是 ArmorStand），没有覆写
+	// hurtServer；攻击必须进入下面的生命/死亡/掉落路径，而不是被吞掉。
 	if s.tryAttackItemFrame(player, targetID) {
 		return
 	}
@@ -2134,16 +3023,58 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 		s.entityMu.Unlock()
 		return
 	}
+	// 原版 Allay.hurtServer 对 liked_player 的伤害直接返回 false：不扣血、
+	// 不触发受击动画/无敌帧。只覆盖玩家近战路径；投掷物路径仍按箭矢结算。
+	if m.Kind == mobAllay && allayIsLikedPlayer(m, player) {
+		s.entityMu.Unlock()
+		return
+	}
+	if m.Kind == mobArmorStand {
+		// ArmorStand.hurtServer 不走生命值路径：can_break_armor_stand 来源
+		// 首次命中即破坏，5 tick 内的重复命中只晃动；创造模式直接移除且
+		// 不掉落。隐形或 Marker 盔甲架免疫。
+		player.lastAttackEntityID.Store(m.ID)
+		player.lastAttackAt.Store(s.worldAge.Load())
+		var packets [][]byte
+		creative := player.gameModeID() == uint8(config.GameModeCreative)
+		if !m.ArmorStandInvisible && m.ArmorStandFlags&armorStandFlagMarker == 0 {
+			now := s.worldAge.Load()
+			if !creative && m.ArmorStandLastHit != 0 && now-m.ArmorStandLastHit <= 5 {
+				packets = s.armorStandWobbleLocked(m)
+			} else {
+				packets = s.breakArmorStandLocked(m, !creative, !creative)
+				m.ArmorStandLastHit = now
+			}
+		}
+		x, z, dim := m.X, m.Z, m.Dim
+		s.entityMu.Unlock()
+		for _, packet := range packets {
+			s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		}
+		return
+	}
 	if m.Kind == mobCreaking && m.HasHeart {
 		// 鸣骇者本体不掉血，伤害转嫁给心脏（创造模式不转嫁，保留原有的
 		// “创造模式下鸣骇者免伤”可观察行为）；旁观模式已在函数开头拦截。
 		creakingID := m.ID
 		creative := player.gameModeID() == uint8(config.GameModeCreative)
 		s.entityMu.Unlock()
-		if !creative {
-			s.damageCreakingViaHeart(creakingID, playerMeleeDamage(player))
+		if creative {
+			return
 		}
-		return
+		if s.damageCreakingViaHeart(creakingID, playerMeleeDamage(player)) {
+			return
+		}
+		// 绑定表在检查后失效：重新锁定并按普通伤害继续，避免“免伤悬挂”。
+		s.entityMu.Lock()
+		m = s.mobs[targetID]
+		if m == nil || m.Dead || m.HasHeart || m.Dim != player.dimensionID() ||
+			!attackInReach(player, px, py, pz, m.X, m.Y, m.Z) ||
+			!attackPathClear(s.worldFor(m.Dim), px, py+mobEyeHeight, pz, m.X, m.Y+mobEyeHeight, m.Z) ||
+			m.HurtCooldown > 0 || m.Invulnerable {
+			s.entityMu.Unlock()
+			return
+		}
 	}
 	player.lastAttackEntityID.Store(m.ID)
 	player.lastAttackAt.Store(s.worldAge.Load())
@@ -2210,7 +3141,17 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	kind := m.Kind
 	m.HurtByName = player.name
 	m.HurtByTicks = 200 // 10 秒仇恨窗口；原版 HurtByTargetGoal 持续到目标失效。
-	s.alertZombieGroupLocked(m, player.name)
+	if kind == mobZombieNautilus {
+		// NautilusAi.ANGER_DURATION=400：受伤后把攻击者写入 ANGRY_AT 20 秒。
+		// 玩家是最新攻击者时清除旧的生物仇恨，保持 setAngerTarget 的覆盖语义。
+		m.HurtByMobID = 0
+		m.HurtByMobTicks = 0
+		m.HurtByTicks = f23ZNautilusAngerTicks
+	}
+	// 僵尸增援（Zombie.hurtServer/summonReinforcements）：锁内只排队，
+	// 解锁后再生成实体，避免 addMob 重入 entityMu。群体仇恨与增援判定
+	// 都由 alertZombieGroupWithReinforcementLocked 完成。
+	reinforcements := s.alertZombieGroupWithReinforcementLocked(m, player.name)
 	s.alertPolarBearParentsLocked(m, player.name)
 	// 被动生物受击后逃跑（原版 PanicGoal 由 getLastHurtByMob 触发）。
 	if mobKinds[kind].passive {
@@ -2306,12 +3247,9 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	x, y, z := m.X, m.Y, m.Z
 	dim := m.Dim
-	reinforce := !died && isZombieReinforcementKind(kind) && s.nextRandom()%100 < 5
 	s.entityMu.Unlock()
 
-	if reinforce {
-		s.spawnZombieReinforcement(dim, x, y, z)
-	}
+	s.spawnZombieReinforcements(reinforcements)
 	for _, packet := range packets {
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	}
@@ -2333,6 +3271,8 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if died {
 		slog.Info("mob killed", "id", m.ID, "player", player.name)
 		s.incrementScoreboardCriteria(player.name, "totalKillCount", 1)
+		// 原版 Player.awardKillScore 按受害实体类型累加 killed 统计。
+		s.awardPlayerStat(player, scoreboardStatKilled, mobKinds[kind].name, 1)
 		// 直接近战击杀：在 entityMu 之外授予击杀进度条件（环境伤害与
 		// 投射物致死不走这里）。
 		advancementTriggerKillEntity(s, player, mobKinds[kind].name)
@@ -2344,24 +3284,6 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 			s.spawnXPOrbs(dim, x, y+0.5, z, mobKinds[kind].experience)
 		}
 	}
-}
-
-// tryAttackMannequin 消耗对 Mannequin 的攻击动作。Mannequin 是装饰性
-// Entity，不是 LivingEntity；不能进入生物生命/死亡/掉落路径。
-func (s *Server) tryAttackMannequin(player *session, targetID int32) bool {
-	if player == nil || player.isDead() {
-		return false
-	}
-	px, py, pz, _, _ := player.playerPosition()
-	dim := player.dimensionID()
-	s.entityMu.Lock()
-	defer s.entityMu.Unlock()
-	m := s.mobs[targetID]
-	if m == nil || m.Kind != mobMannequin || m.Dim != dim ||
-		!attackInReach(player, px, py, pz, m.X, m.Y, m.Z) {
-		return false
-	}
-	return true
 }
 
 // applySweepAttack 实现横扫之刃：对主目标周围 1×0.25×1 范围内的其他生物
@@ -2420,6 +3342,10 @@ func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Di
 		if other.ID == targetID || other.Dead || other.Dim != dim {
 			continue
 		}
+		// liked_player 的 Allay 对该玩家的横扫伤害同样被 hurtServer 拒绝。
+		if other.Kind == mobAllay && allayIsLikedPlayer(other, player) {
+			continue
+		}
 		// 原版以目标碰撞盒 outward 1.0 × 0.25 × 1.0 判定（AABB.inflate 后
 		// intersects），gmcs 用生物中心点与同样的膨胀范围比较。
 		if math.Abs(other.X-targetX) > 1.0 || math.Abs(other.Z-targetZ) > 1.0 || math.Abs(other.Y-targetY) > 1.25 {
@@ -2444,6 +3370,8 @@ func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Di
 		if entry.drop {
 			s.dropMobLoot(entry.kind, dim, targetX, targetY, targetZ, 0, entry.baby, true)
 			s.incrementScoreboardCriteria(player.name, "totalKillCount", 1)
+			// 原版 Player.awardKillScore 按受害者实体类型累加 killed 统计。
+			s.awardPlayerStat(player, scoreboardStatKilled, mobKinds[entry.kind].name, 1)
 		}
 	}
 }
@@ -2662,8 +3590,23 @@ func (s *Server) dropMobLoot(kind mobKind, dim world.Dimension, x, y, z float64,
 	case mobParched:
 		spawn("minecraft:bone", int32(s.nextRandom()%3)+s.lootingExtra(looting))
 		spawn("minecraft:arrow", int32(s.nextRandom()%3)+s.lootingExtra(looting))
+		// 玩家击杀：0–1 支虚弱药箭；抢夺每级增加 0–1 支，上限 1
+		// （entities/parched.json 的 enchanted_count_increase limit=1）。
+		if playerKill {
+			count := int32(s.nextRandom()%2) + min(s.lootingExtra(looting), int32(1))
+			if count > 0 {
+				if id, err := registry.ItemID("minecraft:tipped_arrow"); err == nil {
+					s.spawnMobLootStack(dim, item.Stack{ItemID: id, Count: count, PotionID: registry.PotionWeakness + 1}, x, y, z)
+				}
+			}
+		}
 	case mobZombieNautilus:
-		spawn("minecraft:nautilus_shell", 1)
+		// entities/zombie_nautilus.json：只在该生物被玩家击杀时掉落 0–3 个
+		// 腐肉，抢夺每级再增加 0–1。普通鹦鹉螺的 5% 鹦鹉螺壳表不适用于
+		// 僵尸鹦鹉螺。
+		if playerKill {
+			spawn("minecraft:rotten_flesh", int32(s.nextRandom()%4)+s.lootingExtra(looting))
+		}
 	case mobIllusioner:
 		if s.nextRandom()%2 == 0 {
 			spawn("minecraft:emerald", 1)
@@ -2956,9 +3899,19 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 		slog.Info("player died", "name", player.name, "source", sourceName)
 		// 原版 ServerPlayer.die / awardKillScore 的记分板副作用。
 		s.incrementScoreboardCriteria(player.name, "deathCount", 1)
+		// 原版 ServerPlayer.die 同时累加 Stats.DEATHS（自定义统计 deaths）。
+		player.awardCustomStat(protocol.CustomStatDeaths, 1)
 		if killer := s.playerByEntityID(sourceMobID); killer != nil && killer != player {
 			s.incrementScoreboardCriteria(killer.name, "playerKillCount", 1)
 			s.incrementScoreboardCriteria(killer.name, "totalKillCount", 1)
+			s.awardPlayerStat(killer, scoreboardStatKilled, "minecraft:player", 1)
+		}
+		// 原版 ServerPlayer.die 的 killed_by 统计：按伤害来源实体类型记录；
+		// 环境伤害（sourceMobID=0）与自身来源不记。
+		if sourceMobID != player.entityID {
+			if entityType, ok := s.scoreboardEntityTypeName(sourceMobID); ok {
+				s.awardPlayerStat(player, scoreboardStatKilledBy, entityType, 1)
+			}
 		}
 		// 与原版 keepInventory 一致：开启时保留物品栏与经验，不生成死亡掉落。
 		if !s.rules.keepInventory.Load() {

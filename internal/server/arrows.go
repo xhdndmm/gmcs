@@ -52,6 +52,9 @@ type arrowEntity struct {
 	// 取代 PotionID 的药水效果（PotionID 仍用于箭矢物品与元数据）。
 	// 目前只有沼骸毒箭使用（见 boggedPoisonTicks）。
 	PoisonTicks int32
+	// WeaknessTicks 大于 0 时表示箭矢命中后施加 Weakness I（等级 0）
+	// 该 tick 数；1.21.11 Parched.getArrow 给普通箭附加 600 tick。
+	WeaknessTicks int32
 	// TypeID 非 0 时覆盖箭矢实体类型（喷溅/滞留药水投射物）。
 	TypeID int32
 	// Spectral 标记光灵箭：命中生物/玩家时施加 200 tick Glowing。
@@ -82,11 +85,14 @@ type arrowEntity struct {
 	Firework           bool
 	FireworkLife       int
 	FireworkExplosions []item.FireworkExplosion
-	// Piercing 是穿透附魔可命中的额外实体数；0 表示普通箭。
+	// Piercing 是穿透箭可命中的实体总数上限（原版 pierce_level）；0 表示
+	// 普通箭。弩的穿透等级 L 设为 L+1，因此可命中 L+1 个实体。
 	Piercing int32
-	Pierced  int32
-	// HitMobs 记录穿透箭已经命中的生物 ID，避免同一实体重复结算。
-	HitMobs map[int32]struct{}
+	// Pierced 是已经命中的实体数（生物与玩家共用）。
+	Pierced int32
+	// HitEntities 记录穿透箭已经命中的生物/玩家实体 ID，避免同一实体
+	// 重复结算（对应原版 AbstractArrow.piercingIgnoreEntityIds）。
+	HitEntities map[int32]struct{}
 	// Loyalty/Impaling/Channeling 是三叉戟附魔；DealtDamage 标记已经命中过
 	// 目标，忠诚三叉戟从此时开始返回。
 	Loyalty     int32
@@ -102,12 +108,19 @@ type arrowEntity struct {
 	// Fishing 标记钓鱼浮标；FishingInWater 表示浮标已落入水体并开始等待。
 	// FishingWait 是下一次咬钩的倒计时，FishingBite 是咬钩窗口剩余 tick，
 	// FishingLure 是鱼饵附魔等级（每级减少 100 tick 等待）。
+	// FishingLuck/FishingLure 在抛竿时从鱼竿捕获，收杆使用捕获值而不是
+	// 当前手持鱼竿（原版 FishingHook 构造时读取 luck/lureSpeed）。
+	// FishingFishAngle 是靠近阶段鱼群绕浮标游动的角度（原版 fishAngle，
+	// 单位度）；FishingOnGround 近似原版 onGround，用于收杆耐久分档。
 	Fishing             bool
 	FishingInWater      bool
 	FishingWait         int
 	FishingApproach     int
 	FishingBite         int
 	FishingLure         int32
+	FishingLuck         int32
+	FishingFishAngle    float64
+	FishingOnGround     bool
 	FishingHookedItem   int32
 	FishingHookedMob    int32
 	FishingHookedPlayer int32
@@ -232,6 +245,7 @@ func (s *Server) fireArrow(p pendingArrow) {
 	s.entityMu.Lock()
 	arrow.ShooterMobID = p.mobID
 	arrow.PoisonTicks = p.poisonTicks
+	arrow.WeaknessTicks = p.weaknessTicks
 	arrow.NoDrop = p.noDrop
 	arrow.Explode = p.explode
 	arrow.WindCharge = p.windCharge
@@ -289,16 +303,20 @@ type arrowHit struct {
 	srcX, srcY, srcZ float64
 	// velX/velZ 是命中时的水平速度（用于计算击退方向）；
 	// knockback 是冲击（punch）附魔等级。
-	velX        float64
-	velZ        float64
-	knockback   int32
-	flame       bool
-	potionID    int32
-	poisonTicks int32
-	name        string
-	wind        bool
-	wither      bool
-	spectral    bool
+	velX          float64
+	velZ          float64
+	knockback     int32
+	flame         bool
+	potionID      int32
+	poisonTicks   int32
+	weaknessTicks int32
+	name          string
+	wind          bool
+	wither        bool
+	spectral      bool
+	// pierce 是穿透附魔的命中实体上限（原版 pierce_level，0 表示普通箭）；
+	// 大于 0 的箭矢无视盾牌（见 applyArrowPlayerHit）。
+	pierce int32
 }
 
 // arrowMobHit 是一次待结算的箭矢生物命中（env 持锁时收集，解锁后广播/掉落）。
@@ -332,6 +350,28 @@ func strayArrowPoisonTicks(kind mobKind) int32 {
 		return boggedPoisonTicks
 	}
 	return 0
+}
+
+// parchedArrowWeaknessTicksFor 返回怪物箭矢命中时附加 Weakness 的时长。
+// 1.21.11 Parched.getArrow 只给普通 Arrow 附加 Weakness I 600 tick；
+// 其他骷髅类生物返回 0。
+func parchedArrowWeaknessTicksFor(kind mobKind) int32 {
+	if kind == mobParched {
+		return parchedArrowWeaknessTicks
+	}
+	return 0
+}
+
+// parchedCanBeAffected 对应 1.21.11 Parched.canBeAffected：Parched 免疫
+// Weakness，其余效果正常接受。
+func parchedCanBeAffected(kind mobKind, effectID int32) bool {
+	return kind != mobParched || effectID != registry.MobEffectWeakness
+}
+
+// parchedWeaknessPotion 报告 potionID 是否是只含 Weakness 的药水/药箭。
+// 这类药水对 Parched 完全无效（Parched.canBeAffected 返回 false）。
+func parchedWeaknessPotion(potionID int32) bool {
+	return potionID == registry.PotionWeakness+1 || potionID == registry.PotionLongWeakness+1
 }
 
 // skeletonKind 报告生物是否属于 entity_type 标签 minecraft:skeletons
@@ -450,6 +490,9 @@ func (s *Server) tickArrows(players []*session) {
 		tntArrowIgnites        []tntArrowIgnite
 		targetHits             []targetBlockHit
 		vibrations             []vibrationEvent
+		// zombieReinforcements 是箭矢命中僵尸家族时排队的增援请求；
+		// entityMu 解锁后由 spawnZombieReinforcements 生成（与近战路径同机制）。
+		zombieReinforcements []zombieReinforcement
 	)
 
 	s.entityMu.Lock()
@@ -637,8 +680,8 @@ func (s *Server) tickArrows(players []*session) {
 			if !segmentIntersectsBox(startX, startY, startZ, a.X, a.Y, a.Z, box) {
 				continue
 			}
-			if a.Piercing > 0 && a.HitMobs != nil {
-				if _, seen := a.HitMobs[m.ID]; seen {
+			if a.Piercing > 0 && a.HitEntities != nil {
+				if _, seen := a.HitEntities[m.ID]; seen {
 					continue
 				}
 			}
@@ -671,6 +714,12 @@ func (s *Server) tickArrows(players []*session) {
 			}
 			env := mobEnvironment{dim: a.Dim, kind: m.Kind, x: m.X, z: m.Z}
 			if s.damageMob(m, damage, s.arrowDamageTypeID, &env) {
+				// 监守者被玩家投掷物（箭/三叉戟/雪球等）命中：原版
+				// Warden.hurtServer 会把玩家伤害源的愤怒提高到 150（与近战
+				// 路径一致）。OwnerID 非 0 即玩家发射的投射物。
+				if m.Kind == mobWarden && !m.Dead && a.OwnerID != 0 {
+					m.WardenAnger = 150
+				}
 				if a.OwnerName != "" {
 					// 死亡时也保留射手名：袭击队长击杀奖励读取 HurtByName
 					// （原版 getKillCredit 同样保留玩家伤害来源）。
@@ -678,6 +727,13 @@ func (s *Server) tickArrows(players []*session) {
 					m.HurtByTicks = 200
 					if !m.Dead {
 						s.alertZombieGroupLocked(m, a.OwnerName)
+					}
+					// 僵尸被玩家箭矢命中：沿用 Zombie.hurtServer 的困难难度
+					// 增援判定；锁内只排队，解锁后生成（见下方
+					// spawnZombieReinforcements）。
+					if zombieFamily(m.Kind) {
+						zombieReinforcements = append(zombieReinforcements,
+							s.zombieReinforcementLocked(m, a.OwnerName)...)
 					}
 				}
 				if a.ShooterMobID != 0 && !m.Dead {
@@ -692,7 +748,14 @@ func (s *Server) tickArrows(players []*session) {
 					env.packets = append(env.packets,
 						mobEffectPacket(m.ID, registry.MobEffectPoison, m.Effects[registry.MobEffectPoison]))
 				} else if a.PotionID > 0 {
-					s.applyPotionToMobLocked(m, a.PotionID, &env)
+					if m.Kind != mobParched || !parchedWeaknessPotion(a.PotionID) {
+						s.applyPotionToMobLocked(m, a.PotionID, &env)
+					}
+				}
+				if a.WeaknessTicks > 0 && !m.Dead && parchedCanBeAffected(m.Kind, registry.MobEffectWeakness) {
+					applyMobEffectInstance(&m.Effects, registry.MobEffectWeakness, a.WeaknessTicks, 0)
+					env.packets = append(env.packets,
+						mobEffectPacket(m.ID, registry.MobEffectWeakness, m.Effects[registry.MobEffectWeakness]))
 				}
 				if a.Spectral && !m.Dead {
 					applyMobEffectInstance(&m.Effects, registry.MobEffectGlowing, 200, 0)
@@ -728,10 +791,10 @@ func (s *Server) tickArrows(players []*session) {
 					potionID: a.PotionID, musicDisc: musicDisc,
 				})
 				if a.Piercing > 0 {
-					if a.HitMobs == nil {
-						a.HitMobs = make(map[int32]struct{}, a.Piercing)
+					if a.HitEntities == nil {
+						a.HitEntities = make(map[int32]struct{}, a.Piercing)
 					}
-					a.HitMobs[m.ID] = struct{}{}
+					a.HitEntities[m.ID] = struct{}{}
 					a.Pierced++
 					hitMob = true
 					if a.Pierced >= a.Piercing {
@@ -752,6 +815,11 @@ func (s *Server) tickArrows(players []*session) {
 			for _, player := range players {
 				if player.dimensionID() != a.Dim || !player.canBeAttacked() || player.entityID == a.OwnerID {
 					continue
+				}
+				if a.Piercing > 0 && a.HitEntities != nil {
+					if _, seen := a.HitEntities[player.entityID]; seen {
+						continue
+					}
 				}
 				px, py, pz, _, _ := player.playerPosition()
 				box := expandBox(playerBox(px, py, pz), arrowHitRadius)
@@ -777,9 +845,24 @@ func (s *Server) tickArrows(players []*session) {
 					srcX: a.X - a.VelX, srcY: a.Y - a.VelY, srcZ: a.Z - a.VelZ,
 					velX: a.VelX, velZ: a.VelZ, knockback: a.Knockback,
 					flame: a.Flame, potionID: a.PotionID, poisonTicks: a.PoisonTicks,
-					name: a.DamageName, wind: a.WindCharge, wither: a.WitherSkull,
-					spectral: a.Spectral,
+					weaknessTicks: a.WeaknessTicks,
+					name:          a.DamageName, wind: a.WindCharge, wither: a.WitherSkull,
+					spectral: a.Spectral, pierce: a.Piercing,
 				})
+				if a.Piercing > 0 {
+					// 原版 piercingIgnoreEntityIds 同样记录玩家；达到 pierce_level
+					// 上限才移除，否则下一 tick 继续飞行。
+					if a.HitEntities == nil {
+						a.HitEntities = make(map[int32]struct{}, a.Piercing)
+					}
+					a.HitEntities[player.entityID] = struct{}{}
+					a.Pierced++
+					hitPlayer = true
+					if a.Pierced >= a.Piercing {
+						break
+					}
+					continue
+				}
 				hitPlayer = true
 				break
 			}
@@ -800,6 +883,12 @@ func (s *Server) tickArrows(players []*session) {
 				experienceBottleBreaks = append(experienceBottleBreaks,
 					experienceBottleBreak{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
 			}
+			// F45：雪球命中碎片粒子；沿用现有的锁外粒子发送列表。
+			if a.Snowball {
+				if particle, ok := snowballHitParticleF45(a.Dim, a.X, a.Y, a.Z); ok {
+					fishingParticles = append(fishingParticles, particle)
+				}
+			}
 			if hitBlock && !hitMob && !hitPlayer && a.Flame {
 				if hit, ok := projectileFirstBlockHit(w, startX, startY, startZ, a.X, a.Y, a.Z); ok {
 					tntArrowIgnites = append(tntArrowIgnites, tntArrowIgnite{
@@ -819,8 +908,8 @@ func (s *Server) tickArrows(players []*session) {
 					drops = append(drops, arrowDrop{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID, itemID: a.ItemID, stack: a.ItemStack})
 				}
 			}
-			// 穿透箭在命中数未达到上限时继续飞行。
-			if !hitBlock && hitMob && a.Piercing > 0 && a.Pierced < a.Piercing {
+			// 穿透箭在命中数未达到上限时继续飞行（生物与玩家共用命中集合）。
+			if !hitBlock && (hitMob || hitPlayer) && a.Piercing > 0 && a.Pierced < a.Piercing {
 				// fall through to movement sync below
 			} else {
 				delete(s.arrows, id)
@@ -839,6 +928,7 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	s.entityMu.Unlock()
 
+	s.spawnZombieReinforcements(zombieReinforcements)
 	for _, vibration := range vibrations {
 		s.emitVibration(vibration.dim, vibration.x, vibration.y, vibration.z, vibration.kind)
 	}
@@ -919,6 +1009,9 @@ func (s *Server) tickArrows(players []*session) {
 		s.spawnItem(drop.dim, stack, drop.x, drop.y, drop.z, 0, 0.1, 0, itemPickupDelayPlayer)
 	}
 	for _, shatter := range shatters {
+		// F45：喷溅/滞留药水碎裂音效与水花粒子（原版 2002 世界事件的观感）。
+		s.playPotionBreakSoundF45(shatter.dim, shatter.x, shatter.y, shatter.z)
+		s.playPotionBreakParticlesF45(shatter.dim, shatter.x, shatter.y, shatter.z)
 		if shatter.lingering {
 			s.addPotionCloud(shatter)
 			s.applyPotionAoe(shatter.dim, shatter.x, shatter.y, shatter.z, shatter.potionID, 3, players)
@@ -955,59 +1048,13 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	for _, particle := range fishingParticles {
 		s.broadcastToNearby(particle.dim,
-			protocol.EncodeLevelParticles(particle.x, particle.y, particle.z, 0.25, 0.25, 0.25, 0.1, 2, particle.id, false),
+			protocol.EncodeLevelParticles(particle.x, particle.y, particle.z,
+				particle.distX, particle.distY, particle.distZ,
+				particle.speed, particle.count, particle.id, false),
 			particle.x, particle.z, players)
 	}
 	for _, hit := range hits {
-		position := [3]float64{hit.srcX, hit.srcY, hit.srcZ}
-		name := hit.name
-		if name == "" {
-			name = "an arrow"
-		}
-		if s.damagePlayer(hit.player, hit.damage, name, hit.ownerID, s.arrowDamageTypeID, &position) {
-			// 原版 LivingEntity.hurt 对带来源的伤害施加 0.4 基础击退，箭矢
-			// 另外按冲击附魔追加 0.6×level 的水平推力（AbstractArrow.doKnockback）；
-			// 客户端靠 Set Entity Motion 才会被击退。风弹/雪球/鸡蛋等伤害为 0
-			// 或有专用推力（风弹）的投射物不套用箭矢击退。
-			if hit.damage > 0 && !hit.wind {
-				strength := mobKnockback + 0.6*float64(hit.knockback)
-				s.applyPlayerKnockback(hit.player, hit.velX, hit.velZ, strength)
-			}
-			// 命中后递增插在目标身上的箭数量（DATA_ARROW_COUNT_ID）。
-			s.addPlayerArrowCount(hit.player)
-			if hit.wither {
-				if packet := hit.player.applyEffect(registry.MobEffectWither, 10*20, 0, false); packet != nil {
-					hit.player.tryWrite(packet)
-				}
-			}
-			if hit.wind {
-				dx, dz := hit.x-hit.srcX, hit.z-hit.srcZ
-				distance := math.Hypot(dx, dz)
-				if distance < 1e-3 {
-					dx, dz, distance = 0, 1, 1
-				}
-				hit.player.tryWrite(protocol.EncodeEntityVelocity(hit.player.entityID,
-					dx/distance*1.2, 0.5, dz/distance*1.2))
-			}
-			if hit.flame && hit.player.fireTicks.Load() < arrowFlameTicks {
-				hit.player.fireTicks.Store(arrowFlameTicks)
-			}
-			if hit.poisonTicks > 0 {
-				// 沼骸毒箭：固定 4 秒中毒 I，不套用毒药水的 45 秒。
-				if packet := hit.player.applyEffect(registry.MobEffectPoison, hit.poisonTicks, 0, false); packet != nil {
-					hit.player.tryWrite(packet)
-				}
-			} else if hit.potionID > 0 {
-				for _, packet := range s.applyPotionEffects(hit.player, registry.PotionEffectList(hit.potionID-1)) {
-					hit.player.tryWrite(packet)
-				}
-			}
-			if hit.spectral {
-				if packet := hit.player.applyEffect(registry.MobEffectGlowing, 200, 0, false); packet != nil {
-					hit.player.tryWrite(packet)
-				}
-			}
-		}
+		s.applyArrowPlayerHit(hit)
 	}
 	for _, hit := range mobHits {
 		for _, packet := range hit.env.packets {
@@ -1025,10 +1072,102 @@ func (s *Server) tickArrows(players []*session) {
 					mobKinds[hit.env.kind].experience)
 				if owner := s.playerByEntityID(hit.ownerID); owner != nil {
 					s.incrementScoreboardCriteria(owner.name, "totalKillCount", 1)
+					// 原版 Player.awardKillScore 按受害者实体类型累加 killed 统计。
+					s.awardPlayerStat(owner, scoreboardStatKilled, mobKinds[hit.env.kind].name, 1)
 				}
 			}
 		}
 	}
+}
+
+// applyArrowPlayerHit 结算一支箭矢对玩家的命中：盾牌判定、伤害、击退与
+// 命中附加效果。原版 AbstractArrow 的附加效果（冲击击退、插箭数、火矢、
+// 药水、光灵）只在 hurt 返回 true 时执行；盾牌完全格挡时 LivingEntity.hurt
+// 返回 false，因此这些效果全部跳过。gmcs 的 damagePlayer 在格挡成功时也
+// 返回 true，需要先用 canBlockDamage 区分“格挡”与“实际受伤”。
+func (s *Server) applyArrowPlayerHit(hit arrowHit) {
+	position := [3]float64{hit.srcX, hit.srcY, hit.srcZ}
+	name := hit.name
+	if name == "" {
+		name = "an arrow"
+	}
+	blocked := hit.player.canBlockDamage(hit.damage, s.arrowDamageTypeID, &position)
+	sourcePosition := &position
+	if blocked && hit.pierce > 0 {
+		// 原版 LivingEntity.hurt 的投射物格挡分支只在箭矢 getPierceLevel()==0
+		// 时格挡；穿透箭无视盾牌。canBlockDamage 只按来源坐标判断，这里改用
+		// nil 来源让 damagePlayer 跳过盾牌判定。damagePlayer 对 nil 来源不发
+		// Hurt Animation，因此先按来向补发一次。
+		s.broadcastArrowHurtAnimation(hit.player, position)
+		sourcePosition = nil
+	}
+	if !s.damagePlayer(hit.player, hit.damage, name, hit.ownerID, s.arrowDamageTypeID, sourcePosition) {
+		return
+	}
+	if blocked && sourcePosition != nil && !hit.wind {
+		// 盾牌格挡成功：damagePlayer 已扣除盾牌耐久并播放格挡音效，
+		// 与原版一致，击退/插箭数/火矢/药水等附加效果全部不执行。
+		// 风弹例外：原版 minecraft:wind_charge 带 bypasses_shield 标签，
+		// 击退不受盾牌影响；gmcs 的投射物统一复用 arrow 伤害类型，
+		// 因此保留风弹原有的击退分支。
+		return
+	}
+	// 原版 LivingEntity.hurt 对带来源的伤害施加 0.4 基础击退，箭矢
+	// 另外按冲击附魔追加 0.6×level 的水平推力（AbstractArrow.doKnockback）；
+	// 客户端靠 Set Entity Motion 才会被击退。风弹/雪球/鸡蛋等伤害为 0
+	// 或有专用推力（风弹）的投射物不套用箭矢击退。
+	if hit.damage > 0 && !hit.wind {
+		strength := mobKnockback + 0.6*float64(hit.knockback)
+		s.applyPlayerKnockback(hit.player, hit.velX, hit.velZ, strength)
+	}
+	// 命中后递增插在目标身上的箭数量（DATA_ARROW_COUNT_ID）。
+	s.addPlayerArrowCount(hit.player)
+	if hit.wither {
+		if packet := hit.player.applyEffect(registry.MobEffectWither, 10*20, 0, false); packet != nil {
+			hit.player.tryWrite(packet)
+		}
+	}
+	if hit.wind {
+		dx, dz := hit.x-hit.srcX, hit.z-hit.srcZ
+		distance := math.Hypot(dx, dz)
+		if distance < 1e-3 {
+			dx, dz, distance = 0, 1, 1
+		}
+		hit.player.tryWrite(protocol.EncodeEntityVelocity(hit.player.entityID,
+			dx/distance*1.2, 0.5, dz/distance*1.2))
+	}
+	if hit.flame && hit.player.fireTicks.Load() < arrowFlameTicks {
+		hit.player.fireTicks.Store(arrowFlameTicks)
+	}
+	if hit.poisonTicks > 0 {
+		// 沼骸毒箭：固定 4 秒中毒 I，不套用毒药水的 45 秒。
+		if packet := hit.player.applyEffect(registry.MobEffectPoison, hit.poisonTicks, 0, false); packet != nil {
+			hit.player.tryWrite(packet)
+		}
+	} else if hit.potionID > 0 {
+		for _, packet := range s.applyPotionEffects(hit.player, registry.PotionEffectList(hit.potionID-1)) {
+			hit.player.tryWrite(packet)
+		}
+	}
+	if hit.weaknessTicks > 0 {
+		if packet := hit.player.applyEffect(registry.MobEffectWeakness, hit.weaknessTicks, 0, false); packet != nil {
+			hit.player.tryWrite(packet)
+		}
+	}
+	if hit.spectral {
+		if packet := hit.player.applyEffect(registry.MobEffectGlowing, 200, 0, false); packet != nil {
+			hit.player.tryWrite(packet)
+		}
+	}
+}
+
+// broadcastArrowHurtAnimation 在穿透箭无视盾牌时补发受伤动画：damagePlayer
+// 对 nil 来源不发送 Hurt Animation，方向算法与 damagePlayer 保持一致。
+func (s *Server) broadcastArrowHurtAnimation(player *session, sourcePosition [3]float64) {
+	px, _, pz, _, _ := player.playerPosition()
+	hurtYaw := float32(math.Atan2(-(sourcePosition[0]-px), sourcePosition[2]-pz) * 180 / math.Pi)
+	s.writeToNearbyPlayers(protocol.EncodeHurtAnimation(player.entityID, hurtYaw),
+		player.dimensionID(), px, pz, nil)
 }
 
 // explode 结算一次爆炸：销毁方块、广播爆炸包与更新，并对玩家造成伤害与击退。

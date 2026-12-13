@@ -100,12 +100,12 @@ func (s *Server) tickPrecipitation(players []*session) {
 
 // tickMeltSampling 在视距范围内抽样 3D 方块位置，对每个位置执行一次原版
 // SnowLayerBlock.randomTick（雪层融化）与 IceBlock.randomTick（冰融化）。抽样
-// 位置取被抽样玩家所在维度的世界，因此下界玩家附近的冰同样会因超热而融化。
-// 水平范围与降水抽样一致（区块半径 precipitationRadiusChunks），竖直方向在
-// 整个世界高度内均匀取值（原版随机刻覆盖 ticking chunk 的所有 section），因此
-// 被其他方块遮住、不在列顶的雪层/冰块同样有机会被判定。两者的随机刻都与天气
-// 无关，因此该抽样每 tick 都运行（不要求降雨）；与降雪一致，只在有玩家时抽样
-// （原版随机刻只发生在 ticking chunk 里）。
+// 位置取被抽样玩家所在维度的世界，因此下界玩家附近的冰同样会因超热而融化，
+// 末地/下界中放置的雪层也按方块光正常融化。水平范围与降水抽样一致（区块半径
+// precipitationRadiusChunks），竖直方向在整个世界高度内均匀取值（原版随机刻
+// 覆盖 ticking chunk 的所有 section），因此被其他方块遮住、不在列顶的雪层/冰块
+// 同样有机会被判定。两者的随机刻都与天气无关，因此该抽样每 tick 都运行（不要求
+// 降雨）；与降雪一致，只在有玩家时抽样（原版随机刻只发生在 ticking chunk 里）。
 func (s *Server) tickMeltSampling(players []*session) {
 	s.precipitationCursor++
 	for i := 0; i < snowMeltSampleBudget; i++ {
@@ -130,24 +130,21 @@ func (s *Server) tickMeltSampling(players []*session) {
 	}
 }
 
-// tryMeltSample 对一次抽样位置依次执行雪层融化与冰融化随机刻。雪层融化（含
-// 掉落与广播）目前只实现主世界，因此只在主世界判定；冰融化按被抽样玩家的维度
-// 判定（下界超热时无条件融化）。
+// tryMeltSample 对一次抽样位置依次执行雪层融化与冰融化随机刻。两者都按被抽样
+// 玩家的维度判定：雪层只需要方块光 > 11；冰在下界超热时无条件融化。
 func (s *Server) tryMeltSample(dim world.Dimension, w *world.World, x, y, z int) {
 	state, ok := w.BlockAtLoaded(x, y, z)
 	if !ok {
 		// 随机刻只处理已加载区块；抽样命中未加载区块时不得触发载入/生成。
 		return
 	}
-	if dim == world.DimensionOverworld {
-		s.trySnowMeltState(w, x, y, z, state)
-	}
+	s.trySnowMeltState(w, x, y, z, state)
 	s.tryIceMeltState(w, dim, x, y, z, state)
 }
 
 // trySnowMelt 对 (x, z) 列的列顶方块执行一次融化判定（“只看列顶”的便捷
 // 入口，内部委托给 trySnowMeltAt）。逐格抽样的 tickMeltSampling 直接调用
-// trySnowMeltAt，因此不在列顶的雪层也能被判定。
+// trySnowMeltState，因此不在列顶的雪层也能被判定。
 func (s *Server) trySnowMelt(w *world.World, x, z int) bool {
 	column, ok := w.ColumnAtLoaded(x, z)
 	if !ok || !column.HasTop {
@@ -170,7 +167,9 @@ func (s *Server) trySnowMeltAt(w *world.World, x, y, z int) bool {
 }
 
 // trySnowMeltState 是 trySnowMeltAt 的状态已读取版本，供逐格抽样复用同一次
-// 已加载区块查询（抽样同时要判断雪与冰，避免重复加锁）。
+// 已加载区块查询（抽样同时要判断雪与冰，避免重复加锁）。融化后的方块更新与
+// 掉落物属于世界所在维度：原版方块随机刻在所有维度生效，末地/下界中放置的
+// 雪层同样会因方块光 > 11 融化。
 func (s *Server) trySnowMeltState(w *world.World, x, y, z int, state uint16) bool {
 	// 只有雪层（minecraft:snow，layers 1–8）有该随机刻；雪块 snow_block 不受影响。
 	if _, isSnowLayer := snowLayerCount(state); !isSnowLayer {
@@ -184,8 +183,9 @@ func (s *Server) trySnowMeltState(w *world.World, x, y, z int, state uint16) boo
 	}
 	// 原版先 dropResources 再 removeBlock；这里先移除再掉落，避免方块设置
 	// 失败时重复产生掉落物。
-	s.dropBlockItem(world.DimensionOverworld, state, x, y, z, item.Empty())
-	s.broadcastBlockUpdate(world.DimensionOverworld, x, y, z, int32(world.AirBlock))
+	dim := w.Dimension()
+	s.dropBlockItem(dim, state, x, y, z, item.Empty())
+	s.broadcastBlockUpdate(dim, x, y, z, int32(world.AirBlock))
 	return true
 }
 
@@ -319,8 +319,11 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 	if filled, ok := s.fillSnowCauldron(w, x, z, column); ok {
 		return filled
 	}
-	// 水面结冰（原版 Biome.shouldFreeze：表层是水且群系足够冷）。
-	if registry.IsWaterState(column.TopState) {
+	// 水面结冰（原版 Biome.shouldFreeze：表层是静止水源且群系足够冷）。
+	// 只有 source=true 的水源会结冰；流动水（level 1–7）与下落水（level 8）
+	// 都保持原状，岩浆同样不参与结冰。
+	if info, isFluid := fluidInfoOf(column.TopState); isFluid &&
+		info.name == waterBlockName && info.source {
 		ice, ok := registry.BlockStateIDs["minecraft:ice"]
 		if !ok {
 			return false
@@ -343,7 +346,10 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 		s.broadcastBlockUpdate(world.DimensionOverworld, x, column.TopY, z, int32(next))
 		return true
 	}
-	// 新落雪：最高方块必须是可支撑雪的实心方块，且上方是空气。
+	// 新落雪：最高方块必须允许雪层存活且上方是空气。
+	// 原版 SnowLayerBlock.canSurvive：snow_layer_cannot_survive_on（冰/浮冰/屏障）
+	// 直接拒绝；snow_layer_can_survive_on（灵魂沙/蜂蜜块/泥）直接允许；其余要求
+	// 顶面有碰撞形状。
 	if column.TopY+1 >= world.WorldMinY+world.WorldHeight {
 		return false
 	}
@@ -351,7 +357,11 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 	if above != world.AirBlock {
 		return false
 	}
-	if len(registry.BlockStateShape(column.TopState)) == 0 {
+	if registry.BlockTagContains("minecraft:snow_layer_cannot_survive_on", column.TopState) {
+		return false
+	}
+	if !registry.BlockTagContains("minecraft:snow_layer_can_survive_on", column.TopState) &&
+		len(registry.BlockStateShape(column.TopState)) == 0 {
 		return false
 	}
 	snow, ok := snowLayerState(1)

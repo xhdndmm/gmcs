@@ -115,6 +115,11 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 		case vaultBlockName:
 			s.removeVault(dim, x, y, z)
 		}
+		// 告示牌：删除方块实体与运行时样式，避免文本残留在已破坏位置
+		// （原版 Level.setBlock 随方块移除旧方块实体）。
+		if registry.IsSignName(name) {
+			s.removeSignBlockEntity(dim, w, [3]int{x, y, z})
+		}
 	}
 	// 活塞基座/活塞头联动：破坏基座时头部消失；破坏头部时基座被移除
 	// （原版 PistonHeadBlock 与 PistonBaseBlock 的行为）。
@@ -479,6 +484,12 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	w := s.worldFor(dim)
 	// 打火石点燃下界传送门 / 末影之眼填充末地传送门框（不受潜行影响）。
 	current := w.BlockAtNoLoad(use.X, use.Y, use.Z)
+	// 告示牌：原版 ServerPlayerGameMode.useItemOn 先执行方块 useItemOn/
+	// useWithoutItem，再执行物品 useOn；潜行且手持物品时跳过方块交互
+	// （由 tryUseSign 自行判断）。
+	if s.tryUseSign(player, w, dim, use, current) {
+		return
+	}
 	if held := player.inventory.Get(player.selectedHotbarSlot()); !held.IsEmpty() {
 		if heldName, ok := registry.ItemName(held.ItemID); ok {
 			switch heldName {
@@ -505,6 +516,11 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 				if s.tryUseLodestoneCompass(player, dim, use.X, use.Y, use.Z, current) {
 					return
 				}
+			}
+			// 工具物品（剪刀/斧/锹）在方块上的右键交互由 Item.useOn 处理，
+			// 必须排在方块放置主路径之前（见 tryUseToolOnBlock）。
+			if s.tryUseToolOnBlock(player, w, dim, use, current, held) {
+				return
 			}
 		}
 	}
@@ -581,16 +597,21 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if s.tryUseCopper(player, w, dim, use, current) {
 		return
 	}
+	// 拴绳右键栅栏：把玩家已拴住的生物系到栅栏绳结（原版 LeadItem.useOn）。
+	if s.tryUseLeashOnFence(player, w, dim, use, current) {
+		return
+	}
 	if name, ok := s.blockNameOf(current); ok && name == respawnAnchorName {
 		if s.tryUseRespawnAnchor(player, w, dim, use, current) {
 			return
 		}
 	}
+	// 架子：右键放入/取出物品（原版 ShelfBlock 的 BlockEntity 交互）；潜行时
+	// 一次只搬运 1 件，非潜行搬运整组，因此不在 !player.sneaking 分支内。
+	if s.tryUseShelf(player, use, current) {
+		return
+	}
 	if !player.sneaking {
-		// 架子：右键放入/取出物品（原版 ShelfBlock 的 BlockEntity 交互）。
-		if s.tryUseShelf(player, use, current) {
-			return
-		}
 		// 雕纹书架：右键放入/取出书（原版 ChiseledBookShelfBlock.useItemOn/useWithoutItem）。
 		if s.tryUseChiseledBookshelf(player, w, use, current) {
 			return
@@ -681,15 +702,23 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	placeX := use.X + offset[0]
 	placeY := use.Y + offset[1]
 	placeZ := use.Z + offset[2]
-	if _, ok := world.SectionIndex(placeY); !ok {
-		return
-	}
 	stack := player.inventory.Get(player.selectedHotbarSlot())
 	if stack.IsEmpty() {
 		return
 	}
 	name, ok := registry.ItemName(stack.ItemID)
 	if !ok {
+		return
+	}
+	// 雪层叠加：手持雪球/雪块（及雪层物品）点击未满 8 层的雪层时增加
+	// layers，而不是把新方块放到雪层上方（见 tryStackSnowLayer 的原版说明）。
+	// 放在相邻格边界检查之前：在世界顶层的雪层上叠层不需要上方有空间。
+	if s.tryStackSnowLayer(player, w, dim, use, current, name) {
+		advancementTriggerPlacedBlock(s, player, dim, use.X, use.Y, use.Z,
+			w.BlockAtNoLoad(use.X, use.Y, use.Z), stack)
+		return
+	}
+	if _, ok := world.SectionIndex(placeY); !ok {
 		return
 	}
 	// 原版 BlockPlaceContext.getClickedPos：点击的方块可被替换时（雪层、
@@ -713,17 +742,28 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	}
 	// 半砖：点击同种单半砖时叠成双半砖（放置位置就是被点击的半砖）。
 	if s.tryMergeSlab(player, w, dim, use, current, name) {
+		advancementTriggerPlacedBlock(s, player, dim, use.X, use.Y, use.Z,
+			w.BlockAtNoLoad(use.X, use.Y, use.Z), stack)
 		return
 	}
 	// 门：占上下两格，单独放置（空间不足时什么都不做，与原版一致）。
 	if _, isDoor := registry.PlacementDoors[name]; isDoor {
-		s.placeDoor(player, w, dim, use, name)
+		// placeDoor 按点击面计算门格，不采用上面的 placeX/placeY/placeZ，
+		// 因此触发进度时使用同一组坐标。
+		doorX, doorY, doorZ := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
+		if s.placeDoor(player, w, dim, use, name) {
+			advancementTriggerPlacedBlock(s, player, dim, doorX, doorY, doorZ,
+				w.BlockAtNoLoad(doorX, doorY, doorZ), stack)
+		}
 		return
 	}
 	// 床：占两格（脚格在点击位置、头格在 facing 方向）。
 	if _, isBed := registry.PlacementBeds[name]; isBed {
 		_, _, _, bedYaw, _ := player.playerPosition()
-		s.placeBed(player, w, dim, placeX, placeY, placeZ, name, bedYaw)
+		if s.placeBed(player, w, dim, placeX, placeY, placeZ, name, bedYaw) {
+			advancementTriggerPlacedBlock(s, player, dim, placeX, placeY, placeZ,
+				w.BlockAtNoLoad(placeX, placeY, placeZ), stack)
+		}
 		return
 	}
 	existing := w.BlockAtNoLoad(placeX, placeY, placeZ)
@@ -736,7 +776,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	_, _, _, placeYaw, placePitch := player.playerPosition()
 	// 栅栏门：单格，朝向按玩家水平朝向，通电位置直接以打开状态放置。
 	if _, isGate := registry.PlacementFenceGates[name]; isGate {
-		s.placeFenceGate(player, w, dim, placeX, placeY, placeZ, name, placeYaw)
+		if s.placeFenceGate(player, w, dim, placeX, placeY, placeZ, name, placeYaw) {
+			advancementTriggerPlacedBlock(s, player, dim, placeX, placeY, placeZ,
+				w.BlockAtNoLoad(placeX, placeY, placeZ), stack)
+		}
 		return
 	}
 	state, ok := registry.BlockStateIDs[name]
@@ -851,6 +894,8 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if !w.SetBlockLoaded(placeX, placeY, placeZ, state) {
 		return
 	}
+	// F45：方块放置音效只新增广播，不改变放置流程或优先级。
+	s.playBlockPlaceSoundF45(dim, placeX, placeY, placeZ, state)
 	if isOxidizableCopperState(state) {
 		s.registerCopperAt(dim, placeX, placeY, placeZ)
 	}
@@ -928,6 +973,15 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	// 方块落入实体体积时把实体推到方块顶面（原版 pushEntitiesUp 行为）：
 	// 否则站在其上的玩家会嵌入方块并被反穿墙校验反复回拉。
 	s.pushEntitiesUp(dim, w, placeX, placeY, placeZ, state)
+	// 原版 CriteriaTriggers.PLACED_BLOCK 在 BlockItem.place 成功写入方块后触发，
+	// conditions 使用放置前的物品堆栈。先写回物品消耗再求值：奖励物品可能合并
+	// 进当前槽位，提前求值会被下面的 Set 覆盖。
+	placedStack := stack
+	// 原版 ItemStack.useOn 在放置成功后累加 used 统计。这里覆盖普通方块
+	// 放置主路径；门/床/展示框等专用放置路径暂未接入。
+	if itemName, ok := registry.ItemName(stack.ItemID); ok {
+		s.awardPlayerStat(player, scoreboardStatUsed, itemName, 1)
+	}
 	if player.gameModeID() != uint8(config.GameModeCreative) {
 		// 生存模式消耗一个物品并同步槽位（创意模式不消耗）。
 		slot := player.selectedHotbarSlot()
@@ -935,8 +989,272 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 		player.inventory.Set(slot, stack)
 		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
 	}
+	// 告示牌：放置成功后打开正面编辑器（原版 SignItem.updateCustomBlockEntityTag
+	// → SignBlock.openTextEdit(front=true)）。
+	s.openSignEditorAfterPlacement(player, dim, [3]int{placeX, placeY, placeZ}, state)
+	advancementTriggerPlacedBlock(s, player, dim, placeX, placeY, placeZ,
+		w.BlockAtNoLoad(placeX, placeY, placeZ), placedStack)
 	// 雕刻南瓜/南瓜灯放在两块雪块上会生成雪傀儡（原版 CarvedPumpkinBlock.onPlace）。
 	s.trySpawnSnowGolemOnPumpkin(w, dim, placeX, placeY, placeZ, state)
+}
+
+// ---------------------------------------------------------------------------
+// 工具物品的方块右键交互
+// ---------------------------------------------------------------------------
+
+// tryUseToolOnBlock 处理原版工具物品在方块上的右键交互：
+//   - 剪刀雕刻南瓜（PumpkinBlock.useItemOn）、切换绊线 disarmed
+//     （TripWireBlock.useItemOn）；
+//   - 斧头去除原木/木头/菌柄/菌核与竹块的外皮（AxeItem.useOn）；
+//   - 锹削低雪层、把草方块整平为土径、把泥土类方块整平为耕地
+//     （ShovelItem.useOn）。
+//
+// 原版这些交互都由 Item.useOn 在 BlockItem 放置之前执行，且不受潜行影响；
+// 因此本函数从 handleUseItemOn 的放置主路径之前调用。返回 true 表示这次
+// 右键已被消费，调用方不再进入放置/其它交互流程。
+func (s *Server) tryUseToolOnBlock(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16, held item.Stack) bool {
+	heldName, ok := registry.ItemName(held.ItemID)
+	if !ok {
+		return false
+	}
+	if heldName == "minecraft:shears" {
+		if s.tryShearsCarvePumpkin(player, w, dim, use, current) {
+			return true
+		}
+		return s.tryShearsDisarmTripwire(dim, w, use, current)
+	}
+	if registry.ItemInTag("minecraft:axes", held.ItemID) {
+		return s.tryAxeStripLog(player, w, dim, use, current)
+	}
+	if registry.ItemInTag("minecraft:shovels", held.ItemID) {
+		return s.tryShovelOnBlock(player, w, dim, use, current)
+	}
+	return false
+}
+
+// damageToolAfterUse 按原版 ItemStack.hurtAndBreak(1, player, hand) 的语义
+// 损耗 1 点耐久；创造模式物品具有无限耐久，不产生损耗。
+// 近似：原版 hurtAndBreak 会结算不灭附魔，这里沿用仓库既有的
+// damageInventoryItem 路径（该路径本身不结算不灭）。
+func (s *Server) damageToolAfterUse(player *session) {
+	if player.gameModeID() == uint8(config.GameModeCreative) {
+		return
+	}
+	player.damageInventoryItem(player.selectedHotbarSlot(), 1)
+}
+
+// playToolInteractionSound 在方块中心播放工具交互音效
+// （原版这些声音的 SoundSource 都是 BLOCKS）。
+func (s *Server) playToolInteractionSound(dim world.Dimension, x, y, z int, soundName string) {
+	soundID, ok := registry.StaticEntryID("minecraft:sound_event", soundName)
+	if !ok {
+		return
+	}
+	s.playSoundAt(dim, float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, soundID)
+}
+
+// tryShearsCarvePumpkin 实现剪刀雕刻南瓜（原版 PumpkinBlock.useItemOn）：
+// 把 minecraft:pumpkin 替换为朝向点击面（点击上下两面时取玩家水平朝向的
+// 反方向）的雕刻南瓜，在朝向一侧 0.65 格处掉落 4 个南瓜种子，损耗 1 点
+// 耐久并播放 block.pumpkin.carve。
+//
+// 近似：种子初速度取朝向水平分量 0.05 + 固定 0.05 向上；原版还叠加
+// [0, 0.02) 的随机水平分量，这里省略。
+func (s *Server) tryShearsCarvePumpkin(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16) bool {
+	name, ok := s.blockNameOf(current)
+	if !ok || name != "minecraft:pumpkin" {
+		return false
+	}
+	table, ok := registry.PlacementFacing["minecraft:carved_pumpkin"]
+	if !ok {
+		return false
+	}
+	facing := faceNames[use.Direction]
+	if use.Direction < 2 {
+		_, _, _, yaw, _ := player.playerPosition()
+		facing = oppositeDir(yawToFacing(yaw))
+	}
+	facingIndex := horizontalFacingIndex(facing)
+	// PlacementFacing 的顺序是 down/up/north/south/west/east，水平朝向
+	// 需要偏移 2；直接用 horizontalFacingIndex 会读到 down/up 的 0。
+	next := table[2+facingIndex]
+	if next == 0 {
+		return false
+	}
+	if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	if seeds, err := item.FromName("minecraft:pumpkin_seeds", 4); err == nil {
+		offset := stairsFacingOffsets[facingIndex]
+		// 原版 new ItemEntity 的默认拾取延迟是 10 tick。
+		s.spawnItem(dim, seeds,
+			float64(use.X)+0.5+float64(offset[0])*0.65,
+			float64(use.Y)+0.5,
+			float64(use.Z)+0.5+float64(offset[2])*0.65,
+			float64(offset[0])*0.05, 0.05, float64(offset[2])*0.05,
+			itemPickupDelayMining)
+	}
+	s.playToolInteractionSound(dim, use.X, use.Y, use.Z, "minecraft:block.pumpkin.carve")
+	s.damageToolAfterUse(player)
+	return true
+}
+
+// tryShearsDisarmTripwire 实现剪刀切换绊线的 disarmed（原版
+// TripWireBlock.useItemOn）：保留 attached/powered/四向连接属性，只翻转
+// disarmed，并播放 item.shears.snip。剪刀不损耗耐久（原版该路径没有
+// hurtAndBreak 调用）。
+func (s *Server) tryShearsDisarmTripwire(dim world.Dimension, w *world.World, use protocol.UseItemOn, current uint16) bool {
+	name, cachedProps, ok := registry.StateProps(current)
+	if !ok || name != tripwireName {
+		return false
+	}
+	// StateProps 返回注册表缓存 map；就地修改会污染后续查询。
+	props := make(map[string]string, len(cachedProps))
+	for key, value := range cachedProps {
+		props[key] = value
+	}
+	if props["disarmed"] == "true" {
+		props["disarmed"] = "false"
+	} else {
+		props["disarmed"] = "true"
+	}
+	next, ok := registry.BlockStateWithProps(name, props)
+	if !ok {
+		return false
+	}
+	if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	s.playToolInteractionSound(dim, use.X, use.Y, use.Z, "minecraft:item.shears.snip")
+	return true
+}
+
+// tryAxeStripLog 实现斧头去皮（原版 AxeItem.useOn 的 STRIPPABLES 表）：
+// 原木/木头/菌柄/菌核与竹块替换为 stripped 变体，并保持 axis 属性不变；
+// 播放 item.axe.strip 并损耗 1 点耐久。返回 false 时方块不是可去皮方块。
+func (s *Server) tryAxeStripLog(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16) bool {
+	name, ok := s.blockNameOf(current)
+	if !ok {
+		return false
+	}
+	strippedName, ok := strippedLogBlockName(name)
+	if !ok {
+		return false
+	}
+	sourceTable, ok := registry.PlacementAxis[name]
+	if !ok {
+		return false
+	}
+	targetTable, ok := registry.PlacementAxis[strippedName]
+	if !ok {
+		return false
+	}
+	axis := -1
+	for index, state := range sourceTable {
+		if state == current {
+			axis = index
+			break
+		}
+	}
+	if axis < 0 {
+		return false
+	}
+	next := targetTable[axis]
+	if next == 0 {
+		return false
+	}
+	if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	s.playToolInteractionSound(dim, use.X, use.Y, use.Z, "minecraft:item.axe.strip")
+	s.damageToolAfterUse(player)
+	return true
+}
+
+// strippedLogBlockName 返回原版 AxeItem.STRIPPABLES 中对应的去皮方块名。
+// 1.21.11 的去皮表覆盖全部原木/木头/菌柄/菌核与竹块；这里用
+// “stripped_ + 原名”并按 PlacementAxis 是否存在校验，避免把已去皮方块
+// 或非木头方块（如泥巴）误判为可去皮。
+func strippedLogBlockName(name string) (string, bool) {
+	if !strings.HasPrefix(name, "minecraft:") {
+		return "", false
+	}
+	if name == "minecraft:bamboo_block" {
+		return "minecraft:stripped_bamboo_block", true
+	}
+	for _, suffix := range [...]string{"_log", "_wood", "_stem", "_hyphae"} {
+		if !strings.HasSuffix(name, suffix) {
+			continue
+		}
+		candidate := "minecraft:stripped_" + strings.TrimPrefix(name, "minecraft:")
+		if _, ok := registry.PlacementAxis[candidate]; ok {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+// tryShovelOnBlock 实现锹的两类右键交互（原版 ShovelItem.useOn）：
+//   - 雪层 layers ≥ 1：减少一层；只剩一层时移除方块。原版该路径不产生
+//     掉落物，只播放 block.snow.break 并损耗 1 点耐久；
+//   - 草方块整平为土径；泥土/砂土/灰化土/缠根泥土/菌丝体整平为耕地。
+//     要求目标方块上方为空气；播放 item.shovel.flatten 并损耗 1 点耐久。
+//
+// 原版对点击底面（Direction.DOWN）直接 PASS，这里保持一致。
+func (s *Server) tryShovelOnBlock(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, current uint16) bool {
+	if use.Direction == 0 {
+		return false
+	}
+	if layers, ok := snowLayerCount(current); ok {
+		next := world.AirBlock
+		if layers > 1 {
+			var stateOK bool
+			next, stateOK = snowLayerState(layers - 1)
+			if !stateOK {
+				return false
+			}
+		}
+		if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
+			return false
+		}
+		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+		s.playToolInteractionSound(dim, use.X, use.Y, use.Z, "minecraft:block.snow.break")
+		s.damageToolAfterUse(player)
+		return true
+	}
+	name, ok := s.blockNameOf(current)
+	if !ok {
+		return false
+	}
+	nextName := ""
+	switch name {
+	case "minecraft:grass_block":
+		nextName = "minecraft:dirt_path"
+	case "minecraft:dirt", "minecraft:coarse_dirt", "minecraft:podzol",
+		"minecraft:rooted_dirt", "minecraft:mycelium":
+		nextName = "minecraft:farmland"
+	}
+	if nextName == "" {
+		return false
+	}
+	// 原版 ShovelItem.useOn 要求目标方块上方是空气才整平。
+	if w.BlockAtNoLoad(use.X, use.Y+1, use.Z) != world.AirBlock {
+		return false
+	}
+	next, ok := registry.BlockStateIDs[nextName]
+	if !ok {
+		return false
+	}
+	if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
+		return false
+	}
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	s.playToolInteractionSound(dim, use.X, use.Y, use.Z, "minecraft:item.shovel.flatten")
+	s.damageToolAfterUse(player)
+	return true
 }
 
 // ---------------------------------------------------------------------------
@@ -1221,15 +1539,21 @@ func (s *Server) broadcastBlockUpdate(dim world.Dimension, x, y, z int, state in
 			s.dropUnsupportedAttachedBlocks(dim, x, y, z)
 		}
 	}
+	// 画依赖整面支撑墙，方块被替换为水/空气或新方块侵入占位时，原版
+	// survives() 都会在下一次检查失败。refreshPaintingsAt 只复核占位或
+	// 支撑墙命中的画，未命中的画仅做一次矩形包含判断。
+	s.refreshPaintingsAt(dim, x, y, z)
 	// 甘蔗的水源可能在任意方块更新中被替换/移除；只在更新后四周检查，
 	// 避免每次空气更新都扫描甘蔗列。
 	if !registry.IsWaterState(uint16(state)) && !registry.IsWaterloggedState(uint16(state)) {
 		s.dropUnsupportedSugarCane(dim, x, y, z)
 	}
 	// 铜栏杆连接与架子 side_chain/powered 需要跟随邻居方块变化；两者都
-	// 只扫描相邻格，非目标方块会快速返回。
+	// 只扫描相邻格，非目标方块会快速返回。栅栏绳结在栅栏被替换/破坏时
+	// 标记失效，由下一实体 Tick 清理并返还拴绳。
 	s.updateCopperBarsAround(dim, x, y, z)
 	s.updateShelvesAround(dim, x, y, z)
+	s.updateLeashKnotAt(dim, x, y, z)
 }
 
 // broadcastBlockUpdateNoLight 发送方块更新但不发送 Light Update；
@@ -1633,8 +1957,9 @@ func (s *Server) dropEntitiesIntoBigDripleaf(dim world.Dimension, pos [3]int) {
 //     支付物品。
 //   - 天空可见判定用 TopBlock（该列最高非空气方块）近似原版 canSeeSky 的
 //     MOTION_BLOCKING 高度图：火把/草等不阻挡运动的方块会被判为遮挡。
-//   - 信标登记进容器定义表以复用窗口/持久化/破坏掉落路径，副作用是漏斗可以向
-//     支付槽搬运、比较器可以读出支付槽填充度（原版信标两者都不支持）。
+//   - 信标登记进容器定义表以复用窗口/持久化/破坏掉落路径；漏斗路径在
+//     acquireTransferTarget 中显式排除信标（原版信标不是 Container），
+//     比较器仍可读出支付槽填充度（原版信标同样不支持）。
 //   - 客户端光束渲染不做验证（需要真实客户端）。
 
 const (

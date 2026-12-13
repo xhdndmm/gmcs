@@ -368,7 +368,9 @@ var surfaceConditionSchemas = map[string]surfaceNodeSchema{
 }
 
 // parseSurfaceRule 解析一条地表规则。
-func parseSurfaceRule(noises *NoiseRegistry, where string, raw json.RawMessage) (surfaceRule, []Problem) {
+// biomes 是当前数据包的群系注册名集合，用于校验 biome 条件的引用；nil 表示
+// 调用方没有群系注册表（仅局部构造），此时跳过引用校验。
+func parseSurfaceRule(noises *NoiseRegistry, biomes map[string]struct{}, where string, raw json.RawMessage) (surfaceRule, []Problem) {
 	kind, body, problems := surfaceNodeHeader(where, raw)
 	if len(problems) > 0 {
 		return nil, problems
@@ -392,7 +394,7 @@ func parseSurfaceRule(noises *NoiseRegistry, where string, raw json.RawMessage) 
 		}
 		rules := make([]surfaceRule, 0, len(entries))
 		for i, entry := range entries {
-			rule, entryProblems := parseSurfaceRule(noises, fmt.Sprintf("%s/sequence[%d]", where, i), entry)
+			rule, entryProblems := parseSurfaceRule(noises, biomes, fmt.Sprintf("%s/sequence[%d]", where, i), entry)
 			if len(entryProblems) > 0 {
 				return nil, entryProblems
 			}
@@ -400,11 +402,11 @@ func parseSurfaceRule(noises *NoiseRegistry, where string, raw json.RawMessage) 
 		}
 		return sequenceRule{rules: rules}, nil
 	case "condition":
-		condition, problems := parseSurfaceCondition(noises, where+"/if_true", body["if_true"])
+		condition, problems := parseSurfaceCondition(noises, biomes, where+"/if_true", body["if_true"])
 		if len(problems) > 0 {
 			return nil, problems
 		}
-		then, problems := parseSurfaceRule(noises, where+"/then_run", body["then_run"])
+		then, problems := parseSurfaceRule(noises, biomes, where+"/then_run", body["then_run"])
 		if len(problems) > 0 {
 			return nil, problems
 		}
@@ -414,8 +416,10 @@ func parseSurfaceRule(noises *NoiseRegistry, where string, raw json.RawMessage) 
 	}
 }
 
-// parseSurfaceCondition 解析一条地表条件。
-func parseSurfaceCondition(noises *NoiseRegistry, where string, raw json.RawMessage) (surfaceCondition, []Problem) {
+// parseSurfaceCondition 解析一条地表条件。biomes 与 parseSurfaceRule 一致：
+// biome 条件的 biome_is 引用必须是当前数据包已有的群系，否则解析期报错
+// （原版 codec 在解析时就解析 Biome 注册表引用，未知群系直接失败）。
+func parseSurfaceCondition(noises *NoiseRegistry, biomes map[string]struct{}, where string, raw json.RawMessage) (surfaceCondition, []Problem) {
 	kind, body, problems := surfaceNodeHeader(where, raw)
 	if len(problems) > 0 {
 		return nil, problems
@@ -437,7 +441,13 @@ func parseSurfaceCondition(noises *NoiseRegistry, where string, raw json.RawMess
 		}
 		set := make(map[string]struct{}, len(names))
 		for _, name := range names {
-			set[qualify(name)] = struct{}{}
+			qualified := qualify(name)
+			if biomes != nil {
+				if _, ok := biomes[qualified]; !ok {
+					return nil, []Problem{{Where: where + "/biome_is", Detail: "未知群系 " + qualified}}
+				}
+			}
+			set[qualified] = struct{}{}
 		}
 		return biomeCondition{names: set}, nil
 	case "hole":
@@ -461,7 +471,7 @@ func parseSurfaceCondition(noises *NoiseRegistry, where string, raw json.RawMess
 		}
 		return noiseThresholdCondition{noise: noises.Noise(name), minimum: minimum, maximum: maximum}, nil
 	case "not":
-		inner, problems := parseSurfaceCondition(noises, where+"/invert", body["invert"])
+		inner, problems := parseSurfaceCondition(noises, biomes, where+"/invert", body["invert"])
 		if len(problems) > 0 {
 			return nil, problems
 		}

@@ -104,6 +104,18 @@ func (r *Router) placeRootSystem(chunk *GeneratedChunk, random *legacyRandom, ra
 	if err != nil {
 		return
 	}
+	// 原版 RootSystemFeature 把 required_vertical_space_for_tree 作为地物
+	// 能否放置的前置条件（本字段此前已解析但从未使用）。从 origin 向上
+	// 统计 requiredSpace 格空气，不足时整株不放置。原版对 origin 自身与
+	// allowed_vertical_water_for_tree 的精确合并方式未逐行核对，这里按
+	// “origin 起连续空气”近似。
+	if configuration.requiredSpace > 0 {
+		for offset := 0; offset < configuration.requiredSpace; offset++ {
+			if !chunk.BlockAt(x, y+offset, z).IsAir() {
+				return
+			}
+		}
+	}
 	replaceable := func(block SurfaceBlock) bool {
 		if configuration.rootReplaceable == "" {
 			return block.IsAir()

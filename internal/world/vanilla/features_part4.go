@@ -12,11 +12,33 @@ import (
 	"gmcs/internal/registry"
 )
 
+// placeLake 近似实现 1.21.11 LakeFeature.place 的 barrier/fluid 规则：
+//   - 原点必须先满足 y > 世界底部 + 4，然后下移 4 格（原版 pos.below(4)）。
+//     此前误写成 y += 4，导致整座湖抬高 8 格；地表湖的流体因此悬在空中，
+//     上半 shape 又被当成石头盖子，正好对应“悬空岩浆 + 上方少量石头”。
+//   - shape 只覆盖相对 y=1..6：y<4 写 fluid，y>=4 清成洞穴空气
+//     （原版 LakeFeature.AIR = Blocks.CAVE_AIR）。barrier 不是湖顶盖，
+//     而是替换紧邻 shape 的实心外壳（下半层必换，上半层 50%）。
+//   - 生成前校验外壳：y>=4 的外壳不能是液体；y<4 的外壳必须是实心
+//     （blocksMotion）或与 fluid 同方块，否则整座湖放弃。
+//   - 额外支撑校验（仅本区块内可见的列）：逐列取最低的流体 shape 层，
+//     要求其正下方是实心方块。原版外壳校验只要求该位置“实心或同种
+//     流体”，预先存在的岩浆仍可能让新湖浮在流体上；gmcs 要求实心支撑，
+//     本区块内无法支撑时整座湖放弃而不是只跳过该列，避免留下悬空岩浆。
+//
+// 近似点：placeLake 只持有中心区块，读不到区块外地形，因此只对本区块内
+// 可见的外壳和支撑做校验；越界 shape 写入仍记录到 capture（保持跨区块
+// 湖泊形状），但其外壳/支撑取决于邻区块，本函数不校验。原版在清空气/
+// 写 barrier 后还会 scheduleTick / markAboveForPostProcessing；gmcs 的
+// 生成阶段没有对应的方块后处理队列，这里省略。
 func (r *Router) placeLake(chunk *GeneratedChunk, random *legacyRandom, configuration lakeConfiguration, x, y, z int) {
-	if y <= chunk.MinY+4 || !chunk.InRange(x, y+4, z) {
+	if y <= chunk.MinY+4 {
 		return
 	}
-	y += 4
+	y -= 4
+	if !chunk.InRange(x, y, z) {
+		return
+	}
 	var shape [2048]bool
 	count := random.nextIntBounded(4) + 4
 	for i := 0; i < count; i++ {
@@ -39,8 +61,11 @@ func (r *Router) placeLake(chunk *GeneratedChunk, random *legacyRandom, configur
 			}
 		}
 	}
+	// 外壳/支撑校验只读取当前区块；越界格由 capture 记录后合并，本函数看不到
+	// 邻区地形，不能参与校验（否则单区块测试会把合成地形与真实邻区混在一起）。
+	// 原版在 shape 生成后、外壳校验前采样 fluid；simple_state_provider 不消耗
+	// 随机数，但保持这个顺序才能与其他 provider 的随机流一致。
 	fluid := configuration.fluid.sample(random)
-	barrier := configuration.barrier.sample(random)
 	for ix := 0; ix < 16; ix++ {
 		for iz := 0; iz < 16; iz++ {
 			for iy := 0; iy < 8; iy++ {
@@ -54,31 +79,128 @@ func (r *Router) placeLake(chunk *GeneratedChunk, random *legacyRandom, configur
 				if !neighbor {
 					continue
 				}
-				block := chunk.BlockAt(x+ix, y+iy, z+iz)
-				if iy >= 4 && block.HasFluid() {
-					return
-				}
-				if iy < 4 || block.IsAir() || block.Equal(fluid) {
+				px, py, pz := x+ix, y+iy, z+iz
+				if !chunk.InRange(px, py, pz) {
 					continue
 				}
+				block := chunk.BlockAt(px, py, pz)
+				if iy >= 4 {
+					// 原版 BlockState.liquid()：上半外壳不能是液体，否则湖会溢出。
+					if block.HasFluid() {
+						return
+					}
+					continue
+				}
+				// 原版 isSolid() 是 blocksMotion；同种流体（忽略 level）也允许。
+				if !heightmapOceanFloorSolid(block) && block.Name != fluid.Name {
+					return
+				}
+			}
+		}
+	}
+	// 额外支撑校验与流体层可替换性校验都必须在写入前完成：任何一列失败
+	// 都放弃整座湖，不能留下部分悬空岩浆。shape 只会出现在 y=1..6，因此
+	// y<4 的最低 shape 层就是该列最低的流体层。
+	for ix := 0; ix < 16; ix++ {
+		for iz := 0; iz < 16; iz++ {
+			lowest := 0
+			for iy := 1; iy < 4; iy++ {
+				if !shape[(ix*16+iz)*8+iy] {
+					continue
+				}
+				if lowest == 0 {
+					lowest = iy
+				}
+				px, py, pz := x+ix, y+iy, z+iz
+				if !chunk.InRange(px, py, pz) {
+					continue
+				}
+				if lakeBlockInTag(chunk.BlockAt(px, py, pz), "minecraft:features_cannot_replace") {
+					// 原版会逐格跳过不可替换方块；那样 shape 流体层与实际流体层
+					// 不再一致，支撑校验会失真，因此这里把结构冲突视为整湖失败。
+					return
+				}
+			}
+			if lowest == 0 {
+				continue
+			}
+			px, py, pz := x+ix, y+lowest-1, z+iz
+			if !chunk.InRange(px, py, pz) {
+				continue
+			}
+			if !heightmapOceanFloorSolid(chunk.BlockAt(px, py, pz)) {
 				return
 			}
 		}
 	}
+	air := SurfaceBlock{Name: "minecraft:cave_air"}
 	for ix := 0; ix < 16; ix++ {
 		for iz := 0; iz < 16; iz++ {
 			for iy := 0; iy < 8; iy++ {
 				if !shape[(ix*16+iz)*8+iy] {
 					continue
 				}
+				px, py, pz := x+ix, y+iy, z+iz
 				if iy >= 4 {
-					chunk.SetBlock(x+ix, y+iy, z+iz, barrier)
+					// 原版对 FEATURES_CANNOT_REPLACE 的格跳过，保留原有方块；
+					// 区块外目标不可见，按可替换处理。
+					if chunk.InRange(px, py, pz) &&
+						lakeBlockInTag(chunk.BlockAt(px, py, pz), "minecraft:features_cannot_replace") {
+						continue
+					}
+					chunk.SetBlock(px, py, pz, air)
 				} else {
-					chunk.SetBlock(x+ix, y+iy, z+iz, fluid)
+					chunk.SetBlock(px, py, pz, fluid)
 				}
 			}
 		}
 	}
+	barrier := configuration.barrier.sample(random)
+	if barrier.HasFluid() {
+		return
+	}
+	// 原版 barrier 外壳：紧邻 shape 的实心方块替换为 barrier；相对 y>=4
+	// 的上半层有一半概率跳过。随机数在方块查询之前消费，保持与后续
+	// 地物相同的随机流。
+	for ix := 0; ix < 16; ix++ {
+		for iz := 0; iz < 16; iz++ {
+			for iy := 0; iy < 8; iy++ {
+				index := (ix*16 + iz) * 8
+				if shape[index+iy] {
+					continue
+				}
+				neighbor := (ix < 15 && shape[index+16*8+iy]) || (ix > 0 && shape[index-16*8+iy]) ||
+					(iz < 15 && shape[index+8+iy]) || (iz > 0 && shape[index-8+iy]) ||
+					(iy < 7 && shape[index+iy+1]) || (iy > 0 && shape[index+iy-1])
+				if !neighbor {
+					continue
+				}
+				if iy >= 4 && random.nextIntBounded(2) == 0 {
+					continue
+				}
+				px, py, pz := x+ix, y+iy, z+iz
+				if !chunk.InRange(px, py, pz) {
+					continue
+				}
+				block := chunk.BlockAt(px, py, pz)
+				if !heightmapOceanFloorSolid(block) ||
+					lakeBlockInTag(block, "minecraft:lava_pool_stone_cannot_replace") {
+					continue
+				}
+				chunk.SetBlock(px, py, pz, barrier)
+			}
+		}
+	}
+}
+
+// lakeBlockInTag 报告方块是否属于指定方块标签。标签数据按方块注册 ID
+// 匹配；注册表缺失时回退为“不在标签中”。
+func lakeBlockInTag(block SurfaceBlock, tag string) bool {
+	state, ok := blockStateIDForPredicate(block)
+	if !ok {
+		return false
+	}
+	return registry.BlockTagContains(tag, state)
 }
 
 func (r *Router) placeSeagrass(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration seagrassConfiguration, x, y, z int) {
@@ -124,13 +246,22 @@ func (r *Router) placeSpring(chunk *GeneratedChunk, spring springConfiguration, 
 	if !chunk.InRange(x, y, z) {
 		return
 	}
-	below := chunk.BlockAt(x, y-1, z)
-	if !spring.matches(below) || (spring.requiresBelow && !spring.matches(below)) {
+	// 原版 SpringFeature：上方岩石是必需支撑；requires_block_below 为真时
+	// 下方也必须是 valid_blocks。此前上下颠倒（检查 below、把 above 计入
+	// rock/hole），导致泉水整体嵌入错位一格。
+	if !spring.matches(chunk.BlockAt(x, y+1, z)) {
+		return
+	}
+	if spring.requiresBelow && !spring.matches(chunk.BlockAt(x, y-1, z)) {
 		return
 	}
 	current := chunk.BlockAt(x, y, z)
+	if !current.IsAir() && !spring.matches(current) {
+		return
+	}
 	valid, holes := 0, 0
-	neighbors := [...][3]int{{x + 1, y, z}, {x - 1, y, z}, {x, y, z + 1}, {x, y, z - 1}, {x, y + 1, z}}
+	// 原版统计西/东/北/南/下 5 个位置；上方不计入 rock_count/hole_count。
+	neighbors := [...][3]int{{x - 1, y, z}, {x + 1, y, z}, {x, y, z - 1}, {x, y, z + 1}, {x, y - 1, z}}
 	for _, neighbor := range neighbors {
 		block := chunk.BlockAt(neighbor[0], neighbor[1], neighbor[2])
 		if spring.matches(block) {
@@ -141,9 +272,6 @@ func (r *Router) placeSpring(chunk *GeneratedChunk, spring springConfiguration, 
 		}
 	}
 	if valid != spring.rockCount || holes != spring.holeCount {
-		return
-	}
-	if !current.IsAir() && !spring.matches(current) {
 		return
 	}
 	chunk.SetBlock(x, y, z, spring.state)
@@ -176,11 +304,19 @@ func (r *Router) placePatch(chunk *GeneratedChunk, world *featureWorld, random *
 }
 
 func (r *Router) placeSimple(chunk *GeneratedChunk, random *legacyRandom, simple simpleBlockConfiguration, x, y, z int) {
-	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {
+	r.placeSimpleAt(chunk, nil, random, simple, x, y, z)
+}
+
+// placeSimpleAt 是 placeSimple 的 WorldGenRegion 版本：patch 在区块边缘
+// 扩散时，目标格可能落在 3×3 邻域而非中心区块。只读中心区块会把邻域的
+// 地面当成空气，导致跨区块的花/草/南瓜/西瓜整片缺失。
+func (r *Router) placeSimpleAt(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom,
+	simple simpleBlockConfiguration, x, y, z int) {
+	if !simpleBlockInRange(chunk, world, x, y, z) || !treeViewBlockAt(chunk, world, x, y, z).IsAir() {
 		return
 	}
 	state := simple.provider.sample(random)
-	if !simpleBlockCanSurvive(chunk, state, x, y, z) {
+	if !simpleBlockCanSurviveAt(chunk, world, state, x, y, z) {
 		return
 	}
 	chunk.SetBlock(x, y, z, state)
@@ -194,10 +330,17 @@ func (r *Router) placeSimple(chunk *GeneratedChunk, random *legacyRandom, simple
 			upper.Properties[key] = value
 		}
 		upper.Properties["half"] = "upper"
-		if chunk.InRange(x, y+1, z) && chunk.BlockAt(x, y+1, z).IsAir() {
+		if simpleBlockInRange(chunk, world, x, y+1, z) && treeViewBlockAt(chunk, world, x, y+1, z).IsAir() {
 			chunk.SetBlock(x, y+1, z, upper)
 		}
 	}
+}
+
+func simpleBlockInRange(chunk *GeneratedChunk, world *featureWorld, x, y, z int) bool {
+	if world != nil {
+		return world.InRange(x, y, z)
+	}
+	return chunk.InRange(x, y, z)
 }
 
 // simpleBlockCanSurvive 近似原版 BlockState.canSurvive 对常见地表植物的
@@ -205,6 +348,10 @@ func (r *Router) placeSimple(chunk *GeneratedChunk, random *legacyRandom, simple
 // 的地面方块上。缺少这项检查会让 random_patch 在不同高度的地形之间扩散时
 // 生成大量悬空草。
 func simpleBlockCanSurvive(chunk *GeneratedChunk, state SurfaceBlock, x, y, z int) bool {
+	return simpleBlockCanSurviveAt(chunk, nil, state, x, y, z)
+}
+
+func simpleBlockCanSurviveAt(chunk *GeneratedChunk, world *featureWorld, state SurfaceBlock, x, y, z int) bool {
 	switch state.Name {
 	case "minecraft:short_grass", "minecraft:fern", "minecraft:bush",
 		"minecraft:dandelion", "minecraft:poppy", "minecraft:blue_orchid",
@@ -212,9 +359,21 @@ func simpleBlockCanSurvive(chunk *GeneratedChunk, state SurfaceBlock, x, y, z in
 		"minecraft:orange_tulip", "minecraft:white_tulip", "minecraft:pink_tulip",
 		"minecraft:oxeye_daisy", "minecraft:cornflower", "minecraft:lily_of_the_valley",
 		"minecraft:wither_rose", "minecraft:torchflower", "minecraft:pink_petals",
-		"minecraft:wildflowers", "minecraft:dead_bush",
-		"minecraft:brown_mushroom", "minecraft:red_mushroom":
-		below := chunk.BlockAt(x, y-1, z)
+		"minecraft:wildflowers", "minecraft:brown_mushroom", "minecraft:red_mushroom":
+		// 1.21.11 VegetationBlock/FlowerBlock（BushBlock.canSurvive）只接受
+		// #minecraft:dirt 或耕地；沙地不在其中，不能把花草种在沙上。
+		below := treeViewBlockAt(chunk, world, x, y-1, z)
+		switch below.Name {
+		case "minecraft:grass_block", "minecraft:dirt", "minecraft:coarse_dirt",
+			"minecraft:podzol", "minecraft:moss_block", "minecraft:rooted_dirt",
+			"minecraft:mud", "minecraft:muddy_mangrove_roots", "minecraft:farmland",
+			"minecraft:mycelium":
+			return true
+		default:
+			return false
+		}
+	case "minecraft:dead_bush":
+		below := treeViewBlockAt(chunk, world, x, y-1, z)
 		switch below.Name {
 		case "minecraft:grass_block", "minecraft:dirt", "minecraft:coarse_dirt",
 			"minecraft:podzol", "minecraft:moss_block", "minecraft:rooted_dirt",
@@ -225,11 +384,11 @@ func simpleBlockCanSurvive(chunk *GeneratedChunk, state SurfaceBlock, x, y, z in
 			return false
 		}
 	case "minecraft:leaf_litter":
-		return leafLitterCanSurviveName(chunk.BlockAt(x, y-1, z).Name)
+		return leafLitterCanSurviveName(treeViewBlockAt(chunk, world, x, y-1, z).Name)
 	case "minecraft:tall_grass", "minecraft:large_fern", "minecraft:sunflower",
 		"minecraft:lilac", "minecraft:rose_bush", "minecraft:peony":
-		return simpleBlockCanSurvive(chunk, SurfaceBlock{Name: "minecraft:short_grass"}, x, y, z) &&
-			chunk.BlockAt(x, y+1, z).IsAir()
+		return simpleBlockCanSurviveAt(chunk, world, SurfaceBlock{Name: "minecraft:short_grass"}, x, y, z) &&
+			treeViewBlockAt(chunk, world, x, y+1, z).IsAir()
 	case "minecraft:glow_lichen", "minecraft:sculk_vein":
 		return false
 	default:
@@ -293,7 +452,7 @@ func (r *Router) placePlacedAt(chunk *GeneratedChunk, world *featureWorld, rando
 	case placed.patch != nil:
 		r.placePatch(chunk, world, random, *placed.patch, position.x, position.y, position.z)
 	case placed.simple != nil:
-		r.placeSimple(chunk, random, *placed.simple, position.x, position.y, position.z)
+		r.placeSimpleAt(chunk, world, random, *placed.simple, position.x, position.y, position.z)
 	case placed.spring != nil:
 		r.placeSpring(chunk, *placed.spring, position.x, position.y, position.z)
 	case placed.seagrass != nil:
@@ -437,7 +596,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 				case "minecraft:block_predicate_filter":
 					filtered := positions[:0]
 					for _, position := range positions {
-						if r.blockPredicateMatches(chunk, modifier.predicate, position.x, position.y, position.z) {
+						if r.blockPredicateMatchesAt(chunk, world, modifier.predicate, position.x, position.y, position.z) {
 							filtered = append(filtered, position)
 						}
 					}
@@ -507,7 +666,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 		case placed.patch != nil:
 			r.placePatch(chunk, world, random, *placed.patch, x, y, z)
 		case placed.simple != nil:
-			r.placeSimple(chunk, random, *placed.simple, x, y, z)
+			r.placeSimpleAt(chunk, world, random, *placed.simple, x, y, z)
 		case placed.spring != nil:
 			r.placeSpring(chunk, *placed.spring, x, y, z)
 		case placed.seagrass != nil:
@@ -548,7 +707,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 		case "minecraft:environment_scan":
 			next := make([]featurePosition, 0, len(positions))
 			for _, position := range positions {
-				if modifier.allowed != nil && !r.blockPredicateMatches(chunk, modifier.allowed, position.x, position.y, position.z) {
+				if modifier.allowed != nil && !r.blockPredicateMatchesAt(chunk, world, modifier.allowed, position.x, position.y, position.z) {
 					continue
 				}
 				dx, dy, dz := directionDelta(modifier.direction)
@@ -560,7 +719,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 					if !chunk.InRange(position.x, position.y, position.z) {
 						break
 					}
-					if modifier.predicate == nil || r.blockPredicateMatches(chunk, modifier.predicate, position.x, position.y, position.z) {
+					if modifier.predicate == nil || r.blockPredicateMatchesAt(chunk, world, modifier.predicate, position.x, position.y, position.z) {
 						found = true
 						break
 					}
@@ -628,7 +787,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 		case "minecraft:block_predicate_filter":
 			filtered := positions[:0]
 			for _, position := range positions {
-				if r.blockPredicateMatches(chunk, modifier.predicate, position.x, position.y, position.z) {
+				if r.blockPredicateMatchesAt(chunk, world, modifier.predicate, position.x, position.y, position.z) {
 					filtered = append(filtered, position)
 				}
 			}
@@ -655,7 +814,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 		case placed.patch != nil:
 			r.placePatch(chunk, world, random, *placed.patch, position.x, position.y, position.z)
 		case placed.simple != nil:
-			r.placeSimple(chunk, random, *placed.simple, position.x, position.y, position.z)
+			r.placeSimpleAt(chunk, world, random, *placed.simple, position.x, position.y, position.z)
 		case placed.spring != nil:
 			r.placeSpring(chunk, *placed.spring, position.x, position.y, position.z)
 		case placed.seagrass != nil:
@@ -709,6 +868,11 @@ func treeMinimumWidth(configuration treeConfiguration, treeHeight, layer int) in
 // blob/spruce/pine 树叶放置器。2×2 树干已支持；复杂分叉树仍退化为
 // 2×2 主干，minimum_size 只做基础空间检查。
 func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, x, y, z int) {
+	// 原版 TreeFeature 的最低树干起点为 getMinY()+1；分叉/巨型等专用
+	// trunk placer 也必须遵守，不能只在直树干路径检查。
+	if y < chunk.MinY+1 {
+		return
+	}
 	r.treeLogs = r.treeLogs[:0]
 	r.treeRoots = r.treeRoots[:0]
 	switch configuration.trunkType {
@@ -738,7 +902,10 @@ func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *l
 		return
 	}
 	height := configuration.baseHeight + random.nextIntBounded(configuration.heightRandA+1) + random.nextIntBounded(configuration.heightRandB+1)
-	if height <= 0 || y+height+configuration.foliageHeight >= chunk.MinY+chunk.Height {
+	// 原版 TreeFeature 在采样树干高度后检查
+	// minY >= getMinY()+1 且 origin.y+trunkHeight+1 <= getMaxY()+1；
+	// 不把 foliageHeight 计入上界，也不允许树干落在世界底部一格。
+	if height <= 0 || y < chunk.MinY+1 || y+height+1 > chunk.MinY+chunk.Height {
 		return
 	}
 	// 原版 TreeFeature.place 在 placeTrunk 之前先采样 foliageHeight 与
@@ -755,7 +922,7 @@ func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *l
 				if world != nil {
 					block = world.BlockAt(x+dx, y+checkY, z+dz)
 				}
-				if block.IsAir() || block.Name == configuration.leaves.Name || block.Name == configuration.trunk.Name {
+				if block.IsAir() || block.Name == "minecraft:vine" {
 					continue
 				}
 				freeHeight = checkY - 2

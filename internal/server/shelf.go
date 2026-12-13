@@ -36,12 +36,15 @@ import (
 //   - side_chain（相邻架子连接）按 facing 的左右水平邻居重算：左右都连接为
 //     center、仅一侧为 left/right。原版是否要求相邻架子 facing 相同未在仓库
 //     内核对，这里按“同朝向才连接”处理。
-//   - 原版把放入的整组物品显示在架子上，content 也在破坏时写进架子物品的
-//     minecraft:container 组件；gmcs 没有架子方块实体的客户端同步（Block
-//     Entity Data 未建模），因此物品只保存在服务端方块实体里，破坏时直接
-//     生成掉落物而不是写入容器组件。
-//   - 放入/取出按整组堆栈处理（右键一次搬完整组）；原版更细的交互粒度
-//     （例如潜行时的单件搬运）未确认，未实现。
+//   - 内容变化时向附近玩家发送 Block Entity Data（Items 列表：Slot/id/count）。
+//     原版物品堆栈 NBT 还包含 components，gmcs 的 ContainerItem 只保存数据
+//     组件的网络负载（不是 NBT），因此这里省略 components：普通物品与默认
+//     组件一致，附魔/自定义名称等特殊组件不会在架子上显示。破坏时仍直接
+//     生成掉落物而不是写入架子物品的 minecraft:container 组件。
+//   - 非潜行右键一次搬运整组堆栈；潜行右键一次只搬运 1 件（gmcs 交互约定）。
+//     注意：1.21.11 反编译的 ShelfBlock.useItemOn 没有潜行分支（未通电时
+//     与手持堆栈整组交换，通电时 swapHotbar 与快捷栏交换），这里的潜行
+//     单件行为是 gmcs 的近似，未与原版逐项对齐。
 //   - 放置不校验附着支撑（原版架子是否需要背后支撑未确认）。
 
 const (
@@ -236,7 +239,68 @@ func (s *Server) saveShelf(dim world.Dimension, pos [3]int, slots *[shelfSlots]i
 		return false
 	}
 	s.syncShelfState(dim, w, pos)
+	s.syncShelfBlockEntity(dim, pos, slots)
 	return true
+}
+
+// syncShelfBlockEntity 把架子方块实体数据（3 个槽位的物品列表）作为
+// Block Entity Data 包发给同一维度附近的玩家，使客户端能显示架子上的物品。
+// 原版在方块实体数据变化时由 ChunkHolder.broadcastBlockEntity 发送；
+// gmcs 在每次保存架子内容后主动重发完整的 Items 列表。
+func (s *Server) syncShelfBlockEntity(dim world.Dimension, pos [3]int, slots *[shelfSlots]item.Stack) {
+	entityType := shelfBlockEntity()
+	if !entityType.ok {
+		return
+	}
+	packet := encodeShelfBlockEntityData(entityType.typeID, pos, slots)
+	s.writeToNearbyPlayers(packet, dim, float64(pos[0])+0.5, float64(pos[2])+0.5, nil)
+}
+
+// shelfBlockEntityItemEntry 是 Block Entity Data 中一个非空槽位的编码输入。
+// 物品名无法解析的槽位会被丢弃（不能写出不完整的 Compound）。
+type shelfBlockEntityItemEntry struct {
+	slot  int
+	name  string
+	count int32
+}
+
+// encodeShelfBlockEntityData 编码架子方块实体的 Block Entity Data 包：
+//
+//	VarInt 0x06、位置（PackPosition）、VarInt 方块实体类型 ID、网络 NBT。
+//
+// NBT 根 Compound 含 id（TAG_String，与原版 saveWithFullMetadata 一致）与
+// Items 字段：TAG_List<TAG_Compound>，每项含 Slot（TAG_Byte）、id（TAG_String）、
+// count（TAG_Int）。1.20.2 起网络 NBT 的根 Compound 省略名称；components
+// 省略的含义是物品使用默认数据组件（见文件顶部关于组件近似的说明）。
+func encodeShelfBlockEntityData(typeID int32, pos [3]int, slots *[shelfSlots]item.Stack) []byte {
+	entries := make([]shelfBlockEntityItemEntry, 0, shelfSlots)
+	for index, stack := range slots {
+		if stack.IsEmpty() {
+			continue
+		}
+		name, ok := registry.ItemName(stack.ItemID)
+		if !ok {
+			continue
+		}
+		entries = append(entries, shelfBlockEntityItemEntry{slot: index, name: name, count: stack.Count})
+	}
+	nbt := []byte{nbtTagCompound}
+	nbt = appendNBTFieldString(nbt, "id", shelfBlockEntityName)
+	nbt = append(nbt, nbtTagList)
+	nbt = appendNBTName(nbt, "Items")
+	nbt = append(nbt, nbtTagCompound)
+	nbt = appendInt32(nbt, int32(len(entries)))
+	for _, entry := range entries {
+		nbt = appendNBTFieldByte(nbt, "Slot", byte(entry.slot))
+		nbt = appendNBTFieldString(nbt, "id", entry.name)
+		nbt = appendNBTFieldInt(nbt, "count", entry.count)
+		nbt = append(nbt, nbtTagEnd)
+	}
+	nbt = append(nbt, nbtTagEnd)
+	packet := protocol.AppendVarInt(nil, int32(protocol.PlayPacketIDBlockEntityData))
+	packet = protocol.AppendInt64(packet, protocol.PackPosition(pos[0], pos[1], pos[2]))
+	packet = protocol.AppendVarInt(packet, typeID)
+	return append(packet, nbt...)
 }
 
 // shelfConnectsAt 报告某位置是否是与 facing 同朝向的架子。
@@ -356,8 +420,9 @@ func shelfHitSlotForFacing(front string, use protocol.UseItemOn) (int, bool) {
 	return bookshelfColumnForFacing(front, use)
 }
 
-// tryUseShelf 实现架子右键放入/取出：命中槽位有物品则整组取出，空槽则把
-// 手中整组物品放上去。返回 true 表示交互已被处理（不再放置方块）。
+// tryUseShelf 实现架子右键放入/取出：命中槽位有物品则取出，空槽则把手中
+// 物品放上去；非潜行时搬运整组，潜行时只搬运 1 件。返回 true 表示交互已被
+// 处理（不再放置方块）。
 func (s *Server) tryUseShelf(player *session, use protocol.UseItemOn, current uint16) bool {
 	info, ok := shelfStateOf(current)
 	if !ok {
@@ -370,20 +435,40 @@ func (s *Server) tryUseShelf(player *session, use protocol.UseItemOn, current ui
 	pos := [3]int{use.X, use.Y, use.Z}
 	heldSlot := player.selectedHotbarSlot()
 	held := player.inventory.Get(heldSlot)
+	single := player.sneaking
 	var (
 		taken    item.Stack
 		inserted bool
 	)
 	if !s.mutateShelf(player.dimensionID(), pos, func(slots *[shelfSlots]item.Stack) bool {
 		if stack := slots[slot]; !stack.IsEmpty() {
-			taken = stack
-			slots[slot] = item.Empty()
+			if single {
+				// 潜行取出 1 件，剩余数量留在槽位。
+				taken = stack
+				taken.Count = 1
+				stack.Count--
+				if stack.Count <= 0 {
+					slots[slot] = item.Empty()
+				} else {
+					slots[slot] = stack
+				}
+			} else {
+				taken = stack
+				slots[slot] = item.Empty()
+			}
 			return true
 		}
 		if held.IsEmpty() {
 			return false
 		}
-		slots[slot] = held
+		if single {
+			// 潜行放入 1 件，其余数量留在手持槽位。
+			one := held
+			one.Count = 1
+			slots[slot] = one
+		} else {
+			slots[slot] = held
+		}
 		inserted = true
 		return true
 	}) {
@@ -393,9 +478,16 @@ func (s *Server) tryUseShelf(player *session, use protocol.UseItemOn, current ui
 	case !taken.IsEmpty():
 		s.givePlayerItem(player, taken)
 	case inserted:
-		// 整组放入：清空手持槽位（与原版把整组物品放上架子等价）。
-		player.inventory.Set(heldSlot, item.Empty())
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(heldSlot), item.Empty().AppendSlot(nil)))
+		remaining := item.Empty()
+		if single {
+			remaining = held
+			remaining.Count--
+			if remaining.Count <= 0 {
+				remaining = item.Empty()
+			}
+		}
+		player.inventory.Set(heldSlot, remaining)
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(heldSlot), remaining.AppendSlot(nil)))
 		player.cancelUseItem()
 	}
 	return true

@@ -45,7 +45,10 @@ func TestMapUpdatePacketLayout(t *testing.T) {
 	instance.players[player.uuid] = player
 	instance.mu.Unlock()
 	filled, _ := item.FromName("minecraft:filled_map", 1)
-	instance.sendMapUpdate(player, filled.WithMapID(state.ID))
+	filled = filled.WithMapID(state.ID)
+	// 玩家图标只属于携带同一地图的玩家（MapItemSavedData.carriedBy 语义）。
+	player.inventory.Set(0, filled)
+	instance.sendMapUpdate(player, filled)
 
 	packet, err := protocol.ReadPacketWithCompression(&buf, compressionThreshold)
 	if err != nil {

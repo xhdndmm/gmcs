@@ -274,3 +274,17 @@ func TestShapeDoorAndTrapdoorFacing(t *testing.T) {
 		}
 	}
 }
+
+// TestShapeEndPortalFrameBase 验证末地传送门框架碰撞盒高度为 13/16；
+// 15/16 会让站在框架顶面的玩家被服务端误判为嵌入方块而回拉。
+func TestShapeEndPortalFrameBase(t *testing.T) {
+	state, ok := BlockStateWithProps("minecraft:end_portal_frame",
+		map[string]string{"facing": "north", "eye": "false"})
+	if !ok {
+		t.Fatal("缺少 end_portal_frame 状态")
+	}
+	boxes := BlockStateShape(state)
+	if len(boxes) != 1 || !boxEqual(boxes[0], ShapeBox{0, 0, 0, 16, 13, 16}) {
+		t.Fatalf("end_portal_frame 形状 = %v, want 13/16 高", boxes)
+	}
+}

@@ -656,6 +656,16 @@ func (s *session) runConfiguration() bool {
 		return false
 	}
 
+	// pendingPack 非 nil 表示已推送资源包、正等待客户端终态。原版把
+	// resource pack 作为独立配置任务，任务完成后才发送 Finish Configuration。
+	var pendingPack *resourcePackPending
+	finishConfiguration := func() bool {
+		if err := s.writePacket(protocol.EncodeFinishConfiguration()); err != nil {
+			return false
+		}
+		return s.awaitConfigurationFinished()
+	}
+
 	for {
 		packet, err := s.readConfigurationPacket()
 		if err != nil {
@@ -679,16 +689,44 @@ func (s *session) runConfiguration() bool {
 			if err := s.sendRegistries(); err != nil {
 				return false
 			}
-			if err := s.writePacket(protocol.EncodeFinishConfiguration()); err != nil {
+			if push := s.server.resourcePack.Load(); push != nil {
+				if err := s.writePacket(push.packet); err != nil {
+					return false
+				}
+				pendingPack = &resourcePackPending{uuid: push.uuid, required: push.required}
+				continue
+			}
+			return finishConfiguration()
+		case configServerboundPacketIDResourcePackResponse:
+			if pendingPack == nil {
+				// 未推送资源包时收到响应（客户端重发或旧资源包），忽略。
+				continue
+			}
+			response, err := parseResourcePackResponse(packet)
+			if err != nil {
+				slog.Debug("malformed resource pack response", "name", s.name, "error", err)
 				return false
 			}
-			return s.awaitConfigurationFinished()
+			switch pendingPack.handle(response) {
+			case resourcePackDisconnect:
+				slog.Info("client declined required resource pack", "name", s.name)
+				_ = s.writePacket(encodeConfigurationDisconnectTranslatable(requiredResourcePackDisconnectKey))
+				return false
+			case resourcePackContinue:
+				return finishConfiguration()
+			default:
+				// ACCEPTED/DOWNLOADED 或 UUID 不匹配：继续等待终态。
+				continue
+			}
 		case protocol.ConfigServerboundPacketIDCookieResponse:
 			s.handleCookieResponse(packet)
 		case protocol.ConfigPacketIDClientInformation:
 			if info, err := protocol.ParseClientInformation(packet); err == nil {
 				s.setClientInfo(info)
 			}
+		case protocol.ConfigServerboundPacketIDPluginMessage:
+			// 配置阶段的 minecraft:brand（原版 Custom Payload 空处理，只保存品牌）。
+			s.handleCustomPayload(packet)
 		default:
 			// 忽略其余配置阶段数据包（Keep Alive、Pong 等）。
 		}
@@ -769,6 +807,9 @@ func (s *session) awaitConfigurationFinished() bool {
 			if info, err := protocol.ParseClientInformation(packet); err == nil {
 				s.setClientInfo(info)
 			}
+		case protocol.ConfigServerboundPacketIDPluginMessage:
+			// Finish Configuration 之后仍可能收到 brand（如客户端重发），同样保存。
+			s.handleCustomPayload(packet)
 		default:
 			// 忽略其他数据包。
 		}
@@ -850,10 +891,9 @@ func (s *session) teleportTo(dim world.Dimension, x, y, z float64, yaw, pitch fl
 		}
 		// 跟踪集切换到新维度并恢复；随后一帧统一补发范围内的实体。
 		s.server.resumeEntityTracking(s, dim)
-		// 新维度的玩家实体注册给附近玩家（含装备）。Add Entity 配对数据
-		// 不含主手，补发 HumanoidArm 元数据，避免跨维度后显示为默认右手。
+		// 新维度的玩家实体注册给附近玩家（含主手/姿态/flags 等动态元数据，
+		// 见 playerEntityMetadataPackets）。
 		s.server.sendPlayerEntityAdd(s, dim, x, z)
-		s.broadcastMainHand(s.mainHandArm())
 	}
 	s.server.broadcastPlayerMove(s)
 	health, food, saturation := s.healthStatus()

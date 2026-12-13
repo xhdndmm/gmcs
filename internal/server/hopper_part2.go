@@ -41,6 +41,12 @@ func (s *Server) acquireTransferTargetInternal(dim world.Dimension, pos [3]int, 
 		return target
 	}
 	switch {
+	case name == beaconBlockName:
+		// 原版信标不是 Container（只有支付槽菜单，不暴露 WorldlyContainer），
+		// 漏斗/投掷器不能向支付槽搬运，也不能从支付槽抽取。
+		return nil
+	case name == crafterBlockName:
+		return s.acquireCrafterTarget(dim, pos, locked)
 	case name == hopperBlockName:
 		hopper := s.registerHopper(dim, pos[0], pos[1], pos[2])
 		if hopper == nil {
@@ -54,6 +60,10 @@ func (s *Server) acquireTransferTargetInternal(dim world.Dimension, pos [3]int, 
 		}
 		hopper.mu.Unlock()
 		return target
+	case name == jukeboxBlockName:
+		return s.acquireJukeboxTarget(dim, pos, locked)
+	case name == lecternBlockName:
+		return s.acquireLecternTarget(dim, pos, locked)
 	case s.furnaceKindOfName(name):
 		furnace := s.registerFurnace(dim, pos[0], pos[1], pos[2])
 		if furnace == nil {
@@ -112,32 +122,176 @@ func (s *Server) acquireChestTarget(dim world.Dimension, pos [3]int, def *contai
 	container := s.containers[key]
 	s.containerMu.Unlock()
 	if container != nil {
+		// 已关闭的副本（方块被破坏/爆炸）不能作为搬运目标：它的槽位已被
+		// 清空，写回会把内容复活到已移除的方块位置。回退到方块实体路径。
+		container.mu.Lock()
+		closed := container.closed
+		container.mu.Unlock()
+		if closed {
+			container = nil
+		}
+	}
+	if container != nil {
 		container.mu.Lock()
 		target := &transferTarget{
-			kind:  transferChest,
-			items: append([]item.Stack(nil), container.slots...),
-			inner: &chestTransferCommit{server: s, container: container, pos: pos, def: def, locked: locked},
+			kind:         transferChest,
+			items:        append([]item.Stack(nil), container.slots...),
+			isShulkerBox: def.IsShulkerBox,
+			inner:        &chestTransferCommit{server: s, container: container, pos: pos, def: def, locked: locked},
 		}
 		container.mu.Unlock()
 		return target
 	}
-	entity, err := s.worldFor(dim).BlockEntityAt(pos[0], pos[1], pos[2])
-	if err != nil {
+	w := s.worldFor(dim)
+	if w == nil {
+		if !locked {
+			s.containerTransferMu.Unlock()
+		}
+		return nil
+	}
+	// 双箱：未打开窗口时也要按原版 CompoundContainer 暴露 54 格，否则漏斗只会
+	// 填满朝向的那一半（vanilla HopperBlockEntity.getContainerAt 对双箱返回
+	// ChestBlock.getContainer 的合并容器）。配对与槽位顺序与窗口路径一致。
+	primary, secondary := pos, [3]int{}
+	hasPartner := false
+	if name, ok := s.blockNameOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2])); ok {
+		if partner, mergeable := s.f33ContDoubleChestPartner(dim, pos, name); mergeable {
+			secondary, hasPartner = partner, true
+			if f33ContContainerPosLess(secondary, primary) {
+				primary, secondary = secondary, primary
+			}
+		}
+	}
+	if hasPartner {
+		// 另一半已有打开的单箱窗口（相邻箱在窗口打开后才放置）时，本次
+		// 搬运退化为只操作目标半格：不能与窗口副本同时写同一对箱子，
+		// 否则关闭窗口会用旧副本覆盖漏斗结果（或反之）。
+		s.containerMu.Lock()
+		other := s.containers[containerKey{dim: dim, x: secondary[0], y: secondary[1], z: secondary[2]}]
+		if other == nil {
+			other = s.containers[containerKey{dim: dim, x: primary[0], y: primary[1], z: primary[2]}]
+		}
+		s.containerMu.Unlock()
+		if other != nil {
+			hasPartner = false
+			primary, secondary = pos, [3]int{}
+		}
+	}
+	if _, err := w.BlockEntityAt(primary[0], primary[1], primary[2]); err != nil {
 		if !locked {
 			s.containerTransferMu.Unlock()
 		}
 		return nil
 	}
 	slots := make([]item.Stack, def.Slots)
-	for i := range slots {
+	if hasPartner {
+		slots = make([]item.Stack, def.Slots*2)
+	}
+	s.f33ContLoadContainerItems(w, primary, slots[:def.Slots])
+	if hasPartner {
+		s.f33ContLoadContainerItems(w, secondary, slots[def.Slots:])
+	}
+	return &transferTarget{
+		kind:         transferChest,
+		items:        slots,
+		isShulkerBox: def.IsShulkerBox,
+		inner: &chestEntityTransferCommit{
+			server: s, dim: dim, pos: primary, pos2: secondary, doubleChest: hasPartner, def: def, locked: locked,
+		},
+	}
+}
+
+// acquireCrafterTarget 以事务方式获取合成器的 9 个输入槽（原版
+// CrafterBlockEntity 的 WorldlyContainer 只向漏斗暴露输入槽；槽位 9 是
+// 输出槽，不能插入也不能被漏斗抽取）。方块实体是槽位内容的唯一权威。
+func (s *Server) acquireCrafterTarget(dim world.Dimension, pos [3]int, locked bool) *transferTarget {
+	w := s.worldFor(dim)
+	if w == nil {
+		return nil
+	}
+	if !locked {
+		s.containerTransferMu.Lock()
+	}
+	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
+	if err != nil {
+		if !locked {
+			s.containerTransferMu.Unlock()
+		}
+		return nil
+	}
+	items := make([]item.Stack, crafterInputSlots)
+	for i := range items {
 		if i < len(entity.Items) {
-			slots[i] = stackFromContainer(entity.Items[i])
+			items[i] = stackFromContainer(entity.Items[i])
 		}
 	}
 	return &transferTarget{
-		kind:  transferChest,
-		items: slots,
-		inner: &chestEntityTransferCommit{server: s, dim: dim, pos: pos, def: def, locked: locked},
+		kind:  transferCrafter,
+		items: items,
+		// 原版 CrafterBlockEntity.canPlaceItem 对禁用槽位返回 false；把
+		// disabled_slots 位掩码带进事务，canPlace 才能跳过禁用输入槽。
+		disabledSlots: s.f33ContCrafterDisabledMask(dim, pos),
+		inner:         &crafterTransferCommit{server: s, dim: dim, pos: pos, locked: locked},
+	}
+}
+
+// f33ContCrafterDisabledMask 返回坐标处合成器的禁用槽位位掩码；没有运行时
+// 状态时为 0。只读查询，不为漏斗访问创建空的合成器运行时记录。
+func (s *Server) f33ContCrafterDisabledMask(dim world.Dimension, pos [3]int) uint16 {
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.containerMu.Lock()
+	container := s.containers[key]
+	s.containerMu.Unlock()
+	if container == nil || container.crafter == nil {
+		return 0
+	}
+	container.crafter.mu.Lock()
+	defer container.crafter.mu.Unlock()
+	return container.crafter.disabled
+}
+
+// crafterTransferCommit 把漏斗改动写回合成器方块实体的 9 个输入槽，
+// 保留输出槽（槽位 9）的原有内容。
+type crafterTransferCommit struct {
+	server *Server
+	dim    world.Dimension
+	pos    [3]int
+	locked bool
+}
+
+func (c *crafterTransferCommit) apply(target *transferTarget) {
+	w := c.server.worldFor(c.dim)
+	if w == nil {
+		return
+	}
+	if name, ok := c.server.blockNameOf(w.BlockAtNoLoad(c.pos[0], c.pos[1], c.pos[2])); !ok || name != crafterBlockName {
+		return
+	}
+	entity, err := w.BlockEntityAt(c.pos[0], c.pos[1], c.pos[2])
+	if err != nil {
+		return
+	}
+	items := make([]world.ContainerItem, crafterSlots)
+	for i := 0; i < crafterSlots && i < len(entity.Items); i++ {
+		items[i] = entity.Items[i]
+	}
+	for i := 0; i < crafterInputSlots && i < len(target.items); i++ {
+		items[i] = containerItemFromStack(target.items[i])
+	}
+	if entity.TypeID == 0 {
+		entity.TypeID = crafterBlockEntityTypeID()
+	}
+	entity.Items = items
+	if err := w.SetBlockEntity(c.pos[0], c.pos[1], c.pos[2], entity); err != nil {
+		slog.Error("写回合成器输入槽失败", "x", c.pos[0], "y", c.pos[1], "z", c.pos[2], "error", err)
+	}
+}
+
+func (c *crafterTransferCommit) setHopperCooldown(int64) {}
+
+func (c *crafterTransferCommit) close() {
+	if !c.locked {
+		c.server.containerTransferMu.Unlock()
 	}
 }
 
@@ -263,12 +417,36 @@ type chestEntityTransferCommit struct {
 	server *Server
 	dim    world.Dimension
 	pos    [3]int
-	def    *containerDef
+	// pos2/doubleChest 标记双箱的副箱；false 时 pos2 忽略。
+	pos2        [3]int
+	doubleChest bool
+	def         *containerDef
 	// locked 为 true 时 containerTransferMu 由外层持有，close 不解锁。
 	locked bool
 }
 
 func (c *chestEntityTransferCommit) apply(target *transferTarget) {
+	w := c.server.worldFor(c.dim)
+	if w == nil {
+		return
+	}
+	if c.doubleChest {
+		half := c.def.Slots
+		for part, at := range [2][3]int{c.pos, c.pos2} {
+			entity := world.BlockEntity{
+				TypeID: c.def.BlockEntityTypeID,
+				Items:  make([]world.ContainerItem, half),
+			}
+			start := part * half
+			for i := 0; i < half && start+i < len(target.items); i++ {
+				entity.Items[i] = containerItemFromStack(target.items[start+i])
+			}
+			if err := w.SetBlockEntity(at[0], at[1], at[2], entity); err != nil {
+				slog.Error("写回双箱内容失败", "x", at[0], "y", at[1], "z", at[2], "error", err)
+			}
+		}
+		return
+	}
 	entity := world.BlockEntity{
 		TypeID: c.def.BlockEntityTypeID,
 		Items:  make([]world.ContainerItem, len(target.items)),
@@ -276,7 +454,7 @@ func (c *chestEntityTransferCommit) apply(target *transferTarget) {
 	for i, stack := range target.items {
 		entity.Items[i] = containerItemFromStack(stack)
 	}
-	if err := c.server.worldFor(c.dim).SetBlockEntity(c.pos[0], c.pos[1], c.pos[2], entity); err != nil {
+	if err := w.SetBlockEntity(c.pos[0], c.pos[1], c.pos[2], entity); err != nil {
 		slog.Error("写回容器内容失败", "x", c.pos[0], "y", c.pos[1], "z", c.pos[2], "error", err)
 	}
 }
@@ -361,16 +539,205 @@ func orientHopperPlacement(clickedFace int) (uint16, bool) {
 	return state, ok
 }
 
+// acquireJukeboxTarget 以快照事务方式获取唱片机的单槽内容（原版
+// JukeboxBlockEntity 实现 Container，漏斗可从任意面插入/抽出）。
+// 与箱子类方块实体事务一样用 containerTransferMu 串行化读写。
+func (s *Server) acquireJukeboxTarget(dim world.Dimension, pos [3]int, locked bool) *transferTarget {
+	w := s.worldFor(dim)
+	if w == nil {
+		return nil
+	}
+	if !locked {
+		s.containerTransferMu.Lock()
+	}
+	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
+	if err != nil {
+		if !locked {
+			s.containerTransferMu.Unlock()
+		}
+		return nil
+	}
+	disc := item.Empty()
+	if len(entity.Items) > 0 {
+		disc = stackFromContainer(entity.Items[0])
+	}
+	return &transferTarget{
+		kind:  transferJukebox,
+		items: []item.Stack{disc},
+		inner: &jukeboxTransferCommit{server: s, dim: dim, pos: pos, locked: locked},
+	}
+}
+
+// jukeboxTransferCommit 把唱片机事务写回方块实体与方块状态。
+// 原版 JukeboxBlockEntity.setItem 在内容变化后更新 has_record 与邻居红石；
+// 这里按空/非空同步播放与世界事件（具体触发点未逐字节核对，属近似）。
+// 物品数据组件的网络负载未映射到 NBT，方块实体仅保留物品 ID/数量。
+type jukeboxTransferCommit struct {
+	server *Server
+	dim    world.Dimension
+	pos    [3]int
+	locked bool
+}
+
+func (c *jukeboxTransferCommit) apply(target *transferTarget) {
+	disc := item.Empty()
+	if len(target.items) > 0 {
+		disc = target.items[0]
+	}
+	w := c.server.worldFor(c.dim)
+	if w == nil {
+		return
+	}
+	// 事务提交前重新校验方块：并发破坏/替换后不能把方块实体或状态写回原地。
+	if name, ok := c.server.blockNameOf(w.BlockAtNoLoad(c.pos[0], c.pos[1], c.pos[2])); !ok || name != jukeboxBlockName {
+		return
+	}
+	if disc.IsEmpty() {
+		if err := w.RemoveBlockEntity(c.pos[0], c.pos[1], c.pos[2]); err != nil {
+			slog.Error("清除唱片机方块实体失败", "x", c.pos[0], "y", c.pos[1], "z", c.pos[2], "error", err)
+			return
+		}
+	} else {
+		typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", jukeboxBlockName)
+		if !ok {
+			return
+		}
+		if err := w.SetBlockEntity(c.pos[0], c.pos[1], c.pos[2], world.BlockEntity{
+			TypeID: typeID,
+			Items:  []world.ContainerItem{containerItemFromStack(disc)},
+		}); err != nil {
+			slog.Error("写回唱片机内容失败", "x", c.pos[0], "y", c.pos[1], "z", c.pos[2], "error", err)
+			return
+		}
+	}
+	if state, ok := jukeboxState(!disc.IsEmpty()); ok {
+		if w.SetBlockLoaded(c.pos[0], c.pos[1], c.pos[2], state) {
+			c.server.broadcastBlockUpdate(c.dim, c.pos[0], c.pos[1], c.pos[2], int32(state))
+		}
+	}
+	if disc.IsEmpty() {
+		c.server.broadcastWorldEvent(c.dim, c.pos, levelEventStopJukeboxSong, 0)
+	} else if itemName, ok := registry.ItemName(disc.ItemID); ok {
+		if song, ok := jukeboxSongName(itemName); ok {
+			if songID, ok := registry.SyncEntryID("minecraft:jukebox_song", song); ok {
+				c.server.broadcastWorldEvent(c.dim, c.pos, levelEventPlayJukeboxSong, songID)
+			}
+		}
+	}
+	c.server.updateRedstoneAround(c.dim, c.pos[0], c.pos[1], c.pos[2])
+}
+
+func (c *jukeboxTransferCommit) setHopperCooldown(int64) {}
+
+func (c *jukeboxTransferCommit) close() {
+	if !c.locked {
+		c.server.containerTransferMu.Unlock()
+	}
+}
+
+// lecternBlockName 是讲台方块名；讲台方块实体类型同名。
+const lecternBlockName = "minecraft:lectern"
+
+// acquireLecternTarget 以快照事务方式获取讲台的单槽内容（原版
+// LecternBlockEntity 实现 Container，漏斗可从任意面插入/抽出）。
+func (s *Server) acquireLecternTarget(dim world.Dimension, pos [3]int, locked bool) *transferTarget {
+	w := s.worldFor(dim)
+	if w == nil {
+		return nil
+	}
+	if !locked {
+		s.containerTransferMu.Lock()
+	}
+	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
+	if err != nil {
+		if !locked {
+			s.containerTransferMu.Unlock()
+		}
+		return nil
+	}
+	book := item.Empty()
+	if len(entity.Items) > 0 {
+		book = stackFromContainer(entity.Items[0])
+	}
+	return &transferTarget{
+		kind:  transferLectern,
+		items: []item.Stack{book},
+		inner: &lecternTransferCommit{server: s, dim: dim, pos: pos, locked: locked},
+	}
+}
+
+// lecternTransferCommit 把讲台事务写回方块实体与 has_book 方块状态；
+// 内容变化同样需要刷新比较器（原版 LecternBlockEntity.getRedstoneSignal）。
+type lecternTransferCommit struct {
+	server *Server
+	dim    world.Dimension
+	pos    [3]int
+	locked bool
+}
+
+func (c *lecternTransferCommit) apply(target *transferTarget) {
+	book := item.Empty()
+	if len(target.items) > 0 {
+		book = target.items[0]
+	}
+	w := c.server.worldFor(c.dim)
+	if w == nil {
+		return
+	}
+	// 事务提交前重新校验方块：并发破坏/替换后不能把方块实体或状态写回原地。
+	if name, ok := c.server.blockNameOf(w.BlockAtNoLoad(c.pos[0], c.pos[1], c.pos[2])); !ok || name != lecternBlockName {
+		return
+	}
+	typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", lecternBlockName)
+	if !ok {
+		return
+	}
+	entity, err := w.BlockEntityAt(c.pos[0], c.pos[1], c.pos[2])
+	if err != nil {
+		return
+	}
+	entity.TypeID = typeID
+	entity.LecternPage = 0
+	if book.IsEmpty() {
+		entity.Items = nil
+	} else {
+		entity.Items = []world.ContainerItem{containerItemFromStack(book)}
+	}
+	if err := w.SetBlockEntity(c.pos[0], c.pos[1], c.pos[2], entity); err != nil {
+		slog.Error("写回讲台内容失败", "x", c.pos[0], "y", c.pos[1], "z", c.pos[2], "error", err)
+		return
+	}
+	c.server.setLecternBlockHasBook(c.dim, c.pos, !book.IsEmpty())
+	// 原版 LecternMenu 直接读取方块实体的实时内容；gmcs 的阅读窗口持有副本，
+	// 不更新就会在关闭/翻页时把旧书写回，造成复制或物品丢失。
+	c.server.syncLecternWindowBook(c.dim, c.pos, book)
+	c.server.updateRedstoneAround(c.dim, c.pos[0], c.pos[1], c.pos[2])
+}
+
+func (c *lecternTransferCommit) setHopperCooldown(int64) {}
+
+func (c *lecternTransferCommit) close() {
+	if !c.locked {
+		c.server.containerTransferMu.Unlock()
+	}
+}
+
 // acquireVehicleTransfer 以快照事务方式获取矿车库存。箱子矿车 27 格、
 // 漏斗矿车 5 格；普通载具不参与漏斗搬运。
+//
+// 箱子矿车/箱子船被玩家打开时，槽位由 containerState 权威持有；此时必须
+// 读写窗口状态，否则玩家关闭窗口会用窗口里的旧副本覆盖漏斗刚搬入的物品。
 func (s *Server) acquireVehicleTransfer(dim world.Dimension, pos [3]int) *transferTarget {
+	var (
+		cart  *vehicle
+		slots int
+	)
 	s.entityMu.Lock()
-	defer s.entityMu.Unlock()
 	for _, v := range s.vehicles {
 		if v == nil || v.Dim != dim || int(v.X) != pos[0] || int(v.Y) != pos[1] || int(v.Z) != pos[2] {
 			continue
 		}
-		slots := vehicleTransferSlots(v.ItemName)
+		slots = vehicleTransferSlots(v.ItemName)
 		if slots == 0 {
 			continue
 		}
@@ -379,16 +746,78 @@ func (s *Server) acquireVehicleTransfer(dim world.Dimension, pos [3]int) *transf
 			copy(storage, v.Storage)
 			v.Storage = storage
 		}
-		items := make([]item.Stack, slots)
-		copy(items, v.Storage)
-		return &transferTarget{
-			kind:  transferChest,
-			items: items,
-			inner: &vehicleTransferCommit{server: s, id: v.ID, dim: dim, pos: pos},
+		cart = v
+		break
+	}
+	if cart == nil {
+		s.entityMu.Unlock()
+		return nil
+	}
+	items := make([]item.Stack, slots)
+	copy(items, cart.Storage)
+	id := cart.ID
+	s.entityMu.Unlock()
+
+	// 窗口打开时以 containerState 为权威：与箱子类容器的处理一致，
+	// 读取同一份槽位并在提交时广播给观察者。
+	s.containerMu.Lock()
+	container := s.containers[entityContainerKey(dim, id)]
+	s.containerMu.Unlock()
+	if container != nil {
+		container.mu.Lock()
+		valid := !container.closed && container.vehicle == cart && len(container.viewers) > 0 && len(container.slots) == slots
+		if valid {
+			items = append([]item.Stack(nil), container.slots...)
+		}
+		container.mu.Unlock()
+		if valid {
+			return &transferTarget{
+				kind:  transferChest,
+				items: items,
+				inner: &vehicleContainerTransferCommit{server: s, container: container},
+			}
 		}
 	}
-	return nil
+	return &transferTarget{
+		kind:  transferChest,
+		items: items,
+		inner: &vehicleTransferCommit{server: s, id: id, dim: dim, pos: pos},
+	}
 }
+
+// vehicleContainerTransferCommit 把漏斗事务写回打开中的载具窗口状态，
+// 与玩家点击共享同一份 container.slots，并在提交后广播改动槽位。
+type vehicleContainerTransferCommit struct {
+	server    *Server
+	container *containerState
+}
+
+func (c *vehicleContainerTransferCommit) apply(target *transferTarget) {
+	c.container.mu.Lock()
+	if c.container.closed {
+		c.container.mu.Unlock()
+		return
+	}
+	for _, index := range target.touched {
+		if index >= 0 && index < len(c.container.slots) {
+			c.container.slots[index] = target.items[index]
+		}
+	}
+	c.container.mu.Unlock()
+	c.server.flushContainer(c.container)
+	for _, index := range target.touched {
+		c.container.mu.Lock()
+		stack := item.Empty()
+		if index >= 0 && index < len(c.container.slots) {
+			stack = c.container.slots[index]
+		}
+		c.container.mu.Unlock()
+		c.server.broadcastContainerSlot(c.container, index, stack, nil)
+	}
+}
+
+func (c *vehicleContainerTransferCommit) setHopperCooldown(int64) {}
+func (c *vehicleContainerTransferCommit) close()                  {}
 
 // vehicleTransferCommit 把漏斗事务写回矿车库存。载具可能已被移动/移除，
 // 提交时按 ID 重新查找并校验位置。

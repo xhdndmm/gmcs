@@ -68,7 +68,7 @@ go test ./internal/server -run '^(TestServerboundIgnoredAndUnknownPacketsKeepSes
 
 | 常量 | ID | 解析函数 | 分发处理 | 完整性 | 依据测试 | 说明 |
 | --- | ---: | --- | --- | --- | --- | --- |
-| `ConfigPacketIDClientInformation` | 0x00 | `ParseClientInformation` | `session.setClientInfo` | partial | `TestParseClientInformation` | 与 Play 0x0D 共用解析；字段全解析，`main_hand` 仅保存未广播（见 5.2）。 |
+| `ConfigPacketIDClientInformation` | 0x00 | `ParseClientInformation` | `session.setClientInfo` | full | `TestParseClientInformation` | 与 Play 0x0D 共用解析；皮肤层与主手会广播给其他玩家，locale/chat_mode/particle_status 仅保存。 |
 | `ConfigPacketIDFinishConfiguration` | 0x03 | `ParseFinishConfigurationAck` | `session.awaitConfigurationFinished` | full | `TestParseFinishConfigurationAck` | 空负载确认，成功后进入 Play。 |
 | `ConfigPacketIDKeepAlive` | 0x04 | `ParseConfigurationKeepAlive` | —（default 丢弃） | ignored | `TestServerboundLayoutConfigurationPackets` | 配置阶段不发送 Keep Alive，见 §6。 |
 | `ConfigPacketIDPong` | 0x05 | `ParseConfigurationPong` | —（default 丢弃） | ignored | `TestServerboundLayoutConfigurationPackets` | 配置阶段不发送 Ping，没有对应请求，见 §6。 |
@@ -85,9 +85,9 @@ go test ./internal/server -run '^(TestServerboundIgnoredAndUnknownPacketsKeepSes
 | `PlayServerboundPacketIDChatMessage` | 0x08 | `ParseSignedChatMessage` | `session.applyChatLastSeenUpdate` + `session.resolveChatMessage` → `server.broadcastChatMessage` | full | `TestParseSignedChatMessage` | 文本（≤256 字符）、时间戳、盐、可选 256 字节签名、消息确认窗口全部解析并校验。 |
 | `PlayServerboundPacketIDChatSessionUpdate` | 0x09 | `ParseChatSessionUpdate` | `session.acceptChatSession` → `server.broadcastPacketExcluding` | full | `TestParseChatSessionUpdate` | 会话 UUID/过期时间/公钥/签名；公钥与签名长度上限 4096。 |
 | `PlayServerboundPacketIDChunkBatchReceived` | 0x0A | `ParseChunkBatchReceived` | `session.desiredChunksPerTick`（区块流控预算） | full | `TestChunkBatchPackets` | 客户端期望的每 tick 区块数（f32）；负数/NaN 拒绝，接入 50ms 窗口预算。 |
-| `PlayServerboundPacketIDClientCommand` | 0x0B | `ParsePlayClientCommand` | `server.respawnPlayer`（action 0） | partial | `TestParsePlayClientCommand` | 只接入 action 0（重生）；1–6 丢弃（见 5.3）。 |
+| `PlayServerboundPacketIDClientCommand` | 0x0B | `ParsePlayClientCommand` | `server.respawnPlayer`（action 0）、`session.sendStats`（action 1） | partial | `TestParsePlayClientCommand` | action 0 重生、1 请求统计；2–6 丢弃（见 5.3）。 |
 | `PlayServerboundPacketIDClientTickEnd` | 0x0C | — | —（default 丢弃） | ignored | `TestServerboundIgnoredAndUnknownPacketsKeepSessionAlive` | 客户端每 tick 结束通知，见 §6。 |
-| `PlayServerboundPacketIDClientInformation` | 0x0D | `ParseClientInformation` | `session.setClientInfo`（+ 皮肤层元数据广播） | partial | `TestParseClientInformation` | 字段全解析；`main_hand` 未广播（见 5.2）。 |
+| `PlayServerboundPacketIDClientInformation` | 0x0D | `ParseClientInformation` | `session.setClientInfo`（+ 皮肤层/主手元数据广播 + 视距重排） | full | `TestParseClientInformation`、`TestF35ProtoClientViewDistance*` | 字段全解析；`view_distance` 接入区块窗口，`main_hand`/皮肤层广播。 |
 | `PlayServerboundPacketIDTabComplete` | 0x0E | `ParseTabCompleteRequest` | `server.handleTabComplete` | full | `TestParseTabCompleteRequest` | transaction id + 文本；受令牌桶限流。 |
 | `PlayServerboundPacketIDContainerButtonClick` | 0x10 | `ParseContainerButtonClick` | `server.handleStonecutterButton` / `handleEnchantingButton` / `handleLoomButton` / `handleLecternButton` | full | `TestServerboundLayoutContainerButtonClick` | 窗口 ID + 按钮编号；只处理窗口匹配的点击。 |
 | `PlayServerboundPacketIDContainerClick` | 0x11 | `ParseContainerClick` | `server.handleContainerClick` | partial | `TestServerboundLayoutContainerClick` | `changed_slots`/光标物品/`state_id` 未使用（见 5.4）。 |
@@ -96,8 +96,8 @@ go test ./internal/server -run '^(TestServerboundIgnoredAndUnknownPacketsKeepSes
 | `PlayServerboundPacketIDKeepAlive` | 0x1B | `ParsePlayKeepAlive` | `session.playReadLoop`（`pendingKeepAlive` 匹配，否则 `disconnect.timeout`） | full | `TestParsePlayKeepAlive` | id 全解析。 |
 | `PlayServerboundPacketIDPlayerPosition` | 0x1D | `ParsePlayerPosition` | `session.handleMove` + `setPlayerOnGround` | full | `TestParsePlayerMovement` | 3×double + flags（bit0 着地）；NaN/Inf 拒绝。 |
 | `PlayServerboundPacketIDPlayerPositionRotation` | 0x1E | `ParsePlayerPositionRotation` | `session.handleMove` | full | `TestParsePlayerMovement` | 3×double + yaw/pitch + flags（bit0 着地）。 |
-| `PlayServerboundPacketIDPlayerRotation` | 0x1F | `ParsePlayerRotation` | `session.setPlayerRotation` + `server.broadcastPlayerMove` | partial | `TestParsePlayerMovement` | 末尾 flags 字节（着地）未解析（见 5.5）。 |
-| `PlayServerboundPacketIDPlayerMovementFlags` | 0x20 | — | —（default 丢弃） | ignored | `TestServerboundIgnoredAndUnknownPacketsKeepSessionAlive` | 见 §6。 |
+| `PlayServerboundPacketIDPlayerRotation` | 0x1F | `ParsePlayerRotation` | `session.setPlayerRotation` + `setPlayerOnGround` + `server.broadcastPlayerMove` | full | `TestParsePlayerMovement` | yaw/pitch + 末尾 flags bit0 着地全部解析并接入。 |
+| `PlayServerboundPacketIDPlayerMovementFlags` | 0x20 | `ParsePlayerMovementFlags` | `session.setPlayerMovementFlags` | full | `TestF35ProtoPlayerMovementFlagsState` | 保存 onGround 与水平碰撞位；尾部字节拒绝。 |
 | `PlayServerboundPacketIDMoveVehicle` | 0x21 | `ParseMoveVehicle` | `server.handleMoveVehicle` | full | `TestMoveVehicleRoundTrip`、`TestServerboundLayoutVehiclePackets` | 3×double + 2×float + 着地；尾部字节拒绝。 |
 | `PlayServerboundPacketIDPaddleBoat` | 0x22 | `ParsePaddleBoat` | `server.handlePaddleBoat` | full | `TestPaddleBoatRoundTrip`、`TestServerboundLayoutVehiclePackets` | 实体 ID + 左右桨布尔；尾部字节拒绝。 |
 | `PlayServerboundPacketIDPlaceRecipe` | 0x26 | `ParsePlaceRecipe` | `server.handlePlaceRecipe` | full | `TestServerboundLayoutPlaceRecipe` | 窗口 ID、配方显示编号、`makeAll`（仅 0/1）。 |
@@ -110,7 +110,7 @@ go test ./internal/server -run '^(TestServerboundIgnoredAndUnknownPacketsKeepSes
 | `PlayServerboundPacketIDSelectTrade` | 0x32 | `ParseSelectTrade` | `server.handleSelectTrade` | full | `TestServerboundLayoutSelectTrade` | 报价下标唯一字段；尾部字节拒绝。 |
 | `PlayServerboundPacketIDSetCarriedItem` | 0x34 | `ParseSetCarriedItem` | `server.handleSetCarriedItem` | full | `TestParseSetCarriedItem` | 槽位 0–8，越界拒绝。 |
 | `PlayServerboundPacketIDSetCreativeSlot` | 0x37 | `ParseSetCreativeSlot` | `server.handleSetCreativeSlot` | partial | `TestParseSetCreativeSlot`、`TestServerboundLayoutAllocationLimits` | 只保留可安全解析的数据组件（见 5.6）。 |
-| `PlayServerboundPacketIDSwingArm` | 0x3C | `ParseSwingArm` | `server.broadcastSwing` | partial | `TestParseSwingArm`、`TestServerboundLayoutSwingArmHand` | `hand` 校验 0/1，但广播固定主动画（见 5.7）。 |
+| `PlayServerboundPacketIDSwingArm` | 0x3C | `ParseSwingArm` | `server.broadcastSwing` | full | `TestParseSwingArm`、`TestServerboundLayoutSwingArmHand` | hand 0 广播主动画、1 广播副手动画（3）。 |
 | `PlayServerboundPacketIDUseItemOn` | 0x3F | `ParseUseItemOn` | `server.handleUseItemOn` | full | `TestParseUseItemOn` | 全部字段解析；`world_border_hit` 读入后丢弃，放置以服务端权威状态为准。 |
 | `PlayServerboundPacketIDUseItem` | 0x40 | `ParseUseItem` | `server.handleUseItem`（+ `markBlockChangedAck`） | partial | `TestParseUseItem` | `hand`/`sequence`/`rotation` 全解析；`yaw`/`pitch` 未参与判定（见 5.8）。 |
 
@@ -124,15 +124,11 @@ go test ./internal/server -run '^(TestServerboundIgnoredAndUnknownPacketsKeepSes
 
 ### 5.2 客户端信息 `main_hand`（0x0D / 配置 0x00）
 
-字段被解析并保存在会话里，但没有广播给其他玩家。原版会把它写进玩家实体的
-主手（`HumanoidArm`）元数据，让其他客户端看到正确的主手；gmcs 目前只广播
-皮肤层（`skin_parts`）。补广播需要确认玩家主手元数据索引/序列化器类型并与
-真实客户端对测，本次没有冒这个风险。
+已修复：主手 `HumanoidArm` 通过玩家实体元数据随 Add Entity/状态同步广播，皮肤层也通过索引 16 广播。`locale`、`chat_mode`、`particle_status` 仍只保存不参与服务端判定；这些是客户端偏好，没有对应服务端权威逻辑，不构成功能缺口。
 
 ### 5.3 Client Command 的 action 1–6（0x0B）
 
-只把 action 0（执行重生）接入 `server.respawnPlayer`；其余 action 在原版是
-打开统计/成就界面、请求统计等，不改变世界或玩家状态，丢弃不产生差异。
+action 0（重生）与 action 1（请求统计）已接入；action 2–6 在原版只打开成就/统计等客户端界面，不改变世界或玩家状态，当前忽略不会造成服务端状态差异。
 
 ### 5.4 Container Click 的 `changed_slots`/光标物品/`state_id`（0x11）
 
@@ -143,10 +139,7 @@ go test ./internal/server -run '^(TestServerboundIgnoredAndUnknownPacketsKeepSes
 
 ### 5.5 Player Rotation 的 flags 字节（0x1F）
 
-`ParsePlayerRotation` 只返回 yaw/pitch，包末尾的 flags 字节（bit0 = 着地）没有
-解析，所以 rotation-only 包不会更新着地状态。位置包（0x1D/0x1E）同样会更新
-着地状态，实际影响很小；修复需要改函数返回值并同步
-`internal/protocol/entity_test.go`（不在本次允许改动的文件范围内），故记为缺口。
+已修复：`ParsePlayerRotation` 解析末尾 flags，bit0 通过 `setPlayerOnGround` 更新着地状态，与位置包一致。
 
 ### 5.6 创造模式槽位的数据组件（0x37）
 
@@ -156,9 +149,7 @@ go test ./internal/server -run '^(TestServerboundIgnoredAndUnknownPacketsKeepSes
 
 ### 5.7 Swing Arm 的 hand（0x3C）
 
-`hand` 已解析并校验 0/1，但 `server.broadcastSwing` 固定发送主动画
-（`EncodeAnimate(entityID, 0)`），副手挥臂对其他玩家显示为主手。修复要改
-`internal/server/player_entities.go` 的接口，超出本次文件范围。
+已修复：hand 0 广播主动画，hand 1 广播副手动画（`EncodeAnimate(entityID, 3)`）。
 
 ### 5.8 Use Item 的 yaw/pitch（0x40）
 

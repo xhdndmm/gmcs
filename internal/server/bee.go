@@ -120,7 +120,7 @@ func (s *Server) findBeeHive(w *world.World, x, y, z float64) (float64, float64,
 		for dz := -16; dz <= 16; dz++ {
 			for dy := -6; dy <= 6; dy++ {
 				name, ok := registry.BlockNameByState(w.BlockAtNoLoad(bx+dx, by+dy, bz+dz))
-				if !ok || (name != "minecraft:bee_nest" && name != "minecraft:beehive") {
+				if !ok || !beeHiveBlockName(name) {
 					continue
 				}
 				dist := float64(dx*dx + dz*dz + dy*dy)
@@ -137,6 +137,35 @@ func (s *Server) findBeeHive(w *world.World, x, y, z float64) (float64, float64,
 	return float64(bestX) + 0.5, float64(bestY) + 0.5, float64(bestZ) + 0.5, true
 }
 
+// beeHiveBlockName 报告方块名是否是蜂箱/蜂巢。
+func beeHiveBlockName(name string) bool {
+	return name == "minecraft:bee_nest" || name == "minecraft:beehive"
+}
+
+// beeTargetIsHive 报告蜜蜂当前目标坐标处是否仍是蜂箱/蜂巢。
+func (s *Server) beeTargetIsHive(w *world.World, x, y, z float64) bool {
+	if w == nil || (x == 0 && y == 0 && z == 0) {
+		return false
+	}
+	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(
+		int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))))
+	return ok && beeHiveBlockName(name)
+}
+
+// beeShouldReturnToHive 近似原版 Bee.isNightOrRaining 分支：夜晚或降雨时，
+// 未携带花蜜且未激怒的蜜蜂会回巢。原版还会检查蜂箱是否可用、蜜蜂是否
+// 正在战斗中；gmcs 用 BeeStay 表示在巢内停留，不建模蜂箱占用与出巢时间。
+func (s *Server) beeShouldReturnToHive(m *mob) bool {
+	if s == nil || m == nil || m.Kind != mobBee || m.Dead || m.Angry {
+		return false
+	}
+	if s.isNight() {
+		return true
+	}
+	// gmcs 的天气标记是全局的；只有主世界的降雨会影响蜜蜂。
+	return m.Dim == world.DimensionOverworld && s.isRaining()
+}
+
 // tickBee 推进一帧蜜蜂授粉/归巢。返回 true 表示本 tick 已经移动或停留。
 // 调用方必须持有 entityMu。
 func (s *Server) tickBee(w *world.World, m *mob) bool {
@@ -147,9 +176,17 @@ func (s *Server) tickBee(w *world.World, m *mob) bool {
 	if m.BeeCooldown > 0 {
 		m.BeeCooldown--
 	}
-	if m.BeeNectar {
-		// 带着花蜜归巢；目标失效时重新搜索蜂巢。
-		if m.BeeTargetX == 0 && m.BeeTargetY == 0 && m.BeeTargetZ == 0 {
+	// 携带花蜜时归巢；夜晚/降雨时即使没有花蜜也回巢（原版蜜蜂不会在
+	// 雨中或夜间继续外出采蜜）。归巢期间目标失效（例如蜂箱被破坏）时
+	// 重新搜索。
+	if returning := m.BeeNectar || s.beeShouldReturnToHive(m); returning {
+		if !s.beeTargetIsHive(w, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ) {
+			m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ = 0, 0, 0
+			if m.BeeCooldown > 0 {
+				// 上次没有找到蜂箱：按冷却重试，避免夜晚每 tick 扫描大量
+				// 方块（原版靠 POI 查询，gmcs 用冷却限制扫描）。
+				return false
+			}
 			if x, y, z, ok := s.findBeeHive(w, m.X, m.Y, m.Z); ok {
 				m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ = x, y, z
 			} else {
@@ -159,13 +196,22 @@ func (s *Server) tickBee(w *world.World, m *mob) bool {
 		}
 		dx, dy, dz := m.BeeTargetX-m.X, m.BeeTargetY-m.Y, m.BeeTargetZ-m.Z
 		if math.Sqrt(dx*dx+dy*dy+dz*dz) <= 1.6 {
-			s.fillBeeHive(w, m.Dim, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ)
+			if m.BeeNectar {
+				// 只有带回花蜜时才提升蜂箱 honey_level；夜间空手回巢
+				// 不应改变方块状态。
+				s.fillBeeHive(w, m.Dim, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ)
+			}
 			m.BeeNectar = false
 			m.BeeStay = 100 + int(s.nextRandom()%100)
 			m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ = 0, 0, 0
 			return true
 		}
 		return s.moveFlyingMobToward(m, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ, mobKinds[mobBee].walkSpeed)
+	}
+	// 白天/未降雨时，若目标仍是蜂箱（刚从蜂箱出来或天气转晴），
+	// 清掉归巢目标，避免把蜂箱误当成花朵采蜜。
+	if s.beeTargetIsHive(w, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ) {
+		m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ = 0, 0, 0
 	}
 	// 寻找花朵；没有目标时按冷却重新扫描。
 	if m.BeeTargetX == 0 && m.BeeTargetY == 0 && m.BeeTargetZ == 0 {
@@ -226,7 +272,7 @@ func (s *Server) fillBeeHive(w *world.World, dim world.Dimension, x, y, z float6
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
 	state := w.BlockAtNoLoad(bx, by, bz)
 	name, props, ok := registry.StateProps(state)
-	if !ok || (name != "minecraft:bee_nest" && name != "minecraft:beehive") {
+	if !ok || !beeHiveBlockName(name) {
 		return
 	}
 	nextProps := make(map[string]string, len(props)+1)
@@ -250,7 +296,7 @@ func (s *Server) fillBeeHive(w *world.World, dim world.Dimension, x, y, z float6
 // 蜂箱/蜂巢被破坏时（见 releaseBeehiveBees）。
 func (s *Server) tryUseBeeHive(player *session, w *world.World, dim world.Dimension, x, y, z int, current uint16) bool {
 	name, props, ok := registry.StateProps(current)
-	if !ok || (name != "minecraft:bee_nest" && name != "minecraft:beehive") || props["honey_level"] != "5" {
+	if !ok || !beeHiveBlockName(name) || props["honey_level"] != "5" {
 		return false
 	}
 	held := player.inventory.Get(player.selectedHotbarSlot())

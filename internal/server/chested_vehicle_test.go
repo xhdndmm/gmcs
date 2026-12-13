@@ -342,6 +342,8 @@ func TestDestroyRiddenBoatDismountsAndClosesContainer(t *testing.T) {
 		ID: 9001, UUID: newEntityUUID(), Kind: vehicleBoat, ItemName: "minecraft:oak_chest_boat",
 		Dim: world.DimensionOverworld, X: 30.5, Y: 64, Z: 30.5,
 		Storage: make([]item.Stack, 27),
+		// 预置 40 点伤害，让下一次攻击越过 VehicleEntity 的摧毁阈值。
+		Damage: f26VehicleDestroyDamage,
 	}
 	boat.Storage[0] = testStack(t, "minecraft:stone", 2)
 	boat.Passenger = player

@@ -393,7 +393,18 @@ func TestMobAttackBlockedByWall(t *testing.T) {
 			}
 		}
 	}
-	instance.addMob(world.DimensionOverworld, mobZombie, spawnX, spawnY, spawnZ+2.4)
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, spawnX, spawnY, spawnZ+2.4)
+	if zombie == nil {
+		t.Fatal("生成僵尸失败")
+	}
+	// 固定成年并模拟“玩家先攻击僵尸”，让 HurtByTargetGoal 在隔墙时仍
+	// 保持玩家目标；本用例验证的是 attackPathClear 的隔墙攻击拦截，
+	// 不是 NearestAttackableTargetGoal 的视线索敌。
+	instance.entityMu.Lock()
+	zombie.Baby = false
+	zombie.HurtByName = player.name
+	zombie.HurtByTicks = 10000
+	instance.entityMu.Unlock()
 	expectPlayPacket(t, conn, protocol.PlayPacketIDAddEntity)
 
 	// 在生物与玩家之间（z=1 列）的眼睛高度放置石头。
@@ -409,9 +420,15 @@ func TestMobAttackBlockedByWall(t *testing.T) {
 		t.Fatalf("player was hit through a wall: %v", health)
 	}
 
-	// 移除遮挡后，抬手结束即可攻击。
+	// 移除遮挡后，把僵尸放到近距离并清零抬手计时，验证攻击路径恢复。
+	// 不依赖僵尸自己的走位（不同随机地形/幼年判定会让固定 tick 预算抖动）。
 	instance.testWorld().SetBlock(baseX, eyeY, baseZ+1, world.AirBlock)
-	for i := 0; i < mobAttackWindupTicks+4; i++ {
+	instance.entityMu.Lock()
+	zombie.X, zombie.Y, zombie.Z = spawnX, spawnY, spawnZ+1.2
+	zombie.AttackCooldown = 0
+	zombie.WasInRange = false
+	instance.entityMu.Unlock()
+	for i := 0; i < 20; i++ {
 		instance.tick()
 	}
 	expectPlayPacket(t, conn, protocol.PlayPacketIDAnimate)

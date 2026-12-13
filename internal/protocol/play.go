@@ -15,13 +15,15 @@ import (
 const (
 	PlayPacketIDDisconnect = 0x20 // clientbound
 	// PlayPacketIDTransfer 是 Transfer（要求客户端连接另一台服务器）。
-	PlayPacketIDTransfer             = 0x7F // clientbound
-	PlayPacketIDCooldown             = 0x16 // clientbound
-	PlayPacketIDGameEvent            = 0x26 // clientbound
-	PlayPacketIDKeepAlive            = 0x2B // clientbound
-	PlayPacketIDChunkData            = 0x2C // clientbound
-	PlayPacketIDLightUpdate          = 0x2F // clientbound
-	PlayPacketIDLogin                = 0x30 // clientbound
+	PlayPacketIDTransfer    = 0x7F // clientbound
+	PlayPacketIDCooldown    = 0x16 // clientbound
+	PlayPacketIDGameEvent   = 0x26 // clientbound
+	PlayPacketIDKeepAlive   = 0x2B // clientbound
+	PlayPacketIDChunkData   = 0x2C // clientbound
+	PlayPacketIDLightUpdate = 0x2F // clientbound
+	PlayPacketIDLogin       = 0x30 // clientbound
+	// PlayPacketIDPlayerAbilities 是 Player Abilities（飞行/无敌/创造等能力标志）。
+	PlayPacketIDPlayerAbilities      = 0x3E // clientbound
 	PlayPacketIDPlayerChat           = 0x3F // clientbound
 	PlayPacketIDPlayerInfoRemove     = 0x43 // clientbound
 	PlayPacketIDPlayerInfoUpdate     = 0x44 // clientbound
@@ -149,6 +151,17 @@ func EncodeLoginPlay(play LoginPlayData) []byte {
 	packet = AppendBool(packet, play.LimitedCrafting)
 	packet = appendSpawnInfo(packet, play.Spawn)
 	packet = AppendBool(packet, play.EnforcesSecureChat)
+	return packet
+}
+
+// EncodePlayerAbilities 编码 Player Abilities 包。flags 位：
+// 0x01 invulnerable、0x02 flying、0x04 allow flying、0x08 creative。
+// 与 1.21.11 ClientboundPlayerAbilitiesPacket 的字段顺序一致。
+func EncodePlayerAbilities(flags uint8, flyingSpeed, walkingSpeed float32) []byte {
+	packet := AppendVarInt(nil, int32(PlayPacketIDPlayerAbilities))
+	packet = append(packet, flags)
+	packet = AppendFloat32(packet, flyingSpeed)
+	packet = AppendFloat32(packet, walkingSpeed)
 	return packet
 }
 

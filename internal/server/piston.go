@@ -5,6 +5,8 @@
 package server
 
 import (
+	"strings"
+
 	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
@@ -109,6 +111,14 @@ var pistonBlockEntityNames = map[string]bool{
 	"minecraft:trial_spawner":           true,
 	"minecraft:vault":                   true,
 	"minecraft:white_banner":            true,
+	// 以下为 1.21.11 里带方块实体、推反应又是 NORMAL（不能靠反应表拦住）
+	// 但未在上表列出的方块：告示牌/旗帜的变体按名字后缀识别
+	// （见 pistonBlockEntityName），其余逐个列出。推反应为 DESTROY 的方块
+	// （钟、头颅、装饰罐、可疑的沙子/砂砾等）由反应表直接决定被破坏，
+	// 不需要列在这里。
+	"minecraft:creaking_heart": true,
+	"minecraft:sculk_catalyst": true,
+	"minecraft:sculk_shrieker": true,
 }
 
 // pistonDirectionOrder 是原版 Direction.values() 的顺序（DOWN、UP、NORTH、
@@ -179,13 +189,33 @@ func (s *Server) pistonReaction(state uint16) registry.PushReaction {
 	return registry.PushReactionOf(prefixlessName(name))
 }
 
+// pistonBlockEntitySuffixes 是“带方块实体且推反应为 NORMAL”的方块名后缀：
+// 告示牌、悬挂告示牌、墙上的告示牌（_sign）与旗帜/墙旗（_banner）的变体逐个
+// 列举成本很高，后缀即可完整覆盖。头颅/头（_skull/_head）虽然也带方块实体，
+// 但推反应是 DESTROY，由反应表先行决定被破坏，无需在此识别。
+var pistonBlockEntitySuffixes = [...]string{"_sign", "_banner"}
+
+// pistonBlockEntityName 报告方块名是否带方块实体（原版 state.hasBlockEntity()）。
+func pistonBlockEntityName(name string) bool {
+	if pistonBlockEntityNames[name] {
+		return true
+	}
+	short := prefixlessName(name)
+	for _, suffix := range pistonBlockEntitySuffixes {
+		if strings.HasSuffix(short, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 // pistonHasBlockEntity 报告方块是否带方块实体（原版 state.hasBlockEntity()）。
 func (s *Server) pistonHasBlockEntity(state uint16) bool {
 	name, ok := s.blockNameOf(state)
 	if !ok {
 		return true
 	}
-	if pistonBlockEntityNames[name] {
+	if pistonBlockEntityName(name) {
 		return true
 	}
 	_, container := s.containerDefs[name]
@@ -507,6 +537,7 @@ func (s *Server) extendPiston(w *world.World, dim world.Dimension, pos [3]int, n
 		return
 	}
 	s.pistonMoveBlocks(w, dim, pos, name, facing, true, resolver)
+	s.playPistonSound(dim, pos, true)
 }
 
 // retractPiston 执行收回：移除活塞头；粘性活塞在前方一格方块可拉取时
@@ -526,19 +557,29 @@ func (s *Server) retractPiston(w *world.World, dim world.Dimension, pos [3]int, 
 			}
 		}
 	}
+	// pullHeadRemoved 记录“解算前先移除活塞头”的路径：解算失败时这次
+	// 移除也必须广播给客户端与原版 level.removeBlock 保持一致。
+	pullHeadRemoved := false
 	if pull {
 		// 原版先移除头部再做结构解算（解算需要看到头部位置是空气）。
 		if s.isPistonHeadState(s.blockIfLoaded(w, headPos)) {
-			w.SetBlock(headPos[0], headPos[1], headPos[2], world.AirBlock)
+			if w.SetBlock(headPos[0], headPos[1], headPos[2], world.AirBlock) {
+				pullHeadRemoved = true
+			}
 		}
 		resolver := s.newPistonResolver(w, pos, facing, false)
 		if resolver.resolve() {
 			s.pistonMoveBlocks(w, dim, pos, name, facing, false, resolver)
+			s.playPistonSound(dim, pos, false)
 			return
 		}
 	}
-	// 不拉取：头部随收回动画回到基座并消失，基座进入未伸展状态。
-	changed := make([][3]int, 0, 2)
+	// 不拉取/拉取解算失败：头部随收回动画回到基座并消失，基座进入未伸展状态。
+	changed := make([][3]int, 0, 3)
+	if pullHeadRemoved {
+		// 拉取失败时头部已在解算前移除；补记位置以广播方块更新与邻接红石。
+		changed = append(changed, headPos)
+	}
 	if headState := s.blockIfLoaded(w, headPos); s.isPistonHeadState(headState) {
 		if s.movingPistonBlockState(facing, name == stickyPistonName) != world.AirBlock {
 			if s.startMovingPistonVisual(w, dim, headPos, world.AirBlock, headState, facing,
@@ -555,6 +596,7 @@ func (s *Server) retractPiston(w *world.World, dim world.Dimension, pos [3]int, 
 		}
 	}
 	s.pistonFinish(dim, changed)
+	s.playPistonSound(dim, pos, false)
 }
 
 // pistonMoveBlocks 对应原版 PistonBaseBlock.moveBlocks：按解算结果移动方块、
@@ -939,6 +981,10 @@ func (s *Server) pistonPushEntities(w *world.World, dim world.Dimension, pos [3]
 		if !player.isJoined() || player.dimensionID() != dim {
 			continue
 		}
+		// 旁观者不参与碰撞也不被推动（原版 Entity.isPushable 对旁观者为 false）。
+		if player.gameModeID() == uint8(config.GameModeSpectator) {
+			continue
+		}
 		px, py, pz, yaw, pitch := player.playerPosition()
 		delta, ok := pushed(playerBox(px, py, pz))
 		if !ok || delta <= 0 {
@@ -994,6 +1040,125 @@ func (s *Server) pistonPushEntities(w *world.World, dim world.Dimension, pos [3]
 			packet: protocol.EncodeEntityPositionSync(e.ID, e.X, e.Y, e.Z, e.VelX, e.VelY, e.VelZ, 0, 0, true),
 			x:      e.X,
 			z:      e.Z,
+		})
+	}
+	// 原版 PistonMovingBlockEntity 的扫掠会推动路径上的所有可推动实体；
+	// 除玩家/生物/掉落物外，经验球、箭矢、载具、点燃 TNT 与落方块也按
+	// 各自碰撞盒处理。
+	for _, orb := range s.xpOrbs {
+		if orb.Dim != dim {
+			continue
+		}
+		delta, ok := pushed(xpOrbBoxAt(orb.X, orb.Y, orb.Z))
+		if !ok || delta <= 0 {
+			continue
+		}
+		nx, ny, nz := displace(orb.X, orb.Y, orb.Z, delta)
+		if w.Collides(xpOrbBoxAt(nx, ny, nz)) {
+			continue
+		}
+		orb.X, orb.Y, orb.Z = nx, ny, nz
+		moves = append(moves, pushMove{
+			packet: protocol.EncodeEntityPositionSync(orb.ID, orb.X, orb.Y, orb.Z, orb.VelX, orb.VelY, orb.VelZ, 0, 0, orb.Grounded),
+			x:      orb.X,
+			z:      orb.Z,
+		})
+	}
+	for _, a := range s.arrows {
+		if a.Dim != dim {
+			continue
+		}
+		box := world.Box{
+			MinX: a.X - 0.15, MinY: a.Y - 0.15, MinZ: a.Z - 0.15,
+			MaxX: a.X + 0.15, MaxY: a.Y + 0.15, MaxZ: a.Z + 0.15,
+		}
+		delta, ok := pushed(box)
+		if !ok || delta <= 0 {
+			continue
+		}
+		nx, ny, nz := displace(a.X, a.Y, a.Z, delta)
+		if w.Collides(world.Box{
+			MinX: nx - 0.15, MinY: ny - 0.15, MinZ: nz - 0.15,
+			MaxX: nx + 0.15, MaxY: ny + 0.15, MaxZ: nz + 0.15,
+		}) {
+			continue
+		}
+		a.X, a.Y, a.Z = nx, ny, nz
+		moves = append(moves, pushMove{
+			packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z, a.VelX, a.VelY, a.VelZ, 0, 0, false),
+			x:      a.X,
+			z:      a.Z,
+		})
+	}
+	for _, t := range s.tnts {
+		if t.Dim != dim {
+			continue
+		}
+		box := world.Box{
+			MinX: t.X - 0.49, MinY: t.Y, MinZ: t.Z - 0.49,
+			MaxX: t.X + 0.49, MaxY: t.Y + 0.98, MaxZ: t.Z + 0.49,
+		}
+		delta, ok := pushed(box)
+		if !ok || delta <= 0 {
+			continue
+		}
+		nx, ny, nz := displace(t.X, t.Y, t.Z, delta)
+		if w.Collides(world.Box{
+			MinX: nx - 0.49, MinY: ny, MinZ: nz - 0.49,
+			MaxX: nx + 0.49, MaxY: ny + 0.98, MaxZ: nz + 0.49,
+		}) {
+			continue
+		}
+		t.X, t.Y, t.Z = nx, ny, nz
+		moves = append(moves, pushMove{
+			packet: protocol.EncodeEntityPositionSync(t.ID, t.X, t.Y, t.Z, t.VelX, t.VelY, t.VelZ, 0, 0, false),
+			x:      t.X,
+			z:      t.Z,
+		})
+	}
+	for _, f := range s.fallingBlocks {
+		if f.Dim != dim {
+			continue
+		}
+		box := world.Box{
+			MinX: f.X - 0.49, MinY: f.Y, MinZ: f.Z - 0.49,
+			MaxX: f.X + 0.49, MaxY: f.Y + 0.98, MaxZ: f.Z + 0.49,
+		}
+		delta, ok := pushed(box)
+		if !ok || delta <= 0 {
+			continue
+		}
+		nx, ny, nz := displace(f.X, f.Y, f.Z, delta)
+		if w.Collides(world.Box{
+			MinX: nx - 0.49, MinY: ny, MinZ: nz - 0.49,
+			MaxX: nx + 0.49, MaxY: ny + 0.98, MaxZ: nz + 0.49,
+		}) {
+			continue
+		}
+		f.X, f.Y, f.Z = nx, ny, nz
+		moves = append(moves, pushMove{
+			packet: protocol.EncodeEntityPositionSync(f.ID, f.X, f.Y, f.Z, 0, f.VelY, 0, 0, 0, false),
+			x:      f.X,
+			z:      f.Z,
+		})
+	}
+	for _, v := range s.vehicles {
+		if v.Dim != dim {
+			continue
+		}
+		delta, ok := pushed(vehicleBox(v))
+		if !ok || delta <= 0 {
+			continue
+		}
+		nx, ny, nz := displace(v.X, v.Y, v.Z, delta)
+		if w.Collides(vehicleBox(&vehicle{X: nx, Y: ny, Z: nz, Kind: v.Kind})) {
+			continue
+		}
+		v.X, v.Y, v.Z = nx, ny, nz
+		moves = append(moves, pushMove{
+			packet: protocol.EncodeEntityPositionSync(v.ID, v.X, v.Y, v.Z, v.VelX, v.VelY, v.VelZ, v.Yaw, v.Pitch, v.OnGround),
+			x:      v.X,
+			z:      v.Z,
 		})
 	}
 	s.entityMu.Unlock()
