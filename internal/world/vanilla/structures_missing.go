@@ -220,33 +220,21 @@ func woodlandMansionDoorways(x, y, z int) structurePiece {
 	}
 }
 
-// buildDesertPyramid 生成沙漠神殿的近似骨架。原版 DesertPyramidPiece 有
-// 21×21 四层阶梯、橙色/蓝色陶瓦纹样、中央竖井、地下宝藏室、四个箱子和
-// 9 个 TNT 陷阱；这里补齐陶瓦纹样、地下宝藏室与陷阱，仍不声称逐方块
-// 对齐原版的房间/楼梯细节。
 func (r *structureRuntime) buildDesertPyramid(seed int64, originX, originZ int, router *Router) *structureStart {
 	random := newLegacyRandom(seed + int64(originX)*17 + int64(originZ)*31)
 	x, z := originX*16+8, originZ*16+8
 	// 原版 DesertPyramidStructure 投影到 WORLD_SURFACE_WG。
 	y := r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z)
 	const half = 10
-	patternOffset := random.nextIntBounded(2)
 	var blocks []structureBlockPlacement
 	add := func(px, py, pz int, name string) {
 		blocks = append(blocks, structureBlockPlacement{pos: [3]int{px, py, pz}, state: SurfaceBlock{Name: name}})
 	}
 	for layer := 0; layer <= 5; layer++ {
-		radius := half - layer*2
-		for dx := -radius; dx <= radius; dx++ {
-			for dz := -radius; dz <= radius; dz++ {
-				name := "minecraft:sandstone"
-				if layer >= 1 && (absInt(dx) == radius || absInt(dz) == radius) && (dx+dz+patternOffset)&1 == 0 {
-					name = "minecraft:orange_terracotta"
-				}
-				if layer >= 2 && absInt(dx) == radius && absInt(dz) == radius {
-					name = "minecraft:blue_terracotta"
-				}
-				add(x+dx, y+layer, z+dz, name)
+		r := half - layer*2
+		for dx := -r; dx <= r; dx++ {
+			for dz := -r; dz <= r; dz++ {
+				add(x+dx, y+layer, z+dz, "minecraft:sandstone")
 			}
 		}
 	}
@@ -257,51 +245,10 @@ func (r *structureRuntime) buildDesertPyramid(seed int64, originX, originZ int, 
 			}
 		}
 	}
-	// 地下宝藏室：9×7×9 砂岩房间，四个角落各一个箱子，中央地面下埋 9 个
-	// TNT，地面上方放石制压力板；中央 3×3 竖井从宝藏室通到塔基。
-	chamberY := y - 11
-	for dy := 0; dy <= 6; dy++ {
-		for dx := -4; dx <= 4; dx++ {
-			for dz := -4; dz <= 4; dz++ {
-				edge := absInt(dx) == 4 || absInt(dz) == 4 || dy == 0 || dy == 6
-				if edge {
-					add(x+dx, chamberY+dy, z+dz, "minecraft:sandstone")
-				} else {
-					add(x+dx, chamberY+dy, z+dz, "minecraft:air")
-				}
-			}
-		}
-	}
-	for py := chamberY + 7; py < y; py++ {
-		for dx := -1; dx <= 1; dx++ {
-			for dz := -1; dz <= 1; dz++ {
-				add(x+dx, py, z+dz, "minecraft:air")
-			}
-		}
-	}
-	for _, pos := range [][2]int{{-3, -3}, {3, -3}, {-3, 3}, {3, 3}} {
-		blocks = append(blocks, desertPyramidChest(x+pos[0], chamberY+1, z+pos[1]))
-	}
-	for tx := -1; tx <= 1; tx++ {
-		for tz := -1; tz <= 1; tz++ {
-			add(x+tx, chamberY-1, z+tz, "minecraft:tnt")
-		}
-	}
-	add(x, chamberY, z, "minecraft:stone_pressure_plate")
-	add(x, y, z, "minecraft:stone_pressure_plate")
+	entity := GeneratedBlockEntity{Type: "minecraft:chest", LootTable: "minecraft:chests/desert_pyramid", Data: nbtCompound{"id": "minecraft:chest"}}
+	blocks = append(blocks, structureBlockPlacement{pos: [3]int{x, y + 1, z}, state: SurfaceBlock{Name: "minecraft:chest"}, entity: &entity})
+	_ = random
 	return r.procPiece("minecraft:desert_pyramid", x-half, y, z-half, [3]int{2*half + 1, 8, 2*half + 1}, blocks)
-}
-
-// desertPyramidChest 生成沙漠神殿宝藏室的箱子。
-func desertPyramidChest(x, y, z int) structureBlockPlacement {
-	return structureBlockPlacement{
-		pos:   [3]int{x, y, z},
-		state: SurfaceBlock{Name: "minecraft:chest"},
-		entity: &GeneratedBlockEntity{
-			Type: "minecraft:chest", LootTable: "minecraft:chests/desert_pyramid",
-			Data: nbtCompound{"id": "minecraft:chest"},
-		},
-	}
 }
 
 func (r *structureRuntime) buildJungleTemple(seed int64, originX, originZ int, router *Router) *structureStart {
@@ -333,10 +280,6 @@ func (r *structureRuntime) buildJungleTemple(seed int64, originX, originZ int, r
 	return r.procPiece("minecraft:jungle_temple", x-half, y, z-half, [3]int{2*half + 1, 6, 2*half + 1}, blocks)
 }
 
-// buildOceanMonument 生成海底神殿的近似骨架。原版 OceanMonumentPieces 由
-// 核心房间、四个翼房、四座塔、入口和宝藏室组成；这里保留可放置的 31×12×31
-// 海晶石外壳，并补上核心房间、四个翼房、海晶灯、金块与宝藏箱。完整的
-// 逐方块房间雕刻、 elder guardian 生成与海绵房仍不在本批范围内。
 func (r *structureRuntime) buildOceanMonument(seed int64, originX, originZ int, router *Router) *structureStart {
 	x, z := originX*16+8, originZ*16+8
 	// 原版 OceanMonumentStructure 放在海床上（OCEAN_FLOOR_WG）。
@@ -362,88 +305,9 @@ func (r *structureRuntime) buildOceanMonument(seed int64, originX, originZ int, 
 		}
 		add(x+pos[0], y+5, z+pos[1], "minecraft:sea_lantern")
 	}
-	start := r.procPiece("minecraft:ocean_monument", x-half, y, z-half,
-		[3]int{2*half + 1, 12, 2*half + 1}, blocks)
-
-	// 核心房间：9×7×9，深色海晶石地板/天花板，海晶石砖墙，四角海晶灯，
-	// 8 个金块围住中央箱子。箱子使用原版 monument 战利品表。
-	var coreBlocks []structureBlockPlacement
-	coreAdd := func(px, py, pz int, name string) {
-		coreBlocks = append(coreBlocks, structureBlockPlacement{pos: [3]int{px, py, pz}, state: SurfaceBlock{Name: name}})
-	}
-	coreY := y + 1
-	for dx := -4; dx <= 4; dx++ {
-		for dz := -4; dz <= 4; dz++ {
-			coreAdd(x+dx, coreY, z+dz, "minecraft:dark_prismarine")
-			coreAdd(x+dx, coreY+6, z+dz, "minecraft:dark_prismarine")
-			if absInt(dx) == 4 || absInt(dz) == 4 {
-				for dy := 1; dy <= 5; dy++ {
-					coreAdd(x+dx, coreY+dy, z+dz, "minecraft:prismarine_bricks")
-				}
-			}
-		}
-	}
-	for _, pos := range [][2]int{{-4, -4}, {4, -4}, {-4, 4}, {4, 4}} {
-		coreAdd(x+pos[0], coreY+3, z+pos[1], "minecraft:sea_lantern")
-	}
-	for _, pos := range [][2]int{{-2, 0}, {2, 0}, {0, -2}, {0, 2}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}} {
-		coreAdd(x+pos[0], coreY, z+pos[1], "minecraft:gold_block")
-	}
-	coreBlocks = append(coreBlocks, oceanMonumentChest(x, coreY+1, z))
-	start.pieces = append(start.pieces, structurePiece{
-		name:   "minecraft:ocean_monument/core",
-		origin: [3]int{x - 4, coreY, z - 4},
-		size:   [3]int{9, 7, 9},
-		blocks: coreBlocks,
-	})
-
-	// 四个翼房：每间 7×5×7，带海晶灯、湿海绵和宝藏箱；中心间距 10 格，
-	// 避免覆盖核心房间墙体。
-	for _, direction := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
-		cx, cz := x+direction[0]*10, z+direction[1]*10
-		wingY := y + 1
-		var wingBlocks []structureBlockPlacement
-		wingAdd := func(px, py, pz int, name string) {
-			wingBlocks = append(wingBlocks, structureBlockPlacement{pos: [3]int{px, py, pz}, state: SurfaceBlock{Name: name}})
-		}
-		for dx := -3; dx <= 3; dx++ {
-			for dz := -3; dz <= 3; dz++ {
-				for dy := 0; dy <= 4; dy++ {
-					edge := absInt(dx) == 3 || absInt(dz) == 3 || dy == 0 || dy == 4
-					if !edge {
-						continue
-					}
-					name := "minecraft:prismarine_bricks"
-					if dy == 0 || dy == 4 {
-						name = "minecraft:dark_prismarine"
-					}
-					wingAdd(cx+dx, wingY+dy, cz+dz, name)
-				}
-			}
-		}
-		wingAdd(cx+direction[0]*3, wingY+2, cz+direction[1]*3, "minecraft:sea_lantern")
-		wingAdd(cx-2, wingY+1, cz-2, "minecraft:wet_sponge")
-		wingBlocks = append(wingBlocks, oceanMonumentChest(cx, wingY+1, cz))
-		start.pieces = append(start.pieces, structurePiece{
-			name:   "minecraft:ocean_monument/wing",
-			origin: [3]int{cx - 3, wingY, cz - 3},
-			size:   [3]int{7, 5, 7},
-			blocks: wingBlocks,
-		})
-	}
-	return start
-}
-
-// oceanMonumentChest 生成海底神殿的宝藏箱片段。
-func oceanMonumentChest(x, y, z int) structureBlockPlacement {
-	return structureBlockPlacement{
-		pos:   [3]int{x, y, z},
-		state: SurfaceBlock{Name: "minecraft:chest"},
-		entity: &GeneratedBlockEntity{
-			Type: "minecraft:chest", LootTable: "minecraft:chests/monument",
-			Data: nbtCompound{"id": "minecraft:chest"},
-		},
-	}
+	entity := GeneratedBlockEntity{Type: "minecraft:chest", LootTable: "minecraft:chests/monument", Data: nbtCompound{"id": "minecraft:chest"}}
+	blocks = append(blocks, structureBlockPlacement{pos: [3]int{x, y + 1, z}, state: SurfaceBlock{Name: "minecraft:chest"}, entity: &entity})
+	return r.procPiece("minecraft:ocean_monument", x-half, y, z-half, [3]int{2*half + 1, 12, 2*half + 1}, blocks)
 }
 
 // 1.21.11 反编译 fia 的模板数组。warm 群系只有 warm_*/big_warm_*；
@@ -619,56 +483,30 @@ func (r *structureRuntime) buildOceanRuinWithDefinition(def structureDefinition,
 	return start
 }
 
-// buildSwampHut 生成沼泽小屋的近似骨架。原版 SwampHutPiece 是 7×7 的
-// 抬升木屋：四角栅栏腿、云杉木地板/墙、门与窗户、阶梯屋顶，以及炼药锅、
-// 工作台和花盆；此前 gmcs 生成的是 9×9 平放的盒子且错误地放了矿洞箱子。
 func (r *structureRuntime) buildSwampHut(seed int64, originX, originZ int, router *Router) *structureStart {
 	x, z := originX*16+8, originZ*16+8
 	// 原版 SwampHutStructure 投影到 WORLD_SURFACE_WG。
 	y := r.projectStartHeight(router, "WORLD_SURFACE_WG", x, z)
-	const half = 3
-	floorY := y + 4
 	var blocks []structureBlockPlacement
 	add := func(px, py, pz int, name string) {
 		blocks = append(blocks, structureBlockPlacement{pos: [3]int{px, py, pz}, state: SurfaceBlock{Name: name}})
 	}
-	for _, corner := range [][2]int{{-half, -half}, {half, -half}, {-half, half}, {half, half}} {
-		for py := y; py < floorY; py++ {
-			add(x+corner[0], py, z+corner[1], "minecraft:spruce_fence")
-		}
-	}
-	for dx := -half; dx <= half; dx++ {
-		for dz := -half; dz <= half; dz++ {
-			add(x+dx, floorY, z+dz, "minecraft:spruce_planks")
-		}
-	}
-	for dx := -half; dx <= half; dx++ {
-		for dz := -half; dz <= half; dz++ {
-			if absInt(dx) != half && absInt(dz) != half {
-				continue
-			}
-			for dy := 1; dy <= 3; dy++ {
-				name := "minecraft:spruce_planks"
-				if dy == 2 && ((dx == -half && dz == 0) || (dx == half && dz == 0) || (dx == 0 && dz == -half)) {
-					name = "minecraft:glass_pane"
+	for dx := -4; dx <= 4; dx++ {
+		for dz := -4; dz <= 4; dz++ {
+			add(x+dx, y, z+dz, "minecraft:spruce_planks")
+			if absInt(dx) == 4 || absInt(dz) == 4 {
+				for dy := 1; dy <= 3; dy++ {
+					add(x+dx, y+dy, z+dz, "minecraft:spruce_planks")
 				}
-				if dx == 0 && dz == half && dy <= 2 {
-					name = "minecraft:air"
-				}
-				add(x+dx, floorY+dy, z+dz, name)
 			}
 		}
 	}
-	for layer := 0; layer < 3; layer++ {
-		radius := half + 1 - layer
-		for dx := -radius; dx <= radius; dx++ {
-			for dz := -radius; dz <= radius; dz++ {
-				add(x+dx, floorY+4+layer, z+dz, "minecraft:spruce_planks")
-			}
+	for dx := -4; dx <= 4; dx++ {
+		for dz := -4; dz <= 4; dz++ {
+			add(x+dx, y+4, z+dz, "minecraft:spruce_planks")
 		}
 	}
-	add(x-1, floorY+1, z, "minecraft:crafting_table")
-	add(x+1, floorY+1, z, "minecraft:cauldron")
-	add(x, floorY+1, z-half+1, "minecraft:flower_pot")
-	return r.procPiece("minecraft:swamp_hut", x-half, y, z-half, [3]int{7, 13, 7}, blocks)
+	entity := GeneratedBlockEntity{Type: "minecraft:chest", LootTable: "minecraft:chests/abandoned_mineshaft", Data: nbtCompound{"id": "minecraft:chest"}}
+	blocks = append(blocks, structureBlockPlacement{pos: [3]int{x, y + 1, z}, state: SurfaceBlock{Name: "minecraft:chest"}, entity: &entity})
+	return r.procPiece("minecraft:swamp_hut", x-4, y, z-4, [3]int{9, 6, 9}, blocks)
 }

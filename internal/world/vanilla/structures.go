@@ -926,22 +926,14 @@ func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece stru
 							continue
 						}
 
-						// list_pool_element 的所有子元素都在同一位置生成；把它们展开成
-						// 多个独立片段，避免以前把 list 当成空片段、前哨站瞭望塔和远古
-						// 城市营区完全不落地。
-						targetPieces := r.jigsawElementPiecesAtBox(targetElement, candidatePosition, targetRotation)
-						if len(targetPieces) == 0 {
-							continue
-						}
+						targetPiece := makeJigsawPieceAtBox(targetElement, targetTemplate, candidatePosition, targetRotation, targetBox)
+						targetPiece.terrainAdaptation = def.TerrainAdaptation
 						currentRigid := isRigidPoolElement(current)
 						childGroundLevelDelta := 1
 						if targetRigid {
 							childGroundLevelDelta = current.groundLevelDelta - horizontalOffset
 						}
-						for index := range targetPieces {
-							targetPieces[index].terrainAdaptation = def.TerrainAdaptation
-							targetPieces[index].groundLevelDelta = childGroundLevelDelta
-						}
+						targetPiece.groundLevelDelta = childGroundLevelDelta
 						junctionBaseY := sourceConnector.pos[1]
 						if !currentRigid {
 							if targetRigid {
@@ -950,7 +942,7 @@ func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece stru
 								junctionBaseY = surfaceY + horizontalOffset/2
 							}
 						}
-						start.pieces = append(start.pieces, targetPieces...)
+						start.pieces = append(start.pieces, targetPiece)
 						start.junctions = append(start.junctions,
 							structureJunction{
 								point: pointBeardBox(sourceFront[0], junctionBaseY-sourceYOffset+current.groundLevelDelta, sourceFront[2]),
@@ -962,14 +954,12 @@ func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece stru
 							})
 						branchFree.remove(jigsawShapeFromRect(targetBox))
 						if depth+1 <= def.Size {
-							for _, targetPiece := range targetPieces {
-								enqueue(queuedPiece{
-									piece:    targetPiece,
-									depth:    depth + 1,
-									priority: sourceConnector.placementPriority,
-									free:     branchFree,
-								})
-							}
+							enqueue(queuedPiece{
+								piece:    targetPiece,
+								depth:    depth + 1,
+								priority: sourceConnector.placementPriority,
+								free:     branchFree,
+							})
 						}
 						placed = true
 						break
@@ -990,15 +980,10 @@ func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece stru
 		queue = queue[1:]
 		expand(item.piece, item.depth, item.free)
 	}
-	// 原版在片段放置阶段用 StructurePlaceSettings 的逐片段随机流应用
-	// processor_list；不能用布局随机流，否则 outpost_rot 等随机 processor
-	// 会在展开结束后额外消耗随机数，重启读盘（store.load 用 origin 派生
-	// 随机种子）也与首次生成不一致。
 	for index := range start.pieces {
 		target := &start.pieces[index]
 		if target.template != nil && target.processors != "" {
-			processorRandom := newLegacyRandom(int64(target.origin[0])*31 + int64(target.origin[1])*17 + int64(target.origin[2])*13)
-			target.template = r.applyProcessorList(target.template, target.processors, processorRandom)
+			target.template = r.applyProcessorList(target.template, target.processors, random)
 		}
 	}
 }
@@ -1630,7 +1615,7 @@ func (r *structureRuntime) pool(name string) (*templatePool, error) {
 	if !ok {
 		return nil, nil
 	}
-	pool, err := parseTemplatePoolWithLists(raw)
+	pool, err := parseTemplatePool(raw)
 	if err != nil {
 		return nil, err
 	}
