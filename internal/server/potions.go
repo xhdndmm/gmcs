@@ -261,11 +261,7 @@ func (s *Server) extinguishPotionAoe(dim world.Dimension, x, y, z, radius float6
 		m.FireTicks = 0
 		if m.FireSynced {
 			m.FireSynced = false
-			var flags byte
-			if m.Glowing {
-				flags |= 0x40
-			}
-			packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 0, flags))
+			packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)))
 		}
 	}
 	s.entityMu.Unlock()

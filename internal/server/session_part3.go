@@ -122,14 +122,12 @@ func (s *session) runPlay() {
 	}
 	visible := s.server.markVisiblePlayersForJoin(s, others, dim, x, z)
 	for _, other := range visible {
-		// 其他玩家已在世界中的实体（皮肤来自上面的玩家列表档案属性，
-		// 皮肤层显示掩码来自实体元数据）；只有 64 格内同维度的玩家可见，
-		// 更远的玩家在靠近时由实体跟踪补发。
+		// 其他玩家已在世界中的实体（皮肤来自上面的玩家列表档案属性；
+		// 动态元数据包含皮肤层、主手、姿态、共享 flags 与 living flags）。
+		// 只有 64 格内同维度的玩家可见，更远的玩家在靠近时由实体跟踪补发。
 		packets = append(packets, s.server.playerSpawnPacket(other))
-		packets = append(packets, s.server.playerSkinPacket(other))
+		packets = append(packets, s.server.playerEntityMetadataPackets(other)...)
 		packets = append(packets, s.server.playerEquipmentPacket(other))
-		packets = append(packets, protocol.EncodeEntityMetadataHumanoidArm(other.entityID,
-			protocol.EntityMetadataPlayerMainHandIndex, other.mainHandArm()))
 	}
 	packets = append(packets, protocol.EncodeSystemChat("Welcome to "+s.server.config.VersionName+"!"))
 	// 记分板显示槽/分数在进入世界时同步。
@@ -156,8 +154,10 @@ func (s *session) runPlay() {
 	health, food, saturation := s.healthStatus()
 	packets = append(packets, protocol.EncodeUpdateHealth(health, food, saturation))
 	// 玩家实体基础元数据：主手（来自 Client Information 的 main_hand）、
-	// 吸收生命值与分数。
+	// 吸收生命值与分数；姿态、共享 flags 与 living flags 随进入世界一并
+	// 下发，避免初始观察者按默认站立/未使用物品渲染。
 	packets = append(packets, s.playerBaseMetadataPackets()...)
+	packets = append(packets, playerStateMetadataPackets(s)...)
 	packets = append(packets, s.effectPackets()...)
 	// 世界时间（下界/末地为固定时间，不发送时间更新包）与经验条。
 	if dim == world.DimensionOverworld {
@@ -185,9 +185,6 @@ func (s *session) runPlay() {
 	// 通知其他玩家：新玩家加入（档案属性 + 实体）。
 	s.server.broadcastPacketExcluding(protocol.EncodePlayerInfoAddPlayer(s.uuid, s.name, s.profileProperties), s)
 	s.server.sendPlayerEntityAdd(s, dim, x, z)
-	// 其他玩家的 Add Entity 配对数据不含主手；进入世界后补发一次，
-	// 否则左撇子玩家在观察者客户端上仍显示为右手。
-	s.broadcastMainHand(s.mainHandArm())
 	s.server.broadcastPacketExcluding(protocol.EncodeSystemChat(s.name+" joined the game"), s)
 	s.server.auditLog("join", "player", s.name, "uuid", uuidString(s.uuid), "dimension", dim.Name())
 	slog.Info("player joined the world", "name", s.name, "entityId", s.entityID)
@@ -650,12 +647,14 @@ func (s *session) playReadLoop() {
 				s.vehicleInput.Store(uint32(flags))
 				if flags&protocol.PlayerInputJump != 0 && s.airborne.Load() && s.wearingElytra() {
 					s.elytraGliding.Store(true)
-					s.server.refreshPlayerPose(s)
 				}
 				s.setSprinting(flags&protocol.PlayerInputSprint != 0)
 				if s.sneaking && s.mountedVehicle.Load() != 0 {
 					s.server.dismountVehicle(s)
 				}
+				// 潜行/疾跑/滑翔都由 Player Input 立即改变：同步姿态与共享
+				// flags，不等下一次移动包（站定潜行的玩家也要切换姿态）。
+				s.server.syncPlayerInputMetadata(s)
 			}
 		case playServerboundPacketIDPlayerCommand:
 			if entityID, action, data, err := parseServerboundPlayerCommand(packet); err == nil {

@@ -180,18 +180,12 @@ func (s *Server) tickMobEnvironment(w *world.World, m *mob) (env mobEnvironment,
 			m.FireTicks = mobFireBlockTicks
 		}
 	}
-	// 着火标志变化时同步（原版 Set Entity Data 索引 0 的 bit0）。
+	// 着火标志变化时同步（原版 Set Entity Data 索引 0 的 bit0）；
+	// 使用完整共享 flags 掩码，避免清掉发光/隐身位。
 	onFire := m.FireTicks > 0
 	if onFire != m.FireSynced {
 		m.FireSynced = onFire
-		var flags byte
-		if onFire {
-			flags |= 1
-		}
-		if m.Glowing {
-			flags |= 0x40
-		}
-		env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, flags))
+		env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)))
 	}
 	return env, len(env.packets) > 0
 }
@@ -334,11 +328,7 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 		if m.FireSynced || m.FireTicks != 0 {
 			m.FireTicks = 0
 			m.FireSynced = false
-			var flags byte
-			if m.Glowing {
-				flags |= 0x40
-			}
-			env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, flags))
+			env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)))
 		}
 	}
 	return true

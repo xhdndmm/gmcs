@@ -214,6 +214,10 @@ type session struct {
 	// 0 表示尚未同步），避免使用状态在多个清除路径上重复广播。
 	// 见 spyglass.go 的 syncLivingFlags。
 	livingFlagsSent atomic.Uint32
+	// sharedFlagsSent 记录上一次同步给客户端的 Entity 共享 flags（存储值 =
+	// flags+1，0 表示尚未同步）。玩家共享 flags 由环境 Tick 与 Player Input
+	// 共同写入，因此用原子值去重；见 entity_metadata.go。
+	sharedFlagsSent atomic.Uint32
 	// lastMapUse 限制手持地图重复使用时的全图重采样频率（仅读循环访问）。
 	lastMapUse time.Time
 
@@ -462,12 +466,11 @@ type session struct {
 	// goroutine）与 players.json 快照需要读取，因此用原子字段发布。
 	// fireTicks 是剩余着火 tick（岩浆点燃 15 秒；每秒 1 点火焰伤害）；
 	// air 是剩余氧气（300 = 满，头部浸水时下降，低于 -20 后每秒 2 点溺水伤害）；
-	// envFireSynced/envAirSynced 记录最近同步给客户端的着火/氧气值
-	// （仅 Tick goroutine 访问），避免重复发送。
-	fireTicks     atomic.Int32
-	air           atomic.Int32
-	envFireSynced bool
-	envAirSynced  int32
+	// envAirSynced 记录最近同步给客户端的氧气值（仅 Tick goroutine 访问），
+	// 避免重复发送；着火位由 entity_metadata.go 的共享 flags 统一同步。
+	fireTicks    atomic.Int32
+	air          atomic.Int32
+	envAirSynced int32
 	// ticksFrozen 是玩家的累计冻结 tick（原版 Entity.ticksFrozen，0–140），
 	// freezeHurtCooldown 是完全冻结后下一次冻结伤害的倒计时，envFreezeSynced
 	// 是最近同步给客户端的冻结 tick（Entity Data 索引 7）。三者都只由服务器

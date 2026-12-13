@@ -632,6 +632,53 @@ func TestEncodeEntityMetadataSkinParts(t *testing.T) {
 	}
 }
 
+// TestF35MetaEncodeEntityMetadataByteFlags 校验共享 flags（索引 0）与
+// living flags（索引 8）的 byte 元数据编码：类型 0、单字节值、0xFF 终止符。
+func TestF35MetaEncodeEntityMetadataByteFlags(t *testing.T) {
+	cases := []struct {
+		name  string
+		index uint8
+		value byte
+	}{
+		{name: "shared-flags", index: EntityMetadataSharedFlagsIndex, value: 0x2B},
+		{name: "living-flags", index: EntityMetadataLivingFlagsIndex, value: 0x03},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			packet := EncodeEntityMetadataByte(7, tc.index, tc.value)
+			packetID, offset, err := DecodeVarInt(packet)
+			if err != nil || packetID != PlayPacketIDEntityMetadata {
+				t.Fatalf("unexpected packet ID %#x (err=%v)", packetID, err)
+			}
+			entityID, used, err := DecodeVarInt(packet[offset:])
+			if err != nil || entityID != 7 {
+				t.Fatalf("entity ID = %d (err=%v)", entityID, err)
+			}
+			offset += used
+			if packet[offset] != tc.index {
+				t.Fatalf("metadata index = %d, want %d", packet[offset], tc.index)
+			}
+			offset++
+			dataType, used, err := DecodeVarInt(packet[offset:])
+			if err != nil || dataType != 0 {
+				t.Fatalf("metadata type = %d (err=%v), want 0", dataType, err)
+			}
+			offset += used
+			if packet[offset] != tc.value {
+				t.Fatalf("metadata value = %#x, want %#x", packet[offset], tc.value)
+			}
+			offset++
+			if packet[offset] != 0xFF {
+				t.Fatal("missing metadata terminator")
+			}
+			offset++
+			if offset != len(packet) {
+				t.Fatalf("unexpected trailing bytes: %d", len(packet)-offset)
+			}
+		})
+	}
+}
+
 func TestParseInteractDetails(t *testing.T) {
 	packet := AppendVarInt(nil, PlayServerboundPacketIDInteract)
 	packet = AppendVarInt(packet, 42)

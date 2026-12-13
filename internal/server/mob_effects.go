@@ -61,8 +61,8 @@ func (s *Server) applyPotionEffectsToMobLocked(m *mob, effects []registry.Potion
 			if env != nil {
 				instance := m.Effects[effect.ID]
 				env.packets = append(env.packets, mobEffectPacket(m.ID, effect.ID, instance))
-				if effect.ID == registry.MobEffectGlowing {
-					env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, mobSharedFlags(m)))
+				if effect.ID == registry.MobEffectGlowing || effect.ID == registry.MobEffectInvisibility {
+					env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)))
 				}
 			}
 		}
@@ -132,9 +132,14 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 		if effect.duration <= 0 {
 			effect.active = false
 			env.packets = append(env.packets, protocol.EncodeRemoveMobEffect(m.ID, int32(id)))
-			if id == registry.MobEffectGlowing {
-				m.Glowing = false
-				env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, mobSharedFlags(m)))
+			if id == registry.MobEffectGlowing || id == registry.MobEffectInvisibility {
+				if id == registry.MobEffectGlowing {
+					m.Glowing = false
+				} else {
+					// 隐身效果到期时同步清除流浪商人的状态快照。
+					m.WanderingTraderInvisible = false
+				}
+				env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, mobSharedFlags(m)))
 			}
 			continue
 		}
@@ -173,13 +178,24 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 	return env, len(env.packets) > 0
 }
 
+// mobSharedFlags 返回生物 Entity.DATA_SHARED_FLAGS_ID 的完整掩码：着火、
+// 发光与隐身。原版 LivingEntity 在 Invisibility 效果生效/移除时调用
+// Entity.setInvisible，gmcs 没有逐效果回调，改为每次同步时从效果状态推导
+// （行为等价的状态近似）；WanderingTraderInvisible 只保留为流浪商人的
+// 状态快照，不再参与掩码计算，避免效果自然到期后仍显示隐身。
 func mobSharedFlags(m *mob) byte {
-	var flags byte
-	if m != nil && m.FireTicks > 0 {
-		flags |= 1
+	if m == nil {
+		return 0
 	}
-	if m != nil && m.Glowing {
-		flags |= 0x40
+	var flags byte
+	if m.FireTicks > 0 {
+		flags |= entitySharedFlagOnFire
+	}
+	if m.Glowing {
+		flags |= entitySharedFlagGlowing
+	}
+	if m.Effects[registry.MobEffectInvisibility].active {
+		flags |= entitySharedFlagInvisible
 	}
 	return flags
 }

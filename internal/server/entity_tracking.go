@@ -286,7 +286,8 @@ type sessionTracker struct {
 type trackAddOp struct {
 	player  *session
 	packets [3][]byte
-	// extra 只指向已经构造好的共享元数据切片，不复制包；常规实体保持 nil。
+	// extra 只指向已经构造好的共享元数据切片，不复制包；玩家等
+	// 动态元数据超过 3 个包的实体使用。
 	extra [][]byte
 	count int
 }
@@ -391,14 +392,14 @@ func (s *Server) untrackEntityEverywhere(id int32) {
 	s.entityMu.Unlock()
 }
 
-// sendPlayerEntityAdd 把玩家实体（含皮肤层与装备）下发给附近玩家，
-// 并把实体登记进他们的跟踪集（进入世界、维度切换与其他实体同一套逻辑）。
+// sendPlayerEntityAdd 把玩家实体（含皮肤层、主手、姿态/flags 等动态元数据
+// 与装备）下发给附近玩家，并把实体登记进他们的跟踪集（进入世界、维度切换
+// 与其他实体同一套逻辑）。
 func (s *Server) sendPlayerEntityAdd(player *session, dim world.Dimension, x, z float64) {
-	packets := [3][]byte{
-		s.playerSpawnPacket(player),
-		s.playerSkinPacket(player),
-		s.playerEquipmentPacket(player),
-	}
+	packets := [][]byte{s.playerSpawnPacket(player)}
+	packets = append(packets, s.playerEntityMetadataPackets(player)...)
+	// 装备包可能为 nil（无装备），放在最后避免提前截断后续元数据。
+	packets = append(packets, s.playerEquipmentPacket(player))
 	s.entityMu.Lock()
 	targets := s.markTrackedNearbyLocked(dim, x, z, player, player.entityID)
 	s.entityMu.Unlock()
@@ -929,7 +930,8 @@ func (s *Server) tickEntityTracking(players []*session) {
 	if !scratch.trackPlayerJoinsSettled || playerMoved {
 		for i := range tracked {
 			q := &tracked[i]
-			var p1, p2, p3 []byte
+			var p1 []byte
+			var metadata [][]byte
 			built := false
 			if q.player.isDead() {
 				// 死亡玩家的尸体实体在 20 tick 后被移除（见 tickPlayerCorpses），
@@ -946,12 +948,23 @@ func (s *Server) tickEntityTracking(players []*session) {
 				}
 				if !built {
 					p1 = s.playerSpawnPacket(q.player)
-					p2 = s.playerSkinPacket(q.player)
-					p3 = s.playerEquipmentPacket(q.player)
+					// 皮肤层、主手、姿态、共享 flags 与 living flags：只发
+					// Add Entity 会让迟到跟踪的玩家看到默认右手/站立姿态。
+					metadata = s.playerEntityMetadataPackets(q.player)
+					if equipment := s.playerEquipmentPacket(q.player); equipment != nil {
+						metadata = append(metadata, equipment)
+					}
 					built = true
 				}
 				tp.tr.ids.add(q.player.entityID)
-				adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2, p3}, count: 3})
+				op := trackAddOp{player: tp.player, count: 1 + len(metadata)}
+				op.packets[0] = p1
+				mainMetadata := min(len(metadata), len(op.packets)-1)
+				copy(op.packets[1:], metadata[:mainMetadata])
+				if len(metadata) > mainMetadata {
+					op.extra = metadata[mainMetadata:]
+				}
+				adds = append(adds, op)
 			}
 		}
 		// 本次完整扫描后，所有在范围内的玩家组合都已登记：后续帧可在

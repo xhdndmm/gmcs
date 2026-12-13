@@ -1690,8 +1690,9 @@ const (
 )
 
 // 实体共享 flags 的 bit5 表示隐身（Entity.setInvisible）；ArmorStand
-// 用独立字段保存 NBT Invisible，并在这里同步。
-const armorStandSharedInvisibleFlag byte = 0x20
+// 用独立字段保存 NBT Invisible，并在这里同步（与 entity_metadata.go 的
+// entitySharedFlagInvisible 同一概念）。
+const armorStandSharedInvisibleFlag byte = entitySharedFlagInvisible
 
 // ArmorStand.DEFAULT_*_POSE 的顺序：Head、Body、LeftArm、RightArm、
 // LeftLeg、RightLeg（反编译 cyy.<clinit>）。
@@ -1719,13 +1720,7 @@ func armorStandDefaultPose() [6][3]float32 {
 
 // armorStandSharedFlags 返回实体共享 flags 中与 ArmorStand 相关的位。
 func armorStandSharedFlags(m *mob) byte {
-	var flags byte
-	if m.FireTicks > 0 {
-		flags |= 1
-	}
-	if m.Glowing {
-		flags |= 0x40
-	}
+	flags := mobSharedFlags(m)
 	if m.ArmorStandInvisible {
 		flags |= armorStandSharedInvisibleFlag
 	}
@@ -1975,21 +1970,12 @@ func mobMetadataPackets(m *mob) [][]byte {
 				protocol.AppendNBTString(nil, m.CustomName)),
 			protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataCustomNameVisibleIndex, m.CustomNameVisible))
 	}
-	var sharedFlags byte
-	if m.FireTicks > 0 {
-		sharedFlags |= 1
-	}
-	if m.Glowing {
-		sharedFlags |= 0x40
-	}
-	if m.WanderingTraderInvisible {
-		sharedFlags |= wanderingTraderInvisibleFlag
-	}
+	sharedFlags := mobSharedFlags(m)
 	if m.Kind == mobArmorStand && m.ArmorStandInvisible {
 		sharedFlags |= armorStandSharedInvisibleFlag
 	}
 	if sharedFlags != 0 {
-		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 0, sharedFlags))
+		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, sharedFlags))
 	}
 	if mobKinds[m.Kind].ageable {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, m.Baby))

@@ -450,6 +450,10 @@ func isAxeItemName(name string) bool {
 // disableShield 由斧头命中盾牌时调用：5 秒内不能格挡。
 func (s *session) disableShield() {
 	s.blocking.Store(false)
+	// 格挡被斧头禁用后清除 living flags 的使用中位。
+	if s.server != nil {
+		s.server.syncLivingFlags(s)
+	}
 	s.shieldDisabledUntil.Store(time.Now().Add(5 * time.Second).UnixNano())
 	s.tryWrite(protocol.EncodeSetCooldown("minecraft:shield", 100))
 }
@@ -525,6 +529,8 @@ func (s *session) tryBlockDamage(server *Server, amount float32, damageTypeID in
 	}
 	if s.inventory.Get(slot).IsEmpty() {
 		s.blocking.Store(false) // 盾牌损坏
+		// 盾牌损坏也会结束使用状态，同步清除 living flags 的使用中位。
+		server.syncLivingFlags(s)
 	}
 	if server.soundShieldBlock != 0 {
 		x, y, z, _, _ := s.playerPosition()

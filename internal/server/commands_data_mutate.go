@@ -1040,17 +1040,11 @@ func (s *Server) setCommandEntityField(entity commandEntity, key, value, action 
 			return fmt.Errorf("实体已不存在")
 		}
 		m.Glowing = parsed
-		var flags byte
-		if m.FireTicks > 0 {
-			flags |= 1
-		}
-		if m.Glowing {
-			flags |= 0x40
-		}
+		flags := mobSharedFlags(m)
 		if m.Kind == mobArmorStand && m.ArmorStandInvisible {
 			flags |= armorStandSharedInvisibleFlag
 		}
-		packet := protocol.EncodeEntityMetadataByte(m.ID, 0, flags)
+		packet := protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, flags)
 		dim, x, z := m.Dim, m.X, m.Z
 		s.entityMu.Unlock()
 		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())

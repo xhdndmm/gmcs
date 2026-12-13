@@ -306,6 +306,9 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		player.blocking.Store(true)
 		player.blockSlot.Store(int32(slot))
 		player.blockItemID.Store(stack.ItemID)
+		// 盾牌格挡也是 LivingEntity 的“使用物品”状态：置对应手的
+		// USING_ITEM 位，其他玩家能看到格挡动作。
+		s.syncLivingFlags(player)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
 	case spyglassItemName:
@@ -347,6 +350,9 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		}
 	}
 	player.beginEating(slot, stack.ItemID)
+	// 进食/饮用同样置 LivingEntity 的 USING_ITEM 位（原版
+	// LivingEntity.startUsingItem）；完成/取消时在下方同步清除。
+	s.syncLivingFlags(player)
 	s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 }
 
@@ -510,6 +516,10 @@ func (s *session) completeEating() {
 	itemID := s.eatingItemID
 	s.eating = false
 	s.useMu.Unlock()
+	// 进食结束（完成或物品已不在手中）后清除 living flags 的使用中位。
+	if s.server != nil {
+		s.server.syncLivingFlags(s)
+	}
 	stack := s.inventory.Get(slot)
 	if stack.IsEmpty() || stack.ItemID != itemID {
 		return // 物品已被移动/替换
@@ -626,6 +636,9 @@ func (s *session) cancelEating() {
 	s.useMu.Lock()
 	s.eating = false
 	s.useMu.Unlock()
+	if s.server != nil {
+		s.server.syncLivingFlags(s)
+	}
 }
 
 // cancelUseItem 取消全部使用状态（进食/刷拭/望远镜/弓蓄力/盾牌格挡/收纳袋长按）。
@@ -642,11 +655,12 @@ func (s *session) cancelUseItem() {
 		s.server.stopSpyglass(s)
 	}
 	s.useMu.Lock()
+	wasEating := s.eating
 	s.eating = false
 	s.bundleUsing = false
 	s.useMu.Unlock()
-	s.blocking.Store(false)
-	if wasCharging && s.server != nil {
+	wasBlocking := s.blocking.Swap(false)
+	if (wasCharging || wasEating || wasBlocking) && s.server != nil {
 		s.server.syncLivingFlags(s)
 	}
 }

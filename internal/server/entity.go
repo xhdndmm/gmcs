@@ -2754,8 +2754,9 @@ func (s *Server) pandaSneezeLocked(m *mob, w *world.World, ageUps *[]pendingPack
 const (
 	wanderingTraderPotionDurationTicks = int32(3600)
 	// wanderingTraderInvisibleFlag 是 Entity 共享 flags 的 bit 5
-	// （反编译 cgk.setInvisible 调用 setSharedFlag(5, ...)）。
-	wanderingTraderInvisibleFlag = byte(0x20)
+	// （反编译 cgk.setInvisible 调用 setSharedFlag(5, ...)）；与
+	// entity_metadata.go 的 entitySharedFlagInvisible 同一位。
+	wanderingTraderInvisibleFlag = entitySharedFlagInvisible
 )
 
 // wanderingTraderAvoidRange 返回流浪商人主动躲避该生物的距离；不躲避时
@@ -2842,11 +2843,9 @@ func (s *Server) tickWanderingTraderPotionLocked(m *mob) (mobEnvironment, bool) 
 	nowInvisible := m.Effects[registry.MobEffectInvisibility].active
 	if nowInvisible != m.WanderingTraderInvisible {
 		m.WanderingTraderInvisible = nowInvisible
+		// mobSharedFlags 已从效果状态推导隐身位，不再单独 OR。
 		flags := mobSharedFlags(m)
-		if nowInvisible {
-			flags |= wanderingTraderInvisibleFlag
-		}
-		env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, 0, flags))
+		env.packets = append(env.packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, flags))
 	}
 	return env, len(env.packets) > 0
 }

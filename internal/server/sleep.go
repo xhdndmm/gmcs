@@ -47,7 +47,8 @@ func (s *Server) setPlayerPose(player *session, pose byte) {
 	s.broadcastPlayerPose(player, pose)
 }
 
-// refreshPlayerPose 根据当前移动状态推导姿态；只在移动/传送/入水路径调用。
+// refreshPlayerPose 根据当前移动状态推导姿态；在移动/传送/入水路径以及
+// Player Input 改变潜行/疾跑/滑翔时调用（见 syncPlayerInputMetadata）。
 func (s *Server) refreshPlayerPose(player *session) {
 	if player == nil || player.isDead() {
 		return

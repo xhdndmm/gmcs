@@ -391,18 +391,11 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 	s.syncEnvironmentMetadata(server, players, x, z)
 }
 
-// syncEnvironmentMetadata 把着火与氧气状态变化同步给附近玩家（含本人）。
+// syncEnvironmentMetadata 把着火、氧气与冻结状态变化同步给附近玩家（含本人）。
 func (s *session) syncEnvironmentMetadata(server *Server, players []*session, x, z float64) {
-	onFire := s.fireTicks.Load() > 0
-	if onFire != s.envFireSynced {
-		s.envFireSynced = onFire
-		var flags byte
-		if onFire {
-			flags = 1 // 实体共享标志 bit0：着火。
-		}
-		packet := protocol.EncodeEntityMetadataByte(s.entityID, 0, flags)
-		server.broadcastToNearby(s.dimensionID(), packet, x, z, players)
-	}
+	// 合并的共享 flags（着火 0x01 与潜行/疾跑/隐身）必须整包发送：旧实现只在
+	// 着火状态变化时发送 flags=0x01，会覆盖客户端已有的潜行/疾跑/隐身位。
+	server.syncPlayerSharedFlags(s)
 	// 冻结 tick（Entity Data 索引 7，DATA_TICKS_FROZEN）：取值范围只有 0–140，
 	// 按值变化同步即可（进雪时每 tick 变化，到上限与离雪归零后不再发包）。
 	if frozen := int32(s.ticksFrozen); frozen != s.envFreezeSynced {
