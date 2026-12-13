@@ -19,6 +19,23 @@
 
 ## 已完成
 
+### 1.70 命令/AI/存档十五项（2026-12-13）
+
+- **命令（5）**：`/time` 溢出/CAS；`/weather` 类型优先校验；`/gamemode`
+  目标补全；`/difficulty` 查询用法；`/seed` 多余参数拒绝。
+- **AI（5）**：苦力怕膨胀衰减；骷髅射击侧移；蜘蛛贴墙攀爬；末影人放置
+  携带方块；僵尸破坏海龟蛋。注意：step 函数尚未接入 tickMobs。
+- **存档（5）**：末影箱槽位清洗；效果边界；配方名规范化；进度条件合并；
+  统计重复键 last-wins。
+- **结构（5，已回退）**：村庄/前哨站/神殿/府邸/远古城市改动导致
+  `TestVillageJigsawMatchesVanilla` 回归（pieces 147 vs 174），整批回退。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/world
+./internal/world/vanilla`、`go test ./internal/server`（427s，跳过既有
+问题）通过；`test-groups.py --verify` 退出 0。结构批未保留。
+
+## 已完成
+
 ### 1.69 天气/状态/资源包/边界二十项（2026-12-13）
 
 - **天气（5）**：降雨火焰浇灭（不受 infiniburn 影响）；降雪只冻结水源；
