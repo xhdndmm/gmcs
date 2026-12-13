@@ -793,9 +793,36 @@ func (s *Server) tickTorch(w *world.World, dim world.Dimension, pos [3]int, stat
 	}
 }
 
+// pruneTorchTogglesLocked 裁剪所有火把在熔断窗口外的切换记录，删除空条目。
+// 调用方必须持有 s.redstoneMu。
+func (s *Server) pruneTorchTogglesLocked() {
+	now := s.redstoneTickCount
+	for key, list := range s.torchToggles {
+		pruned := list[:0]
+		for _, at := range list {
+			if now-at <= torchToggleWindow {
+				pruned = append(pruned, at)
+			}
+		}
+		if len(pruned) == 0 {
+			delete(s.torchToggles, key)
+			continue
+		}
+		s.torchToggles[key] = pruned
+	}
+}
+
 // torchToggledTooFrequently 统计火把在窗口内的切换次数；add=true 时把本次
 // 切换计入（原版 isToggledTooFrequently）。
 func (s *Server) torchToggledTooFrequently(dim world.Dimension, pos [3]int, add bool) bool {
+	// 坐标已被换成非火把方块时，旧火把的熔断历史不再适用；否则新放下的
+	// 火把会继承同坐标上一只火把的切换次数而提前熔断。
+	if w := s.worldFor(dim); w == nil || !isTorchState(w.BlockAtNoLoad(pos[0], pos[1], pos[2])) {
+		s.redstoneMu.Lock()
+		delete(s.torchToggles, containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]})
+		s.redstoneMu.Unlock()
+		return false
+	}
 	s.redstoneMu.Lock()
 	defer s.redstoneMu.Unlock()
 	now := s.redstoneTickCount

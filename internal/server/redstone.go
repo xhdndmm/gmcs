@@ -59,6 +59,7 @@ const (
 	comparatorName        = "minecraft:comparator"
 	observerName          = "minecraft:observer"
 	detectorRailName      = "minecraft:detector_rail"
+	bellBlockName         = "minecraft:bell"
 )
 
 // isWireState 报告方块状态是否为红石线。
@@ -109,6 +110,11 @@ func (s *Server) handleRedstoneUse(w *world.World, x, y, z int, state uint16) bo
 		s.setRedstoneBlock(w, x, y, z, leverName, next)
 		return true
 	case name == repeaterName:
+		// 原版 RepeaterBlock.use 在 locked=true 时直接返回，锁定期间不能
+		// 通过右键改变延迟。
+		if props["locked"] == "true" {
+			return true
+		}
 		// 右键循环调整延迟（1 → 2 → 3 → 4 → 1），与原版一致。
 		delay, err := strconv.Atoi(props["delay"])
 		if err != nil || delay < 1 || delay > 4 {
@@ -165,9 +171,11 @@ func (s *Server) setRedstoneBlock(w *world.World, x, y, z int, name string, prop
 	if !ok {
 		return false
 	}
+	oldState := w.BlockAtNoLoad(x, y, z)
 	if !w.SetBlock(x, y, z, state) {
 		return false
 	}
+	s.playRedstoneComponentSound(w.Dimension(), [3]int{x, y, z}, oldState, state)
 	s.broadcastBlockUpdate(w.Dimension(), x, y, z, int32(state))
 	s.updateRedstoneAround(w.Dimension(), x, y, z)
 	return true
@@ -283,6 +291,12 @@ func (s *Server) tickRedstone() {
 func (s *Server) tickRedstoneOnce() {
 	s.redstoneMu.Lock()
 	s.redstoneTickCount++
+	// 火把熔断历史只在被访问时裁剪会在方块被移除后永久残留；每 20 tick
+	// 清一次窗口外的旧条目，避免坐标表随历史火把无限增长（也给热路径
+	// 留出摊销空间）。
+	if s.redstoneTickCount%20 == 0 {
+		s.pruneTorchTogglesLocked()
+	}
 	type scheduledFire struct {
 		key      containerKey
 		order    int64
@@ -676,6 +690,9 @@ func (s *Server) wireStateFor(w *world.World, pos [3]int, power int) uint16 {
 	if power < 0 {
 		power = 0
 	}
+	if power > 15 {
+		power = 15
+	}
 	props := map[string]string{"power": strconv.Itoa(power)}
 	aboves := s.blockIfLoaded(w, [3]int{pos[0], pos[1] + 1, pos[2]})
 	canConnectUp := !s.conductorState(aboves)
@@ -837,6 +854,9 @@ func (s *Server) refreshRedstoneConsumers(w *world.World, dim world.Dimension, p
 			s.refreshLamp(w, candidate, state)
 		case isCopperBulbState(state):
 			s.refreshCopperBulb(w, candidate, state)
+		case isBellState(state):
+			// 钟：邻居供电上升沿敲响并记录 powered，断电后清除 powered。
+			s.refreshBell(w, dim, candidate, state)
 		case isNoteBlockState(state):
 			s.refreshNoteBlock(w, candidate, state)
 		case isDiodeState(state):

@@ -537,6 +537,7 @@ func (s *Server) extendPiston(w *world.World, dim world.Dimension, pos [3]int, n
 		return
 	}
 	s.pistonMoveBlocks(w, dim, pos, name, facing, true, resolver)
+	s.playPistonSound(dim, pos, true)
 }
 
 // retractPiston 执行收回：移除活塞头；粘性活塞在前方一格方块可拉取时
@@ -569,6 +570,7 @@ func (s *Server) retractPiston(w *world.World, dim world.Dimension, pos [3]int, 
 		resolver := s.newPistonResolver(w, pos, facing, false)
 		if resolver.resolve() {
 			s.pistonMoveBlocks(w, dim, pos, name, facing, false, resolver)
+			s.playPistonSound(dim, pos, false)
 			return
 		}
 	}
@@ -594,6 +596,7 @@ func (s *Server) retractPiston(w *world.World, dim world.Dimension, pos [3]int, 
 		}
 	}
 	s.pistonFinish(dim, changed)
+	s.playPistonSound(dim, pos, false)
 }
 
 // pistonMoveBlocks 对应原版 PistonBaseBlock.moveBlocks：按解算结果移动方块、
@@ -1037,6 +1040,125 @@ func (s *Server) pistonPushEntities(w *world.World, dim world.Dimension, pos [3]
 			packet: protocol.EncodeEntityPositionSync(e.ID, e.X, e.Y, e.Z, e.VelX, e.VelY, e.VelZ, 0, 0, true),
 			x:      e.X,
 			z:      e.Z,
+		})
+	}
+	// 原版 PistonMovingBlockEntity 的扫掠会推动路径上的所有可推动实体；
+	// 除玩家/生物/掉落物外，经验球、箭矢、载具、点燃 TNT 与落方块也按
+	// 各自碰撞盒处理。
+	for _, orb := range s.xpOrbs {
+		if orb.Dim != dim {
+			continue
+		}
+		delta, ok := pushed(xpOrbBoxAt(orb.X, orb.Y, orb.Z))
+		if !ok || delta <= 0 {
+			continue
+		}
+		nx, ny, nz := displace(orb.X, orb.Y, orb.Z, delta)
+		if w.Collides(xpOrbBoxAt(nx, ny, nz)) {
+			continue
+		}
+		orb.X, orb.Y, orb.Z = nx, ny, nz
+		moves = append(moves, pushMove{
+			packet: protocol.EncodeEntityPositionSync(orb.ID, orb.X, orb.Y, orb.Z, orb.VelX, orb.VelY, orb.VelZ, 0, 0, orb.Grounded),
+			x:      orb.X,
+			z:      orb.Z,
+		})
+	}
+	for _, a := range s.arrows {
+		if a.Dim != dim {
+			continue
+		}
+		box := world.Box{
+			MinX: a.X - 0.15, MinY: a.Y - 0.15, MinZ: a.Z - 0.15,
+			MaxX: a.X + 0.15, MaxY: a.Y + 0.15, MaxZ: a.Z + 0.15,
+		}
+		delta, ok := pushed(box)
+		if !ok || delta <= 0 {
+			continue
+		}
+		nx, ny, nz := displace(a.X, a.Y, a.Z, delta)
+		if w.Collides(world.Box{
+			MinX: nx - 0.15, MinY: ny - 0.15, MinZ: nz - 0.15,
+			MaxX: nx + 0.15, MaxY: ny + 0.15, MaxZ: nz + 0.15,
+		}) {
+			continue
+		}
+		a.X, a.Y, a.Z = nx, ny, nz
+		moves = append(moves, pushMove{
+			packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z, a.VelX, a.VelY, a.VelZ, 0, 0, false),
+			x:      a.X,
+			z:      a.Z,
+		})
+	}
+	for _, t := range s.tnts {
+		if t.Dim != dim {
+			continue
+		}
+		box := world.Box{
+			MinX: t.X - 0.49, MinY: t.Y, MinZ: t.Z - 0.49,
+			MaxX: t.X + 0.49, MaxY: t.Y + 0.98, MaxZ: t.Z + 0.49,
+		}
+		delta, ok := pushed(box)
+		if !ok || delta <= 0 {
+			continue
+		}
+		nx, ny, nz := displace(t.X, t.Y, t.Z, delta)
+		if w.Collides(world.Box{
+			MinX: nx - 0.49, MinY: ny, MinZ: nz - 0.49,
+			MaxX: nx + 0.49, MaxY: ny + 0.98, MaxZ: nz + 0.49,
+		}) {
+			continue
+		}
+		t.X, t.Y, t.Z = nx, ny, nz
+		moves = append(moves, pushMove{
+			packet: protocol.EncodeEntityPositionSync(t.ID, t.X, t.Y, t.Z, t.VelX, t.VelY, t.VelZ, 0, 0, false),
+			x:      t.X,
+			z:      t.Z,
+		})
+	}
+	for _, f := range s.fallingBlocks {
+		if f.Dim != dim {
+			continue
+		}
+		box := world.Box{
+			MinX: f.X - 0.49, MinY: f.Y, MinZ: f.Z - 0.49,
+			MaxX: f.X + 0.49, MaxY: f.Y + 0.98, MaxZ: f.Z + 0.49,
+		}
+		delta, ok := pushed(box)
+		if !ok || delta <= 0 {
+			continue
+		}
+		nx, ny, nz := displace(f.X, f.Y, f.Z, delta)
+		if w.Collides(world.Box{
+			MinX: nx - 0.49, MinY: ny, MinZ: nz - 0.49,
+			MaxX: nx + 0.49, MaxY: ny + 0.98, MaxZ: nz + 0.49,
+		}) {
+			continue
+		}
+		f.X, f.Y, f.Z = nx, ny, nz
+		moves = append(moves, pushMove{
+			packet: protocol.EncodeEntityPositionSync(f.ID, f.X, f.Y, f.Z, 0, f.VelY, 0, 0, 0, false),
+			x:      f.X,
+			z:      f.Z,
+		})
+	}
+	for _, v := range s.vehicles {
+		if v.Dim != dim {
+			continue
+		}
+		delta, ok := pushed(vehicleBox(v))
+		if !ok || delta <= 0 {
+			continue
+		}
+		nx, ny, nz := displace(v.X, v.Y, v.Z, delta)
+		if w.Collides(vehicleBox(&vehicle{X: nx, Y: ny, Z: nz, Kind: v.Kind})) {
+			continue
+		}
+		v.X, v.Y, v.Z = nx, ny, nz
+		moves = append(moves, pushMove{
+			packet: protocol.EncodeEntityPositionSync(v.ID, v.X, v.Y, v.Z, v.VelX, v.VelY, v.VelZ, v.Yaw, v.Pitch, v.OnGround),
+			x:      v.X,
+			z:      v.Z,
 		})
 	}
 	s.entityMu.Unlock()
