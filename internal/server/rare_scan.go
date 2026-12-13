@@ -36,6 +36,10 @@ type rareScanEntry struct {
 	chunk   *world.Chunk
 	rev     uint64
 	matches [][3]int
+	// visitTick 是本条目最近一次被 scanRareChunkOnce 命中的游戏刻，
+	// 用于在同一 tick 内对同一区块只处理一次（铁傀儡扫描的 3×3 区块在
+	// 多名邻近玩家之间大量重叠）。
+	visitTick int64
 }
 
 // rareScanCacheLimit 是扫描缓存的条目上限。每个条目约 80 字节（空结果），
@@ -89,6 +93,32 @@ func (s *Server) scanRareChunk(kind rareScanKind, dim world.Dimension, pos world
 		cache.entries = make(map[rareScanKey]rareScanEntry)
 	}
 	cache.entries[key] = rareScanEntry{chunk: chunk, rev: revision, matches: matches}
+	cache.mu.Unlock()
+	return matches
+}
+
+// scanRareChunkOnce 与 scanRareChunk 相同，但同一 tick 内对同一
+// (kind, dim, pos) 只返回一次结果：已经被本 tick 处理过的区块返回 nil。
+//
+// 用于铁傀儡搭建扫描：相邻玩家的 3×3 区块范围高度重叠，旧实现每 tick 都
+// 重建一张 map 去重（300 人时约 2700 次 mapassign），现在去重信息直接存在
+// 缓存条目里，不再分配。
+func (s *Server) scanRareChunkOnce(kind rareScanKind, dim world.Dimension, pos world.ChunkPos, match func(uint16) bool) [][3]int {
+	tick := s.gameTicks.Load()
+	key := rareScanKey{kind: kind, dim: dim, pos: pos}
+	cache := &s.rareScans
+	cache.mu.Lock()
+	if entry, ok := cache.entries[key]; ok && entry.visitTick == tick {
+		cache.mu.Unlock()
+		return nil
+	}
+	cache.mu.Unlock()
+	matches := s.scanRareChunk(kind, dim, pos, match)
+	cache.mu.Lock()
+	if entry, ok := cache.entries[key]; ok {
+		entry.visitTick = tick
+		cache.entries[key] = entry
+	}
 	cache.mu.Unlock()
 	return matches
 }

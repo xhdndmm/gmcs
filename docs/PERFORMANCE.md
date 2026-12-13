@@ -96,7 +96,7 @@ go test -run=^$ -bench=. -benchmem ./...
   `map[*Node]` 哈希）；
 - `baseChunk` 调色板键改为 64 位哈希 + `Equal` 复核，不再为带属性方块
   拼接排序字符串（alloc_space 中曾占 14%）；
-- 群系采样缓存跨区块保留（上限随档位 65k/200k/400k），3×3 邻域共享邻居列；
+- 群系采样缓存跨区块保留（上限随档位 32k/200k/400k），3×3 邻域共享邻居列；
   k-d 树节点内联参数点跨度，减少一次随机内存访问；
 - 区块负载解压/压缩读缓冲改为对象池（`io.ReadAll` 曾在 alloc_space 中占 9%）；
 - `GenerateChunk` 结束后把独占的 `SurfaceBlock` 数组（约 2.36 MiB/区块）
@@ -111,16 +111,22 @@ go test -run=^$ -bench=. -benchmem ./...
 
 | 场景 | 进入世界 | Tick P50 | P95 | P99 | 单帧最大 | 超时帧 | 峰值 RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 500 人 / 20 逻辑核 / high 6 GiB | 500/500 | 4.7–5.6 ms | 9–17 ms | 15–29 ms | 123 ms | 27/90 s | 1.65 GiB |
+| 500 人 / 20 逻辑核 / high 6 GiB | 500/500 | 4.5 ms | 7.3 ms | 11.6 ms | 84 ms | 4/80 s | 1.81 GiB |
 | 100 人 / 4 核 / mid 2 GiB | 100/100 | 0.65 ms | 1.4 ms | 4.5 ms | 28.6 ms | 0 | 887 MiB |
 | 20 人 / 2 核 / low 256 MiB | 20/20 | 0.16 ms | 0.30 ms | 0.47 ms | 3.4 ms | 0 | 279 MiB |
 | 5 人 / 1 核 / low 200 MiB | 5/5 | 0.15 ms | 0.26 ms | 0.34 ms | 29 ms | 0 | 227 MiB |
 
 说明与限制：
 
-- 500 人样本的 27 次超时（>50 ms）集中在登录/冷区块生成阶段：500 名客户端
-  在 4 s 内陆续进入世界，需要生成约 1000 个区块；稳态 P99 为 15–29 ms。
-  最大 123 ms 的单帧来自冷启动区块生成与 GC 叠加，未定位到单一事件。
+- 500 人样本的 P50/P95/P99 是第 70–80 s（登录完成、区块已铺满）的快照；
+  登录阶段（前 50 s）P99 为 25–27 ms，4 次超时（>50 ms）全部落在该阶段：
+  500 名客户端在 4 s 内陆续进入世界，需要生成 1000+ 个区块。最大 84 ms 的
+  单帧来自冷启动区块生成与 GC 叠加，未定位到单一事件。
+- 本批把登录/冷启动的两处批量工作改为“整批一次加锁 + 单 tick 上限”：
+  `World.Prefetch`/`PrefetchPriority` 一次登记整批位置（原先逐位置加世界写锁），
+  `registerLoadedChunkBlocks` 每 tick 最多处理 16 个新加载区块，其余放回队列
+  （原先一次加载数百区块会让 Tick 线程连续做 7×N 次 section 扫描）。
+  同机 500 人 80 s 的实测超时次数由 27 降到 4，登录期 P99 由 55 ms 降到 25 ms。
 - 100/20/5 人场景的 RSS 包含 peak（VmHWM），空闲回落明显小于峰值；数值
   受内存软上限与缓存档位共同影响。
 - 这些数字是 loopback 短测（40–90 s），不是真实客户端渲染、真实网络、
@@ -474,19 +480,23 @@ v13 把 section 从旧的 4096 × u16 改为调色板 + 连续位流。真实主
 
 ### 2.2.1d 启动时自动内存模式（2026-12-07）
 
-历史基准中的“默认 400 MiB”是引入 `memory_mode` 之前的固定值。当前默认
-`memory_mode=auto`：启动时读取系统空闲内存，与 2 GiB 阈值比较：
+历史基准中的“默认 400 MiB”是引入 `memory_mode` 之前的固定值。当前
+`memory_mode=auto`：启动时读取系统空闲内存，< 2 GiB → `low`、2–8 GiB →
+`mid`、≥ 8 GiB → `high`（三档参数见 §2.0.0 与
+[CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) §1.1.1）。
 
-| 条件 | 模式 | Go 软上限 | 预生成 worker | 预取队列 |
+下面的两档（low/high）实现与 A/B 数据属于本节的历史记录，**历史数据，当前
+档位见 §2.0.0**：
+
+| 条件（2026-12-07 两档实现） | 模式 | Go 软上限 | 预生成 worker | 预取队列 |
 | --- | --- | ---: | ---: | ---: |
 | 空闲 ≥ 2 GiB | high | 3584 MiB | 最多 4（不超过 GOMAXPROCS） | 8192 |
 | 空闲 < 2 GiB / 检测失败 | low | 400 MiB | 最多 3（原默认） | 4096 |
 
-high 模式同时把基础地形 LRU 从 160 扩大到 512、地物结果缓存从 32 扩大到 96、
-prepared 区块缓存从 16 扩大到 32；它不改变视距、tick 频率、密度/雕刻器/地物
-算法或方块结果。
-优先级（`GOMEMLIMIT` > `memory_limit_mib` > 模式默认）、显式
-`memory_mode=low|high` 的影响与内存探针细节见
+当时 high 模式同时把基础地形 LRU 从 160 扩大到 512、地物结果缓存从 32 扩大到
+96、prepared 区块缓存从 16 扩大到 32；它不改变视距、tick 频率、密度/雕刻器/
+地物算法或方块结果。优先级（`GOMEMLIMIT` > `memory_limit_mib` > 模式默认）、
+显式 `memory_mode` 的影响与内存探针细节见
 [CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) §1.1.1。
 
 参考 A/B（49 个冷区块，`-benchtime=1x`，单次结果仅用于方向判断）：
@@ -1034,7 +1044,8 @@ pprof（`BenchmarkServerTick`，alloc_objects）显示 tick 分配的 ≈95% 来
 
 进入世界/跨区块发送前，`syncChunks` 先把待发送区块坐标交给预生成队列：
 
-- 8 个 worker（上限 `AsyncPrefetchWorkers`，受 GOMAXPROCS 限制）；
+- 8 个 worker（当时上限为 `AsyncPrefetchWorkers`，受 GOMAXPROCS 限制；历史数值，
+  当前按档位为 `min(CPU/2, 3/4/8)`，见 [CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) §1.1.1）；
 - 请求去重：同一坐标只排队/生成一次（`pending map[ChunkPos]*chunkFuture`）；
 - 主流程对每个区块等待 future 后取回，异步与同步生成结果逐格一致（有单测断言）；
 - `Close` 会解析悬挂请求，避免关闭时等待死锁。
@@ -3390,7 +3401,8 @@ curl -s http://127.0.0.1:6060/debug/metrics
 
 本批针对两套运行配置分别优化，不改变方块、协议或游戏规则：
 
-- **high 模式（300 玩家）**：保留大缓存/4 个预生成 worker，优化世界生成
+- **high 模式（300 玩家）**：保留大缓存/4 个预生成 worker（历史数值，当前 high
+  档为 `min(CPU/2, 8)`，见 [CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) §1.1.1），优化世界生成
   分配与网络写批处理；
 - **low 模式（2 核/10 玩家）**：保留 `GOMAXPROCS<=2` 时 1 个预生成 worker、
   1 个 region/base worker，并把同样的生成算法优化用于降低 CPU/分配。

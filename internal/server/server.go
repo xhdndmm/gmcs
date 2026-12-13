@@ -438,7 +438,6 @@ type Server struct {
 	farmCropScratch      []containerKey
 	farmFarmlandScratch  []containerKey
 	farmCopperScratch    []containerKey
-	farmSectionScratch   []farmSection
 	randomSectionScratch []farmSectionEntry
 	// soundHoeTill/soundCropPlant/soundBoneMealUse 是农业音效（缺失时为 0，静默）。
 	soundHoeTill     int32
@@ -575,7 +574,6 @@ type Server struct {
 	// 按区块 revision 失效；见 rare_scan.go。
 	rareScans rareScanCache
 	// 以下 scratch 只在 Tick goroutine 中使用，跨帧复用避免逐帧分配。
-	ironGolemChunkScratch    map[ironGolemBuildChunk]struct{}
 	creakingChunkScratch     map[ironGolemBuildChunk]struct{}
 	creakingHeartSeenScratch map[containerKey]struct{}
 	// 农场/草方块随机刻的玩家模拟范围包围盒缓存（见 farm_sim.go）。

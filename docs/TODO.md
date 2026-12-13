@@ -5143,9 +5143,12 @@ vancmp 参数：
   在 1 秒卸载重试窗口外完成，由下一次空闲扫描回收。代价是无玩家窗口内
   熔炉/酿造台/红石/流体暂停推进（区块已卸载，重新加载后恢复）；与原版
   spawn chunk ticking 的差异已记录（PERFORMANCE 3.70）。
-- 完整区块生成在运行时仍全局串行（单区块内邻域/基础地形预取最多各 2
-  worker，3×3 邻域并行 3.64 已接入）；没有完整 region worker 与保存 IO
-  合并。i5-10210U 历史约 394 ms/区块；i7-12700F 实测连续相邻区块
+- 完整区块生成器没有 region worker 与保存 IO 合并：并发上限是
+  `internal/world/perf.go` 的 `tuningForLevel` → `GenerationConcurrency`
+  （按档位 `min(CPU/2, 3/4/8)`，见 CONFIG_AND_TOOLS.md §1.1.1），不是完整
+  region 池；单区块内邻域/基础地形预取并行度随档位与核数伸缩（历史记录
+  “最多各 2 worker、3×3 邻域并行 3.64”是当时数值）。i5-10210U 历史约
+  394 ms/区块；i7-12700F 实测连续相邻区块
   96–97 ms/区块（见 PERFORMANCE 3.67）。真实客户端流送、2 小时以上 soak、
   内存/句柄回落仍待验证。
 

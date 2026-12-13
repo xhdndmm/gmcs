@@ -856,6 +856,9 @@ func (s *Server) releaseChunkCaches(dim world.Dimension, unloaded []world.ChunkP
 	s.dropLightningRodsInChunks(dim, unloaded)
 	for _, pos := range unloaded {
 		s.evictChunkPacket(dim, pos)
+		// 稀有方块扫描缓存持有 *world.Chunk 指针，不驱逐会阻止已卸载区块被
+		// GC（探测地图时内存随探索范围持续增长）。
+		s.forgetRareScan(dim, pos)
 	}
 }
 

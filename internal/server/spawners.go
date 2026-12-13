@@ -43,11 +43,10 @@ type spawnerEntry struct {
 //
 // 南瓜必须是雕纹南瓜或南瓜灯（原版 BlockTags.CARVED_PUMPKINS），普通南瓜无效。
 const (
-	ironGolemBuildPumpkinName  = "minecraft:carved_pumpkin"
-	ironGolemBuildLanternName  = "minecraft:jack_o_lantern"
-	ironGolemBuildBodyName     = "minecraft:iron_block"
-	ironGolemBuildScanRadius   = 1 // 以玩家所在区块为中心的扫描半径（区块）
-	ironGolemBuildScanDiameter = 2*ironGolemBuildScanRadius + 1
+	ironGolemBuildPumpkinName = "minecraft:carved_pumpkin"
+	ironGolemBuildLanternName = "minecraft:jack_o_lantern"
+	ironGolemBuildBodyName    = "minecraft:iron_block"
+	ironGolemBuildScanRadius  = 1 // 以玩家所在区块为中心的扫描半径（区块）
 )
 
 // ironGolemBuildChunk 是搭建扫描的区块键（维度 + 区块坐标），用于按区块去重。
@@ -68,37 +67,28 @@ func (s *Server) tickIronGolemBuilds(players []*session) {
 	if !s.mobsEnabled {
 		return
 	}
-	// 相邻玩家的扫描范围会重叠，先按区块去重再扫描。scratch 跨 tick 复用，
-	// 避免每帧为 300 名玩家分配一张新区块表。
-	chunks := s.ironGolemChunkScratch
-	if chunks == nil {
-		chunks = make(map[ironGolemBuildChunk]struct{}, len(players)*ironGolemBuildScanDiameter*ironGolemBuildScanDiameter)
-	} else {
-		clear(chunks)
-	}
-	defer func() { s.ironGolemChunkScratch = chunks }()
+	// 相邻玩家的扫描范围高度重叠。去重信息保存在 rare_scan 缓存条目的
+	// visitTick 上（scanRareChunkOnce），不再每帧重建一张区块表：300 人时
+	// 旧实现每 tick 约 2700 次 mapassign，是玩家扩展性最差的纯开销之一。
 	for _, player := range players {
 		if player == nil || !player.isJoined() {
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
 		dim := player.dimensionID()
+		w := s.worldFor(dim)
+		if w == nil {
+			continue
+		}
 		centerX := int(math.Floor(px)) >> 4
 		centerZ := int(math.Floor(pz)) >> 4
 		for dx := -ironGolemBuildScanRadius; dx <= ironGolemBuildScanRadius; dx++ {
 			for dz := -ironGolemBuildScanRadius; dz <= ironGolemBuildScanRadius; dz++ {
 				pos := world.ChunkPos{X: centerX + dx, Z: centerZ + dz}
-				chunks[ironGolemBuildChunk{dim: dim, pos: pos}] = struct{}{}
+				for _, match := range s.scanRareChunkOnce(rareScanIronGolemPumpkin, dim, pos, isIronGolemBuildPumpkinState) {
+					s.tryBuildIronGolem(dim, w, match[0], match[1], match[2])
+				}
 			}
-		}
-	}
-	for chunk := range chunks {
-		w := s.worldFor(chunk.dim)
-		if w == nil {
-			continue
-		}
-		for _, pos := range s.scanRareChunk(rareScanIronGolemPumpkin, chunk.dim, chunk.pos, isIronGolemBuildPumpkinState) {
-			s.tryBuildIronGolem(chunk.dim, w, pos[0], pos[1], pos[2])
 		}
 	}
 }

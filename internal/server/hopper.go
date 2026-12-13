@@ -272,9 +272,20 @@ func (s *Server) knownWorlds() []loadedWorld {
 // registerLoadedChunkBlocks 只扫描自上次调用以来新加载进内存的区块：
 // 注册其中的漏斗（含尚无方块实体记录的空漏斗），并为 level 7 的堆肥桶
 // 登记 20 tick 转换（区块加载后立即恢复，而不必等周期兜底扫描）。
+// chunkRegistrationBatch 是单 tick 单维度最多处理的新加载区块数。登录/跨维度
+// 突发时一次可能加载数百个区块，每个区块要做 7 次 section 扫描；全量放在
+// 一个 tick 里会造成 50 ms 以上的长帧。超出的区块放回待处理列表，下一 tick
+// 继续（注册是幂等的，稍晚几 tick 不影响漏斗/作物语义）。
+const chunkRegistrationBatch = 16
+
 func (s *Server) registerLoadedChunkBlocks() {
 	for _, loaded := range s.knownWorlds() {
-		for _, pos := range loaded.world.TakeLoadedChunks() {
+		pending := loaded.world.TakeLoadedChunks()
+		if len(pending) > chunkRegistrationBatch {
+			loaded.world.ReturnLoadedChunks(pending[chunkRegistrationBatch:])
+			pending = pending[:chunkRegistrationBatch]
+		}
+		for _, pos := range pending {
 			chunk, _ := loaded.world.ChunkAt(pos)
 			if s.hoppersEnabled {
 				for _, block := range loaded.world.ChunkBlockStatePositions(pos.X, pos.Z, isHopperState) {

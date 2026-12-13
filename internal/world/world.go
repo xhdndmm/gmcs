@@ -170,6 +170,30 @@ func (w *World) TakeLoadedChunks() []ChunkPos {
 	return chunks
 }
 
+// ReturnLoadedChunks 把尚未处理的“新加载区块”放回待消费列表（放在最前面，
+// 保持先加载先处理）。用于上层把单 tick 的注册工作量限制在固定上限内：
+// 登录突发时一次加载数百个区块，逐 tick 分批处理可避免 Tick 线程出现长帧。
+// 超过列表上限的部分丢弃（调用方有低频全量扫描兜底）。
+func (w *World) ReturnLoadedChunks(positions []ChunkPos) {
+	if len(positions) == 0 {
+		return
+	}
+	w.mu.Lock()
+	if len(w.loadedChunks) >= chunkLoadTrackLimit {
+		w.mu.Unlock()
+		return
+	}
+	room := chunkLoadTrackLimit - len(w.loadedChunks)
+	if room < len(positions) {
+		positions = positions[:room]
+	}
+	merged := make([]ChunkPos, 0, len(positions)+len(w.loadedChunks))
+	merged = append(merged, positions...)
+	merged = append(merged, w.loadedChunks...)
+	w.loadedChunks = merged
+	w.mu.Unlock()
+}
+
 // trackChunkLoaded 记录新加载的区块（调用方持有 w.mu 写锁）。
 func (w *World) trackChunkLoaded(pos ChunkPos) {
 	if !w.trackChunks || len(w.loadedChunks) >= chunkLoadTrackLimit {
@@ -220,24 +244,40 @@ func OpenDimension(dir string, generator Generator, dimension Dimension) (*World
 // 会被跳过；队列满时静默丢弃（调用方随后同步加载）。
 // 生成结果与同步路径一致：写入内存缓存并标记为待保存。
 func (w *World) Prefetch(positions []ChunkPos) {
+	if len(positions) == 0 {
+		return
+	}
+	// 整批一次加锁：进入世界/跨区块时一次提交数百个位置，逐位置加锁会让
+	// 世界写锁频繁与 Tick 的读锁竞争。队列投递（非阻塞 channel 发送）在
+	// 解锁后进行，只有队列满回滚才重新加锁（罕见路径）。
+	var stackBuffer [32]ChunkPos
+	accepted := stackBuffer[:0]
+	if len(positions) > len(stackBuffer) {
+		accepted = make([]ChunkPos, 0, len(positions))
+	}
+	hits := 0
 	w.mu.Lock()
 	if w.closed {
 		w.mu.Unlock()
 		return
 	}
-	w.mu.Unlock()
 	for _, pos := range positions {
-		w.mu.Lock()
 		_, cached := w.chunks[pos]
 		_, inFlight := w.pending[pos]
 		if !cached && !inFlight {
 			w.pending[pos] = &chunkFuture{done: make(chan struct{})}
 		}
-		w.mu.Unlock()
 		if cached || inFlight {
-			w.stats.prefetchHit.Add(1)
+			hits++
 			continue
 		}
+		accepted = append(accepted, pos)
+	}
+	w.mu.Unlock()
+	if hits > 0 {
+		w.stats.prefetchHit.Add(int64(hits))
+	}
+	for _, pos := range accepted {
 		w.stats.prefetchQueued.Add(1)
 		select {
 		case w.genQueue <- pos:
@@ -258,30 +298,40 @@ func (w *World) Prefetch(positions []ChunkPos) {
 // 区块：这些区块不能排在旧的低优先级预取之后，否则快速移动会同步等待生成。
 // 与 Prefetch 一样只登记去重请求，真正的加载/生成在 worker 中完成。
 func (w *World) PrefetchPriority(positions []ChunkPos) {
+	if len(positions) == 0 {
+		return
+	}
+	var stackBuffer [32]ChunkPos
+	accepted := stackBuffer[:0]
+	if len(positions) > len(stackBuffer) {
+		accepted = make([]ChunkPos, 0, len(positions))
+	}
+	hits := 0
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
 	for _, pos := range positions {
-		w.mu.Lock()
-		if w.closed {
-			w.mu.Unlock()
-			return
-		}
-		_, cached := w.chunks[pos]
-		if cached {
-			w.mu.Unlock()
-			w.stats.prefetchHit.Add(1)
+		if _, cached := w.chunks[pos]; cached {
+			hits++
 			continue
 		}
 		if _, inFlight := w.pending[pos]; !inFlight {
 			w.pending[pos] = &chunkFuture{done: make(chan struct{})}
 		}
-		_, alreadyQueued := w.priorityPending[pos]
-		if !alreadyQueued {
-			w.priorityPending[pos] = struct{}{}
-		}
-		w.mu.Unlock()
-		if alreadyQueued {
-			w.stats.prefetchHit.Add(1)
+		if _, alreadyQueued := w.priorityPending[pos]; alreadyQueued {
+			hits++
 			continue
 		}
+		w.priorityPending[pos] = struct{}{}
+		accepted = append(accepted, pos)
+	}
+	w.mu.Unlock()
+	if hits > 0 {
+		w.stats.prefetchHit.Add(int64(hits))
+	}
+	for _, pos := range accepted {
 		w.stats.prefetchQueued.Add(1)
 		select {
 		case w.priorityQueue <- pos:

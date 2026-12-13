@@ -4,6 +4,11 @@
 
 package vanilla
 
+import (
+	"sort"
+	"strings"
+)
+
 // baseChunk 是基础地形缓存使用的紧凑快照。
 //
 // 基础地形缓存是冷加载的最大的常驻内存项之一。GeneratedChunk 直接保存
@@ -38,16 +43,43 @@ func newBaseChunk(c *GeneratedChunk) *baseChunk {
 	}
 	// 调色板键使用 64 位哈希而不是拼接字符串：每个区块有 98,304 个方块，
 	// 旧的 compactBlockKey 会为每个带属性的方块分配排序切片与字符串
-	// （300 人压测中 alloc_space 占 14%）。哈希命中时用 Equal 复核，
-	// 出现碰撞只是多一个调色板项，不影响正确性。
+	// （300 人压测中 alloc_space 占 14%）。哈希命中时用 Equal 复核；
+	// 一旦出现哈希碰撞（不同方块状态映射到同一哈希），该哈希的后续查找
+	// 退回到精确字符串键，避免碰撞状态下反复追加调色板项导致 uint16 溢出。
 	paletteIndex := make(map[uint64]uint16, 16)
+	var collisionIndex map[string]uint16
 	for i, block := range c.blocks {
 		key := blockPaletteHash(block)
 		id, ok := paletteIndex[key]
 		if ok && !snapshot.palette[id].Equal(block) {
-			ok = false
+			// 哈希碰撞：用精确键在碰撞表里查（只在碰撞时分配/拼接字符串）。
+			if collisionIndex == nil {
+				collisionIndex = make(map[string]uint16)
+			}
+			exact := compactBlockKey(block)
+			if existing, hit := collisionIndex[exact]; hit {
+				id, ok = existing, true
+			} else {
+				ok = false
+			}
+			if !ok {
+				if len(snapshot.palette) >= 1<<16 {
+					// 调色板占满 uint16：保持正确性优先，直接返回不带调色板的
+					// 展开结果由调用方处理是不可能的（baseChunk 用 uint16 索引），
+					// 这里 panic 而不是静默写出错误方块。
+					panic("vanilla: base chunk palette overflow")
+				}
+				id = uint16(len(snapshot.palette))
+				collisionIndex[exact] = id
+				snapshot.palette = append(snapshot.palette, block)
+			}
+			snapshot.blocks[i] = id
+			continue
 		}
 		if !ok {
+			if len(snapshot.palette) >= 1<<16 {
+				panic("vanilla: base chunk palette overflow")
+			}
 			id = uint16(len(snapshot.palette))
 			paletteIndex[key] = id
 			snapshot.palette = append(snapshot.palette, block)
@@ -55,6 +87,34 @@ func newBaseChunk(c *GeneratedChunk) *baseChunk {
 		snapshot.blocks[i] = id
 	}
 	return snapshot
+}
+
+// compactBlockKey 为 SurfaceBlock 生成精确的调色板键：无属性方块直接返回方块名，
+// 带属性方块按属性名排序拼接。只在 baseChunk 调色板哈希碰撞时使用，正常路径
+// 不分配字符串。
+func compactBlockKey(block SurfaceBlock) string {
+	if len(block.Properties) == 0 {
+		return block.Name
+	}
+	keys := make([]string, 0, len(block.Properties))
+	for key := range block.Properties {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var builder strings.Builder
+	builder.Grow(len(block.Name) + len(keys)*8)
+	builder.WriteString(block.Name)
+	builder.WriteByte('[')
+	for i, key := range keys {
+		if i > 0 {
+			builder.WriteByte(',')
+		}
+		builder.WriteString(key)
+		builder.WriteByte('=')
+		builder.WriteString(block.Properties[key])
+	}
+	builder.WriteByte(']')
+	return builder.String()
 }
 
 // materialize 展开成可修改的 GeneratedChunk；只用于即将执行地物的中心区块。
