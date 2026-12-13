@@ -376,12 +376,13 @@ func TestF35StatsRequestStatisticsResponds(t *testing.T) {
 	if len(entries) != 2 {
 		t.Fatalf("首次应答条目数 = %d, want 2（%+v）", len(entries), entries)
 	}
+	// 编码按 (stat_type, stat_id) 排序；walk_one_cm(6) 在 deaths(31) 前。
 	if entries[0] != (protocol.StatisticEntry{
-		Category: protocol.StatTypeCustom, Stat: protocol.CustomStatDeaths, Value: 2,
-	}) || entries[1] != (protocol.StatisticEntry{
 		Category: protocol.StatTypeCustom, Stat: protocol.CustomStatWalkOneCm, Value: 250,
+	}) || entries[1] != (protocol.StatisticEntry{
+		Category: protocol.StatTypeCustom, Stat: protocol.CustomStatDeaths, Value: 2,
 	}) {
-		t.Fatalf("首次应答条目 = %+v, want deaths=2 与 walk_one_cm=250 升序", entries)
+		t.Fatalf("首次应答条目 = %+v, want walk_one_cm=250 与 deaths=2 按 stat id 升序", entries)
 	}
 
 	// 没有新变化：应答为空表（dirty 已清空）。

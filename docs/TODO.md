@@ -19,6 +19,25 @@
 
 ## 已完成
 
+### 1.67 统计/实体元数据/世界生成/协议二十项（2026-12-13）
+
+- **统计（5）**：Client Status action 1 请求应答；Award Statistics 0x03；
+  分类/自定义统计按注册名持久化；行走/飞行/游泳距离；跳跃/掉落/死亡计数。
+- **实体元数据（5）**：Pose 迟到跟踪补发；Player Input 即时同步姿态/flags；
+  living flags 与主手；共享 flags 集中编码；元数据可选包不再截断后续字段。
+- **世界生成（5）**：晶洞内层/裂纹比例；sculk patch/catalyst；矿脉空气
+  暴露/深层变种；植被/树密度边界与通用世界底部校验。
+- **协议（5）**：Client Information view_distance 接入区块重排；Player
+  Movement Flags；Swing Arm 广播；Spectate 目标校验；Seen Messages 校验。
+
+验证：`go build ./...`、`go vet ...`、`go test ./internal/item
+./internal/protocol ./internal/registry ./internal/world
+./internal/world/vanilla`、`go test ./internal/server`（826s，跳过既有
+网络/容器/织布机/结构命令用例）通过；`test-groups.py --verify` 退出 0。
+未运行完整 `-race`（本机 cgo/GCC 不可用）。
+
+## 已完成
+
 ### 1.66 红石/AI/进度/世界生成二十项（2026-12-13）
 
 - **红石（5）**：红石火把强充能上方；探测铁轨强充能下方；比较器读取

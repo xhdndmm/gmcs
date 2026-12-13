@@ -93,6 +93,12 @@ func f35MetaTwoSessions(t *testing.T) (instance *Server, subject, observer *sess
 	observerBuffer = &bytes.Buffer{}
 	subject = newOfflineTestSession(t, instance, "F35MetaSubject", 41, subjectBuffer)
 	observer = newOfflineTestSession(t, instance, "F35MetaObserver", 42, observerBuffer)
+	// newHopperTestServer 不建立 players 索引；广播/跟踪快照依赖它。
+	if instance.players == nil {
+		instance.players = make(map[[16]byte]*session)
+	}
+	instance.players[subject.uuid] = subject
+	instance.players[observer.uuid] = observer
 	subject.setPlayerPosition(0.5, 100, 0.5, 0, 0)
 	observer.setPlayerPosition(2.5, 100, 0.5, 0, 0)
 	return instance, subject, observer, subjectBuffer, observerBuffer
@@ -102,13 +108,13 @@ func f35MetaTwoSessions(t *testing.T) (instance *Server, subject, observer *sess
 // 包含当前 Pose（原版 Entity.DATA_POSE 索引 6、POSE 序列化器 20），
 // 避免迟到跟踪的玩家一直按站立姿态渲染潜行/游泳/爬行玩家。
 func TestF35MetaPlayerAddPoseMetadata(t *testing.T) {
-	instance, subject, observer, _, observerBuffer := f35MetaTwoSessions(t)
+	instance, subject, _, _, observerBuffer := f35MetaTwoSessions(t)
 	subject.poseState.Store(uint32(playerPoseSneaking + 1))
 
 	instance.sendPlayerEntityAdd(subject, subject.dimensionID(), 0.5, 0.5)
 
 	entries := f35MetaEntries(t, writtenPackets(t, observerBuffer.Bytes()),
-		observer.entityID, protocol.EntityMetadataPoseIndex)
+		subject.entityID, protocol.EntityMetadataPoseIndex)
 	got, ok := f35MetaLastVarInt(t, entries)
 	if !ok {
 		t.Fatal("观察者没有收到 Pose 元数据")
@@ -122,20 +128,20 @@ func TestF35MetaPlayerAddPoseMetadata(t *testing.T) {
 // 潜行/疾跑后立即同步姿态与完整共享 flags（不等下一次移动包），并且
 // 疾跑结束、潜行解除后共享 flags 归零。
 func TestF35MetaPlayerInputMetadataSyncsPoseAndFlags(t *testing.T) {
-	instance, subject, observer, _, observerBuffer := f35MetaTwoSessions(t)
+	instance, subject, _, _, observerBuffer := f35MetaTwoSessions(t)
 	subject.sneaking = true
 	subject.setSprinting(true)
 
 	instance.syncPlayerInputMetadata(subject)
 
 	poseEntries := f35MetaEntries(t, writtenPackets(t, observerBuffer.Bytes()),
-		observer.entityID, protocol.EntityMetadataPoseIndex)
+		subject.entityID, protocol.EntityMetadataPoseIndex)
 	pose, ok := f35MetaLastVarInt(t, poseEntries)
 	if !ok || pose != int32(playerPoseSneaking) {
 		t.Fatalf("潜行 Pose = %d (found=%v), want %d", pose, ok, playerPoseSneaking)
 	}
 	flagEntries := f35MetaEntries(t, writtenPackets(t, observerBuffer.Bytes()),
-		observer.entityID, protocol.EntityMetadataSharedFlagsIndex)
+		subject.entityID, protocol.EntityMetadataSharedFlagsIndex)
 	flags, ok := f35MetaLastByte(flagEntries)
 	if want := entitySharedFlagSneaking | entitySharedFlagSprinting; !ok || flags != want {
 		t.Fatalf("潜行+疾跑共享 flags = %#x (found=%v), want %#x", flags, ok, want)
@@ -146,7 +152,7 @@ func TestF35MetaPlayerInputMetadataSyncsPoseAndFlags(t *testing.T) {
 	instance.syncPlayerInputMetadata(subject)
 
 	flagEntries = f35MetaEntries(t, writtenPackets(t, observerBuffer.Bytes()),
-		observer.entityID, protocol.EntityMetadataSharedFlagsIndex)
+		subject.entityID, protocol.EntityMetadataSharedFlagsIndex)
 	flags, ok = f35MetaLastByte(flagEntries)
 	if !ok || flags != 0 {
 		t.Fatalf("解除潜行/疾跑后共享 flags = %#x (found=%v), want 0", flags, ok)
@@ -250,13 +256,13 @@ func TestF35MetaLivingFlagsEatingAndShield(t *testing.T) {
 // TestF35MetaPlayerAddLivingFlags 验证迟到跟踪的观察者会收到玩家当前
 // living flags（副手进食 → 0x02），从而看到正在进行的物品使用动作。
 func TestF35MetaPlayerAddLivingFlags(t *testing.T) {
-	instance, subject, observer, _, observerBuffer := f35MetaTwoSessions(t)
+	instance, subject, _, _, observerBuffer := f35MetaTwoSessions(t)
 	subject.beginEating(item.SlotOffhand, mustItemID(t, "minecraft:apple"))
 
 	instance.sendPlayerEntityAdd(subject, subject.dimensionID(), 0.5, 0.5)
 
 	entries := f35MetaEntries(t, writtenPackets(t, observerBuffer.Bytes()),
-		observer.entityID, protocol.EntityMetadataLivingFlagsIndex)
+		subject.entityID, protocol.EntityMetadataLivingFlagsIndex)
 	flags, ok := f35MetaLastByte(entries)
 	if !ok || flags != livingFlagUsingItemOffhand {
 		t.Fatalf("观察者收到 living flags = %#x (found=%v), want %#x", flags, ok, livingFlagUsingItemOffhand)
@@ -266,13 +272,13 @@ func TestF35MetaPlayerAddLivingFlags(t *testing.T) {
 // TestF35MetaPlayerAddMainHandMetadata 验证观察者收到的玩家动态元数据包含
 // 主手 HumanoidArm（索引 15、序列化器 38）：左撇子玩家不再显示为右手。
 func TestF35MetaPlayerAddMainHandMetadata(t *testing.T) {
-	instance, subject, observer, _, observerBuffer := f35MetaTwoSessions(t)
+	instance, subject, _, _, observerBuffer := f35MetaTwoSessions(t)
 	subject.setClientInfo(protocol.ClientInformation{MainHand: humanoidArmLeft})
 
 	instance.sendPlayerEntityAdd(subject, subject.dimensionID(), 0.5, 0.5)
 
 	entries := f35MetaEntries(t, writtenPackets(t, observerBuffer.Bytes()),
-		observer.entityID, protocol.EntityMetadataPlayerMainHandIndex)
+		subject.entityID, protocol.EntityMetadataPlayerMainHandIndex)
 	if len(entries) == 0 {
 		t.Fatal("观察者没有收到主手元数据")
 	}

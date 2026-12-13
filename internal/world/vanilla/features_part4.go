@@ -837,6 +837,11 @@ func treeMinimumWidth(configuration treeConfiguration, treeHeight, layer int) in
 // blob/spruce/pine 树叶放置器。2×2 树干已支持；复杂分叉树仍退化为
 // 2×2 主干，minimum_size 只做基础空间检查。
 func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, x, y, z int) {
+	// 原版 TreeFeature 的最低树干起点为 getMinY()+1；分叉/巨型等专用
+	// trunk placer 也必须遵守，不能只在直树干路径检查。
+	if y < chunk.MinY+1 {
+		return
+	}
 	r.treeLogs = r.treeLogs[:0]
 	r.treeRoots = r.treeRoots[:0]
 	switch configuration.trunkType {

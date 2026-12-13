@@ -265,13 +265,13 @@ func TestF35ProtoSpectateTargetValidation(t *testing.T) {
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
 	instance, spectatorConn := joinServer(t, cfg, "F35Spectator")
-	targetConn := joinAt(t, cfg, spectatorConn.RemoteAddr().String(), "F35Target")
 	spectator := findSession(t, instance, "F35Spectator")
-	target := findSession(t, instance, "F35Target")
+	// 目标用离线会话直接注册，避免第二个真实连接在 CI 上耗时读取完整
+	// 登录区块流；Spectate 只依赖在线玩家快照。
+	target := newOfflineTestSession(t, instance, "F35Target", 99, nil)
 
 	_, spawnY, _ := instance.spawnPositionFor(world.DimensionOverworld)
-	sendPlayerPosition(t, targetConn, 3.5, spawnY, 2.5, true)
-	awaitSessionPackets(t, targetConn)
+	target.setPlayerPosition(3.5, spawnY, 2.5, 0, 0)
 	targetX, targetY, targetZ, targetYaw, targetPitch := target.playerPosition()
 
 	// 非旁观模式：即使目标存在也不传送。
@@ -291,7 +291,9 @@ func TestF35ProtoSpectateTargetValidation(t *testing.T) {
 
 	// 合法目标：传送到目标位置并下发同步位置包。
 	f35ProtoSendSpectate(t, spectatorConn, target.uuid)
-	expectPlayPacket(t, spectatorConn, protocol.PlayPacketIDSynchronizePlayerPos)
+	// 同维度传送会先补发中心区块/区块流，再发同步位置；这里不依赖
+	// 具体包顺序，只等待会话把传送状态落地。
+	awaitSessionPackets(t, spectatorConn)
 	if spectator.teleportPending.Load() == 0 {
 		t.Fatal("合法 Spectate 未发起同步传送")
 	}

@@ -406,7 +406,8 @@ func (s *Server) sendPlayerEntityAdd(player *session, dim world.Dimension, x, z 
 	for _, other := range targets {
 		for _, packet := range packets {
 			if packet == nil {
-				break
+				// 皮肤层等可选元数据可能缺省；跳过而不是截断后续姿态/flags。
+				continue
 			}
 			other.tryWrite(packet)
 		}
