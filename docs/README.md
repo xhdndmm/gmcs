@@ -123,38 +123,8 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 ## 配置（gmcs.json）
 
 首次运行自动生成；缺失字段回退默认值；命令行 `-listen` 可覆盖监听地址。
-
-| 字段 | 说明 | 默认值 |
-| --- | --- | --- |
-| `listen_address` | TCP 监听地址 | `:25565` |
-| `motd` | 服务器列表消息 | `A gmcs 1.21.11 development server` |
-| `version_name` | 列表中显示的版本名 | `gmcs-1.21.11` |
-| `protocol_version` | 协议号（同时用于拒绝不兼容客户端） | `774` |
-| `max_players` | 列表显示的最大玩家数 | `100` |
-| `max_connections` | 最大并发连接数 | `256` |
-| `view_distance` | 发送给客户端的视距（区块，2–32） | `10` |
-| `world_dir` | 地图数据目录 | `world` |
-| `memory_mode` | 内存模式：`auto`（按启动时空闲内存自动选择）、`low`（<500 MiB）、`high`（<4 GiB，提高生成并发） | `auto` |
-| `memory_limit_mib` | 显式 Go 运行时软内存上限（MiB）；0 表示使用 `memory_mode` 选择的默认值；非 0 覆盖模式默认值 | `0` |
-| `world_seed` | 地形生成种子（首次启动随机生成并固定） | 随机 |
-| `world_border_size` | 世界边界边长（方块，正方形，以 0,0 为中心；0 不限制） | `0` |
-| `game_mode` | 新玩家的游戏模式（survival/creative/adventure/spectator） | `survival` |
-| `difficulty` | 世界难度（peaceful/easy/normal/hard；默认与原版 server.properties 一致为 easy）。与原版专用服一致：启动时该配置强制覆盖 `world/level.json` 中的旧难度，`/difficulty` 的修改只在本次运行内有效 | `easy` |
-| `difficulty_locked` | 是否锁定难度（Change Difficulty 包的 locked 标志） | `false` |
-| `spawn_monsters` | 是否在玩家附近生成敌对生物 | `true` |
-| `max_mobs` | 同时存在的生物上限（0 表示不生成） | `8` |
-| `autosave_seconds` | 自动保存间隔（秒，0 表示禁用） | `300` |
-| `online_mode` | 启用正版验证（通过会话服务器确认账号） | `false` |
-| `enforce_secure_profile` | 强制安全档案（正版模式下校验聊天消息签名，缺失或非法签名按原版断开连接；离线模式忽略） | `true` |
-| `session_server_url` | 会话验证服务基地址（在线模式使用） | `https://sessionserver.mojang.com` |
-| `starting_items` | 新玩家初始物品（命名空间 ID；`name` 或 `name*数量`，数量上限 64；可写数组或单个字符串） | `["minecraft:stone"]` |
-| `ops` | 管理员玩家名列表（使用管理命令；项可写 `name`（等价 4 级）或 `name:level`（1–4）；可写数组或单个字符串） | `[]` |
-| `permissions` | 细粒度命令权限节点（按玩家名，大小写不敏感；`"*"` 表示所有玩家；支持 `gmcs.command.*` 前缀通配与 `*` 全通配） | `{}` |
-| `log_file` | 服务器日志文件（按大小轮转，空值只输出控制台） | `logs/gmcs.log` |
-| `log_level` | 日志级别（debug/info/warn/error） | `info` |
-| `log_max_size_mb` | 日志轮转大小（MiB；超过后当前文件重命名为 `<文件>.1`） | `16` |
-| `audit_log_file` | 审计日志文件（JSONL：聊天/命令/加入退出/击杀等，空值禁用） | `logs/audit.jsonl` |
-| `pprof_address` | pprof 诊断监听地址（如 `127.0.0.1:6060`，空值表示关闭；仅本地诊断，勿暴露公网） | `""` |
+**全部字段、类型、默认值与校验规则见 [CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md)
+的 §1**（该文档同时覆盖 `world/level.json`、日志/审计文件与各工具参数）。
 
 ### 服务器控制台
 
@@ -172,13 +142,8 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 标准输入关闭（EOF）时控制台读取线程退出，不影响服务器继续运行。
 控制台命令不经过玩家权限检查；服务器控制台等价于最高权限来源。
 
-启动时还会读取当前系统空闲内存：`auto` 模式在空闲内存 ≥ 2 GiB 时选择
-`high`（Go 软上限 3584 MiB，预生成 worker 最多 4 个、基础地形/地物缓存扩大、预取队列加倍），
-否则选择 `low`（Go 软上限 400 MiB，worker 最多 3 个）。Linux 使用
-`/proc/meminfo` 的 `MemAvailable`，Windows 使用 `GlobalMemoryStatusEx`；
-无法检测的平台保守回退到 `low`。显式 `memory_limit_mib` 或环境变量
-`GOMEMLIMIT` 优先；`auto` 下显式上限低于 1024 MiB 时仍选 low，避免小堆
-配合高生成并发。
+启动时的内存模式选择（`auto`/`low`/`high`）、`memory_limit_mib` 与
+`GOMEMLIMIT` 的优先级见 [CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) §1.1.1。
 
 ## 内置命令
 
@@ -240,9 +205,10 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 | `/save-off` / `/save-on` | 关闭/开启自动保存；显式 `/save-all` 与关闭流程仍会保存（等级 4） |
 
 >命令补全（Tab）覆盖命令名、`/gamemode`/`/time`/`/weather`/`/dimension` 参数与玩家目标（在线玩家名及 `@p`/`@a`/`@r`/`@s`；`@e` 用于 `/execute at`、`/kill`、`/tp` 的实体目标（玩家/生物/掉落物/箭矢/经验球/载具/TNT/显示实体）），聊天输入时还会补全在线玩家名；目标选择器支持 `name`、`tag`、`team`、`scores={objective=范围}`、顶层 `nbt={字段:值}` 与 `x/y/z`、`dx/dy/dz` 空间过滤，`name`/`tag`/`team` 支持 `!` 取反；
-> 管理名单说明：`whitelist.json`、`banned-players.json`、`ops.json` 是 gmcs 自有 JSON 格式（按玩家名，不含 UUID），不等同于原版同名文件，不能直接互换；`ops.json` 存在时覆盖 `gmcs.json` 的 `ops`。
+> 管理名单说明：`whitelist.json`、`banned-players.json`、`ops.json` 是 gmcs 自有 JSON 格式（按玩家名，不含 UUID），不等同于原版同名文件；文件格式与优先级见 [CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) §1.3。
 
-`ops` 名单项支持 `name`（等价 4 级）或 `name:level`（1–4 级），命令树按玩家等级过滤并在执行时再次校验
+`ops` 名单项支持 `name`（等价 4 级）或 `name:level`（1–4 级，见
+[CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) §1.1.2），命令树按玩家等级过滤并在执行时再次校验
 （`/say`、`/gamemode`、`/setblock`、`/fill`、`/clone`、`/title`、`/bossbar`、`/particle`、`/stopsound`、`/summon`、`/effect`、`/enchant`、`/seed`、`/tp`、`/give`、`/time`、`/weather`、`/xp`、`/clear`、`/damage`、`/ride`、`/random`、`/forceload`、`/execute`、`/data`、`/locate`、`/tag`、`/scoreboard`、`/team` 需 2 级，
 `/kick`、`/kill`、`/dimension`、`/tick`、`/save-all`、`/whitelist`、`/ban`、`/pardon`、`/banlist`、`/ban-ip`、`/pardon-ip`、`/op`、`/deop` 需 3 级；`/stop`、`/save-off`、`/save-on` 需 4 级；`/help`、`/list`、`/spawn` 所有玩家可用）。
 也可以不改 `ops`，而在 `permissions` 中按玩家授予权限节点（如
@@ -835,16 +801,12 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   待发送队列）；供测试、压测与诊断工具读取，启用 `pprof_address` 时由
   `/debug/metrics` 输出（只绑回环）。这些是服务端发送侧代理值，不是
   客户端渲染/可交互时间；口径见 [PERFORMANCE.md](PERFORMANCE.md) §3.75。
-- `cmd/gmcsload`：离线模式负载压测客户端（登录 → 配置 → 进入世界 → 持续移动），
-  输出进入世界耗时、收包量、流量、包类型分布与模拟行为统计；单机 loopback
-  结果见 [PERFORMANCE.md](PERFORMANCE.md)。
-  - `-random-move` 在 `-move-radius` 内随机换向，模拟分散探索；
-  - `-sprint`/`-sneak` 发送 Player Input，`-speed` 控制移动速度；
-  - `-jump-interval` 模拟跳跃弧线，`-rotate-interval` 模拟视角转动；
-  - `-swing-interval` 挥手，`-attack-interval` 攻击最近的已追踪实体；
-  - `-chat-interval` 发送离线未签名聊天，`-command-interval` 重复发送命令；
-  - `-tick-end` 每 tick 发送 Client Tick End，`-auto-respawn` 死亡后自动重生。
-  聊天/命令依赖离线未签名分支；开启 `enforce_secure_profile` 的服务器会拒绝。
+- `cmd/gmcsload`：离线模式负载压测客户端（登录 → 配置 → 进入世界 → 持续移动、
+  随机漫游与可选游玩行为），输出进入世界耗时、收包量、流量、包类型分布与
+  模拟行为统计；参数与输出字段见
+  [CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) §3，单机 loopback 结果见
+  [PERFORMANCE.md](PERFORMANCE.md)。聊天/命令依赖离线未签名分支；开启
+  `enforce_secure_profile` 的服务器会拒绝。
 
 ### 玩家数据（players.json）
 
@@ -885,11 +847,10 @@ python3 scripts/test-groups.py --suite server --group world
 python3 scripts/test-groups.py --suite vanilla --group terrain
 
 go run ./cmd/gmcsload -addr 127.0.0.1:25565 -players 50 -duration 20s  # 负载压测
-go run ./cmd/gmcsload -random-move -move-radius 128 -players 20 -duration 30s  # 随机漫游
-go run ./cmd/gmcsload -sprint -speed 5.6 -jump-interval 2s -rotate-interval 500ms \
-  -swing-interval 1s -attack-interval 1s -chat-interval 5s -command-interval 10s \
-  -players 20 -duration 1m  # 更接近真实游玩的混合行为
 ```
+
+压测客户端的全部参数（随机漫游/密集换向/直线基线/混合游玩行为）与输出字段见
+[CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) §3。
 
 关键路径的 benchmark 方法与实测数据见 [PERFORMANCE.md](PERFORMANCE.md)。
 `-race` 需要 CGO 与受支持的平台（Windows 需安装 gcc）；Windows 上区域文件
@@ -899,45 +860,11 @@ go run ./cmd/gmcsload -sprint -speed 5.6 -jump-interval 2s -rotate-interval 500m
 
 ## 数据生成（升级 Minecraft 版本）
 
-```bash
-# 1. 用官方服务端 jar 生成数据报告（reports/registries.json、blocks.json、items.json 等）
-java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports
-
-# 2. 从官方服务端 jar 导出每个方块状态的 lightEmission / lightBlock，
-#    生成光照表快照（.txt.gz 由 tools/genregistries 读取）
-javac -cp "" -d /tmp/vgoracle tools/vgoracle/BlockLight.java
-java -cp "/tmp/vgoracle:<server.jar>:<official-libraries>/*" \
-  oracle.BlockLight /tmp/block_light.txt
-gzip -n -c /tmp/block_light.txt > internal/registry/testdata/block_light_1.21.11.txt.gz
-
-# 2b. 导出每个方块状态的 blocksMotion / solidRender（OCEAN_FLOOR 与
-#     PlaceOnGround 地面谓词；不能用碰撞形状代替）
-javac -cp "" -d /tmp/vgoracle tools/vgoracle/BlockMotion.java
-java -cp "/tmp/vgoracle:<server.jar>:<official-libraries>/*" \
-  oracle.BlockMotion /tmp/block_motion.txt
-gzip -n -c /tmp/block_motion.txt > internal/registry/testdata/block_motion_1.21.11.txt.gz
-
-# 3. 从官方客户端 jar 与报告生成本仓库的注册表/方块/物品/食物/堆叠上限/
-#    方块光照与 blocksMotion 数据
-go run ./tools/genregistries \
-  -jar <client.jar> \
-  -reports generated/reports/registries.json \
-  -blocks generated/reports/blocks.json \
-  -items generated/reports/items.json \
-  -light internal/registry/testdata/block_light_1.21.11.txt.gz \
-  -motion internal/registry/testdata/block_motion_1.21.11.txt.gz
-
-# 仅重新生成方块形状/属性/光照表时（不需要客户端 jar 与 registries.json）：
-go run ./tools/genregistries -states-only \
-  -blocks generated/reports/blocks.json \
-  -light internal/registry/testdata/block_light_1.21.11.txt.gz \
-  -motion internal/registry/testdata/block_motion_1.21.11.txt.gz
-
-# 4. 从官方服务端（或客户端）jar 提取原版世界生成数据（噪声设置、密度函数、
-#    噪声参数、多噪声群系参数表、三个维度的 dimension_type），
-#    压缩为 internal/world/vanilla/data/worldgen.json.gz
-go run ./tools/genworldgen -jar <server.jar>
-```
+注册表、方块状态/光照、世界生成与结构数据都由 `tools/` 下的生成器从官方
+jar 与 `--reports` 输出生成；完整的参数说明与输入要求见
+[CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) §4，逐步升级流程见
+[CONTRIBUTING.md](CONTRIBUTING.md) 第 3 节与 [UPGRADE.md](UPGRADE.md)。
+**生成文件（`internal/registry/*_generated.go` 等）禁止手改。**
 
 ## 目录结构
 
@@ -952,8 +879,13 @@ internal/world/vanilla  原版算法区块生成的移植（数据加载、密�
 internal/item       物品堆栈与玩家物品栏
 internal/logging    日志文件轮转与审计日志（JSONL）
 internal/server     服务器、会话生命周期、玩家列表与广播
-tools/genregistries 数据生成器
+tools/genregistries 注册表/方块/物品数据生成器
 tools/genworldgen   原版世界生成数据提取工具
+tools/genstructures 结构模板与结构数据提取工具
+tools/vancmp        世界生成逐方块对拍工具
+tools/mapconvert    gmcs 与原版 Anvil 区域地图双向转换
+tools/vandump       官方服务端抓包客户端（兼容性验证）
+tools/vgoracle      官方 jar 数据/算法导出（Java）
 scripts             跨平台构建与测试脚本
 docs                文档（贡献指南、迁移指南、TODO、性能基准）
 ```
@@ -967,6 +899,7 @@ docs                文档（贡献指南、迁移指南、TODO、性能基准�
 | [PERFORMANCE.md](PERFORMANCE.md) | 性能基准与复现方式 |
 | [SECURITY.md](SECURITY.md) | 安全审计修复、验证与剩余风险 |
 | [MIGRATION.md](MIGRATION.md) | gmcs 与原版服务器地图互迁教程 |
+| [CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) | 配置字段、运行时数据文件与全部工具/脚本参数参考 |
 | [MAP_CONVERT.md](MAP_CONVERT.md) | gmcs 与原版 Anvil 区域地图转换工具 |
 | [worldgen-features-notes.md](worldgen-features-notes.md) | 地物逐方块对拍记录 |
 | [PACKET_ORACLE.md](PACKET_ORACLE.md) | Clientbound 包覆盖清单、验证级别表与 oracle 运行方式 |

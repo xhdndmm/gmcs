@@ -16,16 +16,12 @@ Java Edition 版本时按以下顺序执行；任何一步失败都应停止，�
 ```bash
 # 官方服务端 data generator（版本对应）
 java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports
-# 生成注册表/方块状态/物品组件/配方
-
-go run ./tools/genregistries -reports <reports目录>
-# 生成世界生成数据（噪声设置/密度函数/群系/地物/结构/战利品）
-
-go run ./tools/genworldgen -jar server.jar -out internal/world/vanilla/data/worldgen.json.gz
-# 结构模板与结构数据包
-
-go run ./tools/genstructures -jar server.jar -out internal/world/vanilla/data/structures.tar.gz
 ```
+
+然后按 [CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) §4 的参数运行
+`tools/genregistries`（注册表/方块状态/物品组件/配方）、
+`tools/genworldgen`（噪声设置/密度函数/群系/地物/战利品）与
+`tools/genstructures`（结构模板与结构数据）。
 
 - [ ] 检查生成器是否有未知节点/缺失引用并 fail-fast，不能静默跳过。
 - [ ] 更新 `registry` 的计数器测试（方块/状态/实体/维度/配方数量）。

@@ -12,7 +12,8 @@
 建议按以下顺序了解项目：
 
 1. [AGENTS.md](../AGENTS.md)：开发原则与硬性规则；
-2. [README](README.md)：功能、配置与使用方式；
+2. [README](README.md)：功能与使用方式；配置字段与工具参数见
+   [CONFIG_AND_TOOLS](CONFIG_AND_TOOLS.md)；
 3. [TODO](TODO.md)：已完成内容、待办与已知限制；
 4. [PERFORMANCE](PERFORMANCE.md)：关键路径基准与复现方式。
 
@@ -71,8 +72,9 @@ Test/Example 定义发现测试，按文件职责生成精确 `-run` 正则；�
 端到端负载观测（可选）：启用 `pprof_address` 后可用 `/debug/pprof` 采集 CPU/内存
 profile；`go run ./cmd/gmcsload -addr 127.0.0.1:25565 -players 50 -duration 20s`
 可模拟并发客户端并输出进入世界耗时、流量与包类型分布（方法见
-PERFORMANCE.md）。加 `-random-move` 可让模拟玩家在指定半径内随机漫游，
-用于观察分散探索/跨区块移动时的区块加载。
+PERFORMANCE.md）。默认每个模拟玩家从不同方向随机漫游（`-move-radius` 限定半径），
+用于观察分散探索/跨区块移动时的区块加载；`-random-move=false` 退回沿 +X 直线
+的确定性基线。
 
 ## 3. 更换 / 升级 Minecraft 版本（开发流程）
 
@@ -103,7 +105,8 @@ PERFORMANCE.md）。加 `-random-move` 可让模拟玩家在指定半径内随�
    会更新 `internal/registry/` 下的 `data_generated.go`、`blocks_generated.go`、
    `items_generated.go`、`static_ids_generated.go` 与 `item_components_generated.go`
    （后者含食物数值与按物品的堆叠上限；省略 `-items` 时不更新）。
-   **不要手改生成文件**，需要调整时修改 `tools/genregistries`。
+   **不要手改生成文件**，需要调整时修改 `tools/genregistries`。各参数的
+   含义见 [CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) §4.1。
 
 4. **更新协议常量与版本信息**：
    - `internal/config`：默认 `protocol_version`（当前 774）、`version_name`、`motd`
@@ -142,8 +145,8 @@ PERFORMANCE.md）。加 `-random-move` 可让模拟玩家在指定半径内随�
 
 | 路径 | 职责 | 注意点 |
 | --- | --- | --- |
-| `cmd/gmcs` | 入口：加载配置、启动服务器 | 新增启动参数需同步 README |
-| `internal/config` | 配置结构、JSON 持久化与校验 | 新字段需同步 README 配置表 |
+| `cmd/gmcs` | 入口：加载配置、启动服务器 | 新增启动参数需同步 CONFIG_AND_TOOLS.md |
+| `internal/config` | 配置结构、JSON 持久化与校验 | 新字段需同步 CONFIG_AND_TOOLS.md 字段表 |
 | `internal/protocol` | 协议编解码（握手/登录/配置/Play、NBT、Slot、加密等） | 数据包 ID 与格式严格对应 1.21.11（协议 774） |
 | `internal/registry` | 注册表、方块状态、物品与静态 ID 数据 | `*_generated.go` 由工具生成，禁止手改 |
 | `cmd/gmcsload` | 负载压测客户端（离线模式模拟并发玩家） | 仅用于测试/基准，不参与服务器运行 |
@@ -230,11 +233,12 @@ PERFORMANCE.md）。加 `-random-move` 可让模拟玩家在指定半径内随�
 
 | 改动 | 需要更新 |
 | --- | --- |
-| 新增/修改配置字段 | README 配置表 |
+| 新增/修改配置字段 | CONFIG_AND_TOOLS.md（字段表） |
 | 新增/修改命令 | README 内置命令表 |
 | 可观察行为变化、限制解除或新增 | README 对应章节；TODO 已知限制 |
 | 性能优化/新增 benchmark | PERFORMANCE.md |
 | 协议号、适配版本变化 | README、TODO 头部、本指南第 3 节 |
+| 新增/修改命令行参数、脚本选项 | CONFIG_AND_TOOLS.md；工具 `-h` 输出 |
 | 新增文件格式或存储变化 | 相关存储文档；玩家地图互迁见 MIGRATION.md |
 
 ## 8. 提交与 PR

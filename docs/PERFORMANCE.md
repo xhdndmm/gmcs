@@ -69,8 +69,11 @@ go test -run=^$ -bench=. -benchmem ./...
 go build -o /tmp/gmcs ./cmd/gmcs
 go build -o /tmp/gmcsload ./cmd/gmcsload
 /tmp/gmcsload -addr <地址> -players 100 -duration 40s -ramp 20ms \
-  -move-interval 50ms -random-move -move-radius 256 -speed 5.6
+  -move-interval 50ms -move-radius 256 -speed 5.6
 ```
+
+（`-random-move` 目前默认为开：每个客户端按序号均匀分布出发方向，在半径内随机
+换向；需要复现早期“沿 +X 直线”的数据时显式加 `-random-move=false`。）
 
 - 每 50 ms 一个移动包，随机游走半径 256 格，所有客户端集中在出生点
   附近，是实体广播的同屏压力场景；
@@ -396,10 +399,9 @@ v13 把 section 从旧的 4096 × u16 改为调色板 + 连续位流。真实主
 high 模式同时把基础地形 LRU 从 160 扩大到 512、地物结果缓存从 32 扩大到 96、
 prepared 区块缓存从 16 扩大到 32；它不改变视距、tick 频率、密度/雕刻器/地物
 算法或方块结果。
-`memory_limit_mib>0` 与 `GOMEMLIMIT` 环境变量优先于模式默认上限；显式
-`memory_mode=low|high` 可覆盖自动判断。auto 下显式上限低于 1024 MiB 时
-选择 low，防止小堆搭配 high 的生成并发。Linux 的探针为 `/proc/meminfo`
-`MemAvailable`，Windows 为 `GlobalMemoryStatusEx`，其他平台回退 low。
+优先级（`GOMEMLIMIT` > `memory_limit_mib` > 模式默认）、显式
+`memory_mode=low|high` 的影响与内存探针细节见
+[CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) §1.1.1。
 
 参考 A/B（49 个冷区块，`-benchtime=1x`，单次结果仅用于方向判断）：
 
