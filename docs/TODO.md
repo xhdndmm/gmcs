@@ -19,6 +19,21 @@
 
 ## 已完成
 
+### 1.71 协议包二十项（2026-12-13）
+
+- **客户端包编码（10）**：open_book、ping、set_border_center、set_border_lerp_size、
+  set_border_size、set_border_warning_delay、set_border_warning_distance、
+  set_camera、set_chunk_cache_radius、set_simulation_distance；加入 packet audit 表。
+- **服务端包解析（10）**：query_block_nbt、set_difficulty、configuration_acknowledged、
+  set_slot_state、query_entity_nbt、lock_difficulty、pick_item_from_block、
+  pick_item_from_entity、pong、advancement_tab；加入 serverbound audit 表。
+
+验证：`go build ./...`、`go vet ./internal/protocol`、`go test ./internal/protocol`
+（含 F39 定向）通过；`test-groups.py --verify` 退出 0。未改 server 运行路径，
+未运行完整 server 套件。
+
+## 已完成
+
 ### 1.70 命令/AI/存档十五项（2026-12-13）
 
 - **命令（5）**：`/time` 溢出/CAS；`/weather` 类型优先校验；`/gamemode`
