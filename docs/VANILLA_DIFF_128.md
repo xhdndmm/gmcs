@@ -246,7 +246,40 @@ dist/vancmp-128x128/full-structures/diff-map.png
 dist/vancmp-128x128/no-structures/diff-map.png
 ```
 
-## 6. 结论
+## 6. 逐方块明细
+
+完整默认世界的 19,712,962 条不一致方块已导出为 TSV：
+
+```text
+gmcs-vanilla-diff-128x128.tsv
+```
+
+格式：
+
+```text
+x	y	z	official_block	gmcs_block
+```
+
+- 19,712,962 条记录（不含表头）；
+- 951 MiB；
+- 坐标范围 x=0..2047、z=0..2047、y=-63..179；
+- 只记录不一致方块，不记录方块状态属性；
+- SHA256：
+
+```text
+1e1732c6189b4b2a362c57f30722311b14372bf3b4248642ccb7ef09a111b796
+```
+
+逐窗口生成方式：
+
+```bash
+/tmp/vancmp -mca <region>.mca -seed 4321 \
+  -cx-min <x1> -cx-max <x2> -cz-min <z1> -cz-max <z2> \
+  -structures=true -features=true -carvers=true -ore-veins=true \
+  -diff-out <window>.diff
+```
+
+## 7. 结论
 
 - 本次真正完成了 **16,384 个区块**的全量逐方块比较，缺失区块为 0。
 - 完整默认世界差异 **1.2239%**，其中结构相关约 **0.2718%**。
