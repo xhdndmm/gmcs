@@ -2062,11 +2062,9 @@ func (s *Server) tickFrame(players []*session, simulateEntities bool) {
 	if simulateEntities {
 		// 实体跟踪：为靠近的玩家补发实体、移除离开范围的实体（见 entity_tracking.go）。
 		s.tickEntityTracking(players)
-		s.spawnTicks++
-		if s.spawnTicks >= spawnCheckInterval {
-			s.spawnTicks = 0
-			s.trySpawnMob(players)
-		}
+		// 类别独立刷怪计时（见 spawn_quota.go）：被动动物每 400 tick、其余
+		// 类别每 spawnCheckInterval tick 各尝试一次。
+		s.tickMobSpawning(players)
 	}
 	// 兼容路径：旧的心脏生命实现可能登记待移除方块；1.21.11 的鸣骇者受击
 	// 只刷新裂纹计时，不会自动破坏心脏（见 creaking_heart.go）。

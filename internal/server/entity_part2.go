@@ -905,30 +905,31 @@ func playerLooksAtMob(player *session, m *mob) bool {
 		px, py+mobEyeHeight, pz, m.X, m.Y+mobEyeHeight, m.Z)
 }
 
-// trySpawnMob 在随机玩家附近尝试生成一只生物。
-// 与原版一致：敌对生物只在夜晚生成（下界与末地不区分昼夜），被动生物在
-// 白天生成且需要草方块；末地只生成末影人。无光照引擎，因此不区分亮度。
+// trySpawnMob 在随机玩家附近尝试生成一只生物（不限类别）。
+// 正式 tick 走 tickMobSpawning 的类别独立计时；本函数保留给手工驱动与测试。
 func (s *Server) trySpawnMob(players []*session) {
+	s.trySpawnMobCategory(players, mobCategoryCount)
+}
+
+// trySpawnMobCategory 在随机玩家附近尝试生成一只属于 category 的生物；
+// category == mobCategoryCount 表示不限类别。
+//
+// 与原版一致：敌对生物只在夜晚生成（下界与末地不区分昼夜），被动生物在
+// 白天生成且需要草方块；末地只生成末影人。类别上限、per-chunk 密度、模拟
+// 距离与结构专属刷怪分别见 spawn_quota.go 与 structure_spawns.go。
+func (s *Server) trySpawnMobCategory(players []*session, category mobCategoryClass) {
 	if !s.mobsEnabled || !s.config.SpawnMonsters || !s.rules.doMobSpawning.Load() || s.config.MaxMobs <= 0 || len(players) == 0 {
 		return
 	}
-	s.entityMu.Lock()
-	count := 0
-	categories := [mobCategoryCount]int{}
-	for _, m := range s.mobs {
-		count++
-		category := mobCategoryOf(m.Kind)
-		if category < mobCategoryCount {
-			categories[category]++
-		}
-	}
-	s.entityMu.Unlock()
-	if count >= s.config.MaxMobs {
+	player := players[s.nextRandom()%uint64(len(players))]
+	if player == nil {
 		return
 	}
-
-	player := players[s.nextRandom()%uint64(len(players))]
 	dim := player.dimensionID()
+	counts := s.countMobsForSpawn(dim)
+	if counts.total >= s.config.MaxMobs {
+		return
+	}
 	px, py, pz, _, _ := player.playerPosition()
 	angle := float64(s.nextRandom()%6283185) / 1000000
 	// 与原版一致：距玩家 24 格外生成。
@@ -938,8 +939,23 @@ func (s *Server) trySpawnMob(players []*session) {
 	if !s.insideBorder(float64(blockX)+0.5, float64(blockZ)+0.5) {
 		return
 	}
+	// 模拟距离过滤：原版只为玩家模拟距离内的区块挑选生成位置，且要求离
+	// 玩家超过 24 格（见 spawn_quota.go 的 withinMobSpawnDistance）。
+	if !s.withinMobSpawnDistance(dim, float64(blockX)+0.5, float64(blockZ)+0.5, players) {
+		return
+	}
 
 	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
+	// 结构专属刷怪：结构内的生成列表替换同类别群系列表（见 structure_spawns.go），
+	// 所以命中结构时不再走水域/群系/洞穴分支。区块坐标为方块坐标算术右移 4 位
+	// （负数同样向下取整），与结构识别缓存一致。
+	if site, siteOK := s.structureSpawnSiteAt(dim, blockX>>4, blockZ>>4); siteOK && site.allowsCategory(category) {
+		s.spawnStructureMob(dim, w, site, blockX, int(math.Floor(py)), blockZ, counts, players)
+		return
+	}
 	column, ok := w.ColumnAtLoaded(blockX, blockZ)
 	if !ok || !column.HasTop {
 		return
@@ -947,30 +963,38 @@ func (s *Server) trySpawnMob(players []*session) {
 	// 水域（海洋/河流/湖泊）：生成水生生物（原版鱼群与鱿鱼只在水下生成），
 	// 白天与夜晚都可以。只取水面以下 2 格起、海平面以下的位置。
 	if dim != world.DimensionEnd && dim != world.DimensionNether && isWaterState(column.TopState) {
+		// 水域列只生成水生生物与溺尸；被动/飞行类别的尝试交给陆地与洞穴路径。
+		if category == mobCategoryCreature || category == mobCategoryFlying {
+			return
+		}
 		// 原版溺尸在水下生成；不能把所有水面生成都交给鱼类。
-		if !s.peaceful() && s.nextRandom()%3 == 0 {
-			if _, ok := s.mobTypeIDs[mobDrowned]; ok {
+		if !s.peaceful() && s.nextRandom()%3 == 0 &&
+			(category == mobCategoryCount || category == mobCategoryMonster) {
+			if _, ok := s.mobTypeIDs[mobDrowned]; ok && s.naturalSpawnAllowed(dim, mobDrowned, counts, players) {
 				y := column.TopY - 1
 				if y >= world.WorldMinY && s.spawnLightAllowed(w, dim, blockX, y, blockZ, false) {
-					s.addMob(dim, mobDrowned, float64(blockX)+0.5, float64(y), float64(blockZ)+0.5)
+					s.spawnNaturalMob(dim, mobDrowned, float64(blockX)+0.5, float64(y), float64(blockZ)+0.5)
 					return
 				}
 			}
 		}
 		// 水生生物使用独立配额（原版 water 类生物上限远低于敌对/被动生物），
 		// 避免鱼群占满总上限导致陆地夜间不刷怪。
-		if categories[mobCategoryWater] >= mobCategoryCap(s.config.MaxMobs, mobCategoryWater) {
+		if counts.buckets[mobCategoryWater] >= mobCategoryCap(s.config.MaxMobs, mobCategoryWater) {
 			return
 		}
 		aquatic, aquaticOK := s.pickAquaticKind()
 		if !aquaticOK || column.SolidY+2 >= column.TopY {
 			return // 水太浅，放不下一条鱼
 		}
+		if !s.naturalSpawnAllowed(dim, aquatic, counts, players) {
+			return
+		}
 		y := float64(column.SolidY + 2)
 		if limit := float64(column.TopY) - 1; y > limit {
 			y = limit
 		}
-		s.addMob(dim, aquatic, float64(blockX)+0.5, y, float64(blockZ)+0.5)
+		s.spawnNaturalMob(dim, aquatic, float64(blockX)+0.5, y, float64(blockZ)+0.5)
 		return
 	}
 	if dim != world.DimensionNether {
@@ -983,11 +1007,13 @@ func (s *Server) trySpawnMob(players []*session) {
 	}
 	// 原版洞穴刷怪：主世界敌对生物不依赖地表光照，白天也会在洞穴内生成。
 	// 这里以一半概率优先尝试同一列下方的洞穴空间，失败后再走地表路径。
-	if dim == world.DimensionOverworld && !s.peaceful() && s.nextRandom()%2 == 0 {
-		if caveKind, caveKindOK := s.pickCaveHostileKind(); caveKindOK {
+	if dim == world.DimensionOverworld && !s.peaceful() &&
+		(category == mobCategoryCount || category == mobCategoryMonster) && s.nextRandom()%2 == 0 {
+		if caveKind, caveKindOK := s.pickCaveHostileKind(); caveKindOK &&
+			s.naturalSpawnAllowed(dim, caveKind, counts, players) {
 			if caveY, caveOK := s.caveSpawnFloor(w, blockX, blockZ); caveOK &&
 				s.spawnLightAllowed(w, dim, blockX, caveY, blockZ, false) {
-				s.addMob(dim, caveKind, float64(blockX)+0.5, float64(caveY), float64(blockZ)+0.5)
+				s.spawnNaturalMob(dim, caveKind, float64(blockX)+0.5, float64(caveY), float64(blockZ)+0.5)
 				return
 			}
 		}
@@ -1032,8 +1058,12 @@ func (s *Server) trySpawnMob(players []*session) {
 	if !ok {
 		return
 	}
-	if category := mobCategoryOf(kind); category < mobCategoryCount &&
-		categories[category] >= mobCategoryCap(s.config.MaxMobs, category) {
+	// 类别独立计时：本次尝试只允许本配额桶的生物，随后应用类别上限
+	// （配额桶上限 + 原版每类 mobcap 近似，见 naturalSpawnAllowed）。
+	if category != mobCategoryCount && mobCategoryOf(kind) != category {
+		return
+	}
+	if !s.naturalSpawnAllowed(dim, kind, counts, players) {
 		return
 	}
 	// CREATURE 类别仅在适合的地表生成；中立动物也属于该类别。
@@ -1066,7 +1096,8 @@ func (s *Server) trySpawnMob(players []*session) {
 		mobVanillaCategoryOf(kind) != vanillaMobMonster) {
 		return
 	}
-	s.addMob(dim, kind, float64(blockX)+0.5, float64(spawnY), float64(blockZ)+0.5)
+	// 最后再过一层 per-chunk 密度上限（spawnNaturalMob 内，见 spawn_quota.go）。
+	s.spawnNaturalMob(dim, kind, float64(blockX)+0.5, float64(spawnY), float64(blockZ)+0.5)
 }
 
 // caveSpawnFloor 在同一区块列中寻找可站立的洞穴地板：

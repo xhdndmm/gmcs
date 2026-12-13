@@ -160,11 +160,12 @@ type Server struct {
 	worldAge atomic.Int64
 
 	// 实体状态：mobs、items 与各自的字段受 entityMu 保护。
-	entityMu   sync.Mutex
-	mobs       map[int32]*mob
-	items      map[int32]*itemEntity
-	spawnTicks int
-	randState  atomic.Uint64
+	entityMu sync.Mutex
+	mobs     map[int32]*mob
+	items    map[int32]*itemEntity
+	// mobSpawnTicks 是各类别独立的刷怪计时器（见 spawn_quota.go）。
+	mobSpawnTicks [mobCategoryCount]int
+	randState     atomic.Uint64
 	// entityTrack 是各玩家已下发的实体集合（为靠近的玩家补发实体、
 	// 为离开范围的实体补发移除；见 entity_tracking.go），受 entityMu 保护。
 	entityTrack map[*session]*sessionTracker
@@ -360,6 +361,10 @@ type Server struct {
 	patrolCooldown int
 	// 结构刷怪笼扫描计数（每 20 tick 一次）。
 	spawnerTicks int
+	// structureSpawnMu/structureSpawnCache 缓存结构专属刷怪的区块识别结果
+	// （见 structure_spawns.go）。
+	structureSpawnMu    sync.Mutex
+	structureSpawnCache map[structureSpawnKey]structureSpawnCacheEntry
 	// 末影龙与末地水晶（受 entityMu 保护）。
 	dragonTypeID         int32
 	dragonFireballTypeID int32
