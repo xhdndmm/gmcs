@@ -656,6 +656,16 @@ func (s *session) runConfiguration() bool {
 		return false
 	}
 
+	// pendingPack 非 nil 表示已推送资源包、正等待客户端终态。原版把
+	// resource pack 作为独立配置任务，任务完成后才发送 Finish Configuration。
+	var pendingPack *resourcePackPending
+	finishConfiguration := func() bool {
+		if err := s.writePacket(protocol.EncodeFinishConfiguration()); err != nil {
+			return false
+		}
+		return s.awaitConfigurationFinished()
+	}
+
 	for {
 		packet, err := s.readConfigurationPacket()
 		if err != nil {
@@ -679,10 +689,35 @@ func (s *session) runConfiguration() bool {
 			if err := s.sendRegistries(); err != nil {
 				return false
 			}
-			if err := s.writePacket(protocol.EncodeFinishConfiguration()); err != nil {
+			if push := s.server.resourcePack.Load(); push != nil {
+				if err := s.writePacket(push.packet); err != nil {
+					return false
+				}
+				pendingPack = &resourcePackPending{uuid: push.uuid, required: push.required}
+				continue
+			}
+			return finishConfiguration()
+		case configServerboundPacketIDResourcePackResponse:
+			if pendingPack == nil {
+				// 未推送资源包时收到响应（客户端重发或旧资源包），忽略。
+				continue
+			}
+			response, err := parseResourcePackResponse(packet)
+			if err != nil {
+				slog.Debug("malformed resource pack response", "name", s.name, "error", err)
 				return false
 			}
-			return s.awaitConfigurationFinished()
+			switch pendingPack.handle(response) {
+			case resourcePackDisconnect:
+				slog.Info("client declined required resource pack", "name", s.name)
+				_ = s.writePacket(encodeConfigurationDisconnectTranslatable(requiredResourcePackDisconnectKey))
+				return false
+			case resourcePackContinue:
+				return finishConfiguration()
+			default:
+				// ACCEPTED/DOWNLOADED 或 UUID 不匹配：继续等待终态。
+				continue
+			}
 		case protocol.ConfigServerboundPacketIDCookieResponse:
 			s.handleCookieResponse(packet)
 		case protocol.ConfigPacketIDClientInformation:

@@ -65,6 +65,9 @@ type Server struct {
 	clients chan struct{}
 	// serverLinks 是配置转换后的 Server Links 条目（启动时校验一次）。
 	serverLinks []protocol.ServerLink
+	// resourcePack 是配置阶段推送的资源包（SetResourcePack 预编码）；
+	// nil 表示不推送。会话在 Known Packs 协商完成后读取一次。
+	resourcePack atomic.Pointer[resourcePackPush]
 
 	// worlds 是各维度的世界（惰性创建）；worldMu 保护 worlds 与 spawns。
 	// 读多写少（tick 热路径按实体取世界），使用读写锁。
