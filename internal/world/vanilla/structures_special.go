@@ -139,7 +139,8 @@ func (r *structureRuntime) resolveOriginBiomes(biomes *BiomeSource, origins [][2
 		return
 	}
 	// 覆盖全部群系时只有蓄水池抽样的随机数影响结果，跳过群系查询。
-	allMatch := r.preferredBiomesCoverAll(preferred, biomes)
+	entries := r.preferredEntries(preferred)
+	allMatch := r.preferredBiomesCoverAll(entries, biomes)
 	workers := runtime.GOMAXPROCS(0) / 2
 	if workers > 8 {
 		workers = 8
@@ -174,7 +175,7 @@ func (r *structureRuntime) resolveOriginBiomes(biomes *BiomeSource, origins [][2
 				sessionBiomes = clone
 			}
 			for index := range jobs {
-				origins[index] = r.nearPreferredBiome(sessionBiomes, newLegacyRandom(seeds[index]), origins[index], preferred, allMatch)
+				origins[index] = r.nearPreferredBiome(sessionBiomes, newLegacyRandom(seeds[index]), origins[index], entries, allMatch)
 				session.evaluator.ResetInterpolationCache()
 			}
 		}()
@@ -194,7 +195,7 @@ func (r *structureRuntime) resolveOriginBiomes(biomes *BiomeSource, origins [][2
 // 群系，因此方形区域里**每个**采样点都命中。此时可以只按原版顺序走一遍
 // 蓄水池抽样的随机数（3249 次 nextInt），完全跳过群系查询——否则每次
 // 计算 128 个环原点要做约 41 万次 k-d 树群系查询（实测约 11 秒）。
-func (r *structureRuntime) nearPreferredBiome(biomes *BiomeSource, random *legacyRandom, origin [2]int, preferred string, allMatch bool) [2]int {
+func (r *structureRuntime) nearPreferredBiome(biomes *BiomeSource, random *legacyRandom, origin [2]int, entries []string, allMatch bool) [2]int {
 	// 原版参数：radius=112 方块、step=1（quart 单位）→ 28 个 quart。
 	const radiusBlocks = 112
 	quarterRadius := radiusBlocks >> 2
@@ -206,7 +207,7 @@ func (r *structureRuntime) nearPreferredBiome(biomes *BiomeSource, random *legac
 	found := 0
 	for dz := -quarterRadius; dz <= quarterRadius; dz++ {
 		for dx := -quarterRadius; dx <= quarterRadius; dx++ {
-			if !allMatch && !r.preferredBiomeMatches(biomes, quartX+dx, quartZ+dz, preferred) {
+			if !allMatch && !r.preferredBiomeMatches(biomes, quartX+dx, quartZ+dz, entries) {
 				continue
 			}
 			if found == 0 || random.nextIntBounded(found+1) == 0 {
@@ -219,36 +220,29 @@ func (r *structureRuntime) nearPreferredBiome(biomes *BiomeSource, random *legac
 	return best
 }
 
-// preferredBiomeMatches 报告某个 quart 坐标处的群系是否属于 preferred 集合。
-func (r *structureRuntime) preferredBiomeMatches(biomes *BiomeSource, quartX, quartZ int, preferred string) bool {
-	name := biomes.BiomeAt(quartX, 0, quartZ)
-	entries, ok := r.preferredBiomeSets[preferred]
-	if !ok {
-		entries = strings.Split(preferred, "|")
-		if r.preferredBiomeSets == nil {
-			r.preferredBiomeSets = make(map[string][]string)
-		}
-		r.preferredBiomeSets[preferred] = entries
+// preferredEntries 拆分并缓存 preferred_biomes 字符串。调用方（环计算）
+// 持有 ringMu，缓存之后只读，worker goroutine 不会并发写。
+func (r *structureRuntime) preferredEntries(preferred string) []string {
+	if entries, ok := r.preferredBiomeSets[preferred]; ok {
+		return entries
 	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry, "#") {
-			id, ok := registry.SyncEntryID("minecraft:worldgen/biome", name)
-			if ok && registry.WorldgenBiomeInTag(strings.TrimPrefix(entry, "#"), id) {
-				return true
-			}
-			continue
-		}
-		if entry == name {
-			return true
-		}
+	entries := strings.Split(preferred, "|")
+	if r.preferredBiomeSets == nil {
+		r.preferredBiomeSets = make(map[string][]string)
 	}
-	return false
+	r.preferredBiomeSets[preferred] = entries
+	return entries
 }
 
-// preferredBiomesCoverAll 报告 preferred 集合是否覆盖当前维度可产生的全部群系。
+// preferredBiomeMatches 报告某个 quart 坐标处的群系是否属于给定集合。
+func (r *structureRuntime) preferredBiomeMatches(biomes *BiomeSource, quartX, quartZ int, entries []string) bool {
+	return r.preferredBiomeMatchesName(biomes.BiomeAt(quartX, 0, quartZ), entries)
+}
+
+// preferredBiomesCoverAll 报告集合是否覆盖当前维度可产生的全部群系。
 // 覆盖全部命中时，findBiomeHorizontal 的每个采样点都会命中，因此结果只取决于
 // 蓄水池抽样的随机数，不需要真实查询群系。
-func (r *structureRuntime) preferredBiomesCoverAll(preferred string, biomes *BiomeSource) bool {
+func (r *structureRuntime) preferredBiomesCoverAll(entries []string, biomes *BiomeSource) bool {
 	if biomes == nil {
 		return false
 	}
@@ -257,7 +251,7 @@ func (r *structureRuntime) preferredBiomesCoverAll(preferred string, biomes *Bio
 		return false
 	}
 	for _, name := range possible {
-		if !r.preferredBiomeMatchesName(name, preferred) {
+		if !r.preferredBiomeMatchesName(name, entries) {
 			return false
 		}
 	}
@@ -265,15 +259,7 @@ func (r *structureRuntime) preferredBiomesCoverAll(preferred string, biomes *Bio
 }
 
 // preferredBiomeMatchesName 是 preferredBiomeMatches 的名字版本（不查群系源）。
-func (r *structureRuntime) preferredBiomeMatchesName(name, preferred string) bool {
-	entries, ok := r.preferredBiomeSets[preferred]
-	if !ok {
-		entries = strings.Split(preferred, "|")
-		if r.preferredBiomeSets == nil {
-			r.preferredBiomeSets = make(map[string][]string)
-		}
-		r.preferredBiomeSets[preferred] = entries
-	}
+func (r *structureRuntime) preferredBiomeMatchesName(name string, entries []string) bool {
 	for _, entry := range entries {
 		if strings.HasPrefix(entry, "#") {
 			id, ok := registry.SyncEntryID("minecraft:worldgen/biome", name)
