@@ -445,14 +445,31 @@ func (r *structureRuntime) buildStronghold(seed int64, originX, originZ int, rou
 		}
 	}
 	// 传送门房间：中央 3×3 岩浆池和末地传送门框架。
+	// 原版 StrongholdPieces.PortalRoom 只放 12 个框架，5×5 外圈的四角为空；
+	// 框架朝向环内。旧实现把四角也放了框架，生成出 16 个框架的错误布局。
 	px, pz := startX, startZ
 	root.fill(px-4, startY-1, pz-4, px+4, startY+4, pz+4, stone)
 	root.fill(px-3, startY, pz-3, px+3, startY+3, pz+3, airState)
 	for z := -2; z <= 2; z++ {
 		for x := -2; x <= 2; x++ {
-			if x == -2 || x == 2 || z == -2 || z == 2 {
-				root.set(px+x, startY, pz+z, SurfaceBlock{Name: "minecraft:end_portal_frame", Properties: map[string]string{"facing": "north", "eye": "false"}})
+			if x != -2 && x != 2 && z != -2 && z != 2 {
+				continue
 			}
+			if x == -2 && z == -2 || x == -2 && z == 2 || x == 2 && z == -2 || x == 2 && z == 2 {
+				continue
+			}
+			facing := "north"
+			switch {
+			case z == -2:
+				facing = "south"
+			case z == 2:
+				facing = "north"
+			case x == -2:
+				facing = "east"
+			case x == 2:
+				facing = "west"
+			}
+			root.set(px+x, startY, pz+z, SurfaceBlock{Name: "minecraft:end_portal_frame", Properties: map[string]string{"facing": facing, "eye": "false"}})
 		}
 	}
 	root.fill(px-1, startY-1, pz-1, px+1, startY-1, pz+1, SurfaceBlock{Name: "minecraft:lava"})

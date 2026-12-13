@@ -254,15 +254,38 @@ func TestMineshaftAndStrongholdBuilders(t *testing.T) {
 	if start == nil || len(start.pieces) == 0 || len(start.pieces[0].blocks) == 0 {
 		t.Fatal("要塞生成器没有产生方块")
 	}
-	hasPortal := false
+	var frames []structureBlockPlacement
 	for _, block := range start.pieces[0].blocks {
 		if block.state.Name == "minecraft:end_portal_frame" {
-			hasPortal = true
-			break
+			frames = append(frames, block)
 		}
 	}
-	if !hasPortal {
+	if len(frames) == 0 {
 		t.Fatal("要塞没有末地传送门框架")
+	}
+	// 原版传送门房是 12 个框架，5×5 外圈四角为空；16 个会把四角也填上。
+	if len(frames) != 12 {
+		t.Fatalf("末地传送门框架 = %d, want 12", len(frames))
+	}
+	minX, maxX, minZ, maxZ := frames[0].pos[0], frames[0].pos[0], frames[0].pos[2], frames[0].pos[2]
+	for _, frame := range frames {
+		minX = min(minX, frame.pos[0])
+		maxX = max(maxX, frame.pos[0])
+		minZ = min(minZ, frame.pos[2])
+		maxZ = max(maxZ, frame.pos[2])
+	}
+	cx, cz := (minX+maxX)/2, (minZ+maxZ)/2
+	for _, frame := range frames {
+		dx, dz := frame.pos[0]-cx, frame.pos[2]-cz
+		if dx < 0 {
+			dx = -dx
+		}
+		if dz < 0 {
+			dz = -dz
+		}
+		if dx == 2 && dz == 2 {
+			t.Fatalf("末地传送门四角不应有框架：%v", frame.pos)
+		}
 	}
 }
 
