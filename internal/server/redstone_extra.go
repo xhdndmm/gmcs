@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 	"strconv"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
@@ -285,11 +286,75 @@ func (s *Server) itemFrameAnalogSignal(dim world.Dimension, pos [3]int) int {
 const (
 	daylightDetectorName   = "minecraft:daylight_detector"
 	daylightSensorInterval = 20
+	// daylightDetectorStateCount 是 daylight_detector 的全部状态数
+	// （16 个 power × 2 个 inverted）。
+	daylightDetectorStateCount = 32
+	// daylightDetectorPowerStates 是单个 inverted 分组的状态数（power 0–15）。
+	daylightDetectorPowerStates = 16
 )
 
-// daylightDetectorPower 返回当前时刻输出强度（非反相）。用 6000 tick 正午、
-// 18000 tick 午夜的正弦近似原版 celestialAngle；反相状态由调用方取 15-power。
-func (s *Server) daylightDetectorPower() int {
+// daylightDetectorStateRange 返回 daylight_detector 的连续状态区间。
+//
+// 注册表没有把 daylight_detector 纳入 BlockPropertyStates（StateProps 查不到
+// 属性），因此这里像 target_block.go 一样按 blocks.json 的连续状态区间反推
+// 状态布局。区间布局可由默认状态自校验：默认状态是 inverted=false、power=0，
+// 位于区间起点 + 16，说明 inverted 是外层属性、true 组占前 16 个状态，
+// power 0–15 在内层。区间长度或默认状态偏移不符时 fail-closed（不猜测其它顺序）。
+var daylightDetectorStateRange = sync.OnceValues(func() (registry.BlockStateRange, bool) {
+	def, ok := registry.BlockStateIDs[daylightDetectorName]
+	if !ok {
+		return registry.BlockStateRange{}, false
+	}
+	r, ok := registry.BlockStateRangeOf(def)
+	if !ok || r.Name != daylightDetectorName ||
+		int(r.End-r.Start)+1 != daylightDetectorStateCount ||
+		def != r.Start+daylightDetectorPowerStates {
+		return registry.BlockStateRange{}, false
+	}
+	return r, true
+})
+
+// isDaylightDetectorState 报告状态是否属于 daylight_detector。
+func isDaylightDetectorState(state uint16) bool {
+	r, ok := daylightDetectorStateRange()
+	return ok && state >= r.Start && state <= r.End
+}
+
+// daylightDetectorStateOf 把状态反解为 power（0–15）与 inverted。
+func daylightDetectorStateOf(state uint16) (power int, inverted bool, ok bool) {
+	r, ok := daylightDetectorStateRange()
+	if !ok || state < r.Start || state > r.End {
+		return 0, false, false
+	}
+	offset := int(state - r.Start)
+	if offset < daylightDetectorPowerStates {
+		return offset, true, true
+	}
+	return offset - daylightDetectorPowerStates, false, true
+}
+
+// daylightDetectorStateWithPower 构造 inverted/power 对应的状态 ID。
+func daylightDetectorStateWithPower(inverted bool, power int) (uint16, bool) {
+	r, ok := daylightDetectorStateRange()
+	if !ok || power < 0 || power >= daylightDetectorPowerStates {
+		return 0, false
+	}
+	offset := power
+	if inverted {
+		offset += daylightDetectorPowerStates
+	}
+	return r.Start + uint16(offset), true
+}
+
+// daylightDetectorPower 返回当前时刻非反相输出强度：沿用既有的
+// celestialAngle 余弦近似，再按传感器位置的天空光（原版
+// getBrightness(LightLayer.SKY, pos)）线性衰减。天空光为 0（被方块完全遮挡）
+// 时输出 0；晴天露天位置保持原曲线。反相状态由调用方取 15-power。
+func (s *Server) daylightDetectorPower(w *world.World, pos [3]int) int {
+	skyLight := int(w.LightAt(pos[0], pos[1], pos[2], true))
+	if skyLight <= 0 {
+		return 0
+	}
 	dayTime := s.worldAge.Load() % worldDayLength
 	angle := (float64(dayTime-6000) / float64(worldDayLength)) * 2 * math.Pi
 	value := (math.Cos(angle) + 1) * 7.5
@@ -299,27 +364,42 @@ func (s *Server) daylightDetectorPower() int {
 	if value > 15 {
 		value = 15
 	}
-	return int(math.Round(value))
+	return int(math.Round(value * float64(skyLight) / 15))
 }
 
 // tickDaylightDetector 更新光照传感器的 power 状态，并安排下一次采样。
+// 原版 DaylightDetectorBlock.updateSignal 只在有天空光的维度生效
+// （dimensionType().hasSkyLight()），下界/末地保持当前状态。
 func (s *Server) tickDaylightDetector(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
-	name, props, ok := registry.StateProps(state)
-	if !ok || name != daylightDetectorName {
+	power, inverted, ok := daylightDetectorStateOf(state)
+	if !ok {
 		return
 	}
-	power := s.daylightDetectorPower()
-	if props["inverted"] == "true" {
-		power = 15 - power
-	}
-	current, _ := strconv.Atoi(props["power"])
-	if current != power {
-		next := cloneProps(props)
-		next["power"] = strconv.Itoa(power)
-		s.setRedstoneBlock(w, pos[0], pos[1], pos[2], daylightDetectorName, next)
-		return
+	if dim == world.DimensionOverworld {
+		next := s.daylightDetectorPower(w, pos)
+		if inverted {
+			next = 15 - next
+		}
+		if next != power {
+			if nextState, ok := daylightDetectorStateWithPower(inverted, next); ok {
+				s.setDaylightDetectorState(w, pos, nextState)
+				return
+			}
+		}
 	}
 	s.scheduleRedstoneTick(dim, pos, daylightSensorInterval)
+}
+
+// setDaylightDetectorState 写入光照传感器状态、广播方块更新并刷新周边红石；
+// daylight_detector 不在 BlockPropertyStates 中，不能复用 setRedstoneBlock
+// （后者按属性名查询状态）。
+func (s *Server) setDaylightDetectorState(w *world.World, pos [3]int, state uint16) bool {
+	if !w.SetBlock(pos[0], pos[1], pos[2], state) {
+		return false
+	}
+	s.broadcastBlockUpdate(w.Dimension(), pos[0], pos[1], pos[2], int32(state))
+	s.updateRedstoneAround(w.Dimension(), pos[0], pos[1], pos[2])
+	return true
 }
 
 // comparatorInputSignal 返回比较器的背面输入（原版 ComparatorBlock.getInputSignal）：

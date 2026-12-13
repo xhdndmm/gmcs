@@ -319,8 +319,11 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 	if filled, ok := s.fillSnowCauldron(w, x, z, column); ok {
 		return filled
 	}
-	// 水面结冰（原版 Biome.shouldFreeze：表层是水且群系足够冷）。
-	if registry.IsWaterState(column.TopState) {
+	// 水面结冰（原版 Biome.shouldFreeze：表层是静止水源且群系足够冷）。
+	// 只有 source=true 的水源会结冰；流动水（level 1–7）与下落水（level 8）
+	// 都保持原状，岩浆同样不参与结冰。
+	if info, isFluid := fluidInfoOf(column.TopState); isFluid &&
+		info.name == waterBlockName && info.source {
 		ice, ok := registry.BlockStateIDs["minecraft:ice"]
 		if !ok {
 			return false

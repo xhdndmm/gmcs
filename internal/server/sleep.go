@@ -135,7 +135,7 @@ func (s *session) advanceSleepTick() int {
 }
 
 // tickSleep 推进睡觉计时；所有已加入的主世界玩家都睡着且至少 100 tick
-// 后把时间跳到清晨并清除睡觉状态。
+// 后把时间跳到下一个清晨并清除睡觉状态。
 func (s *Server) tickSleep(players []*session) {
 	if !s.isNight() {
 		for _, player := range players {
@@ -162,13 +162,33 @@ func (s *Server) tickSleep(players []*session) {
 	if sleeping == 0 || awake != 0 || !ready {
 		return
 	}
-	s.setWorldTime(0)
+	// 原版 ServerLevel 睡眠跳夜使用 dayTime + 24000 向下取整到天边界，
+	// 因此跳到“下一个清晨”并保留已过去的天数；不能把时间直接归零，否则
+	// worldAge 会在同一天内倒退到 0 点，依赖绝对时间的计时会错乱。
+	s.skipToNextMorning()
+	// 原版睡过整夜后会在降雨/雷暴时清除天气（雨天睡觉会放晴）。这里只在
+	// 确实处于降水状态时重置两个计时；停止下雨事件在本函数补发，强度事件
+	// 由随后的 tickWeather 按 0.01 步进继续广播。
+	if weather := s.weatherSnapshot(); weather.raining || weather.thundering {
+		s.setWeatherParameters(0, 0, false, false)
+		// setWeatherParameters 已经直接写入 rainingFlag，tickWeather 的
+		// previousRaining 对比无法再看到这次翻转；这里补发原版的停止下雨
+		// 事件（强度事件由随后的 tickWeather 按 0.01 步进继续广播）。
+		s.broadcastToOverworld(protocol.EncodeGameEvent(gameEventStopRaining, 0), players)
+	}
 	s.broadcastTime()
 	for _, player := range players {
 		if player.isSleeping() {
 			player.setSleeping(false)
 		}
 	}
+}
+
+// skipToNextMorning 把世界时间推进到下一个天边界（原版睡眠跳夜的
+// `l = dayTime + 24000; l - l%24000`）。
+func (s *Server) skipToNextMorning() {
+	dayTime := s.worldAge.Load() + worldDayLength
+	s.worldAge.Store(dayTime - dayTime%worldDayLength)
 }
 
 // wakeUp 在移动/受伤/死亡/传送时清除睡眠状态。

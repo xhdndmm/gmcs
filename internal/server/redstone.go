@@ -344,6 +344,11 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 		s.tickBigDripleafAt(w, key.dim, pos, state)
 		return
 	}
+	// 光照传感器同样不在 BlockPropertyStates 中，按状态区间分派。
+	if isDaylightDetectorState(state) {
+		s.tickDaylightDetector(w, key.dim, pos, state)
+		return
+	}
 	// 珊瑚不在属性状态表中，按方块名识别后走脱水死亡计划刻。
 	if _, isCoral := coralNameOfState(state); isCoral {
 		s.tickCoral(w, key.dim, pos[0], pos[1], pos[2], state)
@@ -370,8 +375,6 @@ func (s *Server) fireRedstoneTick(key containerKey) {
 		s.tickTorch(w, key.dim, pos, state)
 	case name == observerName:
 		s.tickObserver(w, key.dim, pos, state)
-	case name == daylightDetectorName:
-		s.tickDaylightDetector(w, key.dim, pos, state)
 	case name == pistonName || name == stickyPistonName:
 		s.tickPiston(w, key.dim, pos, state)
 	case name == tripwireName:
@@ -441,7 +444,7 @@ func (s *Server) updateRedstoneAround(dim world.Dimension, x, y, z int) {
 		return
 	}
 	pos := [3]int{x, y, z}
-	if name, _, ok := registry.StateProps(s.blockIfLoaded(w, pos)); ok && name == daylightDetectorName {
+	if isDaylightDetectorState(s.blockIfLoaded(w, pos)) {
 		s.scheduleRedstoneTick(dim, pos, daylightSensorInterval)
 	}
 	origins := append([][3]int{pos}, s.redstonePropagationOrigins(w, pos)...)

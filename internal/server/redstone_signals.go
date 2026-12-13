@@ -117,8 +117,8 @@ func prefixlessName(name string) string {
 // 两种幽匿传感器（这些方块向红石线供电，红石线因此也连接它们）。
 //
 // 注意：光照传感器在本仓库注册表里没有属性状态表（不在 BlockPropertyStates
-// 中），因此它只影响红石线的连接方向，实际发射值与 tickDaylightDetector
-// 一样处于不可达状态（待注册表补齐属性状态）。
+// 中），power 由 redstone_extra.go 的连续状态区间反解（daylightDetectorStateOf）；
+// 它既影响红石线连接方向，也按 power 向红石线供电。
 func isSignalSourceName(name string) bool {
 	switch name {
 	case leverName, redstoneBlockName, redstoneTorchName, redstoneWallTorchName,
@@ -215,6 +215,13 @@ func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir st
 	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
+		// 光照传感器不在 BlockPropertyStates 中，power 由连续状态区间反解；
+		// 向所有方向发射相同强度（原版 DaylightDetectorBlock.getSignal）。
+		if isDaylightDetectorState(state) {
+			if power, _, stateOK := daylightDetectorStateOf(state); stateOK {
+				return power
+			}
+		}
 		return 0
 	}
 	switch {
@@ -261,9 +268,6 @@ func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir st
 			return s.comparatorOutputSignal(w, pos, state)
 		}
 		return 0
-	case name == daylightDetectorName:
-		power, _ := strconv.Atoi(props["power"])
-		return power
 	case name == detectorRailName:
 		if props["powered"] == "true" {
 			return 15
