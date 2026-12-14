@@ -14,7 +14,9 @@ const PlayServerboundPacketIDSelectTrade = 0x32
 
 // EncodeMerchantOffers 编码 Merchant Offers 包。
 // offers 中每个元素已经按原版 MerchantOffer 流格式编码（购买/出售/可选
-// 第二购买项/使用次数等），本函数只负责窗口号、列表长度与村庄等级字段。
+// 第二购买项/使用次数等），本函数只负责窗口号、报价数量与村庄等级字段。
+// 1.21.11 ClientboundMerchantOffersPacket 中 villagerLevel 与 villagerXp
+// 都是 VarInt（不是定长 int32）。
 func EncodeMerchantOffers(windowID int32, offers [][]byte, villagerLevel, villagerXP int32, showProgress, canRestock bool) []byte {
 	packet := AppendVarInt(nil, int32(PlayPacketIDMerchantOffers))
 	packet = AppendVarInt(packet, windowID)
@@ -22,8 +24,8 @@ func EncodeMerchantOffers(windowID int32, offers [][]byte, villagerLevel, villag
 	for _, offer := range offers {
 		packet = append(packet, offer...)
 	}
-	packet = AppendInt32(packet, villagerLevel)
-	packet = AppendInt32(packet, villagerXP)
+	packet = AppendVarInt(packet, villagerLevel)
+	packet = AppendVarInt(packet, villagerXP)
 	packet = AppendBool(packet, showProgress)
 	packet = AppendBool(packet, canRestock)
 	return packet

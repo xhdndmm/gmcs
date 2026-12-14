@@ -720,8 +720,8 @@ func TestClientboundLayoutMerchantOffers(t *testing.T) {
 	c.varInt("window id", 3)
 	c.varInt("offer count", 1)
 	c.raw("offer 0", offers[0])
-	c.int32("villager level", 2) // 定长 int32
-	c.int32("villager xp", 100)
+	c.varInt("villager level", 2) // VarInt
+	c.varInt("villager xp", 100)
 	c.boolean("show progress", true)
 	c.boolean("can restock", false)
 	c.end()
@@ -730,8 +730,8 @@ func TestClientboundLayoutMerchantOffers(t *testing.T) {
 	c.varInt("packet id", 0x32)
 	c.varInt("window id", 3)
 	c.varInt("offer count", 0)
-	c.int32("villager level", 1)
-	c.int32("villager xp", 0)
+	c.varInt("villager level", 1)
+	c.varInt("villager xp", 0)
 	c.boolean("show progress", false)
 	c.boolean("can restock", true)
 	c.end()

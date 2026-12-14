@@ -105,9 +105,10 @@ func decodeMerchantPacketSlot(t *testing.T, data []byte, offset *int) merchantPa
 	return stack
 }
 
-// decodeMerchantOffersPacket 解析整个 Merchant Offers 包，并校验尾部等级/
-// 经验/标志之后没有残留字节。
-func decodeMerchantOffersPacket(t *testing.T, payload []byte) []merchantPacketOffer {
+// decodeMerchantOffersPacket 解析整个 Merchant Offers 包，返回报价列表与
+// 尾部的 villagerLevel、villagerXp（1.21.11 中二者都是 VarInt），并校验
+// 两个标志之后没有残留字节。
+func decodeMerchantOffersPacket(t *testing.T, payload []byte) ([]merchantPacketOffer, int32, int32) {
 	t.Helper()
 	offset := 0
 	if id := decodeMerchantPacketVarInt(t, payload, &offset); id != protocol.PlayPacketIDMerchantOffers {
@@ -133,14 +134,14 @@ func decodeMerchantOffersPacket(t *testing.T, payload []byte) []merchantPacketOf
 		offer.demand = decodeMerchantPacketInt32(t, payload, &offset)
 		offers = append(offers, offer)
 	}
-	_ = decodeMerchantPacketInt32(t, payload, &offset) // villager level
-	_ = decodeMerchantPacketInt32(t, payload, &offset) // villager xp
-	_ = decodeMerchantPacketBool(t, payload, &offset)  // show progress
-	_ = decodeMerchantPacketBool(t, payload, &offset)  // can restock
+	level := decodeMerchantPacketVarInt(t, payload, &offset)
+	xp := decodeMerchantPacketVarInt(t, payload, &offset)
+	_ = decodeMerchantPacketBool(t, payload, &offset) // show progress
+	_ = decodeMerchantPacketBool(t, payload, &offset) // can restock
 	if offset != len(payload) {
 		t.Fatalf("merchant offers packet has %d trailing bytes", len(payload)-offset)
 	}
-	return offers
+	return offers, level, xp
 }
 
 // TestMerchantOffersEncodeAdjustedBuy 验证打开窗口时的报价包按玩家的村庄
@@ -180,7 +181,7 @@ func TestMerchantOffersEncodeAdjustedBuy(t *testing.T) {
 			}
 			container, _ := openMerchantTestWindow(t, instance, player, []merchantOffer{offer})
 
-			offers := decodeMerchantOffersPacket(t, expectPlayPacket(t, conn, protocol.PlayPacketIDMerchantOffers))
+			offers, _, _ := decodeMerchantOffersPacket(t, expectPlayPacket(t, conn, protocol.PlayPacketIDMerchantOffers))
 			if len(offers) != 1 {
 				t.Fatalf("报价包数量 = %d, want 1", len(offers))
 			}
@@ -230,7 +231,7 @@ func TestMerchantOffersEncodeSecondCost(t *testing.T) {
 	}
 	container, _ := openMerchantTestWindow(t, instance, player, []merchantOffer{offer})
 
-	offers := decodeMerchantOffersPacket(t, expectPlayPacket(t, conn, protocol.PlayPacketIDMerchantOffers))
+	offers, _, _ := decodeMerchantOffersPacket(t, expectPlayPacket(t, conn, protocol.PlayPacketIDMerchantOffers))
 	if len(offers) != 1 || !offers[0].hasBuyB {
 		t.Fatalf("报价包缺少第二个购买项：%+v", offers)
 	}
@@ -260,7 +261,7 @@ func TestMerchantOffersEncodeSecondCost(t *testing.T) {
 		PriceMultiplier: 0.05,
 	}
 	openMerchantTestWindow(t, instance2, player2, []merchantOffer{offerWithInvalidBuyB})
-	clamped := decodeMerchantOffersPacket(t, expectPlayPacket(t, conn2, protocol.PlayPacketIDMerchantOffers))
+	clamped, _, _ := decodeMerchantOffersPacket(t, expectPlayPacket(t, conn2, protocol.PlayPacketIDMerchantOffers))
 	if len(clamped) != 1 || !clamped[0].hasBuyB {
 		t.Fatalf("报价包缺少第二个购买项：%+v", clamped)
 	}
@@ -282,7 +283,7 @@ func TestMerchantOffersHeroChangeResends(t *testing.T) {
 	}
 	container, _ := openMerchantTestWindow(t, instance, player, []merchantOffer{offer})
 
-	before := decodeMerchantOffersPacket(t, expectPlayPacket(t, conn, protocol.PlayPacketIDMerchantOffers))
+	before, _, _ := decodeMerchantOffersPacket(t, expectPlayPacket(t, conn, protocol.PlayPacketIDMerchantOffers))
 	if len(before) != 1 || before[0].buy.count != 10 {
 		t.Fatalf("无村庄英雄时报价包购买项 = %+v, want count=10", before)
 	}
@@ -291,7 +292,7 @@ func TestMerchantOffersHeroChangeResends(t *testing.T) {
 	if !instance.merchantStillValid(player, container.merchant) {
 		t.Fatal("窗口应保持有效")
 	}
-	after := decodeMerchantOffersPacket(t, expectPlayPacket(t, conn, protocol.PlayPacketIDMerchantOffers))
+	after, _, _ := decodeMerchantOffersPacket(t, expectPlayPacket(t, conn, protocol.PlayPacketIDMerchantOffers))
 	if len(after) != 1 || after[0].buy.count != 7 {
 		t.Fatalf("获得村庄英雄后报价包购买项 = %+v, want count=7", after)
 	}
@@ -321,7 +322,7 @@ func TestMerchantOffersAfterTradeReflectUsesAndDemand(t *testing.T) {
 	}
 	container, villager := openMerchantTestWindow(t, instance, player, []merchantOffer{offer})
 
-	before := decodeMerchantOffersPacket(t, expectPlayPacket(t, conn, protocol.PlayPacketIDMerchantOffers))
+	before, _, _ := decodeMerchantOffersPacket(t, expectPlayPacket(t, conn, protocol.PlayPacketIDMerchantOffers))
 	if len(before) != 1 || before[0].buy.count != 15 || before[0].uses != 0 || before[0].demand != 1 {
 		t.Fatalf("打开窗口时的报价 = %+v, want buy=15 uses=0 demand=1", before)
 	}
@@ -340,7 +341,7 @@ func TestMerchantOffersAfterTradeReflectUsesAndDemand(t *testing.T) {
 		t.Fatalf("交易后输入槽 = %+v, want empty", working[merchantInputSlotA])
 	}
 
-	after := decodeMerchantOffersPacket(t, expectPlayPacket(t, conn, protocol.PlayPacketIDMerchantOffers))
+	after, _, _ := decodeMerchantOffersPacket(t, expectPlayPacket(t, conn, protocol.PlayPacketIDMerchantOffers))
 	if len(after) != 1 {
 		t.Fatalf("报价包数量 = %d, want 1", len(after))
 	}

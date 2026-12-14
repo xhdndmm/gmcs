@@ -186,7 +186,7 @@ func TestF36TradeWanderingTraderIgnoresHeroOfTheVillage(t *testing.T) {
 		t.Fatalf("流浪商人窗口 heroLevel = %d, want 0", heroLevel)
 	}
 
-	offers := decodeMerchantOffersPacket(t, expectPlayPacket(t, conn, protocol.PlayPacketIDMerchantOffers))
+	offers, _, _ := decodeMerchantOffersPacket(t, expectPlayPacket(t, conn, protocol.PlayPacketIDMerchantOffers))
 	if len(offers) != 1 || offers[0].buy.count != 10 {
 		t.Fatalf("流浪商人报价包 = %+v, want 1 条基础数量 10", offers)
 	}
