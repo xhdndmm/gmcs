@@ -280,13 +280,16 @@ func prepareFeatureFamilyChunk(t *testing.T, r *Router, family string) (*Generat
 		chunk.SetBlock(8, 70, 8, stone)
 		chunk.SetBlock(8, 64, 8, stone)
 	case family == "minecraft:vegetation_patch":
+		// 洞顶必须落在 vertical_range（5）之内，否则官方 VegetationPatchFeature
+		// 的垂直扫描到不了支撑面（isEmptyBlock(cursor) 为 false）而不放置任何
+		// 方块——这不是“有交互”的基准。
 		for x := chunk.MinX; x < chunk.MinX+16; x++ {
 			for z := chunk.MinZ; z < chunk.MinZ+16; z++ {
-				fill(x, z, 65, 69, air)
-				chunk.SetBlock(x, 70, z, stone)
+				fill(x, z, 65, 68, air)
+				chunk.SetBlock(x, 69, z, stone)
 			}
 		}
-		origin.y = 64
+		origin.y = 65
 	case family == "minecraft:freeze_top_layer":
 		origin.y = 65
 	}

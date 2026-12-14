@@ -256,35 +256,104 @@ func f35FeatSolidStoneChunk() *GeneratedChunk {
 	return chunk
 }
 
-// TestF35FeatOreAirExposureKeepsRandomStream 回归 OreFeature.canPlaceOre：
-// discard_chance_on_air_exposure 只在“确实有空气暴露”时才消费 nextFloat()。
-// 无暴露的矿脉不能因为 discard>0 而多消耗随机数，否则同一区块后续矿脉错位。
-func TestF35FeatOreAirExposureKeepsRandomStream(t *testing.T) {
-	router := mustRouter(t, 4321)
-	run := func(firstDiscard float32) []featureWrite {
-		chunk := f35FeatSolidStoneChunk()
-		writes := make([]featureWrite, 0, 512)
-		chunk.capture = &writes
-		world := router.newFeatureWorld(chunk)
-		random := newLegacyRandom(777)
-		router.placeOre(world, random, f35FeatOreTestConfig(firstDiscard), 8, 20, 8)
-		router.placeOre(world, random, f35FeatOreTestConfig(0), 8, 40, 8)
-		return writes
+// TestF35FeatOreTargetPlaceAllowed 逐条对齐 1.21.11 OreFeature.canPlaceOre
+// （反编译 eys.a(eoh, Function, bgr, fak, fak$a, is$a) 及其两个重载）：
+//
+//	discard <= 0  → 直接允许，不消耗随机数
+//	discard >= 1  → 只有当前位置不是空气才允许，不消耗随机数
+//	0 < discard < 1 → **无条件**消耗一次 nextFloat；抽到的值 >= discard 时允许，
+//	                  否则只在当前位置不是空气时允许
+//
+// 旧实现按“六邻域是否有空气”决定是否抽随机数，并且用邻域暴露代替方块自身
+// 是否为空气，导致 ore_coal_buried / ore_gold_buried / ore_diamond_* /
+// ore_lapis_buried 的随机流从矿脉中间开始错位。
+func TestF35FeatOreTargetPlaceAllowed(t *testing.T) {
+	stone := SurfaceBlock{Name: "minecraft:stone"}
+	air := SurfaceBlock{Name: "minecraft:air"}
+	caveAir := SurfaceBlock{Name: "minecraft:cave_air"}
+	water := SurfaceBlock{Name: "minecraft:water"}
+	draw := func(seed int64) *legacyRandom { return newFeatureRandom(seed) }
+	peekFloat := func(seed int64) float32 { return draw(seed).nextFloat() }
+
+	cases := []struct {
+		name    string
+		discard float32
+		current SurfaceBlock
+		want    bool
+		consume bool
+	}{
+		{name: "discard=0 stone", discard: 0, current: stone, want: true},
+		{name: "discard=0 air", discard: 0, current: air, want: true},
+		{name: "discard=1 stone", discard: 1, current: stone, want: true},
+		{name: "discard=1 air", discard: 1, current: air, want: false},
+		{name: "discard=1 cave_air", discard: 1, current: caveAir, want: false},
+		{name: "discard=1 water", discard: 1, current: water, want: true},
 	}
-	baseline := run(0)
-	withDiscard := run(0.5)
-	if len(baseline) != len(withDiscard) {
-		t.Fatalf("无空气暴露时 discard 改变了写入数量：%d vs %d", len(baseline), len(withDiscard))
+	for _, tc := range cases {
+		random := draw(4242)
+		got := oreTargetPlaceAllowed(random, tc.discard, tc.current)
+		if got != tc.want {
+			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
+		}
 	}
-	for i := range baseline {
-		if !reflect.DeepEqual(baseline[i], withDiscard[i]) {
-			t.Fatalf("第 %d 次写入不同：%+v vs %+v", i, baseline[i], withDiscard[i])
+
+	// 0 < discard < 1：无论当前方块是什么都消耗一次 nextFloat。
+	for _, current := range []SurfaceBlock{stone, air, water} {
+		seed := int64(9091)
+		// allowed = (nextFloat() >= discard) || !current.isAir()
+		expected := peekFloat(seed) >= 0.5 || !current.IsAir()
+		random := draw(seed)
+		got := oreTargetPlaceAllowed(random, 0.5, current)
+		if got != expected {
+			t.Fatalf("discard=0.5 current=%s: got %v want %v", current.Name, got, expected)
+		}
+		// 消耗进度必须与“恰好一次 nextFloat”一致。
+		reference := draw(seed)
+		reference.nextFloat()
+		if *random.xoroshiro != *reference.xoroshiro {
+			t.Fatalf("discard=0.5 current=%s 未按官方语义消耗一次 nextFloat", current.Name)
+		}
+	}
+
+	// discard >= 1 与 discard <= 0 都不应消耗随机数。
+	for _, discard := range []float32{0, 1} {
+		random := draw(777)
+		oreTargetPlaceAllowed(random, discard, stone)
+		reference := draw(777)
+		if *random.xoroshiro != *reference.xoroshiro {
+			t.Fatalf("discard=%v 不应消耗随机数", discard)
 		}
 	}
 }
 
-// TestF35FeatOreDiscardOnAirExposure 校验 discard=1 时暴露的矿石被丢弃，
-// discard=0 时正常放置。
+// TestF35FeatOreDiscardKeepsSolidVein 确认 discard=0.5/1 在实心石头里不会
+// 丢弃任何矿脉方块（官方语义：空气才可能被丢弃）。
+func TestF35FeatOreDiscardKeepsSolidVein(t *testing.T) {
+	router := mustRouter(t, 4321)
+	run := func(discard float32) []featureWrite {
+		chunk := f35FeatSolidStoneChunk()
+		writes := make([]featureWrite, 0, 512)
+		chunk.capture = &writes
+		world := router.newFeatureWorld(chunk)
+		router.placeOre(world, newLegacyRandom(777), f35FeatOreTestConfig(discard), 8, 20, 8)
+		return writes
+	}
+	baseline := run(0)
+	for _, discard := range []float32{0.5, 1} {
+		writes := run(discard)
+		if len(writes) != len(baseline) {
+			t.Fatalf("discard=%v 在实心石头里改变了写入数量：%d vs %d", discard, len(writes), len(baseline))
+		}
+		for i := range baseline {
+			if !reflect.DeepEqual(baseline[i], writes[i]) {
+				t.Fatalf("discard=%v 第 %d 次写入不同：%+v vs %+v", discard, i, baseline[i], writes[i])
+			}
+		}
+	}
+}
+
+// TestF35FeatOreDiscardOnAirExposure 校验 discard 只丢弃“矿脉位置本身是空气”
+// 的方块：全空气地形里 discard=1 一个都不放，实心石头那一格保留。
 func TestF35FeatOreDiscardOnAirExposure(t *testing.T) {
 	router := mustRouter(t, 4321)
 	build := func() *GeneratedChunk {
@@ -314,8 +383,8 @@ func TestF35FeatOreDiscardOnAirExposure(t *testing.T) {
 	if got := count(0); got == 0 {
 		t.Fatal("discard=0 时暴露的矿石应被放置")
 	}
-	if got := count(1); got != 0 {
-		t.Fatalf("discard=1 时暴露的矿石应全部丢弃，got %d", got)
+	if got := count(1); got != 1 {
+		t.Fatalf("discard=1 时只应保留矿脉位置本身不是空气的方块，got %d", got)
 	}
 }
 

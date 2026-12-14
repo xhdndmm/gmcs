@@ -75,7 +75,7 @@ dist/vancmp-128x128/no-structures/
 区块比例 =0：0
 ```
 
-### 按区域
+#### 按区域
 
 | 区域 | 区块 | 不匹配 | 比例 |
 | --- | ---: | ---: | ---: |
@@ -98,7 +98,7 @@ dist/vancmp-128x128/no-structures/
 
 `r.3.2` 明显高于其他区域，包含大量结构/地物差异。
 
-### 最严重区块
+#### 最严重区块
 
 | 区块 | 不匹配 | 比例 |
 | --- | ---: | ---: |
@@ -113,7 +113,7 @@ dist/vancmp-128x128/no-structures/
 | 17,103 | 11,030 | 11.220% |
 | 107,105 | 11,024 | 11.214% |
 
-### 差异分类
+#### 差异分类
 
 | 类别 | 不匹配方块 |
 | --- | ---: |
@@ -163,7 +163,7 @@ dist/vancmp-128x128/no-structures/
 绝对比例：0.2717531%
 ```
 
-### 按区域
+#### 按区域
 
 | 区域 | 不匹配 | 比例 |
 | --- | ---: | ---: |
@@ -184,7 +184,7 @@ dist/vancmp-128x128/no-structures/
 | r.3.2 | 2,009,805 | 1.9966% |
 | r.3.3 | 1,580,922 | 1.5705% |
 
-### 差异分类
+#### 差异分类
 
 | 类别 | 不匹配方块 |
 | --- | ---: |
@@ -291,3 +291,148 @@ x	y	z	official_block	gmcs_block
   3. 树木跨区块写入顺序；
   4. 结构起点、模板与 jigsaw 展开；
   5. 含水层/水体与流体状态。
+
+## 8. 2026-12-14 残差收敛（本批修复）
+
+本批只依据反编译源码（`/tmp-decomp`，1.21.11 CFR 输出）逐条对齐，没有重跑
+128×128 全量对比（全量窗口耗时过长）。下面两组数字都是**局部窗口**的
+`tools/vancmp` 重跑结果，修改前后使用同一参考区域、同一种子：
+
+### 8.1 `OreFeature` 的 `discard_chance_on_air_exposure`（反编译 `eys`）
+
+官方 `OreFeature.canPlaceOre`：
+
+```java
+if (!target.test(state)) return false;
+if (discard <= 0)         return true;              // 不消耗随机数
+if (discard >= 1)         return !state.isAir();    // 不消耗随机数
+if (random.nextFloat() >= discard) return true;     // 无条件先抽一次
+return !state.isAir();
+```
+
+即：`0 < discard < 1` 时**每个命中目标谓词的方块都会消耗一次 `nextFloat`**，
+与“六邻域是否有空气”无关；空气判定看的是该方块自身（air / cave_air /
+void_air）。旧实现按 `HasAirExposure(x,y,z)` 决定是否抽随机数，导致
+`ore_coal_buried`（0.5）、`ore_gold_buried`（0.5）、`ore_diamond_small/
+medium/large/buried`（0.5/0.5/0.7/1.0）、`ore_lapis_buried`（1.0）的随机流
+从矿脉中间开始错位。
+
+窗口 A：区块 `0..7 × 0..7`（64 区块，6,291,456 方块），`r.0.0.mca`：
+
+| 方块 | 修复前 | 修复后 |
+| --- | ---: | ---: |
+| `coal_ore` + `deepslate_coal_ore` | 2,368 | **606** |
+| `gold_ore` + `deepslate_gold_ore` | 1,921 | **148** |
+| `diamond_ore` + `deepslate_diamond_ore` | 911 | **75** |
+| `lapis_ore` + `deepslate_lapis_ore` | 182 | **106** |
+| `iron_ore` + `deepslate_iron_ore` | 374 | 373 |
+| `copper_ore` + `deepslate_copper_ore` | 559 | 547 |
+| `redstone_ore` + `deepslate_redstone_ore` | 62 | 62 |
+
+`discard=0` 的铁/铜/红石不受影响，残差仍在，说明它们还有独立原因（后续再查）。
+
+回归测试：`TestF35FeatOreTargetPlaceAllowed`（逐条对照上表语义与随机消耗）、
+`TestF35FeatOreDiscardKeepsSolidVein`、`TestF35FeatOreDiscardOnAirExposure`。
+
+### 8.2 `VegetationPatchFeature` 的列扫描与随机消耗（反编译 `ezm`）
+
+官方 `placeGroundPatch` 的顺序是
+
+```text
+四角直接跳过（不抽随机数）
+边但不是角：只有 extra_edge_column_chance != 0 才抽一次 nextFloat
+垂直扫描 → isEmptyBlock(cursor) 且支撑面 isFaceSturdy
+→ depth.sample → extra_bottom_block_chance 的 nextFloat
+→ placeGround（先 ground_state.sample 再判定 replaceable，逐层）
+```
+
+旧实现把 `replaceable` 判定提到了 `depth.sample` 之前，并把
+`extra_edge_column_chance == 0` 也当成需要抽随机数，导致苔藓/植被 patch
+在整片洞穴内错位（表现为 `deepslate -> moss_block` 大量“多出”）。
+
+窗口 B：区块 `24..27 × 24..27`（16 区块，1,572,864 方块），`r.0.0.mca`：
+
+| 方块 | 修复前 | 修复后 |
+| --- | ---: | ---: |
+| `moss_block` + `moss_carpet` | 1,148 | **596** |
+| `short_grass`（含 patch/植被） | 252 | 308 |
+| 杜鹃/洞穴藤蔓/孢子花 | 169 | 161 |
+
+`short_grass` 略升是因为苔藓地面本身变了（植被跟随地面），不是新增回归。
+
+### 8.3 `SeagrassFeature` 的 `nextDouble` 顺序（反编译 `ezd`）
+
+官方在“该列是水”之后**先**抽 `nextDouble` 判高海草，再做
+`canSurvive`/支撑面判定；旧实现把支撑面判定放在概率抽样之前。已按官方顺序
+改写，并用 `getFluidState().is(WaterFluidTags)`（含 waterlogged、气泡柱）
+代替 `Name == "water"`。窗口 A 的海草/海带残差没有可测变化
+（1,797 / 799 未变），说明海草残差的主因在别处（跨区块群系/区域合并），
+本项只是语义对齐。
+
+### 8.4 仍未解决（按窗口 A/B 观测）
+
+- `discard=0` 的矿石（铁 373、铜 547、红石 62）仍有定位误差；
+- 海草/海带（1,797 / 799）位置偏差；
+- 苔藓 patch 仍有约一半残差（596）；
+- 滴水石簇、树木、试炼密室（`tuff_bricks`）本批未动。
+
+> 注意：128×128 全量对比基线仍是第 3、4 节的数字（commit `fbd0f31`）。
+> 本批改动尚未在全量窗口复测，因此**不能**据此宣称全量比例已经下降；
+> 只能引用上面两个局部窗口的前后对比。
+
+### 8.5 结构群系判定的采样高度（2026-12-14）
+
+原版 `Structure.isValidBiome` 在**生成点**（`GenerationStub.position`）上调用
+`getNoiseBiome`，因此带绝对 `start_height` 的地下结构，群系采样 y 就是
+`start_height` 本身。gmcs 的 `biomeAllowed` 之前在固定 `y=64` 采群系，导致
+只存在于深暗之域（`deep_dark`）的 `ancient_city`
+（`#has_structure/ancient_city = {deep_dark}`）**永远被判定为群系不允许**，
+整座远古城市缺失。
+
+已改为按 `start_height` 采样（`biomeSampleY`）；地表投影结构（村庄/前哨站）
+仍用 y=64，避免为每个候选多生成一次地形高度图。回归测试
+`TestStructureBiomeSampleUsesStartHeight`。
+
+实测（r.3.2，区块 96..127 × 64..95，1,024 区块）：
+
+| 指标 | 修复前 | 修复后 |
+| --- | ---: | ---: |
+| 区域总不匹配 | 2,312,425（2.297%） | 2,261,935（2.247%） |
+| `air -> deepslate` | 616,247 | 606,221 |
+| 远古城市方块（256 区块窗口内 `deepslate_bricks/tiles`+`reinforced_deepslate`） | 0 | 11,884（官方 12,099） |
+
+结论：远古城市现在**会生成**了，数量接近官方，但**逐方块仍未对齐**——整座
+城市比官方整体高 1 格（官方 y -51..-22，gmcs -50..-21），且 jigsaw 片段
+布局（模板选择/旋转/`ancient_city_*_degradation` 处理器）不同，城市方块只有
+约 32% 重合。要真正消掉这块残差（本区域约占 27% 的 `air -> deepslate` +
+`sculk` 互换）必须逐片段对齐 jigsaw 展开顺序与处理器，属于独立任务。
+
+### 8.6 本批残差定位结论（2026-12-14，未修复项的成因）
+
+用 4 个 8×8 区块窗口（r.0.0/r.1.1/r.2.2/r.3.2 各一）采样当前残差结构，得到
+下一步的因果链，记录以免重复排查：
+
+1. **`X -> tuff` / `X -> andesite|granite|diorite` 是下游现象，不是 tuff/安山岩
+   本身错**。窗口 r.1.1 里 `clay -> tuff` 975、`gravel -> tuff` 281、
+   `deepslate_iron_ore -> tuff`、`smooth_basalt -> tuff` 等，全部是“官方后放的
+   clay/铁/平滑玄武岩盖掉了 tuff，而 gmcs 没盖”。tuff/安山岩/花岗岩/闪长岩
+   总量与官方只差 1%~3%（窗口 r.1.1：tuff 68,346 vs 70,332、clay 42,757 vs
+   44,948），所以它们是**位置相位差**，不是数量或目标标签错。
+   已验证目标标签本身正确：`base_stone_overworld` 含 tuff/deepslate、不含
+   gravel/clay/dirt；`stone_ore_replaceables`/`deepslate_ore_replaceables`
+   都对（见 `internal/registry` 的 tag 单测口径）。
+2. **`count` 为常量的矿石没有可变随机消耗**，因此同一区块内矿脉序列只可能被
+   `discard` 分支的可变 `nextFloat` 次数打乱——而它的次数取决于矿脉经过的
+   方块是否命中目标谓词，即取决于**前面 8 个团块（dirt/gravel/granite/diorite/
+   andesite/tuff）的形状**。本批修复后 coal/gold/diamond 残差已降到原来的
+   1/4~1/12，剩余部分与这些大团块（size 64）的相位差耦合。
+3. **`-region-features=false` 会让矿石残差放大 7 倍**（窗口 r.1.1：11,337 →
+   81,016），说明 3×3 跨区块地物合并整体方向正确；剩余差异不是“漏写邻区块”。
+   跨区块写入的**先后顺序**（官方按区块生成顺序、gmcs 按区域重放）仍是
+   未对齐项，对大团块（半径 13 格，频繁跨区块）影响最大。
+4. 远古城市：整体比官方高 1 格（官方 y −51..−22，gmcs −50..−21），且
+   jigsaw 片段布局只有约 32% 重合。怀疑 `start_jigsaw_name` 锚定的 ground
+   level 少 1，但缺少 `JigsawPlacement` 反编译对照，本轮未改。
+
+> 结论：矿石/团块这一大类的下一步不是继续改 `OreFeature`，而是对齐
+> 跨区块地物写入顺序（区域合并）与大团块的生成顺序语义。

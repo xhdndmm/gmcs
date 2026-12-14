@@ -204,10 +204,17 @@ func lakeBlockInTag(block SurfaceBlock, tag string) bool {
 }
 
 func (r *Router) placeSeagrass(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration seagrassConfiguration, x, y, z int) {
-	// SeagrassFeature.place：先无条件消费四次 nextInt(8) 得到 x/z 偏移
-	// （x 两次、z 两次），再在偏移列重新取 OCEAN_FLOOR 高度。概率使用
-	// nextDouble（不是 nextFloat），否则一次调用只消费一个随机数，后续
-	// 地物的随机流会整体错位。
+	// SeagrassFeature.place（1.21.11 反编译 ezd）：
+	//
+	//	dx = nextInt(8) - nextInt(8); dz = nextInt(8) - nextInt(8);
+	//	y  = getHeight(OCEAN_FLOOR, x+dx, z+dz);
+	//	if (!getBlockState(pos).fluidIs(WATER)) return false;   // 不消耗随机数
+	//	tall = nextDouble() < probability;                       // 无条件先消耗！
+	//	if (state.canSurvive(...)) { ... }
+	//
+	// 概率抽必须在 canSurvive/支撑面判定**之前**。此前把支撑面检查放在
+	// nextDouble 前面，支撑失败时少消耗一次 nextDouble，同一区块后续所有
+	// 海草位置从该次开始整体错位（水面/海床上的海草大面积位置不一致）。
 	px := x + random.nextIntBounded(8) - random.nextIntBounded(8)
 	pz := z + random.nextIntBounded(8) - random.nextIntBounded(8)
 	if world == nil {
@@ -217,9 +224,10 @@ func (r *Router) placeSeagrass(chunk *GeneratedChunk, world *featureWorld, rando
 		return
 	}
 	py := world.OceanFloorHeight(px, pz) + 1
-	if world.BlockAt(px, py, pz).Name != "minecraft:water" {
+	if !hasWaterFluid(world.BlockAt(px, py, pz)) {
 		return
 	}
+	tall := random.nextDouble() < float64(configuration.probability)
 	below := world.BlockAt(px, py-1, pz)
 	if below.IsAir() || below.HasFluid() || below.Name == "minecraft:magma_block" {
 		return
@@ -231,9 +239,8 @@ func (r *Router) placeSeagrass(chunk *GeneratedChunk, world *featureWorld, rando
 		// 不是有效支撑，否则同一次 count 会在植物上叠出海草。
 		return
 	}
-	tall := random.nextDouble() < float64(configuration.probability)
 	if tall {
-		if world.BlockAt(px, py+1, pz).Name != "minecraft:water" {
+		if !hasWaterFluid(world.BlockAt(px, py+1, pz)) {
 			return
 		}
 		world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:tall_seagrass", Properties: map[string]string{"half": "lower"}})
@@ -241,6 +248,15 @@ func (r *Router) placeSeagrass(chunk *GeneratedChunk, world *featureWorld, rando
 		return
 	}
 	world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:seagrass"})
+}
+
+// hasWaterFluid 对应 BlockState.getFluidState().is(FluidTags.WATER)：
+// 水本身、水浸润（waterlogged）方块以及气泡柱等水体方块都算。
+func hasWaterFluid(block SurfaceBlock) bool {
+	if block.Name == "minecraft:water" || block.Name == "minecraft:bubble_column" {
+		return true
+	}
+	return block.Properties["waterlogged"] == "true"
 }
 func (r *Router) placeSpring(chunk *GeneratedChunk, spring springConfiguration, x, y, z int) {
 	if !chunk.InRange(x, y, z) {

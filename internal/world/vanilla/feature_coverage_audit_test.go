@@ -55,7 +55,7 @@ type featureCoverageEntry struct {
 	note     string
 }
 
-// docs/TODO.md §1.2 当前记录的口径：[x] 172 / [~] 32 / [ ] 0。
+// docs/TODO_ARCHIVE.md §1.2 当前记录的口径：[x] 172 / [~] 32 / [ ] 0。
 // 本审计把 executed 收紧到“有单地物或逐方块参考”，因此三个数字必然与
 // docs 不同；对账结果只写进测试日志，docs 不在本任务的修改范围内。
 const (

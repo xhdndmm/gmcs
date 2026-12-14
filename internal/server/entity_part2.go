@@ -3838,8 +3838,8 @@ func (s *Server) damagePlayerWithMessage(player *session, amount float32, source
 	if !applied {
 		return false
 	}
-	// 本批功能要求受伤时肩乘鹦鹉下肩（原版只在死亡/落水/下落/飞行/睡眠/
-	// 细雪时下肩；伤害路径的额外触发见 docs/FEATURE_PLAN_50.md 第 6 项）。
+	// 受伤时肩乘鹦鹉下肩。原版只在死亡/落水/下落/飞行/睡眠/细雪时下肩，
+	// 这里的伤害触发是 gmcs 的扩展行为，属于已知差异。
 	s.dismountShoulderParrots(player)
 	// 记录伤害来源供驯服狼/盟友 AI 保护主人；环境伤害的 sourceMobID 为 0。
 	if sourceMobID != 0 && sourceMobID != player.entityID {

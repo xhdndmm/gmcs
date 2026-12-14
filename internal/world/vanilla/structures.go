@@ -469,7 +469,7 @@ func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource, ski
 				if start == nil {
 					continue
 				}
-				structureName, definition, ok := runtime.selectStartStructure(r.seed, setIndex, originX, originZ, biomes)
+				structureName, definition, ok := runtime.selectStartStructure(r.seed, setIndex, originX, originZ, biomes, r)
 				if !ok {
 					continue
 				}
@@ -621,7 +621,7 @@ func (r *structureRuntime) SetStructureCacheDir(dir string) {
 }
 
 func (r *structureRuntime) selectStartStructure(seed int64, setIndex, originX, originZ int,
-	biomes *BiomeSource) (string, structureDefinition, bool) {
+	biomes *BiomeSource, router *Router) (string, structureDefinition, bool) {
 	set := r.sets[setIndex]
 	cellX, cellZ := originX, originZ
 	if set.Spacing > 0 {
@@ -636,7 +636,7 @@ func (r *structureRuntime) selectStartStructure(seed int64, setIndex, originX, o
 		choice := remaining[index].Name
 		remaining = append(remaining[:index], remaining[index+1:]...)
 		def, ok := r.defs[choice]
-		if ok && r.biomeAllowed(def, biomes, originX*16+8, originZ*16+8) {
+		if ok && r.biomeAllowed(def, biomes, originX*16+8, r.biomeSampleY(router, def, originX, originZ), originZ*16+8) {
 			return choice, def, true
 		}
 	}
@@ -653,7 +653,7 @@ func (r *structureRuntime) buildStart(seed int64, setIndex, originX, originZ int
 	// 原版 Structure.GenerationContext.makeRandom 用 new WorldgenRandom(
 	// new LegacyRandomSource(0L))，再 setLargeFeatureSeed(worldSeed, chunkX,
 	// chunkZ)；set.Salt 只参与结构起点网格的哈希，不能再次混入这里。
-	_, def, ok := r.selectStartStructure(seed, setIndex, originX, originZ, biomes)
+	_, def, ok := r.selectStartStructure(seed, setIndex, originX, originZ, biomes, router)
 	if !ok {
 		return nil
 	}
@@ -1528,11 +1528,33 @@ func (r *structureRuntime) worldgenSurfaceHeight(router *Router, x, z int) int {
 	return heights[(z&15)*16+(x&15)]
 }
 
-func (r *structureRuntime) biomeAllowed(def structureDefinition, biomes *BiomeSource, x, z int) bool {
+// biomeSampleY 返回结构群系判定使用的采样 y。
+//
+// 原版 Structure.isValidBiome 是在**生成点（GenerationStub.position）**上取
+// getNoiseBiome：对带绝对/均匀 start_height 的地下结构（远古城市 -27、
+// 试炼密室 -40..-20、堡垒 33），采样 y 就是 start_height 本身，而不是
+// y=64。此前一律在 y=64 采群系，导致只存在于深暗之域的地物结构
+// （ancient_city 的 #has_structure/ancient_city = deep_dark）永远被判定
+// 为“群系不允许”，整座远古城市及其深层洞穴完全缺失。
+//
+// 地表投影结构（村庄/前哨站等 project_start_to_heightmap）保持旧的 y=64：
+// 它们的群系候选都是地表群系，且这里不额外生成地形高度图，避免为每个
+// 被拒绝的候选块多付一次基础地形生成。
+func (r *structureRuntime) biomeSampleY(router *Router, def structureDefinition, originX, originZ int) int {
+	if router == nil || def.ProjectStart != "" {
+		return 64
+	}
+	if height, ok := r.structureStartHeightValue(router, def, originX*16+8, originZ*16+8); ok {
+		return height
+	}
+	return 64
+}
+
+func (r *structureRuntime) biomeAllowed(def structureDefinition, biomes *BiomeSource, x, y, z int) bool {
 	if def.Biomes == "" {
 		return true
 	}
-	name := biomes.BiomeAtBlock(x, 64, z)
+	name := biomes.BiomeAtBlock(x, y, z)
 	for _, entry := range strings.Split(def.Biomes, "|") {
 		if strings.HasPrefix(entry, "#") {
 			id, ok := registry.SyncEntryID("minecraft:worldgen/biome", name)
