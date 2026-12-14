@@ -251,11 +251,15 @@ func EncodeEntityMetadataByte(id int32, index uint8, value byte) []byte {
 	return append(packet, 0xFF) // 元数据数组结束标记
 }
 
-// EntityMetadataBoatPaddleLeftIndex / Right 是船的两个划桨布尔字段
-// （1.21.11 AbstractBoat.defineSynchedData：基类 0–7 后依次注册左右桨）。
+// EntityMetadataBoatPaddleLeftIndex / Right 是船的两个划桨布尔字段。
+// 1.21.11 AbstractBoat 继承 VehicleEntity，0–7 是 Entity 基类字段，之后依次是
+// 8=DATA_ID_HURT（VarInt）、9=DATA_ID_HURTDIR（VarInt）、10=DATA_ID_DAMAGE
+// （Float）、11=DATA_ID_PADDLE_LEFT（Boolean）、12=DATA_ID_PADDLE_RIGHT
+// （Boolean）、13=DATA_ID_BUBBLE_TIME（VarInt）。用 8/9 发送 Boolean 会让
+// 客户端按 VarInt 解码布尔字段，直接报网络协议错误并断开连接。
 const (
-	EntityMetadataBoatPaddleLeftIndex  = 8
-	EntityMetadataBoatPaddleRightIndex = 9
+	EntityMetadataBoatPaddleLeftIndex  = 11
+	EntityMetadataBoatPaddleRightIndex = 12
 )
 
 // EntityMetadataPoseIndex 是 Entity Pose 字段（索引 6，POSE 枚举；

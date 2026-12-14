@@ -301,7 +301,8 @@ func (s *Server) broadcastVehicleAdd(v *vehicle) {
 	}
 }
 
-// paddlePackets 返回船左右桨状态变化的元数据包。
+// paddlePackets 返回船左右桨状态变化的元数据包（索引 11/12 是
+// VehicleEntity 字段之后的 AbstractBoat.DATA_ID_PADDLE_LEFT/RIGHT）。
 func paddlePackets(id int32, left, right bool) [][]byte {
 	return [][]byte{
 		protocol.EncodeEntityMetadataBool(id, protocol.EntityMetadataBoatPaddleLeftIndex, left),

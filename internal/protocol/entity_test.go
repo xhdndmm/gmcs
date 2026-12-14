@@ -676,6 +676,56 @@ func TestEncodeEntityMetadataSkinParts(t *testing.T) {
 	}
 }
 
+// TestBoatPaddleMetadataIndices 校验船左右桨元数据索引与类型。1.21.11
+// AbstractBoat 继承 VehicleEntity：8/9 是 DATA_ID_HURT/HURTDIR（VarInt）、
+// 10 是 DATA_ID_DAMAGE（Float），只有 11/12 是 Boolean 类型的
+// DATA_ID_PADDLE_LEFT/RIGHT；用 8/9 发送 Boolean 会让客户端解码失败。
+func TestBoatPaddleMetadataIndices(t *testing.T) {
+	if EntityMetadataBoatPaddleLeftIndex != 11 || EntityMetadataBoatPaddleRightIndex != 12 {
+		t.Fatalf("船桨元数据索引 = %d/%d, want 11/12",
+			EntityMetadataBoatPaddleLeftIndex, EntityMetadataBoatPaddleRightIndex)
+	}
+	for _, tc := range []struct {
+		name  string
+		index uint8
+		value bool
+	}{
+		{"left", EntityMetadataBoatPaddleLeftIndex, true},
+		{"right", EntityMetadataBoatPaddleRightIndex, false},
+	} {
+		packet := EncodeEntityMetadataBool(34567, tc.index, tc.value)
+		packetID, n, err := DecodeVarInt(packet)
+		if err != nil || packetID != PlayPacketIDEntityMetadata {
+			t.Fatalf("%s: 包 ID = %#x (err=%v)", tc.name, packetID, err)
+		}
+		entityID, n2, err := DecodeVarInt(packet[n:])
+		if err != nil || entityID != 34567 {
+			t.Fatalf("%s: 实体 ID = %d (err=%v)", tc.name, entityID, err)
+		}
+		pos := n + n2
+		if packet[pos] != tc.index {
+			t.Fatalf("%s: 元数据索引 = %d, want %d", tc.name, packet[pos], tc.index)
+		}
+		pos++
+		typeID, n3, err := DecodeVarInt(packet[pos:])
+		if err != nil || typeID != 8 {
+			t.Fatalf("%s: 元数据类型 = %d (err=%v), want 8（boolean）", tc.name, typeID, err)
+		}
+		pos += n3
+		want := byte(0)
+		if tc.value {
+			want = 1
+		}
+		if packet[pos] != want {
+			t.Fatalf("%s: 值 = %d, want %d", tc.name, packet[pos], want)
+		}
+		pos += 2 // 值 + 0xFF 结束标记
+		if pos != len(packet) {
+			t.Fatalf("%s: 尾部多余字节 %d", tc.name, len(packet)-pos)
+		}
+	}
+}
+
 // TestF35MetaEncodeEntityMetadataByteFlags 校验共享 flags（索引 0）与
 // living flags（索引 8）的 byte 元数据编码：类型 0、单字节值、0xFF 终止符。
 func TestF35MetaEncodeEntityMetadataByteFlags(t *testing.T) {
