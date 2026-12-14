@@ -139,11 +139,35 @@ type geodePoint struct {
 	offset  int
 }
 
+// geodeBlockAccess 是晶洞读写所需的方块视图。原版 GeodeFeature 在
+// WorldGenRegion 的 3×3 邻域内读写，中心区块只持有 1/9 视野，必须通过
+// featureWorld 读取邻区地形并记录越界写入；直接调用测试可传入
+// GeneratedChunk。
+type geodeBlockAccess interface {
+	BlockAt(x, y, z int) SurfaceBlock
+	SetBlock(x, y, z int, block SurfaceBlock)
+}
+
 // placeGeodeExact 复刻 1.21.11 GeodeFeature.place（CFR 反编译 eyd）。
 // 随机流顺序取自字节码：size → 层阈值 → 裂纹阈值 nextDouble →
 // 裂纹 nextFloat → 外壁点采样 → 裂纹方向；此前把阈值与裂纹抖动放到点采样
 // 之后，会让整座晶洞的随机流错位。
 func (r *Router) placeGeodeExact(chunk *GeneratedChunk, random *legacyRandom, cfg geodeConfiguration, x, y, z int) {
+	r.placeGeodeExactWithView(chunk, chunk, random, cfg, x, y, z)
+}
+
+// placeGeodeExactInWorld 是地物执行路径使用的版本：读写都经过 3×3 的
+// featureWorld，避免中心区块外的采样点被误判为空气导致整座晶洞放弃，
+// 并让跨区块的晶洞部分记录到 capture 供邻区块合并。
+func (r *Router) placeGeodeExactInWorld(world *featureWorld, chunk *GeneratedChunk, random *legacyRandom, cfg geodeConfiguration, x, y, z int) {
+	if world == nil {
+		r.placeGeodeExact(chunk, random, cfg, x, y, z)
+		return
+	}
+	r.placeGeodeExactWithView(chunk, world, random, cfg, x, y, z)
+}
+
+func (r *Router) placeGeodeExactWithView(chunk *GeneratedChunk, view geodeBlockAccess, random *legacyRandom, cfg geodeConfiguration, x, y, z int) {
 	// 原版 GeodeFeature 使用独立的 LegacyRandomSource 构造 -4..0 的 NormalNoise。
 	noiseRandom := newLegacyRandom(r.seed)
 	noise := NewNormalNoiseLegacySource(noiseRandom, -4, []float64{1})
@@ -171,7 +195,7 @@ func (r *Router) placeGeodeExact(chunk *GeneratedChunk, random *legacyRandom, cf
 		px := x + cfg.outerDistance.sample(random)
 		py := y + cfg.outerDistance.sample(random)
 		pz := z + cfg.outerDistance.sample(random)
-		block := chunk.BlockAt(px, py, pz)
+		block := view.BlockAt(px, py, pz)
 		if block.IsAir() || geodeTagMatches(cfg.invalid, block) {
 			invalid++
 			if invalid > cfg.invalidLimit {
@@ -203,9 +227,6 @@ func (r *Router) placeGeodeExact(chunk *GeneratedChunk, random *legacyRandom, cf
 	for pz := z + cfg.minOffset; pz <= z+cfg.maxOffset; pz++ {
 		for py := y + cfg.minOffset; py <= y+cfg.maxOffset; py++ {
 			for px := x + cfg.minOffset; px <= x+cfg.maxOffset; px++ {
-				if !chunk.InRange(px, py, pz) {
-					continue
-				}
 				noiseValue := noise.Value(float64(px), float64(py), float64(pz)) * cfg.noiseScale
 				distance, crackDistance := 0.0, 0.0
 				for _, point := range points {
@@ -220,22 +241,19 @@ func (r *Router) placeGeodeExact(chunk *GeneratedChunk, random *legacyRandom, cf
 				if crack && crackDistance >= crackThreshold && distance < fillingThreshold {
 					// 原版裂纹先把中心格清成空气（仍受 features_cannot_replace 限制），
 					// 再把六个相邻液体格重置成自身流体方块，避免裂纹边缘留下流动液面。
-					r.geodeSetBlock(chunk, cfg, px, py, pz, SurfaceBlock{Name: "minecraft:air"})
+					r.geodeSetBlock(view, cfg, px, py, pz, SurfaceBlock{Name: "minecraft:air"})
 					for _, direction := range [][3]int{{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}} {
 						nx, ny, nz := px+direction[0], py+direction[1], pz+direction[2]
-						if !chunk.InRange(nx, ny, nz) {
-							continue
-						}
-						block := chunk.BlockAt(nx, ny, nz)
+						block := view.BlockAt(nx, ny, nz)
 						if block.Name == "minecraft:water" || block.Name == "minecraft:lava" {
-							chunk.SetBlock(nx, ny, nz, block)
+							view.SetBlock(nx, ny, nz, block)
 						}
 					}
 					continue
 				}
 				switch {
 				case distance >= fillingThreshold:
-					r.geodeSetBlock(chunk, cfg, px, py, pz, cfg.filling.sample(random))
+					r.geodeSetBlock(view, cfg, px, py, pz, cfg.filling.sample(random))
 				case distance >= innerThreshold:
 					// 原版内层用 nextFloat() 比较两个概率；nextDouble 会多消费一次
 					// nextInt 并把后续状态 provider/摆放的随机流整体错位。
@@ -244,14 +262,14 @@ func (r *Router) placeGeodeExact(chunk *GeneratedChunk, random *legacyRandom, cf
 					if alternate {
 						state = cfg.alternate
 					}
-					r.geodeSetBlock(chunk, cfg, px, py, pz, state.sample(random))
+					r.geodeSetBlock(view, cfg, px, py, pz, state.sample(random))
 					if (!cfg.requireAlternate || alternate) && random.nextFloat() < float32(cfg.placementChance) {
 						placementCandidates = append(placementCandidates, geodePoint{x: px, y: py, z: pz})
 					}
 				case distance >= middleThreshold:
-					r.geodeSetBlock(chunk, cfg, px, py, pz, cfg.middle.sample(random))
+					r.geodeSetBlock(view, cfg, px, py, pz, cfg.middle.sample(random))
 				default:
-					r.geodeSetBlock(chunk, cfg, px, py, pz, cfg.outer.sample(random))
+					r.geodeSetBlock(view, cfg, px, py, pz, cfg.outer.sample(random))
 				}
 			}
 		}
@@ -267,7 +285,7 @@ func (r *Router) placeGeodeExact(chunk *GeneratedChunk, random *legacyRandom, cf
 		state := cfg.placements[random.nextIntBounded(len(cfg.placements))]
 		for _, direction := range directions {
 			nx, ny, nz := point.x+direction[0], point.y+direction[1], point.z+direction[2]
-			neighbor := chunk.BlockAt(nx, ny, nz)
+			neighbor := view.BlockAt(nx, ny, nz)
 			properties := copyProperties(state.Properties)
 			if properties == nil {
 				properties = map[string]string{}
@@ -292,10 +310,8 @@ func (r *Router) placeGeodeExact(chunk *GeneratedChunk, random *legacyRandom, cf
 			if !geodeCanClusterGrow(neighbor) {
 				continue
 			}
-			if chunk.InRange(nx, ny, nz) {
-				state.Properties = properties
-				chunk.SetBlock(nx, ny, nz, state)
-			}
+			state.Properties = properties
+			view.SetBlock(nx, ny, nz, state)
 			break
 		}
 	}
@@ -304,11 +320,11 @@ func (r *Router) placeGeodeExact(chunk *GeneratedChunk, random *legacyRandom, cf
 // geodeSetBlock 等价 Feature.setBlock(level, pos, state, predicate)：只有当前
 // 方块不在 features_cannot_replace 标签内时才写入；状态 provider 的采样在
 // 调用前完成，和原版一样会消费随机数。
-func (r *Router) geodeSetBlock(chunk *GeneratedChunk, cfg geodeConfiguration, x, y, z int, state SurfaceBlock) bool {
-	if geodeTagMatches(cfg.cannotReplace, chunk.BlockAt(x, y, z)) {
+func (r *Router) geodeSetBlock(view geodeBlockAccess, cfg geodeConfiguration, x, y, z int, state SurfaceBlock) bool {
+	if geodeTagMatches(cfg.cannotReplace, view.BlockAt(x, y, z)) {
 		return false
 	}
-	chunk.SetBlock(x, y, z, state)
+	view.SetBlock(x, y, z, state)
 	return true
 }
 

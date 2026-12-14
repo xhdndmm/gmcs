@@ -545,7 +545,7 @@ func (r *Router) placePlacedFeatureAt(chunk *GeneratedChunk, world *featureWorld
 	case placed.fallenTree != nil:
 		r.placeFallenTree(chunk, random, *placed.fallenTree, position.x, position.y, position.z)
 	case placed.geode != nil:
-		r.placeGeodeExact(chunk, random, *placed.geode, position.x, position.y, position.z)
+		r.placeGeodeExactInWorld(world, chunk, random, *placed.geode, position.x, position.y, position.z)
 	case placed.extra != nil:
 		r.placeExtra(chunk, world, random, *placed.extra, position.x, position.y, position.z)
 	}

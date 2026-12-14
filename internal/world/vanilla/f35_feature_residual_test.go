@@ -404,3 +404,36 @@ func TestF35FeatTreeRejectsBottomBoundary(t *testing.T) {
 		t.Fatalf("世界底部一格不应生成树，got %d 次写入", len(writes))
 	}
 }
+
+// TestF35FeatGeodeUsesRegionWorld 回归晶洞在 WorldGenRegion 内读写：
+// 采样点落在中心区块外时不能把邻区当成空气而放弃整座晶洞，越界写入也
+// 必须记录到 capture 供邻区块合并。
+func TestF35FeatGeodeUsesRegionWorld(t *testing.T) {
+	router := mustRouter(t, 4321)
+	router.SetStructuresEnabled(false)
+	router.SetFeatureAllowFilter(func(name string) bool { return name == "minecraft:amethyst_geode" })
+	countGeode := func(chunk *GeneratedChunk) int {
+		n := 0
+		chunk.ForEachBlock(func(_, _, _ int, block SurfaceBlock) {
+			switch block.Name {
+			case "minecraft:smooth_basalt", "minecraft:calcite", "minecraft:amethyst_block":
+				n++
+			}
+		})
+		return n
+	}
+	center, err := router.GenerateChunk(1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := countGeode(center); n == 0 {
+		t.Fatal("区块 (1,0) 的晶洞被丢弃：中心区块外采样点被当成空气")
+	}
+	cross, err := router.GenerateChunk(6, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := countGeode(cross); n == 0 {
+		t.Fatal("区块 (6,1) 未合并邻区 (6,0) 晶洞的越界写入")
+	}
+}

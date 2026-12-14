@@ -137,22 +137,23 @@ func TestF29WorldSculkExtraRareGrowthsProvider(t *testing.T) {
 	}
 }
 
-// f29WorldDripstoneShaftChunk 构造竖井：地板 y=34、空气 y=35..99、
-// 天花板 y=100。origin y=64 到地板正好 30 格、到天花板 36 格，只有
-// floor_to_ceiling_search_range=30 才能先找到地板。
+// f29WorldDripstoneShaftChunk 构造竖井：地板 y=35、空气 y=36..79、
+// 天花板 y=80。原版 Column.scan 的循环是 1..range-1（最多移动 range-1
+// 格），所以 origin y=64 到地板 y=35 距离 29、到天花板 y=80 距离 16：
+// range=30 能找到两侧形成 Range，回退值 18 只能找到天花板、不是 Range。
 func f29WorldDripstoneShaftChunk(router *Router) *GeneratedChunk {
 	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
 	stone := SurfaceBlock{Name: "minecraft:stone"}
 	air := SurfaceBlock{Name: "minecraft:air"}
 	for x := 0; x < 16; x++ {
 		for z := 0; z < 16; z++ {
-			for y := chunk.MinY; y <= 34; y++ {
+			for y := chunk.MinY; y <= 35; y++ {
 				chunk.SetBlock(x, y, z, stone)
 			}
-			for y := 35; y <= 99; y++ {
+			for y := 36; y <= 79; y++ {
 				chunk.SetBlock(x, y, z, air)
 			}
-			chunk.SetBlock(x, 100, z, stone)
+			chunk.SetBlock(x, 80, z, stone)
 		}
 	}
 	return chunk
@@ -179,12 +180,12 @@ func TestF29WorldLargeDripstoneUsesConfiguredSearchRange(t *testing.T) {
 	raw := json.RawMessage(`{"floor_to_ceiling_search_range":30}`)
 	router.placeLargeDripstone(configured, newLegacyRandom(11), raw, 8, 64, 8)
 	if count := f29WorldDripstoneBlockCount(configured); count == 0 {
-		t.Fatal("search_range=30 时没有找到 30 格外的地板")
+		t.Fatal("search_range=30 时没有找到地板/天花板组成的大滴水石柱")
 	}
-	fallback := f29WorldDripstoneShaftChunk(router)
-	router.placeLargeDripstone(fallback, newLegacyRandom(11), nil, 8, 64, 8)
-	if count := f29WorldDripstoneBlockCount(fallback); count != 0 {
-		t.Fatalf("无配置回退值 18 时仍写入 %d 个 dripstone_block，期望 0", count)
+	short := f29WorldDripstoneShaftChunk(router)
+	router.placeLargeDripstone(short, newLegacyRandom(11), json.RawMessage(`{"floor_to_ceiling_search_range":18}`), 8, 64, 8)
+	if count := f29WorldDripstoneBlockCount(short); count != 0 {
+		t.Fatalf("search_range=18 时仍写入 %d 个 dripstone_block，期望 0", count)
 	}
 }
 

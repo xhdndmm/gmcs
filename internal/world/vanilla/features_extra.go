@@ -123,11 +123,11 @@ func (r *Router) placeExtra(chunk *GeneratedChunk, world *featureWorld, random *
 	case "minecraft:monster_room":
 		r.placeMonsterRoom(chunk, random, x, y, z)
 	case "minecraft:large_dripstone":
-		r.placeLargeDripstone(chunk, random, feature.config, x, y, z)
+		r.placeLargeDripstoneInWorld(world, chunk, random, feature.config, x, y, z)
 	case "minecraft:dripstone_cluster":
-		r.placeDripstoneCluster(chunk, random, feature.config, x, y, z)
+		r.placeDripstoneClusterInWorld(world, chunk, random, feature.config, x, y, z)
 	case "minecraft:pointed_dripstone":
-		r.placePointedDripstone(chunk, random, feature.config, x, y, z)
+		r.placePointedDripstoneInWorld(world, chunk, random, feature.config, x, y, z)
 	case "minecraft:sculk_patch":
 		r.placeSculkPatch(chunk, random, feature.config, x, y, z)
 	case "minecraft:root_system":

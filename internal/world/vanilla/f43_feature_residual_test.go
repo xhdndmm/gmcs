@@ -256,13 +256,19 @@ func TestF43FeatOreTargetRequiresBlockOrTag(t *testing.T) {
 	}
 }
 
-func TestF43FeatPointedDripstoneSkipsSolidTarget(t *testing.T) {
+func TestF43FeatPointedDripstoneGrowMatchesVanilla(t *testing.T) {
+	// 原版 DripstoneUtils.growPointedDripstone 对目标格直接 setBlock，
+	// 不检查目标是否为实心；放置阶段由上层 placement/height 计算保证
+	// 不会写到实心方块。这里校验与反编译一致的直接写入语义。
 	chunk := NewGeneratedChunk(0, 0, -64, 384)
 	chunk.SetBlock(8, 64, 8, SurfaceBlock{Name: "minecraft:dripstone_block"})
 	chunk.SetBlock(8, 63, 8, SurfaceBlock{Name: "minecraft:stone"})
 	buildPointedDripstoneColumn(chunk, 8, 63, 8, -1, 2)
-	if got := chunk.BlockAt(8, 63, 8).Name; got != "minecraft:stone" {
-		t.Fatalf("指向型滴水石覆盖了实心目标：%s", got)
+	if got := chunk.BlockAt(8, 63, 8); got.Name != "minecraft:pointed_dripstone" || got.Properties["thickness"] != "frustum" {
+		t.Fatalf("(8,63,8) = %+v，期望 frustum 指向型滴水石", got)
+	}
+	if got := chunk.BlockAt(8, 62, 8); got.Name != "minecraft:pointed_dripstone" || got.Properties["thickness"] != "tip" {
+		t.Fatalf("(8,62,8) = %+v，期望 tip 指向型滴水石", got)
 	}
 }
 

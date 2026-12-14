@@ -346,8 +346,17 @@ vancmp 参数：
 - [ ] 跨区块树冠冲突顺序与 region feature 合并顺序对齐原版
 - [ ] `place_on_ground`、`attached_to_leaves`、`alter_ground`、`beehive`、
       `pale_moss`、`creaking_heart` 装饰器逐项对拍
+- [x] **GeodeFeature 精确对齐（2026-12-14）**：改为 3×3 `featureWorld`
+      读写，去掉越界采样点/写入丢失；同一官方 8×8 窗口晶洞相关差异
+      1,625 → 64，单地物过滤下 1,625 → 0。回归
+      `TestF35FeatGeodeUsesRegionWorld`。详见 `VANILLA_DIFF.md §9.1`。
+- [x] **DripstoneCluster / LargeDripstone / PointedDripstone 精确对齐
+      （2026-12-14）**：按反编译重写 Column 扫描、圆嵌入/风偏移、高度函数、
+      湿度池、尖端合并与 pointed 扩散，接入 `featureWorld`；滴水石洞穴
+      16 区块窗口 dripstone 类差异 98 / 1,572,864（均在窗口边界）。
+      详见 `VANILLA_DIFF.md §9.2`。
 - [ ] geode、iceberg、dripstone、sculk patch、root system、monster room、
-      end spike 建立单地物参考
+      end spike 建立单地物参考（iceberg/sculk/root/monster room/end spike 仍待）
 - [x] **矿石 `discard_chance_on_air_exposure` 语义（2026-12-14）**：按反编译
       `eys`/`OreFeature.canPlaceOre` 修正——`0 < discard < 1` 时每个命中目标的
       方块都无条件消耗一次 `nextFloat`，空气判定看方块自身而不是六邻域。局部

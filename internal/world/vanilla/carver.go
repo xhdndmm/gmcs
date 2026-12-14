@@ -45,11 +45,15 @@ type heightAnchor struct {
 }
 
 type floatProvider struct {
-	kind     string
-	minimum  float32
-	maximum  float32
-	plateau  float32
-	constant float32
+	kind         string
+	minimum      float32
+	maximum      float32
+	plateau      float32
+	constant     float32
+	mean         float32
+	deviation    float32
+	minInclusive float32
+	maxInclusive float32
 }
 
 type canyonShape struct {
@@ -265,17 +269,25 @@ func parseFloatProvider(raw json.RawMessage) (floatProvider, error) {
 		MinimumShort float32 `json:"min"`
 		MaximumShort float32 `json:"max"`
 		Plateau      float32 `json:"plateau"`
+		Mean         float32 `json:"mean"`
+		Deviation    float32 `json:"deviation"`
 	}
 	if err := json.Unmarshal(raw, &encoded); err != nil {
 		return floatProvider{}, err
 	}
-	if encoded.Type == "minecraft:trapezoid" {
+	switch encoded.Type {
+	case "minecraft:trapezoid":
 		return floatProvider{kind: encoded.Type, minimum: encoded.MinimumShort, maximum: encoded.MaximumShort, plateau: encoded.Plateau}, nil
-	}
-	if encoded.Type != "minecraft:uniform" {
+	case "minecraft:clamped_normal":
+		return floatProvider{kind: encoded.Type, mean: encoded.Mean, deviation: encoded.Deviation,
+			minInclusive: encoded.MinimumShort, maxInclusive: encoded.MaximumShort}, nil
+	case "minecraft:uniform":
+		return floatProvider{kind: encoded.Type, minimum: encoded.Minimum, maximum: encoded.Maximum}, nil
+	case "minecraft:constant":
+		return floatProvider{kind: encoded.Type, constant: encoded.Mean}, nil
+	default:
 		return floatProvider{}, fmt.Errorf("未知 float provider 类型 %q", encoded.Type)
 	}
-	return floatProvider{kind: encoded.Type, minimum: encoded.Minimum, maximum: encoded.Maximum}, nil
 }
 
 type carvingContext struct {

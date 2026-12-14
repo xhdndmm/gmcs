@@ -363,3 +363,55 @@ y=23 为 stone（密度 -0.00127 被压力判成固体）；`-features=false
 - **海草/海带**：双向约 2k，仍是位置漂移。
 
 本批未修改地物顺序、晶洞与试炼密室实现。
+
+## 9. 2026-12-14 晶洞与滴水石地物精确对齐
+
+两处均按反编译源码重写并改为通过 3×3 `featureWorld`（WorldGenRegion）
+读写邻区地形与记录越界写入；原先的实现在中心区块外返回空气，会误判
+采样点并丢弃整座晶洞，越界部分也不会合并到邻区块。
+
+### 9.1 晶洞（GeodeFeature `eyd`）
+
+- `internal/world/vanilla/geode.go` 的晶洞主体算法、随机流和层阈值保持
+  不变，新增 `placeGeodeExactInWorld`，地物执行路径传入 `featureWorld`；
+  去掉对越界坐标提前 `continue`（否则跳过随机数消费并丢弃跨区块部分）。
+- 回归测试：`TestF35FeatGeodeUsesRegionWorld`（区块 `(1,0)` 晶洞不再被
+  丢弃、`(6,1)` 合并邻区 `(6,0)` 越界写入）；`TestF43FeatGeodeOutOfWorldKeepsRandomStream`
+  继续覆盖越界 y 随机流。
+
+同一官方参考（种子 4321，区块 `0..7 × 0..7`，`structures=false`，其余
+默认地物）：
+
+| 指标 | 修复前 | 修复后 |
+| --- | ---: | ---: |
+| 总差异 | 15,758 / 6,291,456 | 14,085 / 6,291,456 |
+| 晶洞相关方块差异（smooth_basalt/calcite/amethyst/芽） | 1,625 | 64 |
+
+另用只执行 `amethyst_geode` 的 `-feature-filter ... -feature-exact` 对同一
+窗口复测，晶洞相关方块差异从 **1,625 → 0 / 6,291,456**（全量 64 的残差
+来自其他地物在晶洞区域的交互差异）。
+
+### 9.2 滴水石（DripstoneClusterFeature `exq` / LargeDripstoneFeature `eyn` / PointedDripstoneFeature `eyt`）
+
+- 新增 `internal/world/vanilla/dripstone_exact.go`，按反编译实现对拍：
+  `Column.scan` 上下搜索支撑面、`DripstoneUtils` 的支撑面/圆嵌入判定、
+  `getDripstoneHeight`、`buildBaseToTipColumn`/`growPointedDripstone`、
+  `replaceBlocksWithDripstoneBlocks`、大滴水石的风偏移 `WindOffsetter`、
+  滴水石簇的湿池/高度偏差/尖端合并，以及 pointed_dripstone 的概率扩散；
+  配置里的 `FloatProvider` 补充 `clamped_normal` 语义（`nextGaussian` 后
+  clamp）。
+- 地物入口改用 world-aware 版本；旧的单区块 helper 仅保留测试兼容包装。
+- 更新 `testdata/feature_family_golden.txt` 中 `dripstone_cluster/geode/
+  large_dripstone` 摘要；更新旧测试中与反编译不符的假设
+  （`growPointedDripstone` 对目标格直接写入；`floor_to_ceiling_search_range`
+  默认 30，`Column.scan` 循环为 `1..range-1`）。
+
+滴水石洞穴窗口（种子 4321，区块 `204..207 × 0..3`，`structures=false`，
+官方参考经 10 s settle）：
+
+```text
+dripstone_block + pointed_dripstone 差异：98 / 1,572,864
+  chunk (204..206, 0..3)：0
+  chunk (207, 0..3)：98（窗口右边界，受邻区/参考调度影响）
+全方块差异：8,156 / 1,572,864（0.52%，主要为矿石/岩石团相位差与参考 tick）
+```
