@@ -29,78 +29,19 @@
 
 ## 目录
 
-- [性能对比（实测）](#性能对比实测)
 - [快速开始](#快速开始)
 - [配置（gmcs.json）](#配置gmcsjson)
 - [内置命令](#内置命令)
 - [功能概览](#功能概览)
+- [性能对比（实测）](#性能对比实测)
 - [测试](#测试)
-- [文档索引](#文档索引)
+- [数据生成（升级 Minecraft 版本）](#数据生成升级-minecraft-版本)
+- [目录结构](#目录结构)
+- [文档导航](#文档导航)
 - [许可证](#许可证)
 
-## 性能对比（实测）
-
-下面是 **gmcs 与官方 Minecraft 1.21.11 服务端** 在同一台机器、同一批
-`cmd/gmcsload` loopback 客户端下的 40 秒对照。完整参数与可复现步骤见
-[PERFORMANCE.md](PERFORMANCE.md)；这里只放结论，避免在 README 里
-堆叠历史样本。
-
-**测试条件**：Linux amd64，i7-12700F（20 逻辑核），32 GiB 内存；
-全新世界，种子 `12345`，`view_distance=10`、`simulation-distance=10`、
-`max-players=400`、离线模式、创造模式、和平难度、结构开启；官方服务端
-使用 Java 21 与 `-Xms4G -Xmx4G`，gmcs 使用 high 内存模式、`max_mobs=0`。
-客户端每 50 ms 移动一次、随机游走半径 256 格，所有客户端集中在出生点
-附近，属于“同屏”压力场景。官方服务端额外设置 `max-tick-time=-1`，避免
-看门狗在过载时直接退出，以便记录落后量。CPU 为进程区间采样，
-**100% = 1 个逻辑核**；Tick 指标来自 gmcs 内置指标 / 官方 `/tick query`。
-数据采集于 2026-12-12，gmcs 代码基线为提交 `0a1dddd`。这是服务端
-loopback 压测，不是真实客户端渲染、真实公网或长时间 soak 验收。
-
-### 100 名玩家
-
-| 指标 | gmcs | 官方 1.21.11 | 说明 |
-| --- | ---: | ---: | --- |
-| 成功进入世界 | **100 / 100** | 100 / 100 | 客户端 0 错误 |
-| 加入世界 p95 | **2 ms** | 2,525 ms | gmcs 不做登录期同步区块生成 |
-| Tick P50 | **2.08 ms** | 22.6 ms | 官方为最后可用 `/tick` 样本 |
-| Tick P95 | **6.71 ms** | 27.1 ms | 同上 |
-| Tick P99 | **9.94 ms** | 31.8 ms | 同上 |
-| CPU 平均 / 峰值 | **324% / 785%** | 533% / 1,291% | 区间采样 |
-| 峰值 RSS | **1.23 GiB** | 3.57 GiB | Java 进程使用 4 GiB 堆上限 |
-| loopback 流量 | 3.63 GiB | 1.23 GiB | gmcs 位置同步包更大，见下方说明 |
-
-### 300 名玩家（同屏压力）
-
-| 指标 | gmcs | 官方 1.21.11 | 说明 |
-| --- | ---: | ---: | --- |
-| 成功进入世界 | **300 / 300** | 300 / 300 | 官方加入耗时明显更高 |
-| 加入世界 p95 | **4 ms** | 2,355 ms | |
-| Tick P50 | **4.09 ms** | 14.2 ms | 官方最后一次可响应样本（负载约 8.5 s） |
-| Tick P95 | **17.60 ms** | 123.7 ms | 同上 |
-| Tick P99 | **28.61 ms** | 253.2 ms | 同上；之后 `/tick query` 超时 |
-| 单帧最大 Tick | **55.45 ms** | 未取得 | 官方日志记录落后 **40 tick（2.045 s）** |
-| >50 ms Tick 次数 | **1 / 40 s** | 未取得 | |
-| CPU 平均 / 峰值 | 492% / **862%** | 486% / 1,347% | 平均 CPU 接近，峰值与分布不同 |
-| 峰值 RSS | **1.39 GiB** | 3.72 GiB | |
-| loopback 流量 | 13.0 GiB | 1.22 GiB | 见下方说明 |
-
-### 如何解读
-
-- **100 人**：gmcs 的 tick 延迟、内存占用和加入世界耗时都明显更低；
-  官方服务端仍能稳定运行，但在 loopback 同屏广播下 tick 已到约 20 ms。
-- **300 人**：gmcs 仍保持 P99 约 29 ms、40 秒内仅 1 次超过 50 ms；
-  官方服务端最后一次可响应的 `/tick` 样本 P99 为 253 ms（负载约 8.5 s），
-  随后主线程忙到 RCON 查询超时，日志记录“Running 40 ticks behind”。
-- 300 人时两者**平均 CPU 接近**（约 490%）；gmcs 的优势主要来自更平滑的
-  tick 分布、更低的峰值 CPU 和约 1/2.7 的 RSS，而不是所有指标都更低。
-- gmcs 的 loopback 流量更高：目前玩家移动使用完整的 Entity Position Sync，
-  官方服务端会对小位移使用更紧凑的移动包。该差异是后续可优化项，不能把
-  流量列解读为 gmcs 的网络效率更高。
-- 官方服务端的最大 Tick、超时次数未提供与 gmcs 完全同口径的指标；表中
-  用最后可用 `/tick` 样本和日志落后量代替，已明确标注“未取得”。
-
-复现时请使用相同世界、视距、客户端移动参数与 JVM 堆参数；不要把本表与
-历史版本的 benchmark 或真实公网服务器数据混用。
+> 完整文档地图（按角色与任务分类、含每份文档的权威范围）见
+> [docs/INDEX.md](INDEX.md)。
 
 ## 快速开始
 
@@ -153,6 +94,21 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 
 <details>
 <summary>点击展开查看已实现能力</summary>
+
+本节按子系统列出已实现能力；细节限制与未验证项见
+[TODO.md](TODO.md) 的「已知限制」，配置字段与命令表只在
+[CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) 维护（此处不重复字段列表）。
+
+- [世界与地形](#世界与地形)
+- [生物与战斗](#生物与战斗)
+- [方块交互与玩家物理](#方块交互与玩家物理)
+- [红石](#红石)
+- [火焰](#火焰)
+- [日志与审计](#日志与审计)
+- [多人](#多人)
+- [诊断与压测](#诊断与压测)
+- [玩家数据（players.json）](#玩家数据playersjson)
+- [正版验证（online_mode）](#正版验证online_mode)
 
 ### 世界与地形
 
@@ -207,8 +163,8 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   空闲 30 秒后释放全部区块（脏区块先落盘）；**所有玩家退出后立即**取消排队中的
   后台预取、释放全部区块、区块帧缓存与区域文件句柄（未保存先落盘），并暂停
   实体与方块实体模拟。这是空闲卸载策略的取舍：原版在 spawn chunk 仍加载时
-  会继续 ticking，gmcs 选择在最后一名玩家退出后暂停（见
-  `REVIEW_2026-12-07.md` 的“未完成/风险/未验证”）。之后服务器按
+  会继续 ticking，gmcs 选择在最后一名玩家退出后暂停（取舍细节见
+  [TODO.md](TODO.md) §3 的 C5 与 [PERFORMANCE.md](PERFORMANCE.md) §3.70b）。之后服务器按
   空闲时长逐级释放运行时缓存（30 秒）、持久化并清空实体表（2 分钟）、关闭
   非主世界维度（5 分钟），最终关闭包括主世界在内的全部维度（15 分钟，玩家再次
   加入时按需重建）；跑图与长时间空置都不会让内存持续增长。区块突发以
@@ -770,6 +726,70 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
 
 </details>
 
+## 性能对比（实测）
+
+下面是 **gmcs 与官方 Minecraft 1.21.11 服务端** 在同一台机器、同一批
+`cmd/gmcsload` loopback 客户端下的 40 秒对照。完整参数与可复现步骤见
+[PERFORMANCE.md](PERFORMANCE.md)；这里只放结论，避免在 README 里
+堆叠历史样本。
+
+**测试条件**：Linux amd64，i7-12700F（20 逻辑核），32 GiB 内存；
+全新世界，种子 `12345`，`view_distance=10`、`simulation-distance=10`、
+`max-players=400`、离线模式、创造模式、和平难度、结构开启；官方服务端
+使用 Java 21 与 `-Xms4G -Xmx4G`，gmcs 使用 high 内存模式、`max_mobs=0`。
+客户端每 50 ms 移动一次、随机游走半径 256 格，所有客户端集中在出生点
+附近，属于“同屏”压力场景。官方服务端额外设置 `max-tick-time=-1`，避免
+看门狗在过载时直接退出，以便记录落后量。CPU 为进程区间采样，
+**100% = 1 个逻辑核**；Tick 指标来自 gmcs 内置指标 / 官方 `/tick query`。
+数据采集于 2026-12-12，gmcs 代码基线为提交 `0a1dddd`。这是服务端
+loopback 压测，不是真实客户端渲染、真实公网或长时间 soak 验收。
+
+### 100 名玩家
+
+| 指标 | gmcs | 官方 1.21.11 | 说明 |
+| --- | ---: | ---: | --- |
+| 成功进入世界 | **100 / 100** | 100 / 100 | 客户端 0 错误 |
+| 加入世界 p95 | **2 ms** | 2,525 ms | gmcs 不做登录期同步区块生成 |
+| Tick P50 | **2.08 ms** | 22.6 ms | 官方为最后可用 `/tick` 样本 |
+| Tick P95 | **6.71 ms** | 27.1 ms | 同上 |
+| Tick P99 | **9.94 ms** | 31.8 ms | 同上 |
+| CPU 平均 / 峰值 | **324% / 785%** | 533% / 1,291% | 区间采样 |
+| 峰值 RSS | **1.23 GiB** | 3.57 GiB | Java 进程使用 4 GiB 堆上限 |
+| loopback 流量 | 3.63 GiB | 1.23 GiB | gmcs 位置同步包更大，见下方说明 |
+
+### 300 名玩家（同屏压力）
+
+| 指标 | gmcs | 官方 1.21.11 | 说明 |
+| --- | ---: | ---: | --- |
+| 成功进入世界 | **300 / 300** | 300 / 300 | 官方加入耗时明显更高 |
+| 加入世界 p95 | **4 ms** | 2,355 ms | |
+| Tick P50 | **4.09 ms** | 14.2 ms | 官方最后一次可响应样本（负载约 8.5 s） |
+| Tick P95 | **17.60 ms** | 123.7 ms | 同上 |
+| Tick P99 | **28.61 ms** | 253.2 ms | 同上；之后 `/tick query` 超时 |
+| 单帧最大 Tick | **55.45 ms** | 未取得 | 官方日志记录落后 **40 tick（2.045 s）** |
+| >50 ms Tick 次数 | **1 / 40 s** | 未取得 | |
+| CPU 平均 / 峰值 | 492% / **862%** | 486% / 1,347% | 平均 CPU 接近，峰值与分布不同 |
+| 峰值 RSS | **1.39 GiB** | 3.72 GiB | |
+| loopback 流量 | 13.0 GiB | 1.22 GiB | 见下方说明 |
+
+### 如何解读
+
+- **100 人**：gmcs 的 tick 延迟、内存占用和加入世界耗时都明显更低；
+  官方服务端仍能稳定运行，但在 loopback 同屏广播下 tick 已到约 20 ms。
+- **300 人**：gmcs 仍保持 P99 约 29 ms、40 秒内仅 1 次超过 50 ms；
+  官方服务端最后一次可响应的 `/tick` 样本 P99 为 253 ms（负载约 8.5 s），
+  随后主线程忙到 RCON 查询超时，日志记录“Running 40 ticks behind”。
+- 300 人时两者**平均 CPU 接近**（约 490%）；gmcs 的优势主要来自更平滑的
+  tick 分布、更低的峰值 CPU 和约 1/2.7 的 RSS，而不是所有指标都更低。
+- gmcs 的 loopback 流量更高：目前玩家移动使用完整的 Entity Position Sync，
+  官方服务端会对小位移使用更紧凑的移动包。该差异是后续可优化项，不能把
+  流量列解读为 gmcs 的网络效率更高。
+- 官方服务端的最大 Tick、超时次数未提供与 gmcs 完全同口径的指标；表中
+  用最后可用 `/tick` 样本和日志落后量代替，已明确标注“未取得”。
+
+复现时请使用相同世界、视距、客户端移动参数与 JVM 堆参数；不要把本表与
+历史版本的 benchmark 或真实公网服务器数据混用。
+
 ## 测试
 
 ```bash
@@ -821,28 +841,24 @@ tools/mapconvert    gmcs 与原版 Anvil 区域地图双向转换
 tools/vandump       官方服务端抓包客户端（兼容性验证）
 tools/vgoracle      官方 jar 数据/算法导出（Java）
 scripts             跨平台构建与测试脚本
-docs                文档（贡献指南、迁移指南、TODO、性能基准）
+docs                文档（索引、贡献指南、迁移指南、TODO、性能基准与验证记录）
 ```
 
-## 文档索引
+## 文档导航
 
-| 文档 | 内容 |
+完整地图见 [docs/INDEX.md](INDEX.md)。最常用的入口：
+
+| 我想… | 看这个 |
 | --- | --- |
-| [TODO.md](TODO.md) | 唯一执行路线图、当前基线与历史附录 |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献指南（开发环境、测试与提交流程） |
-| [PERFORMANCE.md](PERFORMANCE.md) | 性能基准与复现方式 |
-| [SECURITY.md](SECURITY.md) | 安全审计修复、验证与剩余风险 |
-| [MIGRATION.md](MIGRATION.md) | gmcs 与原版服务器地图互迁教程 |
-| [CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) | 配置字段、运行时数据文件与全部工具/脚本参数参考 |
-| [MAP_CONVERT.md](MAP_CONVERT.md) | gmcs 与原版 Anvil 区域地图转换工具 |
-| [worldgen-features-notes.md](worldgen-features-notes.md) | 地物逐方块对拍记录 |
-| [PACKET_ORACLE.md](PACKET_ORACLE.md) | Clientbound 包覆盖清单、验证级别表与 oracle 运行方式 |
-| [VANILLA_DIFF.md](VANILLA_DIFF.md) | 与原版 1.21.11 的协议/世界生成差异复核与未收敛项 |
-| [SERVERBOUND_COVERAGE.md](SERVERBOUND_COVERAGE.md) | Serverbound 包解析覆盖、明确忽略项与 partial 缺口 |
-| [DOCS_CHECKLIST.md](DOCS_CHECKLIST.md) | 发布/PR 前的文档一致性检查清单 |
-| [UPGRADE.md](UPGRADE.md) | 升级 Minecraft 版本时的协议/数据/存档检查清单 |
-| [AI.md](AI.md) | 生物 AI 目标选择、寻路与验证边界 |
-| [STRUCTURE_MATRIX.md](STRUCTURE_MATRIX.md) | 结构覆盖矩阵 |
+| 部署与运行服务器 | 上方[快速开始](#快速开始)、[CONFIG_AND_TOOLS.md](CONFIG_AND_TOOLS.md) |
+| 确认某个功能到底实现了多少 | 上方[功能概览](#功能概览)、[TODO.md](TODO.md) 的「已知限制」 |
+| 看性能数据和复现方法 | [PERFORMANCE.md](PERFORMANCE.md) |
+| 从原版服务器迁移地图 | [MIGRATION.md](MIGRATION.md)、[MAP_CONVERT.md](MAP_CONVERT.md) |
+| 参与开发、提交 PR | [CONTRIBUTING.md](CONTRIBUTING.md)、[DOCS_CHECKLIST.md](DOCS_CHECKLIST.md) |
+| 核对协议覆盖 | [PACKET_ORACLE.md](PACKET_ORACLE.md)、[SERVERBOUND_COVERAGE.md](SERVERBOUND_COVERAGE.md) |
+| 核对世界生成差异 | [VANILLA_DIFF.md](VANILLA_DIFF.md)、[VANILLA_DIFF_128.md](VANILLA_DIFF_128.md)、[worldgen-features-notes.md](worldgen-features-notes.md) |
+| 查询历史批次做过什么 | [TODO_ARCHIVE.md](TODO_ARCHIVE.md) |
+| 了解安全边界 | [SECURITY.md](SECURITY.md) |
 
 ## 许可证
 [MIT License](../LICENSE)

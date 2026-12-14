@@ -257,7 +257,7 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 	if s.tryShearWolfArmor(player, details) {
 		return
 	}
-	// 已驯服的鹦鹉：主人空手右键放到左/右肩（FEATURE_PLAN_50 第 6 项）。
+	// 已驯服的鹦鹉：主人空手右键放到左/右肩。
 	// 原版 1.21.11 的肩乘由 LandOnOwnersShoulderGoal 自动触发，右键只会
 	// 切换坐下；gmcs 按本批需求提供右键上肩，潜行右键仍走坐下切换。
 	if s.tryMountParrot(player, details) {
@@ -872,8 +872,8 @@ func (s *session) syncInventorySlot(slot int) {
 // 1.21.11 证据：ShoulderRidingEntity.setEntityOnShoulder 保存鹦鹉 NBT 后
 // 调用 ServerPlayer.setEntityOnShoulder：左肩优先、右肩其次；玩家在乘坐
 // 载具、离地、水中或细雪中时拒绝。原版该路径由 LandOnOwnersShoulderGoal
-// 在鹦鹉贴到主人身上时自动调用，右键本身只切换坐下；本函数按
-// FEATURE_PLAN_50 的需求把同一套服务端肩乘状态接到空手右键上。
+// 在鹦鹉贴到主人身上时自动调用，右键本身只切换坐下；本函数把同一套
+// 服务端肩乘状态接到空手右键上（gmcs 扩展，原版无此右键路径）。
 func (s *Server) tryMountParrot(player *session, details protocol.InteractDetails) bool {
 	if player.sneaking || player.mountedVehicle.Load() != 0 || player.airborne.Load() {
 		return false

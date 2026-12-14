@@ -157,7 +157,7 @@ PERFORMANCE.md）。默认每个模拟玩家从不同方向随机漫游（`-move
 | `tools/vandump` | 临时抓包客户端（连接官方服务器并转储 Play 阶段数据包） | 仅用于兼容性验证（对照官方服务端实测编码），不参与服务器运行 |
 | `tools/mapconvert` | gmcs 与原版 Anvil 区域地图双向转换工具 | 只转换区块，不处理 level.dat/POI/实体，见 [MAP_CONVERT.md](MAP_CONVERT.md) |
 | `scripts` | 构建与测试脚本 | 新增检查请同步 CI（`.github/workflows/ci.yml`） |
-| `docs` | 文档 | 更新场景见第 7 节 |
+| `docs` | 文档 | 入口见 [INDEX.md](INDEX.md)，更新场景见第 7 节 |
 
 ## 5. 修改约定
 
@@ -236,10 +236,16 @@ PERFORMANCE.md）。默认每个模拟玩家从不同方向随机漫游（`-move
 | 新增/修改配置字段 | CONFIG_AND_TOOLS.md（字段表） |
 | 新增/修改命令 | CONFIG_AND_TOOLS.md（§6 命令表） |
 | 可观察行为变化、限制解除或新增 | README 对应章节；TODO 已知限制 |
-| 性能优化/新增 benchmark | PERFORMANCE.md |
+| 性能优化/新增 benchmark | PERFORMANCE.md（当前值进第 2 节，历史过程进第 3 节） |
 | 协议号、适配版本变化 | README、TODO 头部、本指南第 3 节 |
 | 新增/修改命令行参数、脚本选项 | CONFIG_AND_TOOLS.md；工具 `-h` 输出 |
 | 新增文件格式或存储变化 | 相关存储文档；玩家地图互迁见 MIGRATION.md |
+| 新增/删除/改名文档 | INDEX.md、README「文档导航」、本节表格 |
+| 完成一批待办 | TODO.md 里移除已完成项；批次记录写入 TODO_ARCHIVE.md |
+| 删除审计/计划类文档 | 被引用处保留“已删除”说明并指向替代文档（不留死链） |
+
+文档分工与单一来源见 [INDEX.md](INDEX.md)；PR 前用
+[DOCS_CHECKLIST.md](DOCS_CHECKLIST.md) 自查。
 
 ## 8. 提交与 PR
 

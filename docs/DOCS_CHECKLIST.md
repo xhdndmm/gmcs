@@ -1,16 +1,28 @@
 # 文档一致性检查清单
 
-用于每次较大改动或发布前自查；自动检查已接入 `scripts/test.sh`。
+每次较大改动或发布前自查；自动检查已接入 `scripts/test.sh` 与 CI。
 
 ## 自动检查
 
-- [ ] `python3 scripts/check_docs_links.py` 通过（只检查相对链接目标的
-      存在性；不检查锚点、文档索引或 TODO 验收入口，后者需手工检查）。
+- [ ] `python3 scripts/check_docs_links.py` 通过（检查 `docs/*.md`、`audit/*.md`
+      与 `README.md` 中相对链接的目标是否存在；不检查锚点、索引分组或
+      TODO 验收入口，后者需手工检查）。
 - [ ] `scripts/test.sh --no-race` 通过（gofmt/build/vet/单测/文档链接）。
-- [ ] CI `checks` 门禁通过；unit/race 矩阵无 persistent 失败。
-      矩阵使用 `scripts/rerun-tests.py`，flaky 会在摘要中单独标出。
+- [ ] CI `checks` 门禁通过；unit/race 矩阵无 persistent 失败
+      （矩阵使用 `scripts/rerun-tests.py`，flaky 会在摘要中单独标出）。
 
-## 手工检查
+## 结构检查
+
+- [ ] `docs/INDEX.md` 与实际文件一致：新增/删除/改名文档已同步，
+      没有列出不存在的文件，也没有漏掉新文档。
+- [ ] `README.md` 的目录与「文档导航」表指向的章节仍存在；功能概览新增
+      子系统时补进功能索引。
+- [ ] `TODO.md` 只包含状态快照、待完成与已知限制；新的已完成批次写入
+      `TODO_ARCHIVE.md`（编号递增，不要重排历史编号）。
+- [ ] `PERFORMANCE.md` 的当前结论在第 2 节、历史记录在第 3 节；新增记录
+      带编号与日期，不把单次观测写成稳定基准。
+
+## 内容检查
 
 - [ ] TODO 的 `[x]` 有测试、参考或可复现命令；没有把“代码写完”写成
       “已验证”，也没有把 `[~]`/已知限制误标为 `[x]`。
@@ -26,16 +38,18 @@
       维护在 `docs/CONFIG_AND_TOOLS.md`；README 只保留功能与使用说明并
       链接过去。
       其它文档不得复制字段表或参数列表（工作流步骤可保留命令示例）。
-- [ ] WORLDGEN_AUDIT/结构/群系审计记录当前基线 commit、参考世界、种子、
-      区块范围与 `vancmp` 参数；参考结果注明是否复跑。
+- [ ] 世界生成结论注明基线 commit、参考世界、种子、区块范围与 `vancmp`
+      参数；参考结果注明是否复跑。汇总写 `VANILLA_DIFF.md`，明细写
+      `worldgen-features-notes.md`，结构结论写 `STRUCTURE_MATRIX.md`。
 - [ ] 重要修复有对应回归测试，测试名能在 `go test -run` 复现。
 - [ ] 新增/删除脚本、配置字段、命令或协议包时，CONFIG_AND_TOOLS.md /
-      README / TODO 按上文分工同步。
-- [ ] 文档中的历史数字与“历史记录/需复跑”标记没有混用。
+      README / TODO 按分工同步。
+- [ ] 文档中的历史数字与“历史记录/需复跑”标记没有混用；引用已删除的
+      审计/计划文档时明确写“已删除”并指向替代文档，不留死链。
 
 ## 当前已知的一致性例外
 
-- 世界生成森林/村庄/远区边界仍有残差，TODO 与 WORLDGEN_AUDIT 明确保留
+- 世界生成森林/村庄/远区边界仍有残差，TODO 与 VANILLA_DIFF 明确保留
   为未完成；README 只描述已接入路径，不声称逐方块一致。
 - race 需要 CGO 与受支持的平台；Linux CI 与当前 Linux 环境运行
   `go test -race`，Windows 等不支持环境使用 `scripts/test.sh --no-race`。
