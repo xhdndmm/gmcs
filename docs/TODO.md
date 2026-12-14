@@ -406,8 +406,14 @@ vancmp 参数：
       bell y=73 已精确匹配。
 - [x] `start_height` 支持 HeightProvider（2026-12-12）：除 `absolute`/
       `above_bottom` 外解析 `uniform`；trial_chambers 的 -40..-20 不再被丢弃后
-      兜底到 y=65（此前 200+ 片段的试炼密室整座生成在地表）。uniform 采样用
-      坐标散列（稳定、不影响 jigsaw 主随机流），尚未与原版随机流逐项对拍。
+      兜底到 y=65（此前 200+ 片段的试炼密室整座生成在地表）。
+- [x] **结构起点随机流与 Jigsaw 高度（2026-12-14）**：结构集选择改用
+      origin chunk 坐标；Jigsaw 单一 GenerationContext 随机流按
+      start_height → 旋转 → 起点池 → 展开 消费；project_start_to_heightmap
+      取起点片段中心并计入 ground_level_delta=1，修正 ancient_city /
+      trial_chambers 整体偏高 1 格。试炼密室 8×8 窗口试炼类方块差异
+      42,999→33,365、全量 100,588→88,566；jigsaw 展开/模板布局仍有残差。
+      详见 `VANILLA_DIFF.md §10`。
 - [x] 自定义结构生成器改为真实高度图投影（2026-12-12）：雪屋/沙漠神殿/
       丛林神庙/林地府邸/沼泽小屋/废弃传送门投影 `WORLD_SURFACE_WG`，
       海底神殿/海底废墟/沉船/埋藏宝藏投影 `OCEAN_FLOOR_WG`，删除固定
@@ -419,8 +425,8 @@ vancmp 参数：
       `dimension_type the_end` 为 256，末地城 y≥128 的片段仍会被裁掉
       （实测某起点 179 片段中 65 个片段起点 >127）。需要让 GeneratedChunk
       按维度高度建块、地形填充仍限制在噪声高度内。
-- [ ] `start_height` 投影分支的 `+1` 与 `buildStart` 的 `+1` 是否重复 +1
-      仍需与官方 `getFirstFreeHeight` 对拍（未验证，暂不改动）。
+- [x] `start_height` 投影分支的 `+1` 已按官方 `getFirstFreeHeight` 与
+      `ground_level_delta=1` 对齐（2026-12-14）；trail_ruins 回归测试已更新。
 - [ ] 结构片段包围盒与跨区块写入顺序对齐
 - [~] 实现并验证 `Beardifier` 的 `ground_level_delta`：模板片段写入
       `groundLevelDelta=1`，Beardifier 单元测试通过；逐结构残差对拍仍待。

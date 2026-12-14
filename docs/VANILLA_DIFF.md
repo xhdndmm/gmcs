@@ -415,3 +415,41 @@ dripstone_block + pointed_dripstone 差异：98 / 1,572,864
   chunk (207, 0..3)：98（窗口右边界，受邻区/参考调度影响）
 全方块差异：8,156 / 1,572,864（0.52%，主要为矿石/岩石团相位差与参考 tick）
 ```
+
+## 10. 2026-12-14 结构起点随机流与 Jigsaw 高度对齐
+
+按反编译 `fhp`（JigsawStructure）、`fgs`（JigsawPlacement）、`eqg`
+（ChunkGenerator.createStructures）与 `ffo$a`（GenerationContext）修正：
+
+1. **结构集选择随机流种子**：原版 `ChunkGenerator.createStructures` 使用
+   当前候选结构起点区块坐标 `setLargeFeatureSeed(worldSeed, originChunkX,
+   originChunkZ)`，不是结构集网格 cell 坐标；gmcs `selectStartStructure`
+   改为使用 `originX/originZ`。
+2. **Jigsaw 单一 GenerationContext 随机流**：原版同一个随机流依次消耗
+   `start_height`（uniform 时 `nextInt(hi-lo+1)`，absolute/above_bottom
+   不消耗）、起点旋转 `nextInt(4)`、起点模板池 `nextInt(totalWeight)`、
+   再进入 jigsaw 展开。gmcs 此前用 cell 坐标分叉选模板/旋转、再用
+   `consumeCount(2)` 恢复布局流，模板和旋转都可能错位；现改为同一随机流
+   按原版顺序消费。
+3. **起点高度**：
+   - `project_start_to_heightmap` 在起点片段旋转后包围盒中心采样高度图，
+     再叠加 `start_height`；
+   - JigsawPlacement 会用起点池元素的 `ground_level_delta`（single/legacy/
+     list 均为 1）把片段最小角放在 `startPos.y - 1`：修复了
+     ancient_city 与 trial_chambers 整体偏高 1 格；trail_ruins 的
+     `project_start_to_heightmap + absolute -15` 也按原版公式落在地表下。
+4. 更新单测中由旧近似推导出的期望值：
+   `TestF30WorldgenAncientCityStartAnchor`（anchor y = startHeight - 1）、
+   `TestF30WorldgenJigsawStartHeightProvider`（起点 origin y = 采样值 - 1）、
+   `TestF33StructTrailRuinsProjectStartOffset`（heightmapTop + 1 + offset - 1）。
+
+试炼密室 8×8 区块窗口（seed 4321，区块 `14..21 × 2..9`，
+`structures=true`，完整地物/雕刻器）：
+
+| 指标 | 修复前 | 修复后 |
+| --- | ---: | ---: |
+| 试炼密室类方块差异（tuff_bricks/polished_tuff/tuff/chiseled_tuff/trial_spawner/vault） | 42,999 / 6,291,456 | 33,365 / 6,291,456 |
+| 全方块差异 | 100,588 / 6,291,456 | 88,566 / 6,291,456 |
+
+试炼密室整体 Y 已从偏高 1 格对齐，但 jigsaw 片段展开顺序、旋转与模板
+选择仍有残差（两万级方块），不是“结构已完全对齐”的声明。

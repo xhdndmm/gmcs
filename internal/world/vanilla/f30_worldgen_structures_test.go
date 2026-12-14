@@ -25,8 +25,8 @@ func f30WorldgenJigsawDefinition(t *testing.T, runtime *structureRuntime, name s
 // start_jigsaw_name=minecraft:city_anchor 被用于锚定起点：city_anchor 的
 // 世界坐标必须等于结构生成点 (chunkMinX, start_height, chunkMinZ)。
 // 原版依据：JigsawPlacement.addPieces 在 start_jigsaw_name 存在时把起点
-// 模板按该 jigsaw 方块对准生成点；ancient_city 的 start_height 是 absolute
-// -27，因此 anchor 必须落在 y=-27，而不是模板最小角或再高 24 格。
+// 模板按该 jigsaw 方块对准生成点；JigsawPlacement 随后减去起点片段的
+// ground_level_delta(1)，因此 anchor 落在 start_height - 1 = -28。
 func TestF30WorldgenAncientCityStartAnchor(t *testing.T) {
 	runtime, err := loadStructureRuntime()
 	if err != nil {
@@ -67,7 +67,7 @@ func TestF30WorldgenAncientCityStartAnchor(t *testing.T) {
 			}
 			want := [3]int{
 				origin[0] * 16,
-				runtime.startHeight(router, def, origin[0]*16, origin[1]*16),
+				runtime.startHeight(router, def, origin[0]*16, origin[1]*16) - 1,
 				origin[1] * 16,
 			}
 			if got != want {
@@ -182,14 +182,19 @@ func TestF30WorldgenJigsawStartHeightProvider(t *testing.T) {
 		if def.ProjectStart != "" {
 			t.Fatalf("%s 不应有 project_start_to_heightmap", c.name)
 		}
-		wantY := runtime.startHeight(router, def, c.originX*16, c.originZ*16)
+		random := newLegacyRandom(0)
+		random.setLargeFeatureSeed(4321, c.originX, c.originZ)
+		wantY, ok := runtime.structureStartHeightValueWithRandom(router, def, c.originX*16, c.originZ*16, random)
+		if !ok {
+			t.Fatalf("%s 缺少 start_height", c.name)
+		}
 		start := runtime.buildStructure(def, 4321, c.originX, c.originZ, c.originX, c.originZ, router)
 		if start == nil || len(start.pieces) == 0 {
 			t.Fatalf("%s 起点未生成", c.name)
 		}
-		if got := start.pieces[0].origin[1]; got != wantY {
-			t.Fatalf("%s 起点 y=%d，HeightProvider 采样值应为 %d（absolute/uniform 不额外 +1）",
-				c.name, got, wantY)
+		if got := start.pieces[0].origin[1]; got != wantY-1 {
+			t.Fatalf("%s 起点 y=%d，HeightProvider 采样值 %d 减 ground_level_delta(1) 应为 %d",
+				c.name, got, wantY, wantY-1)
 		}
 	}
 }

@@ -623,13 +623,10 @@ func (r *structureRuntime) SetStructureCacheDir(dir string) {
 func (r *structureRuntime) selectStartStructure(seed int64, setIndex, originX, originZ int,
 	biomes *BiomeSource, router *Router) (string, structureDefinition, bool) {
 	set := r.sets[setIndex]
-	cellX, cellZ := originX, originZ
-	if set.Spacing > 0 {
-		cellX = floorDiv(originX, set.Spacing)
-		cellZ = floorDiv(originZ, set.Spacing)
-	}
+	// 原版 ChunkGenerator.createStructures 用当前候选区块坐标（结构起点的
+	// chunk 坐标，不是结构集网格 cell 坐标）初始化结构集选择随机流。
 	random := newLegacyRandom(0)
-	random.setLargeFeatureSeed(seed, cellX, cellZ)
+	random.setLargeFeatureSeed(seed, originX, originZ)
 	remaining := append([]weightedStructure(nil), set.Structures...)
 	for len(remaining) > 0 {
 		index := chooseWeightedStructureIndex(remaining, random)
@@ -712,12 +709,20 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 	if def.Type != "minecraft:jigsaw" || def.StartPool == "" {
 		return nil
 	}
-	// 原版每个候选结构都使用独立的 GenerationContext 随机流；结构集
-	// 候选选择消耗的随机数不能污染起点模板和旋转。
+	// 原版结构起点生成使用独立 GenerationContext 随机流，种子为
+	// setLargeFeatureSeed(worldSeed, originChunkX, originChunkZ)。同一个
+	// 随机流依次用于：uniform start_height 采样、起点旋转、起点模板池选择、
+	// 以及后续 jigsaw 展开；不能换成结构集网格坐标或分叉成第二个随机流。
 	random := newLegacyRandom(0)
-	random.setLargeFeatureSeed(seed, cellX, cellZ)
-	pool := def.StartPool
-	element, ok := r.choosePoolElement(pool, random)
+	random.setLargeFeatureSeed(seed, originX, originZ)
+	startX := originX * 16
+	startZ := originZ * 16
+	heightOffset, hasHeight := r.structureStartHeightValueWithRandom(router, def, startX, startZ, random)
+	if !hasHeight {
+		heightOffset = 0
+	}
+	rotation := templateRotation(random.nextIntBounded(4))
+	element, ok := r.choosePoolElement(def.StartPool, random)
 	if !ok {
 		return nil
 	}
@@ -725,30 +730,7 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 	if err != nil {
 		return nil
 	}
-	rotation := templateRotation(random.nextIntBounded(4))
-	// 原版 JigsawPlacement 的片段只有 Rotation，没有 mirror；此前多消耗
-	// 一次 nextBoolean 并把模板镜像，导致村庄/要塞等起点和 bell 位置偏移。
-	startX := originX * 16
-	startZ := originZ * 16
-	// 原版 JigsawStructure 用 getFirstFreeHeight 投影到 WORLD_SURFACE_WG：
-	// startHeight 返回高度图顶端 +1（getBaseHeight 近似），getFirstFreeHeight
-	// 再向上取一格。start_height 是 absolute/uniform 时没有高度图投影，
-	// HeightProvider 的采样值就是生成点（trial_chambers 的 -40..-20、
-	// bastion_remnant 的 33），不能再额外 +1；此前它们整体高了一格。
-	startY := r.startHeight(router, def, startX, startZ)
-	if def.ProjectStart != "" {
-		// 原版 JigsawPlacement 在 project_start_to_heightmap 存在时先取
-		// getFirstFreeHeight，再叠加 start_height：trail_ruins 用 absolute
-		// -15 把塔埋到地表下，村庄/前哨站的 0 则保持地表。
-		startY++
-		if offset, ok := r.structureStartHeightValue(router, def, startX, startZ); ok {
-			startY += offset
-		}
-	}
-	if startY < -64 {
-		startY = -64
-	}
-	startPosition := [3]int{startX, startY, startZ}
+	startPosition := [3]int{startX, heightOffset, startZ}
 	if def.StartJigsawName != "" {
 		// 原版 JigsawPlacement.addPieces 在 start_jigsaw_name 存在时用模板内
 		// 命名的 jigsaw 方块（ancient_city 的 city_anchor）对准生成点，模板
@@ -757,16 +739,27 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 		if !ok {
 			return nil
 		}
-		startPosition = [3]int{startX - anchor[0], startY - anchor[1], startZ - anchor[2]}
+		startPosition = [3]int{startX - anchor[0], heightOffset - anchor[1], startZ - anchor[2]}
+	}
+	if def.ProjectStart != "" {
+		// project_start_to_heightmap 取起点片段包围盒中心的高度图，并叠加
+		// start_height 偏移；JigsawPlacement 随后再减去 ground_level_delta=1。
+		size := transformedSize(template.Size, rotation)
+		centerX := startPosition[0] + (size[0]-1)/2
+		centerZ := startPosition[2] + (size[2]-1)/2
+		topPlusOne := r.startHeight(router, structureDefinition{ProjectStart: def.ProjectStart}, centerX, centerZ)
+		startPosition[1] = heightOffset + topPlusOne - 1
+	} else {
+		// 原版 JigsawPlacement 把起点片段的 ground_level_delta（池元素高度，
+		// single/legacy/list 均为 1）计入高度：minY = startPos.y - 1。
+		startPosition[1]--
+	}
+	if startPosition[1] < -64 {
+		startPosition[1] = -64
 	}
 	piece := makeJigsawPiece(r, element, template, startPosition[0], startPosition[1], startPosition[2], rotation)
 	piece.terrainAdaptation = def.TerrainAdaptation
 	start := &structureStart{pieces: []structurePiece{piece}}
-	// 原版 JigsawPlacement 的布局随机流以结构起点区块重新派生；起点池选择
-	// 与旋转仍来自结构网格随机流。这里在分叉后跳过这两个已完成的抽样。
-	random = newLegacyRandom(0)
-	random.setLargeFeatureSeed(seed, originX, originZ)
-	random.consumeCount(2)
 	r.expandJigsawStart(def, piece, start, random, router, "")
 	return start
 }
@@ -1461,6 +1454,25 @@ func (r *structureRuntime) startHeight(router *Router, def structureDefinition, 
 		return height
 	}
 	return 64
+}
+
+// structureStartHeightValueWithRandom 按原版 HeightProvider.sample 从
+// GenerationContext 随机流采样；uniform 会消耗一次 nextInt，constant 不消耗。
+func (r *structureRuntime) structureStartHeightValueWithRandom(router *Router, def structureDefinition, x, z int, random *legacyRandom) (int, bool) {
+	if uniform := def.StartHeight.Uniform; uniform != nil {
+		lo, okLo := resolveStructureHeightAnchor(router.setting.MinY, uniform.MinAbsolute, uniform.MinAboveBottom)
+		hi, okHi := resolveStructureHeightAnchor(router.setting.MinY, uniform.MaxAbsolute, uniform.MaxAboveBottom)
+		if okLo && okHi {
+			if hi < lo {
+				lo, hi = hi, lo
+			}
+			return lo + random.nextIntBounded(hi-lo+1), true
+		}
+	}
+	if height, ok := resolveStructureHeightAnchor(router.setting.MinY, def.StartHeight.Absolute, def.StartHeight.AboveBottom); ok {
+		return height, true
+	}
+	return 0, false
 }
 
 // structureStartHeightValue 返回 HeightProvider 的采样值；没有 start_height

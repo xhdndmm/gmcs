@@ -412,10 +412,12 @@ func TestF33StructTrailRuinsProjectStartOffset(t *testing.T) {
 		t.Fatal("trail_ruins 起点未生成")
 	}
 	surface := runtime.projectStartHeight(router, "WORLD_SURFACE_WG", startX, startZ)
-	want := surface + 1 - 15
+	// 原版：getFirstFreeHeight(=heightmap+1) 叠加 start_height(-15)，再减去
+	// 起点片段 ground_level_delta(1)：heightmapTop + 1 - 15 - 1。
+	want := surface - 1 - 15
 	got := start.pieces[0].origin[1]
 	if got != want {
-		t.Fatalf("trail_ruins 起点 y=%d, want %d（地表 %d + getFirstFreeHeight - 15）", got, want, surface)
+		t.Fatalf("trail_ruins 起点 y=%d, want %d（getFirstFreeHeight %d - 15 - groundLevelDelta 1）", got, want, surface)
 	}
 	if got >= surface {
 		t.Fatalf("trail_ruins 起点 y=%d 未埋到地表 %d 以下", got, surface)
