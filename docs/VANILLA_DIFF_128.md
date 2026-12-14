@@ -379,3 +379,30 @@ medium/large/buried`（0.5/0.5/0.7/1.0）、`ore_lapis_buried`（1.0）的随机
 > 注意：128×128 全量对比基线仍是第 3、4 节的数字（commit `fbd0f31`）。
 > 本批改动尚未在全量窗口复测，因此**不能**据此宣称全量比例已经下降；
 > 只能引用上面两个局部窗口的前后对比。
+
+### 8.5 结构群系判定的采样高度（2026-12-14）
+
+原版 `Structure.isValidBiome` 在**生成点**（`GenerationStub.position`）上调用
+`getNoiseBiome`，因此带绝对 `start_height` 的地下结构，群系采样 y 就是
+`start_height` 本身。gmcs 的 `biomeAllowed` 之前在固定 `y=64` 采群系，导致
+只存在于深暗之域（`deep_dark`）的 `ancient_city`
+（`#has_structure/ancient_city = {deep_dark}`）**永远被判定为群系不允许**，
+整座远古城市缺失。
+
+已改为按 `start_height` 采样（`biomeSampleY`）；地表投影结构（村庄/前哨站）
+仍用 y=64，避免为每个候选多生成一次地形高度图。回归测试
+`TestStructureBiomeSampleUsesStartHeight`。
+
+实测（r.3.2，区块 96..127 × 64..95，1,024 区块）：
+
+| 指标 | 修复前 | 修复后 |
+| --- | ---: | ---: |
+| 区域总不匹配 | 2,312,425（2.297%） | 2,261,935（2.247%） |
+| `air -> deepslate` | 616,247 | 606,221 |
+| 远古城市方块（256 区块窗口内 `deepslate_bricks/tiles`+`reinforced_deepslate`） | 0 | 11,884（官方 12,099） |
+
+结论：远古城市现在**会生成**了，数量接近官方，但**逐方块仍未对齐**——整座
+城市比官方整体高 1 格（官方 y -51..-22，gmcs -50..-21），且 jigsaw 片段
+布局（模板选择/旋转/`ancient_city_*_degradation` 处理器）不同，城市方块只有
+约 32% 重合。要真正消掉这块残差（本区域约占 27% 的 `air -> deepslate` +
+`sculk` 互换）必须逐片段对齐 jigsaw 展开顺序与处理器，属于独立任务。

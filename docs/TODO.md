@@ -727,6 +727,13 @@ vancmp 参数：
       `trees_plains`/`trees_savanna`/`trees_snowy`/`trees_sparse_jungle`/
       `trees_swamp`/`trees_taiga`/`trees_water`/`trees_windswept_forest`/
       `trees_windswept_hills`/`trees_windswept_savanna`。
+- [x] **结构群系判定采样高度（2026-12-14）**：按原版 `Structure.isValidBiome`
+      在生成点取 `getNoiseBiome`，带 `start_height` 的地下结构改用该 y 采样
+      （此前固定 y=64）。`ancient_city` 因此重新进入生成路径：r.3.2 内城市方块
+      0 → 11,884（官方 12,099），区域总残差 2,312,425 → 2,261,935。
+- [ ] 远古城市逐方块对齐：整城比官方高 1 格，jigsaw 片段布局只有 ~32% 重合；
+      需要逐片段对齐模板选择/旋转/`ancient_city_*_degradation` 与
+      `start_jigsaw_name` 锚定的 ground level。见 `docs/VANILLA_DIFF_128.md` §8.5。
 - [ ] 34 个结构全部 `[~]`，建立逐结构/逐方块参考矩阵：`ancient_city`、
       `bastion_remnant`、`buried_treasure`、`desert_pyramid`、`end_city`、
       `fortress`、`igloo`、`jungle_pyramid`、`mansion`、`mineshaft`、
