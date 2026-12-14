@@ -318,7 +318,7 @@ var serverboundPackets = []serverboundPacket{
 	{
 		constName: "PlayServerboundPacketIDPaddleBoat", id: 0x22, stage: "play",
 		parse: "ParsePaddleBoat", handler: "server.handlePaddleBoat", completeness: "full",
-		note:       "实体 ID + 左右桨布尔；尾部字节被拒绝。",
+		note:       "左右桨布尔（无 entity ID，船由骑乘状态定位）；尾部字节被拒绝。",
 		verifiedBy: []string{"TestPaddleBoatRoundTrip", "TestServerboundLayoutVehiclePackets"},
 	},
 	{

@@ -99,7 +99,7 @@ go test ./internal/server -run '^(TestServerboundIgnoredAndUnknownPacketsKeepSes
 | `PlayServerboundPacketIDPlayerRotation` | 0x1F | `ParsePlayerRotation` | `session.setPlayerRotation` + `setPlayerOnGround` + `server.broadcastPlayerMove` | full | `TestParsePlayerMovement` | yaw/pitch + 末尾 flags bit0 着地全部解析并接入。 |
 | `PlayServerboundPacketIDPlayerMovementFlags` | 0x20 | `ParsePlayerMovementFlags` | `session.setPlayerMovementFlags` | full | `TestF35ProtoPlayerMovementFlagsState` | 保存 onGround 与水平碰撞位；尾部字节拒绝。 |
 | `PlayServerboundPacketIDMoveVehicle` | 0x21 | `ParseMoveVehicle` | `server.handleMoveVehicle` | full | `TestMoveVehicleRoundTrip`、`TestServerboundLayoutVehiclePackets` | 3×double + 2×float + 着地；尾部字节拒绝。 |
-| `PlayServerboundPacketIDPaddleBoat` | 0x22 | `ParsePaddleBoat` | `server.handlePaddleBoat` | full | `TestPaddleBoatRoundTrip`、`TestServerboundLayoutVehiclePackets` | 实体 ID + 左右桨布尔；尾部字节拒绝。 |
+| `PlayServerboundPacketIDPaddleBoat` | 0x22 | `ParsePaddleBoat` | `server.handlePaddleBoat` | full | `TestPaddleBoatRoundTrip`、`TestServerboundLayoutVehiclePackets`、`TestPaddleBoatServerboundWithoutEntityID` | 只左右桨两个布尔（无 entity ID，船由玩家骑乘状态定位）；尾部字节拒绝。 |
 | `PlayServerboundPacketIDPlaceRecipe` | 0x26 | `ParsePlaceRecipe` | `server.handlePlaceRecipe` | full | `TestServerboundLayoutPlaceRecipe` | 窗口 ID、配方显示编号、`makeAll`（仅 0/1）。 |
 | `PlayServerboundPacketIDPlayerAction` | 0x28 | `ParsePlayerAction` | `server.handlePlayerAction` | full | `TestParsePlayerAction` | 状态、位置、面、`sequence`（回 Block Changed Ack）。 |
 | `PlayServerboundPacketIDPlayerInput` | 0x2A | `ParsePlayerInput` | `session.playReadLoop`（潜行/疾跑/载具输入/鞘翅起跳） | full | `TestServerboundLayoutPlayerInput` | 输入位标志单字节，缺失即报错。 |

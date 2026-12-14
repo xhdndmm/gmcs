@@ -613,7 +613,7 @@ var clientboundPackets = []clientboundPacketAudit{
 	{
 		name: "minecraft:move_vehicle", id: 0x37, stage: packetStagePlay, encode: "EncodeMoveVehicle",
 		sample: func() []byte {
-			return EncodeMoveVehicle(1.5, 64, -3.25, 90, -45, true)
+			return EncodeMoveVehicle(1.5, 64, -3.25, 90, -45)
 		},
 		verifiedBy: []string{"TestClientboundLayoutMoveVehicle"},
 	},

@@ -928,7 +928,7 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 				rider.setPlayerPosition(seatPos[i][0], seatPos[i][1], seatPos[i][2], move.Yaw, move.Pitch)
 			}
 		}
-		s.broadcastToNearby(dim, protocol.EncodeMoveVehicle(move.X, move.Y, move.Z, move.Yaw, move.Pitch, move.OnGround), x, z, s.playerSnapshot())
+		s.broadcastToNearby(dim, protocol.EncodeMoveVehicle(move.X, move.Y, move.Z, move.Yaw, move.Pitch), x, z, s.playerSnapshot())
 		return
 	}
 	if v.Passenger != player || v.Dim != player.dimensionID() {
@@ -946,12 +946,15 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 	dim, x, z := v.Dim, v.X, v.Z
 	s.entityMu.Unlock()
 	player.setPlayerPosition(move.X, move.Y+vehicleSeatHeight, move.Z, move.Yaw, move.Pitch)
-	s.broadcastToNearby(dim, protocol.EncodeMoveVehicle(move.X, move.Y, move.Z, move.Yaw, move.Pitch, move.OnGround), x, z, s.playerSnapshot())
+	s.broadcastToNearby(dim, protocol.EncodeMoveVehicle(move.X, move.Y, move.Z, move.Yaw, move.Pitch), x, z, s.playerSnapshot())
 }
 
 // handlePaddleBoat 记录划桨输入；实际推进由 tickVehicles 的简化物理执行。
-func (s *Server) handlePaddleBoat(player *session, entityID int32, left, right bool) {
-	if player.mountedVehicle.Load() != entityID {
+// 1.21.11 ServerboundPaddleBoatPacket 不带 entity ID，船由玩家当前骑乘的
+// 载具定位（mountedVehicle）。
+func (s *Server) handlePaddleBoat(player *session, left, right bool) {
+	entityID := player.mountedVehicle.Load()
+	if entityID == 0 {
 		return
 	}
 	s.entityMu.Lock()

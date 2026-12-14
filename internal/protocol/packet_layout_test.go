@@ -702,14 +702,14 @@ func TestClientboundLayoutSetDefaultSpawnPosition(t *testing.T) {
 }
 
 func TestClientboundLayoutMoveVehicle(t *testing.T) {
-	c := newPacketLayout(t, "move_vehicle", EncodeMoveVehicle(1.5, 64, -3.25, 90, -45, true))
+	// 1.21.11 ClientboundMoveVehiclePacket：Vec3 + yRot/xRot，无 onGround。
+	c := newPacketLayout(t, "move_vehicle", EncodeMoveVehicle(1.5, 64, -3.25, 90, -45))
 	c.varInt("packet id", 0x37)
 	c.float64("x", 1.5)
 	c.float64("y", 64)
 	c.float64("z", -3.25)
 	c.float32("yaw", 90)
 	c.float32("pitch", -45)
-	c.boolean("on ground", true)
 	c.end()
 }
 

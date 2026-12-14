@@ -719,8 +719,8 @@ func (s *session) playReadLoop() {
 				s.server.handleMoveVehicle(s, move)
 			}
 		case protocol.PlayServerboundPacketIDPaddleBoat:
-			if entityID, left, right, err := protocol.ParsePaddleBoat(packet); err == nil {
-				s.server.handlePaddleBoat(s, entityID, left, right)
+			if left, right, err := protocol.ParsePaddleBoat(packet); err == nil {
+				s.server.handlePaddleBoat(s, left, right)
 			}
 		case protocol.PlayServerboundPacketIDPingRequest:
 			// 原版 ServerCommonPacketListenerImpl.handlePingRequest：
