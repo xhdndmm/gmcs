@@ -718,6 +718,12 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 			w.BlockAtNoLoad(use.X, use.Y, use.Z), stack)
 		return
 	}
+	// 刷怪蛋：生成对应生物（原版 SpawnEggItem.useOn）。该物品不是方块，
+	// 生成位置按自己的规则计算，因此排在上面的 placeY 高度检查之前
+	// （见 spawn_egg.go）。
+	if s.tryUseSpawnEgg(player, w, dim, use, current, name) {
+		return
+	}
 	if _, ok := world.SectionIndex(placeY); !ok {
 		return
 	}

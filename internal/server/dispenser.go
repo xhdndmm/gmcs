@@ -398,7 +398,7 @@ func (s *Server) dispenserBehavior(w *world.World, dim world.Dimension, pos [3]i
 			return consumeOne(stack), item.Empty()
 		}
 	default:
-		if kind, ok := spawnEggMobs[name]; ok {
+		if kind, ok := spawnEggMobKind(name); ok {
 			if s.dispenserSpawnEgg(w, dim, pos, facing, kind) {
 				return succeed()
 			}
@@ -529,24 +529,9 @@ func consumeOne(stack item.Stack) item.Stack {
 	return stack
 }
 
-// spawnEggMobs 是生成蛋物品名 → 生物种类（服务器支持的八种）。
-var spawnEggMobs = map[string]mobKind{
-	"minecraft:zombie_spawn_egg":      mobZombie,
-	"minecraft:skeleton_spawn_egg":    mobSkeleton,
-	"minecraft:creeper_spawn_egg":     mobCreeper,
-	"minecraft:spider_spawn_egg":      mobSpider,
-	"minecraft:enderman_spawn_egg":    mobEnderman,
-	"minecraft:cow_spawn_egg":         mobCow,
-	"minecraft:pig_spawn_egg":         mobPig,
-	"minecraft:sheep_spawn_egg":       mobSheep,
-	"minecraft:chicken_spawn_egg":     mobChicken,
-	"minecraft:rabbit_spawn_egg":      mobRabbit,
-	"minecraft:glow_squid_spawn_egg":  mobGlowSquid,
-	"minecraft:happy_ghast_spawn_egg": mobHappyGhast,
-}
-
 // dispenserSpawnEgg 在发射位置生成生成蛋对应的生物（原版 SpawnEggItem 的
-// 发射行为：在发射位置生成、无需地面校验）。注册表缺少该生物时返回 false。
+// 发射行为：在发射位置生成、无需地面校验）。生成蛋的物品名解析与玩家右键
+// 路径共用 spawnEggMobKind（见 spawn_egg.go），注册表缺少该生物时返回 false。
 func (s *Server) dispenserSpawnEgg(w *world.World, dim world.Dimension, pos [3]int, facing string, kind mobKind) bool {
 	if !s.mobsEnabled {
 		return false
