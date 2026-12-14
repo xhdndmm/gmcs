@@ -75,16 +75,13 @@ func mobInvertedHealAndHarm(m *mob) bool {
 	return m != nil && registry.EntityTypeInTag("minecraft:undead", m.TypeID)
 }
 
-// appendWolfHealthPacketsLocked 在生命值变化后同步狼的 DATA_HEALTH 与
-// DATA_TAIL_ANGLE；其他生物没有这两个字段。调用方持有 entityMu。
+// appendWolfHealthPacketsLocked 在生命值变化后同步狼的 DATA_HEALTH（索引 9）；
+// 其他生物没有该字段。调用方持有 entityMu。
 func appendWolfHealthPacketsLocked(m *mob, env *mobEnvironment) {
 	if m == nil || env == nil || m.Kind != mobWolf {
 		return
 	}
 	if packet := wolfHealthUpdateLocked(m); packet != nil {
-		env.packets = append(env.packets, packet)
-	}
-	if packet := wolfTailAngleUpdateLocked(m); packet != nil {
 		env.packets = append(env.packets, packet)
 	}
 }
@@ -165,9 +162,6 @@ func (s *Server) tickMobEffects(m *mob) (mobEnvironment, bool) {
 				m.Health = min(maxHealth, m.Health+1)
 				if m.Kind == mobWolf {
 					if packet := wolfHealthUpdateLocked(m); packet != nil {
-						env.packets = append(env.packets, packet)
-					}
-					if packet := wolfTailAngleUpdateLocked(m); packet != nil {
 						env.packets = append(env.packets, packet)
 					}
 				}

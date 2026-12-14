@@ -1209,10 +1209,6 @@ type mob struct {
 	// 音效的冷却 tick。两者都是瞬时状态，不写入 entities.json。
 	WolfWet           bool
 	WolfShakeCooldown int
-	// WolfTailAngleSynced 是最近一次同步的狼尾巴角度（见 wolf_tail.go）。
-	// 原版 1.21.11 客户端用 isTame/isAngry/health 本地计算该角度；gmcs 把
-	// 同样的值作为扩展元数据同步，便于测试与服务端工具观察。
-	WolfTailAngleSynced float32
 	// WolfHealthSynced 是最近一次同步给客户端的狼生命值（LivingEntity
 	// health，索引 9），供原版客户端计算尾巴角度。
 	WolfHealthSynced float32
@@ -3627,13 +3623,10 @@ func (s *Server) tickMobs(players []*session) {
 			if env, ok := s.tickWolfShakeLocked(s.worldFor(m.Dim), m); ok {
 				envs = append(envs, env)
 			}
-			// 生命值变化会改变尾巴角度；每 tick 比较一次已同步值，覆盖
-			// 箭矢/爆炸/命令等非近战伤害与再生治疗路径。
+			// 生命值变化会改变客户端本地计算的尾巴角度；每 tick 比较一次
+			// 已同步值，覆盖箭矢/爆炸/命令等非近战伤害与再生治疗路径。
 			var wolfPackets [][]byte
 			if packet := wolfHealthUpdateLocked(m); packet != nil {
-				wolfPackets = append(wolfPackets, packet)
-			}
-			if packet := wolfTailAngleUpdateLocked(m); packet != nil {
 				wolfPackets = append(wolfPackets, packet)
 			}
 			if len(wolfPackets) > 0 {

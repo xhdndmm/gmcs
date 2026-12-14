@@ -2829,8 +2829,8 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		m.PrevHealth = m.Health
 	}
 	if m.Kind == mobWolf {
-		// 生成包已携带当前生命值与尾巴角度，记录快照避免首 tick 重复广播。
-		m.WolfTailAngleSynced = wolfTailAngle(m)
+		// 记录生命值快照：tickMobs 只在生命值变化时同步 LivingEntity health
+		// （索引 9），原版客户端用它计算尾巴角度。
 		m.WolfHealthSynced = m.Health
 	}
 	if m.Kind == mobVillager {
@@ -3126,12 +3126,10 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if m.Kind == mobVillager && m.Health > 0 {
 		s.recordVillagerGossipLocked(m, player.name)
 	}
-	// 狼的生命值与尾巴角度随伤害变化，玩家近战路径同样立即同步。
+	// 狼的生命值随伤害变化，玩家近战路径同样立即同步；原版客户端据此
+	// 更新生命条与尾巴角度。
 	if m.Kind == mobWolf && m.Health > 0 {
 		if packet := wolfHealthUpdateLocked(m); packet != nil {
-			packets = append(packets, packet)
-		}
-		if packet := wolfTailAngleUpdateLocked(m); packet != nil {
 			packets = append(packets, packet)
 		}
 	}
