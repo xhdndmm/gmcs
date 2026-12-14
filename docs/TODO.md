@@ -357,6 +357,12 @@ vancmp 参数：
       详见 `VANILLA_DIFF.md §9.2`。
 - [ ] geode、iceberg、dripstone、sculk patch、root system、monster room、
       end spike 建立单地物参考（iceberg/sculk/root/monster room/end spike 仍待）
+- [x] **跨区块地物顺序、discard 六邻域语义、SurfaceRelativeThreshold 与
+      UnderwaterMagma（2026-12-14）**：3×3 地物结果按来源区块 (x,z) 升序
+      重放；OreFeature discard 改为检查六邻域空气；SurfaceRelativeThreshold
+      改为 first-available 高度；UnderwaterMagma 按 ezl 重写（Column.scan
+      水柱地板 + 3D betweenClosed 顺序 + 完全面检查）。冻结 8×8 参考窗口
+      总差异 12,439→8,608；回归测试已更新。详见 `VANILLA_DIFF.md §11`。
 - [x] **矿石 `discard_chance_on_air_exposure` 语义（2026-12-14）**：按反编译
       `eys`/`OreFeature.canPlaceOre` 修正——`0 < discard < 1` 时每个命中目标的
       方块都无条件消耗一次 `nextFloat`，空气判定看方块自身而不是六邻域。局部

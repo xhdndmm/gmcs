@@ -257,68 +257,67 @@ func f35FeatSolidStoneChunk() *GeneratedChunk {
 }
 
 // TestF35FeatOreTargetPlaceAllowed 逐条对齐 1.21.11 OreFeature.canPlaceOre
-// （反编译 eys.a(eoh, Function, bgr, fak, fak$a, is$a) 及其两个重载）：
+// （反编译 eys.a(eoh, Function, bgr, fak, fak$a, is$a) 与 exx.a(Function,is)）：
 //
 //	discard <= 0  → 直接允许，不消耗随机数
-//	discard >= 1  → 只有当前位置不是空气才允许，不消耗随机数
-//	0 < discard < 1 → **无条件**消耗一次 nextFloat；抽到的值 >= discard 时允许，
-//	                  否则只在当前位置不是空气时允许
-//
-// 旧实现按“六邻域是否有空气”决定是否抽随机数，并且用邻域暴露代替方块自身
-// 是否为空气，导致 ore_coal_buried / ore_gold_buried / ore_diamond_* /
-// ore_lapis_buried 的随机流从矿脉中间开始错位。
+//	discard >= 1  → 仅当六邻域都不是空气时允许，不消耗随机数
+//	0 < discard < 1 → 无条件消耗一次 nextFloat；>= discard 允许，
+//	                  否则仅当六邻域都不是空气时允许
 func TestF35FeatOreTargetPlaceAllowed(t *testing.T) {
-	stone := SurfaceBlock{Name: "minecraft:stone"}
-	air := SurfaceBlock{Name: "minecraft:air"}
-	caveAir := SurfaceBlock{Name: "minecraft:cave_air"}
-	water := SurfaceBlock{Name: "minecraft:water"}
+	router := mustRouter(t, 4321)
+	buildWorld := func(neighborAir bool) *featureWorld {
+		chunk := NewGeneratedChunk(0, 0, -64, 384)
+		stone := SurfaceBlock{Name: "minecraft:stone"}
+		for x := 0; x < 16; x++ {
+			for z := 0; z < 16; z++ {
+				for y := -64; y < 320; y++ {
+					chunk.SetBlock(x, y, z, stone)
+				}
+			}
+		}
+		if neighborAir {
+			chunk.SetBlock(9, 20, 8, SurfaceBlock{Name: "minecraft:air"})
+		}
+		return router.newFeatureWorld(chunk)
+	}
 	draw := func(seed int64) *legacyRandom { return newFeatureRandom(seed) }
 	peekFloat := func(seed int64) float32 { return draw(seed).nextFloat() }
 
-	cases := []struct {
-		name    string
-		discard float32
-		current SurfaceBlock
-		want    bool
-		consume bool
+	solid := buildWorld(false)
+	exposed := buildWorld(true)
+	if oreTargetPlaceAllowed(draw(1), 0, exposed, 8, 20, 8) != true {
+		t.Fatal("discard=0 应始终允许")
+	}
+	if oreTargetPlaceAllowed(draw(1), 1, solid, 8, 20, 8) != true {
+		t.Fatal("discard=1 实心邻域应允许")
+	}
+	if oreTargetPlaceAllowed(draw(1), 1, exposed, 8, 20, 8) != false {
+		t.Fatal("discard=1 邻域有空气应丢弃")
+	}
+	for _, tc := range []struct {
+		name        string
+		neighborAir bool
+		world       *featureWorld
 	}{
-		{name: "discard=0 stone", discard: 0, current: stone, want: true},
-		{name: "discard=0 air", discard: 0, current: air, want: true},
-		{name: "discard=1 stone", discard: 1, current: stone, want: true},
-		{name: "discard=1 air", discard: 1, current: air, want: false},
-		{name: "discard=1 cave_air", discard: 1, current: caveAir, want: false},
-		{name: "discard=1 water", discard: 1, current: water, want: true},
-	}
-	for _, tc := range cases {
-		random := draw(4242)
-		got := oreTargetPlaceAllowed(random, tc.discard, tc.current)
-		if got != tc.want {
-			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
-		}
-	}
-
-	// 0 < discard < 1：无论当前方块是什么都消耗一次 nextFloat。
-	for _, current := range []SurfaceBlock{stone, air, water} {
+		{"solid", false, solid},
+		{"exposed", true, exposed},
+	} {
 		seed := int64(9091)
-		// allowed = (nextFloat() >= discard) || !current.isAir()
-		expected := peekFloat(seed) >= 0.5 || !current.IsAir()
+		expected := peekFloat(seed) >= 0.5 || !tc.neighborAir
 		random := draw(seed)
-		got := oreTargetPlaceAllowed(random, 0.5, current)
+		got := oreTargetPlaceAllowed(random, 0.5, tc.world, 8, 20, 8)
 		if got != expected {
-			t.Fatalf("discard=0.5 current=%s: got %v want %v", current.Name, got, expected)
+			t.Fatalf("discard=0.5 %s: got %v want %v", tc.name, got, expected)
 		}
-		// 消耗进度必须与“恰好一次 nextFloat”一致。
 		reference := draw(seed)
 		reference.nextFloat()
 		if *random.xoroshiro != *reference.xoroshiro {
-			t.Fatalf("discard=0.5 current=%s 未按官方语义消耗一次 nextFloat", current.Name)
+			t.Fatalf("discard=0.5 %s 未按官方语义消耗一次 nextFloat", tc.name)
 		}
 	}
-
-	// discard >= 1 与 discard <= 0 都不应消耗随机数。
 	for _, discard := range []float32{0, 1} {
 		random := draw(777)
-		oreTargetPlaceAllowed(random, discard, stone)
+		oreTargetPlaceAllowed(random, discard, solid, 8, 20, 8)
 		reference := draw(777)
 		if *random.xoroshiro != *reference.xoroshiro {
 			t.Fatalf("discard=%v 不应消耗随机数", discard)
@@ -383,8 +382,8 @@ func TestF35FeatOreDiscardOnAirExposure(t *testing.T) {
 	if got := count(0); got == 0 {
 		t.Fatal("discard=0 时暴露的矿石应被放置")
 	}
-	if got := count(1); got != 1 {
-		t.Fatalf("discard=1 时只应保留矿脉位置本身不是空气的方块，got %d", got)
+	if got := count(1); got != 0 {
+		t.Fatalf("discard=1 时邻域有空气的矿石应全部丢弃，got %d", got)
 	}
 }
 

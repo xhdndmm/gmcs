@@ -448,12 +448,13 @@ func (r *Router) applyPlacedFeatureFrom(chunk *GeneratedChunk, world *featureWor
 				}
 			}
 		case "minecraft:surface_relative_threshold_filter":
-			height := chunkHeightmap(chunk, position.x, position.z, modifier.heightmap)
-			value := position.y - height
-			if modifier.thresholdMin != nil && value < *modifier.thresholdMin {
+			// 原版 SurfaceRelativeThresholdFilter 使用 PlacementContext.getHeight，
+			// 即 WorldGenRegion.getHeight = 高度图顶端 + 1（first available）。
+			height := treeViewHeightmap(chunk, world, position.x, position.z, modifier.heightmap) + 1
+			if modifier.thresholdMin != nil && position.y < height+*modifier.thresholdMin {
 				return
 			}
-			if modifier.thresholdMax != nil && value > *modifier.thresholdMax {
+			if modifier.thresholdMax != nil && position.y > height+*modifier.thresholdMax {
 				return
 			}
 			apply(index+1, position)

@@ -453,3 +453,31 @@ dripstone_block + pointed_dripstone 差异：98 / 1,572,864
 
 试炼密室整体 Y 已从偏高 1 格对齐，但 jigsaw 片段展开顺序、旋转与模板
 选择仍有残差（两万级方块），不是“结构已完全对齐”的声明。
+
+## 11. 2026-12-14 跨区块地物顺序、矿石 discard、表面阈值与水下岩浆
+
+本批针对 8×8 区块冻结参考（seed 4321，区块 0..7 × 0..7，唯一/少特征
+隔离时同样使用冻结参考）修正：
+
+1. **跨区块地物写回放顺序**：`/forceload add` 按 chunkX 外层、chunkZ 内层
+   递增；gmcs 的 3×3 地物结果不再“中心先、邻区后”，改为按来源区块
+   `(x,z)` 全局升序重放。冻结参考窗口总差异 **12,439 → 8,608**（−30.8%）；
+   矿石/岩石团互换（如 granite↔andesite 962/724）大幅下降。
+2. **OreFeature discard 语义**：按反编译 `exx.a(Function,is)` 修正为
+   **六邻域空气**判定：`discard<=0` 直接允许；`discard>=1` 仅当六邻域
+   都不是空气才允许；`0<discard<1` 仍无条件消耗一次 `nextFloat`，失败
+   分支检查 `!isAdjacentToAir`。此前误用“方块自身是否为空气”，导致
+   coalesced 矿石边缘永不丢弃。回归 `TestF35FeatOreTargetPlaceAllowed`、
+   `TestF35FeatOreDiscardOnAirExposure` 已更新。
+3. **SurfaceRelativeThresholdFilter**：使用高度图 first-available（顶端+1）
+   与 `height + min/max` 比较；此前少加 1 导致 glow_lichen /
+   underwater_magma 等筛选位置偏移。
+4. **UnderwaterMagmaFeature**：按反编译 `ezl` 重写为 `Column.scan` 找水柱
+   地板、以地板为中心 3D 立方体按 `BlockPos.betweenClosed` 顺序遍历、
+   每个位置先消费 `nextFloat < probability`、再检查非空气/水且上方完整面
+   与四向完整面，满足才替换为岩浆块；接入 `featureWorld`。冻结参考
+   `water -> magma_block` 类差异消除（本窗口总差异 8,901→8,608）。
+
+同一冻结窗口当前 top 残差仍是海草/海带（约 2.4k，涉及跨区块状态传播）、
+tree dirt/叶落（sand→dirt 482）、矿石/岩石残余相位、glow_lichen/lake/
+structure 等。目标 1500/all 在本批范围内未达到，且全量 256×256 尚未复测。

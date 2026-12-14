@@ -91,7 +91,7 @@ func (r *Router) placeExtra(chunk *GeneratedChunk, world *featureWorld, random *
 	case "minecraft:sea_pickle":
 		r.placeSeaPickle(chunk, random, feature.config, x, y, z)
 	case "minecraft:underwater_magma":
-		r.placeUnderwaterMagma(chunk, random, feature.config, x, y, z)
+		r.placeUnderwaterMagmaInWorld(world, chunk, random, feature.config, x, y, z)
 	case "minecraft:freeze_top_layer":
 		r.placeFreezeTopLayer(chunk, random, x, y, z)
 	case "minecraft:forest_rock":
@@ -735,42 +735,72 @@ func (r *Router) placeSeaPickle(chunk *GeneratedChunk, random *legacyRandom, raw
 }
 
 func (r *Router) placeUnderwaterMagma(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
+	r.placeUnderwaterMagmaWithView(chunk, random, raw, x, y, z)
+}
+
+func (r *Router) placeUnderwaterMagmaInWorld(world *featureWorld, chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
+	if world == nil {
+		r.placeUnderwaterMagma(chunk, random, raw, x, y, z)
+		return
+	}
+	r.placeUnderwaterMagmaWithView(world, random, raw, x, y, z)
+}
+
+func (r *Router) placeUnderwaterMagmaWithView(view dripstoneBlockAccess, random *legacyRandom, raw json.RawMessage, x, y, z int) {
+	// 复刻 1.21.11 UnderwaterMagmaFeature（ezl）：先按 Column.scan 沿水柱
+	// 找到水下固体地板，然后以地板为中心遍历 3D 立方体；每个位置无条件
+	// 消耗一次 nextFloat 与 placement_probability 比较，再判断是否被
+	// 上方完整面和四个水平完整面包围（非空气/水），满足则替换为岩浆块。
 	var encoded struct {
-		SearchRange     int     `json:"floor_search_range"`
-		Probability     float32 `json:"placement_probability_per_valid_position"`
-		PlacementRadius int     `json:"placement_radius_around_floor"`
+		SearchRange int     `json:"floor_search_range"`
+		Probability float32 `json:"placement_probability_per_valid_position"`
+		Radius      int     `json:"placement_radius_around_floor"`
 	}
 	if json.Unmarshal(raw, &encoded) != nil {
 		return
 	}
-	centerY := y
-	for dy := 0; dy <= encoded.SearchRange; dy++ {
-		if chunk.BlockAt(x, y-dy, z).IsAir() {
-			centerY = y - dy
-			break
-		}
+	column, ok := dripstoneColumnScan(view, x, y, z, encoded.SearchRange,
+		func(block SurfaceBlock) bool { return block.Name == "minecraft:water" },
+		func(block SurfaceBlock) bool { return block.Name != "minecraft:water" })
+	if !ok || !column.hasFloor {
+		return
 	}
-	radius := encoded.PlacementRadius
+	floorY := column.floor
+	radius := encoded.Radius
 	if radius < 0 {
 		radius = 0
 	}
-	for dx := -radius; dx <= radius; dx++ {
-		for dz := -radius; dz <= radius; dz++ {
-			if dx*dx+dz*dz > radius*radius || random.nextFloat() >= encoded.Probability {
-				continue
+	placed := false
+	// BlockPos.betweenClosed 的遍历顺序是 x 最快、y 次之、z 最慢。
+	for pz := z - radius; pz <= z+radius; pz++ {
+		for py := floorY - radius; py <= floorY+radius; py++ {
+			for px := x - radius; px <= x+radius; px++ {
+				if random.nextFloat() >= encoded.Probability {
+					continue
+				}
+				block := view.BlockAt(px, py, pz)
+				if block.IsAir() || block.Name == "minecraft:water" {
+					continue
+				}
+				if !solidRenderBlock(view.BlockAt(px, py-1, pz)) {
+					continue
+				}
+				supported := true
+				for _, dir := range [][2]int{{0, -1}, {1, 0}, {0, 1}, {-1, 0}} {
+					if !solidRenderBlock(view.BlockAt(px+dir[0], py, pz+dir[1])) {
+						supported = false
+						break
+					}
+				}
+				if !supported {
+					continue
+				}
+				view.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:magma_block"})
+				placed = true
 			}
-			px, pz := x+dx, z+dz
-			py := centerY
-			// 从水面/起点向下穿过水体，岩浆块替换最底层水方块。
-			for py >= chunk.MinY && chunk.BlockAt(px, py, pz).IsWater() {
-				py--
-			}
-			if py+1 > centerY || py+1 < chunk.MinY || !chunk.BlockAt(px, py+1, pz).IsWater() {
-				continue
-			}
-			chunk.SetBlock(px, py+1, pz, SurfaceBlock{Name: "minecraft:magma_block"})
 		}
 	}
+	_ = placed
 }
 
 func (r *Router) placeFreezeTopLayer(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {

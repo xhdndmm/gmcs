@@ -6,6 +6,7 @@ package vanilla
 
 import (
 	"runtime"
+	"sort"
 	"sync"
 )
 
@@ -330,82 +331,7 @@ func (r *Router) applyRegionFeatures(chunk *GeneratedChunk, biomes *BiomeSource,
 		r.applyFeatures(chunk, biomes)
 		return
 	}
-	apply := func(result *featureResult) {
-		if result == nil {
-			return
-		}
-		for _, write := range result.writes {
-			if chunk.InRange(write.x, write.y, write.z) {
-				chunk.SetBlock(write.x, write.y, write.z, write.block)
-			}
-		}
-		for pos, entity := range result.entities {
-			if chunk.InRange(pos[0], pos[1], pos[2]) {
-				chunk.SetBlockEntity(pos[0], pos[1], pos[2], entity)
-			}
-		}
-	}
-	// 当前区块的完整地物结果（含自身写入）已经在计算邻域时缓存。
-	// 直接重放它，避免同一区块从邻域变成中心时重复执行全部地物。
-	key := chunkCoord{x: chunk.ChunkX, z: chunk.ChunkZ}
-	entry := r.featureCache.peek(key)
-	centerResult := (*featureResult)(nil)
-	if entry != nil {
-		centerResult = r.featureCache.resultFor(entry)
-	}
-	// prepared=true 表示 chunk 是从 featureCache 取出的、已经执行过自身
-	// 地物的完整区块；即使 entry 在 peek 前被淘汰（centerResult==nil），
-	// 也不能再对它执行或重放中心地物，否则会叠加两次。
-	//
-	// 未 prepared 时必须先执行中心地物：ensureFeatureResult 会把中心区块的
-	// 基础地形快照（带 Beardifier）写进 baseChunkCache，邻域会话读到的就是
-	// 这份快照；若让邻域会话先开始，它可能先生成一份不带 Beardifier 的
-	// 地形，改变邻域地物读取结果。中心地物执行前同样要先预热 5×5 基础
-	// 地形，否则它会按需串行生成 3×3 邻域。
-	if !prepared {
-		r.prefetchBaseNeighborhood(chunk)
-		if centerResult != nil {
-			apply(centerResult)
-		} else {
-			// ensureFeatureResult 在首次计算时会把自身地物写入 base chunk；
-			// 但如果另一个并发会话先赢得 sync.Once，它只返回缓存结果，不会
-			// 修改本会话的 base chunk。这里无条件重放一次结果：对已写入的
-			// 方块是幂等的，同时修复并发生成同一区块时中心自身地物丢失。
-			apply(r.ensureFeatureResult(chunk.ChunkX, chunk.ChunkZ, chunk, biomes))
-		}
-	}
-	// prepared 中心没有自己的地物要执行，邻域地物与 5×5 基础地形直接交给
-	// 同一个有界 region worker 池并行：邻域地物读取的正是这 25 块基础地形，
-	// 两者用 baseChunkCache 单飞共享同一次生成，不必先等 5×5 预热完成。
-	var neighborhood *regionNeighborhood
-	if _, err := r.Biomes(); err == nil {
-		neighborhood = r.startRegionNeighborhood(chunk)
-	}
-	if neighborhood == nil {
-		// 群系源不可用：退回 “串行预取 + 串行邻域”。
-		r.prefetchBaseNeighborhood(chunk)
-		for dz := -1; dz <= 1; dz++ {
-			for dx := -1; dx <= 1; dx++ {
-				if dx == 0 && dz == 0 {
-					continue
-				}
-				apply(r.ensureFeatureResult(chunk.ChunkX+dx, chunk.ChunkZ+dz, nil, biomes))
-			}
-		}
-		chunk.featuresApplied = true
-		return
-	}
-	ordered := neighborhood.wait()
-	// 按固定 dx/dz 顺序合并，保证重叠写入的覆盖顺序与串行实现一致。
-	for dz := -1; dz <= 1; dz++ {
-		for dx := -1; dx <= 1; dx++ {
-			if dx == 0 && dz == 0 {
-				continue
-			}
-			apply(ordered[dx+1][dz+1])
-		}
-	}
-	chunk.featuresApplied = true
+	r.applyRegionFeaturesOrdered(chunk, biomes)
 }
 
 // prefetchBaseNeighborhood 在中心区块执行地物前，并行准备 5×5 邻域的
@@ -482,4 +408,66 @@ func (r *Router) prefetchBaseNeighborhoodAt(chunkX, chunkZ int) {
 		}()
 	}
 	wg.Wait()
+}
+
+func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *BiomeSource) {
+	type item struct {
+		dx, dz int
+		result *featureResult
+	}
+	r.prefetchBaseNeighborhood(chunk)
+	items := make([]item, 0, 9)
+	center := r.ensureFeatureResult(chunk.ChunkX, chunk.ChunkZ, chunk, biomes)
+	items = append(items, item{result: center})
+	var neighborhood *regionNeighborhood
+	if _, err := r.Biomes(); err == nil {
+		neighborhood = r.startRegionNeighborhood(chunk)
+	}
+	if neighborhood == nil {
+		for dz := -1; dz <= 1; dz++ {
+			for dx := -1; dx <= 1; dx++ {
+				if dx == 0 && dz == 0 {
+					continue
+				}
+				items = append(items, item{dx: dx, dz: dz, result: r.ensureFeatureResult(chunk.ChunkX+dx, chunk.ChunkZ+dz, nil, biomes)})
+			}
+		}
+	} else {
+		ordered := neighborhood.wait()
+		for dz := -1; dz <= 1; dz++ {
+			for dx := -1; dx <= 1; dx++ {
+				if dx == 0 && dz == 0 {
+					continue
+				}
+				items = append(items, item{dx: dx, dz: dz, result: ordered[dx+1][dz+1]})
+			}
+		}
+	}
+	// 原版 /forceload add 按 chunkX 外层、chunkZ 内层递增登记；地物写入
+	// 覆盖顺序与区块生成顺序一致。9 个来源区块按 (x,z) 全局排序重放，
+	// 而不是“中心先、邻区后”，保证跨区块重叠写入与顺序生成一致。
+	sort.SliceStable(items, func(i, j int) bool {
+		xi, zi := chunk.ChunkX+items[i].dx, chunk.ChunkZ+items[i].dz
+		xj, zj := chunk.ChunkX+items[j].dx, chunk.ChunkZ+items[j].dz
+		if xi != xj {
+			return xi < xj
+		}
+		return zi < zj
+	})
+	for _, it := range items {
+		if it.result == nil {
+			continue
+		}
+		for _, write := range it.result.writes {
+			if chunk.InRange(write.x, write.y, write.z) {
+				chunk.SetBlock(write.x, write.y, write.z, write.block)
+			}
+		}
+		for pos, entity := range it.result.entities {
+			if chunk.InRange(pos[0], pos[1], pos[2]) {
+				chunk.SetBlockEntity(pos[0], pos[1], pos[2], entity)
+			}
+		}
+	}
+	chunk.featuresApplied = true
 }

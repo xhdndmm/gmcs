@@ -683,7 +683,7 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 						if !r.oreTargetMatches(target, current) {
 							continue
 						}
-						if !oreTargetPlaceAllowed(random, configuration.discard, current) {
+						if !oreTargetPlaceAllowed(random, configuration.discard, world, x, y, z) {
 							continue
 						}
 						world.SetBlock(x, y, z, target.state)
@@ -707,32 +707,27 @@ func (r *Router) oreTargetMatches(target oreTarget, block SurfaceBlock) bool {
 	return target.block == "" || qualify(target.block) == block.Name
 }
 
-// oreTargetPlaceAllowed 复刻 OreFeature.canPlaceOre 的就地判定
-// （1.21.11 反编译 eys.a(eoh, Function, bgr, fak, fak$a, is$a) 及其
-// a(bgr,float)/a(Function,is) 两个重载）：
+// oreTargetPlaceAllowed 复刻 OreFeature.canPlaceOre：
 //
-//	if (!target.test(state))                      return false;
-//	if (discard <= 0）                             return true;
-//	if (discard >= 1）                             return !state.isAir();
-//	if (random.nextFloat() >= discard）             return true;
-//	return !state.isAir();
+//	if (!target.test(state)) return false;
+//	if (discard <= 0) return true;
+//	if (discard >= 1) return !isAdjacentToAir(pos);
+//	if (random.nextFloat() >= discard) return true;
+//	return !isAdjacentToAir(pos);
 //
-// 关键点：discard 落在 (0,1) 时**每个匹配到目标谓词的方块都会无条件消耗一次
-// nextFloat**，与“邻近是否有空气”无关；空气判定看的是该方块自身当前状态
-// （air/cave_air/void_air），不是六邻域。此前按邻域暴露决定是否抽随机数，
-// 会让 ore_coal_buried / ore_gold_buried / ore_diamond_* / ore_lapis_buried
-// 的随机流从脉中间开始错位，整条矿脉形状与官方不同。
-func oreTargetPlaceAllowed(random *legacyRandom, discard float32, current SurfaceBlock) bool {
+// 关键点：discard 落在 (0,1) 时每个匹配目标谓词的方块都会无条件消耗一次
+// nextFloat；空气判定检查六邻域是否存在空气（air/cave_air/void_air）。
+func oreTargetPlaceAllowed(random *legacyRandom, discard float32, world *featureWorld, x, y, z int) bool {
 	if discard <= 0 {
 		return true
 	}
 	if discard >= 1 {
-		return !current.IsAir()
+		return !world.HasAirExposure(x, y, z)
 	}
 	if random.nextFloat() >= discard {
 		return true
 	}
-	return !current.IsAir()
+	return !world.HasAirExposure(x, y, z)
 }
 
 func (w *featureWorld) HasAirExposure(x, y, z int) bool {
