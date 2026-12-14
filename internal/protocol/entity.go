@@ -141,8 +141,15 @@ func angleByte(degrees float32) byte {
 }
 
 // EncodeAddEntity 编码 Add Entity 包（1.21.9+：位置后跟低精度速度向量）。
-// velocity 为方块/tick。
+// velocity 为方块/tick。对象数据为 0（大多数实体类型不使用该字段）。
 func EncodeAddEntity(id int32, uuid [16]byte, typeID int32, x, y, z, velocityX, velocityY, velocityZ float64, yaw, pitch float32) []byte {
+	return EncodeAddEntityWithData(id, uuid, typeID, x, y, z,
+		velocityX, velocityY, velocityZ, yaw, pitch, 0)
+}
+
+// EncodeAddEntityWithData 编码带对象数据（object data，VarInt）的 Add Entity 包。
+// 对象数据的语义由实体类型决定：落方块（FallingBlockEntity）用方块状态 ID。
+func EncodeAddEntityWithData(id int32, uuid [16]byte, typeID int32, x, y, z, velocityX, velocityY, velocityZ float64, yaw, pitch float32, objectData int32) []byte {
 	// 固定布局 ≈70 字节：包 ID 2 + 实体 ID 5 + UUID 16 + 类型 5 + 坐标 24
 	// + 速度 ≤7 + 角度 3 + 对象数据 5；预分配避免倍增扩容。
 	packet := AppendVarInt(make([]byte, 0, 80), int32(PlayPacketIDAddEntity))
@@ -156,7 +163,7 @@ func EncodeAddEntity(id int32, uuid [16]byte, typeID int32, x, y, z, velocityX, 
 	packet = append(packet, angleByte(pitch))
 	packet = append(packet, angleByte(yaw))
 	packet = append(packet, angleByte(yaw)) // head yaw
-	return AppendVarInt(packet, 0)          // object data（生物为 0）
+	return AppendVarInt(packet, objectData)
 }
 
 // EntityPositionSyncMaxSize 是 Entity Position Sync 包的编码上限

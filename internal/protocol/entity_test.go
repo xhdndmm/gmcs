@@ -96,6 +96,50 @@ func TestEncodeAddEntity(t *testing.T) {
 	}
 }
 
+// TestEncodeAddEntityWithData 验证落方块通过 Add Entity 的 object data
+// 字段携带方块状态 ID（1.21.11 FallingBlockEntity.getAddEntityData）。
+func TestEncodeAddEntityWithData(t *testing.T) {
+	uuid := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	const state = 0x1234
+	packet := EncodeAddEntityWithData(42, uuid, 150, 1.5, 64, -2.25, 0, 0, 0, 0, 0, state)
+	if packetID, _, err := DecodeVarInt(packet); err != nil || packetID != PlayPacketIDAddEntity {
+		t.Fatalf("unexpected packet ID %#x (err=%v)", packetID, err)
+	}
+	// 布局：包 ID、实体 ID、UUID、类型、3×float64、LpVec3（全零=1 字节）、
+	// 3 个角度字节、object data。
+	offset := 0
+	_, tail, err := DecodeVarInt(packet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offset += tail
+	_, tail, err = DecodeVarInt(packet[offset:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	offset += tail
+	offset += 16
+	_, tail, err = DecodeVarInt(packet[offset:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	offset += tail
+	offset += 24
+	if offset >= len(packet) || packet[offset] != 0x00 {
+		t.Fatalf("zero velocity LpVec3 = % x", packet[offset])
+	}
+	offset++
+	offset += 3
+	data, tail, err := DecodeVarInt(packet[offset:])
+	if err != nil || data != state {
+		t.Fatalf("object data = %d (err=%v), want %d", data, err, state)
+	}
+	offset += tail
+	if offset != len(packet) {
+		t.Fatalf("trailing bytes: %d", len(packet)-offset)
+	}
+}
+
 func TestEncodeEntityPositionSync(t *testing.T) {
 	packet := EncodeEntityPositionSync(7, 1, 64, 2, 0.1, 0, -0.1, 45, -10, true)
 	packetID, offset, err := DecodeVarInt(packet)

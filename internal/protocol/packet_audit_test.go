@@ -68,6 +68,13 @@ var clientboundPackets = []clientboundPacketAudit{
 		oracle:     true,
 	},
 	{
+		name: "minecraft:add_entity", id: 0x01, stage: packetStagePlay, encode: "EncodeAddEntityWithData",
+		sample: func() []byte {
+			return EncodeAddEntityWithData(42, packetAuditUUID, 7, 1.5, 64, -3.25, 0.1, 0.2, 0.3, 90, -45, 1234)
+		},
+		verifiedBy: []string{"TestEncodeAddEntityWithData"},
+	},
+	{
 		name: "minecraft:animate", id: 0x02, stage: packetStagePlay, encode: "EncodeAnimate",
 		sample: func() []byte {
 			return EncodeAnimate(300, 3)
