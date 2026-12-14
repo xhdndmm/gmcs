@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"gmcs/internal/config"
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -228,5 +230,116 @@ func TestNonDragonFireballDoesNotCreateBreathCloud(t *testing.T) {
 	instance.entityMu.Unlock()
 	if clouds != 0 || tracked != 0 {
 		t.Fatalf("非龙火球生成了龙息云：云 %d 片、跟踪项 %d 个, want 0/0", clouds, tracked)
+	}
+}
+
+// TestDragonBreathCloudMetadataLayout 校验下发给客户端的 area_effect_cloud
+// 元数据布局（Set Entity Data）：
+//   - 半径是索引 8、EntityDataSerializers.FLOAT（3）；
+//   - DRAGON_BREATH 粒子是索引 10（1.21.11 的 AreaEffectCloud 在 Entity 基类
+//     0–7 之后只有 8=半径、9=waiting、10=粒子，索引 11 越界会让客户端断线）、
+//     serializer PARTICLE（16），负载为 minecraft:particle_type 注册表 ID 加
+//     PowerParticleOption 的 power（float32，默认 1.0）。
+func TestDragonBreathCloudMetadataLayout(t *testing.T) {
+	particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:dragon_breath")
+	if !ok {
+		t.Skip("dragon_breath particle missing")
+	}
+	if _, ok := registry.StaticEntryID("minecraft:entity_type", "minecraft:area_effect_cloud"); !ok {
+		t.Skip("area_effect_cloud entity type missing")
+	}
+	cloud := &dragonBreathCloud{ID: 77, radius: 2.5}
+	packets := dragonBreathCloudAddPackets(cloud)
+	if len(packets) != 3 {
+		t.Fatalf("Add Entity 批次 = %d 个包, want 3（Add Entity + 半径 + 粒子）", len(packets))
+	}
+	if !bytes.Equal(packets[1], dragonBreathCloudRadiusPacket(cloud)) ||
+		!bytes.Equal(packets[2], dragonBreathCloudParticlePacket(cloud)) {
+		t.Fatal("Add Entity 批次的顺序不是 Add Entity、半径元数据、粒子元数据")
+	}
+
+	// varIntReader 返回从 packet 解码下一个 VarInt 并推进 offset 的闭包。
+	varIntReader := func(packet []byte, offset *int) func(string) int32 {
+		return func(field string) int32 {
+			t.Helper()
+			value, size, err := protocol.DecodeVarInt(packet[*offset:])
+			if err != nil {
+				t.Fatalf("%s VarInt 解码失败（偏移 %d）：%v", field, *offset, err)
+			}
+			*offset += size
+			return value
+		}
+	}
+
+	// 半径元数据：包 ID + 实体 ID + 索引 8 + FLOAT(3) + float32 + 结束符。
+	radius := packets[1]
+	offset := 0
+	nextRadiusField := varIntReader(radius, &offset)
+	if got := nextRadiusField("半径包 ID"); got != protocol.PlayPacketIDEntityMetadata {
+		t.Fatalf("半径元数据包 ID = %#x, want %#x", got, protocol.PlayPacketIDEntityMetadata)
+	}
+	if got := nextRadiusField("半径实体 ID"); got != cloud.ID {
+		t.Fatalf("半径元数据实体 ID = %d, want %d", got, cloud.ID)
+	}
+	if got := radius[offset]; got != 8 {
+		t.Fatalf("半径元数据索引 = %d, want 8", got)
+	}
+	offset++
+	if got := nextRadiusField("半径元数据类型"); got != 3 {
+		t.Fatalf("半径元数据类型 = %d, want 3（FLOAT）", got)
+	}
+	radiusValue, next, err := protocol.DecodeFloat32(radius, offset)
+	if err != nil {
+		t.Fatalf("半径 float32 解码失败：%v", err)
+	}
+	offset = next
+	if radiusValue != 2.5 {
+		t.Fatalf("下发的半径 = %v, want 2.5", radiusValue)
+	}
+	if got := radius[offset]; got != 0xFF {
+		t.Fatalf("半径元数据结束符 = %#x, want 0xFF", got)
+	}
+	offset++
+	if offset != len(radius) {
+		t.Fatalf("半径元数据包尾多出 %d 字节", len(radius)-offset)
+	}
+
+	// 粒子元数据：包 ID + 实体 ID + 索引 10 + PARTICLE(16) + 粒子 ID + power + 结束符。
+	particle := packets[2]
+	offset = 0
+	nextParticleField := varIntReader(particle, &offset)
+	if got := nextParticleField("粒子包 ID"); got != protocol.PlayPacketIDEntityMetadata {
+		t.Fatalf("粒子元数据包 ID = %#x, want %#x", got, protocol.PlayPacketIDEntityMetadata)
+	}
+	if got := nextParticleField("粒子实体 ID"); got != cloud.ID {
+		t.Fatalf("粒子元数据实体 ID = %d, want %d", got, cloud.ID)
+	}
+	if got := particle[offset]; got != 10 {
+		t.Fatalf("粒子元数据索引 = %d, want 10（索引 11 越界会让客户端断线）", got)
+	}
+	if got := dragonBreathCloudParticleMetadataIndex; got != 10 {
+		t.Fatalf("dragonBreathCloudParticleMetadataIndex = %d, want 10", got)
+	}
+	offset++
+	if got := nextParticleField("粒子元数据类型"); got != 16 {
+		t.Fatalf("粒子元数据类型 = %d, want 16（PARTICLE）", got)
+	}
+	if got := nextParticleField("粒子注册表 ID"); got != particleID {
+		t.Fatalf("粒子注册表 ID = %d, want %d（minecraft:dragon_breath）", got, particleID)
+	}
+	power, next, err := protocol.DecodeFloat32(particle, offset)
+	if err != nil {
+		t.Fatalf("PowerParticleOption power 解码失败：%v", err)
+	}
+	offset = next
+	if power != float32(dragonBreathCloudParticlePower) {
+		t.Fatalf("PowerParticleOption power = %v, want %v", power, float32(dragonBreathCloudParticlePower))
+	}
+	if got := particle[offset]; got != 0xFF {
+		t.Fatalf("粒子元数据结束符 = %#x, want 0xFF", got)
+	}
+	offset++
+	if offset != len(particle) {
+		t.Fatalf("粒子元数据包尾多出 %d 字节", len(particle)-offset)
 	}
 }
