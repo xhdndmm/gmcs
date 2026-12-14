@@ -44,6 +44,12 @@ func (s *session) runPlay() {
 		s.applyPlayerRecord(record)
 		restored = true
 	}
+	// force_gamemode（原版 server.properties 的 force-gamemode）：开启时用配置
+	// 的 game_mode 覆盖存档中的模式，否则沿用存档。必须在构造 LoginPlay 之前
+	// 应用，Spawn 与后续同步都用这里的最终模式。
+	if s.server.config.ForceGameMode {
+		s.setGameMode(s.server.defaultGameMode)
+	}
 	dim := s.dimensionID()
 	spawnX, spawnY, spawnZ := s.server.spawnPositionFor(dim)
 	if !restored {
@@ -82,6 +88,10 @@ func (s *session) runPlay() {
 	// 进入世界的前置包。
 	packets := [][]byte{
 		protocol.EncodeLoginPlay(login),
+		// 权限等级（原版 PlayerList.sendPlayerPermissionLevel）：Entity Event
+		// 状态 24..28 对应权限等级 0..4，客户端据此更新 LocalPlayer 的
+		// permissionLevel；缺失时等级为 0，客户端会本地拦掉 F3+F4 切换。
+		protocol.EncodeEntityEvent(s.entityID, playerPermissionLevelEvent(s.server.opLevel(s.name))),
 		s.server.difficultyPacket(),
 		protocol.EncodeSetDefaultSpawnPosition(dim.Name(),
 			int(math.Floor(spawnX)), int(math.Floor(spawnY)), int(math.Floor(spawnZ)), 0, 0),
@@ -709,8 +719,8 @@ func (s *session) playReadLoop() {
 				s.server.handleMoveVehicle(s, move)
 			}
 		case protocol.PlayServerboundPacketIDPaddleBoat:
-			if entityID, left, right, err := protocol.ParsePaddleBoat(packet); err == nil {
-				s.server.handlePaddleBoat(s, entityID, left, right)
+			if left, right, err := protocol.ParsePaddleBoat(packet); err == nil {
+				s.server.handlePaddleBoat(s, left, right)
 			}
 		case protocol.PlayServerboundPacketIDPingRequest:
 			// 原版 ServerCommonPacketListenerImpl.handlePingRequest：

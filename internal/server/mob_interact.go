@@ -405,9 +405,6 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 					if packet := wolfHealthUpdateLocked(m); packet != nil {
 						packets = append(packets, packet)
 					}
-					if packet := wolfTailAngleUpdateLocked(m); packet != nil {
-						packets = append(packets, packet)
-					}
 				}
 				packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataTamableFlagsIndex, 4))
 			}
@@ -435,9 +432,6 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		m.Health = min(wolfMaxHealth(m), m.Health+wolfFeedHealAmount)
 		consumed = true
 		if packet := wolfHealthUpdateLocked(m); packet != nil {
-			packets = append(packets, packet)
-		}
-		if packet := wolfTailAngleUpdateLocked(m); packet != nil {
 			packets = append(packets, packet)
 		}
 	} else if color, ok := catCollarColorForStack(held); ok && m.Kind == mobCat && m.Tamed &&

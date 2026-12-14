@@ -82,7 +82,7 @@ func (s *Server) tryUseItemFrame(player *session, targetID int32, hand int32) bo
 		frame.ItemID = held.ItemID
 		frame.Rotation = 0
 		packets = append(packets,
-			protocol.EncodeEntityMetadataItem(frame.ID, held.AppendSlot(nil)),
+			protocol.EncodeEntityMetadataItemAt(frame.ID, protocol.EntityMetadataItemFrameItemIndex, held.AppendSlot(nil)),
 			protocol.EncodeEntityMetadataVarInt(frame.ID, protocol.EntityMetadataItemFrameRotationIndex, 0))
 		consume = true
 	}

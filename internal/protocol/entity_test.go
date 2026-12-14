@@ -96,6 +96,50 @@ func TestEncodeAddEntity(t *testing.T) {
 	}
 }
 
+// TestEncodeAddEntityWithData 验证落方块通过 Add Entity 的 object data
+// 字段携带方块状态 ID（1.21.11 FallingBlockEntity.getAddEntityData）。
+func TestEncodeAddEntityWithData(t *testing.T) {
+	uuid := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	const state = 0x1234
+	packet := EncodeAddEntityWithData(42, uuid, 150, 1.5, 64, -2.25, 0, 0, 0, 0, 0, state)
+	if packetID, _, err := DecodeVarInt(packet); err != nil || packetID != PlayPacketIDAddEntity {
+		t.Fatalf("unexpected packet ID %#x (err=%v)", packetID, err)
+	}
+	// 布局：包 ID、实体 ID、UUID、类型、3×float64、LpVec3（全零=1 字节）、
+	// 3 个角度字节、object data。
+	offset := 0
+	_, tail, err := DecodeVarInt(packet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offset += tail
+	_, tail, err = DecodeVarInt(packet[offset:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	offset += tail
+	offset += 16
+	_, tail, err = DecodeVarInt(packet[offset:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	offset += tail
+	offset += 24
+	if offset >= len(packet) || packet[offset] != 0x00 {
+		t.Fatalf("zero velocity LpVec3 = % x", packet[offset])
+	}
+	offset++
+	offset += 3
+	data, tail, err := DecodeVarInt(packet[offset:])
+	if err != nil || data != state {
+		t.Fatalf("object data = %d (err=%v), want %d", data, err, state)
+	}
+	offset += tail
+	if offset != len(packet) {
+		t.Fatalf("trailing bytes: %d", len(packet)-offset)
+	}
+}
+
 func TestEncodeEntityPositionSync(t *testing.T) {
 	packet := EncodeEntityPositionSync(7, 1, 64, 2, 0.1, 0, -0.1, 45, -10, true)
 	packetID, offset, err := DecodeVarInt(packet)
@@ -632,6 +676,56 @@ func TestEncodeEntityMetadataSkinParts(t *testing.T) {
 	}
 }
 
+// TestBoatPaddleMetadataIndices 校验船左右桨元数据索引与类型。1.21.11
+// AbstractBoat 继承 VehicleEntity：8/9 是 DATA_ID_HURT/HURTDIR（VarInt）、
+// 10 是 DATA_ID_DAMAGE（Float），只有 11/12 是 Boolean 类型的
+// DATA_ID_PADDLE_LEFT/RIGHT；用 8/9 发送 Boolean 会让客户端解码失败。
+func TestBoatPaddleMetadataIndices(t *testing.T) {
+	if EntityMetadataBoatPaddleLeftIndex != 11 || EntityMetadataBoatPaddleRightIndex != 12 {
+		t.Fatalf("船桨元数据索引 = %d/%d, want 11/12",
+			EntityMetadataBoatPaddleLeftIndex, EntityMetadataBoatPaddleRightIndex)
+	}
+	for _, tc := range []struct {
+		name  string
+		index uint8
+		value bool
+	}{
+		{"left", EntityMetadataBoatPaddleLeftIndex, true},
+		{"right", EntityMetadataBoatPaddleRightIndex, false},
+	} {
+		packet := EncodeEntityMetadataBool(34567, tc.index, tc.value)
+		packetID, n, err := DecodeVarInt(packet)
+		if err != nil || packetID != PlayPacketIDEntityMetadata {
+			t.Fatalf("%s: 包 ID = %#x (err=%v)", tc.name, packetID, err)
+		}
+		entityID, n2, err := DecodeVarInt(packet[n:])
+		if err != nil || entityID != 34567 {
+			t.Fatalf("%s: 实体 ID = %d (err=%v)", tc.name, entityID, err)
+		}
+		pos := n + n2
+		if packet[pos] != tc.index {
+			t.Fatalf("%s: 元数据索引 = %d, want %d", tc.name, packet[pos], tc.index)
+		}
+		pos++
+		typeID, n3, err := DecodeVarInt(packet[pos:])
+		if err != nil || typeID != 8 {
+			t.Fatalf("%s: 元数据类型 = %d (err=%v), want 8（boolean）", tc.name, typeID, err)
+		}
+		pos += n3
+		want := byte(0)
+		if tc.value {
+			want = 1
+		}
+		if packet[pos] != want {
+			t.Fatalf("%s: 值 = %d, want %d", tc.name, packet[pos], want)
+		}
+		pos += 2 // 值 + 0xFF 结束标记
+		if pos != len(packet) {
+			t.Fatalf("%s: 尾部多余字节 %d", tc.name, len(packet)-pos)
+		}
+	}
+}
+
 // TestF35MetaEncodeEntityMetadataByteFlags 校验共享 flags（索引 0）与
 // living flags（索引 8）的 byte 元数据编码：类型 0、单字节值、0xFF 终止符。
 func TestF35MetaEncodeEntityMetadataByteFlags(t *testing.T) {
@@ -1042,6 +1136,90 @@ func TestEncodeEntityMetadataDirectionAndPaintingVariant(t *testing.T) {
 				t.Fatal("terminator missing")
 			}
 		})
+	}
+}
+
+// TestItemFrameMetadataIndices 验证 1.21.11 ItemFrame 的元数据索引：继承
+// HangingEntity 之后 8 = DATA_DIRECTION、ItemFrame 自己的
+// 9 = DATA_ITEM（item_stack）、10 = DATA_ROTATION（VarInt）。旧版把 Item 放在
+// 8、旋转放在 9，客户端会按 Direction 解析 Item 而断线。
+func TestItemFrameMetadataIndices(t *testing.T) {
+	if EntityMetadataHangingDirectionIndex != 8 || EntityMetadataItemFrameItemIndex != 9 ||
+		EntityMetadataItemFrameRotationIndex != 10 {
+		t.Fatalf("展示框元数据索引 = %d/%d/%d，want 8/9/10",
+			EntityMetadataHangingDirectionIndex, EntityMetadataItemFrameItemIndex,
+			EntityMetadataItemFrameRotationIndex)
+	}
+	if EntityMetadataItemFrameItemIndex == EntityMetadataItemStackIndex {
+		t.Fatalf("展示框物品索引 = %d，不能沿用物品实体（minecraft:item）的索引",
+			EntityMetadataItemFrameItemIndex)
+	}
+
+	slot := AppendVarInt(nil, 5) // count
+	slot = AppendVarInt(slot, 1) // item id
+	slot = AppendVarInt(slot, 0) // added components
+	slot = AppendVarInt(slot, 0) // removed components
+	itemPacket := EncodeEntityMetadataItemAt(7, EntityMetadataItemFrameItemIndex, slot)
+	packetID, offset, err := DecodeVarInt(itemPacket)
+	if err != nil || packetID != PlayPacketIDEntityMetadata {
+		t.Fatalf("packet id = %#x (err=%v)", packetID, err)
+	}
+	if _, offset, err = decodeVarIntAt(itemPacket, offset); err != nil {
+		t.Fatal(err)
+	}
+	if itemPacket[offset] != EntityMetadataItemFrameItemIndex {
+		t.Fatalf("物品元数据索引 = %d，want %d", itemPacket[offset], EntityMetadataItemFrameItemIndex)
+	}
+	if itemPacket[offset] == EntityMetadataHangingDirectionIndex {
+		t.Fatal("物品元数据占用了朝向索引 8")
+	}
+	offset++
+	if dataType, next, err := decodeVarIntAt(itemPacket, offset); err != nil || dataType != 7 {
+		t.Fatalf("物品元数据类型 = %d (err=%v)，want 7（item_stack）", dataType, err)
+	} else {
+		offset = next
+	}
+	if count, next, err := decodeVarIntAt(itemPacket, offset); err != nil || count != 5 {
+		t.Fatalf("槽位数量 = %d (err=%v)，want 5", count, err)
+	} else {
+		offset = next
+	}
+	for i := 0; i < 3; i++ { // item id、added/removed components
+		if _, next, err := decodeVarIntAt(itemPacket, offset); err != nil {
+			t.Fatal(err)
+		} else {
+			offset = next
+		}
+	}
+	if offset != len(itemPacket)-1 || itemPacket[offset] != 0xFF {
+		t.Fatalf("物品元数据结束标记位置 = %d（长度 %d）", offset, len(itemPacket))
+	}
+
+	rotationPacket := EncodeEntityMetadataVarInt(7, EntityMetadataItemFrameRotationIndex, 3)
+	packetID, offset, err = DecodeVarInt(rotationPacket)
+	if err != nil || packetID != PlayPacketIDEntityMetadata {
+		t.Fatalf("packet id = %#x (err=%v)", packetID, err)
+	}
+	if _, offset, err = decodeVarIntAt(rotationPacket, offset); err != nil {
+		t.Fatal(err)
+	}
+	if rotationPacket[offset] != EntityMetadataItemFrameRotationIndex {
+		t.Fatalf("旋转元数据索引 = %d，want %d", rotationPacket[offset],
+			EntityMetadataItemFrameRotationIndex)
+	}
+	offset++
+	if dataType, next, err := decodeVarIntAt(rotationPacket, offset); err != nil || dataType != 1 {
+		t.Fatalf("旋转元数据类型 = %d (err=%v)，want 1（varint）", dataType, err)
+	} else {
+		offset = next
+	}
+	if value, next, err := decodeVarIntAt(rotationPacket, offset); err != nil || value != 3 {
+		t.Fatalf("旋转值 = %d (err=%v)，want 3", value, err)
+	} else {
+		offset = next
+	}
+	if offset != len(rotationPacket)-1 || rotationPacket[offset] != 0xFF {
+		t.Fatalf("旋转元数据结束标记位置 = %d（长度 %d）", offset, len(rotationPacket))
 	}
 }
 

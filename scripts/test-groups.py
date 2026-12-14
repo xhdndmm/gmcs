@@ -46,6 +46,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "console",
                     "difficulty",
                     "forceload",
+                    "gamemode",
                     "^ops",
                     "whitelist",
                 ),

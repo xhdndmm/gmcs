@@ -145,15 +145,20 @@ func (s *Server) tryStartFallingAt(w *world.World, dim world.Dimension, x, y, z 
 	return true
 }
 
+// fallingBlockAddPackets 返回落方块的 Add Entity 包。原版 FallingBlockEntity
+// 只包含 Entity 基类元数据（索引 0–7）与 DATA_START_POS（索引 8，BlockPos）；
+// 方块状态通过 Add Entity 的 object data 字段传递，不存在索引 9 的
+// BlockState 元数据。
+func fallingBlockAddPackets(f fallingBlock, typeID int32) [][]byte {
+	if typeID == 0 {
+		return nil
+	}
+	return [][]byte{protocol.EncodeAddEntityWithData(f.ID, f.UUID, typeID,
+		f.X, f.Y, f.Z, 0, f.VelY, 0, 0, 0, int32(f.State))}
+}
+
 func (s *Server) broadcastFallingAdd(f fallingBlock) {
-	if s.fallingTypeID == 0 {
-		return
-	}
-	packets := [][]byte{
-		protocol.EncodeAddEntity(f.ID, f.UUID, s.fallingTypeID, f.X, f.Y, f.Z, 0, 0, 0, 0, 0),
-		protocol.EncodeEntityMetadataBlockState(f.ID, 9, int32(f.State)),
-	}
-	for _, packet := range packets {
+	for _, packet := range fallingBlockAddPackets(f, s.fallingTypeID) {
 		s.writeToNearbyPlayers(packet, f.Dim, f.X, f.Z, nil)
 	}
 }

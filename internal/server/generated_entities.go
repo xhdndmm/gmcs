@@ -47,7 +47,9 @@ func frameDirectionByte(facing string) byte {
 	}
 }
 
-// framePackets 构造物品展示框 AddEntity、物品、朝向和旋转元数据。
+// framePackets 构造物品展示框 AddEntity、朝向、物品和旋转元数据。
+// 包序即下发序，索引分别是 8（HangingEntity 朝向）、9（ItemFrame 物品）、
+// 10（ItemFrame 旋转），与 1.21.11 的继承层次一致。
 func (s *Server) framePackets(frame *frameEntity) [][]byte {
 	if frame == nil || s.itemFrameTypeID == 0 {
 		return nil
@@ -63,8 +65,8 @@ func (s *Server) framePackets(frame *frameEntity) [][]byte {
 	return [][]byte{
 		protocol.EncodeAddEntity(frame.ID, frame.UUID, entityType,
 			frame.X, frame.Y, frame.Z, 0, 0, 0, 0, 0),
-		protocol.EncodeEntityMetadataItem(frame.ID, itemData),
 		protocol.EncodeEntityMetadataDirection(frame.ID, protocol.EntityMetadataHangingDirectionIndex, int32(frame.Direction)),
+		protocol.EncodeEntityMetadataItemAt(frame.ID, protocol.EntityMetadataItemFrameItemIndex, itemData),
 		protocol.EncodeEntityMetadataVarInt(frame.ID, protocol.EntityMetadataItemFrameRotationIndex, int32(frame.Rotation)),
 	}
 }

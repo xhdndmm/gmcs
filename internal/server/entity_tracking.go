@@ -863,7 +863,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 		}
 	}
 	for _, f := range falling {
-		var p1, p2 []byte
+		var p1 []byte
 		built := false
 		for i := range tracked {
 			tp := &tracked[i]
@@ -874,12 +874,12 @@ func (s *Server) tickEntityTracking(players []*session) {
 				continue
 			}
 			if !built {
-				p1 = protocol.EncodeAddEntity(f.ID, f.UUID, s.fallingTypeID, f.X, f.Y, f.Z, 0, f.VelY, 0, 0, 0)
-				p2 = protocol.EncodeEntityMetadataBlockState(f.ID, 9, int32(f.State))
+				p1 = protocol.EncodeAddEntityWithData(f.ID, f.UUID, s.fallingTypeID,
+					f.X, f.Y, f.Z, 0, f.VelY, 0, 0, 0, int32(f.State))
 				built = true
 			}
 			tp.tr.ids.add(f.ID)
-			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2}, count: 2})
+			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
 		}
 	}
 	for _, t := range tnts {

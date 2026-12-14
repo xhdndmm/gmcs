@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"testing"
+	"time"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -327,7 +328,7 @@ func TestBoatPaddleStateAndReset(t *testing.T) {
 	instance.vehicles[v.ID] = v
 	instance.entityMu.Unlock()
 	player.mountedVehicle.Store(v.ID)
-	instance.handlePaddleBoat(player, v.ID, true, false)
+	instance.handlePaddleBoat(player, true, false)
 	instance.entityMu.Lock()
 	if !v.PaddleLeft || v.PaddleRight {
 		instance.entityMu.Unlock()
@@ -341,6 +342,67 @@ func TestBoatPaddleStateAndReset(t *testing.T) {
 		t.Fatal("下船后船桨状态未清除")
 	}
 	instance.entityMu.Unlock()
+}
+
+// TestPaddleBoatServerboundWithoutEntityID 验证 1.21.11
+// ServerboundPaddleBoatPacket 只有 left/right 两个布尔：服务端用玩家当前
+// 骑乘的载具定位船。旧实现多读一个 VarInt 当 entity ID，真实客户端的
+// 划桨包会逐包解码失败；尾部多余字节（旧布局形态）必须被拒绝。
+func TestPaddleBoatServerboundWithoutEntityID(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "WirePaddler")
+	defer conn.Close()
+	player := findSession(t, instance, "WirePaddler")
+	px, py, pz, _, _ := player.playerPosition()
+	v := &vehicle{
+		ID: 45678, UUID: newEntityUUID(), Kind: vehicleBoat, ItemName: "minecraft:oak_boat",
+		Dim: player.dimensionID(), X: px, Y: py, Z: pz, Passenger: player,
+	}
+	instance.entityMu.Lock()
+	if instance.vehicles == nil {
+		instance.vehicles = make(map[int32]*vehicle)
+	}
+	instance.vehicles[v.ID] = v
+	instance.entityMu.Unlock()
+	player.mountedVehicle.Store(v.ID)
+
+	packet := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDPaddleBoat)
+	packet = protocol.AppendBool(packet, true)
+	packet = protocol.AppendBool(packet, false)
+	if err := protocol.WritePacketWithCompression(conn, packet, compressionThreshold); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		instance.entityMu.Lock()
+		left, right := v.PaddleLeft, v.PaddleRight
+		instance.entityMu.Unlock()
+		if left && !right {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("划桨包未生效：left=%v right=%v", left, right)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	trailing := protocol.AppendVarInt(nil, protocol.PlayServerboundPacketIDPaddleBoat)
+	trailing = protocol.AppendBool(trailing, true)
+	trailing = protocol.AppendBool(trailing, true)
+	trailing = append(trailing, 0x00)
+	if err := protocol.WritePacketWithCompression(conn, trailing, compressionThreshold); err != nil {
+		t.Fatal(err)
+	}
+	// 尾随字节的包被解析层拒绝；右桨若被置位说明多余字节被当成字段读入。
+	time.Sleep(200 * time.Millisecond)
+	instance.entityMu.Lock()
+	left, right := v.PaddleLeft, v.PaddleRight
+	instance.entityMu.Unlock()
+	if !left || right {
+		t.Fatalf("带尾随字节的划桨包不应生效：left=%v right=%v", left, right)
+	}
 }
 
 func TestPigSaddleMountMoveDismount(t *testing.T) {

@@ -141,8 +141,15 @@ func angleByte(degrees float32) byte {
 }
 
 // EncodeAddEntity 编码 Add Entity 包（1.21.9+：位置后跟低精度速度向量）。
-// velocity 为方块/tick。
+// velocity 为方块/tick。对象数据为 0（大多数实体类型不使用该字段）。
 func EncodeAddEntity(id int32, uuid [16]byte, typeID int32, x, y, z, velocityX, velocityY, velocityZ float64, yaw, pitch float32) []byte {
+	return EncodeAddEntityWithData(id, uuid, typeID, x, y, z,
+		velocityX, velocityY, velocityZ, yaw, pitch, 0)
+}
+
+// EncodeAddEntityWithData 编码带对象数据（object data，VarInt）的 Add Entity 包。
+// 对象数据的语义由实体类型决定：落方块（FallingBlockEntity）用方块状态 ID。
+func EncodeAddEntityWithData(id int32, uuid [16]byte, typeID int32, x, y, z, velocityX, velocityY, velocityZ float64, yaw, pitch float32, objectData int32) []byte {
 	// 固定布局 ≈70 字节：包 ID 2 + 实体 ID 5 + UUID 16 + 类型 5 + 坐标 24
 	// + 速度 ≤7 + 角度 3 + 对象数据 5；预分配避免倍增扩容。
 	packet := AppendVarInt(make([]byte, 0, 80), int32(PlayPacketIDAddEntity))
@@ -156,7 +163,7 @@ func EncodeAddEntity(id int32, uuid [16]byte, typeID int32, x, y, z, velocityX, 
 	packet = append(packet, angleByte(pitch))
 	packet = append(packet, angleByte(yaw))
 	packet = append(packet, angleByte(yaw)) // head yaw
-	return AppendVarInt(packet, 0)          // object data（生物为 0）
+	return AppendVarInt(packet, objectData)
 }
 
 // EntityPositionSyncMaxSize 是 Entity Position Sync 包的编码上限
@@ -206,6 +213,8 @@ const EntityMetadataLivingFlagsIndex = 8
 
 // EntityMetadataItemStackIndex 是物品实体（minecraft:item）Item 字段的
 // 元数据索引（基类实体占用 0–7；见 wiki 的实体元数据表）。
+// 只适用于 minecraft:item：物品展示框的 Item 字段在 HangingEntity 的
+// DATA_DIRECTION（8）之后，索引为 EntityMetadataItemFrameItemIndex。
 const EntityMetadataItemStackIndex = 8
 
 // EntityMetadataXPValueIndex 是经验球（minecraft:experience_orb）Data Value
@@ -244,11 +253,15 @@ func EncodeEntityMetadataByte(id int32, index uint8, value byte) []byte {
 	return append(packet, 0xFF) // 元数据数组结束标记
 }
 
-// EntityMetadataBoatPaddleLeftIndex / Right 是船的两个划桨布尔字段
-// （1.21.11 AbstractBoat.defineSynchedData：基类 0–7 后依次注册左右桨）。
+// EntityMetadataBoatPaddleLeftIndex / Right 是船的两个划桨布尔字段。
+// 1.21.11 AbstractBoat 继承 VehicleEntity，0–7 是 Entity 基类字段，之后依次是
+// 8=DATA_ID_HURT（VarInt）、9=DATA_ID_HURTDIR（VarInt）、10=DATA_ID_DAMAGE
+// （Float）、11=DATA_ID_PADDLE_LEFT（Boolean）、12=DATA_ID_PADDLE_RIGHT
+// （Boolean）、13=DATA_ID_BUBBLE_TIME（VarInt）。用 8/9 发送 Boolean 会让
+// 客户端按 VarInt 解码布尔字段，直接报网络协议错误并断开连接。
 const (
-	EntityMetadataBoatPaddleLeftIndex  = 8
-	EntityMetadataBoatPaddleRightIndex = 9
+	EntityMetadataBoatPaddleLeftIndex  = 11
+	EntityMetadataBoatPaddleRightIndex = 12
 )
 
 // EntityMetadataPoseIndex 是 Entity Pose 字段（索引 6，POSE 枚举；
@@ -723,13 +736,6 @@ const EntityMetadataCreeperPoweredIndex = 17
 // Mob 15 之后为 16）。
 const EntityMetadataAllayDancingIndex = 16
 
-// EntityMetadataParrotDancingIndex 是 1.21.11 Parrot DATA_DANCING 布尔字段的
-// 元数据索引。Parrot 继承链 Entity 0–7、LivingEntity 8–14、Mob 15、
-// AgeableMob 16、TamableAnimal 的 flags 17（见 EntityMetadataTamableFlagsIndex）
-// 之后，Parrot 自己注册的第一个字段 DATA_DANCING 为 18；类型为 BOOLEAN
-// （序列化器 8）。该索引按父类字段计数推导，未用真实客户端逐帧对拍。
-const EntityMetadataParrotDancingIndex = 18
-
 // EntityMetadataAxolotlPlayingDeadIndex 是 1.21.11 Axolotl.DATA_PLAYING_DEAD
 // 的元数据索引。Axolotl.defineSynchedData 在 Entity 0–7、LivingEntity 8–14、
 // Mob 15、AgeableMob 16 之后依次注册 DATA_VARIANT(17)、DATA_PLAYING_DEAD(18)、
@@ -849,8 +855,13 @@ const (
 	EntityMetadataPaintingVariantIndex  = 9
 )
 
-// EntityMetadataItemFrameRotationIndex 是 ItemFrame 的物品旋转（0–7，VarInt）。
-const EntityMetadataItemFrameRotationIndex = 9
+// EntityMetadataItemFrameItemIndex / EntityMetadataItemFrameRotationIndex 是
+// ItemFrame 在 HangingEntity.DATA_DIRECTION（8）之后的两个字段：
+// DATA_ITEM（item_stack，索引 9）与 DATA_ROTATION（0–7，VarInt，索引 10）。
+const (
+	EntityMetadataItemFrameItemIndex     = 9
+	EntityMetadataItemFrameRotationIndex = 10
+)
 
 // EntityMetadataCustomNameIndex / EntityMetadataCustomNameVisibleIndex 是
 // 所有实体基类的自定义名称字段（组件可选值与可见布尔）。

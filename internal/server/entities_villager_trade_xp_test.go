@@ -5,7 +5,6 @@
 package server
 
 import (
-	"encoding/binary"
 	"net"
 	"testing"
 
@@ -87,17 +86,11 @@ func tradeMerchantTestOffer(instance *Server, player *session, container *contai
 	return cursor, working
 }
 
-// merchantOffersLevelXP 从 Merchant Offers 包尾部读取等级与经验：报价流之后
-// 固定是 int32 等级、int32 经验与两个 bool 标志。
+// merchantOffersLevelXP 从 Merchant Offers 包读取等级与经验：二者位于报价
+// 列表之后、两个 bool 标志之前，1.21.11 编码为 VarInt，因此按整包解析。
 func merchantOffersLevelXP(t *testing.T, payload []byte) (int32, int32) {
 	t.Helper()
-	const tailSize = 4 + 4 + 1 + 1
-	if len(payload) < tailSize {
-		t.Fatalf("merchant offers payload = %d bytes, want at least %d", len(payload), tailSize)
-	}
-	tail := payload[len(payload)-tailSize:]
-	level := int32(binary.BigEndian.Uint32(tail[0:4]))
-	xp := int32(binary.BigEndian.Uint32(tail[4:8]))
+	_, level, xp := decodeMerchantOffersPacket(t, payload)
 	return level, xp
 }
 

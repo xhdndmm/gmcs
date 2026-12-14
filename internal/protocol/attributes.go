@@ -15,7 +15,10 @@ package protocol
 //	  Base value     double
 //	  Modifier count VarInt
 //	  每个修饰符：
-//	    UUID         16 字节（两个大端 int64）
+//	    ID           Identifier（VarInt 长度 + UTF-8，例如
+//	                 minecraft:base_attack_damage；1.21 起
+//	                 AttributeModifier.STREAM_CODEC 用 ResourceLocation，
+//	                 不再用 1.20 及更早的 16 字节 UUID）
 //	    Amount       double
 //	    Operation    VarInt（0 = add_value、1 = add_multiplied_base、
 //	                  2 = add_multiplied_total）
@@ -62,7 +65,10 @@ const (
 
 // AttributeModifierSnapshot 是 Update Attributes 中的一条属性修饰符。
 type AttributeModifierSnapshot struct {
-	UUID      [16]byte
+	// ID 是修饰符的 Identifier（namespace:path，如 minecraft:base_attack_damage），
+	// 不是 1.20 及更早的 16 字节 UUID。调用方必须填入合法 Identifier，
+	// 否则客户端解析资源位置时断线。
+	ID        string
 	Amount    float64
 	Operation int32
 }
@@ -85,7 +91,7 @@ func EncodeUpdateAttributes(entityID int32, attributes []AttributeSnapshot) []by
 		packet = AppendFloat64(packet, attribute.Base)
 		packet = AppendVarInt(packet, int32(len(attribute.Modifiers)))
 		for _, modifier := range attribute.Modifiers {
-			packet = append(packet, modifier.UUID[:]...)
+			packet = AppendString(packet, modifier.ID)
 			packet = AppendFloat64(packet, modifier.Amount)
 			packet = AppendVarInt(packet, modifier.Operation)
 		}

@@ -21,13 +21,16 @@ import (
 // 狼的驯服最大生命由 wolfMaxHealth 返回（1.21.11 为 40，未驯服 8），
 // 满血驯服狼的角度仍为 0.55π。
 //
-// 官方 1.21.11 服务端并没有 DATA_TAIL_ANGLE 同步字段（Wolf 的元数据索引
-// 19–23 依次是 begging、collar、anger、variant、sound variant）。为了满足
-// “同步可见元数据并在受伤/治疗时更新”的需求，gmcs 把同样的角度写入下一个
-// 空闲索引 24 的 float 元数据：原版客户端会忽略未知索引，gmcs 测试与服务端
-// 工具可据此观察尾巴状态。这是文档化的扩展，不是原版线上字段。
+// 官方 1.21.11 服务端没有 DATA_TAIL_ANGLE 同步字段：Wolf 的元数据索引
+// 0–23 依次为基类字段与 begging、collar、anger、variant、sound variant，
+// 索引 24 已越界。客户端 SynchedEntityData 按定长数组访问索引，收到越界
+// 索引会抛 ArrayIndexOutOfBoundsException 并断线，因此 gmcs 不再下发任何
+// 尾巴角度元数据，只同步 LivingEntity health（索引 9，见 wolfHealthMetadata），
+// 让原版客户端用 health + isTame + isAngry 自行算出同样的角度。
 const (
-	wolfTailAngleMetadataIndex uint8 = 24
+	// wolfMaxMetadataIndex 是 1.21.11 Wolf 的有效元数据最大索引
+	// （DATA_SOUND_VARIANT_ID，索引 23）；超过它的索引会让原版客户端断线。
+	wolfMaxMetadataIndex uint8 = 23
 	// wolfTailAngleDefault 是未驯服狼的尾巴角度（0.2π）。
 	wolfTailAngleDefault float64 = 0.62831855
 	// wolfTailAngleAngry 是愤怒狼的尾巴角度（约 0.49π）。
@@ -79,18 +82,4 @@ func wolfHealthUpdateLocked(m *mob) []byte {
 	}
 	m.WolfHealthSynced = m.Health
 	return wolfHealthMetadata(m)
-}
-
-// wolfTailAngleUpdateLocked 在角度变化时返回 Set Entity Data 包；未变化时
-// 返回 nil，保证受伤/治疗只同步一次。调用方必须持有 entityMu。
-func wolfTailAngleUpdateLocked(m *mob) []byte {
-	if m == nil || m.Kind != mobWolf {
-		return nil
-	}
-	angle := wolfTailAngle(m)
-	if angle == m.WolfTailAngleSynced {
-		return nil
-	}
-	m.WolfTailAngleSynced = angle
-	return protocol.EncodeEntityMetadataFloat(m.ID, wolfTailAngleMetadataIndex, angle)
 }

@@ -65,14 +65,21 @@ type dragonFireballTrack struct {
 }
 
 // 龙息云的客户端 AreaEffectCloud 元数据字段。索引来自原版
-// AreaEffectCloud.defineSynchedData：Entity 基类 0–7 之后，半径是 8、
-// 粒子是 11；EntityDataSerializers.PARTICLE 在 1.21.11 注册顺序为 16
+// AreaEffectCloud.defineSynchedData：Entity 基类 0–7 之后只有三个字段，
+// 8=DATA_RADIUS（EntityDataSerializers.FLOAT）、9=DATA_WAITING（BOOLEAN）、
+// 10=DATA_PARTICLE（PARTICLE）；元数据数组长度 11，索引 11 越界会让客户端
+// 解码元数据时断线。EntityDataSerializers.PARTICLE 在 1.21.11 注册顺序为 16
 // （与项目已核对的 15=OPTIONAL_BLOCK_STATE、18=VILLAGER_DATA 相邻）。
 // 粒子值使用 minecraft:particle_type 注册表中的 dragon_breath（静态 ID 8）。
 const (
 	dragonBreathCloudRadiusMetadataIndex   = 8
-	dragonBreathCloudParticleMetadataIndex = 11
+	dragonBreathCloudParticleMetadataIndex = 10
 	dragonBreathCloudParticleMetadataType  = 16
+	// dragonBreathCloudParticlePower 是 ParticleOptions 的 power 参数值：
+	// 1.21.9+ 的 minecraft:dragon_breath 是 PowerParticleOption（原版
+	// 默认 power 1.0），粒子注册表 ID 之后必须再跟一个 float32，缺字段会
+	// 让客户端按错误的长度解码而断线。
+	dragonBreathCloudParticlePower = 1.0
 )
 
 // dragonBreathCloudRadiusPacket 编码半径元数据；半径按 uint 语义钳到 0。
@@ -88,9 +95,10 @@ func dragonBreathCloudRadiusPacket(cloud *dragonBreathCloud) []byte {
 }
 
 // dragonBreathCloudParticlePacket 编码 DRAGON_BREATH 粒子元数据。
-// 原版 AreaEffectCloud 的 DATA_PARTICLE 类型是 ParticleOptions；无参数粒子
-// 只需 registry ID。这里用协议原语手工拼接，不改变 internal/protocol 的
-// 公开编码器。
+// 原版 AreaEffectCloud 的 DATA_PARTICLE 类型是 ParticleOptions；
+// minecraft:dragon_breath 使用 PowerParticleOption，负载是“粒子注册表 ID
+// （VarInt）+ power（float32）”。这里用协议原语手工拼接，不改变
+// internal/protocol 的公开编码器。
 func dragonBreathCloudParticlePacket(cloud *dragonBreathCloud) []byte {
 	if cloud == nil || cloud.ID == 0 {
 		return nil
@@ -104,12 +112,13 @@ func dragonBreathCloudParticlePacket(cloud *dragonBreathCloud) []byte {
 	packet = append(packet, dragonBreathCloudParticleMetadataIndex)
 	packet = protocol.AppendVarInt(packet, dragonBreathCloudParticleMetadataType)
 	packet = protocol.AppendVarInt(packet, particleID)
+	packet = protocol.AppendFloat32(packet, dragonBreathCloudParticlePower)
 	return append(packet, 0xFF)
 }
 
 // dragonBreathCloudAddPackets 返回客户端 AreaEffectCloud 的 Add Entity 与初始
 // 元数据包；注册表缺少实体类型时返回 nil，缺粒子时仍下发半径元数据（云仍
-// 保留服务端伤害逻辑）。元数据包含半径 8、粒子 11，最多 3 个包，正好填满
+// 保留服务端伤害逻辑）。元数据包含半径 8、粒子 10，最多 3 个包，正好填满
 // 实体的跟踪加入批次。
 func dragonBreathCloudAddPackets(cloud *dragonBreathCloud) [][]byte {
 	if cloud == nil || cloud.ID == 0 {

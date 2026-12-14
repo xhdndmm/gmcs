@@ -339,17 +339,16 @@ func TestServerboundLayoutVehiclePackets(t *testing.T) {
 	}
 
 	paddle := appendServerboundPacket(PlayServerboundPacketIDPaddleBoat)
-	paddle = AppendVarInt(paddle, 8)
 	paddle = AppendBool(paddle, true)
 	paddle = AppendBool(paddle, true)
-	entityID, left, right, err := ParsePaddleBoat(paddle)
-	if err != nil || entityID != 8 || !left || !right {
-		t.Fatalf("paddle boat = (%d, %v, %v) (err=%v)", entityID, left, right, err)
+	left, right, err := ParsePaddleBoat(paddle)
+	if err != nil || !left || !right {
+		t.Fatalf("paddle boat = (%v, %v) (err=%v)", left, right, err)
 	}
-	if _, _, _, err := ParsePaddleBoat(append(paddle, 0x00)); err == nil {
+	if _, _, err := ParsePaddleBoat(append(paddle, 0x00)); err == nil {
 		t.Fatal("paddle boat 尾部多余字节应返回错误")
 	}
-	if _, _, _, err := ParsePaddleBoat(paddle[:len(paddle)-1]); err == nil {
+	if _, _, err := ParsePaddleBoat(paddle[:len(paddle)-1]); err == nil {
 		t.Fatal("截断的 paddle boat 应返回错误")
 	}
 }

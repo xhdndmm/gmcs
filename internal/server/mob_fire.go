@@ -263,13 +263,10 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 	if m.Kind == mobVillager && m.Health > 0 && source != nil && source != m {
 		s.recordVillagerGossipLocked(m, mobKinds[source.Kind].name)
 	}
-	// 狼的生命值与尾巴角度随伤害变化；伤害路径立即同步，tickMobs 也会
-	// 兜底覆盖箭矢/爆炸/命令等其它来源。
+	// 狼的生命值随伤害变化；伤害路径立即同步，tickMobs 也会兜底覆盖
+	// 箭矢/爆炸/命令等其它来源。原版客户端据 health 计算尾巴角度。
 	if m.Kind == mobWolf && m.Health > 0 {
 		if packet := wolfHealthUpdateLocked(m); packet != nil {
-			env.packets = append(env.packets, packet)
-		}
-		if packet := wolfTailAngleUpdateLocked(m); packet != nil {
 			env.packets = append(env.packets, packet)
 		}
 	}

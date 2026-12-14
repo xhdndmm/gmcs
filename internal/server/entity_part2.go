@@ -2343,9 +2343,6 @@ func mobMetadataPackets(m *mob) [][]byte {
 		// 通用 Equipment 分离，mobEquipmentPacket 不会包含它）。
 		packets = append(packets, allayHeldEquipmentMetadata(m))
 	}
-	if m.Kind == mobParrot && m.ParrotDancing {
-		packets = append(packets, parrotDancingMetadata(m.ID, true))
-	}
 	if m.Kind == mobArmadillo {
 		packets = append(packets, armadilloStateMetadata(m.ID, m.ArmadilloState))
 	}
@@ -2795,11 +2792,6 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		// 生成元数据直接带上当前跳舞状态；之后由 tickMobs 在状态变化时同步。
 		m.AllayDancing = s.allayDancing(m)
 	}
-	if kind == mobParrot {
-		// 生成元数据直接带上当前跳舞状态（见 parrot_dance.go）；之后由
-		// tickMobs 在状态变化时同步。
-		m.ParrotDancing = s.parrotDancing(m)
-	}
 	if kind == mobWarden {
 		// 声波在射程内需要先蓄力 34 tick（原版 SonicBoom 的
 		// TICKS_BEFORE_PLAYING_SOUND），因此生成后首枚声波同样从蓄力开始。
@@ -2829,8 +2821,8 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		m.PrevHealth = m.Health
 	}
 	if m.Kind == mobWolf {
-		// 生成包已携带当前生命值与尾巴角度，记录快照避免首 tick 重复广播。
-		m.WolfTailAngleSynced = wolfTailAngle(m)
+		// 记录生命值快照：tickMobs 只在生命值变化时同步 LivingEntity health
+		// （索引 9），原版客户端用它计算尾巴角度。
 		m.WolfHealthSynced = m.Health
 	}
 	if m.Kind == mobVillager {
@@ -3126,12 +3118,10 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if m.Kind == mobVillager && m.Health > 0 {
 		s.recordVillagerGossipLocked(m, player.name)
 	}
-	// 狼的生命值与尾巴角度随伤害变化，玩家近战路径同样立即同步。
+	// 狼的生命值随伤害变化，玩家近战路径同样立即同步；原版客户端据此
+	// 更新生命条与尾巴角度。
 	if m.Kind == mobWolf && m.Health > 0 {
 		if packet := wolfHealthUpdateLocked(m); packet != nil {
-			packets = append(packets, packet)
-		}
-		if packet := wolfTailAngleUpdateLocked(m); packet != nil {
 			packets = append(packets, packet)
 		}
 	}

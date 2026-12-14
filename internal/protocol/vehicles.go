@@ -26,14 +26,16 @@ type MoveVehicle struct {
 }
 
 // EncodeMoveVehicle 编码客户端同步载具位置的 Move Vehicle 包。
-func EncodeMoveVehicle(x, y, z float64, yaw, pitch float32, onGround bool) []byte {
+// 1.21.11 ClientboundMoveVehiclePacket 只有 Vec3（3×float64）+ yRot/xRot
+// （各 float32）：着地标志只存在于 Serverbound Move Vehicle，多写一个字节
+// 会让客户端把尾部字节当成下一个包，导致解码失败。
+func EncodeMoveVehicle(x, y, z float64, yaw, pitch float32) []byte {
 	packet := AppendVarInt(nil, int32(PlayPacketIDMoveVehicle))
 	packet = AppendFloat64(packet, x)
 	packet = AppendFloat64(packet, y)
 	packet = AppendFloat64(packet, z)
 	packet = AppendFloat32(packet, yaw)
-	packet = AppendFloat32(packet, pitch)
-	return AppendBool(packet, onGround)
+	return AppendFloat32(packet, pitch)
 }
 
 // ParseMoveVehicle 解析服务端收到的 Move Vehicle 包。
@@ -79,23 +81,22 @@ func EncodeSetPassengers(vehicleID int32, passengers []int32) []byte {
 	return packet
 }
 
-// ParsePaddleBoat 解析 Paddle Boat：entity ID + 左右桨状态。
-func ParsePaddleBoat(packet []byte) (entityID int32, left, right bool, err error) {
+// ParsePaddleBoat 解析 Paddle Boat：只有左右桨两个布尔。
+// 1.21.11 ServerboundPaddleBoatPacket 不带 entity ID（原版按“当前骑乘的
+// 载具”定位船），多读一个 VarInt 会把左桨布尔当成 entity ID 导致解码失败。
+func ParsePaddleBoat(packet []byte) (left, right bool, err error) {
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDPaddleBoat {
-		return 0, false, false, fmt.Errorf("invalid paddle boat packet")
-	}
-	if entityID, offset, err = decodeVarIntAt(packet, offset); err != nil {
-		return 0, false, false, err
+		return false, false, fmt.Errorf("invalid paddle boat packet")
 	}
 	if left, offset, err = DecodeBool(packet, offset); err != nil {
-		return 0, false, false, err
+		return false, false, err
 	}
 	if right, offset, err = DecodeBool(packet, offset); err != nil {
-		return 0, false, false, err
+		return false, false, err
 	}
 	if offset != len(packet) {
-		return 0, false, false, fmt.Errorf("paddle boat packet has %d trailing bytes", len(packet)-offset)
+		return false, false, fmt.Errorf("paddle boat packet has %d trailing bytes", len(packet)-offset)
 	}
-	return entityID, left, right, nil
+	return left, right, nil
 }

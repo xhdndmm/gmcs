@@ -642,15 +642,16 @@ func TestClientboundLayoutUpdateTime(t *testing.T) {
 }
 
 func TestClientboundLayoutUpdateAttributes(t *testing.T) {
-	firstUUID := [16]byte{0x12, 0x3e, 0x45, 0x67, 0xe8, 0x9b, 0x12, 0xd3, 0xa4, 0x56, 0x42, 0x66, 0x14, 0x17, 0x40, 0x00}
-	secondUUID := [16]byte{0x12, 0x3e, 0x45, 0x67, 0xe8, 0x9b, 0x12, 0xd3, 0xa4, 0x56, 0x42, 0x66, 0x14, 0x17, 0x40, 0x01}
+	// 1.21 起修饰符 ID 是 Identifier（VarInt 长度 + UTF-8），不是 16 字节 UUID。
+	const firstID = "minecraft:base_attack_damage"
+	const secondID = "gmcs:test_boost"
 	c := newPacketLayout(t, "update_attributes", EncodeUpdateAttributes(42, []AttributeSnapshot{
 		{
 			AttributeID: AttributeRegistryMaxHealth,
 			Base:        30.5,
 			Modifiers: []AttributeModifierSnapshot{
-				{UUID: firstUUID, Amount: 4, Operation: AttributeOperationAddValue},
-				{UUID: secondUUID, Amount: 0.5, Operation: AttributeOperationAddMultipliedBase},
+				{ID: firstID, Amount: 4, Operation: AttributeOperationAddValue},
+				{ID: secondID, Amount: 0.5, Operation: AttributeOperationAddMultipliedBase},
 			},
 		},
 		{AttributeID: AttributeRegistryMovementSpeed, Base: 0.1},
@@ -661,10 +662,10 @@ func TestClientboundLayoutUpdateAttributes(t *testing.T) {
 	c.varInt("max_health registry ID", AttributeRegistryMaxHealth)
 	c.float64("max_health base", 30.5)
 	c.varInt("max_health modifier count", 2)
-	c.uuid("first modifier UUID", firstUUID)
+	c.text("first modifier ID", firstID)
 	c.float64("first modifier amount", 4)
 	c.varInt("first modifier operation", AttributeOperationAddValue)
-	c.uuid("second modifier UUID", secondUUID)
+	c.text("second modifier ID", secondID)
 	c.float64("second modifier amount", 0.5)
 	c.varInt("second modifier operation", AttributeOperationAddMultipliedBase)
 	c.varInt("movement_speed registry ID", AttributeRegistryMovementSpeed)
@@ -702,14 +703,14 @@ func TestClientboundLayoutSetDefaultSpawnPosition(t *testing.T) {
 }
 
 func TestClientboundLayoutMoveVehicle(t *testing.T) {
-	c := newPacketLayout(t, "move_vehicle", EncodeMoveVehicle(1.5, 64, -3.25, 90, -45, true))
+	// 1.21.11 ClientboundMoveVehiclePacket：Vec3 + yRot/xRot，无 onGround。
+	c := newPacketLayout(t, "move_vehicle", EncodeMoveVehicle(1.5, 64, -3.25, 90, -45))
 	c.varInt("packet id", 0x37)
 	c.float64("x", 1.5)
 	c.float64("y", 64)
 	c.float64("z", -3.25)
 	c.float32("yaw", 90)
 	c.float32("pitch", -45)
-	c.boolean("on ground", true)
 	c.end()
 }
 
@@ -720,8 +721,8 @@ func TestClientboundLayoutMerchantOffers(t *testing.T) {
 	c.varInt("window id", 3)
 	c.varInt("offer count", 1)
 	c.raw("offer 0", offers[0])
-	c.int32("villager level", 2) // 定长 int32
-	c.int32("villager xp", 100)
+	c.varInt("villager level", 2) // VarInt
+	c.varInt("villager xp", 100)
 	c.boolean("show progress", true)
 	c.boolean("can restock", false)
 	c.end()
@@ -730,8 +731,8 @@ func TestClientboundLayoutMerchantOffers(t *testing.T) {
 	c.varInt("packet id", 0x32)
 	c.varInt("window id", 3)
 	c.varInt("offer count", 0)
-	c.int32("villager level", 1)
-	c.int32("villager xp", 0)
+	c.varInt("villager level", 1)
+	c.varInt("villager xp", 0)
 	c.boolean("show progress", false)
 	c.boolean("can restock", true)
 	c.end()
