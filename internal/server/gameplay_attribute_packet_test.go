@@ -81,15 +81,21 @@ func (c *attributePacketCursor) float64() float64 {
 	return value
 }
 
-func (c *attributePacketCursor) uuid() [16]byte {
+// identifier 解码一个 Identifier（VarInt 长度前缀 + UTF-8）。1.21 起
+// AttributeModifier 的 ID 是资源位置字符串，不再是 16 字节 UUID。
+func (c *attributePacketCursor) identifier() string {
 	c.t.Helper()
-	if c.remaining() < 16 {
-		c.t.Fatalf("UUID 需要 16 字节，剩余 %d", c.remaining())
+	length, size, err := protocol.DecodeVarInt(c.data[c.offset:])
+	if err != nil {
+		c.t.Fatalf("Identifier 长度前缀解码失败（偏移 %d）：%v", c.offset, err)
 	}
-	var uuid [16]byte
-	copy(uuid[:], c.data[c.offset:c.offset+16])
-	c.offset += 16
-	return uuid
+	c.offset += size
+	if length < 0 || c.remaining() < int(length) {
+		c.t.Fatalf("Identifier 需要 %d 字节，剩余 %d", length, c.remaining())
+	}
+	value := string(c.data[c.offset : c.offset+int(length)])
+	c.offset += int(length)
+	return value
 }
 
 func (c *attributePacketCursor) end() {
@@ -129,7 +135,7 @@ func decodeAttributeUpdatePacket(t *testing.T, packet []byte) (int32, []protocol
 		modifierCount := int(c.varInt())
 		for j := 0; j < modifierCount; j++ {
 			attribute.Modifiers = append(attribute.Modifiers, protocol.AttributeModifierSnapshot{
-				UUID:      c.uuid(),
+				ID:        c.identifier(),
 				Amount:    c.float64(),
 				Operation: c.varInt(),
 			})
@@ -232,8 +238,10 @@ func TestAttributeMaxHealthLowerBaseClampsAndSendsHealth(t *testing.T) {
 // max_health 修饰符的新增与移除都会同步完整修饰符列表。
 func TestAttributeMaxHealthModifierAddRemoveSendsUpdateAttributes(t *testing.T) {
 	player, buffer := newAttributePacketTestPlayer("Modified", 7)
-	wantUUID := [16]byte{0x12, 0x3e, 0x45, 0x67, 0xe8, 0x9b, 0x12, 0xd3, 0xa4, 0x56, 0x42, 0x66, 0x14, 0x17, 0x40, 0x10}
+	// 内部修饰符 ID 是 /attribute 命令规范化后的 UUID 字符串；下发时映射成
+	// 稳定的 Identifier（gmcs: + 32 位小写 hex）。
 	const modifierID = "123e4567-e89b-12d3-a456-426614174010"
+	const wantID = "gmcs:123e4567e89b12d3a456426614174010"
 
 	if err := player.addAttributeModifier(attrMaxHealth, attributeModifier{
 		ID: modifierID, Name: "Boost", Amount: 4, Operation: attributeAdd,
@@ -251,8 +259,8 @@ func TestAttributeMaxHealthModifierAddRemoveSendsUpdateAttributes(t *testing.T) 
 	if len(attributes) != 1 || attributes[0].Base != 20 || len(attributes[0].Modifiers) != 1 {
 		t.Fatalf("modifier add 的 Update Attributes = %+v", attributes)
 	}
-	if attributes[0].Modifiers[0].UUID != wantUUID {
-		t.Fatalf("修饰符 UUID = % x, want % x", attributes[0].Modifiers[0].UUID, wantUUID)
+	if attributes[0].Modifiers[0].ID != wantID {
+		t.Fatalf("修饰符 Identifier = %q, want %q", attributes[0].Modifiers[0].ID, wantID)
 	}
 	if attributes[0].Modifiers[0].Amount != 4 || attributes[0].Modifiers[0].Operation != protocol.AttributeOperationAddValue {
 		t.Fatalf("修饰符 = %+v, want amount 4 / operation add_value", attributes[0].Modifiers[0])
@@ -309,5 +317,85 @@ func TestAttributeNonMaxChangesSendUpdateAttributes(t *testing.T) {
 	}
 	if len(attributes[0].Modifiers) != 1 || attributes[0].Modifiers[0].Operation != protocol.AttributeOperationAddMultipliedBase {
 		t.Fatalf("attack_damage 修饰符 = %+v, want multiply_base", attributes[0].Modifiers)
+	}
+}
+
+// TestAttributeModifierProtocolID 校验内部修饰符 ID 到协议 Identifier 的稳定
+// 映射：1.21+ 的 AttributeModifier.STREAM_CODEC 发送 ResourceLocation，
+// 因此内部 UUID / 裸名称必须映射成合法 namespace:path，而非法字符串被跳过。
+func TestAttributeModifierProtocolID(t *testing.T) {
+	for _, tc := range []struct {
+		modifierID string
+		want       string
+		ok         bool
+	}{
+		{modifierID: "123e4567-e89b-12d3-a456-426614174010", want: "gmcs:123e4567e89b12d3a456426614174010", ok: true},
+		{modifierID: "123E4567E89B12D3A456426614174010", want: "gmcs:123e4567e89b12d3a456426614174010", ok: true},
+		{modifierID: "test:attack_damage", want: "test:attack_damage", ok: true},
+		{modifierID: "gmcs:equipment/head/armor", want: "gmcs:equipment/head/armor", ok: true},
+		{modifierID: "boost", want: "gmcs:boost", ok: true},
+		{modifierID: "Boost", ok: false},
+		{modifierID: "bad id", ok: false},
+		{modifierID: "test:", ok: false},
+		{modifierID: "", ok: false},
+	} {
+		got, ok := attributeModifierProtocolID(tc.modifierID)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("attributeModifierProtocolID(%q) = (%q, %v), want (%q, %v)",
+				tc.modifierID, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+// TestAttributeCommandModifierAddSyncsIdentifier 验证 /attribute modifier add
+// 添加的修饰符经 Update Attributes 下发时使用 Identifier（而不是 16 字节
+// UUID），且内部仍按命令输入的 UUID 区分修饰符（remove 能匹配同一 UUID 的
+// 无连字符大写写法）。
+func TestAttributeCommandModifierAddSyncsIdentifier(t *testing.T) {
+	instance, admin, adminBuffer := newAttributeCommandTestServer(t)
+	target, buffer := newAttributePacketTestPlayer("Target", 55)
+	target.server = instance
+	target.setPlayerPosition(1, 64, 0, 0, 0)
+	target.markJoined()
+	instance.players[target.uuid] = target
+
+	const modifierID = "123e4567-e89b-12d3-a456-426614174010"
+	const wantIdentifier = "gmcs:123e4567e89b12d3a456426614174010"
+	adminBuffer.Reset()
+	instance.handleCommand(admin, "/attribute Target attack_damage modifier add "+modifierID+" Sharp 2 add_value")
+	if output := sessionOutputText(t, adminBuffer.Bytes()); !strings.Contains(output, "添加修饰符 Sharp") {
+		t.Fatalf("modifier add 输出 = %q", output)
+	}
+
+	packets := readAttributeTestPackets(t, buffer)
+	if len(packets) != 1 {
+		t.Fatalf("modifier add 收到 %d 个包，want 1", len(packets))
+	}
+	entityID, attributes := decodeAttributeUpdatePacket(t, packets[0])
+	if entityID != target.entityID {
+		t.Fatalf("Update Attributes 实体 ID = %d, want %d", entityID, target.entityID)
+	}
+	if len(attributes) != 1 || attributes[0].AttributeID != protocol.AttributeRegistryAttackDamage || attributes[0].Base != 1 {
+		t.Fatalf("modifier add 的 Update Attributes = %+v, want attack_damage 基础值 1", attributes)
+	}
+	if len(attributes[0].Modifiers) != 1 {
+		t.Fatalf("修饰符数量 = %d, want 1", len(attributes[0].Modifiers))
+	}
+	modifier := attributes[0].Modifiers[0]
+	if modifier.ID != wantIdentifier {
+		t.Fatalf("修饰符 Identifier = %q, want %q", modifier.ID, wantIdentifier)
+	}
+	if modifier.Amount != 2 || modifier.Operation != protocol.AttributeOperationAddValue {
+		t.Fatalf("修饰符 = %+v, want amount 2 / operation add_value", modifier)
+	}
+
+	// 内部运行时身份不变：remove 接受无连字符大写 UUID，移除的是同一条修饰符。
+	undashed := strings.ToUpper(strings.ReplaceAll(modifierID, "-", ""))
+	if output := runAttributeCommand(t, instance, admin, adminBuffer,
+		"/attribute Target attack_damage modifier remove "+undashed); !strings.Contains(output, "已移除") {
+		t.Fatalf("modifier remove 输出 = %q", output)
+	}
+	if _, ok := target.attributeModifierValue(attrAttackDamage, modifierID); ok {
+		t.Fatal("modifier remove 没有按内部 UUID 移除修饰符")
 	}
 }

@@ -642,15 +642,16 @@ func TestClientboundLayoutUpdateTime(t *testing.T) {
 }
 
 func TestClientboundLayoutUpdateAttributes(t *testing.T) {
-	firstUUID := [16]byte{0x12, 0x3e, 0x45, 0x67, 0xe8, 0x9b, 0x12, 0xd3, 0xa4, 0x56, 0x42, 0x66, 0x14, 0x17, 0x40, 0x00}
-	secondUUID := [16]byte{0x12, 0x3e, 0x45, 0x67, 0xe8, 0x9b, 0x12, 0xd3, 0xa4, 0x56, 0x42, 0x66, 0x14, 0x17, 0x40, 0x01}
+	// 1.21 起修饰符 ID 是 Identifier（VarInt 长度 + UTF-8），不是 16 字节 UUID。
+	const firstID = "minecraft:base_attack_damage"
+	const secondID = "gmcs:test_boost"
 	c := newPacketLayout(t, "update_attributes", EncodeUpdateAttributes(42, []AttributeSnapshot{
 		{
 			AttributeID: AttributeRegistryMaxHealth,
 			Base:        30.5,
 			Modifiers: []AttributeModifierSnapshot{
-				{UUID: firstUUID, Amount: 4, Operation: AttributeOperationAddValue},
-				{UUID: secondUUID, Amount: 0.5, Operation: AttributeOperationAddMultipliedBase},
+				{ID: firstID, Amount: 4, Operation: AttributeOperationAddValue},
+				{ID: secondID, Amount: 0.5, Operation: AttributeOperationAddMultipliedBase},
 			},
 		},
 		{AttributeID: AttributeRegistryMovementSpeed, Base: 0.1},
@@ -661,10 +662,10 @@ func TestClientboundLayoutUpdateAttributes(t *testing.T) {
 	c.varInt("max_health registry ID", AttributeRegistryMaxHealth)
 	c.float64("max_health base", 30.5)
 	c.varInt("max_health modifier count", 2)
-	c.uuid("first modifier UUID", firstUUID)
+	c.text("first modifier ID", firstID)
 	c.float64("first modifier amount", 4)
 	c.varInt("first modifier operation", AttributeOperationAddValue)
-	c.uuid("second modifier UUID", secondUUID)
+	c.text("second modifier ID", secondID)
 	c.float64("second modifier amount", 0.5)
 	c.varInt("second modifier operation", AttributeOperationAddMultipliedBase)
 	c.varInt("movement_speed registry ID", AttributeRegistryMovementSpeed)

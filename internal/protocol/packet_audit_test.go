@@ -1106,7 +1106,7 @@ var clientboundPackets = []clientboundPacketAudit{
 				AttributeID: AttributeRegistryMaxHealth,
 				Base:        30.5,
 				Modifiers: []AttributeModifierSnapshot{
-					{UUID: packetAuditUUID, Amount: 4, Operation: AttributeOperationAddValue},
+					{ID: "minecraft:base_attack_damage", Amount: 4, Operation: AttributeOperationAddValue},
 				},
 			}})
 		},

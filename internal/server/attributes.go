@@ -462,8 +462,9 @@ func attributeProtocolID(id attributeID) (int32, bool) {
 
 // attributeUpdatePacketLocked 构造只包含 id 一个条目的 Update Attributes 包。
 // 包内携带基础值与全部可编码修饰符（客户端按原版顺序自行结算最终值）。
-// 装备派生修饰符的 ID 不是 UUID（gmcs:equipment/...），协议的修饰符 UUID
-// 字段无法表达，因此这类修饰符不写入包中。调用方必须持有 stateMu。
+// 修饰符 ID 按 attributeModifierProtocolID 映射成 Identifier；装备派生修饰符
+// （gmcs:equipment/...）保持既有行为不下发，只在服务端参与结算。调用方必须
+// 持有 stateMu。
 func (s *session) attributeUpdatePacketLocked(id attributeID) []byte {
 	registryID, ok := attributeProtocolID(id)
 	if !ok {
@@ -474,12 +475,15 @@ func (s *session) attributeUpdatePacketLocked(id attributeID) []byte {
 	if instance := s.attributes[id]; instance != nil {
 		base = instance.Base
 		for _, modifier := range instance.Modifiers {
-			uuid, err := parseUndashedUUID(modifier.ID)
-			if err != nil {
+			if isEquipmentAttributeModifier(modifier.ID) {
+				continue
+			}
+			identifier, ok := attributeModifierProtocolID(modifier.ID)
+			if !ok {
 				continue
 			}
 			modifiers = append(modifiers, protocol.AttributeModifierSnapshot{
-				UUID:      uuid,
+				ID:        identifier,
 				Amount:    modifier.Amount,
 				Operation: int32(modifier.Operation),
 			})
@@ -490,6 +494,39 @@ func (s *session) attributeUpdatePacketLocked(id attributeID) []byte {
 		Base:        base,
 		Modifiers:   modifiers,
 	}})
+}
+
+// attributeModifierProtocolID 把内部修饰符 ID 映射成 Update Attributes 下发的
+// Identifier。1.21 起 AttributeModifier.STREAM_CODEC 是 ResourceLocation
+// （VarInt 长度 + UTF-8，如 minecraft:base_attack_damage），不再是 16 字节 UUID；
+// 而内部 ID 是运行时身份（/attribute 命令规范化后的 UUID 字符串、
+// gmcs:equipment/... 装备修饰符、players.json 里的旧名称），因此需要一次稳定
+// 映射：
+//   - 已带命名空间的合法 Identifier 原样使用；
+//   - UUID 字符串（带/不带连字符、大小写不限）→ "gmcs:" + 32 位小写 hex；
+//   - 无命名空间的裸名称 → "gmcs:" + 名称；
+//   - 其余（大写、空格等非法字符）返回 false，调用方跳过该修饰符。
+//
+// 映射只影响下发内容，不改变内部 ID：运行时仍按原 ID 区分修饰符，因此同一条
+// 修饰符每次同步得到同一个 Identifier。
+func attributeModifierProtocolID(modifierID string) (string, bool) {
+	if modifierID == "" {
+		return "", false
+	}
+	if strings.Contains(modifierID, ":") {
+		if protocol.ValidIdentifier(modifierID) {
+			return modifierID, true
+		}
+		return "", false
+	}
+	if uuid, err := parseUndashedUUID(modifierID); err == nil {
+		return fmt.Sprintf("gmcs:%x", uuid), true
+	}
+	identifier := "gmcs:" + modifierID
+	if protocol.ValidIdentifier(identifier) {
+		return identifier, true
+	}
+	return "", false
 }
 
 // attributeSyncPacketsLocked 返回属性变更后需要发给该玩家的包：Update

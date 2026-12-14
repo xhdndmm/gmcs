@@ -22,9 +22,10 @@ import (
 //	/attribute <目标> <属性> modifier remove <uuid>
 //	/attribute <目标> <属性> modifier value get <uuid>
 //
-// 已知限制：装备派生的修饰符使用非 UUID 的稳定 ID，无法写入 Update
-// Attributes 包的 UUID 字段，因此不会出现在属性同步包中；指令添加的 UUID
-// 修饰符会完整同步。
+// 已知限制：装备派生的修饰符使用 gmcs:equipment/... 的稳定 ID，按既有行为
+// 不下发到客户端（只参与服务端结算）；指令添加的 UUID 修饰符会完整同步，
+// 下发时映射成 gmcs:<32 位 hex> 的 Identifier（1.21+ 的
+// AttributeModifier.STREAM_CODEC 是 ResourceLocation，不再是 16 字节 UUID）。
 
 const attributeCommandUsage = "用法：/attribute <目标> <属性> get | base get|set <值> | modifier add <uuid> <名称> <值> <add_value|add_multiplied_base|add_multiplied_total> | modifier remove <uuid> | modifier value get <uuid>"
 
