@@ -406,3 +406,33 @@ medium/large/buried`（0.5/0.5/0.7/1.0）、`ore_lapis_buried`（1.0）的随机
 布局（模板选择/旋转/`ancient_city_*_degradation` 处理器）不同，城市方块只有
 约 32% 重合。要真正消掉这块残差（本区域约占 27% 的 `air -> deepslate` +
 `sculk` 互换）必须逐片段对齐 jigsaw 展开顺序与处理器，属于独立任务。
+
+### 8.6 本批残差定位结论（2026-12-14，未修复项的成因）
+
+用 4 个 8×8 区块窗口（r.0.0/r.1.1/r.2.2/r.3.2 各一）采样当前残差结构，得到
+下一步的因果链，记录以免重复排查：
+
+1. **`X -> tuff` / `X -> andesite|granite|diorite` 是下游现象，不是 tuff/安山岩
+   本身错**。窗口 r.1.1 里 `clay -> tuff` 975、`gravel -> tuff` 281、
+   `deepslate_iron_ore -> tuff`、`smooth_basalt -> tuff` 等，全部是“官方后放的
+   clay/铁/平滑玄武岩盖掉了 tuff，而 gmcs 没盖”。tuff/安山岩/花岗岩/闪长岩
+   总量与官方只差 1%~3%（窗口 r.1.1：tuff 68,346 vs 70,332、clay 42,757 vs
+   44,948），所以它们是**位置相位差**，不是数量或目标标签错。
+   已验证目标标签本身正确：`base_stone_overworld` 含 tuff/deepslate、不含
+   gravel/clay/dirt；`stone_ore_replaceables`/`deepslate_ore_replaceables`
+   都对（见 `internal/registry` 的 tag 单测口径）。
+2. **`count` 为常量的矿石没有可变随机消耗**，因此同一区块内矿脉序列只可能被
+   `discard` 分支的可变 `nextFloat` 次数打乱——而它的次数取决于矿脉经过的
+   方块是否命中目标谓词，即取决于**前面 8 个团块（dirt/gravel/granite/diorite/
+   andesite/tuff）的形状**。本批修复后 coal/gold/diamond 残差已降到原来的
+   1/4~1/12，剩余部分与这些大团块（size 64）的相位差耦合。
+3. **`-region-features=false` 会让矿石残差放大 7 倍**（窗口 r.1.1：11,337 →
+   81,016），说明 3×3 跨区块地物合并整体方向正确；剩余差异不是“漏写邻区块”。
+   跨区块写入的**先后顺序**（官方按区块生成顺序、gmcs 按区域重放）仍是
+   未对齐项，对大团块（半径 13 格，频繁跨区块）影响最大。
+4. 远古城市：整体比官方高 1 格（官方 y −51..−22，gmcs −50..−21），且
+   jigsaw 片段布局只有约 32% 重合。怀疑 `start_jigsaw_name` 锚定的 ground
+   level 少 1，但缺少 `JigsawPlacement` 反编译对照，本轮未改。
+
+> 结论：矿石/团块这一大类的下一步不是继续改 `OreFeature`，而是对齐
+> 跨区块地物写入顺序（区域合并）与大团块的生成顺序语义。

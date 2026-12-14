@@ -731,6 +731,13 @@ vancmp 参数：
       在生成点取 `getNoiseBiome`，带 `start_height` 的地下结构改用该 y 采样
       （此前固定 y=64）。`ancient_city` 因此重新进入生成路径：r.3.2 内城市方块
       0 → 11,884（官方 12,099），区域总残差 2,312,425 → 2,261,935。
+- [ ] **矿石/大团块残差的下一步（2026-12-14 定位）**：`clay/gravel/iron ->
+      tuff`、`coal_ore -> andesite|granite|diorite` 都是“后放地物盖掉前者”
+      的下游现象；`tuff/clay/andesite/...` 总量与官方只差 1%~3%。由于
+      `discard>0` 的矿石随机消耗次数取决于矿脉碰到的方块，剩余相位差与
+      size 64 大团块的形状/跨区块写入顺序耦合。`-region-features=false` 会使
+      矿石残差放大 7 倍，说明合并方向正确、**顺序**未对齐。详见
+      `docs/VANILLA_DIFF_128.md` §8.6。
 - [ ] 远古城市逐方块对齐：整城比官方高 1 格，jigsaw 片段布局只有 ~32% 重合；
       需要逐片段对齐模板选择/旋转/`ancient_city_*_degradation` 与
       `start_jigsaw_name` 锚定的 ground level。见 `docs/VANILLA_DIFF_128.md` §8.5。
