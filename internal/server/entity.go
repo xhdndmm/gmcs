@@ -1196,10 +1196,6 @@ type mob struct {
 	// ParrotImitateCooldown 是鹦鹉模仿附近敌对生物音效的冷却 tick
 	// （原版 Parrot 的模仿行为；见 tickParrotImitationLocked）。
 	ParrotImitateCooldown int
-	// ParrotDancing 是最近一次同步给客户端的鹦鹉跳舞元数据状态（原版
-	// Parrot.DATA_DANCING，索引 18，见 parrot_dance.go）。只在状态变化时
-	// 广播，不随 entities.json 持久化。
-	ParrotDancing bool
 	// PortalCooldown 是跨维度传送后的冷却剩余 tick；PortalTicks 是在下界
 	// 传送门方块内连续停留的 tick，达到 entityPortalDelayTicks 后传送
 	// （非玩家实体的近似实现，见 portals.go）。两者都不随存档持久化。
@@ -2945,8 +2941,8 @@ func (s *Server) tickMobs(players []*session) {
 	// Equipment 包：AllayHeld 与通用 Equipment 分离，拾取/投递/死亡都只在
 	// 锁内排队，解锁后广播。
 	var allayEquipmentPackets []pendingPacket
-	// dancePackets 承载 Allay 与鹦鹉跳舞元数据的待广播包（两者都是状态变化
-	// 时才发包的表现事件）。
+	// dancePackets 承载 Allay 跳舞元数据的待广播包（状态变化时才发包的表现
+	// 事件）。Parrot 没有 DATA_DANCING 字段，跳舞动画由客户端本地驱动。
 	var dancePackets []pendingPacket
 	// 末影人拿取方块/死亡掉落同样在锁内排队，解锁后广播/生成掉落物。
 	var endermanCarryChanges []pendingEndermanBlockChange
@@ -3607,16 +3603,11 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		// 鹦鹉模仿附近敌对生物（原版 Parrot 的模仿音效）与狼离开水体后
 		// 抖水（原版 WolfShakeGoal）：都是与索敌无关的周期性表现事件。
+		// 鹦鹉跳舞没有元数据：客户端按附近唱片机本地播放动画（见
+		// parrot_dance.go）。
 		if m.Kind == mobParrot {
 			if env, ok := s.tickParrotImitationLocked(m); ok {
 				envs = append(envs, env)
-			}
-			// 唱片机播放时跳舞（原版 Parrot.DATA_DANCING）：状态变化时只广播
-			// 一次元数据，与 allayDancingUpdate 共用 dancePackets。
-			if packet := s.parrotDancingUpdate(m); packet != nil {
-				dancePackets = append(dancePackets, pendingPacket{
-					dim: m.Dim, packet: packet, x: m.X, z: m.Z,
-				})
 			}
 		}
 		if m.Kind == mobWolf {
