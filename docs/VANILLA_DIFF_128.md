@@ -291,3 +291,91 @@ x	y	z	official_block	gmcs_block
   3. 树木跨区块写入顺序；
   4. 结构起点、模板与 jigsaw 展开；
   5. 含水层/水体与流体状态。
+
+## 8. 2026-12-14 残差收敛（本批修复）
+
+本批只依据反编译源码（`/tmp-decomp`，1.21.11 CFR 输出）逐条对齐，没有重跑
+128×128 全量对比（全量窗口耗时过长）。下面两组数字都是**局部窗口**的
+`tools/vancmp` 重跑结果，修改前后使用同一参考区域、同一种子：
+
+### 8.1 `OreFeature` 的 `discard_chance_on_air_exposure`（反编译 `eys`）
+
+官方 `OreFeature.canPlaceOre`：
+
+```java
+if (!target.test(state)) return false;
+if (discard <= 0)         return true;              // 不消耗随机数
+if (discard >= 1)         return !state.isAir();    // 不消耗随机数
+if (random.nextFloat() >= discard) return true;     // 无条件先抽一次
+return !state.isAir();
+```
+
+即：`0 < discard < 1` 时**每个命中目标谓词的方块都会消耗一次 `nextFloat`**，
+与“六邻域是否有空气”无关；空气判定看的是该方块自身（air / cave_air /
+void_air）。旧实现按 `HasAirExposure(x,y,z)` 决定是否抽随机数，导致
+`ore_coal_buried`（0.5）、`ore_gold_buried`（0.5）、`ore_diamond_small/
+medium/large/buried`（0.5/0.5/0.7/1.0）、`ore_lapis_buried`（1.0）的随机流
+从矿脉中间开始错位。
+
+窗口 A：区块 `0..7 × 0..7`（64 区块，6,291,456 方块），`r.0.0.mca`：
+
+| 方块 | 修复前 | 修复后 |
+| --- | ---: | ---: |
+| `coal_ore` + `deepslate_coal_ore` | 2,368 | **606** |
+| `gold_ore` + `deepslate_gold_ore` | 1,921 | **148** |
+| `diamond_ore` + `deepslate_diamond_ore` | 911 | **75** |
+| `lapis_ore` + `deepslate_lapis_ore` | 182 | **106** |
+| `iron_ore` + `deepslate_iron_ore` | 374 | 373 |
+| `copper_ore` + `deepslate_copper_ore` | 559 | 547 |
+| `redstone_ore` + `deepslate_redstone_ore` | 62 | 62 |
+
+`discard=0` 的铁/铜/红石不受影响，残差仍在，说明它们还有独立原因（后续再查）。
+
+回归测试：`TestF35FeatOreTargetPlaceAllowed`（逐条对照上表语义与随机消耗）、
+`TestF35FeatOreDiscardKeepsSolidVein`、`TestF35FeatOreDiscardOnAirExposure`。
+
+### 8.2 `VegetationPatchFeature` 的列扫描与随机消耗（反编译 `ezm`）
+
+官方 `placeGroundPatch` 的顺序是
+
+```text
+四角直接跳过（不抽随机数）
+边但不是角：只有 extra_edge_column_chance != 0 才抽一次 nextFloat
+垂直扫描 → isEmptyBlock(cursor) 且支撑面 isFaceSturdy
+→ depth.sample → extra_bottom_block_chance 的 nextFloat
+→ placeGround（先 ground_state.sample 再判定 replaceable，逐层）
+```
+
+旧实现把 `replaceable` 判定提到了 `depth.sample` 之前，并把
+`extra_edge_column_chance == 0` 也当成需要抽随机数，导致苔藓/植被 patch
+在整片洞穴内错位（表现为 `deepslate -> moss_block` 大量“多出”）。
+
+窗口 B：区块 `24..27 × 24..27`（16 区块，1,572,864 方块），`r.0.0.mca`：
+
+| 方块 | 修复前 | 修复后 |
+| --- | ---: | ---: |
+| `moss_block` + `moss_carpet` | 1,148 | **596** |
+| `short_grass`（含 patch/植被） | 252 | 308 |
+| 杜鹃/洞穴藤蔓/孢子花 | 169 | 161 |
+
+`short_grass` 略升是因为苔藓地面本身变了（植被跟随地面），不是新增回归。
+
+### 8.3 `SeagrassFeature` 的 `nextDouble` 顺序（反编译 `ezd`）
+
+官方在“该列是水”之后**先**抽 `nextDouble` 判高海草，再做
+`canSurvive`/支撑面判定；旧实现把支撑面判定放在概率抽样之前。已按官方顺序
+改写，并用 `getFluidState().is(WaterFluidTags)`（含 waterlogged、气泡柱）
+代替 `Name == "water"`。窗口 A 的海草/海带残差没有可测变化
+（1,797 / 799 未变），说明海草残差的主因在别处（跨区块群系/区域合并），
+本项只是语义对齐。
+
+### 8.4 仍未解决（按窗口 A/B 观测）
+
+- `discard=0` 的矿石（铁 373、铜 547、红石 62）仍有定位误差；
+- 海草/海带（1,797 / 799）位置偏差；
+- 苔藓 patch 仍有约一半残差（596）；
+- 滴水石簇、树木、试炼密室（`tuff_bricks`）本批未动。
+
+> 注意：128×128 全量对比基线仍是第 3、4 节的数字（commit `fbd0f31`）。
+> 本批改动尚未在全量窗口复测，因此**不能**据此宣称全量比例已经下降；
+> 只能引用上面两个局部窗口的前后对比。

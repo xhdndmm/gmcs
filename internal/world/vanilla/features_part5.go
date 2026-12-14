@@ -683,12 +683,8 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 						if !r.oreTargetMatches(target, current) {
 							continue
 						}
-						// 原版 canPlaceOre 的短路顺序：discard>0 → 先查空气暴露，
-						// 只有暴露时才消费 nextFloat 并按概率丢弃。此前先抽取 discard
-						// 随机数再查暴露，会让无暴露矿脉多消耗一次随机数，后续矿脉整体错位。
-						if configuration.discard > 0 && world.HasAirExposure(x, y, z) &&
-							random.nextFloat() < configuration.discard {
-							break
+						if !oreTargetPlaceAllowed(random, configuration.discard, current) {
+							continue
 						}
 						world.SetBlock(x, y, z, target.state)
 						break
@@ -709,6 +705,34 @@ func (r *Router) oreTargetMatches(target oreTarget, block SurfaceBlock) bool {
 		return false
 	}
 	return target.block == "" || qualify(target.block) == block.Name
+}
+
+// oreTargetPlaceAllowed 复刻 OreFeature.canPlaceOre 的就地判定
+// （1.21.11 反编译 eys.a(eoh, Function, bgr, fak, fak$a, is$a) 及其
+// a(bgr,float)/a(Function,is) 两个重载）：
+//
+//	if (!target.test(state))                      return false;
+//	if (discard <= 0）                             return true;
+//	if (discard >= 1）                             return !state.isAir();
+//	if (random.nextFloat() >= discard）             return true;
+//	return !state.isAir();
+//
+// 关键点：discard 落在 (0,1) 时**每个匹配到目标谓词的方块都会无条件消耗一次
+// nextFloat**，与“邻近是否有空气”无关；空气判定看的是该方块自身当前状态
+// （air/cave_air/void_air），不是六邻域。此前按邻域暴露决定是否抽随机数，
+// 会让 ore_coal_buried / ore_gold_buried / ore_diamond_* / ore_lapis_buried
+// 的随机流从脉中间开始错位，整条矿脉形状与官方不同。
+func oreTargetPlaceAllowed(random *legacyRandom, discard float32, current SurfaceBlock) bool {
+	if discard <= 0 {
+		return true
+	}
+	if discard >= 1 {
+		return !current.IsAir()
+	}
+	if random.nextFloat() >= discard {
+		return true
+	}
+	return !current.IsAir()
 }
 
 func (w *featureWorld) HasAirExposure(x, y, z int) bool {

@@ -348,6 +348,23 @@ vancmp 参数：
       `pale_moss`、`creaking_heart` 装饰器逐项对拍
 - [ ] geode、iceberg、dripstone、sculk patch、root system、monster room、
       end spike 建立单地物参考
+- [x] **矿石 `discard_chance_on_air_exposure` 语义（2026-12-14）**：按反编译
+      `eys`/`OreFeature.canPlaceOre` 修正——`0 < discard < 1` 时每个命中目标的
+      方块都无条件消耗一次 `nextFloat`，空气判定看方块自身而不是六邻域。局部
+      窗口（区块 0..7，64 区块）：coal 2,368→606、gold 1,921→148、
+      diamond 911→75、lapis 182→106；`discard=0` 的 iron/copper/redstone 不变
+      （374/559/62），仍有独立残差。回归测试
+      `TestF35FeatOreTargetPlaceAllowed`。详见 `docs/VANILLA_DIFF_128.md` §8.1。
+- [x] **`VegetationPatchFeature` 列扫描与随机消耗（2026-12-14）**：按反编译
+      `ezm` 修正——边列只在 `extra_edge_column_chance != 0` 时抽随机数；
+      `replaceable` 判定放回 `placeGround` 内部（先 `ground_state.sample`）；
+      先查 `isEmptyBlock(cursor)`+`isFaceSturdy` 再采样 depth。局部窗口
+      （区块 24..27，16 区块）：moss 1,148→596。详见 §8.2。
+- [x] **`SeagrassFeature` `nextDouble` 顺序（2026-12-14）**：先抽概率再判
+      `canSurvive`，并用水的 fluid tag 代替方块名；窗口残差无可测变化
+      （1,797），主因仍是跨区块/群系合并，见 §8.3。
+- [ ] 矿石 `discard=0`（iron/copper/redstone）定位残差；海草/海带位置偏差；
+      苔藓 patch 剩余一半；滴水石簇/树木/试炼密室尚未对齐。
 - [ ] `OCEAN_FLOOR_WG` 高度门槛导致的矿石/团块残差单独定位
 - [x] 审计 204 个 placed_feature：区分“已执行”“近似”“未验证”（2026-12-10）：
       `TestFeatureCoverageAudit` 机器校验 executed 22 / approximate 48 /
