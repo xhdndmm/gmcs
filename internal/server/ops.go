@@ -117,6 +117,26 @@ func (s *Server) removeOpLevel(name string) error {
 	return s.saveOps()
 }
 
+// playerPermissionLevelEvent 返回权限等级对应的 Entity Event 状态
+// （原版 PlayerList.sendPlayerPermissionLevel：24..28 对应等级 0..4）。
+// 超出 0–4 的等级夹取到边界值。
+func playerPermissionLevelEvent(level int) uint8 {
+	return uint8(24 + min(max(level, 0), 4))
+}
+
+// sendPlayerPermissionLevel 向同名且已进入世界的在线玩家下发权限等级变更。
+// 客户端依赖该 Entity Event 更新 LocalPlayer.permissionLevel（F3+F4 切换
+// 游戏模式与命令树显示）；未进入世界的玩家不必发送——其登录流程会按当时
+// 的名单下发。
+func (s *Server) sendPlayerPermissionLevel(name string, level int) {
+	for _, player := range s.playerSnapshot() {
+		if !player.isJoined() || !strings.EqualFold(player.name, name) {
+			continue
+		}
+		player.tryWrite(protocol.EncodeEntityEvent(player.entityID, playerPermissionLevelEvent(level)))
+	}
+}
+
 // handleOpCommand 实现 /op <玩家> [等级] 与 /deop <玩家>。
 func (s *Server) handleOpCommand(player *session, action, argument string) {
 	s.opsCommandMu.Lock()
@@ -152,7 +172,9 @@ func (s *Server) handleOpCommand(player *session, action, argument string) {
 	}
 	if strings.EqualFold(action, "op") {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已将 %s 设为管理员（等级 %d）", name, level)))
+		s.sendPlayerPermissionLevel(name, level)
 	} else {
 		player.tryWrite(protocol.EncodeSystemChat("已移除管理员 " + name))
+		s.sendPlayerPermissionLevel(name, 0)
 	}
 }

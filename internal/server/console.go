@@ -85,6 +85,7 @@ func (s *Server) ExecuteConsoleCommand(line string) (output string, stop bool) {
 		if err != nil {
 			return "保存管理员名单失败：" + err.Error(), false
 		}
+		s.sendPlayerPermissionLevel(fields[0], level)
 		return fmt.Sprintf("已将 %s 设为管理员（等级 %d）", fields[0], level), false
 	case "deop":
 		fields := strings.Fields(argument)
@@ -97,6 +98,7 @@ func (s *Server) ExecuteConsoleCommand(line string) (output string, stop bool) {
 		if err != nil {
 			return "保存管理员名单失败：" + err.Error(), false
 		}
+		s.sendPlayerPermissionLevel(fields[0], 0)
 		return "已移除管理员 " + fields[0], false
 	case "stop", "end":
 		slog.Info("console stop")

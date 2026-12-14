@@ -78,6 +78,52 @@ func TestGameModeID(t *testing.T) {
 	}
 }
 
+// TestForceGameMode 验证 force_gamemode（对应原版 server.properties 的
+// force-gamemode）默认关闭、可从文件读取并参与往返保存。
+func TestForceGameMode(t *testing.T) {
+	if Default().ForceGameMode {
+		t.Fatalf("默认 force_gamemode = %v，want false", Default().ForceGameMode)
+	}
+	path := filepath.Join(t.TempDir(), "gmcs.json")
+	if err := os.WriteFile(path, []byte(`{"force_gamemode": true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.ForceGameMode {
+		t.Fatal("force_gamemode 未从文件读取")
+	}
+
+	// 缺失字段保留默认值 false。
+	partial := filepath.Join(t.TempDir(), "gmcs.json")
+	if err := os.WriteFile(partial, []byte(`{"motd": "partial"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	merged, err := Load(partial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if merged.ForceGameMode {
+		t.Fatal("缺失的 force_gamemode 应保留默认 false")
+	}
+
+	// 保存/读取往返保留显式开启的值。
+	cfg := Default()
+	cfg.ForceGameMode = true
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reloaded.ForceGameMode {
+		t.Fatal("force_gamemode 往返保存后丢失")
+	}
+}
+
 func TestValidateRejectsInvalidValues(t *testing.T) {
 	tests := []struct {
 		name   string

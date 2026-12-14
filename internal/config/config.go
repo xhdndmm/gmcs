@@ -108,6 +108,10 @@ type Config struct {
 	SpawnProtectionRadius int `json:"spawn_protection_radius"`
 	// GameMode 是新玩家的游戏模式（survival、creative、adventure、spectator）。
 	GameMode string `json:"game_mode"`
+	// ForceGameMode 对应原版 server.properties 的 force-gamemode：开启时
+	// 玩家登录一律使用配置的 game_mode 覆盖存档中的模式；关闭（默认）时
+	// 沿用玩家存档里的模式。
+	ForceGameMode bool `json:"force_gamemode"`
 	// Difficulty 是世界难度（peaceful、easy、normal、hard）；默认 easy，
 	// 与原版 server.properties 的 difficulty 默认值一致。
 	Difficulty string `json:"difficulty"`

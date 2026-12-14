@@ -46,6 +46,7 @@
 | `world_border_size` | int | `0` | 世界边界边长（方块，以 0,0 为中心的正方形）；0 不限制，非 0 必须 ≥16 |
 | `spawn_protection_radius` | int | `0` | 出生点保护半径（方块）；非 OP 不能在此范围内破坏/放置；0 关闭 |
 | `game_mode` | string | `"survival"` | 新玩家游戏模式：`survival`/`creative`/`adventure`/`spectator` |
+| `force_gamemode` | bool | `false` | 开启时登录一律使用上面的 `game_mode` 覆盖玩家存档中的模式（原版 `server.properties` 的 `force-gamemode`）；关闭时沿用存档里的模式 |
 | `difficulty` | string | `"easy"` | 世界难度：`peaceful`/`easy`/`normal`/`hard`；启动时覆盖 `level.json` 中的旧难度，`/difficulty` 的修改只在本次运行内有效 |
 | `difficulty_locked` | bool | `false` | 锁定难度（Change Difficulty 包的 locked 标志） |
 | `spawn_monsters` | bool | `true` | 是否在玩家附近生成敌对生物 |
@@ -560,7 +561,7 @@ gmcs 存档与原版 Anvil 地图的双向转换工具，子命令 `gmcs2vanilla
 | `/tag <目标> add\|remove\|list [标签]` | 管理实体标签；标签可用于 `@e[tag=...]`（等级 2） |
 | `/scoreboard objectives add\|remove\|modify\|list\|setdisplay ...` / `/scoreboard players set\|add\|remove\|operation\|get\|reset\|list ...` | 记分板管理（`command_state.json` 持久化，等级 2）；`modify` 支持 displayname/rendertype，显示槽含 `sidebar.team.<color>`；`health/food/air/armor/xp/level` 自动计分，死亡/击杀计数；`operation` 支持 `= += -= *= /= %= < > ><` |
 | `/team add\|remove\|empty\|join\|leave\|list\|modify ...` | 队伍管理（`command_state.json` 持久化，等级 2）；支持颜色、前后缀、友伤、隐身可见性、名牌可见性与碰撞规则，Set Player Team 0x6B 下发 |
-| `/op <玩家> [等级]` / `/deop <玩家>` | 授予/移除管理员权限；等级 1–4，名单保存到世界目录 `ops.json`（等级 3） |
+| `/op <玩家> [等级]` / `/deop <玩家>` | 授予/移除管理员权限；等级 1–4，名单保存到世界目录 `ops.json`（等级 3）；变更立即向该在线玩家下发权限等级事件（Entity Event 24–28），客户端 F3+F4 游戏模式切换无需重连 |
 | `/ban <玩家> [原因]` / `/pardon <玩家>` / `/banlist` | 封禁/解封玩家；名单保存到世界目录 `banned-players.json`，登录阶段拒绝封禁玩家（等级 3） |
 | `/ban-ip <IP\|玩家> [原因]` / `/pardon-ip <IP>` | 按远端 IP 封禁/解封玩家；保存到 `banned-ips.json`（等级 3） |
 | `/whitelist on\|off\|add\|remove\|list\|reload` | 管理世界目录下的 `whitelist.json`；开启后只允许名单内玩家登录（等级 3） |
