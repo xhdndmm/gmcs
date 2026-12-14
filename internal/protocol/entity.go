@@ -213,6 +213,8 @@ const EntityMetadataLivingFlagsIndex = 8
 
 // EntityMetadataItemStackIndex 是物品实体（minecraft:item）Item 字段的
 // 元数据索引（基类实体占用 0–7；见 wiki 的实体元数据表）。
+// 只适用于 minecraft:item：物品展示框的 Item 字段在 HangingEntity 的
+// DATA_DIRECTION（8）之后，索引为 EntityMetadataItemFrameItemIndex。
 const EntityMetadataItemStackIndex = 8
 
 // EntityMetadataXPValueIndex 是经验球（minecraft:experience_orb）Data Value
@@ -853,8 +855,13 @@ const (
 	EntityMetadataPaintingVariantIndex  = 9
 )
 
-// EntityMetadataItemFrameRotationIndex 是 ItemFrame 的物品旋转（0–7，VarInt）。
-const EntityMetadataItemFrameRotationIndex = 9
+// EntityMetadataItemFrameItemIndex / EntityMetadataItemFrameRotationIndex 是
+// ItemFrame 在 HangingEntity.DATA_DIRECTION（8）之后的两个字段：
+// DATA_ITEM（item_stack，索引 9）与 DATA_ROTATION（0–7，VarInt，索引 10）。
+const (
+	EntityMetadataItemFrameItemIndex     = 9
+	EntityMetadataItemFrameRotationIndex = 10
+)
 
 // EntityMetadataCustomNameIndex / EntityMetadataCustomNameVisibleIndex 是
 // 所有实体基类的自定义名称字段（组件可选值与可见布尔）。

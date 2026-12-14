@@ -192,3 +192,65 @@ func TestItemFramePersistence(t *testing.T) {
 		}
 	}
 }
+
+// TestFramePacketsMetadataIndices 验证展示框生成/迟到跟踪下发的元数据索引与
+// 类型：8 = HangingEntity 朝向（Direction=12）、9 = ItemFrame 物品
+// （item_stack=7）、10 = ItemFrame 旋转（varint=1）。旧版 8=ItemStack、
+// 9=VarInt 会让 1.21.11 客户端把物品当朝向解析而断线。
+func TestFramePacketsMetadataIndices(t *testing.T) {
+	stoneID, err := registry.ItemID("minecraft:stone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance := &Server{itemFrameTypeID: 1}
+	frame := &frameEntity{
+		ID: 4, UUID: newEntityUUID(), X: 1, Y: 2, Z: 3,
+		Direction: 2, Rotation: 5, ItemID: stoneID,
+	}
+	packets := instance.framePackets(frame)
+	if len(packets) != 4 {
+		t.Fatalf("展示框包数量 = %d，want 4（Add + 朝向 + 物品 + 旋转）", len(packets))
+	}
+	type metadataEntry struct {
+		index    int32
+		dataType int32
+		value    int32
+	}
+	want := []metadataEntry{
+		{index: protocol.EntityMetadataHangingDirectionIndex, dataType: protocol.EntityMetadataDirectionType, value: int32(frame.Direction)},
+		{index: protocol.EntityMetadataItemFrameItemIndex, dataType: 7},
+		{index: protocol.EntityMetadataItemFrameRotationIndex, dataType: 1, value: int32(frame.Rotation)},
+	}
+	for i, wantEntry := range want {
+		packet := packets[i+1]
+		packetID, used, err := protocol.DecodeVarInt(packet)
+		if err != nil || packetID != protocol.PlayPacketIDEntityMetadata {
+			t.Fatalf("第 %d 个元数据包 id = %#x (err=%v)", i+1, packetID, err)
+		}
+		packet = packet[used:]
+		entityID, used, err := protocol.DecodeVarInt(packet)
+		if err != nil || entityID != frame.ID {
+			t.Fatalf("第 %d 个元数据包实体 = %d (err=%v)，want %d", i+1, entityID, err, frame.ID)
+		}
+		packet = packet[used:]
+		index, used, err := protocol.DecodeVarInt(packet)
+		if err != nil || index != wantEntry.index {
+			t.Fatalf("第 %d 个元数据索引 = %d (err=%v)，want %d", i+1, index, err, wantEntry.index)
+		}
+		if index == protocol.EntityMetadataItemStackIndex && wantEntry.dataType == 7 {
+			t.Fatal("展示框物品仍使用物品实体（minecraft:item）的索引 8")
+		}
+		packet = packet[used:]
+		dataType, used, err := protocol.DecodeVarInt(packet)
+		if err != nil || dataType != wantEntry.dataType {
+			t.Fatalf("第 %d 个元数据类型 = %d (err=%v)，want %d", i+1, dataType, err, wantEntry.dataType)
+		}
+		if wantEntry.dataType == 1 {
+			packet = packet[used:]
+			value, _, err := protocol.DecodeVarInt(packet)
+			if err != nil || value != wantEntry.value {
+				t.Fatalf("第 %d 个元数据值 = %d (err=%v)，want %d", i+1, value, err, wantEntry.value)
+			}
+		}
+	}
+}
