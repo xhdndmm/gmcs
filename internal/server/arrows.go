@@ -230,36 +230,36 @@ func (s *Server) throwableItemStackTypeID(typeID int32) bool {
 		typeID == s.fireworkRocketTypeID)
 }
 
-// arrowMetadataPackets 返回投射物需要的初始元数据（携带物品的投射物）。
+// arrowMetadataPackets 返回投射物需要的初始元数据（药水颜色与携带物品）。
 //
 // 1.21.11 各投射物实体类型的索引 8 语义不同（官方客户端 jar 反射导出）：
 //   - ThrowableItemProjectile 家族与烟花火箭：索引 8 = DATA_ITEM_STACK
 //     （item_stack）；
 //   - AbstractArrow 家族（箭/光灵箭/三叉戟）：索引 8 = ID_FLAGS（Byte），
 //     向它发送 item_stack 会让真实客户端报网络协议错误断线（与 issue 52/57
-//     同类问题）。三叉戟的附魔信息由投掷方补发 ID_LOYALTY(11)/ID_FOIL(12)；
+//     同类问题）。三叉戟的附魔信息由投掷方补发 ID_LOYALTY(11)/ID_FOIL(12)。
 //   - SpectralArrow 没有自己的同步字段，无需元数据。
 //
-// 因此只对索引 8 确实是 item_stack 的类型白名单发送；未知类型不发送，
-// 宁可少一个物品显示也不能让客户端断线。
+// 药水箭（普通箭实体，玩家弓/骷髅/沼骸）走 Arrow.ID_EFFECT_COLOR
+// （索引 11，INT）：原版在 setPotionContents 时写入
+// PotionContents.getColor()（见 registry.PotionColor），客户端据此渲染
+// 药水箭的着色贴图；普通箭不发（默认 -1）。
+//
+// item_stack 只对索引 8 确实是 item_stack 的类型白名单发送；未知类型不
+// 发送，宁可少一个物品显示也不能让客户端断线。
 func (s *Server) arrowMetadataPackets(a *arrowEntity) [][]byte {
-	if a.ItemID == 0 {
-		return nil
+	var packets [][]byte
+	if a.PotionID > 0 && (a.TypeID == 0 || a.TypeID == s.arrowTypeID) {
+		if color := registry.PotionColor(a.PotionID - 1); color != 0 {
+			packets = append(packets, protocol.EncodeEntityMetadataVarInt(
+				a.ID, protocol.EntityMetadataArrowEffectColorIndex, color))
+		}
 	}
-	if a.TypeID != 0 && a.TypeID == s.tridentTypeID {
-		// 三叉戟：索引 8 是 ID_FLAGS；loyalty/foil 由调用方在读取附魔后补发。
-		return nil
+	if a.ItemID != 0 && s.throwableItemStackTypeID(a.TypeID) {
+		stack := item.Stack{ItemID: a.ItemID, Count: 1, PotionID: a.PotionID}
+		packets = append(packets, protocol.EncodeEntityMetadataItem(a.ID, stack.AppendSlot(nil)))
 	}
-	if a.Spectral {
-		// 光灵箭：原版 SpectralArrow 没有自有元数据；发光由命中后
-		// 目标的共享 flags（bit6）驱动。
-		return nil
-	}
-	if !s.throwableItemStackTypeID(a.TypeID) {
-		return nil
-	}
-	stack := item.Stack{ItemID: a.ItemID, Count: 1, PotionID: a.PotionID}
-	return [][]byte{protocol.EncodeEntityMetadataItem(a.ID, stack.AppendSlot(nil))}
+	return packets
 }
 
 // fireArrow 生成一支由骷髅射出的箭，并广播生成包与射击音效。

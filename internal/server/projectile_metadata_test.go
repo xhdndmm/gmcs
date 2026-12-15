@@ -141,6 +141,49 @@ func TestThrowableItemMetadataStackAt8(t *testing.T) {
 	}
 }
 
+// TestTippedArrowEffectColorMetadata 验证药水箭的药水颜色元数据：
+// Arrow.ID_EFFECT_COLOR（索引 11，INT 序列化器）＝ PotionContents.getColor()
+// 的线上值；普通箭与光灵箭不发送（默认 -1）。
+func TestTippedArrowEffectColorMetadata(t *testing.T) {
+	s := projectileMetadataServer(t)
+	slownessColor := registry.PotionColor(registry.PotionSlowness)
+	tipped := arrowEntity{ID: 30, PotionID: registry.PotionSlowness + 1}
+	entries := arrowMetadataEntries(t, s.arrowMetadataPackets(&tipped))
+	ser, ok := entries[protocol.EntityMetadataArrowEffectColorIndex]
+	if !ok {
+		t.Fatal("药水箭缺少 ID_EFFECT_COLOR（索引 11）元数据")
+	}
+	if ser != 1 {
+		t.Errorf("ID_EFFECT_COLOR 序列化器 = %d，want 1（INT）", ser)
+	}
+	// 解包包体 VarInt 序列核对颜色值：包 ID + 实体 ID + 索引 + 序列化器之后。
+	color := packetField(t, arrowColorPacket(t, s.arrowMetadataPackets(&tipped)), 5)
+	if color != slownessColor {
+		t.Errorf("药水颜色 = %d，want %d（minecraft:slowness）", color, slownessColor)
+	}
+	// 普通箭/光灵箭不发颜色。
+	plain := arrowEntity{ID: 31, TypeID: s.arrowTypeID}
+	if entries := arrowMetadataEntries(t, s.arrowMetadataPackets(&plain)); len(entries) != 0 {
+		t.Errorf("普通箭不应发送元数据，得到 %v", entries)
+	}
+	spectral := arrowEntity{ID: 32, TypeID: s.spectralArrowTypeID, Spectral: true}
+	if entries := arrowMetadataEntries(t, s.arrowMetadataPackets(&spectral)); len(entries) != 0 {
+		t.Errorf("光灵箭不应发送元数据，得到 %v", entries)
+	}
+}
+
+// arrowColorPacket 返回药水箭元数据包列表中的 Set Entity Data 包。
+func arrowColorPacket(t *testing.T, packets [][]byte) []byte {
+	t.Helper()
+	for _, packet := range packets {
+		if packetField(t, packet, 1) == protocol.PlayPacketIDEntityMetadata {
+			return packet
+		}
+	}
+	t.Fatal("没有 Set Entity Data 包")
+	return nil
+}
+
 // TestTridentEnchantmentMetadata 验证三叉戟附魔元数据的索引与类型：
 // ID_LOYALTY(11, Byte)、ID_FOIL(12, Boolean)，且默认值不发包。
 func TestTridentEnchantmentMetadata(t *testing.T) {
