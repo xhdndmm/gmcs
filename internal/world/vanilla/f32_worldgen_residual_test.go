@@ -26,7 +26,7 @@ func f32WorldgenFeatureWorldWithNeighbor(t *testing.T, source, neighbor *Generat
 	t.Helper()
 	world := &featureWorld{
 		source:  source,
-		overlay: make(map[[3]int]SurfaceBlock),
+		overlay: make(map[biomeKey]uint16),
 	}
 	world.chunks[1][1] = source
 	world.chunks[2][1] = neighbor

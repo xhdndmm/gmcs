@@ -111,11 +111,11 @@ func TestAquiferPreliminarySurfaceLevel(t *testing.T) {
 	aquifer := sampler.Aquifer()
 
 	// 对齐到同一 4 格列的坐标必须命中同一缓存项。
-	before := len(aquifer.preliminaryCache)
+	before := aquifer.preliminaryCacheCount()
 	if got, want := aquifer.preliminarySurfaceLevel(5, 7), aquifer.preliminarySurfaceLevel(4, 4); got != want {
 		t.Fatalf("同列取样不一致：%d vs %d", got, want)
 	}
-	if got := len(aquifer.preliminaryCache); got != before {
+	if got := aquifer.preliminaryCacheCount(); got != before {
 		t.Fatalf("同列取样后缓存项从 %d 变成 %d", before, got)
 	}
 

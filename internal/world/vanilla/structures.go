@@ -196,7 +196,7 @@ type structureRuntime struct {
 	cache              map[structureStartKey]*structureStart
 	cacheOrder         []structureStartKey
 	ringMu             sync.Mutex
-	rings              map[int][][2]int
+	rings              map[ringCacheKey]*ringState
 	storeMu            sync.Mutex
 	store              *structureStartStore
 }
@@ -1746,7 +1746,7 @@ func LocateStructure(seed int64, settingName, structureName string, centerX, cen
 	for setIndex, set := range runtime.sets {
 		if set.PlacementType == "minecraft:concentric_rings" {
 			if target == "minecraft:stronghold" {
-				for _, origin := range runtime.ringOriginsWithBiomes(seed, setIndex, set, biomes) {
+				if origin, ok := runtime.nearestRingOrigin(seed, setIndex, set, biomes, centerX, centerZ); ok {
 					dx, dz := origin[0]-centerX, origin[1]-centerZ
 					distance := dx*dx + dz*dz
 					if distance < bestDistance {

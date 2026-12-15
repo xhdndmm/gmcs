@@ -38,6 +38,7 @@
   - [2.10 默认 400 MiB 内存上限与三维度复测（2026-12-05）](#210-默认-400-mib-内存上限与三维度复测2026-12-05)
   - [2.11 启动时自动内存模式（2026-12-07）](#211-启动时自动内存模式2026-12-07)
   - [2.12 地图存储算法（v13）](#212-地图存储算法v13)
+  - [2.13 世界生成器深度优化与官方 1.21.11 区块生成对照（2026-12-15，最新）](#213-世界生成器深度优化与官方-12111-区块生成对照2026-12-15最新)
 - [3. 优化记录（历史）](#3-优化记录历史)
   - [完整条目索引](#完整条目索引)
 - [4. 尚未覆盖与已知限制](#4-尚未覆盖与已知限制)
@@ -46,10 +47,13 @@
 ## 1. 环境与复现
 
 - 环境：Linux amd64，12th Gen Intel(R) Core(TM) i7-12700F（20 逻辑核心），Go 1.27
-- **更新于 2026-12-13**：第 2.1 节为当前三档性能模式与 100/300/10 人
-  loopback 验收；第 2.2 节为官方 Minecraft 1.21.11 同机对照；第 2.3 节
-  保留 2026-12-11 的历史 A/B；第 2.4 节为 v13 地图存储；第 2.5 节保留
-  更早的关键路径记录。历史记录保留原始测量条件，不应与当前数据混用。
+  （§2.13 / §3.83 世界生成专项基准与官方 1.21.11 对照在 13th Gen Intel(R)
+  Core(TM) i7-13700HX（24 逻辑核心）、Go 1.27.1 上同机实测，已在对应小节单列）
+- **更新于 2026-12-15**：第 2.13 节为世界生成器深度优化与官方 1.21.11
+  区块生成同机对照；第 2.1 节为三档性能模式与 100/300/10 人 loopback 验收；
+  第 2.2 节为官方 Minecraft 1.21.11 多人同屏对照；第 2.3 节保留 2026-12-11
+  的历史 A/B；第 2.4 节为 v13 地图存储；第 2.5 节保留更早的关键路径记录。
+  历史记录保留原始测量条件，不应与当前数据混用。
 - internal 包基准未启用 PGO（内置 PGO 配置 `cmd/gmcs/default.pgo` 仅影响
   主程序构建）；PGO 对照见第 3.3 节。
 - 所有 benchmark 均为单进程、单线程逻辑（`-cpu` 未指定），数字随硬件与
@@ -683,6 +687,66 @@ zlib 使用标准库默认级别，复用 writer/buffer 对象池，优先稳定
 未转换：`level.dat`、POI、实体、玩家数据、结构引用、3D 群系、光照和完整
 物品 NBT 组件。详细字段与目录规则见 [`MAP_CONVERT.md`](MAP_CONVERT.md)。
 
+### 2.13 世界生成器深度优化与官方 1.21.11 区块生成对照（2026-12-15，最新）
+
+> 本节在合并至 `639541f`（地物顺序与结构起点对齐）后的最终代码上实测；
+> 优化明细与剖面依据见 [§3.83](#383-世界生成器深度优化2026-12-15)。
+
+#### 环境与口径
+
+- 机器：Linux amd64，13th Gen Intel(R) Core(TM) i7-13700HX（24 逻辑核），Go 1.27.1；
+- 官方参考：Minecraft Java Edition 1.21.11（`net.minecraft.server.Main --nogui`），
+  OpenJDK 25，`-Xms2G -Xmx4G`，`level-seed=4321`、`generate-structures=true`、
+  `online-mode=false`、`view-distance=10`、`simulation-distance=10`、
+  `max-tick-time=-1`；使用热 JIT 后的 `forceload add` + `save-all flush` 计时；
+- gmcs：同机、同种子 `4321`、默认开启结构（`structuresEnabled=true`）；
+  微基准使用 `-benchtime=30x -count=3` 取中位数，区块冷预取（49 / 256 块）为
+  `-benchtime=1x` 单次观测（受笔记本睿频波动影响）。
+
+复现命令：
+
+```bash
+go test ./internal/world/vanilla -run '^$' \
+  -bench 'BenchmarkBiomeTreeQuery|BenchmarkGenerateBaseChunk$|BenchmarkGenerateChunkSequential$|BenchmarkGenerateChunkSequentialNoStructures$' \
+  -benchtime=30x -count=3 -benchmem
+
+go test ./internal/world -run '^$' \
+  -bench 'BenchmarkWorldPrefetchDimensions|BenchmarkWorldPrefetchHighPerformance|BenchmarkWorldPrefetch256' \
+  -benchtime=1x -benchmem
+```
+
+#### 与官方 1.21.11 区块生成吞吐对照（主世界、seed 4321、开启结构）
+
+| 场景 | 官方 1.21.11（热 JIT） | gmcs 改动前（同机） | gmcs 改动后（Low 档） | gmcs 改动后（High 档） |
+| --- | ---: | ---: | ---: | ---: |
+| 16×16（256 区块 + Flush，坐标 `100..115`） | 7,339 ms（34.9 chunks/s） | 未取得 | **2,850 ms（89.8 chunks/s）** | **1,197 ms（213.7 chunks/s）** |
+| 其中纯生成耗时（不含 Flush） | 未取得 | 未取得 | 2,742 ms | 1,084 ms |
+| 7×7（49 区块冷生成） | 2,654 ms（18.5 chunks/s，含 save） | 3,040 ms（16.1 chunks/s，Low）<br>865 ms（56.6 chunks/s，High） | **405 ms（120.9 chunks/s）** | **212 ms（230.2 chunks/s）** |
+
+#### 微基准与全维度 7×7 预取（同机前后对照）
+
+| Benchmark | 改动前 | 改动后 | 内存 / 分配变化 |
+| --- | ---: | ---: | --- |
+| `BenchmarkGenerateChunkSequential`（30x 中位数） | 127.76 ms/op | **18.76 ms/op**（18.44–19.55 ms） | 21.98 MB → **5.14 MB/op**（−76.6%），9,051 → **3,304 allocs** |
+| `BenchmarkGenerateChunkSequentialNoStructures`（30x 中位数） | 63.01 ms/op | **17.90 ms/op**（17.89–18.82 ms） | 15.14 MB → **5.26 MB/op**（−65.3%） |
+| `BenchmarkGenerateBaseChunk`（30x 中位数） | 20.66 ms/op | **6.27 ms/op**（6.07–6.32 ms） | 2.63 MB → **359 KB/op**（−86.4%） |
+| `BenchmarkBiomeTreeQuery/tree`（纯随机 6D 点，中位数） | 10,354 ns/op | **1,208 ns/op**（1,159–2,847 ns） | 0 B/op，0 allocs |
+| `BenchmarkWorldPrefetchDimensions/overworld`（49 块，Low） | 3,040 ms（16.1 chunks/s） | **405 ms（120.9 chunks/s）** | 819 MB → **205 MB**，2.26M → **193k allocs** |
+| `BenchmarkWorldPrefetchHighPerformance/overworld`（49 块，High） | 865 ms（56.6 chunks/s） | **212 ms（230.2 chunks/s）** | 535 MB → **159 MB**，2.08M → **104k allocs** |
+| `BenchmarkWorldPrefetchDimensions/nether`（49 块，Low） | 501 ms（97.8 chunks/s） | **375 ms（130.5 chunks/s）** | 632 MB → **327 MB** |
+| `BenchmarkWorldPrefetchHighPerformance/nether`（49 块，High） | 未取得 | **171 ms（285.5 chunks/s）** | 204 MB |
+| `BenchmarkWorldPrefetchDimensions/end`（49 块，Low） | 205 ms（238.9 chunks/s） | **127 ms（385.5 chunks/s）** | 84.7 MB → **64.5 MB** |
+| `BenchmarkWorldPrefetchHighPerformance/end`（49 块，High） | 未取得 | **57 ms（854.5 chunks/s）** | 60.7 MB |
+
+说明与限制：
+
+- 官方 1.21.11 的 `forceload 16×16 + save-all flush` 同时生成周围边界
+  proto-chunk 并以 Anvil NBT 格式写盘，而 `BenchmarkWorldPrefetch256` 使用
+  gmcs 的 5×5 基础地形 / 3×3 地物邻域与 v13 `.mca` 存储格式；两者端到端
+  口径接近但磁盘格式与边界阶段不完全等价。
+- 49 / 256 块预取为单次 `-benchtime=1x` 观测，受 CPU 睿频与系统负载影响，
+  仅用于同机量级对比；本轮未重跑 100/300 人 loopback 压测。
+
 ## 3. 优化记录（历史）
 
 本节按时间顺序记录每次性能相关改动的动机、环境、前后数字与限制。
@@ -781,6 +845,7 @@ zlib 使用标准库默认级别，复用 writer/buffer 对象池，优先稳定
 | [3.80b](#380b-streamwriter-加密写缓冲复用2026-12-12) | StreamWriter 加密写缓冲复用（2026-12-12） |
 | [3.81](#381-广播写聚合与秒级写截止时间2026-12-12) | 广播写聚合与秒级写截止时间（2026-12-12） |
 | [3.82](#382-巡逻生成遵守-max_mobs02026-12-12) | 巡逻生成遵守 max_mobs=0（2026-12-12） |
+| [3.83](#383-世界生成器深度优化2026-12-15) | 世界生成器深度优化（2026-12-15） |
 
 ### 3.1 区块编码重构（c58bd09，当时实测）
 
@@ -3608,6 +3673,55 @@ writer 自己的 scratch 缓冲。
 该修复只关闭了明确配置为“不生成生物”时的巡逻队；`max_mobs>0` 时巡逻
 仍可能在 Tick 线程同步加载尚未生成的 24–48 格区块，这是后续可继续
 优化的已知限制。
+
+### 3.83 世界生成器深度优化（2026-12-15）
+
+基于 `pprof` CPU/内存剖面（i7-13700HX，Go 1.27.1）定位并消除世界生成路径上的
+七类主要瓶颈；全部改动保持既有原版密度/含水层/地表/群系/地物/结构测试通过：
+
+1. **要塞同心环群系搜索惰性化**（原占冷启动总 CPU 约 68%）：
+   `strongholds.json` 的 `preferred_biomes` 为 `#minecraft:stronghold_biased_to`，
+   此前首次生成任意区块都会同步解析全部 128 个环原点（约 41.6 万次群系查询）。
+   现拆分为 `ringStateFor`（纯数学计算原始原点与派生种子）与按单个原点 `sync.Once`
+   惰性解析，新增 `ringOriginsNear` 利用 ±112 方块（±7 区块）偏移上界跳过远处原点，
+   为 `LocateStructure` 新增按距离下界剪枝的 `nearestRingOrigin`，并修复环缓存未按
+   `seed` 隔离的问题（`structures_special.go` / `structure_beard.go` / `structures.go`）。
+2. **6D 群系 R-树与 2D/Y 分离气候采样**（原 `biomeTree` 占总 CPU 约 37%）：
+   将二叉 k-d 树替换为 64 字节单缓存行节点的 6 叉 7D 最小周长 R-树，引入 `lastLeaf`
+   + 全局距离下界无重叠快速返回、L1 直接映射缓存、2D 气候列缓存（主世界 5 维与
+   下界 6 维免随 Y 重算，主世界 `depth` 线性展开）、`FuzzyBiomeAt` 8 角点抖动缓存与
+   位掩码取模，并把 `chunkBiomeSet` 改为 `(quartX, quartZ)` 外层、`quartY` 内层遍历
+   （`biome.go` / `features_part3.go`）。
+3. **密度函数 DAG 共享与 Evaluator 零分配槽位缓存**（原 map 分配占 35%）：
+   `parseNodeMemo` 在构造 `Router` 时按名称复用相同 `*Node`（消除重复的 `interpolated`
+   / `flat_cache` / `cache_2d` 节点）；为 `flat_cache` / `cache_2d` / `cache_once`
+   分配无指针定长槽位数组并用 `cacheGen++` 实现 O(1) 重置；预绑定 `BlendedRef`、
+   预收集 `interpNodes`、内联 `evaluateSpline` 二分查找，并在 `nodeMul` 中增加 `0*x`
+   短路（跳过主世界 `y ≥ 256` 与 `y = -64` 的 10 层无效地形噪声求值）。
+4. **噪声热路径、延迟条件网格与单元格批量填充**：
+   `ImprovedNoise` 改用 512 字节加倍 `uint8` 置换表与 `fastFloor`（保留无分支查表
+   `gradDot`）；`PerlinNoise`/`BlendedNoise` 预展活跃八度并前置 `wrap` 范围检查；
+   条件性 `interpolated` 网格（面条洞穴/矿脉）改为按角点延迟求值；新增
+   `fastDensityPlan` + `fillBaseChunkCells` 按 4×8×4 单元格跳过地上全空气/地下全实心
+   单元格并按 `y→z→x` 顺序增量三线性插值（覆盖主世界、下界与末地）；`oreVeinAt`
+   前置 `y ∈ [-60, 50]` 范围过滤。
+5. **紧凑 `uint16` 方块驻留存储**（原 `newBaseChunk` 占总 CPU 约 13%）：
+   新增锁自由读的全局方块状态驻留表（`block_intern.go`），`GeneratedChunk` 与
+   `baseChunk` 统一保存 `[]uint16`（192 KiB/区块，较 2.36 MiB 降 12× 且零 GC 指针），
+   快照与展开退化为整块 `copy`；`VanillaGenerator.GenerateChunk` 通过
+   `ForEachNonAirID` + 原子快照缓存跳过每方块注册表字符串/属性查询。
+6. **地表系统、含水层与地物区域缓冲复用**：
+   缓存 `SurfaceSystem` 静态噪声/粘土带与预驻留 `surfaceRule.applyID`，预计算区块
+   四角 `preliminarySurfaceLevel`；会话内复用 `Aquifer` 切片与定长直接映射
+   `prelimCache` 并消除 `barrier` 闭包；`featureResult` 改用 16 字节无指针
+   `compactFeatureWrite`，`featureWorld.overlay` 改用打包坐标 `biomeKey` → `uint16`。
+7. **回归测试与基准**：
+   新增 `TestRingOriginsNearMatchesFull`、`TestBiomeTreeQueryWithHintMatchesBruteForce`、
+   `TestFastDensityCellFillMatchesPointwise`、`TestBlockInternerConcurrentRoundTrip`
+   （`internal/world/vanilla/worldgen_perf_test.go`）与 `BenchmarkWorldPrefetch256`
+   （`internal/world/prefetch_bench_test.go`）。
+
+前后实测数据与官方 1.21.11 对照见 [§2.13](#213-世界生成器深度优化与官方-12111-区块生成对照2026-12-15最新)。
 
 ## 4. 尚未覆盖与已知限制
 

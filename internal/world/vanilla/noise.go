@@ -17,7 +17,7 @@ import (
 //   - 梯度为 SimplexNoise.GRADIENT 的 16 项整型表，点积无归一化。
 type ImprovedNoise struct {
 	xo, yo, zo float64
-	p          [256]int
+	p          [512]uint8
 }
 
 // NewImprovedNoise 用给定随机源构造噪声（等价原版 new ImprovedNoise(RandomSource)）。
@@ -28,12 +28,13 @@ func NewImprovedNoise(random *Xoroshiro) *ImprovedNoise {
 		zo: random.NextDouble() * 256,
 	}
 	for i := 0; i < 256; i++ {
-		noise.p[i] = i
+		noise.p[i] = uint8(i)
 	}
 	for i := 0; i < 256; i++ {
 		j := random.NextInt(256 - i)
 		noise.p[i], noise.p[i+j] = noise.p[i+j], noise.p[i]
 	}
+	copy(noise.p[256:], noise.p[:256])
 	return noise
 }
 
@@ -46,13 +47,23 @@ func NewImprovedNoiseLegacy(random *legacyRandom) *ImprovedNoise {
 		zo: random.nextDouble() * 256,
 	}
 	for i := 0; i < 256; i++ {
-		noise.p[i] = i
+		noise.p[i] = uint8(i)
 	}
 	for i := 0; i < 256; i++ {
 		j := random.nextIntBounded(256 - i)
 		noise.p[i], noise.p[i+j] = noise.p[i+j], noise.p[i]
 	}
+	copy(noise.p[256:], noise.p[:256])
 	return noise
+}
+
+// fastFloor 等价 int(math.Floor(v))，用于有限坐标的热路径。
+func fastFloor(v float64) int {
+	i := int(v)
+	if v < float64(i) {
+		return i - 1
+	}
+	return i
 }
 
 // Noise 返回 (x, y, z) 处的 perlin 噪声（等价原版 ImprovedNoise.noise(x,y,z)）。
@@ -60,10 +71,16 @@ func (n *ImprovedNoise) Noise(x, y, z float64) float64 {
 	d := x + n.xo
 	e := y + n.yo
 	f := z + n.zo
-	i := int(math.Floor(d))
-	j := int(math.Floor(e))
-	k := int(math.Floor(f))
-	return n.sampleAndLerp(i, j, k, d-float64(i), e-float64(j), f-float64(k), blendXYZ)
+	i := fastFloor(d)
+	j := fastFloor(e)
+	k := fastFloor(f)
+	dx := d - float64(i)
+	dy := e - float64(j)
+	dz := f - float64(k)
+	fx := dx * dx * dx * (dx*(dx*6-15) + 10)
+	fy := dy * dy * dy * (dy*(dy*6-15) + 10)
+	fz := dz * dz * dz * (dz*(dz*6-15) + 10)
+	return n.sampleXYZ(i, j, k, dx, dy, dz, fx, fy, fz)
 }
 
 // NoiseSmeared 等价原版 ImprovedNoise.noise(x, y, z, yScale, yMax)：
@@ -73,9 +90,9 @@ func (n *ImprovedNoise) NoiseSmeared(x, y, z, yScale, yMax float64) float64 {
 	d := x + n.xo
 	e := y + n.yo
 	f := z + n.zo
-	i := int(math.Floor(d))
-	j := int(math.Floor(e))
-	k := int(math.Floor(f))
+	i := fastFloor(d)
+	j := fastFloor(e)
+	k := fastFloor(f)
 	dx := d - float64(i)
 	hy := e - float64(j)
 	dz := f - float64(k)
@@ -89,12 +106,46 @@ func (n *ImprovedNoise) NoiseSmeared(x, y, z, yScale, yMax float64) float64 {
 	}
 	// 原版 sampleAndLerp 的第四个 double 参数保留未抹平的本地 y（local 10），
 	// y 方向的插值系数用 fade(hy)，而梯度偏移用 hy-smear。两者不能混用。
-	return n.sampleAndLerpWithDeltas(i, j, k, dx, hy-smear, dz, [3]float64{fade(dx), fade(hy), fade(dz)}, blendXYZ)
+	fx := dx * dx * dx * (dx*(dx*6-15) + 10)
+	fy := hy * hy * hy * (hy*(hy*6-15) + 10)
+	fz := dz * dz * dz * (dz*(dz*6-15) + 10)
+	return n.sampleXYZ(i, j, k, dx, hy-smear, dz, fx, fy, fz)
+}
+
+// sampleXYZ 展开 blendXYZ 的 8 角点梯度点积与三线性插值。
+// 使用加倍置换表 p[512]：每次查表最多一次 &255，且整张表仅占 8 条缓存行。
+func (n *ImprovedNoise) sampleXYZ(i, j, k int, d, e, f, fx, fy, fz float64) float64 {
+	i0 := i & 255
+	j0 := j & 255
+	k0 := k & 255
+	a := int(n.p[i0]) + j0
+	b := int(n.p[i0+1]) + j0
+	p0 := int(n.p[a]) + k0
+	q0 := int(n.p[a+1]) + k0
+	p1 := int(n.p[b]) + k0
+	q1 := int(n.p[b+1]) + k0
+
+	c000 := gradDot(int(n.p[p0]), d, e, f)
+	c100 := gradDot(int(n.p[p1]), d-1, e, f)
+	c010 := gradDot(int(n.p[q0]), d, e-1, f)
+	c110 := gradDot(int(n.p[q1]), d-1, e-1, f)
+	c001 := gradDot(int(n.p[p0+1]), d, e, f-1)
+	c101 := gradDot(int(n.p[p1+1]), d-1, e, f-1)
+	c011 := gradDot(int(n.p[q0+1]), d, e-1, f-1)
+	c111 := gradDot(int(n.p[q1+1]), d-1, e-1, f-1)
+
+	x00 := c000 + fx*(c100-c000)
+	x10 := c010 + fx*(c110-c010)
+	x01 := c001 + fx*(c101-c001)
+	x11 := c011 + fx*(c111-c011)
+	y0 := x00 + fy*(x10-x00)
+	y1 := x01 + fy*(x11-x01)
+	return y0 + fz*(y1-y0)
 }
 
 // perm 返回置换表第 index & 255 项（0–255）。
 func (n *ImprovedNoise) perm(index int) int {
-	return n.p[index&255]
+	return int(n.p[index&255])
 }
 
 // blendOrder 决定三轴插值的嵌套顺序；由对拍测试确定原版使用哪一种。
@@ -193,6 +244,7 @@ func lerp(delta, first, second float64) float64 {
 }
 
 // gradDot 计算第 index & 15 个梯度与 (x, y, z) 的点积（原版 SimplexNoise.dot，无归一化）。
+// 使用无分支查表避免随机置换引起的分支预测失败。
 func gradDot(index int, x, y, z float64) float64 {
 	gradient := perlinGradients[index&15]
 	return gradient[0]*x + gradient[1]*y + gradient[2]*z
@@ -241,11 +293,20 @@ func skipRandomDraws(random *Xoroshiro, count int) {
 	}
 }
 
+type perlinOctave struct {
+	noise       *ImprovedNoise
+	inputFactor float64
+	amplitude   float64
+	valueFactor float64
+}
+
 // PerlinNoise 等价原版 net.minecraft.world.level.levelgen.synth.PerlinNoise 的
 // 非 legacy 路径：按八度把多个 ImprovedNoise 用振幅加权叠加。
 type PerlinNoise struct {
 	amplitudes            []float64
 	levels                []*ImprovedNoise
+	octaves               []perlinOctave
+	maxInputFactor        float64
 	lowestFreqInputFactor float64
 	lowestFreqValueFactor float64
 	maxValue              float64
@@ -403,6 +464,25 @@ func (p *PerlinNoise) initFactors(firstOctave int) {
 	p.lowestFreqInputFactor = math.Pow(2, float64(firstOctave))
 	p.lowestFreqValueFactor = math.Pow(2, float64(size-1)) / (math.Pow(2, float64(size)) - 1)
 	p.maxValue = p.valueFactor(2)
+	p.octaves = p.octaves[:0]
+	inputFactor := p.lowestFreqInputFactor
+	valueFactor := p.lowestFreqValueFactor
+	p.maxInputFactor = 0
+	for i, level := range p.levels {
+		if level != nil {
+			p.octaves = append(p.octaves, perlinOctave{
+				noise:       level,
+				inputFactor: inputFactor,
+				amplitude:   p.amplitudes[i],
+				valueFactor: valueFactor,
+			})
+			if inputFactor > p.maxInputFactor {
+				p.maxInputFactor = inputFactor
+			}
+		}
+		inputFactor *= 2
+		valueFactor /= 2
+	}
 }
 
 // MaxValue 返回该噪声在 |input|≤2 时可能达到的最大绝对值（原版 maxValue()），
@@ -420,18 +500,29 @@ func (p *PerlinNoise) OctaveNoise(i int) *ImprovedNoise {
 // Value 返回 (x, y, z) 处的叠加噪声（原版 PerlinNoise.getValue(x,y,z)）。
 func (p *PerlinNoise) Value(x, y, z float64) float64 {
 	result := 0.0
-	inputFactor := p.lowestFreqInputFactor
-	valueFactor := p.lowestFreqValueFactor
-	for i, level := range p.levels {
-		if level != nil {
-			result += p.amplitudes[i] * level.Noise(
-				wrap(x*inputFactor),
-				wrap(y*inputFactor),
-				wrap(z*inputFactor),
-			) * valueFactor
+	// 当最大缩放后的坐标全部落在 ±33554432 内时，wrap 是恒等变换，跳过每八度 3 次判断。
+	limit := 33554432.0
+	if p.maxInputFactor > 0 {
+		maxAbs := math.Abs(x)
+		if ay := math.Abs(y); ay > maxAbs {
+			maxAbs = ay
 		}
-		inputFactor *= 2
-		valueFactor /= 2
+		if az := math.Abs(z); az > maxAbs {
+			maxAbs = az
+		}
+		if maxAbs*p.maxInputFactor < limit {
+			for i := range p.octaves {
+				o := &p.octaves[i]
+				f := o.inputFactor
+				result += o.amplitude * o.noise.Noise(x*f, y*f, z*f) * o.valueFactor
+			}
+			return result
+		}
+	}
+	for i := range p.octaves {
+		o := &p.octaves[i]
+		f := o.inputFactor
+		result += o.amplitude * o.noise.Noise(wrap(x*f), wrap(y*f), wrap(z*f)) * o.valueFactor
 	}
 	return result
 }

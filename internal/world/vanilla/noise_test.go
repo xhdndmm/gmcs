@@ -36,7 +36,7 @@ func TestImprovedNoiseStateMatchesVanilla(t *testing.T) {
 			t.Fatalf("seed=%d 置换表长度 = %d", group.Seed, len(group.P))
 		}
 		for i, want := range group.P {
-			if noise.p[i] != want {
+			if int(noise.p[i]) != want {
 				t.Fatalf("seed=%d 置换表第 %d 项 = %d, want %d", group.Seed, i, noise.p[i], want)
 			}
 		}

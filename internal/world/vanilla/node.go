@@ -23,6 +23,11 @@ type Node struct {
 	// 密集采样对每个方块查询一次 interpolated 网格，用 map[*Node] 查表会产生
 	// 每秒数百万次哈希；Router 构造时统一分配下标后改为切片直取。
 	GridSlot int32
+	// FlatSlot / Cache2DSlot / OnceSlot 是 flat_cache / cache_2d / cache_once
+	// 在 Evaluator 定长槽位缓存中的下标 +1（0 = 未分配，回退到 map）。
+	FlatSlot    int32
+	Cache2DSlot int32
+	OnceSlot    int32
 	// Kind 是 Type 的数值编码，在解析阶段一次性解析。求值器每点调用
 	// Evaluate，字符串 switch 的哈希/比较是纯开销；Kind 让热路径只做
 	// 整数跳转（未设置时为 nodeUnknown，回退按 Type 解析，兼容测试中
@@ -35,6 +40,8 @@ type Node struct {
 	// NoiseRef 是解析阶段绑定的不可变噪声实例。它只依赖世界种子和噪声名，
 	// 可在所有 Router 会话间共享，避免每个采样点做 string map 查询。
 	NoiseRef *NormalNoise
+	// BlendedRef 是 old_blended_noise 节点绑定的只读 BlendedNoise 实例。
+	BlendedRef *BlendedNoise
 	// Value 是 constant 的取值。
 	Value float64
 	// Min / Max 是 clamp、range_choice 的边界。
@@ -254,6 +261,13 @@ func nodeKindOf(kind string) nodeKind {
 // parseNode 解析一个密度函数节点（raw 可以是字符串引用或对象）。
 // data 用于解析引用；where 用于报错定位。
 func parseNode(data *Data, where string, raw json.RawMessage) (*Node, []Problem) {
+	return parseNodeMemo(data, where, raw, make(map[string]*Node))
+}
+
+// parseNodeMemo 与 parseNode 相同，但通过 memo 复用到同一命名密度函数的引用，
+// 使 DAG 中多次引用的 flat_cache / cache_2d / interpolated / cache_once 共享
+// 同一个 *Node（与原版 Registry<DensityFunction> 语义一致），消除重复建格与重复求值。
+func parseNodeMemo(data *Data, where string, raw json.RawMessage, memo map[string]*Node) (*Node, []Problem) {
 	if len(raw) == 0 {
 		return nil, []Problem{{Where: where, Detail: "空节点"}}
 	}
@@ -261,18 +275,30 @@ func parseNode(data *Data, where string, raw json.RawMessage) (*Node, []Problem)
 	var ref string
 	if err := json.Unmarshal(raw, &ref); err == nil {
 		name := qualify(ref)
+		if memo != nil {
+			if cached, ok := memo[name]; ok {
+				return cached, nil
+			}
+		}
 		payload, ok := data.Functions[name]
 		if !ok {
 			// 原版内置的坐标密度函数没有 JSON 文件，直接按名字识别
 			// （DensityFunctions.Y/X/Z）。
 			if builtinCoordinateNode(name) {
-				return &Node{Type: "coordinate", Kind: nodeCoordinate, RefName: name}, nil
+				node := &Node{Type: "coordinate", Kind: nodeCoordinate, RefName: name}
+				if memo != nil {
+					memo[name] = node
+				}
+				return node, nil
 			}
 			return nil, []Problem{{Where: where, Detail: "缺少密度函数 " + name}}
 		}
-		node, problems := parseNode(data, name, payload)
+		node, problems := parseNodeMemo(data, name, payload, memo)
 		if node != nil {
 			node.RefName = name
+			if memo != nil && len(problems) == 0 {
+				memo[name] = node
+			}
 		}
 		return node, problems
 	}
@@ -303,18 +329,18 @@ func parseNode(data *Data, where string, raw json.RawMessage) (*Node, []Problem)
 			problems = append(problems, Problem{Where: where, Detail: "缺少字段 " + key})
 			continue
 		}
-		payload, err := json.Marshal(value)
-		if err != nil {
-			problems = append(problems, Problem{Where: where, Detail: "字段 " + key + " 无法重新序列化"})
-			continue
-		}
 		// 算术节点的参数可以是常数也可以是密度函数（原版 JSON 两种都出现，
 		// 例如 mul 的 argument1 = 0.64、shifted_noise 的 shift_x = 0.0）。
 		if number, ok := value.(float64); ok {
 			node.Children = append(node.Children, &Node{Type: "constant", Kind: nodeConstant, Value: number})
 			continue
 		}
-		child, childProblems := parseNode(data, where+"/"+key, payload)
+		payload, err := json.Marshal(value)
+		if err != nil {
+			problems = append(problems, Problem{Where: where, Detail: "字段 " + key + " 无法重新序列化"})
+			continue
+		}
+		child, childProblems := parseNodeMemo(data, where+"/"+key, payload, memo)
 		problems = append(problems, childProblems...)
 		if child != nil {
 			node.Children = append(node.Children, child)
@@ -392,7 +418,7 @@ func parseNode(data *Data, where string, raw json.RawMessage) (*Node, []Problem)
 		if !ok {
 			problems = append(problems, Problem{Where: where, Detail: "缺少字段 spline"})
 		} else {
-			spline, splineProblems := parseSpline(data, where+"/spline", value)
+			spline, splineProblems := parseSplineMemo(data, where+"/spline", value, memo)
 			problems = append(problems, splineProblems...)
 			node.Spline = spline
 		}
@@ -402,6 +428,10 @@ func parseNode(data *Data, where string, raw json.RawMessage) (*Node, []Problem)
 
 // parseSpline 解析 spline 对象（coordinate + points，points 可递归嵌套）。
 func parseSpline(data *Data, where string, value any) (*Spline, []Problem) {
+	return parseSplineMemo(data, where, value, nil)
+}
+
+func parseSplineMemo(data *Data, where string, value any, memo map[string]*Node) (*Spline, []Problem) {
 	object, ok := value.(map[string]any)
 	if !ok {
 		return nil, []Problem{{Where: where, Detail: "spline 不是对象"}}
@@ -414,7 +444,7 @@ func parseSpline(data *Data, where string, value any) (*Spline, []Problem) {
 	if err != nil {
 		return nil, []Problem{{Where: where, Detail: "coordinate 无法序列化"}}
 	}
-	coordNode, problems := parseNode(data, where+"/coordinate", payload)
+	coordNode, problems := parseNodeMemo(data, where+"/coordinate", payload, memo)
 	if coordNode == nil {
 		return nil, problems
 	}
@@ -445,7 +475,7 @@ func parseSpline(data *Data, where string, value any) (*Spline, []Problem) {
 		case float64:
 			out.Value = typed
 		case map[string]any:
-			sub, subProblems := parseSpline(data, where, typed)
+			sub, subProblems := parseSplineMemo(data, where, typed, memo)
 			problems = append(problems, subProblems...)
 			out.Sub = sub
 		default:
