@@ -189,7 +189,7 @@ func makeBiomeKey(x, y, z int) biomeKey {
 //
 // 采样语义按 1.21.11 字节码：六个气候密度函数**直接在 quart 坐标上求值**，
 // 量化后与参数表逐维比较距离，取距离最小的点（同距离时先出现者优先）。
-// 这与原版 ParameterList.findValue 的 k-d 树等价（原版用暴力实现做同结果校验）。
+// 这与原版 ParameterList.findValue 的 R-树等价（原版用暴力实现做同结果校验）。
 type BiomeSource struct {
 	router   *Router
 	points   []biomeParameterPoint
@@ -202,27 +202,83 @@ type BiomeSource struct {
 	cacheLimit   int
 	climate      [6]*Node
 	climateReady bool
+	// climate2DMask 标记六个气候函数哪些不依赖 Y 坐标（主世界前 5 维与
+	// 下界全部 6 维都不依赖 Y）；depthLinear 标记 depth = y_clamped_gradient + 2D_offset。
+	climate2DMask   uint8
+	depthLinear     bool
+	depthGradNode   *Node
+	depthOffsetNode *Node
+	// climate2DCache 是按 (quartX, quartZ) 索引的定长直接映射缓存（1024 项，
+	// 覆盖 32×32 quart = 8×8 区块），避免同一列 96 个 quartY 重复求值 2D 气候噪声。
+	climate2DCache []climate2DEntry
+	// l1Cache 是定长无指针直接映射群系 L1 缓存（避免热路径 Go map 哈希）。
+	l1Cache []biomeL1Entry
+	// lastLeaf 记录上次 R-树命中的参数点下标，利用空间局部性为下次查询提供
+	// 初始上界（多数相邻 quart 落在同一参数点，距离为 0，直接剪枝整棵树）。
+	lastLeaf int
+	// fuzzyCell 缓存上次 FuzzyBiomeAt 所在的 (qx, qy, qz) 八个角点抖动向量；
+	// BuildSurface 逐列沿 Y 向下扫描时，连续 4 个 Y 共享同一 (qx, qy, qz)，
+	// 跳过 75% 的 LCG 哈希计算。
+	fuzzyCellValid bool
+	fuzzyQX        int
+	fuzzyQY        int
+	fuzzyQZ        int
+	fuzzyJitter    [8][3]float64
 	// fuzzySeed 是原版 BiomeManager 的模糊群系偏移（SHA-256(level seed)）。
 	fuzzySeed int64
 }
 
-type biomeTreeNode struct {
-	index          int
-	left, right    int
-	min, max       [6]int64
-	minAbsOffset   int64
-	minAbsOffsetSq int64
-	// spanMin/spanMax/offsetSq 是该节点自身参数点的跨度与 offset 平方的内联
-	// 副本。查询时每个被访问节点都要对它求距离，内联后无需再跳转到
-	// t.points（7593 项、约 900 KiB 的随机访问）。
-	spanMin, spanMax [6]int64
-	offsetSq         int64
+const (
+	climate2DCacheBits = 10 // 1024 entries (32x32 quarts = 8x8 chunks)
+	climate2DCacheSize = 1 << climate2DCacheBits
+	climate2DCacheMask = climate2DCacheSize - 1
+
+	biomeL1Bits = 14 // 16384 entries (~192 KiB, zero GC pointers)
+	biomeL1Size = 1 << biomeL1Bits
+	biomeL1Mask = biomeL1Size - 1
+)
+
+type climate2DEntry struct {
+	qx, qz      int32
+	valid       bool
+	values      [6]int64
+	depthOffset float64
+}
+
+type biomeL1Entry struct {
+	key   biomeKey
+	index uint16
+	valid bool
+}
+
+const rTreeBranch = 6
+
+// biomeRNode 是 64 字节（单缓存行）的 6D R-树节点。
+// packed >= 0 表示内部节点：子节点连续存放在 nodes[childStart : childStart+childCount]；
+// packed < 0 表示叶子节点：对应的参数点下标为 ^packed。
+type biomeRNode struct {
+	min         [6]int32
+	max         [6]int32
+	minOffsetSq int64
+	packed      int32
+	minPointIdx int32
 }
 
 type biomeTree struct {
 	points []biomeParameterPoint
-	nodes  []biomeTreeNode
+	nodes  []biomeRNode
 	root   int
+	// minDim / maxDim / minOffsetSq 是全表 6D 包围盒与最小偏移平方，用于给出
+	// 任意目标点的全局距离下界（例如主世界 depth <= 0 时全局下界为 depth^2）。
+	minDim      [6]int64
+	maxDim      [6]int64
+	minOffsetSq int64
+	// uniqueZero[i] 为 true 表示不存在 j < i 且 offset==0 的参数点与点 i 的
+	// 6D 包围盒相交；因此一旦点 i 达到全局最小距离下界，点 i 必为全局最优。
+	uniqueZero []bool
+	// strictUniqueZero[i] 为 true 表示不存在 j < i 且 offset==0 的参数点与点 i
+	// 的正宽维度开区间（零宽维度闭区间）相交。
+	strictUniqueZero []bool
 }
 
 // NewBiomeSource 为给定路由表创建群系源，并加载内嵌的参数表与群系气候数据。
@@ -252,14 +308,17 @@ func NewBiomeSource(router *Router) (*BiomeSource, error) {
 		return nil, err
 	}
 	source := &BiomeSource{
-		router:     router,
-		points:     points,
-		climates:   climates,
-		cache:      make(map[biomeKey]uint16),
-		endCache:   make(map[biomeKey]string),
-		end:        router.setting.Name == "minecraft:end",
-		cacheLimit: router.biomeCacheLimit,
-		fuzzySeed:  fuzzyBiomeSeed(router.seed),
+		router:         router,
+		points:         points,
+		climates:       climates,
+		cache:          make(map[biomeKey]uint16),
+		endCache:       make(map[biomeKey]string),
+		end:            router.setting.Name == "minecraft:end",
+		cacheLimit:     router.biomeCacheLimit,
+		climate2DCache: make([]climate2DEntry, climate2DCacheSize),
+		l1Cache:        make([]biomeL1Entry, biomeL1Size),
+		lastLeaf:       -1,
+		fuzzySeed:      fuzzyBiomeSeed(router.seed),
 	}
 	// RandomState$NoiseWiringHelper：legacy_random_source=true 时，
 	// temperature / vegetation 分别使用 new LegacyRandomSource(世界种子 + 0/1)
@@ -360,19 +419,22 @@ func (b *BiomeSource) possibleBiomes() []string {
 	return result
 }
 
-// cloneFor 为并行会话复制群系源：参数点/KD 树/气候表只读共享，
+// cloneFor 为并行会话复制群系源：参数点/R-树/气候表只读共享，
 // cache 与其中的 router/evaluator 指向新会话，避免并发写同一张缓存。
 func (b *BiomeSource) cloneFor(router *Router) *BiomeSource {
 	return &BiomeSource{
-		router:     router,
-		points:     b.points,
-		climates:   b.climates,
-		cache:      make(map[biomeKey]uint16),
-		endCache:   make(map[biomeKey]string),
-		end:        b.end,
-		tree:       b.tree,
-		cacheLimit: b.cacheLimit,
-		fuzzySeed:  b.fuzzySeed,
+		router:         router,
+		points:         b.points,
+		climates:       b.climates,
+		cache:          make(map[biomeKey]uint16),
+		endCache:       make(map[biomeKey]string),
+		end:            b.end,
+		tree:           b.tree,
+		cacheLimit:     b.cacheLimit,
+		climate2DCache: make([]climate2DEntry, climate2DCacheSize),
+		l1Cache:        make([]biomeL1Entry, biomeL1Size),
+		lastLeaf:       -1,
+		fuzzySeed:      b.fuzzySeed,
 	}
 }
 
@@ -406,19 +468,111 @@ func (b *BiomeSource) Climate(name string) biomeClimate {
 	return b.climates[qualify(name)]
 }
 
+// nodeDependsOnY 报告密度函数节点的值是否可能随 Y 坐标变化。
+// 用于识别 2D 气候函数（主世界前 5 维及下界全 6 维均不依赖 Y），使同一列的
+// 96 个 quartY 共享一次 2D 噪声求值。
+func nodeDependsOnY(node *Node) bool {
+	if node == nil {
+		return false
+	}
+	kind := node.Kind
+	if kind == nodeUnknown {
+		kind = nodeKindOf(node.Type)
+	}
+	switch kind {
+	case nodeConstant, nodeBlendAlpha, nodeBlendOffset, nodeEndIslands, nodeFlatCache, nodeShiftA, nodeShiftB:
+		return false
+	case nodeCoordinate:
+		return node.RefName == "minecraft:y"
+	case nodeYClampedGradient, nodeOldBlendedNoise, nodeFindTopSurface, nodeShift:
+		return true
+	case nodeNoise:
+		return node.YScale != 0
+	case nodeShiftedNoise:
+		if node.YScale != 0 {
+			return true
+		}
+		for _, child := range node.Children {
+			if nodeDependsOnY(child) {
+				return true
+			}
+		}
+		return false
+	case nodeSpline:
+		if node.Spline == nil {
+			return false
+		}
+		return splineDependsOnY(node.Spline)
+	default:
+		for _, child := range node.Children {
+			if nodeDependsOnY(child) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func splineDependsOnY(spline *Spline) bool {
+	if spline == nil {
+		return false
+	}
+	if nodeDependsOnY(spline.Coordinate) {
+		return true
+	}
+	for i := range spline.Points {
+		if spline.Points[i].Sub != nil && splineDependsOnY(spline.Points[i].Sub) {
+			return true
+		}
+	}
+	return false
+}
+
 // climateNodes 返回六个气候密度函数节点；节点在整个会话内不变，首次
-// 查询后缓存指针，避免 BiomeAt 每次采样都做 map 查找。
+// 查询后缓存指针并分析 Y 依赖性，避免 BiomeAt 每次采样都做 map 查找。
 func (b *BiomeSource) climateNodes() *[6]*Node {
 	if b.climateReady {
 		return &b.climate
 	}
 	names := [6]string{"temperature", "vegetation", "continents", "erosion", "depth", "ridges"}
+	var mask uint8
 	for i, name := range names {
 		node, ok := b.router.nodes[name]
 		if !ok {
 			panic("vanilla: 噪声路由表缺少气候项 " + name)
 		}
 		b.climate[i] = node
+		if !nodeDependsOnY(node) {
+			mask |= 1 << uint(i)
+		}
+	}
+	b.climate2DMask = mask
+	// 检测 depth = add(y_clamped_gradient, 2D_offset) 形式（主世界标准结构）。
+	if mask&(1<<4) == 0 {
+		depthNode := b.climate[4]
+		dk := depthNode.Kind
+		if dk == nodeUnknown {
+			dk = nodeKindOf(depthNode.Type)
+		}
+		if dk == nodeAdd && len(depthNode.Children) == 2 {
+			c0, c1 := depthNode.Children[0], depthNode.Children[1]
+			k0, k1 := c0.Kind, c1.Kind
+			if k0 == nodeUnknown {
+				k0 = nodeKindOf(c0.Type)
+			}
+			if k1 == nodeUnknown {
+				k1 = nodeKindOf(c1.Type)
+			}
+			if k0 == nodeYClampedGradient && !nodeDependsOnY(c1) {
+				b.depthLinear = true
+				b.depthGradNode = c0
+				b.depthOffsetNode = c1
+			} else if k1 == nodeYClampedGradient && !nodeDependsOnY(c0) {
+				b.depthLinear = true
+				b.depthGradNode = c1
+				b.depthOffsetNode = c0
+			}
+		}
 	}
 	b.climateReady = true
 	return &b.climate
@@ -428,6 +582,46 @@ func (b *BiomeSource) climateNodes() *[6]*Node {
 // 原版 Climate.Sampler.sample 先把 quart 坐标左移 2 变成方块坐标
 // （QuartPos.fromQuart），再对这些方块坐标求值。
 func (b *BiomeSource) sample(nodes *[6]*Node, quartX, quartY, quartZ int) climateTarget {
+	if len(b.climate2DCache) == climate2DCacheSize && b.climate2DMask != 0 {
+		slot := ((quartX & 31) << 5) | (quartZ & 31)
+		entry := &b.climate2DCache[slot]
+		if !entry.valid || int(entry.qx) != quartX || int(entry.qz) != quartZ {
+			ctx2D := Context{X: quartX * 4, Y: 0, Z: quartZ * 4}
+			eval := b.router.evaluator
+			for i := 0; i < 6; i++ {
+				if b.climate2DMask&(1<<uint(i)) != 0 {
+					entry.values[i] = quantizeCoord(eval.Evaluate(nodes[i], ctx2D))
+				}
+			}
+			if b.depthLinear {
+				entry.depthOffset = eval.Evaluate(b.depthOffsetNode, ctx2D)
+			}
+			entry.qx = int32(quartX)
+			entry.qz = int32(quartZ)
+			entry.valid = true
+		}
+		var target climateTarget
+		target.values = entry.values
+		if b.climate2DMask == 0x3F {
+			return target
+		}
+		if b.depthLinear {
+			g := b.depthGradNode
+			depthVal := clampedMap(float64(quartY*4), g.FromY, g.ToY, g.FromValue, g.ToValue) + entry.depthOffset
+			target.values[4] = quantizeCoord(depthVal)
+			if b.climate2DMask == 0x2F { // 0,1,2,3,5 均为 2D，4 为 depthLinear
+				return target
+			}
+		}
+		ctx := Context{X: quartX * 4, Y: quartY * 4, Z: quartZ * 4}
+		eval := b.router.evaluator
+		for i := 0; i < 6; i++ {
+			if b.climate2DMask&(1<<uint(i)) == 0 && !(i == 4 && b.depthLinear) {
+				target.values[i] = quantizeCoord(eval.Evaluate(nodes[i], ctx))
+			}
+		}
+		return target
+	}
 	ctx := Context{X: quartX * 4, Y: quartY * 4, Z: quartZ * 4}
 	var target climateTarget
 	for i := range nodes {
@@ -436,9 +630,32 @@ func (b *BiomeSource) sample(nodes *[6]*Node, quartX, quartY, quartZ int) climat
 	return target
 }
 
+func biomeL1Slot(key biomeKey) uint64 {
+	// 乘法混合坐标位，避免按列/按行访问时 L1 槽位冲突。
+	h := uint64(key) * 0x9e3779b97f4a7c15
+	return (h >> (64 - biomeL1Bits)) & biomeL1Mask
+}
+
 // BiomeAt 返回给定 quart 坐标处的群系注册名（原版 MultiNoiseBiomeSource.getNoiseBiome）。
 func (b *BiomeSource) BiomeAt(quartX, quartY, quartZ int) string {
 	key := makeBiomeKey(quartX, quartY, quartZ)
+	if !b.end && len(b.l1Cache) == biomeL1Size {
+		slot := biomeL1Slot(key)
+		if entry := &b.l1Cache[slot]; entry.valid && entry.key == key {
+			return b.points[entry.index].biome
+		}
+		if index, ok := b.cache[key]; ok {
+			b.l1Cache[slot] = biomeL1Entry{key: key, index: index, valid: true}
+			return b.points[index].biome
+		}
+		nodes := b.climateNodes()
+		target := b.sample(nodes, quartX, quartY, quartZ)
+		best := b.queryTree(&target)
+		b.lastLeaf = best
+		b.l1Cache[slot] = biomeL1Entry{key: key, index: uint16(best), valid: true}
+		b.cache[key] = uint16(best)
+		return b.points[best].biome
+	}
 	if index, ok := b.cache[key]; ok {
 		return b.points[index].biome
 	}
@@ -452,20 +669,25 @@ func (b *BiomeSource) BiomeAt(quartX, quartY, quartZ int) string {
 	}
 	nodes := b.climateNodes()
 	target := b.sample(nodes, quartX, quartY, quartZ)
-	best := 0
-	bestDistance := int64(math.MaxInt64)
-	if b.tree != nil {
-		b.tree.query(b.tree.root, &target, &best, &bestDistance)
-	} else {
+	best := b.queryTree(&target)
+	b.lastLeaf = best
+	b.cache[key] = uint16(best)
+	return b.points[best].biome
+}
+
+func (b *BiomeSource) queryTree(target *climateTarget) int {
+	if b.tree == nil {
+		best := 0
+		bestDistance := int64(math.MaxInt64)
 		for i := range b.points {
-			if distance := b.points[i].distance(&target); distance < bestDistance {
+			if distance := b.points[i].distance(target); distance < bestDistance {
 				best = i
 				bestDistance = distance
 			}
 		}
+		return best
 	}
-	b.cache[key] = uint16(best)
-	return b.points[best].biome
+	return b.tree.queryWithHint(target, b.lastLeaf)
 }
 
 // Router 返回群系源绑定的路由表（用于清理求值器中转缓存）。
@@ -490,6 +712,15 @@ func (b *BiomeSource) PrecipitationAt(x, y, z int) biomePrecipitation {
 	return b.Climate(b.BiomeAtBlock(x, y, z)).precipitation(x, y, z)
 }
 
+type rTreeBuildItem struct {
+	min         [7]int64 // 0..5 = climate spans, 6 = offset
+	max         [7]int64
+	minOffsetSq int64
+	minPointIdx int32
+	pointIdx    int32 // >= 0 for leaf, -1 for internal
+	children    []rTreeBuildItem
+}
+
 func newBiomeTree(points []biomeParameterPoint) *biomeTree {
 	if len(points) == 0 {
 		return nil
@@ -497,144 +728,372 @@ func newBiomeTree(points []biomeParameterPoint) *biomeTree {
 	for i := range points {
 		points[i].offsetSq = points[i].offset * points[i].offset
 	}
-	tree := &biomeTree{points: points, nodes: make([]biomeTreeNode, 0, len(points))}
-	indices := make([]int, len(points))
-	for i := range indices {
-		indices[i] = i
+	items := make([]rTreeBuildItem, len(points))
+	for i := range points {
+		p := &points[i]
+		item := rTreeBuildItem{
+			minOffsetSq: p.offsetSq,
+			minPointIdx: int32(i),
+			pointIdx:    int32(i),
+		}
+		for d := 0; d < 6; d++ {
+			item.min[d] = p.spans[d].min
+			item.max[d] = p.spans[d].max
+		}
+		item.min[6] = p.offset
+		item.max[6] = p.offset
+		items[i] = item
 	}
-	tree.root = tree.build(indices)
+	rootItem := buildRTreeItem(items)
+	tree := &biomeTree{
+		points: points,
+		nodes:  make([]biomeRNode, 0, len(points)+len(points)/3+16),
+	}
+	// 根放在 nodes[0]，内部节点子节点连续扁平展开，最大化硬件预取与缓存命中率。
+	tree.nodes = append(tree.nodes, rTreeItemToNode(&rootItem))
+	tree.flattenChildren(0, &rootItem)
+	tree.root = 0
+	for d := 0; d < 6; d++ {
+		tree.minDim[d] = rootItem.min[d]
+		tree.maxDim[d] = rootItem.max[d]
+	}
+	tree.minOffsetSq = rootItem.minOffsetSq
+	tree.computeUniqueZero()
 	return tree
 }
 
-func (t *biomeTree) build(indices []int) int {
-	if len(indices) == 0 {
-		return -1
+func rTreeItemToNode(item *rTreeBuildItem) biomeRNode {
+	n := biomeRNode{
+		minOffsetSq: item.minOffsetSq,
+		minPointIdx: item.minPointIdx,
 	}
-	node := len(t.nodes)
-	t.nodes = append(t.nodes, biomeTreeNode{index: -1, left: -1, right: -1})
-	// 选择跨度最大的维度做中位数切分，降低查询剪枝成本。
-	dim := 0
-	var widest int64 = -1
 	for d := 0; d < 6; d++ {
-		minValue, maxValue := int64(math.MaxInt64), int64(math.MinInt64)
-		for _, idx := range indices {
-			span := t.points[idx].spans[d]
-			if span.min < minValue {
-				minValue = span.min
-			}
-			if span.max > maxValue {
-				maxValue = span.max
-			}
-		}
-		if width := maxValue - minValue; width > widest {
-			widest, dim = width, d
+		n.min[d] = int32(item.min[d])
+		n.max[d] = int32(item.max[d])
+	}
+	if item.pointIdx >= 0 {
+		n.packed = ^item.pointIdx
+	}
+	return n
+}
+
+func (t *biomeTree) flattenChildren(nodeIdx int, item *rTreeBuildItem) {
+	if len(item.children) == 0 {
+		return
+	}
+	start := len(t.nodes)
+	count := len(item.children)
+	for i := range item.children {
+		t.nodes = append(t.nodes, rTreeItemToNode(&item.children[i]))
+	}
+	t.nodes[nodeIdx].packed = int32(start<<4) | int32(count)
+	for i := range item.children {
+		if len(item.children[i].children) > 0 {
+			t.flattenChildren(start+i, &item.children[i])
 		}
 	}
-	sort.Slice(indices, func(i, j int) bool {
-		left, right := t.points[indices[i]].spans[dim], t.points[indices[j]].spans[dim]
-		if left.min != right.min {
-			return left.min < right.min
+}
+
+// buildRTreeItem 按原版 Climate.RTree.build 的 7D 最小周长切分策略自底向上构建
+// 6 叉 R-树：尝试全部 7 维的中点排序并选出分桶包围盒周长之和最小的维度，
+// 使原版网格状气候参数表的兄弟子树几乎不重叠。
+func buildRTreeItem(items []rTreeBuildItem) rTreeBuildItem {
+	if len(items) == 1 {
+		return items[0]
+	}
+	if len(items) <= rTreeBranch {
+		return mergeRTreeItems(items)
+	}
+	bucketSize := rTreeBranch
+	for bucketSize*rTreeBranch < len(items) {
+		bucketSize *= rTreeBranch
+	}
+	bestDim := 0
+	bestCost := int64(math.MaxInt64)
+	for d := 0; d < 7; d++ {
+		sortRTreeByDim(items, d)
+		cost := bucketSplitCost(items, bucketSize)
+		if cost < bestCost {
+			bestCost = cost
+			bestDim = d
 		}
-		return left.max < right.max
+	}
+	if bestDim != 6 {
+		sortRTreeByDim(items, bestDim)
+	}
+	children := make([]rTreeBuildItem, 0, rTreeBranch)
+	for start := 0; start < len(items); start += bucketSize {
+		end := start + bucketSize
+		if end > len(items) {
+			end = len(items)
+		}
+		children = append(children, buildRTreeItem(items[start:end]))
+	}
+	return mergeRTreeItems(children)
+}
+
+func sortRTreeByDim(items []rTreeBuildItem, dim int) {
+	sort.Slice(items, func(i, j int) bool {
+		ci := items[i].min[dim] + items[i].max[dim]
+		cj := items[j].min[dim] + items[j].max[dim]
+		if ci != cj {
+			return ci < cj
+		}
+		return items[i].minPointIdx < items[j].minPointIdx
 	})
-	mid := len(indices) / 2
-	pointIndex := indices[mid]
-	entry := biomeTreeNode{index: pointIndex, left: -1, right: -1, minAbsOffset: absInt64(t.points[pointIndex].offset)}
-	entry.minAbsOffsetSq = entry.minAbsOffset * entry.minAbsOffset
-	entry.offsetSq = t.points[pointIndex].offset * t.points[pointIndex].offset
-	for d := 0; d < 6; d++ {
-		entry.min[d] = t.points[pointIndex].spans[d].min
-		entry.max[d] = t.points[pointIndex].spans[d].max
-		entry.spanMin[d] = entry.min[d]
-		entry.spanMax[d] = entry.max[d]
-	}
-	t.nodes[node] = entry
-	if mid > 0 {
-		left := t.build(indices[:mid])
-		t.nodes[node].left = left
-		if left >= 0 {
-			for d := 0; d < 6; d++ {
-				t.nodes[node].min[d] = min(t.nodes[node].min[d], t.nodes[left].min[d])
-				t.nodes[node].max[d] = max(t.nodes[node].max[d], t.nodes[left].max[d])
+}
+
+func bucketSplitCost(items []rTreeBuildItem, bucketSize int) int64 {
+	var total int64
+	for start := 0; start < len(items); start += bucketSize {
+		end := start + bucketSize
+		if end > len(items) {
+			end = len(items)
+		}
+		bMin := items[start].min
+		bMax := items[start].max
+		for i := start + 1; i < end; i++ {
+			for d := 0; d < 7; d++ {
+				if items[i].min[d] < bMin[d] {
+					bMin[d] = items[i].min[d]
+				}
+				if items[i].max[d] > bMax[d] {
+					bMax[d] = items[i].max[d]
+				}
 			}
-			t.nodes[node].minAbsOffset = min(t.nodes[node].minAbsOffset, t.nodes[left].minAbsOffset)
-			t.nodes[node].minAbsOffsetSq = t.nodes[node].minAbsOffset * t.nodes[node].minAbsOffset
+		}
+		var cost int64
+		for d := 0; d < 7; d++ {
+			cost += bMax[d] - bMin[d]
+		}
+		total += cost
+	}
+	return total
+}
+
+func mergeRTreeItems(children []rTreeBuildItem) rTreeBuildItem {
+	merged := rTreeBuildItem{
+		min:         children[0].min,
+		max:         children[0].max,
+		minOffsetSq: children[0].minOffsetSq,
+		minPointIdx: children[0].minPointIdx,
+		pointIdx:    -1,
+		children:    children,
+	}
+	for i := 1; i < len(children); i++ {
+		c := &children[i]
+		for d := 0; d < 7; d++ {
+			if c.min[d] < merged.min[d] {
+				merged.min[d] = c.min[d]
+			}
+			if c.max[d] > merged.max[d] {
+				merged.max[d] = c.max[d]
+			}
+		}
+		if c.minOffsetSq < merged.minOffsetSq {
+			merged.minOffsetSq = c.minOffsetSq
+		}
+		if c.minPointIdx < merged.minPointIdx {
+			merged.minPointIdx = c.minPointIdx
 		}
 	}
-	if mid+1 < len(indices) {
-		right := t.build(indices[mid+1:])
-		t.nodes[node].right = right
-		if right >= 0 {
-			for d := 0; d < 6; d++ {
-				t.nodes[node].min[d] = min(t.nodes[node].min[d], t.nodes[right].min[d])
-				t.nodes[node].max[d] = max(t.nodes[node].max[d], t.nodes[right].max[d])
-			}
-			t.nodes[node].minAbsOffset = min(t.nodes[node].minAbsOffset, t.nodes[right].minAbsOffset)
-			t.nodes[node].minAbsOffsetSq = t.nodes[node].minAbsOffset * t.nodes[node].minAbsOffset
+	return merged
+}
+
+// computeUniqueZero 利用刚建好的 R-树预计算每个 offset==0 参数点的无重叠标记：
+// 当 lastLeaf 命中且距离为 0 时，若不存在更小下标的零偏移重叠点，可直接跳过整棵树。
+func (t *biomeTree) computeUniqueZero() {
+	n := len(t.points)
+	t.uniqueZero = make([]bool, n)
+	t.strictUniqueZero = make([]bool, n)
+	for i := range t.points {
+		p := &t.points[i]
+		if p.offset != 0 {
+			continue
+		}
+		var pMin, pMax [6]int32
+		for d := 0; d < 6; d++ {
+			pMin[d] = int32(p.spans[d].min)
+			pMax[d] = int32(p.spans[d].max)
+		}
+		if !t.hasEarlierZeroOverlap(t.root, &pMin, &pMax, int32(i), false) {
+			t.uniqueZero[i] = true
+			t.strictUniqueZero[i] = true
+		} else if !t.hasEarlierZeroOverlap(t.root, &pMin, &pMax, int32(i), true) {
+			t.strictUniqueZero[i] = true
 		}
 	}
-	return node
+}
+
+func (t *biomeTree) hasEarlierZeroOverlap(nodeIdx int, pMin, pMax *[6]int32, limitIdx int32, strict bool) bool {
+	node := &t.nodes[nodeIdx]
+	if node.minOffsetSq > 0 || node.minPointIdx >= limitIdx {
+		return false
+	}
+	if strict {
+		for d := 0; d < 6; d++ {
+			if pMin[d] == pMax[d] {
+				if node.max[d] < pMin[d] || node.min[d] > pMax[d] {
+					return false
+				}
+			} else if node.max[d] <= pMin[d] || node.min[d] >= pMax[d] {
+				return false
+			}
+		}
+	} else {
+		for d := 0; d < 6; d++ {
+			if node.max[d] < pMin[d] || node.min[d] > pMax[d] {
+				return false
+			}
+		}
+	}
+	if node.packed < 0 {
+		return ^node.packed < limitIdx
+	}
+	start := int(node.packed >> 4)
+	count := int(node.packed & 0xF)
+	for i := 0; i < count; i++ {
+		if t.hasEarlierZeroOverlap(start+i, pMin, pMax, limitIdx, strict) {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *biomeTree) globalMinDistance(target *climateTarget) int64 {
+	g0 := max(t.minDim[0]-target.values[0], target.values[0]-t.maxDim[0], 0)
+	g1 := max(t.minDim[1]-target.values[1], target.values[1]-t.maxDim[1], 0)
+	g2 := max(t.minDim[2]-target.values[2], target.values[2]-t.maxDim[2], 0)
+	g3 := max(t.minDim[3]-target.values[3], target.values[3]-t.maxDim[3], 0)
+	g4 := max(t.minDim[4]-target.values[4], target.values[4]-t.maxDim[4], 0)
+	g5 := max(t.minDim[5]-target.values[5], target.values[5]-t.maxDim[5], 0)
+	return g0*g0 + g1*g1 + g2*g2 + g3*g3 + g4*g4 + g5*g5 + t.minOffsetSq
+}
+
+func (t *biomeTree) queryWithHint(target *climateTarget, hint int) int {
+	best := 0
+	bestDistance := int64(math.MaxInt64)
+	if hint >= 0 && hint < len(t.points) {
+		p := &t.points[hint]
+		dist := p.distance(target)
+		best = hint
+		bestDistance = dist
+		if p.offsetSq == t.minOffsetSq && dist == t.globalMinDistance(target) {
+			if t.uniqueZero[hint] {
+				return hint
+			}
+			if t.strictUniqueZero[hint] {
+				strictInside := true
+				for d := 0; d < 6; d++ {
+					sMin, sMax := p.spans[d].min, p.spans[d].max
+					if sMin == sMax {
+						continue
+					}
+					v := target.values[d]
+					if v < t.minDim[d] {
+						v = t.minDim[d]
+					} else if v > t.maxDim[d] {
+						v = t.maxDim[d]
+					}
+					if v <= sMin || v >= sMax {
+						strictInside = false
+						break
+					}
+				}
+				if strictInside {
+					return hint
+				}
+			}
+		}
+	}
+	t.query(t.root, target, &best, &bestDistance)
+	return best
 }
 
 func (t *biomeTree) query(node int, target *climateTarget, best *int, bestDistance *int64) {
-	if node < 0 {
-		return
-	}
-	t.queryLower(node, t.nodeLower(node, target), target, best, bestDistance)
-}
-
-// queryLower 与 query 相同，但调用方已经算出该节点的包围盒下界。这样
-// 递归时不会对每个子节点重复计算 nodeLower（原实现每层至少多算一次）。
-func (t *biomeTree) queryLower(node int, lower int64, target *climateTarget, best *int, bestDistance *int64) {
-	if node < 0 || lower > *bestDistance {
+	if node < 0 || node >= len(t.nodes) {
 		return
 	}
 	entry := &t.nodes[node]
-	if entry.index >= 0 {
-		distance := entry.pointDistance(target)
-		if distance < *bestDistance || (distance == *bestDistance && entry.index < *best) {
-			*best = entry.index
-			*bestDistance = distance
+	lower := entry.boxDistance(target)
+	if lower > *bestDistance || (lower == *bestDistance && int(entry.minPointIdx) >= *best) {
+		return
+	}
+	t.queryLower(node, target, best, bestDistance)
+}
+
+func (t *biomeTree) queryLower(nodeIdx int, target *climateTarget, best *int, bestDistance *int64) {
+	entry := &t.nodes[nodeIdx]
+	if entry.packed < 0 {
+		pointIdx := int(^entry.packed)
+		dist := entry.boxDistance(target)
+		if dist < *bestDistance || (dist == *bestDistance && pointIdx < *best) {
+			*best = pointIdx
+			*bestDistance = dist
 		}
+		return
 	}
-	leftLower, rightLower := int64(math.MaxInt64), int64(math.MaxInt64)
-	if entry.left >= 0 {
-		leftLower = t.nodeLower(entry.left, target)
+	start := int(entry.packed >> 4)
+	count := int(entry.packed & 0xF)
+	children := t.nodes[start : start+count]
+
+	var childDist [rTreeBranch]int64
+	var order [rTreeBranch]int
+	active := 0
+	bd := *bestDistance
+	bi := *best
+	for i := 0; i < count; i++ {
+		c := &children[i]
+		d := c.boxDistance(target)
+		if d > bd || (d == bd && int(c.minPointIdx) >= bi) {
+			continue
+		}
+		// 叶子直接更新最优值，减少一次递归压栈。
+		if c.packed < 0 {
+			pointIdx := int(^c.packed)
+			if d < bd || (d == bd && pointIdx < bi) {
+				bd = d
+				bi = pointIdx
+				*bestDistance = d
+				*best = pointIdx
+			}
+			continue
+		}
+		// 插入排序维持按距离下界升序，最多 6 个元素。
+		pos := active
+		for pos > 0 && childDist[pos-1] > d {
+			childDist[pos] = childDist[pos-1]
+			order[pos] = order[pos-1]
+			pos--
+		}
+		childDist[pos] = d
+		order[pos] = start + i
+		active++
 	}
-	if entry.right >= 0 {
-		rightLower = t.nodeLower(entry.right, target)
-	}
-	if leftLower < rightLower {
-		t.queryLower(entry.left, leftLower, target, best, bestDistance)
-		t.queryLower(entry.right, rightLower, target, best, bestDistance)
-	} else {
-		t.queryLower(entry.right, rightLower, target, best, bestDistance)
-		t.queryLower(entry.left, leftLower, target, best, bestDistance)
+	for i := 0; i < active; i++ {
+		d := childDist[i]
+		bd = *bestDistance
+		if d > bd {
+			break
+		}
+		idx := order[i]
+		if d == bd && int(t.nodes[idx].minPointIdx) >= *best {
+			continue
+		}
+		t.queryLower(idx, target, best, bestDistance)
 	}
 }
 
-// pointDistance 与 biomeParameterPoint.distance 相同，但使用节点内联的
-// 参数点副本，避免一次随机内存访问。
-func (e *biomeTreeNode) pointDistance(target *climateTarget) int64 {
-	g0 := max(e.spanMin[0]-target.values[0], target.values[0]-e.spanMax[0], 0)
-	g1 := max(e.spanMin[1]-target.values[1], target.values[1]-e.spanMax[1], 0)
-	g2 := max(e.spanMin[2]-target.values[2], target.values[2]-e.spanMax[2], 0)
-	g3 := max(e.spanMin[3]-target.values[3], target.values[3]-e.spanMax[3], 0)
-	g4 := max(e.spanMin[4]-target.values[4], target.values[4]-e.spanMax[4], 0)
-	g5 := max(e.spanMin[5]-target.values[5], target.values[5]-e.spanMax[5], 0)
-	return g0*g0 + g1*g1 + g2*g2 + g3*g3 + g4*g4 + g5*g5 + e.offsetSq
-}
-
-func (t *biomeTree) nodeLower(node int, target *climateTarget) int64 {
-	entry := &t.nodes[node]
-	// 六维固定展开；热量/湿度/大陆性/侵蚀/深度/怪异度的平方距离。
-	g0 := max(entry.min[0]-target.values[0], target.values[0]-entry.max[0], 0)
-	g1 := max(entry.min[1]-target.values[1], target.values[1]-entry.max[1], 0)
-	g2 := max(entry.min[2]-target.values[2], target.values[2]-entry.max[2], 0)
-	g3 := max(entry.min[3]-target.values[3], target.values[3]-entry.max[3], 0)
-	g4 := max(entry.min[4]-target.values[4], target.values[4]-entry.max[4], 0)
-	g5 := max(entry.min[5]-target.values[5], target.values[5]-entry.max[5], 0)
-	return g0*g0 + g1*g1 + g2*g2 + g3*g3 + g4*g4 + g5*g5 + entry.minAbsOffsetSq
+func (e *biomeRNode) boxDistance(target *climateTarget) int64 {
+	t0, t1, t2 := target.values[0], target.values[1], target.values[2]
+	t3, t4, t5 := target.values[3], target.values[4], target.values[5]
+	g0 := max(int64(e.min[0])-t0, t0-int64(e.max[0]), 0)
+	g1 := max(int64(e.min[1])-t1, t1-int64(e.max[1]), 0)
+	g2 := max(int64(e.min[2])-t2, t2-int64(e.max[2]), 0)
+	g3 := max(int64(e.min[3])-t3, t3-int64(e.max[3]), 0)
+	g4 := max(int64(e.min[4])-t4, t4-int64(e.max[4]), 0)
+	g5 := max(int64(e.min[5])-t5, t5-int64(e.max[5]), 0)
+	return g0*g0 + g1*g1 + g2*g2 + g3*g3 + g4*g4 + g5*g5 + e.minOffsetSq
 }
 
 // fuzzyBiomeSeed 等价 BiomeManager.getFuzzyOffset(seed)：
@@ -654,51 +1113,56 @@ func fuzzyBiomeSeed(seed int64) int64 {
 func (b *BiomeSource) FuzzyBiomeAt(x, y, z int) string {
 	x0, y0, z0 := x-2, y-2, z-2
 	qx, qy, qz := x0>>2, y0>>2, z0>>2
-	dx := float64(x0&3) / 4
-	dy := float64(y0&3) / 4
-	dz := float64(z0&3) / 4
+	dx := float64(x0&3) * 0.25
+	dy := float64(y0&3) * 0.25
+	dz := float64(z0&3) * 0.25
+	if !b.fuzzyCellValid || b.fuzzyQX != qx || b.fuzzyQY != qy || b.fuzzyQZ != qz {
+		seed := b.fuzzySeed
+		for i := 0; i < 8; i++ {
+			cx := qx + ((i >> 2) & 1)
+			cy := qy + ((i >> 1) & 1)
+			cz := qz + (i & 1)
+			value := seed
+			value = lcgNext(value, int64(cx))
+			value = lcgNext(value, int64(cy))
+			value = lcgNext(value, int64(cz))
+			value = lcgNext(value, int64(cx))
+			value = lcgNext(value, int64(cy))
+			value = lcgNext(value, int64(cz))
+			b.fuzzyJitter[i][0] = fuzzyJitter(value)
+			value = lcgNext(value, seed)
+			b.fuzzyJitter[i][1] = fuzzyJitter(value)
+			value = lcgNext(value, seed)
+			b.fuzzyJitter[i][2] = fuzzyJitter(value)
+		}
+		b.fuzzyQX, b.fuzzyQY, b.fuzzyQZ = qx, qy, qz
+		b.fuzzyCellValid = true
+	}
 	best := 0
 	bestDistance := math.Inf(1)
 	for i := 0; i < 8; i++ {
-		negX := i&4 == 0
-		negY := i&2 == 0
-		negZ := i&1 == 0
-		cx, cy, cz := qx, qy, qz
-		if !negX {
-			cx++
-		}
-		if !negY {
-			cy++
-		}
-		if !negZ {
-			cz++
-		}
 		ox, oy, oz := dx, dy, dz
-		if !negX {
+		if i&4 != 0 {
 			ox--
 		}
-		if !negY {
+		if i&2 != 0 {
 			oy--
 		}
-		if !negZ {
+		if i&1 != 0 {
 			oz--
 		}
-		distance := fuzzyBiomeDistance(b.fuzzySeed, cx, cy, cz, ox, oy, oz)
+		tx := ox + b.fuzzyJitter[i][0]
+		ty := oy + b.fuzzyJitter[i][1]
+		tz := oz + b.fuzzyJitter[i][2]
+		distance := tz*tz + ty*ty + tx*tx
 		if distance < bestDistance {
 			best = i
 			bestDistance = distance
 		}
 	}
-	bx, by, bz := qx, qy, qz
-	if best&4 != 0 {
-		bx++
-	}
-	if best&2 != 0 {
-		by++
-	}
-	if best&1 != 0 {
-		bz++
-	}
+	bx := qx + ((best >> 2) & 1)
+	by := qy + ((best >> 1) & 1)
+	bz := qz + (best & 1)
 	return b.BiomeAt(bx, by, bz)
 }
 
@@ -727,8 +1191,8 @@ func lcgNext(seed, salt int64) int64 {
 }
 
 func fuzzyJitter(value int64) float64 {
-	// 原版用 Math.floorMod，负 hash 也落在 [0,1023]；Go 的 % 会保留负号。
-	f := float64(floorMod64(value>>24, 1024)) / 1024
+	// 1024 是 2 的幂，二进制补码下 (value>>24)&1023 与 Math.floorMod(value>>24, 1024) 逐位一致。
+	f := float64((value>>24)&1023) / 1024
 	return (f - 0.5) * 0.9
 }
 

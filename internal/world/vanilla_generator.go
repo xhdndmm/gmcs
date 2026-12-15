@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world/vanilla"
@@ -79,6 +80,57 @@ func (g *VanillaGenerator) SetStructureCacheDir(dir string) {
 	g.base.SetStructureCacheDir(dir)
 }
 
+var (
+	vanillaStateMu   sync.Mutex
+	vanillaStateSnap atomic.Pointer[[]int32]
+)
+
+func resolveVanillaBlockID(id uint16, warned *sync.Map) (uint16, []int32) {
+	idx := int(id)
+	if ptr := vanillaStateSnap.Load(); ptr != nil {
+		snap := *ptr
+		if idx < len(snap) {
+			if cached := snap[idx]; cached >= 0 {
+				return uint16(cached), snap
+			} else if cached == -2 {
+				return 0, snap
+			}
+		}
+	}
+	block := vanilla.SurfaceBlockByID(id)
+	state, ok := SurfaceBlockState(block)
+	if !ok {
+		if _, logged := warned.LoadOrStore(block.Name, struct{}{}); !logged {
+			slog.Warn("原版地形包含未收录的方块，已按空气处理", "block", block.Name)
+		}
+	}
+	vanillaStateMu.Lock()
+	var old []int32
+	if ptr := vanillaStateSnap.Load(); ptr != nil {
+		old = *ptr
+	}
+	newLen := len(old)
+	if idx >= newLen {
+		newLen = idx + 64
+	}
+	grown := make([]int32, newLen)
+	copy(grown, old)
+	for i := len(old); i < newLen; i++ {
+		grown[i] = -1
+	}
+	if ok {
+		grown[idx] = int32(state)
+	} else {
+		grown[idx] = -2
+	}
+	vanillaStateSnap.Store(&grown)
+	vanillaStateMu.Unlock()
+	if !ok {
+		return 0, grown
+	}
+	return state, grown
+}
+
 // GenerateChunk 实现 Generator。
 func (g *VanillaGenerator) GenerateChunk(x, z int) *Chunk {
 	g.genSem <- struct{}{}
@@ -101,14 +153,22 @@ func (g *VanillaGenerator) GenerateChunk(x, z int) *Chunk {
 	chunk := NewChunkDim(x, z, g.dimension)
 	minX := x * SectionSize
 	minZ := z * SectionSize
-	generated.ForEachNonAir(func(blockX, blockY, blockZ int, block vanilla.SurfaceBlock) {
-		state, ok := SurfaceBlockState(block)
-		if !ok {
-			if _, logged := g.warned.LoadOrStore(block.Name, struct{}{}); !logged {
-				slog.Warn("原版地形包含未收录的方块，已按空气处理", "block", block.Name)
+	// 原子读不可变快照：热路径零锁零竞态、按 uint16 下标直取方块状态 ID。
+	var stateSnap []int32
+	if ptr := vanillaStateSnap.Load(); ptr != nil {
+		stateSnap = *ptr
+	}
+	generated.ForEachNonAirID(func(blockX, blockY, blockZ int, id uint16) {
+		if int(id) < len(stateSnap) {
+			if cached := stateSnap[id]; cached >= 0 {
+				chunk.setBlockStateDirect(blockX&15, blockY, blockZ&15, uint16(cached))
+				return
+			} else if cached == -2 {
+				return
 			}
-			state = 0
 		}
+		var state uint16
+		state, stateSnap = resolveVanillaBlockID(id, &g.warned)
 		chunk.setBlockStateDirect(blockX&15, blockY, blockZ&15, state)
 	})
 	generated.ForEachBlockEntity(func(blockX, blockY, blockZ int, entity vanilla.GeneratedBlockEntity) {

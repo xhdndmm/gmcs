@@ -26,28 +26,44 @@ func (s *SurfaceSystem) BuildSurface(chunk *GeneratedChunk, biomes *BiomeSource)
 		return
 	}
 	ctx := &surfaceContext{system: s, chunk: chunk, biomes: biomes}
+	ctx.preloadChunkPreliminary(chunk.ChunkX, chunk.ChunkZ)
+	defaultBlockID := internBlock(SurfaceBlock{Name: qualify(s.defaultBlock)})
+	snap := blockInternSnap.Load()
+	minY := chunk.MinY
+	maxY := minY + chunk.Height - 1
 	for localX := 0; localX < 16; localX++ {
 		for localZ := 0; localZ < 16; localZ++ {
 			x := chunk.MinX + localX
 			z := chunk.MinZ + localZ
-			topY := chunk.HeightAt(x, z) + 1
+			colSlot := localZ*16 + localX
+			topY := chunk.heights[colSlot] + 1
 			biomeName := biomes.FuzzyBiomeAt(x, s.biomeSampleY(topY), z)
 			if biomeName == "minecraft:eroded_badlands" {
 				s.erodedBadlandsExtension(chunk, x, z, topY)
+				snap = blockInternSnap.Load()
 			}
 
 			ctx.updateXZ(x, z)
 			stoneDepthAbove := 0
 			stoneDepthBelow := noStoneDepth
 			columnTop := math.MaxInt32
-			for y := topY; y >= chunk.MinY; y-- {
-				state := chunk.BlockAt(x, y, z)
-				if state.IsAir() {
+			for y := topY; y >= minY; y-- {
+				var id uint16
+				if y <= maxY {
+					id = chunk.blocks[(y-minY)*256+colSlot]
+				}
+				if id == blockIDAir {
 					stoneDepthAbove = 0
 					stoneDepthBelow = noStoneDepth
 					continue
 				}
-				if state.HasFluid() {
+				entry := snap.entries[id]
+				if entry.isAir {
+					stoneDepthAbove = 0
+					stoneDepthBelow = noStoneDepth
+					continue
+				}
+				if entry.hasFluid {
 					if stoneDepthBelow == noStoneDepth {
 						stoneDepthBelow = y + 1
 					}
@@ -55,8 +71,18 @@ func (s *SurfaceSystem) BuildSurface(chunk *GeneratedChunk, biomes *BiomeSource)
 				}
 				if columnTop >= y {
 					columnTop = aquiferWayBelowMinY
-					for probe := y - 1; probe >= chunk.MinY-1; probe-- {
-						if !isSolidBlock(chunk.BlockAt(x, probe, z)) {
+					for probe := y - 1; probe >= minY-1; probe-- {
+						if probe < minY {
+							columnTop = probe + 1
+							break
+						}
+						pid := chunk.blocks[(probe-minY)*256+colSlot]
+						if pid == blockIDAir {
+							columnTop = probe + 1
+							break
+						}
+						pe := snap.entries[pid]
+						if pe.isAir || pe.hasFluid {
 							columnTop = probe + 1
 							break
 						}
@@ -64,16 +90,20 @@ func (s *SurfaceSystem) BuildSurface(chunk *GeneratedChunk, biomes *BiomeSource)
 				}
 				stoneDepthAbove++
 				ctx.updateY(stoneDepthAbove, y-columnTop+1, stoneDepthBelow, x, y, z)
-				if state.Name != s.defaultBlock {
+				if id != defaultBlockID {
 					continue
 				}
-				if result, ok := s.rule.apply(ctx, x, y, z); ok {
-					chunk.SetBlock(x, y, z, result)
+				if newID, ok := s.rule.applyID(ctx, x, y, z); ok && newID != id {
+					chunk.setBlockIDInRange(x, y, z, newID)
+					if int(newID) >= len(snap.entries) {
+						snap = blockInternSnap.Load()
+					}
 				}
 			}
 
 			if biomeName == "minecraft:frozen_ocean" || biomeName == "minecraft:deep_frozen_ocean" {
 				s.icebergExtension(ctx.preliminarySurfaceLevel, chunk, biomeName, x, z, topY)
+				snap = blockInternSnap.Load()
 			}
 		}
 	}

@@ -75,38 +75,47 @@ type SurfaceSystem struct {
 	noiseIcebergPillarRoof  *NormalNoise
 	noiseIcebergSurface     *NormalNoise
 
-	clayBands []SurfaceBlock
-	rule      surfaceRule
+	clayBands   []SurfaceBlock
+	clayBandIDs []uint16
+	rule        surfaceRule
 
+	static            *surfaceSystemStatic
 	gradientFactories map[string]surfaceGradientFactory
+}
+
+func (r *Router) surfaceSystemStatic() *surfaceSystemStatic {
+	cache := r.surfaceCache
+	if cache == nil {
+		cache = &surfaceRuleCache{}
+	}
+	cache.noiseOnce.Do(func() {
+		reg := r.registry
+		clayBands := buildClayBands(reg.FromHashOf("clay_bands"))
+		clayBandIDs := make([]uint16, len(clayBands))
+		for i, b := range clayBands {
+			clayBandIDs[i] = internBlock(b)
+		}
+		static := &surfaceSystemStatic{
+			noiseSurface:            reg.Noise(surfaceSystemNoiseNames.surface),
+			noiseSurfaceSecondary:   reg.Noise(surfaceSystemNoiseNames.surfaceSecondary),
+			noiseClayBandsOffset:    reg.Noise(surfaceSystemNoiseNames.clayBandsOffset),
+			noiseBadlandsPillar:     reg.Noise(surfaceSystemNoiseNames.badlandsPillar),
+			noiseBadlandsPillarRoof: reg.Noise(surfaceSystemNoiseNames.badlandsPillarRoof),
+			noiseBadlandsSurface:    reg.Noise(surfaceSystemNoiseNames.badlandsSurface),
+			noiseIcebergPillar:      reg.Noise(surfaceSystemNoiseNames.icebergPillar),
+			noiseIcebergPillarRoof:  reg.Noise(surfaceSystemNoiseNames.icebergPillarRoof),
+			noiseIcebergSurface:     reg.Noise(surfaceSystemNoiseNames.icebergSurface),
+			clayBands:               clayBands,
+			clayBandIDs:             clayBandIDs,
+			gradientFactories:       make(map[string]surfaceGradientFactory, 4),
+		}
+		cache.static = static
+	})
+	return cache.static
 }
 
 // NewSurfaceSystem 为给定区块采样器建立地表系统（与含水层共享求值器状态）。
 func NewSurfaceSystem(s *ChunkSampler) (*SurfaceSystem, error) {
-	setting := s.setting
-	registry := s.evaluator.noises
-	system := &SurfaceSystem{
-		setting:                 setting,
-		defaultBlock:            setting.DefaultBlock,
-		seaLevel:                setting.SeaLevel,
-		positional:              registry.factory,
-		legacy:                  registry.legacy,
-		legacyFactory:           registry.legacyFactory,
-		preliminary:             s.Aquifer().preliminarySurfaceLevel,
-		noiseSurface:            registry.Noise(surfaceSystemNoiseNames.surface),
-		noiseSurfaceSecondary:   registry.Noise(surfaceSystemNoiseNames.surfaceSecondary),
-		noiseClayBandsOffset:    registry.Noise(surfaceSystemNoiseNames.clayBandsOffset),
-		noiseBadlandsPillar:     registry.Noise(surfaceSystemNoiseNames.badlandsPillar),
-		noiseBadlandsPillarRoof: registry.Noise(surfaceSystemNoiseNames.badlandsPillarRoof),
-		noiseBadlandsSurface:    registry.Noise(surfaceSystemNoiseNames.badlandsSurface),
-		noiseIcebergPillar:      registry.Noise(surfaceSystemNoiseNames.icebergPillar),
-		noiseIcebergPillarRoof:  registry.Noise(surfaceSystemNoiseNames.icebergPillarRoof),
-		noiseIcebergSurface:     registry.Noise(surfaceSystemNoiseNames.icebergSurface),
-		gradientFactories:       make(map[string]surfaceGradientFactory),
-	}
-	clayRandom := registry.FromHashOf("clay_bands")
-	system.clayBands = buildClayBands(clayRandom)
-
 	rule, err := s.router.surfaceRule()
 	if err != nil {
 		return nil, err
@@ -114,8 +123,31 @@ func NewSurfaceSystem(s *ChunkSampler) (*SurfaceSystem, error) {
 	if rule == nil {
 		return nil, nil
 	}
-	system.rule = rule
-	return system, nil
+	setting := s.setting
+	registry := s.evaluator.noises
+	static := s.router.surfaceSystemStatic()
+	return &SurfaceSystem{
+		setting:                 setting,
+		defaultBlock:            setting.DefaultBlock,
+		seaLevel:                setting.SeaLevel,
+		positional:              registry.factory,
+		legacy:                  registry.legacy,
+		legacyFactory:           registry.legacyFactory,
+		preliminary:             s.Aquifer().preliminarySurfaceLevel,
+		noiseSurface:            static.noiseSurface,
+		noiseSurfaceSecondary:   static.noiseSurfaceSecondary,
+		noiseClayBandsOffset:    static.noiseClayBandsOffset,
+		noiseBadlandsPillar:     static.noiseBadlandsPillar,
+		noiseBadlandsPillarRoof: static.noiseBadlandsPillarRoof,
+		noiseBadlandsSurface:    static.noiseBadlandsSurface,
+		noiseIcebergPillar:      static.noiseIcebergPillar,
+		noiseIcebergPillarRoof:  static.noiseIcebergPillarRoof,
+		noiseIcebergSurface:     static.noiseIcebergSurface,
+		clayBands:               static.clayBands,
+		clayBandIDs:             static.clayBandIDs,
+		rule:                    rule,
+		static:                  static,
+	}, nil
 }
 
 // surfaceRule 解析并缓存 noise_setting.surface_rule。规则只依赖数据与噪声
@@ -193,9 +225,45 @@ func (s *SurfaceSystem) band(x, y, z int) SurfaceBlock {
 	return s.clayBands[index]
 }
 
+func (s *SurfaceSystem) bandID(x, y, z int) uint16 {
+	offset := int(math.Round(s.noiseClayBandsOffset.Value(float64(x), 0, float64(z)) * 4))
+	n := len(s.clayBandIDs)
+	if n == 0 {
+		return internBlock(s.band(x, y, z))
+	}
+	index := (y + offset + n) % n
+	if index < 0 {
+		index += n
+	}
+	return s.clayBandIDs[index]
+}
+
 // gradientValue 等价原版 RandomState.getOrCreateRandomFactory(name).at(x,y,z)
 // 的 NextFloat；下界 legacy 使用 LegacyRandomSource。
 func (s *SurfaceSystem) gradientValue(name string, x, y, z int) float32 {
+	if s.static != nil {
+		s.static.gradMu.RLock()
+		factory, ok := s.static.gradientFactories[name]
+		s.static.gradMu.RUnlock()
+		if ok {
+			return factory.at(x, y, z)
+		}
+		s.static.gradMu.Lock()
+		factory, ok = s.static.gradientFactories[name]
+		if !ok {
+			if s.legacy {
+				factory = legacyGradientFactory{f: s.legacyFactory.FromHashOf(name).ForkPositional()}
+			} else {
+				factory = xoroshiroGradientFactory{f: s.positional.FromHashOf(name).ForkPositional()}
+			}
+			s.static.gradientFactories[name] = factory
+		}
+		s.static.gradMu.Unlock()
+		return factory.at(x, y, z)
+	}
+	if s.gradientFactories == nil {
+		s.gradientFactories = make(map[string]surfaceGradientFactory)
+	}
 	factory, ok := s.gradientFactories[name]
 	if !ok {
 		if s.legacy {
@@ -279,9 +347,29 @@ type surfaceContext struct {
 	stoneDepthAbove int
 	stoneDepthBelow int
 
-	biomeName string
-	climate   biomeClimate
-	hasBiome  bool
+	// 区块四角 preliminarySurfaceLevel 缓存，避免每列重复查询 4 次。
+	chunkPrelimReady bool
+	prelimChunkX     int
+	prelimChunkZ     int
+	p00, p10         float64
+	p01, p11         float64
+
+	biomeName       string
+	climate         biomeClimate
+	hasBiome        bool
+	lastClimateName string
+	lastClimate     biomeClimate
+	hasLastClimate  bool
+}
+
+func (c *surfaceContext) preloadChunkPreliminary(chunkX, chunkZ int) {
+	c.prelimChunkX = chunkX
+	c.prelimChunkZ = chunkZ
+	c.p00 = float64(c.system.preliminary(chunkX<<4, chunkZ<<4))
+	c.p10 = float64(c.system.preliminary((chunkX+1)<<4, chunkZ<<4))
+	c.p01 = float64(c.system.preliminary(chunkX<<4, (chunkZ+1)<<4))
+	c.p11 = float64(c.system.preliminary((chunkX+1)<<4, (chunkZ+1)<<4))
+	c.chunkPrelimReady = true
 }
 
 // updateXZ 等价原版 Context.updateXZ。
@@ -309,13 +397,18 @@ func (c *surfaceContext) updateY(stoneDepthAbove, surfaceDepth, stoneDepthBelow,
 func (c *surfaceContext) computePreliminarySurfaceLevel() int {
 	chunkX := c.blockX >> 4
 	chunkZ := c.blockZ >> 4
-	p00 := c.system.preliminary(chunkX<<4, chunkZ<<4)
-	p10 := c.system.preliminary((chunkX+1)<<4, chunkZ<<4)
-	p01 := c.system.preliminary(chunkX<<4, (chunkZ+1)<<4)
-	p11 := c.system.preliminary((chunkX+1)<<4, (chunkZ+1)<<4)
+	var p00, p10, p01, p11 float64
+	if c.chunkPrelimReady && chunkX == c.prelimChunkX && chunkZ == c.prelimChunkZ {
+		p00, p10, p01, p11 = c.p00, c.p10, c.p01, c.p11
+	} else {
+		p00 = float64(c.system.preliminary(chunkX<<4, chunkZ<<4))
+		p10 = float64(c.system.preliminary((chunkX+1)<<4, chunkZ<<4))
+		p01 = float64(c.system.preliminary(chunkX<<4, (chunkZ+1)<<4))
+		p11 = float64(c.system.preliminary((chunkX+1)<<4, (chunkZ+1)<<4))
+	}
 	deltaX := float64(c.blockX&15) / 16.0
 	deltaZ := float64(c.blockZ&15) / 16.0
-	level := int(math.Floor(lerp2(deltaX, deltaZ, float64(p00), float64(p10), float64(p01), float64(p11))))
+	level := int(math.Floor(lerp2(deltaX, deltaZ, p00, p10, p01, p11)))
 	const howFarBelowPreliminarySurfaceLevelToBuildSurface = 8
 	return level + c.minSurfaceLevel - howFarBelowPreliminarySurfaceLevelToBuildSurface
 }
@@ -323,8 +416,16 @@ func (c *surfaceContext) computePreliminarySurfaceLevel() int {
 // biome 返回当前方块所在群系（原版 Context 在每方块上用 (x, y, z) 查群系）。
 func (c *surfaceContext) biome() string {
 	if !c.hasBiome {
-		c.biomeName = c.biomes.FuzzyBiomeAt(c.blockX, c.blockY, c.blockZ)
-		c.climate = c.biomes.Climate(c.biomeName)
+		name := c.biomes.FuzzyBiomeAt(c.blockX, c.blockY, c.blockZ)
+		c.biomeName = name
+		if c.hasLastClimate && name == c.lastClimateName {
+			c.climate = c.lastClimate
+		} else {
+			c.climate = c.biomes.Climate(name)
+			c.lastClimateName = name
+			c.lastClimate = c.climate
+			c.hasLastClimate = true
+		}
 		c.hasBiome = true
 	}
 	return c.biomeName

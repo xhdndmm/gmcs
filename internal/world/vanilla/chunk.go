@@ -23,10 +23,49 @@ type denseGrid struct {
 	deltaX                    []float64
 	deltaY                    []float64
 	data                      []float64
+	// lazy=true 时按需计算单个 lattice 角点（known[idx]==gen 表示已计算），
+	// 用于面条洞穴/矿脉等仅在少数单元格才触发的条件性 interpolated 节点。
+	lazy  bool
+	node  *Node
+	eval  *Evaluator
+	known []uint32
+	gen   uint32
 }
 
 func (g *denseGrid) index(ix, iy, iz int) int {
 	return (iy*g.countX+ix)*g.countZ + iz
+}
+
+func (g *denseGrid) at(idx, ix, iy, iz int) float64 {
+	if g.known[idx] != g.gen {
+		g.data[idx] = g.eval.Evaluate(g.node.Children[0], Context{
+			X: g.originX + ix*g.cellWidth,
+			Y: g.originY + iy*g.cellHeight,
+			Z: g.originZ + iz*g.cellWidth,
+		})
+		g.known[idx] = g.gen
+	}
+	return g.data[idx]
+}
+
+// cellCorners 返回单元格 (cx, cy, cz) 的 8 个角点值；lazy 网格仅在此时按需计算。
+func (g *denseGrid) cellCorners(cx, cy, cz int) (c000, c100, c010, c110, c001, c101, c011, c111 float64) {
+	row := g.countZ
+	plane := g.countX * row
+	base := cy*plane + cx*row + cz
+	if !g.lazy {
+		d := g.data
+		return d[base], d[base+row], d[base+plane], d[base+plane+row],
+			d[base+1], d[base+row+1], d[base+plane+1], d[base+plane+row+1]
+	}
+	return g.at(base, cx, cy, cz),
+		g.at(base+row, cx+1, cy, cz),
+		g.at(base+plane, cx, cy+1, cz),
+		g.at(base+plane+row, cx+1, cy+1, cz),
+		g.at(base+1, cx, cy, cz+1),
+		g.at(base+row+1, cx+1, cy, cz+1),
+		g.at(base+plane+1, cx, cy+1, cz+1),
+		g.at(base+plane+row+1, cx+1, cy+1, cz+1)
 }
 
 // sample 在格点范围内做三线性插值；坐标落在范围外时返回 ok=false，
@@ -62,17 +101,29 @@ func (g *denseGrid) sample(ctx Context) (float64, bool) {
 		return 0, false
 	}
 
+	var c000, c100, c010, c110, c001, c101, c011, c111 float64
 	row := g.countZ
 	plane := g.countX * row
 	base := iy*plane + ix*row + iz
-	c000 := g.data[base]
-	c100 := g.data[base+row]
-	c010 := g.data[base+plane]
-	c110 := g.data[base+plane+row]
-	c001 := g.data[base+1]
-	c101 := g.data[base+row+1]
-	c011 := g.data[base+plane+1]
-	c111 := g.data[base+plane+row+1]
+	if !g.lazy {
+		c000 = g.data[base]
+		c100 = g.data[base+row]
+		c010 = g.data[base+plane]
+		c110 = g.data[base+plane+row]
+		c001 = g.data[base+1]
+		c101 = g.data[base+row+1]
+		c011 = g.data[base+plane+1]
+		c111 = g.data[base+plane+row+1]
+	} else {
+		c000 = g.at(base, ix, iy, iz)
+		c100 = g.at(base+row, ix+1, iy, iz)
+		c010 = g.at(base+plane, ix, iy+1, iz)
+		c110 = g.at(base+plane+row, ix+1, iy+1, iz)
+		c001 = g.at(base+1, ix, iy, iz+1)
+		c101 = g.at(base+row+1, ix+1, iy, iz+1)
+		c011 = g.at(base+plane+1, ix, iy+1, iz+1)
+		c111 = g.at(base+plane+row+1, ix+1, iy+1, iz+1)
+	}
 
 	plane0 := lerp(deltaY, lerp(deltaX, c000, c100), lerp(deltaX, c010, c110))
 	plane1 := lerp(deltaY, lerp(deltaX, c001, c101), lerp(deltaX, c011, c111))
@@ -111,44 +162,53 @@ func (r *Router) NewChunkSampler(chunkX, chunkZ int) *ChunkSampler {
 		r.evaluator.grids = make(map[*Node]*denseGrid)
 	}
 
-	// 后序遍历收集 interpolated 节点：内层先算，外层取角点时直接命中内层网格。
-	seen := make(map[*Node]bool)
-	var walk func(*Node)
-	walk = func(node *Node) {
-		if node == nil || seen[node] {
-			return
-		}
-		seen[node] = true
-		for _, child := range node.Children {
-			walk(child)
-		}
-		if node.Spline != nil {
-			walk(node.Spline.Coordinate)
-			var walkSpline func(*Spline)
-			walkSpline = func(spline *Spline) {
-				for _, point := range spline.Points {
-					if point.Sub != nil {
-						walkSpline(point.Sub)
+	if len(r.interpNodes) > 0 {
+		sampler.interp = r.interpNodes
+	} else {
+		// 兼容手工构造未走 assignEvaluatorSlots 的 Router（测试用）。
+		seen := make(map[*Node]bool)
+		var walk func(*Node)
+		walk = func(node *Node) {
+			if node == nil || seen[node] {
+				return
+			}
+			seen[node] = true
+			for _, child := range node.Children {
+				walk(child)
+			}
+			if node.Spline != nil {
+				walk(node.Spline.Coordinate)
+				var walkSpline func(*Spline)
+				walkSpline = func(spline *Spline) {
+					for _, point := range spline.Points {
+						if point.Sub != nil {
+							walkSpline(point.Sub)
+						}
 					}
 				}
+				walkSpline(node.Spline)
 			}
-			walkSpline(node.Spline)
+			if node.Type == "interpolated" {
+				sampler.interp = append(sampler.interp, node)
+			}
 		}
-		if node.Type == "interpolated" {
-			sampler.interp = append(sampler.interp, node)
+		for _, key := range r.keys {
+			walk(r.nodes[key])
 		}
 	}
-	for _, key := range r.keys {
-		walk(r.nodes[key])
-	}
+	mainSlot := r.fastDensity.mainSlot
 	for _, node := range sampler.interp {
-		grid := sampler.buildGrid(node)
-		r.evaluator.grids[node] = grid
+		// 仅对主地形网格急切预计算；其余条件性网格（面条洞穴、矿脉等）按需延迟求值，
+		// 避免在无洞穴/无矿脉/高空区域白算约 5,000 次 3D NormalNoise。
+		lazy := mainSlot > 0 && node.GridSlot != mainSlot
+		grid := sampler.buildGrid(node, lazy)
 		if slot := node.GridSlot; slot > 0 && int(slot) <= len(r.evaluator.gridSlots) {
 			r.evaluator.gridSlots[slot-1] = grid
+		} else {
+			r.evaluator.grids[node] = grid
 		}
 	}
-	if final := r.evaluator.finalDensity; final != nil && final.Type == "minecraft:interpolated" {
+	if final := r.evaluator.finalDensity; final != nil && (final.Kind == nodeInterpolated || final.Type == "interpolated") {
 		if slot := final.GridSlot; slot > 0 && int(slot) <= len(r.evaluator.gridSlots) {
 			sampler.densityGrid = r.evaluator.gridSlots[slot-1]
 		}
@@ -186,8 +246,8 @@ func gridVolume(countX, countY, countZ int) int {
 	return int(low)
 }
 
-// buildGrid 计算单个 interpolated 节点的 lattice。
-func (s *ChunkSampler) buildGrid(node *Node) *denseGrid {
+// buildGrid 计算（或延迟初始化）单个 interpolated 节点的 lattice。
+func (s *ChunkSampler) buildGrid(node *Node, lazy bool) *denseGrid {
 	cellWidth := s.setting.CellWidth
 	cellHeight := s.setting.CellHeight
 	if cellWidth <= 0 || cellHeight <= 0 {
@@ -197,7 +257,12 @@ func (s *ChunkSampler) buildGrid(node *Node) *denseGrid {
 	countZ := 16/cellWidth + 1
 	countY := s.setting.Height/cellHeight + 1
 	size := gridVolume(countX, countY, countZ)
-	grid := s.evaluator.grids[node]
+	var grid *denseGrid
+	if slot := node.GridSlot; slot > 0 && int(slot) <= len(s.evaluator.gridSlots) {
+		grid = s.evaluator.gridSlots[slot-1]
+	} else {
+		grid = s.evaluator.grids[node]
+	}
 	if grid == nil || len(grid.data) != size {
 		grid = &denseGrid{data: make([]float64, size)}
 	}
@@ -236,6 +301,22 @@ func (s *ChunkSampler) buildGrid(node *Node) *denseGrid {
 	}
 	for i := range grid.deltaY {
 		grid.deltaY[i] = float64(i) / float64(cellHeight)
+	}
+	grid.lazy = lazy
+	if lazy {
+		grid.node = node
+		grid.eval = s.evaluator
+		if len(grid.known) != size {
+			grid.known = make([]uint32, size)
+			grid.gen = 1
+		} else {
+			grid.gen++
+			if grid.gen == 0 {
+				clear(grid.known)
+				grid.gen = 1
+			}
+		}
+		return grid
 	}
 	for iy := 0; iy < countY; iy++ {
 		y := s.setting.MinY + iy*cellHeight

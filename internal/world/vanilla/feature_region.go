@@ -17,10 +17,17 @@ type featureWrite struct {
 	block   SurfaceBlock
 }
 
+// compactFeatureWrite 是无 GC 指针的 16 字节紧凑地物写入记录，用于
+// featureResultCache（相比 48 字节的 featureWrite 减少 3× 内存并消除 GC 扫描）。
+type compactFeatureWrite struct {
+	x, y, z int32
+	blockID uint16
+}
+
 // featureResult 是一个区块执行地物后产生的全部方块写入，包含跨出该区块
 // 的部分。结果不保留基础地形，避免为每个缓存区块常驻一份完整区块。
 type featureResult struct {
-	writes   []featureWrite
+	writes   []compactFeatureWrite
 	entities map[[3]int]GeneratedBlockEntity
 	// prepared 是已经应用完自身地物的区块，可在地物结果被邻域复用后
 	// 直接作为中心区块使用，避免重新生成基础地形。按 preparedCacheLimit
@@ -199,17 +206,17 @@ func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, b
 			r.baseChunkCache.put(key, chunk)
 		}
 		result := &featureResult{
-			writes:   make([]featureWrite, 0, 512),
+			writes:   make([]compactFeatureWrite, 0, 2048),
 			entities: make(map[[3]int]GeneratedBlockEntity),
 		}
 		// 记录完整结果（包括当前区块内的写入），这样该区块以后作为
 		// 中心区块生成时可以直接重放结果，而不必再次执行全部地物。
 		// 邻域合并时仍只取落在中心区块内的坐标。
-		chunk.capture = &result.writes
+		chunk.captureCompact = &result.writes
 		chunk.captureEntities = result.entities
 		chunk.captureOutside = false
 		r.applyFeatures(chunk, biomes)
-		chunk.capture = nil
+		chunk.captureCompact = nil
 		chunk.captureEntities = nil
 		r.featureCache.setResult(entry, result)
 		// 只有邻域探测生成的独立 base chunk 才能交给 prepared 缓存。
@@ -459,8 +466,9 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 			continue
 		}
 		for _, write := range it.result.writes {
-			if chunk.InRange(write.x, write.y, write.z) {
-				chunk.SetBlock(write.x, write.y, write.z, write.block)
+			x, y, z := int(write.x), int(write.y), int(write.z)
+			if chunk.InRange(x, y, z) {
+				chunk.setBlockIDInRange(x, y, z, write.blockID)
 			}
 		}
 		for pos, entity := range it.result.entities {

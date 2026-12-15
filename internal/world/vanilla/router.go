@@ -62,16 +62,52 @@ type Router struct {
 	// 的 Evaluator 缓存 map 在首个区块后会稳定；此前每个 3×3 邻域都新建
 	// 会话，导致地物生成时反复分配几十 MB 的密度函数缓存。
 	sessionPool *sync.Pool
-	// gridSlotCount 是 interpolated 网格槽位数量（见 assignGridSlots）。
-	gridSlotCount int
+	// gridSlotCount / flatSlotCount / cache2DSlotCount / onceSlotCount 是
+	// Evaluator 各类定长缓存槽位数量（见 assignEvaluatorSlots）。
+	gridSlotCount    int
+	flatSlotCount    int
+	cache2DSlotCount int
+	onceSlotCount    int
+	// interpNodes 是按后序预收集的全部 interpolated 节点，供 NewChunkSampler
+	// 直接遍历，避免每区块重新 DFS 分配 visited map。
+	interpNodes []*Node
+	// 常用路由节点指针缓存，避免热路径对 r.nodes 做字符串 map 查找。
+	veinToggleNode *Node
+	veinRidgedNode *Node
+	veinGapNode    *Node
+	aquiferNodes   [7]*Node
+	// fastDensity 是对 final_density 常见形态（纯 interpolated 或主世界
+	// min(squeeze(scale*interpolated), noodle)）的预分析计划，用于按 4×8×4
+	// 单元格批量插值并跳过全空气/全实心单元格。
+	fastDensity fastDensityPlan
+	// aquiferReuse 在同一 Router 会话内跨区块复用 Aquifer 缓冲，避免每区块分配。
+	aquiferReuse *Aquifer
 	// biomeCacheLimit 是每个群系源会话的采样缓存上限（来自性能档位）。
 	biomeCacheLimit int
 }
 
 type surfaceRuleCache struct {
-	once sync.Once
-	rule surfaceRule
-	err  error
+	once      sync.Once
+	rule      surfaceRule
+	err       error
+	noiseOnce sync.Once
+	static    *surfaceSystemStatic
+}
+
+type surfaceSystemStatic struct {
+	noiseSurface            *NormalNoise
+	noiseSurfaceSecondary   *NormalNoise
+	noiseClayBandsOffset    *NormalNoise
+	noiseBadlandsPillar     *NormalNoise
+	noiseBadlandsPillarRoof *NormalNoise
+	noiseBadlandsSurface    *NormalNoise
+	noiseIcebergPillar      *NormalNoise
+	noiseIcebergPillarRoof  *NormalNoise
+	noiseIcebergSurface     *NormalNoise
+	clayBands               []SurfaceBlock
+	clayBandIDs             []uint16
+	gradMu                  sync.RWMutex
+	gradientFactories       map[string]surfaceGradientFactory
 }
 
 type chunkCoord struct{ x, z int }
@@ -150,8 +186,9 @@ func NewRouterWithPerformance(data *Data, settingName string, seed int64, profil
 		router.keys = append(router.keys, key)
 	}
 	sort.Strings(router.keys)
+	parseMemo := make(map[string]*Node, len(data.Functions))
 	for _, key := range router.keys {
-		node, problems := parseNode(data, settingName+"/"+key, setting.Router[key])
+		node, problems := parseNodeMemo(data, settingName+"/"+key, setting.Router[key], parseMemo)
 		if len(problems) > 0 {
 			return nil, fmt.Errorf("%s 解析失败：%s", problems[0].Where, problems[0].Detail)
 		}
@@ -162,9 +199,20 @@ func NewRouterWithPerformance(data *Data, settingName string, seed int64, profil
 		return nil, fmt.Errorf("%s 缺少 final_density", settingName)
 	}
 	router.evaluator.finalDensity = finalDensity
+	router.veinToggleNode = router.nodes["vein_toggle"]
+	router.veinRidgedNode = router.nodes["vein_ridged"]
+	router.veinGapNode = router.nodes["vein_gap"]
+	aquiferNames := [7]string{
+		"barrier", "fluid_level_floodedness", "fluid_level_spread",
+		"lava", "erosion", "depth", "preliminary_surface_level",
+	}
+	for i, name := range aquiferNames {
+		router.aquiferNodes[i] = router.nodes[name]
+	}
 	router.bindNoiseNodes()
-	router.assignGridSlots()
-	router.evaluator.gridSlots = make([]*denseGrid, router.gridSlotCount)
+	router.assignEvaluatorSlots()
+	router.fastDensity = analyzeFastDensity(finalDensity)
+	router.evaluator.initSlots(router.gridSlotCount, router.flatSlotCount, router.cache2DSlotCount, router.onceSlotCount)
 	// FeatureSorter 的 sources 必须与当前维度 BiomeSource.possibleBiomes()
 	// 一致，否则下界/末地群系会插到 featureIndex 前面，改变主世界树木的
 	// setFeatureSeed 序号。这里同时把 source 缓存到 Router，避免首个区块
@@ -177,11 +225,16 @@ func NewRouterWithPerformance(data *Data, settingName string, seed int64, profil
 	return router, nil
 }
 
-// assignGridSlots 为全部密度函数节点分配 interpolated 网格槽位。
+// assignEvaluatorSlots 为全部密度函数节点分配 interpolated / flat_cache /
+// cache_2d / cache_once 槽位，并按后序预收集全部 interpolated 节点。
 // 节点由同一 Router 的所有会话共享且只读，槽位在构造阶段一次性写入；
-// 求值器据此用切片直取网格，避免每方块一次 map[*Node] 哈希。
-func (r *Router) assignGridSlots() {
+// 求值器据此用定长切片直取缓存，避免热路径 Go map 哈希与内存分配。
+func (r *Router) assignEvaluatorSlots() {
 	r.gridSlotCount = 0
+	r.flatSlotCount = 0
+	r.cache2DSlotCount = 0
+	r.onceSlotCount = 0
+	r.interpNodes = nil
 	seen := make(map[*Node]struct{})
 	var walk func(*Node)
 	walk = func(node *Node) {
@@ -192,6 +245,9 @@ func (r *Router) assignGridSlots() {
 			return
 		}
 		seen[node] = struct{}{}
+		if node.Kind == nodeUnknown {
+			node.Kind = nodeKindOf(node.Type)
+		}
 		for _, child := range node.Children {
 			walk(child)
 		}
@@ -207,9 +263,20 @@ func (r *Router) assignGridSlots() {
 			}
 			walkSpline(node.Spline)
 		}
-		if node.Type == "interpolated" {
+		switch node.Kind {
+		case nodeInterpolated:
 			r.gridSlotCount++
 			node.GridSlot = int32(r.gridSlotCount)
+			r.interpNodes = append(r.interpNodes, node)
+		case nodeFlatCache:
+			r.flatSlotCount++
+			node.FlatSlot = int32(r.flatSlotCount)
+		case nodeCache2D:
+			r.cache2DSlotCount++
+			node.Cache2DSlot = int32(r.cache2DSlotCount)
+		case nodeCacheOnce:
+			r.onceSlotCount++
+			node.OnceSlot = int32(r.onceSlotCount)
 		}
 	}
 	for _, key := range r.keys {
@@ -217,9 +284,9 @@ func (r *Router) assignGridSlots() {
 	}
 }
 
-// bindNoiseNodes 在 Router 构造完成后把节点引用的噪声实例绑定到节点。
-// 所有后续 Evaluator 会话共享这些不可变指针，避免噪声采样热路径上的
-// NoiseRegistry 互斥锁和字符串 map 查找。
+// bindNoiseNodes 在 Router 构造完成后把节点引用的噪声实例与 BlendedNoise
+// 绑定到节点。所有后续 Evaluator 会话共享这些不可变指针，避免噪声采样热路径上的
+// NoiseRegistry 互斥锁和 map 查找。
 func (r *Router) bindNoiseNodes() {
 	seen := make(map[*Node]bool)
 	var walk func(*Node)
@@ -230,6 +297,9 @@ func (r *Router) bindNoiseNodes() {
 		seen[node] = true
 		if node.Noise != "" {
 			node.NoiseRef = r.registry.Noise(node.Noise)
+		}
+		if node.Kind == nodeOldBlendedNoise || node.Type == "old_blended_noise" {
+			node.BlendedRef = r.registry.BlendedNoiseFor(node)
 		}
 		for _, child := range node.Children {
 			walk(child)
@@ -323,12 +393,22 @@ func (r *Router) newSession() *Router {
 		surfaceCache:             r.surfaceCache,
 		oreFactory:               r.oreFactory,
 		legacyOreFactory:         r.legacyOreFactory,
+		gridSlotCount:            r.gridSlotCount,
+		flatSlotCount:            r.flatSlotCount,
+		cache2DSlotCount:         r.cache2DSlotCount,
+		onceSlotCount:            r.onceSlotCount,
+		interpNodes:              r.interpNodes,
+		veinToggleNode:           r.veinToggleNode,
+		veinRidgedNode:           r.veinRidgedNode,
+		veinGapNode:              r.veinGapNode,
+		aquiferNodes:             r.aquiferNodes,
+		fastDensity:              r.fastDensity,
 	}
 	if r.biomes != nil {
 		session.biomes = r.biomes.cloneFor(session)
 	}
 	session.evaluator = NewEvaluatorWithCells(r.registry, r.setting.CellWidth, r.setting.CellHeight)
-	session.evaluator.gridSlots = make([]*denseGrid, r.gridSlotCount)
+	session.evaluator.initSlots(r.gridSlotCount, r.flatSlotCount, r.cache2DSlotCount, r.onceSlotCount)
 	session.evaluator.finalDensity = session.nodes["final_density"]
 	return session
 }
