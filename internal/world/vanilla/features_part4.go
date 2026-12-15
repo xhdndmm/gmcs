@@ -12,31 +12,30 @@ import (
 	"gmcs/internal/registry"
 )
 
-// placeLake 近似实现 1.21.11 LakeFeature.place 的 barrier/fluid 规则：
-//   - 原点必须先满足 y > 世界底部 + 4，然后下移 4 格（原版 pos.below(4)）。
-//     此前误写成 y += 4，导致整座湖抬高 8 格；地表湖的流体因此悬在空中，
-//     上半 shape 又被当成石头盖子，正好对应“悬空岩浆 + 上方少量石头”。
-//   - shape 只覆盖相对 y=1..6：y<4 写 fluid，y>=4 清成洞穴空气
-//     （原版 LakeFeature.AIR = Blocks.CAVE_AIR）。barrier 不是湖顶盖，
-//     而是替换紧邻 shape 的实心外壳（下半层必换，上半层 50%）。
-//   - 生成前校验外壳：y>=4 的外壳不能是液体；y<4 的外壳必须是实心
-//     （blocksMotion）或与 fluid 同方块，否则整座湖放弃。
-//   - 额外支撑校验（仅本区块内可见的列）：逐列取最低的流体 shape 层，
-//     要求其正下方是实心方块。原版外壳校验只要求该位置“实心或同种
-//     流体”，预先存在的岩浆仍可能让新湖浮在流体上；gmcs 要求实心支撑，
-//     本区块内无法支撑时整座湖放弃而不是只跳过该列，避免留下悬空岩浆。
-//
-// 近似点：placeLake 只持有中心区块，读不到区块外地形，因此只对本区块内
-// 可见的外壳和支撑做校验；越界 shape 写入仍记录到 capture（保持跨区块
-// 湖泊形状），但其外壳/支撑取决于邻区块，本函数不校验。原版在清空气/
-// 写 barrier 后还会 scheduleTick / markAboveForPostProcessing；gmcs 的
-// 生成阶段没有对应的方块后处理队列，这里省略。
+// placeLake 兼容旧测试入口；正式路径使用 placeLakeInWorld。
 func (r *Router) placeLake(chunk *GeneratedChunk, random *legacyRandom, configuration lakeConfiguration, x, y, z int) {
+	r.placeLakeInWorld(chunk, r.newFeatureWorld(chunk), random, configuration, x, y, z)
+}
+
+// placeLakeInWorld 按反编译 LakeFeature（eym）实现：
+//   - 原点 y 必须 > 世界底部 + 4，然后下移 4 格；
+//   - shape 生成后采样 fluid；随后在 3×3 WorldGenRegion 内校验紧邻 shape 的
+//     外壳（上半层 y>=4 不能是液体，下半层必须是实心方块或同种流体）；
+//   - 写入 shape 时跳过 FEATURES_CANNOT_REPLACE；上半层写 cave_air；
+//   - 最后采样 barrier，非空气时替换紧邻 shape 的实心外壳（y>=4 50% 跳过，
+//     并排除 lava_pool_stone_cannot_replace）。
+//
+// 旧实现只读写源区块，越界外壳既不校验也不读取，导致邻区块中的水/空气
+// 没有让整座湖失败，凭空多出若干 lake_lava（8×8 窗口 500 余块 cave_air/lava）。
+func (r *Router) placeLakeInWorld(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration lakeConfiguration, x, y, z int) {
+	if world == nil {
+		world = r.newFeatureWorld(chunk)
+	}
 	if y <= chunk.MinY+4 {
 		return
 	}
 	y -= 4
-	if !chunk.InRange(x, y, z) {
+	if !world.InRange(x, y, z) {
 		return
 	}
 	var shape [2048]bool
@@ -61,10 +60,6 @@ func (r *Router) placeLake(chunk *GeneratedChunk, random *legacyRandom, configur
 			}
 		}
 	}
-	// 外壳/支撑校验只读取当前区块；越界格由 capture 记录后合并，本函数看不到
-	// 邻区地形，不能参与校验（否则单区块测试会把合成地形与真实邻区混在一起）。
-	// 原版在 shape 生成后、外壳校验前采样 fluid；simple_state_provider 不消耗
-	// 随机数，但保持这个顺序才能与其他 provider 的随机流一致。
 	fluid := configuration.fluid.sample(random)
 	for ix := 0; ix < 16; ix++ {
 		for iz := 0; iz < 16; iz++ {
@@ -80,56 +75,16 @@ func (r *Router) placeLake(chunk *GeneratedChunk, random *legacyRandom, configur
 					continue
 				}
 				px, py, pz := x+ix, y+iy, z+iz
-				if !chunk.InRange(px, py, pz) {
-					continue
-				}
-				block := chunk.BlockAt(px, py, pz)
+				block := world.BlockAt(px, py, pz)
 				if iy >= 4 {
-					// 原版 BlockState.liquid()：上半外壳不能是液体，否则湖会溢出。
 					if block.HasFluid() {
 						return
 					}
 					continue
 				}
-				// 原版 isSolid() 是 blocksMotion；同种流体（忽略 level）也允许。
 				if !heightmapOceanFloorSolid(block) && block.Name != fluid.Name {
 					return
 				}
-			}
-		}
-	}
-	// 额外支撑校验与流体层可替换性校验都必须在写入前完成：任何一列失败
-	// 都放弃整座湖，不能留下部分悬空岩浆。shape 只会出现在 y=1..6，因此
-	// y<4 的最低 shape 层就是该列最低的流体层。
-	for ix := 0; ix < 16; ix++ {
-		for iz := 0; iz < 16; iz++ {
-			lowest := 0
-			for iy := 1; iy < 4; iy++ {
-				if !shape[(ix*16+iz)*8+iy] {
-					continue
-				}
-				if lowest == 0 {
-					lowest = iy
-				}
-				px, py, pz := x+ix, y+iy, z+iz
-				if !chunk.InRange(px, py, pz) {
-					continue
-				}
-				if lakeBlockInTag(chunk.BlockAt(px, py, pz), "minecraft:features_cannot_replace") {
-					// 原版会逐格跳过不可替换方块；那样 shape 流体层与实际流体层
-					// 不再一致，支撑校验会失真，因此这里把结构冲突视为整湖失败。
-					return
-				}
-			}
-			if lowest == 0 {
-				continue
-			}
-			px, py, pz := x+ix, y+lowest-1, z+iz
-			if !chunk.InRange(px, py, pz) {
-				continue
-			}
-			if !heightmapOceanFloorSolid(chunk.BlockAt(px, py, pz)) {
-				return
 			}
 		}
 	}
@@ -141,27 +96,21 @@ func (r *Router) placeLake(chunk *GeneratedChunk, random *legacyRandom, configur
 					continue
 				}
 				px, py, pz := x+ix, y+iy, z+iz
+				if lakeBlockInTag(world.BlockAt(px, py, pz), "minecraft:features_cannot_replace") {
+					continue
+				}
 				if iy >= 4 {
-					// 原版对 FEATURES_CANNOT_REPLACE 的格跳过，保留原有方块；
-					// 区块外目标不可见，按可替换处理。
-					if chunk.InRange(px, py, pz) &&
-						lakeBlockInTag(chunk.BlockAt(px, py, pz), "minecraft:features_cannot_replace") {
-						continue
-					}
-					chunk.SetBlock(px, py, pz, air)
+					world.SetBlock(px, py, pz, air)
 				} else {
-					chunk.SetBlock(px, py, pz, fluid)
+					world.SetBlock(px, py, pz, fluid)
 				}
 			}
 		}
 	}
 	barrier := configuration.barrier.sample(random)
-	if barrier.HasFluid() {
+	if barrier.IsAir() {
 		return
 	}
-	// 原版 barrier 外壳：紧邻 shape 的实心方块替换为 barrier；相对 y>=4
-	// 的上半层有一半概率跳过。随机数在方块查询之前消费，保持与后续
-	// 地物相同的随机流。
 	for ix := 0; ix < 16; ix++ {
 		for iz := 0; iz < 16; iz++ {
 			for iy := 0; iy < 8; iy++ {
@@ -179,15 +128,12 @@ func (r *Router) placeLake(chunk *GeneratedChunk, random *legacyRandom, configur
 					continue
 				}
 				px, py, pz := x+ix, y+iy, z+iz
-				if !chunk.InRange(px, py, pz) {
-					continue
-				}
-				block := chunk.BlockAt(px, py, pz)
+				block := world.BlockAt(px, py, pz)
 				if !heightmapOceanFloorSolid(block) ||
 					lakeBlockInTag(block, "minecraft:lava_pool_stone_cannot_replace") {
 					continue
 				}
-				chunk.SetBlock(px, py, pz, barrier)
+				world.SetBlock(px, py, pz, barrier)
 			}
 		}
 	}
@@ -224,27 +170,31 @@ func (r *Router) placeSeagrass(chunk *GeneratedChunk, world *featureWorld, rando
 		return
 	}
 	py := world.OceanFloorHeight(px, pz) + 1
-	if !hasWaterFluid(world.BlockAt(px, py, pz)) {
+	// 原版 SeagrassFeature 检查 getBlockState(pos).is(Blocks.WATER)：
+	// 气泡柱/含水方块不算（is(WATER) 看方块类型，不是流体标签）。
+	if world.BlockAt(px, py, pz).Name != "minecraft:water" {
 		return
 	}
 	tall := random.nextDouble() < float64(configuration.probability)
-	below := world.BlockAt(px, py-1, pz)
-	if below.IsAir() || below.HasFluid() || below.Name == "minecraft:magma_block" {
-		return
-	}
-	switch below.Name {
-	case "minecraft:seagrass", "minecraft:tall_seagrass", "minecraft:kelp",
-		"minecraft:kelp_plant", "minecraft:sea_pickle":
-		// SeagrassBlock.mayPlaceOn 要求下方是结实的完整面；水生植物
-		// 不是有效支撑，否则同一次 count 会在植物上叠出海草。
-		return
-	}
 	if tall {
-		if !hasWaterFluid(world.BlockAt(px, py+1, pz)) {
+		// TallSeagrassBlock.canSurvive(lower) = VegetationBlock.canSurvive
+		// （mayPlaceOn：下方完整坚固面且不是岩浆块）且当前位置为满水。
+		below := world.BlockAt(px, py-1, pz)
+		if below.IsAir() || below.HasFluid() || below.Name == "minecraft:magma_block" ||
+			!solidRenderBlock(below) {
+			return
+		}
+		// 特征随后额外检查上方是水方块，才同时写 lower/upper。
+		above := world.BlockAt(px, py+1, pz)
+		if above.Name != "minecraft:water" {
 			return
 		}
 		world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:tall_seagrass", Properties: map[string]string{"half": "lower"}})
 		world.SetBlock(px, py+1, pz, SurfaceBlock{Name: "minecraft:tall_seagrass", Properties: map[string]string{"half": "upper"}})
+		return
+	}
+	// SeagrassBlock.canSurvive 只要求上方是水方块，不检查下方支撑。
+	if world.BlockAt(px, py+1, pz).Name != "minecraft:water" {
 		return
 	}
 	world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:seagrass"})
@@ -474,7 +424,7 @@ func (r *Router) placePlacedAt(chunk *GeneratedChunk, world *featureWorld, rando
 	case placed.seagrass != nil:
 		r.placeSeagrass(chunk, world, random, *placed.seagrass, position.x, position.y, position.z)
 	case placed.lake != nil:
-		r.placeLake(chunk, random, *placed.lake, position.x, position.y, position.z)
+		r.placeLakeInWorld(chunk, world, random, *placed.lake, position.x, position.y, position.z)
 	}
 }
 
@@ -688,19 +638,19 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 		case placed.seagrass != nil:
 			r.placeSeagrass(chunk, world, random, *placed.seagrass, x, y, z)
 		case placed.lake != nil:
-			r.placeLake(chunk, random, *placed.lake, x, y, z)
+			r.placeLakeInWorld(chunk, world, random, *placed.lake, x, y, z)
 		case placed.vegetation != nil:
 			r.placeVegetationPatch(chunk, world, random, *placed.vegetation, x, y, z)
 		case placed.pile != nil:
 			r.placeBlockPile(chunk, world, random, *placed.pile, x, y, z)
 		case placed.disk != nil:
-			r.placeDisk(chunk, random, *placed.disk, x, y, z)
+			r.placeDiskInWorld(chunk, world, random, *placed.disk, x, y, z)
 		case placed.bamboo != nil:
 			r.placeBamboo(chunk, random, *placed.bamboo, x, y, z)
 		case placed.kelp != nil:
-			r.placeKelp(chunk, random, x, y, z)
+			r.placeKelpInWorld(chunk, world, random, x, y, z)
 		case placed.multiface != nil:
-			r.placeMultiface(chunk, random, *placed.multiface, x, y, z)
+			r.placeMultifaceInWorld(chunk, world, random, *placed.multiface, x, y, z)
 		case placed.fossil != nil:
 			r.placeFossil(chunk, random, *placed.fossil, x, y, z)
 		case placed.fallenTree != nil:
@@ -836,19 +786,19 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 		case placed.seagrass != nil:
 			r.placeSeagrass(chunk, world, random, *placed.seagrass, position.x, position.y, position.z)
 		case placed.lake != nil:
-			r.placeLake(chunk, random, *placed.lake, position.x, position.y, position.z)
+			r.placeLakeInWorld(chunk, world, random, *placed.lake, position.x, position.y, position.z)
 		case placed.vegetation != nil:
 			r.placeVegetationPatch(chunk, world, random, *placed.vegetation, position.x, position.y, position.z)
 		case placed.pile != nil:
 			r.placeBlockPile(chunk, world, random, *placed.pile, position.x, position.y, position.z)
 		case placed.disk != nil:
-			r.placeDisk(chunk, random, *placed.disk, position.x, position.y, position.z)
+			r.placeDiskInWorld(chunk, world, random, *placed.disk, position.x, position.y, position.z)
 		case placed.bamboo != nil:
 			r.placeBamboo(chunk, random, *placed.bamboo, position.x, position.y, position.z)
 		case placed.kelp != nil:
-			r.placeKelp(chunk, random, position.x, position.y, position.z)
+			r.placeKelpInWorld(chunk, world, random, position.x, position.y, position.z)
 		case placed.multiface != nil:
-			r.placeMultiface(chunk, random, *placed.multiface, position.x, position.y, position.z)
+			r.placeMultifaceInWorld(chunk, world, random, *placed.multiface, position.x, position.y, position.z)
 		case placed.fossil != nil:
 			r.placeFossil(chunk, random, *placed.fossil, position.x, position.y, position.z)
 		case placed.fallenTree != nil:

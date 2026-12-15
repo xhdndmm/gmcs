@@ -187,11 +187,13 @@ func TestF43FeatKelpStartsAtOrigin(t *testing.T) {
 		chunk.SetBlock(8, y, 8, SurfaceBlock{Name: "minecraft:water"})
 	}
 	router.placeKelp(chunk, newLegacyRandom(1), 8, 52, 8)
-	if got := chunk.BlockAt(8, 51, 8).Name; got != "minecraft:water" {
-		t.Fatalf("海带从重算的海洋底面开始，51 层变成 %s", got)
+	// KelpFeature 使用 getHeight(OCEAN_FLOOR) 重算 y（sand 在 50 → 首个可用 51），
+	// 不使用 heightmap placement 传入的 origin.y=52。
+	if got := chunk.BlockAt(8, 51, 8).Name; got != "minecraft:kelp" && got != "minecraft:kelp_plant" {
+		t.Fatalf("重算海底上方 y=51 应为海带，得到 %s", got)
 	}
 	if got := chunk.BlockAt(8, 52, 8).Name; got != "minecraft:kelp" && got != "minecraft:kelp_plant" {
-		t.Fatalf("origin 处没有海带，得到 %s", got)
+		t.Fatalf("y=52 应为海带，得到 %s", got)
 	}
 }
 
@@ -337,8 +339,10 @@ func f43FeatCheckDiskStopsAtStone(t *testing.T, router *Router, placedName, targ
 	if got := chunk.BlockAt(8, 62, 8).Name; got != fallback {
 		t.Fatalf("%s 第一层 = %s，want %s", placedName, got, fallback)
 	}
-	if got := chunk.BlockAt(8, 60, 8).Name; got != target {
-		t.Fatalf("%s 穿过了石头层，y=60 = %s，want %s", placedName, got, target)
+	// 原版 DiskFeature.placeColumn 不 break：中间遇到非 target 只会重置
+	// “连续命中”标记，下方再次命中 target 时仍会替换。
+	if got := chunk.BlockAt(8, 60, 8).Name; got == target {
+		t.Fatalf("%s 下方 y=60 仍为 %s，原版 DiskFeature 不会在遇到石头后停止", placedName, got)
 	}
 	if got := chunk.BlockAt(8, 63, 8).Name; got != "minecraft:air" {
 		t.Fatalf("%s 在圆盘上方额外生成了 %s", placedName, got)

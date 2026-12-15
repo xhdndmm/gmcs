@@ -173,7 +173,7 @@ func TestLakeFeaturePlacesLava(t *testing.T) {
 	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
 	for x := 0; x < 16; x++ {
 		for z := 0; z < 16; z++ {
-			for y := 30; y <= 34; y++ {
+			for y := 27; y <= 36; y++ {
 				chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:stone"})
 			}
 		}
@@ -184,7 +184,7 @@ func TestLakeFeaturePlacesLava(t *testing.T) {
 	}
 	random := newWorldgenRandom()
 	random.setSeed(12345)
-	router.placeLake(chunk, random.legacyRandom, *placed.lake, 8, 32, 8)
+	router.placeLake(chunk, random.legacyRandom, *placed.lake, 0, 32, 0)
 	lava := 0
 	chunk.ForEachBlock(func(_, _, _ int, block SurfaceBlock) {
 		if block.Name == "minecraft:lava" {

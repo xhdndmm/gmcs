@@ -355,6 +355,13 @@ vancmp 参数：
       湿度池、尖端合并与 pointed 扩散，接入 `featureWorld`；滴水石洞穴
       16 区块窗口 dripstone 类差异 98 / 1,572,864（均在窗口边界）。
       详见 `VANILLA_DIFF.md §9.2`。
+- [x] **圆盘、矿石高度门槛、湖泊、多面生长与海带语义（2026-12-15）**：
+  `DiskFeature` 改为 3×3 世界视图并移除错误的非 target break；`OreFeature`
+  高度门槛修正 `getFirstAvailable = top+1` 的 off-by-one；`LakeFeature`
+  外壳跨区块校验并移除额外支撑拒绝；`MultifaceGrowthFeature` 按反编译重写
+  水logging/洗牌/放置/扩散语义；`KelpFeature` 世界视图与 canSurvive 对齐。
+  8×8 区块冻结参考总残差 9,305→6,520；隔离 disk_sand/ore_gravel/glow_lichen
+  残差归零。测试与 golden 已更新，详见 `VANILLA_DIFF.md §12`。
 - [ ] geode、iceberg、dripstone、sculk patch、root system、monster room、
       end spike 建立单地物参考（iceberg/sculk/root/monster room/end spike 仍待）
 - [x] **跨区块地物顺序、discard 六邻域语义、SurfaceRelativeThreshold 与

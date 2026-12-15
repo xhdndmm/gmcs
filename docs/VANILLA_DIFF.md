@@ -481,3 +481,49 @@ dripstone_block + pointed_dripstone 差异：98 / 1,572,864
 同一冻结窗口当前 top 残差仍是海草/海带（约 2.4k，涉及跨区块状态传播）、
 tree dirt/叶落（sand→dirt 482）、矿石/岩石残余相位、glow_lichen/lake/
 structure 等。目标 1500/all 在本批范围内未达到，且全量 256×256 尚未复测。
+
+## 12. 2026-12-15 圆盘、矿石高度门槛、湖泊、多面生长与海带语义对齐
+
+以官方 1.21.11 参考（种子 4321，8×8 区块 `0..7 × 0..7`，`structures=false`，
+其余默认地物/雕刻器）对拍，并叠加隔离单地物参考（数据包保留目标 placed
+feature，其余覆盖为唯一 `configured_feature` no-op，避免 `PlacedFeature`
+值相等导致 `FeatureSorter` 折叠）。总残差 **9,305 → 6,520**。
+
+1. **DiskFeature（`disk_sand/disk_gravel/disk_clay`）**：
+   - 改用 3×3 `featureWorld` 读写；旧实现只读写源区块，跨区块圆盘边缘丢失；
+   - 移除“命中后遇到非 target 就 break”的错误逻辑；原版 `placeColumn` 只
+     重置连续命中标记，下方再次命中 target 仍会替换；
+   - 隔离 `disk_sand` 残差 **498 → 0**。
+2. **OreFeature 高度门槛 off-by-one**：
+   - 原版 `Heightmap.getFirstAvailable` 返回最高方块 `y+1`，`minY > height`
+     才跳过，等价于内部 `oceanHeights`（最高方块 y）的 `minY - 1` 门槛；
+   - 旧实现用 `minY` 直接比较，多跳过的放置会少消费 `size` 次 `nextDouble`，
+     同一区块后续所有矿石 blob 随机流整体错位；
+   - 隔离 `ore_gravel` 残差 **779 → 0**；全量窗口矿石/岩石团互换显著下降。
+3. **LakeFeature（`lake_lava_surface/underground`）**：
+   - 改用 3×3 `featureWorld`，越界外壳也参与液体/实心校验；移除原版没有的
+     “逐列最低流体层必须实心支撑”额外整湖拒绝逻辑；shape 全层检查
+     `features_cannot_replace`；barrier 采样后跳过空气状态；
+   - 隔离湖泊残差 **514 → 280**（剩余主要为跨区块其它地物写入可见性）。
+4. **MultifaceGrowthFeature（`glow_lichen` 等）**：
+   - 按反编译 `eyp/fah/efa/eey` 重写：允许空气/水方块并写 waterlogged；
+     方向列表按 `up/down/north/east/south/west` 配置顺序构造并 Fisher-Yates
+     洗牌；修正原版 `MutableBlockPos.a(pos, dir)` 为重置到 `pos+dir`（不是
+     累加 20 格搜索）；成功放置后按 `chance_of_spreading` 消耗 `nextFloat`，
+     洗牌全部 6 方向并按 3 种几何模式扩散一个相邻面；
+   - 隔离 `glow_lichen` 残差 **452 → 0**；全量窗口该地物差异基本消除。
+5. **KelpFeature（`kelp_cold/kelp_warm`）**：
+   - 改用 `OCEAN_FLOOR` 重算 y、3×3 `featureWorld` 读写、`KELP_PLANT`
+     canSurvive（下方非岩浆且为海带/完整支撑面）、高度与 age 随机流对齐；
+   - 隔离海带（仅 kelp_cold/warm）残差 **6 → 3**；全量窗口海带仍主要受
+     跨区块地物写入顺序影响。
+6. **SeagrassFeature**：改为严格 `water` 方块判定（非流体标签/气泡柱），
+   海草只检查上方水方块，高海草检查下方完整坚固面且排除岩浆块；测试更新。
+
+测试：`go test ./internal/world/vanilla -count=1` 通过；更新
+`feature_family_golden.txt` 中 `lake` 与 `multiface_growth` 摘要（`lake`
+金标准地形改为区块内闭合 16×16 石壳，`multiface_growth` 反映新的扩散面）。
+
+当前 8×8 窗口剩余残差主要为跨区块地物写入可见性（seagrass/kelp 双向互换、
+矿石/岩石团相位、少量湖泊外壳），以及官方参考世界 tick 产生的
+`bubble_column` / 流体差异；本轮未改区域级执行架构，不能宣称全量对齐。

@@ -528,19 +528,19 @@ func (r *Router) placePlacedFeatureAt(chunk *GeneratedChunk, world *featureWorld
 	case placed.seagrass != nil:
 		r.placeSeagrass(chunk, world, random, *placed.seagrass, position.x, position.y, position.z)
 	case placed.lake != nil:
-		r.placeLake(chunk, random, *placed.lake, position.x, position.y, position.z)
+		r.placeLakeInWorld(chunk, world, random, *placed.lake, position.x, position.y, position.z)
 	case placed.vegetation != nil:
 		r.placeVegetationPatch(chunk, world, random, *placed.vegetation, position.x, position.y, position.z)
 	case placed.pile != nil:
 		r.placeBlockPile(chunk, world, random, *placed.pile, position.x, position.y, position.z)
 	case placed.disk != nil:
-		r.placeDisk(chunk, random, *placed.disk, position.x, position.y, position.z)
+		r.placeDiskInWorld(chunk, world, random, *placed.disk, position.x, position.y, position.z)
 	case placed.bamboo != nil:
 		r.placeBamboo(chunk, random, *placed.bamboo, position.x, position.y, position.z)
 	case placed.kelp != nil:
-		r.placeKelp(chunk, random, position.x, position.y, position.z)
+		r.placeKelpInWorld(chunk, world, random, position.x, position.y, position.z)
 	case placed.multiface != nil:
-		r.placeMultiface(chunk, random, *placed.multiface, position.x, position.y, position.z)
+		r.placeMultifaceInWorld(chunk, world, random, *placed.multiface, position.x, position.y, position.z)
 	case placed.fossil != nil:
 		r.placeFossil(chunk, random, *placed.fossil, position.x, position.y, position.z)
 	case placed.fallenTree != nil:
@@ -1039,69 +1039,251 @@ func (r *Router) placeFossil(chunk *GeneratedChunk, random *legacyRandom, config
 	placeTemplate(chunk, overlay, x, y, z, rotation, false, random)
 }
 
-func (r *Router) placeMultiface(chunk *GeneratedChunk, random *legacyRandom, configuration multifaceConfiguration, x, y, z int) {
-	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {
-		return
-	}
-	type face struct {
-		name       string
-		dx, dy, dz int
-	}
-	faces := []face{{"north", 0, 0, -1}, {"south", 0, 0, 1}, {"east", 1, 0, 0}, {"west", -1, 0, 0}}
+// multifaceDirection 对应原版 Direction 枚举与 MultifaceGrowthFeature 的
+// 固定初始遍历顺序（Direction.values(): down, up, north, south, west, east）。
+type multifaceDirection struct {
+	name           string
+	dx, dy, dz     int
+	axis, opposite int
+}
+
+var multifaceDirections = [6]multifaceDirection{
+	{name: "down", dx: 0, dy: -1, dz: 0, axis: 1, opposite: 1},
+	{name: "up", dx: 0, dy: 1, dz: 0, axis: 1, opposite: 0},
+	{name: "north", dx: 0, dy: 0, dz: -1, axis: 2, opposite: 3},
+	{name: "south", dx: 0, dy: 0, dz: 1, axis: 2, opposite: 2},
+	{name: "west", dx: -1, dy: 0, dz: 0, axis: 0, opposite: 5},
+	{name: "east", dx: 1, dy: 0, dz: 0, axis: 0, opposite: 4},
+}
+
+// multifaceConfigDirections 对应 MultifaceGrowthConfiguration 构造的 i 列表：
+// 先 ceiling(up)，再 floor(down)，最后 wall 按 Plane.HORIZONTAL 顺序
+// (north, east, south, west)。
+func multifaceConfigDirections(configuration multifaceConfiguration) []multifaceDirection {
+	list := make([]multifaceDirection, 0, 6)
 	if configuration.ceiling {
-		faces = append(faces, face{"up", 0, 1, 0})
+		list = append(list, multifaceDirections[1])
 	}
 	if configuration.floor {
-		faces = append(faces, face{"down", 0, -1, 0})
+		list = append(list, multifaceDirections[0])
 	}
-	// 原版 MultifaceGrowthFeature 先收集所有可放置面，再只消耗一次
-	// nextInt(valid.size()) 选择；逐个面打乱会为每个候选消耗随机数，
-	// 使后续森林树木的随机流整体错位。
-	valid := make([]face, 0, len(faces))
-	for _, candidate := range faces {
-		if candidate.dy == 0 && !configuration.wall {
-			continue
-		}
-		neighbor := chunk.BlockAt(x+candidate.dx, y+candidate.dy, z+candidate.dz)
-		if _, ok := configuration.canBePlacedOn[neighbor.Name]; ok {
-			valid = append(valid, candidate)
-		}
+	if configuration.wall {
+		list = append(list, multifaceDirections[2], multifaceDirections[5], multifaceDirections[3], multifaceDirections[4])
 	}
-	if len(valid) == 0 {
+	return list
+}
+
+// shuffleMultifaceDirections 复刻 Util.shuffledCopy（bhs.c）：
+// i 从 size 递减到 2，j = nextInt(i)，交换 i-1 与 j。
+func shuffleMultifaceDirections(list []multifaceDirection, random *legacyRandom) []multifaceDirection {
+	out := append([]multifaceDirection(nil), list...)
+	for i := len(out); i > 1; i-- {
+		j := random.nextIntBounded(i)
+		out[i-1], out[j] = out[j], out[i-1]
+	}
+	return out
+}
+
+func (r *Router) placeMultiface(chunk *GeneratedChunk, random *legacyRandom, configuration multifaceConfiguration, x, y, z int) {
+	r.placeMultifaceInWorld(chunk, r.newFeatureWorld(chunk), random, configuration, x, y, z)
+}
+
+// placeMultifaceInWorld 按反编译 MultifaceGrowthFeature（eyp）、
+// MultifaceGrowthConfiguration（fah）与 MultifaceBlock/GlowLichenBlock（eey/efm）
+// 实现：
+//   - 允许在空气或水方块中生成（水中 waterlogged=true）；
+//   - 方向列表先按配置顺序构造并洗牌（消耗 size-1 次 nextInt）；
+//   - 先在原点尝试，失败后沿洗牌方向以 search_range 步进；
+//   - 每次成功放置后按 chance_of_spreading 消耗 nextFloat，并洗牌全部 6 个
+//     方向（再消耗 5 次 nextInt），按 3 种几何模式扩散一个相邻面。
+//
+// 旧实现只读源区块、只接受空气、不洗牌也不扩散，既漏掉水下/跨区块 glow_lichen，
+// 又让同一 feature 内后续位置的随机流整体错位。
+func (r *Router) placeMultifaceInWorld(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom,
+	configuration multifaceConfiguration, x, y, z int) {
+	if world == nil {
+		world = r.newFeatureWorld(chunk)
+	}
+	baseDirs := multifaceConfigDirections(configuration)
+	if len(baseDirs) == 0 {
 		return
 	}
-	chosen := valid[random.nextIntBounded(len(valid))]
-	properties := map[string]string{chosen.name: "true"}
-	chunk.SetBlock(x, y, z, SurfaceBlock{Name: configuration.block, Properties: properties})
+	isPlaceableState := func(block SurfaceBlock, allowSame bool) bool {
+		if block.IsAir() || block.Name == "minecraft:water" {
+			return true
+		}
+		return allowSame && block.Name == configuration.block
+	}
+	placeAt := func(posX, posY, posZ int, dir multifaceDirection, current SurfaceBlock) bool {
+		if !world.InRange(posX, posY, posZ) || !isPlaceableState(current, true) {
+			return false
+		}
+		if current.Name == configuration.block && current.Properties[dir.name] == "true" {
+			return false
+		}
+		neighbor := world.BlockAt(posX+dir.dx, posY+dir.dy, posZ+dir.dz)
+		if _, ok := configuration.canBePlacedOn[neighbor.Name]; !ok {
+			return false
+		}
+		properties := make(map[string]string, 7)
+		if current.Name == configuration.block {
+			for k, v := range current.Properties {
+				properties[k] = v
+			}
+		} else if current.Name == "minecraft:water" {
+			properties["waterlogged"] = "true"
+		}
+		properties[dir.name] = "true"
+		world.SetBlock(posX, posY, posZ, SurfaceBlock{Name: configuration.block, Properties: properties})
+		return true
+	}
+	var spread func(posX, posY, posZ int, placed SurfaceBlock, face multifaceDirection)
+	spread = func(posX, posY, posZ int, placed SurfaceBlock, face multifaceDirection) {
+		all := shuffleMultifaceDirections(multifaceDirections[:], random)
+		for _, other := range all {
+			if other.axis == face.axis {
+				continue
+			}
+			if placed.Properties[face.name] != "true" || placed.Properties[other.name] == "true" {
+				continue
+			}
+			// efa.e 的 3 种模式：同方块另一面、相邻方块同面、对角方块反向面。
+			candidates := [3]struct {
+				x, y, z int
+				dir     multifaceDirection
+			}{
+				{posX, posY, posZ, other},
+				{posX + other.dx, posY + other.dy, posZ + other.dz, face},
+				{posX + other.dx + face.dx, posY + other.dy + face.dy, posZ + other.dz + face.dz,
+					multifaceDirections[other.opposite]},
+			}
+			for _, candidate := range candidates {
+				current := world.BlockAt(candidate.x, candidate.y, candidate.z)
+				if !isPlaceableState(current, true) {
+					continue
+				}
+				if placeAt(candidate.x, candidate.y, candidate.z, candidate.dir, current) {
+					return
+				}
+			}
+		}
+	}
+	placeGrowth := func(posX, posY, posZ int, current SurfaceBlock, dirs []multifaceDirection) bool {
+		for _, dir := range dirs {
+			neighbor := world.BlockAt(posX+dir.dx, posY+dir.dy, posZ+dir.dz)
+			if _, ok := configuration.canBePlacedOn[neighbor.Name]; !ok {
+				continue
+			}
+			if !placeAt(posX, posY, posZ, dir, current) {
+				// 官方 eyp.a 在邻居可放但 getStateForPlacement 返回 null 时
+				// 立即返回 false，不再尝试后续方向。
+				return false
+			}
+			placed := world.BlockAt(posX, posY, posZ)
+			if random.nextFloat() < configuration.chanceOfSpreading {
+				spread(posX, posY, posZ, placed, dir)
+			}
+			return true
+		}
+		return false
+	}
+	state := world.BlockAt(x, y, z)
+	if !isPlaceableState(state, false) {
+		return
+	}
+	shuffled := shuffleMultifaceDirections(baseDirs, random)
+	if placeGrowth(x, y, z, state, shuffled) {
+		return
+	}
+	searchRange := configuration.searchRange
+	if searchRange <= 0 {
+		searchRange = 10
+	}
+	_ = searchRange
+	for _, dir := range shuffled {
+		// 原版 eyp 的 MutableBlockPos.a(BlockPos, Direction) 是
+		// setWithOffset（每次重置为 origin + dir），不是 move 累加；因此
+		// search_range 内每轮检查的是同一个 pos+dir。placeGrowthIfPossible
+		// 失败时不修改世界也不消耗随机数，重复 20 次没有可观察差异，这里
+		// 只检查一次，避免错误地向外延伸 20 格（会多生成大量 glow_lichen）。
+		px, py, pz := x+dir.dx, y+dir.dy, z+dir.dz
+		filtered := make([]multifaceDirection, 0, len(baseDirs))
+		for _, candidate := range baseDirs {
+			if candidate.name != multifaceDirections[dir.opposite].name {
+				filtered = append(filtered, candidate)
+			}
+		}
+		dirs := shuffleMultifaceDirections(filtered, random)
+		current := world.BlockAt(px, py, pz)
+		if !isPlaceableState(current, true) {
+			continue
+		}
+		if placeGrowth(px, py, pz, current, dirs) {
+			return
+		}
+	}
 }
 
 func (r *Router) placeKelp(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
-	// KelpFeature.place：先看 origin 是否为水；不是水时不消耗随机数。
-	// 是水才采样 1..10，并循环 offset=0..height（含 height）。条件要求当前格
-	// 和上方格都是水；offset==height 放 age 20..23 的海带顶，否则 kelp_plant。
-	// 水柱中途结束则把上一格改成海带顶。origin 已由 heightmap placement 计算，
-	// 不能再从区块高度图重算，否则会忽略地物自身的起点。
-	posY := y
-	if !chunk.InRange(x, posY, z) || chunk.BlockAt(x, posY, z).Name != "minecraft:water" {
+	r.placeKelpInWorld(chunk, r.newFeatureWorld(chunk), random, x, y, z)
+}
+
+// placeKelpInWorld 按反编译 KelpFeature（eyl）实现：
+//   - 重新用 OCEAN_FLOOR 高度图计算海底上方位置（忽略 heightmap 修饰器传入的 y）；
+//   - 原点必须是 water 方块；否则不消耗后续随机数；
+//   - 采样 height = 1 + nextInt(10)；循环 offset=0..height：
+//       * 当前与上方都是水且 KELP_PLANT.canSurvive 时，offset==height 放
+//         age=20+nextInt(4) 的海带头，否则放 kelp_plant；
+//       * 失败且 offset>0 时，尝试把上一格改成海带头（需 canSurvive 且下方
+//         不是海带头），然后结束；
+//   - 全部在 3×3 WorldGenRegion 上读写，跨区块海带不再丢失或截断。
+func (r *Router) placeKelpInWorld(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, x, y, z int) {
+	_ = y
+	if world == nil {
+		world = r.newFeatureWorld(chunk)
+	}
+	posY := world.OceanFloorHeight(x, z) + 1
+	if world.BlockAt(x, posY, z).Name != "minecraft:water" {
 		return
 	}
-	height := random.nextIntBounded(10) + 1
+	height := 1 + random.nextIntBounded(10)
+	kelpBelowCanSurvive := func(py int) bool {
+		below := world.BlockAt(x, py-1, z)
+		if below.Name == "minecraft:magma_block" {
+			return false
+		}
+		if below.Name == "minecraft:kelp" || below.Name == "minecraft:kelp_plant" {
+			return true
+		}
+		return solidRenderBlock(below)
+	}
 	for offset := 0; offset <= height; offset++ {
-		current := chunk.BlockAt(x, posY, z)
-		above := chunk.BlockAt(x, posY+1, z)
-		if chunk.InRange(x, posY, z) && current.Name == "minecraft:water" && above.Name == "minecraft:water" {
+		current := world.BlockAt(x, posY, z)
+		above := world.BlockAt(x, posY+1, z)
+		if current.Name == "minecraft:water" && above.Name == "minecraft:water" && kelpBelowCanSurvive(posY) {
 			if offset == height {
-				chunk.SetBlock(x, posY, z, SurfaceBlock{Name: "minecraft:kelp", Properties: map[string]string{"age": fmt.Sprintf("%d", 20+random.nextIntBounded(4))}})
+				world.SetBlock(x, posY, z, SurfaceBlock{
+					Name:       "minecraft:kelp",
+					Properties: map[string]string{"age": fmt.Sprintf("%d", 20+random.nextIntBounded(4))},
+				})
 			} else {
-				chunk.SetBlock(x, posY, z, SurfaceBlock{Name: "minecraft:kelp_plant"})
+				world.SetBlock(x, posY, z, SurfaceBlock{Name: "minecraft:kelp_plant"})
 			}
 		} else if offset > 0 {
-			chunk.SetBlock(x, posY-1, z, SurfaceBlock{Name: "minecraft:kelp", Properties: map[string]string{"age": fmt.Sprintf("%d", 20+random.nextIntBounded(4))}})
+			prevY := posY - 1
+			if !kelpBelowCanSurvive(prevY) || world.BlockAt(x, prevY-1, z).Name == "minecraft:kelp" {
+				break
+			}
+			world.SetBlock(x, prevY, z, SurfaceBlock{
+				Name:       "minecraft:kelp",
+				Properties: map[string]string{"age": fmt.Sprintf("%d", 20+random.nextIntBounded(4))},
+			})
 			break
 		}
 		posY++
 	}
 }
+
 func (r *Router) placeBamboo(chunk *GeneratedChunk, random *legacyRandom, configuration bambooConfiguration, x, y, z int) {
 	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {
 		return
@@ -1137,6 +1319,17 @@ func (r *Router) placeBamboo(chunk *GeneratedChunk, random *legacyRandom, config
 }
 
 func (r *Router) placeDisk(chunk *GeneratedChunk, random *legacyRandom, configuration diskConfiguration, x, y, z int) {
+	r.placeDiskInWorld(chunk, r.newFeatureWorld(chunk), random, configuration, x, y, z)
+}
+
+// placeDiskInWorld 按反编译 DiskFeature（exp）实现：在 3×3 WorldGenRegion
+// 范围内按 x 外层、z 内层遍历列，每一列从 top 到 bottom 逐格检查 target；
+// 命中就替换，未命中只重置“连续命中”状态，并不能像旧实现那样 break。
+// 旧实现还只读写源区块，导致跨区块的圆盘边缘丢失（disk_sand 约 500 块残差）。
+func (r *Router) placeDiskInWorld(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration diskConfiguration, x, y, z int) {
+	if world == nil {
+		world = r.newFeatureWorld(chunk)
+	}
 	radius := configuration.radius.sample(random)
 	top := y + configuration.halfHeight
 	bottom := y - configuration.halfHeight - 1
@@ -1145,31 +1338,22 @@ func (r *Router) placeDisk(chunk *GeneratedChunk, random *legacyRandom, configur
 			if dx*dx+dz*dz > radius*radius {
 				continue
 			}
-			placed := false
 			for cursorY := top; cursorY > bottom; cursorY-- {
 				posX, posZ := x+dx, z+dz
-				if !chunk.InRange(posX, cursorY, posZ) {
+				if !world.InRange(posX, cursorY, posZ) {
 					continue
 				}
-				if !r.blockPredicateMatches(chunk, configuration.target, posX, cursorY, posZ) {
-					// DiskFeature 从顶向下填充连续的 target 层；一旦已经
-					// 放置过方块又遇到非 target，就停止该列，不能穿过石头
-					// 继续在更深的地层里生成圆盘。也不存在“在空气里再放
-					// 一层”的 vanilla 行为。
-					if placed {
-						break
-					}
+				if !r.blockPredicateMatchesAt(chunk, world, configuration.target, posX, cursorY, posZ) {
 					continue
 				}
 				state := configuration.fallback.sample(random)
 				for _, rule := range configuration.rules {
-					if r.blockPredicateMatches(chunk, rule.predicate, posX+rule.offsetX, cursorY+rule.offsetY, posZ+rule.offsetZ) {
+					if r.blockPredicateMatchesAt(chunk, world, rule.predicate, posX+rule.offsetX, cursorY+rule.offsetY, posZ+rule.offsetZ) {
 						state = rule.state.sample(random)
 						break
 					}
 				}
-				chunk.SetBlock(posX, cursorY, posZ, state)
-				placed = true
+				world.SetBlock(posX, cursorY, posZ, state)
 			}
 		}
 	}
