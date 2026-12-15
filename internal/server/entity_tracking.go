@@ -830,7 +830,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 			if !built {
 				p1 = s.arrowAddEntityPacket(a)
-				if metadata := arrowMetadataPackets(a); len(metadata) > 0 {
+				if metadata := s.arrowMetadataPackets(a); len(metadata) > 0 {
 					p2 = metadata[0]
 				}
 				built = true

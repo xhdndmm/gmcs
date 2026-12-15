@@ -3502,7 +3502,7 @@ func (s *Server) tickMobs(players []*session) {
 				m.Baby = false
 				ageUps = append(ageUps, pendingPacket{
 					dim:    m.Dim,
-					packet: protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, false),
+					packet: protocol.EncodeEntityMetadataBool(m.ID, mobBabyMetadataIndex(m.Kind), false),
 					x:      m.X, z: m.Z,
 				})
 				if m.Kind == mobTurtle {
@@ -5353,7 +5353,7 @@ func (s *Server) tickMobs(players []*session) {
 		x, z, dim := child.X, child.Z, child.Dim
 		s.entityMu.Unlock()
 		if bornBaby {
-			packet := protocol.EncodeEntityMetadataBool(child.ID, protocol.EntityMetadataAgeableBabyIndex, true)
+			packet := protocol.EncodeEntityMetadataBool(child.ID, mobBabyMetadataIndex(child.Kind), true)
 			s.broadcastToNearby(dim, packet, x, z, players)
 		}
 		s.spawnXPOrbs(birth.dim, birth.x, birth.y+0.5, birth.z, 1+int32(s.nextInt(7)))

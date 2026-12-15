@@ -189,7 +189,7 @@ func (s *Server) spawnProjectile(dim world.Dimension, x, y, z, vx, vy, vz float6
 	// 包体必须在同一把锁内构造：tickArrows 会在锁内推进 X/Y/Z/Vel，
 	// 解锁后再读 arrow 字段会与后台 tick 形成数据竞争。
 	add := s.arrowAddEntityPacket(arrow)
-	metadata := arrowMetadataPackets(arrow)
+	metadata := s.arrowMetadataPackets(arrow)
 	s.entityMu.Unlock()
 
 	for _, player := range targets {
@@ -216,9 +216,46 @@ func (s *Server) arrowAddEntityPacket(a *arrowEntity) []byte {
 		a.X, a.Y, a.Z, a.VelX, a.VelY, a.VelZ, 0, 0)
 }
 
-// arrowMetadataPackets 返回投射物需要的初始元数据（喷溅/滞留药水的物品）。
-func arrowMetadataPackets(a *arrowEntity) [][]byte {
+// throwableItemStackTypeID 报告该实体类型的元数据索引 8 是否为
+// DATA_ITEM_STACK（item_stack）：1.21.11 的 ThrowableItemProjectile 家族
+// （喷溅/滞留药水、雪球、鸡蛋、末影珍珠、附魔之瓶）与烟花火箭
+// （官方客户端 jar 反射导出）。
+func (s *Server) throwableItemStackTypeID(typeID int32) bool {
+	return typeID != 0 && (typeID == s.splashPotionTypeID ||
+		typeID == s.lingeringPotionTypeID ||
+		typeID == s.snowballTypeID ||
+		typeID == s.eggTypeID ||
+		typeID == s.experienceBottleTypeID ||
+		typeID == s.enderPearlTypeID ||
+		typeID == s.fireworkRocketTypeID)
+}
+
+// arrowMetadataPackets 返回投射物需要的初始元数据（携带物品的投射物）。
+//
+// 1.21.11 各投射物实体类型的索引 8 语义不同（官方客户端 jar 反射导出）：
+//   - ThrowableItemProjectile 家族与烟花火箭：索引 8 = DATA_ITEM_STACK
+//     （item_stack）；
+//   - AbstractArrow 家族（箭/光灵箭/三叉戟）：索引 8 = ID_FLAGS（Byte），
+//     向它发送 item_stack 会让真实客户端报网络协议错误断线（与 issue 52/57
+//     同类问题）。三叉戟的附魔信息由投掷方补发 ID_LOYALTY(11)/ID_FOIL(12)；
+//   - SpectralArrow 没有自己的同步字段，无需元数据。
+//
+// 因此只对索引 8 确实是 item_stack 的类型白名单发送；未知类型不发送，
+// 宁可少一个物品显示也不能让客户端断线。
+func (s *Server) arrowMetadataPackets(a *arrowEntity) [][]byte {
 	if a.ItemID == 0 {
+		return nil
+	}
+	if a.TypeID != 0 && a.TypeID == s.tridentTypeID {
+		// 三叉戟：索引 8 是 ID_FLAGS；loyalty/foil 由调用方在读取附魔后补发。
+		return nil
+	}
+	if a.Spectral {
+		// 光灵箭：原版 SpectralArrow 没有自有元数据；发光由命中后
+		// 目标的共享 flags（bit6）驱动。
+		return nil
+	}
+	if !s.throwableItemStackTypeID(a.TypeID) {
 		return nil
 	}
 	stack := item.Stack{ItemID: a.ItemID, Count: 1, PotionID: a.PotionID}
