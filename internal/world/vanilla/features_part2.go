@@ -253,7 +253,7 @@ func parsePatchConfiguration(raw json.RawMessage) (*patchConfiguration, error) {
 	var encoded struct {
 		Tries    int             `json:"tries"`
 		XZSpread int             `json:"xz_spread"`
-		YZSpread int             `json:"yz_spread"`
+		YZSpread int             `json:"y_spread"`
 		Feature  json.RawMessage `json:"feature"`
 	}
 
@@ -776,8 +776,11 @@ func parseTreeConfiguration(raw json.RawMessage) (*treeConfiguration, error) {
 	branchSecond, _ := parseOptionalIntProvider(encoded.TrunkPlacer.BranchSecondStart, 0)
 	branchEnd, _ := parseOptionalIntProvider(encoded.TrunkPlacer.BranchEndTop, 0)
 	bendLength, _ := parseOptionalIntProvider(encoded.TrunkPlacer.BendLength, 0)
-	if trunkType == "minecraft:cherry_trunk_placer" && branchSecond.kind == "" {
+	if trunkType == "minecraft:cherry_trunk_placer" && len(encoded.TrunkPlacer.BranchSecondStart) == 0 {
 		// 原版 CherryTrunkPlacer 的第二分支起点 = UniformInt.of(min, max-1)。
+		// 旧实现误判 branchSecond.kind == ""：parseOptionalIntProvider 对缺省字段
+		// 返回 kind=constant 而非空串，导致永远不派生，第二分支起点恒为 0 且
+		// 少消耗一次随机数，樱桃树枝干与树冠大面积错位。
 		branchSecond = branchStart
 		if branchSecond.kind == "minecraft:uniform" && branchSecond.maximum > branchSecond.minimum {
 			branchSecond.maximum--
@@ -906,6 +909,11 @@ func parseIntProvider(raw json.RawMessage) (intProvider, error) {
 	}
 	if err := json.Unmarshal(raw, &encoded); err != nil {
 		return intProvider{}, err
+	}
+	if encoded.Type == "" && strings.Contains(string(raw), `"min_inclusive"`) && strings.Contains(string(raw), `"max_inclusive"`) {
+		// 原版 UniformInt（ccn）codec 直接编码 min_inclusive/max_inclusive，
+		// 不带 type（如 CherryTrunkPlacer 的 branch_start_offset_from_top）。
+		encoded.Type = "minecraft:uniform"
 	}
 	switch qualify(encoded.Type) {
 	case "minecraft:uniform":

@@ -653,3 +653,44 @@ placement 起点本身命中 target 时（典型为 `lake_lava_underground` 的
 
 新增 `TestEnvironmentScanChecksInitialPosition` 回归测试，覆盖起点即命中
 target 时不得先移动。
+
+## 17. 2026-12-15 4096×4096 大范围残差批量修复（第一阶段）
+
+用户提供的 4096×4096 全量参考差分（`832ebac2` 时 45,016,122 块）暴露了
+8×8 海洋窗口无法覆盖的大量内陆/洞穴/森林残差。本阶段按差分占比优先修复：
+
+1. **EnvironmentScanPlacement 起点检查**：见 §16，修复地下湖泊导致的大片
+   多余 cave_air/lava。
+2. **RandomPatchFeature / FlowerFeature 的 `y_spread` 字段**：1.21.11 JSON
+   使用 `y_spread`，旧解析器读取 `yz_spread`，导致所有 patch 的 y 偏移恒为 0；
+   修复后隔离 patch_grass 对拍 2,708→0，局部窗口短草/高草/灌木差异基本清零。
+3. **NoiseThresholdCountPlacement 噪声因子**：反编译 `fer` 确认固定除以
+   `200.0`，旧实现误用 `80.0`。
+4. **LargeDripstoneFeature**：
+   - 半径上限 clamps 分支写反，高洞穴会产生 30+ 格半径巨柱；改为
+     `clamp(interiorHeight*ratio, min, max)` 后单区块差异 12,015→511；
+   - `continue block1` 语义修正为跳过当前 dx 的全部 dz 列；
+   - 空气/水判定排除岩浆、WORLD_SURFACE 高度 +1、Mth.cos/sin 查表及 int 截断；
+   - 隔离 `large_dripstone` 单区块残差归零。
+5. **OreVeinifier 铁矿脉方块**：反编译 `eva` 确认铁矿脉固定生成
+   `deepslate_iron_ore`（铁脉 y∈[-60,-8] 全在深板岩区），旧实现误写
+   `iron_ore`；修复后局部区块差异 32→13。
+6. **树木复叶**：
+   - `placeTreeLeavesRow` 传入 shouldSkipLocation 的坐标改为绝对值（双格树干
+     取距 2×2 最近的 abs/min），修复 BlobFoliage 三角随机跳过错误；
+   - 置叶谓词改用 `#minecraft:replaceable_by_trees`，且跳过已有
+     `persistent=false` 树叶（对应 `fbo.a`）；
+   - CherryTrunkPlacer 的 UniformInt 无 type 解析（`branch_start_offset_from_top`），
+     修复第二分支起点恒 0 且少消耗一次随机数；CherryFoliagePlacer 补齐
+     y=-1/-2 行与 hanging leaves，修复 skip 的 y==-1 宽底孔洞判断。
+   - 隔离 `trees_cherry` 残差 2,549→1,717，仍有部分树冠/树枝差异待查。
+
+验证：`go build ./...`、目标测试（FeatureFamilyGolden 已更新 golden、
+EnvironmentScan、MonsterRoom）通过；D 盘 4096 参考在收尾时断开，尚未重跑
+完整 4096×4096 统计。已知局部窗口 r.6.0（chunks 200..207,0..7）在本地
+生成 full 参考下 20,517→17,095，其中仍含 trial_chambers/sculk/dripstone
+cluster/cherry 等大量待处理差异。
+
+说明：本阶段发现的 27/4 区块 `grass_block→dirt` 经对照确认是参考世界生成后
+草方块随机 tick 扩散/雕刻器暴露表层造成的 tick 产物，不是地表生成顺序错误
+（交换 carve/surface 顺序会引入 461 个反例）。

@@ -249,7 +249,13 @@ func (r *Router) setTreeDirt(chunk *GeneratedChunk, world *featureWorld, x, y, z
 // treeLeafCanReplace 是 FoliagePlacer 的置叶谓词：只允许空气或树叶，
 // 不能像树干/树根那样替换草、花、水等 replaceable_by_trees 方块。
 func treeLeafCanReplace(block SurfaceBlock) bool {
-	return block.IsAir() || isLeafBlock(block.Name)
+	// 原版 FoliagePlacer.placeLeavesRow → fbo.a：
+	// 1) 若已有方块带 persistent=false（自然树叶），直接跳过，不覆盖；
+	// 2) 否则要求 isAir() 或属于 #minecraft:replaceable_by_trees（含草/藤等）。
+	if block.Properties["persistent"] == "false" {
+		return false
+	}
+	return treeReplaceableByTrees(block)
 }
 
 // treeReplaceableByTrees 对应原版 BlockTags.REPLACEABLE_BY_TREES；
@@ -433,7 +439,12 @@ func (r *Router) placeTreeLeavesRow(chunk *GeneratedChunk, world *featureWorld, 
 	}
 	for dx := -radius; dx <= radius+extra; dx++ {
 		for dz := -radius; dz <= radius+extra; dz++ {
-			signedX, signedZ := dx, dz
+			// 原版 FoliagePlacer.placeLeavesRow → shouldSkipLocation 传入的
+			// 是绝对值坐标：普通树 abs(dx)/abs(dz)，双格树干取距离 2×2
+			// 树干最近距离 min(abs(dx), abs(dx-1))。旧实现普通树干不取
+			// abs，导致 BlobFoliagePlacer 只对 (+,+) 角点做随机跳过，其余
+			// 三角全部保留，树叶形状与官方系统性不一致。
+			signedX, signedZ := absInt(dx), absInt(dz)
 			if attachment.doubleTrunk {
 				signedX = minInt(absInt(dx), absInt(dx-1))
 				signedZ = minInt(absInt(dz), absInt(dz-1))
@@ -622,8 +633,10 @@ func (r *Router) placeBendingTree(chunk *GeneratedChunk, world *featureWorld, ra
 func (r *Router) placeCherryTree(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, x, y, z int) {
 	height := configuration.baseHeight + random.nextIntBounded(configuration.heightRandA+1) + random.nextIntBounded(configuration.heightRandB+1)
 	foliageHeight := configuration.foliageHeight
+	if configuration.foliageHeightRandom.kind != "" {
+		foliageHeight = configuration.foliageHeightRandom.sample(random)
+	}
 	radius := configuration.foliageRadius.sample(random)
-	offset := configuration.foliageOffset.sample(random)
 	firstStart := maxInt(0, height-1+configuration.branchStartProvider.sample(random))
 	secondStart := maxInt(0, height-1+configuration.branchSecondStartProvider.sample(random))
 	if secondStart >= firstStart {
@@ -656,7 +669,6 @@ func (r *Router) placeCherryTree(chunk *GeneratedChunk, world *featureWorld, ran
 	}
 	leaves := make([]featurePosition, 0, 96)
 	for _, attachment := range attachments {
-		attachment.y += offset
 		r.placeCherryFoliage(chunk, world, random, configuration, attachment, foliageHeight, radius, &leaves)
 	}
 	r.applyTreeDecorators(chunk, world, random, configuration, x, y, z, height, leaves)
@@ -757,30 +769,97 @@ func (r *Router) placeRandomSpreadFoliage(chunk *GeneratedChunk, world *featureW
 }
 
 func (r *Router) placeCherryFoliage(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, attachment treeAttachment, foliageHeight, radius int, leaves *[]featurePosition) {
-	baseY := attachment.y
-	rowRadius := radius + attachment.radiusOffset - 1
-	if rowRadius < 0 {
-		rowRadius = 0
+	// CherryFoliagePlacer.createFoliage（fbl）：
+	// public FoliagePlacer.createFoliage 先采样 offset（在树干之后、每个
+	// attachment 各采样一次），pos = attachment.pos().above(offset)；
+	// 再按 radius+attachment.radiusOffset-1 的基准半径放置：
+	//   y=foliageHeight-3, foliageHeight-4, foliageHeight-5..0（相对 pos.y）
+	// 以及两层带垂挂叶（hanging leaves）的 y=-1/-2 行。
+	offset := configuration.foliageOffset.sample(random)
+	baseX, baseY, baseZ := attachment.x, attachment.y+offset, attachment.z
+	rowBaseRadius := radius + attachment.radiusOffset - 1
+	leafSet := make(map[[3]int]struct{}, len(*leaves)+96)
+	for _, p := range *leaves {
+		leafSet[[3]int{p.x, p.y, p.z}] = struct{}{}
 	}
-	if foliageHeight <= 0 {
-		foliageHeight = 1
-	}
-	skip := func(dx, dz int) bool {
-		if dx == radius || dz == radius {
-			if random.nextFloat() < configuration.cherryWideBottom {
+	placeRow := func(rowRadius, relY int) {
+		before := len(*leaves)
+		skip := func(dx, dz int) bool {
+			if relY == -1 && (absInt(dx) == rowRadius || absInt(dz) == rowRadius) &&
+				random.nextFloat() < configuration.cherryWideBottom {
 				return true
 			}
+			corner := absInt(dx) == rowRadius && absInt(dz) == rowRadius
+			if rowRadius > 2 {
+				return corner || absInt(dx)+absInt(dz) > rowRadius*2-2 &&
+					random.nextFloat() < configuration.cherryCorner
+			}
+			return corner && random.nextFloat() < configuration.cherryCorner
 		}
-		corner := absInt(dx) == rowRadius && absInt(dz) == rowRadius
-		if rowRadius > 2 {
-			return corner || absInt(dx)+absInt(dz) > rowRadius*2-2 && random.nextFloat() < configuration.cherryCorner
+		r.placeTreeLeavesRow(chunk, world, random, configuration, attachment,
+			baseX, baseY+relY, baseZ, rowRadius, leaves, skip)
+		for _, p := range (*leaves)[before:] {
+			leafSet[[3]int{p.x, p.y, p.z}] = struct{}{}
 		}
-		return corner && random.nextFloat() < configuration.cherryCorner
 	}
-	r.placeTreeLeavesRow(chunk, world, random, configuration, attachment, attachment.x, baseY+foliageHeight-3, attachment.z, rowRadius-2, leaves, nil)
-	r.placeTreeLeavesRow(chunk, world, random, configuration, attachment, attachment.x, baseY+foliageHeight-4, attachment.z, rowRadius-1, leaves, nil)
-	for dy := foliageHeight - 5; dy >= 0; dy-- {
-		r.placeTreeLeavesRow(chunk, world, random, configuration, attachment, attachment.x, baseY+dy, attachment.z, rowRadius, leaves, skip)
+	placeHangingRow := func(rowRadius, relY int) {
+		placeRow(rowRadius, relY)
+		extra := 0
+		if attachment.doubleTrunk {
+			extra = 1
+		}
+		// FoliagePlacer.placeLeavesRowWithHangingLeavesBelow
+		// Direction.Plane.HORIZONTAL: north,east,south,west。
+		dirs := [4][2]int{{0, -1}, {1, 0}, {0, 1}, {-1, 0}}
+		anchorX, anchorY, anchorZ := baseX, baseY-1, baseZ
+		for i, dir := range dirs {
+			clockwise := dirs[(i+1)%4]
+			sideRadius := rowRadius
+			if clockwise[0] > 0 || clockwise[1] > 0 { // AxisDirection.POSITIVE
+				sideRadius = rowRadius + extra
+			}
+			cx, cy, cz := baseX, baseY+relY-1, baseZ
+			cx += clockwise[0] * sideRadius
+			cz += clockwise[1] * sideRadius
+			cx += dir[0] * (-rowRadius)
+			cz += dir[1] * (-rowRadius)
+			for n := -rowRadius; n < rowRadius+extra; n++ {
+				_, hasLeafAbove := leafSet[[3]int{cx, cy + 1, cz}]
+				if hasLeafAbove {
+					placeHanging := func(hx, hy, hz int, chance float32) {
+						if absInt(hx-anchorX)+absInt(hy-anchorY)+absInt(hz-anchorZ) >= 7 {
+							return
+						}
+						if random.nextFloat() > chance {
+							return
+						}
+						if hy < chunk.MinY || hy >= chunk.MinY+chunk.Height {
+							return
+						}
+						target := chunk.BlockAt(hx, hy, hz)
+						if world != nil {
+							target = world.BlockAt(hx, hy, hz)
+						}
+						if !treeLeafCanReplace(target) {
+							return
+						}
+						chunk.SetBlock(hx, hy, hz, configuration.leaves)
+						*leaves = append(*leaves, featurePosition{x: hx, y: hy, z: hz})
+						leafSet[[3]int{hx, hy, hz}] = struct{}{}
+					}
+					placeHanging(cx, cy, cz, configuration.cherryHanging)
+					placeHanging(cx, cy-1, cz, configuration.cherryHangingExt)
+				}
+				cx += dir[0]
+				cz += dir[1]
+			}
+		}
 	}
-	_ = baseY
+	placeRow(rowBaseRadius-2, foliageHeight-3)
+	placeRow(rowBaseRadius-1, foliageHeight-4)
+	for relY := foliageHeight - 5; relY >= 0; relY-- {
+		placeRow(rowBaseRadius, relY)
+	}
+	placeHangingRow(rowBaseRadius, -1)
+	placeHangingRow(rowBaseRadius-1, -2)
 }

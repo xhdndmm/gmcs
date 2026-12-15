@@ -675,8 +675,8 @@ func noiseBasedCount(x, y, z int, modifier placementModifier) int {
 }
 
 func noiseThresholdCount(x, z int, modifier placementModifier) int {
-	// NoiseThresholdCountPlacement 同样使用 BIOME_INFO_NOISE，噪声因子固定为 80。
-	value := biomeInfoNoise.Value(float64(x)/80, float64(z)/80, false)
+	// NoiseThresholdCountPlacement（fer）使用 BIOME_INFO_NOISE，坐标除以固定因子 200。
+	value := biomeInfoNoise.Value(float64(x)/200, float64(z)/200, false)
 	if value < modifier.noiseLevel {
 		return modifier.belowNoise
 	}

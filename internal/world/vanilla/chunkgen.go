@@ -561,7 +561,7 @@ func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bo
 		ore, raw, shell = "minecraft:copper_ore", "minecraft:raw_copper_block", "minecraft:granite"
 	} else {
 		minimum, maximum = -60, -8
-		ore, raw, shell = "minecraft:iron_ore", "minecraft:raw_iron_block", "minecraft:tuff"
+		ore, raw, shell = "minecraft:deepslate_iron_ore", "minecraft:raw_iron_block", "minecraft:tuff"
 	}
 	if y < minimum || y > maximum {
 		return SurfaceBlock{}, false
