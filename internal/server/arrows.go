@@ -104,6 +104,19 @@ type arrowEntity struct {
 	ItemStack item.Stack
 	// Returning 表示该投射物正在执行忠诚返回，跳过普通碰撞。
 	Returning bool
+	// Yaw/Pitch 是投射物的旋转（官方 Projectile.shoot 公式：由初速度推导，
+	// yaw = atan2(vx, vz)、pitch = atan2(vy, 水平速度)，度）。原版服务端只在
+	// shoot 时设置一次并在 Add Entity / Entity Position Sync 中沿用，客户端
+	// 用它驱动箭矢模型朝向；发 0 会让真实客户端看到姿态错误的箭。
+	Yaw   float32
+	Pitch float32
+	// Stuck 表示箭矢/三叉戟已插进方块（原版 inGround）：停止移动，等待
+	// 玩家拾取或 StuckTicks 达到 1200 后静默消失（不生成掉落物）。
+	// StuckBlock 是命中时插住的方块：箭的中心点通常停在方块边界外侧，
+	// 沿命中速度方向偏移后才是被插入的方块。
+	Stuck      bool
+	StuckTicks int
+	StuckBlock [3]int
 
 	// Fishing 标记钓鱼浮标；FishingInWater 表示浮标已落入水体并开始等待。
 	// FishingWait 是下一次咬钩的倒计时，FishingBite 是咬钩窗口剩余 tick，
@@ -163,6 +176,7 @@ func (s *Server) spawnProjectile(dim world.Dimension, x, y, z, vx, vy, vz float6
 			typeID = s.spectralArrowTypeID
 		}
 	}
+	yaw, pitch := projectileRotFromVelocity(vx, vy, vz)
 	arrow := &arrowEntity{
 		ID:         s.entityIDs.Add(1),
 		UUID:       newEntityUUID(),
@@ -182,6 +196,8 @@ func (s *Server) spawnProjectile(dim world.Dimension, x, y, z, vx, vy, vz float6
 		Spectral:   typeID != 0 && typeID == s.spectralArrowTypeID,
 		ItemID:     itemID,
 		DamageName: damageName,
+		Yaw:        yaw,
+		Pitch:      pitch,
 	}
 	s.entityMu.Lock()
 	s.arrows[arrow.ID] = arrow
@@ -210,10 +226,41 @@ func (s *Server) arrowTypeIDFor(a *arrowEntity) int32 {
 	return s.arrowTypeID
 }
 
+// projectileRotFromVelocity 按官方 Projectile.shoot 的旋转公式从初速度推导
+// 朝向（客户端 jar/server jar 字节码核对）：yaw = atan2(vx, vz)、
+// pitch = atan2(vy, 水平速度)，单位度。原版在 shoot 时设置一次并在 Add
+// Entity 与 Entity Position Sync 中沿用。
+func projectileRotFromVelocity(vx, vy, vz float64) (float32, float32) {
+	horizontal := math.Sqrt(vx*vx + vz*vz)
+	yaw := math.Atan2(vx, vz) * 180 / math.Pi
+	pitch := math.Atan2(vy, horizontal) * 180 / math.Pi
+	return float32(yaw), float32(pitch)
+}
+
+// sticksInGround 报告该投射物命中方块后是否插地（原版 AbstractArrow 家族
+// 的 inGround 行为）：箭/光灵箭/三叉戟插地等待拾取；烟花/雪球/鸡蛋/药水/
+// 火球/风弹等投射物命中即消失，浮标挂在方块上（独立路径）。spawnArrow 与
+// 骷髅类箭矢 TypeID 为 0（由 arrowTypeIDFor 解析为箭）。
+func (s *Server) sticksInGround(a *arrowEntity) bool {
+	return a.TypeID == 0 || a.TypeID == s.arrowTypeID ||
+		a.TypeID == s.spectralArrowTypeID || a.TypeID == s.tridentTypeID
+}
+
+// arrowGroundPickup 是插地箭矢被玩家拾取的锁外结算单元。
+type arrowGroundPickup struct {
+	player   *session
+	arrowID  int32
+	dim      world.Dimension
+	x, y, z  float64
+	potionID int32
+	itemID   int32
+	stack    item.Stack
+}
+
 // arrowAddEntityPacket 编码投射物的 Add Entity 包。
 func (s *Server) arrowAddEntityPacket(a *arrowEntity) []byte {
 	return protocol.EncodeAddEntity(a.ID, a.UUID, s.arrowTypeIDFor(a),
-		a.X, a.Y, a.Z, a.VelX, a.VelY, a.VelZ, 0, 0)
+		a.X, a.Y, a.Z, a.VelX, a.VelY, a.VelZ, a.Yaw, a.Pitch)
 }
 
 // throwableItemStackTypeID 报告该实体类型的元数据索引 8 是否为
@@ -249,6 +296,12 @@ func (s *Server) throwableItemStackTypeID(typeID int32) bool {
 // 发送，宁可少一个物品显示也不能让客户端断线。
 func (s *Server) arrowMetadataPackets(a *arrowEntity) [][]byte {
 	var packets [][]byte
+	if a.Stuck {
+		// 插地箭矢：迟到跟踪的玩家需要 IN_GROUND（索引 10），否则客户端
+		// 会把插着的箭渲染成飞行状态。
+		packets = append(packets, protocol.EncodeEntityMetadataBool(
+			a.ID, protocol.EntityMetadataArrowInGroundIndex, true))
+	}
 	if a.PotionID > 0 && (a.TypeID == 0 || a.TypeID == s.arrowTypeID) {
 		if color := registry.PotionColor(a.PotionID - 1); color != 0 {
 			packets = append(packets, protocol.EncodeEntityMetadataVarInt(
@@ -526,6 +579,7 @@ func (s *Server) tickArrows(players []*session) {
 		experienceBottleBreaks []experienceBottleBreak
 		tntArrowIgnites        []tntArrowIgnite
 		targetHits             []targetBlockHit
+		groundPickups          []arrowGroundPickup
 		vibrations             []vibrationEvent
 		// zombieReinforcements 是箭矢命中僵尸家族时排队的增援请求；
 		// entityMu 解锁后由 spawnZombieReinforcements 生成（与近战路径同机制）。
@@ -559,7 +613,7 @@ func (s *Server) tickArrows(players []*session) {
 			moves = append(moves, arrowMove{
 				dim: a.Dim,
 				packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z,
-					a.VelX, a.VelY, a.VelZ, 0, 0, true),
+					a.VelX, a.VelY, a.VelZ, a.Yaw, a.Pitch, true),
 				x: a.X, z: a.Z,
 			})
 			continue
@@ -599,10 +653,56 @@ func (s *Server) tickArrows(players []*session) {
 			moves = append(moves, arrowMove{
 				dim: a.Dim,
 				packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z,
-					a.VelX, a.VelY, a.VelZ, 0, 0, true),
+					a.VelX, a.VelY, a.VelZ, a.Yaw, a.Pitch, true),
 				x: a.X, z: a.Z,
 			})
 			continue
+		}
+		// 插地箭矢（原版 inGround）：停止移动，等待玩家拾取或 1200 tick 后
+		// 静默消失（原版 tickDespawn discard，不生成掉落物）；插着的方块
+		// 变成空气时脱出并恢复下落。
+		if a.Stuck {
+			if w := s.worldFor(a.Dim); w != nil &&
+				w.BlockAtNoLoad(a.StuckBlock[0], a.StuckBlock[1], a.StuckBlock[2]) != 0 {
+				a.StuckTicks++
+				if a.StuckTicks >= arrowStuckDespawnTicks {
+					delete(s.arrows, id)
+					removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, silent: true})
+					continue
+				}
+				// 原版 Player.aiStep 的拾取范围：玩家碰撞盒 inflate(1.0, 0.5, 1.0)。
+				// 仅玩家射出的箭可拾取（OwnerID != 0 对应原版 Pickup.ALLOWED；
+				// 骷髅/溺尸箭为 DISALLOWED）。
+				if a.OwnerID != 0 {
+					picked := false
+					for _, player := range players {
+						if player.dimensionID() != a.Dim || player.isDead() {
+							continue
+						}
+						px, py, pz, _, _ := player.playerPosition()
+						if a.X < px-1.3 || a.X > px+1.3 || a.Z < pz-1.3 || a.Z > pz+1.3 ||
+							a.Y < py-0.5 || a.Y > py+2.3 {
+							continue
+						}
+						groundPickups = append(groundPickups, arrowGroundPickup{
+							player: player, arrowID: a.ID, dim: a.Dim,
+							x: a.X, y: a.Y, z: a.Z,
+							potionID: a.PotionID, itemID: a.ItemID, stack: a.ItemStack,
+						})
+						delete(s.arrows, id)
+						removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, silent: true})
+						picked = true
+						break
+					}
+					if picked {
+						continue
+					}
+				}
+				continue
+			}
+			// 方块已消失：脱出（速度已在命中时清零，恢复自由落体）。
+			a.Stuck = false
+			a.StuckTicks = 0
 		}
 		if a.AgeTicks > arrowLifetimeTicks {
 			delete(s.arrows, id)
@@ -692,7 +792,7 @@ func (s *Server) tickArrows(players []*session) {
 				moves = append(moves, arrowMove{
 					dim: a.Dim,
 					packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z,
-						a.VelX, a.VelY, a.VelZ, 0, 0, true),
+						a.VelX, a.VelY, a.VelZ, a.Yaw, a.Pitch, true),
 					x: a.X, z: a.Z,
 				})
 			}
@@ -941,9 +1041,43 @@ func (s *Server) tickArrows(players []*session) {
 			} else if hitBlock && !hitMob && !hitPlayer {
 				if a.Explode {
 					explosions = append(explosions, fireballExplosion{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
+				} else if s.sticksInGround(a) {
+					// 原版 inGround：箭矢/三叉戟停在命中点，等待拾取或超时
+					// 消失，而不是立即变成掉落物。IN_GROUND 元数据与终位在
+					// 下一帧经 moves 下发；后续跟踪经 arrowMetadataPackets
+					// 一并带上 IN_GROUND。
+					a.Stuck = true
+					a.StuckTicks = 0
+					// 记录被插入的方块：沿命中速度方向偏移半格（箭中心停在
+					// 方块边界外侧，顶面命中时 floor(中心) 是上方空气）。
+					speed := math.Sqrt(a.VelX*a.VelX + a.VelY*a.VelY + a.VelZ*a.VelZ)
+					if speed > 1e-9 {
+						a.StuckBlock = [3]int{
+							int(math.Floor(a.X + a.VelX/speed*0.2)),
+							int(math.Floor(a.Y + a.VelY/speed*0.2)),
+							int(math.Floor(a.Z + a.VelZ/speed*0.2)),
+						}
+					} else {
+						a.StuckBlock = [3]int{int(math.Floor(a.X)), int(math.Floor(a.Y)), int(math.Floor(a.Z))}
+					}
+					a.VelX, a.VelY, a.VelZ = 0, 0, 0
+					moves = append(moves, arrowMove{
+						dim: a.Dim,
+						packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z,
+							0, 0, 0, a.Yaw, a.Pitch, true),
+						x: a.X, z: a.Z,
+					}, arrowMove{
+						dim:    a.Dim,
+						packet: protocol.EncodeEntityMetadataBool(a.ID, protocol.EntityMetadataArrowInGroundIndex, true),
+						x:      a.X, z: a.Z,
+					})
 				} else if !a.NoDrop {
 					drops = append(drops, arrowDrop{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID, itemID: a.ItemID, stack: a.ItemStack})
 				}
+			}
+			if a.Stuck {
+				// 插地箭矢保留实体；本次命中的位置同步与元数据已入 moves。
+				continue
 			}
 			// 穿透箭在命中数未达到上限时继续飞行（生物与玩家共用命中集合）。
 			if !hitBlock && (hitMob || hitPlayer) && a.Piercing > 0 && a.Pierced < a.Piercing {
@@ -958,7 +1092,7 @@ func (s *Server) tickArrows(players []*session) {
 			moves = append(moves, arrowMove{
 				dim: a.Dim,
 				packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z,
-					a.VelX, a.VelY, a.VelZ, 0, 0, true),
+					a.VelX, a.VelY, a.VelZ, a.Yaw, a.Pitch, true),
 				x: a.X, z: a.Z,
 			})
 		}
@@ -1044,6 +1178,36 @@ func (s *Server) tickArrows(players []*session) {
 			stack.PotionID = drop.potionID
 		}
 		s.spawnItem(drop.dim, stack, drop.x, drop.y, drop.z, 0, 0.1, 0, itemPickupDelayPlayer)
+	}
+	for _, pickup := range groundPickups {
+		stack := pickup.stack
+		if stack.IsEmpty() {
+			if pickup.itemID != 0 {
+				stack = item.Stack{ItemID: pickup.itemID, Count: 1}
+			} else {
+				name := "minecraft:arrow"
+				if pickup.potionID > 0 {
+					name = "minecraft:tipped_arrow"
+				}
+				var err error
+				stack, err = item.FromName(name, 1)
+				if err != nil {
+					continue
+				}
+				stack.PotionID = pickup.potionID
+			}
+		}
+		remaining, changed := pickup.player.inventory.Add(stack)
+		for _, slot := range changed {
+			pickup.player.syncInventorySlot(slot)
+		}
+		if remaining > 0 {
+			left := stack
+			left.Count = remaining
+			s.spawnItem(pickup.dim, left, pickup.x, pickup.y, pickup.z, 0, 0.1, 0, itemPickupDelayPlayer)
+		}
+		s.broadcastToNearby(pickup.dim, protocol.EncodeCollect(pickup.arrowID, pickup.player.entityID, 1),
+			pickup.x, pickup.z, players)
 	}
 	for _, shatter := range shatters {
 		// F45：喷溅/滞留药水碎裂音效与水花粒子（原版 2002 世界事件的观感）。

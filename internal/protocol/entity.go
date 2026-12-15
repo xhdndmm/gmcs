@@ -385,6 +385,11 @@ const EntityMetadataArrowCountIndex = 12
 // 向索引 8 发送 item_stack 会让真实客户端报网络协议错误断线（issue 52/57 同类）。
 const EntityMetadataArrowEffectColorIndex = 11
 
+// EntityMetadataArrowInGroundIndex 是 AbstractArrow.IN_GROUND 的元数据索引
+// （10，Boolean）：箭矢/三叉戟命中方块后插在地上时为 true。原版插地的箭矢
+// 停止移动、可被玩家走进拾取，1200 tick 后静默消失（不生成掉落物）。
+const EntityMetadataArrowInGroundIndex = 10
+
 // ThrownTrident 的附魔同步字段（官方客户端 jar 反射导出）：Entity 0–7、
 // AbstractArrow 的 ID_FLAGS(8, Byte)/PIERCE_LEVEL(9, Byte)/IN_GROUND(10,
 // Boolean) 之后，ID_LOYALTY 是 11（Byte），ID_FOIL 是 12（Boolean）。

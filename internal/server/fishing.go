@@ -119,7 +119,7 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 		*moves = append(*moves, arrowMove{
 			dim: a.Dim,
 			packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z,
-				0, 0, 0, 0, 0, true),
+				0, 0, 0, a.Yaw, a.Pitch, true),
 			x: a.X, z: a.Z,
 		})
 		return
@@ -137,7 +137,7 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 		a.FishingHookedItem = id
 		a.X, a.Y, a.Z = item.X, item.Y+0.2, item.Z
 		s.pauseFishingForHookLocked(a)
-		*moves = append(*moves, arrowMove{dim: a.Dim, packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z, 0, 0, 0, 0, 0, true), x: a.X, z: a.Z})
+		*moves = append(*moves, arrowMove{dim: a.Dim, packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z, 0, 0, 0, a.Yaw, a.Pitch, true), x: a.X, z: a.Z})
 		return
 	}
 	for _, m := range s.mobs {
@@ -150,7 +150,7 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 		a.FishingHookedMob = m.ID
 		a.X, a.Y, a.Z = m.X, m.Y+0.8, m.Z
 		s.pauseFishingForHookLocked(a)
-		*moves = append(*moves, arrowMove{dim: a.Dim, packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z, 0, 0, 0, 0, 0, true), x: a.X, z: a.Z})
+		*moves = append(*moves, arrowMove{dim: a.Dim, packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z, 0, 0, 0, a.Yaw, a.Pitch, true), x: a.X, z: a.Z})
 		return
 	}
 	for _, target := range players {
@@ -164,7 +164,7 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 		a.FishingHookedPlayer = target.entityID
 		a.X, a.Y, a.Z = px, py+0.8, pz
 		s.pauseFishingForHookLocked(a)
-		*moves = append(*moves, arrowMove{dim: a.Dim, packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z, 0, 0, 0, 0, 0, true), x: a.X, z: a.Z})
+		*moves = append(*moves, arrowMove{dim: a.Dim, packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z, 0, 0, 0, a.Yaw, a.Pitch, true), x: a.X, z: a.Z})
 		return
 	}
 
@@ -287,7 +287,7 @@ func (s *Server) tickFishingBobberLocked(a *arrowEntity, players []*session,
 		*moves = append(*moves, arrowMove{
 			dim: a.Dim,
 			packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z,
-				a.VelX, a.VelY, a.VelZ, 0, 0, true),
+				a.VelX, a.VelY, a.VelZ, a.Yaw, a.Pitch, true),
 			x: a.X, z: a.Z,
 		})
 	}

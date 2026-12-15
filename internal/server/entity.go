@@ -126,6 +126,9 @@ const (
 	arrowDrag           = 0.99
 	arrowLifetimeTicks  = 200
 	arrowHitRadius      = 0.5
+	// arrowStuckDespawnTicks 是插地箭矢的消失时间（原版 AbstractArrow
+	// tickDespawn：life >= 1200 后 discard，不生成掉落物）。
+	arrowStuckDespawnTicks = 1200
 
 	// playerAttackDamage 是空手基础攻击伤害（原版 attack_damage 属性基础值 1）；
 	// 手持武器时由物品的 attack_damage 修饰符叠加（见 registry.ItemAttackDamage）。
