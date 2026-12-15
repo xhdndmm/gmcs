@@ -252,6 +252,14 @@ func (c *GeneratedChunk) setBlockIDInRange(x, y, z int, id uint16) {
 }
 
 // HeightAt 返回该列最高非空气方块的 y（全空气时为 MinY-1）。
+// SurfaceHeights 返回 WORLD_SURFACE_WG 高度数组（只读）。
+func (c *GeneratedChunk) SurfaceHeights() *[256]int {
+	if c == nil {
+		return nil
+	}
+	return &c.heights
+}
+
 // OceanFloorHeights 返回 OCEAN_FLOOR_WG 高度数组（只读）。
 func (c *GeneratedChunk) OceanFloorHeights() *[256]int {
 	if c == nil {

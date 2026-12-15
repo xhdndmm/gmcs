@@ -121,7 +121,7 @@ func (r *Router) placeExtra(chunk *GeneratedChunk, world *featureWorld, random *
 	case "minecraft:iceberg":
 		r.placeIceberg(chunk, random, feature.config, x, y, z)
 	case "minecraft:monster_room":
-		r.placeMonsterRoom(chunk, random, x, y, z)
+		r.placeMonsterRoomInWorld(chunk, world, random, x, y, z)
 	case "minecraft:large_dripstone":
 		r.placeLargeDripstoneInWorld(world, chunk, random, feature.config, x, y, z)
 	case "minecraft:dripstone_cluster":

@@ -65,6 +65,10 @@ func (r *Router) featureAllowedAt(feature string, biomes *BiomeSource, position 
 }
 
 func (r *Router) applyFeatures(chunk *GeneratedChunk, biomes *BiomeSource) {
+	r.applyFeaturesWithPrior(chunk, biomes, nil)
+}
+
+func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSource, prior map[biomeKey]uint16) {
 	if !r.biomeFeaturesEnabled || r.features == nil {
 		return
 	}
@@ -82,6 +86,7 @@ func (r *Router) applyFeatures(chunk *GeneratedChunk, biomes *BiomeSource) {
 	random := newFeatureWorldgenRandom()
 	decorationSeed := random.setDecorationSeed(r.seed, chunk.MinX, chunk.MinZ)
 	world := r.newFeatureWorld(chunk)
+	world.prior = prior
 	for step, order := range r.features.featureSteps {
 		indices := make([]int, 0, len(order.names))
 		for biome := range present {
@@ -208,6 +213,7 @@ type featureChunkView interface {
 	BlockAt(x, y, z int) SurfaceBlock
 	OceanFloorHeight(x, z int) int
 	OceanFloorHeights() *[256]int
+	SurfaceHeights() *[256]int
 }
 
 type featureWorld struct {
@@ -217,6 +223,9 @@ type featureWorld struct {
 	// 零 GC 指针）。WorldGenRegion 的写入对后续同批地物可见；邻区块基础地形
 	// 本身不能修改，只用 overlay 覆盖读取。
 	overlay map[biomeKey]uint16
+	// prior 是中心区块地物执行前，按顺序生成的更早邻区地物写入覆盖层；
+	// 只参与读取，中心区块自己的写入通过 overlay 覆盖它。
+	prior map[biomeKey]uint16
 	// chunks 是中心区块 3×3 邻域的固定槽位（dx/dz 各 -1..1）。
 	// 地物高度/海洋底面查询非常频繁，用数组避免每次 hash map 查找。
 	// 邻域快照使用紧凑 baseChunk；中心区块仍使用可修改的 GeneratedChunk。
@@ -224,6 +233,8 @@ type featureWorld struct {
 	// oceans 缓存每个邻域区块的 OCEAN_FLOOR_WG 高度数组，避免矿石的
 	// validColumn 循环反复经过接口和缓存查找。
 	oceans [3][3]*[256]int
+	// surfaces 是 WORLD_SURFACE_WG 高度数组（源区块在地物执行前冻结快照）。
+	surfaces [3][3]*[256]int
 }
 
 func (r *Router) newFeatureWorld(source *GeneratedChunk) *featureWorld {
@@ -233,6 +244,8 @@ func (r *Router) newFeatureWorld(source *GeneratedChunk) *featureWorld {
 	// 抬高 OCEAN_FLOOR，否则 count 会在同一列叠出多层植物。
 	baseOceans := *source.OceanFloorHeights()
 	world.oceans[1][1] = &baseOceans
+	baseSurfaces := *source.SurfaceHeights()
+	world.surfaces[1][1] = &baseSurfaces
 	return world
 }
 
@@ -268,6 +281,7 @@ func (w *featureWorld) chunkAt(x, z int) featureChunkView {
 	w.chunks[sx][sz] = chunk
 	if chunk != nil {
 		w.oceans[sx][sz] = chunk.OceanFloorHeights()
+		w.surfaces[sx][sz] = chunk.SurfaceHeights()
 	}
 	return chunk
 }
@@ -283,11 +297,27 @@ func (w *featureWorld) BlockAt(x, y, z int) SurfaceBlock {
 	if !w.InRange(x, y, z) {
 		return SurfaceBlock{Name: "minecraft:air"}
 	}
+	key := makeBiomeKey(x, y, z)
 	if w.source.InRange(x, y, z) {
+		// 源区块内的地物写入直接落到 source；若该格被 prior（更早邻区）
+		// 覆盖，则用 overlay 阴影表示当前地物后来的写入。
+		if w.prior != nil {
+			if id, ok := w.overlay[key]; ok {
+				return SurfaceBlockByID(id)
+			}
+			if id, ok := w.prior[key]; ok {
+				return SurfaceBlockByID(id)
+			}
+		}
 		return w.source.BlockAt(x, y, z)
 	}
 	if len(w.overlay) > 0 {
-		if id, ok := w.overlay[makeBiomeKey(x, y, z)]; ok {
+		if id, ok := w.overlay[key]; ok {
+			return SurfaceBlockByID(id)
+		}
+	}
+	if w.prior != nil {
+		if id, ok := w.prior[key]; ok {
 			return SurfaceBlockByID(id)
 		}
 	}
@@ -302,10 +332,16 @@ func (w *featureWorld) SetBlock(x, y, z int, block SurfaceBlock) {
 	if !w.InRange(x, y, z) {
 		return
 	}
+	key := makeBiomeKey(x, y, z)
 	// 越界位置由 source.SetBlock 写入 capture，不修改邻区块基础地形；
-	// overlay 让同一地物后续读取看到刚才的写入。
+	// overlay 让同一地物后续读取看到刚才的写入。中心区块内若 prior 有
+	// 更早邻区的覆盖，也要写入 overlay 才能遮住 prior。
 	if !w.source.InRange(x, y, z) {
-		w.overlay[makeBiomeKey(x, y, z)] = internBlock(block)
+		w.overlay[key] = internBlock(block)
+	} else if w.prior != nil {
+		if _, ok := w.prior[key]; ok {
+			w.overlay[key] = internBlock(block)
+		}
 	}
 	w.source.SetBlock(x, y, z, block)
 }
@@ -324,17 +360,19 @@ func (w *featureWorld) AnyOceanFloorAtLeast(x1, z1, x2, z2, threshold int) bool 
 	chunkZ1, chunkZ2 := z1>>4, z2>>4
 	for cz := chunkZ1; cz <= chunkZ2; cz++ {
 		for cx := chunkX1; cx <= chunkX2; cx++ {
-			chunk := w.chunkAt(cx<<4, cz<<4)
-			if chunk == nil {
-				continue
-			}
 			sx, sz, ok := w.chunkSlot(cx<<4, cz<<4)
 			if !ok {
 				continue
 			}
 			heights := w.oceans[sx][sz]
 			if heights == nil {
-				continue
+				if w.chunkAt(cx<<4, cz<<4) == nil {
+					continue
+				}
+				heights = w.oceans[sx][sz]
+				if heights == nil {
+					continue
+				}
 			}
 			startX, endX := maxInt(x1, cx<<4), minInt(x2, (cx<<4)+15)
 			startZ, endZ := maxInt(z1, cz<<4), minInt(z2, (cz<<4)+15)
@@ -363,6 +401,27 @@ func (w *featureWorld) OceanFloorHeight(x, z int) int {
 			return w.source.MinY - 1
 		}
 		heights = w.oceans[sx][sz]
+		if heights == nil {
+			return w.source.MinY - 1
+		}
+	}
+	chunkX := x >> 4
+	chunkZ := z >> 4
+	return heights[(z-chunkZ*16)*16+(x-chunkX*16)]
+}
+
+func (w *featureWorld) SurfaceHeight(x, z int) int {
+	sx, sz, ok := w.chunkSlot(x, z)
+	if !ok {
+		return w.source.MinY - 1
+	}
+	heights := w.surfaces[sx][sz]
+	if heights == nil {
+		chunk := w.chunkAt(x, z)
+		if chunk == nil {
+			return w.source.MinY - 1
+		}
+		heights = w.surfaces[sx][sz]
 		if heights == nil {
 			return w.source.MinY - 1
 		}
@@ -534,7 +593,7 @@ func (r *Router) placePlacedFeatureAt(chunk *GeneratedChunk, world *featureWorld
 	case placed.simple != nil:
 		r.placeSimpleAt(chunk, world, random, *placed.simple, position.x, position.y, position.z)
 	case placed.spring != nil:
-		r.placeSpring(chunk, *placed.spring, position.x, position.y, position.z)
+		r.placeSpringInWorld(chunk, world, *placed.spring, position.x, position.y, position.z)
 	case placed.seagrass != nil:
 		r.placeSeagrass(chunk, world, random, *placed.seagrass, position.x, position.y, position.z)
 	case placed.lake != nil:

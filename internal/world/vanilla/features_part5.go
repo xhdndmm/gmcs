@@ -406,6 +406,15 @@ func treeViewHeightmap(chunk *GeneratedChunk, world *featureWorld, x, z int, kin
 	if world == nil {
 		return chunkHeightmap(chunk, x, z, kind)
 	}
+	// *_WG 高度图在官方 ChunkStatus 中只维护到 surface 阶段，carvers/features
+	// 不再更新它们；使用 featureWorld 冻结的快照，避免逐格扫描 384 层并
+	// 受当前地物/邻区写入影响。
+	switch kind {
+	case "OCEAN_FLOOR_WG":
+		return world.OceanFloorHeight(x, z)
+	case "WORLD_SURFACE_WG":
+		return world.SurfaceHeight(x, z)
+	}
 	if x < chunk.MinX || x >= chunk.MinX+16 || z < chunk.MinZ || z >= chunk.MinZ+16 {
 		// 邻区块也必须在 3×3 范围内；world.BlockAt 会处理。
 		if !world.coversChunk(x, z) {
@@ -706,10 +715,7 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 // tag_match/block_match 谓词。
 func (r *Router) oreTargetMatches(target oreTarget, block SurfaceBlock) bool {
 	if target.tag != "" {
-		if state, err := registry.BlockStateID(block.Name); err == nil {
-			return registry.BlockTagContains(strings.TrimPrefix(target.tag, "#"), state)
-		}
-		return false
+		return registry.BlockNameInTag(strings.TrimPrefix(target.tag, "#"), block.Name)
 	}
 	return target.block == "" || qualify(target.block) == block.Name
 }

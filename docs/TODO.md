@@ -365,6 +365,13 @@ vancmp 参数：
   水logging/洗牌/放置/扩散语义；`KelpFeature` 世界视图与 canSurvive 对齐。
   8×8 区块冻结参考总残差 9,305→6,520；隔离 disk_sand/ore_gravel/glow_lichen
   残差归零。测试与 golden 已更新，详见 `VANILLA_DIFF.md §12`。
+- [x] **顺序 refined 结果与怪物房/泉水世界视图（2026-12-15）**：
+  保留 R0 独立地物结果，新增只依赖固定更早邻区 R0 的 R1（3×3 overlay）
+  按顺序语义重放并缓存；`*_WG` 高度图改用冻结快照；MonsterRoomFeature /
+  SpringFeature 接入 3×3 featureWorld；新增 `BlockNameInTag`。8×8 参考
+  `structures=false` 6,520→2,205、`structures=true` 6,981→2,466；测试与
+  vet/build 通过。代价：每区块多一遍地物执行（对比耗时约 1.5×），详见
+  `VANILLA_DIFF.md §13`。
 - [ ] geode、iceberg、dripstone、sculk patch、root system、monster room、
       end spike 建立单地物参考（iceberg/sculk/root/monster room/end spike 仍待）
 - [x] **跨区块地物顺序、discard 六邻域语义、SurfaceRelativeThreshold 与

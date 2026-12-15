@@ -85,6 +85,21 @@ func (b *baseChunk) materialize() *GeneratedChunk {
 	}
 }
 
+// restoreBaseInto 把快照内容写回已有 GeneratedChunk，用于区域地物在重放
+// 写入前清除 ensureFeatureResult 应用在中心区块上的地物结果。
+func (b *baseChunk) restoreBaseInto(c *GeneratedChunk) {
+	if b == nil || c == nil || len(b.blocks) != len(c.blocks) {
+		return
+	}
+	copy(c.blocks, b.blocks)
+	c.heights = b.heights
+	c.oceanHeights = b.ocean
+	c.blockEntities = nil
+	c.entities = nil
+	c.featuresApplied = false
+	c.bearded = !b.plain
+}
+
 func (b *baseChunk) InRange(x, y, z int) bool {
 	return b != nil && x >= b.minX && x < b.minX+16 && z >= b.minZ && z < b.minZ+16 &&
 		y >= b.minY && y < b.minY+b.height
@@ -103,6 +118,23 @@ func (b *baseChunk) OceanFloorHeights() *[256]int {
 		return nil
 	}
 	return &b.ocean
+}
+
+func (b *baseChunk) SurfaceHeights() *[256]int {
+	if b == nil {
+		return nil
+	}
+	return &b.heights
+}
+
+func (b *baseChunk) SurfaceHeight(x, z int) int {
+	if b == nil {
+		return 0
+	}
+	if x < b.minX || x >= b.minX+16 || z < b.minZ || z >= b.minZ+16 {
+		return b.minY - 1
+	}
+	return b.heights[(z-b.minZ)*16+(x-b.minX)]
 }
 
 func (b *baseChunk) OceanFloorHeight(x, z int) int {

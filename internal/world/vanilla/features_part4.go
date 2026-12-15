@@ -209,19 +209,26 @@ func hasWaterFluid(block SurfaceBlock) bool {
 	return block.Properties["waterlogged"] == "true"
 }
 func (r *Router) placeSpring(chunk *GeneratedChunk, spring springConfiguration, x, y, z int) {
-	if !chunk.InRange(x, y, z) {
+	r.placeSpringInWorld(chunk, r.newFeatureWorld(chunk), spring, x, y, z)
+}
+
+func (r *Router) placeSpringInWorld(chunk *GeneratedChunk, world *featureWorld, spring springConfiguration, x, y, z int) {
+	if world == nil {
+		world = r.newFeatureWorld(chunk)
+	}
+	if !world.InRange(x, y, z) {
 		return
 	}
 	// 原版 SpringFeature：上方岩石是必需支撑；requires_block_below 为真时
 	// 下方也必须是 valid_blocks。此前上下颠倒（检查 below、把 above 计入
 	// rock/hole），导致泉水整体嵌入错位一格。
-	if !spring.matches(chunk.BlockAt(x, y+1, z)) {
+	if !spring.matches(world.BlockAt(x, y+1, z)) {
 		return
 	}
-	if spring.requiresBelow && !spring.matches(chunk.BlockAt(x, y-1, z)) {
+	if spring.requiresBelow && !spring.matches(world.BlockAt(x, y-1, z)) {
 		return
 	}
-	current := chunk.BlockAt(x, y, z)
+	current := world.BlockAt(x, y, z)
 	if !current.IsAir() && !spring.matches(current) {
 		return
 	}
@@ -229,7 +236,7 @@ func (r *Router) placeSpring(chunk *GeneratedChunk, spring springConfiguration, 
 	// 原版统计西/东/北/南/下 5 个位置；上方不计入 rock_count/hole_count。
 	neighbors := [...][3]int{{x - 1, y, z}, {x + 1, y, z}, {x, y, z - 1}, {x, y, z + 1}, {x, y - 1, z}}
 	for _, neighbor := range neighbors {
-		block := chunk.BlockAt(neighbor[0], neighbor[1], neighbor[2])
+		block := world.BlockAt(neighbor[0], neighbor[1], neighbor[2])
 		if spring.matches(block) {
 			valid++
 		}
@@ -240,7 +247,7 @@ func (r *Router) placeSpring(chunk *GeneratedChunk, spring springConfiguration, 
 	if valid != spring.rockCount || holes != spring.holeCount {
 		return
 	}
-	chunk.SetBlock(x, y, z, spring.state)
+	world.SetBlock(x, y, z, spring.state)
 }
 
 func (s springConfiguration) matches(block SurfaceBlock) bool {
@@ -420,7 +427,7 @@ func (r *Router) placePlacedAt(chunk *GeneratedChunk, world *featureWorld, rando
 	case placed.simple != nil:
 		r.placeSimpleAt(chunk, world, random, *placed.simple, position.x, position.y, position.z)
 	case placed.spring != nil:
-		r.placeSpring(chunk, *placed.spring, position.x, position.y, position.z)
+		r.placeSpringInWorld(chunk, world, *placed.spring, position.x, position.y, position.z)
 	case placed.seagrass != nil:
 		r.placeSeagrass(chunk, world, random, *placed.seagrass, position.x, position.y, position.z)
 	case placed.lake != nil:
@@ -634,7 +641,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 		case placed.simple != nil:
 			r.placeSimpleAt(chunk, world, random, *placed.simple, x, y, z)
 		case placed.spring != nil:
-			r.placeSpring(chunk, *placed.spring, x, y, z)
+			r.placeSpringInWorld(chunk, world, *placed.spring, x, y, z)
 		case placed.seagrass != nil:
 			r.placeSeagrass(chunk, world, random, *placed.seagrass, x, y, z)
 		case placed.lake != nil:
@@ -782,7 +789,7 @@ func (r *Router) applyFeatureRef(chunk *GeneratedChunk, world *featureWorld, ran
 		case placed.simple != nil:
 			r.placeSimpleAt(chunk, world, random, *placed.simple, position.x, position.y, position.z)
 		case placed.spring != nil:
-			r.placeSpring(chunk, *placed.spring, position.x, position.y, position.z)
+			r.placeSpringInWorld(chunk, world, *placed.spring, position.x, position.y, position.z)
 		case placed.seagrass != nil:
 			r.placeSeagrass(chunk, world, random, *placed.seagrass, position.x, position.y, position.z)
 		case placed.lake != nil:

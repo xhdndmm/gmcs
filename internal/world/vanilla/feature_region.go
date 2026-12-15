@@ -38,6 +38,11 @@ type featureResult struct {
 type featureResultEntry struct {
 	once   sync.Once
 	result *featureResult
+	// refined 是同一区块在“更早邻区地物写入可见”的 3×3 顺序语义下
+	// 重跑得到的结果；与 result 分离缓存，保证确定性（只依赖更早邻区的
+	// 独立结果 result，不依赖调用顺序）。
+	refineOnce sync.Once
+	refined    *featureResult
 }
 
 type featureResultCache struct {
@@ -229,6 +234,76 @@ func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, b
 	return r.featureCache.resultFor(entry)
 }
 
+// ensureRefinedFeatureResult 计算区块在顺序生成语义下（能看到 chunkX 外层、
+// chunkZ 内层更早的 4 个相邻区块地物写入）的地物结果。它只依赖更早邻区的
+// 独立结果 result，因此与调用顺序和并发调度无关，可安全并发/缓存。
+func (r *Router) ensureRefinedFeatureResult(chunkX, chunkZ int, biomes *BiomeSource) *featureResult {
+	if r.featureCache == nil {
+		return nil
+	}
+	key := chunkCoord{x: chunkX, z: chunkZ}
+	entry := r.featureCache.get(key)
+	if r.ensureFeatureResult(chunkX, chunkZ, nil, biomes) == nil {
+		return nil
+	}
+	entry.refineOnce.Do(func() {
+		if biomes == nil {
+			biomes, _ = r.Biomes()
+		}
+		if biomes == nil || r.features == nil || !r.biomeFeaturesEnabled {
+			return
+		}
+		earlier := [4][2]int{{-1, -1}, {-1, 0}, {-1, 1}, {0, -1}}
+		var prior map[biomeKey]uint16
+		for _, d := range earlier {
+			res := r.ensureFeatureResult(chunkX+d[0], chunkZ+d[1], nil, biomes)
+			if res == nil || len(res.writes) == 0 {
+				continue
+			}
+			for _, write := range res.writes {
+				wx, wy, wz := int(write.x), int(write.y), int(write.z)
+				dx := (wx >> 4) - chunkX
+				dz := (wz >> 4) - chunkZ
+				if dx < -1 || dx > 1 || dz < -1 || dz > 1 {
+					continue
+				}
+				if wy < r.setting.MinY || wy >= r.setting.MinY+r.setting.Height {
+					continue
+				}
+				if prior == nil {
+					prior = make(map[biomeKey]uint16, 1024)
+				}
+				prior[makeBiomeKey(wx, wy, wz)] = write.blockID
+			}
+		}
+		baseSnap := r.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
+			generated, _, err := r.generateBaseChunk(chunkX, chunkZ)
+			if err != nil {
+				return nil
+			}
+			return generated
+		})
+		if baseSnap == nil {
+			return
+		}
+		refinedChunk := baseSnap.materialize()
+		refined := &featureResult{
+			writes:   make([]compactFeatureWrite, 0, 2048),
+			entities: make(map[[3]int]GeneratedBlockEntity),
+		}
+		refinedChunk.captureCompact = &refined.writes
+		refinedChunk.captureEntities = refined.entities
+		refinedChunk.captureOutside = false
+		r.applyFeaturesWithPrior(refinedChunk, biomes, prior)
+		refinedChunk.captureCompact = nil
+		refinedChunk.captureEntities = nil
+		releaseGeneratedBlocks(refinedChunk.blocks, refinedChunk.Height*16*16)
+		refinedChunk.blocks = nil
+		entry.refined = refined
+	})
+	return entry.refined
+}
+
 // neighborFeatureResult 是一个邻域区块的地物结果，附带它相对中心区块的
 // 偏移；合并时必须按固定 dx/dz 顺序进行。
 type neighborFeatureResult struct {
@@ -361,9 +436,16 @@ func (r *Router) neighborhoodBaseKeys(chunkX, chunkZ int) []chunkCoord {
 	if r.baseChunkCache == nil {
 		return nil
 	}
-	keys := make([]chunkCoord, 0, 24)
-	for dz := -2; dz <= 2; dz++ {
-		for dx := -2; dx <= 2; dx++ {
+	// 顺序精炼会为 3×3 内每个区块计算 refined 结果，其依赖的更早邻区
+	// 独立结果最多落在中心 7×7 邻域；一起预取可避免地物执行期间按需
+	// 串行生成基础地形。
+	radius := 2
+	if r.featureCache != nil && r.regionsEnabled {
+		radius = 3
+	}
+	keys := make([]chunkCoord, 0, (2*radius+1)*(2*radius+1)-1)
+	for dz := -radius; dz <= radius; dz++ {
+		for dx := -radius; dx <= radius; dx++ {
 			if dx == 0 && dz == 0 {
 				continue
 			}
@@ -448,6 +530,49 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 				}
 				items = append(items, item{dx: dx, dz: dz, result: ordered[dx+1][dz+1]})
 			}
+		}
+	}
+	// 用顺序语义下（能看到更早邻区写入）的 refined 结果替换 9 个来源的
+	// 独立结果；中心区块先恢复为基础地形，再统一按来源区块顺序重放所有
+	// 写入，避免 prepared/R0 中心区块残留已被 refined 覆盖掉的写入。
+	refinedResults := make([]*featureResult, len(items))
+	workers := r.featureRegionWorkers
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(items) {
+		workers = len(items)
+	}
+	jobs := make(chan int, len(items))
+	for i := range items {
+		jobs <- i
+	}
+	close(jobs)
+	var refineWG sync.WaitGroup
+	refineWG.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer refineWG.Done()
+			session := r.NewSession()
+			defer r.ReleaseSession(session)
+			for i := range jobs {
+				x := chunk.ChunkX + items[i].dx
+				z := chunk.ChunkZ + items[i].dz
+				refinedResults[i] = session.ensureRefinedFeatureResult(x, z, nil)
+			}
+		}()
+	}
+	refineWG.Wait()
+	refinedUsed := false
+	for i := range items {
+		if refinedResults[i] != nil {
+			items[i].result = refinedResults[i]
+			refinedUsed = true
+		}
+	}
+	if refinedUsed {
+		if baseSnap := r.baseChunkCache.getPlainCompact(chunkCoord{x: chunk.ChunkX, z: chunk.ChunkZ}); baseSnap != nil {
+			baseSnap.restoreBaseInto(chunk)
 		}
 	}
 	// 原版 /forceload add 按 chunkX 外层、chunkZ 内层递增登记；地物写入

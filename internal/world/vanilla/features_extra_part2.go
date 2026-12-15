@@ -322,6 +322,15 @@ func icebergPlaceCell(chunk *GeneratedChunk, random *legacyRandom, state Surface
 }
 
 func (r *Router) placeMonsterRoom(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
+	r.placeMonsterRoomInWorld(chunk, r.newFeatureWorld(chunk), random, x, y, z)
+}
+
+// placeMonsterRoomInWorld 按原版 WorldGenRegion 语义在 3×3 内读取支撑/
+// 开口并写入房间方块；旧实现只读写源区块，跨区块房间会被裁掉。
+func (r *Router) placeMonsterRoomInWorld(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, x, y, z int) {
+	if world == nil {
+		world = r.newFeatureWorld(chunk)
+	}
 	widthX := random.nextIntBounded(2) + 2
 	widthZ := random.nextIntBounded(2) + 2
 	minX, maxX := -widthX-1, widthX+1
@@ -331,12 +340,12 @@ func (r *Router) placeMonsterRoom(chunk *GeneratedChunk, random *legacyRandom, x
 		for dy := -1; dy <= 4; dy++ {
 			for dz := minZ; dz <= maxZ; dz++ {
 				px, py, pz := x+dx, y+dy, z+dz
-				solid := isSolidBlock(chunk.BlockAt(px, py, pz))
+				solid := isSolidBlock(world.BlockAt(px, py, pz))
 				if (dy == -1 || dy == 4) && !solid {
 					return
 				}
 				if (dx == minX || dx == maxX || dz == minZ || dz == maxZ) && dy == 0 &&
-					chunk.BlockAt(px, py, pz).IsAir() && chunk.BlockAt(px, py+1, pz).IsAir() {
+					world.BlockAt(px, py, pz).IsAir() && world.BlockAt(px, py+1, pz).IsAir() {
 					openings++
 				}
 			}
@@ -349,27 +358,27 @@ func (r *Router) placeMonsterRoom(chunk *GeneratedChunk, random *legacyRandom, x
 		for dy := 3; dy >= -1; dy-- {
 			for dz := minZ; dz <= maxZ; dz++ {
 				px, py, pz := x+dx, y+dy, z+dz
-				current := chunk.BlockAt(px, py, pz)
+				current := world.BlockAt(px, py, pz)
 				boundary := dx == minX || dy == -1 || dz == minZ || dx == maxX || dy == 4 || dz == maxZ
 				if boundary {
-					if py >= chunk.MinY && !isSolidBlock(chunk.BlockAt(px, py-1, pz)) {
-						chunk.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:cobblestone"})
+					if py >= chunk.MinY && !isSolidBlock(world.BlockAt(px, py-1, pz)) {
+						world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:cobblestone"})
 						continue
 					}
 					if current.IsAir() || current.Name == "minecraft:chest" {
 						continue
 					}
 					if dy == -1 && random.nextIntBounded(4) != 0 {
-						chunk.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:mossy_cobblestone"})
+						world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:mossy_cobblestone"})
 					} else {
-						chunk.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:cobblestone"})
+						world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:cobblestone"})
 					}
 					continue
 				}
 				if current.Name == "minecraft:chest" || current.Name == "minecraft:spawner" {
 					continue
 				}
-				chunk.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:cave_air"})
+				world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:cave_air"})
 			}
 		}
 	}
@@ -378,17 +387,17 @@ func (r *Router) placeMonsterRoom(chunk *GeneratedChunk, random *legacyRandom, x
 			px := x + random.nextIntBounded(widthX*2+1) - widthX
 			pz := z + random.nextIntBounded(widthZ*2+1) - widthZ
 			py := y
-			if !chunk.BlockAt(px, py, pz).IsAir() {
+			if !world.BlockAt(px, py, pz).IsAir() {
 				continue
 			}
 			solid := 0
 			for _, d := range [][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}} {
-				if isSolidBlock(chunk.BlockAt(px+d[0], py+d[1], pz+d[2])) {
+				if isSolidBlock(world.BlockAt(px+d[0], py+d[1], pz+d[2])) {
 					solid++
 				}
 			}
 			if solid == 1 {
-				chunk.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:chest"})
+				world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:chest"})
 				// 原版 MonsterRoomFeature 给箱子写入 simple_dungeon 战利品表。
 				// 原版同时用 random.nextLong() 生成 LootTableSeed；这里不消费
 				// 随机数，避免改变后续箱位/房间方块布局的随机流（战利品由服务器
@@ -405,7 +414,7 @@ func (r *Router) placeMonsterRoom(chunk *GeneratedChunk, random *legacyRandom, x
 			}
 		}
 	}
-	chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:spawner"})
+	world.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:spawner"})
 	// 原版 MonsterRoomFeature 先用 nextInt(3) 选择 skeleton/zombie/spider，
 	// 再写入 MobSpawner 的 SpawnData 与 200..800 tick 的生成延迟。此前
 	// 刷怪笼没有 SpawnData，服务器的 tickSpawners 会直接跳过它。
