@@ -192,7 +192,7 @@ func (r *Router) ensureFeatureResult(chunkX, chunkZ int, base *GeneratedChunk, b
 			// 地物 WorldGenRegion/邻域预取可能已经生成并缓存了该区块的
 			// 基础地形；取共享快照的副本，避免同一区块重复运行密度函数。
 			cached := r.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
-				generated, _, err := r.generateBaseForFeatures(chunkX, chunkZ)
+				generated, _, err := r.generateBaseChunk(chunkX, chunkZ)
 				if err != nil {
 					return nil
 				}
@@ -279,7 +279,7 @@ func (r *Router) ensureRefinedFeatureResult(chunkX, chunkZ int, biomes *BiomeSou
 			}
 		}
 		baseSnap := r.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
-			generated, _, err := r.generateBaseForFeatures(chunkX, chunkZ)
+			generated, _, err := r.generateBaseChunk(chunkX, chunkZ)
 			if err != nil {
 				return nil
 			}
@@ -346,7 +346,7 @@ func (r *Router) ensureRefined2FeatureResult(chunkX, chunkZ int, biomes *BiomeSo
 			}
 		}
 		baseSnap := r.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
-			generated, _, err := r.generateBaseForFeatures(chunkX, chunkZ)
+			generated, _, err := r.generateBaseChunk(chunkX, chunkZ)
 			if err != nil {
 				return nil
 			}
@@ -445,7 +445,7 @@ func (r *Router) startRegionNeighborhood(chunk *GeneratedChunk) *regionNeighborh
 					continue
 				}
 				session.baseChunkCache.getOrGenerateCompact(job.key, func() *GeneratedChunk {
-					generated, _, err := session.generateBaseForFeatures(job.key.x, job.key.z)
+					generated, _, err := session.generateBaseChunk(job.key.x, job.key.z)
 					if err != nil {
 						return nil
 					}
@@ -556,7 +556,7 @@ func (r *Router) prefetchBaseNeighborhoodAt(chunkX, chunkZ int) {
 			defer r.ReleaseSession(session)
 			for key := range jobs {
 				session.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
-					generated, _, err := session.generateBaseForFeatures(key.x, key.z)
+					generated, _, err := session.generateBaseChunk(key.x, key.z)
 					if err != nil {
 						return nil
 					}
@@ -639,10 +639,7 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 			refinedUsed = true
 		}
 	}
-	if refinedUsed && !chunk.bearded {
-		// 只有 plain 基础地形才用邻区预取快照恢复基础层；带 Beardifier
-		// 的区块恢复 plain 快照会把结构抬升后的地形整块抹掉，导致村庄等
-		// 结构区域出现大片水体。
+	if refinedUsed {
 		if baseSnap := r.baseChunkCache.getPlainCompact(chunkCoord{x: chunk.ChunkX, z: chunk.ChunkZ}); baseSnap != nil {
 			baseSnap.restoreBaseInto(chunk)
 		}

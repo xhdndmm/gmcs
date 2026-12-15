@@ -525,8 +525,8 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 			// lava_submerged 边界；其它结构继续走通用放置路径。
 			placeRuinedPortalTemplate(chunk, featureWorld, piece, random)
 		} else {
-			placeTemplateWithWorldProjection(chunk, featureWorld, piece.template,
-				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random, piece.projection)
+			placeTemplateWithWorld(chunk, featureWorld, piece.template,
+				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
 		}
 		postProcessRuinedPortalPiece(chunk, piece)
 	}
@@ -1443,14 +1443,7 @@ func (r *structureRuntime) startHeight(router *Router, def structureDefinition, 
 			heights = new([256]int)
 			for lz := 0; lz < 16; lz++ {
 				for lx := 0; lx < 16; lx++ {
-					switch heightmap {
-					case "WORLD_SURFACE_WG":
-						heights[lz*16+lx] = chunk.baseHeights[lz*16+lx]
-					case "OCEAN_FLOOR_WG":
-						heights[lz*16+lx] = chunk.baseOceanHeights[lz*16+lx]
-					default:
-						heights[lz*16+lx] = chunkHeightmap(chunk, key.x*16+lx, key.z*16+lz, heightmap)
-					}
+					heights[lz*16+lx] = chunkHeightmap(chunk, key.x*16+lx, key.z*16+lz, heightmap)
 				}
 			}
 			entry[heightmap] = heights
@@ -1504,15 +1497,47 @@ func (r *structureRuntime) structureStartHeightValue(router *Router, def structu
 	return 0, false
 }
 
-// worldgenSurfaceHeight 对应 JigsawPlacement 在放置 terrain_matching 片段时
-// 调用的 ChunkGenerator.getFirstFreeHeight(..., WORLD_SURFACE_WG ...)。
-//
-// WORLD_SURFACE_WG 的高度图谓词是 NOT_AIR，包含海平面水体：海岸/海洋列
-// 返回的是水面高度而不是密度实心面高度。旧实现只扫描 Density > 0，把海洋
-// 列算成海底/洞穴高度，导致连接在海岸上的村庄街道、房屋逐级下沉到水下，
-// 生成被水淹没的村庄。这里复用 startHeight 的 WORLD_SURFACE_WG 计算与缓存。
+// worldgenSurfaceHeight 对应结构放置阶段读取的 WORLD_SURFACE_WG。
+// 此时高度图来自 NOISE 阶段，只包含密度材质规则，不包含之后才放置的表层、
+// 含水层水体或地物。直接扫描最终 GeneratedChunk 会把海平面水体误判为地面，
+// 导致村庄分支被放到错误高度。
 func (r *structureRuntime) worldgenSurfaceHeight(router *Router, x, z int) int {
-	return r.startHeight(router, structureDefinition{ProjectStart: "WORLD_SURFACE_WG"}, x, z)
+	key := chunkCoord{x: x >> 4, z: z >> 4}
+	entry, ok := router.structureTerrain[key]
+	if !ok {
+		entry = make(map[string]*[256]int)
+		router.structureTerrain[key] = entry
+		router.structureTerrainOrder = append(router.structureTerrainOrder, key)
+		const terrainCacheLimit = 64
+		for len(router.structureTerrainOrder) > terrainCacheLimit {
+			oldest := router.structureTerrainOrder[0]
+			router.structureTerrainOrder = router.structureTerrainOrder[1:]
+			delete(router.structureTerrain, oldest)
+		}
+	}
+	const cacheKey = "WORLDGEN_SURFACE_DENSITY"
+	heights, ok := entry[cacheKey]
+	if !ok {
+		heights = new([256]int)
+		sampler := router.NewChunkSampler(key.x, key.z)
+		minY := router.setting.MinY
+		maxY := minY + router.setting.Height
+		for localZ := 0; localZ < 16; localZ++ {
+			for localX := 0; localX < 16; localX++ {
+				worldX, worldZ := key.x*16+localX, key.z*16+localZ
+				height := minY + 1
+				for y := maxY - 1; y >= minY; y-- {
+					if sampler.Density(worldX, y, worldZ) > 0 {
+						height = y + 1
+						break
+					}
+				}
+				heights[localZ*16+localX] = height
+			}
+		}
+		entry[cacheKey] = heights
+	}
+	return heights[(z&15)*16+(x&15)]
 }
 
 // biomeSampleY 返回结构群系判定使用的采样 y。

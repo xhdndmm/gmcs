@@ -57,16 +57,6 @@ func placeTemplate(chunk *GeneratedChunk, template *structureTemplate, originX, 
 
 func placeTemplateWithWorld(chunk *GeneratedChunk, world templateWorld, template *structureTemplate,
 	originX, originY, originZ int, rotation templateRotation, mirror bool, random *legacyRandom) {
-	placeTemplateWithWorldProjection(chunk, world, template, originX, originY, originZ, rotation, mirror, random, "rigid")
-}
-
-// placeTemplateWithWorldProjection 与 placeTemplateWithWorld 相同，但按
-// 模板池元素的 projection 处理方块位置。原版 SinglePoolElement 对
-// terrain_matching 会追加 HeightmapProcessor(WORLD_SURFACE_WG, -1)：每个
-// 非空气方块的最终 y = 该列基础地形最高非空气 y + 模板局部 y。村庄道路、
-// 农田等 terrain_matching 片段因此会贴合实际地形，而不是固定在片段原点。
-func placeTemplateWithWorldProjection(chunk *GeneratedChunk, world templateWorld, template *structureTemplate,
-	originX, originY, originZ int, rotation templateRotation, mirror bool, random *legacyRandom, projection string) {
 	if world == nil {
 		world = chunk
 	}
@@ -90,10 +80,6 @@ func placeTemplateWithWorldProjection(chunk *GeneratedChunk, world templateWorld
 		} else {
 			state = applyTemplateRules(template, state, world.BlockAt, x, y, z, limits)
 		}
-		// 原版 BlockIgnoreProcessor(air) 始终忽略模板中的空气方块。
-		if state.Name == "minecraft:air" {
-			continue
-		}
 		if state.Name == "minecraft:structure_block" {
 			placeStructureMarker(chunk, block.NBT, x, y, z, rotation, mirror, random)
 			continue
@@ -101,12 +87,8 @@ func placeTemplateWithWorldProjection(chunk *GeneratedChunk, world templateWorld
 		if state.Name == "minecraft:structure_void" {
 			continue
 		}
-		if projection == "terrain_matching" {
-			if x < chunk.MinX || x >= chunk.MinX+16 || z < chunk.MinZ || z >= chunk.MinZ+16 {
-				continue
-			}
-			top := chunk.baseHeights[(z-chunk.MinZ)*16+(x-chunk.MinX)]
-			y = top + block.Pos[1]
+		if state.Name == "minecraft:air" && !world.BlockAt(x, y, z).IsAir() {
+			continue
 		}
 		state = rotateSurfaceBlock(state, rotation, mirror)
 		chunk.SetBlock(x, y, z, state)
