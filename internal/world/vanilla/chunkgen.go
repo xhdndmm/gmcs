@@ -24,11 +24,16 @@ type GeneratedChunk struct {
 	MinY   int
 	Height int
 
-	blocks        []uint16
-	heights       [256]int
-	oceanHeights  [256]int
-	blockEntities map[[3]int]GeneratedBlockEntity
-	entities      []GeneratedEntity
+	blocks  []uint16
+	heights [256]int
+	// baseHeights/baseOceanHeights 是 NOISE 阶段（密度+含水层+Beardifier，
+	// 尚未运行地表规则/雕刻器/地物）的 WORLD_SURFACE_WG / OCEAN_FLOOR_WG
+	// 高度快照；结构起点高度、terrain_matching 模板与地物读取均使用它。
+	baseHeights      [256]int
+	baseOceanHeights [256]int
+	oceanHeights     [256]int
+	blockEntities    map[[3]int]GeneratedBlockEntity
+	entities         []GeneratedEntity
 	// capture 非 nil 时按执行顺序记录 SetBlock 调用（包括越界写入），
 	// 用于跨区块地物的 region 级结果缓存。使用有序切片而不是 map：
 	// 地物写入通常有大量连续/重复坐标，map 的每项键值开销和扩容抖动
@@ -63,16 +68,18 @@ func (c *GeneratedChunk) cloneTerrain() *GeneratedChunk {
 		return nil
 	}
 	return &GeneratedChunk{
-		ChunkX:       c.ChunkX,
-		ChunkZ:       c.ChunkZ,
-		MinX:         c.MinX,
-		MinZ:         c.MinZ,
-		MinY:         c.MinY,
-		Height:       c.Height,
-		blocks:       append([]uint16(nil), c.blocks...),
-		heights:      c.heights,
-		oceanHeights: c.oceanHeights,
-		bearded:      c.bearded,
+		ChunkX:           c.ChunkX,
+		ChunkZ:           c.ChunkZ,
+		MinX:             c.MinX,
+		MinZ:             c.MinZ,
+		MinY:             c.MinY,
+		Height:           c.Height,
+		blocks:           append([]uint16(nil), c.blocks...),
+		heights:          c.heights,
+		baseHeights:      c.baseHeights,
+		baseOceanHeights: c.baseOceanHeights,
+		oceanHeights:     c.oceanHeights,
+		bearded:          c.bearded,
 	}
 }
 
@@ -106,7 +113,9 @@ func NewGeneratedChunk(chunkX, chunkZ, minY, height int) *GeneratedChunk {
 	}
 	for i := range chunk.heights {
 		chunk.heights[i] = minY - 1
+		chunk.baseHeights[i] = minY - 1
 		chunk.oceanHeights[i] = minY - 1
+		chunk.baseOceanHeights[i] = minY - 1
 	}
 	return chunk
 }
@@ -386,6 +395,21 @@ func (r *Router) generateBaseChunk(chunkX, chunkZ int) (*GeneratedChunk, *BiomeS
 	return r.generateBaseChunkWithBeard(chunkX, chunkZ, nil)
 }
 
+// generateBaseForFeatures 生成供地物系统读取的基础地形快照。结构开启时
+// 先按结构片段构造 Beardifier，再生成带地形抬升的基础地形，保证地物（树木、
+// 花草、河床砂砾、矿石等）在结构改变后的真实地形上执行，而不是在未抬升的
+// plain 地形上执行后只把结构模板贴回去。
+func (r *Router) generateBaseForFeatures(chunkX, chunkZ int) (*GeneratedChunk, *BiomeSource, error) {
+	chunk, biomes, err := r.generateBaseChunk(chunkX, chunkZ)
+	if err != nil || chunk == nil || !r.structuresEnabled || !r.beardEnabled {
+		return chunk, biomes, err
+	}
+	if beard := r.BeardifierForChunk(chunk, biomes); beard != nil {
+		return r.generateBaseChunkWithBeard(chunkX, chunkZ, beard)
+	}
+	return chunk, biomes, nil
+}
+
 // materializeCachedBase 返回该位置已有基础地形快照的可修改副本；没有可复用
 // 快照时返回 nil，调用方需要自行生成。
 //
@@ -453,6 +477,9 @@ func (r *Router) generateBaseChunkWithBeard(chunkX, chunkZ int, beard *Beardifie
 		}
 	}
 
+	// 保留 NOISE 阶段高度图（含水层流体，尚未应用地表规则/雕刻器）。
+	chunk.baseHeights = chunk.heights
+	chunk.baseOceanHeights = chunk.oceanHeights
 	biomes, err := r.Biomes()
 	if err != nil {
 		return nil, nil, err
@@ -498,6 +525,17 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 			if err != nil {
 				return nil, err
 			}
+		}
+	}
+	// prepared 快照来自邻区地物预取，其基础地形是未叠加 Beardifier 的
+	// plain terrain。若当前区块受结构地形调整影响，直接复用会让结构下方
+	// 的海洋/河谷保持水体，生成被水淹没的村庄；必须丢弃并走带 Beardifier
+	// 的完整生成路径。
+	if prepared && withStructures && r.beardEnabled {
+		if beard := r.BeardifierForChunk(chunk, biomes); beard != nil {
+			releaseGeneratedChunkBlocks(chunk)
+			chunk = nil
+			prepared = false
 		}
 	}
 	if chunk == nil {

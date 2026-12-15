@@ -694,3 +694,44 @@ cluster/cherry 等大量待处理差异。
 说明：本阶段发现的 27/4 区块 `grass_block→dirt` 经对照确认是参考世界生成后
 草方块随机 tick 扩散/雕刻器暴露表层造成的 tick 产物，不是地表生成顺序错误
 （交换 carve/surface 顺序会引入 461 个反例）。
+
+## 18. 水中村庄/结构地形修复
+
+用户截图显示海岸/海洋上的村庄被水淹没，屋顶露出水面、道路与基础缺失。定位到四个叠加问题：
+
+1. **Jigsaw terrain_matching 连接高度忽略水体**：`worldgenSurfaceHeight` 旧实现只扫描
+   `Density > 0`，把海洋列算成海床/洞穴高度；原版 `JigsawPlacement` 使用
+   `ChunkGenerator.getFirstFreeHeight(..., WORLD_SURFACE_WG, ...)`，其高度图谓词为
+   `!isAir()`，包含海平面水体，因此返回水面高度。改为复用 `startHeight` 的
+   `WORLD_SURFACE_WG` 计算结果，并用 NOISE 阶段快照（密度 + 含水层 + Beardifier，
+   尚未运行地表/雕刻器/地物）保存 `baseHeights/baseOceanHeights`。
+2. **prepared/plain 基础层覆盖 Beardifier**：
+   - 邻区地物预取生成的 `prepared` 快照是未叠加 Beardifier 的 plain 地形，
+     中心区块若受结构影响直接复用会跳过 Beardifier；现在检测到结构 Beardifier
+     时丢弃 prepared 并重新走带 Beardifier 的生成路径；
+   - `applyRegionFeaturesOrdered` 在重放 refined 地物前恢复 plain 快照，
+     会把已经叠加 Beardifier 的区块地形整块抹回水体；现在带 `bearded` 的区块
+     不再恢复 plain 基础层。
+3. **地物预取未使用 Beardifier 地形**：新增 `generateBaseForFeatures`，结构开启时
+   先构造 Beardifier 再生成基础地形；邻区预取与地物 WorldGenRegion 懒加载均使用
+   它，避免河床沙砾/草/树/矿石在地物阶段读取未抬升地形而产生错位。
+4. **terrain_matching 模板方块未贴合地形**：原版 `SinglePoolElement` 的
+   `terrain_matching` projection 会追加 HeightmapProcessor(WORLD_SURFACE_WG, -1)；
+   新增 `placeTemplateWithWorldProjection`，非空气模板方块按
+   `baseHeights + 模板局部 y` 放置（模板 air 始终忽略）。
+
+验证：
+- seed 2214052144662435339 海岸村庄（-34,21）：开局 20 区块局部窗口差异
+  17,811 → 1,162；水流体淹没类差异清零，134 个片段布局与官方逐片段一致，
+  局部路径 terrain_matching 对拍通过；
+- seed 4321 村庄测试更新为官方 aquifers=false 的 192 片段布局（此前旧实现
+  因忽略水体恰好匹配 normal 174 片段）；回归测试
+  `TestCoastalVillageTerrainAndBeard` 锁定海岸村庄水面高度、Beardifier 陆地
+  与 terrain_matching 路面；
+- `TestBlobFoliageSkipsOnlyPositiveCorner` 更新为原版 `Fbo.b` 的 abs 角点语义
+  （此前提交已修正实现但该测试仍按有符号坐标断言）；
+- `go test ./internal/world/vanilla -count=1`、`go vet ./...`、`go build ./...` 通过。
+
+已知残留：村庄局部剩余约 1,162 块差异主要是村庄地物池/群系植被与结构生成步
+顺序差异（gmcs 在群系地物之后统一放结构，而原版在 surface_structures 步放置
+村庄，之后才执行 vegetation 步）以及极少数地形表面密度符号/路径 1 格差。

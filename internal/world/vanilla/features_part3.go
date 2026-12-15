@@ -272,7 +272,7 @@ func (w *featureWorld) chunkAt(x, z int) featureChunkView {
 	}
 	key := chunkCoord{x: x >> 4, z: z >> 4}
 	chunk := w.router.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
-		generated, _, err := w.router.generateBaseChunk(key.x, key.z)
+		generated, _, err := w.router.generateBaseForFeatures(key.x, key.z)
 		if err != nil {
 			return nil
 		}
