@@ -104,6 +104,28 @@ func TestF29WorldMonsterRoomBlockEntities(t *testing.T) {
 	}
 }
 
+// TestF29WorldMonsterRoomLootSeedConsumesRandom 是箱子 LootTableSeed 随机流
+// 消耗的回归测试：原版 MonsterRoomFeature 放置箱子后会调用
+// RandomizableContainer.setBlockEntityLootTable(..., random.nextLong())；
+// 旧实现省略这个 nextLong，导致同一 feature 的后续箱子/placement 尝试
+// 随机流错位（8×8 参考中表现为箱子位置与后续房间方块差异）。
+// 固定种子 0 的合成房间应生成位于 (7,64,5) 的箱子。
+func TestF29WorldMonsterRoomLootSeedConsumesRandom(t *testing.T) {
+	router := mustRouter(t, 4321)
+	chunk := f29WorldMonsterRoomChunk(router)
+	random := newLegacyRandom(0)
+	router.placeMonsterRoom(chunk, random, 8, 64, 8)
+	var chests [][3]int
+	chunk.ForEachBlockEntity(func(x, y, z int, entity GeneratedBlockEntity) {
+		if entity.Type == "minecraft:chest" && chunk.BlockAt(x, y, z).Name == "minecraft:chest" {
+			chests = append(chests, [3]int{x, y, z})
+		}
+	})
+	if len(chests) != 1 || chests[0] != [3]int{7, 64, 5} {
+		t.Fatalf("monster_room 箱子位置 = %v，期望 [[7 64 5]]（检查 LootTableSeed nextLong 消耗）", chests)
+	}
+}
+
 // TestF29WorldSculkExtraRareGrowthsProvider 校验 sculk_patch 的
 // extra_rare_growths 在解析后仍是 int provider，而不是像旧实现那样在
 // 解析阶段用 newLegacyRandom(0) 固定采样一次。原版 SculkPatchFeature 在

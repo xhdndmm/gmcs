@@ -406,6 +406,15 @@ func treeViewHeightmap(chunk *GeneratedChunk, world *featureWorld, x, z int, kin
 	if world == nil {
 		return chunkHeightmap(chunk, x, z, kind)
 	}
+	// *_WG 高度图在官方 ChunkStatus 中只维护到 surface 阶段，carvers/features
+	// 不再更新它们；使用 featureWorld 冻结的快照，避免逐格扫描 384 层并
+	// 受当前地物/邻区写入影响。
+	switch kind {
+	case "OCEAN_FLOOR_WG":
+		return world.OceanFloorHeight(x, z)
+	case "WORLD_SURFACE_WG":
+		return world.SurfaceHeight(x, z)
+	}
 	if x < chunk.MinX || x >= chunk.MinX+16 || z < chunk.MinZ || z >= chunk.MinZ+16 {
 		// 邻区块也必须在 3×3 范围内；world.BlockAt 会处理。
 		if !world.coversChunk(x, z) {
@@ -598,7 +607,14 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 	// 原版用 OCEAN_FLOOR_WG：水面/流体不算地表。用最高非流体
 	// 非空气方块判断，避免水下矿石被错误跳过或过早处理。
 	// 只需判断范围内是否存在高度 >= minY 的列；按区块批量读取高度数组。
-	if !world.AnyOceanFloorAtLeast(minX, minZ, minX+sizeX, minZ+sizeX, minY) {
+	//
+	// 注意高度表示差异：原版 Heightmap.getFirstAvailable/getHeight 返回
+	// 最高方块 y + 1；gmcs 内部 oceanHeights 存的是最高方块 y。原版判断是
+	// `minY > height` 才跳过，即 top + 1 >= minY，等价于内部 top >= minY - 1。
+	// 此前直接拿 top 与 minY 比较会多跳过 minY == top + 1 的情况；一旦某一
+	// 次放置的 gate 判断不同，后续位置少/多消费 size 次 nextDouble，同一区块
+	// 之后的矿石 blob 会整体错位。
+	if !world.AnyOceanFloorAtLeast(minX, minZ, minX+sizeX, minZ+sizeX, minY-1) {
 		return
 	}
 	targetCount := configuration.size
@@ -699,10 +715,7 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 // tag_match/block_match 谓词。
 func (r *Router) oreTargetMatches(target oreTarget, block SurfaceBlock) bool {
 	if target.tag != "" {
-		if state, err := registry.BlockStateID(block.Name); err == nil {
-			return registry.BlockTagContains(strings.TrimPrefix(target.tag, "#"), state)
-		}
-		return false
+		return registry.BlockNameInTag(strings.TrimPrefix(target.tag, "#"), block.Name)
 	}
 	return target.block == "" || qualify(target.block) == block.Name
 }

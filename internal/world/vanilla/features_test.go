@@ -173,7 +173,7 @@ func TestLakeFeaturePlacesLava(t *testing.T) {
 	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
 	for x := 0; x < 16; x++ {
 		for z := 0; z < 16; z++ {
-			for y := 30; y <= 34; y++ {
+			for y := 27; y <= 36; y++ {
 				chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:stone"})
 			}
 		}
@@ -184,7 +184,7 @@ func TestLakeFeaturePlacesLava(t *testing.T) {
 	}
 	random := newWorldgenRandom()
 	random.setSeed(12345)
-	router.placeLake(chunk, random.legacyRandom, *placed.lake, 8, 32, 8)
+	router.placeLake(chunk, random.legacyRandom, *placed.lake, 0, 32, 0)
 	lava := 0
 	chunk.ForEachBlock(func(_, _, _ int, block SurfaceBlock) {
 		if block.Name == "minecraft:lava" {
@@ -1430,5 +1430,39 @@ func TestStateProviderRandomizedPropertyDoesNotMutateSharedState(t *testing.T) {
 	}
 	if provider.entries[0].state.Properties["segment_amount"] != "" {
 		t.Fatalf("provider entry mutated: %v", provider.entries[0].state.Properties)
+	}
+}
+
+// TestEnvironmentScanChecksInitialPosition 是环境扫描放置修饰器的回归测试：
+// 原版 EnvironmentScanPlacementModifier 每轮先检查当前位置是否满足
+// target_condition，再沿搜索方向移动一格。旧实现先移动后检查，当 placement
+// 起点本身就命中目标时（例如 underground lake 的 height_range 起点在实心
+// 地下），会把结果整体下移一格，导致湖泊外壳校验结果不同。
+func TestEnvironmentScanChecksInitialPosition(t *testing.T) {
+	router := mustRouter(t, 4321)
+	chunk := NewGeneratedChunk(0, 0, router.setting.MinY, router.setting.Height)
+	gold := SurfaceBlock{Name: "minecraft:gold_block"}
+	placed := placedFeature{
+		kind: "minecraft:simple_block",
+		simple: &simpleBlockConfiguration{provider: stateProvider{
+			kind:    "minecraft:simple_state_provider",
+			entries: []weightedState{{state: gold, weight: 1}},
+		}},
+		placements: []placementModifier{{
+			kind:      "minecraft:environment_scan",
+			direction: "down",
+			maxSteps:  5,
+			supported: true,
+			predicate: &blockPredicate{kind: "minecraft:matching_blocks", blocks: []string{"minecraft:air"}},
+		}},
+	}
+	world := router.newFeatureWorld(chunk)
+	router.applyPlacedFeatureFrom(chunk, world, newLegacyRandom(1), placed, router.biomes,
+		featurePosition{x: 8, y: 60, z: 8})
+	if got := chunk.BlockAt(8, 60, 8).Name; got != "minecraft:gold_block" {
+		t.Fatalf("起点满足 target 时应在 y=60 放置，实际=%s", got)
+	}
+	if got := chunk.BlockAt(8, 59, 8).Name; got != "minecraft:air" {
+		t.Fatalf("不应移动到 y=59 放置，实际=%s", got)
 	}
 }

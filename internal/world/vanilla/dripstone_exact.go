@@ -197,8 +197,10 @@ func dripstoneCircleEmbedded(view dripstoneBlockAccess, x, y, z, radius int) boo
 	const six = 6.0
 	step := six / float32(radius)
 	for angle := float32(0); angle < float32(math.Pi*2); angle += step {
-		dx := int(math.Floor(float64(float32(math.Cos(float64(angle))) * float32(radius))))
-		dz := int(math.Floor(float64(float32(math.Sin(float64(angle))) * float32(radius))))
+		// 原版 Mth.cos/Mth.sin 使用 65536 项查表，并且 float → int 是截断
+		// 而非 floor（负半轴会差 1 格）。
+		dx := int(mthCos(float64(angle)) * float32(radius))
+		dz := int(mthSin(float64(angle)) * float32(radius))
 		if dripstoneIsAirOrWaterOrLava(view.BlockAt(x+dx, y, z+dz)) {
 			return false
 		}
@@ -381,6 +383,7 @@ func (c *largeDripstoneColumn) scanAnchor(view dripstoneBlockAccess, wind *large
 }
 
 func (c *largeDripstoneColumn) place(view dripstoneBlockAccess, chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, wind *largeDripstoneWind) {
+columns:
 	for dx := -c.radius; dx <= c.radius; dx++ {
 		for dz := -c.radius; dz <= c.radius; dz++ {
 			dist := float32(math.Sqrt(float64(dx*dx + dz*dz)))
@@ -398,16 +401,21 @@ func (c *largeDripstoneColumn) place(view dripstoneBlockAccess, chunk *Generated
 			placed := false
 			topY := math.MaxInt
 			if c.isUp {
-				topY = treeViewHeightmap(chunk, world, px, pz, "WORLD_SURFACE")
+				// WorldGenRegion.getHeight(WORLD_SURFACE) 返回 first available
+				// （最高非空气方块 y + 1），不是高度图顶层 y。
+				topY = treeViewHeightmap(chunk, world, px, pz, "WORLD_SURFACE") + 1
 			}
 			for i := 0; i < height && py < topY; i++ {
 				wx, wy, wz := wind.offset(px, py, pz)
 				block := view.BlockAt(wx, wy, wz)
-				if dripstoneIsAirOrWaterOrLava(block) {
+				if dripstoneIsAirOrWater(block) {
 					placed = true
 					view.SetBlock(wx, wy, wz, SurfaceBlock{Name: "minecraft:dripstone_block"})
 				} else if placed && dripstoneIsBaseStoneOverworld(block) {
-					break
+					// 原版 continue block1 跳到外层 dx 循环，跳过当前 dx 的
+					// 其余 dz 列；旧实现只 break 当前列，导致同一行后续列
+					// 仍继续放置额外的滴水石柱。
+					continue columns
 				}
 				if c.isUp {
 					py++
@@ -432,12 +440,16 @@ func (r *Router) placeLargeDripstoneWithView(view dripstoneBlockAccess, chunk *G
 	if !ok || interiorHeight < 4 {
 		return
 	}
+	// 原版：clamped = Mth.clamp(interiorHeight * maxRatio, minRadius, maxRadius)，
+	// 再 Mth.nextInt(random, minRadius, clamped)（两端闭区间）。
+	// 旧实现把 clamp 分支写反：ratio > max 时反而增大上限，洞穴很高时
+	// 会产生 30+ 格半径的巨型滴水石柱，单个区块写入上万格 dripstone_block。
 	ratio := int(float32(interiorHeight) * cfg.maxColumnRadiusToHeight)
 	minRadius := cfg.columnRadius.minimum
 	maxRadius := cfg.columnRadius.maximum
 	if ratio < minRadius {
 		maxRadius = minRadius
-	} else if ratio > maxRadius {
+	} else if ratio < maxRadius {
 		maxRadius = ratio
 	}
 	radius := minRadius + random.nextIntBounded(maxRadius-minRadius+1)
@@ -456,8 +468,8 @@ func (r *Router) placeLargeDripstoneWithView(view dripstoneBlockAccess, chunk *G
 		speed := cfg.windSpeed.sampleFeature(random)
 		angle := random.nextFloat() * float32(math.Pi)
 		wind.hasWind = true
-		wind.dx = float64(float32(math.Cos(float64(angle))) * speed)
-		wind.dz = float64(float32(math.Sin(float64(angle))) * speed)
+		wind.dx = float64(mthCos(float64(angle)) * speed)
+		wind.dz = float64(mthSin(float64(angle)) * speed)
 	}
 	canStalactite := stalactite.scanAnchor(view, wind)
 	canStalagmite := stalagmite.scanAnchor(view, wind)

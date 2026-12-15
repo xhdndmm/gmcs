@@ -21,6 +21,13 @@ func BlockTagContains(tagName string, state uint16) bool {
 	return ok
 }
 
+// BlockNameInTag 直接按注册名判断方块标签成员，避免地物热路径反复做
+// 方块名 -> 状态 ID -> 方块名的转换。
+func BlockNameInTag(tagName, blockName string) bool {
+	_, ok := blockTagNameSets()[tagName][blockName]
+	return ok
+}
+
 // blockTagNameSets 是“方块标签名 → 方块名集合”的查询索引（首次使用时构建）。
 var blockTagNameSets = sync.OnceValue(func() map[string]map[string]struct{} {
 	blockTags := allTags["minecraft:block"]

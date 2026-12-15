@@ -252,6 +252,14 @@ func (c *GeneratedChunk) setBlockIDInRange(x, y, z int, id uint16) {
 }
 
 // HeightAt 返回该列最高非空气方块的 y（全空气时为 MinY-1）。
+// SurfaceHeights 返回 WORLD_SURFACE_WG 高度数组（只读）。
+func (c *GeneratedChunk) SurfaceHeights() *[256]int {
+	if c == nil {
+		return nil
+	}
+	return &c.heights
+}
+
 // OceanFloorHeights 返回 OCEAN_FLOOR_WG 高度数组（只读）。
 func (c *GeneratedChunk) OceanFloorHeights() *[256]int {
 	if c == nil {
@@ -553,7 +561,7 @@ func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bo
 		ore, raw, shell = "minecraft:copper_ore", "minecraft:raw_copper_block", "minecraft:granite"
 	} else {
 		minimum, maximum = -60, -8
-		ore, raw, shell = "minecraft:iron_ore", "minecraft:raw_iron_block", "minecraft:tuff"
+		ore, raw, shell = "minecraft:deepslate_iron_ore", "minecraft:raw_iron_block", "minecraft:tuff"
 	}
 	if y < minimum || y > maximum {
 		return SurfaceBlock{}, false

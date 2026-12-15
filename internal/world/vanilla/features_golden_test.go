@@ -292,6 +292,18 @@ func prepareFeatureFamilyChunk(t *testing.T, r *Router, family string) (*Generat
 		origin.y = 65
 	case family == "minecraft:freeze_top_layer":
 		origin.y = 65
+	case family == "minecraft:lake":
+		// LakeFeature 固定从原点偏移 (ix,iy,iz)，ix/iz 覆盖 0..15；把原点
+		// 放在区块最小角，整个 shape 与外壳都落在源区块内，测试不依赖邻区地形。
+		// 外壳校验要求 shape 周围是实心方块，因此把 65..75 填成石头。
+		for x := chunk.MinX; x < chunk.MinX+16; x++ {
+			for z := chunk.MinZ; z < chunk.MinZ+16; z++ {
+				fill(x, z, 65, 75, stone)
+			}
+		}
+		origin.x = chunk.MinX
+		origin.z = chunk.MinZ
+		origin.y = 68
 	}
 	return chunk, origin
 }

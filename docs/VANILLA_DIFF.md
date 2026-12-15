@@ -481,3 +481,216 @@ dripstone_block + pointed_dripstone 差异：98 / 1,572,864
 同一冻结窗口当前 top 残差仍是海草/海带（约 2.4k，涉及跨区块状态传播）、
 tree dirt/叶落（sand→dirt 482）、矿石/岩石残余相位、glow_lichen/lake/
 structure 等。目标 1500/all 在本批范围内未达到，且全量 256×256 尚未复测。
+
+## 12. 2026-12-15 圆盘、矿石高度门槛、湖泊、多面生长与海带语义对齐
+
+以官方 1.21.11 参考（种子 4321，8×8 区块 `0..7 × 0..7`，`structures=false`，
+其余默认地物/雕刻器）对拍，并叠加隔离单地物参考（数据包保留目标 placed
+feature，其余覆盖为唯一 `configured_feature` no-op，避免 `PlacedFeature`
+值相等导致 `FeatureSorter` 折叠）。总残差 **9,305 → 6,520**。
+
+1. **DiskFeature（`disk_sand/disk_gravel/disk_clay`）**：
+   - 改用 3×3 `featureWorld` 读写；旧实现只读写源区块，跨区块圆盘边缘丢失；
+   - 移除“命中后遇到非 target 就 break”的错误逻辑；原版 `placeColumn` 只
+     重置连续命中标记，下方再次命中 target 仍会替换；
+   - 隔离 `disk_sand` 残差 **498 → 0**。
+2. **OreFeature 高度门槛 off-by-one**：
+   - 原版 `Heightmap.getFirstAvailable` 返回最高方块 `y+1`，`minY > height`
+     才跳过，等价于内部 `oceanHeights`（最高方块 y）的 `minY - 1` 门槛；
+   - 旧实现用 `minY` 直接比较，多跳过的放置会少消费 `size` 次 `nextDouble`，
+     同一区块后续所有矿石 blob 随机流整体错位；
+   - 隔离 `ore_gravel` 残差 **779 → 0**；全量窗口矿石/岩石团互换显著下降。
+3. **LakeFeature（`lake_lava_surface/underground`）**：
+   - 改用 3×3 `featureWorld`，越界外壳也参与液体/实心校验；移除原版没有的
+     “逐列最低流体层必须实心支撑”额外整湖拒绝逻辑；shape 全层检查
+     `features_cannot_replace`；barrier 采样后跳过空气状态；
+   - 隔离湖泊残差 **514 → 280**（剩余主要为跨区块其它地物写入可见性）。
+4. **MultifaceGrowthFeature（`glow_lichen` 等）**：
+   - 按反编译 `eyp/fah/efa/eey` 重写：允许空气/水方块并写 waterlogged；
+     方向列表按 `up/down/north/east/south/west` 配置顺序构造并 Fisher-Yates
+     洗牌；修正原版 `MutableBlockPos.a(pos, dir)` 为重置到 `pos+dir`（不是
+     累加 20 格搜索）；成功放置后按 `chance_of_spreading` 消耗 `nextFloat`，
+     洗牌全部 6 方向并按 3 种几何模式扩散一个相邻面；
+   - 隔离 `glow_lichen` 残差 **452 → 0**；全量窗口该地物差异基本消除。
+5. **KelpFeature（`kelp_cold/kelp_warm`）**：
+   - 改用 `OCEAN_FLOOR` 重算 y、3×3 `featureWorld` 读写、`KELP_PLANT`
+     canSurvive（下方非岩浆且为海带/完整支撑面）、高度与 age 随机流对齐；
+   - 隔离海带（仅 kelp_cold/warm）残差 **6 → 3**；全量窗口海带仍主要受
+     跨区块地物写入顺序影响。
+6. **SeagrassFeature**：改为严格 `water` 方块判定（非流体标签/气泡柱），
+   海草只检查上方水方块，高海草检查下方完整坚固面且排除岩浆块；测试更新。
+
+测试：`go test ./internal/world/vanilla -count=1` 通过；更新
+`feature_family_golden.txt` 中 `lake` 与 `multiface_growth` 摘要（`lake`
+金标准地形改为区块内闭合 16×16 石壳，`multiface_growth` 反映新的扩散面）。
+
+当前 8×8 窗口剩余残差主要为跨区块地物写入可见性（seagrass/kelp 双向互换、
+矿石/岩石团相位、少量湖泊外壳），以及官方参考世界 tick 产生的
+`bubble_column` / 流体差异；本轮未改区域级执行架构，不能宣称全量对齐。
+
+## 13. 2026-12-15 顺序精炼（更早邻区写入可见）、怪物房/泉水世界视图
+
+上一批已把单地物算法基本对齐，但 8×8 窗口剩余差异中约 80% 集中在区块边界
+0..3 格：根因是 gmcs 每个区块只基于纯基础地形执行地物，忽略了顺序生成时
+更早邻区已经写入本 3×3 的地物结果。海草/海带/矿石等的随机流又会在“当前格
+是否为水/目标方块”处提前返回，导致一次判定差异放大为整片后续 placement
+随机流错位；岩石/矿石团、湖泊外壳同样受邻区写入影响。
+
+1. **顺序 refined 结果**（`feature_region.go` / `featureWorld.prior`）：
+   - 保留每个区块的独立结果 R0；另按 chunkX 外层、chunkZ 内层语义定义
+     R1(X)：用基础地形副本 + 更早 4 个邻区（`(-1,-1),(-1,0),(-1,1),(0,-1)`）
+     的 R0 写入作为只读 overlay 重跑 X 的地物；R1 只依赖固定更早邻区的 R0，
+     与调用顺序/并发无关，按 featureResultEntry 缓存并支持并发 singleflight；
+   - 3×3 合并时全部使用 R1 结果，按 (x,z) 升序重放；中心区块先从 plain
+     基础快照恢复后再重放，避免 prepared/R0 残留写入；
+   - R1 依赖使基础地形预取扩展到中心 7×7，避免地物执行期间按需串行生成；
+   - `*_WG` 高度图在官方 `ChunkStatus` 中 surface 后不再更新，`treeViewHeightmap`
+     对 `OCEAN_FLOOR_WG` / `WORLD_SURFACE_WG` 改用 featureWorld 冻结高度数组，
+     不再逐格扫描 384 层（也避免受地物写入影响）。
+2. **MonsterRoomFeature**：改为 3×3 `featureWorld` 读取支撑/开口并写入房间
+   方块与 cave_air，修复跨区块房间被裁切（8×8 窗口约 −305）。
+3. **SpringFeature**：改为 3×3 `featureWorld` 读取上方/下方/五邻域支撑与空洞
+   计数并写入，修复跨区块泉水（8×8 窗口约 −253）。
+4. **Ore 标签热路径**：新增 `registry.BlockNameInTag`，矿石目标判定直接按
+   注册名查缓存标签集合，避免反复 Name→StateID→Name 转换。
+
+同一 8×8 冻结参考（种子 4321，`0..7 × 0..7`）：
+
+| 参考 | 初始（本任务） | 上一提交 | 本批 |
+| --- | ---: | ---: | ---: |
+| `structures=false` | 9,210 | 6,520 | **2,205** |
+| `structures=true` | 9,305 | 6,981 | **2,466** |
+
+剩余 `structures=false` 差异中约 877 为官方 worldgen 后 tick 产生的
+`bubble_column` / 流体流动（非生成算法）；其余主要是需要更深层（>1 层）
+邻区传播的海草/海带/矿石与少量湖泊（`r1` 使用更早邻区的 R0 而非 R1），
+以及结构差异。
+
+代价说明：R1 需要每个区块运行第二遍地物执行；本机同窗口 8×8 对比实测
+约 `16.8s → 26.2s`（约 1.5×，含基础地形预取扩展）。没有改变方块结果
+一致性相关的缓存/并发语义；后续若需降低开销，应按地物类别做增量重放或
+分析特征执行热点，而不是删掉顺序可见性。
+
+## 14. 2026-12-15 二层顺序精炼（R2）与诊断过滤增强
+
+针对 R1 之后仍集中在区块边界的 seagrass/kelp/lake/monster_room/spring
+残差，发现单层“更早邻区 R0”上下文不足以传播连续跨区块写入；新增 R2：
+
+- `featureResultEntry` 缓存 `refined2`，定义 R2(X) 为以更早 4 个邻区的 **R1**
+  写入作为 overlay 重跑 X 的地物；R1/R2 均只依赖固定更早邻区的更低层结果，
+  与并发/调用顺序无关。
+- 3×3 合并改用 R2 结果；并行精炼逻辑对 R1/R2 同样适用。
+- `tools/vancmp -feature-filter` 的 `-feature-exact` 现在支持逗号分隔多个
+  精确 placed_feature 名，便于隔离多特征交互（如 6 个 granite/diorite/
+  andesite 大矿团）。
+
+同一 8×8 冻结参考（种子 4321，`0..7 × 0..7`）：
+
+| 参考 | 初始 | 上一提交（R1） | 本批（R2） |
+| --- | ---: | ---: | ---: |
+| `structures=false` | 9,210 | 2,205 | **1,575** |
+| `structures=true` | 9,305 | 2,466 | **2,231** |
+
+`structures=false` 剩余 1,575 中：
+- 877 为官方参考 worldgen 后 tick 产物（`bubble_column` 509、`water→air`
+  368 等流体流动），不属于生成算法差异；
+- 约 315 为 8×8 窗口内相邻区块异步生成顺序与 gmcs 固定 `(x,z)` 顺序不一致
+  导致的 rock-blob 覆盖差异（隔离 6 个 rock ore 特征对拍残差为 0；R2/R3
+  不改变该部分，改动全局重放顺序为 z/x 反而使总数升到 2,316）；
+- 约 280 集中在参考窗口边界 chunk (0,5) 的湖泊（官方邻区 x=-1 未执行地物，
+  gmcs 深层精炼会生成其地物写入），以及少量海草/海带/怪物房残余。
+
+代价说明：R2 使每区块多一遍地物执行；4×4 对比窗口实测约 `4.1s（旧）→
+7.5s（R1）→ 9.0s（R2）`，8×8 窗口实测约 `8s → 11s → 19s`（机器负载波动
+较大，只作相对参考）。已尝试在 R2 跳过矿石重算并复用 R1 写入，但会因后续
+泉水/地物读取矿石方块状态产生 8~170 块新残差，且收益有限，未采用。
+
+## 15. 2026-12-15 怪物房箱子 LootTableSeed 随机流
+
+反编译 1.21.11 `MonsterRoomFeature`（`eyo`）确认：成功放置箱子后调用
+`RandomizableContainer.setBlockEntityLootTable(..., random.nextLong())`
+生成 `LootTableSeed`，且外层两次 attempt 循环仍继续，因此单个房间最多
+两个箱子。旧实现省略该 `nextLong`，并只尝试一次箱位：
+
+- 同一 `monster_room` placed feature 的后续 attempt 随机流错位，导致参考
+  窗口中箱子位置偏移，以及邻居区块房间覆盖多出 5 格边界圆石；
+- 改为放置箱子后消费 `random.nextLong()`，恢复外层 attempt 循环语义。
+
+同一 8×8 冻结参考（种子 4321，`0..7 × 0..7`，`structures=false`）：
+`1,575 → 1,573`（−2 个箱子差异；其余 5 个邻居区块重叠边界圆石仍属于
+跨区块写入顺序残差）。新增回归测试固定种子下箱子位置，防止再次漏消费
+随机数。
+
+说明：为适配上游 PR #65 的驻留 `uint16` / `compactFeatureWrite` /
+`map[biomeKey]uint16` 性能重构，R1/R2 顺序精炼已同步改为紧凑格式；重跑
+同一参考残差保持 1,573，未改变方块结果一致性。
+
+## 16. 2026-12-15 EnvironmentScanPlacement 起点检查顺序
+
+反编译 1.21.11 `EnvironmentScanPlacement`（`fel`）确认其搜索循环为：
+
+1. 先对 placement 起点检查 `allowed_search_condition`；
+2. 每轮**先检查当前位置**是否满足 `target_condition`，命中即返回当前位置；
+3. 未命中才沿 `direction_of_search` 移动一格，移动后只检查世界垂直
+   高度范围与 `allowed_search_condition`；
+4. 循环结束再检查一次当前位置。
+
+旧实现把“移动”放在检查 target 之前，且循环内未复检 `allowed`，导致
+placement 起点本身命中 target 时（典型为 `lake_lava_underground` 的
+`height_range` 起点落在实心地下）结果整体下移一格。湖泊外壳校验对偏移
+极敏感，因此会在 chunk (0,5) 等位置接受原版拒绝的湖泊候选，生成整片
+多余的 cave_air/lava。
+
+修复后：
+
+- 隔离 `lake_lava_surface/lake_lava_underground` 对拍残差 `280 → 0`
+  （仅剩 20 个参考世界 tick 产生的 `water→air`）；
+- `structures=false` 8×8 冻结参考 `1,573 → 1,281`（−292，无新增差异）；
+- `structures=true` 8×8 冻结参考 `2,231 → 1,937`（−294）；
+- 额外生成含 1 圈 halo（chunk `-1..8`）的本地参考作诊断，残差
+  `459 → 167`，证明 chunk (0,5) 的 276 块差异是真实算法差异而非参考
+  窗口边界缺失。
+
+新增 `TestEnvironmentScanChecksInitialPosition` 回归测试，覆盖起点即命中
+target 时不得先移动。
+
+## 17. 2026-12-15 4096×4096 大范围残差批量修复（第一阶段）
+
+用户提供的 4096×4096 全量参考差分（`832ebac2` 时 45,016,122 块）暴露了
+8×8 海洋窗口无法覆盖的大量内陆/洞穴/森林残差。本阶段按差分占比优先修复：
+
+1. **EnvironmentScanPlacement 起点检查**：见 §16，修复地下湖泊导致的大片
+   多余 cave_air/lava。
+2. **RandomPatchFeature / FlowerFeature 的 `y_spread` 字段**：1.21.11 JSON
+   使用 `y_spread`，旧解析器读取 `yz_spread`，导致所有 patch 的 y 偏移恒为 0；
+   修复后隔离 patch_grass 对拍 2,708→0，局部窗口短草/高草/灌木差异基本清零。
+3. **NoiseThresholdCountPlacement 噪声因子**：反编译 `fer` 确认固定除以
+   `200.0`，旧实现误用 `80.0`。
+4. **LargeDripstoneFeature**：
+   - 半径上限 clamps 分支写反，高洞穴会产生 30+ 格半径巨柱；改为
+     `clamp(interiorHeight*ratio, min, max)` 后单区块差异 12,015→511；
+   - `continue block1` 语义修正为跳过当前 dx 的全部 dz 列；
+   - 空气/水判定排除岩浆、WORLD_SURFACE 高度 +1、Mth.cos/sin 查表及 int 截断；
+   - 隔离 `large_dripstone` 单区块残差归零。
+5. **OreVeinifier 铁矿脉方块**：反编译 `eva` 确认铁矿脉固定生成
+   `deepslate_iron_ore`（铁脉 y∈[-60,-8] 全在深板岩区），旧实现误写
+   `iron_ore`；修复后局部区块差异 32→13。
+6. **树木复叶**：
+   - `placeTreeLeavesRow` 传入 shouldSkipLocation 的坐标改为绝对值（双格树干
+     取距 2×2 最近的 abs/min），修复 BlobFoliage 三角随机跳过错误；
+   - 置叶谓词改用 `#minecraft:replaceable_by_trees`，且跳过已有
+     `persistent=false` 树叶（对应 `fbo.a`）；
+   - CherryTrunkPlacer 的 UniformInt 无 type 解析（`branch_start_offset_from_top`），
+     修复第二分支起点恒 0 且少消耗一次随机数；CherryFoliagePlacer 补齐
+     y=-1/-2 行与 hanging leaves，修复 skip 的 y==-1 宽底孔洞判断。
+   - 隔离 `trees_cherry` 残差 2,549→1,717，仍有部分树冠/树枝差异待查。
+
+验证：`go build ./...`、目标测试（FeatureFamilyGolden 已更新 golden、
+EnvironmentScan、MonsterRoom）通过；D 盘 4096 参考在收尾时断开，尚未重跑
+完整 4096×4096 统计。已知局部窗口 r.6.0（chunks 200..207,0..7）在本地
+生成 full 参考下 20,517→17,095，其中仍含 trial_chambers/sculk/dripstone
+cluster/cherry 等大量待处理差异。
+
+说明：本阶段发现的 27/4 区块 `grass_block→dirt` 经对照确认是参考世界生成后
+草方块随机 tick 扩散/雕刻器暴露表层造成的 tick 产物，不是地表生成顺序错误
+（交换 carve/surface 顺序会引入 461 个反例）。
