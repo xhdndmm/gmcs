@@ -398,10 +398,10 @@ func (r *Router) placeMonsterRoomInWorld(chunk *GeneratedChunk, world *featureWo
 			}
 			if solid == 1 {
 				world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:chest"})
-				// 原版 MonsterRoomFeature 给箱子写入 simple_dungeon 战利品表。
-				// 原版同时用 random.nextLong() 生成 LootTableSeed；这里不消费
-				// 随机数，避免改变后续箱位/房间方块布局的随机流（战利品由服务器
-				// 打开容器时按自身随机源求值，BlockEntity 目前不持久化该 seed）。
+				// 原版 MonsterRoomFeature 在成功放置箱子后调用 RandomizableContainer.setBlockEntityLootTable，
+				// 以 random.nextLong() 生成 LootTableSeed。这个 nextLong 会推进后续 attempt 的随机流；
+				// 外层 attempt 仍继续，每个房间最多放置 2 个箱子（每次 attempt 一个）。
+				_ = random.nextLong()
 				chunk.SetBlockEntity(px, py, pz, GeneratedBlockEntity{
 					Type:      "minecraft:chest",
 					LootTable: "minecraft:chests/simple_dungeon",

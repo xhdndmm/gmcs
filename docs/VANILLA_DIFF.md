@@ -604,3 +604,23 @@ feature，其余覆盖为唯一 `configured_feature` no-op，避免 `PlacedFeatu
 7.5s（R1）→ 9.0s（R2）`，8×8 窗口实测约 `8s → 11s → 19s`（机器负载波动
 较大，只作相对参考）。已尝试在 R2 跳过矿石重算并复用 R1 写入，但会因后续
 泉水/地物读取矿石方块状态产生 8~170 块新残差，且收益有限，未采用。
+
+## 15. 2026-12-15 怪物房箱子 LootTableSeed 随机流
+
+反编译 1.21.11 `MonsterRoomFeature`（`eyo`）确认：成功放置箱子后调用
+`RandomizableContainer.setBlockEntityLootTable(..., random.nextLong())`
+生成 `LootTableSeed`，且外层两次 attempt 循环仍继续，因此单个房间最多
+两个箱子。旧实现省略该 `nextLong`，并只尝试一次箱位：
+
+- 同一 `monster_room` placed feature 的后续 attempt 随机流错位，导致参考
+  窗口中箱子位置偏移，以及邻居区块房间覆盖多出 5 格边界圆石；
+- 改为放置箱子后消费 `random.nextLong()`，恢复外层 attempt 循环语义。
+
+同一 8×8 冻结参考（种子 4321，`0..7 × 0..7`，`structures=false`）：
+`1,575 → 1,573`（−2 个箱子差异；其余 5 个邻居区块重叠边界圆石仍属于
+跨区块写入顺序残差）。新增回归测试固定种子下箱子位置，防止再次漏消费
+随机数。
+
+说明：为适配上游 PR #65 的驻留 `uint16` / `compactFeatureWrite` /
+`map[biomeKey]uint16` 性能重构，R1/R2 顺序精炼已同步改为紧凑格式；重跑
+同一参考残差保持 1,573，未改变方块结果一致性。
