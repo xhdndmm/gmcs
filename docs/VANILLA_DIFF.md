@@ -624,3 +624,32 @@ feature，其余覆盖为唯一 `configured_feature` no-op，避免 `PlacedFeatu
 说明：为适配上游 PR #65 的驻留 `uint16` / `compactFeatureWrite` /
 `map[biomeKey]uint16` 性能重构，R1/R2 顺序精炼已同步改为紧凑格式；重跑
 同一参考残差保持 1,573，未改变方块结果一致性。
+
+## 16. 2026-12-15 EnvironmentScanPlacement 起点检查顺序
+
+反编译 1.21.11 `EnvironmentScanPlacement`（`fel`）确认其搜索循环为：
+
+1. 先对 placement 起点检查 `allowed_search_condition`；
+2. 每轮**先检查当前位置**是否满足 `target_condition`，命中即返回当前位置；
+3. 未命中才沿 `direction_of_search` 移动一格，移动后只检查世界垂直
+   高度范围与 `allowed_search_condition`；
+4. 循环结束再检查一次当前位置。
+
+旧实现把“移动”放在检查 target 之前，且循环内未复检 `allowed`，导致
+placement 起点本身命中 target 时（典型为 `lake_lava_underground` 的
+`height_range` 起点落在实心地下）结果整体下移一格。湖泊外壳校验对偏移
+极敏感，因此会在 chunk (0,5) 等位置接受原版拒绝的湖泊候选，生成整片
+多余的 cave_air/lava。
+
+修复后：
+
+- 隔离 `lake_lava_surface/lake_lava_underground` 对拍残差 `280 → 0`
+  （仅剩 20 个参考世界 tick 产生的 `water→air`）；
+- `structures=false` 8×8 冻结参考 `1,573 → 1,281`（−292，无新增差异）；
+- `structures=true` 8×8 冻结参考 `2,231 → 1,937`（−294）；
+- 额外生成含 1 圈 halo（chunk `-1..8`）的本地参考作诊断，残差
+  `459 → 167`，证明 chunk (0,5) 的 276 块差异是真实算法差异而非参考
+  窗口边界缺失。
+
+新增 `TestEnvironmentScanChecksInitialPosition` 回归测试，覆盖起点即命中
+target 时不得先移动。

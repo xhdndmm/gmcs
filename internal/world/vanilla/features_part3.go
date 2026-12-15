@@ -500,21 +500,34 @@ func (r *Router) applyPlacedFeatureFrom(chunk *GeneratedChunk, world *featureWor
 				apply(index+1, position)
 			}
 		case "minecraft:environment_scan":
+			// 原版 EnvironmentScanPlacement（fel）：先检查起点 allowed_search_condition，
+			// 然后每轮**先检查当前位置** target_condition，再沿 direction 移动一格；
+			// 移动后仅检查世界垂直范围与 allowed，不检查水平范围。旧实现在循环里
+			// 先移动再检查 target，导致起点本身满足 target 时整体偏移一格（湖泊等）。
+			matches := func(p featurePosition) bool {
+				return modifier.predicate == nil || r.blockPredicateMatchesAt(chunk, world, modifier.predicate, p.x, p.y, p.z)
+			}
 			if modifier.allowed != nil && !r.blockPredicateMatchesAt(chunk, world, modifier.allowed, position.x, position.y, position.z) {
 				return
 			}
 			dx, dy, dz := directionDelta(modifier.direction)
 			for step := 0; step < modifier.maxSteps; step++ {
-				position.x += dx
-				position.y += dy
-				position.z += dz
-				if !chunk.InRange(position.x, position.y, position.z) {
-					return
-				}
-				if modifier.predicate == nil || r.blockPredicateMatchesAt(chunk, world, modifier.predicate, position.x, position.y, position.z) {
+				if matches(position) {
 					apply(index+1, position)
 					return
 				}
+				position.x += dx
+				position.y += dy
+				position.z += dz
+				if position.y < chunk.MinY || position.y >= chunk.MinY+chunk.Height {
+					return
+				}
+				if modifier.allowed != nil && !r.blockPredicateMatchesAt(chunk, world, modifier.allowed, position.x, position.y, position.z) {
+					break
+				}
+			}
+			if matches(position) {
+				apply(index+1, position)
 			}
 		case "minecraft:surface_relative_threshold_filter":
 			// 原版 SurfaceRelativeThresholdFilter 使用 PlacementContext.getHeight，
