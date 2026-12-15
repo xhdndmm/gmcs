@@ -71,11 +71,7 @@ func (r *Router) BeardifierForChunk(chunk *GeneratedChunk, biomes *BiomeSource) 
 		}
 		if set.PlacementType == "minecraft:concentric_rings" {
 			const radius = 24
-			for _, origin := range runtime.ringOriginsWithBiomes(r.seed, setIndex, set, biomes) {
-				if origin[0] < chunk.ChunkX-radius || origin[0] > chunk.ChunkX+radius ||
-					origin[1] < chunk.ChunkZ-radius || origin[1] > chunk.ChunkZ+radius {
-					continue
-				}
+			for _, origin := range runtime.ringOriginsNear(r.seed, setIndex, set, biomes, chunk.ChunkX, chunk.ChunkZ, radius) {
 				addStart(runtime.cachedStart(r.seed, setIndex, origin[0], origin[1], biomes, r))
 			}
 			continue

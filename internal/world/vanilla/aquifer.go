@@ -286,7 +286,8 @@ type Aquifer struct {
 	statusKnown []bool
 	locations   []int64
 
-	preliminaryCache map[preliminaryColumn]int
+	prelimCache [256]preliminaryCacheEntry
+	prelimGen   uint32
 
 	shouldScheduleFluidUpdate bool
 
@@ -295,59 +296,89 @@ type Aquifer struct {
 	disabled bool
 }
 
+type preliminaryCacheEntry struct {
+	x, z  int32
+	gen   uint32
+	value int
+}
+
 // newAquifer 按原版 NoiseBasedAquifer 构造函数建立某个区块的含水层。
+// 复用同一 Router 会话上的 Aquifer 切片，消除每区块重复分配。
 func newAquifer(s *ChunkSampler) *Aquifer {
 	setting := s.setting
 	grid := newAquiferGrid(s.originX, s.originX+15, s.originZ, s.originZ+15, setting.MinY, setting.Height)
-	aquifer := &Aquifer{
-		setting:          setting,
-		evaluator:        s.evaluator,
-		grid:             grid,
-		picker:           newAquiferFluidPicker(setting.SeaLevel, fluidKindOfBlock(setting.DefaultFluid)),
-		random:           s.evaluator.noises.FromHashOf("aquifer").ForkPositional(),
-		preliminaryCache: make(map[preliminaryColumn]int),
-	}
-	for _, field := range []struct {
-		name   string
-		target **Node
-	}{
-		{"barrier", &aquifer.barrier},
-		{"fluid_level_floodedness", &aquifer.floodedness},
-		{"fluid_level_spread", &aquifer.spread},
-		{"lava", &aquifer.lava},
-		{"erosion", &aquifer.erosion},
-		{"depth", &aquifer.depth},
-		{"preliminary_surface_level", &aquifer.preliminary},
-	} {
-		node, ok := s.router.nodes[field.name]
-		if !ok {
-			panic("vanilla: 噪声设置 " + setting.Name + " 缺少噪声路由项 " + field.name)
+	aquifer := s.router.aquiferReuse
+	if aquifer == nil {
+		aquifer = &Aquifer{
+			setting:   setting,
+			evaluator: s.evaluator,
+			picker:    newAquiferFluidPicker(setting.SeaLevel, fluidKindOfBlock(setting.DefaultFluid)),
+			random:    s.evaluator.noises.FromHashOf("aquifer").ForkPositional(),
+			disabled:  !setting.AquifersEnabled,
 		}
-		*field.target = node
+		if s.router.aquiferNodes[0] != nil {
+			aquifer.barrier = s.router.aquiferNodes[0]
+			aquifer.floodedness = s.router.aquiferNodes[1]
+			aquifer.spread = s.router.aquiferNodes[2]
+			aquifer.lava = s.router.aquiferNodes[3]
+			aquifer.erosion = s.router.aquiferNodes[4]
+			aquifer.depth = s.router.aquiferNodes[5]
+			aquifer.preliminary = s.router.aquiferNodes[6]
+		} else {
+			for _, field := range []struct {
+				name   string
+				target **Node
+			}{
+				{"barrier", &aquifer.barrier},
+				{"fluid_level_floodedness", &aquifer.floodedness},
+				{"fluid_level_spread", &aquifer.spread},
+				{"lava", &aquifer.lava},
+				{"erosion", &aquifer.erosion},
+				{"depth", &aquifer.depth},
+				{"preliminary_surface_level", &aquifer.preliminary},
+			} {
+				node, ok := s.router.nodes[field.name]
+				if !ok {
+					panic("vanilla: 噪声设置 " + setting.Name + " 缺少噪声路由项 " + field.name)
+				}
+				*field.target = node
+			}
+		}
+		s.router.aquiferReuse = aquifer
+	} else {
+		aquifer.evaluator = s.evaluator
+	}
+	aquifer.grid = grid
+	aquifer.shouldScheduleFluidUpdate = false
+	aquifer.prelimGen++
+	if aquifer.prelimGen == 0 {
+		aquifer.prelimGen = 1
+		clear(aquifer.prelimCache[:])
 	}
 
 	size := grid.size()
-	aquifer.statuses = make([]fluidStatus, size)
-	aquifer.statusKnown = make([]bool, size)
-	aquifer.locations = make([]int64, size)
+	if cap(aquifer.statuses) < size {
+		aquifer.statuses = make([]fluidStatus, size)
+		aquifer.statusKnown = make([]bool, size)
+		aquifer.locations = make([]int64, size)
+	} else {
+		aquifer.statuses = aquifer.statuses[:size]
+		aquifer.statusKnown = aquifer.statusKnown[:size]
+		aquifer.locations = aquifer.locations[:size]
+		clear(aquifer.statusKnown)
+	}
 	for i := range aquifer.locations {
 		aquifer.locations[i] = math.MaxInt64
 	}
 
 	// 原版：preliminarySurfaceLevel 取格网格四角所在的最大地表高度，再加 8，
 	// 换算回格坐标得到 maxGridY。高于 maxGridY 的方块直接使用全局流体选择器。
-	// 原版 euc$c 构造函数：preliminarySurfaceLevel 的 x2/z2 使用
-	// (J+M)*16+9、(L+N)*16+9，即包含网格末端之后的一个格；
-	// gridY = floorDiv(preliminary+12, 12) + 1（字节码中的 "- -1"）。
 	preliminary := aquifer.preliminarySurfaceLevelRange(
 		aquiferGridToBlockXZ(grid.originX, 0), aquiferGridToBlockXZ(grid.originZ, 0),
 		aquiferGridToBlockXZ(grid.originX+grid.sizeX-1, 9), aquiferGridToBlockXZ(grid.originZ+grid.sizeZ-1, 9),
 	) + 8
 	gridY := floorDiv(preliminary+12, 12) + 1
 	aquifer.maxGridY = aquiferGridToBlockY(gridY, 11) - 1
-	// aquifers_enabled=false 时原版用 Aquifer.createDisabled：不做插值，但仍
-	// 需要 preliminary_surface_level 供表面系统使用。
-	aquifer.disabled = !setting.AquifersEnabled
 	return aquifer
 }
 
@@ -366,13 +397,26 @@ func quartFrom(value int) int {
 // 对 4 格对齐的列求 preliminary_surface_level 密度函数（一个 find_top_surface
 // 节点，返回值本身就是方块高度）并取整，结果按列缓存。
 func (a *Aquifer) preliminarySurfaceLevel(x, z int) int {
-	column := preliminaryColumn{x: quartFrom(x), z: quartFrom(z)}
-	if value, ok := a.preliminaryCache[column]; ok {
-		return value
+	qx := x >> 2
+	qz := z >> 2
+	slot := ((qx & 15) << 4) | (qz & 15)
+	entry := &a.prelimCache[slot]
+	if entry.gen == a.prelimGen && int(entry.x) == qx && int(entry.z) == qz {
+		return entry.value
 	}
-	value := int(math.Floor(a.evaluator.Evaluate(a.preliminary, Context{X: column.x, Y: 0, Z: column.z})))
-	a.preliminaryCache[column] = value
+	value := int(math.Floor(a.evaluator.Evaluate(a.preliminary, Context{X: qx << 2, Y: 0, Z: qz << 2})))
+	*entry = preliminaryCacheEntry{x: int32(qx), z: int32(qz), gen: a.prelimGen, value: value}
 	return value
+}
+
+func (a *Aquifer) preliminaryCacheCount() int {
+	count := 0
+	for i := range a.prelimCache {
+		if a.prelimCache[i].gen == a.prelimGen {
+			count++
+		}
+	}
+	return count
 }
 
 // preliminarySurfaceLevelRange 等价原版 NoiseChunk.preliminarySurfaceLevel
@@ -611,11 +655,8 @@ func (a *Aquifer) ComputeSubstance(x, y, z int, density float64) (kind fluidKind
 	}
 
 	cached := math.NaN()
-	barrier := func() float64 {
-		return a.evaluator.Evaluate(a.barrier, Context{X: x, Y: y, Z: z})
-	}
 	status2 := a.statusAt(bestIndex[1])
-	p12 := pressure12 * aquiferCalculatePressure(y, status1, status2, &cached, barrier)
+	p12 := pressure12 * a.calculatePressure(x, y, z, status1, status2, &cached)
 	if density+p12 > 0 {
 		a.shouldScheduleFluidUpdate = false
 		return fluidAir, true
@@ -624,7 +665,7 @@ func (a *Aquifer) ComputeSubstance(x, y, z int, density float64) (kind fluidKind
 	status3 := a.statusAt(bestIndex[2])
 	pressure13 := aquiferPressure(bestDist[0], bestDist[2])
 	if pressure13 > 0 {
-		p13 := pressure12 * pressure13 * aquiferCalculatePressure(y, status1, status3, &cached, barrier)
+		p13 := pressure12 * pressure13 * a.calculatePressure(x, y, z, status1, status3, &cached)
 		if density+p13 > 0 {
 			a.shouldScheduleFluidUpdate = false
 			return fluidAir, true
@@ -633,7 +674,7 @@ func (a *Aquifer) ComputeSubstance(x, y, z int, density float64) (kind fluidKind
 
 	pressure23 := aquiferPressure(bestDist[1], bestDist[2])
 	if pressure23 > 0 {
-		p23 := pressure12 * pressure23 * aquiferCalculatePressure(y, status2, status3, &cached, barrier)
+		p23 := pressure12 * pressure23 * a.calculatePressure(x, y, z, status2, status3, &cached)
 		if density+p23 > 0 {
 			a.shouldScheduleFluidUpdate = false
 			return fluidAir, true
@@ -652,4 +693,51 @@ func (a *Aquifer) ComputeSubstance(x, y, z int, density float64) (kind fluidKind
 			status1 != status4
 	}
 	return state, false
+}
+
+// calculatePressure 与 aquiferCalculatePressure 相同，但直接持有 Aquifer 引用，
+// 避免 ComputeSubstance 每次构造 barrier 闭包。
+func (a *Aquifer) calculatePressure(x, y, z int, first, second fluidStatus, cached *float64) float64 {
+	kindA := first.at(y)
+	kindB := second.at(y)
+	if (kindA == fluidLava && kindB == fluidWater) || (kindA == fluidWater && kindB == fluidLava) {
+		return 2
+	}
+	levelDiff := first.level - second.level
+	if levelDiff < 0 {
+		levelDiff = -levelDiff
+	}
+	if levelDiff == 0 {
+		return 0
+	}
+	mid := 0.5 * float64(first.level+second.level)
+	distance := float64(y) + 0.5 - mid
+	half := float64(levelDiff) / 2
+	remaining := half - math.Abs(distance)
+	var slope float64
+	if distance > 0 {
+		value := remaining
+		if value > 0 {
+			slope = value / 1.5
+		} else {
+			slope = value / 2.5
+		}
+	} else {
+		value := 3 + remaining
+		if value > 0 {
+			slope = value / 3
+		} else {
+			slope = value / 10
+		}
+	}
+	var noiseValue float64
+	if slope < -2 || slope > 2 {
+		noiseValue = 0
+	} else if math.IsNaN(*cached) {
+		*cached = a.evaluator.Evaluate(a.barrier, Context{X: x, Y: y, Z: z})
+		noiseValue = *cached
+	} else {
+		noiseValue = *cached
+	}
+	return 2 * (noiseValue + slope)
 }

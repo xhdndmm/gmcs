@@ -7,7 +7,6 @@ package vanilla
 import (
 	"fmt"
 	"math"
-	"sort"
 )
 
 // Context 是密度函数求值上下文（原版 DensityFunction.FunctionContext 只需要方块坐标）。
@@ -47,7 +46,15 @@ type Evaluator struct {
 	grids      map[*Node]*denseGrid
 	// gridSlots 是按下标直取的 interpolated 网格槽位表（Node.GridSlot-1），
 	// 由 Router 构造时统一分配。动态构造节点（测试）没有槽位时回退 grids map。
-	gridSlots     []*denseGrid
+	gridSlots []*denseGrid
+	// 定长无指针直接映射槽位缓存，消除热路径 Go map 哈希与分配；
+	// ResetInterpolationCache 只需递增 cacheGen（O(1)）。
+	cacheGen      uint32
+	flatBuf       []flatCacheEntry
+	flatSlotCount int
+	cache2DBuf    []cache2DEntry
+	cache2DCount  int
+	onceSlots     []onceSlotEntry
 	finalDensity  *Node
 	columns       map[columnKey]float64
 	flatColumns   map[columnKey]float64
@@ -56,6 +63,31 @@ type Evaluator struct {
 	cellWidth     int
 	cellHeight    int
 	allCellVolume int
+}
+
+const (
+	// flatCacheEntries = 64 (8×8 quarts = 32×32 blocks)，完整覆盖区块及邻域边界无冲突。
+	flatCacheEntries = 64
+	// cache2DEntries = 1024 (32×32 blocks)，完整覆盖区块 17×17 角点与方块无冲突。
+	cache2DEntries = 1024
+)
+
+type flatCacheEntry struct {
+	qx, qz int32
+	gen    uint32
+	value  float64
+}
+
+type cache2DEntry struct {
+	x, z  int32
+	gen   uint32
+	value float64
+}
+
+type onceSlotEntry struct {
+	ctx   Context
+	gen   uint32
+	value float64
 }
 
 // flatCacheCell 是原版 FlatCache（euu$g）的采样网格：QuartPos 固定的 4 格。
@@ -117,6 +149,7 @@ func NewEvaluatorWithCells(noises *NoiseRegistry, cellWidth, cellHeight int) *Ev
 		corners:       make(map[cornerKey]float64),
 		cells:         make(map[cellKey][2][2][2]float64),
 		grids:         make(map[*Node]*denseGrid),
+		cacheGen:      1,
 		columns:       make(map[columnKey]float64),
 		flatColumns:   make(map[columnKey]float64),
 		once:          make(map[*Node]onceValue),
@@ -124,6 +157,27 @@ func NewEvaluatorWithCells(noises *NoiseRegistry, cellWidth, cellHeight int) *Ev
 		cellWidth:     cellWidth,
 		cellHeight:    cellHeight,
 		allCellVolume: volume,
+	}
+}
+
+// initSlots 一次性分配各缓存节点类型的定长槽位数组。
+func (e *Evaluator) initSlots(gridCount, flatCount, cache2DCount, onceCount int) {
+	if gridCount > 0 {
+		e.gridSlots = make([]*denseGrid, gridCount)
+	}
+	if flatCount > 0 {
+		e.flatSlotCount = flatCount
+		e.flatBuf = make([]flatCacheEntry, flatCount*flatCacheEntries)
+	}
+	if cache2DCount > 0 {
+		e.cache2DCount = cache2DCount
+		e.cache2DBuf = make([]cache2DEntry, cache2DCount*cache2DEntries)
+	}
+	if onceCount > 0 {
+		e.onceSlots = make([]onceSlotEntry, onceCount)
+	}
+	if e.cacheGen == 0 {
+		e.cacheGen = 1
 	}
 }
 
@@ -144,14 +198,32 @@ func cellVolume(width, height int) (int, bool) {
 // 区块生成时应当每区块调用一次，否则缓存会随生成范围无限增长
 // （值本身可重算，清空不影响结果）。
 func (e *Evaluator) ResetInterpolationCache() {
-	// 复用 map 容量：区块生成会反复填充同样规模的列缓存（约数万项），
-	// 每区块重新 make 会把整个容量丢弃并重新分配/扩容。
-	clear(e.corners)
-	clear(e.cells)
-	clear(e.columns)
-	clear(e.flatColumns)
-	clear(e.once)
-	clear(e.allCells)
+	e.cacheGen++
+	if e.cacheGen == 0 {
+		e.cacheGen = 1
+		clear(e.flatBuf)
+		clear(e.cache2DBuf)
+		clear(e.onceSlots)
+	}
+	// 回退 map 仅在非空时清空（正常路由全部走槽位数组，map 为空，零开销）。
+	if len(e.corners) > 0 {
+		clear(e.corners)
+	}
+	if len(e.cells) > 0 {
+		clear(e.cells)
+	}
+	if len(e.columns) > 0 {
+		clear(e.columns)
+	}
+	if len(e.flatColumns) > 0 {
+		clear(e.flatColumns)
+	}
+	if len(e.once) > 0 {
+		clear(e.once)
+	}
+	if len(e.allCells) > 0 {
+		clear(e.allCells)
+	}
 }
 
 // NoiseRegistry 返回求值器使用的噪声注册表。
@@ -202,17 +274,21 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 		}
 		panic("vanilla: 未知的内置坐标密度函数 " + node.RefName)
 	case nodeAdd:
-		return e.child(node, 0, ctx) + e.child(node, 1, ctx)
+		return e.Evaluate(node.Children[0], ctx) + e.Evaluate(node.Children[1], ctx)
 	case nodeMul:
-		return e.child(node, 0, ctx) * e.child(node, 1, ctx)
+		a := e.Evaluate(node.Children[0], ctx)
+		if a == 0 {
+			return 0
+		}
+		return a * e.Evaluate(node.Children[1], ctx)
 	case nodeMin:
-		return math.Min(e.child(node, 0, ctx), e.child(node, 1, ctx))
+		return math.Min(e.Evaluate(node.Children[0], ctx), e.Evaluate(node.Children[1], ctx))
 	case nodeMax:
-		return math.Max(e.child(node, 0, ctx), e.child(node, 1, ctx))
+		return math.Max(e.Evaluate(node.Children[0], ctx), e.Evaluate(node.Children[1], ctx))
 	case nodeAbs, nodeSquare, nodeCube, nodeHalfNegative, nodeQuarterNegative, nodeInvert, nodeSqueeze:
-		return mappedValue(kind, e.child(node, 0, ctx))
+		return mappedValue(kind, e.Evaluate(node.Children[0], ctx))
 	case nodeClamp:
-		return clampValue(e.child(node, 0, ctx), node.Min, node.Max)
+		return clampValue(e.Evaluate(node.Children[0], ctx), node.Min, node.Max)
 	case nodeYClampedGradient:
 		return clampedMap(float64(ctx.Y), node.FromY, node.ToY, node.FromValue, node.ToValue)
 	case nodeNoise:
@@ -221,9 +297,9 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 		return noise.Value(x*node.XZScale, y*node.YScale, z*node.XZScale)
 	case nodeShiftedNoise:
 		noise := e.noiseNode(node)
-		x := float64(ctx.X)*node.XZScale + e.child(node, 0, ctx)
-		y := float64(ctx.Y)*node.YScale + e.child(node, 1, ctx)
-		z := float64(ctx.Z)*node.XZScale + e.child(node, 2, ctx)
+		x := float64(ctx.X)*node.XZScale + e.Evaluate(node.Children[0], ctx)
+		y := float64(ctx.Y)*node.YScale + e.Evaluate(node.Children[1], ctx)
+		z := float64(ctx.Z)*node.XZScale + e.Evaluate(node.Children[2], ctx)
 		return noise.Value(x, y, z)
 	case nodeShift, nodeShiftA, nodeShiftB:
 		noise := e.noiseNode(node)
@@ -236,7 +312,7 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 		}
 		return noise.Value(x*0.25, y*0.25, z*0.25) * 4
 	case nodeWeirdScaledSampler:
-		input := e.child(node, 0, ctx)
+		input := e.Evaluate(node.Children[0], ctx)
 		scale := rarityScale(node.RarityMapper, input)
 		noise := e.noiseNode(node)
 		return scale * math.Abs(noise.Value(
@@ -245,14 +321,14 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 			float64(ctx.Z)/scale,
 		))
 	case nodeRangeChoice:
-		value := e.child(node, 0, ctx)
+		value := e.Evaluate(node.Children[0], ctx)
 		if value >= node.Min && value < node.Max {
-			return e.child(node, 1, ctx)
+			return e.Evaluate(node.Children[1], ctx)
 		}
-		return e.child(node, 2, ctx)
+		return e.Evaluate(node.Children[2], ctx)
 	case nodeBlendDensity:
 		// 没有邻区块混合时原版 Blender.blendDensity 是恒等变换。
-		return e.child(node, 0, ctx)
+		return e.Evaluate(node.Children[0], ctx)
 	case nodeEndIslands:
 		return endIslandsValue(e.noises.seed, ctx.X, ctx.Z)
 	case nodeBlendAlpha:
@@ -281,6 +357,9 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 		// CubicSpline 求值，最后 f2d 转回 double。
 		return float64(e.evaluateSpline(node.Spline, ctx))
 	case nodeOldBlendedNoise:
+		if node.BlendedRef != nil {
+			return node.BlendedRef.Value(ctx.X, ctx.Y, ctx.Z)
+		}
 		return e.blendedNoise(node).Value(ctx.X, ctx.Y, ctx.Z)
 	case nodeInterpolated:
 		return e.evaluateInterpolated(node, ctx)
@@ -307,10 +386,17 @@ func (e *Evaluator) evaluateSpline(spline *Spline, ctx Context) float32 {
 	}
 	coordinate := float32(e.Evaluate(spline.Coordinate, ctx))
 	last := len(points) - 1
-	// 控制点已按 location 升序排列；用二分查找代替逐点扫描。
-	index := sort.Search(len(points), func(i int) bool {
-		return coordinate < float32(points[i].Location)
-	}) - 1
+	// 内联二分查找，避免 sort.Search 闭包开销。
+	lo, hi := 0, len(points)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if coordinate < float32(points[mid].Location) {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	index := lo - 1
 	switch {
 	case index < 0:
 		return linearExtendSpline(coordinate, points[0], e.splinePointValue(points[0], ctx))
@@ -391,6 +477,17 @@ func (e *Evaluator) evaluateInterpolated(node *Node, ctx Context) float64 {
 // columnValue 取 cache_2d 子节点在某个 (x, z) 的值并缓存
 // （同一列的 384 个方块只算一次）。
 func (e *Evaluator) columnValue(node *Node, ctx Context) float64 {
+	if slot := int(node.Cache2DSlot); slot > 0 && slot <= e.cache2DCount {
+		base := (slot - 1) * cache2DEntries
+		idx := base + ((ctx.X & 31) << 5) | (ctx.Z & 31)
+		entry := &e.cache2DBuf[idx]
+		if entry.gen == e.cacheGen && int(entry.x) == ctx.X && int(entry.z) == ctx.Z {
+			return entry.value
+		}
+		value := e.Evaluate(node.Children[0], ctx)
+		*entry = cache2DEntry{x: int32(ctx.X), z: int32(ctx.Z), gen: e.cacheGen, value: value}
+		return value
+	}
 	key := columnKey{node: node, x: ctx.X, z: ctx.Z}
 	if value, ok := e.columns[key]; ok {
 		return value
@@ -405,8 +502,21 @@ func (e *Evaluator) columnValue(node *Node, ctx Context) float64 {
 //   - 子节点固定以 y=0 求值，因为原版在构造时用 euj.e(x, 0, z) 预计算；
 //   - 同一 4×4 石英列的所有方块共享该值。
 func (e *Evaluator) flatColumnValue(node *Node, ctx Context) float64 {
-	x := floorDiv(ctx.X, flatCacheCell) * flatCacheCell
-	z := floorDiv(ctx.Z, flatCacheCell) * flatCacheCell
+	qx := ctx.X >> 2
+	qz := ctx.Z >> 2
+	if slot := int(node.FlatSlot); slot > 0 && slot <= e.flatSlotCount {
+		base := (slot - 1) * flatCacheEntries
+		idx := base + ((qx & 7) << 3) | (qz & 7)
+		entry := &e.flatBuf[idx]
+		if entry.gen == e.cacheGen && int(entry.qx) == qx && int(entry.qz) == qz {
+			return entry.value
+		}
+		value := e.Evaluate(node.Children[0], Context{X: qx << 2, Y: 0, Z: qz << 2})
+		*entry = flatCacheEntry{qx: int32(qx), qz: int32(qz), gen: e.cacheGen, value: value}
+		return value
+	}
+	x := qx << 2
+	z := qz << 2
 	key := columnKey{node: node, x: x, z: z}
 	if value, ok := e.flatColumns[key]; ok {
 		return value
@@ -420,6 +530,15 @@ func (e *Evaluator) flatColumnValue(node *Node, ctx Context) float64 {
 // 原版只保留一个值（以 NoiseChunk 的 euu.F 为代次），这里用完整坐标作为
 // 缓存有效性的判据；坐标变化即重算，结果与逐点求值完全一致。
 func (e *Evaluator) onceValue(node *Node, ctx Context) float64 {
+	if slot := int(node.OnceSlot); slot > 0 && slot <= len(e.onceSlots) {
+		entry := &e.onceSlots[slot-1]
+		if entry.gen == e.cacheGen && entry.ctx == ctx {
+			return entry.value
+		}
+		value := e.Evaluate(node.Children[0], ctx)
+		*entry = onceSlotEntry{ctx: ctx, gen: e.cacheGen, value: value}
+		return value
+	}
 	if entry, ok := e.once[node]; ok && entry.valid && entry.ctx == ctx {
 		return entry.value
 	}

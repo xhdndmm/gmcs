@@ -49,9 +49,13 @@ func TestNewBaseChunkPaletteRoundTrip(t *testing.T) {
 	if snapshot == nil {
 		t.Fatal("nil snapshot")
 	}
-	// 调色板包含 7 种测试状态 + 区块其余位置的空气。
-	if len(snapshot.palette) != len(states)+1 {
-		t.Fatalf("palette entries = %d, want %d (distinct states must not merge)", len(snapshot.palette), len(states)+1)
+	// 区块内的 7 种测试状态 + 空气应映射到互不相同的内部 uint16 ID。
+	distinct := make(map[uint16]struct{}, len(states)+1)
+	for _, id := range snapshot.blocks {
+		distinct[id] = struct{}{}
+	}
+	if len(distinct) != len(states)+1 {
+		t.Fatalf("distinct block IDs = %d, want %d (distinct states must not merge)", len(distinct), len(states)+1)
 	}
 	expanded := snapshot.materialize()
 	for i, state := range states {

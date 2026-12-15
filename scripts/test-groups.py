@@ -277,6 +277,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "simplex",
                     "surface",
                     "f32_worldgen",
+                    "worldgen_perf",
                 ),
             ),
             (

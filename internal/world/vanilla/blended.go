@@ -21,6 +21,9 @@ type BlendedNoise struct {
 	minLimit             *PerlinNoise
 	maxLimit             *PerlinNoise
 	main                 *PerlinNoise
+	mainOctaves          [8]*ImprovedNoise
+	minOctaves           [16]*ImprovedNoise
+	maxOctaves           [16]*ImprovedNoise
 	xzScale              float64 // p
 	yScale               float64 // q
 	xzScaleFactor        float64 // l
@@ -29,6 +32,16 @@ type BlendedNoise struct {
 	xzMultiplier         float64 // j = 684.412 * p
 	yMultiplier          float64 // k = 684.412 * q
 	minLimitHeightValue  float64 // o = minLimit.valueFactor(k + 2.0)，仅用于 min/maxValue
+}
+
+func (b *BlendedNoise) initOctaveTables() {
+	for i := 0; i < 8; i++ {
+		b.mainOctaves[i] = b.main.OctaveNoise(i)
+	}
+	for i := 0; i < 16; i++ {
+		b.minOctaves[i] = b.minLimit.OctaveNoise(i)
+		b.maxOctaves[i] = b.maxLimit.OctaveNoise(i)
+	}
 }
 
 // NewBlendedNoise 等价原版 BlendedNoise(RandomSource, xzScale, yScale,
@@ -50,6 +63,7 @@ func NewBlendedNoise(random *Xoroshiro, xzScale, yScale, xzFactor, yFactor, smea
 	noise.xzMultiplier = 684.412 * noise.xzScale
 	noise.yMultiplier = 684.412 * noise.yScale
 	noise.minLimitHeightValue = minLimit.valueFactor(noise.yMultiplier + 2)
+	noise.initOctaveTables()
 	return noise
 }
 
@@ -72,6 +86,7 @@ func NewBlendedNoiseLegacy(random *legacyRandom, xzScale, yScale, xzFactor, yFac
 	noise.xzMultiplier = 684.412 * noise.xzScale
 	noise.yMultiplier = 684.412 * noise.yScale
 	noise.minLimitHeightValue = minLimit.valueFactor(noise.yMultiplier + 2)
+	noise.initOctaveTables()
 	return noise
 }
 
@@ -114,17 +129,19 @@ func (b *BlendedNoise) Value(x, y, z int) float64 {
 
 	mainValue := 0.0
 	octaveFactor := 1.0
+	invFactor := 1.0
 	for octave := 0; octave < 8; octave++ {
-		if noise := b.main.OctaveNoise(octave); noise != nil {
+		if noise := b.mainOctaves[octave]; noise != nil {
 			mainValue += noise.NoiseSmeared(
 				wrap(mainX*octaveFactor),
 				wrap(mainY*octaveFactor),
 				wrap(mainZ*octaveFactor),
 				smearStep*octaveFactor,
 				mainY*octaveFactor,
-			) / octaveFactor
+			) * invFactor
 		}
-		octaveFactor /= 2
+		octaveFactor *= 0.5
+		invFactor *= 2
 	}
 	mix := (mainValue/10 + 1) / 2
 	atUpperLimit := mix >= 1
@@ -133,23 +150,51 @@ func (b *BlendedNoise) Value(x, y, z int) float64 {
 	minValue := 0.0
 	maxValue := 0.0
 	octaveFactor = 1
-	for octave := 0; octave < 16; octave++ {
-		sampleX := wrap(scaledX * octaveFactor)
-		sampleY := wrap(scaledY * octaveFactor)
-		sampleZ := wrap(scaledZ * octaveFactor)
-		sampleSmear := smear * octaveFactor
-		sampleYMax := scaledY * octaveFactor
-		if !atUpperLimit {
-			if noise := b.minLimit.OctaveNoise(octave); noise != nil {
-				minValue += noise.NoiseSmeared(sampleX, sampleY, sampleZ, sampleSmear, sampleYMax) / octaveFactor
+	invFactor = 1
+	if !atUpperLimit && !atLowerLimit {
+		for octave := 0; octave < 16; octave++ {
+			sampleX := wrap(scaledX * octaveFactor)
+			sampleY := wrap(scaledY * octaveFactor)
+			sampleZ := wrap(scaledZ * octaveFactor)
+			sampleSmear := smear * octaveFactor
+			sampleYMax := scaledY * octaveFactor
+			if noise := b.minOctaves[octave]; noise != nil {
+				minValue += noise.NoiseSmeared(sampleX, sampleY, sampleZ, sampleSmear, sampleYMax) * invFactor
 			}
-		}
-		if !atLowerLimit {
-			if noise := b.maxLimit.OctaveNoise(octave); noise != nil {
-				maxValue += noise.NoiseSmeared(sampleX, sampleY, sampleZ, sampleSmear, sampleYMax) / octaveFactor
+			if noise := b.maxOctaves[octave]; noise != nil {
+				maxValue += noise.NoiseSmeared(sampleX, sampleY, sampleZ, sampleSmear, sampleYMax) * invFactor
 			}
+			octaveFactor *= 0.5
+			invFactor *= 2
 		}
-		octaveFactor /= 2
+	} else if !atUpperLimit {
+		for octave := 0; octave < 16; octave++ {
+			if noise := b.minOctaves[octave]; noise != nil {
+				minValue += noise.NoiseSmeared(
+					wrap(scaledX*octaveFactor),
+					wrap(scaledY*octaveFactor),
+					wrap(scaledZ*octaveFactor),
+					smear*octaveFactor,
+					scaledY*octaveFactor,
+				) * invFactor
+			}
+			octaveFactor *= 0.5
+			invFactor *= 2
+		}
+	} else if !atLowerLimit {
+		for octave := 0; octave < 16; octave++ {
+			if noise := b.maxOctaves[octave]; noise != nil {
+				maxValue += noise.NoiseSmeared(
+					wrap(scaledX*octaveFactor),
+					wrap(scaledY*octaveFactor),
+					wrap(scaledZ*octaveFactor),
+					smear*octaveFactor,
+					scaledY*octaveFactor,
+				) * invFactor
+			}
+			octaveFactor *= 0.5
+			invFactor *= 2
+		}
 	}
 	return clampedLerp(mix, minValue/512, maxValue/512) / 128
 }

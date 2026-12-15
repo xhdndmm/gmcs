@@ -54,24 +54,42 @@ func parseBiomeList(raw json.RawMessage) string {
 	return ""
 }
 
-func (r *structureRuntime) ringOrigins(seed int64, setIndex int, set structureSetDefinition) [][2]int {
-	return r.ringOriginsWithBiomes(seed, setIndex, set, nil)
+type ringCacheKey struct {
+	seed     int64
+	setIndex int
 }
 
-func (r *structureRuntime) ringOriginsWithBiomes(seed int64, setIndex int, set structureSetDefinition, biomes *BiomeSource) [][2]int {
+// ringState 缓存一个 concentric_rings 结构集的原始环原点与随机种子，并支持
+// 按单个原点惰性解析偏好群系偏移。原版 findBiomeHorizontal 半径 112 方块
+// （±7 区块），因此区块生成只需解析落在目标半径 + 8 区块内的少数原点，
+// 不必在生成第一个出生点区块时把 128 个原点全部扫描（41 万次群系查询）。
+type ringState struct {
+	rawOrigins   [][2]int
+	originSeeds  []int64
+	resolved     [][2]int
+	resolvedOnce []sync.Once
+
+	metaOnce sync.Once
+	entries  []string
+	allMatch bool
+}
+
+// ringBiomeMaxShift 是 nearPreferredBiome（±112 方块 = ±7 区块）可能引起的
+// 最大区块坐标偏移上界（多留 1 区块安全余量）。
+const ringBiomeMaxShift = 8
+
+func (r *structureRuntime) ringStateFor(seed int64, setIndex int, set structureSetDefinition) *ringState {
+	key := ringCacheKey{seed: seed, setIndex: setIndex}
 	r.ringMu.Lock()
-	defer r.ringMu.Unlock()
 	if r.rings == nil {
-		r.rings = make(map[int][][2]int)
+		r.rings = make(map[ringCacheKey]*ringState)
 	}
-	// 带群系偏好时不能复用无群系计算出的普通环；单独缓存。
-	cacheKey := setIndex
-	if biomes != nil && set.PreferredBiomes != "" {
-		cacheKey = setIndex + 100000
+	if state, ok := r.rings[key]; ok {
+		r.ringMu.Unlock()
+		return state
 	}
-	if origins, ok := r.rings[cacheKey]; ok {
-		return origins
-	}
+	r.ringMu.Unlock()
+
 	count := set.Count
 	if count <= 0 {
 		count = 128
@@ -103,8 +121,6 @@ func (r *structureRuntime) ringOriginsWithBiomes(seed int64, setIndex int, set s
 		// 原版在这里无条件执行 `bgr perOrigin = random.fork()`：fork 会从环
 		// 随机源消费一个 nextLong。漏掉这次消费会让后续每个环原点的角度/
 		// 抖动整体错位，因此即使没有偏好群系也必须消费。
-		// fork 会从环随机源消费一个 nextLong；这里只记录派生种子，群系搜索
-		// 稍后并行执行（环本身的随机序列必须串行生成）。
 		originSeeds = append(originSeeds, random.nextLong())
 		origins = append(origins, origin)
 		angle += math.Pi * 2 / float64(perRing)
@@ -122,40 +138,168 @@ func (r *structureRuntime) ringOriginsWithBiomes(seed int64, setIndex int, set s
 			angle += random.nextDouble() * math.Pi * 2
 		}
 	}
-	if biomes != nil && set.PreferredBiomes != "" {
-		r.resolveOriginBiomes(biomes, origins, originSeeds, set.PreferredBiomes)
+	state := &ringState{
+		rawOrigins:   origins,
+		originSeeds:  originSeeds,
+		resolved:     make([][2]int, len(origins)),
+		resolvedOnce: make([]sync.Once, len(origins)),
 	}
-	r.rings[cacheKey] = origins
-	return origins
+	r.ringMu.Lock()
+	if existing, ok := r.rings[key]; ok {
+		r.ringMu.Unlock()
+		return existing
+	}
+	r.rings[key] = state
+	r.ringMu.Unlock()
+	return state
 }
 
-// resolveOriginBiomes 并行地为每个环原点执行原版 findBiomeHorizontal 群系
-// 搜索。128 个原点各需要 57×57=3249 次群系采样，串行约 8 秒（服务器启动
-// 后第一次生成区块就会触发）；每个 worker 使用独立的求值器会话，结果按原
-// 下标写回，顺序与串行实现一致。
-func (r *structureRuntime) resolveOriginBiomes(biomes *BiomeSource, origins [][2]int, seeds []int64, preferred string) {
+func (r *structureRuntime) ringOrigins(seed int64, setIndex int, set structureSetDefinition) [][2]int {
+	return r.ringOriginsWithBiomes(seed, setIndex, set, nil)
+}
+
+func (r *structureRuntime) ensureRingMeta(state *ringState, biomes *BiomeSource, preferred string) {
+	state.metaOnce.Do(func() {
+		r.ringMu.Lock()
+		entries := r.preferredEntries(preferred)
+		r.ringMu.Unlock()
+		state.entries = entries
+		state.allMatch = r.preferredBiomesCoverAll(entries, biomes)
+	})
+}
+
+func (r *structureRuntime) resolveRingOrigin(state *ringState, index int, biomes *BiomeSource, set structureSetDefinition) [2]int {
+	if biomes == nil || set.PreferredBiomes == "" {
+		return state.rawOrigins[index]
+	}
+	r.ensureRingMeta(state, biomes, set.PreferredBiomes)
+	state.resolvedOnce[index].Do(func() {
+		if state.allMatch {
+			state.resolved[index] = r.nearPreferredBiome(nil, newLegacyRandom(state.originSeeds[index]), state.rawOrigins[index], state.entries, true)
+			return
+		}
+		base := biomes.Router()
+		if base == nil {
+			state.resolved[index] = r.nearPreferredBiome(biomes, newLegacyRandom(state.originSeeds[index]), state.rawOrigins[index], state.entries, false)
+			return
+		}
+		session := base.NewSession()
+		defer base.ReleaseSession(session)
+		sessionBiomes, err := session.Biomes()
+		if err != nil {
+			state.resolved[index] = state.rawOrigins[index]
+			return
+		}
+		state.resolved[index] = r.nearPreferredBiome(sessionBiomes, newLegacyRandom(state.originSeeds[index]), state.rawOrigins[index], state.entries, false)
+	})
+	return state.resolved[index]
+}
+
+// ringOriginsNear 返回所有落在 (chunkX, chunkZ) ± radius 区块范围内的环原点。
+// 利用 nearPreferredBiome 最大偏移 ≤ ±7 区块的几何上界，跳过远处原点，
+// 只对候选原点惰性执行群系搜索；结果与全量解析后过滤完全一致。
+func (r *structureRuntime) ringOriginsNear(seed int64, setIndex int, set structureSetDefinition, biomes *BiomeSource, chunkX, chunkZ, radius int) [][2]int {
+	state := r.ringStateFor(seed, setIndex, set)
+	coarse := radius + ringBiomeMaxShift
+	minRawX, maxRawX := chunkX-coarse, chunkX+coarse
+	minRawZ, maxRawZ := chunkZ-coarse, chunkZ+coarse
+	minX, maxX := chunkX-radius, chunkX+radius
+	minZ, maxZ := chunkZ-radius, chunkZ+radius
+	var matched [][2]int
+	for i, raw := range state.rawOrigins {
+		if raw[0] < minRawX || raw[0] > maxRawX || raw[1] < minRawZ || raw[1] > maxRawZ {
+			continue
+		}
+		origin := r.resolveRingOrigin(state, i, biomes, set)
+		if origin[0] < minX || origin[0] > maxX || origin[1] < minZ || origin[1] > maxZ {
+			continue
+		}
+		matched = append(matched, origin)
+	}
+	return matched
+}
+
+func (r *structureRuntime) ringOriginsWithBiomes(seed int64, setIndex int, set structureSetDefinition, biomes *BiomeSource) [][2]int {
+	state := r.ringStateFor(seed, setIndex, set)
+	if biomes == nil || set.PreferredBiomes == "" {
+		return state.rawOrigins
+	}
+	r.ensureRingMeta(state, biomes, set.PreferredBiomes)
+	r.resolveOriginBiomes(state, biomes, set)
+	return state.resolved
+}
+
+// nearestRingOrigin 按原始环原点到 (centerX, centerZ) 的距离下界递增解析，
+// 找到最近要塞后立即剪枝，避免为 /locate stronghold 解析全部 128 个环原点。
+func (r *structureRuntime) nearestRingOrigin(seed int64, setIndex int, set structureSetDefinition, biomes *BiomeSource, centerX, centerZ int) ([2]int, bool) {
+	state := r.ringStateFor(seed, setIndex, set)
+	if len(state.rawOrigins) == 0 {
+		return [2]int{}, false
+	}
+	type candidate struct {
+		index int
+		lower int
+	}
+	candidates := make([]candidate, len(state.rawOrigins))
+	for i, raw := range state.rawOrigins {
+		dx := absInt(raw[0] - centerX)
+		dz := absInt(raw[1] - centerZ)
+		if dx > ringBiomeMaxShift {
+			dx -= ringBiomeMaxShift
+		} else {
+			dx = 0
+		}
+		if dz > ringBiomeMaxShift {
+			dz -= ringBiomeMaxShift
+		} else {
+			dz = 0
+		}
+		candidates[i] = candidate{index: i, lower: dx*dx + dz*dz}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		return candidates[i].lower < candidates[j].lower
+	})
+	bestDistance := int(^uint(0) >> 1)
+	var best [2]int
+	found := false
+	for _, cand := range candidates {
+		if found && cand.lower >= bestDistance {
+			break
+		}
+		origin := r.resolveRingOrigin(state, cand.index, biomes, set)
+		dx, dz := origin[0]-centerX, origin[1]-centerZ
+		distance := dx*dx + dz*dz
+		if !found || distance < bestDistance {
+			best, bestDistance, found = origin, distance, true
+		}
+	}
+	return best, found
+}
+
+// resolveOriginBiomes 并行地为尚未解析的环原点执行原版 findBiomeHorizontal 群系搜索。
+func (r *structureRuntime) resolveOriginBiomes(state *ringState, biomes *BiomeSource, set structureSetDefinition) {
 	base := biomes.Router()
 	if base == nil {
+		for i := range state.rawOrigins {
+			r.resolveRingOrigin(state, i, biomes, set)
+		}
 		return
 	}
-	// 覆盖全部群系时只有蓄水池抽样的随机数影响结果，跳过群系查询。
-	entries := r.preferredEntries(preferred)
-	allMatch := r.preferredBiomesCoverAll(entries, biomes)
 	workers := runtime.GOMAXPROCS(0) / 2
 	if workers > 8 {
 		workers = 8
 	}
-	if allMatch {
+	if state.allMatch {
 		workers = 1
 	}
-	if workers > len(origins) {
-		workers = len(origins)
+	if workers > len(state.rawOrigins) {
+		workers = len(state.rawOrigins)
 	}
 	if workers < 1 {
 		workers = 1
 	}
-	jobs := make(chan int, len(origins))
-	for i := range origins {
+	jobs := make(chan int, len(state.rawOrigins))
+	for i := range state.rawOrigins {
 		jobs <- i
 	}
 	close(jobs)
@@ -167,7 +311,7 @@ func (r *structureRuntime) resolveOriginBiomes(biomes *BiomeSource, origins [][2
 			session := base.NewSession()
 			defer base.ReleaseSession(session)
 			sessionBiomes := biomes
-			if !allMatch {
+			if !state.allMatch {
 				clone, err := session.Biomes()
 				if err != nil {
 					return
@@ -175,8 +319,10 @@ func (r *structureRuntime) resolveOriginBiomes(biomes *BiomeSource, origins [][2
 				sessionBiomes = clone
 			}
 			for index := range jobs {
-				origins[index] = r.nearPreferredBiome(sessionBiomes, newLegacyRandom(seeds[index]), origins[index], entries, allMatch)
-				session.evaluator.ResetInterpolationCache()
+				state.resolvedOnce[index].Do(func() {
+					state.resolved[index] = r.nearPreferredBiome(sessionBiomes, newLegacyRandom(state.originSeeds[index]), state.rawOrigins[index], state.entries, state.allMatch)
+					session.evaluator.ResetInterpolationCache()
+				})
 			}
 		}()
 	}
@@ -282,11 +428,7 @@ func (r *Router) applyConcentricStructures(chunk *GeneratedChunk, setIndex int, 
 	}
 	// 要塞 pieces 可能跨越 origin 周围数个区块；使用 24 区块半径覆盖。
 	const radius = 24
-	for _, origin := range runtime.ringOriginsWithBiomes(r.seed, setIndex, set, biomes) {
-		if origin[0] < chunk.ChunkX-radius || origin[0] > chunk.ChunkX+radius ||
-			origin[1] < chunk.ChunkZ-radius || origin[1] > chunk.ChunkZ+radius {
-			continue
-		}
+	for _, origin := range runtime.ringOriginsNear(r.seed, setIndex, set, biomes, chunk.ChunkX, chunk.ChunkZ, radius) {
 		start := runtime.cachedStart(r.seed, setIndex, origin[0], origin[1], biomes, r)
 		if start == nil {
 			continue

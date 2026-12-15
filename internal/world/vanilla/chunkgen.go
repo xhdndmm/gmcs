@@ -24,7 +24,7 @@ type GeneratedChunk struct {
 	MinY   int
 	Height int
 
-	blocks        []SurfaceBlock
+	blocks        []uint16
 	heights       [256]int
 	oceanHeights  [256]int
 	blockEntities map[[3]int]GeneratedBlockEntity
@@ -34,6 +34,7 @@ type GeneratedChunk struct {
 	// 地物写入通常有大量连续/重复坐标，map 的每项键值开销和扩容抖动
 	// 会让区块生成的分配量成倍增加；重放时后写覆盖先写即可保持最终方块。
 	capture         *[]featureWrite
+	captureCompact  *[]compactFeatureWrite
 	captureEntities map[[3]int]GeneratedBlockEntity
 	// captureOutside 只记录越界写入，用于跨区块地物缓存；区块自身写入不需要
 	// 在邻域重放。
@@ -68,7 +69,7 @@ func (c *GeneratedChunk) cloneTerrain() *GeneratedChunk {
 		MinZ:         c.MinZ,
 		MinY:         c.MinY,
 		Height:       c.Height,
-		blocks:       append([]SurfaceBlock(nil), c.blocks...),
+		blocks:       append([]uint16(nil), c.blocks...),
 		heights:      c.heights,
 		oceanHeights: c.oceanHeights,
 		bearded:      c.bearded,
@@ -103,9 +104,6 @@ func NewGeneratedChunk(chunkX, chunkZ, minY, height int) *GeneratedChunk {
 		Height: height,
 		blocks: acquireGeneratedBlocks(blockCount),
 	}
-	for i := range chunk.blocks {
-		chunk.blocks[i] = SurfaceBlock{Name: "minecraft:air"}
-	}
 	for i := range chunk.heights {
 		chunk.heights[i] = minY - 1
 		chunk.oceanHeights[i] = minY - 1
@@ -113,26 +111,29 @@ func NewGeneratedChunk(chunkX, chunkZ, minY, height int) *GeneratedChunk {
 	return chunk
 }
 
-// index 返回方块在内部数组中的下标（y 层优先，其次 z，最后 x）。
-// acquireGeneratedBlocks 复用基础地形生成期间的 SurfaceBlock 数组。
-// 只有通过 baseChunkCache 压缩后丢弃的临时区块会归还；仍被调用方或
-// prepared 缓存持有的区块不会进入这里。
-func acquireGeneratedBlocks(blockCount int) []SurfaceBlock {
+// acquireGeneratedBlocksRaw 从复用池取一个长度为 blockCount 的 uint16 切片（未清零，
+// 供 materialize 等会整块覆盖的调用方使用）。
+func acquireGeneratedBlocksRaw(blockCount int) []uint16 {
 	if value := generatedBlockPool.Get(); value != nil {
-		blocks := value.([]SurfaceBlock)
+		blocks := value.([]uint16)
+		if cap(blocks) >= blockCount {
+			return blocks[:blockCount]
+		}
+	}
+	return make([]uint16, blockCount)
+}
+
+// acquireGeneratedBlocks 返回全零（blockIDAir == 0）的 uint16 方块数组。
+func acquireGeneratedBlocks(blockCount int) []uint16 {
+	if value := generatedBlockPool.Get(); value != nil {
+		blocks := value.([]uint16)
 		if cap(blocks) >= blockCount {
 			blocks = blocks[:blockCount]
-			for i := range blocks {
-				blocks[i] = SurfaceBlock{Name: "minecraft:air"}
-			}
+			clear(blocks)
 			return blocks
 		}
 	}
-	blocks := make([]SurfaceBlock, blockCount)
-	for i := range blocks {
-		blocks[i] = SurfaceBlock{Name: "minecraft:air"}
-	}
-	return blocks
+	return make([]uint16, blockCount)
 }
 
 // Release 释放区块的方块数组并归还复用池。只应由不再持有该区块的调用方
@@ -149,15 +150,11 @@ func releaseGeneratedChunkBlocks(chunk *GeneratedChunk) {
 	chunk.blocks = nil
 }
 
-func releaseGeneratedBlocks(blocks []SurfaceBlock, blockCount int) {
+func releaseGeneratedBlocks(blocks []uint16, blockCount int) {
 	if blocks == nil || cap(blocks) < blockCount {
 		return
 	}
-	blocks = blocks[:blockCount]
-	for i := range blocks {
-		blocks[i] = SurfaceBlock{}
-	}
-	generatedBlockPool.Put(blocks)
+	generatedBlockPool.Put(blocks[:blockCount])
 }
 
 func (c *GeneratedChunk) index(x, y, z int) int {
@@ -171,53 +168,84 @@ func (c *GeneratedChunk) InRange(x, y, z int) bool {
 		y >= c.MinY && y < c.MinY+c.Height
 }
 
+// blockIDAt 返回内部方块状态 ID（越界返回 blockIDAir）。
+func (c *GeneratedChunk) blockIDAt(x, y, z int) uint16 {
+	if !c.InRange(x, y, z) {
+		return blockIDAir
+	}
+	return c.blocks[c.index(x, y, z)]
+}
+
 // BlockAt 返回方块；越界返回空气（与原版 getBlockState 对区块外的处理一致）。
 func (c *GeneratedChunk) BlockAt(x, y, z int) SurfaceBlock {
 	if !c.InRange(x, y, z) {
 		return SurfaceBlock{Name: "minecraft:air"}
 	}
-	return c.blocks[c.index(x, y, z)]
+	return SurfaceBlockByID(c.blocks[c.index(x, y, z)])
 }
 
 // SetBlock 写入方块并同步高度图（WORLD_SURFACE_WG：最高非空气方块）。
 func (c *GeneratedChunk) SetBlock(x, y, z int, block SurfaceBlock) {
-	if c.capture != nil && (!c.captureOutside || !c.InRange(x, y, z)) {
+	inRange := c.InRange(x, y, z)
+	if c.capture != nil && (!c.captureOutside || !inRange) {
 		*c.capture = append(*c.capture, featureWrite{x: x, y: y, z: z, block: block})
 	}
-	if !c.InRange(x, y, z) {
+	if !inRange && c.captureCompact == nil {
 		return
 	}
-	c.blocks[c.index(x, y, z)] = block
+	id := internBlock(block)
+	if c.captureCompact != nil && (!c.captureOutside || !inRange) {
+		*c.captureCompact = append(*c.captureCompact, compactFeatureWrite{
+			x: int32(x), y: int32(y), z: int32(z), blockID: id,
+		})
+	}
+	if !inRange {
+		return
+	}
+	c.setBlockIDInRange(x, y, z, id)
+}
+
+func (c *GeneratedChunk) setBlockIDInRange(x, y, z int, id uint16) {
+	idx := c.index(x, y, z)
+	c.blocks[idx] = id
+	entry := blockEntryByID(id)
 	slot := (z-c.MinZ)*16 + (x - c.MinX)
 	// WORLD_SURFACE_WG：任何非空气方块。
-	if !block.IsAir() {
+	if !entry.isAir {
 		if y > c.heights[slot] {
 			c.heights[slot] = y
 		}
 	} else if y == c.heights[slot] {
+		snap := blockInternSnap.Load()
 		top := c.MinY - 1
+		step := 256
+		pos := idx - step
 		for candidate := y - 1; candidate >= c.MinY; candidate-- {
-			if !c.blocks[c.index(x, candidate, z)].IsAir() {
+			if !snap.entries[c.blocks[pos]].isAir {
 				top = candidate
 				break
 			}
+			pos -= step
 		}
 		c.heights[slot] = top
 	}
-	// OCEAN_FLOOR_WG：非空气且非流体。矿石放置的 validColumn 检查原来
-	// 每次都从世界顶向下扫描整列，是区块生成的热点。
-	if !block.IsAir() && !block.HasFluid() {
+	// OCEAN_FLOOR_WG：非空气且非流体。
+	if !entry.isAir && !entry.hasFluid {
 		if y > c.oceanHeights[slot] {
 			c.oceanHeights[slot] = y
 		}
 	} else if y == c.oceanHeights[slot] {
+		snap := blockInternSnap.Load()
 		top := c.MinY - 1
+		step := 256
+		pos := idx - step
 		for candidate := y - 1; candidate >= c.MinY; candidate-- {
-			upper := c.blocks[c.index(x, candidate, z)]
-			if !upper.IsAir() && !upper.HasFluid() {
+			upper := snap.entries[c.blocks[pos]]
+			if !upper.isAir && !upper.hasFluid {
 				top = candidate
 				break
 			}
+			pos -= step
 		}
 		c.oceanHeights[slot] = top
 	}
@@ -252,10 +280,13 @@ func (c *GeneratedChunk) HeightAt(x, z int) int {
 
 // ForEachBlock 按 y→z→x 顺序遍历区块内全部方块。
 func (c *GeneratedChunk) ForEachBlock(fn func(x, y, z int, block SurfaceBlock)) {
+	snap := blockInternSnap.Load()
+	idx := 0
 	for y := c.MinY; y < c.MinY+c.Height; y++ {
 		for z := c.MinZ; z < c.MinZ+16; z++ {
 			for x := c.MinX; x < c.MinX+16; x++ {
-				fn(x, y, z, c.blocks[c.index(x, y, z)])
+				fn(x, y, z, snap.entries[c.blocks[idx]].block)
+				idx++
 			}
 		}
 	}
@@ -264,14 +295,43 @@ func (c *GeneratedChunk) ForEachBlock(fn func(x, y, z int, block SurfaceBlock)) 
 // ForEachNonAir 按 y→z→x 顺序遍历非空气方块。接线层用它在写入区块时跳过
 // 大量空气，避免每个空气方块都查一次注册表并写一次存储。
 func (c *GeneratedChunk) ForEachNonAir(fn func(x, y, z int, block SurfaceBlock)) {
+	snap := blockInternSnap.Load()
+	idx := 0
 	for y := c.MinY; y < c.MinY+c.Height; y++ {
 		for z := c.MinZ; z < c.MinZ+16; z++ {
 			for x := c.MinX; x < c.MinX+16; x++ {
-				block := c.blocks[c.index(x, y, z)]
-				if block.IsAir() {
+				id := c.blocks[idx]
+				idx++
+				if id == blockIDAir {
 					continue
 				}
-				fn(x, y, z, block)
+				entry := snap.entries[id]
+				if entry.isAir {
+					continue
+				}
+				fn(x, y, z, entry.block)
+			}
+		}
+	}
+}
+
+// ForEachNonAirID 按 y→z→x 顺序遍历非空气方块的内部 uint16 ID，供接线层做
+// O(1) 的 ID→方块状态缓存，避免每方块查询注册表。
+func (c *GeneratedChunk) ForEachNonAirID(fn func(x, y, z int, id uint16)) {
+	snap := blockInternSnap.Load()
+	idx := 0
+	for y := c.MinY; y < c.MinY+c.Height; y++ {
+		for z := c.MinZ; z < c.MinZ+16; z++ {
+			for x := c.MinX; x < c.MinX+16; x++ {
+				id := c.blocks[idx]
+				idx++
+				if id == blockIDAir {
+					continue
+				}
+				if snap.entries[id].isAir {
+					continue
+				}
+				fn(x, y, z, id)
 			}
 		}
 	}
@@ -279,17 +339,24 @@ func (c *GeneratedChunk) ForEachNonAir(fn func(x, y, z int, block SurfaceBlock))
 
 // RecalculateHeights 按当前方块重新计算高度图。
 func (c *GeneratedChunk) RecalculateHeights() {
+	snap := blockInternSnap.Load()
 	for x := 0; x < 16; x++ {
 		for z := 0; z < 16; z++ {
 			top := c.MinY - 1
 			oceanTop := c.MinY - 1
+			pos := ((c.Height-1)*16+z)*16 + x
 			for y := c.MinY + c.Height - 1; y >= c.MinY; y-- {
-				block := c.blocks[c.index(c.MinX+x, y, c.MinZ+z)]
-				if !block.IsAir() {
+				id := c.blocks[pos]
+				pos -= 256
+				if id == blockIDAir {
+					continue
+				}
+				entry := snap.entries[id]
+				if !entry.isAir {
 					if top < c.MinY {
 						top = y
 					}
-					if !block.HasFluid() {
+					if !entry.hasFluid {
 						oceanTop = y
 						break
 					}
@@ -341,36 +408,38 @@ func (r *Router) generateBaseChunkWithBeard(chunkX, chunkZ int, beard *Beardifie
 	sampler.SetBeard(beard)
 	aquifer := sampler.Aquifer()
 
-	stone := SurfaceBlock{Name: qualify(setting.DefaultBlock)}
-	water := SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}}
-	lava := SurfaceBlock{Name: "minecraft:lava"}
-	air := SurfaceBlock{Name: "minecraft:air"}
+	stoneID := internBlock(SurfaceBlock{Name: qualify(setting.DefaultBlock)})
+	waterID := blockIDWaterLevel0
+	lavaID := blockIDLava
 
-	for x := chunk.MinX; x < chunk.MinX+16; x++ {
-		for z := chunk.MinZ; z < chunk.MinZ+16; z++ {
-			for y := setting.MinY; y < setting.MinY+setting.Height; y++ {
-				density := sampler.Density(x, y, z)
-				kind, defaultBlock := aquifer.ComputeSubstance(x, y, z, density)
-				switch {
-				case defaultBlock:
-					// 原版 NoiseChunk 的 materialRule 顺序是
-					// aquifer -> ore vein；矿脉只替换默认石头。
-					placed := false
-					if setting.OreVeinsEnabled {
-						if vein, ok := r.oreVeinAt(sampler, x, y, z); ok {
-							chunk.SetBlock(x, y, z, vein)
-							placed = true
+	if !r.fillBaseChunkCells(chunk, sampler, aquifer, beard, stoneID, waterID, lavaID) {
+		for y := setting.MinY; y < setting.MinY+setting.Height; y++ {
+			rowBase := (y - setting.MinY) * 256
+			for lz := 0; lz < 16; lz++ {
+				z := chunk.MinZ + lz
+				for lx := 0; lx < 16; lx++ {
+					x := chunk.MinX + lx
+					density := sampler.Density(x, y, z)
+					kind, defaultBlock := aquifer.ComputeSubstance(x, y, z, density)
+					colSlot := lz*16 + lx
+					switch {
+					case defaultBlock:
+						id := stoneID
+						if setting.OreVeinsEnabled && y >= -60 && y <= 50 {
+							if vein, ok := r.oreVeinAt(sampler, x, y, z); ok {
+								id = internBlock(vein)
+							}
 						}
+						chunk.blocks[rowBase+colSlot] = id
+						chunk.heights[colSlot] = y
+						chunk.oceanHeights[colSlot] = y
+					case kind == fluidWater:
+						chunk.blocks[rowBase+colSlot] = waterID
+						chunk.heights[colSlot] = y
+					case kind == fluidLava:
+						chunk.blocks[rowBase+colSlot] = lavaID
+						chunk.heights[colSlot] = y
 					}
-					if !placed {
-						chunk.SetBlock(x, y, z, stone)
-					}
-				case kind == fluidWater:
-					chunk.SetBlock(x, y, z, water)
-				case kind == fluidLava:
-					chunk.SetBlock(x, y, z, lava)
-				default:
-					chunk.SetBlock(x, y, z, air)
 				}
 			}
 		}
@@ -465,7 +534,17 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 // oreVeinAt 复刻 1.21.11 OreVeinifier。
 // 铜脉 y∈[0,50]、铁脉 y∈[-60,-8]；toggle>0 选铜，否则选铁。
 func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bool) {
-	toggle := sampler.Field("vein_toggle", x, y, z)
+	// 铜脉 [0,50]、铁脉 [-60,-8]；高度落在这两个区间外时不可能产生矿脉，
+	// 提前返回避免对全部高海拔与底部石头求值 vein_toggle 密度函数。
+	if y < -60 || y > 50 {
+		return SurfaceBlock{}, false
+	}
+	var toggle float64
+	if r.veinToggleNode != nil {
+		toggle = sampler.evaluator.Evaluate(r.veinToggleNode, Context{X: x, Y: y, Z: z})
+	} else {
+		toggle = sampler.Field("vein_toggle", x, y, z)
+	}
 	veininess := math.Abs(toggle)
 	var minimum, maximum int
 	var ore, raw, shell string
@@ -495,15 +574,29 @@ func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bo
 	if nextFloat() > 0.7 {
 		return SurfaceBlock{}, false
 	}
-	if sampler.Field("vein_ridged", x, y, z) >= 0 {
+	var ridged float64
+	if r.veinRidgedNode != nil {
+		ridged = sampler.evaluator.Evaluate(r.veinRidgedNode, Context{X: x, Y: y, Z: z})
+	} else {
+		ridged = sampler.Field("vein_ridged", x, y, z)
+	}
+	if ridged >= 0 {
 		return SurfaceBlock{}, false
 	}
 	threshold := clampedMap(veininess, 0.4, 0.6, 0.1, 0.3)
-	if float64(nextFloat()) < threshold && sampler.Field("vein_gap", x, y, z) > -0.3 {
-		if nextFloat() < 0.02 {
-			return SurfaceBlock{Name: raw}, true
+	if float64(nextFloat()) < threshold {
+		var gap float64
+		if r.veinGapNode != nil {
+			gap = sampler.evaluator.Evaluate(r.veinGapNode, Context{X: x, Y: y, Z: z})
+		} else {
+			gap = sampler.Field("vein_gap", x, y, z)
 		}
-		return SurfaceBlock{Name: ore}, true
+		if gap > -0.3 {
+			if nextFloat() < 0.02 {
+				return SurfaceBlock{Name: raw}, true
+			}
+			return SurfaceBlock{Name: ore}, true
+		}
 	}
 	return SurfaceBlock{Name: shell}, true
 }
@@ -512,4 +605,427 @@ func (r *Router) oreVeinAt(sampler *ChunkSampler, x, y, z int) (SurfaceBlock, bo
 // 非空气且不含流体。
 func isSolidBlock(block SurfaceBlock) bool {
 	return !block.IsAir() && !block.HasFluid()
+}
+
+const (
+	fastDensityNone uint8 = iota
+	fastDensityDirect
+	fastDensitySqueezeScaled
+	fastDensityOverworldNoodle
+)
+
+// fastDensityPlan 描述 final_density 的已知结构化形态，使基础地形生成可以
+// 按 4×8×4 单元格直接展开三线性插值并批量跳过全空气/全实心单元格，结果与
+// 逐方块调用 Evaluator.Evaluate 等价。
+type fastDensityPlan struct {
+	kind             uint8
+	mainSlot         int32
+	mainScale        float64
+	noodleToggleSlot int32
+	noodleMin        float64
+	noodleMax        float64
+	noodleInVal      float64
+	noodleThickSlot  int32
+	ridgeScale       float64
+	ridgeASlot       int32
+	ridgeBSlot       int32
+}
+
+func extractSqueezeScaledInterp(node *Node) (float64, *Node, bool) {
+	if node == nil || node.Kind != nodeSqueeze || len(node.Children) != 1 {
+		return 0, nil, false
+	}
+	mulNode := node.Children[0]
+	if mulNode.Kind != nodeMul || len(mulNode.Children) != 2 {
+		return 0, nil, false
+	}
+	var scale float64
+	var interp *Node
+	if mulNode.Children[0].Kind == nodeConstant && mulNode.Children[1].Kind == nodeInterpolated {
+		scale, interp = mulNode.Children[0].Value, mulNode.Children[1]
+	} else if mulNode.Children[1].Kind == nodeConstant && mulNode.Children[0].Kind == nodeInterpolated {
+		scale, interp = mulNode.Children[1].Value, mulNode.Children[0]
+	} else {
+		return 0, nil, false
+	}
+	if scale <= 0 || interp.GridSlot <= 0 {
+		return 0, nil, false
+	}
+	return scale, interp, true
+}
+
+func analyzeFastDensity(root *Node) fastDensityPlan {
+	if root == nil {
+		return fastDensityPlan{}
+	}
+	if root.Kind == nodeInterpolated && root.GridSlot > 0 {
+		return fastDensityPlan{kind: fastDensityDirect, mainSlot: root.GridSlot}
+	}
+	// 下界/末地形态：squeeze(mul(const, interpolated))
+	if scale, interp, ok := extractSqueezeScaledInterp(root); ok {
+		return fastDensityPlan{
+			kind:      fastDensitySqueezeScaled,
+			mainSlot:  interp.GridSlot,
+			mainScale: scale,
+		}
+	}
+	// 主世界形态：min(squeeze(mul(const, interpolated)), range_choice(...))
+	if root.Kind != nodeMin || len(root.Children) != 2 {
+		return fastDensityPlan{}
+	}
+	left, right := root.Children[0], root.Children[1]
+	mainScale, mainInterp, ok := extractSqueezeScaledInterp(left)
+	if !ok {
+		return fastDensityPlan{}
+	}
+	if right.Kind != nodeRangeChoice || len(right.Children) != 3 {
+		return fastDensityPlan{}
+	}
+	toggle, inRange, outRange := right.Children[0], right.Children[1], right.Children[2]
+	if toggle.Kind != nodeInterpolated || toggle.GridSlot <= 0 || inRange.Kind != nodeConstant || inRange.Value < 0.5 {
+		return fastDensityPlan{}
+	}
+	if outRange.Kind != nodeAdd || len(outRange.Children) != 2 {
+		return fastDensityPlan{}
+	}
+	var thickNode, ridgeMul *Node
+	if outRange.Children[0].Kind == nodeInterpolated && outRange.Children[1].Kind == nodeMul {
+		thickNode, ridgeMul = outRange.Children[0], outRange.Children[1]
+	} else if outRange.Children[1].Kind == nodeInterpolated && outRange.Children[0].Kind == nodeMul {
+		thickNode, ridgeMul = outRange.Children[1], outRange.Children[0]
+	} else {
+		return fastDensityPlan{}
+	}
+	if thickNode.GridSlot <= 0 || len(ridgeMul.Children) != 2 {
+		return fastDensityPlan{}
+	}
+	var ridgeScale float64
+	var ridgeMax *Node
+	if ridgeMul.Children[0].Kind == nodeConstant && ridgeMul.Children[1].Kind == nodeMax {
+		ridgeScale, ridgeMax = ridgeMul.Children[0].Value, ridgeMul.Children[1]
+	} else if ridgeMul.Children[1].Kind == nodeConstant && ridgeMul.Children[0].Kind == nodeMax {
+		ridgeScale, ridgeMax = ridgeMul.Children[1].Value, ridgeMul.Children[0]
+	} else {
+		return fastDensityPlan{}
+	}
+	if len(ridgeMax.Children) != 2 ||
+		ridgeMax.Children[0].Kind != nodeAbs || len(ridgeMax.Children[0].Children) != 1 ||
+		ridgeMax.Children[1].Kind != nodeAbs || len(ridgeMax.Children[1].Children) != 1 {
+		return fastDensityPlan{}
+	}
+	ridgeA := ridgeMax.Children[0].Children[0]
+	ridgeB := ridgeMax.Children[1].Children[0]
+	if ridgeA.Kind != nodeInterpolated || ridgeA.GridSlot <= 0 || ridgeB.Kind != nodeInterpolated || ridgeB.GridSlot <= 0 {
+		return fastDensityPlan{}
+	}
+	return fastDensityPlan{
+		kind:             fastDensityOverworldNoodle,
+		mainSlot:         mainInterp.GridSlot,
+		mainScale:        mainScale,
+		noodleToggleSlot: toggle.GridSlot,
+		noodleMin:        right.Min,
+		noodleMax:        right.Max,
+		noodleInVal:      inRange.Value,
+		noodleThickSlot:  thickNode.GridSlot,
+		ridgeScale:       ridgeScale,
+		ridgeASlot:       ridgeA.GridSlot,
+		ridgeBSlot:       ridgeB.GridSlot,
+	}
+}
+
+func squeezeFast(v float64) float64 {
+	if v < -1 {
+		v = -1
+	} else if v > 1 {
+		v = 1
+	}
+	return v*0.5 - v*v*v/24.0
+}
+
+// fillBaseChunkCells 按 cellWidth×cellHeight×cellWidth 单元格批量填充基础地形：
+// 1) 全空气单元格（地上空气）单次判断跳过 128 方块；
+// 2) 全实心单元格（地下无洞穴）跳过三线性插值与含水层；
+// 3) 混合单元格按 y→z→x 顺序增量插值，最大化顺序写局部性与高度图 O(1) 维护。
+func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler, aquifer *Aquifer, beard *Beardifier, stoneID, waterID, lavaID uint16) bool {
+	plan := r.fastDensity
+	if plan.kind == fastDensityNone {
+		return false
+	}
+	slots := sampler.evaluator.gridSlots
+	if int(plan.mainSlot) > len(slots) {
+		return false
+	}
+	mainGrid := slots[plan.mainSlot-1]
+	if mainGrid == nil {
+		return false
+	}
+	cw := mainGrid.cellWidth
+	ch := mainGrid.cellHeight
+	if cw <= 0 || ch <= 0 || 16%cw != 0 || chunk.Height%ch != 0 {
+		return false
+	}
+	var toggleGrid, thickGrid, ridgeAGrid, ridgeBGrid *denseGrid
+	isNoodle := plan.kind == fastDensityOverworldNoodle
+	if isNoodle {
+		if int(plan.noodleToggleSlot) > len(slots) || int(plan.noodleThickSlot) > len(slots) ||
+			int(plan.ridgeASlot) > len(slots) || int(plan.ridgeBSlot) > len(slots) {
+			return false
+		}
+		toggleGrid = slots[plan.noodleToggleSlot-1]
+		thickGrid = slots[plan.noodleThickSlot-1]
+		ridgeAGrid = slots[plan.ridgeASlot-1]
+		ridgeBGrid = slots[plan.ridgeBSlot-1]
+		if toggleGrid == nil || thickGrid == nil || ridgeAGrid == nil || ridgeBGrid == nil {
+			return false
+		}
+	}
+
+	setting := r.setting
+	minY := setting.MinY
+	minX := chunk.MinX
+	minZ := chunk.MinZ
+	cellsX := 16 / cw
+	cellsZ := 16 / cw
+	cellsY := chunk.Height / ch
+	rowStride := mainGrid.countZ
+	planeStride := mainGrid.countX * rowStride
+	deltaX := mainGrid.deltaX
+	deltaY := mainGrid.deltaY
+	oreVeins := setting.OreVeinsEnabled
+	aqDisabled := aquifer.disabled
+	aqMaxY := aquifer.maxGridY
+	picker := aquifer.picker
+	blocks := chunk.blocks
+
+	for cy := 0; cy < cellsY; cy++ {
+		cellY0 := minY + cy*ch
+		cellYMax := cellY0 + ch - 1
+		// 上方全部为全局空气（高于含水层网格且高于海平面与岩浆阈值）。
+		allGlobalAirY := (aqDisabled || cellY0 > aqMaxY) && cellY0 >= picker.threshold && picker.computeFluid(0, cellY0, 0).at(cellY0) == fluidAir
+		inOreRangeY := oreVeins && cellYMax >= -60 && cellY0 <= 50
+		planeBase := cy * planeStride
+
+		for cx := 0; cx < cellsX; cx++ {
+			cellX0 := minX + cx*cw
+			localX0 := cx * cw
+			ixBase := planeBase + cx*rowStride
+
+			for cz := 0; cz < cellsZ; cz++ {
+				cellZ0 := minZ + cz*cw
+				localZ0 := cz * cw
+				base := ixBase + cz
+
+				md := mainGrid.data
+				m000 := md[base]
+				m100 := md[base+rowStride]
+				m010 := md[base+planeStride]
+				m110 := md[base+planeStride+rowStride]
+				m001 := md[base+1]
+				m101 := md[base+rowStride+1]
+				m011 := md[base+planeStride+1]
+				m111 := md[base+planeStride+rowStride+1]
+
+				// 快速路径 1：全空气单元格直接跳过全部 128 方块。
+				if beard == nil && allGlobalAirY &&
+					m000 <= 0 && m100 <= 0 && m010 <= 0 && m110 <= 0 &&
+					m001 <= 0 && m101 <= 0 && m011 <= 0 && m111 <= 0 {
+					continue
+				}
+
+				noodleActive := false
+				var t000, t100, t010, t110, t001, t101, t011, t111 float64
+				if isNoodle {
+					t000, t100, t010, t110, t001, t101, t011, t111 = toggleGrid.cellCorners(cx, cy, cz)
+					nMin, nMax := plan.noodleMin, plan.noodleMax
+					if t000 < nMin || t000 >= nMax || t100 < nMin || t100 >= nMax ||
+						t010 < nMin || t010 >= nMax || t110 < nMin || t110 >= nMax ||
+						t001 < nMin || t001 >= nMax || t101 < nMin || t101 >= nMax ||
+						t011 < nMin || t011 >= nMax || t111 < nMin || t111 >= nMax {
+						noodleActive = true
+					}
+				}
+
+				// 快速路径 2：全实心单元格（无面条洞穴、无 Beardifier），跳过插值与含水层。
+				if beard == nil && !noodleActive &&
+					m000 > 0 && m100 > 0 && m010 > 0 && m110 > 0 &&
+					m001 > 0 && m101 > 0 && m011 > 0 && m111 > 0 {
+					if !inOreRangeY {
+						for ly := 0; ly < ch; ly++ {
+							y := cellY0 + ly
+							yBase := (y - minY) * 256
+							for lz := 0; lz < cw; lz++ {
+								row := yBase + (localZ0+lz)*16 + localX0
+								for lx := 0; lx < cw; lx++ {
+									blocks[row+lx] = stoneID
+								}
+							}
+						}
+						for lz := 0; lz < cw; lz++ {
+							colBase := (localZ0+lz)*16 + localX0
+							for lx := 0; lx < cw; lx++ {
+								chunk.heights[colBase+lx] = cellYMax
+								chunk.oceanHeights[colBase+lx] = cellYMax
+							}
+						}
+					} else {
+						for ly := 0; ly < ch; ly++ {
+							y := cellY0 + ly
+							yBase := (y - minY) * 256
+							checkOre := y >= -60 && y <= 50
+							for lz := 0; lz < cw; lz++ {
+								z := cellZ0 + lz
+								colBase := (localZ0+lz)*16 + localX0
+								row := yBase + colBase
+								for lx := 0; lx < cw; lx++ {
+									id := stoneID
+									if checkOre {
+										if vein, ok := r.oreVeinAt(sampler, cellX0+lx, y, z); ok {
+											id = internBlock(vein)
+										}
+									}
+									blocks[row+lx] = id
+									chunk.heights[colBase+lx] = y
+									chunk.oceanHeights[colBase+lx] = y
+								}
+							}
+						}
+					}
+					continue
+				}
+
+				// 混合或含面条洞穴单元格：按 y→z→x 顺序增量三线性插值。
+				var k000, k100, k010, k110, k001, k101, k011, k111 float64
+				var a000, a100, a010, a110, a001, a101, a011, a111 float64
+				var b000, b100, b010, b110, b001, b101, b011, b111 float64
+				if noodleActive {
+					k000, k100, k010, k110, k001, k101, k011, k111 = thickGrid.cellCorners(cx, cy, cz)
+					a000, a100, a010, a110, a001, a101, a011, a111 = ridgeAGrid.cellCorners(cx, cy, cz)
+					b000, b100, b010, b110, b001, b101, b011, b111 = ridgeBGrid.cellCorners(cx, cy, cz)
+				}
+
+				for ly := 0; ly < ch; ly++ {
+					y := cellY0 + ly
+					dy := deltaY[ly]
+					my00 := m000 + dy*(m010-m000)
+					my10 := m100 + dy*(m110-m100)
+					my01 := m001 + dy*(m011-m001)
+					my11 := m101 + dy*(m111-m101)
+
+					var ty00, ty10, ty01, ty11 float64
+					var ky00, ky10, ky01, ky11 float64
+					var ay00, ay10, ay01, ay11 float64
+					var by00, by10, by01, by11 float64
+					if noodleActive {
+						ty00, ty10 = t000+dy*(t010-t000), t100+dy*(t110-t100)
+						ty01, ty11 = t001+dy*(t011-t001), t101+dy*(t111-t101)
+						ky00, ky10 = k000+dy*(k010-k000), k100+dy*(k110-k100)
+						ky01, ky11 = k001+dy*(k011-k001), k101+dy*(k111-k101)
+						ay00, ay10 = a000+dy*(a010-a000), a100+dy*(a110-a100)
+						ay01, ay11 = a001+dy*(a011-a001), a101+dy*(a111-a101)
+						by00, by10 = b000+dy*(b010-b000), b100+dy*(b110-b100)
+						by01, by11 = b001+dy*(b011-b001), b101+dy*(b111-b101)
+					}
+
+					yBase := (y - minY) * 256
+					checkOre := oreVeins && y >= -60 && y <= 50
+					simpleAquiferY := aqDisabled || y > aqMaxY
+
+					for lz := 0; lz < cw; lz++ {
+						z := cellZ0 + lz
+						dz := deltaX[lz]
+						mz0 := my00 + dz*(my01-my00)
+						mz1 := my10 + dz*(my11-my10)
+
+						var tz0, tz1, kz0, kz1, az0, az1, bz0, bz1 float64
+						if noodleActive {
+							tz0, tz1 = ty00+dz*(ty01-ty00), ty10+dz*(ty11-ty10)
+							kz0, kz1 = ky00+dz*(ky01-ky00), ky10+dz*(ky11-ky10)
+							az0, az1 = ay00+dz*(ay01-ay00), ay10+dz*(ay11-ay10)
+							bz0, bz1 = by00+dz*(by01-by00), by10+dz*(by11-by10)
+						}
+
+						colBase := (localZ0+lz)*16 + localX0
+						row := yBase + colBase
+
+						for lx := 0; lx < cw; lx++ {
+							x := cellX0 + lx
+							dx := deltaX[lx]
+							mainVal := mz0 + dx*(mz1-mz0)
+
+							var density float64
+							if plan.kind == fastDensityDirect {
+								density = mainVal
+							} else if !noodleActive {
+								if beard == nil && (mainVal > 0 || simpleAquiferY) {
+									// squeeze(mainScale * mainVal) 与 mainVal 同号，
+									// 此时不需要 squeeze 精确幅值。
+									density = mainVal
+								} else {
+									density = squeezeFast(plan.mainScale * mainVal)
+								}
+							} else {
+								density = squeezeFast(plan.mainScale * mainVal)
+								tVal := tz0 + dx*(tz1-tz0)
+								if tVal < plan.noodleMin || tVal >= plan.noodleMax {
+									kVal := kz0 + dx*(kz1-kz0)
+									aVal := math.Abs(az0 + dx*(az1-az0))
+									bVal := math.Abs(bz0 + dx*(bz1-bz0))
+									if bVal > aVal {
+										aVal = bVal
+									}
+									noodleVal := kVal + plan.ridgeScale*aVal
+									if noodleVal < density {
+										density = noodleVal
+									}
+								}
+							}
+							if beard != nil {
+								density += beard.Offset(x, y, z)
+							}
+							if density > 0 {
+								id := stoneID
+								if checkOre {
+									if vein, ok := r.oreVeinAt(sampler, x, y, z); ok {
+										id = internBlock(vein)
+									}
+								}
+								blocks[row+lx] = id
+								chunk.heights[colBase+lx] = y
+								chunk.oceanHeights[colBase+lx] = y
+							} else if simpleAquiferY {
+								kind := picker.computeFluid(x, y, z).at(y)
+								if kind == fluidWater {
+									blocks[row+lx] = waterID
+									chunk.heights[colBase+lx] = y
+								} else if kind == fluidLava {
+									blocks[row+lx] = lavaID
+									chunk.heights[colBase+lx] = y
+								}
+							} else {
+								kind, defaultBlock := aquifer.ComputeSubstance(x, y, z, density)
+								if defaultBlock {
+									id := stoneID
+									if checkOre {
+										if vein, ok := r.oreVeinAt(sampler, x, y, z); ok {
+											id = internBlock(vein)
+										}
+									}
+									blocks[row+lx] = id
+									chunk.heights[colBase+lx] = y
+									chunk.oceanHeights[colBase+lx] = y
+								} else if kind == fluidWater {
+									blocks[row+lx] = waterID
+									chunk.heights[colBase+lx] = y
+								} else if kind == fluidLava {
+									blocks[row+lx] = lavaID
+									chunk.heights[colBase+lx] = y
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return true
 }

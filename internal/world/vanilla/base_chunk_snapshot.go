@@ -11,16 +11,13 @@ import (
 
 // baseChunk 是基础地形缓存使用的紧凑快照。
 //
-// 基础地形缓存是冷加载的最大的常驻内存项之一。GeneratedChunk 直接保存
-// 16×384×16 个 SurfaceBlock（每个含 string + map），128 块缓存会占用数百 MiB。
-// 这里把方块压缩成“调色板 + uint16 下标”，地形查询仍保持 O(1)，但缓存
-// 体积约降至原来的 1/10。需要被地物修改的区块再 materialize 成完整对象。
+// GeneratedChunk 与 baseChunk 均直接保存全局驻留后的 uint16 方块状态编号
+// （192 KiB/区块，零 GC 指针），快照与展开只需一次整块 copy，无需逐方块哈希建表。
 type baseChunk struct {
 	chunkX, chunkZ int
 	minX, minZ     int
 	minY, height   int
 
-	palette []SurfaceBlock
 	blocks  []uint16
 	heights [256]int
 	ocean   [256]int
@@ -34,59 +31,15 @@ func newBaseChunk(c *GeneratedChunk) *baseChunk {
 	if c == nil {
 		return nil
 	}
-	snapshot := &baseChunk{
+	blocks := make([]uint16, len(c.blocks))
+	copy(blocks, c.blocks)
+	return &baseChunk{
 		chunkX: c.ChunkX, chunkZ: c.ChunkZ,
 		minX: c.MinX, minZ: c.MinZ, minY: c.MinY, height: c.Height,
 		heights: c.heights, ocean: c.oceanHeights,
-		blocks: make([]uint16, len(c.blocks)),
+		blocks: blocks,
 		plain:  !c.bearded,
 	}
-	// 调色板键使用 64 位哈希而不是拼接字符串：每个区块有 98,304 个方块，
-	// 旧的 compactBlockKey 会为每个带属性的方块分配排序切片与字符串
-	// （300 人压测中 alloc_space 占 14%）。哈希命中时用 Equal 复核；
-	// 一旦出现哈希碰撞（不同方块状态映射到同一哈希），该哈希的后续查找
-	// 退回到精确字符串键，避免碰撞状态下反复追加调色板项导致 uint16 溢出。
-	paletteIndex := make(map[uint64]uint16, 16)
-	var collisionIndex map[string]uint16
-	for i, block := range c.blocks {
-		key := blockPaletteHash(block)
-		id, ok := paletteIndex[key]
-		if ok && !snapshot.palette[id].Equal(block) {
-			// 哈希碰撞：用精确键在碰撞表里查（只在碰撞时分配/拼接字符串）。
-			if collisionIndex == nil {
-				collisionIndex = make(map[string]uint16)
-			}
-			exact := compactBlockKey(block)
-			if existing, hit := collisionIndex[exact]; hit {
-				id, ok = existing, true
-			} else {
-				ok = false
-			}
-			if !ok {
-				if len(snapshot.palette) >= 1<<16 {
-					// 调色板占满 uint16：保持正确性优先，直接返回不带调色板的
-					// 展开结果由调用方处理是不可能的（baseChunk 用 uint16 索引），
-					// 这里 panic 而不是静默写出错误方块。
-					panic("vanilla: base chunk palette overflow")
-				}
-				id = uint16(len(snapshot.palette))
-				collisionIndex[exact] = id
-				snapshot.palette = append(snapshot.palette, block)
-			}
-			snapshot.blocks[i] = id
-			continue
-		}
-		if !ok {
-			if len(snapshot.palette) >= 1<<16 {
-				panic("vanilla: base chunk palette overflow")
-			}
-			id = uint16(len(snapshot.palette))
-			paletteIndex[key] = id
-			snapshot.palette = append(snapshot.palette, block)
-		}
-		snapshot.blocks[i] = id
-	}
-	return snapshot
 }
 
 // compactBlockKey 为 SurfaceBlock 生成精确的调色板键：无属性方块直接返回方块名，
@@ -122,16 +75,14 @@ func (b *baseChunk) materialize() *GeneratedChunk {
 	if b == nil {
 		return nil
 	}
-	chunk := &GeneratedChunk{
+	blocks := acquireGeneratedBlocksRaw(len(b.blocks))
+	copy(blocks, b.blocks)
+	return &GeneratedChunk{
 		ChunkX: b.chunkX, ChunkZ: b.chunkZ,
 		MinX: b.minX, MinZ: b.minZ, MinY: b.minY, Height: b.height,
 		heights: b.heights, oceanHeights: b.ocean,
-		blocks: acquireGeneratedBlocks(len(b.blocks)),
+		blocks: blocks,
 	}
-	for i, id := range b.blocks {
-		chunk.blocks[i] = b.palette[id]
-	}
-	return chunk
 }
 
 func (b *baseChunk) InRange(x, y, z int) bool {
@@ -144,7 +95,7 @@ func (b *baseChunk) BlockAt(x, y, z int) SurfaceBlock {
 		return SurfaceBlock{Name: "minecraft:air"}
 	}
 	index := ((y-b.minY)*16+(z-b.minZ))*16 + (x - b.minX)
-	return b.palette[b.blocks[index]]
+	return SurfaceBlockByID(b.blocks[index])
 }
 
 func (b *baseChunk) OceanFloorHeights() *[256]int {

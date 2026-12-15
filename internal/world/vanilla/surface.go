@@ -94,15 +94,27 @@ type surfaceCondition interface {
 // 返回 ok=false 表示该位置不替换方块。
 type surfaceRule interface {
 	apply(c *surfaceContext, x, y, z int) (SurfaceBlock, bool)
+	applyID(c *surfaceContext, x, y, z int) (uint16, bool)
 }
 
 // ---- 规则 ----
 
 // blockRule 等价 evh$r（BlockRuleSource）：直接给出方块。
-type blockRule struct{ state SurfaceBlock }
+type blockRule struct {
+	state   SurfaceBlock
+	stateID uint16
+	hasID   bool
+}
 
 func (r blockRule) apply(*surfaceContext, int, int, int) (SurfaceBlock, bool) {
 	return r.state, true
+}
+
+func (r blockRule) applyID(*surfaceContext, int, int, int) (uint16, bool) {
+	if r.hasID {
+		return r.stateID, true
+	}
+	return internBlock(r.state), true
 }
 
 // sequenceRule 等价 evh$p：按顺序求值，第一个非空结果胜出。
@@ -115,6 +127,15 @@ func (r sequenceRule) apply(c *surfaceContext, x, y, z int) (SurfaceBlock, bool)
 		}
 	}
 	return SurfaceBlock{}, false
+}
+
+func (r sequenceRule) applyID(c *surfaceContext, x, y, z int) (uint16, bool) {
+	for _, rule := range r.rules {
+		if id, ok := rule.applyID(c, x, y, z); ok {
+			return id, true
+		}
+	}
+	return 0, false
 }
 
 // conditionRule 等价 evh$w：条件成立时才求值子规则。
@@ -130,11 +151,22 @@ func (r conditionRule) apply(c *surfaceContext, x, y, z int) (SurfaceBlock, bool
 	return r.then.apply(c, x, y, z)
 }
 
+func (r conditionRule) applyID(c *surfaceContext, x, y, z int) (uint16, bool) {
+	if !r.condition.test(c) {
+		return 0, false
+	}
+	return r.then.applyID(c, x, y, z)
+}
+
 // bandlandsRule 等价 evh$b：按粘土带纹理给方块。
 type bandlandsRule struct{}
 
 func (r bandlandsRule) apply(c *surfaceContext, _ int, y int, _ int) (SurfaceBlock, bool) {
 	return c.system.band(c.blockX, y, c.blockZ), true
+}
+
+func (r bandlandsRule) applyID(c *surfaceContext, _ int, y int, _ int) (uint16, bool) {
+	return c.system.bandID(c.blockX, y, c.blockZ), true
 }
 
 // ---- 条件 ----
@@ -386,7 +418,7 @@ func parseSurfaceRule(noises *NoiseRegistry, biomes map[string]struct{}, where s
 		if len(problems) > 0 {
 			return nil, problems
 		}
-		return blockRule{state: state}, nil
+		return blockRule{state: state, stateID: internBlock(state), hasID: true}, nil
 	case "sequence":
 		var entries []json.RawMessage
 		if err := json.Unmarshal(body["sequence"], &entries); err != nil {

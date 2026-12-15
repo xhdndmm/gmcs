@@ -163,10 +163,14 @@ func (r *Router) chunkBiomeSet(chunkX, chunkZ, minY, height int, biomes *BiomeSo
 	set := make(map[string]struct{}, 16)
 	firstQuartY := minY >> 2
 	lastQuartY := (minY + height - 1) >> 2
-	for quartY := firstQuartY; quartY <= lastQuartY; quartY++ {
-		for quartX := 0; quartX < 4; quartX++ {
-			for quartZ := 0; quartZ < 4; quartZ++ {
-				set[biomes.BiomeAt(chunkX*4+quartX, quartY, chunkZ*4+quartZ)] = struct{}{}
+	// 外层遍历 (quartX, quartZ)、内层遍历 quartY：同一列复用 2D 气候缓存与
+	// R-树 lastLeaf 提示，避免重复求值 2D 气候噪声。
+	for quartX := 0; quartX < 4; quartX++ {
+		qx := chunkX*4 + quartX
+		for quartZ := 0; quartZ < 4; quartZ++ {
+			qz := chunkZ*4 + quartZ
+			for quartY := firstQuartY; quartY <= lastQuartY; quartY++ {
+				set[biomes.BiomeAt(qx, quartY, qz)] = struct{}{}
 			}
 		}
 	}
@@ -209,9 +213,10 @@ type featureChunkView interface {
 type featureWorld struct {
 	router *Router
 	source *GeneratedChunk
-	// overlay 记录地物写入邻区块 3×3 范围的方块。WorldGenRegion 的写入
-	// 对后续同批地物可见；邻区块基础地形本身不能修改，只用 overlay 覆盖读取。
-	overlay map[[3]int]SurfaceBlock
+	// overlay 记录地物写入邻区块 3×3 范围的方块（打包坐标 + 驻留 uint16 ID，
+	// 零 GC 指针）。WorldGenRegion 的写入对后续同批地物可见；邻区块基础地形
+	// 本身不能修改，只用 overlay 覆盖读取。
+	overlay map[biomeKey]uint16
 	// chunks 是中心区块 3×3 邻域的固定槽位（dx/dz 各 -1..1）。
 	// 地物高度/海洋底面查询非常频繁，用数组避免每次 hash map 查找。
 	// 邻域快照使用紧凑 baseChunk；中心区块仍使用可修改的 GeneratedChunk。
@@ -222,7 +227,7 @@ type featureWorld struct {
 }
 
 func (r *Router) newFeatureWorld(source *GeneratedChunk) *featureWorld {
-	world := &featureWorld{router: r, source: source, overlay: make(map[[3]int]SurfaceBlock)}
+	world := &featureWorld{router: r, source: source, overlay: make(map[biomeKey]uint16, 128)}
 	world.chunks[1][1] = source
 	// 高度图在整个地物阶段保持地物前快照；海草/海带写入不能反过来
 	// 抬高 OCEAN_FLOOR，否则 count 会在同一列叠出多层植物。
@@ -278,12 +283,17 @@ func (w *featureWorld) BlockAt(x, y, z int) SurfaceBlock {
 	if !w.InRange(x, y, z) {
 		return SurfaceBlock{Name: "minecraft:air"}
 	}
+	if w.source.InRange(x, y, z) {
+		return w.source.BlockAt(x, y, z)
+	}
+	if len(w.overlay) > 0 {
+		if id, ok := w.overlay[makeBiomeKey(x, y, z)]; ok {
+			return SurfaceBlockByID(id)
+		}
+	}
 	chunk := w.chunkAt(x, z)
 	if chunk == nil {
 		return SurfaceBlock{Name: "minecraft:air"}
-	}
-	if block, ok := w.overlay[[3]int{x, y, z}]; ok {
-		return block
 	}
 	return chunk.BlockAt(x, y, z)
 }
@@ -295,7 +305,7 @@ func (w *featureWorld) SetBlock(x, y, z int, block SurfaceBlock) {
 	// 越界位置由 source.SetBlock 写入 capture，不修改邻区块基础地形；
 	// overlay 让同一地物后续读取看到刚才的写入。
 	if !w.source.InRange(x, y, z) {
-		w.overlay[[3]int{x, y, z}] = block
+		w.overlay[makeBiomeKey(x, y, z)] = internBlock(block)
 	}
 	w.source.SetBlock(x, y, z, block)
 }
