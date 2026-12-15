@@ -1301,10 +1301,10 @@ func (r *Router) placeKelp(chunk *GeneratedChunk, random *legacyRandom, x, y, z 
 //   - 重新用 OCEAN_FLOOR 高度图计算海底上方位置（忽略 heightmap 修饰器传入的 y）；
 //   - 原点必须是 water 方块；否则不消耗后续随机数；
 //   - 采样 height = 1 + nextInt(10)；循环 offset=0..height：
-//       * 当前与上方都是水且 KELP_PLANT.canSurvive 时，offset==height 放
-//         age=20+nextInt(4) 的海带头，否则放 kelp_plant；
-//       * 失败且 offset>0 时，尝试把上一格改成海带头（需 canSurvive 且下方
-//         不是海带头），然后结束；
+//   - 当前与上方都是水且 KELP_PLANT.canSurvive 时，offset==height 放
+//     age=20+nextInt(4) 的海带头，否则放 kelp_plant；
+//   - 失败且 offset>0 时，尝试把上一格改成海带头（需 canSurvive 且下方
+//     不是海带头），然后结束；
 //   - 全部在 3×3 WorldGenRegion 上读写，跨区块海带不再丢失或截断。
 func (r *Router) placeKelpInWorld(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, x, y, z int) {
 	_ = y
