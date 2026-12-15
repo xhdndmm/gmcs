@@ -41,8 +41,10 @@ type featureResultEntry struct {
 	// refined 是同一区块在“更早邻区地物写入可见”的 3×3 顺序语义下
 	// 重跑得到的结果；与 result 分离缓存，保证确定性（只依赖更早邻区的
 	// 独立结果 result，不依赖调用顺序）。
-	refineOnce sync.Once
-	refined    *featureResult
+	refineOnce  sync.Once
+	refined     *featureResult
+	refine2Once sync.Once
+	refined2    *featureResult
 }
 
 type featureResultCache struct {
@@ -304,6 +306,73 @@ func (r *Router) ensureRefinedFeatureResult(chunkX, chunkZ int, biomes *BiomeSou
 	return entry.refined
 }
 
+func (r *Router) ensureRefined2FeatureResult(chunkX, chunkZ int, biomes *BiomeSource) *featureResult {
+	if r.featureCache == nil {
+		return nil
+	}
+	key := chunkCoord{x: chunkX, z: chunkZ}
+	entry := r.featureCache.get(key)
+	if r.ensureRefinedFeatureResult(chunkX, chunkZ, biomes) == nil {
+		return nil
+	}
+	entry.refine2Once.Do(func() {
+		if biomes == nil {
+			biomes, _ = r.Biomes()
+		}
+		if biomes == nil || r.features == nil || !r.biomeFeaturesEnabled {
+			return
+		}
+		earlier := [4][2]int{{-1, -1}, {-1, 0}, {-1, 1}, {0, -1}}
+		var prior map[biomeKey]uint16
+		for _, d := range earlier {
+			res := r.ensureRefinedFeatureResult(chunkX+d[0], chunkZ+d[1], biomes)
+			if res == nil || len(res.writes) == 0 {
+				continue
+			}
+			for _, write := range res.writes {
+				wx, wy, wz := int(write.x), int(write.y), int(write.z)
+				dx := (wx >> 4) - chunkX
+				dz := (wz >> 4) - chunkZ
+				if dx < -1 || dx > 1 || dz < -1 || dz > 1 {
+					continue
+				}
+				if wy < r.setting.MinY || wy >= r.setting.MinY+r.setting.Height {
+					continue
+				}
+				if prior == nil {
+					prior = make(map[biomeKey]uint16, 1024)
+				}
+				prior[makeBiomeKey(wx, wy, wz)] = write.blockID
+			}
+		}
+		baseSnap := r.baseChunkCache.getOrGenerateCompact(key, func() *GeneratedChunk {
+			generated, _, err := r.generateBaseChunk(chunkX, chunkZ)
+			if err != nil {
+				return nil
+			}
+			return generated
+		})
+		if baseSnap == nil {
+			return
+		}
+		refinedChunk := baseSnap.materialize()
+		refined := &featureResult{
+			writes:   make([]compactFeatureWrite, 0, 2048),
+			entities: make(map[[3]int]GeneratedBlockEntity),
+		}
+		refinedChunk.captureCompact = &refined.writes
+		refinedChunk.captureEntities = refined.entities
+		refinedChunk.captureOutside = false
+		r.applyFeaturesWithPrior(refinedChunk, biomes, prior)
+		refinedChunk.captureCompact = nil
+		refinedChunk.captureEntities = nil
+		releaseGeneratedBlocks(refinedChunk.blocks, refinedChunk.Height*16*16)
+		refinedChunk.blocks = nil
+		entry.refined2 = refined
+	})
+	return entry.refined2
+}
+
 // neighborFeatureResult 是一个邻域区块的地物结果，附带它相对中心区块的
 // 偏移；合并时必须按固定 dx/dz 顺序进行。
 type neighborFeatureResult struct {
@@ -558,7 +627,7 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 			for i := range jobs {
 				x := chunk.ChunkX + items[i].dx
 				z := chunk.ChunkZ + items[i].dz
-				refinedResults[i] = session.ensureRefinedFeatureResult(x, z, nil)
+				refinedResults[i] = session.ensureRefined2FeatureResult(x, z, nil)
 			}
 		}()
 	}

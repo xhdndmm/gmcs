@@ -327,7 +327,13 @@ func main() {
 		exact := *featureExact
 		router.SetFeatureAllowFilter(func(name string) bool {
 			if exact {
-				return name == needle || name == "minecraft:"+needle
+				for _, part := range strings.Split(needle, ",") {
+					part = qualifyFeatureName(strings.TrimSpace(part))
+					if name == part {
+						return true
+					}
+				}
+				return false
 			}
 			return strings.Contains(name, needle)
 		})

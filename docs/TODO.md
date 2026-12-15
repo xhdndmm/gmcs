@@ -372,6 +372,12 @@ vancmp 参数：
   `structures=false` 6,520→2,205、`structures=true` 6,981→2,466；测试与
   vet/build 通过。代价：每区块多一遍地物执行（对比耗时约 1.5×），详见
   `VANILLA_DIFF.md §13`。
+- [x] **二层顺序精炼 R2（2026-12-15）**：新增只依赖更早邻区 R1 的
+  `refined2` 缓存并用于 3×3 合并，传播连续跨区块写入；`vancmp -feature-exact`
+  支持逗号分隔多个 placed_feature。8×8 参考 `structures=false`
+  2,205→1,575、`structures=true` 2,466→2,231；剩余主要为 tick 产物、
+  异步参考顺序差异与窗口边界湖泊。代价：每区块多一遍地物执行，详见
+  `VANILLA_DIFF.md §14`。
 - [ ] geode、iceberg、dripstone、sculk patch、root system、monster room、
       end spike 建立单地物参考（iceberg/sculk/root/monster room/end spike 仍待）
 - [x] **跨区块地物顺序、discard 六邻域语义、SurfaceRelativeThreshold 与
