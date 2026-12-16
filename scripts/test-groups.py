@@ -271,6 +271,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "carver",
                     "chunk",
                     "density",
+                    "dimension",
                     "interpolated",
                     "legacy_wiring",
                     "noise",
