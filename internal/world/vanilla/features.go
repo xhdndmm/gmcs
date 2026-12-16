@@ -200,6 +200,15 @@ type stateProvider struct {
 	// randomized_int_state_provider：先采样 source，再覆盖一个整数属性。
 	randomizedProperty string
 	randomizedValues   *intProvider
+	// noise_threshold_provider：按 NormalNoise 取值在默认/低值/高值状态间选择；
+	// 低值/高值状态列表使用均匀下标随机（不是带权列表）。
+	noise          *NormalNoise
+	noiseScale     float32
+	noiseThreshold float32
+	highChance     float32
+	defaultState   SurfaceBlock
+	lowStates      []SurfaceBlock
+	highStates     []SurfaceBlock
 }
 
 type weightedState struct {
@@ -208,6 +217,12 @@ type weightedState struct {
 }
 
 func (p stateProvider) sample(random *legacyRandom) SurfaceBlock {
+	if p.kind == "minecraft:noise_threshold_provider" {
+		// 原版 NoiseThresholdProvider.sample：位置噪声只决定走哪个阈值分支；
+		// 低值分支与高值分支各消费一次 nextInt 选择列表状态，高值分支在
+		// 判定前还会无条件消费一次 nextFloat。
+		return p.sampleNoiseThreshold(random, 0, 0, 0)
+	}
 	if len(p.entries) == 0 {
 		return SurfaceBlock{Name: "minecraft:air"}
 	}
@@ -888,4 +903,34 @@ func parseFeatureSurfaceBlock(raw json.RawMessage) (SurfaceBlock, error) {
 	}
 	block.Name = qualify(block.Name)
 	return block, nil
+}
+
+// sampleAt 在指定方块坐标采样状态提供器；noise_threshold_provider 依赖
+// 位置噪声，其余 provider 与 sample 相同。
+func (p stateProvider) sampleAt(random *legacyRandom, x, y, z int) SurfaceBlock {
+	if p.kind == "minecraft:noise_threshold_provider" {
+		return p.sampleNoiseThreshold(random, x, y, z)
+	}
+	return p.sample(random)
+}
+
+// sampleNoiseThreshold 按 NoiseThresholdProvider 规则采样；位置用于计算
+// NormalNoise 值。调用方必须传入真实方块坐标。
+func (p stateProvider) sampleNoiseThreshold(random *legacyRandom, x, y, z int) SurfaceBlock {
+	value := 0.0
+	if p.noise != nil {
+		value = p.noise.Value(float64(x)*float64(p.noiseScale), float64(y)*float64(p.noiseScale), float64(z)*float64(p.noiseScale))
+	}
+	if value < float64(p.noiseThreshold) {
+		if len(p.lowStates) > 0 {
+			return p.lowStates[random.nextIntBounded(len(p.lowStates))]
+		}
+		return p.defaultState
+	}
+	if random.nextFloat() < p.highChance {
+		if len(p.highStates) > 0 {
+			return p.highStates[random.nextIntBounded(len(p.highStates))]
+		}
+	}
+	return p.defaultState
 }

@@ -694,3 +694,62 @@ cluster/cherry 等大量待处理差异。
 说明：本阶段发现的 27/4 区块 `grass_block→dirt` 经对照确认是参考世界生成后
 草方块随机 tick 扩散/雕刻器暴露表层造成的 tick 产物，不是地表生成顺序错误
 （交换 carve/surface 顺序会引入 461 个反例）。
+
+## 18. 2026-12-16 下界蝙蝠/玄武岩柱/萤石与植被支撑修正
+
+按反编译 1.21.11 源码复核下界地物实现，修正以下明确偏差：
+
+1. **BasaltColumnsFeature（`exa`）配置字段误用**：`ezv` 的 JSON 字段
+   `reach`/`height` 与内部 getter 命名相反；此前把 `reach` 当柱高、`height`
+   当搜索半径，导致柱高与聚簇半径均错误。改为用 JSON `height` 采样高度与
+   半径、用 JSON `reach` 采样每根柱体周围搜索范围。
+2. **BasaltPillarFeature（`exb`）支撑方向**：从天花板向下生长，起点上方
+   必须非空气；旧实现误判下方支撑。
+3. **GlowstoneFeature（`eye`）支撑方向**：起点上方必须是下界岩/玄武岩/
+   黑石，萤石团向下生长；旧实现误用下方支撑导致几乎不生成萤石。
+4. **CountOnEveryLayerPlacement（`fej`）空层谓词**：官方空层为空气/水/岩浆，
+   岩浆块不是空层；旧实现把岩浆块当空层并漏掉水。
+5. **SimpleBlock 下界植被支撑**：`crimson_roots`/`warped_roots`/
+   `nether_sprouts` 补上 `RootsBlock`/`NetherSproutsBlock` 的菌岩/灵魂土/
+   dirt 类支撑判断，修复 `patch_crimson_roots` 悬空/错落。
+
+验证（seed 4321，官方参考世界）：
+
+- `netherfresh` 8×8（结构保留在官方参考，gmcs `structures=false`）：
+  `196,745 → 176,754 / 2,097,152`（−10.2%）；
+- 新生成的无结构完整特征参考 `ref_fullclean` 8×8：
+  `113,958 / 2,097,152`（5.43%），且全部差异位于区块边界 9 格内，
+  区块内部 `>9` 格差异为 **0**；残差来自异步区块生成时跨区块地物写入
+  可见顺序（与 §14 已知的 rock-blob 边界残差同类），不是单区块地物算法；
+- 隔离参考：玄武岩柱 2×2 差异 0（修复前 21,229/131,072）、
+  萤石整块对比 0、`crimson_roots` 整块对比 0、绯红/诡异森林 4×4
+  仅剩边界顺序残差（内部 0）。
+
+新增回归测试：`TestCountOnEveryLayerTreatsLavaAsEmpty`（岩浆块非空层）、
+`TestGlowstoneRequiresCeilingSupport`、`TestSimpleNetherPlantsNeedSupport`；
+更新 `feature_family_golden.txt` 中 basalt_columns/basalt_pillar/glowstone_blob。
+
+## 19. 2026-12-16 村庄 FeaturePool 随机流与地形投影修复
+
+CI 暴露的 `TestVillageFeaturePoolExecutesVanillaFeatures` 与
+`TestBlobFoliageSkipsOnlyPositiveCorner` 修复：
+
+1. **数据驱动结构注册表顺序**：`structureRegistryOrder` 改为官方数据驱动
+   STRUCTURE 注册表的 ResourceLocation 字典序。官方 `applyBiomeDecoration`
+   按注册表迭代顺序（字典序）为同一 generation step 内结构分配 feature index；
+   旧代码使用代码注册顺序，村庄 `village_plains` 的 feature index 从 14 应为
+   22，导致 `structureRandom` 偏移，村庄 FeaturePool 的树/花草/干草随机流
+   与官方不一致。
+2. **`noise_threshold_provider` 状态提供器**：补齐解析与采样：按 NormalNoise
+   值分支，低值/高值状态列表均匀抽取并保持官方随机数消费（高值分支先消费
+   `nextFloat`，命中再 `nextInt`），修复 `flower_plain` 等村庄 FeaturePool
+   花草不生成及后续随机流错位。
+3. **恢复 `terrain_matching` 结构模板地形投影**：恢复 `baseHeights`
+   （NOISE 阶段 WORLD_SURFACE_WG 高度快照）与按模板局部 y 的列投影，并恢复
+   `BlockIgnoreProcessor(air)` 跳过模板空气方块；村庄道路/房屋重新贴合地形，
+   区块 (-136,73) 对照差异 199→约 0（仅剩极少随机/地形交互）。
+4. **测试基准修正**：`TestBlobFoliageSkipsOnlyPositiveCorner` 恢复符合官方
+   `FoliagePlacer` 先取绝对值的语义（四个角点等价参与随机跳过）。
+
+验证：`go test ./internal/world/vanilla -count=1`、
+`go test ./internal/world -count=1`、`go vet ./internal/world/vanilla` 通过。

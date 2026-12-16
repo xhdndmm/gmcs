@@ -98,46 +98,46 @@ type weightedStructure struct {
 	Weight int
 }
 
-// structureRegistryOrder 是 1.21.11 BuiltInRegistries.STRUCTURE 的注册顺序。
-// 官方 applyBiomeDecoration 会按该顺序为同一 generation step 内的结构分配
-// feature index；不能使用 map 顺序或字典序，否则结构内树木等随机流会错位。
+// structureRegistryOrder 是官方数据驱动 STRUCTURE 注册表的迭代顺序（按
+// ResourceLocation 字典序）。官方 applyBiomeDecoration 会按该顺序为同一
+// generation step 内的结构分配 feature index；不能使用代码注册顺序/ map
+// 顺序，否则结构内树木、花草等 FeaturePool 随机流会错位。
 var structureRegistryOrder = []string{
-	"minecraft:pillager_outpost",
+	"minecraft:ancient_city",
+	"minecraft:bastion_remnant",
+	"minecraft:buried_treasure",
+	"minecraft:desert_pyramid",
+	"minecraft:end_city",
+	"minecraft:fortress",
+	"minecraft:igloo",
+	"minecraft:jungle_pyramid",
+	"minecraft:mansion",
 	"minecraft:mineshaft",
 	"minecraft:mineshaft_mesa",
-	"minecraft:mansion",
-	"minecraft:jungle_pyramid",
-	"minecraft:desert_pyramid",
-	"minecraft:igloo",
-	"minecraft:shipwreck",
-	"minecraft:shipwreck_beached",
-	"minecraft:swamp_hut",
-	"minecraft:stronghold",
 	"minecraft:monument",
+	"minecraft:nether_fossil",
 	"minecraft:ocean_ruin_cold",
 	"minecraft:ocean_ruin_warm",
-	"minecraft:fortress",
-	"minecraft:nether_fossil",
-	"minecraft:end_city",
-	"minecraft:buried_treasure",
-	"minecraft:bastion_remnant",
-	"minecraft:village_plains",
-	"minecraft:village_desert",
-	"minecraft:village_savanna",
-	"minecraft:village_snowy",
-	"minecraft:village_taiga",
+	"minecraft:pillager_outpost",
 	"minecraft:ruined_portal",
 	"minecraft:ruined_portal_desert",
 	"minecraft:ruined_portal_jungle",
-	"minecraft:ruined_portal_swamp",
 	"minecraft:ruined_portal_mountain",
-	"minecraft:ruined_portal_ocean",
 	"minecraft:ruined_portal_nether",
-	"minecraft:ancient_city",
+	"minecraft:ruined_portal_ocean",
+	"minecraft:ruined_portal_swamp",
+	"minecraft:shipwreck",
+	"minecraft:shipwreck_beached",
+	"minecraft:stronghold",
+	"minecraft:swamp_hut",
 	"minecraft:trail_ruins",
 	"minecraft:trial_chambers",
+	"minecraft:village_desert",
+	"minecraft:village_plains",
+	"minecraft:village_savanna",
+	"minecraft:village_snowy",
+	"minecraft:village_taiga",
 }
-
 var generationStepOrdinals = map[string]int{
 	"minecraft:raw_generation":         0,
 	"minecraft:lakes":                  1,
@@ -525,8 +525,8 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 			// lava_submerged 边界；其它结构继续走通用放置路径。
 			placeRuinedPortalTemplate(chunk, featureWorld, piece, random)
 		} else {
-			placeTemplateWithWorld(chunk, featureWorld, piece.template,
-				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
+			placeTemplateWithWorldProjection(chunk, featureWorld, piece.template,
+				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random, piece.projection)
 		}
 		postProcessRuinedPortalPiece(chunk, piece)
 	}

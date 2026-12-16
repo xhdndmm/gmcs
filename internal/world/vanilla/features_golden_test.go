@@ -147,9 +147,9 @@ func prepareFeatureFamilyChunk(t *testing.T, r *Router, family string) (*Generat
 				chunk.SetBlock(x, 79, z, netherrack)
 			}
 		}
-		if family == "minecraft:basalt_pillar" {
-			// 绊线钩/菌类类地物需要从空气柱底部向上寻找天花板。
-			origin.y = 65
+		if family == "minecraft:basalt_pillar" || family == "minecraft:glowstone_blob" {
+			// 玄武岩柱和萤石团都依赖上方天花板支撑并向下生长。
+			origin.y = 78
 		}
 		if family == "minecraft:spring_feature" {
 			// 封闭岩浆泉要求五个相邻面都是有效岩石、且没有空洞。

@@ -127,8 +127,10 @@ func (r *Router) placeGlowstoneBlobInWorld(chunk *GeneratedChunk, world *feature
 	if !nfInRange(chunk, world, x, y, z) || !nfBlockAt(chunk, world, x, y, z).IsAir() {
 		return
 	}
-	below := nfBlockAt(chunk, world, x, y-1, z)
-	if below.Name != "minecraft:netherrack" && below.Name != "minecraft:basalt" && below.Name != "minecraft:blackstone" {
+	// GlowstoneFeature：起点本身必须是空气、上方必须是下界岩/玄武岩/黑石，
+	// 萤石团从天花板向下生长。
+	above := nfBlockAt(chunk, world, x, y+1, z)
+	if above.Name != "minecraft:netherrack" && above.Name != "minecraft:basalt" && above.Name != "minecraft:blackstone" {
 		return
 	}
 	nfSetBlock(chunk, world, x, y, z, SurfaceBlock{Name: "minecraft:glowstone"})
@@ -263,11 +265,14 @@ func (r *Router) placeBasaltColumnsInWorld(chunk *GeneratedChunk, world *feature
 	if !basaltColumnCanPlaceWithSupport(chunk, world, seaLevel, originCursor.x, originCursor.y, originCursor.z) {
 		return
 	}
-	reach := reachProvider.sample(random)
+	// ezv 的 JSON 字段命名与内部 getter 相反：
+	// config.b()（方差控制半径/剩余高度）返回 JSON 的 height（1..10），
+	// config.a()（每根柱体周围搜索半径）返回 JSON 的 reach（0..3）。
+	heightValue := heightProvider.sample(random)
 	clustered := random.nextFloat() < 0.9
-	radius := minInt(reach, 8)
+	radius := minInt(heightValue, 8)
 	if clustered {
-		radius = minInt(reach, 5)
+		radius = minInt(heightValue, 5)
 	}
 	count := 15
 	if clustered {
@@ -282,15 +287,15 @@ func (r *Router) placeBasaltColumnsInWorld(chunk *GeneratedChunk, world *feature
 	span := radius*2 + 1
 	for i := 0; i < count; i++ {
 		px := x - radius + random.nextIntBounded(span)
-		random.nextIntBounded(1)
+		random.nextIntBounded(1) // BlockPos.randomBetweenClosed 的 y 轴跨度恒为 1
 		pz := z - radius + random.nextIntBounded(span)
 		dist := absInt(px-x) + absInt(pz-z)
-		remaining := reach - dist
+		remaining := heightValue - dist
 		if remaining < 0 {
 			continue
 		}
-		columnHeight := heightProvider.sample(random)
-		r.placeBasaltColumnInWorld(chunk, world, random, seaLevel, px, y, pz, remaining, columnHeight)
+		reachValue := reachProvider.sample(random)
+		r.placeBasaltColumnInWorld(chunk, world, random, seaLevel, px, y, pz, remaining, reachValue)
 	}
 }
 
@@ -300,7 +305,8 @@ func (r *Router) placeBasaltPillarInWorld(chunk *GeneratedChunk, world *featureW
 	if !nfInRange(chunk, world, x, y, z) || !nfBlockAt(chunk, world, x, y, z).IsAir() {
 		return
 	}
-	if nfBlockAt(chunk, world, x, y-1, z).IsAir() {
+	// BasaltPillarFeature 从天花板向下生长：起点上方必须不是空气。
+	if nfBlockAt(chunk, world, x, y+1, z).IsAir() {
 		return
 	}
 	basalt := SurfaceBlock{Name: "minecraft:basalt", Properties: map[string]string{"axis": "y"}}
@@ -503,7 +509,7 @@ func (r *Router) placeNetherForestVegetationInWorld(chunk *GeneratedChunk, world
 		px := x + random.nextIntBounded(encoded.SpreadWidth) - random.nextIntBounded(encoded.SpreadWidth)
 		py := y + random.nextIntBounded(encoded.SpreadHeight) - random.nextIntBounded(encoded.SpreadHeight)
 		pz := z + random.nextIntBounded(encoded.SpreadWidth) - random.nextIntBounded(encoded.SpreadWidth)
-		state := provider.sample(random)
+		state := provider.sampleAt(random, px, py, pz)
 		if !nfInRange(chunk, world, px, py, pz) || py <= minY {
 			continue
 		}

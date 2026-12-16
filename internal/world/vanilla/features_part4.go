@@ -288,7 +288,7 @@ func (r *Router) placeSimpleAt(chunk *GeneratedChunk, world *featureWorld, rando
 	if !simpleBlockInRange(chunk, world, x, y, z) || !treeViewBlockAt(chunk, world, x, y, z).IsAir() {
 		return
 	}
-	state := simple.provider.sample(random)
+	state := simple.provider.sampleAt(random, x, y, z)
 	if !simpleBlockCanSurviveAt(chunk, world, state, x, y, z) {
 		return
 	}
@@ -370,6 +370,9 @@ func simpleBlockCanSurviveAt(chunk *GeneratedChunk, world *featureWorld, state S
 		"minecraft:lilac", "minecraft:rose_bush", "minecraft:peony":
 		return simpleBlockCanSurviveAt(chunk, world, SurfaceBlock{Name: "minecraft:short_grass"}, x, y, z) &&
 			treeViewBlockAt(chunk, world, x, y+1, z).IsAir()
+	case "minecraft:crimson_roots", "minecraft:warped_roots", "minecraft:nether_sprouts":
+		// RootsBlock / NetherSproutsBlock：下方必须是菌岩、灵魂土或 dirt 类。
+		return netherPlantCanSurvive(treeViewBlockAt(chunk, world, x, y-1, z))
 	case "minecraft:glow_lichen", "minecraft:sculk_vein":
 		return false
 	default:

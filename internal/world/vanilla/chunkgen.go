@@ -24,8 +24,12 @@ type GeneratedChunk struct {
 	MinY   int
 	Height int
 
-	blocks        []uint16
-	heights       [256]int
+	blocks  []uint16
+	heights [256]int
+	// baseHeights 是 NOISE 阶段（密度+含水层+Beardifier，尚未应用地表规则/
+	// 雕刻器）的 WORLD_SURFACE_WG 高度快照；terrain_matching 结构模板用它在
+	// 放置时投影到地形。
+	baseHeights   [256]int
 	oceanHeights  [256]int
 	blockEntities map[[3]int]GeneratedBlockEntity
 	entities      []GeneratedEntity
@@ -71,6 +75,7 @@ func (c *GeneratedChunk) cloneTerrain() *GeneratedChunk {
 		Height:       c.Height,
 		blocks:       append([]uint16(nil), c.blocks...),
 		heights:      c.heights,
+		baseHeights:  c.baseHeights,
 		oceanHeights: c.oceanHeights,
 		bearded:      c.bearded,
 	}
@@ -106,6 +111,7 @@ func NewGeneratedChunk(chunkX, chunkZ, minY, height int) *GeneratedChunk {
 	}
 	for i := range chunk.heights {
 		chunk.heights[i] = minY - 1
+		chunk.baseHeights[i] = minY - 1
 		chunk.oceanHeights[i] = minY - 1
 	}
 	return chunk
@@ -453,6 +459,8 @@ func (r *Router) generateBaseChunkWithBeard(chunkX, chunkZ int, beard *Beardifie
 		}
 	}
 
+	// 保留 NOISE 阶段的高度图（含水层流体，尚未应用地表规则/雕刻器）。
+	chunk.baseHeights = chunk.heights
 	biomes, err := r.Biomes()
 	if err != nil {
 		return nil, nil, err

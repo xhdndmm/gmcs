@@ -333,6 +333,51 @@ func parseStateProvider(raw json.RawMessage) (stateProvider, error) {
 		provider = source
 		provider.randomizedProperty = encoded.Property
 		provider.randomizedValues = &values
+	case "minecraft:noise_threshold_provider":
+		var noiseEncoded struct {
+			Seed  int64 `json:"seed"`
+			Noise struct {
+				FirstOctave int       `json:"firstOctave"`
+				Amplitudes  []float64 `json:"amplitudes"`
+			} `json:"noise"`
+			Scale        float32           `json:"scale"`
+			Threshold    float32           `json:"threshold"`
+			HighChance   float32           `json:"high_chance"`
+			DefaultState json.RawMessage   `json:"default_state"`
+			LowStates    []json.RawMessage `json:"low_states"`
+			HighStates   []json.RawMessage `json:"high_states"`
+		}
+		if err := json.Unmarshal(raw, &noiseEncoded); err != nil {
+			return stateProvider{}, err
+		}
+		provider.kind = "minecraft:noise_threshold_provider"
+		provider.noiseScale = noiseEncoded.Scale
+		provider.noiseThreshold = noiseEncoded.Threshold
+		provider.highChance = noiseEncoded.HighChance
+		provider.noise = NewNormalNoiseLegacySource(
+			newLegacyRandom(noiseEncoded.Seed),
+			noiseEncoded.Noise.FirstOctave,
+			noiseEncoded.Noise.Amplitudes,
+		)
+		var err error
+		provider.defaultState, err = parseFeatureSurfaceBlock(noiseEncoded.DefaultState)
+		if err != nil {
+			return stateProvider{}, err
+		}
+		for _, rawState := range noiseEncoded.LowStates {
+			state, err := parseFeatureSurfaceBlock(rawState)
+			if err != nil {
+				return stateProvider{}, err
+			}
+			provider.lowStates = append(provider.lowStates, state)
+		}
+		for _, rawState := range noiseEncoded.HighStates {
+			state, err := parseFeatureSurfaceBlock(rawState)
+			if err != nil {
+				return stateProvider{}, err
+			}
+			provider.highStates = append(provider.highStates, state)
+		}
 	default:
 		return stateProvider{}, fmt.Errorf("不支持的 state provider %q", encoded.Type)
 	}
