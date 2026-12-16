@@ -50,6 +50,20 @@ type diskStructurePiece struct {
 	Size              [3]int               `json:"size,omitempty"`
 	Blocks            []diskStructureBlock `json:"blocks,omitempty"`
 	RuinedPortal      *diskRuinedPortal    `json:"ruined_portal,omitempty"`
+	Fortress          *diskFortressPiece   `json:"fortress,omitempty"`
+}
+
+type diskFortressPiece struct {
+	Kind     uint8 `json:"kind"`
+	Dir      uint8 `json:"dir"`
+	MinX     int   `json:"min_x"`
+	MinY     int   `json:"min_y"`
+	MinZ     int   `json:"min_z"`
+	MaxX     int   `json:"max_x"`
+	MaxY     int   `json:"max_y"`
+	MaxZ     int   `json:"max_z"`
+	SelfSeed int32 `json:"self_seed,omitempty"`
+	HasChest bool  `json:"has_chest,omitempty"`
 }
 
 // diskRuinedPortal 是 structurePiece.ruinedPortal 的磁盘表示。除三个
@@ -155,6 +169,18 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 		if item.RuinedPortal != nil {
 			restoreRuinedPortalPostProcess(&piece, *item.RuinedPortal)
 		}
+		if item.Fortress != nil {
+			piece.fortress = &fortressPieceData{
+				kind: fortPieceKind(item.Fortress.Kind),
+				dir:  fortDir(item.Fortress.Dir),
+				box: fortBox{
+					minX: item.Fortress.MinX, minY: item.Fortress.MinY, minZ: item.Fortress.MinZ,
+					maxX: item.Fortress.MaxX, maxY: item.Fortress.MaxY, maxZ: item.Fortress.MaxZ,
+				},
+				selfSeed: item.Fortress.SelfSeed,
+				hasChest: item.Fortress.HasChest,
+			}
+		}
 		start.pieces = append(start.pieces, piece)
 	}
 	return start, true
@@ -217,6 +243,15 @@ func (s *structureStartStore) save(key structureStartKey, start *structureStart)
 			GroundLevelDelta:  piece.groundLevelDelta,
 			Size:              piece.size,
 			Template:          piece.templateName,
+		}
+		if piece.fortress != nil {
+			f := piece.fortress
+			item.Fortress = &diskFortressPiece{
+				Kind: uint8(f.kind), Dir: uint8(f.dir),
+				MinX: f.box.minX, MinY: f.box.minY, MinZ: f.box.minZ,
+				MaxX: f.box.maxX, MaxY: f.box.maxY, MaxZ: f.box.maxZ,
+				SelfSeed: f.selfSeed, HasChest: f.hasChest,
+			}
 		}
 		if piece.ruinedPortal != nil {
 			item.RuinedPortal = &diskRuinedPortal{

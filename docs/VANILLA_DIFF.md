@@ -753,3 +753,29 @@ CI 暴露的 `TestVillageFeaturePoolExecutesVanillaFeatures` 与
 
 验证：`go test ./internal/world/vanilla -count=1`、
 `go test ./internal/world -count=1`、`go vet ./internal/world/vanilla` 通过。
+
+## 20. 2026-12-16 下界要塞 NetherFortressPieces 精确移植
+
+按 1.21.11 反编译 `NetherFortressPieces`（`fhu`）与
+`NetherFortressStructure`（`fhv`）替换原有轻量程序化下界要塞：
+
+- 起点改为 chunk 内 `(minX+2, 64, minZ+2)`，随机流使用
+  `setLargeFeatureSeed(seed, originX, originZ)`；全部 14 种 piece
+  （BridgeStraight/BridgeCrossing/RoomCrossing/StairsRoom/MonsterThrone/
+  CastleEntrance/SmallCorridor/Turn/Crossing/Stairs/TBalcony/StalkRoom/
+  BridgeEndFiller/StartPiece）的子节点连接、PieceWeight 选择/计数/行限制/
+  碰撞检查/深度上限 30 与 `moveInsideHeights(random, 48, 70)` 均已对齐。
+- 每片段 postProcess 按局部坐标与方向映射裁剪到当前区块，实现
+  `generateBox`、空气挖空、`fillDown` 地基、箱子/NETHER_BRICK_FENCE/
+  NETHER_BRICK_STAIRS/灵魂沙/下界疣/岩浆/刷怪笼等全部方块。
+- fortress 专用片段以 `fortressPieceData` 持久化到 `structureStartStore`，
+  区块放置时按当前区块执行 postProcess；专用生成器片段不再预展开大数组。
+
+验证（seed 4321，`netherfresh` 8×8 官方参考，features=true）：
+
+- `structures=false`：176,754 / 2,097,152
+- 新精确要塞 `structures=true`：**123,839 / 2,097,152**（较旧轻量要塞
+  `structures=true` 的 176,909 降低 53,070，约 −30%）
+- 无结构完整特征参考 `ref_fullclean` 8×8 仍为 113,958；剩余约 9.9k
+  结构相关差异中，相当部分来自下界地物（玄武岩柱等）跨区块边界残差导致
+  要塞地基 `fillDown` 提前/延后停止，以及下界化石仍为近似实现。

@@ -259,9 +259,12 @@ type structurePiece struct {
 	// materialized 表示 template 已烘焙随机 processor/rot 结果，持久化时
 	// 必须写绝对方块而不是只写模板名。
 	materialized bool
-	// 专用生成器（矿洞/要塞）直接提供绝对坐标方块，template 为 nil。
+	// 专用生成器（矿洞/要塞/下界要塞）直接提供绝对坐标方块或专用 postProcess。
 	size   [3]int
 	blocks []structureBlockPlacement
+	// fortress 非 nil 时表示原版 NetherFortressPieces 专用片段；区块放置阶段
+	// 按当前区块裁剪执行 postProcess，而不是写入预先展开的 blocks。
+	fortress *fortressPieceData
 }
 
 type structureBlockPlacement struct {
@@ -507,6 +510,10 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 						featurePosition{x: piece.origin[0], y: piece.origin[1], z: piece.origin[2]})
 				}
 			}
+			continue
+		}
+		if piece.fortress != nil {
+			placeFortressPiece(chunk, piece)
 			continue
 		}
 		if piece.template == nil {

@@ -636,31 +636,95 @@ func TestNetherFortressBuildsBridgeSpawnerAndWart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := runtime.buildFortress(4321, 0, 0, structureDefinition{Type: "minecraft:fortress"}, router)
-	if start == nil || len(start.pieces) == 0 {
-		t.Fatal("fortress did not build")
+	start := runtime.buildFortress(4321, 6, 4, structureDefinition{Type: "minecraft:fortress"}, router)
+	if start == nil || len(start.pieces) < 100 {
+		t.Fatalf("fortress pieces = %v, want 1.21.11 NetherFortressPieces 展开结果", len(start.pieces))
 	}
-	var bricks, wart, spawners, chests int
-	for _, block := range start.pieces[0].blocks {
-		switch block.state.Name {
-		case "minecraft:nether_bricks":
-			bricks++
-		case "minecraft:nether_wart":
-			wart++
-		case "minecraft:spawner":
-			spawners++
-		case "minecraft:chest":
-			chests++
+	// 1.21.11 种子 4321、起点 chunk (6,4) 的确定性生成结果（与官方
+	// NetherFortressPieces 逐片段核对）：根桥方向北、box 98,62,66..116,71,84。
+	root := start.pieces[0].fortress
+	if root == nil || root.kind != fortBridgeCrossing || root.dir != fortNorth ||
+		root.box != (fortBox{98, 62, 66, 116, 71, 84}) {
+		t.Fatalf("fortress root = %+v", root)
+	}
+	var spawnerPiece, stalkPiece, chestPiece *fortressPieceData
+	for i := range start.pieces {
+		p := start.pieces[i].fortress
+		if p == nil {
+			t.Fatal("fortress piece 缺少专用 postProcess 数据")
 		}
-		if block.entity != nil && block.entity.SpawnerEntity == "minecraft:blaze" {
-			// 刷怪笼方块实体已带上火焰人类型。
+		switch p.kind {
+		case fortMonsterThrone:
+			if spawnerPiece == nil {
+				spawnerPiece = p
+			}
+		case fortCastleStalkRoom:
+			if stalkPiece == nil {
+				stalkPiece = p
+			}
+		}
+		if p.hasChest && chestPiece == nil &&
+			(p.kind == fortCastleSmallCorridorLeftTurn || p.kind == fortCastleSmallCorridorRightTurn) {
+			chestPiece = p
 		}
 	}
-	if bricks == 0 || wart == 0 || spawners == 0 || chests == 0 {
-		t.Fatalf("fortress blocks bricks=%d wart=%d spawners=%d chests=%d", bricks, wart, spawners, chests)
+	if spawnerPiece == nil || stalkPiece == nil || chestPiece == nil {
+		t.Fatalf("fortress 缺少关键片段 spawner=%v stalk=%v chest=%v", spawnerPiece != nil, stalkPiece != nil, chestPiece != nil)
+	}
+	// 渲染包含指定片段的单个区块，验证 postProcess 实际写入方块与方块实体。
+	renderChunk := func(piece *fortressPieceData, lx, ly, lz int) (*GeneratedChunk, int, int, int) {
+		tmp := &fortressEmitter{data: piece}
+		wx, wy, wz := tmp.worldPos(lx, ly, lz)
+		cx, cz := floorDiv(wx, 16), floorDiv(wz, 16)
+		chunk := NewGeneratedChunk(cx, cz, router.setting.MinY, router.setting.Height)
+		floorY := wy - 8
+		for x := 0; x < 16; x++ {
+			for z := 0; z < 16; z++ {
+				chunk.SetBlock(cx*16+x, floorY, cz*16+z, SurfaceBlock{Name: "minecraft:netherrack"})
+			}
+		}
+		for i := range start.pieces {
+			q := start.pieces[i]
+			if q.fortress == nil {
+				continue
+			}
+			b := q.fortress.box
+			if b.maxX < cx*16 || b.minX >= cx*16+16 || b.maxZ < cz*16 || b.minZ >= cz*16+16 {
+				continue
+			}
+			placeFortressPiece(chunk, q)
+		}
+		return chunk, wx, wy, wz
+	}
+	chunk, wx, wy, wz := renderChunk(spawnerPiece, 3, 5, 5)
+	if got := chunk.BlockAt(wx, wy, wz).Name; got != "minecraft:spawner" {
+		t.Fatalf("MonsterThrone spawner block = %q, want minecraft:spawner", got)
+	}
+	if be, ok := chunk.BlockEntityAt(wx, wy, wz); !ok || be.SpawnerEntity != "minecraft:blaze" {
+		t.Fatalf("MonsterThrone spawner entity = %+v ok=%v, want blaze", be, ok)
+	}
+	// CastleStalkRoom 的下界疣园：local (3,5,4) 为 nether_wart，其下为 soul_sand。
+	chunk, wx, wy, wz = renderChunk(stalkPiece, 3, 5, 4)
+	if got := chunk.BlockAt(wx, wy, wz).Name; got != "minecraft:nether_wart" {
+		t.Fatalf("CastleStalkRoom nether wart = %q, want minecraft:nether_wart", got)
+	}
+	below := chunk.BlockAt(wx, wy-1, wz).Name
+	if below != "minecraft:soul_sand" {
+		t.Fatalf("CastleStalkRoom wart 下方 = %q, want soul_sand", below)
+	}
+	// 带 Chest 标记的小走廊片段：验证箱子方块与下界桥战利品表。
+	chestX, chestY, chestZ := 1, 2, 3
+	if chestPiece.kind == fortCastleSmallCorridorLeftTurn {
+		chestX = 3
+	}
+	chunk, wx, wy, wz = renderChunk(chestPiece, chestX, chestY, chestZ)
+	if got := chunk.BlockAt(wx, wy, wz).Name; got != "minecraft:chest" {
+		t.Fatalf("fortress chest = %q, want minecraft:chest", got)
+	}
+	if be, ok := chunk.BlockEntityAt(wx, wy, wz); !ok || be.LootTable != "minecraft:chests/nether_bridge" {
+		t.Fatalf("fortress chest entity = %+v ok=%v", be, ok)
 	}
 }
-
 func TestNetherFossilUsesOfficialTemplate(t *testing.T) {
 	runtime, err := loadStructureRuntime()
 	if err != nil {
