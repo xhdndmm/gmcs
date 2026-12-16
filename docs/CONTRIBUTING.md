@@ -201,6 +201,13 @@ PERFORMANCE.md）。默认每个模拟玩家从不同方向随机漫游（`-move
 - `internal/registry/*_generated.go` 由 `tools/genregistries` 生成，禁止手改
 - 数据源与重新生成方式见本指南第 3 节
 
+### 5.7 参考世界残差对比
+
+世界生成改动可使用以下按平台整理的参考残差对比资料进行对拍：
+
+- [Linux 参考世界残差对比](https://1drv.ms/u/c/a19304893bc6dfa1/IQBIX91H_aLkQbbEArNSwWXOAZbPLVeWvG5WMJCJdc2LEj0?e=Jdc9X7)
+- [Windows 参考世界残差对比](https://1drv.ms/u/c/a19304893bc6dfa1/IQCbquAsV2-8Q6rXJLvhpbuNAbgE8KC-Z-Qm6hWexlL8taI?e=SYBMXG)
+
 ## 6. 测试要求
 
 ### 6.1 什么时候必须加测试
