@@ -414,7 +414,15 @@ func (r *Router) materializeCachedBase(chunkX, chunkZ int) *GeneratedChunk {
 // Beardifier 偏移。结构运行时在算出结构片段后调用它重新生成一次基础地形。
 func (r *Router) generateBaseChunkWithBeard(chunkX, chunkZ int, beard *Beardifier) (*GeneratedChunk, *BiomeSource, error) {
 	setting := r.setting
-	chunk := NewGeneratedChunk(chunkX, chunkZ, setting.MinY, setting.Height)
+	// 区块按 dimension_type.height 建块（下界/末地 256），但下面的密度、
+	// 表面规则、雕刻与基岩顶仍只处理 noise_settings.height（0..127）。
+	// 末地城等结构可以写到 y>=128，若按噪声高度建块会被 SetBlock 静默裁掉。
+	chunkHeight := r.chunkHeight
+	if chunkHeight <= 0 {
+		// 手工构造的 Router（测试/命令调试）没有维度高度，回退到噪声高度。
+		chunkHeight = setting.Height
+	}
+	chunk := NewGeneratedChunk(chunkX, chunkZ, setting.MinY, chunkHeight)
 	// 记录 Beardifier 是否参与密度阶段：带 Beardifier 的地形只属于这个
 	// 区块，不能当作 plain 基础地形快照复用。
 	chunk.bearded = beard != nil
@@ -777,7 +785,7 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 	}
 	cw := mainGrid.cellWidth
 	ch := mainGrid.cellHeight
-	if cw <= 0 || ch <= 0 || 16%cw != 0 || chunk.Height%ch != 0 {
+	if cw <= 0 || ch <= 0 || 16%cw != 0 || r.setting.Height%ch != 0 {
 		return false
 	}
 	var toggleGrid, thickGrid, ridgeAGrid, ridgeBGrid *denseGrid
@@ -802,7 +810,9 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 	minZ := chunk.MinZ
 	cellsX := 16 / cw
 	cellsZ := 16 / cw
-	cellsY := chunk.Height / ch
+	// 密度只覆盖 noise_settings.height；下界/末地区块虽为 256 高，
+	// 128..255 必须保持空气。
+	cellsY := setting.Height / ch
 	rowStride := mainGrid.countZ
 	planeStride := mainGrid.countX * rowStride
 	deltaX := mainGrid.deltaX

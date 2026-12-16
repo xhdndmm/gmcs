@@ -61,10 +61,17 @@ func (d Dimension) SectionCount() int {
 	return d.Height() / SectionSize
 }
 
-// HasSkyLight 报告维度是否传播天空光。下界/末地没有天空光，天空光数组
-// 全部为 0；主世界有。
+// HasSkyLight 报告维度是否传播天空光。1.21.11 的 dimension_type：
+// overworld=true、the_nether=false、the_end=true。末地虽然没有昼夜循环，
+// 但天空光仍会从世界顶部向下传播，不能按下界处理。
+// 光照路径会为每个区块调用这里，因此保持纯函数，不能每次解析 JSON。
 func (d Dimension) HasSkyLight() bool {
-	return d == DimensionOverworld
+	switch d {
+	case DimensionOverworld, DimensionEnd:
+		return true
+	default:
+		return false
+	}
 }
 
 // noiseSettingName 返回维度使用的原版噪声设置注册名。

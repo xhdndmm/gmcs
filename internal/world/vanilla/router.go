@@ -82,8 +82,28 @@ type Router struct {
 	fastDensity fastDensityPlan
 	// aquiferReuse 在同一 Router 会话内跨区块复用 Aquifer 缓冲，避免每区块分配。
 	aquiferReuse *Aquifer
+	// chunkHeight 是生成区块的垂直高度（dimension_type.height）。
+	// noise_settings.height 只描述地形噪声范围：下界/末地都是 128，但区块
+	// 数据和末地城等结构仍按 256 高存在。密度、表面规则和雕刻必须继续用
+	// setting.Height 限制，不能跟着 chunkHeight 扩大。
+	chunkHeight int
+
 	// biomeCacheLimit 是每个群系源会话的采样缓存上限（来自性能档位）。
 	biomeCacheLimit int
+}
+
+// dimensionTypeForSetting 把 noise_settings 注册名映射到 dimension_type。
+// 只有三个可生成维度有映射；caves/floating_islands 等测试设置返回 false。
+func dimensionTypeForSetting(settingName string) (string, bool) {
+	switch settingName {
+	case "minecraft:overworld":
+		return "minecraft:overworld", true
+	case "minecraft:nether":
+		return "minecraft:the_nether", true
+	case "minecraft:end":
+		return "minecraft:the_end", true
+	}
+	return "", false
 }
 
 type surfaceRuleCache struct {
@@ -125,11 +145,18 @@ func NewRouterWithPerformance(data *Data, settingName string, seed int64, profil
 	if err != nil {
 		return nil, err
 	}
+	chunkHeight := setting.Height
+	if dimensionName, ok := dimensionTypeForSetting(settingName); ok {
+		if dimension, dimensionErr := data.DimensionType(dimensionName); dimensionErr == nil && dimension.Height > 0 {
+			chunkHeight = dimension.Height
+		}
+	}
 	registry := NewNoiseRegistryWithSetting(data, seed, setting.LegacyRandomSource)
 	router := &Router{
 		data:             data,
 		registry:         registry,
 		setting:          setting,
+		chunkHeight:      chunkHeight,
 		seed:             seed,
 		evaluator:        NewEvaluatorWithCells(registry, setting.CellWidth, setting.CellHeight),
 		beardEnabled:     true,
@@ -366,6 +393,7 @@ func (r *Router) newSession() *Router {
 		data:                     r.data,
 		registry:                 r.registry,
 		setting:                  r.setting,
+		chunkHeight:              r.chunkHeight,
 		seed:                     r.seed,
 		nodes:                    r.nodes,
 		keys:                     r.keys,
