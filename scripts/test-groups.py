@@ -255,6 +255,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "tree",
                     "end_spikes",
                     "nether_biome",
+                    "nether_exact",
                     "official_ore",
                     "testdata",
                     "ai_lava",
