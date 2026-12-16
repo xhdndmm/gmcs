@@ -2227,6 +2227,12 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if sharedFlags != 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, sharedFlags))
 	}
+	if m.ArrowCount > 0 {
+		// 迟到跟踪的玩家需要当前 DATA_ARROW_COUNT_ID（索引 12，VarInt），
+		// 否则客户端不会渲染插在生物身上的箭。
+		packets = append(packets, protocol.EncodeEntityMetadataVarInt(
+			m.ID, protocol.EntityMetadataArrowCountIndex, m.ArrowCount))
+	}
 	if mobKinds[m.Kind].ageable {
 		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, mobBabyMetadataIndex(m.Kind), m.Baby))
 	}

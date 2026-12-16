@@ -978,6 +978,9 @@ type mob struct {
 	HeadYaw float32
 
 	Health float32
+	// ArrowCount 是插在生物身上的箭矢数量（原版 LivingEntity.DATA_ARROW_COUNT_ID，
+	// 元数据索引 12）：非穿透箭命中存活/受伤目标时递增，每 20 tick 递减并同步。
+	ArrowCount int32
 	// Dead 为 true 时播放死亡动画，DeadTicks 到达上限后移除。
 	Dead      bool
 	DeadTicks int
@@ -3168,6 +3171,16 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		if (m.Kind == mobCat || m.Kind == mobOcelot) && m.TicksLived <= mobFelineDespawnAge {
 			m.TicksLived++
+		}
+		// 生物插箭视觉的计数衰减：与玩家侧 tickPlayerArrowCount 相同的
+		// 20 tick 节拍，递减后同步 DATA_ARROW_COUNT_ID（元数据索引 12）。
+		if m.ArrowCount > 0 && s.worldAge.Load()%20 == 0 {
+			m.ArrowCount--
+			envs = append(envs, mobEnvironment{
+				dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+				packets: [][]byte{protocol.EncodeEntityMetadataVarInt(
+					m.ID, protocol.EntityMetadataArrowCountIndex, m.ArrowCount)},
+			})
 		}
 
 		if m.LifeTicks > 0 {

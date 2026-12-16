@@ -117,6 +117,10 @@ type arrowEntity struct {
 	Stuck      bool
 	StuckTicks int
 	StuckBlock [3]int
+	// DeflectedPlayerID 记录最近一次被盾牌偏转的玩家实体 ID：偏转后的箭
+	// 仍从玩家碰撞盒内起步，在离开该玩家碰撞盒前忽略对该玩家的重复命中，
+	// 避免同一支箭每 tick 反复触发格挡（原版依赖反射后的速度离开碰撞盒）。
+	DeflectedPlayerID int32
 
 	// Fishing 标记钓鱼浮标；FishingInWater 表示浮标已落入水体并开始等待。
 	// FishingWait 是下一次咬钩的倒计时，FishingBite 是咬钩窗口剩余 tick，
@@ -407,6 +411,9 @@ type arrowHit struct {
 	// pierce 是穿透附魔的命中实体上限（原版 pierce_level，0 表示普通箭）；
 	// 大于 0 的箭矢无视盾牌（见 applyArrowPlayerHit）。
 	pierce int32
+	// shieldDeflected 表示该命中已在锁内判定为盾牌偏转：箭矢保留并按原版
+	// 反弹速度继续飞行，后续只结算盾牌耐久/音效，不走命中附加效果。
+	shieldDeflected bool
 }
 
 // arrowMobHit 是一次待结算的箭矢生物命中（env 持锁时收集，解锁后广播/掉落）。
@@ -851,6 +858,13 @@ func (s *Server) tickArrows(players []*session) {
 			}
 			env := mobEnvironment{dim: a.Dim, kind: m.Kind, x: m.X, z: m.Z}
 			if s.damageMob(m, damage, s.arrowDamageTypeID, &env) {
+				// 原版 AbstractArrow.onHitEntity：命中成功且 pierce_level <= 0
+				// 时递增目标的 DATA_ARROW_COUNT_ID（插箭视觉），同步元数据。
+				if a.Piercing <= 0 && s.sticksInGround(a) {
+					m.ArrowCount++
+					env.packets = append(env.packets, protocol.EncodeEntityMetadataVarInt(
+						m.ID, protocol.EntityMetadataArrowCountIndex, m.ArrowCount))
+				}
 				// 监守者被玩家投掷物（箭/三叉戟/雪球等）命中：原版
 				// Warden.hurtServer 会把玩家伤害源的愤怒提高到 150（与近战
 				// 路径一致）。OwnerID 非 0 即玩家发射的投射物。
@@ -948,9 +962,30 @@ func (s *Server) tickArrows(players []*session) {
 
 		// 玩家命中（同维度，扩张碰撞盒包含箭尖；跳过射手本人）。
 		hitPlayer := false
+		shieldDeflected := false
 		if !hitMob {
+			// 偏转后的箭仍在目标碰撞盒内起步：离开该玩家碰撞盒前忽略对
+			// 其的重复命中；一旦当前扫掠线段不再与目标相交则清除标记。
+			if a.DeflectedPlayerID != 0 {
+				stillIntersecting := false
+				for _, player := range players {
+					if player.entityID != a.DeflectedPlayerID || player.dimensionID() != a.Dim {
+						continue
+					}
+					px, py, pz, _, _ := player.playerPosition()
+					stillIntersecting = segmentIntersectsBox(startX, startY, startZ, a.X, a.Y, a.Z,
+						expandBox(playerBox(px, py, pz), arrowHitRadius))
+					break
+				}
+				if !stillIntersecting {
+					a.DeflectedPlayerID = 0
+				}
+			}
 			for _, player := range players {
 				if player.dimensionID() != a.Dim || !player.canBeAttacked() || player.entityID == a.OwnerID {
+					continue
+				}
+				if player.entityID == a.DeflectedPlayerID {
 					continue
 				}
 				if a.Piercing > 0 && a.HitEntities != nil {
@@ -977,9 +1012,37 @@ func (s *Server) tickArrows(players []*session) {
 				if a.Snowball || a.Egg || a.ExperienceBottle {
 					damage = 0
 				}
+				srcX, srcY, srcZ := a.X-a.VelX, a.Y-a.VelY, a.Z-a.VelZ
+				// 原版 AbstractArrow.onHitEntity：hurt 返回 false（盾牌完全
+				// 格挡、pierce_level <= 0）时 Projectile.deflect(REVERSE)
+				// 并按箭矢/三叉戟各自系数衰减速度；箭实体保留继续飞行，
+				// 不递增插箭数也不施加火矢/药水等附加效果。
+				if a.Piercing <= 0 && s.sticksInGround(a) && !a.WindCharge {
+					sourcePosition := [3]float64{srcX, srcY, srcZ}
+					if player.canBlockDamage(damage, s.arrowDamageTypeID, &sourcePosition) {
+						hits = append(hits, arrowHit{
+							player: player, ownerID: a.OwnerID, damage: damage, x: a.X, y: a.Y, z: a.Z,
+							srcX: srcX, srcY: srcY, srcZ: srcZ,
+							velX: a.VelX, velZ: a.VelZ, knockback: a.Knockback,
+							flame: a.Flame, potionID: a.PotionID, poisonTicks: a.PoisonTicks,
+							weaknessTicks: a.WeaknessTicks,
+							name:          a.DamageName, wind: a.WindCharge, wither: a.WitherSkull,
+							spectral: a.Spectral, pierce: a.Piercing, shieldDeflected: true,
+						})
+						s.deflectArrowFromShieldLocked(a, player.entityID)
+						moves = append(moves, arrowMove{
+							dim: a.Dim,
+							packet: protocol.EncodeEntityPositionSync(a.ID, a.X, a.Y, a.Z,
+								a.VelX, a.VelY, a.VelZ, a.Yaw, a.Pitch, true),
+							x: a.X, z: a.Z,
+						})
+						shieldDeflected = true
+						break
+					}
+				}
 				hits = append(hits, arrowHit{
 					player: player, ownerID: a.OwnerID, damage: damage, x: a.X, y: a.Y, z: a.Z,
-					srcX: a.X - a.VelX, srcY: a.Y - a.VelY, srcZ: a.Z - a.VelZ,
+					srcX: srcX, srcY: srcY, srcZ: srcZ,
 					velX: a.VelX, velZ: a.VelZ, knockback: a.Knockback,
 					flame: a.Flame, potionID: a.PotionID, poisonTicks: a.PoisonTicks,
 					weaknessTicks: a.WeaknessTicks,
@@ -1003,6 +1066,10 @@ func (s *Server) tickArrows(players []*session) {
 				hitPlayer = true
 				break
 			}
+		}
+		if shieldDeflected {
+			// 偏转箭保留实体，位置/速度/朝向同步已加入 moves。
+			continue
 		}
 
 		if hitMob || hitPlayer || hitBlock || a.Y < float64(world.WorldMinY)-16 {
@@ -1281,6 +1348,29 @@ func (s *Server) tickArrows(players []*session) {
 	}
 }
 
+// deflectArrowFromShieldLocked 按 1.21.11 原版 ProjectileDeflection.REVERSE
+// 语义偏转被盾牌格挡的箭：速度先 scale(-0.5)，随后 AbstractArrow 再乘 0.2
+// （普通箭/光灵箭 → 原速度 * -0.1），三叉戟按 ThrownTrident 的
+// multiply(0.02, 0.2, 0.02) → x/z * -0.01、y * -0.1；同时随机旋转 yaw
+// 170..190 度并标记最近格挡者，防止在离开碰撞盒前重复结算。调用方必须
+// 持有 entityMu。
+func (s *Server) deflectArrowFromShieldLocked(a *arrowEntity, playerID int32) {
+	if a == nil {
+		return
+	}
+	if a.TypeID == s.tridentTypeID {
+		a.VelX *= -0.01
+		a.VelY *= -0.1
+		a.VelZ *= -0.01
+	} else {
+		a.VelX *= -0.1
+		a.VelY *= -0.1
+		a.VelZ *= -0.1
+	}
+	a.Yaw += 170 + float32(s.nextRandomFloat24()*20)
+	a.DeflectedPlayerID = playerID
+}
+
 // applyArrowPlayerHit 结算一支箭矢对玩家的命中：盾牌判定、伤害、击退与
 // 命中附加效果。原版 AbstractArrow 的附加效果（冲击击退、插箭数、火矢、
 // 药水、光灵）只在 hurt 返回 true 时执行；盾牌完全格挡时 LivingEntity.hurt
@@ -1292,7 +1382,7 @@ func (s *Server) applyArrowPlayerHit(hit arrowHit) {
 	if name == "" {
 		name = "an arrow"
 	}
-	blocked := hit.player.canBlockDamage(hit.damage, s.arrowDamageTypeID, &position)
+	blocked := hit.shieldDeflected || hit.player.canBlockDamage(hit.damage, s.arrowDamageTypeID, &position)
 	sourcePosition := &position
 	if blocked && hit.pierce > 0 {
 		// 原版 LivingEntity.hurt 的投射物格挡分支只在箭矢 getPierceLevel()==0

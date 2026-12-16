@@ -467,7 +467,9 @@ go run ./cmd/gmcs           # 运行；首次启动生成 gmcs.json 与 world/
   冲击附魔），其他玩家能看到受击变红动画/音效与死亡倒地（Entity Event 3），
   死亡 20 tick 后移除尸体实体；生物按 `knockback_resistance` 衰减击退
   （铁傀儡/监守者免疫、劫掠兽 0.75、疣猪兽/僵尸疣猪兽 0.6）并同步插箭数量
-  （`DATA_ARROW_COUNT_ID`，每 20 tick 递减）。
+  （`DATA_ARROW_COUNT_ID`，玩家与生物均支持，每 20 tick 递减）；盾牌格挡箭矢时
+  按原版 `ProjectileDeflection` 反弹并保留箭实体继续飞行（速度反向衰减、yaw
+  随机旋转 170..190°），离开格挡者碰撞盒前不会重复结算。
 - **砂轮机**（对照 1.21.11 反编译的 `GrindstoneMenu` 逐字节码移植）：右键打开
   修复/祛魔窗口（标题「Repair & Disenchant」），输入槽 2 个 + 结果槽（39 槽）；
   输入槽只接受可损坏物品或带附魔物品；同物品合并（剩余耐久相加 + 5% 上限奖励，
