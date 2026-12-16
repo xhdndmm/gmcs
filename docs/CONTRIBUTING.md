@@ -203,12 +203,11 @@ PERFORMANCE.md）。默认每个模拟玩家从不同方向随机漫游（`-move
 
 ### 5.7 参考世界残差对比
 
-世界生成改动可使用以下按平台整理的参考残差对比资料进行对拍：
+世界生成改动可使用以下参考残差对比资料（Linux 与 Windows 已合并）进行对拍：
 
-- [Linux 参考世界残差对比](https://1drv.ms/u/c/a19304893bc6dfa1/IQBIX91H_aLkQbbEArNSwWXOAZbPLVeWvG5WMJCJdc2LEj0?e=Jdc9X7)  （onedrive)
-- 运行 diff-compare.sh
-- [Windows 参考世界残差对比](https://1drv.ms/u/c/a19304893bc6dfa1/IQCbquAsV2-8Q6rXJLvhpbuNAbgE8KC-Z-Qm6hWexlL8taI?e=SYBMXG)  (onedrive)
-- 运行 diff-compare.bat
+- [参考世界残差对比](https://1drv.ms/f/c/a19304893bc6dfa1/IgDa0IIobBBVS4W5ucFIfflnAZ7rU_fO3vm_lrUeCxkgl9k?e=zwMOtf)
+- Linux 运行 `diff-compare.sh`
+- Windows 运行 `diff-compare.bat`
 
 ## 6. 测试要求
 
