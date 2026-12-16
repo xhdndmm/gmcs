@@ -11,46 +11,11 @@ import (
 )
 
 func (r *Router) placeTwistingVines(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	var encoded struct {
-		SpreadWidth  int `json:"spread_width"`
-		SpreadHeight int `json:"spread_height"`
-		MaxHeight    int `json:"max_height"`
-	}
-	if json.Unmarshal(raw, &encoded) != nil {
-		return
-	}
-	for dx := -encoded.SpreadWidth; dx <= encoded.SpreadWidth; dx++ {
-		for dz := -encoded.SpreadWidth; dz <= encoded.SpreadWidth; dz++ {
-			for dy := -encoded.SpreadHeight; dy <= encoded.SpreadHeight; dy++ {
-				px, py, pz := x+dx, y+dy, z+dz
-				if !chunk.InRange(px, py, pz) || !chunk.BlockAt(px, py, pz).IsAir() {
-					continue
-				}
-				if !chunk.BlockAt(px, py-1, pz).IsAir() && chunk.BlockAt(px, py-1, pz).Name != "minecraft:nether_wart_block" {
-					continue
-				}
-				if random.nextIntBounded(6) != 0 {
-					continue
-				}
-				height := random.nextIntBounded(encoded.MaxHeight) + 1
-				r.placeVineColumn(chunk, random, px, py, pz, height, "minecraft:twisting_vines_plant", "minecraft:twisting_vines", 1)
-			}
-		}
-	}
+	r.placeTwistingVinesInWorld(chunk, nil, random, raw, x, y, z)
 }
 
 func (r *Router) placeWeepingVines(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
-	height := random.nextIntBounded(8) + 1
-	for h := 0; h < height; h++ {
-		if !chunk.InRange(x, y-h, z) || !chunk.BlockAt(x, y-h, z).IsAir() {
-			break
-		}
-		name := "minecraft:weeping_vines_plant"
-		if h == height-1 {
-			name = "minecraft:weeping_vines"
-		}
-		chunk.SetBlock(x, y-h, z, SurfaceBlock{Name: name})
-	}
+	r.placeWeepingVinesInWorld(chunk, nil, random, x, y, z)
 }
 
 func (r *Router) placeVineColumn(chunk *GeneratedChunk, random *legacyRandom, x, y, z, height int, plant, tip string, direction int) {

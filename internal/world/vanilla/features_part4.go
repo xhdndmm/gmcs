@@ -292,7 +292,11 @@ func (r *Router) placeSimpleAt(chunk *GeneratedChunk, world *featureWorld, rando
 	if !simpleBlockCanSurviveAt(chunk, world, state, x, y, z) {
 		return
 	}
-	chunk.SetBlock(x, y, z, state)
+	if world != nil {
+		world.SetBlock(x, y, z, state)
+	} else {
+		chunk.SetBlock(x, y, z, state)
+	}
 	// 原版 DoublePlantBlock 会同时放置上半部分；此前只放了下半部分，
 	// 留下“只有一格高”的悬空植物。这里补上 upper 状态。
 	if state.Name == "minecraft:tall_grass" || state.Name == "minecraft:large_fern" ||
@@ -304,7 +308,11 @@ func (r *Router) placeSimpleAt(chunk *GeneratedChunk, world *featureWorld, rando
 		}
 		upper.Properties["half"] = "upper"
 		if simpleBlockInRange(chunk, world, x, y+1, z) && treeViewBlockAt(chunk, world, x, y+1, z).IsAir() {
-			chunk.SetBlock(x, y+1, z, upper)
+			if world != nil {
+				world.SetBlock(x, y+1, z, upper)
+			} else {
+				chunk.SetBlock(x, y+1, z, upper)
+			}
 		}
 	}
 }
@@ -443,6 +451,7 @@ func (r *Router) parseConfiguredFeature(placed placedFeature, config json.RawMes
 			placed.supported = false
 			return placed
 		}
+		ore.scattered = placed.kind == "minecraft:scattered_ore"
 		placed.ore = ore
 	case "minecraft:tree":
 		tree, err := parseTreeConfiguration(config)

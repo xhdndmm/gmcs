@@ -317,7 +317,15 @@ func runFeatureFamilyGolden(t *testing.T, r *Router, entry featureFamilyCase) fe
 		writes := make([]featureWrite, 0, 128)
 		candidate.capture = &writes
 		world := r.newFeatureWorld(candidate)
-		random := newLegacyRandom(int64(0x5EED0000+len(entry.family)) + int64(attempt))
+		seedBase := int64(0x5EED0000 + len(entry.family))
+		if entry.family == "minecraft:scattered_ore" {
+			// scattered_ore 的首个随机数是 nextInt(size+1)，相邻种子高位相同会
+			// 连续抽到 0；用黄金比例步长扩展尝试种子，覆盖非零写入分支。
+			seedBase += int64(attempt) * 0x9E3779B9
+		} else {
+			seedBase += int64(attempt)
+		}
+		random := newLegacyRandom(seedBase)
 		r.placePlacedFeatureAt(candidate, world, random, entry.placed, position)
 		clear(captured)
 		for _, write := range writes {

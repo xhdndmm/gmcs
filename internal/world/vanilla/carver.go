@@ -391,7 +391,7 @@ func (c *carvingContext) carveCaveLike(definition carverDefinition, sourceX, sou
 			// getRange() 固定为 4：SectionPos.sectionToBlockCoord(4*2-1) = 112。
 			length := 112 - random.nextIntBounded(112/4)
 			seed := random.nextLong()
-			c.carveCaveTunnel(definition, seed, x, y, z, thickness, yaw, pitch, float64(horizontal), float64(vertical), profile.yScale, length, 0, shouldSkip)
+			c.carveCaveTunnel(definition, seed, x, y, z, thickness, yaw, pitch, float64(horizontal), float64(vertical), profile.yScale, length, 0, profile.nether, shouldSkip)
 		}
 	}
 }
@@ -425,7 +425,7 @@ func netherCaveThickness(random *worldgenRandom) float32 {
 
 // carveCaveTunnel 对应原版 CaveWorldCarver.createTunnel。
 // 注意：隧道内部的随机流是 RandomSource.create(seed)，即 LegacyRandomSource。
-func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64, x, y, z float64, thickness, yaw, pitch float32, horizontal, vertical, yScale float64, length, start int, shouldSkip func(float64, float64, float64, int) bool) {
+func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64, x, y, z float64, thickness, yaw, pitch float32, horizontal, vertical, yScale float64, length, start int, nether bool, shouldSkip func(float64, float64, float64, int) bool) {
 	random := newLegacyRandom(seed)
 	branchStep := random.nextIntBounded(length/2) + length/4
 	branch := random.nextIntBounded(6) == 0
@@ -456,8 +456,9 @@ func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64
 		yawChange += (yawA - yawB) * yawScale * 4
 		if step == branchStep && thickness > 1 {
 			branchSeedA, branchThicknessA, branchSeedB, branchThicknessB := caveBranchParams(random)
-			c.carveCaveTunnel(definition, branchSeedA, x, y, z, branchThicknessA, yaw-float32(math.Pi/2), pitch/3, horizontal, vertical, yScale, length, step, shouldSkip)
-			c.carveCaveTunnel(definition, branchSeedB, x, y, z, branchThicknessB, yaw+float32(math.Pi/2), pitch/3, horizontal, vertical, yScale, length, step, shouldSkip)
+			// 原版递归分支把 yScale 参数固定传 1.0（不是父隧道的 yScale）。
+			c.carveCaveTunnel(definition, branchSeedA, x, y, z, branchThicknessA, yaw-float32(math.Pi/2), pitch/3, horizontal, vertical, 1.0, length, step, nether, shouldSkip)
+			c.carveCaveTunnel(definition, branchSeedB, x, y, z, branchThicknessB, yaw+float32(math.Pi/2), pitch/3, horizontal, vertical, 1.0, length, step, nether, shouldSkip)
 			return
 		}
 		if random.nextIntBounded(4) == 0 {
@@ -466,7 +467,7 @@ func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64
 		if !canReachChunk(c.chunk, x, z, step, length, thickness) {
 			return
 		}
-		c.carveEllipsoid(x, y, z, radiusX, radiusY, radiusZ, definition, false, shouldSkip)
+		c.carveEllipsoid(x, y, z, radiusX, radiusY, radiusZ, definition, nether, shouldSkip)
 	}
 }
 

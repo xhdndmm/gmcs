@@ -644,14 +644,21 @@ func countOnEveryLayerY(chunk *GeneratedChunk, x, z, layer int) int {
 	if x < chunk.MinX || x >= chunk.MinX+16 || z < chunk.MinZ || z >= chunk.MinZ+16 {
 		return math.MinInt
 	}
-	top := chunkHeightmap(chunk, x, z, "WORLD_SURFACE")
-	previous := chunk.BlockAt(x, top, z)
+	// 对应 CountOnEveryLayerPlacement.findOnGroundYPosition：
+	// 从 MOTION_BLOCKING 高度图 firstAvailable 处向下扫描，把空气/岩浆/岩浆块
+	// 之上的非基岩固体边界计为一层，返回该层上方一格的 y。
+	top := chunkHeightmap(chunk, x, z, "MOTION_BLOCKING")
+	topY := top + 1
+	previous := chunk.BlockAt(x, topY, z)
 	seen := 0
-	for y := top - 1; y >= chunk.MinY; y-- {
-		current := chunk.BlockAt(x, y, z)
-		if !current.IsAir() && !current.HasFluid() && (previous.IsAir() || previous.HasFluid()) && current.Name != "minecraft:water" {
+	for y := topY; y >= chunk.MinY+1; y-- {
+		current := chunk.BlockAt(x, y-1, z)
+		empty := func(block SurfaceBlock) bool {
+			return block.IsAir() || block.Name == "minecraft:magma_block" || block.Name == "minecraft:lava"
+		}
+		if !empty(current) && empty(previous) && current.Name != "minecraft:bedrock" {
 			if seen == layer {
-				return y + 1
+				return y
 			}
 			seen++
 		}

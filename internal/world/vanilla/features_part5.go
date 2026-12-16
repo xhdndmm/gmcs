@@ -586,6 +586,10 @@ func (r *Router) placeFoliageLayer(chunk *GeneratedChunk, world *featureWorld, r
 
 // placeOre 复刻 1.21.11 OreFeature.place / placeOre（见 CFR 反编译 eys）。
 func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configuration oreConfiguration, originX, originY, originZ int) {
+	if configuration.scattered {
+		r.placeScatteredOre(world, random, configuration, originX, originY, originZ)
+		return
+	}
 	angle := random.nextFloat() * float32(math.Pi)
 	spread := float32(configuration.size) / 8
 	radius := int(math.Ceil(float64((float32(configuration.size)/16*2 + 1) / 2)))

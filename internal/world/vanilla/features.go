@@ -511,9 +511,10 @@ func (p featureHeightProvider) sample(random *legacyRandom, setting NoiseSetting
 }
 
 type oreConfiguration struct {
-	size    int
-	discard float32
-	targets []oreTarget
+	size      int
+	discard   float32
+	targets   []oreTarget
+	scattered bool
 }
 
 type oreTarget struct {
@@ -558,6 +559,7 @@ func parseFeatureRegistry(data *Data) (*featureRegistry, error) {
 			if err != nil {
 				return nil, fmt.Errorf("解析 %s 的矿石配置失败：%w", placed.feature, err)
 			}
+			ore.scattered = placed.kind == "minecraft:scattered_ore"
 			placed.ore = ore
 		case "minecraft:tree":
 			tree, err := parseTreeConfiguration(configured.Config)
