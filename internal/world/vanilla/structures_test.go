@@ -753,16 +753,32 @@ func TestNetherFortressBuildsBridgeSpawnerAndWart(t *testing.T) {
 	}
 }
 func TestNetherFossilUsesOfficialTemplate(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:nether", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
 	runtime, err := loadStructureRuntime()
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := runtime.buildNetherFossil(4321, 0, 0)
+	start := runtime.buildNetherFossil(4321, 4, 0, runtime.defs["minecraft:nether_fossil"], router)
 	if start == nil || len(start.pieces) != 1 || start.pieces[0].template == nil {
 		t.Fatal("nether fossil did not build")
 	}
-	if got := start.pieces[0].templateName; !strings.HasPrefix(got, "minecraft:nether_fossils/fossil_") {
+	piece := start.pieces[0]
+	if got := piece.templateName; got != "minecraft:nether_fossils/fossil_10" {
 		t.Fatalf("unexpected fossil template %q", got)
+	}
+	if piece.origin != [3]int{71, 67, 9} || piece.rotation != rotateNone || piece.mirror {
+		t.Fatalf("unexpected fossil placement origin=%v rotation=%v mirror=%v", piece.origin, piece.rotation, piece.mirror)
+	}
+	if piece.terrainAdaptation != "minecraft:beard_thin" || piece.groundLevelDelta != 0 || piece.projection != "rigid" {
+		t.Fatalf("unexpected fossil beard metadata terrain=%q delta=%d projection=%q",
+			piece.terrainAdaptation, piece.groundLevelDelta, piece.projection)
 	}
 }
 
@@ -945,7 +961,7 @@ func TestAllOfficialStructuresBuild(t *testing.T) {
 		case "minecraft:fortress":
 			start = runtime.buildFortress(4321, 0, 0, def, router)
 		case "minecraft:nether_fossil":
-			start = runtime.buildNetherFossil(4321, 0, 0)
+			start = runtime.buildNetherFossil(4321, 0, 0, def, router)
 		case "minecraft:ruined_portal":
 			start = runtime.buildRuinedPortal(4321, 0, 0, router)
 		case "minecraft:buried_treasure":

@@ -74,8 +74,10 @@ type structureStartHeight struct {
 type structureHeightRange struct {
 	MinAbsolute    *int
 	MinAboveBottom *int
+	MinBelowTop    *int
 	MaxAbsolute    *int
 	MaxAboveBottom *int
+	MaxBelowTop    *int
 }
 
 type structureSetDefinition struct {
@@ -321,6 +323,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 				MaxDistance        int                 `json:"max_distance_from_center"`
 				UseExpansionHack   bool                `json:"use_expansion_hack"`
 				StartHeight        json.RawMessage     `json:"start_height"`
+				Height             json.RawMessage     `json:"height"`
 				PoolAliases        json.RawMessage     `json:"pool_aliases"`
 				DimensionPadding   json.RawMessage     `json:"dimension_padding"`
 				Setups             []ruinedPortalSetup `json:"setups"`
@@ -352,6 +355,9 @@ func loadStructureRuntime() (*structureRuntime, error) {
 				ClusterProbability:    encoded.ClusterProbability,
 			}
 			def.StartHeight = parseStructureStartHeight(encoded.StartHeight)
+			if def.Type == "minecraft:nether_fossil" {
+				def.StartHeight = parseStructureStartHeight(encoded.Height)
+			}
 			def.DimensionPaddingBottom, def.DimensionPaddingTop = parseDimensionPadding(encoded.DimensionPadding)
 			var biomeNames []string
 			if json.Unmarshal(encoded.Biomes, &biomeNames) == nil {
@@ -700,7 +706,7 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 		return r.buildFortress(seed, originX, originZ, def, router)
 	}
 	if def.Type == "minecraft:nether_fossil" {
-		return r.buildNetherFossil(seed, originX, originZ)
+		return r.buildNetherFossil(seed, originX, originZ, def, router)
 	}
 	if def.Type == "minecraft:ruined_portal" {
 		return r.buildRuinedPortalWithDefinition(seed, originX, originZ, def, router)
@@ -1374,10 +1380,12 @@ func parseStructureStartHeight(raw json.RawMessage) structureStartHeight {
 	type verticalAnchor struct {
 		Absolute    *int `json:"absolute"`
 		AboveBottom *int `json:"above_bottom"`
+		BelowTop    *int `json:"below_top"`
 	}
 	var encoded struct {
 		Absolute     *int            `json:"absolute"`
 		AboveBottom  *int            `json:"above_bottom"`
+		BelowTop     *int            `json:"below_top"`
 		Type         string          `json:"type"`
 		MinInclusive *verticalAnchor `json:"min_inclusive"`
 		MaxInclusive *verticalAnchor `json:"max_inclusive"`
@@ -1390,20 +1398,25 @@ func parseStructureStartHeight(raw json.RawMessage) structureStartHeight {
 		height.Uniform = &structureHeightRange{
 			MinAbsolute:    encoded.MinInclusive.Absolute,
 			MinAboveBottom: encoded.MinInclusive.AboveBottom,
+			MinBelowTop:    encoded.MinInclusive.BelowTop,
 			MaxAbsolute:    encoded.MaxInclusive.Absolute,
 			MaxAboveBottom: encoded.MaxInclusive.AboveBottom,
+			MaxBelowTop:    encoded.MaxInclusive.BelowTop,
 		}
 	}
 	return height
 }
 
 // resolveStructureHeightAnchor 把 HeightProvider 的 VerticalAnchor 换算为绝对高度。
-func resolveStructureHeightAnchor(minY int, absolute, aboveBottom *int) (int, bool) {
+func resolveStructureHeightAnchor(minY, height int, absolute, aboveBottom, belowTop *int) (int, bool) {
 	if absolute != nil {
 		return *absolute, true
 	}
 	if aboveBottom != nil {
 		return minY + *aboveBottom, true
+	}
+	if belowTop != nil {
+		return minY + height - 1 - *belowTop, true
 	}
 	return 0, false
 }
@@ -1489,8 +1502,8 @@ func (r *structureRuntime) startHeight(router *Router, def structureDefinition, 
 // GenerationContext 随机流采样；uniform 会消耗一次 nextInt，constant 不消耗。
 func (r *structureRuntime) structureStartHeightValueWithRandom(router *Router, def structureDefinition, x, z int, random *legacyRandom) (int, bool) {
 	if uniform := def.StartHeight.Uniform; uniform != nil {
-		lo, okLo := resolveStructureHeightAnchor(router.setting.MinY, uniform.MinAbsolute, uniform.MinAboveBottom)
-		hi, okHi := resolveStructureHeightAnchor(router.setting.MinY, uniform.MaxAbsolute, uniform.MaxAboveBottom)
+		lo, okLo := resolveStructureHeightAnchor(router.setting.MinY, router.setting.Height, uniform.MinAbsolute, uniform.MinAboveBottom, uniform.MinBelowTop)
+		hi, okHi := resolveStructureHeightAnchor(router.setting.MinY, router.setting.Height, uniform.MaxAbsolute, uniform.MaxAboveBottom, uniform.MaxBelowTop)
 		if okLo && okHi {
 			if hi < lo {
 				lo, hi = hi, lo
@@ -1498,7 +1511,7 @@ func (r *structureRuntime) structureStartHeightValueWithRandom(router *Router, d
 			return lo + random.nextIntBounded(hi-lo+1), true
 		}
 	}
-	if height, ok := resolveStructureHeightAnchor(router.setting.MinY, def.StartHeight.Absolute, def.StartHeight.AboveBottom); ok {
+	if height, ok := resolveStructureHeightAnchor(router.setting.MinY, router.setting.Height, def.StartHeight.Absolute, def.StartHeight.AboveBottom, nil); ok {
 		return height, true
 	}
 	return 0, false
@@ -1511,8 +1524,8 @@ func (r *structureRuntime) structureStartHeightValue(router *Router, def structu
 	// uniform HeightProvider（trial_chambers 的 -40..-20）：按坐标确定性地
 	// 在区间内采样，保证试炼密室位于地下而不是被兜底到海平面高度。
 	if uniform := def.StartHeight.Uniform; uniform != nil {
-		lo, okLo := resolveStructureHeightAnchor(router.setting.MinY, uniform.MinAbsolute, uniform.MinAboveBottom)
-		hi, okHi := resolveStructureHeightAnchor(router.setting.MinY, uniform.MaxAbsolute, uniform.MaxAboveBottom)
+		lo, okLo := resolveStructureHeightAnchor(router.setting.MinY, router.setting.Height, uniform.MinAbsolute, uniform.MinAboveBottom, uniform.MinBelowTop)
+		hi, okHi := resolveStructureHeightAnchor(router.setting.MinY, router.setting.Height, uniform.MaxAbsolute, uniform.MaxAboveBottom, uniform.MaxBelowTop)
 		if okLo && okHi {
 			if hi < lo {
 				lo, hi = hi, lo
@@ -1520,7 +1533,7 @@ func (r *structureRuntime) structureStartHeightValue(router *Router, def structu
 			return structureUniformHeightSample(x, z, lo, hi), true
 		}
 	}
-	if height, ok := resolveStructureHeightAnchor(router.setting.MinY, def.StartHeight.Absolute, def.StartHeight.AboveBottom); ok {
+	if height, ok := resolveStructureHeightAnchor(router.setting.MinY, router.setting.Height, def.StartHeight.Absolute, def.StartHeight.AboveBottom, nil); ok {
 		return height, true
 	}
 	return 0, false

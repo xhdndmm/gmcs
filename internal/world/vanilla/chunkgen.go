@@ -534,8 +534,18 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 		}
 	}
 	beardApplied := false
-	if withStructures && r.beardEnabled && !prepared {
+	if withStructures && r.beardEnabled {
 		if beard := r.BeardifierForChunk(chunk, biomes); beard != nil {
+			if prepared {
+				// 邻域地物缓存复用会使区块跳过 Beardifier；结构对密度阶段
+				// 的偏移必须在放置结构与最终地物写入前生效，因此退回复用，
+				// 用带 Beardifier 的基础地形重新生成。
+				prepared = false
+				if chunk.blocks != nil {
+					releaseGeneratedBlocks(chunk.blocks, chunk.Height*16*16)
+				}
+				chunk = nil
+			}
 			var err error
 			chunk, biomes, err = r.generateBaseChunkWithBeard(chunkX, chunkZ, beard)
 			if err != nil {

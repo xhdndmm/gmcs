@@ -779,3 +779,32 @@ CI 暴露的 `TestVillageFeaturePoolExecutesVanillaFeatures` 与
 - 无结构完整特征参考 `ref_fullclean` 8×8 仍为 113,958；剩余约 9.9k
   结构相关差异中，相当部分来自下界地物（玄武岩柱等）跨区块边界残差导致
   要塞地基 `fillDown` 提前/延后停止，以及下界化石仍为近似实现。
+
+## 21. 2026-12-16 下界化石起点与 Beardifier 修复
+
+按 1.21.11 反编译 `NetherFossilStructure`（`fhx`）与
+`fhw.a` 精确实现下界化石起点：
+
+- 随机流改为 `WorldgenRandom` 的 `setLargeFeatureSeed(seed, chunkX, chunkZ)`，
+  先采样 chunk 内随机 `x/z`，再按结构 JSON `height`（uniform
+  `absolute 32..below_top 2`）采样高度；补全 `VerticalAnchor.below_top`
+  解析。
+- 从采样高度向下扫描基础地形，命中第一个“上方为空气且下方为灵魂沙或
+  坚固上表面”的列；随后按同一随机流选择 `fossil_1..14` 模板与旋转，
+  `mirror` 固定为 `NONE`（不再随机镜像）。
+- 化石 piece 的 `groundLevelDelta=0`，并传递 `terrain_adaptation=beard_thin`
+  与 `projection=rigid`，使其参与密度阶段 `Beardifier`。
+- 修复两个导致 Beardifier 结果丢失的路径：
+  1. 邻域地物缓存返回的 prepared 区块会跳过 Beardifier；现在遇到结构
+     beard 时退回复用并重新生成带 Beardifier 的基础地形。
+  2. `applyRegionFeaturesOrdered` 重放邻域地物前会用 plain 基础快照覆盖
+     区块；对带 Beardifier 的区块改为恢复 `beardedBase` 快照，避免把结构
+     地形偏移抹掉。
+
+验证（seed 4321，`netherfresh` 8×8 官方参考，features=true）：
+
+- 残差 `123,841 → 123,375 / 4,194,304`（−466）。
+- 结构相关灵魂沙/灵魂土差异显著收敛：`soul_soil → netherrack`
+  `240 → 19`，`air → soul_sand` `229 → 28`，`air → soul_soil`
+  `169 → 25`，`soul_sand → netherrack` `139 → 30`。
+- 无结构参考 `ref_fullclean` 8×8 残差仍为 `113,958`。

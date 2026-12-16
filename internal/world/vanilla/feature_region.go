@@ -573,6 +573,10 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 		dx, dz int
 		result *featureResult
 	}
+	var beardedBase *GeneratedChunk
+	if chunk.bearded {
+		beardedBase = chunk.cloneTerrain()
+	}
 	r.prefetchBaseNeighborhood(chunk)
 	items := make([]item, 0, 9)
 	center := r.ensureFeatureResult(chunk.ChunkX, chunk.ChunkZ, chunk, biomes)
@@ -640,7 +644,16 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 		}
 	}
 	if refinedUsed {
-		if baseSnap := r.baseChunkCache.getPlainCompact(chunkCoord{x: chunk.ChunkX, z: chunk.ChunkZ}); baseSnap != nil {
+		if beardedBase != nil {
+			copy(chunk.blocks, beardedBase.blocks)
+			chunk.heights = beardedBase.heights
+			chunk.baseHeights = beardedBase.baseHeights
+			chunk.oceanHeights = beardedBase.oceanHeights
+			chunk.blockEntities = nil
+			chunk.entities = nil
+			chunk.featuresApplied = false
+			chunk.bearded = true
+		} else if baseSnap := r.baseChunkCache.getPlainCompact(chunkCoord{x: chunk.ChunkX, z: chunk.ChunkZ}); baseSnap != nil {
 			baseSnap.restoreBaseInto(chunk)
 		}
 	}

@@ -6,22 +6,63 @@ package vanilla
 
 import "fmt"
 
-// buildNetherFossil 使用官方 nether_fossils/fossil_1..14 模板生成下界化石。
-// 原版 NetherFossilStructure 的起点高度是 32 到世界顶部的均匀分布；这里
-// 固定在 64 附近，交由模板本身在地形中形成化石。
-func (r *structureRuntime) buildNetherFossil(seed int64, originX, originZ int) *structureStart {
-	random := newLegacyRandom(seed + int64(originX)*17 + int64(originZ)*31)
+// buildNetherFossil 复刻 NetherFossilStructure.findGenerationPoint 与
+// fhw.a 的起点流程：随机 x/z、uniform height、向下扫描第一个“上方空气且
+// 下方为灵魂沙或坚固上表面”的列，再按同一随机流选择模板与旋转（mirror
+// 固定 NONE）。
+func (r *structureRuntime) buildNetherFossil(seed int64, originX, originZ int,
+	def structureDefinition, router *Router) *structureStart {
+	random := newLegacyRandom(0)
+	random.setLargeFeatureSeed(seed, originX, originZ)
+	x := originX*16 + random.nextIntBounded(16)
+	z := originZ*16 + random.nextIntBounded(16)
+	minY := 0
+	height := 256
+	if router != nil {
+		minY = router.setting.MinY
+		height = router.setting.Height
+	}
+	y, ok := r.structureStartHeightValueWithRandom(router, def, x, z, random)
+	if !ok {
+		y = 32
+	}
+	if y > minY+height-1 {
+		y = minY + height - 1
+	}
+	if y < minY+1 {
+		y = minY + 1
+	}
+	chunk, _, err := router.generateBaseChunk(x>>4, z>>4)
+	if err != nil || chunk == nil {
+		return nil
+	}
+	for y > minY {
+		above := chunk.BlockAt(x, y, z)
+		y--
+		below := chunk.BlockAt(x, y, z)
+		if !above.IsAir() {
+			continue
+		}
+		if below.Name != "minecraft:soul_sand" && (below.IsAir() || below.HasFluid()) {
+			continue
+		}
+		break
+	}
+	if y <= minY {
+		return nil
+	}
 	name := fmt.Sprintf("minecraft:nether_fossils/fossil_%d", 1+random.nextIntBounded(14))
+	rotation := templateRotation(random.nextIntBounded(4))
 	template, err := r.data.ParsedTemplate(name)
 	if err != nil || template == nil {
 		return nil
 	}
-	rotation := templateRotation(random.nextIntBounded(4))
-	mirror := random.nextBoolean()
-	x := originX*16 + 8
-	z := originZ*16 + 8
-	y := 64
-	piece := makePiece(r, name, template, x, y, z, rotation, mirror, "", random)
+	piece := makePiece(r, name, template, x, y, z, rotation, false, "", random)
+	// ffs 构造器（ffy → ffs(fgf, 0, box)）的 groundLevelDelta 为 0；
+	// nether_fossil 的 terrain_adaptation 为 beard_thin，需要传给 Beardifier。
+	piece.groundLevelDelta = 0
+	piece.projection = "rigid"
+	piece.terrainAdaptation = def.TerrainAdaptation
 	return &structureStart{pieces: []structurePiece{piece}}
 }
 
