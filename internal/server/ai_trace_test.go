@@ -1,0 +1,308 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"encoding/binary"
+	"fmt"
+	"hash/fnv"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"testing"
+
+	"gmcs/internal/config"
+	"gmcs/internal/world"
+)
+
+// aiTraceSeed 是轨迹测试固定的随机种子：测试通过 instance.tick() 手动驱动，
+// 背景 tick/天气/刷怪均已关闭，因此同一场景应逐 tick 完全可复现。
+const aiTraceSeed = uint64(0x9E3779B97F4A7C15)
+
+type aiTraceScenario struct {
+	name  string
+	ticks int
+	setup func(t *testing.T) (*Server, *session)
+}
+
+// TestMobAITrace 记录若干 AI 场景的逐 tick 状态哈希。它是 Phase 1 架构重构的
+// 行为基线：抽取 senseMob/加入 Goal 覆盖分支后，golden 必须保持不变。
+//
+// 更新 golden：UPDATE_AI_TRACE=1 go test ./internal/server -run TestMobAITrace
+func TestMobAITrace(t *testing.T) {
+	scenarios := []aiTraceScenario{
+		{name: "zombie_wall", ticks: 300, setup: traceZombieWall},
+		{name: "skeleton_bow", ticks: 140, setup: traceSkeletonBow},
+		{name: "enderman_gaze", ticks: 120, setup: traceEndermanGaze},
+		{name: "creeper_cat", ticks: 90, setup: traceCreeperCat},
+		{name: "spider_day", ticks: 100, setup: traceSpiderDay},
+	}
+
+	update := os.Getenv("UPDATE_AI_TRACE") == "1"
+	got := make(map[string]string, len(scenarios))
+	for _, scenario := range scenarios {
+		scenario := scenario
+		t.Run(scenario.name, func(t *testing.T) {
+			instance, _ := scenario.setup(t)
+			instance.randState.Store(aiTraceSeed)
+			h := fnv.New64a()
+			// 只驱动生物 AI，避免随机刻/天气/实体跟踪等 map 迭代顺序影响
+			// RNG 消耗；玩家快照每 tick 重建，保持与 tickFrame 一致。
+			for tick := 0; tick < scenario.ticks; tick++ {
+				instance.tickMobs(instance.playerSnapshot())
+				hashMobTrace(t, instance, h)
+			}
+			got[scenario.name] = fmt.Sprintf("%016x", h.Sum64())
+		})
+	}
+
+	goldenPath := filepath.Join("testdata", "ai_trace.golden")
+	if update {
+		var out string
+		for _, scenario := range scenarios {
+			out += fmt.Sprintf("%s %s\n", scenario.name, got[scenario.name])
+		}
+		if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(goldenPath, []byte(out), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("updated %s", goldenPath)
+		return
+	}
+
+	wantRaw, err := os.ReadFile(goldenPath)
+	if err != nil {
+		t.Fatalf("读取 golden 失败（先运行 UPDATE_AI_TRACE=1 生成）：%v", err)
+	}
+	want := make(map[string]string)
+	for _, line := range splitLines(string(wantRaw)) {
+		var name, hash string
+		if _, err := fmt.Sscanf(line, "%s %s", &name, &hash); err == nil {
+			want[name] = hash
+		}
+	}
+	for _, scenario := range scenarios {
+		if got[scenario.name] != want[scenario.name] {
+			t.Fatalf("AI 轨迹变化 %s: got %s, want %s", scenario.name, got[scenario.name], want[scenario.name])
+		}
+	}
+}
+
+func splitLines(s string) []string {
+	var out []string
+	start := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\n' {
+			if i > start {
+				out = append(out, s[start:i])
+			}
+			start = i + 1
+		}
+	}
+	if start < len(s) {
+		out = append(out, s[start:])
+	}
+	return out
+}
+
+// hashMobTrace 把当前所有生物的关键 AI 状态写入哈希。生物按实体 ID 排序，
+// 避免 map 迭代顺序影响结果。
+func hashMobTrace(t *testing.T, instance *Server, h interface{ Write([]byte) (int, error) }) {
+	t.Helper()
+	instance.entityMu.Lock()
+	ids := make([]int32, 0, len(instance.mobs))
+	for id := range instance.mobs {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	type mobSnapshot struct {
+		id                            int32
+		kind                          mobKind
+		x, y, z                       float64
+		yaw, pitch                    float32
+		health                        float32
+		dead                          bool
+		target                        string
+		hurtBy                        string
+		hurtByTicks                   int
+		attackCooldown, shootCooldown int
+		fuse, panicTicks, wanderTicks int
+		pathStep, pathLen             int
+		path3D, angry                 bool
+		stuckTicks, noActionTime      int
+		wasInRange                    bool
+		lookTicks                     int
+	}
+	snaps := make([]mobSnapshot, 0, len(ids))
+	for _, id := range ids {
+		m := instance.mobs[id]
+		if m == nil {
+			continue
+		}
+		snaps = append(snaps, mobSnapshot{
+			id: id, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch,
+			health: m.Health, dead: m.Dead, target: m.TargetName, hurtBy: m.HurtByName,
+			hurtByTicks: m.HurtByTicks, attackCooldown: m.AttackCooldown,
+			shootCooldown: m.ShootCooldown, fuse: m.Fuse, panicTicks: m.PanicTicks,
+			wanderTicks: m.WanderTicks, pathStep: m.PathStep, pathLen: len(m.Path),
+			path3D: m.Path3D, angry: m.Angry, stuckTicks: m.StuckTicks,
+			noActionTime: m.NoActionTime, wasInRange: m.WasInRange, lookTicks: m.LookTicks,
+		})
+	}
+	age := instance.worldAge.Load()
+	instance.entityMu.Unlock()
+
+	writeU64 := func(v uint64) {
+		var buf [8]byte
+		binary.LittleEndian.PutUint64(buf[:], v)
+		_, _ = h.Write(buf[:])
+	}
+	writeStr := func(s string) {
+		writeU64(uint64(len(s)))
+		_, _ = h.Write([]byte(s))
+	}
+	writeU64(uint64(age))
+	writeU64(uint64(len(snaps)))
+	for _, s := range snaps {
+		writeU64(uint64(s.id))
+		writeU64(uint64(s.kind))
+		writeU64(math.Float64bits(s.x))
+		writeU64(math.Float64bits(s.y))
+		writeU64(math.Float64bits(s.z))
+		writeU64(uint64(math.Float32bits(s.yaw)))
+		writeU64(uint64(math.Float32bits(s.pitch)))
+		writeU64(uint64(math.Float32bits(s.health)))
+		if s.dead {
+			writeU64(1)
+		} else {
+			writeU64(0)
+		}
+		writeStr(s.target)
+		writeStr(s.hurtBy)
+		for _, v := range []int{s.hurtByTicks, s.attackCooldown, s.shootCooldown, s.fuse,
+			s.panicTicks, s.wanderTicks, s.pathStep, s.pathLen, s.stuckTicks,
+			s.noActionTime, s.lookTicks} {
+			writeU64(uint64(int64(v)))
+		}
+		for _, b := range []bool{s.path3D, s.angry, s.wasInRange} {
+			if b {
+				writeU64(1)
+			} else {
+				writeU64(0)
+			}
+		}
+	}
+}
+
+func newTraceServer(t *testing.T, name string) (*Server, *session) {
+	t.Helper()
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, _ := joinServer(t, cfg, name)
+	instance.worldAge.Store(worldNightStart)
+	// 在生成任何场景生物之前固定 RNG：addMob 可能用随机数初始化装备/冷却，
+	// 而 joinServer/世界生成消耗的随机数不应影响轨迹基线。
+	instance.randState.Store(aiTraceSeed)
+	player := findSession(t, instance, name)
+	return instance, player
+}
+
+func flattenTraceGround(instance *Server, player *session, radius int) (baseX, floorY, baseZ int) {
+	px, py, pz, _, _ := player.playerPosition()
+	baseX, baseZ = int(math.Floor(px)), int(math.Floor(pz))
+	floorY = int(math.Floor(py)) - 1
+	for dx := -radius; dx <= radius; dx++ {
+		for dz := -radius; dz <= radius; dz++ {
+			instance.testWorld().SetBlock(baseX+dx, floorY, baseZ+dz, world.StoneBlock)
+			for dy := 1; dy <= 12; dy++ {
+				instance.testWorld().SetBlock(baseX+dx, floorY+dy, baseZ+dz, world.AirBlock)
+			}
+		}
+	}
+	return
+}
+
+func traceZombieWall(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceWall")
+	px, py, pz, _, _ := player.playerPosition()
+	baseX, floorY, baseZ := flattenTraceGround(instance, player, 12)
+	// 一堵带缺口的墙，迫使僵尸走 A*。
+	for dz := -8; dz <= 6; dz++ {
+		for dy := 1; dy <= 3; dy++ {
+			instance.testWorld().SetBlock(baseX+4, floorY+dy, baseZ+dz, world.StoneBlock)
+		}
+	}
+	m := instance.addMob(world.DimensionOverworld, mobZombie, px+8, py, pz)
+	if m == nil {
+		t.Fatal("生成僵尸失败")
+	}
+	instance.entityMu.Lock()
+	m.HurtByName = player.name
+	m.HurtByTicks = 20000
+	instance.entityMu.Unlock()
+	return instance, player
+}
+
+func traceSkeletonBow(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceBow")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	if m := instance.addMob(world.DimensionOverworld, mobSkeleton, px+8, py, pz); m == nil {
+		t.Fatal("生成骷髅失败")
+	}
+	player.health = maxPlayerHealth
+	return instance, player
+}
+
+func traceEndermanGaze(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceGaze")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	m := instance.addMob(world.DimensionOverworld, mobEnderman, px+5, py, pz)
+	if m == nil {
+		t.Fatal("生成末影人失败")
+	}
+	// 玩家视线对准末影人眼睛，触发 Enderman 的注视仇恨。
+	dx := m.X - px
+	dy := (m.Y + mobEyeHeight) - (py + player.eyeHeight())
+	dz := m.Z - pz
+	dist := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	yaw := math.Atan2(-dx, dz) * 180 / math.Pi
+	pitch := -math.Asin(dy/dist) * 180 / math.Pi
+	player.setPlayerPosition(px, py, pz, float32(yaw), float32(pitch))
+	return instance, player
+}
+
+func traceCreeperCat(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceCat")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	if m := instance.addMob(world.DimensionOverworld, mobCreeper, px+5, py, pz); m == nil {
+		t.Fatal("生成苦力怕失败")
+	}
+	cat := instance.addMob(world.DimensionOverworld, mobCat, px+7, py, pz)
+	if cat == nil {
+		t.Fatal("生成猫失败")
+	}
+	// 猫不参与 AI，避免两个生物的 map 迭代顺序改变 RNG 消耗顺序；
+	// 苦力怕的 AvoidEntityGoal 仍然能看到它。
+	cat.NoAI = true
+	return instance, player
+}
+
+func traceSpiderDay(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceSpider")
+	instance.worldAge.Store(0) // 白天：蜘蛛保持中立
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	if m := instance.addMob(world.DimensionOverworld, mobSpider, px+5, py, pz); m == nil {
+		t.Fatal("生成蜘蛛失败")
+	}
+	return instance, player
+}

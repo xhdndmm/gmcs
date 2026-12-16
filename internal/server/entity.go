@@ -1524,6 +1524,9 @@ type mob struct {
 	IronGolemPatrolX, IronGolemPatrolZ float64
 	IronGolemPatrolSet                 bool
 	IronGolemPatrolWait                int
+
+	// AI 是新 Goal/Selector 架构的每生物运行状态；legacy 生物保持 0。
+	AI mobAIState
 }
 
 // armadilloState 是 1.21.11 Armadillo.State 的枚举序号，同时作为
@@ -3352,6 +3355,23 @@ func (s *Server) tickMobs(players []*session) {
 		stats := mobKinds[m.Kind]
 		// 寻找最近的玩家（含旁观者，用于反弃用检查）与最近的可攻击玩家（AI 目标）。
 		// 只有同维度的玩家可见/可攻击该生物。
+		if spec := mobAISpecs[m.Kind]; spec.tick != nil {
+			// 迁移后的生物完全接管 AI；legacy 生物不创建上下文，保持零成本。
+			ctx := s.resetAIContext(m, s.worldFor(m.Dim), targets, stats)
+			ctx.q = aiQueues{
+				attacks: attacks, arrows: arrows, potions: potions,
+				summons: summons, fangs: fangs, priming: priming,
+				explosions: explosions, moves: moves, heads: heads,
+				insides: insides, envs: envs,
+			}
+			spec.tick(ctx)
+			attacks, arrows, potions = ctx.q.attacks, ctx.q.arrows, ctx.q.potions
+			summons, fangs, priming = ctx.q.summons, ctx.q.fangs, ctx.q.priming
+			explosions = ctx.q.explosions
+			moves, heads, insides = ctx.q.moves, ctx.q.heads, ctx.q.insides
+			envs = ctx.q.envs
+			continue
+		}
 		var (
 			nearest                 *session
 			nearestDistance         = math.MaxFloat64
