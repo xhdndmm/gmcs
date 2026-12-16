@@ -304,10 +304,35 @@ func (s *Server) firePlayerTrident(player *session) {
 		projectile.NoDrop = true
 	}
 	s.entityMu.Unlock()
+	// 原版 ThrownTrident 用 ID_LOYALTY(11, Byte) 与 ID_FOIL(12, Boolean) 同步
+	// 附魔状态；物品本身不走 Set Entity Data（索引 8 是 AbstractArrow.ID_FLAGS，
+	// 向它发送 item_stack 会让客户端协议错误断线）。与原版
+	// SynchedEntityData.getNonDefaultValues 一致，仅在非默认值时发送。
+	if loyalty > 0 || len(trident.Enchantments) > 0 {
+		for _, packet := range tridentEnchantmentMetadata(projectile.ID, loyalty, len(trident.Enchantments) > 0) {
+			s.broadcastToNearby(player.dimensionID(), packet, x, z, s.playerSnapshot())
+		}
+	}
 	s.consumeItemAt(player, slot)
 	s.broadcastToNearby(player.dimensionID(),
 		protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryPlayer, player.entityID, 1, 1, 0),
 		x, z, s.playerSnapshot())
+}
+
+// tridentEnchantmentMetadata 编码三叉戟的附魔元数据：ID_LOYALTY(11, Byte)
+// 与 ID_FOIL(12, Boolean)。仅编码非默认值（与原版
+// SynchedEntityData.getNonDefaultValues 的首同步行为一致）。
+func tridentEnchantmentMetadata(id int32, loyalty int32, foil bool) [][]byte {
+	var packets [][]byte
+	if loyalty > 0 {
+		packets = append(packets, protocol.EncodeEntityMetadataByte(
+			id, protocol.EntityMetadataTridentLoyaltyIndex, byte(loyalty)))
+	}
+	if foil {
+		packets = append(packets, protocol.EncodeEntityMetadataBool(
+			id, protocol.EntityMetadataTridentFoilIndex, true))
+	}
+	return packets
 }
 
 // broadcastRiptideSplashParticles 广播激流弹射的近似粒子：原版玩家处于

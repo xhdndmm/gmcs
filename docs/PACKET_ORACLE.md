@@ -30,6 +30,31 @@ registry-holder serializer 30（线上索引为 registry index + 1）；
 `internal/server/display_entities_test.go` 逐字段校验序列化器类型；
 该路径尚未接入 ClientOracle（客户端 jar 已可提供，但对应 oracle 用例尚未补）。
 
+## 实体元数据索引↔序列化器审计（2026-12-15）
+
+字节级 oracle 只校验“能解码且无剩余字节”，不能发现**语义非法**的元数据：
+索引存在但注册的序列化器类型不符（issue 52/57）时包仍然可解码，客户端在
+`SynchedEntityData` 赋值阶段才断线。为此使用 `tools/vgoracle/EntityDataDump.java`
+从官方 1.21.11 客户端 jar 反射导出全部实体类的 accessor（索引 + 序列化器
+协议 ID，沿继承链累计），生成 ground truth，并与 gmcs 全部发送点差分。
+结果（已修复，均有回归测试）：
+
+- **断线类**：投射物 item_stack 元数据统一发到索引 8，而 AbstractArrow 家族
+  （箭/光灵箭/三叉戟）索引 8 是 `ID_FLAGS`（Byte）——投掷三叉戟（玩家/溺尸）、
+  射出光灵箭（弓/发射器）都会让客户端协议错误断线。现在只有
+  ThrowableItemProjectile 家族（药水/雪球/鸡蛋/末影珍珠/附魔之瓶）与烟花
+  火箭（索引 8 = `DATA_ITEM_STACK`）才发送物品元数据；三叉戟改发
+  `ID_LOYALTY`(11, Byte)/`ID_FOIL`(12, Boolean)。
+  见 `internal/server/projectile_metadata_test.go`。
+- **语义类**：猪鞍发到索引 17（原版是 `DATA_BOOST_TIME` INT；鞍在
+  SADDLE 装备槽 7，改发 Set Equipment）；Piglin 的 baby 发到索引 16
+  （原版 16 是 `DATA_IMMUNE_TO_ZOMBIFICATION`，baby 在 17）；袭击队长的
+  索引 16 Boolean（原版 16 是 `DATA_IS_CELEBRATING`，captain 由头部
+  ominous banner 装备标识，改为装备 banner）。
+- `internal/server/entity_metadata_audit_test.go` 内嵌 90 种生物的
+  （索引 → 序列化器）允许集合，逐包断言 `mobMetadataPackets` 输出，
+  防止同类回归；升级版本时用 EntityDataDump 重新生成该表。
+
 ## Configuration（20 个）
 
 | ID | 官方包名 | gmcs 编码函数 |
@@ -451,4 +476,6 @@ Oracle 的约定：
 `SharedConstants`、`Bootstrap`、`BuiltInRegistries`、`RegistryFriendlyByteBuf`、
 `GameProtocols` 与 `ConfigurationProtocols`。升级 Minecraft 版本时必须同步
 更新这些类名/字段名，否则 oracle 会因反射失败而报错；这不是协议实现代码，
-但属于版本升级工具链的一部分。
+但属于版本升级工具链的一部分。`EntityDataDump.java` 同理（`w`/`amv`/
+`cgk`/`alw`/`alx`/`aly` 与 accessor 实例的 `a`/`b` 字段名）——升级后用它
+重新导出实体元数据表并更新 `internal/server/entity_metadata_audit_test.go`。

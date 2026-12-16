@@ -550,33 +550,48 @@ func TestHorseRiding(t *testing.T) {
 	instance.dismountVehicle(player)
 }
 
-// TestPigSaddleMetadata 验证猪鞍使用 Pig 的同步元数据索引 17（VarInt 0/1），
-// 否则客户端不会渲染鞍。
+// TestPigSaddleMetadata 验证猪鞍走 SADDLE 装备槽（协议槽 7）的 Set Equipment
+// 包：1.21.11 的 Pig 没有鞍元数据字段，索引 17 是 DATA_BOOST_TIME（VarInt），
+// 向它发送鞍状态会写进客户端的胡萝卜钓竿加速计时而不是渲染鞍。
 func TestPigSaddleMetadata(t *testing.T) {
 	packets := mobMetadataPackets(&mob{ID: 77, Kind: mobPig, Saddle: true})
 	if len(packets) == 0 {
-		t.Fatal("已上鞍猪没有生成元数据包")
+		t.Fatal("已上鞍猪没有生成同步包")
 	}
 	var saddle []byte
 	for _, packet := range packets {
-		if packetField(t, packet, 3) == protocol.EntityMetadataPigSaddleIndex {
+		// Set Equipment：包 ID 0x64(100) + 实体 ID + 槽位 + 数量 + 物品 ID。
+		if packetField(t, packet, 1) == protocol.PlayPacketIDSetEquipment && packetField(t, packet, 3) == 7 {
 			saddle = packet
 			break
 		}
 	}
 	if saddle == nil {
-		t.Fatalf("未找到 Saddle 元数据（索引 %d）", protocol.EntityMetadataPigSaddleIndex)
+		t.Fatal("已上鞍猪缺少 SADDLE 槽（7）的 Set Equipment 包")
 	}
-	if kind := packetField(t, saddle, 4); kind != 1 {
-		t.Fatalf("Saddle 元数据类型 = %d，want 1（VarInt）", kind)
+	saddleID, err := registry.ItemID("minecraft:saddle")
+	if err != nil {
+		t.Fatalf("registry 缺少 minecraft:saddle: %v", err)
 	}
-	if value := packetField(t, saddle, 5); value != 1 {
-		t.Fatalf("Saddle 值 = %d，want 1", value)
+	if count := packetField(t, saddle, 4); count != 1 {
+		t.Fatalf("鞍物品数量 = %d，want 1", count)
 	}
-	// 未上鞍时不应发送值为 1 的 Saddle 字段（默认 0 由客户端初始化）。
+	if itemID := packetField(t, saddle, 5); itemID != saddleID {
+		t.Fatalf("鞍物品 ID = %d，want %d（minecraft:saddle）", itemID, saddleID)
+	}
+	// 猪的实体元数据不得出现索引 17（DATA_BOOST_TIME）。
+	for _, packet := range packets {
+		if packetField(t, packet, 1) != protocol.PlayPacketIDEntityMetadata {
+			continue
+		}
+		if packetField(t, packet, 3) == 17 {
+			t.Fatal("猪鞍不应再通过索引 17 的实体元数据发送（原版为 DATA_BOOST_TIME）")
+		}
+	}
+	// 未上鞍时不应发送 SADDLE 装备包。
 	for _, packet := range mobMetadataPackets(&mob{ID: 78, Kind: mobPig}) {
-		if packetField(t, packet, 3) == protocol.EntityMetadataPigSaddleIndex {
-			t.Fatal("未上鞍猪不应发送 Saddle 元数据")
+		if packetField(t, packet, 1) == protocol.PlayPacketIDSetEquipment && packetField(t, packet, 3) == 7 {
+			t.Fatal("未上鞍猪不应发送 SADDLE 装备包")
 		}
 	}
 }

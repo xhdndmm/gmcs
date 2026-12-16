@@ -386,3 +386,35 @@ func TestCrossbowPiercingHitsMultipleMobs(t *testing.T) {
 		t.Fatalf("piercing arrow remained after 2 hits: %d", remaining)
 	}
 }
+
+// TestBowFiresArrowWithMovementDuringDraw 模拟真实客户端的拉弓包序：Use Item
+// → 拉弓期间穿插移动与旋转更新（真实客户端每 tick 上报）→ Player Action
+// 释放。服务端不应因拉弓期间的移动/旋转包取消蓄力。历史问题“生存模式
+// 射不出箭”用该序列复现服务端侧流程。
+func TestBowFiresArrowWithMovementDuringDraw(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	cfg.StartingItems = config.StringList{"minecraft:bow*1", "minecraft:arrow*16"}
+	instance, conn := joinServer(t, cfg, "MovingArcher")
+	player := findSession(t, instance, "MovingArcher")
+
+	spawnX, spawnY, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(spawnX)), int(math.Floor(spawnZ))
+	clearCorridor(instance, baseX, int(spawnY)-1, baseZ, 1, 8)
+	player.setPlayerPosition(spawnX, spawnY, spawnZ, 0, 0)
+
+	sendUseItem(t, conn)
+	// 拉弓期间像真实客户端一样上报位置与视角变化。
+	for i := 0; i < 5; i++ {
+		sendPlayerPosition(t, conn, spawnX, spawnY, spawnZ, true)
+		sendPlayerRotation(t, conn, float32(i), 10, true)
+		time.Sleep(150 * time.Millisecond)
+	}
+	sendPlayerActionSeq(t, conn, 5, 0, 0, 0, 0, 0)
+	waitFor(t, func() bool {
+		instance.entityMu.Lock()
+		defer instance.entityMu.Unlock()
+		return len(instance.arrows) == 1
+	}, "拉弓期间的移动/旋转包不应取消蓄力")
+}

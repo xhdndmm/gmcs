@@ -8,6 +8,7 @@ import (
 	"math"
 	"strconv"
 
+	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -173,10 +174,16 @@ func (s *Server) spawnRaidWave(raid *raidState, wave int) {
 			}
 		}
 		// 队长标记在生成包发布前通过 configure 写入，避免生成后单独加锁
-		// 设置时被同一帧的玩家击杀抢先。
+		// 设置时被同一帧的玩家击杀抢先。原版队长由头部 ominous banner
+		// 装备标识客户端的队长渲染（Raider 索引 16 是 DATA_IS_CELEBRATING）。
 		var configure func(*mob)
 		if i == captainIndex {
-			configure = func(m *mob) { m.RaidCaptain = true }
+			configure = func(m *mob) {
+				m.RaidCaptain = true
+				if banner, err := item.FromName("minecraft:ominous_banner", 1); err == nil {
+					m.Equipment[protocol.EquipmentHead] = banner
+				}
+			}
 		}
 		if m := s.addMobSpawnConfigured(raid.Dim, kind, x, y, z, 0, false, configure); m != nil {
 			ids = append(ids, m.ID)

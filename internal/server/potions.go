@@ -90,7 +90,7 @@ func (s *Server) spawnPotionProjectile(dim world.Dimension, x, y, z, vx, vy, vz 
 	s.entityMu.Lock()
 	s.arrows[a.ID] = a
 	targets := s.markTrackedNearbyLocked(dim, a.X, a.Z, nil, a.ID)
-	packets := append([][]byte{s.arrowAddEntityPacket(a)}, arrowMetadataPackets(a)...)
+	packets := append([][]byte{s.arrowAddEntityPacket(a)}, s.arrowMetadataPackets(a)...)
 	s.entityMu.Unlock()
 	for _, player := range targets {
 		for _, packet := range packets {
