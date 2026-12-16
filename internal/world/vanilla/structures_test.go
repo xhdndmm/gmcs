@@ -109,6 +109,33 @@ func TestEndCityTemplatesExist(t *testing.T) {
 	}
 }
 
+// TestRandomSpreadTriangularOrigin 锁定 triangular 起点算法：seed 4321 的
+// 末地城结构集在 cell(-4,4) 的官方起点是区块 (-77,84)（官方 /locate 定位
+// 到方块 (-1232,1344)）。linear 会得到 (-79,85)，整个城偏移两个区块。
+func TestRandomSpreadTriangularOrigin(t *testing.T) {
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var set structureSetDefinition
+	for _, candidate := range runtime.sets {
+		if candidate.Name == "minecraft:end_cities" {
+			set = candidate
+			break
+		}
+	}
+	if set.Name == "" {
+		t.Fatal("缺少 minecraft:end_cities 结构集")
+	}
+	if set.SpreadType != "triangular" {
+		t.Fatalf("end_cities spread_type = %q, want triangular", set.SpreadType)
+	}
+	x, z := randomSpreadOrigin(4321, set, -4, 4)
+	if x != -77 || z != 84 {
+		t.Fatalf("end_cities 起点 = (%d,%d), want (-77,84)", x, z)
+	}
+}
+
 func TestEndCityBaseAssembly(t *testing.T) {
 	runtime, err := loadStructureRuntime()
 	if err != nil {

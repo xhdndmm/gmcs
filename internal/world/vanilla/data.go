@@ -398,6 +398,8 @@ func (d *Data) NoiseSetting(name string) (NoiseSetting, error) {
 // DimensionSettings 是 dimension_type 中与服务器刷怪/光照相关的字段。
 type DimensionSettings struct {
 	Name                        string
+	MinY                        int
+	Height                      int
 	AmbientLight                float32
 	HasSkyLight                 bool
 	MonsterSpawnBlockLightLimit int
@@ -427,6 +429,8 @@ func (d *Data) DimensionType(name string) (DimensionSettings, error) {
 		return DimensionSettings{}, fmt.Errorf("缺少 dimension_type %s", name)
 	}
 	var parsed struct {
+		MinY                        int             `json:"min_y"`
+		Height                      int             `json:"height"`
 		AmbientLight                float32         `json:"ambient_light"`
 		HasSkyLight                 bool            `json:"has_skylight"`
 		MonsterSpawnBlockLightLimit int             `json:"monster_spawn_block_light_limit"`
@@ -444,6 +448,8 @@ func (d *Data) DimensionType(name string) (DimensionSettings, error) {
 	}
 	return DimensionSettings{
 		Name:                        name,
+		MinY:                        parsed.MinY,
+		Height:                      parsed.Height,
 		AmbientLight:                parsed.AmbientLight,
 		HasSkyLight:                 parsed.HasSkyLight,
 		MonsterSpawnBlockLightLimit: parsed.MonsterSpawnBlockLightLimit,

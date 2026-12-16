@@ -86,6 +86,9 @@ type structureSetDefinition struct {
 	Frequency       float64
 	FrequencyMethod string
 	PlacementType   string
+	// SpreadType 是 random_spread 的 linear/triangular。triangular 会把两次
+	// nextInt 取平均，改变起点和随机流消费；林地府邸、海底神殿、末地城使用它。
+	SpreadType      string
 	Count           int
 	Distance        int
 	Spread          int
@@ -382,6 +385,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 					Count           int             `json:"count"`
 					Distance        int             `json:"distance"`
 					Spread          int             `json:"spread"`
+					SpreadType      string          `json:"spread_type"`
 					PreferredBiomes json.RawMessage `json:"preferred_biomes"`
 				} `json:"placement"`
 				Structures []struct {
@@ -404,6 +408,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 				Frequency:       encoded.Placement.Frequency,
 				FrequencyMethod: encoded.Placement.FrequencyMethod,
 				PlacementType:   encoded.Placement.Type,
+				SpreadType:      strings.TrimPrefix(encoded.Placement.SpreadType, "minecraft:"),
 				Count:           encoded.Placement.Count,
 				Distance:        encoded.Placement.Distance,
 				Spread:          encoded.Placement.Spread,
@@ -546,9 +551,23 @@ func randomSpreadOrigin(seed int64, set structureSetDefinition, cellX, cellZ int
 		rangeSize = 1
 	}
 	random := newLegacyRandom(seed + int64(set.Salt) + int64(cellX)*341873128712 + int64(cellZ)*132897987541)
-	x := cellX*set.Spacing + random.nextIntBounded(rangeSize)
-	z := cellZ*set.Spacing + random.nextIntBounded(rangeSize)
+	// 随机流顺序与官方 RandomSpreadStructurePlacement.getPotentialStructureChunk
+	// 一致：先取 X 偏移，再取 Z 偏移；triangular 每个轴消费两次 nextInt
+	// 并取平均（RandomSpreadType.evaluate）。
+	x := cellX*set.Spacing + randomSpreadOffset(random, set.SpreadType, rangeSize)
+	z := cellZ*set.Spacing + randomSpreadOffset(random, set.SpreadType, rangeSize)
 	return x, z
+}
+
+// randomSpreadOffset 对应 RandomSpreadType.evaluate：
+//
+//	linear:     nextInt(bound)
+//	triangular: (nextInt(bound) + nextInt(bound)) / 2
+func randomSpreadOffset(random *legacyRandom, spreadType string, bound int) int {
+	if spreadType == "triangular" {
+		return (random.nextIntBounded(bound) + random.nextIntBounded(bound)) / 2
+	}
+	return random.nextIntBounded(bound)
 }
 
 const structureStartCacheLimit = 256
@@ -780,8 +799,11 @@ func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece stru
 	// 原版 JigsawStructure.dimension_padding 把自由空间限制在维度边界内缩
 	// bottom/top 格；trial_chambers 的 dimension_padding=10 防止片段贴到
 	// 世界底部/顶部。这里把同一约束施加在展开的初始自由空间上。
-	worldMinY, worldMaxY := router.setting.MinY, router.setting.MinY+router.setting.Height
-	if router.setting.Height <= 0 {
+	// dimension_padding 约束的是维度高度（dimension_type.height），不是
+	// 噪声地形高度。下界/末地噪声只有 128 高，但区块仍是 256，下界堡垒和
+	// 末地城等结构可以占用 128 以上的空间。
+	worldMinY, worldMaxY := router.setting.MinY, router.setting.MinY+router.chunkHeight
+	if router.chunkHeight <= 0 {
 		// 手工构造的空 Router（测试/命令调试）没有维度高度，回退到主世界。
 		worldMinY, worldMaxY = -64, 320
 	}
