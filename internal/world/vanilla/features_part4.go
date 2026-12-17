@@ -340,7 +340,7 @@ func simpleBlockCanSurviveAt(chunk *GeneratedChunk, world *featureWorld, state S
 		"minecraft:orange_tulip", "minecraft:white_tulip", "minecraft:pink_tulip",
 		"minecraft:oxeye_daisy", "minecraft:cornflower", "minecraft:lily_of_the_valley",
 		"minecraft:wither_rose", "minecraft:torchflower", "minecraft:pink_petals",
-		"minecraft:wildflowers", "minecraft:brown_mushroom", "minecraft:red_mushroom":
+		"minecraft:wildflowers":
 		// 1.21.11 VegetationBlock/FlowerBlock（BushBlock.canSurvive）只接受
 		// #minecraft:dirt 或耕地；沙地不在其中，不能把花草种在沙上。
 		below := treeViewBlockAt(chunk, world, x, y-1, z)
@@ -350,6 +350,34 @@ func simpleBlockCanSurviveAt(chunk *GeneratedChunk, world *featureWorld, state S
 			"minecraft:mud", "minecraft:muddy_mangrove_roots", "minecraft:farmland",
 			"minecraft:mycelium":
 			return true
+		default:
+			return false
+		}
+	case "minecraft:brown_mushroom", "minecraft:red_mushroom":
+		// MushroomBlock.canSurvive：下方属于 #minecraft:mushroom_grow_block，
+		// 或环境亮度 < 13 且下方 isSolidRender。下界无天光（亮度 0），因此
+		// 下界各种实心表层方块（菌岩、下界岩、灵魂土/沙、黑石等）都能支撑；
+		// 旧实现只列主世界泥土类，导致下界蘑菇几乎全部缺失。
+		below := treeViewBlockAt(chunk, world, x, y-1, z)
+		if state, err := registry.BlockStateID(below.Name); err == nil &&
+			registry.BlockTagContains("minecraft:mushroom_grow_block", state) {
+			return true
+		}
+		switch below.Name {
+		case "minecraft:grass_block", "minecraft:dirt", "minecraft:coarse_dirt",
+			"minecraft:podzol", "minecraft:moss_block", "minecraft:rooted_dirt",
+			"minecraft:mud", "minecraft:muddy_mangrove_roots", "minecraft:farmland",
+			"minecraft:mycelium":
+			return true
+		case "minecraft:netherrack", "minecraft:soul_sand", "minecraft:soul_soil",
+			"minecraft:basalt", "minecraft:smooth_basalt", "minecraft:polished_basalt",
+			"minecraft:blackstone", "minecraft:gilded_blackstone",
+			"minecraft:polished_blackstone", "minecraft:chiseled_polished_blackstone",
+			"minecraft:polished_blackstone_bricks", "minecraft:cracked_polished_blackstone_bricks",
+			"minecraft:nether_bricks", "minecraft:magma_block",
+			"minecraft:nether_wart_block", "minecraft:warped_wart_block",
+			"minecraft:shroomlight", "minecraft:glowstone":
+			return solidRenderBlock(below)
 		default:
 			return false
 		}

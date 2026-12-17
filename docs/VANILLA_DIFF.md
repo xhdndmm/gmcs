@@ -852,3 +852,14 @@ features=true, structures=true）：
 - 该窗口残差 `1,963 → 1,639 / 4,194,304`（−324）；
 - 局部 `ref_crimson`/`ref_warped` 对照中绯红根、诡异根、下界苗与垂泪藤
   相关差异同步下降。
+
+## 24. 2026-12-16 下界蘑菇支撑判定修正
+
+`MushroomBlock.canSurvive` 允许下方属于 `#minecraft:mushroom_grow_block`
+（含 crimson/warped nylium、mycelium、podzol）或在亮度 <13 时下方
+`isSolidRender`。下界无天光，下界岩、灵魂土/沙、玄武岩、黑石等实心方块
+均可支撑蘑菇；旧实现只识别主世界泥土类方块，导致下界棕色/红色蘑菇几乎
+全部缺失。
+
+修正后 crimson 8×8 官方参考窗口残差由 `1,639 → 1,607 / 4,194,304`；
+新增 `TestNetherMushroomsCanSurviveOnNetherSurface` 回归测试。
