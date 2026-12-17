@@ -523,6 +523,101 @@
       `python3 scripts/test-groups.py --verify` 全部通过。
 - [ ] 更新 `docs/AI_ARCH.md`、`docs/AI.md`、`docs/TODO.md` 与兼容性说明。
 
+## Phase 6：文档缺项的其余既有生物 AI（新分组）
+
+> 说明：本分组来自对桌面 `todo-ai.md` 与仓库 `docs/todo-ai.md` 的逐项核对
+> （两者在本分组加入前完全一致）。以下 `mobKind` 存在于 `internal/server/entity.go`
+> 的 `mobKinds`，但未出现在 Phase 2–5 的迁移清单中，且尚未迁移到 Goal/Brain
+> 或仍有原版 AI 行为缺失。按“一次一个家族”拆 PR；已有 legacy 特殊行为必须保留
+> 或拆成独立测试后再迁移。
+
+### 6.1 普通水生鱼群与河豚
+
+- [ ] `mobCod` / `mobSalmon` / `mobTropicalFish`
+  - 当前仅有 `stats.aquatic` 三维游动与掉落；未注册 Goal/Brain。
+  - [ ] 补充受击 panic、幼鱼/鱼群游动边界与 `ai_brain_aquatic` 的随机流顺序测试。
+  - [ ] 迁移到 `registerGoalMob` 或统一水生 Brain IDLE 活动，补 trace golden。
+- [ ] `mobPufferfish`
+  - 当前有 2.5 格玩家中毒近似（`PufferPoisonCooldown`），仍走 legacy；
+    膨胀状态机/接触伤害/离水窒息细节未实现。
+  - [ ] 核对原版膨胀状态与中毒半径/冷却；迁移到 Goal/Brain 并保持中毒队列。
+
+### 6.2 下界 / 末地 / 洞穴敌对
+
+- [ ] `mobMagmaCube`
+  - 当前仅有 Size 字段、近战与火焰免疫；未实现原版跳跃移动、分裂与
+    体型对应生命/伤害。
+  - [ ] 设计 Slime/MagmaCube 共用跳跃与分裂逻辑，副作用经 `aiQueues` 排队。
+- [ ] `mobSlime`
+  - 当前仅注册基础类型并参与生成/战利品；缺少原版跳跃 AI、按体型伤害、
+    分裂（死亡生成小史莱姆）与 `Size` 元数据完整同步路径验证。
+  - [ ] 与 MagmaCube 共用跳跃/分裂框架，补行为与持久化测试。
+- [ ] `mobSilverfish`
+  - 当前有受击唤醒 `tickSilverfishWake` 与空闲钻入 infested 方块近似；
+    仍走 legacy 分支，未迁移到 Goal/Brain。
+  - [ ] 迁移 `WakeUpFriendsGoal`/`MergeWithStoneGoal` 状态，保留随机流顺序。
+- [ ] `mobEndermite`
+  - 当前仅基础敌对/近战/游荡（legacy）；未实现原版从末影珍珠生成后的
+    生命周期与特殊移动细节（按原版核对是否需要额外 Goal）。
+  - [ ] 迁移到 Goal/Selector，补生成来源与敌对行为测试。
+- [ ] `mobBlaze`
+  - 当前 legacy 分支已有 4–24 格火球与贴脸后退近似；未迁移 Goal/Brain。
+  - [ ] 迁移到 Goal/Brain，保留冷却/火焰弹字段与音效，补 trace golden。
+- [ ] `mobGhast`
+  - 当前 legacy 分支已有 8–32 格大火球与三维飞行避障近似；未迁移。
+  - [ ] 迁移到 Goal/Brain，核对火球爆炸与受击后退/逃逸目标。
+- [ ] `mobPhantom`
+  - 当前仅有 legacy 近战/飞行、夜间玩家生成（`phantom.go`）与猫嘶嘶；
+    原版盘旋/俯冲路径点、受击逃跑与昼夜行为未完整实现。
+  - [ ] 设计盘旋/俯冲活动与猫躲避，迁移到 Brain 并补 trace。
+
+### 6.3 灾厄 / 女巫
+
+- [ ] `mobWitch`
+  - 当前有自饮药水 `tickWitchDrinking`、投掷药水与女巫小屋相关生成；
+    AI 仍在 legacy case 中，未迁移到 Goal/Brain。
+  - [ ] 迁移自饮/远程/后退活动，保持 24-bit `nextFloat()` 消费顺序。
+- [ ] `mobVindicator`
+  - 当前仅复用灾厄村民目标/近战与装备逻辑（`tickRaiderPrey` 等）；
+    未迁移 Goal/Selector，原版斧头破盾/约翰尼行为未实现。
+  - [ ] 核对斧头破盾、门/袭击目标与移动；迁移到 Goal 并补装备/掉落测试。
+
+### 6.4 夜行 / 飞行 / 特殊被动与中立
+
+- [ ] `mobFox`
+  - 当前有 legacy 扑击 `tickFoxPounce`、睡觉 `tickFoxSleep`、叼物品/信任交互；
+    未迁移到 Goal/Selector。
+  - [ ] 将扑击/睡觉/回避/跟随主人拆为 Goal，保留现有副作用队列与测试。
+- [ ] `mobBat`
+  - 当前有 legacy 倒挂/唤醒 `tickBat` 与飞行盘旋；未迁移。
+  - [ ] 迁移倒挂状态与飞行活动，保留 `BatResting` 元数据/持久化行为。
+- [ ] `mobHappyGhast`
+  - 当前有载具/挽具/鞍与乘骑逻辑（`vehicles.go`）；生物自主游荡/跟随与
+    幼年 Ghastling 成长 AI 仍未完整迁移。
+  - [ ] 核对载具与 AI 边界，补自主飞行游荡与乘骑回归测试。
+- [ ] `mobCreaking`
+  - 当前有 `creaking_heart.go` 的心绑定、裂纹/无敌、注视冻结与非普通死亡
+    路径；legacy pre-AI 仍有特判，未迁移 Brain/Goal。
+  - [ ] 将绑定/裂纹/注视/攻击行为迁入 Brain，保留心方块联动与持久化测试。
+
+### 6.5 非生物 AI 固定实体
+
+- [ ] `mobArmorStand`
+  - 当前为静止展示实体（无移动/目标 AI），已有姿势、装备、交互、持久化与
+    命令数据逻辑；**不注册 Goal/Brain**。
+  - [ ] 仅在完成 Phase 6 迁移清单时确认其保持无 AI 分支，并补一条回归检查
+        防止误接入 `registerGoalMob`/`registerBrainMob`。
+
+### 6.6 Phase 6 完成标准
+
+- [ ] Phase 6 列出的每个 `mobKind` 均明确标记为：已迁移 Goal/Brain、确认无 AI、
+      或仍有原版缺失行为（附测试/文档）。
+- [ ] 上述生物均有至少 1 个行为或 trace 测试；迁移生物保留 RNG 消费顺序。
+- [ ] 不引入每 tick map/闭包分配；销毁/分裂/掉落/方块副作用统一走
+      `aiQueues` 或既有锁外队列。
+- [ ] 桌面与仓库 `todo-ai.md` 同步更新，且 `docs/AI_ARCH.md`、`docs/AI.md`、
+      `docs/TODO.md` 记录状态。
+
 ---
 
 ## 推荐执行顺序（总览）
@@ -534,6 +629,8 @@
    猪灵等复杂状态。
 4. Phase 4 先落 **Brain 接口 + 1 个最简单 Brain 生物**验证设计，再拆批迁移。
 5. Phase 5 先核对 1.21.11 注册表/元数据缺口，再做新生物与 `SpearUseGoal`。
+6. Phase 6 补齐文档缺项的既有生物：先做鱼群/史莱姆岩浆怪公共移动，
+   再迁女巫/卫道士/幻翼/蝙蝠/狐狸/苦力怕相关特殊 legacy 行为。
 
 ## 每个小 PR 的 PR 模板检查
 
