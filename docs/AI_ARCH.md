@@ -249,6 +249,38 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   zombie/skeleton/creeper/spider 场景与新增 creeper_swell/spider_climb）。
 - [ ] 完整 `go test ./internal/server -count=1` 由 CI 分片执行确认。
 
+## Phase 3.1 已迁移：通用被动陆生动物（2026-12-17）
+
+本 PR 迁移没有额外行为分支的被动陆生种类：
+
+`mobCow`、`mobPig`、`mobSheep`、`mobChicken`、`mobMooshroom`、`mobHorse`、
+`mobDonkey`、`mobMule`、`mobSkeletonHorse`、`mobZombieHorse`、`mobCamel`、
+`mobStrider`、`mobRabbit`。
+
+- [x] 新增 `internal/server/ai_passive.go`：`goalPassiveCore` 复刻 legacy
+  `stats.passive` 分支与公共尾部：
+  - `PanicTicks > 0` → `fleeMob` / `mobPanicSpeed`；
+  - 幼年跟随 8 格内成年同类；否则 `WanderTicks` + `WanderX/Z` 随机游荡；
+  - `m.Sitting` / 兔子跳跃 / 熊猫坐下/仰卧 / 女巫饮用速度分支保持；
+  - 兔子 `tickRabbitHop`、炽足兽 `StriderCold` 速度倍率；
+  - 卡住侧移、`HurtCooldown`/`AttackCooldown`、`tickMobLook` 与位置/朝向
+    同步顺序不变。
+- [x] **RNG 顺序**：legacy 尾部对所有生物都会调用
+  `tickEndermanLeaveBlockLocked`，该函数在 kind 判断前先消耗一次
+  `nextRandom()`；`goalPassiveCore` 保留 teleport/carry/leave 三个尾部调用，
+  否则从迁移首 tick 起全局 RNG 序列就会错位。`cow_wander` golden 覆盖此点。
+- [x] **繁殖仍为共享前置逻辑**：`LoveTicks`/`BreedCooldown`/`findBreedPartner`
+  /生崽排队在 tickMobs 的 Goal 挂接点之前执行，迁移后仍先于 `goalPassiveCore`
+  运行；`cow_breed` trace 验证产仔与状态与 legacy 一致。把繁殖改成 Goal 会
+  同时影响 Phase 2 僵尸等所有 ageable 生物，留作独立跨切面改造。
+- [x] 测试：`TestPhase3PassiveFamilyGoalRegistered`、
+  `TestPhase3PassiveTargetNameCleared`、`TestPassiveMobAITrace`（cow_wander /
+  cow_panic / cow_follow / cow_breed / rabbit_hop / strider_cold），以及
+  `BenchmarkPassiveMobAITick`。
+- [ ] 未迁移：特殊被动/中立家族（猫/豹猫/狼/狐狸/熊猫/山羊/羊驼/村民/
+  流浪商人/飞行/水生/嗅探兽/犰狳/美西螈/青蛙/海龟/鹦鹉螺等）仍走 legacy；
+  neutral 攻击分支、繁殖 Goal 化和 Brain 类留待后续 Phase。
+
 ## Phase 4：Brain / Activity 生物（2026-12-17）
 
 ### 4.1 Brain 接口落地

@@ -43,6 +43,10 @@ type aiQueues struct {
 	shulkerShots []pendingShulkerShot
 	// Phase 4.2.3：凋灵破坏方块队列。
 	witherBreaks []pendingWitherBreak
+	// Phase 3：legacy 尾部对所有生物都会调用末影人放置/拾取/传送；
+	// 放置函数在 kind 判断前消耗一次 nextRandom，必须在 Goal 中保持同样调用。
+	endermanCarryChanges []pendingEndermanBlockChange
+	endermanBlockPlaces  []pendingEndermanBlockPlace
 }
 
 // aiContext 是一次 mob tick 的 AI 上下文；实例复用 tickScratch.ai，每只生物
@@ -53,6 +57,7 @@ type aiContext struct {
 	w       *world.World
 	stats   mobStats
 	targets []mobTargetPlayer
+	players []*session
 	senses  aiSenses
 	q       aiQueues
 

@@ -590,6 +590,10 @@ vancmp 参数：
 - [x] Goal/Selector Phase 2 收尾：僵尸/骷髅/苦力怕/蜘蛛四家族均迁移；
       清理 legacy 专属分支，保留未迁移生物 legacy；僵尸目标解析缓存消除
       benchmark 回归；trace golden 通过。
+- [x] Goal/Selector Phase 3.1：通用被动陆生动物（牛/猪/羊/鸡/蘑菇牛/马/驴/
+      骡/骷髅马/僵尸马/骆驼/炽足兽/兔）迁移到 `ai_passive.go`；panic、
+      幼年跟随、随机游荡、look 与 enderman 尾部 RNG 顺序保持一致；繁殖仍为
+      共享前置逻辑。特殊被动/中立家族仍走 legacy。
 - [~] Goal/Selector Phase 4：`ai_brain.go` Brain/Activity 调度骨架落地；
       Frog/Tadpole 已迁移（`ai_frog_brain.go`，含 HUNT/IDLE、trace 与测试）；
       其余 Brain/Activity 候选仍走 legacy，待按家族分批迁移。

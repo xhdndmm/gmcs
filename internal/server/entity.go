@@ -4125,6 +4125,7 @@ func (s *Server) tickMobs(players []*session) {
 		// 已经完成；Goal 生物在这里接管 AI，并跳过 legacy 目标选择/行为。
 		if spec := mobAISpecs[m.Kind]; spec.tick != nil {
 			ctx := s.resetAIContext(m, mobWorld, targets, stats)
+			ctx.players = players
 			ctx.fluidMoved = fluidMoved
 			ctx.q = aiQueues{
 				attacks: attacks, arrows: arrows, potions: potions,
@@ -4134,9 +4135,10 @@ func (s *Server) tickMobs(players []*session) {
 				ageUps: ageUps, froglightDrops: froglightDrops,
 				doorBreakPackets: doorBreakPackets, zombieDoorBreaks: zombieDoorBreaks,
 				allayPickups: allayPickups, allayEquipmentPacket: allayEquipmentPackets,
-				sonicBooms:   sonicBooms,
-				shulkerShots: shulkerShots,
-				witherBreaks: witherBreaks,
+				sonicBooms:           sonicBooms,
+				shulkerShots:         shulkerShots,
+				witherBreaks:         witherBreaks,
+				endermanCarryChanges: endermanCarryChanges, endermanBlockPlaces: endermanBlockPlaces,
 			}
 			spec.tick(ctx)
 			attacks, arrows, potions = ctx.q.attacks, ctx.q.arrows, ctx.q.potions
@@ -4154,6 +4156,8 @@ func (s *Server) tickMobs(players []*session) {
 			sonicBooms = ctx.q.sonicBooms
 			shulkerShots = ctx.q.shulkerShots
 			witherBreaks = ctx.q.witherBreaks
+			endermanCarryChanges = ctx.q.endermanCarryChanges
+			endermanBlockPlaces = ctx.q.endermanBlockPlaces
 			continue
 		}
 		// 被动生物只游荡；猪灵未被激怒时保持中立；末影人未被激怒

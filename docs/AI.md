@@ -6,6 +6,17 @@
 > Goal/Selector 架构、上下文安全边界与迁移清单见
 > [AI_ARCH.md](./AI_ARCH.md)。Phase 1 只建立框架，生产生物仍走 legacy。
 
+## 2026-12-17 Phase 3.1：通用被动陆生动物
+
+- 迁移牛/猪/羊/鸡/蘑菇牛/马/驴/骡/骷髅马/僵尸马/骆驼/炽足兽/兔到
+  `internal/server/ai_passive.go` 的 `goalPassiveCore`。
+- 覆盖 panic、幼年跟随成年同类、随机游荡、坐下/跳跃暂停、卡住侧移、
+  看向玩家与位置/朝向同步；保留炽足兽寒冷速度与兔子跳跃。
+- 繁殖仍是 tickMobs 的共享前置逻辑，迁移后先于 Goal 执行；产仔轨迹与
+  legacy 一致。
+- 特殊被动/中立家族（猫/狼/狐狸/熊猫/山羊/羊驼/村民/飞行/水生等）仍走
+  legacy；详见 `docs/AI_ARCH.md`。
+
 ## 2026-12-17 Phase 2.3：僵尸家族 Goal/Selector 迁移
 
 - 仅迁移 `zombieFamily`：`mobZombie`、`mobHusk`、`mobDrowned`、
