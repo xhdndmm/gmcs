@@ -82,19 +82,22 @@ func resolveZombieTargets(ctx *aiContext) (*session, float64, *mob) {
 	return nearest, nearestDistance, prey
 }
 
-func (g *goalZombieTarget) apply(ctx *aiContext) {
-	if ctx == nil {
+func ensureZombieTargets(ctx *aiContext) {
+	if ctx == nil || ctx.targetsResolved {
 		return
 	}
 	player, distance, prey := resolveZombieTargets(ctx)
 	ctx.playerTarget = player
 	ctx.playerTargetDistance = distance
 	ctx.mobPrey = prey
+	ctx.targetsResolved = true
 }
 
+func (g *goalZombieTarget) apply(ctx *aiContext) { ensureZombieTargets(ctx) }
+
 func (g *goalZombieTarget) CanUse(ctx *aiContext) bool {
-	player, _, prey := resolveZombieTargets(ctx)
-	return player != nil || prey != nil
+	ensureZombieTargets(ctx)
+	return ctx != nil && (ctx.playerTarget != nil || ctx.mobPrey != nil)
 }
 
 func (g *goalZombieTarget) CanContinue(ctx *aiContext) bool {

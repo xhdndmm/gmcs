@@ -52,6 +52,9 @@ type aiContext struct {
 	playerTarget         *session
 	playerTargetDistance float64
 	mobPrey              *mob
+	// targetsResolved 表示本 tick 的目标解析结果已缓存，避免 target
+	// selector 的 CanUse/CanContinue/Start/Tick 重复扫描猎物（O(n²)）。
+	targetsResolved bool
 }
 
 // resetAIContext 复用 tickScratch 里的上下文。调用方必须持有 entityMu（或

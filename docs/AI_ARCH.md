@@ -223,3 +223,28 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 - [x] 测试：`TestPhase26SpiderFamilyGoalRegistered`、
       `TestPhase26SpiderTargetNeutralByDay`、
       `TestPhase26SpiderGoalClimbsWallTowardTarget`，以及既有蜘蛛/洞穴蜘蛛测试。
+
+## Phase 2.7 收尾：完成状态（2026-12-17）
+
+- [x] Phase 2 四个家族均已迁移到 Goal/Selector：
+  - 2.3 僵尸家族（`ai_zombie.go`）
+  - 2.4 骷髅家族（`ai_skeleton_goal.go`）
+  - 2.5 苦力怕（`ai_creeper_goal.go`）
+  - 2.6 蜘蛛家族（`ai_spider_goal.go`）
+- [x] 清理迁移生物的 legacy 专属分支：
+  - 删除蜘蛛白天中立 legacy 分支、苦力怕猫躲避 legacy 调用、
+    僵尸猎物 legacy 调用；
+  - 删除 Drowned 远程 legacy case、Creeper legacy case，并移除
+    Skeleton/Stray/Bogged 从 legacy 远程分支（保留 `mobPillager` /
+    `mobParched` legacy 行为）；
+  - 删除未再使用的 legacy `tickZombiePrey` 与旧苦力怕范围常量。
+  - `if spec := mobAISpecs[m.Kind]; spec.tick != nil { ... continue }` 仍是
+    唯一入口，迁移生物不会落入 legacy switch。
+- [x] 僵尸目标解析缓存：`aiContext.targetsResolved` 避免 target selector
+  每 tick 重复扫描 `s.mobs`（修正 O(n²) 回归）。
+- [x] Benchmark（同机 i5-10210U，128 僵尸 + 1 玩家）：
+  - Phase 1 基线：约 `1.08–1.57 ms/op`、`19–24 allocs/op`（机器负载波动）；
+  - 收尾后：约 `0.71–0.74 ms/op`、`18 allocs/op`。
+- [x] trace golden：`TestMobAITrace` 全部场景通过（含冻结的迁移前
+  zombie/skeleton/creeper/spider 场景与新增 creeper_swell/spider_climb）。
+- [ ] 完整 `go test ./internal/server -count=1` 由 CI 分片执行确认。

@@ -88,8 +88,6 @@ const (
 	evokerSummonVexCount = 3
 
 	// 苦力怕：引信与爆炸。
-	creeperTriggerRange    = 3.0
-	creeperResetRange      = 6.0
 	creeperFuseTicks       = 30
 	creeperExplosionRadius = 3.0
 	// creeperExplosionPower 是爆心最大伤害（按距离线性衰减）。
@@ -4186,11 +4184,6 @@ func (s *Server) tickMobs(players []*session) {
 			zombieDoorBreaks = ctx.q.zombieDoorBreaks
 			continue
 		}
-		// 蜘蛛在白天（非夜晚）且未被激怒时保持中立；夜间或受击后敌对。
-		// 原版 Spider 还要求光照/亮度判定，这里用昼夜近似，洞穴蜘蛛不适用。
-		if m.Kind == mobSpider && !m.Angry && !s.isNight() {
-			nearest = nil
-		}
 		// 被动生物只游荡；猪灵未被激怒时保持中立；末影人未被激怒
 		// （被注视/受击）时同样不索敌。
 		neutral := mobNeutralUntilProvoked(m.Kind) && !m.Angry
@@ -4225,21 +4218,6 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		attemptedMove := false
 		moved := false
-		// 苦力怕躲避猫/豹猫（原版 Creeper 的 AvoidEntityGoal(Cat/Ocelot,
-		// 6.0) 近似）：在攻击/引信逻辑之前接管本 tick，避免同一 tick 又
-		// 朝玩家追击。已点燃的苦力怕由 helper 跳过，保留既有引信行为。
-		if moved, handled := s.tickCreeperAvoidCats(mobWorld, m, stats); handled {
-			if moved {
-				appendMobMove(m, mobWorld, &moves, &insides, &heads)
-			}
-			if m.HurtCooldown > 0 {
-				m.HurtCooldown--
-			}
-			if m.AttackCooldown > 0 {
-				m.AttackCooldown--
-			}
-			continue
-		}
 		// 已驯服且未坐下的宠物跟随主人（原版 FollowOwnerGoal 的简化版）。
 		// 鹦鹉螺是 TamableAnimal 但原版没有 FollowOwnerGoal；驯服只用于
 		// 打开背包/骑乘，因此不套用宠物跟随。
@@ -4262,16 +4240,6 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			if m.AttackCooldown > 0 {
 				m.AttackCooldown--
-			}
-			continue
-		}
-		// 僵尸家族会主动攻击村民/傀儡（原版 Zombie 的 NearestAttackableTargetGoal）。
-		if handled, moved := s.tickZombiePrey(mobWorld, m, stats, targets, &envs); handled {
-			if moved {
-				appendMobMove(m, mobWorld, &moves, &insides, &heads)
-			}
-			if m.HurtCooldown > 0 {
-				m.HurtCooldown--
 			}
 			continue
 		}
@@ -4300,38 +4268,11 @@ func (s *Server) tickMobs(players []*session) {
 		if nearest != nil && nearestDistance <= stats.followRange {
 			px, py, pz, _, _ := nearest.playerPosition()
 			switch m.Kind {
-			case mobDrowned:
-				if !mobHoldsTrident(m) || s.tridentTypeID == 0 {
-					// 无三叉戟：按普通近战处理。
-					inAttack := nearestDistance <= mobAttackRange && math.Abs(py-m.Y) < mobAttackVerticalRange
-					clear := inAttack && attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-					if clear && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
-						m.AttackCooldown = mobAttackWindupTicks
-					}
-					m.WasInRange = clear
-					if clear && m.AttackCooldown <= 0 {
-						m.AttackCooldown = mobAttackCooldown
-						attacks = append(attacks, pendingAttack{
-							mobID: m.ID, dim: m.Dim, player: nearest, damage: stats.damage,
-							name: stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
-						})
-					} else if !clear {
-						attemptedMove = true
-						moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
-					}
-					break
-				}
-				fallthrough
-			case mobSkeleton, mobStray, mobBogged, mobPillager, mobParched:
+			case mobPillager, mobParched:
 				minRange, maxRange := skeletonMinRange, skeletonMaxRange
 				damageName, typeID, itemID := "", int32(0), int32(0)
 				speed := 0.0
 				cooldown := skeletonShootCooldown
-				if m.Kind == mobDrowned {
-					minRange, maxRange = 3.0, 10.0
-					speed = 1.5
-					damageName, typeID, itemID = "a trident", s.tridentTypeID, tridentItemID()
-				}
 				if m.Kind == mobParched {
 					// Parched 继承 AbstractSkeleton 的 RangedBowAttackGoal
 					// （攻击半径 15）；它没有骷髅分支的贴脸后退近似。
@@ -4726,28 +4667,6 @@ func (s *Server) tickMobs(players []*session) {
 					// 恶魂是飞行生物，不能使用地表寻路；用三维空气路径绕开方块。
 					attemptedMove = true
 					moved = s.moveFlyingMobTowardWorld(mobWorld, m, px, py+1, pz, stats.walkSpeed)
-				}
-			case mobCreeper:
-				clear := nearestDistance <= creeperResetRange && math.Abs(py-m.Y) < 3 &&
-					attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				if clear && nearestDistance <= creeperTriggerRange {
-					if m.Fuse == 0 {
-						priming = append(priming, pendingPriming{mobID: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z})
-					}
-					m.Fuse++
-					if m.Fuse >= creeperFuseTicks {
-						// 引信结束：从表中移除并在锁外结算爆炸。
-						delete(s.mobs, id)
-						removals = append(removals, id)
-						explosions = append(explosions, pendingExplosion{
-							mobID: m.ID, dim: m.Dim, x: m.X, y: m.Y + 0.5, z: m.Z,
-							charged: m.Charged,
-						})
-					}
-				} else {
-					m.Fuse = 0
-					attemptedMove = true
-					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
 				}
 			case mobRavager:
 				// 劫掠兽在近距离（但够不着）发出咆哮：原版 Ravager#roar 对 4 格包围盒

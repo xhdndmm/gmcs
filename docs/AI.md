@@ -44,6 +44,18 @@
   legacy 一致，并保留同帧 RNG 消费顺序。
 - 新增 `spider_climb` trace 场景；`spider_day` 哈希不变。
 
+## 2026-12-17 Phase 2 收尾
+
+- Phase 2 四个家族迁移完成：僵尸家族、骷髅家族、苦力怕、蜘蛛家族均有
+  `registerGoalMob` 注册。
+- 已清理迁移生物的 legacy 专属分支（蜘蛛白天中立、苦力怕躲避调用、
+  僵尸猎物调用、Drowned/Skeleton 远程 legacy case、Creeper legacy case），
+  保留 `mobPillager`/`mobParched` 等未迁移生物的 legacy 行为。
+- 僵尸目标解析增加每 tick 缓存，避免 target selector 重复扫描 `s.mobs`；
+  同机 benchmark 约 `0.71–0.74 ms/op`、`18 allocs/op`（Phase 1 基线约
+  `1.08–1.57 ms/op`、`19–24 allocs/op`）。
+- trace golden 全部通过；完整 server 测试由 CI 分片确认。
+
 ## 2026-12-12 AI 残差批次
 
 本批补四处可观察残差，均有定向测试：
