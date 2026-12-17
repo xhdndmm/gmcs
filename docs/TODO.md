@@ -585,6 +585,8 @@ vancmp 参数：
       其他家族仍走 legacy。
 - [x] Goal/Selector Phase 2.5：苦力怕迁移到 `ai_creeper_goal.go`；
       保留猫/豹猫躲避，接线膨胀/保持/衰减/爆炸并排队副作用。
+- [x] Goal/Selector Phase 2.6：蜘蛛家族（蜘蛛/洞穴蜘蛛）迁移到
+      `ai_spider_goal.go`；保留昼夜中立/敌对与贴墙攀爬，Phase 2 家族迁移收尾。
 
 **验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
 用命令/日志统计；药箭对生物生效。

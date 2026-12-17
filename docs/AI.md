@@ -36,6 +36,14 @@
 - trace 新增 `creeper_swell`；`creeper_cat` 因新膨胀规则按预期更新，其余
   trace 哈希不变。
 
+## 2026-12-17 Phase 2.6：蜘蛛家族 Goal/Selector 迁移
+
+- 仅迁移 `mobSpider`、`mobCaveSpider`，新增 `internal/server/ai_spider_goal.go`。
+- 目标选择保留普通蜘蛛白天未激怒中立、夜间/受击敌对及洞穴蜘蛛常敌对；
+  追击先探测贴墙攀爬再回退地表寻路；近战、游荡、卡住侧移与同步顺序保持
+  legacy 一致，并保留同帧 RNG 消费顺序。
+- 新增 `spider_climb` trace 场景；`spider_day` 哈希不变。
+
 ## 2026-12-12 AI 残差批次
 
 本批补四处可观察残差，均有定向测试：
