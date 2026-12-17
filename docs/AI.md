@@ -6,6 +6,17 @@
 > Goal/Selector 架构、上下文安全边界与迁移清单见
 > [AI_ARCH.md](./AI_ARCH.md)。Phase 1 只建立框架，生产生物仍走 legacy。
 
+## 2026-12-17 Phase 2.3：僵尸家族 Goal/Selector 迁移
+
+- 仅迁移 `zombieFamily`：`mobZombie`、`mobHusk`、`mobDrowned`、
+  `mobZombieVillager`；新增 `internal/server/ai_zombie.go`。
+- `goalZombieTarget` 负责玩家目标（最近可见/保留/HurtByName）与成年僵尸
+  猎物（村民/流浪商人/傀儡）；`goalZombieCore` 负责猎物优先、近战、
+  Drowned 三叉戟远程、无目标游荡、破门、幼年跟随、卡住侧移、看向玩家与
+  移动同步。
+- 迁移前后 `zombie_wall` / `zombie_door` trace golden 保持一致；其他家族
+  与扩展变体仍走 legacy，不在本 PR 范围内。
+
 ## 2026-12-12 AI 残差批次
 
 本批补四处可观察残差，均有定向测试：
