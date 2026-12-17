@@ -418,3 +418,14 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 - [x] `mobSlime` / `mobMagmaCube`（`ai_brain_slime.go`）：Brain FIGHT/IDLE 共用
   跳跃；Slime 生命 size²/伤害 size，MagmaCube 生命 size²×4/伤害 2+size；
   DATA_SIZE 同步与死亡分裂验证；trace 新增 7 个场景。
+
+### 6.3 灾厄/女巫（2026-12-17）
+
+- [x] `mobWitch`（`ai_brain_witch.go`，PR #31）：Brain FIGHT/IDLE 接管远程/
+  后退/游荡；自饮 `tickWitchDrinking` 保留在 pre-AI，保留 NoAI 与
+  `nextInt(100)` 随机消费顺序；移除 legacy case；trace `witch_attack`。
+- [x] `mobVindicator`（`ai_vindicator_goal.go`，PR #32）：Goal/Selector
+  `goalVindicatorCore` 接管近战/寻路/游荡并经 `passiveTail` 收尾；Raider
+  prey 仍由 `tickRaiderPrey` pre-AI 处理；`pendingAttack.disablesShield`
+  接入斧头破盾；f66 测试覆盖注册/战斗/破盾。
+- [ ] 已知残余：Johnny 命名 Vindicator 攻击全部非灾厄生物未实现。

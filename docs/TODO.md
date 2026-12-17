@@ -609,6 +609,8 @@ vancmp 参数：
       补齐河豚膨胀状态机/接触伤害与鱼类离水窒息。
 - [x] Phase 6.2：Silverfish/Endermite、Blaze/Ghast、Phantom、Slime/MagmaCube
       迁移 Brain；补 Slime/Magma 跳跃/体型生命伤害/元数据与 Phantom 俯冲。
+- [x] Phase 6.3：Witch 迁移 Brain、Vindicator 迁移 Goal；补 Vindicator
+      斧头破盾与 Witch 远程/自饮随机顺序，f65/f66 测试。
 
 **验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
 用命令/日志统计；药箭对生物生效。

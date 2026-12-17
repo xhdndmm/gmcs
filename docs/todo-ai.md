@@ -583,14 +583,24 @@
 
 ### 6.3 灾厄 / 女巫
 
-- [ ] `mobWitch`
-  - 当前有自饮药水 `tickWitchDrinking`、投掷药水与女巫小屋相关生成；
-    AI 仍在 legacy case 中，未迁移到 Goal/Brain。
-  - [ ] 迁移自饮/远程/后退活动，保持 24-bit `nextFloat()` 消费顺序。
-- [ ] `mobVindicator`
-  - 当前仅复用灾厄村民目标/近战与装备逻辑（`tickRaiderPrey` 等）；
-    未迁移 Goal/Selector，原版斧头破盾/约翰尼行为未实现。
-  - [ ] 核对斧头破盾、门/袭击目标与移动；迁移到 Goal 并补装备/掉落测试。
+- [x] `mobWitch`（PR #31；`ai_brain_witch.go`）
+  - [x] Brain FIGHT/IDLE：3–10 格视线畅通发射喷溅药水、距离 <=3 时按原版
+        顺序在需要时消费 `nextInt(100)` 决定虚弱、<3 格后退、其余寻路接近；
+        饮用期间移动倍率 0，自饮冷却照常重置。
+  - [x] 自饮状态机 `tickWitchDrinking` 保留在共享 pre-AI，保留 NoAI 女巫
+        饮用/结束饮用与原有随机消费顺序；移除 legacy `case mobWitch`。
+  - [x] 测试：`f65_ai_phase6_witch_test.go`、`TestWitch*`、`TestF46AIWitch*`、
+        `TestF21AIWitch*`；trace `witch_attack`。
+- [x] `mobVindicator`（PR #32；`ai_vindicator_goal.go`）
+  - [x] 迁移到 Goal/Selector：`goalVindicatorCore`（priority 0）负责
+        followRange 内近战/寻路与无目标 `passiveDefaultStep` 游荡；
+        统一经 `passiveTail` 保持尾部 RNG/look/同步顺序。
+  - [x] 村民/商人/铁傀儡目标继续由 pre-AI `tickRaiderPrey` 处理；
+        持斧命中正面格挡的玩家时通过 `pendingAttack.disablesShield`
+        在扣血前调用 `disableShield()` 禁用盾牌 5 秒。
+  - [x] 测试：`f66_ai_phase6_vindicator_test.go`、`TestVindicatorType`
+        （装备/刷怪笼/掉落路径核对）。
+  - 已知残余：原版命名 "Johnny" 卫道士攻击非灾厄生物的行为未实现。
 
 ### 6.4 夜行 / 飞行 / 特殊被动与中立
 
@@ -782,3 +792,11 @@
   `phantom_swoop`，既有 golden 按 Slime 体型生命/新增场景更新。
 - 已知残余：Slime/Magma 原版跳跃音效/粒子未建模；Phantom 受击逃跑与精确
   昼夜燃烧/盘旋路径点仍为近似。
+
+### 2026-12-17：Phase 6.3 灾厄/女巫
+
+- fork PR：#31 Witch、#32 Vindicator。
+- 新增 `ai_brain_witch.go`、`ai_vindicator_goal.go`。
+- 测试：`f65`、`f66`；trace 新增 `witch_attack`。
+- Vindicator 持斧破盾通过 `pendingAttack.disablesShield` 接入
+  `performMobAttack`；已知残余：Johnny 命名攻击全部生物行为未实现。

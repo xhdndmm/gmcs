@@ -53,6 +53,13 @@
 - `snifferDigs` 加入 `aiQueues` 队列；所有 Goal 保留 enderman 尾部 RNG 调用。
 - `TestPassiveMobAITrace` 扩展到 16 个场景，迁移前后 golden 一致。
 
+## 2026-12-17 Phase 6.3：女巫与卫道士迁移
+
+- Witch 迁移到 Brain FIGHT/IDLE，保留 pre-AI 自饮与随机顺序；
+  Vindicator 迁移到 Goal/Selector `goalVindicatorCore`，保留 raider prey
+  pre-AI 并通过 `pendingAttack.disablesShield` 实现持斧破盾。
+- trace 新增 `witch_attack`；新增 f65/f66 测试；已知残余：Johnny 行为。
+
 ## 2026-12-17 Phase 2.3：僵尸家族 Goal/Selector 迁移
 
 - 仅迁移 `zombieFamily`：`mobZombie`、`mobHusk`、`mobDrowned`、

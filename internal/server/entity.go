@@ -1832,6 +1832,9 @@ type pendingAttack struct {
 	// 6 点（不参与力量/虚弱修正），击退用原版 push(dx/d²*4, 0.2, dz/d²*4)，
 	// 且不发送近战挥击动画（咆哮由 roarTick 驱动）。
 	roar bool
+	// disablesShield 表示这次命中来自持斧卫道士：正面命中格挡中的玩家时
+	// 先按原版禁用盾牌 5 秒，再结算伤害。
+	disablesShield bool
 }
 
 // pendingArrow 是一次待发射的骷髅箭矢（位置/目标为判定时的快照）。
@@ -5216,6 +5219,11 @@ func (s *Server) performMobAttack(attack pendingAttack) {
 	if attack.kind == mobBee {
 		// 蜇刺固定造成 1 点伤害（见 beeStingDamage）。
 		damage = beeStingDamage
+	}
+	if attack.disablesShield && attack.player != nil &&
+		attack.player.canBlockDamage(damage, s.mobAttackDamageTypeID, &position) {
+		// 原版 Vindicator 持斧命中格挡中的玩家会禁用盾牌 5 秒。
+		attack.player.disableShield()
 	}
 	s.damagePlayer(attack.player, damage, attack.name, attack.mobID, s.mobAttackDamageTypeID, &position)
 	if effect, ok := mobAttackEffectFor(attack.kind, s.difficultyID()); ok {
