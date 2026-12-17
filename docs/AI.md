@@ -17,6 +17,16 @@
 - 迁移前后 `zombie_wall` / `zombie_door` trace golden 保持一致；其他家族
   与扩展变体仍走 legacy，不在本 PR 范围内。
 
+## 2026-12-17 Phase 2.4：骷髅家族 Goal/Selector 迁移
+
+- 仅迁移 `mobSkeleton`、`mobStray`、`mobBogged`、`mobWitherSkeleton`；
+  新增 `internal/server/ai_skeleton_goal.go`。
+- 弓骷髅保留射击冷却/箭矢字段与贴脸后退，并接线既有侧向走位 helper；
+  凋灵骷髅走 Goal 近战；无目标游荡、卡住侧移、看向玩家与同步顺序保持
+  legacy 行为。
+- `skeleton_bow` trace golden 因侧向走位更新，其余 trace 哈希不变；
+  `mobParched` / `mobPillager` 与其他家族仍走 legacy。
+
 ## 2026-12-12 AI 残差批次
 
 本批补四处可观察残差，均有定向测试：

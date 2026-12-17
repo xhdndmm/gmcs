@@ -164,3 +164,27 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 - [x] 测试：`TestPhase23ZombieFamilyGoalRegistered`、
   `TestPhase23ZombieGoalTargetResolution`，以及既有僵尸破门、增援、
   僵尸村民、溺尸、尸壳、trace golden 测试。
+
+## Phase 2.4 已迁移：骷髅家族（2026-12-17）
+
+本 PR 严格只迁移 `minecraft:skeletons` 相关一组 `mobKind`：
+`mobSkeleton`、`mobStray`、`mobBogged`、`mobWitherSkeleton`；不改动其他家族
+与扩展变体（`mobParched`、`mobPillager` 仍走 legacy）。
+
+- [x] 新增 `internal/server/ai_skeleton_goal.go`：
+  - `goalSkeletonTarget`（target selector）：复用 `senseMob` 最近可见玩家、
+    `TargetName` 保留目标与 `HurtByName` 攻击者在 followRange 内覆盖；
+    中立/被动规则保留。
+  - `goalSkeletonCore`（behavior selector）：
+    - 弓骷髅（骷髅/流浪者/沼骸）：3–16 格且视线通畅时射击，保留 40 tick
+      冷却、`pendingArrow` 的药剂/中毒字段与贴脸后退；接线 `skeletonStrafeStep`
+      侧向走位（走位落点不能离开当前站立面）。
+    - 凋灵骷髅：近战追击/抬手/冷却与 `pendingAttack`。
+    - 无目标：legacy 游荡、卡住侧移、`tickMobLook` 与位置/朝向同步顺序。
+    - `Start`/`Tick` 同帧执行，保持首帧行为。
+- [x] 迁移导致 `skeleton_bow` trace golden 因新增侧向走位而按预期更新；
+      其余 trace 场景哈希保持不变。
+- [x] 测试：`TestPhase24SkeletonFamilyGoalRegistered`、
+      `TestPhase24SkeletonGoalTargetResolution`、
+      `TestPhase24SkeletonGoalShotAndStrafe`、`TestPhase24WitherSkeletonGoalMelee`，
+      以及既有骷髅/流浪者/沼骸/凋灵骷髅/箭矢测试。
