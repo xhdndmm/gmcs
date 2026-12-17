@@ -50,6 +50,14 @@ func TestMobAITrace(t *testing.T) {
 		{name: "fish_idle", ticks: 80, setup: traceFishIdle},
 		{name: "fish_panic", ticks: 80, setup: traceFishPanic},
 		{name: "puffer_inflate", ticks: 40, setup: tracePufferInflate},
+		// Phase 6.2：史莱姆/岩浆怪跳跃活动。
+		{name: "slime_jump", ticks: 60, setup: traceSlimeJump},
+		{name: "magma_jump", ticks: 60, setup: traceMagmaJump},
+		{name: "silverfish_wander", ticks: 60, setup: traceSilverfishWander},
+		{name: "endermite_wander", ticks: 60, setup: traceEndermiteWander},
+		{name: "blaze_shoot", ticks: 60, setup: traceBlazeShoot},
+		{name: "ghast_shoot", ticks: 60, setup: traceGhastShoot},
+		{name: "phantom_swoop", ticks: 80, setup: tracePhantomSwoop},
 	}
 
 	update := os.Getenv("UPDATE_AI_TRACE") == "1"
@@ -484,5 +492,75 @@ func traceFishPanic(t *testing.T) (*Server, *session) {
 func tracePufferInflate(t *testing.T) (*Server, *session) {
 	instance, player := newTraceServer(t, "TracePuffer")
 	traceFishWaterSetup(t, instance, player, mobPufferfish, 1.5)
+	return instance, player
+}
+
+func traceSlimeJump(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceSlime")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	if m := instance.addMob(world.DimensionOverworld, mobSlime, px+6, py, pz); m == nil {
+		t.Fatal("生成史莱姆失败")
+	}
+	return instance, player
+}
+
+func traceMagmaJump(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceMagma")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	if m := instance.addMob(world.DimensionOverworld, mobMagmaCube, px+6, py, pz); m == nil {
+		t.Fatal("生成岩浆怪失败")
+	}
+	return instance, player
+}
+
+func traceSilverfishWander(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceSilverfish")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	if m := instance.addMob(world.DimensionOverworld, mobSilverfish, px+5, py, pz); m == nil {
+		t.Fatal("生成蠹虫失败")
+	}
+	return instance, player
+}
+
+func traceEndermiteWander(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceEndermite")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	if m := instance.addMob(world.DimensionOverworld, mobEndermite, px+5, py, pz); m == nil {
+		t.Fatal("生成末影螨失败")
+	}
+	return instance, player
+}
+
+func traceBlazeShoot(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceBlaze")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 12)
+	if m := instance.addMob(world.DimensionOverworld, mobBlaze, px+10, py, pz); m == nil {
+		t.Fatal("生成烈焰人失败")
+	}
+	return instance, player
+}
+
+func traceGhastShoot(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceGhast")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 12)
+	if m := instance.addMob(world.DimensionOverworld, mobGhast, px+10, py+3, pz); m == nil {
+		t.Fatal("生成恶魂失败")
+	}
+	return instance, player
+}
+
+func tracePhantomSwoop(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TracePhantom")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 12)
+	if m := instance.addMob(world.DimensionOverworld, mobPhantom, px+10, py+4, pz+6); m == nil {
+		t.Fatal("生成幻翼失败")
+	}
 	return instance, player
 }

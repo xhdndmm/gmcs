@@ -23,6 +23,15 @@
   中毒队列与接触伤害。
 - trace 新增 `fish_idle`、`fish_panic`、`puffer_inflate`；新增 f60 测试。
 
+## 2026-12-17 Phase 6.2：下界/末地/洞穴敌对 Brain 迁移
+
+- 迁移 Silverfish/Endermite、Blaze/Ghast、Phantom、Slime/MagmaCube 到
+  Brain/Activity；Slime/MagmaCube 共用跳跃并按体型初始化生命/伤害/元数据，
+  Phantom 增加周期俯冲；新增通用 `ai_brain_melee.go`。
+- trace 新增 slime/magma、silverfish/endermite、blaze、ghast、phantom 场景；
+  新增 f61–f64 测试。已知残余：Slime/Magma 跳跃音效/粒子、Phantom 受击逃跑
+  与精确昼夜/路径点。
+
 ## 2026-12-17 Phase 2.3：僵尸家族 Goal/Selector 迁移
 
 - 仅迁移 `zombieFamily`：`mobZombie`、`mobHusk`、`mobDrowned`、
