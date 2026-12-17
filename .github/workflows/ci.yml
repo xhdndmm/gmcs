@@ -1,8 +1,17 @@
 name: CI
 
 on:
+  # main 合并后验证；PR 分支只在 pull_request 事件触发，避免 push 与 PR
+  # 重复排队。未开 PR 的临时分支不触发 CI。
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
+
+# 同一 PR/main ref 的新提交取消旧运行，避免连续提交/合并时堆积。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
