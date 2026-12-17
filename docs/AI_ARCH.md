@@ -188,3 +188,21 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
       `TestPhase24SkeletonGoalTargetResolution`、
       `TestPhase24SkeletonGoalShotAndStrafe`、`TestPhase24WitherSkeletonGoalMelee`，
       以及既有骷髅/流浪者/沼骸/凋灵骷髅/箭矢测试。
+
+## Phase 2.5 已迁移：苦力怕（2026-12-17）
+
+本 PR 严格只迁移 `mobCreeper` 一个 `mobKind`。
+
+- [x] 新增 `internal/server/ai_creeper_goal.go`：
+  - `goalCreeperTarget`：最近可见玩家、保留目标与 `HurtByName` 攻击者覆盖。
+  - `goalCreeperCore`：
+    - 保留猫/豹猫 6 格躲避（已点燃不躲避）；
+    - 接线 `creeperSwellStep`：3 格内开始/推进膨胀、3–7 格保持、
+      >7 格或失去视线逐 tick 衰减、30 tick 触发 `pendingExplosion`；
+      膨胀/保持期间站定，衰减/未膨胀时继续接近；
+    - 爆炸在锁内只排队 `removals` / `pendingExplosion`，不直接结算。
+- [x] `aiQueues` 增加 `removals` 并在 hook 中回写；`creeper_cat` trace 因
+      新膨胀规则更新，新增 `creeper_swell` trace 场景；其他 trace 哈希不变。
+- [x] 测试：`TestPhase25CreeperGoalRegistered`、
+      `TestPhase25CreeperGoalSwellSemantics`、
+      `TestPhase25CreeperGoalFelineAvoid`，以及既有苦力怕/避免猫测试。

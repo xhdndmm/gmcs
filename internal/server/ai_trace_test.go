@@ -38,6 +38,7 @@ func TestMobAITrace(t *testing.T) {
 		{name: "skeleton_bow", ticks: 140, setup: traceSkeletonBow},
 		{name: "enderman_gaze", ticks: 120, setup: traceEndermanGaze},
 		{name: "creeper_cat", ticks: 90, setup: traceCreeperCat},
+		{name: "creeper_swell", ticks: 50, setup: traceCreeperSwell},
 		{name: "spider_day", ticks: 100, setup: traceSpiderDay},
 	}
 
@@ -303,6 +304,17 @@ func traceSpiderDay(t *testing.T) (*Server, *session) {
 	flattenTraceGround(instance, player, 10)
 	if m := instance.addMob(world.DimensionOverworld, mobSpider, px+5, py, pz); m == nil {
 		t.Fatal("生成蜘蛛失败")
+	}
+	return instance, player
+}
+
+// traceCreeperSwell 是 Phase 2.5 的苦力怕膨胀/爆炸基线：玩家在触发距离内。
+func traceCreeperSwell(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceSwell")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 8)
+	if m := instance.addMob(world.DimensionOverworld, mobCreeper, px+2.5, py, pz); m == nil {
+		t.Fatal("生成苦力怕失败")
 	}
 	return instance, player
 }
