@@ -903,3 +903,25 @@ structures=true）：
 - 窗口残差 `29 → 28 / 4,194,304`，唯一剩余差异为 28 块岩浆（官方参考
   世界运行 10 秒后的流体 tick 产物，不是结构生成差异）；
 - 下界化石 `dried_ghast` 与官方逐块一致。
+
+## 27. 2026-12-16 现代 Jigsaw 模板 air 方块放置语义修正
+
+原版 `SinglePoolElement` 的放置设置只安装
+`BlockIgnoreProcessor(STRUCTURE_BLOCK)`，**不会忽略模板中的 air**：
+模板 air 会实际写入世界，用于清空结构内部/周围空间；而
+`LegacySinglePoolElement`、下界化石、废弃传送门等使用
+`BlockIgnoreProcessor(AIR, STRUCTURE_BLOCK)` 才会忽略 air。旧实现对所有
+模板一律跳过 air，导致堡垒遗迹等结构无法清除地形/重叠片段，产生大量
+官方 air 对应 gmcs 地形方块的残差。
+
+现已为 `structurePiece` 增加 `placeAir`（持久化到磁盘格式），由
+`poolElementPlacesAir` 按池元素类型决定；`placeTemplateWithWorldProjectionAnchor`
+只在 `placeAir=true` 时把模板 air 真正写入。
+
+验证（seed 4321，下界堡垒附近 8×8 结构-only 官方参考，features=false,
+structures=true）：
+
+- 窗口残差 **`3,413 → 41 / 4,194,304`**；
+- 3,097 块 `air -> netherrack` 与 257 块 `air -> crimson_nylium` 基本消除；
+- 剩余约 40 块为堡垒片段重叠处 processor 随机差异。
+- 新增 `TestSinglePoolElementPlacesTemplateAir` 回归测试。

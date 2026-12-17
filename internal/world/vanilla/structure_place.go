@@ -65,11 +65,11 @@ func placeTemplateWithWorld(chunk *GeneratedChunk, world templateWorld, template
 // 非空气方块的最终 y = 该列 NOISE 阶段最高非空气 y + 模板局部 y。
 func placeTemplateWithWorldProjection(chunk *GeneratedChunk, world templateWorld, template *structureTemplate,
 	originX, originY, originZ int, rotation templateRotation, mirror bool, random *legacyRandom, projection string) {
-	placeTemplateWithWorldProjectionAnchor(chunk, world, template, originX, originY, originZ, rotation, mirror, random, projection, [3]int{})
+	placeTemplateWithWorldProjectionAnchor(chunk, world, template, originX, originY, originZ, rotation, mirror, random, projection, [3]int{}, false)
 }
 
 func placeTemplateWithWorldProjectionAnchor(chunk *GeneratedChunk, world templateWorld, template *structureTemplate,
-	originX, originY, originZ int, rotation templateRotation, mirror bool, random *legacyRandom, projection string, anchor [3]int) {
+	originX, originY, originZ int, rotation templateRotation, mirror bool, random *legacyRandom, projection string, anchor [3]int, placeAir bool) {
 	if world == nil {
 		world = chunk
 	}
@@ -93,8 +93,9 @@ func placeTemplateWithWorldProjectionAnchor(chunk *GeneratedChunk, world templat
 		} else {
 			state = applyTemplateRulesAt(template, state, world.BlockAt, x, y, z, limits, anchor)
 		}
-		// 原版 BlockIgnoreProcessor(air) 始终忽略模板中的空气方块。
-		if state.Name == "minecraft:air" {
+		// SinglePoolElement 不忽略 air（只忽略 structure_block），需要按模板
+		// 写入空气清空结构空间；Legacy/化石/传送门等忽略模板 air。
+		if state.Name == "minecraft:air" && !placeAir {
 			continue
 		}
 		if state.Name == "minecraft:structure_block" {

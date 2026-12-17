@@ -784,6 +784,57 @@ func TestNetherFossilUsesOfficialTemplate(t *testing.T) {
 	}
 }
 
+func TestSinglePoolElementPlacesTemplateAir(t *testing.T) {
+	if !poolElementPlacesAir(templatePoolElementDef{Type: "minecraft:single_pool_element"}) {
+		t.Fatal("single_pool_element 应写入模板 air")
+	}
+	if poolElementPlacesAir(templatePoolElementDef{Type: "minecraft:legacy_single_pool_element"}) {
+		t.Fatal("legacy_single_pool_element 应忽略模板 air")
+	}
+	template, err := LoadStructureData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := template.ParsedTemplate("minecraft:bastion/treasure/ramparts/top_wall")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := NewGeneratedChunk(0, 49, 0, 256)
+	// 在模板 air 落点预置下界岩，验证 SinglePoolElement 会清除为 air。
+	for x := 0; x < 16; x++ {
+		for z := 784; z < 800; z++ {
+			chunk.SetBlock(x, 85, z, SurfaceBlock{Name: "minecraft:netherrack"})
+		}
+	}
+	placedAir := false
+	for _, bl := range data.Blocks {
+		if data.Palette[bl.State].Name != "minecraft:air" {
+			continue
+		}
+		pos := transformTemplatePos(bl.Pos, data.Size, rotateCounterClockwise90, false)
+		x, y, z := 5+pos[0], 84+pos[1], 790+pos[2]
+		if x >= 0 && x < 16 && y == 85 && z >= 784 && z < 800 {
+			placedAir = true
+			break
+		}
+	}
+	if !placedAir {
+		t.Fatal("测试模板未找到目标区域的 air 方块")
+	}
+	placeTemplateWithWorldProjectionAnchor(chunk, nil, data, 5, 84, 790, rotateCounterClockwise90, false, newLegacyRandom(1), "rigid", [3]int{0, 32, 0}, true)
+	cleared := false
+	for x := 0; x < 16; x++ {
+		for z := 784; z < 800; z++ {
+			if chunk.BlockAt(x, 85, z).Name == "minecraft:air" {
+				cleared = true
+			}
+		}
+	}
+	if !cleared {
+		t.Fatal("placeAir=true 时模板 air 未清除预置方块")
+	}
+}
+
 func TestNetherFossilPlacesDriedGhast(t *testing.T) {
 	data, err := Load()
 	if err != nil {

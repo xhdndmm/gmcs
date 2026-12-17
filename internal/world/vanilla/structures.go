@@ -243,12 +243,15 @@ type structureJunction struct {
 }
 
 type structurePiece struct {
-	name              string
-	template          *structureTemplate
-	templateName      string
-	processors        string
-	element           templatePoolElementDef
-	projection        string
+	name         string
+	template     *structureTemplate
+	templateName string
+	processors   string
+	element      templatePoolElementDef
+	projection   string
+	// placeAir 表示模板中的 air 方块需要实际写入（现代 single_pool_element
+	// 只忽略 structure_block，不忽略 air；旧模板/化石/传送门忽略 air）。
+	placeAir          bool
 	feature           string
 	position          [3]int
 	origin            [3]int
@@ -555,7 +558,7 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 			placeRuinedPortalTemplate(chunk, featureWorld, piece, random)
 		} else {
 			placeTemplateWithWorldProjectionAnchor(chunk, featureWorld, piece.template,
-				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random, piece.projection, anchor)
+				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random, piece.projection, anchor, piece.placeAir)
 			if strings.HasPrefix(piece.templateName, "minecraft:nether_fossils/") {
 				postProcessNetherFossil(chunk, piece, r.seed)
 			}

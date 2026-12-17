@@ -44,6 +44,7 @@ type diskStructurePiece struct {
 	Materialized      bool                 `json:"materialized,omitempty"`
 	Processors        string               `json:"processors,omitempty"`
 	Projection        string               `json:"projection,omitempty"`
+	PlaceAir          bool                 `json:"place_air,omitempty"`
 	Feature           string               `json:"feature,omitempty"`
 	TerrainAdaptation string               `json:"terrain_adaptation,omitempty"`
 	GroundLevelDelta  int                  `json:"ground_level_delta,omitempty"`
@@ -140,6 +141,7 @@ func (s *structureStartStore) load(key structureStartKey, runtime *structureRunt
 			mirror:            item.Mirror,
 			processors:        item.Processors,
 			projection:        item.Projection,
+			placeAir:          item.PlaceAir,
 			feature:           item.Feature,
 			terrainAdaptation: item.TerrainAdaptation,
 			groundLevelDelta:  item.GroundLevelDelta,
@@ -238,6 +240,7 @@ func (s *structureStartStore) save(key structureStartKey, start *structureStart)
 			Mirror:            piece.mirror,
 			Processors:        piece.processors,
 			Projection:        piece.projection,
+			PlaceAir:          piece.placeAir,
 			Feature:           piece.feature,
 			TerrainAdaptation: piece.terrainAdaptation,
 			GroundLevelDelta:  piece.groundLevelDelta,

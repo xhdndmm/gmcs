@@ -239,6 +239,24 @@ func isEmptyPoolElement(element templatePoolElementDef) bool {
 	return element.Type == "minecraft:empty_pool_element" || element.Type == ""
 }
 
+// poolElementPlacesAir 对应原版模板放置设置：SinglePoolElement 只安装
+// BlockIgnoreProcessor(STRUCTURE_BLOCK)，模板中的 air 会实际写入以清空空间；
+// LegacySinglePoolElement 使用 BlockIgnoreProcessor(AIR, STRUCTURE_BLOCK)，
+// 忽略 air。列表池元素按第一个元素判断。
+func poolElementPlacesAir(element templatePoolElementDef) bool {
+	switch element.Type {
+	case "minecraft:single_pool_element":
+		return true
+	case "minecraft:list_pool_element":
+		for _, nested := range element.Elements {
+			if poolElementPlacesAir(nested.Element) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func poolElementProjection(element templatePoolElementDef) string {
 	if element.Projection == "" {
 		return "terrain_matching"
@@ -356,6 +374,7 @@ func makeJigsawPieceAtBox(element templatePoolElementDef, template *structureTem
 		processors:       element.Processors,
 		element:          element,
 		projection:       poolElementProjection(element),
+		placeAir:         poolElementPlacesAir(element),
 		feature:          element.Feature,
 		position:         position,
 		origin:           [3]int{box.minX, box.minY, box.minZ},
