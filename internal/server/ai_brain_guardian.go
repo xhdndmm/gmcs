@@ -36,7 +36,8 @@ func init() {
 }
 
 func guardianFightCanUse(ctx *aiContext) bool {
-	return ctx != nil && ctx.m != nil && ctx.senses.nearest != nil
+	return ctx != nil && ctx.m != nil && ctx.senses.nearest != nil &&
+		ctx.senses.nearestDistance <= ctx.stats.followRange
 }
 
 func guardianFightTick(ctx *aiContext) {
