@@ -6,9 +6,16 @@ creeper_swell d2d88d2593dee0aa
 spider_day 9764acc90196cf12
 spider_climb b0688c9abf566e1a
 frog_idle 764fde3e2496fe16
-frog_hunt 9a88aa8fc1510a70
+frog_hunt a269d926d3864fd7
 tadpole_idle 786cc4485d99f975
 tadpole_panic 08df3a614db284cd
 fish_idle 8d009b3cc32babcc
 fish_panic 174bba8b2dd77b3a
 puffer_inflate 7dcada486383bec7
+slime_jump 62f91bc619c458fb
+magma_jump 5d342c262b53768a
+silverfish_wander a65d189c248b6a0a
+endermite_wander 1db75af0588b80e2
+blaze_shoot 443cdf1c7558e251
+ghast_shoot dc414c60486ce7e1
+phantom_swoop d97fe0a0fb16b3e4

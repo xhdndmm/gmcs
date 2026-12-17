@@ -1015,6 +1015,8 @@ type mob struct {
 	// Split 防止死亡动画期间重复分裂。
 	Size  int
 	Split bool
+	// SlimeJumpTicks 是史莱姆/岩浆怪下一次跳跃的剩余 tick（Brain 活动）。
+	SlimeJumpTicks int
 	// Saddle 表示可骑乘生物已装备鞍/挽具（猪、快乐恶魂、鹦鹉螺等；
 	// 具体同步方式由各生物分支决定）。
 	Saddle bool

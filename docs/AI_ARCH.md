@@ -345,3 +345,16 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 - [x] `mobPufferfish`：PANIC/IDLE；DATA_PUFF_STATE（索引 17，VarInt）0–2
   膨胀/回落与元数据同步；2.5 格 100 tick 冷却中毒走 `aiQueues.pufferPoison`；
   膨胀接触伤害 1+state/20 tick；离水窒息；trace `puffer_inflate`。
+
+### 6.2 下界/末地/洞穴敌对（2026-12-17）
+
+- [x] `mobSilverfish` / `mobEndermite`（`ai_brain_cave.go`，通用
+  `ai_brain_melee.go`）：Brain FIGHT/IDLE；Silverfish 保留 1% 藏身判定与
+  `tickSilverfishWake` pre-AI，随机消费顺序保持一致。
+- [x] `mobBlaze` / `mobGhast`（`ai_brain_nether_ranged.go`）：Brain FIGHT/IDLE；
+  保留小火球/大火球参数、冷却、飞行避障与盘旋。
+- [x] `mobPhantom`（`ai_brain_phantom.go`）：Brain FIGHT/IDLE；新增 20 格内
+  30 tick 俯冲（速度×1.5、冷却100），无目标 Yaw+=2 盘旋。
+- [x] `mobSlime` / `mobMagmaCube`（`ai_brain_slime.go`）：Brain FIGHT/IDLE 共用
+  跳跃；Slime 生命 size²/伤害 size，MagmaCube 生命 size²×4/伤害 2+size；
+  DATA_SIZE 同步与死亡分裂验证；trace 新增 7 个场景。

@@ -549,32 +549,33 @@
 
 ### 6.2 下界 / 末地 / 洞穴敌对
 
-- [ ] `mobMagmaCube`
-  - 当前仅有 Size 字段、近战与火焰免疫；未实现原版跳跃移动、分裂与
-    体型对应生命/伤害。
-  - [ ] 设计 Slime/MagmaCube 共用跳跃与分裂逻辑，副作用经 `aiQueues` 排队。
-- [ ] `mobSlime`
-  - 当前仅注册基础类型并参与生成/战利品；缺少原版跳跃 AI、按体型伤害、
-    分裂（死亡生成小史莱姆）与 `Size` 元数据完整同步路径验证。
-  - [ ] 与 MagmaCube 共用跳跃/分裂框架，补行为与持久化测试。
-- [ ] `mobSilverfish`
-  - 当前有受击唤醒 `tickSilverfishWake` 与空闲钻入 infested 方块近似；
-    仍走 legacy 分支，未迁移到 Goal/Brain。
-  - [ ] 迁移 `WakeUpFriendsGoal`/`MergeWithStoneGoal` 状态，保留随机流顺序。
-- [ ] `mobEndermite`
-  - 当前仅基础敌对/近战/游荡（legacy）；未实现原版从末影珍珠生成后的
-    生命周期与特殊移动细节（按原版核对是否需要额外 Goal）。
-  - [ ] 迁移到 Goal/Selector，补生成来源与敌对行为测试。
-- [ ] `mobBlaze`
-  - 当前 legacy 分支已有 4–24 格火球与贴脸后退近似；未迁移 Goal/Brain。
-  - [ ] 迁移到 Goal/Brain，保留冷却/火焰弹字段与音效，补 trace golden。
-- [ ] `mobGhast`
-  - 当前 legacy 分支已有 8–32 格大火球与三维飞行避障近似；未迁移。
-  - [ ] 迁移到 Goal/Brain，核对火球爆炸与受击后退/逃逸目标。
-- [ ] `mobPhantom`
-  - 当前仅有 legacy 近战/飞行、夜间玩家生成（`phantom.go`）与猫嘶嘶；
-    原版盘旋/俯冲路径点、受击逃跑与昼夜行为未完整实现。
-  - [ ] 设计盘旋/俯冲活动与猫躲避，迁移到 Brain 并补 trace。
+- [x] `mobMagmaCube` / `mobSlime`（PR #28；`ai_brain_slime.go`）
+  - [x] Brain FIGHT/IDLE：共用跳跃 AI（`PandaHopVelocity/GroundY` 弹道、
+        按体型跳跃间隔、FIGHT 面向目标、IDLE 随机方向）、近战/冷却/同步。
+  - [x] 体型初始化与战斗：Slime 最大生命 `size²`、伤害 `size`；
+        MagmaCube 最大生命 `size²×4`、伤害 `2+size`；两者均同步
+        `DATA_SIZE`（索引 16，VarInt）；死亡分裂沿用现有解锁后结算路径。
+  - [x] 测试：`f64_ai_phase6_slime_test.go`、`TestMagmaCubeSplitsOnDeath`、
+        `TestF32StorageSlimeSizeRoundTrip`；trace `slime_jump`、`magma_jump`。
+- [x] `mobSilverfish`（PR #25；`ai_brain_cave.go`）
+  - [x] Brain FIGHT/IDLE：followRange 内近战/寻路，空闲游荡；保留每 tick
+        `nextRandom()%100` 藏身判定与 `silverfishCanHide` 移除逻辑。
+  - [x] 受击唤醒计时继续由共享 pre-AI `tickSilverfishWake` 维护；保留
+        `WakeUpFriendsGoal` 扫描/随机消费顺序。trace `silverfish_wander`。
+- [x] `mobEndermite`（PR #25）
+  - [x] Brain FIGHT/IDLE 迁移；保留末影珍珠生成（`arrows.go`）与既有
+        近战/掉落/持久化行为。trace `endermite_wander`。
+- [x] `mobBlaze`（PR #26；`ai_brain_nether_ranged.go`）
+  - [x] Brain FIGHT/IDLE：4–24 格小火球、贴脸后退、地面寻路与冷却；
+        保留投射物参数（type/flame/noDrop/speed/name）。trace `blaze_shoot`。
+- [x] `mobGhast`（PR #26）
+  - [x] Brain FIGHT/IDLE：8–32 格爆炸大火球、三维飞行避障与盘旋；
+        保留投射物爆炸/火焰/不掉落。trace `ghast_shoot`。
+- [x] `mobPhantom`（PR #27；`ai_brain_phantom.go`）
+  - [x] Brain FIGHT/IDLE：三维飞行接近/近战，20 格内 30 tick 俯冲
+        （速度×1.5、冷却 100 tick）；无目标保持原 `Yaw+=2` 盘旋；
+        保留夜间失眠生成与猫嘶嘶。trace `phantom_swoop`。
+  - 已知未完整项：原版受击逃跑事件与精确昼夜燃烧/盘旋路径点仍为近似。
 
 ### 6.3 灾厄 / 女巫
 
@@ -765,3 +766,15 @@
   Pufferfish PANIC/IDLE、DATA_PUFF_STATE 膨胀状态机、中毒/接触伤害与窒息。
 - 测试：`f60_ai_phase6_fish_test.go`；trace 新增 `fish_idle`、`fish_panic`、
   `puffer_inflate`，既有 golden 不变。
+
+### 2026-12-17：Phase 6.2 下界/末地/洞穴敌对
+
+- fork PR：#25 Silverfish/Endermite、#26 Blaze/Ghast、#27 Phantom、
+  #28 Slime/MagmaCube。
+- 新增 `ai_brain_cave.go`、`ai_brain_nether_ranged.go`、`ai_brain_phantom.go`、
+  `ai_brain_slime.go` 与通用 `ai_brain_melee.go`。
+- 测试：`f61`–`f64`；trace 新增 `slime_jump`、`magma_jump`、
+  `silverfish_wander`、`endermite_wander`、`blaze_shoot`、`ghast_shoot`、
+  `phantom_swoop`，既有 golden 按 Slime 体型生命/新增场景更新。
+- 已知残余：Slime/Magma 原版跳跃音效/粒子未建模；Phantom 受击逃跑与精确
+  昼夜燃烧/盘旋路径点仍为近似。
