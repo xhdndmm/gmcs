@@ -341,17 +341,31 @@
 
 ### 4.1 先定义 Brain 接口
 
-- [ ] 在 `mobAISpec` 中正式确定 `brain` 字段接口（Phase 1 仅预留）：
-  - [ ] `activities`：CORE / IDLE / WORK / PLAY / REST / PANIC 等阶段。
-  - [ ] `memory`：`mob` 上存放的简单枚举/计时字段，禁止每 tick 分配 map。
-  - [ ] `sensors`：玩家/物品/方块/伤害/时间/天气快照，复用 `ai_senses.go`。
-  - [ ] `doActivity`：返回 Goal 或直接执行低层 behavior（导航/交互/攻击）。
-  - [ ] 所有世界副作用仍通过 `aiContext` 排队。
-- [ ] 为 Brain 增加 trace 支持（记录 activity、memory 关键字段、位置、目标）。
-- [ ] 增加 Brain 单元测试：
-  - [ ] 活动切换顺序：IDLE → WORK/PLAY/REST → PANIC → IDLE。
-  - [ ] 记忆过期/刷新。
-  - [ ] 高优先级行为抢占与停止清理。
+> 状态：**核心已完成，剩余少量收尾项**（`ai_brain.go`，PR #8）。
+> - 已完成：`brainActivity` 枚举、`brainSpec`/`brainActivitySpec`、
+>   `registerBrainMob`、优先级抢占与 stop 清理、默认 `senseMob` 传感器回调、
+>   per-mob memory 使用 mob 字段（无每 tick map/闭包）、所有副作用走
+>   `aiContext` pending 队列、trace 记录 `brainActivity` 与 Frog memory、
+>   抢占/stop 清理/记忆过期单测。
+> - 未完成：物品/方块/伤害/时间/天气的统一结构化 sensor 快照；显式命名
+>   `doActivity` 抽象（当前为 start/tick/stop）；trace 的通用 memory 结构；
+>   WORK/PLAY/REST/PANIC 全活动序列测试。
+
+- [x] 在 `mobAISpec` 中正式确定 `brain` 字段接口（Phase 1 仅预留）：
+  - [x] `activities`：CORE / IDLE / WORK / PLAY / REST / PANIC / FIGHT / HUNT / PLAY_DEAD。
+  - [x] `memory`：`mob` 上存放的简单枚举/计时字段，禁止每 tick 分配 map。
+  - [~] `sensors`：已有 `brainSpec.sensors` 扩展点并默认复用 `senseMob`；
+        物品/方块/伤害/时间/天气的统一结构化快照尚未完成。
+  - [~] `doActivity`：当前通过 `brainActivitySpec.tick` 直接执行低层 behavior；
+        未提供独立的 `doActivity` 命名抽象。
+  - [x] 所有世界副作用仍通过 `aiContext` 排队。
+- [x] 为 Brain 增加 trace 支持（记录 activity、memory 关键字段、位置、目标）：
+      `hashMobTrace` 已记录 `brainActivity`；Frog 舌头 memory 字段已入 trace！
+- [x] 增加 Brain 单元测试：
+  - [~] 活动切换顺序：已有 IDLE → HUNT → IDLE 抢占/停止测试；尚未补
+        WORK/PLAY/REST/PANIC 全序列。
+  - [x] 记忆过期/刷新：`TestBrainActivityPriorityPreemptionAndMemoryExpiry`。
+  - [x] 高优先级行为抢占与停止清理：同上。
 
 ### 4.2 迁移候选与拆批
 
@@ -375,17 +389,17 @@
 
 #### 4.2.2 水域/两栖与特殊交互
 
-- [ ] `mobAxolotl`
-  - [ ] 装死 200 tick、水中/陆上移动、攻击水生敌对生物、
+- [~] `mobAxolotl`（Brain 已迁移：PR #10；装死/水陆移动/水桶交互已有，攻击水生敌对生物仍待）
+  - [x] 装死 200 tick、水中/陆上移动、攻击水生敌对生物、
         对玩家持水桶交互。
-- [ ] `mobFrog` / `mobTadpole`
-  - [ ] 舌头捕食（10 格、6 tick 捕获、100 tick 冷却、酷似青蛙食物标签）、
+- [x] `mobFrog` / `mobTadpole`（Brain 已迁移：PR #8）
+  - [x] 舌头捕食（10 格、6 tick 捕获、100 tick 冷却、酷似青蛙食物标签）、
         蝌蚪成长、青蛙变体与蛙明灯。
 - [ ] `mobAllay`
   - [ ] 取物/投递/复制/跳舞/喜欢玩家记忆；保持现有三维飞行避障。
-- [ ] `mobDolphin`
-  - [ ] 引路、换气、海豚优雅效果。
-- [ ] `mobSquid` / `mobGlowSquid`
+- [~] `mobDolphin`（Brain 已迁移：PR #10；引路/换气/海豚优雅已有）
+  - [x] 引路、换气、海豚优雅效果。
+- [~] `mobSquid` / `mobGlowSquid`（Brain 已迁移：PR #10；喷墨细节仍待）
   - [ ] 喷墨、深海发光、方向游动。
 - [ ] `mobGuardian` / `mobElderGuardian`
   - [ ] 光束攻击、远古守卫者挖掘疲劳、尖刺反弹（如已有）。
