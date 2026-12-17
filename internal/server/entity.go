@@ -3927,21 +3927,6 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			continue
 		}
-		// 原版 Axolotl 装死时 AxolotlMoveControl/AxolotlLookControl 不 tick：
-		// 停止游荡、逃跑、寻路与看向目标，保留环境/受击结算。
-		if m.Kind == mobAxolotl && m.AxolotlPlayingDead {
-			m.PanicTicks = 0
-			m.WanderTicks = 0
-			m.Path = nil
-			m.PathStep = 0
-			if m.HurtCooldown > 0 {
-				m.HurtCooldown--
-			}
-			if m.AttackCooldown > 0 {
-				m.AttackCooldown--
-			}
-			continue
-		}
 		// 求偶与繁殖：喂食后的成年动物会靠近同类求偶个体，接触后生成幼年
 		// 个体（原版 BreedGoal + Animal.spawnChildFromBreeding）。
 		// HappyGhast.canFallInLove 恒为 false，即使命令/NBT 写入了 InLove

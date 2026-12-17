@@ -593,6 +593,8 @@ vancmp 参数：
 - [~] Goal/Selector Phase 4：`ai_brain.go` Brain/Activity 调度骨架落地；
       Frog/Tadpole 已迁移（`ai_frog_brain.go`，含 HUNT/IDLE、trace 与测试）；
       其余 Brain/Activity 候选仍走 legacy，待按家族分批迁移。
+- [x] Phase 4 第二批：Axolotl / Squid / GlowSquid / Dolphin 迁移到
+      `ai_brain_aquatic.go`（PLAY_DEAD/IDLE 与测试）。
 
 **验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
 用命令/日志统计；药箭对生物生效。

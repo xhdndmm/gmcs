@@ -70,6 +70,13 @@
 - 其余 Brain/Activity 候选（猪灵/疣猪兽/监守者/旋风人/唤魔者/悦灵/美西螈/
   海豚/守卫者/潜影贝/凋灵/末影龙等）仍走 legacy，按家族分批迁移。
 
+## 2026-12-17 Phase 4 第二批：水域/两栖 Brain
+
+- 新增 `ai_brain_aquatic.go`，迁移 `mobAxolotl` / `mobSquid` /
+  `mobGlowSquid` / `mobDolphin`：Axolotl PLAY_DEAD/IDLE，其余 IDLE 水生游动；
+  删除 legacy Axolotl 装死停移动分支。
+- 新增 `f53_ai_phase4_aquatic_test.go`。
+
 ## 2026-12-12 AI 残差批次
 
 本批补四处可观察残差，均有定向测试：
