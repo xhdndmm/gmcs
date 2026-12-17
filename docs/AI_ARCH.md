@@ -294,3 +294,14 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 - 水域/特殊：`mobAxolotl`、`mobAllay`、`mobDolphin`、`mobSquid`、
   `mobGlowSquid`、`mobGuardian`、`mobElderGuardian`、`mobShulker`
 - Boss：`mobWither`、独立 `dragonEntity`（EnderDragon 路径点 AI）
+
+### 4.3 已迁移水域/两栖家族（Axolotl / Squid / GlowSquid / Dolphin）
+
+- [x] 新增 `internal/server/ai_brain_aquatic.go`：
+  - Axolotl：`PLAY_DEAD`（priority 0）停止移动并清 panic/wander/path、递减冷却；
+    `IDLE`（priority 1）保留水生游动与 panic 加速。
+  - Squid / GlowSquid / Dolphin：`IDLE` 保留原 aquatic 三维游动、
+    PanicTicks 加速、尾部冷却/看向/同步顺序；Dolphin 恩惠 pre-AI 逻辑保留。
+  - 删除 legacy Axolotl 装死停移动分支。
+- [x] 测试：`TestPhase4AquaticBrainRegistered`、
+  `TestPhase4AxolotlBrainPlayDead`、`TestPhase4AquaticIdleTick`。
