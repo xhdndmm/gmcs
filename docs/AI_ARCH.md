@@ -305,3 +305,34 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   - 删除 legacy Axolotl 装死停移动分支。
 - [x] 测试：`TestPhase4AquaticBrainRegistered`、
   `TestPhase4AxolotlBrainPlayDead`、`TestPhase4AquaticIdleTick`。
+
+### 4.4 已迁移特殊交互：Allay / Guardian / Shulker（2026-12-17）
+
+- [x] `mobAllay`（`ai_brain_allay.go`，PR #13）：
+  - `WORK` 追赶/拾取/装备同步复用 `tickAllayChase`；`PLAY`/`IDLE` 原地盘旋。
+  - pre-AI 继续维护投递/目标/跳舞元数据、复制冷却与喜欢玩家记忆。
+  - `aiQueues` 增加 allayPickups/allayEquipmentPacket。
+- [x] `mobGuardian` / `mobElderGuardian`（`ai_brain_guardian.go`，PR #14/#15）：
+  - `FIGHT` 在 20 格视线畅通时发射光束（远古守卫者附带挖掘疲劳），
+    否则水生游动；`IDLE` 复用 aquaticIdleTick；遵守 followRange。
+  - 删除 legacy guardian case，避免旧 fallthrough 落入 Wither 分支。
+  - `aiQueues` 增加 sonicBooms。
+- [x] `mobShulker`（`ai_brain_shulker.go`，PR #16）：
+  - 自定义 16 格视线传感器；`FIGHT` 开壳（DATA_PEEK_ID 0→100）/瞄准/射击，
+    `IDLE` 闭壳；失支撑/受击传送复用 `tickShulkerTeleport`。
+  - 新增 `protocol.EntityMetadataShulkerPeekIndex`；stationary Brain 生物允许
+    进入统一 Brain 挂接点。
+
+### 4.5 已迁移 Boss：Wither / EnderDragon（2026-12-17）
+
+- [x] `mobWither`（`ai_brain_wither.go`，PR #18/#19）：
+  - `FIGHT` 破坏方块（`aiQueues.witherBreaks` 解锁后结算）、阶段召唤一次
+    3 只凋灵骷髅、阶段头颅冷却 60/30/20 与近战/寻路；`IDLE` 游荡。
+  - 阶段减伤与 Boss 血条保持原逻辑。
+- [x] `dragonEntity`（`ai_brain_dragon.go`，PR #20）：
+  - 独立适配器活动：`ORBIT`（12 点环形路径点）/`DIVE`/`PERCH`/`TAKEOFF`；
+    水晶治疗、龙息/火球云、Boss 血条不塞入 mob 结构。
+- [x] 4.2.2 水域补全（PR #21）：
+  - Axolotl `HUNT`：扫描 8 格内 axolotl_always_hostiles / hunt_targets，
+    攻击 2 伤害、水中追踪、离水陆地游荡。
+  - GlowSquid 受击改用 `glow_squid_ink` 粒子与 `glow_squid.squirt` 音效。

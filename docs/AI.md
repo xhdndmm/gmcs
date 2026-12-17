@@ -6,6 +6,16 @@
 > Goal/Selector 架构、上下文安全边界与迁移清单见
 > [AI_ARCH.md](./AI_ARCH.md)。Phase 1 只建立框架，生产生物仍走 legacy。
 
+## 2026-12-17 Phase 4.2.2 / 4.2.3：Brain 迁移
+
+- 迁移 Allay、Guardian/ElderGuardian、Shulker、Wither 到 Brain/Activity；
+  EnderDragon 使用独立 `dragonBrainState` 适配器（ORBIT/DIVE/PERCH/TAKEOFF
+  与 12 点环形路径点），不修改 `mob` 结构。
+- Axolotl 增加 HUNT（axolotl_always_hostiles / hunt_targets）；GlowSquid
+  受击改用 glow_squid_ink 粒子与音效。
+- 测试：`f54`–`f59`；已知未完成：Dolphin 水面换气/引路、Guardian 尖刺反弹。
+- CI 触发优化：仅 main push 与 PR 触发，并启用 concurrency 取消旧运行。
+
 ## 2026-12-17 Phase 2.3：僵尸家族 Goal/Selector 迁移
 
 - 仅迁移 `zombieFamily`：`mobZombie`、`mobHusk`、`mobDrowned`、

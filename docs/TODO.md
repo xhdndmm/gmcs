@@ -595,6 +595,9 @@ vancmp 参数：
       其余 Brain/Activity 候选仍走 legacy，待按家族分批迁移。
 - [x] Phase 4 第二批：Axolotl / Squid / GlowSquid / Dolphin 迁移到
       `ai_brain_aquatic.go`（PLAY_DEAD/IDLE 与测试）。
+- [x] Phase 4.2.2/4.2.3：Allay/Guardian/ElderGuardian/Shulker/Wither 迁移到
+      Brain；Axolotl HUNT 与 GlowSquid ink；EnderDragon 独立 Brain 适配器。
+- [ ] Phase 4.2.2 已知残余：Dolphin 水面换气/引路、Guardian 尖刺反弹。
 
 **验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
 用命令/日志统计；药箭对生物生效。
