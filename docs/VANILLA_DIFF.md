@@ -830,3 +830,25 @@ features=true, structures=true）：
 
 - 该窗口残差 `2,378 → 72 / 4,194,304`；
 - 7 个化石的 bone_block 集合已与官方逐块一致。
+
+## 23. 2026-12-16 下界森林植被与垂泪藤修正
+
+1. **NetherForestVegetationFeature（`eyq`）**：
+   - 起点下方必须是 `#minecraft:nylium`（crimson/warped nylium），不能是
+     灵魂土/dirt；
+   - 循环次数为 `spread_width * spread_width`（旧实现误用
+     `spread_width * spread_height`）；
+   - 每个候选点先采样 state_provider，再要求目标位置为空气且支撑合法；
+     旧实现缺少空气检查，会覆盖已有方块。
+2. **WeepingVinesFeature（`ezq`）**：
+   - 起点附着在天花板下方，支撑方向是**上方**的下界岩/下界疣块；
+   - 先把起点替换为 `nether_wart_block`，200 次随机扩散也用
+     `nether_wart_block` 填充（旧实现误放 `weeping_vines_plant`）；
+   - 100 次下垂藤蔓采样先检查目标为空气，再检查上方支撑，保持随机数
+     消费顺序。
+
+验证（seed 4321，crimson 8×8 官方参考，features=true）：
+
+- 该窗口残差 `1,963 → 1,639 / 4,194,304`（−324）；
+- 局部 `ref_crimson`/`ref_warped` 对照中绯红根、诡异根、下界苗与垂泪藤
+  相关差异同步下降。

@@ -147,8 +147,8 @@ func prepareFeatureFamilyChunk(t *testing.T, r *Router, family string) (*Generat
 				chunk.SetBlock(x, 79, z, netherrack)
 			}
 		}
-		if family == "minecraft:basalt_pillar" || family == "minecraft:glowstone_blob" {
-			// 玄武岩柱和萤石团都依赖上方天花板支撑并向下生长。
+		if family == "minecraft:basalt_pillar" || family == "minecraft:glowstone_blob" || family == "minecraft:weeping_vines" {
+			// 玄武岩柱、萤石团和垂泪藤都依赖上方天花板支撑并向下生长。
 			origin.y = 78
 		}
 		if family == "minecraft:spring_feature" {

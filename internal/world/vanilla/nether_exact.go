@@ -497,7 +497,11 @@ func (r *Router) placeNetherForestVegetationInWorld(chunk *GeneratedChunk, world
 	if err != nil {
 		return
 	}
-	if !netherPlantCanSurvive(nfBlockAt(chunk, world, x, y-1, z)) {
+	// NetherForestVegetationFeature 要求起点下方是 NYLIUM 标签方块
+	// （crimson_nylium / warped_nylium）；灵魂土/dirt 只会用于单个目标
+	// 方块的 canSurvive 检查，不能作为地物起点。
+	baseName := nfBlockAt(chunk, world, x, y-1, z).Name
+	if baseName != "minecraft:crimson_nylium" && baseName != "minecraft:warped_nylium" {
 		return
 	}
 	minY := chunk.MinY
@@ -505,12 +509,17 @@ func (r *Router) placeNetherForestVegetationInWorld(chunk *GeneratedChunk, world
 	if y < minY+1 || y+1 > maxY {
 		return
 	}
-	for attempt := 0; attempt < encoded.SpreadWidth*encoded.SpreadHeight; attempt++ {
+	// 官方循环上限是 spread_width * spread_width（不是 width * height）；
+	// 每个位置先采样 state_provider，再检查目标为空气且 state.canSurvive。
+	for attempt := 0; attempt < encoded.SpreadWidth*encoded.SpreadWidth; attempt++ {
 		px := x + random.nextIntBounded(encoded.SpreadWidth) - random.nextIntBounded(encoded.SpreadWidth)
 		py := y + random.nextIntBounded(encoded.SpreadHeight) - random.nextIntBounded(encoded.SpreadHeight)
 		pz := z + random.nextIntBounded(encoded.SpreadWidth) - random.nextIntBounded(encoded.SpreadWidth)
 		state := provider.sampleAt(random, px, py, pz)
 		if !nfInRange(chunk, world, px, py, pz) || py <= minY {
+			continue
+		}
+		if !nfBlockAt(chunk, world, px, py, pz).IsAir() {
 			continue
 		}
 		if !netherPlantCanSurvive(nfBlockAt(chunk, world, px, py-1, pz)) {
@@ -607,18 +616,21 @@ func (r *Router) placeWeepingVinesInWorld(chunk *GeneratedChunk, world *featureW
 	if !nfInRange(chunk, world, x, y, z) || !nfBlockAt(chunk, world, x, y, z).IsAir() {
 		return
 	}
-	below := nfBlockAt(chunk, world, x, y-1, z)
-	if below.Name != "minecraft:netherrack" && below.Name != "minecraft:nether_wart_block" {
+	// WeepingVinesFeature 的起点附着在天花板下方：上方必须是下界岩或
+	// 下界疣块（不是下方）。
+	above := nfBlockAt(chunk, world, x, y+1, z)
+	if above.Name != "minecraft:netherrack" && above.Name != "minecraft:nether_wart_block" {
 		return
 	}
-	plant := SurfaceBlock{Name: "minecraft:weeping_vines_plant"}
-	nfSetBlock(chunk, world, x, y, z, plant)
-	// 200 次：从起点附近寻找恰好一个下界岩/疣块邻居的位置补植物方块。
+	wart := SurfaceBlock{Name: "minecraft:nether_wart_block"}
+	// 官方 a()：先把起点替换为下界疣块，再在 200 次随机采样中给恰好
+	// 拥有一个下界岩/疣块邻居的空气位置补下界疣块（不是藤蔓方块）。
+	nfSetBlock(chunk, world, x, y, z, wart)
 	for attempt := 0; attempt < 200; attempt++ {
 		px := x + random.nextIntBounded(6) - random.nextIntBounded(6)
 		py := y + random.nextIntBounded(2) - random.nextIntBounded(5)
 		pz := z + random.nextIntBounded(6) - random.nextIntBounded(6)
-		if !nfInRange(chunk, world, px, py, pz) {
+		if !nfInRange(chunk, world, px, py, pz) || !nfBlockAt(chunk, world, px, py, pz).IsAir() {
 			continue
 		}
 		neighbors := 0
@@ -634,18 +646,18 @@ func (r *Router) placeWeepingVinesInWorld(chunk *GeneratedChunk, world *featureW
 		if neighbors != 1 {
 			continue
 		}
-		nfSetBlock(chunk, world, px, py, pz, plant)
+		nfSetBlock(chunk, world, px, py, pz, wart)
 	}
-	// 100 次：在下方有支撑的位置生成下垂藤蔓。
+	// 100 次：在上方有下界岩/疣块支撑且自身为空气的位置生成下垂藤蔓。
 	for attempt := 0; attempt < 100; attempt++ {
 		px := x + random.nextIntBounded(8) - random.nextIntBounded(8)
 		py := y + random.nextIntBounded(2) - random.nextIntBounded(7)
 		pz := z + random.nextIntBounded(8) - random.nextIntBounded(8)
-		if !nfInRange(chunk, world, px, py, pz) {
+		if !nfInRange(chunk, world, px, py, pz) || !nfBlockAt(chunk, world, px, py, pz).IsAir() {
 			continue
 		}
-		below := nfBlockAt(chunk, world, px, py-1, pz)
-		if below.Name != "minecraft:netherrack" && below.Name != "minecraft:nether_wart_block" {
+		above := nfBlockAt(chunk, world, px, py+1, pz)
+		if above.Name != "minecraft:netherrack" && above.Name != "minecraft:nether_wart_block" {
 			continue
 		}
 		height := 1 + random.nextIntBounded(8)
