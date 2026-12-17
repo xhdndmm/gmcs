@@ -4147,6 +4147,7 @@ func (s *Server) tickMobs(players []*session) {
 				insides: insides, envs: envs, removals: removals,
 				ageUps: ageUps, froglightDrops: froglightDrops,
 				doorBreakPackets: doorBreakPackets, zombieDoorBreaks: zombieDoorBreaks,
+				allayPickups: allayPickups, allayEquipmentPacket: allayEquipmentPackets,
 			}
 			spec.tick(ctx)
 			attacks, arrows, potions = ctx.q.attacks, ctx.q.arrows, ctx.q.potions
@@ -4159,6 +4160,8 @@ func (s *Server) tickMobs(players []*session) {
 			froglightDrops = ctx.q.froglightDrops
 			doorBreakPackets = ctx.q.doorBreakPackets
 			zombieDoorBreaks = ctx.q.zombieDoorBreaks
+			allayPickups = ctx.q.allayPickups
+			allayEquipmentPackets = ctx.q.allayEquipmentPacket
 			continue
 		}
 		// 被动生物只游荡；猪灵未被激怒时保持中立；末影人未被激怒
@@ -4839,12 +4842,6 @@ func (s *Server) tickMobs(players []*session) {
 				// 蜜蜂有独立的授粉/归巢目标；其他飞行生物无目标时缓慢盘旋。
 				if m.Kind == mobBee && s.tickBee(mobWorld, m) {
 					attemptedMove = true
-					moved = true
-					break
-				}
-				// Allay 有掉落物目标时向它飞行（位置经本函数末尾的移动同步
-				// 广播给客户端）；没有目标时保持原来的缓慢盘旋，不与之打架。
-				if m.Kind == mobAllay && s.tickAllayChase(m, &allayPickups, &allayEquipmentPackets) {
 					moved = true
 					break
 				}
