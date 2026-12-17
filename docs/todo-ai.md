@@ -389,32 +389,45 @@
 
 #### 4.2.2 水域/两栖与特殊交互
 
-- [~] `mobAxolotl`（Brain 已迁移：PR #10；装死/水陆移动/水桶交互已有，攻击水生敌对生物仍待）
-  - [x] 装死 200 tick、水中/陆上移动、攻击水生敌对生物、
+- [x] `mobAxolotl`（Brain 已迁移：PR #10、#21；`ai_brain_aquatic.go`）
+  - [x] PLAY_DEAD 装死 200 tick、IDLE 水中/陆上移动、HUNT 8 格索敌并攻击
+        `axolotl_always_hostiles` / `axolotl_hunt_targets`、
         对玩家持水桶交互。
-- [x] `mobFrog` / `mobTadpole`（Brain 已迁移：PR #8）
+- [x] `mobFrog` / `mobTadpole`（Brain 已迁移：PR #8；`ai_frog_brain.go`）
   - [x] 舌头捕食（10 格、6 tick 捕获、100 tick 冷却、酷似青蛙食物标签）、
         蝌蚪成长、青蛙变体与蛙明灯。
-- [ ] `mobAllay`
-  - [ ] 取物/投递/复制/跳舞/喜欢玩家记忆；保持现有三维飞行避障。
-- [~] `mobDolphin`（Brain 已迁移：PR #10；引路/换气/海豚优雅已有）
-  - [x] 引路、换气、海豚优雅效果。
-- [~] `mobSquid` / `mobGlowSquid`（Brain 已迁移：PR #10；喷墨细节仍待）
-  - [ ] 喷墨、深海发光、方向游动。
-- [ ] `mobGuardian` / `mobElderGuardian`
-  - [ ] 光束攻击、远古守卫者挖掘疲劳、尖刺反弹（如已有）。
-- [ ] `mobShulker`
-  - [ ] 开壳/闭壳、潜影贝弹射物、受击传送/失支撑传送。
+- [x] `mobAllay`（Brain 已迁移：PR #13；`ai_brain_allay.go`）
+  - [x] WORK 取物/投递、PLAY/IDLE 跳舞与盘旋、复制/喜欢玩家记忆；
+        保持现有三维飞行避障与装备同步。
+- [~] `mobDolphin`（Brain 已迁移：PR #10；`ai_brain_aquatic.go`）
+  - [x] 海豚的恩惠效果（`dolphin.go`，周期性刷新附近水中玩家）。
+  - [ ] 水面换气与玩家附近引路的完整原版行为尚未实现（当前仅保留水生游动
+        IDLE 与恩惠）。
+- [x] `mobSquid` / `mobGlowSquid`（Brain 已迁移：PR #10、#21）
+  - [x] 受击喷墨（普通鱿鱼 `squid_ink` / `squid.squirt`，发光鱿鱼
+        `glow_squid_ink` / `glow_squid.squirt`）、方向游动；
+        深海发光由客户端实体渲染自身发光（无需服务端状态）。
+- [x] `mobGuardian` / `mobElderGuardian`（Brain 已迁移：PR #14、#15；
+      `ai_brain_guardian.go`）
+  - [x] 光束攻击（4/8 伤害）、远古守卫者挖掘疲劳；FIGHT/IDLE 与 followRange。
+  - [ ] 尖刺反弹未实现（原任务标注“如已有”，当前无该逻辑）。
+- [x] `mobShulker`（Brain 已迁移：PR #16；`ai_brain_shulker.go`）
+  - [x] 开壳/闭壳 `DATA_PEEK_ID`（0–100）元数据同步、潜影贝弹射物、
+        FIGHT/IDLE、受击传送/失支撑传送。
 
 #### 4.2.3 Boss 级实体
 
-- [ ] `mobWither`
-  - [ ] 阶段减伤、凋灵头颅齐射、半血召唤、破坏方块、Boss 血条。
-- [ ] `mobEnderDragon`（当前独立 `dragonEntity`，不一定要塞进 mobKind）
-  - [ ] 完整路径点 AI：盘旋/俯冲/栖息/龙息/水晶治疗；
-        若接入 Brain，先设计独立适配器，不要强塞 `mob` 结构。
-- [ ] `mobElderGuardian` / `mobWarden` 等 Boss 血条/音乐/事件保持独立
-      pending 通道。
+- [x] `mobWither`（Brain 已迁移：PR #18、#19；`ai_brain_wither.go`）
+  - [x] 阶段减伤、凋灵头颅齐射（阶段冷却 60/30/20）、半血召唤 3 只凋灵骷髅、
+        每 20 tick 破坏周围低抗性方块、Boss 血条。
+- [x] `mobEnderDragon`（独立 `dragonEntity`，不塞进 mobKind；PR #20）
+  - [x] 独立 Brain 适配器 `ai_brain_dragon.go`：ORBIT 12 个环形路径点盘旋、
+        DIVE 俯冲、PERCH 栖息/龙息、TAKEOFF 起飞；
+        水晶治疗、龙火球/龙息云与 Boss 血条保持独立逻辑。
+- [x] `mobElderGuardian` / `mobWarden` 等 Boss 血条/音乐/事件保持独立
+      pending 通道（Wither/末影龙已有 `bossBarSnapshot`；守卫者光束走
+      `aiQueues.sonicBooms`；凋灵破坏方块走 `aiQueues.witherBreaks`；
+      未给无 Boss 血条的原版生物强加血条）。
 
 ### 4.3 Brain 迁移验证
 
@@ -629,3 +642,16 @@
 - 迁移 `mobAxolotl`、`mobSquid`、`mobGlowSquid`、`mobDolphin` 到
   `ai_brain_aquatic.go`；Axolotl PLAY_DEAD/IDLE，其余 IDLE 水生游动/panic。
 - 测试：`f53_ai_phase4_aquatic_test.go`。
+
+### 2026-12-17：Phase 4.2.2 / 4.2.3 迁移
+
+- fork PR：#13 Allay、#14/#15 Guardian/ElderGuardian、#16 Shulker、
+  #17 CI 触发优化、#18/#19 Wither、#20 EnderDragon 适配器、
+  #21 Axolotl 狩猎/发光鱿鱼喷墨。
+- 新增：`ai_brain_allay.go`、`ai_brain_guardian.go`、`ai_brain_shulker.go`、
+  `ai_brain_wither.go`、`ai_brain_dragon.go`；扩展 `ai_brain_aquatic.go`。
+- 测试：`f54`–`f59`；定向测试、`go vet ./...`、`test-groups.py --verify`
+  通过（4.2.1 由协作者负责，未触碰）。
+- CI：`ci.yml` 仅 main push 与 PR 触发，避免分支 push 与 PR 双跑；CI/Mirror
+  增加 concurrency cancel-in-progress，防止连续提交堆积。
+- 已知未完成：Dolphin 水面换气/引路完整行为、Guardian 尖刺反弹。
