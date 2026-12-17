@@ -16,6 +16,13 @@
 - 测试：`f54`–`f59`；已知未完成：Dolphin 水面换气/引路、Guardian 尖刺反弹。
 - CI 触发优化：仅 main push 与 PR 触发，并启用 concurrency 取消旧运行。
 
+## 2026-12-17 Phase 6.1：鱼群与河豚 Brain 迁移
+
+- Cod/Salmon/TropicalFish 迁移到 Brain IDLE，复用三维游动与受击 panic，
+  新增离水窒息；Pufferfish 迁移到 PANIC/IDLE，补齐 DATA_PUFF_STATE 状态机、
+  中毒队列与接触伤害。
+- trace 新增 `fish_idle`、`fish_panic`、`puffer_inflate`；新增 f60 测试。
+
 ## 2026-12-17 Phase 2.3：僵尸家族 Goal/Selector 迁移
 
 - 仅迁移 `zombieFamily`：`mobZombie`、`mobHusk`、`mobDrowned`、
