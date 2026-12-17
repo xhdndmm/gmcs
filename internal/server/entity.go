@@ -4093,7 +4093,7 @@ func (s *Server) tickMobs(players []*session) {
 		// 驯服狼保护主人：主人最近被生物攻击时优先攻击该生物；否则
 		// 攻击主人附近 10 格内的敌对生物（原版 OwnerHurtByTargetGoal +
 		// DefendOwnerGoal 的简化）。狼仍不会主动攻击玩家。
-		if m.Kind == mobWolf && m.Tamed && ownerPlayer != nil {
+		if mobAISpecs[m.Kind].tick == nil && m.Kind == mobWolf && m.Tamed && ownerPlayer != nil {
 			if handled, moved := s.tickWolfDefense(mobWorld, m, ownerPlayer, stats, &envs); handled {
 				if moved {
 					appendMobMove(m, mobWorld, &moves, &insides, &heads)

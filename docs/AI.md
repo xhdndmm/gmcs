@@ -43,6 +43,13 @@
 - 未被 Phase 3.2 覆盖的驯服/中立/防御型家族（猫/狼/豹猫/鹦鹉/熊猫/山羊/
   羊驼/蜜蜂/傀儡/末影人等）仍走 legacy；详见 `docs/AI_ARCH.md`。
 
+## 2026-12-17 Phase 3.3b：中立陆生（熊猫/北极熊/山羊/狼）
+
+- 新增 `ai_neutral.go`：`goalNeutralTarget` + 通用 `neutralMeleeStep`，
+  `goalNeutralMeleeCore`（熊猫/北极熊）、`goalGoatCore`（保留冲撞事件与音效）、
+  `goalWolfCore`（保留主人保护与驯服跟随）。
+- 新增 `TestNeutralMobAITrace` 5 个场景，迁移前后 golden 一致。
+
 ## 2026-12-17 Phase 3.3a：猫 / 豹猫 / 鹦鹉
 
 - 新增 `goalCatCore`（已驯服跟随主人 + 共享 passive 行为）、

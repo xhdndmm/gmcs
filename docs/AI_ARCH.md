@@ -318,7 +318,21 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 - [x] `goalParrotCore`：已驯服跟随主人，之后保留飞行分支的 `Yaw += 2` 与尾部。
 - [x] trace：新增 `cat_follow`、`ocelot_avoid`、`parrot_tame`；与迁移前
   legacy golden 逐 tick 一致。
-- [ ] 未迁移：狼/熊猫/北极熊/山羊/羊驼/蜜蜂/铁傀儡/雪傀儡/末影人、铜傀儡等。
+- [ ] 未迁移：羊驼/蜜蜂/铁傀儡/雪傀儡/末影人、铜傀儡等。
+
+## Phase 3.3b 已迁移：中立陆生（熊猫/北极熊/山羊/狼）（2026-12-17）
+
+- [x] 新增 `ai_neutral.go`：`goalNeutralTarget` 复刻 legacy 目标覆盖顺序
+  （nearest → retained → attacker → 中立清空/aggressive 熊猫 → 主人保护目标），
+  行为 core 复刻默认近战、无目标游荡与公共尾部。
+- [x] `goalNeutralMeleeCore` 覆盖 `mobPanda`、`mobPolarBear`；
+  `goalGoatCore` 保留山羊冲撞 `goatRamStep`/`goatRamEvent`/`goatRamSound` 与
+  无目标时结束冲撞；`goalWolfCore` 保留主人保护 `tickWolfDefense`（命中时
+  按 legacy `continue` 只排队移动/递减 HurtCooldown）与已驯服跟随主人。
+- [x] 迁移后跳过 pre-hook 狼防御分支（`mobAISpecs[m.Kind].tick == nil` 守卫）。
+- [x] trace：新增 `TestNeutralMobAITrace`（panda_aggressive / polar_bear_angry /
+  goat_ram / wolf_angry / wolf_tamed），迁移前后 golden 一致。
+- [ ] 未迁移：羊驼/蜜蜂/铁傀儡/雪傀儡/末影人、铜傀儡等。
 
 ## Phase 4：Brain / Activity 生物（2026-12-17）
 
