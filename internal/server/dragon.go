@@ -73,6 +73,8 @@ type dragonEntity struct {
 	// Server.entityMu 保护，且随龙的生命周期存在。
 	Fireballs    []*dragonFireballTrack
 	BreathClouds []*dragonBreathCloud
+	// Brain 是独立于 mob 结构的末影龙 Brain 适配器状态（活动与路径点）。
+	Brain dragonBrainState
 }
 
 const (
@@ -136,6 +138,7 @@ func (s *Server) tickDragon(players []*session) {
 			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: world.DimensionEnd,
 			X: 0, Y: dragonOrbitBaseY, Z: 0, Health: dragonMaxHealth,
 			PerchY: dragonPerchY(s.worldFor(world.DimensionEnd)),
+			Brain:  dragonBrainState{Activity: dragonActivityOrbit},
 		}
 		s.dragon = dragon
 		s.spawnDragonCrystalsLocked()
@@ -157,6 +160,7 @@ func (s *Server) tickDragon(players []*session) {
 	var fireballX, fireballY, fireballZ float64
 	var divePlayer *session
 	if dragon.PerchTicks > 0 {
+		dragon.setBrainActivity(dragonActivityPerch)
 		dragon.PerchTicks--
 		dragon.X, dragon.Y, dragon.Z = 0, dragonPerchAltitude(dragon), 0
 		dragon.Yaw = 0
@@ -170,10 +174,12 @@ func (s *Server) tickDragon(players []*session) {
 			dragon.TakeoffTicks = dragonTakeoffTicks
 			dragon.BreathTicks = 0
 			dragon.OrbitTicks = 0
+			dragon.setBrainActivity(dragonActivityTakeoff)
 		}
 	} else if dragon.TakeoffTicks > 0 {
 		// 起飞：从栖息高度线性爬升到环绕基准高度，期间不喷吐龙息、
 		// 不俯冲、不发射火球（原版 DragonPhase.TAKEOFF）。
+		dragon.setBrainActivity(dragonActivityTakeoff)
 		dragon.TakeoffTicks--
 		perchY := dragonPerchAltitude(dragon)
 		progress := float64(dragonTakeoffTicks-dragon.TakeoffTicks) / float64(dragonTakeoffTicks)
@@ -182,9 +188,11 @@ func (s *Server) tickDragon(players []*session) {
 		dragon.Yaw = 0
 		if dragon.TakeoffTicks == 0 {
 			dragon.OrbitTicks = 0
+			dragon.setBrainActivity(dragonActivityOrbit)
 		}
 	} else if dragon.DiveTicks > 0 {
 		// 俯冲：直线逼近目标玩家，接近后造成一次撞击伤害，再回到环绕。
+		dragon.setBrainActivity(dragonActivityDive)
 		dragon.DiveTicks--
 		dx, dy, dz := dragon.DiveX-dragon.X, dragon.DiveY-dragon.Y, dragon.DiveZ-dragon.Z
 		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
@@ -201,24 +209,25 @@ func (s *Server) tickDragon(players []*session) {
 			dragon.DiveTicks = 0
 			dragon.DiveCooldown = 200
 			dragon.OrbitTicks = 0
+			dragon.setBrainActivity(dragonActivityOrbit)
 		} else if dragon.DiveTicks == 0 {
 			dragon.DiveCooldown = 200
 			dragon.OrbitTicks = 0
+			dragon.setBrainActivity(dragonActivityOrbit)
 		}
 	} else {
+		dragon.setBrainActivity(dragonActivityOrbit)
 		dragon.OrbitTicks++
 		if dragon.OrbitTicks >= dragonPerchInterval {
 			dragon.PerchTicks = dragonPerchTicks
 			dragon.BreathTicks = 0
 			dragon.X, dragon.Y, dragon.Z = 0, dragonPerchAltitude(dragon), 0
 			dragon.Yaw = 0
+			dragon.setBrainActivity(dragonActivityPerch)
 		} else {
-			// 半径 40 的水平环绕；速度约为原版巡航速度的近似值。
-			dragon.Angle += 0.012
-			dragon.X = math.Cos(dragon.Angle) * 40
-			dragon.Z = math.Sin(dragon.Angle) * 40
-			dragon.Y = dragonOrbitBaseY + math.Sin(dragon.Angle*2)*4
-			dragon.Yaw = float32(math.Atan2(-math.Sin(dragon.Angle), math.Cos(dragon.Angle))*180/math.Pi) + 90
+			// 沿固定环形路径点循环盘旋（原版路径点 AI 的独立适配器版本）：
+			// 朝当前路径点移动，到达后切换到下一个路径点；Y 随路径点高度变化。
+			dragon.advanceOrbitWaypoint()
 			if dragon.DiveCooldown > 0 {
 				dragon.DiveCooldown--
 			}
@@ -234,6 +243,7 @@ func (s *Server) tickDragon(players []*session) {
 					dragon.DivePlayer = player
 					dragon.DiveX, dragon.DiveY, dragon.DiveZ = px, py, pz
 					dragon.DiveTicks = 45
+					dragon.setBrainActivity(dragonActivityDive)
 					break
 				}
 			}
