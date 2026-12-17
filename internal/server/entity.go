@@ -4125,19 +4125,21 @@ func (s *Server) tickMobs(players []*session) {
 		// 已经完成；Goal 生物在这里接管 AI，并跳过 legacy 目标选择/行为。
 		if spec := mobAISpecs[m.Kind]; spec.tick != nil {
 			ctx := s.resetAIContext(m, mobWorld, targets, stats)
+			ctx.players = players
 			ctx.fluidMoved = fluidMoved
 			ctx.q = aiQueues{
 				attacks: attacks, arrows: arrows, potions: potions,
 				summons: summons, fangs: fangs, priming: priming,
 				explosions: explosions, moves: moves, heads: heads,
 				insides: insides, envs: envs, removals: removals,
-				ageUps: ageUps, froglightDrops: froglightDrops,
+				ageUps: ageUps, froglightDrops: froglightDrops, snifferDigs: snifferDigs,
 				doorBreakPackets: doorBreakPackets, zombieDoorBreaks: zombieDoorBreaks,
 				allayPickups: allayPickups, allayEquipmentPacket: allayEquipmentPackets,
-				sonicBooms:   sonicBooms,
-				shulkerShots: shulkerShots,
-				witherBreaks: witherBreaks,
-				pufferPoison: pufferPoisonTargets,
+				sonicBooms:           sonicBooms,
+				shulkerShots:         shulkerShots,
+				witherBreaks:         witherBreaks,
+				pufferPoison:         pufferPoisonTargets,
+				endermanCarryChanges: endermanCarryChanges, endermanBlockPlaces: endermanBlockPlaces,
 			}
 			spec.tick(ctx)
 			attacks, arrows, potions = ctx.q.attacks, ctx.q.arrows, ctx.q.potions
@@ -4148,6 +4150,7 @@ func (s *Server) tickMobs(players []*session) {
 			removals = ctx.q.removals
 			ageUps = ctx.q.ageUps
 			froglightDrops = ctx.q.froglightDrops
+			snifferDigs = ctx.q.snifferDigs
 			doorBreakPackets = ctx.q.doorBreakPackets
 			zombieDoorBreaks = ctx.q.zombieDoorBreaks
 			allayPickups = ctx.q.allayPickups
@@ -4156,6 +4159,8 @@ func (s *Server) tickMobs(players []*session) {
 			shulkerShots = ctx.q.shulkerShots
 			witherBreaks = ctx.q.witherBreaks
 			pufferPoisonTargets = ctx.q.pufferPoison
+			endermanCarryChanges = ctx.q.endermanCarryChanges
+			endermanBlockPlaces = ctx.q.endermanBlockPlaces
 			continue
 		}
 		// 被动生物只游荡；猪灵未被激怒时保持中立；末影人未被激怒

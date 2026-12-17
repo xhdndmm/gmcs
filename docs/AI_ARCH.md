@@ -249,6 +249,66 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   zombie/skeleton/creeper/spider 场景与新增 creeper_swell/spider_climb）。
 - [ ] 完整 `go test ./internal/server -count=1` 由 CI 分片执行确认。
 
+## Phase 3.1 已迁移：通用被动陆生动物（2026-12-17）
+
+本 PR 迁移没有额外行为分支的被动陆生种类：
+
+`mobCow`、`mobPig`、`mobSheep`、`mobChicken`、`mobMooshroom`、`mobHorse`、
+`mobDonkey`、`mobMule`、`mobSkeletonHorse`、`mobZombieHorse`、`mobCamel`、
+`mobStrider`、`mobRabbit`。
+
+- [x] 新增 `internal/server/ai_passive.go`：`goalPassiveCore` 复刻 legacy
+  `stats.passive` 分支与公共尾部：
+  - `PanicTicks > 0` → `fleeMob` / `mobPanicSpeed`；
+  - 幼年跟随 8 格内成年同类；否则 `WanderTicks` + `WanderX/Z` 随机游荡；
+  - `m.Sitting` / 兔子跳跃 / 熊猫坐下/仰卧 / 女巫饮用速度分支保持；
+  - 兔子 `tickRabbitHop`、炽足兽 `StriderCold` 速度倍率；
+  - 卡住侧移、`HurtCooldown`/`AttackCooldown`、`tickMobLook` 与位置/朝向
+    同步顺序不变。
+- [x] **RNG 顺序**：legacy 尾部对所有生物都会调用
+  `tickEndermanLeaveBlockLocked`，该函数在 kind 判断前先消耗一次
+  `nextRandom()`；`goalPassiveCore` 保留 teleport/carry/leave 三个尾部调用，
+  否则从迁移首 tick 起全局 RNG 序列就会错位。`cow_wander` golden 覆盖此点。
+- [x] **繁殖仍为共享前置逻辑**：`LoveTicks`/`BreedCooldown`/`findBreedPartner`
+  /生崽排队在 tickMobs 的 Goal 挂接点之前执行，迁移后仍先于 `goalPassiveCore`
+  运行；`cow_breed` trace 验证产仔与状态与 legacy 一致。把繁殖改成 Goal 会
+  同时影响 Phase 2 僵尸等所有 ageable 生物，留作独立跨切面改造。
+- [x] 测试：`TestPhase3PassiveFamilyGoalRegistered`、
+  `TestPhase3PassiveTargetNameCleared`、`TestPassiveMobAITrace`（cow_wander /
+  cow_panic / cow_follow / cow_breed / rabbit_hop / strider_cold），以及
+  `BenchmarkPassiveMobAITick`。
+- [ ] 未迁移：驯服/中立/防御型（猫/豹猫/狼/鹦鹉/熊猫/北极熊/山羊/羊驼/
+  蜜蜂/铁傀儡/雪傀儡/末影人）、铜傀儡、1.21.11 新生物后续批次。
+
+## Phase 3.2 已迁移：被动特殊状态 / 水生 / 飞行（2026-12-17）
+
+- [x] 公共尾部抽成 `passiveTail`：末影人 teleport/carry/leave（保持 leave 在
+  kind 判断前的 RNG 消费）、兔子跳跃、卡住侧移、冷却、look 与同步。所有
+  Phase 3 Goal 共用，避免每个 kind 重写尾部导致 RNG 顺序漂移。
+- [x] 被动陆生补充：`mobWanderingTrader`、`mobTraderLlama` 复用
+  `goalPassiveCore`。
+- [x] 被动特殊状态：
+  - `goalFoxCore`：`FoxSleeping` 时停止游荡（先于 panic 判断，匹配 legacy
+    switch 顺序）；
+  - `goalSnifferCore`：调用 `tickSniffer`，新增 `aiQueues.snifferDigs` 并在
+    hook 回写；嗅探/挖掘期间原地不动；
+  - `goalArmadilloCore`：非 idle 状态停止游荡/逃跑并递减 PanicTicks（状态机
+    仍由 pre-AI `tickArmadillo` 驱动）；
+  - `goalVillagerCore`：`PanicTicks==0` 时先跑 `tickVillagerSchedule`，未处理
+    再回退 panic/游荡；`attemptedMove` 语义与 legacy 一致。
+- [x] 水生被动：`goalAquaticCore` 覆盖 `mobTurtle`，保留 `swimMob` + panic 加速与尾部。
+  `mobCod`、`mobSalmon`、`mobTropicalFish`、`mobPufferfish` 保留 Phase 6.1
+  Brain/Activity（`ai_brain_fish.go`），不重复注册 Goal。
+- [x] 飞行被动：`goalBatCore`（`tickBat` 移动/元数据包/休息与清醒盘旋）、
+  `goalFlyingHover`（`mobHappyGhast` 的 `Yaw += 2` 与尾部）。
+- [x] 轨迹：`TestPassiveMobAITrace` 扩展到 16 个场景（新增 fox_sleep /
+  wandering_trader / trader_llama / turtle_swim / cod_water / bat_wake /
+  happy_ghast / sniffer / armadillo / villager）；其中 `cod_water` 现由
+  Phase 6.1 Brain 鱼群驱动，golden 随合并后的 Brain 实现更新，其余 15 个
+  passive 场景与迁移前逐 tick 哈希一致。
+- [ ] 仍未迁移：驯服/中立/防御型（猫/豹猫/狼/鹦鹉/熊猫/北极熊/山羊/羊驼/
+  蜜蜂/铁傀儡/雪傀儡/末影人）、铜傀儡、1.21.11 新生物后续批次。
+
 ## Phase 4：Brain / Activity 生物（2026-12-17）
 
 ### 4.1 Brain 接口落地

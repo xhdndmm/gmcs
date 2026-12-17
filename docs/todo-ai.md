@@ -266,15 +266,19 @@
 
 覆盖：
 
-- [ ] `mobCow`、`mobPig`、`mobSheep`、`mobChicken`、`mobRabbit`、`mobMooshroom`
-- [ ] `mobHorse`、`mobDonkey`、`mobMule`、`mobCamel`、`mobSkeletonHorse`、
+- [x] `mobCow`、`mobPig`、`mobSheep`、`mobChicken`、`mobRabbit`、`mobMooshroom`
+- [x] `mobHorse`、`mobDonkey`、`mobMule`、`mobCamel`、`mobSkeletonHorse`、
       `mobZombieHorse`、`mobStrider`
 - [ ] `mobGoat`（保留 `goatRamStep` 冲刺/冷却/强击退与贴身近战）
-- [ ] `mobSniffer`、`mobArmadillo`（保留嗅探挖掘、犰狳蜷缩/窥视/展开状态机）
-- [ ] `mobTurtle`（产卵/沙滩寻路）
-- [ ] `mobWanderingTrader`（夜晚隐身药水、白天牛奶、躲避敌对生物）
-- [ ] `mobVillager`（工作/休息日程、恐慌、交易交互）
-- [ ] `mobTraderLlama`（商队牵引 + 箱子/地毯交互不变）
+- [x] `mobSniffer`、`mobArmadillo`（保留嗅探挖掘、犰狳蜷缩/窥视/展开状态机）
+- [x] `mobTurtle`（产卵/沙滩寻路）
+- [x] `mobWanderingTrader`（夜晚隐身药水、白天牛奶、躲避敌对生物）
+- [x] `mobVillager`（工作/休息日程、恐慌、交易交互）
+- [x] `mobTraderLlama`（商队牵引 + 箱子/地毯交互不变）
+- [x] Phase 3.2 补充：`mobFox`、`mobBat`、`mobHappyGhast`（`ai_passive.go` 的
+      `goalFoxCore`/`goalBatCore`/`goalFlyingHover`）；`mobCod`、`mobSalmon`、
+      `mobTropicalFish`、`mobPufferfish` 保留 Phase 6.1 Brain
+      （`ai_brain_fish.go`，不与 Goal 重复注册）
 
 每个动物按需组合 Goal，不要为每个 kind 复制一套：
 

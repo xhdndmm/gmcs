@@ -28,6 +28,8 @@ type aiQueues struct {
 	// Phase 4：Brain Frog/Tadpole 需要的通用包队列与蛙明灯队列。
 	ageUps         []pendingPacket
 	froglightDrops []pendingFroglight
+	// Phase 3.2：嗅探兽挖掘掉落队列。
+	snifferDigs []pendingSnifferDig
 
 	// Phase 2.3：僵尸家族破门需要 legacy 的进度包与移除队列。
 	doorBreakPackets []pendingPacket
@@ -45,6 +47,10 @@ type aiQueues struct {
 	witherBreaks []pendingWitherBreak
 	// Phase 6.1：河豚中毒目标队列。
 	pufferPoison []*session
+	// Phase 3：legacy 尾部对所有生物都会调用末影人放置/拾取/传送；
+	// 放置函数在 kind 判断前消耗一次 nextRandom，必须在 Goal 中保持同样调用。
+	endermanCarryChanges []pendingEndermanBlockChange
+	endermanBlockPlaces  []pendingEndermanBlockPlace
 }
 
 // aiContext 是一次 mob tick 的 AI 上下文；实例复用 tickScratch.ai，每只生物
@@ -55,6 +61,7 @@ type aiContext struct {
 	w       *world.World
 	stats   mobStats
 	targets []mobTargetPlayer
+	players []*session
 	senses  aiSenses
 	q       aiQueues
 
