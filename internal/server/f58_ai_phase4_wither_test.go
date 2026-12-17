@@ -43,7 +43,7 @@ func TestPhase4WitherBrainFightAndIdle(t *testing.T) {
 	if act != brainActivityFight || cd == 0 {
 		t.Fatalf("Wither FIGHT 状态异常: activity=%v cooldown=%d", act, cd)
 	}
-	player.pose.Store(&playerPose{dim: world.DimensionOverworld, x: px + 35, y: py, z: pz})
+	player.pose.Store(&playerPose{dim: world.DimensionEnd, x: px, y: py, z: pz})
 	instance.tickMobs(instance.playerSnapshot())
 	instance.entityMu.Lock()
 	act = wither.AI.brainActivity
