@@ -77,3 +77,24 @@ func TestDeltaFeatureUsesHorizontalRimOffset(t *testing.T) {
 		t.Fatal("没有生成 delta 内容物")
 	}
 }
+
+// TestNetherMushroomsCanSurviveOnNetherSurface 验证蘑菇在菌岩（mushroom_grow_block
+// 标签）及下界实心表面方块上可存活，修复下界棕色/红色蘑菇大量缺失。
+func TestNetherMushroomsCanSurviveOnNetherSurface(t *testing.T) {
+	chunk := NewGeneratedChunk(0, 0, 0, 128)
+	supports := []string{"minecraft:crimson_nylium", "minecraft:warped_nylium", "minecraft:netherrack", "minecraft:soul_soil", "minecraft:soul_sand"}
+	for i, support := range supports {
+		x, z := 4+i*2, 8
+		chunk.SetBlock(x, 64, z, SurfaceBlock{Name: support})
+		for _, mushroom := range []string{"minecraft:brown_mushroom", "minecraft:red_mushroom"} {
+			if !simpleBlockCanSurvive(chunk, SurfaceBlock{Name: mushroom}, x, 65, z) {
+				t.Fatalf("%s 不能存活于 %s", mushroom, support)
+			}
+		}
+	}
+	// 主世界草方块在光照充足时不满足 mushroom_grow_block 条件，不走下界实心表分支。
+	chunk.SetBlock(4, 64, 10, SurfaceBlock{Name: "minecraft:netherrack"})
+	if simpleBlockCanSurvive(chunk, SurfaceBlock{Name: "minecraft:brown_mushroom"}, 4, 65, 10) != true {
+		t.Fatal("netherrack 应支持蘑菇")
+	}
+}

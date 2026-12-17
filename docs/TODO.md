@@ -450,10 +450,18 @@ vancmp 参数：
 - [x] 结构 start 缓存键加入维度（2026-12-12）：此前不同维度的同名
       `(set, cell)` 会复用彼此的起点，Beardifier 路径没有群系过滤。
       磁盘文件名改为 `<dimension>_<seed>_<set>_<x>_<z>.json`。
-- [ ] 末地区块高度：`noise_settings minecraft:end` 只有 128 高，而
-      `dimension_type the_end` 为 256，末地城 y≥128 的片段仍会被裁掉
-      （实测某起点 179 片段中 65 个片段起点 >127）。需要让 GeneratedChunk
-      按维度高度建块、地形填充仍限制在噪声高度内。
+- [x] 末地区块高度（2026-12-16）：`noise_settings minecraft:end` 只有 128
+      高，而 `dimension_type the_end` 为 256。`GeneratedChunk` 已改为按
+      `dimension_type.height` 建块（下界/末地 256），密度、表面规则、雕刻
+      与基岩顶仍限制在 `noise_settings.height`。回归测试
+      `TestDimensionChunkHeightSeparatesNoiseAndDimensionHeight`；seed 4321
+      末地中央岛 8×8 全 256 高 **0 / 4,194,304**，末地城区域已能写出
+      y≥128 的紫珀块，剩余差异是末地城拼装近似。
+- [x] `random_spread` 的 `spread_type`（2026-12-16）：林地府邸、海底神殿、
+      末地城使用 `triangular`（每轴两次 nextInt 取平均），此前按 linear
+      只消费一次 nextInt，末地城起点整体偏移。回归测试
+      `TestRandomSpreadTriangularOrigin`：seed 4321 cell(-4,4) 官方起点
+      (-77,84)，linear 为 (-79,85)。
 - [x] `start_height` 投影分支的 `+1` 已按官方 `getFirstFreeHeight` 与
       `ground_level_delta=1` 对齐（2026-12-14）；trail_ruins 回归测试已更新。
 - [ ] 结构片段包围盒与跨区块写入顺序对齐

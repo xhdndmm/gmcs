@@ -254,8 +254,9 @@ func TestDrownedThrowsTrident(t *testing.T) {
 	}
 }
 
-// TestTridentBlockHitDropsTrident 验证三叉戟命中方块后掉落三叉戟物品。
-func TestTridentBlockHitDropsTrident(t *testing.T) {
+// TestTridentBlockHitSticksForPickup 验证三叉戟命中方块后插地（原版
+// AbstractArrow.inGround），玩家靠近时拾取进背包而不是生成掉落物。
+func TestTridentBlockHitSticksForPickup(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
 	cfg.SpawnMonsters = false
@@ -269,24 +270,43 @@ func TestTridentBlockHitDropsTrident(t *testing.T) {
 	for dy := 0; dy < 3; dy++ {
 		instance.testWorld().SetBlock(x, y+dy, z, world.AirBlock)
 	}
+	// 投掷者（玩家）离投掷点 20 格：插地三叉戟不会被立即拾取。
+	instance, player := instance, findSession(t, instance, "TridentDrop")
+	player.setPlayerPosition(px, py, pz, 0, 0)
 	instance.spawnProjectile(world.DimensionOverworld, float64(x)+0.5, float64(y)+2, float64(z)+0.5,
-		0, -1, 0, 1, 0, 0, false, 0, instance.tridentTypeID, tridentItemID(), "a trident")
-	var dropped int32
-	for i := 0; i < 40; i++ {
+		0, -1, 0, 1, player.entityID, 0, false, 0, instance.tridentTypeID, tridentItemID(), "a trident")
+	var trident *arrowEntity
+	for i := 0; i < 40 && trident == nil; i++ {
 		instance.tick()
 		instance.entityMu.Lock()
-		for _, e := range instance.items {
-			if e.Stack.ItemID == tridentItemID() {
-				dropped = e.Stack.ItemID
+		for _, e := range instance.arrows {
+			if e.Stuck {
+				trident = e
 			}
 		}
 		instance.entityMu.Unlock()
-		if dropped != 0 {
+	}
+	if trident == nil {
+		t.Fatal("trident did not stick after hitting a block")
+	}
+	// 玩家走到插地点：原版 playerTouch 拾取进背包并移除实体。
+	player.setPlayerPosition(trident.X, trident.Y-1.0, trident.Z, 0, 0)
+	instance.tick()
+	instance.entityMu.Lock()
+	count := len(instance.arrows)
+	instance.entityMu.Unlock()
+	if count != 0 {
+		t.Fatalf("拾取后三叉戟实体应移除，当前 %d 支", count)
+	}
+	inventoryHasTrident := false
+	for i := 0; i < item.InventorySlots; i++ {
+		if player.inventory.Get(i).ItemID == tridentItemID() {
+			inventoryHasTrident = true
 			break
 		}
 	}
-	if dropped == 0 {
-		t.Fatal("trident was not dropped after hitting a block")
+	if !inventoryHasTrident {
+		t.Fatal("拾取后物品栏没有三叉戟")
 	}
 }
 

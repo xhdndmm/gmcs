@@ -24,8 +24,12 @@ type GeneratedChunk struct {
 	MinY   int
 	Height int
 
-	blocks        []uint16
-	heights       [256]int
+	blocks  []uint16
+	heights [256]int
+	// baseHeights 是 NOISE 阶段（密度+含水层+Beardifier，尚未应用地表规则/
+	// 雕刻器）的 WORLD_SURFACE_WG 高度快照；terrain_matching 结构模板用它在
+	// 放置时投影到地形。
+	baseHeights   [256]int
 	oceanHeights  [256]int
 	blockEntities map[[3]int]GeneratedBlockEntity
 	entities      []GeneratedEntity
@@ -71,6 +75,7 @@ func (c *GeneratedChunk) cloneTerrain() *GeneratedChunk {
 		Height:       c.Height,
 		blocks:       append([]uint16(nil), c.blocks...),
 		heights:      c.heights,
+		baseHeights:  c.baseHeights,
 		oceanHeights: c.oceanHeights,
 		bearded:      c.bearded,
 	}
@@ -106,6 +111,7 @@ func NewGeneratedChunk(chunkX, chunkZ, minY, height int) *GeneratedChunk {
 	}
 	for i := range chunk.heights {
 		chunk.heights[i] = minY - 1
+		chunk.baseHeights[i] = minY - 1
 		chunk.oceanHeights[i] = minY - 1
 	}
 	return chunk
@@ -408,7 +414,15 @@ func (r *Router) materializeCachedBase(chunkX, chunkZ int) *GeneratedChunk {
 // Beardifier 偏移。结构运行时在算出结构片段后调用它重新生成一次基础地形。
 func (r *Router) generateBaseChunkWithBeard(chunkX, chunkZ int, beard *Beardifier) (*GeneratedChunk, *BiomeSource, error) {
 	setting := r.setting
-	chunk := NewGeneratedChunk(chunkX, chunkZ, setting.MinY, setting.Height)
+	// 区块按 dimension_type.height 建块（下界/末地 256），但下面的密度、
+	// 表面规则、雕刻与基岩顶仍只处理 noise_settings.height（0..127）。
+	// 末地城等结构可以写到 y>=128，若按噪声高度建块会被 SetBlock 静默裁掉。
+	chunkHeight := r.chunkHeight
+	if chunkHeight <= 0 {
+		// 手工构造的 Router（测试/命令调试）没有维度高度，回退到噪声高度。
+		chunkHeight = setting.Height
+	}
+	chunk := NewGeneratedChunk(chunkX, chunkZ, setting.MinY, chunkHeight)
 	// 记录 Beardifier 是否参与密度阶段：带 Beardifier 的地形只属于这个
 	// 区块，不能当作 plain 基础地形快照复用。
 	chunk.bearded = beard != nil
@@ -453,6 +467,8 @@ func (r *Router) generateBaseChunkWithBeard(chunkX, chunkZ int, beard *Beardifie
 		}
 	}
 
+	// 保留 NOISE 阶段的高度图（含水层流体，尚未应用地表规则/雕刻器）。
+	chunk.baseHeights = chunk.heights
 	biomes, err := r.Biomes()
 	if err != nil {
 		return nil, nil, err
@@ -518,8 +534,18 @@ func (r *Router) generateChunkInternal(chunkX, chunkZ int, withStructures bool) 
 		}
 	}
 	beardApplied := false
-	if withStructures && r.beardEnabled && !prepared {
+	if withStructures && r.beardEnabled {
 		if beard := r.BeardifierForChunk(chunk, biomes); beard != nil {
+			if prepared {
+				// 邻域地物缓存复用会使区块跳过 Beardifier；结构对密度阶段
+				// 的偏移必须在放置结构与最终地物写入前生效，因此退回复用，
+				// 用带 Beardifier 的基础地形重新生成。
+				prepared = false
+				if chunk.blocks != nil {
+					releaseGeneratedBlocks(chunk.blocks, chunk.Height*16*16)
+				}
+				chunk = nil
+			}
 			var err error
 			chunk, biomes, err = r.generateBaseChunkWithBeard(chunkX, chunkZ, beard)
 			if err != nil {
@@ -769,7 +795,7 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 	}
 	cw := mainGrid.cellWidth
 	ch := mainGrid.cellHeight
-	if cw <= 0 || ch <= 0 || 16%cw != 0 || chunk.Height%ch != 0 {
+	if cw <= 0 || ch <= 0 || 16%cw != 0 || r.setting.Height%ch != 0 {
 		return false
 	}
 	var toggleGrid, thickGrid, ridgeAGrid, ridgeBGrid *denseGrid
@@ -794,7 +820,9 @@ func (r *Router) fillBaseChunkCells(chunk *GeneratedChunk, sampler *ChunkSampler
 	minZ := chunk.MinZ
 	cellsX := 16 / cw
 	cellsZ := 16 / cw
-	cellsY := chunk.Height / ch
+	// 密度只覆盖 noise_settings.height；下界/末地区块虽为 256 高，
+	// 128..255 必须保持空气。
+	cellsY := setting.Height / ch
 	rowStride := mainGrid.countZ
 	planeStride := mainGrid.countX * rowStride
 	deltaX := mainGrid.deltaX

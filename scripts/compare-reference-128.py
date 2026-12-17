@@ -63,10 +63,16 @@ def main():
     ap.add_argument("--features", default="true")
     ap.add_argument("--carvers", default="true")
     ap.add_argument("--ore-veins", default="true")
+    ap.add_argument("--dimension", default="overworld", choices=["overworld", "nether", "end"])
     args = ap.parse_args()
     ref = Path(args.ref); out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    region_dir = ref / "world" / "region"
+    if args.dimension == "nether":
+        region_dir = ref / "world" / "DIM-1" / "region"
+    elif args.dimension == "end":
+        region_dir = ref / "world" / "DIM1" / "region"
+    else:
+        region_dir = ref / "world" / "region"
     windows = []
     for cz in range(args.start, args.end, args.window):
         for cx in range(args.start, args.end, args.window):
@@ -81,6 +87,7 @@ def main():
     def run(win):
         x1,z1,x2,z2,mca = win
         cmd = [args.vancmp, "-mca", mca, "-seed", str(args.seed),
+               "-dimension", args.dimension,
                "-limit", "1000000", "-cx-min", str(x1), "-cx-max", str(x2),
                "-cz-min", str(z1), "-cz-max", str(z2),
                "-structures="+args.structures, "-features="+args.features,

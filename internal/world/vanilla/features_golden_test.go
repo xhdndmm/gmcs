@@ -147,9 +147,9 @@ func prepareFeatureFamilyChunk(t *testing.T, r *Router, family string) (*Generat
 				chunk.SetBlock(x, 79, z, netherrack)
 			}
 		}
-		if family == "minecraft:basalt_pillar" {
-			// 绊线钩/菌类类地物需要从空气柱底部向上寻找天花板。
-			origin.y = 65
+		if family == "minecraft:basalt_pillar" || family == "minecraft:glowstone_blob" || family == "minecraft:weeping_vines" {
+			// 玄武岩柱、萤石团和垂泪藤都依赖上方天花板支撑并向下生长。
+			origin.y = 78
 		}
 		if family == "minecraft:spring_feature" {
 			// 封闭岩浆泉要求五个相邻面都是有效岩石、且没有空洞。
@@ -317,7 +317,15 @@ func runFeatureFamilyGolden(t *testing.T, r *Router, entry featureFamilyCase) fe
 		writes := make([]featureWrite, 0, 128)
 		candidate.capture = &writes
 		world := r.newFeatureWorld(candidate)
-		random := newLegacyRandom(int64(0x5EED0000+len(entry.family)) + int64(attempt))
+		seedBase := int64(0x5EED0000 + len(entry.family))
+		if entry.family == "minecraft:scattered_ore" {
+			// scattered_ore 的首个随机数是 nextInt(size+1)，相邻种子高位相同会
+			// 连续抽到 0；用黄金比例步长扩展尝试种子，覆盖非零写入分支。
+			seedBase += int64(attempt) * 0x9E3779B9
+		} else {
+			seedBase += int64(attempt)
+		}
+		random := newLegacyRandom(seedBase)
 		r.placePlacedFeatureAt(candidate, world, random, entry.placed, position)
 		clear(captured)
 		for _, write := range writes {

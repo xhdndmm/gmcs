@@ -412,6 +412,8 @@ func main() {
 			official := region[pos]
 			sampler := router.NewChunkSampler(pos.x, pos.z)
 			badChunk := 0
+			// 密度只在 noise_settings.height 内有定义；下界/末地区块虽然
+			// 是 256 高，密度探针仍只应覆盖 0..127。
 			for y := setting.MinY; y < setting.MinY+setting.Height; y++ {
 				for z := 0; z < 16; z++ {
 					for x := 0; x < 16; x++ {
@@ -619,10 +621,10 @@ func main() {
 		}
 		if *dumpBlock != "" {
 			printed := 0
-			for y := setting.MinY; y < setting.MinY+setting.Height && printed < 10; y++ {
+			for y := officialMinY; y < officialMinY+officialHeight && printed < 10; y++ {
 				for z := 0; z < 16 && printed < 10; z++ {
 					for x := 0; x < 16 && printed < 10; x++ {
-						index := ((y - setting.MinY) * 256) + (z * 16) + x
+						index := ((y - officialMinY) * 256) + (z * 16) + x
 						if index < len(official) && official[index] == *dumpBlock {
 							fmt.Printf("官方 %s (%d,%d,%d)\n", *dumpBlock, pos.x*16+x, y, pos.z*16+z)
 							printed++
@@ -631,7 +633,7 @@ func main() {
 				}
 			}
 			printed = 0
-			for y := setting.MinY; y < setting.MinY+setting.Height && printed < 10; y++ {
+			for y := officialMinY; y < officialMinY+officialHeight && printed < 10; y++ {
 				for z := 0; z < 16 && printed < 10; z++ {
 					for x := 0; x < 16 && printed < 10; x++ {
 						if chunk.BlockAt(pos.x*16+x, y, pos.z*16+z).Name == *dumpBlock {
@@ -643,10 +645,10 @@ func main() {
 			}
 		}
 		if blockFile != nil && len(onlyBlocks) != 0 {
-			for y := setting.MinY; y < setting.MinY+setting.Height; y++ {
+			for y := officialMinY; y < officialMinY+officialHeight; y++ {
 				for z := 0; z < 16; z++ {
 					for x := 0; x < 16; x++ {
-						index := ((y - setting.MinY) * 256) + (z * 16) + x
+						index := ((y - officialMinY) * 256) + (z * 16) + x
 						if index < len(official) {
 							if _, ok := onlyBlocks[official[index]]; ok {
 								fmt.Fprintf(blockFile, "official %d %d %d %s\n", pos.x*16+x, y, pos.z*16+z, official[index])
@@ -663,10 +665,10 @@ func main() {
 		examples := 0
 		perName := map[string]int{}
 		perY := map[int]int{}
-		for y := setting.MinY; y < setting.MinY+setting.Height; y++ {
+		for y := officialMinY; y < officialMinY+officialHeight; y++ {
 			for z := 0; z < 16; z++ {
 				for x := 0; x < 16; x++ {
-					index := ((y - setting.MinY) * 256) + (z * 16) + x
+					index := ((y - officialMinY) * 256) + (z * 16) + x
 					if index < 0 || index >= len(official) {
 						continue
 					}
@@ -717,9 +719,9 @@ func main() {
 			}
 		}
 		totalMismatch += mismatches
-		fmt.Printf("chunk (%d,%d): 不一致 %d / %d\n", pos.x, pos.z, mismatches, 16*16*setting.Height)
+		fmt.Printf("chunk (%d,%d): 不一致 %d / %d\n", pos.x, pos.z, mismatches, 16*16*officialHeight)
 		if *hist {
-			for y := setting.MinY; y < setting.MinY+setting.Height; y++ {
+			for y := officialMinY; y < officialMinY+officialHeight; y++ {
 				if perY[y] == 0 {
 					continue
 				}

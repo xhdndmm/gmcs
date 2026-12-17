@@ -7,6 +7,8 @@ package server
 import (
 	"math"
 
+	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/world"
 )
 
@@ -114,10 +116,17 @@ func (s *Server) tickPatrols(players []*session) {
 			}
 		}
 		// 队长标记在 Add Entity 包发布前通过 configure 写入，避免生成后
-		// 单独加锁设置时被同一帧的玩家击杀抢先。
+		// 单独加锁设置时被同一帧的玩家击杀抢先。原版队长没有专用元数据
+		// （Raider 索引 16 是 DATA_IS_CELEBRATING），由头部 ominous banner
+		// 装备标识客户端的队长渲染。
 		var configure func(*mob)
 		if i == 0 {
-			configure = func(m *mob) { m.RaidCaptain = true }
+			configure = func(m *mob) {
+				m.RaidCaptain = true
+				if banner, err := item.FromName("minecraft:ominous_banner", 1); err == nil {
+					m.Equipment[protocol.EquipmentHead] = banner
+				}
+			}
 		}
 		m := s.addMobSpawnConfigured(dim, mobPillager, mx, my, mz, 0, false, configure)
 		if m == nil {

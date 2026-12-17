@@ -126,6 +126,9 @@ const (
 	arrowDrag           = 0.99
 	arrowLifetimeTicks  = 200
 	arrowHitRadius      = 0.5
+	// arrowStuckDespawnTicks 是插地箭矢的消失时间（原版 AbstractArrow
+	// tickDespawn：life >= 1200 后 discard，不生成掉落物）。
+	arrowStuckDespawnTicks = 1200
 
 	// playerAttackDamage 是空手基础攻击伤害（原版 attack_damage 属性基础值 1）；
 	// 手持武器时由物品的 attack_damage 修饰符叠加（见 registry.ItemAttackDamage）。
@@ -975,6 +978,9 @@ type mob struct {
 	HeadYaw float32
 
 	Health float32
+	// ArrowCount 是插在生物身上的箭矢数量（原版 LivingEntity.DATA_ARROW_COUNT_ID，
+	// 元数据索引 12）：非穿透箭命中存活/受伤目标时递增，每 20 tick 递减并同步。
+	ArrowCount int32
 	// Dead 为 true 时播放死亡动画，DeadTicks 到达上限后移除。
 	Dead      bool
 	DeadTicks int
@@ -3166,6 +3172,16 @@ func (s *Server) tickMobs(players []*session) {
 		if (m.Kind == mobCat || m.Kind == mobOcelot) && m.TicksLived <= mobFelineDespawnAge {
 			m.TicksLived++
 		}
+		// 生物插箭视觉的计数衰减：与玩家侧 tickPlayerArrowCount 相同的
+		// 20 tick 节拍，递减后同步 DATA_ARROW_COUNT_ID（元数据索引 12）。
+		if m.ArrowCount > 0 && s.worldAge.Load()%20 == 0 {
+			m.ArrowCount--
+			envs = append(envs, mobEnvironment{
+				dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+				packets: [][]byte{protocol.EncodeEntityMetadataVarInt(
+					m.ID, protocol.EntityMetadataArrowCountIndex, m.ArrowCount)},
+			})
+		}
 
 		if m.LifeTicks > 0 {
 			m.LifeTicks--
@@ -3502,7 +3518,7 @@ func (s *Server) tickMobs(players []*session) {
 				m.Baby = false
 				ageUps = append(ageUps, pendingPacket{
 					dim:    m.Dim,
-					packet: protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, false),
+					packet: protocol.EncodeEntityMetadataBool(m.ID, mobBabyMetadataIndex(m.Kind), false),
 					x:      m.X, z: m.Z,
 				})
 				if m.Kind == mobTurtle {
@@ -5353,7 +5369,7 @@ func (s *Server) tickMobs(players []*session) {
 		x, z, dim := child.X, child.Z, child.Dim
 		s.entityMu.Unlock()
 		if bornBaby {
-			packet := protocol.EncodeEntityMetadataBool(child.ID, protocol.EntityMetadataAgeableBabyIndex, true)
+			packet := protocol.EncodeEntityMetadataBool(child.ID, mobBabyMetadataIndex(child.Kind), true)
 			s.broadcastToNearby(dim, packet, x, z, players)
 		}
 		s.spawnXPOrbs(birth.dim, birth.x, birth.y+0.5, birth.z, 1+int32(s.nextInt(7)))

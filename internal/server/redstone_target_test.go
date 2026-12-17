@@ -160,8 +160,19 @@ func TestTargetBlockProjectileHit(t *testing.T) {
 	for i := 0; i < 8 && len(instance.arrows) > 0; i++ {
 		instance.tickArrows(nil)
 	}
-	if len(instance.arrows) != 0 {
-		t.Fatal("箭矢未命中标靶")
+	// 原版箭矢命中标靶后插在标靶里（inGround），实体保留；命中判定以
+	// 方块信号为准。
+	if got := func() bool {
+		instance.entityMu.Lock()
+		defer instance.entityMu.Unlock()
+		for _, a := range instance.arrows {
+			if a.Stuck {
+				return true
+			}
+		}
+		return false
+	}(); !got {
+		t.Fatal("箭矢未插在标靶中")
 	}
 	state := w.BlockAt(pos[0], pos[1], pos[2])
 	power, ok := targetBlockPowerOfState(state)

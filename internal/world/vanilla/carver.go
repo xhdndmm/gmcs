@@ -391,7 +391,7 @@ func (c *carvingContext) carveCaveLike(definition carverDefinition, sourceX, sou
 			// getRange() 固定为 4：SectionPos.sectionToBlockCoord(4*2-1) = 112。
 			length := 112 - random.nextIntBounded(112/4)
 			seed := random.nextLong()
-			c.carveCaveTunnel(definition, seed, x, y, z, thickness, yaw, pitch, float64(horizontal), float64(vertical), profile.yScale, length, 0, shouldSkip)
+			c.carveCaveTunnel(definition, seed, x, y, z, thickness, yaw, pitch, float64(horizontal), float64(vertical), profile.yScale, length, 0, profile.nether, shouldSkip)
 		}
 	}
 }
@@ -425,7 +425,7 @@ func netherCaveThickness(random *worldgenRandom) float32 {
 
 // carveCaveTunnel 对应原版 CaveWorldCarver.createTunnel。
 // 注意：隧道内部的随机流是 RandomSource.create(seed)，即 LegacyRandomSource。
-func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64, x, y, z float64, thickness, yaw, pitch float32, horizontal, vertical, yScale float64, length, start int, shouldSkip func(float64, float64, float64, int) bool) {
+func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64, x, y, z float64, thickness, yaw, pitch float32, horizontal, vertical, yScale float64, length, start int, nether bool, shouldSkip func(float64, float64, float64, int) bool) {
 	random := newLegacyRandom(seed)
 	branchStep := random.nextIntBounded(length/2) + length/4
 	branch := random.nextIntBounded(6) == 0
@@ -456,8 +456,9 @@ func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64
 		yawChange += (yawA - yawB) * yawScale * 4
 		if step == branchStep && thickness > 1 {
 			branchSeedA, branchThicknessA, branchSeedB, branchThicknessB := caveBranchParams(random)
-			c.carveCaveTunnel(definition, branchSeedA, x, y, z, branchThicknessA, yaw-float32(math.Pi/2), pitch/3, horizontal, vertical, yScale, length, step, shouldSkip)
-			c.carveCaveTunnel(definition, branchSeedB, x, y, z, branchThicknessB, yaw+float32(math.Pi/2), pitch/3, horizontal, vertical, yScale, length, step, shouldSkip)
+			// 原版递归分支把 yScale 参数固定传 1.0（不是父隧道的 yScale）。
+			c.carveCaveTunnel(definition, branchSeedA, x, y, z, branchThicknessA, yaw-float32(math.Pi/2), pitch/3, horizontal, vertical, 1.0, length, step, nether, shouldSkip)
+			c.carveCaveTunnel(definition, branchSeedB, x, y, z, branchThicknessB, yaw+float32(math.Pi/2), pitch/3, horizontal, vertical, 1.0, length, step, nether, shouldSkip)
 			return
 		}
 		if random.nextIntBounded(4) == 0 {
@@ -466,7 +467,7 @@ func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64
 		if !canReachChunk(c.chunk, x, z, step, length, thickness) {
 			return
 		}
-		c.carveEllipsoid(x, y, z, radiusX, radiusY, radiusZ, definition, false, shouldSkip)
+		c.carveEllipsoid(x, y, z, radiusX, radiusY, radiusZ, definition, nether, shouldSkip)
 	}
 }
 
@@ -506,7 +507,10 @@ func (c *carvingContext) carveCanyon(definition carverDefinition, sourceX, sourc
 
 func (c *carvingContext) doCarveCanyon(definition carverDefinition, seed int64, x, y, z float64, thickness, yaw, verticalRotation float32, length int, yScale float32) {
 	random := newLegacyRandom(seed)
-	widthFactors := make([]float32, c.chunk.Height)
+	// 原版 CanyonWorldCarver 的宽度因子数组长度是生成器高度
+	// （ChunkGenerator.getGenDepth() = noise_settings.height），
+	// 不是 256 高的区块高度。
+	widthFactors := make([]float32, c.router.setting.Height)
 	factor := float32(1)
 	for index := range widthFactors {
 		if index == 0 || random.nextIntBounded(definition.shape.widthSmoothness) == 0 {
@@ -537,7 +541,7 @@ func (c *carvingContext) doCarveCanyon(definition carverDefinition, seed int64, 
 			return
 		}
 		shouldSkip := func(nx, ny, nz float64, blockY int) bool {
-			index := blockY - c.chunk.MinY - 1
+			index := blockY - c.router.setting.MinY - 1
 			if index < 0 || index >= len(widthFactors) {
 				return true
 			}
@@ -601,9 +605,12 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 	// 当前段中心经常已经在区块外十几甚至上百格，但椭球仍可能进入区块。
 	minX := max(c.chunk.MinX, int(math.Floor(centerX-radiusX))-1)
 	maxX := min(c.chunk.MinX+15, int(math.Floor(centerX+radiusX)))
-	// 原版非调试模式在世界顶部保留 7 格，且最低一格的基岩层不参与雕刻。
-	minY := max(int(math.Floor(centerY-radiusY))-1, c.chunk.MinY+1)
-	maxY := min(int(math.Floor(centerY+radiusY))+1, c.chunk.MinY+c.chunk.Height-1-7)
+	// 原版非调试模式在生成高度顶部保留 7 格，且最低一格的基岩层不参与
+	// 雕刻。这里必须用噪声设置高度（ChunkGenerator.getGenDepth()），不能
+	// 用区块高度：下界/末地区块是 256 高，但雕刻只覆盖 0..127。
+	setting := c.router.setting
+	minY := max(int(math.Floor(centerY-radiusY))-1, setting.MinY+1)
+	maxY := min(int(math.Floor(centerY+radiusY))+1, setting.MinY+setting.Height-1-7)
 	minZ := max(c.chunk.MinZ, int(math.Floor(centerZ-radiusZ))-1)
 	maxZ := min(c.chunk.MinZ+15, int(math.Floor(centerZ+radiusZ)))
 	lavaLevel := definition.lavaLevel.resolve(c.router.setting)

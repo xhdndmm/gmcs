@@ -836,12 +836,13 @@ func (s *Server) shootDispenserArrow(dim world.Dimension, pos [3]int, facing str
 		ItemID:   itemID,
 		Spectral: spectral,
 	}
+	arrow.Yaw, arrow.Pitch = projectileRotFromVelocity(vx, vy, vz)
 	s.entityMu.Lock()
 	s.arrows[arrow.ID] = arrow
 	targets := s.markTrackedNearbyLocked(dim, x, z, nil, arrow.ID)
 	add := protocol.EncodeAddEntity(arrow.ID, arrow.UUID, s.arrowTypeIDFor(arrow),
 		arrow.X, arrow.Y, arrow.Z, arrow.VelX, arrow.VelY, arrow.VelZ, 0, 0)
-	metadata := arrowMetadataPackets(arrow)
+	metadata := s.arrowMetadataPackets(arrow)
 	s.entityMu.Unlock()
 	for _, player := range targets {
 		player.tryWrite(add)

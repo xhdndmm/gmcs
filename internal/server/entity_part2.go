@@ -1789,10 +1789,12 @@ func nautilusDashMetadata(id int32, dashing bool) []byte {
 // 之外的第七个装备槽）。
 const nautilusSaddleEquipmentSlot byte = 7
 
-// nautilusSaddleEquipmentPacket 返回鹦鹉螺鞍的 Set Equipment 包。原版把鞍
-// 存在 SADDLE 装备槽，客户端据此渲染鞍模型；gmcs 的 m.Saddle 布尔值只是
-// 服务端状态，跟踪玩家需要这个槽位数据。
-func nautilusSaddleEquipmentPacket(id int32) []byte {
+// mobSaddleEquipmentPacket 返回 SADDLE 装备槽的 Set Equipment 包。1.21.11
+// 的猪鞍与鹦鹉螺鞍都存放在 SADDLE 装备槽（客户端据此渲染鞍模型）；gmcs 的
+// m.Saddle 布尔值只是服务端状态，跟踪玩家需要这个槽位数据。注意猪没有鞍
+// 元数据字段：索引 17 是 DATA_BOOST_TIME（VarInt），向它发送鞍状态会写进
+// 客户端的胡萝卜钓竿加速计时。
+func mobSaddleEquipmentPacket(id int32) []byte {
 	saddle, err := item.FromName("minecraft:saddle", 1)
 	if err != nil {
 		return nil
@@ -1801,15 +1803,6 @@ func nautilusSaddleEquipmentPacket(id int32) []byte {
 		Slot: nautilusSaddleEquipmentSlot,
 		Data: saddle.AppendSlot(nil),
 	}})
-}
-
-// pigSaddleMetadata 返回猪鞍的 Set Entity Data 包（Saddle 为 VarInt 0/1）。
-func pigSaddleMetadata(id int32, saddled bool) []byte {
-	value := int32(0)
-	if saddled {
-		value = 1
-	}
-	return protocol.EncodeEntityMetadataVarInt(id, protocol.EntityMetadataPigSaddleIndex, value)
 }
 
 // camelDashMetadataIndex 是 1.21.11 Camel.DASH 的同步元数据索引；
@@ -1903,11 +1896,17 @@ func (s *Server) tickBat(m *mob, w *world.World, nearestPlayerDistanceSq float64
 	return moved
 }
 
-// entityMetadataRaiderCaptainIndex 是 1.21.11 Raider.DATA_IS_CAPTAIN_ID 的
-// 元数据索引：Entity 字段 0–7、LivingEntity 8–14、Mob flags 15 之后，
-// Raider 的第一个同步字段为 16（Boolean）。巡逻队/袭击波次的队长通过该
-// 字段告知客户端队长状态；迟到跟踪的玩家由 mobMetadataPackets 补发。
-const entityMetadataRaiderCaptainIndex uint8 = 16
+// mobBabyMetadataIndex 返回该生物 Baby 布尔字段的元数据索引。大多数可繁殖
+// 生物继承 AgeableMob（索引 16）；1.21.11 的 Piglin 直接继承 AbstractPiglin，
+// 索引 16 是 AbstractPiglin.DATA_IMMUNE_TO_ZOMBIFICATION（Boolean），baby
+// 在 17（官方客户端 jar 反射导出）——把 baby 发到 16 虽然类型同为 Boolean
+// 不会断线，但会写进免疫僵尸化标志且幼年状态丢失。
+func mobBabyMetadataIndex(kind mobKind) uint8 {
+	if kind == mobPiglin {
+		return protocol.EntityMetadataPiglinBabyIndex
+	}
+	return protocol.EntityMetadataAgeableBabyIndex
+}
 
 // mobRaiderKind 报告该生物是否属于原版 Raider 类（witch 也是 Raider 子类）。
 func mobRaiderKind(kind mobKind) bool {
@@ -2228,13 +2227,19 @@ func mobMetadataPackets(m *mob) [][]byte {
 	if sharedFlags != 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, entityMetadataSharedFlagsIndex, sharedFlags))
 	}
+	if m.ArrowCount > 0 {
+		// 迟到跟踪的玩家需要当前 DATA_ARROW_COUNT_ID（索引 12，VarInt），
+		// 否则客户端不会渲染插在生物身上的箭。
+		packets = append(packets, protocol.EncodeEntityMetadataVarInt(
+			m.ID, protocol.EntityMetadataArrowCountIndex, m.ArrowCount))
+	}
 	if mobKinds[m.Kind].ageable {
-		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, protocol.EntityMetadataAgeableBabyIndex, m.Baby))
+		packets = append(packets, protocol.EncodeEntityMetadataBool(m.ID, mobBabyMetadataIndex(m.Kind), m.Baby))
 	}
-	if m.RaidCaptain && mobRaiderKind(m.Kind) {
-		packets = append(packets, protocol.EncodeEntityMetadataBool(
-			m.ID, entityMetadataRaiderCaptainIndex, true))
-	}
+	// 袭击队长不通过元数据标记：1.21.11 Raider 的索引 16 是
+	// DATA_IS_CELEBRATING（Boolean，袭击胜利后的庆祝动画），没有 captain
+	// 字段；原版队长由头部的 ominous banner 装备（Set Equipment）标识，
+	// 见 patrol.go / raid.go 的生成配置。
 	if m.Kind == mobVillager {
 		// 生成与新玩家开始跟踪时都要带上当前职业/等级，否则客户端会按
 		// 默认的无业村民渲染。
@@ -2272,7 +2277,11 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))
 	}
 	if m.Kind == mobPig && m.Saddle {
-		packets = append(packets, pigSaddleMetadata(m.ID, true))
+		// 1.21.11 猪鞍走 SADDLE 装备槽（协议槽 7），不是实体元数据；
+		// 索引 17 是 DATA_BOOST_TIME（VarInt），见 protocol 包注释。
+		if packet := mobSaddleEquipmentPacket(m.ID); packet != nil {
+			packets = append(packets, packet)
+		}
 	}
 	if m.Kind == mobStrider && m.StriderCold {
 		packets = append(packets, striderSuffocatingMetadata(m.ID, true))
@@ -2311,15 +2320,15 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, protocol.EntityMetadataTamableFlagsIndex, flags))
 	}
 	if m.Kind == mobNautilus {
-		// AbstractNautilus.DASH 是 TamableAnimal flags(17) 之后的第一个字段，
-		// 索引 18；迟到跟踪的骑手/观察者需要当前冲刺动画状态。
+		// AbstractNautilus.DASH 是 TamableAnimal flags(17)/owner(18) 之后
+		// 的第一个字段，索引 19；迟到跟踪的骑手/观察者需要当前冲刺动画状态。
 		if m.NautilusDashing {
 			packets = append(packets, nautilusDashMetadata(m.ID, true))
 		}
 		if m.Saddle {
 			// EquipmentSlot.SADDLE 的协议槽位是 7；mobEquipmentPacket 只覆盖
 			// 0–6，所以鞍单独发一个 Set Equipment 包。
-			if packet := nautilusSaddleEquipmentPacket(m.ID); packet != nil {
+			if packet := mobSaddleEquipmentPacket(m.ID); packet != nil {
 				packets = append(packets, packet)
 			}
 		}
@@ -2913,7 +2922,7 @@ func (s *Server) sendExistingEntities(player *session) error {
 			}
 			tr.ids.add(a.ID)
 			packets = append(packets, s.arrowAddEntityPacket(a))
-			packets = append(packets, arrowMetadataPackets(a)...)
+			packets = append(packets, s.arrowMetadataPackets(a)...)
 		}
 	}
 	if s.tntsEnabled {

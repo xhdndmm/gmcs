@@ -705,7 +705,6 @@ func (s *Server) closeLoom(player *session, sendClose bool) {
 	if state == nil {
 		return
 	}
-	player.setLoom(nil)
 	windowID := player.windowID
 	s.releaseCursor(player)
 	for slot := 0; slot < loomResultSlot; slot++ {
@@ -722,6 +721,9 @@ func (s *Server) closeLoom(player *session, sendClose bool) {
 			}
 		}
 	}
+	// 输入归还完成后再清空窗口状态：外部以 getLoom()==nil 作为关闭完成
+	// 的同步点，先清空会让调用方在物品入包前观察到空库存。
+	player.setLoom(nil)
 	if sendClose {
 		player.tryWrite(protocol.EncodeContainerClose(windowID))
 	}

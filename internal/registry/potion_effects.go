@@ -63,3 +63,36 @@ var potionEffects = map[int32][]PotionEffect{
 func PotionEffectList(potionID int32) []PotionEffect {
 	return potionEffects[potionID]
 }
+
+// potionWaterColor 是 1.21.11 PotionContents.getColor() 在无可见效果时的
+// 回退色（客户端 jar 常量 -13083194 = 0xFF385DC6，水色 ARGB）。
+const potionWaterColor = int32(-13083194)
+
+// PotionColor 按 1.21.11 PotionContents.getColor() 的混色规则返回药水的
+// ARGB 颜色：可见效果的颜色按（amplifier+1）加权平均（客户端 jar 的
+// PotionContents.getColorOptional 算法）；无效果药水（水/平凡/稠厚/粗糙）
+// 回退水色。药水 ID 为 0 基注册表 ID，与 PotionEffectList 一致。
+// 该值即药水箭 ID_EFFECT_COLOR 元数据的线上值。
+func PotionColor(potionID int32) int32 {
+	effects := PotionEffectList(potionID)
+	if len(effects) == 0 {
+		return potionWaterColor
+	}
+	var r, g, b, weight int32
+	for _, effect := range effects {
+		color, ok := MobEffectColors[effect.ID]
+		if !ok {
+			continue
+		}
+		w := effect.Amplifier + 1
+		r += w * ((color >> 16) & 0xFF)
+		g += w * ((color >> 8) & 0xFF)
+		b += w * (color & 0xFF)
+		weight += w
+	}
+	if weight == 0 {
+		return potionWaterColor
+	}
+	// 与官方 ARGB 工具一致：alpha 固定 0xFF。
+	return int32(uint32(0xFF)<<24 | uint32(r/weight)<<16 | uint32(g/weight)<<8 | uint32(b/weight))
+}

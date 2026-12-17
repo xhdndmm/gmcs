@@ -186,14 +186,11 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 			player.inventory.Set(slot, held)
 			player.syncInventorySlot(slot)
 		}
-		// 猪鞍是实体同步元数据；其他可骑乘生物暂不发送专用装备元数据。
-		// 1.21.11 的炽足兽鞍走 EquipmentSlot.SADDLE（协议槽 7），gmcs 的
-		// Set Equipment 只覆盖 0–6；索引 18 已是 DATA_SUFFOCATING，不能
-		// 再用它冒充鞍。快乐恶魂挽具由 body 装备分支发送 Set Equipment。
-		if m.Kind == mobPig {
-			s.broadcastToNearby(dim, pigSaddleMetadata(id, true), x, z, s.playerSnapshot())
-		} else if m.Kind == mobNautilus {
-			if packet := nautilusSaddleEquipmentPacket(id); packet != nil {
+		// 猪鞍与鹦鹉螺鞍都走 EquipmentSlot.SADDLE（协议槽 7）的 Set Equipment
+		// 包（1.21.11 的鞍不再是实体元数据；猪索引 17 是 DATA_BOOST_TIME）。
+		// 快乐恶魂挽具由 body 装备分支发送 Set Equipment。
+		if m.Kind == mobPig || m.Kind == mobNautilus {
+			if packet := mobSaddleEquipmentPacket(id); packet != nil {
 				s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 			}
 		}

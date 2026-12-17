@@ -694,3 +694,255 @@ cluster/cherry 等大量待处理差异。
 说明：本阶段发现的 27/4 区块 `grass_block→dirt` 经对照确认是参考世界生成后
 草方块随机 tick 扩散/雕刻器暴露表层造成的 tick 产物，不是地表生成顺序错误
 （交换 carve/surface 顺序会引入 461 个反例）。
+
+## 18. 2026-12-16 下界蝙蝠/玄武岩柱/萤石与植被支撑修正
+
+按反编译 1.21.11 源码复核下界地物实现，修正以下明确偏差：
+
+1. **BasaltColumnsFeature（`exa`）配置字段误用**：`ezv` 的 JSON 字段
+   `reach`/`height` 与内部 getter 命名相反；此前把 `reach` 当柱高、`height`
+   当搜索半径，导致柱高与聚簇半径均错误。改为用 JSON `height` 采样高度与
+   半径、用 JSON `reach` 采样每根柱体周围搜索范围。
+2. **BasaltPillarFeature（`exb`）支撑方向**：从天花板向下生长，起点上方
+   必须非空气；旧实现误判下方支撑。
+3. **GlowstoneFeature（`eye`）支撑方向**：起点上方必须是下界岩/玄武岩/
+   黑石，萤石团向下生长；旧实现误用下方支撑导致几乎不生成萤石。
+4. **CountOnEveryLayerPlacement（`fej`）空层谓词**：官方空层为空气/水/岩浆，
+   岩浆块不是空层；旧实现把岩浆块当空层并漏掉水。
+5. **SimpleBlock 下界植被支撑**：`crimson_roots`/`warped_roots`/
+   `nether_sprouts` 补上 `RootsBlock`/`NetherSproutsBlock` 的菌岩/灵魂土/
+   dirt 类支撑判断，修复 `patch_crimson_roots` 悬空/错落。
+
+验证（seed 4321，官方参考世界）：
+
+- `netherfresh` 8×8（结构保留在官方参考，gmcs `structures=false`）：
+  `196,745 → 176,754 / 2,097,152`（−10.2%）；
+- 新生成的无结构完整特征参考 `ref_fullclean` 8×8：
+  `113,958 / 2,097,152`（5.43%），且全部差异位于区块边界 9 格内，
+  区块内部 `>9` 格差异为 **0**；残差来自异步区块生成时跨区块地物写入
+  可见顺序（与 §14 已知的 rock-blob 边界残差同类），不是单区块地物算法；
+- 隔离参考：玄武岩柱 2×2 差异 0（修复前 21,229/131,072）、
+  萤石整块对比 0、`crimson_roots` 整块对比 0、绯红/诡异森林 4×4
+  仅剩边界顺序残差（内部 0）。
+
+新增回归测试：`TestCountOnEveryLayerTreatsLavaAsEmpty`（岩浆块非空层）、
+`TestGlowstoneRequiresCeilingSupport`、`TestSimpleNetherPlantsNeedSupport`；
+更新 `feature_family_golden.txt` 中 basalt_columns/basalt_pillar/glowstone_blob。
+
+## 19. 2026-12-16 村庄 FeaturePool 随机流与地形投影修复
+
+CI 暴露的 `TestVillageFeaturePoolExecutesVanillaFeatures` 与
+`TestBlobFoliageSkipsOnlyPositiveCorner` 修复：
+
+1. **数据驱动结构注册表顺序**：`structureRegistryOrder` 改为官方数据驱动
+   STRUCTURE 注册表的 ResourceLocation 字典序。官方 `applyBiomeDecoration`
+   按注册表迭代顺序（字典序）为同一 generation step 内结构分配 feature index；
+   旧代码使用代码注册顺序，村庄 `village_plains` 的 feature index 从 14 应为
+   22，导致 `structureRandom` 偏移，村庄 FeaturePool 的树/花草/干草随机流
+   与官方不一致。
+2. **`noise_threshold_provider` 状态提供器**：补齐解析与采样：按 NormalNoise
+   值分支，低值/高值状态列表均匀抽取并保持官方随机数消费（高值分支先消费
+   `nextFloat`，命中再 `nextInt`），修复 `flower_plain` 等村庄 FeaturePool
+   花草不生成及后续随机流错位。
+3. **恢复 `terrain_matching` 结构模板地形投影**：恢复 `baseHeights`
+   （NOISE 阶段 WORLD_SURFACE_WG 高度快照）与按模板局部 y 的列投影，并恢复
+   `BlockIgnoreProcessor(air)` 跳过模板空气方块；村庄道路/房屋重新贴合地形，
+   区块 (-136,73) 对照差异 199→约 0（仅剩极少随机/地形交互）。
+4. **测试基准修正**：`TestBlobFoliageSkipsOnlyPositiveCorner` 恢复符合官方
+   `FoliagePlacer` 先取绝对值的语义（四个角点等价参与随机跳过）。
+
+验证：`go test ./internal/world/vanilla -count=1`、
+`go test ./internal/world -count=1`、`go vet ./internal/world/vanilla` 通过。
+
+## 20. 2026-12-16 下界要塞 NetherFortressPieces 精确移植
+
+按 1.21.11 反编译 `NetherFortressPieces`（`fhu`）与
+`NetherFortressStructure`（`fhv`）替换原有轻量程序化下界要塞：
+
+- 起点改为 chunk 内 `(minX+2, 64, minZ+2)`，随机流使用
+  `setLargeFeatureSeed(seed, originX, originZ)`；全部 14 种 piece
+  （BridgeStraight/BridgeCrossing/RoomCrossing/StairsRoom/MonsterThrone/
+  CastleEntrance/SmallCorridor/Turn/Crossing/Stairs/TBalcony/StalkRoom/
+  BridgeEndFiller/StartPiece）的子节点连接、PieceWeight 选择/计数/行限制/
+  碰撞检查/深度上限 30 与 `moveInsideHeights(random, 48, 70)` 均已对齐。
+- 每片段 postProcess 按局部坐标与方向映射裁剪到当前区块，实现
+  `generateBox`、空气挖空、`fillDown` 地基、箱子/NETHER_BRICK_FENCE/
+  NETHER_BRICK_STAIRS/灵魂沙/下界疣/岩浆/刷怪笼等全部方块。
+- fortress 专用片段以 `fortressPieceData` 持久化到 `structureStartStore`，
+  区块放置时按当前区块执行 postProcess；专用生成器片段不再预展开大数组。
+
+验证（seed 4321，`netherfresh` 8×8 官方参考，features=true）：
+
+- `structures=false`：176,754 / 2,097,152
+- 新精确要塞 `structures=true`：**123,839 / 2,097,152**（较旧轻量要塞
+  `structures=true` 的 176,909 降低 53,070，约 −30%）
+- 无结构完整特征参考 `ref_fullclean` 8×8 仍为 113,958；剩余约 9.9k
+  结构相关差异中，相当部分来自下界地物（玄武岩柱等）跨区块边界残差导致
+  要塞地基 `fillDown` 提前/延后停止，以及下界化石仍为近似实现。
+
+## 21. 2026-12-16 下界化石起点与 Beardifier 修复
+
+按 1.21.11 反编译 `NetherFossilStructure`（`fhx`）与
+`fhw.a` 精确实现下界化石起点：
+
+- 随机流改为 `WorldgenRandom` 的 `setLargeFeatureSeed(seed, chunkX, chunkZ)`，
+  先采样 chunk 内随机 `x/z`，再按结构 JSON `height`（uniform
+  `absolute 32..below_top 2`）采样高度；补全 `VerticalAnchor.below_top`
+  解析。
+- 从采样高度向下扫描基础地形，命中第一个“上方为空气且下方为灵魂沙或
+  坚固上表面”的列；随后按同一随机流选择 `fossil_1..14` 模板与旋转，
+  `mirror` 固定为 `NONE`（不再随机镜像）。
+- 化石 piece 的 `groundLevelDelta=0`，并传递 `terrain_adaptation=beard_thin`
+  与 `projection=rigid`，使其参与密度阶段 `Beardifier`。
+- 修复两个导致 Beardifier 结果丢失的路径：
+  1. 邻域地物缓存返回的 prepared 区块会跳过 Beardifier；现在遇到结构
+     beard 时退回复用并重新生成带 Beardifier 的基础地形。
+  2. `applyRegionFeaturesOrdered` 重放邻域地物前会用 plain 基础快照覆盖
+     区块；对带 Beardifier 的区块改为恢复 `beardedBase` 快照，避免把结构
+     地形偏移抹掉。
+
+验证（seed 4321，`netherfresh` 8×8 官方参考，features=true）：
+
+- 残差 `123,841 → 123,375 / 4,194,304`（−466）。
+- 结构相关灵魂沙/灵魂土差异显著收敛：`soul_soil → netherrack`
+  `240 → 19`，`air → soul_sand` `229 → 28`，`air → soul_soil`
+  `169 → 25`，`soul_sand → netherrack` `139 → 30`。
+- 无结构参考 `ref_fullclean` 8×8 残差仍为 `113,958`。
+
+## 22. 2026-12-16 下界化石随机顺序与模板旋转枢轴修正
+
+进一步对照官方 4096×4096 参考时发现下界化石仍有系统性位置偏差：
+
+1. **模板/旋转随机消费顺序**：官方 `fhw.a` 先执行
+   `egm rotation = egm.a(random)`（`nextInt(4)`），再在构造片段时通过
+   `bhs.a(FOSSILS, random)`（`nextInt(14)`）选择模板；旧实现顺序相反，
+   导致同一化石的模板与旋转同时错位。
+2. **模板旋转枢轴/包围盒偏移**：官方 `StructureTemplate.transform`
+   绕片段起点 `pos` 枢轴旋转，90/180/270° 会产生负局部坐标；gmcs 的
+   `transformTemplatePos` 将旋转后坐标平移到 `[0,size)` 包围盒，因此
+   piece.origin 需要反向平移旋转后的包围盒最小值（如 clockwise90 时
+   `originX -= sizeZ - 1`）。否则化石模板整体水平偏移 1~3 格，且其
+   `beard_thin` 地形调整范围也随之错位，放大为大量灵魂沙/灵魂土/
+   下界岩差异。
+
+验证（seed 4321，soul_sand_valley 8×8 局部参考，chunks 88..95 × 0..7，
+features=true, structures=true）：
+
+- 该窗口残差 `2,378 → 72 / 4,194,304`；
+- 7 个化石的 bone_block 集合已与官方逐块一致。
+
+## 23. 2026-12-16 下界森林植被与垂泪藤修正
+
+1. **NetherForestVegetationFeature（`eyq`）**：
+   - 起点下方必须是 `#minecraft:nylium`（crimson/warped nylium），不能是
+     灵魂土/dirt；
+   - 循环次数为 `spread_width * spread_width`（旧实现误用
+     `spread_width * spread_height`）；
+   - 每个候选点先采样 state_provider，再要求目标位置为空气且支撑合法；
+     旧实现缺少空气检查，会覆盖已有方块。
+2. **WeepingVinesFeature（`ezq`）**：
+   - 起点附着在天花板下方，支撑方向是**上方**的下界岩/下界疣块；
+   - 先把起点替换为 `nether_wart_block`，200 次随机扩散也用
+     `nether_wart_block` 填充（旧实现误放 `weeping_vines_plant`）；
+   - 100 次下垂藤蔓采样先检查目标为空气，再检查上方支撑，保持随机数
+     消费顺序。
+
+验证（seed 4321，crimson 8×8 官方参考，features=true）：
+
+- 该窗口残差 `1,963 → 1,639 / 4,194,304`（−324）；
+- 局部 `ref_crimson`/`ref_warped` 对照中绯红根、诡异根、下界苗与垂泪藤
+  相关差异同步下降。
+
+## 24. 2026-12-16 下界蘑菇支撑判定修正
+
+`MushroomBlock.canSurvive` 允许下方属于 `#minecraft:mushroom_grow_block`
+（含 crimson/warped nylium、mycelium、podzol）或在亮度 <13 时下方
+`isSolidRender`。下界无天光，下界岩、灵魂土/沙、玄武岩、黑石等实心方块
+均可支撑蘑菇；旧实现只识别主世界泥土类方块，导致下界棕色/红色蘑菇几乎
+全部缺失。
+
+修正后 crimson 8×8 官方参考窗口残差由 `1,639 → 1,607 / 4,194,304`；
+新增 `TestNetherMushroomsCanSurviveOnNetherSurface` 回归测试。
+
+## 25. 2026-12-16 结构 RuleProcessor position_predicate 修复
+
+数据包中 `minecraft:high_rampart`（下界堡垒遗迹高墙）的规则带有
+`position_predicate: axis_aligned_linear_pos`（axis=y, min_dist=0,
+max_dist=100, min_chance=0, max_chance=0.05），旧实现未解析该谓词，
+把 `always_true -> air` 规则无概率地应用到模板所有方块，导致堡垒遗迹
+高墙/顶部大片缺失。
+
+现已实现：
+
+- `encodedRule`/`processorRule` 解析 `position_predicate`，支持
+  `always_true`、`axis_aligned_linear_pos`、`linear_pos`；
+- 按原版 `RuleProcessor` 将结构首片段包围盒中心 x/z 与首片段 minY 作为
+  锚点，在 worldPos 与锚点间计算距离并按 `nextFloat() <= chance` 命中；
+- 将锚点从 `placeStructurePieces` 传入模板放置的 `applyTemplateRulesAt`。
+
+验证（seed 4321，下界堡垒附近 8×8 官方参考窗口，features=true,
+structures=true）：
+
+- 窗口残差 `48,089 → 46,323 / 4,194,304`；
+- 高墙 `polished_blackstone_bricks` 差异（约 1,600 块）基本消除；
+- 新增 `TestBastionHighRampartPositionPredicate` 回归测试。
+
+## 26. 2026-12-16 下界化石后处理 dried_ghast
+
+按 `fhw$a` 的 postProcess 补全下界化石的 `dried_ghast` 装饰：
+
+- 使用 `LegacyRandomSource(worldSeed).forkPositional().at(bboxCenter)`
+  与 `Mth.getSeed(pos)` 异或派生位置随机源；
+- 先消费 `nextFloat()`，`< 0.5` 时在化石包围盒的 x/z 范围内随机选列、
+  y 取包围盒 minY，若位置为空气则放置 `dried_ghast`，并按 `nextInt(4)`
+  旋转其 facing（默认 north 经 Rotation 旋转）。
+
+验证（seed 4321，下界 8×8 结构-only 参考窗口，features=false,
+structures=true）：
+
+- 窗口残差 `29 → 28 / 4,194,304`，唯一剩余差异为 28 块岩浆（官方参考
+  世界运行 10 秒后的流体 tick 产物，不是结构生成差异）；
+- 下界化石 `dried_ghast` 与官方逐块一致。
+
+## 27. 2026-12-16 现代 Jigsaw 模板 air 方块放置语义修正
+
+原版 `SinglePoolElement` 的放置设置只安装
+`BlockIgnoreProcessor(STRUCTURE_BLOCK)`，**不会忽略模板中的 air**：
+模板 air 会实际写入世界，用于清空结构内部/周围空间；而
+`LegacySinglePoolElement`、下界化石、废弃传送门等使用
+`BlockIgnoreProcessor(AIR, STRUCTURE_BLOCK)` 才会忽略 air。旧实现对所有
+模板一律跳过 air，导致堡垒遗迹等结构无法清除地形/重叠片段，产生大量
+官方 air 对应 gmcs 地形方块的残差。
+
+现已为 `structurePiece` 增加 `placeAir`（持久化到磁盘格式），由
+`poolElementPlacesAir` 按池元素类型决定；`placeTemplateWithWorldProjectionAnchor`
+只在 `placeAir=true` 时把模板 air 真正写入。
+
+验证（seed 4321，下界堡垒附近 8×8 结构-only 官方参考，features=false,
+structures=true）：
+
+- 窗口残差 **`3,413 → 41 / 4,194,304`**；
+- 3,097 块 `air -> netherrack` 与 257 块 `air -> crimson_nylium` 基本消除；
+- 剩余约 40 块为堡垒片段重叠处 processor 随机差异。
+- 新增 `TestSinglePoolElementPlacesTemplateAir` 回归测试。
+
+## 28. 2026-12-16 Jigsaw 标记 final_state 先替换再执行元素处理规则
+
+原版 `SinglePoolElement` 的放置设置顺序为：
+
+1. `BlockIgnoreProcessor(STRUCTURE_BLOCK)`；
+2. `JigsawReplacementProcessor`（`fix.b`）：把 jigsaw 方块替换为 NBT
+   `final_state`（缺省 air；`structure_void` 则移除）；
+3. 元素自身的 processor_list（如堡垒遗迹的 `high_wall` / `bastion_generic_degradation`）。
+
+旧实现在替换 jigsaw 为 `final_state` 后直接跳过 `applyTemplateRulesAt`，
+导致 jigsaw 标记处的 `polished_blackstone_bricks` 未经过 `high_wall` 规则，
+在堡垒遗迹中留下约 40 块与官方不同的方块。
+
+现已改为 jigsaw 替换后仍执行模板的 rule processor，并新增
+`TestBastionJigsawFinalStateRunsProcessor` 回归测试。
+
+验证（seed 4321，下界堡垒附近 8×8 结构-only 官方参考窗口）：
+
+- 窗口残差 **`41 → 1 / 4,194,304`**；
+- 唯一的 1 块为旧参考世界生成前地表规则/运行 tick 差异。

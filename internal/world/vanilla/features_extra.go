@@ -75,19 +75,19 @@ func (r *Router) placeExtra(chunk *GeneratedChunk, world *featureWorld, random *
 	case "minecraft:vines":
 		r.placeVines(chunk, random, x, y, z)
 	case "minecraft:glowstone_blob":
-		r.placeGlowstoneBlob(chunk, random, x, y, z)
+		r.placeGlowstoneBlobInWorld(chunk, world, random, x, y, z)
 	case "minecraft:netherrack_replace_blobs":
-		r.placeNetherrackBlobs(chunk, random, feature.config, x, y, z)
+		r.placeNetherrackBlobsInWorld(chunk, world, random, feature.config, x, y, z)
 	case "minecraft:basalt_columns":
-		r.placeBasaltColumns(chunk, random, feature.config, x, y, z)
+		r.placeBasaltColumnsInWorld(chunk, world, random, feature.config, x, y, z)
 	case "minecraft:basalt_pillar":
-		r.placeBasaltPillar(chunk, random, x, y, z)
+		r.placeBasaltPillarInWorld(chunk, world, random, x, y, z)
 	case "minecraft:block_column":
 		r.placeBlockColumn(chunk, random, feature.config, x, y, z)
 	case "minecraft:huge_fungus":
-		r.placeHugeFungus(chunk, random, feature.config, x, y, z)
+		r.placeHugeFungusInWorld(chunk, world, random, feature.config, x, y, z)
 	case "minecraft:nether_forest_vegetation":
-		r.placeNetherForestVegetation(chunk, random, feature.config, x, y, z)
+		r.placeNetherForestVegetationInWorld(chunk, world, random, feature.config, x, y, z)
 	case "minecraft:sea_pickle":
 		r.placeSeaPickle(chunk, random, feature.config, x, y, z)
 	case "minecraft:underwater_magma":
@@ -103,11 +103,11 @@ func (r *Router) placeExtra(chunk *GeneratedChunk, world *featureWorld, random *
 	case "minecraft:desert_well":
 		r.placeDesertWell(chunk, x, y, z)
 	case "minecraft:delta_feature":
-		r.placeDelta(chunk, random, feature.config, x, y, z)
+		r.placeDeltaInWorld(chunk, world, random, feature.config, x, y, z)
 	case "minecraft:twisting_vines":
-		r.placeTwistingVines(chunk, random, feature.config, x, y, z)
+		r.placeTwistingVinesInWorld(chunk, world, random, feature.config, x, y, z)
 	case "minecraft:weeping_vines":
-		r.placeWeepingVines(chunk, random, x, y, z)
+		r.placeWeepingVinesInWorld(chunk, world, random, x, y, z)
 	case "minecraft:chorus_plant":
 		r.placeChorusPlant(chunk, random, x, y, z)
 	case "minecraft:end_island":
@@ -254,91 +254,11 @@ func vineSupport(block SurfaceBlock, dir [3]int) bool {
 
 // placeGlowstoneBlob 对应 GlowstoneFeature：在顶部基岩/下界岩下方生成悬挂团。
 func (r *Router) placeGlowstoneBlob(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
-	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {
-		return
-	}
-	below := chunk.BlockAt(x, y-1, z)
-	if below.Name != "minecraft:netherrack" && below.Name != "minecraft:basalt" && below.Name != "minecraft:blackstone" {
-		return
-	}
-	chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:glowstone"})
-	for attempt := 0; attempt < 1500; attempt++ {
-		px := x + random.nextIntBounded(17) - random.nextIntBounded(17)
-		py := y - random.nextIntBounded(13)
-		pz := z + random.nextIntBounded(17) - random.nextIntBounded(17)
-		if !chunk.InRange(px, py, pz) || !chunk.BlockAt(px, py, pz).IsAir() {
-			continue
-		}
-		neighbors := 0
-		for _, d := range [][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}} {
-			if chunk.BlockAt(px+d[0], py+d[1], pz+d[2]).Name == "minecraft:glowstone" {
-				neighbors++
-			}
-		}
-		if neighbors == 1 {
-			chunk.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:glowstone"})
-		}
-	}
+	r.placeGlowstoneBlobInWorld(chunk, nil, random, x, y, z)
 }
 
 func (r *Router) placeNetherrackBlobs(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	var encoded struct {
-		Radius json.RawMessage `json:"radius"`
-		State  json.RawMessage `json:"state"`
-		Target json.RawMessage `json:"target"`
-	}
-	if json.Unmarshal(raw, &encoded) != nil {
-		return
-	}
-	radiusProvider, err := parseIntProvider(encoded.Radius)
-	if err != nil {
-		return
-	}
-	state, err := featureState(encoded.State)
-	if err != nil {
-		return
-	}
-	target, err := featureState(encoded.Target)
-	if err != nil {
-		return
-	}
-	// ReplaceBlobsFeature：从特征位置下方一格开始向下找目标方块，再以找到的
-	// 位置为中心替换一个曼哈顿球（BlockPos.betweenClosed(center, rx,ry,rz)
-	// 生成按 |dx|+|dy|+|dz| 分层的八面体，循环在距离超过 max(rx,ry,rz)
-	// 时终止）。不是立方体；三个半径分别采样。
-	cursorY := y - 1
-	if cursorY < chunk.MinY+1 {
-		cursorY = chunk.MinY + 1
-	}
-	if maxY := chunk.MinY + chunk.Height - 1; cursorY > maxY {
-		cursorY = maxY
-	}
-	for cursorY > chunk.MinY+1 && chunk.BlockAt(x, cursorY, z).Name != target.Name {
-		cursorY--
-	}
-	if chunk.BlockAt(x, cursorY, z).Name != target.Name {
-		return
-	}
-	radiusX := radiusProvider.sample(random)
-	radiusY := radiusProvider.sample(random)
-	radiusZ := radiusProvider.sample(random)
-	maxRadius := maxInt(radiusX, maxInt(radiusY, radiusZ))
-	if maxRadius < 0 {
-		return
-	}
-	for px := x - radiusX; px <= x+radiusX; px++ {
-		for py := cursorY - radiusY; py <= cursorY+radiusY; py++ {
-			for pz := z - radiusZ; pz <= z+radiusZ; pz++ {
-				if absInt(px-x)+absInt(py-cursorY)+absInt(pz-z) > maxRadius {
-					continue
-				}
-				if !chunk.InRange(px, py, pz) || chunk.BlockAt(px, py, pz).Name != target.Name {
-					continue
-				}
-				chunk.SetBlock(px, py, pz, state)
-			}
-		}
-	}
+	r.placeNetherrackBlobsInWorld(chunk, nil, random, raw, x, y, z)
 }
 
 // placeBasaltColumns 复刻 1.21.11 BasaltColumnsFeature：
@@ -351,53 +271,7 @@ func (r *Router) placeNetherrackBlobs(chunk *GeneratedChunk, random *legacyRando
 // 在原点周围 y 固定的方盒内随机取 count 个位置，按曼哈顿距离衰减，
 // 每个位置再采样高度生成一簇玄武岩柱；不是圆柱体。
 func (r *Router) placeBasaltColumns(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	var encoded struct {
-		Reach  json.RawMessage `json:"reach"`
-		Height json.RawMessage `json:"height"`
-	}
-	if json.Unmarshal(raw, &encoded) != nil {
-		return
-	}
-	reachProvider, err := parseIntProvider(encoded.Reach)
-	if err != nil {
-		return
-	}
-	heightProvider, err := parseIntProvider(encoded.Height)
-	if err != nil {
-		return
-	}
-	if !basaltCanPlaceAt(chunk, r.setting.SeaLevel, x, y, z) {
-		return
-	}
-	reach := reachProvider.sample(random)
-	clustered := random.nextFloat() < 0.9
-	radius := minInt(reach, 8)
-	if clustered {
-		radius = minInt(reach, 5)
-	}
-	count := 15
-	if clustered {
-		count = 50
-	}
-	if radius < 0 {
-		radius = 0
-	}
-	if count <= 0 {
-		return
-	}
-	span := radius*2 + 1
-	for i := 0; i < count; i++ {
-		px := x - radius + random.nextIntBounded(span)
-		random.nextIntBounded(1) // BlockPos.randomBetweenClosed 也消费 y
-		pz := z - radius + random.nextIntBounded(span)
-		dist := absInt(px-x) + absInt(pz-z)
-		remaining := reach - dist
-		if remaining < 0 {
-			continue
-		}
-		columnHeight := heightProvider.sample(random)
-		r.placeBasaltColumn(chunk, random, r.setting.SeaLevel, px, y, pz, remaining, columnHeight)
-	}
+	r.placeBasaltColumnsInWorld(chunk, nil, random, raw, x, y, z)
 }
 
 // basaltCannotPlaceOn 对应 BasaltColumnsFeature.CANNOT_PLACE_ON。
@@ -408,131 +282,8 @@ var basaltCannotPlaceOn = map[string]bool{
 	"minecraft:nether_wart": true, "minecraft:chest": true, "minecraft:spawner": true,
 }
 
-func basaltCanPlaceAt(chunk *GeneratedChunk, seaLevel, x, y, z int) bool {
-	if !chunk.InRange(x, y, z) {
-		return false
-	}
-	state := chunk.BlockAt(x, y, z)
-	return state.IsAir() || (state.Name == "minecraft:basalt" && y <= seaLevel)
-}
-
-func basaltFindSurface(chunk *GeneratedChunk, seaLevel, x, y, z, distance int) (int, bool) {
-	for y > chunk.MinY+1 && distance > 0 {
-		distance--
-		if basaltCanPlaceAt(chunk, seaLevel, x, y, z) {
-			return y, true
-		}
-		y--
-	}
-	return 0, false
-}
-
-func basaltFindAir(chunk *GeneratedChunk, x, y, z, distance int) (int, bool) {
-	for y <= chunk.MinY+chunk.Height-1 && distance > 0 {
-		distance--
-		if !chunk.InRange(x, y, z) {
-			return 0, false
-		}
-		state := chunk.BlockAt(x, y, z)
-		if basaltCannotPlaceOn[state.Name] {
-			return 0, false
-		}
-		if state.IsAir() {
-			return y, true
-		}
-		y++
-	}
-	return 0, false
-}
-
-func (r *Router) placeBasaltColumn(chunk *GeneratedChunk, random *legacyRandom, seaLevel, x, y, z, reach, height int) bool {
-	placed := false
-	for px := x - height; px <= x+height; px++ {
-		for pz := z - height; pz <= z+height; pz++ {
-			dist := absInt(px-x) + absInt(pz-z)
-			startY, ok := 0, false
-			if basaltCanPlaceAt(chunk, seaLevel, px, y, pz) {
-				startY, ok = basaltFindSurface(chunk, seaLevel, px, y, pz, dist)
-			} else {
-				startY, ok = basaltFindAir(chunk, px, y, pz, dist)
-			}
-			if !ok {
-				continue
-			}
-			column := reach - dist/2
-			cursor := startY
-			for ; column >= 0; column-- {
-				if !chunk.InRange(px, cursor, pz) {
-					break
-				}
-				if basaltCanPlaceAt(chunk, seaLevel, px, cursor, pz) {
-					chunk.SetBlock(px, cursor, pz, SurfaceBlock{Name: "minecraft:basalt", Properties: map[string]string{"axis": "y"}})
-					cursor++
-					placed = true
-					continue
-				}
-				if chunk.BlockAt(px, cursor, pz).Name != "minecraft:basalt" {
-					break
-				}
-				cursor++
-			}
-		}
-	}
-	return placed
-}
-
 func (r *Router) placeBasaltPillar(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
-	// BasaltPillarFeature.place：原点必须是空气且下方不是空气；向上填柱，
-	// 每一层对四个水平方向各消费一次 nextInt(10)（为 0 时放侧枝），
-	// 遇到非空气后下移一层再对四个方向各消费一次 nextBoolean。
-	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() ||
-		chunk.BlockAt(x, y-1, z).IsAir() {
-		return
-	}
-	maxY := chunk.MinY + chunk.Height - 1
-	cursor := y
-	for cursor <= maxY && chunk.BlockAt(x, cursor, z).IsAir() {
-		chunk.SetBlock(x, cursor, z, SurfaceBlock{Name: "minecraft:basalt", Properties: map[string]string{"axis": "y"}})
-		for _, dir := range [][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}} {
-			if random.nextIntBounded(10) != 0 {
-				continue
-			}
-			px, py, pz := x+dir[0], cursor, z+dir[2]
-			if chunk.InRange(px, py, pz) {
-				chunk.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:basalt", Properties: map[string]string{"axis": "y"}})
-			}
-		}
-		cursor++
-	}
-	if cursor > y {
-		cursor--
-	}
-	for _, dir := range [][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}} {
-		if random.nextBoolean() {
-			px, pz := x+dir[0], z+dir[2]
-			if chunk.InRange(px, cursor, pz) {
-				chunk.SetBlock(px, cursor, pz, SurfaceBlock{Name: "minecraft:basalt", Properties: map[string]string{"axis": "y"}})
-			}
-		}
-	}
-	for dx := -3; dx <= 3; dx++ {
-		for dz := -3; dz <= 3; dz++ {
-			if random.nextIntBounded(10) >= 10-absInt(dx)*absInt(dz) {
-				continue
-			}
-			px, pz := x+dx, z+dz
-			py := y
-			for step := 0; step < 3 && py > chunk.MinY && chunk.BlockAt(px, py-1, pz).IsAir(); step++ {
-				py--
-			}
-			if chunk.BlockAt(px, py-1, pz).IsAir() {
-				continue
-			}
-			if chunk.InRange(px, py, pz) {
-				chunk.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:basalt", Properties: map[string]string{"axis": "y"}})
-			}
-		}
-	}
+	r.placeBasaltPillarInWorld(chunk, nil, random, x, y, z)
 }
 
 func (r *Router) placeBlockColumn(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
@@ -607,100 +358,11 @@ func (r *Router) placeBlockColumn(chunk *GeneratedChunk, random *legacyRandom, r
 }
 
 func (r *Router) placeHugeFungus(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	var encoded struct {
-		Stem      json.RawMessage `json:"stem_state"`
-		Hat       json.RawMessage `json:"hat_state"`
-		Decor     json.RawMessage `json:"decor_state"`
-		Planted   bool            `json:"planted"`
-		ValidBase json.RawMessage `json:"valid_base_block"`
-	}
-	if json.Unmarshal(raw, &encoded) != nil {
-		return
-	}
-	stem, err := featureState(encoded.Stem)
-	if err != nil {
-		return
-	}
-	hat, err := featureState(encoded.Hat)
-	if err != nil {
-		return
-	}
-	decor, err := featureState(encoded.Decor)
-	if err != nil {
-		return
-	}
-	base := chunk.BlockAt(x, y-1, z)
-	if encoded.ValidBase != nil {
-		valid, err := featureState(encoded.ValidBase)
-		if err == nil && base.Name != valid.Name {
-			return
-		}
-	}
-	height := 4 + random.nextIntBounded(10)
-	if random.nextIntBounded(12) == 0 {
-		height *= 2
-	}
-	if y+height+1 >= chunk.MinY+chunk.Height {
-		return
-	}
-	thick := !encoded.Planted && random.nextFloat() < 0.06
-	for h := 0; h < height; h++ {
-		for dx := 0; dx <= 0; dx++ {
-			for dz := 0; dz <= 0; dz++ {
-				chunk.SetBlock(x+dx, y+h, z+dz, stem)
-			}
-		}
-	}
-	// 树冠：顶部若干层，厚度与半径随高度增加。
-	top := y + height
-	radius := 1
-	for layer := 0; layer < 3; layer++ {
-		r := radius + layer/2
-		if thick && layer == 0 {
-			r++
-		}
-		for dx := -r; dx <= r; dx++ {
-			for dz := -r; dz <= r; dz++ {
-				if dx*dx+dz*dz > r*r+1 {
-					continue
-				}
-				if random.nextFloat() < 0.9 {
-					chunk.SetBlock(x+dx, top+layer, z+dz, hat)
-				}
-			}
-		}
-	}
-	if random.nextFloat() < 0.3 {
-		chunk.SetBlock(x, top, z, decor)
-	}
+	r.placeHugeFungusInWorld(chunk, nil, random, raw, x, y, z)
 }
 
 func (r *Router) placeNetherForestVegetation(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	var encoded struct {
-		SpreadWidth  int             `json:"spread_width"`
-		SpreadHeight int             `json:"spread_height"`
-		Provider     json.RawMessage `json:"state_provider"`
-	}
-	if json.Unmarshal(raw, &encoded) != nil {
-		return
-	}
-	provider, err := parseStateProvider(encoded.Provider)
-	if err != nil {
-		return
-	}
-	for attempt := 0; attempt < encoded.SpreadWidth*encoded.SpreadHeight; attempt++ {
-		px := x + random.nextIntBounded(encoded.SpreadWidth*2+1) - encoded.SpreadWidth
-		py := y + random.nextIntBounded(encoded.SpreadHeight*2+1) - encoded.SpreadHeight
-		pz := z + random.nextIntBounded(encoded.SpreadWidth*2+1) - encoded.SpreadWidth
-		if !chunk.InRange(px, py, pz) || !chunk.BlockAt(px, py, pz).IsAir() {
-			continue
-		}
-		below := chunk.BlockAt(px, py-1, pz)
-		if below.Name != "minecraft:crimson_nylium" && below.Name != "minecraft:warped_nylium" {
-			continue
-		}
-		chunk.SetBlock(px, py, pz, provider.sample(random))
-	}
+	r.placeNetherForestVegetationInWorld(chunk, nil, random, raw, x, y, z)
 }
 
 func (r *Router) placeSeaPickle(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
@@ -970,67 +632,7 @@ func (r *Router) placeDesertWell(chunk *GeneratedChunk, x, y, z int) {
 }
 
 func (r *Router) placeDelta(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
-	var encoded struct {
-		Contents json.RawMessage `json:"contents"`
-		Rim      json.RawMessage `json:"rim"`
-		Size     json.RawMessage `json:"size"`
-		RimSize  json.RawMessage `json:"rim_size"`
-	}
-	if json.Unmarshal(raw, &encoded) != nil {
-		return
-	}
-	contents, err := featureState(encoded.Contents)
-	if err != nil {
-		return
-	}
-	rim, err := featureState(encoded.Rim)
-	if err != nil {
-		return
-	}
-	sizeProvider, err := parseIntProvider(encoded.Size)
-	if err != nil {
-		return
-	}
-	rimProvider, err := parseIntProvider(encoded.RimSize)
-	if err != nil {
-		return
-	}
-	// DeltaFeature.place：只有 nextDouble < 0.9 时才采样并放置 rim；
-	// rim 的两个半径有一个为 0 则整次不写。size 两个方向独立采样。
-	rimX, rimZ, hasRim := 0, 0, random.nextDouble() < 0.9
-	if hasRim {
-		rimX = rimProvider.sample(random)
-		rimZ = rimProvider.sample(random)
-		hasRim = rimX != 0 && rimZ != 0
-	}
-	sizeX := sizeProvider.sample(random)
-	sizeZ := sizeProvider.sample(random)
-	maxSize := maxInt(sizeX, sizeZ)
-	if maxSize < 0 {
-		return
-	}
-	for dx := -sizeX; dx <= sizeX; dx++ {
-		for dz := -sizeZ; dz <= sizeZ; dz++ {
-			// BlockPos.betweenClosed(pos, sizeX, 0, sizeZ) 是八面体，
-			// 循环在 distManhattan > max(sizeX,sizeZ) 时终止。
-			if absInt(dx)+absInt(dz) > maxSize {
-				continue
-			}
-			px, pz := x+dx, z+dz
-			if !chunk.InRange(px, y, pz) || !deltaCanPlace(chunk, px, y, pz, contents.Name) {
-				continue
-			}
-			if hasRim {
-				chunk.SetBlock(px, y, pz, rim)
-			}
-			// 原版 rim 的偏移是水平 x/z 正值，不是向下的 y 偏移。
-			cx, cz := px+rimX, pz+rimZ
-			if !chunk.InRange(cx, y, cz) || !deltaCanPlace(chunk, cx, y, cz, contents.Name) {
-				continue
-			}
-			chunk.SetBlock(cx, y, cz, contents)
-		}
-	}
+	r.placeDeltaInWorld(chunk, nil, random, raw, x, y, z)
 }
 
 // deltaCanPlace 等价 DeltaFeature.canPlace：当前位置不是 contents，且不在

@@ -153,29 +153,22 @@ func TestF21AIArrowTriggersZombieReinforcementOnHard(t *testing.T) {
 	}
 }
 
-// TestF21AIRaidCaptainMetadataFlag 验证 Raider.DATA_IS_CAPTAIN 元数据
-// （索引 16，Boolean）只在队长且属于 Raider 类时发送；普通袭击者与非
-// Raider 生物（僵尸）即使误带标记也不发送。生成包与迟到跟踪共用
-// mobMetadataPackets，因此该断言同时覆盖两条同步路径。
+// TestF21AIRaidCaptainMetadataFlag 验证袭击队长不再通过实体元数据标记：
+// 1.21.11 Raider 的索引 16 是 DATA_IS_CELEBRATING（Boolean），没有 captain
+// 字段；原版队长由头部 ominous banner 装备（Set Equipment）标识。生成包
+// 与迟到跟踪共用 mobMetadataPackets，因此该断言同时覆盖两条同步路径。
 func TestF21AIRaidCaptainMetadataFlag(t *testing.T) {
 	raiderKinds := []mobKind{mobPillager, mobVindicator, mobEvoker, mobIllusioner, mobRavager, mobWitch}
 	for i, kind := range raiderKinds {
 		captain := &mob{ID: int32(100 + i), Kind: kind, RaidCaptain: true}
-		want := protocol.EncodeEntityMetadataBool(captain.ID, entityMetadataRaiderCaptainIndex, true)
-		if !f21AIMetadataPacketPresent(mobMetadataPackets(captain), want) {
-			t.Fatalf("%s 队长缺少 DATA_IS_CAPTAIN 元数据包", mobKinds[kind].name)
+		want := protocol.EncodeEntityMetadataBool(captain.ID, 16, true)
+		if f21AIMetadataPacketPresent(mobMetadataPackets(captain), want) {
+			t.Fatalf("%s 队长发送了索引 16 的 Boolean 元数据（DATA_IS_CELEBRATING 误用）", mobKinds[kind].name)
 		}
-	}
-	ordinary := &mob{ID: 200, Kind: mobPillager}
-	want := protocol.EncodeEntityMetadataBool(ordinary.ID, entityMetadataRaiderCaptainIndex, true)
-	if f21AIMetadataPacketPresent(mobMetadataPackets(ordinary), want) {
-		t.Fatal("非队长掠夺者发送了队长元数据")
-	}
-	// 僵尸是 AgeableMob（索引 16 是 Baby 布尔），不能被误当成 Raider 队长。
-	notRaider := &mob{ID: 201, Kind: mobZombie, RaidCaptain: true}
-	want = protocol.EncodeEntityMetadataBool(notRaider.ID, entityMetadataRaiderCaptainIndex, true)
-	if f21AIMetadataPacketPresent(mobMetadataPackets(notRaider), want) {
-		t.Fatal("非 Raider 生物发送了队长元数据")
+		ordinary := &mob{ID: int32(200 + i), Kind: kind}
+		if f21AIMetadataPacketPresent(mobMetadataPackets(ordinary), want) {
+			t.Fatalf("%s 非队长发送了索引 16 的 Boolean 元数据", mobKinds[kind].name)
+		}
 	}
 }
 

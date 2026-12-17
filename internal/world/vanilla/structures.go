@@ -74,8 +74,10 @@ type structureStartHeight struct {
 type structureHeightRange struct {
 	MinAbsolute    *int
 	MinAboveBottom *int
+	MinBelowTop    *int
 	MaxAbsolute    *int
 	MaxAboveBottom *int
+	MaxBelowTop    *int
 }
 
 type structureSetDefinition struct {
@@ -86,6 +88,9 @@ type structureSetDefinition struct {
 	Frequency       float64
 	FrequencyMethod string
 	PlacementType   string
+	// SpreadType 是 random_spread 的 linear/triangular。triangular 会把两次
+	// nextInt 取平均，改变起点和随机流消费；林地府邸、海底神殿、末地城使用它。
+	SpreadType      string
 	Count           int
 	Distance        int
 	Spread          int
@@ -98,46 +103,46 @@ type weightedStructure struct {
 	Weight int
 }
 
-// structureRegistryOrder 是 1.21.11 BuiltInRegistries.STRUCTURE 的注册顺序。
-// 官方 applyBiomeDecoration 会按该顺序为同一 generation step 内的结构分配
-// feature index；不能使用 map 顺序或字典序，否则结构内树木等随机流会错位。
+// structureRegistryOrder 是官方数据驱动 STRUCTURE 注册表的迭代顺序（按
+// ResourceLocation 字典序）。官方 applyBiomeDecoration 会按该顺序为同一
+// generation step 内的结构分配 feature index；不能使用代码注册顺序/ map
+// 顺序，否则结构内树木、花草等 FeaturePool 随机流会错位。
 var structureRegistryOrder = []string{
-	"minecraft:pillager_outpost",
+	"minecraft:ancient_city",
+	"minecraft:bastion_remnant",
+	"minecraft:buried_treasure",
+	"minecraft:desert_pyramid",
+	"minecraft:end_city",
+	"minecraft:fortress",
+	"minecraft:igloo",
+	"minecraft:jungle_pyramid",
+	"minecraft:mansion",
 	"minecraft:mineshaft",
 	"minecraft:mineshaft_mesa",
-	"minecraft:mansion",
-	"minecraft:jungle_pyramid",
-	"minecraft:desert_pyramid",
-	"minecraft:igloo",
-	"minecraft:shipwreck",
-	"minecraft:shipwreck_beached",
-	"minecraft:swamp_hut",
-	"minecraft:stronghold",
 	"minecraft:monument",
+	"minecraft:nether_fossil",
 	"minecraft:ocean_ruin_cold",
 	"minecraft:ocean_ruin_warm",
-	"minecraft:fortress",
-	"minecraft:nether_fossil",
-	"minecraft:end_city",
-	"minecraft:buried_treasure",
-	"minecraft:bastion_remnant",
-	"minecraft:village_plains",
-	"minecraft:village_desert",
-	"minecraft:village_savanna",
-	"minecraft:village_snowy",
-	"minecraft:village_taiga",
+	"minecraft:pillager_outpost",
 	"minecraft:ruined_portal",
 	"minecraft:ruined_portal_desert",
 	"minecraft:ruined_portal_jungle",
-	"minecraft:ruined_portal_swamp",
 	"minecraft:ruined_portal_mountain",
-	"minecraft:ruined_portal_ocean",
 	"minecraft:ruined_portal_nether",
-	"minecraft:ancient_city",
+	"minecraft:ruined_portal_ocean",
+	"minecraft:ruined_portal_swamp",
+	"minecraft:shipwreck",
+	"minecraft:shipwreck_beached",
+	"minecraft:stronghold",
+	"minecraft:swamp_hut",
 	"minecraft:trail_ruins",
 	"minecraft:trial_chambers",
+	"minecraft:village_desert",
+	"minecraft:village_plains",
+	"minecraft:village_savanna",
+	"minecraft:village_snowy",
+	"minecraft:village_taiga",
 }
-
 var generationStepOrdinals = map[string]int{
 	"minecraft:raw_generation":         0,
 	"minecraft:lakes":                  1,
@@ -238,12 +243,15 @@ type structureJunction struct {
 }
 
 type structurePiece struct {
-	name              string
-	template          *structureTemplate
-	templateName      string
-	processors        string
-	element           templatePoolElementDef
-	projection        string
+	name         string
+	template     *structureTemplate
+	templateName string
+	processors   string
+	element      templatePoolElementDef
+	projection   string
+	// placeAir 表示模板中的 air 方块需要实际写入（现代 single_pool_element
+	// 只忽略 structure_block，不忽略 air；旧模板/化石/传送门忽略 air）。
+	placeAir          bool
 	feature           string
 	position          [3]int
 	origin            [3]int
@@ -259,9 +267,12 @@ type structurePiece struct {
 	// materialized 表示 template 已烘焙随机 processor/rot 结果，持久化时
 	// 必须写绝对方块而不是只写模板名。
 	materialized bool
-	// 专用生成器（矿洞/要塞）直接提供绝对坐标方块，template 为 nil。
+	// 专用生成器（矿洞/要塞/下界要塞）直接提供绝对坐标方块或专用 postProcess。
 	size   [3]int
 	blocks []structureBlockPlacement
+	// fortress 非 nil 时表示原版 NetherFortressPieces 专用片段；区块放置阶段
+	// 按当前区块裁剪执行 postProcess，而不是写入预先展开的 blocks。
+	fortress *fortressPieceData
 }
 
 type structureBlockPlacement struct {
@@ -315,6 +326,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 				MaxDistance        int                 `json:"max_distance_from_center"`
 				UseExpansionHack   bool                `json:"use_expansion_hack"`
 				StartHeight        json.RawMessage     `json:"start_height"`
+				Height             json.RawMessage     `json:"height"`
 				PoolAliases        json.RawMessage     `json:"pool_aliases"`
 				DimensionPadding   json.RawMessage     `json:"dimension_padding"`
 				Setups             []ruinedPortalSetup `json:"setups"`
@@ -346,6 +358,9 @@ func loadStructureRuntime() (*structureRuntime, error) {
 				ClusterProbability:    encoded.ClusterProbability,
 			}
 			def.StartHeight = parseStructureStartHeight(encoded.StartHeight)
+			if def.Type == "minecraft:nether_fossil" {
+				def.StartHeight = parseStructureStartHeight(encoded.Height)
+			}
 			def.DimensionPaddingBottom, def.DimensionPaddingTop = parseDimensionPadding(encoded.DimensionPadding)
 			var biomeNames []string
 			if json.Unmarshal(encoded.Biomes, &biomeNames) == nil {
@@ -382,6 +397,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 					Count           int             `json:"count"`
 					Distance        int             `json:"distance"`
 					Spread          int             `json:"spread"`
+					SpreadType      string          `json:"spread_type"`
 					PreferredBiomes json.RawMessage `json:"preferred_biomes"`
 				} `json:"placement"`
 				Structures []struct {
@@ -404,6 +420,7 @@ func loadStructureRuntime() (*structureRuntime, error) {
 				Frequency:       encoded.Placement.Frequency,
 				FrequencyMethod: encoded.Placement.FrequencyMethod,
 				PlacementType:   encoded.Placement.Type,
+				SpreadType:      strings.TrimPrefix(encoded.Placement.SpreadType, "minecraft:"),
 				Count:           encoded.Placement.Count,
 				Distance:        encoded.Placement.Distance,
 				Spread:          encoded.Placement.Spread,
@@ -492,6 +509,17 @@ func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource, ski
 // 保证模板旋转、结构标记、FeaturePoolElement 与随机流完全一致。
 func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structurePiece, biomes *BiomeSource,
 	structureRandom *legacyRandom, featureWorld *featureWorld, skipTerrainAdaptation bool) *featureWorld {
+	// StructureStart.placeInChunk 的处理器位置谓词锚点：首片段包围盒中心
+	// 的 x/z 与首片段 minY（原版 new BlockPos(box.getCenter().x, box.minY, z)）。
+	anchor := [3]int{}
+	if len(pieces) > 0 {
+		box := jigsawPieceBox(pieces[0])
+		anchor = [3]int{
+			box.minX + (box.maxX-box.minX+1)/2,
+			box.minY,
+			box.minZ + (box.maxZ-box.minZ+1)/2,
+		}
+	}
 	for _, piece := range pieces {
 		if piece.feature != "" {
 			// FeaturePoolElement 是结构 piece 本身：官方只在该 piece 的
@@ -507,6 +535,10 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 						featurePosition{x: piece.origin[0], y: piece.origin[1], z: piece.origin[2]})
 				}
 			}
+			continue
+		}
+		if piece.fortress != nil {
+			placeFortressPiece(chunk, piece)
 			continue
 		}
 		if piece.template == nil {
@@ -525,8 +557,11 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 			// lava_submerged 边界；其它结构继续走通用放置路径。
 			placeRuinedPortalTemplate(chunk, featureWorld, piece, random)
 		} else {
-			placeTemplateWithWorld(chunk, featureWorld, piece.template,
-				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random)
+			placeTemplateWithWorldProjectionAnchor(chunk, featureWorld, piece.template,
+				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random, piece.projection, anchor, piece.placeAir)
+			if strings.HasPrefix(piece.templateName, "minecraft:nether_fossils/") {
+				postProcessNetherFossil(chunk, piece, r.seed)
+			}
 		}
 		postProcessRuinedPortalPiece(chunk, piece)
 	}
@@ -546,9 +581,23 @@ func randomSpreadOrigin(seed int64, set structureSetDefinition, cellX, cellZ int
 		rangeSize = 1
 	}
 	random := newLegacyRandom(seed + int64(set.Salt) + int64(cellX)*341873128712 + int64(cellZ)*132897987541)
-	x := cellX*set.Spacing + random.nextIntBounded(rangeSize)
-	z := cellZ*set.Spacing + random.nextIntBounded(rangeSize)
+	// 随机流顺序与官方 RandomSpreadStructurePlacement.getPotentialStructureChunk
+	// 一致：先取 X 偏移，再取 Z 偏移；triangular 每个轴消费两次 nextInt
+	// 并取平均（RandomSpreadType.evaluate）。
+	x := cellX*set.Spacing + randomSpreadOffset(random, set.SpreadType, rangeSize)
+	z := cellZ*set.Spacing + randomSpreadOffset(random, set.SpreadType, rangeSize)
 	return x, z
+}
+
+// randomSpreadOffset 对应 RandomSpreadType.evaluate：
+//
+//	linear:     nextInt(bound)
+//	triangular: (nextInt(bound) + nextInt(bound)) / 2
+func randomSpreadOffset(random *legacyRandom, spreadType string, bound int) int {
+	if spreadType == "triangular" {
+		return (random.nextIntBounded(bound) + random.nextIntBounded(bound)) / 2
+	}
+	return random.nextIntBounded(bound)
 }
 
 const structureStartCacheLimit = 256
@@ -674,7 +723,7 @@ func (r *structureRuntime) buildStructure(def structureDefinition, seed int64, o
 		return r.buildFortress(seed, originX, originZ, def, router)
 	}
 	if def.Type == "minecraft:nether_fossil" {
-		return r.buildNetherFossil(seed, originX, originZ)
+		return r.buildNetherFossil(seed, originX, originZ, def, router)
 	}
 	if def.Type == "minecraft:ruined_portal" {
 		return r.buildRuinedPortalWithDefinition(seed, originX, originZ, def, router)
@@ -780,8 +829,11 @@ func (r *structureRuntime) expandJigsawStart(def structureDefinition, piece stru
 	// 原版 JigsawStructure.dimension_padding 把自由空间限制在维度边界内缩
 	// bottom/top 格；trial_chambers 的 dimension_padding=10 防止片段贴到
 	// 世界底部/顶部。这里把同一约束施加在展开的初始自由空间上。
-	worldMinY, worldMaxY := router.setting.MinY, router.setting.MinY+router.setting.Height
-	if router.setting.Height <= 0 {
+	// dimension_padding 约束的是维度高度（dimension_type.height），不是
+	// 噪声地形高度。下界/末地噪声只有 128 高，但区块仍是 256，下界堡垒和
+	// 末地城等结构可以占用 128 以上的空间。
+	worldMinY, worldMaxY := router.setting.MinY, router.setting.MinY+router.chunkHeight
+	if router.chunkHeight <= 0 {
 		// 手工构造的空 Router（测试/命令调试）没有维度高度，回退到主世界。
 		worldMinY, worldMaxY = -64, 320
 	}
@@ -1345,10 +1397,12 @@ func parseStructureStartHeight(raw json.RawMessage) structureStartHeight {
 	type verticalAnchor struct {
 		Absolute    *int `json:"absolute"`
 		AboveBottom *int `json:"above_bottom"`
+		BelowTop    *int `json:"below_top"`
 	}
 	var encoded struct {
 		Absolute     *int            `json:"absolute"`
 		AboveBottom  *int            `json:"above_bottom"`
+		BelowTop     *int            `json:"below_top"`
 		Type         string          `json:"type"`
 		MinInclusive *verticalAnchor `json:"min_inclusive"`
 		MaxInclusive *verticalAnchor `json:"max_inclusive"`
@@ -1361,20 +1415,25 @@ func parseStructureStartHeight(raw json.RawMessage) structureStartHeight {
 		height.Uniform = &structureHeightRange{
 			MinAbsolute:    encoded.MinInclusive.Absolute,
 			MinAboveBottom: encoded.MinInclusive.AboveBottom,
+			MinBelowTop:    encoded.MinInclusive.BelowTop,
 			MaxAbsolute:    encoded.MaxInclusive.Absolute,
 			MaxAboveBottom: encoded.MaxInclusive.AboveBottom,
+			MaxBelowTop:    encoded.MaxInclusive.BelowTop,
 		}
 	}
 	return height
 }
 
 // resolveStructureHeightAnchor 把 HeightProvider 的 VerticalAnchor 换算为绝对高度。
-func resolveStructureHeightAnchor(minY int, absolute, aboveBottom *int) (int, bool) {
+func resolveStructureHeightAnchor(minY, height int, absolute, aboveBottom, belowTop *int) (int, bool) {
 	if absolute != nil {
 		return *absolute, true
 	}
 	if aboveBottom != nil {
 		return minY + *aboveBottom, true
+	}
+	if belowTop != nil {
+		return minY + height - 1 - *belowTop, true
 	}
 	return 0, false
 }
@@ -1460,8 +1519,8 @@ func (r *structureRuntime) startHeight(router *Router, def structureDefinition, 
 // GenerationContext 随机流采样；uniform 会消耗一次 nextInt，constant 不消耗。
 func (r *structureRuntime) structureStartHeightValueWithRandom(router *Router, def structureDefinition, x, z int, random *legacyRandom) (int, bool) {
 	if uniform := def.StartHeight.Uniform; uniform != nil {
-		lo, okLo := resolveStructureHeightAnchor(router.setting.MinY, uniform.MinAbsolute, uniform.MinAboveBottom)
-		hi, okHi := resolveStructureHeightAnchor(router.setting.MinY, uniform.MaxAbsolute, uniform.MaxAboveBottom)
+		lo, okLo := resolveStructureHeightAnchor(router.setting.MinY, router.setting.Height, uniform.MinAbsolute, uniform.MinAboveBottom, uniform.MinBelowTop)
+		hi, okHi := resolveStructureHeightAnchor(router.setting.MinY, router.setting.Height, uniform.MaxAbsolute, uniform.MaxAboveBottom, uniform.MaxBelowTop)
 		if okLo && okHi {
 			if hi < lo {
 				lo, hi = hi, lo
@@ -1469,7 +1528,7 @@ func (r *structureRuntime) structureStartHeightValueWithRandom(router *Router, d
 			return lo + random.nextIntBounded(hi-lo+1), true
 		}
 	}
-	if height, ok := resolveStructureHeightAnchor(router.setting.MinY, def.StartHeight.Absolute, def.StartHeight.AboveBottom); ok {
+	if height, ok := resolveStructureHeightAnchor(router.setting.MinY, router.setting.Height, def.StartHeight.Absolute, def.StartHeight.AboveBottom, nil); ok {
 		return height, true
 	}
 	return 0, false
@@ -1482,8 +1541,8 @@ func (r *structureRuntime) structureStartHeightValue(router *Router, def structu
 	// uniform HeightProvider（trial_chambers 的 -40..-20）：按坐标确定性地
 	// 在区间内采样，保证试炼密室位于地下而不是被兜底到海平面高度。
 	if uniform := def.StartHeight.Uniform; uniform != nil {
-		lo, okLo := resolveStructureHeightAnchor(router.setting.MinY, uniform.MinAbsolute, uniform.MinAboveBottom)
-		hi, okHi := resolveStructureHeightAnchor(router.setting.MinY, uniform.MaxAbsolute, uniform.MaxAboveBottom)
+		lo, okLo := resolveStructureHeightAnchor(router.setting.MinY, router.setting.Height, uniform.MinAbsolute, uniform.MinAboveBottom, uniform.MinBelowTop)
+		hi, okHi := resolveStructureHeightAnchor(router.setting.MinY, router.setting.Height, uniform.MaxAbsolute, uniform.MaxAboveBottom, uniform.MaxBelowTop)
 		if okLo && okHi {
 			if hi < lo {
 				lo, hi = hi, lo
@@ -1491,7 +1550,7 @@ func (r *structureRuntime) structureStartHeightValue(router *Router, def structu
 			return structureUniformHeightSample(x, z, lo, hi), true
 		}
 	}
-	if height, ok := resolveStructureHeightAnchor(router.setting.MinY, def.StartHeight.Absolute, def.StartHeight.AboveBottom); ok {
+	if height, ok := resolveStructureHeightAnchor(router.setting.MinY, router.setting.Height, def.StartHeight.Absolute, def.StartHeight.AboveBottom, nil); ok {
 		return height, true
 	}
 	return 0, false

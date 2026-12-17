@@ -379,6 +379,28 @@ const EntityMetadataHealthIndex = 9
 // （索引 12，VarInt）：插在实体身上的箭数量。
 const EntityMetadataArrowCountIndex = 12
 
+// EntityMetadataArrowEffectColorIndex 是药水箭（Arrow）ID_EFFECT_COLOR 的
+// 元数据索引（11，INT）：药水颜色的 ARGB 值，-1 表示无粒子效果。AbstractArrow
+// 家族（箭/光灵箭/三叉戟）的索引 8 是 DATA_ID_FLAGS（Byte），不是 item_stack；
+// 向索引 8 发送 item_stack 会让真实客户端报网络协议错误断线（issue 52/57 同类）。
+const EntityMetadataArrowEffectColorIndex = 11
+
+// EntityMetadataArrowInGroundIndex 是 AbstractArrow.IN_GROUND 的元数据索引
+// （10，Boolean）：箭矢/三叉戟命中方块后插在地上时为 true。原版插地的箭矢
+// 停止移动、可被玩家走进拾取，1200 tick 后静默消失（不生成掉落物）。
+const EntityMetadataArrowInGroundIndex = 10
+
+// ThrownTrident 的附魔同步字段（官方客户端 jar 反射导出）：Entity 0–7、
+// AbstractArrow 的 ID_FLAGS(8, Byte)/PIERCE_LEVEL(9, Byte)/IN_GROUND(10,
+// Boolean) 之后，ID_LOYALTY 是 11（Byte），ID_FOIL 是 12（Boolean）。
+// 原版三叉戟物品不通过元数据同步（客户端用默认三叉戟模型渲染）。
+const (
+	// EntityMetadataTridentLoyaltyIndex 是 ThrownTrident.ID_LOYALTY（Byte）。
+	EntityMetadataTridentLoyaltyIndex = 11
+	// EntityMetadataTridentFoilIndex 是 ThrownTrident.ID_FOIL（Boolean）。
+	EntityMetadataTridentFoilIndex = 12
+)
+
 // EntityMetadataPlayerAbsorptionIndex 是玩家吸收生命值字段（索引 17，float）。
 const EntityMetadataPlayerAbsorptionIndex = 17
 
@@ -428,9 +450,10 @@ const EntityMetadataStriderSuffocatingIndex = 18
 // EntityMetadataSlimeSizeIndex 是史莱姆/岩浆怪 Size 字段（索引 16，VarInt）。
 const EntityMetadataSlimeSizeIndex = 16
 
-// EntityMetadataPigSaddleIndex 是猪 Saddle 字段的元数据索引（索引 17，VarInt
-// 0/1）；对应 1.21.11 Pig.defineSynchedData 的 DATA_SADDLE_ID。
-const EntityMetadataPigSaddleIndex = 17
+// 1.21.11 猪鞍不再使用实体元数据：官方客户端 jar 的 Pig.defineSynchedData
+// 只注册 DATA_BOOST_TIME(17, INT) 与 DATA_VARIANT_ID(18, Holder<PigVariant>)，
+// 鞍存放在 EquipmentSlot.SADDLE（协议槽 7），由 Set Equipment 包同步。
+// 索引 17 发送 VarInt 会写进客户端的胡萝卜钓竿加速计时而不是鞍。
 
 // EncodeEntityMetadataVarInt 编码 Set Entity Data 包，设置单个 VarInt 元数据
 // 字段（元数据类型 1 = varint）；用于玩家的氧气值（索引 1）。
@@ -700,8 +723,16 @@ func EncodeInitializeWorldBorder(x, z, oldDiameter, newDiameter float64, speed, 
 }
 
 // EntityMetadataAgeableBabyIndex 是 AgeableMob（以及僵尸等）Baby 布尔字段的
-// 元数据索引（0–7 基类、8–15 生物、16 类型特有）。
+// 元数据索引（0–7 基类、8–15 生物、16 类型特有）。例外：1.21.11 的 Piglin
+// 直接继承 AbstractPiglin（不是 AgeableMob 子类），索引 16 是
+// AbstractPiglin.DATA_IMMUNE_TO_ZOMBIFICATION（Boolean），baby 在 17，
+// 见 EntityMetadataPiglinBabyIndex。
 const EntityMetadataAgeableBabyIndex = 16
+
+// EntityMetadataPiglinBabyIndex 是 1.21.11 Piglin.DATA_BABY_ID 的元数据索引
+// （17，Boolean）：AbstractPiglin 占用 16（DATA_IMMUNE_TO_ZOMBIFICATION），
+// Piglin 的第一个自有字段为 17（官方客户端 jar 反射导出）。
+const EntityMetadataPiglinBabyIndex = 17
 
 // Panda 的 SynchedEntityData 访问器按字段声明顺序分配索引（1.21.11
 // Panda.cx/cz/cA/cB/cC/cD）：Entity 0–7、LivingEntity 8–14、Mob 15、

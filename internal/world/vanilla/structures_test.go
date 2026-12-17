@@ -109,6 +109,33 @@ func TestEndCityTemplatesExist(t *testing.T) {
 	}
 }
 
+// TestRandomSpreadTriangularOrigin 锁定 triangular 起点算法：seed 4321 的
+// 末地城结构集在 cell(-4,4) 的官方起点是区块 (-77,84)（官方 /locate 定位
+// 到方块 (-1232,1344)）。linear 会得到 (-79,85)，整个城偏移两个区块。
+func TestRandomSpreadTriangularOrigin(t *testing.T) {
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var set structureSetDefinition
+	for _, candidate := range runtime.sets {
+		if candidate.Name == "minecraft:end_cities" {
+			set = candidate
+			break
+		}
+	}
+	if set.Name == "" {
+		t.Fatal("缺少 minecraft:end_cities 结构集")
+	}
+	if set.SpreadType != "triangular" {
+		t.Fatalf("end_cities spread_type = %q, want triangular", set.SpreadType)
+	}
+	x, z := randomSpreadOrigin(4321, set, -4, 4)
+	if x != -77 || z != 84 {
+		t.Fatalf("end_cities 起点 = (%d,%d), want (-77,84)", x, z)
+	}
+}
+
 func TestEndCityBaseAssembly(t *testing.T) {
 	runtime, err := loadStructureRuntime()
 	if err != nil {
@@ -636,42 +663,221 @@ func TestNetherFortressBuildsBridgeSpawnerAndWart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := runtime.buildFortress(4321, 0, 0, structureDefinition{Type: "minecraft:fortress"}, router)
-	if start == nil || len(start.pieces) == 0 {
-		t.Fatal("fortress did not build")
+	start := runtime.buildFortress(4321, 6, 4, structureDefinition{Type: "minecraft:fortress"}, router)
+	if start == nil || len(start.pieces) < 100 {
+		t.Fatalf("fortress pieces = %v, want 1.21.11 NetherFortressPieces 展开结果", len(start.pieces))
 	}
-	var bricks, wart, spawners, chests int
-	for _, block := range start.pieces[0].blocks {
-		switch block.state.Name {
-		case "minecraft:nether_bricks":
-			bricks++
-		case "minecraft:nether_wart":
-			wart++
-		case "minecraft:spawner":
-			spawners++
-		case "minecraft:chest":
-			chests++
+	// 1.21.11 种子 4321、起点 chunk (6,4) 的确定性生成结果（与官方
+	// NetherFortressPieces 逐片段核对）：根桥方向北、box 98,62,66..116,71,84。
+	root := start.pieces[0].fortress
+	if root == nil || root.kind != fortBridgeCrossing || root.dir != fortNorth ||
+		root.box != (fortBox{98, 62, 66, 116, 71, 84}) {
+		t.Fatalf("fortress root = %+v", root)
+	}
+	var spawnerPiece, stalkPiece, chestPiece *fortressPieceData
+	for i := range start.pieces {
+		p := start.pieces[i].fortress
+		if p == nil {
+			t.Fatal("fortress piece 缺少专用 postProcess 数据")
 		}
-		if block.entity != nil && block.entity.SpawnerEntity == "minecraft:blaze" {
-			// 刷怪笼方块实体已带上火焰人类型。
+		switch p.kind {
+		case fortMonsterThrone:
+			if spawnerPiece == nil {
+				spawnerPiece = p
+			}
+		case fortCastleStalkRoom:
+			if stalkPiece == nil {
+				stalkPiece = p
+			}
+		}
+		if p.hasChest && chestPiece == nil &&
+			(p.kind == fortCastleSmallCorridorLeftTurn || p.kind == fortCastleSmallCorridorRightTurn) {
+			chestPiece = p
 		}
 	}
-	if bricks == 0 || wart == 0 || spawners == 0 || chests == 0 {
-		t.Fatalf("fortress blocks bricks=%d wart=%d spawners=%d chests=%d", bricks, wart, spawners, chests)
+	if spawnerPiece == nil || stalkPiece == nil || chestPiece == nil {
+		t.Fatalf("fortress 缺少关键片段 spawner=%v stalk=%v chest=%v", spawnerPiece != nil, stalkPiece != nil, chestPiece != nil)
+	}
+	// 渲染包含指定片段的单个区块，验证 postProcess 实际写入方块与方块实体。
+	renderChunk := func(piece *fortressPieceData, lx, ly, lz int) (*GeneratedChunk, int, int, int) {
+		tmp := &fortressEmitter{data: piece}
+		wx, wy, wz := tmp.worldPos(lx, ly, lz)
+		cx, cz := floorDiv(wx, 16), floorDiv(wz, 16)
+		chunk := NewGeneratedChunk(cx, cz, router.setting.MinY, router.setting.Height)
+		floorY := wy - 8
+		for x := 0; x < 16; x++ {
+			for z := 0; z < 16; z++ {
+				chunk.SetBlock(cx*16+x, floorY, cz*16+z, SurfaceBlock{Name: "minecraft:netherrack"})
+			}
+		}
+		for i := range start.pieces {
+			q := start.pieces[i]
+			if q.fortress == nil {
+				continue
+			}
+			b := q.fortress.box
+			if b.maxX < cx*16 || b.minX >= cx*16+16 || b.maxZ < cz*16 || b.minZ >= cz*16+16 {
+				continue
+			}
+			placeFortressPiece(chunk, q)
+		}
+		return chunk, wx, wy, wz
+	}
+	chunk, wx, wy, wz := renderChunk(spawnerPiece, 3, 5, 5)
+	if got := chunk.BlockAt(wx, wy, wz).Name; got != "minecraft:spawner" {
+		t.Fatalf("MonsterThrone spawner block = %q, want minecraft:spawner", got)
+	}
+	if be, ok := chunk.BlockEntityAt(wx, wy, wz); !ok || be.SpawnerEntity != "minecraft:blaze" {
+		t.Fatalf("MonsterThrone spawner entity = %+v ok=%v, want blaze", be, ok)
+	}
+	// CastleStalkRoom 的下界疣园：local (3,5,4) 为 nether_wart，其下为 soul_sand。
+	chunk, wx, wy, wz = renderChunk(stalkPiece, 3, 5, 4)
+	if got := chunk.BlockAt(wx, wy, wz).Name; got != "minecraft:nether_wart" {
+		t.Fatalf("CastleStalkRoom nether wart = %q, want minecraft:nether_wart", got)
+	}
+	below := chunk.BlockAt(wx, wy-1, wz).Name
+	if below != "minecraft:soul_sand" {
+		t.Fatalf("CastleStalkRoom wart 下方 = %q, want soul_sand", below)
+	}
+	// 带 Chest 标记的小走廊片段：验证箱子方块与下界桥战利品表。
+	chestX, chestY, chestZ := 1, 2, 3
+	if chestPiece.kind == fortCastleSmallCorridorLeftTurn {
+		chestX = 3
+	}
+	chunk, wx, wy, wz = renderChunk(chestPiece, chestX, chestY, chestZ)
+	if got := chunk.BlockAt(wx, wy, wz).Name; got != "minecraft:chest" {
+		t.Fatalf("fortress chest = %q, want minecraft:chest", got)
+	}
+	if be, ok := chunk.BlockEntityAt(wx, wy, wz); !ok || be.LootTable != "minecraft:chests/nether_bridge" {
+		t.Fatalf("fortress chest entity = %+v ok=%v", be, ok)
 	}
 }
-
 func TestNetherFossilUsesOfficialTemplate(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:nether", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
 	runtime, err := loadStructureRuntime()
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := runtime.buildNetherFossil(4321, 0, 0)
+	start := runtime.buildNetherFossil(4321, 4, 0, runtime.defs["minecraft:nether_fossil"], router)
 	if start == nil || len(start.pieces) != 1 || start.pieces[0].template == nil {
 		t.Fatal("nether fossil did not build")
 	}
-	if got := start.pieces[0].templateName; !strings.HasPrefix(got, "minecraft:nether_fossils/fossil_") {
+	piece := start.pieces[0]
+	if got := piece.templateName; got != "minecraft:nether_fossils/fossil_3" {
 		t.Fatalf("unexpected fossil template %q", got)
+	}
+	// fhw.a 先取旋转再选模板；原版模板旋转绕起点 pos 枢轴，gmcs 包围盒
+	// 坐标系需要把 origin 反向平移 (sizeZ-1)，故 originX 从 71 变为 70。
+	if piece.origin != [3]int{70, 67, 9} || piece.rotation != rotateClockwise90 || piece.mirror {
+		t.Fatalf("unexpected fossil placement origin=%v rotation=%v mirror=%v", piece.origin, piece.rotation, piece.mirror)
+	}
+	if piece.terrainAdaptation != "minecraft:beard_thin" || piece.groundLevelDelta != 0 || piece.projection != "rigid" {
+		t.Fatalf("unexpected fossil beard metadata terrain=%q delta=%d projection=%q",
+			piece.terrainAdaptation, piece.groundLevelDelta, piece.projection)
+	}
+}
+
+func TestSinglePoolElementPlacesTemplateAir(t *testing.T) {
+	if !poolElementPlacesAir(templatePoolElementDef{Type: "minecraft:single_pool_element"}) {
+		t.Fatal("single_pool_element 应写入模板 air")
+	}
+	if poolElementPlacesAir(templatePoolElementDef{Type: "minecraft:legacy_single_pool_element"}) {
+		t.Fatal("legacy_single_pool_element 应忽略模板 air")
+	}
+	template, err := LoadStructureData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := template.ParsedTemplate("minecraft:bastion/treasure/ramparts/top_wall")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := NewGeneratedChunk(0, 49, 0, 256)
+	// 在模板 air 落点预置下界岩，验证 SinglePoolElement 会清除为 air。
+	for x := 0; x < 16; x++ {
+		for z := 784; z < 800; z++ {
+			chunk.SetBlock(x, 85, z, SurfaceBlock{Name: "minecraft:netherrack"})
+		}
+	}
+	placedAir := false
+	for _, bl := range data.Blocks {
+		if data.Palette[bl.State].Name != "minecraft:air" {
+			continue
+		}
+		pos := transformTemplatePos(bl.Pos, data.Size, rotateCounterClockwise90, false)
+		x, y, z := 5+pos[0], 84+pos[1], 790+pos[2]
+		if x >= 0 && x < 16 && y == 85 && z >= 784 && z < 800 {
+			placedAir = true
+			break
+		}
+	}
+	if !placedAir {
+		t.Fatal("测试模板未找到目标区域的 air 方块")
+	}
+	placeTemplateWithWorldProjectionAnchor(chunk, nil, data, 5, 84, 790, rotateCounterClockwise90, false, newLegacyRandom(1), "rigid", [3]int{0, 32, 0}, true)
+	cleared := false
+	for x := 0; x < 16; x++ {
+		for z := 784; z < 800; z++ {
+			if chunk.BlockAt(x, 85, z).Name == "minecraft:air" {
+				cleared = true
+			}
+		}
+	}
+	if !cleared {
+		t.Fatal("placeAir=true 时模板 air 未清除预置方块")
+	}
+}
+
+func TestBastionJigsawFinalStateRunsProcessor(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:nether", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.SetFeaturesEnabled(false)
+	chunk, err := router.GenerateChunk(0, 45)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// jigsaw 标记先被 JigsawReplacementProcessor 替换为 final_state，
+	// 再交给 high_wall rule processor；旧实现跳过规则会留下原始
+	// polished_blackstone_bricks。
+	if got := chunk.BlockAt(12, 32, 732).Name; got != "minecraft:cracked_polished_blackstone_bricks" {
+		t.Fatalf("bastion jigsaw marker block = %q, want cracked_polished_blackstone_bricks", got)
+	}
+}
+
+func TestNetherFossilPlacesDriedGhast(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:nether", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := runtime.buildNetherFossil(4321, 4, 0, runtime.defs["minecraft:nether_fossil"], router)
+	if start == nil || len(start.pieces) != 1 {
+		t.Fatal("nether fossil did not build")
+	}
+	chunk := NewGeneratedChunk(4, 0, 0, 256)
+	postProcessNetherFossil(chunk, start.pieces[0], 4321)
+	if got := chunk.BlockAt(70, 67, 10).Name; got != "minecraft:dried_ghast" {
+		t.Fatalf("fossil dried_ghast = %q, want minecraft:dried_ghast", got)
 	}
 }
 
@@ -854,7 +1060,7 @@ func TestAllOfficialStructuresBuild(t *testing.T) {
 		case "minecraft:fortress":
 			start = runtime.buildFortress(4321, 0, 0, def, router)
 		case "minecraft:nether_fossil":
-			start = runtime.buildNetherFossil(4321, 0, 0)
+			start = runtime.buildNetherFossil(4321, 0, 0, def, router)
 		case "minecraft:ruined_portal":
 			start = runtime.buildRuinedPortal(4321, 0, 0, router)
 		case "minecraft:buried_treasure":

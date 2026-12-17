@@ -6,138 +6,111 @@ package vanilla
 
 import "fmt"
 
-// 下界要塞的轻量程序化生成器。
-//
-// 原版 NetherFortressPieces 由走廊、桥梁、楼梯、房间和刷怪室等模板片段
-// 递归拼装；gmcs 的 fortress 没有 NBT 模板，因此这里生成一个可探索的
-// 主桥 + 两侧房间：黑砖地板/墙体、围墙、火焰人刷怪笼、灵魂沙下界疣园和
-// 战利品箱。它保留结构起点、方块和方块实体，可被 region 写入和保存，
-// 但不等同于原版逐段随机拼装。
-
-type fortressBuilder struct {
-	blocks []structureBlockPlacement
-	add    func(x, y, z int, name string)
-	spawn  func(x, y, z int, entity GeneratedBlockEntity)
-}
-
-func (r *structureRuntime) buildFortress(seed int64, originX, originZ int, def structureDefinition, router *Router) *structureStart {
-	random := newLegacyRandom(seed + int64(originX)*341873128712 + int64(originZ)*132897987541)
-	startX := originX*16 + 8
-	startZ := originZ*16 + 8
-	y := r.startHeight(router, def, startX, startZ)
-	if y < 32 || y > 110 {
-		y = 64
+// buildNetherFossil 复刻 NetherFossilStructure.findGenerationPoint 与
+// fhw.a 的起点流程：随机 x/z、uniform height、向下扫描第一个“上方空气且
+// 下方为灵魂沙或坚固上表面”的列，再按同一随机流选择模板与旋转（mirror
+// 固定 NONE）。
+func (r *structureRuntime) buildNetherFossil(seed int64, originX, originZ int,
+	def structureDefinition, router *Router) *structureStart {
+	random := newLegacyRandom(0)
+	random.setLargeFeatureSeed(seed, originX, originZ)
+	x := originX*16 + random.nextIntBounded(16)
+	z := originZ*16 + random.nextIntBounded(16)
+	minY := 0
+	height := 256
+	if router != nil {
+		minY = router.setting.MinY
+		height = router.setting.Height
 	}
-	length := 32 + random.nextIntBounded(17)
-	width := 5
-	half := width / 2
-	b := &fortressBuilder{}
-	b.add = func(x, y, z int, name string) {
-		b.blocks = append(b.blocks, structureBlockPlacement{
-			pos: [3]int{x, y, z}, state: SurfaceBlock{Name: "minecraft:" + name},
-		})
+	y, ok := r.structureStartHeightValueWithRandom(router, def, x, z, random)
+	if !ok {
+		y = 32
 	}
-	b.spawn = func(x, y, z int, entity GeneratedBlockEntity) {
-		b.blocks = append(b.blocks, structureBlockPlacement{
-			pos: [3]int{x, y, z}, state: SurfaceBlock{Name: "minecraft:spawner"}, entity: &entity,
-		})
+	if y > minY+height-1 {
+		y = minY + height - 1
 	}
-	// 主桥：沿 X 轴延伸，中央 5 格宽，两侧护栏和顶部黑砖檐。
-	for x := 0; x <= length; x++ {
-		for z := -half; z <= half; z++ {
-			b.add(startX+x, y-1, startZ+z, "nether_bricks")
-			if z == -half || z == half {
-				for dy := 0; dy <= 2; dy++ {
-					b.add(startX+x, y+dy, startZ+z, "nether_bricks")
-				}
-				if x%4 == 0 {
-					b.add(startX+x, y+3, startZ+z, "nether_brick_fence")
-				}
-			} else {
-				b.add(startX+x, y, startZ+z, "air")
-				b.add(startX+x, y+1, startZ+z, "air")
-				b.add(startX+x, y+2, startZ+z, "air")
-			}
+	if y < minY+1 {
+		y = minY + 1
+	}
+	chunk, _, err := router.generateBaseChunk(x>>4, z>>4)
+	if err != nil || chunk == nil {
+		return nil
+	}
+	for y > minY {
+		above := chunk.BlockAt(x, y, z)
+		y--
+		below := chunk.BlockAt(x, y, z)
+		if !above.IsAir() {
+			continue
 		}
-	}
-	// 每隔一段向两侧伸出小房间，带刷怪笼/下界疣/箱子。
-	for _, offset := range []int{7, 19, length - 7} {
-		x := startX + offset
-		side := 1
-		if random.nextBoolean() {
-			side = -1
+		if below.Name != "minecraft:soul_sand" && (below.IsAir() || below.HasFluid()) {
+			continue
 		}
-		roomZ := startZ + side*(half+4)
-		for dx := -2; dx <= 2; dx++ {
-			for dz := -2; dz <= 2; dz++ {
-				b.add(x+dx, y-1, roomZ+dz, "nether_bricks")
-				b.add(x+dx, y, roomZ+dz, "air")
-				b.add(x+dx, y+1, roomZ+dz, "air")
-				if absInt(dx) == 2 || absInt(dz) == 2 {
-					b.add(x+dx, y+2, roomZ+dz, "nether_bricks")
-				}
-			}
-		}
-		b.add(x, y, roomZ, "nether_brick_fence")
-		b.add(x, y+1, roomZ, "air")
-		if offset == 19 {
-			b.spawn(x, y, roomZ, GeneratedBlockEntity{
-				Type: "minecraft:spawner", SpawnerEntity: "minecraft:blaze",
-				SpawnerDelay: 20, SpawnerMinDelay: 200, SpawnerMaxDelay: 800,
-			})
-			for dx := -1; dx <= 1; dx++ {
-				b.add(x+dx, y-1, roomZ+1, "soul_sand")
-				b.add(x+dx, y, roomZ+1, "nether_wart")
-			}
-		} else {
-			b.add(x, y, roomZ, "chest")
-			// 结构战利品表由容器打开时解析；下界桥箱使用官方表。
-			b.blocks[len(b.blocks)-1].entity = &GeneratedBlockEntity{
-				Type: "minecraft:chest", LootTable: "minecraft:chests/nether_bridge",
-			}
-		}
+		break
 	}
-	// 中央大厅：两层黑砖与四角柱，提供可识别的要塞地标。
-	centerX := startX + length/2
-	for dx := -4; dx <= 4; dx++ {
-		for dz := -4; dz <= 4; dz++ {
-			b.add(centerX+dx, y-1, startZ+dz, "nether_bricks")
-			if absInt(dx) == 4 || absInt(dz) == 4 {
-				for dy := 0; dy <= 4; dy++ {
-					b.add(centerX+dx, y+dy, startZ+dz, "nether_bricks")
-				}
-			}
-		}
+	if y <= minY {
+		return nil
 	}
-	for _, corner := range [][2]int{{-4, -4}, {-4, 4}, {4, -4}, {4, 4}} {
-		b.add(centerX+corner[0], y+5, startZ+corner[1], "nether_brick_fence")
-	}
-	piece := structurePiece{
-		name:   "minecraft:fortress",
-		origin: [3]int{startX - 5, y - 1, startZ - half - 6},
-		size:   [3]int{length + 11, 8, width + 13},
-		blocks: b.blocks,
-	}
-	return &structureStart{pieces: []structurePiece{piece}}
-}
-
-// buildNetherFossil 使用官方 nether_fossils/fossil_1..14 模板生成下界化石。
-// 原版 NetherFossilStructure 的起点高度是 32 到世界顶部的均匀分布；这里
-// 固定在 64 附近，交由模板本身在地形中形成化石。
-func (r *structureRuntime) buildNetherFossil(seed int64, originX, originZ int) *structureStart {
-	random := newLegacyRandom(seed + int64(originX)*17 + int64(originZ)*31)
+	// fhw.a 先执行 egm rotation = egm.a(random)（nextInt(4)），
+	// 再在构造器实参中 bhs.a(FOSSILS, random) 选模板（nextInt(14)）。
+	rotation := templateRotation(random.nextIntBounded(4))
 	name := fmt.Sprintf("minecraft:nether_fossils/fossil_%d", 1+random.nextIntBounded(14))
 	template, err := r.data.ParsedTemplate(name)
 	if err != nil || template == nil {
 		return nil
 	}
-	rotation := templateRotation(random.nextIntBounded(4))
-	mirror := random.nextBoolean()
-	x := originX*16 + 8
-	z := originZ*16 + 8
-	y := 64
-	piece := makePiece(r, name, template, x, y, z, rotation, mirror, "", random)
+	// 原版模板片段以起点 pos 为旋转枢轴（StructureTemplate.transform
+	// 绕原点旋转，90/180/270 会产生负局部坐标），而 gmcs 的
+	// transformTemplatePos 把旋转后坐标平移到 [0,size) 包围盒内；因此
+	// piece.origin 需要对应地反向平移旋转后的包围盒最小值。
+	fossilX, fossilZ := x, z
+	switch rotation {
+	case rotateClockwise90:
+		fossilX -= template.Size[2] - 1
+	case rotate180:
+		fossilX -= template.Size[0] - 1
+		fossilZ -= template.Size[2] - 1
+	case rotateCounterClockwise90:
+		fossilZ -= template.Size[0] - 1
+	}
+	piece := makePiece(r, name, template, fossilX, y, fossilZ, rotation, false, "", random)
+	// ffs 构造器（ffy → ffs(fgf, 0, box)）的 groundLevelDelta 为 0；
+	// nether_fossil 的 terrain_adaptation 为 beard_thin，需要传给 Beardifier。
+	piece.groundLevelDelta = 0
+	piece.projection = "rigid"
+	piece.terrainAdaptation = def.TerrainAdaptation
 	return &structureStart{pieces: []structurePiece{piece}}
+}
+
+// postProcessNetherFossil 复刻 fhw$a 的化石后处理：以首片段包围盒中心为
+// 位置随机种子，50% 概率在化石包围盒内随机一列顶面放置带随机朝向的
+// dried_ghast。随机源为 LegacyRandomSource(worldSeed).forkPositional().
+// at(bboxCenter) ^ Mth.getSeed(pos)。
+func postProcessNetherFossil(chunk *GeneratedChunk, piece structurePiece, seed int64) {
+	if chunk == nil || piece.template == nil {
+		return
+	}
+	box := jigsawPieceBox(piece)
+	centerX := box.minX + (box.maxX-box.minX+1)/2
+	centerY := box.minY + (box.maxY-box.minY+1)/2
+	centerZ := box.minZ + (box.maxZ-box.minZ+1)/2
+	factorySeed := newLegacyRandom(seed).nextLong()
+	random := newLegacyRandom(mthGetSeed(centerX, centerY, centerZ) ^ factorySeed)
+	if random.nextFloat() >= 0.5 {
+		return
+	}
+	x := box.minX + random.nextIntBounded(box.maxX-box.minX+1)
+	z := box.minZ + random.nextIntBounded(box.maxZ-box.minZ+1)
+	y := box.minY
+	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {
+		return
+	}
+	rotation := templateRotation(random.nextIntBounded(4))
+	facing := rotateDirection("north", rotation, false)
+	chunk.SetBlock(x, y, z, SurfaceBlock{
+		Name:       "minecraft:dried_ghast",
+		Properties: map[string]string{"facing": facing},
+	})
 }
 
 // 废弃传送门的六个垂直放置方式（RuinedPortalPiece.VerticalPlacement

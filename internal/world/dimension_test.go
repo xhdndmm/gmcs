@@ -24,6 +24,37 @@ func TestDimensionSeaLevelsFromData(t *testing.T) {
 	}
 }
 
+// TestDimensionSkyLightFromData 验证天空光标志来自官方 dimension_type：
+// 末地虽然固定时间，但 has_skylight=true，不能按下界处理。
+func TestDimensionSkyLightFromData(t *testing.T) {
+	cases := map[Dimension]bool{
+		DimensionOverworld: true,
+		DimensionNether:    false,
+		DimensionEnd:       true,
+	}
+	for dimension, want := range cases {
+		if got := dimension.HasSkyLight(); got != want {
+			t.Fatalf("%s HasSkyLight() = %v, want %v", dimension, got, want)
+		}
+	}
+}
+
+// TestDimensionBoundsFromData 验证高度范围来自官方 dimension_type。
+func TestDimensionBoundsFromData(t *testing.T) {
+	cases := map[Dimension]struct{ minY, height int }{
+		DimensionOverworld: {-64, 384},
+		DimensionNether:    {0, 256},
+		DimensionEnd:       {0, 256},
+	}
+	for dimension, want := range cases {
+		settings := dimension.DimensionSettings()
+		if settings.MinY != want.minY || settings.Height != want.height {
+			t.Fatalf("%s dimension_type min_y/height = %d/%d, want %d/%d",
+				dimension, settings.MinY, settings.Height, want.minY, want.height)
+		}
+	}
+}
+
 // TestDimensionMonsterSettingsFromData 验证刷怪亮度参数来自 dimension_type。
 func TestDimensionMonsterSettingsFromData(t *testing.T) {
 	cases := map[Dimension]struct {
