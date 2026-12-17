@@ -607,3 +607,11 @@
 - 验证：定向 Brain/Frog/Tadpole/Axolotl/trace/Goal 测试、`go vet`、
   `test-groups.py --verify` 通过。
 - 后续：Phase 4.3 候选仍走 legacy，按家族继续迁移。
+
+### 2026-12-17：Phase 4 第二批水域/两栖 Brain
+
+- fork PR：#10 `feat(ai): 迁移水域与两栖生物到 Brain/Activity（Phase 4）`
+- 提交：`ce1702a9`
+- 迁移 `mobAxolotl`、`mobSquid`、`mobGlowSquid`、`mobDolphin` 到
+  `ai_brain_aquatic.go`；Axolotl PLAY_DEAD/IDLE，其余 IDLE 水生游动/panic。
+- 测试：`f53_ai_phase4_aquatic_test.go`。
