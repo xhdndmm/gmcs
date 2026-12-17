@@ -810,46 +810,6 @@ func (s *Server) nearestZombiePreyLocked(source *mob) *mob {
 	return best
 }
 
-// tickZombiePrey 处理僵尸对村民/傀儡的追击和近战；返回 true 表示本 tick
-// 已消耗目标（调用方跳过玩家目标分支）。调用方必须持有 entityMu。
-func (s *Server) tickZombiePrey(w *world.World, m *mob, stats mobStats, targets []mobTargetPlayer, envs *[]mobEnvironment) (bool, bool) {
-	if !zombieFamily(m.Kind) || m.Baby {
-		return false, false
-	}
-	prey := s.nearestZombiePreyLocked(m)
-	if prey == nil {
-		return false, false
-	}
-	// 若玩家明显更近，交给玩家目标分支；与原版多目标优先级近似。
-	for i := range targets {
-		target := &targets[i]
-		if !target.attackable || target.dim != m.Dim {
-			continue
-		}
-		if math.Hypot(target.x-m.X, target.z-m.Z) < math.Hypot(prey.X-m.X, prey.Z-m.Z) {
-			return false, false
-		}
-	}
-	tx, ty, tz := prey.X, prey.Y, prey.Z
-	distance := math.Hypot(tx-m.X, tz-m.Z)
-	if distance <= mobAttackRange && math.Abs(ty-m.Y) < mobAttackVerticalRange &&
-		attackPathClear(w, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
-		if m.AttackCooldown > 0 {
-			m.AttackCooldown--
-		}
-		if m.AttackCooldown <= 0 {
-			m.AttackCooldown = mobAttackCooldown
-			m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
-			var env mobEnvironment
-			s.damageMobFrom(m, prey, stats.damage, s.mobAttackDamageTypeID, &env)
-			*envs = append(*envs, env)
-		}
-	} else if s.navigateMob(w, m, tx, ty, tz, stats.walkSpeed) {
-		return true, true
-	}
-	return true, false
-}
-
 // f23ZNautilusInWater 报告僵尸鹦鹉螺是否位于水体中。原版
 // NautilusAi.findNearestValidAttackTarget 只在 isInWater() 为真时搜索
 // #minecraft:nautilus_hostiles；受击反击不要求在水中。
