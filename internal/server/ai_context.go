@@ -24,6 +24,10 @@ type aiQueues struct {
 	heads      []pendingMove
 	insides    []insideCheck
 	envs       []mobEnvironment
+
+	// Phase 2.3：僵尸家族破门需要 legacy 的进度包与移除队列。
+	doorBreakPackets []pendingPacket
+	zombieDoorBreaks []pendingZombieDoorBreak
 }
 
 // aiContext 是一次 mob tick 的 AI 上下文；实例复用 tickScratch.ai，每只生物
@@ -40,6 +44,13 @@ type aiContext struct {
 	// attemptedMove/moved 与 legacy 分支保持相同的语义，供迁移期对照。
 	attemptedMove bool
 	moved         bool
+	// fluidMoved 是挂钩前由流体/气泡柱产生的位移（legacy 公共尾部分支）。
+	fluidMoved bool
+
+	// 目标选择结果（由具体目标 Goal 写入，行为 Goal 读取）。
+	playerTarget         *session
+	playerTargetDistance float64
+	mobPrey              *mob
 }
 
 // resetAIContext 复用 tickScratch 里的上下文。调用方必须持有 entityMu（或
@@ -52,40 +63,70 @@ func (s *Server) resetAIContext(m *mob, w *world.World, targets []mobTargetPlaye
 
 // navigate 让生物朝目标移动一步并按需排队位置同步。地面/飞行/水生分派与
 // legacy 分支一致；goal 不应直接调用 navigateMob。
-func (c *aiContext) navigate(x, y, z, speed float64) bool {
+func (c *aiContext) navigateCore(x, y, z, speed float64) bool {
 	if c == nil || c.m == nil || c.w == nil {
 		return false
 	}
-	var moved bool
 	switch {
 	case c.stats.flying:
-		moved = c.s.moveFlyingMobTowardWorld(c.w, c.m, x, y, z, speed)
+		return c.s.moveFlyingMobTowardWorld(c.w, c.m, x, y, z, speed)
 	case c.stats.aquatic:
-		moved = c.s.swimMob(c.w, c.m, speed)
+		return c.s.swimMob(c.w, c.m, speed)
 	default:
-		moved = c.s.navigateMob(c.w, c.m, x, y, z, speed)
+		return c.s.navigateMob(c.w, c.m, x, y, z, speed)
 	}
+}
+
+func (c *aiContext) navigate(x, y, z, speed float64) bool {
+	moved := c.navigateCore(x, y, z, speed)
 	if moved {
 		c.queueMove()
 	}
 	return moved
 }
 
-// moveAway 让生物远离指定水平位置一步。
-func (c *aiContext) moveAway(x, z, speed float64) bool {
+// moveAwayCore 让生物远离指定水平位置一步，但不自动排队移动同步；
+// 供需要自行控制同步顺序（例如卡住侧移/看向玩家尾部的）Goal 使用。
+func (c *aiContext) moveAwayCore(x, z, speed float64) bool {
 	if c == nil || c.m == nil || c.w == nil {
 		return false
 	}
-	moved := c.s.moveMobAway(c.w, c.m, x, z, speed)
+	return c.s.moveMobAway(c.w, c.m, x, z, speed)
+}
+
+// moveAway 让生物远离指定水平位置一步。
+func (c *aiContext) moveAway(x, z, speed float64) bool {
+	moved := c.moveAwayCore(x, z, speed)
 	if moved {
 		c.queueMove()
 	}
 	return moved
+}
+
+// sideStepCore 执行一次 legacy 卡住侧移，不自动排队移动同步。
+func (c *aiContext) sideStepCore() bool {
+	if c == nil || c.m == nil || c.w == nil {
+		return false
+	}
+	return c.s.trySideStep(c.w, c.m)
 }
 
 // queueMove 把当前位置/朝向排入移动同步队列；同时登记压力板/头部朝向。
 func (c *aiContext) queueMove() {
 	appendMobMove(c.m, c.w, &c.q.moves, &c.q.insides, &c.q.heads)
+}
+
+// queueLookSync 只同步朝向（legacy rotated 分支不写入 insideCheck）。
+func (c *aiContext) queueLookSync() {
+	if c == nil || c.m == nil {
+		return
+	}
+	m := c.m
+	c.q.moves = append(c.q.moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
+	if absAngleDelta(m.Yaw, m.HeadYaw) >= mobHeadYawThreshold {
+		m.HeadYaw = m.Yaw
+		c.q.heads = append(c.q.heads, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
+	}
 }
 
 // lookAt 立即转向目标点（LookControl 的简化；后续迁移时再引入平滑/优先级）。

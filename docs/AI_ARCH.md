@@ -140,3 +140,27 @@ panic。`init` 顺序不影响校验，因为校验发生在 `registerGoalMob` �
   受机器负载影响）。legacy 路径不得因新框架增加分配。
 - 现有 `TestZombie*`、`TestCreeper*`、`TestSkeleton*`、`TestEnderman*`、
   `TestMobNav*` 必须保持通过。
+
+## Phase 2.3 已迁移：僵尸家族（2026-12-17）
+
+本 PR 严格只迁移 `zombieFamily` 一组 `mobKind`：
+`mobZombie`、`mobHusk`、`mobDrowned`、`mobZombieVillager`；不改动其
+legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展变体留待后续 PR）。
+
+- [x] 新增 `internal/server/ai_zombie.go`：
+  - `goalZombieTarget`（target selector）：复用 `senseMob` 的最近可见玩家、
+    保留目标（`TargetName`）、`HurtByName` 攻击者覆盖，以及成年僵尸对
+    村民/流浪商人/铁傀儡/雪傀儡的猎物选择（玩家更近时让位给玩家目标）。
+  - `goalZombieCore`（behavior selector）：猎物 → 玩家近战 / Drowned
+    三叉戟远程 → 无目标游荡；保留破门进度、幼年跟随、卡住侧移、
+    `tickMobLook` 与位置/朝向同步顺序。`Start`/`Tick` 同帧执行以匹配
+    legacy 首帧行为。
+- [x] `aiContext` 增加破门队列字段、目标字段、`navigateCore` /
+  `moveAwayCore` / `sideStepCore` / `queueLookSync`。
+- [x] Goal 挂接点从公共前置逻辑之前移到之后：迁移生物仍经过反弃用、
+  模拟距离、环境/流体/气泡柱与 `NoAI` 等共享结算。
+- [x] 保留 legacy `tickZombiePrey` / `zoglin` / 其他家族代码，不改变未迁移
+  生物的 legacy 行为；trace golden 中 pre-existing 场景保持不变。
+- [x] 测试：`TestPhase23ZombieFamilyGoalRegistered`、
+  `TestPhase23ZombieGoalTargetResolution`，以及既有僵尸破门、增援、
+  僵尸村民、溺尸、尸壳、trace golden 测试。

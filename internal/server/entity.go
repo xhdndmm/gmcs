@@ -3354,24 +3354,9 @@ func (s *Server) tickMobs(players []*session) {
 		// 视线判定的候选，后续移动/AI 分支复用同一份副本。
 		stats := mobKinds[m.Kind]
 		// 寻找最近的玩家（含旁观者，用于反弃用检查）与最近的可攻击玩家（AI 目标）。
-		// 只有同维度的玩家可见/可攻击该生物。
-		if spec := mobAISpecs[m.Kind]; spec.tick != nil {
-			// 迁移后的生物完全接管 AI；legacy 生物不创建上下文，保持零成本。
-			ctx := s.resetAIContext(m, s.worldFor(m.Dim), targets, stats)
-			ctx.q = aiQueues{
-				attacks: attacks, arrows: arrows, potions: potions,
-				summons: summons, fangs: fangs, priming: priming,
-				explosions: explosions, moves: moves, heads: heads,
-				insides: insides, envs: envs,
-			}
-			spec.tick(ctx)
-			attacks, arrows, potions = ctx.q.attacks, ctx.q.arrows, ctx.q.potions
-			summons, fangs, priming = ctx.q.summons, ctx.q.fangs, ctx.q.priming
-			explosions = ctx.q.explosions
-			moves, heads, insides = ctx.q.moves, ctx.q.heads, ctx.q.insides
-			envs = ctx.q.envs
-			continue
-		}
+		// 只有同维度的玩家可见/可攻击该生物。Goal 迁移生物的挂接点放在公共
+		// 前置逻辑（反弃用、模拟距离、环境/流体、NoAI）之后，保证迁移不会
+		// 绕过这些所有生物共享的结算。
 		var (
 			nearest                 *session
 			nearestDistance         = math.MaxFloat64
@@ -4176,6 +4161,29 @@ func (s *Server) tickMobs(players []*session) {
 					}
 				}
 			}
+		}
+		// Phase 1 opt-in Goal 挂接点：到这里为止的公共前置逻辑（反弃用、
+		// 模拟距离、目标快照、环境/流体/气泡柱、NoAI 与生物专属前置行为）
+		// 已经完成；Goal 生物在这里接管 AI，并跳过 legacy 目标选择/行为。
+		if spec := mobAISpecs[m.Kind]; spec.tick != nil {
+			ctx := s.resetAIContext(m, mobWorld, targets, stats)
+			ctx.fluidMoved = fluidMoved
+			ctx.q = aiQueues{
+				attacks: attacks, arrows: arrows, potions: potions,
+				summons: summons, fangs: fangs, priming: priming,
+				explosions: explosions, moves: moves, heads: heads,
+				insides: insides, envs: envs,
+				doorBreakPackets: doorBreakPackets, zombieDoorBreaks: zombieDoorBreaks,
+			}
+			spec.tick(ctx)
+			attacks, arrows, potions = ctx.q.attacks, ctx.q.arrows, ctx.q.potions
+			summons, fangs, priming = ctx.q.summons, ctx.q.fangs, ctx.q.priming
+			explosions = ctx.q.explosions
+			moves, heads, insides = ctx.q.moves, ctx.q.heads, ctx.q.insides
+			envs = ctx.q.envs
+			doorBreakPackets = ctx.q.doorBreakPackets
+			zombieDoorBreaks = ctx.q.zombieDoorBreaks
+			continue
 		}
 		// 蜘蛛在白天（非夜晚）且未被激怒时保持中立；夜间或受击后敌对。
 		// 原版 Spider 还要求光照/亮度判定，这里用昼夜近似，洞穴蜘蛛不适用。
