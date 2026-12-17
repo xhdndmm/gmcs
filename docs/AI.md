@@ -43,6 +43,14 @@
 - 未被 Phase 3.2 覆盖的驯服/中立/防御型家族（猫/狼/豹猫/鹦鹉/熊猫/山羊/
   羊驼/蜜蜂/傀儡/末影人等）仍走 legacy；详见 `docs/AI_ARCH.md`。
 
+## 2026-12-17 Phase 3.3a：猫 / 豹猫 / 鹦鹉
+
+- 新增 `goalCatCore`（已驯服跟随主人 + 共享 passive 行为）、
+  `goalOcelotCore`（未信任躲避，命中时保留 legacy `continue` 语义）、
+  `goalParrotCore`（已驯服跟随主人 + 飞行盘旋）。
+- 新增 `cat_follow`、`ocelot_avoid`、`parrot_tame` trace 场景，迁移前后
+  golden 一致。
+
 ## 2026-12-17 Phase 3.2：被动特殊状态 / 水生 / 飞行
 
 - 流浪商人、商队羊驼复用 `goalPassiveCore`；公共尾部抽成 `passiveTail`。

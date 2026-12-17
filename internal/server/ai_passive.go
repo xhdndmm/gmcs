@@ -26,6 +26,9 @@ var (
 	villagerCoreGoal  = &goalVillagerCore{}
 	batCoreGoal       = &goalBatCore{}
 	flyingHoverGoal   = &goalFlyingHover{}
+	catCoreGoal       = &goalCatCore{}
+	ocelotCoreGoal    = &goalOcelotCore{}
+	parrotCoreGoal    = &goalParrotCore{}
 
 	passiveLandKinds = []mobKind{
 		mobCow, mobPig, mobSheep, mobChicken, mobMooshroom,
@@ -52,6 +55,9 @@ func init() {
 	registerGoalMob(mobVillager, []aiGoal{villagerCoreGoal}, nil)
 	registerGoalMob(mobBat, []aiGoal{batCoreGoal}, nil)
 	registerGoalMob(mobHappyGhast, []aiGoal{flyingHoverGoal}, nil)
+	registerGoalMob(mobCat, []aiGoal{catCoreGoal}, nil)
+	registerGoalMob(mobOcelot, []aiGoal{ocelotCoreGoal}, nil)
+	registerGoalMob(mobParrot, []aiGoal{parrotCoreGoal}, nil)
 }
 
 // ---------------------------------------------------------------------------
@@ -387,6 +393,117 @@ func (g *goalFlyingHover) step(ctx *aiContext) {
 	passiveResetDoor(ctx)
 	m.Yaw += 2
 	passiveTail(ctx, false, false)
+}
+
+type goalCatCore struct{}
+
+func (*goalCatCore) Priority() int               { return 0 }
+func (*goalCatCore) Flags() goalFlags            { return goalMove | goalLook | goalJump }
+func (*goalCatCore) CanUse(*aiContext) bool      { return true }
+func (*goalCatCore) CanContinue(*aiContext) bool { return true }
+func (*goalCatCore) Stop(*aiContext)             {}
+func (g *goalCatCore) Start(ctx *aiContext)      { g.step(ctx) }
+func (g *goalCatCore) Tick(ctx *aiContext)       { g.step(ctx) }
+
+func (g *goalCatCore) step(ctx *aiContext) {
+	if !passiveStepGuard(ctx) {
+		return
+	}
+	m := ctx.m
+	m.TargetName = ""
+	attemptedMove, moved := false, false
+	if m.Tamed && !m.Sitting && ctx.senses.ownerPlayer != nil &&
+		isTamableMob(m.Kind) && m.Kind != mobZombieNautilus {
+		ox, _, oz, _, _ := ctx.senses.ownerPlayer.playerPosition()
+		if math.Hypot(ox-m.X, oz-m.Z) > 3 {
+			attemptedMove = true
+			moved = ctx.s.navigateMob(ctx.w, m, ox, m.Y, oz, ctx.stats.walkSpeed)
+		}
+	}
+	passiveResetDoor(ctx)
+	if ctx.stats.passive && m.PanicTicks > 0 {
+		attemptedMove, moved = passivePanicStep(ctx)
+	} else {
+		attemptedMove, moved = passiveDefaultStep(ctx)
+	}
+	passiveTail(ctx, attemptedMove, moved)
+}
+
+type goalOcelotCore struct{}
+
+func (*goalOcelotCore) Priority() int               { return 0 }
+func (*goalOcelotCore) Flags() goalFlags            { return goalMove | goalLook | goalJump }
+func (*goalOcelotCore) CanUse(*aiContext) bool      { return true }
+func (*goalOcelotCore) CanContinue(*aiContext) bool { return true }
+func (*goalOcelotCore) Stop(*aiContext)             {}
+func (g *goalOcelotCore) Start(ctx *aiContext)      { g.step(ctx) }
+func (g *goalOcelotCore) Tick(ctx *aiContext)       { g.step(ctx) }
+
+func (g *goalOcelotCore) step(ctx *aiContext) {
+	if !passiveStepGuard(ctx) {
+		return
+	}
+	m := ctx.m
+	m.TargetName = ""
+	attemptedMove, moved := false, false
+	if m.Tamed && !m.Sitting && ctx.senses.ownerPlayer != nil &&
+		isTamableMob(m.Kind) && m.Kind != mobZombieNautilus {
+		ox, _, oz, _, _ := ctx.senses.ownerPlayer.playerPosition()
+		if math.Hypot(ox-m.X, oz-m.Z) > 3 {
+			attemptedMove = true
+			moved = ctx.s.navigateMob(ctx.w, m, ox, m.Y, oz, ctx.stats.walkSpeed)
+		}
+	}
+	if handled, avoidMoved := ctx.s.tickOcelotAvoid(ctx.w, m, ctx.targets, ctx.stats); handled {
+		if avoidMoved {
+			ctx.queueMove()
+		}
+		if m.HurtCooldown > 0 {
+			m.HurtCooldown--
+		}
+		if m.AttackCooldown > 0 {
+			m.AttackCooldown--
+		}
+		return
+	}
+	passiveResetDoor(ctx)
+	if ctx.stats.passive && m.PanicTicks > 0 {
+		attemptedMove, moved = passivePanicStep(ctx)
+	} else {
+		attemptedMove, moved = passiveDefaultStep(ctx)
+	}
+	passiveTail(ctx, attemptedMove, moved)
+}
+
+type goalParrotCore struct{}
+
+func (*goalParrotCore) Priority() int               { return 0 }
+func (*goalParrotCore) Flags() goalFlags            { return goalMove | goalLook | goalJump }
+func (*goalParrotCore) CanUse(*aiContext) bool      { return true }
+func (*goalParrotCore) CanContinue(*aiContext) bool { return true }
+func (*goalParrotCore) Stop(*aiContext)             {}
+func (g *goalParrotCore) Start(ctx *aiContext)      { g.step(ctx) }
+func (g *goalParrotCore) Tick(ctx *aiContext)       { g.step(ctx) }
+
+func (g *goalParrotCore) step(ctx *aiContext) {
+	if !passiveStepGuard(ctx) {
+		return
+	}
+	m := ctx.m
+	m.TargetName = ""
+	attemptedMove, moved := false, false
+	if m.Tamed && !m.Sitting && ctx.senses.ownerPlayer != nil &&
+		isTamableMob(m.Kind) && m.Kind != mobZombieNautilus {
+		ox, _, oz, _, _ := ctx.senses.ownerPlayer.playerPosition()
+		if math.Hypot(ox-m.X, oz-m.Z) > 3 {
+			attemptedMove = true
+			moved = ctx.s.navigateMob(ctx.w, m, ox, m.Y, oz, ctx.stats.walkSpeed)
+		}
+	}
+	passiveResetDoor(ctx)
+	// 鹦鹉没有独立游荡，legacy 飞行分支对非蝙蝠/蜜蜂直接缓慢盘旋。
+	m.Yaw += 2
+	passiveTail(ctx, attemptedMove, moved)
 }
 
 func passiveStepGuard(ctx *aiContext) bool {

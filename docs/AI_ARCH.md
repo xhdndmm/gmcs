@@ -306,8 +306,19 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   happy_ghast / sniffer / armadillo / villager）；其中 `cod_water` 现由
   Phase 6.1 Brain 鱼群驱动，golden 随合并后的 Brain 实现更新，其余 15 个
   passive 场景与迁移前逐 tick 哈希一致。
-- [ ] 仍未迁移：驯服/中立/防御型（猫/豹猫/狼/鹦鹉/熊猫/北极熊/山羊/羊驼/
-  蜜蜂/铁傀儡/雪傀儡/末影人）、铜傀儡、1.21.11 新生物后续批次。
+- [ ] 仍未迁移：驯服/中立/防御型（狼/熊猫/北极熊/山羊/羊驼/蜜蜂/铁傀儡/
+  雪傀儡/末影人）、铜傀儡、1.21.11 新生物后续批次。
+
+## Phase 3.3a 已迁移：猫 / 豹猫 / 鹦鹉（2026-12-17）
+
+- [x] `goalCatCore`：已驯服未坐下跟随主人（3 格内停止），再走共享 panic/default
+  与 `passiveTail`；猫的礼物、幻翼嘶嘶仍在 pre-AI。
+- [x] `goalOcelotCore`：未信任豹猫调用 `tickOcelotAvoid`，命中时按 legacy
+  `continue` 语义只排队移动、递减冷却并跳过尾部；未命中回退 panic/default。
+- [x] `goalParrotCore`：已驯服跟随主人，之后保留飞行分支的 `Yaw += 2` 与尾部。
+- [x] trace：新增 `cat_follow`、`ocelot_avoid`、`parrot_tame`；与迁移前
+  legacy golden 逐 tick 一致。
+- [ ] 未迁移：狼/熊猫/北极熊/山羊/羊驼/蜜蜂/铁傀儡/雪傀儡/末影人、铜傀儡等。
 
 ## Phase 4：Brain / Activity 生物（2026-12-17）
 

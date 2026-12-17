@@ -49,6 +49,7 @@ func TestPhase3SpecialPassiveGoalRegistered(t *testing.T) {
 		{"villager", []mobKind{mobVillager}},
 		{"bat", []mobKind{mobBat}},
 		{"happy_ghast", []mobKind{mobHappyGhast}},
+		{"tameable", []mobKind{mobCat, mobOcelot, mobParrot}},
 	}
 	for _, group := range groups {
 		for _, kind := range group.kinds {

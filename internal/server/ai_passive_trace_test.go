@@ -46,6 +46,9 @@ func TestPassiveMobAITrace(t *testing.T) {
 		{name: "sniffer", ticks: 120, setup: traceSniffer},
 		{name: "armadillo", ticks: 120, setup: traceArmadillo},
 		{name: "villager", ticks: 120, setup: traceVillager},
+		{name: "cat_follow", ticks: 120, setup: traceCatFollow},
+		{name: "ocelot_avoid", ticks: 120, setup: traceOcelotAvoid},
+		{name: "parrot_tame", ticks: 120, setup: traceParrotTame},
 	}
 
 	update := os.Getenv("UPDATE_PASSIVE_TRACE") == "1"
@@ -388,5 +391,43 @@ func traceVillager(t *testing.T) (*Server, *session) {
 	if m := instance.addMob(world.DimensionOverworld, mobVillager, px+5, py, pz); m == nil {
 		t.Fatal("生成村民失败")
 	}
+	return instance, player
+}
+
+func traceCatFollow(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceCatFollow")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 12)
+	m := instance.addMob(world.DimensionOverworld, mobCat, px+5, py, pz)
+	if m == nil {
+		t.Fatal("生成猫失败")
+	}
+	instance.entityMu.Lock()
+	m.Tamed, m.Owner = true, player.name
+	instance.entityMu.Unlock()
+	return instance, player
+}
+
+func traceOcelotAvoid(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceOcelot")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 12)
+	if m := instance.addMob(world.DimensionOverworld, mobOcelot, px+2, py, pz); m == nil {
+		t.Fatal("生成豹猫失败")
+	}
+	return instance, player
+}
+
+func traceParrotTame(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceParrot")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 12)
+	m := instance.addMob(world.DimensionOverworld, mobParrot, px+5, py+2, pz)
+	if m == nil {
+		t.Fatal("生成鹦鹉失败")
+	}
+	instance.entityMu.Lock()
+	m.Tamed, m.Owner = true, player.name
+	instance.entityMu.Unlock()
 	return instance, player
 }
