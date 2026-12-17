@@ -332,7 +332,27 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 - [x] 迁移后跳过 pre-hook 狼防御分支（`mobAISpecs[m.Kind].tick == nil` 守卫）。
 - [x] trace：新增 `TestNeutralMobAITrace`（panda_aggressive / polar_bear_angry /
   goat_ram / wolf_angry / wolf_tamed），迁移前后 golden 一致。
-- [ ] 未迁移：羊驼/蜜蜂/铁傀儡/雪傀儡/末影人、铜傀儡等。
+- [ ] 未迁移：铜傀儡等（猪灵/疣猪兽等 Brain 类由 Phase 4 分支处理）。
+
+## Phase 3.3c 已迁移：末影人/蜜蜂/傀儡/羊驼（2026-12-17）
+
+- [x] `mobEnderman` 复用 `goalNeutralTarget`（含注视激怒与 neutral 清除顺序）
+  + `neutralMeleeCore`，尾部保留 enderman teleport/carry/leave 队列。
+- [x] `goalBeeCore`：保留 `case mobVex, mobBee` 的 2.2 格蜇刺/抬手、
+  `m.beeSting()`、飞行接近与无目标 `tickBee`/`Yaw += 2`。
+- [x] `goalIronGolemTarget`/`goalIronGolemCore`：保留 pre-hook
+  `ironGolemTargetLocked` 敌对生物目标（命中时按 legacy `continue` 只递减
+  HurtCooldown、不排队移动同步），无目标走 `tickIronGolemPatrol`/游荡。
+- [x] `goalSnowGolemTarget`/`goalSnowGolemCore`：保留
+  `nearestHostileMobLocked` 敌对生物目标与玩家雪球；`goalLlamaCore` 保留
+  羊驼唾液与 2–12 格射程。
+- [x] `neutralRangedFallthroughStep` 原样保留 legacy 羊驼/雪傀儡未命中远程
+  条件后的 WARDEN/VEX-BEE fallthrough 行为（含 sonic boom 队列与
+  `WardenAnger` 副作用）；注释标记为后续独立 bugfix。
+- [x] pre-hook 铁傀儡/雪傀儡目标分支加 `tick == nil` 守卫，Goal 接管后不重复执行。
+- [x] trace：`TestNeutralMobAITrace` 扩展到 11 场景（新增 bee_angry / bee_idle /
+  iron_golem_angry / iron_golem_patrol / snow_golem_angry / llama_spit），
+  与迁移前 legacy golden 一致；既有 `enderman_gaze` golden 保持不变。
 
 ## Phase 4：Brain / Activity 生物（2026-12-17）
 

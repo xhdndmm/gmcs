@@ -28,6 +28,12 @@ func TestNeutralMobAITrace(t *testing.T) {
 		{name: "goat_ram", ticks: 120, setup: traceGoatRam},
 		{name: "wolf_angry", ticks: 120, setup: traceWolfAngry},
 		{name: "wolf_tamed", ticks: 120, setup: traceWolfTamed},
+		{name: "bee_angry", ticks: 120, setup: traceBeeAngry},
+		{name: "bee_idle", ticks: 120, setup: traceBeeIdle},
+		{name: "iron_golem_angry", ticks: 120, setup: traceIronGolemAngry},
+		{name: "iron_golem_patrol", ticks: 120, setup: traceIronGolemPatrol},
+		{name: "snow_golem_angry", ticks: 120, setup: traceSnowGolemAngry},
+		{name: "llama_spit", ticks: 120, setup: traceLlamaSpit},
 	}
 
 	update := os.Getenv("UPDATE_NEUTRAL_TRACE") == "1"
@@ -273,6 +279,82 @@ func traceWolfTamed(t *testing.T) (*Server, *session) {
 	}
 	instance.entityMu.Lock()
 	m.Tamed, m.Owner = true, player.name
+	instance.entityMu.Unlock()
+	return instance, player
+}
+
+func traceBeeAngry(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceBee")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 12)
+	m := instance.addMob(world.DimensionOverworld, mobBee, px+5, py+2, pz)
+	if m == nil {
+		t.Fatal("生成蜜蜂失败")
+	}
+	instance.entityMu.Lock()
+	m.Angry = true
+	instance.entityMu.Unlock()
+	return instance, player
+}
+
+func traceBeeIdle(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceBeeIdle")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 12)
+	if m := instance.addMob(world.DimensionOverworld, mobBee, px+5, py+2, pz); m == nil {
+		t.Fatal("生成蜜蜂失败")
+	}
+	return instance, player
+}
+
+func traceIronGolemAngry(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceIronGolem")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 12)
+	m := instance.addMob(world.DimensionOverworld, mobIronGolem, px+5, py, pz)
+	if m == nil {
+		t.Fatal("生成铁傀儡失败")
+	}
+	instance.entityMu.Lock()
+	m.Angry = true
+	instance.entityMu.Unlock()
+	return instance, player
+}
+
+func traceIronGolemPatrol(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceGolem")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 12)
+	if m := instance.addMob(world.DimensionOverworld, mobIronGolem, px+5, py, pz); m == nil {
+		t.Fatal("生成铁傀儡失败")
+	}
+	return instance, player
+}
+
+func traceSnowGolemAngry(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceSnowGolem")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 12)
+	m := instance.addMob(world.DimensionOverworld, mobSnowGolem, px+5, py, pz)
+	if m == nil {
+		t.Fatal("生成雪傀儡失败")
+	}
+	instance.entityMu.Lock()
+	m.Angry = true
+	instance.entityMu.Unlock()
+	return instance, player
+}
+
+func traceLlamaSpit(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceLlama")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 12)
+	m := instance.addMob(world.DimensionOverworld, mobLlama, px+6, py, pz)
+	if m == nil {
+		t.Fatal("生成羊驼失败")
+	}
+	instance.entityMu.Lock()
+	m.Angry = true
 	instance.entityMu.Unlock()
 	return instance, player
 }

@@ -4035,7 +4035,7 @@ func (s *Server) tickMobs(players []*session) {
 		// 铁傀儡主动寻找敌对生物（原版 IronGolem 的 ActiveTargetGoal：
 		// 排除苦力怕/其他傀儡，且不需要先被激怒）；正在威胁村民的敌对生物
 		// 优先（原版 DefendVillageTargetGoal，见 ironGolemTargetLocked）。
-		if m.Kind == mobIronGolem {
+		if mobAISpecs[m.Kind].tick == nil && m.Kind == mobIronGolem {
 			if target := s.ironGolemTargetLocked(m); target != nil {
 				tx, ty, tz := target.X, target.Y, target.Z
 				distance := math.Hypot(tx-m.X, tz-m.Z)
@@ -4061,7 +4061,7 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		// 雪傀儡同样会向敌对生物投掷雪球；箭矢碰撞已支持生物目标，
 		// 因此不需要额外投射物类型。
-		if m.Kind == mobSnowGolem {
+		if mobAISpecs[m.Kind].tick == nil && m.Kind == mobSnowGolem {
 			if target := s.nearestHostileMobLocked(m); target != nil {
 				tx, ty, tz := target.X, target.Y, target.Z
 				distance := math.Hypot(tx-m.X, tz-m.Z)

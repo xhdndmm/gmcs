@@ -7,9 +7,12 @@ package server
 import "testing"
 
 func TestPhase3NeutralGoalRegistered(t *testing.T) {
-	for _, kind := range []mobKind{mobPanda, mobPolarBear, mobGoat, mobWolf} {
+	for _, kind := range []mobKind{
+		mobPanda, mobPolarBear, mobGoat, mobWolf, mobBee, mobLlama,
+		mobIronGolem, mobSnowGolem, mobEnderman,
+	} {
 		stats := mobKinds[kind]
-		if !mobNeutralUntilProvoked(kind) {
+		if kind != mobEnderman && !mobNeutralUntilProvoked(kind) {
 			t.Fatalf("%s 不在中立表中", stats.name)
 		}
 		spec := mobAISpecs[kind]

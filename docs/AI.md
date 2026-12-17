@@ -43,6 +43,14 @@
 - 未被 Phase 3.2 覆盖的驯服/中立/防御型家族（猫/狼/豹猫/鹦鹉/熊猫/山羊/
   羊驼/蜜蜂/傀儡/末影人等）仍走 legacy；详见 `docs/AI_ARCH.md`。
 
+## 2026-12-17 Phase 3.3c：末影人/蜜蜂/傀儡/羊驼
+
+- 新增 `goalBeeCore`、`goalIronGolemTarget`/`Core`、`goalSnowGolemTarget`/`Core`、
+  `goalLlamaCore`；末影人复用 `goalNeutralTarget` + `neutralMeleeCore`。
+- 保留铁傀儡/雪傀儡 pre-hook 敌对目标优先级与 legacy `continue` 尾部语义；
+  保留羊驼/雪傀儡远程未命中后的 legacy fallthrough（注释标记后续独立修复）。
+- `TestNeutralMobAITrace` 扩展到 11 场景，迁移前后 golden 一致。
+
 ## 2026-12-17 Phase 3.3b：中立陆生（熊猫/北极熊/山羊/狼）
 
 - 新增 `ai_neutral.go`：`goalNeutralTarget` + 通用 `neutralMeleeStep`，

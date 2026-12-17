@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 )
 
 // Phase 3.3b：中立陆生生物（熊猫/北极熊/山羊/狼）的 Goal/Selector 迁移。
@@ -19,6 +20,12 @@ var (
 	neutralMeleeCore  = &goalNeutralMeleeCore{}
 	goatCoreGoal      = &goalGoatCore{}
 	wolfCoreGoal      = &goalWolfCore{}
+	beeCoreGoal       = &goalBeeCore{}
+	ironGolemTarget   = &goalIronGolemTarget{}
+	ironGolemCore     = &goalIronGolemCore{}
+	snowGolemTarget   = &goalSnowGolemTarget{}
+	snowGolemCore     = &goalSnowGolemCore{}
+	llamaCoreGoal     = &goalLlamaCore{}
 )
 
 func init() {
@@ -26,6 +33,11 @@ func init() {
 	registerGoalMob(mobPolarBear, []aiGoal{neutralMeleeCore}, []aiGoal{neutralTargetGoal})
 	registerGoalMob(mobGoat, []aiGoal{goatCoreGoal}, []aiGoal{neutralTargetGoal})
 	registerGoalMob(mobWolf, []aiGoal{wolfCoreGoal}, []aiGoal{neutralTargetGoal})
+	registerGoalMob(mobEnderman, []aiGoal{neutralMeleeCore}, []aiGoal{neutralTargetGoal})
+	registerGoalMob(mobBee, []aiGoal{beeCoreGoal}, []aiGoal{neutralTargetGoal})
+	registerGoalMob(mobIronGolem, []aiGoal{ironGolemCore}, []aiGoal{ironGolemTarget})
+	registerGoalMob(mobSnowGolem, []aiGoal{snowGolemCore}, []aiGoal{snowGolemTarget})
+	registerGoalMob(mobLlama, []aiGoal{llamaCoreGoal}, []aiGoal{neutralTargetGoal})
 }
 
 // resolveNeutralTargets 按 legacy 顺序解析玩家目标。
@@ -285,4 +297,345 @@ func (g *goalWolfCore) step(ctx *aiContext) {
 		attemptedMove, moved = passiveDefaultStep(ctx)
 	}
 	passiveTail(ctx, attemptedMove, moved)
+}
+
+type goalBeeCore struct{}
+
+func (*goalBeeCore) Priority() int               { return 0 }
+func (*goalBeeCore) Flags() goalFlags            { return goalMove | goalLook | goalJump }
+func (*goalBeeCore) CanUse(*aiContext) bool      { return true }
+func (*goalBeeCore) CanContinue(*aiContext) bool { return true }
+func (*goalBeeCore) Stop(*aiContext)             {}
+func (g *goalBeeCore) Start(ctx *aiContext)      { g.step(ctx) }
+func (g *goalBeeCore) Tick(ctx *aiContext)       { g.step(ctx) }
+
+func (g *goalBeeCore) step(ctx *aiContext) {
+	if !passiveStepGuard(ctx) {
+		return
+	}
+	ensureNeutralTargets(ctx)
+	m := ctx.m
+	neutralSetTargetName(ctx)
+	attemptedMove, moved := false, false
+	if ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange {
+		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
+		inRange := ctx.playerTargetDistance <= 2.2 && math.Abs(py-m.Y) <= 2 &&
+			!(m.Kind == mobBee && m.BeeStung)
+		if inRange && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
+			m.AttackCooldown = mobAttackWindupTicks
+		}
+		m.WasInRange = inRange
+		if inRange && m.AttackCooldown <= 0 {
+			m.AttackCooldown = mobAttackCooldown
+			if m.Kind == mobBee {
+				m.beeSting()
+			}
+			ctx.q.attacks = append(ctx.q.attacks, pendingAttack{
+				mobID: m.ID, dim: m.Dim, player: ctx.playerTarget, damage: ctx.stats.damage,
+				name: ctx.stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
+			})
+		} else if !inRange {
+			attemptedMove = true
+			moved = ctx.s.moveFlyingMobToward(m, px, py+1, pz, ctx.stats.walkSpeed)
+		}
+	} else {
+		passiveResetDoor(ctx)
+		if m.Kind == mobBee && ctx.s.tickBee(ctx.w, m) {
+			attemptedMove = true
+			moved = true
+		} else {
+			m.Yaw += 2
+		}
+	}
+	passiveTail(ctx, attemptedMove, moved)
+}
+
+// ensureIronGolemTargets 复刻 legacy pre-hook 铁傀儡敌对生物目标 + 通用
+// 中立玩家目标。
+func ensureIronGolemTargets(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil || ctx.targetsResolved {
+		return
+	}
+	player, distance := resolveNeutralTargets(ctx)
+	ctx.playerTarget = player
+	ctx.playerTargetDistance = distance
+	ctx.mobPrey = nil
+	if ctx.s != nil {
+		ctx.mobPrey = ctx.s.ironGolemTargetLocked(ctx.m)
+	}
+	ctx.targetsResolved = true
+}
+
+type goalIronGolemTarget struct{}
+
+func (*goalIronGolemTarget) Priority() int               { return 0 }
+func (*goalIronGolemTarget) Flags() goalFlags            { return goalTarget }
+func (*goalIronGolemTarget) CanUse(*aiContext) bool      { return true }
+func (*goalIronGolemTarget) CanContinue(*aiContext) bool { return true }
+func (g *goalIronGolemTarget) Start(ctx *aiContext)      { ensureIronGolemTargets(ctx) }
+func (g *goalIronGolemTarget) Tick(ctx *aiContext)       { ensureIronGolemTargets(ctx) }
+func (g *goalIronGolemTarget) Stop(ctx *aiContext) {
+	if ctx == nil {
+		return
+	}
+	ctx.playerTarget, ctx.playerTargetDistance, ctx.mobPrey = nil, 0, nil
+}
+
+type goalIronGolemCore struct{}
+
+func (*goalIronGolemCore) Priority() int               { return 0 }
+func (*goalIronGolemCore) Flags() goalFlags            { return goalMove | goalLook | goalJump }
+func (*goalIronGolemCore) CanUse(*aiContext) bool      { return true }
+func (*goalIronGolemCore) CanContinue(*aiContext) bool { return true }
+func (*goalIronGolemCore) Stop(*aiContext)             {}
+func (g *goalIronGolemCore) Start(ctx *aiContext)      { g.step(ctx) }
+func (g *goalIronGolemCore) Tick(ctx *aiContext)       { g.step(ctx) }
+
+func (g *goalIronGolemCore) step(ctx *aiContext) {
+	if !passiveStepGuard(ctx) {
+		return
+	}
+	ensureIronGolemTargets(ctx)
+	m := ctx.m
+	if prey := ctx.mobPrey; prey != nil {
+		tx, ty, tz := prey.X, prey.Y, prey.Z
+		distance := math.Hypot(tx-m.X, tz-m.Z)
+		if distance <= 2.2 && math.Abs(ty-m.Y) <= 2 {
+			if m.AttackCooldown > 0 {
+				m.AttackCooldown--
+			}
+			if m.AttackCooldown <= 0 &&
+				attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
+				m.AttackCooldown = mobAttackCooldown
+				m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
+				var env mobEnvironment
+				ctx.s.damageMobFrom(m, prey, ctx.stats.damage, ctx.s.mobAttackDamageTypeID, &env)
+				ctx.queueEnv(env)
+			}
+		} else {
+			ctx.s.navigateMob(ctx.w, m, tx, ty, tz, ctx.stats.walkSpeed)
+		}
+		if m.HurtCooldown > 0 {
+			m.HurtCooldown--
+		}
+		return
+	}
+	neutralSetTargetName(ctx)
+	attemptedMove, moved := false, false
+	if ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange {
+		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
+		attemptedMove, moved = neutralMeleeStep(ctx, px, py, pz, ctx.playerTargetDistance, attemptedMove, moved, false)
+	} else {
+		passiveResetDoor(ctx)
+		if handled, patrolMoved := ctx.s.tickIronGolemPatrol(ctx.w, m, ctx.stats); handled {
+			moved = patrolMoved
+		} else {
+			attemptedMove, moved = passiveDefaultStep(ctx)
+		}
+	}
+	passiveTail(ctx, attemptedMove, moved)
+}
+
+func ensureSnowGolemTargets(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil || ctx.targetsResolved {
+		return
+	}
+	player, distance := resolveNeutralTargets(ctx)
+	ctx.playerTarget = player
+	ctx.playerTargetDistance = distance
+	ctx.mobPrey = nil
+	if ctx.s != nil {
+		ctx.mobPrey = ctx.s.nearestHostileMobLocked(ctx.m)
+	}
+	ctx.targetsResolved = true
+}
+
+type goalSnowGolemTarget struct{}
+
+func (*goalSnowGolemTarget) Priority() int               { return 0 }
+func (*goalSnowGolemTarget) Flags() goalFlags            { return goalTarget }
+func (*goalSnowGolemTarget) CanUse(*aiContext) bool      { return true }
+func (*goalSnowGolemTarget) CanContinue(*aiContext) bool { return true }
+func (g *goalSnowGolemTarget) Start(ctx *aiContext)      { ensureSnowGolemTargets(ctx) }
+func (g *goalSnowGolemTarget) Tick(ctx *aiContext)       { ensureSnowGolemTargets(ctx) }
+func (g *goalSnowGolemTarget) Stop(ctx *aiContext) {
+	if ctx == nil {
+		return
+	}
+	ctx.playerTarget, ctx.playerTargetDistance, ctx.mobPrey = nil, 0, nil
+}
+
+type goalSnowGolemCore struct{}
+
+func (*goalSnowGolemCore) Priority() int               { return 0 }
+func (*goalSnowGolemCore) Flags() goalFlags            { return goalMove | goalLook | goalJump }
+func (*goalSnowGolemCore) CanUse(*aiContext) bool      { return true }
+func (*goalSnowGolemCore) CanContinue(*aiContext) bool { return true }
+func (*goalSnowGolemCore) Stop(*aiContext)             {}
+func (g *goalSnowGolemCore) Start(ctx *aiContext)      { g.step(ctx) }
+func (g *goalSnowGolemCore) Tick(ctx *aiContext)       { g.step(ctx) }
+
+func (g *goalSnowGolemCore) step(ctx *aiContext) {
+	if !passiveStepGuard(ctx) {
+		return
+	}
+	ensureSnowGolemTargets(ctx)
+	m := ctx.m
+	if prey := ctx.mobPrey; prey != nil {
+		tx, ty, tz := prey.X, prey.Y, prey.Z
+		distance := math.Hypot(tx-m.X, tz-m.Z)
+		if distance >= 2 && distance <= 12 &&
+			attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
+			if m.ShootCooldown > 0 {
+				m.ShootCooldown--
+			}
+			if m.ShootCooldown <= 0 {
+				m.ShootCooldown = skeletonShootCooldown
+				ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
+					mobID: m.ID, dim: m.Dim,
+					x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+					targetX: tx, targetY: ty + 1.0, targetZ: tz, damage: 1,
+					typeID: ctx.s.snowballTypeID, speed: 0.8, name: "a snowball", noDrop: true,
+				})
+			}
+		} else if distance < 2 {
+			ctx.s.moveMobAway(ctx.w, m, tx, tz, ctx.stats.walkSpeed)
+		} else {
+			ctx.s.navigateMob(ctx.w, m, tx, ty, tz, ctx.stats.walkSpeed)
+		}
+		if m.HurtCooldown > 0 {
+			m.HurtCooldown--
+		}
+		return
+	}
+	neutralSetTargetName(ctx)
+	attemptedMove, moved := false, false
+	if ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange {
+		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
+		clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+		if clear && ctx.playerTargetDistance >= 2 && ctx.playerTargetDistance <= 12 {
+			if m.ShootCooldown > 0 {
+				m.ShootCooldown--
+			}
+			if m.ShootCooldown <= 0 {
+				m.ShootCooldown = skeletonShootCooldown
+				ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
+					mobID: m.ID, dim: m.Dim, player: ctx.playerTarget,
+					x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+					targetX: px, targetY: py + 1.0, targetZ: pz, damage: 1,
+					typeID: ctx.s.snowballTypeID, speed: 0.8, name: "a snowball", noDrop: true,
+				})
+			}
+		} else {
+			attemptedMove, moved = neutralRangedFallthroughStep(ctx, ctx.playerTarget, px, py, pz, ctx.playerTargetDistance, attemptedMove, moved)
+		}
+	} else {
+		passiveResetDoor(ctx)
+		attemptedMove, moved = passiveDefaultStep(ctx)
+	}
+	passiveTail(ctx, attemptedMove, moved)
+}
+
+type goalLlamaCore struct{}
+
+func (*goalLlamaCore) Priority() int               { return 0 }
+func (*goalLlamaCore) Flags() goalFlags            { return goalMove | goalLook | goalJump }
+func (*goalLlamaCore) CanUse(*aiContext) bool      { return true }
+func (*goalLlamaCore) CanContinue(*aiContext) bool { return true }
+func (*goalLlamaCore) Stop(*aiContext)             {}
+func (g *goalLlamaCore) Start(ctx *aiContext)      { g.step(ctx) }
+func (g *goalLlamaCore) Tick(ctx *aiContext)       { g.step(ctx) }
+
+func (g *goalLlamaCore) step(ctx *aiContext) {
+	if !passiveStepGuard(ctx) {
+		return
+	}
+	ensureNeutralTargets(ctx)
+	m := ctx.m
+	neutralSetTargetName(ctx)
+	attemptedMove, moved := false, false
+	if ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange {
+		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
+		clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+		if clear && ctx.playerTargetDistance >= 2 && ctx.playerTargetDistance <= 12 {
+			if m.ShootCooldown > 0 {
+				m.ShootCooldown--
+			}
+			if m.ShootCooldown <= 0 {
+				m.ShootCooldown = skeletonShootCooldown
+				ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
+					mobID: m.ID, dim: m.Dim, player: ctx.playerTarget,
+					x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+					targetX: px, targetY: py + 1.0, targetZ: pz, damage: ctx.stats.damage,
+					typeID: ctx.s.llamaSpitTypeID, speed: 0.7, name: "a llama spit", noDrop: true,
+				})
+			}
+		} else {
+			attemptedMove, moved = neutralRangedFallthroughStep(ctx, ctx.playerTarget, px, py, pz, ctx.playerTargetDistance, attemptedMove, moved)
+		}
+	} else {
+		passiveResetDoor(ctx)
+		attemptedMove, moved = passiveDefaultStep(ctx)
+	}
+	passiveTail(ctx, attemptedMove, moved)
+}
+
+// neutralRangedFallthroughStep 复刻 legacy 的 switch fallthrough：羊驼/雪傀儡
+// 未命中 2–12 格远程条件时会继续执行 WARDEN 与 VEX/BEE 分支。这是 legacy
+// 现状（迁移前 trace 覆盖），原样保留以避免行为漂移；后续应作为独立
+// bugfix 修正并重新基线。
+func neutralRangedFallthroughStep(ctx *aiContext, target *session, px, py, pz, nearestDistance float64,
+	attemptedMove, moved bool) (bool, bool) {
+	m := ctx.m
+	if nearestDistance <= 16 {
+		m.WardenAnger = wardenSetAnger(m.WardenAnger + wardenAngerGainNearby)
+		if wardenAngerLevelFor(m.WardenAnger) == wardenAngerAngry {
+			if m.WardenDarknessCooldown > 0 {
+				m.WardenDarknessCooldown--
+			} else {
+				m.WardenDarknessCooldown = 200
+				if packet := target.applyEffect(registry.MobEffectDarkness, 200, 0, false); packet != nil {
+					target.tryWrite(packet)
+				}
+			}
+		}
+	} else if m.WardenAnger > 0 && ctx.s.worldAge.Load()%wardenAngerDecayInterval == 0 {
+		m.WardenAnger = wardenDecayAnger(m.WardenAnger)
+	}
+	if wardenSonicBoomInRange(nearestDistance, py-m.Y) {
+		if m.ShootCooldown > 0 {
+			m.ShootCooldown--
+		}
+		if m.ShootCooldown <= 0 {
+			m.ShootCooldown = wardenSonicBoomCycleTicks
+			ctx.q.sonicBooms = append(ctx.q.sonicBooms, pendingSonicBoom{
+				mobID: m.ID, dim: m.Dim, player: target,
+				x: px, y: py, z: pz,
+				damage: wardenSonicBoomDamage, name: "a sonic boom",
+				damageTypeID: wardenSonicBoomDamageTypeID(ctx.s.magicDamageTypeID),
+				darkness:     true,
+			})
+		}
+		return attemptedMove, moved
+	}
+	inRange := nearestDistance <= 2.2 && math.Abs(py-m.Y) <= 2 &&
+		!(m.Kind == mobBee && m.BeeStung)
+	if inRange && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
+		m.AttackCooldown = mobAttackWindupTicks
+	}
+	m.WasInRange = inRange
+	if inRange && m.AttackCooldown <= 0 {
+		m.AttackCooldown = mobAttackCooldown
+		if m.Kind == mobBee {
+			m.beeSting()
+		}
+		ctx.q.attacks = append(ctx.q.attacks, pendingAttack{
+			mobID: m.ID, dim: m.Dim, player: target, damage: ctx.stats.damage,
+			name: ctx.stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
+		})
+	} else if !inRange {
+		attemptedMove = true
+		moved = ctx.s.moveFlyingMobToward(m, px, py+1, pz, ctx.stats.walkSpeed)
+	}
+	return attemptedMove, moved
 }
