@@ -51,13 +51,29 @@ func (r *structureRuntime) buildNetherFossil(seed int64, originX, originZ int,
 	if y <= minY {
 		return nil
 	}
-	name := fmt.Sprintf("minecraft:nether_fossils/fossil_%d", 1+random.nextIntBounded(14))
+	// fhw.a 先执行 egm rotation = egm.a(random)（nextInt(4)），
+	// 再在构造器实参中 bhs.a(FOSSILS, random) 选模板（nextInt(14)）。
 	rotation := templateRotation(random.nextIntBounded(4))
+	name := fmt.Sprintf("minecraft:nether_fossils/fossil_%d", 1+random.nextIntBounded(14))
 	template, err := r.data.ParsedTemplate(name)
 	if err != nil || template == nil {
 		return nil
 	}
-	piece := makePiece(r, name, template, x, y, z, rotation, false, "", random)
+	// 原版模板片段以起点 pos 为旋转枢轴（StructureTemplate.transform
+	// 绕原点旋转，90/180/270 会产生负局部坐标），而 gmcs 的
+	// transformTemplatePos 把旋转后坐标平移到 [0,size) 包围盒内；因此
+	// piece.origin 需要对应地反向平移旋转后的包围盒最小值。
+	fossilX, fossilZ := x, z
+	switch rotation {
+	case rotateClockwise90:
+		fossilX -= template.Size[2] - 1
+	case rotate180:
+		fossilX -= template.Size[0] - 1
+		fossilZ -= template.Size[2] - 1
+	case rotateCounterClockwise90:
+		fossilZ -= template.Size[0] - 1
+	}
+	piece := makePiece(r, name, template, fossilX, y, fossilZ, rotation, false, "", random)
 	// ffs 构造器（ffy → ffs(fgf, 0, box)）的 groundLevelDelta 为 0；
 	// nether_fossil 的 terrain_adaptation 为 beard_thin，需要传给 Beardifier。
 	piece.groundLevelDelta = 0

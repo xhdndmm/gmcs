@@ -808,3 +808,25 @@ CI 暴露的 `TestVillageFeaturePoolExecutesVanillaFeatures` 与
   `240 → 19`，`air → soul_sand` `229 → 28`，`air → soul_soil`
   `169 → 25`，`soul_sand → netherrack` `139 → 30`。
 - 无结构参考 `ref_fullclean` 8×8 残差仍为 `113,958`。
+
+## 22. 2026-12-16 下界化石随机顺序与模板旋转枢轴修正
+
+进一步对照官方 4096×4096 参考时发现下界化石仍有系统性位置偏差：
+
+1. **模板/旋转随机消费顺序**：官方 `fhw.a` 先执行
+   `egm rotation = egm.a(random)`（`nextInt(4)`），再在构造片段时通过
+   `bhs.a(FOSSILS, random)`（`nextInt(14)`）选择模板；旧实现顺序相反，
+   导致同一化石的模板与旋转同时错位。
+2. **模板旋转枢轴/包围盒偏移**：官方 `StructureTemplate.transform`
+   绕片段起点 `pos` 枢轴旋转，90/180/270° 会产生负局部坐标；gmcs 的
+   `transformTemplatePos` 将旋转后坐标平移到 `[0,size)` 包围盒，因此
+   piece.origin 需要反向平移旋转后的包围盒最小值（如 clockwise90 时
+   `originX -= sizeZ - 1`）。否则化石模板整体水平偏移 1~3 格，且其
+   `beard_thin` 地形调整范围也随之错位，放大为大量灵魂沙/灵魂土/
+   下界岩差异。
+
+验证（seed 4321，soul_sand_valley 8×8 局部参考，chunks 88..95 × 0..7，
+features=true, structures=true）：
+
+- 该窗口残差 `2,378 → 72 / 4,194,304`；
+- 7 个化石的 bone_block 集合已与官方逐块一致。

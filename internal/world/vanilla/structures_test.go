@@ -770,10 +770,12 @@ func TestNetherFossilUsesOfficialTemplate(t *testing.T) {
 		t.Fatal("nether fossil did not build")
 	}
 	piece := start.pieces[0]
-	if got := piece.templateName; got != "minecraft:nether_fossils/fossil_10" {
+	if got := piece.templateName; got != "minecraft:nether_fossils/fossil_3" {
 		t.Fatalf("unexpected fossil template %q", got)
 	}
-	if piece.origin != [3]int{71, 67, 9} || piece.rotation != rotateNone || piece.mirror {
+	// fhw.a 先取旋转再选模板；原版模板旋转绕起点 pos 枢轴，gmcs 包围盒
+	// 坐标系需要把 origin 反向平移 (sizeZ-1)，故 originX 从 71 变为 70。
+	if piece.origin != [3]int{70, 67, 9} || piece.rotation != rotateClockwise90 || piece.mirror {
 		t.Fatalf("unexpected fossil placement origin=%v rotation=%v mirror=%v", piece.origin, piece.rotation, piece.mirror)
 	}
 	if piece.terrainAdaptation != "minecraft:beard_thin" || piece.groundLevelDelta != 0 || piece.projection != "rigid" {
