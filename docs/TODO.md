@@ -594,11 +594,21 @@ vancmp 参数：
       骡/骷髅马/僵尸马/骆驼/炽足兽/兔）迁移到 `ai_passive.go`；panic、
       幼年跟随、随机游荡、look 与 enderman 尾部 RNG 顺序保持一致；繁殖仍为
       共享前置逻辑。特殊被动/中立家族仍走 legacy。
+- [x] Goal/Selector Phase 3.2：被动特殊状态/海龟/飞行迁移到 `ai_passive.go`
+      （狐狸/嗅探兽/犰狳/村民/流浪商人/商队羊驼/海龟/蝙蝠/快乐恶魂）；
+      鱼群/河豚保留 Phase 6.1 Brain。
 - [~] Goal/Selector Phase 4：`ai_brain.go` Brain/Activity 调度骨架落地；
       Frog/Tadpole 已迁移（`ai_frog_brain.go`，含 HUNT/IDLE、trace 与测试）；
       其余 Brain/Activity 候选仍走 legacy，待按家族分批迁移。
 - [x] Phase 4 第二批：Axolotl / Squid / GlowSquid / Dolphin 迁移到
       `ai_brain_aquatic.go`（PLAY_DEAD/IDLE 与测试）。
+- [x] Phase 4.2.2/4.2.3：Allay/Guardian/ElderGuardian/Shulker/Wither 迁移到
+      Brain；Axolotl HUNT 与 GlowSquid ink；EnderDragon 独立 Brain 适配器。
+- [ ] Phase 4.2.2 已知残余：Dolphin 水面换气/引路、Guardian 尖刺反弹。
+- [x] Phase 6.1：Cod/Salmon/TropicalFish/Pufferfish 迁移到 Brain，
+      补齐河豚膨胀状态机/接触伤害与鱼类离水窒息。
+- [x] Phase 6.2：Silverfish/Endermite、Blaze/Ghast、Phantom、Slime/MagmaCube
+      迁移 Brain；补 Slime/Magma 跳跃/体型生命伤害/元数据与 Phantom 俯冲。
 
 **验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
 用命令/日志统计；药箭对生物生效。

@@ -2273,7 +2273,10 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, protocol.EncodeEntityMetadataWeatheringCopperState(
 			m.ID, int32(m.CopperWeatherState)))
 	}
-	if m.Kind == mobMagmaCube && m.Size > 0 {
+	if m.Kind == mobPufferfish {
+		packets = append(packets, pufferfishPuffMetadata(m.ID, m.PufferPuffState))
+	}
+	if (m.Kind == mobMagmaCube || m.Kind == mobSlime) && m.Size > 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))
 	}
 	if m.Kind == mobPig && m.Saddle {
@@ -2748,13 +2751,18 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		// 504000–552000 tick 的随机氧化时刻。
 		m.CopperWeatherAt = copperGolemWeatherAtUnset
 	}
-	if kind == mobMagmaCube {
+	if kind == mobMagmaCube || kind == mobSlime {
 		if size <= 0 {
 			size = 2
 		}
 		size = min(max(size, 1), 4)
 		m.Size = size
-		m.Health = float32(size * size * 4)
+		if kind == mobMagmaCube {
+			m.Health = float32(size * size * 4)
+		} else {
+			m.Health = float32(size * size)
+		}
+		m.PrevHealth = m.Health
 	}
 	s.rollMobEquipment(m)
 	if kind == mobFrog {

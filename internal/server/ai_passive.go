@@ -14,7 +14,8 @@ import "math"
 //
 // Phase 3.1：通用被动陆生动物。
 // Phase 3.2：被动特殊状态（狐狸睡眠/嗅探兽/犰狳/村民日程）、水生被动
-// （海龟/鱼）、飞行被动（蝙蝠/快乐恶魂）、流浪商人与商队羊驼。
+// （仅海龟；鱼群/河豚保留 Phase 6.1 Brain）、飞行被动（蝙蝠/快乐恶魂）、
+// 流浪商人与商队羊驼。
 
 var (
 	passiveCoreGoal   = &goalPassiveCore{}
@@ -31,8 +32,10 @@ var (
 		mobHorse, mobDonkey, mobMule, mobSkeletonHorse, mobZombieHorse, mobCamel,
 		mobStrider, mobRabbit, mobWanderingTrader, mobTraderLlama,
 	}
+	// 普通鱼群与河豚已在 Phase 6.1 迁移到 Brain/Activity（ai_brain_fish.go），
+	// 此处仅保留由 Goal 驱动的海龟，避免同一 mobKind 重复注册。
 	aquaticPassiveKinds = []mobKind{
-		mobTurtle, mobCod, mobSalmon, mobTropicalFish, mobPufferfish,
+		mobTurtle,
 	}
 )
 

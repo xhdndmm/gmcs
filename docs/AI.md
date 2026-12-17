@@ -6,6 +6,32 @@
 > Goal/Selector 架构、上下文安全边界与迁移清单见
 > [AI_ARCH.md](./AI_ARCH.md)。Phase 1 只建立框架，生产生物仍走 legacy。
 
+## 2026-12-17 Phase 4.2.2 / 4.2.3：Brain 迁移
+
+- 迁移 Allay、Guardian/ElderGuardian、Shulker、Wither 到 Brain/Activity；
+  EnderDragon 使用独立 `dragonBrainState` 适配器（ORBIT/DIVE/PERCH/TAKEOFF
+  与 12 点环形路径点），不修改 `mob` 结构。
+- Axolotl 增加 HUNT（axolotl_always_hostiles / hunt_targets）；GlowSquid
+  受击改用 glow_squid_ink 粒子与音效。
+- 测试：`f54`–`f59`；已知未完成：Dolphin 水面换气/引路、Guardian 尖刺反弹。
+- CI 触发优化：仅 main push 与 PR 触发，并启用 concurrency 取消旧运行。
+
+## 2026-12-17 Phase 6.1：鱼群与河豚 Brain 迁移
+
+- Cod/Salmon/TropicalFish 迁移到 Brain IDLE，复用三维游动与受击 panic，
+  新增离水窒息；Pufferfish 迁移到 PANIC/IDLE，补齐 DATA_PUFF_STATE 状态机、
+  中毒队列与接触伤害。
+- trace 新增 `fish_idle`、`fish_panic`、`puffer_inflate`；新增 f60 测试。
+
+## 2026-12-17 Phase 6.2：下界/末地/洞穴敌对 Brain 迁移
+
+- 迁移 Silverfish/Endermite、Blaze/Ghast、Phantom、Slime/MagmaCube 到
+  Brain/Activity；Slime/MagmaCube 共用跳跃并按体型初始化生命/伤害/元数据，
+  Phantom 增加周期俯冲；新增通用 `ai_brain_melee.go`。
+- trace 新增 slime/magma、silverfish/endermite、blaze、ghast、phantom 场景；
+  新增 f61–f64 测试。已知残余：Slime/Magma 跳跃音效/粒子、Phantom 受击逃跑
+  与精确昼夜/路径点。
+
 ## 2026-12-17 Phase 3.1：通用被动陆生动物
 
 - 迁移牛/猪/羊/鸡/蘑菇牛/马/驴/骡/骷髅马/僵尸马/骆驼/炽足兽/兔到
@@ -20,10 +46,10 @@
 ## 2026-12-17 Phase 3.2：被动特殊状态 / 水生 / 飞行
 
 - 流浪商人、商队羊驼复用 `goalPassiveCore`；公共尾部抽成 `passiveTail`。
-- 狐狸睡眠、嗅探兽、犰狳、村民日程、海龟/鱼、蝙蝠、快乐恶魂分别接入
+- 狐狸睡眠、嗅探兽、犰狳、村民日程、海龟、蝙蝠、快乐恶魂分别接入
   `goalFoxCore` / `goalSnifferCore` / `goalArmadilloCore` /
   `goalVillagerCore` / `goalAquaticCore` / `goalBatCore` /
-  `goalFlyingHover`。
+  `goalFlyingHover`；普通鱼群与河豚保留 Phase 6.1 Brain（不重复注册）。
 - `snifferDigs` 加入 `aiQueues` 队列；所有 Goal 保留 enderman 尾部 RNG 调用。
 - `TestPassiveMobAITrace` 扩展到 16 个场景，迁移前后 golden 一致。
 

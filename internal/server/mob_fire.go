@@ -288,13 +288,17 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 		}
 	}
 	if damage > 0 && (m.Kind == mobSquid || m.Kind == mobGlowSquid) {
-		// 鱿鱼受击喷墨：原版由客户端生成 InkParticle；服务器发送粒子事件，
-		// 让附近客户端看到墨云（不施加失明，Java 版没有该效果）。
-		if particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:squid_ink"); ok {
+		// 鱿鱼/发光鱿鱼受击喷墨：普通鱿鱼使用 squid_ink 粒子与 squirt 音效，
+		// 发光鱿鱼使用 glow_squid_ink 粒子与 glow_squid.squirt 音效。
+		particleName, soundName := "minecraft:squid_ink", "minecraft:entity.squid.squirt"
+		if m.Kind == mobGlowSquid {
+			particleName, soundName = "minecraft:glow_squid_ink", "minecraft:entity.glow_squid.squirt"
+		}
+		if particleID, ok := registry.StaticEntryID("minecraft:particle_type", particleName); ok {
 			env.packets = append(env.packets, protocol.EncodeLevelParticles(
 				m.X, m.Y+0.5, m.Z, 0.3, 0.3, 0.3, 0.0, 30, particleID, false))
 		}
-		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.squid.squirt"); ok {
+		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", soundName); ok {
 			env.packets = append(env.packets, protocol.EncodeEntitySoundEffect(
 				soundID, protocol.SoundCategoryNeutral, m.ID, 1, 1, 0))
 		}

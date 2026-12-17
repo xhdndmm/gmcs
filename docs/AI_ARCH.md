@@ -296,13 +296,16 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
     仍由 pre-AI `tickArmadillo` 驱动）；
   - `goalVillagerCore`：`PanicTicks==0` 时先跑 `tickVillagerSchedule`，未处理
     再回退 panic/游荡；`attemptedMove` 语义与 legacy 一致。
-- [x] 水生被动：`goalAquaticCore` 覆盖 `mobTurtle`、`mobCod`、`mobSalmon`、
-  `mobTropicalFish`、`mobPufferfish`，保留 `swimMob` + panic 加速与尾部。
+- [x] 水生被动：`goalAquaticCore` 覆盖 `mobTurtle`，保留 `swimMob` + panic 加速与尾部。
+  `mobCod`、`mobSalmon`、`mobTropicalFish`、`mobPufferfish` 保留 Phase 6.1
+  Brain/Activity（`ai_brain_fish.go`），不重复注册 Goal。
 - [x] 飞行被动：`goalBatCore`（`tickBat` 移动/元数据包/休息与清醒盘旋）、
   `goalFlyingHover`（`mobHappyGhast` 的 `Yaw += 2` 与尾部）。
 - [x] 轨迹：`TestPassiveMobAITrace` 扩展到 16 个场景（新增 fox_sleep /
   wandering_trader / trader_llama / turtle_swim / cod_water / bat_wake /
-  happy_ghast / sniffer / armadillo / villager），迁移前后逐 tick 哈希一致。
+  happy_ghast / sniffer / armadillo / villager）；其中 `cod_water` 现由
+  Phase 6.1 Brain 鱼群驱动，golden 随合并后的 Brain 实现更新，其余 15 个
+  passive 场景与迁移前逐 tick 哈希一致。
 - [ ] 仍未迁移：驯服/中立/防御型（猫/豹猫/狼/鹦鹉/熊猫/北极熊/山羊/羊驼/
   蜜蜂/铁傀儡/雪傀儡/末影人）、铜傀儡、1.21.11 新生物后续批次。
 
@@ -362,3 +365,56 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   - 删除 legacy Axolotl 装死停移动分支。
 - [x] 测试：`TestPhase4AquaticBrainRegistered`、
   `TestPhase4AxolotlBrainPlayDead`、`TestPhase4AquaticIdleTick`。
+
+### 4.4 已迁移特殊交互：Allay / Guardian / Shulker（2026-12-17）
+
+- [x] `mobAllay`（`ai_brain_allay.go`，PR #13）：
+  - `WORK` 追赶/拾取/装备同步复用 `tickAllayChase`；`PLAY`/`IDLE` 原地盘旋。
+  - pre-AI 继续维护投递/目标/跳舞元数据、复制冷却与喜欢玩家记忆。
+  - `aiQueues` 增加 allayPickups/allayEquipmentPacket。
+- [x] `mobGuardian` / `mobElderGuardian`（`ai_brain_guardian.go`，PR #14/#15）：
+  - `FIGHT` 在 20 格视线畅通时发射光束（远古守卫者附带挖掘疲劳），
+    否则水生游动；`IDLE` 复用 aquaticIdleTick；遵守 followRange。
+  - 删除 legacy guardian case，避免旧 fallthrough 落入 Wither 分支。
+  - `aiQueues` 增加 sonicBooms。
+- [x] `mobShulker`（`ai_brain_shulker.go`，PR #16）：
+  - 自定义 16 格视线传感器；`FIGHT` 开壳（DATA_PEEK_ID 0→100）/瞄准/射击，
+    `IDLE` 闭壳；失支撑/受击传送复用 `tickShulkerTeleport`。
+  - 新增 `protocol.EntityMetadataShulkerPeekIndex`；stationary Brain 生物允许
+    进入统一 Brain 挂接点。
+
+### 4.5 已迁移 Boss：Wither / EnderDragon（2026-12-17）
+
+- [x] `mobWither`（`ai_brain_wither.go`，PR #18/#19）：
+  - `FIGHT` 破坏方块（`aiQueues.witherBreaks` 解锁后结算）、阶段召唤一次
+    3 只凋灵骷髅、阶段头颅冷却 60/30/20 与近战/寻路；`IDLE` 游荡。
+  - 阶段减伤与 Boss 血条保持原逻辑。
+- [x] `dragonEntity`（`ai_brain_dragon.go`，PR #20）：
+  - 独立适配器活动：`ORBIT`（12 点环形路径点）/`DIVE`/`PERCH`/`TAKEOFF`；
+    水晶治疗、龙息/火球云、Boss 血条不塞入 mob 结构。
+- [x] 4.2.2 水域补全（PR #21）：
+  - Axolotl `HUNT`：扫描 8 格内 axolotl_always_hostiles / hunt_targets，
+    攻击 2 伤害、水中追踪、离水陆地游荡。
+  - GlowSquid 受击改用 `glow_squid_ink` 粒子与 `glow_squid.squirt` 音效。
+
+### 6.1 鱼群与河豚（2026-12-17）
+
+- [x] `mobCod` / `mobSalmon` / `mobTropicalFish`（`ai_brain_fish.go`）：
+  Brain IDLE 复用 `aquaticIdleTick`；新增离水窒息 AirTicks 300 +
+  每 20 tick 2 点溺水伤害；trace `fish_idle`、`fish_panic`。
+- [x] `mobPufferfish`：PANIC/IDLE；DATA_PUFF_STATE（索引 17，VarInt）0–2
+  膨胀/回落与元数据同步；2.5 格 100 tick 冷却中毒走 `aiQueues.pufferPoison`；
+  膨胀接触伤害 1+state/20 tick；离水窒息；trace `puffer_inflate`。
+
+### 6.2 下界/末地/洞穴敌对（2026-12-17）
+
+- [x] `mobSilverfish` / `mobEndermite`（`ai_brain_cave.go`，通用
+  `ai_brain_melee.go`）：Brain FIGHT/IDLE；Silverfish 保留 1% 藏身判定与
+  `tickSilverfishWake` pre-AI，随机消费顺序保持一致。
+- [x] `mobBlaze` / `mobGhast`（`ai_brain_nether_ranged.go`）：Brain FIGHT/IDLE；
+  保留小火球/大火球参数、冷却、飞行避障与盘旋。
+- [x] `mobPhantom`（`ai_brain_phantom.go`）：Brain FIGHT/IDLE；新增 20 格内
+  30 tick 俯冲（速度×1.5、冷却100），无目标 Yaw+=2 盘旋。
+- [x] `mobSlime` / `mobMagmaCube`（`ai_brain_slime.go`）：Brain FIGHT/IDLE 共用
+  跳跃；Slime 生命 size²/伤害 size，MagmaCube 生命 size²×4/伤害 2+size；
+  DATA_SIZE 同步与死亡分裂验证；trace 新增 7 个场景。

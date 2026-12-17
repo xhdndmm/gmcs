@@ -1015,6 +1015,8 @@ type mob struct {
 	// Split 防止死亡动画期间重复分裂。
 	Size  int
 	Split bool
+	// SlimeJumpTicks 是史莱姆/岩浆怪下一次跳跃的剩余 tick（Brain 活动）。
+	SlimeJumpTicks int
 	// Saddle 表示可骑乘生物已装备鞍/挽具（猪、快乐恶魂、鹦鹉螺等；
 	// 具体同步方式由各生物分支决定）。
 	Saddle bool
@@ -1108,6 +1110,9 @@ type mob struct {
 	AttackCooldown int
 	// PufferPoisonCooldown 是河豚下一次给附近玩家施加中毒的冷却 tick。
 	PufferPoisonCooldown int
+	// PufferPuffState 是 Pufferfish.DATA_PUFF_STATE（0 未膨胀、1 半膨胀、
+	// 2 全膨胀），由 Brain PANIC 活动推进并同步元数据索引 17。
+	PufferPuffState uint8
 	// DolphinGraceCooldown 是海豚下一次扫描并刷新“海豚的恩惠”的剩余冷却
 	// tick（见 dolphin.go）；0 表示本 tick 扫描并给附近水中玩家施加效果。
 	DolphinGraceCooldown int
@@ -1413,6 +1418,9 @@ type mob struct {
 	// 移动与攻击，结束后自动恢复。
 	AxolotlPlayingDead   bool
 	AxolotlPlayDeadTicks int
+	// AxolotlTargetID 是美西螈 Brain HUNT 活动当前追踪的猎物实体 ID
+	// （0 表示无目标），对应原版 axolotl_always_hostiles / hunt_targets。
+	AxolotlTargetID int32
 	// AxolotlVariant 是美西螈变体（0 lucy、1 wild、2 gold、3 cyan、4 blue）。
 	// 原版在 Axolotl.finalizeSpawn 的生成组数据里从 5 种变体随机选取；
 	// 当前生成路径还没随机（自然生成固定为 0 lucy），只由美西螈桶
@@ -1451,6 +1459,10 @@ type mob struct {
 	TargetName string
 	// LifeTicks 是唤魔者召唤的恼鬼剩余寿命（原版 Vex 约 60 秒）。
 	LifeTicks int
+	// PhantomSwoopTicks/PhantomSwoopCooldown 是幻翼俯冲阶段剩余 tick 与
+	// 下一次俯冲冷却（Brain FIGHT 活动使用）。
+	PhantomSwoopTicks    int
+	PhantomSwoopCooldown int
 	// RaidCaptain 标记该生物是袭击波次/巡逻队生成的袭击队长（原版
 	// Raider 的 isCaptain）：每个波次只标记一只劫掠者，死亡时给击杀玩家
 	// 施加不祥之兆。该标记通过 Raider.DATA_IS_CAPTAIN 元数据同步给客户端
@@ -3671,18 +3683,6 @@ func (s *Server) tickMobs(players []*session) {
 				continue
 			}
 		}
-		if m.Kind == mobPufferfish {
-			// 河豚膨胀时使附近玩家中毒；原版在接触时施加，gmcs 用 2.5 格
-			// 邻近 + 100 tick 冷却近似（客户端膨胀动画未实现）。
-			if m.PufferPoisonCooldown > 0 {
-				m.PufferPoisonCooldown--
-			}
-			if nearestPlayer != nil && playerDistance <= 2.5 && m.PufferPoisonCooldown <= 0 &&
-				nearestPlayer.gameModeID() != uint8(config.GameModeSpectator) {
-				m.PufferPoisonCooldown = 100
-				pufferPoisonTargets = append(pufferPoisonTargets, nearestPlayer)
-			}
-		}
 		if m.Kind == mobDolphin {
 			// 海豚给附近水中的玩家施加“海豚的恩惠”（见 dolphin.go）；效果在
 			// 锁外施加，这里只排队受益玩家。
@@ -4138,6 +4138,7 @@ func (s *Server) tickMobs(players []*session) {
 				sonicBooms:           sonicBooms,
 				shulkerShots:         shulkerShots,
 				witherBreaks:         witherBreaks,
+				pufferPoison:         pufferPoisonTargets,
 				endermanCarryChanges: endermanCarryChanges, endermanBlockPlaces: endermanBlockPlaces,
 			}
 			spec.tick(ctx)
@@ -4157,6 +4158,7 @@ func (s *Server) tickMobs(players []*session) {
 			sonicBooms = ctx.q.sonicBooms
 			shulkerShots = ctx.q.shulkerShots
 			witherBreaks = ctx.q.witherBreaks
+			pufferPoisonTargets = ctx.q.pufferPoison
 			endermanCarryChanges = ctx.q.endermanCarryChanges
 			endermanBlockPlaces = ctx.q.endermanBlockPlaces
 			continue
@@ -4411,7 +4413,7 @@ func (s *Server) tickMobs(players []*session) {
 					break
 				}
 				fallthrough
-			case mobPhantom, mobVex, mobBee:
+			case mobVex, mobBee:
 				// 已失去螫针的蜜蜂不再攻击（蜇刺后约 1 秒内死亡）。
 				inRange := nearestDistance <= 2.2 && math.Abs(py-m.Y) <= 2 &&
 					!(m.Kind == mobBee && m.BeeStung)
@@ -4431,11 +4433,7 @@ func (s *Server) tickMobs(players []*session) {
 					})
 				} else if !inRange {
 					attemptedMove = true
-					if m.Kind == mobPhantom {
-						moved = s.moveFlyingMobTowardWorld(mobWorld, m, px, py+1, pz, stats.walkSpeed)
-					} else {
-						moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
-					}
+					moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
 				}
 			case mobEvoker:
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
@@ -4530,54 +4528,6 @@ func (s *Server) tickMobs(players []*session) {
 					// 分支，避免发射小火球。
 					attemptedMove = true
 					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
-				}
-			case mobBlaze:
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				switch {
-				case clear && nearestDistance >= 4 && nearestDistance <= 24:
-					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
-						arrows = append(arrows, pendingArrow{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
-							typeID: s.smallFireballTypeID, speed: 0.7, name: "a fireball",
-							flame: true, noDrop: true,
-						})
-					}
-				case clear && nearestDistance < 4:
-					attemptedMove = true
-					moved = s.moveMobAway(mobWorld, m, px, pz, stats.walkSpeed)
-				default:
-					attemptedMove = true
-					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
-				}
-			case mobGhast:
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				switch {
-				case clear && nearestDistance >= 8 && nearestDistance <= 32:
-					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
-						arrows = append(arrows, pendingArrow{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
-							typeID: s.largeFireballTypeID, speed: 0.4, name: "a fireball",
-							flame: true, noDrop: true, explode: true,
-						})
-					}
-				default:
-					// 恶魂是飞行生物，不能使用地表寻路；用三维空气路径绕开方块。
-					attemptedMove = true
-					moved = s.moveFlyingMobTowardWorld(mobWorld, m, px, py+1, pz, stats.walkSpeed)
 				}
 			case mobRavager:
 				// 劫掠兽在近距离（但够不着）发出咆哮：原版 Ravager#roar 对 4 格包围盒
@@ -4745,11 +4695,6 @@ func (s *Server) tickMobs(players []*session) {
 				moved = villagerScheduleMoved
 			case ironGolemPatrolHandled:
 				moved = ironGolemPatrolMoved
-			case m.Kind == mobSilverfish && s.nextRandom()%100 == 0 && s.silverfishCanHide(mobWorld, m):
-				// 蠹虫空闲时钻进附近的 infested 方块（原版 MergeWithStoneGoal）。
-				delete(s.mobs, id)
-				removals = append(removals, id)
-				continue
 			case stats.flying:
 				// 蝙蝠有独立的倒挂/唤醒状态；休息时保持身体朝向不动，
 				// 位置与元数据由 tickBat 处理，清醒时保留原有的盘旋转向。

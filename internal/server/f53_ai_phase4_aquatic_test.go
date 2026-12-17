@@ -18,8 +18,8 @@ func TestPhase4AquaticBrainRegistered(t *testing.T) {
 		}
 	}
 	ax := mobAISpecs[mobAxolotl].brain
-	if len(ax.activities) != 2 || ax.activities[0].activity != brainActivityPlayDead ||
-		ax.activities[1].activity != brainActivityIdle {
+	if len(ax.activities) != 3 || ax.activities[0].activity != brainActivityPlayDead ||
+		ax.activities[1].activity != brainActivityHunt || ax.activities[2].activity != brainActivityIdle {
 		t.Fatalf("Axolotl activities 顺序异常: %+v", ax.activities)
 	}
 }

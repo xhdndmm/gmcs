@@ -275,9 +275,10 @@
 - [x] `mobWanderingTrader`（夜晚隐身药水、白天牛奶、躲避敌对生物）
 - [x] `mobVillager`（工作/休息日程、恐慌、交易交互）
 - [x] `mobTraderLlama`（商队牵引 + 箱子/地毯交互不变）
-- [x] Phase 3.2 补充：`mobFox`、`mobBat`、`mobHappyGhast`、`mobCod`、
-      `mobSalmon`、`mobTropicalFish`、`mobPufferfish`（`ai_passive.go` 的
-      `goalFoxCore`/`goalBatCore`/`goalFlyingHover`/`goalAquaticCore`）
+- [x] Phase 3.2 补充：`mobFox`、`mobBat`、`mobHappyGhast`（`ai_passive.go` 的
+      `goalFoxCore`/`goalBatCore`/`goalFlyingHover`）；`mobCod`、`mobSalmon`、
+      `mobTropicalFish`、`mobPufferfish` 保留 Phase 6.1 Brain
+      （`ai_brain_fish.go`，不与 Goal 重复注册）
 
 每个动物按需组合 Goal，不要为每个 kind 复制一套：
 
@@ -392,32 +393,45 @@
 
 #### 4.2.2 水域/两栖与特殊交互
 
-- [~] `mobAxolotl`（Brain 已迁移：PR #10；装死/水陆移动/水桶交互已有，攻击水生敌对生物仍待）
-  - [x] 装死 200 tick、水中/陆上移动、攻击水生敌对生物、
+- [x] `mobAxolotl`（Brain 已迁移：PR #10、#21；`ai_brain_aquatic.go`）
+  - [x] PLAY_DEAD 装死 200 tick、IDLE 水中/陆上移动、HUNT 8 格索敌并攻击
+        `axolotl_always_hostiles` / `axolotl_hunt_targets`、
         对玩家持水桶交互。
-- [x] `mobFrog` / `mobTadpole`（Brain 已迁移：PR #8）
+- [x] `mobFrog` / `mobTadpole`（Brain 已迁移：PR #8；`ai_frog_brain.go`）
   - [x] 舌头捕食（10 格、6 tick 捕获、100 tick 冷却、酷似青蛙食物标签）、
         蝌蚪成长、青蛙变体与蛙明灯。
-- [ ] `mobAllay`
-  - [ ] 取物/投递/复制/跳舞/喜欢玩家记忆；保持现有三维飞行避障。
-- [~] `mobDolphin`（Brain 已迁移：PR #10；引路/换气/海豚优雅已有）
-  - [x] 引路、换气、海豚优雅效果。
-- [~] `mobSquid` / `mobGlowSquid`（Brain 已迁移：PR #10；喷墨细节仍待）
-  - [ ] 喷墨、深海发光、方向游动。
-- [ ] `mobGuardian` / `mobElderGuardian`
-  - [ ] 光束攻击、远古守卫者挖掘疲劳、尖刺反弹（如已有）。
-- [ ] `mobShulker`
-  - [ ] 开壳/闭壳、潜影贝弹射物、受击传送/失支撑传送。
+- [x] `mobAllay`（Brain 已迁移：PR #13；`ai_brain_allay.go`）
+  - [x] WORK 取物/投递、PLAY/IDLE 跳舞与盘旋、复制/喜欢玩家记忆；
+        保持现有三维飞行避障与装备同步。
+- [~] `mobDolphin`（Brain 已迁移：PR #10；`ai_brain_aquatic.go`）
+  - [x] 海豚的恩惠效果（`dolphin.go`，周期性刷新附近水中玩家）。
+  - [ ] 水面换气与玩家附近引路的完整原版行为尚未实现（当前仅保留水生游动
+        IDLE 与恩惠）。
+- [x] `mobSquid` / `mobGlowSquid`（Brain 已迁移：PR #10、#21）
+  - [x] 受击喷墨（普通鱿鱼 `squid_ink` / `squid.squirt`，发光鱿鱼
+        `glow_squid_ink` / `glow_squid.squirt`）、方向游动；
+        深海发光由客户端实体渲染自身发光（无需服务端状态）。
+- [x] `mobGuardian` / `mobElderGuardian`（Brain 已迁移：PR #14、#15；
+      `ai_brain_guardian.go`）
+  - [x] 光束攻击（4/8 伤害）、远古守卫者挖掘疲劳；FIGHT/IDLE 与 followRange。
+  - [ ] 尖刺反弹未实现（原任务标注“如已有”，当前无该逻辑）。
+- [x] `mobShulker`（Brain 已迁移：PR #16；`ai_brain_shulker.go`）
+  - [x] 开壳/闭壳 `DATA_PEEK_ID`（0–100）元数据同步、潜影贝弹射物、
+        FIGHT/IDLE、受击传送/失支撑传送。
 
 #### 4.2.3 Boss 级实体
 
-- [ ] `mobWither`
-  - [ ] 阶段减伤、凋灵头颅齐射、半血召唤、破坏方块、Boss 血条。
-- [ ] `mobEnderDragon`（当前独立 `dragonEntity`，不一定要塞进 mobKind）
-  - [ ] 完整路径点 AI：盘旋/俯冲/栖息/龙息/水晶治疗；
-        若接入 Brain，先设计独立适配器，不要强塞 `mob` 结构。
-- [ ] `mobElderGuardian` / `mobWarden` 等 Boss 血条/音乐/事件保持独立
-      pending 通道。
+- [x] `mobWither`（Brain 已迁移：PR #18、#19；`ai_brain_wither.go`）
+  - [x] 阶段减伤、凋灵头颅齐射（阶段冷却 60/30/20）、半血召唤 3 只凋灵骷髅、
+        每 20 tick 破坏周围低抗性方块、Boss 血条。
+- [x] `mobEnderDragon`（独立 `dragonEntity`，不塞进 mobKind；PR #20）
+  - [x] 独立 Brain 适配器 `ai_brain_dragon.go`：ORBIT 12 个环形路径点盘旋、
+        DIVE 俯冲、PERCH 栖息/龙息、TAKEOFF 起飞；
+        水晶治疗、龙火球/龙息云与 Boss 血条保持独立逻辑。
+- [x] `mobElderGuardian` / `mobWarden` 等 Boss 血条/音乐/事件保持独立
+      pending 通道（Wither/末影龙已有 `bossBarSnapshot`；守卫者光束走
+      `aiQueues.sonicBooms`；凋灵破坏方块走 `aiQueues.witherBreaks`；
+      未给无 Boss 血条的原版生物强加血条）。
 
 ### 4.3 Brain 迁移验证
 
@@ -513,6 +527,107 @@
       `python3 scripts/test-groups.py --verify` 全部通过。
 - [ ] 更新 `docs/AI_ARCH.md`、`docs/AI.md`、`docs/TODO.md` 与兼容性说明。
 
+## Phase 6：文档缺项的其余既有生物 AI（新分组）
+
+> 说明：本分组来自对桌面 `todo-ai.md` 与仓库 `docs/todo-ai.md` 的逐项核对
+> （两者在本分组加入前完全一致）。以下 `mobKind` 存在于 `internal/server/entity.go`
+> 的 `mobKinds`，但未出现在 Phase 2–5 的迁移清单中，且尚未迁移到 Goal/Brain
+> 或仍有原版 AI 行为缺失。按“一次一个家族”拆 PR；已有 legacy 特殊行为必须保留
+> 或拆成独立测试后再迁移。
+
+### 6.1 普通水生鱼群与河豚
+
+- [x] `mobCod` / `mobSalmon` / `mobTropicalFish`（PR #24；`ai_brain_fish.go`）
+  - [x] 迁移到 Brain IDLE 活动，复用 `aquaticIdleTick` 三维游动、
+        受击 PanicTicks 加速、水体边界与尾部同步；保留原随机流消费顺序。
+  - [x] 离水窒息：AirTicks 300，离水耗尽后每 20 tick 2 点溺水伤害。
+  - [x] 测试 `f60_ai_phase6_fish_test.go` 与 trace golden：
+        `fish_idle`、`fish_panic`。
+- [x] `mobPufferfish`（PR #24；`ai_brain_fish.go`）
+  - [x] 迁移到 Brain：PANIC（5 格内玩家或已膨胀）/IDLE。
+  - [x] DATA_PUFF_STATE（索引 17，VarInt 0–2）状态机：3 格内逐级膨胀、
+        3–5 格保持、5 格外逐级回落；状态变化同步元数据。
+  - [x] 2.5 格内每 100 tick 施加 60 tick 中毒（走 `aiQueues.pufferPoison`）；
+        膨胀时 1.5 格内每 20 tick 造成 1+state 接触伤害；离水窒息。
+  - [x] trace golden：`puffer_inflate`。
+
+### 6.2 下界 / 末地 / 洞穴敌对
+
+- [x] `mobMagmaCube` / `mobSlime`（PR #28；`ai_brain_slime.go`）
+  - [x] Brain FIGHT/IDLE：共用跳跃 AI（`PandaHopVelocity/GroundY` 弹道、
+        按体型跳跃间隔、FIGHT 面向目标、IDLE 随机方向）、近战/冷却/同步。
+  - [x] 体型初始化与战斗：Slime 最大生命 `size²`、伤害 `size`；
+        MagmaCube 最大生命 `size²×4`、伤害 `2+size`；两者均同步
+        `DATA_SIZE`（索引 16，VarInt）；死亡分裂沿用现有解锁后结算路径。
+  - [x] 测试：`f64_ai_phase6_slime_test.go`、`TestMagmaCubeSplitsOnDeath`、
+        `TestF32StorageSlimeSizeRoundTrip`；trace `slime_jump`、`magma_jump`。
+- [x] `mobSilverfish`（PR #25；`ai_brain_cave.go`）
+  - [x] Brain FIGHT/IDLE：followRange 内近战/寻路，空闲游荡；保留每 tick
+        `nextRandom()%100` 藏身判定与 `silverfishCanHide` 移除逻辑。
+  - [x] 受击唤醒计时继续由共享 pre-AI `tickSilverfishWake` 维护；保留
+        `WakeUpFriendsGoal` 扫描/随机消费顺序。trace `silverfish_wander`。
+- [x] `mobEndermite`（PR #25）
+  - [x] Brain FIGHT/IDLE 迁移；保留末影珍珠生成（`arrows.go`）与既有
+        近战/掉落/持久化行为。trace `endermite_wander`。
+- [x] `mobBlaze`（PR #26；`ai_brain_nether_ranged.go`）
+  - [x] Brain FIGHT/IDLE：4–24 格小火球、贴脸后退、地面寻路与冷却；
+        保留投射物参数（type/flame/noDrop/speed/name）。trace `blaze_shoot`。
+- [x] `mobGhast`（PR #26）
+  - [x] Brain FIGHT/IDLE：8–32 格爆炸大火球、三维飞行避障与盘旋；
+        保留投射物爆炸/火焰/不掉落。trace `ghast_shoot`。
+- [x] `mobPhantom`（PR #27；`ai_brain_phantom.go`）
+  - [x] Brain FIGHT/IDLE：三维飞行接近/近战，20 格内 30 tick 俯冲
+        （速度×1.5、冷却 100 tick）；无目标保持原 `Yaw+=2` 盘旋；
+        保留夜间失眠生成与猫嘶嘶。trace `phantom_swoop`。
+  - 已知未完整项：原版受击逃跑事件与精确昼夜燃烧/盘旋路径点仍为近似。
+
+### 6.3 灾厄 / 女巫
+
+- [ ] `mobWitch`
+  - 当前有自饮药水 `tickWitchDrinking`、投掷药水与女巫小屋相关生成；
+    AI 仍在 legacy case 中，未迁移到 Goal/Brain。
+  - [ ] 迁移自饮/远程/后退活动，保持 24-bit `nextFloat()` 消费顺序。
+- [ ] `mobVindicator`
+  - 当前仅复用灾厄村民目标/近战与装备逻辑（`tickRaiderPrey` 等）；
+    未迁移 Goal/Selector，原版斧头破盾/约翰尼行为未实现。
+  - [ ] 核对斧头破盾、门/袭击目标与移动；迁移到 Goal 并补装备/掉落测试。
+
+### 6.4 夜行 / 飞行 / 特殊被动与中立
+
+- [ ] `mobFox`
+  - 当前有 legacy 扑击 `tickFoxPounce`、睡觉 `tickFoxSleep`、叼物品/信任交互；
+    未迁移到 Goal/Selector。
+  - [ ] 将扑击/睡觉/回避/跟随主人拆为 Goal，保留现有副作用队列与测试。
+- [ ] `mobBat`
+  - 当前有 legacy 倒挂/唤醒 `tickBat` 与飞行盘旋；未迁移。
+  - [ ] 迁移倒挂状态与飞行活动，保留 `BatResting` 元数据/持久化行为。
+- [ ] `mobHappyGhast`
+  - 当前有载具/挽具/鞍与乘骑逻辑（`vehicles.go`）；生物自主游荡/跟随与
+    幼年 Ghastling 成长 AI 仍未完整迁移。
+  - [ ] 核对载具与 AI 边界，补自主飞行游荡与乘骑回归测试。
+- [ ] `mobCreaking`
+  - 当前有 `creaking_heart.go` 的心绑定、裂纹/无敌、注视冻结与非普通死亡
+    路径；legacy pre-AI 仍有特判，未迁移 Brain/Goal。
+  - [ ] 将绑定/裂纹/注视/攻击行为迁入 Brain，保留心方块联动与持久化测试。
+
+### 6.5 非生物 AI 固定实体
+
+- [ ] `mobArmorStand`
+  - 当前为静止展示实体（无移动/目标 AI），已有姿势、装备、交互、持久化与
+    命令数据逻辑；**不注册 Goal/Brain**。
+  - [ ] 仅在完成 Phase 6 迁移清单时确认其保持无 AI 分支，并补一条回归检查
+        防止误接入 `registerGoalMob`/`registerBrainMob`。
+
+### 6.6 Phase 6 完成标准
+
+- [ ] Phase 6 列出的每个 `mobKind` 均明确标记为：已迁移 Goal/Brain、确认无 AI、
+      或仍有原版缺失行为（附测试/文档）。
+- [ ] 上述生物均有至少 1 个行为或 trace 测试；迁移生物保留 RNG 消费顺序。
+- [ ] 不引入每 tick map/闭包分配；销毁/分裂/掉落/方块副作用统一走
+      `aiQueues` 或既有锁外队列。
+- [ ] 桌面与仓库 `todo-ai.md` 同步更新，且 `docs/AI_ARCH.md`、`docs/AI.md`、
+      `docs/TODO.md` 记录状态。
+
 ---
 
 ## 推荐执行顺序（总览）
@@ -524,6 +639,8 @@
    猪灵等复杂状态。
 4. Phase 4 先落 **Brain 接口 + 1 个最简单 Brain 生物**验证设计，再拆批迁移。
 5. Phase 5 先核对 1.21.11 注册表/元数据缺口，再做新生物与 `SpearUseGoal`。
+6. Phase 6 补齐文档缺项的既有生物：先做鱼群/史莱姆岩浆怪公共移动，
+   再迁女巫/卫道士/幻翼/蝙蝠/狐狸/苦力怕相关特殊 legacy 行为。
 
 ## 每个小 PR 的 PR 模板检查
 
@@ -632,3 +749,36 @@
 - 迁移 `mobAxolotl`、`mobSquid`、`mobGlowSquid`、`mobDolphin` 到
   `ai_brain_aquatic.go`；Axolotl PLAY_DEAD/IDLE，其余 IDLE 水生游动/panic。
 - 测试：`f53_ai_phase4_aquatic_test.go`。
+
+### 2026-12-17：Phase 4.2.2 / 4.2.3 迁移
+
+- fork PR：#13 Allay、#14/#15 Guardian/ElderGuardian、#16 Shulker、
+  #17 CI 触发优化、#18/#19 Wither、#20 EnderDragon 适配器、
+  #21 Axolotl 狩猎/发光鱿鱼喷墨。
+- 新增：`ai_brain_allay.go`、`ai_brain_guardian.go`、`ai_brain_shulker.go`、
+  `ai_brain_wither.go`、`ai_brain_dragon.go`；扩展 `ai_brain_aquatic.go`。
+- 测试：`f54`–`f59`；定向测试、`go vet ./...`、`test-groups.py --verify`
+  通过（4.2.1 由协作者负责，未触碰）。
+- CI：`ci.yml` 仅 main push 与 PR 触发，避免分支 push 与 PR 双跑；CI/Mirror
+  增加 concurrency cancel-in-progress，防止连续提交堆积。
+- 已知未完成：Dolphin 水面换气/引路完整行为、Guardian 尖刺反弹。
+
+### 2026-12-17：Phase 6.1 鱼群与河豚
+
+- fork PR：#24 `feat(ai): 迁移鱼群与河豚到 Brain/Activity（Phase 6.1）`
+- 新增 `ai_brain_fish.go`：Cod/Salmon/TropicalFish IDLE 水生游动与离水窒息；
+  Pufferfish PANIC/IDLE、DATA_PUFF_STATE 膨胀状态机、中毒/接触伤害与窒息。
+- 测试：`f60_ai_phase6_fish_test.go`；trace 新增 `fish_idle`、`fish_panic`、
+  `puffer_inflate`，既有 golden 不变。
+
+### 2026-12-17：Phase 6.2 下界/末地/洞穴敌对
+
+- fork PR：#25 Silverfish/Endermite、#26 Blaze/Ghast、#27 Phantom、
+  #28 Slime/MagmaCube。
+- 新增 `ai_brain_cave.go`、`ai_brain_nether_ranged.go`、`ai_brain_phantom.go`、
+  `ai_brain_slime.go` 与通用 `ai_brain_melee.go`。
+- 测试：`f61`–`f64`；trace 新增 `slime_jump`、`magma_jump`、
+  `silverfish_wander`、`endermite_wander`、`blaze_shoot`、`ghast_shoot`、
+  `phantom_swoop`，既有 golden 按 Slime 体型生命/新增场景更新。
+- 已知残余：Slime/Magma 原版跳跃音效/粒子未建模；Phantom 受击逃跑与精确
+  昼夜燃烧/盘旋路径点仍为近似。

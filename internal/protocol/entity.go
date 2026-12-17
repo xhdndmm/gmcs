@@ -762,6 +762,10 @@ const EntityMetadataPandaEatCounterIndex = 19
 // EntityMetadataCreeperPoweredIndex 是苦力怕 Powered 布尔字段的元数据索引。
 const EntityMetadataCreeperPoweredIndex = 17
 
+// EntityMetadataPufferfishPuffStateIndex 是 1.21.11 Pufferfish.DATA_PUFF_STATE
+// 的元数据索引（VarInt，0 未膨胀、1 半膨胀、2 全膨胀）。
+const EntityMetadataPufferfishPuffStateIndex = 17
+
 // EntityMetadataShulkerPeekIndex 是 1.21.11 Shulker.DATA_PEEK_ID 的元数据索引
 // （Byte，0–100，表示开壳进度）。
 const EntityMetadataShulkerPeekIndex = 17
