@@ -506,6 +506,17 @@ func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource, ski
 // 保证模板旋转、结构标记、FeaturePoolElement 与随机流完全一致。
 func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structurePiece, biomes *BiomeSource,
 	structureRandom *legacyRandom, featureWorld *featureWorld, skipTerrainAdaptation bool) *featureWorld {
+	// StructureStart.placeInChunk 的处理器位置谓词锚点：首片段包围盒中心
+	// 的 x/z 与首片段 minY（原版 new BlockPos(box.getCenter().x, box.minY, z)）。
+	anchor := [3]int{}
+	if len(pieces) > 0 {
+		box := jigsawPieceBox(pieces[0])
+		anchor = [3]int{
+			box.minX + (box.maxX-box.minX+1)/2,
+			box.minY,
+			box.minZ + (box.maxZ-box.minZ+1)/2,
+		}
+	}
 	for _, piece := range pieces {
 		if piece.feature != "" {
 			// FeaturePoolElement 是结构 piece 本身：官方只在该 piece 的
@@ -543,8 +554,8 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 			// lava_submerged 边界；其它结构继续走通用放置路径。
 			placeRuinedPortalTemplate(chunk, featureWorld, piece, random)
 		} else {
-			placeTemplateWithWorldProjection(chunk, featureWorld, piece.template,
-				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random, piece.projection)
+			placeTemplateWithWorldProjectionAnchor(chunk, featureWorld, piece.template,
+				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random, piece.projection, anchor)
 		}
 		postProcessRuinedPortalPiece(chunk, piece)
 	}

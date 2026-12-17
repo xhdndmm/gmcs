@@ -863,3 +863,26 @@ features=true, structures=true）：
 
 修正后 crimson 8×8 官方参考窗口残差由 `1,639 → 1,607 / 4,194,304`；
 新增 `TestNetherMushroomsCanSurviveOnNetherSurface` 回归测试。
+
+## 25. 2026-12-16 结构 RuleProcessor position_predicate 修复
+
+数据包中 `minecraft:high_rampart`（下界堡垒遗迹高墙）的规则带有
+`position_predicate: axis_aligned_linear_pos`（axis=y, min_dist=0,
+max_dist=100, min_chance=0, max_chance=0.05），旧实现未解析该谓词，
+把 `always_true -> air` 规则无概率地应用到模板所有方块，导致堡垒遗迹
+高墙/顶部大片缺失。
+
+现已实现：
+
+- `encodedRule`/`processorRule` 解析 `position_predicate`，支持
+  `always_true`、`axis_aligned_linear_pos`、`linear_pos`；
+- 按原版 `RuleProcessor` 将结构首片段包围盒中心 x/z 与首片段 minY 作为
+  锚点，在 worldPos 与锚点间计算距离并按 `nextFloat() <= chance` 命中；
+- 将锚点从 `placeStructurePieces` 传入模板放置的 `applyTemplateRulesAt`。
+
+验证（seed 4321，下界堡垒附近 8×8 官方参考窗口，features=true,
+structures=true）：
+
+- 窗口残差 `48,089 → 46,323 / 4,194,304`；
+- 高墙 `polished_blackstone_bricks` 差异（约 1,600 块）基本消除；
+- 新增 `TestBastionHighRampartPositionPredicate` 回归测试。

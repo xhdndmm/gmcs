@@ -34,6 +34,12 @@ type processorRule struct {
 	LocationTag         string
 	LocationProperties  map[string]string
 	LocationProbability float32
+	PositionType        string
+	PositionAxis        string
+	PositionMinDist     int
+	PositionMaxDist     int
+	PositionMinChance   float32
+	PositionMaxChance   float32
 	Output              *SurfaceBlock
 	OutputAir           bool
 	Limit               int
@@ -67,6 +73,14 @@ type encodedRule struct {
 		Properties    map[string]string `json:"properties"`
 		Probability   float32           `json:"probability"`
 	} `json:"location_predicate"`
+	PositionPredicate struct {
+		PredicateType string  `json:"predicate_type"`
+		Axis          string  `json:"axis"`
+		MinDist       int     `json:"min_dist"`
+		MaxDist       int     `json:"max_dist"`
+		MinChance     float32 `json:"min_chance"`
+		MaxChance     float32 `json:"max_chance"`
+	} `json:"position_predicate"`
 	OutputState json.RawMessage `json:"output_state"`
 }
 
@@ -194,6 +208,10 @@ func parseProcessorRules(encoded []encodedRule, limit int) []processorRule {
 			locationType = "minecraft:always_true"
 		}
 		outputCopy := output
+		positionType := qualify(rule.PositionPredicate.PredicateType)
+		if positionType == "" {
+			positionType = "minecraft:always_true"
+		}
 		rules = append(rules, processorRule{
 			InputType:           inputType,
 			Block:               qualify(rule.InputPredicate.Block),
@@ -205,6 +223,12 @@ func parseProcessorRules(encoded []encodedRule, limit int) []processorRule {
 			LocationTag:         strings.TrimPrefix(rule.LocationPredicate.Tag, "#"),
 			LocationProperties:  rule.LocationPredicate.Properties,
 			LocationProbability: rule.LocationPredicate.Probability,
+			PositionType:        positionType,
+			PositionAxis:        rule.PositionPredicate.Axis,
+			PositionMinDist:     rule.PositionPredicate.MinDist,
+			PositionMaxDist:     rule.PositionPredicate.MaxDist,
+			PositionMinChance:   rule.PositionPredicate.MinChance,
+			PositionMaxChance:   rule.PositionPredicate.MaxChance,
 			Output:              &outputCopy,
 			Limit:               limit,
 		})
@@ -217,6 +241,11 @@ func parseProcessorRules(encoded []encodedRule, limit int) []processorRule {
 // 前的世界方块；这一步不能提前固化到模板调色板中。
 func applyTemplateRules(template *structureTemplate, state SurfaceBlock, worldAt func(int, int, int) SurfaceBlock,
 	x, y, z int, limits map[int]int) SurfaceBlock {
+	return applyTemplateRulesAt(template, state, worldAt, x, y, z, limits, [3]int{})
+}
+
+func applyTemplateRulesAt(template *structureTemplate, state SurfaceBlock, worldAt func(int, int, int) SurfaceBlock,
+	x, y, z int, limits map[int]int, anchor [3]int) SurfaceBlock {
 	if template == nil || len(template.rules) == 0 {
 		return state
 	}
@@ -239,11 +268,56 @@ func applyTemplateRules(template *structureTemplate, state SurfaceBlock, worldAt
 			rule.LocationProperties, rule.LocationProbability, location, random) {
 			continue
 		}
+		if !processorPositionPredicateMatches(rule, x, y, z, anchor, random) {
+			continue
+		}
 		limits[index]++
 		state = *rule.Output
 		break
 	}
 	return state
+}
+
+// processorPositionPredicateMatches 对应位置谓词（fjf.position_predicate）。
+// 目前数据包只使用 always_true 与 axis_aligned_linear_pos（bastion high_rampart）。
+// 官方 fio 始终消费一次 nextFloat，并按 dist 在 [min_dist,max_dist] 上把
+// [min_chance,max_chance] 线性插值作为命中概率。
+func processorPositionPredicateMatches(rule processorRule, x, y, z int, anchor [3]int, random *legacyRandom) bool {
+	switch rule.PositionType {
+	case "", "minecraft:always_true":
+		return true
+	case "minecraft:linear_pos", "minecraft:axis_aligned_linear_pos":
+		dist := 0
+		if rule.PositionType == "minecraft:linear_pos" {
+			dist = absInt(x-anchor[0]) + absInt(y-anchor[1]) + absInt(z-anchor[2])
+		} else {
+			switch rule.PositionAxis {
+			case "x":
+				dist = absInt(x - anchor[0])
+			case "z":
+				dist = absInt(z - anchor[2])
+			default:
+				dist = absInt(y - anchor[1])
+			}
+		}
+		span := rule.PositionMaxDist - rule.PositionMinDist
+		if span <= 0 {
+			return true
+		}
+		t := float32(dist-rule.PositionMinDist) / float32(span)
+		chance := rule.PositionMinChance
+		switch {
+		case t <= 0:
+			chance = rule.PositionMinChance
+		case t >= 1:
+			chance = rule.PositionMaxChance
+		default:
+			chance = rule.PositionMinChance + t*(rule.PositionMaxChance-rule.PositionMinChance)
+		}
+		return random.nextFloat() <= chance
+	default:
+		return true
+	}
 }
 
 func processorLocationMatches(inputType, blockName, tag string, properties map[string]string,
