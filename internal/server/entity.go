@@ -4148,6 +4148,7 @@ func (s *Server) tickMobs(players []*session) {
 				ageUps: ageUps, froglightDrops: froglightDrops,
 				doorBreakPackets: doorBreakPackets, zombieDoorBreaks: zombieDoorBreaks,
 				allayPickups: allayPickups, allayEquipmentPacket: allayEquipmentPackets,
+				sonicBooms: sonicBooms,
 			}
 			spec.tick(ctx)
 			attacks, arrows, potions = ctx.q.attacks, ctx.q.arrows, ctx.q.potions
@@ -4162,6 +4163,7 @@ func (s *Server) tickMobs(players []*session) {
 			zombieDoorBreaks = ctx.q.zombieDoorBreaks
 			allayPickups = ctx.q.allayPickups
 			allayEquipmentPackets = ctx.q.allayEquipmentPacket
+			sonicBooms = ctx.q.sonicBooms
 			continue
 		}
 		// 被动生物只游荡；猪灵未被激怒时保持中立；末影人未被激怒
@@ -4440,29 +4442,6 @@ func (s *Server) tickMobs(players []*session) {
 						moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
 					}
 				}
-			case mobGuardian, mobElderGuardian:
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				if clear && nearestDistance <= 20 {
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
-						beamDamage := float32(8)
-						miningFatigue := true
-						if m.Kind == mobGuardian {
-							beamDamage = 4
-							miningFatigue = false
-						}
-						sonicBooms = append(sonicBooms, pendingSonicBoom{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: px, y: py, z: pz, damage: beamDamage, name: "a guardian beam",
-							damageTypeID: s.magicDamageTypeID, miningFatigue: miningFatigue,
-						})
-					}
-					break
-				}
-				fallthrough
 			case mobWither:
 				if m.WitherBreakTicks <= 0 {
 					s.witherBreakAround(mobWorld, m)
