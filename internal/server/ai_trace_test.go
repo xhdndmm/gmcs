@@ -58,6 +58,7 @@ func TestMobAITrace(t *testing.T) {
 		{name: "blaze_shoot", ticks: 60, setup: traceBlazeShoot},
 		{name: "ghast_shoot", ticks: 60, setup: traceGhastShoot},
 		{name: "phantom_swoop", ticks: 80, setup: tracePhantomSwoop},
+		{name: "witch_attack", ticks: 60, setup: traceWitchAttack},
 	}
 
 	update := os.Getenv("UPDATE_AI_TRACE") == "1"
@@ -561,6 +562,16 @@ func tracePhantomSwoop(t *testing.T) (*Server, *session) {
 	flattenTraceGround(instance, player, 12)
 	if m := instance.addMob(world.DimensionOverworld, mobPhantom, px+10, py+4, pz+6); m == nil {
 		t.Fatal("生成幻翼失败")
+	}
+	return instance, player
+}
+
+func traceWitchAttack(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceWitch")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 12)
+	if m := instance.addMob(world.DimensionOverworld, mobWitch, px+8, py, pz); m == nil {
+		t.Fatal("生成女巫失败")
 	}
 	return instance, player
 }
