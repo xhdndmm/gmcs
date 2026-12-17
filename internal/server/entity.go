@@ -4172,7 +4172,7 @@ func (s *Server) tickMobs(players []*session) {
 				attacks: attacks, arrows: arrows, potions: potions,
 				summons: summons, fangs: fangs, priming: priming,
 				explosions: explosions, moves: moves, heads: heads,
-				insides: insides, envs: envs,
+				insides: insides, envs: envs, removals: removals,
 				doorBreakPackets: doorBreakPackets, zombieDoorBreaks: zombieDoorBreaks,
 			}
 			spec.tick(ctx)
@@ -4181,6 +4181,7 @@ func (s *Server) tickMobs(players []*session) {
 			explosions = ctx.q.explosions
 			moves, heads, insides = ctx.q.moves, ctx.q.heads, ctx.q.insides
 			envs = ctx.q.envs
+			removals = ctx.q.removals
 			doorBreakPackets = ctx.q.doorBreakPackets
 			zombieDoorBreaks = ctx.q.zombieDoorBreaks
 			continue

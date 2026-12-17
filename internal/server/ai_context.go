@@ -24,6 +24,7 @@ type aiQueues struct {
 	heads      []pendingMove
 	insides    []insideCheck
 	envs       []mobEnvironment
+	removals   []int32
 
 	// Phase 2.3：僵尸家族破门需要 legacy 的进度包与移除队列。
 	doorBreakPackets []pendingPacket

@@ -27,6 +27,15 @@
 - `skeleton_bow` trace golden 因侧向走位更新，其余 trace 哈希不变；
   `mobParched` / `mobPillager` 与其他家族仍走 legacy。
 
+## 2026-12-17 Phase 2.5：苦力怕 Goal/Selector 迁移
+
+- 仅迁移 `mobCreeper`，新增 `internal/server/ai_creeper_goal.go`。
+- 保留猫/豹猫 6 格躲避；接线 `creeperSwellStep`（3 格内开始、3–7 格保持、
+  >7 格/失去视线逐 tick 衰减、30 tick 爆炸）；爆炸仅排队 `pendingExplosion`
+  与移除，不持锁直接结算。
+- trace 新增 `creeper_swell`；`creeper_cat` 因新膨胀规则按预期更新，其余
+  trace 哈希不变。
+
 ## 2026-12-12 AI 残差批次
 
 本批补四处可观察残差，均有定向测试：
