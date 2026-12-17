@@ -784,6 +784,30 @@ func TestNetherFossilUsesOfficialTemplate(t *testing.T) {
 	}
 }
 
+func TestNetherFossilPlacesDriedGhast(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:nether", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := loadStructureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := runtime.buildNetherFossil(4321, 4, 0, runtime.defs["minecraft:nether_fossil"], router)
+	if start == nil || len(start.pieces) != 1 {
+		t.Fatal("nether fossil did not build")
+	}
+	chunk := NewGeneratedChunk(4, 0, 0, 256)
+	postProcessNetherFossil(chunk, start.pieces[0], 4321)
+	if got := chunk.BlockAt(70, 67, 10).Name; got != "minecraft:dried_ghast" {
+		t.Fatalf("fossil dried_ghast = %q, want minecraft:dried_ghast", got)
+	}
+}
+
 func TestRuinedPortalUsesOfficialTemplate(t *testing.T) {
 	data, err := Load()
 	if err != nil {

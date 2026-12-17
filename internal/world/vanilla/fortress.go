@@ -82,6 +82,37 @@ func (r *structureRuntime) buildNetherFossil(seed int64, originX, originZ int,
 	return &structureStart{pieces: []structurePiece{piece}}
 }
 
+// postProcessNetherFossil 复刻 fhw$a 的化石后处理：以首片段包围盒中心为
+// 位置随机种子，50% 概率在化石包围盒内随机一列顶面放置带随机朝向的
+// dried_ghast。随机源为 LegacyRandomSource(worldSeed).forkPositional().
+// at(bboxCenter) ^ Mth.getSeed(pos)。
+func postProcessNetherFossil(chunk *GeneratedChunk, piece structurePiece, seed int64) {
+	if chunk == nil || piece.template == nil {
+		return
+	}
+	box := jigsawPieceBox(piece)
+	centerX := box.minX + (box.maxX-box.minX+1)/2
+	centerY := box.minY + (box.maxY-box.minY+1)/2
+	centerZ := box.minZ + (box.maxZ-box.minZ+1)/2
+	factorySeed := newLegacyRandom(seed).nextLong()
+	random := newLegacyRandom(mthGetSeed(centerX, centerY, centerZ) ^ factorySeed)
+	if random.nextFloat() >= 0.5 {
+		return
+	}
+	x := box.minX + random.nextIntBounded(box.maxX-box.minX+1)
+	z := box.minZ + random.nextIntBounded(box.maxZ-box.minZ+1)
+	y := box.minY
+	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {
+		return
+	}
+	rotation := templateRotation(random.nextIntBounded(4))
+	facing := rotateDirection("north", rotation, false)
+	chunk.SetBlock(x, y, z, SurfaceBlock{
+		Name:       "minecraft:dried_ghast",
+		Properties: map[string]string{"facing": facing},
+	})
+}
+
 // 废弃传送门的六个垂直放置方式（RuinedPortalPiece.VerticalPlacement
 // 的 JSON 名称，与 ruined_portal*.json 的 placement 字段一致）。
 const (

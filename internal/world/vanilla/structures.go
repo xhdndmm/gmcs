@@ -556,6 +556,9 @@ func (r *Router) placeStructurePieces(chunk *GeneratedChunk, pieces []structureP
 		} else {
 			placeTemplateWithWorldProjectionAnchor(chunk, featureWorld, piece.template,
 				piece.origin[0], piece.origin[1], piece.origin[2], piece.rotation, piece.mirror, random, piece.projection, anchor)
+			if strings.HasPrefix(piece.templateName, "minecraft:nether_fossils/") {
+				postProcessNetherFossil(chunk, piece, r.seed)
+			}
 		}
 		postProcessRuinedPortalPiece(chunk, piece)
 	}

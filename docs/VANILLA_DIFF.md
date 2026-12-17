@@ -886,3 +886,20 @@ structures=true）：
 - 窗口残差 `48,089 → 46,323 / 4,194,304`；
 - 高墙 `polished_blackstone_bricks` 差异（约 1,600 块）基本消除；
 - 新增 `TestBastionHighRampartPositionPredicate` 回归测试。
+
+## 26. 2026-12-16 下界化石后处理 dried_ghast
+
+按 `fhw$a` 的 postProcess 补全下界化石的 `dried_ghast` 装饰：
+
+- 使用 `LegacyRandomSource(worldSeed).forkPositional().at(bboxCenter)`
+  与 `Mth.getSeed(pos)` 异或派生位置随机源；
+- 先消费 `nextFloat()`，`< 0.5` 时在化石包围盒的 x/z 范围内随机选列、
+  y 取包围盒 minY，若位置为空气则放置 `dried_ghast`，并按 `nextInt(4)`
+  旋转其 facing（默认 north 经 Rotation 旋转）。
+
+验证（seed 4321，下界 8×8 结构-only 参考窗口，features=false,
+structures=true）：
+
+- 窗口残差 `29 → 28 / 4,194,304`，唯一剩余差异为 28 块岩浆（官方参考
+  世界运行 10 秒后的流体 tick 产物，不是结构生成差异）；
+- 下界化石 `dried_ghast` 与官方逐块一致。
