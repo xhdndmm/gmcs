@@ -34,8 +34,13 @@
 >   回归；同机 benchmark 约 `0.71–0.74 ms/op`、`18 allocs/op`。
 > - 过程分支已清理，fork 远端仅保留 `main` 与仍对应主仓库 PR #73 的
 >   `fix/ai-flight-witch`。
-> - 本地主工作区已对齐 `fork/main`（`82ea075f`）并保持干净；此前残留的未提交
->   WIP 已清理。桌面与仓库 `docs/todo-ai.md` 同步维护。
+> - **Phase 4 Brain/Activity 骨架 + Frog/Tadpole 首批迁移已完成并合并**：
+>   fork PR #8，提交 `4d85234b`；新增 `ai_brain.go` / `ai_frog_brain.go`、
+>   Brain 单元测试与 `frog_idle`/`frog_hunt`/`tadpole_idle`/`tadpole_panic`
+>   trace；其余 Brain 候选（猪灵/疣猪兽/监守者/旋风人/唤魔者/悦灵/美西螈/
+>   海豚/守卫者/潜影贝/凋灵/末影龙等）仍走 legacy，待继续按家族迁移。
+> - 本地主工作区已对齐 `fork/main` 并保持干净；桌面与仓库
+>   `docs/todo-ai.md` 同步维护。
 
 ---
 
@@ -586,3 +591,19 @@
   `fix/ai-phase26-spider-pr` / `fix/ai-phase2-cleanup` / `ziyuan77-mod-ai`，
   删除临时标签 `ci-zombie-5891dd1a` 与临时 worktree；保留主仓库 PR #73 的
   `fix/ai-flight-witch`
+
+### 2026-12-17：Phase 4 Brain/Activity 骨架与 Frog/Tadpole
+
+- fork PR：#8 `feat(ai): 落地 Brain/Activity 骨架并迁移青蛙与蝌蚪（Phase 4）`
+- 提交：`4d85234b`
+- 新增 `internal/server/ai_brain.go`：`brainActivity` 枚举、
+  `brainActivitySpec`（priority/canUse/canContinue/start/tick/stop）、
+  `brainSpec`、`registerBrainMob`、抢占/记忆过期/校验测试与 trace 字段。
+- 新增 `internal/server/ai_frog_brain.go`：Frog HUNT/IDLE、Tadpole IDLE；
+  删除 legacy 青蛙舌头分支；保留 NoAI 青蛙即时吞食。
+- 测试：`f52_ai_phase4_brain_test.go`；trace 新增 `frog_idle`、
+  `frog_hunt`、`tadpole_idle`、`tadpole_panic`，既有 trace golden 随
+  hash schema 扩展更新。
+- 验证：定向 Brain/Frog/Tadpole/Axolotl/trace/Goal 测试、`go vet`、
+  `test-groups.py --verify` 通过。
+- 后续：Phase 4.3 候选仍走 legacy，按家族继续迁移。
