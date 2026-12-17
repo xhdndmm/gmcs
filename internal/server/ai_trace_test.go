@@ -40,6 +40,7 @@ func TestMobAITrace(t *testing.T) {
 		{name: "creeper_cat", ticks: 90, setup: traceCreeperCat},
 		{name: "creeper_swell", ticks: 50, setup: traceCreeperSwell},
 		{name: "spider_day", ticks: 100, setup: traceSpiderDay},
+		{name: "spider_climb", ticks: 120, setup: traceSpiderClimb},
 	}
 
 	update := os.Getenv("UPDATE_AI_TRACE") == "1"
@@ -316,5 +317,38 @@ func traceCreeperSwell(t *testing.T) (*Server, *session) {
 	if m := instance.addMob(world.DimensionOverworld, mobCreeper, px+2.5, py, pz); m == nil {
 		t.Fatal("生成苦力怕失败")
 	}
+	return instance, player
+}
+
+// traceSpiderClimb 是 Phase 2.6 的蜘蛛攀爬基线：窄通道尽头的墙迫使蜘蛛
+// 贴墙抬升，玩家在墙的另一侧作为仇恨目标。
+func traceSpiderClimb(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceClimb")
+	px, py, pz, _, _ := player.playerPosition()
+	baseX, floorY, baseZ := flattenTraceGround(instance, player, 10)
+	w := instance.testWorld()
+	for dz := -2; dz <= 8; dz++ {
+		for dy := 1; dy <= 5; dy++ {
+			w.SetBlock(baseX-1, floorY+dy, baseZ+dz, world.StoneBlock)
+			w.SetBlock(baseX+1, floorY+dy, baseZ+dz, world.StoneBlock)
+		}
+	}
+	for dx := -1; dx <= 1; dx++ {
+		for dy := 1; dy <= 4; dy++ {
+			w.SetBlock(baseX+dx, floorY+dy, baseZ+3, world.StoneBlock)
+		}
+		for dy := 1; dy <= 5; dy++ {
+			w.SetBlock(baseX+dx, floorY+dy, baseZ+8, world.StoneBlock)
+		}
+	}
+	m := instance.addMob(world.DimensionOverworld, mobSpider, px+2, py, pz+4)
+	if m == nil {
+		t.Fatal("生成蜘蛛失败")
+	}
+	instance.entityMu.Lock()
+	m.HurtByName = player.name
+	m.HurtByTicks = 20000
+	m.Angry = true
+	instance.entityMu.Unlock()
 	return instance, player
 }

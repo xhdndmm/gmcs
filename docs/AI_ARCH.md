@@ -206,3 +206,20 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 - [x] 测试：`TestPhase25CreeperGoalRegistered`、
       `TestPhase25CreeperGoalSwellSemantics`、
       `TestPhase25CreeperGoalFelineAvoid`，以及既有苦力怕/避免猫测试。
+
+## Phase 2.6 已迁移：蜘蛛家族（2026-12-17）
+
+本 PR 严格只迁移 `mobSpider` 与 `mobCaveSpider` 一组 `mobKind`。
+
+- [x] 新增 `internal/server/ai_spider_goal.go`：
+  - `goalSpiderTarget`：最近可见玩家、保留目标与 `HurtByName` 攻击者覆盖；
+    普通蜘蛛白天未激怒时保持中立，夜间/受激怒/洞穴蜘蛛主动索敌。
+  - `goalSpiderCore`：近战追击、抬手/冷却与 `pendingAttack`；追击时先朝
+    目标方向尝试 `spiderClimbStep` 贴墙攀爬，失败后恢复原朝向走地表 A*；
+    无目标游荡、卡住侧移、`tickMobLook` 与移动/朝向同步保持 legacy 顺序。
+  - 保留 legacy `tickEndermanLeaveBlockLocked` 参数求值带来的随机流消费，
+    避免与同帧其它生物 RNG 顺序漂移。
+- [x] 新增 `spider_climb` trace 场景；既有 `spider_day` trace 哈希保持不变。
+- [x] 测试：`TestPhase26SpiderFamilyGoalRegistered`、
+      `TestPhase26SpiderTargetNeutralByDay`、
+      `TestPhase26SpiderGoalClimbsWallTowardTarget`，以及既有蜘蛛/洞穴蜘蛛测试。
