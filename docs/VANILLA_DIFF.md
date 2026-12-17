@@ -925,3 +925,24 @@ structures=true）：
 - 3,097 块 `air -> netherrack` 与 257 块 `air -> crimson_nylium` 基本消除；
 - 剩余约 40 块为堡垒片段重叠处 processor 随机差异。
 - 新增 `TestSinglePoolElementPlacesTemplateAir` 回归测试。
+
+## 28. 2026-12-16 Jigsaw 标记 final_state 先替换再执行元素处理规则
+
+原版 `SinglePoolElement` 的放置设置顺序为：
+
+1. `BlockIgnoreProcessor(STRUCTURE_BLOCK)`；
+2. `JigsawReplacementProcessor`（`fix.b`）：把 jigsaw 方块替换为 NBT
+   `final_state`（缺省 air；`structure_void` 则移除）；
+3. 元素自身的 processor_list（如堡垒遗迹的 `high_wall` / `bastion_generic_degradation`）。
+
+旧实现在替换 jigsaw 为 `final_state` 后直接跳过 `applyTemplateRulesAt`，
+导致 jigsaw 标记处的 `polished_blackstone_bricks` 未经过 `high_wall` 规则，
+在堡垒遗迹中留下约 40 块与官方不同的方块。
+
+现已改为 jigsaw 替换后仍执行模板的 rule processor，并新增
+`TestBastionJigsawFinalStateRunsProcessor` 回归测试。
+
+验证（seed 4321，下界堡垒附近 8×8 结构-only 官方参考窗口）：
+
+- 窗口残差 **`41 → 1 / 4,194,304`**；
+- 唯一的 1 块为旧参考世界生成前地表规则/运行 tick 差异。

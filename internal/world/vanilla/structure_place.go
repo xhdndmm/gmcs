@@ -82,17 +82,21 @@ func placeTemplateWithWorldProjectionAnchor(chunk *GeneratedChunk, world templat
 		pos := transformTemplatePos(block.Pos, template.Size, rotation, mirror)
 		x, y, z := originX+pos[0], originY+pos[1], originZ+pos[2]
 		if state.Name == "minecraft:jigsaw" {
-			// jigsaw 方块在最终结构中变成 final_state；空/缺省时保留空气。
+			// 原版设置中 JigsawReplacementProcessor 在元素 processor（如
+			// bastion high_wall）之前执行：先把 jigsaw 替换为 final_state，
+			// 再对替换后的状态应用 rule processor；final_state 为
+			// structure_void 时该方块被移除。
 			if final, ok := nbtStringValue(block.NBT["final_state"]); ok {
-				if parsed, err := parseSimpleBlockState(final); err == nil {
-					state = parsed
+				parsed, err := parseSimpleBlockState(final)
+				if err != nil || parsed.Name == "minecraft:structure_void" {
+					continue
 				}
+				state = parsed
 			} else {
 				continue
 			}
-		} else {
-			state = applyTemplateRulesAt(template, state, world.BlockAt, x, y, z, limits, anchor)
 		}
+		state = applyTemplateRulesAt(template, state, world.BlockAt, x, y, z, limits, anchor)
 		// SinglePoolElement 不忽略 air（只忽略 structure_block），需要按模板
 		// 写入空气清空结构空间；Legacy/化石/传送门等忽略模板 air。
 		if state.Name == "minecraft:air" && !placeAir {

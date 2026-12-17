@@ -835,6 +835,28 @@ func TestSinglePoolElementPlacesTemplateAir(t *testing.T) {
 	}
 }
 
+func TestBastionJigsawFinalStateRunsProcessor(t *testing.T) {
+	data, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := NewRouter(data, "minecraft:nether", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.SetFeaturesEnabled(false)
+	chunk, err := router.GenerateChunk(0, 45)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// jigsaw 标记先被 JigsawReplacementProcessor 替换为 final_state，
+	// 再交给 high_wall rule processor；旧实现跳过规则会留下原始
+	// polished_blackstone_bricks。
+	if got := chunk.BlockAt(12, 32, 732).Name; got != "minecraft:cracked_polished_blackstone_bricks" {
+		t.Fatalf("bastion jigsaw marker block = %q, want cracked_polished_blackstone_bricks", got)
+	}
+}
+
 func TestNetherFossilPlacesDriedGhast(t *testing.T) {
 	data, err := Load()
 	if err != nil {
