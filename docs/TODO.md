@@ -597,6 +597,10 @@ vancmp 参数：
 - [x] Goal/Selector Phase 3.2：被动特殊状态/海龟/飞行迁移到 `ai_passive.go`
       （狐狸/嗅探兽/犰狳/村民/流浪商人/商队羊驼/海龟/蝙蝠/快乐恶魂）；
       鱼群/河豚保留 Phase 6.1 Brain。
+- [x] Goal/Selector Phase 3.3：中立/防御型（狼/猫/豹猫/鹦鹉/熊猫/北极熊/
+      山羊/羊驼/蜜蜂/铁傀儡/雪傀儡/末影人/铜傀儡延后）迁移完成；新增
+      `ai_neutral.go` 与 11 场景 `ai_neutral_trace`；Phase 3.4 全量测试与
+      覆盖守卫通过；繁殖仍共享 pre-AI。
 - [~] Goal/Selector Phase 4：`ai_brain.go` Brain/Activity 调度骨架落地；
       Frog/Tadpole 已迁移（`ai_frog_brain.go`，含 HUNT/IDLE、trace 与测试）；
       其余 Brain/Activity 候选仍走 legacy，待按家族分批迁移。

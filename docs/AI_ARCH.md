@@ -354,6 +354,30 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   iron_golem_angry / iron_golem_patrol / snow_golem_angry / llama_spit），
   与迁移前 legacy golden 一致；既有 `enderman_gaze` golden 保持不变。
 
+## Phase 3.4 收尾：完成状态（2026-12-17）
+
+- [x] 覆盖范围：Phase 3.1–3.3c 已迁移通用被动陆生、特殊被动（fox/sniffer/
+  armadillo/villager）、海龟、蝙蝠、快乐恶魂、流浪商人/商队羊驼、猫/豹猫/
+  鹦鹉、熊猫/北极熊/山羊/狼/蜜蜂/羊驼/铁傀儡/雪傀儡/末影人；`TestPhase3PassiveNeutralCoverage`
+  守卫除明确延后列表外所有被动/中立生物均已注册。
+- [x] 延后列表：`mobPiglin`/`mobZombifiedPiglin`（Phase 4 Brain）、`mobCamelHusk`
+  （Phase 4/5 1.21.11）、`mobCopperGolem`/`mobNautilus`（Phase 5）、
+  `mobArmorStand`/`mobMannequin`（固定实体无 AI）。
+- [x] 繁殖仍为 tickMobs 共享 pre-AI 逻辑（不按 kind 重复）；`cow_breed` trace
+  与既有繁殖测试覆盖。
+- [x] 验证：`go test ./... -count=1` 中 `internal/server`（215s）、
+  `internal/world`、`internal/world/vanilla`、`internal/registry` 全部通过；
+  `go vet ./internal/server`；`TestMobAITrace`、`TestPassiveMobAITrace`
+  （16 场景，含 Phase 6.1 Brain `cod_water` 更新）、`TestNeutralMobAITrace`
+  （11 场景）通过；128 牛 `BenchmarkPassiveMobAITick` 约 544µs/op、
+  130 allocs/op（无分配回归）。注：工作区未跟踪的 `tools/gmcsmcp` e2e 测试
+  失败与本次无关（不在仓库分支内）。
+- [ ] legacy 被动大分支清理：已注册种类由 Goal hook 接管并跳过 legacy；
+  Phase 4/5/固定实体的分支仍需保留，待后续统一删除。
+- 已知保留：羊驼/雪傀儡未命中 2–12 格远程条件时的 legacy WARDEN/VEX-BEE
+  fallthrough 由 `neutralRangedFallthroughStep` 原样复刻，已在代码与文档
+  标记为后续独立 bugfix。
+
 ## Phase 4：Brain / Activity 生物（2026-12-17）
 
 ### 4.1 Brain 接口落地
