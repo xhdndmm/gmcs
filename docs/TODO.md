@@ -580,6 +580,9 @@ vancmp 参数：
 - [x] Goal/Selector Phase 2.3：僵尸家族（僵尸/尸壳/溺尸/僵尸村民）迁移到
       `ai_zombie.go`；保留破门、增援、猎物与 Drowned 三叉戟行为。其他
       Phase 2 家族与扩展变体仍走 legacy。
+- [x] Goal/Selector Phase 2.4：骷髅家族（骷髅/流浪者/沼骸/凋灵骷髅）
+      迁移到 `ai_skeleton_goal.go`；弓骷髅接线侧向走位，凋灵骷髅走近战，
+      其他家族仍走 legacy。
 
 **验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
 用命令/日志统计；药箭对生物生效。
