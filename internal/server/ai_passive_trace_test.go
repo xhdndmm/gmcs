@@ -36,6 +36,16 @@ func TestPassiveMobAITrace(t *testing.T) {
 		{name: "cow_breed", ticks: 1, setup: traceCowBreed},
 		{name: "rabbit_hop", ticks: 120, setup: traceRabbitHop},
 		{name: "strider_cold", ticks: 120, setup: traceStriderCold},
+		{name: "fox_sleep", ticks: 120, setup: traceFoxSleep},
+		{name: "wandering_trader", ticks: 120, setup: traceWanderingTrader},
+		{name: "trader_llama", ticks: 120, setup: traceTraderLlama},
+		{name: "turtle_swim", ticks: 120, setup: traceTurtleSwim},
+		{name: "cod_water", ticks: 120, setup: traceCodWater},
+		{name: "bat_wake", ticks: 120, setup: traceBat},
+		{name: "happy_ghast", ticks: 120, setup: traceHappyGhast},
+		{name: "sniffer", ticks: 120, setup: traceSniffer},
+		{name: "armadillo", ticks: 120, setup: traceArmadillo},
+		{name: "villager", ticks: 120, setup: traceVillager},
 	}
 
 	update := os.Getenv("UPDATE_PASSIVE_TRACE") == "1"
@@ -257,6 +267,126 @@ func traceStriderCold(t *testing.T) (*Server, *session) {
 	flattenTraceGround(instance, player, 10)
 	if m := instance.addMob(world.DimensionOverworld, mobStrider, px+5, py, pz); m == nil {
 		t.Fatal("生成炽足兽失败")
+	}
+	return instance, player
+}
+
+func traceFoxSleep(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceFoxSleep")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	m := instance.addMob(world.DimensionOverworld, mobFox, px+5, py, pz)
+	if m == nil {
+		t.Fatal("生成狐狸失败")
+	}
+	instance.entityMu.Lock()
+	m.FoxSleeping = true
+	instance.entityMu.Unlock()
+	return instance, player
+}
+
+func traceWanderingTrader(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceWander")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	if m := instance.addMob(world.DimensionOverworld, mobWanderingTrader, px+5, py, pz); m == nil {
+		t.Fatal("生成流浪商人失败")
+	}
+	return instance, player
+}
+
+func traceTraderLlama(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceTraderLlama")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	if m := instance.addMob(world.DimensionOverworld, mobTraderLlama, px+5, py, pz); m == nil {
+		t.Fatal("生成商队羊驼失败")
+	}
+	return instance, player
+}
+
+func traceWaterPool(instance *Server, baseX, floorY, baseZ int) {
+	water, ok := fluidSourceState(waterBlockName)
+	if !ok {
+		panic("missing water state")
+	}
+	for dx := 3; dx <= 8; dx++ {
+		for dz := -2; dz <= 2; dz++ {
+			for dy := 1; dy <= 4; dy++ {
+				instance.testWorld().SetBlock(baseX+dx, floorY+dy, baseZ+dz, water)
+			}
+		}
+	}
+}
+
+func traceTurtleSwim(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceTurtleSwim")
+	px, py, pz, _, _ := player.playerPosition()
+	baseX, floorY, baseZ := flattenTraceGround(instance, player, 10)
+	traceWaterPool(instance, baseX, floorY, baseZ)
+	if m := instance.addMob(world.DimensionOverworld, mobTurtle, px+5, py, pz); m == nil {
+		t.Fatal("生成海龟失败")
+	}
+	return instance, player
+}
+
+func traceCodWater(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceCodWater")
+	px, py, pz, _, _ := player.playerPosition()
+	baseX, floorY, baseZ := flattenTraceGround(instance, player, 10)
+	traceWaterPool(instance, baseX, floorY, baseZ)
+	if m := instance.addMob(world.DimensionOverworld, mobCod, px+5, py, pz); m == nil {
+		t.Fatal("生成鳕鱼失败")
+	}
+	return instance, player
+}
+
+func traceBat(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceBat")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	if m := instance.addMob(world.DimensionOverworld, mobBat, px+5, py+2, pz); m == nil {
+		t.Fatal("生成蝙蝠失败")
+	}
+	return instance, player
+}
+
+func traceHappyGhast(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceHappyGhast")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	if m := instance.addMob(world.DimensionOverworld, mobHappyGhast, px+5, py+3, pz); m == nil {
+		t.Fatal("生成快乐恶魂失败")
+	}
+	return instance, player
+}
+
+func traceSniffer(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceSniffer")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	if m := instance.addMob(world.DimensionOverworld, mobSniffer, px+5, py, pz); m == nil {
+		t.Fatal("生成嗅探兽失败")
+	}
+	return instance, player
+}
+
+func traceArmadillo(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceArmadillo")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	if m := instance.addMob(world.DimensionOverworld, mobArmadillo, px+5, py, pz); m == nil {
+		t.Fatal("生成犰狳失败")
+	}
+	return instance, player
+}
+
+func traceVillager(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceVillager")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	if m := instance.addMob(world.DimensionOverworld, mobVillager, px+5, py, pz); m == nil {
+		t.Fatal("生成村民失败")
 	}
 	return instance, player
 }

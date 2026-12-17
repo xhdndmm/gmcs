@@ -28,6 +28,8 @@ type aiQueues struct {
 	// Phase 4：Brain Frog/Tadpole 需要的通用包队列与蛙明灯队列。
 	ageUps         []pendingPacket
 	froglightDrops []pendingFroglight
+	// Phase 3.2：嗅探兽挖掘掉落队列。
+	snifferDigs []pendingSnifferDig
 
 	// Phase 2.3：僵尸家族破门需要 legacy 的进度包与移除队列。
 	doorBreakPackets []pendingPacket

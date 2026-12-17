@@ -37,6 +37,39 @@ func TestPhase3PassiveFamilyGoalRegistered(t *testing.T) {
 	}
 }
 
+func TestPhase3SpecialPassiveGoalRegistered(t *testing.T) {
+	groups := []struct {
+		name  string
+		kinds []mobKind
+	}{
+		{"aquatic", aquaticPassiveKinds},
+		{"fox", []mobKind{mobFox}},
+		{"sniffer", []mobKind{mobSniffer}},
+		{"armadillo", []mobKind{mobArmadillo}},
+		{"villager", []mobKind{mobVillager}},
+		{"bat", []mobKind{mobBat}},
+		{"happy_ghast", []mobKind{mobHappyGhast}},
+	}
+	for _, group := range groups {
+		for _, kind := range group.kinds {
+			stats := mobKinds[kind]
+			if !stats.passive {
+				t.Fatalf("%s/%s 不是被动生物", group.name, stats.name)
+			}
+			spec := mobAISpecs[kind]
+			if spec.tick == nil {
+				t.Fatalf("%s/%s 未注册 Goal/Selector", group.name, stats.name)
+			}
+			if len(spec.targetGoals) != 0 {
+				t.Fatalf("%s/%s 不应有 target goal，got %d", group.name, stats.name, len(spec.targetGoals))
+			}
+			if len(spec.goals) != 1 {
+				t.Fatalf("%s/%s behavior selector 数量 = %d, want 1", group.name, stats.name, len(spec.goals))
+			}
+		}
+	}
+}
+
 func TestPhase3PassiveTargetNameCleared(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()

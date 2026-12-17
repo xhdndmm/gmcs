@@ -4132,7 +4132,7 @@ func (s *Server) tickMobs(players []*session) {
 				summons: summons, fangs: fangs, priming: priming,
 				explosions: explosions, moves: moves, heads: heads,
 				insides: insides, envs: envs, removals: removals,
-				ageUps: ageUps, froglightDrops: froglightDrops,
+				ageUps: ageUps, froglightDrops: froglightDrops, snifferDigs: snifferDigs,
 				doorBreakPackets: doorBreakPackets, zombieDoorBreaks: zombieDoorBreaks,
 				allayPickups: allayPickups, allayEquipmentPacket: allayEquipmentPackets,
 				sonicBooms:           sonicBooms,
@@ -4149,6 +4149,7 @@ func (s *Server) tickMobs(players []*session) {
 			removals = ctx.q.removals
 			ageUps = ctx.q.ageUps
 			froglightDrops = ctx.q.froglightDrops
+			snifferDigs = ctx.q.snifferDigs
 			doorBreakPackets = ctx.q.doorBreakPackets
 			zombieDoorBreaks = ctx.q.zombieDoorBreaks
 			allayPickups = ctx.q.allayPickups

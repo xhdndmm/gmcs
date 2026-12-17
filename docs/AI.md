@@ -14,8 +14,18 @@
   看向玩家与位置/朝向同步；保留炽足兽寒冷速度与兔子跳跃。
 - 繁殖仍是 tickMobs 的共享前置逻辑，迁移后先于 Goal 执行；产仔轨迹与
   legacy 一致。
-- 特殊被动/中立家族（猫/狼/狐狸/熊猫/山羊/羊驼/村民/飞行/水生等）仍走
-  legacy；详见 `docs/AI_ARCH.md`。
+- 未被 Phase 3.2 覆盖的驯服/中立/防御型家族（猫/狼/豹猫/鹦鹉/熊猫/山羊/
+  羊驼/蜜蜂/傀儡/末影人等）仍走 legacy；详见 `docs/AI_ARCH.md`。
+
+## 2026-12-17 Phase 3.2：被动特殊状态 / 水生 / 飞行
+
+- 流浪商人、商队羊驼复用 `goalPassiveCore`；公共尾部抽成 `passiveTail`。
+- 狐狸睡眠、嗅探兽、犰狳、村民日程、海龟/鱼、蝙蝠、快乐恶魂分别接入
+  `goalFoxCore` / `goalSnifferCore` / `goalArmadilloCore` /
+  `goalVillagerCore` / `goalAquaticCore` / `goalBatCore` /
+  `goalFlyingHover`。
+- `snifferDigs` 加入 `aiQueues` 队列；所有 Goal 保留 enderman 尾部 RNG 调用。
+- `TestPassiveMobAITrace` 扩展到 16 个场景，迁移前后 golden 一致。
 
 ## 2026-12-17 Phase 2.3：僵尸家族 Goal/Selector 迁移
 
