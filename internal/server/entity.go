@@ -4286,57 +4286,6 @@ func (s *Server) tickMobs(players []*session) {
 					attemptedMove = true
 					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
 				}
-			case mobWitch:
-				// 饮用期间移动速度为 0（原版 "Drinking speed penalty"，见
-				// witchDrinkSpeedScale）：既不后退也不追击，但仍照常消耗远程
-				// 攻击冷却（原版 performRangedAttack 在饮用时早退）。
-				walkSpeed := stats.walkSpeed * witchDrinkSpeedScale(m)
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				if clear && nearestDistance >= 3 && nearestDistance <= 10 {
-					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
-						// 原版 daj.a(chl,float) 开头在 isDrinkingPotion() 为 true 时
-						// 直接返回：自饮期间不投掷。原版 RangedAttackGoal 无论
-						// performRangedAttack 是否早退都会重置 attackTime，因此这里的
-						// 冷却也照常重置。
-						if m.WitchDrinkTicks == 0 {
-							targetHealth, _, _ := nearest.healthStatus()
-							dx, dy, dz := px-m.X, py+1.0-(m.Y+mobEyeHeight), pz-m.Z
-							distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-							if distance > 1e-3 {
-								const speed = 0.5
-								target := aiWitchAttackTarget{
-									health: targetHealth, distance: nearestDistance,
-									hasPoison:   nearest.hasEffect(registry.MobEffectPoison),
-									hasSlowness: nearest.hasEffect(registry.MobEffectSlowness),
-									hasWeakness: nearest.hasEffect(registry.MobEffectWeakness),
-								}
-								// 原版 nextFloat()<0.25 只在真正进入虚弱分支时消耗：
-								// 距离<=3 排除缓慢分支，生命<8 或已中毒排除中毒分支。
-								weaknessRoll := 100
-								if target.distance <= 3 && !target.hasWeakness &&
-									(target.health < 8 || target.hasPoison) {
-									weaknessRoll = s.nextInt(100)
-								}
-								potions = append(potions, pendingPotion{
-									dim: m.Dim, x: m.X + dx/distance, y: m.Y + mobEyeHeight, z: m.Z + dz/distance,
-									vx: dx / distance * speed, vy: dy / distance * speed, vz: dz / distance * speed,
-									potionID: aiWitchAttackPotion(target, weaknessRoll), itemID: splashPotionItemID(),
-								})
-							}
-						}
-					}
-				} else if walkSpeed > 0 && clear && nearestDistance < 3 {
-					attemptedMove = true
-					moved = s.moveMobAway(mobWorld, m, px, pz, walkSpeed)
-				} else if walkSpeed > 0 {
-					attemptedMove = true
-					moved = s.navigateMob(mobWorld, m, px, py, pz, walkSpeed)
-				}
 			case mobLlama:
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				if clear && nearestDistance >= 2 && nearestDistance <= 12 {
