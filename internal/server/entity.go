@@ -1294,6 +1294,9 @@ type mob struct {
 	// ShulkerTeleportCooldown 是潜影贝距离下一次可尝试传送的剩余 tick
 	// （受击传送与失支撑传送共用，见 shulker.go）。
 	ShulkerTeleportCooldown int
+	// ShulkerPeek 是 Shulker.DATA_PEEK_ID 的开壳进度（0–100），由 Brain
+	// FIGHT/IDLE 活动推进并在变化时同步元数据。
+	ShulkerPeek byte
 	// RoarCooldown 是劫掠兽咆哮的剩余冷却。
 	RoarCooldown int
 	// SilverfishWakeTicks 是蠹虫“唤醒同伴”的剩余倒计时（原版 daf$b /
@@ -4015,33 +4018,14 @@ func (s *Server) tickMobs(players []*session) {
 			}
 		}
 		if stats.stationary {
-			// 固定结构实体（潜影贝等）不执行寻路/游荡；潜影贝仍会开壳射击。
-			if m.Kind == mobShulker {
-				// 失去支撑（附着方块被破坏）时周期性尝试传送到可站立位置。
-				if s.tickShulkerTeleport(mobWorld, m) {
-					appendMobMove(m, mobWorld, &moves, &insides, &heads)
+			// Brain 驱动的固定实体（如潜影贝）在下方统一挂接点接管；
+			// 未迁移的固定实体仍保留旧的无 AI 分支。
+			if mobAISpecs[m.Kind].tick == nil {
+				if m.HurtCooldown > 0 {
+					m.HurtCooldown--
 				}
-				if nearest != nil && nearestDistance <= 16 {
-					px, py, pz, _, _ := nearest.playerPosition()
-					if attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
-						m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-						if m.ShootCooldown > 0 {
-							m.ShootCooldown--
-						}
-						if m.ShootCooldown <= 0 {
-							m.ShootCooldown = skeletonShootCooldown
-							shulkerShots = append(shulkerShots, pendingShulkerShot{
-								dim: m.Dim, x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-								target: nearest,
-							})
-						}
-					}
-				}
+				continue
 			}
-			if m.HurtCooldown > 0 {
-				m.HurtCooldown--
-			}
-			continue
 		}
 		// 铁傀儡主动寻找敌对生物（原版 IronGolem 的 ActiveTargetGoal：
 		// 排除苦力怕/其他傀儡，且不需要先被激怒）；正在威胁村民的敌对生物
@@ -4148,7 +4132,8 @@ func (s *Server) tickMobs(players []*session) {
 				ageUps: ageUps, froglightDrops: froglightDrops,
 				doorBreakPackets: doorBreakPackets, zombieDoorBreaks: zombieDoorBreaks,
 				allayPickups: allayPickups, allayEquipmentPacket: allayEquipmentPackets,
-				sonicBooms: sonicBooms,
+				sonicBooms:   sonicBooms,
+				shulkerShots: shulkerShots,
 			}
 			spec.tick(ctx)
 			attacks, arrows, potions = ctx.q.attacks, ctx.q.arrows, ctx.q.potions
@@ -4164,6 +4149,7 @@ func (s *Server) tickMobs(players []*session) {
 			allayPickups = ctx.q.allayPickups
 			allayEquipmentPackets = ctx.q.allayEquipmentPacket
 			sonicBooms = ctx.q.sonicBooms
+			shulkerShots = ctx.q.shulkerShots
 			continue
 		}
 		// 被动生物只游荡；猪灵未被激怒时保持中立；末影人未被激怒

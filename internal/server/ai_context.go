@@ -39,6 +39,8 @@ type aiQueues struct {
 
 	// Phase 4.2.2：守卫者光束等范围效果队列。
 	sonicBooms []pendingSonicBoom
+	// Phase 4.2.2：潜影贝弹射物队列。
+	shulkerShots []pendingShulkerShot
 }
 
 // aiContext 是一次 mob tick 的 AI 上下文；实例复用 tickScratch.ai，每只生物

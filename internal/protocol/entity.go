@@ -762,6 +762,10 @@ const EntityMetadataPandaEatCounterIndex = 19
 // EntityMetadataCreeperPoweredIndex 是苦力怕 Powered 布尔字段的元数据索引。
 const EntityMetadataCreeperPoweredIndex = 17
 
+// EntityMetadataShulkerPeekIndex 是 1.21.11 Shulker.DATA_PEEK_ID 的元数据索引
+// （Byte，0–100，表示开壳进度）。
+const EntityMetadataShulkerPeekIndex = 17
+
 // EntityMetadataAllayDancingIndex 是 Allay DATA_DANCING 布尔字段的元数据索引
 // （1.21.11 Allay.cB，BOOLEAN serializer 类型 8；Entity 0–7、LivingEntity 8–14、
 // Mob 15 之后为 16）。
