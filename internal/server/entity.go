@@ -2951,6 +2951,8 @@ func (s *Server) tickMobs(players []*session) {
 	// Equipment 包：AllayHeld 与通用 Equipment 分离，拾取/投递/死亡都只在
 	// 锁内排队，解锁后广播。
 	var allayEquipmentPackets []pendingPacket
+	// witherBreaks 承载凋灵阶段破坏的方块位置，解锁后统一 SetBlock/广播。
+	var witherBreaks []pendingWitherBreak
 	// dancePackets 承载 Allay 跳舞元数据的待广播包（状态变化时才发包的表现
 	// 事件）。Parrot 没有 DATA_DANCING 字段，跳舞动画由客户端本地驱动。
 	var dancePackets []pendingPacket
@@ -4134,6 +4136,7 @@ func (s *Server) tickMobs(players []*session) {
 				allayPickups: allayPickups, allayEquipmentPacket: allayEquipmentPackets,
 				sonicBooms:   sonicBooms,
 				shulkerShots: shulkerShots,
+				witherBreaks: witherBreaks,
 			}
 			spec.tick(ctx)
 			attacks, arrows, potions = ctx.q.attacks, ctx.q.arrows, ctx.q.potions
@@ -4150,6 +4153,7 @@ func (s *Server) tickMobs(players []*session) {
 			allayEquipmentPackets = ctx.q.allayEquipmentPacket
 			sonicBooms = ctx.q.sonicBooms
 			shulkerShots = ctx.q.shulkerShots
+			witherBreaks = ctx.q.witherBreaks
 			continue
 		}
 		// 被动生物只游荡；猪灵未被激怒时保持中立；末影人未被激怒
@@ -4428,49 +4432,6 @@ func (s *Server) tickMobs(players []*session) {
 						moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
 					}
 				}
-			case mobWither:
-				if m.WitherBreakTicks <= 0 {
-					s.witherBreakAround(mobWorld, m)
-					m.WitherBreakTicks = 20
-				} else {
-					m.WitherBreakTicks--
-				}
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				// 阶段 1/2 缩短凋灵头颅冷却（原版护甲阶段的狂暴化近似）。
-				phase := witherPhase(m.Health)
-				if phase >= 1 && !m.WitherSummoned {
-					m.WitherSummoned = true
-					for i := 0; i < 3; i++ {
-						summons = append(summons, pendingSummon{
-							dim: m.Dim, x: m.X + float64(i-1), y: m.Y, z: m.Z,
-							kind: mobWitherSkeleton,
-						})
-					}
-				}
-				cooldown := skeletonShootCooldown
-				if phase >= 1 {
-					cooldown = 30
-				}
-				if phase >= 2 {
-					cooldown = 20
-				}
-				if clear && nearestDistance >= 4 && nearestDistance <= 30 {
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = cooldown
-						arrows = append(arrows, pendingArrow{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-							targetX: px, targetY: py + 1.0, targetZ: pz, damage: 8,
-							typeID: s.witherSkullTypeID, speed: 0.6, name: "a wither skull",
-							noDrop: true, witherSkull: true,
-						})
-					}
-					break
-				}
-				fallthrough
 			case mobEvoker:
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				if clear && nearestDistance >= 2 && nearestDistance <= 12 {
@@ -5008,6 +4969,15 @@ func (s *Server) tickMobs(players []*session) {
 		dirt, ok := registry.BlockStateIDs["minecraft:dirt"]
 		if ok && w.SetBlock(eat.x, eat.y, eat.z, dirt) {
 			s.broadcastBlockUpdate(eat.dim, eat.x, eat.y, eat.z, int32(dirt))
+		}
+	}
+	for _, br := range witherBreaks {
+		w := s.worldFor(br.dim)
+		if w == nil {
+			continue
+		}
+		if w.SetBlock(br.x, br.y, br.z, world.AirBlock) {
+			s.broadcastBlockUpdate(br.dim, br.x, br.y, br.z, int32(world.AirBlock))
 		}
 	}
 	for _, drop := range froglightDrops {

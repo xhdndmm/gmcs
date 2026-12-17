@@ -31,10 +31,18 @@ func (s *Server) witherImmuneToDrowning(m *mob) bool {
 // witherBreakAround 近似凋灵阶段破坏方块：每 20 tick 清理自身周围 1 格
 // 内的低抗性方块。基岩、黑曜石等 explosionResistantBlocks 不会被清理。
 // 调用方必须持有 entityMu。
-func (s *Server) witherBreakAround(w *world.World, m *mob) {
+type pendingWitherBreak struct {
+	dim     world.Dimension
+	x, y, z int
+}
+
+// witherBreakTargets 收集凋灵阶段可破坏的方块位置；实际 SetBlock 与广播在
+// tickMobs 解锁后执行，避免在 entityMu 持锁期间写世界/网络。
+func (s *Server) witherBreakTargets(w *world.World, m *mob) []pendingWitherBreak {
 	if w == nil || m == nil || m.Dead {
-		return
+		return nil
 	}
+	var breaks []pendingWitherBreak
 	bx, by, bz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
 	for dx := -1; dx <= 1; dx++ {
 		for dy := -1; dy <= 2; dy++ {
@@ -54,10 +62,9 @@ func (s *Server) witherBreakAround(w *world.World, m *mob) {
 				if !ok || explosionResistantBlocks[name] {
 					continue
 				}
-				if w.SetBlock(x, y, z, world.AirBlock) {
-					s.broadcastBlockUpdate(m.Dim, x, y, z, int32(world.AirBlock))
-				}
+				breaks = append(breaks, pendingWitherBreak{dim: m.Dim, x: x, y: y, z: z})
 			}
 		}
 	}
+	return breaks
 }
