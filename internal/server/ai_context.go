@@ -36,6 +36,9 @@ type aiQueues struct {
 	// Phase 4.2.2：Allay 拾取/装备同步队列。
 	allayPickups         []pendingAllayPickup
 	allayEquipmentPacket []pendingPacket
+
+	// Phase 4.2.2：守卫者光束等范围效果队列。
+	sonicBooms []pendingSonicBoom
 }
 
 // aiContext 是一次 mob tick 的 AI 上下文；实例复用 tickScratch.ai，每只生物
