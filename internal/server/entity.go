@@ -3942,17 +3942,6 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			continue
 		}
-		if m.Kind == mobFrog {
-			if s.tickFrogTongue(m, mobWorld, stats, &froglightDrops, &removals, &ageUps, &moves, &insides, &heads) {
-				if m.HurtCooldown > 0 {
-					m.HurtCooldown--
-				}
-				if m.AttackCooldown > 0 {
-					m.AttackCooldown--
-				}
-				continue
-			}
-		}
 		// 求偶与繁殖：喂食后的成年动物会靠近同类求偶个体，接触后生成幼年
 		// 个体（原版 BreedGoal + Animal.spawnChildFromBreeding）。
 		// HappyGhast.canFallInLove 恒为 false，即使命令/NBT 写入了 InLove
@@ -4171,6 +4160,7 @@ func (s *Server) tickMobs(players []*session) {
 				summons: summons, fangs: fangs, priming: priming,
 				explosions: explosions, moves: moves, heads: heads,
 				insides: insides, envs: envs, removals: removals,
+				ageUps: ageUps, froglightDrops: froglightDrops,
 				doorBreakPackets: doorBreakPackets, zombieDoorBreaks: zombieDoorBreaks,
 			}
 			spec.tick(ctx)
@@ -4180,6 +4170,8 @@ func (s *Server) tickMobs(players []*session) {
 			moves, heads, insides = ctx.q.moves, ctx.q.heads, ctx.q.insides
 			envs = ctx.q.envs
 			removals = ctx.q.removals
+			ageUps = ctx.q.ageUps
+			froglightDrops = ctx.q.froglightDrops
 			doorBreakPackets = ctx.q.doorBreakPackets
 			zombieDoorBreaks = ctx.q.zombieDoorBreaks
 			continue

@@ -56,6 +56,20 @@
   `1.08–1.57 ms/op`、`19–24 allocs/op`）。
 - trace golden 全部通过；完整 server 测试由 CI 分片确认。
 
+## 2026-12-17 Phase 4：Brain / Activity 骨架与 Frog/Tadpole 迁移
+
+- 新增 `internal/server/ai_brain.go`：brainActivity 枚举、brainActivitySpec
+  （priority/canUse/canContinue/start/tick/stop）、brainSpec、registerBrainMob、
+  抢占/记忆过期测试与 trace 字段（brainActivity、青蛙舌头 memory）。
+- 首批迁移 **Frog / Tadpole**（`ai_frog_brain.go`）：
+  - Frog：HUNT（舌头状态机）→ IDLE（tickFrogEat/锁定目标、panic、幼年跟随、
+    游荡与尾部结算）；Tadpole：IDLE（水生游动/Panic 加速/尾部结算）。
+  - 删除 legacy 青蛙舌头调用分支；NoAI 特例保留。
+- 新增 trace：`frog_idle`、`frog_hunt`、`tadpole_idle`、`tadpole_panic`；
+  既有 trace 因 hash schema 扩展统一更新。
+- 其余 Brain/Activity 候选（猪灵/疣猪兽/监守者/旋风人/唤魔者/悦灵/美西螈/
+  海豚/守卫者/潜影贝/凋灵/末影龙等）仍走 legacy，按家族分批迁移。
+
 ## 2026-12-12 AI 残差批次
 
 本批补四处可观察残差，均有定向测试：

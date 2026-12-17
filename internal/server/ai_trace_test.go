@@ -41,6 +41,11 @@ func TestMobAITrace(t *testing.T) {
 		{name: "creeper_swell", ticks: 50, setup: traceCreeperSwell},
 		{name: "spider_day", ticks: 100, setup: traceSpiderDay},
 		{name: "spider_climb", ticks: 120, setup: traceSpiderClimb},
+		// Phase 4 Brain/Activity 场景：青蛙 HUNT/EAT 与蝌蚪 IDLE/PANIC。
+		{name: "frog_idle", ticks: 80, setup: traceFrogIdle},
+		{name: "frog_hunt", ticks: 240, setup: traceFrogHunt},
+		{name: "tadpole_idle", ticks: 80, setup: traceTadpoleIdle},
+		{name: "tadpole_panic", ticks: 60, setup: traceTadpolePanic},
 	}
 
 	update := os.Getenv("UPDATE_AI_TRACE") == "1"
@@ -139,6 +144,12 @@ func hashMobTrace(t *testing.T, instance *Server, h interface{ Write([]byte) (in
 		stuckTicks, noActionTime      int
 		wasInRange                    bool
 		lookTicks                     int
+		// Phase 4 Brain/Activity 与青蛙舌头 memory 字段。
+		brainActivity   uint8
+		frogTongueState uint8
+		frogTongueTicks int
+		frogTargetID    int32
+		frogEatCooldown int
 	}
 	snaps := make([]mobSnapshot, 0, len(ids))
 	for _, id := range ids {
@@ -154,6 +165,9 @@ func hashMobTrace(t *testing.T, instance *Server, h interface{ Write([]byte) (in
 			wanderTicks: m.WanderTicks, pathStep: m.PathStep, pathLen: len(m.Path),
 			path3D: m.Path3D, angry: m.Angry, stuckTicks: m.StuckTicks,
 			noActionTime: m.NoActionTime, wasInRange: m.WasInRange, lookTicks: m.LookTicks,
+			brainActivity:   uint8(m.AI.brainActivity),
+			frogTongueState: uint8(m.FrogTongueState), frogTongueTicks: m.FrogTongueTicks,
+			frogTargetID: m.FrogTongueTargetID, frogEatCooldown: m.FrogEatCooldown,
 		})
 	}
 	age := instance.worldAge.Load()
@@ -198,6 +212,11 @@ func hashMobTrace(t *testing.T, instance *Server, h interface{ Write([]byte) (in
 				writeU64(0)
 			}
 		}
+		writeU64(uint64(s.brainActivity))
+		writeU64(uint64(s.frogTongueState))
+		writeU64(uint64(int64(s.frogTongueTicks)))
+		writeU64(uint64(int64(s.frogTargetID)))
+		writeU64(uint64(int64(s.frogEatCooldown)))
 	}
 }
 
@@ -349,6 +368,69 @@ func traceSpiderClimb(t *testing.T) (*Server, *session) {
 	m.HurtByName = player.name
 	m.HurtByTicks = 20000
 	m.Angry = true
+	instance.entityMu.Unlock()
+	return instance, player
+}
+
+func traceFrogIdle(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceFrogIdle")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 8)
+	if m := instance.addMob(world.DimensionOverworld, mobFrog, px+2, py, pz); m == nil {
+		t.Fatal("生成青蛙失败")
+	}
+	return instance, player
+}
+
+func traceFrogHunt(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceFrogHunt")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	if m := instance.addMob(world.DimensionOverworld, mobFrog, px+2, py, pz); m == nil {
+		t.Fatal("生成青蛙失败")
+	}
+	slime := instance.addMob(world.DimensionOverworld, mobSlime, px+7, py, pz)
+	if slime == nil {
+		t.Fatal("生成史莱姆失败")
+	}
+	instance.entityMu.Lock()
+	slime.Size = 1
+	slime.NoAI = true
+	instance.entityMu.Unlock()
+	return instance, player
+}
+
+func traceTadpoleWaterSetup(t *testing.T, instance *Server, player *session) (*mob, float64, float64, float64) {
+	t.Helper()
+	px, py, pz, _, _ := player.playerPosition()
+	baseX, floorY, baseZ := flattenTraceGround(instance, player, 4)
+	w := instance.testWorld()
+	for dx := -2; dx <= 2; dx++ {
+		for dz := -2; dz <= 2; dz++ {
+			for dy := 1; dy <= 3; dy++ {
+				w.SetBlock(baseX+dx, floorY+dy, baseZ+dz, world.WaterBlock)
+			}
+		}
+	}
+	m := instance.addMob(world.DimensionOverworld, mobTadpole, float64(baseX)+0.5, float64(floorY+2), float64(baseZ)+0.5)
+	if m == nil {
+		t.Fatal("生成蝌蚪失败")
+	}
+	return m, px, py, pz
+}
+
+func traceTadpoleIdle(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceTadIdle")
+	traceTadpoleWaterSetup(t, instance, player)
+	return instance, player
+}
+
+func traceTadpolePanic(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceTadPanic")
+	m, px, _, pz := traceTadpoleWaterSetup(t, instance, player)
+	instance.entityMu.Lock()
+	m.PanicTicks = 100
+	m.PanicX, m.PanicZ = px, pz
 	instance.entityMu.Unlock()
 	return instance, player
 }
