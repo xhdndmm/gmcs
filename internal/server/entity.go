@@ -1457,6 +1457,10 @@ type mob struct {
 	TargetName string
 	// LifeTicks 是唤魔者召唤的恼鬼剩余寿命（原版 Vex 约 60 秒）。
 	LifeTicks int
+	// PhantomSwoopTicks/PhantomSwoopCooldown 是幻翼俯冲阶段剩余 tick 与
+	// 下一次俯冲冷却（Brain FIGHT 活动使用）。
+	PhantomSwoopTicks    int
+	PhantomSwoopCooldown int
 	// RaidCaptain 标记该生物是袭击波次/巡逻队生成的袭击队长（原版
 	// Raider 的 isCaptain）：每个波次只标记一只劫掠者，死亡时给击杀玩家
 	// 施加不祥之兆。该标记通过 Raider.DATA_IS_CAPTAIN 元数据同步给客户端
@@ -4402,7 +4406,7 @@ func (s *Server) tickMobs(players []*session) {
 					break
 				}
 				fallthrough
-			case mobPhantom, mobVex, mobBee:
+			case mobVex, mobBee:
 				// 已失去螫针的蜜蜂不再攻击（蜇刺后约 1 秒内死亡）。
 				inRange := nearestDistance <= 2.2 && math.Abs(py-m.Y) <= 2 &&
 					!(m.Kind == mobBee && m.BeeStung)
@@ -4422,11 +4426,7 @@ func (s *Server) tickMobs(players []*session) {
 					})
 				} else if !inRange {
 					attemptedMove = true
-					if m.Kind == mobPhantom {
-						moved = s.moveFlyingMobTowardWorld(mobWorld, m, px, py+1, pz, stats.walkSpeed)
-					} else {
-						moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
-					}
+					moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
 				}
 			case mobEvoker:
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
