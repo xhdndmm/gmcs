@@ -1413,6 +1413,9 @@ type mob struct {
 	// 移动与攻击，结束后自动恢复。
 	AxolotlPlayingDead   bool
 	AxolotlPlayDeadTicks int
+	// AxolotlTargetID 是美西螈 Brain HUNT 活动当前追踪的猎物实体 ID
+	// （0 表示无目标），对应原版 axolotl_always_hostiles / hunt_targets。
+	AxolotlTargetID int32
 	// AxolotlVariant 是美西螈变体（0 lucy、1 wild、2 gold、3 cyan、4 blue）。
 	// 原版在 Axolotl.finalizeSpawn 的生成组数据里从 5 种变体随机选取；
 	// 当前生成路径还没随机（自然生成固定为 0 lucy），只由美西螈桶
