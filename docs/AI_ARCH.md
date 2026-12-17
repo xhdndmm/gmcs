@@ -336,3 +336,12 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   - Axolotl `HUNT`：扫描 8 格内 axolotl_always_hostiles / hunt_targets，
     攻击 2 伤害、水中追踪、离水陆地游荡。
   - GlowSquid 受击改用 `glow_squid_ink` 粒子与 `glow_squid.squirt` 音效。
+
+### 6.1 鱼群与河豚（2026-12-17）
+
+- [x] `mobCod` / `mobSalmon` / `mobTropicalFish`（`ai_brain_fish.go`）：
+  Brain IDLE 复用 `aquaticIdleTick`；新增离水窒息 AirTicks 300 +
+  每 20 tick 2 点溺水伤害；trace `fish_idle`、`fish_panic`。
+- [x] `mobPufferfish`：PANIC/IDLE；DATA_PUFF_STATE（索引 17，VarInt）0–2
+  膨胀/回落与元数据同步；2.5 格 100 tick 冷却中毒走 `aiQueues.pufferPoison`；
+  膨胀接触伤害 1+state/20 tick；离水窒息；trace `puffer_inflate`。

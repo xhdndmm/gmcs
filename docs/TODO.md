@@ -598,6 +598,8 @@ vancmp 参数：
 - [x] Phase 4.2.2/4.2.3：Allay/Guardian/ElderGuardian/Shulker/Wither 迁移到
       Brain；Axolotl HUNT 与 GlowSquid ink；EnderDragon 独立 Brain 适配器。
 - [ ] Phase 4.2.2 已知残余：Dolphin 水面换气/引路、Guardian 尖刺反弹。
+- [x] Phase 6.1：Cod/Salmon/TropicalFish/Pufferfish 迁移到 Brain，
+      补齐河豚膨胀状态机/接触伤害与鱼类离水窒息。
 
 **验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
 用命令/日志统计；药箭对生物生效。

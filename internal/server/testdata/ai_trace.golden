@@ -9,3 +9,6 @@ frog_idle 764fde3e2496fe16
 frog_hunt 9a88aa8fc1510a70
 tadpole_idle 786cc4485d99f975
 tadpole_panic 08df3a614db284cd
+fish_idle 8d009b3cc32babcc
+fish_panic 174bba8b2dd77b3a
+puffer_inflate 7dcada486383bec7

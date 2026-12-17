@@ -46,6 +46,10 @@ func TestMobAITrace(t *testing.T) {
 		{name: "frog_hunt", ticks: 240, setup: traceFrogHunt},
 		{name: "tadpole_idle", ticks: 80, setup: traceTadpoleIdle},
 		{name: "tadpole_panic", ticks: 60, setup: traceTadpolePanic},
+		// Phase 6.1：鱼群 IDLE/PANIC 与河豚膨胀。
+		{name: "fish_idle", ticks: 80, setup: traceFishIdle},
+		{name: "fish_panic", ticks: 80, setup: traceFishPanic},
+		{name: "puffer_inflate", ticks: 40, setup: tracePufferInflate},
 	}
 
 	update := os.Getenv("UPDATE_AI_TRACE") == "1"
@@ -150,6 +154,7 @@ func hashMobTrace(t *testing.T, instance *Server, h interface{ Write([]byte) (in
 		frogTongueTicks int
 		frogTargetID    int32
 		frogEatCooldown int
+		pufferPuff      uint8
 	}
 	snaps := make([]mobSnapshot, 0, len(ids))
 	for _, id := range ids {
@@ -168,6 +173,7 @@ func hashMobTrace(t *testing.T, instance *Server, h interface{ Write([]byte) (in
 			brainActivity:   uint8(m.AI.brainActivity),
 			frogTongueState: uint8(m.FrogTongueState), frogTongueTicks: m.FrogTongueTicks,
 			frogTargetID: m.FrogTongueTargetID, frogEatCooldown: m.FrogEatCooldown,
+			pufferPuff: m.PufferPuffState,
 		})
 	}
 	age := instance.worldAge.Load()
@@ -213,6 +219,9 @@ func hashMobTrace(t *testing.T, instance *Server, h interface{ Write([]byte) (in
 			}
 		}
 		writeU64(uint64(s.brainActivity))
+		if s.kind == mobPufferfish {
+			writeU64(uint64(s.pufferPuff))
+		}
 		writeU64(uint64(s.frogTongueState))
 		writeU64(uint64(int64(s.frogTongueTicks)))
 		writeU64(uint64(int64(s.frogTargetID)))
@@ -432,5 +441,48 @@ func traceTadpolePanic(t *testing.T) (*Server, *session) {
 	m.PanicTicks = 100
 	m.PanicX, m.PanicZ = px, pz
 	instance.entityMu.Unlock()
+	return instance, player
+}
+
+// traceFishWaterSetup 构造一个小水池并在池中生成指定鱼类。
+func traceFishWaterSetup(t *testing.T, instance *Server, player *session, kind mobKind, offsetX float64) (*mob, float64, float64, float64) {
+	t.Helper()
+	px, py, pz, _, _ := player.playerPosition()
+	baseX, floorY, baseZ := flattenTraceGround(instance, player, 4)
+	w := instance.testWorld()
+	for dx := -2; dx <= 2; dx++ {
+		for dz := -2; dz <= 2; dz++ {
+			for dy := 1; dy <= 3; dy++ {
+				w.SetBlock(baseX+dx, floorY+dy, baseZ+dz, world.WaterBlock)
+			}
+		}
+	}
+	m := instance.addMob(world.DimensionOverworld, kind, px+offsetX, float64(floorY+2), pz)
+	if m == nil {
+		t.Fatalf("生成鱼失败: %d", kind)
+	}
+	return m, px, py, pz
+}
+
+func traceFishIdle(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceFishIdle")
+	traceFishWaterSetup(t, instance, player, mobCod, 0)
+	return instance, player
+}
+
+func traceFishPanic(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceFishPanic")
+	m, _, _, _ := traceFishWaterSetup(t, instance, player, mobCod, 0)
+	instance.entityMu.Lock()
+	m.PanicTicks = 100
+	m.HurtByName = player.name
+	m.HurtByTicks = 20000
+	instance.entityMu.Unlock()
+	return instance, player
+}
+
+func tracePufferInflate(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TracePuffer")
+	traceFishWaterSetup(t, instance, player, mobPufferfish, 1.5)
 	return instance, player
 }

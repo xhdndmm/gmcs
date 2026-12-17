@@ -43,6 +43,8 @@ type aiQueues struct {
 	shulkerShots []pendingShulkerShot
 	// Phase 4.2.3：凋灵破坏方块队列。
 	witherBreaks []pendingWitherBreak
+	// Phase 6.1：河豚中毒目标队列。
+	pufferPoison []*session
 }
 
 // aiContext 是一次 mob tick 的 AI 上下文；实例复用 tickScratch.ai，每只生物

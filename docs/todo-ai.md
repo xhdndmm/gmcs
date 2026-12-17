@@ -533,14 +533,19 @@
 
 ### 6.1 普通水生鱼群与河豚
 
-- [ ] `mobCod` / `mobSalmon` / `mobTropicalFish`
-  - 当前仅有 `stats.aquatic` 三维游动与掉落；未注册 Goal/Brain。
-  - [ ] 补充受击 panic、幼鱼/鱼群游动边界与 `ai_brain_aquatic` 的随机流顺序测试。
-  - [ ] 迁移到 `registerGoalMob` 或统一水生 Brain IDLE 活动，补 trace golden。
-- [ ] `mobPufferfish`
-  - 当前有 2.5 格玩家中毒近似（`PufferPoisonCooldown`），仍走 legacy；
-    膨胀状态机/接触伤害/离水窒息细节未实现。
-  - [ ] 核对原版膨胀状态与中毒半径/冷却；迁移到 Goal/Brain 并保持中毒队列。
+- [x] `mobCod` / `mobSalmon` / `mobTropicalFish`（PR #24；`ai_brain_fish.go`）
+  - [x] 迁移到 Brain IDLE 活动，复用 `aquaticIdleTick` 三维游动、
+        受击 PanicTicks 加速、水体边界与尾部同步；保留原随机流消费顺序。
+  - [x] 离水窒息：AirTicks 300，离水耗尽后每 20 tick 2 点溺水伤害。
+  - [x] 测试 `f60_ai_phase6_fish_test.go` 与 trace golden：
+        `fish_idle`、`fish_panic`。
+- [x] `mobPufferfish`（PR #24；`ai_brain_fish.go`）
+  - [x] 迁移到 Brain：PANIC（5 格内玩家或已膨胀）/IDLE。
+  - [x] DATA_PUFF_STATE（索引 17，VarInt 0–2）状态机：3 格内逐级膨胀、
+        3–5 格保持、5 格外逐级回落；状态变化同步元数据。
+  - [x] 2.5 格内每 100 tick 施加 60 tick 中毒（走 `aiQueues.pufferPoison`）；
+        膨胀时 1.5 格内每 20 tick 造成 1+state 接触伤害；离水窒息。
+  - [x] trace golden：`puffer_inflate`。
 
 ### 6.2 下界 / 末地 / 洞穴敌对
 
@@ -752,3 +757,11 @@
 - CI：`ci.yml` 仅 main push 与 PR 触发，避免分支 push 与 PR 双跑；CI/Mirror
   增加 concurrency cancel-in-progress，防止连续提交堆积。
 - 已知未完成：Dolphin 水面换气/引路完整行为、Guardian 尖刺反弹。
+
+### 2026-12-17：Phase 6.1 鱼群与河豚
+
+- fork PR：#24 `feat(ai): 迁移鱼群与河豚到 Brain/Activity（Phase 6.1）`
+- 新增 `ai_brain_fish.go`：Cod/Salmon/TropicalFish IDLE 水生游动与离水窒息；
+  Pufferfish PANIC/IDLE、DATA_PUFF_STATE 膨胀状态机、中毒/接触伤害与窒息。
+- 测试：`f60_ai_phase6_fish_test.go`；trace 新增 `fish_idle`、`fish_panic`、
+  `puffer_inflate`，既有 golden 不变。

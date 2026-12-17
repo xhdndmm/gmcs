@@ -2273,6 +2273,9 @@ func mobMetadataPackets(m *mob) [][]byte {
 		packets = append(packets, protocol.EncodeEntityMetadataWeatheringCopperState(
 			m.ID, int32(m.CopperWeatherState)))
 	}
+	if m.Kind == mobPufferfish {
+		packets = append(packets, pufferfishPuffMetadata(m.ID, m.PufferPuffState))
+	}
 	if m.Kind == mobMagmaCube && m.Size > 0 {
 		packets = append(packets, protocol.EncodeEntityMetadataVarInt(m.ID, protocol.EntityMetadataSlimeSizeIndex, int32(m.Size)))
 	}

@@ -1108,6 +1108,9 @@ type mob struct {
 	AttackCooldown int
 	// PufferPoisonCooldown 是河豚下一次给附近玩家施加中毒的冷却 tick。
 	PufferPoisonCooldown int
+	// PufferPuffState 是 Pufferfish.DATA_PUFF_STATE（0 未膨胀、1 半膨胀、
+	// 2 全膨胀），由 Brain PANIC 活动推进并同步元数据索引 17。
+	PufferPuffState uint8
 	// DolphinGraceCooldown 是海豚下一次扫描并刷新“海豚的恩惠”的剩余冷却
 	// tick（见 dolphin.go）；0 表示本 tick 扫描并给附近水中玩家施加效果。
 	DolphinGraceCooldown int
@@ -3674,18 +3677,6 @@ func (s *Server) tickMobs(players []*session) {
 				continue
 			}
 		}
-		if m.Kind == mobPufferfish {
-			// 河豚膨胀时使附近玩家中毒；原版在接触时施加，gmcs 用 2.5 格
-			// 邻近 + 100 tick 冷却近似（客户端膨胀动画未实现）。
-			if m.PufferPoisonCooldown > 0 {
-				m.PufferPoisonCooldown--
-			}
-			if nearestPlayer != nil && playerDistance <= 2.5 && m.PufferPoisonCooldown <= 0 &&
-				nearestPlayer.gameModeID() != uint8(config.GameModeSpectator) {
-				m.PufferPoisonCooldown = 100
-				pufferPoisonTargets = append(pufferPoisonTargets, nearestPlayer)
-			}
-		}
 		if m.Kind == mobDolphin {
 			// 海豚给附近水中的玩家施加“海豚的恩惠”（见 dolphin.go）；效果在
 			// 锁外施加，这里只排队受益玩家。
@@ -4140,6 +4131,7 @@ func (s *Server) tickMobs(players []*session) {
 				sonicBooms:   sonicBooms,
 				shulkerShots: shulkerShots,
 				witherBreaks: witherBreaks,
+				pufferPoison: pufferPoisonTargets,
 			}
 			spec.tick(ctx)
 			attacks, arrows, potions = ctx.q.attacks, ctx.q.arrows, ctx.q.potions
@@ -4157,6 +4149,7 @@ func (s *Server) tickMobs(players []*session) {
 			sonicBooms = ctx.q.sonicBooms
 			shulkerShots = ctx.q.shulkerShots
 			witherBreaks = ctx.q.witherBreaks
+			pufferPoisonTargets = ctx.q.pufferPoison
 			continue
 		}
 		// 被动生物只游荡；猪灵未被激怒时保持中立；末影人未被激怒
