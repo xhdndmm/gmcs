@@ -4522,54 +4522,6 @@ func (s *Server) tickMobs(players []*session) {
 					attemptedMove = true
 					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
 				}
-			case mobBlaze:
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				switch {
-				case clear && nearestDistance >= 4 && nearestDistance <= 24:
-					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
-						arrows = append(arrows, pendingArrow{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
-							typeID: s.smallFireballTypeID, speed: 0.7, name: "a fireball",
-							flame: true, noDrop: true,
-						})
-					}
-				case clear && nearestDistance < 4:
-					attemptedMove = true
-					moved = s.moveMobAway(mobWorld, m, px, pz, stats.walkSpeed)
-				default:
-					attemptedMove = true
-					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
-				}
-			case mobGhast:
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				switch {
-				case clear && nearestDistance >= 8 && nearestDistance <= 32:
-					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
-						arrows = append(arrows, pendingArrow{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
-							typeID: s.largeFireballTypeID, speed: 0.4, name: "a fireball",
-							flame: true, noDrop: true, explode: true,
-						})
-					}
-				default:
-					// 恶魂是飞行生物，不能使用地表寻路；用三维空气路径绕开方块。
-					attemptedMove = true
-					moved = s.moveFlyingMobTowardWorld(mobWorld, m, px, py+1, pz, stats.walkSpeed)
-				}
 			case mobRavager:
 				// 劫掠兽在近距离（但够不着）发出咆哮：原版 Ravager#roar 对 4 格包围盒
 				// 内所有非灾厄村民活体（玩家也算）造成 6 点伤害并击退。gmcs 以
