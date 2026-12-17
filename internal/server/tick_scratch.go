@@ -62,6 +62,9 @@ type tickScratch struct {
 	// 复用；同维度生物只扫描本桶，跳过跨维度比较）。
 	mobTargetsByDim [tickDimensionBucketCount][]mobTargetPlayer
 
+	// ai 是 tickMobs 复用的 AI 上下文；每只生物重置，避免每 tick 分配。
+	ai aiContext
+
 	// 实体跟踪 Tick（entity_tracking.go）。
 	trackAdds      []trackAddOp
 	trackRemoves   []trackRemoveOp
