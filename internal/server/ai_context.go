@@ -25,6 +25,9 @@ type aiQueues struct {
 	insides    []insideCheck
 	envs       []mobEnvironment
 	removals   []int32
+	// Phase 4：Brain Frog/Tadpole 需要的通用包队列与蛙明灯队列。
+	ageUps         []pendingPacket
+	froglightDrops []pendingFroglight
 
 	// Phase 2.3：僵尸家族破门需要 legacy 的进度包与移除队列。
 	doorBreakPackets []pendingPacket

@@ -14,10 +14,9 @@ import (
 type mobAIState struct {
 	goalRunning   uint32
 	targetRunning uint32
+	// brainActivity 是 Phase 4 Brain/Activity 当前运行 Activity；0 表示未运行。
+	brainActivity brainActivity
 }
-
-// brainSpec 是未来 Brain/Activity 调度的扩展点；Phase 1 不实现。
-type brainSpec struct{}
 
 // mobAISpec 是每个 mobKind 的 AI 描述。tick == nil 表示继续走 tickMobs 里
 // 的 legacy 分支；tick != nil 表示完全接管该 kind 的 AI（legacy 特殊分支
@@ -84,6 +83,7 @@ func tickGoalMob(ctx *aiContext) {
 
 // validateMobAISpecs 在 init 时校验注册表，避免位重复/越界。
 func validateMobAISpecs() {
+	validateBrainSpecs()
 	for kind := range mobAISpecs {
 		spec := &mobAISpecs[kind]
 		if spec.tick == nil {

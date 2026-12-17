@@ -248,3 +248,49 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 - [x] trace golden：`TestMobAITrace` 全部场景通过（含冻结的迁移前
   zombie/skeleton/creeper/spider 场景与新增 creeper_swell/spider_climb）。
 - [ ] 完整 `go test ./internal/server -count=1` 由 CI 分片执行确认。
+
+## Phase 4：Brain / Activity 生物（2026-12-17）
+
+### 4.1 Brain 接口落地
+
+- [x] 新增 `internal/server/ai_brain.go`：
+  - `brainActivity`：`CORE / IDLE / WORK / PLAY / REST / PANIC / FIGHT / HUNT / PLAY_DEAD`。
+  - `brainActivitySpec`：`activity / priority / canUse / canContinue / start / tick / stop`，
+    同优先级不抖动，高优先级抢占时先调用旧 Activity `stop` 清理。
+  - `brainSpec`：`sensors (*aiContext)` + Activity 列表；默认复用 `senseMob`。
+  - `registerBrainMob`：与 `registerGoalMob` 共用 `mobAISpec.tick` 挂接，校验
+    唯一 activity、非负 priority、非 nil tick、上限 32；Activity 静态注册，
+    per-mob memory 使用 mob 字段，不分配 map/闭包。
+  - 进入新 Activity 时 `start` 后当帧即 `tick`，保持 legacy 首帧行为。
+- [x] `mobAIState` 增加 `brainActivity` 字段（每生物 1 字节状态），未补
+  per-mob map；`aiContext` 增加 `ageUps` / `froglightDrops` 队列并由 hook 回写。
+- [x] trace 支持：`hashMobTrace` 记录 `brainActivity`、FrogTongueState/Ticks/
+  TargetID、FrogEatCooldown；golden 因 hash schema 扩展统一更新。
+- [x] 单元测试：`TestBrainActivityPriorityPreemptionAndMemoryExpiry`（IDLE→HUNT
+  抢占/记忆过期→IDLE 与 stop 清理）、`TestBrainSpecValidation`。
+
+### 4.2 已迁移真实家族：Frog / Tadpole（`mobFrog` / `mobTadpole`）
+
+- [x] 新增 `internal/server/ai_frog_brain.go`：
+  - Frog：`HUNT`（priority 0）推进舌头状态机；`IDLE`（priority 1）执行
+    `tickFrogEat` 冷却/3 格即时吞食、`startFrogTongue` 10 格锁定、panic 逃跑、
+    幼年跟随与游荡，并保持尾部冷却/看向/同步顺序。
+  - Tadpole：`IDLE`（priority 0）保留水生游动、PanicTicks 加速与尾部结算。
+  - 删除 legacy `tickFrogTongue` 调用分支；NoAI 青蛙的即时吞食特例保留。
+- [x] 测试：`TestPhase4FrogTadpoleBrainRegistered`、
+  `TestPhase4FrogBrainHuntAndReturnIdle`、`TestPhase4TadpoleBrainActivity`，
+  既有 `TestFrog*`、`TestTadpole*` 全部通过。
+- [x] trace 场景：`frog_idle`、`frog_hunt`、`tadpole_idle`、`tadpole_panic`
+  已加入 golden。
+
+### 4.3 未迁移 Brain/Activity 候选（仍走 legacy，后续分批迁移）
+
+以下原版 Brain/Activity 或复杂状态机生物保留 legacy 分支，后续按“一次
+一个家族”逐批迁移：
+
+- 中级敌对/下界：`mobPiglin`、`mobPiglinBrute`、`mobHoglin`、`mobZoglin`、
+  `mobWarden`、`mobBreeze`、`mobEvoker`、`mobVex`、`mobRavager`、
+  `mobGiant`、`mobIllusioner`、`mobCamelHusk`、`mobParched`
+- 水域/特殊：`mobAxolotl`、`mobAllay`、`mobDolphin`、`mobSquid`、
+  `mobGlowSquid`、`mobGuardian`、`mobElderGuardian`、`mobShulker`
+- Boss：`mobWither`、独立 `dragonEntity`（EnderDragon 路径点 AI）
