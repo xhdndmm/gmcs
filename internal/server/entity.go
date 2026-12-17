@@ -4736,11 +4736,6 @@ func (s *Server) tickMobs(players []*session) {
 				moved = villagerScheduleMoved
 			case ironGolemPatrolHandled:
 				moved = ironGolemPatrolMoved
-			case m.Kind == mobSilverfish && s.nextRandom()%100 == 0 && s.silverfishCanHide(mobWorld, m):
-				// 蠹虫空闲时钻进附近的 infested 方块（原版 MergeWithStoneGoal）。
-				delete(s.mobs, id)
-				removals = append(removals, id)
-				continue
 			case stats.flying:
 				// 蝙蝠有独立的倒挂/唤醒状态；休息时保持身体朝向不动，
 				// 位置与元数据由 tickBat 处理，清醒时保留原有的盘旋转向。
