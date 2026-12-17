@@ -556,8 +556,10 @@ vancmp 参数：
       命名/驯服/牵引/载客持久化、128/64 格距离、32 格 no-despawn 区和
       1/800 随机消失；测试 `TestVanillaMobCategoriesMatch12111`、
       `TestMobRemoveWhenFarAwayPolicy`、`TestMobDespawnDistanceAndPersistence`。
-- [~] 寻路：地表对角切角 A*、水体/飞行 3D A*、村民木门、路径失败回退
-      已接入；地面洞穴三维与完整门前路径覆盖仍待。
+- [~] 寻路：地表对角切角 A*、水体/飞行 3D A*、村民/卫道士/猪灵木门与
+      栅栏门、僵尸破门、路径失败回退已接入；蜜蜂/鹦鹉/蝙蝠已使用带碰撞
+      校验的三维空气路径与游荡；地面洞穴三维、HappyGhast 游荡与完整
+      Goal/路径优先级仍待。
 - [~] 特殊 AI 矩阵：监守者、旋风人、唤魔者/恼鬼、劫掠兽、猪灵/疣猪兽、
       凋灵、末影龙、远古守卫者、幻翼、铁/雪傀儡均有实现与定向测试；
       原版逐行为对拍仍待（见 docs/AI.md 矩阵）。

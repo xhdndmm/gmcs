@@ -3,6 +3,24 @@
 本文件记录 gmcs 1.21.11 生物 AI 的目标选择、寻路、特殊行为与验证状态。
 `docs/TODO.md` 是总清单；本文件只描述 AI 的实现边界，不把近似实现写成完整对齐。
 
+## 2026-12-17 AI 残差批次
+
+本批继续补全生物 AI 未完成项，均有定向测试：
+
+- **飞行生物通用碰撞与避障**：蜜蜂追击/采蜜、野生或已抵达主人身边的鹦鹉、
+  清醒蝙蝠都接入 `moveFlyingMobTowardWorld` 的三维空气 A*；斜向步进擦到
+  门框/墙角时依次退化为水平/单轴/垂直步进，目标改变时丢弃旧路径，找不到
+  路径且下一步撞墙时原地等待，不再直线穿墙。蝙蝠与鹦鹉新增三维空中游荡
+  （坐下的鹦鹉、倒挂的蝙蝠不移动）；驯服鹦鹉跟随主人改为空中路径。
+  对应 `entity_part3.go`、`bee.go`、`entity.go`、`TestF47AIFlying*`。
+- **女巫随机数语义**：自饮药水四分支与远程虚弱药水的概率判定改为原版
+  `nextFloat()` 的 24-bit `[0,1)` 浮点比较（不再用 `nextInt(100)` 近似），
+  只在原版短路进入虚弱分支时消费随机数。对应 `mob_ai.go`、
+  `TestF47AIWitch*`、`TestAIWitchAttackPotion*`。
+- 同步清理本文件中已经过时的“未完成”描述：女巫 >11 格迅捷自饮、木门/
+  栅栏门交互与活板门碰撞、羊驼商队/箱子、熊猫隐藏基因/翻滚、末影人携带
+  方块放置均已实现；仍未完成的项在下文对应小节保留。
+
 ## 2026-12-12 AI 残差批次
 
 本批补四处可观察残差，均有定向测试：
@@ -56,22 +74,24 @@
 - 地表：八邻接 A*（对角、切角阻挡、上跳/下落代价、路径失败回退到直线移动）。
 - 水体：`internal/world/pathfind3d.go` 三维 A*，只在脚部/身体均为水时成立；
   路径失效后回退到直接游动。
-- 飞行：幻翼/恶魂使用三维空气 A*，相邻节点按生物身体高度/宽度检查
-  碰撞盒净空（恶魂 3 格宽）；恼鬼/蜜蜂等保留直线飞行（恼鬼可穿墙）。
-  村民可打开木门，已打开的门对所有生物可通行。
+- 飞行：幻翼、恶魂、Allay、蜜蜂、鹦鹉、清醒蝙蝠使用三维空气 A*，相邻
+  节点按生物身体高度/宽度检查碰撞盒净空（恶魂 3 格宽）；恼鬼按原版保留
+  直线穿墙飞行。斜向步进受阻时退化到水平/单轴/垂直步进。蝙蝠/鹦鹉有
+  三维空中游荡，驯服鹦鹉跟随主人走空中路径；HappyGhast 仍不主动游荡。
+  村民/流浪商人/卫道士/猪灵可打开木门与木栅栏门，僵尸可破木门；活板门
+  按原版上下半格碰撞形状参与寻路，其他生物不会主动开活板门。
 - 地表失败回退：目标有明显高度差且地表 A* 无路时，尝试三维洞穴/多层地面
   A*，沿路径逐节点移动；路径与地形不符时清空并回退。
 - 失败回退：直线受阻积累 `StuckTicks` 后侧移。
 
-仍缺：完整门/活板门交互（村民木门之外）、飞行生物通用碰撞盒（Allay 已补，
-幻翼/恶魂以外的直线飞行生物仍可能穿墙）、路径优先级与真实客户端验证。
+仍缺：完整 Goal 优先级/路径优先级、HappyGhast 游荡与真实客户端验证。
 
 ## 特殊 AI 矩阵
 
 | 生物 | 当前实现 | 测试 |
 | --- | --- | --- |
 | 苦力怕 | 6 格内躲猫/豹猫，已点燃时不取消引信 | `TestAICreeperFleesNearbyFelineInsteadOfChasingPlayer`、`TestAICreeperKeepsFuseWithNearbyFeline` |
-| 女巫 | 自饮药水 + 远程缓慢/中毒/虚弱/伤害药水；迅捷自饮缺 | `TestWitchThrowsSplashPotion`、`TestAIWitchAttackPotion*`、`TestWitchWaterBreathingDrink` |
+| 女巫 | 自饮药水（含水肺/抗火/治疗/远距离迅捷）+ 远程缓慢/中毒/虚弱/伤害药水；使用 nextFloat 概率 | `TestWitchThrowsSplashPotion`、`TestAIWitchAttackPotion*`、`TestWitchWaterBreathingDrink`、`TestF21AIWitchDrinksSwiftnessAtDistantTarget`、`TestF47AIWitch*` |
 | 监守者 | 声波/近战、愤怒累积、黑暗脉冲 | `TestWardenSonicBoom`、`TestWardenDarknessPulse` |
 | 旋风人 | 风弹、贴脸跳跃后撤 | `TestBreezeFiresWindCharge`、`TestBreezeLeapsAwayWhenClose` |
 | 唤魔者/恼鬼 | 尖牙近似、召唤冷却、恼鬼寿命 | `TestEvokerFangs`、`TestEvokerSummonCooldown`、`TestVexLifetime` |
@@ -87,14 +107,18 @@
 ## 特殊 AI 摘要
 
 - 苦力怕：6 格内猫/豹猫触发远离；已点燃的引信不因猫而取消（速度/音效未逐帧对拍）。
-- 女巫：自饮水肺/抗火/治疗；远程按目标生命、已有中毒/缓慢/虚弱和距离选药水；
-  `nextFloat()<0.25` 用 `nextInt(100)<25` 近似，目标距离 >11 的迅捷自饮未实现。
+- 女巫：自饮水肺/抗火/治疗/迅捷（目标三维距离平方 >121 且无速度效果）；
+  远程按目标生命、已有中毒/缓慢/虚弱和水平距离选药水；自饮与虚弱概率均按
+  24-bit `nextFloat()` 语义判定。
 - 监守者：声波/近战、愤怒累积与附近黑暗脉冲。
 - 僵尸家族：村民/流浪商人/傀儡目标、16 格群体仇恨（远处 50% 概率）、
   半血凋灵召唤凋灵骷髅。
 - 铁傀儡/雪傀儡：敌对生物索敌与生物攻击者优先。
 - 驯服狼：主人保护、主人攻击目标、玩家/生物攻击者、跟随/坐下。
-- 蜜蜂：花朵扫描、作物授粉、蜂巢归巢与停留、归巢后 honey_level=5。
+- 蜜蜂：花朵扫描、作物授粉、蜂巢归巢与停留、归巢后 honey_level=5；
+  飞行遵守方块碰撞并通过三维空气路径绕障。
+- 蝙蝠/鹦鹉：清醒蝙蝠与野生/非坐下鹦鹉三维空中游荡；坐下的鹦鹉与倒挂
+  蝙蝠停留原位；驯服鹦鹉跟随主人使用空中路径。
 - 北极熊：幼崽受击时成年个体同步仇恨。
 - 山羊：目标在 3–8 格且视线畅通、站在可站立地面且不在水中时低头加速
   冲刺（移动速度 ×1.8）；冲刺命中造成 2 倍近战伤害并施加强击退（水平
@@ -153,11 +177,13 @@ TestMobJumpBoostAllowsHigherStep / TestMobAttackDamageEffects
 TestAiTargetSightBlocksZombieThroughWall / TestAiTargetSightSkipsWalledNearestPlayer
 TestAICreeperFleesNearbyFelineInsteadOfChasingPlayer / TestAICreeperKeepsFuseWithNearbyFeline
 TestAiAllayFlightStopsBeforeSolidWall / TestAiAllayFlightRoutesThroughDoorway
-TestAIWitchAttackPotion* / TestWitchThrowsSplashPotion
+TestF47AIFlyingMobFlightAvoidsWall / TestF47AIFlyingPathVerticalStep
+TestF47AISittingParrotAndRestingBatStayStill
+TestAIWitchAttackPotion* / TestWitchThrowsSplashPotion / TestF47AIWitch*
 go test ./...
 go test -race ./...（2026-12-06）
 ```
 
 未完成：真实 Minecraft 客户端视觉/音效验证（当前执行环境禁止启动游戏客户端）、
 完整目标选择器优先级矩阵、全特殊生物逐项对拍；Allay 速度/寻路参数、苦力怕
-躲避速度与女巫药水随机数尚未逐项对拍。
+躲避速度与 HappyGhast 游荡 AI 尚未逐项对拍。

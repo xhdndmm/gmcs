@@ -4216,10 +4216,16 @@ func (s *Server) tickMobs(players []*session) {
 		// 打开背包/骑乘，因此不套用宠物跟随。
 		if m.Tamed && !m.Sitting && ownerPlayer != nil && isTamableMob(m.Kind) &&
 			m.Kind != mobZombieNautilus {
-			ox, _, oz, _, _ := ownerPlayer.playerPosition()
+			ox, oy, oz, _, _ := ownerPlayer.playerPosition()
 			if distance := math.Hypot(ox-m.X, oz-m.Z); distance > 3 {
 				attemptedMove = true
-				moved = s.navigateMob(mobWorld, m, ox, m.Y, oz, stats.walkSpeed)
+				if stats.flying {
+					// 鹦鹉是飞行跟随者：用三维空气路径绕开墙体/台阶，
+					// 不再走地表 mobGroundY 吸附。
+					moved = s.moveFlyingMobTowardWorld(mobWorld, m, ox, oy+1, oz, stats.walkSpeed)
+				} else {
+					moved = s.navigateMob(mobWorld, m, ox, m.Y, oz, stats.walkSpeed)
+				}
 			}
 		}
 		// 未信任的豹猫躲避附近玩家（原版 Ocelot 的 AvoidEntityGoal 简化）；
@@ -4368,10 +4374,11 @@ func (s *Server) tickMobs(players []*session) {
 								}
 								// 原版 nextFloat()<0.25 只在真正进入虚弱分支时消耗：
 								// 距离<=3 排除缓慢分支，生命<8 或已中毒排除中毒分支。
-								weaknessRoll := 100
+								// 使用 24-bit 浮点随机数，未进入该分支时用 1.0 占位。
+								weaknessRoll := 1.0
 								if target.distance <= 3 && !target.hasWeakness &&
 									(target.health < 8 || target.hasPoison) {
-									weaknessRoll = s.nextInt(100)
+									weaknessRoll = s.nextRandomFloat24()
 								}
 								potions = append(potions, pendingPotion{
 									dim: m.Dim, x: m.X + dx/distance, y: m.Y + mobEyeHeight, z: m.Z + dz/distance,
@@ -4484,7 +4491,8 @@ func (s *Server) tickMobs(players []*session) {
 					})
 				} else if !inRange {
 					attemptedMove = true
-					if m.Kind == mobPhantom {
+					if m.Kind != mobVex {
+						// 幻翼与蜜蜂都遵守方块碰撞；恼鬼按原版可穿墙。
 						moved = s.moveFlyingMobTowardWorld(mobWorld, m, px, py+1, pz, stats.walkSpeed)
 					} else {
 						moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
@@ -4907,8 +4915,9 @@ func (s *Server) tickMobs(players []*session) {
 					if m.BatResting {
 						break
 					}
-					// 清醒时保留原有的缓慢盘旋转向。
-					m.Yaw += 2
+					if s.tickFlyingMobWander(mobWorld, m, stats.walkSpeed) {
+						moved = true
+					}
 					break
 				}
 				// 蜜蜂有独立的授粉/归巢目标；其他飞行生物无目标时缓慢盘旋。
@@ -4921,6 +4930,14 @@ func (s *Server) tickMobs(players []*session) {
 				// 广播给客户端）；没有目标时保持原来的缓慢盘旋，不与之打架。
 				if m.Kind == mobAllay && s.tickAllayChase(m, &allayPickups, &allayEquipmentPackets) {
 					moved = true
+					break
+				}
+				// 野生或已抵达主人身边的鹦鹉在空中游荡；坐下的鹦鹉与
+				// 跟随主人已经产生位移的帧不在此重复移动。
+				if m.Kind == mobParrot && !m.Sitting && !attemptedMove {
+					if s.tickFlyingMobWander(mobWorld, m, stats.walkSpeed) {
+						moved = true
+					}
 					break
 				}
 				m.Yaw += 2

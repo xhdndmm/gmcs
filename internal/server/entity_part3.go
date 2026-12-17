@@ -509,17 +509,33 @@ func (s *Server) followFlyingPath(w *world.World, m *mob, speed float64) bool {
 			continue
 		}
 		step := min(speed, distance)
-		nx, ny, nz := m.X+dx/distance*step, m.Y+dy/distance*step, m.Z+dz/distance*step
-		bx, by, bz := int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz))
-		if !s.mobFlyingNodeClear(w, bx, by, bz, m.Kind) {
-			m.Path = nil
-			m.PathStep = 0
-			m.Path3D = false
-			return false
+		// 首选完整三维步进；斜向步进擦到门框/墙角时退化为水平/单轴
+		// 步进，垂直目标（dx=dz=0）则单独沿 Y 轴移动，避免把整条路径作废。
+		sx, sy, sz := dx/distance*step, dy/distance*step, dz/distance*step
+		options := [][3]float64{
+			{sx, sy, sz},
+			{sx, 0, sz},
+			{sx, 0, 0},
+			{0, 0, sz},
+			{0, sy, 0},
 		}
-		m.X, m.Y, m.Z = nx, ny, nz
-		m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
-		return true
+		for _, option := range options {
+			if option[0] == 0 && option[1] == 0 && option[2] == 0 {
+				continue
+			}
+			nx, ny, nz := m.X+option[0], m.Y+option[1], m.Z+option[2]
+			bx, by, bz := int(math.Floor(nx)), int(math.Floor(ny)), int(math.Floor(nz))
+			if !s.mobFlyingNodeClear(w, bx, by, bz, m.Kind) {
+				continue
+			}
+			m.X, m.Y, m.Z = nx, ny, nz
+			m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+			return true
+		}
+		m.Path = nil
+		m.PathStep = 0
+		m.Path3D = false
+		return false
 	}
 	return false
 }
@@ -527,6 +543,22 @@ func (s *Server) followFlyingPath(w *world.World, m *mob, speed float64) bool {
 // moveFlyingMobTowardWorld 让飞行生物通过三维空气 A* 绕开方块；找不到
 // 路径时回退到直线飞行（原版 Phantom/Ghast 的移动近似）。
 func (s *Server) moveFlyingMobTowardWorld(w *world.World, m *mob, x, y, z, speed float64) bool {
+	if w == nil || m == nil {
+		return false
+	}
+	goal := world.PathNode{X: int(math.Floor(x)), Y: int(math.Floor(y)), Z: int(math.Floor(z))}
+	// 目标改变时丢弃旧路径，避免继续沿上一目标的三维路径飞走。
+	// FindPath3D 在 Chebyshev 距离 <=1 时即到达，因此路径末节点只需与
+	// 目标各轴相差不超过 1 就视为同一目标。
+	if m.Path3D && len(m.Path) > 0 {
+		last := m.Path[len(m.Path)-1]
+		if !flyingPathGoalMatches(last, goal) {
+			m.Path = nil
+			m.PathStep = 0
+			m.Path3D = false
+			m.PathCooldown = 0
+		}
+	}
 	if m.Path3D && len(m.Path) > 0 {
 		if s.followFlyingPath(w, m, speed) {
 			return true
@@ -542,7 +574,6 @@ func (s *Server) moveFlyingMobTowardWorld(w *world.World, m *mob, x, y, z, speed
 			return s.mobFlyingNodeClear(w, bx, by, bz, m.Kind)
 		}
 		from := world.PathNode{X: int(math.Floor(m.X)), Y: int(math.Floor(m.Y)), Z: int(math.Floor(m.Z))}
-		goal := world.PathNode{X: int(math.Floor(x)), Y: int(math.Floor(y)), Z: int(math.Floor(z))}
 		limits := world.DefaultPath3DLimits()
 		limits.MaxNodes = 256
 		limits.MaxRange = 20
@@ -573,4 +604,64 @@ func (s *Server) moveFlyingMobTowardWorld(w *world.World, m *mob, x, y, z, speed
 		return false
 	}
 	return true
+}
+
+// tickFlyingMobWander 推进没有专门目标的小型飞行生物（蝙蝠/鹦鹉）的
+// 三维空中游荡。目标选在当前格附近 2–8 格内的空气格，使用带碰撞校验的
+// 三维空气 A* 靠近；找不到可行落点时原地等待下一次选点，绝不穿墙。
+// 调用方必须持有 entityMu。
+func (s *Server) tickFlyingMobWander(w *world.World, m *mob, speed float64) bool {
+	if s == nil || w == nil || m == nil || m.Dead || m.NoAI || m.Sitting || m.Passenger != nil {
+		return false
+	}
+	if m.Kind == mobBat && m.BatResting {
+		return false
+	}
+	if m.WanderTicks > 0 {
+		dx, dy, dz := m.WanderX-m.X, m.WanderY-m.Y, m.WanderZ-m.Z
+		if math.Sqrt(dx*dx+dy*dy+dz*dz) <= 0.6 {
+			m.WanderTicks = 0
+			m.Path = nil
+			m.PathStep = 0
+			m.Path3D = false
+			return false
+		}
+		m.WanderTicks--
+		if m.WanderTicks == 0 {
+			m.Path = nil
+			m.PathStep = 0
+			m.Path3D = false
+			return false
+		}
+		return s.moveFlyingMobTowardWorld(w, m, m.WanderX, m.WanderY, m.WanderZ, speed)
+	}
+	for attempt := 0; attempt < 6; attempt++ {
+		angle := float64(s.nextRandom()%6283185) / 1000000
+		radius := 2.0 + float64(s.nextRandom()%600)/100
+		tx := m.X + math.Cos(angle)*radius
+		tz := m.Z + math.Sin(angle)*radius
+		ty := m.Y + (float64(int(s.nextRandom()%5))-2)*0.5
+		if !s.insideBorder(tx, tz) {
+			continue
+		}
+		if !s.mobFlyingNodeClear(w, int(math.Floor(tx)), int(math.Floor(ty)), int(math.Floor(tz)), m.Kind) {
+			continue
+		}
+		m.WanderX, m.WanderY, m.WanderZ = tx, ty, tz
+		m.WanderTicks = 60 + int(s.nextRandom()%60)
+		m.Path = nil
+		m.PathStep = 0
+		m.Path3D = false
+		m.PathCooldown = 0
+		return s.moveFlyingMobTowardWorld(w, m, tx, ty, tz, speed)
+	}
+	m.WanderTicks = 20
+	return false
+}
+
+// flyingPathGoalMatches 报告三维路径末节点是否已到达目标附近（FindPath3D
+// 在 Chebyshev 距离 <=1 时即判定到达）。
+func flyingPathGoalMatches(last, goal world.PathNode) bool {
+	within := func(d int) bool { return d >= -1 && d <= 1 }
+	return within(last.X-goal.X) && within(last.Y-goal.Y) && within(last.Z-goal.Z)
 }

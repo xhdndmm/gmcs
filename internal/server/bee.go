@@ -206,7 +206,7 @@ func (s *Server) tickBee(w *world.World, m *mob) bool {
 			m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ = 0, 0, 0
 			return true
 		}
-		return s.moveFlyingMobToward(m, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ, mobKinds[mobBee].walkSpeed)
+		return s.moveFlyingMobTowardWorld(w, m, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ, mobKinds[mobBee].walkSpeed)
 	}
 	// 白天/未降雨时，若目标仍是蜂箱（刚从蜂箱出来或天气转晴），
 	// 清掉归巢目标，避免把蜂箱误当成花朵采蜜。
@@ -232,7 +232,7 @@ func (s *Server) tickBee(w *world.World, m *mob) bool {
 		m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ = 0, 0, 0
 		return true
 	}
-	return s.moveFlyingMobToward(m, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ, mobKinds[mobBee].walkSpeed)
+	return s.moveFlyingMobTowardWorld(w, m, m.BeeTargetX, m.BeeTargetY, m.BeeTargetZ, mobKinds[mobBee].walkSpeed)
 }
 
 // beeSting 记录一次蜇刺：蜜蜂失去螫针并开始死亡倒计时。
