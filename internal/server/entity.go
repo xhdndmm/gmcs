@@ -4408,58 +4408,6 @@ func (s *Server) tickMobs(players []*session) {
 				// 避免非旋风人生物发射风弹。
 				attemptedMove = true
 				moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
-			case mobBreeze:
-				// 风弹间隔与原版 Brain 记忆一致地每 tick 递减，与是否在射程内无关。
-				if m.ShootCooldown > 0 {
-					m.ShootCooldown--
-				}
-				// 玩家贴脸时旋风人先向上跳跃拉开距离；服务端用一次位置
-				// 上移近似原版 Breeze 的跳跃，下一 tick 由重力/地面吸附回落。
-				if nearestDistance < breezeShootMinRange && m.LeapCooldown <= 0 {
-					m.LeapCooldown = 40
-					dx, dz := m.X-px, m.Z-pz
-					if distance := math.Hypot(dx, dz); distance > 1e-3 && mobWorld != nil {
-						targetX := m.X + dx/distance*1.5
-						targetZ := m.Z + dz/distance*1.5
-						// 原版 Breeze 的 LongJump 会选择不会被方块阻挡的跳跃落点；
-						// gmcs 不做完整落点搜索，只拒绝跳进实心方块（否则会穿模），
-						// 被挡住时改为原地向上跳。
-						if s.insideBorder(targetX, targetZ) &&
-							!mobWorld.Collides(mobBox(targetX, m.Y+1.5, targetZ)) {
-							m.X, m.Z = targetX, targetZ
-						}
-					}
-					m.Y += 1.5
-					m.Yaw = float32(math.Atan2(-(m.X-px), m.Z-pz) * 180 / math.Pi)
-					moved = true
-					break
-				}
-				if m.LeapCooldown > 0 {
-					m.LeapCooldown--
-				}
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				switch {
-				case clear && nearestDistance <= breezeShootRange:
-					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = breezeShootCooldown
-						arrows = append(arrows, pendingArrow{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
-							typeID: s.breezeWindChargeTypeID, speed: breezeWindChargeSpeed,
-							name: "a wind charge", noDrop: true, windCharge: true,
-						})
-					}
-				case nearestDistance < breezeShootMinRange:
-					attemptedMove = true
-					moved = s.moveMobAway(mobWorld, m, px, pz, stats.walkSpeed)
-				default:
-					// 视线受阻或超出射程：滑行接近目标；旋风人不再复用烈焰人
-					// 分支，避免发射小火球。
-					attemptedMove = true
-					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
-				}
 			case mobRavager:
 				// 劫掠兽在近距离（但够不着）发出咆哮：原版 Ravager#roar 对 4 格包围盒
 				// 内所有非灾厄村民活体（玩家也算）造成 6 点伤害并击退。gmcs 以
