@@ -414,3 +414,67 @@ func TestF26VehicleMotionPersists(t *testing.T) {
 		t.Fatalf("restored motion = (%v,%v,%v,onGround=%v)", restored.VelX, restored.VelY, restored.VelZ, restored.OnGround)
 	}
 }
+
+// TestF26CamelSecondSeatAndCleanup 验证骆驼两名乘客的 1.21.11 座位偏移
+// （第一乘客 Z=+0.5、第二乘客 Z=-0.7，高度 2.0），以及前排离开后的座位
+// 前移与死亡/断线清理路径（clearVehiclePassenger）。
+func TestF26CamelSecondSeatAndCleanup(t *testing.T) {
+	instance := newHopperTestServer(t)
+	const x, z = 12, 12
+	groundY := hopperTestPad(t, instance, x, z, 3)
+	y := float64(groundY + 1)
+	camel := instance.addMob(world.DimensionOverworld, mobCamel, float64(x)+0.5, y, float64(z)+0.5)
+	if camel == nil {
+		t.Fatal("无法生成骆驼")
+	}
+	instance.entityMu.Lock()
+	camel.Baby = false
+	camel.Tamed = true
+	camel.Saddle = true
+	instance.entityMu.Unlock()
+	p1 := newEntityTestSession(t, instance, "CamelA", 711)
+	p2 := newEntityTestSession(t, instance, "CamelB", 712)
+	p1.setPlayerPosition(float64(x)+0.5, y, float64(z)+0.5, 0, 0)
+	p2.setPlayerPosition(float64(x)+0.5, y, float64(z)+0.5, 0, 0)
+
+	if !instance.tryPigInteraction(p1, camel.ID) {
+		t.Fatal("第一名乘客未能骑乘骆驼")
+	}
+	if !instance.tryPigInteraction(p2, camel.ID) {
+		t.Fatal("第二名乘客未能骑乘骆驼")
+	}
+	// 第三名乘客被拒绝（Camel.mobInteract passengers.size() < 2）。
+	p3 := newEntityTestSession(t, instance, "CamelC", 713)
+	p3.setPlayerPosition(float64(x)+0.5, y, float64(z)+0.5, 0, 0)
+	if instance.tryPigInteraction(p3, camel.ID) {
+		t.Fatal("骆驼接受了第三名乘客")
+	}
+	rx1, ry1, rz1, _, _ := p1.playerPosition()
+	rx2, ry2, rz2, _, _ := p2.playerPosition()
+	wantY := y + camelSeatHeight
+	if math.Abs(rx1-(float64(x)+0.5)) > 1e-9 || math.Abs(ry1-wantY) > 1e-9 ||
+		math.Abs(rz1-(float64(z)+0.5+camelFirstSeatZ)) > 1e-9 {
+		t.Fatalf("骆驼第一座位 = (%v,%v,%v)", rx1, ry1, rz1)
+	}
+	if math.Abs(rx2-(float64(x)+0.5)) > 1e-9 || math.Abs(ry2-wantY) > 1e-9 ||
+		math.Abs(rz2-(float64(z)+0.5+camelSecondSeatZ)) > 1e-9 {
+		t.Fatalf("骆驼第二座位 = (%v,%v,%v)", rx2, ry2, rz2)
+	}
+
+	// 第一名乘客断线/死亡清理：第二名前移到第一座位。
+	instance.clearVehiclePassenger(p1)
+	if p1.mountedVehicle.Load() != 0 {
+		t.Fatalf("清理后 p1 mountedVehicle = %d", p1.mountedVehicle.Load())
+	}
+	instance.entityMu.Lock()
+	first, second := camel.Passenger, camel.Passenger2
+	instance.entityMu.Unlock()
+	if first != p2 || second != nil {
+		t.Fatal("骆驼后座乘客未在前排清理后前移")
+	}
+	rx2, _, rz2, _, _ = p2.playerPosition()
+	if math.Abs(rx2-(float64(x)+0.5)) > 1e-9 ||
+		math.Abs(rz2-(float64(z)+0.5+camelFirstSeatZ)) > 1e-9 {
+		t.Fatalf("前移后骆驼座位 = (%v,%v)", rx2, rz2)
+	}
+}

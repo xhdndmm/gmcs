@@ -288,3 +288,127 @@ func TestShapeEndPortalFrameBase(t *testing.T) {
 		t.Fatalf("end_portal_frame 形状 = %v, want 13/16 高", boxes)
 	}
 }
+
+func shapeHasBox(boxes []ShapeBox, want ShapeBox) bool {
+	for _, box := range boxes {
+		if box == want {
+			return true
+		}
+	}
+	return false
+}
+
+// TestShapeExactDecorativeBlocks 验证以原版 1.21.4/1.21.11 反编译常量
+// 覆盖的装饰方块碰撞盒：漏斗/堆肥桶/蜡烛/铁砧/砂轮/花盆/海龟蛋/滴水石锥/末地烛。
+func TestShapeExactDecorativeBlocks(t *testing.T) {
+	// 漏斗：BASE(上框 10/16 高 + 4/16 漏斗身) 与按 facing 的漏斗嘴；
+	// 不能包含旧近似里 y=0..6 的整格底板。
+	hopperNorth, ok := StateWithProps("minecraft:hopper", map[string]string{
+		"facing": "north", "enabled": "true",
+	})
+	if !ok {
+		t.Fatal("缺少 hopper facing=north 状态")
+	}
+	northBoxes := BlockStateShape(hopperNorth)
+	if !shapeHasBox(northBoxes, ShapeBox{0, 10, 0, 16, 11, 16}) ||
+		!shapeHasBox(northBoxes, ShapeBox{6, 4, 0, 10, 8, 4}) {
+		t.Fatalf("漏斗 facing=north 形状 = %v", northBoxes)
+	}
+	if shapeHasBox(northBoxes, ShapeBox{0, 0, 0, 16, 6, 16}) {
+		t.Fatalf("漏斗仍含旧的整格底板近似：%v", northBoxes)
+	}
+	hopperDown, ok := StateWithProps("minecraft:hopper", map[string]string{
+		"facing": "down", "enabled": "true",
+	})
+	if !ok {
+		t.Fatal("缺少 hopper facing=down 状态")
+	}
+	if boxes := BlockStateShape(hopperDown); !shapeHasBox(boxes, ShapeBox{6, 0, 6, 10, 4, 10}) {
+		t.Fatalf("漏斗 facing=down 缺少漏斗嘴：%v", boxes)
+	}
+
+	// 堆肥桶：碰撞形状对全部 level 都是底 2/16 + 四壁 2/16 厚至 16/16。
+	for _, level := range []string{"0", "8"} {
+		state, ok := StateWithProps("minecraft:composter", map[string]string{"level": level})
+		if !ok {
+			t.Fatalf("缺少 composter level=%s 状态", level)
+		}
+		boxes := BlockStateShape(state)
+		if !shapeHasBox(boxes, ShapeBox{0, 2, 0, 2, 16, 16}) ||
+			!shapeHasBox(boxes, ShapeBox{2, 2, 14, 14, 16, 16}) {
+			t.Fatalf("堆肥桶 level=%s 形状 = %v，want 四壁高至 16/16", level, boxes)
+		}
+	}
+
+	// 蜡烛：1..4 支四种盒。
+	candleWants := map[string]ShapeBox{
+		"1": {7, 0, 7, 9, 6, 9},
+		"2": {5, 0, 6, 11, 6, 9},
+		"3": {5, 0, 6, 10, 6, 11},
+		"4": {5, 0, 5, 11, 6, 10},
+	}
+	for candles, want := range candleWants {
+		state, ok := StateWithProps("minecraft:candle", map[string]string{
+			"candles": candles, "lit": "false", "waterlogged": "false",
+		})
+		if !ok {
+			t.Fatalf("缺少 candle candles=%s 状态", candles)
+		}
+		boxes := BlockStateShape(state)
+		if len(boxes) != 1 || boxes[0] != want {
+			t.Fatalf("蜡烛 %s 支形状 = %v, want %v", candles, boxes, want)
+		}
+	}
+
+	// 铁砧：facing=east/west 用 X 轴形状，north/south 用 Z 轴形状。
+	anvilEast, ok := StateWithProps("minecraft:anvil", map[string]string{"facing": "east"})
+	if !ok {
+		t.Fatal("缺少 anvil facing=east 状态")
+	}
+	if boxes := BlockStateShape(anvilEast); !shapeHasBox(boxes, ShapeBox{0, 10, 3, 16, 16, 13}) {
+		t.Fatalf("铁砧 facing=east 形状 = %v", boxes)
+	}
+	anvilNorth, ok := StateWithProps("minecraft:anvil", map[string]string{"facing": "north"})
+	if !ok {
+		t.Fatal("缺少 anvil facing=north 状态")
+	}
+	if boxes := BlockStateShape(anvilNorth); !shapeHasBox(boxes, ShapeBox{3, 10, 0, 13, 16, 16}) {
+		t.Fatalf("铁砧 facing=north 形状 = %v", boxes)
+	}
+
+	// 砂轮：默认状态（wall, north）含靠北支架 (2,6,7)-(4,10,16)。
+	grindstone := shapeOf(t, "minecraft:grindstone")
+	if !shapeHasBox(grindstone, ShapeBox{2, 6, 7, 4, 10, 16}) ||
+		!shapeHasBox(grindstone, ShapeBox{4, 2, 0, 12, 14, 12}) {
+		t.Fatalf("砂轮默认形状 = %v", grindstone)
+	}
+
+	// 花盆与 potted_* 方块不可再是无碰撞。
+	for _, name := range []string{"minecraft:flower_pot", "minecraft:potted_oak_sapling"} {
+		if boxes := shapeOf(t, name); len(boxes) != 1 || boxes[0] != (ShapeBox{5, 0, 5, 11, 6, 11}) {
+			t.Fatalf("%s 形状 = %v, want %v", name, boxes, ShapeBox{5, 0, 5, 11, 6, 11})
+		}
+	}
+
+	// 海龟蛋：单颗与多颗状态形状不同。
+	turtleBase, ok := BlockStateIDs["minecraft:turtle_egg"]
+	if !ok {
+		t.Fatal("缺少 turtle_egg 默认状态")
+	}
+	if boxes := BlockStateShape(turtleBase); len(boxes) != 1 || boxes[0] != (ShapeBox{3, 0, 3, 12, 7, 12}) {
+		t.Fatalf("单颗海龟蛋形状 = %v", boxes)
+	}
+	if boxes := BlockStateShape(turtleBase + 1); len(boxes) != 1 || boxes[0] != (ShapeBox{1, 0, 1, 15, 7, 15}) {
+		t.Fatalf("多颗海龟蛋形状 = %v", boxes)
+	}
+
+	// 默认状态：滴水石锥（UP/TIP）与末地烛（UP）。
+	if boxes := shapeOf(t, "minecraft:pointed_dripstone"); len(boxes) != 1 ||
+		boxes[0] != (ShapeBox{5, 0, 5, 11, 11, 11}) {
+		t.Fatalf("滴水石锥默认形状 = %v", boxes)
+	}
+	if boxes := shapeOf(t, "minecraft:end_rod"); len(boxes) != 1 ||
+		boxes[0] != (ShapeBox{6, 0, 6, 10, 16, 10}) {
+		t.Fatalf("末地烛默认形状 = %v", boxes)
+	}
+}

@@ -164,3 +164,80 @@ func TestBoatIceKeepsPassenger(t *testing.T) {
 			x, y, z, boat.X, boat.Y+vehicleSeatHeight, boat.Z)
 	}
 }
+
+// TestF26BoatBubbleColumnVerticalPhysics 验证船在气泡柱中受方向性垂直推动：
+// 灵魂沙柱上升、岩浆块柱下降，位移经过 ClipMove 不会穿过天花板/地面，
+// 且垂直速度保持有界。旧实现只按固定 +0.2 上升且不做碰撞。
+func TestF26BoatBubbleColumnVerticalPhysics(t *testing.T) {
+	build := func(t *testing.T, baseName string) (*Server, *vehicle, int) {
+		t.Helper()
+		instance := newHopperTestServer(t)
+		const x, z = 10, 10
+		groundY := hopperTestPad(t, instance, x, z, 4)
+		placeBlockAt(t, instance, x, groundY, z, baseName)
+		for dy := 1; dy <= 4; dy++ {
+			placeBlockAt(t, instance, x, groundY+dy, z, "minecraft:bubble_column")
+		}
+		boat := &vehicle{
+			ID: 4310, UUID: newEntityUUID(), Kind: vehicleBoat,
+			ItemName: "minecraft:oak_boat", Dim: world.DimensionOverworld,
+			X: float64(x) + 0.5, Y: float64(groundY) + 2, Z: float64(z) + 0.5,
+			OnGround: true,
+		}
+		instance.entityMu.Lock()
+		instance.vehicles = map[int32]*vehicle{boat.ID: boat}
+		instance.entityMu.Unlock()
+		return instance, boat, groundY
+	}
+
+	t.Run("soul_sand_rises", func(t *testing.T) {
+		instance, boat, groundY := build(t, "minecraft:soul_sand")
+		startY := boat.Y
+		for i := 0; i < 10; i++ {
+			instance.tickVehicles(nil)
+			if boat.VelY > boatBubbleCap+1e-9 {
+				t.Fatalf("tick %d: boat vertical velocity %v exceeds cap %v", i, boat.VelY, boatBubbleCap)
+			}
+		}
+		if boat.Y <= startY {
+			t.Fatalf("船在灵魂沙气泡柱中未上升: start=%v now=%v", startY, boat.Y)
+		}
+		if boat.Y > float64(groundY)+1+4+1e-9 {
+			t.Fatalf("船越过气泡柱顶: y=%v", boat.Y)
+		}
+	})
+
+	t.Run("magma_sinks_and_clips_floor", func(t *testing.T) {
+		instance, boat, groundY := build(t, "minecraft:magma_block")
+		startY := boat.Y
+		for i := 0; i < 20; i++ {
+			instance.tickVehicles(nil)
+			if boat.VelY < -boatBubbleCap-1e-9 {
+				t.Fatalf("tick %d: boat vertical velocity %v below cap %v", i, boat.VelY, -boatBubbleCap)
+			}
+		}
+		if boat.Y >= startY {
+			t.Fatalf("船在岩浆块气泡柱中未下沉: start=%v now=%v", startY, boat.Y)
+		}
+		// 柱底是地面（顶面 groundY+1），船底不应穿入方块。
+		if boat.Y < float64(groundY)+1-1e-9 {
+			t.Fatalf("船穿过柱底方块: y=%v floorTop=%v", boat.Y, groundY+1)
+		}
+	})
+
+	t.Run("ceiling_clips_rise", func(t *testing.T) {
+		instance, boat, groundY := build(t, "minecraft:soul_sand")
+		// 在柱顶上方放天花板（底面 groundY+5）。
+		placeBlockAt(t, instance, 10, groundY+5, 10, "minecraft:stone")
+		for i := 0; i < 30; i++ {
+			instance.tickVehicles(nil)
+		}
+		top := boat.Y + 0.5625
+		if top > float64(groundY+5)+1e-9 {
+			t.Fatalf("船穿过天花板: topY=%v ceiling=%v", top, groundY+5)
+		}
+		if boat.VelY != 0 {
+			t.Fatalf("船顶到天花板后垂直速度未清零: %v", boat.VelY)
+		}
+	})
+}

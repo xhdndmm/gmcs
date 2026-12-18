@@ -16,7 +16,7 @@ type ShapeBox struct {
 }
 
 // blockShapeBoxes 扁平保存全部形状的碰撞盒。
-var blockShapeBoxes = [...]ShapeBox{
+var blockShapeBoxes = []ShapeBox{
 	{0, 0, 0, 3, 16, 16},
 	{0, 0, 13, 16, 16, 16},
 	{13, 0, 0, 16, 16, 16},
@@ -349,7 +349,7 @@ var blockShapeBoxes = [...]ShapeBox{
 }
 
 // blockShapeSpans[i] 是形状 i 在 blockShapeBoxes 中的 [start, end)。
-var blockShapeSpans = [...][2]uint16{
+var blockShapeSpans = [][2]uint16{
 	{0, 0},
 	{0, 1},
 	{1, 2},
