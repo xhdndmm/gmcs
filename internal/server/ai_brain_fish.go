@@ -46,6 +46,12 @@ func init() {
 	}
 	registerBrainMob(mobPufferfish, &brainSpec{
 		sensors: sensePufferfish,
+		memory: func(m *mob) aiBrainMemory {
+			if m == nil {
+				return aiBrainMemory{}
+			}
+			return aiBrainMemory{state: uint32(m.PufferPuffState)}
+		},
 		activities: []brainActivitySpec{
 			{
 				activity:    brainActivityPanic,
