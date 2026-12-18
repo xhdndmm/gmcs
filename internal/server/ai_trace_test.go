@@ -64,6 +64,7 @@ func TestMobAITrace(t *testing.T) {
 		{name: "parched_bow", ticks: 60, setup: traceParchedBow},
 		{name: "camel_husk_wander", ticks: 80, setup: traceCamelHuskWander},
 		{name: "zombie_horse_wander", ticks: 80, setup: traceZombieHorseWander},
+		{name: "copper_golem_wander", ticks: 80, setup: traceCopperGolemWander},
 	}
 
 	update := os.Getenv("UPDATE_AI_TRACE") == "1"
@@ -648,6 +649,16 @@ func traceZombieHorseWander(t *testing.T) (*Server, *session) {
 	flattenTraceGround(instance, player, 10)
 	if m := instance.addMob(world.DimensionOverworld, mobZombieHorse, px+4, py, pz); m == nil {
 		t.Fatal("生成僵尸马失败")
+	}
+	return instance, player
+}
+
+func traceCopperGolemWander(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceCopper")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	if m := instance.addMob(world.DimensionOverworld, mobCopperGolem, px+4, py, pz); m == nil {
+		t.Fatal("生成铜傀儡失败")
 	}
 	return instance, player
 }

@@ -4121,6 +4121,9 @@ func (s *Server) tickMobs(players []*session) {
 				shulkerShots:         shulkerShots,
 				witherBreaks:         witherBreaks,
 				pufferPoison:         pufferPoisonTargets,
+				copperPickups:        copperPickups,
+				copperSources:        copperSources,
+				copperDeliveries:     copperDeliveries,
 				endermanCarryChanges: endermanCarryChanges, endermanBlockPlaces: endermanBlockPlaces,
 			}
 			spec.tick(ctx)
@@ -4141,6 +4144,9 @@ func (s *Server) tickMobs(players []*session) {
 			shulkerShots = ctx.q.shulkerShots
 			witherBreaks = ctx.q.witherBreaks
 			pufferPoisonTargets = ctx.q.pufferPoison
+			copperPickups = ctx.q.copperPickups
+			copperSources = ctx.q.copperSources
+			copperDeliveries = ctx.q.copperDeliveries
 			endermanCarryChanges = ctx.q.endermanCarryChanges
 			endermanBlockPlaces = ctx.q.endermanBlockPlaces
 			continue
@@ -4592,14 +4598,6 @@ func (s *Server) tickMobs(players []*session) {
 				m.Ramming = false
 				m.RamChargeTicks = 0
 			}
-			// 铜傀儡：空手时走向铜箱子取物（没有铜箱子时退回掉落物近似）；
-			// 携带时走向最近的箱子/陷阱箱并排队投递。没有任务时交回普通
-			// 被动生物游荡。
-			copperHandled, copperMoved := false, false
-			if m.Kind == mobCopperGolem {
-				copperHandled, copperMoved = s.tickCopperGolem(mobWorld, m,
-					&copperPickups, &copperSources, &copperDeliveries, &envs)
-			}
 			// 村民工作/休息日程：受击逃跑优先，其余时间走向工作站/床；
 			// 没有可执行目标时交回下面的普通游荡。
 			villagerScheduleHandled, villagerScheduleMoved := false, false
@@ -4613,9 +4611,6 @@ func (s *Server) tickMobs(players []*session) {
 				ironGolemPatrolHandled, ironGolemPatrolMoved = s.tickIronGolemPatrol(mobWorld, m, stats)
 			}
 			switch {
-			case copperHandled:
-				attemptedMove = true
-				moved = copperMoved
 			case villagerScheduleHandled:
 				moved = villagerScheduleMoved
 			case ironGolemPatrolHandled:
