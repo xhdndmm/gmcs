@@ -4235,39 +4235,6 @@ func (s *Server) tickMobs(players []*session) {
 		if nearest != nil && nearestDistance <= stats.followRange {
 			px, py, pz, _, _ := nearest.playerPosition()
 			switch m.Kind {
-			case mobPillager:
-				minRange, maxRange := skeletonMinRange, skeletonMaxRange
-				damageName, typeID, itemID := "", int32(0), int32(0)
-				speed := 0.0
-				cooldown := skeletonShootCooldown
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				switch {
-				case clear && nearestDistance >= minRange && nearestDistance <= maxRange:
-					// 在射程内且视线通畅：站定射击（转向目标）。
-					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = cooldown
-						arrows = append(arrows, pendingArrow{
-							mobID: m.ID, dim: m.Dim, player: nearest,
-							x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
-							targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
-							potionID: strayArrowPotion(m.Kind), poisonTicks: strayArrowPoisonTicks(m.Kind),
-							weaknessTicks: parchedArrowWeaknessTicksFor(m.Kind),
-							typeID:        typeID, itemID: itemID,
-							speed: speed, name: damageName,
-						})
-					}
-				case clear && nearestDistance < minRange:
-					// 玩家贴脸：后退保持距离。
-					attemptedMove = true
-					moved = s.moveMobAway(mobWorld, m, px, pz, stats.walkSpeed)
-				default:
-					attemptedMove = true
-					moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
-				}
 			case mobLlama:
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				if clear && nearestDistance >= 2 && nearestDistance <= 12 {
