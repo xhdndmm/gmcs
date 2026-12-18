@@ -221,6 +221,11 @@ func (c *aiContext) nextInt(n int) int {
 	return c.s.nextInt(n)
 }
 
+// randomFloat 对应 RandomSource.nextFloat()：消耗一次随机源，返回 [0, 1)。
+func (c *aiContext) randomFloat() float32 {
+	return float32(c.random()&0xFFFFFF) / float32(1<<24)
+}
+
 // doActivity 是 Brain Activity 的低层行为执行入口（Phase 4.1）：所有 Brain
 // 行为统一经此调用，便于后续扩展 activity 级跟踪/测试而不改变具体家族。
 func (c *aiContext) doActivity(fn func(*aiContext)) {

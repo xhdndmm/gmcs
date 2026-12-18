@@ -1470,10 +1470,17 @@ type mob struct {
 	IllusionerSpellStep     uint8
 	// ZombieEggBreak 是僵尸踩碎海龟蛋的破坏进度（Phase 2 遗留接线）。
 	ZombieEggBreak zombieTurtleEggBreakState
-	// PhantomSwoopTicks/PhantomSwoopCooldown 是幻翼俯冲阶段剩余 tick 与
-	// 下一次俯冲冷却（Brain FIGHT 活动使用）。
-	PhantomSwoopTicks    int
-	PhantomSwoopCooldown int
+	// PhantomTargetX/Y/Z、PhantomAnchor* 与角度/半径/高度/方向对应原版
+	// Phantom.PhantomCircleAroundAnchorGoal 的 moveTargetPoint / anchorPoint /
+	// 盘旋 memory；俯冲阶段由 PhantomAttackPhase 与 PhantomNextSweepTicks 驱动。
+	// PhantomFlags bit0=anchorSet、bit1=orbitActive。
+	PhantomTargetX, PhantomTargetY, PhantomTargetZ float64
+	PhantomAnchorX, PhantomAnchorY, PhantomAnchorZ int32
+	PhantomAngle, PhantomDistance, PhantomHeight   float32
+	PhantomClockwise                               float32
+	PhantomNextSweepTicks                          int32
+	PhantomAttackPhase                             uint8
+	PhantomFlags                                   uint8
 	// RaidCaptain 标记该生物是袭击波次/巡逻队生成的袭击队长（原版
 	// Raider 的 isCaptain）：每个波次只标记一只劫掠者，死亡时给击杀玩家
 	// 施加不祥之兆。该标记通过 Raider.DATA_IS_CAPTAIN 元数据同步给客户端

@@ -235,9 +235,14 @@ gmcs 仅 20 个街道，住宅被 `overlapsAny` 拒绝。
 
 #### D2. Phantom 精确盘旋路径点
 
-- [ ] 对照原版精确盘旋路径点、高度/半径与俯冲节奏。
-- [ ] 保留日光燃烧、受击 PANIC 逃跑、俯冲冷却与攻击窗口。
-- [ ] 更新 `f63`/`f84` 与 trace。
+- [x] 对照原版精确盘旋路径点、高度/半径与俯冲节奏：实现
+      `PhantomAttackStrategyGoal` / `PhantomCircleAroundAnchorGoal` /
+      `PhantomSweepAttackGoal` 常量与 RNG 顺序（5–15 半径、-4..5 高度、
+      15° 步进、5 tick 初始 sweep、80–110 tick 间隔）。
+- [x] 保留日光燃烧、受击 PANIC 逃跑、俯冲冷却与攻击窗口。
+- [x] 更新 `f63`/`f84` 与 trace：`f63` 覆盖盘旋目标点/半径/高度、俯冲切换
+      与命中后回到 CIRCLE；`f84` 日光燃烧/受击 PANIC 通过；
+      `phantom_swoop` golden 更新。
 
 **验收**：盘旋路径点不再是简化近似，相关测试通过。
 

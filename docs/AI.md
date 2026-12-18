@@ -6,6 +6,17 @@
 > Goal/Selector 架构、上下文安全边界与迁移清单见
 > [AI_ARCH.md](./AI_ARCH.md)。Phase 1 只建立框架，生产生物仍走 legacy。
 
+## 2026-12-18 阶段 D2：Phantom 精确盘旋路径点
+
+- 按原版 `PhantomAttackStrategyGoal` / `PhantomCircleAroundAnchorGoal` /
+  `PhantomSweepAttackGoal` 实现锚点盘旋：半径 5–15、高度 -4..5、每 tick
+  15° 步进，随机高度/半径/角度刷新延迟（350/250/450 半速率），目标上方
+  20–39 格锚点，初始 5 tick sweep、后续 80–110 tick 周期。
+- 无目标/IDLE 也绕锚点盘旋；俯冲把 moveTargetPoint 设为玩家并保留既有攻击
+  窗口与冷却；命中后回到 CIRCLE。日光燃烧与受击 PANIC 保留。
+- `f63` 覆盖盘旋目标点几何/半径/高度、俯冲切换、命中回 CIRCLE 与无目标
+  IDLE；`f84` 通过；`phantom_swoop` trace golden 按新精确路径更新。
+
 ## 2026-12-17 Phase 4.2.2 / 4.2.3：Brain 迁移
 
 - 迁移 Allay、Guardian/ElderGuardian、Shulker、Wither 到 Brain/Activity；
