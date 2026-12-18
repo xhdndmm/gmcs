@@ -90,3 +90,50 @@ func BenchmarkMobAITick(b *testing.B) {
 		b.Fatalf("剩余生物 %d，期望 128（基准可能未在测量真实 AI 路径）", remaining)
 	}
 }
+
+// BenchmarkBrainMobAITick 测量 128 只 Frog Brain 生物在平坦场地上的 tick 成本，
+// 用于确认 Brain/Activity 路径没有每只生物 map/闭包分配回归。
+func BenchmarkBrainMobAITick(b *testing.B) {
+	cfg := config.Default()
+	cfg.WorldDir = b.TempDir()
+	cfg.SpawnMonsters = false
+	instance, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer instance.worldFor(world.DimensionOverworld).Close()
+	spawnX, _, spawnZ := instance.spawnPositionFor(world.DimensionOverworld)
+	gameWorld := instance.worldFor(world.DimensionOverworld)
+	baseX, baseZ := int(math.Floor(spawnX)), int(math.Floor(spawnZ))
+	groundY, ok := gameWorld.GroundY(baseX, baseZ)
+	if !ok {
+		b.Fatal("no ground at spawn area")
+	}
+	for dx := -10; dx <= 10; dx++ {
+		for dz := -6; dz <= 6; dz++ {
+			gameWorld.SetBlock(baseX+dx, int(groundY)-1, baseZ+dz, world.StoneBlock)
+			for dy := 0; dy < 4; dy++ {
+				gameWorld.SetBlock(baseX+dx, int(groundY)+dy, baseZ+dz, world.AirBlock)
+			}
+		}
+	}
+	for i := 0; i < 128; i++ {
+		x := baseX + i%16 - 8
+		z := baseZ + i/16 - 4
+		if m := instance.addMob(world.DimensionOverworld, mobFrog, float64(x)+0.5, groundY, float64(z)+0.5); m == nil {
+			b.Fatal("生成青蛙失败")
+		}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		instance.tickMobs(nil)
+	}
+	b.StopTimer()
+	instance.entityMu.Lock()
+	remaining := len(instance.mobs)
+	instance.entityMu.Unlock()
+	if remaining != 128 {
+		b.Fatalf("剩余生物 %d，期望 128", remaining)
+	}
+}

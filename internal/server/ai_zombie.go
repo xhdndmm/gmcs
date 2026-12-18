@@ -148,6 +148,27 @@ func (g *goalZombieCore) step(ctx *aiContext) {
 	}
 	// 1) 僵尸猎物（村民/流浪商人/傀儡）：legacy tickZombiePrey 会在命中后
 	// 提前 continue，只递减 HurtCooldown，不执行普通尾部的冷却/看向/卡住逻辑。
+	// 海龟蛋破坏（Phase 2.3 遗留 helper）：靠近蛋块时推进 240 tick 破坏进度；
+	// 进度期间原地作业，不执行普通目标行为。
+	if zombieFamily(m.Kind) && !m.Baby {
+		packets, broken := ctx.s.zombieTurtleEggBreakStepLocked(ctx.w, m, &m.ZombieEggBreak)
+		if len(packets) > 0 {
+			ctx.q.ageUps = append(ctx.q.ageUps, packets...)
+		}
+		if broken != nil {
+			ctx.q.zombieEggBreaks = append(ctx.q.zombieEggBreaks, *broken)
+			if m.HurtCooldown > 0 {
+				m.HurtCooldown--
+			}
+			return
+		}
+		if m.ZombieEggBreak.Ticks > 0 {
+			if m.HurtCooldown > 0 {
+				m.HurtCooldown--
+			}
+			return
+		}
+	}
 	if zombieFamily(m.Kind) && !m.Baby && ctx.mobPrey != nil {
 		ctx.tickZombiePreyTarget()
 		return

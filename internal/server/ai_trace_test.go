@@ -65,6 +65,7 @@ func TestMobAITrace(t *testing.T) {
 		{name: "camel_husk_wander", ticks: 80, setup: traceCamelHuskWander},
 		{name: "zombie_horse_wander", ticks: 80, setup: traceZombieHorseWander},
 		{name: "copper_golem_wander", ticks: 80, setup: traceCopperGolemWander},
+		{name: "zombie_attack_villager", ticks: 60, setup: traceZombieAttackVillager},
 	}
 
 	update := os.Getenv("UPDATE_AI_TRACE") == "1"
@@ -660,5 +661,22 @@ func traceCopperGolemWander(t *testing.T) (*Server, *session) {
 	if m := instance.addMob(world.DimensionOverworld, mobCopperGolem, px+4, py, pz); m == nil {
 		t.Fatal("生成铜傀儡失败")
 	}
+	return instance, player
+}
+
+func traceZombieAttackVillager(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceZombieVil")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	villager := instance.addMob(world.DimensionOverworld, mobVillager, px+5, py, pz)
+	zombie := instance.addMob(world.DimensionOverworld, mobZombie, px+3, py, pz)
+	if villager == nil || zombie == nil {
+		t.Fatal("生成村民/僵尸失败")
+	}
+	instance.entityMu.Lock()
+	villager.NoAI = true
+	villager.PersistenceRequired = true
+	zombie.PersistenceRequired = true
+	instance.entityMu.Unlock()
 	return instance, player
 }

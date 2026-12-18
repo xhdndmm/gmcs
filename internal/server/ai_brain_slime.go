@@ -4,7 +4,12 @@
 
 package server
 
-import "math"
+import (
+	"math"
+
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
+)
 
 // Phase 6.2：Slime / MagmaCube Brain/Activity 迁移。
 //
@@ -115,6 +120,17 @@ func slimeCoreTick(ctx *aiContext, hasTarget bool) {
 		m.PandaHopVelocity = mobJumpVelocity
 		if ctx.s.tickMobHop(m) {
 			moved = true
+		}
+		sound := "minecraft:entity.magma_cube.jump"
+		if m.Kind == mobSlime {
+			sound = "minecraft:entity.slime.jump"
+		}
+		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", sound); ok {
+			ctx.queueEnv(mobEnvironment{
+				dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+				packets: [][]byte{protocol.EncodeEntitySoundEffect(
+					soundID, protocol.SoundCategoryHostile, m.ID, 1, 1, 0)},
+			})
 		}
 		attempted = true
 	}
