@@ -10,11 +10,9 @@ import "testing"
 //   - piglin/zombified_piglin 属于 Phase 4 的 Brain/Activity 迁移；
 //   - armor_stand/mannequin 是固定实体，没有 AI。
 var phase3DeferredKinds = map[mobKind]bool{
-	mobPiglin:          true,
-	mobZombifiedPiglin: true,
-	mobNautilus:        true,
-	mobArmorStand:      true,
-	mobMannequin:       true,
+	mobNautilus:   true,
+	mobArmorStand: true,
+	mobMannequin:  true,
 }
 
 // TestPhase3PassiveNeutralCoverage 保证所有被动/中立生物（除明确延后）都已
