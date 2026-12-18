@@ -571,3 +571,12 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   镜像分身实体仍为已知近似。
 - [x] 海豚引路（PR #54）：喂食生鱼查询最近 buried_treasure，1200 tick 引路
   记忆与水中目标游动，f82。
+
+### Phase 2/4/6 收尾（2026-12-17，PR #56）
+
+- [x] 僵尸海龟蛋破坏接入 `goalZombieCore`（`zombieEggBreaks` 锁外结算，
+  f83 测试）；trace 新增 `zombie_attack_villager`。
+- [x] Slime/MagmaCube Brain 跳跃排队 `entity.slime.jump` /
+  `entity.magma_cube.jump` 音效。
+- [x] 新增 `BenchmarkBrainMobAITick`（128 Frog：约 3.99 ms/op、242 KB/op、
+  70 allocs/op；无 per-mob map/闭包分配）。

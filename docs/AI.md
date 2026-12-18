@@ -130,6 +130,12 @@
 - Illusioner 增加失明/隐身法术轮换；Dolphin 支持喂食生鱼引路到最近
   buried_treasure（结构查询+引路记忆）。f81/f82 测试。
 
+## 2026-12-17 最后残余收尾（PR #56）
+
+- 僵尸海龟蛋破坏接入 Goal 与锁外队列；trace 新增 `zombie_attack_villager`。
+- Slime/MagmaCube 跳跃音效；新增 128 Frog Brain benchmark（约 3.99ms/op、
+  70 allocs/op）。
+
 ## 2026-12-17 Phase 2.3：僵尸家族 Goal/Selector 迁移
 
 - 仅迁移 `zombieFamily`：`mobZombie`、`mobHusk`、`mobDrowned`、

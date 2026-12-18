@@ -141,8 +141,9 @@
   - [x] 僵尸增援/群体仇恨保持原伤害路径（`alertZombieGroupWithReinforcementLocked`），
         未被迁移改变；既有增援测试通过。
   - [x] 幼年跟随（无目标且成年同类在 8 格内距离 >3 时跟随）。
-  - [ ] 僵尸踩海龟蛋（`ai_zombie_egg.go`）：helper 存在，但 legacy 与 Goal 都
-        尚未接线；保留为后续小任务。
+  - [x] 僵尸踩海龟蛋（`ai_zombie_egg.go`）：已接入 `goalZombieCore`，
+        破坏进度包经 `zombieEggBreaks`/年龄包队列解锁后结算（PR #56，
+        `f83` 测试）。
 - [x] 公共挂接点：Goal 挂接点移到反弃用、模拟距离、环境/流体/气泡柱与
       `NoAI` 等公共前置逻辑之后，迁移生物不绕过共享结算；未注册生物行为不变。
 - [x] 删除 legacy 僵尸专属分支/调用：Phase 2.7（PR #6）已删除僵尸猎物
@@ -159,7 +160,7 @@
   - [x] 迁移前 trace golden `zombie_wall` / `zombie_door` 保持不变。
   - [x] 新增 `TestPhase23ZombieFamilyGoalRegistered`、
         `TestPhase23ZombieGoalTargetResolution`。
-  - [ ] 新增 `zombie_attack_villager` trace 场景（目前由既有行为测试覆盖）。
+  - [x] 新增 `zombie_attack_villager` trace 场景（PR #56）。
 - [x] 验证：`go vet ./internal/server`、定向测试与
       `python scripts/test-groups.py --verify` 通过；CI 已由标签
       `ci-zombie-5891dd1a` 触发（运行 50042233191）。
@@ -465,7 +466,8 @@
 ### 4.3 Brain 迁移验证
 
 - [ ] 每种 Brain 生物至少 2 个 trace 场景（正常活动 + PANIC/战斗切换）。
-- [ ] 性能测试：Brain 路径不能为每只生物分配 map 或大量闭包；比较基准。
+- [x] 性能测试：新增 `BenchmarkBrainMobAITick`（128 Frog，本机约
+      3.99 ms/op、242 KB/op、70 allocs/op；字段式 memory 无 per-mob map）。
 - [ ] 现有所有特殊 AI 测试：
       `TestWarden*`、`TestBreeze*`、`TestEvoker*`、`TestVex*`、`TestRavager*`、
       `TestPiglin*`、`TestHoglin*`、`TestWither*`、`TestDragon*`、
@@ -853,7 +855,9 @@
 - 测试：`f61`–`f64`；trace 新增 `slime_jump`、`magma_jump`、
   `silverfish_wander`、`endermite_wander`、`blaze_shoot`、`ghast_shoot`、
   `phantom_swoop`，既有 golden 按 Slime 体型生命/新增场景更新。
-- 已知残余：Slime/Magma 原版跳跃音效/粒子未建模；Phantom 受击逃跑与精确
+- #56：僵尸踩蛋接入 Goal、`zombie_attack_villager` trace、Slime/Magma
+  跳跃音效排队、`BenchmarkBrainMobAITick`（3.99ms/op、70 allocs/op）。
+- 已知残余：Slime/Magma 落地粒子与部分音效细节；Phantom 受击逃跑/精确
   昼夜燃烧/盘旋路径点仍为近似。
 
 ### 2026-12-17：Phase 6.3 灾厄/女巫
