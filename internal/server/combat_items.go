@@ -75,7 +75,7 @@ func (s *Server) releaseUseItem(player *session) {
 		s.firePlayerBow(player)
 	}
 	if player.crossbowCharging {
-		s.firePlayerCrossbow(player)
+		s.loadPlayerCrossbow(player)
 	}
 	if player.tridentCharging {
 		s.firePlayerTrident(player)
@@ -367,13 +367,10 @@ func (s *Server) broadcastRiptideSplashParticles(player *session, x, y, z, dirX,
 	}
 }
 
-// firePlayerCrossbow 在释放使用键时完成弩的发射。
-// 与原版近似：需蓄力满 1.25 秒（快速装填降低时长），消耗 1 支箭；
-// 多重射击发射 3 支扇形箭；穿透按等级增加可命中实体数。
-func (s *Server) firePlayerCrossbow(player *session) {
-	if !s.arrowsEnabled {
-		return
-	}
+// loadPlayerCrossbow 在释放使用键且蓄力足够后完成弩的装填：把一支弹射物
+// 写入弩的 charged_projectiles 组件（原版 CrossbowItem.releaseUsing）。
+// 装填本身不发射；下一次右键使用已装填的弩才触发 firePlayerCrossbow。
+func (s *Server) loadPlayerCrossbow(player *session) {
 	slot := player.crossbowSlot
 	crossbow := player.inventory.Get(slot)
 	if crossbow.IsEmpty() || crossbow.ItemID != player.crossbowItemID {
@@ -382,61 +379,107 @@ func (s *Server) firePlayerCrossbow(player *session) {
 	if name, ok := registry.ItemName(crossbow.ItemID); !ok || name != "minecraft:crossbow" {
 		return
 	}
-	chargeTime := crossbowChargeDuration(enchantLevel(crossbow, enchants().quickCharge))
-	if time.Since(player.crossbowStart) < chargeTime {
+	if loaded, ok := crossbow.ChargedProjectiles(); !ok || len(loaded) > 0 {
 		return
 	}
-
+	if chargeTime := crossbowChargeDuration(enchantLevel(crossbow, enchants().quickCharge)); time.Since(player.crossbowStart) < chargeTime {
+		return
+	}
 	creative := player.gameModeID() == uint8(config.GameModeCreative)
 	arrowSlot := findArrowSlot(player)
 	fireworkSlot := findFireworkRocketSlot(player)
-	if arrowSlot < 0 && fireworkSlot >= 0 {
-		// 近似原版“装填烟花火箭的弩”：无箭时使用栏内烟花，发射一个带
-		// Firework 标记的投射物，寿命结束后爆炸；不套用多重射击的 3 发扇形。
-		stack := player.inventory.Get(fireworkSlot)
-		rocket, _ := stack.Fireworks()
-		life := 10 * (int(rocket.Flight) + 1)
-		if !creative {
-			consumeArrow(player, fireworkSlot)
+	var projectile item.Stack
+	consumeSlot := -1
+	switch {
+	case arrowSlot >= 0:
+		projectile = player.inventory.Get(arrowSlot)
+		consumeSlot = arrowSlot
+	case fireworkSlot >= 0:
+		projectile = player.inventory.Get(fireworkSlot)
+		consumeSlot = fireworkSlot
+	case creative:
+		// 创造模式无弹药时仍可装填普通箭（客户端本地也显示已装填）。
+		arrowID, err := registry.ItemID("minecraft:arrow")
+		if err != nil {
+			return
 		}
+		projectile = item.Stack{ItemID: arrowID, Count: 1}
+	default:
+		return
+	}
+	if projectile.IsEmpty() {
+		return
+	}
+	projectile.Count = 1
+	if !creative && consumeSlot >= 0 {
+		consumeArrow(player, consumeSlot)
+	}
+	loaded := crossbow.WithChargedProjectiles([]item.Stack{projectile})
+	player.inventory.Set(slot, loaded)
+	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), loaded.AppendSlot(nil)))
+	s.playCrossbowLoadingSoundF45(player, fxCrossbowLoadingEndF45)
+}
+
+// firePlayerCrossbow 发射已装填的弩：读取 charged_projectiles 组件，不消耗
+// 物品栏弹药（弹药在装填瞬间已消耗）。多重射击发射 3 支扇形箭；穿透按等级
+// 增加可命中实体数；烟花火箭装填后发射单个带 Firework 标记的投射物。
+func (s *Server) firePlayerCrossbow(player *session, slot int) {
+	if !s.arrowsEnabled {
+		return
+	}
+	crossbow := player.inventory.Get(slot)
+	if crossbow.IsEmpty() {
+		return
+	}
+	if name, ok := registry.ItemName(crossbow.ItemID); !ok || name != "minecraft:crossbow" {
+		return
+	}
+	loaded, ok := crossbow.ChargedProjectiles()
+	if !ok {
+		return
+	}
+	var projectile item.Stack
+	for _, p := range loaded {
+		if !p.IsEmpty() {
+			projectile = p
+			break
+		}
+	}
+	if projectile.IsEmpty() {
+		return
+	}
+	creative := player.gameModeID() == uint8(config.GameModeCreative)
+	projectileName, _ := registry.ItemName(projectile.ItemID)
+	shotCrossbow := crossbow.WithChargedProjectiles(nil)
+
+	if projectileName == "minecraft:firework_rocket" {
+		rocket, _ := projectile.Fireworks()
+		life := 10 * (int(rocket.Flight) + 1)
 		x, y, z, _, _ := player.playerPosition()
 		yaw, pitch := player.useDirection()
 		yawRad := float64(yaw) * math.Pi / 180
 		pitchRad := float64(pitch) * math.Pi / 180
-		projectile := s.spawnProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
+		spawned := s.spawnProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
 			-math.Cos(pitchRad)*math.Sin(yawRad)*crossbowArrowSpeed,
 			-math.Sin(pitchRad)*crossbowArrowSpeed,
 			math.Cos(pitchRad)*math.Cos(yawRad)*crossbowArrowSpeed,
 			0, player.entityID, 0, false, 0,
 			s.fireworkRocketTypeID, s.fireworkRocketItemID, "a firework rocket")
-		if projectile != nil {
-			s.entityMu.Lock()
-			projectile.Firework = true
-			projectile.FireworkLife = life
-			projectile.FireworkExplosions = rocket.Explosions
-			projectile.NoDrop = true
-			s.entityMu.Unlock()
-			s.broadcastToNearby(player.dimensionID(),
-				protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryPlayer, player.entityID, 1, 1, 0),
-				x, z, s.playerSnapshot())
-			advancementTriggerShotCrossbow(s, player, crossbow)
-			if !creative && !unbreakingSavesDurability(s, crossbow, false) {
-				player.damageInventoryItem(slot, 1)
-			}
+		if spawned == nil {
+			return
 		}
+		s.entityMu.Lock()
+		spawned.Firework = true
+		spawned.FireworkLife = life
+		spawned.FireworkExplosions = rocket.Explosions
+		spawned.NoDrop = true
+		s.entityMu.Unlock()
+		s.completeCrossbowShot(player, slot, crossbow, shotCrossbow, x, y, z, creative)
 		return
-	}
-	if !creative && arrowSlot < 0 {
-		return
-	}
-	potionID := int32(0)
-	if arrowSlot >= 0 {
-		potionID = player.inventory.Get(arrowSlot).PotionID
-	}
-	if !creative {
-		consumeArrow(player, arrowSlot)
 	}
 
+	potionID := projectile.PotionID
+	spectral := projectileName == "minecraft:spectral_arrow"
 	x, y, z, _, _ := player.playerPosition()
 	yaw, pitch := player.useDirection()
 	yawRad := float64(yaw) * math.Pi / 180
@@ -446,6 +489,7 @@ func (s *Server) firePlayerCrossbow(player *session) {
 	if enchantLevel(crossbow, enchants().multishot) > 0 {
 		count = 3
 	}
+	spawnedAny := false
 	for i := 0; i < count; i++ {
 		angle := yawRad
 		if count == 3 {
@@ -453,22 +497,44 @@ func (s *Server) firePlayerCrossbow(player *session) {
 		}
 		dirX := -math.Cos(pitchRad) * math.Sin(angle)
 		dirZ := math.Cos(pitchRad) * math.Cos(angle)
-		arrow := s.spawnArrow(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
-			dirX*crossbowArrowSpeed, dirY*crossbowArrowSpeed, dirZ*crossbowArrowSpeed,
-			crossbowDamage, player.entityID, 0, false, potionID)
-		if arrow != nil {
-			s.entityMu.Lock()
-			arrow.OwnerName = player.name
-			if piercing := enchantLevel(crossbow, enchants().piercing); piercing > 0 {
-				arrow.Piercing = piercing + 1
-			}
-			s.entityMu.Unlock()
+		var arrow *arrowEntity
+		if spectral && s.spectralArrowTypeID != 0 {
+			arrow = s.spawnProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
+				dirX*crossbowArrowSpeed, dirY*crossbowArrowSpeed, dirZ*crossbowArrowSpeed,
+				crossbowDamage, player.entityID, 0, false, potionID,
+				s.spectralArrowTypeID, projectile.ItemID, "an arrow")
+		} else {
+			arrow = s.spawnArrow(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
+				dirX*crossbowArrowSpeed, dirY*crossbowArrowSpeed, dirZ*crossbowArrowSpeed,
+				crossbowDamage, player.entityID, 0, false, potionID)
 		}
+		if arrow == nil {
+			continue
+		}
+		spawnedAny = true
+		s.entityMu.Lock()
+		arrow.OwnerName = player.name
+		if piercing := enchantLevel(crossbow, enchants().piercing); piercing > 0 {
+			arrow.Piercing = piercing + 1
+		}
+		s.entityMu.Unlock()
 	}
+	if !spawnedAny {
+		return
+	}
+	s.completeCrossbowShot(player, slot, crossbow, shotCrossbow, x, y, z, creative)
+}
+
+// completeCrossbowShot 清空弩的 charged_projectiles、播放射击音效/耐久并
+// 触发 shot_crossbow 进度。
+func (s *Server) completeCrossbowShot(player *session, slot int, crossbow, shotCrossbow item.Stack,
+	x, y, z float64, creative bool) {
+	player.inventory.Set(slot, shotCrossbow)
+	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), shotCrossbow.AppendSlot(nil)))
 	s.broadcastToNearby(player.dimensionID(),
 		protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryPlayer, player.entityID, 1, 1, 0),
 		x, z, s.playerSnapshot())
-	advancementTriggerShotCrossbow(s, player, crossbow)
+	advancementTriggerShotCrossbow(s, player, shotCrossbow)
 	if !creative && !unbreakingSavesDurability(s, crossbow, false) {
 		player.damageInventoryItem(slot, 1)
 	}

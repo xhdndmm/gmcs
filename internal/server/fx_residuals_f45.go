@@ -30,6 +30,8 @@ const (
 	fxPortalAmbientIntervalF45 = 40
 	// fxCrossbowLoadingStartF45 是弩开始装填的音效（1.21.11 sound_event）。
 	fxCrossbowLoadingStartF45 = "minecraft:item.crossbow.loading_start"
+	// fxCrossbowLoadingEndF45 是装填完成的音效（1.21.11 sound_event）。
+	fxCrossbowLoadingEndF45 = "minecraft:item.crossbow.loading_end"
 )
 
 // broadcastSoundF45 在方块/实体中心广播一个无实体来源音效。

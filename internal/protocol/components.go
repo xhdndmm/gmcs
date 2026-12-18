@@ -30,6 +30,8 @@ const (
 	// componentBundleContents 是收纳袋内容组件（BundleContents）。
 	// 注意：收纳袋不使用 minecraft:container（73），两者负载结构相同但语义不同。
 	componentBundleContents = 48
+	// componentChargedProjectiles 是弩已装填弹射物组件（ID 47）。
+	componentChargedProjectiles = 47
 	// componentInstrument 是山羊角的 instrument 组件（Holder<Instrument>）。
 	componentInstrument = 59
 	// componentLodestoneTracker 是指南针目标组件（可选 GlobalPos + tracked），
@@ -177,7 +179,7 @@ func decodeComponentPayload(packet []byte, offset int, id int32) (int, error) {
 			}
 		}
 		return offset, nil
-	case componentContainer:
+	case componentChargedProjectiles, componentContainer:
 		count, offset, err := decodeVarIntAt(packet, offset)
 		if err != nil {
 			return offset, err

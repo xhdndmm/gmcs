@@ -294,6 +294,11 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
 	case "minecraft:crossbow":
+		if loaded, ok := stack.ChargedProjectiles(); ok && len(loaded) > 0 {
+			// 已装填：本次右键直接发射，不重新进入蓄力。
+			s.firePlayerCrossbow(player, slot)
+			return
+		}
 		player.crossbowCharging = true
 		player.crossbowSlot = slot
 		player.crossbowItemID = stack.ItemID

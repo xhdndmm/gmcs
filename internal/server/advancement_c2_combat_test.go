@@ -50,7 +50,8 @@ func TestC2AdvShotCrossbowTrigger(t *testing.T) {
 	player.crossbowSlot = slot
 	player.crossbowItemID = crossbow.ItemID
 	player.crossbowStart = time.Now().Add(-2 * time.Second)
-	instance.firePlayerCrossbow(player)
+	instance.loadPlayerCrossbow(player)
+	instance.firePlayerCrossbow(player, slot)
 	if !instance.advancementCompleted(player, "test:shot_crossbow") {
 		t.Fatal("发射弩应完成 shot_crossbow 条件")
 	}

@@ -289,7 +289,9 @@ func TestSweepingEdgeHitsNearbyMob(t *testing.T) {
 	}
 }
 
-// TestCrossbowFiresArrow 验证弩蓄力完成后释放会消耗箭并生成投射物。
+// TestCrossbowFiresArrow 验证弩原版两段式使用流程：第一次使用蓄力并在释放
+// 时装填（消耗 1 支箭写入 charged_projectiles，不立即发射）；第二次使用才
+// 发射已装填的弹射物。
 func TestCrossbowFiresArrow(t *testing.T) {
 	cfg := config.Default()
 	cfg.WorldDir = t.TempDir()
@@ -303,14 +305,33 @@ func TestCrossbowFiresArrow(t *testing.T) {
 	sendUseItem(t, conn)
 	time.Sleep(1300 * time.Millisecond)
 	sendPlayerActionSeq(t, conn, 5, 0, 0, 0, 0, 0)
+	slot := player.selectedHotbarSlot()
+	waitFor(t, func() bool {
+		loaded, ok := player.inventory.Get(slot).ChargedProjectiles()
+		return ok && len(loaded) == 1
+	}, "crossbow did not load")
+	instance.entityMu.Lock()
+	beforeFire := len(instance.arrows)
+	instance.entityMu.Unlock()
+	if beforeFire != 0 {
+		t.Fatalf("装填阶段不应发射投射物：arrows=%d", beforeFire)
+	}
+	arrowSlot := findArrowSlot(player)
+	if arrowSlot < 0 || player.inventory.Get(arrowSlot).Count != 15 {
+		t.Fatalf("装载消耗箭后数量 = %d, want 15", player.inventory.Get(arrowSlot).Count)
+	}
+
+	sendUseItem(t, conn)
 	waitFor(t, func() bool {
 		instance.entityMu.Lock()
 		defer instance.entityMu.Unlock()
 		return len(instance.arrows) == 1
 	}, "crossbow did not fire")
-	arrowSlot := findArrowSlot(player)
-	if arrowSlot < 0 || player.inventory.Get(arrowSlot).Count != 15 {
-		t.Fatalf("arrow count after shot = %d", player.inventory.Get(arrowSlot).Count)
+	if got := player.inventory.Get(arrowSlot).Count; got != 15 {
+		t.Fatalf("发射阶段不应再次消耗箭：count=%d, want 15", got)
+	}
+	if loaded, ok := player.inventory.Get(slot).ChargedProjectiles(); !ok || len(loaded) != 0 {
+		t.Fatalf("发射后 charged_projectiles 未清空：ok=%v loaded=%d", ok, len(loaded))
 	}
 }
 

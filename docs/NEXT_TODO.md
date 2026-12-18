@@ -217,7 +217,9 @@ gmcs 仅 20 个街道，住宅被 `overlapsAny` 拒绝。
       （`TestC2AdvShotCrossbowTrigger`、`TestC2AdvChanneledLightningTrigger`）；
       修复盾牌格挡为原版水平 yaw 点积（忽略俯仰/垂直分量，
       `TestShieldBlockHorizontalViewCone`）；修复激流音效查询不存在条目并补
-      三叉戟 throw/return/hit/hit_ground/riptide_1..3 音效测试。
+      三叉戟 throw/return/hit/hit_ground/riptide_1..3 音效测试；弩改为原版
+      两段式装填/发射并建模 `minecraft:charged_projectiles` 组件
+      （装填消耗弹药并持久化、再次使用发射；`TestC2Crossbow*`）。
 - [x] 农业随机刻/蜜蜂授粉/骨粉/双格植物完整统计与测试：
       新增 `TestC2CropRandomTickAndBoneMealMatrix`（小麦/胡萝卜/马铃薯/
       甜菜随机刻与骨粉到顶/满龄拒绝）、`TestC2PitcherBoneMealUpdatesBothHalves`
