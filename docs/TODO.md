@@ -629,6 +629,7 @@ vancmp 参数：
 - [x] Phase 4.1 收尾：aiBrainSensors、doActivity、完整活动序列测试。
 - [x] Phase 2/4/6 收尾：僵尸踩蛋 Goal、zombie_attack_villager trace、
       Slime/Magma 跳跃音效、BenchmarkBrainMobAITick。
+- [x] Phase 6 残余：Phantom 日光燃烧/受击 PANIC、Slime/Magma 落地粒子；f84。
 
 **验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
 用命令/日志统计；药箭对生物生效。

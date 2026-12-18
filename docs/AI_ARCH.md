@@ -580,3 +580,10 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   `entity.magma_cube.jump` 音效。
 - [x] 新增 `BenchmarkBrainMobAITick`（128 Frog：约 3.99 ms/op、242 KB/op、
   70 allocs/op；无 per-mob map/闭包分配）。
+
+### Phase 6 残余（2026-12-17，PR #58）
+
+- [x] Phantom：`burn_in_daylight` 日光燃烧 + 受击/生物攻击 PANIC 飞行逃跑
+  （BRAIN PANIC 优先级 0 > FIGHT 1 > IDLE 2）；f84 测试。
+- [x] Slime/MagmaCube 落地粒子（item_slime / flame）；f84 测试。
+- [ ] Phantom 精确盘旋路径点仍为近似。
