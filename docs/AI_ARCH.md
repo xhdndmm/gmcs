@@ -596,7 +596,10 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 - [x] Phantom：`burn_in_daylight` 日光燃烧 + 受击/生物攻击 PANIC 飞行逃跑
   （BRAIN PANIC 优先级 0 > FIGHT 1 > IDLE 2）；f84 测试。
 - [x] Slime/MagmaCube 落地粒子（item_slime / flame）；f84 测试。
-- [ ] Phantom 精确盘旋路径点仍为近似。
+- [x] Phantom 精确盘旋路径点（阶段 D2）：实现原版 AttackStrategy /
+  CircleAroundAnchor / SweepAttack 的锚点、半径 5–15、高度 -4..5、15° 步进、
+  5 tick 初始 sweep、80–110 tick 间隔；f63 覆盖盘旋/俯冲/命中回 CIRCLE，
+  f84 日光燃烧与受击 PANIC 通过，`phantom_swoop` golden 更新。
 
 ### Phase 3 清理与 4.1 trace memory（2026-12-18）
 

@@ -630,11 +630,13 @@
   - [x] Brain FIGHT/IDLE：8–32 格爆炸大火球、三维飞行避障与盘旋；
         保留投射物爆炸/火焰/不掉落。trace `ghast_shoot`。
 - [x] `mobPhantom`（PR #27；`ai_brain_phantom.go`）
-  - [x] Brain FIGHT/IDLE：三维飞行接近/近战，20 格内 30 tick 俯冲
-        （速度×1.5、冷却 100 tick）；无目标保持原 `Yaw+=2` 盘旋；
+  - [x] Brain FIGHT/IDLE：三维飞行近战；阶段 D2 改为原版
+        `PhantomAttackStrategyGoal` + `PhantomCircleAroundAnchorGoal` +
+        `PhantomSweepAttackGoal` 语义：5–15 格半径、-4..5 高度偏移、15° 步进、
+        5 tick 初始 sweep、80–110 tick 周期，无目标/IDLE 同样盘旋；
         保留夜间失眠生成与猫嘶嘶。trace `phantom_swoop`。
   - [x] 日光燃烧（burn_in_daylight）与受击 PANIC 飞行逃跑已补齐（PR #58）；
-        精确盘旋路径点仍为近似。
+        精确盘旋路径点/半径/高度/俯冲节奏已补齐（阶段 D2，f63/f84/trace）。
 
 ### 6.3 灾厄 / 女巫
 
@@ -851,7 +853,8 @@
   跳跃音效排队、`BenchmarkBrainMobAITick`（3.99ms/op、70 allocs/op）。
 - #58：Phantom 日光燃烧/受击 PANIC 逃跑；Slime 落地 `item_slime` 粒子、
   MagmaCube 落地 `flame` 粒子。
-- 已知残余：Phantom 精确盘旋路径点仍为近似；部分音效细节未完全逐项对拍。
+- 已知残余：部分音效细节未完全逐项对拍；Phantom 精确盘旋路径点已由阶段 D2
+  收口。
 
 ### 2026-12-17：Phase 6.3 灾厄/女巫
 

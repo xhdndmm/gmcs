@@ -257,9 +257,14 @@ gmcs 仅 20 个街道，住宅被 `overlapsAny` 拒绝。
 
 #### D2. Phantom 精确盘旋路径点
 
-- [ ] 对照原版精确盘旋路径点、高度/半径与俯冲节奏。
-- [ ] 保留日光燃烧、受击 PANIC 逃跑、俯冲冷却与攻击窗口。
-- [ ] 更新 `f63`/`f84` 与 trace。
+- [x] 对照原版精确盘旋路径点、高度/半径与俯冲节奏：实现
+      `PhantomAttackStrategyGoal` / `PhantomCircleAroundAnchorGoal` /
+      `PhantomSweepAttackGoal` 常量与 RNG 顺序（5–15 半径、-4..5 高度、
+      15° 步进、5 tick 初始 sweep、80–110 tick 间隔）。
+- [x] 保留日光燃烧、受击 PANIC 逃跑、俯冲冷却与攻击窗口。
+- [x] 更新 `f63`/`f84` 与 trace：`f63` 覆盖盘旋目标点/半径/高度、俯冲切换
+      与命中后回到 CIRCLE；`f84` 日光燃烧/受击 PANIC 通过；
+      `phantom_swoop` golden 更新。
 
 **验收**：盘旋路径点不再是简化近似，相关测试通过。
 
@@ -269,6 +274,10 @@ gmcs 仅 20 个街道，住宅被 `overlapsAny` 拒绝。
 - [ ] 覆盖 IDLE/FIGHT/PANIC/HUNT/WORK/PLAY/PLAY_DEAD/CORE 等已实现活动。
 - [ ] 建立统一 Brain benchmark 家族矩阵（Frog 已有基线）。
 - [ ] 记录优化前后 CPU/alloc。
+
+> 进度（2026-12-18）：PR #63 已接入通用 `aiBrainMemory` 与 `brainSpec.memory`
+> trace 快照（`TestBrainTraceMemorySnapshot`，pufferfish golden 随通用 schema
+> 更新）；全 Brain 家族 2 trace/活动覆盖与统一 benchmark 矩阵仍待完成。
 
 **验收**：每个 Brain 家族至少有 2 个 trace 场景与统一基准数据。
 
@@ -285,10 +294,16 @@ gmcs 仅 20 个街道，住宅被 `overlapsAny` 拒绝。
 
 #### D5. legacy 清理与回归冻结
 
-- [ ] 清理已迁移生物遗留但已由 Goal/Brain hook 跳过的 legacy 分支。
-- [ ] 保留必要的 pre-AI（繁殖/特殊交互/RNG 消费顺序）并注释原因。
-- [ ] 更新覆盖守卫，保证静态实体无 AI、所有 mobKind 有注册。
-- [ ] 同步桌面 `todo-ai.md` 与 `docs/todo-ai.md`。
+> 进度（2026-12-18）：PR #63 已删除 `tickMobs` 挂接点后的内联 legacy AI
+> 大分支及 pre-hook 铁傀儡/雪傀儡/狼死分支；`doActivity`/完整 Activity 序列
+> 与通用 trace memory 已完成，`docs/todo-ai.md` 已同步。
+
+- [x] 清理已迁移生物遗留但已由 Goal/Brain hook 跳过的 legacy 分支（PR #63）。
+- [x] 保留必要的 pre-AI（繁殖/特殊交互/RNG 消费顺序）并注释原因（PR #63）。
+- [x] 更新覆盖守卫，保证静态实体无 AI、所有 mobKind 有注册
+      （`TestAllMobKindsRegisteredOrStatic`，PR #63）。
+- [ ] 同步桌面 `todo-ai.md` 与 `docs/todo-ai.md`：仓库内 `docs/todo-ai.md`
+      已随 PR #63 更新；仓库外桌面副本不在版本控制内，尚未验证。
 
 **验收**：legacy 专属路径可删除；覆盖守卫与 trace golden 通过。
 
