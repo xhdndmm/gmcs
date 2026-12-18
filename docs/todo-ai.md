@@ -901,7 +901,8 @@
 - 新增 `f79_ai_residual_guardian_dolphin_test.go`、
   `f80_ai_residual_johnny_test.go`。
 - #53 幻术师失明/隐身法术（f81）；#54 海豚喂食引路查询 buried_treasure（f82）。
-- 已知残余：幻术师镜像分身、部分 Brain trace/benchmark 与 4.3 全量清单。
+- 已知残余（后续 2026-12-18 阶段 D1/D3/D4 已收口，见文末）：幻术师镜像
+  同步、全 Brain 家族 trace/benchmark 基线。
 
 ### 2026-12-17：Phase 4.1 接口收尾
 
@@ -919,3 +920,16 @@
 
 - fork PR：#58 幻翼日光燃烧/受击逃跑 + 史莱姆/岩浆怪落地粒子。
 - 新增 `f84_ai_phantom_slime_polish_test.go`，更新 f63 Phantom Activity 断言。
+
+### 2026-12-18：阶段 D1/D3/D4 AI 残余收口
+
+- D1：Illusioner 按原版修正为 Mirror（DISAPPEAR=4，340 tick）/Blindness
+  （BLINDNESS=5，180 tick，Hard + 目标 ID 变化）状态机，warmup 10/施法 20；
+  `DATA_SPELL_CASTING_ID`（索引 17）迟到同步；原版镜像由客户端在隐身时渲染
+  4 个偏移副本，服务端不生成假实体；f81 重写 + `illusioner_mirror` trace。
+- D3：新增 41 个 `TestMobAITrace` 场景覆盖全部 28 个 Brain 家族（各 >=2）；
+  `TestBrainFamilyTraceCoverage` 守卫；新增 `BenchmarkBrainFamilyMatrix`
+  28 家族基线（`docs/PERFORMANCE.md`）。
+- D4：Warden 穿墙声波、Breeze 贴身跳跃测试；鱼群
+  `FollowFlockLeaderGoal` 聚合/11 格解除/容量 4-5、Salmon 30/50/15 权重与
+  `DATA_TYPE` 元数据（f86 测试）；其余复杂家族由既有测试 + D3 trace 索引。

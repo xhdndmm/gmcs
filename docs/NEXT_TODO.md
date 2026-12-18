@@ -283,11 +283,19 @@ gmcs 仅 20 个街道，住宅被 `overlapsAny` 拒绝。
 
 #### D1. Illusioner 镜像分身
 
-- [ ] 建模假分身实体/生成与消失生命周期、AI 行为与伤害规则。
-- [ ] 处理与失明/隐身法术轮换、玩家追踪、实体同步的互斥。
-- [ ] 补 f84+ 行为测试与 trace。
+- [x] 核对原版：镜像分身是客户端根据 `isInvisible()` 与受伤/1200 tick 计时
+      本地渲染的 4 个偏移副本，**不是服务端假实体**；服务端不生成假分身，
+      通过隐身效果与共享 flags 同步让客户端渲染镜像，避免双份实体。
+- [x] 失明/隐身法术各自独立冷却（180/340 tick）、20 tick 施法/10 tick
+      warmup（`adjustedTickDelay(20)`）、Hard 难度与目标 ID 门控；
+      `DATA_SPELL_CASTING_ID`（索引 17，Byte；DISAPPEAR=4/BLINDNESS=5）
+      在开始/结束施法及迟到跟踪元数据中同步；施法期间停止走位/攻击并看向目标。
+- [x] 重写 `f81_ai_phase4_illusioner_test.go` 覆盖 mirror→隐身→Hard 失明、
+      Normal 无失明、隐身期间禁止重复 mirror、元数据索引/共享 flags；
+      新增 `illusioner_mirror` trace。
 
-**验收**：镜像分身具有独立生命周期与可验证行为测试。
+**验收**：镜像分身具有独立生命周期与可验证行为测试（原版镜像为客户端
+渲染偏移，服务端无假实体）。
 
 #### D2. Phantom 精确盘旋路径点
 
@@ -304,25 +312,49 @@ gmcs 仅 20 个街道，住宅被 `overlapsAny` 拒绝。
 
 #### D3. 全 Brain 家族 trace 与 benchmark
 
-- [ ] 为每个 Brain 家族至少补 2 个 trace 场景并更新 golden。
-- [ ] 覆盖 IDLE/FIGHT/PANIC/HUNT/WORK/PLAY/PLAY_DEAD/CORE 等已实现活动。
-- [ ] 建立统一 Brain benchmark 家族矩阵（Frog 已有基线）。
-- [ ] 记录优化前后 CPU/alloc。
+- [x] 为每个 Brain 家族至少补 2 个 trace 场景并更新 golden：
+      `mobTraceScenarios()` 统一汇总，新增 41 个场景；`TestBrainFamilyTraceCoverage`
+      校验 28 个 Brain 家族各 >=2 场景且所有已注册 Brain mobKind 均映射到家族。
+- [x] 覆盖 IDLE/FIGHT/PANIC/HUNT/WORK/PLAY/PLAY_DEAD/CORE 等已实现活动：
+      allay（idle/work/play）、axolotl（hunt/play_dead）、frog/tadpole、
+      puffer/guardian/fish/aquatic、creaking/nautilus（core）及其他家族
+      idle/fight 场景；`TestMobAITrace` golden 新增场景 42 行。
+- [x] 建立统一 Brain benchmark 家族矩阵：
+      `BenchmarkBrainFamilyMatrix` 覆盖 28 个家族代表生物（每家族 32 只），
+      统一命令与基线表记录在 `docs/PERFORMANCE.md`。
+- [x] 记录基准 CPU/alloc：见 `docs/PERFORMANCE.md` 阶段 D3 表；
+      [ ] 优化前后差值（本轮只采集基线，待 E2 优化时补测）。
 
 > 进度（2026-12-18）：PR #63 已接入通用 `aiBrainMemory` 与 `brainSpec.memory`
-> trace 快照（`TestBrainTraceMemorySnapshot`，pufferfish golden 随通用 schema
-> 更新）；全 Brain 家族 2 trace/活动覆盖与统一 benchmark 矩阵仍待完成。
+> trace 快照；本轮补齐全 Brain 家族 2 trace、活动覆盖与 benchmark 矩阵。
 
 **验收**：每个 Brain 家族至少有 2 个 trace 场景与统一基准数据。
 
 #### D4. 复杂 AI 逐行为对拍
 
-- [ ] Warden 振动/愤怒事件链、穿墙声波。
-- [ ] Breeze 风弹动画、贴脸跳跃、天气交互。
-- [ ] Piglin/Hoglin/Zoglin/ZombifiedPiglin/PiglinBrute 目标细节。
-- [ ] 鱼群合群游动、鲑鱼变体元数据。
-- [ ] Witch/Vindicator/Evoker/Vex/Ravager/Pillager 细节。
-- [ ] Wither/EnderDragon 阶段、路径点、破坏/召唤细节。
+- [x] Warden 振动/愤怒事件链、穿墙声波：`f22_ai_residual_test.go`（方块/
+      投射物振动 anger）、`entities_warden_sonic_test.go`（蓄力/射程/黑暗/
+      冷却）及 `TestD4WardenSonicBoomIgnoresWall`（无视线要求，穿墙命中）。
+- [x] Breeze 服务端行为：`entities_breeze_test.go` 覆盖风弹/击退/不可拾取，
+      `f73_ai_phase4_breeze_test.go` 覆盖 Brain，`TestD4BreezeCloseRangeLeap`
+      覆盖贴脸跳跃后撤（LeapCooldown=40、Y+1.5）；`breeze_idle/fight` trace。
+      [ ] 客户端风弹动画视觉与天气交互仍待真实客户端外部验证。
+- [x] Piglin/Hoglin/Zoglin/ZombifiedPiglin/PiglinBrute 目标细节：
+      `f78_ai_phase4_piglin_family_test.go` 与 `entities_strider_hoglin_fox_test.go`
+      / `entities_hoglin_conversion_test.go` 覆盖狩猎、交易/金甲、主世界转化、
+      诡异菌排斥、群体仇恨与近战。
+- [x] 鱼群合群游动、鲑鱼变体元数据：实现 `FollowFlockLeaderGoal` 版聚合
+      （8 格、领队容量 Cod/TropicalFish=4、Salmon=5、11 格解除跟随、5 tick
+      重新寻路）与 `AbstractSchoolingFish.tick` 1/200 清理；
+      `TestD4FishSchoolingLeaderAndRange`；Salmon 生成权重 30/50/15 与
+      `DATA_TYPE`（索引 17，VarInt）同步，`TestD4SalmonVariantMetadata`。
+- [x] Witch/Vindicator/Evoker/Vex/Ravager/Pillager 细节：
+      `f65`/`f66`/`f74`–`f76`/`f80` 与对应既有行为测试；D3 trace 补齐
+      `witch_idle`、`evoker_*`、`vex_*`、`ravager_*`、`pillager_*`。
+- [x] Wither/EnderDragon 阶段、路径点、破坏/召唤细节：
+      `bossbar_test.go`（Wither 50%/25% 阶段）、`dragon_test.go`（环形路径点/
+      栖息/龙息/水晶治疗）、`ai_brain_wither.go`/`ai_brain_dragon.go`；
+      D3 `wither_idle/fight` trace。
 
 **验收**：每个复杂家族至少有一组原版行为依据 + 定向测试/trace。
 

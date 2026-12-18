@@ -8,6 +8,41 @@
 > 静态实体外，所有 `mobKind` 均已注册 Goal/Selector 或 Brain/Activity；
 > `tickMobs` 内联 legacy AI 大分支已删除，仅保留共享 pre-AI 与静态分支。
 
+## 2026-12-18 阶段 D1/D3/D4：AI 残余收口
+
+### D1 Illusioner 镜像与法术
+
+- 核对原版：镜像分身是客户端在 `isInvisible()` 时本地渲染的 4 个偏移副本
+  （受伤/1200 tick 刷新），不存在服务端假实体；服务端不生成假实体，只同步
+  隐身效果与 Entity shared flags。
+- 实现 `SpellcasterIllager` 状态机：Mirror（DISAPPEAR=4，冷却 340）优先，
+  Blindness（BLINDNESS=5，冷却 180，仅 Hard 且目标 ID 变化）其次；施法
+  warmup 10（`adjustedTickDelay(20)`）、总时长 20；`DATA_SPELL_CASTING_ID`
+  （索引 17，Byte）开始/结束及迟到跟踪同步，施法期间停止走位/攻击并看向目标。
+- `f81_ai_phase4_illusioner_test.go` 重写并新增 `illusioner_mirror` trace。
+
+### D3 全 Brain 家族 trace 与 benchmark
+
+- `mobTraceScenarios()` 统一汇总 `TestMobAITrace`；新增 41 个场景，覆盖全部
+  28 个 Brain 家族至少 2 个 trace（IDLE/FIGHT/PANIC/HUNT/WORK/PLAY/
+  PLAY_DEAD/CORE），`TestBrainFamilyTraceCoverage` 守卫家族映射与数量。
+- 新增 `BenchmarkBrainFamilyMatrix`（28 家族代表生物、每家族 32 只）；
+  `docs/PERFORMANCE.md` 记录命令与基线 ns/op、B/op、allocs/op。
+- 本轮只记录基线，优化前后差值留给 E2。
+
+### D4 复杂 AI 定向对拍
+
+- Warden：`TestD4WardenSonicBoomIgnoresWall` 验证穿墙声波；既有振动/愤怒
+  与蓄力/冷却测试见 `f22`、`entities_warden_sonic_test.go`。
+- Breeze：`TestD4BreezeCloseRangeLeap` 验证贴脸跳跃后撤（冷却 40、Y+1.5）；
+  风弹/击退见 `entities_breeze_test.go`。客户端风弹动画/天气交互未验证。
+- 鱼群：`fishIdleTick` 接入 `FollowFlockLeaderGoal` 版聚合（8 格、容量
+  Cod/TropicalFish=4、Salmon=5、11 格解除、5 tick 重新寻路、领队 1/200 清理）；
+  Salmon 生成权重 30/50/15 并同步 `DATA_TYPE`（索引 17，VarInt）；测试
+  `TestD4FishSchoolingLeaderAndRange`、`TestD4SalmonVariantMetadata`。
+- Piglin 家族、Raider 家族、Wither/EnderDragon 由既有定向测试与 D3 trace
+  覆盖，索引见 `docs/NEXT_TODO.md` D4。
+
 ## 2026-12-18 Phase 3 清理与 Phase 4.1 trace memory
 
 - 清理 `tickMobs` 挂接点后的内联 legacy AI 分支及 pre-hook 铁傀儡/雪傀儡/狼
@@ -18,7 +53,8 @@
 - Phase 4.2.1 全部敌对/下界候选（Piglin/PiglinBrute/Hoglin/Zoglin/Warden/
   Breeze/Evoker/Vex/Ravager/Giant/Illusioner/CamelHusk/Parched/Pillager）已在
   PR #40–#46、#53、#54 迁移；`BenchmarkBrainMobAITick`（128 Frog 约 `3.99ms/op`、
-  `70 allocs/op`）与特殊 AI 测试通过，4.3/4.4 的全家族 2 trace 验证仍待补。
+  `70 allocs/op`）与特殊 AI 测试通过；4.3/4.4 的全家族 2 trace 验证已由下方
+  2026-12-18 阶段 D3 补齐。
 
 ## 2026-12-18 阶段 D2：Phantom 精确盘旋路径点
 
