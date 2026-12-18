@@ -120,6 +120,11 @@
   氧气、水面换气与耗尽溺水；Vindicator 支持 Johnny 命名攻击非灾厄生物。
 - f79/f80 测试通过；仍保留海豚引路、幻术师法术与 4.1/4.3 收尾残余。
 
+## 2026-12-17 Phase 4.1 接口收尾
+
+- 新增 `aiBrainSensors` 结构化环境/状态快照与 `doActivity` 执行入口；
+  `TestBrainFullActivitySequence` 覆盖完整活动切换序列，新增传感器快照测试。
+
 ## 2026-12-17 Phase 2.3：僵尸家族 Goal/Selector 迁移
 
 - 仅迁移 `zombieFamily`：`mobZombie`、`mobHusk`、`mobDrowned`、

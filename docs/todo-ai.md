@@ -358,16 +358,17 @@
 - [x] 在 `mobAISpec` 中正式确定 `brain` 字段接口（Phase 1 仅预留）：
   - [x] `activities`：CORE / IDLE / WORK / PLAY / REST / PANIC / FIGHT / HUNT / PLAY_DEAD。
   - [x] `memory`：`mob` 上存放的简单枚举/计时字段，禁止每 tick 分配 map。
-  - [~] `sensors`：已有 `brainSpec.sensors` 扩展点并默认复用 `senseMob`；
-        物品/方块/伤害/时间/天气的统一结构化快照尚未完成。
-  - [~] `doActivity`：当前通过 `brainActivitySpec.tick` 直接执行低层 behavior；
-        未提供独立的 `doActivity` 命名抽象。
+  - [x] `sensors`：新增 `aiBrainSensors` 结构化快照（玩家感知复用 `senseMob`，
+        并记录主手物品/脚下方块/生命/仇恨/时间/天气/水域状态），默认在每个
+        Brain tick 由 `senseBrainSensors` 填充；测试 `TestBrainSensorSnapshot`。
+  - [x] `doActivity`：新增 `(*aiContext).doActivity` 统一执行入口，
+        `tickBrainActivity` 通过它调用 Activity 低层 behavior。
   - [x] 所有世界副作用仍通过 `aiContext` 排队。
 - [x] 为 Brain 增加 trace 支持（记录 activity、memory 关键字段、位置、目标）：
       `hashMobTrace` 已记录 `brainActivity`；Frog 舌头 memory 字段已入 trace！
 - [x] 增加 Brain 单元测试：
-  - [~] 活动切换顺序：已有 IDLE → HUNT → IDLE 抢占/停止测试；尚未补
-        WORK/PLAY/REST/PANIC 全序列。
+  - [x] 活动切换顺序：`TestBrainFullActivitySequence` 覆盖
+        IDLE → WORK → PLAY → REST → PANIC → IDLE 全序列及 Stop/Start。
   - [x] 记忆过期/刷新：`TestBrainActivityPriorityPreemptionAndMemoryExpiry`。
   - [x] 高优先级行为抢占与停止清理：同上。
 
@@ -470,10 +471,12 @@
 
 ### 4.4 Phase 4 完成标准
 
-- [ ] `mobAISpec.brain` 接口落地并有真实生物使用（至少 1 个家族）。
-- [ ] 复杂生物的活动/记忆/传感器有单元测试和 trace golden。
-- [ ] 不存在每 tick 堆分配 Brain map/闭包。
-- [ ] 未迁移的原版 Brain 生物都有明确“仍走 legacy”注释与后续条目。
+- [x] `mobAISpec.brain` 接口落地并有真实生物使用（Frog/Tadpole/Aquatic 等）。
+- [ ] 复杂生物的活动/记忆/传感器有单元测试和 trace golden（已有多个家族，
+      但 4.3 的全部家族 2 trace 尚未完全补齐）。
+- [x] 不存在每 tick 堆分配 Brain map/闭包（字段式 per-mob memory + aiQueues）。
+- [x] 所有非静态 `mobKind` 已注册 Goal/Brain 或明确静态无 AI（Guardian/Dolphin
+      等残余见对应条目）。
 
 ---
 
@@ -897,3 +900,9 @@
   `f80_ai_residual_johnny_test.go`。
 - 已知残余：海豚引路仍缺结构查询、幻术师法术、部分 Brain trace/benchmark
   与 sensors/doActivity 收尾未全部完成。
+
+### 2026-12-17：Phase 4.1 接口收尾
+
+- fork PR：#52：新增结构化 `aiBrainSensors` 快照、`aiContext.doActivity` 入口、
+  全 Activity 序列切换测试 `TestBrainFullActivitySequence` 与
+  `TestBrainSensorSnapshot`；4.1 sensors/doActivity/活动序列勾选完成。

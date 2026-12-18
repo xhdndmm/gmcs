@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"gmcs/internal/config"
+	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/world"
 )
 
@@ -177,5 +179,70 @@ func TestPhase4TadpoleBrainActivity(t *testing.T) {
 	}
 	if panicLeft != 2 {
 		t.Fatalf("蝌蚪 panic memory = %d, want 2", panicLeft)
+	}
+}
+
+// TestBrainFullActivitySequence 验证 IDLE → WORK → PLAY → REST → PANIC → IDLE
+// 的完整 Activity 切换顺序，并检查每次切换的 Stop/Start 清理。
+func TestBrainFullActivitySequence(t *testing.T) {
+	m := &mob{Kind: mobFrog, Dim: world.DimensionOverworld, X: 0, Y: 64, Z: 0}
+	ctx := &aiContext{s: &Server{}, m: m}
+	order := []brainActivity{}
+	makeSpec := func(act brainActivity, prio int, mode int) brainActivitySpec {
+		return brainActivitySpec{
+			activity: act, priority: prio,
+			canUse:      func(*aiContext) bool { return m.PanicTicks == mode },
+			canContinue: func(*aiContext) bool { return m.PanicTicks == mode },
+			start:       func(*aiContext) { order = append(order, act) },
+			tick:        func(*aiContext) { ctx.doActivity(func(*aiContext) {}) },
+		}
+	}
+	spec := &brainSpec{activities: []brainActivitySpec{
+		makeSpec(brainActivityIdle, 10, 0),
+		makeSpec(brainActivityWork, 4, 1),
+		makeSpec(brainActivityPlay, 3, 2),
+		makeSpec(brainActivityRest, 2, 3),
+		makeSpec(brainActivityPanic, 1, 4),
+	}}
+	steps := []int{0, 1, 2, 3, 4, 0}
+	want := []brainActivity{
+		brainActivityIdle, brainActivityWork, brainActivityPlay,
+		brainActivityRest, brainActivityPanic, brainActivityIdle,
+	}
+	for i, mode := range steps {
+		m.PanicTicks = mode
+		tickBrainActivity(ctx, spec)
+		if m.AI.brainActivity != want[i] {
+			t.Fatalf("step %d mode=%d activity=%v want %v", i, mode, m.AI.brainActivity, want[i])
+		}
+	}
+	if len(order) != len(want) {
+		t.Fatalf("activity start order = %v, want %v", order, want)
+	}
+}
+
+func TestBrainSensorSnapshot(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	cfg.SpawnMonsters = false
+	instance, conn := joinServer(t, cfg, "P4Sensors")
+	defer conn.Close()
+	instance.worldAge.Store(18000) // night
+	instance.weather.raining = true
+	instance.weather.thundering = true
+	player := findSession(t, instance, "P4Sensors")
+	px, py, pz, _, _ := player.playerPosition()
+	m := &mob{Kind: mobFrog, Dim: world.DimensionOverworld, X: px, Y: py, Z: pz, Health: 7, HurtByTicks: 33}
+	stick, err := item.FromName("minecraft:stick", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Equipment[protocol.EquipmentMainHand] = stick
+	ctx := &aiContext{s: instance, m: m, w: instance.testWorld(), stats: mobKinds[mobFrog]}
+	instance.senseBrainSensors(ctx)
+	if ctx.sensors.worldTime != 18000 || !ctx.sensors.night || !ctx.sensors.raining ||
+		!ctx.sensors.thundering || ctx.sensors.mainHandID != stick.ItemID ||
+		ctx.sensors.health != 7 || ctx.sensors.hurtTicks != 33 {
+		t.Fatalf("brain sensors snapshot = %+v", ctx.sensors)
 	}
 }

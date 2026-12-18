@@ -143,6 +143,7 @@ func tickBrainMob(ctx *aiContext) {
 	if spec == nil {
 		return
 	}
+	ctx.s.senseBrainSensors(ctx)
 	if spec.sensors != nil {
 		spec.sensors(ctx)
 	} else {
@@ -227,7 +228,7 @@ func tickBrainActivity(ctx *aiContext, spec *brainSpec) {
 		}
 	}
 	if act.tick != nil {
-		act.tick(ctx)
+		ctx.doActivity(act.tick)
 	}
 }
 
