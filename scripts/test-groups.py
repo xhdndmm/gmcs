@@ -60,6 +60,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "dragon",
                     "phantom",
                     "merchant",
+                    "villager",
                     "vehicle",
                     "leash",
                     "nametag",
@@ -207,6 +208,7 @@ SUITES: dict[str, dict[str, object]] = {
                     "server",
                     "session",
                     "skin",
+                    "vanilla_storage",
                     "sunburn",
                     "tick",
                     "weather",
@@ -247,7 +249,7 @@ SUITES: dict[str, dict[str, object]] = {
         "package": "./internal/world/vanilla",
         "directory": "internal/world/vanilla",
         "rules": (
-            ("structures", ("structure", "jigsaw", "beardifier", "village", "ai_ruined", "f20_portal", "f22_portal")),
+            ("structures", ("structure", "family", "jigsaw", "beardifier", "village", "ai_ruined", "f20_portal", "f22_portal")),
             (
                 "features",
                 (
