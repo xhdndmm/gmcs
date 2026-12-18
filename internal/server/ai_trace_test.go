@@ -61,6 +61,7 @@ func TestMobAITrace(t *testing.T) {
 		{name: "witch_attack", ticks: 60, setup: traceWitchAttack},
 		{name: "nautilus_dash", ticks: 60, setup: traceNautilusDash},
 		{name: "zombie_nautilus_attack", ticks: 60, setup: traceZombieNautilusAttack},
+		{name: "parched_bow", ticks: 60, setup: traceParchedBow},
 	}
 
 	update := os.Getenv("UPDATE_AI_TRACE") == "1"
@@ -616,5 +617,15 @@ func traceZombieNautilusAttack(t *testing.T) (*Server, *session) {
 	puffer.NoAI = true
 	puffer.PersistenceRequired = true
 	instance.entityMu.Unlock()
+	return instance, player
+}
+
+func traceParchedBow(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceParched")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 12)
+	if m := instance.addMob(world.DimensionOverworld, mobParched, px+8, py, pz); m == nil {
+		t.Fatal("生成干尸失败")
+	}
 	return instance, player
 }

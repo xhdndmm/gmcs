@@ -80,6 +80,9 @@ func (s *Server) releaseUseItem(player *session) {
 	if player.tridentCharging {
 		s.firePlayerTrident(player)
 	}
+	if player.spearCharging {
+		s.firePlayerSpear(player)
+	}
 	player.cancelUseItem()
 }
 

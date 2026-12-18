@@ -248,6 +248,13 @@ type session struct {
 	tridentItemID   int32
 	tridentStart    time.Time
 
+	// 长矛使用/蓄力状态（Phase 5.3）。
+	spearCharging      bool
+	spearSlot          int
+	spearItemID        int32
+	spearStart         time.Time
+	spearCooldownUntil time.Time
+
 	// 盾牌格挡状态：伤害结算在 Tick 线程读取，因此用原子字段发布。
 	blocking    atomic.Bool
 	blockSlot   atomic.Int32

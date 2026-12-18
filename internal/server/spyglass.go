@@ -124,6 +124,9 @@ func (s *session) livingFlags() byte {
 	if s.tridentCharging {
 		flags |= livingFlagForSlot(s.tridentSlot)
 	}
+	if s.spearCharging {
+		flags |= livingFlagForSlot(s.spearSlot)
+	}
 	if s.blocking.Load() {
 		flags |= livingFlagForSlot(int(s.blockSlot.Load()))
 	}

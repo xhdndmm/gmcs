@@ -213,6 +213,9 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 	if player.tridentCharging && slot == player.tridentSlot && stack.ItemID == player.tridentItemID {
 		return
 	}
+	if player.spearCharging && slot == player.spearSlot && stack.ItemID == player.spearItemID {
+		return
+	}
 	if scopingSlot, scopingItemID, scoping := player.scopingState(); scoping &&
 		slot == scopingSlot && stack.ItemID == scopingItemID {
 		return
@@ -227,6 +230,17 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 	}
 	// 切换到其它物品：取消所有使用状态。
 	player.cancelUseItem()
+
+	// 长矛：按住右键进入蓄力/突刺状态，释放时按共享长矛判定命中前方目标。
+	if isSpearStack(stack) {
+		player.spearCharging = true
+		player.spearSlot = slot
+		player.spearItemID = stack.ItemID
+		player.spearStart = time.Now()
+		s.syncLivingFlags(player)
+		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
+		return
+	}
 
 	// 收纳袋：主手右键把副手物品按容量存入 / 副手空时取出最后存入的一件。
 	if hand == 0 && item.IsBundleName(name) {
@@ -484,10 +498,11 @@ func (s *session) updateBundleUseAt(now time.Time) {
 func (s *session) cancelUseItem() {
 	// 先清除蓄力标志再同步 living flags：stopSpyglass 会在清除自己的位后
 	// 按剩余状态重算并广播，避免“已取消的拉弓”被当成主手使用中再发一包。
-	wasCharging := s.bowCharging || s.crossbowCharging || s.tridentCharging
+	wasCharging := s.bowCharging || s.crossbowCharging || s.tridentCharging || s.spearCharging
 	s.bowCharging = false
 	s.crossbowCharging = false
 	s.tridentCharging = false
+	s.spearCharging = false
 	if s.server != nil {
 		s.server.cancelBrushing(s)
 		s.server.stopSpyglass(s)
