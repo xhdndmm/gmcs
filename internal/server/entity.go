@@ -4221,17 +4221,6 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			continue
 		}
-		// 成年猪灵狩猎疣猪兽（原版 PiglinAi 的 HUNTING 活动；猪灵蛮兵
-		// 的目标集合不同，未纳入）。
-		if handled, moved := s.tickPiglinHunt(mobWorld, m, stats, targets, &envs); handled {
-			if moved {
-				appendMobMove(m, mobWorld, &moves, &insides, &heads)
-			}
-			if m.HurtCooldown > 0 {
-				m.HurtCooldown--
-			}
-			continue
-		}
 		if nearest != nil && nearestDistance <= stats.followRange {
 			px, py, pz, _, _ := nearest.playerPosition()
 			switch m.Kind {
