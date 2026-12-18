@@ -4344,7 +4344,7 @@ func (s *Server) tickMobs(players []*session) {
 					break
 				}
 				fallthrough
-			case mobVex, mobBee:
+			case mobBee:
 				// 已失去螫针的蜜蜂不再攻击（蜇刺后约 1 秒内死亡）。
 				inRange := nearestDistance <= 2.2 && math.Abs(py-m.Y) <= 2 &&
 					!(m.Kind == mobBee && m.BeeStung)
@@ -4366,48 +4366,6 @@ func (s *Server) tickMobs(players []*session) {
 					attemptedMove = true
 					moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
 				}
-			case mobEvoker:
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				if clear && nearestDistance >= 2 && nearestDistance <= 12 {
-					if m.ShootCooldown > 0 {
-						m.ShootCooldown--
-					}
-					if m.ShootCooldown <= 0 {
-						m.ShootCooldown = skeletonShootCooldown
-						if s.evokerFangTypeID == 0 {
-							// 注册表缺少尖牙实体时退回即时伤害。
-							sonicBooms = append(sonicBooms, pendingSonicBoom{
-								mobID: m.ID, dim: m.Dim, player: nearest,
-								x: px, y: py, z: pz, damage: evokerFangDamage, name: "Evoker Fangs",
-								damageTypeID: s.magicDamageTypeID,
-							})
-						} else {
-							fangs = append(fangs, pendingEvokerFang{
-								dim: m.Dim, x: m.X, y: m.Y, z: m.Z, target: nearest,
-								ownerID: m.ID, ownerName: mobKinds[m.Kind].name,
-							})
-						}
-					}
-					if m.SummonCooldown > 0 {
-						m.SummonCooldown--
-					}
-					if m.SummonCooldown <= 0 {
-						// 10 秒召唤冷却（原版 Evoker 召唤间隔近似）。
-						m.SummonCooldown = 200
-						// 原版 16 格内已有 8 只及以上恼鬼时不施放召唤法术；gmcs 仍重置
-						// 冷却，避免每 tick 扫描恼鬼表（近似）。
-						if s.evokerCanSummonVexLocked(m) {
-							for i := 0; i < evokerSummonVexCount; i++ {
-								summons = append(summons, pendingSummon{dim: m.Dim, x: m.X, y: m.Y, z: m.Z, kind: mobVex})
-							}
-						}
-					}
-					break
-				}
-				// 视线受阻或超出召唤范围：寻路接近；唤魔者不进入旋风人分支，
-				// 避免非旋风人生物发射风弹。
-				attemptedMove = true
-				moved = s.navigateMob(mobWorld, m, px, py, pz, stats.walkSpeed)
 			case mobRavager:
 				// 劫掠兽在近距离（但够不着）发出咆哮：原版 Ravager#roar 对 4 格包围盒
 				// 内所有非灾厄村民活体（玩家也算）造成 6 点伤害并击退。gmcs 以
