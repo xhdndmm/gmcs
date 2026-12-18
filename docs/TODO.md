@@ -615,6 +615,8 @@ vancmp 参数：
       迁移 Brain；补 Slime/Magma 跳跃/体型生命伤害/元数据与 Phantom 俯冲。
 - [x] Phase 6.3：Witch 迁移 Brain、Vindicator 迁移 Goal；补 Vindicator
       斧头破盾与 Witch 远程/自饮随机顺序，f65/f66 测试。
+- [x] Phase 6.4–6.6：贡献者 Phase 3 Goal 覆盖 Fox/Bat/HappyGhast；
+      Creaking 迁移 Brain CORE；ArmorStand 回归检查；Phase 6 收尾。
 
 **验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
 用命令/日志统计；药箭对生物生效。

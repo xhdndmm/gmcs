@@ -3670,8 +3670,9 @@ func (s *Server) tickMobs(players []*session) {
 			s.tickTraderLlamaFollow(s.worldFor(m.Dim), m, &moves, &traderLlamaLinks)
 		}
 		m.tickAllayDuplicationCooldown()
-		if m.Kind == mobCreaking {
-			// 绑定边界、裂纹/无敌计时与注视冻结（原版 Creaking.checkCanMove）。
+		if m.Kind == mobCreaking && m.NoAI {
+			// NoAI 鸣骇者不会进入下方 Brain 挂接点；保留原有绑定/裂纹/注视
+			// 结算，确保既有 NoAI 裂纹计时与心脏联动行为不变。
 			s.tickCreakingHeartBindingLocked(m)
 			if m.Dead {
 				continue

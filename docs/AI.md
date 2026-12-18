@@ -92,6 +92,12 @@
   pre-AI 并通过 `pendingAttack.disablesShield` 实现持斧破盾。
 - trace 新增 `witch_attack`；新增 f65/f66 测试；已知残余：Johnny 行为。
 
+## 2026-12-17 Phase 6.4–6.6 收尾
+
+- 贡献者 PR #29/#33 完成 Phase 3 被动/中立家族（含 Fox/Bat/HappyGhast）；
+  Creaking 迁移 Brain CORE（绑定/裂纹/注视/近战/游荡），NoAI 保留兼容
+  pre-AI；新增 f67 与 ArmorStand 无 AI 回归测试。Phase 6 全部条目收口。
+
 ## 2026-12-17 Phase 2.3：僵尸家族 Goal/Selector 迁移
 
 - 仅迁移 `zombieFamily`：`mobZombie`、`mobHusk`、`mobDrowned`、

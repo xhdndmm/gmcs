@@ -498,3 +498,14 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   prey 仍由 `tickRaiderPrey` pre-AI 处理；`pendingAttack.disablesShield`
   接入斧头破盾；f66 测试覆盖注册/战斗/破盾。
 - [ ] 已知残余：Johnny 命名 Vindicator 攻击全部非灾厄生物未实现。
+
+### 6.4–6.6 Phase 6 收尾（2026-12-17）
+
+- [x] 贡献者 PR #29/#33：Fox/Bat/HappyGhast 迁移到 `ai_passive.go` Goal
+  （`goalFoxCore`/`goalBatCore`/`goalFlyingHover`），Phase 3 覆盖守卫与
+  中性/驯服家族收尾。
+- [x] `mobCreaking`（`ai_brain_creaking.go`）：Brain CORE 接管心脏绑定校验、
+  裂纹/无敌计时、注视冻结/激活、近战（冷却 40 tick）与游荡；NoAI 保留兼容
+  pre-AI 结算；f67 与既有 Creaking 测试通过。
+- [x] `mobArmorStand` 无 AI 分支回归测试（`TestPhase6ArmorStandNoAIBranch`）。
+- [x] Phase 6.6 完成标准全部勾选；桌面与仓库 `docs/todo-ai.md` 同步。
