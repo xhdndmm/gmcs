@@ -4366,53 +4366,6 @@ func (s *Server) tickMobs(players []*session) {
 					attemptedMove = true
 					moved = s.moveFlyingMobToward(m, px, py+1, pz, stats.walkSpeed)
 				}
-			case mobRavager:
-				// 劫掠兽在近距离（但够不着）发出咆哮：原版 Ravager#roar 对 4 格包围盒
-				// 内所有非灾厄村民活体（玩家也算）造成 6 点伤害并击退。gmcs 以
-				// 2.2–8 格近似该半径（见 ai_raider.go 的常量注释）。
-				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
-				if clear && nearestDistance > ravagerRoarMinRange && nearestDistance <= ravagerRoarRange {
-					if m.RoarCooldown > 0 {
-						m.RoarCooldown--
-					}
-					if m.RoarCooldown <= 0 {
-						m.RoarCooldown = ravagerRoarCooldownTicks
-						m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
-						for _, target := range players {
-							if target == nil || !target.canBeAttacked() || target.dimensionID() != m.Dim {
-								continue
-							}
-							tx, ty, tz, _, _ := target.playerPosition()
-							roarDistance := math.Hypot(tx-m.X, tz-m.Z)
-							if roarDistance <= ravagerRoarMinRange || roarDistance > ravagerRoarRange ||
-								math.Abs(ty-m.Y) > 4 {
-								continue
-							}
-							attacks = append(attacks, pendingAttack{
-								mobID: m.ID, dim: m.Dim, player: target, damage: ravagerRoarDamage,
-								name: "Ravager", kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m, roar: true,
-							})
-						}
-						// 同一道咆哮也伤害附近非灾厄村民的生物（灾厄村民与劫掠兽
-						// 自身免疫）。这里在 entityMu 内结算，envs 解锁后广播/掉落。
-						for _, other := range s.mobs {
-							if other == m || !ravagerRoarAffectsMob(other) || other.Dim != m.Dim {
-								continue
-							}
-							roarDistance := math.Hypot(other.X-m.X, other.Z-m.Z)
-							if roarDistance <= ravagerRoarMinRange || roarDistance > ravagerRoarRange ||
-								math.Abs(other.Y-m.Y) > 4 {
-								continue
-							}
-							var env mobEnvironment
-							if s.damageMobFrom(m, other, ravagerRoarDamage, s.mobAttackDamageTypeID, &env) {
-								envs = append(envs, env)
-							}
-						}
-					}
-					break
-				}
-				fallthrough
 			default:
 				moveSpeed := stats.walkSpeed
 				damage := stats.damage
