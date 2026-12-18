@@ -528,3 +528,21 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   aiQueues；Mannequin 无 AI 回归检查；trace `copper_golem_wander`；f71。
   CopperGolem 3 秒检查/开箱动画为客户端表现，仅记录近似。
 - [x] 5.6：测试、vet、test-groups verify 通过；文档已同步。
+
+### 4.2.1 中级敌对/下界生物迁移（2026-12-17）
+
+- [x] `mobWarden`（PR #40）：Brain FIGHT/IDLE，愤怒/黑暗/穿墙声波蓄力与近战；
+  f72。
+- [x] `mobBreeze`（PR #41）：Brain FIGHT/IDLE，风弹/贴脸跳跃避障/滑行；f73。
+- [x] `mobEvoker` / `mobVex`（PR #42）：Brain FIGHT/IDLE，尖牙/召唤上限/恼鬼
+  飞行近战与盘旋；f74。
+- [x] `mobRavager`（PR #43）：Brain FIGHT/IDLE，咆哮全体玩家+nearby mobs/
+  灾厄免疫/200 tick；f75。
+- [x] `mobPillager`（PR #44）：Brain FIGHT/IDLE，弩箭射程/冷却/后退/寻路；f76。
+- [x] `mobGiant` / `mobIllusioner`（PR #45）：Brain 通用近战/游荡；Illusioner
+  Raider prey pre-AI 保留；f77；幻术师专属法术为既有近似。
+- [x] `mobPiglin` / `mobPiglinBrute` / `mobHoglin` / `mobZoglin` /
+  `mobZombifiedPiglin`（PR #46）：Goal/Selector；Piglin 狩猎+近战，Hoglin/
+  Zoglin pre-AI 保留；f78。
+- 除 `mobArmorStand`/`mobMannequin` 静态实体外，所有 `mobKind` 已注册
+  Goal 或 Brain。

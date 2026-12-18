@@ -377,19 +377,43 @@
 
 #### 4.2.1 中级敌对/下界生物
 
-- [ ] `mobPiglin` / `mobPiglinBrute` / `mobHoglin` / `mobZoglin`
-  - [ ] Piglin 活动：金锭捡拾、交易、狩猎、僵尸化免疫、群体愤怒。
-  - [ ] Hoglin 活动：回避扭曲菌/地狱疣、狩猎、转化。
-- [ ] `mobWarden`
-  - [ ] 振动/愤怒累积、声波攻击、近战、黑暗脉冲。
-- [ ] `mobBreeze`
-  - [ ] 风弹远程、贴脸跳跃后撤、天气/环境交互。
-- [ ] `mobEvoker` / `mobVex`
-  - [ ] 尖牙、恼鬼召唤冷却与寿命、目标选择。
-- [ ] `mobRavager`
-  - [ ] 咆哮范围伤害/击退、近战与冲撞（如后续补齐）。
-- [ ] `mobGiant` / `mobIllusioner` / `mobCamelHusk` / `mobParched`
-  - [ ] 先确认已有基础类型与缺失行为，再决定是否纳入 Brain 或普通 Goal。
+> 状态：**全部候选已迁移 Goal/Brain**（PR #40–#46）；部分原版专属法术/交互
+> 仍按既有近似保留在已知残余中。`mobArmorStand`/`mobMannequin` 为静态实体
+> 不注册 AI，其余 `mobKind` 均已注册 Goal 或 Brain。
+
+- [x] `mobPiglin` / `mobPiglinBrute` / `mobHoglin` / `mobZoglin`
+      （PR #46；`ai_piglin_family_goal.go`）
+  - [x] 迁移到 Goal/Selector：`neutralTargetGoal` + `neutralMeleeCore`；
+    Piglin 使用 `piglinCoreGoal` 先执行狩猎疣猪兽，再近战/游荡。
+  - [x] 保留金甲中立过滤、以物易物 pre-AI、群体愤怒/增援、猪灵幼年跟随；
+    Hoglin 15 秒主世界转化与排斥方块 pre-AI；Zoglin 猎物 pre-AI；
+    ZombifiedPiglin 中立/群体仇恨、PiglinBrute 近战。
+  - [x] 测试：`f78_ai_phase4_piglin_family_test.go` 与现有 Piglin/Hoglin/
+        Zoglin 测试通过。
+- [x] `mobWarden`（PR #40；`ai_brain_warden.go`）
+  - [x] Brain FIGHT/IDLE：愤怒累积/黑暗脉冲、声波射程蓄力 34 tick/100 tick
+        周期（穿墙目标支持 attacker/retained 回退）、近战/寻路。
+  - [x] 测试：`f72_ai_phase4_warden_test.go`；全部 Warden 测试通过。
+- [x] `mobBreeze`（PR #41；`ai_brain_breeze.go`）
+  - [x] Brain FIGHT/IDLE：风弹冷却/射程、贴脸跳跃避障后撤、视线受阻滑行。
+  - [x] 测试：`f73_ai_phase4_breeze_test.go`；全部 Breeze 测试通过。
+- [x] `mobEvoker` / `mobVex`（PR #42；`ai_brain_evoker_vex.go`）
+  - [x] Brain FIGHT/IDLE：尖牙冷却/召唤 3 只恼鬼/16 格 8 只上限、恼鬼飞行
+        近战与盘旋；寿命/尖牙/召唤副作用走既有队列。
+  - [x] 测试：`f74_ai_phase4_evoker_vex_test.go`；全部 Evoker/Vex 测试通过。
+- [x] `mobRavager`（PR #43；`ai_brain_ravager.go`）
+  - [x] Brain FIGHT/IDLE：2.2–8 格咆哮 6 伤害/击退、200 tick 冷却、灾厄免疫、
+        全体玩家+nearby mobs，近战/寻路。
+  - [x] 测试：`f75_ai_phase4_ravager_test.go`；全部 Ravager 测试通过。
+- [x] `mobGiant` / `mobIllusioner` / `mobCamelHusk` / `mobParched`
+      （PR #45、#37、#36）
+  - [x] Giant/Illusioner 迁移 Brain FIGHT/IDLE 通用近战/游荡；保留 Illusioner
+        Raider prey pre-AI；新增 `f77` 测试。已知残余：原版幻术师失明/隐身/
+        镜像分身法术未实现（既有 legacy 亦未实现）。
+  - [x] CamelHusk 迁移 Goal（Phase 5.4），Parched 迁移 Brain（Phase 5.3）。
+- [x] `mobPillager`（PR #44；`ai_brain_pillager.go`）
+  - [x] 迁移 Brain FIGHT/IDLE：弩箭射程/冷却/贴脸后退/寻路，保留 Raider prey
+        pre-AI；新增 `f76` 测试。
 
 #### 4.2.2 水域/两栖与特殊交互
 
@@ -850,3 +874,15 @@
   `nautilus_dash`、`zombie_nautilus_attack`、`parched_bow`、
   `camel_husk_wander`、`zombie_horse_wander`、`copper_golem_wander`。
 - 5.1–5.6 清单已核对并勾选；桌面与仓库 `todo-ai.md` 同步。
+
+### 2026-12-17：Phase 4.2.1 中级敌对/下界生物迁移
+
+- fork PR：#40 Warden、#41 Breeze、#42 Evoker/Vex、#43 Ravager、
+  #44 Pillager、#45 Giant/Illusioner、#46 Piglin/Hoglin/Zoglin/ZombifiedPiglin/PiglinBrute。
+- 新增 `ai_brain_warden.go`、`ai_brain_breeze.go`、`ai_brain_evoker_vex.go`、
+  `ai_brain_ravager.go`、`ai_brain_pillager.go`、`ai_brain_giant_illusioner.go`、
+  `ai_piglin_family_goal.go`；测试 f72–f78。
+- 除 `mobArmorStand` / `mobMannequin` 两个固定静态实体外，所有 `mobKind`
+  均已注册 Goal/Selector 或 Brain/Activity。
+- 已知残余：幻术师法术、Guardian 尖刺、Dolphin 换气/引路、Warden/Breeze/
+  Piglin 等原版细节仍按既有近似记录。
