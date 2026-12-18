@@ -258,6 +258,9 @@ func axolotlIdleTick(ctx *aiContext) {
 
 func aquaticIdleTick(ctx *aiContext) {
 	m := ctx.m
+	if m.Kind == mobDolphin {
+		ctx.s.tickDolphinBreath(ctx)
+	}
 	swimSpeed := ctx.stats.walkSpeed
 	if m.PanicTicks > 0 {
 		m.PanicTicks--
@@ -291,5 +294,34 @@ func aquaticIdleTick(ctx *aiContext) {
 		ctx.queueMove()
 	} else if rotated {
 		ctx.queueLookSync()
+	}
+}
+
+// tickDolphinBreath 近似海豚水面换气：头部露出水面时重置 4800 tick 氧气；
+// 长时间潜水耗尽后每 20 tick 受 2 点溺水伤害。
+func (s *Server) tickDolphinBreath(ctx *aiContext) {
+	m := ctx.m
+	if m == nil || ctx.w == nil {
+		return
+	}
+	atSurface := !isWaterState(ctx.w.BlockAtNoLoad(
+		int(math.Floor(m.X)), int(math.Floor(m.Y+1.5)), int(math.Floor(m.Z))))
+	if atSurface {
+		m.AirTicks = 4800
+		m.DrownCooldown = 0
+		return
+	}
+	if m.AirTicks > 0 {
+		m.AirTicks--
+		return
+	}
+	if m.DrownCooldown > 0 {
+		m.DrownCooldown--
+		return
+	}
+	m.DrownCooldown = 20
+	var env mobEnvironment
+	if s.damageMob(m, 2, s.drownDamageTypeID, &env) {
+		ctx.queueEnv(env)
 	}
 }

@@ -2815,6 +2815,10 @@ func (s *Server) addMobSpawnWithPandaGenes(dim world.Dimension, kind mobKind, x,
 		m.ShootCooldown = wardenSonicBoomChargeTicks
 	}
 	m.AirTicks = 300 // 原版 Mob 默认 300 tick 氧气
+	if kind == mobDolphin {
+		// 海豚在水下停留较久后需要上浮换气（原版水生哺乳动物 4800 tick 近似）。
+		m.AirTicks = 4800
+	}
 	if kind == mobChicken || kind == mobTurtle {
 		// 鸡与海龟共用 EggTicks（原版两者都是 6000–12000 tick 的下蛋
 		// 倒计时）；两者由 Kind 分流，互不影响。
@@ -3145,6 +3149,11 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	// 荆棘：被近战攻击的生物按护甲上的荆棘等级概率把伤害反弹给攻击者
 	// （原版 post_attack；反弹在解锁后结算，用 minecraft:thorns 伤害类型）。
 	thornsReflect := s.mobThornsReflect(m)
+	// 守卫者/远古守卫者的尖刺：被近战命中时反弹 2 点伤害（既有近似）。
+	var spikeReflect float32
+	if m.Kind == mobGuardian || m.Kind == mobElderGuardian {
+		spikeReflect = 2
+	}
 	kind := m.Kind
 	m.HurtByName = player.name
 	m.HurtByTicks = 200 // 10 秒仇恨窗口；原版 HurtByTargetGoal 持续到目标失效。
@@ -3264,6 +3273,10 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	if thornsReflect > 0 {
 		position := [3]float64{x, y, z}
 		s.damagePlayer(player, thornsReflect, mobKinds[kind].name, m.ID, thornsDamageTypeID(), &position)
+	}
+	if spikeReflect > 0 {
+		position := [3]float64{x, y, z}
+		s.damagePlayer(player, spikeReflect, mobKinds[kind].name, m.ID, s.mobAttackDamageTypeID, &position)
 	}
 	// 重锤下落攻击命中后重置下落起点（原版把 fallDistance 归零）：命中前
 	// 累计的摔落伤害不再结算，之后继续下落从当前高度重新累计。
