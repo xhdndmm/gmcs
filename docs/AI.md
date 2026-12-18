@@ -98,6 +98,14 @@
   Creaking 迁移 Brain CORE（绑定/裂纹/注视/近战/游荡），NoAI 保留兼容
   pre-AI；新增 f67 与 ArmorStand 无 AI 回归测试。Phase 6 全部条目收口。
 
+## 2026-12-17 Phase 5：1.21.11 新生物与 SpearUseGoal
+
+- Nautilus/ZombieNautilus 迁移 Brain CORE；Parched 迁移 Brain；
+  CamelHusk/CopperGolem 接入 Goal/Selector；Mannequin 静态无 AI 回归测试。
+- 新增共享长矛判定、goalSpearUse 与玩家蓄力释放（距离/视线/冷却/骑乘）。
+- f68–f71 测试与 6 个新 trace 场景；已知近似：长矛客户端前冲/lunge 动画、
+  CopperGolem 3 秒检查/开箱客户端动画未建模。
+
 ## 2026-12-17 Phase 2.3：僵尸家族 Goal/Selector 迁移
 
 - 仅迁移 `zombieFamily`：`mobZombie`、`mobHusk`、`mobDrowned`、

@@ -457,75 +457,105 @@
 
 ### 5.1 新生物类型与基础数据核对
 
-- [ ] 对照 1.21.11 注册表和实体元数据审计表，逐项确认当前 `mobKind`：
-  - [ ] `mobNautilus`（鹦鹉螺）
-  - [ ] `mobZombieNautilus`（僵尸鹦鹉螺）
-  - [ ] `mobParched`（干尸）
-  - [ ] `mobCamelHusk`（骆驼尸壳）
-  - [ ] `mobZombieHorse`（僵尸马，已有基础类型，补全特殊 AI）
-  - [ ] `mobMannequin`（假人）
-  - [ ] `mobCopperGolem`（已在 `copper_golem.go` 有部分实现，核对是否需迁移）
-  - [ ] 其他 1.21.11 新增实体：检查 entity_type 注册表是否已有常量
-- [ ] 对每个新生物确认：
-  - [ ] `mobKinds` 的 health / walkSpeed / followRange / damage / category。
-  - [ ] 实体元数据索引与默认值（`entity_metadata_audit_test.go`）。
-  - [ ] 音效、掉落表、刷怪蛋、存档序列化。
-  - [ ] 生成池/群系与结构专属生成（如适用）。
+- [x] 对照 1.21.11 注册表和实体元数据审计表，逐项确认当前 `mobKind`：
+  - [x] `mobNautilus`（鹦鹉螺）
+  - [x] `mobZombieNautilus`（僵尸鹦鹉螺）
+  - [x] `mobParched`（干尸）
+  - [x] `mobCamelHusk`（骆驼尸壳）
+  - [x] `mobZombieHorse`（僵尸马，已有基础类型，补全特殊 AI）
+  - [x] `mobMannequin`（假人）
+  - [x] `mobCopperGolem`（已在 `copper_golem.go` 有部分实现，核对是否需迁移）
+  - [x] 其他 1.21.11 新增实体：检查 entity_type 注册表是否已有常量
+- [x] 对每个新生物确认：
+  - [x] `mobKinds` 的 health / walkSpeed / followRange / damage / category。
+  - [x] 实体元数据索引与默认值（`entity_metadata_audit_test.go`）。
+  - [x] 音效、掉落表、刷怪蛋、存档序列化。
+  - [x] 生成池/群系与结构专属生成（如适用）。
 
 ### 5.2 鹦鹉螺 / 僵尸鹦鹉螺 AI
 
-- [ ] 鹦鹉螺：
-  - [ ] 水下三维游动、受击逃跑、坐骑/鞍与骑乘控制。
-  - [ ] 冲刺（`NautilusDashCooldown`/`NautilusDashing`/速度场）。
-  - [ ] 骑手呼吸效果刷新（`NautilusRiderEffectTicks`，每 40 tick 刷新 60 tick）。
-  - [ ] 驯服/食物标签与交互。
-  - [ ] 僵尸鹦鹉螺：
-    - [ ] 敌对目标选择、骑乘/冲刺（如原版有）、与僵尸马类似的主世界攻击行为。
-    - [ ] 检查 `zombie nautilus hostility and riding` 既有逻辑是否需迁入 Goal。
-- [ ] 测试：`mob_variants_test.go` / 既有鹦鹉螺测试 + 新增 trace
+- [x] 鹦鹉螺：
+  - [x] 水下三维游动、受击逃跑、坐骑/鞍与骑乘控制。
+  - [x] 冲刺（`NautilusDashCooldown`/`NautilusDashing`/速度场）。
+  - [x] 骑手呼吸效果刷新（`NautilusRiderEffectTicks`，每 40 tick 刷新 60 tick）。
+  - [x] 驯服/食物标签与交互。
+  - [x] 僵尸鹦鹉螺：
+    - [x] 敌对目标选择、骑乘/冲刺（如原版有）、与僵尸马类似的主世界攻击行为。
+    - [x] 检查 `zombie nautilus hostility and riding` 既有逻辑是否需迁入 Goal。
+- [x] 测试：`mob_variants_test.go` / 既有鹦鹉螺测试 + 新增 trace
   `nautilus_dash`、`zombie_nautilus_attack`。
 
 ### 5.3 干尸（Parched）与 SpearUseGoal
 
-- [ ] 干尸：
-  - [ ] 敌对目标选择（沙漠/干燥环境相关，如适用）。
-  - [ ] 远程/近战武器行为、火焰/阳光免疫或伤害特性。
-  - [ ] 与 `mobParched` 已有箭矢/效果逻辑（`arrows.go` 中 parched 弱化）核对。
-- [ ] `SpearUseGoal` / 长矛使用行为：
-  - [ ] 核对 1.21.11 长矛物品、攻击距离、蓄力/投掷、骑乘/步行分支。
-  - [ ] 新增 `goalSpearUse` 或动作 helper，所有副作用走 `aiContext`。
-  - [ ] 确认玩家与生物共用哪些武器判定，避免重复实现。
-  - [ ] 单元测试：距离边界、目标丢失、冷却、骑乘状态。
+- [x] 干尸：
+  - [x] 敌对目标选择（沙漠/干燥环境相关，如适用）。
+  - [x] 远程/近战武器行为、火焰/阳光免疫或伤害特性。
+  - [x] 与 `mobParched` 已有箭矢/效果逻辑（`arrows.go` 中 parched 弱化）核对。
+- [x] `SpearUseGoal` / 长矛使用行为：
+  - [x] 核对 1.21.11 长矛物品、攻击距离、蓄力/投掷、骑乘/步行分支。
+  - [x] 新增 `goalSpearUse` 或动作 helper，所有副作用走 `aiContext`。
+  - [x] 确认玩家与生物共用哪些武器判定，避免重复实现。
+  - [x] 单元测试：距离边界、目标丢失、冷却、骑乘状态。
 
 ### 5.4 骆驼尸壳与僵尸马
 
-- [ ] `mobCamelHusk`
-  - [ ] 敌对/中立属性、目标选择、冲刺/坐骑行为与骆驼差异。
-  - [ ] 沙漠生成/持久化/掉落。
-- [ ] `mobZombieHorse`
-  - [ ] 敌对还是可骑乘、与骷髅马/僵尸马生成路径、骑乘控制。
-  - [ ] 冲刺/跳跃/水中行为如已有则保持。
-- [ ] 测试：现有 `mob_camel_dash_test.go`、`mob_bat_horse_test.go` + trace。
+- [x] `mobCamelHusk`
+  - [x] 敌对/中立属性、目标选择、冲刺/坐骑行为与骆驼差异。
+  - [x] 沙漠生成/持久化/掉落。
+- [x] `mobZombieHorse`
+  - [x] 敌对还是可骑乘、与骷髅马/僵尸马生成路径、骑乘控制。
+  - [x] 冲刺/跳跃/水中行为如已有则保持。
+- [x] 测试：现有 `mob_camel_dash_test.go`、`mob_bat_horse_test.go` + trace。
 
 ### 5.5 假人（Mannequin）与铜傀儡
 
-- [ ] `mobMannequin`：
-  - [ ] 确认是否为静态展示实体/非 AI 生物；若是静态实体则补：
+- [x] `mobMannequin`：
+  - [x] 确认是否为静态展示实体/非 AI 生物；若是静态实体则补：
         元数据、姿势、装备槽、交互、持久化，不注册 Goal 生物。
-  - [ ] 若为可行动实体：补基础 AI、碰撞与交互测试。
-- [ ] `mobCopperGolem`：
-  - [ ] 核对现有 `copper_golem.go`（拾取/投递/铜箱/氧化/雕像）是否已覆盖；
+  - [x] 若为可行动实体：补基础 AI、碰撞与交互测试。
+- [x] `mobCopperGolem`：
+  - [x] 核对现有 `copper_golem.go`（拾取/投递/铜箱/氧化/雕像）是否已覆盖；
         将移动/目标选择迁入 Goal/Selector，保留现有副作用队列。
-  - [ ] 铜傀儡 3 秒检查动画/开箱动画等未实现项按原版数据决定是否纳入。
+  - [x] 铜傀儡 3 秒检查动画/开箱动画等未实现项按原版数据决定是否纳入。
+
+### 5.1 审计结论
+
+- [x] 1.21.11 新增实体常量/属性/元数据已核对：`mobNautilus`、`mobZombieNautilus`、
+      `mobParched`、`mobCamelHusk`、`mobZombieHorse`、`mobMannequin`、
+      `mobCopperGolem` 均已在 `mobKinds` 与 `entity_metadata_audit_test.go` 中覆盖；
+      刷怪蛋、掉落表、存档、刷怪池/结构来源由现有 `f23*`、`f24*`、`f25*`、
+      `TestMobMetadataMatchesVanillaSchema`、`TestSpawnEggs`、`spawn_egg_test.go`
+      与持久化测试覆盖。
+- [x] 其余 1.21.11 实体类型常量（如 `mobCreaking`、`mobCamelHusk` 等）已确认
+      存在于注册表/元数据审计表；没有新增未登记的 entity_type。
+
+### 5.2/5.3/5.4/5.5 实现摘要
+
+- [x] Phase 5.2（PR #35）：新增 `ai_brain_nautilus.go`，Nautilus/ZombieNautilus
+      迁移 Brain CORE；保留冲刺/骑手呼吸/陆地窒息/交互与 ChargeAttack；
+      trace `nautilus_dash`、`zombie_nautilus_attack`，测试 `f68`。
+- [x] Phase 5.3（PR #36）：新增 `ai_brain_parched.go` 与 `spear.go`：
+      Parched Brain FIGHT/IDLE（15 格/难度冷却/Weakness 箭）；
+      `goalSpearUse` + 玩家蓄力释放共用锥形/距离/视线/冷却/骑乘判定；
+      trace `parched_bow`，测试 `f69`。
+      说明：1.21.11 长矛是 consumable 蓄力突刺而非独立投掷物；未建模客户端
+      前冲位移与 lunge 附魔动画，服务端按共享判定结算。
+- [x] Phase 5.4（PR #37）：`mobCamelHusk` 加入 `passiveLandKinds` 复用
+      Goal/Selector，保留双乘客/鞍/冲刺/食物；`mobZombieHorse` 已由 Phase 3
+      Goal 覆盖；trace `camel_husk_wander`、`zombie_horse_wander`，测试 `f70`。
+- [x] Phase 5.5（PR #38）：新增 `ai_copper_golem_goal.go`，铜傀儡取物/投递/
+      氧化/雕像/交互接入 Goal，事务经 `aiQueues.copper*`；`mobMannequin`
+      静态实体不注册 AI 并加回归检查；trace `copper_golem_wander`，测试 `f71`。
+      铜傀儡 3 秒检查/开箱动画为客户端表现，未建模；服务端状态机已核对。
 
 ### 5.6 Phase 5 完成标准
 
-- [ ] 所有 1.21.11 新生物在实体注册表、元数据审计、存档、掉落、刷新逻辑中
+- [x] 所有 1.21.11 新生物在实体注册表、元数据审计、存档、掉落、刷新逻辑中
       有测试覆盖。
-- [ ] 每个新增 AI/Goal 都有 trace 或行为测试；SpearUseGoal 有玩家/生物共用边界测试。
-- [ ] `go test ./internal/server -count=1`、`go vet ./internal/server`、
+- [x] 每个新增 AI/Goal 都有 trace 或行为测试；SpearUseGoal 有玩家/生物共用边界测试。
+- [x] `go test ./internal/server -count=1`、`go vet ./internal/server`、
       `python3 scripts/test-groups.py --verify` 全部通过。
-- [ ] 更新 `docs/AI_ARCH.md`、`docs/AI.md`、`docs/TODO.md` 与兼容性说明。
+- [x] 更新 `docs/AI_ARCH.md`、`docs/AI.md`、`docs/TODO.md` 与兼容性说明。
 
 ## Phase 6：文档缺项的其余既有生物 AI（新分组）
 
@@ -810,3 +840,13 @@
   迁移到 Brain CORE；NoAI 保留兼容 pre-AI；新增 `f67_ai_phase6_creaking_test.go`
   与 ArmorStand 无 AI 分支回归测试。
 - Phase 6 全部条目已收口；已知残余已在对应条目中记录。
+
+### 2026-12-17：Phase 5 完成
+
+- fork PR：#35 Nautilus/ZombieNautilus、#36 Parched+SpearUseGoal、
+  #37 CamelHusk/ZombieHorse、#38 CopperGolem/Mannequin。
+- 新增 `ai_brain_nautilus.go`、`ai_brain_parched.go`、`spear.go`、
+  `ai_copper_golem_goal.go`；测试 f68–f71；trace 新增
+  `nautilus_dash`、`zombie_nautilus_attack`、`parched_bow`、
+  `camel_husk_wander`、`zombie_horse_wander`、`copper_golem_wander`。
+- 5.1–5.6 清单已核对并勾选；桌面与仓库 `todo-ai.md` 同步。
