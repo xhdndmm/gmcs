@@ -4,7 +4,10 @@
 
 package server
 
-import "math"
+import (
+	"math"
+	"strings"
+)
 
 // Phase 6.3：Vindicator Goal/Selector 迁移。
 //
@@ -39,6 +42,34 @@ func (g *goalVindicatorCore) step(ctx *aiContext) {
 	m := ctx.m
 	passiveResetDoor(ctx)
 	attemptedMove, moved := false, false
+	// 原版 Johnny 命名卫道士：主动攻击附近除灾厄村民外的任意活体生物。
+	if prey := ctx.s.johnnyPreyLocked(m); prey != nil {
+		px, py, pz := prey.X, prey.Y, prey.Z
+		preyDistance := math.Hypot(px-m.X, pz-m.Z)
+		playerCloser := ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange &&
+			ctx.playerTargetDistance < preyDistance
+		if !playerCloser {
+			if preyDistance <= mobAttackRange && math.Abs(py-m.Y) < mobAttackVerticalRange &&
+				attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
+				if m.AttackCooldown > 0 {
+					m.AttackCooldown--
+				}
+				if m.AttackCooldown <= 0 {
+					m.AttackCooldown = mobAttackCooldown
+					m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+					var env mobEnvironment
+					if ctx.s.damageMobFrom(m, prey, ctx.stats.damage, ctx.s.mobAttackDamageTypeID, &env) {
+						ctx.queueEnv(env)
+					}
+				}
+			} else {
+				attemptedMove = true
+				moved = ctx.s.navigateMob(ctx.w, m, px, py, pz, ctx.stats.walkSpeed)
+			}
+			passiveTail(ctx, attemptedMove, moved)
+			return
+		}
+	}
 	nearest := ctx.senses.nearest
 	if nearest != nil && ctx.senses.nearestDistance <= ctx.stats.followRange {
 		px, py, pz, _, _ := nearest.playerPosition()
@@ -66,4 +97,39 @@ func (g *goalVindicatorCore) step(ctx *aiContext) {
 		attemptedMove, moved = passiveDefaultStep(ctx)
 	}
 	passiveTail(ctx, attemptedMove, moved)
+}
+
+func isJohnnyVindicator(m *mob) bool {
+	return m != nil && m.Kind == mobVindicator && strings.EqualFold(m.CustomName, "Johnny")
+}
+
+// johnnyPreyLocked 返回 Johnny 卫道士 followRange 内最近的非灾厄活体生物。
+// 同距离选较小实体 ID，避免 map 遍历顺序造成抖动。
+func (s *Server) johnnyPreyLocked(m *mob) *mob {
+	if !isJohnnyVindicator(m) || m.Dead {
+		return nil
+	}
+	var best *mob
+	bestDistance := ctxFollowRange(m)
+	for _, other := range s.mobs {
+		if other == nil || other == m || other.Dead || other.Dim != m.Dim || mobRaiderKind(other.Kind) {
+			continue
+		}
+		dx, dz := other.X-m.X, other.Z-m.Z
+		distance := math.Hypot(dx, dz)
+		if distance > bestDistance {
+			continue
+		}
+		if best == nil || distance < bestDistance || (distance == bestDistance && other.ID < best.ID) {
+			best, bestDistance = other, distance
+		}
+	}
+	return best
+}
+
+func ctxFollowRange(m *mob) float64 {
+	if m == nil || int(m.Kind) >= len(mobKinds) {
+		return 0
+	}
+	return mobKinds[m.Kind].followRange
 }
