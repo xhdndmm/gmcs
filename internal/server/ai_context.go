@@ -47,6 +47,10 @@ type aiQueues struct {
 	witherBreaks []pendingWitherBreak
 	// Phase 6.1：河豚中毒目标队列。
 	pufferPoison []*session
+	// Phase 5.5：铜傀儡取物/投递队列。
+	copperPickups    []pendingCopperPickup
+	copperSources    []pendingCopperSource
+	copperDeliveries []pendingCopperDelivery
 	// Phase 3：legacy 尾部对所有生物都会调用末影人放置/拾取/传送；
 	// 放置函数在 kind 判断前消耗一次 nextRandom，必须在 Goal 中保持同样调用。
 	endermanCarryChanges []pendingEndermanBlockChange
