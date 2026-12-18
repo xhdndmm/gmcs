@@ -409,8 +409,8 @@
 - [x] `mobGiant` / `mobIllusioner` / `mobCamelHusk` / `mobParched`
       （PR #45、#37、#36）
   - [x] Giant/Illusioner 迁移 Brain FIGHT/IDLE 通用近战/游荡；保留 Illusioner
-        Raider prey pre-AI；新增 `f77` 测试。已知残余：原版幻术师失明/隐身/
-        镜像分身法术未实现（既有 legacy 亦未实现）。
+        Raider prey pre-AI；PR #53 补充幻术师 180 tick 失明/隐身法术轮换，
+        `f81` 测试。已知残余：镜像分身实体仍未建模。
   - [x] CamelHusk 迁移 Goal（Phase 5.4），Parched 迁移 Brain（Phase 5.3）。
 - [x] `mobPillager`（PR #44；`ai_brain_pillager.go`）
   - [x] 迁移 Brain FIGHT/IDLE：弩箭射程/冷却/贴脸后退/寻路，保留 Raider prey
@@ -432,7 +432,9 @@
   - [x] 海豚的恩惠效果（`dolphin.go`，周期性刷新附近水中玩家）。
   - [x] 水面换气：4800 tick 氧气、头部露出水面重置、耗尽后每 20 tick 2 点
         溺水伤害（PR #49，`f79` 测试）。
-  - [ ] 玩家附近引路的完整原版行为尚未实现（无沉船/宝藏结构查询）。
+  - [x] 玩家附近引路：喂食生鳕鱼/生鲑鱼后查询最近 buried_treasure 并记录
+        1200 tick 引路目标，水中游向目标（PR #54，`f82` 测试）；玩家离开/
+        到达/冷却后清除。
 - [x] `mobSquid` / `mobGlowSquid`（Brain 已迁移：PR #10、#21）
   - [x] 受击喷墨（普通鱿鱼 `squid_ink` / `squid.squirt`，发光鱿鱼
         `glow_squid_ink` / `glow_squid.squirt`）、方向游动；
@@ -898,11 +900,17 @@
 - fork PR：#49 守卫者尖刺反弹 + 海豚水面换气；#50 Johnny 卫道士。
 - 新增 `f79_ai_residual_guardian_dolphin_test.go`、
   `f80_ai_residual_johnny_test.go`。
-- 已知残余：海豚引路仍缺结构查询、幻术师法术、部分 Brain trace/benchmark
-  与 sensors/doActivity 收尾未全部完成。
+- #53 幻术师失明/隐身法术（f81）；#54 海豚喂食引路查询 buried_treasure（f82）。
+- 已知残余：幻术师镜像分身、部分 Brain trace/benchmark 与 4.3 全量清单。
 
 ### 2026-12-17：Phase 4.1 接口收尾
 
 - fork PR：#52：新增结构化 `aiBrainSensors` 快照、`aiContext.doActivity` 入口、
   全 Activity 序列切换测试 `TestBrainFullActivitySequence` 与
   `TestBrainSensorSnapshot`；4.1 sensors/doActivity/活动序列勾选完成。
+
+### 2026-12-17：Phase 4 残余继续收口
+
+- fork PR：#53 幻术师失明/隐身法术轮换；#54 海豚喂食引路到最近埋藏宝藏。
+- 新增 `f81_ai_phase4_illusioner_test.go`、
+  `f82_ai_residual_dolphin_guide_test.go`。
