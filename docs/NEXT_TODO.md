@@ -203,10 +203,13 @@ gmcs 仅 20 个街道，住宅被 `overlapsAny` 拒绝。
       锁定水/岩浆（主世界/下界）delay/dropOff/slope 与实际扩散等级；实体
       碰撞盒/入水/水流推动统一走 `fluidSurfaceHeight`/`fluidHeightForBox`。
       真实客户端水面视觉与下雨/细雪等外部更新仍属客户端/外部验证项。
-- [ ] 计划刻优先级与同 tick 结算顺序逐项对拍：红石火把/二极管优先级与
+- [x] 计划刻优先级与同 tick 结算顺序逐项对拍：红石火把/二极管优先级与
       `TestRedstoneScheduledTickOrder`/`TestF26RedDiodeTickPriority`、
       流体 `fluidOrder` 稳定结算（`TestFluidTickOrderSequence`）已覆盖；
-      红石/流体跨类型同 tick 顺序仍待逐项对拍。
+      新增 `TestC2ScheduledTickPriorityOverridesSubOrder`（同 tick 火把
+      EXTREMELY_HIGH 先于 NORMAL 红石灯，先于调度序号）与
+      `TestC2BlockTicksSettleBeforeFluidTicks`（对齐原版 ServerLevel 单 tick
+      `blockTicks.tick` 先于 `fluidTicks.tick` 的顺序）。
 - [x] 物品组件持久化补充 `container` 等容器类组件：
       `TestShulkerComponentPersistsThroughPlayerRecord`、
       `TestShulkerComponentPersistsThroughItemEntity`、

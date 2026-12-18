@@ -672,9 +672,11 @@ vancmp 参数：
       写入 moving_piston 状态、下发移动方块实体（`progress` 2 tick 动画）并在
       动画期间推动实体；测试 `TestPistonAnimationUsesMovingPiston` 与既有活塞套件。
       逐方块形状/真实客户端动画对拍仍未完成（见 C3）。
-- [~] 计划刻优先级与同 tick 结算顺序：红石计划刻新增 TickPriority 近似
-      （火把/二极管优先，再按调度序号），流体仍用独立早到期顺序；原版
-      完整计划刻队列/优先级逐项对拍仍待。
+- [~] 计划刻优先级与同 tick 结算顺序：红石计划刻按 TickPriority（火把
+      EXTREMELY_HIGH、二极管三档、其余 NORMAL）再按调度序号稳定结算；流体
+      按独立调度序号稳定结算；新增 `TestC2ScheduledTickPriorityOverridesSubOrder`
+      与 `TestC2BlockTicksSettleBeforeFluidTicks` 覆盖同 tick 优先级与
+      红石先于流体的跨类型顺序。原版完整计划刻预算（65536/tick）等边角仍待。
 - [x] 比较器读取物品展示框 `rotation`（0–7 → 1–8）、绊线与阳光传感器
 - [x] 漏斗与实体容器（箱子矿车/箱子船/漏斗矿车）：漏斗→矿车、矿车→漏斗
       传输与矿车库存持久化已接入。
@@ -957,8 +959,9 @@ vancmp 参数：
       10,488 个含水状态；水中放置任意 waterloggable 方块保留
       waterlogged=true，破坏含水方块恢复水源。
 - [~] 计划刻优先级与同 tick 结算顺序：红石已有火把/二极管优先级与稳定
-      排序；流体计划刻新增 `fluidOrder/fluidSeq` 并按调度序号稳定结算
-      （`TestFluidTickOrderSequence`）；红石/流体跨类型顺序仍待逐项对拍。
+      排序；流体计划刻按 `fluidOrder/fluidSeq` 稳定结算；跨类型顺序与优先级
+      已有回归测试（`TestC2ScheduledTickPriorityOverridesSubOrder`/
+      `TestC2BlockTicksSettleBeforeFluidTicks`），完整预算上限等边角仍待。
 - [x] 漏斗与实体容器（漏斗矿车/箱子矿车/箱子船）。
 - [~] 落方块：沙/红沙/砂砾/混凝土粉末/铁砧/龙蛋在放置到空中或上方方块被破坏时会转成
       `falling_block` 实体并落地/入水结算；已持久化方块/位置/速度/年龄、加入实体跟踪，
