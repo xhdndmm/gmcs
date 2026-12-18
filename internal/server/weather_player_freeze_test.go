@@ -72,9 +72,9 @@ func TestPlayerPowderSnowFreezeAccumulatesAndDamages(t *testing.T) {
 	for i := 0; i < mobFreezeTicksRequired/mobFreezeDecayPerTick; i++ {
 		tickPlayerFreezeOnce(instance, player)
 	}
-	if player.ticksFrozen != mobFreezeTicksRequired {
+	if player.ticksFrozen.Load() != mobFreezeTicksRequired {
 		t.Fatalf("细雪中冻结 tick = %d, want %d（两层细雪每 tick +2）",
-			player.ticksFrozen, mobFreezeTicksRequired)
+			player.ticksFrozen.Load(), mobFreezeTicksRequired)
 	}
 	healthFrozen, _, _ := player.healthStatus()
 
@@ -95,15 +95,15 @@ func TestPlayerPowderSnowFreezeAccumulatesAndDamages(t *testing.T) {
 	instance.testWorld().SetBlock(bx, by, bz, world.AirBlock)
 	instance.testWorld().SetBlock(bx, by+1, bz, world.AirBlock)
 	tickPlayerFreezeOnce(instance, player)
-	if want := mobFreezeTicksRequired - mobFreezeDecayPerTick; player.ticksFrozen != want {
-		t.Fatalf("离开细雪后冻结 tick = %d, want %d", player.ticksFrozen, want)
+	if want := int32(mobFreezeTicksRequired - mobFreezeDecayPerTick); player.ticksFrozen.Load() != want {
+		t.Fatalf("离开细雪后冻结 tick = %d, want %d", player.ticksFrozen.Load(), want)
 	}
 	healthAfterLeave, _, _ := player.healthStatus()
 	for i := 0; i < mobFreezeTicksRequired/mobFreezeDecayPerTick; i++ {
 		tickPlayerFreezeOnce(instance, player)
 	}
-	if player.ticksFrozen != 0 {
-		t.Fatalf("离开细雪后冻结 tick = %d, want 0", player.ticksFrozen)
+	if player.ticksFrozen.Load() != 0 {
+		t.Fatalf("离开细雪后冻结 tick = %d, want 0", player.ticksFrozen.Load())
 	}
 	if health, _, _ := player.healthStatus(); health != healthAfterLeave {
 		t.Fatalf("离开细雪后生命 %v 变化（离开时 %v）", health, healthAfterLeave)
@@ -121,21 +121,21 @@ func TestPlayerPowderSnowFreezeClearedByFireAndLava(t *testing.T) {
 	instance.testWorld().SetBlock(bx, by+1, bz, world.AirBlock)
 	clearHurtCooldown(player)
 
-	player.ticksFrozen = 100
+	player.ticksFrozen.Store(100)
 	if !instance.placeFireAt(instance.testWorld(), world.DimensionOverworld, bx, by, bz) {
 		t.Fatal("placeFireAt = false, want true")
 	}
 	tickPlayerFreezeOnce(instance, player)
-	if player.ticksFrozen != 0 {
-		t.Fatalf("火中冻结 tick = %d, want 0", player.ticksFrozen)
+	if player.ticksFrozen.Load() != 0 {
+		t.Fatalf("火中冻结 tick = %d, want 0", player.ticksFrozen.Load())
 	}
 
 	instance.testWorld().SetBlock(bx, by, bz, world.LavaBlock)
-	player.ticksFrozen = 100
+	player.ticksFrozen.Store(100)
 	clearHurtCooldown(player)
 	tickPlayerFreezeOnce(instance, player)
-	if player.ticksFrozen != 0 {
-		t.Fatalf("岩浆中冻结 tick = %d, want 0", player.ticksFrozen)
+	if player.ticksFrozen.Load() != 0 {
+		t.Fatalf("岩浆中冻结 tick = %d, want 0", player.ticksFrozen.Load())
 	}
 }
 
@@ -156,9 +156,9 @@ func TestPlayerPowderSnowFreezeImmuneWithLeatherArmor(t *testing.T) {
 	for i := 0; i < mobFreezeTicksRequired/mobFreezeDecayPerTick; i++ {
 		tickPlayerFreezeOnce(instance, player)
 	}
-	if player.ticksFrozen != 0 {
+	if player.ticksFrozen.Load() != 0 {
 		t.Fatalf("穿皮革头盔的冻结 tick = %d, want 0（freeze_immune_wearables）",
-			player.ticksFrozen)
+			player.ticksFrozen.Load())
 	}
 
 	// 脱下头盔后恢复累计（同一次 tick 结算从 0 开始累加）。
@@ -167,9 +167,9 @@ func TestPlayerPowderSnowFreezeImmuneWithLeatherArmor(t *testing.T) {
 	for i := 0; i < mobFreezeTicksRequired/mobFreezeDecayPerTick; i++ {
 		tickPlayerFreezeOnce(instance, player)
 	}
-	if player.ticksFrozen != mobFreezeTicksRequired {
+	if player.ticksFrozen.Load() != mobFreezeTicksRequired {
 		t.Fatalf("脱下皮革头盔后冻结 tick = %d, want %d",
-			player.ticksFrozen, mobFreezeTicksRequired)
+			player.ticksFrozen.Load(), mobFreezeTicksRequired)
 	}
 }
 
@@ -272,11 +272,11 @@ func TestPlayerPowderSnowFreezeMetadataOnChange(t *testing.T) {
 	}
 
 	// 累计到上限 140 后继续待在细雪里：值不再变化，因此不应再发包。
-	for player.ticksFrozen < mobFreezeTicksRequired {
+	for player.ticksFrozen.Load() < mobFreezeTicksRequired {
 		tickPlayerFreezeOnce(instance, player)
 	}
-	if player.ticksFrozen != mobFreezeTicksRequired {
-		t.Fatalf("冻结 tick = %d, want %d", player.ticksFrozen, mobFreezeTicksRequired)
+	if player.ticksFrozen.Load() != mobFreezeTicksRequired {
+		t.Fatalf("冻结 tick = %d, want %d", player.ticksFrozen.Load(), mobFreezeTicksRequired)
 	}
 	accrual := collectTicksFrozenUpdates(t, conn)
 	if want := (mobFreezeTicksRequired - 4) / mobFreezeDecayPerTick; len(accrual) != want {

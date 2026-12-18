@@ -146,6 +146,9 @@ func desiredRailShape(w *world.World, x, y, z int) string {
 	n, s := connected["north"], connected["south"]
 	e, wst := connected["east"], connected["west"]
 	switch {
+	case n && s && e && wst:
+		// 四向交叉优先保持直轨（南北），避免退化成弯轨。
+		return "north_south"
 	case n && s && !e && !wst:
 		return "north_south"
 	case e && wst && !n && !s:

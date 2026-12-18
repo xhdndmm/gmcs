@@ -435,3 +435,34 @@ func TestEnvironmentStatePersists(t *testing.T) {
 		t.Fatalf("无呼吸附魔时重连氧气 = %d, want %d", got, maxPlayerAir)
 	}
 }
+
+func TestPlayerFrozenTicksSaveAndRestore(t *testing.T) {
+	player := &session{}
+	player.ticksFrozen.Store(37)
+	data, err := json.Marshal(playerRecordFromSession(player))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		data string
+		want int32
+	}{
+		{"saved", string(data), 37},
+		{"legacy", "{}", 0},
+		{"negative", `{"ticks_frozen":-1}`, 0},
+		{"above maximum", `{"ticks_frozen":2147483647}`, mobFreezeTicksRequired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var record playerRecord
+			if err := json.Unmarshal([]byte(tc.data), &record); err != nil {
+				t.Fatal(err)
+			}
+			restored := &session{}
+			restored.applyPlayerRecord(record)
+			if got := restored.ticksFrozen.Load(); got != tc.want {
+				t.Fatalf("restored frozen ticks = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}

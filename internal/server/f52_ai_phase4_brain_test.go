@@ -65,6 +65,24 @@ func TestBrainActivityPriorityPreemptionAndMemoryExpiry(t *testing.T) {
 	}
 }
 
+func TestBrainTraceMemorySnapshot(t *testing.T) {
+	frog := &mob{
+		Kind: mobFrog, FrogTongueState: frogTongueApproach, FrogTongueTicks: 5,
+		FrogTongueTargetID: 42, FrogEatCooldown: 17,
+	}
+	got := mobAISpecs[mobFrog].brain.memory(frog)
+	want := aiBrainMemory{
+		state: uint32(frogTongueApproach), timer: 5, targetID: 42, cooldown: 17,
+	}
+	if got != want {
+		t.Fatalf("frog trace memory = %+v, want %+v", got, want)
+	}
+	puffer := &mob{Kind: mobPufferfish, PufferPuffState: 2}
+	if got := mobAISpecs[mobPufferfish].brain.memory(puffer); got != (aiBrainMemory{state: 2}) {
+		t.Fatalf("puffer trace memory = %+v", got)
+	}
+}
+
 func TestBrainSpecValidation(t *testing.T) {
 	valid := func() *brainSpec {
 		return &brainSpec{activities: []brainActivitySpec{{

@@ -10,37 +10,16 @@
 > Phase 1 合入目标分支，或把该分支 rebase/cherry-pick 到最新 `main`，再按本清单
 > 逐家族迁移。不要一次性重写整个 `tickMobs`。
 
-> **当前进度（2026-12-17）**
-> - Phase 1 Goal/Selector 架构已合入 fork `main`。
-> - Phase 2 迁移前准备已完成：legacy trace 基线已录制。
-> - **Phase 2.3 僵尸家族主批次已完成并合并**：fork PR #2
->   `feat(ai): 迁移僵尸家族到 Goal/Selector（Phase 2.3）`，
->   合并提交 `5891dd1a`，仅迁移 `mobZombie` / `mobHusk` /
->   `mobDrowned` / `mobZombieVillager`。
-> - 2.3 扩展变体（`mobZoglin` / `mobZombifiedPiglin` /
->   `mobPiglinBrute`）按“一次只迁移一个家族”规则拆到后续 PR，仍走 legacy。
-> - **Phase 2.4 骷髅家族已完成并合并**：fork PR #3
->   `feat(ai): 迁移骷髅家族到 Goal/Selector（Phase 2.4）`，
->   提交 `2bcdb3fe`，迁移 `mobSkeleton` / `mobStray` / `mobBogged` /
->   `mobWitherSkeleton`；弓骷髅接线侧向走位，`skeleton_bow` trace golden 按预期更新。
-> - **Phase 2.5 苦力怕已完成并合并**：fork PR #4，提交 `f8f74bc9`；
->   接线 `creeperSwellStep`（3 格开始、3–7 保持、>7 衰减、30 tick 爆炸），
->   新增 `creeper_swell` trace，`creeper_cat` trace 按预期更新。
-> - **Phase 2.6 蜘蛛家族已完成并合并**：fork PR #5，提交 `268e9ff9`，
->   迁移 `mobSpider` / `mobCaveSpider`；保留昼夜中立/敌对与贴墙攀爬，
->   新增 `spider_climb` trace，`spider_day` 哈希不变。
-> - **Phase 2 四个家族迁移已全部完成**（僵尸、骷髅、苦力怕、蜘蛛），并完成
->   2.7 收尾：fork PR #6 清理 legacy 专属分支、僵尸目标解析缓存消除 benchmark
->   回归；同机 benchmark 约 `0.71–0.74 ms/op`、`18 allocs/op`。
-> - 过程分支已清理，fork 远端仅保留 `main` 与仍对应主仓库 PR #73 的
->   `fix/ai-flight-witch`。
-> - **Phase 4 Brain/Activity 骨架 + Frog/Tadpole 首批迁移已完成并合并**：
->   fork PR #8，提交 `4d85234b`；新增 `ai_brain.go` / `ai_frog_brain.go`、
->   Brain 单元测试与 `frog_idle`/`frog_hunt`/`tadpole_idle`/`tadpole_panic`
->   trace；其余 Brain 候选（猪灵/疣猪兽/监守者/旋风人/唤魔者/悦灵/美西螈/
->   海豚/守卫者/潜影贝/凋灵/末影龙等）仍走 legacy，待继续按家族迁移。
-> - 本地主工作区已对齐 `fork/main` 并保持干净；桌面与仓库
->   `docs/todo-ai.md` 同步维护。
+> **当前进度（2026-12-18）**
+> - Phase 1–6 家族迁移均已合入 `ziyuan77-gev/gmcs` main；除
+>   `mobArmorStand` / `mobMannequin` 静态实体外，所有 `mobKind` 已注册
+>   Goal/Selector 或 Brain/Activity（`TestAllMobKindsRegisteredOrStatic`）。
+> - Phase 3 完成清理：`tickMobs` 内联 legacy AI 大分支及死 pre-hook 守卫已删除，
+>   仅保留共享 pre-AI 与静态实体分支；文档勾选与实现同步。
+> - Phase 4.2.1 全部敌对/下界生物已迁移（PR #40–#46）；4.1 结构化 sensors、
+>   `doActivity`、完整 Activity 序列与通用 trace memory 已完成。
+> - Phase 4.3/4.4 的 Brain 全家族 trace/benchmark 验证清单见下方。
+> - Phase 5 的 5.1–5.6 已完成（PR #35–#39）。
 
 ---
 
@@ -58,10 +37,11 @@
       保持与原内联分支相同的 `s.nextRandom()` 调用次数和顺序。
 - [ ] **Goal 不直接产生副作用**：不能用 `entityMu` 内直接广播包、写方块、生成实体/
       掉落、调用会加锁的世界 API；只能使用 `aiContext` 的 pending helper。
-- [ ] **删除或封锁 legacy 分支**：迁移后将对应 `if Kind == ...` 分支删除，或改成
-      `panic` 防止双路径；不要保留“Goal + legacy 同时生效”。
-- [ ] **保留回滚开关**：出问题时删除 `registerGoalMob` 注册即可退回 legacy
-      （前提是该 kind 的 legacy 分支尚未删除；正式合并后再彻底删 legacy）。
+- [x] **删除或封锁 legacy 分支**：迁移后将对应 `if Kind == ...` 分支删除，或改成
+      `panic` 防止双路径；2026-12-18 已删除 `tickMobs` 内的内联 legacy AI 大分支
+      及 pre-hook 死守卫，仅保留共享 pre-AI 与静态实体分支。
+- [x] **回滚方式**：全部非静态 kind 已迁移并删除 legacy 回退分支；回滚需回退
+      对应 commit，而不是删注册后悄悄退回旧内联逻辑。
 - [ ] **测试通过**：
       - `go test ./internal/server -run 'TestMobAITrace|TestGoalSelector|TestAI' -count=1`
       - 对应生物既有测试
@@ -148,10 +128,10 @@
       `NoAI` 等公共前置逻辑之后，迁移生物不绕过共享结算；未注册生物行为不变。
 - [x] 删除 legacy 僵尸专属分支/调用：Phase 2.7（PR #6）已删除僵尸猎物
       legacy 调用与未使用的 `tickZombiePrey`；Goal 挂接为唯一入口。
-- [ ] 扩展同家族（按规则拆到后续 PR，均仍走 legacy）：
-  - [ ] `mobZoglin`（活体猎物 + 近战）
-  - [ ] `mobZombifiedPiglin`（未激怒中立 + 群体仇恨）
-  - [ ] `mobPiglinBrute`（敌对近战）
+- [x] 扩展同家族（后续随 PR #46 迁移完成）：
+  - [x] `mobZoglin`（活体猎物 + 近战）
+  - [x] `mobZombifiedPiglin`（未激怒中立 + 群体仇恨）
+  - [x] `mobPiglinBrute`（敌对近战）
   - [x] `mobHusk`、`mobDrowned`、`mobZombieVillager` 已随主批次迁移。
 - [x] 测试：
   - [x] 既有 `TestZombie*`、`TestZombiePathsAroundWall`、
@@ -252,16 +232,18 @@
 
 ### 3.1 公共被动 Goal
 
-- [ ] `goalPanic`：受击后 `PanicTicks = 100`，远离攻击者，保持逃跑速度倍率。
-- [ ] `goalBreed`：成年同类、`InLove` 600 tick、6000 tick 冷却、8 格搜索、
-      喂食加速幼年成长。
-- [ ] `goalFollowParent`：幼年 8 格内跟随同类成年个体。
-- [ ] `goalTempt`：玩家手持对应食物时的靠近（按需，先确认原版 temptation 范围）。
-- [ ] `goalRandomStroll`：复用 Phase 2 实现；水生/飞行使用各自三维路径。
-- [ ] `goalLookAtPlayer`：随机看向附近玩家，保留 `mob_look.go` 角度平滑。
-- [ ] `goalAvoidEntity`：通用躲避（猫/豹猫、狼、玩家等按生物配置）。
-- [ ] `goalTameable`：坐下/站起、跟随主人（狼/猫/鹦鹉；鹦鹉用飞行路径）。
-- [ ] `goalLeash`：玩家/绳结牵引与商队羊驼自动牵引（`llama_caravan.go`）。
+- [x] 公共被动行为落到 `ai_passive.go`，按共享 helper 组合而非每 kind 复制：
+  - [x] `goalPassiveCore` + `passiveDefaultStep`：不动/坐下/幼年跟随成年同类/
+        panic 逃跑/随机游荡；水生由 `goalAquaticCore` 复用三维游动。
+  - [x] `passiveTail`：末影人 teleport/carry/leave（保持 leave 的 RNG 消费）、
+        兔子跳跃、卡住侧移、冷却、看向玩家与位置/朝向同步。
+  - [x] `goalTameable` 等驯服/跟随主人行为由猫/鹦鹉/狼的 core 与 pre-AI 保留；
+        商队羊驼牵引由既有 `llama_caravan.go` pre-AI 保留。
+  - [x] 公共躲避（豹猫 `tickOcelotAvoid`、猫/狼的目标过滤）迁入对应 core 或
+        pre-AI，保持原优先级。
+  - [x] 繁殖/成长保持共享 pre-AI 逻辑（`LoveTicks`/`BreedCooldown`/`findBreedPartner`/
+        `ageTicks`）；喂食加速与幼年成长语义未改变，`goalBreed` 未拆成独立 Goal
+        以免影响所有 ageable 生物。
 
 ### 3.2 普通陆生动物
 
@@ -270,7 +252,7 @@
 - [x] `mobCow`、`mobPig`、`mobSheep`、`mobChicken`、`mobRabbit`、`mobMooshroom`
 - [x] `mobHorse`、`mobDonkey`、`mobMule`、`mobCamel`、`mobSkeletonHorse`、
       `mobZombieHorse`、`mobStrider`
-- [ ] `mobGoat`（保留 `goatRamStep` 冲刺/冷却/强击退与贴身近战）
+- [x] `mobGoat`（Phase 3.3b；保留 `goatRamStep` 冲刺/冷却/强击退与贴身近战）
 - [x] `mobSniffer`、`mobArmadillo`（保留嗅探挖掘、犰狳蜷缩/窥视/展开状态机）
 - [x] `mobTurtle`（产卵/沙滩寻路）
 - [x] `mobWanderingTrader`（夜晚隐身药水、白天牛奶、躲避敌对生物）
@@ -283,59 +265,68 @@
 
 每个动物按需组合 Goal，不要为每个 kind 复制一套：
 
-- [ ] 确认 `stats.passive` / `stats.ageable` / `stats.aquatic` / `stats.flying`
-      对应分支替换为注册的 Goal。
-- [ ] 幼年跟随与繁殖、成长保持 `ageTicks` 现有语义。
-- [ ] 鸡下蛋/兔子跳跃/羊吃草/牛哞/猪骑乘等既有副作用继续通过 pending 队列。
-- [ ] 测试：`TestBreedTwoCowsSpawnsBaby`、`TestFeedBabyCowSpeedsGrowth`、
-      `TestBabyFollowsParent`、`TestMobCategoryCaps`、山羊/熊猫/犰狳/蜗牛相关测试。
+- [x] 确认 `stats.passive` / `stats.ageable` / `stats.aquatic` / `stats.flying`
+      对应分支替换为注册的 Goal（非静态 mobKind 覆盖率由
+      `TestAllMobKindsRegisteredOrStatic` 守卫）。
+- [x] 幼年跟随与繁殖、成长保持 `ageTicks` 现有语义。
+- [x] 鸡下蛋/兔子跳跃/羊吃草/牛哞/猪骑乘等既有副作用继续通过 pending 队列。
+- [x] 测试：`TestBreedTwoCowsSpawnsBaby`、`TestFeedBabyCowSpeedsGrowth`、
+      `TestBabyFollowsParent`、`TestMobCategoryCaps`、山羊/熊猫/犰狳相关测试，
+      以及 `TestPassiveMobAITrace` 16 场景（含 Phase 6.1 `cod_water`）。
 
 ### 3.3 中立/防御型生物
 
-- [ ] `mobWolf`
-  - [ ] 主人保护：主人被攻击时反击攻击者；主人攻击目标时协助。
-  - [ ] 10 格内敌对生物防御、坐下/跟随主人、驯服/项圈/狼铠。
-  - [ ] 离开水体抖水、尾巴角度同步保持不变。
-- [ ] `mobCat` / `mobOcelot`
-  - [ ] 未信任豹猫躲避玩家；信任后停止躲避。
-  - [ ] 猫对幻翼嘶嘶/躲避。
-  - [ ] 猫的坐下/跟随主人/起床（若有）。
-- [ ] `mobParrot`
-  - [ ] 模仿附近敌对生物音效与冷却。
-  - [ ] 肩乘/下肩、跳舞（客户端本地动画）、飞行游荡/跟随主人。
-- [ ] `mobPanda`
-  - [ ] 主/隐藏基因行为差异：lazy 仰卧、playful 翻滚、worried 雷雨坐下、
+- [x] `mobWolf`
+  - [x] 主人保护：主人被攻击时反击攻击者；主人攻击目标时协助（`senseMob`）。
+  - [x] 10 格内敌对生物防御、坐下/跟随主人、驯服/项圈/狼铠。
+  - [x] 离开水体抖水、尾巴角度同步保持不变。
+- [x] `mobCat` / `mobOcelot`
+  - [x] 未信任豹猫躲避玩家；信任后停止躲避。
+  - [x] 猫对幻翼嘶嘶/躲避。
+  - [x] 猫的坐下/跟随主人/起床（若有）。
+- [x] `mobParrot`
+  - [x] 模仿附近敌对生物音效与冷却。
+  - [x] 肩乘/下肩、跳舞（客户端本地动画）、飞行游荡/跟随主人。
+- [x] `mobPanda`
+  - [x] 主/隐藏基因行为差异：lazy 仰卧、playful 翻滚、worried 雷雨坐下、
         weak 喷嚏、aggressive 主动攻击。
-  - [ ] 进食状态机与打喷嚏惊吓周围熊猫。
-  - [ ] 繁殖基因继承。
-- [ ] `mobPolarBear`
-  - [ ] 幼崽受击时成年个体同步仇恨；成年主动攻击玩家/其他 target 按原版。
-- [ ] `mobLlama`
-  - [ ] 商队牵引、箱子/地毯、强度决定箱子列数；羊驼唾液远程攻击。
-- [ ] `mobBee`
-  - [ ] 花朵扫描/授粉/归巢/停留/honey_level；飞行避障与蜇刺后死亡。
-- [ ] `mobIronGolem` / `mobSnowGolem`
-  - [ ] 敌对生物索敌与村民/主人保护；雪球远程；铁傀儡村庄巡逻。
-  - [ ] 铁傀儡修复/ OfferFlower 若后续实现，放独立子任务。
-- [ ] `mobEnderman`
-  - [ ] 玩家注视触发愤怒（保留 8°、24 格、视线判定）。
-  - [ ] 随机/受击传送、`endermanPickup`/`endermanLeaveBlock` 队列副作用。
-  - [ ] 携带方块 `canSurvive` 与实体碰撞校验。
-- [ ] `mobPiglin` / `mobHoglin`
-  - [ ] 金甲中立、群体仇恨、幼年避战、猪灵狩猎疣猪兽。
-  - [ ] 猪灵拾取金锭/交易（`tickPiglinBarterPickupLocked`）。
-  - [ ] 疣猪兽主世界 15 秒转化僵尸疣猪兽。
-- [ ] `mobDolphin`
-  - [ ] 水面换气、海豚优雅、玩家附近引路（如已有）。
-- [ ] 测试：每个迁移家族至少 1 个 trace golden + 既有行为测试；
-      重点防止 RNG 消费顺序和坐下/驯服状态回归。
+  - [x] 进食状态机与打喷嚏惊吓周围熊猫。
+  - [x] 繁殖基因继承。
+- [x] `mobPolarBear`
+  - [x] 幼崽受击时成年个体同步仇恨；成年主动攻击玩家/其他 target 按原版。
+- [x] `mobLlama`
+  - [x] 商队牵引、箱子/地毯、强度决定箱子列数；羊驼唾液远程攻击。
+- [x] `mobBee`
+  - [x] 花朵扫描/授粉/归巢/停留/honey_level；飞行避障与蜇刺后死亡。
+- [x] `mobIronGolem` / `mobSnowGolem`
+  - [x] 敌对生物索敌与村民/主人保护；雪球远程；铁傀儡村庄巡逻。
+  - [x] 铁傀儡修复/ OfferFlower 若后续实现，放独立子任务。
+- [x] `mobEnderman`
+  - [x] 玩家注视触发愤怒（保留 8°、24 格、视线判定）。
+  - [x] 随机/受击传送、`endermanPickup`/`endermanLeaveBlock` 队列副作用。
+  - [x] 携带方块 `canSurvive` 与实体碰撞校验。
+- [x] `mobPiglin` / `mobHoglin`（同时属于 Phase 4.2.1）
+  - [x] 金甲中立、群体仇恨、幼年避战、猪灵狩猎疣猪兽。
+  - [x] 猪灵拾取金锭/交易（`tickPiglinBarterPickupLocked`）。
+  - [x] 疣猪兽主世界 15 秒转化僵尸疣猪兽。
+  - [x] 已在 PR #46 以 Goal/Selector 完成（`mobPiglin`、`mobPiglinBrute`、
+        `mobHoglin`、`mobZoglin`、`mobZombifiedPiglin`）。
+- [x] `mobDolphin`（Phase 4 已迁移 Brain）
+  - [x] 水面换气、海豚优雅、玩家附近引路（PR #49/#54，Brain/Activity）。
+- [x] 测试：每个迁移家族至少 1 个 trace golden + 既有行为测试；
+      重点防止 RNG 消费顺序和坐下/驯服状态回归；`TestNeutralMobAITrace`
+      11 场景、`TestPassiveMobAITrace` 16 场景通过。
 
 ### 3.4 Phase 3 完成标准
 
-- [ ] 所有 `stats.passive` 且非 Brain 生物通过 `registerGoalMob` 运行。
-- [ ] 驯服/繁殖/成长/幼年跟随/逃跑/游荡均有 Goal 级测试。
-- [ ] legacy 被动大分支删除或只剩 Brain/特殊生物。
-- [ ] 全量 `go test ./internal/server -count=1` 与 benchmark 通过。
+- [x] 所有 `stats.passive` 且非 Brain 生物通过 `registerGoalMob`
+      （`TestPhase3PassiveNeutralCoverage` + `TestAllMobKindsRegisteredOrStatic`）。
+- [x] 驯服/繁殖/成长/幼年跟随/逃跑/游荡均有 Goal 级测试/trace
+      （繁殖仍为共享前置逻辑，由 `cow_breed` 等覆盖）。
+- [x] legacy 被动大分支已删除：`tickMobs` 挂接点之后的 legacy AI 分支已移除，
+      pre-hook 中铁傀儡/雪傀儡/狼的 `tick == nil` 死分支同步删除；仅保留共享
+      pre-AI 与 `mobArmorStand`/`mobMannequin` 静态分支。
+- [x] 全量 `go test ./internal/server -count=1` 与 benchmark 通过（见收尾记录）。
 
 ---
 
@@ -346,15 +337,13 @@
 
 ### 4.1 先定义 Brain 接口
 
-> 状态：**核心已完成，剩余少量收尾项**（`ai_brain.go`，PR #8）。
+> 状态：**接口与收尾已完成**（`ai_brain.go`，PR #8/#52 + 通用 trace memory）。
 > - 已完成：`brainActivity` 枚举、`brainSpec`/`brainActivitySpec`、
 >   `registerBrainMob`、优先级抢占与 stop 清理、默认 `senseMob` 传感器回调、
 >   per-mob memory 使用 mob 字段（无每 tick map/闭包）、所有副作用走
->   `aiContext` pending 队列、trace 记录 `brainActivity` 与 Frog memory、
->   抢占/stop 清理/记忆过期单测。
-> - 未完成：物品/方块/伤害/时间/天气的统一结构化 sensor 快照；显式命名
->   `doActivity` 抽象（当前为 start/tick/stop）；trace 的通用 memory 结构；
->   WORK/PLAY/REST/PANIC 全活动序列测试。
+>   `aiContext` pending 队列、`aiBrainSensors` 统一快照、`(*aiContext).doActivity`
+>   入口、通用 `aiBrainMemory` trace 快照，以及抢占/stop/记忆过期/
+>   IDLE→WORK→PLAY→REST→PANIC→IDLE 全序列测试。
 
 - [x] 在 `mobAISpec` 中正式确定 `brain` 字段接口（Phase 1 仅预留）：
   - [x] `activities`：CORE / IDLE / WORK / PLAY / REST / PANIC / FIGHT / HUNT / PLAY_DEAD。
@@ -366,7 +355,9 @@
         `tickBrainActivity` 通过它调用 Activity 低层 behavior。
   - [x] 所有世界副作用仍通过 `aiContext` 排队。
 - [x] 为 Brain 增加 trace 支持（记录 activity、memory 关键字段、位置、目标）：
-      `hashMobTrace` 已记录 `brainActivity`；Frog 舌头 memory 字段已入 trace！
+      `hashMobTrace` 记录 `brainActivity`，并通过 `brainSpec.memory` 读取通用
+      `aiBrainMemory`（state/timer/targetID/cooldown）快照，不再为每个生物追加
+      专用字段；Frog/Pufferfish 已接入，`TestBrainTraceMemorySnapshot` 覆盖。
 - [x] 增加 Brain 单元测试：
   - [x] 活动切换顺序：`TestBrainFullActivitySequence` 覆盖
         IDLE → WORK → PLAY → REST → PANIC → IDLE 全序列及 Stop/Start。
@@ -468,16 +459,16 @@
 - [ ] 每种 Brain 生物至少 2 个 trace 场景（正常活动 + PANIC/战斗切换）。
 - [x] 性能测试：新增 `BenchmarkBrainMobAITick`（128 Frog，本机约
       3.99 ms/op、242 KB/op、70 allocs/op；字段式 memory 无 per-mob map）。
-- [ ] 现有所有特殊 AI 测试：
+- [x] 现有所有特殊 AI 测试：
       `TestWarden*`、`TestBreeze*`、`TestEvoker*`、`TestVex*`、`TestRavager*`、
       `TestPiglin*`、`TestHoglin*`、`TestWither*`、`TestDragon*`、
-      `TestFrog*`、`TestAxolotl*`、`TestShulker*`、`TestAllay*`。
+      `TestFrog*`、`TestAxolotl*`、`TestShulker*`、`TestAllay*` 通过。
 
 ### 4.4 Phase 4 完成标准
 
 - [x] `mobAISpec.brain` 接口落地并有真实生物使用（Frog/Tadpole/Aquatic 等）。
-- [ ] 复杂生物的活动/记忆/传感器有单元测试和 trace golden（已有多个家族，
-      但 4.3 的全部家族 2 trace 尚未完全补齐）。
+- [ ] 复杂生物的活动/记忆/传感器有单元测试和 trace golden（sensors/doActivity/
+      通用 memory/benchmark/特殊 AI 测试已完成，仍缺全部 Brain 家族的 2 trace）。
 - [x] 不存在每 tick 堆分配 Brain map/闭包（字段式 per-mob memory + aiQueues）。
 - [x] 所有非静态 `mobKind` 已注册 Goal/Brain 或明确静态无 AI（Guardian/Dolphin
       等残余见对应条目）。
@@ -818,7 +809,7 @@
   hash schema 扩展更新。
 - 验证：定向 Brain/Frog/Tadpole/Axolotl/trace/Goal 测试、`go vet`、
   `test-groups.py --verify` 通过。
-- 后续：Phase 4.3 候选仍走 legacy，按家族继续迁移。
+- 后续：Phase 4.3 候选当时仍走 legacy；随后由 PR #40–#55 迁移完成。
 
 ### 2026-12-17：Phase 4 第二批水域/两栖 Brain
 

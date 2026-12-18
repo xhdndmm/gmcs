@@ -160,16 +160,38 @@ gmcs 仅 20 个街道，住宅被 `overlapsAny` 拒绝。
 
 #### C1. 移动物理、碰撞与载具
 
-- [ ] 逐方块精确碰撞形状，优先修复“服务器回拉/穿过装饰方块”。
-- [ ] 完整鞘翅滑翔：客户端俯仰/阻力、撞墙、烟花直接加速与消耗。
-- [ ] 马/驴/骡/羊驼/骆驼/炽足兽：
-      - 箱子 GUI
-      - 马跳跃蓄力
-      - 多乘客位置与骑乘互斥清理
-- [ ] 完整 `RailState`：多段连接传播、上下层坡道、交叉/弯轨、精确曲线插值。
-- [ ] 矿车变体完整行为：燃料、TNT、漏斗/箱子库存持久化。
-- [ ] 船只完整物理：冰面滑行、气泡柱上升、逐轴碰撞、乘客同步。
-- [ ] 移动校验与反作弊阈值逐项对照原版，补充网络级回归测试。
+- [x] 逐方块精确碰撞形状：漏斗（按 facing 的 TOP/FUNNEL/漏斗嘴）、堆肥桶
+      （底 2/16 + 四壁 2/16 厚至 16/16）、蜡烛 1–4 支、铁砧 X/Z 轴、
+      砂轮 FACE/FACING、花盆与 potted_*、海龟蛋单/多颗、滴水石锥与末地烛
+      默认状态已按 1.21.4/1.21.11 反编译常量精确化；
+      `tools/genregistries/shapes.go` 同步生成常量，运行时由
+      `internal/registry/block_shapes_exact.go` 覆盖表补齐；
+      回归：`TestShapeExactDecorativeBlocks`。
+- [x] 完整鞘翅滑翔：视线/pitch 迭代（俯冲/抬头/水平对齐/0.99/0.98 阻力）、
+      烟花直接加速与消耗、撞墙 `fly_into_wall`（按损失水平速度）、
+      落水/落地中断；回归：`TestF46Elytra*`、`TestPhysicsElytra*`。
+- [x] 马/驴/骡/羊驼/骆驼/炽足兽：箱子 GUI（HorseInventoryMenu 3 列/5 列/
+      羊驼 strength 列）、马跳跃蓄力与抬身窗口、多乘客座位（骆驼 +0.5/-0.7、
+      快乐恶魂四座位）及乘客前移/断线清理；回归：`TestChested*`、
+      `TestHorseJump*`、`TestF26CamelSecondSeatAndCleanup`、
+      `TestF26MobMoveAndJumpNetwork`。
+- [x] 完整 `RailState`：多段连接传播、上下层坡道、交叉直轨优先、
+      四向组合与弯轨半径 0.5 的四分之一圆弧位置/切线速度插值；
+      回归：`TestRail*`、`TestF26RailCurveInterpolationArc`、
+      `TestF26RailCurveAllShapes`、`TestF26RailCrossPriority`。
+- [x] 矿车变体：燃料矿车燃料标签/3600 tick/推力方向/持久化、TNT 矿车
+      激活铁轨引信、漏斗矿车 5 格库存与激活铁轨禁用、箱子矿车库存持久化；
+      回归：`TestFurnaceMinecartFuelAndPush`、`TestF26Vehicle*`、
+      `Test*Minecart*`。
+- [x] 船只完整物理：冰/浮冰/蓝冰滑行摩擦与速度上限、气泡柱灵魂沙上升/
+      岩浆块下沉（垂直 ClipMove 防穿顶/穿底）、逐轴碰撞、双乘客座位与
+      划桨同步；回归：`TestBoatIce*`、`TestF26BoatBubbleColumnVerticalPhysics`、
+      `TestBoatPaddle*`、`TestF26VehicleBoatSecondPassengerSeat`。
+- [x] 移动校验与反作弊阈值：Move Vehicle 按三维位移 100 格硬上限拒绝并
+      回拉（含坐骑）、骑乘互斥、断线/死亡清理、潜行边缘/悬空上升/水中
+      阈值与传送确认窗口；网络级回归：`TestF26VehicleMoveNetworkBoatAndValidation`、
+      `TestF26MinecartMoveNetwork`、`TestF26MobMoveAndJumpNetwork`、
+      `TestPaddleBoatServerboundWithoutEntityID`。
 
 **验收**：每种载具至少一个网络级回归测试；常见移动不出现明显回拉。
 

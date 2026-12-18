@@ -11,7 +11,7 @@ tadpole_idle 786cc4485d99f975
 tadpole_panic 08df3a614db284cd
 fish_idle 8d009b3cc32babcc
 fish_panic 174bba8b2dd77b3a
-puffer_inflate 7dcada486383bec7
+puffer_inflate 654c68d0cce8f507
 slime_jump 62f91bc619c458fb
 magma_jump 5d342c262b53768a
 silverfish_wander a65d189c248b6a0a
@@ -21,7 +21,7 @@ ghast_shoot dc414c60486ce7e1
 phantom_swoop f29609945c28ca24
 witch_attack ba3698e5c89ab551
 nautilus_dash 9b7568e887b2bc75
-zombie_nautilus_attack c2e45f1cb7f550f4
+zombie_nautilus_attack bbb074fe1b56a554
 parched_bow e060911d17f3eb59
 camel_husk_wander 34bad93f64dfeb95
 zombie_horse_wander 441e24c07023dfa5
