@@ -1113,6 +1113,12 @@ type mob struct {
 	// PufferPuffState 是 Pufferfish.DATA_PUFF_STATE（0 未膨胀、1 半膨胀、
 	// 2 全膨胀），由 Brain PANIC 活动推进并同步元数据索引 17。
 	PufferPuffState uint8
+	// DolphinGuideTicks/DolphinGuideX/DolphinGuideZ/DolphinGuidePlayer 是
+	// 玩家喂食生鱼后海豚引路记忆（目标为最近 buried_treasure 中心坐标）。
+	DolphinGuideTicks  int
+	DolphinGuideX      float64
+	DolphinGuideZ      float64
+	DolphinGuidePlayer string
 	// DolphinGraceCooldown 是海豚下一次扫描并刷新“海豚的恩惠”的剩余冷却
 	// tick（见 dolphin.go）；0 表示本 tick 扫描并给附近水中玩家施加效果。
 	DolphinGraceCooldown int

@@ -13,6 +13,7 @@ import (
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
+	"gmcs/internal/world/vanilla"
 )
 
 // 生物交互：喂食、求偶、繁殖与挤奶。
@@ -469,6 +470,21 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		if stewStack, err := item.FromName("minecraft:mushroom_stew", 1); err == nil {
 			player.inventory.Set(handSlot, stewStack)
 			player.syncInventorySlot(handSlot)
+		}
+	} else if m.Kind == mobDolphin && !m.Baby && m.Dim == world.DimensionOverworld &&
+		(isItem(held, "minecraft:cod") || isItem(held, "minecraft:salmon")) {
+		// 海豚引路：喂食生鳕鱼/生鲑鱼后记录最近 buried_treasure 中心作为
+		// 引路目标（原版海豚会把玩家带向最近宝藏；结构查询使用 worldgen
+		// 官方 random_spread 定位）。
+		cx, cz := int(math.Floor(m.X))>>4, int(math.Floor(m.Z))>>4
+		if tx, tz, ok := vanilla.LocateStructure(s.config.WorldSeed, "minecraft:overworld",
+			"minecraft:buried_treasure", cx, cz, 64); ok {
+			m.DolphinGuideX = float64(tx*16 + 8)
+			m.DolphinGuideZ = float64(tz*16 + 8)
+			m.DolphinGuideTicks = 1200
+			m.DolphinGuidePlayer = player.name
+			m.PersistenceRequired = true
+			consumed = true
 		}
 	} else if consumed || sheared {
 
