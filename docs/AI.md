@@ -114,6 +114,12 @@
 - 测试 f72–f78；除 ArmorStand/Mannequin 静态实体外所有 mobKind 已有 AI 注册。
 - 已知残余：幻术师专属法术等原版细节仍为既有近似。
 
+## 2026-12-17 Phase 4 残余补全
+
+- Guardian/ElderGuardian 近战受击反弹 2 点尖刺伤害；Dolphin 增加 4800 tick
+  氧气、水面换气与耗尽溺水；Vindicator 支持 Johnny 命名攻击非灾厄生物。
+- f79/f80 测试通过；仍保留海豚引路、幻术师法术与 4.1/4.3 收尾残余。
+
 ## 2026-12-17 Phase 2.3：僵尸家族 Goal/Selector 迁移
 
 - 仅迁移 `zombieFamily`：`mobZombie`、`mobHusk`、`mobDrowned`、

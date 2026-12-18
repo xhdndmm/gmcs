@@ -546,3 +546,11 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   Zoglin pre-AI 保留；f78。
 - 除 `mobArmorStand`/`mobMannequin` 静态实体外，所有 `mobKind` 已注册
   Goal 或 Brain。
+
+### Phase 4 残余补全（2026-12-17）
+
+- [x] 守卫者/远古守卫者近战尖刺反弹 2 点（PR #49；`f79`）。
+- [x] 海豚 4800 tick 氧气/水面换气/耗尽溺水（PR #49；`f79`）。
+- [x] Johnny 命名卫道士攻击非灾厄活体（PR #50；`f80`）。
+- 已知残余：海豚引路结构查询、幻术师专属法术、4.1 sensors/doActivity
+  收尾与 4.3 trace/benchmark 未完成。
