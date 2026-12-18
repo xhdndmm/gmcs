@@ -4102,6 +4102,17 @@ func (s *Server) tickMobs(players []*session) {
 				}
 			}
 		}
+		// 灾厄村民会主动攻击村民/流浪商人/铁傀儡（原版 Raider 的
+		// NearestAttackableTargetGoal；袭击波次同样复用该路径）。
+		if handled, moved := s.tickRaiderPrey(mobWorld, m, stats, targets, &envs); handled {
+			if moved {
+				appendMobMove(m, mobWorld, &moves, &insides, &heads)
+			}
+			if m.HurtCooldown > 0 {
+				m.HurtCooldown--
+			}
+			continue
+		}
 		// Phase 1 opt-in Goal 挂接点：到这里为止的公共前置逻辑（反弃用、
 		// 模拟距离、目标快照、环境/流体/气泡柱、NoAI 与生物专属前置行为）
 		// 已经完成；Goal 生物在这里接管 AI，并跳过 legacy 目标选择/行为。
@@ -4207,17 +4218,6 @@ func (s *Server) tickMobs(players []*session) {
 			}
 			if m.AttackCooldown > 0 {
 				m.AttackCooldown--
-			}
-			continue
-		}
-		// 灾厄村民会主动攻击村民/流浪商人/铁傀儡（原版 Raider 的
-		// NearestAttackableTargetGoal；袭击波次同样复用该路径）。
-		if handled, moved := s.tickRaiderPrey(mobWorld, m, stats, targets, &envs); handled {
-			if moved {
-				appendMobMove(m, mobWorld, &moves, &insides, &heads)
-			}
-			if m.HurtCooldown > 0 {
-				m.HurtCooldown--
 			}
 			continue
 		}
