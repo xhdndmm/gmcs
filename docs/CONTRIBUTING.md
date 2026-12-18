@@ -249,7 +249,7 @@ PERFORMANCE.md）。默认每个模拟玩家从不同方向随机漫游（`-move
 | 新增/修改命令行参数、脚本选项 | CONFIG_AND_TOOLS.md；工具 `-h` 输出 |
 | 新增文件格式或存储变化 | 相关存储文档；玩家地图互迁见 MIGRATION.md |
 | 新增/删除/改名文档 | INDEX.md、README「文档导航」、本节表格 |
-| 完成一批待办 | TODO.md 里移除已完成项；批次记录写入 TODO_ARCHIVE.md |
+| 完成一批待办 | TODO.md 里移除已完成项；阶段路线图勾选 NEXT_TODO.md；批次记录写入 TODO_ARCHIVE.md |
 | 删除审计/计划类文档 | 被引用处保留“已删除”说明并指向替代文档（不留死链） |
 
 文档分工与单一来源见 [INDEX.md](INDEX.md)；PR 前用
