@@ -509,3 +509,22 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   pre-AI 结算；f67 与既有 Creaking 测试通过。
 - [x] `mobArmorStand` 无 AI 分支回归测试（`TestPhase6ArmorStandNoAIBranch`）。
 - [x] Phase 6.6 完成标准全部勾选；桌面与仓库 `docs/todo-ai.md` 同步。
+
+## Phase 5：1.21.11 新生物与专用 Goal（2026-12-17）
+
+- [x] 5.1 审计：Nautilus/ZombieNautilus/Parched/CamelHusk/ZombieHorse/
+  Mannequin/CopperGolem 的 mobKinds/元数据/刷怪蛋/掉落/存档/生成来源均由
+  现有审计与 f23/f24/f25 测试覆盖；无遗漏 entity_type 常量。
+- [x] 5.2（PR #35）：`ai_brain_nautilus.go`；Nautilus/ZombieNautilus Brain
+  CORE，保留冲刺/骑手 Breath/陆地窒息/交互驯服与 ChargeAttack；trace
+  `nautilus_dash`、`zombie_nautilus_attack`；f68。
+- [x] 5.3（PR #36）：`ai_brain_parched.go` + `spear.go`；Parched Brain
+  FIGHT/IDLE；共享 `spearTargetInCone`/伤害/冷却/骑乘判定、`goalSpearUse`
+  与玩家蓄力释放；trace `parched_bow`；f69。已知近似：无客户端前冲动画/
+  lunge 动画；长矛为 consumable 突刺而非投掷物。
+- [x] 5.4（PR #37）：CamelHusk 加入 passiveLandKinds（Goal），ZombieHorse
+  已由 Phase3 Goal 覆盖；trace 两项；f70。
+- [x] 5.5（PR #38）：`ai_copper_golem_goal.go` 金属傀儡 Goal + copper
+  aiQueues；Mannequin 无 AI 回归检查；trace `copper_golem_wander`；f71。
+  CopperGolem 3 秒检查/开箱动画为客户端表现，仅记录近似。
+- [x] 5.6：测试、vet、test-groups verify 通过；文档已同步。
