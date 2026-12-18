@@ -3834,3 +3834,49 @@ GOMEMLIMIT=400MiB go test ./internal/world -run '^$' \
 直接复用预计算 lattice，避免逐方块再次经过求值器节点分派；结果仍与
 `K` 点采样一致（`TestChunkSamplerMatchesPointwise`）。
 
+### 阶段 D3：Brain 家族 benchmark 基线（2026-12-18）
+
+命令（本机 `-24` 并发，每家族 32 只，无玩家目标，夜间固定 RNG）：
+
+```bash
+go test ./internal/server -run '^$' \
+  -bench '^BenchmarkBrainFamilyMatrix$' -benchmem -benchtime=100ms -count=1
+```
+
+本轮只采集基线；后续 E2 优化用同一命令/代表生物对比前后 CPU/alloc。
+
+| 家族 | ns/op（32 只） | B/op | allocs/op |
+| --- | ---: | ---: | ---: |
+| allay | 607,370 | 3,662 | 0 |
+| axolotl | 395,137 | 30,350 | 3 |
+| aquatic_squid | 338,460 | 16,259 | 2 |
+| blaze | 75,177 | 9 | 0 |
+| breeze | 84,295 | 7 | 0 |
+| creaking | 84,454 | 7 | 0 |
+| endermite | 86,770 | 7 | 0 |
+| evoker | 81,060 | 8 | 0 |
+| fish_cod | 360,322 | 19,704 | 2 |
+| frog | 100,252 | 10 | 0 |
+| ghast | 74,049 | 1 | 0 |
+| giant | 68,991 | 8 | 0 |
+| guardian | 305,264 | 21,790 | 2 |
+| illusioner | 85,396 | 10 | 0 |
+| nautilus | 169,940 | 21,118 | 2 |
+| parched | 77,748 | 8 | 0 |
+| phantom | 109,716 | 26,408 | 2 |
+| pillager | 95,379 | 219 | 0 |
+| pufferfish | 304,064 | 19,594 | 2 |
+| ravager | 89,215 | 9 | 0 |
+| shulker | 68,042 | 1 | 0 |
+| silverfish | 151,271 | 17 | 0 |
+| slime | 88,562 | 71 | 2 |
+| tadpole | 361,897 | 24,113 | 3 |
+| vex | 82,910 | 2 | 0 |
+| warden | 75,316 | 9 | 0 |
+| witch | 77,840 | 9 | 0 |
+| wither | 71,334 | 11 | 0 |
+
+注：水生/飞行家族（squid/dolphin、axolotl、fish、guardian、pufferfish、
+nautilus、tadpole、phantom）存在 2–3 alloc/op，主要来自三维水生/飞行路径
+缓冲；本轮不改变行为，仅作为 E2 优化基线。
+

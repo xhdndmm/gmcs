@@ -560,7 +560,7 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 - [x] 海豚 4800 tick 氧气/水面换气/耗尽溺水（PR #49；`f79`）。
 - [x] Johnny 命名卫道士攻击非灾厄活体（PR #50；`f80`）。
 - 已知残余：原记录的海豚引路、幻术师法术、4.1 收尾已由 PR #51–#55 收口；
-  剩余为 Phase 4.3/4.4 的全家族 2 trace/benchmark 验证清单。
+  剩余的全家族 2 trace/benchmark 及 D1 幻术师镜像已由文末 D1–D4 收口。
 
 ### Phase 4.1 接口收尾（2026-12-17）
 
@@ -571,13 +571,14 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   （state/timer/targetID/cooldown），Frog/Pufferfish 已接入。
 - [x] 测试：`TestBrainFullActivitySequence`（IDLE→WORK→PLAY→REST→PANIC→IDLE）、
   `TestBrainSensorSnapshot`、`TestBrainTraceMemorySnapshot`。
-- [ ] 仍保留：Phase 4.3 全家族 2 trace（`BenchmarkBrainMobAITick` 与特殊 AI
-  测试已覆盖）。
+- [x] Phase 4.3/4.4 全家族 2 trace 与 benchmark 基线已由 2026-12-18 阶段 D3
+  补齐（`TestBrainFamilyTraceCoverage`、`BenchmarkBrainFamilyMatrix`）。
 
 ### Phase 4 残余继续收口（2026-12-17）
 
 - [x] 幻术师（PR #53）：180 tick 法术轮换（失明目标 / 自身隐身），f81；
-  镜像分身实体仍为已知近似。
+  后续 D1 已修正为原版独立冷却施法状态机；镜像为客户端 `isInvisible()`
+  渲染偏移，无服务端假实体。
 - [x] 海豚引路（PR #54）：喂食生鱼查询最近 buried_treasure，1200 tick 引路
   记忆与水中目标游动，f82。
 - [x] 文档收口（PR #55）与 4.1 通用 trace memory（2026-12-18）。
@@ -608,3 +609,16 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 - [x] 新增 `TestAllMobKindsRegisteredOrStatic` 守卫所有非静态 `mobKind` 已注册。
 - [x] 通用 `aiBrainMemory` + `brainSpec.memory` trace 快照，
   `TestBrainTraceMemorySnapshot`；pufferfish 场景 golden 因 schema 收缩更新。
+
+### 阶段 D1/D3/D4 AI 残余收口（2026-12-18）
+
+- [x] D1 Illusioner：原版镜像为客户端 `isInvisible()` 偏移副本，无服务端假
+  实体；服务端实现独立冷却的 Mirror/Blindness 施法状态机、Hard/目标 ID
+  门控、`DATA_SPELL_CASTING_ID`（索引 17）与隐身/flags 同步；f81 重写、
+  `illusioner_mirror` trace。
+- [x] D3：`TestBrainFamilyTraceCoverage` + 新增 41 个 `TestMobAITrace` 场景，
+  28 个 Brain 家族各 >=2；`BenchmarkBrainFamilyMatrix` 28 家族基线见
+  `docs/PERFORMANCE.md`。
+- [x] D4：Warden 穿墙声波、Breeze 贴脸跳跃、鱼群 `FollowFlockLeaderGoal`
+  聚合与 Salmon `DATA_TYPE` 变体/权重；Piglin/Raider/Wither/Dragon 既有
+  定向测试与 D3 trace 索引见 `docs/NEXT_TODO.md`。

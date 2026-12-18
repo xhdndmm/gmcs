@@ -32,7 +32,7 @@ type aiTraceScenario struct {
 // 行为基线：抽取 senseMob/加入 Goal 覆盖分支后，golden 必须保持不变。
 //
 // 更新 golden：UPDATE_AI_TRACE=1 go test ./internal/server -run TestMobAITrace
-func TestMobAITrace(t *testing.T) {
+func mobTraceScenarios() []aiTraceScenario {
 	scenarios := []aiTraceScenario{
 		{name: "zombie_wall", ticks: 300, setup: traceZombieWall},
 		{name: "skeleton_bow", ticks: 140, setup: traceSkeletonBow},
@@ -66,7 +66,17 @@ func TestMobAITrace(t *testing.T) {
 		{name: "zombie_horse_wander", ticks: 80, setup: traceZombieHorseWander},
 		{name: "copper_golem_wander", ticks: 80, setup: traceCopperGolemWander},
 		{name: "zombie_attack_villager", ticks: 60, setup: traceZombieAttackVillager},
+		{name: "illusioner_mirror", ticks: 80, setup: traceIllusionerMirror},
 	}
+	return append(scenarios, brainFamilyTraceScenarios()...)
+}
+
+// TestMobAITrace 记录若干 AI 场景的逐 tick 状态哈希。它是 Phase 1 架构重构的
+// 行为基线：抽取 senseMob/加入 Goal 覆盖分支后，golden 必须保持不变。
+//
+// 更新 golden：UPDATE_AI_TRACE=1 go test ./internal/server -run TestMobAITrace
+func TestMobAITrace(t *testing.T) {
+	scenarios := mobTraceScenarios()
 
 	update := os.Getenv("UPDATE_AI_TRACE") == "1"
 	got := make(map[string]string, len(scenarios))
@@ -619,6 +629,9 @@ func traceZombieNautilusAttack(t *testing.T) (*Server, *session) {
 	instance.entityMu.Lock()
 	puffer.NoAI = true
 	puffer.PersistenceRequired = true
+	// 固定猎物生命避免 60 tick 内死亡；否则多 mob 的 map 遍历顺序会改变
+	// 死亡 DeadTicks/移除发生的 tick，使 zombie_nautilus_attack golden 抖动。
+	puffer.Health = 100
 	instance.entityMu.Unlock()
 	return instance, player
 }
@@ -677,5 +690,16 @@ func traceZombieAttackVillager(t *testing.T) (*Server, *session) {
 	villager.PersistenceRequired = true
 	zombie.PersistenceRequired = true
 	instance.entityMu.Unlock()
+	return instance, player
+}
+
+func traceIllusionerMirror(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceIllusioner")
+	instance.difficulty.Store(uint32(config.DifficultyHard))
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 10)
+	if m := instance.addMob(world.DimensionOverworld, mobIllusioner, px+6, py, pz); m == nil {
+		t.Fatal("生成幻术师失败")
+	}
 	return instance, player
 }

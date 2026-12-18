@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sort"
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
@@ -71,9 +72,174 @@ func init() {
 	})
 }
 
+func fishSchoolingKind(kind mobKind) bool {
+	return kind == mobCod || kind == mobSalmon || kind == mobTropicalFish
+}
+
+func fishSchoolMaxSize(kind mobKind) int {
+	if kind == mobSalmon {
+		return 5 // Salmon.getMaxSchoolSize
+	}
+	return 4 // Mob.getMaxSpawnClusterSize：Cod/TropicalFish 未覆写
+}
+
+func salmonVariantMetadata(id int32, variant uint8) []byte {
+	return protocol.EncodeEntityMetadataVarInt(id, protocol.EntityMetadataSalmonVariantIndex, int32(variant))
+}
+
 func fishIdleTick(ctx *aiContext) {
 	aquaticSuffocateStep(ctx)
+	m := ctx.m
+	if m.PanicTicks > 0 {
+		aquaticIdleTick(ctx)
+		return
+	}
+	if fishSchoolingKind(m.Kind) {
+		fishSchoolLeaderCleanup(ctx)
+		if fishSchoolFollowStep(ctx) {
+			return
+		}
+		if m.FishSchoolNextJoinTicks > 0 {
+			m.FishSchoolNextJoinTicks--
+		} else {
+			fishSchoolTryJoin(ctx)
+			if fishSchoolFollowStep(ctx) {
+				return
+			}
+		}
+	}
 	aquaticIdleTick(ctx)
+}
+
+// fishSchoolLeaderCleanup 对应 AbstractSchoolingFish.tick：有跟随者时每 tick
+// 以 1/200 概率统计 8 格同种数量，只剩自己则重置 SchoolSize=1。
+func fishSchoolLeaderCleanup(ctx *aiContext) {
+	m := ctx.m
+	if m == nil || m.FishSchoolSize <= 1 {
+		return
+	}
+	if ctx.nextInt(200) != 1 {
+		return
+	}
+	count := 0
+	for _, other := range ctx.s.mobs {
+		if other == nil || other.Dead || other.Kind != m.Kind || other.Dim != m.Dim {
+			continue
+		}
+		if math.Abs(other.X-m.X) <= 8 && math.Abs(other.Y-m.Y) <= 8 && math.Abs(other.Z-m.Z) <= 8 {
+			count++
+		}
+	}
+	if count <= 1 {
+		m.FishSchoolSize = 1
+	}
+}
+
+func fishSchoolStopFollowing(s *Server, m, leader *mob) {
+	if m == nil || m.FishSchoolLeaderID == 0 {
+		return
+	}
+	if leader == nil && s != nil {
+		leader = s.mobs[m.FishSchoolLeaderID]
+	}
+	m.FishSchoolLeaderID = 0
+	m.FishSchoolPathTicks = 0
+	if leader != nil && leader.FishSchoolSize > 1 {
+		leader.FishSchoolSize--
+	}
+}
+
+// fishSchoolTryJoin 对应 FollowFlockLeaderGoal 的 8 格半径聚合：优先选择
+// 已可被跟随的领队，否则自己成为领队；按实体 ID 升序分配以保证确定性。
+func fishSchoolTryJoin(ctx *aiContext) {
+	m := ctx.m
+	if m == nil || m.FishSchoolLeaderID != 0 {
+		return
+	}
+	next := (200 + ctx.nextInt(200)%20 + 1) / 2 // reducedTickDelay(200 + rand(200)%20)
+	m.FishSchoolNextJoinTicks = next
+	ids := make([]int32, 0, len(ctx.s.mobs))
+	for id := range ctx.s.mobs {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	inRange := func(other *mob) bool {
+		if other == nil || other == m || other.Dead || other.Kind != m.Kind || other.Dim != m.Dim {
+			return false
+		}
+		return math.Abs(other.X-m.X) <= 8 && math.Abs(other.Y-m.Y) <= 8 && math.Abs(other.Z-m.Z) <= 8
+	}
+	leader := m
+	leaderID := m.ID
+	for _, id := range ids {
+		other := ctx.s.mobs[id]
+		if inRange(other) && other.FishSchoolSize > 1 && other.FishSchoolSize < fishSchoolMaxSize(other.Kind) {
+			leader, leaderID = other, other.ID
+			break
+		}
+	}
+	if leader == m {
+		if m.FishSchoolSize < 1 {
+			m.FishSchoolSize = 1
+		}
+	}
+	capacity := fishSchoolMaxSize(leader.Kind) - leader.FishSchoolSize
+	if leader != m && capacity > 0 {
+		m.FishSchoolLeaderID = leaderID
+		m.FishSchoolPathTicks = 0
+		leader.FishSchoolSize++
+		capacity--
+	}
+	for _, id := range ids {
+		if capacity <= 0 {
+			break
+		}
+		other := ctx.s.mobs[id]
+		if other == leader || !inRange(other) || other.FishSchoolLeaderID != 0 {
+			continue
+		}
+		other.FishSchoolLeaderID = leaderID
+		other.FishSchoolPathTicks = 0
+		leader.FishSchoolSize++
+		capacity--
+	}
+}
+
+// fishSchoolFollowStep 模拟 FollowFlockLeaderGoal 的跟随：领队距离 >11 格、
+// 死亡或换种类时解除跟随；每 5 tick（adjustedTickDelay(10)）把 wander 目标
+// 指向领队并交由三维水生路径跟随。
+func fishSchoolFollowStep(ctx *aiContext) bool {
+	m := ctx.m
+	if m == nil || m.FishSchoolLeaderID == 0 {
+		return false
+	}
+	leader := ctx.s.mobs[m.FishSchoolLeaderID]
+	if leader == nil || leader.Dead || leader.Dim != m.Dim || leader.Kind != m.Kind ||
+		!fishSchoolingKind(leader.Kind) || !fishSchoolInRange(m, leader) {
+		fishSchoolStopFollowing(ctx.s, m, leader)
+		return false
+	}
+	if m.FishSchoolPathTicks > 0 {
+		m.FishSchoolPathTicks--
+	}
+	if m.FishSchoolPathTicks <= 0 {
+		m.FishSchoolPathTicks = 5
+		m.WanderX, m.WanderY, m.WanderZ = leader.X, leader.Y, leader.Z
+		m.Path = nil
+		m.PathStep = 0
+		m.Path3D = false
+		m.SwimTicks = 5
+	}
+	moved := ctx.s.swimMob(ctx.w, m, ctx.stats.walkSpeed)
+	ctx.attemptedMove = true
+	ctx.moved = moved
+	aquaticFinishStep(ctx, true, moved)
+	return true
+}
+
+func fishSchoolInRange(m, leader *mob) bool {
+	dx, dy, dz := leader.X-m.X, leader.Y-m.Y, leader.Z-m.Z
+	return dx*dx+dy*dy+dz*dz <= 121 // AbstractSchoolingFish.inRangeOfLeader
 }
 
 // aquaticSuffocateStep 推进鱼类离水窒息：AirTicks 初始 300，在水里每 tick
