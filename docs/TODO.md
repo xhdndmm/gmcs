@@ -2,8 +2,8 @@
 
 > 当前适配版本：1.21.11（协议 774）
 >
-> 最后整理：2026-12-14（文档结构整理：已完成批次移入
-> [TODO_ARCHIVE.md](TODO_ARCHIVE.md)，本文件只保留待完成与已知限制）
+> 最后整理：2026-12-17（新增「下一阶段路线图」；同步 AI PR #75 与
+> 剩余项目待办；已完成批次移入 [TODO_ARCHIVE.md](TODO_ARCHIVE.md)）
 >
 > 状态标记：`[ ]` 未开始或未验证；`[~]` 已有实现但有已知差异/未完成子项；
 > `[x]` 已实现且有可复现测试或官方参考验证；`[!]` 被外部条件阻塞。
@@ -32,6 +32,7 @@
 
 | 区域 | 内容 | 入口 |
 | --- | --- | --- |
+| 下一阶段路线图 | PR #75 合并后按「门禁 → 世界生成 → 玩法/协议 → 性能扩展」推进 | [§1.5](#15-下一阶段路线图2026-12-17) |
 | P0 可玩性/稳定性/验证门禁 | CI 与回归门禁、真实客户端区块流送、长时稳定性、性能回归 | §2.1 |
 | P1 原版世界生成完全对齐 | 地物/树木逐方块收敛、结构 jigsaw、基础地形与远区边界 | §2.1 |
 | P2 功能与协议完整性 | 移动物理/载具、AI/生成/状态效果、方块物品容器红石、协议命令 oracle | §2.1 |
@@ -40,6 +41,97 @@
 | 下一批可执行任务 | 顺序执行的短清单，完成一项提交一次 | §2.3 |
 | 世界生成历史技术记录 | 残差技术细节与实验记录 | §2.4 |
 | 已知限制 | 不可忽略的行为边界 | §3 |
+
+## 1.5 下一阶段路线图（2026-12-17）
+
+> 本清单是 PR #75（全生物 AI 迁移）合并后的执行顺序。原则：先门禁、再对齐、
+> 后扩展；每项改动保持独立 PR、可复现测试/对拍数据与文档同步。
+
+### 阶段 A：PR #75 合并与验证门禁（P0）
+
+- [ ] 关注主仓库 PR #75 的 CI 分片与评审，按失败日志修复；不绕过 branch protection。
+- [ ] PR #75 合并后同步 `docs/TODO.md` 中过期的 AI 阶段表述（旧「其余候选走 legacy」）。
+- [ ] 取得同一提交连续两次 Linux `go test -race -count=1 -timeout=20m ./...` 通过。
+- [ ] 区分并修复本地 Windows 全量测试的无关 flake：
+      `TestKickReason` 网络瞬断、`TestPrimedTntExplodesAndDestroysBlocks` 超时。
+- [ ] 用 `gmcsload` / `/debug/metrics` 记录 `view_distance=2/6/10/16` 的
+      7×7 中心铺满时间、移动追平时间、最大空洞数、队列长度与内存。
+- [ ] 完成 2 小时以上单/多玩家 soak（跑图、爆炸、容器、战斗、天气、重连），
+      记录 RSS、goroutine、tick P50/P95/P99 与 error/panic。
+- [ ] 验证空闲释放 30s/2m/5m/15m 的内存/句柄回落。
+- [ ] 补单玩家/10/20 玩家 tick P50/P95/P99 矩阵与压缩 CPU 时间指标。
+
+### 阶段 B：原版世界生成完全对齐（P1）
+
+- [ ] 定位 forceload 边界 `1,239 / 1,572,864` 残差来源，确认是边界生成、
+      流体 tick 还是参考边界问题。
+- [ ] 复跑最新代码的完整下界 4096×4096 对拍报告，更新所有全局残差数字；
+      未复跑前不得引用新全局数值。
+- [ ] 森林 4×4 树方块 `7,686 / 1,572,864 → 0`：
+      拆分树干位置/树冠几何/树叶 distance/跨区块合并残差。
+- [ ] 修正 `treeFits` 为原版 `isFree + vine` 语义，并与候选位置/树干几何
+      一起对拍，避免单改回退。
+- [ ] 复杂树逐类对拍：dark oak、giant、mega jungle、cherry、bending、acacia。
+- [ ] 对齐跨区块树冠冲突与 region feature 合并顺序。
+- [ ] 补单地物参考：iceberg、sculk patch、root system、monster room、end spike。
+- [ ] 村庄 16 区块 `1,735 / 1,572,864 → 0`：
+      复刻原版 jigsaw 碰撞语义与片段展开顺序（当前关键：官方 174 pieces，
+      gmcs 20 个街道，住宅被 `overlapsAny` 拒绝）。
+- [ ] 对齐结构片段包围盒与跨区块写入顺序；展开完整子盒。
+- [ ] 建立结构家族参考矩阵（村庄、矿洞、要塞、海底神殿、林地府邸、远古城市、
+      试炼密室、堡垒遗迹、下界要塞、末地城、折跃门）。
+- [ ] 对比启用/禁用 Beardifier 的逐结构残差，确保每个家族都变好。
+- [ ] 验证多种 carver 组合（cave/canyon/cave_extra）交互残差。
+- [ ] 保持纯地形 64 区块 0、cave/cave+extra 0、主世界密度探针 0 的回归测试。
+
+### 阶段 C：玩法与协议完整性（P2）
+
+- [ ] 碰撞形状逐方块精确化，减少服务器回拉/穿过装饰方块。
+- [ ] 完整鞘翅滑翔（阻力、撞墙、烟花）与移动校验阈值逐项对拍。
+- [ ] 马/驴/骡/羊驼/骆驼/炽足兽箱子 GUI、跳跃蓄力、多乘客位置。
+- [ ] 完整 `RailState`（多段传播、坡道、交叉/弯轨、精确曲线插值）。
+- [ ] 矿车变体与船只完整物理（冰面、气泡柱、逐轴碰撞）。
+- [ ] 流体高度/水位/流动衰减/碰撞顶面完整化。
+- [ ] 计划刻优先级与同 tick 结算顺序逐项对拍。
+- [ ] 物品组件持久化补充 `container` 等容器类组件。
+- [ ] 三叉戟附魔统计/进度、横扫之刃、弩/盾牌细节逐项验证。
+- [ ] 天气残余：玩家冻结、融化掉落雪球、`TicksFrozen` 持久化、逐格融化。
+- [ ] 协议 oracle 与命令收口：`/execute` 完整参数、`/data` 完整 NBT 路径、
+      `/scoreboard` 自动 criteria、Brigadier 完整参数、正版聊天会话公钥签名对测。
+- [ ] 验证剩余结构专属刷怪、per-chunk 密度、类别独立计时。
+
+### 阶段 D：AI 残余收口（P2 并行）
+
+- [ ] Illusioner 镜像分身实体建模。
+- [ ] Phantom 精确盘旋路径点对齐。
+- [ ] 全部 Brain 家族至少 2 个 trace 场景与统一 benchmark 基线。
+- [ ] 复杂 AI 逐行为对拍：Warden 振动/愤怒、Breeze 动画/天气、
+      Piglin/Hoglin 目标细节、鱼群合群、鲑鱼变体元数据。
+- [ ] 补齐繁殖/成长/求偶的更原版目标优先级与变体筛选。
+- [ ] 清理已迁移生物遗留但已跳过的 legacy 分支；冻结对应回归测试。
+
+### 阶段 E：内容扩展与长期性能（P3）
+
+- [ ] 结构内容完整实现：海底神殿、林地府邸、远古城市、试炼密室、堡垒遗迹。
+- [ ] 村民职业经济表与完整交易。
+- [ ] 画/物品展示框/盔甲架装饰实体细节。
+- [ ] 原版元系统：进度、统计、`level.dat`/`scoreboard.dat` 兼容。
+- [ ] 区块生成 region worker 与同机 A/B benchmark。
+- [ ] 区块压缩发送零拷贝/缓冲区复用。
+- [ ] AI 目标/寻路分区与并行（基于 benchmark/profile，不凭感觉优化）。
+- [ ] 保存 IO 异步化与写合并。
+- [ ] 每玩家/每区块内存基线自动化与长时增长曲线测试。
+- [ ] 高并发登录/传送/爆炸压力测试。
+- [ ] 持续更新 PGO 配置与收益记录。
+
+### 下一步建议（从本清单直接开工）
+
+1. PR #75 CI/评审 → 合并。
+2. 同一提交连续两次 Linux race 全绿。
+3. 2 小时 soak + 区块流送指标记录。
+4. jigsaw 碰撞语义（村庄残差）。
+5. 森林树方块残差拆分。
+6. 完整下界 4096×4096 复跑报告。
 
 ## 待完成
 
@@ -601,14 +693,15 @@ vancmp 参数：
       山羊/羊驼/蜜蜂/铁傀儡/雪傀儡/末影人/铜傀儡延后）迁移完成；新增
       `ai_neutral.go` 与 11 场景 `ai_neutral_trace`；Phase 3.4 全量测试与
       覆盖守卫通过；繁殖仍共享 pre-AI。
-- [~] Goal/Selector Phase 4：`ai_brain.go` Brain/Activity 调度骨架落地；
-      Frog/Tadpole 已迁移（`ai_frog_brain.go`，含 HUNT/IDLE、trace 与测试）；
-      其余 Brain/Activity 候选仍走 legacy，待按家族分批迁移。
+- [x] Goal/Selector Phase 4：`ai_brain.go` Brain/Activity 调度骨架落地；
+      Frog/Tadpole 及其余 Brain/Activity 候选已按家族分批迁移完成；
+      除静态 `mobArmorStand`/`mobMannequin` 外所有 `mobKind` 均已注册 AI。
 - [x] Phase 4 第二批：Axolotl / Squid / GlowSquid / Dolphin 迁移到
       `ai_brain_aquatic.go`（PLAY_DEAD/IDLE 与测试）。
 - [x] Phase 4.2.2/4.2.3：Allay/Guardian/ElderGuardian/Shulker/Wither 迁移到
       Brain；Axolotl HUNT 与 GlowSquid ink；EnderDragon 独立 Brain 适配器。
-- [ ] Phase 4.2.2 已知残余：Dolphin 水面换气/引路、Guardian 尖刺反弹。
+- [x] Phase 4.2.2 已知残余：Dolphin 水面换气/引路、Guardian 尖刺反弹
+      （f79/f82）；剩余细节见「1.5 阶段 D」。
 - [x] Phase 6.1：Cod/Salmon/TropicalFish/Pufferfish 迁移到 Brain，
       补齐河豚膨胀状态机/接触伤害与鱼类离水窒息。
 - [x] Phase 6.2：Silverfish/Endermite、Blaze/Ghast、Phantom、Slime/MagmaCube
