@@ -13,9 +13,10 @@ import (
 
 func TestPhase6PhantomBrainRegistered(t *testing.T) {
 	spec := mobAISpecs[mobPhantom]
-	if spec.brain == nil || len(spec.brain.activities) != 2 ||
-		spec.brain.activities[0].activity != brainActivityFight ||
-		spec.brain.activities[1].activity != brainActivityIdle {
+	if spec.brain == nil || len(spec.brain.activities) != 3 ||
+		spec.brain.activities[0].activity != brainActivityPanic ||
+		spec.brain.activities[1].activity != brainActivityFight ||
+		spec.brain.activities[2].activity != brainActivityIdle {
 		t.Fatalf("Phantom Brain 注册异常: %+v", spec.brain)
 	}
 }

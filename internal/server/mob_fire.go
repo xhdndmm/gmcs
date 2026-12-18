@@ -53,7 +53,8 @@ type mobEnvironment struct {
 // burnsInDaylight 报告该生物是否会在阳光下燃烧（原版 #burn_in_daylight
 // 实体标签：僵尸/骷髅/尸壳/溺尸等亡灵；苦力怕/蜘蛛/末影人不会）。
 func burnsInDaylight(kind mobKind) bool {
-	return kind == mobZombie || kind == mobSkeleton || kind == mobStray || kind == mobDrowned
+	return kind == mobZombie || kind == mobSkeleton || kind == mobStray ||
+		kind == mobDrowned || kind == mobPhantom
 }
 
 // mobSensitiveToWater 报告该生物是否水敏感（原版 Entity.isSensitiveToWater：
@@ -226,6 +227,10 @@ func (s *Server) damageMobFrom(source, m *mob, damage float32, damageTypeID int3
 	if source != nil && source != m {
 		m.HurtByMobID = source.ID
 		m.HurtByMobTicks = 200
+	}
+	if m.Kind == mobPhantom && !m.Dead && source != nil && source != m {
+		m.PanicTicks = mobPanicTicks
+		m.PanicX, m.PanicZ = source.X, source.Z
 	}
 	// 抗火效果免疫火焰/岩浆伤害（与原版 MobEffectInstance Fire Resistance 一致）。
 	if m.Effects[registry.MobEffectFireResistance].active &&

@@ -76,7 +76,11 @@ func slimeAttackDamage(m *mob) float32 {
 func slimeCoreTick(ctx *aiContext, hasTarget bool) {
 	m := ctx.m
 	if m.PandaHopVelocity != 0 {
+		wasAirborne := m.PandaHopVelocity > 0
 		moved := ctx.s.tickMobHop(m)
+		if wasAirborne && m.PandaHopVelocity == 0 {
+			ctx.s.queueSlimeJumpParticles(ctx)
+		}
 		finishBrainAction(ctx, false, moved)
 		return
 	}
@@ -135,4 +139,23 @@ func slimeCoreTick(ctx *aiContext, hasTarget bool) {
 		attempted = true
 	}
 	finishBrainAction(ctx, attempted, moved)
+}
+
+func (s *Server) queueSlimeJumpParticles(ctx *aiContext) {
+	m := ctx.m
+	name := "minecraft:item_slime"
+	count := int32(8)
+	if m.Kind == mobMagmaCube {
+		name = "minecraft:flame"
+		count = int32(4)
+	}
+	particleID, ok := registry.StaticEntryID("minecraft:particle_type", name)
+	if !ok {
+		return
+	}
+	ctx.queueEnv(mobEnvironment{
+		dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+		packets: [][]byte{protocol.EncodeLevelParticles(
+			m.X, m.Y+0.2, m.Z, 0.25, 0.1, 0.25, 0.0, count, particleID, false)},
+	})
 }
