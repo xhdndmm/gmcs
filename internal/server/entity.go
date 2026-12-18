@@ -3790,28 +3790,6 @@ func (s *Server) tickMobs(players []*session) {
 			s.tickPandaEating(m, &ageUps)
 		}
 		mobWorld := s.worldFor(m.Dim)
-		// 僵尸鹦鹉螺（1.21.11 ZombieNautilusAi）只主动攻击
-		// #minecraft:nautilus_hostiles（数据包当前仅河豚），且只在水中
-		// 搜索该目标；受到攻击时按 NautilusAi.setAngerTarget 反击
-		// 400 tick。它不会像普通敌对生物那样主动追击附近玩家。
-		if m.Kind == mobZombieNautilus {
-			if handled, moved := s.tickF23ZNautilusHostile(mobWorld, m, stats, targets, &attacks, &envs); handled {
-				if moved {
-					appendMobMove(m, mobWorld, &moves, &insides, &heads)
-				}
-				if m.HurtCooldown > 0 {
-					m.HurtCooldown--
-				}
-				if m.AttackCooldown > 0 {
-					m.AttackCooldown--
-				}
-				continue
-			}
-			// 未找到合法目标时清除通用玩家索敌，保留后面的水生游荡。
-			nearest = nil
-			nearestDistance = math.MaxFloat64
-			m.TargetName = ""
-		}
 		if m.Kind == mobCopperGolem && s.tickCopperGolemWeathering(
 			mobWorld, m, s.worldAge.Load(), &envs, &copperStatues) {
 			// 原版 turnToStatue 在移除实体前掉落装备；CopperHeld 是 gmcs 的

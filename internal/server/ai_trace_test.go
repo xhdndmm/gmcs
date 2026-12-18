@@ -59,6 +59,8 @@ func TestMobAITrace(t *testing.T) {
 		{name: "ghast_shoot", ticks: 60, setup: traceGhastShoot},
 		{name: "phantom_swoop", ticks: 80, setup: tracePhantomSwoop},
 		{name: "witch_attack", ticks: 60, setup: traceWitchAttack},
+		{name: "nautilus_dash", ticks: 60, setup: traceNautilusDash},
+		{name: "zombie_nautilus_attack", ticks: 60, setup: traceZombieNautilusAttack},
 	}
 
 	update := os.Getenv("UPDATE_AI_TRACE") == "1"
@@ -573,5 +575,46 @@ func traceWitchAttack(t *testing.T) (*Server, *session) {
 	if m := instance.addMob(world.DimensionOverworld, mobWitch, px+8, py, pz); m == nil {
 		t.Fatal("生成女巫失败")
 	}
+	return instance, player
+}
+
+func traceNautilusDash(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceNautilus")
+	px, py, pz, _, _ := player.playerPosition()
+	flattenTraceGround(instance, player, 8)
+	n := instance.addMob(world.DimensionOverworld, mobNautilus, px+3, py, pz)
+	if n == nil {
+		t.Fatal("生成鹦鹉螺失败")
+	}
+	instance.entityMu.Lock()
+	n.Tamed = true
+	n.NautilusDashCooldown = nautilusDashCooldownTicks - 1
+	n.NautilusDashing = true
+	n.NautilusDashVelX, n.NautilusDashVelY, n.NautilusDashVelZ = 0.4, 0.1, 0
+	instance.entityMu.Unlock()
+	return instance, player
+}
+
+func traceZombieNautilusAttack(t *testing.T) (*Server, *session) {
+	instance, player := newTraceServer(t, "TraceZNaut")
+	px, py, pz, _, _ := player.playerPosition()
+	baseX, floorY, baseZ := int(px), int(py)-1, int(pz)
+	w := instance.testWorld()
+	for dx := -1; dx <= 4; dx++ {
+		for dz := -1; dz <= 1; dz++ {
+			for dy := 1; dy <= 2; dy++ {
+				w.SetBlock(baseX+dx, floorY+dy, baseZ+dz, world.WaterBlock)
+			}
+		}
+	}
+	zn := instance.addMob(world.DimensionOverworld, mobZombieNautilus, float64(baseX)+0.5, float64(floorY+1), float64(baseZ)+0.5)
+	puffer := instance.addMob(world.DimensionOverworld, mobPufferfish, float64(baseX+3)+0.5, float64(floorY+1), float64(baseZ)+0.5)
+	if zn == nil || puffer == nil {
+		t.Fatal("生成僵尸鹦鹉螺/河豚失败")
+	}
+	instance.entityMu.Lock()
+	puffer.NoAI = true
+	puffer.PersistenceRequired = true
+	instance.entityMu.Unlock()
 	return instance, player
 }
