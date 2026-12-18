@@ -642,7 +642,8 @@
   - [x] Brain FIGHT/IDLE：三维飞行接近/近战，20 格内 30 tick 俯冲
         （速度×1.5、冷却 100 tick）；无目标保持原 `Yaw+=2` 盘旋；
         保留夜间失眠生成与猫嘶嘶。trace `phantom_swoop`。
-  - 已知未完整项：原版受击逃跑事件与精确昼夜燃烧/盘旋路径点仍为近似。
+  - [x] 日光燃烧（burn_in_daylight）与受击 PANIC 飞行逃跑已补齐（PR #58）；
+        精确盘旋路径点仍为近似。
 
 ### 6.3 灾厄 / 女巫
 
@@ -857,8 +858,9 @@
   `phantom_swoop`，既有 golden 按 Slime 体型生命/新增场景更新。
 - #56：僵尸踩蛋接入 Goal、`zombie_attack_villager` trace、Slime/Magma
   跳跃音效排队、`BenchmarkBrainMobAITick`（3.99ms/op、70 allocs/op）。
-- 已知残余：Slime/Magma 落地粒子与部分音效细节；Phantom 受击逃跑/精确
-  昼夜燃烧/盘旋路径点仍为近似。
+- #58：Phantom 日光燃烧/受击 PANIC 逃跑；Slime 落地 `item_slime` 粒子、
+  MagmaCube 落地 `flame` 粒子。
+- 已知残余：Phantom 精确盘旋路径点仍为近似；部分音效细节未完全逐项对拍。
 
 ### 2026-12-17：Phase 6.3 灾厄/女巫
 
@@ -918,3 +920,8 @@
 - fork PR：#53 幻术师失明/隐身法术轮换；#54 海豚喂食引路到最近埋藏宝藏。
 - 新增 `f81_ai_phase4_illusioner_test.go`、
   `f82_ai_residual_dolphin_guide_test.go`。
+
+### 2026-12-17：Phase 6 残余继续
+
+- fork PR：#58 幻翼日光燃烧/受击逃跑 + 史莱姆/岩浆怪落地粒子。
+- 新增 `f84_ai_phantom_slime_polish_test.go`，更新 f63 Phantom Activity 断言。

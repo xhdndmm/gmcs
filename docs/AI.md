@@ -136,6 +136,10 @@
 - Slime/MagmaCube 跳跃音效；新增 128 Frog Brain benchmark（约 3.99ms/op、
   70 allocs/op）。
 
+## 2026-12-17 Phase 6 残余继续（PR #58）
+
+- Phantom 增加日光燃烧与受击 PANIC 飞行逃跑；Slime/MagmaCube 落地粒子。
+
 ## 2026-12-17 Phase 2.3：僵尸家族 Goal/Selector 迁移
 
 - 仅迁移 `zombieFamily`：`mobZombie`、`mobHusk`、`mobDrowned`、
