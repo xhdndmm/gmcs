@@ -1459,6 +1459,9 @@ type mob struct {
 	TargetName string
 	// LifeTicks 是唤魔者召唤的恼鬼剩余寿命（原版 Vex 约 60 秒）。
 	LifeTicks int
+	// IllusionerSpellCooldown/IllusionerSpellStep 是幻术师法术冷却与轮换计数。
+	IllusionerSpellCooldown int
+	IllusionerSpellStep     uint8
 	// PhantomSwoopTicks/PhantomSwoopCooldown 是幻翼俯冲阶段剩余 tick 与
 	// 下一次俯冲冷却（Brain FIGHT 活动使用）。
 	PhantomSwoopTicks    int
