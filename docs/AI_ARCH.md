@@ -554,3 +554,13 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
 - [x] Johnny 命名卫道士攻击非灾厄活体（PR #50；`f80`）。
 - 已知残余：海豚引路结构查询、幻术师专属法术、4.1 sensors/doActivity
   收尾与 4.3 trace/benchmark 未完成。
+
+### Phase 4.1 接口收尾（2026-12-17）
+
+- [x] `aiBrainSensors`：Brain tick 结构化快照（时间/天气/水域/脚下方块/主手/
+  生命/仇恨），复用 `ai_senses.go` 且不分配 map。
+- [x] `(*aiContext).doActivity`：统一低层 behavior 执行入口。
+- [x] 测试：`TestBrainFullActivitySequence`（IDLE→WORK→PLAY→REST→PANIC→IDLE）、
+  `TestBrainSensorSnapshot`。
+- [ ] 仍保留：Dolphin 引路、Illusioner 专属法术、Phase 4.3 全家族 2 trace /
+  benchmark 清单。

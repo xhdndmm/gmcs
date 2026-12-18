@@ -67,6 +67,7 @@ type aiContext struct {
 	targets []mobTargetPlayer
 	players []*session
 	senses  aiSenses
+	sensors aiBrainSensors
 	q       aiQueues
 
 	// attemptedMove/moved 与 legacy 分支保持相同的语义，供迁移期对照。
@@ -217,4 +218,13 @@ func (c *aiContext) nextInt(n int) int {
 		return 0
 	}
 	return c.s.nextInt(n)
+}
+
+// doActivity 是 Brain Activity 的低层行为执行入口（Phase 4.1）：所有 Brain
+// 行为统一经此调用，便于后续扩展 activity 级跟踪/测试而不改变具体家族。
+func (c *aiContext) doActivity(fn func(*aiContext)) {
+	if c == nil || fn == nil {
+		return
+	}
+	fn(c)
 }
