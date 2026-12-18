@@ -33,3 +33,18 @@ func TestMobAISpecTable(t *testing.T) {
 	}
 	validateMobAISpecs()
 }
+
+func TestAllMobKindsRegisteredOrStatic(t *testing.T) {
+	for kind := mobKind(0); kind < mobKindCount; kind++ {
+		spec := mobAISpecs[kind]
+		if kind == mobArmorStand || kind == mobMannequin {
+			if spec.tick != nil || spec.brain != nil || len(spec.goals) != 0 || len(spec.targetGoals) != 0 {
+				t.Fatalf("%s 是静态实体，不应注册 AI", mobKinds[kind].name)
+			}
+			continue
+		}
+		if spec.tick == nil {
+			t.Fatalf("%s 未注册 Goal/Selector 或 Brain/Activity", mobKinds[kind].name)
+		}
+	}
+}
