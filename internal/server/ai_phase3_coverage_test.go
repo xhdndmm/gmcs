@@ -8,13 +8,11 @@ import "testing"
 
 // phase3DeferredKinds 是 Phase 3 明确不迁移的种类：
 //   - piglin/zombified_piglin 属于 Phase 4 的 Brain/Activity 迁移；
-//   - camel_husk 属于 Phase 4/5 的 1.21.11 变体；
 //   - copper_golem/nautilus 属于 Phase 5 的 1.21.11 新生物；
 //   - armor_stand/mannequin 是固定实体，没有 AI。
 var phase3DeferredKinds = map[mobKind]bool{
 	mobPiglin:          true,
 	mobZombifiedPiglin: true,
-	mobCamelHusk:       true,
 	mobCopperGolem:     true,
 	mobNautilus:        true,
 	mobArmorStand:      true,

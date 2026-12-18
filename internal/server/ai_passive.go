@@ -33,7 +33,7 @@ var (
 	passiveLandKinds = []mobKind{
 		mobCow, mobPig, mobSheep, mobChicken, mobMooshroom,
 		mobHorse, mobDonkey, mobMule, mobSkeletonHorse, mobZombieHorse, mobCamel,
-		mobStrider, mobRabbit, mobWanderingTrader, mobTraderLlama,
+		mobCamelHusk, mobStrider, mobRabbit, mobWanderingTrader, mobTraderLlama,
 	}
 	// 普通鱼群与河豚已在 Phase 6.1 迁移到 Brain/Activity（ai_brain_fish.go），
 	// 此处仅保留由 Goal 驱动的海龟，避免同一 mobKind 重复注册。
