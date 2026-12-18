@@ -1468,6 +1468,8 @@ type mob struct {
 	// IllusionerSpellCooldown/IllusionerSpellStep 是幻术师法术冷却与轮换计数。
 	IllusionerSpellCooldown int
 	IllusionerSpellStep     uint8
+	// ZombieEggBreak 是僵尸踩碎海龟蛋的破坏进度（Phase 2 遗留接线）。
+	ZombieEggBreak zombieTurtleEggBreakState
 	// PhantomSwoopTicks/PhantomSwoopCooldown 是幻翼俯冲阶段剩余 tick 与
 	// 下一次俯冲冷却（Brain FIGHT 活动使用）。
 	PhantomSwoopTicks    int
@@ -2926,6 +2928,7 @@ func (s *Server) tickMobs(players []*session) {
 	// 生成/丢弃需要重入 entityMu，投递要按 containerTransferMu → entityMu
 	// 的顺序获取容器与实体锁。
 	var villageGolemSpawns []pendingVillageGolemSpawn
+	var zombieEggBreaks []pendingZombieTurtleEggBreak
 	var copperPickups []pendingCopperPickup
 	var copperSources []pendingCopperSource
 	var copperDeliveries []pendingCopperDelivery
@@ -4144,6 +4147,7 @@ func (s *Server) tickMobs(players []*session) {
 				copperPickups:        copperPickups,
 				copperSources:        copperSources,
 				copperDeliveries:     copperDeliveries,
+				zombieEggBreaks:      zombieEggBreaks,
 				endermanCarryChanges: endermanCarryChanges, endermanBlockPlaces: endermanBlockPlaces,
 			}
 			spec.tick(ctx)
@@ -4167,6 +4171,7 @@ func (s *Server) tickMobs(players []*session) {
 			copperPickups = ctx.q.copperPickups
 			copperSources = ctx.q.copperSources
 			copperDeliveries = ctx.q.copperDeliveries
+			zombieEggBreaks = ctx.q.zombieEggBreaks
 			endermanCarryChanges = ctx.q.endermanCarryChanges
 			endermanBlockPlaces = ctx.q.endermanBlockPlaces
 			continue
@@ -4946,6 +4951,9 @@ func (s *Server) tickMobs(players []*session) {
 	}
 	for _, broken := range zombieDoorBreaks {
 		s.applyZombieDoorBreak(broken)
+	}
+	for _, broken := range zombieEggBreaks {
+		s.applyZombieTurtleEggBreak(broken)
 	}
 	for _, dance := range dancePackets {
 		s.broadcastToNearby(dance.dim, dance.packet, dance.x, dance.z, players)

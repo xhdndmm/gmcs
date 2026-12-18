@@ -34,6 +34,7 @@ type aiQueues struct {
 	// Phase 2.3：僵尸家族破门需要 legacy 的进度包与移除队列。
 	doorBreakPackets []pendingPacket
 	zombieDoorBreaks []pendingZombieDoorBreak
+	zombieEggBreaks  []pendingZombieTurtleEggBreak
 
 	// Phase 4.2.2：Allay 拾取/装备同步队列。
 	allayPickups         []pendingAllayPickup
