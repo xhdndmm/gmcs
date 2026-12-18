@@ -427,10 +427,11 @@
 - [x] `mobAllay`（Brain 已迁移：PR #13；`ai_brain_allay.go`）
   - [x] WORK 取物/投递、PLAY/IDLE 跳舞与盘旋、复制/喜欢玩家记忆；
         保持现有三维飞行避障与装备同步。
-- [~] `mobDolphin`（Brain 已迁移：PR #10；`ai_brain_aquatic.go`）
+- [~] `mobDolphin`（Brain 已迁移：PR #10、#49；`ai_brain_aquatic.go`）
   - [x] 海豚的恩惠效果（`dolphin.go`，周期性刷新附近水中玩家）。
-  - [ ] 水面换气与玩家附近引路的完整原版行为尚未实现（当前仅保留水生游动
-        IDLE 与恩惠）。
+  - [x] 水面换气：4800 tick 氧气、头部露出水面重置、耗尽后每 20 tick 2 点
+        溺水伤害（PR #49，`f79` 测试）。
+  - [ ] 玩家附近引路的完整原版行为尚未实现（无沉船/宝藏结构查询）。
 - [x] `mobSquid` / `mobGlowSquid`（Brain 已迁移：PR #10、#21）
   - [x] 受击喷墨（普通鱿鱼 `squid_ink` / `squid.squirt`，发光鱿鱼
         `glow_squid_ink` / `glow_squid.squirt`）、方向游动；
@@ -438,7 +439,8 @@
 - [x] `mobGuardian` / `mobElderGuardian`（Brain 已迁移：PR #14、#15；
       `ai_brain_guardian.go`）
   - [x] 光束攻击（4/8 伤害）、远古守卫者挖掘疲劳；FIGHT/IDLE 与 followRange。
-  - [ ] 尖刺反弹未实现（原任务标注“如已有”，当前无该逻辑）。
+  - [x] 尖刺反弹：玩家近战命中守卫者/远古守卫者时反射 2 点伤害
+        （PR #49，`f79` 测试）。
 - [x] `mobShulker`（Brain 已迁移：PR #16；`ai_brain_shulker.go`）
   - [x] 开壳/闭壳 `DATA_PEEK_ID`（0–100）元数据同步、潜影贝弹射物、
         FIGHT/IDLE、受击传送/失支撑传送。
@@ -654,7 +656,8 @@
         在扣血前调用 `disableShield()` 禁用盾牌 5 秒。
   - [x] 测试：`f66_ai_phase6_vindicator_test.go`、`TestVindicatorType`
         （装备/刷怪笼/掉落路径核对）。
-  - 已知残余：原版命名 "Johnny" 卫道士攻击非灾厄生物的行为未实现。
+  - [x] 原版命名 "Johnny" 卫道士攻击非灾厄生物：Goal 内扫描最近非灾厄
+        活体并近战/寻路（PR #50，`f80` 测试）。
 
 ### 6.4 夜行 / 飞行 / 特殊被动与中立
 
@@ -886,3 +889,11 @@
   均已注册 Goal/Selector 或 Brain/Activity。
 - 已知残余：幻术师法术、Guardian 尖刺、Dolphin 换气/引路、Warden/Breeze/
   Piglin 等原版细节仍按既有近似记录。
+
+### 2026-12-17：Phase 4 残余补全
+
+- fork PR：#49 守卫者尖刺反弹 + 海豚水面换气；#50 Johnny 卫道士。
+- 新增 `f79_ai_residual_guardian_dolphin_test.go`、
+  `f80_ai_residual_johnny_test.go`。
+- 已知残余：海豚引路仍缺结构查询、幻术师法术、部分 Brain trace/benchmark
+  与 sensors/doActivity 收尾未全部完成。
