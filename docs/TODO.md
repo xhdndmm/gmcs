@@ -624,6 +624,8 @@ vancmp 参数：
       除 ArmorStand/Mannequin 静态实体外所有 mobKind 均已注册 AI。
 - [x] Phase 4 残余：Guardian 尖刺反弹、Dolphin 水面换气、Vindicator Johnny；
       f79/f80 测试。
+- [x] Phase 4 残余继续：Illusioner 失明/隐身法术；Dolphin 喂食引路到埋藏宝藏；
+      f81/f82 测试。
 - [x] Phase 4.1 收尾：aiBrainSensors、doActivity、完整活动序列测试。
 
 **验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可

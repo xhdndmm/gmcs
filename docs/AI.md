@@ -125,6 +125,11 @@
 - 新增 `aiBrainSensors` 结构化环境/状态快照与 `doActivity` 执行入口；
   `TestBrainFullActivitySequence` 覆盖完整活动切换序列，新增传感器快照测试。
 
+## 2026-12-17 Phase 4 残余继续收口
+
+- Illusioner 增加失明/隐身法术轮换；Dolphin 支持喂食生鱼引路到最近
+  buried_treasure（结构查询+引路记忆）。f81/f82 测试。
+
 ## 2026-12-17 Phase 2.3：僵尸家族 Goal/Selector 迁移
 
 - 仅迁移 `zombieFamily`：`mobZombie`、`mobHusk`、`mobDrowned`、

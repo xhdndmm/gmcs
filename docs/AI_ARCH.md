@@ -564,3 +564,10 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   `TestBrainSensorSnapshot`。
 - [ ] 仍保留：Dolphin 引路、Illusioner 专属法术、Phase 4.3 全家族 2 trace /
   benchmark 清单。
+
+### Phase 4 残余继续收口（2026-12-17）
+
+- [x] 幻术师（PR #53）：180 tick 法术轮换（失明目标 / 自身隐身），f81；
+  镜像分身实体仍为已知近似。
+- [x] 海豚引路（PR #54）：喂食生鱼查询最近 buried_treasure，1200 tick 引路
+  记忆与水中目标游动，f82。
