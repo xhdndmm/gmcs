@@ -4229,17 +4229,11 @@ func (s *Server) tickMobs(players []*session) {
 		if nearest != nil && nearestDistance <= stats.followRange {
 			px, py, pz, _, _ := nearest.playerPosition()
 			switch m.Kind {
-			case mobPillager, mobParched:
+			case mobPillager:
 				minRange, maxRange := skeletonMinRange, skeletonMaxRange
 				damageName, typeID, itemID := "", int32(0), int32(0)
 				speed := 0.0
 				cooldown := skeletonShootCooldown
-				if m.Kind == mobParched {
-					// Parched 继承 AbstractSkeleton 的 RangedBowAttackGoal
-					// （攻击半径 15）；它没有骷髅分支的贴脸后退近似。
-					minRange, maxRange = 0, 15.0
-					cooldown = parchedShootCooldown(s.difficultyID())
-				}
 				clear := attackPathClear(mobWorld, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 				switch {
 				case clear && nearestDistance >= minRange && nearestDistance <= maxRange:
