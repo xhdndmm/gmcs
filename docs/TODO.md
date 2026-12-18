@@ -609,7 +609,7 @@ vancmp 参数：
 - [x] Goal/Selector Phase 3.1：通用被动陆生动物（牛/猪/羊/鸡/蘑菇牛/马/驴/
       骡/骷髅马/僵尸马/骆驼/炽足兽/兔）迁移到 `ai_passive.go`；panic、
       幼年跟随、随机游荡、look 与 enderman 尾部 RNG 顺序保持一致；繁殖仍为
-      共享前置逻辑。特殊被动/中立家族仍走 legacy。
+      共享前置逻辑；后续特殊被动/中立家族已在 Phase 3.2/3.3 完成。
 - [x] Goal/Selector Phase 3.2：被动特殊状态/海龟/飞行迁移到 `ai_passive.go`
       （狐狸/嗅探兽/犰狳/村民/流浪商人/商队羊驼/海龟/蝙蝠/快乐恶魂）；
       鱼群/河豚保留 Phase 6.1 Brain。
@@ -617,6 +617,9 @@ vancmp 参数：
       山羊/羊驼/蜜蜂/铁傀儡/雪傀儡/末影人/铜傀儡延后）迁移完成；新增
       `ai_neutral.go` 与 11 场景 `ai_neutral_trace`；Phase 3.4 全量测试与
       覆盖守卫通过；繁殖仍共享 pre-AI。
+- [x] Goal/Selector Phase 3.4 清理：`tickMobs` 内联 legacy AI 大分支及 pre-hook
+      铁傀儡/雪傀儡/狼死分支已删除；`TestAllMobKindsRegisteredOrStatic` 守卫所有
+      非静态 mobKind 注册；仅保留共享 pre-AI 与静态实体。
 - [x] Goal/Selector Phase 4：`ai_brain.go` Brain/Activity 调度骨架落地；
       Frog/Tadpole 及其余 Brain/Activity 候选已按家族分批迁移完成；
       除静态 `mobArmorStand`/`mobMannequin` 外所有 `mobKind` 均已注册 AI。
@@ -643,7 +646,8 @@ vancmp 参数：
       f79/f80 测试。
 - [x] Phase 4 残余继续：Illusioner 失明/隐身法术；Dolphin 喂食引路到埋藏宝藏；
       f81/f82 测试。
-- [x] Phase 4.1 收尾：aiBrainSensors、doActivity、完整活动序列测试。
+- [x] Phase 4.1 收尾：aiBrainSensors、doActivity、完整活动序列测试与通用
+      `aiBrainMemory` trace memory（`TestBrainTraceMemorySnapshot`）。
 - [x] Phase 2/4/6 收尾：僵尸踩蛋 Goal、zombie_attack_villager trace、
       Slime/Magma 跳跃音效、BenchmarkBrainMobAITick。
 - [x] Phase 6 残余：Phantom 日光燃烧/受击 PANIC、Slime/Magma 落地粒子；f84。

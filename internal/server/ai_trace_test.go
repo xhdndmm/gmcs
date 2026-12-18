@@ -164,13 +164,9 @@ func hashMobTrace(t *testing.T, instance *Server, h interface{ Write([]byte) (in
 		stuckTicks, noActionTime      int
 		wasInRange                    bool
 		lookTicks                     int
-		// Phase 4 Brain/Activity 与青蛙舌头 memory 字段。
-		brainActivity   uint8
-		frogTongueState uint8
-		frogTongueTicks int
-		frogTargetID    int32
-		frogEatCooldown int
-		pufferPuff      uint8
+		// Phase 4 Brain/Activity 与通用 per-mob memory 快照。
+		brainActivity uint8
+		brainMemory   aiBrainMemory
 	}
 	snaps := make([]mobSnapshot, 0, len(ids))
 	for _, id := range ids {
@@ -186,10 +182,8 @@ func hashMobTrace(t *testing.T, instance *Server, h interface{ Write([]byte) (in
 			wanderTicks: m.WanderTicks, pathStep: m.PathStep, pathLen: len(m.Path),
 			path3D: m.Path3D, angry: m.Angry, stuckTicks: m.StuckTicks,
 			noActionTime: m.NoActionTime, wasInRange: m.WasInRange, lookTicks: m.LookTicks,
-			brainActivity:   uint8(m.AI.brainActivity),
-			frogTongueState: uint8(m.FrogTongueState), frogTongueTicks: m.FrogTongueTicks,
-			frogTargetID: m.FrogTongueTargetID, frogEatCooldown: m.FrogEatCooldown,
-			pufferPuff: m.PufferPuffState,
+			brainActivity: uint8(m.AI.brainActivity),
+			brainMemory:   traceBrainMemory(m),
 		})
 	}
 	age := instance.worldAge.Load()
@@ -235,14 +229,19 @@ func hashMobTrace(t *testing.T, instance *Server, h interface{ Write([]byte) (in
 			}
 		}
 		writeU64(uint64(s.brainActivity))
-		if s.kind == mobPufferfish {
-			writeU64(uint64(s.pufferPuff))
-		}
-		writeU64(uint64(s.frogTongueState))
-		writeU64(uint64(int64(s.frogTongueTicks)))
-		writeU64(uint64(int64(s.frogTargetID)))
-		writeU64(uint64(int64(s.frogEatCooldown)))
+		writeU64(uint64(s.brainMemory.state))
+		writeU64(uint64(int64(s.brainMemory.timer)))
+		writeU64(uint64(int64(s.brainMemory.targetID)))
+		writeU64(uint64(int64(s.brainMemory.cooldown)))
 	}
+}
+
+func traceBrainMemory(m *mob) aiBrainMemory {
+	spec := mobAISpecs[m.Kind]
+	if spec.brain == nil || spec.brain.memory == nil {
+		return aiBrainMemory{}
+	}
+	return spec.brain.memory(m)
 }
 
 func newTraceServer(t *testing.T, name string) (*Server, *session) {

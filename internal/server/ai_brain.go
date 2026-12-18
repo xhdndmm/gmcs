@@ -71,11 +71,22 @@ type brainActivitySpec struct {
 	stop        func(*aiContext)
 }
 
+// aiBrainMemory 是 Brain trace 使用的通用每生物 memory 快照。它只由测试/诊断
+// 读取，不参与 tick 决策；各家族在 brainSpec.memory 中把自身状态映射到固定
+// 槽位，避免 hashMobTrace 为每个新家族追加专用字段。
+type aiBrainMemory struct {
+	state    uint32
+	timer    int32
+	targetID int32
+	cooldown int32
+}
+
 // brainSpec 描述一个 Brain/Activity 生物。sensors 为空时使用通用 senseMob
 // （玩家/保留/攻击者/主人快照）；自定义传感器只允许读取并写 aiContext/家族
 // memory 字段，不能直接广播或写世界。
 type brainSpec struct {
 	sensors    func(*aiContext)
+	memory     func(*mob) aiBrainMemory
 	activities []brainActivitySpec
 }
 
@@ -93,6 +104,7 @@ func registerBrainMob(kind mobKind, spec *brainSpec) {
 	}
 	copied := &brainSpec{
 		sensors:    spec.sensors,
+		memory:     spec.memory,
 		activities: append([]brainActivitySpec(nil), spec.activities...),
 	}
 	sort.SliceStable(copied.activities, func(i, j int) bool {

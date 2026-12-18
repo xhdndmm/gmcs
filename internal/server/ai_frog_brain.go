@@ -21,6 +21,17 @@ import "math"
 
 func init() {
 	registerBrainMob(mobFrog, &brainSpec{
+		memory: func(m *mob) aiBrainMemory {
+			if m == nil {
+				return aiBrainMemory{}
+			}
+			return aiBrainMemory{
+				state:    uint32(m.FrogTongueState),
+				timer:    int32(m.FrogTongueTicks),
+				targetID: m.FrogTongueTargetID,
+				cooldown: int32(m.FrogEatCooldown),
+			}
+		},
 		activities: []brainActivitySpec{
 			{
 				activity:    brainActivityHunt,
