@@ -234,7 +234,7 @@ func (s *Server) tickMobMagma(w *world.World, m *mob) (mobEnvironment, bool) {
 func (s *session) tickPlayerFreeze(server *Server, blocks environmentBlocks, waterCauldron bool) {
 	// 常见情况：既不在火/岩浆/细雪/水炼药锅里，也没有待衰减的冻结 tick。
 	// 直接返回，避免每 tick 为每个玩家取装备快照（canFreeze 会拿 stateMu）。
-	if !blocks.fire && !blocks.lava && !blocks.powderSnow && !waterCauldron && s.ticksFrozen == 0 {
+	if !blocks.fire && !blocks.lava && !blocks.powderSnow && !waterCauldron && s.ticksFrozen.Load() == 0 {
 		return
 	}
 	canFreeze := s.canFreeze()
@@ -242,13 +242,13 @@ func (s *session) tickPlayerFreeze(server *Server, blocks environmentBlocks, wat
 	// 火方块/岩浆/水炼药锅的 CLEAR_FREEZE 优先于进雪累加（原版这些效果
 	// 都是方块内效果）。
 	case blocks.fire || blocks.lava || waterCauldron:
-		s.ticksFrozen = 0
+		s.ticksFrozen.Store(0)
 	case blocks.powderSnow && canFreeze:
-		s.ticksFrozen = min(s.ticksFrozen+blocks.powderSnowBlocks, mobFreezeTicksRequired)
+		s.ticksFrozen.Store(min(s.ticksFrozen.Load()+int32(blocks.powderSnowBlocks), mobFreezeTicksRequired))
 	default:
-		s.ticksFrozen = max(s.ticksFrozen-mobFreezeDecayPerTick, 0)
+		s.ticksFrozen.Store(max(s.ticksFrozen.Load()-mobFreezeDecayPerTick, 0))
 	}
-	if s.ticksFrozen < mobFreezeTicksRequired || !canFreeze {
+	if s.ticksFrozen.Load() < mobFreezeTicksRequired || !canFreeze {
 		s.freezeHurtCooldown = 0
 		return
 	}
@@ -398,7 +398,7 @@ func (s *session) syncEnvironmentMetadata(server *Server, players []*session, x,
 	server.syncPlayerSharedFlags(s)
 	// 冻结 tick（Entity Data 索引 7，DATA_TICKS_FROZEN）：取值范围只有 0–140，
 	// 按值变化同步即可（进雪时每 tick 变化，到上限与离雪归零后不再发包）。
-	if frozen := int32(s.ticksFrozen); frozen != s.envFreezeSynced {
+	if frozen := s.ticksFrozen.Load(); frozen != s.envFreezeSynced {
 		s.envFreezeSynced = frozen
 		packet := protocol.EncodeEntityMetadataVarInt(s.entityID, playerTicksFrozenMetadataIndex, frozen)
 		server.broadcastToNearby(s.dimensionID(), packet, x, z, players)
