@@ -244,36 +244,85 @@ gmcs 仅 20 个街道，住宅被 `overlapsAny` 拒绝。
 
 #### C3. 生物生成、状态效果与 AI 残余
 
-- [ ] 验证 per-chunk 密度、类别独立计时、结构专属刷怪。
-- [ ] 状态效果客户端同步与真实客户端粒子/HUD 待外部验证。
-- [ ] 繁殖/成长/求偶的更原版目标优先级与变体筛选。
-- [ ] 复杂 AI 逐行为对拍：Warden、Breeze、Piglin/Hoglin、鱼群、鲑鱼变体。
-- [ ] 完成阶段 D 的 AI 残余项。
+- [x] per-chunk 密度、类别独立计时与结构专属刷怪验证：
+      `TestF46SpawnChunkDensityCap`、`TestF46SpawnCategoryTimerIndependence`、
+      `TestF46SpawnSimulationDistanceFilter`、`TestF46SpawnVanillaMobCap`、
+      `TestF46SpawnStructureSpawnSites`、`TestF46SpawnStructureMonumentSpawn`；
+      结构专属刷怪仍是区块特征方块近似（未做结构包围盒查询）。
+- [x] 状态效果对 AI 与网络同步的服务端验证：药箭/跳跃提升/水下呼吸/缓慢
+      已有 `TestPotionEffectsApplyToMob` 等测试；Update/Remove Mob Effect 包有
+      字节布局与 oracle 用例。
+- [ ] 真实客户端粒子/HUD/视觉验证（需外部客户端，本轮未运行）。
+- [x] 繁殖/成长/求偶已验证部分：求偶时长/冷却、幼年成长与喂食加速、8 格
+      成年跟随、熊猫双基因继承、猪灵/疣猪兽幼年变体；新增
+      `TestBreedPartnerPriorityFilters` 锁定同类成年最近求偶目标过滤。
+- [ ] 其余物种完整变体继承表与更细原版目标优先级（未逐物种对拍）。
+- [ ] 复杂 AI 逐行为对拍：Warden/Breeze/Piglin/Hoglin/鱼群/鲑鱼变体已有
+      `f60`/`f72`/`f73`/`f78` 等定向测试与 trace；完整逐行为原版对拍归入
+      阶段 D4，不在此重复声称完成。
+- [ ] 阶段 D 的 AI 残余项按 D1–D5 独立推进（不进 C 阶段验收）。
 
 **验收**：生成数量/类别可用命令或日志统计；药箭/状态效果对 AI 生效；
 主要敌对生物不再是单一“直线追击+近战”。
 
 #### C4. 协议、命令与 oracle
 
-- [ ] 继续把 Play/Configuration 剩余数据包接入 `packetoracle` 与
-      `internal/protocol/oracle`。
-- [ ] 补正版聊天会话公钥签名与在线客户端对测。
-- [ ] 补齐 `/execute` 完整参数、`/data` 完整 NBT 路径、
-      `/scoreboard` 自动 criteria、Brigadier 完整参数范围。
-- [ ] 命令错误消息与权限过滤逐项测试。
-- [ ] 每次新增/修改包必须有编码/解码/layout 测试，保持覆盖率可统计。
+- [x] 列出并登记全部已发送 clientbound 编码函数：116 个编码函数已有字节级
+      layout 测试（93）或官方客户端 oracle 用例（23），覆盖统计入口见
+      `docs/PACKET_ORACLE.md` 与 `TestPacketAudit`；`internal/protocol` 的
+      layout/oracle 测试本轮通过。
+- [ ] 把更多 layout-only 包迁入 `packetoracle` 并实际运行 oracle
+      （本机缺 1.21.11 客户端 jar，只能跳过；需带 jar 环境补充执行证据）。
+- [x] 服务端聊天消息签名链与确认窗口已有测试（`TestChatSessionUpdateBroadcast`、
+      `chat_validation` 系列），消息签名/会话公钥格式可解析并下发。
+- [ ] 会话公钥的 Mojang KeySignature 验证与在线客户端对测（需正版客户端）。
+- [x] `/execute` 核心链、`/data get|merge|modify|remove` 常用与嵌套路径、
+      `/scoreboard` 自动 criteria 均已有回归测试（`TestF32CmdExecute*`、
+      `TestExecuteStore*`、`TestDataNested*`、`TestScoreboard*`）。
+- [ ] 完整 Brigadier 参数范围与任意 NBT 路径写入（当前未覆盖路径会返回
+      明确错误，不伪造成功）。
+- [x] 命令错误消息与权限过滤逐项测试：新增 `TestCommandPermissionContract`
+      （全命令表 canUseCommand/命令树/拒绝消息一致）、
+      `TestCommandPermissionDenialNoSideEffect` 与
+      `TestCommandErrorMessages`（execute/data/scoreboard/team/gamemode/
+      difficulty/worldborder 常见错误路径）。
+- [x] 每次新增/修改包必须有编码/解码/layout 测试：`TestPacketAudit`、
+      `TestServerboundAudit` 与 `go test ./internal/protocol -run`
+      布局/oracle 套件保持通过，覆盖率可由审计表统计。
 
 **验收**：每个新增包都有编码/解码测试；oracle 覆盖率可统计；
 命令补全与错误消息不使客户端崩溃。
 
 #### C5. 结构与元系统内容
 
-- [ ] 结构内容完整家族实现与验证：海底神殿、林地府邸、远古城市、
-      试炼密室、堡垒遗迹。
-- [ ] 村民职业经济表与完整交易窗口/消耗/补货。
-- [ ] 画/物品展示框/盔甲架装饰实体细节与持久化。
-- [ ] 原版元系统：进度、统计、`level.dat`/`scoreboard.dat` 格式兼容。
-- [ ] 世界边界、旁观模式、难度锁定等边角行为与客户端验证准备。
+- [x] 五个结构家族内容覆盖验证：海底神殿（方块/箱子战利品）、林地府邸
+      （1x1 房间/走廊/入口/方块实体）、远古城市（jigsaw 展开/方块实体）、
+      试炼密室（jigsaw/战利品）、堡垒遗迹（jigsaw/战利品）；
+      回归：`TestStructureFamilyContentCoverage`。海底神殿与林地府邸仍是
+      程序化/模板近似布局，尚无官方完整区块逐方块参考（见
+      `docs/STRUCTURE_MATRIX.md`）。
+- [ ] 海底神殿/林地府邸逐方块官方参考与布局精确化（blocked：缺参考世界，本轮未完成）。
+- [x] 村民职业经济表：13 个职业 1–5 级报价池（2–5 级每级 2 条）、
+      升级即时解锁新报价、双购买物报价支持、售罄安排补货与到期重置；
+      回归：`TestVillagerEconomyLevelTables`、`TestVillagerLevelUpUnlocksOffers`、
+      `TestMerchantRestockSchedulesAndResets`，既有消耗/窗口/折扣/需求测试保持通过。
+      需要动态数据组件（附魔、探索地图、药水）的报价仍不在表内。
+- [x] 装饰实体细节与持久化：画（多尺寸/朝向/完整矩形/攻击掉落/entities.json）、
+      物品展示框/发光展示框（旋转/内容物/掉落/持久化）、盔甲架（装备/姿态/
+      flags/DisabledSlots/持久化）、display 实体与 interaction 持久化；由既有
+      `TestF25Painting*`、`TestItemFramePersistence`、`TestF25ArmorStand*`、
+      `TestDisplay*` 覆盖。客户端视觉仍未验证。
+- [x] 原版元系统：进度/统计已有 players.json 往返测试；新增 `internal/mcnbt`
+      NBT 编解码与 `level.dat`/`scoreboard.dat` 兼容镜像：保存时写入原版
+      字段并保留未知字段，JSON 缺失时从原版文件恢复；原版玩家
+      `playerdata/<uuid>.dat` 内的 stats/advancements 互操作仍未实现。
+      回归：`TestNBTCompoundRoundTripAllTypes`、`TestNBTDecodeRejectsMalformed`、
+      `TestVanillaLevelDatRoundTrip`、`TestVanillaScoreboardDatRoundTrip`。
+- [x] 世界边界/旁观/难度锁定：难度锁定标志随 level.json 与 level.dat 持久化，
+      难度/锁定变更后立即保存；旁观者移动/交互与边界收缩/伤害/夹取已有回归
+      （`TestSpectatorMovesThroughBlocks`、`TestF26RedPistonSkipsSpectatorPlayer`、
+      `TestWorldBorderCommand`、`TestF37Border*`、`TestF40C2SDifficultyFollowsOperatorAndLock`）。
+      真实客户端边界收缩动画/难度锁定界面/旁观视觉仍属外部客户端验证项。
 
 **验收**：内容家族有测试/参考；元系统可与原版存档格式互操作（有测试/对拍）。
 

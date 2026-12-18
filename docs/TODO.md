@@ -564,10 +564,12 @@ vancmp 参数：
 - [~] 78 种生物基础类型、简化追击/游荡、部分特殊 AI
 - [~] 生成循环对齐：区块选点、群系/光照/高度已有基础；主世界地表/洞穴
       敌对池与被动池已拆分；官方 `MobCategory`、和平难度清理、距离/随机
-      despawn 已接入。per-chunk 密度、类别独立计时与结构专属刷怪仍待。
+      despawn 已接入。per-chunk 密度、类别独立计时与结构专属刷怪已有
+      `TestF46Spawn*` 验证（结构专属刷怪仍为区块特征方块近似）。
 - [~] 敌对/被动/水生/下界/末地生成配额与结构生成：主世界主要群系与五个
-      下界群系的基础池已拆分；类别映射与模拟距离已接入，结构专属刷怪与
-      per-category 计时仍待。
+      下界群系的基础池已拆分；类别映射与模拟距离已接入，per-chunk 密度、
+      per-category 计时与结构专属刷怪已由 `TestF46Spawn*` 验证（结构识别
+      仍为区块特征方块近似）。
 - [x] 官方 `MobCategory` 与反弃用规则：`vanillaMobCategories`、
       命名/驯服/牵引/载客持久化、128/64 格距离、32 格 no-despawn 区和
       1/800 随机消失；测试 `TestVanillaMobCategoriesMatch12111`、
@@ -589,7 +591,8 @@ vancmp 参数：
 - [~] 繁殖/成长/求偶/幼年变体目标选择：成年同类求偶、600 tick 求偶、
       6000 tick 冷却、幼年成长/喂食加速与 8 格同类成年跟随已接入
       （`TestBreedTwoCowsSpawnsBaby`、`TestFeedBabyCowSpeedsGrowth`、
-      `TestBabyFollowsParent`）；更完整的原版目标优先级和变体筛选仍待。
+      `TestBabyFollowsParent`、`TestBreedPartnerPriorityFilters`）；熊猫双基因
+      继承与猪灵/疣猪兽幼年变体已有测试，其余物种完整变体表与目标优先级仍待。
 - [~] 坐骑/乘客/载具与 AI 的互斥和清理路径：死亡坐骑会在下一 Tick
       解除乘客、清零 `mountedVehicle` 并同步一次 Set Passengers；
       测试 `TestPigDeathDismountsRider`。更多载具组合与断线竞态仍待审计。
@@ -722,7 +725,9 @@ vancmp 参数：
 ##### P2-4 协议、命令与客户端解码 oracle
 
 - [~] Play/Configuration 剩余数据包接入 `packetoracle` 与
-      `internal/protocol/oracle`
+      `internal/protocol/oracle`：116 个 clientbound 编码函数已全部登记
+      （23 oracle / 93 layout）；因本机无 1.21.11 客户端 jar，oracle 未运行，
+      layout-only 包迁入 oracle 待带 jar 环境完成
 - [x] 列出所有“已发送但未 oracle 验证”的包，逐个补布局测试（2026-12-10）：
       116 个编码函数已全部登记（oracle 23 / layout 93 / server 0 / none 0），
       见 `docs/PACKET_ORACLE.md`；本机无客户端 jar，oracle 未运行
@@ -743,9 +748,13 @@ vancmp 参数：
 - [~] `/execute`、`/data get|merge|modify|remove`、`/locate biome`、
       `/locate structure`、`/tag`、`/scoreboard`（含 setdisplay 与 players
       operation）、`/team` 基础已实现；实体与容器 `Items`/`LootTable` 写路径
-      已接入，完整 NBT 路径、自动 criteria 与完整 Brigadier 参数仍待补齐
-- [x] 权限节点/OP 等级与命令树过滤保持一致：`commands.go` 的 `opLevel`/`permissionIndex`/命令树过滤已有 `TestNodePermissions`、`TestOpLevels` 覆盖。
-- [ ] 正版聊天会话公钥签名与在线客户端对测
+      已接入，自动 criteria 已有 `TestScoreboardAutoCriteria*` 等测试，嵌套
+      路径已有 `TestDataNested*`；完整任意 NBT 路径与完整 Brigadier 参数仍待补齐
+- [x] 权限节点/OP 等级与命令树过滤保持一致：`commands.go` 的 `opLevel`/`permissionIndex`/命令树过滤已有 `TestNodePermissions`、`TestOpLevels` 覆盖；新增 `TestCommandPermissionContract` 逐条校验命令表、命令树与拒绝消息。
+- [x] 命令错误消息与权限拒绝无副作用：`TestCommandErrorMessages` 覆盖 execute/data/scoreboard/team/gamemode/difficulty/worldborder 错误路径，`TestCommandPermissionDenialNoSideEffect` 验证无权限不修改方块。
+- [~] 聊天会话公钥包/消息签名链/确认窗口服务端测试已接入
+      （`TestChatSessionUpdateBroadcast`、`chat_validation` 测试）；
+      正版会话公钥 KeySignature 与在线客户端对测仍待
 - [x] 版本升级清单：`docs/UPGRADE.md`（协议号、注册表、数据生成器、
       资源包格式、参考世界与存档迁移检查）
 
@@ -757,26 +766,30 @@ vancmp 参数：
 ##### P3-1 内容覆盖
 
 - [~] 生物覆盖矩阵：上述实体已全部接入基础类型/注册表/刷怪/掉落/持久化；
-      村民交易基础窗口/消耗/补货已接入（固定报价表，职业经济表仍待）；
+      村民交易基础窗口/消耗/补货已接入，13 个职业 1–5 级经济表与升级解锁已接入
+      （动态附魔/地图/药水报价仍待）；
       坐下/肩上海盗鹦鹉、青蛙/美西螈特殊 AI 等仍待继续；马/骆驼基础骑乘、
       驯服 flags 与 body 装备槽已接入
-- [ ] 结构内容：海底神殿、林地府邸、远古城市、试炼密室、堡垒遗迹等
+- [~] 结构内容：海底神殿、林地府邸、远古城市、试炼密室、堡垒遗迹已有内容覆盖
+      测试（`TestStructureFamilyContentCoverage`）；海底神殿/林地府邸布局仍为
+      程序化/模板近似，缺官方逐方块参考；
 - [~] 原版元系统：记分板（objectives/players/operation/自动 criteria）与
-      `/team` 基础队伍已接入，并随 `command_state.json` 持久化；进度、统计与
-      原版 `level.dat`/`scoreboard.dat` 格式兼容仍待。
-- [~] 装饰实体：物品展示框已接入放置、空手旋转、放入物品、攻击掉落、
-      朝向/旋转元数据与 entities.json 持久化（含发光展示框、内容物与旋转）；
-      盔甲架基础类型已接入；画实体已接入多尺寸变体选择、
-      墙面正方向空间检测、追踪、攻击掉落与 entities.json 持久化；
-      画心/负方向扩展、精确位置与客户端视觉仍待。
+      `/team` 基础队伍已接入；进度/统计随 players.json 持久化；新增 gzip NBT
+      的 `level.dat`/`scoreboard.dat` 镜像读写（保留未知 level.dat 字段，JSON
+      缺失时回退读取原版文件），有往返/畸形输入测试；原版
+      `playerdata/<uuid>.dat` 与完整 WorldGenSettings 互操作仍待。
+- [x] 装饰实体：物品展示框（放置/空手旋转/放入物品/攻击掉落/发光框/朝向与
+      旋转元数据/entities.json）、画（多尺寸变体/完整矩形空间/追踪/攻击掉落/持久化）、
+      盔甲架（装备/姿态/flags/DisabledSlots/持久化）、display/interaction 实体
+      细节与持久化均有回归测试；客户端视觉仍属外部验证项。
 - [ ] 更多红石元件与方块实体
 - [x] 出生点保护：`spawn_protection_radius`、非 OP 破坏/放置拦截与 OP 豁免
       （冒险模式 mayBuild 的完整物品组件语义仍待）。
 - [~] 世界边界、旁观模式、难度锁定等边角行为：`/difficulty` 运行时切换、
-      Change Difficulty 广播与 `level.json` 持久化已接入；`/worldborder
-      get|set|add|center|damage|warning`、指定秒数线性收缩、边界包广播、
-      每秒边界伤害和持久化已接入；真实客户端收缩动画、旁观模式与难度
-      锁定界面仍待。
+      Change Difficulty 广播、难度锁定标志持久化（level.json/level.dat）已接入；
+      `/worldborder get|set|add|center|damage|warning`、指定秒数线性收缩、
+      边界包广播、每秒边界伤害和持久化已接入；旁观移动/交互/红石忽略已有测试；
+      真实客户端收缩动画、旁观视觉与难度锁定界面仍待。
 
 ##### P3-2 性能与内存
 
@@ -1103,7 +1116,8 @@ vancmp 参数：
       记分板 health/food/air/armor/xp/level 与 deathCount/playerKillCount 自动计分已接入，
       totalKillCount 覆盖玩家近战/横扫/箭矢与 PvP 击杀。
 - [x] 权限节点/OP 等级与命令树过滤保持一致（见 4.2 节与 `TestNodePermissions`/`TestOpLevels`）。
-- [ ] 正版聊天会话公钥签名与在线客户端对测；命令参数签名未校验。
+- [~] 服务端消息签名链/确认窗口已有测试；正版会话公钥 KeySignature、
+      在线客户端对测与命令参数签名仍未校验。
 - [x] 版本升级清单：`docs/UPGRADE.md`（协议号、注册表、数据生成器、
       资源包格式、参考世界与存档迁移检查）。
 - [~] 代码标记快照（2026-12-13，HEAD `12b06e8`）：

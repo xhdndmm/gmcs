@@ -144,18 +144,23 @@ func (s *Server) saveCommandState() error {
 	}
 	s.customBossMu.Unlock()
 	sort.Slice(disk.BossBars, func(i, j int) bool { return disk.BossBars[i].ID < disk.BossBars[j].ID })
-	if len(disk.Objectives) == 0 && len(disk.Scores) == 0 && len(disk.Tags) == 0 && len(disk.Teams) == 0 && len(disk.BossBars) == 0 {
+	empty := len(disk.Objectives) == 0 && len(disk.Scores) == 0 && len(disk.Tags) == 0 && len(disk.Teams) == 0 && len(disk.BossBars) == 0
+	if empty {
 		// 删除全部记分板/队伍后不能留下旧文件，否则重启会“复活”已删除状态。
 		if err := os.Remove(s.commandStatePath()); err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		return nil
+	} else {
+		raw, err := json.Marshal(disk)
+		if err != nil {
+			return err
+		}
+		if err := writeAtomicFile(s.commandStatePath(), raw, 0o644); err != nil {
+			return err
+		}
 	}
-	raw, err := json.Marshal(disk)
-	if err != nil {
-		return err
-	}
-	return writeAtomicFile(s.commandStatePath(), raw, 0o644)
+	// 同步镜像原版 scoreboard.dat（失败返回错误，JSON 主存储已写入）。
+	return s.saveVanillaScoreboardDat()
 }
 
 // loadCommandState 恢复标签、记分板、队伍与 Boss 条；文件不存在/损坏时忽略并保留空状态。
@@ -163,6 +168,10 @@ func (s *Server) loadCommandState() error {
 	raw, err := os.ReadFile(s.commandStatePath())
 	if err != nil {
 		if os.IsNotExist(err) {
+			// 兼容原版存档：没有 command_state.json 时读取 scoreboard.dat。
+			if datErr := s.loadVanillaScoreboardDat(); datErr != nil && !os.IsNotExist(datErr) {
+				return datErr
+			}
 			return nil
 		}
 		return err

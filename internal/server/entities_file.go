@@ -1345,7 +1345,7 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 				}
 			}
 			if len(m.TradeOffers) == 0 {
-				m.TradeOffers = generateMerchantOffers(kind, m.Profession)
+				m.TradeOffers = generateMerchantOffersForLevel(kind, m.Profession, m.TradeLevel, nil)
 			}
 		}
 		m.HeadYaw = m.Yaw

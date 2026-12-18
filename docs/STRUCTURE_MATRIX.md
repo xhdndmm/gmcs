@@ -82,6 +82,12 @@ TestWorldStructureStartCacheSurvivesRestart
 并修复了 1.21 模板告示牌 `front_text.messages` 为 NBT compound 时文本
 被清空的问题。
 
+2026-12-18 新增家族内容覆盖测试 `TestStructureFamilyContentCoverage`：
+海底神殿（程序化方块/箱子战利品）、林地府邸（1x1 房间、走廊、入口、
+方块实体）、远古城市/试炼密室/堡垒遗迹（jigsaw 展开、模板片段、方块
+实体/战利品引用）。该测试只锁定内容存在性，不替代下方“缺参考”家族
+的官方逐方块对拍。
+
 仍缺：从完整官方区块逐方块验证告示牌文本、刷怪笼实体、箱子战利品 RNG、
 processor 随机种子与原版逐字节对拍，以及结构逐方块验收。结构起点在真实
 服务器重启后的“读盘而非重建/不重复”已由 2026-12-10 的 store 重启测试覆盖，

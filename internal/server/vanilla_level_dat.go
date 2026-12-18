@@ -1,0 +1,697 @@
+//[https://github.com/xhdndmm/gmcs]
+//MIT License
+//Copyright (c) 2026 喜欢电脑的猫咪
+
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"gmcs/internal/config"
+	"gmcs/internal/mcnbt"
+	"gmcs/internal/protocol"
+	"gmcs/internal/world"
+)
+
+// 原版 level.dat / scoreboard.dat 兼容层。
+//
+// gmcs 的主存储仍是 level.json / command_state.json（避免破坏已有世界与
+// 测试），同时在保存时把可表达的原版字段镜像进 gzip NBT 的 level.dat 与
+// scoreboard.dat；当 JSON 不存在而原版文件存在时，从原版文件读取这些字段。
+// 写入已有 level.dat 时保留未识别字段（例如 WorldGenSettings/DataPacks），
+// 只覆盖 gmcs 管理的键，避免破坏原版世界启动所需的其余数据。
+//
+// 已知边界：玩家的 stats/advancements 仍保存在 players.json（未写入原版
+// playerdata/<uuid>.dat）；level.dat 新建时只包含 gmcs 认识的最小键集合，
+// 不伪造完整 WorldGenSettings；不是完整的原版存档双向转换器。
+
+const vanillaDataVersion int32 = 4671 // Minecraft Java Edition 1.21.11
+
+// vanillaDifficultyLocked 返回 level.dat 中 DifficultyLocked 对应的 0/1。
+func boolToNBTByte(value bool) int8 {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+func nbtBool(value any) (bool, bool) {
+	switch v := value.(type) {
+	case int8:
+		return v != 0, true
+	case byte:
+		return v != 0, true
+	default:
+		return false, false
+	}
+}
+
+func nbtString(value any) (string, bool) {
+	text, ok := value.(string)
+	return text, ok
+}
+
+func nbtCompound(value any) (mcnbt.Compound, bool) {
+	switch v := value.(type) {
+	case mcnbt.Compound:
+		return v, true
+	case map[string]any:
+		return mcnbt.Compound(v), true
+	default:
+		return nil, false
+	}
+}
+
+func nbtInt32Value(value any) (int32, bool) {
+	switch v := value.(type) {
+	case int32:
+		return v, true
+	case int16:
+		return int32(v), true
+	case int8:
+		return int32(v), true
+	case int:
+		return int32(v), true
+	default:
+		return 0, false
+	}
+}
+
+func nbtInt64Value(value any) (int64, bool) {
+	switch v := value.(type) {
+	case int64:
+		return v, true
+	case int32:
+		return int64(v), true
+	case int:
+		return int64(v), true
+	default:
+		return 0, false
+	}
+}
+
+func nbtFloat64Value(value any) (float64, bool) {
+	switch v := value.(type) {
+	case float64:
+		return v, true
+	case float32:
+		return float64(v), true
+	case int32:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	default:
+		return 0, false
+	}
+}
+
+func nbtList(value any) ([]any, bool) {
+	list, ok := value.([]any)
+	return list, ok
+}
+
+// vanillaLevelDatData 读取世界目录的 level.dat 并返回 Data 复合标签。
+// 文件不存在返回 (nil, os.ErrNotExist)。
+func readVanillaLevelDat(worldDir string) (mcnbt.Compound, error) {
+	raw, err := os.ReadFile(filepath.Join(worldDir, "level.dat"))
+	if err != nil {
+		return nil, err
+	}
+	root, err := mcnbt.Decode(raw)
+	if err != nil {
+		return nil, fmt.Errorf("解析 level.dat：%w", err)
+	}
+	data, ok := nbtCompound(root["Data"])
+	if !ok {
+		return nil, errors.New("level.dat 缺少 Data 复合标签")
+	}
+	return data, nil
+}
+
+// applyVanillaLevelDat 把原版 level.dat 的已知字段应用到服务器。
+func (s *Server) applyVanillaLevelDat(data mcnbt.Compound) error {
+	if gameTime, ok := nbtInt64Value(data["Time"]); ok && gameTime > 0 {
+		s.worldAge.Store(gameTime)
+	}
+	if dayTime, ok := nbtInt64Value(data["DayTime"]); ok && dayTime > 0 && s.worldAge.Load() == 0 {
+		s.worldAge.Store(dayTime)
+	}
+	s.weatherMu.Lock()
+	if value, ok := nbtBool(data["raining"]); ok {
+		s.weather.raining = value
+	}
+	if value, ok := nbtBool(data["thundering"]); ok {
+		s.weather.thundering = value
+	}
+	if value, ok := nbtInt32Value(data["rainTime"]); ok {
+		s.weather.rainTicks = value
+	}
+	if value, ok := nbtInt32Value(data["thunderTime"]); ok {
+		s.weather.thunderTicks = value
+	}
+	if value, ok := nbtInt32Value(data["clearWeatherTime"]); ok {
+		s.weather.clearTicks = value
+	}
+	s.weather.rainLevel = boolLevel(s.weather.raining)
+	s.weather.oRainLevel = s.weather.rainLevel
+	s.weather.thunderLevel = boolLevel(s.weather.thundering)
+	s.weather.oThunderLevel = s.weather.thunderLevel
+	s.weatherMu.Unlock()
+	s.rainingFlag.Store(s.weather.raining)
+
+	if difficulty, ok := nbtInt32Value(data["Difficulty"]); ok && difficulty >= 0 && difficulty <= 3 {
+		// 与 level.json 保持一致：配置中的 difficulty 在启动时强制生效。
+		if _, hasConfigured := config.DifficultyID(s.config.Difficulty); !hasConfigured {
+			s.difficulty.Store(uint32(difficulty))
+		}
+	}
+	if locked, ok := nbtBool(data["DifficultyLocked"]); ok {
+		if !s.config.DifficultyLocked {
+			s.difficultyLockFlag.Store(locked)
+		}
+	}
+	if rules, ok := nbtCompound(data["GameRules"]); ok && len(rules) > 0 {
+		values := make(map[string]json.RawMessage, len(rules))
+		for name, raw := range rules {
+			text, ok := nbtString(raw)
+			if !ok {
+				continue
+			}
+			if _, known := gameRuleSpecByName(name); !known {
+				continue
+			}
+			if text == "true" || text == "false" {
+				values[name] = json.RawMessage(text)
+			} else if parsed, err := strconv.ParseInt(text, 10, 32); err == nil {
+				values[name] = json.RawMessage(strconv.FormatInt(parsed, 10))
+			}
+		}
+		if err := s.rules.load(values); err != nil {
+			return err
+		}
+	}
+	if border, ok := nbtCompound(data["WorldBorder"]); ok {
+		s.borderMu.Lock()
+		if value, ok := nbtFloat64Value(border["CenterX"]); ok && finiteFloat(value) {
+			s.borderCenterX = value
+		}
+		if value, ok := nbtFloat64Value(border["CenterZ"]); ok && finiteFloat(value) {
+			s.borderCenterZ = value
+		}
+		if value, ok := nbtFloat64Value(border["Size"]); ok && value >= 0 {
+			s.borderHalfSize = value / 2
+		}
+		if value, ok := nbtFloat64Value(border["DamagePerBlock"]); ok && value >= 0 {
+			s.borderDamageAmount = value
+		}
+		if value, ok := nbtFloat64Value(border["SafeZone"]); ok && value >= 0 {
+			s.borderDamageBuffer = value
+		}
+		if value, ok := nbtInt32Value(border["WarningBlocks"]); ok && value >= 0 {
+			s.borderWarningBlocks = value
+		}
+		if value, ok := nbtInt32Value(border["WarningTime"]); ok && value >= 0 {
+			s.borderWarningTime = value
+		}
+		s.borderMu.Unlock()
+	}
+	return nil
+}
+
+// mirrorVanillaLevelDat 把服务器状态写入 level.dat，保留已有 Data 中未识别
+// 的原版字段。
+func (s *Server) mirrorVanillaLevelDat(state levelState) error {
+	if s.config.WorldDir == "" {
+		return nil
+	}
+	var data mcnbt.Compound
+	existing, err := readVanillaLevelDat(s.config.WorldDir)
+	switch {
+	case err == nil:
+		data = existing
+	case errors.Is(err, os.ErrNotExist):
+		data = mcnbt.Compound{
+			"LevelName":     "world",
+			"hardcore":      int8(0),
+			"initialized":   int8(1),
+			"allowCommands": int8(0),
+		}
+	default:
+		return err
+	}
+	data["DataVersion"] = vanillaDataVersion
+	if _, ok := data["LevelName"].(string); !ok || data["LevelName"] == "" {
+		data["LevelName"] = "world"
+	}
+	if mode, ok := config.GameModeID(s.config.GameMode); ok {
+		data["GameType"] = int32(mode)
+	} else if _, exists := data["GameType"]; !exists {
+		data["GameType"] = int32(config.GameModeSurvival)
+	}
+	data["Time"] = state.WorldAge
+	data["DayTime"] = state.WorldAge % 24000
+	if state.WorldAge >= 0 {
+		data["DayTime"] = state.WorldAge
+	}
+	data["Difficulty"] = int8(s.difficultyID())
+	data["DifficultyLocked"] = int8(boolToNBTByte(s.difficultyLocked()))
+	data["raining"] = int8(boolToNBTByte(state.Raining))
+	data["thundering"] = int8(boolToNBTByte(state.Thundering))
+	data["rainTime"] = state.RainTicks
+	data["thunderTime"] = state.ThunderTicks
+	data["clearWeatherTime"] = state.ClearTicks
+
+	gameRules := mcnbt.Compound{}
+	for name, raw := range state.GameRules {
+		text := strings.TrimSpace(string(raw))
+		if len(text) >= 2 && text[0] == '"' && text[len(text)-1] == '"' {
+			var decoded string
+			if json.Unmarshal(raw, &decoded) == nil {
+				text = decoded
+			}
+		}
+		gameRules[name] = text
+	}
+	if len(gameRules) > 0 {
+		data["GameRules"] = gameRules
+	}
+
+	s.borderMu.RLock()
+	borderCenterX, borderCenterZ, borderHalf := s.borderCenterX, s.borderCenterZ, s.borderHalfSize
+	borderTargetHalf, borderTicksLeft := s.borderTargetHalf, s.borderTicksLeft
+	borderDamageAmount, borderDamageBuffer := s.borderDamageAmount, s.borderDamageBuffer
+	borderWarningBlocks, borderWarningTime := s.borderWarningBlocks, s.borderWarningTime
+	s.borderMu.RUnlock()
+	borderLerpTarget := borderHalf * 2
+	if borderTargetHalf > 0 {
+		borderLerpTarget = borderTargetHalf * 2
+	}
+	border := mcnbt.Compound{
+		"CenterX":        borderCenterX,
+		"CenterZ":        borderCenterZ,
+		"Size":           borderHalf * 2,
+		"DamagePerBlock": borderDamageAmount,
+		"SafeZone":       borderDamageBuffer,
+		"WarningBlocks":  borderWarningBlocks,
+		"WarningTime":    borderWarningTime,
+		"SizeLerpTarget": borderLerpTarget,
+		"SizeLerpTime":   int64(borderTicksLeft),
+	}
+	data["WorldBorder"] = border
+	for _, spawn := range state.Spawns {
+		if spawn.Dimension == world.DimensionOverworld.Name() && finiteFloat(spawn.X) && finiteFloat(spawn.Y) && finiteFloat(spawn.Z) {
+			data["SpawnX"] = int32(spawn.X)
+			data["SpawnY"] = int32(spawn.Y)
+			data["SpawnZ"] = int32(spawn.Z)
+		}
+	}
+	root := mcnbt.Compound{"Data": data}
+	raw, err := mcnbt.Encode(root)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(s.config.WorldDir, "level.dat")
+	temp := path + ".tmp"
+	if err := os.WriteFile(temp, raw, 0o644); err != nil {
+		return fmt.Errorf("写入 %s：%w", temp, err)
+	}
+	if err := os.Rename(temp, path); err != nil {
+		_ = os.Remove(temp)
+		return fmt.Errorf("重命名 %s：%w", path, err)
+	}
+	return nil
+}
+
+// scoreboard.dat 兼容层 ----------------------------------------------------
+
+type vanillaScoreboardObjective struct {
+	Name         string
+	CriteriaName string
+	DisplayName  string
+	RenderType   int32
+}
+
+// scoreboardDisplayJSON 把 gmcs 的显示名转成原版组件 JSON 字符串。
+func scoreboardDisplayJSON(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+		if json.Valid([]byte(trimmed)) {
+			return trimmed
+		}
+	}
+	raw, _ := json.Marshal(map[string]string{"text": text})
+	return string(raw)
+}
+
+// scoreboardDisplayFromJSON 尝试把单 text 文本组件降回纯文本；带样式或
+// 多段组件保留 JSON 字符串，供网络编码继续按 JSON 解析。
+func scoreboardDisplayFromJSON(text string) string {
+	var object map[string]any
+	if err := json.Unmarshal([]byte(text), &object); err != nil {
+		return text
+	}
+	if len(object) == 1 {
+		if plain, ok := object["text"].(string); ok {
+			return plain
+		}
+	}
+	return text
+}
+
+// teamVisibilityName / collisionRuleName 把内部字节还原为原版枚举名。
+func teamVisibilityName(value byte) string {
+	switch value {
+	case 1:
+		return "never"
+	case 2:
+		return "hideForOtherTeams"
+	case 3:
+		return "hideForOwnTeam"
+	default:
+		return "always"
+	}
+}
+
+func teamCollisionName(value byte) string {
+	switch value {
+	case 1:
+		return "never"
+	case 2:
+		return "pushOtherTeams"
+	case 3:
+		return "pushOwnTeam"
+	default:
+		return "always"
+	}
+}
+
+func teamColorName(value int32) string {
+	if value < 0 || int(value) >= len(teamColorNames) {
+		return "reset"
+	}
+	return teamColorNames[value]
+}
+
+// buildVanillaScoreboardData 从当前内存状态构造 scoreboard.dat 的 Data。
+func (s *Server) buildVanillaScoreboardData() mcnbt.Compound {
+	data := mcnbt.Compound{"DataVersion": vanillaDataVersion}
+	objectives := make([]any, 0)
+	playersList := make([]any, 0)
+	totalScores := 0
+	s.scoreboardMu.Lock()
+	names := make([]string, 0, len(s.objectives))
+	for name := range s.objectives {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		objective := s.objectives[name]
+		if objective == nil {
+			continue
+		}
+		render := "integer"
+		if objective.renderType == 1 {
+			render = "hearts"
+		}
+		objectives = append(objectives, mcnbt.Compound{
+			"Name":         objective.name,
+			"CriteriaName": objective.criteria,
+			"DisplayName":  scoreboardDisplayJSON(objective.display),
+			"RenderType":   render,
+		})
+	}
+	scoreOwners := make([]string, 0, len(s.scores))
+	for objective := range s.scores {
+		scoreOwners = append(scoreOwners, objective)
+	}
+	sort.Strings(scoreOwners)
+	for _, objective := range scoreOwners {
+		entries := s.scores[objective]
+		owners := make([]string, 0, len(entries))
+		for owner := range entries {
+			owners = append(owners, owner)
+		}
+		sort.Strings(owners)
+		for _, owner := range owners {
+			playersList = append(playersList, mcnbt.Compound{
+				"Name":      owner,
+				"Objective": objective,
+				"Score":     entries[owner],
+			})
+			totalScores++
+		}
+	}
+	teams := make([]any, 0, len(s.teams))
+	teamNames := make([]string, 0, len(s.teams))
+	for name := range s.teams {
+		teamNames = append(teamNames, name)
+	}
+	sort.Strings(teamNames)
+	for _, name := range teamNames {
+		team := s.teams[name]
+		if team == nil {
+			continue
+		}
+		players := make([]string, 0, len(team.members))
+		for member := range team.members {
+			players = append(players, member)
+		}
+		sort.Strings(players)
+		teams = append(teams, mcnbt.Compound{
+			"Name":                   team.name,
+			"DisplayName":            scoreboardDisplayJSON(team.display),
+			"Color":                  team.color,
+			"FriendlyFire":           int8(boolToNBTByte(team.options&protocol.TeamOptionFriendlyFire != 0)),
+			"SeeFriendlyInvisibles":  int8(boolToNBTByte(team.options&protocol.TeamOptionSeeFriendlyInvisibles != 0)),
+			"NameTagVisibility":      teamVisibilityName(team.nametagVisibility),
+			"DeathMessageVisibility": teamVisibilityName(team.deathMessageVisibility),
+			"CollisionRule":          teamCollisionName(team.collisionRule),
+			"Prefix":                 scoreboardDisplayJSON(team.prefix),
+			"Suffix":                 scoreboardDisplayJSON(team.suffix),
+			"Players":                players,
+		})
+	}
+	displaySlots := mcnbt.Compound{}
+	for slot, objective := range s.scoreboardDisplay {
+		if objective == "" {
+			continue
+		}
+		id, ok := scoreboardSlotID(slot)
+		if !ok {
+			continue
+		}
+		displaySlots["slot_"+strconv.Itoa(int(id))] = objective
+	}
+	s.scoreboardMu.Unlock()
+	if len(objectives) > 0 {
+		data["Objectives"] = objectives
+	}
+	if totalScores > 0 {
+		data["Players"] = playersList
+	}
+	if len(teams) > 0 {
+		data["Teams"] = teams
+	}
+	if len(displaySlots) > 0 {
+		data["DisplaySlots"] = displaySlots
+	}
+	return data
+}
+
+// saveVanillaScoreboardDat 原子写入 scoreboard.dat。
+func (s *Server) saveVanillaScoreboardDat() error {
+	if s.config.WorldDir == "" {
+		return nil
+	}
+	data := s.buildVanillaScoreboardData()
+	if _, ok := data["Objectives"]; !ok {
+		if _, ok := data["Players"]; !ok {
+			if _, ok := data["Teams"]; !ok {
+				if _, ok := data["DisplaySlots"]; !ok {
+					if err := os.Remove(filepath.Join(s.config.WorldDir, "scoreboard.dat")); err != nil && !errors.Is(err, os.ErrNotExist) {
+						return err
+					}
+					return nil
+				}
+			}
+		}
+	}
+	raw, err := mcnbt.Encode(mcnbt.Compound{"Data": data})
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(s.config.WorldDir, "scoreboard.dat")
+	temp := path + ".tmp"
+	if err := os.WriteFile(temp, raw, 0o644); err != nil {
+		return fmt.Errorf("写入 %s：%w", temp, err)
+	}
+	if err := os.Rename(temp, path); err != nil {
+		_ = os.Remove(temp)
+		return fmt.Errorf("重命名 %s：%w", path, err)
+	}
+	return nil
+}
+
+// loadVanillaScoreboardDat 从 scoreboard.dat 读取目标/分数/队伍/显示槽并
+// 合并到当前服务器状态（仅在 command_state.json 缺失时调用）。未知字段
+// 与非法条目被忽略。
+func (s *Server) loadVanillaScoreboardDat() error {
+	raw, err := os.ReadFile(filepath.Join(s.config.WorldDir, "scoreboard.dat"))
+	if err != nil {
+		return err
+	}
+	root, err := mcnbt.Decode(raw)
+	if err != nil {
+		return fmt.Errorf("解析 scoreboard.dat：%w", err)
+	}
+	data, ok := nbtCompound(root["Data"])
+	if !ok {
+		return errors.New("scoreboard.dat 缺少 Data 复合标签")
+	}
+	s.scoreboardMu.Lock()
+	defer s.scoreboardMu.Unlock()
+	if s.objectives == nil {
+		s.objectives = make(map[string]*scoreboardObjective)
+	}
+	if s.scores == nil {
+		s.scores = make(map[string]map[string]int32)
+	}
+	if s.teams == nil {
+		s.teams = make(map[string]*scoreboardTeam)
+	}
+	if s.scoreboardDisplay == nil {
+		s.scoreboardDisplay = make(map[string]string)
+	}
+	if list, ok := nbtList(data["Objectives"]); ok {
+		for _, entry := range list {
+			compound, ok := nbtCompound(entry)
+			if !ok {
+				continue
+			}
+			name, _ := nbtString(compound["Name"])
+			if name == "" {
+				continue
+			}
+			criteria, _ := nbtString(compound["CriteriaName"])
+			display, _ := nbtString(compound["DisplayName"])
+			if display != "" {
+				display = scoreboardDisplayFromJSON(display)
+			}
+			if display == "" {
+				display = name
+			}
+			renderType := int32(0)
+			switch value := compound["RenderType"].(type) {
+			case string:
+				if strings.EqualFold(value, "hearts") {
+					renderType = 1
+				}
+			case int32:
+				renderType = value
+			}
+			s.objectives[name] = &scoreboardObjective{
+				name: name, criteria: criteria, display: display, renderType: renderType,
+			}
+		}
+	}
+	if list, ok := nbtList(data["Players"]); ok {
+		for _, entry := range list {
+			compound, ok := nbtCompound(entry)
+			if !ok {
+				continue
+			}
+			owner, _ := nbtString(compound["Name"])
+			objective, _ := nbtString(compound["Objective"])
+			if owner == "" || objective == "" {
+				continue
+			}
+			score, ok := nbtInt32Value(compound["Score"])
+			if !ok {
+				continue
+			}
+			if s.scores[objective] == nil {
+				s.scores[objective] = make(map[string]int32)
+			}
+			s.scores[objective][owner] = score
+		}
+	}
+	if list, ok := nbtList(data["Teams"]); ok {
+		for _, entry := range list {
+			compound, ok := nbtCompound(entry)
+			if !ok {
+				continue
+			}
+			name, _ := nbtString(compound["Name"])
+			if name == "" {
+				continue
+			}
+			team := newScoreboardTeam(name)
+			if display, ok := nbtString(compound["DisplayName"]); ok && display != "" {
+				team.display = scoreboardDisplayFromJSON(display)
+			}
+			if prefix, ok := nbtString(compound["Prefix"]); ok {
+				team.prefix = scoreboardDisplayFromJSON(prefix)
+			}
+			if suffix, ok := nbtString(compound["Suffix"]); ok {
+				team.suffix = scoreboardDisplayFromJSON(suffix)
+			}
+			if color, ok := nbtInt32Value(compound["Color"]); ok {
+				team.color = color
+			}
+			team.options = 0
+			if friendly, ok := nbtBool(compound["FriendlyFire"]); ok && friendly {
+				team.options |= protocol.TeamOptionFriendlyFire
+			}
+			if see, ok := nbtBool(compound["SeeFriendlyInvisibles"]); ok && see {
+				team.options |= protocol.TeamOptionSeeFriendlyInvisibles
+			}
+			if visibility, ok := nbtString(compound["NameTagVisibility"]); ok {
+				if id, ok := teamVisibilityID(visibility); ok {
+					team.nametagVisibility = id
+				}
+			}
+			if visibility, ok := nbtString(compound["DeathMessageVisibility"]); ok {
+				if id, ok := teamVisibilityID(visibility); ok {
+					team.deathMessageVisibility = id
+				}
+			}
+			if rule, ok := nbtString(compound["CollisionRule"]); ok {
+				if id, ok := teamCollisionID(rule); ok {
+					team.collisionRule = id
+				}
+			}
+			if members, ok := nbtList(compound["Players"]); ok {
+				for _, member := range members {
+					if name, ok := member.(string); ok && name != "" {
+						team.members[name] = struct{}{}
+					}
+				}
+			}
+			s.teams[name] = team
+		}
+	}
+	if slots, ok := nbtCompound(data["DisplaySlots"]); ok {
+		for key, value := range slots {
+			if !strings.HasPrefix(key, "slot_") {
+				continue
+			}
+			id, err := strconv.ParseInt(strings.TrimPrefix(key, "slot_"), 10, 32)
+			if err != nil || id < 0 || id > protocol.ScoreboardSlotTeamWhite {
+				continue
+			}
+			objective, ok := nbtString(value)
+			if !ok || objective == "" {
+				continue
+			}
+			s.scoreboardDisplay[scoreboardDisplaySlotKey(int32(id))] = objective
+		}
+	}
+	return nil
+}
