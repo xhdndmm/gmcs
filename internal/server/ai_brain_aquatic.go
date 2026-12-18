@@ -4,7 +4,11 @@
 
 package server
 
-import "math"
+import (
+	"math"
+
+	"gmcs/internal/world"
+)
 
 // Phase 4.4.2：水域/两栖 Brain/Activity 迁移：Axolotl / Squid / GlowSquid / Dolphin。
 //
@@ -267,7 +271,12 @@ func aquaticIdleTick(ctx *aiContext) {
 		swimSpeed *= mobPanicSpeed
 	}
 	attemptedMove := true
-	moved := ctx.s.swimMob(ctx.w, m, swimSpeed)
+	moved := false
+	if m.Kind == mobDolphin && ctx.s.tickDolphinGuideMove(ctx, swimSpeed) {
+		moved = true
+	} else {
+		moved = ctx.s.swimMob(ctx.w, m, swimSpeed)
+	}
 	ctx.attemptedMove = attemptedMove
 	ctx.moved = moved
 	if moved || ctx.fluidMoved {
@@ -324,4 +333,51 @@ func (s *Server) tickDolphinBreath(ctx *aiContext) {
 	if s.damageMob(m, 2, s.drownDamageTypeID, &env) {
 		ctx.queueEnv(env)
 	}
+}
+
+// tickDolphinGuideMove 推进海豚引路记忆：目标为最近 buried_treasure 中心，
+// 玩家离开/目标到达/记忆过期后停止；只在水体内朝目标游动，落到普通水生
+// 游动回退。
+func (s *Server) tickDolphinGuideMove(ctx *aiContext, speed float64) bool {
+	m := ctx.m
+	if m == nil || m.DolphinGuideTicks <= 0 || ctx.w == nil {
+		return false
+	}
+	m.DolphinGuideTicks--
+	if m.Passenger != nil || m.Dim != world.DimensionOverworld {
+		m.DolphinGuideTicks = 0
+		return false
+	}
+	if m.DolphinGuidePlayer != "" {
+		var owner *session
+		for _, p := range s.playerSnapshot() {
+			if p != nil && p.name == m.DolphinGuidePlayer {
+				owner = p
+				break
+			}
+		}
+		if owner == nil || owner.isDead() || owner.dimensionID() != m.Dim {
+			m.DolphinGuideTicks = 0
+			return false
+		}
+		ox, _, oz, _, _ := owner.playerPosition()
+		if math.Hypot(ox-m.X, oz-m.Z) > 64 {
+			m.DolphinGuideTicks = 0
+			return false
+		}
+	}
+	dx, dz := m.DolphinGuideX-m.X, m.DolphinGuideZ-m.Z
+	distance := math.Hypot(dx, dz)
+	if distance < 3 {
+		m.DolphinGuideTicks = 0
+		return false
+	}
+	step := min(speed, distance)
+	nx, nz := m.X+dx/distance*step, m.Z+dz/distance*step
+	if !s.waterBodyAt(ctx.w, nx, m.Y, nz) {
+		return false
+	}
+	m.X, m.Z = nx, nz
+	m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+	return true
 }
