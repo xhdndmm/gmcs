@@ -43,6 +43,38 @@
 - 未被 Phase 3.2 覆盖的驯服/中立/防御型家族（猫/狼/豹猫/鹦鹉/熊猫/山羊/
   羊驼/蜜蜂/傀儡/末影人等）仍走 legacy；详见 `docs/AI_ARCH.md`。
 
+## 2026-12-17 Phase 3.4：完成状态
+
+- Phase 3 覆盖通用被动、特殊被动、海龟/蝙蝠/快乐恶魂、流浪商人与商队羊驼、
+  猫/豹猫/鹦鹉、中立陆生、蜜蜂/羊驼/傀儡/末影人；`TestPhase3PassiveNeutralCoverage`
+  守卫覆盖面，延后项为 Phase 4/5/固定实体。
+- 繁殖仍为共享 pre-AI；羊驼/雪傀儡 legacy fallthrough 原样保留并标记后续修复。
+- `go test ./... -count=1`（internal 包）与 `go vet`、三类 trace golden 通过；
+  128 牛 benchmark 130 allocs/op。
+
+## 2026-12-17 Phase 3.3c：末影人/蜜蜂/傀儡/羊驼
+
+- 新增 `goalBeeCore`、`goalIronGolemTarget`/`Core`、`goalSnowGolemTarget`/`Core`、
+  `goalLlamaCore`；末影人复用 `goalNeutralTarget` + `neutralMeleeCore`。
+- 保留铁傀儡/雪傀儡 pre-hook 敌对目标优先级与 legacy `continue` 尾部语义；
+  保留羊驼/雪傀儡远程未命中后的 legacy fallthrough（注释标记后续独立修复）。
+- `TestNeutralMobAITrace` 扩展到 11 场景，迁移前后 golden 一致。
+
+## 2026-12-17 Phase 3.3b：中立陆生（熊猫/北极熊/山羊/狼）
+
+- 新增 `ai_neutral.go`：`goalNeutralTarget` + 通用 `neutralMeleeStep`，
+  `goalNeutralMeleeCore`（熊猫/北极熊）、`goalGoatCore`（保留冲撞事件与音效）、
+  `goalWolfCore`（保留主人保护与驯服跟随）。
+- 新增 `TestNeutralMobAITrace` 5 个场景，迁移前后 golden 一致。
+
+## 2026-12-17 Phase 3.3a：猫 / 豹猫 / 鹦鹉
+
+- 新增 `goalCatCore`（已驯服跟随主人 + 共享 passive 行为）、
+  `goalOcelotCore`（未信任躲避，命中时保留 legacy `continue` 语义）、
+  `goalParrotCore`（已驯服跟随主人 + 飞行盘旋）。
+- 新增 `cat_follow`、`ocelot_avoid`、`parrot_tame` trace 场景，迁移前后
+  golden 一致。
+
 ## 2026-12-17 Phase 3.2：被动特殊状态 / 水生 / 飞行
 
 - 流浪商人、商队羊驼复用 `goalPassiveCore`；公共尾部抽成 `passiveTail`。

@@ -306,8 +306,77 @@ legacy 行为，也不迁移其他家族（骷髅/苦力怕/蜘蛛及 2.3 扩展
   happy_ghast / sniffer / armadillo / villager）；其中 `cod_water` 现由
   Phase 6.1 Brain 鱼群驱动，golden 随合并后的 Brain 实现更新，其余 15 个
   passive 场景与迁移前逐 tick 哈希一致。
-- [ ] 仍未迁移：驯服/中立/防御型（猫/豹猫/狼/鹦鹉/熊猫/北极熊/山羊/羊驼/
-  蜜蜂/铁傀儡/雪傀儡/末影人）、铜傀儡、1.21.11 新生物后续批次。
+- [ ] 仍未迁移：驯服/中立/防御型（狼/熊猫/北极熊/山羊/羊驼/蜜蜂/铁傀儡/
+  雪傀儡/末影人）、铜傀儡、1.21.11 新生物后续批次。
+
+## Phase 3.3a 已迁移：猫 / 豹猫 / 鹦鹉（2026-12-17）
+
+- [x] `goalCatCore`：已驯服未坐下跟随主人（3 格内停止），再走共享 panic/default
+  与 `passiveTail`；猫的礼物、幻翼嘶嘶仍在 pre-AI。
+- [x] `goalOcelotCore`：未信任豹猫调用 `tickOcelotAvoid`，命中时按 legacy
+  `continue` 语义只排队移动、递减冷却并跳过尾部；未命中回退 panic/default。
+- [x] `goalParrotCore`：已驯服跟随主人，之后保留飞行分支的 `Yaw += 2` 与尾部。
+- [x] trace：新增 `cat_follow`、`ocelot_avoid`、`parrot_tame`；与迁移前
+  legacy golden 逐 tick 一致。
+- [ ] 未迁移：羊驼/蜜蜂/铁傀儡/雪傀儡/末影人、铜傀儡等。
+
+## Phase 3.3b 已迁移：中立陆生（熊猫/北极熊/山羊/狼）（2026-12-17）
+
+- [x] 新增 `ai_neutral.go`：`goalNeutralTarget` 复刻 legacy 目标覆盖顺序
+  （nearest → retained → attacker → 中立清空/aggressive 熊猫 → 主人保护目标），
+  行为 core 复刻默认近战、无目标游荡与公共尾部。
+- [x] `goalNeutralMeleeCore` 覆盖 `mobPanda`、`mobPolarBear`；
+  `goalGoatCore` 保留山羊冲撞 `goatRamStep`/`goatRamEvent`/`goatRamSound` 与
+  无目标时结束冲撞；`goalWolfCore` 保留主人保护 `tickWolfDefense`（命中时
+  按 legacy `continue` 只排队移动/递减 HurtCooldown）与已驯服跟随主人。
+- [x] 迁移后跳过 pre-hook 狼防御分支（`mobAISpecs[m.Kind].tick == nil` 守卫）。
+- [x] trace：新增 `TestNeutralMobAITrace`（panda_aggressive / polar_bear_angry /
+  goat_ram / wolf_angry / wolf_tamed），迁移前后 golden 一致。
+- [ ] 未迁移：铜傀儡等（猪灵/疣猪兽等 Brain 类由 Phase 4 分支处理）。
+
+## Phase 3.3c 已迁移：末影人/蜜蜂/傀儡/羊驼（2026-12-17）
+
+- [x] `mobEnderman` 复用 `goalNeutralTarget`（含注视激怒与 neutral 清除顺序）
+  + `neutralMeleeCore`，尾部保留 enderman teleport/carry/leave 队列。
+- [x] `goalBeeCore`：保留 `case mobVex, mobBee` 的 2.2 格蜇刺/抬手、
+  `m.beeSting()`、飞行接近与无目标 `tickBee`/`Yaw += 2`。
+- [x] `goalIronGolemTarget`/`goalIronGolemCore`：保留 pre-hook
+  `ironGolemTargetLocked` 敌对生物目标（命中时按 legacy `continue` 只递减
+  HurtCooldown、不排队移动同步），无目标走 `tickIronGolemPatrol`/游荡。
+- [x] `goalSnowGolemTarget`/`goalSnowGolemCore`：保留
+  `nearestHostileMobLocked` 敌对生物目标与玩家雪球；`goalLlamaCore` 保留
+  羊驼唾液与 2–12 格射程。
+- [x] `neutralRangedFallthroughStep` 原样保留 legacy 羊驼/雪傀儡未命中远程
+  条件后的 WARDEN/VEX-BEE fallthrough 行为（含 sonic boom 队列与
+  `WardenAnger` 副作用）；注释标记为后续独立 bugfix。
+- [x] pre-hook 铁傀儡/雪傀儡目标分支加 `tick == nil` 守卫，Goal 接管后不重复执行。
+- [x] trace：`TestNeutralMobAITrace` 扩展到 11 场景（新增 bee_angry / bee_idle /
+  iron_golem_angry / iron_golem_patrol / snow_golem_angry / llama_spit），
+  与迁移前 legacy golden 一致；既有 `enderman_gaze` golden 保持不变。
+
+## Phase 3.4 收尾：完成状态（2026-12-17）
+
+- [x] 覆盖范围：Phase 3.1–3.3c 已迁移通用被动陆生、特殊被动（fox/sniffer/
+  armadillo/villager）、海龟、蝙蝠、快乐恶魂、流浪商人/商队羊驼、猫/豹猫/
+  鹦鹉、熊猫/北极熊/山羊/狼/蜜蜂/羊驼/铁傀儡/雪傀儡/末影人；`TestPhase3PassiveNeutralCoverage`
+  守卫除明确延后列表外所有被动/中立生物均已注册。
+- [x] 延后列表：`mobPiglin`/`mobZombifiedPiglin`（Phase 4 Brain）、`mobCamelHusk`
+  （Phase 4/5 1.21.11）、`mobCopperGolem`/`mobNautilus`（Phase 5）、
+  `mobArmorStand`/`mobMannequin`（固定实体无 AI）。
+- [x] 繁殖仍为 tickMobs 共享 pre-AI 逻辑（不按 kind 重复）；`cow_breed` trace
+  与既有繁殖测试覆盖。
+- [x] 验证：`go test ./... -count=1` 中 `internal/server`（215s）、
+  `internal/world`、`internal/world/vanilla`、`internal/registry` 全部通过；
+  `go vet ./internal/server`；`TestMobAITrace`、`TestPassiveMobAITrace`
+  （16 场景，含 Phase 6.1 Brain `cod_water` 更新）、`TestNeutralMobAITrace`
+  （11 场景）通过；128 牛 `BenchmarkPassiveMobAITick` 约 544µs/op、
+  130 allocs/op（无分配回归）。注：工作区未跟踪的 `tools/gmcsmcp` e2e 测试
+  失败与本次无关（不在仓库分支内）。
+- [ ] legacy 被动大分支清理：已注册种类由 Goal hook 接管并跳过 legacy；
+  Phase 4/5/固定实体的分支仍需保留，待后续统一删除。
+- 已知保留：羊驼/雪傀儡未命中 2–12 格远程条件时的 legacy WARDEN/VEX-BEE
+  fallthrough 由 `neutralRangedFallthroughStep` 原样复刻，已在代码与文档
+  标记为后续独立 bugfix。
 
 ## Phase 4：Brain / Activity 生物（2026-12-17）
 

@@ -4035,7 +4035,7 @@ func (s *Server) tickMobs(players []*session) {
 		// 铁傀儡主动寻找敌对生物（原版 IronGolem 的 ActiveTargetGoal：
 		// 排除苦力怕/其他傀儡，且不需要先被激怒）；正在威胁村民的敌对生物
 		// 优先（原版 DefendVillageTargetGoal，见 ironGolemTargetLocked）。
-		if m.Kind == mobIronGolem {
+		if m.Kind == mobIronGolem && mobAISpecs[m.Kind].tick == nil {
 			if target := s.ironGolemTargetLocked(m); target != nil {
 				tx, ty, tz := target.X, target.Y, target.Z
 				distance := math.Hypot(tx-m.X, tz-m.Z)
@@ -4061,7 +4061,7 @@ func (s *Server) tickMobs(players []*session) {
 		}
 		// 雪傀儡同样会向敌对生物投掷雪球；箭矢碰撞已支持生物目标，
 		// 因此不需要额外投射物类型。
-		if m.Kind == mobSnowGolem {
+		if m.Kind == mobSnowGolem && mobAISpecs[m.Kind].tick == nil {
 			if target := s.nearestHostileMobLocked(m); target != nil {
 				tx, ty, tz := target.X, target.Y, target.Z
 				distance := math.Hypot(tx-m.X, tz-m.Z)
@@ -4093,7 +4093,7 @@ func (s *Server) tickMobs(players []*session) {
 		// 驯服狼保护主人：主人最近被生物攻击时优先攻击该生物；否则
 		// 攻击主人附近 10 格内的敌对生物（原版 OwnerHurtByTargetGoal +
 		// DefendOwnerGoal 的简化）。狼仍不会主动攻击玩家。
-		if m.Kind == mobWolf && m.Tamed && ownerPlayer != nil {
+		if m.Kind == mobWolf && mobAISpecs[m.Kind].tick == nil && m.Tamed && ownerPlayer != nil {
 			if handled, moved := s.tickWolfDefense(mobWorld, m, ownerPlayer, stats, &envs); handled {
 				if moved {
 					appendMobMove(m, mobWorld, &moves, &insides, &heads)

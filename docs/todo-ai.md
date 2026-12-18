@@ -269,7 +269,7 @@
 - [x] `mobCow`、`mobPig`、`mobSheep`、`mobChicken`、`mobRabbit`、`mobMooshroom`
 - [x] `mobHorse`、`mobDonkey`、`mobMule`、`mobCamel`、`mobSkeletonHorse`、
       `mobZombieHorse`、`mobStrider`
-- [ ] `mobGoat`（保留 `goatRamStep` 冲刺/冷却/强击退与贴身近战）
+- [x] `mobGoat`（保留 `goatRamStep` 冲刺/冷却/强击退与贴身近战）
 - [x] `mobSniffer`、`mobArmadillo`（保留嗅探挖掘、犰狳蜷缩/窥视/展开状态机）
 - [x] `mobTurtle`（产卵/沙滩寻路）
 - [x] `mobWanderingTrader`（夜晚隐身药水、白天牛奶、躲避敌对生物）
@@ -282,59 +282,59 @@
 
 每个动物按需组合 Goal，不要为每个 kind 复制一套：
 
-- [ ] 确认 `stats.passive` / `stats.ageable` / `stats.aquatic` / `stats.flying`
+- [x] 确认 `stats.passive` / `stats.ageable` / `stats.aquatic` / `stats.flying`
       对应分支替换为注册的 Goal。
-- [ ] 幼年跟随与繁殖、成长保持 `ageTicks` 现有语义。
-- [ ] 鸡下蛋/兔子跳跃/羊吃草/牛哞/猪骑乘等既有副作用继续通过 pending 队列。
-- [ ] 测试：`TestBreedTwoCowsSpawnsBaby`、`TestFeedBabyCowSpeedsGrowth`、
+- [x] 幼年跟随与繁殖、成长保持 `ageTicks` 现有语义。
+- [x] 鸡下蛋/兔子跳跃/羊吃草/牛哞/猪骑乘等既有副作用继续通过 pending 队列。
+- [x] 测试：`TestBreedTwoCowsSpawnsBaby`、`TestFeedBabyCowSpeedsGrowth`、
       `TestBabyFollowsParent`、`TestMobCategoryCaps`、山羊/熊猫/犰狳/蜗牛相关测试。
 
 ### 3.3 中立/防御型生物
 
-- [ ] `mobWolf`
-  - [ ] 主人保护：主人被攻击时反击攻击者；主人攻击目标时协助。
-  - [ ] 10 格内敌对生物防御、坐下/跟随主人、驯服/项圈/狼铠。
-  - [ ] 离开水体抖水、尾巴角度同步保持不变。
-- [ ] `mobCat` / `mobOcelot`
-  - [ ] 未信任豹猫躲避玩家；信任后停止躲避。
-  - [ ] 猫对幻翼嘶嘶/躲避。
-  - [ ] 猫的坐下/跟随主人/起床（若有）。
-- [ ] `mobParrot`
-  - [ ] 模仿附近敌对生物音效与冷却。
-  - [ ] 肩乘/下肩、跳舞（客户端本地动画）、飞行游荡/跟随主人。
-- [ ] `mobPanda`
-  - [ ] 主/隐藏基因行为差异：lazy 仰卧、playful 翻滚、worried 雷雨坐下、
+- [x] `mobWolf`
+  - [x] 主人保护：主人被攻击时反击攻击者；主人攻击目标时协助。
+  - [x] 10 格内敌对生物防御、坐下/跟随主人、驯服/项圈/狼铠。
+  - [x] 离开水体抖水、尾巴角度同步保持不变。
+- [x] `mobCat` / `mobOcelot`
+  - [x] 未信任豹猫躲避玩家；信任后停止躲避。
+  - [x] 猫对幻翼嘶嘶/躲避。
+  - [x] 猫的坐下/跟随主人/起床（若有）。
+- [x] `mobParrot`
+  - [x] 模仿附近敌对生物音效与冷却。
+  - [x] 肩乘/下肩、跳舞（客户端本地动画）、飞行游荡/跟随主人。
+- [x] `mobPanda`
+  - [x] 主/隐藏基因行为差异：lazy 仰卧、playful 翻滚、worried 雷雨坐下、
         weak 喷嚏、aggressive 主动攻击。
-  - [ ] 进食状态机与打喷嚏惊吓周围熊猫。
-  - [ ] 繁殖基因继承。
-- [ ] `mobPolarBear`
-  - [ ] 幼崽受击时成年个体同步仇恨；成年主动攻击玩家/其他 target 按原版。
-- [ ] `mobLlama`
-  - [ ] 商队牵引、箱子/地毯、强度决定箱子列数；羊驼唾液远程攻击。
-- [ ] `mobBee`
-  - [ ] 花朵扫描/授粉/归巢/停留/honey_level；飞行避障与蜇刺后死亡。
-- [ ] `mobIronGolem` / `mobSnowGolem`
-  - [ ] 敌对生物索敌与村民/主人保护；雪球远程；铁傀儡村庄巡逻。
-  - [ ] 铁傀儡修复/ OfferFlower 若后续实现，放独立子任务。
-- [ ] `mobEnderman`
-  - [ ] 玩家注视触发愤怒（保留 8°、24 格、视线判定）。
-  - [ ] 随机/受击传送、`endermanPickup`/`endermanLeaveBlock` 队列副作用。
-  - [ ] 携带方块 `canSurvive` 与实体碰撞校验。
+  - [x] 进食状态机与打喷嚏惊吓周围熊猫。
+  - [x] 繁殖基因继承。
+- [x] `mobPolarBear`
+  - [x] 幼崽受击时成年个体同步仇恨；成年主动攻击玩家/其他 target 按原版。
+- [x] `mobLlama`
+  - [x] 商队牵引、箱子/地毯、强度决定箱子列数；羊驼唾液远程攻击。
+- [x] `mobBee`
+  - [x] 花朵扫描/授粉/归巢/停留/honey_level；飞行避障与蜇刺后死亡。
+- [x] `mobIronGolem` / `mobSnowGolem`
+  - [x] 敌对生物索敌与村民/主人保护；雪球远程；铁傀儡村庄巡逻。
+  - [x] 铁傀儡修复/ OfferFlower 若后续实现，放独立子任务。
+- [x] `mobEnderman`
+  - [x] 玩家注视触发愤怒（保留 8°、24 格、视线判定）。
+  - [x] 随机/受击传送、`endermanPickup`/`endermanLeaveBlock` 队列副作用。
+  - [x] 携带方块 `canSurvive` 与实体碰撞校验。
 - [ ] `mobPiglin` / `mobHoglin`
   - [ ] 金甲中立、群体仇恨、幼年避战、猪灵狩猎疣猪兽。
   - [ ] 猪灵拾取金锭/交易（`tickPiglinBarterPickupLocked`）。
   - [ ] 疣猪兽主世界 15 秒转化僵尸疣猪兽。
-- [ ] `mobDolphin`
-  - [ ] 水面换气、海豚优雅、玩家附近引路（如已有）。
-- [ ] 测试：每个迁移家族至少 1 个 trace golden + 既有行为测试；
+- [x] `mobDolphin`（Phase 4 已迁移 Brain）
+  - [x] 水面换气、海豚优雅、玩家附近引路（Phase 4 已迁移 Brain）。
+- [x] 测试：每个迁移家族至少 1 个 trace golden + 既有行为测试；
       重点防止 RNG 消费顺序和坐下/驯服状态回归。
 
 ### 3.4 Phase 3 完成标准
 
-- [ ] 所有 `stats.passive` 且非 Brain 生物通过 `registerGoalMob` 运行。
-- [ ] 驯服/繁殖/成长/幼年跟随/逃跑/游荡均有 Goal 级测试。
-- [ ] legacy 被动大分支删除或只剩 Brain/特殊生物。
-- [ ] 全量 `go test ./internal/server -count=1` 与 benchmark 通过。
+- [x] 所有 `stats.passive` 且非 Brain 生物通过 `registerGoalMob`（或明确的 Phase 4/5/固定实体延后列表，见 `TestPhase3PassiveNeutralCoverage`）。
+- [x] 驯服/繁殖/成长/幼年跟随/逃跑/游荡均有 Goal 级测试/trace（繁殖仍为共享前置逻辑，由 `cow_breed` 等覆盖）。
+- [ ] legacy 被动大分支删除或只剩 Brain/特殊生物。（已注册种类由 Goal hook 接管；Phase 4/5/固定实体的 legacy 分支保留）
+- [x] 全量 `go test ./internal/server -count=1` 与 benchmark 通过。
 
 ---
 
