@@ -10,10 +10,10 @@ import (
 	"gmcs/internal/item"
 )
 
-// 盾牌 3D 格挡回归测试：伤害来源必须位于玩家视线的 90° 锥形内（水平与垂直
-// 夹角都小于 90°，即原版 LivingEntity.isDamageSourceBlocked 的点积判定），
-// 背后、头顶与脚下的攻击不能格挡。bypasses_shield、破盾（5 秒禁用）与耐久
-// 逻辑沿用既有实现，见 combat_items_test.go。
+// 盾牌方向格挡回归测试：对齐原版 LivingEntity.isDamageSourceBlocked 的水平
+// 点积判定（来源相对位置投影到水平面，与 yaw 水平视线比较），俯仰角不参与；
+// 背后、正侧方与正上/正下方（水平距离 0）不能格挡。bypasses_shield、破盾
+// （5 秒禁用）与耐久逻辑沿用既有实现，见 combat_items_test.go。
 
 // newShieldTestPlayer 返回处于格挡状态、主手拿盾牌的离线会话。
 func newShieldTestPlayer(t *testing.T) (*Server, *session) {
@@ -29,10 +29,11 @@ func newShieldTestPlayer(t *testing.T) (*Server, *session) {
 	return instance, player
 }
 
-// TestShieldBlock3DViewCone 验证 90° 锥形判定：前方与斜上前方可以格挡；
-// 正后方、正上方（头顶）、正下方（脚下）与正侧方的方向点积不大于 0，
-// 不能格挡；canBlockDamage 本身不消耗盾牌耐久。
-func TestShieldBlock3DViewCone(t *testing.T) {
+// TestShieldBlockHorizontalViewCone 验证水平点积判定：前方与斜上前方可以
+// 格挡（垂直距离不影响）；正后方、正上方（头顶）、正下方（脚下）与正侧方
+// 不能格挡；抬头/低头改变俯仰角不改变格挡方向（原版只用 yaw 水平视线）；
+// canBlockDamage 本身不消耗盾牌耐久。
+func TestShieldBlockHorizontalViewCone(t *testing.T) {
 	instance, player := newShieldTestPlayer(t)
 	px, py, pz, _, _ := player.playerPosition()
 	cases := []struct {
@@ -44,6 +45,7 @@ func TestShieldBlock3DViewCone(t *testing.T) {
 	}{
 		{name: "front", dz: 3, block: true},
 		{name: "front-above", dy: 3, dz: 3, block: true},
+		{name: "front-below", dy: -3, dz: 3, block: true},
 		{name: "back", dz: -3},
 		{name: "overhead", dy: 3},
 		{name: "underfoot", dy: -3},
@@ -55,6 +57,18 @@ func TestShieldBlock3DViewCone(t *testing.T) {
 			t.Fatalf("%s: canBlockDamage = %v, want %v", tc.name, got, tc.block)
 		}
 	}
+	frontSource := [3]float64{px, py, pz + 3}
+	overheadSource := [3]float64{px, py + 3, pz}
+	for _, pitch := range []float32{-90, -45, 45, 90} {
+		player.setPlayerPosition(px, py, pz, 0, pitch)
+		if !player.canBlockDamage(5, instance.mobAttackDamageTypeID, &frontSource) {
+			t.Fatalf("pitch=%v: 正面来源应仍可格挡（原版只用 yaw 水平视线）", pitch)
+		}
+		if player.canBlockDamage(5, instance.mobAttackDamageTypeID, &overheadSource) {
+			t.Fatalf("pitch=%v: 正上方来源不应可格挡", pitch)
+		}
+	}
+	player.setPlayerPosition(px, py, pz, 0, 0)
 	if got := player.inventory.Get(0).Damage; got != 0 {
 		t.Fatalf("canBlockDamage 不应损耗盾牌耐久：%d", got)
 	}

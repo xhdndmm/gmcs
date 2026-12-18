@@ -560,3 +560,93 @@ func TestShulkerComponentPayloadBoundaries(t *testing.T) {
 		t.Fatal("超过深度上限的嵌套 container 应解析失败")
 	}
 }
+
+// TestShulkerComponentPersistsThroughPlayerRecord 验证带 container 组件的
+// 潜影盒在 players.json 记录序列化/恢复路径中逐字节保留，嵌套物品的组件
+// 不丢失（与玩家物品栏持久化共用 playerRecordFromSession/applyPlayerRecord）。
+func TestShulkerComponentPersistsThroughPlayerRecord(t *testing.T) {
+	slots := make([]item.Stack, shulkerBoxSlots)
+	potion := testStack(t, "minecraft:potion", 1)
+	potion.PotionID = 3
+	bundle := testStack(t, "minecraft:bundle", 1).WithBundleContents([]item.Stack{
+		testStack(t, "minecraft:stone", 2),
+		potion,
+	})
+	slots[0] = bundle
+	sword := testStack(t, "minecraft:diamond_sword", 1)
+	sword.Damage = 7
+	slots[7] = sword
+	box := testStack(t, shulkerBoxTestBlockName, 1).WithContainerContents(slots)
+
+	player := &session{name: "ContainerRecord"}
+	player.inventory.Set(0, box)
+	record := playerRecordFromSession(player)
+	restored := &session{}
+	restored.applyPlayerRecord(record)
+
+	got := restored.inventory.Get(0)
+	if got.ItemID != box.ItemID || got.Count != 1 {
+		t.Fatalf("恢复物品 = %+v, want 潜影盒", got)
+	}
+	gotSlots, ok := got.ContainerContents()
+	if !ok || len(gotSlots) != shulkerBoxSlots {
+		t.Fatalf("恢复 container 组件失败: ok=%v slots=%d", ok, len(gotSlots))
+	}
+	for i := range slots {
+		if !slots[i].Equal(gotSlots[i]) {
+			t.Fatalf("槽位 %d 恢复 = %+v, want %+v", i, gotSlots[i], slots[i])
+		}
+	}
+}
+
+// TestShulkerComponentPersistsThroughItemEntity 验证带 container 组件的潜影盒
+// 掉落物随 entities.json 保存并在重启后恢复，嵌套组件保持一致。
+func TestShulkerComponentPersistsThroughItemEntity(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldDir = t.TempDir()
+	first, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slots := make([]item.Stack, shulkerBoxSlots)
+	slots[3] = testStack(t, "minecraft:stone", 12)
+	slots[9] = testStack(t, "minecraft:bundle", 1).WithBundleContents([]item.Stack{
+		testStack(t, "minecraft:dirt", 4),
+	})
+	box := testStack(t, shulkerBoxTestBlockName, 1).WithContainerContents(slots)
+	spawnX, spawnY, spawnZ := first.spawnPositionFor(world.DimensionOverworld)
+	if first.spawnItem(world.DimensionOverworld, box, spawnX+1, spawnY, spawnZ+1, 0, 0, 0, 0) == nil {
+		t.Fatal("spawnItem 失败")
+	}
+	if err := first.saveEntities(); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.testWorld().Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := newServer(cfg, testGenerator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.testWorld().Close()
+	second.entityMu.Lock()
+	var restored *itemEntity
+	for _, e := range second.items {
+		restored = e
+		break
+	}
+	second.entityMu.Unlock()
+	if restored == nil {
+		t.Fatal("掉落物未从 entities.json 恢复")
+	}
+	gotSlots, ok := restored.Stack.ContainerContents()
+	if !ok || len(gotSlots) != shulkerBoxSlots {
+		t.Fatalf("恢复 container 组件失败: ok=%v slots=%d", ok, len(gotSlots))
+	}
+	for i := range slots {
+		if !slots[i].Equal(gotSlots[i]) {
+			t.Fatalf("槽位 %d 恢复 = %+v, want %+v", i, gotSlots[i], slots[i])
+		}
+	}
+}

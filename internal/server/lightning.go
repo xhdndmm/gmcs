@@ -194,7 +194,7 @@ func (s *Server) strikeLightning(x, z int) {
 	if !redirected {
 		s.igniteLightningFire(w, bolt.Dim, x, y, z)
 	}
-	s.damageEntitiesInLightning(bolt)
+	s.damageEntitiesInLightning(bolt, 0)
 	s.writeToNearbyPlayers(
 		protocol.EncodeSoundEffect(s.soundLightningImpact, protocol.SoundCategoryWeather, bolt.X, bolt.Y, bolt.Z, 1, 1, 0),
 		bolt.Dim, bolt.X, bolt.Z, nil)
@@ -366,13 +366,14 @@ func (s *Server) dropLightningRodsInChunks(dim world.Dimension, unloaded []world
 
 // damageEntitiesInLightning 对闪电周围 AABB 内的生物与玩家结算伤害并点燃
 // （原版 LightningBolt：生物 5 点 + 8 秒着火，玩家 5 点 + 8 秒着火）。
-func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
+func (s *Server) damageEntitiesInLightning(bolt *lightningBolt, ownerID int32) {
 	type mobResult struct {
 		kind    mobKind
 		packets [][]byte
 		drop    bool
 		baby    bool
 	}
+	var victims []string
 	var results []mobResult
 	type lightningTransform struct {
 		id      int32
@@ -393,6 +394,7 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
 		if m.Y < bolt.Y-lightningVerticalRadius || m.Y > bolt.Y+lightningVerticalRadius {
 			continue
 		}
+		victims = append(victims, mobKinds[m.Kind].name)
 		if m.Kind == mobPig || m.Kind == mobVillager {
 			// 原版 LightningBolt.hitEntities：猪→僵尸猪灵、村民→女巫。
 			target := mobZombifiedPiglin
@@ -443,10 +445,16 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
 			py < bolt.Y-lightningVerticalRadius || py > bolt.Y+lightningVerticalRadius {
 			continue
 		}
+		victims = append(victims, "minecraft:player")
 		if player.fireTicks.Load() < lightningFireTicks {
 			player.fireTicks.Store(lightningFireTicks)
 		}
 		s.damagePlayerWithMessage(player, lightningDamage, "lightning bolt", 0, s.lightningDamageTypeID, &position, "%s was struck by lightning")
+	}
+	if ownerID != 0 && len(victims) > 0 {
+		if owner := s.playerByEntityID(ownerID); owner != nil {
+			advancementTriggerChanneledLightning(s, owner, victims)
+		}
 	}
 }
 
@@ -455,6 +463,12 @@ func (s *Server) damageEntitiesInLightning(bolt *lightningBolt) {
 // 不要求落点满足地表降雨/可见天空；这里保留天气检查，但使用命中点而不是
 // 重新查找地表。
 func (s *Server) strikeLightningAtPoint(dim world.Dimension, x, y, z float64) {
+	s.strikeLightningAtPointOwned(dim, x, y, z, 0)
+}
+
+// strikeLightningAtPointOwned 是 strikeLightningAtPoint 的带来源版本：
+// ownerID 是引雷三叉戟的投掷者实体 ID，用于触发 channeled_lightning 进度。
+func (s *Server) strikeLightningAtPointOwned(dim world.Dimension, x, y, z float64, ownerID int32) {
 	if dim != world.DimensionOverworld || !s.lightningEnabled || !s.isThundering() {
 		return
 	}
@@ -482,7 +496,7 @@ func (s *Server) strikeLightningAtPoint(dim world.Dimension, x, y, z float64) {
 		bolt.Dim, bolt.X, bolt.Z, nil)
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
 	s.igniteLightningFire(w, dim, bx, by, bz)
-	s.damageEntitiesInLightning(bolt)
+	s.damageEntitiesInLightning(bolt, ownerID)
 	s.writeToNearbyPlayers(
 		protocol.EncodeSoundEffect(s.soundLightningImpact, protocol.SoundCategoryWeather, bolt.X, bolt.Y, bolt.Z, 1, 1, 0),
 		bolt.Dim, bolt.X, bolt.Z, nil)

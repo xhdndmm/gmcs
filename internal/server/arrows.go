@@ -522,6 +522,7 @@ type arrowRemoval struct {
 	x, y, z float64
 	block   bool
 	potion  bool
+	trident bool
 	// silent 为 true 时不播放箭矢命中/落地音效（钓鱼浮标等非箭投射物）。
 	silent bool
 }
@@ -538,6 +539,7 @@ type loyaltyReturn struct {
 type lightningStrike struct {
 	dim     world.Dimension
 	x, y, z float64
+	ownerID int32
 }
 
 // eggHatch 是投掷鸡蛋命中后待结算的孵化位置。
@@ -574,6 +576,8 @@ func (s *Server) tickArrows(players []*session) {
 	var (
 		moves                  []arrowMove
 		removals               []arrowRemoval
+		tridentReturns         []fishingSound
+		tridentStuckSounds     []fishingSound
 		hits                   []arrowHit
 		mobHits                []arrowMobHit
 		shatters               []potionShatter
@@ -605,7 +609,7 @@ func (s *Server) tickArrows(players []*session) {
 		if a.Firework {
 			if a.AgeTicks >= a.FireworkLife {
 				delete(s.arrows, id)
-				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
+				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, trident: a.TypeID == s.tridentTypeID})
 				packet := protocol.EncodeExplosion(a.X, a.Y, a.Z, 0, 0, protocol.ParticleExplosion)
 				s.broadcastToNearby(a.Dim, packet, a.X, a.Z, players)
 				continue
@@ -627,6 +631,12 @@ func (s *Server) tickArrows(players []*session) {
 		}
 		// 忠诚三叉戟命中后飞回主人；返回途中跳过方块/实体碰撞。
 		if a.Loyalty > 0 && a.DealtDamage {
+			if !a.Returning && s.soundTridentReturn != 0 {
+				tridentReturns = append(tridentReturns, fishingSound{
+					dim: a.Dim, x: a.X, y: a.Y, z: a.Z,
+					id: s.soundTridentReturn, volume: 1, pitch: 1,
+				})
+			}
 			a.Returning = true
 			owner := s.playerByEntityID(a.OwnerID)
 			stack := a.ItemStack
@@ -635,7 +645,7 @@ func (s *Server) tickArrows(players []*session) {
 			}
 			if owner == nil || owner.isDead() || owner.dimensionID() != a.Dim {
 				delete(s.arrows, id)
-				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
+				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, trident: a.TypeID == s.tridentTypeID})
 				if !stack.IsEmpty() {
 					returns = append(returns, loyaltyReturn{ownerID: a.OwnerID, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, stack: stack})
 				}
@@ -646,7 +656,7 @@ func (s *Server) tickArrows(players []*session) {
 			distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
 			if distance < 1.0 {
 				delete(s.arrows, id)
-				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
+				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, trident: a.TypeID == s.tridentTypeID})
 				if !stack.IsEmpty() {
 					returns = append(returns, loyaltyReturn{ownerID: a.OwnerID, dim: a.Dim, x: ox, y: oy, z: oz, stack: stack})
 				}
@@ -674,7 +684,7 @@ func (s *Server) tickArrows(players []*session) {
 				a.StuckTicks++
 				if a.StuckTicks >= arrowStuckDespawnTicks {
 					delete(s.arrows, id)
-					removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, silent: true})
+					removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, silent: true, trident: a.TypeID == s.tridentTypeID})
 					continue
 				}
 				// 原版 Player.aiStep 的拾取范围：玩家碰撞盒 inflate(1.0, 0.5, 1.0)。
@@ -697,7 +707,7 @@ func (s *Server) tickArrows(players []*session) {
 							potionID: a.PotionID, itemID: a.ItemID, stack: a.ItemStack,
 						})
 						delete(s.arrows, id)
-						removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, silent: true})
+						removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, silent: true, trident: a.TypeID == s.tridentTypeID})
 						picked = true
 						break
 					}
@@ -713,7 +723,7 @@ func (s *Server) tickArrows(players []*session) {
 		}
 		if a.AgeTicks > arrowLifetimeTicks {
 			delete(s.arrows, id)
-			removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
+			removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, trident: a.TypeID == s.tridentTypeID})
 			continue
 		}
 		w := s.worldFor(a.Dim)
@@ -786,7 +796,7 @@ func (s *Server) tickArrows(players []*session) {
 			}
 			if shatter {
 				delete(s.arrows, id)
-				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potion: true})
+				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potion: true, trident: a.TypeID == s.tridentTypeID})
 				if a.Splash || a.Lingering {
 					shatters = append(shatters, potionShatter{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID, lingering: a.Lingering})
 				}
@@ -1101,7 +1111,7 @@ func (s *Server) tickArrows(players []*session) {
 				}
 			}
 			if a.Channeling && (hitMob || hitPlayer || hitBlock) {
-				strikes = append(strikes, lightningStrike{dim: a.Dim, x: a.X, y: a.Y, z: a.Z})
+				strikes = append(strikes, lightningStrike{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, ownerID: a.OwnerID})
 			}
 			if a.EnderPearl {
 				pearls = append(pearls, pearlTeleport{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, ownerID: a.OwnerID})
@@ -1138,6 +1148,12 @@ func (s *Server) tickArrows(players []*session) {
 						packet: protocol.EncodeEntityMetadataBool(a.ID, protocol.EntityMetadataArrowInGroundIndex, true),
 						x:      a.X, z: a.Z,
 					})
+					if a.TypeID == s.tridentTypeID && s.soundTridentHitGround != 0 {
+						tridentStuckSounds = append(tridentStuckSounds, fishingSound{
+							dim: a.Dim, x: a.X, y: a.Y, z: a.Z,
+							id: s.soundTridentHitGround, volume: 1, pitch: 1,
+						})
+					}
 				} else if !a.NoDrop {
 					drops = append(drops, arrowDrop{dim: a.Dim, x: a.X, y: a.Y, z: a.Z, potionID: a.PotionID, itemID: a.ItemID, stack: a.ItemStack})
 				}
@@ -1151,7 +1167,7 @@ func (s *Server) tickArrows(players []*session) {
 				// fall through to movement sync below
 			} else {
 				delete(s.arrows, id)
-				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, block: hitBlock && !hitMob && !hitPlayer})
+				removals = append(removals, arrowRemoval{id: id, dim: a.Dim, x: a.X, y: a.Y, z: a.Z, block: hitBlock && !hitMob && !hitPlayer, trident: a.TypeID == s.tridentTypeID})
 				continue
 			}
 		}
@@ -1205,7 +1221,7 @@ func (s *Server) tickArrows(players []*session) {
 		}
 	}
 	for _, strike := range strikes {
-		s.strikeLightningAtPoint(strike.dim, strike.x, strike.y, strike.z)
+		s.strikeLightningAtPointOwned(strike.dim, strike.x, strike.y, strike.z, strike.ownerID)
 	}
 	for _, hatch := range eggHatches {
 		s.hatchEgg(hatch.dim, hatch.x, hatch.y, hatch.z)
@@ -1301,16 +1317,39 @@ func (s *Server) tickArrows(players []*session) {
 			continue
 		}
 		sound := s.soundArrowHit
-		if removal.block {
+		category := int32(protocol.SoundCategoryNeutral)
+		volume, pitch := float32(0.6), float32(1.2)
+		if removal.trident {
+			sound = s.soundTridentHit
+			category = protocol.SoundCategoryPlayer
+			volume, pitch = 1, 1
+			if removal.block {
+				sound = s.soundTridentHitGround
+			}
+		} else if removal.block {
 			sound = s.soundArrowHitBlock
 		}
-		s.broadcastToNearby(removal.dim,
-			protocol.EncodeSoundEffect(sound, protocol.SoundCategoryNeutral, removal.x, removal.y, removal.z, 0.6, 1.2, 0),
-			removal.x, removal.z, players)
+		if sound != 0 {
+			s.broadcastToNearby(removal.dim,
+				protocol.EncodeSoundEffect(sound, category, removal.x, removal.y, removal.z, volume, pitch, 0),
+				removal.x, removal.z, players)
+		}
 	}
 	for _, sound := range fishingSounds {
 		s.broadcastToNearby(sound.dim,
 			protocol.EncodeSoundEffect(sound.id, protocol.SoundCategoryNeutral,
+				sound.x, sound.y, sound.z, sound.volume, sound.pitch, 0),
+			sound.x, sound.z, players)
+	}
+	for _, sound := range tridentReturns {
+		s.broadcastToNearby(sound.dim,
+			protocol.EncodeSoundEffect(sound.id, protocol.SoundCategoryPlayer,
+				sound.x, sound.y, sound.z, sound.volume, sound.pitch, 0),
+			sound.x, sound.z, players)
+	}
+	for _, sound := range tridentStuckSounds {
+		s.broadcastToNearby(sound.dim,
+			protocol.EncodeSoundEffect(sound.id, protocol.SoundCategoryPlayer,
 				sound.x, sound.y, sound.z, sound.volume, sound.pitch, 0),
 			sound.x, sound.z, players)
 	}

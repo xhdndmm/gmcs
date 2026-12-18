@@ -294,6 +294,13 @@ type Server struct {
 	soundArrowShoot        int32
 	soundArrowHit          int32
 	soundArrowHitBlock     int32
+	soundTridentThrow      int32
+	soundTridentHit        int32
+	soundTridentHitGround  int32
+	soundTridentReturn     int32
+	soundTridentRiptide1   int32
+	soundTridentRiptide2   int32
+	soundTridentRiptide3   int32
 	soundCreeperPrime      int32
 	arrowsEnabled          bool
 	// arrows 是飞行中的箭矢（受 entityMu 保护）。

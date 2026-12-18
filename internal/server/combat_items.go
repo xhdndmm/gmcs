@@ -262,8 +262,15 @@ func (s *Server) firePlayerTrident(player *session) {
 			speed := 1.2 + 0.45*float64(riptide)
 			player.tryWrite(protocol.EncodeEntityVelocity(player.entityID,
 				dirX*speed, dirY*speed, dirZ*speed))
-			if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.trident.riptide"); ok {
-				s.writeToNearbyPlayers(protocol.EncodeSoundEffect(id, protocol.SoundCategoryPlayer,
+			sound := s.soundTridentRiptide1
+			if riptide >= 2 {
+				sound = s.soundTridentRiptide2
+			}
+			if riptide >= 3 {
+				sound = s.soundTridentRiptide3
+			}
+			if sound != 0 {
+				s.writeToNearbyPlayers(protocol.EncodeSoundEffect(sound, protocol.SoundCategoryPlayer,
 					x, y, z, 1, 1, 0), player.dimensionID(), x, z, nil)
 			}
 			// 激流粒子：原版旋转攻击期间每 tick 在玩家周围生成 SPLASH 粒子，
@@ -317,9 +324,10 @@ func (s *Server) firePlayerTrident(player *session) {
 		}
 	}
 	s.consumeItemAt(player, slot)
-	s.broadcastToNearby(player.dimensionID(),
-		protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryPlayer, player.entityID, 1, 1, 0),
-		x, z, s.playerSnapshot())
+	if s.soundTridentThrow != 0 {
+		s.writeToNearbyPlayers(protocol.EncodeSoundEffect(s.soundTridentThrow, protocol.SoundCategoryPlayer,
+			x, y, z, 0.5, 1, 0), player.dimensionID(), x, z, nil)
+	}
 }
 
 // tridentEnchantmentMetadata 编码三叉戟的附魔元数据：ID_LOYALTY(11, Byte)
@@ -411,6 +419,7 @@ func (s *Server) firePlayerCrossbow(player *session) {
 			s.broadcastToNearby(player.dimensionID(),
 				protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryPlayer, player.entityID, 1, 1, 0),
 				x, z, s.playerSnapshot())
+			advancementTriggerShotCrossbow(s, player, crossbow)
 			if !creative && !unbreakingSavesDurability(s, crossbow, false) {
 				player.damageInventoryItem(slot, 1)
 			}
@@ -459,6 +468,7 @@ func (s *Server) firePlayerCrossbow(player *session) {
 	s.broadcastToNearby(player.dimensionID(),
 		protocol.EncodeEntitySoundEffect(s.soundArrowShoot, protocol.SoundCategoryPlayer, player.entityID, 1, 1, 0),
 		x, z, s.playerSnapshot())
+	advancementTriggerShotCrossbow(s, player, crossbow)
 	if !creative && !unbreakingSavesDurability(s, crossbow, false) {
 		player.damageInventoryItem(slot, 1)
 	}
@@ -520,25 +530,24 @@ func (s *session) canBlockDamage(amount float32, damageTypeID int32, sourcePosit
 	if registry.DamageTypeInTag("minecraft:bypasses_shield", damageTypeID) {
 		return false
 	}
-	// 方向：原版 LivingEntity.isDamageSourceBlocked 计算
-	// source.vectorTo(position)（来源→玩家）与视线的点积，点积 < 0 表示
-	// 来源位于视线前方；这里改用“眼睛→来源”的方向，因此判定条件为
-	// 点积 > 0。原版先把来源方向投影到水平面再与 3D 视线比较；这里直接用
-	// 3D 方向，点积同时约束水平与垂直夹角：正上方/正下方的来源点积为 0
-	// （不能格挡），背后与侧后方为负值（也不能格挡）。
+	// 方向：原版 LivingEntity.isDamageSourceBlocked 先把来源相对位置投影到
+	// 水平面（忽略 Y），再与 calculateViewVector(0, yHeadRot) 的水平视线
+	// 做点积，仅当来源位于前方水平半平面（点积 > 0）时格挡。俯仰角不参与
+	// 判定：抬头/低头不会改变可格挡方向；正上方/正下方来源水平距离为 0，
+	// 点积为 0，不可格挡；背后与正侧方同样不可格挡。
 	// sourcePosition 为 nil（环境伤害/来源未知）时直接不可格挡。穿透附魔
 	// 的箭矢（pierce_level > 0）在原版同样无视盾牌，由 arrows.go 的
 	// applyArrowPlayerHit 以 nil 来源调用 damagePlayer 实现。
-	px, py, pz, yaw, pitch := s.playerPosition()
-	lookX, lookY, lookZ := elytraLookVector(yaw, pitch)
+	px, _, pz, yaw, _ := s.playerPosition()
+	yawRad := float64(yaw) * math.Pi / 180
+	lookX := -math.Sin(yawRad)
+	lookZ := math.Cos(yawRad)
 	dx := sourcePosition[0] - px
-	dy := sourcePosition[1] - (py + s.eyeHeight())
 	dz := sourcePosition[2] - pz
-	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-	if distance < 1e-6 {
-		return false // 来源与眼睛重合：方向未定义，按不可格挡处理
+	if math.Abs(dx) < 1e-6 && math.Abs(dz) < 1e-6 {
+		return false // 来源在正上/正下方：水平方向未定义，按不可格挡处理
 	}
-	return (dx*lookX+dy*lookY+dz*lookZ)/distance > 0
+	return dx*lookX+dz*lookZ > 0
 }
 
 // tryBlockDamage 在玩家格挡且伤害来源位于视线 90° 锥形内时完全格挡本次伤害，

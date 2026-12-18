@@ -197,13 +197,42 @@ gmcs 仅 20 个街道，住宅被 `overlapsAny` 拒绝。
 
 #### C2. 方块、流体、容器与红石
 
-- [ ] 含水方块/流体高度/水位/流动衰减完整化，补流体碰撞顶面。
-- [ ] 计划刻优先级与同 tick 结算顺序逐项对拍。
-- [ ] 物品组件持久化补充 `container` 等容器类组件。
-- [ ] 三叉戟附魔统计/进度、横扫之刃、弩/盾牌细节逐项验证。
-- [ ] 农业随机刻/蜜蜂授粉/骨粉/双格植物完整统计与测试。
-- [ ] 天气残余：玩家冻结、融化掉落雪球、`TicksFrozen` 重载持久化、逐格融化。
-- [ ] 补更多红石元件、方块实体与容器边界测试。
+- [x] 含水方块/流体高度/水位/流动衰减完整化，补流体碰撞顶面：
+      `fluidLevels` 覆盖含水方块水源、水位重算、共享面遮挡与找坡不穿源；
+      新增 `TestC2FluidDecayAndSlopeMatrix`、`TestC2LavaOverworldSpreadDecay`
+      锁定水/岩浆（主世界/下界）delay/dropOff/slope 与实际扩散等级；实体
+      碰撞盒/入水/水流推动统一走 `fluidSurfaceHeight`/`fluidHeightForBox`。
+      真实客户端水面视觉与下雨/细雪等外部更新仍属客户端/外部验证项。
+- [ ] 计划刻优先级与同 tick 结算顺序逐项对拍：红石火把/二极管优先级与
+      `TestRedstoneScheduledTickOrder`/`TestF26RedDiodeTickPriority`、
+      流体 `fluidOrder` 稳定结算（`TestFluidTickOrderSequence`）已覆盖；
+      红石/流体跨类型同 tick 顺序仍待逐项对拍。
+- [x] 物品组件持久化补充 `container` 等容器类组件：
+      `TestShulkerComponentPersistsThroughPlayerRecord`、
+      `TestShulkerComponentPersistsThroughItemEntity`、
+      `TestBlockEntityRawComponentsRoundTrip`（world storage v15，含
+      container/bundle_contents 嵌套负载逐字节往返）与潜影盒破坏/放置往返测试。
+- [x] 三叉戟附魔统计/进度、横扫之刃、弩/盾牌细节逐项验证：
+      新增 `shot_crossbow`、`channeled_lightning` 触发器与条件匹配测试
+      （`TestC2AdvShotCrossbowTrigger`、`TestC2AdvChanneledLightningTrigger`）；
+      修复盾牌格挡为原版水平 yaw 点积（忽略俯仰/垂直分量，
+      `TestShieldBlockHorizontalViewCone`）；修复激流音效查询不存在条目并补
+      三叉戟 throw/return/hit/hit_ground/riptide_1..3 音效测试。
+- [x] 农业随机刻/蜜蜂授粉/骨粉/双格植物完整统计与测试：
+      新增 `TestC2CropRandomTickAndBoneMealMatrix`（小麦/胡萝卜/马铃薯/
+      甜菜随机刻与骨粉到顶/满龄拒绝）、`TestC2PitcherBoneMealUpdatesBothHalves`
+      （双格瓶子草上下半格同步与 age=4 上限）、`TestC2BeePollinatesTorchflowerAndCaps`；
+      既有可可豆/茎/竹子/甘蔗/藤蔓/授粉测试保持通过。
+- [x] 天气残余：玩家冻结、融化掉落雪球、`TicksFrozen` 重载持久化、逐格融化：
+      `TestPlayerPowderSnowFreeze*`（Entity Data 7 同步与火/岩浆清零）、
+      `TestSnowLayerMeltDropsSnowballs`（4 层雪融化掉 4 雪球）、
+      `TestPlayerFrozenTicksSaveAndRestore`（重载限幅）、
+      `TestTrySnowMeltColumnTopSnowMelts`/`TestTrySnowMeltAtMeltsCoveredSnow`
+      （逐格融化）。真实客户端视觉仍未验证。
+- [x] 补更多红石元件、方块实体与容器边界测试：
+      `TestC2ComparatorContainerUsesStackMax`（不可堆叠物品填充度）、
+      `TestC2PistonPreservesWaterloggedState`（活塞推动保留含水状态），
+      以及上述方块实体组件持久化与既有容器边界套件。
 
 **验收**：已知限制中每条“未实现”都有对应任务或明确非目标；
 方块交互不存在服务器与客户端碰撞形状不一致导致的回拉。

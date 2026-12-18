@@ -658,12 +658,16 @@ vancmp 参数：
 ##### P2-3 方块、物品、容器与红石
 
 - [~] 含水方块状态：waterlogged 状态查询/环境判定/桶取放与基础切换、
-      桶填充/取出已接入；流体扩散与含水方块联动仍待。
-- [~] 流体高度/水位/流动衰减完整化（2026-12-10 已补大部分）：含水方块按常量
-      水源参与相邻源计数/水位/下落与流向；共享面遮挡改用碰撞形状近似
-      `canPassThroughWall`；`fluidSurfaceHeight` 含水方块为 8/9（上方流体 1.0），
-      找坡不再穿过源。测试 `TestFluid*`/`TestWaterlogged*` 9 个通过。仍缺：
-      流体碰撞顶面/客户端视觉、完整流动衰减矩阵、下雨/细雪等外部更新。
+      桶填充/取出已接入；含水方块按水源参与流体 tick 的相邻源计数/水位重算/
+      下落判定/流向与实体推动，破坏/放置经邻居更新联动（`TestFluid*`/
+      `TestWaterlogged*`）。
+- [~] 流体高度/水位/流动衰减完整化：含水方块按常量水源参与相邻源计数/
+      水位/下落与流向；共享面遮挡改用碰撞形状近似 `canPassThroughWall`；
+      `fluidSurfaceHeight` 含水方块为 8/9（上方流体 1.0），找坡不再穿过源；
+      实体入水/推动/碰撞盒按流体顶面判定。新增 `TestC2FluidDecayAndSlopeMatrix`
+      与 `TestC2LavaOverworldSpreadDecay` 覆盖水/岩浆（主世界/下界）
+      delay/dropOff/slope 与实际等级衰减。仍缺：真实客户端水面视觉与
+      下雨/细雪等外部更新。
 - [x] 活塞移动动画与 MOVING_PISTON 实体、收回推动实体：`piston_animation.go`
       写入 moving_piston 状态、下发移动方块实体（`progress` 2 tick 动画）并在
       动画期间推动实体；测试 `TestPistonAnimationUsesMovingPiston` 与既有活塞套件。
@@ -674,28 +678,39 @@ vancmp 参数：
 - [x] 比较器读取物品展示框 `rotation`（0–7 → 1–8）、绊线与阳光传感器
 - [x] 漏斗与实体容器（箱子矿车/箱子船/漏斗矿车）：漏斗→矿车、矿车→漏斗
       传输与矿车库存持久化已接入。
-- [~] 物品组件持久化（自定义名、耐久、附魔、药水、纹饰与原始组件已接入；
-      `container` 等容器类组件仍待，详见 2.2.2）
+- [x] 物品组件持久化（自定义名、耐久、附魔、药水、纹饰与原始组件已接入；
+      `container`/`bundle_contents` 容器类组件随玩家记录、实体与区块存储
+      逐字节往返，详见 2.2.2；`TestShulkerComponentPersistsThroughPlayerRecord`/
+      `TestShulkerComponentPersistsThroughItemEntity`/`TestBlockEntityRawComponentsRoundTrip`）
 - [x] 特殊配方与配方书：已补装饰罐十字配方、切石机配方书显示/放置、锻造纹饰
       配方书放置；装饰罐 `pot_decorations`（旧称 `pottery_patterns`）组件已随
       合成、放置、破坏与区块存档 v18 保存（`TestDecoratedPotPlacementComponent`）。
 - [~] 三叉戟附魔：忠诚（命中后返回并保留附魔/组件）、引雷（雷暴命中生成
       指定位置闪电）、穿刺（对 `sensitive_to_impaling` 目标每级 +2.5）、
       激流（水中/雨中释放沿视线弹射且不消耗三叉戟）已接入；
-      附魔统计/进度、横扫之刃、弩/盾牌细节仍待逐项验证。
+      新增 `channeled_lightning`、`shot_crossbow` 进度触发器与测试；补齐
+      三叉戟 throw/return/hit/hit_ground/riptide_1..3 音效（修复激流音效
+      查询不存在条目）；盾牌格挡改为原版水平 yaw 点积（俯仰不参与）；
+      横扫之刃已有附魔/无附魔/条件测试。`charged_projectiles` 组件与真实
+      客户端视觉仍待。
 - [x] 双格植物覆盖：瓶子草可替换高草/大型蕨的上下两格
 - [~] 农业：随机刻按模拟距离过滤、无玩家测试/预热路径保留；
-      蜜蜂授粉/作物交互、骨粉/双格瓶子草已接入；完整农业统计与真实客户端
-      随机刻验证仍待。
+      蜜蜂授粉/作物交互、骨粉/双格瓶子草已接入；新增
+      `TestC2CropRandomTickAndBoneMealMatrix`（小麦/胡萝卜/马铃薯/甜菜）、
+      `TestC2PitcherBoneMealUpdatesBothHalves`、`TestC2BeePollinatesTorchflowerAndCaps`；
+      真实客户端随机刻验证仍待。
 - [~] 天气/炼药锅/细雪/粉雪锅/积雪：雨水/雪水炼药锅、粉雪炼药锅、
-      细雪覆盖与天气同步已有实现和测试；2026-12-10 补积雪融化（方块光 > 11）
-      与生物粉雪冻结（140 tick、每 40 tick 1 点、免疫标签/皮革护甲）；
-      仍缺玩家冻结（需 session 计数 + Entity Data 索引 7）、融化掉落表
-      （当前仍掉 snow 物品而非原版雪球）、`TicksFrozen` 重载持久化、逐格
-      融化（当前只采样列顶）与客户端视觉。
+      细雪覆盖与天气同步已有实现和测试；积雪融化（方块光 > 11）、
+      生物/玩家粉雪冻结（140 tick、每 40 tick 1 点、免疫标签/皮革护甲，
+      Entity Data 索引 7 同步）、融化掉落雪球、`TicksFrozen` 重载持久化、
+      逐格融化均已接入并有回归测试（`TestPlayerPowderSnowFreeze*`、
+      `TestSnowLayerMeltDropsSnowballs`、`TestPlayerFrozenTicksSaveAndRestore`、
+      `TestTrySnowMeltAtMeltsCoveredSnow`）；仍缺真实客户端视觉验证。
 - [x] 容器审计：马铠/狼铠/羊驼地毯 body 槽、讲台/织布机/制图台
       主路径和边界测试已接入；2026-12-10 新增 10 个容器边界用例，并修复
-      讲台破坏时方块实体被 flush 重建的真实 bug（`TestContainerEdge*`）。
+      讲台破坏时方块实体被 flush 重建的真实 bug（`TestContainerEdge*`）；
+      2026-12-18 补充潜影盒 container 组件持久化、比较器不可堆叠物品填充度
+      与活塞推动含水方块边界测试（`TestC2*`/`TestShulkerComponent*`）。
       客户端视觉仍未验证。
 
 **验收**：已知限制中每条“未实现”都有对应任务或明确非目标；方块交互不再
@@ -931,9 +946,9 @@ vancmp 参数：
 - [~] 流体 `level 1/9` 高度：`FlowingFluid.getHeight` 的“上方同种流体返回 1.0”
       已用于实体水流推动（`fluidSurfaceHeight`，测试
       `TestFluidSurfaceHeightAboveWater`）；含水方块已作为水源参与流向/推动/
-      海水判定/相邻源计数/岩浆凝固（`fluidInfoForFlow`，测试
-      `TestFluidInfoForFlowWaterlogged`/`TestWaterloggedCountsAsSource`），
-      但仍不参与流体 tick/水位重算，完整流动衰减仍未完成；实体入水判定
+      海水判定/相邻源计数/水位重算/岩浆凝固（`fluidInfoForFlow`，测试
+      `TestFluidInfoForFlowWaterlogged`/`TestWaterloggedCountsAsSource`/
+      `TestWaterloggedSourceRaisesAdjacentLevel`）；实体入水判定
       （掉落物/玩家/生物/环境盒）已按碰撞盒与流体顶面相交
       （`fluidHeightForBox`/`boxInWater`，测试 `TestFeetInWater*` 等），
       方块碰撞仍按方块重叠。
@@ -1967,8 +1982,9 @@ vancmp 参数：
   战利品仍未覆盖；爆炸掉落/方块实体内容物只实现常见路径。
 - 出生点保护已接入；冒险模式 mayBuild 的完整物品组件语义仍待；放置仅支持普通方块物品，
   带数据组件的物品不能按组件生成方块。
-- 含水方块状态已支持环境判定、桶取放和 waterlogged 状态切换；流体不进入
-  含水方块、level 1/9 高度与完整流动联动仍未建模。
+- 含水方块状态已支持环境判定、桶取放、waterlogged 状态切换与流体联动
+  （作为水源参与水位重算/流向/推动）；流体顶面/水位与流动衰减有回归测试，
+  真实客户端水面视觉仍待验证。
 - 床已同步 occupied 与实体 Pose 元数据，但完整躺床位置/朝向仍由客户端本地
   交互表现；花盆/蜡烛/漏斗/堆肥桶/铁砧/砂轮/海龟蛋/滴水石锥/末地烛已按
   原版常量精确化，蘑菇/可可豆/甘蔗/竹子仍按无碰撞近似；楼梯转角与门铰链侧
@@ -2016,9 +2032,10 @@ vancmp 参数：
 - 摔落/速度校验仍可能放过小幅连续加速；悬停式飞行只检测上升。鞘翅已接入
   原版速度迭代轨迹、烟花推进、撞墙伤害、摔落免疫与玩家堆叠落地；活跃客户端
   仍以客户端物理为准，撞地保留保守 kinetic 近似，烟花不生成独立挂载实体。
-- 三叉戟忠诚/引雷/穿刺已实现，激流/附魔统计等仍未实现；钓鱼基础已接入，
-  钩生物/雨量修正等仍待；横扫之刃已实现；
-  弓未建模客户端拉弓动作与移动减速；盾牌方向只按水平视线判定。
+- 三叉戟忠诚/引雷/穿刺/激流已实现，含 throw/return/hit/hit_ground/riptide
+  音效与 channeled_lightning 进度；钓鱼基础已接入，钩生物/雨量修正等仍待；
+  横扫之刃已实现；弓未建模客户端拉弓动作与移动减速；盾牌格挡按原版
+  水平 yaw 视线点积（俯仰不参与，正上/正下与背后不可格挡）。
 - 下界/末地传送门为简化实现：下界回程按 16 格搜索、末地出口平台固定、
   框架部分破坏不逐块熄灭。
 - 友好/敌对/中立生物的完整交互/AI 明细见 `2.2.3`；非生物实体缺失明细
