@@ -627,6 +627,8 @@ vancmp 参数：
 - [x] Phase 4 残余继续：Illusioner 失明/隐身法术；Dolphin 喂食引路到埋藏宝藏；
       f81/f82 测试。
 - [x] Phase 4.1 收尾：aiBrainSensors、doActivity、完整活动序列测试。
+- [x] Phase 2/4/6 收尾：僵尸踩蛋 Goal、zombie_attack_villager trace、
+      Slime/Magma 跳跃音效、BenchmarkBrainMobAITick。
 
 **验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
 用命令/日志统计；药箭对生物生效。
