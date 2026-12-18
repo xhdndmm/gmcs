@@ -619,6 +619,9 @@ vancmp 参数：
       Creaking 迁移 Brain CORE；ArmorStand 回归检查；Phase 6 收尾。
 - [x] Phase 5：1.21.11 新生物（Nautilus/Parched/CamelHusk/Mannequin/CopperGolem）
       Brain/Goal 迁移与 SpearUseGoal；f68–f71 测试与 6 个 trace 场景。
+- [x] Phase 4.2.1：Warden/Breeze/Evoker/Vex/Ravager/Pillager/Giant/Illusioner
+      迁移 Brain；Piglin/Hoglin/Zoglin/PiglinBrute/ZombifiedPiglin 迁移 Goal；
+      除 ArmorStand/Mannequin 静态实体外所有 mobKind 均已注册 AI。
 
 **验收**：主要敌对生物不再是“直线追击+近战”单一行为；生成数量与类别可
 用命令/日志统计；药箭对生物生效。

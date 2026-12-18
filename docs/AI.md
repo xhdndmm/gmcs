@@ -106,6 +106,14 @@
 - f68–f71 测试与 6 个新 trace 场景；已知近似：长矛客户端前冲/lunge 动画、
   CopperGolem 3 秒检查/开箱客户端动画未建模。
 
+## 2026-12-17 Phase 4.2.1 中级敌对/下界生物迁移
+
+- Warden/Breeze/Evoker/Vex/Ravager/Pillager/Giant/Illusioner 迁移 Brain；
+  Piglin/PiglinBrute/Hoglin/Zoglin/ZombifiedPiglin 迁移 Goal/Selector；
+  保留猪灵交易/金甲、Hoglin 转化/排斥、Zoglin 猎物、Raider prey 等 pre-AI。
+- 测试 f72–f78；除 ArmorStand/Mannequin 静态实体外所有 mobKind 已有 AI 注册。
+- 已知残余：幻术师专属法术等原版细节仍为既有近似。
+
 ## 2026-12-17 Phase 2.3：僵尸家族 Goal/Selector 迁移
 
 - 仅迁移 `zombieFamily`：`mobZombie`、`mobHusk`、`mobDrowned`、
